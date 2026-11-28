@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `--profile-pairs` reports residual classification candidates, module sizes, bounded visits, stage times, and pair verdicts on standard error.
+
+### Changed
+
+- Intern concept and model fact keys into integer IDs with packed membership words. Reuse the tableau label index across additive transitions and resolve repeated symbols once per scan.
+- Evaluate each key class once per model world and check key collisions among named instances of that class. Enter the exact subsumption solver directly after an unsuccessful bounded attempt on admitted inputs.
+- Intern RDF/XML subjects and predicates in first-seen order and cache Turtle predicate names.
+- The exact tableau checks indexed, forced TBox consequences before splitting on an undecided inclusion. It shares the blocking status for the TBox sweep.
+- Exact tableau search lazily compiles and shares role languages across states for each normalized problem. Lean checks that the cached lookup equals the original compilation.
+
 ## 1.2.3 (2026-11-27)
 
 ### Added

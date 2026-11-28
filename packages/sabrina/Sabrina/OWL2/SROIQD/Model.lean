@@ -1,5 +1,6 @@
 import Std.Data.HashSet
 import Std.Data.HashMap
+import Sabrina.OWL2.PackedIndex
 import Sabrina.OWL2.SROIQD.Semantics
 import Sabrina.RoleChains.Model
 
@@ -989,8 +990,8 @@ private theorem lookupMap_getElem?_eq {α β : Type} [BEq α] [Hashable α] [Law
       exact ih
 
 structure ModelIndex (m : SROIQDModel) where
-  atomSet : Std.HashSet (String × m.graph.World)
-  edgeSet : Std.HashSet (String × m.graph.World × m.graph.World)
+  atomSet : PackedIndex m.graph.World String
+  edgeSet : PackedIndex (m.graph.World × m.graph.World) String
   atomWorlds : Std.HashMap String (List m.graph.World)
   outAdj : Std.HashMap (String × m.graph.World) (List m.graph.World)
   inAdj : Std.HashMap (String × m.graph.World) (List m.graph.World)
@@ -1003,8 +1004,8 @@ structure ModelIndex (m : SROIQDModel) where
   namedWorldSet : Std.HashSet m.graph.World
 
 def ModelIndex.build (m : SROIQDModel) : ModelIndex m :=
-  { atomSet := setOfList m.graph.atoms
-    edgeSet := setOfList m.graph.edges
+  { atomSet := PackedIndex.ofList (m.graph.atoms.map Prod.swap)
+    edgeSet := PackedIndex.ofList (m.graph.edges.map Prod.swap)
     atomWorlds := groupList m.graph.atoms
     outAdj := groupList (m.graph.edges.map fun (r, x, y) => ((r, x), y))
     inAdj := groupList (m.graph.edges.map fun (r, x, y) => ((r, y), x))
@@ -1031,16 +1032,32 @@ private theorem ModelIndex.indVal_eq (m : SROIQDModel) (ind : Individual) :
       Std.HashMap.getD_eq_getD_getElem?, lookupMap_getElem?_eq]
 
 private theorem ModelIndex.atomSet_eq (m : SROIQDModel) (p : String) (x : m.graph.World) :
-    (ModelIndex.build m).atomSet.contains (p, x) = m.graph.atom p x :=
-  setOfList_contains m.graph.atoms (p, x)
+    (ModelIndex.build m).atomSet.containsAt x p = m.graph.atom p x := by
+  rw [ModelIndex.build, PackedIndex.contains_ofList, Graph.atom]
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.contains_iff_mem, List.mem_map]
+  constructor
+  · rintro ⟨⟨_, _⟩, h, he⟩
+    cases he
+    exact h
+  · intro h
+    exact ⟨(p, x), h, rfl⟩
 
 private theorem ModelIndex.edgeSet_eq (m : SROIQDModel) (r : String) (x y : m.graph.World) :
-    (ModelIndex.build m).edgeSet.contains (r, x, y) = m.graph.edge r x y :=
-  setOfList_contains m.graph.edges (r, x, y)
+    (ModelIndex.build m).edgeSet.containsAt (x, y) r = m.graph.edge r x y := by
+  rw [ModelIndex.build, PackedIndex.contains_ofList, Graph.edge]
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.contains_iff_mem, List.mem_map]
+  constructor
+  · rintro ⟨⟨_, _, _⟩, h, he⟩
+    cases he
+    exact h
+  · intro h
+    exact ⟨(r, x, y), h, rfl⟩
 
 private def ModelIndex.hasOriented {m : SROIQDModel} (idx : ModelIndex m)
     (r : OrientedRole) (x y : m.graph.World) : Bool :=
-  if r.2 then idx.edgeSet.contains (r.1, y, x) else idx.edgeSet.contains (r.1, x, y)
+  if r.2 then idx.edgeSet.containsAt (y, x) r.1 else idx.edgeSet.containsAt (x, y) r.1
 
 private theorem ModelIndex.hasOriented_eq (m : SROIQDModel) (r : OrientedRole) (x y : m.graph.World) :
     (ModelIndex.build m).hasOriented r x y = evalOriented m.graph r x y := by
@@ -1117,7 +1134,7 @@ private def evalFast? {m : SROIQDModel} (idx : ModelIndex m) (x : m.graph.World)
   | .top => some true
   | .bottom => some false
   | .lit p sign =>
-    if isOrdinaryClass p then some (if sign then idx.atomSet.contains (p, x) else !idx.atomSet.contains (p, x))
+    if isOrdinaryClass p then some (if sign then idx.atomSet.containsAt x p else !idx.atomSet.containsAt x p)
     else none
   | .nom a sign => some (if sign then x == idx.indVal a else x != idx.indVal a)
   | .self r sign =>
@@ -1587,12 +1604,12 @@ private theorem mem_walkTargets_of_objPath (m : SROIQDModel) {rs : List Oriented
 
 private def checkChainFast {m : SROIQDModel} (idx : ModelIndex m) (c : RoleChains.Chain) : Bool :=
   match c.body with
-  | [] => m.graph.worlds.all fun x => idx.edgeSet.contains (c.head, x, x)
+  | [] => m.graph.worlds.all fun x => idx.edgeSet.containsAt (x, x) c.head
   | r0 :: rs =>
     (idx.edgesByRole.getD r0.1 []).all fun (u, v) =>
       let x := if r0.2 then v else u
       let mid := if r0.2 then u else v
-      (walkTargets idx mid rs).all fun y => idx.edgeSet.contains (c.head, x, y)
+      (walkTargets idx mid rs).all fun y => idx.edgeSet.containsAt (x, y) c.head
 
 private def checkGCIFast {m : SROIQDModel} (idx : ModelIndex m) (q : Inclusion) : Bool :=
   let checkAt (x : m.graph.World) : Bool :=
@@ -1675,6 +1692,49 @@ private theorem checkGCIFast_sound (m : SROIQDModel) (q : Inclusion)
   | .dataSome _ _, _ | .dataAll _ _, _ | .dataValue _ _ _, _ | .dataMin _ _ _, _ | .dataMax _ _ _, _ =>
     exact hFallback h
 
+/-- Evaluate the key's class once per world. Only named instances of that
+    class can share a key, so they are the only worlds paired below. -/
+private def checkKeyFast {m : SROIQDModel} (idx : ModelIndex m) (k : KeyAxiom) : Bool :=
+  let evaluated := m.graph.worlds.map fun x => (x, evalFast? idx x k.cls)
+  if evaluated.any (fun (_, b) => b.isNone) then false
+  else
+    let instances := evaluated.filterMap fun (x, b) =>
+      if idx.isNamedWorld x && b == some true then some x else none
+    instances.all fun x => instances.all fun y =>
+      x == y ||
+      !(k.objProps.all (fun r => (idx.neighbors r x).any fun z =>
+          idx.isNamedWorld z && idx.hasOriented r y z) &&
+        k.dataProps.all (fun dp => (idx.dataVals dp x).any fun v => (idx.dataVals dp y).contains v))
+
+private theorem checkKeyFast_pair {m : SROIQDModel} {k : KeyAxiom} {x y : m.graph.World}
+    (h : checkKeyFast (ModelIndex.build m) k = true)
+    (hx : holds m.toInterpretation x k.cls) (hy : holds m.toInterpretation y k.cls)
+    (hnx : (ModelIndex.build m).isNamedWorld x = true)
+    (hny : (ModelIndex.build m).isNamedWorld y = true) :
+    (x == y ||
+      !(k.objProps.all (fun r => ((ModelIndex.build m).neighbors r x).any fun z =>
+          (ModelIndex.build m).isNamedWorld z && (ModelIndex.build m).hasOriented r y z) &&
+        k.dataProps.all (fun dp => ((ModelIndex.build m).dataVals dp x).any fun v =>
+          ((ModelIndex.build m).dataVals dp y).contains v))) = true := by
+  unfold checkKeyFast at h
+  dsimp only at h
+  split at h
+  · contradiction
+  · rename_i hnone
+    have eligible (w : m.graph.World) (hw : holds m.toInterpretation w k.cls)
+        (hnw : (ModelIndex.build m).isNamedWorld w = true) :
+        w ∈ (m.graph.worlds.map fun z => (z, evalFast? (ModelIndex.build m) z k.cls)).filterMap
+          (fun (z, b) => if (ModelIndex.build m).isNamedWorld z && b == some true then some z else none) := by
+      have hmem := List.mem_map_of_mem (f := fun z => (z, evalFast? (ModelIndex.build m) z k.cls))
+        (List.mem_finRange w)
+      have he : evalFast? (ModelIndex.build m) w k.cls = some true := by
+        cases he : evalFast? (ModelIndex.build m) w k.cls with
+        | none =>
+          exact (hnone (List.any_eq_true.mpr ⟨_, hmem, by simp [he]⟩)).elim
+        | some b => rw [(evalFast?_sound m w k.cls he).mpr hw]
+      exact List.mem_filterMap.mpr ⟨_, hmem, by simp [he, hnw]⟩
+    exact List.all_eq_true.mp (List.all_eq_true.mp h x (eligible x hx hnx)) y (eligible y hy hny)
+
 private def checkModelBody (p : Problem) (m : SROIQDModel) : Bool :=
   let objOrdinary :=
     p.rules.all (fun (r, s) => isOrdinaryObjProp r.1 && isOrdinaryObjProp s.1) &&
@@ -1701,9 +1761,13 @@ private def checkModelBody (p : Problem) (m : SROIQDModel) : Bool :=
         let y := if r.2 then u else v
         idx.hasOriented s x y) &&
     p.chains.all (checkChainFast idx) &&
-    p.chars.reflexive.all (fun r => m.graph.worlds.all fun x => idx.edgeSet.contains (r, x, x)) &&
+    p.chars.reflexive.all (fun r =>
+      let hasEdge := idx.edgeSet.lookup r
+      m.graph.worlds.all fun x => hasEdge (x, x)) &&
     p.chars.irreflexive.all (fun r => (idx.edgesByRole.getD r []).all fun (x, y) => x != y) &&
-    p.chars.asymmetric.all (fun r => (idx.edgesByRole.getD r []).all fun (x, y) => !idx.edgeSet.contains (r, y, x)) &&
+    p.chars.asymmetric.all (fun r =>
+      let hasEdge := idx.edgeSet.lookup r
+      (idx.edgesByRole.getD r []).all fun (x, y) => !hasEdge (y, x)) &&
     p.chars.disjoint.all (fun (r, s) =>
       (idx.edgesByRole.getD r.1 []).all fun (u, v) =>
         let x := if r.2 then v else u
@@ -1719,17 +1783,10 @@ private def checkModelBody (p : Problem) (m : SROIQDModel) : Bool :=
       | some comp => (idx.dataSources.getD dp []).all fun x => (idx.dataVals dp x).all comp.holds
       | none => false) &&
     p.tbox.all (checkGCIFast idx) &&
-    p.keys.all (fun k => m.graph.worlds.all fun x => m.graph.worlds.all fun y =>
-      match evalFast? idx x k.cls, evalFast? idx y k.cls with
-      | some bx, some by' =>
-        !(idx.isNamedWorld x && idx.isNamedWorld y && bx && by' &&
-          k.objProps.all (fun r => (idx.neighbors r x).any fun z =>
-            idx.isNamedWorld z && idx.hasOriented r y z) &&
-          k.dataProps.all (fun dp => (idx.dataVals dp x).any fun v => (idx.dataVals dp y).contains v)) || (x == y)
-      | _, _ => false) &&
+    p.keys.all (checkKeyFast idx) &&
     p.classAssertions.all (fun (a, c) => evalFast? idx (idx.indVal a) c == some true) &&
-    p.objAssertions.all (fun (r, a, b) => idx.edgeSet.contains (r, idx.indVal a, idx.indVal b)) &&
-    p.negObjAssertions.all (fun (r, a, b) => !idx.edgeSet.contains (r, idx.indVal a, idx.indVal b)) &&
+    p.objAssertions.all (fun (r, a, b) => idx.edgeSet.containsAt (idx.indVal a, idx.indVal b) r) &&
+    p.negObjAssertions.all (fun (r, a, b) => !idx.edgeSet.containsAt (idx.indVal a, idx.indVal b) r) &&
     p.sameInds.all (fun (a, b) => idx.indVal a == idx.indVal b) &&
     p.diffInds.all (fun (a, b) => idx.indVal a != idx.indVal b) &&
     p.dataAssertions.all (fun (dp, a, l) =>
@@ -1854,7 +1911,7 @@ theorem checkModel_sound {p : Problem} {m : SROIQDModel} (h : checkModel p m = t
       have ⟨ha, hb⟩ := ordinaryObjProp_ne (List.all_eq_true.mp hordRef r hr)
       simp only [ha, hb, ↓reduceIte]
       have h1 := List.all_eq_true.mp (List.all_eq_true.mp href r hr) x (List.mem_finRange _)
-      rwa [ModelIndex.edgeSet_eq] at h1
+      rwa [PackedIndex.lookup_eq_containsAt, ModelIndex.edgeSet_eq] at h1
     · -- irreflexive
       intro r hr x hxx
       have ⟨ha, hb⟩ := ordinaryObjProp_ne (List.all_eq_true.mp hordIrr r hr)
@@ -1868,7 +1925,7 @@ theorem checkModel_sound {p : Problem} {m : SROIQDModel} (h : checkModel p m = t
       simp only [ha, hb, ↓reduceIte] at hxy hyx
       have h1 := List.all_eq_true.mp (List.all_eq_true.mp hasym r hr) (x, y)
         ((ModelIndex.mem_edgesByRole_iff m r x y).mpr hxy)
-      rw [ModelIndex.edgeSet_eq] at h1
+      rw [PackedIndex.lookup_eq_containsAt, ModelIndex.edgeSet_eq] at h1
       simp [hyx] at h1
     · -- disjoint
       intro rs hrs x y ⟨h1, h2⟩
@@ -1948,42 +2005,35 @@ theorem checkModel_sound {p : Problem} {m : SROIQDModel} (h : checkModel p m = t
     · -- keys
       intro k hk x y hx hy hnx hny ho hd
       have ⟨hko, hkd⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp hordKeys k hk)
-      have h1 := List.all_eq_true.mp (List.all_eq_true.mp (List.all_eq_true.mp hkeys k hk) x (List.mem_finRange _)) y (List.mem_finRange _)
-      cases hex : evalFast? (ModelIndex.build m) x k.cls with
-      | none => simp [hex] at h1
-      | some bx =>
-        cases hey : evalFast? (ModelIndex.build m) y k.cls with
-        | none => simp [hex, hey] at h1
-        | some by' =>
-          simp only [hex, hey, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at h1
-          have hbx : bx = true := (evalFast?_sound m x k.cls hex).mpr hx
-          have hby : by' = true := (evalFast?_sound m y k.cls hey).mpr hy
-          have hob : k.objProps.all (fun r => ((ModelIndex.build m).neighbors r x).any fun z =>
-              (ModelIndex.build m).isNamedWorld z && (ModelIndex.build m).hasOriented r y z) = true := by
-            rw [List.all_eq_true]
-            intro r hr
-            obtain ⟨z, hnz, hxz, hyz⟩ := ho r hr
-            have hord' := List.all_eq_true.mp hko r hr
-            exact List.any_eq_true.mpr ⟨z,
-              (ModelIndex.mem_neighbors_iff m r x z).mpr ((evalOriented_iff hord').mpr hxz),
-              Bool.and_eq_true_iff.mpr
-                ⟨by rw [ModelIndex.isNamedWorld_eq]; exact hnz,
-                 by rw [ModelIndex.hasOriented_eq]; exact (evalOriented_iff hord').mpr hyz⟩⟩
-          have hdb : k.dataProps.all (fun dp => ((ModelIndex.build m).dataVals dp x).any fun v =>
-              ((ModelIndex.build m).dataVals dp y).contains v) = true := by
-            rw [List.all_eq_true]
-            intro dp hdp
-            obtain ⟨z, hxz, hyz⟩ := hd dp hdp
-            have ⟨ha, hb⟩ := ordinaryDataProp_ne (List.all_eq_true.mp hkd dp hdp)
-            simp only [ha, hb, ↓reduceIte] at hxz hyz
-            obtain ⟨v, rfl, hvx⟩ := hxz
-            obtain ⟨v', heq, hvy⟩ := hyz
-            cases heq
-            exact List.any_eq_true.mpr ⟨v, (ModelIndex.mem_dataVals_iff m dp x v).mpr hvx,
-              List.contains_iff_mem.mpr ((ModelIndex.mem_dataVals_iff m dp y v).mpr hvy)⟩
-          have hnx' : (ModelIndex.build m).isNamedWorld x = true := by rw [ModelIndex.isNamedWorld_eq]; exact hnx
-          have hny' : (ModelIndex.build m).isNamedWorld y = true := by rw [ModelIndex.isNamedWorld_eq]; exact hny
-          exact h1.resolve_left (by simp only [hnx', hny', hbx, hby, hob, hdb, Bool.and_self]; decide)
+      have hob : k.objProps.all (fun r => ((ModelIndex.build m).neighbors r x).any fun z =>
+          (ModelIndex.build m).isNamedWorld z && (ModelIndex.build m).hasOriented r y z) = true := by
+        rw [List.all_eq_true]
+        intro r hr
+        obtain ⟨z, hnz, hxz, hyz⟩ := ho r hr
+        have hord' := List.all_eq_true.mp hko r hr
+        exact List.any_eq_true.mpr ⟨z,
+          (ModelIndex.mem_neighbors_iff m r x z).mpr ((evalOriented_iff hord').mpr hxz),
+          Bool.and_eq_true_iff.mpr
+            ⟨by rw [ModelIndex.isNamedWorld_eq]; exact hnz,
+             by rw [ModelIndex.hasOriented_eq]; exact (evalOriented_iff hord').mpr hyz⟩⟩
+      have hdb : k.dataProps.all (fun dp => ((ModelIndex.build m).dataVals dp x).any fun v =>
+          ((ModelIndex.build m).dataVals dp y).contains v) = true := by
+        rw [List.all_eq_true]
+        intro dp hdp
+        obtain ⟨z, hxz, hyz⟩ := hd dp hdp
+        have ⟨ha, hb⟩ := ordinaryDataProp_ne (List.all_eq_true.mp hkd dp hdp)
+        simp only [ha, hb, ↓reduceIte] at hxz hyz
+        obtain ⟨v, rfl, hvx⟩ := hxz
+        obtain ⟨v', heq, hvy⟩ := hyz
+        cases heq
+        exact List.any_eq_true.mpr ⟨v, (ModelIndex.mem_dataVals_iff m dp x v).mpr hvx,
+          List.contains_iff_mem.mpr ((ModelIndex.mem_dataVals_iff m dp y v).mpr hvy)⟩
+      have hnx' : (ModelIndex.build m).isNamedWorld x = true := by
+        rw [ModelIndex.isNamedWorld_eq]; exact hnx
+      have hny' : (ModelIndex.build m).isNamedWorld y = true := by
+        rw [ModelIndex.isNamedWorld_eq]; exact hny
+      have hpair := checkKeyFast_pair (List.all_eq_true.mp hkeys k hk) hx hy hnx' hny'
+      simpa only [hob, hdb, Bool.and_self, Bool.not_true, Bool.or_false, beq_iff_eq] using hpair
     · -- classAssertions
       intro ac hac
       have h1 := beq_iff_eq.mp (List.all_eq_true.mp hca ac hac)
@@ -2045,7 +2095,8 @@ def SROIQDModel.separatedPairsFrom (m : SROIQDModel) (srcClasses dstClasses : Li
       let ws := idx.atomWorlds.getD c []
       if ws.isEmpty then []
       else dstClasses.filterMap fun d =>
-        if d != thing && d != nothing && d != c && ws.any (fun w => !idx.atomSet.contains (d, w)) then
+        let hasAtom := idx.atomSet.lookup d
+        if d != thing && d != nothing && d != c && ws.any (fun w => !hasAtom w) then
           some (c, d)
         else none
 
@@ -2071,7 +2122,7 @@ theorem SROIQDModel.separatedPairsFrom_sound {m : SROIQDModel} {srcClasses dstCl
         obtain ⟨⟨⟨hdT, hdN⟩, _⟩, ⟨w, hwC, hwNotD⟩⟩ := hcond
         have hcAt : m.graph.atom c w = true := (ModelIndex.mem_atomWorlds_iff m c w).mp hwC
         have hdAt : m.graph.atom d w = false := by
-          rw [← ModelIndex.atomSet_eq m d w]; exact hwNotD
+          rw [← ModelIndex.atomSet_eq m d w, ← PackedIndex.lookup_eq_containsAt]; exact hwNotD
         have hordC : isOrdinaryClass c = true := by
           simp [isOrdinaryClass]; exact hcNot
         have hordD : isOrdinaryClass d = true := by

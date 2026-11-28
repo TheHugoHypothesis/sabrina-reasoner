@@ -619,7 +619,8 @@ private def parseServiceRequest (j : Json) (cliStrict : Bool) (extraLib : List (
     When `summaryOnly = true`, uses the compact parallel $\mathcal{EL}^{++}$ engine
     when applicable and outputs compact counts without serializing millions of JSON strings. -/
 def runClassifyDocument (id docText : String) (lib : List (IRI × String))
-    (strict : Bool) (numWorkers : Nat := 8) (summaryOnly : Bool := false) : UInt32 × Json := Id.run do
+    (strict : Bool) (numWorkers : Nat := 8) (summaryOnly : Bool := false)
+    (profilePairs : Bool := false) : UInt32 × Json := Id.run do
   let scope := Json.mkObj [("semantics", toJson "owl2-classify-v1"), ("id", toJson id)]
   let closure ← match RDF.OWLMapping.resolveImportClosureAuto docText lib strict with
     | .ok r => pure r
@@ -649,7 +650,7 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
       let base := [("classification_summary", summary), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (0, response verdict true fields)
-  match FastClassification.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? with
+  match FastClassification.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs with
   | some h =>
     let hier := if guardCls?.isSome then
         { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }

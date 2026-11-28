@@ -277,6 +277,36 @@ theorem ValidBotModule.entails_iff {d : DatatypeMap} {o Q : Ontology} {seed : Si
   · intro hent i ⟨assign, hsat⟩
     exact hent i ⟨assign, fun a ha => hsat a (hv.subset a ha)⟩
 
+/-- A query may use the whole certified module signature, including symbols added
+    while closing the seed under locality. -/
+theorem ValidBotModule.entails_iff_of_signature {d : DatatypeMap} {o Q : Ontology}
+    {seed : Sig} {M : Ontology} {σ : Sig} (hv : ValidBotModule o seed M σ)
+    (hQ : ∀ q ∈ Q, (axiomSig q).Subset σ) : Entails d o Q ↔ Entails d M Q :=
+  (⟨hv.subset, Sig.Subset.refl σ, hv.modSig, hv.localRest⟩ : ValidBotModule o σ M σ).entails_iff hQ
+
+/-- If the seed preserves a satisfiable subclass and omits the superclass from its
+    closed signature, the bottom extension gives a counterexample. -/
+theorem ValidBotModule.not_entails_sub_of_absent {d : DatatypeMap} {o M : Ontology}
+    {σ : Sig} {a b : IRI} (hv : ValidBotModule o (exprSig (.named a)) M σ)
+    (ha : ¬ Entails d o [.subClassOf (.named a) (.named nothing)])
+    (hb : σ.hasCls b = false) (hTop : b ≠ thing) :
+    ¬ Entails d o [.subClassOf (.named a) (.named b)] := by
+  intro hab
+  apply ha
+  intro i hi
+  obtain ⟨assign, hsat⟩ := hi
+  have hmod : models i M := ⟨assign, fun ax hax => hsat ax (hv.subset ax hax)⟩
+  obtain ⟨assign', hsub⟩ := hab _ (hv.models_ext hmod)
+  refine ⟨assign', ?_⟩
+  intro ax hax
+  simp only [List.mem_singleton] at hax
+  subst ax
+  intro x hx
+  have hleft := (restrictToSig_classHolds i hv.seedSub x).mpr hx
+  have hright := hsub _ (List.mem_singleton.mpr rfl) x hleft
+  change (restrictToSig i σ).classes b x at hright
+  simp [restrictToSig, hTop, hb] at hright
+
 /-- `extractBotModule o seed` is a valid ⊥-local module. -/
 theorem extractBotModule_valid (o : Ontology) (seed : Sig) :
     ValidBotModule o seed (extractBotModule o seed).1 (extractBotModule o seed).2 :=

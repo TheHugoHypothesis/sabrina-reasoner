@@ -2,6 +2,8 @@
 
 The benchmark compares SABRINA with HermiT 1.4.5.519 and ELK 0.6.0. The role hierarchy audit also runs JFact 5.0.3 and Openllet 2.6.5. Both Java harnesses use OWL API 5.1.20.
 
+For work on exact classification performance, use the [expressive classification benchmark](EXPRESSIVE.md) and its pinned holdout set.
+
 ## Run the suite
 
 From the repository root, with Lean 4.35.0, Python 3, Java 17 or later, Maven, Bash, and curl:

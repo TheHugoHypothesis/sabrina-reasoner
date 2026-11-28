@@ -1,5 +1,6 @@
 import Sabrina.OWL2.SROIQD.Search
 import Sabrina.OWL2.SROIQD.CoreCompleteness
+import Sabrina.OWL2.SROIQD.Termination.SROIQSearch
 import Sabrina.OWL2.DecisionProcedure
 
 /-! Regression tests for the unified SROIQ(D) engine: mixed object + data HasKey
@@ -234,5 +235,22 @@ private def nominalEdgeAnchoredProblem (withClash : Bool) : Problem := {
   match propose p limits with
   | some (.refutation d) => checkConsistency p limits.worlds (.refutation d)
   | _ => false
+
+open Sabrina.OWL2.SROIQD.Termination.BlockedForest in
+private def exactTBoxPriorityCheck : Bool :=
+  let rank : Sabrina.RoleChains.Rank := fun _ => 0
+  let p : Problem := {
+    root := .atom "urn:ex:A"
+    tbox := [⟨.atom "urn:ex:Unrelated", .atom "urn:ex:Other"⟩,
+      ⟨.atom "urn:ex:A", .atom "urn:ex:B"⟩] }
+  match sroiqStep (p := p) (rank := rank) (by decide) (SROIQState.initial rank p) with
+  | some step =>
+    match step.branches with
+    | [next] => (next.forest.labels ⟨0, Nat.zero_lt_succ _⟩).contains (.atom "urn:ex:B")
+    | _ => false
+  | none => false
+
+-- The second inclusion can force B before the first inclusion requires a split.
+#guard exactTBoxPriorityCheck
 
 end SabrinaTests.SROIQD

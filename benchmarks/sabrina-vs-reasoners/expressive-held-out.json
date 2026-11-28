@@ -1,0 +1,26 @@
+[
+  {
+    "id": "ore-5646",
+    "group": "horn-candidate",
+    "input": "corpora/formal-owl-corpus/ontologies/ore2015/ore_ont_5646.ofn",
+    "input_sha256": "3001555c658879cab08b522f14a70962643cfa610805b096f060d7616fc4b457"
+  },
+  {
+    "id": "ore-14931",
+    "group": "mixed",
+    "input": "corpora/formal-owl-corpus/ontologies/ore2015/ore_ont_14931.ofn",
+    "input_sha256": "1b1165d46bcc9412a2a92f4fe2622cc62a2ace45efee4cf0b8652a39e69e5d95"
+  },
+  {
+    "id": "ore-16167",
+    "group": "expressive-tbox",
+    "input": "corpora/formal-owl-corpus/ontologies/ore2015/ore_ont_16167.ofn",
+    "input_sha256": "6616ce30b1db18cc89aed71ac703cce773cb6021d14123d0f79b85115536a603"
+  },
+  {
+    "id": "ore-714",
+    "group": "role-chain",
+    "input": "corpora/formal-owl-corpus/ontologies/ore2015/ore_ont_714.ofn",
+    "input_sha256": "8eec2a0b2d279fd2cf7e5a4b89e96f263b9adef38e142959a1509b2f7cf80c66"
+  }
+]

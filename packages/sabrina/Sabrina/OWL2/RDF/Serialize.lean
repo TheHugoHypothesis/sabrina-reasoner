@@ -1,4 +1,5 @@
 import Std.Data.HashMap
+import Std.Data.HashSet
 import Sabrina.OWL2.RDF.Graph
 
 /-! Native Lean 4 W3C Turtle 1.1 (`renderTurtle`) and RDF/XML 1.1 (`renderRDFXML`)
@@ -109,6 +110,7 @@ private def mergePrefixes (custom : PrefixMap) (triples : List RDFTriple := []) 
 /-- Render an `RDFGraph` as a valid W3C Turtle 1.1 document. -/
 def renderTurtle (g : RDFGraph) : String := Id.run do
   let pfxs := mergePrefixes g.prefixes g.triples
+  let mut predicates : Std.HashMap IRI String := {}
   let mut lines : Array String := #[]
   for (pfx, ns) in pfxs do
     lines := lines.push s!"@prefix {pfx}: <{ns}> ."
@@ -116,7 +118,12 @@ def renderTurtle (g : RDFGraph) : String := Id.run do
     lines := lines.push ""
   for t in g.triples do
     let s := renderTurtleTerm pfxs t.subject
-    let p := renderTurtleIRI pfxs t.predicate
+    let p ← match predicates[t.predicate]? with
+      | some name => pure name
+      | none =>
+        let name := renderTurtleIRI pfxs t.predicate
+        predicates := predicates.insert t.predicate name
+        pure name
     let o := renderTurtleTerm pfxs t.object
     lines := lines.push s!"{s} {p} {o} ."
   return "\n".intercalate lines.toList ++ "\n"
@@ -179,89 +186,100 @@ private def subjectKey : RDFTerm → String
   | .bnode id => "B:" ++ sanitizeBNodeId id
   | .literal lex dt _ => "L:" ++ dt ++ ":" ++ lex
 
+private def xmlSubjectTag : RDFTerm → String
+  | .iri i => s!"  <rdf:Description rdf:about=\"{xmlEscapeAttr i}\">"
+  | .bnode id => s!"  <rdf:Description rdf:nodeID=\"{sanitizeBNodeId id}\">"
+  | .literal .. => "  <rdf:Description>"
+
 /-- Render an `RDFGraph` as a valid W3C RDF/XML 1.1 document. -/
 def renderRDFXML (g : RDFGraph) : String := Id.run do
-  -- 1. Build namespace → prefix mapping covering all predicate IRIs
   let mut nsToPfx : Std.HashMap String String := {}
+  let mut usedPrefixes : Std.HashSet String := {}
   let mut pfxList : Array (String × String) := #[]
   for (pfx, ns) in standardPrefixes do
     nsToPfx := nsToPfx.insert ns pfx
+    usedPrefixes := usedPrefixes.insert pfx
     pfxList := pfxList.push (pfx, ns)
   let usesSWRL := g.triples.any fun t =>
     t.predicate.startsWith swrlNS ||
     match t.object with | .iri u => u.startsWith swrlNS | _ => false
   if usesSWRL && !nsToPfx.contains swrlNS then
     nsToPfx := nsToPfx.insert swrlNS "swrl"
+    usedPrefixes := usedPrefixes.insert "swrl"
     pfxList := pfxList.push ("swrl", swrlNS)
   for (pfx, ns) in g.prefixes do
     if !pfx.isEmpty && isValidNCName pfx && !ns.isEmpty && !nsToPfx.contains ns &&
-        !pfxList.any (fun (p, _) => p == pfx) then
+        !usedPrefixes.contains pfx then
       nsToPfx := nsToPfx.insert ns pfx
+      usedPrefixes := usedPrefixes.insert pfx
       pfxList := pfxList.push (pfx, ns)
+  -- Assign IDs in first-seen order and resolve each predicate QName once.
   let mut nextNs : Nat := 1
+  let mut predicateIds : Std.HashMap IRI Nat := {}
+  let mut predicateTags : Array String := #[]
+  let mut subjectIds : Std.HashMap String Nat := {}
+  let mut subjectTags : Array String := #[]
+  let mut groups : Array (Array (Nat × RDFTerm)) := #[]
   for t in g.triples do
-    let (ns, _) := splitPredicateIRI t.predicate
-    if !nsToPfx.contains ns then
-      let mut pfx := s!"ns{nextNs}"
-      nextNs := nextNs + 1
-      while pfxList.any (fun (p, _) => p == pfx) do
-        pfx := s!"ns{nextNs}"
-        nextNs := nextNs + 1
-      nsToPfx := nsToPfx.insert ns pfx
-      pfxList := pfxList.push (pfx, ns)
-  -- 2. Group triples by subject preserving first-seen order
-  let mut order : Array String := #[]
-  let mut groups : Std.HashMap String (RDFTerm × Array RDFTriple) := {}
-  for t in g.triples do
+    let predicateId ← match predicateIds[t.predicate]? with
+      | some id => pure id
+      | none =>
+        let (ns, loc) := splitPredicateIRI t.predicate
+        let pfx ← match nsToPfx[ns]? with
+          | some pfx => pure pfx
+          | none =>
+            let mut pfx := s!"ns{nextNs}"
+            nextNs := nextNs + 1
+            while usedPrefixes.contains pfx do
+              pfx := s!"ns{nextNs}"
+              nextNs := nextNs + 1
+            nsToPfx := nsToPfx.insert ns pfx
+            usedPrefixes := usedPrefixes.insert pfx
+            pfxList := pfxList.push (pfx, ns)
+            pure pfx
+        let id := predicateTags.size
+        predicateIds := predicateIds.insert t.predicate id
+        predicateTags := predicateTags.push s!"{pfx}:{loc}"
+        pure id
     let key := subjectKey t.subject
-    match groups.get? key with
-    | some _ =>
-      groups := groups.alter key fun
-        | some (s, arr) => some (s, arr.push t)
-        | none => some (t.subject, #[t])
+    match subjectIds[key]? with
+    | some id => groups := groups.modify id (·.push (predicateId, t.object))
     | none =>
-      order := order.push key
-      groups := groups.insert key (t.subject, #[t])
-  -- 3. Emit XML document
+      subjectIds := subjectIds.insert key groups.size
+      subjectTags := subjectTags.push (xmlSubjectTag t.subject)
+      groups := groups.push #[(predicateId, t.object)]
   let mut lines : Array String := #["<?xml version=\"1.0\" encoding=\"UTF-8\"?>"]
   let xmlnsAttrs := pfxList.toList.map fun (pfx, ns) =>
     s!"    xmlns:{pfx}=\"{xmlEscapeAttr ns}\""
   lines := lines.push ("<rdf:RDF\n" ++ "\n".intercalate xmlnsAttrs ++ ">")
-  for key in order do
-    if let some (subj, triples) := groups.get? key then
-      let openTag := match subj with
-        | .iri i => s!"  <rdf:Description rdf:about=\"{xmlEscapeAttr i}\">"
-        | .bnode id => s!"  <rdf:Description rdf:nodeID=\"{sanitizeBNodeId id}\">"
-        | .literal _ _ _ => "  <rdf:Description>"
-      lines := lines.push openTag
-      for t in triples do
-        let (ns, loc) := splitPredicateIRI t.predicate
-        let pfx := nsToPfx.getD ns "ns0"
-        let tag := s!"{pfx}:{loc}"
-        let elemLine := match t.object with
-          | .iri u =>
-            s!"    <{tag} rdf:resource=\"{xmlEscapeAttr u}\"/>"
-          | .bnode id =>
-            s!"    <{tag} rdf:nodeID=\"{sanitizeBNodeId id}\"/>"
-          | .literal lex dt lang? =>
-            if dt == rdfPlainLiteral then
-              let (txt, ltag) := splitPlainLiteral lex
-              if ltag.isEmpty then
-                s!"    <{tag}>{xmlEscapeText txt}</{tag}>"
-              else
-                s!"    <{tag} xml:lang=\"{xmlEscapeAttr ltag}\">{xmlEscapeText txt}</{tag}>"
+  for (openTag, triples) in subjectTags.zip groups do
+    lines := lines.push openTag
+    for (predicateId, object) in triples do
+      let tag := predicateTags[predicateId]!
+      let elemLine := match object with
+        | .iri u =>
+          s!"    <{tag} rdf:resource=\"{xmlEscapeAttr u}\"/>"
+        | .bnode id =>
+          s!"    <{tag} rdf:nodeID=\"{sanitizeBNodeId id}\"/>"
+        | .literal lex dt lang? =>
+          if dt == rdfPlainLiteral then
+            let (txt, ltag) := splitPlainLiteral lex
+            if ltag.isEmpty then
+              s!"    <{tag}>{xmlEscapeText txt}</{tag}>"
             else
-              match lang? with
-              | some l =>
-                if l.isEmpty then s!"    <{tag}>{xmlEscapeText lex}</{tag}>"
-                else s!"    <{tag} xml:lang=\"{xmlEscapeAttr l}\">{xmlEscapeText lex}</{tag}>"
-              | none =>
-                if dt == xsdString then
-                  s!"    <{tag}>{xmlEscapeText lex}</{tag}>"
-                else
-                  s!"    <{tag} rdf:datatype=\"{xmlEscapeAttr dt}\">{xmlEscapeText lex}</{tag}>"
-        lines := lines.push elemLine
-      lines := lines.push "  </rdf:Description>"
+              s!"    <{tag} xml:lang=\"{xmlEscapeAttr ltag}\">{xmlEscapeText txt}</{tag}>"
+          else
+            match lang? with
+            | some l =>
+              if l.isEmpty then s!"    <{tag}>{xmlEscapeText lex}</{tag}>"
+              else s!"    <{tag} xml:lang=\"{xmlEscapeAttr l}\">{xmlEscapeText lex}</{tag}>"
+            | none =>
+              if dt == xsdString then
+                s!"    <{tag}>{xmlEscapeText lex}</{tag}>"
+              else
+                s!"    <{tag} rdf:datatype=\"{xmlEscapeAttr dt}\">{xmlEscapeText lex}</{tag}>"
+      lines := lines.push elemLine
+    lines := lines.push "  </rdf:Description>"
   lines := lines.push "</rdf:RDF>"
   return "\n".intercalate lines.toList ++ "\n"
 

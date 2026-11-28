@@ -31,6 +31,8 @@ The default build checks [Verification.lean](Verification.lean) and builds `sabr
 .lake/build/bin/sabrina-query --explain input.owl --query "SubClassOf(:A :C)"
 ```
 
+Add `--profile-pairs` to file-mode classification to write the residual candidate inventory and left-hand locality checks to standard error. The flag also logs module sizes, bounded search visits, stage times, and verdicts for pairs that reach individual queries.
+
 The reasoner and OWL 2 formalization are in [packages/sabrina](packages/sabrina/README.md). The first-order logic library is in [packages/logic-core](packages/logic-core/README.md). See [CHANGELOG.md](CHANGELOG.md) and [ROADMAP.md](ROADMAP.md) for release history and milestone coverage.
 
 ## Evaluation

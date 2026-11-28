@@ -118,4 +118,15 @@ private def sampleWithAlwaysNonLocal : Ontology :=
   qpFast.moduleFragment == .el &&
   qpFast.fullFragment == .sroiqd
 
+-- 10. The closed left-hand signature contains inferred dependencies and global
+--     constraints while still omitting classes in disconnected components.
+#guard
+  let idx := LocalityIndex.build sampleWithAlwaysNonLocal
+  let (leftModule, sig) := extractBotModuleWithIndex idx sampleWithAlwaysNonLocal
+    (exprSig (.named "ex:A"))
+  let (pairModule, _) := extractBotModuleWithIndex idx sampleWithAlwaysNonLocal
+    (axiomSig (.subClassOf (.named "ex:A") (.named "ex:C")))
+  sig.hasCls "ex:C" && sig.hasCls "ex:GlobalSuper" && !sig.hasCls "ex:P" &&
+    sameAxiomSet leftModule pairModule
+
 end SabrinaTests.FastLocalityTests

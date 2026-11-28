@@ -1,6 +1,8 @@
 import Sabrina.OWL2.FastClassification.EL
 import Sabrina.OWL2.FastCB
 import Sabrina.OWL2.FastLocality
+import Lean.Data.Json
+import Lean.Util.Profile
 
 /-! Parallel runtime classification and realization using checked SROIQ(D) models and locality modules. -/
 
@@ -334,38 +336,55 @@ private def decideCounterWithComponent (p : Problem) (base : SROIQDModel) :
       return .inl fun hp => checkEvidence_sound h (counterWithoutIndividuals_sat hp)
     else none
 
+private def tracePair {α : Type} (pair : Option String) (event : String)
+    (details : Unit → List (String × Lean.Json)) (run : Unit → α) : α :=
+  match pair with
+  | none => run ()
+  | some id =>
+    let fields := (Lean.Json.mkObj (("event", .str event) :: details ())).compress
+    dbgTrace s!"sabrina-pair {id} {fields}" run
+
+private def timePairStage {α : Type} (pair : Option String) (stage : String) (run : Unit → α) : α :=
+  match pair with
+  | none => run ()
+  | some id =>
+    tracePair pair (stage ++ "_start") (fun _ => []) fun _ =>
+      Lean.profileit s!"sabrina-pair-time {id} {stage}"
+        (Lean.profiler.threshold.set (Lean.profiler.set {} true) 0) run
+
 /-- Decide `mod ⊨ a ⊑ b` while also returning the kernel-verified finite countermodel `m`
     whenever satisfiability of `a ∧ ¬b` is certified by `SROIQD.propose` + `checkEvidence`. -/
 private def decideSubWithModel (mod : Ontology) (a b : IRI)
-    (baseModel? : Option SROIQDModel := none) : Option (Bool × Option SROIQDModel) :=
-  let tryFast : Option (Bool × Option SROIQDModel) :=
-    match normalizeWithDefs mod with
-    | some (defs, p) =>
-      match queryToInclusions defs (.subClassOf (.named a) (.named b)) with
-      | some [q] =>
-        let cnt := counterProblem p q
-        if canHarvestStandardModel cnt && checkTableauRolesOkFast cnt then
-          let component? := baseModel?.bind fun base =>
-            if cnt.classAssertions.length < 64 then none else decideCounterWithComponent cnt base
-          match component? with
-          | some (.inl _) => some (true, none)
-          | some (.inr m) => some (false, some m.val)
-          | none =>
-            let limits := Limits.forProblem cnt
-            match propose cnt limits with
-            | some ev =>
-              if cnt.checkSimple && checkEvidence cnt limits.worlds ev then
-                match ev with
-                | .model m => some (false, some m)
-                | .refutation _ => some (true, none)
-              else none
-            | none => none
-        else none
-      | _ => none
-    | none => none
-  match tryFast with
-  | some ans => some ans
-  | none => (decidesSubsumption fastConsistencyCheck mod a b).map (·, none)
+    (baseModel? : Option SROIQDModel := none) (profilePair : Option String := none) :
+    Option (Bool × Option SROIQDModel) := Id.run do
+  let fallback := fun _ : Unit => timePairStage profilePair "fallback" fun _ =>
+    (decidesSubsumption fastConsistencyCheck mod a b).map (·, none)
+  let some (defs, p) := normalizeWithDefs mod | return fallback ()
+  let some [q] := queryToInclusions defs (.subClassOf (.named a) (.named b)) | return fallback ()
+  let cnt := counterProblem p q
+  if !canHarvestStandardModel cnt || !checkTableauRolesOkFast cnt then return fallback ()
+  if let some answer := baseModel?.bind (fun base =>
+      if cnt.classAssertions.length < 64 then none else decideCounterWithComponent cnt base) then
+    return some (match answer with | .inl _ => (true, none) | .inr m => (false, some m.val))
+  let limits := Limits.forProblem cnt
+  let evidence := timePairStage profilePair "bounded" fun _ =>
+    match profilePair with
+    | none => propose cnt limits
+    | some _ =>
+      let (evidence, visits) := proposeWithVisits cnt limits
+      tracePair profilePair "bounded_result" (fun _ =>
+        let kind := match evidence with | none => "unknown" | some e => if e.isModel then "model" else "refutation"
+        [("visits", Lean.toJson visits), ("visit_limit", Lean.toJson limits.visits),
+          ("evidence", .str kind)]) (fun _ => evidence)
+  if let some ev := evidence then
+    if timePairStage profilePair "evidence_check" (fun _ =>
+        cnt.checkSimple && checkEvidence cnt limits.worlds ev) then
+      return some (match ev with | .model m => (false, some m) | .refutation _ => (true, none))
+  -- The hybrid consistency solver would try bounded tableau search again.
+  -- Go straight to the exact decision procedure on admitted inputs.
+  let exact := timePairStage profilePair "exact" fun _ =>
+    (decidesSubsumption SROIQD.Termination.WiderData.decideRealOntology? mod a b).map (·, none)
+  return exact.orElse fallback
 
 /-- Extract per-class possible-subsumer sets from a kernel-verified finite model `m`
     of a valid ⊥-local module `(mod, σ)` (or of the full ontology when `sigClasses = namedClasses`).
@@ -396,7 +415,7 @@ private def summarizeModel (m : SROIQDModel) (sigClasses : List IRI)
     | w0 :: wsRest =>
       let cand0 := worldAtoms[w0.val]!
       let cand := if wsRest.isEmpty then cand0
-        else cand0.filter fun b => wsRest.all fun w => midx.atomSet.contains (b, w)
+        else cand0.filter fun b => wsRest.all (midx.atomSet.lookup b)
       out := out.push (c, cand)
   if namedClassSet.contains thing then
     match m.graph.worlds with
@@ -404,7 +423,7 @@ private def summarizeModel (m : SROIQDModel) (sigClasses : List IRI)
     | w0 :: wsRest =>
       let cand0 := worldAtoms[w0.val]!
       let cand := if wsRest.isEmpty then cand0
-        else cand0.filter fun b => wsRest.all fun w => midx.atomSet.contains (b, w)
+        else cand0.filter fun b => wsRest.all (midx.atomSet.lookup b)
       out := out.push (thing, cand)
   return out.toList
 
@@ -538,20 +557,40 @@ private def queryKPSat (idx : LocalityIndex) (o : Ontology) (namedClassSet : Std
         | some m => (false, summarizeModel m sig.cls namedClassSet)
         | none => (false, [])
 
+private def refutedByLeftModule (satSet : Std.HashSet IRI) (sig : Sig) (a b : IRI) : Bool :=
+  !sig.hasCls b && b != thing && satSet.contains a
+
 private def queryKPSub (idx : LocalityIndex) (o : Ontology) (namedClassSet : Std.HashSet IRI)
-    (baseModel? : Option SROIQDModel) (tctx? : Option TBoxFastCtx) (a b : IRI) :
+    (baseModel? : Option SROIQDModel) (tctx? : Option TBoxFastCtx)
+    (satSet : Std.HashSet IRI) (leftModule : IRI → Ontology × Sig) (a b : IRI)
+    (profilePairs : Bool := false) :
     Option (Bool × List (IRI × List IRI)) :=
-  match tctx?.bind (fun tctx => tryDecideSubViaTBox tctx a b) with
-  | some (true, _) => some (true, [])
-  | some (false, some (comp, sigCls)) => some (false, summarizeModel comp sigCls namedClassSet)
-  | some (false, none) => some (false, [])
-  | none =>
-    let (mod, sig) := extractBotModuleWithIndex idx o (axiomSig (.subClassOf (.named a) (.named b)))
-    (decideSubWithModel mod a b baseModel?).map fun (isSub, m?) =>
-      if isSub then (true, [])
-      else match m? with
-        | some m => (false, summarizeModel m sig.cls namedClassSet)
-        | none => (false, [])
+  let profilePair := if profilePairs then some (Lean.toJson (a, b)).compress else none
+  tracePair profilePair "start" (fun _ => []) fun _ =>
+    let answer :=
+      match tctx?.bind (fun tctx => tryDecideSubViaTBox tctx a b) with
+      | some (true, _) => some (true, [])
+      | some (false, some (comp, sigCls)) => some (false, summarizeModel comp sigCls namedClassSet)
+      | some (false, none) => some (false, [])
+      | none =>
+        let (left, leftSig) := leftModule a
+        let coversRhs := leftSig.hasCls b
+        if refutedByLeftModule satSet leftSig a b then
+          -- The certified bottom extension preserves the witness for a and makes b empty.
+          some (false, [])
+        else
+          let (mod, sig) := if coversRhs || b == thing || b == nothing then (left, leftSig)
+            else extractBotModuleWithIndex idx o (axiomSig (.subClassOf (.named a) (.named b)))
+          let decide := tracePair profilePair "module" (fun _ =>
+            [("axioms", Lean.toJson mod.length)]) fun _ => decideSubWithModel mod a b baseModel? profilePair
+          decide.map fun (isSub, m?) =>
+            if isSub then (true, [])
+            else match m? with
+              | some m => (false, summarizeModel m sig.cls namedClassSet)
+              | none => (false, [])
+    tracePair profilePair "verdict" (fun _ =>
+      let verdict := match answer with | none => "unknown" | some (sub, _) => if sub then "entailed" else "refuted"
+      [("verdict", .str verdict)]) (fun _ => answer)
 
 private def sweepKPSat (satQuery : IRI → Option (Bool × List (IRI × List IRI))) :
     List IRI → KPState → Option KPState
@@ -598,6 +637,33 @@ private theorem lookupBatchAnswer_eq {α β : Type} [BEq α] [LawfulBEq α] (wor
     obtain ⟨_, _, h⟩ := List.mem_map.mp hm
     cases h; rfl
   · rfl
+
+private abbrev KPSubQuery := IRI → IRI → Option (Bool × List (IRI × List IRI))
+
+/-- Share each left-hand module among the queries in the current batch. The thunks
+    skip extraction for pairs answered by the TBox path and keep the cache batch-local. -/
+private def prepareKPSubQuery (idx : LocalityIndex) (o : Ontology)
+    (namedClassSet : Std.HashSet IRI) (baseModel? : Option SROIQDModel)
+    (tctx? : Option TBoxFastCtx) (satSet : Std.HashSet IRI)
+    (pairs : List (IRI × IRI)) (profilePairs : Bool := false) : KPSubQuery :=
+  let load := fun a => Thunk.mk fun _ => extractBotModuleWithIndex idx o (exprSig (.named a))
+  let modules := pairs.map fun (a, _) => (a, load a)
+  fun a b => queryKPSub idx o namedClassSet baseModel? tctx? satSet
+    (fun a => (lookupBatchAnswer load modules a).get) a b profilePairs
+
+private theorem prepareKPSubQuery_eq (idx : LocalityIndex) (o : Ontology)
+    (namedClassSet : Std.HashSet IRI) (baseModel? : Option SROIQDModel)
+    (tctx? : Option TBoxFastCtx) (satSet : Std.HashSet IRI) (pairs : List (IRI × IRI)) :
+    prepareKPSubQuery idx o namedClassSet baseModel? tctx? satSet pairs =
+      prepareKPSubQuery idx o namedClassSet baseModel? tctx? satSet [] := by
+  let load := fun a => Thunk.mk fun _ => extractBotModuleWithIndex idx o (exprSig (.named a))
+  have h := lookupBatchAnswer_eq 1 load (pairs.map Prod.fst)
+  simp only [mapIndependent_eq, List.map_map, Function.comp_def] at h
+  unfold prepareKPSubQuery
+  change (fun a b => queryKPSub idx o namedClassSet baseModel? tctx? satSet
+      (fun a => (lookupBatchAnswer load (List.map (fun p => (p.1, load p.1)) pairs) a).get) a b false) = _
+  rw [h]
+  rfl
 
 private def sweepKPSatBatched (workers chunkSize : Nat)
     (satQuery : IRI → Option (Bool × List (IRI × List IRI))) :
@@ -677,30 +743,32 @@ private theorem verifyKPPairs_append (query : IRI → IRI → Option (Bool × Li
       exact ih _
 
 private def verifyKPPairsBatched (workers chunkSize : Nat)
-    (query : IRI → IRI → Option (Bool × List (IRI × List IRI))) :
+    (prepare : List (IRI × IRI) → KPSubQuery) :
     Nat → List (IRI × IRI) → KPState → Option KPState
-  | 0, pairs, st => verifyKPPairs query pairs st
+  | 0, pairs, st => verifyKPPairs (prepare []) pairs st
   | _ + 1, [], st => some st
   | batches + 1, p :: rest, st => do
     let (batch, pending) := (p :: rest).splitAt chunkSize
     let gaps := batch.filter fun (a, b) => !st.isPairDecided a b
+    let query := prepare gaps
     let pairQuery := fun (p : IRI × IRI) => query p.1 p.2
     let answers := mapIndependent workers (fun p => (p, pairQuery p)) gaps
     let next ← verifyKPPairs (fun a b => lookupBatchAnswer pairQuery answers (a, b)) batch st
-    verifyKPPairsBatched workers chunkSize query batches pending next
+    verifyKPPairsBatched workers chunkSize prepare batches pending next
 
 private theorem verifyKPPairsBatched_eq (workers chunkSize : Nat)
-    (query : IRI → IRI → Option (Bool × List (IRI × List IRI)))
+    (prepare : List (IRI × IRI) → KPSubQuery)
+    (hPrepare : ∀ pairs, prepare pairs = prepare [])
     (batches : Nat) (pairs : List (IRI × IRI)) (st : KPState) :
-    verifyKPPairsBatched workers chunkSize query batches pairs st =
-      verifyKPPairs query pairs st := by
+    verifyKPPairsBatched workers chunkSize prepare batches pairs st =
+      verifyKPPairs (prepare []) pairs st := by
   induction batches generalizing pairs st with
   | zero => rfl
   | succ batches ih =>
     cases pairs with
     | nil => simp [verifyKPPairsBatched, verifyKPPairs]
     | cons p rest =>
-      simp only [verifyKPPairsBatched, List.splitAt_eq, lookupBatchAnswer_eq]
+      simp only [verifyKPPairsBatched, List.splitAt_eq, lookupBatchAnswer_eq, hPrepare]
       conv =>
         rhs
         rw [← List.take_append_drop chunkSize (p :: rest), verifyKPPairs_append]
@@ -709,21 +777,32 @@ private theorem verifyKPPairsBatched_eq (workers chunkSize : Nat)
       exact ih _ _
 
 private def verifyKPPairsParallel (workers : Nat)
-    (query : IRI → IRI → Option (Bool × List (IRI × List IRI)))
+    (prepare : List (IRI × IRI) → KPSubQuery)
     (pairs : List (IRI × IRI)) (st : KPState) : Option KPState :=
-  if workers ≤ 1 then verifyKPPairs query pairs st
+  if workers ≤ 1 then verifyKPPairs (prepare []) pairs st
   else
     let chunkSize := max (workers * 4) 32
-    verifyKPPairsBatched workers chunkSize query ((pairs.length + chunkSize - 1) / chunkSize) pairs st
+    verifyKPPairsBatched workers chunkSize prepare ((pairs.length + chunkSize - 1) / chunkSize) pairs st
 
 private theorem verifyKPPairsParallel_eq (workers : Nat)
-    (query : IRI → IRI → Option (Bool × List (IRI × List IRI)))
+    (prepare : List (IRI × IRI) → KPSubQuery)
+    (hPrepare : ∀ pairs, prepare pairs = prepare [])
     (pairs : List (IRI × IRI)) (st : KPState) :
-    verifyKPPairsParallel workers query pairs st = verifyKPPairs query pairs st := by
+    verifyKPPairsParallel workers prepare pairs st = verifyKPPairs (prepare []) pairs st := by
   unfold verifyKPPairsParallel
   split
   · rfl
-  · exact verifyKPPairsBatched_eq ..
+  · exact verifyKPPairsBatched_eq _ _ _ hPrepare _ _ _
+
+private theorem verifyKPPrepared_workers_eq (workers : Nat) (idx : LocalityIndex) (o : Ontology)
+    (namedClassSet : Std.HashSet IRI) (baseModel? : Option SROIQDModel)
+    (tctx? : Option TBoxFastCtx) (satSet : Std.HashSet IRI)
+    (pairs : List (IRI × IRI)) (st : KPState) :
+    verifyKPPairsParallel workers (prepareKPSubQuery idx o namedClassSet baseModel? tctx? satSet)
+        pairs st =
+      verifyKPPairs (prepareKPSubQuery idx o namedClassSet baseModel? tctx? satSet []) pairs st :=
+  verifyKPPairsParallel_eq workers _ (prepareKPSubQuery_eq idx o namedClassSet baseModel? tctx? satSet)
+    pairs st
 
 /-- Build the `ClassHierarchy` from the finalized `KPState` in `O(|C| · deg²)` without
     scanning `|C|²` pairs. -/
@@ -859,8 +938,28 @@ private def seedDeclarationWitnesses (o : Ontology) (idx : LocalityIndex)
     return st.mergeSummary (fresh.map fun c => (c, [c]))
   return st
 
+private def profileKPLocality (idx : LocalityIndex) (o : Ontology) (satSet : Std.HashSet IRI)
+    (pairs : List (IRI × IRI)) (finish : Unit → Option ClassHierarchy) : Option ClassHierarchy :=
+  let (modules, eligible, lines) := pairs.foldl
+    (init := (({} : Std.HashMap IRI (Nat × Sig)), 0, (#[] : Array Lean.Json)))
+    fun (modules, eligible, lines) (a, b) =>
+      let ((axioms, sig), modules) := match modules[a]? with
+        | some summary => (summary, modules)
+        | none =>
+          let (m, sig) := extractBotModuleWithIndex idx o (exprSig (.named a))
+          let summary := (m.length, sig)
+          (summary, modules.insert a summary)
+      let refuted := refutedByLeftModule satSet sig a b
+      let entry := Lean.Json.mkObj
+        [("lhs", Lean.toJson a), ("rhs", Lean.toJson b), ("module_axioms", Lean.toJson axioms),
+         ("lhs_satisfiable", Lean.toJson (satSet.contains a)), ("rhs_in_signature", Lean.toJson (sig.hasCls b)),
+         ("locality_refutes", Lean.toJson refuted)]
+      (modules, eligible + if refuted then 1 else 0, lines.push entry)
+  dbgTrace (s!"sabrina-pair-locality-summary {pairs.length} {modules.size} {eligible}\n" ++
+    String.intercalate "\n" (lines.toList.map fun line => "sabrina-pair-locality " ++ line.compress)) finish
+
 private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
-    (numWorkers : Nat) (initModel? : Option SROIQDModel) : Option ClassHierarchy :=
+    (numWorkers : Nat) (initModel? : Option SROIQDModel) (profilePairs : Bool) : Option ClassHierarchy :=
   let idx := LocalityIndex.build o
   let consistent? : Option Bool :=
     if initModel?.isSome then some true
@@ -892,9 +991,14 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       (sweepKPSatParallel numWorkers
           (queryKPSat idx o namedClassSet initModel? tctx?) satOrder stSeeded).bind fun st1 =>
         let cands := collectKPCandidates namedClasses st1
-        (verifyKPPairsParallel numWorkers
-            (queryKPSub idx o namedClassSet initModel? tctx?) cands st1).map fun st2 =>
-          buildHierarchyFromKP namedClasses st2
+        let finish := fun _ : Unit =>
+          (verifyKPPairsParallel numWorkers
+              (fun pairs => prepareKPSubQuery idx o namedClassSet initModel? tctx? st1.satSet pairs profilePairs)
+              cands st1).map (buildHierarchyFromKP namedClasses)
+        if profilePairs then
+          dbgTrace s!"sabrina-pair-inventory {cands.length}" fun _ =>
+            profileKPLocality idx o st1.satSet cands finish
+        else finish ()
 
 private def collectOutputClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (auxiliaryClass? : Option IRI) : List IRI :=
@@ -915,7 +1019,7 @@ private def collectOutputClasses (o : Ontology) (decls : List FunctionalSyntax.E
 def classifyOntologyFastWithModelRuntime (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl := [])
     (numWorkers : Nat := 8) (initModel? : Option SROIQDModel := none)
-    (auxiliaryClass? : Option IRI := none) :
+    (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false) :
     Option ClassHierarchy :=
   let namedClasses := collectOutputClasses o decls auxiliaryClass?
   let fp := profileOntology o
@@ -925,7 +1029,7 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       | none =>
         if o.length > 10000 then none
         else (proposeVerifiedModel o).map Prod.fst
-    classifyEnhancedRuntimeCore o namedClasses numWorkers m0?
+    classifyEnhancedRuntimeCore o namedClasses numWorkers m0? profilePairs
   if fp.leastFragment == .el then
     match normalizeEL o with
     | some elAxs =>
@@ -946,9 +1050,9 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     else enhanced ()
 
 def classifyOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
-    (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none) :
+    (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false) :
     Option ClassHierarchy :=
-  classifyOntologyFastWithModelRuntime o decls numWorkers none auxiliaryClass?
+  classifyOntologyFastWithModelRuntime o decls numWorkers none auxiliaryClass? profilePairs
 
 theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl)
@@ -957,12 +1061,12 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     classifyOntologyFastRuntime o decls workers auxiliaryClass? =
       classifyOntologyFastRuntime o decls 1 auxiliaryClass? := by
   simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime,
-    classifyEnhancedRuntimeCore, beq_iff_eq, h, ↓reduceIte,
+    classifyEnhancedRuntimeCore, beq_iff_eq, h, Bool.false_eq_true, ↓reduceIte,
     FastCB.classifyFastCB_workers_eq,
     FastCB.runFastCBWithPartialModel_workers_eq,
     seedDeclarationWitnesses, FastCB.checkCBCanonicalModel_workers_eq,
     seedKPFromBatchModels, checkComponentBatches, mapIndependent_eq,
-    sweepKPSatParallel_eq, verifyKPPairsParallel_eq]
+    sweepKPSatParallel_eq, verifyKPPrepared_workers_eq]
 
 /-- Result of deterministic monotone positive ABox forward chaining:
     every type, object edge, and data value recorded is provably entailed by `o`. -/

@@ -1,3 +1,5 @@
+import Std.Data.HashMap
+import Sabrina.OWL2.SROIQD.ConceptHash
 import Sabrina.OWL2.SROIQD.Termination.SROIQOps
 import Sabrina.OWL2.DecisionProcedure
 
@@ -12,7 +14,7 @@ namespace Sabrina.OWL2.SROIQD.Termination
 
 open Sabrina.ALC (OrientedRole converse)
 open Sabrina.OWL2.Datatypes (datatypeMap)
-open Sabrina.RoleChains (Rank)
+open Sabrina.RoleChains (PathRegex Rank)
 open Sabrina.RoleChains.TransitivePaths (converse_converse)
 
 namespace BlockedForest
@@ -898,8 +900,31 @@ private def inspectKeyMerge {rank : Rank} {p : Problem} (s : SROIQState rank p) 
 
 /-! ### 5. Local enrichment rules (labels, TBox, rules, reflexivity, guards) -/
 
+private abbrev RoleLanguageLookup (rank : Rank) (p : Problem) :=
+  { lookup : OrientedRole → PathRegex // lookup = roleLanguage rank p }
+
+/-- Share lazy compilations for universal restrictions in the problem closure. -/
+private def buildRoleLanguageLookup (rank : Rank) (p : Problem) : RoleLanguageLookup rank p := by
+  let roles := ((sroiqClos p).filterMap fun
+    | .all r _ => some r
+    | _ => none).eraseDups
+  let entries := roles.map fun r => (r, Thunk.mk fun _ => roleLanguage rank p r)
+  refine ⟨fun r => match entries.lookup r with
+    | some cached => cached.get
+    | none => roleLanguage rank p r, ?_⟩
+  funext r
+  split
+  · rename_i cached hit
+    obtain ⟨_, _, eqEntries, _⟩ := List.lookup_eq_some_iff.mp hit
+    have mem : (r, cached) ∈ entries := by simp [eqEntries]
+    obtain ⟨role, _, eqEntry⟩ := List.mem_map.mp mem
+    have hr := congrArg Prod.fst eqEntry
+    have hc := congrArg Prod.snd eqEntry
+    exact (congrArg Thunk.get hc).symm.trans (congrArg (roleLanguage rank p) hr)
+  · rfl
+
 private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
-    (s : SROIQState rank p) :
+    (s : SROIQState rank p) (languages : RoleLanguageLookup rank p) :
     Inspection rank p s (
       (∀ x, s.forest.reblock.Unblocked x → ∀ a c, .conj a c ∈ s.forest.labels x →
         a ∈ s.forest.labels x ∧ c ∈ s.forest.labels x) ∧
@@ -989,18 +1014,22 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
         (inspectMatch (P := fun q => (⟨roleLanguage rank p q.1, q.2⟩ : Guard) ∈ b.guardLabels x)
           (b.labels x) (fun | .all r c => some (r, c) | _ => none) fun d hd q hq =>
           have hd' : .all q.1 q.2 ∈ b.labels x := by cases d <;> cases hq; exact hd
-          let g : Guard := ⟨roleLanguage rank p q.1, q.2⟩
+          let g : Guard := ⟨languages.val q.1, q.2⟩
+          have hgEq : g = ⟨roleLanguage rank p q.1, q.2⟩ :=
+            congrArg (fun lookup => (⟨lookup q.1, q.2⟩ : Guard)) languages.property
           if hg : (b.guardLabels x).contains g then
-            .done (List.contains_iff_mem.mp hg)
+            .done (hgEq ▸ List.contains_iff_mem.mp hg)
           else
-            have hgIn : g ∈ sroiqGuards rank p := sroiq_initial_guard_mem (s.within.labels x hd')
+            have hgIn : g ∈ sroiqGuards rank p :=
+              hgEq.symm ▸ sroiq_initial_guard_mem (s.within.labels x hd')
             let next := stateAddGuard s x g hgIn
             .step {
               branches := [next]
               sound := fun i hm env hreal =>
                 ⟨next, List.mem_cons_self .., env,
                   addGuard_realizes hreal
-                    (initial_guard_sound (p.sroiqdInput hsroiqd).regular hm (hreal.labels x (.all q.1 q.2) hd'))⟩
+                    (hgEq.symm ▸ initial_guard_sound (p.sroiqdInput hsroiqd).regular hm
+                      (hreal.labels x (.all q.1 q.2) hd'))⟩
               strict := fun b' hb' => by
                 obtain rfl := List.mem_singleton.mp hb'
                 exact .addGuard x g hgIn (fun h => hg (List.contains_iff_mem.mpr h)) rfl }).mapDone
@@ -1074,29 +1103,85 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
   (((pConj.andThen fun _ => pDisj).andThen fun _ => pAll).andThen fun _ => pSelf).andThen
     (fun _ => pMaxQual) |>.mapDone fun ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ => ⟨h1, h2, h3, h4, h5⟩
 
-private def inspectTBox {rank : Rank} {p : Problem} (s : SROIQState rank p) :
+private def forceTBoxLabel {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (x : s.forest.Node) (q : Inclusion) (hq : q ∈ p.tbox)
+    (hsub : q.sub.dual ∉ s.forest.labels x) (hsup : q.sup ∉ s.forest.labels x) :
+    Option (ExplainedStep rank p s) :=
+  let labels := s.forest.labels x
+  have ⟨hc1, hc2⟩ := tbox_mem_sroiqClos hq
+  if hNotSup : labels.contains q.sup.dual then
+    some (addLabelStep s x q.sub.dual hc1 hsub
+      [q.sup.dual] (fun _ h => (List.mem_singleton.mp h).symm ▸ List.contains_iff_mem.mp hNotSup)
+      (fun i hm y hp => (holds_dual i y q.sub).mpr fun sub =>
+        (holds_dual i y q.sup).mp (hp _ (by simp)) (hm.tbox q hq y sub)))
+  else if let some support := q.sub.triggeringPremises labels.contains then
+    some (addLabelStep s x q.sup hc2 hsup
+      support.val (fun c hc => List.contains_iff_mem.mp (support.property.1 c hc))
+      (fun i hm y hp => hm.tbox q hq y (support.property.2 i y hp)))
+  else none
+
+private local instance : Hashable Concept := ⟨hashConcept⟩
+private structure ForcedTBoxIndex (p : Problem) where
+  unconditional : List { q : Inclusion // q ∈ p.tbox } := []
+  byLabel : Std.HashMap Concept (List { q : Inclusion // q ∈ p.tbox }) := {}
+
+-- Index direct and absorbable antecedents and negated consequents. Every
+-- candidate still needs label membership proofs before it can force a step.
+private def buildForcedTBoxIndex (p : Problem) : ForcedTBoxIndex p := Id.run do
+  let mut idx : ForcedTBoxIndex p := {}
+  for entry in p.tbox.attach do
+    let q := entry.val
+    let premises := q.sub.absorptionPremises
+    if premises == some [] then
+      idx := {idx with unconditional := entry :: idx.unconditional}
+    let triggers := q.sub :: q.sup.dual :: ((premises.bind List.head?).toList)
+    for c in triggers.eraseDups do
+      idx := {idx with byLabel := idx.byLabel.insert c (entry :: idx.byLabel.getD c [])}
+  return idx
+
+private def inspectForcedTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (unblocked : Vector Bool (s.forest.size + 1)) (idx : ForcedTBoxIndex p) :
+    Option (ExplainedStep rank p s) := Id.run do
+  let b := s.forest
+  for x in List.finRange (b.size + 1) do
+    if unblocked[x.val] then
+      let labels := b.labels x
+      let force (entry : { q : Inclusion // q ∈ p.tbox }) : Option (ExplainedStep rank p s) :=
+        let ⟨q, hq⟩ := entry
+        if hsub : labels.contains q.sub.dual then none
+        else if hsup : labels.contains q.sup then none
+        else
+          forceTBoxLabel s x q hq (fun h => hsub (List.contains_iff_mem.mpr h))
+            (fun h => hsup (List.contains_iff_mem.mpr h))
+      if let some step := idx.unconditional.findSome? force then return some step
+      for label in labels do
+        if let some step := (idx.byLabel.getD label []).findSome? force then return some step
+  return none
+
+private def inspectTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (forced : ForcedTBoxIndex p) :
     Inspection rank p s (∀ q ∈ p.tbox, ∀ x, s.forest.reblock.Unblocked x →
       q.sub.dual ∈ s.forest.labels x ∨ q.sup ∈ s.forest.labels x) :=
   let b := s.forest
-  inspectList p.tbox fun q hq =>
+  let blocked := b.reblock
+  let unblocked := Vector.ofFn fun (x : b.Node) =>
+    (blocked.blockedBy x).isNone && !(b.ancestors x).any (fun a => (blocked.blockedBy a).isSome)
+  let inspect := inspectList (P := fun q => ∀ x, b.reblock.Unblocked x →
+      q.sub.dual ∈ b.labels x ∨ q.sup ∈ b.labels x) p.tbox fun q hq =>
     inspectNodes fun x =>
-      if hux : b.isUnblockedBool x then
-        if h1 : (b.labels x).contains q.sub.dual then
+      let labels := b.labels x
+      if hux : unblocked[x.val] then
+        if h1 : labels.contains q.sub.dual then
           .done fun _ => .inl (List.contains_iff_mem.mp h1)
-        else if h2 : (b.labels x).contains q.sup then
+        else if h2 : labels.contains q.sup then
           .done fun _ => .inr (List.contains_iff_mem.mp h2)
         else
-          have ⟨hc1, hc2⟩ := tbox_mem_sroiqClos hq
-          if hNotSup : (b.labels x).contains q.sup.dual then
-            .step (addLabelStep s x q.sub.dual hc1 (fun hm => h1 (List.contains_iff_mem.mpr hm))
-              [q.sup.dual] (fun _ h => (List.mem_singleton.mp h).symm ▸ List.contains_iff_mem.mp hNotSup)
-              (fun i hm y hp => (holds_dual i y q.sub).mpr fun sub =>
-                (holds_dual i y q.sup).mp (hp _ (by simp)) (hm.tbox q hq y sub)))
-          else if let some support := q.sub.triggeringPremises (b.labels x).contains then
-            .step (addLabelStep s x q.sup hc2 (fun hm => h2 (List.contains_iff_mem.mpr hm))
-              support.val (fun c hc => List.contains_iff_mem.mp (support.property.1 c hc))
-              (fun i hm y hp => hm.tbox q hq y (support.property.2 i y hp)))
+          let hsub := fun hm => h1 (List.contains_iff_mem.mpr hm)
+          let hsup := fun hm => h2 (List.contains_iff_mem.mpr hm)
+          if let some step := forceTBoxLabel s x q hq hsub hsup then
+            .step step
           else
+            have ⟨hc1, hc2⟩ := tbox_mem_sroiqClos hq
             let s1 := stateAddLabel s x q.sub.dual hc1
             let s2 := stateAddLabel s x q.sup hc2
             .step {
@@ -1108,12 +1193,20 @@ private def inspectTBox {rank : Rank} {p : Problem} (s : SROIQState rank p) :
                 · exact ⟨s1, List.mem_cons_self .., env, addLabel_realizes hreal hdual⟩
               strict := fun b' hb' => by
                 rcases List.mem_cons.mp hb' with rfl | hb'
-                · exact .addLabel x q.sub.dual hc1 (fun h => h1 (List.contains_iff_mem.mpr h)) rfl
+                · exact .addLabel x q.sub.dual hc1 hsub rfl
                 · obtain rfl := List.mem_singleton.mp hb'
-                  exact .addLabel x q.sup hc2 (fun h => h2 (List.contains_iff_mem.mpr h)) rfl
+                  exact .addLabel x q.sup hc2 hsup rfl
               localRule := some (.gci x.val q hq) }
       else
-        .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+        .done fun hu => (hux (by
+          rw [Vector.getElem_ofFn]
+          exact isUnblockedBool_iff.mpr hu)).elim
+  -- Only scan for additional forced labels when the ordinary sweep would split.
+  match inspect with
+  | .step t =>
+    if t.branches.length == 2 then .step ((inspectForcedTBox s unblocked forced).getD t)
+    else .step t
+  | .done done => .done done
 
 private def inspectRules {rank : Rank} {p : Problem} (s : SROIQState rank p) :
     Inspection rank p s (∀ q ∈ p.rules, ∀ x y, s.forest.Edge q.1 x y → s.forest.Edge q.2 x y) :=
@@ -1795,15 +1888,16 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
 
 private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
-    (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) :
+    (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
+    (languages : RoleLanguageLookup rank p) :
     Inspection rank p s (s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p) :=
   let all :=
     (((((((((((inspectClash hsroiqd s rootResult).andThen fun _ => inspectNomPos s).andThen
       fun _ => inspectKeyCls s).andThen
       fun _ => inspectKeyObjSplit s).andThen
       fun _ => inspectKeyMerge s).andThen
-      fun _ => inspectLabels hsroiqd s).andThen
-      fun _ => inspectTBox s).andThen
+      fun _ => inspectLabels hsroiqd s languages).andThen
+      fun _ => inspectTBox s forced).andThen
       fun _ => inspectRules s).andThen
       fun _ => inspectReflexive s).andThen
       fun _ => inspectGuardSteps s).andThen
@@ -1858,9 +1952,10 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
 
 private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
-    (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) :
+    (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
+    (languages : RoleLanguageLookup rank p) :
     Option (ExplainedStep rank p s) :=
-  match sroiqSweep hsroiqd s rootResult with
+  match sroiqSweep hsroiqd s rootResult forced languages with
   | .step t => some t
   | .done _ => none
 
@@ -1869,20 +1964,26 @@ forest is clash-free and fully saturated; otherwise emits a sound, strictly
 progressing branching transition. -/
 def sroiqStep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) : Option (SROIQCheckedStep rank p s) :=
-  (sroiqStepWith hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩).map
+  (sroiqStepWith hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ (buildForcedTBoxIndex p)
+    ⟨roleLanguage rank p, rfl⟩).map
     (·.toSROIQCheckedStep)
 
 private theorem sroiqStepWith_eq {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
-    (s : SROIQState rank p) (result : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) :
-    (sroiqStepWith hsroiqd s result).map (·.toSROIQCheckedStep) = sroiqStep hsroiqd s :=
-  congrArg (fun ans => (sroiqStepWith hsroiqd s ans).map (·.toSROIQCheckedStep))
-    (Subtype.ext result.property)
+    (s : SROIQState rank p) (result : {r // r = solveDataCSP (s.forest.rootDataCSP p)})
+    (languages : RoleLanguageLookup rank p) :
+    (sroiqStepWith hsroiqd s result (buildForcedTBoxIndex p) languages).map (·.toSROIQCheckedStep) =
+      sroiqStep hsroiqd s := by
+  have hLanguage : languages = ⟨roleLanguage rank p, rfl⟩ := Subtype.ext languages.property
+  unfold sroiqStep
+  rw [hLanguage, show result = ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ from
+    Subtype.ext result.property]
 
 theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
     {s : SROIQState rank p} (h : sroiqStep hsroiqd s = none) :
     s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p := by
   unfold sroiqStep sroiqStepWith at h
-  cases hs : sroiqSweep hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ with
+  cases hs : sroiqSweep hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩
+      (buildForcedTBoxIndex p) ⟨roleLanguage rank p, rfl⟩ with
   | step t => rw [hs] at h; cases h
   | done hd => exact hd
 
@@ -2007,6 +2108,8 @@ def decideSROIQDAccessible {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD ran
   let A := { state : SROIQState rank p // Acc (SROIQFollows hsroiqd) state }
   let less : A → A → Prop := InvImage (SROIQFollows hsroiqd) Subtype.val
   let wf : WellFounded less := ⟨fun a => InvImage.accessible Subtype.val a.property⟩
+  let forced := buildForcedTBoxIndex p
+  let languages := buildRoleLanguageLookup rank p
   let run (state : A)
       (visit : ∀ next, less next state → Option RootDataMemo → Nat →
         SROIQVerdict next.val × Option (NodeClash p))
@@ -2017,17 +2120,17 @@ def decideSROIQDAccessible {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD ran
     let saved := solveRootData problem memo
     let result : {r // r = solveDataCSP problem} :=
       ⟨saved.val.result, saved.val.correct.trans (congrArg solveDataCSP saved.property)⟩
-    match h : sroiqStepWith hsroiqd current result with
+    match h : sroiqStepWith hsroiqd current result forced languages with
 
     | none =>
-      let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result).symm.trans
+      let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result languages).symm.trans
         (congrArg (Option.map (·.toSROIQCheckedStep)) h))
       (.sat ⟨current.forest.reblock, complete.1, complete.2⟩, none)
     | some t =>
       let step := t.toSROIQCheckedStep
       match checkBranches step
         (fun next hn =>
-          have hstep := (sroiqStepWith_eq hsroiqd current result).symm.trans
+          have hstep := (sroiqStepWith_eq hsroiqd current result languages).symm.trans
             (congrArg (Option.map (·.toSROIQCheckedStep)) h)
           have smaller : SROIQFollows hsroiqd next state.val :=
             hcurrent ▸ SROIQFollows.child hstep hn

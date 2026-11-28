@@ -1,7 +1,9 @@
 import Std.Data.HashSet
 import Std.Data.HashMap
 import Std.Data.DHashMap
+import Sabrina.OWL2.PackedIndex
 import Sabrina.OWL2.SROIQD.Branch
+import Sabrina.OWL2.SROIQD.ConceptHash
 
 /-! Unified SROIQ(D) tableau transitions, mixed object+data HasKey merging,
     data property hierarchy & disjointness, datatype-range clash closure,
@@ -131,32 +133,6 @@ private def indKey : Individual → String × String
   | .named a => ("", a)
   | .anonymous d l => (d, l)
 
-private def hashDataRange : DataRange → UInt64
-  | .datatype s => mixHash 1 (hash s)
-  | .complement d => mixHash 2 (hashDataRange d)
-  | .intersection a b => mixHash 3 (mixHash (hashDataRange a) (hashDataRange b))
-  | .union a b => mixHash 4 (mixHash (hashDataRange a) (hashDataRange b))
-  | .oneOf ls => mixHash 5 (ls.foldl (fun h l => mixHash h (mixHash (hash l.lexical) (hash l.datatype))) 7)
-  | .restriction t fs => mixHash 6 (mixHash (hash t) (fs.foldl (fun h f => mixHash h (mixHash (hash f.name) (hash f.bound.lexical))) 11))
-
-private def hashConcept : Concept → UInt64
-  | .top => 1
-  | .bottom => 2
-  | .lit s b => mixHash 3 (mixHash (hash s) (hash b))
-  | .nom a b => mixHash 4 (mixHash (hash (indKey a)) (hash b))
-  | .self r b => mixHash 5 (mixHash (hash r) (hash b))
-  | .conj a b => mixHash 6 (mixHash (hashConcept a) (hashConcept b))
-  | .disj a b => mixHash 7 (mixHash (hashConcept a) (hashConcept b))
-  | .some r c => mixHash 8 (mixHash (hash r) (hashConcept c))
-  | .all r c => mixHash 9 (mixHash (hash r) (hashConcept c))
-  | .min n r c => mixHash 10 (mixHash (hash n) (mixHash (hash r) (hashConcept c)))
-  | .max n r c => mixHash 11 (mixHash (hash n) (mixHash (hash r) (hashConcept c)))
-  | .dataSome r d => mixHash 12 (mixHash (hash r) (hashDataRange d))
-  | .dataAll r d => mixHash 13 (mixHash (hash r) (hashDataRange d))
-  | .dataValue r l b => mixHash 14 (mixHash (hash r) (mixHash (hash l.lexical) (mixHash (hash l.datatype) (hash b))))
-  | .dataMin n r d => mixHash 15 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
-  | .dataMax n r d => mixHash 16 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
-
 private local instance : Hashable DataRange := ⟨hashDataRange⟩
 private local instance : Hashable Concept := ⟨hashConcept⟩
 private local instance : LawfulHashable DataRange := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
@@ -176,25 +152,26 @@ private theorem holdsOriented_of_edge_mem {s : Branch} {i : Interpretation datat
   · exact hs.edges rn y x h
 
 private structure LabelStore (labels : List (Nat × Concept)) where
-  map : Std.HashSet (Nat × Concept)
-  sound : ∀ xc, map.contains xc = true → xc ∈ labels
+  map : PackedIndex Nat Concept
+  sound : ∀ xc : Nat × Concept, map.containsAt xc.1 xc.2 = true → xc ∈ labels
 
 private def LabelStore.addAll {labels : List (Nat × Concept)}
-    (init : Std.HashSet (Nat × Concept))
-    (hinit : ∀ y, init.contains y = true → y ∈ labels) :
+    (init : PackedIndex Nat Concept)
+    (hinit : ∀ y : Nat × Concept, init.containsAt y.1 y.2 = true → y ∈ labels) :
     (rem : List (Nat × Concept)) → (∀ x ∈ rem, x ∈ labels) → LabelStore labels
   | [], _ => ⟨init, hinit⟩
   | x :: xs, hsub =>
-    LabelStore.addAll (init.insert x)
+    LabelStore.addAll (init.insert x.1 x.2)
       (fun y hy => by
-        rw [Std.HashSet.contains_insert] at hy
+        rw [PackedIndex.contains_insert] at hy
         rcases Bool.or_eq_true_iff.mp hy with heq | hmem
-        · exact (beq_iff_eq.mp heq) ▸ hsub x (List.mem_cons_self ..)
+        · have hxy : y = x := beq_iff_eq.mp (show (y == x) = true from heq)
+          exact hxy ▸ hsub x (List.mem_cons_self ..)
         · exact hinit y hmem)
       xs (fun z hz => hsub z (List.mem_cons_of_mem _ hz))
 
 private def LabelStore.build (labels : List (Nat × Concept)) : LabelStore labels :=
-  LabelStore.addAll (Std.HashSet.emptyWithCapacity labels.length)
+  LabelStore.addAll (PackedIndex.empty labels.length)
     (fun _ h => by simp at h) labels (fun _ hx => hx)
 
 private def LabelStore.extend {oldLabels newLabels : List (Nat × Concept)}
@@ -203,9 +180,15 @@ private def LabelStore.extend {oldLabels newLabels : List (Nat × Concept)}
     (hAdded : ∀ xc ∈ added, xc ∈ newLabels) : LabelStore newLabels :=
   LabelStore.addAll st.map (fun y hy => hOld y (st.sound y hy)) added hAdded
 
+private def LabelStore.extendSuffix {oldLabels newLabels : List (Nat × Concept)}
+    (st : LabelStore oldLabels) (h : oldLabels <:+ newLabels) : LabelStore newLabels :=
+  let added := newLabels.take (newLabels.length - oldLabels.length)
+  st.extend added (fun _ hx => h.subset hx)
+    (fun _ hx => List.mem_of_mem_take hx)
+
 private def LabelStore.mem? {labels : List (Nat × Concept)} (st : LabelStore labels)
     (xc : Nat × Concept) : Option (PLift (xc ∈ labels)) :=
-  if h : st.map.contains xc then some ⟨st.sound xc h⟩ else none
+  if h : st.map.containsAt xc.1 xc.2 then some ⟨st.sound xc h⟩ else none
 
 private def LabelStore.knownProof {s : Branch} (st : LabelStore s.labels) (x : Nat) :
     (c : Concept) → Option (PLift (∀ (i : Interpretation datatypeMap) (env : Nat → i.Object), s.Realizes i env → holds i (env x) c))
@@ -215,7 +198,12 @@ private def LabelStore.knownProof {s : Branch} (st : LabelStore s.labels) (x : N
 private def LabelStore.fastKnown {labels : List (Nat × Concept)} (st : LabelStore labels) (x : Nat) :
     Concept → Bool
   | .top => true
-  | c => st.map.contains (x, c)
+  | c => st.map.containsAt x c
+
+private def LabelStore.knownNodes {labels : List (Nat × Concept)} (st : LabelStore labels) :
+    Concept → Nat → Bool
+  | .top => fun _ => true
+  | c => st.map.lookup c
 
 private structure EdgeIndex (edges : List (IRI × Nat × Nat)) where
   edgeMap : Std.DHashMap (IRI × Nat × Nat) (fun e => PLift (e ∈ edges))
@@ -277,8 +265,11 @@ private structure BranchIndex (s : Branch) where
   dataCardLabels : List (Nat × Concept)
   hasSelfLabel : Bool
 
-private def buildBranchIndexWith (s : Branch) (edgeIdx? : Option (EdgeIndex s.edges) := none) : BranchIndex s := Id.run do
-  let labels := LabelStore.build s.labels
+private def buildBranchIndexWith (s : Branch) (edgeIdx? : Option (EdgeIndex s.edges) := none)
+    (labelIdx? : Option (LabelStore s.labels) := none) : BranchIndex s := Id.run do
+  let labels := match labelIdx? with
+    | some labels => labels
+    | none => LabelStore.build s.labels
   let mut nodeSet : Std.HashSet Nat := {}
   let mut nodeArr : Array Nat := #[]
   let mut seenLabel : Std.HashSet (Nat × Concept) := {}
@@ -1239,24 +1230,32 @@ private def collectConjLeaves (c : Concept) :
   | .top => []
   | other => [⟨other, fun _ _ h => h⟩]
 
+private abbrev LabelStep (p : Problem) (s : Branch) :=
+  { t : Transition p s // ∀ b ∈ t.branches, b.edges = s.edges ∧ s.labels <:+ b.labels }
+
 private def addManySame {p : Problem} {s : Branch}
     (items : List { xc : Nat × Concept // ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
       p.Models i → s.Realizes i env → holds i (env xc.1) xc.2 }) :
-    { t : Transition p s // ∀ b ∈ t.branches, b.edges = s.edges } :=
+    LabelStep p s :=
   ⟨addMany items, fun b hb => by
     simp only [addMany, deterministic, List.mem_singleton] at hb
-    subst hb; rfl⟩
+    subst hb
+    exact ⟨rfl, ⟨_, rfl⟩⟩⟩
 
 private def selectSame {p : Problem} {s : Branch} (x : Nat) (a b : Concept)
     (h : ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
       p.Models i → s.Realizes i env → holds i (env x) a ∨ holds i (env x) b) :
-    { t : Transition p s // ∀ u ∈ t.branches, u.edges = s.edges } :=
+    LabelStep p s :=
   ⟨select x a b h, fun u hu => by
     simp only [select, List.mem_cons, List.not_mem_nil, or_false] at hu
-    rcases hu with rfl | rfl <;> exact Branch.add_edges_eq ..⟩
+    rcases hu with rfl | rfl <;> constructor
+    · exact Branch.add_edges_eq ..
+    · unfold Branch.add; split <;> simp
+    · exact Branch.add_edges_eq ..
+    · unfold Branch.add; split <;> simp⟩
 
 private def localLabels (p : Problem) (s : Branch) (idx : BranchIndex s) :
-    Option { t : Transition p s // ∀ b ∈ t.branches, b.edges = s.edges } := Id.run do
+    Option (LabelStep p s) := Id.run do
   let mut added : Std.HashSet (Nat × Concept) := {}
   let mut items : List { xc : Nat × Concept // ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
       p.Models i → s.Realizes i env → holds i (env xc.1) xc.2 } := []
@@ -1278,7 +1277,7 @@ private def localLabels (p : Problem) (s : Branch) (idx : BranchIndex s) :
 
 private def deterministicGCI (p : Problem) (st : StaticIndex p) (s : Branch) (idx : BranchIndex s)
     (absorb : Bool := false) :
-    Option { t : Transition p s // ∀ b ∈ t.branches, b.edges = s.edges } := Id.run do
+    Option (LabelStep p s) := Id.run do
   let mut added : Std.HashSet (Nat × Concept) := {}
   let mut items : List { xc : Nat × Concept // ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
       p.Models i → s.Realizes i env → holds i (env xc.1) xc.2 } := []
@@ -1301,48 +1300,55 @@ private def deterministicGCI (p : Problem) (st : StaticIndex p) (s : Branch) (id
             added := added.insert (x, q.sup)
             items := ⟨(x, q.sup), fun i env hm _ => hm.tbox q hq (env x) (hsub ▸ trivial)⟩ :: items
     for ⟨q, hq, hsub⟩ in st.topOtherGCIs do
+      let hasSup := idx.labels.knownNodes q.sup
       for x in idx.nodes do
-        if !idx.fastKnown x q.sup && !added.contains (x, q.sup) then
+        if !hasSup x && !added.contains (x, q.sup) then
           added := added.insert (x, q.sup)
           items := ⟨(x, q.sup), fun i env hm _ => hm.tbox q hq (env x) (hsub ▸ trivial)⟩ :: items
     for (cls, cands) in idx.classNodes do
       for ⟨q, hq⟩ in st.classGCIs.getD cls [] do
+        let hasSup := idx.labels.knownNodes q.sup
         for x in cands do
-          if !idx.fastKnown x q.sup && !added.contains (x, q.sup) then
+          if !hasSup x && !added.contains (x, q.sup) then
             if let some ⟨ht⟩ := isTriggeredProof idx x q.sub then
               added := added.insert (x, q.sup)
               items := ⟨(x, q.sup), fun i env hm hs => hm.tbox q hq (env x) (ht i env hs)⟩ :: items
     for (r, cands) in idx.eidx.roleSources do
       for ⟨q, hq⟩ in st.roleGCIs.getD r [] do
+        let hasSup := idx.labels.knownNodes q.sup
         for x in cands do
-          if !idx.fastKnown x q.sup && !added.contains (x, q.sup) then
+          if !hasSup x && !added.contains (x, q.sup) then
             if let some ⟨ht⟩ := isTriggeredProof idx x q.sub then
               added := added.insert (x, q.sup)
               items := ⟨(x, q.sup), fun i env hm hs => hm.tbox q hq (env x) (ht i env hs)⟩ :: items
     for (r, cands) in idx.someLabelNodes do
       for ⟨q, hq⟩ in st.roleGCIs.getD r [] do
+        let hasSup := idx.labels.knownNodes q.sup
         for x in cands do
-          if !idx.fastKnown x q.sup && !added.contains (x, q.sup) then
+          if !hasSup x && !added.contains (x, q.sup) then
             if let some ⟨ht⟩ := isTriggeredProof idx x q.sub then
               added := added.insert (x, q.sup)
               items := ⟨(x, q.sup), fun i env hm hs => hm.tbox q hq (env x) (ht i env hs)⟩ :: items
     for (k, cands) in idx.nomNodes do
       for ⟨q, hq⟩ in st.nomGCIs.getD k [] do
+        let hasSup := idx.labels.knownNodes q.sup
         for x in cands do
-          if !idx.fastKnown x q.sup && !added.contains (x, q.sup) then
+          if !hasSup x && !added.contains (x, q.sup) then
             if let some ⟨ht⟩ := isTriggeredProof idx x q.sub then
               added := added.insert (x, q.sup)
               items := ⟨(x, q.sup), fun i env hm hs => hm.tbox q hq (env x) (ht i env hs)⟩ :: items
     for (dp, cands) in idx.dataTouchNodes do
       for ⟨q, hq⟩ in st.dataGCIs.getD dp [] do
+        let hasSup := idx.labels.knownNodes q.sup
         for x in cands do
-          if !idx.fastKnown x q.sup && !added.contains (x, q.sup) then
+          if !hasSup x && !added.contains (x, q.sup) then
             if let some ⟨ht⟩ := isTriggeredProof idx x q.sub then
               added := added.insert (x, q.sup)
               items := ⟨(x, q.sup), fun i env hm hs => hm.tbox q hq (env x) (ht i env hs)⟩ :: items
     for ⟨q, hq⟩ in st.unanchoredGCIs do
+      let hasSup := idx.labels.knownNodes q.sup
       for x in idx.nodes do
-        if !idx.fastKnown x q.sup && !added.contains (x, q.sup) then
+        if !hasSup x && !added.contains (x, q.sup) then
           if let some ⟨ht⟩ := isTriggeredProof idx x q.sub then
             added := added.insert (x, q.sup)
             items := ⟨(x, q.sup), fun i env hm hs => hm.tbox q hq (env x) (ht i env hs)⟩ :: items
@@ -1370,6 +1376,7 @@ private def deterministicGCI (p : Problem) (st : StaticIndex p) (s : Branch) (id
               (support.property.2 i (env x) (fun c hc => Branch.known_sound hs (support.property.1 c hc)))⟩ :: items
   if items.isEmpty then return none else return some (addManySame items)
 
+
 private def disjAlreadyKnown {s : Branch} (idx : BranchIndex s) (x : Nat) : Concept → Bool
   | .disj a b => idx.fastKnown x (.disj a b) || disjAlreadyKnown idx x a || disjAlreadyKnown idx x b
   | c => idx.fastKnown x c
@@ -1379,7 +1386,7 @@ private def disjAlreadyKnownSmall (s : Branch) (x : Nat) : Concept → Bool
   | c => s.known x c
 
 private def disjunctions (p : Problem) (st : StaticIndex p) (s : Branch) (idx : BranchIndex s) :
-    Option { t : Transition p s // ∀ b ∈ t.branches, b.edges = s.edges } := Id.run do
+    Option (LabelStep p s) := Id.run do
   let mut added : Std.HashSet (Nat × Concept) := {}
   let mut unitItems : List { xc : Nat × Concept // ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
       p.Models i → s.Realizes i env → holds i (env xc.1) xc.2 } := []
@@ -1461,7 +1468,7 @@ private def splitClass {p : Problem} {s : Branch} (x : Nat) (a : Concept) : Tran
     · exact Or.inr ((holds_dual i (env x) a).mpr h)
 
 private def splitClassSame {p : Problem} {s : Branch} (x : Nat) (a : Concept) :
-    { t : Transition p s // ∀ u ∈ t.branches, u.edges = s.edges } :=
+    LabelStep p s :=
   selectSame x a a.dual fun i env _ _ => by
     classical
     rcases Classical.em (holds i (env x) a) with h | h
@@ -1470,7 +1477,7 @@ private def splitClassSame {p : Problem} {s : Branch} (x : Nat) (a : Concept) :
 
 private def undecidedGCI (p : Problem) (s : Branch) (idx : BranchIndex s)
     (deferAbsorbed : Bool := false) :
-    Option { t : Transition p s // ∀ u ∈ t.branches, u.edges = s.edges } :=
+    Option (LabelStep p s) :=
   p.tbox.attach.findSome? fun ⟨q, hq⟩ =>
     if deferAbsorbed && (q.sub.isDeferrable || q.sub.absorptionPremises.isSome || q.sub.nominalGuard?.isSome) then none
     else idx.nodes.findSome? fun x =>
@@ -1514,7 +1521,7 @@ private def undecidedGCIFallback (p : Problem) (s : Branch) (nodes : List Nat) :
           · exact Or.inl ((holds_dual i (env x) q.sub).mpr ha)))
 
 private def qualifiers (p : Problem) (s : Branch) (idx : BranchIndex s) :
-    Option { t : Transition p s // ∀ u ∈ t.branches, u.edges = s.edges } :=
+    Option (LabelStep p s) :=
   s.labels.findSome? fun (x, c) =>
     match c with
     | .max _ r body =>
@@ -2062,19 +2069,19 @@ private def nextDelta (p : Problem) (st : StaticIndex p) (s : Branch) (cache : D
   | none => return .fallback
 
 private inductive NextStep (p : Problem) (s : Branch) where
-  | sameEdges (t : Transition p s) (he : ∀ b ∈ t.branches, b.edges = s.edges)
-      (eidx : EdgeIndex s.edges) (edgesSat : Bool) (nodeCount : Nat)
+  | sameEdges (step : LabelStep p s) (eidx : EdgeIndex s.edges)
+      (labels : LabelStore s.labels) (edgesSat : Bool) (nodeCount : Nat)
   | enterDelta (cache : DeltaCache s) (step : DeltaStep p s)
   | changedEdges (t : Transition p s) (nodeCount : Nat)
   | done (nodeCount : Nat)
 
 private def nextWith (p : Problem) (st : StaticIndex p) (s : Branch) (maxNodes : Nat)
-    (deferAbsorbed : Bool := false) (edgeCache : Option (EdgeIndex s.edges × Bool) := none) :
-    NextStep p s :=
+    (deferAbsorbed : Bool := false) (edgeCache : Option (EdgeIndex s.edges × Bool) := none)
+    (labelCache : Option (LabelStore s.labels) := none) : NextStep p s :=
   let (eidx, edgesSat) := match edgeCache with
     | some pair => pair
     | none => (buildEdgeIndex s.edges, false)
-  let idx := buildBranchIndexWith s (some eidx)
+  let idx := buildBranchIndexWith s (some eidx) labelCache
   let nodeCount := idx.nodes.length
   match inequalityClash p s <|> labelClash p s idx <|> negEdgeClash p s idx <|> dataClashIndexed p s idx <|>
         nominalMergeIndexed p s idx <|> keyMergeIndexed p s idx <|>
@@ -2085,29 +2092,29 @@ private def nextWith (p : Problem) (st : StaticIndex p) (s : Branch) (maxNodes :
     | some t => .changedEdges t nodeCount
     | none =>
       match localLabels p s idx with
-      | some ⟨t, he⟩ => .sameEdges t he eidx edgesSat nodeCount
+      | some step => .sameEdges step eidx idx.labels edgesSat nodeCount
       | none =>
         match (if !edgesSat then hierarchy p s idx <|> chains p s idx else none) with
         | some t => .changedEdges t nodeCount
         | none =>
           match deterministicGCI p st s idx deferAbsorbed with
-          | some ⟨t, he⟩ => .sameEdges t he eidx true nodeCount
+          | some step => .sameEdges step eidx idx.labels true nodeCount
           | none =>
             match disjunctions p st s idx with
-            | some ⟨t, he⟩ =>
-              if t.branches.length == 2 then
+            | some step =>
+              if step.val.branches.length == 2 then
                 let dcache := buildDeltaCache s idx.labels eidx nodeCount
                 match nextDelta p st s dcache with
-                | .fallback => .sameEdges t he eidx true nodeCount
+                | .fallback => .sameEdges step eidx idx.labels true nodeCount
                 | ds => .enterDelta dcache ds
               else
-                .sameEdges t he eidx true nodeCount
+                .sameEdges step eidx idx.labels true nodeCount
             | none =>
               match upperBounds p s idx <|> witnesses p s idx maxNodes with
               | some t => .changedEdges t nodeCount
               | none =>
                 match qualifiers p s idx <|> undecidedGCI p s idx deferAbsorbed with
-                | some ⟨t, he⟩ => .sameEdges t he eidx true nodeCount
+                | some step => .sameEdges step eidx idx.labels true nodeCount
                 | none => .done nodeCount
 
 def next (p : Problem) (s : Branch) (maxNodes : Nat) (deferAbsorbed : Bool := false) :
@@ -2117,7 +2124,8 @@ def next (p : Problem) (s : Branch) (maxNodes : Nat) (deferAbsorbed : Bool := fa
     nextSmall p s maxNodes deferAbsorbed
   else
     match nextWith p (buildStaticIndex p) s maxNodes deferAbsorbed none with
-    | .sameEdges t .. | .changedEdges t .. => some t
+    | .sameEdges step .. => some step.val
+    | .changedEdges t .. => some t
     | .enterDelta _ (.closed t) | .enterDelta _ (.pushed1 t ..) | .enterDelta _ (.pushed2 t ..) => some t
     | .enterDelta _ .fallback | .done _ => none
 
@@ -2672,20 +2680,20 @@ private def probeBranches {p : Problem} (s : Branch) :
         | .jump d jump => (.jump d jump, fuel)
         | .closed .. | .unknown => (.unknown, fuel)
 
-private def isTriggeredCanon (labelSet : Std.HashSet (Nat × Concept))
+private def isTriggeredCanon (labelSet : PackedIndex Nat Concept)
     (outAdj inAdj : Std.HashMap (IRI × Nat) (List Nat))
     (edgeSet : Std.HashSet (IRI × Nat × Nat))
     (dataByPropNode : Std.HashMap (IRI × Nat) (List Value))
     (x : Nat) : Concept → Bool
   | .top => true
   | .bottom => false
-  | .lit a true => labelSet.contains (x, .lit a true)
-  | .nom a true => labelSet.contains (x, .nom a true)
+  | .lit a true => labelSet.containsAt x (.lit a true)
+  | .nom a true => labelSet.containsAt x (.nom a true)
   | .self r true =>
-    labelSet.contains (x, .self r true) ||
+    labelSet.containsAt x (.self r true) ||
     (if r.2 then edgeSet.contains (r.1, x, x) else edgeSet.contains (r.1, x, x))
   | .dataValue dp l true =>
-    labelSet.contains (x, .dataValue dp l true) ||
+    labelSet.containsAt x (.dataValue dp l true) ||
     match decodeLiteral l with
     | some v => (dataByPropNode.getD (dp, x) []).contains v
     | none => false
@@ -2696,26 +2704,26 @@ private def isTriggeredCanon (labelSet : Std.HashSet (Nat × Concept))
     isTriggeredCanon labelSet outAdj inAdj edgeSet dataByPropNode x a ||
     isTriggeredCanon labelSet outAdj inAdj edgeSet dataByPropNode x b
   | .some r body =>
-    labelSet.contains (x, .some r body) ||
+    labelSet.containsAt x (.some r body) ||
     (if r.2 then inAdj.getD (r.1, x) [] else outAdj.getD (r.1, x) []).any fun y =>
       isTriggeredCanon labelSet outAdj inAdj edgeSet dataByPropNode y body
   | .min n r body =>
     n == 0 ||
-    labelSet.contains (x, .min n r body) ||
+    labelSet.containsAt x (.min n r body) ||
     ((if r.2 then inAdj.getD (r.1, x) [] else outAdj.getD (r.1, x) []).filter fun y =>
       isTriggeredCanon labelSet outAdj inAdj edgeSet dataByPropNode y body).length ≥ n
   | .dataSome dp d =>
-    labelSet.contains (x, .dataSome dp d) ||
+    labelSet.containsAt x (.dataSome dp d) ||
     (dataByPropNode.getD (dp, x) []).any fun v =>
       d == .datatype literalDatatype ||
       match compile d with | some comp => comp.holds v | none => false
   | .dataMin n dp d =>
     n == 0 ||
-    labelSet.contains (x, .dataMin n dp d) ||
+    labelSet.containsAt x (.dataMin n dp d) ||
     ((dataByPropNode.getD (dp, x) []).filter fun v =>
       d == .datatype literalDatatype ||
       match compile d with | some comp => comp.holds v | none => false).length ≥ n
-  | c => labelSet.contains (x, c)
+  | c => labelSet.containsAt x c
 
 private def walkCanonTargets (outAdj inAdj : Std.HashMap (IRI × Nat) (List Nat))
     (x : Nat) : List OrientedRole → List Nat
@@ -2724,10 +2732,10 @@ private def walkCanonTargets (outAdj inAdj : Std.HashMap (IRI × Nat) (List Nat)
     (if r.2 then inAdj.getD (r.1, x) [] else outAdj.getD (r.1, x) []).flatMap fun y =>
       walkCanonTargets outAdj inAdj y rs
 
-private def disjKnownCanon (labelSet : Std.HashSet (Nat × Concept)) (x : Nat) : Concept → Bool
+private def disjKnownCanon (labelSet : PackedIndex Nat Concept) (x : Nat) : Concept → Bool
   | .disj a b => disjKnownCanon labelSet x a || disjKnownCanon labelSet x b
   | .top => true
-  | c => labelSet.contains (x, c)
+  | c => labelSet.containsAt x c
 
 /-- Precompute told class ancestors `A ⊑* B` from `p.tbox` for inherited disjointness
     lookahead inside `tryCanonicalModel`. -/
@@ -2769,17 +2777,17 @@ private def hasNegOrAll : Concept → Bool
   | _ => false
 
 private partial def holdsInCanonState
-    (lSet : Std.HashSet (Nat × Concept))
+    (lSet : PackedIndex Nat Concept)
     (oAdj iAdj : Std.HashMap (IRI × Nat) (List Nat))
     (eSet : Std.HashSet (IRI × Nat × Nat))
     (dByPN : Std.HashMap (IRI × Nat) (List Value))
     (x : Nat) : Concept → Bool
   | .top => true
   | .bottom => false
-  | .lit cls true => lSet.contains (x, .lit cls true)
-  | .lit cls false => !lSet.contains (x, .lit cls true)
-  | .nom ind true => lSet.contains (x, .nom ind true)
-  | .nom ind false => !lSet.contains (x, .nom ind true)
+  | .lit cls true => lSet.containsAt x (.lit cls true)
+  | .lit cls false => !lSet.containsAt x (.lit cls true)
+  | .nom ind true => lSet.containsAt x (.nom ind true)
+  | .nom ind false => !lSet.containsAt x (.nom ind true)
   | .self r true => eSet.contains (r.1, x, x)
   | .self r false => !eSet.contains (r.1, x, x)
   | .conj a b =>
@@ -2863,7 +2871,7 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
   let mut nodeSet : Std.HashSet Nat := {}
   let mut nodes : Array Nat := #[]
   let mut maxNode : Nat := 0
-  let mut labelSet : Std.HashSet (Nat × Concept) := {}
+  let mut labelSet : PackedIndex Nat Concept := PackedIndex.empty s.labels.length
   let mut labelsByNode : Std.HashMap Nat (List Concept) := {}
   let mut classNodes : Std.HashMap IRI (List Nat) := {}
   let mut negClassNodes : Std.HashMap IRI (List Nat) := {}
@@ -2932,7 +2940,7 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
     | c => [c]
   -- Helper: check if adding `cand` to node `x` causes an immediate local contradiction
   -- (including superclass closure, `isTriggeredCanon` GCIs, inherited binary disjointness, and unit propagation)
-  let localSafe (lSet : Std.HashSet (Nat × Concept)) (lByNode : Std.HashMap Nat (List Concept))
+  let localSafe (lSet : PackedIndex Nat Concept) (lByNode : Std.HashMap Nat (List Concept))
       (oAdj iAdj : Std.HashMap (IRI × Nat) (List Nat)) (eSet : Std.HashSet (IRI × Nat × Nat))
       (dByPN : Std.HashMap (IRI × Nat) (List Value))
       (x : Nat) (cand : Concept) : Bool := Id.run do
@@ -2982,10 +2990,10 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
                 if !loc.contains q.sup && trigLoc loc q.sub then
                   nextWork := q.sup :: nextWork
             | .nom _ true =>
-              if !lSet.contains (x, d) then return false
+              if !lSet.containsAt x d then return false
             | .all r body =>
               let nbs := if r.2 then iAdj.getD (r.1, x) [] else oAdj.getD (r.1, x) []
-              if nbs.any (fun y => lSet.contains (y, body.dual)) then return false
+              if nbs.any (fun y => lSet.containsAt y body.dual) then return false
             | _ => pure ()
       if nextWork.isEmpty then
         -- Unit-propagate node `x`'s disjunctions inside `loc`
@@ -3032,25 +3040,25 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
     while h : pIdx < pendingLabels.size do
       let (x, c) := pendingLabels[pIdx]
       pIdx := pIdx + 1
-      if c == .top || labelSet.contains (x, c) then continue
-      labelSet := labelSet.insert (x, c)
+      if c == .top || labelSet.containsAt x c then continue
+      labelSet := labelSet.insert x c
       labelsByNode := labelsByNode.insert x (c :: labelsByNode.getD x [])
       labelsChanged := true
       for ⟨d, _⟩ in collectConjLeaves c do
         if d == .bottom then
           clashed := true; clashNodes := clashNodes.insert x; continue
-        if labelSet.contains (x, d.dual) then
+        if labelSet.containsAt x d.dual then
           clashed := true; clashNodes := clashNodes.insert x; continue
-        let isNew := d == c || !labelSet.contains (x, d)
+        let isNew := d == c || !labelSet.containsAt x d
         if isNew then
           if d != c then
-            labelSet := labelSet.insert (x, d)
+            labelSet := labelSet.insert x d
             labelsByNode := labelsByNode.insert x (d :: labelsByNode.getD x [])
           match d with
           | .lit cls true =>
             classNodes := classNodes.insert cls (x :: classNodes.getD cls [])
             for ⟨(other, _), _⟩ in st.disjMap.getD cls [] do
-              if labelSet.contains (x, .lit other true) then
+              if labelSet.containsAt x (.lit other true) then
                 clashed := true; clashNodes := clashNodes.insert x
           | .lit cls false =>
             negClassNodes := negClassNodes.insert cls (x :: negClassNodes.getD cls [])
@@ -3062,7 +3070,7 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
           | .all r body =>
             allLabels := allLabels.insert (r, x) (body :: allLabels.getD (r, x) [])
             for y in (if r.2 then inAdj.getD (r.1, x) [] else outAdj.getD (r.1, x) []) do
-              if !labelSet.contains (y, body) then
+              if !labelSet.containsAt y body then
                 pendingLabels := pendingLabels.push (y, body)
           | .disj a b => disjLabels := disjLabels.push (x, a, b)
           | .self r true =>
@@ -3134,9 +3142,9 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
             roleSources := roleSources.insert (rn, true) (b :: roleSources.getD (rn, true) [])
             eLoop := true
             for body in allLabels.getD ((rn, false), a) [] do
-              if !labelSet.contains (b, body) then pendingLabels := pendingLabels.push (b, body)
+              if !labelSet.containsAt b body then pendingLabels := pendingLabels.push (b, body)
             for body in allLabels.getD ((rn, true), b) [] do
-              if !labelSet.contains (a, body) then pendingLabels := pendingLabels.push (a, body)
+              if !labelSet.containsAt a body then pendingLabels := pendingLabels.push (a, body)
       if !pendingLabels.isEmpty then continue
     -- 3. Deterministic GCI pass
     if labelsChanged then
@@ -3144,42 +3152,48 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
       for ⟨(_, r, body), _, _, _⟩ in st.topAllGCIs do
         for (u, v) in edgesByRole.getD r.1 [] do
           let y := if r.2 then u else v
-          if !labelSet.contains (y, body) then pendingLabels := pendingLabels.push (y, body)
+          if !labelSet.containsAt y body then pendingLabels := pendingLabels.push (y, body)
       for ⟨(q, n, r, _), _, _, _⟩ in st.topMaxGCIs do
         for x in roleSources.getD r [] do
-          if !labelSet.contains (x, q.sup) then
+          if !labelSet.containsAt x q.sup then
             let deg := (if r.2 then inAdj.getD (r.1, x) [] else outAdj.getD (r.1, x) []).length
             if deg ≥ n + 1 then pendingLabels := pendingLabels.push (x, q.sup)
       for ⟨q, _, _⟩ in st.topOtherGCIs do
+        let hasSup := labelSet.lookup q.sup
         for x in nodes do
-          if !labelSet.contains (x, q.sup) then pendingLabels := pendingLabels.push (x, q.sup)
+          if !hasSup x then pendingLabels := pendingLabels.push (x, q.sup)
       for (cls, cands) in classNodes do
         for ⟨q, _⟩ in st.classGCIs.getD cls [] do
+          let hasSup := labelSet.lookup q.sup
           for x in cands do
-            if !labelSet.contains (x, q.sup) then
+            if !hasSup x then
               if isTriggeredCanon labelSet outAdj inAdj edgeSet dataByPropNode x q.sub then
                 pendingLabels := pendingLabels.push (x, q.sup)
       for (r, cands) in roleSources do
         for ⟨q, _⟩ in st.roleGCIs.getD r [] do
+          let hasSup := labelSet.lookup q.sup
           for x in cands do
-            if !labelSet.contains (x, q.sup) then
+            if !hasSup x then
               if isTriggeredCanon labelSet outAdj inAdj edgeSet dataByPropNode x q.sub then
                 pendingLabels := pendingLabels.push (x, q.sup)
       for (k, cands) in nomNodes do
         for ⟨q, _⟩ in st.nomGCIs.getD k [] do
+          let hasSup := labelSet.lookup q.sup
           for x in cands do
-            if !labelSet.contains (x, q.sup) then
+            if !hasSup x then
               if isTriggeredCanon labelSet outAdj inAdj edgeSet dataByPropNode x q.sub then
                 pendingLabels := pendingLabels.push (x, q.sup)
       for (dp, cands) in dataTouchNodes do
         for ⟨q, _⟩ in st.dataGCIs.getD dp [] do
+          let hasSup := labelSet.lookup q.sup
           for x in cands do
-            if !labelSet.contains (x, q.sup) then
+            if !hasSup x then
               if isTriggeredCanon labelSet outAdj inAdj edgeSet dataByPropNode x q.sub then
                 pendingLabels := pendingLabels.push (x, q.sup)
       for ⟨q, _⟩ in st.unanchoredGCIs do
+        let hasSup := labelSet.lookup q.sup
         for x in nodes do
-          if !labelSet.contains (x, q.sup) then
+          if !hasSup x then
             if isTriggeredCanon labelSet outAdj inAdj edgeSet dataByPropNode x q.sub then
               pendingLabels := pendingLabels.push (x, q.sup)
       for (cls, cands) in negClassNodes do
@@ -3188,7 +3202,7 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
           | .lit _ true => continue
           | _ =>
             for x in cands do
-              if !labelSet.contains (x, q.sub.dual) &&
+              if !labelSet.containsAt x q.sub.dual &&
                   holdsInCanonState labelSet outAdj inAdj edgeSet dataByPropNode x q.sub then
                 pendingLabels := pendingLabels.push (x, q.sub.dual)
       if !pendingLabels.isEmpty then continue
@@ -3196,7 +3210,7 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
     if !softApplied then
       softApplied := true
       for (x, cand) in softLabels do
-        if !labelSet.contains (x, cand) &&
+        if !labelSet.containsAt x cand &&
             localSafe labelSet labelsByNode outAdj inAdj edgeSet dataByPropNode x cand then
           nodeChoices := nodeChoices.insert x (cand :: nodeChoices.getD x [])
           pendingLabels := pendingLabels.push (x, cand)
@@ -3206,21 +3220,21 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
     let mut pickedNodes : Std.HashSet Nat := {}
     for (x, a, b) in disjLabels do
       if disjKnownCanon labelSet x a || disjKnownCanon labelSet x b then continue
-      if labelSet.contains (x, a.dual) then
+      if labelSet.containsAt x a.dual then
         pendingLabels := pendingLabels.push (x, b); pickedDisj := true
-      else if labelSet.contains (x, b.dual) then
+      else if labelSet.containsAt x b.dual then
         pendingLabels := pendingLabels.push (x, a); pickedDisj := true
       else
         let mut unitDone := false
         match a with
         | .lit clsA true =>
-          if (st.disjMap.getD clsA []).any fun ⟨(other, _), _⟩ => labelSet.contains (x, .lit other true) then
+          if (st.disjMap.getD clsA []).any fun ⟨(other, _), _⟩ => labelSet.containsAt x (.lit other true) then
             pendingLabels := pendingLabels.push (x, b); pickedDisj := true; unitDone := true
         | _ => pure ()
         if !unitDone then
           match b with
           | .lit clsB true =>
-            if (st.disjMap.getD clsB []).any fun ⟨(other, _), _⟩ => labelSet.contains (x, .lit other true) then
+            if (st.disjMap.getD clsB []).any fun ⟨(other, _), _⟩ => labelSet.containsAt x (.lit other true) then
               pendingLabels := pendingLabels.push (x, a); pickedDisj := true; unitDone := true
           | _ => pure ()
         if !unitDone && !pickedNodes.contains x then
@@ -3236,7 +3250,7 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
               n == 0 || ((if r.2 then inAdj.getD (r.1, x) [] else outAdj.getD (r.1, x) []).filter fun y =>
                 body == .top || disjKnownCanon labelSet y body).length ≥ n
             | .self r true => edgeSet.contains (r.1, x, x)
-            | c => labelSet.contains (x, c)
+            | c => labelSet.containsAt x c
           let chosen? :=
             match alts.find? (fun d => alreadySat d && localSafe labelSet labelsByNode outAdj inAdj edgeSet dataByPropNode x d) with
             | some c => some c
@@ -3329,9 +3343,9 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
         edgesChanged := true
         addedWit := true
         for bd in allLabels.getD ((rn, false), a) [] do
-          if !labelSet.contains (b, bd) then pendingLabels := pendingLabels.push (b, bd)
+          if !labelSet.containsAt b bd then pendingLabels := pendingLabels.push (b, bd)
         for bd in allLabels.getD ((rn, true), b) [] do
-          if !labelSet.contains (a, bd) then pendingLabels := pendingLabels.push (a, bd)
+          if !labelSet.containsAt a bd then pendingLabels := pendingLabels.push (a, bd)
     for (x, need, r, body) in minLabels do
       let adj := if r.2 then inAdj.getD (r.1, x) [] else outAdj.getD (r.1, x) []
       let haveCount := (adj.filter (fun y => body == .top || disjKnownCanon labelSet y body)).length
@@ -3364,15 +3378,15 @@ private def tryCanonicalModelAttempt (p : Problem) (st : StaticIndex p)
           edgesChanged := true
           addedWit := true
           for bd in allLabels.getD ((rn, false), a) [] do
-            if !labelSet.contains (b, bd) then pendingLabels := pendingLabels.push (b, bd)
+            if !labelSet.containsAt b bd then pendingLabels := pendingLabels.push (b, bd)
           for bd in allLabels.getD ((rn, true), b) [] do
-            if !labelSet.contains (a, bd) then pendingLabels := pendingLabels.push (a, bd)
+            if !labelSet.containsAt a bd then pendingLabels := pendingLabels.push (a, bd)
     if !addedWit && pendingLabels.isEmpty && !edgesChanged && !labelsChanged then
       let mut addedNegGCI := false
       for q in negLHSGCIs do
         for x in nodes do
           let disjC := Concept.disj q.sup q.sub.dual
-          if !labelSet.contains (x, q.sup) && !labelSet.contains (x, disjC) &&
+          if !labelSet.containsAt x q.sup && !labelSet.containsAt x disjC &&
               holdsInCanonState labelSet outAdj inAdj edgeSet dataByPropNode x q.sub &&
               !holdsInCanonState labelSet outAdj inAdj edgeSet dataByPropNode x q.sup then
             pendingLabels := pendingLabels.push (x, disjC)
@@ -3507,18 +3521,18 @@ private def advanceDeltaCache {s b : Branch} (cache : DeltaCache s) (added : Lis
     }
 
 private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searchModels : Bool) :
-    Nat → (s : Branch) → Option Nat → Option (EdgeIndex s.edges × Bool) → Option (DeltaCache s) →
+    Nat → (s : Branch) → Option Nat → Option (EdgeIndex s.edges × Bool) → Option (LabelStore s.labels) → Option (DeltaCache s) →
     ProbeVerdict p s × Option Nat
-  | 0, _, fuel, _, _ => (.unknown, fuel)
-  | _ + 1, _, some 0, _, _ => (.unknown, some 0)
-  | depth + 1, s, fuel, edgeCache, deltaCache? => Id.run do
+  | 0, _, fuel, _, _, _ => (.unknown, fuel)
+  | _ + 1, _, some 0, _, _, _ => (.unknown, some 0)
+  | depth + 1, s, fuel, edgeCache, labelCache, deltaCache? => Id.run do
     let fuel := fuel.map (· - 1)
     let runDelta (cache : DeltaCache s) (ds : DeltaStep p s) : Option (ProbeVerdict p s × Option Nat) :=
       match ds with
       | .fallback => none
       | .closed t =>
         let (result, remaining) := probeBranches s t.branches
-          (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none) fuel
+          (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none) fuel
         match result with
         | .model m => some (.model m, remaining)
         | .unknown => some (.unknown, remaining)
@@ -3531,7 +3545,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
       | .pushed1 t child added hBr hOld hAdded hEdges openDisjs' =>
         let childDelta := advanceDeltaCache cache added hOld hAdded hEdges openDisjs'
         let childEdge := some (hEdges.symm ▸ cache.eidx, true)
-        let (ans, remaining) := probeLoop p st maxNodes searchModels depth child fuel childEdge childDelta
+        let (ans, remaining) := probeLoop p st maxNodes searchModels depth child fuel childEdge none childDelta
         match ans with
         | .model m => some (.model m, remaining)
         | .unknown => some (.unknown, remaining)
@@ -3547,7 +3561,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
       | .pushed2 t left right addedL addedR hBr hOldL hAddedL hEdgesL hOldR hAddedR hEdgesR openDisjs' =>
         let dL := advanceDeltaCache cache addedL hOldL hAddedL hEdgesL openDisjs'
         let eL := some (hEdgesL.symm ▸ cache.eidx, true)
-        let (ansL, rem1) := probeLoop p st maxNodes searchModels depth left fuel eL dL
+        let (ansL, rem1) := probeLoop p st maxNodes searchModels depth left fuel eL none dL
         match ansL with
         | .model m => some (.model m, rem1)
         | .closed dL' clueL refL =>
@@ -3556,7 +3570,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
           else
             let dR := advanceDeltaCache cache addedR hOldR hAddedR hEdgesR openDisjs'
             let eR := some (hEdgesR.symm ▸ cache.eidx, true)
-            let (ansR, rem2) := probeLoop p st maxNodes searchModels depth right rem1 eR dR
+            let (ansR, rem2) := probeLoop p st maxNodes searchModels depth right rem1 eR none dR
             match ansR with
             | .model m => some (.model m, rem2)
             | .unknown => some (.unknown, rem2)
@@ -3577,7 +3591,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
           else
             let dR := advanceDeltaCache cache addedR hOldR hAddedR hEdgesR openDisjs'
             let eR := some (hEdgesR.symm ▸ cache.eidx, true)
-            let (ansR, rem2) := probeLoop p st maxNodes searchModels depth right rem1 eR dR
+            let (ansR, rem2) := probeLoop p st maxNodes searchModels depth right rem1 eR none dR
             match ansR with
             | .model m => some (.model m, rem2)
             | .closed dR' clueR _ =>
@@ -3598,6 +3612,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
         | none => .done (fastNodeCount s)
       else
         nextWith p st s maxNodes (deferAbsorbed := true) edgeCache
+          (deltaCache?.map (·.labels) <|> labelCache)
     let curNodes := match stepRes with
       | .sameEdges _ _ _ _ n | .changedEdges _ n | .done n => n
       | .enterDelta c _ => c.nodeCount
@@ -3609,7 +3624,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
         if let some m := tryBranchModel p s then return (.model m, fuel)
       let some t := undecidedGCIFallback p s (buildBranchIndex s).nodes | return (.unknown, fuel)
       let (result, remaining) := probeBranches s t.branches
-        (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none) fuel
+        (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none) fuel
       match result with
       | .model m => return (.model m, remaining)
       | .unknown => return (.unknown, remaining)
@@ -3623,9 +3638,12 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
       match runDelta dcache ds with
       | some ans => return ans
       | none => return (.unknown, fuel)
-    | .sameEdges t he eidx edgesSat _ =>
+    | .sameEdges ⟨t, facts⟩ eidx labels edgesSat _ =>
       let (result, remaining) := probeBranches s t.branches
-        (fun b hb f => probeLoop p st maxNodes searchModels depth b f (some ((he b hb).symm ▸ eidx, edgesSat)) none) fuel
+        (fun b hb f =>
+          let ⟨he, hl⟩ := facts b hb
+          probeLoop p st maxNodes searchModels depth b f (some (he.symm ▸ eidx, edgesSat))
+            (some (labels.extendSuffix hl)) none) fuel
       match result with
       | .model m => return (.model m, remaining)
       | .unknown => return (.unknown, remaining)
@@ -3645,7 +3663,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
       if tryEarlyModel then
         if let some m := tryBranchModel p s then return (.model m, fuel)
       let (result, remaining) := probeBranches s t.branches
-        (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none) fuel
+        (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none) fuel
       match result with
       | .model m => return (.model m, remaining)
       | .unknown => return (.unknown, remaining)
@@ -3663,9 +3681,9 @@ private def probe (p : Problem) (maxNodes : Nat) (searchModels : Bool)
       (p.tbox.length > 4 || p.rules.length > 4 || s.labels.length > 4 || !s.noms.isEmpty) then
     match tryCanonicalModel p st s with
     | some m => (.model m.val, fuel)
-    | none => probeLoop p st maxNodes searchModels depth s fuel none none
+    | none => probeLoop p st maxNodes searchModels depth s fuel none none none
   else
-    probeLoop p st maxNodes searchModels depth s fuel none none
+    probeLoop p st maxNodes searchModels depth s fuel none none none
 
 def checkEvidence (p : Problem) (maxNodes : Nat) : Evidence → Bool
   | .model m => checkModel p m
@@ -3694,14 +3712,20 @@ theorem checkEvidence_sound {p : Problem} {maxNodes : Nat} {e : Evidence}
       · exact fun hp => ‹¬ s.Sat p› (initial_sat hi hp)
       · exact fun hp => checkClosed_sound h (initial_sat hi hp)
 
-def propose (p : Problem) (limits : Limits) : Option Evidence :=
+/-- Bounded evidence search and the number of tableau visits consumed. -/
+@[inline] def proposeWithVisits (p : Problem) (limits : Limits) : Option Evidence × Nat :=
   match initial p with
-  | none => none
+  | none => (none, 0)
   | some s =>
-    match (probe p limits.worlds true limits.depth s (some limits.visits)).1 with
-    | .model m => some (.model m)
-    | .closed depth .. => some (.refutation depth)
-    | .unknown => none
+    let (verdict, remaining) := probe p limits.worlds true limits.depth s (some limits.visits)
+    let visits := limits.visits - remaining.getD limits.visits
+    match verdict with
+    | .model m => (some (.model m), visits)
+    | .closed depth .. => (some (.refutation depth), visits)
+    | .unknown => (none, visits)
+
+def propose (p : Problem) (limits : Limits) : Option Evidence :=
+  (proposeWithVisits p limits).1
 
 /-- Certified ontology consistency over OWL 2 Direct Semantics (`datatypeMap`). -/
 def checkConsistency (p : Problem) (maxNodes : Nat) (e : Evidence) : Bool :=

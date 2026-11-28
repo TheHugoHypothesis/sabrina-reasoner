@@ -29,6 +29,7 @@ private structure CliConfig where
   extraLib : List (Sabrina.OWL2.IRI × String) := []
   classifyInput : Option String := none
   summaryOnly : Bool := false
+  profilePairs : Bool := false
   workers : Nat := 8
   materializeInput : Option String := none
   explainInput : Option String := none
@@ -61,6 +62,9 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       rest := tail
     | "--summary-only" :: tail =>
       cfg := { cfg with summaryOnly := true }
+      rest := tail
+    | "--profile-pairs" :: tail =>
+      cfg := { cfg with profilePairs := true }
       rest := tail
     | "--workers" :: nStr :: tail =>
       match nStr.toNat? with
@@ -96,7 +100,7 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       cfg := { cfg with matOpts := { cfg.matOpts with includeAllSubClass := true, includeAllTypes := true } }
       rest := tail
     | flag :: _ =>
-      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --summary-only, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred)"
+      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred)"
     | [] => break
   return .ok cfg
 
@@ -113,7 +117,7 @@ def run (args : List String) : IO UInt32 := do
         IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
         return 2
     let (code, outJson) := OFNQuery.runClassifyDocument inPath docText
-      cfg.extraLib cfg.strictOwl2DL cfg.workers cfg.summaryOnly
+      cfg.extraLib cfg.strictOwl2DL cfg.workers cfg.summaryOnly cfg.profilePairs
     IO.println outJson.compress
     return code
   if let some inPath := cfg.explainInput then
