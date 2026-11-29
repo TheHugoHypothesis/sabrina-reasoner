@@ -532,7 +532,7 @@ private def KPState.init (o : Ontology) (namedClasses : List IRI)
         supsA := supsA.insert v
     kSups := kSups.insert a supsA
     for b in supsA do
-      kSubs := kSubs.insert b ((kSubs.getD b {}).insert a)
+      kSubs := kSubs.alter b (fun o => some ((o.getD {}).insert a))
   let mut sat0 : Std.HashSet IRI := {}
   let mut unsat0 : Std.HashSet IRI := {}
   if hasThing then sat0 := sat0.insert thing
@@ -582,7 +582,7 @@ private def KPState.addTrue (a b : IRI) (st : KPState) : KPState := Id.run do
     for y in supsB do
       if !sx.contains y then
         sx := sx.insert y
-        kSubs := kSubs.insert y ((kSubs.getD y {}).insert x)
+        kSubs := kSubs.alter y (fun o => some ((o.getD {}).insert x))
     kSups := kSups.insert x sx
   return { st with knownSups := kSups, knownSubs := kSubs }
 
@@ -1082,7 +1082,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
           let mut order : Array IRI := #[]
           for (a, b) in cands do
             if !byLhs.contains a then order := order.push a
-            byLhs := byLhs.insert a ((byLhs.getD a #[]).push b)
+            byLhs := byLhs.alter a (fun o => some ((o.getD #[]).push b))
           return order.toList.map fun a => (a, (byLhs.getD a #[]).toList)
         let supsOf := fun (c : IRI) => st1.knownSups.getD c {}
         -- Skip pairs that left-module locality already refutes, and only run NegRefute

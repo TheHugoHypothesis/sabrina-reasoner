@@ -50,8 +50,8 @@ def closeRoleEdges (o : Ontology) (edges : Array (IRI × Nat × Nat)) (start : N
   let mut inA : Std.HashMap (IRI × Nat) (Array Nat) := {}
   for (q, u, v) in edges do
     set := set.insert (q, u, v)
-    outA := outA.insert (q, u) ((outA.getD (q, u) #[]).push v)
-    inA := inA.insert (q, v) ((inA.getD (q, v) #[]).push u)
+    outA := outA.alter (q, u) (fun o => some ((o.getD #[]).push v))
+    inA := inA.alter (q, v) (fun o => some ((o.getD #[]).push u))
   -- Successors of `u` along the property expression `r`.
   let succ : Std.HashMap (IRI × Nat) (Array Nat) → Std.HashMap (IRI × Nat) (Array Nat) →
       ObjectProperty → Nat → Array Nat := fun outA inA r u =>
@@ -84,8 +84,8 @@ def closeRoleEdges (o : Ontology) (edges : Array (IRI × Nat × Nat)) (start : N
       if !set.contains e then
         set := set.insert e
         let (q', u', v') := e
-        outA := outA.insert (q', u') ((outA.getD (q', u') #[]).push v')
-        inA := inA.insert (q', v') ((inA.getD (q', v') #[]).push u')
+        outA := outA.alter (q', u') (fun o => some ((o.getD #[]).push v'))
+        inA := inA.alter (q', v') (fun o => some ((o.getD #[]).push u'))
         out := out.push e
         queue := e :: queue
         added := added + 1
@@ -145,9 +145,9 @@ def superRoles (o : Ontology) : Std.HashMap (IRI × Bool) (Std.HashSet (IRI × B
     | .inverse q => (q, true)
   let mut up : Std.HashMap (IRI × Bool) (Array (IRI × Bool)) := {}
   let add := fun (up : Std.HashMap (IRI × Bool) (Array (IRI × Bool))) (l t : IRI × Bool) =>
-    let up := up.insert l ((up.getD l #[]).push t)
+    let up := up.alter l (fun o => some ((o.getD #[]).push t))
     let lc := (l.1, !l.2)
-    up.insert lc ((up.getD lc #[]).push (t.1, !t.2))
+    up.alter lc (fun o => some ((o.getD #[]).push (t.1, !t.2)))
   let mut names : Std.HashSet IRI := {}
   for ax in o do
     match ax with
@@ -203,7 +203,7 @@ def closeForestInclusions (o : Ontology) (subs : List (IRI × IRI)) (g : CBCanon
       rules := rules.push (rhs, x)
     | _ => pure ()
   let mut supOf : Std.HashMap IRI (Array IRI) := {}
-  for (x, y) in subs do supOf := supOf.insert x ((supOf.getD x #[]).push y)
+  for (x, y) in subs do supOf := supOf.alter x (fun o => some ((o.getD #[]).push y))
   -- Told existentials `X ⊑ ∃r.Y` (also inside conjunctions and definitions).
   let mut exOf : Std.HashMap IRI (Array (ObjectProperty × IRI)) := {}
   for ax in o do
@@ -214,7 +214,7 @@ def closeForestInclusions (o : Ontology) (subs : List (IRI × IRI)) (g : CBCanon
     if let some (x, rhs) := pair? then
       for e in exprConjuncts rhs do
         if let .objectSome r (.named y) := e then
-          exOf := exOf.insert x ((exOf.getD x #[]).push (r, y))
+          exOf := exOf.alter x (fun o => some ((o.getD #[]).push (r, y)))
   let mut edges := g.edgeList
   let mut cur := g
   for _ in [0:rounds] do
@@ -297,8 +297,8 @@ def backIndex (p : Problem) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     | .lit x true =>
       for c in conceptConjuncts q.sup do
         match c with
-        | .lit y true => next := next.insert x ((next.getD x #[]).push y)
-        | .all s (.lit f true) => direct := direct.insert x ((direct.getD x #[]).push (s, f))
+        | .lit y true => next := next.alter x (fun o => some ((o.getD #[]).push y))
+        | .all s (.lit f true) => direct := direct.alter x (fun o => some ((o.getD #[]).push (s, f)))
         | _ => pure ()
     | sub@(.conj _ _) =>
       let parts := (conceptConjuncts sub).filter (· != .top)
@@ -306,7 +306,7 @@ def backIndex (p : Problem) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
       if names.length == parts.length then
         if let .lit y true := q.sup then
           for f in names do
-            conj := conj.insert f ((conj.getD f #[]).push ((names.filter (· != f)).toArray, y))
+            conj := conj.alter f (fun o => some ((o.getD #[]).push ((names.filter (· != f)).toArray, y)))
     | _ => pure ()
   let univAt := fun (u : Nat) (extra : List IRI) =>
     (reachLits next {} (extra ++ (m.nodeClasses.getD u {}).toList)).toList.foldl

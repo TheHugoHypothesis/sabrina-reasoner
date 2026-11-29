@@ -1079,8 +1079,8 @@ def saturateHornSHI (norm : NormResult)
         let linkFacts' := linkFacts.push { h := h, r := r, k := k, rank := rank, just := just }
         let outLinks' := outLinks.modify h (·.push (r, k, lIdx))
         let inLinks' := inLinks.modify k (·.push (h, r, lIdx))
-        let outLinksByR' := outLinksByR.modify h fun m => m.insert r ((m.getD r #[]).push (k, lIdx))
-        let inLinksByR' := inLinksByR.modify k fun m => m.insert r ((m.getD r #[]).push (h, lIdx))
+        let outLinksByR' := outLinksByR.modify h fun m => m.alter r (fun o => some ((o.getD #[]).push (k, lIdx)))
+        let inLinksByR' := inLinksByR.modify k fun m => m.alter r (fun o => some ((o.getD #[]).push (h, lIdx)))
         let linkSet' := linkSet.insert (h, r, k)
         let linkRolesHK' := linkRolesHK.insert (h, k) (existing.push r)
         let linkQueue' := linkQueue.push lIdx
@@ -1217,7 +1217,7 @@ def saturateHornSHI (norm : NormResult)
 
         -- (e) Non-`Thing` universal right `c ⊑ ∀s.d`
         for (axIdx, s, d) in allRightByA[c]! do
-          ctxAlls := ctxAlls.modify h fun m => m.insert s ((m.getD s #[]).push (axIdx, sfIdx, d))
+          ctxAlls := ctxAlls.modify h fun m => m.alter s (fun o => some ((o.getD #[]).push (axIdx, sfIdx, d)))
           -- Reflexive self-propagation
           if let some (reflAxIdx, rfIdx) := reflSupWitness[s]? then
             (subFacts, ctxSubIdx, ctxSubList, subQueue, exQueue) :=
@@ -1265,7 +1265,7 @@ def saturateHornSHI (norm : NormResult)
         if hasMaxOne then
           -- Activate non-`Thing` `maxOne c s b` on `h`
           for (maxAxIdx, s, b) in maxOneByA[c]! do
-            ctxMaxOnes := ctxMaxOnes.modify h fun m => m.insert s ((m.getD s #[]).push (maxAxIdx, sfIdx, b))
+            ctxMaxOnes := ctxMaxOnes.modify h fun m => m.alter s (fun o => some ((o.getD #[]).push (maxAxIdx, sfIdx, b)))
             -- Sibling merges among existing outgoing links of `h`
             let curOut := outLinks[h]!
             for (r1, k1, l1Idx) in curOut do

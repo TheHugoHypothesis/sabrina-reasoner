@@ -2172,27 +2172,27 @@ def mkCBModel (nc : Array (Std.HashSet IRI)) (edges : Array (IRI × Nat × Nat))
   let mut ia : Array (Std.HashMap IRI (Array Nat)) := Array.replicate n {}
   for (r, u, v) in edges do
     if u < n && v < n then
-      oa := oa.modify u fun mp => mp.insert r ((mp.getD r #[]).push v)
-      ia := ia.modify v fun mp => mp.insert r ((mp.getD r #[]).push u)
+      oa := oa.modify u fun mp => mp.alter r (fun o => some ((o.getD #[]).push v))
+      ia := ia.modify v fun mp => mp.alter r (fun o => some ((o.getD #[]).push u))
   let mut clsNodes : Std.HashMap IRI (Array Nat) := {}
   let mut roleOut : Std.HashMap IRI (Array Nat) := {}
   let mut roleIn : Std.HashMap IRI (Array Nat) := {}
   for u in [0:n] do
     for c in nc[u]! do
-      clsNodes := clsNodes.insert c ((clsNodes.getD c #[]).push u)
+      clsNodes := clsNodes.alter c (fun o => some ((o.getD #[]).push u))
     let mut om : Std.HashMap IRI (Array Nat) := {}
     for (r, ys) in (oa[u]!).toList do
       let ds := dedupSortNat ys
       if !ds.isEmpty then
         om := om.insert r ds
-        roleOut := roleOut.insert r ((roleOut.getD r #[]).push u)
+        roleOut := roleOut.alter r (fun o => some ((o.getD #[]).push u))
     oa := oa.set! u om
     let mut im : Std.HashMap IRI (Array Nat) := {}
     for (r, ys) in (ia[u]!).toList do
       let ds := dedupSortNat ys
       if !ds.isEmpty then
         im := im.insert r ds
-        roleIn := roleIn.insert r ((roleIn.getD r #[]).push u)
+        roleIn := roleIn.alter r (fun o => some ((o.getD #[]).push u))
     ia := ia.set! u im
   return { numNodes := n, nodeClasses := nc, outAdj := oa, inAdj := ia,
            clsNodes := clsNodes, roleOutNodes := roleOut, roleInNodes := roleIn }
@@ -2240,7 +2240,7 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert) :
       if let some (.named iri) := norm.table.classes[c]? then
         if iri != thing && iri != nothing && !clsSet.contains iri then
           clsSet := clsSet.insert iri
-          clsNodes := clsNodes.insert iri ((clsNodes.getD iri #[]).push nid)
+          clsNodes := clsNodes.alter iri (fun o => some ((o.getD #[]).push nid))
     nodeClasses := nodeClasses.set! nid clsSet
     let ctx := cert.contexts[h]!
     if ctx.size == 1 then
@@ -2258,8 +2258,8 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert) :
         | some [op] =>
           let iri := match op with | .named p => p | .inverse p => p
           if iri != topObjectProperty && iri != bottomObjectProperty then
-            linksByHR := linksByHR.insert (lf.h, lf.r) ((linksByHR.getD (lf.h, lf.r) #[]).push lf.k)
-            inParentsByKR := inParentsByKR.insert (lf.k, lf.r) ((inParentsByKR.getD (lf.k, lf.r) #[]).push lf.h)
+            linksByHR := linksByHR.alter (lf.h, lf.r) (fun o => some ((o.getD #[]).push lf.k))
+            inParentsByKR := inParentsByKR.alter (lf.k, lf.r) (fun o => some ((o.getD #[]).push lf.h))
         | _ => pure ()
 
   let mut edgeSet : Std.HashSet (IRI × Nat × Nat) := {}
@@ -2278,10 +2278,10 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert) :
       let es' := edgeSet.insert (p, u, v)
       let hadOut := (outAdj[u]!).contains p
       let hadIn := (inAdj[v]!).contains p
-      let oa' := outAdj.modify u fun m => m.insert p ((m.getD p #[]).push v)
-      let ia' := inAdj.modify v fun m => m.insert p ((m.getD p #[]).push u)
-      let ao' := if hadOut then activeOut else activeOut.insert p ((activeOut.getD p #[]).push u)
-      let ai' := if hadIn then activeIn else activeIn.insert p ((activeIn.getD p #[]).push v)
+      let oa' := outAdj.modify u fun m => m.alter p (fun o => some ((o.getD #[]).push v))
+      let ia' := inAdj.modify v fun m => m.alter p (fun o => some ((o.getD #[]).push u))
+      let ao' := if hadOut then activeOut else activeOut.alter p (fun o => some ((o.getD #[]).push u))
+      let ai' := if hadIn then activeIn else activeIn.alter p (fun o => some ((o.getD #[]).push v))
       (es', oa', ia', ao', ai')
 
   -- Identify roles constrained by `Functional` / `InverseFunctional` / `objectMax` / `objectExact`
@@ -2586,7 +2586,7 @@ def classifyFastCB (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat :=
             ks := ks.insert a s
           for (a, b) in cbSubs do
             if namedClassSet.contains a && namedClassSet.contains b then
-              ks := ks.insert a ((ks.getD a {}).insert b)
+              ks := ks.alter a (fun o => some ((o.getD {}).insert b))
           return ks
         -- Parallel O(|C| · deg) completeness coverage check
         let clsArr := namedClasses.toArray
@@ -4618,8 +4618,8 @@ def addPrivateTree (m0 : CBCanonicalModel) (root depth : Nat)
   let mut ia := m0.inAdj
   let addEdge := fun (p : IRI) (u v : Nat)
       (oa ia : Array (Std.HashMap IRI (Array Nat))) =>
-    (oa.modify u fun mp => mp.insert p ((mp.getD p #[]).push v),
-     ia.modify v fun mp => mp.insert p ((mp.getD p #[]).push u))
+    (oa.modify u fun mp => mp.alter p (fun o => some ((o.getD #[]).push v)),
+     ia.modify v fun mp => mp.alter p (fun o => some ((o.getD #[]).push u)))
   let newRoot := nc.size
   nc := nc.push (copyLabels root)
   oa := oa.push {}
@@ -4661,7 +4661,7 @@ def repairCBCanonicalModel (o : Ontology)
   -- the model checker as usual.
   let mut supMap : Std.HashMap IRI (Array IRI) := {}
   for (a, b) in subs do
-    supMap := supMap.insert a ((supMap.getD a #[]).push b)
+    supMap := supMap.alter a (fun o => some ((o.getD #[]).push b))
 
   let mut disjMap : Std.HashMap IRI (Std.HashSet IRI) := {}
   for ax in o do
@@ -4671,11 +4671,11 @@ def repairCBCanonicalModel (o : Ontology)
       for a in names do
         for b in names do
           if a != b then
-            disjMap := disjMap.insert a ((disjMap.getD a {}).insert b)
+            disjMap := disjMap.alter a (fun o => some ((o.getD {}).insert b))
     | .subClassOf (.intersection (.named a) (.named b)) (.named c) =>
       if c == nothing then
-        disjMap := disjMap.insert a ((disjMap.getD a {}).insert b)
-        disjMap := disjMap.insert b ((disjMap.getD b {}).insert a)
+        disjMap := disjMap.alter a (fun o => some ((o.getD {}).insert b))
+        disjMap := disjMap.alter b (fun o => some ((o.getD {}).insert a))
     | _ => pure ()
 
   let mut disjObls : Array (IRI × List IRI) := #[]
@@ -4743,12 +4743,12 @@ def repairCBCanonicalModel (o : Ontology)
   let mut activeIn : Std.HashMap IRI (Array Nat) := {}
   for u in [0:m0.numNodes] do
     for (p, ys) in (outAdj[u]!).toList do
-      if !ys.isEmpty then activeOut := activeOut.insert p ((activeOut.getD p #[]).push u)
+      if !ys.isEmpty then activeOut := activeOut.alter p (fun o => some ((o.getD #[]).push u))
       for v in ys do
         edgeSet := edgeSet.insert (p, u, v)
         roleEdgeCnt := roleEdgeCnt.insert p (roleEdgeCnt.getD p 0 + 1)
     for (p, xs) in (inAdj[u]!).toList do
-      if !xs.isEmpty then activeIn := activeIn.insert p ((activeIn.getD p #[]).push u)
+      if !xs.isEmpty then activeIn := activeIn.alter p (fun o => some ((o.getD #[]).push u))
 
   let maxEdgesPerRole : Nat := 250000
   let maxTotalEdges : Nat := 1500000
@@ -4768,10 +4768,10 @@ def repairCBCanonicalModel (o : Ontology)
         let es1 := edgeSet.insert (p, u, v)
         let hadOut := (outAdj[u]!).contains p
         let hadIn := (inAdj[v]!).contains p
-        let oa1 := outAdj.modify u fun m => m.insert p ((m.getD p #[]).push v)
-        let ia1 := inAdj.modify v fun m => m.insert p ((m.getD p #[]).push u)
-        let ao1 := if hadOut then activeOut else activeOut.insert p ((activeOut.getD p #[]).push u)
-        let ai1 := if hadIn then activeIn else activeIn.insert p ((activeIn.getD p #[]).push v)
+        let oa1 := outAdj.modify u fun m => m.alter p (fun o => some ((o.getD #[]).push v))
+        let ia1 := inAdj.modify v fun m => m.alter p (fun o => some ((o.getD #[]).push u))
+        let ao1 := if hadOut then activeOut else activeOut.alter p (fun o => some ((o.getD #[]).push u))
+        let ai1 := if hadIn then activeIn else activeIn.alter p (fun o => some ((o.getD #[]).push v))
         (es1, roleEdgeCnt.insert p cnt, cappedRoles, oa1, ia1, ao1, ai1)
 
   let removeEdge := fun (p : IRI) (u v : Nat)
@@ -4787,7 +4787,7 @@ def repairCBCanonicalModel (o : Ontology)
   let mut subRolesOf : Std.HashMap IRI (Std.HashSet IRI) := {}
   for (r, s) in rSub do
     let pr := Profile.objPropIRI r; let ps := Profile.objPropIRI s
-    subRolesOf := subRolesOf.insert ps ((subRolesOf.getD ps {}).insert pr)
+    subRolesOf := subRolesOf.alter ps (fun o => some ((o.getD {}).insert pr))
 
   let closeRBox := fun
       (edgeSet : Std.HashSet (IRI × Nat × Nat))
@@ -4872,20 +4872,20 @@ def repairCBCanonicalModel (o : Ontology)
     let mut iaS := ia
     for u in [0:numNodes] do
       for c in nc[u]! do
-        clsNodes := clsNodes.insert c ((clsNodes.getD c #[]).push u)
+        clsNodes := clsNodes.alter c (fun o => some ((o.getD #[]).push u))
       let mut om : Std.HashMap IRI (Array Nat) := {}
       for (r, ys) in (oaS[u]!).toList do
         let ds := dedupSortNat ys
         if !ds.isEmpty then
           om := om.insert r ds
-          roleOutNodes := roleOutNodes.insert r ((roleOutNodes.getD r #[]).push u)
+          roleOutNodes := roleOutNodes.alter r (fun o => some ((o.getD #[]).push u))
       oaS := oaS.set! u om
       let mut im : Std.HashMap IRI (Array Nat) := {}
       for (r, ys) in (iaS[u]!).toList do
         let ds := dedupSortNat ys
         if !ds.isEmpty then
           im := im.insert r ds
-          roleInNodes := roleInNodes.insert r ((roleInNodes.getD r #[]).push u)
+          roleInNodes := roleInNodes.alter r (fun o => some ((o.getD #[]).push u))
       iaS := iaS.set! u im
     return { numNodes := numNodes, nodeClasses := nc, outAdj := oaS, inAdj := iaS,
              clsNodes := clsNodes, roleOutNodes := roleOutNodes, roleInNodes := roleInNodes }
@@ -4895,7 +4895,7 @@ def repairCBCanonicalModel (o : Ontology)
   for ax in o do
     match ax with
     | .subClassOf (.named x) (.objectAll (.named p) (.named t)) =>
-      allObls := allObls.insert x ((allObls.getD x #[]).push (p, t))
+      allObls := allObls.alter x (fun o => some ((o.getD #[]).push (p, t)))
     | _ => pure ()
   let setsCompat (s1 s2 : Std.HashSet IRI) : Bool :=
     s1.all fun c => !(disjMap.getD c {}).any fun d => s2.contains d
