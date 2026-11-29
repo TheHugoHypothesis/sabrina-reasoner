@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="images/logo.webp" alt="SABRINA" width="640">
+  <img src="images/logo.webp" alt="SABRINA" width="680">
 </p>
 
 # SABRINA
