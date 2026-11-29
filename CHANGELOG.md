@@ -15,6 +15,7 @@
 - Exact tableau search lazily compiles and shares role languages across states for each normalized problem. Lean checks that the cached lookup equals the original compilation.
 - Exact tableau label passes stop once a rule finds a step. Label and clash checks share a per-state concept membership index with a proof of agreement with the original lists.
 - Exact tableau list scans reuse one callback throughout the scan. A Lean equality proof preserves the first selected step and the result of a complete scan.
+- Exact pairwise blocking shares lazy membership indexes for node and parent labels. Lean proves that the compiled blocking pass chooses the same ancestors as the original pass.
 
 ## 1.2.3 (2026-11-27)
 

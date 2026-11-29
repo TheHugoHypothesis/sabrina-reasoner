@@ -60,7 +60,8 @@ theorem recordedDistinctBool_iff {b : BlockedForest} {x y : b.Node} :
   simp [recordedDistinctBool, RecordedDistinct]
 
 def isUnblockedBool (b : BlockedForest) (x : b.Node) : Bool :=
-  (b.reblock.blockedBy x).isNone && !(b.ancestors x).any (fun a => (b.reblock.blockedBy a).isSome)
+  let blocked := b.reblock
+  (blocked.blockedBy x).isNone && !(b.ancestors x).any (fun a => (blocked.blockedBy a).isSome)
 
 private theorem holds_or_dual (i : Interpretation datatypeMap) (x : i.Object) (c : Concept) :
     holds i x c ∨ holds i x c.dual :=

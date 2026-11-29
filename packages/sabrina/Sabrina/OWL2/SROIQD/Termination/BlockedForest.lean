@@ -1,5 +1,7 @@
 import Sabrina.OWL2.SROIQD.Termination.Automata
 import Sabrina.OWL2.SROIQD.Termination.DataCSP
+import Sabrina.OWL2.SROIQD.ConceptHash
+import Std.Data.HashSet.Lemmas
 
 /-!
 Forest representation, pairwise blocking, finite closure, and saturation
@@ -949,6 +951,74 @@ private theorem earlier_false {b : BlockedForest} {x : b.Node}
 
 def reblock (b : BlockedForest) : BlockedForest :=
   { b with blockedBy := fun x => if b.hasEarlier x then none else b.candidate x }
+
+private local instance : Hashable Concept := ⟨hashConcept⟩
+private local instance : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+
+private def comparePairIndexed (b : BlockedForest) (rows : b.Node → Std.HashSet Concept)
+    (x y : b.Node) : Bool :=
+  let sameLabels := fun a c =>
+    (b.labels a).all ((rows c).contains ·) && (b.labels c).all ((rows a).contains ·)
+  sameLabels (b.parent x) (b.parent y) && sameLabels x y &&
+    sameMembers (b.guardLabels (b.parent x)) (b.guardLabels (b.parent y)) &&
+    sameMembers (b.guardLabels x) (b.guardLabels y) &&
+    sameMembers (b.down x) (b.down y) && sameMembers (b.up x) (b.up y)
+
+private theorem comparePairIndexed_eq (b : BlockedForest) (rows : b.Node → Std.HashSet Concept)
+    (hRows : ∀ x, rows x = Std.HashSet.ofList (b.labels x)) (x y : b.Node) :
+    comparePairIndexed b rows x y = b.comparePair x y := by
+  simp only [comparePairIndexed, comparePair, hRows, Std.HashSet.contains_ofList, sameMembers,
+    Bool.and_assoc]
+
+/-- Share membership rows and selected candidates within one forest snapshot.
+    The thunks delay hashing until an ancestor actually needs comparison. -/
+private def indexedCandidate (b : BlockedForest) : b.Node → Option b.Node :=
+  let rows := Thunk.mk fun _ =>
+    Vector.ofFn fun x : b.Node => Thunk.mk fun _ => Std.HashSet.ofList (b.labels x)
+  let compare := comparePairIndexed b (fun x => rows.get[x.val].get)
+  let candidates := Vector.ofFn fun x : b.Node => Thunk.mk fun _ =>
+    (b.ancestors x).find? (fun a => !b.isRoot a && compare x a)
+  fun x => candidates[x.val].get
+
+private theorem indexedCandidate_eq (b : BlockedForest) (x : b.Node) :
+    indexedCandidate b x = b.candidate x := by
+  unfold indexedCandidate candidate
+  rw [Vector.getElem_ofFn]
+  let rows := Vector.ofFn fun n : b.Node => Thunk.mk fun _ => Std.HashSet.ofList (b.labels n)
+  have hRows (a : b.Node) : rows[a.val].get = Std.HashSet.ofList (b.labels a) := by
+    rw [show rows[a.val] = Thunk.mk (fun _ => Std.HashSet.ofList (b.labels a)) from
+      Vector.getElem_ofFn a.isLt]
+    rfl
+  change (b.ancestors x).find? (fun a =>
+    !b.isRoot a && comparePairIndexed b (fun n => rows[n.val].get) x a) = _
+  simp only [comparePairIndexed_eq b _ hRows]
+
+private def reblockIndexed (b : BlockedForest) : BlockedForest :=
+  let candidates := Thunk.mk fun _ => indexedCandidate b
+  { b with blockedBy := fun x =>
+      if b.isRoot x then none
+      else if (b.ancestors x).any (fun a => (candidates.get a).isSome) then none
+      else candidates.get x }
+
+/-- In particular, the compiled blocking check selects the same first ancestor
+    and makes the same distinction between direct and indirect blocking. -/
+@[csimp] private theorem reblock_eq_indexed : reblock = reblockIndexed := by
+  funext b
+  have same :
+      (fun x : b.Node => if b.hasEarlier x then none else b.candidate x) =
+        (fun x => if b.isRoot x then none
+          else if (b.ancestors x).any (fun a => (indexedCandidate b a).isSome) then none
+          else indexedCandidate b x) := by
+    funext x
+    by_cases hx : b.isRoot x = true
+    · have hAnc : b.ancestors x = [] := by rw [ancestors]; simp [hx]
+      simp [hx, hAnc, hasEarlier, candidate]
+    · simp only [hx, indexedCandidate_eq, hasEarlier]
+      rfl
+  exact congrArg (fun (blockedBy : b.Node → Option b.Node) =>
+    ({ b with blockedBy := blockedBy } : BlockedForest)) same
+
+#print axioms reblock_eq_indexed
 
 private theorem anc_from_reblock {b : BlockedForest} {x a : b.Node}
     (h : b.reblock.Anc a x) : b.Anc a x :=
