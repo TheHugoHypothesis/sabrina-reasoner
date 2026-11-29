@@ -1168,19 +1168,19 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
     (fun _ => pMaxQual ()) |>.mapDone fun ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ => ⟨h1, h2, h3, h4, h5⟩
 
 private def forceTBoxLabel {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (index : ExactLabelIndex s.forest)
     (x : s.forest.Node) (q : Inclusion) (hq : q ∈ p.tbox)
     (hsub : q.sub.dual ∉ s.forest.labels x) (hsup : q.sup ∉ s.forest.labels x) :
     Option (ExplainedStep rank p s) :=
-  let labels := s.forest.labels x
   have ⟨hc1, hc2⟩ := tbox_mem_sroiqClos hq
-  if hNotSup : labels.contains q.sup.dual then
+  if hNotSup : index.val x q.sup.dual then
     some (addLabelStep s x q.sub.dual hc1 hsub
-      [q.sup.dual] (fun _ h => (List.mem_singleton.mp h).symm ▸ List.contains_iff_mem.mp hNotSup)
+      [q.sup.dual] (fun _ h => (List.mem_singleton.mp h).symm ▸ index.contains_iff.mp hNotSup)
       (fun i hm y hp => (holds_dual i y q.sub).mpr fun sub =>
         (holds_dual i y q.sup).mp (hp _ (by simp)) (hm.tbox q hq y sub)))
-  else if let some support := q.sub.triggeringPremises labels.contains then
+  else if let some support := q.sub.triggeringPremises (index.val x) then
     some (addLabelStep s x q.sup hc2 hsup
-      support.val (fun c hc => List.contains_iff_mem.mp (support.property.1 c hc))
+      support.val (fun c hc => index.contains_iff.mp (support.property.1 c hc))
       (fun i hm y hp => hm.tbox q hq y (support.property.2 i y hp)))
   else none
 
@@ -1202,64 +1202,166 @@ private def buildForcedTBoxIndex (p : Problem) : ForcedTBoxIndex p := Id.run do
       idx := {idx with byLabel := idx.byLabel.insert c (entry :: idx.byLabel.getD c [])}
   return idx
 
+/-- Lazy unfolding test: a positive named conjunct of `q.sub` is absent at `x`. -/
+private def lazySkips {b : BlockedForest} (index : ExactLabelIndex b) (x : b.Node) (q : Inclusion) :
+    Bool :=
+  q.sub.lazyTriggers.any fun a => !index.val x (.lit a true)
+
+private theorem lazySkips_spec {b : BlockedForest} {index : ExactLabelIndex b} {x : b.Node}
+    {q : Inclusion} (h : lazySkips index x q = true) :
+    ∃ a ∈ q.sub.lazyTriggers, Concept.lit a true ∉ b.labels x := by
+  obtain ⟨a, ha, hn⟩ := List.any_eq_true.mp h
+  refine ⟨a, ha, fun hm => ?_⟩
+  rw [index.contains_iff.mpr hm] at hn
+  cases hn
+
 private def inspectForcedTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
-    (unblocked : Vector Bool (s.forest.size + 1)) (idx : ForcedTBoxIndex p) :
+    (unblocked : Vector Bool (s.forest.size + 1)) (idx : ForcedTBoxIndex p)
+    (index : ExactLabelIndex s.forest) :
     Option (ExplainedStep rank p s) := Id.run do
   let b := s.forest
   for x in List.finRange (b.size + 1) do
     if unblocked[x.val] then
-      let labels := b.labels x
       let force (entry : { q : Inclusion // q ∈ p.tbox }) : Option (ExplainedStep rank p s) :=
         let ⟨q, hq⟩ := entry
-        if hsub : labels.contains q.sub.dual then none
-        else if hsup : labels.contains q.sup then none
+        if hsub : index.val x q.sub.dual then none
+        else if hsup : index.val x q.sup then none
+        else if lazySkips index x q then none
         else
-          forceTBoxLabel s x q hq (fun h => hsub (List.contains_iff_mem.mpr h))
-            (fun h => hsup (List.contains_iff_mem.mpr h))
+          forceTBoxLabel s index x q hq (fun h => hsub (index.contains_iff.mpr h))
+            (fun h => hsup (index.contains_iff.mpr h))
       if let some step := idx.unconditional.findSome? force then return some step
-      for label in labels do
+      for label in b.labels x do
         if let some step := (idx.byLabel.getD label []).findSome? force then return some step
   return none
 
+/-- TBox inclusions by their first lazy trigger. A node only needs the inclusions whose
+    first trigger it holds, plus the untriggered ones. -/
+private structure TriggerIndex (p : Problem) where
+  untriggered : List { q : Inclusion // q ∈ p.tbox }
+  buckets : Std.HashMap IRI (List { q : Inclusion // q ∈ p.tbox })
+  complete : ∀ q (hq : q ∈ p.tbox),
+    (q.sub.lazyTriggers = [] → ⟨q, hq⟩ ∈ untriggered) ∧
+    (∀ a rest, q.sub.lazyTriggers = a :: rest → ⟨q, hq⟩ ∈ buckets.getD a [])
+
+private def triggerStep {p : Problem} (m : Std.HashMap IRI (List { q : Inclusion // q ∈ p.tbox }))
+    (e : { q : Inclusion // q ∈ p.tbox }) : Std.HashMap IRI (List { q : Inclusion // q ∈ p.tbox }) :=
+  match e.1.sub.lazyTriggers with
+  | [] => m
+  | a :: _ => m.insert a (e :: m.getD a [])
+
+private theorem triggerStep_mono {p : Problem} (m : Std.HashMap IRI (List { q : Inclusion // q ∈ p.tbox }))
+    (e e' : { q : Inclusion // q ∈ p.tbox }) (k : IRI) (h : e' ∈ m.getD k []) :
+    e' ∈ (triggerStep m e).getD k [] := by
+  unfold triggerStep
+  split
+  · exact h
+  · rename_i a _ _
+    rw [Std.HashMap.getD_insert]
+    split
+    · rename_i hak
+      have : a = k := beq_iff_eq.mp hak
+      subst this
+      exact List.mem_cons_of_mem _ h
+    · exact h
+
+private theorem triggerFold_mono {p : Problem} :
+    ∀ (xs : List { q : Inclusion // q ∈ p.tbox }) (m : Std.HashMap IRI (List { q : Inclusion // q ∈ p.tbox }))
+      (e' : { q : Inclusion // q ∈ p.tbox }) (k : IRI), e' ∈ m.getD k [] →
+      e' ∈ (xs.foldl triggerStep m).getD k []
+  | [], _, _, _, h => h
+  | e :: rest, m, e', k, h => triggerFold_mono rest (triggerStep m e) e' k (triggerStep_mono m e e' k h)
+
+private theorem triggerFold_complete {p : Problem} :
+    ∀ (xs : List { q : Inclusion // q ∈ p.tbox }) (m : Std.HashMap IRI (List { q : Inclusion // q ∈ p.tbox })),
+      ∀ e ∈ xs, ∀ a rest, e.1.sub.lazyTriggers = a :: rest → e ∈ (xs.foldl triggerStep m).getD a []
+  | [], _, _, he, _, _, _ => absurd he (List.not_mem_nil)
+  | e :: rest, m, e', he', a, r, ht => by
+    rcases List.mem_cons.mp he' with rfl | hin
+    · apply triggerFold_mono rest
+      unfold triggerStep
+      rw [ht]
+      simp only
+      rw [Std.HashMap.getD_insert]
+      simp
+    · exact triggerFold_complete rest (triggerStep m e) e' hin a r ht
+
+private def buildTriggerIndex (p : Problem) : TriggerIndex p where
+  untriggered := p.tbox.attach.filter fun e => e.1.sub.lazyTriggers.isEmpty
+  buckets := p.tbox.attach.foldl triggerStep {}
+  complete := fun q hq =>
+    ⟨fun h => List.mem_filter.mpr ⟨List.mem_attach _ _, by simp [h]⟩,
+     fun a rest h => triggerFold_complete _ {} ⟨q, hq⟩ (List.mem_attach _ _) a rest h⟩
+
+private def litTrue? : Concept → Option IRI
+  | .lit a true => some a
+  | _ => none
+
+/-- One TBox inclusion at one unblocked node: satisfied, lazily skipped, forced, or split. -/
+private def inspectInclusionAt {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (index : ExactLabelIndex s.forest) (q : Inclusion) (hq : q ∈ p.tbox) (x : s.forest.Node) :
+    Inspection rank p s (q.sub.dual ∈ s.forest.labels x ∨ q.sup ∈ s.forest.labels x ∨
+      ∃ a ∈ q.sub.lazyTriggers, Concept.lit a true ∉ s.forest.labels x) :=
+  if h1 : index.val x q.sub.dual then
+    .done (.inl (index.contains_iff.mp h1))
+  else if h2 : index.val x q.sup then
+    .done (.inr (.inl (index.contains_iff.mp h2)))
+  -- Lazy unfolding: an absent positive named conjunct makes `q.sub` false here.
+  else if h3 : lazySkips index x q then
+    .done (.inr (.inr (lazySkips_spec h3)))
+  else
+    let hsub := fun hm => h1 (index.contains_iff.mpr hm)
+    let hsup := fun hm => h2 (index.contains_iff.mpr hm)
+    if let some step := forceTBoxLabel s index x q hq hsub hsup then
+      .step step
+    else
+      have ⟨hc1, hc2⟩ := tbox_mem_sroiqClos hq
+      let s1 := stateAddLabel s x q.sub.dual hc1
+      let s2 := stateAddLabel s x q.sup hc2
+      .step {
+        branches := [s1, s2]
+        sound := fun i hm env hreal => by
+          rcases holds_or_dual i (env x) q.sub with hsub | hdual
+          · exact ⟨s2, List.mem_cons_of_mem _ (List.mem_cons_self ..), env,
+              addLabel_realizes hreal (hm.tbox q hq (env x) hsub)⟩
+          · exact ⟨s1, List.mem_cons_self .., env, addLabel_realizes hreal hdual⟩
+        strict := fun b' hb' => by
+          rcases List.mem_cons.mp hb' with rfl | hb'
+          · exact .addLabel x q.sub.dual hc1 hsub rfl
+          · obtain rfl := List.mem_singleton.mp hb'
+            exact .addLabel x q.sup hc2 hsup rfl
+        localRule := some (.gci x.val q hq) }
+
 private def inspectTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
-    (forced : ForcedTBoxIndex p) :
+    (forced : ForcedTBoxIndex p) (triggers : TriggerIndex p) (index : ExactLabelIndex s.forest) :
     Inspection rank p s (∀ q ∈ p.tbox, ∀ x, s.forest.reblock.Unblocked x →
-      q.sub.dual ∈ s.forest.labels x ∨ q.sup ∈ s.forest.labels x) :=
+      q.sub.dual ∈ s.forest.labels x ∨ q.sup ∈ s.forest.labels x ∨
+      ∃ a ∈ q.sub.lazyTriggers, Concept.lit a true ∉ s.forest.labels x) :=
   let b := s.forest
   let blocked := b.reblock
   let unblocked := Vector.ofFn fun (x : b.Node) =>
     (blocked.blockedBy x).isNone && !(b.ancestors x).any (fun a => (blocked.blockedBy a).isSome)
-  let inspect := inspectList (P := fun q => ∀ x, b.reblock.Unblocked x →
-      q.sub.dual ∈ b.labels x ∨ q.sup ∈ b.labels x) p.tbox fun q hq =>
-    inspectNodes fun x =>
-      let labels := b.labels x
+  let Concl := fun (q : Inclusion) (x : b.Node) =>
+    q.sub.dual ∈ b.labels x ∨ q.sup ∈ b.labels x ∨
+      ∃ a ∈ q.sub.lazyTriggers, Concept.lit a true ∉ b.labels x
+  -- Node-major sweep: per node, the untriggered inclusions and those whose first
+  -- trigger is one of the node's atoms. Every other inclusion is lazily satisfied.
+  let inspect := inspectNodes (P := fun x => b.reblock.Unblocked x → ∀ q ∈ p.tbox, Concl q x)
+    fun x =>
       if hux : unblocked[x.val] then
-        if h1 : labels.contains q.sub.dual then
-          .done fun _ => .inl (List.contains_iff_mem.mp h1)
-        else if h2 : labels.contains q.sup then
-          .done fun _ => .inr (List.contains_iff_mem.mp h2)
-        else
-          let hsub := fun hm => h1 (List.contains_iff_mem.mpr hm)
-          let hsup := fun hm => h2 (List.contains_iff_mem.mpr hm)
-          if let some step := forceTBoxLabel s x q hq hsub hsup then
-            .step step
-          else
-            have ⟨hc1, hc2⟩ := tbox_mem_sroiqClos hq
-            let s1 := stateAddLabel s x q.sub.dual hc1
-            let s2 := stateAddLabel s x q.sup hc2
-            .step {
-              branches := [s1, s2]
-              sound := fun i hm env hreal => by
-                rcases holds_or_dual i (env x) q.sub with hsub | hdual
-                · exact ⟨s2, List.mem_cons_of_mem _ (List.mem_cons_self ..), env,
-                    addLabel_realizes hreal (hm.tbox q hq (env x) hsub)⟩
-                · exact ⟨s1, List.mem_cons_self .., env, addLabel_realizes hreal hdual⟩
-              strict := fun b' hb' => by
-                rcases List.mem_cons.mp hb' with rfl | hb'
-                · exact .addLabel x q.sub.dual hc1 hsub rfl
-                · obtain rfl := List.mem_singleton.mp hb'
-                  exact .addLabel x q.sup hc2 hsup rfl
-              localRule := some (.gci x.val q hq) }
+        let untrig := inspectList (P := fun e : { q : Inclusion // q ∈ p.tbox } => Concl e.1 x)
+          triggers.untriggered fun e _ => inspectInclusionAt s index e.1 e.2 x
+        let atoms := (b.labels x).filterMap litTrue?
+        let trig := inspectList (P := fun a => ∀ e ∈ triggers.buckets.getD a [], Concl e.1 x) atoms
+          fun a _ => inspectList (P := fun e : { q : Inclusion // q ∈ p.tbox } => Concl e.1 x)
+            (triggers.buckets.getD a []) fun e _ => inspectInclusionAt s index e.1 e.2 x
+        (untrig.andThen fun _ => trig).mapDone fun ⟨hu, ht⟩ _ q hq => by
+          rcases hlt : q.sub.lazyTriggers with _ | ⟨a, rest⟩
+          · exact hu ⟨q, hq⟩ ((triggers.complete q hq).1 hlt)
+          · by_cases hm : Concept.lit a true ∈ b.labels x
+            · exact ht a (List.mem_filterMap.mpr ⟨_, hm, rfl⟩) ⟨q, hq⟩
+                ((triggers.complete q hq).2 a rest hlt)
+            · exact .inr (.inr ⟨a, by rw [hlt]; exact List.mem_cons_self .., hm⟩)
       else
         .done fun hu => (hux (by
           rw [Vector.getElem_ofFn]
@@ -1267,9 +1369,9 @@ private def inspectTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
   -- Only scan for additional forced labels when the ordinary sweep would split.
   match inspect with
   | .step t =>
-    if t.branches.length == 2 then .step ((inspectForcedTBox s unblocked forced).getD t)
+    if t.branches.length == 2 then .step ((inspectForcedTBox s unblocked forced index).getD t)
     else .step t
-  | .done done => .done done
+  | .done done => .done fun q hq x hu => done x hu q hq
 
 private def inspectRules {rank : Rank} {p : Problem} (s : SROIQState rank p) :
     Inspection rank p s (∀ q ∈ p.rules, ∀ x y, s.forest.Edge q.1 x y → s.forest.Edge q.2 x y) :=
@@ -1952,7 +2054,7 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
 private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
-    (languages : RoleLanguageLookup rank p) :
+    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) :
     Inspection rank p s (s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p) :=
   let labels := buildExactLabelIndex s.forest
   let all :=
@@ -1961,7 +2063,7 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
       fun _ => inspectKeyObjSplit s).andThen
       fun _ => inspectKeyMerge s).andThen
       fun _ => inspectLabels hsroiqd s languages labels).andThen
-      fun _ => inspectTBox s forced).andThen
+      fun _ => inspectTBox s forced triggers labels).andThen
       fun _ => inspectRules s).andThen
       fun _ => inspectReflexive s).andThen
       fun _ => inspectGuardSteps s).andThen
@@ -2017,9 +2119,9 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
 private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
-    (languages : RoleLanguageLookup rank p) :
+    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) :
     Option (ExplainedStep rank p s) :=
-  match sroiqSweep hsroiqd s rootResult forced languages with
+  match sroiqSweep hsroiqd s rootResult forced triggers languages with
   | .step t => some t
   | .done _ => none
 
@@ -2029,13 +2131,15 @@ progressing branching transition. -/
 def sroiqStep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) : Option (SROIQCheckedStep rank p s) :=
   (sroiqStepWith hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ (buildForcedTBoxIndex p)
+    (buildTriggerIndex p)
     ⟨roleLanguage rank p, rfl⟩).map
     (·.toSROIQCheckedStep)
 
 private theorem sroiqStepWith_eq {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) (result : {r // r = solveDataCSP (s.forest.rootDataCSP p)})
     (languages : RoleLanguageLookup rank p) :
-    (sroiqStepWith hsroiqd s result (buildForcedTBoxIndex p) languages).map (·.toSROIQCheckedStep) =
+    (sroiqStepWith hsroiqd s result (buildForcedTBoxIndex p) (buildTriggerIndex p) languages).map
+      (·.toSROIQCheckedStep) =
       sroiqStep hsroiqd s := by
   have hLanguage : languages = ⟨roleLanguage rank p, rfl⟩ := Subtype.ext languages.property
   unfold sroiqStep
@@ -2047,7 +2151,7 @@ theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = 
     s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p := by
   unfold sroiqStep sroiqStepWith at h
   cases hs : sroiqSweep hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩
-      (buildForcedTBoxIndex p) ⟨roleLanguage rank p, rfl⟩ with
+      (buildForcedTBoxIndex p) (buildTriggerIndex p) ⟨roleLanguage rank p, rfl⟩ with
   | step t => rw [hs] at h; cases h
   | done hd => exact hd
 
@@ -2173,6 +2277,7 @@ def decideSROIQDAccessible {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD ran
   let less : A → A → Prop := InvImage (SROIQFollows hsroiqd) Subtype.val
   let wf : WellFounded less := ⟨fun a => InvImage.accessible Subtype.val a.property⟩
   let forced := buildForcedTBoxIndex p
+  let triggers := buildTriggerIndex p
   let languages := buildRoleLanguageLookup rank p
   let run (state : A)
       (visit : ∀ next, less next state → Option RootDataMemo → Nat →
@@ -2184,7 +2289,7 @@ def decideSROIQDAccessible {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD ran
     let saved := solveRootData problem memo
     let result : {r // r = solveDataCSP problem} :=
       ⟨saved.val.result, saved.val.correct.trans (congrArg solveDataCSP saved.property)⟩
-    match h : sroiqStepWith hsroiqd current result forced languages with
+    match h : sroiqStepWith hsroiqd current result forced triggers languages with
 
     | none =>
       let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result languages).symm.trans

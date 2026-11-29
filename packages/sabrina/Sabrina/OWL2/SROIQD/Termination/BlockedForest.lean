@@ -16,6 +16,36 @@ open Sabrina.ALC (OrientedRole converse)
 open Sabrina.RoleChains (Rank checkRegular)
 open Sabrina.OWL2.Datatypes (datatypeMap decodeLiteral)
 
+/-- Positive named conjuncts of a concept, other than `owl:Thing`. If one of them is
+    absent from a node's label, the unraveled model makes the concept false there, so a
+    TBox inclusion with this left-hand side needs no rule at that node (lazy unfolding). -/
+def Concept.lazyTriggers : Concept → List IRI
+  | .lit a true => if a = Sabrina.OWL2.thing then [] else [a]
+  | .conj c d => c.lazyTriggers ++ d.lazyTriggers
+  | _ => []
+
+theorem Concept.ne_thing_of_mem_lazyTriggers {a : IRI} :
+    ∀ {c : Concept}, a ∈ c.lazyTriggers → a ≠ Sabrina.OWL2.thing := by
+  intro c
+  induction c with
+  | lit n pos =>
+    intro hm
+    cases pos with
+    | false => simp [Concept.lazyTriggers] at hm
+    | true =>
+      simp only [Concept.lazyTriggers] at hm
+      split at hm
+      · simp at hm
+      · rename_i hn
+        obtain rfl := List.mem_singleton.mp hm
+        exact hn
+  | conj c d ihc ihd =>
+    intro hm
+    rcases List.mem_append.mp hm with hm | hm
+    · exact ihc hm
+    · exact ihd hm
+  | _ => intro hm; simp [Concept.lazyTriggers] at hm
+
 def Concept.isSROIQ : Concept → Bool
   | .top | .bottom => true
   | .lit a _ => isCoreClassIRI a
@@ -864,7 +894,8 @@ structure BlockedSaturated (b : BlockedForest) (rank : Rank) (p : Problem) : Pro
     ¬ AtLeast (n + 1) (fun y =>
       (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge r x y ∧ c ∈ b.labels y)
   selfPos : ∀ x, b.Unblocked x → ∀ r, .self r true ∈ b.labels x → b.Edge r x x
-  tbox : ∀ q ∈ p.tbox, ∀ x, b.Unblocked x → q.sub.dual ∈ b.labels x ∨ q.sup ∈ b.labels x
+  tbox : ∀ q ∈ p.tbox, ∀ x, b.Unblocked x → q.sub.dual ∈ b.labels x ∨ q.sup ∈ b.labels x ∨
+    ∃ a ∈ q.sub.lazyTriggers, Concept.lit a true ∉ b.labels x
   rules : ∀ q ∈ p.rules, ∀ x y, b.Edge q.1 x y → b.Edge q.2 x y
   reflexive : ∀ r ∈ p.chars.reflexive, ∀ x, b.Edge (r, false) x x
   guardStart : ∀ x, b.Unblocked x → ∀ r c, .all r c ∈ b.labels x →

@@ -1157,6 +1157,42 @@ private theorem base_pair_template (hw : b.BlockingValid) {r₁ r₂ : OrientedR
         | (cases heq1; rcases r₂ with ⟨_, _ | _⟩ <;> exact (b.rootEdges_valid _ hr2).2.2 rfl)
         | (cases heq2; rcases r₁ with ⟨_, _ | _⟩ <;> exact (b.rootEdges_valid _ hr1).2.2 rfl))
 
+/-- A concept holds only where each of its lazy triggers holds. -/
+theorem holds_lazyTrigger {dm : Sabrina.OWL2.DatatypeMap} {i : Interpretation dm} {x : i.Object}
+    {a : IRI} : ∀ {c : Concept}, holds i x c → a ∈ c.lazyTriggers → i.classes a x := by
+  intro c
+  induction c with
+  | lit n pos =>
+    intro h hm
+    cases pos with
+    | false => simp [Concept.lazyTriggers] at hm
+    | true =>
+      simp only [Concept.lazyTriggers] at hm
+      split at hm
+      · simp at hm
+      · obtain rfl := List.mem_singleton.mp hm
+        exact h
+  | conj c d ihc ihd =>
+    intro h hm
+    rcases List.mem_append.mp hm with hm | hm
+    · exact ihc h.1 hm
+    · exact ihd h.2 hm
+  | _ => intro _ hm; simp [Concept.lazyTriggers] at hm
+
+/-- In the unraveled model, a lazy trigger absent from the tail label is false. -/
+theorem unraveled_not_holds_of_absent_trigger (p : Problem) {c : Concept} {a : IRI}
+    (ha : a ∈ c.lazyTriggers) {x : b.Path} (habs : Concept.lit a true ∉ b.labels x.tailNode) :
+    ¬ holds (b.toUnraveledInterpretation p) x c := by
+  intro h
+  have hc := holds_lazyTrigger h ha
+  have hne := Concept.ne_thing_of_mem_lazyTriggers ha
+  change (if a = thing then True else if a = nothing then False
+    else Concept.lit a true ∈ b.labels x.tailNode) at hc
+  rw [if_neg hne] at hc
+  split at hc
+  · exact hc.elim
+  · exact habs hc
+
 theorem sroiq_unraveled_models {rank : Rank} {p : Problem} (hi : p.SROIQDInput rank)
     (cf : b.BlockedClashFree p) (hs : b.BlockedSaturated rank p) :
     p.Models (b.toUnraveledInterpretation p) := by
@@ -1186,9 +1222,10 @@ theorem sroiq_unraveled_models {rank : Rank} {p : Problem} (hi : p.SROIQDInput r
         have hm : r ∈ p.tbox.flatMap (fun a => a.sub.countedRoles ++ a.sup.countedRoles) :=
           List.mem_flatMap.mpr ⟨q, hq, List.mem_append_right _ hr⟩
         simp [Problem.simpleRoles, hm])
-    rcases hs.tbox q hq x.tailNode (x.tail_unblocked hs.blocking) with hd | hp
+    rcases hs.tbox q hq x.tailNode (x.tail_unblocked hs.blocking) with hd | hp | ⟨a, ha, habs⟩
     · exact ((sroiq_unraveled_holds_pair hi cf hs hsubSyn cntSub indSub).2 x hd hsub).elim
     · exact (sroiq_unraveled_holds_pair hi cf hs hsupSyn cntSup indSup).1 x hp
+    · exact (unraveled_not_holds_of_absent_trigger p ha habs hsub).elim
   case rules =>
     intro q hq x y hxy
     obtain ⟨hr1, hr2⟩ := hi.rules q hq
