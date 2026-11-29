@@ -4,6 +4,7 @@ import Sabrina.OWL2.SWRLBuiltins
 import Sabrina.OWL2.SWRLReduction
 import Sabrina.OWL2.SWRLValueBounds
 import Sabrina.OWL2.SWRLBoundedModel
+import Sabrina.OWL2.SWRLBoundedAdmission
 import Sabrina.OWL2.FunctionalSyntax
 import Sabrina.OWL2.RDF.OWLMapping
 import Sabrina.OWL2.Materialize
@@ -38,6 +39,31 @@ open Sabrina.OWL2.RDF.OWLMapping Sabrina.OWL2.Materialize Sabrina.CLI
 #guard decide (ValueBounds.namedRangeAxioms ["a", "b"] ["p", "q"] [] =
   [.subClassOf (.oneOf [.named "a", .named "b"]) (.dataAll "p" (.oneOf [])),
    .subClassOf (.oneOf [.named "a", .named "b"]) (.dataAll "q" (.oneOf []))])
+
+private def slotOntology : Ontology :=
+  [.equivalentDataProperties ["p", "alias"],
+   .subDataProperty "child" "alias",
+   .dataPropertyDomain "p" (.named "C"),
+   .subClassOf (.named "C") (.dataExact 1 "p" (.datatype literalDatatype)),
+   .dataPropertyRange "alias" (.datatype (Datatypes.xsd "nonNegativeInteger"))]
+
+private def successorRule (increment : String) : SWRLRule :=
+  ⟨[.dataPropertyAtom "child" (.var "s") (.var "input"),
+    .builtinAtom (swrlb "add")
+      [.var "output", .var "input", .lit ⟨increment, Datatypes.xsd "integer"⟩]],
+   [.dataPropertyAtom "alias" (.var "s") (.var "output")]⟩
+
+#guard ValueBounds.checkSlot slotOntology "child" &&
+  !ValueBounds.checkSlot slotOntology topDataProperty &&
+  !ValueBounds.checkSlot (slotOntology.take 4) "child"
+
+#guard match ValueBounds.admitInput slotOntology [successorRule "1"] ["a", "b"] with
+  | .ok plan => plan.anchor == 1 && plan.limit == 9 && plan.checkLiterals
+  | .error _ => false
+
+#guard match ValueBounds.admitInput slotOntology [successorRule "2"] ["a", "b"] with
+  | .error _ => true
+  | .ok _ => false
 
 private def ex (s : String) : IRI := "http://example.org/swrl#" ++ s
 private def vIRI (s : String) : IRI := "urn:swrl:var#" ++ s

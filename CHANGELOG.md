@@ -6,6 +6,7 @@
 
 - Lean proofs for a finite SWRL arithmetic value bound. Compressing natural number slots preserves equality, order, and the exact semantics of `swrlb:add(out, x, 1)`. Functional named data edges admit one optional slot per name and property.
 - Lean proofs for transporting compacted named data values through OWL interpretations. Compatible models preserve class expressions and axioms and satisfy generated nominal range restrictions.
+- Added a checked admission diagnostic for bounded SWRL successor rules, with a Lean proof that its generated named ranges preserve OWL satisfiability.
 
 ### Fixed
 

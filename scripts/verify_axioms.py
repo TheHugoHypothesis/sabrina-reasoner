@@ -38,6 +38,7 @@ HEADLINE_MODULES = [
     "Sabrina.OWL2.SWRLValueBounds",
     "Sabrina.OWL2.SWRLDataTransport",
     "Sabrina.OWL2.SWRLBoundedModel",
+    "Sabrina.OWL2.SWRLBoundedAdmission",
 ]
 
 HEADLINE_THEOREMS = [
@@ -141,6 +142,10 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.SWRL.ValueBounds.NamedCompaction.successor_edge",
     "Sabrina.OWL2.SWRL.ValueBounds.NamedCompaction.integerRange",
     "Sabrina.OWL2.SWRL.ValueBounds.NamedCompaction.satisfies_bounded_extension",
+    "Sabrina.OWL2.SWRL.ValueBounds.checkSlot_sound",
+    "Sabrina.OWL2.SWRL.ValueBounds.successorAtoms_sound",
+    "Sabrina.OWL2.SWRL.ValueBounds.admitInput_model_bound",
+    "Sabrina.OWL2.SWRL.ValueBounds.admitInput_bounded_owl_sat_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_equal_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_notEqual_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_real_iff",
