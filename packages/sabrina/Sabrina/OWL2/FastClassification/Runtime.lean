@@ -623,6 +623,27 @@ private def KPState.isPairDecided (st : KPState) (a b : IRI) : Bool :=
   | some ps => !ps.contains b
   | none => false
 
+/-- Saturation-guided satisfiability test. The checked consequence-based model of the
+    class's module caches witnesses, and the cached tableau builds a model of `c` alone. An
+    accepted graft (checked by `checkCBCanonicalModel`) proves `c` satisfiable and gives a
+    world of `c` as summary evidence; a refuted cached search proves `c` unsatisfiable
+    (`decideSROIQDCached_unsat`). Otherwise the exact decision runs as before. -/
+private def cachedSatAttempt (mod : Ontology) (namedClassSet : Std.HashSet IRI) (c : IRI) :
+    Option (Bool × List (IRI × List IRI)) :=
+  let norm := FastCB.extractHornSHIQ mod
+  let nC := norm.table.classes.size
+  let cert := FastCB.saturateHornSHI norm (max 4096 (nC * 2)) 10 (max 32768 (nC * 16))
+  if !FastCB.checkCBSound norm cert 1 then none else
+  let subs := FastCB.extractNamedSubs norm cert
+  let (m0, w0) := FastCB.buildCBCanonicalModel mod norm cert
+  let (m, w) := if mod.all (FastCB.checkCBAxiom m0) then (m0, w0)
+    else FastCB.repairCBCanonicalModel mod subs m0 w0
+  if !FastCB.checkCBCanonicalModel mod m 1 then none else
+  match FastCB.cachedClassCheck mod m w subs c 1 400 with
+  | .refuted cls => some (false, [(c, cls.filter fun x => x != c && namedClassSet.contains x)])
+  | .entailed => some (true, [])
+  | .unknown => none
+
 private def queryKPSat (idx : LocalityIndex) (o : Ontology) (namedClassSet : Std.HashSet IRI)
     (baseModel? : Option SROIQDModel) (tctx? : Option TBoxFastCtx) (c : IRI) :
     Option (Bool × List (IRI × List IRI)) :=
@@ -632,6 +653,9 @@ private def queryKPSat (idx : LocalityIndex) (o : Ontology) (namedClassSet : Std
   | some (false, none) => some (false, [])
   | none =>
     let (mod, sig) := extractBotModuleWithIndex idx o (axiomSig (.subClassOf (.named c) (.named nothing)))
+    match cachedSatAttempt mod namedClassSet c with
+    | some r => some r
+    | none =>
     (decideSubWithModel mod c nothing baseModel?).map fun (isUnsat, m?) =>
       if isUnsat then (true, [])
       else match m? with
