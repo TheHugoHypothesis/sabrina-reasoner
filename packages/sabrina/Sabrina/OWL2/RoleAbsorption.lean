@@ -400,11 +400,44 @@ private theorem absorbDefinitions_append_sat_iff {D : DatatypeMap} (o q : Ontolo
     exact absorbList_sat_iff (D := D) 0 o q hL hq
   · exact Iff.rfl
 
+/-- Move an existential conjunct to its filler, with the consequence propagated backwards. -/
+private def absorbConjunctiveInclusion (sub sup : ClassExpr) : Axiom :=
+  match absorbShape? sub with
+  | some (rest, r, f) => .subClassOf f (.objectAll r.converse (.union (.complement rest) sup))
+  | none => .subClassOf sub sup
+
+private theorem absorbConjunctiveInclusion_holds {D : DatatypeMap} (i : Interpretation D)
+    (sub sup : ClassExpr) :
+    axiomHolds i (absorbConjunctiveInclusion sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
+  unfold absorbConjunctiveInclusion
+  split
+  · rename_i rest r f hshape
+    constructor
+    · intro h x hx
+      obtain ⟨hrest, y, hxy, hfy⟩ := (absorbShape_spec hshape i x).mp hx
+      exact (h y hfy x ((objectHolds_converse i r y x).mpr hxy)).resolve_left
+        (fun hn => hn hrest)
+    · intro h y hy x hyx
+      by_cases hrest : classHolds i x rest
+      · exact .inr (h x ((absorbShape_spec hshape i x).mpr
+          ⟨hrest, y, (objectHolds_converse i r y x).mp hyx, hy⟩))
+      · exact .inl hrest
+  · rfl
+
+/-- Disjointness with an existential is a backward universal restriction. -/
+private theorem existentialDisjoint_holds {D : DatatypeMap} (i : Interpretation D)
+    (a f : ClassExpr) (r : ObjectProperty) :
+    axiomHolds i (.subClassOf f (.objectAll r.converse (.complement a))) ↔
+      axiomHolds i (.disjointClasses [a, .objectSome r f]) := by
+  simp [axiomHolds, classHolds]
+  exact ⟨fun h x ha y hxy hf => h y hf x ((objectHolds_converse i r y x).mpr hxy) ha,
+    fun h y hf x hyx ha => h x ha y ((objectHolds_converse i r y x).mp hyx) hf⟩
+
 /-- Distribute union antecedents without introducing fresh names. -/
 private def splitUnionInclusion (sub sup : ClassExpr) : List Axiom :=
   match sub with
   | .union a b => splitUnionInclusion a sup ++ splitUnionInclusion b sup
-  | _ => [.subClassOf sub sup]
+  | _ => [absorbConjunctiveInclusion sub sup]
 
 private theorem satisfies_append_iff {D : DatatypeMap} (i : Interpretation D) (o q : Ontology) :
     satisfies i (o ++ q) ↔ satisfies i o ∧ satisfies i q := by
@@ -419,7 +452,8 @@ private theorem satisfies_singleton_iff {D : DatatypeMap} (i : Interpretation D)
 private theorem splitUnionInclusion_holds {D : DatatypeMap} (i : Interpretation D)
     (sub sup : ClassExpr) :
     satisfies i (splitUnionInclusion sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
-  induction sub <;> try exact satisfies_singleton_iff _ _
+  induction sub <;>
+    try exact (satisfies_singleton_iff _ _).trans (absorbConjunctiveInclusion_holds _ _ _)
   case union a b ha hb =>
     rw [splitUnionInclusion, satisfies_append_iff, ha, hb]
     change ((∀ x, classHolds i x a → classHolds i x sup) ∧
@@ -455,6 +489,8 @@ private def rewriteExactInclusions : Axiom → List Axiom
     splitUnionInclusion (.union a b) c ++ splitUnionInclusion c (.union a b)
   | .equivalentClasses [a, .union b c] =>
     splitUnionInclusion a (.union b c) ++ splitUnionInclusion (.union b c) a
+  | .disjointClasses [.objectSome r f, .objectSome s g] =>
+    [.subClassOf g (.objectAll s.converse (.complement (.objectSome r f)))]
   | .objectPropertyDomain r c => [.objectPropertyRange r.converse c]
   | ax => [ax]
 
@@ -465,6 +501,7 @@ private theorem rewriteExactInclusions_holds {D : DatatypeMap} (i : Interpretati
   · exact splitUnionInclusion_holds _ _ _
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
+  · exact (satisfies_singleton_iff _ _).trans (existentialDisjoint_holds _ _ _ _)
   · exact (satisfies_singleton_iff _ _).trans (converseRange_holds _ _ _)
   · exact satisfies_singleton_iff _ _
 
@@ -488,7 +525,7 @@ private theorem exactInclusions_append_sat_iff {D : DatatypeMap} (o q : Ontology
   intro assign
   rw [satisfies_append_iff, satisfies_append_iff, satisfies_exactInclusions]
 
-/-- Absorb definitions and replace union antecedents and domains by model-equivalent axioms. -/
+/-- Absorb definitions and replace complex antecedents and domains by model-equivalent axioms. -/
 def absorbOntology (o : Ontology) : Ontology :=
   (absorbDefinitions o).flatMap rewriteExactInclusions
 
