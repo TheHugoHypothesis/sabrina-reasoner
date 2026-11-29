@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build full workspace
+        uses: leanprover/lean-action@v1
+        with:
+          auto-config: "false"
+          build: "true"
+          test: "false"
+          lint: "false"
+          use-mathlib-cache: "false"
+
+      - name: Build test libraries
+        run: lake build SabrinaTests LogicTests
+
+      - name: Strip binaries for release
+        run: |
+          mkdir -p dist
+          cp .lake/build/bin/sabrina-query dist/sabrina-query-linux-x86_64
+          cp .lake/build/bin/sabrina-session dist/sabrina-session-linux-x86_64
+          strip --strip-all dist/sabrina-query-linux-x86_64 dist/sabrina-session-linux-x86_64
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum sabrina-query-linux-x86_64 sabrina-session-linux-x86_64 > checksums.txt
+          cat checksums.txt
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            --title "${{ github.ref_name }}" \
+            --generate-notes \
+            dist/sabrina-query-linux-x86_64 \
+            dist/sabrina-session-linux-x86_64 \
+            dist/checksums.txt
