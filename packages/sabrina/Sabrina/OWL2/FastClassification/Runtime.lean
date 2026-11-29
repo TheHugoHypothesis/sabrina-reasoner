@@ -1061,12 +1061,15 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             byLhs := byLhs.insert a ((byLhs.getD a #[]).push b)
           return order.toList.map fun a => (a, (byLhs.getD a #[]).toList)
         let supsOf := fun (c : IRI) => st1.knownSups.getD c {}
-        -- Skip pairs that left-module locality already refutes.
+        -- Skip pairs that left-module locality already refutes, and only run NegRefute
+        -- on large left-modules (≥ 3000 axioms) where tableau search is expensive.
         let groups := groups.filterMap fun (a, bs) =>
-          let (_, leftSig) := extractBotModuleWithIndex idx o (exprSig (.named a))
-          match bs.filter (!refutedByLeftModule st1.satSet leftSig a ·) with
-          | [] => none
-          | bs' => some (a, bs')
+          let (leftMod, leftSig) := extractBotModuleWithIndex idx o (exprSig (.named a))
+          if leftMod.length < 3000 then none
+          else
+            match bs.filter (!refutedByLeftModule st1.satSet leftSig a ·) with
+            | [] => none
+            | bs' => some (a, bs')
         let negResults := mapIndependent numWorkers
           (fun (g : (IRI × List IRI) × Nat) =>
             FastCB.negRefuteBatch o idx supsOf (g.2 + 1) (g.1.2.map (g.1.1, ·))) groups.zipIdx

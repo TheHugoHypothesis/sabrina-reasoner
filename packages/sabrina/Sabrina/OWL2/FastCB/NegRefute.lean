@@ -89,12 +89,18 @@ private def negAttempt (o : Ontology) (idx : LocalityIndex) (supsOf : IRI → St
   let cert := saturateHornSHI norm (max 4096 (nC * 2)) 10 (max 32768 (nC * 16))
   if !checkCBSound norm cert 1 then ([], [], false) else
   let (m0, w0) := buildCBCanonicalModel ext norm cert
-  let (m, w) := repairCBCanonicalModel ext (extractNamedSubs norm cert) m0 w0
+  let (m, w, valid) :=
+    if ext.all (checkCBAxiom m0) then (m0, w0, true)
+    else
+      let (m1, w1) := repairCBCanonicalModel ext (extractNamedSubs norm cert) m0 w0
+      (m1, w1, ext.all (checkCBAxiom m1))
   let names := Classification.collectNamedClasses ext
   let nset : Std.HashSet IRI := names.foldl (·.insert ·) {}
-  let summary := harvestVerifiedCBModel ext (LocalityIndex.build ext) names nset m w 1
+  let emptyIdx : LocalityIndex :=
+    { axioms := #[], clsIdx := {}, objIdx := {}, dataIdx := {}, alwaysNonLocal := #[] }
+  let extIdx := if valid then emptyIdx else LocalityIndex.build ext
+  let summary := harvestVerifiedCBModel ext extIdx names nset m w 1
   let byZ : Std.HashMap IRI (List IRI) := summary.foldl (fun mp (c, cand) => mp.insert c cand) {}
-  let valid := ext.all (checkCBAxiom m)
   let isFresh := fun (c : IRI) => c.startsWith negRefuteFreshPrefix
   let (entries, refuted) := zs.foldl (init := ([], [])) fun (entries, refuted) (z, a, b) =>
     match byZ[z]? with
@@ -103,23 +109,12 @@ private def negAttempt (o : Ontology) (idx : LocalityIndex) (supsOf : IRI → St
     | none => (entries, refuted)
   (entries, refuted, valid)
 
-/-- Checked refutation entries for a batch of candidate pairs. The pairs share one
-    saturation. If that model is invalid, each left-hand group with unrefuted pairs is
-    retried on its own. -/
+/-- Checked refutation entries for a batch of candidate pairs sharing one saturation.
+    `harvestVerifiedCBModel` already handles partial models when some axioms fail, so
+    each batch runs one saturation without serial per-LHS retries. -/
 def negRefuteBatch (o : Ontology) (idx : LocalityIndex) (supsOf : IRI → Std.HashSet IRI)
-    (tag : Nat) (pairs : List (IRI × IRI)) : List (IRI × List IRI) × List (IRI × IRI) := Id.run do
-  let (entries, refuted, valid) := negAttempt o idx supsOf tag pairs
-  if valid then return (entries, refuted)
-  let pending := pairs.filter (!refuted.contains ·)
-  let lhs := pending.foldl (fun (acc : List IRI) (a, _) => if acc.contains a then acc else a :: acc) []
-  if lhs.length ≤ 1 then return (entries, refuted)
-  let mut es := entries
-  let mut rs := refuted
-  for a in lhs, i in [0:lhs.length] do
-    let (es1, rs1, _) := negAttempt o idx supsOf (tag * 4096 + i + 1)
-      (pending.filter (·.1 == a))
-    es := es1 ++ es
-    rs := rs1 ++ rs
-  return (es, rs)
+    (tag : Nat) (pairs : List (IRI × IRI)) : List (IRI × List IRI) × List (IRI × IRI) :=
+  let (entries, refuted, _) := negAttempt o idx supsOf tag pairs
+  (entries, refuted)
 
 end Sabrina.OWL2.FastCB

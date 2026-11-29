@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Guard `NegRefute` to left-modules with at least 3,000 axioms, check the initial canonical model before running `repairCBCanonicalModel`, skip rebuilding `LocalityIndex` on valid full models, and remove serial per-LHS retries. This recovers Cell Ontology (`cl-base.owl`) from ~16.5 s back to 5.32 s while preserving all 467/630 Uberon refutations.
 - Batch forced deterministic guard starts, edge guard propagation, and guard-accept fillers into single exact tableau updates (`BlockedForest.addGuards`, `SROIQStrictStep.addGuards`), with per-guard soundness proofs and strict measure decrease.
 - Batch forced deterministic label additions (conjunction parts and triggered TBox consequents) into a single exact tableau update (`BlockedForest.addLabels`, `SROIQStrictStep.addLabels`), with per-label soundness proofs and strict measure decrease.
 - Apply verified existential disjointness absorption to all eligible pairs in an OWL disjoint class group, including groups with more than two members.
