@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.2.5 (2026-11-29)
 
 ### Added
 
@@ -13,6 +13,7 @@
 ### Fixed
 
 - Preflight recursive SWRL value generation without enumerating individuals or encoding OWL axioms. Candidate budget exhaustion returns UNSUPPORTED quickly, and feedback chains that stabilize within the budget still use normal grounding.
+- The classification CLI now tries the checked bounded path first for inputs whose rules are in the admitted functional-successor fragment (`lowerBounded` tried before ordinary lowering; ordinary grounding remains the fallback and the honest UNSUPPORTED path for inputs outside the fragment). Self-edge anchoring to explicit nominals (`requiresNominalSelf`/`groundAllRulesNominalSelf`) lets transitive roles carry self properties without `ObjectHasSelf` on a non-simple property.
 
 ## v1.2.4 (2026-11-29)
 

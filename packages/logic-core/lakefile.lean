@@ -2,7 +2,7 @@ import Lake
 open Lake DSL
 
 package logicCore where
-  version := v!"1.2.4"
+  version := v!"1.2.5"
 
 
 @[default_target]
