@@ -1022,6 +1022,7 @@ private def traceCandidateOutcomes {α : Type} (cands : List (IRI × IRI)) (st :
 private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
     (numWorkers : Nat) (initModel? : Option SROIQDModel) (profilePairs : Bool) : Option ClassHierarchy :=
   let idx := LocalityIndex.build o
+  let idx := if profilePairs then dbgTrace s!"sabrina-stage locality-index {o.length}" fun _ => idx else idx
   let consistent? : Option Bool :=
     if initModel?.isSome then some true
     else fastConsistencyCheck (extractBotModuleWithIndex idx o Sig.empty).1
@@ -1039,6 +1040,9 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       let namedClassSet : Std.HashSet IRI := namedClasses.foldl (fun s c => s.insert c) {}
       let (cb, cbPartialSummary) :=
         FastCB.runFastCBWithPartialModel o idx namedClasses namedClassSet numWorkers
+      let stage := fun {α : Type} (name : String) (x : α) =>
+        if profilePairs then dbgTrace s!"sabrina-stage {name}" fun _ => x else x
+      let cb := stage "fastcb" cb
       let st0 := seedDeclarationWitnesses o idx namedClasses numWorkers
         ((KPState.init o namedClasses namedClassSet cb.subs cb.unsats).mergeSummary cbPartialSummary)
       let stInit := match initModel? with
@@ -1048,9 +1052,12 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       let tctx? : Option TBoxFastCtx := match initModel? with
         | some _ => (normalizeWithDefs o).bind fun (_, p) => buildTBoxFastCtx o p
         | none => none
+      let st0 := stage "seed-declarations" st0
       let stSeeded := seedKPFromBatchModels o namedClasses namedClassSet numWorkers satOrder initModel? stInit
+      let stSeeded := stage "seed-batch-models" stSeeded
       (sweepKPSatParallel numWorkers
           (queryKPSat idx o namedClassSet initModel? tctx?) satOrder stSeeded).bind fun st1 =>
+        let st1 := stage "sat-sweep" st1
         let cands := collectKPCandidates namedClasses st1
         -- Refute residual candidates with checked models of a Horn encoding of `a ⊓ ¬b`
         -- before any exact pair query. One saturation serves all candidates of one `a`.
@@ -1071,6 +1078,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             match bs.filter (!refutedByLeftModule st1.satSet leftSig a ·) with
             | [] => none
             | bs' => some (a, bs')
+        let groups := stage s!"neg-groups {groups.length}" groups
         let negResults := mapIndependent numWorkers
           (fun (g : (IRI × List IRI) × Nat) =>
             FastCB.negRefuteBatch o idx supsOf (g.2 + 1) (g.1.2.map (g.1.1, ·))) groups.zipIdx
@@ -1093,25 +1101,31 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
           let norm := FastCB.extractHornSHIQ mod
           let nC := norm.table.classes.size
           let cert := FastCB.saturateHornSHI norm (max 4096 (nC * 2)) 10 (max 32768 (nC * 16))
-          if !FastCB.checkCBSound norm cert 1 then return ([], [])
+          if !FastCB.checkCBSound norm cert 1 then return ([], [], [])
           let subs := FastCB.extractNamedSubs norm cert
           let (m0, w0) := FastCB.buildCBCanonicalModel mod norm cert
           let (m, w) := if mod.all (FastCB.checkCBAxiom m0) then (m0, w0)
             else FastCB.repairCBCanonicalModel mod subs m0 w0
-          if !FastCB.checkCBCanonicalModel mod m 1 then return ([], [])
+          if !FastCB.checkCBCanonicalModel mod m 1 then return ([], [], [])
           let mut entailed : List (IRI × IRI) := []
           let mut entries : List (IRI × List IRI) := []
+          let mut unknown : List IRI := []
           for b in bs do
-            match FastCB.cachedPairCheck mod m w subs a b 1 [0] with
+            -- A checked world of `a` found for an earlier candidate may already lack `b`.
+            if entries.any fun (_, cls) => !cls.contains b then continue
+            match FastCB.cachedPairCheck mod m w subs a b 1 [0] 400 with
             | .entailed => entailed := (a, b) :: entailed
             | .refuted cls => entries := (a, cls) :: entries
-            | .unknown => pure ()
-          return (entailed, entries)) pending
-        let st1 := cachedResults.foldl (fun st (ents, entries) =>
+            | .unknown => unknown := b :: unknown
+          let unk := unknown.filter fun b => !entries.any fun (_, cls) => !cls.contains b
+          return (entailed, entries, unk.map (a, ·))) pending
+        let st1 := cachedResults.foldl (fun st (ents, entries, _) =>
           (ents.foldl (fun st (a, b) => st.addTrue a b) st).mergeSummary entries) st1
         let st1 := if profilePairs then
-            dbgTrace s!"sabrina-cached-completion {pending.length} {(pending.map (·.2.length)).sum} entailed={(cachedResults.map (·.1.length)).sum} refuted={(cachedResults.map (·.2.length)).sum}"
-              fun _ => st1
+            let unknown := cachedResults.flatMap (·.2.2)
+            dbgTrace s!"sabrina-cached-completion {pending.length} {(pending.map (·.2.length)).sum} entailed={(cachedResults.map (·.1.length)).sum} refuted={(cachedResults.map (·.2.1.length)).sum} unknown={unknown.length}"
+              fun _ => unknown.foldl (fun st (a, b) =>
+                dbgTrace s!"sabrina-cached-unknown {a} {b}" fun _ => st) st1
           else st1
         let finish := fun _ : Unit =>
           (verifyKPPairsParallel numWorkers

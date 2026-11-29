@@ -101,7 +101,7 @@ theorem decideSROIQDWithCandidate_iff {p : Problem} {answer : Bool} {m? : Option
 
 /-- Cached exact decision: `some none` means the problem is refuted with a proof; `some
     (some f)` returns an open forest whose skipped witnesses the caller must supply and check. -/
-def decideSROIQDCached? (p : Problem) (skip : Nat → Concept → Bool) (fuel : Nat := 3000) :
+def decideSROIQDCached? (p : Problem) (skip : Nat → List Concept → OrientedRole → Concept → Bool) (fuel : Nat := 3000) :
     Option (Option BlockedForest) :=
   (RoleChains.findRank p.rules p.chains).bind fun rank =>
     if h : p.isSROIQD rank = true then
@@ -111,7 +111,7 @@ def decideSROIQDCached? (p : Problem) (skip : Nat → Concept → Bool) (fuel : 
       | .exhausted => none
     else none
 
-theorem decideSROIQDCached_unsat {p : Problem} {skip : Nat → Concept → Bool} {fuel : Nat}
+theorem decideSROIQDCached_unsat {p : Problem} {skip : Nat → List Concept → OrientedRole → Concept → Bool} {fuel : Nat}
     (h : decideSROIQDCached? p skip fuel = some none) : ¬ p.Sat := by
   simp only [decideSROIQDCached?, Option.bind_eq_some_iff] at h
   obtain ⟨rank, _, hdec⟩ := h

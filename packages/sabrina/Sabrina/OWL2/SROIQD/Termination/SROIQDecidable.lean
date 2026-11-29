@@ -1388,7 +1388,7 @@ theorem sroiqd_follows_wf {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
   exact hfollow.strictStep.measure_lt
 
 theorem cachedFollows_wf {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
-    (skip : Nat → Concept → Bool) : WellFounded (CachedFollows hsroiqd skip) := by
+    (skip : Nat → List Concept → OrientedRole → Concept → Bool) : WellFounded (CachedFollows hsroiqd skip) := by
   let measureFn (s : SROIQState rank p) := sroiqMeasure rank p s.forest
   have hwf : WellFounded (InvImage (SROIQMeasureLt rank p) measureFn) :=
     InvImage.wf measureFn (wellFounded_sroiqMeasureLt rank p)
@@ -1399,12 +1399,12 @@ theorem cachedFollows_wf {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank 
 /-- Cached search from the initial state. `unsat` carries a refutation; `opened` returns a
     forest whose skipped witnesses must be supplied and checked by the caller. -/
 def decideCached {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
-    (skip : Nat → Concept → Bool) (fuel : Nat) : CachedVerdict (SROIQState.initial rank p) :=
+    (skip : Nat → List Concept → OrientedRole → Concept → Bool) (fuel : Nat) : CachedVerdict (SROIQState.initial rank p) :=
   decideCachedWith hsroiqd skip (cachedFollows_wf hsroiqd skip) fuel _
 
 /-- A cached refutation proves the problem unsatisfiable. -/
 theorem decideCached_unsat {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
-    {skip : Nat → Concept → Bool} {fuel : Nat} {ref : SROIQRefutation (SROIQState.initial rank p)}
+    {skip : Nat → List Concept → OrientedRole → Concept → Bool} {fuel : Nat} {ref : SROIQRefutation (SROIQState.initial rank p)}
     (_h : decideCached hsroiqd skip fuel = .unsat ref) : ¬ p.Sat :=
   fun hp => ref.sound ((SROIQState.initial_sat_iff rank p).mpr hp)
 
