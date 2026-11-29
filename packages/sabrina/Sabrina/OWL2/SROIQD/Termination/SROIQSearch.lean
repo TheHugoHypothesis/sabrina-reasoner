@@ -1024,9 +1024,7 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
       (∀ x, s.forest.reblock.Unblocked x → ∀ r c, .all r c ∈ s.forest.labels x →
         (⟨roleLanguage rank p r, c⟩ : Guard) ∈ s.forest.guardLabels x) ∧
       (∀ x, s.forest.reblock.Unblocked x → ∀ r, .self r true ∈ s.forest.labels x →
-        s.forest.Edge r x x) ∧
-      (∀ x, s.forest.reblock.Unblocked x → ∀ n r c, .max n r c ∈ s.forest.labels x →
-        ∀ y, s.forest.Edge r x y → c ∈ s.forest.labels y ∨ c.dual ∈ s.forest.labels y)) :=
+        s.forest.Edge r x x)) :=
   let b := s.forest
   let pConj : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ a c, .conj a c ∈ b.labels x →
       a ∈ b.labels x ∧ c ∈ b.labels x) :=
@@ -1154,45 +1152,52 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
           fun h _ r hm => h (.self r true) hm r rfl
       else
         .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
-  let pMaxQual (_ : Unit) : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ n r c, .max n r c ∈ b.labels x →
-      ∀ y, b.Edge r x y → c ∈ b.labels y ∨ c.dual ∈ b.labels y) :=
-    inspectNodes fun x =>
-      if hux : unblocked.val x then
-        (inspectMatch (P := fun q => ∀ y, b.Edge q.2.1 x y → q.2.2 ∈ b.labels y ∨ q.2.2.dual ∈ b.labels y)
-          (b.labels x) (fun | .max n r c => some (n, r, c) | _ => none) fun d hd q hq =>
-          have hd' : .max q.1 q.2.1 q.2.2 ∈ b.labels x := by cases d <;> cases hq; exact hd
-          let r := q.2.1
-          let c := q.2.2
-          inspectNodes (P := fun y => b.Edge r x y → c ∈ b.labels y ∨ c.dual ∈ b.labels y) fun y =>
-            if he : b.edgeBool r x y then
-              if h1 : labels.val y c then
-                .done fun _ => .inl (labels.contains_iff.mp h1)
-              else if h2 : labels.val y c.dual then
-                .done fun _ => .inr (labels.contains_iff.mp h2)
-              else
-                have hc1 : c ∈ sroiqClos p := sroiqClos_operands (s.within.labels x hd') (by simp [operands, c])
-                have hc2 : c.dual ∈ sroiqClos p := sroiqClos_operands (s.within.labels x hd') (by simp [operands, c])
-                let s1 := stateAddLabel s y c hc1
-                let s2 := stateAddLabel s y c.dual hc2
-                .step {
-                  branches := [s1, s2]
-                  sound := fun i _ env hreal => by
-                    rcases holds_or_dual i (env y) c with h | h
-                    · exact ⟨s1, List.mem_cons_self .., env, addLabel_realizes hreal h⟩
-                    · exact ⟨s2, List.mem_cons_of_mem _ (List.mem_cons_self ..), env, addLabel_realizes hreal h⟩
-                  strict := fun b' hb' => by
-                    rcases List.mem_cons.mp hb' with rfl | hb'
-                    · exact .addLabel y c hc1 (fun hm => h1 (labels.contains_iff.mpr hm)) rfl
-                    · obtain rfl := List.mem_singleton.mp hb'
-                      exact .addLabel y c.dual hc2 (fun hm => h2 (labels.contains_iff.mpr hm)) rfl
-                  localRule := some (.split p y.val c) }
+  ((pConj.andThen fun _ => pDisj ()).andThen fun _ => pAll ()).andThen (fun _ => pSelf ())
+    |>.mapDone fun ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ => ⟨h1, h2, h3, h4⟩
+
+/-- The choose rule for qualified at-most restrictions: every `r`-neighbour of a node with
+    `≤n r.c` gets `c` or its dual. It runs last in the sweep, after the deterministic rules,
+    upper-bound merging and witness generation, so it splits only once nothing else applies. -/
+private def inspectMaxQual {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (labels : ExactLabelIndex s.forest) (unblocked : UnblockedIndex s.forest) :
+    Inspection rank p s (∀ x, s.forest.reblock.Unblocked x → ∀ n r c, .max n r c ∈ s.forest.labels x →
+      ∀ y, s.forest.Edge r x y → c ∈ s.forest.labels y ∨ c.dual ∈ s.forest.labels y) :=
+  let b := s.forest
+  inspectNodes fun x =>
+    if hux : unblocked.val x then
+      (inspectMatch (P := fun q => ∀ y, b.Edge q.2.1 x y → q.2.2 ∈ b.labels y ∨ q.2.2.dual ∈ b.labels y)
+        (b.labels x) (fun | .max n r c => some (n, r, c) | _ => none) fun d hd q hq =>
+        have hd' : .max q.1 q.2.1 q.2.2 ∈ b.labels x := by cases d <;> cases hq; exact hd
+        let r := q.2.1
+        let c := q.2.2
+        inspectNodes (P := fun y => b.Edge r x y → c ∈ b.labels y ∨ c.dual ∈ b.labels y) fun y =>
+          if he : b.edgeBool r x y then
+            if h1 : labels.val y c then
+              .done fun _ => .inl (labels.contains_iff.mp h1)
+            else if h2 : labels.val y c.dual then
+              .done fun _ => .inr (labels.contains_iff.mp h2)
             else
-              .done fun h => (he (edgeBool_iff.mpr h)).elim).mapDone fun h _ n r c hm y hy =>
-          h (.max n r c) hm (n, r, c) rfl y hy
-      else
-        .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
-  (((pConj.andThen fun _ => pDisj ()).andThen fun _ => pAll ()).andThen fun _ => pSelf ()).andThen
-    (fun _ => pMaxQual ()) |>.mapDone fun ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ => ⟨h1, h2, h3, h4, h5⟩
+              have hc1 : c ∈ sroiqClos p := sroiqClos_operands (s.within.labels x hd') (by simp [operands, c])
+              have hc2 : c.dual ∈ sroiqClos p := sroiqClos_operands (s.within.labels x hd') (by simp [operands, c])
+              let s1 := stateAddLabel s y c hc1
+              let s2 := stateAddLabel s y c.dual hc2
+              .step {
+                branches := [s1, s2]
+                sound := fun i _ env hreal => by
+                  rcases holds_or_dual i (env y) c with h | h
+                  · exact ⟨s1, List.mem_cons_self .., env, addLabel_realizes hreal h⟩
+                  · exact ⟨s2, List.mem_cons_of_mem _ (List.mem_cons_self ..), env, addLabel_realizes hreal h⟩
+                strict := fun b' hb' => by
+                  rcases List.mem_cons.mp hb' with rfl | hb'
+                  · exact .addLabel y c hc1 (fun hm => h1 (labels.contains_iff.mpr hm)) rfl
+                  · obtain rfl := List.mem_singleton.mp hb'
+                    exact .addLabel y c.dual hc2 (fun hm => h2 (labels.contains_iff.mpr hm)) rfl
+                localRule := some (.split p y.val c) }
+          else
+            .done fun h => (he (edgeBool_iff.mpr h)).elim).mapDone fun h _ n r c hm y hy =>
+        h (.max n r c) hm (n, r, c) rfl y hy
+    else
+      .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
 
 private def forceTBoxLabel {rank : Rank} {p : Problem} (s : SROIQState rank p)
     (index : ExactLabelIndex s.forest)
@@ -2133,10 +2138,11 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
       fun _ => inspectGuardSteps s edges.get).andThen
       fun _ => inspectGuardAccept s).andThen
       fun _ => (inspectNN s unblocked).andThen fun _ =>
-        (inspectUpperBounds s unblocked).andThen fun _ => inspectWitnesses s unblocked skip
+        (inspectUpperBounds s unblocked).andThen fun _ =>
+          (inspectWitnesses s unblocked skip).andThen fun _ => inspectMaxQual s labels unblocked
   all.mapDone fun ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hcf, hnomPos⟩, hkeyCls⟩, hkeyObj⟩, hkeyMerge⟩,
-      ⟨hconj, hdisj, hguardStart, hselfPos, hmaxQual⟩⟩, htbox⟩, hrules⟩, hrefl⟩, hguardStep⟩, hguardAcc⟩,
-      ⟨hnn, hmaxBound, hsome, hmin⟩⟩ => fun hskip =>
+      ⟨hconj, hdisj, hguardStart, hselfPos⟩⟩, htbox⟩, hrules⟩, hrefl⟩, hguardStep⟩, hguardAcc⟩,
+      ⟨hnn, hmaxBound, ⟨hsome, hmin⟩, hmaxQual⟩⟩ => fun hskip =>
     have hbv : s.forest.reblock.BlockingValid := reblock_valid s.forest
     have hrootUnb : ∀ x y, s.forest.isRoot x = true →
         (s.forest.isRoot y = true ∨ s.forest.Child x y) → s.forest.reblock.Unblocked y := by
@@ -2702,48 +2708,68 @@ inductive CachedVerdict {rank : Rank} {p : Problem} (s : SROIQState rank p) wher
   /-- The step budget ran out before a verdict. -/
   | exhausted
 
-private def collectBranchVerdicts {rank : Rank} {p : Problem} :
-    (xs : List (SROIQState rank p)) → (∀ x ∈ xs, Nat → CachedVerdict x × Nat) → Nat →
-      PSum (Option BlockedForest) (∀ x ∈ xs, SROIQRefutation x) × Nat
-  | [], _, fuel => (.inr fun _ h => (List.not_mem_nil h).elim, fuel)
+/-- Verdicts of the branches of one cached step. A refuted branch whose clash explanation
+    already holds in the parent refutes the parent directly (backjumping), as in the exact
+    search. -/
+private inductive CachedBranches {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (xs : List (SROIQState rank p)) where
+  | stopped (forest : Option BlockedForest)
+  | jump (clash : { _c : NodeClash p // ∀ (i : Interpretation datatypeMap), p.Models i →
+      ∀ env, ¬ s.forest.Realizes i env })
+  | closed (refs : ∀ x ∈ xs, SROIQRefutation x) (clashes : List (Option (NodeClash p)))
+
+private def collectBranchVerdicts {rank : Rank} {p : Problem} (s : SROIQState rank p) :
+    (xs : List (SROIQState rank p)) →
+      (∀ x ∈ xs, Nat → CachedVerdict x × Nat × Option (NodeClash p)) → Nat →
+      CachedBranches s xs × Nat
+  | [], _, fuel => (.closed (fun _ h => (List.not_mem_nil h).elim) [], fuel)
   | x :: rest, v, fuel =>
     match v x (List.mem_cons_self ..) fuel with
-    | (.opened f, fuel') => (.inl (some f), fuel')
-    | (.exhausted, fuel') => (.inl none, fuel')
-    | (.unsat ref, fuel') =>
-      match collectBranchVerdicts rest (fun y hy => v y (List.mem_cons_of_mem _ hy)) fuel' with
-      | (.inl f, fuel'') => (.inl f, fuel'')
-      | (.inr refs, fuel'') => (.inr fun y hy =>
+    | (.opened f, fuel', _) => (.stopped (some f), fuel')
+    | (.exhausted, fuel', _) => (.stopped none, fuel')
+    | (.unsat ref, fuel', clash) =>
+      if let some jump := clash.bind s.forest.checkNodeClash then (.jump jump, fuel') else
+      match collectBranchVerdicts s rest (fun y hy => v y (List.mem_cons_of_mem _ hy)) fuel' with
+      | (.stopped f, fuel'') => (.stopped f, fuel'')
+      | (.jump jump, fuel'') => (.jump jump, fuel'')
+      | (.closed refs clashes, fuel'') => (.closed (fun y hy =>
         match List.mem_cons.mp hy with
         | .inl h => h ▸ ref
-        | .inr h => refs y h, fuel'')
+        | .inr h => refs y h) (clash :: clashes), fuel'')
 
 /-- Cached search from `s` with at most `fuel` steps over the whole search tree. The
-    problem-level indexes are built once. -/
+    problem-level indexes are built once. Refuted branches report a clash explanation, so a
+    conflict that does not depend on the latest choice closes the parent without visiting
+    its remaining branches. -/
 def decideCachedWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (skip : Nat → List Concept → OrientedRole → Concept → Bool) (wf : WellFounded (CachedFollows hsroiqd skip))
     (fuel : Nat) (s : SROIQState rank p) : CachedVerdict s :=
   let forced : {f // f = buildForcedTBoxIndex p} := ⟨buildForcedTBoxIndex p, rfl⟩
   let triggers : {t // t = buildTriggerIndex p} := ⟨buildTriggerIndex p, rfl⟩
   let languages := buildRoleLanguageLookup rank p
-  (wf.fix (C := fun s => Nat → CachedVerdict s × Nat) (fun state visit fuel =>
+  (wf.fix (C := fun s => Nat → CachedVerdict s × Nat × Option (NodeClash p)) (fun state visit fuel =>
     match fuel with
-    | 0 => (.exhausted, 0)
+    | 0 => (.exhausted, 0, none)
     | fuel + 1 =>
     let result : {r // r = solveDataCSP (state.forest.rootDataCSP p)} :=
       ⟨solveDataCSP (state.forest.rootDataCSP p), rfl⟩
     match h : sroiqStepWith hsroiqd state result forced.val triggers.val languages skip with
-    | none => (.opened state.forest.reblock, fuel)
+    | none => (.opened state.forest.reblock, fuel, none)
     | some t =>
       let step := t.toSROIQCheckedStep
       have hstep : sroiqStepCached hsroiqd skip state = some step :=
         (sroiqStepWith_eq hsroiqd state result forced triggers languages skip).symm.trans
           (congrArg (Option.map (·.toSROIQCheckedStep)) h)
-      match collectBranchVerdicts step.branches
+      match collectBranchVerdicts state step.branches
           (fun next hn => visit next ⟨step, hstep, hn⟩) fuel with
-      | (.inl (some f), fuel') => (.opened f, fuel')
-      | (.inl none, fuel') => (.exhausted, fuel')
-      | (.inr refs, fuel') => (.unsat (.step step refs), fuel')) s fuel).1
+      | (.stopped (some f), fuel') => (.opened f, fuel', none)
+      | (.stopped none, fuel') => (.exhausted, fuel', none)
+      | (.jump clash, fuel') =>
+        let closed := (closeStep (s := state) clash.property).toSROIQCheckedStep
+        (.unsat (.step closed fun _ h => nomatch h), fuel', some clash.val)
+      | (.closed refs clashes, fuel') =>
+        (.unsat (.step step refs), fuel', t.clash <|> (t.localRule.bind (·.resolve clashes))))
+    s fuel).1
 
 #print axioms refreshLookups_eq_indexed
 #print axioms inspectList_eq_shared
