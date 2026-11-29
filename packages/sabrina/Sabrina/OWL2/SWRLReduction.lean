@@ -2912,7 +2912,8 @@ private def expandDataCandidates (sub : List (IRI × IRI)) (facts : DataCandidat
 /-- Ground only body-variable bindings with a finite concrete data-property
     source. The source signatures are tested before enumerating individuals. -/
 private def groundConcreteRule (facts : DataCandidates) (namedInds : List IRI)
-    (r : SWRLRule) : Except String (List Axiom × DataCandidates) := do
+    (r : SWRLRule) (emitAxioms : Bool := true) :
+    Except String (List Axiom × DataCandidates) := do
   for a in r.body do
     if let .builtinAtom b _ := a then
       if !isSupportedConcreteBuiltin b then throw s!"unsupported SWRL built-in '{b}'"
@@ -2926,7 +2927,12 @@ private def groundConcreteRule (facts : DataCandidates) (namedInds : List IRI)
     envsD := lits.flatMap fun l => envsD.map fun env => (dv, l) :: env
   let mut outAxs := []
   let mut outFacts := []
-  for envI in allVarAssignments namedInds r.iVars do
+  let vars := r.iVars
+  if namedInds.isEmpty && !vars.isEmpty then return ([], [])
+  -- Individual bindings affect encoding, but neither built-in evaluation
+  -- nor the property/literal pairs collected from the head.
+  let assignments := if emitAxioms then allVarAssignments namedInds vars else [[]]
+  for envI in assignments do
     let rI := r.subst (envI.map fun (v, x) => (v, Individual.named x)) []
     for envD in envsD do
       match ← propagateBuiltinsAux (rI.body.length + 2) envD rI.body with
@@ -2939,11 +2945,11 @@ private def groundConcreteRule (facts : DataCandidates) (namedInds : List IRI)
           | .dataPropertyAtom _ _ (.lit l) => (decodeLiteral l).isNone
           | _ => false) then
           throw "SWRL data property uses a value outside the supported OWL 2 datatype map"
-        match encodeSingleIndGroundRule gr <|> encodeGroundRule gr with
-        | some axs =>
+        if emitAxioms then
+          let some axs := encodeSingleIndGroundRule gr <|> encodeGroundRule gr
+            | throw "failed to encode grounded SWRL rule into OWL 2 DL"
           outAxs := outAxs ++ axs
-          outFacts := outFacts ++ headDataCandidates gr
-        | none => throw "failed to encode grounded SWRL rule into OWL 2 DL"
+        outFacts := outFacts ++ headDataCandidates gr
   return (outAxs.eraseDups, outFacts.eraseDups)
 
 def groundRuleWithDataBuiltins (o : Ontology) (namedInds : List IRI) (r : SWRLRule) :
@@ -2953,6 +2959,55 @@ def groundRuleWithDataBuiltins (o : Ontology) (namedInds : List IRI) (r : SWRLRu
 
 private def needsConcreteGrounding (r : SWRLRule) : Bool := r.hasDVars || r.hasBuiltins
 
+private abbrev ConcreteRuleInput := SWRLRule × SWRLRule × List IRI
+
+/-- Select rules for a cheap candidate-only preflight. Edges overapproximate
+    how data values can move through rule heads and OWL data property inclusions.
+    A cycle selects the preflight; it does not establish divergence. -/
+private def hasGeneratedValueFeedback (sub : List (IRI × IRI))
+    (inputs : List ConcreteRuleInput) : Bool := Id.run do
+  let mut flows := sub
+  let mut generated := []
+  for (_, r, props) in inputs do
+    let bound := r.bodyNonBuiltinDVars
+    for atom in r.head do
+      if let .dataPropertyAtom target _ (.var v) := atom then
+        if bound.contains v then
+          flows := flows ++ (sourceProperties r v).map (·, target)
+        else if r.body.any (fun
+          | .builtinAtom b (.var out :: _) => out == v && isConcreteFunctionalBuiltin b
+          | _ => false) then
+          generated := generated ++ props.map (·, target)
+  if generated.isEmpty then return false
+  let reachable := Sabrina.ALCH.closeIndexed (flows ++ generated)
+  return generated.any fun (source, target) =>
+    source == target || reachable.contains (target, source)
+
+private def groundConcreteRounds (sub : List (IRI × IRI)) (namedInds : List IRI)
+    (inputs : List ConcreteRuleInput) (seed : DataCandidates) (emitAxioms : Bool) :
+    Except String (List (Axiom × SWRLRule)) := do
+  let needed := (inputs.flatMap fun (_, _, props) => props).eraseDups
+  let keep := fun (p, _) => needed.contains p
+  let mut facts := (expandDataCandidates sub seed).filter keep
+  let mut pending := inputs
+  let mut lowered := []
+  for _ in [:inputs.length + 64] do
+    let mut newFacts := []
+    for (original, r, _) in pending do
+      let (axs, outputs) ← groundConcreteRule facts namedInds r emitAxioms
+      lowered := lowered ++ axs.map (·, original)
+      newFacts := newFacts ++ outputs
+    let delta := (expandDataCandidates sub newFacts).filter fun fact =>
+      keep fact && !facts.contains fact
+    if delta.isEmpty then return lowered.eraseDups
+    -- Continued growth beyond this budget can also occur in a finite chain.
+    if facts.length > 32 then
+      throw "SWRL concrete-value grounding exceeded its candidate growth budget before reaching a fixpoint"
+    facts := facts ++ delta
+    let changed := (delta.map Prod.fst).eraseDups
+    pending := inputs.filter fun (_, _, props) => props.any changed.contains
+  throw "SWRL concrete-value grounding did not reach a finite fixpoint within the configured round bound"
+
 private def groundConcreteRules (o : Ontology) (namedInds : List IRI)
     (rules : List (SWRLRule × SWRLRule)) (seedHeads : DataCandidates) :
     Except String (List (Axiom × SWRLRule)) := do
@@ -2960,31 +3015,10 @@ private def groundConcreteRules (o : Ontology) (namedInds : List IRI)
   let sub := dataPropertyClosure o
   let inputs := rules.map fun (original, r) =>
     (original, r, (r.bodyNonBuiltinDVars.flatMap (sourceProperties r)).eraseDups)
-  let needed := (inputs.flatMap fun (_, _, props) => props).eraseDups
-  let keep := fun (p, _) => needed.contains p
-  let mut facts := (expandDataCandidates sub (dataCandidateSeed o ++ seedHeads)).filter keep
-  let mut pending := inputs
-  let mut lowered := []
-  -- Reject an unbounded or excessively long value-generating chain explicitly.
-  for _ in [:rules.length + 64] do
-    let mut newFacts := []
-    for (original, r, _) in pending do
-      let (axs, outputs) ← groundConcreteRule facts namedInds r
-      lowered := lowered ++ axs.map (·, original)
-      newFacts := newFacts ++ outputs
-    let delta := (expandDataCandidates sub newFacts).filter fun fact =>
-      keep fact && !facts.contains fact
-    if delta.isEmpty then return lowered.eraseDups
-    -- Bail out early when an unbounded value-generating chain keeps the fact
-    -- set growing: no finite fixpoint is reachable and each later iteration
-    -- costs more than the one before. Reject the file rather than compute
-    -- 72 increasingly expensive rounds.
-    if facts.length > 32 then
-      throw "SWRL concrete-value grounding did not reach a finite fixpoint within the configured round bound"
-    facts := facts ++ delta
-    let changed := (delta.map Prod.fst).eraseDups
-    pending := inputs.filter fun (_, _, props) => props.any changed.contains
-  throw "SWRL concrete-value grounding did not reach a finite fixpoint within the configured round bound"
+  let seed := dataCandidateSeed o ++ seedHeads
+  if hasGeneratedValueFeedback sub inputs then
+    let _ ← groundConcreteRounds sub namedInds inputs seed false
+  groundConcreteRounds sub namedInds inputs seed true
 
 /-- Lower the rule set together so functional outputs can become candidate
     inputs of later rules. Uses Motik–Sattler–Studer auxiliary-guard encoding

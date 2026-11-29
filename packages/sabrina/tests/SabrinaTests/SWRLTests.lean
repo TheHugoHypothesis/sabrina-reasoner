@@ -566,6 +566,46 @@ Ontology(<http://example.org/swrl/chain>
     | _, _ => false
   | _, _ => false
 
+-- The generated value feeds back through an OWL data subproperty axiom.
+private def feedbackSWRLDoc (guard : String) : String := "
+Prefix(ex:=<http://example.org/swrl#>)
+Prefix(var:=<urn:swrl:var#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(swrlb:=<http://www.w3.org/2003/11/swrlb#>)
+Ontology(<http://example.org/swrl/feedback>
+  Declaration(DataProperty(ex:value))
+  Declaration(DataProperty(ex:next))
+  Declaration(NamedIndividual(ex:item1))
+  SubDataPropertyOf(ex:next ex:value)
+  DataPropertyAssertion(ex:value ex:item1 \"1\"^^xsd:integer)
+  DLSafeRule(
+    Body(
+      DataPropertyAtom(ex:value Variable(var:x) Variable(var:n))
+      BuiltInAtom(swrlb:add Variable(var:m) Variable(var:n) \"1\"^^xsd:integer)
+      " ++ guard ++ "
+    )
+    Head(DataPropertyAtom(ex:next Variable(var:x) Variable(var:m)))
+  )
+)
+"
+
+#guard
+  let guard := "BuiltInAtom(swrlb:lessThan Variable(var:n) \"3\"^^xsd:integer)"
+  let (code, result) := OFNQuery.run (Json.arr #[
+    toJson OFNQuery.requestFormat, toJson "finite-feedback", toJson (feedbackSWRLDoc guard),
+    toJson "DataPropertyAssertion(ex:next ex:item1 \"3\"^^xsd:integer)"
+  ])
+  code == 0 && jsonFieldStr result "verdict" == "ENTAILED"
+
+#guard
+  let (code, result) := OFNQuery.run (Json.arr #[
+    toJson OFNQuery.requestFormat, toJson "growing-feedback", toJson (feedbackSWRLDoc ""),
+    toJson "DataPropertyAssertion(ex:next ex:item1 \"3\"^^xsd:integer)"
+  ])
+  code == 2 && jsonFieldStr result "verdict" == "UNSUPPORTED" &&
+    jsonFieldStr result "reason" ==
+      "SWRL concrete-value grounding exceeded its candidate growth budget before reaching a fixpoint"
+
 -- Strict OWL 2 DL typing rejects an undeclared entity appearing only inside a SWRL rule
 private def undeclaredSWRLDoc : String := "
 Prefix(ex:=<http://example.org/swrl#>)

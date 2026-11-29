@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Preflight recursive SWRL value generation without enumerating individuals or encoding OWL axioms. Candidate budget exhaustion returns UNSUPPORTED quickly, and feedback chains that stabilize within the budget still use normal grounding.
+
 ## v1.2.4 (2026-11-29)
 
 ### Added

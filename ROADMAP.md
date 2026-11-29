@@ -46,7 +46,7 @@ This document tracks completed and planned milestones for SABRINA. Every Lean mo
 Known-unclassified ontologies from the 16-worker corpus run and modern additions — none are registered in the manifest (files only, in `modern/`), so they do not inflate the benchmark:
 
 - **`uberon-base.owl`**: 2 pairs never resolved (`UBERON_0000127 ⊑ UBERON_0011775`, `UBERON_0001647 ⊑ UBERON_0001759`); acceptance gate (90 s / 16 workers) still unverified after P1/P2/P3.
-- **`ore_ont_714.ofn`** (36 KB, 8 builtIns rules): SWRL-lowering failure — unbounded value-generating chain. Now rejects as UNSUPPORTED in ~5 s (`c28a261`).
+- **`ore_ont_714.ofn`** (36 KB, 8 SWRL rules): concrete-value candidates grow through a recursive arithmetic rule. The preflight returns UNSUPPORTED in 0.07 s in the 16-worker probe, down from 5.31 s at the same grounding limit.
 - **`ore_ont_11064.ofn`** (139 KB, 0 rules): stall inside `seedKPFromBatchModels` (seeded canonical-model proposal, stage named after `seed-batch-models`). P3's new wiring never fires here. Bounded checks cap out (exit 124) before `sat-sweep`.
 - **`ore_ont_16738.ofn`** (1.3 MB, 8-worker probe): killed ~4 min, ~1,250% CPU, 2.4 GiB RSS — same exact-tableau stall signature.
 - **`pato.owl`** (21 MB): hung ≥45 s, killed. **`foodon.owl`** (41 MB): hung ≥90 s, killed. **`envo-base.owl`** (7.3 MB): hung ≥45 s, killed.
@@ -55,7 +55,7 @@ Known-unclassified ontologies from the 16-worker corpus run and modern additions
 - **Never run:** `chebi-lite.owl` (183 MB), `go-plus.owl` (237 MB), `mondo-base.owl` (240 MB) — large-size cases, never classified, not in scope for the clean subset.
 - **Never run:** `zfa.owl` (7.4 MB) and `zfs.owl` (7.4 MB) — both classify (ZFA/ZFS), but the ZFS copy is byte-identical to ZFA and kept only as-is.
 
-The clean subset that **does** classify (BFO, ZFA/ZFS, cl-base, doid-base, go-basic, hp-base) is unaffected by P1/P2/P3 and by the threshold bail.
+The clean subset (BFO, ZFA/ZFS, cl-base, doid-base, go-basic, hp-base) still classifies. Cell Ontology remains a performance watch: the classification hash matched the frozen baseline, but wall time was 54.64 s with the SWRL preflight and 53.94 s on the unchanged `5bd213d` control, versus 6.49 s on the frozen baseline.
 
 ### Regression — broken example files after L–O (2026-11-29)
 
@@ -67,10 +67,10 @@ The clean subset that **does** classify (BFO, ZFA/ZFS, cl-base, doid-base, go-ba
 
 ### Value-generating SWRL chains — CEGAR enumeration (diagnostic)
 
-- **Diagnostic.** `groundConcreteRules` enumerates the concrete-value space of builtIns-bearing rules as facts accumulate each round. For list-pattern ontologies (`ore_ont_714.ofn`: 8 builtIns rules, 7 named individuals) the chain never converges — facts grow ~2 per round (1 → 3 → 5 → 7 → 9 → …), and each round re-enumerates `lits` × data-var assignments for all 5 concrete rules, so cost rises with every new fact. The loop is bounded (72 rounds) but reaches the bound only after 2–3 minutes, which is effectively a hang at any reasonable cap. This is a structural property, not an implementation detail: the loop cannot know how many items a list has, so there is no finite candidate space to enumerate. Stripping the 8 rules in a /tmp copy classifies the identical file cleanly (exit 0, 22 classes, 127 subsumptions, lean-verified), confirming the rules alone drive the stall.
-- **Fix (current, bounded).** Threshold bail inside the loop — reject as UNSUPPORTED once the fact set exceeds 32 — turns "hang for 2–3 minutes" into "UNSUPPORTED in a few seconds" (`ore_ont_714.ofn` now exits 2 with a clear reason, ~5 s). Converging files are untouched; the bail only fires for unbounded value chains.
-- **Fix (Phase 2 — cheap, next).** Detect value-generating rules upfront in `diagnoseDLSafeRules` (builtIns that generate values, e.g. `add` over a head data property absent from the body) and reject the file with an honest UNSUPPORTED in under a second — before the CEGAR loop starts.
-- **Fix (Phase 3 — different engine).** A decision procedure for value-generating rules, not a better CEGAR — SROIQ tableau / role-approx + value guessing for the lists pattern, enumerating the bounded value space (items in the list) rather than growing facts. This is new work, not a bug fix to the current enumeration.
+- **Diagnostic.** On `ore_ont_714.ofn`, which has 7 named individuals, candidate property and literal pairs grow by about two per round. Full grounding repeats data bindings across individual assignments and encodes conditional OWL axioms at each round, before the verified model loop starts. Stripping the 8 rules in a scratch copy produced a Lean-verified classification with 22 classes and 127 subsumptions.
+- **Phase 1.** The candidate growth and round limits return UNSUPPORTED when grounding exceeds its budget. Exceeding a budget can also occur on a finite chain.
+- **Phase 2 implemented.** A dependency check in concrete lowering detects potential feedback from functional built-in outputs through rule heads and data property inclusions. For those inputs, a preflight runs the same candidate budget and rule filters without enumerating named individuals or encoding OWL axioms. If candidates stabilize, normal lowering continues. DL-safety validation remains separate. The 16-worker probe on `ore_ont_714.ofn` returned the same UNSUPPORTED verdict in 0.07 s versus 5.31 s at `5bd213d`.
+- **Phase 3 open.** To classify the list pattern, identify a fragment with a provably sufficient finite value space and show that the bound preserves satisfiability and entailment. One candidate is a tableau extension with value guessing under verified restrictions on list structure. The number of named individuals alone does not establish such a bound.
 
 ### Expressive classification performance
 
