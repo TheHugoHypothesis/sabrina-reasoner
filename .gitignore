@@ -21,3 +21,9 @@ __pycache__/
 .DS_Store
 *.swp
 *~
+
+# Release / dist artifacts (built outside the repo)
+dist/
+
+# Local social-preview artifact (uploaded directly via repository settings)
+images/social-preview.png
