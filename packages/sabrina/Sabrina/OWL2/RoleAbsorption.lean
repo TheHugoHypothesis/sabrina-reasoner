@@ -731,10 +731,11 @@ private theorem existentialDisjoint_holds {D : DatatypeMap} (i : Interpretation 
   exact ⟨fun h x ha y hxy hf => h y hf x ((objectHolds_converse i r y x).mpr hxy) ha,
     fun h y hf x hyx ha => h x ha y ((objectHolds_converse i r y x).mp hyx) hf⟩
 
-/-- Distribute union antecedents without introducing fresh names. -/
+/-- Distribute union antecedents and discard inclusions out of the empty class. -/
 private def splitUnionInclusion (sub sup : ClassExpr) : List Axiom :=
   match sub with
   | .union a b => splitUnionInclusion a sup ++ splitUnionInclusion b sup
+  | .named c => if c = nothing then [] else [.subClassOf (.named c) sup]
   | _ => [absorbConjunctiveInclusion sub sup]
 
 private theorem satisfies_append_iff {D : DatatypeMap} (i : Interpretation D) (o q : Ontology) :
@@ -752,6 +753,12 @@ private theorem splitUnionInclusion_holds {D : DatatypeMap} (i : Interpretation 
     satisfies i (splitUnionInclusion sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
   induction sub <;>
     try exact (satisfies_singleton_iff _ _).trans (absorbConjunctiveInclusion_holds _ _ _)
+  case named c =>
+    by_cases h : c = nothing
+    · subst c
+      simp [splitUnionInclusion, satisfies, axiomHolds, classHolds, i.nothingExt]
+    · simpa [splitUnionInclusion, h] using
+        (satisfies_singleton_iff i (.subClassOf (.named c) sup))
   case union a b ha hb =>
     rw [splitUnionInclusion, satisfies_append_iff, ha, hb]
     change ((∀ x, classHolds i x a → classHolds i x sup) ∧
