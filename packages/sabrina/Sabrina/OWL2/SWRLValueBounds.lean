@@ -116,6 +116,13 @@ theorem compact_fixed {anchor x : Nat} (slots : List Nat) (hx : x ≤ anchor) :
     omega
   simp [compact, hz, Nat.min_eq_right hx]
 
+theorem compact_above {anchor x : Nat} {slots : List Nat}
+    (hx : x ∈ slots) (h : anchor < x) : anchor < compact anchor slots x := by
+  have hm : x ∈ marks anchor slots := mem_marks.mpr ⟨h, x, hx, .inl rfl⟩
+  have hp : 0 < (marks anchor slots).countP (fun m => m ≤ x) :=
+    List.countP_pos_iff.mpr ⟨x, hm, by simp⟩
+  simpa [compact, Nat.min_eq_left (Nat.le_of_lt h)] using hp
+
 private theorem compact_gap {anchor x y : Nat} (slots : List Nat) (hxy : x ≤ y) :
     compact anchor slots y = compact anchor slots x +
       (min anchor y - min anchor x) +

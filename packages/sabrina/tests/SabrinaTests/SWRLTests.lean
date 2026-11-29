@@ -3,6 +3,7 @@ import Sabrina.OWL2.SWRL
 import Sabrina.OWL2.SWRLBuiltins
 import Sabrina.OWL2.SWRLReduction
 import Sabrina.OWL2.SWRLValueBounds
+import Sabrina.OWL2.SWRLBoundedModel
 import Sabrina.OWL2.FunctionalSyntax
 import Sabrina.OWL2.RDF.OWLMapping
 import Sabrina.OWL2.Materialize
@@ -32,6 +33,11 @@ open Sabrina.OWL2.RDF.OWLMapping Sabrina.OWL2.Materialize Sabrina.CLI
 -- Adjacency across the fixed prefix survives even when the successor is absent from the slots.
 #guard ValueBounds.compact 5 [5, 500] 6 == 6 &&
   ValueBounds.compact 5 [5, 500] 500 == 7
+
+-- The generated restriction scopes the range to the named subjects.
+#guard decide (ValueBounds.namedRangeAxioms ["a", "b"] ["p", "q"] [] =
+  [.subClassOf (.oneOf [.named "a", .named "b"]) (.dataAll "p" (.oneOf [])),
+   .subClassOf (.oneOf [.named "a", .named "b"]) (.dataAll "q" (.oneOf []))])
 
 private def ex (s : String) : IRI := "http://example.org/swrl#" ++ s
 private def vIRI (s : String) : IRI := "urn:swrl:var#" ++ s
