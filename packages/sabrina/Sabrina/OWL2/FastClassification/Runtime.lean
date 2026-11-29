@@ -3,6 +3,7 @@ import Sabrina.OWL2.FastCB
 import Sabrina.OWL2.FastLocality
 import Sabrina.OWL2.SROIQD.Termination.ForestFold
 import Sabrina.OWL2.FastCB.NegRefute
+import Sabrina.OWL2.RoleAbsorption
 import Lean.Data.Json
 import Lean.Util.Profile
 
@@ -398,20 +399,28 @@ private def decideSubWithModel (mod : Ontology) (a b : IRI)
   -- Go straight to the exact decision procedure on admitted inputs. On the plain
   -- SROIQ(D) route, decide the counter-problem itself so the open leaf can be folded
   -- into a countermodel. The folded model is kept only if `checkModel` accepts it.
-  if cnt.checkSimple then
+  -- Role absorption (`absorbOntology_append_sat_iff`) keeps the query's satisfiability and
+  -- lets the tableau fire `D ⊓ ∃R.F ⊑ X` only where `F` holds.
+  let cntA := ((normalizeWithDefs (RoleAbsorption.absorbOntology mod)).bind fun (defsA, pA) =>
+    match queryToInclusions defsA (.subClassOf (.named a) (.named b)) with
+    | some [qA] => some (counterProblem pA qA)
+    | _ => none).filter fun c => c.checkSimple && checkTableauRolesOkFast c
+  let cntX := cntA.getD cnt
+  if cntX.checkSimple then
     let direct := timePairStage profilePair "exact" fun _ =>
-      SROIQD.Termination.decideSROIQDWithCandidate? cnt
+      SROIQD.Termination.decideSROIQDWithCandidate? cntX
     match direct with
     | some (false, _) => return settledBy profilePair "exact" (some (true, none))
     | some (true, candidate?) =>
-      let checked := candidate?.filter (checkModel cnt)
+      let checked := candidate?.filter (checkModel cntX)
       let checked := tracePair profilePair "fold" (fun _ =>
         [("candidate", Lean.toJson candidate?.isSome), ("checked", Lean.toJson checked.isSome)])
         fun _ => checked
       return settledBy profilePair "exact" (some (false, checked))
     | none => pure ()
   let exact := timePairStage profilePair "exact" fun _ =>
-    (decidesSubsumption SROIQD.Termination.WiderData.decideRealOntology? mod a b).map (·, none)
+    (decidesSubsumption (fun o => SROIQD.Termination.WiderData.decideRealOntology?
+      (RoleAbsorption.absorbOntology o)) mod a b).map (·, none)
   match exact with
   | some answer => return settledBy profilePair "exact" (some answer)
   | none => return fallback ()
