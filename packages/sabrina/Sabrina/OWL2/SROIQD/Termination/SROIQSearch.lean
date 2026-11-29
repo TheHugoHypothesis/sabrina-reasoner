@@ -2112,12 +2112,10 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
 private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
-    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) :
+    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p)
+    (labels : ExactLabelIndex s.forest) (unblocked : UnblockedIndex s.forest)
+    (edges : Thunk {es // es = storedEdges s.forest}) :
     Inspection rank p s (s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p) :=
-  let labels := buildExactLabelIndex s.forest
-  let unblocked := buildUnblockedIndex s.forest
-  let edges : Thunk {es // es = storedEdges s.forest} :=
-    Thunk.mk fun _ => ⟨storedEdges s.forest, rfl⟩
   let all :=
     (((((((((((inspectClash hsroiqd s rootResult labels unblocked).andThen fun _ => inspectNomPos s unblocked).andThen
       fun _ => inspectKeyCls s).andThen
@@ -2227,7 +2225,12 @@ private def collectForcedLabels {rank : Rank} {p : Problem} (s : SROIQState rank
   let b := s.forest
   let mut out : Array (ForcedLabel rank p s) := #[]
   let mut seen : Std.HashSet (Nat × Concept) := {}
-  for x in List.finRange (b.size + 1) do
+  -- Newest nodes first: new forced items almost always sit there, and any
+  -- non-empty batch is a valid step, so stop after a small window once found.
+  let mut scanned := 0
+  for x in (List.finRange (b.size + 1)).reverse do
+    if out.size > 0 && scanned ≥ 16 then break
+    scanned := scanned + 1
     for ⟨g, hg⟩ in (b.guardLabels x).attach do
       if hnull : g.state.nullable = true then
         if hf : labels.val x g.filler then pure () else
@@ -2238,7 +2241,9 @@ private def collectForcedLabels {rank : Rank} {p : Problem} (s : SROIQState rank
               hc := sroiq_guard_filler_mem (s.within.guards x hg)
               hno := fun hm => hf (labels.contains_iff.mpr hm)
               sound := fun i _ env hr => guard_accept_sound (hr.guards x g hg) hnull }
-    if unblocked.val x then
+    -- Blocked nodes are scanned too: a forced item is sound and strict at any node,
+    -- and skipping them would force a full blocking recomputation every step.
+    if true then
       for ⟨d, hd⟩ in (b.labels x).attach do
         match d, hd with
         | .conj a c, hd =>
@@ -2326,8 +2331,15 @@ private def collectForcedGuards {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQ
   let b := s.forest
   let mut out : Array (ForcedGuard rank p s) := #[]
   let mut addedByNode : Array (Array Guard) := Array.replicate (b.size + 1) #[]
-  for x in List.finRange (b.size + 1) do
-    if unblocked.val x then
+  -- Newest nodes first: new forced items almost always sit there, and any
+  -- non-empty batch is a valid step, so stop after a small window once found.
+  let mut scanned := 0
+  for x in (List.finRange (b.size + 1)).reverse do
+    if out.size > 0 && scanned ≥ 16 then break
+    scanned := scanned + 1
+    -- Blocked nodes are scanned too: a forced item is sound and strict at any node,
+    -- and skipping them would force a full blocking recomputation every step.
+    if true then
       for ⟨d, hd⟩ in (b.labels x).attach do
         match d, hd with
         | .all r c, hd =>
@@ -2345,6 +2357,7 @@ private def collectForcedGuards {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQ
                   hgEq.symm ▸ initial_guard_sound (p.sroiqdInput hsroiqd).regular hm
                     (hr.labels x (.all r c) hd) }
         | _, _ => pure ()
+  if out.size > 0 then return out.toList
   for ⟨(x, y, r), he⟩ in edges.val.attach do
     for ⟨g, hg⟩ in (b.guardLabels x).attach do
       for ⟨k, hk⟩ in (g.advance r).attach do
@@ -2365,19 +2378,21 @@ private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
     (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) :
     Option (ExplainedStep rank p s) :=
-  match sroiqSweep hsroiqd s rootResult forced triggers languages with
-  | .step t =>
-    -- A deterministic step: apply every currently forced label, or every forced guard, at once.
-    if t.branches.length == 1 then
-      let unblocked := buildUnblockedIndex s.forest
-      match collectForcedLabels s triggers (buildExactLabelIndex s.forest) unblocked with
-      | head :: rest => some (batchLabelStep s head rest)
-      | [] =>
-        match collectForcedGuards hsroiqd s unblocked languages ⟨storedEdges s.forest, rfl⟩ with
-        | head :: rest => some (batchGuardStep s head rest)
-        | [] => some t
-    else some t
-  | .done _ => none
+  -- Apply every currently forced label, or else every forced guard, in one transition.
+  -- The full sweep runs only when nothing is forced; the indexes are built once per step.
+  let labels := buildExactLabelIndex s.forest
+  let unblocked := buildUnblockedIndex s.forest
+  let edges : Thunk {es // es = storedEdges s.forest} :=
+    Thunk.mk fun _ => ⟨storedEdges s.forest, rfl⟩
+  match collectForcedLabels s triggers labels unblocked with
+  | head :: rest => some (batchLabelStep s head rest)
+  | [] =>
+    match collectForcedGuards hsroiqd s unblocked languages edges.get with
+    | head :: rest => some (batchGuardStep s head rest)
+    | [] =>
+      match sroiqSweep hsroiqd s rootResult forced triggers languages labels unblocked edges with
+      | .step t => some t
+      | .done _ => none
 
 /-- Single fair search step for full `SROIQ(D)`: returns `none` iff the reblocked
 forest is clash-free and fully saturated; otherwise emits a sound, strictly
@@ -2407,17 +2422,15 @@ theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = 
     {s : SROIQState rank p} (h : sroiqStep hsroiqd s = none) :
     s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p := by
   unfold sroiqStep sroiqStepWith at h
-  cases hs : sroiqSweep hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩
-      (buildForcedTBoxIndex p) (buildTriggerIndex p) ⟨roleLanguage rank p, rfl⟩ with
-  | step t =>
-    rw [hs] at h
-    simp only at h
-    split at h
+  simp only at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
     · split at h
       · cases h
-      · split at h <;> cases h
-    · cases h
-  | done hd => exact hd
+      · rename_i hd _
+        exact hd
 
 /-! ### Search relation, refutations, verdicts, and fuel-free `decideSROIQDAccessible` -/
 
