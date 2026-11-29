@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Share the exact tableau's blocking decisions across each sweep and use stored forest edges for role inclusions and guard propagation. Lean checks the blocking lookup equality and proves that the edge list covers exactly the forest's edges.
 - Move conjunctive existential premises and disjointness between two existential restrictions to inverse-role universals before exact tableau search. Lean proves model equivalence for both rewrites.
 - Split union antecedents into separate inclusions and encode object property domains as ranges of inverse properties before exact tableau search. Lean proves that the rewrites preserve satisfiability with the query axioms appended.
 - Snapshot all exact tableau forest lookup fields every eight search levels. The compiled lookups use arrays, with a Lean equality proof for the complete forest snapshot.

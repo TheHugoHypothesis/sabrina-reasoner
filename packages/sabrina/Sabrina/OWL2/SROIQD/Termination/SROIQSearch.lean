@@ -443,6 +443,24 @@ private def inspectNodes {rank : Rank} {p : Problem} {s : SROIQState rank p}
   (inspectList (List.finRange (s.forest.size + 1)) (fun x _ => f x)).mapDone fun h x =>
     h x (List.mem_finRange x)
 
+private abbrev UnblockedIndex (b : BlockedForest) :=
+  { lookup : b.Node → Bool // ∀ x, lookup x = b.isUnblockedBool x }
+
+/-- Reuse the forest's blocking candidates and cache each node's status across the sweep. -/
+private def buildUnblockedIndex (b : BlockedForest) : UnblockedIndex b := by
+  let blocked := b.reblock
+  let rows := Vector.ofFn fun x : b.Node => Thunk.mk fun _ =>
+    (blocked.blockedBy x).isNone && !(b.ancestors x).any (fun a => (blocked.blockedBy a).isSome)
+  refine ⟨fun x => rows[x.val].get, ?_⟩
+  intro x
+  dsimp only [rows]
+  rw [Vector.getElem_ofFn]
+  rfl
+
+private theorem UnblockedIndex.isUnblocked {b : BlockedForest} (idx : UnblockedIndex b) {x : b.Node} :
+    idx.val x = true ↔ b.reblock.Unblocked x :=
+  (congrArg (· = true) (idx.property x)).to_iff.trans isUnblockedBool_iff
+
 private local instance : Hashable Concept := ⟨hashConcept⟩
 private local instance : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
 
@@ -468,7 +486,8 @@ private theorem ExactLabelIndex.contains_iff {b : BlockedForest} (index : ExactL
 private def inspectClash {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)})
-    (labels : ExactLabelIndex s.forest) :
+    (labels : ExactLabelIndex s.forest)
+    (unblocked : UnblockedIndex s.forest) :
     Inspection rank p s (s.forest.reblock.BlockedClashFree p) :=
   let b := s.forest
   let hi := p.sroiqdInput hsroiqd
@@ -569,7 +588,7 @@ private def inspectClash {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank 
   let c10 : Inspection rank p s (∀ x, b.reblock.Unblocked x → b.isRoot x = false →
       (solveDataCSP (b.nodeDataCSP p x)).isSome = true) :=
     inspectNodes fun x =>
-      if hcond : b.isUnblockedBool x = true ∧ b.isRoot x = false then
+      if hcond : unblocked.val x = true ∧ b.isRoot x = false then
         match hsol : solveDataCSP (b.nodeDataCSP p x) with
         | some _ => .done (fun _ _ => rfl)
         | none =>
@@ -577,7 +596,7 @@ private def inspectClash {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank 
             solveDataCSP_none_unsat (b.nodeDataCSP_isSROIQD hi s.within.labels x) hsol
               (b.nodeDataCSP_realizes hm hreal x))
       else
-        .done fun hux hnr => (hcond ⟨isUnblockedBool_iff.mpr hux, hnr⟩).elim
+        .done fun hux hnr => (hcond ⟨unblocked.isUnblocked.mpr hux, hnr⟩).elim
   (((c1.andThen fun _ => c2).andThen fun _ =>
     (c3.andThen fun _ => c4)).andThen (fun _ =>
       (c5.andThen fun _ => c6).andThen fun _ => (c7.andThen fun _ => c8))).andThen
@@ -663,12 +682,13 @@ private theorem findBoundRoot_none {b : BlockedForest} {ind : Individual}
       have hbad := List.find?_eq_none.mp hf ((d, l), r) hm
       simp at hbad
 
-private def inspectNomPos {rank : Rank} {p : Problem} (s : SROIQState rank p) :
+private def inspectNomPos {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (unblocked : UnblockedIndex s.forest) :
     Inspection rank p s (∀ x, s.forest.reblock.Unblocked x →
       ∀ ind r, .nom ind true ∈ s.forest.labels x → s.forest.BoundTo ind r → x = r) :=
   let b := s.forest
   inspectNodes fun x =>
-    if hux : b.isUnblockedBool x then
+    if hux : unblocked.val x then
       (inspectMatch (P := fun ind => ∀ r, b.BoundTo ind r → x = r)
         (b.labels x) (fun | .nom ind true => some ind | _ => none) fun c hc ind hind =>
         have hc' : .nom ind true ∈ b.labels x := by
@@ -711,7 +731,7 @@ private def inspectNomPos {rank : Rank} {p : Problem} (s : SROIQState rank p) :
                   b.isRoot (b.parent x) = false → b.parent (b.parent x) ≠ r →
                   b.depth (b.parent x) + b.nomLevel r ≤ sroiqMaxDepth rank p := fun _ _ _ _ => by
                 have hdx : b.depth x ≤ sroiqMaxDepth rank p :=
-                  unblocked_depth_le s.within (isUnblockedBool_iff.mp hux)
+                  unblocked_depth_le s.within (unblocked.isUnblocked.mp hux)
                 have hch : b.Child (b.parent x) x := ⟨hxnr, rfl⟩
                 have hdp := depth_child hch
                 omega
@@ -727,7 +747,7 @@ private def inspectNomPos {rank : Rank} {p : Problem} (s : SROIQState rank p) :
                     (fun h => hrec (recordedDistinctBool_iff.mpr h)) rfl }).mapDone fun h _ ind r hnom hbd =>
         h (.nom ind true) hnom ind rfl r hbd
     else
-      .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+      .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
 
 /-! ### 4. `HasKey` rules (`keyCls`, `keyObjSplit`, `keyMerge`) -/
 
@@ -988,7 +1008,8 @@ private def buildRoleLanguageLookup (rank : Rank) (p : Problem) : RoleLanguageLo
 
 private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) (languages : RoleLanguageLookup rank p)
-    (labels : ExactLabelIndex s.forest) :
+    (labels : ExactLabelIndex s.forest)
+    (unblocked : UnblockedIndex s.forest) :
     Inspection rank p s (
       (∀ x, s.forest.reblock.Unblocked x → ∀ a c, .conj a c ∈ s.forest.labels x →
         a ∈ s.forest.labels x ∧ c ∈ s.forest.labels x) ∧
@@ -1004,7 +1025,7 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
   let pConj : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ a c, .conj a c ∈ b.labels x →
       a ∈ b.labels x ∧ c ∈ b.labels x) :=
     inspectNodes fun x =>
-      if hux : b.isUnblockedBool x then
+      if hux : unblocked.val x then
         (inspectMatch (P := fun q => q.1 ∈ b.labels x ∧ q.2 ∈ b.labels x)
           (b.labels x) (fun | .conj a c => some (a, c) | _ => none) fun d hd q hq =>
           have hd' : .conj q.1 q.2 ∈ b.labels x := by cases d <;> cases hq; exact hd
@@ -1025,11 +1046,11 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
               (fun _ _ _ hp => (hp (.conj a c) (by simp)).1))).mapDone
           fun h _ a c hm => h (.conj a c) hm (a, c) rfl
       else
-        .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+        .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
   let pDisj (_ : Unit) : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ a c, .disj a c ∈ b.labels x →
       a ∈ b.labels x ∨ c ∈ b.labels x) :=
     inspectNodes fun x =>
-      if hux : b.isUnblockedBool x then
+      if hux : unblocked.val x then
         (inspectMatch (P := fun q => q.1 ∈ b.labels x ∨ q.2 ∈ b.labels x)
           (b.labels x) (fun | .disj a c => some (a, c) | _ => none) fun d hd q hq =>
           have hd' : .disj q.1 q.2 ∈ b.labels x := by cases d <;> cases hq; exact hd
@@ -1070,11 +1091,11 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
                   hp (.disj a c) (by simp)) }).mapDone
           fun h _ a c hm => h (.disj a c) hm (a, c) rfl
       else
-        .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+        .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
   let pAll (_ : Unit) : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ r c, .all r c ∈ b.labels x →
       (⟨roleLanguage rank p r, c⟩ : Guard) ∈ b.guardLabels x) :=
     inspectNodes fun x =>
-      if hux : b.isUnblockedBool x then
+      if hux : unblocked.val x then
         (inspectMatch (P := fun q => (⟨roleLanguage rank p q.1, q.2⟩ : Guard) ∈ b.guardLabels x)
           (b.labels x) (fun | .all r c => some (r, c) | _ => none) fun d hd q hq =>
           have hd' : .all q.1 q.2 ∈ b.labels x := by cases d <;> cases hq; exact hd
@@ -1099,11 +1120,11 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
                 exact .addGuard x g hgIn (fun h => hg (List.contains_iff_mem.mpr h)) rfl }).mapDone
           fun h _ r c hm => h (.all r c) hm (r, c) rfl
       else
-        .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+        .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
   let pSelf (_ : Unit) : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ r, .self r true ∈ b.labels x →
       b.Edge r x x) :=
     inspectNodes fun x =>
-      if hux : b.isUnblockedBool x then
+      if hux : unblocked.val x then
         (inspectMatch (b.labels x) (fun | .self r true => some r | _ => none) fun d hd r hr =>
           have hd' : .self r true ∈ b.labels x := by
             cases d with
@@ -1126,11 +1147,11 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
                 exact .addEdge r x x hrn (.inl rfl) (fun h => he (edgeBool_iff.mpr h)) rfl }).mapDone
           fun h _ r hm => h (.self r true) hm r rfl
       else
-        .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+        .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
   let pMaxQual (_ : Unit) : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ n r c, .max n r c ∈ b.labels x →
       ∀ y, b.Edge r x y → c ∈ b.labels y ∨ c.dual ∈ b.labels y) :=
     inspectNodes fun x =>
-      if hux : b.isUnblockedBool x then
+      if hux : unblocked.val x then
         (inspectMatch (P := fun q => ∀ y, b.Edge q.2.1 x y → q.2.2 ∈ b.labels y ∨ q.2.2.dual ∈ b.labels y)
           (b.labels x) (fun | .max n r c => some (n, r, c) | _ => none) fun d hd q hq =>
           have hd' : .max q.1 q.2.1 q.2.2 ∈ b.labels x := by cases d <;> cases hq; exact hd
@@ -1163,7 +1184,7 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
               .done fun h => (he (edgeBool_iff.mpr h)).elim).mapDone fun h _ n r c hm y hy =>
           h (.max n r c) hm (n, r, c) rfl y hy
       else
-        .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+        .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
   (((pConj.andThen fun _ => pDisj ()).andThen fun _ => pAll ()).andThen fun _ => pSelf ()).andThen
     (fun _ => pMaxQual ()) |>.mapDone fun ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ => ⟨h1, h2, h3, h4, h5⟩
 
@@ -1216,12 +1237,12 @@ private theorem lazySkips_spec {b : BlockedForest} {index : ExactLabelIndex b} {
   cases hn
 
 private def inspectForcedTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
-    (unblocked : Vector Bool (s.forest.size + 1)) (idx : ForcedTBoxIndex p)
+    (unblocked : s.forest.Node → Bool) (idx : ForcedTBoxIndex p)
     (index : ExactLabelIndex s.forest) :
     Option (ExplainedStep rank p s) := Id.run do
   let b := s.forest
   for x in List.finRange (b.size + 1) do
-    if unblocked[x.val] then
+    if unblocked x then
       let force (entry : { q : Inclusion // q ∈ p.tbox }) : Option (ExplainedStep rank p s) :=
         let ⟨q, hq⟩ := entry
         if hsub : index.val x q.sub.dual then none
@@ -1333,14 +1354,12 @@ private def inspectInclusionAt {rank : Rank} {p : Problem} (s : SROIQState rank 
         localRule := some (.gci x.val q hq) }
 
 private def inspectTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
-    (forced : ForcedTBoxIndex p) (triggers : TriggerIndex p) (index : ExactLabelIndex s.forest) :
+    (forced : ForcedTBoxIndex p) (triggers : TriggerIndex p) (index : ExactLabelIndex s.forest)
+    (unblocked : UnblockedIndex s.forest) :
     Inspection rank p s (∀ q ∈ p.tbox, ∀ x, s.forest.reblock.Unblocked x →
       q.sub.dual ∈ s.forest.labels x ∨ q.sup ∈ s.forest.labels x ∨
       ∃ a ∈ q.sub.lazyTriggers, Concept.lit a true ∉ s.forest.labels x) :=
   let b := s.forest
-  let blocked := b.reblock
-  let unblocked := Vector.ofFn fun (x : b.Node) =>
-    (blocked.blockedBy x).isNone && !(b.ancestors x).any (fun a => (blocked.blockedBy a).isSome)
   let Concl := fun (q : Inclusion) (x : b.Node) =>
     q.sub.dual ∈ b.labels x ∨ q.sup ∈ b.labels x ∨
       ∃ a ∈ q.sub.lazyTriggers, Concept.lit a true ∉ b.labels x
@@ -1348,7 +1367,7 @@ private def inspectTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
   -- trigger is one of the node's atoms. Every other inclusion is lazily satisfied.
   let inspect := inspectNodes (P := fun x => b.reblock.Unblocked x → ∀ q ∈ p.tbox, Concl q x)
     fun x =>
-      if hux : unblocked[x.val] then
+      if hux : unblocked.val x then
         let untrig := inspectList (P := fun e : { q : Inclusion // q ∈ p.tbox } => Concl e.1 x)
           triggers.untriggered fun e _ => inspectInclusionAt s index e.1 e.2 x
         let atoms := (b.labels x).filterMap litTrue?
@@ -1363,27 +1382,59 @@ private def inspectTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
                 ((triggers.complete q hq).2 a rest hlt)
             · exact .inr (.inr ⟨a, by rw [hlt]; exact List.mem_cons_self .., hm⟩)
       else
-        .done fun hu => (hux (by
-          rw [Vector.getElem_ofFn]
-          exact isUnblockedBool_iff.mpr hu)).elim
+        .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
   -- Only scan for additional forced labels when the ordinary sweep would split.
   match inspect with
   | .step t =>
-    if t.branches.length == 2 then .step ((inspectForcedTBox s unblocked forced index).getD t)
+    if t.branches.length == 2 then .step ((inspectForcedTBox s unblocked.val forced index).getD t)
     else .step t
   | .done done => .done fun q hq x hu => done x hu q hq
 
-private def inspectRules {rank : Rank} {p : Problem} (s : SROIQState rank p) :
+private def directedEdgePair (x y : α) (r : OrientedRole) : List (α × α × OrientedRole) :=
+  [(x, y, r), (y, x, converse r)]
+
+/-- Enumerate stored edges in both orientations from the four parts of the forest. -/
+private def storedEdges (b : BlockedForest) : List (b.Node × b.Node × OrientedRole) :=
+  (b.rootEdges.flatMap fun (r, x, y) => directedEdgePair x y (r, false)) ++
+  (List.finRange (b.size + 1)).flatMap fun x =>
+    ((b.loops x).flatMap fun r => directedEdgePair x x (r, false)) ++
+    (((b.down x).filter fun _ => !b.isRoot x).flatMap
+      fun r => directedEdgePair (b.parent x) x (r, false)) ++
+    (((b.up x).filter fun _ => !b.isRoot x).flatMap
+      fun r => directedEdgePair x (b.parent x) (r, false)) ++
+    ((b.toRoot x).flatMap fun (r, y) => directedEdgePair x y r)
+
+private theorem mem_storedEdges {b : BlockedForest} {x y : b.Node} {r : OrientedRole} :
+    (x, y, r) ∈ storedEdges b ↔ b.Edge r x y := by
+  have rootMem (a : IRI) (u v : b.Node) :
+      (b.isRoot u = true ∧ b.isRoot v = true ∧ (a, u, v) ∈ b.rootEdges) ↔
+        (a, u, v) ∈ b.rootEdges :=
+    ⟨fun h => h.2.2, fun h => ⟨(b.rootEdges_valid _ h).1, (b.rootEdges_valid _ h).2.1, h⟩⟩
+  have rootMemRev (a : IRI) (u v : b.Node) :
+      (b.isRoot u = true ∧ b.isRoot v = true ∧ (a, v, u) ∈ b.rootEdges) ↔
+        (a, v, u) ∈ b.rootEdges :=
+    ⟨fun h => h.2.2, fun h => ⟨(b.rootEdges_valid _ h).2.1, (b.rootEdges_valid _ h).1, h⟩⟩
+  obtain ⟨rn, _ | _⟩ := r <;>
+    simp only [storedEdges, directedEdgePair, List.mem_append, List.mem_flatMap, List.mem_cons,
+      List.mem_finRange, List.mem_filter, List.not_mem_nil, true_and, or_false,
+      Prod.mk.injEq, Prod.exists, Edge, Child, Down, RootEdge, converse,
+      Bool.not_eq_true', Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte] <;>
+    simp only [rootMem, rootMemRev] <;>
+    grind (splits := 25)
+
+private def inspectRules {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (edges : {es // es = storedEdges s.forest}) :
     Inspection rank p s (∀ q ∈ p.rules, ∀ x y, s.forest.Edge q.1 x y → s.forest.Edge q.2 x y) :=
   let b := s.forest
-  inspectList p.rules fun q hq =>
-    inspectNodes fun x =>
-      inspectNodes fun y =>
-        if h1 : b.edgeBool q.1 x y then
+  (inspectList (P := fun q : OrientedRole × OrientedRole =>
+      ∀ e ∈ edges.val, e.2.2 = q.1 → b.Edge q.2 e.1 e.2.1) p.rules fun q hq =>
+    inspectList (P := fun (x, y, r) => r = q.1 → b.Edge q.2 x y)
+      edges.val fun (x, y, r) he =>
+        if hr : r = q.1 then
           if h2 : b.edgeBool q.2 x y then
             .done fun _ => edgeBool_iff.mp h2
           else
-            have he1 : b.Edge q.1 x y := edgeBool_iff.mp h1
+            have he1 : b.Edge q.1 x y := hr ▸ mem_storedEdges.mp (edges.property ▸ he)
             have hrn : q.2.1 ∈ sroiqRoleNames p := (sroiqRoleNames_of_rule hq).2
             let next := stateAddEdge s q.2 x y hrn
               (fun hxf hyt hp => s.geom.toRootBound x (q.1, y) (edge_toRoot_left he1 hxf hyt hp))
@@ -1398,7 +1449,8 @@ private def inspectRules {rank : Rank} {p : Problem} (s : SROIQState rank p) :
                 exact .addEdge q.2 x y hrn (edge_admissible_of_edge he1)
                   (fun h => h2 (edgeBool_iff.mpr h)) rfl }
         else
-          .done fun h => (h1 (edgeBool_iff.mpr h)).elim
+          .done fun h => (hr h).elim).mapDone
+    fun h q hq x y he => h q hq (x, y, q.1) (edges.property.symm ▸ mem_storedEdges.mpr he) rfl
 
 private def inspectReflexive {rank : Rank} {p : Problem} (s : SROIQState rank p) :
     Inspection rank p s (∀ r ∈ p.chars.reflexive, ∀ x, s.forest.Edge (r, false) x x) :=
@@ -1420,42 +1472,32 @@ private def inspectReflexive {rank : Rank} {p : Problem} (s : SROIQState rank p)
             obtain rfl := List.mem_singleton.mp hb'
             exact .addEdge (r, false) x x hrn (.inl rfl) (fun h => he (edgeBool_iff.mpr h)) rfl }
 
-private theorem mem_orientedRoles {p : Problem} {roles : List OrientedRole}
-    (hroles : roles = sroiqOrientedRoles p) {r : OrientedRole}
-    (h : r.1 ∈ sroiqRoleNames p) : r ∈ roles := by
-  rw [hroles]
-  exact mem_sroiqOrientedRoles h
-
 private def inspectGuardSteps {rank : Rank} {p : Problem} (s : SROIQState rank p)
-    (orientedRoles : List OrientedRole) (hroles : orientedRoles = sroiqOrientedRoles p) :
+    (edges : {es // es = storedEdges s.forest}) :
     Inspection rank p s (∀ x y r, s.forest.Edge r x y →
       ∀ g ∈ s.forest.guardLabels x, ∀ k ∈ g.advance r, k ∈ s.forest.guardLabels y) :=
   let b := s.forest
-  (inspectNodes fun x =>
-    inspectNodes fun y =>
-      inspectList (P := fun r => b.Edge r x y → ∀ g ∈ b.guardLabels x, ∀ k ∈ g.advance r, k ∈ b.guardLabels y)
-        orientedRoles fun r _ =>
-        if he : b.edgeBool r x y then
-          (inspectList (b.guardLabels x) fun g hg =>
-            inspectList (g.advance r) fun k hk =>
-              if hky : (b.guardLabels y).contains k then
-                .done (List.contains_iff_mem.mp hky)
-              else
-                have hkIn : k ∈ sroiqGuards rank p := sroiq_guards_closed (s.within.guards x hg) r hk
-                let next := stateAddGuard s y k hkIn
-                .step {
-                  branches := [next]
-                  sound := fun i _ env hreal =>
-                    ⟨next, List.mem_cons_self .., env,
-                      addGuard_realizes hreal
-                        (guard_step_sound (hreal.guards x g hg) (hreal.edges r x y (edgeBool_iff.mp he)) hk)⟩
-                  strict := fun b' hb' => by
-                    obtain rfl := List.mem_singleton.mp hb'
-                    exact .addGuard y k hkIn (fun h => hky (List.contains_iff_mem.mpr h)) rfl }).mapDone
-            fun h _ => h
-        else
-          .done fun h => (he (edgeBool_iff.mpr h)).elim).mapDone fun h x y r hr g hg k hk =>
-    h x y r (mem_orientedRoles hroles (edge_role_within s.within.roles hr)) hr g hg k hk
+  (inspectList (P := fun (x, y, r) =>
+      ∀ g ∈ b.guardLabels x, ∀ k ∈ g.advance r, k ∈ b.guardLabels y)
+    edges.val fun (x, y, r) he =>
+      (inspectList (b.guardLabels x) fun g hg =>
+        inspectList (g.advance r) fun k hk =>
+          if hky : (b.guardLabels y).contains k then
+            .done (List.contains_iff_mem.mp hky)
+          else
+            have hkIn : k ∈ sroiqGuards rank p := sroiq_guards_closed (s.within.guards x hg) r hk
+            let next := stateAddGuard s y k hkIn
+            .step {
+              branches := [next]
+              sound := fun i _ env hreal =>
+                ⟨next, List.mem_cons_self .., env,
+                  addGuard_realizes hreal
+                    (guard_step_sound (hreal.guards x g hg)
+                      (hreal.edges r x y (mem_storedEdges.mp (edges.property ▸ he))) hk)⟩
+              strict := fun b' hb' => by
+                obtain rfl := List.mem_singleton.mp hb'
+                exact .addGuard y k hkIn (fun h => hky (List.contains_iff_mem.mpr h)) rfl })).mapDone
+    fun h x y r he g hg k hk => h (x, y, r) (edges.property.symm ▸ mem_storedEdges.mpr he) g hg k hk
 
 private def inspectGuardAccept {rank : Rank} {p : Problem} (s : SROIQState rank p) :
     Inspection rank p s (∀ x, ∀ g ∈ s.forest.guardLabels x,
@@ -1531,7 +1573,8 @@ private def nnMergeBranches {rank : Rank} {p : Problem} (s : SROIQState rank p)
               (fun h => hrec (recordedDistinctBool_iff.mpr h)) rfl
           · exact tail.2.2 b' hb'⟩
 
-private def inspectNN {rank : Rank} {p : Problem} (s : SROIQState rank p) :
+private def inspectNN {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (unblocked : UnblockedIndex s.forest) :
     Inspection rank p s (∀ x, s.forest.isRoot x = true →
       ∀ n r c, .max n r c ∈ s.forest.labels x →
       ∀ y, s.forest.reblock.Unblocked y → s.forest.isRoot y = false → s.forest.parent y ≠ x →
@@ -1548,7 +1591,7 @@ private def inspectNN {rank : Rank} {p : Problem} (s : SROIQState rank p) :
         let r := q.2.1
         let c := q.2.2
         inspectNodes fun y =>
-          if hcond : b.isUnblockedBool y = true ∧ b.isRoot y = false ∧ b.parent y ≠ x ∧
+          if hcond : unblocked.val y = true ∧ b.isRoot y = false ∧ b.parent y ≠ x ∧
               b.edgeBool r x y = true ∧ (b.labels y).contains c = true then
             have hy_nr : b.isRoot y = false := hcond.2.1
             have hpy : b.parent y ≠ x := hcond.2.2.1
@@ -1621,7 +1664,7 @@ private def inspectNN {rank : Rank} {p : Problem} (s : SROIQState rank p) :
                     exact .nnExpand m x hxr r c n hmaxClos hnoNN hlvl rfl }
           else
             .done fun huy hynr hpy hed hcy =>
-              hcond ⟨isUnblockedBool_iff.mpr huy, hynr, hpy, edgeBool_iff.mpr hed,
+              hcond ⟨unblocked.isUnblocked.mpr huy, hynr, hpy, edgeBool_iff.mpr hed,
                 List.contains_iff_mem.mpr hcy⟩).mapDone fun h _ n r c hm y huy hynr hpy hed hcy =>
         h (.max n r c) hm (n, r, c) rfl y huy hynr hpy hed hcy
     else
@@ -1903,7 +1946,8 @@ private theorem not_nodup_map_exists_pair {α β : Type} {xs : List α} {f : α 
       obtain ⟨u, hu, v, hv, hne, heq⟩ := ih hxs hnot'
       exact ⟨u, List.mem_cons_of_mem _ hu, v, List.mem_cons_of_mem _ hv, hne, heq⟩
 
-private def inspectUpperBounds {rank : Rank} {p : Problem} (s : SROIQState rank p) :
+private def inspectUpperBounds {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (unblocked : UnblockedIndex s.forest) :
     Inspection rank p s (∀ x, s.forest.reblock.Unblocked x →
       ∀ n r c, .max n r c ∈ s.forest.labels x →
       ¬ AtLeast (n + 1) (fun y =>
@@ -1911,7 +1955,7 @@ private def inspectUpperBounds {rank : Rank} {p : Problem} (s : SROIQState rank 
         s.forest.Edge r x y ∧ c ∈ s.forest.labels y)) :=
   let b := s.forest
   inspectNodes fun x =>
-    if hux : b.isUnblockedBool x then
+    if hux : unblocked.val x then
       (inspectMatch (P := fun q =>
           ¬ AtLeast (q.1 + 1) (fun y =>
             (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge q.2.1 x y ∧ q.2.2 ∈ b.labels y))
@@ -1961,11 +2005,12 @@ private def inspectUpperBounds {rank : Rank} {p : Problem} (s : SROIQState rank 
             have hle := hnd.length_le_of_subset hsub
             omega).mapDone fun h _ n r c hm => h (.max n r c) hm (n, r, c) rfl
     else
-      .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+      .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
 
 /-! ### 8. Witness generation (`inspectWitnesses`) -/
 
-private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p) :
+private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (unblocked : UnblockedIndex s.forest) :
     Inspection rank p s (
       (∀ x, s.forest.reblock.Unblocked x → ∀ r c, .some r c ∈ s.forest.labels x →
         ∃ y, (s.forest.isRoot x = true → s.forest.isRoot y = true ∨ s.forest.Child x y) ∧
@@ -1977,7 +2022,7 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
   let pSome : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ r c, .some r c ∈ b.labels x →
       ∃ y, (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge r x y ∧ c ∈ b.labels y) :=
     inspectNodes fun x =>
-      if hux : b.isUnblockedBool x then
+      if hux : unblocked.val x then
         (inspectMatch (P := fun q =>
             ∃ y, (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge q.1 x y ∧ q.2 ∈ b.labels y)
           (b.labels x) (fun | .some r c => some (r, c) | _ => none) fun d hd q hq =>
@@ -1990,7 +2035,7 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
             .done ⟨y, mem_qualifiedNeighbors.mp (by change y ∈ ys; rw [hys]; exact List.mem_cons_self ..)⟩
           | [] =>
             have hdx : b.depth x ≤ sroiqMaxDepth rank p :=
-              unblocked_depth_le s.within (isUnblockedBool_iff.mp hux)
+              unblocked_depth_le s.within (unblocked.isUnblocked.mp hux)
             have hsClos : .some r c ∈ sroiqClos p := s.within.labels x hd'
             have hrn : r.1 ∈ sroiqRoleNames p := (sroiqRoleNames_of_concept hsClos).1 r c rfl
             have hcClos : c ∈ sroiqClos p := sroiqClos_operands hsClos (by simp [operands])
@@ -2015,11 +2060,11 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
                 exact .generate 1 x r c hdx hrn hcClos (.inl ⟨hsClos, rfl, hnotProt⟩) rfl }).mapDone
           fun h _ r c hm => h (.some r c) hm (r, c) rfl
       else
-        .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+        .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
   let pMin : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ n r c, .min n r c ∈ b.labels x →
       AtLeast n (fun y => (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge r x y ∧ c ∈ b.labels y)) :=
     inspectNodes fun x =>
-      if hux : b.isUnblockedBool x then
+      if hux : unblocked.val x then
         (inspectMatch (P := fun q =>
             AtLeast q.1 (fun y => (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge q.2.1 x y ∧ q.2.2 ∈ b.labels y))
           (b.labels x) (fun | .min n r c => some (n, r, c) | _ => none) fun d hd q hq =>
@@ -2034,7 +2079,7 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
               fun y hy => mem_qualifiedNeighbors.mp (List.mem_of_mem_take hy)⟩
           else
             have hdx : b.depth x ≤ sroiqMaxDepth rank p :=
-              unblocked_depth_le s.within (isUnblockedBool_iff.mp hux)
+              unblocked_depth_le s.within (unblocked.isUnblocked.mp hux)
             have hmClos : .min n r c ∈ sroiqClos p := s.within.labels x hd'
             have hrn : r.1 ∈ sroiqRoleNames p := (sroiqRoleNames_of_concept hmClos).2.2.1 n r c rfl
             have hcClos : c ∈ sroiqClos p := sroiqClos_operands hmClos (by simp [operands])
@@ -2053,7 +2098,7 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
                 exact .generate n x r c hdx hrn hcClos (.inr ⟨hmClos, hnotProt⟩) rfl }).mapDone
           fun h _ n r c hm => h (.min n r c) hm (n, r, c) rfl
       else
-        .done fun hu => (hux (isUnblockedBool_iff.mpr hu)).elim
+        .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
   pSome.andThen fun _ => pMin
 
 /-! ### Full fair `sroiqStep` sweep -/
@@ -2061,23 +2106,25 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
 private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
-    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p)
-    (orientedRoles : List OrientedRole) (hroles : orientedRoles = sroiqOrientedRoles p) :
+    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) :
     Inspection rank p s (s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p) :=
   let labels := buildExactLabelIndex s.forest
+  let unblocked := buildUnblockedIndex s.forest
+  let edges : Thunk {es // es = storedEdges s.forest} :=
+    Thunk.mk fun _ => ⟨storedEdges s.forest, rfl⟩
   let all :=
-    (((((((((((inspectClash hsroiqd s rootResult labels).andThen fun _ => inspectNomPos s).andThen
+    (((((((((((inspectClash hsroiqd s rootResult labels unblocked).andThen fun _ => inspectNomPos s unblocked).andThen
       fun _ => inspectKeyCls s).andThen
       fun _ => inspectKeyObjSplit s).andThen
       fun _ => inspectKeyMerge s).andThen
-      fun _ => inspectLabels hsroiqd s languages labels).andThen
-      fun _ => inspectTBox s forced triggers labels).andThen
-      fun _ => inspectRules s).andThen
+      fun _ => inspectLabels hsroiqd s languages labels unblocked).andThen
+      fun _ => inspectTBox s forced triggers labels unblocked).andThen
+      fun _ => inspectRules s edges.get).andThen
       fun _ => inspectReflexive s).andThen
-      fun _ => inspectGuardSteps s orientedRoles hroles).andThen
+      fun _ => inspectGuardSteps s edges.get).andThen
       fun _ => inspectGuardAccept s).andThen
-      fun _ => (inspectNN s).andThen fun _ =>
-        (inspectUpperBounds s).andThen fun _ => inspectWitnesses s
+      fun _ => (inspectNN s unblocked).andThen fun _ =>
+        (inspectUpperBounds s unblocked).andThen fun _ => inspectWitnesses s unblocked
   all.mapDone fun ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hcf, hnomPos⟩, hkeyCls⟩, hkeyObj⟩, hkeyMerge⟩,
       ⟨hconj, hdisj, hguardStart, hselfPos, hmaxQual⟩⟩, htbox⟩, hrules⟩, hrefl⟩, hguardStep⟩, hguardAcc⟩,
       ⟨hnn, hmaxBound, hsome, hmin⟩⟩ =>
@@ -2127,10 +2174,9 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
 private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
-    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p)
-    (orientedRoles : List OrientedRole) (hroles : orientedRoles = sroiqOrientedRoles p) :
+    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) :
     Option (ExplainedStep rank p s) :=
-  match sroiqSweep hsroiqd s rootResult forced triggers languages orientedRoles hroles with
+  match sroiqSweep hsroiqd s rootResult forced triggers languages with
   | .step t => some t
   | .done _ => none
 
@@ -2141,20 +2187,18 @@ def sroiqStep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) : Option (SROIQCheckedStep rank p s) :=
   (sroiqStepWith hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ (buildForcedTBoxIndex p)
     (buildTriggerIndex p)
-    ⟨roleLanguage rank p, rfl⟩ (sroiqOrientedRoles p) rfl).map
+    ⟨roleLanguage rank p, rfl⟩).map
     (·.toSROIQCheckedStep)
 
 private theorem sroiqStepWith_eq {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) (result : {r // r = solveDataCSP (s.forest.rootDataCSP p)})
     (forced : {f // f = buildForcedTBoxIndex p}) (triggers : {t // t = buildTriggerIndex p})
-    (languages : RoleLanguageLookup rank p) (orientedRoles : List OrientedRole)
-    (hroles : orientedRoles = sroiqOrientedRoles p) :
-    (sroiqStepWith hsroiqd s result forced.val triggers.val languages orientedRoles hroles).map
+    (languages : RoleLanguageLookup rank p) :
+    (sroiqStepWith hsroiqd s result forced.val triggers.val languages).map
       (·.toSROIQCheckedStep) =
       sroiqStep hsroiqd s := by
   obtain ⟨_, rfl⟩ := forced
   obtain ⟨_, rfl⟩ := triggers
-  subst orientedRoles
   have hLanguage : languages = ⟨roleLanguage rank p, rfl⟩ := Subtype.ext languages.property
   unfold sroiqStep
   rw [hLanguage, show result = ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ from
@@ -2165,8 +2209,7 @@ theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = 
     s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p := by
   unfold sroiqStep sroiqStepWith at h
   cases hs : sroiqSweep hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩
-      (buildForcedTBoxIndex p) (buildTriggerIndex p) ⟨roleLanguage rank p, rfl⟩
-      (sroiqOrientedRoles p) rfl with
+      (buildForcedTBoxIndex p) (buildTriggerIndex p) ⟨roleLanguage rank p, rfl⟩ with
   | step t => rw [hs] at h; cases h
   | done hd => exact hd
 
@@ -2309,8 +2352,7 @@ private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
 @[noinline] private def decideSROIQDAccessibleWith {rank : Rank} {p : Problem}
     (hsroiqd : p.isSROIQD rank = true)
     (forced : {f // f = buildForcedTBoxIndex p}) (triggers : {t // t = buildTriggerIndex p})
-    (languages : RoleLanguageLookup rank p) (orientedRoles : List OrientedRole)
-    (hroles : orientedRoles = sroiqOrientedRoles p) {s : SROIQState rank p} (acc : Acc (SROIQFollows hsroiqd) s) : SROIQVerdict s := by
+    (languages : RoleLanguageLookup rank p) {s : SROIQState rank p} (acc : Acc (SROIQFollows hsroiqd) s) : SROIQVerdict s := by
   let A := { state : SROIQState rank p // Acc (SROIQFollows hsroiqd) state }
   let less : A → A → Prop := InvImage (SROIQFollows hsroiqd) Subtype.val
   let wf : WellFounded less := ⟨fun a => InvImage.accessible Subtype.val a.property⟩
@@ -2324,17 +2366,17 @@ private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
     let saved := solveRootData problem memo
     let result : {r // r = solveDataCSP problem} :=
       ⟨saved.val.result, saved.val.correct.trans (congrArg solveDataCSP saved.property)⟩
-    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages orientedRoles hroles with
+    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages with
 
     | none =>
-      let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result forced triggers languages orientedRoles hroles).symm.trans
+      let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result forced triggers languages).symm.trans
         (congrArg (Option.map (·.toSROIQCheckedStep)) h))
       (.sat ⟨current.forest.reblock, complete.1, complete.2⟩, none)
     | some t =>
       let step := t.toSROIQCheckedStep
       match checkBranches step
         (fun next hn =>
-          have hstep := (sroiqStepWith_eq hsroiqd current result forced triggers languages orientedRoles hroles).symm.trans
+          have hstep := (sroiqStepWith_eq hsroiqd current result forced triggers languages).symm.trans
             (congrArg (Option.map (·.toSROIQCheckedStep)) h)
           have smaller : SROIQFollows hsroiqd next state.val :=
             hcurrent ▸ SROIQFollows.child hstep hn
@@ -2354,7 +2396,7 @@ private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
 def decideSROIQDAccessible {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     {s : SROIQState rank p} (acc : Acc (SROIQFollows hsroiqd) s) : SROIQVerdict s :=
   decideSROIQDAccessibleWith hsroiqd ⟨buildForcedTBoxIndex p, rfl⟩ ⟨buildTriggerIndex p, rfl⟩
-    (buildRoleLanguageLookup rank p) (sroiqOrientedRoles p) rfl acc
+    (buildRoleLanguageLookup rank p) acc
 
 theorem decideSROIQDAccessible_sat_iff {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
     (a : Acc (SROIQFollows hsroiqd) (SROIQState.initial rank p)) :
