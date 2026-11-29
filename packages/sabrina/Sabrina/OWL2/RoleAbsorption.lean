@@ -400,6 +400,304 @@ private theorem absorbDefinitions_append_sat_iff {D : DatatypeMap} (o q : Ontolo
     exact absorbList_sat_iff (D := D) 0 o q hL hq
   · exact Iff.rfl
 
+/-! ### Absorbing existentials in inclusion antecedents
+
+Each pass rewrites `lhs ⊑ X`, where the conjunction `lhs` contains an existential `∃r.f`,
+into `f ⊑ ∀r⁻.Y` and `rest ⊓ Y ⊑ X` with a fresh `Y` under the pass's own prefix. Repeated
+passes peel off one existential each, so definitions with several existentials become
+deterministic triggers. -/
+
+/-- One existential inside a conjunction tree, with the remaining conjunction. -/
+def pullExists : ClassExpr → Option (ClassExpr × ObjectProperty × ClassExpr)
+  | .intersection a b =>
+    match b with
+    | .objectSome r f => some (a, r, f)
+    | _ =>
+      match a with
+      | .objectSome r f => some (b, r, f)
+      | _ =>
+        match pullExists a with
+        | some (ra, r, f) => some (.intersection ra b, r, f)
+        | none =>
+          match pullExists b with
+          | some (rb, r, f) => some (.intersection a rb, r, f)
+          | none => none
+  | _ => none
+
+theorem pullExists_spec {D : DatatypeMap} (i : Interpretation D) :
+    ∀ {e rest f : ClassExpr} {r : ObjectProperty}, pullExists e = some (rest, r, f) →
+      ∀ x, classHolds i x e ↔ classHolds i x rest ∧ ∃ y, objectHolds i r x y ∧ classHolds i y f := by
+  intro e
+  induction e with
+  | intersection a b iha ihb =>
+    intro rest f r h x
+    simp only [pullExists] at h
+    split at h
+    · cases h; simp only [classHolds]
+    · split at h
+      · cases h; simp only [classHolds]
+        exact ⟨fun ⟨hs, hb⟩ => ⟨hb, hs⟩, fun ⟨hb, hs⟩ => ⟨hs, hb⟩⟩
+      · split at h
+        · rename_i ra r' f' hpa
+          cases h
+          simp only [classHolds]
+          rw [iha hpa x]
+          exact ⟨fun ⟨⟨hra, hs⟩, hb⟩ => ⟨⟨hra, hb⟩, hs⟩, fun ⟨⟨hra, hb⟩, hs⟩ => ⟨⟨hra, hs⟩, hb⟩⟩
+        · split at h
+          · rename_i rb r' f' hpb
+            cases h
+            simp only [classHolds]
+            rw [ihb hpb x]
+            exact ⟨fun ⟨ha, hrb, hs⟩ => ⟨⟨ha, hrb⟩, hs⟩, fun ⟨⟨ha, hrb⟩, hs⟩ => ⟨ha, hrb, hs⟩⟩
+          · cases h
+  | _ => intro rest f r h; simp [pullExists] at h
+
+theorem pullExists_usesPrefix {pre : String} :
+    ∀ {e rest f : ClassExpr} {r : ObjectProperty}, pullExists e = some (rest, r, f) →
+      exprUsesPrefix pre e = false → exprUsesPrefix pre rest = false ∧ exprUsesPrefix pre f = false := by
+  intro e
+  induction e with
+  | intersection a b iha ihb =>
+    intro rest f r h he
+    simp only [exprUsesPrefix, Bool.or_eq_false_iff] at he
+    simp only [pullExists] at h
+    split at h
+    · cases h; exact ⟨he.1, he.2⟩
+    · split at h
+      · cases h; exact ⟨he.2, he.1⟩
+      · split at h
+        · rename_i ra r' f' hpa
+          cases h
+          have := iha hpa he.1
+          exact ⟨by simp [exprUsesPrefix, this.1, he.2], this.2⟩
+        · split at h
+          · rename_i rb r' f' hpb
+            cases h
+            have := ihb hpb he.2
+            exact ⟨by simp [exprUsesPrefix, he.1, this.1], this.2⟩
+          · cases h
+  | _ => intro rest f r h; simp [pullExists] at h
+
+def prefixedName (pre : String) (k : Nat) : IRI := pre ++ Nat.repr k
+
+theorem prefixedName_inj {pre : String} {j k : Nat} (h : prefixedName pre j = prefixedName pre k) :
+    j = k :=
+  Nat.repr_injective ((String.append_right_inj pre).mp h)
+
+theorem prefixedName_startsWith (pre : String) (k : Nat) :
+    (prefixedName pre k).startsWith pre = true := by
+  simp [prefixedName]
+
+def subAbsorbedAxioms (X : IRI) (rest : ClassExpr) (r : ObjectProperty) (f : ClassExpr) (Y : IRI) :
+    List Axiom :=
+  [.subClassOf f (.objectAll r.converse (.named Y)),
+   .subClassOf (.intersection rest (.named Y)) (.named X)]
+
+def subAbsorbAxiom? (pre : String) (k : Nat) : Axiom → Option (List Axiom)
+  | .subClassOf lhs (.named X) =>
+    if (thing == prefixedName pre k) = false ∧ (nothing == prefixedName pre k) = false then
+      match pullExists lhs with
+      | some (rest, r, f) => some (subAbsorbedAxioms X rest r f (prefixedName pre k))
+      | none => none
+    else none
+  | _ => none
+
+def subAbsorbList (pre : String) : Nat → List Axiom → List Axiom
+  | _, [] => []
+  | k, ax :: rest => ((subAbsorbAxiom? pre k ax).getD [ax]) ++ subAbsorbList pre (k + 1) rest
+
+theorem subAbsorbStep_sat_iff {D : DatatypeMap} {pre : String} {k : Nat} {ax : Axiom}
+    {axs : List Axiom} (h : subAbsorbAxiom? pre k ax = some axs)
+    (hax : axiomUsesPrefix pre ax = false)
+    {o : Ontology} (ho : ontologyUsesClass (prefixedName pre k) o = false) :
+    Satisfiable D (axs ++ o) ↔ Satisfiable D (ax :: o) := by
+  unfold subAbsorbAxiom? at h
+  split at h
+  · rename_i lhs X
+    split at h
+    case isFalse => cases h
+    rename_i hreserved
+    split at h
+    · rename_i rest r f hshape
+      cases h
+      have hl : exprUsesPrefix pre lhs = false := by
+        simp only [axiomUsesPrefix, Bool.or_eq_false_iff] at hax; exact hax.1
+      have hX : X.startsWith pre = false := by
+        simp only [axiomUsesPrefix, Bool.or_eq_false_iff, exprUsesPrefix] at hax; exact hax.2
+      have ⟨hrestP, hfP⟩ := pullExists_usesPrefix hshape hl
+      have hY := prefixedName_startsWith pre k
+      have hlY := exprUsesClass_of_prefix hY hl
+      have hrestY := exprUsesClass_of_prefix hY hrestP
+      have hfY := exprUsesClass_of_prefix hY hfP
+      have hXY : (X == prefixedName pre k) = false := by
+        cases hc : (X == prefixedName pre k)
+        · rfl
+        · rw [beq_iff_eq.mp hc, hY] at hX; cases hX
+      constructor
+      · rintro ⟨i, assign, hs⟩
+        let j := i.withAnonymous assign
+        refine ⟨i, assign, fun a ha => ?_⟩
+        rcases List.mem_cons.mp ha with rfl | hmem
+        · have hprop : ∀ y, classHolds j y f →
+              classHolds j y (.objectAll r.converse (.named (prefixedName pre k))) :=
+            hs (.subClassOf f (.objectAll r.converse (.named (prefixedName pre k))))
+              (by simp [subAbsorbedAxioms])
+          have hback : ∀ x, classHolds j x (.intersection rest (.named (prefixedName pre k))) →
+              classHolds j x (.named X) :=
+            hs (.subClassOf (.intersection rest (.named (prefixedName pre k))) (.named X))
+              (by simp [subAbsorbedAxioms])
+          intro x hx
+          obtain ⟨hrest, y, hxy, hfy⟩ := (pullExists_spec j hshape x).mp hx
+          exact hback x ⟨hrest, hprop y hfy x ((objectHolds_converse j r y x).mpr hxy)⟩
+        · exact hs a (List.mem_append_right _ hmem)
+      · rintro ⟨i, assign, hs⟩
+        let j := i.withAnonymous assign
+        let P := fun x : j.Object => ∃ y, objectHolds j r x y ∧ classHolds j y f
+        let jY := withClass j (prefixedName pre k) hreserved.1 hreserved.2 P
+        have hkeep : ∀ c, exprUsesClass (prefixedName pre k) c = false → ∀ x,
+            classHolds jY x c ↔ classHolds j x c := fun c hc x =>
+          classHolds_withClass_of_not_uses j _ _ _ P hc x
+        have hjY : ∀ x, classHolds jY x (.named (prefixedName pre k)) ↔ P x := fun x =>
+          classHolds_withClass_self j _ _ _ P x
+        have hsub : ∀ x, classHolds j x lhs → classHolds j x (.named X) :=
+          hs _ (List.mem_cons_self ..)
+        have hXkeep : ∀ x, classHolds jY x (.named X) ↔ classHolds j x (.named X) := fun x =>
+          hkeep (.named X) (by simp [exprUsesClass, hXY]) x
+        refine ⟨jY, satisfies_models ?_⟩
+        intro a ha
+        rcases List.mem_append.mp ha with ha | ha
+        · simp only [subAbsorbedAxioms, List.mem_cons, List.mem_nil_iff, or_false] at ha
+          rcases ha with rfl | rfl
+          · intro y hy x hxy
+            have hy' := (hkeep f hfY y).mp hy
+            have hxy' : objectHolds j r x y := (objectHolds_converse j r y x).mp hxy
+            exact (hjY x).mpr ⟨y, hxy', hy'⟩
+          · intro x ⟨hrest, hYx⟩
+            obtain ⟨y, hxy, hfy⟩ := (hjY x).mp hYx
+            have hrest' := (hkeep rest hrestY x).mp hrest
+            exact (hXkeep x).mpr (hsub x ((pullExists_spec j hshape x).mpr ⟨hrest', y, hxy, hfy⟩))
+        · have hmem : axiomUsesClass (prefixedName pre k) a = false := by
+            cases hc : axiomUsesClass (prefixedName pre k) a
+            · rfl
+            · have hany := List.any_eq_true.mpr ⟨a, ha, hc⟩
+              simp only [ontologyUsesClass] at ho
+              rw [ho] at hany
+              cases hany
+          exact (axiomHolds_withClass_of_not_uses j _ _ _ P hmem).mpr
+            (hs a (List.mem_cons_of_mem _ ha))
+    · cases h
+  · cases h
+
+theorem subAbsorbList_not_uses {pre : String} {k : Nat} :
+    ∀ (m : Nat) (L : List Axiom), k < m → (∀ ax ∈ L, axiomUsesPrefix pre ax = false) →
+      ∀ a ∈ subAbsorbList pre m L, axiomUsesClass (prefixedName pre k) a = false
+  | _, [], _, _, _, ha => by simp [subAbsorbList] at ha
+  | m, ax :: rest, hkm, hL, a, ha => by
+    simp only [subAbsorbList, List.mem_append] at ha
+    have hax := hL ax (List.mem_cons_self ..)
+    have hY := prefixedName_startsWith pre k
+    rcases ha with ha | ha
+    · cases h : subAbsorbAxiom? pre m ax with
+      | none =>
+        rw [h] at ha
+        simp only [Option.getD_none, List.mem_singleton] at ha
+        subst ha
+        exact axiomUsesClass_of_prefix hY hax
+      | some axs =>
+        rw [h] at ha
+        simp only [Option.getD_some] at ha
+        unfold subAbsorbAxiom? at h
+        split at h
+        · rename_i lhs X
+          split at h
+          case isFalse => cases h
+          split at h
+          · rename_i rest' r f hshape
+            cases h
+            have hl : exprUsesPrefix pre lhs = false := by
+              simp only [axiomUsesPrefix, Bool.or_eq_false_iff] at hax; exact hax.1
+            have hX : X.startsWith pre = false := by
+              simp only [axiomUsesPrefix, Bool.or_eq_false_iff, exprUsesPrefix] at hax; exact hax.2
+            have ⟨hrestP, hfP⟩ := pullExists_usesPrefix hshape hl
+            have hXk : (X == prefixedName pre k) = false := by
+              cases hc : (X == prefixedName pre k)
+              · rfl
+              · rw [beq_iff_eq.mp hc, hY] at hX; cases hX
+            have hmk : (prefixedName pre m == prefixedName pre k) = false := by
+              cases hc : (prefixedName pre m == prefixedName pre k)
+              · rfl
+              · exact absurd (prefixedName_inj (beq_iff_eq.mp hc)) (by omega)
+            simp only [subAbsorbedAxioms, List.mem_cons, List.mem_nil_iff, or_false] at ha
+            rcases ha with rfl | rfl <;>
+              simp [axiomUsesClass, exprUsesClass, hXk, hmk,
+                exprUsesClass_of_prefix hY hrestP, exprUsesClass_of_prefix hY hfP]
+          · cases h
+        · cases h
+    · exact subAbsorbList_not_uses (m + 1) rest (by omega)
+        (fun b hb => hL b (List.mem_cons_of_mem _ hb)) a ha
+
+theorem subAbsorbList_sat_iff {D : DatatypeMap} {pre : String} :
+    ∀ (k : Nat) (L ctx : List Axiom), (∀ ax ∈ L, axiomUsesPrefix pre ax = false) →
+      (∀ ax ∈ ctx, axiomUsesPrefix pre ax = false) →
+      (Satisfiable D (subAbsorbList pre k L ++ ctx) ↔ Satisfiable D (L ++ ctx))
+  | _, [], _, _, _ => by simp [subAbsorbList]
+  | k, ax :: rest, ctx, hL, hctx => by
+    have hax := hL ax (List.mem_cons_self ..)
+    have hrest : ∀ b ∈ rest, axiomUsesPrefix pre b = false :=
+      fun b hb => hL b (List.mem_cons_of_mem _ hb)
+    have hctx' : ∀ b ∈ ctx ++ [ax], axiomUsesPrefix pre b = false := by
+      intro b hb
+      rcases List.mem_append.mp hb with hb | hb
+      · exact hctx b hb
+      · rw [List.mem_singleton.mp hb]; exact hax
+    have reorder : ∀ X : List Axiom,
+        Satisfiable D (ax :: (X ++ ctx)) ↔ Satisfiable D (X ++ (ctx ++ [ax])) := fun X =>
+      satisfiable_congr_mem fun a => by
+        simp only [List.mem_cons, List.mem_append, List.mem_nil_iff, or_false]
+        constructor
+        · rintro (h | h | h)
+          · exact Or.inr (Or.inr h)
+          · exact Or.inl h
+          · exact Or.inr (Or.inl h)
+        · rintro (h | h | h)
+          · exact Or.inr (Or.inl h)
+          · exact Or.inr (Or.inr h)
+          · exact Or.inl h
+    have ih := subAbsorbList_sat_iff (D := D) (pre := pre) (k + 1) rest (ctx ++ [ax]) hrest hctx'
+    have tail : Satisfiable D (ax :: (subAbsorbList pre (k + 1) rest ++ ctx)) ↔
+        Satisfiable D (ax :: (rest ++ ctx)) :=
+      (reorder _).trans (ih.trans (reorder _).symm)
+    simp only [subAbsorbList, List.cons_append]
+    cases h : subAbsorbAxiom? pre k ax with
+    | none =>
+      simp only [Option.getD_none, List.singleton_append]
+      exact tail
+    | some axs =>
+      simp only [Option.getD_some, List.append_assoc]
+      have hfresh : ontologyUsesClass (prefixedName pre k)
+          (subAbsorbList pre (k + 1) rest ++ ctx) = false := by
+        simp only [ontologyUsesClass, List.any_append, Bool.or_eq_false_iff, List.any_eq_false]
+        refine ⟨fun a ha hu => ?_, fun a ha hu => ?_⟩
+        · rw [subAbsorbList_not_uses (k + 1) rest (by omega) hrest a ha] at hu; cases hu
+        · rw [axiomUsesClass_of_prefix (prefixedName_startsWith pre k) (hctx a ha)] at hu; cases hu
+      exact (subAbsorbStep_sat_iff h hax hfresh).trans tail
+
+/-- One inclusion-absorption pass; it applies only when no class of `o` uses `pre`. -/
+def subAbsorbPass (pre : String) (o : Ontology) : Ontology :=
+  if o.all (fun ax => !axiomUsesPrefix pre ax) then subAbsorbList pre 0 o else o
+
+theorem subAbsorbPass_append_sat_iff {D : DatatypeMap} (pre : String) (o q : Ontology)
+    (hq : ∀ ax ∈ q, axiomUsesPrefix pre ax = false) :
+    Satisfiable D (subAbsorbPass pre o ++ q) ↔ Satisfiable D (o ++ q) := by
+  unfold subAbsorbPass
+  split
+  · rename_i hall
+    have hL : ∀ ax ∈ o, axiomUsesPrefix pre ax = false := fun ax hax => by
+      have := List.all_eq_true.mp hall ax hax
+      simpa using this
+    exact subAbsorbList_sat_iff (D := D) 0 o q hL hq
+  · exact Iff.rfl
+
 /-- Move an existential conjunct to its filler, with the consequence propagated backwards. -/
 private def absorbConjunctiveInclusion (sub sup : ClassExpr) : Axiom :=
   match absorbShape? sub with
@@ -566,22 +864,34 @@ private theorem exactInclusions_append_sat_iff {D : DatatypeMap} (o q : Ontology
   intro assign
   rw [satisfies_append_iff, satisfies_append_iff, satisfies_exactInclusions]
 
-/-- Absorb definitions and replace complex antecedents and domains by model-equivalent axioms. -/
-def absorbOntology (o : Ontology) : Ontology :=
-  (absorbDefinitions o).flatMap rewriteExactInclusions
+def subAbsorbPrefix1 : String := "urn:sabrina:absorbs1:"
+def subAbsorbPrefix2 : String := "urn:sabrina:absorbs2:"
+def subAbsorbPrefix3 : String := "urn:sabrina:absorbs3:"
 
-/-- Both absorption passes preserve satisfiability. -/
+/-- Definition absorption, three inclusion-absorption passes (one existential each), then
+    model-equivalent rewrites of the remaining complex antecedents and domains. -/
+def absorbOntology (o : Ontology) : Ontology :=
+  (subAbsorbPass subAbsorbPrefix3 (subAbsorbPass subAbsorbPrefix2
+    (subAbsorbPass subAbsorbPrefix1 (absorbDefinitions o)))).flatMap rewriteExactInclusions
+
+/-- All passes preserve satisfiability under added axioms that use none of the reserved
+    prefixes, such as the witness axiom of a subsumption query. -/
+theorem absorbOntology_append_sat_iff {D : DatatypeMap} (o q : Ontology)
+    (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false)
+    (hq1 : ∀ ax ∈ q, axiomUsesPrefix subAbsorbPrefix1 ax = false)
+    (hq2 : ∀ ax ∈ q, axiomUsesPrefix subAbsorbPrefix2 ax = false)
+    (hq3 : ∀ ax ∈ q, axiomUsesPrefix subAbsorbPrefix3 ax = false) :
+    Satisfiable D (absorbOntology o ++ q) ↔ Satisfiable D (o ++ q) :=
+  (exactInclusions_append_sat_iff _ q).trans <|
+    (subAbsorbPass_append_sat_iff _ _ q hq3).trans <|
+    (subAbsorbPass_append_sat_iff _ _ q hq2).trans <|
+    (subAbsorbPass_append_sat_iff _ _ q hq1).trans <|
+    absorbDefinitions_append_sat_iff o q hq
+
+/-- All passes preserve satisfiability. -/
 theorem absorbOntology_sat_iff {D : DatatypeMap} (o : Ontology) :
     Satisfiable D (absorbOntology o) ↔ Satisfiable D o := by
-  have h : Satisfiable D (absorbOntology o) ↔ Satisfiable D (absorbDefinitions o) := by
-    simpa [absorbOntology] using exactInclusions_append_sat_iff (D := D) (absorbDefinitions o) []
-  exact h.trans (absorbDefinitions_sat_iff o)
-
-/-- Both passes preserve satisfiability under added prefix-free query axioms. -/
-theorem absorbOntology_append_sat_iff {D : DatatypeMap} (o q : Ontology)
-    (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false) :
-    Satisfiable D (absorbOntology o ++ q) ↔ Satisfiable D (o ++ q) :=
-  (exactInclusions_append_sat_iff (absorbDefinitions o) q).trans (absorbDefinitions_append_sat_iff o q hq)
+  simpa using absorbOntology_append_sat_iff (D := D) o [] (by simp) (by simp) (by simp) (by simp)
 
 #print axioms absorbOntology_sat_iff
 #print axioms absorbOntology_append_sat_iff
