@@ -108,6 +108,22 @@ theorem mapIndependent_eq {α β : Type} (workers : Nat) (f : α → β) (xs : L
   · rfl
   · apply spawnChunks_get
 
+/-- One task per element, so the runtime's thread pool balances uneven work dynamically.
+    Use it when costs vary a lot between elements; `mapIndependent` cuts the list into
+    contiguous chunks instead. -/
+def mapDynamic {α β : Type} (f : α → β) (xs : List α) : List β :=
+  (xs.map fun x => Task.spawn fun () => f x).map Task.get
+
+theorem mapDynamic_eq {α β : Type} (f : α → β) (xs : List α) : mapDynamic f xs = xs.map f := by
+  simp [mapDynamic, Task.spawn]
+
+/-- Whether a class expression contains an object at-least or exact restriction above 1. -/
+def hasQualifiedAtLeast : ClassExpr → Bool
+  | .objectMin n _ c | .objectExact n _ c => n ≥ 2 || hasQualifiedAtLeast c
+  | .intersection a b | .union a b => hasQualifiedAtLeast a || hasQualifiedAtLeast b
+  | .objectSome _ c | .objectAll _ c | .complement c => hasQualifiedAtLeast c
+  | _ => false
+
 /-- A relaxation used to try subsumption counterexamples in a separate component. -/
 def counterWithoutIndividuals (p : Problem) : Problem :=
   { p with
@@ -1079,53 +1095,73 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             | [] => none
             | bs' => some (a, bs')
         let groups := stage s!"neg-groups {groups.length}" groups
-        let negResults := mapIndependent numWorkers
-          (fun (g : (IRI × List IRI) × Nat) =>
-            FastCB.negRefuteBatch o idx supsOf (g.2 + 1) (g.1.2.map (g.1.1, ·))) groups.zipIdx
-        let st1 := negResults.foldl (fun st (entries, _) => st.mergeSummary entries) st1
-        let st1 := if profilePairs then
-            dbgTrace s!"sabrina-neg-refute {groups.length} {cands.length} {(negResults.map (·.2.length)).sum}"
-              fun _ => st1
-          else st1
-        -- Saturation-guided exact completion for the candidates still undecided: a checked
-        -- module model caches witnesses, the cached tableau proves entailments, and a grafted
-        -- open forest refutes once `checkCBCanonicalModel` accepts it.
-        let pending : List (IRI × List IRI) := groups.filterMap fun (a, bs) =>
-          match bs.filter (!st1.isPairDecided a ·) with
-          | [] => none
-          | bs' => some (a, bs')
-        let cachedResults := mapIndependent numWorkers (fun (g : IRI × List IRI) => Id.run do
-          let (a, bs) := g
+        -- One checked module model per left-hand class `a` serves all its tests. The cached
+        -- tableau first builds a model of `a` alone: once `checkCBCanonicalModel` accepts the
+        -- graft, its root refutes every candidate it lacks. The remaining candidates get a
+        -- cached check of `a ⊓ ¬b`, which proves an entailment or refutes it with another
+        -- checked graft. Groups whose module model fails its check fall back to the
+        -- Horn-encoding negation pass (`negRefuteBatch`).
+        let stageResults := mapDynamic (fun (g : (IRI × List IRI) × Nat) => Id.run do
+          let ((a, bs), i) := g
+          let negFallback := fun (bs : List IRI) =>
+            if bs.isEmpty then [] else (FastCB.negRefuteBatch o idx supsOf (i + 1) (bs.map (a, ·))).1
           let sig := bs.foldl (fun (s : Sig) b => s.addCls b) (exprSig (.named a))
           let (mod, _) := extractBotModuleWithIndex idx o sig
           let norm := FastCB.extractHornSHIQ mod
           let nC := norm.table.classes.size
           let cert := FastCB.saturateHornSHI norm (max 4096 (nC * 2)) 10 (max 32768 (nC * 16))
-          if !FastCB.checkCBSound norm cert 1 then return ([], [], [])
-          let subs := FastCB.extractNamedSubs norm cert
-          let (m0, w0) := FastCB.buildCBCanonicalModel mod norm cert
-          let (m, w) := if mod.all (FastCB.checkCBAxiom m0) then (m0, w0)
-            else FastCB.repairCBCanonicalModel mod subs m0 w0
-          if !FastCB.checkCBCanonicalModel mod m 1 then return ([], [], [])
+          let model? : Option (FastCB.CBCanonicalModel × Std.HashMap IRI Nat × List (IRI × IRI)) :=
+            if !FastCB.checkCBSound norm cert 1 then none else
+            let subs := FastCB.extractNamedSubs norm cert
+            let (m0, w0) := FastCB.buildCBCanonicalModel mod norm cert
+            let (m, w) := if mod.all (FastCB.checkCBAxiom m0) then (m0, w0)
+              else FastCB.repairCBCanonicalModel mod subs m0 w0
+            if FastCB.checkCBCanonicalModel mod m 1 then some (m, w, subs) else none
+          let some (m, w, subs) := model?
+            | let entries := negFallback bs
+              return ([], entries, (0, 0, entries.length), bs.filter fun b =>
+                !entries.any fun (_, cls) => !cls.contains b)
           let mut entailed : List (IRI × IRI) := []
           let mut entries : List (IRI × List IRI) := []
           let mut unknown : List IRI := []
+          let refutedNow := fun (entries : List (IRI × List IRI)) (b : IRI) =>
+            entries.any fun (_, cls) => !cls.contains b
+          if let .refuted cls := FastCB.cachedClassCheck mod m w subs a 1 400 then
+            entries := [(a, cls)]
+          let byClass := (bs.filter (refutedNow entries)).length
+          -- One test excluding all remaining candidates at once.
+          let rest := bs.filter fun b => !refutedNow entries b
+          if let .refuted cls := FastCB.cachedMultiCheck mod m w subs a rest 1 400 then
+            entries := (a, cls) :: entries
+          let byMulti := (bs.filter (refutedNow entries)).length - byClass
           for b in bs do
-            -- A checked world of `a` found for an earlier candidate may already lack `b`.
-            if entries.any fun (_, cls) => !cls.contains b then continue
+            if refutedNow entries b then continue
             match FastCB.cachedPairCheck mod m w subs a b 1 [0] 400 with
             | .entailed => entailed := (a, b) :: entailed
             | .refuted cls => entries := (a, cls) :: entries
-            | .unknown => unknown := b :: unknown
-          let unk := unknown.filter fun b => !entries.any fun (_, cls) => !cls.contains b
-          return (entailed, entries, unk.map (a, ·))) pending
-        let st1 := cachedResults.foldl (fun st (ents, entries, _) =>
+            | .unknown =>
+              -- Any skip rule is sound for refutations. When `b` is defined with a qualified
+              -- at-least restriction, retry reusing witnesses even where they count towards
+              -- the negated restriction, keeping only a proof.
+              let definedWithMin := mod.any fun ax => match ax with
+                | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] =>
+                  x == b && hasQualifiedAtLeast rhs
+                | _ => false
+              if !definedWithMin then unknown := b :: unknown else
+              match FastCB.cachedPairCheck mod m w subs a b 1 [0] 400 (countMax := false) with
+              | .entailed => entailed := (a, b) :: entailed
+              | _ => unknown := b :: unknown
+          let open_ := unknown.filter fun b => !refutedNow entries b
+          return (entailed, entries, (byClass, entries.length, byMulti), open_)) groups.zipIdx
+        let st1 := stageResults.foldl (fun st (ents, entries, _, _) =>
           (ents.foldl (fun st (a, b) => st.addTrue a b) st).mergeSummary entries) st1
         let st1 := if profilePairs then
-            let unknown := cachedResults.flatMap (·.2.2)
-            dbgTrace s!"sabrina-cached-completion {pending.length} {(pending.map (·.2.length)).sum} entailed={(cachedResults.map (·.1.length)).sum} refuted={(cachedResults.map (·.2.1.length)).sum} unknown={unknown.length}"
-              fun _ => unknown.foldl (fun st (a, b) =>
-                dbgTrace s!"sabrina-cached-unknown {a} {b}" fun _ => st) st1
+            let unknown := stageResults.flatMap fun r => r.2.2.2
+            let byClass := (stageResults.map fun r => r.2.2.1.1).sum
+            let worlds := (stageResults.map fun r => r.2.2.1.2.1).sum
+            let multi := (stageResults.map fun r => r.2.2.1.2.2).sum
+            dbgTrace s!"sabrina-class-completion {groups.length} {cands.length} entailed={(stageResults.map (·.1.length)).sum} by_class={byClass} by_multi={multi} cached_worlds={worlds} open={unknown.length}"
+              fun _ => st1
           else st1
         let finish := fun _ : Unit =>
           (verifyKPPairsParallel numWorkers

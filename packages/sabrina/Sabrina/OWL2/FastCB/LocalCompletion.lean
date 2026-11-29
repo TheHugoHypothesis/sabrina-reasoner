@@ -337,7 +337,8 @@ def backIndex (p : Problem) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     is still checked after grafting, and refutations are proofs whatever is skipped. -/
 def cachedSkip (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat) (trans : Std.HashSet IRI)
     (ups : Std.HashMap (IRI × Bool) (Std.HashSet (IRI × Bool))) (ix : BackIndex)
-    (minDepth : Nat) : Nat → List Concept → Sabrina.ALC.OrientedRole → Concept → Bool :=
+    (minDepth : Nat) (countMax : Bool := true) :
+    Nat → List Concept → Sabrina.ALC.OrientedRole → Concept → Bool :=
   let holds := fun (u : Nat) (y : IRI) => (m.nodeClasses.getD u {}).contains y
   let compatible := fun (w : Nat) ((q, o) : IRI × Bool) (d : Concept) =>
     let succ := if o then m.inNeighbors q w else m.outNeighbors q w
@@ -372,28 +373,31 @@ def cachedSkip (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat) (trans : Std.
             | _ => true
           let forward := ls.all fun
             | .all t e => if t == r || up.contains t then compatible w t e else true
-            | .max _ t e => !(t == r || up.contains t) || !mayCount e
+            | .max _ t e => !countMax || !(t == r || up.contains t) || !mayCount e
             | _ => true
           forward && !backConflict ls r x
         | none => false
       | _ => false
 
-/-- One cached attempt with witnesses reused from depth `minDepth` on. -/
+/-- One cached attempt with witnesses reused from depth `minDepth` on. The root of an
+    accepted graft holds `a` and, when `bs` is not empty, lacks at least one of `bs`. A
+    refutation of the search proves `a ⊑ b` only when `bs = [b]` (and `a ⊑ ⊥` when `bs = []`). -/
 private def cachedPairAttempt (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
-    (subs : List (IRI × IRI)) (a b : IRI) (numWorkers minDepth : Nat) (cnt : Problem)
+    (subs : List (IRI × IRI)) (a : IRI) (bs : List IRI) (numWorkers minDepth : Nat) (cnt : Problem)
     (trans : Std.HashSet IRI)
     (ups : Std.HashMap (IRI × Bool) (Std.HashSet (IRI × Bool)))
-    (ix : BackIndex) (fuel : Nat) :
+    (ix : BackIndex) (fuel : Nat) (countMax : Bool) :
     CachedPairOutcome := Id.run do
-  let skip := cachedSkip m wmap trans ups ix minDepth
+  let skip := cachedSkip m wmap trans ups ix minDepth countMax
   match decideSROIQDCached? cnt skip fuel with
-  | some none => return .entailed
+  | some none => return if bs.length ≤ 1 then .entailed else .unknown
   | some (some f) =>
     let (g0, root) := graftOpenForest mod m wmap f skip
     let g := closeForestInclusions mod subs g0 wmap m.numNodes
     let accept := fun (g : CBCanonicalModel) =>
       let rootCls := (g.nodeClasses.getD root {})
-      if rootCls.contains a && !rootCls.contains b && checkCBCanonicalModel mod g numWorkers then
+      let avoids := bs.isEmpty || bs.any (!rootCls.contains ·)
+      if rootCls.contains a && avoids && checkCBCanonicalModel mod g numWorkers then
         some rootCls.toList
       else none
     match accept g with
@@ -407,26 +411,52 @@ private def cachedPairAttempt (mod : Ontology) (m : CBCanonicalModel) (wmap : St
       | none => return .unknown
   | none => return .unknown
 
-/-- Decide `a ⊑ b` over `mod` with the tableau guided by the checked cache `m`. Witnesses
-    are first reused everywhere; if that graft fails the check, the root's direct successors
-    are expanded exactly, so what they send back to the root is reasoned about. -/
-def cachedPairCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
-    (subs : List (IRI × IRI)) (a b : IRI) (numWorkers : Nat := 1) (depths : List Nat := [0, 1])
-    (fuel : Nat := 3000) :
-    CachedPairOutcome := Id.run do
+/-- Cached exact check of `a ⊓ ¬b₁ ⊓ … ⊓ ¬bₙ` over `mod`, with the tableau guided by the
+    checked cache `m`. -/
+private def cachedCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
+    (subs : List (IRI × IRI)) (a : IRI) (bs : List IRI) (numWorkers : Nat) (depths : List Nat)
+    (fuel : Nat) (countMax : Bool := true) : CachedPairOutcome := Id.run do
   let some (defs, p) := Normalize.normalizeWithDefs (RoleAbsorption.absorbOntology mod)
     | return .unknown
-  let some [q] := Normalize.queryToInclusions defs (.subClassOf (.named a) (.named b))
-    | return .unknown
-  let cnt := counterProblem p q
+  let query := fun (b : IRI) => match Normalize.queryToInclusions defs (.subClassOf (.named a) (.named b)) with
+    | some [q] => some q
+    | _ => none
+  let some q0 := query (bs.headD nothing) | return .unknown
+  let mut root := Concept.conj q0.sub q0.sup.dual
+  for b in bs.drop 1 do
+    let some q := query b | return .unknown
+    root := .conj root q.sup.dual
+  let cnt := { p with root := root }
   if !cnt.checkSimple then return .unknown
   let ups := superRoles mod
   let trans := transitiveRoles mod
   let ix := backIndex cnt m wmap trans
   for d in depths do
-    match cachedPairAttempt mod m wmap subs a b numWorkers d cnt trans ups ix fuel with
+    match cachedPairAttempt mod m wmap subs a bs numWorkers d cnt trans ups ix fuel countMax with
     | .unknown => pure ()
     | out => return out
   return .unknown
+
+/-- Decide `a ⊑ b` over `mod` with the tableau guided by the checked cache `m`. -/
+def cachedPairCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
+    (subs : List (IRI × IRI)) (a b : IRI) (numWorkers : Nat := 1) (depths : List Nat := [0])
+    (fuel : Nat := 3000) (countMax : Bool := true) : CachedPairOutcome :=
+  cachedCheck mod m wmap subs a [b] numWorkers depths fuel countMax
+
+/-- One test per class: a checked model of `a` alone over `mod`, built by the cached
+    tableau. `refuted cls` gives the classes of an `a`-world, which refutes every candidate
+    superclass missing from `cls`. `entailed` means that the cached search refuted `a`. -/
+def cachedClassCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
+    (subs : List (IRI × IRI)) (a : IRI) (numWorkers : Nat := 1) (fuel : Nat := 3000) :
+    CachedPairOutcome :=
+  cachedCheck mod m wmap subs a [] numWorkers [0] fuel
+
+/-- One test for several candidates: a checked model of `a ⊓ ¬b₁ ⊓ … ⊓ ¬bₙ` over `mod`.
+    `refuted cls` gives the classes of an `a`-world lacking at least one `bᵢ`; a refuted
+    search proves nothing about a single candidate and is reported as `unknown`. -/
+def cachedMultiCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
+    (subs : List (IRI × IRI)) (a : IRI) (bs : List IRI) (numWorkers : Nat := 1)
+    (fuel : Nat := 3000) : CachedPairOutcome :=
+  if bs.length < 2 then .unknown else cachedCheck mod m wmap subs a bs numWorkers [0] fuel
 
 end Sabrina.OWL2.FastCB
