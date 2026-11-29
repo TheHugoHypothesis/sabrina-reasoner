@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Apply verified existential disjointness absorption to all eligible pairs in an OWL disjoint class group, including groups with more than two members.
 - Share the exact tableau's blocking decisions across each sweep and use stored forest edges for role inclusions and guard propagation. Lean checks the blocking lookup equality and proves that the edge list covers exactly the forest's edges.
 - Move conjunctive existential premises and disjointness between two existential restrictions to inverse-role universals before exact tableau search. Lean proves model equivalence for both rewrites.
 - Split union antecedents into separate inclusions and encode object property domains as ranges of inverse properties before exact tableau search. Lean proves that the rewrites preserve satisfiability with the query axioms appended.

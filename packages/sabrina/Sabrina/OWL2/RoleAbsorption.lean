@@ -483,14 +483,53 @@ private theorem converseRange_holds {D : DatatypeMap} (i : Interpretation D)
   exact ⟨fun h x y hxy => h y x ((objectHolds_converse i r y x).mpr hxy),
     fun h x y hxy => h y x ((objectHolds_converse i r x y).mp hxy)⟩
 
+private def rewriteDisjointPair (a b : ClassExpr) : Axiom :=
+  match a, b with
+  | .objectSome r f, .objectSome s g =>
+    .subClassOf g (.objectAll s.converse (.complement (.objectSome r f)))
+  | _, _ => .disjointClasses [a, b]
+
+private theorem rewriteDisjointPair_holds {D : DatatypeMap} (i : Interpretation D)
+    (a b : ClassExpr) :
+    axiomHolds i (rewriteDisjointPair a b) ↔ ∀ x, ¬ (classHolds i x a ∧ classHolds i x b) := by
+  have equivalent :
+      axiomHolds i (.disjointClasses [a, b]) ↔ ∀ x, ¬ (classHolds i x a ∧ classHolds i x b) := by
+    rw [axiomHolds, List.pairwise_cons]
+    simp only [List.mem_singleton, forall_eq, List.pairwise_singleton, and_true]
+  apply Iff.trans _ equivalent
+  unfold rewriteDisjointPair
+  split
+  · exact existentialDisjoint_holds _ _ _ _
+  · rfl
+
+private def rewriteDisjoint : List ClassExpr → List Axiom
+  | [] => []
+  | a :: cs => cs.map (rewriteDisjointPair a) ++ rewriteDisjoint cs
+
+private theorem rewriteDisjoint_holds {D : DatatypeMap} (i : Interpretation D) (cs : List ClassExpr) :
+    satisfies i (rewriteDisjoint cs) ↔ axiomHolds i (.disjointClasses cs) := by
+  induction cs with
+  | nil => simp [rewriteDisjoint, satisfies, axiomHolds]
+  | cons a cs ih =>
+    simp only [rewriteDisjoint, satisfies_append_iff, ih, axiomHolds, List.pairwise_cons]
+    refine and_congr ?_ Iff.rfl
+    constructor
+    · intro h b hb
+      exact (rewriteDisjointPair_holds i a b).mp (h _ (List.mem_map.mpr ⟨b, hb, rfl⟩))
+    · intro h ax ha
+      obtain ⟨b, hb, rfl⟩ := List.mem_map.mp ha
+      exact (rewriteDisjointPair_holds i a b).mpr (h b hb)
+
 private def rewriteExactInclusions : Axiom → List Axiom
   | .subClassOf a b => splitUnionInclusion a b
   | .equivalentClasses [.union a b, c] =>
     splitUnionInclusion (.union a b) c ++ splitUnionInclusion c (.union a b)
   | .equivalentClasses [a, .union b c] =>
     splitUnionInclusion a (.union b c) ++ splitUnionInclusion (.union b c) a
-  | .disjointClasses [.objectSome r f, .objectSome s g] =>
-    [.subClassOf g (.objectAll s.converse (.complement (.objectSome r f)))]
+  | .disjointClasses cs =>
+    if (cs.countP fun | .objectSome _ _ => true | _ => false) ≥ 2 then
+      rewriteDisjoint cs
+    else [.disjointClasses cs]
   | .objectPropertyDomain r c => [.objectPropertyRange r.converse c]
   | ax => [ax]
 
@@ -501,7 +540,9 @@ private theorem rewriteExactInclusions_holds {D : DatatypeMap} (i : Interpretati
   · exact splitUnionInclusion_holds _ _ _
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
-  · exact (satisfies_singleton_iff _ _).trans (existentialDisjoint_holds _ _ _ _)
+  · split
+    · exact rewriteDisjoint_holds _ _
+    · exact satisfies_singleton_iff _ _
   · exact (satisfies_singleton_iff _ _).trans (converseRange_holds _ _ _)
   · exact satisfies_singleton_iff _ _
 
