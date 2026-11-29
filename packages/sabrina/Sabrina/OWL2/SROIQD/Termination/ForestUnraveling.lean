@@ -677,12 +677,9 @@ private theorem minimum_holds {rank : Rank} {p : Problem}
              | none => rw [hxt, target, hblk, Option.getD_none, hpar_c₀]
              | some anc =>
                exfalso
-               have ⟨hanc, hnr, _⟩ := hs.blocking.blocker c₀ anc hblk
+               have hp := (hs.blocking.blocker c₀ anc hblk).1.2.2
                have hpar_root : b.isRoot (b.parent c₀) = true := hpar_c₀ ▸ x.start_isRoot
-               have hch' : b.Child (b.parent c₀) c₀ := ⟨hc₀.1, rfl⟩
-               rcases (Anc.child_iff hch').mp hanc with rfl | hanc'
-               · rw [hnr] at hpar_root; cases hpar_root
-               · have hf := hanc'.not_root_right; rw [hpar_root] at hf; cases hf
+               rw [hpar_root] at hp; cases hp
            exact hnp2 (hpar_eq.trans (hst1.symm.trans hst2)))
         | (have hnil : rest = [] := hs2.symm.trans hs1
            have hc₀ := (Path.valid_cons (hx ▸ x.valid)).2
@@ -694,12 +691,9 @@ private theorem minimum_holds {rank : Rank} {p : Problem}
              | none => rw [hxt, target, hblk, Option.getD_none, hpar_c₀]
              | some anc =>
                exfalso
-               have ⟨hanc, hnr, _⟩ := hs.blocking.blocker c₀ anc hblk
+               have hp := (hs.blocking.blocker c₀ anc hblk).1.2.2
                have hpar_root : b.isRoot (b.parent c₀) = true := hpar_c₀ ▸ x.start_isRoot
-               have hch' : b.Child (b.parent c₀) c₀ := ⟨hc₀.1, rfl⟩
-               rcases (Anc.child_iff hch').mp hanc with rfl | hanc'
-               · rw [hnr] at hpar_root; cases hpar_root
-               · have hf := hanc'.not_root_right; rw [hpar_root] at hf; cases hf
+               rw [hpar_root] at hp; cases hp
            exact hnp1 (hpar_eq.trans (hst2.symm.trans hst1)))
     · intro z hz
       obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hz

@@ -649,9 +649,13 @@ structure PairMatch (b : BlockedForest) (x y : b.Node) : Prop where
   guards : ∀ g, g ∈ b.guardLabels x ↔ g ∈ b.guardLabels y
   roles : ∀ r, b.Down r x ↔ b.Down r y
 
+/-- Anywhere pairwise blocking: a blocker is any earlier non-root node that is itself
+    unblocked and matches the blocked node, its parent and the edge between them. Roots and
+    children of roots are never blocked. Creation order keeps blocking well-founded. -/
 structure BlockingValid (b : BlockedForest) : Prop where
   blocker : ∀ x y, b.blockedBy x = some y →
-    b.Anc y x ∧ b.isRoot y = false ∧ b.Unblocked y ∧ ¬ b.IndirectlyBlocked x ∧ b.PairMatch x y
+    (y.val < x.val ∧ b.isRoot x = false ∧ b.isRoot (b.parent x) = false) ∧
+      b.isRoot y = false ∧ b.Unblocked y ∧ ¬ b.IndirectlyBlocked x ∧ b.PairMatch x y
 
 theorem root_unblocked {b : BlockedForest} (hw : b.BlockingValid) {x : b.Node}
     (hr : b.isRoot x = true) : b.Unblocked x := by
@@ -659,7 +663,7 @@ theorem root_unblocked {b : BlockedForest} (hw : b.BlockingValid) {x : b.Node}
   · cases e : b.blockedBy x with
     | none => rfl
     | some y =>
-      have hf := (hw.blocker x y e).1.not_root_right
+      have hf := (hw.blocker x y e).1.2.1
       rw [hr] at hf; cases hf
   · rintro ⟨a, ha, _⟩
     have hf := ha.not_root_right
@@ -676,9 +680,8 @@ theorem child_of_root_unblocked {b : BlockedForest} (hw : b.BlockingValid) {r c 
   · cases e : b.blockedBy c with
     | none => rfl
     | some y =>
-      have ⟨hanc, hnr, _⟩ := hw.blocker c y e
-      have ht := noBlockAnc y hanc
-      rw [hnr] at ht; cases ht
+      have hp := (hw.blocker c y e).1.2.2
+      rw [hc.2, hr] at hp; cases hp
   · rintro ⟨a, ha, hdb⟩
     have ht := noBlockAnc a ha
     have hu := root_unblocked hw ht
@@ -949,113 +952,160 @@ theorem comparePair_iff {b : BlockedForest} {x y : b.Node} :
     exact ⟨⟨⟨⟨⟨h.parentLabels, h.labels⟩, h.parentGuards⟩, h.guards⟩,
       fun r => h.roles (r, false)⟩, fun r => h.roles (r, true)⟩
 
-private def candidate (b : BlockedForest) (x : b.Node) : Option b.Node :=
-  (b.ancestors x).find? (fun a => !b.isRoot a && b.comparePair x a)
+/-! Blockers are assigned in node order. A node gets none when it is a root, a child of a
+    root, or has a directly blocked ancestor; otherwise it gets the first earlier non-root
+    node that is unblocked under the assignment so far and matches it pairwise. A
+    set-invariant Bloom key filters candidates before the full comparison. -/
 
-private theorem candidate_some {b : BlockedForest} {x a : b.Node}
-    (h : b.candidate x = some a) :
-    b.Anc a x ∧ b.isRoot a = false ∧ b.PairMatch x a := by
-  have hc : (!b.isRoot a && b.comparePair x a) = true :=
-    List.find?_some (p := fun n => !b.isRoot n && b.comparePair x n) h
-  simp only [Bool.and_eq_true, Bool.not_eq_true', comparePair_iff] at hc
-  exact ⟨mem_ancestors.mp (List.mem_of_find?_eq_some h), hc⟩
+private def bloomOf (cs : List Concept) : Nat :=
+  cs.foldl (fun acc c => acc ||| 2 ^ (hashConcept c % 64).toNat) 0
 
-private theorem candidate_none {b : BlockedForest} {x a : b.Node}
-    (h : b.candidate x = none) (ha : b.Anc a x) (hn : b.isRoot a = false) :
-    ¬ b.PairMatch x a := by
-  have ht := List.find?_eq_none.mp h a (mem_ancestors.mpr ha)
-  intro hm
-  simp [hn, comparePair_iff.mpr hm] at ht
+private theorem testBit_bloomFold (cs : List Concept) (acc i : Nat) :
+    (cs.foldl (fun acc c => acc ||| 2 ^ (hashConcept c % 64).toNat) acc).testBit i = true ↔
+      acc.testBit i = true ∨ ∃ c ∈ cs, (hashConcept c % 64).toNat = i := by
+  induction cs generalizing acc with
+  | nil => simp
+  | cons c cs ih =>
+    simp only [List.foldl_cons, ih, Nat.testBit_or, Nat.testBit_two_pow, Bool.or_eq_true,
+      decide_eq_true_eq, List.mem_cons]
+    constructor
+    · rintro ((h | h) | ⟨d, hd, e⟩)
+      · exact .inl h
+      · exact .inr ⟨c, .inl rfl, h⟩
+      · exact .inr ⟨d, .inr hd, e⟩
+    · rintro (h | ⟨d, hd | hd, e⟩)
+      · exact .inl (.inl h)
+      · subst hd; exact .inl (.inr e)
+      · exact .inr ⟨d, hd, e⟩
 
-private def hasCandidate (b : BlockedForest) (x : b.Node) : Bool :=
-  (b.candidate x).isSome
+private theorem bloomOf_congr {cs ds : List Concept} (h : ∀ c, c ∈ cs ↔ c ∈ ds) :
+    bloomOf cs = bloomOf ds := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  apply Bool.eq_iff_iff.mpr
+  simp only [bloomOf, testBit_bloomFold, Nat.zero_testBit, Bool.false_eq_true, false_or]
+  exact ⟨fun ⟨c, hc, e⟩ => ⟨c, (h c).mp hc, e⟩, fun ⟨c, hc, e⟩ => ⟨c, (h c).mpr hc, e⟩⟩
 
-private def hasEarlier (b : BlockedForest) (x : b.Node) : Bool :=
-  (b.ancestors x).any b.hasCandidate
+/-- Key of a node for blocker candidates: Bloom codes of its labels and its parent's. -/
+private def nodeKey (b : BlockedForest) (x : b.Node) : Nat × Nat :=
+  (bloomOf (b.labels x), bloomOf (b.labels (b.parent x)))
 
-private theorem earlier_iff {b : BlockedForest} {x : b.Node} :
-    b.hasEarlier x = true ↔ ∃ a, b.Anc a x ∧ b.hasCandidate a = true := by
-  simp only [hasEarlier, List.any_eq_true, mem_ancestors]
+private theorem nodeKey_of_match {b : BlockedForest} {x y : b.Node} (h : b.PairMatch x y) :
+    b.nodeKey x = b.nodeKey y := by
+  simp only [nodeKey, bloomOf_congr h.labels, bloomOf_congr h.parentLabels]
 
-private theorem earlier_false {b : BlockedForest} {x : b.Node}
-    (h : b.hasEarlier x = false) {a : b.Node} (ha : b.Anc a x) :
-    b.candidate a = none := by
-  cases e : b.candidate a with
-  | none => rfl
-  | some y =>
-    have ht := earlier_iff.mpr ⟨a, ha, by simp [hasCandidate, e]⟩
-    rw [h] at ht; cases ht
+/-- An earlier node that can block `x` under the assignment `look`. -/
+private def eligible (b : BlockedForest) (look : b.Node → Option b.Node)
+    (keys : b.Node → Nat × Nat) (x y : b.Node) : Bool :=
+  decide (y.val < x.val) && keys x == keys y && !b.isRoot y && (look y).isNone &&
+    (b.ancestors y).all (fun a => (look a).isNone) && b.comparePair x y
 
+private def blockerFor (b : BlockedForest) (look : b.Node → Option b.Node)
+    (keys : b.Node → Nat × Nat) (x : b.Node) : Option b.Node :=
+  if b.isRoot x || b.isRoot (b.parent x) then none
+  else if (b.ancestors x).any (fun a => (look a).isSome) then none
+  else (List.finRange (b.size + 1)).find? (b.eligible look keys x)
+
+/-- `blockerFor` reads `look` only below `x`. -/
+private theorem all_congr_bool {α : Type} {xs : List α} {f g : α → Bool}
+    (h : ∀ a ∈ xs, f a = g a) : xs.all f = xs.all g := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.all_eq_true]
+  exact ⟨fun hf a ha => (h a ha) ▸ hf a ha, fun hg a ha => (h a ha).symm ▸ hg a ha⟩
+
+private theorem any_congr_bool {α : Type} {xs : List α} {f g : α → Bool}
+    (h : ∀ a ∈ xs, f a = g a) : xs.any f = xs.any g := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.any_eq_true]
+  exact ⟨fun ⟨a, ha, hf⟩ => ⟨a, ha, (h a ha) ▸ hf⟩, fun ⟨a, ha, hg⟩ => ⟨a, ha, (h a ha).symm ▸ hg⟩⟩
+
+/-- `blockerFor` reads `look` only below `x`. -/
+private theorem blockerFor_congr {b : BlockedForest} {look look' : b.Node → Option b.Node}
+    {keys : b.Node → Nat × Nat} {x : b.Node} (h : ∀ a : b.Node, a.val < x.val → look a = look' a) :
+    b.blockerFor look keys x = b.blockerFor look' keys x := by
+  have hanc : ∀ a ∈ b.ancestors x, look a = look' a := fun a ha => h a (mem_ancestors.mp ha).lt
+  have helig : b.eligible look keys x = b.eligible look' keys x := by
+    funext y
+    unfold eligible
+    by_cases hy : y.val < x.val
+    · have hal : (b.ancestors y).all (fun a => (look a).isNone) =
+          (b.ancestors y).all (fun a => (look' a).isNone) :=
+        all_congr_bool fun a ha => by rw [h a (Nat.lt_trans (mem_ancestors.mp ha).lt hy)]
+      rw [h y hy, hal]
+    · simp [hy]
+  have hany : (b.ancestors x).any (fun a => (look a).isSome) =
+      (b.ancestors x).any (fun a => (look' a).isSome) :=
+    any_congr_bool fun a ha => by rw [hanc a ha]
+  unfold blockerFor
+  rw [helig, hany]
+
+/-- Blockers of the first `k` nodes. -/
+private def assignUpTo (b : BlockedForest) (keys : b.Node → Nat × Nat) :
+    Nat → Array (Option b.Node)
+  | 0 => #[]
+  | k + 1 =>
+    let arr := assignUpTo b keys k
+    if h : k < b.size + 1 then
+      arr.push (b.blockerFor (fun a => (arr[a.val]?).join) keys ⟨k, h⟩)
+    else arr
+
+private theorem assignUpTo_size (b : BlockedForest) (keys : b.Node → Nat × Nat) (k : Nat) :
+    (assignUpTo b keys k).size = min k (b.size + 1) := by
+  induction k with
+  | zero => simp [assignUpTo]
+  | succ k ih =>
+    simp only [assignUpTo]
+    split
+    · simp [ih]; omega
+    · simp [ih]; omega
+
+private theorem assignUpTo_prefix (b : BlockedForest) (keys : b.Node → Nat × Nat) {i k : Nat}
+    (hik : i < k) : (assignUpTo b keys k)[i]? = (assignUpTo b keys (i + 1))[i]? := by
+  induction k with
+  | zero => omega
+  | succ k ih =>
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hik with hlt | rfl
+    · rw [← ih hlt]
+      simp only [assignUpTo]
+      split
+      · rw [Array.getElem?_push_lt (by rw [assignUpTo_size]; omega)]
+        simp
+      · rfl
+    · rfl
+
+/-- The assignment for all nodes. -/
+private def blockers (b : BlockedForest) (keys : b.Node → Nat × Nat) (x : b.Node) :
+    Option b.Node :=
+  ((assignUpTo b keys (b.size + 1))[x.val]?).join
+
+private theorem blockers_eq (b : BlockedForest) (keys : b.Node → Nat × Nat) (x : b.Node) :
+    b.blockers keys x = b.blockerFor (b.blockers keys) keys x := by
+  have hstep : (assignUpTo b keys (x.val + 1))[x.val]? =
+      some (b.blockerFor (fun a => ((assignUpTo b keys x.val)[a.val]?).join) keys x) := by
+    have hs : (assignUpTo b keys x.val).size = x.val := by
+      rw [assignUpTo_size]; have := x.isLt; omega
+    simp only [assignUpTo, x.isLt, ↓reduceDIte, Array.getElem?_push, hs, ↓reduceIte]
+  unfold blockers
+  rw [assignUpTo_prefix b keys x.isLt, hstep, Option.join_some]
+  apply blockerFor_congr
+  intro a ha
+  rw [assignUpTo_prefix b keys ha, assignUpTo_prefix b keys (Nat.lt_trans ha x.isLt)]
+
+/-- Recompute anywhere pairwise blocking for the current labels. -/
 def reblock (b : BlockedForest) : BlockedForest :=
-  { b with blockedBy := fun x => if b.hasEarlier x then none else b.candidate x }
+  let keyTable := Vector.ofFn fun x : b.Node => b.nodeKey x
+  -- The whole assignment is computed once per call and shared by every lookup.
+  let table := assignUpTo b (fun x => keyTable[x.val]) (b.size + 1)
+  { b with blockedBy := fun x => (table[x.val]?).join }
 
-private local instance : Hashable Concept := ⟨hashConcept⟩
-private local instance : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+private theorem reblock_keys (b : BlockedForest) :
+    (fun x : b.Node => (Vector.ofFn fun x : b.Node => b.nodeKey x)[x.val]) = b.nodeKey := by
+  funext x; exact Vector.getElem_ofFn x.isLt
 
-private def comparePairIndexed (b : BlockedForest) (rows : b.Node → Std.HashSet Concept)
-    (x y : b.Node) : Bool :=
-  let sameLabels := fun a c =>
-    (b.labels a).all ((rows c).contains ·) && (b.labels c).all ((rows a).contains ·)
-  sameLabels (b.parent x) (b.parent y) && sameLabels x y &&
-    sameMembers (b.guardLabels (b.parent x)) (b.guardLabels (b.parent y)) &&
-    sameMembers (b.guardLabels x) (b.guardLabels y) &&
-    sameMembers (b.down x) (b.down y) && sameMembers (b.up x) (b.up y)
-
-private theorem comparePairIndexed_eq (b : BlockedForest) (rows : b.Node → Std.HashSet Concept)
-    (hRows : ∀ x, rows x = Std.HashSet.ofList (b.labels x)) (x y : b.Node) :
-    comparePairIndexed b rows x y = b.comparePair x y := by
-  simp only [comparePairIndexed, comparePair, hRows, Std.HashSet.contains_ofList, sameMembers,
-    Bool.and_assoc]
-
-/-- Share membership rows and selected candidates within one forest snapshot.
-    The thunks delay hashing until an ancestor actually needs comparison. -/
-private def indexedCandidate (b : BlockedForest) : b.Node → Option b.Node :=
-  let rows := Thunk.mk fun _ =>
-    Vector.ofFn fun x : b.Node => Thunk.mk fun _ => Std.HashSet.ofList (b.labels x)
-  let compare := comparePairIndexed b (fun x => rows.get[x.val].get)
-  let candidates := Vector.ofFn fun x : b.Node => Thunk.mk fun _ =>
-    (b.ancestors x).find? (fun a => !b.isRoot a && compare x a)
-  fun x => candidates[x.val].get
-
-private theorem indexedCandidate_eq (b : BlockedForest) (x : b.Node) :
-    indexedCandidate b x = b.candidate x := by
-  unfold indexedCandidate candidate
-  rw [Vector.getElem_ofFn]
-  let rows := Vector.ofFn fun n : b.Node => Thunk.mk fun _ => Std.HashSet.ofList (b.labels n)
-  have hRows (a : b.Node) : rows[a.val].get = Std.HashSet.ofList (b.labels a) := by
-    rw [show rows[a.val] = Thunk.mk (fun _ => Std.HashSet.ofList (b.labels a)) from
-      Vector.getElem_ofFn a.isLt]
-    rfl
-  change (b.ancestors x).find? (fun a =>
-    !b.isRoot a && comparePairIndexed b (fun n => rows[n.val].get) x a) = _
-  simp only [comparePairIndexed_eq b _ hRows]
-
-private def reblockIndexed (b : BlockedForest) : BlockedForest :=
-  let candidates := Thunk.mk fun _ => indexedCandidate b
-  { b with blockedBy := fun x =>
-      if b.isRoot x then none
-      else if (b.ancestors x).any (fun a => (candidates.get a).isSome) then none
-      else candidates.get x }
-
-/-- In particular, the compiled blocking check selects the same first ancestor
-    and makes the same distinction between direct and indirect blocking. -/
-@[csimp] private theorem reblock_eq_indexed : reblock = reblockIndexed := by
-  funext b
-  have same :
-      (fun x : b.Node => if b.hasEarlier x then none else b.candidate x) =
-        (fun x => if b.isRoot x then none
-          else if (b.ancestors x).any (fun a => (indexedCandidate b a).isSome) then none
-          else indexedCandidate b x) := by
-    funext x
-    by_cases hx : b.isRoot x = true
-    · have hAnc : b.ancestors x = [] := by rw [ancestors]; simp [hx]
-      simp [hx, hAnc, hasEarlier, candidate]
-    · simp only [hx, indexedCandidate_eq, hasEarlier]
-      rfl
-  exact congrArg (fun (blockedBy : b.Node → Option b.Node) =>
-    ({ b with blockedBy := blockedBy } : BlockedForest)) same
-
-#print axioms reblock_eq_indexed
+private theorem reblock_blockedBy (b : BlockedForest) :
+    b.reblock.blockedBy = b.blockers b.nodeKey := by
+  simp only [reblock, reblock_keys]
+  rfl
 
 private theorem anc_from_reblock {b : BlockedForest} {x a : b.Node}
     (h : b.reblock.Anc a x) : b.Anc a x :=
@@ -1075,48 +1125,80 @@ theorem same_anc_reblock {b : BlockedForest} {x a : b.Node} :
     b.reblock.Anc a x ↔ b.Anc a x :=
   ⟨anc_from_reblock, anc_to_reblock⟩
 
+private theorem parent_nonroot_of_anc {b : BlockedForest} {a x : b.Node} (ha : b.Anc a x)
+    (hn : b.isRoot a = false) : b.isRoot (b.parent x) = false := by
+  have hx := ha.not_root_right
+  rcases (Anc.child_iff ⟨hx, rfl⟩).mp ha with rfl | h
+  · exact hn
+  · exact h.not_root_right
+
 theorem reblock_valid (b : BlockedForest) : b.reblock.BlockingValid := by
   constructor
-  intro x y he
-  change (if b.hasEarlier x then none else b.candidate x) = some y at he
-  cases hb : b.hasEarlier x with
-  | true => simp [hb] at he
-  | false =>
-    simp only [hb, Bool.false_eq_true, ↓reduceIte] at he
-    have ⟨ha, hn, hm⟩ := candidate_some he
-    have noAt (a : b.Node) (ha : b.Anc a x) : b.reblock.blockedBy a = none := by
-      change (if b.hasEarlier a then none else b.candidate a) = none
-      simp [earlier_false hb ha]
-    have noAnc (a : b.Node) (h : ∀ z, b.Anc z a → b.Anc z x) :
-        ¬ b.reblock.IndirectlyBlocked a := by
-      rintro ⟨z, hz, hb⟩
-      simp [DirectlyBlocked, noAt z (h z (same_anc_reblock.mp hz))] at hb
-    refine ⟨same_anc_reblock.mpr ha, hn, ⟨noAt y ha, noAnc y (fun _ hz => hz.trans ha)⟩,
-      noAnc x (fun _ hz => hz), ?_⟩
-    exact ⟨hm.parentLabels, hm.labels, hm.parentGuards, hm.guards, hm.roles⟩
-
-private theorem candidate_exists_front {b : BlockedForest} {x : b.Node}
-    (h : b.hasCandidate x = true) :
-    ∃ a, (a = x ∨ b.Anc a x) ∧ b.reblock.DirectlyBlocked a := by
-  cases he : b.hasEarlier x with
-  | false => exact ⟨x, .inl rfl, by simpa [DirectlyBlocked, reblock, he, hasCandidate] using h⟩
-  | true =>
-    obtain ⟨a, ha, hh⟩ := earlier_iff.mp he
-    obtain ⟨z, hz, hd⟩ := candidate_exists_front hh
-    exact ⟨z, .inr (hz.elim (· ▸ ha) (·.trans ha)), hd⟩
-termination_by x.val
-decreasing_by exact ha.lt
+  intro (x : b.Node) (y : b.Node) he
+  have he : b.blockers b.nodeKey x = some y := by rw [← reblock_blockedBy]; exact he
+  rw [blockers_eq] at he
+  unfold blockerFor at he
+  split at he
+  · cases he
+  rename_i hroot
+  simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hroot
+  split at he
+  · cases he
+  rename_i hanc
+  have hpred := List.find?_some he
+  simp only [eligible, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', Option.isNone_iff_eq_none,
+    List.all_eq_true, comparePair_iff] at hpred
+  obtain ⟨⟨⟨⟨⟨hlt, _⟩, hyr⟩, hyb⟩, hyanc⟩, hm⟩ := hpred
+  have noAncX : ∀ a, b.Anc a x → b.blockers b.nodeKey a = none := by
+    intro a ha
+    have := List.any_eq_false.mp (Bool.eq_false_iff.mpr hanc) a (mem_ancestors.mpr ha)
+    simpa using this
+  have unblockedOf (z : b.Node) (hz : b.blockers b.nodeKey z = none)
+      (hza : ∀ a, b.Anc a z → b.blockers b.nodeKey a = none) : b.reblock.Unblocked z := by
+    refine ⟨by rw [reblock_blockedBy]; exact hz, ?_⟩
+    rintro ⟨a, ha, hd⟩
+    have hd : (b.reblock.blockedBy a).isSome = true := hd
+    rw [reblock_blockedBy, hza a (same_anc_reblock.mp ha)] at hd
+    cases hd
+  refine ⟨⟨hlt, hroot.1, hroot.2⟩, hyr,
+    unblockedOf y hyb (fun a ha => hyanc a (mem_ancestors.mpr ha)), ?_, ?_⟩
+  · rintro ⟨a, ha, hd⟩
+    have hd : (b.reblock.blockedBy a).isSome = true := hd
+    rw [reblock_blockedBy, noAncX a (same_anc_reblock.mp ha)] at hd
+    cases hd
+  · exact ⟨hm.parentLabels, hm.labels, hm.parentGuards, hm.guards, hm.roles⟩
 
 theorem unblocked_avoids_pair {b : BlockedForest} {x a : b.Node}
     (hu : b.reblock.Unblocked x) (ha : b.Anc a x) (hn : b.isRoot a = false) :
     ¬ b.PairMatch x a := by
-  cases h : b.candidate x with
-  | none => exact candidate_none h ha hn
-  | some z =>
-    obtain ⟨y, hy, hd⟩ := candidate_exists_front (x := x) (by simp [hasCandidate, h])
-    rcases hy with rfl | hy
-    · simp [DirectlyBlocked, hu.1] at hd
-    · exact (hu.2 ⟨y, same_anc_reblock.mpr hy, hd⟩).elim
+  intro hm
+  have hx : b.blockers b.nodeKey x = none := by rw [← reblock_blockedBy]; exact hu.1
+  have noAnc : ∀ z, b.Anc z x → b.blockers b.nodeKey z = none := by
+    intro z hz
+    cases e : b.blockers b.nodeKey z with
+    | none => rfl
+    | some w =>
+      refine (hu.2 ⟨z, same_anc_reblock.mpr hz, ?_⟩).elim
+      show (b.reblock.blockedBy z).isSome = true
+      rw [reblock_blockedBy, e]; rfl
+  rw [blockers_eq] at hx
+  unfold blockerFor at hx
+  have hxr := ha.not_root_right
+  have hpr := parent_nonroot_of_anc ha hn
+  simp only [hxr, hpr, Bool.or_self, Bool.false_eq_true, ↓reduceIte] at hx
+  have hnone : (b.ancestors x).any (fun z => (b.blockers b.nodeKey z).isSome) = false := by
+    apply List.any_eq_false.mpr
+    intro z hz
+    simp [noAnc z (mem_ancestors.mp hz)]
+  simp only [hnone, Bool.false_eq_true, ↓reduceIte] at hx
+  have helig : b.eligible (b.blockers b.nodeKey) b.nodeKey x a = true := by
+    simp only [eligible, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', Option.isNone_iff_eq_none,
+      List.all_eq_true, comparePair_iff, beq_iff_eq]
+    exact ⟨⟨⟨⟨⟨ha.lt, nodeKey_of_match hm⟩, hn⟩, noAnc a ha⟩,
+      fun z hz => noAnc z ((mem_ancestors.mp hz).trans ha)⟩, hm⟩
+  have := List.find?_eq_none.mp hx a (List.mem_finRange a)
+  rw [helig] at this
+  exact this rfl
 
 theorem unblocked_ancestor {b : BlockedForest} {x a : b.Node}
     (hx : b.Unblocked x) (ha : b.Anc a x) : b.Unblocked a := by
