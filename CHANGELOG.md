@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Batch forced deterministic guard starts, edge guard propagation, and guard-accept fillers into single exact tableau updates (`BlockedForest.addGuards`, `SROIQStrictStep.addGuards`), with per-guard soundness proofs and strict measure decrease.
 - Batch forced deterministic label additions (conjunction parts and triggered TBox consequents) into a single exact tableau update (`BlockedForest.addLabels`, `SROIQStrictStep.addLabels`), with per-label soundness proofs and strict measure decrease.
 - Apply verified existential disjointness absorption to all eligible pairs in an OWL disjoint class group, including groups with more than two members.
 - Share the exact tableau's blocking decisions across each sweep and use stored forest edges for role inclusions and guard propagation. Lean checks the blocking lookup equality and proves that the edge list covers exactly the forest's edges.

@@ -215,6 +215,9 @@ inductive SROIQStrictStep (rank : Rank) (p : Problem) (b b' : BlockedForest) : P
       (heq : b' = b.addLabels items)
   | addGuard (x : b.Node) (g : Guard) (hg : g ∈ sroiqGuards rank p) (hno : g ∉ b.guardLabels x)
       (heq : b' = b.addGuard x g)
+  | addGuards (items : List (b.Node × Guard)) (hall : ∀ it ∈ items, it.2 ∈ sroiqGuards rank p)
+      (x : b.Node) (g : Guard) (hmem : (x, g) ∈ items) (hno : g ∉ b.guardLabels x)
+      (heq : b' = b.addGuards items)
   | addEdge (r : OrientedRole) (x y : b.Node) (hr : r.1 ∈ sroiqRoleNames p)
       (hadm : b.EdgeAdmissible x y) (hno : ¬ b.Edge r x y)
       (heq : b' = b.addEdge r x y)
@@ -2216,8 +2219,8 @@ private def batchLabelStep {rank : Rank} {p : Problem} (s : SROIQState rank p)
       exact .addLabels pairs hall head.x head.c
         (List.mem_map.mpr ⟨head, List.mem_cons_self .., rfl⟩) head.hno rfl }
 
-/-- Forced labels at unblocked nodes: both parts of conjunctions and the consequents of
-    TBox inclusions whose premises are present. Each carries its own soundness proof. -/
+/-- Forced labels: guard-accept fillers at any node, plus conjunction parts and consequents of
+    triggered TBox inclusions at unblocked nodes. Each carries its own soundness proof. -/
 private def collectForcedLabels {rank : Rank} {p : Problem} (s : SROIQState rank p)
     (triggers : TriggerIndex p) (labels : ExactLabelIndex s.forest)
     (unblocked : UnblockedIndex s.forest) : List (ForcedLabel rank p s) := Id.run do
@@ -2225,6 +2228,16 @@ private def collectForcedLabels {rank : Rank} {p : Problem} (s : SROIQState rank
   let mut out : Array (ForcedLabel rank p s) := #[]
   let mut seen : Std.HashSet (Nat × Concept) := {}
   for x in List.finRange (b.size + 1) do
+    for ⟨g, hg⟩ in (b.guardLabels x).attach do
+      if hnull : g.state.nullable = true then
+        if hf : labels.val x g.filler then pure () else
+          if !seen.contains (x.val, g.filler) then
+            seen := seen.insert (x.val, g.filler)
+            out := out.push {
+              x := x, c := g.filler
+              hc := sroiq_guard_filler_mem (s.within.guards x hg)
+              hno := fun hm => hf (labels.contains_iff.mpr hm)
+              sound := fun i _ env hr => guard_accept_sound (hr.guards x g hg) hnull }
     if unblocked.val x then
       for ⟨d, hd⟩ in (b.labels x).attach do
         match d, hd with
@@ -2264,6 +2277,89 @@ private def collectForcedLabels {rank : Rank} {p : Problem} (s : SROIQState rank
             | none => pure ()
   return out.toList
 
+private structure ForcedGuard (rank : Rank) (p : Problem) (s : SROIQState rank p) where
+  x : s.forest.Node
+  g : Guard
+  hg : g ∈ sroiqGuards rank p
+  hno : g ∉ s.forest.guardLabels x
+  sound : ∀ i : Interpretation datatypeMap, p.Models i → ∀ env,
+    s.forest.Realizes i env → g.Holds i (env x)
+
+private def stateAddGuards {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (items : List (s.forest.Node × Guard)) (hall : ∀ it ∈ items, it.2 ∈ sroiqGuards rank p) :
+    SROIQState rank p where
+  forest := s.forest.addGuards items
+  within := addGuards_within s.within hall
+  bindings := ⟨s.bindings.nomComplete, s.bindings.anonComplete, s.bindings.nomFunctional,
+    s.bindings.anonFunctional⟩
+  geom := addGuards_geom s.geom items
+  abox := ⟨s.abox.root, s.abox.classAssertions, s.abox.objAssertions, s.abox.negObjAssertions,
+    s.abox.sameInds, s.abox.diffInds, s.abox.dataAssertions, s.abox.negDataAssertions⟩
+  nomsSound := s.nomsSound
+
+/-- Add every collected forced guard in one transition. -/
+private def batchGuardStep {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (head : ForcedGuard rank p s) (rest : List (ForcedGuard rank p s)) : ExplainedStep rank p s :=
+  let all := head :: rest
+  let pairs := all.map fun it => (it.x, it.g)
+  have hall : ∀ it ∈ pairs, it.2 ∈ sroiqGuards rank p := by
+    intro it hit
+    obtain ⟨f, _, rfl⟩ := List.mem_map.mp hit
+    exact f.hg
+  let next := stateAddGuards s pairs hall
+  { branches := [next]
+    sound := fun i hm env hr => ⟨next, List.mem_cons_self .., env,
+      addGuards_realizes hr fun it hit => by
+        obtain ⟨f, _, rfl⟩ := List.mem_map.mp hit
+        exact f.sound i hm env hr⟩
+    strict := fun _ hn => by
+      obtain rfl := List.mem_singleton.mp hn
+      exact .addGuards pairs hall head.x head.g
+        (List.mem_map.mpr ⟨head, List.mem_cons_self .., rfl⟩) head.hno rfl }
+
+/-- Forced guards: initial guards for `∀ r. c` at unblocked nodes and guard transitions along
+    stored edges. Each carries its own soundness proof. -/
+private def collectForcedGuards {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
+    (s : SROIQState rank p) (unblocked : UnblockedIndex s.forest)
+    (languages : RoleLanguageLookup rank p) (edges : {es // es = storedEdges s.forest}) :
+    List (ForcedGuard rank p s) := Id.run do
+  let b := s.forest
+  let mut out : Array (ForcedGuard rank p s) := #[]
+  let mut addedByNode : Array (Array Guard) := Array.replicate (b.size + 1) #[]
+  for x in List.finRange (b.size + 1) do
+    if unblocked.val x then
+      for ⟨d, hd⟩ in (b.labels x).attach do
+        match d, hd with
+        | .all r c, hd =>
+          let g : Guard := ⟨languages.val r, c⟩
+          have hgEq : g = ⟨roleLanguage rank p r, c⟩ :=
+            congrArg (fun lookup => (⟨lookup r, c⟩ : Guard)) languages.property
+          if hg : (b.guardLabels x).contains g then pure () else
+            if !(addedByNode[x.val]!).contains g then
+              addedByNode := addedByNode.modify x.val (·.push g)
+              out := out.push {
+                x := x, g := g
+                hg := hgEq.symm ▸ sroiq_initial_guard_mem (s.within.labels x hd)
+                hno := fun hm => hg (List.contains_iff_mem.mpr hm)
+                sound := fun _ hm _ hr =>
+                  hgEq.symm ▸ initial_guard_sound (p.sroiqdInput hsroiqd).regular hm
+                    (hr.labels x (.all r c) hd) }
+        | _, _ => pure ()
+  for ⟨(x, y, r), he⟩ in edges.val.attach do
+    for ⟨g, hg⟩ in (b.guardLabels x).attach do
+      for ⟨k, hk⟩ in (g.advance r).attach do
+        if hky : (b.guardLabels y).contains k then pure () else
+          if !(addedByNode[y.val]!).contains k then
+            addedByNode := addedByNode.modify y.val (·.push k)
+            out := out.push {
+              x := y, g := k
+              hg := sroiq_guards_closed (s.within.guards x hg) r hk
+              hno := fun hm => hky (List.contains_iff_mem.mpr hm)
+              sound := fun _ _ _ hr =>
+                guard_step_sound (hr.guards x g hg)
+                  (hr.edges r x y (mem_storedEdges.mp (edges.property ▸ he))) hk }
+  return out.toList
+
 private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
@@ -2271,12 +2367,15 @@ private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
     Option (ExplainedStep rank p s) :=
   match sroiqSweep hsroiqd s rootResult forced triggers languages with
   | .step t =>
-    -- A deterministic step: apply every currently forced label at once instead.
+    -- A deterministic step: apply every currently forced label, or every forced guard, at once.
     if t.branches.length == 1 then
-      match collectForcedLabels s triggers (buildExactLabelIndex s.forest)
-          (buildUnblockedIndex s.forest) with
+      let unblocked := buildUnblockedIndex s.forest
+      match collectForcedLabels s triggers (buildExactLabelIndex s.forest) unblocked with
       | head :: rest => some (batchLabelStep s head rest)
-      | [] => some t
+      | [] =>
+        match collectForcedGuards hsroiqd s unblocked languages ⟨storedEdges s.forest, rfl⟩ with
+        | head :: rest => some (batchGuardStep s head rest)
+        | [] => some t
     else some t
   | .done _ => none
 
@@ -2314,7 +2413,9 @@ theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = 
     rw [hs] at h
     simp only at h
     split at h
-    · split at h <;> cases h
+    · split at h
+      · cases h
+      · split at h <;> cases h
     · cases h
   | done hd => exact hd
 

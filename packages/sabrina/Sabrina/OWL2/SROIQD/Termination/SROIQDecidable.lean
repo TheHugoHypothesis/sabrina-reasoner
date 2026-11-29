@@ -821,6 +821,30 @@ private theorem measure_lt_addGuard {rank : Rank} {p : Problem} {b : BlockedFore
       (Or.inr (Or.inl h2))
   exact same_node_treeMeasure_lt hg rfl (fun z => addGuard_depth b x g z) hpotLe hpotLt
 
+private theorem measure_lt_addGuards {rank : Rank} {p : Problem} {b : BlockedForest}
+    (hg : b.ForestGeom rank p) (items : List (b.Node × Guard))
+    (x : b.Node) (g : Guard) (hgIn : g ∈ sroiqGuards rank p) (hmem : (x, g) ∈ items)
+    (hno : g ∉ b.guardLabels x) :
+    SROIQMeasureLt rank p (sroiqMeasure rank p (b.addGuards items)) (sroiqMeasure rank p b) := by
+  have hrootEq : rootMeasureVec rank p (b.addGuards items) = rootMeasureVec rank p b := rfl
+  change SROIQMeasureLt rank p (rootMeasureVec rank p (b.addGuards items), _) (rootMeasureVec rank p b, _)
+  rw [hrootEq]
+  apply Prod.Lex.right
+  have hpotLe (z : b.Node) : nodePotential rank p (b.addGuards items) z ≤ nodePotential rank p b z :=
+    nodePotential_le_of_parts
+      (Nat.le_refl _)
+      (missingCount_sub (sroiqGuards rank p) (fun k hk => addGuards_mem.mpr (.inr hk)))
+      (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+  have hpotLt : nodePotential rank p (b.addGuards items) x < nodePotential rank p b x := by
+    have h2 : missingCount (sroiqGuards rank p) (fun k => k ∈ (b.addGuards items).guardLabels x) <
+        missingCount (sroiqGuards rank p) (fun k => k ∈ b.guardLabels x) :=
+      missingCount_sub_lt (sroiqGuards rank p) (fun k hk => addGuards_mem.mpr (.inr hk))
+        hgIn hno (addGuards_mem.mpr (.inl hmem))
+    exact nodePotential_lt_of_parts (Nat.le_refl _) (Nat.le_of_lt h2)
+      (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      (Or.inr (Or.inl h2))
+  exact same_node_treeMeasure_lt hg rfl (fun z => addGuards_depth b items z) hpotLe hpotLt
+
 private theorem measure_lt_addEdge {rank : Rank} {p : Problem} {b : BlockedForest}
     (hg : b.ForestGeom rank p) (r : OrientedRole) (x y : b.Node)
     (hr : r.1 ∈ sroiqRoleNames p) (hadm : b.EdgeAdmissible x y) (hno : ¬ b.Edge r x y) :
@@ -1341,6 +1365,8 @@ private theorem SROIQStrictStep.measure_lt {rank : Rank} {p : Problem}
     rw [heq]; exact measure_lt_addLabels s.geom items x c (hall _ hmem) hmem hno
   | addGuard x g hg hno heq =>
     rw [heq]; exact measure_lt_addGuard s.geom x g hg hno
+  | addGuards items hall x g hmem hno heq =>
+    rw [heq]; exact measure_lt_addGuards s.geom items x g (hall _ hmem) hmem hno
   | addEdge r x y hr hadm hno heq =>
     rw [heq]; exact measure_lt_addEdge s.geom r x y hr hadm hno
   | addKeyDisjoint r₁ r₂ dp hr₁ hr₂ hdp hno heq =>

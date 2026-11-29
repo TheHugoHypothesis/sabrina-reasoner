@@ -1062,6 +1062,48 @@ theorem addGuard_geom {b : BlockedForest} {rank : Rank} {p : Problem}
     hg.nomLevelBound,
     fun z e he => (addGuard_depth b x g z).symm ▸ hg.toRootBound z e he⟩
 
+/-- Add several guards in one structure update; the node set is unchanged. -/
+def addGuards (b : BlockedForest) (items : List (b.Node × Guard)) : BlockedForest :=
+  { b with guardLabels := fun y => (items.filterMap fun it => if it.1 = y then some it.2 else none) ++ b.guardLabels y }
+
+theorem addGuards_mem {b : BlockedForest} {items : List (b.Node × Guard)} {y : b.Node} {k : Guard} :
+    k ∈ (b.addGuards items).guardLabels y ↔ (y, k) ∈ items ∨ k ∈ b.guardLabels y := by
+  simp only [addGuards, List.mem_append, List.mem_filterMap]
+  constructor
+  · rintro (⟨⟨z, g⟩, hm, hg⟩ | h)
+    · simp only at hg
+      split at hg
+      · rename_i hz; cases hg; subst hz; exact .inl hm
+      · cases hg
+    · exact .inr h
+  · rintro (h | h)
+    · exact .inl ⟨(y, k), h, by simp⟩
+    · exact .inr h
+
+theorem addGuards_realizes {b : BlockedForest} {i : Interpretation datatypeMap}
+    {env : b.Node → i.Object} (hr : b.Realizes i env) {items : List (b.Node × Guard)}
+    (hitems : ∀ it ∈ items, it.2.Holds i (env it.1)) : (b.addGuards items).Realizes i env :=
+  { hr with guards := fun y k hk =>
+      (addGuards_mem.mp hk).elim (fun hm => hitems _ hm) (hr.guards y k) }
+
+theorem addGuards_within {b : BlockedForest} {rank : Rank} {p : Problem}
+    (hw : b.Within rank p) {items : List (b.Node × Guard)} (hg : ∀ it ∈ items, it.2 ∈ sroiqGuards rank p) :
+    (b.addGuards items).Within rank p :=
+  { hw with guards := fun y _ hk =>
+      (addGuards_mem.mp hk).elim (fun hm => hg _ hm) (fun hm => hw.guards y hm) }
+
+theorem addGuards_depth (b : BlockedForest) (items : List (b.Node × Guard)) (z : b.Node) :
+    (b.addGuards items).depth z = b.depth z :=
+  depth_eq_of_same_shape (b₁ := b.addGuards items) (b₂ := b) rfl (fun _ => rfl) (fun _ _ => rfl) z
+
+theorem addGuards_geom {b : BlockedForest} {rank : Rank} {p : Problem}
+    (hg : b.ForestGeom rank p) (items : List (b.Node × Guard)) :
+    (b.addGuards items).ForestGeom rank p :=
+  ⟨hg.nomLevel0, hg.boundNomZero, hg.boundAnonZero,
+    fun z => (addGuards_depth b items z).symm ▸ hg.depthBound z,
+    hg.nomLevelBound,
+    fun z e he => (addGuards_depth b items z).symm ▸ hg.toRootBound z e he⟩
+
 def addKeyDisjoint (b : BlockedForest) (r₁ r₂ : b.Node) (dp : IRI)
     (hr₁ : b.isRoot r₁ = true) (hr₂ : b.isRoot r₂ = true) : BlockedForest :=
   { b with
