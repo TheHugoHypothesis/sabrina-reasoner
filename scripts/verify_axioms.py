@@ -146,6 +146,8 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.SWRL.ValueBounds.successorAtoms_sound",
     "Sabrina.OWL2.SWRL.ValueBounds.admitInput_model_bound",
     "Sabrina.OWL2.SWRL.ValueBounds.admitInput_bounded_owl_sat_iff",
+    "Sabrina.OWL2.SWRL.ValueBounds.checkRule_transport",
+    "Sabrina.OWL2.SWRL.ValueBounds.admitInput_bounded_swrl_sat_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_equal_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_notEqual_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_real_iff",

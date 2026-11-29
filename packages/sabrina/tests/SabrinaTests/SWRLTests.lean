@@ -61,6 +61,17 @@ private def successorRule (increment : String) : SWRLRule :=
   | .ok plan => plan.anchor == 1 && plan.limit == 9 && plan.checkLiterals
   | .error _ => false
 
+#guard
+  let body := [(SWRLAtom.dataPropertyAtom "child" (.var "s") (.var "input")),
+    .dataPropertyAtom "alias" (.var "t") (.var "input")]
+  let copy : SWRLRule := ⟨body, [.dataPropertyAtom "alias" (.var "s") (.var "input")]⟩
+  let compare : SWRLRule := ⟨(successorRule "1").body ++
+    [.dataPropertyAtom "alias" (.var "t") (.var "output")],
+    [.objectPropertyAtom (.named "next") (.var "s") (.var "t")]⟩
+  match ValueBounds.admitInput slotOntology [copy, compare] ["a", "b"] with
+  | .ok plan => plan.limit == 9 && plan.checkLiterals
+  | .error _ => false
+
 #guard match ValueBounds.admitInput slotOntology [successorRule "2"] ["a", "b"] with
   | .error _ => true
   | .ok _ => false

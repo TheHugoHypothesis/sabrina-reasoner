@@ -149,7 +149,7 @@ private theorem compact_ge_two_of_gap {anchor x y : Nat} {slots : List Nat}
         (Nat.le_of_lt hxy) (show x < y by omega) (Nat.le_refl y)
       omega
 
-private theorem compact_adjacent {anchor x : Nat} {slots : List Nat} (hx : x ∈ slots) :
+theorem compact_adjacent {anchor x : Nat} {slots : List Nat} (hx : x ∈ slots) :
     compact anchor slots (x + 1) = compact anchor slots x + 1 := by
   have hd : (marks anchor slots).Nodup := nodup_distinct _
   have hgap := compact_gap (anchor := anchor) slots (Nat.le_succ x)
