@@ -1,3 +1,4 @@
+import Sabrina.OWL2.SROIQD.ConceptDedup
 import Sabrina.OWL2.SROIQD.Termination.Automata
 import Sabrina.OWL2.SROIQD.Termination.DataCSP
 import Sabrina.OWL2.SROIQD.ConceptHash
@@ -232,6 +233,11 @@ def sroiqSeeds (p : Problem) : List Concept :=
 
 def sroiqClos (p : Problem) : List Concept :=
   (.top :: .bottom :: (sroiqSeeds p).flatMap paired).eraseDups
+
+private def sroiqClosIndexed (p : Problem) : List Concept :=
+  eraseConceptDups (.top :: .bottom :: (sroiqSeeds p).flatMap paired)
+
+@[csimp] private theorem sroiqClos_eq_indexed : sroiqClos = sroiqClosIndexed := rfl
 
 theorem sroiqClos_nodup (p : Problem) : (sroiqClos p).Nodup := nodup_eraseDups_list _
 

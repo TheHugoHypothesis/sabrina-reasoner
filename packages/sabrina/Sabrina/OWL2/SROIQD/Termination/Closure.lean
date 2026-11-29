@@ -1,3 +1,4 @@
+import Sabrina.OWL2.SROIQD.ConceptDedup
 import Sabrina.OWL2.SROIQD.Search
 
 /-! Finite alphabet for ordinary concept labels. The existing `Concept.dual`
@@ -76,6 +77,11 @@ def seeds (p : Problem) : List Concept :=
 
 def clos (p : Problem) : List Concept :=
   (.top :: .bottom :: (seeds p).flatMap paired).eraseDups
+
+private def closIndexed (p : Problem) : List Concept :=
+  eraseConceptDups (.top :: .bottom :: (seeds p).flatMap paired)
+
+@[csimp] private theorem clos_eq_indexed : clos = closIndexed := rfl
 
 theorem clos_nodup (p : Problem) : (clos p).Nodup := nodup_eraseDups_list _
 

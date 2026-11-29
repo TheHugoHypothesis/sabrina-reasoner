@@ -16,6 +16,7 @@
 ### Changed
 
 - Snapshot all exact tableau forest lookup fields every eight search levels. The compiled lookups use arrays, with a Lean equality proof for the complete forest snapshot.
+- Deduplicate concepts in tableau closures and inclusion triggers with a hash set. Lean proves equality with the original list deduplication, including first occurrence order.
 - Intern concept and model fact keys into integer IDs with packed membership words. Reuse the tableau label index across additive transitions and resolve repeated symbols once per scan.
 - Evaluate each key class once per model world and check key collisions among named instances of that class. Enter the exact subsumption solver directly after an unsuccessful bounded attempt on admitted inputs.
 - Intern RDF/XML subjects and predicates in first-seen order and cache Turtle predicate names.

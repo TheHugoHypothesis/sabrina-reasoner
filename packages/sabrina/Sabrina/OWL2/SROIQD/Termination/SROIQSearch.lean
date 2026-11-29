@@ -1198,7 +1198,7 @@ private def buildForcedTBoxIndex (p : Problem) : ForcedTBoxIndex p := Id.run do
     if premises == some [] then
       idx := {idx with unconditional := entry :: idx.unconditional}
     let triggers := q.sub :: q.sup.dual :: ((premises.bind List.head?).toList)
-    for c in triggers.eraseDups do
+    for c in eraseConceptDups triggers do
       idx := {idx with byLabel := idx.byLabel.insert c (entry :: idx.byLabel.getD c [])}
   return idx
 
