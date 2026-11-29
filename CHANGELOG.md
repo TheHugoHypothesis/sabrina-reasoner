@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Give residual classification pairs a finite exact attempt before submitting the unresolved pairs as independent full decisions, ordered by locality-module size. The verifier awaits a full result only if the pair still needs evidence.
 - Reuse the exact tableau's equality-checked forest snapshots in cached search so generations and merges cannot accumulate unbounded lookup chains. Pair profiling reports the candidates left open by cached class completion.
 - Close conflicting qualified bounds on the same role before witness generation when their fillers are identical, the upper filler is top, or a proven chain of named subclass inclusions connects them. The two bound labels form a checked conflict for backjumping.
 - Defer qualified at-most choices until the other tableau rules are exhausted, and let cached search backjump when a checked branch clash already holds in its parent.
