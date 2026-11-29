@@ -2016,9 +2016,9 @@ private def inspectUpperBounds {rank : Rank} {p : Problem} (s : SROIQState rank 
 /-! ### 8. Witness generation (`inspectWitnesses`) -/
 
 private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
-    (unblocked : UnblockedIndex s.forest) :
+    (unblocked : UnblockedIndex s.forest) (skip : Nat → Concept → Bool) :
     Inspection rank p s (
-      (∀ x, s.forest.reblock.Unblocked x → ∀ r c, .some r c ∈ s.forest.labels x →
+      (∀ x, s.forest.reblock.Unblocked x → ∀ r c, .some r c ∈ s.forest.labels x → skip (s.forest.depth x) c = true ∨
         ∃ y, (s.forest.isRoot x = true → s.forest.isRoot y = true ∨ s.forest.Child x y) ∧
           s.forest.Edge r x y ∧ c ∈ s.forest.labels y) ∧
       (∀ x, s.forest.reblock.Unblocked x → ∀ n r c, .min n r c ∈ s.forest.labels x →
@@ -2026,19 +2026,23 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
           s.forest.Edge r x y ∧ c ∈ s.forest.labels y))) :=
   let b := s.forest
   let pSome : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ r c, .some r c ∈ b.labels x →
+      skip (b.depth x) c = true ∨
       ∃ y, (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge r x y ∧ c ∈ b.labels y) :=
     inspectNodes fun x =>
       if hux : unblocked.val x then
-        (inspectMatch (P := fun q =>
+        (inspectMatch (P := fun q => skip (b.depth x) q.2 = true ∨
             ∃ y, (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge q.1 x y ∧ q.2 ∈ b.labels y)
           (b.labels x) (fun | .some r c => some (r, c) | _ => none) fun d hd q hq =>
           have hd' : .some q.1 q.2 ∈ b.labels x := by cases d <;> cases hq; exact hd
           let r := q.1
           let c := q.2
           let ys := b.qualifiedNeighbors x r c
+          -- A skipped witness is left to an external cached model; the result is then
+          -- only a candidate, and the caller must check the grafted model.
+          if hsk : skip (b.depth x) c = true then .done (.inl hsk) else
           match hys : ys with
           | y :: _ =>
-            .done ⟨y, mem_qualifiedNeighbors.mp (by change y ∈ ys; rw [hys]; exact List.mem_cons_self ..)⟩
+            .done (.inr ⟨y, mem_qualifiedNeighbors.mp (by change y ∈ ys; rw [hys]; exact List.mem_cons_self ..)⟩)
           | [] =>
             have hdx : b.depth x ≤ sroiqMaxDepth rank p :=
               unblocked_depth_le s.within (unblocked.isUnblocked.mp hux)
@@ -2114,8 +2118,9 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
     (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p)
     (labels : ExactLabelIndex s.forest) (unblocked : UnblockedIndex s.forest)
-    (edges : Thunk {es // es = storedEdges s.forest}) :
-    Inspection rank p s (s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p) :=
+    (edges : Thunk {es // es = storedEdges s.forest}) (skip : Nat → Concept → Bool) :
+    Inspection rank p s ((∀ d c, skip d c = false) →
+      s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p) :=
   let all :=
     (((((((((((inspectClash hsroiqd s rootResult labels unblocked).andThen fun _ => inspectNomPos s unblocked).andThen
       fun _ => inspectKeyCls s).andThen
@@ -2128,10 +2133,10 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
       fun _ => inspectGuardSteps s edges.get).andThen
       fun _ => inspectGuardAccept s).andThen
       fun _ => (inspectNN s unblocked).andThen fun _ =>
-        (inspectUpperBounds s unblocked).andThen fun _ => inspectWitnesses s unblocked
+        (inspectUpperBounds s unblocked).andThen fun _ => inspectWitnesses s unblocked skip
   all.mapDone fun ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hcf, hnomPos⟩, hkeyCls⟩, hkeyObj⟩, hkeyMerge⟩,
       ⟨hconj, hdisj, hguardStart, hselfPos, hmaxQual⟩⟩, htbox⟩, hrules⟩, hrefl⟩, hguardStep⟩, hguardAcc⟩,
-      ⟨hnn, hmaxBound, hsome, hmin⟩⟩ =>
+      ⟨hnn, hmaxBound, hsome, hmin⟩⟩ => fun hskip =>
     have hbv : s.forest.reblock.BlockingValid := reblock_valid s.forest
     have hrootUnb : ∀ x y, s.forest.isRoot x = true →
         (s.forest.isRoot y = true ∨ s.forest.Child x y) → s.forest.reblock.Unblocked y := by
@@ -2155,7 +2160,8 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
       conj := hconj
       disj := hdisj
       some := fun x hux r c hm => by
-        obtain ⟨y, hy1, hy2, hy3⟩ := hsome x hux r c hm
+        rcases hsome x hux r c hm with hsk | ⟨y, hy1, hy2, hy3⟩
+        · rw [hskip _ c] at hsk; cases hsk
         exact ⟨y, fun hxr => hrootUnb x y hxr (hy1 hxr), hy2, hy3⟩
       min := fun x hux n r c hm => by
         obtain ⟨ws, hlen, hnd, hsp⟩ := hmin x hux n r c hm
@@ -2376,7 +2382,7 @@ private def collectForcedGuards {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQ
 private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
-    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) :
+    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) (skip : Nat → Concept → Bool) :
     Option (ExplainedStep rank p s) :=
   -- Apply every currently forced label, or else every forced guard, in one transition.
   -- The full sweep runs only when nothing is forced; the indexes are built once per step.
@@ -2390,38 +2396,42 @@ private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
     match collectForcedGuards hsroiqd s unblocked languages edges.get with
     | head :: rest => some (batchGuardStep s head rest)
     | [] =>
-      match sroiqSweep hsroiqd s rootResult forced triggers languages labels unblocked edges with
+      match sroiqSweep hsroiqd s rootResult forced triggers languages labels unblocked edges skip with
       | .step t => some t
       | .done _ => none
 
 /-- Single fair search step for full `SROIQ(D)`: returns `none` iff the reblocked
 forest is clash-free and fully saturated; otherwise emits a sound, strictly
 progressing branching transition. -/
-def sroiqStep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
-    (s : SROIQState rank p) : Option (SROIQCheckedStep rank p s) :=
+def sroiqStepCached {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
+    (skip : Nat → Concept → Bool) (s : SROIQState rank p) : Option (SROIQCheckedStep rank p s) :=
   (sroiqStepWith hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ (buildForcedTBoxIndex p)
     (buildTriggerIndex p)
-    ⟨roleLanguage rank p, rfl⟩).map
+    ⟨roleLanguage rank p, rfl⟩ skip).map
     (·.toSROIQCheckedStep)
+
+def sroiqStep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
+    (s : SROIQState rank p) : Option (SROIQCheckedStep rank p s) :=
+  sroiqStepCached hsroiqd (fun _ _ => false) s
 
 private theorem sroiqStepWith_eq {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) (result : {r // r = solveDataCSP (s.forest.rootDataCSP p)})
     (forced : {f // f = buildForcedTBoxIndex p}) (triggers : {t // t = buildTriggerIndex p})
-    (languages : RoleLanguageLookup rank p) :
-    (sroiqStepWith hsroiqd s result forced.val triggers.val languages).map
+    (languages : RoleLanguageLookup rank p) (skip : Nat → Concept → Bool) :
+    (sroiqStepWith hsroiqd s result forced.val triggers.val languages skip).map
       (·.toSROIQCheckedStep) =
-      sroiqStep hsroiqd s := by
+      sroiqStepCached hsroiqd skip s := by
   obtain ⟨_, rfl⟩ := forced
   obtain ⟨_, rfl⟩ := triggers
   have hLanguage : languages = ⟨roleLanguage rank p, rfl⟩ := Subtype.ext languages.property
-  unfold sroiqStep
+  unfold sroiqStepCached
   rw [hLanguage, show result = ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ from
     Subtype.ext result.property]
 
 theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
     {s : SROIQState rank p} (h : sroiqStep hsroiqd s = none) :
     s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p := by
-  unfold sroiqStep sroiqStepWith at h
+  unfold sroiqStep sroiqStepCached sroiqStepWith at h
   simp only at h
   split at h
   · cases h
@@ -2430,7 +2440,7 @@ theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = 
     · split at h
       · cases h
       · rename_i hd _
-        exact hd
+        exact hd (fun _ _ => rfl)
 
 /-! ### Search relation, refutations, verdicts, and fuel-free `decideSROIQDAccessible` -/
 
@@ -2585,17 +2595,17 @@ private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
     let saved := solveRootData problem memo
     let result : {r // r = solveDataCSP problem} :=
       ⟨saved.val.result, saved.val.correct.trans (congrArg solveDataCSP saved.property)⟩
-    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages with
+    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages (fun _ _ => false) with
 
     | none =>
-      let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result forced triggers languages).symm.trans
+      let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result forced triggers languages (fun _ _ => false)).symm.trans
         (congrArg (Option.map (·.toSROIQCheckedStep)) h))
       (.sat ⟨current.forest.reblock, complete.1, complete.2⟩, none)
     | some t =>
       let step := t.toSROIQCheckedStep
       match checkBranches step
         (fun next hn =>
-          have hstep := (sroiqStepWith_eq hsroiqd current result forced triggers languages).symm.trans
+          have hstep := (sroiqStepWith_eq hsroiqd current result forced triggers languages (fun _ _ => false)).symm.trans
             (congrArg (Option.map (·.toSROIQCheckedStep)) h)
           have smaller : SROIQFollows hsroiqd next state.val :=
             hcurrent ▸ SROIQFollows.child hstep hn
@@ -2669,6 +2679,71 @@ theorem decideSROIQAccessible_ontology_iff {rank : Rank} {o : Ontology} {defs : 
     ((∃ leaf, decideSROIQAccessible hsroiq a = .sat leaf) ↔ Satisfiable datatypeMap o) ∧
     ((∃ ref, decideSROIQAccessible hsroiq a = .unsat ref) ↔ ¬ Satisfiable datatypeMap o) :=
   decideSROIQDAccessible_ontology_iff a hnorm hroot
+
+/-! ### Cached search: skipped witnesses, proof-carrying refutations -/
+
+/-- One step of the cached search relation. -/
+def CachedFollows {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
+    (skip : Nat → Concept → Bool) (next s : SROIQState rank p) : Prop :=
+  ∃ t, sroiqStepCached hsroiqd skip s = some t ∧ next ∈ t.branches
+
+theorem CachedFollows.strictStep {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
+    {skip : Nat → Concept → Bool} {next s : SROIQState rank p} (h : CachedFollows hsroiqd skip next s) :
+    SROIQStrictStep rank p s.forest next.forest := by
+  obtain ⟨t, _, hm⟩ := h
+  exact t.strict next hm
+
+/-- A cached search either refutes the state with a proof built from sound steps, or stops
+    at an open forest. An open forest may rely on skipped witnesses, so it only proposes
+    a model, which the caller must check. -/
+inductive CachedVerdict {rank : Rank} {p : Problem} (s : SROIQState rank p) where
+  | unsat (ref : SROIQRefutation s)
+  | opened (forest : BlockedForest)
+  /-- The step budget ran out before a verdict. -/
+  | exhausted
+
+private def collectBranchVerdicts {rank : Rank} {p : Problem} :
+    (xs : List (SROIQState rank p)) → (∀ x ∈ xs, Nat → CachedVerdict x × Nat) → Nat →
+      PSum (Option BlockedForest) (∀ x ∈ xs, SROIQRefutation x) × Nat
+  | [], _, fuel => (.inr fun _ h => (List.not_mem_nil h).elim, fuel)
+  | x :: rest, v, fuel =>
+    match v x (List.mem_cons_self ..) fuel with
+    | (.opened f, fuel') => (.inl (some f), fuel')
+    | (.exhausted, fuel') => (.inl none, fuel')
+    | (.unsat ref, fuel') =>
+      match collectBranchVerdicts rest (fun y hy => v y (List.mem_cons_of_mem _ hy)) fuel' with
+      | (.inl f, fuel'') => (.inl f, fuel'')
+      | (.inr refs, fuel'') => (.inr fun y hy =>
+        match List.mem_cons.mp hy with
+        | .inl h => h ▸ ref
+        | .inr h => refs y h, fuel'')
+
+/-- Cached search from `s` with at most `fuel` steps over the whole search tree. The
+    problem-level indexes are built once. -/
+def decideCachedWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
+    (skip : Nat → Concept → Bool) (wf : WellFounded (CachedFollows hsroiqd skip))
+    (fuel : Nat) (s : SROIQState rank p) : CachedVerdict s :=
+  let forced : {f // f = buildForcedTBoxIndex p} := ⟨buildForcedTBoxIndex p, rfl⟩
+  let triggers : {t // t = buildTriggerIndex p} := ⟨buildTriggerIndex p, rfl⟩
+  let languages := buildRoleLanguageLookup rank p
+  (wf.fix (C := fun s => Nat → CachedVerdict s × Nat) (fun state visit fuel =>
+    match fuel with
+    | 0 => (.exhausted, 0)
+    | fuel + 1 =>
+    let result : {r // r = solveDataCSP (state.forest.rootDataCSP p)} :=
+      ⟨solveDataCSP (state.forest.rootDataCSP p), rfl⟩
+    match h : sroiqStepWith hsroiqd state result forced.val triggers.val languages skip with
+    | none => (.opened state.forest.reblock, fuel)
+    | some t =>
+      let step := t.toSROIQCheckedStep
+      have hstep : sroiqStepCached hsroiqd skip state = some step :=
+        (sroiqStepWith_eq hsroiqd state result forced triggers languages skip).symm.trans
+          (congrArg (Option.map (·.toSROIQCheckedStep)) h)
+      match collectBranchVerdicts step.branches
+          (fun next hn => visit next ⟨step, hstep, hn⟩) fuel with
+      | (.inl (some f), fuel') => (.opened f, fuel')
+      | (.inl none, fuel') => (.exhausted, fuel')
+      | (.inr refs, fuel') => (.unsat (.step step refs), fuel')) s fuel).1
 
 #print axioms refreshLookups_eq_indexed
 #print axioms inspectList_eq_shared

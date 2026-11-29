@@ -4,6 +4,7 @@ import Sabrina.OWL2.FastLocality
 import Sabrina.OWL2.SROIQD.Termination.ForestFold
 import Sabrina.OWL2.FastCB.NegRefute
 import Sabrina.OWL2.RoleAbsorption
+import Sabrina.OWL2.FastCB.LocalCompletion
 import Lean.Data.Json
 import Lean.Util.Profile
 
@@ -1076,6 +1077,40 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
         let st1 := negResults.foldl (fun st (entries, _) => st.mergeSummary entries) st1
         let st1 := if profilePairs then
             dbgTrace s!"sabrina-neg-refute {groups.length} {cands.length} {(negResults.map (·.2.length)).sum}"
+              fun _ => st1
+          else st1
+        -- Saturation-guided exact completion for the candidates still undecided: a checked
+        -- module model caches witnesses, the cached tableau proves entailments, and a grafted
+        -- open forest refutes once `checkCBCanonicalModel` accepts it.
+        let pending : List (IRI × List IRI) := groups.filterMap fun (a, bs) =>
+          match bs.filter (!st1.isPairDecided a ·) with
+          | [] => none
+          | bs' => some (a, bs')
+        let cachedResults := mapIndependent numWorkers (fun (g : IRI × List IRI) => Id.run do
+          let (a, bs) := g
+          let sig := bs.foldl (fun (s : Sig) b => s.addCls b) (exprSig (.named a))
+          let (mod, _) := extractBotModuleWithIndex idx o sig
+          let norm := FastCB.extractHornSHIQ mod
+          let nC := norm.table.classes.size
+          let cert := FastCB.saturateHornSHI norm (max 4096 (nC * 2)) 10 (max 32768 (nC * 16))
+          if !FastCB.checkCBSound norm cert 1 then return ([], [])
+          let subs := FastCB.extractNamedSubs norm cert
+          let (m0, w0) := FastCB.buildCBCanonicalModel mod norm cert
+          let (m, w) := if mod.all (FastCB.checkCBAxiom m0) then (m0, w0)
+            else FastCB.repairCBCanonicalModel mod subs m0 w0
+          if !FastCB.checkCBCanonicalModel mod m 1 then return ([], [])
+          let mut entailed : List (IRI × IRI) := []
+          let mut entries : List (IRI × List IRI) := []
+          for b in bs do
+            match FastCB.cachedPairCheck mod m w subs a b 1 [0] with
+            | .entailed => entailed := (a, b) :: entailed
+            | .refuted cls => entries := (a, cls) :: entries
+            | .unknown => pure ()
+          return (entailed, entries)) pending
+        let st1 := cachedResults.foldl (fun st (ents, entries) =>
+          (ents.foldl (fun st (a, b) => st.addTrue a b) st).mergeSummary entries) st1
+        let st1 := if profilePairs then
+            dbgTrace s!"sabrina-cached-completion {pending.length} {(pending.map (·.2.length)).sum} entailed={(cachedResults.map (·.1.length)).sum} refuted={(cachedResults.map (·.2.length)).sum}"
               fun _ => st1
           else st1
         let finish := fun _ : Unit =>

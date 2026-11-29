@@ -2164,6 +2164,47 @@ private def dedupSortNat (xs : Array Nat) : Array Nat := Id.run do
       prev := v
   return out
 
+/-- Build a model from node classes and edges `(role, source, target)`, with the sorted,
+    deduplicated adjacency and the indexes `checkAdjConsistent` expects. -/
+def mkCBModel (nc : Array (Std.HashSet IRI)) (edges : Array (IRI × Nat × Nat)) : CBCanonicalModel := Id.run do
+  let n := nc.size
+  let mut oa : Array (Std.HashMap IRI (Array Nat)) := Array.replicate n {}
+  let mut ia : Array (Std.HashMap IRI (Array Nat)) := Array.replicate n {}
+  for (r, u, v) in edges do
+    if u < n && v < n then
+      oa := oa.modify u fun mp => mp.insert r ((mp.getD r #[]).push v)
+      ia := ia.modify v fun mp => mp.insert r ((mp.getD r #[]).push u)
+  let mut clsNodes : Std.HashMap IRI (Array Nat) := {}
+  let mut roleOut : Std.HashMap IRI (Array Nat) := {}
+  let mut roleIn : Std.HashMap IRI (Array Nat) := {}
+  for u in [0:n] do
+    for c in nc[u]! do
+      clsNodes := clsNodes.insert c ((clsNodes.getD c #[]).push u)
+    let mut om : Std.HashMap IRI (Array Nat) := {}
+    for (r, ys) in (oa[u]!).toList do
+      let ds := dedupSortNat ys
+      if !ds.isEmpty then
+        om := om.insert r ds
+        roleOut := roleOut.insert r ((roleOut.getD r #[]).push u)
+    oa := oa.set! u om
+    let mut im : Std.HashMap IRI (Array Nat) := {}
+    for (r, ys) in (ia[u]!).toList do
+      let ds := dedupSortNat ys
+      if !ds.isEmpty then
+        im := im.insert r ds
+        roleIn := roleIn.insert r ((roleIn.getD r #[]).push u)
+    ia := ia.set! u im
+  return { numNodes := n, nodeClasses := nc, outAdj := oa, inAdj := ia,
+           clsNodes := clsNodes, roleOutNodes := roleOut, roleInNodes := roleIn }
+
+/-- All edges of a model as `(role, source, target)`. -/
+def CBCanonicalModel.edgeList (m : CBCanonicalModel) : Array (IRI × Nat × Nat) := Id.run do
+  let mut out : Array (IRI × Nat × Nat) := #[]
+  for u in [0:m.numNodes] do
+    for (r, ys) in (m.outAdj.getD u {}).toList do
+      for v in ys do out := out.push (r, u, v)
+  return out
+
 /-- Construct a `CBCanonicalModel` from `(o, norm, cert)` using live contexts as domain nodes
     and maximal derived role links closed under the RBox of `o`. -/
 def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert) :

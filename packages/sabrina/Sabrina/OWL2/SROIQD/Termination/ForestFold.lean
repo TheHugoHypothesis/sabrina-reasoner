@@ -99,6 +99,32 @@ theorem decideSROIQDWithCandidate_iff {p : Problem} {answer : Bool} {m? : Option
       rw [heq] <;> simp [← hdec.1]
   · contradiction
 
+/-- Cached exact decision: `some none` means the problem is refuted with a proof; `some
+    (some f)` returns an open forest whose skipped witnesses the caller must supply and check. -/
+def decideSROIQDCached? (p : Problem) (skip : Nat → Concept → Bool) (fuel : Nat := 3000) :
+    Option (Option BlockedForest) :=
+  (RoleChains.findRank p.rules p.chains).bind fun rank =>
+    if h : p.isSROIQD rank = true then
+      match BlockedForest.decideCached h skip fuel with
+      | .unsat _ => some none
+      | .opened f => some (some f)
+      | .exhausted => none
+    else none
+
+theorem decideSROIQDCached_unsat {p : Problem} {skip : Nat → Concept → Bool} {fuel : Nat}
+    (h : decideSROIQDCached? p skip fuel = some none) : ¬ p.Sat := by
+  simp only [decideSROIQDCached?, Option.bind_eq_some_iff] at h
+  obtain ⟨rank, _, hdec⟩ := h
+  split at hdec
+  · rename_i hsroiqd
+    split at hdec
+    · rename_i ref heq
+      exact BlockedForest.decideCached_unsat heq
+    · cases hdec
+    · cases hdec
+  · cases hdec
+
+#print axioms decideSROIQDCached_unsat
 #print axioms decideSROIQDWithCandidate_iff
 
 end Sabrina.OWL2.SROIQD.Termination
