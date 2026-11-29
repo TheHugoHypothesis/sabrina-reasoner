@@ -1,8 +1,26 @@
 # Changelog
 
-## Unreleased
+## v1.2.4 (2026-11-29)
 
 ### Added
+
+- CI workflow on every push to `main` and every PR (`.github/workflows/ci.yml`): `lake build` (default, full workspace) via `leanprover/lean-action@v1`, plus the axiom audit (`scripts/verify_axioms.py`) and the W3C OWL 2 DL conformance gate (`benchmarks/w3c-owl2-conformance/run_w3c_conformance.py`) — the same three gates as local verification.
+- README opens with the wide SABRINA banner (`images/logo.webp`, cropped to its artwork bbox with a small padding) and a recolored variant (`images/logo-dark.webp`) for dark backgrounds — building fill lifted from `#001030` to `#2A4470` while the bright-blue accents stay untouched.
+- `images/social-preview.png` upscale template (1280 x 640, LANCZOS + sharpen + dark brand background) built for the Social preview — the user uploaded the final image directly in the repository settings.
+- SWRL concrete-value grounding threshold bail: `groundConcreteRules` now throws a descriptive UNSUPPORTED once the fact set exceeds 32, turning the unbounded-CEGAR hang (ore_ont_714, ~2-3 min) into an honest exit 2 in ~5 s.
+- CLI_USAGE.md — full flag reference for sabrina-query and sabrina-session, now tracked in the repository.
+
+### Changed
+
+- README.md rewritten as a public-facing capability doc: wide logo at the top, CI badge, 106 headline theorems + W3C 42/42 gates, coverage of the OWL 2 DL/SWRL/services stack, quick start at 16 workers, and an honest Architecture section (EL++ → FastCB → verified-model seeds → sat sweep → Horn-encoding refutation → exact tableau, finite-then-full) plus the conceptual techniques (verified models as gate-kept candidates, O(1) coverage, locality, role absorption, forest fold, role-axiom closure, untrusted parallelism, W3C validation). LaTeX math notation replaced with plain text throughout.
+- All `-`-long-dashes in the README replaced with simple hyphens.
+- `images/icon.png` removed — social preview is served from GitHub repository settings directly.
+
+### Fixed
+
+- Default `lake build` broken by the L-O commits (`Transitions.lean`, `TextbookSRIQABoxAdmissionExamples.lean`): both example modules commented out in place, with their original content preserved below a `-/` banner and the regression tracked in ROADMAP.md. The pipeline (`SabrinaTests`, `sabrina-query`, W3C gate) was unaffected.
+
+### Added — engine work below (formerly Unreleased)
 
 - `--profile-pairs` reports residual classification candidates, module sizes, bounded visits, stage times, and pair verdicts on standard error.
 - `--profile-pairs` also reports the path that settled each pair, folded-model attempts and checks, and the final status of every candidate. `run_expressive.py` uses these to count pairs settled by each path, pairs pruned without a query, and unfinished pairs.
