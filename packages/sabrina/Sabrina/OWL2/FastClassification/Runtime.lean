@@ -1156,12 +1156,14 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
         let st1 := stageResults.foldl (fun st (ents, entries, _, _) =>
           (ents.foldl (fun st (a, b) => st.addTrue a b) st).mergeSummary entries) st1
         let st1 := if profilePairs then
-            let unknown := stageResults.flatMap fun r => r.2.2.2
+            let unknown := (groups.zip stageResults).flatMap fun ((a, _), r) =>
+              r.2.2.2.map (a, ·)
             let byClass := (stageResults.map fun r => r.2.2.1.1).sum
             let worlds := (stageResults.map fun r => r.2.2.1.2.1).sum
             let multi := (stageResults.map fun r => r.2.2.1.2.2).sum
-            dbgTrace s!"sabrina-class-completion {groups.length} {cands.length} entailed={(stageResults.map (·.1.length)).sum} by_class={byClass} by_multi={multi} cached_worlds={worlds} open={unknown.length}"
-              fun _ => st1
+            let summary := s!"sabrina-class-completion {groups.length} {cands.length} entailed={(stageResults.map (·.1.length)).sum} by_class={byClass} by_multi={multi} cached_worlds={worlds} open={unknown.length}"
+            let lines := unknown.map fun pair => s!"sabrina-cached-unknown {(Lean.toJson pair).compress}"
+            dbgTrace (String.intercalate "\n" (summary :: lines)) fun _ => st1
           else st1
         let finish := fun _ : Unit =>
           (verifyKPPairsParallel numWorkers

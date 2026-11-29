@@ -2828,29 +2828,34 @@ def decideCachedWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = tr
   let forced : {f // f = buildForcedTBoxIndex p} := ⟨buildForcedTBoxIndex p, rfl⟩
   let triggers : {t // t = buildTriggerIndex p} := ⟨buildTriggerIndex p, rfl⟩
   let languages := buildRoleLanguageLookup rank p
-  (wf.fix (C := fun s => Nat → CachedVerdict s × Nat × Option (NodeClash p)) (fun state visit fuel =>
+  (wf.fix (C := fun s => Nat → Nat → CachedVerdict s × Nat × Option (NodeClash p))
+      (fun state visit fuel depth =>
     match fuel with
     | 0 => (.exhausted, 0, none)
     | fuel + 1 =>
-    let result : {r // r = solveDataCSP (state.forest.rootDataCSP p)} :=
-      ⟨solveDataCSP (state.forest.rootDataCSP p), rfl⟩
-    match h : sroiqStepWith hsroiqd state result forced.val triggers.val languages skip with
-    | none => (.opened state.forest.reblock, fuel, none)
+    -- Use the same equality-checked snapshots as exact search. Generations and merges can
+    -- otherwise leave long lookup chains even when the live forest has only a few nodes.
+    let current := refreshState state depth
+    have hcurrent : current = state := refreshState_eq state depth
+    let result : {r // r = solveDataCSP (current.forest.rootDataCSP p)} :=
+      ⟨solveDataCSP (current.forest.rootDataCSP p), rfl⟩
+    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages skip with
+    | none => (.opened current.forest.reblock, fuel, none)
     | some t =>
       let step := t.toSROIQCheckedStep
-      have hstep : sroiqStepCached hsroiqd skip state = some step :=
-        (sroiqStepWith_eq hsroiqd state result forced triggers languages skip).symm.trans
+      have hstep : sroiqStepCached hsroiqd skip current = some step :=
+        (sroiqStepWith_eq hsroiqd current result forced triggers languages skip).symm.trans
           (congrArg (Option.map (·.toSROIQCheckedStep)) h)
-      match collectBranchVerdicts state step.branches
-          (fun next hn => visit next ⟨step, hstep, hn⟩) fuel with
+      match collectBranchVerdicts current step.branches
+          (fun next hn rest => visit next (hcurrent ▸ ⟨step, hstep, hn⟩) rest (depth + 1)) fuel with
       | (.stopped (some f), fuel') => (.opened f, fuel', none)
       | (.stopped none, fuel') => (.exhausted, fuel', none)
       | (.jump clash, fuel') =>
-        let closed := (closeStep (s := state) clash.property).toSROIQCheckedStep
-        (.unsat (.step closed fun _ h => nomatch h), fuel', some clash.val)
+        let closed := (closeStep (s := current) clash.property).toSROIQCheckedStep
+        (.unsat (hcurrent ▸ .step closed fun _ h => nomatch h), fuel', some clash.val)
       | (.closed refs clashes, fuel') =>
-        (.unsat (.step step refs), fuel', t.clash <|> (t.localRule.bind (·.resolve clashes))))
-    s fuel).1
+        (.unsat (hcurrent ▸ .step step refs), fuel', t.clash <|> (t.localRule.bind (·.resolve clashes))))
+    s fuel 1).1
 
 #print axioms refreshLookups_eq_indexed
 #print axioms inspectList_eq_shared

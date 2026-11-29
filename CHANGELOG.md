@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Reuse the exact tableau's equality-checked forest snapshots in cached search so generations and merges cannot accumulate unbounded lookup chains. Pair profiling reports the candidates left open by cached class completion.
 - Close conflicting qualified bounds on the same role before witness generation when their fillers are identical, the upper filler is top, or a proven chain of named subclass inclusions connects them. The two bound labels form a checked conflict for backjumping.
 - Defer qualified at-most choices until the other tableau rules are exhausted, and let cached search backjump when a checked branch clash already holds in its parent.
 - Guard `NegRefute` to left-modules with at least 3,000 axioms, check the initial canonical model before running `repairCBCanonicalModel`, skip rebuilding `LocalityIndex` on valid full models, and remove serial per-LHS retries. This recovers Cell Ontology (`cl-base.owl`) from ~16.5 s back to 5.32 s while preserving all 467/630 Uberon refutations.
