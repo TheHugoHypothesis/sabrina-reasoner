@@ -2644,24 +2644,29 @@ private inductive BranchCheck {rank : Rank} {p : Problem} (s : SROIQState rank p
 
 private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
     (t : SROIQCheckedStep rank p s)
-    (visit : ∀ next ∈ t.branches, SROIQVerdict next × Option (NodeClash p)) :
-    (xs : List (SROIQState rank p)) → (∀ next ∈ xs, next ∈ t.branches) → BranchCheck s xs
-  | [], _ => .closed (fun _ h => (List.not_mem_nil h).elim) []
-  | x :: xs, hsub =>
-    match visit x (hsub x (List.mem_cons_self ..)) with
-    | (.sat leaf, _) => .sat leaf
-    | (.unsat ref, clash) =>
+    (visit : ∀ next ∈ t.branches, List (NodeClash p) →
+      SROIQVerdict next × Option (NodeClash p) × List (NodeClash p)) :
+    (xs : List (SROIQState rank p)) → (∀ next ∈ xs, next ∈ t.branches) → List (NodeClash p) →
+      BranchCheck s xs × List (NodeClash p)
+  | [], _, cache => (.closed (fun _ h => (List.not_mem_nil h).elim) [], cache)
+  | x :: xs, hsub, cache =>
+    match visit x (hsub x (List.mem_cons_self ..)) cache with
+    | (.sat leaf, _, cache') => (.sat leaf, cache')
+    | (.unsat ref, clash, cache') =>
+      let cache' := match clash with
+        | some c => (c :: cache').take 32
+        | none => cache'
       if let some jump := clash.bind s.forest.checkNodeClash then
-        .jump jump
+        (.jump jump, cache')
       else
-        match checkBranches t visit xs (fun y hy => hsub y (List.mem_cons_of_mem _ hy)) with
-        | .sat leaf => .sat leaf
-        | .jump jump => .jump jump
-        | .closed rest clashes =>
-          .closed (fun y hy =>
+        match checkBranches t visit xs (fun y hy => hsub y (List.mem_cons_of_mem _ hy)) cache' with
+        | (.sat leaf, c) => (.sat leaf, c)
+        | (.jump jump, c) => (.jump jump, c)
+        | (.closed rest clashes, c) =>
+          (.closed (fun y hy =>
             match List.mem_cons.mp hy with
             | .inl h => h ▸ ref
-            | .inr h => rest y h) (clash :: clashes)
+            | .inr h => rest y h) (clash :: clashes), c)
 
 -- The problem-level indexes are parameters so they are built once per decision,
 -- not once per search step.
@@ -2673,11 +2678,18 @@ private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
   let less : A → A → Prop := InvImage (SROIQFollows hsroiqd) Subtype.val
   let wf : WellFounded less := ⟨fun a => InvImage.accessible Subtype.val a.property⟩
   let run (state : A)
-      (visit : ∀ next, less next state → Option RootDataMemo → Nat →
-        SROIQVerdict next.val × Option (NodeClash p))
-      (memo : Option RootDataMemo) (depth : Nat) : SROIQVerdict state.val × Option (NodeClash p) :=
+      (visit : ∀ next, less next state → Option RootDataMemo → Nat → List (NodeClash p) →
+        SROIQVerdict next.val × Option (NodeClash p) × List (NodeClash p))
+      (memo : Option RootDataMemo) (depth : Nat) (cache : List (NodeClash p)) :
+      SROIQVerdict state.val × Option (NodeClash p) × List (NodeClash p) :=
     let current := refreshState state.val depth
     have hcurrent : current = state.val := refreshState_eq state.val depth
+    -- A label set refuted earlier in this decision closes any state where it reappears.
+    match cache.findSome? current.forest.checkClashAnywhere with
+    | some clash =>
+      let closed := (closeStep (s := current) clash.property).toSROIQCheckedStep
+      (.unsat (hcurrent ▸ .step closed fun _ h => nomatch h), some clash.val, cache)
+    | none =>
     let problem := current.forest.rootDataCSP p
     let saved := solveRootData problem memo
     let result : {r // r = solveDataCSP problem} :=
@@ -2687,26 +2699,29 @@ private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
     | none =>
       let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result forced triggers languages (fun _ _ _ _ => false)).symm.trans
         (congrArg (Option.map (·.toSROIQCheckedStep)) h))
-      (.sat ⟨current.forest.reblock, complete.1, complete.2⟩, none)
+      (.sat ⟨current.forest.reblock, complete.1, complete.2⟩, none, cache)
     | some t =>
       let step := t.toSROIQCheckedStep
       match checkBranches step
-        (fun next hn =>
+        (fun next hn c =>
           have hstep := (sroiqStepWith_eq hsroiqd current result forced triggers languages (fun _ _ _ _ => false)).symm.trans
             (congrArg (Option.map (·.toSROIQCheckedStep)) h)
           have smaller : SROIQFollows hsroiqd next state.val :=
             hcurrent ▸ SROIQFollows.child hstep hn
           visit ⟨next, state.property.inv smaller⟩ smaller
-            (some saved.val) (depth + 1))
-        t.branches (fun _ h => h) with
-      | .sat leaf => (.sat leaf, none)
-      | .jump clash =>
-
+            (some saved.val) (depth + 1) c)
+        t.branches (fun _ h => h) cache with
+      | (.sat leaf, c) => (.sat leaf, none, c)
+      | (.jump clash, c) =>
         let closed := (closeStep (s := current) clash.property).toSROIQCheckedStep
-        (.unsat (hcurrent ▸ .step closed fun _ h => nomatch h), some clash.val)
-      | .closed proof clashes =>
-        (.unsat (hcurrent ▸ .step step proof), t.clash <|> (t.localRule.bind (·.resolve clashes)))
-  exact (wf.fix run ⟨s, acc⟩ none 1).1
+        (.unsat (hcurrent ▸ .step closed fun _ h => nomatch h), some clash.val, c)
+      | (.closed proof clashes, c) =>
+        let expl := t.clash <|> (t.localRule.bind (·.resolve clashes))
+        let c := match expl with
+          | some e => (e :: c).take 32
+          | none => c
+        (.unsat (hcurrent ▸ .step step proof), expl, c)
+  exact (wf.fix run ⟨s, acc⟩ none 1 []).1
 
 /-- Fuel-free decision procedure for any accessible `SROIQ(D)` search state. -/
 def decideSROIQDAccessible {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
@@ -2799,63 +2814,86 @@ private inductive CachedBranches {rank : Rank} {p : Problem} (s : SROIQState ran
       ∀ env, ¬ s.forest.Realizes i env })
   | closed (refs : ∀ x ∈ xs, SROIQRefutation x) (clashes : List (Option (NodeClash p)))
 
+/-- Unsatisfiable label sets found so far in one search, newest first. -/
+private abbrev ClashCache (p : Problem) := List (NodeClash p)
+
+private def ClashCache.add {p : Problem} (cache : ClashCache p) : Option (NodeClash p) → ClashCache p
+  | some c => (c :: cache).take 32
+  | none => cache
+
 private def collectBranchVerdicts {rank : Rank} {p : Problem} (s : SROIQState rank p) :
     (xs : List (SROIQState rank p)) →
-      (∀ x ∈ xs, Nat → CachedVerdict x × Nat × Option (NodeClash p)) → Nat →
-      CachedBranches s xs × Nat
-  | [], _, fuel => (.closed (fun _ h => (List.not_mem_nil h).elim) [], fuel)
-  | x :: rest, v, fuel =>
-    match v x (List.mem_cons_self ..) fuel with
-    | (.opened f, fuel', _) => (.stopped (some f), fuel')
-    | (.exhausted, fuel', _) => (.stopped none, fuel')
-    | (.unsat ref, fuel', clash) =>
-      if let some jump := clash.bind s.forest.checkNodeClash then (.jump jump, fuel') else
-      match collectBranchVerdicts s rest (fun y hy => v y (List.mem_cons_of_mem _ hy)) fuel' with
-      | (.stopped f, fuel'') => (.stopped f, fuel'')
-      | (.jump jump, fuel'') => (.jump jump, fuel'')
-      | (.closed refs clashes, fuel'') => (.closed (fun y hy =>
+      (∀ x ∈ xs, Nat → ClashCache p → CachedVerdict x × Nat × Option (NodeClash p) × ClashCache p) →
+      Nat → ClashCache p → CachedBranches s xs × Nat × ClashCache p
+  | [], _, fuel, cache => (.closed (fun _ h => (List.not_mem_nil h).elim) [], fuel, cache)
+  | x :: rest, v, fuel, cache =>
+    match v x (List.mem_cons_self ..) fuel cache with
+    | (.opened f, fuel', _, cache') => (.stopped (some f), fuel', cache')
+    | (.exhausted, fuel', _, cache') => (.stopped none, fuel', cache')
+    | (.unsat ref, fuel', clash, cache') =>
+      let cache' := cache'.add clash
+      if let some jump := clash.bind s.forest.checkNodeClash then (.jump jump, fuel', cache') else
+      match collectBranchVerdicts s rest (fun y hy => v y (List.mem_cons_of_mem _ hy)) fuel' cache' with
+      | (.stopped f, fuel'', c) => (.stopped f, fuel'', c)
+      | (.jump jump, fuel'', c) => (.jump jump, fuel'', c)
+      | (.closed refs clashes, fuel'', c) => (.closed (fun y hy =>
         match List.mem_cons.mp hy with
         | .inl h => h ▸ ref
-        | .inr h => refs y h) (clash :: clashes), fuel'')
+        | .inr h => refs y h) (clash :: clashes), fuel'', c)
+
+/-- A cached unsatisfiable label set present at some node of `s`. -/
+private def cachedClash {rank : Rank} {p : Problem} (s : SROIQState rank p) (cache : ClashCache p) :
+    Option { _c : NodeClash p // ∀ (i : Interpretation datatypeMap), p.Models i →
+      ∀ env, ¬ s.forest.Realizes i env } :=
+  cache.findSome? s.forest.checkClashAnywhere
 
 /-- Cached search from `s` with at most `fuel` steps over the whole search tree. The
     problem-level indexes are built once. Refuted branches report a clash explanation, so a
     conflict that does not depend on the latest choice closes the parent without visiting
-    its remaining branches. -/
+    its remaining branches. Explanations are also kept in an unsatisfiability cache: a
+    state where some node holds a cached label set closes at once. -/
 def decideCachedWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (skip : Nat → List Concept → OrientedRole → Concept → Bool) (wf : WellFounded (CachedFollows hsroiqd skip))
     (fuel : Nat) (s : SROIQState rank p) : CachedVerdict s :=
   let forced : {f // f = buildForcedTBoxIndex p} := ⟨buildForcedTBoxIndex p, rfl⟩
   let triggers : {t // t = buildTriggerIndex p} := ⟨buildTriggerIndex p, rfl⟩
   let languages := buildRoleLanguageLookup rank p
-  (wf.fix (C := fun s => Nat → Nat → CachedVerdict s × Nat × Option (NodeClash p))
-      (fun state visit fuel depth =>
+  (wf.fix (C := fun s => Nat → Nat → ClashCache p →
+      CachedVerdict s × Nat × Option (NodeClash p) × ClashCache p)
+      (fun state visit fuel depth cache =>
     match fuel with
-    | 0 => (.exhausted, 0, none)
+    | 0 => (.exhausted, 0, none, cache)
     | fuel + 1 =>
     -- Use the same equality-checked snapshots as exact search. Generations and merges can
     -- otherwise leave long lookup chains even when the live forest has only a few nodes.
     let current := refreshState state depth
     have hcurrent : current = state := refreshState_eq state depth
+    match cachedClash current cache with
+    | some clash =>
+      let closed := (closeStep (s := current) clash.property).toSROIQCheckedStep
+      (.unsat (hcurrent ▸ .step closed fun _ h => nomatch h), fuel, some clash.val, cache)
+    | none =>
     let result : {r // r = solveDataCSP (current.forest.rootDataCSP p)} :=
       ⟨solveDataCSP (current.forest.rootDataCSP p), rfl⟩
     match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages skip with
-    | none => (.opened current.forest.reblock, fuel, none)
+    | none => (.opened current.forest.reblock, fuel, none, cache)
     | some t =>
       let step := t.toSROIQCheckedStep
       have hstep : sroiqStepCached hsroiqd skip current = some step :=
         (sroiqStepWith_eq hsroiqd current result forced triggers languages skip).symm.trans
           (congrArg (Option.map (·.toSROIQCheckedStep)) h)
       match collectBranchVerdicts current step.branches
-          (fun next hn rest => visit next (hcurrent ▸ ⟨step, hstep, hn⟩) rest (depth + 1)) fuel with
-      | (.stopped (some f), fuel') => (.opened f, fuel', none)
-      | (.stopped none, fuel') => (.exhausted, fuel', none)
-      | (.jump clash, fuel') =>
+          (fun next hn rest c => visit next (hcurrent ▸ ⟨step, hstep, hn⟩) rest (depth + 1) c)
+          fuel cache with
+      | (.stopped (some f), fuel', c) => (.opened f, fuel', none, c)
+      | (.stopped none, fuel', c) => (.exhausted, fuel', none, c)
+      | (.jump clash, fuel', c) =>
         let closed := (closeStep (s := current) clash.property).toSROIQCheckedStep
-        (.unsat (hcurrent ▸ .step closed fun _ h => nomatch h), fuel', some clash.val)
-      | (.closed refs clashes, fuel') =>
-        (.unsat (hcurrent ▸ .step step refs), fuel', t.clash <|> (t.localRule.bind (·.resolve clashes))))
-    s fuel 1).1
+        (.unsat (hcurrent ▸ .step closed fun _ h => nomatch h), fuel', some clash.val, c)
+      | (.closed refs clashes, fuel', c) =>
+        let expl := t.clash <|> (t.localRule.bind (·.resolve clashes))
+        (.unsat (hcurrent ▸ .step step refs), fuel', expl, c.add expl))
+    s fuel 1 []).1
 
 #print axioms refreshLookups_eq_indexed
 #print axioms inspectList_eq_shared

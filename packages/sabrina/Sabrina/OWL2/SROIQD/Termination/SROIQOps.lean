@@ -917,6 +917,19 @@ theorem addLabel_realizes {b : BlockedForest} {i : Interpretation datatypeMap}
   { hr with labels := fun y d hd =>
       (addLabel_mem.mp hd).elim (fun ⟨h1, h2⟩ => h1 ▸ h2 ▸ hc) (hr.labels y d) }
 
+/-- An unsatisfiable label set applies at any node: return the first node whose labels
+    contain the premises, with the clash moved to that node. This is the proof-carrying
+    unsatisfiability cache. -/
+def checkClashAnywhere {p : Problem} (b : BlockedForest) (clash : NodeClash p) :
+    Option { _c : NodeClash p // ∀ (i : Interpretation datatypeMap), p.Models i →
+      ∀ env, ¬ b.Realizes i env } :=
+  (List.finRange (b.size + 1)).findSome? fun x =>
+    if h : clash.premises.all (b.labels x).contains then
+      some ⟨{ clash with node := x.val }, fun i hm env hr =>
+        clash.sound i hm (env x) fun c hc => hr.labels x c
+          (List.contains_iff_mem.mp (List.all_eq_true.mp h c hc))⟩
+    else none
+
 /-- A conflict learned deeper in search can close this forest when all its
     premises already hold at one of this forest's nodes. -/
 def checkNodeClash {p : Problem} (b : BlockedForest) (clash : NodeClash p) :
