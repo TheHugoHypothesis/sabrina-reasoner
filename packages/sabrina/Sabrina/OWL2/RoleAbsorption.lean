@@ -160,7 +160,7 @@ def absorbList : Nat → List Axiom → List Axiom
   | k, ax :: rest => ((absorbAxiom? k ax).getD [ax]) ++ absorbList (k + 1) rest
 
 /-- Absorb every eligible definition when no class of `o` uses the reserved prefix. -/
-def absorbOntology (o : Ontology) : Ontology :=
+private def absorbDefinitions (o : Ontology) : Ontology :=
   if o.all (fun ax => !axiomUsesPrefix absorbPrefix ax) then absorbList 0 o else o
 
 /-! ### Satisfiability preservation -/
@@ -375,9 +375,9 @@ theorem absorbList_sat_iff {D : DatatypeMap} :
       exact (absorbStep_sat_iff h hax hfresh).trans tail
 
 /-- Absorption preserves satisfiability. -/
-theorem absorbOntology_sat_iff {D : DatatypeMap} (o : Ontology) :
-    Satisfiable D (absorbOntology o) ↔ Satisfiable D o := by
-  unfold absorbOntology
+private theorem absorbDefinitions_sat_iff {D : DatatypeMap} (o : Ontology) :
+    Satisfiable D (absorbDefinitions o) ↔ Satisfiable D o := by
+  unfold absorbDefinitions
   split
   · rename_i hall
     have hL : ∀ ax ∈ o, axiomUsesPrefix absorbPrefix ax = false := fun ax hax => by
@@ -388,10 +388,10 @@ theorem absorbOntology_sat_iff {D : DatatypeMap} (o : Ontology) :
 
 /-- Absorbing an ontology preserves satisfiability under any added prefix-free axioms, such
     as the witness axiom of a subsumption query. -/
-theorem absorbOntology_append_sat_iff {D : DatatypeMap} (o q : Ontology)
+private theorem absorbDefinitions_append_sat_iff {D : DatatypeMap} (o q : Ontology)
     (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false) :
-    Satisfiable D (absorbOntology o ++ q) ↔ Satisfiable D (o ++ q) := by
-  unfold absorbOntology
+    Satisfiable D (absorbDefinitions o ++ q) ↔ Satisfiable D (o ++ q) := by
+  unfold absorbDefinitions
   split
   · rename_i hall
     have hL : ∀ ax ∈ o, axiomUsesPrefix absorbPrefix ax = false := fun ax hax => by
@@ -399,6 +399,111 @@ theorem absorbOntology_append_sat_iff {D : DatatypeMap} (o q : Ontology)
       simpa using this
     exact absorbList_sat_iff (D := D) 0 o q hL hq
   · exact Iff.rfl
+
+/-- Distribute union antecedents without introducing fresh names. -/
+private def splitUnionInclusion (sub sup : ClassExpr) : List Axiom :=
+  match sub with
+  | .union a b => splitUnionInclusion a sup ++ splitUnionInclusion b sup
+  | _ => [.subClassOf sub sup]
+
+private theorem satisfies_append_iff {D : DatatypeMap} (i : Interpretation D) (o q : Ontology) :
+    satisfies i (o ++ q) ↔ satisfies i o ∧ satisfies i q := by
+  simp only [satisfies, List.mem_append]
+  exact ⟨fun h => ⟨fun a ha => h a (.inl ha), fun a ha => h a (.inr ha)⟩,
+    fun ⟨h₁, h₂⟩ a ha => ha.elim (h₁ a) (h₂ a)⟩
+
+private theorem satisfies_singleton_iff {D : DatatypeMap} (i : Interpretation D) (ax : Axiom) :
+    satisfies i [ax] ↔ axiomHolds i ax := by
+  simp [satisfies]
+
+private theorem splitUnionInclusion_holds {D : DatatypeMap} (i : Interpretation D)
+    (sub sup : ClassExpr) :
+    satisfies i (splitUnionInclusion sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
+  induction sub <;> try exact satisfies_singleton_iff _ _
+  case union a b ha hb =>
+    rw [splitUnionInclusion, satisfies_append_iff, ha, hb]
+    change ((∀ x, classHolds i x a → classHolds i x sup) ∧
+        (∀ x, classHolds i x b → classHolds i x sup)) ↔
+        ∀ x, classHolds i x a ∨ classHolds i x b → classHolds i x sup
+    exact ⟨fun ⟨h₁, h₂⟩ x h => h.elim (h₁ x) (h₂ x),
+      fun h => ⟨fun x hx => h x (.inl hx), fun x hx => h x (.inr hx)⟩⟩
+
+private theorem equivalentPair_holds {D : DatatypeMap} (i : Interpretation D) (a b : ClassExpr) :
+    axiomHolds i (.equivalentClasses [a, b]) ↔
+      axiomHolds i (.subClassOf a b) ∧ axiomHolds i (.subClassOf b a) := by
+  constructor
+  · intro h
+    exact ⟨fun x => (h _ (by simp) _ (by simp) x).mp,
+      fun x => (h _ (by simp) _ (by simp) x).mpr⟩
+  · rintro ⟨hab, hba⟩ c hc e he x
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hc he
+    rcases hc with rfl | rfl <;> rcases he with rfl | rfl
+    · rfl
+    · exact ⟨hab x, hba x⟩
+    · exact ⟨hba x, hab x⟩
+    · rfl
+
+private theorem converseRange_holds {D : DatatypeMap} (i : Interpretation D)
+    (r : ObjectProperty) (c : ClassExpr) :
+    axiomHolds i (.objectPropertyRange r.converse c) ↔ axiomHolds i (.objectPropertyDomain r c) := by
+  exact ⟨fun h x y hxy => h y x ((objectHolds_converse i r y x).mpr hxy),
+    fun h x y hxy => h y x ((objectHolds_converse i r x y).mp hxy)⟩
+
+private def rewriteExactInclusions : Axiom → List Axiom
+  | .subClassOf a b => splitUnionInclusion a b
+  | .equivalentClasses [.union a b, c] =>
+    splitUnionInclusion (.union a b) c ++ splitUnionInclusion c (.union a b)
+  | .equivalentClasses [a, .union b c] =>
+    splitUnionInclusion a (.union b c) ++ splitUnionInclusion (.union b c) a
+  | .objectPropertyDomain r c => [.objectPropertyRange r.converse c]
+  | ax => [ax]
+
+private theorem rewriteExactInclusions_holds {D : DatatypeMap} (i : Interpretation D) (ax : Axiom) :
+    satisfies i (rewriteExactInclusions ax) ↔ axiomHolds i ax := by
+  unfold rewriteExactInclusions
+  split
+  · exact splitUnionInclusion_holds _ _ _
+  · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
+  · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
+  · exact (satisfies_singleton_iff _ _).trans (converseRange_holds _ _ _)
+  · exact satisfies_singleton_iff _ _
+
+private theorem satisfies_exactInclusions {D : DatatypeMap} (i : Interpretation D) (o : Ontology) :
+    satisfies i (o.flatMap rewriteExactInclusions) ↔ satisfies i o := by
+  constructor
+  · intro h a ha
+    apply (rewriteExactInclusions_holds i a).mp
+    intro b hb
+    exact h _ (List.mem_flatMap.mpr ⟨a, ha, hb⟩)
+  · intro h b hb
+    obtain ⟨a, ha, hab⟩ := List.mem_flatMap.mp hb
+    exact (rewriteExactInclusions_holds i a).mpr (h _ ha) _ hab
+
+private theorem exactInclusions_append_sat_iff {D : DatatypeMap} (o q : Ontology) :
+    Satisfiable D (o.flatMap rewriteExactInclusions ++ q) ↔ Satisfiable D (o ++ q) := by
+  unfold Satisfiable models
+  apply exists_congr
+  intro i
+  apply exists_congr
+  intro assign
+  rw [satisfies_append_iff, satisfies_append_iff, satisfies_exactInclusions]
+
+/-- Absorb definitions and replace union antecedents and domains by model-equivalent axioms. -/
+def absorbOntology (o : Ontology) : Ontology :=
+  (absorbDefinitions o).flatMap rewriteExactInclusions
+
+/-- Both absorption passes preserve satisfiability. -/
+theorem absorbOntology_sat_iff {D : DatatypeMap} (o : Ontology) :
+    Satisfiable D (absorbOntology o) ↔ Satisfiable D o := by
+  have h : Satisfiable D (absorbOntology o) ↔ Satisfiable D (absorbDefinitions o) := by
+    simpa [absorbOntology] using exactInclusions_append_sat_iff (D := D) (absorbDefinitions o) []
+  exact h.trans (absorbDefinitions_sat_iff o)
+
+/-- Both passes preserve satisfiability under added prefix-free query axioms. -/
+theorem absorbOntology_append_sat_iff {D : DatatypeMap} (o q : Ontology)
+    (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false) :
+    Satisfiable D (absorbOntology o ++ q) ↔ Satisfiable D (o ++ q) :=
+  (exactInclusions_append_sat_iff (absorbDefinitions o) q).trans (absorbDefinitions_append_sat_iff o q hq)
 
 #print axioms absorbOntology_sat_iff
 #print axioms absorbOntology_append_sat_iff
