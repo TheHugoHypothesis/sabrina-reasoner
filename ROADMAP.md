@@ -52,6 +52,9 @@ Known-unclassified ontologies from the 16-worker corpus run and modern additions
 - **`pato.owl`** (21 MB): hung ≥45 s, killed. **`foodon.owl`** (41 MB): hung ≥90 s, killed. **`envo-base.owl`** (7.3 MB): hung ≥45 s, killed.
 - **`qudt-owl.ttl`** (19 MB): parse-rejected (`UNSUPPORTED`) — literal individual.
 
+- **Never run:** `chebi-lite.owl` (183 MB), `go-plus.owl` (237 MB), `mondo-base.owl` (240 MB) — large-size cases, never classified, not in scope for the clean subset.
+- **Never run:** `zfa.owl` (7.4 MB) and `zfs.owl` (7.4 MB) — both classify (ZFA/ZFS), but the ZFS copy is byte-identical to ZFA and kept only as-is.
+
 The clean subset that **does** classify (BFO, ZFA/ZFS, cl-base, doid-base, go-basic, hp-base) is unaffected by P1/P2/P3 and by the threshold bail.
 
 ### Regression — broken example files after L–O (2026-11-29)
