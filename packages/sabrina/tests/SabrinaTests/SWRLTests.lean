@@ -2,6 +2,7 @@ import Lean.Data.Json
 import Sabrina.OWL2.SWRL
 import Sabrina.OWL2.SWRLBuiltins
 import Sabrina.OWL2.SWRLReduction
+import Sabrina.OWL2.SWRLValueBounds
 import Sabrina.OWL2.FunctionalSyntax
 import Sabrina.OWL2.RDF.OWLMapping
 import Sabrina.OWL2.Materialize
@@ -22,6 +23,15 @@ namespace SabrinaTests.SWRLTests
 
 open Lean Sabrina.OWL2 Sabrina.OWL2.SWRL Sabrina.OWL2.FunctionalSyntax
 open Sabrina.OWL2.RDF.OWLMapping Sabrina.OWL2.Materialize Sabrina.CLI
+
+-- Fixed literals, duplicate values, and large gaps on either side of a successor pair.
+#guard ([0, 1, 100000, 100001, 100001, 200000] : List Nat).map
+    (ValueBounds.compact 1 [0, 1, 100000, 100001, 100001, 200000]) ==
+  [0, 1, 3, 4, 4, 6]
+
+-- Adjacency across the fixed prefix survives even when the successor is absent from the slots.
+#guard ValueBounds.compact 5 [5, 500] 6 == 6 &&
+  ValueBounds.compact 5 [5, 500] 500 == 7
 
 private def ex (s : String) : IRI := "http://example.org/swrl#" ++ s
 private def vIRI (s : String) : IRI := "urn:swrl:var#" ++ s

@@ -989,6 +989,39 @@ def realBuiltinSem : BuiltinSemantics realDatatypeMap :=
     else
       ∃ vs : List Value, xs = vs.map (fun v => i.embedValue (.inl v)) ∧ evalBuiltinRel b vs = true
 
+/-- On natural number inputs, the real-map semantics of `add(out, x, 1)`
+    determines the output, even if `out` initially ranges over all data values. -/
+theorem realBuiltinSem_add_nat_succ_iff (i : Interpretation realDatatypeMap)
+    (out : i.Data) (x : Nat) :
+    realBuiltinSem i (swrlb "add")
+      [out, i.embedValue (.inl (.number (Rat.ofInt x))), i.embedValue (.inl (.number 1))] ↔
+    out = i.embedValue (.inl (.number (Rat.ofInt (x + 1 : Nat)))) := by
+  let input := Value.number (Rat.ofInt x)
+  let one := Value.number 1
+  let result := Value.number (Rat.ofInt (x + 1 : Nat))
+  have hsum : Rat.ofInt x + 1 = Rat.ofInt (x + 1 : Nat) := by
+    apply Rat.ext <;> simp [Rat.ofInt, Rat.add_def]
+  have eval (v : Value) : evalBuiltinRel (swrlb "add") [v, input, one] = true ↔
+      result = v := by
+    change (some (.number (Rat.ofInt x + 1)) == some v) = true ↔ result = v
+    rw [hsum]
+    simp [result]
+  change (∃ vs : List Value, [out, i.embedValue (.inl input), i.embedValue (.inl one)] =
+      vs.map (fun v => i.embedValue (.inl v)) ∧ evalBuiltinRel (swrlb "add") vs = true) ↔ _
+  constructor
+  · rintro ⟨_ | ⟨v, vs⟩, he, hr⟩
+    · cases he
+    have ⟨hv, htail⟩ := List.cons.inj he
+    let embed := fun v : Value => i.embedValue (.inl v)
+    change [input, one].map embed = vs.map embed at htail
+    have hinj : ∀ a b, embed a = embed b → a = b := fun _ _ h =>
+      Sum.inl.inj (i.embedValue_injective h)
+    have hs := (List.map_inj_right hinj).mp htail
+    subst vs
+    simpa only [← (eval v).mp hr] using hv
+  · intro h
+    exact ⟨[result, input, one], by simp [h, result], (eval result).mpr rfl⟩
+
 theorem realBuiltinSem_classes_irrel (i : Interpretation realDatatypeMap)
     (cls : IRI → i.Object → Prop) (hT : ∀ x, cls thing x) (hN : ∀ x, ¬ cls nothing x)
     (b : IRI) (vs : List i.Data) :
@@ -1202,6 +1235,7 @@ theorem builtinToDataRange_real_iff (i : Interpretation realDatatypeMap)
 
 #print axioms builtinToDataRange_real_iff
 #print axioms evalBuiltinRel_of_output
+#print axioms realBuiltinSem_add_nat_succ_iff
 #print axioms builtinToDataRange_equal_iff
 #print axioms builtinToDataRange_notEqual_iff
 

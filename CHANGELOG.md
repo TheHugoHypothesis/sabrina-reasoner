@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Lean proofs for a finite SWRL arithmetic value bound. Compressing natural number slots preserves equality, order, and the exact semantics of `swrlb:add(out, x, 1)`. Functional named data edges admit one optional slot per name and property.
+
 ### Fixed
 
 - Preflight recursive SWRL value generation without enumerating individuals or encoding OWL axioms. Candidate budget exhaustion returns UNSUPPORTED quickly, and feedback chains that stabilize within the budget still use normal grounding.

@@ -35,6 +35,7 @@ HEADLINE_MODULES = [
     "Sabrina.OWL2.SWRL",
     "Sabrina.OWL2.SWRLBuiltins",
     "Sabrina.OWL2.SWRLReduction",
+    "Sabrina.OWL2.SWRLValueBounds",
 ]
 
 HEADLINE_THEOREMS = [
@@ -128,6 +129,10 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.SWRL.atomHolds_ground_irrel",
     "Sabrina.OWL2.SWRL.satisfiesDLSafeRule_ground_instance",
     "Sabrina.OWL2.SWRL.evalBuiltinRel_of_output",
+    "Sabrina.OWL2.SWRL.realBuiltinSem_add_nat_succ_iff",
+    "Sabrina.OWL2.SWRL.ValueBounds.compact_preserves_add_one",
+    "Sabrina.OWL2.SWRL.ValueBounds.finite_slots",
+    "Sabrina.OWL2.SWRL.ValueBounds.functional_named_slots",
     "Sabrina.OWL2.SWRL.builtinToDataRange_equal_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_notEqual_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_real_iff",
