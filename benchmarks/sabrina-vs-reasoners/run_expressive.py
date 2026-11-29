@@ -125,7 +125,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("manifest", "baseline", "candidate", "out-dir"):
         parser.add_argument(f"--{key}", type=Path, required=True)
-    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--profile-pairs", action="store_true")
     args = parser.parse_args()

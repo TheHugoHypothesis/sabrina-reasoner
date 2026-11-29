@@ -4564,15 +4564,60 @@ private def flattenConjExpr : ClassExpr → List ClassExpr
   | .named c => if c == thing then [] else [.named c]
   | e => [e]
 
+/-- Append a private copy of the subtree below `root` to depth `depth`. Each copy keeps
+    its original's classes. Edges from a copy at the depth limit go to the original
+    shared nodes. Returns the extended model and the index of the copied root. The
+    result is untrusted like every repair input. -/
+def addPrivateTree (m0 : CBCanonicalModel) (root depth : Nat)
+    (labelsOf : Nat → Option (Std.HashSet IRI) := fun _ => none) :
+    CBCanonicalModel × Nat := Id.run do
+  let copyLabels (u : Nat) : Std.HashSet IRI := (labelsOf u).getD m0.nodeClasses[u]!
+  let mut nc := m0.nodeClasses
+  let mut oa := m0.outAdj
+  let mut ia := m0.inAdj
+  let addEdge := fun (p : IRI) (u v : Nat)
+      (oa ia : Array (Std.HashMap IRI (Array Nat))) =>
+    (oa.modify u fun mp => mp.insert p ((mp.getD p #[]).push v),
+     ia.modify v fun mp => mp.insert p ((mp.getD p #[]).push u))
+  let newRoot := nc.size
+  nc := nc.push (copyLabels root)
+  oa := oa.push {}
+  ia := ia.push {}
+  -- (copy, original, remaining depth)
+  let mut queue : Array (Nat × Nat × Nat) := #[(newRoot, root, depth)]
+  let mut head := 0
+  while head < queue.size && nc.size < m0.numNodes + 4096 do
+    let (copy, orig, d) := queue[head]!
+    head := head + 1
+    for (p, ys) in (m0.outAdj[orig]!).toList do
+      for y in ys do
+        if d > 0 && y != orig then
+          let fresh := nc.size
+          nc := nc.push (copyLabels y)
+          oa := oa.push {}
+          ia := ia.push {}
+          (oa, ia) := addEdge p copy fresh oa ia
+          queue := queue.push (fresh, y, d - 1)
+        else
+          (oa, ia) := addEdge p copy (if y == orig then copy else y) oa ia
+  return ({ m0 with numNodes := nc.size, nodeClasses := nc, outAdj := oa, inAdj := ia }, newRoot)
+
 /-- Untrusted post-pass repair on a `CBCanonicalModel` for nearly-Horn ontologies with
     multi-way positive unions (`owl:unionOf`), qualified cardinality restrictions
     (`ObjectMinCardinality n` / `ObjectExactCardinality n`), and complex `EquivalentClasses`
     definitions. All resulting models are independently kernel-verified by `checkCBCanonicalModel`,
     `checkCBDisjointPartialModel`, or `checkCBPartialModel`. -/
-private def repairCBCanonicalModel (o : Ontology)
+def repairCBCanonicalModel (o : Ontology)
     (subs : List (IRI × IRI)) (m0 : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
-    (preferAlt : Bool := false) : CBCanonicalModel × Std.HashMap IRI Nat := Id.run do
+    (preferAlt : Bool := false) (avoid : Std.HashMap Nat (Std.HashSet IRI) := {})
+    (privateFrom : Nat := 0) :
+    CBCanonicalModel × Std.HashMap IRI Nat := Id.run do
   if m0.numNodes == 0 then return (m0, wmap)
+  -- `avoid` maps a node to classes the repair should keep off it, so the repaired model
+  -- can still separate them from that node's classes. Derived restrictions spread only to
+  -- nodes numbered `privateFrom` or above (a private subtree), leaving shared nodes to the
+  -- ordinary repair. Choices that break a restriction are skipped; validity is decided by
+  -- the model checker as usual.
   let mut supMap : Std.HashMap IRI (Array IRI) := {}
   for (a, b) in subs do
     supMap := supMap.insert a ((supMap.getD a #[]).push b)
@@ -4804,8 +4849,68 @@ private def repairCBCanonicalModel (o : Ontology)
     return { numNodes := numNodes, nodeClasses := nc, outAdj := oaS, inAdj := iaS,
              clsNodes := clsNodes, roleOutNodes := roleOutNodes, roleInNodes := roleInNodes }
 
+  -- Named universal obligations `x ⊑ ∀p.t`, used when witness edges are copied.
+  let mut allObls : Std.HashMap IRI (Array (IRI × IRI)) := {}
+  for ax in o do
+    match ax with
+    | .subClassOf (.named x) (.objectAll (.named p) (.named t)) =>
+      allObls := allObls.insert x ((allObls.getD x #[]).push (p, t))
+    | _ => pure ()
   let setsCompat (s1 s2 : Std.HashSet IRI) : Bool :=
     s1.all fun c => !(disjMap.getD c {}).any fun d => s2.contains d
+
+  -- Node-level forbidden classes derived from `avoid`. A node holding `x` must not hold
+  -- `avoid[x]`. A forbidden `f ≡ D₁ ⊓ … ⊓ ∃R.E ⊓ …` whose named conjuncts already hold
+  -- at `u` forbids `E` on the `R`-successors of `u` (the first existential is chosen),
+  -- and a forbidden covering union forbids each named disjunct.
+  let mut eqDefMap : Std.HashMap IRI ClassExpr := {}
+  for (x, rhs) in eqDefs do
+    if !eqDefMap.contains x then eqDefMap := eqDefMap.insert x rhs
+  let computeForbid (nc : Array (Std.HashSet IRI))
+      (oa ia : Array (Std.HashMap IRI (Array Nat))) : Array (Std.HashSet IRI) := Id.run do
+    let n := nc.size
+    let mut forbid : Array (Std.HashSet IRI) := Array.replicate n {}
+    if avoid.isEmpty then return forbid
+    let mut work : Array Nat := #[]
+    for (u, bad) in avoid.toList do
+      if u < n then
+        forbid := forbid.modify u fun s => bad.fold (·.insert ·) s
+        work := work.push u
+    let mut steps := 0
+    while !work.isEmpty && steps < 200000 do
+      let u := work.back!
+      work := work.pop
+      steps := steps + 1
+      for f in forbid[u]! do
+        match eqDefMap[f]? with
+        | none => pure ()
+        | some rhs =>
+          let ds := (flattenUnionExpr rhs).filterMap fun | .named d => some d | _ => none
+          if ds.length ≥ 2 then
+            for d in ds do
+              if !(forbid[u]!).contains d then
+                forbid := forbid.modify u (·.insert d)
+                work := work.push u
+          else
+            let parts := flattenConjExpr rhs
+            let named := parts.filterMap fun | .named d => some d | _ => none
+            let exist? := parts.findSome? fun
+              | .objectSome r (.named e) => some (r, e)
+              | _ => none
+            if named.all (nc[u]!).contains then
+              if let some (r, e) := exist? then
+                let succ : Array Nat := match r with
+                  | .named p => (oa[u]!).getD p #[]
+                  | .inverse p => (ia[u]!).getD p #[]
+                for v in succ do
+                  if v < n && v ≥ privateFrom && !(forbid[v]!).contains e then
+                    forbid := forbid.modify v (·.insert e)
+                    work := work.push v
+    return forbid
+  let hitsForbid (forbid : Array (Std.HashSet IRI)) (u : Nat) (nc : Std.HashSet IRI) : Bool :=
+    match forbid[u]? with
+    | some bad => bad.any nc.contains
+    | none => false
 
   let maxNodes := m0.numNodes + 8000
   let mut m := m0
@@ -4926,21 +5031,47 @@ private def repairCBCanonicalModel (o : Ontology)
 
     -- (C) Forward EquivalentClasses closure (copying witness outgoing edges for newly inferred classes)
     let mut eqChanged := false
+    let forbid := computeForbid nodeClasses outAdj inAdj
     for (a, rhs) in eqDefs do
       match candidateNodes? m rhs with
       | some cands =>
         for u in cands do
           if !(nodeClasses[u]!).contains a then
-            if evalClassExpr m u rhs == some true then
-              let mut nc1 := (nodeClasses[u]!).insert a
-              for s in supMap.getD a #[] do
-                if s != thing && s != nothing then nc1 := nc1.insert s
+            let mut nc1 := (nodeClasses[u]!).insert a
+            for s in supMap.getD a #[] do
+              if s != thing && s != nothing then nc1 := nc1.insert s
+            let added := nc1.toList.filter fun c => !(nodeClasses[u]!).contains c
+            let disjointAdd := added.any fun c => (disjMap.getD c {}).any nc1.contains
+            if evalClassExpr m u rhs == some true && !disjointAdd &&
+                (avoid.isEmpty || !hitsForbid forbid u (added.foldl (·.insert ·) {})) then
               nodeClasses := nodeClasses.set! u nc1
               if let some w := wmap[a]? then
+                let ncu := nodeClasses[u]!
+                let obls := ncu.fold (fun (acc : Array (IRI × IRI)) x => acc ++ allObls.getD x #[]) #[]
                 for (p, ys) in (m0.outAdj[w]!).toList do
+                  let need := (obls.filter (·.1 == p)).map (·.2)
                   for y in ys do
-                    (edgeSet, roleEdgeCnt, cappedRoles, outAdj, inAdj, activeOut, activeIn) :=
-                      addEdge p u y edgeSet roleEdgeCnt cappedRoles outAdj inAdj activeOut activeIn
+                    let missing := need.filter fun t => !(nodeClasses[y]!).contains t
+                    if missing.isEmpty || nodeClasses.size ≥ maxNodes then
+                      (edgeSet, roleEdgeCnt, cappedRoles, outAdj, inAdj, activeOut, activeIn) :=
+                        addEdge p u y edgeSet roleEdgeCnt cappedRoles outAdj inAdj activeOut activeIn
+                    else
+                      -- A private successor that also satisfies the universal obligations of u.
+                      let mut ncy := nodeClasses[y]!
+                      for t in missing do
+                        ncy := ncy.insert t
+                        for s in supMap.getD t #[] do
+                          if s != thing && s != nothing then ncy := ncy.insert s
+                      let fresh := nodeClasses.size
+                      nodeClasses := nodeClasses.push ncy
+                      outAdj := outAdj.push {}
+                      inAdj := inAdj.push {}
+                      for (q, zs) in (m0.outAdj[y]!).toList do
+                        for z in zs do
+                          (edgeSet, roleEdgeCnt, cappedRoles, outAdj, inAdj, activeOut, activeIn) :=
+                            addEdge q fresh (if z == y then fresh else z) edgeSet roleEdgeCnt cappedRoles outAdj inAdj activeOut activeIn
+                      (edgeSet, roleEdgeCnt, cappedRoles, outAdj, inAdj, activeOut, activeIn) :=
+                        addEdge p u fresh edgeSet roleEdgeCnt cappedRoles outAdj inAdj activeOut activeIn
               eqChanged := true
               anyChanged := true
               edgesDirty := true
@@ -4965,7 +5096,14 @@ private def repairCBCanonicalModel (o : Ontology)
             for d in names do
               if isCompat d then
                 compatCands := compatCands.push (outDegOf d, d)
-            let sortedCands := compatCands.qsort fun a b => a.1 < b.1
+            -- Only labels the choice would add matter; existing labels stay either way.
+            let withSups (d : IRI) : Std.HashSet IRI := Id.run do
+              let mut s : Std.HashSet IRI := if nc.contains d then {} else ({} : Std.HashSet IRI).insert d
+              for x in supMap.getD d #[] do
+                if !nc.contains x then s := s.insert x
+              return s
+            let sortedCands := (compatCands.qsort fun a b => a.1 < b.1).filter fun (_, d) =>
+              avoid.isEmpty || !hitsForbid forbid u (withSups d)
             let bestD? : Option IRI :=
               if preferAlt && sortedCands.size ≥ 2 then some sortedCands[1]!.2
               else sortedCands[0]?.map Prod.snd
@@ -4975,10 +5113,32 @@ private def repairCBCanonicalModel (o : Ontology)
                 if s != thing && s != nothing then nc1 := nc1.insert s
               nodeClasses := nodeClasses.set! u nc1
               if let some w := wmap[d]? then
+                let ncu := nodeClasses[u]!
+                let obls := ncu.fold (fun (acc : Array (IRI × IRI)) x => acc ++ allObls.getD x #[]) #[]
                 for (p, ys) in (m0.outAdj[w]!).toList do
+                  let need := (obls.filter (·.1 == p)).map (·.2)
                   for y in ys do
-                    (edgeSet, roleEdgeCnt, cappedRoles, outAdj, inAdj, activeOut, activeIn) :=
-                      addEdge p u y edgeSet roleEdgeCnt cappedRoles outAdj inAdj activeOut activeIn
+                    let missing := need.filter fun t => !(nodeClasses[y]!).contains t
+                    if missing.isEmpty || nodeClasses.size ≥ maxNodes then
+                      (edgeSet, roleEdgeCnt, cappedRoles, outAdj, inAdj, activeOut, activeIn) :=
+                        addEdge p u y edgeSet roleEdgeCnt cappedRoles outAdj inAdj activeOut activeIn
+                    else
+                      -- A private successor that also satisfies the universal obligations of u.
+                      let mut ncy := nodeClasses[y]!
+                      for t in missing do
+                        ncy := ncy.insert t
+                        for s in supMap.getD t #[] do
+                          if s != thing && s != nothing then ncy := ncy.insert s
+                      let fresh := nodeClasses.size
+                      nodeClasses := nodeClasses.push ncy
+                      outAdj := outAdj.push {}
+                      inAdj := inAdj.push {}
+                      for (q, zs) in (m0.outAdj[y]!).toList do
+                        for z in zs do
+                          (edgeSet, roleEdgeCnt, cappedRoles, outAdj, inAdj, activeOut, activeIn) :=
+                            addEdge q fresh (if z == y then fresh else z) edgeSet roleEdgeCnt cappedRoles outAdj inAdj activeOut activeIn
+                      (edgeSet, roleEdgeCnt, cappedRoles, outAdj, inAdj, activeOut, activeIn) :=
+                        addEdge p u fresh edgeSet roleEdgeCnt cappedRoles outAdj inAdj activeOut activeIn
               anyChanged := true
               edgesDirty := true
 
@@ -5002,7 +5162,7 @@ private def repairCBCanonicalModel (o : Ontology)
        (verified by `checkCBDisjointPartialModel`, keeping ABox assertions, `ObjectOneOf`,
        `ObjectHasValue`, `HasKey`, and datatype axioms intact at zero cost!).
     3. Otherwise, falls back to standalone ⊥-locality `checkCBPartialModel`. -/
-private def harvestVerifiedCBModel (o : Ontology) (idx : FastLocality.LocalityIndex)
+def harvestVerifiedCBModel (o : Ontology) (idx : FastLocality.LocalityIndex)
     (namedClasses : List IRI) (namedClassSet : Std.HashSet IRI)
     (m : CBCanonicalModel) (witnessNode : Std.HashMap IRI Nat) (numWorkers : Nat) :
     List (IRI × List IRI) :=

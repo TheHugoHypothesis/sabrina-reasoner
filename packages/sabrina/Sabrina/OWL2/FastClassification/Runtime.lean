@@ -2,6 +2,7 @@ import Sabrina.OWL2.FastClassification.EL
 import Sabrina.OWL2.FastCB
 import Sabrina.OWL2.FastLocality
 import Sabrina.OWL2.SROIQD.Termination.ForestFold
+import Sabrina.OWL2.FastCB.NegRefute
 import Lean.Data.Json
 import Lean.Util.Profile
 
@@ -1041,6 +1042,30 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       (sweepKPSatParallel numWorkers
           (queryKPSat idx o namedClassSet initModel? tctx?) satOrder stSeeded).bind fun st1 =>
         let cands := collectKPCandidates namedClasses st1
+        -- Refute residual candidates with checked models of a Horn encoding of `a ⊓ ¬b`
+        -- before any exact pair query. One saturation serves all candidates of one `a`.
+        let groups : List (IRI × List IRI) := Id.run do
+          let mut byLhs : Std.HashMap IRI (Array IRI) := {}
+          let mut order : Array IRI := #[]
+          for (a, b) in cands do
+            if !byLhs.contains a then order := order.push a
+            byLhs := byLhs.insert a ((byLhs.getD a #[]).push b)
+          return order.toList.map fun a => (a, (byLhs.getD a #[]).toList)
+        let supsOf := fun (c : IRI) => st1.knownSups.getD c {}
+        -- Skip pairs that left-module locality already refutes.
+        let groups := groups.filterMap fun (a, bs) =>
+          let (_, leftSig) := extractBotModuleWithIndex idx o (exprSig (.named a))
+          match bs.filter (!refutedByLeftModule st1.satSet leftSig a ·) with
+          | [] => none
+          | bs' => some (a, bs')
+        let negResults := mapIndependent numWorkers
+          (fun (g : (IRI × List IRI) × Nat) =>
+            FastCB.negRefuteBatch o idx supsOf (g.2 + 1) (g.1.2.map (g.1.1, ·))) groups.zipIdx
+        let st1 := negResults.foldl (fun st (entries, _) => st.mergeSummary entries) st1
+        let st1 := if profilePairs then
+            dbgTrace s!"sabrina-neg-refute {groups.length} {cands.length} {(negResults.map (·.2.length)).sum}"
+              fun _ => st1
+          else st1
         let finish := fun _ : Unit =>
           (verifyKPPairsParallel numWorkers
               (fun pairs => prepareKPSubQuery idx o namedClassSet initModel? tctx? st1.satSet pairs profilePairs)
