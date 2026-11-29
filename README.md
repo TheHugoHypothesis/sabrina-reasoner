@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="images/logo.webp" alt="SABRINA" width="680">
+  <img src="images/logo-dark.webp" alt="SABRINA" width="680">
 </p>
 
 # SABRINA
@@ -14,7 +14,7 @@ SABRINA proves its decision procedure sound and complete for admitted inputs und
 
 - **OWL 2 DL & datatypes:** all 16 class constructors, TBox/RBox/ABox reasoning, regular and dependency-acyclic role hierarchies, 33 XML Schema and OWL datatypes (Unicode 17.0.0 XSD 1.1 regular expressions, Exclusive XML Canonicalization), and strict W3C §5.8.1-§5.8.2 / §11.2 validation (`--strict-owl2dl`).
 - **DL-Safe SWRL:** Functional-Style Syntax, Turtle, and RDF/XML rules, roll-up and partial/CEGAR grounding, multi-rule concrete fixpoint chaining, and `swrlb:*` built-ins.
-- **Reasoning services & formats:** OWL 2 Functional-Style Syntax, RDF/XML 1.1, Turtle 1.1, OASIS XML import catalogs, parallel $\mathcal{EL}^{++}$ classification (`--classify`), ABox realization, inferred-ontology materialization (`--materialize` to `.ofn`, `.ttl`, `.owl`), parallel minimal justifications (`--explain`), hash-indexed ⊥-locality extraction, and incremental sessions (`sabrina-session`).
+- **Reasoning services & formats:** OWL 2 Functional-Style Syntax, RDF/XML 1.1, Turtle 1.1, OASIS XML import catalogs, parallel EL++ classification (`--classify`), ABox realization, inferred-ontology materialization (`--materialize` to `.ofn`, `.ttl`, `.owl`), parallel minimal justifications (`--explain`), hash-indexed ⊥-locality extraction, and incremental sessions (`sabrina-session`).
 
 The formalization also characterizes which role hierarchies the compiler can rank and reduces context-free grammar intersection emptiness to satisfiability under the literal pairwise reading of OWL 2 sections 11.1 and 11.2.
 
@@ -44,9 +44,9 @@ Use `--workers` (not the default) for large inputs; the clean subset (BFO, cl-ba
 
 SABRINA is a kernel-verified pipeline with three escalating engines, chosen by the shape of the input:
 
-- **EL++ fast path.** Pure $\mathcal{EL}^{++}$ ontologies take a parallel, integer-interned, kernel-verified classifier (SNOMED CT scale, 100k-350k classes). It works in one model pass, and only falls back to a single-pass classifier when the ontology uses built-in top/bottom object properties.
-- **Consequence-based Horn-SHIQ / Horn-SHI path.** General TBoxes are first extracted into an integer-interned Horn $\mathcal{SHIQ}$/$\mathcal{SHI}$ fragment and normalized. The kernel verifies each saturation certificate against the extractor before anything is accepted. A canonical finite model is built, repaired, and kernel-checked; once it passes, its root refutes every class it lacks, and pair-level rechecks reuse the same cached world.
-- **Verified-model seeding + exact SROIQ(D) tableau fallback.** For non-EL inputs, the pipeline proposes a finite $\mathcal{SROIQ}(\mathcal{D})$ model (only when the fragment is standard and the role IRI is not composite), kernel-verifies it with `checkModel`, and seeds the search with it before any pair is queried. Residual pairs then run through a parallel, consequence-based sweep (sat sweep) with per-module countermodel harvesting - pairs that a verified model already refutes are closed in O(1). The remaining pairs are refuted by a Horn-encoding model of `a ⊓ ¬b` (batched per left-hand class), and only pairs that still stand reach the exact tableau - staged finite-first, then full.
+- **EL++ fast path.** Pure EL++ ontologies take a parallel, integer-interned, kernel-verified classifier (SNOMED CT scale, 100k-350k classes). It works in one model pass, and only falls back to a single-pass classifier when the ontology uses built-in top/bottom object properties.
+- **Consequence-based Horn-SHIQ / Horn-SHI path.** General TBoxes are first extracted into an integer-interned Horn SHIQ/SHI fragment and normalized. The kernel verifies each saturation certificate against the extractor before anything is accepted. A canonical finite model is built, repaired, and kernel-checked; once it passes, its root refutes every class it lacks, and pair-level rechecks reuse the same cached world.
+- **Verified-model seeding + exact SROIQ(D) tableau fallback.** For non-EL inputs, the pipeline proposes a finite SROIQ(D) model (only when the fragment is standard and the role IRI is not composite), kernel-verifies it with `checkModel`, and seeds the search with it before any pair is queried. Residual pairs then run through a parallel, consequence-based sweep (sat sweep) with per-module countermodel harvesting - pairs that a verified model already refutes are closed in O(1). The remaining pairs are refuted by a Horn-encoding model of `a ⊓ ¬b` (batched per left-hand class), and only pairs that still stand reach the exact tableau - staged finite-first, then full.
 
 Conceptually, the pieces that keep the proof kernel-valid at the model level:
 
