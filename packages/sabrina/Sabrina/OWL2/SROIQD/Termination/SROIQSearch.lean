@@ -2220,35 +2220,54 @@ private def solveRootData (problem : DataCSP) (memo : Option RootDataMemo) :
 
 private def refreshLookups (forest : BlockedForest) : BlockedForest := forest
 
+private def snapshotLookup {n : Nat} {α : Type} (get : Fin n → α) :
+    { lookup : Fin n → α // lookup = get } :=
+  let table := Vector.ofFn get
+  ⟨fun x => table[x.val], funext fun x => Vector.getElem_ofFn x.isLt⟩
+
+private theorem snapshotLookup_eq {n : Nat} {α : Type} (get : Fin n → α) :
+    snapshotLookup get = ⟨get, rfl⟩ :=
+  Subtype.ext (snapshotLookup get).property
+
 private def refreshLookupsIndexed (forest : BlockedForest) : BlockedForest :=
-  let labels := Vector.ofFn forest.labels
-  let guards := Vector.ofFn forest.guardLabels
-  let loops := Vector.ofFn forest.loops
-  let down := Vector.ofFn forest.down
-  let up := Vector.ofFn forest.up
+  let isRoot := snapshotLookup forest.isRoot
+  let nomLevel := snapshotLookup forest.nomLevel
+  let parent := snapshotLookup forest.parent
+  let labels := snapshotLookup forest.labels
+  let guardLabels := snapshotLookup forest.guardLabels
+  let down := snapshotLookup forest.down
+  let up := snapshotLookup forest.up
+  let loops := snapshotLookup forest.loops
+  let toRoot := snapshotLookup forest.toRoot
+  let blockedBy := snapshotLookup forest.blockedBy
   { forest with
-    labels := fun x => labels[x.val]
-    guardLabels := fun x => guards[x.val]
-    loops := fun x => loops[x.val]
-    down := fun x => down[x.val]
-    up := fun x => up[x.val] }
+    isRoot := isRoot.val
+    nomLevel := nomLevel.val
+    parent := parent.val
+    labels := labels.val
+    guardLabels := guardLabels.val
+    down := down.val
+    up := up.val
+    loops := loops.val
+    toRoot := toRoot.val
+    blockedBy := blockedBy.val
+    root0 := by simpa only [isRoot.property] using forest.root0
+    parent_lt := by simpa only [isRoot.property, parent.property] using forest.parent_lt
+    rootEdges_valid := by simpa only [isRoot.property] using forest.rootEdges_valid
+    toRoot_valid := by simpa only [isRoot.property, parent.property, toRoot.property] using forest.toRoot_valid
+    noms_valid := by simpa only [isRoot.property] using forest.noms_valid
+    anons_valid := by simpa only [isRoot.property] using forest.anons_valid
+    nnBounds_valid := by simpa only [isRoot.property, nomLevel.property] using forest.nnBounds_valid
+    keyDisjoint_valid := by simpa only [isRoot.property] using forest.keyDisjoint_valid }
 
 @[csimp] private theorem refreshLookups_eq_indexed : refreshLookups = refreshLookupsIndexed := by
   funext forest
-  have lookupEq {α : Type} (get : forest.Node → α) :
-      (fun x : forest.Node => (Vector.ofFn get)[x.val]) = get := by
-    funext x
-    exact Vector.getElem_ofFn x.isLt
-  unfold refreshLookups refreshLookupsIndexed
-  dsimp only
-  rw [lookupEq forest.labels, lookupEq forest.guardLabels, lookupEq forest.loops,
-    lookupEq forest.down, lookupEq forest.up]
+  simp only [refreshLookups, refreshLookupsIndexed, snapshotLookup_eq]
 
--- Point updates close over earlier versions of these fields. Take an indexed
--- snapshot periodically along a branch to bound the lookup chain.
+-- Bound closure lookup depth while amortizing snapshot construction across steps.
 private def refreshState {rank : Rank} {p : Problem} (state : SROIQState rank p)
     (depth : Nat) : SROIQState rank p :=
-  if depth % 64 = 0 then { state with forest := refreshLookups state.forest } else state
+  if depth % 8 = 0 then { state with forest := refreshLookups state.forest } else state
 
 private theorem refreshState_eq {rank : Rank} {p : Problem} (state : SROIQState rank p)
     (depth : Nat) : refreshState state depth = state := by
@@ -2390,6 +2409,7 @@ theorem decideSROIQAccessible_ontology_iff {rank : Rank} {o : Ontology} {defs : 
     ((∃ ref, decideSROIQAccessible hsroiq a = .unsat ref) ↔ ¬ Satisfiable datatypeMap o) :=
   decideSROIQDAccessible_ontology_iff a hnorm hroot
 
+#print axioms refreshLookups_eq_indexed
 #print axioms inspectList_eq_shared
 #print axioms sroiqStep_fair
 #print axioms SROIQFollows.strictStep
