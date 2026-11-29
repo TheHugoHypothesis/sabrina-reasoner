@@ -2975,6 +2975,12 @@ private def groundConcreteRules (o : Ontology) (namedInds : List IRI)
     let delta := (expandDataCandidates sub newFacts).filter fun fact =>
       keep fact && !facts.contains fact
     if delta.isEmpty then return lowered.eraseDups
+    -- Bail out early when an unbounded value-generating chain keeps the fact
+    -- set growing: no finite fixpoint is reachable and each later iteration
+    -- costs more than the one before. Reject the file rather than compute
+    -- 72 increasingly expensive rounds.
+    if facts.length > 32 then
+      throw "SWRL concrete-value grounding did not reach a finite fixpoint within the configured round bound"
     facts := facts ++ delta
     let changed := (delta.map Prod.fst).eraseDups
     pending := inputs.filter fun (_, _, props) => props.any changed.contains
