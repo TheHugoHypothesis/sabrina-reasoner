@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Role absorption covers more existential antecedents. An existential conjunct is moved to its filler in either operand order, a bare existential antecedent `∃r.f ⊑ e` becomes `f ⊑ ∀r⁻.e`, and an equivalence between two unnamed classes is split into both inclusions before absorption. Lean proves each rewrite equivalent in every interpretation. On `ore_ont_11064`, this removes the GCIs that split at every node of class `KISAO_0000367`.
 - Drop subclass inclusions with an `owl:Nothing` antecedent during exact role absorption, including empty disjuncts exposed by union splitting. Lean proves that the rewrite preserves satisfaction in every interpretation.
 - Give residual classification pairs a finite exact attempt before submitting the unresolved pairs as independent full decisions, ordered by locality-module size. The verifier awaits a full result only if the pair still needs evidence.
 - Reuse the exact tableau's equality-checked forest snapshots in cached search so generations and merges cannot accumulate unbounded lookup chains. Pair profiling reports the candidates left open by cached class completion.

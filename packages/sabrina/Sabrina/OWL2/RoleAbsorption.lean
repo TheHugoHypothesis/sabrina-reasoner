@@ -115,6 +115,7 @@ theorem axiomUsesClass_of_prefix {pre Y : String} (hY : Y.startsWith pre = true)
 def absorbShape? : ClassExpr → Option (ClassExpr × ObjectProperty × ClassExpr)
   | .intersection d (.objectSome r f) => some (d, r, f)
   | .intersection d (.intersection (.objectSome r f) t) => some (.intersection d t, r, f)
+  | .intersection (.objectSome r f) d => some (d, r, f)
   | _ => none
 
 theorem absorbShape_spec {D : DatatypeMap} {e rest f : ClassExpr} {r : ObjectProperty}
@@ -125,6 +126,8 @@ theorem absorbShape_spec {D : DatatypeMap} {e rest f : ClassExpr} {r : ObjectPro
   · cases h; simp only [classHolds]
   · cases h; simp only [classHolds]
     exact ⟨fun ⟨hd, hs, ht⟩ => ⟨⟨hd, ht⟩, hs⟩, fun ⟨⟨hd, ht⟩, hs⟩ => ⟨hd, hs, ht⟩⟩
+  · cases h; simp only [classHolds]
+    exact ⟨fun ⟨hs, hd⟩ => ⟨hd, hs⟩, fun ⟨hd, hs⟩ => ⟨hs, hd⟩⟩
   · simp at h
 
 theorem absorbShape_usesPrefix {pre : String} {e rest f : ClassExpr} {r : ObjectProperty}
@@ -138,6 +141,9 @@ theorem absorbShape_usesPrefix {pre : String} {e rest f : ClassExpr} {r : Object
   · cases h
     simp only [exprUsesPrefix, Bool.or_eq_false_iff] at he
     exact ⟨by simp [exprUsesPrefix, he.1, he.2.2], he.2.1⟩
+  · cases h
+    simp only [exprUsesPrefix, Bool.or_eq_false_iff] at he
+    exact ⟨he.2, he.1⟩
   · simp at h
 
 def absorbedAxioms (X : IRI) (e rest : ClassExpr) (r : ObjectProperty) (f : ClassExpr) (Y : IRI) :
@@ -698,11 +704,25 @@ theorem subAbsorbPass_append_sat_iff {D : DatatypeMap} (pre : String) (o q : Ont
     exact subAbsorbList_sat_iff (D := D) 0 o q hL hq
   · exact Iff.rfl
 
+/-- An existential antecedent `∃r.f ⊑ e` holds exactly when `f ⊑ ∀r⁻.e` does. -/
+private def absorbBareExistential : ClassExpr → ClassExpr → Axiom
+  | .objectSome r f, sup => .subClassOf f (.objectAll r.converse sup)
+  | sub, sup => .subClassOf sub sup
+
+private theorem absorbBareExistential_holds {D : DatatypeMap} (i : Interpretation D)
+    (sub sup : ClassExpr) :
+    axiomHolds i (absorbBareExistential sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
+  cases sub <;> try rfl
+  rename_i r f
+  simp only [absorbBareExistential, axiomHolds, classHolds]
+  exact ⟨fun h x ⟨y, hxy, hy⟩ => h y hy x ((objectHolds_converse i r y x).mpr hxy),
+    fun h y hy x hyx => h x ⟨y, (objectHolds_converse i r y x).mp hyx, hy⟩⟩
+
 /-- Move an existential conjunct to its filler, with the consequence propagated backwards. -/
 private def absorbConjunctiveInclusion (sub sup : ClassExpr) : Axiom :=
   match absorbShape? sub with
   | some (rest, r, f) => .subClassOf f (.objectAll r.converse (.union (.complement rest) sup))
-  | none => .subClassOf sub sup
+  | none => absorbBareExistential sub sup
 
 private theorem absorbConjunctiveInclusion_holds {D : DatatypeMap} (i : Interpretation D)
     (sub sup : ClassExpr) :
@@ -720,7 +740,7 @@ private theorem absorbConjunctiveInclusion_holds {D : DatatypeMap} (i : Interpre
       · exact .inr (h x ((absorbShape_spec hshape i x).mpr
           ⟨hrest, y, (objectHolds_converse i r y x).mp hyx, hy⟩))
       · exact .inl hrest
-  · rfl
+  · exact absorbBareExistential_holds i sub sup
 
 /-- Disjointness with an existential is a backward universal restriction. -/
 private theorem existentialDisjoint_holds {D : DatatypeMap} (i : Interpretation D)
@@ -825,12 +845,19 @@ private theorem rewriteDisjoint_holds {D : DatatypeMap} (i : Interpretation D) (
       obtain ⟨b, hb, rfl⟩ := List.mem_map.mp ha
       exact (rewriteDisjointPair_holds i a b).mpr (h b hb)
 
+private def isNamedExpr : ClassExpr → Bool
+  | .named _ => true
+  | _ => false
+
 private def rewriteExactInclusions : Axiom → List Axiom
   | .subClassOf a b => splitUnionInclusion a b
   | .equivalentClasses [.union a b, c] =>
     splitUnionInclusion (.union a b) c ++ splitUnionInclusion c (.union a b)
   | .equivalentClasses [a, .union b c] =>
     splitUnionInclusion a (.union b c) ++ splitUnionInclusion (.union b c) a
+  | .equivalentClasses [a, b] =>
+    if isNamedExpr a || isNamedExpr b then [.equivalentClasses [a, b]]
+    else splitUnionInclusion a b ++ splitUnionInclusion b a
   | .disjointClasses cs =>
     if (cs.countP fun | .objectSome _ _ => true | _ => false) ≥ 2 then
       rewriteDisjoint cs
@@ -845,6 +872,9 @@ private theorem rewriteExactInclusions_holds {D : DatatypeMap} (i : Interpretati
   · exact splitUnionInclusion_holds _ _ _
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
+  · split
+    · exact satisfies_singleton_iff _ _
+    · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · split
     · exact rewriteDisjoint_holds _ _
     · exact satisfies_singleton_iff _ _
