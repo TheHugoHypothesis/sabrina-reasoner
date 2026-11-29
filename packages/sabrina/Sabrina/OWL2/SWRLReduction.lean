@@ -311,20 +311,26 @@ private theorem iVars_mem_of_head {r : SWRLRule} {a : SWRLAtom} (ha : a ∈ r.he
 
 /-- Ground a single data-variable-free DL-safe rule over all assignments to `namedInds`
     and encode each ground instance into OWL 2 DL axioms. -/
-def groundRuleAll (namedInds : List IRI) (r : SWRLRule) : Option (List Axiom) := do
+private def groundRuleAllUsing (encode : SWRLRule → Option (List Axiom)) (namedInds : List IRI) (r : SWRLRule) : Option (List Axiom) := do
   let envs := allVarAssignments namedInds r.iVars
   let axLists ← envs.mapM fun env =>
-    encodeGroundRule (r.subst (env.map fun (v, a) => (v, .named a)) [])
+    encode (r.subst (env.map fun (v, a) => (v, .named a)) [])
   return axLists.flatten
 
-theorem groundRuleAll_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+private theorem groundRuleAllUsing_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     {namedInds : List IRI} {i : Interpretation dm} {r : SWRLRule} {axs : List Axiom}
-    (h : groundRuleAll namedInds r = some axs) :
+    {encode : SWRLRule → Option (List Axiom)}
+    (sound : ∀ {r axs} (σI : IRI → i.Object) (σD : IRI → i.Data),
+      encode r = some axs →
+        (satisfies i axs ↔
+          (∀ a ∈ r.body, atomHolds bSem i σI σD a) →
+          ∀ a ∈ r.head, atomHolds bSem i σI σD a))
+    (h : groundRuleAllUsing encode namedInds r = some axs) :
     satisfies i axs ↔ satisfiesDLSafeRule bSem namedInds i r := by
-  unfold groundRuleAll at h
+  unfold groundRuleAllUsing at h
   simp only [bind, Option.bind, pure] at h
   cases hM : (allVarAssignments namedInds r.iVars).mapM
-      (fun env => encodeGroundRule (r.subst (env.map fun (v, a) => (v, .named a)) [])) with
+      (fun env => encode (r.subst (env.map fun (v, a) => (v, .named a)) [])) with
   | none => rw [hM] at h; cases h
   | some axLists =>
     rw [hM] at h; simp only [Option.some.injEq] at h; subst h
@@ -348,7 +354,7 @@ theorem groundRuleAll_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
         have hEqD : applyEnvD i [] σD = σD := by funext v; rfl
         rw [hEqD]
         exact (atomHolds_iVars_congr bSem i fun v hv => hAgree v (iVars_mem_of_body hb₀ hv)).mpr (hbody b₀ hb₀)
-      have hSubHead := (encodeGroundRule_holds_iff bSem i σI σD hEnc).mp hgsat hSubBody
+      have hSubHead := (sound σI σD hEnc).mp hgsat hSubBody
       have haSub := hSubHead (a.subst envI' []) (List.mem_map_of_mem ha)
       rw [atomHolds_subst_iff] at haSub
       have hEqD : applyEnvD i [] σD = σD := by funext v; rfl
@@ -365,7 +371,17 @@ theorem groundRuleAll_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
       obtain ⟨y0, _⟩ := hEmptyD
       have hImp := satisfiesDLSafeRule_ground_instance bSem hr env []
         (allVarAssignments_mem_bound henvMem) (fun _ => w0) (fun _ => y0)
-      exact (encodeGroundRule_holds_iff bSem i (fun _ => w0) (fun _ => y0) hEnc).mpr hImp ax haxIn
+      exact (sound (fun _ => w0) (fun _ => y0) hEnc).mpr hImp ax haxIn
+
+/-- Ground all individual assignments through the universal-role encoder. -/
+def groundRuleAll (namedInds : List IRI) (r : SWRLRule) : Option (List Axiom) :=
+  groundRuleAllUsing encodeGroundRule namedInds r
+
+theorem groundRuleAll_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    {namedInds : List IRI} {i : Interpretation dm} {r : SWRLRule} {axs : List Axiom}
+    (h : groundRuleAll namedInds r = some axs) :
+    satisfies i axs ↔ satisfiesDLSafeRule bSem namedInds i r :=
+  groundRuleAllUsing_holds_iff bSem (fun {_ _} σ δ he => encodeGroundRule_holds_iff bSem i σ δ he) h
 
 /-! ### 3. Nominal-Guarded Single-Variable Fast Encoding (Zero Grounding Blowup) -/
 
@@ -597,8 +613,7 @@ theorem encodeUnaryRule_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm
 def encodeAtomAt (x : Individual) : SWRLAtom → Option ClassExpr
   | .classAtom c (.ind y) => if y == x then some c else none
   | .objectPropertyAtom r (.ind y) (.ind z) =>
-    if y == x && z == x then some (.objectSelf r)
-    else if y == x then some (.objectValue r z)
+    if y == x then some (.objectValue r z)
     else if z == x then some (.objectValue r.converse y)
     else none
   | .dataPropertyAtom p (.ind y) (.lit l) =>
@@ -637,16 +652,11 @@ theorem encodeAtomAt_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
       | ind z =>
         simp only [encodeAtomAt] at h
         split at h
-        · rename_i hyz
-          obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp hyz
-          have e1 := beq_iff_eq.mp h1; have e2 := beq_iff_eq.mp h2
-          subst e1; subst e2; cases h; rfl
+        · rename_i hy; have e := beq_iff_eq.mp hy; subst e; cases h; rfl
         · split at h
-          · rename_i hy; have e := beq_iff_eq.mp hy; subst e; cases h; rfl
-          · split at h
-            · rename_i hz; have e := beq_iff_eq.mp hz; subst e; cases h
-              exact objectHolds_converse i r (i.individuals z) (i.individuals y)
-            · cases h
+          · rename_i hz; have e := beq_iff_eq.mp hz; subst e; cases h
+            exact objectHolds_converse i r (i.individuals z) (i.individuals y)
+          · cases h
   | dataPropertyAtom p a1 a2 =>
     cases a1 with
     | var _ => simp [encodeAtomAt] at h
@@ -1356,6 +1366,59 @@ theorem groundAllRules_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
       obtain ⟨rAxs, hrAxsMem, haxIn⟩ := List.mem_flatten.mp hax
       obtain ⟨r, hrMem, hEnc⟩ := hBwd rAxs hrAxsMem
       exact (encodeDLSafeRule_holds_iff bSem hEnc).mpr (hall r hrMem) ax haxIn
+
+private def encodeGroundNominal (r : SWRLRule) : Option (List Axiom) :=
+  match encodeSingleIndGroundRule r with
+  | some axs => some axs
+  | none => encodeGroundRule r
+
+private theorem encodeGroundNominal_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    (i : Interpretation dm) (σI : IRI → i.Object) (σD : IRI → i.Data)
+    {r : SWRLRule} {axs : List Axiom} (h : encodeGroundNominal r = some axs) :
+    satisfies i axs ↔
+      (∀ a ∈ r.body, atomHolds bSem i σI σD a) →
+      ∀ a ∈ r.head, atomHolds bSem i σI σD a := by
+  unfold encodeGroundNominal at h
+  split at h
+  · rename_i as he
+    cases h
+    exact encodeSingleIndGroundRule_holds_iff bSem i σI σD he
+  · exact encodeGroundRule_holds_iff bSem i σI σD h
+
+private def requiresNominalSelf (r : SWRLRule) : Bool :=
+  (r.body ++ r.head).any fun
+    | .objectPropertyAtom _ a b => decide (a = b)
+    | _ => false
+
+/-- Encode self edges using explicit nominals. This avoids OWL's simplicity
+    restriction on ObjectHasSelf when a rule reads a non-simple property. -/
+def groundAllRulesNominalSelf (names : List IRI) (rules : List SWRLRule) : Option (List Axiom) :=
+  (rules.mapM (fun r => if requiresNominalSelf r then groundRuleAllUsing encodeGroundNominal names r
+    else encodeDLSafeRule names r)).map List.flatten
+
+theorem groundAllRulesNominalSelf_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    {names : List IRI} {i : Interpretation dm} {rules : List SWRLRule} {axs : List Axiom}
+    (h : groundAllRulesNominalSelf names rules = some axs) :
+    satisfies i axs ↔ ∀ r ∈ rules, satisfiesDLSafeRule bSem names i r := by
+  let encode := fun r => if requiresNominalSelf r then groundRuleAllUsing encodeGroundNominal names r else encodeDLSafeRule names r
+  change ((rules.mapM encode).map List.flatten) = some axs at h
+  have semantics {r : SWRLRule} {as : List Axiom} (hr : encode r = some as) :
+      satisfies i as ↔ satisfiesDLSafeRule bSem names i r := by
+    unfold encode at hr
+    split at hr
+    · exact groundRuleAllUsing_holds_iff bSem
+        (fun {_ _} σ δ he => encodeGroundNominal_holds_iff bSem i σ δ he) hr
+    · exact encodeDLSafeRule_holds_iff bSem hr
+  obtain ⟨lists, hm, rfl⟩ := Option.map_eq_some_iff.mp h
+  obtain ⟨forward, backward⟩ := mem_mapM_some hm
+  constructor
+  · intro sat r hr
+    obtain ⟨as, hMem, hEnc⟩ := forward r hr
+    exact (semantics hEnc).mp fun a ha => sat a (List.mem_flatten.mpr ⟨as, hMem, ha⟩)
+  · intro sat a ha
+    obtain ⟨as, hMem, hAx⟩ := List.mem_flatten.mp ha
+    obtain ⟨r, hr, hEnc⟩ := backward as hMem
+    exact (semantics hEnc).mpr (sat r hr) a hAx
 
 /-- Headline equisatisfiability theorem for DL-Safe SWRL reduction to OWL 2 DL. -/
 theorem groundAllRules_sat_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
@@ -2510,7 +2573,7 @@ private theorem evalDArg_eq_of_agree {dm : DatatypeMap} (i : Interpretation dm)
   | lit _ => rfl
   | var v => exact h v (List.mem_cons_self ..)
 
-private theorem atomHolds_dVars_congr {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+theorem atomHolds_dVars_congr {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     (i : Interpretation dm) {σI : IRI → i.Object} {σD₁ σD₂ : IRI → i.Data} {a : SWRLAtom}
     (h : ∀ v ∈ a.dVars, σD₁ v = σD₂ v) :
     atomHolds bSem i σI σD₁ a ↔ atomHolds bSem i σI σD₂ a := by

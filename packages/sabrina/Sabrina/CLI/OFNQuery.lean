@@ -12,6 +12,7 @@ import Sabrina.OWL2.FastClassification.Runtime
 import Sabrina.OWL2.Materialize
 import Sabrina.OWL2.Justification
 import Sabrina.OWL2.SWRLReduction
+import Sabrina.OWL2.SWRLBoundedAdmission
 import Sabrina.OWL2.SROIQD.Termination.SourceImportConformance
 import Sabrina.OWL2.SROIQD.Termination.ExactQueryDecision
 import Sabrina.OWL2.SROIQD.Termination.ExtendedQueryDecision
@@ -630,9 +631,18 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)])
-  let (ont, _, guardCls?) ← match lowerClosureSWRL closure with
-    | .ok r => pure r
-    | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+  let boundedInput := if closure.rules.any (fun r =>
+      (SWRL.ValueBounds.successorAtoms r).any Option.isSome) then
+    let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
+      (declaredNamedInds closure.declarations)
+    SWRL.ValueBounds.lowerBounded closure.ontology closure.rules names
+    else none
+  let (ont, guardCls?, bounded) ← match boundedInput with
+    | some (_, lowered) => pure (lowered, none, true)
+    | none =>
+      match lowerClosureSWRL closure with
+      | .ok (o, _, g) => pure (o, g, false)
+      | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
   if summaryOnly && closure.rules.isEmpty then
     if let some ch := FastClassification.classifyOntologyCompactELRuntime ont closure.declarations numWorkers then
       let verdict := if ch.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
@@ -650,7 +660,10 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
       let base := [("classification_summary", summary), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (0, response verdict true fields)
-  match FastClassification.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs with
+  let result := if bounded then
+      FastClassification.classifyLoweredRulesRuntime ont closure.declarations numWorkers profilePairs
+    else FastClassification.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs
+  match result with
   | some h =>
     let hier := if guardCls?.isSome then
         { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }

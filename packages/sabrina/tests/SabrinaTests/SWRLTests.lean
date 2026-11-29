@@ -61,6 +61,14 @@ private def successorRule (increment : String) : SWRLRule :=
   | .ok plan => plan.anchor == 1 && plan.limit == 9 && plan.checkLiterals
   | .error _ => false
 
+-- For a single named subject the limit is 5. A triggered successor with
+-- input 5 must still require 6, which is excluded by the generated range.
+#guard match ValueBounds.lowerBounded slotOntology [successorRule "1"] ["a"] with
+  | some (plan, lowered) =>
+    plan.limit == 5 && (lowered.flatMap axiomLiterals).contains
+      ⟨"6", Datatypes.xsd "integer"⟩
+  | none => false
+
 #guard
   let body := [(SWRLAtom.dataPropertyAtom "child" (.var "s") (.var "input")),
     .dataPropertyAtom "alias" (.var "t") (.var "input")]

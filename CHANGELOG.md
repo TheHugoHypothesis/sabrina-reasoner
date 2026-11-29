@@ -8,6 +8,7 @@
 - Lean proofs for transporting compacted named data values through OWL interpretations. Compatible models preserve class expressions and axioms and satisfy generated nominal range restrictions.
 - Added a checked admission diagnostic for bounded SWRL successor rules, with a Lean proof that its generated named ranges preserve OWL satisfiability.
 - Proved that named value compaction also preserves admitted SWRL rules, including copies, shared body variables, and successor comparisons and outputs. The bounded nominal ranges now preserve satisfiability of the combined OWL and SWRL theory.
+- Added Lean-verified exact classification for admitted bounded SWRL successor rules. The original ORE 714 ontology with all eight rules now classifies in about 0.114 s at 16 workers.
 
 ### Fixed
 

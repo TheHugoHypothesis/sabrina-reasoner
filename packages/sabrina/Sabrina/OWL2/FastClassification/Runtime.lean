@@ -1279,6 +1279,13 @@ def classifyOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.En
     Option ClassHierarchy :=
   classifyOntologyFastWithModelRuntime o decls numWorkers none auxiliaryClass? profilePairs
 
+/-- Start directly with the locality classifier for an already lowered rule
+    set. A single global model proposal can be expensive on many nominal
+    guards; the locality path still checks consistency and every answer. -/
+def classifyLoweredRulesRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (numWorkers : Nat) (profilePairs : Bool) : Option ClassHierarchy :=
+  classifyEnhancedRuntimeCore o (collectOutputClasses o decls none) numWorkers none profilePairs
+
 theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl)
     (h : (profileOntology o).leastFragment ≠ .el) (workers : Nat)

@@ -1,4 +1,5 @@
 import Sabrina.OWL2.SWRLBoundedModel
+import Sabrina.OWL2.SWRLReduction
 import Sabrina.ALCH.Hierarchy
 
 /-! Checked admission for the finite natural number slots used by bounded SWRL. -/
@@ -174,6 +175,58 @@ theorem extractSlots {i : Interpretation realDatatypeMap} {o : Ontology}
     · obtain ⟨n, hn, he⟩ := htail p hp b hb v hv
       exact ⟨n, List.mem_append_right _ hn, he⟩
 
+/-- A functional superproperty covers the values on its subproperties.
+    Consider later candidates first so equivalent properties use one slot. -/
+def slotRepresentatives (o : Ontology) : List IRI → List IRI
+  | [] => []
+  | p :: ps =>
+    let rest := slotRepresentatives o ps
+    if rest.any (dataIncludes o p) then rest else p :: rest
+
+private theorem representatives_subset (o : Ontology) (ps : List IRI) :
+    slotRepresentatives o ps ⊆ ps := by
+  induction ps with
+  | nil => simp [slotRepresentatives]
+  | cons p ps ih =>
+    intro q hq
+    simp only [slotRepresentatives] at hq
+    split at hq
+    · exact List.mem_cons_of_mem _ (ih hq)
+    · rcases List.mem_cons.mp hq with rfl | hm
+      · exact List.mem_cons_self ..
+      · exact List.mem_cons_of_mem _ (ih hm)
+
+private theorem representatives_cover {i : Interpretation realDatatypeMap} {o : Ontology}
+    (m : satisfies i o) {ps : List IRI} {p : IRI} (hp : p ∈ ps) :
+    ∃ q ∈ slotRepresentatives o ps, axiomHolds i (.subDataProperty p q) := by
+  induction ps with
+  | nil => contradiction
+  | cons a as ih =>
+    simp only [slotRepresentatives]
+    split
+    next h =>
+      rcases List.mem_cons.mp hp with rfl | hp
+      · obtain ⟨q, hq, sub⟩ := List.any_eq_true.mp h
+        exact ⟨q, hq, dataIncludes_sound m sub⟩
+      · exact ih hp
+    next =>
+      rcases List.mem_cons.mp hp with rfl | hp
+      · exact ⟨p, List.mem_cons_self .., fun _ _ edge => edge⟩
+      · obtain ⟨q, hq, sub⟩ := ih hp
+        exact ⟨q, List.mem_cons_of_mem _ hq, sub⟩
+
+private theorem extractCoveredSlots {i : Interpretation realDatatypeMap} {o : Ontology}
+    (m : satisfies i o) (names props : List IRI) (good : props.all (checkSlot o) = true) :
+    ∃ slots : List Nat, slots.length ≤ names.length * (slotRepresentatives o props).length ∧
+      ∀ p ∈ props, ∀ a ∈ names, ∀ v, i.dataProperties p (i.individuals (.named a)) v →
+        ∃ n ∈ slots, v = naturalValue i n := by
+  have h := List.all_eq_true.mpr fun _ h => List.all_eq_true.mp good _ (representatives_subset o props h)
+  obtain ⟨ss, len, covers⟩ := extractSlots m names (slotRepresentatives o props) h
+  refine ⟨ss, len, ?_⟩
+  intro p hp a ha v hv
+  obtain ⟨q, hq, sub⟩ := representatives_cover m hp
+  exact covers q hq a ha v (sub _ _ hv)
+
 private def protectedLiteral (anchor : Nat) (l : Literal) : Bool :=
   match decodeLiteral l with
   | none => false
@@ -321,14 +374,14 @@ def checkOntology (o : Ontology) (anchor : Nat) (props : List IRI) : Bool :=
 theorem checkOntology_sound {i : Interpretation realDatatypeMap} {o : Ontology}
     {anchor : Nat} {props : List IRI} (names : List IRI)
     (ho : satisfies i o) (h : checkOntology o anchor props = true) :
-    ∃ slots : List Nat, slots.length ≤ names.length * props.length ∧
+    ∃ slots : List Nat, slots.length ≤ names.length * (slotRepresentatives o props).length ∧
       ∃ c : NamedCompaction i names anchor slots,
         satisfies c.transport.interpretation o ∧
         (∀ p ∈ props, ∀ a ∈ names, ∀ v,
           c.transport.interpretation.dataProperties p (i.individuals (.named a)) v →
-            ∃ n ≤ anchor + 2 * (names.length * props.length), v = naturalValue i n) := by
+            ∃ n ≤ anchor + 2 * (names.length * (slotRepresentatives o props).length), v = naturalValue i n) := by
   obtain ⟨hs, hax⟩ := Bool.and_eq_true_iff.mp h
-  obtain ⟨slots, hn, source⟩ := extractSlots ho names props hs
+  obtain ⟨slots, hn, source⟩ := extractCoveredSlots ho names props hs
   obtain ⟨c⟩ := exists_named_compaction i names anchor slots
   refine ⟨slots, hn, c, c.transport.satisfies
     (fun _ ha => checkAxiom_sound c source (List.all_eq_true.mp hax _ ha)) ho, ?_⟩
@@ -708,13 +761,13 @@ def admitInput (o : Ontology) (rules : List SWRLRule) (names : List IRI) :
     .error "an OWL axiom observes data outside the bounded successor fragment"
   else if !rules.all (checkRule names props anchor) then
     .error "a SWRL rule is outside the bounded successor fragment"
-  else .ok ⟨props, anchor, anchor + 2 * (names.length * props.length)⟩
+  else .ok ⟨props, anchor, anchor + 2 * (names.length * (slotRepresentatives o props).length)⟩
 
 theorem admitInput_checks {o : Ontology} {rules : List SWRLRule} {names : List IRI}
     {plan : BoundedInput} (h : admitInput o rules names = .ok plan) :
     checkOntology o plan.anchor plan.properties = true ∧
     rules.all (checkRule names plan.properties plan.anchor) = true ∧
-    plan.limit = plan.anchor + 2 * (names.length * plan.properties.length) := by
+    plan.limit = plan.anchor + 2 * (names.length * (slotRepresentatives o plan.properties).length) := by
   cases hs : (boundedProperties o rules).all (checkSlot o) <;>
     cases ha : o.all (checkAxiom (chooseAnchor o rules) (boundedProperties o rules)) <;>
     cases hr : rules.all (checkRule names (boundedProperties o rules) (chooseAnchor o rules)) <;>
@@ -725,7 +778,7 @@ theorem admitInput_checks {o : Ontology} {rules : List SWRLRule} {names : List I
 theorem admitInput_model_bound {i : Interpretation realDatatypeMap}
     {o : Ontology} {rules : List SWRLRule} {names : List IRI} {plan : BoundedInput}
     (h : admitInput o rules names = .ok plan) (ho : satisfies i o) :
-    ∃ slots : List Nat, slots.length ≤ names.length * plan.properties.length ∧
+    ∃ slots : List Nat, slots.length ≤ names.length * (slotRepresentatives o plan.properties).length ∧
       ∃ c : NamedCompaction i names plan.anchor slots,
         satisfies c.transport.interpretation o ∧
         (∀ p ∈ plan.properties, ∀ a ∈ names, ∀ v,
@@ -793,9 +846,34 @@ private theorem directModelWithRules (j : Interpretation realDatatypeMap) {o : O
     cases a <;> rfl
   exact ⟨assign, same.symm ▸ ho, same.symm ▸ hr⟩
 
+private theorem compactRuleModel {j : Interpretation realDatatypeMap} {o : Ontology}
+    {rules : List SWRLRule}
+    {names : List IRI} {plan : BoundedInput}
+    (h : admitInput o rules names = .ok plan) (hl : plan.checkLiterals = true)
+    (model : satisfies j o)
+    (rulesHold : ∀ r ∈ rules, satisfiesDLSafeRule realBuiltinSem names j r) :
+    ∃ slots, ∃ c : NamedCompaction j names plan.anchor slots,
+      satisfies c.transport.interpretation (o ++ plan.owlExtension names) ∧
+      ∀ r ∈ rules, satisfiesDLSafeRule realBuiltinSem names c.transport.interpretation r := by
+  obtain ⟨checked, allRules, limit⟩ := admitInput_checks h
+  obtain ⟨goodSlots, goodAxioms⟩ := Bool.and_eq_true_iff.mp checked
+  obtain ⟨slots, slotsBound, source⟩ := extractCoveredSlots (i := j) model names plan.properties goodSlots
+  obtain ⟨c⟩ := exists_named_compaction j names plan.anchor slots
+  have ordinary (p : IRI) (hp : p ∈ plan.properties) : p ≠ topDataProperty :=
+    (checkSlot_sound (i := j) model (List.all_eq_true.mp goodSlots p hp)).1
+  have hTop : topDataProperty ∉ plan.properties := fun hm => ordinary _ hm rfl
+  have cover (n : Nat) (hn : n ≤ plan.anchor + 2 * slots.length) :
+      ∃ l ∈ plan.literals, j.literalValue l = naturalValue j n :=
+    plan.literalCoverage hl j n (by omega)
+  have compat (ax : Axiom) (ha : ax ∈ o) : c.transport.axiomCompatible ax :=
+    checkAxiom_sound c source (List.all_eq_true.mp goodAxioms ax ha)
+  refine ⟨slots, c, c.satisfies_bounded_extension model compat plan.properties hTop
+    plan.literals cover source, ?_⟩
+  intro r hr
+  exact checkRule_transport c ordinary source (List.all_eq_true.mp allRules r hr) (rulesHold r hr)
+
 /-- The nominal range restriction preserves satisfiability of the original
-    OWL ontology together with all admitted SWRL rules. No arithmetic
-    built-in is erased by this theorem. -/
+    OWL ontology together with all admitted SWRL rules. -/
 theorem admitInput_bounded_swrl_sat_iff {o : Ontology} {rules : List SWRLRule}
     {names : List IRI} {plan : BoundedInput}
     (h : admitInput o rules names = .ok plan) (hl : plan.checkLiterals = true) :
@@ -805,23 +883,456 @@ theorem admitInput_bounded_swrl_sat_iff {o : Ontology} {rules : List SWRLRule}
   · rintro ⟨i, assign, model, rulesHold⟩
     exact ⟨i, assign, (fun ax hm => model ax (List.mem_append_left _ hm)), rulesHold⟩
   · rintro ⟨i, assign, model, rulesHold⟩
-    let j := i.withAnonymous assign
-    obtain ⟨checked, allRules, limit⟩ := admitInput_checks h
-    obtain ⟨goodSlots, goodAxioms⟩ := Bool.and_eq_true_iff.mp checked
-    obtain ⟨slots, slotsBound, source⟩ := extractSlots (i := j) model names plan.properties goodSlots
-    obtain ⟨c⟩ := exists_named_compaction j names plan.anchor slots
-    have ordinary (p : IRI) (hp : p ∈ plan.properties) : p ≠ topDataProperty :=
-      (checkSlot_sound (i := j) model (List.all_eq_true.mp goodSlots p hp)).1
-    have hTop : topDataProperty ∉ plan.properties := fun hm => ordinary _ hm rfl
-    have cover (n : Nat) (hn : n ≤ plan.anchor + 2 * slots.length) :
-        ∃ l ∈ plan.literals, j.literalValue l = naturalValue j n :=
-      plan.literalCoverage hl j n (by omega)
-    have compat (ax : Axiom) (ha : ax ∈ o) : c.transport.axiomCompatible ax :=
-      checkAxiom_sound c source (List.all_eq_true.mp goodAxioms ax ha)
-    refine ⟨c.transport.interpretation, directModelWithRules _ ?_ ?_⟩
-    · exact c.satisfies_bounded_extension model compat plan.properties hTop plan.literals cover source
-    · intro r hr
-      exact checkRule_transport c ordinary source (List.all_eq_true.mp allRules r hr) (rulesHold r hr)
+    obtain ⟨_, c, m, mr⟩ := compactRuleModel h hl (j := i.withAnonymous assign) model rulesHold
+    exact ⟨c.transport.interpretation, directModelWithRules _ m mr⟩
+
+/-! ### Exact finite grounding -/
+
+private abbrev NatEnv := List (IRI × Nat)
+
+private def natAssignments (values : List Nat) : List IRI → List NatEnv
+  | [] => [[]]
+  | v :: vs =>
+    let rest := natAssignments values vs
+    values.flatMap fun n => rest.map fun env => (v, n) :: env
+
+private theorem assignment_bound {values : List Nat} {vs : List IRI} {e : NatEnv}
+    (he : e ∈ natAssignments values vs) :
+    ∀ {v n}, e.lookup v = some n → n ∈ values := by
+  induction vs generalizing e with
+  | nil =>
+    have : e = [] := List.mem_singleton.mp he
+    subst e
+    simp
+  | cons w vs ih =>
+    obtain ⟨m, hm, hrest⟩ := List.mem_flatMap.mp he
+    obtain ⟨rest, hr, rfl⟩ := List.mem_map.mp hrest
+    intro v n h
+    by_cases ev : v = w
+    · subst v
+      simp [List.lookup] at h
+      exact h ▸ hm
+    · exact ih hr (by simpa [List.lookup, beq_false_of_ne ev] using h)
+
+private theorem assignment_complete {values : List Nat} {vs : List IRI} (f : IRI → Nat)
+    (hf : ∀ v ∈ vs, f v ∈ values) :
+    ∃ e ∈ natAssignments values vs, ∀ v ∈ vs, e.lookup v = some (f v) := by
+  induction vs with
+  | nil => exact ⟨[], by simp [natAssignments], by simp⟩
+  | cons w vs ih =>
+    obtain ⟨e, he, hl⟩ := ih fun v hv => hf v (List.mem_cons_of_mem _ hv)
+    refine ⟨(w, f w) :: e, List.mem_flatMap.mpr
+      ⟨_, hf _ (List.mem_cons_self ..), List.mem_map_of_mem he⟩, ?_⟩
+    intro v hv
+    by_cases ev : v = w
+    · subst v
+      simp [List.lookup]
+    · have hm := (List.mem_cons.mp hv).resolve_left ev
+      simpa [List.lookup, beq_false_of_ne ev] using hl v hm
+
+private def literalEnv (e : NatEnv) : List (IRI × Literal) :=
+  e.map fun (v, n) => (v, numeral n)
+
+private theorem lookup_literalEnv {e : NatEnv} {v : IRI} {n : Nat}
+    (h : e.lookup v = some n) : (literalEnv e).lookup v = some (numeral n) := by
+  induction e with
+  | nil => contradiction
+  | cons pair rest ih =>
+    obtain ⟨w, m⟩ := pair
+    by_cases ev : v = w
+    · subst v
+      simp [List.lookup] at h
+      simp [literalEnv, h]
+    · simp [literalEnv, List.lookup, beq_false_of_ne ev]
+      apply ih
+      simpa [List.lookup, beq_false_of_ne ev] using h
+
+private theorem numeral_denotes {i : Interpretation realDatatypeMap} {limit n : Nat}
+    (checked : (BoundedInput.mk [] 0 limit).checkLiterals = true) (h : n ≤ limit) :
+    i.literalValue (numeral n) = naturalValue i n := by
+  have hm := List.mem_range.mpr (Nat.lt_succ_of_le h)
+  have hd : decodeLiteral (numeral n) = some (.number (Rat.ofInt n)) :=
+    of_decide_eq_true (List.all_eq_true.mp checked n hm)
+  exact i.lexicalAgreement _ _ (by simp [realDatatypeMap, hd])
+
+private def acceptsAssignment (step : Option SuccessorAtom) (e : NatEnv) : Bool :=
+  match step with
+  | none => true
+  | some s =>
+    match e.lookup s.output, e.lookup s.input with
+    | some a, some b => a == b + 1
+    | _, _ => false
+
+private theorem acceptsAssignment_sound {s : SuccessorAtom} {e : NatEnv}
+    (h : acceptsAssignment (some s) e = true) :
+    ∃ n, e.lookup s.input = some n ∧ e.lookup s.output = some (n + 1) := by
+  cases hi : e.lookup s.input <;> cases ho : e.lookup s.output <;>
+    simp [acceptsAssignment, hi, ho, beq_iff_eq] at h
+  exact ⟨_, rfl, congrArg some h⟩
+
+private def dataInstance (r : SWRLRule) (e : NatEnv) : SWRLRule :=
+  (⟨r.body.filter fun a => !a.isBuiltin, r.head⟩ : SWRLRule).subst [] (literalEnv e)
+
+private theorem subst_iVars (a : SWRLAtom) (e : List (IRI × Literal)) :
+    (a.subst [] e).iVars = a.iVars := by
+  have idArg (x : IArg) : x.subst [] = x := by cases x <;> rfl
+  cases a <;> simp [SWRLAtom.subst, SWRLAtom.iVars, idArg]
+
+private theorem instance_iVars {r : SWRLRule} (e : NatEnv) (v : IRI) :
+    v ∈ (dataInstance r e).iVars ↔ v ∈ r.iVars := by
+  simp only [dataInstance, SWRLRule.subst, SWRLRule.iVars, SWRLRule.bodyIVars, SWRLRule.headIVars,
+    List.mem_eraseDups, List.mem_append, List.mem_flatMap, List.mem_map]
+  apply or_congr ?_ ?_
+  · constructor
+    · rintro ⟨_, ⟨a, hm, rfl⟩, hv⟩
+      exact ⟨a, (List.mem_filter.mp hm).1, by simpa [subst_iVars] using hv⟩
+    · rintro ⟨a, ha, hv⟩
+      have hb : a.isBuiltin = false := by
+        cases a <;> try rfl
+        contradiction
+      exact ⟨_, ⟨a, bodyClean ha hb, rfl⟩, by simpa [subst_iVars] using hv⟩
+  · constructor
+    · rintro ⟨_, ⟨a, ha, rfl⟩, hv⟩
+      exact ⟨a, ha, by simpa [subst_iVars] using hv⟩
+    · rintro ⟨a, ha, hv⟩
+      exact ⟨_, ⟨a, ha, rfl⟩, by simpa [subst_iVars] using hv⟩
+
+private theorem dataSubst_holds (i : Interpretation realDatatypeMap)
+    (σ : IRI → i.Object) (δ : IRI → i.Data) (e : NatEnv) (a : SWRLAtom) :
+    atomHolds realBuiltinSem i σ δ (a.subst [] (literalEnv e)) ↔
+      atomHolds realBuiltinSem i σ (applyEnvD i (literalEnv e) δ) a :=
+  atomHolds_subst_iff realBuiltinSem i [] (literalEnv e) σ δ a
+
+private theorem instantiates_builtin {i : Interpretation realDatatypeMap}
+    {r : SWRLRule} {step : Option SuccessorAtom} {limit : Nat} {e : NatEnv}
+    (hs : successorAtoms r = some step)
+    (lits : (BoundedInput.mk [] 0 (limit + 1)).checkLiterals = true)
+    (he : e ∈ natAssignments (List.range (limit + 2)) r.dVars)
+    (ok : acceptsAssignment step e = true)
+    (σ : IRI → i.Object) (δ : IRI → i.Data) {a : SWRLAtom}
+    (ha : a ∈ r.body) (hb : a.isBuiltin = true) :
+    atomHolds realBuiltinSem i σ (applyEnvD i (literalEnv e) δ) a := by
+  have hm := List.mem_filter.mpr ⟨ha, hb⟩
+  cases step with
+  | none =>
+    rw [successorAtoms_none hs] at hm
+    exact (List.not_mem_nil hm).elim
+  | some s =>
+    obtain ⟨only, one, _⟩ := successorAtoms_sound hs
+    obtain ⟨n, hin, hout⟩ := acceptsAssignment_sound ok
+    rw [only] at hm
+    rw [List.mem_singleton.mp hm]
+    change realBuiltinSem i (swrlb "add")
+      [applyEnvD i (literalEnv e) δ s.output, applyEnvD i (literalEnv e) δ s.input,
+        i.literalValue s.one]
+    have inBound := List.mem_range.mp (assignment_bound he hin)
+    have outBound := List.mem_range.mp (assignment_bound he hout)
+    simp only [applyEnvD, lookup_literalEnv hout, lookup_literalEnv hin]
+    rw [numeral_denotes lits (by omega : n ≤ limit + 1),
+      numeral_denotes lits (by omega : n + 1 ≤ limit + 1), oneLiteral_sound i one]
+    exact (realBuiltinSem_add_nat_succ_iff i _ _).mpr rfl
+
+private theorem rule_implies_instance {i : Interpretation realDatatypeMap}
+    {names : List IRI} {r : SWRLRule} {step : Option SuccessorAtom} {limit : Nat} {e : NatEnv}
+    (hs : successorAtoms r = some step)
+    (lits : (BoundedInput.mk [] 0 (limit + 1)).checkLiterals = true)
+    (he : e ∈ natAssignments (List.range (limit + 2)) r.dVars)
+    (ok : acceptsAssignment step e = true)
+    (rule : satisfiesDLSafeRule realBuiltinSem names i r) :
+    satisfiesDLSafeRule realBuiltinSem names i (dataInstance r e) := by
+  intro σ δ env body a ha
+  obtain ⟨a₀, hm, rfl⟩ := List.mem_map.mp ha
+  apply (dataSubst_holds i σ δ e a₀).mpr
+  apply rule σ (applyEnvD i (literalEnv e) δ) (fun v hv => env v ((instance_iVars e v).mpr hv))
+    _ a₀ hm
+  intro b hb
+  cases bi : b.isBuiltin with
+  | true => exact instantiates_builtin hs lits he ok σ δ hb bi
+  | false =>
+    exact (dataSubst_holds i σ δ e b).mp (body _ (List.mem_map_of_mem (bodyClean hb bi)))
+
+private theorem ruleVar_mem {r : SWRLRule} {a : SWRLAtom} {v : IRI}
+    (ha : a ∈ r.body ∨ a ∈ r.head) (hv : v ∈ a.dVars) : v ∈ r.dVars := by
+  apply List.mem_eraseDups.mpr
+  rcases ha with h | h
+  · exact List.mem_append_left _ (List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨a, h, hv⟩))
+  · exact List.mem_append_right _ (List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨a, h, hv⟩))
+
+private theorem bodyVariable_source {names props : List IRI} {anchor : Nat}
+    {r : SWRLRule} {step : Option SuccessorAtom}
+    (hs : successorAtoms r = some step)
+    (clean : (r.body.filter fun a => !a.isBuiltin).all (checkPlainAtom names props anchor) = true)
+    (bind : r.headDVars.all (fun v => hasBodySource r v || step.any (·.output == v)) = true)
+    {v : IRI} (hv : v ∈ r.dVars) :
+    hasBodySource r v = true ∨ ∃ s, step = some s ∧ s.output = v := by
+  rcases List.mem_append.mp (List.mem_eraseDups.mp hv) with hb | hh
+  · obtain ⟨a, ha, hv⟩ := List.mem_flatMap.mp (List.mem_eraseDups.mp hb)
+    cases bi : a.isBuiltin with
+    | false =>
+      have checked := List.all_eq_true.mp clean a (bodyClean ha bi)
+      cases a <;> try contradiction
+      case dataPropertyAtom p a d =>
+        cases d with
+        | lit _ => contradiction
+        | var w =>
+          have he : v = w := List.mem_singleton.mp hv
+          subst w
+          exact .inl (source_here ha)
+    | true =>
+      have hm := List.mem_filter.mpr ⟨ha, bi⟩
+      cases step with
+      | none => rw [successorAtoms_none hs] at hm; exact (List.not_mem_nil hm).elim
+      | some s =>
+        obtain ⟨only, _, source⟩ := successorAtoms_sound hs
+        rw [only] at hm
+        rw [List.mem_singleton.mp hm] at hv
+        have alternatives : v = s.output ∨ v = s.input := by
+          simpa [SWRLAtom.dVars, DArg.vars] using hv
+        rcases alternatives with h | h
+        · exact .inr ⟨s, rfl, h.symm⟩
+        · exact .inl (h ▸ source)
+  · have test := List.all_eq_true.mp bind v hh
+    rcases Bool.or_eq_true_iff.mp test with h | h
+    · exact .inl h
+    · cases step with
+      | none => contradiction
+      | some s => exact .inr ⟨s, rfl, beq_iff_eq.mp h⟩
+
+private def InRange (i : Interpretation realDatatypeMap) (names : List IRI)
+    (plan : BoundedInput) : Prop :=
+  ∀ p ∈ plan.properties, ∀ a ∈ names, ∀ v,
+    i.dataProperties p (i.individuals (.named a)) v →
+      ∃ n ≤ plan.limit, v = naturalValue i n
+
+private theorem activeValue {i : Interpretation realDatatypeMap} {names : List IRI}
+    {plan : BoundedInput} {r : SWRLRule}
+    (range : InRange i names plan)
+    (σ : IRI → i.Object) (δ : IRI → i.Data)
+    (env : ∀ v ∈ r.iVars, ∃ a ∈ names, σ v = i.individuals (.named a))
+    (clean : (r.body.filter fun a => !a.isBuiltin).all
+      (checkPlainAtom names plan.properties plan.anchor) = true)
+    (body : ∀ a ∈ r.body, atomHolds realBuiltinSem i σ δ a)
+    {v : IRI} (hv : hasBodySource r v = true) :
+    ∃ n ≤ plan.limit, δ v = naturalValue i n := by
+  obtain ⟨p, a, ha⟩ := hasBodySource_sound hv
+  obtain ⟨hp, hi⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp clean _ (bodyClean ha rfl))
+  obtain ⟨subj, hm, he⟩ := dataSubject_named σ env (.inl ha) hi
+  have edge := body _ ha
+  change i.dataProperties p (evalIArg i σ a) (δ v) at edge
+  rw [he] at edge
+  exact range p (List.contains_iff_mem.mp hp) subj hm _ edge
+
+private theorem activeSuccessor {i : Interpretation realDatatypeMap} {r : SWRLRule}
+    {s : SuccessorAtom} (hs : successorAtoms r = some (some s))
+    (σ : IRI → i.Object) (δ : IRI → i.Data)
+    (body : ∀ a ∈ r.body, atomHolds realBuiltinSem i σ δ a)
+    {n : Nat} (hin : δ s.input = naturalValue i n) :
+    δ s.output = naturalValue i (n + 1) := by
+  obtain ⟨only, one, _⟩ := successorAtoms_sound hs
+  have hMem : .builtinAtom (swrlb "add") [.var s.output, .var s.input, .lit s.one] ∈
+      r.body.filter SWRLAtom.isBuiltin := by simp [only]
+  have h := body _ (List.mem_filter.mp hMem).1
+  change realBuiltinSem i (swrlb "add") [δ s.output, δ s.input, i.literalValue s.one] at h
+  rw [hin, oneLiteral_sound i one] at h
+  exact (realBuiltinSem_add_nat_succ_iff i _ _).mp h
+
+private def instances (plan : BoundedInput) (r : SWRLRule) (step : Option SuccessorAtom) :
+    List SWRLRule :=
+  ((natAssignments (List.range (plan.limit + 2)) r.dVars).filter (acceptsAssignment step)).map
+    (dataInstance r)
+
+private theorem instances_complete {i : Interpretation realDatatypeMap}
+    {names : List IRI} {plan : BoundedInput} {r : SWRLRule} {step : Option SuccessorAtom}
+    (hs : successorAtoms r = some step)
+    (lits : (BoundedInput.mk [] 0 (plan.limit + 1)).checkLiterals = true)
+    (clean : (r.body.filter fun a => !a.isBuiltin).all
+      (checkPlainAtom names plan.properties plan.anchor) = true)
+    (bind : r.headDVars.all (fun v => hasBodySource r v || step.any (·.output == v)) = true)
+    (range : InRange i names plan)
+    (all : ∀ a ∈ instances plan r step, satisfiesDLSafeRule realBuiltinSem names i a) :
+    satisfiesDLSafeRule realBuiltinSem names i r := by
+  classical
+  intro σ δ env body a ha
+  have values (v : IRI) (hv : v ∈ r.dVars) : ∃ n ≤ plan.limit + 1, δ v = naturalValue i n := by
+    rcases bodyVariable_source hs clean bind hv with source | ⟨s, hstep, hOut⟩
+    · obtain ⟨n, hn, he⟩ := activeValue range σ δ env clean body source
+      exact ⟨n, by omega, he⟩
+    · have source := (successorAtoms_sound (hstep ▸ hs)).2.2
+      obtain ⟨n, hn, he⟩ := activeValue range σ δ env clean body source
+      exact ⟨n + 1, by omega, hOut ▸ activeSuccessor (hstep ▸ hs) σ δ body he⟩
+  let num := fun v => if h : v ∈ r.dVars then Classical.choose (values v h) else 0
+  have num_spec (v : IRI) (hv : v ∈ r.dVars) :
+      num v ≤ plan.limit + 1 ∧ δ v = naturalValue i (num v) := by
+    simpa only [num, dite_eq_left hv] using Classical.choose_spec (values v hv)
+  obtain ⟨e, he, lookup⟩ := assignment_complete num (fun v hv =>
+    List.mem_range.mpr (Nat.lt_succ_of_le (num_spec v hv).1))
+  have accepts : acceptsAssignment step e = true := by
+    cases step with
+    | none => rfl
+    | some s =>
+      have only := (successorAtoms_sound hs).1
+      have hMem : .builtinAtom (swrlb "add") [.var s.output, .var s.input, .lit s.one] ∈
+          r.body.filter SWRLAtom.isBuiltin := by simp [only]
+      have bodyMem := (List.mem_filter.mp hMem).1
+      have hi : s.input ∈ r.dVars := ruleVar_mem (.inl bodyMem)
+        (by simp [SWRLAtom.dVars, DArg.vars])
+      have ho : s.output ∈ r.dVars := ruleVar_mem (.inl bodyMem)
+        (by simp [SWRLAtom.dVars, DArg.vars])
+      have hout := activeSuccessor hs σ δ body (num_spec _ hi).2
+      have eq := naturalValue_injective i ((num_spec _ ho).2.symm.trans hout)
+      simp [acceptsAssignment, lookup _ hi, lookup _ ho, eq]
+  have agrees (v : IRI) (hv : v ∈ r.dVars) : applyEnvD i (literalEnv e) δ v = δ v := by
+    simp only [applyEnvD, lookup_literalEnv (lookup v hv)]
+    exact (numeral_denotes lits (num_spec v hv).1).trans (num_spec v hv).2.symm
+  have instanceMem : dataInstance r e ∈ instances plan r step :=
+    List.mem_map_of_mem (List.mem_filter.mpr ⟨he, accepts⟩)
+  have instBody : ∀ b ∈ (dataInstance r e).body, atomHolds realBuiltinSem i σ δ b := by
+    intro b hb
+    obtain ⟨b₀, hm, rfl⟩ := List.mem_map.mp hb
+    have orig := (List.mem_filter.mp hm).1
+    apply (dataSubst_holds i σ δ e b₀).mpr
+    exact (atomHolds_dVars_congr realBuiltinSem i
+      (fun v hv => agrees v (ruleVar_mem (.inl orig) hv))).mpr (body b₀ orig)
+  have hh := all _ instanceMem σ δ (fun v hv => env v ((instance_iVars e v).mp hv))
+    instBody (a.subst [] (literalEnv e)) (List.mem_map_of_mem ha)
+  exact (atomHolds_dVars_congr realBuiltinSem i (fun v hv =>
+    agrees v (ruleVar_mem (.inr ha) hv))).mp ((dataSubst_holds i σ δ e a).mp hh)
+
+private def allInstances (plan : BoundedInput) (rules : List SWRLRule) : List SWRLRule :=
+  rules.flatMap fun r =>
+    match successorAtoms r with
+    | none => []
+    | some step => instances plan r step
+
+private theorem allInstances_iff {i : Interpretation realDatatypeMap} {names : List IRI}
+    {plan : BoundedInput} {rules : List SWRLRule}
+    (rulesChecked : rules.all (checkRule names plan.properties plan.anchor) = true)
+    (lits : (BoundedInput.mk [] 0 (plan.limit + 1)).checkLiterals = true)
+    (range : InRange i names plan) :
+    (∀ a ∈ allInstances plan rules, satisfiesDLSafeRule realBuiltinSem names i a) ↔
+      ∀ r ∈ rules, satisfiesDLSafeRule realBuiltinSem names i r := by
+  constructor
+  · intro ground r hr
+    have check := List.all_eq_true.mp rulesChecked r hr
+    unfold checkRule at check
+    cases hs : successorAtoms r with
+    | none => simp [hs] at check
+    | some step =>
+      rw [hs] at check
+      obtain ⟨plain, bind⟩ := Bool.and_eq_true_iff.mp check
+      have clean := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp plain).1).2
+      exact instances_complete hs lits clean bind range (fun a ha =>
+        ground a (List.mem_flatMap.mpr ⟨r, hr, by simpa [hs] using ha⟩))
+  · intro old a ha
+    obtain ⟨r, hr, ha⟩ := List.mem_flatMap.mp ha
+    cases hs : successorAtoms r with
+    | none => simp [hs] at ha
+    | some step =>
+      simp only [hs] at ha
+      obtain ⟨e, hm, rfl⟩ := List.mem_map.mp ha
+      obtain ⟨he, ok⟩ := List.mem_filter.mp hm
+      exact rule_implies_instance hs lits he ok (old r hr)
+
+private theorem extensionRange {i : Interpretation realDatatypeMap} {names : List IRI}
+    {plan : BoundedInput}
+    (lits : (BoundedInput.mk [] 0 (plan.limit + 1)).checkLiterals = true)
+    (model : satisfies i (plan.owlExtension names)) : InRange i names plan := by
+  intro p hp a ha v he
+  obtain ⟨l, hl, hval⟩ := (namedRangeAxioms_holds_iff _ _ _ _).mp model p hp a ha v he
+  obtain ⟨n, hn, rfl⟩ := List.mem_map.mp hl
+  have bound := Nat.le_of_lt_succ (List.mem_range.mp hn)
+  exact ⟨n, bound, hval.symm.trans (numeral_denotes lits (by omega))⟩
+
+/-- Verified classifier input for the finite successor fragment. The table
+    includes the successor of the upper endpoint for generated rule heads. -/
+def lowerBounded (o : Ontology) (rules : List SWRLRule) (names : List IRI) :
+    Option (BoundedInput × Ontology) :=
+  match admitInput o rules names with
+  | .error _ => none
+  | .ok plan =>
+    if plan.checkLiterals && (BoundedInput.mk [] 0 (plan.limit + 1)).checkLiterals then
+      (groundAllRulesNominalSelf names (allInstances plan rules)).map fun axs =>
+        (plan, o ++ plan.owlExtension names ++ axs)
+    else none
+
+private theorem lowerBounded_model_iff {o : Ontology} {rules : List SWRLRule} {names : List IRI}
+    {plan : BoundedInput} {out : Ontology} (h : lowerBounded o rules names = some (plan, out)) :
+    admitInput o rules names = .ok plan ∧ plan.checkLiterals = true ∧
+      ∀ i : Interpretation realDatatypeMap,
+        satisfies i out ↔ satisfies i (o ++ plan.owlExtension names) ∧
+          ∀ r ∈ rules, satisfiesDLSafeRule realBuiltinSem names i r := by
+  unfold lowerBounded at h
+  cases admission : admitInput o rules names with
+  | error _ => simp [admission] at h
+  | ok p =>
+    rw [admission] at h
+    dsimp only at h
+    split at h
+    next valid =>
+      have lits := Bool.and_eq_true_iff.mp valid
+      obtain ⟨axs, compiled, result⟩ := Option.map_eq_some_iff.mp h
+      cases result
+      have check := (admitInput_checks admission).2.1
+      refine ⟨rfl, lits.1, fun i => ?_⟩
+      constructor
+      · intro m
+        have ext : satisfies i (plan.owlExtension names) := fun ax ha =>
+          m ax (List.mem_append_left _ (List.mem_append_right _ ha))
+        refine ⟨fun ax ha => m ax (List.mem_append_left _ ha), ?_⟩
+        apply (allInstances_iff check lits.2 (extensionRange lits.2 ext)).mp
+        exact (groundAllRulesNominalSelf_holds_iff realBuiltinSem compiled).mp fun ax ha =>
+          m ax (List.mem_append_right _ ha)
+      · rintro ⟨m, mr⟩
+        have ext : satisfies i (plan.owlExtension names) := fun ax ha =>
+          m ax (List.mem_append_right _ ha)
+        have hGround : satisfies i axs := (groundAllRulesNominalSelf_holds_iff realBuiltinSem compiled).mpr
+          ((allInstances_iff check lits.2 (extensionRange lits.2 ext)).mpr mr)
+        exact fun ax ha => (List.mem_append.mp ha).elim (m ax) (hGround ax)
+    next => contradiction
+
+theorem lowerBounded_sat_iff {o : Ontology} {rules : List SWRLRule} {names : List IRI}
+    {plan : BoundedInput} {out : Ontology} (h : lowerBounded o rules names = some (plan, out)) :
+    Satisfiable realDatatypeMap out ↔
+      SatisfiableWithRules realDatatypeMap realBuiltinSem names o rules := by
+  obtain ⟨hAdmission, lits, model⟩ := lowerBounded_model_iff h
+  apply Iff.trans _ (admitInput_bounded_swrl_sat_iff hAdmission lits)
+  constructor
+  · rintro ⟨i, a, m⟩
+    exact ⟨i, a, (model _).mp m⟩
+  · rintro ⟨i, a, m⟩
+    exact ⟨i, a, (model _).mpr m⟩
+
+private theorem models_named_subclass {i : Interpretation realDatatypeMap} {a b : IRI} :
+    models i [.subClassOf (.named a) (.named b)] ↔ ∀ x, i.classes a x → i.classes b x := by
+  constructor
+  · rintro ⟨_, h⟩ x hx
+    have hs := h (.subClassOf (.named a) (.named b)) (by simp)
+    exact hs x hx
+  · intro h
+    exact satisfies_models fun ax hm => by
+      cases List.mem_singleton.mp hm
+      exact h
+
+/-- The compiled ontology has exactly the original named class subsumptions.
+    The forward model construction preserves the object domain and all class
+    interpretations, including the object witnessing a false subsumption. -/
+theorem lowerBounded_subsumption_iff {o : Ontology} {rules : List SWRLRule} {names : List IRI}
+    {plan : BoundedInput} {out : Ontology} (h : lowerBounded o rules names = some (plan, out))
+    (a b : IRI) :
+    Entails realDatatypeMap out [.subClassOf (.named a) (.named b)] ↔
+      EntailsWithRules realDatatypeMap realBuiltinSem names o rules
+        [.subClassOf (.named a) (.named b)] := by
+  obtain ⟨hAdmission, lits, equiv⟩ := lowerBounded_model_iff h
+  constructor
+  · rintro ent i ⟨assign, base, rule⟩
+    obtain ⟨_, c, bounded, rulesHold⟩ :=
+      compactRuleModel hAdmission lits (j := i.withAnonymous assign) base rule
+    have encoded := satisfies_models ((equiv c.transport.interpretation).mpr ⟨bounded, rulesHold⟩)
+    have sub := models_named_subclass.mp (ent c.transport.interpretation encoded)
+    exact models_named_subclass.mpr sub
+  · rintro ent i ⟨assign, model⟩
+    obtain ⟨base, rulesHold⟩ := (equiv (i.withAnonymous assign)).mp model
+    exact ent i ⟨assign, (fun ax hm => base ax (List.mem_append_left _ hm)), rulesHold⟩
 
 #print axioms checkSlot_sound
 #print axioms extractSlots
@@ -831,5 +1342,6 @@ theorem admitInput_bounded_swrl_sat_iff {o : Ontology} {rules : List SWRLRule}
 #print axioms admitInput_bounded_owl_sat_iff
 #print axioms checkRule_transport
 #print axioms admitInput_bounded_swrl_sat_iff
-
+#print axioms lowerBounded_sat_iff
+#print axioms lowerBounded_subsumption_iff
 end Sabrina.OWL2.SWRL.ValueBounds
