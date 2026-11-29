@@ -773,6 +773,31 @@ private theorem measure_lt_addLabel {rank : Rank} {p : Problem} {b : BlockedFore
       (Nat.le_refl _) (Nat.le_refl _) (Or.inl h1)
   exact same_node_treeMeasure_lt hg rfl (fun z => addLabel_depth b x c z) hpotLe hpotLt
 
+private theorem measure_lt_addLabels {rank : Rank} {p : Problem} {b : BlockedForest}
+    (hg : b.ForestGeom rank p) (items : List (b.Node × Concept))
+    (x : b.Node) (c : Concept) (hc : c ∈ sroiqClos p) (hmem : (x, c) ∈ items) (hno : c ∉ b.labels x) :
+    SROIQMeasureLt rank p (sroiqMeasure rank p (b.addLabels items)) (sroiqMeasure rank p b) := by
+  have hrootEq : rootMeasureVec rank p (b.addLabels items) = rootMeasureVec rank p b := rfl
+  change SROIQMeasureLt rank p (rootMeasureVec rank p (b.addLabels items), _) (rootMeasureVec rank p b, _)
+  rw [hrootEq]
+  apply Prod.Lex.right
+  have hpotLe (z : b.Node) : nodePotential rank p (b.addLabels items) z ≤ nodePotential rank p b z :=
+    nodePotential_le_of_parts
+      (missingCount_sub (sroiqClos p) (fun d hd => addLabels_mem.mpr (.inr hd)))
+      (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      (missingCount_le _ fun d _ hd => by cases d <;> first | exact addLabels_protected hd | trivial)
+      (Nat.le_refl _) (Nat.le_refl _)
+  have hpotLt : nodePotential rank p (b.addLabels items) x < nodePotential rank p b x := by
+    have h1 : missingCount (sroiqClos p) (fun d => d ∈ (b.addLabels items).labels x) <
+        missingCount (sroiqClos p) (fun d => d ∈ b.labels x) :=
+      missingCount_sub_lt (sroiqClos p) (fun d hd => addLabels_mem.mpr (.inr hd))
+        hc hno (addLabels_mem.mpr (.inl hmem))
+    exact nodePotential_lt_of_parts (Nat.le_of_lt h1)
+      (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      (missingCount_le _ fun d _ hd => by cases d <;> first | exact addLabels_protected hd | trivial)
+      (Nat.le_refl _) (Nat.le_refl _) (Or.inl h1)
+  exact same_node_treeMeasure_lt hg rfl (fun z => addLabels_depth b items z) hpotLe hpotLt
+
 private theorem measure_lt_addGuard {rank : Rank} {p : Problem} {b : BlockedForest}
     (hg : b.ForestGeom rank p) (x : b.Node) (g : Guard) (hgIn : g ∈ sroiqGuards rank p)
     (hno : g ∉ b.guardLabels x) :
@@ -1312,6 +1337,8 @@ private theorem SROIQStrictStep.measure_lt {rank : Rank} {p : Problem}
     rw [heq]; exact measure_lt_nnExpand m r hr rel c n hmax hno hlvl
   | addLabel x c hc hno heq =>
     rw [heq]; exact measure_lt_addLabel s.geom x c hc hno
+  | addLabels items hall x c hmem hno heq =>
+    rw [heq]; exact measure_lt_addLabels s.geom items x c (hall _ hmem) hmem hno
   | addGuard x g hg hno heq =>
     rw [heq]; exact measure_lt_addGuard s.geom x g hg hno
   | addEdge r x y hr hadm hno heq =>

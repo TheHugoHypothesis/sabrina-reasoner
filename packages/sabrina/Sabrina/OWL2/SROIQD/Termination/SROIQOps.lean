@@ -968,6 +968,67 @@ theorem addLabel_protected {b : BlockedForest} {x : b.Node} {c : Concept}
   exact ⟨ys, hlen, hnd, hdist, fun y hy =>
     ⟨(hspec y hy).1, (hspec y hy).2.1, addLabel_mem.mpr (.inr (hspec y hy).2.2)⟩⟩
 
+/-- Add several labels in one structure update; the node set is unchanged. -/
+def addLabels (b : BlockedForest) (items : List (b.Node × Concept)) : BlockedForest :=
+  { b with labels := fun y => (items.filterMap fun it => if it.1 = y then some it.2 else none) ++ b.labels y }
+
+theorem addLabels_mem {b : BlockedForest} {items : List (b.Node × Concept)} {y : b.Node} {d : Concept} :
+    d ∈ (b.addLabels items).labels y ↔ (y, d) ∈ items ∨ d ∈ b.labels y := by
+  simp only [addLabels, List.mem_append, List.mem_filterMap]
+  constructor
+  · rintro (⟨⟨z, e⟩, hm, he⟩ | h)
+    · simp only at he
+      split at he
+      · rename_i hz; cases he; subst hz; exact .inl hm
+      · cases he
+    · exact .inr h
+  · rintro (h | h)
+    · exact .inl ⟨(y, d), h, by simp⟩
+    · exact .inr h
+
+theorem addLabels_realizes {b : BlockedForest} {i : Interpretation datatypeMap}
+    {env : b.Node → i.Object} (hr : b.Realizes i env) {items : List (b.Node × Concept)}
+    (hitems : ∀ it ∈ items, holds i (env it.1) it.2) : (b.addLabels items).Realizes i env :=
+  { hr with labels := fun y d hd =>
+      (addLabels_mem.mp hd).elim (fun hm => hitems _ hm) (hr.labels y d) }
+
+theorem addLabels_within {b : BlockedForest} {rank : Rank} {p : Problem}
+    (hw : b.Within rank p) {items : List (b.Node × Concept)} (hc : ∀ it ∈ items, it.2 ∈ sroiqClos p) :
+    (b.addLabels items).Within rank p :=
+  { hw with labels := fun y _ hd =>
+      (addLabels_mem.mp hd).elim (fun hm => hc _ hm) (fun hm => hw.labels y hm) }
+
+theorem addLabels_depth (b : BlockedForest) (items : List (b.Node × Concept)) (z : b.Node) :
+    (b.addLabels items).depth z = b.depth z :=
+  depth_eq_of_same_shape (b₁ := b.addLabels items) (b₂ := b) rfl (fun _ => rfl) (fun _ _ => rfl) z
+
+theorem addLabels_geom {b : BlockedForest} {rank : Rank} {p : Problem}
+    (hg : b.ForestGeom rank p) (items : List (b.Node × Concept)) :
+    (b.addLabels items).ForestGeom rank p :=
+  ⟨hg.nomLevel0, hg.boundNomZero, hg.boundAnonZero,
+    fun z => (addLabels_depth b items z).symm ▸ hg.depthBound z,
+    hg.nomLevelBound,
+    fun z e he => (addLabels_depth b items z).symm ▸ hg.toRootBound z e he⟩
+
+theorem addLabels_aboxSeeded {b : BlockedForest} {p : Problem}
+    (ha : b.ABoxSeeded p) (items : List (b.Node × Concept)) :
+    (b.addLabels items).ABoxSeeded p :=
+  ⟨addLabels_mem.mpr (.inr ha.root),
+    fun ac h r hr => addLabels_mem.mpr (.inr (ha.classAssertions ac h r hr)),
+    ha.objAssertions,
+    fun rab h r hr => addLabels_mem.mpr (.inr (ha.negObjAssertions rab h r hr)),
+    fun ab h r hr => addLabels_mem.mpr (.inr (ha.sameInds ab h r hr)),
+    fun ab h r hr => addLabels_mem.mpr (.inr (ha.diffInds ab h r hr)),
+    fun dal h r hr => addLabels_mem.mpr (.inr (ha.dataAssertions dal h r hr)),
+    fun dal h r hr => addLabels_mem.mpr (.inr (ha.negDataAssertions dal h r hr))⟩
+
+theorem addLabels_protected {b : BlockedForest} {items : List (b.Node × Concept)}
+    {z : b.Node} {r : OrientedRole} {d : Concept} {n : Nat}
+    (hp : b.ProtectedWitnesses z r d n) : (b.addLabels items).ProtectedWitnesses z r d n := by
+  obtain ⟨ys, hlen, hnd, hdist, hspec⟩ := hp
+  exact ⟨ys, hlen, hnd, hdist, fun y hy =>
+    ⟨(hspec y hy).1, (hspec y hy).2.1, addLabels_mem.mpr (.inr (hspec y hy).2.2)⟩⟩
+
 def addGuard (b : BlockedForest) (x : b.Node) (g : Guard) : BlockedForest :=
   { b with guardLabels := fun y => if y = x then g :: b.guardLabels y else b.guardLabels y }
 

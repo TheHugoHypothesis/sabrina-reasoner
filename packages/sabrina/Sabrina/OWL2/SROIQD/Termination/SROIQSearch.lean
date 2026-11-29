@@ -210,6 +210,9 @@ inductive SROIQStrictStep (rank : Rank) (p : Problem) (b b' : BlockedForest) : P
       (heq : b' = b.appendNNRoots m r hr rel c)
   | addLabel (x : b.Node) (c : Concept) (hc : c ∈ sroiqClos p) (hno : c ∉ b.labels x)
       (heq : b' = b.addLabel x c)
+  | addLabels (items : List (b.Node × Concept)) (hall : ∀ it ∈ items, it.2 ∈ sroiqClos p)
+      (x : b.Node) (c : Concept) (hmem : (x, c) ∈ items) (hno : c ∉ b.labels x)
+      (heq : b' = b.addLabels items)
   | addGuard (x : b.Node) (g : Guard) (hg : g ∈ sroiqGuards rank p) (hno : g ∉ b.guardLabels x)
       (heq : b' = b.addGuard x g)
   | addEdge (r : OrientedRole) (x y : b.Node) (hr : r.1 ∈ sroiqRoleNames p)
@@ -2171,13 +2174,110 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
       keyObjSplit := hkeyObj
       keyMerge := hkeyMerge }⟩
 
+/-! ### Batched deterministic labels -/
+
+/-- A label every model-realization of the state forces at node `x`. -/
+private structure ForcedLabel (rank : Rank) (p : Problem) (s : SROIQState rank p) where
+  x : s.forest.Node
+  c : Concept
+  hc : c ∈ sroiqClos p
+  hno : c ∉ s.forest.labels x
+  sound : ∀ i : Interpretation datatypeMap, p.Models i → ∀ env,
+    s.forest.Realizes i env → holds i (env x) c
+
+private def stateAddLabels {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (items : List (s.forest.Node × Concept)) (hall : ∀ it ∈ items, it.2 ∈ sroiqClos p) :
+    SROIQState rank p where
+  forest := s.forest.addLabels items
+  within := addLabels_within s.within hall
+  bindings := ⟨s.bindings.nomComplete, s.bindings.anonComplete, s.bindings.nomFunctional,
+    s.bindings.anonFunctional⟩
+  geom := addLabels_geom s.geom items
+  abox := addLabels_aboxSeeded s.abox items
+  nomsSound := s.nomsSound
+
+/-- Add every collected forced label in one transition. -/
+private def batchLabelStep {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (head : ForcedLabel rank p s) (rest : List (ForcedLabel rank p s)) : ExplainedStep rank p s :=
+  let all := head :: rest
+  let pairs := all.map fun it => (it.x, it.c)
+  have hall : ∀ it ∈ pairs, it.2 ∈ sroiqClos p := by
+    intro it hit
+    obtain ⟨f, _, rfl⟩ := List.mem_map.mp hit
+    exact f.hc
+  let next := stateAddLabels s pairs hall
+  { branches := [next]
+    sound := fun i hm env hr => ⟨next, List.mem_cons_self .., env,
+      addLabels_realizes hr fun it hit => by
+        obtain ⟨f, _, rfl⟩ := List.mem_map.mp hit
+        exact f.sound i hm env hr⟩
+    strict := fun _ hn => by
+      obtain rfl := List.mem_singleton.mp hn
+      exact .addLabels pairs hall head.x head.c
+        (List.mem_map.mpr ⟨head, List.mem_cons_self .., rfl⟩) head.hno rfl }
+
+/-- Forced labels at unblocked nodes: both parts of conjunctions and the consequents of
+    TBox inclusions whose premises are present. Each carries its own soundness proof. -/
+private def collectForcedLabels {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (triggers : TriggerIndex p) (labels : ExactLabelIndex s.forest)
+    (unblocked : UnblockedIndex s.forest) : List (ForcedLabel rank p s) := Id.run do
+  let b := s.forest
+  let mut out : Array (ForcedLabel rank p s) := #[]
+  let mut seen : Std.HashSet (Nat × Concept) := {}
+  for x in List.finRange (b.size + 1) do
+    if unblocked.val x then
+      for ⟨d, hd⟩ in (b.labels x).attach do
+        match d, hd with
+        | .conj a c, hd =>
+          if ha : labels.val x a then pure () else
+            if !seen.contains (x.val, a) then
+              seen := seen.insert (x.val, a)
+              out := out.push {
+                x := x, c := a
+                hc := sroiqClos_operands (s.within.labels x hd) (by simp [operands])
+                hno := fun hm => ha (labels.contains_iff.mpr hm)
+                sound := fun i _ env hr => (hr.labels x _ hd).1 }
+          if hc : labels.val x c then pure () else
+            if !seen.contains (x.val, c) then
+              seen := seen.insert (x.val, c)
+              out := out.push {
+                x := x, c := c
+                hc := sroiqClos_operands (s.within.labels x hd) (by simp [operands])
+                hno := fun hm => hc (labels.contains_iff.mpr hm)
+                sound := fun i _ env hr => (hr.labels x _ hd).2 }
+        | _, _ => pure ()
+      let atoms := (b.labels x).filterMap litTrue?
+      let cands := triggers.untriggered ++ atoms.flatMap fun a => triggers.buckets.getD a []
+      for ⟨q, hq⟩ in cands do
+        if hsup : labels.val x q.sup then pure () else
+          if lazySkips labels x q then pure () else
+            match q.sub.triggeringPremises (labels.val x) with
+            | some support =>
+              if !seen.contains (x.val, q.sup) then
+                seen := seen.insert (x.val, q.sup)
+                out := out.push {
+                  x := x, c := q.sup
+                  hc := (tbox_mem_sroiqClos hq).2
+                  hno := fun hm => hsup (labels.contains_iff.mpr hm)
+                  sound := fun i hm env hr => hm.tbox q hq (env x) (support.property.2 i (env x)
+                    fun d hd => hr.labels x d (labels.contains_iff.mp (support.property.1 d hd))) }
+            | none => pure ()
+  return out.toList
+
 private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
     (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) :
     Option (ExplainedStep rank p s) :=
   match sroiqSweep hsroiqd s rootResult forced triggers languages with
-  | .step t => some t
+  | .step t =>
+    -- A deterministic step: apply every currently forced label at once instead.
+    if t.branches.length == 1 then
+      match collectForcedLabels s triggers (buildExactLabelIndex s.forest)
+          (buildUnblockedIndex s.forest) with
+      | head :: rest => some (batchLabelStep s head rest)
+      | [] => some t
+    else some t
   | .done _ => none
 
 /-- Single fair search step for full `SROIQ(D)`: returns `none` iff the reblocked
@@ -2210,7 +2310,12 @@ theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = 
   unfold sroiqStep sroiqStepWith at h
   cases hs : sroiqSweep hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩
       (buildForcedTBoxIndex p) (buildTriggerIndex p) ⟨roleLanguage rank p, rfl⟩ with
-  | step t => rw [hs] at h; cases h
+  | step t =>
+    rw [hs] at h
+    simp only at h
+    split at h
+    · split at h <;> cases h
+    · cases h
   | done hd => exact hd
 
 /-! ### Search relation, refutations, verdicts, and fuel-free `decideSROIQDAccessible` -/
