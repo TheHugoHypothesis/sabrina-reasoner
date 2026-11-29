@@ -1234,6 +1234,82 @@ private def buildForcedTBoxIndex (p : Problem) : ForcedTBoxIndex p := Id.run do
       idx := {idx with byLabel := idx.byLabel.insert c (entry :: idx.byLabel.getD c [])}
   return idx
 
+private abbrev FillerImplication (p : Problem) (sub sup : Concept) :=
+  { _witness : Unit // ∀ (i : Interpretation datatypeMap), p.Models i → ∀ x : i.Object,
+    holds i x sub → holds i x sup }
+
+private abbrev AtomicSuperclass (p : Problem) (start : IRI) :=
+  { name : IRI // ∀ (i : Interpretation datatypeMap), p.Models i → ∀ x : i.Object,
+    holds i x (.lit start true) → holds i x (.lit name true) }
+
+/-- Look for a path of told atomic inclusions. Every queued class carries its implication
+    from the starting class. Exhausting the traversal leaves the regular tableau rules in use. -/
+private def atomicFillerImplication? {p : Problem} (idx : ForcedTBoxIndex p) (start target : IRI) :
+    Option (FillerImplication p (.lit start true) (.lit target true)) :=
+  let rec visit : Nat → List (AtomicSuperclass p start) → Std.HashSet IRI →
+      Option (FillerImplication p (.lit start true) (.lit target true))
+    | 0, _, _ | _, [], _ => none
+    | fuel + 1, current :: pending, seen =>
+      if hit : current.val = target then
+        some ⟨(), by simpa only [hit] using current.property⟩
+      else if seen.contains current.val then
+        visit fuel pending seen
+      else
+        let successors : List (AtomicSuperclass p start) :=
+          (idx.byLabel.getD (.lit current.val true) []).filterMap fun entry =>
+            match hsub : entry.val.sub, hsup : entry.val.sup with
+            | .lit source true, .lit targetName true =>
+              if same : source = current.val then
+                some ⟨targetName, fun i hm x hx => by
+                  have h := hm.tbox entry.val entry.property x
+                  rw [hsub, hsup, same] at h
+                  exact h (current.property i hm x hx)⟩
+              else none
+            | _, _ => none
+        visit fuel (successors ++ pending) (seen.insert current.val)
+  visit (p.tbox.length + 1) [⟨start, fun _ _ _ h => h⟩] {}
+
+private def countingFillerImplication? {p : Problem} (idx : ForcedTBoxIndex p) (sub sup : Concept) :
+    Option (FillerImplication p sub sup) :=
+  if eq : sub = sup then some ⟨(), fun _ _ _ h => eq ▸ h⟩
+  else match sub, sup with
+    | _, .top => some ⟨(), fun _ _ _ _ => trivial⟩
+    | .lit a true, .lit b true => atomicFillerImplication? idx a b
+    | _, _ => none
+
+/-- Conflicting bounds on the same role can close the node before creating successors.
+    The explanation needs only the two labels, so it is valid in earlier search states
+    whenever those same labels already hold there. -/
+private def countingClash? {rank : Rank} {p : Problem} (s : SROIQState rank p)
+    (idx : ForcedTBoxIndex p) : Option (ExplainedStep rank p s) := do
+  let clash ← (List.finRange (s.forest.size + 1)).findSome? fun x =>
+    let labels := s.forest.labels x
+    labels.findSome? fun
+      | .min lower r sub => labels.findSome? fun
+        | .max upper t sup => do
+          if bounds : t = r ∧ upper < lower then
+            let implied ← countingFillerImplication? idx sub sup
+            return {
+              node := x.val
+              premises := [.min lower r sub, .max upper t sup]
+              sound := fun i hm obj facts => by
+                have hmin : AtLeast lower (fun y => holdsOriented i r obj y ∧ holds i y sub) :=
+                  facts (.min lower r sub) (by simp)
+                have hmax : ¬ AtLeast (upper + 1) (fun y => holdsOriented i t obj y ∧ holds i y sup) :=
+                  facts (.max upper t sup) (by simp)
+                obtain ⟨ws, hlen, hnd, hmem⟩ := hmin
+                apply hmax
+                refine ⟨ws.take (upper + 1), by simp [hlen, Nat.min_eq_left (by omega : upper + 1 ≤ lower)],
+                  hnd.sublist (List.take_sublist _ _), ?_⟩
+                intro y hy
+                obtain ⟨hedge, hfiller⟩ := hmem y (List.mem_of_mem_take hy)
+                exact ⟨bounds.1.symm ▸ hedge, implied.property i hm y hfiller⟩ }
+          else none
+        | _ => none
+      | _ => none
+  let checked ← s.forest.checkNodeClash clash
+  return closeStep checked.property (some clash)
+
 /-- Lazy unfolding test: a positive named conjunct of `q.sub` is absent at `x`. -/
 private def lazySkips {b : BlockedForest} (index : ExactLabelIndex b) (x : b.Node) (q : Inclusion) :
     Bool :=
@@ -2396,15 +2472,18 @@ private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
   let unblocked := buildUnblockedIndex s.forest
   let edges : Thunk {es // es = storedEdges s.forest} :=
     Thunk.mk fun _ => ⟨storedEdges s.forest, rfl⟩
-  match collectForcedLabels s triggers labels unblocked with
-  | head :: rest => some (batchLabelStep s head rest)
-  | [] =>
-    match collectForcedGuards hsroiqd s unblocked languages edges.get with
-    | head :: rest => some (batchGuardStep s head rest)
+  match countingClash? s forced with
+  | some clash => some clash
+  | none =>
+    match collectForcedLabels s triggers labels unblocked with
+    | head :: rest => some (batchLabelStep s head rest)
     | [] =>
-      match sroiqSweep hsroiqd s rootResult forced triggers languages labels unblocked edges skip with
-      | .step t => some t
-      | .done _ => none
+      match collectForcedGuards hsroiqd s unblocked languages edges.get with
+      | head :: rest => some (batchGuardStep s head rest)
+      | [] =>
+        match sroiqSweep hsroiqd s rootResult forced triggers languages labels unblocked edges skip with
+        | .step t => some t
+        | .done _ => none
 
 /-- Single fair search step for full `SROIQ(D)`: returns `none` iff the reblocked
 forest is clash-free and fully saturated; otherwise emits a sound, strictly
@@ -2445,8 +2524,10 @@ theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = 
     · cases h
     · split at h
       · cases h
-      · rename_i hd _
-        exact hd (fun _ _ _ _ => rfl)
+      · split at h
+        · cases h
+        · rename_i hd _
+          exact hd (fun _ _ _ _ => rfl)
 
 /-! ### Search relation, refutations, verdicts, and fuel-free `decideSROIQDAccessible` -/
 

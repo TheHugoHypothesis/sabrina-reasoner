@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Close conflicting qualified bounds on the same role before witness generation when their fillers are identical, the upper filler is top, or a proven chain of named subclass inclusions connects them. The two bound labels form a checked conflict for backjumping.
 - Defer qualified at-most choices until the other tableau rules are exhausted, and let cached search backjump when a checked branch clash already holds in its parent.
 - Guard `NegRefute` to left-modules with at least 3,000 axioms, check the initial canonical model before running `repairCBCanonicalModel`, skip rebuilding `LocalityIndex` on valid full models, and remove serial per-LHS retries. This recovers Cell Ontology (`cl-base.owl`) from ~16.5 s back to 5.32 s while preserving all 467/630 Uberon refutations.
 - Saturation-guided exact completion (`FastCB/LocalCompletion.lean`): after the negation pass, each undecided candidate `a ⊑ b` runs the exact tableau on `a ⊓ ¬b` with witnesses for named classes reused from a checked consequence-based model of the module instead of expanded (`decideCached`, with a step budget). A refutation of that search is proof-carrying (`decideCached_unsat`, `decideSROIQDCached_unsat`), so the candidate is entailed. An open forest is grafted onto the cached model with role-axiom closure and forward inclusion closure, and it refutes the candidate only when `checkCBCanonicalModel` accepts it. On Uberon this proves 26 of the 28 entailed residual candidates and refutes the previously stuck pair `UBERON_0001645 ⊑ UBERON_0010314` in about 50 ms of search.
