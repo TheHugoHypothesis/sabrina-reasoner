@@ -5,6 +5,8 @@
 ### Added
 
 - `--profile-pairs` reports residual classification candidates, module sizes, bounded visits, stage times, and pair verdicts on standard error.
+- `--profile-pairs` also reports the path that settled each pair, folded-model attempts and checks, and the final status of every candidate. `run_expressive.py` uses these to count pairs settled by each path, pairs pruned without a query, and unfinished pairs.
+- Exact subsumption checks on the plain SROIQ(D) route decide the counter-problem directly and fold the open leaf into a finite candidate countermodel (`ForestFold.lean`). Classification keeps the candidate only if `checkModel` accepts it, and then uses it to refute other pairs. Lean proves that the returned verdict equals the exact decision procedure's.
 
 ### Changed
 

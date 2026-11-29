@@ -34,21 +34,45 @@ def classification_hash(result):
 def pair_counts(path):
     events = Counter()
     decoder = json.JSONDecoder()
-    for line in path.read_text().splitlines():
+    started, settled, outcomes = set(), set(), {}
+    for line in path.read_text(errors="replace").splitlines():
         if line.startswith("sabrina-pair "):
             payload = line.removeprefix("sabrina-pair ")
             try:
-                _, end = decoder.raw_decode(payload)
+                pair, end = decoder.raw_decode(payload)
                 event = json.loads(payload[end:])
             except json.JSONDecodeError:
                 events["incomplete_lines"] += 1
                 continue
+            pair = json.dumps(pair)
             events[event["event"]] += 1
-            if event["event"] == "bounded_result":
+            if event["event"] == "start":
+                started.add(pair)
+            elif event["event"] == "bounded_result":
                 events["bounded_visits"] += event["visits"]
+            elif event["event"] == "settled":
+                events[f"settled_{event['path']}_{event['outcome']}"] += 1
+                if event.get("model"):
+                    events[f"settled_{event['path']}_with_model"] += 1
+            elif event["event"] == "verdict":
+                settled.add(pair)
+        elif line.startswith("sabrina-pair-outcome "):
+            try:
+                row = json.loads(line.removeprefix("sabrina-pair-outcome "))
+            except json.JSONDecodeError:
+                events["incomplete_lines"] += 1
+                continue
+            outcomes[json.dumps(row["pair"])] = row["status"]
         elif line.startswith("sabrina-pair-locality-summary ") and len(line.split()) == 4:
             _, candidates, left_modules, eligible = line.split()
             events.update(candidates=int(candidates), left_modules=int(left_modules), locality_eligible=int(eligible))
+    # Candidates never queried were settled by facts recorded for other pairs.
+    for pair, status in outcomes.items():
+        if pair not in started:
+            events[f"pruned_{status}"] += 1
+    events["queried_pairs"] = len(started)
+    events["unfinished_pairs"] = len(started - settled)
+    events["outcomes_reported"] = len(outcomes)
     return dict(events)
 
 
@@ -174,8 +198,13 @@ def main():
             values = [row[key] for row in complete]
             if values:
                 metrics[key] = {"median": median(values), "min": min(values), "max": max(values)}
-        summary.append({"case": case_id, "build": name, "completed": len(complete),
-                        "timeouts": sum(row["timeout"] for row in rows), "metrics": metrics})
+        entry = {"case": case_id, "build": name, "completed": len(complete),
+                 "timeouts": sum(row["timeout"] for row in rows), "metrics": metrics}
+        if args.profile_pairs:
+            # Keep each run's counters, timed-out runs included, so early stops stay visible.
+            entry["pair_counts"] = [dict(row.get("pair_counts", {}), timeout=row["timeout"])
+                                    for row in rows]
+        summary.append(entry)
     (args.out_dir / "summary.json").write_text(json.dumps(
         {"comparisons": summary, "classification_mismatches": mismatches}, indent=2) + "\n")
     if mismatches:

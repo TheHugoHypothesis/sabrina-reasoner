@@ -1,6 +1,7 @@
 import Sabrina.OWL2.FastClassification.EL
 import Sabrina.OWL2.FastCB
 import Sabrina.OWL2.FastLocality
+import Sabrina.OWL2.SROIQD.Termination.ForestFold
 import Lean.Data.Json
 import Lean.Util.Profile
 
@@ -352,20 +353,31 @@ private def timePairStage {α : Type} (pair : Option String) (stage : String) (r
       Lean.profileit s!"sabrina-pair-time {id} {stage}"
         (Lean.profiler.threshold.set (Lean.profiler.set {} true) 0) run
 
+/-- Record which path settled a profiled pair and whether it produced a countermodel. -/
+private def settledBy {α : Type} (pair : Option String) (path : String)
+    (result : Option (Bool × Option α)) : Option (Bool × Option α) :=
+  tracePair pair "settled" (fun _ =>
+    let outcome := match result with
+      | none => "unknown" | some (true, _) => "entailed" | some (false, _) => "refuted"
+    [("path", .str path), ("outcome", .str outcome),
+      ("model", Lean.toJson (result.bind (·.2)).isSome)]) fun _ => result
+
 /-- Decide `mod ⊨ a ⊑ b` while also returning the kernel-verified finite countermodel `m`
     whenever satisfiability of `a ∧ ¬b` is certified by `SROIQD.propose` + `checkEvidence`. -/
 private def decideSubWithModel (mod : Ontology) (a b : IRI)
     (baseModel? : Option SROIQDModel := none) (profilePair : Option String := none) :
     Option (Bool × Option SROIQDModel) := Id.run do
-  let fallback := fun _ : Unit => timePairStage profilePair "fallback" fun _ =>
-    (decidesSubsumption fastConsistencyCheck mod a b).map (·, none)
+  let fallback := fun _ : Unit => settledBy profilePair "fallback" <|
+    timePairStage profilePair "fallback" fun _ =>
+      (decidesSubsumption fastConsistencyCheck mod a b).map (·, none)
   let some (defs, p) := normalizeWithDefs mod | return fallback ()
   let some [q] := queryToInclusions defs (.subClassOf (.named a) (.named b)) | return fallback ()
   let cnt := counterProblem p q
   if !canHarvestStandardModel cnt || !checkTableauRolesOkFast cnt then return fallback ()
   if let some answer := baseModel?.bind (fun base =>
       if cnt.classAssertions.length < 64 then none else decideCounterWithComponent cnt base) then
-    return some (match answer with | .inl _ => (true, none) | .inr m => (false, some m.val))
+    return settledBy profilePair "base_component"
+      (some (match answer with | .inl _ => (true, none) | .inr m => (false, some m.val)))
   let limits := Limits.forProblem cnt
   let evidence := timePairStage profilePair "bounded" fun _ =>
     match profilePair with
@@ -379,12 +391,29 @@ private def decideSubWithModel (mod : Ontology) (a b : IRI)
   if let some ev := evidence then
     if timePairStage profilePair "evidence_check" (fun _ =>
         cnt.checkSimple && checkEvidence cnt limits.worlds ev) then
-      return some (match ev with | .model m => (false, some m) | .refutation _ => (true, none))
+      return settledBy profilePair "bounded"
+        (some (match ev with | .model m => (false, some m) | .refutation _ => (true, none)))
   -- The hybrid consistency solver would try bounded tableau search again.
-  -- Go straight to the exact decision procedure on admitted inputs.
+  -- Go straight to the exact decision procedure on admitted inputs. On the plain
+  -- SROIQ(D) route, decide the counter-problem itself so the open leaf can be folded
+  -- into a countermodel. The folded model is kept only if `checkModel` accepts it.
+  if cnt.checkSimple then
+    let direct := timePairStage profilePair "exact" fun _ =>
+      SROIQD.Termination.decideSROIQDWithCandidate? cnt
+    match direct with
+    | some (false, _) => return settledBy profilePair "exact" (some (true, none))
+    | some (true, candidate?) =>
+      let checked := candidate?.filter (checkModel cnt)
+      let checked := tracePair profilePair "fold" (fun _ =>
+        [("candidate", Lean.toJson candidate?.isSome), ("checked", Lean.toJson checked.isSome)])
+        fun _ => checked
+      return settledBy profilePair "exact" (some (false, checked))
+    | none => pure ()
   let exact := timePairStage profilePair "exact" fun _ =>
     (decidesSubsumption SROIQD.Termination.WiderData.decideRealOntology? mod a b).map (·, none)
-  return exact.orElse fallback
+  match exact with
+  | some answer => return settledBy profilePair "exact" (some answer)
+  | none => return fallback ()
 
 /-- Extract per-class possible-subsumer sets from a kernel-verified finite model `m`
     of a valid ⊥-local module `(mod, σ)` (or of the full ontology when `sigClasses = namedClasses`).
@@ -567,17 +596,23 @@ private def queryKPSub (idx : LocalityIndex) (o : Ontology) (namedClassSet : Std
     Option (Bool × List (IRI × List IRI)) :=
   let profilePair := if profilePairs then some (Lean.toJson (a, b)).compress else none
   tracePair profilePair "start" (fun _ => []) fun _ =>
+    let settled := fun (path : String) (r : Option (Bool × List (IRI × List IRI))) =>
+      tracePair profilePair "settled" (fun _ =>
+        let outcome := match r with
+          | none => "unknown" | some (true, _) => "entailed" | some (false, _) => "refuted"
+        [("path", .str path), ("outcome", .str outcome)]) fun _ => r
     let answer :=
       match tctx?.bind (fun tctx => tryDecideSubViaTBox tctx a b) with
-      | some (true, _) => some (true, [])
-      | some (false, some (comp, sigCls)) => some (false, summarizeModel comp sigCls namedClassSet)
-      | some (false, none) => some (false, [])
+      | some (true, _) => settled "tbox_fast" (some (true, []))
+      | some (false, some (comp, sigCls)) =>
+        settled "tbox_fast" (some (false, summarizeModel comp sigCls namedClassSet))
+      | some (false, none) => settled "tbox_fast" (some (false, []))
       | none =>
         let (left, leftSig) := leftModule a
         let coversRhs := leftSig.hasCls b
         if refutedByLeftModule satSet leftSig a b then
           -- The certified bottom extension preserves the witness for a and makes b empty.
-          some (false, [])
+          settled "locality" (some (false, []))
         else
           let (mod, sig) := if coversRhs || b == thing || b == nothing then (left, leftSig)
             else extractBotModuleWithIndex idx o (axiomSig (.subClassOf (.named a) (.named b)))
@@ -958,6 +993,21 @@ private def profileKPLocality (idx : LocalityIndex) (o : Ontology) (satSet : Std
   dbgTrace (s!"sabrina-pair-locality-summary {pairs.length} {modules.size} {eligible}\n" ++
     String.intercalate "\n" (lines.toList.map fun line => "sabrina-pair-locality " ++ line.compress)) finish
 
+/-- Print the final status of every initial candidate. Joined with the `start` events,
+    this shows which candidates were settled without a query and by which kind of fact. -/
+private def traceCandidateOutcomes {α : Type} (cands : List (IRI × IRI)) (st : KPState)
+    (finish : Unit → α) : α :=
+  let lines := cands.map fun (a, b) =>
+    let status :=
+      if (st.knownSups.getD a {}).contains b then "entailed"
+      else if st.knownFalse.contains (a, b) then "refuted_known_false"
+      else match st.possSups.getD a none with
+        | some ps => if ps.contains b then "undecided" else "refuted_possible"
+        | none => "undecided"
+    "sabrina-pair-outcome " ++ (Lean.Json.mkObj
+      [("pair", Lean.toJson (a, b)), ("status", .str status)]).compress
+  dbgTrace (String.intercalate "\n" lines) finish
+
 private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
     (numWorkers : Nat) (initModel? : Option SROIQDModel) (profilePairs : Bool) : Option ClassHierarchy :=
   let idx := LocalityIndex.build o
@@ -994,7 +1044,10 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
         let finish := fun _ : Unit =>
           (verifyKPPairsParallel numWorkers
               (fun pairs => prepareKPSubQuery idx o namedClassSet initModel? tctx? st1.satSet pairs profilePairs)
-              cands st1).map (buildHierarchyFromKP namedClasses)
+              cands st1).map fun st =>
+            if profilePairs then
+              traceCandidateOutcomes cands st fun _ => buildHierarchyFromKP namedClasses st
+            else buildHierarchyFromKP namedClasses st
         if profilePairs then
           dbgTrace s!"sabrina-pair-inventory {cands.length}" fun _ =>
             profileKPLocality idx o st1.satSet cands finish
