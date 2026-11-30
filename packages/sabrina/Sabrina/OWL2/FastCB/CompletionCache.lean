@@ -29,6 +29,17 @@ namespace Sabrina.OWL2.FastCB
 
 open Sabrina.OWL2
 
+/-- Told right-hand sides of named classes: `X ⊑ rhs` and `X ≡ rhs`. -/
+private def toldOf (o : Ontology) : Std.HashMap IRI (Array ClassExpr) := Id.run do
+  let mut out : Std.HashMap IRI (Array ClassExpr) := {}
+  for ax in o do
+    match ax with
+    | .subClassOf (.named x) rhs => out := out.alter x (fun v => some ((v.getD #[]).push rhs))
+    | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] =>
+      out := out.alter x (fun v => some ((v.getD #[]).push rhs))
+    | _ => pure ()
+  return out
+
 /-- A checked completion graph of `mod`. -/
 structure CompletionCache (mod : Ontology) where
   model : CBCanonicalModel
@@ -37,6 +48,10 @@ structure CompletionCache (mod : Ontology) where
   /-- Named subsumptions derived by the checked saturation. -/
   subs : List (IRI × IRI)
   checked : checkCBCanonicalModel mod model 1 = true
+  queryIndex : CachedQueryIndex mod := {}
+  backIndex : Thunk (Option BackIndex) := Thunk.mk fun _ => queryIndex.back model witnesses
+  forestIndex : Thunk ForestClosureIndex := Thunk.mk fun _ => ForestClosureIndex.build mod subs
+  told : Thunk (Std.HashMap IRI (Array ClassExpr)) := Thunk.mk fun _ => toldOf mod
 
 namespace CompletionCache
 
@@ -51,7 +66,7 @@ def build (mod : Ontology) : Option (CompletionCache mod) :=
   let (m0, w0) := buildCBCanonicalModel mod norm cert (backSensitiveRoles mod)
   let (m, w) := if mod.all (checkCBAxiom m0) then (m0, w0)
     else repairCBCanonicalModel mod subs m0 w0
-  if h : checkCBCanonicalModel mod m 1 = true then some ⟨m, w, subs, h⟩ else none
+  if h : checkCBCanonicalModel mod m 1 = true then some { model := m, witnesses := w, subs, checked := h } else none
 
 variable {mod : Ontology}
 
@@ -60,18 +75,19 @@ def witness (c : CompletionCache mod) (y : IRI) (r : IRI × Bool) : Option Nat :
   witnessFor c.witnesses y r
 
 /-- The cached tableau on `a` alone (`cachedClassCheck`). -/
-def classCheck (c : CompletionCache mod) (a : IRI) (fuel : Nat := 400) : CachedPairOutcome :=
-  cachedClassCheck mod c.model c.witnesses c.subs a 1 fuel
+def classCheck (c : CompletionCache mod) (a : IRI) (fuel : Nat := 400) : CachedPairOutcome mod :=
+  c.queryIndex.check c.model c.witnesses c.subs a [] 1 [0] fuel (forest := c.forestIndex) (back := c.backIndex)
 
 /-- The cached tableau on `a ⊓ ¬b₁ ⊓ … ⊓ ¬bₙ` (`cachedMultiCheck`). -/
 def multiCheck (c : CompletionCache mod) (a : IRI) (bs : List IRI) (fuel : Nat := 400) :
-    CachedPairOutcome :=
-  cachedMultiCheck mod c.model c.witnesses c.subs a bs 1 fuel
+    CachedPairOutcome mod :=
+  if bs.length < 2 then .unknown
+  else c.queryIndex.check c.model c.witnesses c.subs a bs 1 [0] fuel (forest := c.forestIndex) (back := c.backIndex)
 
 /-- The cached tableau on `a ⊓ ¬b` (`cachedPairCheck`). -/
 def pairCheck (c : CompletionCache mod) (a b : IRI) (fuel : Nat := 400)
-    (countMax : Bool := true) : CachedPairOutcome :=
-  cachedPairCheck mod c.model c.witnesses c.subs a b 1 [0] fuel countMax
+    (countMax : Bool := true) : CachedPairOutcome mod :=
+  c.queryIndex.check c.model c.witnesses c.subs a [b] 1 [0] fuel countMax c.forestIndex c.backIndex
 
 private partial def conjuncts : ClassExpr → List ClassExpr
   | .intersection l r => conjuncts l ++ conjuncts r
@@ -85,17 +101,6 @@ private def edgeFor (r : ObjectProperty) (u v : Nat) : IRI × Nat × Nat :=
   match r with
   | .named q => (q, u, v)
   | .inverse q => (q, v, u)
-
-/-- Told right-hand sides of named classes: `X ⊑ rhs` and `X ≡ rhs`. -/
-private def toldOf (o : Ontology) : Std.HashMap IRI (Array ClassExpr) := Id.run do
-  let mut out : Std.HashMap IRI (Array ClassExpr) := {}
-  for ax in o do
-    match ax with
-    | .subClassOf (.named x) rhs => out := out.alter x (fun v => some ((v.getD #[]).push rhs))
-    | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] =>
-      out := out.alter x (fun v => some ((v.getD #[]).push rhs))
-    | _ => pure ()
-  return out
 
 /-- A model under construction: the cache's nodes plus fresh ones. -/
 private structure Ext where
@@ -119,7 +124,7 @@ private def Ext.clone (e : Ext) (m : CBCanonicalModel) (w : Nat) : Ext × Nat :=
 private def mergeNode (c : CompletionCache mod) (a : IRI)
     (labels : List SROIQD.Concept := []) : Option (Ext × Nat) := Id.run do
   let m := c.model
-  let told := toldOf mod
+  let told := c.told.get
   let x := m.numNodes
   let mut cls : Std.HashSet IRI := ({} : Std.HashSet IRI).insert a
   for (p, q) in c.subs do
@@ -154,38 +159,64 @@ private def mergeNode (c : CompletionCache mod) (a : IRI)
       e := { e' with edges := e'.edges.push (edgeFor role x v) }
   return some (e, x)
 
-/-- Close an extension (role axioms, then definitions and inclusions that fire at fresh
-    nodes), check it, and return the classes of `x` when it holds `a` and lacks one of `bs`.
-    One pass of the untrusted repair is tried when the first check fails. -/
-private def accept (c : CompletionCache mod) (e : Ext) (x : Nat) (a : IRI) (bs : List IRI)
-    (numWorkers : Nat) : Option (List IRI) :=
-  let base := c.model.numNodes
-  let g0 := mkCBModel e.nc (closeRoleEdges mod e.edges c.model.edgeList.size)
-  let g := closeForestInclusions mod c.subs g0 c.witnesses base
+private def closeExtension (c : CompletionCache mod) (e : Ext) : CBCanonicalModel :=
+  mkCBModel e.nc (c.queryIndex.roles.get.close e.edges c.model.edgeList.size)
+
+/-- Replay the deterministic class seed and role closure for all checks of this class.
+    The plain seed preserves the premises of the qualified at-most proposal. -/
+structure ClassCompletion (c : CompletionCache mod) (a : IRI) where
+  private mk ::
+  private withLabels : Thunk (Option (CBCanonicalModel × Nat))
+  private plain : Thunk (Option (Ext × Nat))
+  private plainClosed : Thunk (Option CBCanonicalModel)
+
+def prepareClass (c : CompletionCache mod) (a : IRI) (labels : List SROIQD.Concept) :
+    ClassCompletion c a :=
+  let plain := Thunk.mk fun _ => mergeNode c a
+  let plainClosed := Thunk.mk fun _ => plain.get.map fun (e, _) => closeExtension c e
+  let withLabels := if labels.isEmpty then
+      Thunk.mk fun _ => do
+        let (_, x) ← plain.get
+        let g ← plainClosed.get
+        return (g, x)
+    else
+      Thunk.mk fun _ => (mergeNode c a labels).map fun (e, x) => (closeExtension c e, x)
+  ⟨withLabels, plain, plainClosed⟩
+
+/-- Close inclusions at fresh nodes. A root is kept only after the ontology checker accepts
+    the model, either immediately or after one repair pass. -/
+private def accept (c : CompletionCache mod) (g0 : CBCanonicalModel) (x : Nat) (a : IRI)
+    (bs : List IRI) (numWorkers : Nat) : Option (CheckedCompletionRoot mod) :=
+  let g := c.forestIndex.get.close c.queryIndex.roles.get g0 c.witnesses c.model.numNodes
   let ok := fun (g : CBCanonicalModel) =>
     let cls := g.nodeClasses.getD x {}
-    if cls.contains a && (bs.isEmpty || bs.any (!cls.contains ·)) &&
-        checkCBCanonicalModel mod g numWorkers then some cls.toList else none
+    if cls.contains a && (bs.isEmpty || bs.any (!cls.contains ·)) then
+      if hx : x < g.numNodes then
+        if h : checkCBCanonicalModel mod g numWorkers = true then
+          some (CheckedCompletionRoot.ofChecked g x hx h)
+        else none
+      else none
+    else none
   match ok g with
-  | some cls => some cls
+  | some root => some root
   | none => ok (repairCBCanonicalModel mod c.subs g c.witnesses).1
 
-/-- Pseudo-model merging for `a ⊑ b₁, …, a ⊑ bₙ`: a checked model with an `a`-node lacking at
-    least one `bᵢ`, built without search. The node's classes refute every `bᵢ` they miss. -/
-def mergeRefute (c : CompletionCache mod) (a : IRI) (bs : List IRI) (numWorkers : Nat := 1)
-    (labels : List SROIQD.Concept := []) :
-    Option (List IRI) := do
-  let (e, x) ← mergeNode c a labels
-  accept c e x a bs numWorkers
+/-- Pseudo-model merging. The checked root refutes every candidate it lacks. -/
+def ClassCompletion.mergeRefute {c : CompletionCache mod} {a : IRI}
+    (seed : ClassCompletion c a) (bs : List IRI) (numWorkers : Nat := 1) :
+    Option (CheckedCompletionRoot mod) := do
+  let (g, x) ← seed.withLabels.get
+  accept c g x a bs numWorkers
 
-/-- Complete one class's merged graph, keeping shared witnesses fixed. This
-    proposal is independent of the right-hand classes under consideration. -/
-def saturatedClassModel (c : CompletionCache mod) (a : IRI)
-    (labels : List SROIQD.Concept) (workers : Nat := 1) : Option (List IRI) := do
-  let (e, x) ← mergeNode c a labels
-  let g := mkCBModel e.nc (closeRoleEdges mod e.edges c.model.edgeList.size)
+/-- Complete one class's merged graph, keeping shared witnesses fixed. -/
+def ClassCompletion.saturatedModel {c : CompletionCache mod} {a : IRI}
+    (seed : ClassCompletion c a) (workers : Nat := 1) : Option (CheckedCompletionRoot mod) := do
+  let (g, x) ← seed.withLabels.get
   let m ← GraphSaturation.complete mod g c.model.numNodes workers
-  if m.val.hasCls a x then some (thing :: (m.val.nodeClasses.getD x {}).toList) else none
+  if hx : x < m.val.numNodes then
+    if m.val.hasCls a x then some (CheckedCompletionRoot.ofChecked m.val x hx m.property)
+    else none
+  else none
 
 /-- Qualified at-most restrictions `≤n r.Y` (from `≤n` or `=n`) in the definition of `b`. -/
 private def definedAtMost (b : IRI) : List (Nat × ObjectProperty × IRI) :=
@@ -203,10 +234,10 @@ private def definedAtMost (b : IRI) : List (Nat × ObjectProperty × IRI) :=
     the merged `a`-node `n + 1` successors along `r` in `Y`, the extra ones cloned from the
     cached witness of `Y`. Clones holding a filler of one of `a`'s own at-most restrictions
     along `r` are not used. Accepted only when the checked extension lacks `b` at the node. -/
-def atMostRefute (c : CompletionCache mod) (a b : IRI) (numWorkers : Nat := 1) :
-    Option (List IRI) := do
-  let (e0, x) ← mergeNode c a
-  let told := toldOf mod
+def ClassCompletion.atMostRefute {c : CompletionCache mod} {a : IRI} (seed : ClassCompletion c a)
+    (b : IRI) (numWorkers : Nat := 1) : Option (CheckedCompletionRoot mod) := do
+  let (e0, x) ← seed.plain.get
+  let told := c.told.get
   -- Fillers of `a`'s own at-most restrictions: clones must not count towards them.
   let mut ownMax : List (IRI × Bool × IRI) := []
   for (p, q) in (a, a) :: c.subs do
@@ -223,15 +254,27 @@ def atMostRefute (c : CompletionCache mod) (a b : IRI) (numWorkers : Nat := 1) :
     let wCls := c.model.nodeClasses.getD w {}
     if ownMax.any fun (q, inv, z) => q == ro.1 && inv == ro.2 && wCls.contains z then continue
     -- Successors of `x` along `r` already in `Y`.
-    let g := mkCBModel e0.nc (closeRoleEdges mod e0.edges c.model.edgeList.size)
+    let some g := seed.plainClosed.get | continue
     let succ := if ro.2 then g.inNeighbors ro.1 x else g.outNeighbors ro.1 x
     let k := (succ.filter fun v => (g.nodeClasses.getD v {}).contains y).size
     let mut e := e0
     for _ in [0:n + 1 - k] do
       let (e', v) := e.clone c.model w
       e := { e' with edges := e'.edges.push (edgeFor r x v) }
-    if let some cls := accept c e x a [b] numWorkers then return cls
+    if let some root := accept c (closeExtension c e) x a [b] numWorkers then return root
   none
+
+def mergeRefute (c : CompletionCache mod) (a : IRI) (bs : List IRI) (numWorkers : Nat := 1)
+    (labels : List SROIQD.Concept := []) : Option (List IRI) :=
+  ((c.prepareClass a labels).mergeRefute bs numWorkers).map (·.labels)
+
+def saturatedClassModel (c : CompletionCache mod) (a : IRI)
+    (labels : List SROIQD.Concept) (workers : Nat := 1) : Option (List IRI) :=
+  ((c.prepareClass a labels).saturatedModel workers).map (fun root => thing :: root.labels)
+
+def atMostRefute (c : CompletionCache mod) (a b : IRI) (numWorkers : Nat := 1) :
+    Option (List IRI) :=
+  ((c.prepareClass a []).atMostRefute b numWorkers).map (·.labels)
 
 end CompletionCache
 

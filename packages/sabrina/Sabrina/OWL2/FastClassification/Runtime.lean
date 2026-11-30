@@ -745,32 +745,208 @@ private def KPState.isPairDecided (st : KPState) (a b : IRI) : Bool :=
   | some ps => !ps.contains b
   | none => false
 
+/-- A module's deterministic program and checked graph. Failures are memoized too.
+    Lazy fields avoid running saturation for a group already settled by earlier evidence. -/
+private structure ModuleCompletion (mod : Ontology) where
+  clauses : Thunk (List FastCB.NonHorn.Clause) := Thunk.mk fun _ => FastCB.NonHorn.compile mod
+  graph : Thunk (Option (FastCB.CompletionCache mod)) := Thunk.mk fun _ =>
+    FastCB.CompletionCache.build mod
+
+private def ModuleCompletion.labels (prep : ModuleCompletion mod) (a : IRI) : List Concept :=
+  FastCB.NonHorn.saturate prep.clauses.get (normClassExpr (.named a))
+
+/-- Classification-local pool. The budget limits the total module axiom slots retained by
+    the pool. Modules outside the budget still use the same checked, query-local path. -/
+private structure ModuleCompletionPool where
+  budget : Nat
+  slots : Nat := 0
+  modules : Std.HashMap Nat (List ((mod : Ontology) × ModuleCompletion mod)) := {}
+  hits : Nat := 0
+  misses : Nat := 0
+
+private def findModuleCompletion (mod : Ontology) :
+    List ((o : Ontology) × ModuleCompletion o) → Option (ModuleCompletion mod)
+  | [] => none
+  | ⟨source, prep⟩ :: rest =>
+    if h : source = mod then some (h ▸ prep)
+    else findModuleCompletion mod rest
+
+private def ModuleCompletionPool.intern (pool : ModuleCompletionPool) (mod : Ontology) :
+    ModuleCompletion mod × ModuleCompletionPool :=
+  let size := mod.length
+  let bucket := pool.modules.getD size []
+  match findModuleCompletion mod bucket with
+  | some prep => (prep, { pool with hits := pool.hits + 1 })
+  | none =>
+    let prep : ModuleCompletion mod := {}
+    let pool := { pool with misses := pool.misses + 1 }
+    let slots := pool.slots + max 1 size
+    if slots ≤ pool.budget then
+      (prep, { pool with slots, modules := pool.modules.insert size (⟨mod, prep⟩ :: bucket) })
+    else (prep, pool)
+
+private def traceModulePool {α : Type} (profile : Bool) (stage : String)
+    (pool : ModuleCompletionPool) (value : α) : α :=
+  if profile then
+    dbgTrace s!"sabrina-module-cache {stage} hits={pool.hits} misses={pool.misses} slots={pool.slots} budget={pool.budget}"
+      fun _ => value
+  else value
+
+private abbrev SatModule := (mod : Ontology) × (Sig × ModuleCompletion mod)
+
+private def prepareSatModules (pool : ModuleCompletionPool) (idx : LocalityIndex) (o : Ontology)
+    (st : KPState) (classes : List IRI) :
+    Std.HashMap IRI SatModule × ModuleCompletionPool := Id.run do
+  let keys := classes.filter fun c => !st.unsatSet.contains c && !st.satSet.contains c
+  let modules := mapDynamic (fun c =>
+    (c, extractBotModuleWithIndex idx o (axiomSig (.subClassOf (.named c) (.named nothing))))) keys
+  let mut rows : Std.HashMap IRI SatModule := {}
+  let mut pool := pool
+  for (c, mod, sig) in modules do
+    let (prep, next) := pool.intern mod
+    rows := rows.insert c ⟨mod, sig, prep⟩
+    pool := next
+  return (rows, pool)
+
+private structure CompletionGroupResult where
+  entailed : List (IRI × IRI)
+  ownWitnesses : List (IRI × List IRI) := []
+  sharedWitnesses : List (IRI × List IRI) := []
+  openTargets : List IRI := []
+  refutedByClass : Nat := 0
+  refutedByMulti : Nat := 0
+
+private abbrev CompletionGroup := IRI × List IRI × Nat × Sig
+
+private structure ModuleWork where
+  ontology : Ontology
+  groups : List CompletionGroup
+  deriving Inhabited
+
+/-- Gather all class groups for an exact module, including modules outside the long-lived
+    pool. A worker keeps its graph for this task and releases it when the task returns. -/
+private def groupCompletionModules (idx : LocalityIndex) (o : Ontology)
+    (groups : List (IRI × List IRI)) : List ModuleWork := Id.run do
+  let modules := mapDynamic (fun ((a, bs), i) =>
+    let sig := bs.foldl (fun (s : Sig) b => s.addCls b) (exprSig (.named a))
+    (a, bs, i, extractBotModuleWithIndex idx o sig)) groups.zipIdx
+  let mut indices : Std.HashMap Nat (List Nat) := {}
+  let mut work : Array ModuleWork := #[]
+  for (a, bs, i, mod, sig) in modules do
+    let size := mod.length
+    let ids := indices.getD size []
+    let group := (a, bs, i, sig)
+    match ids.find? (fun id => work[id]!.ontology = mod) with
+    | some id => work := work.modify id fun job => { job with groups := group :: job.groups }
+    | none =>
+      indices := indices.insert size (work.size :: ids)
+      work := work.push ⟨mod, [group]⟩
+  return work.toList
+
+private def runModuleGroups (profile : Bool) (pool : ModuleCompletionPool) (jobs : List ModuleWork)
+    (run : (mod : Ontology) → ModuleCompletion mod → CompletionGroup → CompletionGroupResult) :
+    List CompletionGroupResult :=
+  let runJob := fun job : ModuleWork =>
+    let mod := job.ontology
+    let fromSat := findModuleCompletion mod (pool.modules.getD mod.length [])
+    let runGroups := fun _ : Unit =>
+      let prep := fromSat.getD ({} : ModuleCompletion mod)
+      job.groups.reverse.map fun group => (group.2.2.1, run mod prep group)
+    if profile then
+      dbgTrace s!"sabrina-module-group groups={job.groups.length} from_sat={fromSat.isSome} axioms={mod.length}"
+        runGroups
+    else runGroups ()
+  let results := (mapDynamic runJob jobs).flatten
+  (results.mergeSort (fun a b => a.1 ≤ b.1)).map Prod.snd
+
+/-- A checked root may refute any distinct candidate in the full ontology once the
+    left-hand class belongs to the certified module signature. An absent right-hand
+    class is empty in the bottom extension. -/
+theorem completionRoot_replay_sound {o mod : Ontology} {seed sig : Sig}
+    (valid : ValidBotModule o seed mod sig) (root : FastCB.CheckedCompletionRoot mod)
+    {a b : IRI} (ha : a ∈ root.labels) (has : sig.hasCls a = true) (han : a ≠ nothing)
+    (hb : b ∉ root.labels) (hbt : b ≠ thing) :
+    ¬ Entails realDatatypeMap o [.subClassOf (.named a) (.named b)] := by
+  obtain ⟨m, x, workers, hx, hchecked, hlabels⟩ := root.checked
+  have hma : (m.nodeClasses.getD x {}).contains a = true :=
+    Std.HashSet.contains_iff_mem.mpr (Std.HashSet.mem_toList.mp (hlabels ▸ ha))
+  have hmb : (m.nodeClasses.getD x {}).contains b = false := by
+    apply Bool.eq_false_iff.mpr
+    intro h
+    exact hb (hlabels ▸ (Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp h)))
+  obtain ⟨hne, hmodel⟩ := FastCB.checkCBCanonicalModel_sound (dm := realDatatypeMap) hchecked
+  let i := m.toInterpretation realDatatypeMap hne
+  intro ent
+  obtain ⟨_, hq⟩ := ent (restrictToSig i sig) (valid.models_ext (satisfies_models hmodel))
+  have hleft : (restrictToSig i sig).classes a ⟨x, hx⟩ := by
+    rw [show (restrictToSig i sig).classes a ⟨x, hx⟩ =
+      (if a = thing then True else if a = nothing then False else
+        if sig.hasCls a then i.classes a ⟨x, hx⟩ else False) from rfl]
+    by_cases hat : a = thing
+    · simp [hat]
+    · simp only [hat, han, has, ↓reduceIte]
+      change m.hasCls a x = true
+      simpa only [FastCB.CBCanonicalModel.hasCls, beq_iff_eq, hat, han, ↓reduceIte] using hma
+  have hright := hq _ (List.mem_singleton.mpr rfl) ⟨x, hx⟩ hleft
+  change (restrictToSig i sig).classes b ⟨x, hx⟩ at hright
+  by_cases hbn : b = nothing
+  · simp [restrictToSig, hbn, thing, nothing] at hright
+  by_cases hbs : sig.hasCls b = true
+  · have hholds : i.classes b ⟨x, hx⟩ := by simpa [restrictToSig, hbt, hbn, hbs] using hright
+    change m.hasCls b x = true at hholds
+    simp only [FastCB.CBCanonicalModel.hasCls, beq_iff_eq, hbt, hbn, ↓reduceIte, hmb] at hholds
+    contradiction
+  · have hbs' : sig.hasCls b = false := Bool.eq_false_iff.mpr hbs
+    simp [restrictToSig, hbt, hbn, hbs'] at hright
+
+#print axioms completionRoot_replay_sound
+
+/-- The same accepted root is a witness for every named class it holds in the module signature.
+    Projecting the root only keeps the evidence the traversal needs. -/
+private def summarizeCompletionRoots (sig : Sig) (candidates : Std.HashSet IRI) (lhs : IRI)
+    (roots : List (FastCB.CheckedCompletionRoot mod)) : List (IRI × List IRI) :=
+  roots.flatMap fun root =>
+    let possible := thing :: root.labels
+    root.labels.filterMap fun c =>
+      if c != lhs && c != thing && c != nothing && sig.hasCls c && candidates.contains c then
+        some (c, possible)
+      else none
+
 /-- Saturation-guided satisfiability test. The checked consequence-based model of the
     class's module caches witnesses, and the cached tableau builds a model of `c` alone. An
     accepted graft (checked by `checkCBCanonicalModel`) proves `c` satisfiable and gives a
     world of `c` as summary evidence; a refuted cached search proves `c` unsatisfiable
     (`decideSROIQDCached_unsat`). Otherwise the exact decision runs as before. -/
-private def cachedSatAttempt (mod : Ontology) (namedClassSet : Std.HashSet IRI) (c : IRI) :
+private def cachedSatAttempt (prep : ModuleCompletion mod) (sig : Sig)
+    (namedClassSet : Std.HashSet IRI) (c : IRI) :
     Option (Bool × List (IRI × List IRI)) :=
-  if !(FastCB.NonHorn.namedConsequences mod c [nothing]).isEmpty then some (true, []) else
-  match FastCB.CompletionCache.build mod with
+  if !(FastCB.NonHorn.namedConsequencesFrom (prep.labels c) [nothing]).isEmpty then some (true, []) else
+  match prep.graph.get with
   | none => none
   | some cache =>
     match cache.classCheck c with
-    | .refuted cls => some (false, [(c, cls.filter fun x => x != c && namedClassSet.contains x)])
+    | .refuted root =>
+      let possible := root.labels.filter fun x => x != c && namedClassSet.contains x
+      some (false, (c, possible) :: summarizeCompletionRoots sig namedClassSet c [root])
     | .entailed => some (true, [])
     | .unknown => none
 
 private def queryKPSat (idx : LocalityIndex) (o : Ontology) (namedClassSet : Std.HashSet IRI)
-    (baseModel? : Option SROIQDModel) (tctx? : Option TBoxFastCtx) (c : IRI) (profile : Bool := false) :
+    (baseModel? : Option SROIQDModel) (tctx? : Option TBoxFastCtx) (modules : Std.HashMap IRI SatModule)
+    (c : IRI) (profile : Bool := false) :
     Option (Bool × List (IRI × List IRI)) :=
   match tctx?.bind (fun tctx => tryDecideSubViaTBox tctx c nothing) with
   | some (true, _) => some (true, [])
   | some (false, some (comp, sigCls)) => some (false, summarizeModel comp sigCls namedClassSet)
   | some (false, none) => some (false, [])
   | none =>
-    let (mod, sig) := extractBotModuleWithIndex idx o (axiomSig (.subClassOf (.named c) (.named nothing)))
-    match cachedSatAttempt mod namedClassSet c with
+    let ⟨mod, sig, prep⟩ := match modules[c]? with
+      | some row => row
+      | none =>
+        let (mod, sig) := extractBotModuleWithIndex idx o
+          (axiomSig (.subClassOf (.named c) (.named nothing)))
+        ⟨mod, sig, {}⟩
+    match cachedSatAttempt prep sig namedClassSet c with
     | some r => some r
     | none =>
     (decideSubWithModel mod c nothing baseModel?
@@ -1065,6 +1241,58 @@ private theorem verifyKPPairs_dispatched_eq (workers : Nat) (query : KPSubQuery)
       rfl
     exact congrArg (fun q => verifyKPPairs q replay st) hquery
 
+private theorem verifyKPPairs_append (query : KPSubQuery) (front rest : List (IRI × IRI))
+    (st : KPState) :
+    verifyKPPairs query (front ++ rest) st =
+      (verifyKPPairs query front st).bind (verifyKPPairs query rest) := by
+  induction front generalizing st with
+  | nil => rfl
+  | cons pair front ih =>
+    obtain ⟨a, b⟩ := pair
+    simp only [List.cons_append, verifyKPPairs]
+    split
+    · exact ih st
+    · rw [Option.bind_assoc]
+      apply Option.bind_congr
+      rintro ⟨isSub, summary⟩ _
+      exact ih _
+
+/-- Start only the next wave of full decisions. Countermodels from that wave enter the
+    traversal before later waves are dispatched, so settled pairs need no task. -/
+private def verifyKPPairsInWaves (workers : Nat) (query : KPSubQuery) (profile : Bool) :
+    Nat → List (IRI × IRI) → KPState → Option KPState
+  | 0, rem, st => verifyKPPairs query rem st
+  | _ + 1, [], st => some st
+  | waves + 1, p :: rest, st => do
+    let (wave, pending) := (p :: rest).splitAt workers
+    let dispatch := wave.filter fun (a, b) => !st.isPairDecided a b
+    let dispatch := if profile then
+        let refuted := wave.countP fun (a, b) =>
+          st.isPairDecided a b && !(st.knownSups.getD a {}).contains b
+        dbgTrace s!"sabrina-exact-wave scheduled={dispatch.length} replay_refuted={refuted} skipped={wave.length - dispatch.length}"
+          fun _ => dispatch
+      else dispatch
+    let next ← verifyKPPairsDispatched workers query dispatch wave st
+    verifyKPPairsInWaves workers query profile waves pending next
+
+private theorem verifyKPPairsInWaves_eq (workers : Nat) (query : KPSubQuery) (waves : Nat)
+    (pairs : List (IRI × IRI)) (st : KPState) :
+    verifyKPPairsInWaves workers query false waves pairs st = verifyKPPairs query pairs st := by
+  induction waves generalizing pairs st with
+  | zero => rfl
+  | succ waves ih =>
+    cases pairs with
+    | nil => rfl
+    | cons p rest =>
+      simp only [verifyKPPairsInWaves, List.splitAt_eq, Bool.false_eq_true, ↓reduceIte,
+        verifyKPPairs_dispatched_eq]
+      conv =>
+        rhs
+        rw [← List.take_append_drop workers (p :: rest), verifyKPPairs_append]
+      apply Option.bind_congr
+      intro next _
+      exact ih _ _
+
 /-- Give every unresolved pair a finite attempt and replay checked evidence. Only gaps
     that still lack evidence enter the full decision path. Submit the full queries by
     module size and keep replay order independent of when their tasks finish. -/
@@ -1075,26 +1303,35 @@ private def verifyKPPairsDeferred (workers : Nat)
   let gaps := pairs.filter fun (a, b) => !st.isPairDecided a b
   let bounded := evaluateKPPairs workers (prepareBounded gaps) gaps
   let ready := bounded.foldl (fun st ((a, b), ans) =>
-    if st.isPairDecided a b then st
-    else match ans with
-      | none => st
-      | some (true, _) => st.addTrue a b
-      | some (false, summary) => (st.addFalse a b).mergeSummary summary) st
+    match ans with
+    | none => st
+    | some (true, _) => if st.isPairDecided a b then st else st.addTrue a b
+    | some (false, summary) => (st.addFalse a b).mergeSummary summary) st
   let pending := gaps.filter fun (a, b) => !ready.isPairDecided a b
   let pending := if profilePairs then
-    dbgTrace s!"sabrina-stage pair-deferred {gaps.length} {pending.length}" fun _ => pending
+    let raw := bounded.foldl (fun st ((a, b), ans) =>
+      match ans with
+      | none => st
+      | some (true, _) => st.addTrue a b
+      | some (false, _) => st.addFalse a b) st
+    let refuted := gaps.countP fun (a, b) => !raw.isPairDecided a b && ready.isPairDecided a b
+    dbgTrace s!"sabrina-stage pair-deferred {gaps.length} {pending.length} replay_refuted={refuted}"
+      fun _ => pending
     else pending
   let scored := pending.map fun pair => (pair, cost pair)
   let dispatch := (scored.mergeSort (fun p q => p.2 ≤ q.2)).map Prod.fst
   let query := prepareExact pending
-  verifyKPPairsDispatched workers query dispatch dispatch ready
+  if workers ≤ 1 then verifyKPPairs query dispatch ready
+  else verifyKPPairsInWaves workers query profilePairs
+    ((dispatch.length + workers - 1) / workers) dispatch ready
 
 private theorem verifyKPPairsDeferred_workers_eq (workers : Nat)
     (bounded exactQuery : List (IRI × IRI) → KPSubQuery)
     (cost : (IRI × IRI) → Nat) (pairs : List (IRI × IRI)) (st : KPState) :
     verifyKPPairsDeferred workers bounded exactQuery cost pairs st false =
       verifyKPPairsDeferred 1 bounded exactQuery cost pairs st false := by
-  simp only [verifyKPPairsDeferred, verifyKPPairs_dispatched_eq, evaluateKPPairs_eq_map]
+  simp only [verifyKPPairsDeferred, evaluateKPPairs_eq_map, verifyKPPairsInWaves_eq]
+  split <;> rfl
 
 /-- Build the `ClassHierarchy` from the finalized `KPState` in `O(|C| · deg²)` without
     scanning `|C|²` pairs. -/
@@ -1342,7 +1579,11 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       let st0 := stage "seed-declarations" st0
       let stSeeded := seedKPFromBatchModels o namedClasses namedClassSet numWorkers satOrder initModel? stInit
       let stSeeded := stage "seed-batch-models" stSeeded
-      let satQuery := fun c => queryKPSat idx o namedClassSet initModel? tctx? c profilePairs
+      let (satModules, completionPool) :=
+        prepareSatModules { budget := o.length } idx o stSeeded satOrder
+      let satModules := traceModulePool profilePairs "sat" completionPool satModules
+      let satQuery := fun c =>
+        queryKPSat idx o namedClassSet initModel? tctx? satModules c profilePairs
       let satQuery := if !profilePairs then satQuery else fun c =>
         dbgTrace s!"sabrina-sat-start {c}" fun _ =>
           let r := satQuery c
@@ -1370,102 +1611,120 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             | [] => none
             | bs' => some (a, bs')
         let groups := stage s!"neg-groups {groups.length}" groups
-        -- One checked module model per left-hand class `a` serves all its tests. The cached
-        -- tableau first builds a model of `a` alone: once `checkCBCanonicalModel` accepts the
-        -- graft, its root refutes every candidate it lacks. The remaining candidates get a
-        -- cached check of `a ⊓ ¬b`, which proves an entailment or refutes it with another
-        -- checked graft. Groups whose module model fails its check fall back to the
-        -- Horn-encoding negation pass (`negRefuteBatch`).
-        let stageResults := mapDynamic (fun (g : (IRI × List IRI) × Nat) => Id.run do
-          let ((a, bs), i) := g
-          let negFallback := fun (bs : List IRI) =>
-            if bs.isEmpty then [] else (FastCB.negRefuteBatch o idx supsOf (i + 1) (bs.map (a, ·))).1
-          let sig := bs.foldl (fun (s : Sig) b => s.addCls b) (exprSig (.named a))
-          let (mod, _) := extractBotModuleWithIndex idx o sig
-          let labels := FastCB.NonHorn.namedContext mod a
-          let saturated := FastCB.NonHorn.namedConsequencesFrom labels bs
-          let deterministic := saturated.map (a, ·)
-          let bs := bs.filter (!saturated.contains ·)
-          let deterministic := if profilePairs then
-              dbgTrace s!"sabrina-group-saturation {(Lean.toJson a).compress} entailed={saturated.length}"
-                fun _ => deterministic
-            else deterministic
-          if bs.isEmpty then return (deterministic, [], (0, 0, 0), [])
-          let cache? := FastCB.CompletionCache.build mod
-          let cache? := if profilePairs then
-              dbgTrace s!"sabrina-group {(Lean.toJson a).compress} module={mod.length} cb_model={cache?.isSome}" fun _ => cache?
-            else cache?
-          let some cache := cache?
-            | let entries := negFallback bs
-              return (deterministic, entries, (0, 0, entries.length), bs.filter fun b =>
-                !entries.any fun (_, cls) => !cls.contains b)
-          let mut entailed : List (IRI × IRI) := deterministic
-          let mut entries : List (IRI × List IRI) := []
-          let mut unknown : List IRI := []
-          let refutedNow := fun (entries : List (IRI × List IRI)) (b : IRI) =>
-            entries.any fun (_, cls) => !cls.contains b
-          -- Pseudo-model merging: `a`'s pseudo-model merged into the checked cache, no search.
-          if let some cls := cache.mergeRefute a bs (labels := labels) then entries := [(a, cls)]
-          let byMerge := (bs.filter (refutedNow entries)).length
-          if bs.any (!refutedNow entries ·) then
-            if let some cls := cache.saturatedClassModel a labels then
-              entries := (a, cls) :: entries
-          let byGraph := (bs.filter (refutedNow entries)).length - byMerge
-          -- The cached tableau on `a` alone, escalated once: it can need thousands of steps
-          -- before its forest opens (Uberon `UBERON_0012132`).
-          if bs.any (!refutedNow entries ·) then
-            match cache.classCheck a 400 with
-            | .refuted cls => entries := (a, cls) :: entries
-            | .entailed => pure ()
-            | .unknown =>
-              let out := cache.classCheck a 3000
-              let out := if profilePairs then
-                  dbgTrace s!"sabrina-group-escalate {(Lean.toJson a).compress} {match out with | .refuted _ => "refuted" | .entailed => "entailed" | .unknown => "unknown"}" fun _ => out
-                else out
-              if let .refuted cls := out then entries := (a, cls) :: entries
-          let byClass := (bs.filter (refutedNow entries)).length
-          -- One test excluding all remaining candidates at once.
-          let rest := bs.filter fun b => !refutedNow entries b
-          if let .refuted cls := cache.multiCheck a rest then
-            entries := (a, cls) :: entries
-          let byMulti := (bs.filter (refutedNow entries)).length - byClass
-          let mut byAtMost := 0
-          for b in bs do
-            if refutedNow entries b then continue
-            -- The qualified at-most rule: extra successors refute `b ≡ D ⊓ ≤n r.Y`.
-            if let some cls := cache.atMostRefute a b then
-              entries := (a, cls) :: entries
-              byAtMost := byAtMost + 1
-              continue
-            match cache.pairCheck a b with
-            | .entailed => entailed := (a, b) :: entailed
-            | .refuted cls => entries := (a, cls) :: entries
-            | .unknown =>
-              -- Any skip rule is sound for refutations. When `b` is defined with a qualified
-              -- at-least restriction, retry reusing witnesses even where they count towards
-              -- the negated restriction, keeping only a proof.
-              let definedWithMin := mod.any fun ax => match ax with
-                | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] =>
-                  x == b && hasQualifiedAtLeast rhs
-                | _ => false
-              if !definedWithMin then unknown := b :: unknown else
-              match cache.pairCheck a b (countMax := false) with
+        let candidateLefts : Std.HashSet IRI := cands.foldl (fun set (a, _) => set.insert a) {}
+        let moduleJobs := groupCompletionModules idx o groups
+        let moduleJobs := stage s!"completion-modules {moduleJobs.length}" moduleJobs
+        -- A checked model can settle several candidates before the traversal reaches exact search.
+        let stageResults := runModuleGroups profilePairs completionPool moduleJobs
+          (fun mod prep (a, bs, i, sig) => (Id.run do
+            let negFallback := fun (bs : List IRI) =>
+              if bs.isEmpty then [] else (FastCB.negRefuteBatch o idx supsOf (i + 1) (bs.map (a, ·))).1
+            let labels := prep.labels a
+            let saturated := FastCB.NonHorn.namedConsequencesFrom labels bs
+            let deterministic := saturated.map (a, ·)
+            let bs := bs.filter (!saturated.contains ·)
+            let deterministic := if profilePairs then
+                dbgTrace s!"sabrina-group-saturation {(Lean.toJson a).compress} entailed={saturated.length}"
+                  fun _ => deterministic
+              else deterministic
+            if bs.isEmpty then return { entailed := deterministic }
+            let cache? := prep.graph.get
+            let cache? := if profilePairs then
+                dbgTrace s!"sabrina-group {(Lean.toJson a).compress} module={mod.length} cb_model={cache?.isSome}" fun _ => cache?
+              else cache?
+            let some cache := cache?
+              | let entries := negFallback bs
+                return {
+                  entailed := deterministic, ownWitnesses := entries, refutedByMulti := entries.length
+                  openTargets := bs.filter (fun b => !entries.any fun (_, cls) => !cls.contains b)
+                }
+            let mut entailed : List (IRI × IRI) := deterministic
+            let mut roots : List (FastCB.CheckedCompletionRoot mod) := []
+            let seed := cache.prepareClass a labels
+            let mut unknown : List IRI := []
+            let refutedNow := fun (roots : List (FastCB.CheckedCompletionRoot mod)) (b : IRI) =>
+              b != thing && roots.any fun root => !root.labels.contains b
+            -- Pseudo-model merging: `a`'s pseudo-model merged into the checked cache, no search.
+            if let some root := seed.mergeRefute bs then roots := [root]
+            let byMerge := (bs.filter (refutedNow roots)).length
+            if bs.any (!refutedNow roots ·) then
+              if let some root := seed.saturatedModel then
+                roots := root :: roots
+            let byGraph := (bs.filter (refutedNow roots)).length - byMerge
+            -- The cached tableau on `a` alone, escalated once: it can need thousands of steps
+            -- before its forest opens (Uberon `UBERON_0012132`).
+            if bs.any (!refutedNow roots ·) then
+              match cache.classCheck a 400 with
+              | .refuted root => roots := root :: roots
+              | .entailed => pure ()
+              | .unknown =>
+                let out := cache.classCheck a 3000
+                let out := if profilePairs then
+                    dbgTrace s!"sabrina-group-escalate {(Lean.toJson a).compress} {match out with | .refuted _ => "refuted" | .entailed => "entailed" | .unknown => "unknown"}" fun _ => out
+                  else out
+                if let .refuted root := out then roots := root :: roots
+            let byClass := (bs.filter (refutedNow roots)).length
+            -- One test excluding all remaining candidates at once.
+            let rest := bs.filter fun b => !refutedNow roots b
+            if let .refuted root := cache.multiCheck a rest then
+              roots := root :: roots
+            let byMulti := (bs.filter (refutedNow roots)).length - byClass
+            let mut byAtMost := 0
+            for b in bs do
+              if refutedNow roots b then continue
+              -- The qualified at-most rule: extra successors refute `b ≡ D ⊓ ≤n r.Y`.
+              if let some root := seed.atMostRefute b then
+                roots := root :: roots
+                byAtMost := byAtMost + 1
+                continue
+              match cache.pairCheck a b with
               | .entailed => entailed := (a, b) :: entailed
-              | _ => unknown := b :: unknown
-          let open_ := unknown.filter fun b => !refutedNow entries b
-          let open_ := if profilePairs then
-              dbgTrace s!"sabrina-group-done {(Lean.toJson a).compress} candidates={bs.length} by_merge={byMerge} by_graph={byGraph} by_atmost={byAtMost} open={open_.length}" fun _ => open_
-            else open_
-          return (entailed, entries, (byClass, entries.length, byMulti), open_)) groups.zipIdx
-        let st1 := stageResults.foldl (fun st (ents, entries, _, _) =>
-          (ents.foldl (fun st (a, b) => st.addTrue a b) st).mergeSummary entries) st1
+              | .refuted root => roots := root :: roots
+              | .unknown =>
+                -- Any skip rule is sound for refutations. When `b` is defined with a qualified
+                -- at-least restriction, retry reusing witnesses even where they count towards
+                -- the negated restriction, keeping only a proof.
+                let definedWithMin := mod.any fun ax => match ax with
+                  | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] =>
+                    x == b && hasQualifiedAtLeast rhs
+                  | _ => false
+                if !definedWithMin then unknown := b :: unknown else
+                match cache.pairCheck a b (countMax := false) with
+                | .entailed => entailed := (a, b) :: entailed
+                | .refuted root => roots := root :: roots
+                | .unknown => unknown := b :: unknown
+            let open_ := unknown.filter fun b => !refutedNow roots b
+            let open_ := if profilePairs then
+                dbgTrace s!"sabrina-group-done {(Lean.toJson a).compress} candidates={bs.length} by_merge={byMerge} by_graph={byGraph} by_atmost={byAtMost} open={open_.length}" fun _ => open_
+              else open_
+            return {
+              entailed := entailed
+              ownWitnesses := roots.map fun (root : FastCB.CheckedCompletionRoot mod) => (a, thing :: root.labels)
+              sharedWitnesses := summarizeCompletionRoots sig candidateLefts a roots
+              openTargets := open_
+              refutedByClass := byClass
+              refutedByMulti := byMulti
+            } : CompletionGroupResult))
+        let ownEvidence := stageResults.foldl (fun (st : KPState) r =>
+          (r.entailed.foldl (fun (st : KPState) (a, b) => st.addTrue a b) st).mergeSummary r.ownWitnesses) st1
+        let shareEvidence := fun _ : Unit =>
+          stageResults.foldl (fun (st : KPState) r => st.mergeSummary r.sharedWitnesses) ownEvidence
+        let st1 := if profilePairs then
+            let replayed := Lean.profileit "sabrina-completion-replay"
+              (Lean.profiler.threshold.set (Lean.profiler.set {} true) 0) shareEvidence
+            let additional := cands.countP fun (a, b) =>
+              !ownEvidence.isPairDecided a b && replayed.isPairDecided a b
+            let projections := (stageResults.map fun r => r.sharedWitnesses.length).sum
+            dbgTrace s!"sabrina-completion-replay additional={additional} projections={projections}"
+              fun _ => replayed
+          else shareEvidence ()
         let st1 := if profilePairs then
             let unknown := (groups.zip stageResults).flatMap fun ((a, _), r) =>
-              r.2.2.2.map (a, ·)
-            let byClass := (stageResults.map fun r => r.2.2.1.1).sum
-            let worlds := (stageResults.map fun r => r.2.2.1.2.1).sum
-            let multi := (stageResults.map fun r => r.2.2.1.2.2).sum
-            let summary := s!"sabrina-class-completion {groups.length} {cands.length} entailed={(stageResults.map (·.1.length)).sum} by_class={byClass} by_multi={multi} cached_worlds={worlds} open={unknown.length}"
+              r.openTargets.map (a, ·)
+            let byClass := (stageResults.map (·.refutedByClass)).sum
+            let worlds := (stageResults.map fun r => r.ownWitnesses.length).sum
+            let multi := (stageResults.map (·.refutedByMulti)).sum
+            let summary := s!"sabrina-class-completion {groups.length} {cands.length} entailed={(stageResults.map (·.entailed.length)).sum} by_class={byClass} by_multi={multi} cached_worlds={worlds} open={unknown.length}"
             let lines := unknown.map fun pair => s!"sabrina-cached-unknown {(Lean.toJson pair).compress}"
             dbgTrace (String.intercalate "\n" (summary :: lines)) fun _ => st1
           else st1

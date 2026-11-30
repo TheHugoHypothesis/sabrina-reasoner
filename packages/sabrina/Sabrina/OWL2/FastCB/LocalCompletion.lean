@@ -24,10 +24,12 @@ open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.SROIQD.Termination
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
-/-- Close `edges` under the role axioms of `o`, starting from the edges at indices `from`
-    onward (the earlier ones are already closed). Untrusted: the model checker decides. -/
-def closeRoleEdges (o : Ontology) (edges : Array (IRI × Nat × Nat)) (start : Nat)
-    (cap : Nat := 200000) : Array (IRI × Nat × Nat) := Id.run do
+/-- Module-level rules used by every role closure on a completion graph. -/
+structure RoleClosureIndex where
+  inclusions : Array (ObjectProperty × ObjectProperty)
+  chains : Array (ObjectProperty × ObjectProperty × ObjectProperty)
+
+def RoleClosureIndex.build (o : Ontology) : RoleClosureIndex := Id.run do
   -- Role inclusions `lhs ⊑ rhs` and binary chains `r₁ ∘ r₂ ⊑ s`.
   let mut incl : Array (ObjectProperty × ObjectProperty) := #[]
   let mut chains : Array (ObjectProperty × ObjectProperty × ObjectProperty) := #[]
@@ -42,6 +44,12 @@ def closeRoleEdges (o : Ontology) (edges : Array (IRI × Nat × Nat)) (start : N
     | .subObjectPropertyChain [r₁, r₂] t => chains := chains.push (r₁, r₂, t)
     | .subObjectPropertyChain [r] t => incl := incl.push (r, t)
     | _ => pure ()
+  return ⟨incl, chains⟩
+
+/-- Close the new suffix of `edges` using the module's prepared role rules.
+    The model checker validates the resulting graph. -/
+def RoleClosureIndex.close (idx : RoleClosureIndex) (edges : Array (IRI × Nat × Nat))
+    (start : Nat) (cap : Nat := 200000) : Array (IRI × Nat × Nat) := Id.run do
   let orient := fun (r : ObjectProperty) (u v : Nat) =>
     match r with
     | .named q => (q, u, v)
@@ -74,9 +82,9 @@ def closeRoleEdges (o : Ontology) (edges : Array (IRI × Nat × Nat)) (start : N
     -- `e` holds as the expression `r` from `a` to `b` when `r` matches its orientation.
     let views : List (ObjectProperty × Nat × Nat) := [(.named q, u, v), (.inverse q, v, u)]
     for (r, a, b) in views do
-      for (l, t) in incl do
+      for (l, t) in idx.inclusions do
         if l == r then fresh := fresh.push (orient t a b)
-      for (r₁, r₂, t) in chains do
+      for (r₁, r₂, t) in idx.chains do
         if r₁ == r then
           for c in succ outA inA r₂ b do fresh := fresh.push (orient t a c)
         if r₂ == r then
@@ -92,10 +100,15 @@ def closeRoleEdges (o : Ontology) (edges : Array (IRI × Nat × Nat)) (start : N
         added := added + 1
   return out
 
+/-- Close edges when a prepared role index is unavailable. -/
+def closeRoleEdges (o : Ontology) (edges : Array (IRI × Nat × Nat)) (start : Nat)
+    (cap : Nat := 200000) : Array (IRI × Nat × Nat) :=
+  (RoleClosureIndex.build o).close edges start cap
+
 /-- Graft the kept nodes of an open forest onto `m`. Returns the combined model and the
     index of the forest root. Only the witnesses that `skip` left unexpanded in the final
     forest point at cached nodes; the others have real successors in the forest. -/
-def graftOpenForest (o : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
+private def graftOpenForestWithIndex (roles : RoleClosureIndex) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     (b : BlockedForest) (skip : Nat → List Concept → Sabrina.ALC.OrientedRole → Concept → Bool) :
     CBCanonicalModel × Nat := Id.run do
   let base := m.numNodes
@@ -137,7 +150,12 @@ def graftOpenForest (o : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IR
     if let (some wx, some wy) := (world x, world y) then
       edges := edges.push (r, wx, wy)
   let start := m.edgeList.size
-  return (mkCBModel nc (closeRoleEdges o edges start), (world 0).getD base)
+  return (mkCBModel nc (roles.close edges start), (world 0).getD base)
+
+def graftOpenForest (o : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
+    (b : BlockedForest) (skip : Nat → List Concept → Sabrina.ALC.OrientedRole → Concept → Bool) :
+    CBCanonicalModel × Nat :=
+  graftOpenForestWithIndex (RoleClosureIndex.build o) m wmap b skip
 
 /-- Reflexive-transitive super-roles of every oriented role, from the role axioms of `o`. -/
 def superRoles (o : Ontology) : Std.HashMap (IRI × Bool) (Std.HashSet (IRI × Bool)) := Id.run do
@@ -177,46 +195,67 @@ def superRoles (o : Ontology) : Std.HashMap (IRI × Bool) (Std.HashSet (IRI × B
       out := out.insert (q, o') seen
   return out
 
+/-- A compact projection of a world in a checked module model. The witness is erased,
+    so retaining traversal evidence does not retain the full completion graph. -/
+structure CheckedCompletionRoot (mod : Ontology) where
+  labels : List IRI
+  checked : ∃ (m : CBCanonicalModel) (x workers : Nat),
+    x < m.numNodes ∧ checkCBCanonicalModel mod m workers = true ∧
+    (m.nodeClasses.getD x {}).toList = labels
+
+def CheckedCompletionRoot.ofChecked (m : CBCanonicalModel) (x : Nat)
+    (hx : x < m.numNodes) (h : checkCBCanonicalModel mod m workers = true) :
+    CheckedCompletionRoot mod :=
+  ⟨(m.nodeClasses.getD x {}).toList, ⟨m, x, workers, hx, h, rfl⟩⟩
+
 /-- Outcome of a cached exact check of `a ⊑ b` against the module `mod`. -/
-inductive CachedPairOutcome where
+inductive CachedPairOutcome (mod : Ontology) where
   /-- The cached search refuted `a ⊓ ¬b`: the candidate is entailed. -/
   | entailed
   /-- A checked model of `mod` has a world holding exactly these named classes, `a`
       among them and `b` not. -/
-  | refuted (classes : List IRI)
+  | refuted (root : CheckedCompletionRoot mod)
   | unknown
 
 private partial def exprConjuncts : ClassExpr → List ClassExpr
   | .intersection l r => exprConjuncts l ++ exprConjuncts r
   | e => [e]
 
-/-- Forward closure on the grafted forest nodes (indices from `base`): when the left side of
-    `lhs ⊑ X` or of a definition `X ≡ rhs` holds at a forest node, add `X` and its known
-    superclasses there, with an edge to the cached witness of each told existential of
-    those classes. Untrusted: the model checker decides. -/
-def closeForestInclusions (o : Ontology) (subs : List (IRI × IRI)) (g : CBCanonicalModel)
-    (wmap : Std.HashMap IRI Nat) (base : Nat) (rounds : Nat := 8) :
+/-- Module-level rules and saturation results reused by each forest graft. -/
+structure ForestClosureIndex where
+  rules : Array (ClassExpr × IRI)
+  superclasses : Std.HashMap IRI (Array IRI)
+  existentials : Std.HashMap IRI (Array (ObjectProperty × IRI))
+
+def ForestClosureIndex.build (o : Ontology) (subs : List (IRI × IRI)) : ForestClosureIndex :=
+  Id.run do
+    let mut rules : Array (ClassExpr × IRI) := #[]
+    for ax in o do
+      match ax with
+      | .subClassOf lhs (.named x) => rules := rules.push (lhs, x)
+      | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] =>
+        rules := rules.push (rhs, x)
+      | _ => pure ()
+    let mut supOf : Std.HashMap IRI (Array IRI) := {}
+    for (x, y) in subs do supOf := supOf.alter x (fun o => some ((o.getD #[]).push y))
+    -- Told existentials `X ⊑ ∃r.Y` (also inside conjunctions and definitions).
+    let mut exOf : Std.HashMap IRI (Array (ObjectProperty × IRI)) := {}
+    for ax in o do
+      let pair? : Option (IRI × ClassExpr) := match ax with
+        | .subClassOf (.named x) rhs => some (x, rhs)
+        | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] => some (x, rhs)
+        | _ => none
+      if let some (x, rhs) := pair? then
+        for e in exprConjuncts rhs do
+          if let .objectSome r (.named y) := e then
+            exOf := exOf.alter x (fun o => some ((o.getD #[]).push (r, y)))
+    return ⟨rules, supOf, exOf⟩
+
+/-- Apply the prepared inclusion rules and supply witnesses to the new nodes.
+    The model checker validates the resulting graph. -/
+def ForestClosureIndex.close (idx : ForestClosureIndex) (roles : RoleClosureIndex)
+    (g : CBCanonicalModel) (wmap : Std.HashMap IRI Nat) (base : Nat) (rounds : Nat := 8) :
     CBCanonicalModel := Id.run do
-  let mut rules : Array (ClassExpr × IRI) := #[]
-  for ax in o do
-    match ax with
-    | .subClassOf lhs (.named x) => rules := rules.push (lhs, x)
-    | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] =>
-      rules := rules.push (rhs, x)
-    | _ => pure ()
-  let mut supOf : Std.HashMap IRI (Array IRI) := {}
-  for (x, y) in subs do supOf := supOf.alter x (fun o => some ((o.getD #[]).push y))
-  -- Told existentials `X ⊑ ∃r.Y` (also inside conjunctions and definitions).
-  let mut exOf : Std.HashMap IRI (Array (ObjectProperty × IRI)) := {}
-  for ax in o do
-    let pair? : Option (IRI × ClassExpr) := match ax with
-      | .subClassOf (.named x) rhs => some (x, rhs)
-      | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] => some (x, rhs)
-      | _ => none
-    if let some (x, rhs) := pair? then
-      for e in exprConjuncts rhs do
-        if let .objectSome r (.named y) := e then
-          exOf := exOf.alter x (fun o => some ((o.getD #[]).push (r, y)))
   let mut edges := g.edgeList
   let mut cur := g
   for _ in [0:rounds] do
@@ -224,25 +263,30 @@ def closeForestInclusions (o : Ontology) (subs : List (IRI × IRI)) (g : CBCanon
     let mut changed := false
     let start := edges.size
     for u in [base:cur.numNodes] do
-      for (lhs, x) in rules do
+      for (lhs, x) in idx.rules do
         if !(nc[u]!).contains x && evalClassExpr cur u lhs == some true then
           let mut cls := (nc[u]!).insert x
-          for y in supOf.getD x #[] do
+          for y in idx.superclasses.getD x #[] do
             cls := cls.insert y
           nc := nc.set! u cls
           changed := true
           -- Give the new classes their told witnesses, at the cached nodes of the fillers.
-          for z in x :: (supOf.getD x #[]).toList do
-            for (r, y) in exOf.getD z #[] do
+          for z in x :: (idx.superclasses.getD x #[]).toList do
+            for (r, y) in idx.existentials.getD z #[] do
               let ro := match r with | .named q => (q, false) | .inverse q => (q, true)
               if let some w := witnessFor wmap y ro then
                 edges := edges.push (match r with
                   | .named q => (q, u, w)
                   | .inverse q => (q, w, u))
     if !changed then break
-    edges := closeRoleEdges o edges start
+    edges := roles.close edges start
     cur := mkCBModel nc edges
   return cur
+
+/-- Close a graft when prepared inclusion and role indexes are unavailable. -/
+def closeForestInclusions (o : Ontology) (subs : List (IRI × IRI)) (g : CBCanonicalModel)
+    (wmap : Std.HashMap IRI Nat) (base : Nat) (rounds : Nat := 8) : CBCanonicalModel :=
+  (ForestClosureIndex.build o subs).close (RoleClosureIndex.build o) g wmap base rounds
 
 /-- Transitive role names of `o`. -/
 def transitiveRoles (o : Ontology) : Std.HashSet IRI :=
@@ -291,12 +335,12 @@ def BackIndex.close (ix : BackIndex) (pos : Std.HashSet IRI) (add : List IRI) (r
     cur := reachLits ix.next cur fresh
   return cur
 
-def backIndex (p : Problem) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
+def backIndex (tbox : List Inclusion) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     (trans : Std.HashSet IRI) : BackIndex := Id.run do
   let mut next : Std.HashMap IRI (Array IRI) := {}
   let mut direct : Std.HashMap IRI (Array ((IRI × Bool) × IRI)) := {}
   let mut conj : Std.HashMap IRI (Array (Array IRI × IRI)) := {}
-  for q in p.tbox do
+  for q in tbox do
     match q.sub with
     | .lit x true =>
       for c in conceptConjuncts q.sup do
@@ -383,6 +427,18 @@ def cachedSkip (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat) (trans : Std.
         | none => false
       | _ => false
 
+/-- Deterministic preparation shared by cached queries on one module.
+    Each query still builds its own root and checks the resulting model. -/
+structure CachedQueryIndex (mod : Ontology) where
+  normalized := Thunk.mk fun _ => Normalize.normalizeWithDefs (RoleAbsorption.absorbOntology mod)
+  roles := Thunk.mk fun _ => RoleClosureIndex.build mod
+  supers := Thunk.mk fun _ => superRoles mod
+  transitive := Thunk.mk fun _ => transitiveRoles mod
+
+def CachedQueryIndex.back (prep : CachedQueryIndex mod) (m : CBCanonicalModel)
+    (wmap : Std.HashMap IRI Nat) : Option BackIndex :=
+  prep.normalized.get.map fun (_, p) => backIndex p.tbox m wmap prep.transitive.get
+
 /-- One cached attempt with witnesses reused from depth `minDepth` on. The root of an
     accepted graft holds `a` and, when `bs` is not empty, lacks at least one of `bs`. The
     witnesses come from the per-role copies of the cache, so a reused node is never shared
@@ -391,18 +447,24 @@ private def cachedPairAttempt (mod : Ontology) (m : CBCanonicalModel) (wmap : St
     (subs : List (IRI × IRI)) (a : IRI) (bs : List IRI) (numWorkers minDepth : Nat) (cnt : Problem)
     (trans : Std.HashSet IRI)
     (ups : Std.HashMap (IRI × Bool) (Std.HashSet (IRI × Bool)))
-    (ix : BackIndex) (fuel : Nat) (countMax : Bool) : CachedPairOutcome := Id.run do
+    (ix : BackIndex) (roles : Thunk RoleClosureIndex) (forest : Thunk ForestClosureIndex)
+    (fuel : Nat) (countMax : Bool) : CachedPairOutcome mod := Id.run do
   let skip := cachedSkip m wmap trans ups ix minDepth countMax
   match decideSROIQDCached? cnt skip fuel with
   | some none => return (if bs.length ≤ 1 then .entailed else .unknown)
   | some (some f) =>
-    let (g0, root) := graftOpenForest mod m wmap f skip
-    let g := closeForestInclusions mod subs g0 wmap m.numNodes
+    let roleIndex := roles.get
+    let (g0, root) := graftOpenForestWithIndex roleIndex m wmap f skip
+    let g := forest.get.close roleIndex g0 wmap m.numNodes
     let accept := fun (g : CBCanonicalModel) =>
       let rootCls := (g.nodeClasses.getD root {})
       let avoids := bs.isEmpty || bs.any (!rootCls.contains ·)
-      if rootCls.contains a && avoids && checkCBCanonicalModel mod g numWorkers then
-        some rootCls.toList
+      if rootCls.contains a && avoids then
+        if hx : root < g.numNodes then
+          if h : checkCBCanonicalModel mod g numWorkers = true then
+            some (CheckedCompletionRoot.ofChecked g root hx h)
+          else none
+        else none
       else none
     match accept g with
     | some cls => return .refuted cls
@@ -417,10 +479,13 @@ private def cachedPairAttempt (mod : Ontology) (m : CBCanonicalModel) (wmap : St
 
 /-- Cached exact check of `a ⊓ ¬b₁ ⊓ … ⊓ ¬bₙ` over `mod`, with the tableau guided by the
     checked cache `m`. -/
-private def cachedCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
+def CachedQueryIndex.check (prep : CachedQueryIndex mod) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     (subs : List (IRI × IRI)) (a : IRI) (bs : List IRI) (numWorkers : Nat) (depths : List Nat)
-    (fuel : Nat) (countMax : Bool := true) : CachedPairOutcome := Id.run do
-  let some (defs, p) := Normalize.normalizeWithDefs (RoleAbsorption.absorbOntology mod)
+    (fuel : Nat) (countMax : Bool := true)
+    (forest : Thunk ForestClosureIndex := Thunk.mk fun _ => ForestClosureIndex.build mod subs)
+    (back : Thunk (Option BackIndex) := Thunk.mk fun _ => prep.back m wmap) :
+    CachedPairOutcome mod := Id.run do
+  let some (defs, p) := prep.normalized.get
     | return .unknown
   let query := fun (b : IRI) => match Normalize.queryToInclusions defs (.subClassOf (.named a) (.named b)) with
     | some [q] => some q
@@ -432,11 +497,11 @@ private def cachedCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.Hash
     root := .conj root q.sup.dual
   let cnt := { p with root := root }
   if !cnt.checkSimple then return .unknown
-  let ups := superRoles mod
-  let trans := transitiveRoles mod
-  let ix := backIndex cnt m wmap trans
+  let ups := prep.supers.get
+  let trans := prep.transitive.get
+  let some ix := back.get | return .unknown
   for d in depths do
-    match cachedPairAttempt mod m wmap subs a bs numWorkers d cnt trans ups ix fuel countMax with
+    match cachedPairAttempt mod m wmap subs a bs numWorkers d cnt trans ups ix prep.roles forest fuel countMax with
     | .unknown => pure ()
     | out => return out
   return .unknown
@@ -444,23 +509,23 @@ private def cachedCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.Hash
 /-- Decide `a ⊑ b` over `mod` with the tableau guided by the checked cache `m`. -/
 def cachedPairCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     (subs : List (IRI × IRI)) (a b : IRI) (numWorkers : Nat := 1) (depths : List Nat := [0])
-    (fuel : Nat := 3000) (countMax : Bool := true) : CachedPairOutcome :=
-  cachedCheck mod m wmap subs a [b] numWorkers depths fuel countMax
+    (fuel : Nat := 3000) (countMax : Bool := true) : CachedPairOutcome mod :=
+  ({} : CachedQueryIndex mod).check m wmap subs a [b] numWorkers depths fuel countMax
 
 /-- One test per class: a checked model of `a` alone over `mod`, built by the cached
     tableau. `refuted cls` gives the classes of an `a`-world, which refutes every candidate
     superclass missing from `cls`. `entailed` means that the cached search refuted `a`. -/
 def cachedClassCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     (subs : List (IRI × IRI)) (a : IRI) (numWorkers : Nat := 1) (fuel : Nat := 3000) :
-    CachedPairOutcome :=
-  cachedCheck mod m wmap subs a [] numWorkers [0] fuel
+    CachedPairOutcome mod :=
+  ({} : CachedQueryIndex mod).check m wmap subs a [] numWorkers [0] fuel
 
 /-- One test for several candidates: a checked model of `a ⊓ ¬b₁ ⊓ … ⊓ ¬bₙ` over `mod`.
     `refuted cls` gives the classes of an `a`-world lacking at least one `bᵢ`; a refuted
     search proves nothing about a single candidate and is reported as `unknown`. -/
 def cachedMultiCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     (subs : List (IRI × IRI)) (a : IRI) (bs : List IRI) (numWorkers : Nat := 1)
-    (fuel : Nat := 3000) : CachedPairOutcome :=
-  if bs.length < 2 then .unknown else cachedCheck mod m wmap subs a bs numWorkers [0] fuel
+    (fuel : Nat := 3000) : CachedPairOutcome mod :=
+  if bs.length < 2 then .unknown else ({} : CachedQueryIndex mod).check m wmap subs a bs numWorkers [0] fuel
 
 end Sabrina.OWL2.FastCB
