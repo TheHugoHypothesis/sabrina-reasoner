@@ -1,4 +1,5 @@
 import Sabrina.OWL2.FastCB.Canonical
+import Sabrina.OWL2.FastCB.IncrementalCheck
 import Sabrina.OWL2.SROIQD.Termination.ForestFold
 import Sabrina.OWL2.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.OWL2.RoleAbsorption
@@ -150,7 +151,7 @@ private def graftOpenForestWithIndex (roles : RoleClosureIndex) (m : CBCanonical
     if let (some wx, some wy) := (world x, world y) then
       edges := edges.push (r, wx, wy)
   let start := m.edgeList.size
-  return (mkCBModel nc (roles.close edges start), (world 0).getD base)
+  return (extendCBModel m nc (roles.close edges start) start, (world 0).getD base)
 
 def graftOpenForest (o : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     (b : BlockedForest) (skip : Nat → List Concept → Sabrina.ALC.OrientedRole → Concept → Bool) :
@@ -199,14 +200,40 @@ def superRoles (o : Ontology) : Std.HashMap (IRI × Bool) (Std.HashSet (IRI × B
     so retaining traversal evidence does not retain the full completion graph. -/
 structure CheckedCompletionRoot (mod : Ontology) where
   labels : List IRI
-  checked : ∃ (m : CBCanonicalModel) (x workers : Nat),
-    x < m.numNodes ∧ checkCBCanonicalModel mod m workers = true ∧
+  checked : ∃ (m : CBCanonicalModel) (x : Nat) (hx : x < m.numNodes),
+    (∀ dm : DatatypeMap, satisfies (m.toInterpretation dm (Nat.zero_lt_of_lt hx)) mod) ∧
     (m.nodeClasses.getD x {}).toList = labels
 
+/-- A root of a model accepted by the full checker. -/
 def CheckedCompletionRoot.ofChecked (m : CBCanonicalModel) (x : Nat)
     (hx : x < m.numNodes) (h : checkCBCanonicalModel mod m workers = true) :
     CheckedCompletionRoot mod :=
-  ⟨(m.nodeClasses.getD x {}).toList, ⟨m, x, workers, hx, h, rfl⟩⟩
+  ⟨(m.nodeClasses.getD x {}).toList, ⟨m, x, hx, fun dm => by
+    obtain ⟨_, hs⟩ := checkCBCanonicalModel_sound (dm := dm) h
+    exact hs, rfl⟩⟩
+
+/-- A root of an extension of a checked base, accepted by the incremental checker. -/
+def CheckedCompletionRoot.ofExtension {base g : CBCanonicalModel} (x : Nat)
+    (hx : x < g.numNodes) (hbase : checkCBCanonicalModel mod base w = true)
+    (h : checkCBExtension mod base g workers = true) : CheckedCompletionRoot mod :=
+  ⟨(g.nodeClasses.getD x {}).toList, ⟨g, x, hx, fun dm => by
+    obtain ⟨_, hs⟩ := checkCBExtension_sound (dm := dm) hbase h
+    exact hs, rfl⟩⟩
+
+/-- Accept a root of `g`, an extension of `m`: incrementally when `m` is known to be checked
+    (`base?`), in full otherwise. -/
+def CheckedCompletionRoot.accept? (m g : CBCanonicalModel) (x : Nat) (numWorkers : Nat)
+    (base? : Option (PLift (checkCBCanonicalModel mod m 1 = true))) :
+    Option (CheckedCompletionRoot mod) :=
+  if hx : x < g.numNodes then
+    match base? with
+    | some hb =>
+      if h : checkCBExtension mod m g numWorkers = true then some (ofExtension x hx hb.down h)
+      else none
+    | none =>
+      if h : checkCBCanonicalModel mod g numWorkers = true then some (ofChecked g x hx h)
+      else none
+  else none
 
 /-- Outcome of a cached exact check of `a ⊑ b` against the module `mod`. -/
 inductive CachedPairOutcome (mod : Ontology) where
@@ -280,7 +307,7 @@ def ForestClosureIndex.close (idx : ForestClosureIndex) (roles : RoleClosureInde
                   | .inverse q => (q, w, u))
     if !changed then break
     edges := roles.close edges start
-    cur := mkCBModel nc edges
+    cur := extendCBModel cur nc edges start (List.range' base (cur.numNodes - base))
   return cur
 
 /-- Close a graft when prepared inclusion and role indexes are unavailable. -/
@@ -448,7 +475,9 @@ private def cachedPairAttempt (mod : Ontology) (m : CBCanonicalModel) (wmap : St
     (trans : Std.HashSet IRI)
     (ups : Std.HashMap (IRI × Bool) (Std.HashSet (IRI × Bool)))
     (ix : BackIndex) (roles : Thunk RoleClosureIndex) (forest : Thunk ForestClosureIndex)
-    (fuel : Nat) (countMax : Bool) : CachedPairOutcome mod := Id.run do
+    (fuel : Nat) (countMax : Bool)
+    (base? : Option (PLift (checkCBCanonicalModel mod m 1 = true))) :
+    CachedPairOutcome mod := Id.run do
   let skip := cachedSkip m wmap trans ups ix minDepth countMax
   match decideSROIQDCached? cnt skip fuel with
   | some none => return (if bs.length ≤ 1 then .entailed else .unknown)
@@ -459,12 +488,9 @@ private def cachedPairAttempt (mod : Ontology) (m : CBCanonicalModel) (wmap : St
     let accept := fun (g : CBCanonicalModel) =>
       let rootCls := (g.nodeClasses.getD root {})
       let avoids := bs.isEmpty || bs.any (!rootCls.contains ·)
+      -- With a checked base, only the region that sees the graft is rechecked.
       if rootCls.contains a && avoids then
-        if hx : root < g.numNodes then
-          if h : checkCBCanonicalModel mod g numWorkers = true then
-            some (CheckedCompletionRoot.ofChecked g root hx h)
-          else none
-        else none
+        CheckedCompletionRoot.accept? m g root numWorkers base?
       else none
     match accept g with
     | some cls => return .refuted cls
@@ -483,7 +509,8 @@ def CachedQueryIndex.check (prep : CachedQueryIndex mod) (m : CBCanonicalModel) 
     (subs : List (IRI × IRI)) (a : IRI) (bs : List IRI) (numWorkers : Nat) (depths : List Nat)
     (fuel : Nat) (countMax : Bool := true)
     (forest : Thunk ForestClosureIndex := Thunk.mk fun _ => ForestClosureIndex.build mod subs)
-    (back : Thunk (Option BackIndex) := Thunk.mk fun _ => prep.back m wmap) :
+    (back : Thunk (Option BackIndex) := Thunk.mk fun _ => prep.back m wmap)
+    (base? : Option (PLift (checkCBCanonicalModel mod m 1 = true)) := none) :
     CachedPairOutcome mod := Id.run do
   let some (defs, p) := prep.normalized.get
     | return .unknown
@@ -501,7 +528,7 @@ def CachedQueryIndex.check (prep : CachedQueryIndex mod) (m : CBCanonicalModel) 
   let trans := prep.transitive.get
   let some ix := back.get | return .unknown
   for d in depths do
-    match cachedPairAttempt mod m wmap subs a bs numWorkers d cnt trans ups ix prep.roles forest fuel countMax with
+    match cachedPairAttempt mod m wmap subs a bs numWorkers d cnt trans ups ix prep.roles forest fuel countMax base? with
     | .unknown => pure ()
     | out => return out
   return .unknown

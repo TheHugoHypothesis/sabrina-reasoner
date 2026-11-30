@@ -77,17 +77,20 @@ def witness (c : CompletionCache mod) (y : IRI) (r : IRI × Bool) : Option Nat :
 /-- The cached tableau on `a` alone (`cachedClassCheck`). -/
 def classCheck (c : CompletionCache mod) (a : IRI) (fuel : Nat := 400) : CachedPairOutcome mod :=
   c.queryIndex.check c.model c.witnesses c.subs a [] 1 [0] fuel (forest := c.forestIndex) (back := c.backIndex)
+    (base? := some ⟨c.checked⟩)
 
 /-- The cached tableau on `a ⊓ ¬b₁ ⊓ … ⊓ ¬bₙ` (`cachedMultiCheck`). -/
 def multiCheck (c : CompletionCache mod) (a : IRI) (bs : List IRI) (fuel : Nat := 400) :
     CachedPairOutcome mod :=
   if bs.length < 2 then .unknown
   else c.queryIndex.check c.model c.witnesses c.subs a bs 1 [0] fuel (forest := c.forestIndex) (back := c.backIndex)
+    (base? := some ⟨c.checked⟩)
 
 /-- The cached tableau on `a ⊓ ¬b` (`cachedPairCheck`). -/
 def pairCheck (c : CompletionCache mod) (a b : IRI) (fuel : Nat := 400)
     (countMax : Bool := true) : CachedPairOutcome mod :=
   c.queryIndex.check c.model c.witnesses c.subs a [b] 1 [0] fuel countMax c.forestIndex c.backIndex
+    (some ⟨c.checked⟩)
 
 private partial def conjuncts : ClassExpr → List ClassExpr
   | .intersection l r => conjuncts l ++ conjuncts r
@@ -160,7 +163,8 @@ private def mergeNode (c : CompletionCache mod) (a : IRI)
   return some (e, x)
 
 private def closeExtension (c : CompletionCache mod) (e : Ext) : CBCanonicalModel :=
-  mkCBModel e.nc (c.queryIndex.roles.get.close e.edges c.model.edgeList.size)
+  let start := c.model.edgeList.size
+  extendCBModel c.model e.nc (c.queryIndex.roles.get.close e.edges start) start
 
 /-- Replay the deterministic class seed and role closure for all checks of this class.
     The plain seed preserves the premises of the qualified at-most proposal. -/
@@ -191,11 +195,8 @@ private def accept (c : CompletionCache mod) (g0 : CBCanonicalModel) (x : Nat) (
   let ok := fun (g : CBCanonicalModel) =>
     let cls := g.nodeClasses.getD x {}
     if cls.contains a && (bs.isEmpty || bs.any (!cls.contains ·)) then
-      if hx : x < g.numNodes then
-        if h : checkCBCanonicalModel mod g numWorkers = true then
-          some (CheckedCompletionRoot.ofChecked g x hx h)
-        else none
-      else none
+      -- Only the region of the cache that sees the extension is rechecked.
+      CheckedCompletionRoot.accept? c.model g x numWorkers (some ⟨c.checked⟩)
     else none
   match ok g with
   | some root => some root

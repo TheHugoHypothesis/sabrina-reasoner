@@ -867,15 +867,15 @@ theorem completionRoot_replay_sound {o mod : Ontology} {seed sig : Sig}
     {a b : IRI} (ha : a ∈ root.labels) (has : sig.hasCls a = true) (han : a ≠ nothing)
     (hb : b ∉ root.labels) (hbt : b ≠ thing) :
     ¬ Entails realDatatypeMap o [.subClassOf (.named a) (.named b)] := by
-  obtain ⟨m, x, workers, hx, hchecked, hlabels⟩ := root.checked
+  obtain ⟨m, x, hx, hsat, hlabels⟩ := root.checked
   have hma : (m.nodeClasses.getD x {}).contains a = true :=
     Std.HashSet.contains_iff_mem.mpr (Std.HashSet.mem_toList.mp (hlabels ▸ ha))
   have hmb : (m.nodeClasses.getD x {}).contains b = false := by
     apply Bool.eq_false_iff.mpr
     intro h
     exact hb (hlabels ▸ (Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp h)))
-  obtain ⟨hne, hmodel⟩ := FastCB.checkCBCanonicalModel_sound (dm := realDatatypeMap) hchecked
-  let i := m.toInterpretation realDatatypeMap hne
+  have hmodel := hsat realDatatypeMap
+  let i := m.toInterpretation realDatatypeMap (Nat.zero_lt_of_lt hx)
   intro ent
   obtain ⟨_, hq⟩ := ent (restrictToSig i sig) (valid.models_ext (satisfies_models hmodel))
   have hleft : (restrictToSig i sig).classes a ⟨x, hx⟩ := by

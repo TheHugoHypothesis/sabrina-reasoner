@@ -5,10 +5,13 @@
 ### Added
 
 - Checked deterministic saturation for non-Horn class contexts. Unit disjunctions and compatible cardinality thresholds can derive certain labels before search. Completion graph proposals can reuse those labels and their witness requirements.
+- Proven cardinality absorption (O). Definitions whose body has a counted conjunct `≥n r.f` or `=n r.f` (`n ≥ 1`) are absorbed like existential definitions, so their reverse direction fires only at nodes with an `r`-successor in `f` instead of splitting at every node holding the body's named part. Satisfiability preservation reuses `absorbList_sat_iff`.
+- Proof-backed incremental model checking (R.2). `checkCBExtension` checks an extension of an already checked completion graph by rechecking class axioms only on the nodes that can see the change, and there only the axioms a node's classes can trigger (verified guard index). `checkCBExtension_sound` proves this gives the same guarantee as the full checker. Merges, grafts and at-most extensions use it, and extensions are built by `extendCBModel` so that untouched nodes share storage with the cache.
 - Checked non-Horn completion on fixed graphs. Propagate universal and cardinality constraints across edges, and resolve outstanding label choices once per class group before cached tableau search.
 
 ### Changed
 
+- Completion-root certificates (`CheckedCompletionRoot`) now carry the semantic fact that the model satisfies the module, which both the full and the incremental checker prove.
 - Share checked completion graphs and deterministic query preparation across classification queries with identical locality modules. Replay checked countermodel roots across class groups and apply their evidence before dispatching later exact queries.
 
 ## v1.2.6 (2026-11-30)
