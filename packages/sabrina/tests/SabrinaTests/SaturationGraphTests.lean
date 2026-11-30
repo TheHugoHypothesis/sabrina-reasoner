@@ -48,4 +48,39 @@ private def witnessRun := run witnessCore ["urn:test:A", "urn:test:E"]
 #guard labelHolds witnessCore witnessRun.2.state e e
 #guard !labelHolds witnessCore witnessRun.2.state e d
 
+private def nodeOf (core : CoreTBox p) (st : State) (x : Concept) : Option Nat :=
+  (core.table.lookup x).bind fun i => st.nodeOf[i]?
+
+private def clashedAt (core : CoreTBox p) (st : State) (x : Concept) : Bool :=
+  (nodeOf core st x).any (st.clashed.getD · false)
+
+-- A receives its universal after the shared witness exists. E has the same requirements
+-- in the opposite order. Both use the same scoped witness, while B retains its own labels.
+-- The scoped B can witness itself around a cycle with the very same requirements.
+private def scopedProblem : Problem := {
+  tbox := [⟨a, .some r b⟩, ⟨a, d⟩, ⟨d, .conj (.all s c) (.all r impossible)⟩,
+    ⟨e, .conj (.all r impossible) (.all s c)⟩, ⟨e, .some r b⟩,
+    ⟨.conj b c, .some r b⟩, ⟨.conj b c, .conj (.all r c) (.all r impossible)⟩,
+    ⟨.some r c, impossible⟩]
+  rules := [(r, s)] }
+private def scopedCore := CoreTBox.build scopedProblem
+private def scopedRun := run scopedCore ["urn:test:A", "urn:test:B", "urn:test:E"]
+
+#guard labelHolds scopedCore scopedRun.2.state a impossible
+#guard labelHolds scopedCore scopedRun.2.state e impossible
+#guard !labelHolds scopedCore scopedRun.2.state b c
+#guard scopedRun.2.state.scopedNodes.size == 1
+
+-- A forced contradictory filler closes only A. The representative and C's witness
+-- remain available for satisfiable sources.
+private def clashProblem : Problem := {
+  tbox := [⟨a, .min 2 r b⟩, ⟨a, d⟩, ⟨d, .all r impossible⟩,
+    ⟨b, impossible.dual⟩, ⟨c, .some r b⟩] }
+private def clashCore := CoreTBox.build clashProblem
+private def clashRun := run clashCore ["urn:test:A", "urn:test:B", "urn:test:C"]
+
+#guard clashedAt clashCore clashRun.2.state a
+#guard !clashedAt clashCore clashRun.2.state b
+#guard !clashedAt clashCore clashRun.2.state c
+
 end SabrinaTests.SaturationGraphTests

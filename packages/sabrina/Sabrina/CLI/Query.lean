@@ -169,7 +169,7 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
     ("ignored_problem_features", toJson (Sabrina.OWL2.SatGraph.omittedFeatures prob ++
       (if closure.rules.isEmpty then [] else ["swrl_rules"]))), ("concepts", toJson nConcepts), ("nodes", toJson nNodes),
     ("ms_normalize", toJson (t1 - t0)), ("ms_intern", toJson (t2 - t1)),
-    ("ms_saturate", toJson (t3 - t2)),
+    ("ms_saturate", toJson (t3 - t2)), ("scoped_witnesses", toJson res.state.scopedNodes.size),
     ("direct_critical_by_reason", toJson res.reasons),
     ("open_disjunction_shapes", toJson (Id.run do
       let mut byShape : Std.HashMap String Nat := {}

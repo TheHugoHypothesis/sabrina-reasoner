@@ -4,6 +4,7 @@
 
 ### Added
 
+- Scoped witnesses in the V2 saturation diagnostic. Forward universals refine a witness's context, while other sources can still use the shared representative. Lean proves that adding the required labels preserves the witness predicate.
 - Experimental global saturation graph on `architecture-v2`, with unit propagation through nested unions, existential antecedents derived from witness edges, and a `--saturation-report` diagnostic that can be compared against Konclude.
 - Checked deterministic saturation for non-Horn class contexts. Unit disjunctions and compatible cardinality thresholds can derive certain labels before search. Completion graph proposals can reuse those labels and their witness requirements.
 - Proven cardinality absorption (O). Definitions whose body has a counted conjunct `≥n r.f` or `=n r.f` (`n ≥ 1`) are absorbed like existential definitions, so their reverse direction fires only at nodes with an `r`-successor in `f` instead of splitting at every node holding the body's named part. Satisfiability preservation reuses `absorbList_sat_iff`.

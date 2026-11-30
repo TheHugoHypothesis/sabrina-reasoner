@@ -5,14 +5,14 @@ import Sabrina.OWL2.Preprocess.Interned
 
 One saturation of the whole interned problem, following Steigmiller & Glimm, *Pay-As-You-Go
 Description Logic Reasoning by Coupling Tableau and Saturation Procedures* (JAIR 54, 2015),
-§3. Every concept that needs saturating has one *representative node*, reused by every node
-that needs a witness for it. Rules (Table 2):
+§3 and §5.1. Each concept has a shared representative. A witness that needs additional
+labels has a separate node keyed by its filler and the applicable universal requirements. Rules (Table 2):
 
 * ⊑: the told consequences of each label (and conjunction triggers once every conjunct holds);
 * ⊓: both conjuncts; ∃ and ≥n (n ≥ 1): an edge to the filler's representative node (counts
   are ignored); witnessed existential labels are propagated along sub-roles;
-* ∀: propagated **only to predecessors** (a node `v'` with an edge `v' -ρ-> v` and
-  `ρ⁻ ⊑* r` receives `C` for `∀r.C ∈ L(v)`), so reused successors are never changed;
+* ∀: propagate to predecessors along inverse sub-roles. Forward propagation redirects an
+  edge to a scoped witness, leaving the shared representative available to other sources;
 * ⊔: common consequences of the disjuncts' representative nodes, and unit propagation
   when the current node already entails the complements of all other alternatives;
 * ⊥: complementary labels, exhausted disjunctions, and clashes of successors.
@@ -33,8 +33,12 @@ open Sabrina.OWL2.Interned
 structure State where
   /-- Representative node of each concept id. -/
   nodeOf : Std.HashMap Nat Nat := {}
-  /-- The concept each node represents. -/
+  /-- The original filler of each representative or scoped witness. -/
   rep : Array Nat := #[]
+  /-- A scoped node is shared only for identical filler and sorted universal requirements. -/
+  scopedNodes : Std.HashMap (Nat × Array Nat) Nat := {}
+  /-- Forward universal restrictions by source node, as pairs of role and filler IDs. -/
+  universals : Array (Array (Nat × Nat)) := #[]
   labels : Array (Std.HashSet Nat) := #[]
   labelList : Array (Array Nat) := #[]
   /-- Outgoing edges `(role id, target node)` and incoming edges `(role id, source node)`. -/
@@ -128,6 +132,54 @@ private def witnessedRestrictions (t : Table) : Std.HashMap (Nat × Nat) (Array 
     | _ => pure ()
   return index
 
+/-- The witness predicate is unchanged when it includes the applicable universal fillers.
+    This applies to each witness separately, including distinct witnesses of a minimum. -/
+theorem scopedWitness_iff {dm : Sabrina.OWL2.DatatypeMap}
+    {i : Sabrina.OWL2.Interpretation dm} {x y : i.Object} {r : Sabrina.ALC.OrientedRole}
+    {f : Concept} {scope : List Concept}
+    (required : ∀ g ∈ scope, ∃ s : Sabrina.ALC.OrientedRole,
+      (holdsOriented i r x y → holdsOriented i s x y) ∧
+      holds i x (.all s g)) :
+    (holdsOriented i r x y ∧ holds i y f) ↔
+    (holdsOriented i r x y ∧ holds i y f ∧ ∀ g ∈ scope, holds i y g) := by
+  constructor
+  · rintro ⟨edge, filler⟩
+    refine ⟨edge, filler, ?_⟩
+    intro g hg
+    obtain ⟨s, includes, universal⟩ := required g hg
+    exact universal y (includes edge)
+  · exact fun h => ⟨h.1, h.2.1⟩
+
+private def State.ensureWitness (st : State) (f : Nat) (scope : Array Nat)
+    (top : Option Nat) : Nat × State := Id.run do
+  let existing := if scope.isEmpty then st.nodeOf[f]? else st.scopedNodes[(f, scope)]?
+  if let some v := existing then return (v, st)
+  let v := st.rep.size
+  let mut st := { st with
+    rep := st.rep.push f, universals := st.universals.push #[]
+    labels := st.labels.push {}, labelList := st.labelList.push #[]
+    out := st.out.push #[], inn := st.inn.push #[], clashed := st.clashed.push false
+    queue := st.queue.push (v, f) }
+  if scope.isEmpty then st := { st with nodeOf := st.nodeOf.insert f v }
+  else st := { st with scopedNodes := st.scopedNodes.insert (f, scope) v }
+  if let some tp := top then st := { st with queue := st.queue.push (v, tp) }
+  for g in scope do st := { st with queue := st.queue.push (v, g) }
+  return (v, st)
+
+private def State.redirectWitness (st : State) (u r old new : Nat) : State :=
+  { st with
+    out := st.out.modify u (·.map (fun edge => if edge == (r, old) then (r, new) else edge))
+    inn := (st.inn.modify old (·.filter (· != (r, u)))).modify new (·.push (r, u)) }
+
+/-- Saturate ordinary labels first so a witness can receive all currently known universal
+    fillers together. Each redirection adds a missing requirement. The same scope is reused
+    even for cyclic witness dependencies. -/
+private def State.scopeFor (st : State) (ix : CoreTBox.Index) (v r : Nat) : Array Nat :=
+  let supers := ix.superRoles.getD r #[]
+  let scope : Std.HashSet Nat := (st.universals.getD v #[]).foldl (init := {}) fun scope (s, g) =>
+    if supers.contains s then scope.insert g else scope
+  scope.toArray.qsort (· < ·)
+
 /-- Saturate the representative nodes of `seeds` (and every node they reach). -/
 def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State := Id.run do
   let t := c.table
@@ -142,26 +194,31 @@ def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State 
         adds := adds.push (v, label)
     return adds
   let roleSub := fun (a b : Nat) => (ix.superRoles.getD a #[]).contains b
+  let replayWitness := fun (st : State) (adds : Array (Nat × Nat)) (v ρ w : Nat) => Id.run do
+    let mut adds := adds
+    for j in st.labelList.getD w #[] do
+      adds := addWitnessed adds v ρ j
+      if let .all r g := nodeAt j then
+        if roleSub (ix.inverse.getD ρ ρ) r then adds := adds.push (v, g)
+    return adds
   let mut st : State := {}
-  -- Create (or find) the representative node of concept `i`.
-  let ensure := fun (st : State) (i : Nat) =>
-    match st.nodeOf[i]? with
-    | some v => (v, st)
-    | none =>
-      let v := st.rep.size
-      let st := { st with
-        nodeOf := st.nodeOf.insert i v, rep := st.rep.push i
-        labels := st.labels.push {}, labelList := st.labelList.push #[]
-        out := st.out.push #[], inn := st.inn.push #[], clashed := st.clashed.push false }
-      let st := { st with queue := st.queue.push (v, i) }
-      let st := match topId with
-        | some tp => { st with queue := st.queue.push (v, tp) }
-        | none => st
-      (v, st)
+  let mut forward : Std.HashSet Nat := {}
   for s in seeds do
-    st := (ensure st s).2
+    st := (st.ensureWitness s #[] topId).2
   let mut qi := 0
-  while qi < st.queue.size do
+  while qi < st.queue.size || !forward.isEmpty do
+    if qi == st.queue.size then
+      for v in forward do
+        for (ρ, w) in st.out.getD v #[] do
+          let scope := st.scopeFor ix v ρ
+          if scope.all (st.labels.getD w {}).contains then continue
+          let (new, next) := st.ensureWitness (st.rep.getD w 0) scope topId
+          st := next
+          if new != w then
+            st := st.redirectWitness v ρ w new
+            st := { st with queue := replayWitness st st.queue v ρ new }
+      forward := {}
+      continue
     let (v, i) := st.queue[qi]!
     qi := qi + 1
     if (st.labels.getD v {}).contains i then continue
@@ -190,8 +247,8 @@ def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State 
     | .conj l r => adds := adds.push (v, l) |>.push (v, r)
     | .disj l r =>
       st := resolveUnits disjunctions lab v #[i] st
-      let (vl, st1) := ensure st l
-      let (vr, st2) := ensure st1 r
+      let (vl, st1) := st.ensureWitness l #[] topId
+      let (vr, st2) := st1.ensureWitness r #[] topId
       st := { st2 with disjWatch := st2.disjWatch.alter vl (fun o => some ((o.getD #[]).push (v, i)))
                                                  |>.alter vr (fun o => some ((o.getD #[]).push (v, i))) }
       let ll := st.labels.getD vl {}
@@ -204,17 +261,19 @@ def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State 
       let needsEdge := match nodeAt i with
         | .min n _ _ => decide (n > 1) || !alreadyWitnessed
         | _ => !alreadyWitnessed
-      if isMin && needsEdge then
-        let (w, st1) := ensure st f
+      let sameFiller := (st.out.getD v #[]).any fun (r, w) =>
+        r == ρ && st.rep.getD w 0 == f
+      if isMin && needsEdge && !sameFiller then
+        let scope := st.scopeFor ix v ρ
+        let (w, st1) := st.ensureWitness f scope topId
         st := st1
         if !(st.out.getD v #[]).contains (ρ, w) then
           st := { st with out := st.out.modify v (·.push (ρ, w)), inn := st.inn.modify w (·.push (ρ, v)) }
-          -- Replay labels that arrived before the edge.
-          for j in st.labelList.getD w #[] do
-            adds := addWitnessed adds v ρ j
-            if let .all ρ' g := nodeAt j then
-              if roleSub (ix.inverse.getD ρ ρ) ρ' then adds := adds.push (v, g)
+          adds := replayWitness st adds v ρ w
     | .all ρ' g =>
+      st := { st with universals := st.universals.modify v (·.push (ρ', g)) }
+      if (st.out.getD v #[]).any (fun (ρ, _) => roleSub ρ ρ') then
+        forward := forward.insert v
       for (ρ, u) in st.inn.getD v #[] do
         if roleSub (ix.inverse.getD ρ ρ) ρ' then adds := adds.push (u, g)
     | _ => pure ()
@@ -242,8 +301,10 @@ def mergeCandidates (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v s d :
       | .min k ρ f => (k, ρ, f)
       | _ => (0, 0, 0)
     if cnt > 0 && (ix.superRoles.getD ρ #[]).contains s then
-      if let some w := st.nodeOf[f]? then
-        if (st.labels.getD w {}).contains d then n := n + cnt
+      if (st.out.getD v #[]).any (fun (r, w) =>
+          let lab := st.labels.getD w {}
+          (ix.superRoles.getD r #[]).contains ρ && lab.contains f && lab.contains d) then
+        n := n + cnt
   return n
 
 /-- An asserted sub-union discharges the enclosing union. Its own obligation is

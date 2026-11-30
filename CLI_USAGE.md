@@ -69,7 +69,7 @@ konclude classification -w 16 -i input.ofn -o konclude.owl
 python3 benchmarks/sabrina-vs-reasoners/compare_saturation_report.py saturation.tsv konclude.owl
 ```
 
-Use the same self-contained ontology for both commands. The report uses the original class signature, including declarations. Its `complete` status means the graph raised neither a criticality nor a clash flag under its current rules. The comparison checks complete rows for exact subsumers, critical rows for extra subsumers, and clashed rows for unsatisfiability. The JSON lists problem features outside the graph's rule set and sets `lean_verified` to `false`. Use `--classify` for verified answers.
+Use the same self-contained ontology for both commands. The report uses the original class signature, including declarations. Its `complete` status means the graph raised neither a criticality nor a clash flag under its current rules. The comparison checks complete rows for exact subsumers, critical rows for extra subsumers, and clashed rows for unsatisfiability. The JSON counts distinct scoped witnesses created for forward universal restrictions, lists problem features outside the graph's rule set, and sets `lean_verified` to `false`. Use `--classify` for verified answers.
 
 ### Pattern 1: Classify an Ontology (`--classify`)
 
