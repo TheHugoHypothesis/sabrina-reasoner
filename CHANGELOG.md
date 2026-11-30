@@ -1,5 +1,39 @@
 # Changelog
 
+## v1.2.6 (2026-11-30)
+
+Speed recovery on expressive ORE inputs. Times use 16 workers, and both
+outputs are CLASSIFIED, `lean_verified`, and identical to Konclude's hierarchy:
+`ore_ont_11064` goes from over 10 s to 0.72 s (225 classes, 566 subsumptions),
+and `ore_ont_16738` from killed after 4 min at 2.4 GiB to 2.9 s at 195 MiB
+(2,993 classes, 17,242 subsumptions). A 26-input ORE sample matches Konclude
+wherever both reasoners finish, and no input is slower than in v1.2.4.
+
+### Added
+
+- `xsd:double` and `xsd:float` in the exact SROIQ(D) data-range fragment. The Venn sampler draws witnesses from the unit-exponent band of each format and falls back to the whole finite value space for larger requests (`FloatFormat.allFinite`, `binary64_contains_unit`, `binary32_contains_unit`). `samplePartition_complete_of_lt` is reproved, so queries with these datatypes reach the cached exact tableau instead of the wider-datatype encoding.
+- Data-property domain rule in the bounded model proposer (`dataDomainStep`): a label `∃dp.R` or `dp = v` fires `D` for each normalized domain `∃dp.Literal ⊑ D`, with a per-item soundness proof.
+- Per-decision role-automaton transition table (`GuardAdvance`), proved equal to `Guard.advance`, with states pointer-shared from the residuals of each role language.
+- Computed `hashCode` fields on `PathRegex` and `Concept`, and pointer/hash-first equality that replaces the derived instances in compiled code only (`@[csimp]`, proved by `Subsingleton.elim`); `decide` and `rfl` proofs still reduce the derived instances.
+- Checked grafts of TBox-only witnesses onto the verified ABox model for any module with ABox content, repaired before `checkModel` with `∃r.{a}` edges, role-hierarchy closure, `sub ⊑ ∀r.B` atoms, and told subsumers (`addNominalEdges`).
+- Batched merges of named individuals in one proof-carrying proposer transition (`batchNominalMerge`).
+- Pipelined satisfiability sweep (`sweepKPSatPipelined`, proved equal to the sequential sweep by `sweepKPSatPipelined_eq`): the next batch's queries start before the current batch finishes.
+- `--profile-pairs` traces each satisfiability query (`sabrina-sat-start`/`sabrina-sat-done`) and its decision stages.
+
+### Changed
+
+- Exact tableau: the closure-encoded forest is compacted every step; asymmetry and role-disjointness clash checks scan stored edges instead of all node pairs; guard membership uses a hash index shared once per step; Bloom keys use `1 <<< k` with `k < 31` instead of `2 ^ k`, which allocated through GMP.
+- Folded open leaves carry data witnesses from the root and node data CSPs (`foldForestData`), so they can pass `checkModel` and refute other candidate pairs.
+- The checked module-model pair stage runs for every left-module size (it required at least 3,000 axioms).
+- Batch seeding takes the O(component) nominal check first; when many classes of rejected batches remain uncovered, it grafts them onto the base ABox model and splits failing batches (`graftSeedsSplit`). Seeding runs one task per batch.
+- The bounded proposer indexes only the added labels after label-only steps (`extendBranchIndex`) and keeps edge membership as a set with one soundness invariant.
+- ROADMAP: completed milestones (including J.1, the landed parts of L, the v1.2.5 SWRL bounded-successor work, and P) are separated from planned milestones and known issues.
+
+### Fixed
+
+- `ore_ont_11064` no longer stalls in the satisfiability sweep on `KISAO_0000283`/`KISAO_0000355`.
+- `ore_ont_16738` no longer re-derives the same ABox in the proposer for every satisfiability query.
+
 ## v1.2.5 (2026-11-29)
 
 ### Added
