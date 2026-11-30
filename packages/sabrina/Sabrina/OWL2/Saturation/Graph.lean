@@ -1,4 +1,5 @@
 import Sabrina.OWL2.Preprocess.Interned
+import Sabrina.OWL2.Tableau.SROIQD.Termination.DataCSP
 
 /-!
 # Global saturation graph (architecture v2, V2)
@@ -443,6 +444,77 @@ private def State.closeClashes (st : State) (t : Table) (ix : CoreTBox.Index) : 
           st := { st with queue := st.queue.push (u, surviving) }
   return st
 
+/-! ### Data properties
+
+Data values are leaves and are never shared, so a node's data restrictions are decided at the
+node: `mkSubjectsDataCSP` collects its lower and upper bounds with the problem's data ranges,
+sub-properties, disjointness and functionality, and the exact `solveDataCSP` decides them.
+Data restrictions on the left of inclusions (domains: `∃dp.Literal ⊑ C`) are added when one
+of the node's lower bounds implies them. -/
+
+/-- Reflexive-transitive super-properties of a data property. -/
+def dataSupers (p : Problem) (d : IRI) : List IRI := Id.run do
+  let mut seen : List IRI := [d]
+  let mut stack : List IRI := [d]
+  while !stack.isEmpty do
+    let x := stack.head!
+    stack := stack.tail!
+    for (a, b) in p.subData do
+      if a == x && !seen.contains b then
+        seen := b :: seen
+        stack := b :: stack
+  return seen
+
+/-- A data restriction usable as a lower bound: `(property, range, count)`. -/
+def dataLower : Concept → Option (IRI × DataRange × Nat)
+  | .dataSome dp d => some (dp, d, 1)
+  | .dataMin n dp d => some (dp, d, n)
+  | .dataValue dp l true => some (dp, .oneOf [l], 1)
+  | _ => none
+
+/-- Data restrictions that occur as left-hand sides or conjuncts of left-hand sides. -/
+def dataAntecedents (c : CoreTBox p) (ix : CoreTBox.Index) : Array Nat := Id.run do
+  let t := c.table
+  let mut out : Std.HashSet Nat := {}
+  for (sub, _) in c.tbox do
+    for k in ix.conjuncts.getD sub #[sub] do
+      match t.concepts[k]? with
+      | some (.dataSome ..) | some (.dataMin ..) | some (.dataValue ..)
+      | some (.dataAll ..) | some (.dataMax ..) => out := out.insert k
+      | _ => pure ()
+  return out.toArray
+
+/-- Whether lower bound `low` on property `q` implies antecedent `a`, refutes nothing, or
+    leaves it undecided (`none`). Only the same range, or `rdfs:Literal`, is implied. -/
+def dataImplies (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Option Bool :=
+  let (q, range, count) := low
+  match a with
+  | .dataSome dp d | .dataMin _ dp d =>
+    let need := match a with | .dataMin n _ _ => n | _ => 1
+    if !(dataSupers p q).contains dp then some false
+    else if decide (count ≥ need) && (range == d || d == .datatype literalDatatype) then some true
+    else none
+  | .dataValue dp l true =>
+    if !(dataSupers p q).contains dp then some false
+    else if range == .oneOf [l] then some true else none
+  | _ => none
+
+/-- Data antecedents with negative polarity hold at nodes without data, so the graph cannot
+    add them; their presence voids completeness. -/
+def negativeDataAntecedent (c : CoreTBox p) (ix : CoreTBox.Index) : Bool :=
+  (dataAntecedents c ix).any fun k => match c.table.concepts[k]? with
+    | some (.dataAll ..) | some (.dataMax ..) | some (.dataValue _ _ false) => true
+    | _ => false
+
+/-- Data restrictions of a node, as concepts. -/
+def isDataConcept : Concept → Bool
+  | .dataSome .. | .dataAll .. | .dataValue .. | .dataMin .. | .dataMax .. => true
+  | _ => false
+
+private def nodeData (t : Table) (st : State) (v : Nat) : List Concept :=
+  (st.labelList.getD v #[]).toList.filterMap fun j =>
+    (t.concepts[j]?).filter isDataConcept
+
 /-- Saturate the representative nodes of `seeds` (and every node they reach). -/
 private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
     (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) : State := Id.run do
@@ -466,6 +538,7 @@ private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Pa
   let disjunctions := DisjunctionIndex.build t
   let witnessed := witnessedRestrictions t
   let booleanTriggers := booleanAntecedents c
+  let dataAnte := dataAntecedents c ix
   let addWitnessed := fun (adds : Array (Nat × Nat)) (v ρ f : Nat) => Id.run do
     let mut adds := adds
     for r in ix.superRoles.getD ρ #[] do
@@ -546,6 +619,11 @@ private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Pa
         let other := if st.nodeOf[l]? == some v then r else l
         if let some ov := st.nodeOf[other]? then
           if (st.labels.getD ov {}).contains i then adds := adds.push (u, i)
+    -- Data antecedents implied by a new data lower bound.
+    if let some low := (t.concepts[i]?).bind dataLower then
+      for k in dataAnte do
+        if let some con := t.concepts[k]? then
+          if dataImplies p low con == some true then adds := adds.push (v, k)
     match nodeAt i with
     | .bottom => st := { st with clashed := st.clashed.set! v true }
     | .conj l r => adds := adds.push (v, l) |>.push (v, r)
@@ -620,6 +698,16 @@ private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Pa
         st := { st with clashed := st.clashed.set! v true }
     | _ => pure ()
     for a in adds do st := { st with queue := st.queue.push a }
+  -- Data restrictions are decided per node; an unsatisfiable set is a clash.
+  let mut dataClash := false
+  for v in [0:st.rep.size] do
+    let ds := nodeData t st v
+    if ds.isEmpty then continue
+    let csp := SROIQD.Termination.mkSubjectsDataCSP p [(0, ds)] []
+    if csp.isSROIQD && (SROIQD.Termination.solveDataCSP csp).isNone then
+      st := { st with clashed := st.clashed.set! v true }
+      dataClash := true
+  if dataClash then st := st.closeClashes t ix
   return { st with queue := #[], disjWatch := {}, pathQueue := #[], pathFacts := {} }
 
 def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State :=
@@ -712,6 +800,8 @@ private def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Path
             let lr := st.labels.getD r {}
             if !(st.labelList.getD v #[]).all lr.contains then (crit, why) := mark crit why v 5
         | none => (crit, why) := mark crit why v 5
+      | .atom (.dataSome ..) | .atom (.dataAll ..) | .atom (.dataValue ..)
+      | .atom (.dataMin ..) | .atom (.dataMax ..) => pure ()
       | .atom _ => (crit, why) := mark crit why v 5
       | _ => pure ()
     -- Upward: an inv(s)-successor with a tight `≤m s.D` that may count or merge `v`.
@@ -721,6 +811,19 @@ private def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Path
         if roleSub ρ (ix.inverse.getD s s) then
           let nd := complementOf d
           if lab.contains d || !(nd.map lab.contains).getD false then (crit, why) := mark crit why v 4
+  -- Data: ranges outside the decided fragment, or antecedents a lower bound leaves open.
+  let dataAnte := dataAntecedents c ix
+  for v in [0:n] do
+    let ds := nodeData t st v
+    if ds.isEmpty then continue
+    let csp := SROIQD.Termination.mkSubjectsDataCSP p [(0, ds)] []
+    if !csp.isSROIQD then (crit, why) := mark crit why v 5
+    let lab := st.labels.getD v {}
+    for k in dataAnte do
+      if lab.contains k then continue
+      let some con := t.concepts[k]? | continue
+      if ds.any (fun d => (dataLower d).any fun low => (dataImplies p low con).isNone) then
+        (crit, why) := mark crit why v 5
   for (r, roots) in chainUniversals do
     for v in paths.nonlocalRoots ix st r roots do
       (crit, why) := mark crit why v 6
@@ -791,6 +894,12 @@ def aboxSeeds (p : Problem) : ABoxSeeds := Id.run do
   for (a, b) in p.diffInds do
     (inds, seen) := addInd inds seen a
     (inds, seen) := addInd inds seen b
+  for (dp, a, l) in p.dataAssertions do
+    (inds, seen) := addInd inds seen a
+    labels := (a, .dataValue dp l true) :: labels
+  for (dp, a, l) in p.negDataAssertions do
+    (inds, seen) := addInd inds seen a
+    labels := (a, .dataValue dp l false) :: labels
   let concepts := inds.toList.map nom ++ labels.map (·.2)
   return { individuals := inds, concepts, labels := labels.reverse }
 
@@ -862,10 +971,7 @@ def omittedFeatures (p : Problem) : List String :=
   [("nonlocal_role_constraints", !p.chains.isEmpty),
    ("role_characteristics", !p.chars.reflexive.isEmpty || !p.chars.irreflexive.isEmpty ||
      !p.chars.asymmetric.isEmpty || !p.chars.disjoint.isEmpty),
-   ("data_property_axioms", !p.subData.isEmpty || !p.disjointData.isEmpty ||
-     !p.funcData.isEmpty || !p.dataRanges.isEmpty),
-   ("keys", !p.keys.isEmpty),
-   ("data_assertions", !p.dataAssertions.isEmpty || !p.negDataAssertions.isEmpty)].filterMap fun (name, omitted) =>
+   ("keys", !p.keys.isEmpty)].filterMap fun (name, omitted) =>
     if omitted then some name else none
 
 /-- Omitted features that void the saturation's completeness claim: a node is complete only

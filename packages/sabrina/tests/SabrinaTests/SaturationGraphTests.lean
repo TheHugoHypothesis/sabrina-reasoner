@@ -184,4 +184,23 @@ private def consistentABox : Problem :=
 -- `¬r(a, b)` contradicts the asserted `r(a, b)`.
 #guard (aboxRun { objAssertions := [(r.1, ia, ib)], negObjAssertions := [(r.1, ia, ib)] }).inconsistent
 
+-- Data restrictions are decided per node with the exact data CSP.
+private def dp : Sabrina.OWL2.IRI := "urn:test:dp"
+private def intLit (v : String) : Sabrina.OWL2.Literal :=
+  ⟨v, "http://www.w3.org/2001/XMLSchema#integer"⟩
+-- A functional data property with two different values is inconsistent.
+private def functionalClash : Problem :=
+  { funcData := [dp], dataAssertions := [(dp, ia, intLit "1"), (dp, ia, intLit "2")] }
+#guard (aboxRun functionalClash).inconsistent
+-- A domain fires on a data assertion: `∃dp.Literal ⊑ B` with `B ⊑ ¬B` is inconsistent.
+private def domainClash : Problem :=
+  { tbox := [⟨.dataSome dp (.datatype Sabrina.OWL2.literalDatatype), b⟩, ⟨b, b.dual⟩],
+    dataAssertions := [(dp, ia, intLit "1")] }
+#guard (aboxRun domainClash).inconsistent
+-- The same data without the contradiction stays consistent.
+private def domainOk : Problem :=
+  { tbox := [⟨.dataSome dp (.datatype Sabrina.OWL2.literalDatatype), b⟩],
+    dataAssertions := [(dp, ia, intLit "1")] }
+#guard !(aboxRun domainOk).inconsistent
+
 end SabrinaTests.SaturationGraphTests

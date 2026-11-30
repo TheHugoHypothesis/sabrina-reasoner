@@ -5,6 +5,7 @@
 ### Added
 
 - Functional-successor merging, local `Self` propagation, nominal dependency tracking, and regular role-path existential propagation in the V2 saturation diagnostic. The graph also propagates clashes from incompatible bounds and eliminates impossible disjuncts.
+- Data properties in the V2 saturation: per-node exact data CSP, domain triggers from lower bounds, and data assertions on individuals. ORE sample: 3,387 complete classes in 14 inputs (3,109 in 10), all matching Konclude; `ore_ont_8362` detected inconsistent.
 - Individuals in the V2 saturation: assertions become labels of nominal nodes, the paper's Coo and Co⩽ rules replace blanket nominal criticality, and the knowledge base is reported inconsistent when an individual's node clashes or `a ≠ b` / `¬r(a,b)` is violated. ORE sample: 3,109 complete classes in 10 inputs (2,368 in 5), all matching Konclude.
 - The V2 saturation report no longer claims completeness when individuals, data-property axioms, keys, role characteristics or SWRL rules are present (`completenessBlockers`); it had marked classes of the inconsistent `ore_ont_8362` complete.
 - Scoped witnesses in the V2 saturation diagnostic. Forward universals refine a witness's context, while other sources can still use the shared representative. Lean proves that adding the required labels preserves the witness predicate.
