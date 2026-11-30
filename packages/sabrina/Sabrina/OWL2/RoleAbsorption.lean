@@ -112,16 +112,16 @@ theorem axiomUsesClass_of_prefix {pre Y : String} (hY : Y.startsWith pre = true)
 /-! ### The rewrite -/
 
 /-- Split a definition body into the remaining conjuncts and one existential. -/
-def absorbShape? : ClassExpr → Option (ClassExpr × ObjectProperty × ClassExpr)
+def existsShape? : ClassExpr → Option (ClassExpr × ObjectProperty × ClassExpr)
   | .intersection d (.objectSome r f) => some (d, r, f)
   | .intersection d (.intersection (.objectSome r f) t) => some (.intersection d t, r, f)
   | .intersection (.objectSome r f) d => some (d, r, f)
   | _ => none
 
-theorem absorbShape_spec {D : DatatypeMap} {e rest f : ClassExpr} {r : ObjectProperty}
-    (h : absorbShape? e = some (rest, r, f)) (i : Interpretation D) (x : i.Object) :
+theorem existsShape_spec {D : DatatypeMap} {e rest f : ClassExpr} {r : ObjectProperty}
+    (h : existsShape? e = some (rest, r, f)) (i : Interpretation D) (x : i.Object) :
     classHolds i x e ↔ classHolds i x rest ∧ ∃ y, objectHolds i r x y ∧ classHolds i y f := by
-  unfold absorbShape? at h
+  unfold existsShape? at h
   split at h
   · cases h; simp only [classHolds]
   · cases h; simp only [classHolds]
@@ -130,10 +130,10 @@ theorem absorbShape_spec {D : DatatypeMap} {e rest f : ClassExpr} {r : ObjectPro
     exact ⟨fun ⟨hs, hd⟩ => ⟨hd, hs⟩, fun ⟨hd, hs⟩ => ⟨hs, hd⟩⟩
   · simp at h
 
-theorem absorbShape_usesPrefix {pre : String} {e rest f : ClassExpr} {r : ObjectProperty}
-    (h : absorbShape? e = some (rest, r, f)) (he : exprUsesPrefix pre e = false) :
+theorem existsShape_usesPrefix {pre : String} {e rest f : ClassExpr} {r : ObjectProperty}
+    (h : existsShape? e = some (rest, r, f)) (he : exprUsesPrefix pre e = false) :
     exprUsesPrefix pre rest = false ∧ exprUsesPrefix pre f = false := by
-  unfold absorbShape? at h
+  unfold existsShape? at h
   split at h
   · cases h
     simp only [exprUsesPrefix, Bool.or_eq_false_iff] at he
@@ -145,6 +145,136 @@ theorem absorbShape_usesPrefix {pre : String} {e rest f : ClassExpr} {r : Object
     simp only [exprUsesPrefix, Bool.or_eq_false_iff] at he
     exact ⟨he.2, he.1⟩
   · simp at h
+
+/-- A qualified at-least or exact restriction with a positive count, as `(r, f)`: it implies
+    `∃r.f`. -/
+def countConjunct? : ClassExpr → Option (ObjectProperty × ClassExpr)
+  | .objectMin (_ + 1) r f | .objectExact (_ + 1) r f => some (r, f)
+  | _ => none
+
+theorem exists_of_atLeast_succ {α : Type} {n : Nat} {p : α → Prop} (h : AtLeast (n + 1) p) :
+    ∃ y, p y := by
+  obtain ⟨xs, hlen, _, hall⟩ := h
+  match xs, hlen with
+  | y :: _, _ => exact ⟨y, hall y (by simp)⟩
+
+theorem countConjunct_spec {D : DatatypeMap} {c f : ClassExpr} {r : ObjectProperty}
+    (h : countConjunct? c = some (r, f)) (i : Interpretation D) (x : i.Object)
+    (hc : classHolds i x c) : ∃ y, objectHolds i r x y ∧ classHolds i y f := by
+  unfold countConjunct? at h
+  split at h
+  · cases h; exact exists_of_atLeast_succ hc
+  · cases h; exact exists_of_atLeast_succ hc.1
+  · simp at h
+
+theorem countConjunct_usesPrefix {pre : String} {c f : ClassExpr} {r : ObjectProperty}
+    (h : countConjunct? c = some (r, f)) (hc : exprUsesPrefix pre c = false) :
+    exprUsesPrefix pre f = false := by
+  unfold countConjunct? at h
+  split at h
+  · cases h; simpa [exprUsesPrefix] using hc
+  · cases h; simpa [exprUsesPrefix] using hc
+  · simp at h
+
+/-- The conjuncts of a class expression, flattening nested intersections. -/
+def conjunctsOf : ClassExpr → List ClassExpr
+  | .intersection a b => conjunctsOf a ++ conjunctsOf b
+  | e => [e]
+
+theorem holds_of_mem_conjunctsOf {D : DatatypeMap} (i : Interpretation D) (x : i.Object) :
+    ∀ {e c : ClassExpr}, c ∈ conjunctsOf e → classHolds i x e → classHolds i x c := by
+  intro e
+  induction e with
+  | intersection a b iha ihb =>
+    intro c hc he
+    simp only [conjunctsOf, List.mem_append] at hc
+    exact hc.elim (fun h => iha h he.1) (fun h => ihb h he.2)
+  | _ =>
+    intro c hc he
+    simp only [conjunctsOf, List.mem_singleton] at hc
+    subst hc; exact he
+
+theorem usesPrefix_of_mem_conjunctsOf {pre : String} :
+    ∀ {e c : ClassExpr}, c ∈ conjunctsOf e → exprUsesPrefix pre e = false →
+      exprUsesPrefix pre c = false := by
+  intro e
+  induction e with
+  | intersection a b iha ihb =>
+    intro c hc he
+    simp only [conjunctsOf, List.mem_append] at hc
+    simp only [exprUsesPrefix, Bool.or_eq_false_iff] at he
+    exact hc.elim (fun h => iha h he.1) (fun h => ihb h he.2)
+  | _ =>
+    intro c hc he
+    simp only [conjunctsOf, List.mem_singleton] at hc
+    subst hc; exact he
+
+theorem mem_of_findSome_countConjunct :
+    ∀ {l : List ClassExpr} {rf : ObjectProperty × ClassExpr},
+      l.findSome? countConjunct? = some rf → ∃ c ∈ l, countConjunct? c = some rf := by
+  intro l
+  induction l with
+  | nil => intro rf h; simp at h
+  | cons c l ih =>
+    intro rf h
+    cases hc : countConjunct? c with
+    | some rf' =>
+      simp [List.findSome?, hc] at h
+      exact ⟨c, by simp, by rw [hc, h]⟩
+    | none =>
+      simp [List.findSome?, hc] at h
+      obtain ⟨c', hm, hc'⟩ := ih h
+      exact ⟨c', by simp [hm], hc'⟩
+
+/-- Cardinality absorption: a definition body with a counted conjunct `≥n r.f` or `=n r.f`
+    (`n ≥ 1`) implies `∃r.f`, so it equals itself conjoined with `∃r.f`. The whole body stays
+    as the remaining part, and the reverse direction is guarded by the backward marker of
+    `f`: it fires only at nodes with an `r`-successor in `f`, instead of splitting at every
+    node holding the body's named part (Uberon's `=2 connects` joint definitions). -/
+def countShape? (e : ClassExpr) : Option (ClassExpr × ObjectProperty × ClassExpr) :=
+  ((conjunctsOf e).findSome? countConjunct?).map fun (r, f) => (e, r, f)
+
+theorem countShape_spec {D : DatatypeMap} {e rest f : ClassExpr} {r : ObjectProperty}
+    (h : countShape? e = some (rest, r, f)) (i : Interpretation D) (x : i.Object) :
+    classHolds i x e ↔ classHolds i x rest ∧ ∃ y, objectHolds i r x y ∧ classHolds i y f := by
+  unfold countShape? at h
+  simp only [Option.map_eq_some_iff, Prod.mk.injEq] at h
+  obtain ⟨⟨r', f'⟩, hfind, rfl, rfl, rfl⟩ := h
+  obtain ⟨c, hm, hc⟩ := mem_of_findSome_countConjunct hfind
+  exact ⟨fun he => ⟨he, countConjunct_spec hc i x (holds_of_mem_conjunctsOf i x hm he)⟩,
+    fun h => h.1⟩
+
+theorem countShape_usesPrefix {pre : String} {e rest f : ClassExpr} {r : ObjectProperty}
+    (h : countShape? e = some (rest, r, f)) (he : exprUsesPrefix pre e = false) :
+    exprUsesPrefix pre rest = false ∧ exprUsesPrefix pre f = false := by
+  unfold countShape? at h
+  simp only [Option.map_eq_some_iff, Prod.mk.injEq] at h
+  obtain ⟨⟨r', f'⟩, hfind, rfl, rfl, rfl⟩ := h
+  obtain ⟨c, hm, hc⟩ := mem_of_findSome_countConjunct hfind
+  exact ⟨he, countConjunct_usesPrefix hc (usesPrefix_of_mem_conjunctsOf hm he)⟩
+
+/-- The shape used for definitions: an existential conjunct (`existsShape?`), else a counted
+    one (`countShape?`). -/
+def absorbShape? (e : ClassExpr) : Option (ClassExpr × ObjectProperty × ClassExpr) :=
+  match existsShape? e with
+  | some t => some t
+  | none => countShape? e
+
+theorem absorbShape_spec {D : DatatypeMap} {e rest f : ClassExpr} {r : ObjectProperty}
+    (h : absorbShape? e = some (rest, r, f)) (i : Interpretation D) (x : i.Object) :
+    classHolds i x e ↔ classHolds i x rest ∧ ∃ y, objectHolds i r x y ∧ classHolds i y f := by
+  unfold absorbShape? at h
+  split at h
+  · cases h; exact existsShape_spec (by assumption) i x
+  · exact countShape_spec h i x
+
+theorem absorbShape_usesPrefix {pre : String} {e rest f : ClassExpr} {r : ObjectProperty}
+    (h : absorbShape? e = some (rest, r, f)) (he : exprUsesPrefix pre e = false) :
+    exprUsesPrefix pre rest = false ∧ exprUsesPrefix pre f = false := by
+  unfold absorbShape? at h
+  split at h
+  · cases h; exact existsShape_usesPrefix (by assumption) he
+  · exact countShape_usesPrefix h he
 
 def absorbedAxioms (X : IRI) (e rest : ClassExpr) (r : ObjectProperty) (f : ClassExpr) (Y : IRI) :
     List Axiom :=
@@ -720,7 +850,7 @@ private theorem absorbBareExistential_holds {D : DatatypeMap} (i : Interpretatio
 
 /-- Move an existential conjunct to its filler, with the consequence propagated backwards. -/
 private def absorbConjunctiveInclusion (sub sup : ClassExpr) : Axiom :=
-  match absorbShape? sub with
+  match existsShape? sub with
   | some (rest, r, f) => .subClassOf f (.objectAll r.converse (.union (.complement rest) sup))
   | none => absorbBareExistential sub sup
 
@@ -732,12 +862,12 @@ private theorem absorbConjunctiveInclusion_holds {D : DatatypeMap} (i : Interpre
   · rename_i rest r f hshape
     constructor
     · intro h x hx
-      obtain ⟨hrest, y, hxy, hfy⟩ := (absorbShape_spec hshape i x).mp hx
+      obtain ⟨hrest, y, hxy, hfy⟩ := (existsShape_spec hshape i x).mp hx
       exact (h y hfy x ((objectHolds_converse i r y x).mpr hxy)).resolve_left
         (fun hn => hn hrest)
     · intro h y hy x hyx
       by_cases hrest : classHolds i x rest
-      · exact .inr (h x ((absorbShape_spec hshape i x).mpr
+      · exact .inr (h x ((existsShape_spec hshape i x).mpr
           ⟨hrest, y, (objectHolds_converse i r y x).mp hyx, hy⟩))
       · exact .inl hrest
   · exact absorbBareExistential_holds i sub sup
