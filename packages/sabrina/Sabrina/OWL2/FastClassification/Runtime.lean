@@ -6,6 +6,7 @@ import Sabrina.OWL2.FastCB.NegRefute
 import Sabrina.OWL2.RoleAbsorption
 import Sabrina.OWL2.FastCB.LocalCompletion
 import Sabrina.OWL2.FastCB.CompletionCache
+import Sabrina.OWL2.FastCB.NonHorn
 import Lean.Data.Json
 import Lean.Util.Profile
 
@@ -751,6 +752,7 @@ private def KPState.isPairDecided (st : KPState) (a b : IRI) : Bool :=
     (`decideSROIQDCached_unsat`). Otherwise the exact decision runs as before. -/
 private def cachedSatAttempt (mod : Ontology) (namedClassSet : Std.HashSet IRI) (c : IRI) :
     Option (Bool × List (IRI × List IRI)) :=
+  if !(FastCB.NonHorn.namedConsequences mod c [nothing]).isEmpty then some (true, []) else
   match FastCB.CompletionCache.build mod with
   | none => none
   | some cache =>
@@ -1380,21 +1382,30 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             if bs.isEmpty then [] else (FastCB.negRefuteBatch o idx supsOf (i + 1) (bs.map (a, ·))).1
           let sig := bs.foldl (fun (s : Sig) b => s.addCls b) (exprSig (.named a))
           let (mod, _) := extractBotModuleWithIndex idx o sig
+          let labels := FastCB.NonHorn.namedContext mod a
+          let saturated := FastCB.NonHorn.namedConsequencesFrom labels bs
+          let deterministic := saturated.map (a, ·)
+          let bs := bs.filter (!saturated.contains ·)
+          let deterministic := if profilePairs then
+              dbgTrace s!"sabrina-group-saturation {(Lean.toJson a).compress} entailed={saturated.length}"
+                fun _ => deterministic
+            else deterministic
+          if bs.isEmpty then return (deterministic, [], (0, 0, 0), [])
           let cache? := FastCB.CompletionCache.build mod
           let cache? := if profilePairs then
               dbgTrace s!"sabrina-group {(Lean.toJson a).compress} module={mod.length} cb_model={cache?.isSome}" fun _ => cache?
             else cache?
           let some cache := cache?
             | let entries := negFallback bs
-              return ([], entries, (0, 0, entries.length), bs.filter fun b =>
+              return (deterministic, entries, (0, 0, entries.length), bs.filter fun b =>
                 !entries.any fun (_, cls) => !cls.contains b)
-          let mut entailed : List (IRI × IRI) := []
+          let mut entailed : List (IRI × IRI) := deterministic
           let mut entries : List (IRI × List IRI) := []
           let mut unknown : List IRI := []
           let refutedNow := fun (entries : List (IRI × List IRI)) (b : IRI) =>
             entries.any fun (_, cls) => !cls.contains b
           -- Pseudo-model merging: `a`'s pseudo-model merged into the checked cache, no search.
-          if let some cls := cache.mergeRefute a bs then entries := [(a, cls)]
+          if let some cls := cache.mergeRefute a bs (labels := labels) then entries := [(a, cls)]
           let byMerge := (bs.filter (refutedNow entries)).length
           -- The cached tableau on `a` alone, escalated once: it can need thousands of steps
           -- before its forest opens (Uberon `UBERON_0012132`).

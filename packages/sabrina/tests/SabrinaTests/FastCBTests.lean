@@ -1,4 +1,5 @@
 import Sabrina.OWL2.FastCB
+import Sabrina.OWL2.FastCB.NonHorn
 
 /-! Unit tests for `Sabrina.OWL2.FastCB` (H.1 Horn-$\mathcal{SHIQ}$ extraction +
     H.2 Horn-$\mathcal{SHI}$ saturation & kernel-verified derivation checker). -/
@@ -7,6 +8,24 @@ namespace SabrinaTests.FastCBTests
 
 open Sabrina.OWL2
 open Sabrina.OWL2.FastCB
+
+private def choiceProgram : Ontology :=
+  [.subClassOf (.named "A") (.union (.named "B") (.named "C"))]
+
+#guard NonHorn.namedConsequences choiceProgram "A" ["B", "C"] == [] &&
+  !(NonHorn.choices (NonHorn.compile choiceProgram) (NonHorn.namedContext choiceProgram "A")).isEmpty
+
+#guard NonHorn.namedConsequences
+  (choiceProgram ++ [.subClassOf (.named "A") (.complement (.named "B"))]) "A" ["B", "C"] == ["C"]
+
+#guard NonHorn.namedConsequences
+  [.subClassOf (.named "A") (.objectExact 3 (.named "r") (.named "Y")),
+   .subClassOf (.objectMin 2 (.named "r") (.named "Y")) (.named "D"),
+   .subClassOf (.objectMin 2 (.inverse "r") (.named "Y")) (.named "E")] "A" ["D", "E"] == ["D"]
+
+#guard NonHorn.namedConsequences
+  [.subClassOf (.named "A") (.objectMin 3 (.named "r") (.named "Y")),
+   .subClassOf (.named "A") (.objectMax 2 (.named "r") (.named "Y"))] "A" [nothing] == [nothing]
 
 private def hasSub (res : FastCBResult) (a b : IRI) : Bool :=
   res.verified && res.subs.contains (a, b)

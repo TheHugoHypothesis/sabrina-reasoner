@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Checked deterministic saturation for non-Horn class contexts. Unit disjunctions and compatible cardinality thresholds can derive certain labels before search. Completion graph proposals can reuse those labels and their witness requirements.
+
 ## v1.2.6 (2026-11-30)
 
 Speed recovery on expressive ORE inputs. Times use 16 workers, and both

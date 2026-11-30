@@ -115,14 +115,18 @@ private def Ext.clone (e : Ext) (m : CBCanonicalModel) (w : Nat) : Ext × Nat :=
     superclasses, and an edge to the cached witness of every told existential of those
     classes (`n` distinct witnesses for `≥n r.Y` and `=n r.Y`, cloned from the cached one).
     Returns the extension and the fresh node, or `none` when a filler has no cached witness. -/
-private def mergeNode (c : CompletionCache mod) (a : IRI) : Option (Ext × Nat) := Id.run do
+private def mergeNode (c : CompletionCache mod) (a : IRI)
+    (labels : List SROIQD.Concept := []) : Option (Ext × Nat) := Id.run do
   let m := c.model
   let told := toldOf mod
   let x := m.numNodes
   let mut cls : Std.HashSet IRI := ({} : Std.HashSet IRI).insert a
   for (p, q) in c.subs do
     if p == a then cls := cls.insert q
+  for label in labels do
+    if let .lit name true := label then cls := cls.insert name
   let mut e : Ext := { nc := m.nodeClasses.push cls, edges := m.edgeList }
+  let mut required : Std.HashMap (IRI × Bool × IRI) Nat := {}
   for z in cls.toList do
     for rhs in told.getD z #[] do
       for d in conjuncts rhs do
@@ -130,12 +134,23 @@ private def mergeNode (c : CompletionCache mod) (a : IRI) : Option (Ext × Nat) 
           | .objectSome r (.named y) => (r, y, 1)
           | .objectMin n r (.named y) | .objectExact n r (.named y) => (r, y, n)
           | _ => (.named "", "", 0)
-        if n == 0 then continue
-        let some w := c.witness y (ori r) | return none
-        e := { e with edges := e.edges.push (edgeFor r x w) }
-        for _ in [1:n] do
-          let (e', v) := e.clone m w
-          e := { e' with edges := e'.edges.push (edgeFor r x v) }
+        if n != 0 then
+          required := required.alter ((ori r).1, (ori r).2, y) (fun old => some (max n (old.getD 0)))
+  for label in labels do
+    let requirement := match label with
+      | .some r (.lit y true) => some (r.1, r.2, y, 1)
+      | .min n r (.lit y true) => some (r.1, r.2, y, n)
+      | _ => none
+    if let some (r, inv, y, n) := requirement then
+      if n != 0 then
+        required := required.alter (r, inv, y) (fun old => some (max n (old.getD 0)))
+  for ((r, inv, y), n) in required.toList do
+    let some w := c.witness y (r, inv) | return none
+    let role : ObjectProperty := if inv then .inverse r else .named r
+    e := { e with edges := e.edges.push (edgeFor role x w) }
+    for _ in [1:n] do
+      let (e', v) := e.clone m w
+      e := { e' with edges := e'.edges.push (edgeFor role x v) }
   return some (e, x)
 
 /-- Close an extension (role axioms, then definitions and inclusions that fire at fresh
@@ -156,9 +171,10 @@ private def accept (c : CompletionCache mod) (e : Ext) (x : Nat) (a : IRI) (bs :
 
 /-- Pseudo-model merging for `a ⊑ b₁, …, a ⊑ bₙ`: a checked model with an `a`-node lacking at
     least one `bᵢ`, built without search. The node's classes refute every `bᵢ` they miss. -/
-def mergeRefute (c : CompletionCache mod) (a : IRI) (bs : List IRI) (numWorkers : Nat := 1) :
+def mergeRefute (c : CompletionCache mod) (a : IRI) (bs : List IRI) (numWorkers : Nat := 1)
+    (labels : List SROIQD.Concept := []) :
     Option (List IRI) := do
-  let (e, x) ← mergeNode c a
+  let (e, x) ← mergeNode c a labels
   accept c e x a bs numWorkers
 
 /-- Qualified at-most restrictions `≤n r.Y` (from `≤n` or `=n`) in the definition of `b`. -/
