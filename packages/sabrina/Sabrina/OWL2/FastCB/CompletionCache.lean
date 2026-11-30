@@ -140,12 +140,85 @@ private def Ext.clone (e : Ext) (m : CBCanonicalModel) (w : Nat) : Ext × Nat :=
       if x != w then edges := edges.push (q, x, v)
   return ({ nc := e.nc.push (m.nodeClasses.getD w {}), edges }, v)
 
+/-- Told existential requirements `(role, inverse?, filler) ↦ count` of a set of classes. -/
+private def requirementsOf (c : CompletionCache mod) (cls : Std.HashSet IRI) :
+    Std.HashMap (IRI × Bool × IRI) Nat := Id.run do
+  let told := c.told.get
+  let mut required : Std.HashMap (IRI × Bool × IRI) Nat := {}
+  for z in cls.toList do
+    for rhs in told.getD z #[] do
+      for d in conjuncts rhs do
+        let (r, y, n) := match d with
+          | .objectSome r (.named y) => (r, y, 1)
+          | .objectMin n r (.named y) | .objectExact n r (.named y) => (r, y, n)
+          | _ => (.named "", "", 0)
+        if n != 0 then
+          required := required.alter ((ori r).1, (ori r).2, y) (fun old => some (max n (old.getD 0)))
+  return required
+
+/-- A class with its saturated superclasses: the labels saturation makes certain. -/
+private def certainOf (c : CompletionCache mod) (y : IRI) : Std.HashSet IRI :=
+  (c.forestIndex.get.superclasses.getD y #[]).foldl (·.insert ·) (({} : Std.HashSet IRI).insert y)
+
+/-- Point `node`'s requirements at the shared cached witnesses (cloned for counts above one). -/
+private def linkShared (c : CompletionCache mod) (e : Ext) (node : Nat)
+    (required : Std.HashMap (IRI × Bool × IRI) Nat) : Option Ext := Id.run do
+  let m := c.model
+  let mut e := e
+  for ((r, inv, y), n) in required.toList do
+    let some w := c.witness y (r, inv) | return none
+    let role : ObjectProperty := if inv then .inverse r else .named r
+    e := { e with edges := e.edges.push (edgeFor role node w) }
+    for _ in [1:n] do
+      let (e', v) := e.clone m w
+      e := { e' with edges := e'.edges.push (edgeFor role node v) }
+  return some e
+
+/-- Point `node`'s requirements into a private context graph: one fresh node per reached
+    `(role, filler)` (`n` of them for counts), labelled only with the filler's certain classes
+    and unfolded breadth-first to `maxDepth` (and at most `maxNodes` nodes); below that, the
+    shared cached witnesses are used. A shared witness can carry classes that other contexts
+    needed (added by repair), and definitions with existential left sides fire through them;
+    private contexts start from saturation alone, as Konclude keeps one context per concept
+    set. Untrusted: the checker decides. -/
+private def linkPrivate (c : CompletionCache mod) (e : Ext) (node : Nat)
+    (required : Std.HashMap (IRI × Bool × IRI) Nat) (maxDepth : Nat := 2)
+    (maxNodes : Nat := 4000) : Option Ext := Id.run do
+  let mut e := e
+  let mut ctx : Std.HashMap (IRI × Bool × IRI) Nat := {}
+  let mut queue : Array (Nat × Nat × Std.HashMap (IRI × Bool × IRI) Nat) := #[(node, 0, required)]
+  let mut qi := 0
+  let mut made := 0
+  while qi < queue.size do
+    let (u, depth, req) := queue[qi]!
+    qi := qi + 1
+    for ((r, inv, y), n) in req.toList do
+      let role : ObjectProperty := if inv then .inverse r else .named r
+      if depth + 1 > maxDepth || made + n > maxNodes then
+        let some e' := linkShared c e u (({} : Std.HashMap (IRI × Bool × IRI) Nat).insert (r, inv, y) n)
+          | return none
+        e := e'
+        continue
+      if n == 1 then
+        if let some v := ctx[(r, inv, y)]? then
+          e := { e with edges := e.edges.push (edgeFor role u v) }
+          continue
+      let cls := certainOf c y
+      for _ in [0:n] do
+        let v := e.nc.size
+        e := { nc := e.nc.push cls, edges := e.edges.push (edgeFor role u v) }
+        made := made + 1
+        if n == 1 then ctx := ctx.insert (r, inv, y) v
+        queue := queue.push (v, depth + 1, requirementsOf c cls)
+  return some e
+
 /-- Merge `a`'s pseudo-model into the cache: a fresh node with `a`, its saturated
     superclasses, and an edge to the cached witness of every told existential of those
     classes (`n` distinct witnesses for `≥n r.Y` and `=n r.Y`, cloned from the cached one).
     Returns the extension and the fresh node, or `none` when a filler has no cached witness. -/
 private def mergeNode (c : CompletionCache mod) (a : IRI)
-    (labels : List SROIQD.Concept := []) : Option (Ext × Nat) := Id.run do
+    (labels : List SROIQD.Concept := []) (privateWitnesses : Bool := false) :
+    Option (Ext × Nat) := Id.run do
   let m := c.model
   let told := c.told.get
   let x := m.numNodes
@@ -173,14 +246,11 @@ private def mergeNode (c : CompletionCache mod) (a : IRI)
     if let some (r, inv, y, n) := requirement then
       if n != 0 then
         required := required.alter (r, inv, y) (fun old => some (max n (old.getD 0)))
-  for ((r, inv, y), n) in required.toList do
-    let some w := c.witness y (r, inv) | return none
-    let role : ObjectProperty := if inv then .inverse r else .named r
-    e := { e with edges := e.edges.push (edgeFor role x w) }
-    for _ in [1:n] do
-      let (e', v) := e.clone m w
-      e := { e' with edges := e'.edges.push (edgeFor role x v) }
-  return some (e, x)
+  -- One private level: deeper unfolding settled nothing more on the measured inputs.
+  let linked := if privateWitnesses then linkPrivate c e x required 1
+    else linkShared c e x required
+  let some linkedExt := linked | return none
+  return some (linkedExt, x)
 
 private def closeExtension (c : CompletionCache mod) (e : Ext) : CBCanonicalModel :=
   extendCBModel c.model e.nc (c.queryIndex.roles.get.closeOver c.model e.edges) 0
@@ -192,6 +262,8 @@ structure ClassCompletion (c : CompletionCache mod) (a : IRI) where
   private withLabels : Thunk (Option (CBCanonicalModel × Nat))
   private plain : Thunk (Option (Ext × Nat))
   private plainClosed : Thunk (Option CBCanonicalModel)
+  /-- The class's node with private witnesses (see `linkPrivate`). -/
+  private privateSeed : Thunk (Option (CBCanonicalModel × Nat))
 
 def prepareClass (c : CompletionCache mod) (a : IRI) (labels : List SROIQD.Concept) :
     ClassCompletion c a :=
@@ -204,7 +276,9 @@ def prepareClass (c : CompletionCache mod) (a : IRI) (labels : List SROIQD.Conce
         return (g, x)
     else
       Thunk.mk fun _ => (mergeNode c a labels).map fun (e, x) => (closeExtension c e, x)
-  ⟨withLabels, plain, plainClosed⟩
+  let privateSeed := Thunk.mk fun _ =>
+    (mergeNode c a labels (privateWitnesses := true)).map fun (e, x) => (closeExtension c e, x)
+  ⟨withLabels, plain, plainClosed, privateSeed⟩
 
 /-- Close inclusions at fresh nodes. A root is kept only after the ontology checker accepts
     the model, either immediately or after one repair pass. -/
@@ -233,8 +307,15 @@ private def accept (c : CompletionCache mod) (g0 : CBCanonicalModel) (x : Nat) (
 def ClassCompletion.mergeRefute {c : CompletionCache mod} {a : IRI}
     (seed : ClassCompletion c a) (bs : List IRI) (numWorkers : Nat := 1) :
     Option (CheckedCompletionRoot mod) := do
-  let (g, x) ← seed.withLabels.get
-  accept c g x a bs numWorkers
+  let shared := do
+    let (g, x) ← seed.withLabels.get
+    accept c g x a bs numWorkers
+  match shared with
+  | some root => some root
+  | none =>
+    -- Shared witnesses may carry classes other contexts needed; retry with private ones.
+    let (g, x) ← seed.privateSeed.get
+    accept c g x a bs numWorkers
 
 /-- Complete one class's merged graph, keeping shared witnesses fixed. -/
 def ClassCompletion.saturatedModel {c : CompletionCache mod} {a : IRI}

@@ -10,6 +10,7 @@
 - Indexed non-Horn saturation (R.4). Labels are mirrored in a hash set with the strongest bound per counting restriction, so `certain` is answered by lookups instead of list scans; `@[csimp]` equalities (`saturate_eq_fast`, `namedConsequencesFrom_eq_fast`) keep the proofs on the list definitions. Uberon modules classify about 28% faster.
 - Change-proportional completion-graph extensions (T). Incremental adjacency consistency (`checkAdjConsistent_of_ext`), prepared per-graph check data (`ExtPrep`, `checkCBExtensionPrep`), role closure over new edges only, incremental graph completion, and a proof that a model checked against an ontology is checked against its modules (`checkCBCanonicalModel_subset`, `CompletionCache.restrict`). Uberon class completion 15 s → 11.8 s. One global graph for all modules is implemented and sound but off by default until repair is change-proportional.
 - Witness merging (U). Refutes `a ⊑ D ⊓ ≥n r.Y` by merging `a`'s `r`-successors in `Y` into one checked node; settles 11 of Uberon's 23 residual class-completion pairs.
+- Private witnesses for pseudo-model merging (U): a retry with fresh witnesses labelled only with saturated classes, avoiding labels that repair added to shared witnesses for other contexts.
 - Checked non-Horn completion on fixed graphs. Propagate universal and cardinality constraints across edges, and resolve outstanding label choices once per class group before cached tableau search.
 
 ### Changed
