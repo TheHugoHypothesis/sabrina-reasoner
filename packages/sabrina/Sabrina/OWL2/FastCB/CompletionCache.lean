@@ -303,6 +303,60 @@ def ClassCompletion.atMostRefute {c : CompletionCache mod} {a : IRI} (seed : Cla
     if let some root := accept c (closeExtension c e) x a [b] numWorkers then return root
   none
 
+/-- Qualified at-least restrictions `≥n r.Y` with `n ≥ 2` (from `≥n` or `=n`) in the
+    definition of `b`. -/
+private def definedAtLeast (b : IRI) : List (Nat × ObjectProperty × IRI) :=
+  mod.foldl (init := []) fun acc ax =>
+    match ax with
+    | .equivalentClasses [.named x, rhs] | .equivalentClasses [rhs, .named x] =>
+      if x != b then acc else
+      (conjuncts rhs).foldl (init := acc) fun acc d =>
+        match d with
+        | .objectMin n r (.named y) | .objectExact n r (.named y) =>
+          if n ≥ 2 then (n, r, y) :: acc else acc
+        | _ => acc
+    | _ => acc
+
+/-- The witness-merging rule: refute `a ⊑ b` for `b ≡ D ⊓ ≥n r.Y` (or `=n r.Y`, `n ≥ 2`) by
+    merging the merged `a`-node's `r`-successors in `Y` into one node that carries all their
+    classes and edges, so fewer than `n` remain. Minimal models keep one witness per
+    existential, so distinct told existentials always count separately there (Uberon: a joint
+    connecting two named bones that may be the same bone). Accepted only when the checked
+    extension lacks `b` at the node. -/
+def ClassCompletion.atLeastRefute {c : CompletionCache mod} {a : IRI} (seed : ClassCompletion c a)
+    (b : IRI) (numWorkers : Nat := 1) : Option (CheckedCompletionRoot mod) := do
+  let (e0, x) ← seed.plain.get
+  let some g := seed.plainClosed.get | none
+  let m := c.model
+  let base := m.numNodes
+  for (n, r, y) in definedAtLeast (mod := mod) b do
+    let ro := ori r
+    let succ := if ro.2 then g.inNeighbors ro.1 x else g.outNeighbors ro.1 x
+    let ys := (succ.filter fun v => v != x && (g.nodeClasses.getD v {}).contains y).toList
+    if ys.length < n then continue
+    let members : Std.HashSet Nat := ys.foldl (·.insert ·) {}
+    let v := e0.nc.size
+    -- The merged node: all members' classes.
+    let cls := ys.foldl (fun acc u => (g.nodeClasses.getD u {}).fold (·.insert ·) acc) {}
+    let rename := fun (u : Nat) => if members.contains u then v else u
+    let mut edges : Array (IRI × Nat × Nat) := #[]
+    -- Fresh edges, with members renamed and the `x`–member edges along `r` dropped.
+    for (q, s, t) in e0.edges do
+      let along := q == ro.1 && ((!ro.2 && s == x && members.contains t) ||
+        (ro.2 && t == x && members.contains s))
+      if !along then edges := edges.push (q, rename s, rename t)
+    -- Cached members contribute their adjacency, as clones do.
+    for u in ys do
+      if u < base then
+        for (q, ts) in (m.outAdj.getD u {}).toList do
+          for t in ts do edges := edges.push (q, v, rename t)
+        for (q, ss) in (m.inAdj.getD u {}).toList do
+          for s in ss do edges := edges.push (q, rename s, v)
+    edges := edges.push (edgeFor r x v)
+    let e : Ext := { nc := e0.nc.push cls, edges }
+    if let some root := accept c (closeExtension c e) x a [b] numWorkers then return root
+  none
+
 def mergeRefute (c : CompletionCache mod) (a : IRI) (bs : List IRI) (numWorkers : Nat := 1)
     (labels : List SROIQD.Concept := []) : Option (List IRI) :=
   ((c.prepareClass a labels).mergeRefute bs numWorkers).map (·.labels)
@@ -314,6 +368,10 @@ def saturatedClassModel (c : CompletionCache mod) (a : IRI)
 def atMostRefute (c : CompletionCache mod) (a b : IRI) (numWorkers : Nat := 1) :
     Option (List IRI) :=
   ((c.prepareClass a []).atMostRefute b numWorkers).map (·.labels)
+
+def atLeastRefute (c : CompletionCache mod) (a b : IRI) (numWorkers : Nat := 1) :
+    Option (List IRI) :=
+  ((c.prepareClass a []).atLeastRefute b numWorkers).map (·.labels)
 
 end CompletionCache
 

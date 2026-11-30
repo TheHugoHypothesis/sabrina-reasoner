@@ -1699,6 +1699,11 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
                 roots := root :: roots
                 byAtMost := byAtMost + 1
                 continue
+              -- The witness-merging rule: merged successors refute `b ≡ D ⊓ ≥n r.Y`.
+              if let some root := seed.atLeastRefute b then
+                roots := root :: roots
+                byAtMost := byAtMost + 1
+                continue
               match cache.pairCheck a b with
               | .entailed => entailed := (a, b) :: entailed
               | .refuted root => roots := root :: roots
