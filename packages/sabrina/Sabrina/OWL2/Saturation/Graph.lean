@@ -445,7 +445,7 @@ private def State.closeClashes (st : State) (t : Table) (ix : CoreTBox.Index) : 
 
 /-- Saturate the representative nodes of `seeds` (and every node they reach). -/
 private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
-    (seeds : Array Nat) : State := Id.run do
+    (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) : State := Id.run do
   let t := c.table
   let nodeAt := fun (i : Nat) => t.nodes.getD i .top
   let initial := ((t.lookup .top).toList ++ (p.chars.reflexive.filterMap fun r =>
@@ -484,6 +484,9 @@ private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Pa
   let mut forward : Std.HashSet Nat := {}
   for s in seeds do
     st := (st.ensureWitness s #[] initial).2
+  -- Initial labels of seed nodes (assertions on individuals).
+  for (s, l) in extra do
+    if let some v := st.nodeOf[s]? then st := { st with queue := st.queue.push (v, l) }
   let mut qi := 0
   let mut pi := 0
   let mut clashDirty := true
@@ -698,7 +701,17 @@ private def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Path
       | .atom (.self ..) => pure ()
       | .atom (.nom ..) =>
         nominalDependent := nominalDependent.set! v true
-        (crit, why) := mark crit why v 5
+        match st.nodeOf[j]? with
+        | some r =>
+          if r == v then
+            -- Co⩽ (conservative): at-most restrictions at an individual may force merges.
+            if (st.labelList.getD v #[]).any (fun k => match nodeAt k with | .max .. => true | _ => false) then
+              (crit, why) := mark crit why v 5
+          else
+            -- Coo: another node holding the nominal must not know more than the individual.
+            let lr := st.labels.getD r {}
+            if !(st.labelList.getD v #[]).all lr.contains then (crit, why) := mark crit why v 5
+        | none => (crit, why) := mark crit why v 5
       | .atom _ => (crit, why) := mark crit why v 5
       | _ => pure ()
     -- Upward: an inv(s)-successor with a tight `≤m s.D` that may count or merge `v`.
@@ -744,6 +757,96 @@ def run (c : CoreTBox p) (classes : List IRI) : Array (IRI × Option Nat) × Res
   let st := saturateWithPaths c ix paths (named.filterMap (·.2))
   (named, statusWithPaths c ix paths st)
 
+/-- Individuals as nominal seeds: the nominal concept of each individual, and the initial
+    labels assertions put on it (`C(a)` gives `C`; `r(a,b)` gives `∃r.{b}`, equivalent because
+    `{a}` has one element; `a = b` gives `{b}` and `{a}`). -/
+structure ABoxSeeds where
+  individuals : Array Sabrina.OWL2.Individual := #[]
+  concepts : List Concept := []
+  labels : List (Sabrina.OWL2.Individual × Concept) := []
+
+def aboxSeeds (p : Problem) : ABoxSeeds := Id.run do
+  let nom := fun (a : Sabrina.OWL2.Individual) => Concept.nom a true
+  let mut inds : Array Sabrina.OWL2.Individual := #[]
+  let mut seen : Std.HashSet String := {}
+  let key := fun (a : Sabrina.OWL2.Individual) => reprStr a
+  let mut labels : List (Sabrina.OWL2.Individual × Concept) := []
+  let addInd := fun (inds : Array Sabrina.OWL2.Individual) (seen : Std.HashSet String)
+      (a : Sabrina.OWL2.Individual) =>
+    if seen.contains (key a) then (inds, seen) else (inds.push a, seen.insert (key a))
+  for (a, c) in p.classAssertions do
+    (inds, seen) := addInd inds seen a
+    labels := (a, c) :: labels
+  for (r, a, b) in p.objAssertions do
+    (inds, seen) := addInd inds seen a
+    (inds, seen) := addInd inds seen b
+    labels := (a, .some (r, false) (nom b)) :: labels
+  for (_, a, b) in p.negObjAssertions do
+    (inds, seen) := addInd inds seen a
+    (inds, seen) := addInd inds seen b
+  for (a, b) in p.sameInds do
+    (inds, seen) := addInd inds seen a
+    (inds, seen) := addInd inds seen b
+    labels := (a, nom b) :: (b, nom a) :: labels
+  for (a, b) in p.diffInds do
+    (inds, seen) := addInd inds seen a
+    (inds, seen) := addInd inds seen b
+  let concepts := inds.toList.map nom ++ labels.map (·.2)
+  return { individuals := inds, concepts, labels := labels.reverse }
+
+/-- What the individuals tell about the whole knowledge base. -/
+structure ABoxStatus where
+  /-- Some individual's node is critical or an assertion has no interned form: the
+      knowledge base is not certified consistent, so no class is complete. -/
+  incomplete : Bool := false
+  /-- An individual's node clashed, or `a ≠ b` / `¬r(a,b)` is violated: inconsistent. -/
+  inconsistent : Bool := false
+
+/-- Saturate the named classes together with the individuals (JAIR 2015, §3: individuals are
+    nominal nodes in the same graph). -/
+def runWithABox (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds) :
+    Array (IRI × Option Nat) × Result × ABoxStatus := Id.run do
+  let t := c.table
+  let ix := c.index
+  let named := classes.toArray.map fun a => (a, t.lookup (.lit a true))
+  let paths := PathConsequences.build c ix
+  let nomIds := abox.individuals.map fun a => t.lookup (.nom a true)
+  let mut missing := nomIds.any Option.isNone
+  let mut extra : Array (Nat × Nat) := #[]
+  for (a, cpt) in abox.labels do
+    match t.lookup (.nom a true), t.lookup cpt with
+    | some n, some l => extra := extra.push (n, l)
+    | _, _ => missing := true
+  let seeds := named.filterMap (·.2) ++ nomIds.filterMap id
+  let st := saturateWithPaths c ix paths seeds extra
+  let res := statusWithPaths c ix paths st
+  let nodeOfInd := fun (a : Sabrina.OWL2.Individual) =>
+    (t.lookup (.nom a true)).bind fun i => st.nodeOf[i]?
+  let holdsNom := fun (v : Nat) (b : Sabrina.OWL2.Individual) =>
+    match t.lookup (.nom b true) with
+    | some j => (st.labels.getD v {}).contains j
+    | none => false
+  let mut inconsistent := false
+  let mut incomplete := missing
+  for a in abox.individuals do
+    match nodeOfInd a with
+    | some v =>
+      if st.clashed.getD v false then inconsistent := true
+      if res.critical.getD v false then incomplete := true
+    | none => incomplete := true
+  for (a, b) in p.diffInds do
+    if (nodeOfInd a).any (holdsNom · b) then inconsistent := true
+  for (r, a, b) in p.negObjAssertions do
+    match nodeOfInd a, t.roleIds[(r, false)]? with
+    | some v, some ρ =>
+      for edge in st.out.getD v #[] do
+        if (ix.superRoles.getD edge.role #[]).contains ρ && holdsNom edge.target b then
+          inconsistent := true
+    | _, _ => incomplete := true
+  -- Role chains can derive `r(a,b)` without an edge; keep such negative assertions open.
+  if !p.chains.isEmpty && !p.negObjAssertions.isEmpty then incomplete := true
+  return (named, res, { incomplete, inconsistent })
+
 /-- Named labels from the source signature. -/
 def subsumers (c : CoreTBox p) (r : Result) (signature : Std.HashSet IRI) (i : Nat) :
     Array IRI := Id.run do
@@ -762,9 +865,7 @@ def omittedFeatures (p : Problem) : List String :=
    ("data_property_axioms", !p.subData.isEmpty || !p.disjointData.isEmpty ||
      !p.funcData.isEmpty || !p.dataRanges.isEmpty),
    ("keys", !p.keys.isEmpty),
-   ("individual_axioms", !p.classAssertions.isEmpty || !p.objAssertions.isEmpty ||
-     !p.negObjAssertions.isEmpty || !p.sameInds.isEmpty || !p.diffInds.isEmpty ||
-     !p.dataAssertions.isEmpty || !p.negDataAssertions.isEmpty)].filterMap fun (name, omitted) =>
+   ("data_assertions", !p.dataAssertions.isEmpty || !p.negDataAssertions.isEmpty)].filterMap fun (name, omitted) =>
     if omitted then some name else none
 
 /-- Omitted features that void the saturation's completeness claim: a node is complete only

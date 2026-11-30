@@ -163,4 +163,25 @@ private def qualifiedRun := run qualifiedCore ["urn:test:A"]
 #guard !labelHolds qualifiedCore qualifiedRun.2.state a e
 #guard !clashedAt qualifiedCore qualifiedRun.2.state a
 
+-- Individuals are nominal seeds in the same graph.
+private def ia : Sabrina.OWL2.Individual := .named "urn:test:ia"
+private def ib : Sabrina.OWL2.Individual := .named "urn:test:ib"
+
+private def aboxRun (q : Problem) : ABoxStatus :=
+  let abox := aboxSeeds q
+  let core := CoreTBox.build q (a :: b :: abox.concepts)
+  (runWithABox core ["urn:test:A", "urn:test:B"] abox).2.2
+
+-- `A(a)` with `A ⊑ ¬A`: the individual's node clashes, so the ontology is inconsistent.
+#guard (aboxRun { tbox := [⟨a, a.dual⟩], classAssertions := [(ia, a)] }).inconsistent
+-- `a = b` together with `a ≠ b` is inconsistent.
+#guard (aboxRun { sameInds := [(ia, ib)], diffInds := [(ia, ib)] }).inconsistent
+-- `A(a)`, `r(a, b)`, `A ⊑ ∃r.B`: consistent and fully certified.
+private def consistentABox : Problem :=
+  { tbox := [⟨a, .some r b⟩], classAssertions := [(ia, a)], objAssertions := [(r.1, ia, ib)] }
+#guard !(aboxRun consistentABox).inconsistent
+#guard !(aboxRun consistentABox).incomplete
+-- `¬r(a, b)` contradicts the asserted `r(a, b)`.
+#guard (aboxRun { objAssertions := [(r.1, ia, ib)], negObjAssertions := [(r.1, ia, ib)] }).inconsistent
+
 end SabrinaTests.SaturationGraphTests

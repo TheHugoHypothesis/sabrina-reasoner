@@ -137,14 +137,17 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
     | IO.println (response "UNSUPPORTED" false [("reason", toJson "normalization failed")]).compress
       return 2
   let t1 ← IO.monoMsNow
-  let core := Sabrina.OWL2.Interned.CoreTBox.build prob (.top :: classes.map (fun a => .lit a true))
+  let abox := Sabrina.OWL2.SatGraph.aboxSeeds prob
+  let core := Sabrina.OWL2.Interned.CoreTBox.build prob
+    (.top :: classes.map (fun a => .lit a true) ++ abox.concepts)
   let nConcepts := core.table.concepts.size
   let t2 ← IO.monoMsNow
-  let (named, res) := Sabrina.OWL2.SatGraph.run core classes
+  let (named, res, aboxStatus) := Sabrina.OWL2.SatGraph.runWithABox core classes abox
   let nNodes := res.state.rep.size
   let t3 ← IO.monoMsNow
   let blockers := Sabrina.OWL2.SatGraph.completenessBlockers prob ++
-    (if closure.rules.isEmpty then [] else ["swrl_rules"])
+    (if closure.rules.isEmpty then [] else ["swrl_rules"]) ++
+    (if aboxStatus.incomplete && !aboxStatus.inconsistent then ["individuals_not_certified"] else [])
   let mut nonCritical := 0
   let mut clashed := 0
   let mut unrepresented := 0
@@ -154,7 +157,8 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
       | unrepresented := unrepresented + 1
         if cfg.outputPath.isSome then lines := lines.push s!"{a}\tunrepresented\t"
         continue
-    let isClash := res.state.clashed.getD v false
+    -- An inconsistent knowledge base makes every class unsatisfiable.
+    let isClash := res.state.clashed.getD v false || aboxStatus.inconsistent
     -- Without a consistent, fully handled knowledge base no node is complete.
     let isCrit := res.critical.getD v false || !blockers.isEmpty
     if isClash then clashed := clashed + 1
@@ -172,6 +176,7 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
     ("ignored_problem_features", toJson (Sabrina.OWL2.SatGraph.omittedFeatures prob ++
       (if closure.rules.isEmpty then [] else ["swrl_rules"]))), ("concepts", toJson nConcepts), ("nodes", toJson nNodes),
     ("completeness_blocked_by", toJson blockers),
+    ("inconsistent", toJson aboxStatus.inconsistent), ("individuals", toJson abox.individuals.size),
     ("ms_normalize", toJson (t1 - t0)), ("ms_intern", toJson (t2 - t1)),
     ("ms_saturate", toJson (t3 - t2)), ("scoped_witnesses", toJson res.state.scopedNodes.size),
     ("direct_critical_by_reason", toJson res.reasons),
