@@ -1,4 +1,5 @@
 import Sabrina.OWL2.FastCB.LocalCompletion
+import Sabrina.OWL2.FastCB.GraphSaturation
 
 /-!
 # Completion-graph cache
@@ -176,6 +177,15 @@ def mergeRefute (c : CompletionCache mod) (a : IRI) (bs : List IRI) (numWorkers 
     Option (List IRI) := do
   let (e, x) ← mergeNode c a labels
   accept c e x a bs numWorkers
+
+/-- Complete one class's merged graph, keeping shared witnesses fixed. This
+    proposal is independent of the right-hand classes under consideration. -/
+def saturatedClassModel (c : CompletionCache mod) (a : IRI)
+    (labels : List SROIQD.Concept) (workers : Nat := 1) : Option (List IRI) := do
+  let (e, x) ← mergeNode c a labels
+  let g := mkCBModel e.nc (closeRoleEdges mod e.edges c.model.edgeList.size)
+  let m ← GraphSaturation.complete mod g c.model.numNodes workers
+  if m.val.hasCls a x then some (thing :: (m.val.nodeClasses.getD x {}).toList) else none
 
 /-- Qualified at-most restrictions `≤n r.Y` (from `≤n` or `=n`) in the definition of `b`. -/
 private def definedAtMost (b : IRI) : List (Nat × ObjectProperty × IRI) :=

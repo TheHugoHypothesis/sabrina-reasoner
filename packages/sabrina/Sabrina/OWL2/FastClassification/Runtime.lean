@@ -1407,6 +1407,10 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
           -- Pseudo-model merging: `a`'s pseudo-model merged into the checked cache, no search.
           if let some cls := cache.mergeRefute a bs (labels := labels) then entries := [(a, cls)]
           let byMerge := (bs.filter (refutedNow entries)).length
+          if bs.any (!refutedNow entries ·) then
+            if let some cls := cache.saturatedClassModel a labels then
+              entries := (a, cls) :: entries
+          let byGraph := (bs.filter (refutedNow entries)).length - byMerge
           -- The cached tableau on `a` alone, escalated once: it can need thousands of steps
           -- before its forest opens (Uberon `UBERON_0012132`).
           if bs.any (!refutedNow entries ·) then
@@ -1450,7 +1454,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
               | _ => unknown := b :: unknown
           let open_ := unknown.filter fun b => !refutedNow entries b
           let open_ := if profilePairs then
-              dbgTrace s!"sabrina-group-done {(Lean.toJson a).compress} candidates={bs.length} by_merge={byMerge} by_atmost={byAtMost} open={open_.length}" fun _ => open_
+              dbgTrace s!"sabrina-group-done {(Lean.toJson a).compress} candidates={bs.length} by_merge={byMerge} by_graph={byGraph} by_atmost={byAtMost} open={open_.length}" fun _ => open_
             else open_
           return (entailed, entries, (byClass, entries.length, byMulti), open_)) groups.zipIdx
         let st1 := stageResults.foldl (fun st (ents, entries, _, _) =>

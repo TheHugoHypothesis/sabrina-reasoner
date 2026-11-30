@@ -5,6 +5,7 @@
 ### Added
 
 - Checked deterministic saturation for non-Horn class contexts. Unit disjunctions and compatible cardinality thresholds can derive certain labels before search. Completion graph proposals can reuse those labels and their witness requirements.
+- Checked non-Horn completion on fixed graphs. Propagate universal and cardinality constraints across edges, and resolve outstanding label choices once per class group before cached tableau search.
 
 ## v1.2.6 (2026-11-30)
 
