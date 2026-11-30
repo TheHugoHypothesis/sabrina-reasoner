@@ -1,4 +1,4 @@
-import Sabrina.Graded.Search
+import Sabrina.Logics.Graded.Search
 
 namespace SabrinaTests.Graded
 

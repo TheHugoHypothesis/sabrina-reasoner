@@ -1,5 +1,5 @@
-import Sabrina.RoleChains.Search
-import Sabrina.RoleChains.Regularity
+import Sabrina.Logics.RoleChains.Search
+import Sabrina.Logics.RoleChains.Regularity
 
 namespace SabrinaTests.RoleChains
 

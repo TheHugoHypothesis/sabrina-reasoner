@@ -1,4 +1,4 @@
-import Sabrina.ALCHI.Query
+import Sabrina.Logics.ALCHI.Query
 
 namespace SabrinaTests.ALCHI
 

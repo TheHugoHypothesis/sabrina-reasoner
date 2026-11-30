@@ -1,7 +1,7 @@
 import Sabrina.CLI.Response
-import Sabrina.OWL2.SROIQD.Search
-import Sabrina.RoleChains.Regularity
-import Sabrina.ALCHI.Query
+import Sabrina.OWL2.Tableau.SROIQD.Search
+import Sabrina.Logics.RoleChains.Regularity
+import Sabrina.Logics.ALCHI.Query
 
 /-! CLI JSON wire interface for the unified SROIQ(D) engine
     (`sabrina-sroiqd-query-v1`), supporting both consistency checking and

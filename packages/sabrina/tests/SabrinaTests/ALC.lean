@@ -1,4 +1,4 @@
-import Sabrina.ALC.Query
+import Sabrina.Logics.ALC.Query
 
 namespace SabrinaTests.ALC
 open Sabrina.ALC

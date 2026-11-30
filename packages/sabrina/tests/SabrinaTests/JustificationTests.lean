@@ -1,4 +1,4 @@
-import Sabrina.OWL2.Justification
+import Sabrina.OWL2.Classification.Justification
 
 /-! Regression tests for `Sabrina.OWL2.Justification`:
     - Single & multiple (diamond) minimal justifications for entailment

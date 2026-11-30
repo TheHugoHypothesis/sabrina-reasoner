@@ -1,16 +1,16 @@
 import Lean.Data.Json
-import Sabrina.OWL2.FunctionalSyntax
-import Sabrina.OWL2.RDF.OWLMapping
-import Sabrina.OWL2.Normalize
-import Sabrina.OWL2.Profile
-import Sabrina.OWL2.FastLocality
-import Sabrina.OWL2.EL
-import Sabrina.OWL2.IncrementalABox
-import Sabrina.OWL2.Classification
-import Sabrina.OWL2.FastClassification.Runtime
-import Sabrina.OWL2.Justification
-import Sabrina.OWL2.SWRLReduction
-import Sabrina.OWL2.SROIQD.Termination.ExtendedQueryDecision
+import Sabrina.OWL2.IO.FunctionalSyntax
+import Sabrina.OWL2.IO.RDF.OWLMapping
+import Sabrina.OWL2.Preprocess.Normalize
+import Sabrina.OWL2.Core.Profile
+import Sabrina.OWL2.Preprocess.Locality
+import Sabrina.OWL2.Saturation.EL
+import Sabrina.OWL2.ABox.IncrementalABox
+import Sabrina.OWL2.Classification.Hierarchy
+import Sabrina.OWL2.Classification.Pipeline.Runtime
+import Sabrina.OWL2.Classification.Justification
+import Sabrina.OWL2.Rules.SWRLReduction
+import Sabrina.OWL2.Tableau.SROIQD.Termination.ExtendedQueryDecision
 
 /-! Persistent JSON-lines session server (`sabrina-session`) for incremental
     ABox inference over a compiled TBox/RBox.
