@@ -6,29 +6,32 @@ import Sabrina.OWL2.Preprocess.Interned
 One saturation of the whole interned problem, following Steigmiller & Glimm, *Pay-As-You-Go
 Description Logic Reasoning by Coupling Tableau and Saturation Procedures* (JAIR 54, 2015),
 §3 and §5.1. Each concept has a shared representative. A witness that needs additional
-labels has a separate node keyed by its filler and the applicable universal requirements. Rules (Table 2):
+labels has a scoped representative, shared by equal premises.
 
-* ⊑: the told consequences of each label (and conjunction triggers once every conjunct holds);
-* ⊓: both conjuncts; ∃ and ≥n (n ≥ 1): an edge to the filler's representative node (counts
-  are ignored); witnessed existential labels are propagated along sub-roles;
-* ∀: propagate to predecessors along inverse sub-roles. Forward propagation redirects an
-  edge to a scoped witness, leaving the shared representative available to other sources;
-* ⊔: common consequences of the disjuncts' representative nodes, and unit propagation
-  when the current node already entails the complements of all other alternatives;
-* ⊥: complementary labels, exhausted disjunctions, and clashes of successors.
+The worklist derives Boolean consequences, existential and at-least witnesses, local self
+edges, labels from nominal representatives, and existential facts along indexed role chains.
+Universals refine successor scopes and propagate to predecessors. At-most-one restrictions
+merge qualifying witnesses into one scoped equality group. A separate clash pass propagates
+contradictions and removes impossible disjuncts.
 
-Then the saturation status (Tables 3–4) marks *critical* nodes, whose saturation may be
-incomplete: an unresolved disjunction, a universal not met by a successor, an at-most
-restriction that is exceeded or whose successors are undecided, a tight at-most restriction
-at a predecessor, nominals, `Self` and data restrictions (handled conservatively). Criticality
-spreads to predecessors. The report calls a node with neither flag `complete`. This is a diagnostic status under the
-implemented rules. V2 still needs more rules, and V3 will prove when a label is exact.
+The status pass tracks unresolved alternatives, cardinality and role obligations, and nominal
+dependencies, then spreads criticality to ancestors. A `complete` row records the absence of
+these flags under the implemented rules. V3 establishes the link to verified answers.
 -/
 
 namespace Sabrina.OWL2.SatGraph
 
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Interned
+
+structure WitnessEdge where
+  role : Nat
+  filler : Nat
+  target : Nat
+  count : Nat
+  /-- Stable local identity of the equality group forced by functionality. -/
+  group : Nat
+  deriving Inhabited, BEq
 
 structure State where
   /-- Representative node of each concept id. -/
@@ -39,10 +42,16 @@ structure State where
   scopedNodes : Std.HashMap (Nat × Array Nat) Nat := {}
   /-- Forward universal restrictions by source node, as pairs of role and filler IDs. -/
   universals : Array (Array (Nat × Nat)) := #[]
+  functional : Array (Array (Nat × Nat)) := #[]
+  loops : Array (Std.HashSet Nat) := #[]
+  /-- Nodes whose nominal label depends on the nominal's global representative. -/
+  nominalWatch : Std.HashMap Nat (Array Nat) := {}
+  pathFacts : Std.HashMap Nat (Std.HashSet (Nat × Nat)) := {}
+  pathQueue : Array (Nat × Nat × Nat) := #[]
   labels : Array (Std.HashSet Nat) := #[]
   labelList : Array (Array Nat) := #[]
-  /-- Outgoing edges `(role id, target node)` and incoming edges `(role id, source node)`. -/
-  out : Array (Array (Nat × Nat)) := #[]
+  /-- Outgoing existential obligations and incoming `(role, source)` edges. -/
+  out : Array (Array WitnessEdge) := #[]
   inn : Array (Array (Nat × Nat)) := #[]
   clashed : Array Bool := #[]
   queue : Array (Nat × Nat) := #[]
@@ -55,9 +64,10 @@ structure Result where
   critical : Array Bool
   /-- Nodes with tight at-most restrictions. -/
   tight : Array Bool
+  nominalDependent : Array Bool
   /-- Nodes marked critical directly (before spreading), by reason: unresolved disjunction,
       unmet universal, exceeded at-most, undecided at-most successor, tight at-most at a
-      predecessor, nominal/`Self`/data. -/
+      predecessor, nominal/data labels, nonlocal role obligations. -/
   reasons : Array Nat := #[]
   /-- Concept ids of unresolved disjunctions that made a node critical, with counts. -/
   openDisjunctions : Std.HashMap Nat Nat := {}
@@ -132,6 +142,28 @@ private def witnessedRestrictions (t : Table) : Std.HashMap (Nat × Nat) (Array 
     | _ => pure ()
   return index
 
+/-- Boolean labels used inside TBox premises. Introduce only those that can
+    trigger an inclusion, including Boolean subexpressions of a premise. -/
+private def booleanAntecedents (c : CoreTBox p) : Array (Array (Option Nat × Nat)) := Id.run do
+  let t := c.table
+  let mut triggers : Array (Array (Option Nat × Nat)) := Array.replicate t.nodes.size #[]
+  let mut pending := c.tbox.toList.map Prod.fst
+  let mut seen : Std.HashSet Nat := {}
+  while !pending.isEmpty do
+    let i := pending.head!
+    pending := pending.tail!
+    if seen.contains i then continue
+    seen := seen.insert i
+    match t.nodes.getD i .top with
+    | .conj l r =>
+      triggers := (triggers.modify l (·.push (some r, i))).modify r (·.push (some l, i))
+      pending := l :: r :: pending
+    | .disj l r =>
+      triggers := (triggers.modify l (·.push (none, i))).modify r (·.push (none, i))
+      pending := l :: r :: pending
+    | _ => pure ()
+  return triggers
+
 /-- The witness predicate is unchanged when it includes the applicable universal fillers.
     This applies to each witness separately, including distinct witnesses of a minimum. -/
 theorem scopedWitness_iff {dm : Sabrina.OWL2.DatatypeMap}
@@ -151,42 +183,289 @@ theorem scopedWitness_iff {dm : Sabrina.OWL2.DatatypeMap}
   · exact fun h => ⟨h.1, h.2.1⟩
 
 private def State.ensureWitness (st : State) (f : Nat) (scope : Array Nat)
-    (top : Option Nat) : Nat × State := Id.run do
+    (initial : Array Nat) : Nat × State := Id.run do
   let existing := if scope.isEmpty then st.nodeOf[f]? else st.scopedNodes[(f, scope)]?
   if let some v := existing then return (v, st)
   let v := st.rep.size
   let mut st := { st with
-    rep := st.rep.push f, universals := st.universals.push #[]
+    rep := st.rep.push f, universals := st.universals.push #[], functional := st.functional.push #[], loops := st.loops.push {}
     labels := st.labels.push {}, labelList := st.labelList.push #[]
     out := st.out.push #[], inn := st.inn.push #[], clashed := st.clashed.push false
     queue := st.queue.push (v, f) }
   if scope.isEmpty then st := { st with nodeOf := st.nodeOf.insert f v }
   else st := { st with scopedNodes := st.scopedNodes.insert (f, scope) v }
-  if let some tp := top then st := { st with queue := st.queue.push (v, tp) }
+  for tp in initial do st := { st with queue := st.queue.push (v, tp) }
   for g in scope do st := { st with queue := st.queue.push (v, g) }
   return (v, st)
 
-private def State.redirectWitness (st : State) (u r old new : Nat) : State :=
-  { st with
-    out := st.out.modify u (·.map (fun edge => if edge == (r, old) then (r, new) else edge))
-    inn := (st.inn.modify old (·.filter (· != (r, u)))).modify new (·.push (r, u)) }
+/-- Two qualifying successors of an at-most-one restriction coincide. -/
+theorem functionalWitness_eq {dm : Sabrina.OWL2.DatatypeMap}
+    {i : Sabrina.OWL2.Interpretation dm} {x a b : i.Object} {r : Sabrina.ALC.OrientedRole}
+    {d : Concept} (bound : holds i x (.max 1 r d))
+    (ha : holdsOriented i r x a ∧ holds i a d)
+    (hb : holdsOriented i r x b ∧ holds i b d) : a = b := by
+  exact (Sabrina.OWL2.atMostOne_iff _).mp bound a b ha hb
 
-/-- Saturate ordinary labels first so a witness can receive all currently known universal
-    fillers together. Each redirection adds a missing requirement. The same scope is reused
-    even for cyclic witness dependencies. -/
+private def State.replaceEdges (st : State) (v : Nat) (edges : Array WitnessEdge) : State := Id.run do
+  let previous := st.out.getD v #[]
+  let mut st := { st with out := st.out.set! v edges }
+  for i in [0:edges.size] do
+    let old := previous[i]!
+    let edge := edges[i]!
+    if old.target == edge.target then continue
+    if !edges.any (fun e => e.role == old.role && e.target == old.target) then
+      st := { st with inn := st.inn.modify old.target (·.filter (· != (old.role, v))) }
+    st := { st with inn := st.inn.modify edge.target fun inc =>
+      if inc.contains (edge.role, v) then inc else inc.push (edge.role, v) }
+  return st
+
 private def State.scopeFor (st : State) (ix : CoreTBox.Index) (v r : Nat) : Array Nat :=
   let supers := ix.superRoles.getD r #[]
   let scope : Std.HashSet Nat := (st.universals.getD v #[]).foldl (init := {}) fun scope (s, g) =>
     if supers.contains s then scope.insert g else scope
   scope.toArray.qsort (· < ·)
 
+/-- Form equality groups from at-most-one restrictions and already known qualifier labels.
+    Each merge is permanent. A representative shared by the graph alone proves no equality. -/
+private def State.mergeFunctional (st : State) (ix : CoreTBox.Index) (v : Nat) :
+    Array WitnessEdge := Id.run do
+  let mut edges := st.out.getD v #[]
+  for (r, d) in st.functional.getD v #[] do
+    let groups := edges.foldl (init := ({} : Std.HashSet Nat)) fun acc edge =>
+      if edge.count == 1 && (ix.superRoles.getD edge.role #[]).contains r &&
+          (st.labels.getD edge.target {}).contains d then acc.insert edge.group else acc
+    if groups.size > 1 then
+      let group := groups.toArray.foldl min edges.size
+      edges := edges.map fun edge =>
+        if groups.contains edge.group then { edge with group } else edge
+  return edges
+
+/-- Compute scopes over entire equality groups before redirecting their edges together. -/
+private def State.refineEdges (st : State) (ix : CoreTBox.Index) (v : Nat)
+    (initial : Array Nat) : State × Array WitnessEdge := Id.run do
+  let mut st := st
+  if (st.functional.getD v #[]).isEmpty then
+    let mut edges := st.out.getD v #[]
+    for i in [0:edges.size] do
+      let edge := edges[i]!
+      let scope := st.scopeFor ix v edge.role
+      if scope.all (st.labels.getD edge.target {}).contains then continue
+      let (target, next) := st.ensureWitness edge.filler scope initial
+      st := next
+      edges := edges.set! i { edge with target }
+    return (st, edges)
+  let mut edges := st.mergeFunctional ix v
+  let mut groups : Std.HashMap Nat (Array Nat) := {}
+  for i in [0:edges.size] do
+    groups := groups.alter edges[i]!.group (fun ids => some ((ids.getD #[]).push i))
+  for (_, members) in groups do
+    let first := edges[members[0]!]!
+    let mut seed := first.filler
+    let mut required : Std.HashSet Nat := {}
+    for i in members do
+      let edge := edges[i]!
+      seed := min seed edge.filler
+      required := required.insert edge.filler
+      for g in st.scopeFor ix v edge.role do required := required.insert g
+    if members.all (fun i => edges[i]!.target == first.target) &&
+        required.toArray.all (st.labels.getD first.target {}).contains then continue
+    let scope := (required.toArray.filter (· != seed)).qsort (· < ·)
+    let (target, next) := st.ensureWitness seed scope initial
+    st := next
+    for i in members do edges := edges.modify i fun edge => { edge with target }
+  return (st, edges)
+
+/-- Roles that may acquire edges through a chain, including converse and super-roles. -/
+private def chainRoles (c : CoreTBox p) (ix : CoreTBox.Index) : Std.HashSet Nat := Id.run do
+  let mut roles := {}
+  for chain in p.chains do
+    if let some r := c.table.roleIds[(chain.head, false)]? then
+      for s in (ix.superRoles.getD r #[]) ++ (ix.superRoles.getD (ix.inverse.getD r r) #[]) do
+        roles := roles.insert s
+  return roles
+
+private structure PathConsequences where
+  initial : Std.HashMap Nat (Array Nat) := {}
+  nextStep : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  accepting : Std.HashSet Nat := {}
+  continues : Std.HashSet Nat := {}
+  /-- A node label to accepting states and queries that can start there. -/
+  seeds : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  /-- Reverse derivative transitions, keyed by the edge role and the state after it. -/
+  reverseStep : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  /-- Initial derivative state and query to the labels proved at the predecessor. -/
+  conclusions : Std.HashMap (Nat × Nat) (Array Nat) := {}
+
+private def PathConsequences.build (c : CoreTBox p) (ix : CoreTBox.Index) :
+    PathConsequences := Id.run do
+  if p.chains.isEmpty then return {}
+  let t := c.table
+  let mut existentials : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  let mut universals : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  for i in [0:t.nodes.size] do
+    match t.nodes[i]! with
+    | .some r f | .min 1 r f =>
+      existentials := existentials.alter r (fun old => some ((old.getD #[]).push (f, i)))
+    | .all r f =>
+      universals := universals.alter r (fun old => some ((old.getD #[]).push (i, f)))
+    | _ => pure ()
+  let mut subRoles : Array (Array Nat) := Array.replicate t.roles.size #[]
+  for r in [0:t.roles.size] do
+    for s in ix.superRoles.getD r #[] do
+      subRoles := subRoles.modify s (·.push r)
+  let mut out : PathConsequences := {}
+  let mut next := 0
+  for chain in p.chains do
+    let some head := t.roleIds[(chain.head, false)]? | continue
+    let some word := chain.body.mapM (fun role => t.roleIds[role]?) | continue
+    if word.length < 2 then continue
+    let inverse := ix.inverse.getD head head
+    let converse := word.reverse.map fun role => ix.inverse.getD role role
+    for (head, word) in [(head, word), (inverse, converse)] do
+      let supers := ix.superRoles.getD head #[]
+      let mut targets := #[]
+      let mut checked := #[]
+      for r in supers do
+        for (f, label) in existentials.getD r #[] do
+          targets := targets.push (f, f, label)
+        let reverse := ix.inverse.getD r r
+        for (label, f) in universals.getD reverse #[] do
+          targets := targets.push (label, t.nodes.size + label, f)
+        if universals.contains r then checked := checked.push r
+      if targets.isEmpty && checked.isEmpty then continue
+      let endState := next + word.length
+      let mut steps := word.zipIdx.map fun (letter, i) => (letter, next + i, next + i + 1)
+      if word == [head, head] then steps := (head, endState, endState) :: steps
+      for (letter, before, after) in steps do
+        for a in subRoles.getD letter #[] do
+          out := { out with reverseStep :=
+            out.reverseStep.alter (a, after) (fun old => some ((old.getD #[]).push before)) }
+          if !checked.isEmpty then
+            let key := (a, before)
+            let nextStep := out.nextStep.insert key ((out.nextStep.getD key #[]).push after)
+            out := { out with nextStep, continues := out.continues.insert before }
+      for r in checked do
+        out := { out with
+          initial := out.initial.alter r (fun old => some ((old.getD #[]).push next))
+          accepting := out.accepting.insert endState }
+      for (seed, query, label) in targets do
+        out := { out with
+          seeds := out.seeds.alter seed (fun old => some ((old.getD #[]).push (endState, query)))
+          conclusions := out.conclusions.alter (next, query)
+            (fun old => some ((old.getD #[]).push label)) }
+      next := endState + 1
+  return out
+
+private def State.addPathFact (st : State) (v q f : Nat) : State :=
+  let facts := st.pathFacts.getD v {}
+  if facts.contains (q, f) then st else
+  { st with pathFacts := st.pathFacts.insert v (facts.insert (q, f))
+            pathQueue := st.pathQueue.push (v, q, f) }
+
+private def PathConsequences.stepBack (p : PathConsequences) (st : State)
+    (u r q f : Nat) : State :=
+  (p.reverseStep.getD (r, q) #[]).foldl (fun st state => st.addPathFact u state f) st
+
+/-- Replay known paths when an edge becomes active. Every inference follows a
+    forward witness path, even though the worklist walks it in reverse. -/
+private def PathConsequences.replay (p : PathConsequences) (st : State) (u r v : Nat) : State :=
+  (st.pathFacts.getD v {}).fold (fun st (q, f) => p.stepBack st u r q f) st
+
+private def PathConsequences.advance (p : PathConsequences) (st : State)
+    (v q f : Nat) : State := Id.run do
+  let mut st := st
+  for label in p.conclusions.getD (q, f) #[] do
+    if !(st.labels.getD v {}).contains label then st := { st with queue := st.queue.push (v, label) }
+  for (r, parent) in st.inn.getD v #[] do st := p.stepBack st parent r q f
+  for r in st.loops.getD v {} do st := p.stepBack st v r q f
+  return st
+
+/-- Detect a prefix of an unprocessed nonlocal universal. A chain needs two edges
+    before it can introduce anything beyond ordinary role inclusion. If the two-edge
+    path is entirely backward and cannot continue, the predecessor rules cover it. -/
+private def PathConsequences.nonlocalRoots (paths : PathConsequences) (ix : CoreTBox.Index)
+    (st : State) (r : Nat) (roots : Array Nat) : Array Nat := Id.run do
+  let some starts := paths.initial[r]?
+    | return roots.filter fun v =>
+        !(st.out.getD v #[]).isEmpty || !(st.inn.getD v #[]).isEmpty ||
+          !(st.loops.getD v {}).isEmpty
+  let adjacent := fun v =>
+    (st.out.getD v #[]).map (fun edge => (edge.role, edge.target, true)) ++
+    (st.inn.getD v #[]).map (fun (role, parent) => (ix.inverse.getD role role, parent, false)) ++
+    (st.loops.getD v {}).toArray.map (fun role => (role, v, false))
+  let mut answer := #[]
+  for v in roots do
+    let touched := (adjacent v).any fun (first, u, forward) =>
+      starts.any fun initial =>
+        (paths.nextStep.getD (first, initial) #[]).any fun q =>
+          (adjacent u).any fun (second, _, nextForward) =>
+            (paths.nextStep.getD (second, q) #[]).any fun q' =>
+              paths.continues.contains q' || ((forward || nextForward) && paths.accepting.contains q')
+    if touched then answer := answer.push v
+  return answer
+
+private def State.closeClashes (st : State) (t : Table) (ix : CoreTBox.Index) : State := Id.run do
+  let nodeAt := fun (i : Nat) => t.nodes.getD i .top
+  let roleSub := fun (a b : Nat) => (ix.superRoles.getD a #[]).contains b
+  let mut st := st
+  -- A forced edge in a zero bound, or a single lower bound exceeding a compatible
+  -- upper bound, witnesses a clash. Independent existential counts cannot be summed.
+  for v in [0:st.rep.size] do
+    for upper in st.labelList.getD v #[] do
+      let .max m r d := nodeAt upper | continue
+      let lab := st.labels.getD v {}
+      if m == 0 && (st.loops.getD v {}).contains r && lab.contains d then
+        st := { st with clashed := st.clashed.set! v true }
+      for edge in st.out.getD v #[] do
+        if !roleSub edge.role r then continue
+        let forced := if m == 0 then (st.labels.getD edge.target {}).contains d
+          else edge.filler == d ||
+            (st.nodeOf[edge.filler]?).any (fun w => (st.labels.getD w {}).contains d) ||
+            (st.scopeFor ix v edge.role).contains d
+        if decide (edge.count > m) && forced then st := { st with clashed := st.clashed.set! v true }
+  let mut pending := (List.range st.rep.size).filter (st.clashed.getD · false)
+  while !pending.isEmpty do
+    let v := pending.head!
+    pending := pending.tail!
+    let predecessors := (st.inn.getD v #[]).map Prod.snd ++ st.nominalWatch.getD v #[]
+    for u in predecessors do
+      if !st.clashed.getD u false then
+        st := { st with clashed := st.clashed.set! u true }
+        pending := u :: pending
+    for (u, disj) in st.disjWatch.getD v #[] do
+      if st.clashed.getD u false then continue
+      if let .disj l r := nodeAt disj then
+        let surviving := if st.nodeOf[l]? == some v then r else l
+        if (st.nodeOf[surviving]?).any (st.clashed.getD · false) then
+          st := { st with clashed := st.clashed.set! u true }
+          pending := u :: pending
+        else if !(st.labels.getD u {}).contains surviving then
+          st := { st with queue := st.queue.push (u, surviving) }
+  return st
+
 /-- Saturate the representative nodes of `seeds` (and every node they reach). -/
-def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State := Id.run do
+private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
+    (seeds : Array Nat) : State := Id.run do
   let t := c.table
   let nodeAt := fun (i : Nat) => t.nodes.getD i .top
-  let topId := t.lookup .top
+  let initial := ((t.lookup .top).toList ++ (p.chars.reflexive.filterMap fun r =>
+    t.lookup (.self (r, false) true))).toArray
+  let forbiddenLoops := (p.chars.irreflexive ++ p.chars.asymmetric).filterMap fun r =>
+    t.roleIds[(r, false)]?
+  let disjointLoops := p.chars.disjoint.filterMap fun (r, s) => do
+    let a ← t.roleIds[r]?
+    let b ← t.roleIds[s]?
+    return (a, b)
+  let selfLabels := t.concepts.foldl (init := ({} : Std.HashMap Nat (Array (Bool × Nat)))) fun ix label =>
+    match label with
+    | .self r positive =>
+      match t.roleIds[r]?, t.lookup label with
+      | some id, some i => ix.alter id (fun old => some ((old.getD #[]).push (positive, i)))
+      | _, _ => ix
+    | _ => ix
   let disjunctions := DisjunctionIndex.build t
   let witnessed := witnessedRestrictions t
+  let booleanTriggers := booleanAntecedents c
   let addWitnessed := fun (adds : Array (Nat × Nat)) (v ρ f : Nat) => Id.run do
     let mut adds := adds
     for r in ix.superRoles.getD ρ #[] do
@@ -204,35 +483,57 @@ def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State 
   let mut st : State := {}
   let mut forward : Std.HashSet Nat := {}
   for s in seeds do
-    st := (st.ensureWitness s #[] topId).2
+    st := (st.ensureWitness s #[] initial).2
   let mut qi := 0
-  while qi < st.queue.size || !forward.isEmpty do
+  let mut pi := 0
+  let mut clashDirty := true
+  while qi < st.queue.size || pi < st.pathQueue.size || !forward.isEmpty || clashDirty do
     if qi == st.queue.size then
+      if pi < st.pathQueue.size then
+        let (v, q, f) := st.pathQueue[pi]!
+        pi := pi + 1
+        st := paths.advance st v q f
+        continue
+      if forward.isEmpty then
+        st := st.closeClashes t ix
+        clashDirty := false
+        continue
       for v in forward do
-        for (ρ, w) in st.out.getD v #[] do
-          let scope := st.scopeFor ix v ρ
-          if scope.all (st.labels.getD w {}).contains then continue
-          let (new, next) := st.ensureWitness (st.rep.getD w 0) scope topId
-          st := next
-          if new != w then
-            st := st.redirectWitness v ρ w new
-            st := { st with queue := replayWitness st st.queue v ρ new }
+        let previous := st.out.getD v #[]
+        let (next, edges) := st.refineEdges ix v initial
+        st := next
+        if previous == edges then continue
+        st := st.replaceEdges v edges
+        for i in [0:edges.size] do
+          let edge := edges[i]!
+          if edge.target != previous[i]!.target then
+            st := paths.replay st v edge.role edge.target
+            st := { st with queue := replayWitness st st.queue v edge.role edge.target }
       forward := {}
       continue
     let (v, i) := st.queue[qi]!
     qi := qi + 1
     if (st.labels.getD v {}).contains i then continue
+    for (q, query) in paths.seeds.getD i #[] do st := st.addPathFact v q query
+    clashDirty := true
     st := { st with labels := st.labels.modify v (·.insert i),
                     labelList := st.labelList.modify v (·.push i) }
     let lab := st.labels.getD v {}
     let mut adds : Array (Nat × Nat) := #[]
+    for u in st.nominalWatch.getD v #[] do
+      adds := adds.push (u, i)
+    for ρ in st.loops.getD v {} do
+      adds := addWitnessed adds v ρ i
     for (ρ, u) in st.inn.getD v #[] do
       adds := addWitnessed adds u ρ i
-    -- ⊑ and conjunction triggers.
+      if !(st.functional.getD u #[]).isEmpty then forward := forward.insert u
+    -- ⊑ and Boolean antecedent triggers.
+    for (other, j) in booleanTriggers.getD i #[] do
+      if other.all lab.contains then adds := adds.push (v, j)
     for j in ix.told.getD i #[] do adds := adds.push (v, j)
     for (others, j) in ix.conjTriggers.getD i #[] do
       if others.all lab.contains then adds := adds.push (v, j)
-    -- ⊥ by complementary literal.
+    -- Complementary labels force a clash.
     if let some k := disjunctions.complement.getD i none then
       if lab.contains k then st := { st with clashed := st.clashed.set! v true }
     st := resolveUnits disjunctions lab v (disjunctions.refutes.getD i #[]) st
@@ -247,65 +548,90 @@ def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State 
     | .conj l r => adds := adds.push (v, l) |>.push (v, r)
     | .disj l r =>
       st := resolveUnits disjunctions lab v #[i] st
-      let (vl, st1) := st.ensureWitness l #[] topId
-      let (vr, st2) := st1.ensureWitness r #[] topId
+      let (vl, st1) := st.ensureWitness l #[] initial
+      let (vr, st2) := st1.ensureWitness r #[] initial
       st := { st2 with disjWatch := st2.disjWatch.alter vl (fun o => some ((o.getD #[]).push (v, i)))
                                                  |>.alter vr (fun o => some ((o.getD #[]).push (v, i))) }
       let ll := st.labels.getD vl {}
       for d in st.labelList.getD vr #[] do
         if ll.contains d then adds := adds.push (v, d)
     | .some ρ f | .min _ ρ f =>
-      let isMin := match nodeAt i with | .min n _ _ => decide (n ≥ 1) | _ => true
-      let alreadyWitnessed := (st.out.getD v #[]).any fun (r, w) =>
-        roleSub r ρ && (st.labels.getD w {}).contains f
-      let needsEdge := match nodeAt i with
-        | .min n _ _ => decide (n > 1) || !alreadyWitnessed
-        | _ => !alreadyWitnessed
-      let sameFiller := (st.out.getD v #[]).any fun (r, w) =>
-        r == ρ && st.rep.getD w 0 == f
-      if isMin && needsEdge && !sameFiller then
+      let count := match nodeAt i with | .min n _ _ => n | _ => 1
+      if count == 0 then
+        for a in adds do st := { st with queue := st.queue.push a }
+        continue
+      let outgoing := st.out.getD v #[]
+      if let some index := outgoing.findIdx? (fun e => e.role == ρ && e.filler == f) then
+        st := { st with out := st.out.modify v (·.modify index (fun edge =>
+          { edge with count := max count edge.count })) }
+      else if decide (count > 1) ||
+          (!((st.loops.getD v {}).contains ρ && lab.contains f) &&
+           !outgoing.any (fun edge =>
+             roleSub edge.role ρ && (st.labels.getD edge.target {}).contains f)) then
         let scope := st.scopeFor ix v ρ
-        let (w, st1) := st.ensureWitness f scope topId
-        st := st1
-        if !(st.out.getD v #[]).contains (ρ, w) then
-          st := { st with out := st.out.modify v (·.push (ρ, w)), inn := st.inn.modify w (·.push (ρ, v)) }
-          adds := replayWitness st adds v ρ w
+        let (w, st1) := st.ensureWitness f scope initial
+        let edge : WitnessEdge := { role := ρ, filler := f, target := w, count, group := outgoing.size }
+        st := { st1 with
+          out := st1.out.modify v (·.push edge)
+          inn := st1.inn.modify w (·.push (ρ, v)) }
+        st := paths.replay st v ρ w
+        adds := replayWitness st adds v ρ w
+      if !(st.functional.getD v #[]).isEmpty then forward := forward.insert v
+    | .max 1 r d =>
+      st := { st with functional := st.functional.modify v (·.push (r, d)) }
+      forward := forward.insert v
     | .all ρ' g =>
+      if (st.loops.getD v {}).contains ρ' then adds := adds.push (v, g)
       st := { st with universals := st.universals.modify v (·.push (ρ', g)) }
-      if (st.out.getD v #[]).any (fun (ρ, _) => roleSub ρ ρ') then
+      if (st.out.getD v #[]).any (fun edge => roleSub edge.role ρ') then
         forward := forward.insert v
       for (ρ, u) in st.inn.getD v #[] do
         if roleSub (ix.inverse.getD ρ ρ) ρ' then adds := adds.push (u, g)
+    | .atom (.nom _ true) =>
+      let (nominal, next) := st.ensureWitness i #[] initial
+      st := next
+      if v != nominal then
+        st := { st with nominalWatch :=
+          st.nominalWatch.alter nominal (fun old => some ((old.getD #[]).push v)) }
+        for label in st.labelList.getD nominal #[] do adds := adds.push (v, label)
+    | .atom (.self r true) =>
+      if let some role := t.roleIds[r]? then
+        let inv := ix.inverse.getD role role
+        let mut loops := st.loops.getD v {}
+        for s in (ix.superRoles.getD role #[]) ++ (ix.superRoles.getD inv #[]) do
+          if loops.contains s then continue
+          loops := loops.insert s
+          st := paths.replay st v s v
+          for label in st.labelList.getD v #[] do adds := addWitnessed adds v s label
+          for (u, g) in st.universals.getD v #[] do
+            if s == u then adds := adds.push (v, g)
+          for (positive, label) in selfLabels.getD s #[] do
+            if positive then adds := adds.push (v, label)
+            else if lab.contains label then st := { st with clashed := st.clashed.set! v true }
+        if forbiddenLoops.any loops.contains ||
+            disjointLoops.any (fun (a, b) => loops.contains a && loops.contains b) then
+          st := { st with clashed := st.clashed.set! v true }
+        st := { st with loops := st.loops.set! v loops }
+    | .atom (.self r false) =>
+      if (t.roleIds[r]?).any (st.loops.getD v {}).contains then
+        st := { st with clashed := st.clashed.set! v true }
     | _ => pure ()
     for a in adds do st := { st with queue := st.queue.push a }
-  -- ⊥ propagates to predecessors (to a fixpoint).
-  let mut changed := true
-  while changed do
-    changed := false
-    for v in [0:st.rep.size] do
-      if st.clashed.getD v false then
-        for (_, u) in st.inn.getD v #[] do
-          if !st.clashed.getD u false then
-            st := { st with clashed := st.clashed.set! u true }
-            changed := true
-  return st
+  return { st with queue := #[], disjWatch := {}, pathQueue := #[], pathFacts := {} }
+
+def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State :=
+  saturateWithPaths c ix (PathConsequences.build c ix) seeds
 
 /-- Merging candidates of `v` for `≤m s.D` (Definition 11): at-least counts and existentials
     along sub-roles of `s` whose filler's node holds `D`. -/
-def mergeCandidates (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v s d : Nat) : Nat := Id.run do
-  let nodeAt := fun (i : Nat) => c.table.nodes.getD i .top
-  let mut n := 0
-  for j in st.labelList.getD v #[] do
-    let (cnt, ρ, f) := match nodeAt j with
-      | .some ρ f => (1, ρ, f)
-      | .min k ρ f => (k, ρ, f)
-      | _ => (0, 0, 0)
-    if cnt > 0 && (ix.superRoles.getD ρ #[]).contains s then
-      if (st.out.getD v #[]).any (fun (r, w) =>
-          let lab := st.labels.getD w {}
-          (ix.superRoles.getD r #[]).contains ρ && lab.contains f && lab.contains d) then
-        n := n + cnt
-  return n
+def mergeCandidates (_c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v s d : Nat) :
+    Nat := Id.run do
+  let mut groups : Std.HashMap Nat Nat := {}
+  for edge in st.out.getD v #[] do
+    if (ix.superRoles.getD edge.role #[]).contains s && (st.labels.getD edge.target {}).contains d then
+      groups := groups.alter edge.group (fun old => some (max edge.count (old.getD 0)))
+  let self := if (st.loops.getD v {}).contains s && (st.labels.getD v {}).contains d then 1 else 0
+  return groups.toArray.foldl (fun n entry => n + entry.2) self
 
 /-- An asserted sub-union discharges the enclosing union. Its own obligation is
     checked separately, so nested unions need no synthetic labels in the graph. -/
@@ -317,7 +643,8 @@ private def labeledAlternative (t : Table) (lab : Std.HashSet Nat) : Nat → Nat
     | _ => false
 
 /-- Saturation status (Tables 3–4): critical and tight nodes. -/
-def status (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) : Result := Id.run do
+private def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
+    (st : State) : Result := Id.run do
   let t := c.table
   let nodeAt := fun (i : Nat) => t.nodes.getD i .top
   let complementOf : Nat → Option Nat := fun i =>
@@ -326,10 +653,14 @@ def status (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) : Result := Id.ru
     | none => none
   let roleSub := fun (a b : Nat) => (ix.superRoles.getD a #[]).contains b
   let n := st.rep.size
+  let affectedRoles := chainRoles c ix
+  let mut nominalDependent := Array.replicate n false
   let mut crit : Array Bool := Array.replicate n false
   let mut tight : Array Bool := Array.replicate n false
-  let mut why : Array Nat := Array.replicate 6 0
+  let mut tightBounds : Array (Array (Nat × Nat)) := Array.replicate n #[]
+  let mut why : Array Nat := Array.replicate 7 0
   let mut openDisj : Std.HashMap Nat Nat := {}
+  let mut chainUniversals : Std.HashMap Nat (Array Nat) := {}
   let mark := fun (crit : Array Bool) (why : Array Nat) (v k : Nat) =>
     if crit.getD v false then (crit, why) else (crit.set! v true, why.modify k (· + 1))
   -- Tight at-most restrictions first (used by the upward rules).
@@ -337,7 +668,9 @@ def status (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) : Result := Id.ru
     for j in st.labelList.getD v #[] do
       if let .max m s d := nodeAt j then
         let k := mergeCandidates c ix st v s d
-        if k == m then tight := tight.set! v true
+        if k == m then
+          tight := tight.set! v true
+          tightBounds := tightBounds.modify v (·.push (s, d))
         if k > m then (crit, why) := mark crit why v 2
   for v in [0:n] do
     let lab := st.labels.getD v {}
@@ -348,24 +681,36 @@ def status (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) : Result := Id.ru
           (crit, why) := mark crit why v 0
           openDisj := openDisj.alter j (fun o => some (o.getD 0 + 1))
       | .all ρ' g =>
-        for (ρ, w) in st.out.getD v #[] do
+        if affectedRoles.contains ρ' && !crit.getD v false then
+          chainUniversals := chainUniversals.alter ρ' (fun old => some ((old.getD #[]).push v))
+        for edge in st.out.getD v #[] do
+          let (ρ, w) := (edge.role, edge.target)
           if roleSub ρ ρ' && !(st.labels.getD w {}).contains g then (crit, why) := mark crit why v 1
       | .max _ s d =>
         let nd := complementOf d
-        for (ρ, w) in st.out.getD v #[] do
+        if (st.loops.getD v {}).contains s && !lab.contains d && !(nd.map lab.contains).getD false then
+          (crit, why) := mark crit why v 3
+        for edge in st.out.getD v #[] do
+          let (ρ, w) := (edge.role, edge.target)
           if roleSub ρ s then
             let lw := st.labels.getD w {}
             if !lw.contains d && !(nd.map lw.contains).getD false then (crit, why) := mark crit why v 3
+      | .atom (.self ..) => pure ()
+      | .atom (.nom ..) =>
+        nominalDependent := nominalDependent.set! v true
+        (crit, why) := mark crit why v 5
       | .atom _ => (crit, why) := mark crit why v 5
       | _ => pure ()
     -- Upward: an inv(s)-successor with a tight `≤m s.D` that may count or merge `v`.
-    for (ρ, w) in st.out.getD v #[] do
-      if tight.getD w false then
-        for j in st.labelList.getD w #[] do
-          if let .max _ s d := nodeAt j then
-            if roleSub ρ (ix.inverse.getD s s) then
-              let nd := complementOf d
-              if lab.contains d || !(nd.map lab.contains).getD false then (crit, why) := mark crit why v 4
+    for edge in st.out.getD v #[] do
+      let (ρ, w) := (edge.role, edge.target)
+      for (s, d) in tightBounds.getD w #[] do
+        if roleSub ρ (ix.inverse.getD s s) then
+          let nd := complementOf d
+          if lab.contains d || !(nd.map lab.contains).getD false then (crit, why) := mark crit why v 4
+  for (r, roots) in chainUniversals do
+    for v in paths.nonlocalRoots ix st r roots do
+      (crit, why) := mark crit why v 6
   -- Criticality spreads to predecessors.
   let mut stack : List Nat := (List.range n).filter fun v => crit.getD v false
   while !stack.isEmpty do
@@ -375,15 +720,29 @@ def status (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) : Result := Id.ru
       if !crit.getD u false then
         crit := crit.set! u true
         stack := u :: stack
-  return { state := st, critical := crit, tight, reasons := why, openDisjunctions := openDisj }
+  let mut dependent := (List.range n).filter (nominalDependent.getD · false)
+  while !dependent.isEmpty do
+    let v := dependent.head!
+    dependent := dependent.tail!
+    for (_, u) in st.inn.getD v #[] do
+      if !nominalDependent.getD u false then
+        nominalDependent := nominalDependent.set! u true
+        dependent := u :: dependent
+  return {
+    state := st, critical := crit, tight, nominalDependent, reasons := why
+    openDisjunctions := openDisj }
+
+def status (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) : Result :=
+  statusWithPaths c ix (PathConsequences.build c ix) st
 
 /-- Saturate the original named-class signature. Absent positive ids remain visible
     in the report without introducing new axioms into the normalized problem. -/
 def run (c : CoreTBox p) (classes : List IRI) : Array (IRI × Option Nat) × Result :=
   let ix := c.index
   let named := classes.toArray.map fun a => (a, c.table.lookup (.lit a true))
-  let st := saturate c ix (named.filterMap (·.2))
-  (named, status c ix st)
+  let paths := PathConsequences.build c ix
+  let st := saturateWithPaths c ix paths (named.filterMap (·.2))
+  (named, statusWithPaths c ix paths st)
 
 /-- Named labels from the source signature. -/
 def subsumers (c : CoreTBox p) (r : Result) (signature : Std.HashSet IRI) (i : Nat) :
@@ -397,7 +756,7 @@ def subsumers (c : CoreTBox p) (r : Result) (signature : Std.HashSet IRI) (i : N
 
 /-- Normalized problem components outside this graph's current rule set. -/
 def omittedFeatures (p : Problem) : List String :=
-  [("role_chains", !p.chains.isEmpty),
+  [("nonlocal_role_constraints", !p.chains.isEmpty),
    ("role_characteristics", !p.chars.reflexive.isEmpty || !p.chars.irreflexive.isEmpty ||
      !p.chars.asymmetric.isEmpty || !p.chars.disjoint.isEmpty),
    ("data_property_axioms", !p.subData.isEmpty || !p.disjointData.isEmpty ||
@@ -407,6 +766,15 @@ def omittedFeatures (p : Problem) : List String :=
      !p.negObjAssertions.isEmpty || !p.sameInds.isEmpty || !p.diffInds.isEmpty ||
      !p.dataAssertions.isEmpty || !p.negDataAssertions.isEmpty)].filterMap fun (name, omitted) =>
     if omitted then some name else none
+
+/-- Omitted features that void the saturation's completeness claim: a node is complete only
+    when the whole knowledge base is consistent and every constraint that can reach it is
+    handled (JAIR 2015, §3.2). Individuals, data-property axioms, keys, role characteristics
+    and SWRL rules can make classes unsatisfiable or the ontology inconsistent, so with any of
+    them no class is reported complete. Role chains are handled by the graph (nonlocal
+    universal paths mark nodes critical), so they do not block. -/
+def completenessBlockers (p : Problem) : List String :=
+  (omittedFeatures p).filter (· != "nonlocal_role_constraints")
 
 /-- An abstract rendering of a concept's shape (names elided), for diagnostics. -/
 partial def shape : Concept → String

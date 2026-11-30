@@ -527,13 +527,21 @@ private theorem addConcepts_wf (cs : List Concept) (t : Table) (wf : t.WF) :
 /-- Intern the TBox and role inclusions of `p`, and the converse of every role.
     Seed concepts add table entries without adding inclusions. -/
 def build (p : Problem) (seeds : List Concept := []) : CoreTBox p :=
-  let start := addConcepts seeds {}
+  let reflexive := p.chars.reflexive.map fun r => Concept.self (r, false) true
+  let start := addConcepts (seeds ++ reflexive) {}
   let a := addTBox p.tbox start #[]
-  have ha := addTBox_spec p.tbox start #[] (addConcepts_wf seeds {} Table.empty_wf)
+  have ha := addTBox_spec p.tbox start #[] (addConcepts_wf (seeds ++ reflexive) {} Table.empty_wf)
   let b := addRules p.rules a.1 #[]
   have hb := addRules_spec p.rules a.1 #[] ha.2.1
-  let t := addInverses b.1.roles.toList b.1
-  have hi := addInverses_spec b.1.roles.toList b.1 hb.2.1
+  let specialRoles := (b.1.concepts.toList.filterMap fun
+      | .self r _ => some r
+      | _ => none) ++
+    (p.chains.flatMap fun chain => (chain.head, false) :: chain.body) ++
+    (p.chars.irreflexive ++ p.chars.asymmetric).map (·, false) ++
+    (p.chars.disjoint.flatMap fun (r, s) => [r, s])
+  let roles := b.1.roles.toList ++ specialRoles ++ specialRoles.map (fun r => (r.1, !r.2))
+  let t := addInverses roles b.1
+  have hi := addInverses_spec roles b.1 hb.2.1
   { table := t, tbox := a.2, rules := b.2, wf := hi.2
     tboxSound := fun e he => by
       rcases ha.2.2.1 e he with h | ⟨q, hq, h1, h2⟩

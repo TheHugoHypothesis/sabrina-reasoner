@@ -143,6 +143,8 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
   let (named, res) := Sabrina.OWL2.SatGraph.run core classes
   let nNodes := res.state.rep.size
   let t3 ← IO.monoMsNow
+  let blockers := Sabrina.OWL2.SatGraph.completenessBlockers prob ++
+    (if closure.rules.isEmpty then [] else ["swrl_rules"])
   let mut nonCritical := 0
   let mut clashed := 0
   let mut unrepresented := 0
@@ -153,7 +155,8 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
         if cfg.outputPath.isSome then lines := lines.push s!"{a}\tunrepresented\t"
         continue
     let isClash := res.state.clashed.getD v false
-    let isCrit := res.critical.getD v false
+    -- Without a consistent, fully handled knowledge base no node is complete.
+    let isCrit := res.critical.getD v false || !blockers.isEmpty
     if isClash then clashed := clashed + 1
     else if !isCrit then nonCritical := nonCritical + 1
     if cfg.outputPath.isSome then
@@ -168,6 +171,7 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
     ("clashed", toJson clashed), ("unrepresented", toJson unrepresented), ("lean_verified", toJson false),
     ("ignored_problem_features", toJson (Sabrina.OWL2.SatGraph.omittedFeatures prob ++
       (if closure.rules.isEmpty then [] else ["swrl_rules"]))), ("concepts", toJson nConcepts), ("nodes", toJson nNodes),
+    ("completeness_blocked_by", toJson blockers),
     ("ms_normalize", toJson (t1 - t0)), ("ms_intern", toJson (t2 - t1)),
     ("ms_saturate", toJson (t3 - t2)), ("scoped_witnesses", toJson res.state.scopedNodes.size),
     ("direct_critical_by_reason", toJson res.reasons),

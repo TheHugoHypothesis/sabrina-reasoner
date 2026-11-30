@@ -83,4 +83,84 @@ private def clashRun := run clashCore ["urn:test:A", "urn:test:B", "urn:test:C"]
 #guard !clashedAt clashCore clashRun.2.state b
 #guard !clashedAt clashCore clashRun.2.state c
 
+
+-- Functionality across sub-roles forces two requirements onto one witness.
+private def functionalProblem : Problem := {
+  tbox := [⟨a, .some r b⟩, ⟨a, .some s c⟩, ⟨a, .max 1 s .top⟩,
+    ⟨.conj b c, d⟩, ⟨.some r d, e⟩, ⟨impossible, .min 2 r b⟩,
+    ⟨impossible, .max 1 s .top⟩]
+  rules := [(r, s)] }
+private def functionalCore := CoreTBox.build functionalProblem
+private def functionalRun := run functionalCore ["urn:test:A", "urn:test:B", "urn:test:Impossible"]
+
+#guard labelHolds functionalCore functionalRun.2.state a e
+#guard !labelHolds functionalCore functionalRun.2.state b c
+#guard clashedAt functionalCore functionalRun.2.state impossible
+#guard !clashedAt functionalCore functionalRun.2.state a
+
+private def selfProblem : Problem := {
+  tbox := [⟨a, .self r true⟩, ⟨a, .all s b⟩, ⟨.some s b, c⟩,
+    ⟨impossible, .self s false⟩, ⟨impossible, .self r true⟩]
+  rules := [(r, s)] }
+private def selfCore := CoreTBox.build selfProblem
+private def selfRun := run selfCore ["urn:test:A", "urn:test:Impossible"]
+
+#guard labelHolds selfCore selfRun.2.state a c
+#guard clashedAt selfCore selfRun.2.state impossible
+
+private def nominal : Concept := .nom (.named "urn:test:individual") true
+private def nominalProblem : Problem := {
+  tbox := [⟨a, nominal⟩, ⟨nominal, b⟩, ⟨a, c⟩, ⟨e, .some r nominal⟩] }
+private def nominalCore := CoreTBox.build nominalProblem
+private def nominalRun := run nominalCore ["urn:test:A", "urn:test:E"]
+
+#guard labelHolds nominalCore nominalRun.2.state a b
+#guard !labelHolds nominalCore nominalRun.2.state nominal c
+#guard (nodeOf nominalCore nominalRun.2.state e).any (nominalRun.2.nominalDependent.getD · false)
+
+private def t : Sabrina.ALC.OrientedRole := ("urn:test:t", false)
+private def chainProblem : Problem := {
+  tbox := [⟨a, .some r b⟩, ⟨b, .some s c⟩, ⟨.some t c, d⟩]
+  chains := [⟨[r, s], t.1⟩] }
+private def chainCore := CoreTBox.build chainProblem
+private def chainRun := run chainCore ["urn:test:A"]
+
+#guard labelHolds chainCore chainRun.2.state a d
+
+private def deadAlternativeProblem : Problem := {
+  tbox := [⟨a, .disj b c⟩, ⟨b, .bottom⟩, ⟨c, d⟩] }
+private def deadAlternativeCore := CoreTBox.build deadAlternativeProblem
+private def deadAlternativeRun := run deadAlternativeCore ["urn:test:A"]
+
+#guard labelHolds deadAlternativeCore deadAlternativeRun.2.state a d
+
+private def booleanProblem : Problem :=
+  { tbox := [⟨a, c⟩, ⟨a, d⟩, ⟨.disj b (.conj c d), e⟩] }
+private def booleanCore := CoreTBox.build booleanProblem
+private def booleanRun := run booleanCore ["urn:test:A", "urn:test:C"]
+
+#guard labelHolds booleanCore booleanRun.2.state a e
+#guard !labelHolds booleanCore booleanRun.2.state c e
+
+-- A chain can supply an existential fact before its universal endpoint is scoped.
+-- The remaining nonlocal universal must keep the source critical.
+private def chainUniversalProblem : Problem := {
+  tbox := [⟨a, .some r b⟩, ⟨b, .some s c⟩, ⟨a, .all t d⟩]
+  chains := [⟨[r, s], t.1⟩] }
+private def chainUniversalCore := CoreTBox.build chainUniversalProblem
+private def chainUniversalRun := run chainUniversalCore ["urn:test:A"]
+
+#guard (nodeOf chainUniversalCore chainUniversalRun.2.state a).any
+  (chainUniversalRun.2.critical.getD · false)
+
+-- Qualification matters. C's witness cannot be merged into B's by a bound on D.
+private def qualifiedProblem : Problem := {
+  tbox := [⟨a, .some r b⟩, ⟨a, .some r c⟩, ⟨a, .max 1 r d⟩,
+    ⟨b, d⟩, ⟨c, d.dual⟩, ⟨.conj b c, impossible⟩, ⟨.some r impossible, e⟩] }
+private def qualifiedCore := CoreTBox.build qualifiedProblem
+private def qualifiedRun := run qualifiedCore ["urn:test:A"]
+
+#guard !labelHolds qualifiedCore qualifiedRun.2.state a e
+#guard !clashedAt qualifiedCore qualifiedRun.2.state a
+
 end SabrinaTests.SaturationGraphTests

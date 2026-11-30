@@ -104,6 +104,7 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.FastCB.NonHorn.namedConsequences_sound",
     "Sabrina.OWL2.FastCB.GraphSaturation.checkedCounterexample",
     "Sabrina.OWL2.SatGraph.scopedWitness_iff",
+    "Sabrina.OWL2.SatGraph.functionalWitness_eq",
     "Sabrina.OWL2.FastClassification.classifyELSinglePass_sound_complete",
     "Sabrina.OWL2.FastClassification.classifyDirectEL_sound_complete",
     "Sabrina.OWL2.FastClassification.classifyEnhancedWith_sound_complete",
