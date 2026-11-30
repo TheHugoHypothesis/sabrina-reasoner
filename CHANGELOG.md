@@ -4,6 +4,7 @@
 
 ### Added
 
+- Experimental global saturation graph on `architecture-v2`, with unit propagation through nested unions, existential antecedents derived from witness edges, and a `--saturation-report` diagnostic that can be compared against Konclude.
 - Checked deterministic saturation for non-Horn class contexts. Unit disjunctions and compatible cardinality thresholds can derive certain labels before search. Completion graph proposals can reuse those labels and their witness requirements.
 - Proven cardinality absorption (O). Definitions whose body has a counted conjunct `≥n r.f` or `=n r.f` (`n ≥ 1`) are absorbed like existential definitions, so their reverse direction fires only at nodes with an `r`-successor in `f` instead of splitting at every node holding the body's named part. Satisfiability preservation reuses `absorbList_sat_iff`.
 - Proof-backed incremental model checking (R.2). `checkCBExtension` checks an extension of an already checked completion graph by rechecking class axioms only on the nodes that can see the change, and there only the axioms a node's classes can trigger (verified guard index). `checkCBExtension_sound` proves this gives the same guarantee as the full checker. Merges, grafts and at-most extensions use it, and extensions are built by `extendCBModel` so that untouched nodes share storage with the cache.

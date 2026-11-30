@@ -514,10 +514,22 @@ theorem addInverses_spec : ∀ (rs : List Sabrina.ALC.OrientedRole) (t : Table),
     obtain ⟨hx, hw⟩ := ih _ h₁.1
     exact ⟨h₁.2.1.trans hx, hw⟩
 
-/-- Intern the TBox and role inclusions of `p`, and the converse of every role. -/
-def build (p : Problem) : CoreTBox p :=
-  let a := addTBox p.tbox {} #[]
-  have ha := addTBox_spec p.tbox {} #[] Table.empty_wf
+private def addConcepts : List Concept → Table → Table
+  | [], t => t
+  | c :: cs, t => addConcepts cs (t.intern c).2
+
+private theorem addConcepts_wf (cs : List Concept) (t : Table) (wf : t.WF) :
+    (addConcepts cs t).WF := by
+  induction cs generalizing t with
+  | nil => exact wf
+  | cons c cs ih => exact ih _ (Table.intern_spec wf c).1
+
+/-- Intern the TBox and role inclusions of `p`, and the converse of every role.
+    Seed concepts add table entries without adding inclusions. -/
+def build (p : Problem) (seeds : List Concept := []) : CoreTBox p :=
+  let start := addConcepts seeds {}
+  let a := addTBox p.tbox start #[]
+  have ha := addTBox_spec p.tbox start #[] (addConcepts_wf seeds {} Table.empty_wf)
   let b := addRules p.rules a.1 #[]
   have hb := addRules_spec p.rules a.1 #[] ha.2.1
   let t := addInverses b.1.roles.toList b.1

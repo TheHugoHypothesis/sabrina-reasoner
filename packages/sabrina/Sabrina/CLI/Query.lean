@@ -3,6 +3,7 @@ import Sabrina.CLI.DataQuery
 import Sabrina.CLI.SROIQDQuery
 import Sabrina.CLI.OFNQuery
 import Sabrina.CLI.ImportCatalog
+import Sabrina.OWL2.Saturation.Graph
 
 namespace Sabrina.CLI.Query
 
@@ -38,6 +39,7 @@ private structure CliConfig where
   outputPath : Option String := none
   outputFormat : Option Sabrina.OWL2.Materialize.OutputFormat := none
   matOpts : Sabrina.OWL2.Materialize.MaterializeOptions := {}
+  saturationInput : Option String := none
 
 private def parseCliArgs (args : List String) : IO (Except String CliConfig) := do
   let mut cfg : CliConfig := {}
@@ -59,6 +61,9 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       rest := tail
     | "--classify" :: path :: tail =>
       cfg := { cfg with classifyInput := some path }
+      rest := tail
+    | "--saturation-report" :: path :: tail =>
+      cfg := { cfg with saturationInput := some path }
       rest := tail
     | "--summary-only" :: tail =>
       cfg := { cfg with summaryOnly := true }
@@ -100,9 +105,80 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       cfg := { cfg with matOpts := { cfg.matOpts with includeAllSubClass := true, includeAllTypes := true } }
       rest := tail
     | flag :: _ =>
-      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred)"
+      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred)"
     | [] => break
   return .ok cfg
+
+/-- Diagnostic for the v2 saturation (untrusted, not used for answers): saturate every named
+    class of the normalized ontology and report how many are neither critical nor clashed.
+    With `-o`, write `class<TAB>status<TAB>subsumers` lines for comparison with a reference
+    classification. -/
+private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 := do
+  let docText ← try
+      IO.FS.readFile (System.FilePath.mk inPath)
+    catch e =>
+      IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
+      return 2
+  let closure ← match Sabrina.OWL2.RDF.OWLMapping.resolveImportClosureAuto docText cfg.extraLib cfg.strictOwl2DL with
+    | .ok r => pure r
+    | .error err =>
+      IO.println (response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}")]).compress
+      return 2
+  if cfg.strictOwl2DL then
+    if let some err := Sabrina.OWL2.StrictTyping.diagnoseStrictTypedOWL2DLWithRules
+        closure.declarations closure.annotationAxioms closure.ontology closure.rules then
+      IO.println (response "UNSUPPORTED" false [("reason", toJson err)]).compress
+      return 2
+  let classes := Sabrina.OWL2.Classification.collectNamedClasses closure.ontology closure.declarations
+  let signature : Std.HashSet Sabrina.OWL2.IRI := classes.foldl (·.insert ·) {}
+  let t0 ← IO.monoMsNow
+  let absorbed := Sabrina.OWL2.RoleAbsorption.absorbOntology closure.ontology
+  let some (_, prob) := Sabrina.OWL2.Normalize.normalizeWithDefs absorbed
+    | IO.println (response "UNSUPPORTED" false [("reason", toJson "normalization failed")]).compress
+      return 2
+  let t1 ← IO.monoMsNow
+  let core := Sabrina.OWL2.Interned.CoreTBox.build prob (.top :: classes.map (fun a => .lit a true))
+  let nConcepts := core.table.concepts.size
+  let t2 ← IO.monoMsNow
+  let (named, res) := Sabrina.OWL2.SatGraph.run core classes
+  let nNodes := res.state.rep.size
+  let t3 ← IO.monoMsNow
+  let mut nonCritical := 0
+  let mut clashed := 0
+  let mut unrepresented := 0
+  let mut lines : Array String := #[]
+  for (a, i?) in named do
+    let some (i, v) := i?.bind (fun i => res.state.nodeOf[i]?.map (i, ·))
+      | unrepresented := unrepresented + 1
+        if cfg.outputPath.isSome then lines := lines.push s!"{a}\tunrepresented\t"
+        continue
+    let isClash := res.state.clashed.getD v false
+    let isCrit := res.critical.getD v false
+    if isClash then clashed := clashed + 1
+    else if !isCrit then nonCritical := nonCritical + 1
+    if cfg.outputPath.isSome then
+      let st := if isClash then "clashed" else if isCrit then "critical" else "complete"
+      let subs := Sabrina.OWL2.SatGraph.subsumers core res signature i
+      lines := lines.push s!"{a}\t{st}\t{" ".intercalate (subs.toList.mergeSort (· ≤ ·))}"
+  if let some outP := cfg.outputPath then
+    IO.FS.writeFile (System.FilePath.mk outP) ("\n".intercalate lines.toList ++ "\n")
+  IO.println (Json.mkObj [
+    ("format", toJson "sabrina-saturation-report-v1"),
+    ("classes", toJson named.size), ("non_critical", toJson nonCritical),
+    ("clashed", toJson clashed), ("unrepresented", toJson unrepresented), ("lean_verified", toJson false),
+    ("ignored_problem_features", toJson (Sabrina.OWL2.SatGraph.omittedFeatures prob ++
+      (if closure.rules.isEmpty then [] else ["swrl_rules"]))), ("concepts", toJson nConcepts), ("nodes", toJson nNodes),
+    ("ms_normalize", toJson (t1 - t0)), ("ms_intern", toJson (t2 - t1)),
+    ("ms_saturate", toJson (t3 - t2)),
+    ("direct_critical_by_reason", toJson res.reasons),
+    ("open_disjunction_shapes", toJson (Id.run do
+      let mut byShape : Std.HashMap String Nat := {}
+      for (d, k) in res.openDisjunctions.toList do
+        let sh := Sabrina.OWL2.SatGraph.shape (core.table.concepts.getD d .top)
+        byShape := byShape.alter sh (fun o => some (o.getD 0 + k))
+      return ((byShape.toList.toArray.qsort (fun a b => a.2 > b.2)).toList.take 6).map
+        fun (sh, k) => s!"{k} {sh}"))]).compress
+  return 0
 
 def run (args : List String) : IO UInt32 := do
   let cfg ← match ← parseCliArgs args with
@@ -110,6 +186,8 @@ def run (args : List String) : IO UInt32 := do
     | .error err =>
       IO.println (response "UNSUPPORTED" false [("reason", toJson err)]).compress
       return 2
+  if let some inPath := cfg.saturationInput then
+    return ← runSaturationReport inPath cfg
   if let some inPath := cfg.classifyInput then
     let docText ← try
         IO.FS.readFile (System.FilePath.mk inPath)

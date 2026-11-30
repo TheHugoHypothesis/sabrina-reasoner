@@ -40,6 +40,7 @@ SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrin
 | Flag | Description |
 |---|---|
 | `--classify <file>` | Classify the ontology (consistency, unsatisfiable classes, full subsumption hierarchy, equivalences, direct parents). |
+| `--saturation-report <file>` | Run the experimental V2 TBox saturation and print diagnostic counts and timings as JSON. With `-o`, also write a TSV of source classes, statuses, and proposed subsumers. |
 | `--summary-only` | With `--classify`: print only counts & verdict instead of the full class/subsumption arrays. |
 | `--workers <n>` | Parallel worker threads (default: `8`; e.g., `--workers 16` on an 8-core / 16-thread CPU). |
 | `--profile-pairs` | With `--classify`: emit per-pair residual candidate & settlement diagnostics on `stderr`. |
@@ -59,6 +60,16 @@ SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrin
 ---
 
 ## 4. Common Usage Patterns
+
+### Inspect V2 saturation
+
+```bash
+"$SABRINA" --saturation-report input.ofn -o saturation.tsv
+konclude classification -w 16 -i input.ofn -o konclude.owl
+python3 benchmarks/sabrina-vs-reasoners/compare_saturation_report.py saturation.tsv konclude.owl
+```
+
+Use the same self-contained ontology for both commands. The report uses the original class signature, including declarations. Its `complete` status means the graph raised neither a criticality nor a clash flag under its current rules. The comparison checks complete rows for exact subsumers, critical rows for extra subsumers, and clashed rows for unsatisfiability. The JSON lists problem features outside the graph's rule set and sets `lean_verified` to `false`. Use `--classify` for verified answers.
 
 ### Pattern 1: Classify an Ontology (`--classify`)
 
