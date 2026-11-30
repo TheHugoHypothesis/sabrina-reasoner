@@ -203,4 +203,39 @@ private def domainOk : Problem :=
     dataAssertions := [(dp, ia, intLit "1")] }
 #guard !(aboxRun domainOk).inconsistent
 
+-- Role characteristics on edges between distinct nodes.
+private def tr : Sabrina.ALC.OrientedRole := ("urn:test:t", false)
+private def charRun (q : Problem) : CoreTBox q × Result :=
+  let core := CoreTBox.build q [a]
+  (core, (run core ["urn:test:A"]).2)
+private def criticalAt (core : CoreTBox p) (res : Result) (x : Concept) : Bool :=
+  (nodeOf core res.state x).any (res.critical.getD · false)
+-- `t ⊑ r`, `t ⊑ s`, `r` and `s` disjoint: a forced `t`-edge violates disjointness.
+private def disjointEdge : Problem :=
+  { tbox := [⟨a, .some tr b⟩], rules := [(tr, r), (tr, s)], chars := { disjoint := [(r, s)] } }
+#guard clashedAt (charRun disjointEdge).1 (charRun disjointEdge).2.state a
+-- `t ⊑ r`, `t ⊑ r⁻`, `r` asymmetric: a forced `t`-edge violates asymmetry.
+private def asymEdge : Problem :=
+  { tbox := [⟨a, .some tr b⟩], rules := [(tr, r), (tr, (r.1, true))],
+    chars := { asymmetric := [r.1] } }
+#guard clashedAt (charRun asymEdge).1 (charRun asymEdge).2.state a
+-- A plain `r`-edge to a fresh successor is compatible with asymmetry and irreflexivity.
+private def asymOk : Problem :=
+  { tbox := [⟨a, .some r b⟩], chars := { asymmetric := [r.1], irreflexive := [r.1] } }
+#guard !clashedAt (charRun asymOk).1 (charRun asymOk).2.state a
+#guard !criticalAt (charRun asymOk).1 (charRun asymOk).2 a
+-- A reflexive loop counts as a neighbour under `≤1 r`, so the node is critical.
+private def reflexiveBound : Problem :=
+  { tbox := [⟨a, .conj (.some r b) (.max 1 r .top)⟩], chars := { reflexive := [r.1] } }
+#guard criticalAt (charRun reflexiveBound).1 (charRun reflexiveBound).2 a
+-- A functional role with one asserted successor leaves the individual certified.
+private def functionalOne : Problem :=
+  { tbox := [⟨.top, .max 1 r .top⟩], objAssertions := [(r.1, ia, ib)] }
+#guard !(aboxRun functionalOne).incomplete
+-- Two asserted successors under a functional role may merge the individuals: not certified.
+private def ic : Sabrina.OWL2.Individual := .named "urn:test:ic"
+private def functionalTwo : Problem :=
+  { tbox := [⟨.top, .max 1 r .top⟩], objAssertions := [(r.1, ia, ib), (r.1, ia, ic)] }
+#guard (aboxRun functionalTwo).incomplete
+
 end SabrinaTests.SaturationGraphTests

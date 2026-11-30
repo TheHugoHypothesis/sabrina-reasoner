@@ -72,6 +72,9 @@ structure Result where
   reasons : Array Nat := #[]
   /-- Concept ids of unresolved disjunctions that made a node critical, with counts. -/
   openDisjunctions : Std.HashMap Nat Nat := {}
+  /-- Each node's direct criticality reason (an index into `reasons`), or 99 when it is
+      not directly critical (critical only through a successor, or not critical). -/
+  directReason : Array Nat := #[]
 
 variable {p : Problem}
 
@@ -698,8 +701,18 @@ private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Pa
         st := { st with clashed := st.clashed.set! v true }
     | _ => pure ()
     for a in adds do st := { st with queue := st.queue.push a }
-  -- Data restrictions are decided per node; an unsatisfiable set is a clash.
+  -- Role characteristics on edges: an edge whose role lies below both `r` and `inv(r)` for
+  -- an asymmetric `r`, or below both roles of a disjoint pair, is a forced violation.
+  let asymIds := p.chars.asymmetric.filterMap fun r => t.roleIds[(r, false)]?
   let mut dataClash := false
+  for v in [0:st.rep.size] do
+    for edge in st.out.getD v #[] do
+      let sup := ix.superRoles.getD edge.role #[]
+      if asymIds.any (fun r => sup.contains r && sup.contains (ix.inverse.getD r r)) ||
+          disjointLoops.any (fun (a, b) => sup.contains a && sup.contains b) then
+        st := { st with clashed := st.clashed.set! v true }
+        dataClash := true
+  -- Data restrictions are decided per node; an unsatisfiable set is a clash.
   for v in [0:st.rep.size] do
     let ds := nodeData t st v
     if ds.isEmpty then continue
@@ -752,8 +765,10 @@ private def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Path
   let mut why : Array Nat := Array.replicate 7 0
   let mut openDisj : Std.HashMap Nat Nat := {}
   let mut chainUniversals : Std.HashMap Nat (Array Nat) := {}
-  let mark := fun (crit : Array Bool) (why : Array Nat) (v k : Nat) =>
-    if crit.getD v false then (crit, why) else (crit.set! v true, why.modify k (· + 1))
+  let mut rsn : Array Nat := Array.replicate n 99
+  let mark := fun (crit : Array Bool) (why rsn : Array Nat) (v k : Nat) =>
+    if crit.getD v false then (crit, why, rsn)
+    else (crit.set! v true, why.modify (if k ≥ 50 then 5 else k) (· + 1), rsn.set! v k)
   -- Tight at-most restrictions first (used by the upward rules).
   for v in [0:n] do
     for j in st.labelList.getD v #[] do
@@ -762,47 +777,56 @@ private def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Path
         if k == m then
           tight := tight.set! v true
           tightBounds := tightBounds.modify v (·.push (s, d))
-        if k > m then (crit, why) := mark crit why v 2
+        if k > m then (crit, why, rsn) := mark crit why rsn v 2
   for v in [0:n] do
     let lab := st.labels.getD v {}
     for j in st.labelList.getD v #[] do
       match nodeAt j with
       | .disj l r =>
         if !labeledAlternative t lab t.nodes.size l && !labeledAlternative t lab t.nodes.size r then
-          (crit, why) := mark crit why v 0
+          (crit, why, rsn) := mark crit why rsn v 0
           openDisj := openDisj.alter j (fun o => some (o.getD 0 + 1))
       | .all ρ' g =>
         if affectedRoles.contains ρ' && !crit.getD v false then
           chainUniversals := chainUniversals.alter ρ' (fun old => some ((old.getD #[]).push v))
         for edge in st.out.getD v #[] do
           let (ρ, w) := (edge.role, edge.target)
-          if roleSub ρ ρ' && !(st.labels.getD w {}).contains g then (crit, why) := mark crit why v 1
+          if roleSub ρ ρ' && !(st.labels.getD w {}).contains g then (crit, why, rsn) := mark crit why rsn v 1
       | .max _ s d =>
         let nd := complementOf d
         if (st.loops.getD v {}).contains s && !lab.contains d && !(nd.map lab.contains).getD false then
-          (crit, why) := mark crit why v 3
+          (crit, why, rsn) := mark crit why rsn v 3
         for edge in st.out.getD v #[] do
           let (ρ, w) := (edge.role, edge.target)
           if roleSub ρ s then
             let lw := st.labels.getD w {}
-            if !lw.contains d && !(nd.map lw.contains).getD false then (crit, why) := mark crit why v 3
+            if !lw.contains d && !(nd.map lw.contains).getD false then (crit, why, rsn) := mark crit why rsn v 3
       | .atom (.self ..) => pure ()
       | .atom (.nom ..) =>
         nominalDependent := nominalDependent.set! v true
         match st.nodeOf[j]? with
         | some r =>
           if r == v then
-            -- Co⩽ (conservative): at-most restrictions at an individual may force merges.
-            if (st.labelList.getD v #[]).any (fun k => match nodeAt k with | .max .. => true | _ => false) then
-              (crit, why) := mark crit why v 5
+            -- Co⩽: an at-most restriction at an individual is at risk only when the
+            -- individual's possible neighbours exceed it: outgoing edges (with their
+            -- counts), incoming edges along an inverse sub-role, and self-loops.
+            let sub := fun (a b : Nat) => (ix.superRoles.getD a #[]).contains b
+            for k in st.labelList.getD v #[] do
+              let .max m r _ := nodeAt k | continue
+              let outCount := (st.out.getD v #[]).foldl
+                (fun acc e => if sub e.role r then acc + e.count else acc) 0
+              let incoming := (st.inn.getD v #[]).any fun (ρ, _) => sub (ix.inverse.getD ρ ρ) r
+              let loop := (st.loops.getD v {}).toList.any (sub · r)
+              if incoming || loop || decide (outCount > m) then
+                (crit, why, rsn) := mark crit why rsn v 51
           else
             -- Coo: another node holding the nominal must not know more than the individual.
             let lr := st.labels.getD r {}
-            if !(st.labelList.getD v #[]).all lr.contains then (crit, why) := mark crit why v 5
-        | none => (crit, why) := mark crit why v 5
+            if !(st.labelList.getD v #[]).all lr.contains then (crit, why, rsn) := mark crit why rsn v 52
+        | none => (crit, why, rsn) := mark crit why rsn v 53
       | .atom (.dataSome ..) | .atom (.dataAll ..) | .atom (.dataValue ..)
       | .atom (.dataMin ..) | .atom (.dataMax ..) => pure ()
-      | .atom _ => (crit, why) := mark crit why v 5
+      | .atom _ => (crit, why, rsn) := mark crit why rsn v 54
       | _ => pure ()
     -- Upward: an inv(s)-successor with a tight `≤m s.D` that may count or merge `v`.
     for edge in st.out.getD v #[] do
@@ -810,23 +834,48 @@ private def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Path
       for (s, d) in tightBounds.getD w #[] do
         if roleSub ρ (ix.inverse.getD s s) then
           let nd := complementOf d
-          if lab.contains d || !(nd.map lab.contains).getD false then (crit, why) := mark crit why v 4
+          if lab.contains d || !(nd.map lab.contains).getD false then (crit, why, rsn) := mark crit why rsn v 4
+  -- Role characteristics (reason 57, counted as 5). In the unravelled model distinct edges
+  -- reach distinct elements, except at individuals and when an at-most restriction merges
+  -- successors; a reflexive loop makes a node its own neighbour under at-most bounds.
+  let charRoles : Array Nat := ((p.chars.irreflexive ++ p.chars.asymmetric).map (·, false) ++
+    p.chars.disjoint.flatMap (fun (r, s) => [r, s])).toArray.filterMap (t.roleIds[·]?)
+  let charInv := charRoles.map fun r => ix.inverse.getD r r
+  let disjIds := p.chars.disjoint.filterMap fun (r, s) => do
+    return (← t.roleIds[r]?, ← t.roleIds[s]?)
+  let isNominalNode := fun (w : Nat) => match nodeAt (st.rep.getD w 0) with
+    | .atom (.nom ..) => true | _ => false
+  for v in [0:n] do
+    let edges := st.out.getD v #[]
+    let maxes := (st.labelList.getD v #[]).filterMap fun k => match nodeAt k with
+      | .max _ r _ => some r | _ => none
+    let relevant := fun (e : WitnessEdge) =>
+      let sup := ix.superRoles.getD e.role #[]
+      charRoles.any sup.contains || charInv.any sup.contains
+    if edges.any (fun e => relevant e && isNominalNode e.target) then
+      (crit, why, rsn) := mark crit why rsn v 57
+    let below := fun (e : WitnessEdge) (r : Nat) => (ix.superRoles.getD e.role #[]).contains r
+    if !maxes.isEmpty && disjIds.any (fun (a, b) => edges.any (below · a) && edges.any (below · b)) then
+      (crit, why, rsn) := mark crit why rsn v 57
+    let loops := st.loops.getD v {}
+    if maxes.any (fun r => loops.toList.any fun l => (ix.superRoles.getD l #[]).contains r) then
+      (crit, why, rsn) := mark crit why rsn v 57
   -- Data: ranges outside the decided fragment, or antecedents a lower bound leaves open.
   let dataAnte := dataAntecedents c ix
   for v in [0:n] do
     let ds := nodeData t st v
     if ds.isEmpty then continue
     let csp := SROIQD.Termination.mkSubjectsDataCSP p [(0, ds)] []
-    if !csp.isSROIQD then (crit, why) := mark crit why v 5
+    if !csp.isSROIQD then (crit, why, rsn) := mark crit why rsn v 55
     let lab := st.labels.getD v {}
     for k in dataAnte do
       if lab.contains k then continue
       let some con := t.concepts[k]? | continue
       if ds.any (fun d => (dataLower d).any fun low => (dataImplies p low con).isNone) then
-        (crit, why) := mark crit why v 5
+        (crit, why, rsn) := mark crit why rsn v 56
   for (r, roots) in chainUniversals do
     for v in paths.nonlocalRoots ix st r roots do
-      (crit, why) := mark crit why v 6
+      (crit, why, rsn) := mark crit why rsn v 6
   -- Criticality spreads to predecessors.
   let mut stack : List Nat := (List.range n).filter fun v => crit.getD v false
   while !stack.isEmpty do
@@ -846,7 +895,7 @@ private def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Path
         dependent := u :: dependent
   return {
     state := st, critical := crit, tight, nominalDependent, reasons := why
-    openDisjunctions := openDisj }
+    openDisjunctions := openDisj, directReason := rsn }
 
 def status (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) : Result :=
   statusWithPaths c ix (PathConsequences.build c ix) st
@@ -910,6 +959,8 @@ structure ABoxStatus where
   incomplete : Bool := false
   /-- An individual's node clashed, or `a ≠ b` / `¬r(a,b)` is violated: inconsistent. -/
   inconsistent : Bool := false
+  /-- Critical individuals' nodes by direct reason (99: inherited from a successor). -/
+  criticalReasons : List (Nat × Nat) := []
 
 /-- Saturate the named classes together with the individuals (JAIR 2015, §3: individuals are
     nominal nodes in the same graph). -/
@@ -937,11 +988,14 @@ def runWithABox (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds) :
     | none => false
   let mut inconsistent := false
   let mut incomplete := missing
+  let mut critReasons : Std.HashMap Nat Nat := {}
   for a in abox.individuals do
     match nodeOfInd a with
     | some v =>
       if st.clashed.getD v false then inconsistent := true
-      if res.critical.getD v false then incomplete := true
+      if res.critical.getD v false then
+        incomplete := true
+        critReasons := critReasons.alter (res.directReason.getD v 99) (fun o => some (o.getD 0 + 1))
     | none => incomplete := true
   for (a, b) in p.diffInds do
     if (nodeOfInd a).any (holdsNom · b) then inconsistent := true
@@ -954,7 +1008,7 @@ def runWithABox (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds) :
     | _, _ => incomplete := true
   -- Role chains can derive `r(a,b)` without an edge; keep such negative assertions open.
   if !p.chains.isEmpty && !p.negObjAssertions.isEmpty then incomplete := true
-  return (named, res, { incomplete, inconsistent })
+  return (named, res, { incomplete, inconsistent, criticalReasons := critReasons.toList })
 
 /-- Named labels from the source signature. -/
 def subsumers (c : CoreTBox p) (r : Result) (signature : Std.HashSet IRI) (i : Nat) :
@@ -969,8 +1023,6 @@ def subsumers (c : CoreTBox p) (r : Result) (signature : Std.HashSet IRI) (i : N
 /-- Normalized problem components outside this graph's current rule set. -/
 def omittedFeatures (p : Problem) : List String :=
   [("nonlocal_role_constraints", !p.chains.isEmpty),
-   ("role_characteristics", !p.chars.reflexive.isEmpty || !p.chars.irreflexive.isEmpty ||
-     !p.chars.asymmetric.isEmpty || !p.chars.disjoint.isEmpty),
    ("keys", !p.keys.isEmpty)].filterMap fun (name, omitted) =>
     if omitted then some name else none
 

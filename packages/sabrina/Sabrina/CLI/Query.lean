@@ -178,6 +178,7 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
       (if closure.rules.isEmpty then [] else ["swrl_rules"]))), ("concepts", toJson nConcepts), ("nodes", toJson nNodes),
     ("completeness_blocked_by", toJson blockers),
     ("inconsistent", toJson aboxStatus.inconsistent), ("individuals", toJson abox.individuals.size),
+    ("critical_individuals_by_reason", toJson (aboxStatus.criticalReasons.map fun (k, m) => s!"{k}:{m}")),
     ("ms_normalize", toJson (t1 - t0)), ("ms_intern", toJson (t2 - t1)),
     ("ms_saturate", toJson (t3 - t2)), ("scoped_witnesses", toJson res.state.scopedNodes.size),
     ("direct_critical_by_reason", toJson res.reasons),
