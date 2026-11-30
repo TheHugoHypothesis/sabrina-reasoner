@@ -240,10 +240,119 @@ def checkNomRightOnComponent (checks : List (Concept × Concept)) (comp : SROIQD
         | some false => true
         | none => false
 
+/-- Targets `(r, a)` of the `∃r.{a}` conjuncts of a GCI right-hand side. -/
+private def nomSomeTargets : Concept → List (Sabrina.ALC.OrientedRole × Individual)
+  | .some r (.nom a true) => [(r, a)]
+  | .conj x y => nomSomeTargets x ++ nomSomeTargets y
+  | _ => []
+
+/-- `m` with extra atoms and edges given by world numbers (out-of-range ones are dropped). -/
+private def withExtra (m : SROIQDModel) (atoms : List (String × Nat))
+    (edges : List (String × Nat × Nat)) : SROIQDModel :=
+  let n := m.graph.additionalWorlds
+  let fin (x : Nat) : Option (Fin (n + 1)) := if h : x < n + 1 then some ⟨x, h⟩ else none
+  ⟨⟨n, atoms.filterMap (fun (b, x) => (fin x).map (b, ·)) ++ m.graph.atoms,
+    edges.filterMap (fun (r, x, y) => do return (r, ← fin x, ← fin y)) ++ m.graph.edges⟩,
+   m.nominals, m.anons, m.dataEdges⟩
+
+private def litConjuncts : Concept → Option (List IRI)
+  | .lit b true => some [b]
+  | .conj x y => do return (← litConjuncts x) ++ (← litConjuncts y)
+  | _ => none
+
+/-- A component grafted next to the base ABox model is disjoint from it, so a component
+    world that needs `∃r.{a}` (an `ObjectHasValue` GCI) lacks its edge to `a`'s world in
+    the base. Repair to a bounded fixpoint: add those edges, close them under role
+    inclusions, add the atoms `sub ⊑ ∀r.B` requires at their ends and close atoms under told
+    `A ⊑ B`; worlds that gain atoms are revisited. The result is only a candidate:
+    `checkModel` still decides it, including every effect on base worlds. -/
+private def addNominalEdges (p : Problem) (m : SROIQDModel) (fromWorld : Nat) : SROIQDModel := Id.run do
+  let gcis := p.tbox.filterMap fun q =>
+    match nomSomeTargets q.sup with
+    | [] => none
+    | ts => some (q.sub, ts)
+  if gcis.isEmpty then return m
+  let alls := p.tbox.filterMap fun q =>
+    match q.sup with
+    | .all r body => (litConjuncts body).map (q.sub, r, ·)
+    | _ => none
+  let told := p.tbox.filterMap fun q =>
+    match q.sub with
+    | .lit a true => (litConjuncts q.sup).map (a, ·)
+    | _ => none
+  let baseAtoms : Std.HashSet (String × Nat) :=
+    m.graph.atoms.foldl (fun acc (b, x) => acc.insert (b, x.val)) {}
+  let mut atoms : Std.HashSet (String × Nat) := {}
+  let mut edges : Std.HashSet (String × Nat × Nat) := {}
+  let mut dirty : List Nat := (List.range (m.graph.additionalWorlds + 1)).filter (· ≥ fromWorld)
+  for _ in [:8] do
+    if dirty.isEmpty then break
+    let cur := withExtra m atoms.toList edges.toList
+    let mut frontier : List (String × Nat × Nat) := []
+    for w in dirty do
+      if h : w < cur.graph.additionalWorlds + 1 then
+        for (sub, ts) in gcis do
+          if eval? cur ⟨w, h⟩ sub == some true then
+            for (r, a) in ts do
+              let t := (cur.indVal a).val
+              let e := if r.2 then (r.1, t, w) else (r.1, w, t)
+              if !edges.contains e then
+                edges := edges.insert e
+                frontier := e :: frontier
+    let mut newEdges := frontier
+    for _ in [:p.rules.length + 1] do
+      let mut next : List (String × Nat × Nat) := []
+      for (rn, x, y) in frontier do
+        for (r, t) in p.rules do
+          if r.1 == rn then
+            let (u, v) := if r.2 then (y, x) else (x, y)
+            let e := if t.2 then (t.1, v, u) else (t.1, u, v)
+            if !edges.contains e then
+              edges := edges.insert e
+              next := e :: next
+      if next.isEmpty then break
+      newEdges := next ++ newEdges
+      frontier := next
+    let holdsAt (x : Nat) (c : Concept) : Bool :=
+      c == .top || (if h : x < cur.graph.additionalWorlds + 1 then eval? cur ⟨x, h⟩ c == some true else false)
+    -- `sub ⊑ ∀r.B`: new edges from worlds where `sub` holds, and existing edges of dirty worlds.
+    let mut pending : List (String × Nat × Nat) := newEdges
+    for x in dirty do
+      for (sub, r, _) in alls do
+        if sub != .top && holdsAt x sub then
+          for (rn, u, v) in cur.graph.edges do
+            if rn == r.1 && (if r.2 then v.val == x else u.val == x) then
+              pending := (rn, u.val, v.val) :: pending
+    let mut newAtoms : List (String × Nat) := []
+    for (rn, x, y) in pending do
+      for (sub, r, bs) in alls do
+        if r.1 == rn then
+          let (src, t) := if r.2 then (y, x) else (x, y)
+          if holdsAt src sub then
+            for b in bs do
+              if !baseAtoms.contains (b, t) && !atoms.contains (b, t) then
+                atoms := atoms.insert (b, t)
+                newAtoms := (b, t) :: newAtoms
+    let mut frontierA := newAtoms
+    for _ in [:told.length + 1] do
+      let mut next : List (String × Nat) := []
+      for (a, t) in frontierA do
+        for (a', bs) in told do
+          if a' == a then
+            for b in bs do
+              if !baseAtoms.contains (b, t) && !atoms.contains (b, t) then
+                atoms := atoms.insert (b, t)
+                next := (b, t) :: next
+      if next.isEmpty then break
+      newAtoms := next ++ newAtoms
+      frontierA := next
+    dirty := (newAtoms.map (·.2)).eraseDups
+  return withExtra m atoms.toList edges.toList
+
 /-- Verify TBox components appended onto a base ABox model. When `nomRightChecks?` is
     available (no `HasKey`, no `owl:topObjectProperty`), checks only the non-vacuous
     nominal GCIs on each component's worlds in O(|comp.worlds|); otherwise falls back
-    to merged `checkModel p (appendModelComponent base comp)`. -/
+    to merged `checkModel` on the appended and repaired (`addNominalEdges`) model. -/
 def checkComponentBatches (p : Problem) (base : SROIQDModel) (comps : List SROIQDModel)
     (numWorkers : Nat) : List SROIQDModel :=
   match extractNomRightChecks p with
@@ -252,10 +361,11 @@ def checkComponentBatches (p : Problem) (base : SROIQDModel) (comps : List SROIQ
   | none =>
     let chunks := groupListChunks 4 comps
     (mapIndependent numWorkers (fun grp =>
-      let combined := grp.foldl appendModelComponent base
+      let repair := fun m => addNominalEdges p m (base.graph.additionalWorlds + 1)
+      let combined := repair (grp.foldl appendModelComponent base)
       if checkModel p combined then [combined]
       else grp.filterMap fun c =>
-        let m := appendModelComponent base c
+        let m := repair (appendModelComponent base c)
         if checkModel p m then some m else none) chunks).flatten
 
 /-- Context for fast disjoint-component TBox reasoning on large ABox ontologies. -/
@@ -341,6 +451,14 @@ private def tryDecideSubViaTBox (tctx : TBoxFastCtx) (a b : IRI) :
       | none => none
   | _ => none
 
+/-- ABox content that the base model already satisfies. Equalities and role assertions
+    count as much as class assertions: a module with few class assertions but many
+    `SameIndividual` axioms otherwise makes every query re-derive the same ABox. -/
+private def hasABoxContent (p : Problem) : Bool :=
+  !(p.classAssertions.isEmpty && p.objAssertions.isEmpty && p.negObjAssertions.isEmpty &&
+    p.sameInds.isEmpty && p.diffInds.isEmpty && p.dataAssertions.isEmpty &&
+    p.negDataAssertions.isEmpty)
+
 /-- Refutations of the relaxed problem transfer to the original problem. A model
     can only settle the query after the original problem checks the combined graph. -/
 private def decideCounterWithComponent (p : Problem) (base : SROIQDModel) :
@@ -349,7 +467,7 @@ private def decideCounterWithComponent (p : Problem) (base : SROIQDModel) :
   let limits : Limits := { worlds := 32, depth := 64, visits := 64 }
   match ← propose core limits with
   | .model component =>
-    let model := appendModelComponent base component
+    let model := addNominalEdges p (appendModelComponent base component) (base.graph.additionalWorlds + 1)
     if h : checkModel p model = true then return .inr ⟨model, h⟩ else none
   | .refutation depth =>
     if h : checkEvidence core limits.worlds (.refutation depth) = true then
@@ -402,8 +520,10 @@ private def decideSubWithModel (mod : Ontology) (a b : IRI)
   let some [q] := queryToInclusions defs (.subClassOf (.named a) (.named b)) | return fallback ()
   let cnt := counterProblem p q
   if !canHarvestStandardModel cnt || !checkTableauRolesOkFast cnt then return fallback ()
-  if let some answer := baseModel?.bind (fun base =>
-      if cnt.classAssertions.length < 64 then none else decideCounterWithComponent cnt base) then
+  if let some answer := tracePair profilePair "base_component_try" (fun _ =>
+      [("base", Lean.toJson baseModel?.isSome), ("abox", Lean.toJson (hasABoxContent cnt))]) fun _ =>
+      baseModel?.bind (fun base =>
+      if !hasABoxContent cnt then none else decideCounterWithComponent cnt base) then
     return settledBy profilePair "base_component"
       (some (match answer with | .inl _ => (true, none) | .inr m => (false, some m.val)))
   -- Residuals in the full pass have already run the bounded evidence search.

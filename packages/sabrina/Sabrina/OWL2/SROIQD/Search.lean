@@ -248,6 +248,7 @@ private def buildEdgeIndex (edges : List (IRI × Nat × Nat)) : EdgeIndex edges 
 
 private structure BranchIndex (s : Branch) where
   nodes : List Nat
+  nodeSet : Std.HashSet Nat
   labels : LabelStore s.labels
   expandedSet : Std.HashSet (Nat × Concept)
   eidx : EdgeIndex s.edges
@@ -338,6 +339,7 @@ private def buildBranchIndexWith (s : Branch) (edgeIdx? : Option (EdgeIndex s.ed
     dataConstraintByNodeProp := dataConstraintByNodeProp.insert (x, dp) (d :: dataConstraintByNodeProp.getD (x, dp) [])
   return {
     nodes := nodeArr.toList
+    nodeSet
     labels, expandedSet, eidx,
     someLabelNodes, classNodes, negClassNodes, nomNodes,
     nomBinding, anonBinding, dataSources, dataTouchNodes, dataByPropNode, dataEdgesByPropNode,
@@ -345,6 +347,70 @@ private def buildBranchIndexWith (s : Branch) (edgeIdx? : Option (EdgeIndex s.ed
   }
 
 private def buildBranchIndex (s : Branch) : BranchIndex s := buildBranchIndexWith s none
+
+/-- List equality that usually stops at pointer equality: unchanged branch fields are
+    shared between a branch and its child. -/
+@[inline] private def sameList {α : Type} [DecidableEq α] (a b : List α) : Bool :=
+  @decide (a = b) (withPtrEqDecEq a b fun _ => inferInstance)
+
+/-- Index a child branch from its parent's index after a label-only step: only the added
+    labels are indexed. The other branch fields must be unchanged (checked, usually by
+    pointer); otherwise the child is indexed from scratch. On large ABoxes this replaces
+    an O(labels) rebuild, with IRI hashing, on every search step. -/
+private def extendBranchIndex {s : Branch} (old : BranchIndex s) (b : Branch)
+    (hEdges : b.edges = s.edges) (hl : s.labels <:+ b.labels) : BranchIndex b :=
+  let labels := old.labels.extendSuffix hl
+  let eidx : EdgeIndex b.edges := hEdges ▸ old.eidx
+  match withPtrEqDecEq b.dataEdges s.dataEdges (fun _ => inferInstance) with
+  | isTrue hdEq =>
+    if sameList b.negEdges s.negEdges && sameList b.unequal s.unequal && sameList b.noms s.noms &&
+        sameList b.anons s.anons && sameList b.negDataEdges s.negDataEdges &&
+        sameList b.dataConstraints s.dataConstraints then Id.run do
+      let added := b.labels.take (b.labels.length - s.labels.length)
+      let mut nodeSet := old.nodeSet
+      let mut newNodes : Array Nat := #[]
+      let mut seen : Std.HashSet (Nat × Concept) := {}
+      let mut classNodes := old.classNodes
+      let mut negClassNodes := old.negClassNodes
+      let mut nomNodes := old.nomNodes
+      let mut someLabelNodes := old.someLabelNodes
+      let mut dataTouchNodes := old.dataTouchNodes
+      let mut dataCardLabels := old.dataCardLabels
+      let mut hasSelfLabel := old.hasSelfLabel
+      for (x, c) in added do
+        if !nodeSet.contains x then
+          nodeSet := nodeSet.insert x
+          newNodes := newNodes.push x
+        if !old.labels.fastKnown x c && !seen.contains (x, c) then
+          seen := seen.insert (x, c)
+          match c with
+          | .lit cls true => classNodes := classNodes.insert cls (x :: classNodes.getD cls [])
+          | .lit cls false => negClassNodes := negClassNodes.insert cls (x :: negClassNodes.getD cls [])
+          | .nom ind true =>
+            let k := indKey ind
+            nomNodes := nomNodes.insert k (x :: nomNodes.getD k [])
+          | .some r _ => someLabelNodes := someLabelNodes.insert r (x :: someLabelNodes.getD r [])
+          | .self _ _ => hasSelfLabel := true
+          | .dataSome dp _ | .dataMin _ dp _ =>
+            dataCardLabels := (x, c) :: dataCardLabels
+            dataTouchNodes := dataTouchNodes.insert dp (x :: dataTouchNodes.getD dp [])
+          | .dataMax _ _ _ => dataCardLabels := (x, c) :: dataCardLabels
+          | _ => pure ()
+      let expandedSet := if sameList b.expanded s.expanded then old.expandedSet
+        else b.expanded.foldl (fun acc q => acc.insert q) {}
+      return {
+        nodes := if newNodes.isEmpty then old.nodes else old.nodes ++ newNodes.toList
+        nodeSet, labels, expandedSet, eidx, someLabelNodes, classNodes, negClassNodes, nomNodes
+        nomBinding := old.nomBinding
+        anonBinding := old.anonBinding
+        dataSources := old.dataSources
+        dataTouchNodes
+        dataByPropNode := old.dataByPropNode
+        dataEdgesByPropNode := hdEq ▸ old.dataEdgesByPropNode
+        dataConstraintByNodeProp := old.dataConstraintByNodeProp
+        dataCardLabels, hasSelfLabel }
+    else buildBranchIndexWith b (some eidx) (some labels)
+  | isFalse _ => buildBranchIndexWith b (some eidx) (some labels)
 
 private inductive AnchorKey where
   | cls (c : IRI)
@@ -2103,7 +2169,7 @@ private def nextDelta (p : Problem) (st : StaticIndex p) (s : Branch) (cache : D
   | none => return .fallback
 
 private inductive NextStep (p : Problem) (s : Branch) where
-  | sameEdges (step : LabelStep p s) (eidx : EdgeIndex s.edges)
+  | sameEdges (step : LabelStep p s) (eidx : EdgeIndex s.edges) (idx : BranchIndex s)
       (labels : LabelStore s.labels) (edgesSat : Bool) (nodeCount : Nat)
   | enterDelta (cache : DeltaCache s) (step : DeltaStep p s)
   | changedEdges (t : Transition p s) (nodeCount : Nat)
@@ -2111,11 +2177,14 @@ private inductive NextStep (p : Problem) (s : Branch) where
 
 private def nextWith (p : Problem) (st : StaticIndex p) (s : Branch) (maxNodes : Nat)
     (deferAbsorbed : Bool := false) (edgeCache : Option (EdgeIndex s.edges × Bool) := none)
-    (labelCache : Option (LabelStore s.labels) := none) : NextStep p s :=
+    (labelCache : Option (LabelStore s.labels) := none)
+    (idxCache : Option (BranchIndex s) := none) : NextStep p s :=
   let (eidx, edgesSat) := match edgeCache with
     | some pair => pair
     | none => (buildEdgeIndex s.edges, false)
-  let idx := buildBranchIndexWith s (some eidx) labelCache
+  let idx := match idxCache with
+    | some idx => idx
+    | none => buildBranchIndexWith s (some eidx) labelCache
   let nodeCount := idx.nodes.length
   match inequalityClash p s <|> labelClash p s idx <|> negEdgeClash p s idx <|> dataClashIndexed p s idx <|>
         nominalMergeIndexed p s idx <|> keyMergeIndexed p s idx <|>
@@ -2126,29 +2195,29 @@ private def nextWith (p : Problem) (st : StaticIndex p) (s : Branch) (maxNodes :
     | some t => .changedEdges t nodeCount
     | none =>
       match localLabels p s idx with
-      | some step => .sameEdges step eidx idx.labels edgesSat nodeCount
+      | some step => .sameEdges step eidx idx idx.labels edgesSat nodeCount
       | none =>
         match (if !edgesSat then hierarchy p s idx <|> chains p s idx else none) with
         | some t => .changedEdges t nodeCount
         | none =>
           match dataDomainStep p s <|> deterministicGCI p st s idx deferAbsorbed with
-          | some step => .sameEdges step eidx idx.labels true nodeCount
+          | some step => .sameEdges step eidx idx idx.labels true nodeCount
           | none =>
             match disjunctions p st s idx with
             | some step =>
               if step.val.branches.length == 2 then
                 let dcache := buildDeltaCache s idx.labels eidx nodeCount
                 match nextDelta p st s dcache with
-                | .fallback => .sameEdges step eidx idx.labels true nodeCount
+                | .fallback => .sameEdges step eidx idx idx.labels true nodeCount
                 | ds => .enterDelta dcache ds
               else
-                .sameEdges step eidx idx.labels true nodeCount
+                .sameEdges step eidx idx idx.labels true nodeCount
             | none =>
               match upperBounds p s idx <|> witnesses p s idx maxNodes with
               | some t => .changedEdges t nodeCount
               | none =>
                 match qualifiers p s idx <|> undecidedGCI p s idx deferAbsorbed with
-                | some step => .sameEdges step eidx idx.labels true nodeCount
+                | some step => .sameEdges step eidx idx idx.labels true nodeCount
                 | none => .done nodeCount
 
 def next (p : Problem) (s : Branch) (maxNodes : Nat) (deferAbsorbed : Bool := false) :
@@ -3556,17 +3625,17 @@ private def advanceDeltaCache {s b : Branch} (cache : DeltaCache s) (added : Lis
 
 private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searchModels : Bool) :
     Nat → (s : Branch) → Option Nat → Option (EdgeIndex s.edges × Bool) → Option (LabelStore s.labels) → Option (DeltaCache s) →
-    ProbeVerdict p s × Option Nat
-  | 0, _, fuel, _, _, _ => (.unknown, fuel)
-  | _ + 1, _, some 0, _, _, _ => (.unknown, some 0)
-  | depth + 1, s, fuel, edgeCache, labelCache, deltaCache? => Id.run do
+    Option (BranchIndex s) → ProbeVerdict p s × Option Nat
+  | 0, _, fuel, _, _, _, _ => (.unknown, fuel)
+  | _ + 1, _, some 0, _, _, _, _ => (.unknown, some 0)
+  | depth + 1, s, fuel, edgeCache, labelCache, deltaCache?, idxCache => Id.run do
     let fuel := fuel.map (· - 1)
     let runDelta (cache : DeltaCache s) (ds : DeltaStep p s) : Option (ProbeVerdict p s × Option Nat) :=
       match ds with
       | .fallback => none
       | .closed t =>
         let (result, remaining) := probeBranches s t.branches
-          (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none) fuel
+          (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none none) fuel
         match result with
         | .model m => some (.model m, remaining)
         | .unknown => some (.unknown, remaining)
@@ -3579,7 +3648,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
       | .pushed1 t child added hBr hOld hAdded hEdges openDisjs' =>
         let childDelta := advanceDeltaCache cache added hOld hAdded hEdges openDisjs'
         let childEdge := some (hEdges.symm ▸ cache.eidx, true)
-        let (ans, remaining) := probeLoop p st maxNodes searchModels depth child fuel childEdge none childDelta
+        let (ans, remaining) := probeLoop p st maxNodes searchModels depth child fuel childEdge none childDelta none
         match ans with
         | .model m => some (.model m, remaining)
         | .unknown => some (.unknown, remaining)
@@ -3595,7 +3664,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
       | .pushed2 t left right addedL addedR hBr hOldL hAddedL hEdgesL hOldR hAddedR hEdgesR openDisjs' =>
         let dL := advanceDeltaCache cache addedL hOldL hAddedL hEdgesL openDisjs'
         let eL := some (hEdgesL.symm ▸ cache.eidx, true)
-        let (ansL, rem1) := probeLoop p st maxNodes searchModels depth left fuel eL none dL
+        let (ansL, rem1) := probeLoop p st maxNodes searchModels depth left fuel eL none dL none
         match ansL with
         | .model m => some (.model m, rem1)
         | .closed dL' clueL refL =>
@@ -3604,7 +3673,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
           else
             let dR := advanceDeltaCache cache addedR hOldR hAddedR hEdgesR openDisjs'
             let eR := some (hEdgesR.symm ▸ cache.eidx, true)
-            let (ansR, rem2) := probeLoop p st maxNodes searchModels depth right rem1 eR none dR
+            let (ansR, rem2) := probeLoop p st maxNodes searchModels depth right rem1 eR none dR none
             match ansR with
             | .model m => some (.model m, rem2)
             | .unknown => some (.unknown, rem2)
@@ -3625,7 +3694,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
           else
             let dR := advanceDeltaCache cache addedR hOldR hAddedR hEdgesR openDisjs'
             let eR := some (hEdgesR.symm ▸ cache.eidx, true)
-            let (ansR, rem2) := probeLoop p st maxNodes searchModels depth right rem1 eR none dR
+            let (ansR, rem2) := probeLoop p st maxNodes searchModels depth right rem1 eR none dR none
             match ansR with
             | .model m => some (.model m, rem2)
             | .closed dR' clueR _ =>
@@ -3647,8 +3716,9 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
       else
         nextWith p st s maxNodes (deferAbsorbed := true) edgeCache
           (deltaCache?.map (·.labels) <|> labelCache)
+          (if deltaCache?.isSome then none else idxCache)
     let curNodes := match stepRes with
-      | .sameEdges _ _ _ _ n | .changedEdges _ n | .done n => n
+      | .sameEdges _ _ _ _ _ n | .changedEdges _ n | .done n => n
       | .enterDelta c _ => c.nodeCount
     if searchModels && curNodes > maxNodes then
       return (.unknown, fuel)
@@ -3658,7 +3728,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
         if let some m := tryBranchModel p s then return (.model m, fuel)
       let some t := undecidedGCIFallback p s (buildBranchIndex s).nodes | return (.unknown, fuel)
       let (result, remaining) := probeBranches s t.branches
-        (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none) fuel
+        (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none none) fuel
       match result with
       | .model m => return (.model m, remaining)
       | .unknown => return (.unknown, remaining)
@@ -3672,12 +3742,12 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
       match runDelta dcache ds with
       | some ans => return ans
       | none => return (.unknown, fuel)
-    | .sameEdges ⟨t, facts⟩ eidx labels edgesSat _ =>
+    | .sameEdges ⟨t, facts⟩ eidx idx labels edgesSat _ =>
       let (result, remaining) := probeBranches s t.branches
         (fun b hb f =>
           let ⟨he, hl⟩ := facts b hb
           probeLoop p st maxNodes searchModels depth b f (some (he.symm ▸ eidx, edgesSat))
-            (some (labels.extendSuffix hl)) none) fuel
+            (some (labels.extendSuffix hl)) none (some (extendBranchIndex idx b he hl))) fuel
       match result with
       | .model m => return (.model m, remaining)
       | .unknown => return (.unknown, remaining)
@@ -3697,7 +3767,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
       if tryEarlyModel then
         if let some m := tryBranchModel p s then return (.model m, fuel)
       let (result, remaining) := probeBranches s t.branches
-        (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none) fuel
+        (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none none) fuel
       match result with
       | .model m => return (.model m, remaining)
       | .unknown => return (.unknown, remaining)
@@ -3715,9 +3785,9 @@ private def probe (p : Problem) (maxNodes : Nat) (searchModels : Bool)
       (p.tbox.length > 4 || p.rules.length > 4 || s.labels.length > 4 || !s.noms.isEmpty) then
     match tryCanonicalModel p st s with
     | some m => (.model m.val, fuel)
-    | none => probeLoop p st maxNodes searchModels depth s fuel none none none
+    | none => probeLoop p st maxNodes searchModels depth s fuel none none none none
   else
-    probeLoop p st maxNodes searchModels depth s fuel none none none
+    probeLoop p st maxNodes searchModels depth s fuel none none none none
 
 def checkEvidence (p : Problem) (maxNodes : Nat) : Evidence → Bool
   | .model m => checkModel p m
