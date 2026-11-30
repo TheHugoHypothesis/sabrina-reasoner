@@ -1395,6 +1395,9 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             let (m, w) := if mod.all (FastCB.checkCBAxiom m0) then (m0, w0)
               else FastCB.repairCBCanonicalModel mod subs m0 w0
             if FastCB.checkCBCanonicalModel mod m 1 then some (m, w, subs) else none
+          let model? := if profilePairs then
+              dbgTrace s!"sabrina-group {(Lean.toJson a).compress} module={mod.length} cb_model={model?.isSome}" fun _ => model?
+            else model?
           let some (m, w, subs) := model?
             | let entries := negFallback bs
               return ([], entries, (0, 0, entries.length), bs.filter fun b =>
@@ -1404,8 +1407,19 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
           let mut unknown : List IRI := []
           let refutedNow := fun (entries : List (IRI × List IRI)) (b : IRI) =>
             entries.any fun (_, cls) => !cls.contains b
-          if let .refuted cls := FastCB.cachedClassCheck mod m w subs a 1 400 then
-            entries := [(a, cls)]
+          -- Escalate once: the cached search can need thousands of steps before its forest
+          -- opens (Uberon `UBERON_0012132`), and one checked model of `a` settles every
+          -- candidate it lacks.
+          match FastCB.cachedClassCheck mod m w subs a 1 400 with
+          | .refuted cls => entries := [(a, cls)]
+          | .entailed => pure ()
+          | .unknown =>
+            let out := FastCB.cachedClassCheck mod m w subs a 1 3000
+            let out := if profilePairs then
+                dbgTrace s!"sabrina-group-escalate {(Lean.toJson a).compress} {match out with | .refuted _ => "refuted" | .entailed => "entailed" | .unknown => "unknown"}" fun _ => out
+              else out
+            if let .refuted cls := out then
+              entries := [(a, cls)]
           let byClass := (bs.filter (refutedNow entries)).length
           -- One test excluding all remaining candidates at once.
           let rest := bs.filter fun b => !refutedNow entries b
@@ -1430,6 +1444,9 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
               | .entailed => entailed := (a, b) :: entailed
               | _ => unknown := b :: unknown
           let open_ := unknown.filter fun b => !refutedNow entries b
+          let open_ := if profilePairs then
+              dbgTrace s!"sabrina-group-done {(Lean.toJson a).compress} candidates={bs.length} open={open_.length}" fun _ => open_
+            else open_
           return (entailed, entries, (byClass, entries.length, byMulti), open_)) groups.zipIdx
         let st1 := stageResults.foldl (fun st (ents, entries, _, _) =>
           (ents.foldl (fun st (a, b) => st.addTrue a b) st).mergeSummary entries) st1
