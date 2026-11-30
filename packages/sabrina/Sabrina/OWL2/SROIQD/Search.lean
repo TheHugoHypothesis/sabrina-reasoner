@@ -519,6 +519,57 @@ private def negEdgeClash (p : Problem) (s : Branch) (idx : BranchIndex s) : Opti
       some (close fun ⟨i, _, env, hs⟩ => hs.negEdges r x y h (he i env hs))
     | none => none
 
+/-- Every currently forced merge of named individuals in one transition. Each pair's
+    equality is proved on `s` (a label `{a}` at `x` and the binding `a ↦ y`); the fold keeps
+    a renaming `mv` with `env (mv n) = env n`, so the equality still holds between the moved
+    nodes. On ABoxes with many `SameIndividual` axioms this replaces one full branch
+    rewrite and index rebuild per pair. -/
+private def batchNominalMerge (p : Problem) (s : Branch) : Option (Transition p s) := Id.run do
+  let mut binds : Std.HashMap IRI (List { q : IRI × Nat // q ∈ s.noms }) := {}
+  for ⟨q, hq⟩ in s.noms.attach do
+    binds := binds.insert q.1 (⟨q, hq⟩ :: binds.getD q.1 [])
+  let mut seen : Std.HashSet (Nat × Nat) := {}
+  let mut pairs : List { xy : Nat × Nat // ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
+      s.Realizes i env → env xy.1 = env xy.2 } := []
+  for ⟨(x, c), hmem⟩ in s.labels.attach do
+    match c, hmem with
+    | .nom (.named a) true, hmem =>
+      for ⟨(b, y), hn⟩ in binds.getD a [] do
+        if hab : a = b then
+          if x != y && !seen.contains (min x y, max x y) then
+            seen := seen.insert (min x y, max x y)
+            pairs := ⟨(x, y), fun i env hs =>
+              (hs.labels x (.nom (.named a) true) hmem).trans (hab ▸ hs.noms b y hn).symm⟩ :: pairs
+    | _, _ => pure ()
+  if pairs.length < 2 then return none
+  let init : { st : Branch × (Nat → Nat) // ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
+      s.Realizes i env → st.1.Realizes i env ∧ ∀ n, env (st.2 n) = env n } :=
+    ⟨(s, id), fun _ _ hs => ⟨hs, fun _ => rfl⟩⟩
+  let final := pairs.foldl (fun acc pr =>
+    let b := acc.val.1
+    let mv := acc.val.2
+    let x' := mv pr.val.1
+    let y' := mv pr.val.2
+    if x' = y' then acc
+    else
+      let keep := min x' y'
+      let drop := max x' y'
+      ⟨(b.merge keep drop, fun n => if mv n = drop then keep else mv n), fun i env hs => by
+        obtain ⟨hb, hmv⟩ := acc.property i env hs
+        have hxy' : env x' = env y' :=
+          ((hmv pr.val.1).trans (pr.property i env hs)).trans (hmv pr.val.2).symm
+        have hkd : env keep = env drop := by
+          by_cases hle : x' ≤ y'
+          · simp only [keep, drop, Nat.min_eq_left hle, Nat.max_eq_right hle]; exact hxy'
+          · have h' : y' ≤ x' := Nat.le_of_not_le hle
+            simp only [keep, drop, Nat.min_eq_right h', Nat.max_eq_left h']; exact hxy'.symm
+        refine ⟨Branch.merge_realizes hb hkd, fun n => ?_⟩
+        dsimp only
+        split
+        · rename_i h; rw [hkd, ← h]; exact hmv n
+        · exact hmv n⟩) init
+  return some (deterministic final.val.1 fun ⟨i, hm, env, hs⟩ => ⟨i, hm, env, (final.property i env hs).1⟩)
+
 private def nominalMergeIndexed (p : Problem) (s : Branch) (idx : BranchIndex s) : Option (Transition p s) :=
   s.labels.attach.findSome? fun ⟨⟨x, c⟩, h⟩ =>
     match c with
@@ -2187,7 +2238,7 @@ private def nextWith (p : Problem) (st : StaticIndex p) (s : Branch) (maxNodes :
     | none => buildBranchIndexWith s (some eidx) labelCache
   let nodeCount := idx.nodes.length
   match inequalityClash p s <|> labelClash p s idx <|> negEdgeClash p s idx <|> dataClashIndexed p s idx <|>
-        nominalMergeIndexed p s idx <|> keyMergeIndexed p s idx <|>
+        batchNominalMerge p s <|> nominalMergeIndexed p s idx <|> keyMergeIndexed p s idx <|>
         (if idx.hasSelfLabel then selfSteps p s else none) with
   | some t => .changedEdges t nodeCount
   | none =>

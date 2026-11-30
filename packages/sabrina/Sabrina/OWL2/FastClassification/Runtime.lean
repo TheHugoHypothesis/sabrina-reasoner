@@ -874,6 +874,18 @@ private theorem lookupBatchAnswer_eq {α β : Type} [BEq α] [LawfulBEq α] (wor
     cases h; rfl
   · rfl
 
+private theorem lookupBatchAnswer_of_correct {α β : Type} [BEq α] [LawfulBEq α]
+    (query : α → β) (answers : List (α × β)) (h : ∀ kv ∈ answers, kv.2 = query kv.1) :
+    lookupBatchAnswer query answers = query := by
+  funext key
+  simp only [lookupBatchAnswer]
+  split
+  · rename_i ans hans
+    obtain ⟨_, _, heq, _⟩ := List.lookup_eq_some_iff.mp hans
+    have hm : (key, ans) ∈ answers := by simp [heq]
+    exact h _ hm
+  · rfl
+
 private abbrev KPSubQuery := IRI → IRI → Option (Bool × List (IRI × List IRI))
 
 /-- Share each left-hand module among the queries in the current batch. The thunks
@@ -934,13 +946,69 @@ private theorem sweepKPSatBatched_eq (workers chunkSize : Nat)
       intro next _
       exact ih _ _
 
+private abbrev SatAnswer := Option (Bool × List (IRI × List IRI))
+
+/-- Spawn the lookahead queries, then wait for the current batch. `noinline` keeps the
+    compiler from moving the spawns after the wait. -/
+@[noinline] private def startAheadThenCollect (satQuery : IRI → SatAnswer)
+    (cur : List (IRI × Task SatAnswer)) (aheadKeys : List IRI) :
+    List (IRI × Task SatAnswer) × List (IRI × SatAnswer) :=
+  let ahead := aheadKeys.map fun x => (x, Task.spawn fun _ => satQuery x)
+  (ahead, cur.map fun xt => (xt.1, xt.2.get))
+
+/-- `sweepKPSatBatched` with one batch of lookahead: the next batch's open classes are
+    queried while the current batch finishes, so one slow query no longer idles the other
+    workers at the batch boundary. A lookahead query for a class that the current batch
+    settles is wasted work, never a different answer. -/
+private def sweepKPSatPipelined (chunkSize : Nat) (satQuery : IRI → SatAnswer) :
+    Nat → List IRI → KPState → List (IRI × Task SatAnswer) → Option KPState
+  | 0, rem, st, _ => sweepKPSat satQuery rem st
+  | _ + 1, [], st, _ => some st
+  | batches + 1, c :: rest, st, pre => do
+    let (batch, pending) := (c :: rest).splitAt chunkSize
+    let isOpen := fun x => !st.unsatSet.contains x && !st.satSet.contains x
+    let fresh := (batch.filter isOpen).filter fun x => !pre.any (·.1 == x)
+    let cur := pre ++ fresh.map fun x => (x, Task.spawn fun _ => satQuery x)
+    let (ahead, answers) := startAheadThenCollect satQuery cur ((pending.take chunkSize).filter isOpen)
+    let next ← sweepKPSat (lookupBatchAnswer satQuery answers) batch st
+    sweepKPSatPipelined chunkSize satQuery batches pending next ahead
+
+private theorem sweepKPSatPipelined_eq (chunkSize : Nat) (satQuery : IRI → SatAnswer)
+    (batches : Nat) :
+    ∀ (rem : List IRI) (st : KPState) (pre : List (IRI × Task SatAnswer)),
+      (∀ xt ∈ pre, xt.2.get = satQuery xt.1) →
+      sweepKPSatPipelined chunkSize satQuery batches rem st pre = sweepKPSat satQuery rem st := by
+  induction batches with
+  | zero => intro rem st pre _; rfl
+  | succ batches ih =>
+    intro rem st pre hpre
+    cases rem with
+    | nil => simp [sweepKPSatPipelined, sweepKPSat]
+    | cons c rest =>
+      simp only [sweepKPSatPipelined, List.splitAt_eq, startAheadThenCollect]
+      rw [lookupBatchAnswer_of_correct satQuery _ (by
+        intro kv hkv
+        obtain ⟨xt, hxt, rfl⟩ := List.mem_map.mp hkv
+        rcases List.mem_append.mp hxt with h | h
+        · exact hpre xt h
+        · obtain ⟨x, _, rfl⟩ := List.mem_map.mp h; rfl)]
+      conv =>
+        rhs
+        rw [← List.take_append_drop chunkSize (c :: rest), sweepKPSat_append]
+      apply Option.bind_congr
+      intro next _
+      apply ih
+      intro xt hxt
+      obtain ⟨x, _, rfl⟩ := List.mem_map.mp hxt
+      rfl
+
 private def sweepKPSatParallel (workers : Nat)
     (satQuery : IRI → Option (Bool × List (IRI × List IRI)))
     (rem : List IRI) (st : KPState) : Option KPState :=
   if workers ≤ 1 then sweepKPSat satQuery rem st
   else
     let chunkSize := max (workers * 4) 32
-    sweepKPSatBatched workers chunkSize satQuery ((rem.length + chunkSize - 1) / chunkSize) rem st
+    sweepKPSatPipelined chunkSize satQuery ((rem.length + chunkSize - 1) / chunkSize) rem st []
 
 private theorem sweepKPSatParallel_eq (workers : Nat)
     (satQuery : IRI → Option (Bool × List (IRI × List IRI)))
@@ -949,7 +1017,7 @@ private theorem sweepKPSatParallel_eq (workers : Nat)
   unfold sweepKPSatParallel
   split
   · rfl
-  · exact sweepKPSatBatched_eq ..
+  · exact sweepKPSatPipelined_eq _ _ _ _ _ _ (fun _ h => nomatch h)
 
 private def verifyKPPairs (query : IRI → IRI → Option (Bool × List (IRI × List IRI))) :
     List (IRI × IRI) → KPState → Option KPState
@@ -1084,11 +1152,30 @@ private def orderLeavesFirst (namedClasses : List IRI) (st : KPState) : List IRI
   let sorted := arr.qsort fun a b => a.1 < b.1
   sorted.toList.map Prod.snd
 
+/-- Graft a component seeded with `seed` onto the base ABox model and check it; on failure
+    split the seeds and retry the halves (down to four classes), so one class that breaks a
+    batch no longer sends the whole batch back to per-class satisfiability queries. -/
+private def graftSeedsSplit (p core : Problem) (base : SROIQDModel) :
+    Nat → List IRI → List SROIQDModel
+  | 0, _ => []
+  | fuel + 1, seed =>
+    let attempt := (proposeSeededCanonicalModel core (seed.map Concept.atom)).bind fun comp =>
+      let m := addNominalEdges p (appendModelComponent base comp.val) (base.graph.additionalWorlds + 1)
+      if checkModel p m then some m else none
+    match attempt with
+    | some m => [m]
+    | none =>
+      if seed.length ≤ 4 then []
+      else
+        let (l, r) := seed.splitAt (seed.length / 2)
+        let right := Task.spawn fun () => graftSeedsSplit p core base fuel r
+        graftSeedsSplit p core base fuel l ++ right.get
+
 /-- Try to cover many classes in each checked model. When a verified base ABox model is
     available on a larger ABox, build lightweight TBox-only components via
     `counterWithoutIndividuals` and kernel-verify them appended onto the base model.
-    A failed batch contributes no facts; the ordinary satisfiability sweep handles every
-    uncovered class. -/
+    A failed batch is split and retried (`graftSeedsSplit`); classes still uncovered go
+    to the ordinary satisfiability sweep. -/
 private def seedKPFromBatchModels (o : Ontology) (namedClasses : List IRI)
     (namedClassSet : Std.HashSet IRI) (numWorkers : Nat) (order : List IRI)
     (baseModel? : Option SROIQDModel) (st : KPState) : KPState :=
@@ -1108,13 +1195,30 @@ private def seedKPFromBatchModels (o : Ontology) (namedClasses : List IRI)
         | some base =>
           if p.classAssertions.length ≥ 64 then
             let core := counterWithoutIndividuals p
-            let comps := (mapIndependent numWorkers (fun i =>
+            let checks? := extractNomRightChecks p
+            -- Phase 1: the O(component) nominal check (`checkNomRightOnComponent`).
+            let phase1 := mapIndependent numWorkers (fun i =>
               let seed := (gaps.extract (i * batchSize) ((i + 1) * batchSize)).toList
-              (proposeSeededCanonicalModel core (seed.map Concept.atom)).map Subtype.val) batches).filterMap id
-            let verified := checkComponentBatches p base comps numWorkers
-            let summaries := mapIndependent numWorkers (fun m =>
-              summarizeModel m namedClasses namedClassSet) verified
-            summaries.foldl (fun acc summary => acc.mergeSummary summary) st
+              let comp? := (proposeSeededCanonicalModel core (seed.map Concept.atom)).map Subtype.val
+              match checks?, comp? with
+              | some checks, some comp =>
+                if checkNomRightOnComponent checks comp then (some comp, []) else (none, seed)
+              | _, _ => (none, seed)) batches
+            let st1 := (mapIndependent numWorkers (fun m => summarizeModel m namedClasses namedClassSet)
+              (phase1.filterMap (·.1))).foldl (fun acc summary => acc.mergeSummary summary) st
+            -- Phase 2: when many classes of rejected batches are still uncovered, full checks of
+            -- repaired grafts with splitting; one task per batch, since costs are uneven. A few
+            -- leftover classes are cheaper as ordinary satisfiability queries.
+            let rest := ((phase1.flatMap (·.2)).filter fun c =>
+              !st1.satSet.contains c && !st1.unsatSet.contains c).toArray
+            if rest.size < 4 * batchSize then st1
+            else
+              let batches2 := List.range ((rest.size + batchSize - 1) / batchSize)
+              let verified := (mapDynamic (fun i =>
+                graftSeedsSplit p core base 5 (rest.extract (i * batchSize) ((i + 1) * batchSize)).toList)
+                batches2).flatten
+              (mapIndependent numWorkers (fun m => summarizeModel m namedClasses namedClassSet) verified).foldl
+                (fun acc summary => acc.mergeSummary summary) st1
           else
             let summaries := mapIndependent numWorkers (fun i =>
               let seed := (gaps.extract (i * batchSize) ((i + 1) * batchSize)).toList
