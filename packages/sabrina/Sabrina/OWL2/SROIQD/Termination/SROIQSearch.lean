@@ -487,18 +487,8 @@ private theorem ExactLabelIndex.contains_iff {b : BlockedForest} (index : ExactL
     {x : b.Node} {c : Concept} : index.val x c = true ↔ c ∈ b.labels x :=
   (congrArg (· = true) (index.property x c)).to_iff.trans List.contains_iff_mem
 
-/-- Bounded-depth structural hash of a role-language state. -/
-private def hashPathRegexUpTo : Nat → PathRegex → UInt64
-  | 0, _ => 7
-  | _ + 1, .zero => 11
-  | _ + 1, .epsilon => 13
-  | _ + 1, .symbol r => mixHash 17 (mixHash (hash r.1) (hash r.2))
-  | d + 1, .alt a b => mixHash 19 (mixHash (hashPathRegexUpTo d a) (hashPathRegexUpTo d b))
-  | d + 1, .seq a b => mixHash 23 (mixHash (hashPathRegexUpTo d a) (hashPathRegexUpTo d b))
-  | d + 1, .star a => mixHash 29 (hashPathRegexUpTo d a)
-
 private local instance : Hashable Guard :=
-  ⟨fun g => mixHash (hashPathRegexUpTo 6 g.state) (hashConcept g.filler)⟩
+  ⟨fun g => mixHash g.state.hashCode (hashConcept g.filler)⟩
 private local instance : LawfulHashable Guard := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
 
 /-- Guard membership by hash row. Guard lists are compared structurally (regex trees), so
@@ -1086,9 +1076,74 @@ private def buildRoleLanguageLookup (rank : Rank) (p : Problem) : RoleLanguageLo
     exact (congrArg Thunk.get hc).symm.trans (congrArg (roleLanguage rank p) hr)
   · rfl
 
+/-- Role-automaton transitions computed once per decision. The states are the residuals of
+    the role languages of universal restrictions, shared by pointer, so guard comparisons
+    usually stop at pointer equality. Each entry is the cached derivative (`Vector.ofFn`). -/
+private abbrev GuardAdvance := { f : Guard → OrientedRole → List Guard // f = Guard.advance }
+
+private def canonState (states : Array PathRegex) (index : Std.HashMap PathRegex Nat)
+    (q : PathRegex) : { q' : PathRegex // q' = q } :=
+  match index[q]? with
+  | some k =>
+    if hk : k < states.size then
+      if hq : states[k] = q then ⟨states[k], hq⟩ else ⟨q, rfl⟩
+    else ⟨q, rfl⟩
+  | none => ⟨q, rfl⟩
+
+private theorem map_canonState (states : Array PathRegex) (index : Std.HashMap PathRegex Nat)
+    (l : List PathRegex) : l.map (fun q => (canonState states index q).val) = l := by
+  conv => rhs; rw [← List.map_id l]
+  exact List.map_congr_left (fun q _ => (canonState states index q).property)
+
+private def guardAdvanceTable (states : Array PathRegex) (roles : Array OrientedRole) :
+    GuardAdvance :=
+  let index : Std.HashMap PathRegex Nat :=
+    states.toList.zipIdx.foldl (fun m (q, k) => m.insertIfNew q k) {}
+  let roleIndex : Std.HashMap OrientedRole Nat :=
+    roles.toList.zipIdx.foldl (fun m (r, k) => m.insertIfNew r k) {}
+  let rows : Vector (Thunk (Vector (Thunk (List PathRegex)) roles.size)) states.size :=
+    Vector.ofFn fun i => Thunk.mk fun _ => Vector.ofFn fun j => Thunk.mk fun _ =>
+      (states[i].derivative roles[j]).map fun q => (canonState states index q).val
+  ⟨fun g r =>
+    match index[g.state]?, roleIndex[r]? with
+    | some i, some j =>
+      if hi : i < states.size then
+        if hj : j < roles.size then
+          if hs : states[i] = g.state ∧ roles[j] = r then
+            ((rows[i].get)[j].get).map fun state => (⟨state, g.filler⟩ : Guard)
+          else g.advance r
+        else g.advance r
+      else g.advance r
+    | _, _ => g.advance r, by
+    funext g r
+    split
+    · split
+      · split
+        · split
+          · rename_i hs
+            simp only [rows, Vector.getElem_ofFn, Thunk.get, map_canonState, Fin.getElem_fin]
+            rw [Guard.advance, ← hs.1, ← hs.2]
+          · rfl
+        · rfl
+      · rfl
+    · rfl⟩
+
+private def buildGuardAdvance (rank : Rank) (p : Problem) (languages : RoleLanguageLookup rank p) :
+    GuardAdvance :=
+  let univRoles := ((sroiqClos p).filterMap fun
+    | .all r _ => some r
+    | _ => none).eraseDups
+  if univRoles.isEmpty then ⟨Guard.advance, rfl⟩
+  else
+    let states := (univRoles.flatMap fun r =>
+      let e := languages.val r
+      e :: e.residuals).eraseDups.toArray
+    let roles := ((sroiqRoleNames p).eraseDups.flatMap fun r => [(r, false), (r, true)]).toArray
+    guardAdvanceTable states roles
+
 private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) (languages : RoleLanguageLookup rank p)
-    (labels : ExactLabelIndex s.forest)
+    (labels : ExactLabelIndex s.forest) (guards : GuardIndex s.forest)
     (unblocked : UnblockedIndex s.forest) :
     Inspection rank p s (
       (∀ x, s.forest.reblock.Unblocked x → ∀ a c, .conj a c ∈ s.forest.labels x →
@@ -1170,7 +1225,6 @@ private def inspectLabels {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
           fun h _ a c hm => h (.disj a c) hm (a, c) rfl
       else
         .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
-  let guards := buildGuardIndex b
   let pAll (_ : Unit) : Inspection rank p s (∀ x, b.reblock.Unblocked x → ∀ r c, .all r c ∈ b.labels x →
       (⟨roleLanguage rank p r, c⟩ : Guard) ∈ b.guardLabels x) :=
     inspectNodes fun x =>
@@ -1604,16 +1658,16 @@ private def inspectReflexive {rank : Rank} {p : Problem} (s : SROIQState rank p)
             exact .addEdge (r, false) x x hrn (.inl rfl) (fun h => he (edgeBool_iff.mpr h)) rfl }
 
 private def inspectGuardSteps {rank : Rank} {p : Problem} (s : SROIQState rank p)
-    (edges : {es // es = storedEdges s.forest}) :
+    (edges : {es // es = storedEdges s.forest}) (adv : GuardAdvance) (guards : GuardIndex s.forest) :
     Inspection rank p s (∀ x y r, s.forest.Edge r x y →
       ∀ g ∈ s.forest.guardLabels x, ∀ k ∈ g.advance r, k ∈ s.forest.guardLabels y) :=
   let b := s.forest
-  let guards := buildGuardIndex b
   (inspectList (P := fun (x, y, r) =>
       ∀ g ∈ b.guardLabels x, ∀ k ∈ g.advance r, k ∈ b.guardLabels y)
     edges.val fun (x, y, r) he =>
       (inspectList (b.guardLabels x) fun g hg =>
-        inspectList (g.advance r) fun k hk =>
+        (inspectList (adv.val g r) fun k hk' =>
+          have hk : k ∈ g.advance r := adv.property ▸ hk'
           if hky : guards.val y k then
             .done (guards.contains_iff.mp hky)
           else
@@ -1628,7 +1682,8 @@ private def inspectGuardSteps {rank : Rank} {p : Problem} (s : SROIQState rank p
                       (hreal.edges r x y (mem_storedEdges.mp (edges.property ▸ he))) hk)⟩
               strict := fun b' hb' => by
                 obtain rfl := List.mem_singleton.mp hb'
-                exact .addGuard y k hkIn (fun h => hky (guards.contains_iff.mpr h)) rfl })).mapDone
+                exact .addGuard y k hkIn (fun h => hky (guards.contains_iff.mpr h)) rfl }).mapDone
+          fun h k hk => h k (adv.property.symm ▸ hk))).mapDone
     fun h x y r he g hg k hk => h (x, y, r) (edges.property.symm ▸ mem_storedEdges.mpr he) g hg k hk
 
 private def inspectGuardAccept {rank : Rank} {p : Problem} (s : SROIQState rank p) :
@@ -2243,8 +2298,8 @@ private def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
 private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
-    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p)
-    (labels : ExactLabelIndex s.forest) (unblocked : UnblockedIndex s.forest)
+    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) (adv : GuardAdvance)
+    (labels : ExactLabelIndex s.forest) (guards : GuardIndex s.forest) (unblocked : UnblockedIndex s.forest)
     (edges : Thunk {es // es = storedEdges s.forest}) (skip : Nat → List Concept → OrientedRole → Concept → Bool) :
     Inspection rank p s ((∀ d ls r c, skip d ls r c = false) →
       s.forest.reblock.BlockedClashFree p ∧ s.forest.reblock.BlockedSaturated rank p) :=
@@ -2253,11 +2308,11 @@ private def sroiqSweep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
       fun _ => inspectKeyCls s).andThen
       fun _ => inspectKeyObjSplit s).andThen
       fun _ => inspectKeyMerge s).andThen
-      fun _ => inspectLabels hsroiqd s languages labels unblocked).andThen
+      fun _ => inspectLabels hsroiqd s languages labels guards unblocked).andThen
       fun _ => inspectTBox s forced triggers labels unblocked).andThen
       fun _ => inspectRules s edges.get).andThen
       fun _ => inspectReflexive s).andThen
-      fun _ => inspectGuardSteps s edges.get).andThen
+      fun _ => inspectGuardSteps s edges.get adv guards).andThen
       fun _ => inspectGuardAccept s).andThen
       fun _ => (inspectNN s unblocked).andThen fun _ =>
         (inspectUpperBounds s unblocked).andThen fun _ =>
@@ -2460,10 +2515,10 @@ private def batchGuardStep {rank : Rank} {p : Problem} (s : SROIQState rank p)
     stored edges. Each carries its own soundness proof. -/
 private def collectForcedGuards {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) (unblocked : UnblockedIndex s.forest)
-    (languages : RoleLanguageLookup rank p) (edges : {es // es = storedEdges s.forest}) :
+    (languages : RoleLanguageLookup rank p) (adv : GuardAdvance) (guards : GuardIndex s.forest)
+    (edges : {es // es = storedEdges s.forest}) :
     List (ForcedGuard rank p s) := Id.run do
   let b := s.forest
-  let guards := buildGuardIndex b
   let mut out : Array (ForcedGuard rank p s) := #[]
   let mut addedByNode : Array (Array Guard) := Array.replicate (b.size + 1) #[]
   -- Newest nodes first: new forced items almost always sit there, and any
@@ -2495,7 +2550,8 @@ private def collectForcedGuards {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQ
   if out.size > 0 then return out.toList
   for ⟨(x, y, r), he⟩ in edges.val.attach do
     for ⟨g, hg⟩ in (b.guardLabels x).attach do
-      for ⟨k, hk⟩ in (g.advance r).attach do
+      for ⟨k, hk'⟩ in (adv.val g r).attach do
+        have hk : k ∈ g.advance r := adv.property ▸ hk'
         if hky : guards.val y k then pure () else
           if !(addedByNode[y.val]!).contains k then
             addedByNode := addedByNode.modify y.val (·.push k)
@@ -2511,11 +2567,13 @@ private def collectForcedGuards {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQ
 private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p)
     (rootResult : {r // r = solveDataCSP (s.forest.rootDataCSP p)}) (forced : ForcedTBoxIndex p)
-    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) (skip : Nat → List Concept → OrientedRole → Concept → Bool) :
+    (triggers : TriggerIndex p) (languages : RoleLanguageLookup rank p) (adv : GuardAdvance)
+    (skip : Nat → List Concept → OrientedRole → Concept → Bool) :
     Option (ExplainedStep rank p s) :=
   -- Apply every currently forced label, or else every forced guard, in one transition.
   -- The full sweep runs only when nothing is forced; the indexes are built once per step.
   let labels := buildExactLabelIndex s.forest
+  let guards := buildGuardIndex s.forest
   let unblocked := buildUnblockedIndex s.forest
   let edges : Thunk {es // es = storedEdges s.forest} :=
     Thunk.mk fun _ => ⟨storedEdges s.forest, rfl⟩
@@ -2525,10 +2583,10 @@ private def sroiqStepWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
     match collectForcedLabels s triggers labels unblocked with
     | head :: rest => some (batchLabelStep s head rest)
     | [] =>
-      match collectForcedGuards hsroiqd s unblocked languages edges.get with
+      match collectForcedGuards hsroiqd s unblocked languages adv guards edges.get with
       | head :: rest => some (batchGuardStep s head rest)
       | [] =>
-        match sroiqSweep hsroiqd s rootResult forced triggers languages labels unblocked edges skip with
+        match sroiqSweep hsroiqd s rootResult forced triggers languages adv labels guards unblocked edges skip with
         | .step t => some t
         | .done _ => none
 
@@ -2539,7 +2597,7 @@ def sroiqStepCached {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = tru
     (skip : Nat → List Concept → OrientedRole → Concept → Bool) (s : SROIQState rank p) : Option (SROIQCheckedStep rank p s) :=
   (sroiqStepWith hsroiqd s ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ (buildForcedTBoxIndex p)
     (buildTriggerIndex p)
-    ⟨roleLanguage rank p, rfl⟩ skip).map
+    ⟨roleLanguage rank p, rfl⟩ ⟨Guard.advance, rfl⟩ skip).map
     (·.toSROIQCheckedStep)
 
 def sroiqStep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
@@ -2549,15 +2607,17 @@ def sroiqStep {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
 private theorem sroiqStepWith_eq {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     (s : SROIQState rank p) (result : {r // r = solveDataCSP (s.forest.rootDataCSP p)})
     (forced : {f // f = buildForcedTBoxIndex p}) (triggers : {t // t = buildTriggerIndex p})
-    (languages : RoleLanguageLookup rank p) (skip : Nat → List Concept → OrientedRole → Concept → Bool) :
-    (sroiqStepWith hsroiqd s result forced.val triggers.val languages skip).map
+    (languages : RoleLanguageLookup rank p) (adv : GuardAdvance)
+    (skip : Nat → List Concept → OrientedRole → Concept → Bool) :
+    (sroiqStepWith hsroiqd s result forced.val triggers.val languages adv skip).map
       (·.toSROIQCheckedStep) =
       sroiqStepCached hsroiqd skip s := by
   obtain ⟨_, rfl⟩ := forced
   obtain ⟨_, rfl⟩ := triggers
   have hLanguage : languages = ⟨roleLanguage rank p, rfl⟩ := Subtype.ext languages.property
+  have hAdv : adv = ⟨Guard.advance, rfl⟩ := Subtype.ext adv.property
   unfold sroiqStepCached
-  rw [hLanguage, show result = ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ from
+  rw [hLanguage, hAdv, show result = ⟨solveDataCSP (s.forest.rootDataCSP p), rfl⟩ from
     Subtype.ext result.property]
 
 theorem sroiqStep_fair {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
@@ -2720,7 +2780,8 @@ private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
 @[noinline] private def decideSROIQDAccessibleWith {rank : Rank} {p : Problem}
     (hsroiqd : p.isSROIQD rank = true)
     (forced : {f // f = buildForcedTBoxIndex p}) (triggers : {t // t = buildTriggerIndex p})
-    (languages : RoleLanguageLookup rank p) {s : SROIQState rank p} (acc : Acc (SROIQFollows hsroiqd) s) : SROIQVerdict s := by
+    (languages : RoleLanguageLookup rank p) (adv : GuardAdvance)
+    {s : SROIQState rank p} (acc : Acc (SROIQFollows hsroiqd) s) : SROIQVerdict s := by
   let A := { state : SROIQState rank p // Acc (SROIQFollows hsroiqd) state }
   let less : A → A → Prop := InvImage (SROIQFollows hsroiqd) Subtype.val
   let wf : WellFounded less := ⟨fun a => InvImage.accessible Subtype.val a.property⟩
@@ -2741,17 +2802,17 @@ private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
     let saved := solveRootData problem memo
     let result : {r // r = solveDataCSP problem} :=
       ⟨saved.val.result, saved.val.correct.trans (congrArg solveDataCSP saved.property)⟩
-    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages (fun _ _ _ _ => false) with
+    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages adv (fun _ _ _ _ => false) with
 
     | none =>
-      let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result forced triggers languages (fun _ _ _ _ => false)).symm.trans
+      let complete := sroiqStep_fair ((sroiqStepWith_eq hsroiqd current result forced triggers languages adv (fun _ _ _ _ => false)).symm.trans
         (congrArg (Option.map (·.toSROIQCheckedStep)) h))
       (.sat ⟨current.forest.reblock, complete.1, complete.2⟩, none, cache)
     | some t =>
       let step := t.toSROIQCheckedStep
       match checkBranches step
         (fun next hn c =>
-          have hstep := (sroiqStepWith_eq hsroiqd current result forced triggers languages (fun _ _ _ _ => false)).symm.trans
+          have hstep := (sroiqStepWith_eq hsroiqd current result forced triggers languages adv (fun _ _ _ _ => false)).symm.trans
             (congrArg (Option.map (·.toSROIQCheckedStep)) h)
           have smaller : SROIQFollows hsroiqd next state.val :=
             hcurrent ▸ SROIQFollows.child hstep hn
@@ -2774,7 +2835,7 @@ private def checkBranches {rank : Rank} {p : Problem} {s : SROIQState rank p}
 def decideSROIQDAccessible {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
     {s : SROIQState rank p} (acc : Acc (SROIQFollows hsroiqd) s) : SROIQVerdict s :=
   decideSROIQDAccessibleWith hsroiqd ⟨buildForcedTBoxIndex p, rfl⟩ ⟨buildTriggerIndex p, rfl⟩
-    (buildRoleLanguageLookup rank p) acc
+    (buildRoleLanguageLookup rank p) (buildGuardAdvance rank p (buildRoleLanguageLookup rank p)) acc
 
 theorem decideSROIQDAccessible_sat_iff {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
     (a : Acc (SROIQFollows hsroiqd) (SROIQState.initial rank p)) :
@@ -2905,6 +2966,7 @@ def decideCachedWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = tr
   let forced : {f // f = buildForcedTBoxIndex p} := ⟨buildForcedTBoxIndex p, rfl⟩
   let triggers : {t // t = buildTriggerIndex p} := ⟨buildTriggerIndex p, rfl⟩
   let languages := buildRoleLanguageLookup rank p
+  let adv := buildGuardAdvance rank p languages
   (wf.fix (C := fun s => Nat → Nat → ClashCache p →
       CachedVerdict s × Nat × Option (NodeClash p) × ClashCache p)
       (fun state visit fuel depth cache =>
@@ -2922,12 +2984,12 @@ def decideCachedWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = tr
     | none =>
     let result : {r // r = solveDataCSP (current.forest.rootDataCSP p)} :=
       ⟨solveDataCSP (current.forest.rootDataCSP p), rfl⟩
-    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages skip with
+    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages adv skip with
     | none => (.opened current.forest.reblock, fuel, none, cache)
     | some t =>
       let step := t.toSROIQCheckedStep
       have hstep : sroiqStepCached hsroiqd skip current = some step :=
-        (sroiqStepWith_eq hsroiqd current result forced triggers languages skip).symm.trans
+        (sroiqStepWith_eq hsroiqd current result forced triggers languages adv skip).symm.trans
           (congrArg (Option.map (·.toSROIQCheckedStep)) h)
       match collectBranchVerdicts current step.branches
           (fun next hn rest c => visit next (hcurrent ▸ ⟨step, hstep, hn⟩) rest (depth + 1) c)

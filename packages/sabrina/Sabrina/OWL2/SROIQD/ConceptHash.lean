@@ -6,14 +6,6 @@ private def indKey : Individual → String × String
   | .named a => ("", a)
   | .anonymous d l => (d, l)
 
-def hashDataRange : DataRange → UInt64
-  | .datatype s => mixHash 1 (hash s)
-  | .complement d => mixHash 2 (hashDataRange d)
-  | .intersection a b => mixHash 3 (mixHash (hashDataRange a) (hashDataRange b))
-  | .union a b => mixHash 4 (mixHash (hashDataRange a) (hashDataRange b))
-  | .oneOf ls => mixHash 5 (ls.foldl (fun h l => mixHash h (mixHash (hash l.lexical) (hash l.datatype))) 7)
-  | .restriction t fs => mixHash 6 (mixHash (hash t) (fs.foldl (fun h f => mixHash h (mixHash (hash f.name) (hash f.bound.lexical))) 11))
-
 /-- Constructor tag only, used below the hashing depth. -/
 private def conceptTag : Concept → UInt64
   | .top => 1 | .bottom => 2 | .lit .. => 3 | .nom .. => 4 | .self .. => 5 | .conj .. => 6
@@ -42,6 +34,7 @@ private def hashConceptUpTo : Nat → Concept → UInt64
   | _ + 1, .dataMin n r d => mixHash 15 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
   | _ + 1, .dataMax n r d => mixHash 16 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
 
-def hashConcept (c : Concept) : UInt64 := hashConceptUpTo 3 c
+/-- The cached full-depth hash; `hashConceptUpTo` is kept for reference only. -/
+def hashConcept (c : Concept) : UInt64 := c.hashCode
 
 end Sabrina.OWL2.SROIQD

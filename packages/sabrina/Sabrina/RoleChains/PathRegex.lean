@@ -17,15 +17,41 @@ theorem Repeats.append {L : Language} {u v : Word} (hu : Repeats L u) (hv : Repe
   | nil => exact hv
   | cons h _ ih => simpa only [List.append_assoc] using Repeats.cons h ih
 
+/-- `hashCode` is a computed field: it is stored in each constructor object and
+    computed once at construction, while logically it is the structural function below.
+    Guard hashing and equality use it instead of walking regex trees. -/
 inductive PathRegex where
   | zero | epsilon
   | symbol (r : OrientedRole)
   | alt (a b : PathRegex)
   | seq (a b : PathRegex)
   | star (a : PathRegex)
+with
+  @[computed_field] hashCode : PathRegex → UInt64
+    | .zero => 11
+    | .epsilon => 13
+    | .symbol r => mixHash 17 (mixHash (hash r.1) (hash r.2))
+    | .alt a b => mixHash 19 (mixHash a.hashCode b.hashCode)
+    | .seq a b => mixHash 23 (mixHash a.hashCode b.hashCode)
+    | .star a => mixHash 29 a.hashCode
   deriving DecidableEq, Repr
 
 namespace PathRegex
+
+theorem ne_of_hashCode_ne {a b : PathRegex} (h : a.hashCode ≠ b.hashCode) : a ≠ b :=
+  fun e => h (e ▸ rfl)
+
+/-- Pointer equality first, then cached hashes, then the structural comparison; swapped
+    in for compiled code only (`@[csimp]`), as for `Concept.decEqFast`. -/
+def decEqFast : DecidableEq PathRegex := fun a b =>
+  withPtrEqDecEq a b fun _ =>
+    if h : a.hashCode = b.hashCode then instDecidableEqPathRegex a b
+    else isFalse (ne_of_hashCode_ne h)
+
+@[csimp] theorem decEq_eq_fast : @instDecidableEqPathRegex = @decEqFast := by
+  funext a b; exact Subsingleton.elim _ _
+
+instance : Hashable PathRegex := ⟨PathRegex.hashCode⟩
 
 def Matches : PathRegex → Language
   | .zero => fun _ => False

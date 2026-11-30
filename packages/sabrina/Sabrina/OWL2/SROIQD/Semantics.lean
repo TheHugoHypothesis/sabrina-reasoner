@@ -22,6 +22,21 @@ theorem objectHolds_oriented {dm : DatatypeMap} (i : Interpretation dm)
     objectHolds i (orientedToObjProp r) x y ↔ holdsOriented i r x y := by
   rcases r with ⟨r, _ | _⟩ <;> rfl
 
+def hashDataRange : DataRange → UInt64
+  | .datatype s => mixHash 1 (hash s)
+  | .complement d => mixHash 2 (hashDataRange d)
+  | .intersection a b => mixHash 3 (mixHash (hashDataRange a) (hashDataRange b))
+  | .union a b => mixHash 4 (mixHash (hashDataRange a) (hashDataRange b))
+  | .oneOf ls => mixHash 5 (ls.foldl (fun h l => mixHash h (mixHash (hash l.lexical) (hash l.datatype))) 7)
+  | .restriction t fs => mixHash 6 (mixHash (hash t) (fs.foldl (fun h f => mixHash h (mixHash (hash f.name) (hash f.bound.lexical))) 11))
+
+def hashIndividual : Individual → UInt64
+  | .named a => hash a
+  | .anonymous d l => mixHash (hash d) (hash l)
+
+/-- `hashCode` is a computed field: stored in each constructor object and computed once at
+    construction from the children's cached codes, while logically it is the structural
+    function below. Label sets hash and compare concepts through it. -/
 inductive Concept where
   | top | bottom
   | lit (name : IRI) (positive : Bool)
@@ -38,7 +53,40 @@ inductive Concept where
   | dataValue (role : IRI) (lit : Literal) (positive : Bool)
   | dataMin (count : Nat) (role : IRI) (range : DataRange)
   | dataMax (count : Nat) (role : IRI) (range : DataRange)
+with
+  @[computed_field] hashCode : Concept → UInt64
+    | .top => 1
+    | .bottom => 2
+    | .lit s b => mixHash 3 (mixHash (hash s) (hash b))
+    | .nom a b => mixHash 4 (mixHash (hashIndividual a) (hash b))
+    | .self r b => mixHash 5 (mixHash (hash r) (hash b))
+    | .conj a b => mixHash 6 (mixHash a.hashCode b.hashCode)
+    | .disj a b => mixHash 7 (mixHash a.hashCode b.hashCode)
+    | .some r c => mixHash 8 (mixHash (hash r) c.hashCode)
+    | .all r c => mixHash 9 (mixHash (hash r) c.hashCode)
+    | .min n r c => mixHash 10 (mixHash (hash n) (mixHash (hash r) c.hashCode))
+    | .max n r c => mixHash 11 (mixHash (hash n) (mixHash (hash r) c.hashCode))
+    | .dataSome r d => mixHash 12 (mixHash (hash r) (hashDataRange d))
+    | .dataAll r d => mixHash 13 (mixHash (hash r) (hashDataRange d))
+    | .dataValue r l b => mixHash 14 (mixHash (hash r) (mixHash (hash l.lexical) (mixHash (hash l.datatype) (hash b))))
+    | .dataMin n r d => mixHash 15 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
+    | .dataMax n r d => mixHash 16 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
   deriving DecidableEq, Repr
+
+theorem Concept.ne_of_hashCode_ne {a b : Concept} (h : a.hashCode ≠ b.hashCode) : a ≠ b :=
+  fun e => h (e ▸ rfl)
+
+/-- Pointer equality first, then cached hashes, then the structural comparison. It
+    replaces the derived instance only in compiled code (`@[csimp]` below); proofs by
+    `decide` and `rfl` keep reducing the derived one. This definition is compiled before
+    the `csimp` lemma, so its fallback still calls the structural comparison. -/
+def Concept.decEqFast : DecidableEq Concept := fun a b =>
+  withPtrEqDecEq a b fun _ =>
+    if h : a.hashCode = b.hashCode then instDecidableEqConcept a b
+    else isFalse (Concept.ne_of_hashCode_ne h)
+
+@[csimp] theorem Concept.decEq_eq_fast : @instDecidableEqConcept = @Concept.decEqFast := by
+  funext a b; exact Subsingleton.elim _ _
 
 abbrev Concept.atom (name : IRI) : Concept := .lit name true
 
