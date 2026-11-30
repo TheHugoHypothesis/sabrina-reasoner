@@ -5,6 +5,7 @@ import Sabrina.OWL2.SROIQD.Termination.ForestFold
 import Sabrina.OWL2.FastCB.NegRefute
 import Sabrina.OWL2.RoleAbsorption
 import Sabrina.OWL2.FastCB.LocalCompletion
+import Sabrina.OWL2.FastCB.CompletionCache
 import Lean.Data.Json
 import Lean.Util.Profile
 
@@ -750,19 +751,13 @@ private def KPState.isPairDecided (st : KPState) (a b : IRI) : Bool :=
     (`decideSROIQDCached_unsat`). Otherwise the exact decision runs as before. -/
 private def cachedSatAttempt (mod : Ontology) (namedClassSet : Std.HashSet IRI) (c : IRI) :
     Option (Bool × List (IRI × List IRI)) :=
-  let norm := FastCB.extractHornSHIQ mod
-  let nC := norm.table.classes.size
-  let cert := FastCB.saturateHornSHI norm (max 4096 (nC * 2)) 10 (max 32768 (nC * 16))
-  if !FastCB.checkCBSound norm cert 1 then none else
-  let subs := FastCB.extractNamedSubs norm cert
-  let (m0, w0) := FastCB.buildCBCanonicalModel mod norm cert
-  let (m, w) := if mod.all (FastCB.checkCBAxiom m0) then (m0, w0)
-    else FastCB.repairCBCanonicalModel mod subs m0 w0
-  if !FastCB.checkCBCanonicalModel mod m 1 then none else
-  match FastCB.cachedClassCheck mod m w subs c 1 400 with
-  | .refuted cls => some (false, [(c, cls.filter fun x => x != c && namedClassSet.contains x)])
-  | .entailed => some (true, [])
-  | .unknown => none
+  match FastCB.CompletionCache.build mod with
+  | none => none
+  | some cache =>
+    match cache.classCheck c with
+    | .refuted cls => some (false, [(c, cls.filter fun x => x != c && namedClassSet.contains x)])
+    | .entailed => some (true, [])
+    | .unknown => none
 
 private def queryKPSat (idx : LocalityIndex) (o : Ontology) (namedClassSet : Std.HashSet IRI)
     (baseModel? : Option SROIQDModel) (tctx? : Option TBoxFastCtx) (c : IRI) (profile : Bool := false) :
@@ -1385,20 +1380,11 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             if bs.isEmpty then [] else (FastCB.negRefuteBatch o idx supsOf (i + 1) (bs.map (a, ·))).1
           let sig := bs.foldl (fun (s : Sig) b => s.addCls b) (exprSig (.named a))
           let (mod, _) := extractBotModuleWithIndex idx o sig
-          let norm := FastCB.extractHornSHIQ mod
-          let nC := norm.table.classes.size
-          let cert := FastCB.saturateHornSHI norm (max 4096 (nC * 2)) 10 (max 32768 (nC * 16))
-          let model? : Option (FastCB.CBCanonicalModel × Std.HashMap IRI Nat × List (IRI × IRI)) :=
-            if !FastCB.checkCBSound norm cert 1 then none else
-            let subs := FastCB.extractNamedSubs norm cert
-            let (m0, w0) := FastCB.buildCBCanonicalModel mod norm cert
-            let (m, w) := if mod.all (FastCB.checkCBAxiom m0) then (m0, w0)
-              else FastCB.repairCBCanonicalModel mod subs m0 w0
-            if FastCB.checkCBCanonicalModel mod m 1 then some (m, w, subs) else none
-          let model? := if profilePairs then
-              dbgTrace s!"sabrina-group {(Lean.toJson a).compress} module={mod.length} cb_model={model?.isSome}" fun _ => model?
-            else model?
-          let some (m, w, subs) := model?
+          let cache? := FastCB.CompletionCache.build mod
+          let cache? := if profilePairs then
+              dbgTrace s!"sabrina-group {(Lean.toJson a).compress} module={mod.length} cb_model={cache?.isSome}" fun _ => cache?
+            else cache?
+          let some cache := cache?
             | let entries := negFallback bs
               return ([], entries, (0, 0, entries.length), bs.filter fun b =>
                 !entries.any fun (_, cls) => !cls.contains b)
@@ -1407,28 +1393,36 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
           let mut unknown : List IRI := []
           let refutedNow := fun (entries : List (IRI × List IRI)) (b : IRI) =>
             entries.any fun (_, cls) => !cls.contains b
-          -- Escalate once: the cached search can need thousands of steps before its forest
-          -- opens (Uberon `UBERON_0012132`), and one checked model of `a` settles every
-          -- candidate it lacks.
-          match FastCB.cachedClassCheck mod m w subs a 1 400 with
-          | .refuted cls => entries := [(a, cls)]
-          | .entailed => pure ()
-          | .unknown =>
-            let out := FastCB.cachedClassCheck mod m w subs a 1 3000
-            let out := if profilePairs then
-                dbgTrace s!"sabrina-group-escalate {(Lean.toJson a).compress} {match out with | .refuted _ => "refuted" | .entailed => "entailed" | .unknown => "unknown"}" fun _ => out
-              else out
-            if let .refuted cls := out then
-              entries := [(a, cls)]
+          -- Pseudo-model merging: `a`'s pseudo-model merged into the checked cache, no search.
+          if let some cls := cache.mergeRefute a bs then entries := [(a, cls)]
+          let byMerge := (bs.filter (refutedNow entries)).length
+          -- The cached tableau on `a` alone, escalated once: it can need thousands of steps
+          -- before its forest opens (Uberon `UBERON_0012132`).
+          if bs.any (!refutedNow entries ·) then
+            match cache.classCheck a 400 with
+            | .refuted cls => entries := (a, cls) :: entries
+            | .entailed => pure ()
+            | .unknown =>
+              let out := cache.classCheck a 3000
+              let out := if profilePairs then
+                  dbgTrace s!"sabrina-group-escalate {(Lean.toJson a).compress} {match out with | .refuted _ => "refuted" | .entailed => "entailed" | .unknown => "unknown"}" fun _ => out
+                else out
+              if let .refuted cls := out then entries := (a, cls) :: entries
           let byClass := (bs.filter (refutedNow entries)).length
           -- One test excluding all remaining candidates at once.
           let rest := bs.filter fun b => !refutedNow entries b
-          if let .refuted cls := FastCB.cachedMultiCheck mod m w subs a rest 1 400 then
+          if let .refuted cls := cache.multiCheck a rest then
             entries := (a, cls) :: entries
           let byMulti := (bs.filter (refutedNow entries)).length - byClass
+          let mut byAtMost := 0
           for b in bs do
             if refutedNow entries b then continue
-            match FastCB.cachedPairCheck mod m w subs a b 1 [0] 400 with
+            -- The qualified at-most rule: extra successors refute `b ≡ D ⊓ ≤n r.Y`.
+            if let some cls := cache.atMostRefute a b then
+              entries := (a, cls) :: entries
+              byAtMost := byAtMost + 1
+              continue
+            match cache.pairCheck a b with
             | .entailed => entailed := (a, b) :: entailed
             | .refuted cls => entries := (a, cls) :: entries
             | .unknown =>
@@ -1440,12 +1434,12 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
                   x == b && hasQualifiedAtLeast rhs
                 | _ => false
               if !definedWithMin then unknown := b :: unknown else
-              match FastCB.cachedPairCheck mod m w subs a b 1 [0] 400 (countMax := false) with
+              match cache.pairCheck a b (countMax := false) with
               | .entailed => entailed := (a, b) :: entailed
               | _ => unknown := b :: unknown
           let open_ := unknown.filter fun b => !refutedNow entries b
           let open_ := if profilePairs then
-              dbgTrace s!"sabrina-group-done {(Lean.toJson a).compress} candidates={bs.length} open={open_.length}" fun _ => open_
+              dbgTrace s!"sabrina-group-done {(Lean.toJson a).compress} candidates={bs.length} by_merge={byMerge} by_atmost={byAtMost} open={open_.length}" fun _ => open_
             else open_
           return (entailed, entries, (byClass, entries.length, byMulti), open_)) groups.zipIdx
         let st1 := stageResults.foldl (fun st (ents, entries, _, _) =>

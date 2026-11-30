@@ -2205,9 +2205,59 @@ def CBCanonicalModel.edgeList (m : CBCanonicalModel) : Array (IRI × Nat × Nat)
       for v in ys do out := out.push (r, u, v)
   return out
 
+/-- Map key for the copy of the witness of `y` kept for oriented role `r` (see
+    `buildCBCanonicalModel`'s `split`). The separators never occur in an IRI. -/
+def roleWitnessKey (y : IRI) (r : IRI × Bool) : IRI :=
+  y ++ "\u0000" ++ r.1 ++ (if r.2 then "\u0000-" else "\u0000+")
+
+/-- The witness reused for `∃r.y`: the copy kept for `r` when there is one. -/
+def witnessFor (wmap : Std.HashMap IRI Nat) (y : IRI) (r : IRI × Bool) : Option Nat :=
+  match wmap[roleWitnessKey y r]? with
+  | some w => some w
+  | none => wmap[y]?
+
+/-- Oriented roles whose witnesses must not be shared: those whose converse is a sub-role of
+    a role used by an existential or at-least restriction in a left-hand side. A shared
+    witness reached along such a role `r` gets a back-edge `r⁻` that can fire a definition
+    there, and one witness reached along two such roles closes into a cycle. -/
+def backSensitiveRoles (o : Ontology) : Std.HashSet (IRI × Bool) := Id.run do
+  let ori : ObjectProperty → IRI × Bool := fun
+    | .named q => (q, false)
+    | .inverse q => (q, true)
+  let conv := fun (r : IRI × Bool) => (r.1, !r.2)
+  let rec go (acc : Std.HashSet (IRI × Bool)) : ClassExpr → Std.HashSet (IRI × Bool)
+    | .objectSome r f | .objectMin _ r f | .objectExact _ r f => go (acc.insert (ori r)) f
+    | .intersection a b | .union a b => go (go acc a) b
+    | _ => acc
+  let mut lhs : Std.HashSet (IRI × Bool) := {}
+  let mut subE : Array ((IRI × Bool) × (IRI × Bool)) := #[]
+  for ax in o do
+    match ax with
+    | .subClassOf l _ => lhs := go lhs l
+    | .equivalentClasses cs => for c in cs do lhs := go lhs c
+    | .subObjectProperty r s => subE := subE.push (ori r, ori s)
+    | .equivalentObjectProperties rs =>
+      for r in rs do for s in rs do subE := subE.push (ori r, ori s)
+    | .inverseObjectProperties r s =>
+      subE := subE.push (ori r, conv (ori s)) |>.push (ori s, conv (ori r))
+    | .symmetricObjectProperty r => subE := subE.push (ori r, conv (ori r))
+    | _ => pure ()
+  -- Close both orientations: `r ⊑ s` gives `r⁻ ⊑ s⁻`.
+  subE := subE ++ subE.map fun (a, b) => (conv a, conv b)
+  let mut down := lhs
+  let mut changed := true
+  while changed do
+    changed := false
+    for (a, b) in subE do
+      if down.contains b && !down.contains a then
+        down := down.insert a
+        changed := true
+  return down.fold (init := {}) fun acc t => acc.insert (conv t)
+
 /-- Construct a `CBCanonicalModel` from `(o, norm, cert)` using live contexts as domain nodes
     and maximal derived role links closed under the RBox of `o`. -/
-def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert) :
+def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert)
+    (split : Std.HashSet (IRI × Bool) := {}) :
     CBCanonicalModel × Std.HashMap IRI Nat := Id.run do
   let nCtx := cert.contexts.size
   -- Build per-context derived class sets
@@ -2225,28 +2275,9 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert) :
       oldToNew := oldToNew.set! h (some nid)
       newToOld := newToOld.push h
 
-  let numNodes := newToOld.size
-  if numNodes == 0 then
+  let numBase := newToOld.size
+  if numBase == 0 then
     return ({ numNodes := 0, nodeClasses := #[], outAdj := #[], inAdj := #[] }, {})
-
-  -- Populate `nodeClasses`, `clsNodes` (strictly ascending by construction), and singleton witnesses
-  let mut nodeClasses : Array (Std.HashSet IRI) := Array.replicate numNodes {}
-  let mut clsNodes : Std.HashMap IRI (Array Nat) := {}
-  let mut witnessNode : Std.HashMap IRI Nat := {}
-  for nid in [0:numNodes] do
-    let h := newToOld[nid]!
-    let mut clsSet : Std.HashSet IRI := {}
-    for c in ctxDerived[h]! do
-      if let some (.named iri) := norm.table.classes[c]? then
-        if iri != thing && iri != nothing && !clsSet.contains iri then
-          clsSet := clsSet.insert iri
-          clsNodes := clsNodes.alter iri (fun o => some ((o.getD #[]).push nid))
-    nodeClasses := nodeClasses.set! nid clsSet
-    let ctx := cert.contexts[h]!
-    if ctx.size == 1 then
-      if let some (.named iri) := norm.table.classes[ctx[0]!]? then
-        if iri != thing && iri != nothing then
-          witnessNode := witnessNode.insert iri nid
 
   -- Group live links by `(h, r)` for single-step roles and keep only maximal target contexts
   let mut linksByHR : Std.HashMap (Nat × Nat) (Array Nat) := {}
@@ -2261,6 +2292,105 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert) :
             linksByHR := linksByHR.alter (lf.h, lf.r) (fun o => some ((o.getD #[]).push lf.k))
             inParentsByKR := inParentsByKR.alter (lf.k, lf.r) (fun o => some ((o.getD #[]).push lf.h))
         | _ => pure ()
+
+  -- Identify roles constrained by `Functional` / `InverseFunctional` / `objectMax` / `objectExact`
+  -- so the O(|ks|^2) `maximalKs` filter only runs where cardinality requires merging witnesses.
+  let mut cardRoles : Std.HashSet IRI := {}
+  let rec collectCardExpr (e : ClassExpr) (acc : Std.HashSet IRI) : Std.HashSet IRI :=
+    match e with
+    | .objectMax _ r c | .objectExact _ r c =>
+      collectCardExpr c (acc.insert (Profile.objPropIRI r))
+    | .complement c | .objectSome _ c | .objectAll _ c | .objectMin _ _ c =>
+      collectCardExpr c acc
+    | .intersection a b | .union a b => collectCardExpr b (collectCardExpr a acc)
+    | _ => acc
+  for ax in o do
+    match ax with
+    | .functionalObjectProperty r | .inverseFunctionalObjectProperty r =>
+      cardRoles := cardRoles.insert (Profile.objPropIRI r)
+    | .subClassOf a b => cardRoles := collectCardExpr b (collectCardExpr a cardRoles)
+    | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs =>
+      for c in cs do cardRoles := collectCardExpr c cardRoles
+    | _ => pure ()
+
+  -- Chosen links per source context, and the per-role copies of their targets. A link along
+  -- a role in `split` goes to a copy of the target kept for that role, so one shared witness
+  -- is never reached along two roles whose converses can fire a definition there (an
+  -- inverse pair would otherwise close into a cycle no tree model has).
+  let mut chosenByH : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  for ((h, r), ks) in linksByHR.toList do
+    if (oldToNew[h]!).isSome then
+      if let some [op] := norm.table.roles[r]? then
+        let opIri := Profile.objPropIRI op
+        let chosenKs :=
+          if cardRoles.contains opIri && ks.size ≤ 64 then
+            let invR := invRole r
+            let incomingParents := inParentsByKR.getD (h, invR) #[]
+            ks.filter fun k =>
+              !(incomingParents.any fun p =>
+                cert.contexts[k]!.all fun e => (ctxDerived[p]!).contains e) &&
+              !(ks.any fun k' =>
+                k' != k &&
+                (cert.contexts[k]!.all fun e => (ctxDerived[k']!).contains e) &&
+                (!(cert.contexts[k']!.all fun e => (ctxDerived[k]!).contains e) || k < k'))
+          else ks
+        for k in chosenKs do
+          if (oldToNew[k]!).isSome then
+            chosenByH := chosenByH.alter h (fun o => some ((o.getD #[]).push (r, k)))
+  let splitIdx : Std.HashSet Nat := Id.run do
+    let mut out : Std.HashSet Nat := {}
+    if split.isEmpty then return out
+    for r in [0:norm.table.roles.size] do
+      if let some [op] := norm.table.roles[r]? then
+        let key := match op with | .named q => (q, false) | .inverse q => (q, true)
+        if split.contains key then out := out.insert r
+    return out
+  let maxNodes := numBase * 4 + 64
+  let mut origin : Array Nat := newToOld
+  let mut copyOf : Std.HashMap (Nat × Nat) Nat := {}
+  let mut linkEdges : Array (Nat × Nat × Nat) := #[]
+  let mut qi := 0
+  while qi < origin.size do
+    let u := qi
+    qi := qi + 1
+    for (r, k) in chosenByH.getD (origin[u]!) #[] do
+      let shared := (oldToNew[k]!).getD 0
+      let mut v := shared
+      if splitIdx.contains r then
+        if let some c := copyOf[(k, r)]? then
+          v := c
+        else if origin.size < maxNodes then
+          v := origin.size
+          origin := origin.push k
+          copyOf := copyOf.insert (k, r) v
+      linkEdges := linkEdges.push (r, u, v)
+
+  -- Populate `nodeClasses`, `clsNodes` (strictly ascending by construction), and singleton witnesses
+  let numNodes := origin.size
+  let mut nodeClasses : Array (Std.HashSet IRI) := Array.replicate numNodes {}
+  let mut clsNodes : Std.HashMap IRI (Array Nat) := {}
+  let mut witnessNode : Std.HashMap IRI Nat := {}
+  for nid in [0:numNodes] do
+    let h := origin[nid]!
+    let mut clsSet : Std.HashSet IRI := {}
+    for c in ctxDerived[h]! do
+      if let some (.named iri) := norm.table.classes[c]? then
+        if iri != thing && iri != nothing && !clsSet.contains iri then
+          clsSet := clsSet.insert iri
+          clsNodes := clsNodes.alter iri (fun o => some ((o.getD #[]).push nid))
+    nodeClasses := nodeClasses.set! nid clsSet
+    let ctx := cert.contexts[h]!
+    if ctx.size == 1 && nid < numBase then
+      if let some (.named iri) := norm.table.classes[ctx[0]!]? then
+        if iri != thing && iri != nothing then
+          witnessNode := witnessNode.insert iri nid
+
+  for ((k, r), v) in copyOf.toList do
+    let ctx := cert.contexts[k]!
+    if ctx.size == 1 then
+      if let (some (.named iri), some [op]) := (norm.table.classes[ctx[0]!]?, norm.table.roles[r]?) then
+        let key := match op with | .named q => (q, false) | .inverse q => (q, true)
+        witnessNode := witnessNode.insert (roleWitnessKey iri key) v
 
   let mut edgeSet : Std.HashSet (IRI × Nat × Nat) := {}
   let mut outAdj : Array (Std.HashMap IRI (Array Nat)) := Array.replicate numNodes {}
@@ -2284,51 +2414,15 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert) :
       let ai' := if hadIn then activeIn else activeIn.alter p (fun o => some ((o.getD #[]).push v))
       (es', oa', ia', ao', ai')
 
-  -- Identify roles constrained by `Functional` / `InverseFunctional` / `objectMax` / `objectExact`
-  -- so the O(|ks|^2) `maximalKs` filter only runs where cardinality requires merging witnesses.
-  let mut cardRoles : Std.HashSet IRI := {}
-  let rec collectCardExpr (e : ClassExpr) (acc : Std.HashSet IRI) : Std.HashSet IRI :=
-    match e with
-    | .objectMax _ r c | .objectExact _ r c =>
-      collectCardExpr c (acc.insert (Profile.objPropIRI r))
-    | .complement c | .objectSome _ c | .objectAll _ c | .objectMin _ _ c =>
-      collectCardExpr c acc
-    | .intersection a b | .union a b => collectCardExpr b (collectCardExpr a acc)
-    | _ => acc
-  for ax in o do
-    match ax with
-    | .functionalObjectProperty r | .inverseFunctionalObjectProperty r =>
-      cardRoles := cardRoles.insert (Profile.objPropIRI r)
-    | .subClassOf a b => cardRoles := collectCardExpr b (collectCardExpr a cardRoles)
-    | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs =>
-      for c in cs do cardRoles := collectCardExpr c cardRoles
-    | _ => pure ()
-
-  for ((h, r), ks) in linksByHR.toList do
-    if let some u := oldToNew[h]! then
-      if let some [op] := norm.table.roles[r]? then
-        let opIri := Profile.objPropIRI op
-        let chosenKs :=
-          if cardRoles.contains opIri && ks.size ≤ 64 then
-            let invR := invRole r
-            let incomingParents := inParentsByKR.getD (h, invR) #[]
-            ks.filter fun k =>
-              !(incomingParents.any fun p =>
-                cert.contexts[k]!.all fun e => (ctxDerived[p]!).contains e) &&
-              !(ks.any fun k' =>
-                k' != k &&
-                (cert.contexts[k]!.all fun e => (ctxDerived[k']!).contains e) &&
-                (!(cert.contexts[k']!.all fun e => (ctxDerived[k]!).contains e) || k < k'))
-          else ks
-        for k in chosenKs do
-          if let some v := oldToNew[k]! then
-            match op with
-            | .named p =>
-              (edgeSet, outAdj, inAdj, activeOut, activeIn) :=
-                addEdge p u v edgeSet outAdj inAdj activeOut activeIn
-            | .inverse p =>
-              (edgeSet, outAdj, inAdj, activeOut, activeIn) :=
-                addEdge p v u edgeSet outAdj inAdj activeOut activeIn
+  for (r, u, v) in linkEdges do
+    if let some [op] := norm.table.roles[r]? then
+      match op with
+      | .named p =>
+        (edgeSet, outAdj, inAdj, activeOut, activeIn) :=
+          addEdge p u v edgeSet outAdj inAdj activeOut activeIn
+      | .inverse p =>
+        (edgeSet, outAdj, inAdj, activeOut, activeIn) :=
+          addEdge p v u edgeSet outAdj inAdj activeOut activeIn
 
   -- Add self-loops for `SubClassOf(C, ObjectHasSelf r)` / `EquivalentClasses([C, ObjectHasSelf r])`
   for ax in o do
