@@ -80,7 +80,8 @@ private def hashClassExpr : ClassExpr → UInt64
   | .dataMax n r d => mixHash 36 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
   | .dataExact n r d => mixHash 37 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
 
-private local instance : Hashable ClassExpr := ⟨hashClassExpr⟩
+-- The cached hash (a computed field); `hashClassExpr` would rehash every IRI per lookup.
+private local instance : Hashable ClassExpr := ⟨ClassExpr.hashCode⟩
 
 /-! ### 1. Role Paths & Converse Pairs -/
 
