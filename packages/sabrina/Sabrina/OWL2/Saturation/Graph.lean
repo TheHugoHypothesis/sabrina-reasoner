@@ -160,7 +160,7 @@ private def booleanAntecedents (c : CoreTBox p) : Array (Array (Option Nat × Na
     seen := seen.insert i
     match t.nodes.getD i .top with
     | .conj l r =>
-      triggers := (triggers.modify l (·.push (some r, i))).modify r (·.push (some l, i))
+      -- Conjunctions are triggered through `Relevance` (binary, smaller-side walk).
       pending := l :: r :: pending
     | .disj l r =>
       triggers := (triggers.modify l (·.push (none, i))).modify r (·.push (none, i))
@@ -518,9 +518,71 @@ private def nodeData (t : Table) (st : State) (v : Nat) : List Concept :=
   (st.labelList.getD v #[]).toList.filterMap fun j =>
     (t.concepts[j]?).filter isDataConcept
 
+/-- Which new labels can affect a node's predecessors: a label that satisfies no existential,
+    in a problem without functional restrictions, cannot. Built once, outside the loop. -/
+private structure Relevance where
+  witnessedFillers : Std.HashSet Nat
+  anyFunctional : Bool
+  /-- Binary triggers per label: `(other child, conjunction)` for each `.conj` subterm of an
+      inclusion's left-hand side that has this label as a child. -/
+  binary : Array (Array (Nat × Nat))
+  /-- The same triggers keyed by both children, for walking a node's label instead. -/
+  pair : Std.HashMap (Nat × Nat) (Array Nat)
+  /-- Right-hand sides of inclusions whose left-hand side is a conjunction. -/
+  conjTold : Std.HashMap Nat (Array Nat)
+
+/-- Conjunctive left-hand sides are binarized along their interned `.conj` subterms (ELK):
+    when both children of a subterm are labels of a node, the subterm itself is added, which
+    holds exactly when both do. -/
+private def Relevance.build (c : CoreTBox p) (ix : CoreTBox.Index) : Relevance := Id.run do
+  let t := c.table
+  let n := t.nodes.size
+  let mut binary : Array (Array (Nat × Nat)) := Array.replicate n #[]
+  let mut pair : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  let mut conjTold : Std.HashMap Nat (Array Nat) := {}
+  let mut seen : Std.HashSet Nat := {}
+  for (sub, sup) in c.tbox do
+    if (ix.conjuncts.getD sub #[sub]).size > 1 then
+      conjTold := conjTold.alter sub (fun js => some ((js.getD #[]).push sup))
+    -- Every conjunction subterm of a premise, also below disjunctions (as `booleanAntecedents`).
+    let mut stack := [sub]
+    while !stack.isEmpty do
+      let k := stack.head!
+      stack := stack.tail!
+      if seen.contains k then continue
+      seen := seen.insert k
+      match t.nodes.getD k .top with
+      | .conj l r =>
+        binary := binary.modify l (·.push (r, k))
+        if l != r then binary := binary.modify r (·.push (l, k))
+        pair := pair.alter (l, r) (fun js => some ((js.getD #[]).push k))
+        if l != r then pair := pair.alter (r, l) (fun js => some ((js.getD #[]).push k))
+        stack := l :: r :: stack
+      | .disj l r => stack := l :: r :: stack
+      | _ => pure ()
+  return { witnessedFillers := (witnessedRestrictions t).fold (fun acc key _ => acc.insert key.2) {}
+           anyFunctional := t.nodes.any fun nd => match nd with | .max 1 _ _ => true | _ => false
+           binary, pair, conjTold }
+
+/-- Fire what adding label `i` to a node (label set `lab`, listed as `labels`) completes:
+    conjunction subterms, walking the smaller of `i`'s triggers and the node's labels, and the
+    inclusions whose conjunctive left-hand side is `i`. -/
+private def Relevance.fire (rel : Relevance) (lab : Std.HashSet Nat) (labels : Array Nat)
+    (v i : Nat) (adds : Array (Nat × Nat)) : Array (Nat × Nat) := Id.run do
+  let mut adds := adds
+  let bins := rel.binary.getD i #[]
+  if bins.size ≤ labels.size then
+    for (other, k) in bins do
+      if lab.contains other then adds := adds.push (v, k)
+  else
+    for o in labels do
+      for k in rel.pair.getD (i, o) #[] do adds := adds.push (v, k)
+  for j in rel.conjTold.getD i #[] do adds := adds.push (v, j)
+  return adds
+
 /-- Saturate the representative nodes of `seeds` (and every node they reach). -/
 private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
-    (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) : State := Id.run do
+    (rel : Relevance) (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) : State := Id.run do
   let t := c.table
   let nodeAt := fun (i : Nat) => t.nodes.getD i .top
   let initial := ((t.lookup .top).toList ++ (p.chars.reflexive.filterMap fun r =>
@@ -540,6 +602,8 @@ private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Pa
     | _ => ix
   let disjunctions := DisjunctionIndex.build t
   let witnessed := witnessedRestrictions t
+  let witnessedFillers := rel.witnessedFillers
+  let anyFunctional := rel.anyFunctional
   let booleanTriggers := booleanAntecedents c
   let dataAnte := dataAntecedents c ix
   let addWitnessed := fun (adds : Array (Nat × Nat)) (v ρ f : Nat) => Id.run do
@@ -601,17 +665,17 @@ private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Pa
     let mut adds : Array (Nat × Nat) := #[]
     for u in st.nominalWatch.getD v #[] do
       adds := adds.push (u, i)
-    for ρ in st.loops.getD v {} do
+    let isFiller := witnessedFillers.contains i
+    for ρ in (if isFiller then st.loops.getD v {} else {}) do
       adds := addWitnessed adds v ρ i
-    for (ρ, u) in st.inn.getD v #[] do
+    for (ρ, u) in (if isFiller || anyFunctional then st.inn.getD v #[] else #[]) do
       adds := addWitnessed adds u ρ i
       if !(st.functional.getD u #[]).isEmpty then forward := forward.insert u
     -- ⊑ and Boolean antecedent triggers.
     for (other, j) in booleanTriggers.getD i #[] do
       if other.all lab.contains then adds := adds.push (v, j)
     for j in ix.told.getD i #[] do adds := adds.push (v, j)
-    for (others, j) in ix.conjTriggers.getD i #[] do
-      if others.all lab.contains then adds := adds.push (v, j)
+    adds := rel.fire lab (st.labelList.getD v #[]) v i adds
     -- Complementary labels force a clash.
     if let some k := disjunctions.complement.getD i none then
       if lab.contains k then st := { st with clashed := st.clashed.set! v true }
@@ -724,7 +788,7 @@ private def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Pa
   return { st with queue := #[], disjWatch := {}, pathQueue := #[], pathFacts := {} }
 
 def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State :=
-  saturateWithPaths c ix (PathConsequences.build c ix) seeds
+  saturateWithPaths c ix (PathConsequences.build c ix) (Relevance.build c ix) seeds
 
 /-- Merging candidates of `v` for `≤m s.D` (Definition 11): at-least counts and existentials
     along sub-roles of `s` whose filler's node holds `D`. -/
@@ -906,7 +970,7 @@ def run (c : CoreTBox p) (classes : List IRI) : Array (IRI × Option Nat) × Res
   let ix := c.index
   let named := classes.toArray.map fun a => (a, c.table.lookup (.lit a true))
   let paths := PathConsequences.build c ix
-  let st := saturateWithPaths c ix paths (named.filterMap (·.2))
+  let st := saturateWithPaths c ix paths (Relevance.build c ix) (named.filterMap (·.2))
   (named, statusWithPaths c ix paths st)
 
 /-- Individuals as nominal seeds: the nominal concept of each individual, and the initial
@@ -978,7 +1042,7 @@ def runWithABox (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds) :
     | some n, some l => extra := extra.push (n, l)
     | _, _ => missing := true
   let seeds := named.filterMap (·.2) ++ nomIds.filterMap id
-  let st := saturateWithPaths c ix paths seeds extra
+  let st := saturateWithPaths c ix paths (Relevance.build c ix) seeds extra
   let res := statusWithPaths c ix paths st
   let nodeOfInd := fun (a : Sabrina.OWL2.Individual) =>
     (t.lookup (.nom a true)).bind fun i => st.nodeOf[i]?
