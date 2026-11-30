@@ -225,6 +225,54 @@ theorem FloatFormat.contains_finite_iff (f : FloatFormat) (q : Rat) :
   · rintro ⟨b, hb, hc⟩
     exact Bool.or_eq_true_iff.mpr (.inr (List.any_eq_true.mpr ⟨b, hb, (h b).mpr hc⟩))
 
+/-- Every finite value of the format, band by band. A logical enumeration only:
+    callers take it when a witness count exceeds the unit-band family. -/
+def FloatFormat.allFinite (f : FloatFormat) : List FloatVal :=
+  f.bands.flatMap fun b =>
+    (List.range (b.hi - b.lo + 1).toNat).map fun j => .finite (b.value (b.lo + j))
+
+theorem FloatFormat.contains_of_mem_allFinite {f : FloatFormat} {v : FloatVal}
+    (h : v ∈ f.allFinite) : f.contains v := by
+  obtain ⟨b, hb, hv⟩ := List.mem_flatMap.mp h
+  obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hv
+  have hj' := List.mem_range.mp hj
+  exact (f.contains_finite_iff _).mpr ⟨b, hb, b.lo + j, by omega, by omega, rfl⟩
+
+theorem FloatFormat.mem_allFinite_of_contains {f : FloatFormat} {q : Rat}
+    (h : f.contains (.finite q)) : FloatVal.finite q ∈ f.allFinite := by
+  obtain ⟨b, hb, z, hlo, hhi, rfl⟩ := (f.contains_finite_iff q).mp h
+  refine List.mem_flatMap.mpr ⟨b, hb, List.mem_map.mpr ⟨(z - b.lo).toNat, ?_, ?_⟩⟩
+  · exact List.mem_range.mpr (by omega)
+  · have : b.lo + ((z - b.lo).toNat : Int) = z := by omega
+    rw [this]
+
+private theorem unitBand_value (lo hi z : Int) : (FloatBand.mk 0 lo hi).value z = (z : Rat) := by
+  simp [FloatBand.value, FloatBand.unit]
+
+/-- `2^52 + k` lies in the binary64 band of unit one. -/
+theorem binary64_contains_unit (k : Nat) (hk : k < 2 ^ 52) :
+    FloatFormat.binary64.contains (.finite (((2 ^ 52 + k : Nat) : Int) : Rat)) := by
+  rw [FloatFormat.contains_finite_iff]
+  have hmem := FloatFormat.bandAt_mem .binary64 1074 false (by decide)
+  have hband : FloatFormat.bandAt .binary64 1074 false = ⟨0, 2 ^ 52, 2 ^ 53 - 1⟩ := by
+    simp [FloatFormat.bandAt, FloatFormat.minExponent, FloatFormat.precision]
+  rw [hband] at hmem
+  refine ⟨_, hmem, ((2 ^ 52 + k : Nat) : Int), ?_, ?_, unitBand_value _ _ _⟩
+  · show (2 ^ 52 : Int) ≤ _; omega
+  · show _ ≤ (2 ^ 53 - 1 : Int); omega
+
+/-- `2^23 + k` lies in the binary32 band of unit one. -/
+theorem binary32_contains_unit (k : Nat) (hk : k < 2 ^ 23) :
+    FloatFormat.binary32.contains (.finite (((2 ^ 23 + k : Nat) : Int) : Rat)) := by
+  rw [FloatFormat.contains_finite_iff]
+  have hmem := FloatFormat.bandAt_mem .binary32 149 false (by decide)
+  have hband : FloatFormat.bandAt .binary32 149 false = ⟨0, 2 ^ 23, 2 ^ 24 - 1⟩ := by
+    simp [FloatFormat.bandAt, FloatFormat.minExponent, FloatFormat.precision]
+  rw [hband] at hmem
+  refine ⟨_, hmem, ((2 ^ 23 + k : Nat) : Int), ?_, ?_, unitBand_value _ _ _⟩
+  · show (2 ^ 23 : Int) ≤ _; omega
+  · show _ ≤ (2 ^ 24 - 1 : Int); omega
+
 /-- XSD numeric value for order comparisons on non-NaN floats (`-0.0 = +0.0` in order). -/
 def FloatVal.le (a b : FloatVal) : Bool :=
   match a, b with

@@ -1275,6 +1275,40 @@ private def localLabels (p : Problem) (s : Branch) (idx : BranchIndex s) :
     | _ => pure ()
   if items.isEmpty then return none else return some (addManySame items)
 
+/-- Data-domain absorption. `DataPropertyDomain(dp, D)` normalizes to `∃dp.Literal ⊑ D`.
+    A positive data requirement on `dp` already makes `∃dp.Literal` hold, so `D` is added
+    before any data edge exists instead of splitting `¬∃dp.Literal ⊔ D` at every node. -/
+private def dataDomainStep (p : Problem) (s : Branch) : Option (LabelStep p s) := Id.run do
+  let doms := p.tbox.attach.filter fun ⟨q, _⟩ => match q.sub with
+    | .dataSome _ (.datatype t) => t == literalDatatype
+    | _ => false
+  if doms.isEmpty then return none
+  let mut added : Std.HashSet (Nat × Concept) := {}
+  let mut items : List { xc : Nat × Concept // ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
+      p.Models i → s.Realizes i env → holds i (env xc.1) xc.2 } := []
+  for ⟨(x, c), hmem⟩ in s.labels.attach do
+    match c, hmem with
+    | .dataSome dp d, hmem =>
+      for ⟨q, hq⟩ in doms do
+        if hsub : q.sub = .dataSome dp (.datatype literalDatatype) then
+          if !s.known x q.sup && !added.contains (x, q.sup) then
+            added := added.insert (x, q.sup)
+            items := ⟨(x, q.sup), fun i env hm hs => hm.tbox q hq (env x) (by
+              rw [hsub]
+              obtain ⟨y, hy, _⟩ := hs.labels x (.dataSome dp d) hmem
+              exact ⟨y, hy, i.literalDatatypeExt y⟩)⟩ :: items
+    | .dataValue dp l true, hmem =>
+      for ⟨q, hq⟩ in doms do
+        if hsub : q.sub = .dataSome dp (.datatype literalDatatype) then
+          if !s.known x q.sup && !added.contains (x, q.sup) then
+            added := added.insert (x, q.sup)
+            items := ⟨(x, q.sup), fun i env hm hs => hm.tbox q hq (env x) (by
+              rw [hsub]
+              exact ⟨i.literalValue l, hs.labels x (.dataValue dp l true) hmem,
+                i.literalDatatypeExt _⟩)⟩ :: items
+    | _, _ => pure ()
+  if items.isEmpty then return none else return some (addManySame items)
+
 private def deterministicGCI (p : Problem) (st : StaticIndex p) (s : Branch) (idx : BranchIndex s)
     (absorb : Bool := false) :
     Option (LabelStep p s) := Id.run do
@@ -1612,7 +1646,7 @@ private def nextSmall (p : Problem) (s : Branch) (maxNodes : Nat) (deferAbsorbed
     if he : s.edge (r, false) x y then
       some (close fun ⟨_, _, _, hs⟩ => hs.negEdges r x y h (Branch.edge_sound hs he))
     else none) <|>
-  dataClash p s <|> nominalMerge p s <|> keyMerge p s <|> selfSteps p s <|>
+  dataClash p s <|> ((dataDomainStep p s).map Subtype.val) <|> nominalMerge p s <|> keyMerge p s <|> selfSteps p s <|>
   (p.chars.irreflexive.attach.findSome? fun ⟨r, hr⟩ =>
     nodes.findSome? fun x =>
       if he : s.edge (r, false) x x then
@@ -2097,7 +2131,7 @@ private def nextWith (p : Problem) (st : StaticIndex p) (s : Branch) (maxNodes :
         match (if !edgesSat then hierarchy p s idx <|> chains p s idx else none) with
         | some t => .changedEdges t nodeCount
         | none =>
-          match deterministicGCI p st s idx deferAbsorbed with
+          match dataDomainStep p s <|> deterministicGCI p st s idx deferAbsorbed with
           | some step => .sameEdges step eidx idx.labels true nodeCount
           | none =>
             match disjunctions p st s idx with

@@ -36,7 +36,9 @@ def isExactAtomicDataRange : DataRange → Bool
     t == xsd "anyURI" ||
     t == rdf "XMLLiteral" ||
     t == xsd "hexBinary" ||
-    t == xsd "base64Binary"
+    t == xsd "base64Binary" ||
+    t == xsd "double" ||
+    t == xsd "float"
   | .restriction t fs =>
     (integerBounds t).isSome && fs.all isOrderIntFacet
   | .oneOf ls =>
@@ -455,11 +457,13 @@ theorem exactDatatype_supported {t : IRI}
     (h : isExactAtomicDataRange (.datatype t) = true) (hne : t ≠ literalDatatype) :
     supportedDatatype t = true := by
   simp only [isExactAtomicDataRange, Bool.or_eq_true, beq_iff_eq] at h
-  rcases h with (((((((rfl | rfl) | hint) | rfl) | rfl) | rfl) | rfl) | rfl)
+  rcases h with (((((((((rfl | rfl) | hint) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
   · exact (hne rfl).elim
   · decide
   · obtain ⟨b, hb⟩ := Option.isSome_iff_exists.mp hint
     exact integerBounds_supported hb
+  · decide
+  · decide
   · decide
   · decide
   · decide
@@ -841,6 +845,44 @@ private theorem repBytes_inj {k₁ k₂ : Nat} (h : repBytes k₁ = repBytes k�
   have hl := congrArg List.length h
   simpa [repBytes] using hl
 
+/-- Below these witness counts the sampler uses one unit-exponent band of the format.
+    Larger counts take the whole finite value space, so sampling stays complete. -/
+def doubleWitnessCap : Nat := 2 ^ 52
+def floatWitnessCap : Nat := 2 ^ 23
+
+def doubleWitness (k : Nat) : Value := .double (.finite (((2 ^ 52 + k : Nat) : Int) : Rat))
+def floatWitness (k : Nat) : Value := .float (.finite (((2 ^ 23 + k : Nat) : Int) : Rat))
+
+private theorem doubleWitness_inj {k₁ k₂ : Nat} (h : doubleWitness k₁ = doubleWitness k₂) : k₁ = k₂ := by
+  simp only [doubleWitness, Value.double.injEq, FloatVal.finite.injEq] at h
+  have := Rat.intCast_inj.mp h
+  omega
+
+private theorem floatWitness_inj {k₁ k₂ : Nat} (h : floatWitness k₁ = floatWitness k₂) : k₁ = k₂ := by
+  simp only [floatWitness, Value.float.injEq, FloatVal.finite.injEq] at h
+  have := Rat.intCast_inj.mp h
+  omega
+
+private theorem checkValue_doubleWitness {k : Nat} (hk : k < doubleWitnessCap) :
+    checkValue (xsd "double") (doubleWitness k) = true :=
+  (checkValue_iff _ _).mpr ((valueSpace_double_iff _ _).mpr ⟨rfl, binary64_contains_unit k hk⟩)
+
+private theorem checkValue_floatWitness {k : Nat} (hk : k < floatWitnessCap) :
+    checkValue (xsd "float") (floatWitness k) = true :=
+  (checkValue_iff _ _).mpr ((valueSpace_float_iff _ _).mpr ⟨rfl, binary32_contains_unit k hk⟩)
+
+/-- The whole value space of a float format. Only reached when more witnesses are requested
+    than one band holds; `never_extract` keeps the compiler from building it at startup. -/
+@[never_extract, noinline] def allFloatValues (fmt : FloatFormat) (mk : FloatVal → Value) : List Value :=
+  ([FloatVal.negInf, .negZero, .posZero, .posInf, .nan] ++ fmt.allFinite).map mk
+
+private theorem mem_allFloatValues {fmt : FloatFormat} {mk : FloatVal → Value} {f : FloatVal}
+    (hf : fmt.contains f) : mk f ∈ allFloatValues fmt mk := by
+  refine List.mem_map.mpr ⟨f, ?_, rfl⟩
+  cases f with
+  | finite q => exact List.mem_append_right _ (FloatFormat.mem_allFinite_of_contains hf)
+  | _ => simp
+
 def vennCandidates (K : Nat) (pos neg : List DataRange) : List Value :=
   let M := K + (allOneOfValues neg).length
   if pos.any (fun | .oneOf _ => true | _ => false) then
@@ -859,6 +901,12 @@ def vennCandidates (K : Nat) (pos neg : List DataRange) : List Value :=
     (List.range M).map fun k => Value.hexBinary (repBytes k)
   else if pos.any (fun a => a == .datatype (xsd "base64Binary")) then
     (List.range M).map fun k => Value.base64Binary (repBytes k)
+  else if pos.any (fun a => a == .datatype (xsd "double")) then
+    if M < doubleWitnessCap then (List.range M).map doubleWitness
+    else allFloatValues .binary64 .double
+  else if pos.any (fun a => a == .datatype (xsd "float")) then
+    if M < floatWitnessCap then (List.range M).map floatWitness
+    else allFloatValues .binary32 .float
   else
     (List.range M).map ratWitness
 
@@ -952,7 +1000,7 @@ private theorem evalAtom_ratWitness_false {a : DataRange}
     have hne' : t ≠ literalDatatype := fun h => hne (congrArg DataRange.datatype h)
     simp only [isExactAtomicDataRange, Bool.or_eq_true, beq_iff_eq] at ha
     simp only [evalAtom, beq_false_of_ne hne']
-    rcases ha with (((((((rfl | rfl) | hint) | rfl) | rfl) | rfl) | rfl) | rfl)
+    rcases ha with (((((((((rfl | rfl) | hint) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
     · exact (hne' rfl).elim
     · rfl
     · obtain ⟨b, hb⟩ := Option.isSome_iff_exists.mp hint
@@ -963,6 +1011,8 @@ private theorem evalAtom_ratWitness_false {a : DataRange}
         have hden := congrArg Rat.den (Value.number.inj heq)
         rw [ratWitness_den] at hden
         simp at hden
+    · rfl
+    · rfl
     · rfl
     · rfl
     · rfl
@@ -1016,11 +1066,13 @@ private theorem evalAtom_nonOneOf_cases {a : DataRange}
     a = .datatype (xsd "anyURI") ∨
     a = .datatype (rdf "XMLLiteral") ∨
     a = .datatype (xsd "hexBinary") ∨
-    a = .datatype (xsd "base64Binary") := by
+    a = .datatype (xsd "base64Binary") ∨
+    a = .datatype (xsd "double") ∨
+    a = .datatype (xsd "float") := by
   cases a with
   | datatype t =>
     simp only [isExactAtomicDataRange, Bool.or_eq_true, beq_iff_eq] at ha
-    rcases ha with (((((((rfl | rfl) | hint) | rfl) | rfl) | rfl) | rfl) | rfl)
+    rcases ha with (((((((((rfl | rfl) | hint) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
     · exact .inl rfl
     · exact .inr (.inl rfl)
     · obtain ⟨b, hb⟩ := Option.isSome_iff_exists.mp hint
@@ -1029,7 +1081,9 @@ private theorem evalAtom_nonOneOf_cases {a : DataRange}
     · exact .inr (.inr (.inr (.inr (.inl rfl))))
     · exact .inr (.inr (.inr (.inr (.inr (.inl rfl)))))
     · exact .inr (.inr (.inr (.inr (.inr (.inr (.inl rfl))))))
-    · exact .inr (.inr (.inr (.inr (.inr (.inr (.inr rfl))))))
+    · exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl rfl)))))))
+    · exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl rfl))))))))
+    · exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (rfl)))))))))
   | restriction t fs =>
     have his := extractIntAtomBounds_isSome_of_restriction ha
     obtain ⟨b, hb⟩ := Option.isSome_iff_exists.mp his
@@ -1053,7 +1107,7 @@ private theorem evalAtom_integer_iff {a : DataRange}
       cases a <;> simp [oneOfValuesOfAtom]
       rename_i ls; exact (hno ls rfl).elim
     rcases evalAtom_nonOneOf_cases ha hno with
-      rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl
+      rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
     · have hnone : extractIntAtomBounds (.datatype literalDatatype) = none := by decide
       simp [evalAtom, hnone]
     · have hnone : extractIntAtomBounds (.datatype (xsd "boolean")) = none := by decide
@@ -1088,6 +1142,14 @@ private theorem evalAtom_integer_iff {a : DataRange}
     · have hnone : extractIntAtomBounds (.datatype (xsd "base64Binary")) = none := by decide
       have hc : checkValue (xsd "base64Binary") (.integer z) = false := rfl
       have hne : xsd "base64Binary" ≠ literalDatatype := by decide
+      simp [evalAtom, hnoMem, hnone, hc, hne]
+    · have hnone : extractIntAtomBounds (.datatype (xsd "double")) = none := by decide
+      have hc : checkValue (xsd "double") (.integer z) = false := rfl
+      have hne : xsd "double" ≠ literalDatatype := by decide
+      simp [evalAtom, hnoMem, hnone, hc, hne]
+    · have hnone : extractIntAtomBounds (.datatype (xsd "float")) = none := by decide
+      have hc : checkValue (xsd "float") (.integer z) = false := rfl
+      have hne : xsd "float" ≠ literalDatatype := by decide
       simp [evalAtom, hnoMem, hnone, hc, hne]
 
 private theorem evalAtom_neg_integer_iff {a : DataRange}
@@ -1154,6 +1216,23 @@ private theorem infinite_family_ge_K {pos neg : List DataRange} (K : Nat)
   have hlen : xs.length = K + (allOneOfValues neg).length := by simp [xs]
   omega
 
+private theorem bounded_family_ge_K {pos neg : List DataRange} (K : Nat)
+    (mkVal : Nat → Value) (hinj : ∀ {k₁ k₂}, mkVal k₁ = mkVal k₂ → k₁ = k₂)
+    (hsub : ∀ x ∈ (List.range (K + (allOneOfValues neg).length)).map mkVal,
+      x ∈ vennCandidates K pos neg)
+    (heval : ∀ k < K + (allOneOfValues neg).length, mkVal k ∉ allOneOfValues neg →
+      evalPartition pos neg (mkVal k) = true) :
+    K ≤ ((vennCandidates K pos neg).eraseDups.filter (evalPartition pos neg)).length := by
+  let xs := (List.range (K + (allOneOfValues neg).length)).map mkVal
+  have hnd : xs.Nodup := nodup_map_inj hinj List.nodup_range
+  have h1 := filter_pred_length_ge_of_avoid xs (allOneOfValues neg) (evalPartition pos neg) hnd
+    (fun x hx hnb => by
+      obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hx
+      exact heval k (List.mem_range.mp hk) hnb)
+  have h2 := filter_length_le_of_sub_eraseDups xs (vennCandidates K pos neg) (evalPartition pos neg) hnd hsub
+  have hlen : xs.length = K + (allOneOfValues neg).length := by simp [xs]
+  omega
+
 private theorem evalPartition_infinite_sort {pos neg : List DataRange}
     (hpos : ∀ a ∈ pos, isExactAtomicDataRange a = true)
     (hneg : ∀ a ∈ neg, isExactAtomicDataRange a = true)
@@ -1165,13 +1244,14 @@ private theorem evalPartition_infinite_sort {pos neg : List DataRange}
     (hnegEv : ∀ a ∈ neg, evalAtom a v₀ = false)
     (hagree : ∀ t : IRI,
       (t = xsd "boolean" ∨ t = xsd "string" ∨ t = xsd "anyURI" ∨
-       t = rdf "XMLLiteral" ∨ t = xsd "hexBinary" ∨ t = xsd "base64Binary") →
+       t = rdf "XMLLiteral" ∨ t = xsd "hexBinary" ∨ t = xsd "base64Binary" ∨
+       t = xsd "double" ∨ t = xsd "float") →
       checkValue t v = checkValue t v₀) :
     evalPartition pos neg v = true := by
   have hAtomEq (a : DataRange) (ha : isExactAtomicDataRange a = true)
       (hno : ∀ ls, a ≠ .oneOf ls) : evalAtom a v = evalAtom a v₀ := by
     rcases evalAtom_nonOneOf_cases ha hno with
-      rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl
+      rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
     · rfl
     · exact hagree (xsd "boolean") (.inl rfl)
     · have hf1 : evalAtom a v = false := by
@@ -1191,7 +1271,9 @@ private theorem evalPartition_infinite_sort {pos neg : List DataRange}
     · exact hagree (xsd "anyURI") (.inr (.inr (.inl rfl)))
     · exact hagree (rdf "XMLLiteral") (.inr (.inr (.inr (.inl rfl))))
     · exact hagree (xsd "hexBinary") (.inr (.inr (.inr (.inr (.inl rfl)))))
-    · exact hagree (xsd "base64Binary") (.inr (.inr (.inr (.inr (.inr rfl)))))
+    · exact hagree (xsd "base64Binary") (.inr (.inr (.inr (.inr (.inr (.inl rfl))))))
+    · exact hagree (xsd "double") (.inr (.inr (.inr (.inr (.inr (.inr (.inl rfl)))))))
+    · exact hagree (xsd "float") (.inr (.inr (.inr (.inr (.inr (.inr (.inr rfl)))))))
   simp only [evalPartition, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true']
   refine ⟨fun a ha => ?_, fun a ha => ?_⟩
   · rw [hAtomEq a (hpos a ha) (hnoOneOfPos a ha)]
@@ -1263,10 +1345,12 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
     | boolean b =>
       have ha₀Eq : a₀ = .datatype (xsd "boolean") := by
         rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
-          rfl | rfl | ⟨b', hb'⟩ | rfl | rfl | rfl | rfl | rfl
+          rfl | rfl | ⟨b', hb'⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
         · exact (ha₀Ne rfl).elim
         · rfl
         · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb' _).mp ha₀Ev; cases heq
+        · cases ha₀Ev
+        · cases ha₀Ev
         · cases ha₀Ev
         · cases ha₀Ev
         · cases ha₀Ev
@@ -1278,9 +1362,104 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
       refine .inr ?_
       simp only [vennCandidates, hAnyOneFalse, hIntF, hBoolT, Bool.false_eq_true, ↓reduceIte]
       cases b <;> simp
-    | float _ | double _ | dateTime _ | irrational _ =>
+    | double f =>
+      have ⟨ha₀Eq, hf⟩ : a₀ = .datatype (xsd "double") ∧ FloatFormat.binary64.contains f := by
+        rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
+          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+        · exact (ha₀Ne rfl).elim
+        · cases ha₀Ev
+        · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb _).mp ha₀Ev; cases heq
+        · cases ha₀Ev
+        · cases ha₀Ev
+        · cases ha₀Ev
+        · cases ha₀Ev
+        · cases ha₀Ev
+        · have hne : xsd "double" ≠ literalDatatype := by decide
+          simp only [evalAtom, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte] at ha₀Ev
+          exact ⟨rfl, ((valueSpace_double_iff _ _).mp ((checkValue_iff _ _).mp ha₀Ev)).2⟩
+        · cases ha₀Ev
+      have hIntF := hNoIntOfNotNum (fun _ h => by cases h)
+      have hBoolF := hNoDtOfFalse (xsd "boolean") rfl
+      have hStrF := hNoDtOfFalse (xsd "string") rfl
+      have hUriF := hNoDtOfFalse (xsd "anyURI") rfl
+      have hXmlF := hNoDtOfFalse (rdf "XMLLiteral") rfl
+      have hHexF := hNoDtOfFalse (xsd "hexBinary") rfl
+      have hB64F := hNoDtOfFalse (xsd "base64Binary") rfl
+      have hT : pos.any (fun a => a == .datatype (xsd "double")) = true :=
+        List.any_eq_true.mpr ⟨a₀, ha₀Mem, by rw [ha₀Eq]; rfl⟩
+      have hv₀ : checkValue (xsd "double") (.double f) = true :=
+        (checkValue_iff _ _).mpr ((valueSpace_double_iff _ _).mpr ⟨rfl, hf⟩)
+      by_cases hM : K + (allOneOfValues neg).length < doubleWitnessCap
+      · refine .inl (bounded_family_ge_K K doubleWitness doubleWitness_inj
+          (fun x hx => by
+            simp only [vennCandidates, hAnyOneFalse, hIntF, hBoolF, hStrF, hUriF, hXmlF, hHexF, hB64F, hT, hM, Bool.false_eq_true, ↓reduceIte]
+            exact hx)
+          fun k hk hnb => evalPartition_infinite_sort hpos hneg hnoOneOfPos hnolit
+            (fun _ h => by cases h) (fun _ h => by cases h) hnb hposEv hnegEv
+            (fun t ht => by
+              rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+              · rfl
+              · rfl
+              · rfl
+              · rfl
+              · rfl
+              · rfl
+              · rw [checkValue_doubleWitness (Nat.lt_trans hk hM), hv₀]
+              · rfl))
+      · refine .inr ?_
+        simp only [vennCandidates, hAnyOneFalse, hIntF, hBoolF, hStrF, hUriF, hXmlF, hHexF, hB64F, hT, hM, Bool.false_eq_true, ↓reduceIte]
+        exact mem_allFloatValues hf
+    | float f =>
+      have ⟨ha₀Eq, hf⟩ : a₀ = .datatype (xsd "float") ∧ FloatFormat.binary32.contains f := by
+        rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
+          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+        · exact (ha₀Ne rfl).elim
+        · cases ha₀Ev
+        · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb _).mp ha₀Ev; cases heq
+        · cases ha₀Ev
+        · cases ha₀Ev
+        · cases ha₀Ev
+        · cases ha₀Ev
+        · cases ha₀Ev
+        · cases ha₀Ev
+        · have hne : xsd "float" ≠ literalDatatype := by decide
+          simp only [evalAtom, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte] at ha₀Ev
+          exact ⟨rfl, ((valueSpace_float_iff _ _).mp ((checkValue_iff _ _).mp ha₀Ev)).2⟩
+      have hIntF := hNoIntOfNotNum (fun _ h => by cases h)
+      have hBoolF := hNoDtOfFalse (xsd "boolean") rfl
+      have hStrF := hNoDtOfFalse (xsd "string") rfl
+      have hUriF := hNoDtOfFalse (xsd "anyURI") rfl
+      have hXmlF := hNoDtOfFalse (rdf "XMLLiteral") rfl
+      have hHexF := hNoDtOfFalse (xsd "hexBinary") rfl
+      have hB64F := hNoDtOfFalse (xsd "base64Binary") rfl
+      have hDblF := hNoDtOfFalse (xsd "double") rfl
+      have hT : pos.any (fun a => a == .datatype (xsd "float")) = true :=
+        List.any_eq_true.mpr ⟨a₀, ha₀Mem, by rw [ha₀Eq]; rfl⟩
+      have hv₀ : checkValue (xsd "float") (.float f) = true :=
+        (checkValue_iff _ _).mpr ((valueSpace_float_iff _ _).mpr ⟨rfl, hf⟩)
+      by_cases hM : K + (allOneOfValues neg).length < floatWitnessCap
+      · refine .inl (bounded_family_ge_K K floatWitness floatWitness_inj
+          (fun x hx => by
+            simp only [vennCandidates, hAnyOneFalse, hIntF, hBoolF, hStrF, hUriF, hXmlF, hHexF, hB64F, hDblF, hT, hM, Bool.false_eq_true, ↓reduceIte]
+            exact hx)
+          fun k hk hnb => evalPartition_infinite_sort hpos hneg hnoOneOfPos hnolit
+            (fun _ h => by cases h) (fun _ h => by cases h) hnb hposEv hnegEv
+            (fun t ht => by
+              rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+              · rfl
+              · rfl
+              · rfl
+              · rfl
+              · rfl
+              · rfl
+              · rfl
+              · rw [checkValue_floatWitness (Nat.lt_trans hk hM), hv₀]))
+      · refine .inr ?_
+        simp only [vennCandidates, hAnyOneFalse, hIntF, hBoolF, hStrF, hUriF, hXmlF, hHexF, hB64F, hDblF, hT, hM, Bool.false_eq_true, ↓reduceIte]
+        exact mem_allFloatValues hf
+    | dateTime _ | irrational _ =>
       rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
-        rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl
+        rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
       · exact (ha₀Ne rfl).elim
       · cases ha₀Ev
       · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb _).mp ha₀Ev; cases heq
@@ -1289,15 +1468,19 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
       · cases ha₀Ev
       · cases ha₀Ev
       · cases ha₀Ev
+      · cases ha₀Ev
+      · cases ha₀Ev
     | number q =>
       have ⟨b₀, hb₀, hqInt⟩ : ∃ b, extractIntAtomBounds a₀ = some b ∧ q.den = 1 := by
         rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
-          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl
+          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
         · exact (ha₀Ne rfl).elim
         · cases ha₀Ev
         · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb _).mp ha₀Ev
           have hq : q = Rat.ofInt z := Value.number.inj heq
           subst hq; exact ⟨b, hb, rfl⟩
+        · cases ha₀Ev
+        · cases ha₀Ev
         · cases ha₀Ev
         · cases ha₀Ev
         · cases ha₀Ev
@@ -1366,7 +1549,7 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
     | plainLiteral s lang =>
       have ⟨ha₀Eq, hlang⟩ : a₀ = .datatype (xsd "string") ∧ lang = "" := by
         rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
-          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl
+          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
         · exact (ha₀Ne rfl).elim
         · cases ha₀Ev
         · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb _).mp ha₀Ev; cases heq
@@ -1374,6 +1557,8 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
           simp only [evalAtom, beq_false_of_ne hne] at ha₀Ev
           obtain ⟨s', hs'⟩ := (valueSpace_string_iff _).mp ((checkValue_iff _ _).mp ha₀Ev)
           exact ⟨rfl, (Value.plainLiteral.inj hs').2⟩
+        · cases ha₀Ev
+        · cases ha₀Ev
         · cases ha₀Ev
         · cases ha₀Ev
         · cases ha₀Ev
@@ -1390,16 +1575,18 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
           exact hx)
         fun k hnb => evalPartition_infinite_sort hpos hneg hnoOneOfPos hnolit
           (fun _ h => by cases h) (fun _ h => by cases h) hnb hposEv hnegEv
-          (fun t ht => by rcases ht with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl))
+          (fun t ht => by rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> rfl))
     | anyURI s =>
       have ha₀Eq : a₀ = .datatype (xsd "anyURI") := by
         rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
-          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl
+          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
         · exact (ha₀Ne rfl).elim
         · cases ha₀Ev
         · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb _).mp ha₀Ev; cases heq
         · cases ha₀Ev
         · rfl
+        · cases ha₀Ev
+        · cases ha₀Ev
         · cases ha₀Ev
         · cases ha₀Ev
         · cases ha₀Ev
@@ -1415,11 +1602,11 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
           exact hx)
         fun k hnb => evalPartition_infinite_sort hpos hneg hnoOneOfPos hnolit
           (fun _ h => by cases h) (fun _ h => by cases h) hnb hposEv hnegEv
-          (fun t ht => by rcases ht with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl))
+          (fun t ht => by rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> rfl))
     | xmlLiteral s =>
       have ⟨ha₀Eq, hcanonS⟩ : a₀ = .datatype (rdf "XMLLiteral") ∧ checkValue (rdf "XMLLiteral") (.xmlLiteral s) = true := by
         rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
-          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl
+          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
         · exact (ha₀Ne rfl).elim
         · cases ha₀Ev
         · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb _).mp ha₀Ev; cases heq
@@ -1427,6 +1614,8 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
         · cases ha₀Ev
         · have hne : rdf "XMLLiteral" ≠ literalDatatype := by decide
           exact ⟨rfl, by simpa [evalAtom, beq_false_of_ne hne] using ha₀Ev⟩
+        · cases ha₀Ev
+        · cases ha₀Ev
         · cases ha₀Ev
         · cases ha₀Ev
       have hIntF := hNoIntOfNotNum (fun _ h => by cases h)
@@ -1443,7 +1632,7 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
         fun k hnb => evalPartition_infinite_sort hpos hneg hnoOneOfPos hnolit
           (fun _ h => by cases h) (fun _ h => by cases h) hnb hposEv hnegEv
           (fun t ht => by
-            rcases ht with rfl | rfl | rfl | rfl | rfl | rfl
+            rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
             · rfl
             · rfl
             · rfl
@@ -1452,11 +1641,13 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
                   ⟨repStr k, checkCanonicalXMLLiteral_replicate_a k, rfl⟩)
               exact hk.trans hcanonS.symm
             · rfl
+            · rfl
+            · rfl
             · rfl))
     | hexBinary bs =>
       have ha₀Eq : a₀ = .datatype (xsd "hexBinary") := by
         rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
-          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl
+          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
         · exact (ha₀Ne rfl).elim
         · cases ha₀Ev
         · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb _).mp ha₀Ev; cases heq
@@ -1464,6 +1655,8 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
         · cases ha₀Ev
         · cases ha₀Ev
         · rfl
+        · cases ha₀Ev
+        · cases ha₀Ev
         · cases ha₀Ev
       have hIntF := hNoIntOfNotNum (fun _ h => by cases h)
       have hBoolF := hNoDtOfFalse (xsd "boolean") rfl
@@ -1479,11 +1672,11 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
           exact hx)
         fun k hnb => evalPartition_infinite_sort hpos hneg hnoOneOfPos hnolit
           (fun _ h => by cases h) (fun _ h => by cases h) hnb hposEv hnegEv
-          (fun t ht => by rcases ht with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl))
+          (fun t ht => by rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> rfl))
     | base64Binary bs =>
       have ha₀Eq : a₀ = .datatype (xsd "base64Binary") := by
         rcases evalAtom_nonOneOf_cases (hpos a₀ ha₀Mem) (hnoOneOfPos a₀ ha₀Mem) with
-          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl
+          rfl | rfl | ⟨b, hb⟩ | rfl | rfl | rfl | rfl | rfl | rfl | rfl
         · exact (ha₀Ne rfl).elim
         · cases ha₀Ev
         · obtain ⟨z, _, heq⟩ := (extractIntAtomBounds_evalAtom_iff hb _).mp ha₀Ev; cases heq
@@ -1492,6 +1685,8 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
         · cases ha₀Ev
         · cases ha₀Ev
         · rfl
+        · cases ha₀Ev
+        · cases ha₀Ev
       have hIntF := hNoIntOfNotNum (fun _ h => by cases h)
       have hBoolF := hNoDtOfFalse (xsd "boolean") rfl
       have hStrF := hNoDtOfFalse (xsd "string") rfl
@@ -1507,7 +1702,7 @@ private theorem cover_of_evalPartition {K : Nat} {pos neg : List DataRange}
           exact hx)
         fun k hnb => evalPartition_infinite_sort hpos hneg hnoOneOfPos hnolit
           (fun _ h => by cases h) (fun _ h => by cases h) hnb hposEv hnegEv
-          (fun t ht => by rcases ht with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl))
+          (fun t ht => by rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> rfl))
 
 theorem samplePartition_complete_of_lt {K : Nat} {pos neg : List DataRange}
     (hpos : ∀ a ∈ pos, isExactAtomicDataRange a = true)
@@ -1555,10 +1750,14 @@ theorem samplePartition_complete_of_lt {K : Nat} {pos neg : List DataRange}
       any_eq_false_of_forall fun a ha => by rw [hposLit a ha]; decide
     have h8 : pos.any (fun a => a == .datatype (xsd "base64Binary")) = false :=
       any_eq_false_of_forall fun a ha => by rw [hposLit a ha]; decide
+    have h9 : pos.any (fun a => a == .datatype (xsd "double")) = false :=
+      any_eq_false_of_forall fun a ha => by rw [hposLit a ha]; decide
+    have h10 : pos.any (fun a => a == .datatype (xsd "float")) = false :=
+      any_eq_false_of_forall fun a ha => by rw [hposLit a ha]; decide
     have hge : K ≤ (((vennCandidates K pos neg).eraseDups).filter (evalPartition pos neg)).length :=
       infinite_family_ge_K K ratWitness ratWitness_inj
         (fun x hx => by
-          simp only [vennCandidates, h1, h2, h3, h4, h5, h6, h7, h8, Bool.false_eq_true, ↓reduceIte]
+          simp only [vennCandidates, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, Bool.false_eq_true, ↓reduceIte]
           exact hx)
         (fun k hnb => by
           simp only [evalPartition, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true']
