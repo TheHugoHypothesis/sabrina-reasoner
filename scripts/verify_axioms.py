@@ -20,6 +20,7 @@ HEADLINE_MODULES = [
     "Sabrina.OWL2.IO.RDF.Graph",
     "Sabrina.OWL2.IO.RDF.OWLMapping",
     "Sabrina.OWL2.Preprocess.PackedIndex",
+    "Sabrina.OWL2.Preprocess.Interned",
     "Sabrina.OWL2.Tableau.SROIQD.Termination.ExtendedQueryDecision",
     "Sabrina.OWL2.Classification.Hierarchy",
     "Sabrina.OWL2.Saturation.FastEL",

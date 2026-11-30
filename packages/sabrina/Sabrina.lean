@@ -29,3 +29,4 @@ import Sabrina.OWL2.Classification.Justification
 import Sabrina.OWL2.Rules.SWRL
 import Sabrina.OWL2.Rules.SWRLBuiltins
 import Sabrina.OWL2.Rules.SWRLReduction
+import Sabrina.OWL2.Preprocess.Interned

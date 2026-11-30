@@ -18,3 +18,4 @@ import SabrinaTests.FastClassificationTests
 import SabrinaTests.JustificationTests
 import SabrinaTests.RDFAndDatatypeScalingTests
 import SabrinaTests.SWRLTests
+import SabrinaTests.InternedTests
