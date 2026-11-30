@@ -229,6 +229,9 @@ def CheckedCompletionRoot.accept? (m g : CBCanonicalModel) (x : Nat) (numWorkers
     match base? with
     | some hb =>
       if h : checkCBExtension mod m g numWorkers = true then some (ofExtension x hx hb.down h)
+      -- The incremental check assumes adjacency only grows; a repair that merges witnesses
+      -- can remove edges, so such extensions get the full check.
+      else if h : checkCBCanonicalModel mod g numWorkers = true then some (ofChecked g x hx h)
       else none
     | none =>
       if h : checkCBCanonicalModel mod g numWorkers = true then some (ofChecked g x hx h)

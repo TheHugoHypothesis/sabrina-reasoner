@@ -816,6 +816,171 @@ def axIndexValid (axs : Array Axiom) (ix : AxIndex) : Bool :=
         | none => binSearchContains ix.unguarded i
     | none => true) 0 axs.size
 
+/-! ### Incremental adjacency consistency -/
+
+/-- The per-node condition of `checkAdjConsistent`. -/
+def adjNodeOk (m : CBCanonicalModel) (x : Nat) : Bool :=
+  let clsOk := (m.nodeClasses.getD x {}).toList.all fun c =>
+    binSearchContains (m.clsNodes.getD c #[]) x
+  let outOk := (m.outAdj.getD x {}).toList.all fun (r, ys) =>
+    isStrictSortedLt ys m.numNodes &&
+    (ys.isEmpty || binSearchContains (m.roleOutNodes.getD r #[]) x) &&
+    ys.all fun y => binSearchContains (m.inNeighbors r y) x
+  let inOk := (m.inAdj.getD x {}).toList.all fun (r, ys) =>
+    isStrictSortedLt ys m.numNodes &&
+    (ys.isEmpty || binSearchContains (m.roleInNodes.getD r #[]) x) &&
+    ys.all fun y => binSearchContains (m.outNeighbors r y) x
+  clsOk && outOk && inOk
+
+theorem checkAdjConsistent_iff (m : CBCanonicalModel) (w : Nat) :
+    checkAdjConsistent m w = true ↔
+      0 < m.numNodes ∧ m.outAdj.size = m.numNodes ∧ m.inAdj.size = m.numNodes ∧
+      ∀ x, x < m.numNodes → adjNodeOk m x = true := by
+  unfold checkAdjConsistent adjNodeOk
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, allRangePar_iff, gt_iff_lt, and_assoc]
+
+/-- Every element the old array is found in is found in the new one (with the checker's
+    binary search). Equal arrays pass without the scan. -/
+def grows (a b : Array Nat) : Bool :=
+  a == b || a.all fun v => binSearchContains b v
+
+theorem grows_spec {a b : Array Nat} (h : grows a b = true) {v : Nat}
+    (hv : binSearchContains a v = true) : binSearchContains b v = true := by
+  simp only [grows, Bool.or_eq_true, beq_iff_eq, Array.all_eq_true'] at h
+  rcases h with rfl | h
+  · exact hv
+  · exact h v (Array.mem_def.mpr (binSearchContains_mem hv))
+
+/-- Every key's array grows from `a` to `b`. -/
+def indexGrows (a b : Std.HashMap IRI (Array Nat)) : Bool :=
+  a.toList.all fun e => grows e.2 (b.getD e.1 #[])
+
+theorem binSearchContains_empty (v : Nat) : binSearchContains #[] v = false :=
+  Bool.eq_false_iff.mpr fun h => by simpa using binSearchContains_mem h
+
+theorem indexGrows_spec {a b : Std.HashMap IRI (Array Nat)} (h : indexGrows a b = true)
+    (k : IRI) {v : Nat} (hv : binSearchContains (a.getD k #[]) v = true) :
+    binSearchContains (b.getD k #[]) v = true := by
+  simp only [indexGrows, List.all_eq_true] at h
+  cases ha : a[k]? with
+  | some arr =>
+    have hm : (k, arr) ∈ a.toList := Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr ha
+    rw [getD_of_mem_toList hm] at hv
+    exact grows_spec (h _ hm) hv
+  | none =>
+    rw [Std.HashMap.getD_eq_getD_getElem?, ha] at hv
+    simp only [Option.getD_none, binSearchContains_empty] at hv
+    cases hv
+
+theorem isStrictSortedLt_mono {xs : Array Nat} {b b' : Nat} (h : isStrictSortedLt xs b = true)
+    (hb : b ≤ b') : isStrictSortedLt xs b' = true := by
+  unfold isStrictSortedLt at h ⊢
+  rw [allRangeSeq_iff] at h ⊢
+  intro j hj0 hj
+  have := h j hj0 hj
+  cases hx : xs[j]? with
+  | none => rw [hx] at this; cases this
+  | some v =>
+    simp only [hx, Bool.and_eq_true, decide_eq_true_eq] at this ⊢
+    exact ⟨by omega, this.2⟩
+
+theorem isStrictSortedLt_empty (b : Nat) : isStrictSortedLt #[] b = true := by
+  unfold isStrictSortedLt; rw [allRangeSeq_iff]; intro j _ hj; simp at hj
+
+/-- A node's adjacency in `g` grows from `m` (or the node is new). -/
+def adjGrowsAt (m g : CBCanonicalModel) (y : Nat) : Bool :=
+  !decide (y < m.numNodes) ||
+    (indexGrows (m.outAdj.getD y {}) (g.outAdj.getD y {}) &&
+     indexGrows (m.inAdj.getD y {}) (g.inAdj.getD y {}))
+
+/-- Adjacency consistency of an extension `g` of an adjacency-consistent `m`: changed nodes
+    are checked in full; unchanged nodes keep their facts because every index and every
+    changed node's lists only grow. -/
+def adjExtValid (m g : CBCanonicalModel) : Bool :=
+  decide (0 < g.numNodes) && g.outAdj.size == g.numNodes && g.inAdj.size == g.numNodes &&
+  decide (m.numNodes ≤ g.numNodes) &&
+  indexGrows m.clsNodes g.clsNodes && indexGrows m.roleOutNodes g.roleOutNodes &&
+  indexGrows m.roleInNodes g.roleInNodes &&
+  allRangeSeq (fun x => ((decide (x < m.numNodes) && unchangedAt m g x) || adjNodeOk g x) &&
+    adjGrowsAt m g x) 0 g.numNodes
+
+theorem mem_toList_of_getD {a : Std.HashMap IRI (Array Nat)} {r : IRI} {ys : Array Nat}
+    (h : a.getD r #[] = ys) (hne : ys ≠ #[]) : (r, ys) ∈ a.toList := by
+  rw [Std.HashMap.getD_eq_getD_getElem?] at h
+  cases ha : a[r]? with
+  | some arr =>
+    rw [ha] at h
+    simp only [Option.getD_some] at h
+    subst h
+    exact Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr ha
+  | none => rw [ha] at h; exact absurd h.symm hne
+
+theorem checkAdjConsistent_of_ext {w w' : Nat} (hm : checkAdjConsistent m w = true)
+    (h : adjExtValid m g = true) : checkAdjConsistent g w' = true := by
+  rw [checkAdjConsistent_iff] at hm ⊢
+  obtain ⟨_, _, _, hnodes⟩ := hm
+  simp only [adjExtValid, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, allRangeSeq_iff] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨hpos, hout⟩, hin⟩, hle⟩, hcls⟩, hro⟩, hri⟩, hall⟩ := h
+  refine ⟨hpos, hout, hin, fun x hx => ?_⟩
+  have hx' := hall x (Nat.zero_le _) hx
+  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hx'
+  obtain ⟨hcase, _⟩ := hx'
+  rcases hcase with ⟨hxm, hun⟩ | hok
+  case inr => exact hok
+  -- An unchanged node keeps its base facts.
+  have hbase := hnodes x hxm
+  simp only [unchangedAt, withPtrEq, Bool.and_eq_true] at hun
+  obtain ⟨⟨hsc, hso⟩, hsi⟩ := hun
+  -- Neighbour lists of `g` grow from `m` at every old node.
+  have nbrIn : ∀ r y, y < m.numNodes → ∀ v, binSearchContains (m.inNeighbors r y) v = true →
+      binSearchContains (g.inNeighbors r y) v = true := by
+    intro r y hy v hv
+    have := hall y (Nat.zero_le _) (by omega)
+    simp only [Bool.and_eq_true, adjGrowsAt, Bool.or_eq_true, Bool.not_eq_true',
+      decide_eq_false_iff_not, Nat.not_lt] at this
+    rcases this.2 with hge | ⟨_, hgi⟩
+    · omega
+    · exact indexGrows_spec hgi r hv
+  have nbrOut : ∀ r y, y < m.numNodes → ∀ v, binSearchContains (m.outNeighbors r y) v = true →
+      binSearchContains (g.outNeighbors r y) v = true := by
+    intro r y hy v hv
+    have := hall y (Nat.zero_le _) (by omega)
+    simp only [Bool.and_eq_true, adjGrowsAt, Bool.or_eq_true, Bool.not_eq_true',
+      decide_eq_false_iff_not, Nat.not_lt] at this
+    rcases this.2 with hge | ⟨hgo, _⟩
+    · omega
+    · exact indexGrows_spec hgo r hv
+  simp only [adjNodeOk, Bool.and_eq_true, List.all_eq_true] at hbase ⊢
+  obtain ⟨⟨hbc, hbo⟩, hbi⟩ := hbase
+  refine ⟨⟨fun c hc => ?_, fun e he => ?_⟩, fun e he => ?_⟩
+  · have hcm : c ∈ (m.nodeClasses.getD x {}).toList := by
+      have hgc := Std.HashSet.mem_iff_contains.mp (Std.HashSet.mem_toList.mp hc)
+      rw [sameSet_contains hsc c] at hgc
+      exact Std.HashSet.mem_toList.mpr (Std.HashSet.mem_iff_contains.mpr hgc)
+    exact indexGrows_spec hcls c (hbc c hcm)
+  · obtain ⟨r, ys⟩ := e
+    have hgys : (g.outAdj.getD x {}).getD r #[] = ys := getD_of_mem_toList he
+    rw [sameAdj_getD hso r] at hgys
+    by_cases hemp : ys = #[]
+    · subst hemp
+      simp [isStrictSortedLt_empty]
+    · have := hbo (r, ys) (mem_toList_of_getD hgys hemp)
+      simp only [Bool.and_eq_true, Bool.or_eq_true, Array.all_eq_true'] at this ⊢
+      obtain ⟨⟨hs, hr⟩, hys⟩ := this
+      refine ⟨⟨isStrictSortedLt_mono hs hle, hr.imp id (fun h => indexGrows_spec hro r h)⟩,
+        fun y hy => nbrIn r y (lt_of_isStrictSortedLt hs (Array.mem_def.mp hy)) x (hys y hy)⟩
+  · obtain ⟨r, ys⟩ := e
+    have hgys : (g.inAdj.getD x {}).getD r #[] = ys := getD_of_mem_toList he
+    rw [sameAdj_getD hsi r] at hgys
+    by_cases hemp : ys = #[]
+    · subst hemp
+      simp [isStrictSortedLt_empty]
+    · have := hbi (r, ys) (mem_toList_of_getD hgys hemp)
+      simp only [Bool.and_eq_true, Bool.or_eq_true, Array.all_eq_true'] at this ⊢
+      obtain ⟨⟨hs, hr⟩, hys⟩ := this
+      refine ⟨⟨isStrictSortedLt_mono hs hle, hr.imp id (fun h => indexGrows_spec hri r h)⟩,
+        fun y hy => nbrOut r y (lt_of_isStrictSortedLt hs (Array.mem_def.mp hy)) x (hys y hy)⟩
+
 /-! ### The incremental checker -/
 
 /-- Maximum nesting depth over the class axioms of `o`. -/
@@ -838,7 +1003,9 @@ def checkCBExtension (o : Ontology) (m g : CBCanonicalModel) (numWorkers : Nat :
   let d := classDepth o
   let dist := regionDist m g d
   let region := (List.range g.numNodes).filter fun x => decide (dist.getD x 0 ≤ d)
-  checkAdjConsistent g numWorkers && regionValid m g d dist && axIndexValid axs ix &&
+  -- `numWorkers` is kept for the interface; every part is now proportional to the change.
+  let _ := numWorkers
+  adjExtValid m g && regionValid m g d dist && axIndexValid axs ix &&
   allRangeSeq (fun i => match axs[i]? with
     | some ax => match classAxiomExprs? ax with
       | some es => es.all fun e => localExpr e && decide (exprDepth e ≤ d)
@@ -860,7 +1027,8 @@ theorem checkCBExtension_sound {dm : DatatypeMap} {o : Ontology} {w w' : Nat} {i
   simp only [Bool.and_eq_true, List.all_eq_true] at hext
   generalize classDepth o = d at hext
   generalize regionDist m g d = dist at hext
-  obtain ⟨⟨⟨⟨hadjG, hreg⟩, hixv⟩, haxs⟩, hregion⟩ := hext
+  obtain ⟨⟨⟨⟨hadjExt, hreg⟩, hixv⟩, haxs⟩, hregion⟩ := hext
+  have hadjG : checkAdjConsistent g w' = true := checkAdjConsistent_of_ext hadjM hadjExt
   rw [allRangeSeq_iff] at haxs
   unfold axIndexValid at hixv
   rw [allRangeSeq_iff] at hixv
