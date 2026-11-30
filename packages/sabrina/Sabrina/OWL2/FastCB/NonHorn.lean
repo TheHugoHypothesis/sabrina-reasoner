@@ -77,22 +77,26 @@ private theorem atLeast_weaken {α : Type} {P : α → Prop} {m n : Nat} (h : m 
     fun y hy => all y (hs.subset hy)⟩
 
 /-- The deterministic cardinality relation within a fixed oriented role and
-    qualifier. Different roles or qualifiers require separate evidence. -/
+    qualifier: a counting restriction implied by a stronger one on the same role and
+    filler. Different roles or qualifiers require separate evidence. -/
+def countImplies (a b : Concept) : Bool :=
+  match a, b with
+  | .min m r c, .min n s d => r == s && c == d && decide (n ≤ m)
+  | .max m r c, .max n s d => r == s && c == d && decide (m ≤ n)
+  | .dataMin m r c, .dataMin n s d => r == s && c == d && decide (n ≤ m)
+  | .dataMax m r c, .dataMax n s d => r == s && c == d && decide (m ≤ n)
+  | _, _ => false
+
 def implies (a b : Concept) : Bool :=
-  a == b ||
-    match a, b with
-    | .min m r c, .min n s d => r == s && c == d && decide (n ≤ m)
-    | .max m r c, .max n s d => r == s && c == d && decide (m ≤ n)
-    | .dataMin m r c, .dataMin n s d => r == s && c == d && decide (n ≤ m)
-    | .dataMax m r c, .dataMax n s d => r == s && c == d && decide (m ≤ n)
-    | _, _ => false
+  a == b || countImplies a b
 
 theorem implies_sound (i : Interpretation realDatatypeMap) (x : i.Object)
     {a b : Concept} (h : implies a b = true) : holds i x a → holds i x b := by
   rcases Bool.or_eq_true_iff.mp h with he | he
   · rw [beq_iff_eq.mp he]
     exact id
-  · cases a <;> cases b <;> try contradiction
+  · unfold countImplies at he
+    cases a <;> cases b <;> try contradiction
     all_goals
       obtain ⟨pair, bound⟩ := Bool.and_eq_true_iff.mp he
       obtain ⟨role, filler⟩ := Bool.and_eq_true_iff.mp pair
@@ -230,7 +234,337 @@ theorem namedConsequences_sound {o : Ontology} {a b : IRI} {targets : List IRI}
       ((Normalize.normClassExpr_iff_with lowerSmallRanges_real_iff j x _).mp hx)
       (List.mem_filter.mp h).2)
 
+/-! ### Indexed labels (R.4)
+
+`certain` scans the label list with structural comparisons, and saturation calls it for every
+literal of every clause on every pass. `LabelIx` mirrors the labels in a hash set (`hashConcept`
+is a computed field, so hashing is constant time) and keeps, per counting restriction without
+its count, the strongest bound among the labels. `LabelIx.certain` then answers with hash
+lookups, `certain_eq` proves it equal to `certain` on the mirrored labels, and
+`saturate_eq_fast` (`@[csimp]`) runs the indexed saturation in compiled code while every proof
+keeps reasoning about `saturate`. -/
+
+local instance : Hashable Concept := ⟨hashConcept⟩
+local instance : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+
+/-- A counting restriction as `(is at-least, restriction with count 0, count)`. -/
+def countKey : Concept → Option (Bool × Concept × Nat)
+  | .min n r c => some (true, .min 0 r c, n)
+  | .max n r c => some (false, .max 0 r c, n)
+  | .dataMin n r d => some (true, .dataMin 0 r d, n)
+  | .dataMax n r d => some (false, .dataMax 0 r d, n)
+  | _ => none
+
+/-- The bound order: a larger at-least, or a smaller at-most, is stronger. -/
+def stronger (t : Bool) (m n : Nat) : Prop := if t then n ≤ m else m ≤ n
+
+instance (t : Bool) (m n : Nat) : Decidable (stronger t m n) := by
+  unfold stronger; split <;> infer_instance
+
+theorem countImplies_iff (a c : Concept) :
+    countImplies a c = true ↔
+      ∃ t k m n, countKey a = some (t, k, m) ∧ countKey c = some (t, k, n) ∧ stronger t m n := by
+  cases a <;> cases c <;> simp only [countImplies, countKey, stronger, reduceCtorEq, false_and,
+    and_false, exists_false, Bool.false_eq_true, Option.some.injEq, Prod.mk.injEq, Bool.and_eq_true,
+    beq_iff_eq, decide_eq_true_eq, true_and, ↓reduceIte] <;>
+  first
+  | exact Iff.rfl
+  | (constructor
+     · rintro ⟨⟨h1, h2⟩, h3⟩; subst h1; subst h2; exact ⟨_, _, _, _, ⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩, h3⟩
+     · rintro ⟨t, k, m, n, ⟨rfl, rfl, rfl⟩, ⟨h1, h2, rfl⟩, h3⟩
+       simp_all)
+  | simp_all
+
+structure LabelIx where
+  labels : List Concept := []
+  set : Std.HashSet Concept := {}
+  minB : Std.HashMap Concept Nat := {}
+  maxB : Std.HashMap Concept Nat := {}
+
+def LabelIx.bound (ix : LabelIx) (t : Bool) : Std.HashMap Concept Nat :=
+  if t then ix.minB else ix.maxB
+
+/-- The index mirrors `labels`: the set holds exactly the labels, each counting label is
+    dominated by the stored bound for its key, and every stored bound is a label's count. -/
+structure LabelIx.Mirror (ix : LabelIx) : Prop where
+  set : ∀ a, ix.set.contains a = true ↔ a ∈ ix.labels
+  dom : ∀ a ∈ ix.labels, ∀ t k m, countKey a = some (t, k, m) →
+    ∃ m', (ix.bound t)[k]? = some m' ∧ stronger t m' m
+  src : ∀ t k m', (ix.bound t)[k]? = some m' → ∃ a ∈ ix.labels, countKey a = some (t, k, m')
+
+def LabelIx.combine (t : Bool) (m : Nat) : Option Nat → Option Nat
+  | some b => some (if t then max b m else min b m)
+  | none => some m
+
+def LabelIx.push (ix : LabelIx) (a : Concept) : LabelIx :=
+  let ix' := { ix with labels := a :: ix.labels, set := ix.set.insert a }
+  match countKey a with
+  | some (true, k, m) => { ix' with minB := ix.minB.alter k (LabelIx.combine true m) }
+  | some (false, k, m) => { ix' with maxB := ix.maxB.alter k (LabelIx.combine false m) }
+  | none => ix'
+
+theorem LabelIx.mirror_empty : ({} : LabelIx).Mirror :=
+  ⟨fun a => by simp, fun a ha => by simp at ha,
+    fun t k m h => by cases t <;> simp [LabelIx.bound] at h⟩
+
+/-- The bound for `t` after pushing `a`: changed only at `a`'s key and kind. -/
+theorem LabelIx.bound_push (ix : LabelIx) (a : Concept) (t : Bool) (k : Concept) :
+    ((ix.push a).bound t)[k]? =
+      match countKey a with
+      | some (t', k', m) => if t' = t ∧ k' = k then LabelIx.combine t m ((ix.bound t)[k]?)
+        else (ix.bound t)[k]?
+      | none => (ix.bound t)[k]? := by
+  unfold LabelIx.push
+  cases hk : countKey a with
+  | none => simp [LabelIx.bound]
+  | some v =>
+    obtain ⟨t', k', m⟩ := v
+    cases t' <;> cases t <;>
+      simp [LabelIx.bound, Std.HashMap.getElem?_alter, beq_iff_eq] <;>
+      by_cases hkk : k' = k <;> simp [hkk]
+
+theorem LabelIx.labels_push (ix : LabelIx) (a : Concept) : (ix.push a).labels = a :: ix.labels := by
+  unfold LabelIx.push; split <;> rfl
+
+theorem LabelIx.set_push (ix : LabelIx) (a : Concept) : (ix.push a).set = ix.set.insert a := by
+  unfold LabelIx.push; split <;> rfl
+
+theorem stronger_trans {t : Bool} {a b c : Nat} (h1 : stronger t a b) (h2 : stronger t b c) :
+    stronger t a c := by
+  cases t <;> simp [stronger] at * <;> omega
+
+theorem stronger_combine (t : Bool) (b m : Nat) :
+    stronger t (if t then max b m else min b m) b ∧ stronger t (if t then max b m else min b m) m := by
+  cases t <;> simp [stronger] <;> omega
+
+theorem combine_cases (t : Bool) (b m : Nat) :
+    (if t then max b m else min b m) = b ∨ (if t then max b m else min b m) = m := by
+  cases t <;> simp <;> omega
+
+theorem LabelIx.Mirror.push {ix : LabelIx} (h : ix.Mirror) (a : Concept) : (ix.push a).Mirror := by
+  refine ⟨fun c => ?_, fun c hc t k m hck => ?_, fun t k m' hb => ?_⟩
+  · rw [LabelIx.set_push, LabelIx.labels_push, Std.HashSet.contains_insert, Bool.or_eq_true,
+      beq_iff_eq, h.set, List.mem_cons, eq_comm]
+  · rw [LabelIx.labels_push] at hc
+    rw [LabelIx.bound_push]
+    cases ha : countKey a with
+    | none =>
+      rcases List.mem_cons.mp hc with rfl | hc
+      · rw [ha] at hck; cases hck
+      · exact h.dom c hc t k m hck
+    | some v =>
+      obtain ⟨t', k', ma⟩ := v
+      simp only
+      by_cases hkk : t' = t ∧ k' = k
+      · obtain ⟨rfl, rfl⟩ := hkk
+        simp only [and_self, ↓reduceIte]
+        rcases List.mem_cons.mp hc with rfl | hc
+        · rw [ha] at hck
+          cases hck
+          cases hb0 : (ix.bound t')[k']? with
+          | none => exact ⟨m, rfl, by cases t' <;> simp [stronger]⟩
+          | some b => exact ⟨_, rfl, (stronger_combine t' b m).2⟩
+        · obtain ⟨m', hm', hs⟩ := h.dom c hc t' k' m hck
+          rw [hm']
+          exact ⟨_, rfl, stronger_trans (stronger_combine t' m' ma).1 hs⟩
+      · simp only [hkk, ↓reduceIte]
+        rcases List.mem_cons.mp hc with rfl | hc
+        · rw [ha] at hck
+          cases hck
+          exact absurd ⟨rfl, rfl⟩ hkk
+        · exact h.dom c hc t k m hck
+  · rw [LabelIx.bound_push] at hb
+    rw [LabelIx.labels_push]
+    cases ha : countKey a with
+    | none =>
+      rw [ha] at hb
+      obtain ⟨c, hc, hck⟩ := h.src t k m' hb
+      exact ⟨c, List.mem_cons_of_mem _ hc, hck⟩
+    | some v =>
+      obtain ⟨t', k', ma⟩ := v
+      rw [ha] at hb
+      simp only at hb
+      by_cases hkk : t' = t ∧ k' = k
+      · obtain ⟨rfl, rfl⟩ := hkk
+        simp only [and_self, ↓reduceIte] at hb
+        cases hb0 : (ix.bound t')[k']? with
+        | none =>
+          rw [hb0] at hb
+          simp only [LabelIx.combine, Option.some.injEq] at hb
+          subst hb
+          exact ⟨a, List.mem_cons_self .., ha⟩
+        | some b =>
+          rw [hb0] at hb
+          simp only [LabelIx.combine, Option.some.injEq] at hb
+          rcases combine_cases t' b ma with he | he
+          · rw [he] at hb
+            subst hb
+            obtain ⟨c, hc, hck⟩ := h.src t' k' b hb0
+            exact ⟨c, List.mem_cons_of_mem _ hc, hck⟩
+          · rw [he] at hb
+            subst hb
+            exact ⟨a, List.mem_cons_self .., ha⟩
+      · simp only [hkk, ↓reduceIte] at hb
+        obtain ⟨c, hc, hck⟩ := h.src t k m' hb
+        exact ⟨c, List.mem_cons_of_mem _ hc, hck⟩
+
+def LabelIx.certain (ix : LabelIx) (c : Concept) : Bool :=
+  c == .top || ix.set.contains .bottom || ix.set.contains c ||
+    match countKey c with
+    | some (t, k, n) =>
+      match (ix.bound t)[k]? with
+      | some m => decide (stronger t m n)
+      | none => false
+    | none => false
+
+theorem any_or3 {α : Type} (l : List α) (p q r : α → Bool) :
+    l.any (fun a => p a || (q a || r a)) = (l.any p || (l.any q || l.any r)) := by
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
+    simp only [List.any_cons, ih]
+    cases p a <;> cases q a <;> cases r a <;> simp
+
+theorem LabelIx.Mirror.certain_eq {ix : LabelIx} (h : ix.Mirror) (c : Concept) :
+    ix.certain c = NonHorn.certain ix.labels c := by
+  unfold LabelIx.certain NonHorn.certain implies
+  rw [any_or3]
+  have hb : ix.set.contains .bottom = ix.labels.any (· == .bottom) := by
+    apply Bool.eq_iff_iff.mpr
+    rw [h.set, List.any_eq_true]
+    simp
+  have hc : ix.set.contains c = ix.labels.any (· == c) := by
+    apply Bool.eq_iff_iff.mpr
+    rw [h.set, List.any_eq_true]
+    simp
+  have hcount : (match countKey c with
+      | some (t, k, n) =>
+        match (ix.bound t)[k]? with
+        | some m => decide (stronger t m n)
+        | none => false
+      | none => false) = ix.labels.any (fun a => countImplies a c) := by
+    apply Bool.eq_iff_iff.mpr
+    rw [List.any_eq_true]
+    simp only [countImplies_iff]
+    cases hk : countKey c with
+    | none => simp
+    | some v =>
+      obtain ⟨t, k, n⟩ := v
+      simp only
+      constructor
+      · intro hm
+        cases hbd : (ix.bound t)[k]? with
+        | none => rw [hbd] at hm; cases hm
+        | some m =>
+          rw [hbd] at hm
+          obtain ⟨a, ha, hka⟩ := h.src t k m hbd
+          exact ⟨a, ha, t, k, m, n, hka, rfl, of_decide_eq_true hm⟩
+      · rintro ⟨a, ha, t', k', m, n', hka, hck, hs⟩
+        simp only [Option.some.injEq, Prod.mk.injEq] at hck
+        obtain ⟨ht, hkk, hn⟩ := hck
+        subst ht hkk hn
+        obtain ⟨m', hm', hs'⟩ := h.dom a ha t k m hka
+        rw [hm']
+        exact decide_eq_true (stronger_trans hs' hs)
+  rw [hb, hc, hcount]
+  simp only [Bool.or_assoc]
+
+/-! #### Indexed saturation, equal to `saturate` -/
+
+def advanceIx (ix : LabelIx) (cl : Clause) : LabelIx :=
+  if cl.any ix.certain then ix else
+  match cl.filter (fun c => !ix.certain c.dual) with
+  | [] => ix.push .bottom
+  | [c] => ix.push c
+  | _ => ix
+
+theorem advanceIx_spec {ix : LabelIx} (h : ix.Mirror) (cl : Clause) :
+    (advanceIx ix cl).Mirror ∧ (advanceIx ix cl).labels = advance ix.labels cl := by
+  have hc : ix.certain = NonHorn.certain ix.labels := funext h.certain_eq
+  unfold advanceIx advance alternatives possible
+  rw [hc]
+  by_cases hany : cl.any (NonHorn.certain ix.labels) = true
+  · simp only [hany, ↓reduceIte]
+    exact ⟨h, by first | rfl | trivial⟩
+  · simp only [hany, Bool.false_eq_true, ↓reduceIte]
+    generalize List.filter (fun c => !NonHorn.certain ix.labels c.dual) cl = alts
+    rcases alts with _ | ⟨c, _ | ⟨d, rest⟩⟩
+    · exact ⟨h.push _, LabelIx.labels_push _ _⟩
+    · exact ⟨h.push _, LabelIx.labels_push _ _⟩
+    · exact ⟨h, rfl⟩
+
+theorem foldl_advanceIx_spec (program : List Clause) :
+    ∀ {ix : LabelIx}, ix.Mirror →
+      (program.foldl advanceIx ix).Mirror ∧ (program.foldl advanceIx ix).labels =
+        program.foldl advance ix.labels := by
+  induction program with
+  | nil => intro ix h; exact ⟨h, rfl⟩
+  | cons cl rest ih =>
+    intro ix h
+    simp only [List.foldl_cons]
+    obtain ⟨h1, h2⟩ := advanceIx_spec h cl
+    rw [← h2]
+    exact ih h1
+
+def roundsIx (program : List Clause) : Nat → LabelIx → LabelIx
+  | 0, ix => ix
+  | n + 1, ix =>
+    let next := program.foldl advanceIx ix
+    if next.labels.length == ix.labels.length || next.labels.head? == some .bottom then next
+    else roundsIx program n next
+
+theorem roundsIx_spec (program : List Clause) :
+    ∀ (n : Nat) {ix : LabelIx}, ix.Mirror →
+      (roundsIx program n ix).Mirror ∧ (roundsIx program n ix).labels = rounds program n ix.labels := by
+  intro n
+  induction n with
+  | zero => intro ix h; exact ⟨h, rfl⟩
+  | succ n ih =>
+    intro ix h
+    obtain ⟨h1, h2⟩ := foldl_advanceIx_spec program h
+    simp only [roundsIx, rounds]
+    rw [← h2]
+    split
+    · exact ⟨h1, rfl⟩
+    · exact ih h1
+
+def saturateFast (program : List Clause) (seed : Concept) : List Concept :=
+  (roundsIx program ((program.map List.length).sum + 1) (({} : LabelIx).push seed)).labels
+
+@[csimp] theorem saturate_eq_fast : @saturate = @saturateFast := by
+  funext program seed
+  have h0 := LabelIx.mirror_empty.push seed
+  have hl : (({} : LabelIx).push seed).labels = [seed] := LabelIx.labels_push _ _
+  unfold saturate saturateFast
+  rw [(roundsIx_spec program _ h0).2, hl]
+
+/-- Index a label list (in the same order). -/
+def LabelIx.ofList (labels : List Concept) : LabelIx :=
+  labels.foldr (fun a ix => ix.push a) {}
+
+theorem LabelIx.ofList_spec : ∀ (labels : List Concept),
+    (LabelIx.ofList labels).Mirror ∧ (LabelIx.ofList labels).labels = labels := by
+  intro labels
+  induction labels with
+  | nil => exact ⟨LabelIx.mirror_empty, rfl⟩
+  | cons a rest ih =>
+    simp only [LabelIx.ofList, List.foldr_cons] at ih ⊢
+    exact ⟨ih.1.push a, by rw [LabelIx.labels_push, ih.2]⟩
+
+def namedConsequencesFromFast (labels : List Concept) (targets : List IRI) : List IRI :=
+  let ix := LabelIx.ofList labels
+  targets.filter fun b => ix.certain (Normalize.normClassExpr (.named b))
+
+@[csimp] theorem namedConsequencesFrom_eq_fast :
+    @namedConsequencesFrom = @namedConsequencesFromFast := by
+  funext labels targets
+  obtain ⟨hm, hl⟩ := LabelIx.ofList_spec labels
+  unfold namedConsequencesFrom namedConsequencesFromFast
+  simp only [hm.certain_eq, hl]
+
 #print axioms saturate_sound
 #print axioms namedConsequences_sound
+#print axioms saturate_eq_fast
+#print axioms namedConsequencesFrom_eq_fast
 
 end Sabrina.OWL2.FastCB.NonHorn
