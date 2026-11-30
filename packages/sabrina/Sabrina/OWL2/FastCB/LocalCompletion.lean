@@ -363,21 +363,17 @@ def triggerFillers (o : Ontology) : Std.HashSet IRI := Id.run do
     | _ => pure ()
   return out
 
-/-- Fillers to stop reusing after a failed graft, as `(node, filler)` pairs. Start from the
-    classes of the violated axioms at each violating node (and from `seeds`), follow the
-    closure's provenance back through added classes, and keep the fillers of every firing on
-    that chain. A filler that the closure itself added at a forest neighbour is followed to
-    that neighbour. Firings that do not lead to a violated axiom keep their reuse. -/
+/-- Fillers to stop reusing after a failed graft, as `(node, filler)` pairs. At each
+    violating node, start from the classes of the violated axioms, follow the closure's
+    provenance back through the classes it added at that node, and keep the fillers of every
+    firing on that chain. Firings that do not lead to a violated axiom keep their reuse. -/
 def blameFillers (o : Ontology) (g0 g : CBCanonicalModel)
-    (fired : Array (Nat × IRI × List IRI × List IRI)) (bad : Std.HashSet Nat)
-    (seeds : List (Nat × List IRI) := []) (base : Nat := 0) : List (Nat × IRI) := Id.run do
-  let mut byNode : Std.HashMap Nat (Array (IRI × List IRI × List IRI)) := {}
-  for (u, x, ps, fs) in fired do
-    byNode := byNode.alter u (fun o => some ((o.getD #[]).push (x, ps, fs)))
-  let mut work : List (Nat × IRI) := []
-  for (v, cs) in seeds do
-    for c in cs do work := (v, c) :: work
+    (fired : Array (Nat × IRI × List IRI × List IRI)) (bad : Std.HashSet Nat) :
+    List (Nat × IRI) := Id.run do
+  let mut out : List (Nat × IRI) := []
   for u in bad.toList do
+    let orig := g0.nodeClasses.getD u {}
+    let mut work : List IRI := []
     for ax in o do
       let involved : List IRI := match ax with
         | .disjointClasses cs => cs.filterMap fun
@@ -393,27 +389,19 @@ def blameFillers (o : Ontology) (g0 g : CBCanonicalModel)
             (match a with | .named c => [c] | _ => [])
           else []
         | _ => []
-      for c in involved do work := (u, c) :: work
-  let mut seen : Std.HashSet (Nat × IRI) := {}
-  let mut out : List (Nat × IRI) := []
-  while !work.isEmpty do
-    let (u, c) := work.head!
-    work := work.tail!
-    if seen.contains (u, c) then continue
-    seen := seen.insert (u, c)
-    let orig := g0.nodeClasses.getD u {}
-    for (x, parents, fs) in byNode.getD u #[] do
-      if x == c then
-        for y in fs do
-          out := (u, y) :: out
-          -- The filler may hold at a forest neighbour only because the closure added it.
-          for (_, vs) in (g.outAdj.getD u {}).toList do
-            for v in vs do
-              if v ≥ base && (g.nodeClasses.getD v {}).contains y &&
-                  !(g0.nodeClasses.getD v {}).contains y then
-                work := (v, y) :: work
-        for q in parents do
-          if !orig.contains q then work := (u, q) :: work
+      work := involved ++ work
+    let here := fired.filter (·.1 == u)
+    let mut seen : Std.HashSet IRI := {}
+    while !work.isEmpty do
+      let c := work.head!
+      work := work.tail!
+      if seen.contains c then continue
+      seen := seen.insert c
+      for (_, x, parents, fs) in here do
+        if x == c then
+          out := fs.map (u, ·) ++ out
+          for q in parents do
+            if !orig.contains q then work := q :: work
   return out.eraseDups
 
 /-- Grafted (forest) nodes from `base` on where an inclusion, a definition, or a
@@ -516,12 +504,7 @@ private def cachedPairAttempt (mod : Ontology) (m : CBCanonicalModel) (wmap : St
       | none =>
         -- Counterexample-guided: stop reusing the trigger fillers reused at violating nodes.
         let bad := violatingForestNodes mod g m.numNodes
-        -- A root that ends up holding every candidate is blamed for them too: the closure
-        -- added them through a reused witness the tableau did not see.
-        let rootCls := g.nodeClasses.getD root {}
-        let seeds := if !bs.isEmpty && bs.all rootCls.contains then [(root, bs)] else []
-        let bad := seeds.foldl (fun acc (u, _) => acc.insert u) bad
-        let blamed := blameFillers mod g0 g fired bad seeds m.numNodes
+        let blamed := blameFillers mod g0 g fired bad
         let reusedAt : Std.HashSet (Nat × IRI) := reused.foldl (·.insert ·) {}
         let toBan := (blamed.filter fun (u, y) =>
           triggers.contains y && !banned.contains y && reusedAt.contains (u, y)).map (·.2)
