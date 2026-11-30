@@ -445,7 +445,7 @@ private def decideSubWithModel (mod : Ontology) (a b : IRI)
         SROIQD.Termination.decideSROIQDCached? cntX (fun _ _ _ _ => false) fuel) with
     | some none => return settledBy profilePair "exact_budget" (some (true, none))
     | some (some forest) =>
-      let model := forest.foldForest.filter (checkModel cntX)
+      let model := (forest.foldForestData cntX).filter (checkModel cntX)
       return settledBy profilePair "exact_budget" (model.map fun m => (false, some m))
     | none => return none
   if cntX.checkSimple then
@@ -645,7 +645,7 @@ private def cachedSatAttempt (mod : Ontology) (namedClassSet : Std.HashSet IRI) 
   | .unknown => none
 
 private def queryKPSat (idx : LocalityIndex) (o : Ontology) (namedClassSet : Std.HashSet IRI)
-    (baseModel? : Option SROIQDModel) (tctx? : Option TBoxFastCtx) (c : IRI) :
+    (baseModel? : Option SROIQDModel) (tctx? : Option TBoxFastCtx) (c : IRI) (profile : Bool := false) :
     Option (Bool × List (IRI × List IRI)) :=
   match tctx?.bind (fun tctx => tryDecideSubViaTBox tctx c nothing) with
   | some (true, _) => some (true, [])
@@ -656,7 +656,8 @@ private def queryKPSat (idx : LocalityIndex) (o : Ontology) (namedClassSet : Std
     match cachedSatAttempt mod namedClassSet c with
     | some r => some r
     | none =>
-    (decideSubWithModel mod c nothing baseModel?).map fun (isUnsat, m?) =>
+    (decideSubWithModel mod c nothing baseModel?
+        (if profile then some (Lean.toJson (c, nothing)).compress else none)).map fun (isUnsat, m?) =>
       if isUnsat then (true, [])
       else match m? with
         | some m => (false, summarizeModel m sig.cls namedClassSet)
@@ -1079,6 +1080,11 @@ private def traceCandidateOutcomes {α : Type} (cands : List (IRI × IRI)) (st :
       [("pair", Lean.toJson (a, b)), ("status", .str status)]).compress
   dbgTrace (String.intercalate "\n" lines) finish
 
+/-- Smallest left module routed through checked module-model pair tests before exact search.
+    Small modules also stall the exact tableau (ORE 11064: 32–400 axioms), and every
+    graft is accepted only after `checkCBCanonicalModel`, so no size is unsafe. -/
+private def cachedPairMinModule : Nat := 0
+
 private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
     (numWorkers : Nat) (initModel? : Option SROIQDModel) (profilePairs : Bool) : Option ClassHierarchy :=
   let idx := LocalityIndex.build o
@@ -1115,8 +1121,12 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       let st0 := stage "seed-declarations" st0
       let stSeeded := seedKPFromBatchModels o namedClasses namedClassSet numWorkers satOrder initModel? stInit
       let stSeeded := stage "seed-batch-models" stSeeded
-      (sweepKPSatParallel numWorkers
-          (queryKPSat idx o namedClassSet initModel? tctx?) satOrder stSeeded).bind fun st1 =>
+      let satQuery := fun c => queryKPSat idx o namedClassSet initModel? tctx? c profilePairs
+      let satQuery := if !profilePairs then satQuery else fun c =>
+        dbgTrace s!"sabrina-sat-start {c}" fun _ =>
+          let r := satQuery c
+          dbgTrace s!"sabrina-sat-done {c} {match r with | none => "unknown" | some (u, _) => if u then "unsat" else "sat"}" fun _ => r
+      (sweepKPSatParallel numWorkers satQuery satOrder stSeeded).bind fun st1 =>
         let st1 := stage "sat-sweep" st1
         let cands := collectKPCandidates namedClasses st1
         -- Refute residual candidates with checked models of a Horn encoding of `a ⊓ ¬b`
@@ -1130,10 +1140,10 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
           return order.toList.map fun a => (a, (byLhs.getD a #[]).toList)
         let supsOf := fun (c : IRI) => st1.knownSups.getD c {}
         -- Skip pairs that left-module locality already refutes, and only run NegRefute
-        -- on large left-modules (≥ 3000 axioms) where tableau search is expensive.
+        -- on left-modules of at least `cachedPairMinModule` axioms.
         let groups := groups.filterMap fun (a, bs) =>
           let (leftMod, leftSig) := extractBotModuleWithIndex idx o (exprSig (.named a))
-          if leftMod.length < 3000 then none
+          if leftMod.length < cachedPairMinModule then none
           else
             match bs.filter (!refutedByLeftModule st1.satSet leftSig a ·) with
             | [] => none

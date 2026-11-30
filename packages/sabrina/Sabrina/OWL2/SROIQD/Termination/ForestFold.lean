@@ -74,6 +74,29 @@ def foldForest (b : BlockedForest) : Option SROIQDModel := Id.run do
     nominals := nominals
     anons := anons }
 
+/-- `foldForest` with data witnesses. The plain fold has no data edges, so any model that
+    needs `∃d.D` or `≥ n d.D` at a kept node fails `checkModel`. The witnesses come from
+    the same data CSPs the search uses: the joint root CSP and each kept tree node's CSP.
+    The result is still only a candidate for `checkModel`. -/
+def foldForestData (b : BlockedForest) (p : Problem) : Option SROIQDModel := do
+  let m ← b.foldForest
+  let nodes := List.finRange (b.size + 1)
+  let kept := nodes.filter b.foldKeeps
+  let mut index : Std.HashMap Nat Nat := {}
+  let mut next := 0
+  for x in kept do
+    index := index.insert x.val next
+    next := next + 1
+  let world (s : Nat) : Option m.graph.World :=
+    match index[s]? with
+    | some k => if h : k < m.graph.additionalWorlds + 1 then some ⟨k, h⟩ else none
+    | none => none
+  let rootEdges := (solveDataCSP (b.rootDataCSP p)).getD []
+  let treeEdges := kept.flatMap fun x =>
+    if b.isRoot x then [] else (solveDataCSP (b.nodeDataCSP p x)).getD []
+  let dataEdges := (rootEdges ++ treeEdges).filterMap fun (dp, s, v) => (world s).map (dp, ·, v)
+  return { m with dataEdges := dataEdges }
+
 end BlockedForest
 
 /-- Exact decision that also returns a folded candidate model when the problem is
@@ -83,7 +106,7 @@ def decideSROIQDWithCandidate? (p : Problem) : Option (Bool × Option SROIQDMode
   (RoleChains.findRank p.rules p.chains).bind fun rank =>
     if h : p.isSROIQD rank = true then
       match BlockedForest.decideSROIQD h with
-      | .sat leaf => some (true, leaf.forest.foldForest)
+      | .sat leaf => some (true, leaf.forest.foldForestData p)
       | .unsat _ => some (false, none)
     else none
 

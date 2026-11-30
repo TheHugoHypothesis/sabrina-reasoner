@@ -957,16 +957,18 @@ theorem comparePair_iff {b : BlockedForest} {x y : b.Node} :
     node that is unblocked under the assignment so far and matches it pairwise. A
     set-invariant Bloom key filters candidates before the full comparison. -/
 
+-- `1 <<< k` with `k < 63` stays a scalar `Nat`; `2 ^ k` allocates through GMP.
 private def bloomOf (cs : List Concept) : Nat :=
-  cs.foldl (fun acc c => acc ||| 2 ^ (hashConcept c % 64).toNat) 0
+  cs.foldl (fun acc c => acc ||| 1 <<< (hashConcept c % 63).toNat) 0
 
 private theorem testBit_bloomFold (cs : List Concept) (acc i : Nat) :
-    (cs.foldl (fun acc c => acc ||| 2 ^ (hashConcept c % 64).toNat) acc).testBit i = true ↔
-      acc.testBit i = true ∨ ∃ c ∈ cs, (hashConcept c % 64).toNat = i := by
+    (cs.foldl (fun acc c => acc ||| 1 <<< (hashConcept c % 63).toNat) acc).testBit i = true ↔
+      acc.testBit i = true ∨ ∃ c ∈ cs, (hashConcept c % 63).toNat = i := by
   induction cs generalizing acc with
   | nil => simp
   | cons c cs ih =>
-    simp only [List.foldl_cons, ih, Nat.testBit_or, Nat.testBit_two_pow, Bool.or_eq_true,
+    rw [List.foldl_cons, ih]
+    simp only [Nat.testBit_or, Nat.one_shiftLeft, Nat.testBit_two_pow, Bool.or_eq_true,
       decide_eq_true_eq, List.mem_cons]
     constructor
     · rintro ((h | h) | ⟨d, hd, e⟩)

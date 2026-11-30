@@ -46,8 +46,8 @@ This document tracks completed and planned milestones for SABRINA. Every Lean mo
 Known-unclassified ontologies from the 16-worker corpus run and modern additions — none are registered in the manifest (files only, in `modern/`), so they do not inflate the benchmark:
 
 - **`uberon-base.owl`**: 2 pairs never resolved (`UBERON_0000127 ⊑ UBERON_0011775`, `UBERON_0001647 ⊑ UBERON_0001759`); acceptance gate (90 s / 16 workers) still unverified after P1/P2/P3.
-- **`ore_ont_11064.ofn`** (139 KB, 0 rules): stall inside `seedKPFromBatchModels` (seeded canonical-model proposal, stage named after `seed-batch-models`). P3's new wiring never fires here. Bounded checks cap out (exit 124) before `sat-sweep`.
-- **`ore_ont_16738.ofn`** (1.3 MB, 8-worker probe): killed ~4 min, ~1,250% CPU, 2.4 GiB RSS — same exact-tableau stall signature.
+- **`ore_ont_11064.ofn`** (139 KB, 0 rules; Konclude 0.02 s): the stall is in the satisfiability sweep (`sweepKPSatBatched`), not in `seedKPFromBatchModels`; earlier stage markers print when a stage finishes. Two classes, `KISAO_0000283` and `KISAO_0000355`, remain while 15 workers idle. Their queries are not admitted to the SROIQ(D) core because the ontology uses `xsd:double` and the `rdfs:Literal` range that `DataPropertyDomain` normalization introduces. The queries fall through to `WiderData.decideRealOntology?`. See P.
+- **`ore_ont_16738.ofn`** (1.3 MB, ABox with 1,230 class assertions and 208 `SameIndividual`; Konclude 0.12 s): 9 satisfiability queries start and none finish in 10 s. The profile is dominated by the bounded proposer in `SROIQD/Search.lean` (`buildBranchIndexWith`, `buildEdgeIndex`, and 13% `hash_str` on IRI strings), not by the exact tableau. See P.4.
 - **`pato.owl`** (21 MB): hung ≥45 s, killed. **`foodon.owl`** (41 MB): hung ≥90 s, killed. **`envo-base.owl`** (7.3 MB): hung ≥45 s, killed.
 - **`qudt-owl.ttl`** (19 MB): parse-rejected (`UNSUPPORTED`) — literal individual.
 
@@ -55,6 +55,29 @@ Known-unclassified ontologies from the 16-worker corpus run and modern additions
 - **Never run:** `zfa.owl` (7.4 MB) and `zfs.owl` (7.4 MB) — both classify (ZFA/ZFS), but the ZFS copy is byte-identical to ZFA and kept only as-is.
 
 The clean subset (BFO, ZFA/ZFS, cl-base, doid-base, go-basic, hp-base) still classifies. Cell Ontology remains a performance watch: the classification hash matched the frozen baseline, but wall time was 54.64 s with the SWRL preflight and 53.94 s on the unchanged `5bd213d` control, versus 6.49 s on the frozen baseline.
+
+### P. ORE speed recovery: 11064 and 16738 (2026-11-29)
+
+Method: each probe was capped at 10 s and compared with Konclude 0.7.0. Each stall was delta-debugged to a ⊥-module of one class with 1-worker probes of 3 s, and profiled with `perf`. `--profile-pairs` now also traces each satisfiability query (`sabrina-sat-start`/`sabrina-sat-done`), with stage timings under the `(C, owl:Nothing)` key.
+
+**Landed (uncommitted working tree):**
+- *Scalar Bloom keys* (`BlockedForest.lean`): `bloomOf` used `2 ^ (h % 64)`, which allocates through GMP (`lean_nat_pow`). Bit 63 also does not fit in a scalar `Nat`. It now uses `1 <<< (h % 63)`. `bloomOf_congr` was reproved.
+- *Per-step forest compaction* (`SROIQSearch.lean`): every `BlockedForest` field is a closure, and each `addLabel`/`addEdge`/`appendChildren` adds a layer, so lookups between snapshots walked chains as long as the operation history (`onExtended` + `lean_apply_1`, about 65% of exact-search time). `refreshState` now snapshots every step instead of every 8 depths, and `refreshState_eq` still holds.
+- *Edge-indexed clash checks* (`SROIQSearch.lean`): asymmetry (`c6`) and role disjointness (`c7`) scanned all node pairs on every step, O(|pairs|·n²) `edgeBool` calls. They now scan `storedEdges` through `mem_storedEdges`. The 31-axiom KISAO reproducer went from 5.21 s to 0.98 s with 1 worker.
+- *Hash-indexed guard membership* (`SROIQSearch.lean`): a `GuardIndex` (hash rows with an equality proof, like `ExactLabelIndex`) replaces linear `List.contains` on guard lists in `inspectGuardSteps`, `collectForcedGuards`, and the initial-guard pass. `inspectGuardAccept` uses the label index.
+- *Data witnesses in folded models* (`ForestFold.lean`): `foldForest` emitted no data edges, so any open leaf that needed `∃d.D` failed `checkModel`, and no countermodel was harvested. As a result, every residual pair ran its own exact search. `foldForestData` adds witnesses from the root and node data CSPs, and the result still passes through `checkModel`. The 32-axiom reproducer went from 7.01 s to 0.16 s with 1 worker, with 62 of 63 candidate pairs refuted without a query.
+- *Checked module-model pair stage for every module size* (`Runtime.lean`, `cachedPairMinModule`): the `cachedClassCheck`/`cachedMultiCheck`/`cachedPairCheck` stage ran only for left modules of at least 3000 axioms. The KISAO modules have 30–400 axioms, so it never ran.
+- **Validation:** 26 ORE inputs (4 held-out plus 22 others, 16 workers, 10 s cap). Every input both builds finished matches Konclude's closed hierarchy. The two differences are ORE 714 (Konclude cannot parse its SWRL rules) and ORE 8362, which is inconsistent: both builds return the same 25 unsatisfiable classes, and the comparator does not expand that verdict. ORE 714 now finishes in 0.08 s, where the pre-v1.2.5 binary failed in 7.6 s. Repeated runs show no small-file regression above noise except ORE 11003, which is about 20 ms slower (0.09 → 0.11 s). **Still unfinished in 10 s: 11064 and 16738.**
+
+**Plan, in priority order (Konclude-style):**
+1. **Admit opaque infinite datatypes in the SROIQ(D) core (unblocks 11064).** `xsd:double` and `rdfs:Literal`, with no facets, enumerations, or cardinality upper bounds on the property, need no Venn-cell encoding. Add an "unbounded atomic datatype" case to `DataRange.isSROIQD` and the data CSP that picks fresh values, extending `solveDataCSP_none_unsat`/realization, so that `decideSROIQDWithCandidate?` admits these queries instead of `WiderData`. Gate: the 11064 sat sweep finishes, and classification completes in under 1 s with 16 workers.
+2. **Data-domain absorption.** `DataPropertyDomain(d, D)` normalizes to the GCI `∃d.Literal ⊑ D`, which is applied as a disjunction at every node, and the canonical proposer cannot see the data clash. Absorb it into a domain rule (add `D` wherever a `dataSome`/`dataMin`/data edge on `d` or a subproperty appears), as `RoleAbsorption` does for object roles, with an `absorbOntology_append_sat_iff`-style proof. 3-axiom reproducer: `A ⊑ ∃r.B`, `B ⊑ ∃d.xsd:integer`, `DataPropertyDomain(d, D)`; it takes 0.02 s without the domain axiom and more than 10 s with it.
+3. **Intern role-automaton states (L follow-up).** After the guard index, `PathRegex.decEq`, `PathRegex.derivative`, and `hash_str` still take about 20–30% of exact search on the 383-axiom module. Compile each oriented role language once per problem to a DFA with `Nat` states, prove lookup equality with `roleLanguage`, and make `Guard` carry the state id.
+4. **Incremental branch index with interned IRIs in the bounded proposer (unblocks 16738).** `buildBranchIndexWith`/`buildEdgeIndex` rebuild over all ABox individuals on each step, and IRIs are hashed as strings. Maintain the index incrementally per branch and use the integer IRI table already used by FastCB/FastEL.
+5. **Packed forest (J.1 follow-up).** Replace the closure-based `BlockedForest` fields with persistent arrays to remove per-step snapshot cost, and measure the snapshot share first.
+6. **Scheduling.** A sweep batch now waits for its slowest query while other workers idle. Start the pair stage for settled classes, or split the slow queries, when idle time exceeds a threshold.
+
+Gates for each step: Konclude-matching output on the 26-input sample, `lake build`, `scripts/verify_axioms.py`, and the W3C suite. Report 10 s-capped times for 11064 and 16738, plus the 1-worker reproducers.
 
 ### Regression — broken example files after L–O (2026-11-29)
 
