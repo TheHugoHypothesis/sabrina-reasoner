@@ -1,4 +1,5 @@
 import Sabrina.OWL2.FastCB.Canonical
+import Sabrina.OWL2.FastCB.IncrementalCheck
 
 /-! Finite graph saturation for model proposals. The edge relation and shared
 witnesses are fixed. Formula variables are class memberships of private nodes.
@@ -200,6 +201,57 @@ def complete (o : Ontology) (graph : CBCanonicalModel) (base : Nat) (workers : N
     keys := collectAll added keys
     let some labels := solve fs keys (keys.size + 1) initial | return none
     candidate := render graph edges base labels
+  return none
+
+/-- Fresh-node labels on `graph`, built as an extension so untouched storage stays shared. -/
+private def renderExt (graph : CBCanonicalModel) (base : Nat) (labels : Labels) : CBCanonicalModel :=
+  Id.run do
+    let mut nc := graph.nodeClasses
+    for x in [base:nc.size] do
+      nc := nc.set! x {}
+    for ((x, c), b) in labels.toList do
+      if b then nc := nc.modify x (·.insert c)
+    return extendCBModel graph nc #[] 0 (List.range' base (nc.size - base))
+
+/-- An axiom the extension `g` of `m` violates, looked for only where `checkCBExtensionPrep`
+    looks: the non-class axioms, and the class axioms the changed region can trigger.
+    Untrusted: the checker decides. -/
+private def violatedIn {o : Ontology} (prep : ExtPrep o) (m g : CBCanonicalModel) : Option Axiom :=
+  match prep.fullAxioms.find? (fun ax => !checkCBAxiom g ax) with
+  | some ax => some ax
+  | none =>
+    let axs := o.toArray
+    let d := prep.depth
+    let dist := regionDist m g d
+    let region := (List.range g.numNodes).filter fun x => decide (dist.getD x 0 ≤ d)
+    region.findSome? fun x => (relevantAt g prep.ix x).findSome? fun i =>
+      match axs[i]? with
+      | some ax => if (classAxiomExprs? ax).isSome && !nodeOK g ax x then some ax else none
+      | none => none
+
+/-- `complete` for an extension of a checked base `m`: candidates share `m`'s storage and are
+    accepted by the incremental check (`checkCBExtensionPrep`), so each round costs time in
+    proportion to the change instead of the whole graph. -/
+def completeExt {o : Ontology} (prep : ExtPrep o) (m graph : CBCanonicalModel) (base : Nat) :
+    Option { g : CBCanonicalModel // checkCBExtensionPrep prep m g = true } := Id.run do
+  let mut initial : Labels := {}
+  for x in [base:graph.numNodes] do
+    for c in graph.nodeClasses.getD x {} do
+      initial := initial.insert (x, c) true
+  let mut seen : List Axiom := []
+  let mut fs : List Formula := []
+  let mut keys : Std.HashSet Atom := {}
+  let mut candidate := graph
+  for _ in [:o.length + 1] do
+    if h : checkCBExtensionPrep prep m candidate = true then return some ⟨candidate, h⟩
+    let some ax := violatedIn prep m candidate | return none
+    if seen.contains ax then return none
+    let some added := obligations graph base ax | return none
+    seen := ax :: seen
+    fs := added ++ fs
+    keys := collectAll added keys
+    let some labels := solve fs keys (keys.size + 1) initial | return none
+    candidate := renderExt graph base labels
   return none
 
 theorem checkedCounterexample {o : Ontology} {graph : CBCanonicalModel} {base workers : Nat}

@@ -818,21 +818,26 @@ private structure CompletionGroupResult where
 
 private abbrev CompletionGroup := IRI × List IRI × Nat × Sig
 
-private structure ModuleWork where
+private structure ModuleWork (o : Ontology) where
   ontology : Ontology
   groups : List CompletionGroup
-  deriving Inhabited
+  /-- The module's axioms are axioms of `o`, so `o`'s global graph serves it. -/
+  sub : ∀ a ∈ ontology, a ∈ o
+
+private instance : Inhabited (ModuleWork o) := ⟨⟨[], [], fun _ h => nomatch h⟩⟩
 
 /-- Gather all class groups for an exact module, including modules outside the long-lived
     pool. A worker keeps its graph for this task and releases it when the task returns. -/
 private def groupCompletionModules (idx : LocalityIndex) (o : Ontology)
-    (groups : List (IRI × List IRI)) : List ModuleWork := Id.run do
+    (groups : List (IRI × List IRI)) : List (ModuleWork o) := Id.run do
   let modules := mapDynamic (fun ((a, bs), i) =>
     let sig := bs.foldl (fun (s : Sig) b => s.addCls b) (exprSig (.named a))
-    (a, bs, i, extractBotModuleWithIndex idx o sig)) groups.zipIdx
+    let r := extractBotModuleWithIndex idx o sig
+    (a, bs, i, (⟨r.1, (extractBotModuleWithIndex_valid idx o sig).subset⟩ :
+      { mod : Ontology // ∀ x ∈ mod, x ∈ o }), r.2)) groups.zipIdx
   let mut indices : Std.HashMap Nat (List Nat) := {}
-  let mut work : Array ModuleWork := #[]
-  for (a, bs, i, mod, sig) in modules do
+  let mut work : Array (ModuleWork o) := #[]
+  for (a, bs, i, ⟨mod, hsub⟩, sig) in modules do
     let size := mod.length
     let ids := indices.getD size []
     let group := (a, bs, i, sig)
@@ -840,17 +845,26 @@ private def groupCompletionModules (idx : LocalityIndex) (o : Ontology)
     | some id => work := work.modify id fun job => { job with groups := group :: job.groups }
     | none =>
       indices := indices.insert size (work.size :: ids)
-      work := work.push ⟨mod, [group]⟩
+      work := work.push ⟨mod, [group], hsub⟩
   return work.toList
 
-private def runModuleGroups (profile : Bool) (pool : ModuleCompletionPool) (jobs : List ModuleWork)
+/-- Route class completion through one global completion graph (milestone T). -/
+private def useGlobalCompletionGraph : Bool := false
+
+private def runModuleGroups {o : Ontology} (profile : Bool) (pool : ModuleCompletionPool)
+    (jobs : List (ModuleWork o)) (global? : Option (FastCB.CompletionCache o))
     (run : (mod : Ontology) → ModuleCompletion mod → CompletionGroup → CompletionGroupResult) :
     List CompletionGroupResult :=
-  let runJob := fun job : ModuleWork =>
+  let runJob := fun job : ModuleWork o =>
     let mod := job.ontology
     let fromSat := findModuleCompletion mod (pool.modules.getD mod.length [])
     let runGroups := fun _ : Unit =>
       let prep := fromSat.getD ({} : ModuleCompletion mod)
+      -- One global completion graph serves every module (T): no per-module saturation,
+      -- canonical model or full check. The module keeps its own query and check data.
+      let prep := match global? with
+        | some gc => { prep with graph := Thunk.mk fun _ => some (gc.restrict mod job.sub) }
+        | none => prep
       job.groups.reverse.map fun group => (group.2.2.1, run mod prep group)
     if profile then
       dbgTrace s!"sabrina-module-group groups={job.groups.length} from_sat={fromSat.isSome} axioms={mod.length}"
@@ -1615,7 +1629,15 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
         let moduleJobs := groupCompletionModules idx o groups
         let moduleJobs := stage s!"completion-modules {moduleJobs.length}" moduleJobs
         -- A checked model can settle several candidates before the traversal reaches exact search.
-        let stageResults := runModuleGroups profilePairs completionPool moduleJobs
+        -- T: one global completion graph for every module. Sound (`CompletionCache.restrict`),
+        -- but off for now: roots that need the untrusted repair still rebuild the whole graph,
+        -- which makes Uberon's class completion slower than per-module graphs (ROADMAP T).
+        let global? := if useGlobalCompletionGraph && moduleJobs.length ≥ 2 then
+            FastCB.CompletionCache.build o numWorkers else none
+        let global? := if profilePairs then
+            dbgTrace s!"sabrina-global-graph built={global?.isSome} nodes={global?.map (·.model.numNodes)}" fun _ => global?
+          else global?
+        let stageResults := runModuleGroups profilePairs completionPool moduleJobs global?
           (fun mod prep (a, bs, i, sig) => (Id.run do
             let negFallback := fun (bs : List IRI) =>
               if bs.isEmpty then [] else (FastCB.negRefuteBatch o idx supsOf (i + 1) (bs.map (a, ·))).1
@@ -1817,7 +1839,7 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     FastCB.runFastCBWithPartialModel_workers_eq,
     seedDeclarationWitnesses, FastCB.checkCBCanonicalModel_workers_eq,
     seedKPFromBatchModels, checkComponentBatches, mapIndependent_eq,
-    sweepKPSatParallel_eq, verifyKPPairsDeferred_workers_eq]
+    sweepKPSatParallel_eq, verifyKPPairsDeferred_workers_eq, FastCB.CompletionCache.build_workers_eq]
 
 /-- Result of deterministic monotone positive ABox forward chaining:
     every type, object edge, and data value recorded is provably entailed by `o`. -/

@@ -842,18 +842,25 @@ theorem checkAdjConsistent_iff (m : CBCanonicalModel) (w : Nat) :
 /-- Every element the old array is found in is found in the new one (with the checker's
     binary search). Equal arrays pass without the scan. -/
 def grows (a b : Array Nat) : Bool :=
-  a == b || a.all fun v => binSearchContains b v
+  withPtrEq a b (fun _ => a == b || a.all fun v => binSearchContains b v)
+    (fun h => by subst h; simp)
 
 theorem grows_spec {a b : Array Nat} (h : grows a b = true) {v : Nat}
     (hv : binSearchContains a v = true) : binSearchContains b v = true := by
-  simp only [grows, Bool.or_eq_true, beq_iff_eq, Array.all_eq_true'] at h
+  simp only [grows, withPtrEq, Bool.or_eq_true, beq_iff_eq, Array.all_eq_true'] at h
   rcases h with rfl | h
   · exact hv
   · exact h v (Array.mem_def.mpr (binSearchContains_mem hv))
 
 /-- Every key's array grows from `a` to `b`. -/
 def indexGrows (a b : Std.HashMap IRI (Array Nat)) : Bool :=
-  a.toList.all fun e => grows e.2 (b.getD e.1 #[])
+  withPtrEq a b (fun _ => a.toList.all fun e => grows e.2 (b.getD e.1 #[]))
+    (fun h => by
+      subst h
+      simp only [List.all_eq_true]
+      intro e he
+      rw [getD_of_mem_toList he]
+      simp [grows, withPtrEq])
 
 theorem binSearchContains_empty (v : Nat) : binSearchContains #[] v = false :=
   Bool.eq_false_iff.mpr fun h => by simpa using binSearchContains_mem h
@@ -861,7 +868,7 @@ theorem binSearchContains_empty (v : Nat) : binSearchContains #[] v = false :=
 theorem indexGrows_spec {a b : Std.HashMap IRI (Array Nat)} (h : indexGrows a b = true)
     (k : IRI) {v : Nat} (hv : binSearchContains (a.getD k #[]) v = true) :
     binSearchContains (b.getD k #[]) v = true := by
-  simp only [indexGrows, List.all_eq_true] at h
+  simp only [indexGrows, withPtrEq, List.all_eq_true] at h
   cases ha : a[k]? with
   | some arr =>
     have hm : (k, arr) ∈ a.toList := Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr ha
@@ -1098,5 +1105,111 @@ theorem checkCBExtension_sound {dm : DatatypeMap} {o : Ontology} {w w' : Nat} {i
         List.map_congr_left fun e he => eval_local e (h e he).1 d x.val (h e he).2 hst
       rw [← heq] at hokM
       exact (axOK_iff hes _ _ hvG).mp hokM
+
+/-! ### Prepared checks: per-ontology work done once per graph -/
+
+/-- The class-axiom locality condition of `checkCBExtension`, for every axiom position. -/
+def classAxiomsLocal (o : Ontology) (d : Nat) : Bool :=
+  let axs := o.toArray
+  allRangeSeq (fun i => match axs[i]? with
+    | some ax => match classAxiomExprs? ax with
+      | some es => es.all fun e => localExpr e && decide (exprDepth e ≤ d)
+      | none => true
+    | none => true) 0 axs.size
+
+/-- Per-ontology data for `checkCBExtension`, validated once per graph. -/
+structure ExtPrep (o : Ontology) where
+  ix : AxIndex
+  depth : Nat
+  fullAxioms : Array Axiom
+  depthEq : depth = classDepth o
+  ixValid : axIndexValid o.toArray ix = true
+  classLocal : classAxiomsLocal o depth = true
+  fullSpec : ∀ ax ∈ o, classAxiomExprs? ax = none → ax ∈ fullAxioms.toList
+
+def ExtPrep.build (o : Ontology) : Option (ExtPrep o) :=
+  let ix := buildAxIndex o.toArray
+  let full := o.toArray.filter fun ax => (classAxiomExprs? ax).isNone
+  if h1 : axIndexValid o.toArray ix = true then
+    if h2 : classAxiomsLocal o (classDepth o) = true then
+      some { ix, depth := classDepth o, fullAxioms := full, depthEq := rfl, ixValid := h1,
+             classLocal := h2,
+             fullSpec := fun ax hax hnone => by
+               rw [Array.toList_filter, List.mem_filter]
+               exact ⟨by simpa using hax, by simp [hnone]⟩ }
+    else none
+  else none
+
+/-- `checkCBExtension` with the per-ontology parts taken from `prep`: each call costs time in
+    proportion to the change and the non-class axioms. -/
+def checkCBExtensionPrep {o : Ontology} (prep : ExtPrep o) (m g : CBCanonicalModel) : Bool :=
+  let axs := o.toArray
+  let d := prep.depth
+  let dist := regionDist m g d
+  let region := (List.range g.numNodes).filter fun x => decide (dist.getD x 0 ≤ d)
+  adjExtValid m g && regionValid m g d dist && prep.fullAxioms.all (checkCBAxiom g) &&
+  region.all fun x => (relevantAt g prep.ix x).all fun i => match axs[i]? with
+    | some ax => !(classAxiomExprs? ax).isSome || nodeOK g ax x
+    | none => true
+
+theorem checkCBExtension_of_prep {o : Ontology} (prep : ExtPrep o) {w : Nat}
+    (h : checkCBExtensionPrep prep m g = true) : checkCBExtension o m g w prep.ix = true := by
+  have hd := prep.depthEq
+  have hix := prep.ixValid
+  have hloc := prep.classLocal
+  unfold checkCBExtensionPrep at h
+  unfold checkCBExtension
+  rw [← hd]
+  simp only [Bool.and_eq_true] at h ⊢
+  obtain ⟨⟨⟨hadj, hreg⟩, hfull⟩, hregion⟩ := h
+  refine ⟨⟨⟨⟨hadj, hreg⟩, hix⟩, ?_⟩, hregion⟩
+  unfold classAxiomsLocal at hloc
+  rw [allRangeSeq_iff] at hloc ⊢
+  intro i hi0 hi
+  have hl := hloc i hi0 hi
+  cases hget : o.toArray[i]? with
+  | none => rfl
+  | some ax =>
+    rw [hget] at hl
+    cases hes : classAxiomExprs? ax with
+    | some es => simpa [hes] using hl
+    | none =>
+      simp only []
+      have hmem : ax ∈ o := by
+        have := Array.mem_of_getElem? hget
+        simpa using this
+      have hin := prep.fullSpec ax hmem hes
+      simp only [Array.all_eq_true'] at hfull
+      rw [hes]
+      exact hfull ax (Array.mem_def.mpr hin)
+
+theorem checkCBExtensionPrep_sound {dm : DatatypeMap} {o : Ontology} (prep : ExtPrep o) {w : Nat}
+    (hbase : checkCBCanonicalModel o m w = true) (h : checkCBExtensionPrep prep m g = true) :
+    ∃ hne : 0 < g.numNodes, satisfies (g.toInterpretation dm hne) o :=
+  checkCBExtension_sound (w' := 1) hbase (checkCBExtension_of_prep prep h)
+
+/-! ### Checked against an ontology, checked against its modules -/
+
+/-- A model checked against `o` is checked against every `mod` whose axioms are in `o`: one
+    global completion graph serves every locality module. -/
+theorem checkCBCanonicalModel_subset {o mod : Ontology} {m : CBCanonicalModel} {w w' : Nat}
+    (h : checkCBCanonicalModel o m w = true) (hsub : ∀ ax ∈ mod, ax ∈ o) :
+    checkCBCanonicalModel mod m w' = true := by
+  unfold checkCBCanonicalModel at h ⊢
+  simp only [Bool.and_eq_true, allRangePar_iff] at h ⊢
+  obtain ⟨hadj, hax⟩ := h
+  refine ⟨by rw [checkAdjConsistent_workers_eq] at hadj ⊢; exact hadj, fun i hi => ?_⟩
+  have hi' : i < mod.length := by simpa using hi
+  have hget : mod.toArray[i]? = some mod[i] := by
+    rw [Array.getElem?_eq_getElem hi]; rfl
+  rw [hget]
+  have hmem : mod[i] ∈ o := hsub _ (List.getElem_mem hi')
+  obtain ⟨j, hj, hjeq⟩ := List.getElem_of_mem hmem
+  have hj' : j < o.toArray.size := by simpa using hj
+  have := hax j hj'
+  have hgetj : o.toArray[j]? = some o[j] := by
+    rw [Array.getElem?_eq_getElem hj']; rfl
+  rw [hgetj, hjeq] at this
+  exact this
 
 end Sabrina.OWL2.FastCB

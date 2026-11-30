@@ -1,5 +1,6 @@
 import Sabrina.OWL2.FastCB.Canonical
 import Sabrina.OWL2.FastCB.IncrementalCheck
+import Sabrina.OWL2.FastCB.GraphSaturation
 import Sabrina.OWL2.SROIQD.Termination.ForestFold
 import Sabrina.OWL2.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.OWL2.RoleAbsorption
@@ -101,6 +102,64 @@ def RoleClosureIndex.close (idx : RoleClosureIndex) (edges : Array (IRI × Nat �
         added := added + 1
   return out
 
+/-- Close `newEdges` under the role inclusions and binary chains of `idx`, over the graph
+    `base` plus the new edges. Only new edges are hashed; `base`'s sorted adjacency answers
+    membership and neighbour queries, so the cost follows the change, not `base`'s size.
+    Returns the new edges with their consequences. Untrusted: the model checker decides. -/
+def RoleClosureIndex.closeOver (idx : RoleClosureIndex) (base : CBCanonicalModel)
+    (newEdges : Array (IRI × Nat × Nat)) (cap : Nat := 200000) : Array (IRI × Nat × Nat) := Id.run do
+  let orient := fun (r : ObjectProperty) (u v : Nat) =>
+    match r with
+    | .named q => (q, u, v)
+    | .inverse q => (q, v, u)
+  let inBase := fun (e : IRI × Nat × Nat) =>
+    let (q, u, v) := e
+    u < base.numNodes && binSearchContains (base.outNeighbors q u) v
+  let mut set : Std.HashSet (IRI × Nat × Nat) := {}
+  let mut outA : Std.HashMap (IRI × Nat) (Array Nat) := {}
+  let mut inA : Std.HashMap (IRI × Nat) (Array Nat) := {}
+  let mut out : Array (IRI × Nat × Nat) := #[]
+  for e in newEdges do
+    if !set.contains e then
+      set := set.insert e
+      let (q, u, v) := e
+      outA := outA.alter (q, u) (fun o => some ((o.getD #[]).push v))
+      inA := inA.alter (q, v) (fun o => some ((o.getD #[]).push u))
+      out := out.push e
+  let succ := fun (outA inA : Std.HashMap (IRI × Nat) (Array Nat)) (r : ObjectProperty) (u : Nat) => (show Array Nat from
+    match r with
+    | .named q => (if u < base.numNodes then base.outNeighbors q u else #[]) ++ outA.getD (q, u) #[]
+    | .inverse q => (if u < base.numNodes then base.inNeighbors q u else #[]) ++ inA.getD (q, u) #[])
+  let pred := fun (outA inA : Std.HashMap (IRI × Nat) (Array Nat)) (r : ObjectProperty) (u : Nat) => (show Array Nat from
+    match r with
+    | .named q => (if u < base.numNodes then base.inNeighbors q u else #[]) ++ inA.getD (q, u) #[]
+    | .inverse q => (if u < base.numNodes then base.outNeighbors q u else #[]) ++ outA.getD (q, u) #[])
+  let mut queue := out.toList
+  let mut added := 0
+  while !queue.isEmpty && added < cap do
+    let (q, u, v) := queue.head!
+    queue := queue.tail!
+    let mut fresh : Array (IRI × Nat × Nat) := #[]
+    let views : List (ObjectProperty × Nat × Nat) := [(.named q, u, v), (.inverse q, v, u)]
+    for (r, a, b) in views do
+      for (l, t) in idx.inclusions do
+        if l == r then fresh := fresh.push (orient t a b)
+      for (r₁, r₂, t) in idx.chains do
+        if r₁ == r then
+          for c in succ outA inA r₂ b do fresh := fresh.push (orient t a c)
+        if r₂ == r then
+          for z in pred outA inA r₁ a do fresh := fresh.push (orient t z b)
+    for e in fresh do
+      if !set.contains e && !inBase e then
+        set := set.insert e
+        let (q', u', v') := e
+        outA := outA.alter (q', u') (fun o => some ((o.getD #[]).push v'))
+        inA := inA.alter (q', v') (fun o => some ((o.getD #[]).push u'))
+        out := out.push e
+        queue := e :: queue
+        added := added + 1
+  return out
+
 /-- Close edges when a prepared role index is unavailable. -/
 def closeRoleEdges (o : Ontology) (edges : Array (IRI × Nat × Nat)) (start : Nat)
     (cap : Nat := 200000) : Array (IRI × Nat × Nat) :=
@@ -122,7 +181,7 @@ private def graftOpenForestWithIndex (roles : RoleClosureIndex) (m : CBCanonical
       next := next + 1
   let world := fun (x : b.Node) => index[x.val]!
   let mut nc := m.nodeClasses
-  let mut edges := m.edgeList
+  let mut edges : Array (IRI × Nat × Nat) := #[]
   for x in nodes do
     if let some wx := world x then
       let mut cls : Std.HashSet IRI := {}
@@ -150,8 +209,7 @@ private def graftOpenForestWithIndex (roles : RoleClosureIndex) (m : CBCanonical
   for (r, x, y) in b.rootEdges do
     if let (some wx, some wy) := (world x, world y) then
       edges := edges.push (r, wx, wy)
-  let start := m.edgeList.size
-  return (extendCBModel m nc (roles.close edges start) start, (world 0).getD base)
+  return (extendCBModel m nc (roles.closeOver m edges) 0, (world 0).getD base)
 
 def graftOpenForest (o : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap IRI Nat)
     (b : BlockedForest) (skip : Nat → List Concept → Sabrina.ALC.OrientedRole → Concept → Bool) :
@@ -214,8 +272,8 @@ def CheckedCompletionRoot.ofChecked (m : CBCanonicalModel) (x : Nat)
 
 /-- A root of an extension of a checked base, accepted by the incremental checker. -/
 def CheckedCompletionRoot.ofExtension {base g : CBCanonicalModel} (x : Nat)
-    (hx : x < g.numNodes) (hbase : checkCBCanonicalModel mod base w = true)
-    (h : checkCBExtension mod base g workers = true) : CheckedCompletionRoot mod :=
+    (hx : x < g.numNodes) (hbase : checkCBCanonicalModel mod base w = true) {ix : AxIndex}
+    (h : checkCBExtension mod base g workers ix = true) : CheckedCompletionRoot mod :=
   ⟨(g.nodeClasses.getD x {}).toList, ⟨g, x, hx, fun dm => by
     obtain ⟨_, hs⟩ := checkCBExtension_sound (dm := dm) hbase h
     exact hs, rfl⟩⟩
@@ -223,14 +281,26 @@ def CheckedCompletionRoot.ofExtension {base g : CBCanonicalModel} (x : Nat)
 /-- Accept a root of `g`, an extension of `m`: incrementally when `m` is known to be checked
     (`base?`), in full otherwise. -/
 def CheckedCompletionRoot.accept? (m g : CBCanonicalModel) (x : Nat) (numWorkers : Nat)
-    (base? : Option (PLift (checkCBCanonicalModel mod m 1 = true))) :
+    (base? : Option (PLift (checkCBCanonicalModel mod m 1 = true)))
+    (prep? : Option (ExtPrep mod) := none) :
     Option (CheckedCompletionRoot mod) :=
   if hx : x < g.numNodes then
     match base? with
     | some hb =>
-      if h : checkCBExtension mod m g numWorkers = true then some (ofExtension x hx hb.down h)
+      -- With the per-ontology preparation, a check costs time in proportion to the change.
+      let viaPrep : Option (CheckedCompletionRoot mod) := match prep? with
+        | some prep =>
+          if h : checkCBExtensionPrep prep m g = true then
+            some (ofExtension (workers := 1) (ix := prep.ix) x hx hb.down (checkCBExtension_of_prep prep h))
+          else none
+        | none => none
+      if let some root := viaPrep then some root
+      else if h : checkCBExtension mod m g numWorkers = true then some (ofExtension x hx hb.down h)
       -- The incremental check assumes adjacency only grows; a repair that merges witnesses
       -- can remove edges, so such extensions get the full check.
+      -- When adjacency only grew, the incremental check is exact: what it rejects the full
+      -- check rejects too. Only extensions whose repair removed edges need the full check.
+      else if adjExtValid m g then none
       else if h : checkCBCanonicalModel mod g numWorkers = true then some (ofChecked g x hx h)
       else none
     | none =>
@@ -286,12 +356,11 @@ def ForestClosureIndex.build (o : Ontology) (subs : List (IRI × IRI)) : ForestC
 def ForestClosureIndex.close (idx : ForestClosureIndex) (roles : RoleClosureIndex)
     (g : CBCanonicalModel) (wmap : Std.HashMap IRI Nat) (base : Nat) (rounds : Nat := 8) :
     CBCanonicalModel := Id.run do
-  let mut edges := g.edgeList
   let mut cur := g
   for _ in [0:rounds] do
     let mut nc := cur.nodeClasses
     let mut changed := false
-    let start := edges.size
+    let mut edges : Array (IRI × Nat × Nat) := #[]
     for u in [base:cur.numNodes] do
       for (lhs, x) in idx.rules do
         if !(nc[u]!).contains x && evalClassExpr cur u lhs == some true then
@@ -309,8 +378,7 @@ def ForestClosureIndex.close (idx : ForestClosureIndex) (roles : RoleClosureInde
                   | .named q => (q, u, w)
                   | .inverse q => (q, w, u))
     if !changed then break
-    edges := roles.close edges start
-    cur := extendCBModel cur nc edges start (List.range' base (cur.numNodes - base))
+    cur := extendCBModel cur nc (roles.closeOver cur edges) 0 (List.range' base (cur.numNodes - base))
   return cur
 
 /-- Close a graft when prepared inclusion and role indexes are unavailable. -/
@@ -479,7 +547,8 @@ private def cachedPairAttempt (mod : Ontology) (m : CBCanonicalModel) (wmap : St
     (ups : Std.HashMap (IRI × Bool) (Std.HashSet (IRI × Bool)))
     (ix : BackIndex) (roles : Thunk RoleClosureIndex) (forest : Thunk ForestClosureIndex)
     (fuel : Nat) (countMax : Bool)
-    (base? : Option (PLift (checkCBCanonicalModel mod m 1 = true))) :
+    (base? : Option (PLift (checkCBCanonicalModel mod m 1 = true)))
+    (prep? : Option (ExtPrep mod) := none) :
     CachedPairOutcome mod := Id.run do
   let skip := cachedSkip m wmap trans ups ix minDepth countMax
   match decideSROIQDCached? cnt skip fuel with
@@ -493,15 +562,22 @@ private def cachedPairAttempt (mod : Ontology) (m : CBCanonicalModel) (wmap : St
       let avoids := bs.isEmpty || bs.any (!rootCls.contains ·)
       -- With a checked base, only the region that sees the graft is rechecked.
       if rootCls.contains a && avoids then
-        CheckedCompletionRoot.accept? m g root numWorkers base?
+        CheckedCompletionRoot.accept? m g root numWorkers base? prep?
       else none
     match accept g with
     | some cls => return .refuted cls
     | none =>
       -- The graft can miss what the cached nodes imply back at the forest nodes. One pass
       -- of the untrusted repair supplies those; the checker still decides.
-      let (g', _) := repairCBCanonicalModel mod subs g wmap
-      match accept g' with
+      -- Repair only the fresh nodes against the checked base when possible: a global
+      -- repair rebuilds the whole graph.
+      let local? := match prep? with
+        | some prep => (GraphSaturation.completeExt prep m g m.numNodes).bind (accept ·.val)
+        | none => none
+      match local? with
+      | some cls => return .refuted cls
+      | none =>
+      match accept (repairCBCanonicalModel mod subs g wmap).1 with
       | some cls => return .refuted cls
       | none => return .unknown
   | none => return .unknown
@@ -513,7 +589,8 @@ def CachedQueryIndex.check (prep : CachedQueryIndex mod) (m : CBCanonicalModel) 
     (fuel : Nat) (countMax : Bool := true)
     (forest : Thunk ForestClosureIndex := Thunk.mk fun _ => ForestClosureIndex.build mod subs)
     (back : Thunk (Option BackIndex) := Thunk.mk fun _ => prep.back m wmap)
-    (base? : Option (PLift (checkCBCanonicalModel mod m 1 = true)) := none) :
+    (base? : Option (PLift (checkCBCanonicalModel mod m 1 = true)) := none)
+    (prep? : Option (ExtPrep mod) := none) :
     CachedPairOutcome mod := Id.run do
   let some (defs, p) := prep.normalized.get
     | return .unknown
@@ -531,7 +608,7 @@ def CachedQueryIndex.check (prep : CachedQueryIndex mod) (m : CBCanonicalModel) 
   let trans := prep.transitive.get
   let some ix := back.get | return .unknown
   for d in depths do
-    match cachedPairAttempt mod m wmap subs a bs numWorkers d cnt trans ups ix prep.roles forest fuel countMax base? with
+    match cachedPairAttempt mod m wmap subs a bs numWorkers d cnt trans ups ix prep.roles forest fuel countMax base? prep? with
     | .unknown => pure ()
     | out => return out
   return .unknown

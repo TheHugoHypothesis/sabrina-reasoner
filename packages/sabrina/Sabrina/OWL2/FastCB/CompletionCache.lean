@@ -52,12 +52,14 @@ structure CompletionCache (mod : Ontology) where
   backIndex : Thunk (Option BackIndex) := Thunk.mk fun _ => queryIndex.back model witnesses
   forestIndex : Thunk ForestClosureIndex := Thunk.mk fun _ => ForestClosureIndex.build mod subs
   told : Thunk (Std.HashMap IRI (Array ClassExpr)) := Thunk.mk fun _ => toldOf mod
+  /-- Per-ontology data for incremental checks, validated once. -/
+  extPrep : Thunk (Option (ExtPrep mod)) := Thunk.mk fun _ => ExtPrep.build mod
 
 namespace CompletionCache
 
 /-- Saturate `mod`, build the per-role completion graph, repair it if needed, and keep it only
     when the model checker accepts it. -/
-def build (mod : Ontology) : Option (CompletionCache mod) :=
+def build (mod : Ontology) (workers : Nat := 1) : Option (CompletionCache mod) :=
   let norm := extractHornSHIQ mod
   let nC := norm.table.classes.size
   let cert := saturateHornSHI norm (max 4096 (nC * 2)) 10 (max 32768 (nC * 16))
@@ -66,7 +68,23 @@ def build (mod : Ontology) : Option (CompletionCache mod) :=
   let (m0, w0) := buildCBCanonicalModel mod norm cert (backSensitiveRoles mod)
   let (m, w) := if mod.all (checkCBAxiom m0) then (m0, w0)
     else repairCBCanonicalModel mod subs m0 w0
-  if h : checkCBCanonicalModel mod m 1 = true then some { model := m, witnesses := w, subs, checked := h } else none
+  if h : checkCBCanonicalModel mod m workers = true then
+    some { model := m, witnesses := w, subs,
+           checked := (checkCBCanonicalModel_workers_eq mod m workers) ▸ h }
+  else none
+
+/-- The result does not depend on the number of checking workers. -/
+theorem build_workers_eq (mod : Ontology) (workers : Nat) : build mod workers = build mod 1 := by
+  unfold build
+  simp only [checkCBCanonicalModel_workers_eq]
+
+/-- The global completion graph of `o` as the cache of a module `mod ⊆ o`: the same model and
+    witnesses, its check transported (`checkCBCanonicalModel_subset`), and the module's own
+    query, closure and incremental-check data built lazily. -/
+def restrict {o : Ontology} (c : CompletionCache o) (mod : Ontology) (hsub : ∀ ax ∈ mod, ax ∈ o) :
+    CompletionCache mod :=
+  { model := c.model, witnesses := c.witnesses, subs := c.subs,
+    checked := checkCBCanonicalModel_subset c.checked hsub }
 
 variable {mod : Ontology}
 
@@ -77,20 +95,20 @@ def witness (c : CompletionCache mod) (y : IRI) (r : IRI × Bool) : Option Nat :
 /-- The cached tableau on `a` alone (`cachedClassCheck`). -/
 def classCheck (c : CompletionCache mod) (a : IRI) (fuel : Nat := 400) : CachedPairOutcome mod :=
   c.queryIndex.check c.model c.witnesses c.subs a [] 1 [0] fuel (forest := c.forestIndex) (back := c.backIndex)
-    (base? := some ⟨c.checked⟩)
+    (base? := some ⟨c.checked⟩) (prep? := c.extPrep.get)
 
 /-- The cached tableau on `a ⊓ ¬b₁ ⊓ … ⊓ ¬bₙ` (`cachedMultiCheck`). -/
 def multiCheck (c : CompletionCache mod) (a : IRI) (bs : List IRI) (fuel : Nat := 400) :
     CachedPairOutcome mod :=
   if bs.length < 2 then .unknown
   else c.queryIndex.check c.model c.witnesses c.subs a bs 1 [0] fuel (forest := c.forestIndex) (back := c.backIndex)
-    (base? := some ⟨c.checked⟩)
+    (base? := some ⟨c.checked⟩) (prep? := c.extPrep.get)
 
 /-- The cached tableau on `a ⊓ ¬b` (`cachedPairCheck`). -/
 def pairCheck (c : CompletionCache mod) (a b : IRI) (fuel : Nat := 400)
     (countMax : Bool := true) : CachedPairOutcome mod :=
   c.queryIndex.check c.model c.witnesses c.subs a [b] 1 [0] fuel countMax c.forestIndex c.backIndex
-    (some ⟨c.checked⟩)
+    (some ⟨c.checked⟩) c.extPrep.get
 
 private partial def conjuncts : ClassExpr → List ClassExpr
   | .intersection l r => conjuncts l ++ conjuncts r
@@ -115,9 +133,11 @@ private structure Ext where
 private def Ext.clone (e : Ext) (m : CBCanonicalModel) (w : Nat) : Ext × Nat := Id.run do
   let v := e.nc.size
   let mut edges := e.edges
-  for (q, x, y) in m.edgeList do
-    if x == w then edges := edges.push (q, v, if y == w then v else y)
-    else if y == w then edges := edges.push (q, x, v)
+  for (q, ys) in (m.outAdj.getD w {}).toList do
+    for y in ys do edges := edges.push (q, v, if y == w then v else y)
+  for (q, xs) in (m.inAdj.getD w {}).toList do
+    for x in xs do
+      if x != w then edges := edges.push (q, x, v)
   return ({ nc := e.nc.push (m.nodeClasses.getD w {}), edges }, v)
 
 /-- Merge `a`'s pseudo-model into the cache: a fresh node with `a`, its saturated
@@ -134,7 +154,7 @@ private def mergeNode (c : CompletionCache mod) (a : IRI)
     if p == a then cls := cls.insert q
   for label in labels do
     if let .lit name true := label then cls := cls.insert name
-  let mut e : Ext := { nc := m.nodeClasses.push cls, edges := m.edgeList }
+  let mut e : Ext := { nc := m.nodeClasses.push cls, edges := #[] }
   let mut required : Std.HashMap (IRI × Bool × IRI) Nat := {}
   for z in cls.toList do
     for rhs in told.getD z #[] do
@@ -163,8 +183,7 @@ private def mergeNode (c : CompletionCache mod) (a : IRI)
   return some (e, x)
 
 private def closeExtension (c : CompletionCache mod) (e : Ext) : CBCanonicalModel :=
-  let start := c.model.edgeList.size
-  extendCBModel c.model e.nc (c.queryIndex.roles.get.close e.edges start) start
+  extendCBModel c.model e.nc (c.queryIndex.roles.get.closeOver c.model e.edges) 0
 
 /-- Replay the deterministic class seed and role closure for all checks of this class.
     The plain seed preserves the premises of the qualified at-most proposal. -/
@@ -196,11 +215,19 @@ private def accept (c : CompletionCache mod) (g0 : CBCanonicalModel) (x : Nat) (
     let cls := g.nodeClasses.getD x {}
     if cls.contains a && (bs.isEmpty || bs.any (!cls.contains ·)) then
       -- Only the region of the cache that sees the extension is rechecked.
-      CheckedCompletionRoot.accept? c.model g x numWorkers (some ⟨c.checked⟩)
+      CheckedCompletionRoot.accept? c.model g x numWorkers (some ⟨c.checked⟩) c.extPrep.get
     else none
   match ok g with
   | some root => some root
-  | none => ok (repairCBCanonicalModel mod c.subs g c.witnesses).1
+  | none =>
+    -- Local repair of the fresh nodes against the checked cache; a global repair rebuilds
+    -- the whole graph.
+    match c.extPrep.get with
+    | some prep =>
+      match (GraphSaturation.completeExt prep c.model g c.model.numNodes).bind (ok ·.val) with
+      | some root => some root
+      | none => ok (repairCBCanonicalModel mod c.subs g c.witnesses).1
+    | none => ok (repairCBCanonicalModel mod c.subs g c.witnesses).1
 
 /-- Pseudo-model merging. The checked root refutes every candidate it lacks. -/
 def ClassCompletion.mergeRefute {c : CompletionCache mod} {a : IRI}
@@ -213,11 +240,22 @@ def ClassCompletion.mergeRefute {c : CompletionCache mod} {a : IRI}
 def ClassCompletion.saturatedModel {c : CompletionCache mod} {a : IRI}
     (seed : ClassCompletion c a) (workers : Nat := 1) : Option (CheckedCompletionRoot mod) := do
   let (g, x) ← seed.withLabels.get
-  let m ← GraphSaturation.complete mod g c.model.numNodes workers
-  if hx : x < m.val.numNodes then
-    if m.val.hasCls a x then some (CheckedCompletionRoot.ofChecked m.val x hx m.property)
+  match c.extPrep.get with
+  | some prep =>
+    -- Incremental: each round is checked against the cache in proportion to the change.
+    let m ← GraphSaturation.completeExt prep c.model g c.model.numNodes
+    if hx : x < m.val.numNodes then
+      if m.val.hasCls a x then
+        some (CheckedCompletionRoot.ofExtension (workers := 1) (ix := prep.ix) x hx c.checked
+          (checkCBExtension_of_prep prep m.property))
+      else none
     else none
-  else none
+  | none =>
+    let m ← GraphSaturation.complete mod g c.model.numNodes workers
+    if hx : x < m.val.numNodes then
+      if m.val.hasCls a x then some (CheckedCompletionRoot.ofChecked m.val x hx m.property)
+      else none
+    else none
 
 /-- Qualified at-most restrictions `≤n r.Y` (from `≤n` or `=n`) in the definition of `b`. -/
 private def definedAtMost (b : IRI) : List (Nat × ObjectProperty × IRI) :=
