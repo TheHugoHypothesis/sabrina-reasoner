@@ -115,11 +115,13 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
     With `-o`, write `class<TAB>status<TAB>subsumers` lines for comparison with a reference
     classification. -/
 private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 := do
+  let tStart ← IO.monoMsNow
   let docText ← try
       IO.FS.readFile (System.FilePath.mk inPath)
     catch e =>
       IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
       return 2
+  let tRead ← IO.monoMsNow
   let closure ← match Sabrina.OWL2.RDF.OWLMapping.resolveImportClosureAuto docText cfg.extraLib cfg.strictOwl2DL with
     | .ok r => pure r
     | .error err =>
@@ -181,6 +183,7 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
       lines := lines.push s!"{a}\t{st}\t{" ".intercalate (subs.toList.mergeSort (· ≤ ·))}"
   if let some outP := cfg.outputPath then
     IO.FS.writeFile (System.FilePath.mk outP) ("\n".intercalate lines.toList ++ "\n")
+  let t5 ← IO.monoMsNow
   IO.println (Json.mkObj [
     ("format", toJson "sabrina-saturation-report-v1"),
     ("classes", toJson named.size), ("non_critical", toJson nonCritical),
@@ -192,8 +195,10 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
     ("completeness_blocked_by", toJson blockers),
     ("inconsistent", toJson aboxStatus.inconsistent), ("individuals", toJson abox.individuals.size),
     ("critical_individuals_by_reason", toJson (aboxStatus.criticalReasons.map fun (k, m) => s!"{k}:{m}")),
+    ("ms_read", toJson (tRead - tStart)), ("ms_parse", toJson (t0 - tRead)),
     ("ms_normalize", toJson (t1 - t0)), ("ms_intern", toJson (t2 - t1)),
     ("ms_saturate", toJson (t3 - t2)), ("ms_certify", toJson (t4 - t3)),
+    ("ms_write", toJson (t5 - t4)), ("ms_total", toJson (t5 - tStart)),
     ("scoped_witnesses", toJson res.state.scopedNodes.size),
     ("direct_critical_by_reason", toJson res.reasons),
     ("open_disjunction_shapes", toJson (Id.run do
