@@ -39,4 +39,47 @@ private def roleOf (ρ : Sabrina.ALC.OrientedRole) : Nat := (core.table.roles.fi
 #guard ix.superRoles[roleOf ("urn:t:r", true)]!.contains (roleOf ("urn:t:s", true))
 #guard !(ix.superRoles[roleOf s]!.contains (roleOf r))
 
+/-! ### Chains, role characteristics, and ABox interning (V3.1) -/
+
+private def indA : Sabrina.OWL2.Individual := .named "urn:t:a"
+private def indB : Sabrina.OWL2.Individual := .named "urn:t:b"
+private def tRole : Sabrina.ALC.OrientedRole := ("urn:t:t", false)
+private def lit1 : Sabrina.OWL2.Literal := ⟨"1", "http://www.w3.org/2001/XMLSchema#integer"⟩
+
+private def pRich : Problem :=
+  { tbox := [⟨A, B⟩]
+    rules := [(r, s)]
+    chains := [⟨[r, s], "urn:t:t"⟩]
+    chars := { reflexive := ["urn:t:r"], irreflexive := ["urn:t:s"],
+               asymmetric := ["urn:t:t"], disjoint := [(r, tRole)] }
+    classAssertions := [(indA, A)]
+    objAssertions := [("urn:t:r", indA, indB)]
+    negObjAssertions := [("urn:t:t", indB, indA)]
+    sameInds := [(indA, indB)]
+    diffInds := [(indB, indA)]
+    dataAssertions := [("urn:t:dp", indA, lit1)]
+    negDataAssertions := [("urn:t:dp", indB, lit1)] }
+
+private def coreRich := CoreTBox.build pRich
+
+#guard coreRich.chains.size == 1
+#guard coreRich.chains[0]!.body.size == 2
+#guard coreRich.reflexive.size == 1
+#guard coreRich.irreflexive.size == 1
+#guard coreRich.asymmetric.size == 1
+#guard coreRich.disjoint.size == 1
+#guard coreRich.classAssertions.size == 1
+#guard coreRich.objAssertions.size == 1
+#guard coreRich.negObjAssertions.size == 1
+#guard coreRich.sameInds.size == 1
+#guard coreRich.diffInds.size == 1
+#guard coreRich.dataAssertions.size == 1
+#guard coreRich.negDataAssertions.size == 1
+#guard coreRich.table.roles[coreRich.chains[0]!.head]? == some tRole
+#guard coreRich.table.roles[coreRich.reflexive[0]!]? == some r
+#guard coreRich.table.concepts[coreRich.classAssertions[0]!.1]? == some (.nom indA true)
+#guard coreRich.table.concepts[coreRich.classAssertions[0]!.2]? == some A
+#guard coreRich.table.concepts[coreRich.dataAssertions[0]!.2]? == some (.dataValue "urn:t:dp" lit1 true)
+#guard coreRich.table.concepts[coreRich.negDataAssertions[0]!.2]? == some (.dataValue "urn:t:dp" lit1 false)
+
 end SabrinaTests.InternedTests

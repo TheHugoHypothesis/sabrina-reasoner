@@ -4,6 +4,7 @@
 
 ### Added
 
+- V3a in progress: `Verification/SaturationSoundness.lean` (sorry-free, in the build and axiom audit) proves the saturation-state invariant and its preservation by every state operation; step and loop proofs remain. V1 completed: chains, role characteristics and ABox assertions interned with `_iff` theorems. Fixed a queue-sharing copy that made the split saturation step 18x slower on Uberon.
 - Proven general-RHS existential GCI absorption in `RoleAbsorption.subAbsorbAxiom?` (`lhs ⊑ sup` for arbitrary `sup`, not only named classes), eliminating 6,245 spurious open disjunctions on Uberon (`(¬A ⊔ ⊥) ⊔ ∃r.A` and `(∀r.¬A ⊔ ⊥) ⊔ ∃r.A`). Complete classes match Konclude with zero mismatches: Uberon 2,169 (up from 2,116), both Uberon modules 158 (up from 149).
 - Functional-successor merging, local `Self` propagation, nominal dependency tracking, and regular role-path existential propagation in the V2 saturation diagnostic. The graph also propagates clashes from incompatible bounds and eliminates impossible disjuncts.
 - V2 saturation: conjunctive premises binarized over interned `.conj` subterms with a smaller-side walk (ELK); Uberon saturation 2.0–2.2 s (2.85 s), same output.
