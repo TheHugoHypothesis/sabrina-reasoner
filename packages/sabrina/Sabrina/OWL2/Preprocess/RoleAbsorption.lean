@@ -624,16 +624,16 @@ theorem prefixedName_startsWith (pre : String) (k : Nat) :
     (prefixedName pre k).startsWith pre = true := by
   simp [prefixedName]
 
-def subAbsorbedAxioms (X : IRI) (rest : ClassExpr) (r : ObjectProperty) (f : ClassExpr) (Y : IRI) :
+def subAbsorbedAxioms (sup : ClassExpr) (rest : ClassExpr) (r : ObjectProperty) (f : ClassExpr) (Y : IRI) :
     List Axiom :=
   [.subClassOf f (.objectAll r.converse (.named Y)),
-   .subClassOf (.intersection rest (.named Y)) (.named X)]
+   .subClassOf (.intersection rest (.named Y)) sup]
 
 def subAbsorbAxiom? (pre : String) (k : Nat) : Axiom → Option (List Axiom)
-  | .subClassOf lhs (.named X) =>
+  | .subClassOf lhs sup =>
     if (thing == prefixedName pre k) = false ∧ (nothing == prefixedName pre k) = false then
       match pullExists lhs with
-      | some (rest, r, f) => some (subAbsorbedAxioms X rest r f (prefixedName pre k))
+      | some (rest, r, f) => some (subAbsorbedAxioms sup rest r f (prefixedName pre k))
       | none => none
     else none
   | _ => none
@@ -649,7 +649,7 @@ theorem subAbsorbStep_sat_iff {D : DatatypeMap} {pre : String} {k : Nat} {ax : A
     Satisfiable D (axs ++ o) ↔ Satisfiable D (ax :: o) := by
   unfold subAbsorbAxiom? at h
   split at h
-  · rename_i lhs X
+  · rename_i lhs sup
     split at h
     case isFalse => cases h
     rename_i hreserved
@@ -658,17 +658,13 @@ theorem subAbsorbStep_sat_iff {D : DatatypeMap} {pre : String} {k : Nat} {ax : A
       cases h
       have hl : exprUsesPrefix pre lhs = false := by
         simp only [axiomUsesPrefix, Bool.or_eq_false_iff] at hax; exact hax.1
-      have hX : X.startsWith pre = false := by
-        simp only [axiomUsesPrefix, Bool.or_eq_false_iff, exprUsesPrefix] at hax; exact hax.2
+      have hsup : exprUsesPrefix pre sup = false := by
+        simp only [axiomUsesPrefix, Bool.or_eq_false_iff] at hax; exact hax.2
       have ⟨hrestP, hfP⟩ := pullExists_usesPrefix hshape hl
       have hY := prefixedName_startsWith pre k
-      have hlY := exprUsesClass_of_prefix hY hl
+      have hsupY := exprUsesClass_of_prefix hY hsup
       have hrestY := exprUsesClass_of_prefix hY hrestP
       have hfY := exprUsesClass_of_prefix hY hfP
-      have hXY : (X == prefixedName pre k) = false := by
-        cases hc : (X == prefixedName pre k)
-        · rfl
-        · rw [beq_iff_eq.mp hc, hY] at hX; cases hX
       constructor
       · rintro ⟨i, assign, hs⟩
         let j := i.withAnonymous assign
@@ -679,8 +675,8 @@ theorem subAbsorbStep_sat_iff {D : DatatypeMap} {pre : String} {k : Nat} {ax : A
             hs (.subClassOf f (.objectAll r.converse (.named (prefixedName pre k))))
               (by simp [subAbsorbedAxioms])
           have hback : ∀ x, classHolds j x (.intersection rest (.named (prefixedName pre k))) →
-              classHolds j x (.named X) :=
-            hs (.subClassOf (.intersection rest (.named (prefixedName pre k))) (.named X))
+              classHolds j x sup :=
+            hs (.subClassOf (.intersection rest (.named (prefixedName pre k))) sup)
               (by simp [subAbsorbedAxioms])
           intro x hx
           obtain ⟨hrest, y, hxy, hfy⟩ := (pullExists_spec j hshape x).mp hx
@@ -695,10 +691,10 @@ theorem subAbsorbStep_sat_iff {D : DatatypeMap} {pre : String} {k : Nat} {ax : A
           classHolds_withClass_of_not_uses j _ _ _ P hc x
         have hjY : ∀ x, classHolds jY x (.named (prefixedName pre k)) ↔ P x := fun x =>
           classHolds_withClass_self j _ _ _ P x
-        have hsub : ∀ x, classHolds j x lhs → classHolds j x (.named X) :=
+        have hsub : ∀ x, classHolds j x lhs → classHolds j x sup :=
           hs _ (List.mem_cons_self ..)
-        have hXkeep : ∀ x, classHolds jY x (.named X) ↔ classHolds j x (.named X) := fun x =>
-          hkeep (.named X) (by simp [exprUsesClass, hXY]) x
+        have hsupKeep : ∀ x, classHolds jY x sup ↔ classHolds j x sup := fun x =>
+          hkeep sup hsupY x
         refine ⟨jY, satisfies_models ?_⟩
         intro a ha
         rcases List.mem_append.mp ha with ha | ha
@@ -711,7 +707,7 @@ theorem subAbsorbStep_sat_iff {D : DatatypeMap} {pre : String} {k : Nat} {ax : A
           · intro x ⟨hrest, hYx⟩
             obtain ⟨y, hxy, hfy⟩ := (hjY x).mp hYx
             have hrest' := (hkeep rest hrestY x).mp hrest
-            exact (hXkeep x).mpr (hsub x ((pullExists_spec j hshape x).mpr ⟨hrest', y, hxy, hfy⟩))
+            exact (hsupKeep x).mpr (hsub x ((pullExists_spec j hshape x).mpr ⟨hrest', y, hxy, hfy⟩))
         · have hmem : axiomUsesClass (prefixedName pre k) a = false := by
             cases hc : axiomUsesClass (prefixedName pre k) a
             · rfl
@@ -744,7 +740,7 @@ theorem subAbsorbList_not_uses {pre : String} {k : Nat} :
         simp only [Option.getD_some] at ha
         unfold subAbsorbAxiom? at h
         split at h
-        · rename_i lhs X
+        · rename_i lhs sup
           split at h
           case isFalse => cases h
           split at h
@@ -752,20 +748,17 @@ theorem subAbsorbList_not_uses {pre : String} {k : Nat} :
             cases h
             have hl : exprUsesPrefix pre lhs = false := by
               simp only [axiomUsesPrefix, Bool.or_eq_false_iff] at hax; exact hax.1
-            have hX : X.startsWith pre = false := by
-              simp only [axiomUsesPrefix, Bool.or_eq_false_iff, exprUsesPrefix] at hax; exact hax.2
+            have hsup : exprUsesPrefix pre sup = false := by
+              simp only [axiomUsesPrefix, Bool.or_eq_false_iff] at hax; exact hax.2
             have ⟨hrestP, hfP⟩ := pullExists_usesPrefix hshape hl
-            have hXk : (X == prefixedName pre k) = false := by
-              cases hc : (X == prefixedName pre k)
-              · rfl
-              · rw [beq_iff_eq.mp hc, hY] at hX; cases hX
             have hmk : (prefixedName pre m == prefixedName pre k) = false := by
               cases hc : (prefixedName pre m == prefixedName pre k)
               · rfl
               · exact absurd (prefixedName_inj (beq_iff_eq.mp hc)) (by omega)
             simp only [subAbsorbedAxioms, List.mem_cons, List.mem_nil_iff, or_false] at ha
             rcases ha with rfl | rfl <;>
-              simp [axiomUsesClass, exprUsesClass, hXk, hmk,
+              simp [axiomUsesClass, exprUsesClass, hmk,
+                exprUsesClass_of_prefix hY hsup,
                 exprUsesClass_of_prefix hY hrestP, exprUsesClass_of_prefix hY hfP]
           · cases h
         · cases h
