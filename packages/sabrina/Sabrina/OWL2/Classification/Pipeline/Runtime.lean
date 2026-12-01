@@ -1,4 +1,5 @@
 import Sabrina.OWL2.Classification.Pipeline.EL
+import Sabrina.OWL2.Classification.SaturationClassifier
 import Sabrina.OWL2.Saturation.Horn
 import Sabrina.OWL2.Preprocess.Locality
 import Sabrina.OWL2.Tableau.SROIQD.Termination.ForestFold
@@ -644,7 +645,8 @@ private structure KPState where
 
 private def KPState.init (o : Ontology) (namedClasses : List IRI)
     (namedClassSet : Std.HashSet IRI)
-    (cbSubs : List (IRI × IRI) := []) (cbUnsats : List IRI := []) : KPState := Id.run do
+    (cbSubs : List (IRI × IRI) := []) (cbUnsats : List IRI := [])
+    (sat? : Option SatSeedResult := none) : KPState := Id.run do
   let mut toldAdj : Std.HashMap IRI (List IRI) := {}
   for ax in o do
     match ax with
@@ -659,6 +661,12 @@ private def KPState.init (o : Ontology) (namedClasses : List IRI)
     | _ => pure ()
   for (a, b) in cbSubs do
     if a != b then toldAdj := toldAdj.insert a (b :: toldAdj.getD a [])
+  if let some sat := sat? then
+    for (a, subs) in sat.knownSups do
+      let mut adj := toldAdj.getD a []
+      for b in subs do
+        if a != b then adj := b :: adj
+      toldAdj := toldAdj.insert a adj
   let hasThing := namedClassSet.contains thing
   let mut kSups : Std.HashMap IRI (Std.HashSet IRI) := {}
   let mut kSubs : Std.HashMap IRI (Std.HashSet IRI) := {}
@@ -682,6 +690,7 @@ private def KPState.init (o : Ontology) (namedClasses : List IRI)
       kSubs := kSubs.alter b (fun o => some ((o.getD {}).insert a))
   let mut sat0 : Std.HashSet IRI := {}
   let mut unsat0 : Std.HashSet IRI := {}
+  let mut poss0 : Std.HashMap IRI (Option (List IRI)) := {}
   if hasThing then sat0 := sat0.insert thing
   if namedClassSet.contains nothing then unsat0 := unsat0.insert nothing
   for u in cbUnsats do
@@ -689,7 +698,20 @@ private def KPState.init (o : Ontology) (namedClasses : List IRI)
       unsat0 := unsat0.insert u
       for x in kSubs.getD u {} do
         unsat0 := unsat0.insert x
-  return { knownSups := kSups, knownSubs := kSubs, satSet := sat0, unsatSet := unsat0 }
+  if let some sat := sat? then
+    for u in sat.clashed do
+      if namedClassSet.contains u then
+        unsat0 := unsat0.insert u
+        for x in kSubs.getD u {} do
+          unsat0 := unsat0.insert x
+    if sat.certified then
+      for a in sat.nonCritical do
+        if namedClassSet.contains a && !unsat0.contains a then
+          sat0 := sat0.insert a
+          for b in kSups.getD a {} do
+            sat0 := sat0.insert b
+          poss0 := poss0.insert a (some (sat.knownSups.getD a #[]).toList)
+  return { knownSups := kSups, knownSubs := kSubs, possSups := poss0, satSet := sat0, unsatSet := unsat0 }
 
 private def KPState.markSat (c : IRI) (st : KPState) : KPState := Id.run do
   if st.satSet.contains c then return st
@@ -1500,7 +1522,9 @@ private def collectKPCandidates (namedClasses : List IRI) (st : KPState) : List 
     if this model satisfies the whole ontology, including any constraints on its domain. -/
 private def seedDeclarationWitnesses (o : Ontology) (idx : LocalityIndex)
     (namedClasses : List IRI) (numWorkers : Nat) (st : KPState) : KPState := Id.run do
-  let fresh := namedClasses.filter fun c => c != thing && c != nothing && !idx.clsIdx.contains c
+  let fresh := namedClasses.filter fun c =>
+    c != thing && c != nothing && !idx.clsIdx.contains c &&
+    !st.satSet.contains c && !st.unsatSet.contains c
   if fresh.isEmpty then return st
   let classes := fresh.toArray
   let mut clsNodes : Std.HashMap IRI (Array Nat) := {}
@@ -1558,11 +1582,15 @@ private def traceCandidateOutcomes {α : Type} (cands : List (IRI × IRI)) (st :
 private def cachedPairMinModule : Nat := 0
 
 private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
-    (numWorkers : Nat) (initModel? : Option SROIQDModel) (profilePairs : Bool) : Option ClassHierarchy :=
+    (numWorkers : Nat) (initModel? : Option SROIQDModel) (profilePairs : Bool)
+    (sat? : Option SatSeedResult := none) : Option ClassHierarchy :=
   let idx := LocalityIndex.build o
   let idx := if profilePairs then dbgTrace s!"sabrina-stage locality-index {o.length}" fun _ => idx else idx
+  let satCertConsistent : Bool := match sat? with
+    | some sat => sat.certified && !sat.nonCritical.isEmpty
+    | none => false
   let consistent? : Option Bool :=
-    if initModel?.isSome then some true
+    if initModel?.isSome || satCertConsistent then some true
     else fastConsistencyCheck (extractBotModuleWithIndex idx o Sig.empty).1
   consistent?.bind fun consistent =>
     if !consistent then
@@ -1576,13 +1604,17 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       }
     else
       let namedClassSet : Std.HashSet IRI := namedClasses.foldl (fun s c => s.insert c) {}
+      let skipFastCB : Bool := match sat? with
+        | some sat => sat.certified && sat.criticalCount * 4 ≤ namedClasses.length
+        | none => false
       let (cb, cbPartialSummary) :=
-        FastCB.runFastCBWithPartialModel o idx namedClasses namedClassSet numWorkers
+        if skipFastCB then ({ subs := [], unsats := [], isPureHornSHIQ := false, verified := true }, [])
+        else FastCB.runFastCBWithPartialModel o idx namedClasses namedClassSet numWorkers
       let stage := fun {α : Type} (name : String) (x : α) =>
         if profilePairs then dbgTrace s!"sabrina-stage {name}" fun _ => x else x
       let cb := stage "fastcb" cb
       let st0 := seedDeclarationWitnesses o idx namedClasses numWorkers
-        ((KPState.init o namedClasses namedClassSet cb.subs cb.unsats).mergeSummary cbPartialSummary)
+        ((KPState.init o namedClasses namedClassSet cb.subs cb.unsats sat?).mergeSummary cbPartialSummary)
       let stInit := match initModel? with
         | some m0 => st0.mergeSummary (summarizeModel m0 namedClasses namedClassSet)
         | none => st0
@@ -1794,13 +1826,13 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     Option ClassHierarchy :=
   let namedClasses := collectOutputClasses o decls auxiliaryClass?
   let fp := profileOntology o
-  let enhanced := fun () =>
+  let enhanced := fun (sat? : Option SatSeedResult) =>
     let m0? := match initModel? with
       | some m => some m
       | none =>
         if o.length > 10000 then none
         else (proposeVerifiedModel o).map Prod.fst
-    classifyEnhancedRuntimeCore o namedClasses numWorkers m0? profilePairs
+    classifyEnhancedRuntimeCore o namedClasses numWorkers m0? profilePairs sat?
   if fp.leastFragment == .el then
     match normalizeEL o with
     | some elAxs =>
@@ -1810,15 +1842,24 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
         | none =>
           match classifyELSinglePass elAxs namedClasses with
           | some h => some h
-          | none => enhanced ()
-      else enhanced ()
-    | none => enhanced ()
+          | none => enhanced none
+      else enhanced none
+    | none => enhanced none
   else
     if initModel?.isNone then
-      match FastCB.classifyFastCB o namedClasses numWorkers with
+      let sat? := analyzeSaturation o namedClasses
+      match sat?.bind (·.pureHierarchy?) with
       | some h => some h
-      | none => enhanced ()
-    else enhanced ()
+      | none =>
+        let tryFastCB := match sat? with
+          | some sat => !(sat.certified && sat.criticalCount * 4 ≤ namedClasses.length)
+          | none => true
+        if tryFastCB then
+          match FastCB.classifyFastCB o namedClasses numWorkers with
+          | some h => some h
+          | none => enhanced sat?
+        else enhanced sat?
+    else enhanced none
 
 def classifyOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
     (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false) :

@@ -1,5 +1,7 @@
 import Sabrina.OWL2.Saturation.Graph
 import Sabrina.OWL2.Verification.SaturationCompleteness
+import Sabrina.OWL2.Classification.SaturationClassifier
+import Sabrina.OWL2.Classification.Pipeline.Runtime
 
 namespace SabrinaTests.SaturationGraphTests
 
@@ -265,5 +267,65 @@ private def disjointInvEdge : Problem :=
   { tbox := [⟨a, .some tr b⟩], rules := [(tr, (r.1, true)), (tr, (s.1, true))],
     chars := { disjoint := [(r, s)] } }
 #guard clashedAt (charRun disjointInvEdge).1 (charRun disjointInvEdge).2.state a
+
+-- V4.1: Pure certified global-saturation classification on a non-EL ontology with
+-- inverse properties, universal restrictions, equivalences, and an unsatisfiable class.
+private def v4PureOnt : Sabrina.OWL2.Ontology := [
+  .subClassOf (.named "urn:v4:Dog") (.named "urn:v4:Mammal"),
+  .subClassOf (.named "urn:v4:Mammal") (.named "urn:v4:Animal"),
+  .equivalentClasses [.named "urn:v4:Canine", .named "urn:v4:Dog"],
+  .disjointClasses [.named "urn:v4:Cat", .named "urn:v4:Dog"],
+  .subClassOf (.named "urn:v4:CatDog") (.named "urn:v4:Cat"),
+  .subClassOf (.named "urn:v4:CatDog") (.named "urn:v4:Dog"),
+  .subClassOf (.named "urn:v4:Owner") (.objectSome (.named "urn:v4:owns") (.named "urn:v4:Dog")),
+  .objectPropertyRange (.inverse "urn:v4:owns") (.named "urn:v4:Person")
+]
+private def v4PureClasses : List Sabrina.OWL2.IRI :=
+  ["urn:v4:Dog", "urn:v4:Canine", "urn:v4:Mammal", "urn:v4:Animal",
+   "urn:v4:Cat", "urn:v4:CatDog", "urn:v4:Owner", "urn:v4:Person"]
+
+#guard match Sabrina.OWL2.FastClassification.classifyPureSaturation v4PureOnt v4PureClasses with
+  | some h =>
+    h.consistent &&
+    h.unsatisfiable == ["urn:v4:CatDog"] &&
+    h.subsumptions.contains ("urn:v4:Dog", "urn:v4:Canine") &&
+    h.subsumptions.contains ("urn:v4:Canine", "urn:v4:Animal") &&
+    h.subsumptions.contains ("urn:v4:Owner", "urn:v4:Person") &&
+    !h.subsumptions.contains ("urn:v4:Animal", "urn:v4:Dog")
+  | none => false
+
+-- V4.1: Inconsistent ABox detected directly by pure saturation classifier.
+private def v4InconsistentOnt : Sabrina.OWL2.Ontology := [
+  .disjointClasses [.named "urn:v4:A", .named "urn:v4:B"],
+  .classAssertion (.named "urn:v4:A") (.named "urn:v4:x"),
+  .classAssertion (.named "urn:v4:B") (.named "urn:v4:x")
+]
+#guard match Sabrina.OWL2.FastClassification.classifyPureSaturation v4InconsistentOnt ["urn:v4:A", "urn:v4:B"] with
+  | some h => !h.consistent
+  | none => false
+
+-- V4.1: Hybrid ontology (non-critical classes certified by saturation + critical disjunction class).
+private def v4HybridOnt : Sabrina.OWL2.Ontology := [
+  .subClassOf (.named "urn:v4:P") (.union (.named "urn:v4:Q") (.named "urn:v4:R")),
+  .subClassOf (.named "urn:v4:Q") (.named "urn:v4:S"),
+  .subClassOf (.named "urn:v4:R") (.named "urn:v4:S"),
+  .subClassOf (.named "urn:v4:T") (.objectAll (.named "urn:v4:rel") (.named "urn:v4:S"))
+]
+private def v4HybridClasses : List Sabrina.OWL2.IRI :=
+  ["urn:v4:P", "urn:v4:Q", "urn:v4:R", "urn:v4:S", "urn:v4:T"]
+
+#guard match Sabrina.OWL2.FastClassification.analyzeSaturation v4HybridOnt v4HybridClasses with
+  | some sat =>
+    sat.certified && sat.nonCritical.contains "urn:v4:Q" &&
+    sat.nonCritical.contains "urn:v4:S" && sat.criticalCount == 1
+  | none => false
+
+#guard match Sabrina.OWL2.FastClassification.classifyOntologyFastRuntime v4HybridOnt with
+  | some h =>
+    h.consistent &&
+    h.subsumptions.contains ("urn:v4:P", "urn:v4:S") &&
+    !h.subsumptions.contains ("urn:v4:P", "urn:v4:Q") &&
+    !h.subsumptions.contains ("urn:v4:P", "urn:v4:R")
+  | none => false
 
 end SabrinaTests.SaturationGraphTests
