@@ -328,4 +328,98 @@ private def v4HybridClasses : List Sabrina.OWL2.IRI :=
     !h.subsumptions.contains ("urn:v4:P", "urn:v4:R")
   | none => false
 
+-- V4.2: Per-role regular-chain automaton (`RoleAuto`) wired into global saturation & certifier.
+-- Composed chains `r ∘ s ⊑ t`, `t ∘ u ⊑ v` with:
+--   - chain consequence `A ⊑ ∃r.∃s.∃u.D`, `∃v.D ⊑ E` deriving `A ⊑ E`;
+--   - global domain/range universal `⊤ ⊑ ∀v.F` on chain-affected role `v`;
+--   - unrelated role `p` edge on `U ⊑ ∃p.B` must keep `U` non-critical and `certifySatClosed = true`.
+private def v42ComposedOnt : Sabrina.OWL2.Ontology := [
+  .subObjectPropertyChain [.named "urn:v42:r", .named "urn:v42:s"] (.named "urn:v42:t"),
+  .subObjectPropertyChain [.named "urn:v42:t", .named "urn:v42:u"] (.named "urn:v42:v"),
+  .subClassOf (.named "urn:v42:A")
+    (.objectSome (.named "urn:v42:r")
+      (.objectSome (.named "urn:v42:s")
+        (.objectSome (.named "urn:v42:u") (.named "urn:v42:D")))),
+  .subClassOf (.objectSome (.named "urn:v42:v") (.named "urn:v42:D")) (.named "urn:v42:E"),
+  .objectPropertyRange (.named "urn:v42:v") (.named "urn:v42:F"),
+  .subClassOf (.named "urn:v42:U") (.objectSome (.named "urn:v42:p") (.named "urn:v42:B"))
+]
+private def v42ComposedClasses : List Sabrina.OWL2.IRI :=
+  ["urn:v42:A", "urn:v42:B", "urn:v42:D", "urn:v42:E", "urn:v42:F", "urn:v42:U"]
+
+-- Without `D ⊑ F`, `A` has an open forward chain `A -r-> -s-> -u-> D` under `∀v.F` so `A` is
+-- genuinely critical, while `U` (with unrelated edge `p`) stays non-critical and certified.
+#guard match Sabrina.OWL2.FastClassification.analyzeSaturation v42ComposedOnt v42ComposedClasses with
+  | some sat =>
+    sat.certified &&
+    !sat.nonCritical.contains "urn:v42:A" &&
+    sat.nonCritical.contains "urn:v42:U" &&
+    sat.nonCritical.contains "urn:v42:B" &&
+    sat.criticalCount == 1
+  | none => false
+
+-- Once `D ⊑ F` closes the chain universal target, all 6 classes (including `A`) become non-critical
+-- and `classifyPureSaturation` settles the entire ontology directly, deriving `A ⊑ E`.
+private def v42ComposedClosedOnt : Sabrina.OWL2.Ontology :=
+  .subClassOf (.named "urn:v42:D") (.named "urn:v42:F") :: v42ComposedOnt
+
+#guard match Sabrina.OWL2.FastClassification.analyzeSaturation v42ComposedClosedOnt v42ComposedClasses with
+  | some sat =>
+    sat.certified &&
+    sat.nonCritical.contains "urn:v42:A" &&
+    sat.nonCritical.contains "urn:v42:U" &&
+    sat.criticalCount == 0
+  | none => false
+
+#guard match Sabrina.OWL2.FastClassification.classifyPureSaturation v42ComposedClosedOnt v42ComposedClasses with
+  | some h =>
+    h.consistent &&
+    h.subsumptions.contains ("urn:v42:A", "urn:v42:E") &&
+    !h.subsumptions.contains ("urn:v42:U", "urn:v42:E") &&
+    !h.subsumptions.contains ("urn:v42:U", "urn:v42:F")
+  | none => false
+
+-- V4.2: Left-recursive & transitive chains (`r ∘ s ⊑ s`, `s ∘ s ⊑ s`):
+-- `buildCertifiedRoleAuto` succeeds, `certifySatClosed` passes, and unrelated edges stay non-critical.
+private def v42RecOnt : Sabrina.OWL2.Ontology := [
+  .subObjectPropertyChain [.named "urn:v42r:r", .named "urn:v42r:s"] (.named "urn:v42r:s"),
+  .transitiveObjectProperty (.named "urn:v42r:s"),
+  .objectPropertyRange (.named "urn:v42r:s") (.named "urn:v42r:G"),
+  .subClassOf (.named "urn:v42r:X")
+    (.objectSome (.named "urn:v42r:r") (.objectSome (.named "urn:v42r:s") (.named "urn:v42r:Y"))),
+  .subClassOf (.objectSome (.named "urn:v42r:s") (.named "urn:v42r:Y")) (.named "urn:v42r:Z"),
+  .subClassOf (.named "urn:v42r:W") (.objectSome (.named "urn:v42r:other") (.named "urn:v42r:Y"))
+]
+private def v42RecClasses : List Sabrina.OWL2.IRI :=
+  ["urn:v42r:X", "urn:v42r:Y", "urn:v42r:Z", "urn:v42r:G", "urn:v42r:W"]
+
+#guard match Sabrina.OWL2.FastClassification.classifyPureSaturation v42RecOnt v42RecClasses with
+  | some h =>
+    h.consistent &&
+    h.subsumptions.contains ("urn:v42r:X", "urn:v42r:Z") &&
+    !h.subsumptions.contains ("urn:v42r:W", "urn:v42r:Z")
+  | none => false
+
+-- V4.2: Non-regular cyclic role hierarchy falls back gracefully (`buildCertifiedRoleAuto = none`).
+private def v42NonRegProb : Problem := {
+  tbox := [⟨a, .some r b⟩],
+  chains := [
+    { head := "urn:test:r", body := [r, s] },
+    { head := "urn:test:s", body := [s, r] }
+  ]
+}
+private def v42NonRegCore := CoreTBox.build v42NonRegProb [.top, a, b]
+#guard (buildCertifiedRoleAuto v42NonRegCore v42NonRegCore.index).isNone
+
+-- V4.2: Certified automaton built on regular composed chain hierarchy (`buildCertifiedRoleAuto = some`).
+private def v42RegProb : Problem := {
+  tbox := [⟨a, .some r b⟩],
+  chains := [
+    { head := "urn:test:t", body := [r, s] },
+    { head := "urn:test:t", body := [("urn:test:t", false), ("urn:test:t", false)] }
+  ]
+}
+private def v42RegCore := CoreTBox.build v42RegProb [.top, a, b]
+#guard (buildCertifiedRoleAuto v42RegCore v42RegCore.index).isSome
+
 end SabrinaTests.SaturationGraphTests

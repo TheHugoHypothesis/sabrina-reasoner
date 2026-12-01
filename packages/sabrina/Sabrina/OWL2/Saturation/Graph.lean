@@ -1,4 +1,5 @@
 import Sabrina.OWL2.Preprocess.Interned
+import Sabrina.OWL2.Saturation.RoleAuto
 import Sabrina.OWL2.Tableau.SROIQD.Termination.DataCSP
 
 /-!
@@ -137,15 +138,46 @@ def resolveUnits (ix : DisjunctionIndex) (lab : Std.HashSet Nat)
       | none => pure ()
   return st
 
-/-- Existential labels keyed by the role and filler that witness them. Distinctness
+/-- Collect `(id, role)` for `.some r f` / `.min 1 r f` appearing in TBox antecedents. -/
+def collectAntecedentExistentials (t : Table) : Nat → List Nat → Std.HashSet Nat →
+    Array (Nat × Nat) → Array (Nat × Nat)
+  | 0, _, _, acc => acc
+  | _, [], _, acc => acc
+  | fuel + 1, i :: rest, seen, acc =>
+    if seen.contains i then collectAntecedentExistentials t fuel rest seen acc
+    else
+      let seen' := seen.insert i
+      match t.nodes[i]? with
+      | some (.conj l r) | some (.disj l r) =>
+        collectAntecedentExistentials t fuel (l :: r :: rest) seen' acc
+      | some (.some r f) | some (.min 1 r f) =>
+        collectAntecedentExistentials t fuel (f :: rest) seen' (acc.push (i, r))
+      | _ => collectAntecedentExistentials t fuel rest seen' acc
+
+/-- Existential labels keyed by the role and filler that witness them, restricted to
+    existentials relevant to TBox antecedents or disjunction unit propagation. Distinctness
     is unnecessary for an existential or an at-least-one restriction. -/
-def witnessedRestrictions (t : Table) : Std.HashMap (Nat × Nat) (Array Nat) := Id.run do
-  let mut index := {}
+def witnessedRestrictions (c : CoreTBox p) (disj : DisjunctionIndex) :
+    Std.HashMap (Nat × Nat) (Array Nat) := Id.run do
+  let t := c.table
+  let roots := c.tbox.toList.map Prod.fst
+  let antes := collectAntecedentExistentials t (roots.length + 2 * t.nodes.size + 1) roots {} #[]
+  let mut seen : Std.HashSet Nat := {}
+  let mut index : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  for (i, _) in antes do
+    if !seen.contains i then
+      seen := seen.insert i
+      match t.nodes.getD i .top with
+      | .some r f | .min 1 r f =>
+        index := index.alter (r, f) (fun ids => some ((ids.getD #[]).push i))
+      | _ => pure ()
   for i in [0:t.nodes.size] do
-    match t.nodes.getD i .top with
-    | .some r f | .min 1 r f =>
-      index := index.alter (r, f) (fun ids => some ((ids.getD #[]).push i))
-    | _ => pure ()
+    if !(disj.refutes.getD i #[]).isEmpty && !seen.contains i then
+      seen := seen.insert i
+      match t.nodes.getD i .top with
+      | .some r f | .min 1 r f =>
+        index := index.alter (r, f) (fun ids => some ((ids.getD #[]).push i))
+      | _ => pure ()
   return index
 
 /-- Tail-recursive walk over Boolean subexpressions of TBox premises. -/
@@ -294,6 +326,8 @@ def chainRoles (c : CoreTBox p) (ix : CoreTBox.Index) : Std.HashSet Nat := Id.ru
   return roles
 
 structure PathConsequences where
+  /-- Certified per-role chain automaton, when `p.chains` is non-empty and regular. -/
+  auto? : Option RoleAuto := none
   initial : Std.HashMap Nat (Array Nat) := {}
   nextStep : Std.HashMap (Nat × Nat) (Array Nat) := {}
   accepting : Std.HashSet Nat := {}
@@ -305,7 +339,83 @@ structure PathConsequences where
   /-- Initial derivative state and query to the labels proved at the predecessor. -/
   conclusions : Std.HashMap (Nat × Nat) (Array Nat) := {}
 
-def PathConsequences.build (c : CoreTBox p) (ix : CoreTBox.Index) :
+/-- Reachable automaton states from `start` via bounded BFS on `auto.stepList`. -/
+def autoReachableStates (auto : RoleAuto) (start : Nat) : Array Nat := Id.run do
+  if start ≥ auto.numStates then return #[]
+  let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert start
+  let mut queue : Array Nat := #[start]
+  let mut head : Nat := 0
+  while head < queue.size do
+    let q := queue[head]!
+    head := head + 1
+    for (_, q') in auto.stepList.getD q #[] do
+      if q' < auto.numStates && !seen.contains q' then
+        seen := seen.insert q'
+        queue := queue.push q'
+  return queue
+
+/-- Build `PathConsequences` over a certified `RoleAuto`, indexing only antecedent-relevant
+    existentials and chain-affected inverse universals over shared per-role DFA states. -/
+def PathConsequences.buildFromAuto (c : CoreTBox p) (ix : CoreTBox.Index) (auto : RoleAuto) :
+    PathConsequences := Id.run do
+  let t := c.table
+  let affected := chainRoles c ix
+  let disj := DisjunctionIndex.build t
+  let mut existentials : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  let mut invUniversals : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  -- 1. Antecedent-relevant existentials (and disjunction-refuting existentials) on affected roles.
+  let witnessed := witnessedRestrictions c disj
+  for ((r, f), ids) in witnessed do
+    if r < t.roles.size && affected.contains r then
+      for i in ids do
+        if i < t.nodes.size then
+          match t.nodes[i]! with
+          | .some r' f' | .min 1 r' f' =>
+            if r' == r && f' == f then
+              existentials := existentials.alter r (fun old => some ((old.getD #[]).push (f, i)))
+          | _ => pure ()
+  -- 2. Universals `∀rInv.f` whose inverse role `r` is chain-affected.
+  for i in [0:t.nodes.size] do
+    if let .all rInv f := t.nodes[i]! then
+      if rInv < t.roles.size then
+        let r := ix.inverse.getD rInv rInv
+        if r < t.roles.size && affected.contains r then
+          invUniversals := invUniversals.alter r (fun old => some ((old.getD #[]).push (i, f)))
+  -- 3. Populate shared per-role automaton transitions, seeds, and conclusions.
+  let mut out : PathConsequences := { auto? := some auto }
+  let mut addedStates : Std.HashSet Nat := {}
+  for r in [0:t.roles.size] do
+    let exList := existentials.getD r #[]
+    let unList := invUniversals.getD r #[]
+    if exList.isEmpty && unList.isEmpty then continue
+    let q0 := auto.init.getD r 0
+    if q0 ≥ auto.numStates then continue
+    let reach := autoReachableStates auto q0
+    for q in reach do
+      if q < auto.numStates && !addedStates.contains q then
+        addedStates := addedStates.insert q
+        for (a, q') in auto.stepList.getD q #[] do
+          out := { out with reverseStep :=
+            out.reverseStep.alter (a, q') (fun old => some ((old.getD #[]).push q)) }
+    let accStates := reach.filter fun q => auto.nullable.getD q false
+    let mut seenExF : Std.HashSet Nat := {}
+    for (f, label) in exList do
+      if !seenExF.contains f then
+        seenExF := seenExF.insert f
+        for q in accStates do
+          out := { out with seeds := out.seeds.alter f (fun old => some ((old.getD #[]).push (q, f))) }
+      out := { out with conclusions :=
+        out.conclusions.alter (q0, f) (fun old => some ((old.getD #[]).push label)) }
+    for (u, f) in unList do
+      let query := t.nodes.size + u
+      for q in accStates do
+        out := { out with seeds := out.seeds.alter u (fun old => some ((old.getD #[]).push (q, query))) }
+      out := { out with conclusions :=
+        out.conclusions.alter (q0, query) (fun old => some ((old.getD #[]).push f)) }
+  return out
+
+/-- Fallback per-chain `PathConsequences` builder used when `buildCertifiedRoleAuto` returns `none`. -/
+def PathConsequences.buildLegacy (c : CoreTBox p) (ix : CoreTBox.Index) :
     PathConsequences := Id.run do
   if p.chains.isEmpty then return {}
   let t := c.table
@@ -365,20 +475,31 @@ def PathConsequences.build (c : CoreTBox p) (ix : CoreTBox.Index) :
       next := endState + 1
   return out
 
+def PathConsequences.build (c : CoreTBox p) (ix : CoreTBox.Index) :
+    PathConsequences :=
+  if p.chains.isEmpty then {}
+  else match buildCertifiedRoleAuto c ix with
+  | some auto => PathConsequences.buildFromAuto c ix auto
+  | none => PathConsequences.buildLegacy c ix
+
 def State.addPathFact (st : State) (v q f : Nat) : State :=
-  let facts := st.pathFacts.getD v {}
-  if facts.contains (q, f) then st else
-  { st with pathFacts := st.pathFacts.insert v (facts.insert (q, f))
-            pathQueue := st.pathQueue.push (v, q, f) }
+  if (st.pathFacts.getD v {}).contains (q, f) then st else
+  { st with
+    pathFacts := st.pathFacts.alter v fun old => some ((old.getD {}).insert (q, f))
+    pathQueue := st.pathQueue.push (v, q, f) }
 
 def PathConsequences.stepBack (p : PathConsequences) (st : State)
     (u r q f : Nat) : State :=
   (p.reverseStep.getD (r, q) #[]).foldl (fun st state => st.addPathFact u state f) st
 
-/-- Replay known paths when an edge becomes active. Every inference follows a
+/-- Replay known paths and label seeds when an edge becomes active. Every inference follows a
     forward witness path, even though the worklist walks it in reverse. -/
 def PathConsequences.replay (p : PathConsequences) (st : State) (u r v : Nat) : State :=
-  (st.pathFacts.getD v {}).fold (fun st (q, f) => p.stepBack st u r q f) st
+  let st1 := (st.pathFacts.getD v {}).fold (fun st (q, f) => p.stepBack st u r q f) st
+  if p.seeds.isEmpty then st1
+  else (st1.labelList.getD v #[]).foldl (init := st1) fun st lbl =>
+    (p.seeds.getD lbl #[]).foldl (init := st) fun st (q, query) =>
+      p.stepBack st u r q query
 
 def PathConsequences.advance (p : PathConsequences) (st : State)
     (v q f : Nat) : State := Id.run do
@@ -598,7 +719,8 @@ def Relevance.build (c : CoreTBox p) (ix : CoreTBox.Index) : Relevance :=
   let roots := c.tbox.toList.map Prod.fst
   let fuel := roots.length + 2 * n + 1
   let (_, binary, pair) := collectConjSubterms t fuel roots {} (Array.replicate n #[]) {}
-  { witnessedFillers := (witnessedRestrictions t).fold (fun acc key _ => acc.insert key.2) {}
+  let disj := DisjunctionIndex.build t
+  { witnessedFillers := (witnessedRestrictions c disj).fold (fun acc key _ => acc.insert key.2) {}
     anyFunctional := t.nodes.any fun nd => match nd with | .max 1 _ _ => true | _ => false
     binary, pair, conjTold }
 
@@ -646,9 +768,10 @@ def SatConfig.build (c : CoreTBox p) (ix : CoreTBox.Index) : SatConfig :=
       | some id, some i => acc.alter id (fun old => some ((old.getD #[]).push (positive, i)))
       | _, _ => acc
     | _ => acc
+  let disjunctions := DisjunctionIndex.build t
   { initial, forbiddenLoops, disjointLoops, selfLabels
-    disjunctions := DisjunctionIndex.build t
-    witnessed := witnessedRestrictions t
+    disjunctions
+    witnessed := witnessedRestrictions c disjunctions
     booleanTriggers := booleanAntecedents c
     dataAnte := dataAntecedents c ix }
 
@@ -688,7 +811,7 @@ def satStepTriggers (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
   let nodeAt := fun (k : Nat) => t.nodes.getD k .top
   let mut st := st
   let mut forward := forward
-  for (q, query) in paths.seeds.getD i #[] do st := st.addPathFact v q query
+  for (q, query) in paths.seeds.getD i #[] do st := paths.advance st v q query
   st := { st with labels := st.labels.modify v (·.insert i),
                   labelList := st.labelList.modify v (·.push i) }
   let lab := st.labels.getD v {}
@@ -994,21 +1117,14 @@ def unsupportedAntecedent (c : CoreTBox p) : Bool :=
   let t := c.table
   c.tbox.any fun (sub, _) => isUnsupportedAntecedent t (t.nodes.size + 1) sub
 
-/-- Collect `(id, role)` for `.some r f` / `.min 1 r f` appearing in TBox antecedents. -/
-def collectAntecedentExistentials (t : Table) : Nat → List Nat → Std.HashSet Nat →
-    Array (Nat × Nat) → Array (Nat × Nat)
-  | 0, _, _, acc => acc
-  | _, [], _, acc => acc
-  | fuel + 1, i :: rest, seen, acc =>
-    if seen.contains i then collectAntecedentExistentials t fuel rest seen acc
-    else
-      let seen' := seen.insert i
-      match t.nodes[i]? with
-      | some (.conj l r) | some (.disj l r) =>
-        collectAntecedentExistentials t fuel (l :: r :: rest) seen' acc
-      | some (.some r f) | some (.min 1 r f) =>
-        collectAntecedentExistentials t fuel (f :: rest) seen' (acc.push (i, r))
-      | _ => collectAntecedentExistentials t fuel rest seen' acc
+/-- Build reverse transition index `revStepMap[q'][a] = #[q, ...]` for `auto`. -/
+def buildAutoRevStepMap (auto : RoleAuto) : Array (Std.HashMap Nat (Array Nat)) := Id.run do
+  let mut rev : Array (Std.HashMap Nat (Array Nat)) := Array.replicate auto.numStates {}
+  for q in [0:auto.numStates] do
+    for (a, q') in auto.stepList.getD q #[] do
+      if q' < auto.numStates then
+        rev := rev.modify q' fun m => m.alter a fun old => some ((old.getD #[]).push q)
+  return rev
 
 /-- Saturation status (Tables 3–4): critical and tight nodes. -/
 def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
@@ -1029,7 +1145,7 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
   let mut tightBounds : Array (Array (Nat × Nat)) := Array.replicate n #[]
   let mut why : Array Nat := Array.replicate 7 0
   let mut openDisj : Std.HashMap Nat Nat := {}
-  let mut chainUniversals : Std.HashMap Nat (Array Nat) := {}
+  let mut chainUniversals : Std.HashMap (Nat × Nat) (Array Nat) := {}
   let mut negNomWatch : Std.HashMap Nat (Array Nat) := {}
   let mut rsn : Array Nat := Array.replicate n 99
   let mark := fun (crit : Array Bool) (why rsn : Array Nat) (v k : Nat) =>
@@ -1057,7 +1173,7 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
           openDisj := openDisj.alter j (fun o => some (o.getD 0 + 1))
       | .all ρ' g =>
         if affectedRoles.contains ρ' && !crit.getD v false then
-          chainUniversals := chainUniversals.alter ρ' (fun old => some ((old.getD #[]).push v))
+          chainUniversals := chainUniversals.alter (ρ', g) (fun old => some ((old.getD #[]).push v))
         for edge in st.out.getD v #[] do
           let (ρ, w) := (edge.role, edge.target)
           if roleSub ρ ρ' && !(st.labels.getD w {}).contains g then (crit, why, rsn) := mark crit why rsn v 1
@@ -1147,27 +1263,6 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
     let loops := st.loops.getD v {}
     if maxes.any (fun r => loops.toList.any fun l => (ix.superRoles.getD l #[]).contains r) then
       (crit, why, rsn) := mark crit why rsn v 57
-  -- Unabsorbed existential antecedents in `p.tbox` could be witnessed by an incoming edge or chain.
-  let anteRoots := c.tbox.toList.map Prod.fst
-  let anteExists := collectAntecedentExistentials t (anteRoots.length + 2 * t.nodes.size + 1) anteRoots {} #[]
-  if !anteExists.isEmpty then
-    let mut anteByRole : Std.HashMap Nat (Array Nat) := {}
-    let mut chainAntes : Array Nat := #[]
-    for (k, r) in anteExists do
-      anteByRole := anteByRole.alter r (fun o => some ((o.getD #[]).push k))
-      if affectedRoles.contains r then chainAntes := chainAntes.push k
-    for v in [0:n] do
-      let lab := st.labels.getD v {}
-      let inc := st.inn.getD v #[]
-      if !inc.isEmpty then
-        for (ρ, _) in inc do
-          let invρ := ix.inverse.getD ρ ρ
-          for r in ix.superRoles.getD invρ #[] do
-            for k in anteByRole.getD r #[] do
-              if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
-      if !chainAntes.isEmpty && (!inc.isEmpty || !(st.out.getD v #[]).isEmpty || !(st.loops.getD v {}).isEmpty) then
-        for k in chainAntes do
-          if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
   -- Data: ranges outside the decided fragment, or antecedents a lower bound leaves open.
   let dataAnte := dataAntecedents c ix
   for v in [0:n] do
@@ -1181,29 +1276,263 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
       let some con := t.concepts[k]? | continue
       if ds.any (fun d => (dataLower d).any fun low => (dataImplies p low con).isNone) then
         (crit, why, rsn) := mark crit why rsn v 56
-  -- Nonlocal universal obligations through role chains.
-  -- A chain is composed if its body contains an affected role, except for a standalone
-  -- transitivity axiom `h ∘ h ⊑ h` with no other chain below `h` or `h⁻`.
-  let composedChain := p.chains.any fun ch =>
-    match t.lookupRole (ch.head, false), ch.body.mapM (t.lookupRole ·) with
-    | some h, some w =>
-      if w == [h, h] then
-        p.chains.any fun ch' =>
-          ch' != ch && match t.lookupRole (ch'.head, false) with
-          | some h' =>
-            (ix.superRoles.getD h' #[]).contains h ||
-            (ix.superRoles.getD (ix.inverse.getD h' h') #[]).contains h
-          | none => true
-      else w.any affectedRoles.contains
-    | _, _ => true
-  for (r, roots) in chainUniversals do
-    if composedChain then
-      for v in roots do
-        if !(st.out.getD v #[]).isEmpty || !(st.inn.getD v #[]).isEmpty || !(st.loops.getD v {}).isEmpty then
-          (crit, why, rsn) := mark crit why rsn v 6
-    else
-      for v in paths.nonlocalRoots ix st hasNominal r roots do
-        (crit, why, rsn) := mark crit why rsn v 6
+  -- Unabsorbed existential antecedents & nonlocal universal obligations through role chains.
+  let anteRoots := c.tbox.toList.map Prod.fst
+  let anteExists := collectAntecedentExistentials t (anteRoots.length + 2 * t.nodes.size + 1) anteRoots {} #[]
+  let (crit', why', rsn') := Id.run do
+    let mut crit := crit
+    let mut why := why
+    let mut rsn := rsn
+    match paths.auto? with
+    | some auto =>
+      let revStepMap := buildAutoRevStepMap auto
+      let alive (cr : Array Bool) (u : Nat) : Bool :=
+        !st.clashed.getD u false && !cr.getD u false
+      -- 1. Antecedent existentials: incoming-edge check for non-affected roles, per-role DFA check for affected roles.
+      if !anteExists.isEmpty then
+        let mut nonAffByRole : Std.HashMap Nat (Array Nat) := {}
+        let mut chainAntesByRole : Std.HashMap Nat (Array Nat) := {}
+        let mut chainAntesByRF : Std.HashMap (Nat × Nat) (Array Nat) := {}
+        let mut affectedAnteRoles : Std.HashSet Nat := {}
+        for (k, r) in anteExists do
+          if affectedRoles.contains r then
+            match nodeAt k with
+            | .some _ f | .min 1 _ f =>
+              affectedAnteRoles := affectedAnteRoles.insert r
+              chainAntesByRole := chainAntesByRole.alter r (fun o => some ((o.getD #[]).push k))
+              chainAntesByRF := chainAntesByRF.alter (r, f) (fun o => some ((o.getD #[]).push k))
+            | _ => pure ()
+          else
+            nonAffByRole := nonAffByRole.alter r (fun o => some ((o.getD #[]).push k))
+        if !nonAffByRole.isEmpty then
+          for v in [0:n] do
+            if !alive crit v then continue
+            let lab := st.labels.getD v {}
+            for (ρ, _) in st.inn.getD v #[] do
+              let invρ := ix.inverse.getD ρ ρ
+              for r in ix.superRoles.getD invρ #[] do
+                for k in nonAffByRole.getD r #[] do
+                  if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
+        if !affectedAnteRoles.isEmpty then
+          -- Collect reachable automaton states and accepting-state filler maps for affected antecedent roles.
+          let mut relStates : Std.HashSet Nat := {}
+          let mut initToRoles : Std.HashMap Nat (Array Nat) := {}
+          let mut accStatesForFiller : Std.HashMap Nat (Array Nat) := {}
+          for r in affectedAnteRoles do
+            if r < t.roles.size then
+              let q0 := auto.init.getD r 0
+              initToRoles := initToRoles.alter q0 (fun o => some ((o.getD #[]).push r))
+              let reach := autoReachableStates auto q0
+              for q in reach do
+                relStates := relStates.insert q
+              let acc := reach.filter fun q => auto.nullable.getD q false
+              for k in chainAntesByRole.getD r #[] do
+                match nodeAt k with
+                | .some _ f | .min 1 _ f =>
+                  for q in acc do
+                    accStatesForFiller := accStatesForFiller.alter f fun o =>
+                      let arr := o.getD #[]
+                      some (if arr.contains q then arr else arr.push q)
+                | _ => pure ()
+          -- Backward BFS for `nomBad` (alive nodes that can reach a nominal at a non-dead-end state).
+          let mut nomBad : Std.HashSet (Nat × Nat) := {}
+          let mut nomQ : Array (Nat × Nat) := #[]
+          for u in [0:n] do
+            if alive crit u && hasNominal.getD u false then
+              for q in relStates do
+                if !(auto.stepList.getD q #[]).isEmpty && !nomBad.contains (u, q) then
+                  nomBad := nomBad.insert (u, q)
+                  nomQ := nomQ.push (u, q)
+          let mut nh := 0
+          while nh < nomQ.size do
+            let (u', q') := nomQ[nh]!
+            nh := nh + 1
+            let rmap := revStepMap.getD q' {}
+            if rmap.isEmpty then continue
+            for (a, u) in st.inn.getD u' #[] do
+              if alive crit u then
+                for q in rmap.getD a #[] do
+                  if !nomBad.contains (u, q) then
+                    nomBad := nomBad.insert (u, q)
+                    nomQ := nomQ.push (u, q)
+            for e in st.out.getD u' #[] do
+              if alive crit e.target then
+                let a := ix.inverse.getD e.role e.role
+                for q in rmap.getD a #[] do
+                  if !nomBad.contains (e.target, q) then
+                    nomBad := nomBad.insert (e.target, q)
+                    nomQ := nomQ.push (e.target, q)
+            for a in st.loops.getD u' {} do
+              for q in rmap.getD a #[] do
+                if !nomBad.contains (u', q) then
+                  nomBad := nomBad.insert (u', q)
+                  nomQ := nomQ.push (u', q)
+          -- Backward BFS for `witnessedAt[(u, q)]` (relevant fillers reachable to an accepting state).
+          let mut witnessedAt : Std.HashMap (Nat × Nat) (Std.HashSet Nat) := {}
+          let mut witQ : Array (Nat × Nat × Nat) := #[]
+          for u in [0:n] do
+            if !alive crit u then continue
+            for f in st.labelList.getD u #[] do
+              for q in accStatesForFiller.getD f #[] do
+                if !(witnessedAt.getD (u, q) {}).contains f then
+                  witnessedAt := witnessedAt.alter (u, q) fun old => some ((old.getD {}).insert f)
+                  witQ := witQ.push (u, q, f)
+          let mut wh := 0
+          while wh < witQ.size do
+            let (u', q', f) := witQ[wh]!
+            wh := wh + 1
+            let rmap := revStepMap.getD q' {}
+            if rmap.isEmpty then continue
+            for (a, u) in st.inn.getD u' #[] do
+              if alive crit u then
+                for q in rmap.getD a #[] do
+                  if !(witnessedAt.getD (u, q) {}).contains f then
+                    witnessedAt := witnessedAt.alter (u, q) fun old => some ((old.getD {}).insert f)
+                    witQ := witQ.push (u, q, f)
+            for e in st.out.getD u' #[] do
+              if alive crit e.target then
+                let a := ix.inverse.getD e.role e.role
+                for q in rmap.getD a #[] do
+                  if !(witnessedAt.getD (e.target, q) {}).contains f then
+                    witnessedAt := witnessedAt.alter (e.target, q) fun old => some ((old.getD {}).insert f)
+                    witQ := witQ.push (e.target, q, f)
+            for a in st.loops.getD u' {} do
+              for q in rmap.getD a #[] do
+                if !(witnessedAt.getD (u', q) {}).contains f then
+                  witnessedAt := witnessedAt.alter (u', q) fun old => some ((old.getD {}).insert f)
+                  witQ := witQ.push (u', q, f)
+          -- Mark nodes whose missing antecedent existential could be witnessed along `auto`.
+          for (v, q) in nomBad do
+            if alive crit v then
+              let lab := st.labels.getD v {}
+              for r in initToRoles.getD q #[] do
+                for k in chainAntesByRole.getD r #[] do
+                  if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
+          for ((v, q), fs) in witnessedAt do
+            if alive crit v then
+              let lab := st.labels.getD v {}
+              for r in initToRoles.getD q #[] do
+                for f in fs do
+                  for k in chainAntesByRF.getD (r, f) #[] do
+                    if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
+      -- 2. Nonlocal universal obligations: per-`(ρ', g)` backward safe-set BFS over `auto`.
+      if !chainUniversals.isEmpty then
+        let mut aliveNominals : Array Nat := #[]
+        let mut targetNodesOfRole : Array (Array Nat) := Array.replicate t.roles.size #[]
+        for u' in [0:n] do
+          if !alive crit u' then continue
+          if hasNominal.getD u' false then aliveNominals := aliveNominals.push u'
+          let mut seenR : Std.HashSet Nat := {}
+          for (a, u) in st.inn.getD u' #[] do
+            if alive crit u && a < t.roles.size && !seenR.contains a then
+              seenR := seenR.insert a
+              targetNodesOfRole := targetNodesOfRole.modify a (·.push u')
+          for e in st.out.getD u' #[] do
+            if alive crit e.target then
+              let a := ix.inverse.getD e.role e.role
+              if a < t.roles.size && !seenR.contains a then
+                seenR := seenR.insert a
+                targetNodesOfRole := targetNodesOfRole.modify a (·.push u')
+          for a in st.loops.getD u' {} do
+            if a < t.roles.size && !seenR.contains a then
+              seenR := seenR.insert a
+              targetNodesOfRole := targetNodesOfRole.modify a (·.push u')
+        for ((ρ', g), roots) in chainUniversals do
+          if ρ' ≥ t.roles.size then continue
+          let q0 := auto.init.getD ρ' 0
+          let reach := autoReachableStates auto q0
+          let mut bad : Std.HashSet (Nat × Nat) := {}
+          let mut bq : Array (Nat × Nat) := #[]
+          if auto.nullable.getD q0 false then
+            for v in roots do
+              if alive crit v && !(st.labels.getD v {}).contains g && !bad.contains (v, q0) then
+                bad := bad.insert (v, q0)
+                bq := bq.push (v, q0)
+          for q in reach do
+            if auto.nullable.getD q false then
+              for (a, _) in revStepMap.getD q {} do
+                for u in targetNodesOfRole.getD a #[] do
+                  if alive crit u && !(st.labels.getD u {}).contains g && !bad.contains (u, q) then
+                    bad := bad.insert (u, q)
+                    bq := bq.push (u, q)
+            if !(auto.stepList.getD q #[]).isEmpty then
+              for u in aliveNominals do
+                if alive crit u && !bad.contains (u, q) then
+                  bad := bad.insert (u, q)
+                  bq := bq.push (u, q)
+          let mut bh := 0
+          while bh < bq.size do
+            let (u', q') := bq[bh]!
+            bh := bh + 1
+            let rmap := revStepMap.getD q' {}
+            if rmap.isEmpty then continue
+            for (a, u) in st.inn.getD u' #[] do
+              if alive crit u then
+                for q in rmap.getD a #[] do
+                  if !bad.contains (u, q) then
+                    bad := bad.insert (u, q)
+                    bq := bq.push (u, q)
+            for e in st.out.getD u' #[] do
+              if alive crit e.target then
+                let a := ix.inverse.getD e.role e.role
+                for q in rmap.getD a #[] do
+                  if !bad.contains (e.target, q) then
+                    bad := bad.insert (e.target, q)
+                    bq := bq.push (e.target, q)
+            for a in st.loops.getD u' {} do
+              for q in rmap.getD a #[] do
+                if !bad.contains (u', q) then
+                  bad := bad.insert (u', q)
+                  bq := bq.push (u', q)
+          for v in roots do
+            if alive crit v &&
+                (!(st.out.getD v #[]).isEmpty || !(st.inn.getD v #[]).isEmpty || !(st.loops.getD v {}).isEmpty) &&
+                bad.contains (v, q0) then
+              (crit, why, rsn) := mark crit why rsn v 6
+    | none =>
+      -- Conservative fallback when `RoleAuto` is unavailable (non-regular role hierarchy or empty chains).
+      if !anteExists.isEmpty then
+        let mut anteByRole : Std.HashMap Nat (Array Nat) := {}
+        let mut chainAntes : Array Nat := #[]
+        for (k, r) in anteExists do
+          anteByRole := anteByRole.alter r (fun o => some ((o.getD #[]).push k))
+          if affectedRoles.contains r then chainAntes := chainAntes.push k
+        for v in [0:n] do
+          let lab := st.labels.getD v {}
+          let inc := st.inn.getD v #[]
+          if !inc.isEmpty then
+            for (ρ, _) in inc do
+              let invρ := ix.inverse.getD ρ ρ
+              for r in ix.superRoles.getD invρ #[] do
+                for k in anteByRole.getD r #[] do
+                  if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
+          if !chainAntes.isEmpty && (!inc.isEmpty || !(st.out.getD v #[]).isEmpty || !(st.loops.getD v {}).isEmpty) then
+            for k in chainAntes do
+              if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
+      let composedChain := p.chains.any fun ch =>
+        match t.lookupRole (ch.head, false), ch.body.mapM (t.lookupRole ·) with
+        | some h, some w =>
+          if w == [h, h] then
+            p.chains.any fun ch' =>
+              ch' != ch && match t.lookupRole (ch'.head, false) with
+              | some h' =>
+                (ix.superRoles.getD h' #[]).contains h ||
+                (ix.superRoles.getD (ix.inverse.getD h' h') #[]).contains h
+              | none => true
+          else w.any affectedRoles.contains
+        | _, _ => true
+      for ((r, _), roots) in chainUniversals do
+        if composedChain then
+          for v in roots do
+            if !(st.out.getD v #[]).isEmpty || !(st.inn.getD v #[]).isEmpty || !(st.loops.getD v {}).isEmpty then
+              (crit, why, rsn) := mark crit why rsn v 6
+        else
+          for v in paths.nonlocalRoots ix st hasNominal r roots do
+            (crit, why, rsn) := mark crit why rsn v 6
+    return (crit, why, rsn)
+  crit := crit'
+  why := why'
+  rsn := rsn'
   -- Criticality spreads to predecessors and nominal watchers (including negative nominal dependencies).
   let allNomWatch :=
     if negNomWatch.isEmpty then st.nominalWatch

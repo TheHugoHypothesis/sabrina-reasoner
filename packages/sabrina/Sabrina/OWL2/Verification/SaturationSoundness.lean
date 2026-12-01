@@ -398,44 +398,96 @@ theorem propagateUnit_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretat
     | some r => simpa [Q, Id.run_pure] using hq
     | none => simpa [Q, Id.run_pure] using hq
 
-theorem witnessedRestrictions_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
-    {r f k : Nat} (hk : k ∈ ((witnessedRestrictions c.table).getD (r, f) #[]).toList) :
+theorem witnessedRestrictions_sound (c : CoreTBox p) (disj : DisjunctionIndex)
+    {dm : DatatypeMap} (i : Interpretation dm)
+    {r f k : Nat} (hk : k ∈ ((witnessedRestrictions c disj).getD (r, f) #[]).toList) :
     ∀ x, (∃ y, holdsOriented i (c.role r) x y ∧ holds i y (c.concept f)) →
       holds i x (c.concept k) := by
-  have hmem : ∀ r f k, k ∈ ((witnessedRestrictions c.table).getD (r, f) #[]).toList →
+  have hmem : ∀ r f k, k ∈ ((witnessedRestrictions c disj).getD (r, f) #[]).toList →
       c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f) := by
     unfold witnessedRestrictions
     dsimp only [Id.run]
-    let P (m : Std.HashMap (Nat × Nat) (Array Nat)) : Prop :=
-      ∀ r f k, k ∈ (m.getD (r, f) #[]).toList →
+    let P (s : Std.HashSet Nat × Std.HashMap (Nat × Nat) (Array Nat)) : Prop :=
+      ∀ r f k, k ∈ (s.2.getD (r, f) #[]).toList →
         c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f)
-    apply forIn_range_inv (P := P)
-    · intro r f k h; simp at h
-    · intro idx _ hlt m hm
-      dsimp only [Id.run]
-      have hget : c.table.nodes[idx]? = some c.table.nodes[idx] := Array.getElem?_eq_getElem hlt
-      have hgetD : c.table.nodes.getD idx .top = c.table.nodes[idx] := by
-        simp [Array.getD_eq_getD_getElem?, hget]
-      cases hnd : c.table.nodes.getD idx .top with
-      | some r' f' =>
-        simp only
-        intro r f k hk'
-        rcases (mem_alter_push m (r', f') (r, f) idx k).mp hk' with h1 | ⟨heq, rfl⟩
-        · exact hm r f k h1
-        · cases heq; exact .inl (hget.trans (congrArg some (hgetD.symm.trans hnd)))
-      | min n r' f' =>
-        cases n with
-        | zero => exact hm
-        | succ n' =>
-          cases n' with
-          | zero =>
-            simp only
-            intro r f k hk'
-            rcases (mem_alter_push m (r', f') (r, f) idx k).mp hk' with h1 | ⟨heq, rfl⟩
-            · exact hm r f k h1
-            · cases heq; exact .inr (hget.trans (congrArg some (hgetD.symm.trans hnd)))
-          | succ _ => exact hm
-      | _ => exact hm
+    have hstepOne : ∀ (idx : Nat) (s : Std.HashSet Nat × Std.HashMap (Nat × Nat) (Array Nat)),
+        P s →
+        ∀ r f k, k ∈ ((match c.table.nodes.getD idx .top with
+          | .some r' f' | .min 1 r' f' => s.2.alter (r', f') (fun ids => some ((ids.getD #[]).push idx))
+          | _ => s.2).getD (r, f) #[]).toList →
+          c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f) := by
+      intro idx s hs
+      by_cases hlt : idx < c.table.nodes.size
+      · have hget : c.table.nodes[idx]? = some c.table.nodes[idx] := Array.getElem?_eq_getElem hlt
+        have hgetD : c.table.nodes.getD idx .top = c.table.nodes[idx] := by
+          simp [Array.getD_eq_getD_getElem?, hget]
+        cases hnd : c.table.nodes.getD idx .top with
+        | some r' f' =>
+          intro r f k hk'
+          rcases (mem_alter_push s.2 (r', f') (r, f) idx k).mp hk' with h1 | ⟨heq, rfl⟩
+          · exact hs r f k h1
+          · cases heq; exact .inl (hget.trans (congrArg some (hgetD.symm.trans hnd)))
+        | min n r' f' =>
+          cases n with
+          | zero => exact hs
+          | succ n' =>
+            cases n' with
+            | zero =>
+              intro r f k hk'
+              rcases (mem_alter_push s.2 (r', f') (r, f) idx k).mp hk' with h1 | ⟨heq, rfl⟩
+              · exact hs r f k h1
+              · cases heq; exact .inr (hget.trans (congrArg some (hgetD.symm.trans hnd)))
+            | succ _ => exact hs
+        | _ => exact hs
+      · have hgetD : c.table.nodes.getD idx .top = .top := by
+          simp [Array.getD_eq_getD_getElem?, Nat.le_of_not_lt hlt]
+        rw [hgetD]; exact hs
+    apply id_bind_inv P (fun (m : Std.HashMap (Nat × Nat) (Array Nat)) =>
+      ∀ r f k, k ∈ (m.getD (r, f) #[]).toList →
+        c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f))
+    · apply forIn_array_inv (P := P)
+      · intro r f k h; simp at h
+      · intro entry _ s hs
+        by_cases hseen : s.1.contains entry.1 = true
+        · simp only [hseen, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hs
+        · have hf : s.1.contains entry.1 = false := Bool.eq_false_iff.mpr hseen
+          simp only [hf, Bool.not_false, ↓reduceIte]
+          have h1 := hstepOne entry.1 s hs
+          cases hnd : c.table.nodes.getD entry.1 .top with
+          | some r' f' =>
+            simp only [Id.run_pure]; rw [hnd] at h1; exact h1
+          | min n r' f' =>
+            cases n with
+            | zero => simp only [Id.run_pure]; exact hs
+            | succ n' =>
+              cases n' with
+              | zero => simp only [Id.run_pure]; rw [hnd] at h1; exact h1
+              | succ _ => simp only [Id.run_pure]; exact hs
+          | _ => simp only [Id.run_pure]; exact hs
+    · intro s1 hs1
+      apply id_bind_inv P (fun (m : Std.HashMap (Nat × Nat) (Array Nat)) =>
+        ∀ r f k, k ∈ (m.getD (r, f) #[]).toList →
+          c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f))
+      · apply forIn_range_inv (P := P) hs1
+        intro idx _ _ s hs
+        by_cases hcond : (!(disj.refutes.getD idx #[]).isEmpty && !s.1.contains idx) = true
+        · simp only [hcond, ↓reduceIte]
+          have h1 := hstepOne idx s hs
+          cases hnd : c.table.nodes.getD idx .top with
+          | some r' f' =>
+            simp only [Id.run_pure]; rw [hnd] at h1; exact h1
+          | min n r' f' =>
+            cases n with
+            | zero => simp only [Id.run_pure]; exact hs
+            | succ n' =>
+              cases n' with
+              | zero => simp only [Id.run_pure]; rw [hnd] at h1; exact h1
+              | succ _ => simp only [Id.run_pure]; exact hs
+          | _ => simp only [Id.run_pure]; exact hs
+        · have hf : (!(disj.refutes.getD idx #[]).isEmpty && !s.1.contains idx) = false :=
+            Bool.eq_false_iff.mpr hcond
+          simp only [hf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hs
+      · intro s2 hs2; simp only [Id.run_pure]; exact hs2
   intro x ⟨y, hxy, hyf⟩
   rcases hmem r f k hk with hs | hm
   · rw [c.concept_of_node_some hs]
@@ -941,10 +993,10 @@ theorem objPath_converse_word (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
   rw [hmap]
   exact (objPath_flip_iff i (word.map c.role) y x).mp
 
-theorem pathConsequences_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+theorem pathConsequences_buildLegacy_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) :
-    Nonempty (PathSpec (PathConsequences.build c c.index) c i) := by
-  unfold PathConsequences.build
+    Nonempty (PathSpec (PathConsequences.buildLegacy c c.index) c i) := by
+  unfold PathConsequences.buildLegacy
   dsimp only
   by_cases hempty : p.chains.isEmpty = true
   · simp only [hempty, ↓reduceIte, Id.run_pure]
@@ -1414,6 +1466,303 @@ theorem pathConsequences_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpre
             reverseStep_sound := fun r after before hmem => (hrev r after before hmem).2.2
             conclusions_sound := fun q query lbl hmem => (hconcl q query lbl hmem).2
           }⟩
+
+theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
+    (i : Interpretation dm) (hm : p.Models i) {auto : RoleAuto}
+    (hcert : RoleAutoCert c auto) (hsound : RoleAutoSound c auto) :
+    Nonempty (PathSpec (PathConsequences.buildFromAuto c c.index auto) c i) := by
+  unfold PathConsequences.buildFromAuto
+  dsimp only
+  let t := c.table
+  let ix := c.index
+  let rel : Nat → i.Object → i.Object → Prop := fun q x y =>
+    ∃ w, AutoWord auto q w ∧ objPath i (w.map c.role) x y
+  let qPred (query : Nat) (y : i.Object) : Prop :=
+    if query < t.nodes.size then holds i y (c.concept query)
+    else holds i y (c.concept (query - t.nodes.size))
+  let Pex (ex : Std.HashMap Nat (Array (Nat × Nat))) : Prop :=
+    ∀ r f lbl, (f, lbl) ∈ (ex.getD r #[]).toList →
+      r < t.roles.size ∧ f < t.nodes.size ∧
+      (∀ x y, holdsOriented i (c.role r) x y → holds i y (c.concept f) → holds i x (c.concept lbl))
+  let Puniv (un : Std.HashMap Nat (Array (Nat × Nat))) : Prop :=
+    ∀ r u f, (u, f) ∈ (un.getD r #[]).toList →
+      r < t.roles.size ∧ u < t.nodes.size ∧
+      (∀ x y, holdsOriented i (c.role r) x y → holds i y (c.concept u) → holds i x (c.concept f))
+  let Pout (s : PathConsequences × Std.HashSet Nat) : Prop :=
+    (∀ seed q query, (q, query) ∈ (s.1.seeds.getD seed #[]).toList →
+      ∀ x, holds i x (c.concept seed) → ∃ y, rel q x y ∧ qPred query y) ∧
+    (∀ a after before, before ∈ (s.1.reverseStep.getD (a, after) #[]).toList →
+      ∀ x y z, holdsOriented i (c.role a) x y → rel after y z → rel before x z) ∧
+    (∀ q query lbl, lbl ∈ (s.1.conclusions.getD (q, query) #[]).toList →
+      ∀ x y, rel q x y → qPred query y → holds i x (c.concept lbl))
+  let Pout1 (o : PathConsequences) : Prop := Pout (o, {})
+  apply id_bind_inv Pex (fun res => Nonempty (PathSpec res c i))
+  · -- Loop 1: existentials from witnessedRestrictions
+    apply forIn_hashMap_inv (P := Pex)
+    · intro r f lbl h; simp at h
+    · intro kv _ ex hex
+      by_cases hcond : (decide (kv.1.1 < c.table.roles.size) && (chainRoles c c.index).contains kv.1.1) = true
+      · simp only [hcond, ↓reduceIte]
+        have hrLt : kv.1.1 < c.table.roles.size :=
+          decide_eq_true_eq.mp (Bool.and_eq_true_iff.mp hcond).1
+        refine id_bind_inv Pex (stepInv Pex) ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
+        apply forIn_array_inv (P := Pex) hex
+        intro idx _ acc hacc
+        by_cases hidx : idx < c.table.nodes.size
+        · simp only [hidx, ↓reduceIte]
+          have hok := c.wf.nodes idx hidx
+          unfold Table.NodeOK at hok
+          have hgetN : c.table.nodes[idx]? = some c.table.nodes[idx] := Array.getElem?_eq_getElem hidx
+          have hbang : c.table.nodes[idx]! = c.table.nodes[idx] := getElem!_pos c.table.nodes idx hidx
+          rw [hbang]
+          cases hnd : c.table.nodes[idx] with
+          | some r' f' =>
+            by_cases heq : (r' == kv.1.1 && f' == kv.1.2) = true
+            · simp only [heq, ↓reduceIte, Id.run_pure]
+              have hrEq : r' = kv.1.1 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).1
+              have hfEq : f' = kv.1.2 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).2
+              rw [hgetN, hnd] at hok
+              cases hck : c.table.concepts[idx]? with
+              | none => rw [hck] at hok; exact absurd hok id
+              | some cpt =>
+                rw [hck] at hok
+                obtain ⟨hfLt, rr, cf, hrr, hcf, rfl⟩ := hok
+                intro r f lbl hmem
+                rcases (mem_alter_push acc kv.1.1 r (kv.1.2, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
+                · exact hacc r f lbl h0
+                · cases heq'
+                  rw [← hrEq] at hrLt ⊢; rw [← hfEq]
+                  refine ⟨hrLt, Nat.lt_trans hfLt hidx, fun x y hxy hfy => ?_⟩
+                  rw [c.role_eq_of_getElem? hrr] at hxy
+                  rw [c.concept_eq_of_getElem? hcf] at hfy
+                  rw [c.concept_eq_of_getElem? hck]
+                  exact ⟨y, hxy, hfy⟩
+            · have hne : (r' == kv.1.1 && f' == kv.1.2) = false := Bool.eq_false_iff.mpr heq
+              simp only [hne, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
+          | min n r' f' =>
+            cases n with
+            | zero => simp only [Id.run_pure]; exact hacc
+            | succ m =>
+              cases m with
+              | zero =>
+                by_cases heq : (r' == kv.1.1 && f' == kv.1.2) = true
+                · simp only [heq, ↓reduceIte, Id.run_pure]
+                  have hrEq : r' = kv.1.1 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).1
+                  have hfEq : f' = kv.1.2 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).2
+                  rw [hgetN, hnd] at hok
+                  cases hck : c.table.concepts[idx]? with
+                  | none => rw [hck] at hok; exact absurd hok id
+                  | some cpt =>
+                    rw [hck] at hok
+                    obtain ⟨hfLt, rr, cf, hrr, hcf, rfl⟩ := hok
+                    intro r f lbl hmem
+                    rcases (mem_alter_push acc kv.1.1 r (kv.1.2, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
+                    · exact hacc r f lbl h0
+                    · cases heq'
+                      rw [← hrEq] at hrLt ⊢; rw [← hfEq]
+                      refine ⟨hrLt, Nat.lt_trans hfLt hidx, fun x y hxy hfy => ?_⟩
+                      rw [c.role_eq_of_getElem? hrr] at hxy
+                      rw [c.concept_eq_of_getElem? hcf] at hfy
+                      rw [c.concept_eq_of_getElem? hck]
+                      exact ⟨[y], rfl, by simp, by simp [hxy, hfy]⟩
+                · have hne : (r' == kv.1.1 && f' == kv.1.2) = false := Bool.eq_false_iff.mpr heq
+                  simp only [hne, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
+              | succ _ => simp only [Id.run_pure]; exact hacc
+          | _ => simp only [Id.run_pure]; exact hacc
+        · simp only [hidx, ↓reduceIte, Id.run_pure]; exact hacc
+      · have hcf : (decide (kv.1.1 < c.table.roles.size) && (chainRoles c c.index).contains kv.1.1) = false :=
+          Bool.eq_false_iff.mpr hcond
+        simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hex
+  · intro existentials hex
+    apply id_bind_inv Puniv (fun res => Nonempty (PathSpec res c i))
+    · -- Loop 2: inverse universals
+      apply forIn_range_inv (P := Puniv)
+      · intro r u f h; simp at h
+      · intro idx _ hidx acc hacc
+        have hok := c.wf.nodes idx hidx
+        unfold Table.NodeOK at hok
+        have hgetN : c.table.nodes[idx]? = some c.table.nodes[idx] := Array.getElem?_eq_getElem hidx
+        have hbang : c.table.nodes[idx]! = c.table.nodes[idx] := getElem!_pos c.table.nodes idx hidx
+        rw [hbang]
+        cases hnd : c.table.nodes[idx] with
+        | all rInv f =>
+          by_cases hrInvLt : rInv < c.table.roles.size
+          · simp only [hrInvLt, ↓reduceIte]
+            by_cases hcond : (decide (c.index.inverse.getD rInv rInv < c.table.roles.size) &&
+                (chainRoles c c.index).contains (c.index.inverse.getD rInv rInv)) = true
+            · simp only [hcond, ↓reduceIte, Id.run_pure]
+              have hrLt : c.index.inverse.getD rInv rInv < c.table.roles.size :=
+                decide_eq_true_eq.mp (Bool.and_eq_true_iff.mp hcond).1
+              rw [hgetN, hnd] at hok
+              cases hck : c.table.concepts[idx]? with
+              | none => rw [hck] at hok; exact absurd hok id
+              | some cpt =>
+                rw [hck] at hok
+                obtain ⟨_, rr, cf, hrr, hcf, rfl⟩ := hok
+                intro r u f' hmem
+                rcases (mem_alter_push acc (c.index.inverse.getD rInv rInv) r (idx, f) (u, f')).mp hmem with h0 | ⟨rfl, heq'⟩
+                · exact hacc r u f' h0
+                · cases heq'
+                  refine ⟨hrLt, hidx, fun x y hxy hyu => ?_⟩
+                  have hinv := (holdsOriented_index_inverse c i hrInvLt x y).mp hxy
+                  rw [c.role_eq_of_getElem? hrr] at hinv
+                  rw [c.concept_eq_of_getElem? hck] at hyu
+                  rw [c.concept_eq_of_getElem? hcf]
+                  exact hyu x hinv
+            · have hcf : (decide (c.index.inverse.getD rInv rInv < c.table.roles.size) &&
+                  (chainRoles c c.index).contains (c.index.inverse.getD rInv rInv)) = false :=
+                Bool.eq_false_iff.mpr hcond
+              simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
+          · simp only [hrInvLt, ↓reduceIte, Id.run_pure]; exact hacc
+        | _ => simp only [Id.run_pure]; exact hacc
+    · intro invUniversals huniv
+      apply id_bind_inv Pout (fun res => Nonempty (PathSpec res c i))
+      · -- Loop 3: per-role automaton transitions, seeds, and conclusions
+        apply forIn_range_inv (P := Pout)
+        · exact ⟨fun _ _ _ h => by simp at h, fun _ _ _ h => by simp at h, fun _ _ _ h => by simp at h⟩
+        · intro r _ hrLt st hst
+          by_cases hemp : ((existentials.getD r #[]).isEmpty && (invUniversals.getD r #[]).isEmpty) = true
+          · simp only [hemp, ↓reduceIte, Id.run_pure]; exact hst
+          · have hne : ((existentials.getD r #[]).isEmpty && (invUniversals.getD r #[]).isEmpty) = false :=
+              Bool.eq_false_iff.mpr hemp
+            simp only [hne, Bool.false_eq_true, ↓reduceIte]
+            by_cases hq0Ge : auto.init.getD r 0 ≥ auto.numStates
+            · simp only [hq0Ge, ↓reduceIte, Id.run_pure]; exact hst
+            · simp only [hq0Ge, ↓reduceIte]
+              have hq0Sound : ∀ x y, rel (auto.init.getD r 0) x y → holdsOriented i (c.role r) x y := by
+                intro x y ⟨w, haw, hp⟩
+                exact hsound i hm r hrLt w haw x y hp
+              -- Sub-loop 3a: reverseStep from `auto.stepList`
+              refine id_bind_inv Pout (stepInv Pout) ?_ ?_
+              · apply forIn_array_inv (P := Pout) hst
+                intro q _ s ⟨hsS, hrS, hcS⟩
+                by_cases hcond : (decide (q < auto.numStates) && !s.2.contains q) = true
+                · simp only [hcond, ↓reduceIte]
+                  have hqLt : q < auto.numStates :=
+                    decide_eq_true_eq.mp (Bool.and_eq_true_iff.mp hcond).1
+                  refine id_bind_inv Pout1 (stepInv Pout) ?_ (fun o ho => by
+                    simp only [Id.run_pure]; exact ho)
+                  apply forIn_array_inv (P := Pout1) ⟨hsS, hrS, hcS⟩
+                  intro aq' haq' o ⟨hsO, hrO, hcO⟩
+                  simp only [Id.run_pure]
+                  refine ⟨hsO, ?_, hcO⟩
+                  intro a after before hmem x y z hxy hyz
+                  rcases (mem_alter_push o.reverseStep (aq'.1, aq'.2) (a, after) q before).mp hmem with h0 | ⟨heq, rfl⟩
+                  · exact hrO a after before h0 x y z hxy hyz
+                  · cases heq
+                    have hstep := (hcert.wf.listMemStep before hqLt aq'.1 aq'.2 haq').1
+                    obtain ⟨w, haw, hp⟩ := hyz
+                    exact ⟨aq'.1 :: w, .cons hstep haw, ⟨y, hxy, hp⟩⟩
+                · have hcf : (decide (q < auto.numStates) && !s.2.contains q) = false :=
+                    Bool.eq_false_iff.mpr hcond
+                  simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+                  exact ⟨hsS, hrS, hcS⟩
+              · intro s1 hs1
+                let accStates := (autoReachableStates auto (auto.init.getD r 0)).filter
+                  fun q => auto.nullable.getD q false
+                have haccNull : ∀ q ∈ accStates.toList, auto.nullable.getD q false = true := by
+                  intro q hq
+                  rw [Array.toList_filter, List.mem_filter] at hq
+                  exact hq.2
+                -- Sub-loop 3b: existential seeds & conclusions
+                refine id_bind_inv (fun p : PathConsequences × Std.HashSet Nat => Pout1 p.1) (stepInv Pout) ?_ ?_
+                · apply forIn_array_inv (P := fun p : PathConsequences × Std.HashSet Nat => Pout1 p.1)
+                    (init := (s1.1, {})) hs1
+                  intro fl hfl ⟨o, seenF⟩ ⟨hsO, hrO, hcO⟩
+                  obtain ⟨_, hfLt, hflS⟩ := hex r fl.1 fl.2 hfl
+                  have hseedLoop : ∀ o0, Pout1 o0 →
+                      Pout1 (ForIn.forIn (m := Id) accStates o0 fun q o1 =>
+                        pure (ForInStep.yield { o1 with seeds := o1.seeds.alter fl.1 (fun old =>
+                          some ((old.getD #[]).push (q, fl.1))) })).run := by
+                    intro o0 ho0
+                    apply forIn_array_inv (P := Pout1) ho0
+                    intro q hq o1 ⟨hs1', hr1', hc1'⟩
+                    simp only [Id.run_pure]
+                    refine ⟨?_, hr1', hc1'⟩
+                    intro seed q' query hmem x hx
+                    rcases (mem_alter_push o1.seeds fl.1 seed (q, fl.1) (q', query)).mp hmem with h0 | ⟨rfl, heq⟩
+                    · exact hs1' seed q' query h0 x hx
+                    · cases heq
+                      exact ⟨x, ⟨[], .nil (haccNull q hq), rfl⟩, by simp [qPred, hfLt, hx]⟩
+                  by_cases hnf : (!seenF.contains fl.1) = true
+                  · simp only [hnf, ↓reduceIte]
+                    refine id_bind_inv Pout1 (stepInv (fun p : PathConsequences × Std.HashSet Nat => Pout1 p.1))
+                      (hseedLoop o ⟨hsO, hrO, hcO⟩) ?_
+                    intro o1 ⟨hs1', hr1', hc1'⟩
+                    simp only [Id.run_pure]
+                    refine ⟨hs1', hr1', ?_⟩
+                    intro q query lbl hmem x y hxy hy
+                    rcases (mem_alter_push o1.conclusions (auto.init.getD r 0, fl.1) (q, query) fl.2 lbl).mp hmem with h0 | ⟨heq, rfl⟩
+                    · exact hc1' q query lbl h0 x y hxy hy
+                    · cases heq
+                      simp only [qPred, hfLt, ↓reduceIte] at hy
+                      exact hflS x y (hq0Sound x y hxy) hy
+                  · have hnff : (!seenF.contains fl.1) = false := Bool.eq_false_iff.mpr hnf
+                    simp only [hnff, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+                    refine ⟨hsO, hrO, ?_⟩
+                    intro q query lbl hmem x y hxy hy
+                    rcases (mem_alter_push o.conclusions (auto.init.getD r 0, fl.1) (q, query) fl.2 lbl).mp hmem with h0 | ⟨heq, rfl⟩
+                    · exact hcO q query lbl h0 x y hxy hy
+                    · cases heq
+                      simp only [qPred, hfLt, ↓reduceIte] at hy
+                      exact hflS x y (hq0Sound x y hxy) hy
+                · intro ⟨o2, _⟩ ho2
+                  -- Sub-loop 3c: inverse universal seeds & conclusions
+                  refine id_bind_inv Pout1 (stepInv Pout) ?_ (fun o3 ho3 => by
+                    simp only [Id.run_pure]; exact ho3)
+                  apply forIn_array_inv (P := Pout1) ho2
+                  intro uf huf o ⟨hsO, hrO, hcO⟩
+                  obtain ⟨_, huLt, hufS⟩ := huniv r uf.1 uf.2 huf
+                  have hnge : ¬ (c.table.nodes.size + uf.1 < c.table.nodes.size) := by omega
+                  refine id_bind_inv Pout1 (stepInv Pout1) ?_ ?_
+                  · apply forIn_array_inv (P := Pout1) ⟨hsO, hrO, hcO⟩
+                    intro q hq o1 ⟨hs1', hr1', hc1'⟩
+                    simp only [Id.run_pure]
+                    refine ⟨?_, hr1', hc1'⟩
+                    intro seed q' query hmem x hx
+                    rcases (mem_alter_push o1.seeds uf.1 seed (q, c.table.nodes.size + uf.1) (q', query)).mp hmem with h0 | ⟨rfl, heq⟩
+                    · exact hs1' seed q' query h0 x hx
+                    · cases heq
+                      refine ⟨x, ⟨[], .nil (haccNull q hq), rfl⟩, ?_⟩
+                      simp only [qPred, t, hnge, ↓reduceIte, Nat.add_sub_cancel_left]; exact hx
+                  · intro o1 ⟨hs1', hr1', hc1'⟩
+                    simp only [Id.run_pure]
+                    refine ⟨hs1', hr1', ?_⟩
+                    intro q query lbl hmem x y hxy hy
+                    rcases (mem_alter_push o1.conclusions (auto.init.getD r 0, c.table.nodes.size + uf.1) (q, query) uf.2 lbl).mp hmem with h0 | ⟨heq, rfl⟩
+                    · exact hc1' q query lbl h0 x y hxy hy
+                    · cases heq
+                      simp only [qPred, t, hnge, ↓reduceIte, Nat.add_sub_cancel_left] at hy
+                      exact hufS x y (hq0Sound x y hxy) hy
+      · intro ⟨outFinal, _⟩ ⟨hseeds, hrev, hconcl⟩
+        simp only [Id.run_pure]
+        exact ⟨{
+          rel := rel
+          queryPred := qPred
+          seeds_sound := hseeds
+          reverseStep_sound := hrev
+          conclusions_sound := hconcl
+        }⟩
+
+theorem pathConsequences_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+    (hm : p.Models i) :
+    Nonempty (PathSpec (PathConsequences.build c c.index) c i) := by
+  unfold PathConsequences.build
+  by_cases hempty : p.chains.isEmpty = true
+  · simp only [hempty, ↓reduceIte]
+    exact ⟨{
+      rel := fun _ _ _ => False
+      queryPred := fun _ _ => False
+      seeds_sound := fun _ _ _ h => by simp at h
+      reverseStep_sound := fun _ _ _ h => by simp at h
+      conclusions_sound := fun _ _ _ h => by simp at h
+    }⟩
+  · simp only [hempty, Bool.false_eq_true, ↓reduceIte]
+    cases hauto : buildCertifiedRoleAuto c c.index with
+    | none => exact pathConsequences_buildLegacy_sound c i hm
+    | some auto =>
+      obtain ⟨hcert, hsound⟩ := buildCertifiedRoleAuto_sound c hauto
+      exact pathConsequences_buildFromAuto_sound c i hm hcert hsound
 
 /-! ### 5. `StateSound` invariant and state-operation preservation -/
 
@@ -1933,7 +2282,7 @@ theorem addPathFact_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
     refine ⟨{ hs with pathFactsSound := ?_, pathQueueSound := ?_ },
       trivial, trivial, trivial, trivial, trivial, trivial, trivial, trivial, trivial⟩
     · intro w q' query' hmem
-      simp only [Std.HashMap.getD_eq_getD_getElem?, Std.HashMap.getElem?_insert] at hmem
+      simp only [Std.HashMap.getD_eq_getD_getElem?, Std.HashMap.getElem?_alter] at hmem
       by_cases hvw : (v == w) = true
       · simp only [hvw, ↓reduceIte, Option.getD_some] at hmem
         have hveq : v = w := beq_iff_eq.mp hvw
@@ -2006,17 +2355,40 @@ theorem replay_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     s.labels = st.labels ∧ s.labelList = st.labelList ∧ s.out = st.out ∧
     s.inn = st.inn ∧ s.loops = st.loops ∧ s.universals = st.universals ∧
     s.functional = st.functional
-  apply fold_hashSet_inv (P := P) ⟨hs, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  intro s ⟨hsS, hrep, hno, hlab, hll, hout, hinn, hlo, huniv, hfunc⟩ qf hqf
-  have hpf := (hs.pathFactsSound v qf.1 qf.2 hqf).2
-  have hsb := stepBack_sound c i spec hsS (u := u) (r := r) (q := qf.1) (query := qf.2) (hrep ▸ hu)
-    (fun x hx => by
-      obtain ⟨y, hxy, hvy⟩ := hedge x (hrep ▸ hx)
-      obtain ⟨z, hyz, hqz⟩ := hpf y hvy
-      exact ⟨y, z, hxy, hyz, hqz⟩)
-  exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.1.trans hno, hsb.2.2.2.1.trans hlab,
-    hsb.2.2.2.2.1.trans hll, hsb.2.2.2.2.2.1.trans hout, hsb.2.2.2.2.2.2.1.trans hinn,
-    hsb.2.2.2.2.2.2.2.1.trans hlo, hsb.2.2.2.2.2.2.2.2.1.trans huniv, hsb.2.2.2.2.2.2.2.2.2.trans hfunc⟩
+  have hst1 : P ((st.pathFacts.getD v {}).fold (fun st (q, f) => paths.stepBack st u r q f) st) := by
+    apply fold_hashSet_inv (P := P) ⟨hs, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    intro s ⟨hsS, hrep, hno, hlab, hll, hout, hinn, hlo, huniv, hfunc⟩ qf hqf
+    have hpf := (hs.pathFactsSound v qf.1 qf.2 hqf).2
+    have hsb := stepBack_sound c i spec hsS (u := u) (r := r) (q := qf.1) (query := qf.2) (hrep ▸ hu)
+      (fun x hx => by
+        obtain ⟨y, hxy, hvy⟩ := hedge x (hrep ▸ hx)
+        obtain ⟨z, hyz, hqz⟩ := hpf y hvy
+        exact ⟨y, z, hxy, hyz, hqz⟩)
+    exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.1.trans hno, hsb.2.2.2.1.trans hlab,
+      hsb.2.2.2.2.1.trans hll, hsb.2.2.2.2.2.1.trans hout, hsb.2.2.2.2.2.2.1.trans hinn,
+      hsb.2.2.2.2.2.2.2.1.trans hlo, hsb.2.2.2.2.2.2.2.2.1.trans huniv, hsb.2.2.2.2.2.2.2.2.2.trans hfunc⟩
+  by_cases hemp : paths.seeds.isEmpty = true
+  · simp only [hemp, ↓reduceIte]; exact hst1
+  · simp only [hemp, ↓reduceIte]
+    apply foldl_array_inv (P := P) hst1
+    intro s1 hP1 lbl hlbl
+    have hlblMem : lbl ∈ (st.labelList.getD v #[]).toList := hst1.2.2.2.2.1 ▸ hlbl
+    have hvlt : v < st.rep.size := Classical.byContradiction fun hge => by
+      have hge' : st.labelList.size ≤ v := by rw [hs.labelListSize]; omega
+      have hem : st.labelList.getD v #[] = #[] := by
+        simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none hge']
+      rw [hem] at hlblMem; simp at hlblMem
+    have hlblSound := hs.labelsSound v hvlt lbl (hs.labelListSub v hvlt lbl hlblMem)
+    apply foldl_array_inv (P := P) hP1
+    intro s ⟨hsS, hrep, hno, hlab, hll, hout, hinn, hlo, huniv, hfunc⟩ qq hqq
+    have hsb := stepBack_sound c i spec hsS (u := u) (r := r) (q := qq.1) (query := qq.2) (hrep ▸ hu)
+      (fun x hx => by
+        obtain ⟨y, hxy, hvy⟩ := hedge x (hrep ▸ hx)
+        obtain ⟨z, hyz, hqz⟩ := spec.seeds_sound lbl qq.1 qq.2 hqq y (hlblSound y hvy)
+        exact ⟨y, z, hxy, hyz, hqz⟩)
+    exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.1.trans hno, hsb.2.2.2.1.trans hlab,
+      hsb.2.2.2.2.1.trans hll, hsb.2.2.2.2.2.1.trans hout, hsb.2.2.2.2.2.2.1.trans hinn,
+      hsb.2.2.2.2.2.2.2.1.trans hlo, hsb.2.2.2.2.2.2.2.2.1.trans huniv, hsb.2.2.2.2.2.2.2.2.2.trans hfunc⟩
 
 theorem advance_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     {paths : PathConsequences} (spec : PathSpec paths c i)
@@ -2025,21 +2397,24 @@ theorem advance_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm
     (hv : v < st.rep.size)
     (hfact : ∀ x, nodePremise c i st.rep scopeOf v x → ∃ y, spec.rel q x y ∧ spec.queryPred query y) :
     StateSoundWith c i spec (paths.advance st v q query) scopeOf ∧
-    (paths.advance st v q query).rep = st.rep := by
+    (paths.advance st v q query).rep = st.rep ∧
+    (paths.advance st v q query).nodeOf = st.nodeOf := by
   unfold PathConsequences.advance
   dsimp only
   let P (s : State) : Prop :=
-    StateSoundWith c i spec s scopeOf ∧ s.rep = st.rep ∧ s.inn = st.inn ∧ s.loops = st.loops
-  let Q (s : State) : Prop := StateSoundWith c i spec s scopeOf ∧ s.rep = st.rep
+    StateSoundWith c i spec s scopeOf ∧ s.rep = st.rep ∧ s.nodeOf = st.nodeOf ∧
+    s.inn = st.inn ∧ s.loops = st.loops
+  let Q (s : State) : Prop :=
+    StateSoundWith c i spec s scopeOf ∧ s.rep = st.rep ∧ s.nodeOf = st.nodeOf
   refine id_bind_inv P Q ?_ ?_
-  · apply forIn_array_inv (P := P) ⟨hs, rfl, rfl, rfl⟩
-    intro lbl hlbl s ⟨hsS, hrep, hinn, hlo⟩
+  · apply forIn_array_inv (P := P) ⟨hs, rfl, rfl, rfl, rfl⟩
+    intro lbl hlbl s ⟨hsS, hrep, hno, hinn, hlo⟩
     by_cases hc : (s.labels.getD v {}).contains lbl = true
     · simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-      exact ⟨hsS, hrep, hinn, hlo⟩
+      exact ⟨hsS, hrep, hno, hinn, hlo⟩
     · have hcf : (s.labels.getD v {}).contains lbl = false := Bool.eq_false_iff.mpr hc
       simp only [hcf, Bool.not_false, ↓reduceIte, Id.run_pure]
-      refine ⟨{ hsS with queueSound := ?_ }, hrep, hinn, hlo⟩
+      refine ⟨{ hsS with queueSound := ?_ }, hrep, hno, hinn, hlo⟩
       intro vj hvj
       simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
       rcases hvj with h0 | heq
@@ -2051,30 +2426,32 @@ theorem advance_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm
   · intro s1 hs1
     refine id_bind_inv P Q ?_ ?_
     · apply forIn_array_inv (P := P) hs1
-      intro rp hrp s ⟨hsS, hrep, hinn, hlo⟩
+      intro rp hrp s ⟨hsS, hrep, hno, hinn, hlo⟩
       simp only [Id.run_pure]
-      have hrp0 : rp ∈ (st.inn.getD v #[]).toList := hs1.2.2.1 ▸ hrp
+      have hrp0 : rp ∈ (st.inn.getD v #[]).toList := hs1.2.2.2.1 ▸ hrp
       obtain ⟨hplt, hinnS⟩ := hs.innSound v hv rp hrp0
       have hsb := stepBack_sound c i spec hsS (u := rp.2) (r := rp.1) (q := q) (query := query) (hrep ▸ hplt)
         (fun x hx => by
           obtain ⟨y, hxy, hvy⟩ := hinnS x (hrep ▸ hx)
           obtain ⟨z, hyz, hqz⟩ := hfact y hvy
           exact ⟨y, z, hxy, hyz, hqz⟩)
-      exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.2.2.2.2.1.trans hinn, hsb.2.2.2.2.2.2.2.1.trans hlo⟩
+      exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.1.trans hno, hsb.2.2.2.2.2.2.1.trans hinn,
+        hsb.2.2.2.2.2.2.2.1.trans hlo⟩
     · intro s2 hs2
       refine id_bind_inv P Q ?_ ?_
       · apply forIn_hashSet_inv (P := P) hs2
-        intro r hr s ⟨hsS, hrep, hinn, hlo⟩
+        intro r hr s ⟨hsS, hrep, hno, hinn, hlo⟩
         simp only [Id.run_pure]
-        have hr0 : r ∈ st.loops.getD v {} := hs2.2.2.2 ▸ hr
+        have hr0 : r ∈ st.loops.getD v {} := hs2.2.2.2.2 ▸ hr
         have hloop := hs.loopsSound v hv r hr0
         have hsb := stepBack_sound c i spec hsS (u := v) (r := r) (q := q) (query := query) (hrep ▸ hv)
           (fun x hx => by
             have hxx := hloop x (hrep ▸ hx)
             obtain ⟨z, hxz, hqz⟩ := hfact x (hrep ▸ hx)
             exact ⟨x, z, hxx, hxz, hqz⟩)
-        exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.2.2.2.2.1.trans hinn, hsb.2.2.2.2.2.2.2.1.trans hlo⟩
-      · intro s3 hs3; simp only [Id.run_pure]; exact ⟨hs3.1, hs3.2.1⟩
+        exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.1.trans hno, hsb.2.2.2.2.2.2.1.trans hinn,
+          hsb.2.2.2.2.2.2.2.1.trans hlo⟩
+      · intro s3 hs3; simp only [Id.run_pure]; exact ⟨hs3.1, hs3.2.1, hs3.2.2.1⟩
 
 theorem scopeFor_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
@@ -2873,7 +3250,7 @@ theorem addWitnessed_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
       (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2)))
     (hwit : ∀ x, nodePremise c i st.rep scopeOf v x →
       ∃ y, holdsOriented i (c.role ρ) x y ∧ holds i y (c.concept f)) :
-    ∀ vj ∈ (addWitnessed c.index (witnessedRestrictions c.table) adds v ρ f).toList,
+    ∀ vj ∈ (addWitnessed c.index (witnessedRestrictions c (DisjunctionIndex.build c.table)) adds v ρ f).toList,
       vj.1 < st.rep.size ∧ (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2)) := by
   unfold addWitnessed
   dsimp only
@@ -2894,7 +3271,7 @@ theorem addWitnessed_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
   · cases heq
     refine ⟨hv, fun x hx => ?_⟩
     obtain ⟨y, hxy, hfy⟩ := hwit x hx
-    exact witnessedRestrictions_sound c i hlbl x ⟨y, c.index_superRoles_sound i hm hr x y hxy, hfy⟩
+    exact witnessedRestrictions_sound c (DisjunctionIndex.build c.table) i hlbl x ⟨y, c.index_superRoles_sound i hm hr x y hxy, hfy⟩
 
 theorem replayWitness_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
@@ -2905,7 +3282,7 @@ theorem replayWitness_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretat
       (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2)))
     (hedge : ∀ x, nodePremise c i st.rep scopeOf v x →
       ∃ y, holdsOriented i (c.role ρ) x y ∧ nodePremise c i st.rep scopeOf w y) :
-    ∀ vj ∈ (replayWitness c.table c.index (witnessedRestrictions c.table) st adds v ρ w).toList,
+    ∀ vj ∈ (replayWitness c.table c.index (witnessedRestrictions c (DisjunctionIndex.build c.table)) st adds v ρ w).toList,
       vj.1 < st.rep.size ∧ (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2)) := by
   unfold replayWitness
   dsimp only
@@ -2915,7 +3292,7 @@ theorem replayWitness_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretat
   refine id_bind_inv P P ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
   apply forIn_array_inv (P := P) hadds
   intro j hj acc hacc
-  have hacc1 : P (addWitnessed c.index (witnessedRestrictions c.table) acc v ρ j) :=
+  have hacc1 : P (addWitnessed c.index (witnessedRestrictions c (DisjunctionIndex.build c.table)) acc v ρ j) :=
     addWitnessed_sound c i hm hv hacc (fun x hx => by
       obtain ⟨y, hxy, hwy⟩ := hedge x hx
       exact ⟨y, hxy, hs.labelListSound hw hj y hwy⟩)
@@ -4213,9 +4590,9 @@ theorem satStepTriggers_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
   · apply forIn_array_inv (P := P1) ⟨hs, rfl, rfl⟩
     intro qq hqq s ⟨hsS, hrepS, hnoS⟩
     simp only [Id.run_pure]
-    have hadd := addPathFact_sound c i spec hsS (v := v) (q := qq.1) (query := qq.2) (hrepS ▸ hv)
+    have hadv := advance_sound c i spec hsS (v := v) (q := qq.1) (query := qq.2) (hrepS ▸ hv)
       (fun x hx => spec.seeds_sound lbl qq.1 qq.2 hqq x (hlbl x (hrepS ▸ hx)))
-    exact ⟨hadd.1, hadd.2.1.trans hrepS, hadd.2.2.1.trans hnoS⟩
+    exact ⟨hadv.1, hadv.2.1.trans hrepS, hadv.2.2.trans hnoS⟩
   · intro st1 ⟨hs1, hrep1, hno1⟩
     have hv1 : v < st1.rep.size := hrep1 ▸ hv
     have hlbl1 : ∀ x, nodePremise c i st1.rep scopeOf v x → holds i x (c.concept lbl) :=
@@ -4930,7 +5307,7 @@ theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
         rw [hpq] at hmemP
         obtain ⟨hv, hfact⟩ := hs.pathQueueSound (v, q, f) hmemP
         have hadv := advance_sound c i spec hs hv hfact
-        exact ⟨⟨scopeOf, hadv.1⟩, fun u hu => by rw [hadv.2]; exact hfwd u hu⟩
+        exact ⟨⟨scopeOf, hadv.1⟩, fun u hu => by rw [hadv.2.1]; exact hfwd u hu⟩
   · simp only [hpi, ↓reduceIte]
     by_cases hemp : forward.isEmpty = true
     · simp only [hemp, ↓reduceIte, Id.run_pure]
@@ -5250,13 +5627,8 @@ private theorem statusWithPaths_state (c : CoreTBox p) (ix : CoreTBox.Index)
   dsimp only
   let P (r : Result) : Prop := r.state = st
   change P _
-  refine id_bind_const (P := P) (fun _ => id_bind_const (P := P) (fun _ => id_bind_const (P := P) (fun _ => ?_)))
-  split
-  · refine id_bind_const (P := P) (fun _ => id_bind_const (P := P) (fun _ =>
-      id_bind_const (P := P) (fun _ => id_bind_const (P := P) (fun _ => ?_))))
-    simp only [Id.run_pure, P]
-  · refine id_bind_const (P := P) (fun _ => id_bind_const (P := P) (fun _ => ?_))
-    simp only [Id.run_pure, P]
+  refine id_bind_const (P := P) (fun _ => id_bind_const (P := P) (fun _ =>
+    id_bind_const (P := P) (fun _ => id_bind_const (P := P) (fun _ => rfl))))
 
 theorem run_subsumers_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
     (hm : p.Models i) (classes : List IRI) (signature : Std.HashSet IRI)
