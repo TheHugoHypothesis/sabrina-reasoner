@@ -1,6 +1,7 @@
 import Sabrina.CLI.Response
 import Sabrina.OWL2.IO.FunctionalSyntax
 import Sabrina.OWL2.IO.RDF.OWLMapping
+import Sabrina.OWL2.IO.RDF.StreamingXML
 import Sabrina.OWL2.Preprocess.Normalize
 import Sabrina.OWL2.Core.StrictOWL2DL
 import Sabrina.OWL2.Core.StrictTyping
@@ -253,7 +254,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
   if id.isEmpty then return (2, response "UNSUPPORTED" false [("reason", toJson "empty ontology ID")])
   let scope := Json.mkObj [("semantics", toJson "owl2-ofn-sroiqd"), ("id", toJson id)]
   let baseContext := [("scope", scope)]
-  let closure ← match RDF.OWLMapping.resolveImportClosureAuto ofnText lib strictOwl2DL with
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strictOwl2DL with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"parse/import error: {err}") :: baseContext))
   let ont := closure.ontology
@@ -395,7 +396,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   if id.isEmpty then return (2, response "UNSUPPORTED" false [("reason", toJson "empty ontology ID")])
   let scope := Json.mkObj [("semantics", toJson "owl2-ofn-sroiqd"), ("id", toJson id)]
   let baseContext := [("scope", scope), ("query", toJson queryText)]
-  let closure ← match RDF.OWLMapping.resolveImportClosureAuto ofnText lib strictOwl2DL with
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strictOwl2DL with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"parse/import error: {err}") :: baseContext))
   let prefixes := closure.prefixes
@@ -623,7 +624,7 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
     (strict : Bool) (numWorkers : Nat := 8) (summaryOnly : Bool := false)
     (profilePairs : Bool := false) : UInt32 × Json := Id.run do
   let scope := Json.mkObj [("semantics", toJson "owl2-classify-v1"), ("id", toJson id)]
-  let closure ← match RDF.OWLMapping.resolveImportClosureAuto docText lib strict with
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
   if strict then
@@ -703,7 +704,7 @@ def runRealize (j : Json) (cliStrict : Bool := false)
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
   let scope := Json.mkObj [("semantics", toJson "owl2-realize-v1"), ("id", toJson id)]
-  let closure ← match RDF.OWLMapping.resolveImportClosureAuto docText lib strict with
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
   if strict then
@@ -730,7 +731,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     (strict : Bool) (fmt : Materialize.OutputFormat)
     (opts : Materialize.MaterializeOptions := {}) : UInt32 × Json × Option String := Id.run do
   let scope := Json.mkObj [("semantics", toJson "owl2-materialize-v1"), ("id", toJson id)]
-  let closure ← match RDF.OWLMapping.resolveImportClosureAuto docText lib strict with
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true with
     | .ok r => pure r
     | .error err =>
       return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)], none)
@@ -863,7 +864,7 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
     (lib : List (IRI × String)) (strict : Bool) (maxJusts : Nat := 5) : UInt32 × Json := Id.run do
   let baseScope := [("semantics", toJson "owl2-explain-v1"), ("id", toJson id)]
   let scope := Json.mkObj baseScope
-  let closure ← match RDF.OWLMapping.resolveImportClosureAuto docText lib strict with
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict with
     | .ok r => pure r
     | .error err =>
       return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])

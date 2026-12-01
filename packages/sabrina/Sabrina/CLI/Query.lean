@@ -3,6 +3,7 @@ import Sabrina.CLI.DataQuery
 import Sabrina.CLI.SROIQDQuery
 import Sabrina.CLI.OFNQuery
 import Sabrina.CLI.ImportCatalog
+import Sabrina.OWL2.IO.RDF.StreamingXML
 import Sabrina.OWL2.Saturation.Graph
 import Sabrina.OWL2.Verification.SaturationCompleteness
 
@@ -122,7 +123,7 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
       IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
       return 2
   let tRead ← IO.monoMsNow
-  let closure ← match Sabrina.OWL2.RDF.OWLMapping.resolveImportClosureAuto docText cfg.extraLib cfg.strictOwl2DL with
+  let closure ← match Sabrina.OWL2.RDF.StreamingXML.resolveImportClosureAutoFast docText cfg.extraLib cfg.strictOwl2DL with
     | .ok r => pure r
     | .error err =>
       IO.println (response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}")]).compress

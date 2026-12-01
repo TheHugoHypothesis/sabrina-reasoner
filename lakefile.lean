@@ -18,3 +18,6 @@ lean_exe "sabrina-query" where
 @[default_target]
 lean_exe "sabrina-session" where
   root := `WorkspaceCLI.SabrinaSession
+
+lean_exe "sabrina-diff-rdfxml" where
+  root := `WorkspaceCLI.DiffRDFXML

@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Sabrina.OWL2.IO.FunctionalSyntax
 import Sabrina.OWL2.IO.RDF.OWLMapping
+import Sabrina.OWL2.IO.RDF.StreamingXML
 import Sabrina.OWL2.Preprocess.Normalize
 import Sabrina.OWL2.Core.Profile
 import Sabrina.OWL2.Preprocess.Locality
@@ -157,7 +158,7 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
   let lib ← match parseImportsField obj with
     | .ok l => pure l
     | .error err => return ({}, Json.mkObj [("ok", toJson false), ("error", toJson s!"invalid imports: {err}")])
-  let closure ← match RDF.OWLMapping.resolveImportClosureAuto ofnText lib false with
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib false with
     | .ok r => pure r
     | .error err => return ({}, Json.mkObj [("ok", toJson false), ("error", toJson s!"parse/import error: {err}")])
   let prefixes := closure.prefixes
