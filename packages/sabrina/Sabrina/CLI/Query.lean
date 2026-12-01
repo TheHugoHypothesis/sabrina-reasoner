@@ -4,6 +4,7 @@ import Sabrina.CLI.SROIQDQuery
 import Sabrina.CLI.OFNQuery
 import Sabrina.CLI.ImportCatalog
 import Sabrina.OWL2.Saturation.Graph
+import Sabrina.OWL2.Verification.SaturationCompleteness
 
 namespace Sabrina.CLI.Query
 
@@ -149,6 +150,16 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
     (if closure.rules.isEmpty then [] else ["swrl_rules"]) ++
     (if Sabrina.OWL2.SatGraph.negativeDataAntecedent core core.index then ["data_negative_antecedent"] else []) ++
     (if aboxStatus.incomplete && !aboxStatus.inconsistent then ["individuals_not_certified"] else [])
+  let certCore :=
+    if blockers.isEmpty && !aboxStatus.inconsistent then
+      Sabrina.OWL2.SatGraph.Verification.certifyCoreProblem core
+    else false
+  let certClosed :=
+    if blockers.isEmpty && !aboxStatus.inconsistent then
+      Sabrina.OWL2.SatGraph.Verification.certifySatClosed core res.state res.critical
+    else false
+  let leanVerified := certCore && certClosed
+  let t4 ← IO.monoMsNow
   let mut nonCritical := 0
   let mut clashed := 0
   let mut unrepresented := 0
@@ -173,14 +184,17 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
   IO.println (Json.mkObj [
     ("format", toJson "sabrina-saturation-report-v1"),
     ("classes", toJson named.size), ("non_critical", toJson nonCritical),
-    ("clashed", toJson clashed), ("unrepresented", toJson unrepresented), ("lean_verified", toJson false),
+    ("clashed", toJson clashed), ("unrepresented", toJson unrepresented),
+    ("lean_verified", toJson leanVerified), ("certified_core", toJson certCore),
+    ("certified_closed", toJson certClosed),
     ("ignored_problem_features", toJson (Sabrina.OWL2.SatGraph.omittedFeatures prob ++
       (if closure.rules.isEmpty then [] else ["swrl_rules"]))), ("concepts", toJson nConcepts), ("nodes", toJson nNodes),
     ("completeness_blocked_by", toJson blockers),
     ("inconsistent", toJson aboxStatus.inconsistent), ("individuals", toJson abox.individuals.size),
     ("critical_individuals_by_reason", toJson (aboxStatus.criticalReasons.map fun (k, m) => s!"{k}:{m}")),
     ("ms_normalize", toJson (t1 - t0)), ("ms_intern", toJson (t2 - t1)),
-    ("ms_saturate", toJson (t3 - t2)), ("scoped_witnesses", toJson res.state.scopedNodes.size),
+    ("ms_saturate", toJson (t3 - t2)), ("ms_certify", toJson (t4 - t3)),
+    ("scoped_witnesses", toJson res.state.scopedNodes.size),
     ("direct_critical_by_reason", toJson res.reasons),
     ("open_disjunction_shapes", toJson (Id.run do
       let mut byShape : Std.HashMap String Nat := {}

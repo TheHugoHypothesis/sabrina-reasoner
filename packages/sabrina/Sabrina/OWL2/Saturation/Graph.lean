@@ -162,6 +162,7 @@ def collectDisjAntecedents (t : Table) : Nat → List Nat → Std.HashSet Nat �
       | .disj l r =>
         let triggers' := (triggers.modify l (·.push (none, i))).modify r (·.push (none, i))
         collectDisjAntecedents t fuel (l :: r :: rest) seen' triggers'
+      | .some _ f | .min 1 _ f => collectDisjAntecedents t fuel (f :: rest) seen' triggers
       | _ => collectDisjAntecedents t fuel rest seen' triggers
 
 /-- Boolean labels used inside TBox premises. Introduce only those that can
@@ -390,9 +391,11 @@ def PathConsequences.advance (p : PathConsequences) (st : State)
 
 /-- Detect a prefix of an unprocessed nonlocal universal. A chain needs two edges
     before it can introduce anything beyond ordinary role inclusion. If the two-edge
-    path is entirely backward and cannot continue, the predecessor rules cover it. -/
+    path is entirely backward and cannot continue, the predecessor rules cover it.
+    Any prefix touching a nominal node is conservatively treated as nonlocal because
+    nominal equivalence classes can bridge incoming edges across distinct nodes. -/
 def PathConsequences.nonlocalRoots (paths : PathConsequences) (ix : CoreTBox.Index)
-    (st : State) (r : Nat) (roots : Array Nat) : Array Nat := Id.run do
+    (st : State) (hasNominal : Array Bool) (r : Nat) (roots : Array Nat) : Array Nat := Id.run do
   let some starts := paths.initial[r]?
     | return roots.filter fun v =>
         !(st.out.getD v #[]).isEmpty || !(st.inn.getD v #[]).isEmpty ||
@@ -403,12 +406,17 @@ def PathConsequences.nonlocalRoots (paths : PathConsequences) (ix : CoreTBox.Ind
     (st.loops.getD v {}).toArray.map (fun role => (role, v, false))
   let mut answer := #[]
   for v in roots do
-    let touched := (adjacent v).any fun (first, u, forward) =>
-      starts.any fun initial =>
-        (paths.nextStep.getD (first, initial) #[]).any fun q =>
-          (adjacent u).any fun (second, _, nextForward) =>
-            (paths.nextStep.getD (second, q) #[]).any fun q' =>
-              paths.continues.contains q' || ((forward || nextForward) && paths.accepting.contains q')
+    let adjV := adjacent v
+    let touched :=
+      (hasNominal.getD v false && !adjV.isEmpty) ||
+      adjV.any fun (first, u, forward) =>
+        starts.any fun initial =>
+          let qs := paths.nextStep.getD (first, initial) #[]
+          (!qs.isEmpty && hasNominal.getD u false) ||
+          qs.any fun q =>
+            (adjacent u).any fun (second, _, nextForward) =>
+              (paths.nextStep.getD (second, q) #[]).any fun q' =>
+                paths.continues.contains q' || ((forward || nextForward) && paths.accepting.contains q')
     if touched then answer := answer.push v
   return answer
 
@@ -485,17 +493,29 @@ def dataLower : Concept → Option (IRI × DataRange × Nat)
   | .dataValue dp l true => some (dp, .oneOf [l], 1)
   | _ => none
 
-/-- Data restrictions that occur as left-hand sides or conjuncts of left-hand sides. -/
-def dataAntecedents (c : CoreTBox p) (ix : CoreTBox.Index) : Array Nat := Id.run do
+/-- Tail-recursive collection of data restrictions inside positive TBox premises. -/
+def collectDataAntecedents (t : Table) : Nat → List Nat → Std.HashSet Nat → Std.HashSet Nat →
+    Std.HashSet Nat
+  | 0, _, _, out => out
+  | _, [], _, out => out
+  | fuel + 1, k :: rest, seen, out =>
+    if seen.contains k then collectDataAntecedents t fuel rest seen out
+    else
+      let seen' := seen.insert k
+      match t.nodes.getD k .top with
+      | .conj l r | .disj l r => collectDataAntecedents t fuel (l :: r :: rest) seen' out
+      | .some _ f | .min 1 _ f => collectDataAntecedents t fuel (f :: rest) seen' out
+      | .atom (.dataSome ..) | .atom (.dataMin ..) | .atom (.dataValue ..)
+      | .atom (.dataAll ..) | .atom (.dataMax ..) =>
+        collectDataAntecedents t fuel rest seen' (out.insert k)
+      | _ => collectDataAntecedents t fuel rest seen' out
+
+/-- Data restrictions that occur anywhere inside positive TBox premises. -/
+def dataAntecedents (c : CoreTBox p) (_ix : CoreTBox.Index) : Array Nat :=
   let t := c.table
-  let mut out : Std.HashSet Nat := {}
-  for (sub, _) in c.tbox do
-    for k in ix.conjuncts.getD sub #[sub] do
-      match t.concepts[k]? with
-      | some (.dataSome ..) | some (.dataMin ..) | some (.dataValue ..)
-      | some (.dataAll ..) | some (.dataMax ..) => out := out.insert k
-      | _ => pure ()
-  return out.toArray
+  let roots := c.tbox.toList.map Prod.fst
+  let fuel := roots.length + 2 * t.nodes.size + 1
+  (collectDataAntecedents t fuel roots {} {}).toArray
 
 /-- Whether lower bound `low` on property `q` implies antecedent `a`, refutes nothing, or
     leaves it undecided (`none`). Only the same range, or `rdfs:Literal`, is implied. -/
@@ -561,6 +581,8 @@ def collectConjSubterms (t : Table) : Nat → List Nat → Std.HashSet Nat →
         collectConjSubterms t fuel (l :: r :: rest) seen' b2 p2
       | .disj l r =>
         collectConjSubterms t fuel (l :: r :: rest) seen' binary pair
+      | .some _ f | .min 1 _ f =>
+        collectConjSubterms t fuel (f :: rest) seen' binary pair
       | _ => collectConjSubterms t fuel rest seen' binary pair
 
 /-- Conjunctive left-hand sides are binarized along their interned `.conj` subterms (ELK):
@@ -884,7 +906,9 @@ def postClashPass (c : CoreTBox p) (ix : CoreTBox.Index) (cfg : SatConfig) (st :
     for edge in st.out.getD v #[] do
       let sup := ix.superRoles.getD edge.role #[]
       if asymIds.any (fun r => sup.contains r && sup.contains (ix.inverse.getD r r)) ||
-          cfg.disjointLoops.any (fun (a, b) => sup.contains a && sup.contains b) then
+          cfg.disjointLoops.any (fun (a, b) =>
+            (sup.contains a && sup.contains b) ||
+            (sup.contains (ix.inverse.getD a a) && sup.contains (ix.inverse.getD b b))) then
         st := { st with clashed := st.clashed.set! v true }
         dataClash := true
   for v in [0:st.rep.size] do
@@ -982,8 +1006,8 @@ def collectAntecedentExistentials (t : Table) : Nat → List Nat → Std.HashSet
       match t.nodes[i]? with
       | some (.conj l r) | some (.disj l r) =>
         collectAntecedentExistentials t fuel (l :: r :: rest) seen' acc
-      | some (.some r _) | some (.min 1 r _) =>
-        collectAntecedentExistentials t fuel rest seen' (acc.push (i, r))
+      | some (.some r f) | some (.min 1 r f) =>
+        collectAntecedentExistentials t fuel (f :: rest) seen' (acc.push (i, r))
       | _ => collectAntecedentExistentials t fuel rest seen' acc
 
 /-- Saturation status (Tables 3–4): critical and tight nodes. -/
@@ -1006,6 +1030,7 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
   let mut why : Array Nat := Array.replicate 7 0
   let mut openDisj : Std.HashMap Nat Nat := {}
   let mut chainUniversals : Std.HashMap Nat (Array Nat) := {}
+  let mut negNomWatch : Std.HashMap Nat (Array Nat) := {}
   let mut rsn : Array Nat := Array.replicate n 99
   let mark := fun (crit : Array Bool) (why rsn : Array Nat) (v k : Nat) =>
     if crit.getD v false then (crit, why, rsn)
@@ -1067,9 +1092,14 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
             let lr := st.labels.getD r {}
             if !(st.labelList.getD v #[]).all lr.contains then (crit, why, rsn) := mark crit why rsn v 52
         | none => (crit, why, rsn) := mark crit why rsn v 53
-      | .atom (.nom _ false) =>
+      | .atom (.nom a false) =>
         nominalDependent := nominalDependent.set! v true
-        if st.nodeOf[j]?.isNone then (crit, why, rsn) := mark crit why rsn v 53
+        match (t.lookup (.nom a true)).bind (st.nodeOf[·]?) with
+        | some r =>
+          if st.clashed.getD r false then (crit, why, rsn) := mark crit why rsn v 53
+          else if r != v then
+            negNomWatch := negNomWatch.alter r (fun old => some ((old.getD #[]).push v))
+        | none => (crit, why, rsn) := mark crit why rsn v 53
       | .atom (.dataSome ..) | .atom (.dataAll ..) | .atom (.dataValue ..)
       | .atom (.dataMin ..) | .atom (.dataMax ..) => pure ()
       | .atom _ => (crit, why, rsn) := mark crit why rsn v 54
@@ -1087,10 +1117,10 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
   -- Role characteristics (reason 57, counted as 5). In the unravelled model distinct edges
   -- reach distinct elements, except at individuals and when an at-most restriction merges
   -- successors; a reflexive loop makes a node its own neighbour under at-most bounds.
-  let negSelfRoles : List Sabrina.ALC.OrientedRole := t.concepts.toList.filterMap fun
-    | .self r false => some r | _ => none
+  let selfRoles : List Sabrina.ALC.OrientedRole := t.concepts.toList.filterMap fun
+    | .self r _ => some r | _ => none
   let charRoles : Array Nat := ((p.chars.irreflexive ++ p.chars.asymmetric).map (·, false) ++
-    p.chars.disjoint.flatMap (fun (r, s) => [r, s]) ++ negSelfRoles).toArray.filterMap (t.lookupRole ·)
+    p.chars.disjoint.flatMap (fun (r, s) => [r, s]) ++ selfRoles).toArray.filterMap (t.lookupRole ·)
   let charInv := charRoles.map fun r => ix.inverse.getD r r
   let asymIds := p.chars.asymmetric.filterMap fun r => t.lookupRole (r, false)
   let disjIds := p.chars.disjoint.filterMap fun (r, s) => do
@@ -1109,7 +1139,9 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
     if edges.any (fun e => relevant e && hasNominal.getD e.target false) then
       (crit, why, rsn) := mark crit why rsn v 57
     let below := fun (e : WitnessEdge) (r : Nat) => (ix.superRoles.getD e.role #[]).contains r
-    if !maxes.isEmpty && (disjIds.any (fun (a, b) => edges.any (below · a) && edges.any (below · b)) ||
+    if !maxes.isEmpty && (disjIds.any (fun (a, b) =>
+        (edges.any (below · a) && edges.any (below · b)) ||
+        (edges.any (below · (ix.inverse.getD a a)) && edges.any (below · (ix.inverse.getD b b)))) ||
         asymIds.any (fun r => edges.any (below · r) && edges.any (below · (ix.inverse.getD r r)))) then
       (crit, why, rsn) := mark crit why rsn v 57
     let loops := st.loops.getD v {}
@@ -1150,11 +1182,19 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
       if ds.any (fun d => (dataLower d).any fun low => (dataImplies p low con).isNone) then
         (crit, why, rsn) := mark crit why rsn v 56
   -- Nonlocal universal obligations through role chains.
-  -- A chain whose body contains another chain role (other than transitive `h ∘ h ⊑ h`)
-  -- is conservatively treated as nonlocal for any incident edge.
+  -- A chain is composed if its body contains an affected role, except for a standalone
+  -- transitivity axiom `h ∘ h ⊑ h` with no other chain below `h` or `h⁻`.
   let composedChain := p.chains.any fun ch =>
     match t.lookupRole (ch.head, false), ch.body.mapM (t.lookupRole ·) with
-    | some h, some w => w != [h, h] && w.any affectedRoles.contains
+    | some h, some w =>
+      if w == [h, h] then
+        p.chains.any fun ch' =>
+          ch' != ch && match t.lookupRole (ch'.head, false) with
+          | some h' =>
+            (ix.superRoles.getD h' #[]).contains h ||
+            (ix.superRoles.getD (ix.inverse.getD h' h') #[]).contains h
+          | none => true
+      else w.any affectedRoles.contains
     | _, _ => true
   for (r, roots) in chainUniversals do
     if composedChain then
@@ -1162,11 +1202,15 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
         if !(st.out.getD v #[]).isEmpty || !(st.inn.getD v #[]).isEmpty || !(st.loops.getD v {}).isEmpty then
           (crit, why, rsn) := mark crit why rsn v 6
     else
-      for v in paths.nonlocalRoots ix st r roots do
+      for v in paths.nonlocalRoots ix st hasNominal r roots do
         (crit, why, rsn) := mark crit why rsn v 6
-  -- Criticality spreads to predecessors and nominal watchers; nominalDependence to predecessors.
+  -- Criticality spreads to predecessors and nominal watchers (including negative nominal dependencies).
+  let allNomWatch :=
+    if negNomWatch.isEmpty then st.nominalWatch
+    else negNomWatch.fold (init := st.nominalWatch) fun acc r vs =>
+      acc.alter r (fun old => some (old.getD #[] ++ vs))
   let critInit := (List.range n).filter fun v => crit.getD v false
-  crit := spreadFlag st.inn st.nominalWatch true (n + 1) critInit crit
+  crit := spreadFlag st.inn allNomWatch true (n + 1) critInit crit
   let depInit := (List.range n).filter (nominalDependent.getD · false)
   nominalDependent := spreadFlag st.inn {} false (n + 1) depInit nominalDependent
   return {
@@ -1275,19 +1319,27 @@ def runWithABox (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds) :
     | none => incomplete := true
   for (a, b) in p.diffInds do
     if (nodeOfInd a).any (holdsNom · b) then inconsistent := true
-  for (r, a, b) in p.negObjAssertions do
-    match nodeOfInd a, nodeOfInd b, t.lookupRole (r, false) with
-    | some va, some vb, some ρ =>
-      if (st.loops.getD va {}).contains ρ && holdsNom va b then
-        inconsistent := true
-      for edge in st.out.getD va #[] do
-        if (ix.superRoles.getD edge.role #[]).contains ρ && holdsNom edge.target b then
-          inconsistent := true
-      let invρ := ix.inverse.getD ρ ρ
-      for edge in st.out.getD vb #[] do
-        if (ix.superRoles.getD edge.role #[]).contains invρ && holdsNom edge.target a then
-          inconsistent := true
-    | _, _, _ => incomplete := true
+  if !p.negObjAssertions.isEmpty then
+    let nomReps : Array Nat := st.nodeOf.fold (init := #[]) fun acc j u =>
+      match t.nodes.getD j .top with
+      | .atom (.nom _ true) => acc.push u
+      | _ => acc
+    for (r, a, b) in p.negObjAssertions do
+      match nodeOfInd a, nodeOfInd b, t.lookupRole (r, false) with
+      | some _, some _, some ρ =>
+        let invρ := ix.inverse.getD ρ ρ
+        for u in nomReps do
+          if holdsNom u a then
+            if (st.loops.getD u {}).contains ρ && holdsNom u b then
+              inconsistent := true
+            for edge in st.out.getD u #[] do
+              if (ix.superRoles.getD edge.role #[]).contains ρ && holdsNom edge.target b then
+                inconsistent := true
+          if holdsNom u b then
+            for edge in st.out.getD u #[] do
+              if (ix.superRoles.getD edge.role #[]).contains invρ && holdsNom edge.target a then
+                inconsistent := true
+      | _, _, _ => incomplete := true
   -- Role chains can derive `r(a,b)` without an edge; keep such negative assertions open.
   if !p.chains.isEmpty && !p.negObjAssertions.isEmpty then incomplete := true
   return (named, res, { incomplete, inconsistent, criticalReasons := critReasons.toList })

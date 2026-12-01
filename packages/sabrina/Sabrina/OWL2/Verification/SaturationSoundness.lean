@@ -483,6 +483,14 @@ theorem booleanAntecedents_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interp
                   exact ⟨rfl, fun x hx => by rw [c.concept_of_node_disj hdisj]; exact .inl hx⟩
               · cases heq
                 exact ⟨rfl, fun x hx => by rw [c.concept_of_node_disj hdisj]; exact .inr hx⟩
+            | some _ f => exact ih (f :: rest) (seen.insert idx) trig htrig
+            | min n _ f =>
+              cases n with
+              | zero => exact ih rest (seen.insert idx) trig htrig
+              | succ m =>
+                cases m with
+                | zero => exact ih (f :: rest) (seen.insert idx) trig htrig
+                | succ _ => exact ih rest (seen.insert idx) trig htrig
             | _ => exact ih rest (seen.insert idx) trig htrig
           · have hgetD : c.table.nodes.getD idx .top = .top := by
               simp [Array.getD_eq_getD_getElem?, Nat.le_of_not_lt hlt]
@@ -564,6 +572,14 @@ theorem relevance_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation 
                 · rw [ite_eq_right hne] at hm'
                   exact hp1 a b m hm'
             | disj l r => exact ih (l :: r :: rest) (seen.insert k) bin pr hb hp
+            | some _ f => exact ih (f :: rest) (seen.insert k) bin pr hb hp
+            | min n _ f =>
+              cases n with
+              | zero => exact ih rest (seen.insert k) bin pr hb hp
+              | succ m =>
+                cases m with
+                | zero => exact ih (f :: rest) (seen.insert k) bin pr hb hp
+                | succ _ => exact ih rest (seen.insert k) bin pr hb hp
             | _ => exact ih rest (seen.insert k) bin pr hb hp
           · have hgetD : c.table.nodes.getD k .top = .top := by
               simp [Array.getD_eq_getD_getElem?, Nat.le_of_not_lt hlt]
@@ -800,6 +816,22 @@ theorem satConfig_disjointLoops_sound (c : CoreTBox p) {dm : DatatypeMap} (i : I
       rw [c.role_eq_of_getElem? (Table.lookupRole_spec hr),
           c.role_eq_of_getElem? (Table.lookupRole_spec hs)] at hxy
       exact hm.disjoint (r, s) hrs x y hxy
+
+theorem satConfig_disjointLoops_lt (c : CoreTBox p) {a b : Nat}
+    (hab : (a, b) ∈ (SatConfig.build c c.index).disjointLoops) :
+    a < c.table.roles.size ∧ b < c.table.roles.size := by
+  unfold SatConfig.build at hab
+  obtain ⟨⟨r, s⟩, _, hbind⟩ := List.mem_filterMap.mp hab
+  cases hr : c.table.lookupRole r with
+  | none => simp [hr] at hbind
+  | some ra =>
+    cases hs : c.table.lookupRole s with
+    | none => simp [hr, hs] at hbind
+    | some rb =>
+      simp only [hr, hs] at hbind
+      cases hbind
+      exact ⟨Table.lt_of_getElem? (Table.lookupRole_spec hr),
+             Table.lt_of_getElem? (Table.lookupRole_spec hs)⟩
 
 theorem satConfig_selfLabels_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     {s : Nat} {pos : Bool} {lbl : Nat}
@@ -2400,9 +2432,9 @@ theorem refineEdges_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
           simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hj
           rcases hj with h0 | rfl
           · cases hprev : groups[edges0[idx]!.group]? with
-            | none => simp [Std.HashMap.getD_eq_getD_getElem?, hprev] at h0
+            | none => simp [hprev] at h0
             | some prev =>
-              simp only [Std.HashMap.getD_eq_getD_getElem?, hprev, Option.getD_some] at h0
+              simp only [hprev, Option.getD_some] at h0
               have hpm := (hgrps (edges0[idx]!.group, prev)
                 (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hprev)).2 j h0
               exact ⟨hpm.1, hpm.2.trans hgeq⟩
@@ -5030,7 +5062,9 @@ theorem postClashPass_sound (c : CoreTBox p) (i : Interpretation Datatypes.datat
     intro edge hedge ⟨s1, dc1⟩ ⟨hs1, hrep1, hout1, hll1⟩
     let sup := c.index.superRoles.getD edge.role #[]
     let cond := asymIds.any (fun r => sup.contains r && sup.contains (c.index.inverse.getD r r)) ||
-      (SatConfig.build c c.index).disjointLoops.any (fun (a, b) => sup.contains a && sup.contains b)
+      (SatConfig.build c c.index).disjointLoops.any (fun (a, b) =>
+        (sup.contains a && sup.contains b) ||
+        (sup.contains (c.index.inverse.getD a a) && sup.contains (c.index.inverse.getD b b)))
     by_cases hcond : cond = true
     · simp only [cond, asymIds, sup] at hcond
       simp only [hcond, ↓reduceIte, Id.run_pure]
@@ -5056,10 +5090,20 @@ theorem postClashPass_sound (c : CoreTBox p) (i : Interpretation Datatypes.datat
           rw [c.role_eq_of_getElem? hrSpec] at hxy hyx
           exact hm.asymmetric rn hrn x y hxy hyx
         · obtain ⟨⟨a, b⟩, habMem, habBoth⟩ := List.any_eq_true.mp hdisj
-          obtain ⟨ha1, hb1⟩ := Bool.and_eq_true_iff.mp habBoth
-          exact satConfig_disjointLoops_sound c i hm habMem x y
-            ⟨c.index_superRoles_sound i hm (mem_of_contains_array ha1) x y hre,
-             c.index_superRoles_sound i hm (mem_of_contains_array hb1) x y hre⟩
+          rcases Bool.or_eq_true_iff.mp habBoth with hfwd | hrev
+          · obtain ⟨ha1, hb1⟩ := Bool.and_eq_true_iff.mp hfwd
+            exact satConfig_disjointLoops_sound c i hm habMem x y
+              ⟨c.index_superRoles_sound i hm (mem_of_contains_array ha1) x y hre,
+               c.index_superRoles_sound i hm (mem_of_contains_array hb1) x y hre⟩
+          · obtain ⟨ha1, hb1⟩ := Bool.and_eq_true_iff.mp hrev
+            obtain ⟨haLt, hbLt⟩ := satConfig_disjointLoops_lt c habMem
+            have hayx : holdsOriented i (c.role a) y x :=
+              (holdsOriented_index_inverse c i haLt x y).mp
+                (c.index_superRoles_sound i hm (mem_of_contains_array ha1) x y hre)
+            have hbyx : holdsOriented i (c.role b) y x :=
+              (holdsOriented_index_inverse c i hbLt x y).mp
+                (c.index_superRoles_sound i hm (mem_of_contains_array hb1) x y hre)
+            exact satConfig_disjointLoops_sound c i hm habMem y x ⟨hayx, hbyx⟩
       exact ⟨setClashed_sound c i spec hs1 hunsat, hrep1, hout1, hll1⟩
     · have hcondf : cond = false := Bool.eq_false_iff.mpr hcond
       simp only [cond, asymIds, sup] at hcondf
@@ -5440,73 +5484,162 @@ theorem runWithABox_inconsistent_unsat (c : CoreTBox p) (classes : List IRI)
           · simp only [Id.run_pure]; exact hincC
         · intro inc2 hinc2
           -- Loop 3: p.negObjAssertions
-          let P3 (ii : Bool × Bool) : Prop := ii.1 = false
-          refine id_bind_inv P3 Q ?_ ?_
-          · apply forIn_list_inv (P := P3) hinc2
-            intro rab hrab ⟨incC, incompC⟩ hincC
-            have hneg := hm.negObjAssertions rab hrab
-            cases hna : ((c.table.lookup (.nom rab.2.1 true)).bind fun k => st.nodeOf[k]?) with
-            | none => simp only [Id.run_pure]; exact hincC
-            | some va =>
-              cases hnb : ((c.table.lookup (.nom rab.2.2 true)).bind fun k => st.nodeOf[k]?) with
+          by_cases hnegNe : (!p.negObjAssertions.isEmpty) = true
+          · simp only [hnegNe, ↓reduceIte]
+            let nomReps : Array Nat := st.nodeOf.fold (init := #[]) fun acc j u =>
+              match c.table.nodes.getD j .top with
+              | .atom (.nom _ true) => acc.push u
+              | _ => acc
+            have hnomRepPrem : ∀ u ∈ nomReps.toList,
+                u < st.rep.size ∧ ∃ ind, nodePremise c i st.rep sc u (i.individuals ind) := by
+              have hfold : ∀ (l : List (Nat × Nat)) (acc : Array Nat),
+                  (∀ j u, (j, u) ∈ l → st.nodeOf[j]? = some u) →
+                  (∀ u ∈ acc.toList, u < st.rep.size ∧ ∃ ind, nodePremise c i st.rep sc u (i.individuals ind)) →
+                  ∀ u ∈ (l.foldl (fun acc kv =>
+                    match c.table.nodes.getD kv.1 .top with
+                    | .atom (.nom _ true) => acc.push kv.2
+                    | _ => acc) acc).toList,
+                    u < st.rep.size ∧ ∃ ind, nodePremise c i st.rep sc u (i.individuals ind) := by
+                intro l
+                induction l with
+                | nil => intro acc _ hacc; exact hacc
+                | cons kv rest ih =>
+                  intro acc hmem hacc
+                  apply ih _ (fun j u h => hmem j u (List.mem_cons_of_mem kv h))
+                  intro u hu
+                  dsimp only at hu
+                  split at hu
+                  · rename_i ind hnd
+                    simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hu
+                    rcases hu with hu0 | rfl
+                    · exact hacc u hu0
+                    · have hget := hmem kv.1 kv.2 (List.mem_cons_self ..)
+                      obtain ⟨hult, hrep, hsc⟩ := hs.nodeOfSound kv.1 kv.2 hget
+                      have hlt : kv.1 < c.table.nodes.size := Classical.byContradiction fun hge => by
+                        have htop : c.table.nodes.getD kv.1 .top = .top := by
+                          simp [Array.getD_eq_getD_getElem?, Nat.le_of_not_lt hge]
+                        rw [htop] at hnd; cases hnd
+                      have hnode : c.table.nodes[kv.1]? = some (.atom (.nom ind true)) := by
+                        have hge := Array.getElem?_eq_getElem hlt
+                        have hgetD : c.table.nodes.getD kv.1 .top = c.table.nodes[kv.1] := by
+                          simp [Array.getD_eq_getD_getElem?, hge]
+                        exact hge.trans (congrArg some (hgetD.symm.trans hnd))
+                      have hconc : c.concept kv.1 = .nom ind true := c.concept_of_node_atom hnode
+                      refine ⟨hult, ind, ?_⟩
+                      unfold nodePremise
+                      rw [hrep, hsc]
+                      exact ⟨by rw [hconc]; rfl, fun _ h => by simp at h⟩
+                  · exact hacc u hu
+              have hEq : nomReps = st.nodeOf.toList.foldl (fun acc kv =>
+                  match c.table.nodes.getD kv.1 .top with
+                  | .atom (.nom _ true) => acc.push kv.2
+                  | _ => acc) #[] := by
+                exact Std.HashMap.fold_eq_foldl_toList
+              rw [hEq]
+              exact hfold st.nodeOf.toList #[]
+                (fun j u h => Std.HashMap.mem_toList_iff_getElem?_eq_some.mp h)
+                (fun _ h => by simp at h)
+            let P3 (ii : Bool × Bool) : Prop := ii.1 = false
+            refine id_bind_inv P3 Q ?_ ?_
+            · apply forIn_list_inv (P := P3) hinc2
+              intro rab hrab ⟨incC, incompC⟩ hincC
+              have hneg := hm.negObjAssertions rab hrab
+              cases hna : ((c.table.lookup (.nom rab.2.1 true)).bind fun k => st.nodeOf[k]?) with
               | none => simp only [Id.run_pure]; exact hincC
-              | some vb =>
-                cases hρ : c.table.lookupRole (rab.1, false) with
+              | some va =>
+                cases hnb : ((c.table.lookup (.nom rab.2.2 true)).bind fun k => st.nodeOf[k]?) with
                 | none => simp only [Id.run_pure]; exact hincC
-                | some ρ =>
-                  dsimp only
-                  obtain ⟨hvalt, hvaprem⟩ := hnodePrem rab.2.1 va hna
-                  obtain ⟨hvblt, hvbprem⟩ := hnodePrem rab.2.2 vb hnb
-                  have hρSpec := Table.lookupRole_spec hρ
-                  have hρLt : ρ < c.table.roles.size := Table.lt_of_getElem? hρSpec
-                  split
-                  · rename_i hboth
-                    exfalso
-                    obtain ⟨hlo, hnbH⟩ := Bool.and_eq_true_iff.mp hboth
-                    have hrr := hs.loopsSound va hvalt ρ (Std.HashSet.contains_iff_mem.mp hlo) (i.individuals rab.2.1) hvaprem
-                    rw [c.role_eq_of_getElem? hρSpec] at hrr
-                    have heq := hholdsNom va hvalt rab.2.2 (i.individuals rab.2.1) hvaprem hnbH
-                    rw [← heq] at hneg
-                    exact hneg hrr
-                  · refine id_bind_inv (fun b => b = false) (stepInv P3) ?_ ?_
+                | some vb =>
+                  cases hρ : c.table.lookupRole (rab.1, false) with
+                  | none => simp only [Id.run_pure]; exact hincC
+                  | some ρ =>
+                    dsimp only
+                    have hρSpec := Table.lookupRole_spec hρ
+                    have hρLt : ρ < c.table.roles.size := Table.lt_of_getElem? hρSpec
+                    refine id_bind_inv (fun b => b = false) (stepInv P3) ?_ ?_
                     · apply forIn_array_inv (P := fun b => b = false) hincC
-                      intro edge hedge b hb
+                      intro u hu b hb
+                      obtain ⟨hult, ind, hindPrem⟩ := hnomRepPrem u hu
+                      have hrevLoop : ∀ (b0 : Bool), b0 = false →
+                          stepInv (fun b => b = false)
+                            (Id.run (if (match c.table.lookup (.nom rab.2.2 true) with
+                                | some j => (st.labels.getD u ∅).contains j
+                                | none => false) = true then do
+                              let __s ← forIn (st.out.getD u #[]) b0 fun (edge : WitnessEdge) __s =>
+                                if ((c.index.superRoles.getD edge.role #[]).contains (c.index.inverse.getD ρ ρ) &&
+                                    match c.table.lookup (.nom rab.2.1 true) with
+                                    | some j => (st.labels.getD edge.target ∅).contains j
+                                    | none => false) = true then
+                                  pure (ForInStep.yield true)
+                                else pure (ForInStep.yield __s)
+                              pure (ForInStep.yield __s)
+                            else pure (ForInStep.yield b0))) := by
+                        intro b0 hb0
+                        by_cases hub : (match c.table.lookup (.nom rab.2.2 true) with
+                            | some j => (st.labels.getD u ∅).contains j
+                            | none => false) = true
+                        · rw [ite_eq_left hub]
+                          have hindEqB := hholdsNom u hult rab.2.2 (i.individuals ind) hindPrem hub
+                          have hubPrem : nodePremise c i st.rep sc u (i.individuals rab.2.2) :=
+                            hindEqB ▸ hindPrem
+                          refine id_bind_inv (fun b => b = false) (stepInv (fun b => b = false)) ?_ ?_
+                          · apply forIn_array_inv (P := fun b => b = false) hb0
+                            intro edge hedge b1 hb1
+                            by_cases hcond : ((c.index.superRoles.getD edge.role #[]).contains (c.index.inverse.getD ρ ρ) &&
+                                match c.table.lookup (.nom rab.2.1 true) with
+                                | some j => (st.labels.getD edge.target ∅).contains j
+                                | none => false) = true
+                            · rw [ite_eq_left hcond]
+                              exfalso
+                              obtain ⟨hsup, hnaH⟩ := Bool.and_eq_true_iff.mp hcond
+                              have htlt := (hs.outCountSound u hult edge hedge).1
+                              obtain ⟨y, hy⟩ := hs.outGroupSound u hult edge.group ⟨edge, hedge, rfl⟩ (i.individuals rab.2.2) hubPrem
+                              obtain ⟨hre, _, hynp⟩ := hy edge hedge rfl
+                              have hinv := c.index_superRoles_sound i hm (mem_of_contains_array hsup) (i.individuals rab.2.2) y hre
+                              have hry := (holdsOriented_index_inverse c i hρLt (i.individuals rab.2.2) y).mp hinv
+                              rw [c.role_eq_of_getElem? hρSpec] at hry
+                              have hya := hholdsNom edge.target htlt rab.2.1 y hynp hnaH
+                              rw [hya] at hry
+                              exact hneg hry
+                            · rw [ite_eq_right hcond]; simp only [Id.run_pure]; exact hb1
+                          · intro b1 hb1; simp only [Id.run_pure]; exact hb1
+                        · rw [ite_eq_right hub]; simp only [Id.run_pure]; exact hb0
                       split
-                      · rename_i hcond
-                        exfalso
-                        obtain ⟨hsup, hnbH⟩ := Bool.and_eq_true_iff.mp hcond
-                        have htlt := (hs.outCountSound va hvalt edge hedge).1
-                        obtain ⟨y, hy⟩ := hs.outGroupSound va hvalt edge.group ⟨edge, hedge, rfl⟩ (i.individuals rab.2.1) hvaprem
-                        obtain ⟨hre, _, hynp⟩ := hy edge hedge rfl
-                        have hry := c.index_superRoles_sound i hm (mem_of_contains_array hsup) (i.individuals rab.2.1) y hre
-                        rw [c.role_eq_of_getElem? hρSpec] at hry
-                        have hyb := hholdsNom edge.target htlt rab.2.2 y hynp hnbH
-                        rw [hyb] at hry
-                        exact hneg hry
-                      · simp only [Id.run_pure]; exact hb
-                    · intro incA hincA
-                      refine id_bind_inv (fun b => b = false) (stepInv P3) ?_ ?_
-                      · apply forIn_array_inv (P := fun b => b = false) hincA
-                        intro edge hedge b hb
+                      · rename_i hua
+                        have hindEqA := hholdsNom u hult rab.2.1 (i.individuals ind) hindPrem hua
+                        have huaPrem : nodePremise c i st.rep sc u (i.individuals rab.2.1) :=
+                          hindEqA ▸ hindPrem
                         split
-                        · rename_i hcond
+                        · rename_i hboth
                           exfalso
-                          obtain ⟨hsup, hnaH⟩ := Bool.and_eq_true_iff.mp hcond
-                          have htlt := (hs.outCountSound vb hvblt edge hedge).1
-                          obtain ⟨y, hy⟩ := hs.outGroupSound vb hvblt edge.group ⟨edge, hedge, rfl⟩ (i.individuals rab.2.2) hvbprem
-                          obtain ⟨hre, _, hynp⟩ := hy edge hedge rfl
-                          have hinv := c.index_superRoles_sound i hm (mem_of_contains_array hsup) (i.individuals rab.2.2) y hre
-                          have hry := (holdsOriented_index_inverse c i hρLt (i.individuals rab.2.2) y).mp hinv
-                          rw [c.role_eq_of_getElem? hρSpec] at hry
-                          have hya := hholdsNom edge.target htlt rab.2.1 y hynp hnaH
-                          rw [hya] at hry
-                          exact hneg hry
-                        · simp only [Id.run_pure]; exact hb
-                      · intro incB hincB; simp only [Id.run_pure]; exact hincB
-          · intro ⟨inc3, incomp3⟩ hinc3
-            by_cases hch : (!p.chains.isEmpty && !p.negObjAssertions.isEmpty) = true
-            · simp only [hch, ↓reduceIte, Id.run_pure]; exact hinc3
-            · have hchf : (!p.chains.isEmpty && !p.negObjAssertions.isEmpty) = false := Bool.eq_false_iff.mpr hch
-              simp only [hchf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hinc3
+                          obtain ⟨hlo, hnbH⟩ := Bool.and_eq_true_iff.mp hboth
+                          have hrr := hs.loopsSound u hult ρ (Std.HashSet.contains_iff_mem.mp hlo) (i.individuals rab.2.1) huaPrem
+                          rw [c.role_eq_of_getElem? hρSpec] at hrr
+                          have heq := hholdsNom u hult rab.2.2 (i.individuals rab.2.1) huaPrem hnbH
+                          rw [← heq] at hneg
+                          exact hneg hrr
+                        · refine id_bind_inv (fun b => b = false) (stepInv (fun b => b = false)) ?_ ?_
+                          · apply forIn_array_inv (P := fun b => b = false) hb
+                            intro edge hedge b1 hb1
+                            split
+                            · rename_i hcond
+                              exfalso
+                              obtain ⟨hsup, hnbH⟩ := Bool.and_eq_true_iff.mp hcond
+                              have htlt := (hs.outCountSound u hult edge hedge).1
+                              obtain ⟨y, hy⟩ := hs.outGroupSound u hult edge.group ⟨edge, hedge, rfl⟩ (i.individuals rab.2.1) huaPrem
+                              obtain ⟨hre, _, hynp⟩ := hy edge hedge rfl
+                              have hry := c.index_superRoles_sound i hm (mem_of_contains_array hsup) (i.individuals rab.2.1) y hre
+                              rw [c.role_eq_of_getElem? hρSpec] at hry
+                              have hyb := hholdsNom edge.target htlt rab.2.2 y hynp hnbH
+                              rw [hyb] at hry
+                              exact hneg hry
+                            · simp only [Id.run_pure]; exact hb1
+                          · intro b1 hb1; exact hrevLoop b1 hb1
+                      · exact hrevLoop b hb
+                    · intro b1 hb1; simp only [Id.run_pure]; exact hb1
+            · intro ⟨inc3, incomp3⟩ hinc3
+              split <;> simp only [Id.run_pure] <;> exact hinc3
+          · rw [ite_eq_right hnegNe]
+            split <;> exact hinc2
   rw [hfalse] at hinc; cases hinc
 

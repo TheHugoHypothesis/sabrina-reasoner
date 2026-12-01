@@ -22,6 +22,7 @@ import Sabrina.OWL2.Saturation.EL
 import Sabrina.OWL2.Saturation.FastEL
 import Sabrina.OWL2.Saturation.Horn
 import Sabrina.OWL2.Verification.SaturationSoundness
+import Sabrina.OWL2.Verification.SaturationCompleteness
 import Sabrina.OWL2.ABox.IncrementalABox
 import Sabrina.OWL2.IO.RDF.Serialize
 import Sabrina.OWL2.ABox.Materialize

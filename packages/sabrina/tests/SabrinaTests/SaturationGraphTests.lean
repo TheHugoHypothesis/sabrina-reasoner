@@ -1,4 +1,5 @@
 import Sabrina.OWL2.Saturation.Graph
+import Sabrina.OWL2.Verification.SaturationCompleteness
 
 namespace SabrinaTests.SaturationGraphTests
 
@@ -237,5 +238,32 @@ private def ic : Sabrina.OWL2.Individual := .named "urn:test:ic"
 private def functionalTwo : Problem :=
   { tbox := [⟨.top, .max 1 r .top⟩], objAssertions := [(r.1, ia, ib), (r.1, ia, ic)] }
 #guard (aboxRun functionalTwo).incomplete
+
+-- V3b certification (`certifyCoreProblem` + `certifySatClosed`) across all SROIQ(D) features.
+private def certABoxOk (q : Problem) : Bool :=
+  let abox := aboxSeeds q
+  let core := CoreTBox.build q (.top :: a :: b :: abox.concepts)
+  let (_, res, _) := runWithABox core ["urn:test:A", "urn:test:B"] abox
+  Verification.certifyCoreProblem core &&
+  Verification.certifySatClosed core res.state res.critical
+
+#guard certABoxOk consistentABox
+#guard certABoxOk domainOk
+#guard certABoxOk asymOk
+#guard certABoxOk reflexiveBound
+#guard certABoxOk functionalOne
+
+-- `ConjRefuted`: non-positive antecedent `X ⊓ ≥2 r.B ⊑ C` is refuted on active nodes `A, B` (missing `X`),
+-- whereas `A ⊓ ≥2 r.B ⊑ C` is not refuted on active node `A` and is soundly rejected by `certifySatClosed`.
+private def conjRefutedProb : Problem :=
+  { tbox := [⟨.conj (.lit "urn:test:X" true) (.min 2 r b), .lit "urn:test:C" true⟩] }
+#guard certABoxOk conjRefutedProb
+#guard !certABoxOk { tbox := [⟨.conj a (.min 2 r b), .lit "urn:test:C" true⟩] }
+
+-- Disjoint inverse roles on an edge (`t ⊑ r⁻`, `t ⊑ s⁻`, `r` disjoint `s`) must clash.
+private def disjointInvEdge : Problem :=
+  { tbox := [⟨a, .some tr b⟩], rules := [(tr, (r.1, true)), (tr, (s.1, true))],
+    chars := { disjoint := [(r, s)] } }
+#guard clashedAt (charRun disjointInvEdge).1 (charRun disjointInvEdge).2.state a
 
 end SabrinaTests.SaturationGraphTests

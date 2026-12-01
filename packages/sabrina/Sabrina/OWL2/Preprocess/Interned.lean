@@ -2017,6 +2017,72 @@ theorem index_superRoles_sound (c : CoreTBox p) {dm : Sabrina.OWL2.DatatypeMap}
     | step hxy _ ih => exact fun x y h0 => ih x y (hstep _ _ hxy x y h0)
   · simp at h
 
+/-- Any reflexive-transitive relation on oriented roles containing `p.rules` and closed under
+    converse rules contains `(c.role ρ, c.role s)` whenever `s ∈ c.index.superRoles[ρ]`. -/
+theorem index_superRoles_rel (c : CoreTBox p)
+    (R : Sabrina.ALC.OrientedRole → Sabrina.ALC.OrientedRole → Prop)
+    (hrefl : ∀ r, R r r)
+    (htrans : ∀ {r₁ r₂ r₃}, R r₁ r₂ → R r₂ r₃ → R r₁ r₃)
+    (hrule : ∀ {r₁ r₂}, (r₁, r₂) ∈ p.rules → R r₁ r₂)
+    (hconv : ∀ {r₁ r₂}, (r₁, r₂) ∈ p.rules → R (r₁.1, !r₁.2) (r₂.1, !r₂.2))
+    {ρ s : Nat} (h : s ∈ (c.index.superRoles.getD ρ #[]).toList) :
+    R (c.role ρ) (c.role s) := by
+  have hstep : ∀ a b, b ∈ ((indexUp c).getD a #[]).toList → R (c.role a) (c.role b) := by
+    let nr := c.table.roles.size
+    let inverse := (Array.range nr).map (inverseOf c.table)
+    have hfold : ∀ (rs : List (Nat × Nat)) (acc : Array (Array Nat)),
+        (∀ a b, b ∈ (acc.getD a #[]).toList → R (c.role a) (c.role b)) →
+        (∀ e ∈ rs, e.1 < nr ∧ e.2 < nr ∧ (c.role e.1, c.role e.2) ∈ p.rules) →
+        ∀ a b, b ∈ ((rs.foldl (init := acc) fun u (r1, r2) =>
+          (u.modify r1 (·.push r2)).modify (inverse.getD r1 r1) (·.push (inverse.getD r2 r2))).getD a #[]).toList →
+        R (c.role a) (c.role b) := by
+      intro rs
+      induction rs with
+      | nil => intro acc hacc _ a b hab; exact hacc a b hab
+      | cons e rest ih =>
+        intro acc hacc hrs
+        simp only [List.foldl_cons]
+        have he := hrs e (by simp)
+        have h1 : ∀ a b, b ∈ ((acc.modify e.1 (·.push e.2)).getD a #[]).toList → R (c.role a) (c.role b) := by
+          intro a b hab
+          rcases (mem_getD_modify_push acc e.1 a e.2 b).mp hab with hab1 | ⟨rfl, rfl, _⟩
+          · exact hacc a b hab1
+          · exact hrule he.2.2
+        have h2 : ∀ a b, b ∈ (((acc.modify e.1 (·.push e.2)).modify (inverse.getD e.1 e.1) (·.push (inverse.getD e.2 e.2))).getD a #[]).toList →
+            R (c.role a) (c.role b) := by
+          intro a b hab
+          rcases (mem_getD_modify_push (acc.modify e.1 (·.push e.2)) (inverse.getD e.1 e.1) a (inverse.getD e.2 e.2) b).mp hab with hab1 | ⟨rfl, rfl, _⟩
+          · exact h1 a b hab1
+          · have hinv1 : inverse.getD e.1 e.1 = inverseOf c.table e.1 := by simp [inverse, he.1]
+            have hinv2 : inverse.getD e.2 e.2 = inverseOf c.table e.2 := by simp [inverse, he.2.1]
+            rw [hinv1, hinv2, (c.inverseOf_sound he.1).2, (c.inverseOf_sound he.2.1).2]
+            exact hconv he.2.2
+        exact ih _ h2 (fun r hr => hrs r (by simp [hr]))
+    have hinit : ∀ a b, b ∈ (((Array.range nr).map fun ρ => #[ρ]).getD a #[]).toList → R (c.role a) (c.role b) := by
+      intro a b hab
+      rw [getD_map_range] at hab
+      split at hab
+      · simp only [List.mem_singleton] at hab; subst hab; exact hrefl _
+      · simp at hab
+    have hrs : ∀ e ∈ c.rules.toList, e.1 < nr ∧ e.2 < nr ∧ (c.role e.1, c.role e.2) ∈ p.rules := by
+      intro e he
+      obtain ⟨rs, hrsMem, hr1, hr2⟩ := c.rulesSound e he
+      refine ⟨Table.lt_of_getElem? hr1, Table.lt_of_getElem? hr2, ?_⟩
+      rw [c.role_eq_of_getElem? hr1, c.role_eq_of_getElem? hr2]
+      exact hrsMem
+    have hres := hfold c.rules.toList ((Array.range nr).map fun ρ => #[ρ]) hinit hrs
+    simpa [indexUp, nr, inverse, ← Array.foldl_toList] using hres
+  rw [index_superRoles_eq] at h
+  split at h
+  · rw [Std.HashSet.toList_toArray, Std.HashSet.mem_toList] at h
+    have hreach := dfsSuperRoles_sound (indexUp c) ρ _ [ρ] {} (fun _ hx => by simp at hx)
+      (fun x hx => by simp at hx; subst hx; exact .refl _) s h
+    clear h; rename_i _hlt; clear _hlt
+    induction hreach with
+    | refl => exact hrefl _
+    | step hxy _ ih => exact htrans (hstep _ _ hxy) ih
+  · simp at h
+
 theorem index_superRoles_refl (c : CoreTBox p) {ρ : Nat} (hρ : ρ < c.table.roles.size) :
     ρ ∈ (c.index.superRoles.getD ρ #[]).toList := by
   rw [index_superRoles_eq, ite_eq_left hρ, Std.HashSet.toList_toArray, Std.HashSet.mem_toList]
