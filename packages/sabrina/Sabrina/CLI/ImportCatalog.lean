@@ -1,5 +1,6 @@
 import Sabrina.OWL2.IO.FunctionalSyntax
 import Sabrina.OWL2.IO.RDF.OWLMapping
+import Sabrina.OWL2.IO.RDF.StreamingXML
 
 /-! OASIS XML Catalog (`catalog-v001.xml`) and local directory loader for
     OWL 2 Functional-Style Syntax import libraries.
@@ -147,7 +148,7 @@ def loadImportDir (dir : System.FilePath) : IO (Except String (List (IRI × Stri
       let fn := entry.fileName
       if fn.endsWith ".ofn" || fn.endsWith ".rdf" || fn.endsWith ".owl" || fn.endsWith ".ttl" then
         let contents ← IO.FS.readFile entry.path
-        let key := match RDF.OWLMapping.parseDocumentAuto contents false with
+        let key := match RDF.StreamingXML.parseDocumentAutoFast contents false false with
           | .ok doc => doc.ontologyIRI.getD (doc.versionIRI.getD fn)
           | .error _ => fn
         lib := (key, contents) :: lib

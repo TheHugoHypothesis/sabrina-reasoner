@@ -21,10 +21,12 @@ import Sabrina.OWL2.Preprocess.Locality
 import Sabrina.OWL2.Saturation.EL
 import Sabrina.OWL2.Saturation.FastEL
 import Sabrina.OWL2.Saturation.Horn
+import Sabrina.OWL2.Saturation.RoleAuto
 import Sabrina.OWL2.Verification.SaturationSoundness
 import Sabrina.OWL2.Verification.SaturationCompleteness
 import Sabrina.OWL2.ABox.IncrementalABox
 import Sabrina.OWL2.IO.RDF.Serialize
+import Sabrina.OWL2.IO.RDF.StreamingXML
 import Sabrina.OWL2.ABox.Materialize
 import Sabrina.OWL2.Classification.Pipeline
 import Sabrina.OWL2.Classification.Justification
