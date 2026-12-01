@@ -1,5 +1,6 @@
 import Sabrina.OWL2.Classification.Pipeline.EL
 import Sabrina.OWL2.Classification.SaturationClassifier
+import Sabrina.OWL2.Classification.V5Classifier
 import Sabrina.OWL2.Saturation.Horn
 import Sabrina.OWL2.Preprocess.Locality
 import Sabrina.OWL2.Tableau.SROIQD.Termination.ForestFold
@@ -1847,18 +1848,21 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     | none => enhanced none
   else
     if initModel?.isNone then
-      let sat? := analyzeSaturation o namedClasses
-      match sat?.bind (·.pureHierarchy?) with
+      match classifyV5 o namedClasses numWorkers with
       | some h => some h
       | none =>
-        let tryFastCB := match sat? with
-          | some sat => !(sat.certified && sat.criticalCount * 4 ≤ namedClasses.length)
-          | none => true
-        if tryFastCB then
-          match FastCB.classifyFastCB o namedClasses numWorkers with
-          | some h => some h
-          | none => enhanced sat?
-        else enhanced sat?
+        let sat? := analyzeSaturation o namedClasses
+        match sat?.bind (·.pureHierarchy?) with
+        | some h => some h
+        | none =>
+          let tryFastCB := match sat? with
+            | some sat => !(sat.certified && sat.criticalCount * 4 ≤ namedClasses.length)
+            | none => true
+          if tryFastCB then
+            match FastCB.classifyFastCB o namedClasses numWorkers with
+            | some h => some h
+            | none => enhanced sat?
+          else enhanced sat?
     else enhanced none
 
 def classifyOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
@@ -1881,6 +1885,7 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
       classifyOntologyFastRuntime o decls 1 auxiliaryClass? := by
   simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime,
     classifyEnhancedRuntimeCore, beq_iff_eq, h, Bool.false_eq_true, ↓reduceIte,
+    classifyV5_workers_eq,
     FastCB.classifyFastCB_workers_eq,
     FastCB.runFastCBWithPartialModel_workers_eq,
     seedDeclarationWitnesses, FastCB.checkCBCanonicalModel_workers_eq,

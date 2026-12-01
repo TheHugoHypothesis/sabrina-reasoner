@@ -24,6 +24,10 @@ import Sabrina.OWL2.Saturation.Horn
 import Sabrina.OWL2.Saturation.RoleAuto
 import Sabrina.OWL2.Verification.SaturationSoundness
 import Sabrina.OWL2.Verification.SaturationCompleteness
+import Sabrina.OWL2.Verification.V5LocalModel
+import Sabrina.OWL2.Verification.V5Refute
+import Sabrina.OWL2.Tableau.V5.Search
+import Sabrina.OWL2.Classification.V5Classifier
 import Sabrina.OWL2.ABox.IncrementalABox
 import Sabrina.OWL2.IO.RDF.Serialize
 import Sabrina.OWL2.IO.RDF.StreamingXML
