@@ -545,7 +545,13 @@ private def checkAutoWf (c : CoreTBox p) (auto : RoleAuto) : Bool :=
   allRangeRA auto.numStates fun q =>
     let m := auto.step.getD q {}
     let arr := auto.stepList.getD q #[]
-    m.toList.all (fun (a, q') => arr.contains (a, q') && q' < auto.numStates) &&
+    let mOk :=
+      if arr.size ≤ 16 then
+        m.toList.all (fun (a, q') => arr.contains (a, q') && q' < auto.numStates)
+      else
+        let arrSet : Std.HashSet (Nat × Nat) := arr.foldl (fun s p => s.insert p) {}
+        m.toList.all (fun (a, q') => arrSet.contains (a, q') && q' < auto.numStates)
+    mOk &&
     arr.all (fun (a, q') => m[a]? == some q' && q' < auto.numStates)
 
 /-- Kernel-verifiable completeness certificate for `RoleAuto` against `p.rules` and `p.chains`. -/
@@ -588,6 +594,25 @@ structure AutoWf (c : CoreTBox p) (auto : RoleAuto) : Prop where
     (a, q') ∈ (auto.stepList.getD q #[]).toList →
     (auto.step.getD q {})[a]? = some q' ∧ q' < auto.numStates
 
+private theorem contains_foldl_insert_pair (arr : Array (Nat × Nat))
+    (init : Std.HashSet (Nat × Nat)) (x : Nat × Nat) :
+    (arr.foldl (fun s p => s.insert p) init).contains x = true →
+    init.contains x = true ∨ x ∈ arr.toList := by
+  rw [← Array.foldl_toList]
+  induction arr.toList generalizing init with
+  | nil => intro h; exact Or.inl h
+  | cons hd tl ih =>
+    intro h
+    simp only [List.foldl_cons] at h
+    rcases ih (init.insert hd) h with h1 | h2
+    · rw [Std.HashSet.contains_insert] at h1
+      rcases Bool.or_eq_true_iff.mp h1 with hhd | hinit
+      · have heq := beq_iff_eq.mp hhd
+        subst heq
+        exact Or.inr List.mem_cons_self
+      · exact Or.inl hinit
+    · exact Or.inr (List.mem_cons_of_mem _ h2)
+
 private theorem checkAutoWf_sound {p : Problem} {c : CoreTBox p} {auto : RoleAuto}
     (h : checkAutoWf c auto = true) : AutoWf c auto := by
   unfold checkAutoWf at h
@@ -599,9 +624,16 @@ private theorem checkAutoWf_sound {p : Problem} {c : CoreTBox p} {auto : RoleAut
     simp only [Bool.and_eq_true] at hqOk
     have hmem : (a, q') ∈ (auto.step.getD q {}).toList :=
       Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hstep
-    have h1 := List.all_eq_true.mp hqOk.1 (a, q') hmem
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
-    exact ⟨Array.mem_toList_iff.mpr (Array.contains_iff_mem.mp h1.1), h1.2⟩
+    have hmOk := hqOk.1
+    split at hmOk
+    · have h1 := List.all_eq_true.mp hmOk (a, q') hmem
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
+      exact ⟨Array.mem_toList_iff.mpr (Array.contains_iff_mem.mp h1.1), h1.2⟩
+    · have h1 := List.all_eq_true.mp hmOk (a, q') hmem
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
+      rcases contains_foldl_insert_pair (auto.stepList.getD q #[]) {} (a, q') h1.1 with hnil | hIn
+      · simp at hnil
+      · exact ⟨hIn, h1.2⟩
   · intro q hq a q' hmem
     have hqOk := allRangeRA_iff.mp hqAll q hq
     simp only [Bool.and_eq_true] at hqOk

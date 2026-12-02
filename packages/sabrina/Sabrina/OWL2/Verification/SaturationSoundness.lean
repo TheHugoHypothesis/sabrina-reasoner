@@ -183,6 +183,110 @@ theorem mem_of_contains_hashSet {α : Type} [BEq α] [Hashable α] [EquivBEq α]
     {s : Std.HashSet α} {a : α} (h : s.contains a = true) : a ∈ s :=
   Std.HashSet.contains_iff_mem.mp h
 
+theorem mem_getD_modify_alter_push {α : Type}
+    (arr : Array (Std.HashMap Nat (Array α))) (f f' r r' : Nat) (v u : α) :
+    u ∈ (((arr.modify f (·.alter r (fun ids => some ((ids.getD #[]).push v)))).getD f' {}).getD r' #[]).toList ↔
+      u ∈ ((arr.getD f' {}).getD r' #[]).toList ∨ (f = f' ∧ r = r' ∧ u = v ∧ f' < arr.size) := by
+  by_cases hf : f' < arr.size
+  · have hf' : f' < (arr.modify f (·.alter r (fun ids => some ((ids.getD #[]).push v)))).size := by
+      simpa using hf
+    simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hf',
+      Array.getElem?_eq_getElem hf, Option.getD_some, Array.getElem_modify]
+    by_cases hff : f = f'
+    · subst hff
+      simp only [↓reduceIte, mem_alter_push, hf, and_true, true_and]
+    · simp [hff]
+  · simp [Array.getD_eq_getD_getElem?, hf]
+
+theorem mem_getD_modify_insert_set {α : Type} [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
+    (arr : Array (Std.HashSet α)) (k s : Nat) (v u : α) :
+    u ∈ (arr.modify k (·.insert v)).getD s {} →
+      u ∈ arr.getD s {} ∨ (k = s ∧ (v == u) = true ∧ s < arr.size) := by
+  intro h
+  by_cases hs : s < arr.size
+  · have hs' : s < (arr.modify k (·.insert v)).size := by simpa using hs
+    simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hs',
+      Option.getD_some, Array.getElem_modify] at h
+    by_cases hks : k = s
+    · subst hks
+      simp only [↓reduceIte] at h
+      rcases Std.HashSet.mem_insert.mp h with heq | h0
+      · exact .inr ⟨rfl, heq, hs⟩
+      · exact .inl (by simpa [Array.getD_eq_getD_getElem?, hs] using h0)
+    · simp only [hks, ↓reduceIte] at h
+      exact .inl (by simpa [Array.getD_eq_getD_getElem?, hs] using h)
+  · have hs' : ¬ s < (arr.modify k (·.insert v)).size := by simpa using hs
+    have hnone : (arr.modify k (·.insert v))[s]? = none := Array.getElem?_eq_none (Nat.le_of_not_lt hs')
+    simp [Array.getD_eq_getD_getElem?, hnone] at h
+
+theorem workQueue_push_sound {P : Nat → Nat → Prop} {q : WorkQueue} {v j : Nat}
+    (hsz : q.nodes.size = q.labels.size)
+    (hq : ∀ k, k < q.nodes.size → P q.nodes[k]! q.labels[k]!)
+    (hnew : P v j) :
+    (q.push v j).nodes.size = (q.push v j).labels.size ∧
+    ∀ k, k < (q.push v j).nodes.size → P (q.push v j).nodes[k]! (q.push v j).labels[k]! := by
+  refine ⟨by simp [WorkQueue.push, hsz], fun k hk => ?_⟩
+  simp only [WorkQueue.push, Array.size_push] at hk ⊢
+  by_cases hlt : k < q.nodes.size
+  · have hlt' : k < q.labels.size := hsz ▸ hlt
+    have hk1 : k < (q.nodes.push v).size := by simp; omega
+    have hk2 : k < (q.labels.push j).size := by simp; omega
+    rw [getElem!_pos (q.nodes.push v) k hk1, Array.getElem_push_lt hlt,
+        getElem!_pos (q.labels.push j) k hk2, Array.getElem_push_lt hlt',
+        ← getElem!_pos q.nodes k hlt, ← getElem!_pos q.labels k hlt']
+    exact hq k hlt
+  · have heq : k = q.nodes.size := by omega
+    subst heq
+    have hk1 : q.nodes.size < (q.nodes.push v).size := by simp
+    have hk2 : q.nodes.size < (q.labels.push j).size := by simp [hsz]
+    rw [getElem!_pos (q.nodes.push v) q.nodes.size hk1, Array.getElem_push_eq,
+        getElem!_pos (q.labels.push j) q.nodes.size hk2]
+    have hlabEq : (q.labels.push j)[q.nodes.size]'hk2 = j := by
+      simp [hsz]
+    rw [hlabEq]
+    exact hnew
+
+theorem workQueue_append_sound {P : Nat → Nat → Prop} {q1 q2 : WorkQueue}
+    (h1 : q1.nodes.size = q1.labels.size ∧ ∀ k, k < q1.nodes.size → P q1.nodes[k]! q1.labels[k]!)
+    (h2 : q2.nodes.size = q2.labels.size ∧ ∀ k, k < q2.nodes.size → P q2.nodes[k]! q2.labels[k]!) :
+    (q1.append q2).nodes.size = (q1.append q2).labels.size ∧
+    ∀ k, k < (q1.append q2).nodes.size → P (q1.append q2).nodes[k]! (q1.append q2).labels[k]! := by
+  unfold WorkQueue.append
+  split
+  · exact h1
+  · have hfoldEq : ∀ (xs dst : Array Nat), xs.foldl Array.push dst = dst ++ xs := by
+      intro xs dst
+      rw [← Array.foldl_toList]
+      have : ∀ (ls : List Nat) (a : Array Nat), ls.foldl Array.push a = a ++ ls.toArray := by
+        intro ls
+        induction ls with
+        | nil => intro a; simp
+        | cons hd tl ih =>
+          intro a
+          simp only [List.foldl_cons, ih]
+          apply Array.ext'
+          simp
+      simpa using this xs.toList dst
+    dsimp only
+    rw [hfoldEq, hfoldEq]
+    refine ⟨by simp [h1.1, h2.1], fun k hk => ?_⟩
+    simp only [Array.size_append] at hk
+    by_cases hlt : k < q1.nodes.size
+    · have hlt' : k < q1.labels.size := h1.1 ▸ hlt
+      rw [getElem!_pos _ k (by simp; omega), Array.getElem_append_left hlt,
+          getElem!_pos _ k (by simp; omega), Array.getElem_append_left hlt',
+          ← getElem!_pos q1.nodes k hlt, ← getElem!_pos q1.labels k hlt']
+      exact h1.2 k hlt
+    · have hk2 : k - q1.nodes.size < q2.nodes.size := by omega
+      have hk2' : k - q1.labels.size < q2.labels.size := by rw [← h1.1, ← h2.1]; exact hk2
+      have hge1 : q1.nodes.size ≤ k := Nat.le_of_not_lt hlt
+      have hge1' : q1.labels.size ≤ k := h1.1 ▸ hge1
+      rw [getElem!_pos _ k (by simp; omega), Array.getElem_append_right hge1,
+          getElem!_pos _ k (by simp; omega), Array.getElem_append_right hge1',
+          ← getElem!_pos q2.nodes (k - q1.nodes.size) hk2,
+          ← getElem!_pos q2.labels (k - q1.labels.size) hk2', ← h1.1]
+      exact h2.2 (k - q1.nodes.size) hk2
+
 /-! ### 3. Soundness of precomputed tables (`DisjunctionIndex`, `witnessed`, `booleanAntecedents`,
     `Relevance`, `dataImplies`, `SatConfig`) -/
 
@@ -400,21 +504,22 @@ theorem propagateUnit_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretat
 
 theorem witnessedRestrictions_sound (c : CoreTBox p) (disj : DisjunctionIndex)
     {dm : DatatypeMap} (i : Interpretation dm)
-    {r f k : Nat} (hk : k ∈ ((witnessedRestrictions c disj).getD (r, f) #[]).toList) :
+    {r f k : Nat} (hk : k ∈ (((witnessedRestrictions c disj).getD f {}).getD r #[]).toList) :
     ∀ x, (∃ y, holdsOriented i (c.role r) x y ∧ holds i y (c.concept f)) →
       holds i x (c.concept k) := by
-  have hmem : ∀ r f k, k ∈ ((witnessedRestrictions c disj).getD (r, f) #[]).toList →
+  have hmem : ∀ r f k, k ∈ (((witnessedRestrictions c disj).getD f {}).getD r #[]).toList →
       c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f) := by
     unfold witnessedRestrictions
     dsimp only [Id.run]
-    let P (s : Std.HashSet Nat × Std.HashMap (Nat × Nat) (Array Nat)) : Prop :=
-      ∀ r f k, k ∈ (s.2.getD (r, f) #[]).toList →
+    let P (s : Std.HashSet Nat × Array (Std.HashMap Nat (Array Nat))) : Prop :=
+      ∀ r f k, k ∈ ((s.2.getD f {}).getD r #[]).toList →
         c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f)
-    have hstepOne : ∀ (idx : Nat) (s : Std.HashSet Nat × Std.HashMap (Nat × Nat) (Array Nat)),
+    have hstepOne : ∀ (idx : Nat) (s : Std.HashSet Nat × Array (Std.HashMap Nat (Array Nat))),
         P s →
-        ∀ r f k, k ∈ ((match c.table.nodes.getD idx .top with
-          | .some r' f' | .min 1 r' f' => s.2.alter (r', f') (fun ids => some ((ids.getD #[]).push idx))
-          | _ => s.2).getD (r, f) #[]).toList →
+        ∀ r f k, k ∈ (((match c.table.nodes.getD idx .top with
+          | .some r' f' | .min 1 r' f' =>
+            s.2.modify f' (·.alter r' (fun ids => some ((ids.getD #[]).push idx)))
+          | _ => s.2).getD f {}).getD r #[]).toList →
           c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f) := by
       intro idx s hs
       by_cases hlt : idx < c.table.nodes.size
@@ -424,9 +529,9 @@ theorem witnessedRestrictions_sound (c : CoreTBox p) (disj : DisjunctionIndex)
         cases hnd : c.table.nodes.getD idx .top with
         | some r' f' =>
           intro r f k hk'
-          rcases (mem_alter_push s.2 (r', f') (r, f) idx k).mp hk' with h1 | ⟨heq, rfl⟩
+          rcases (mem_getD_modify_alter_push s.2 f' f r' r idx k).mp hk' with h1 | ⟨rfl, rfl, rfl, _⟩
           · exact hs r f k h1
-          · cases heq; exact .inl (hget.trans (congrArg some (hgetD.symm.trans hnd)))
+          · exact .inl (hget.trans (congrArg some (hgetD.symm.trans hnd)))
         | min n r' f' =>
           cases n with
           | zero => exact hs
@@ -434,19 +539,20 @@ theorem witnessedRestrictions_sound (c : CoreTBox p) (disj : DisjunctionIndex)
             cases n' with
             | zero =>
               intro r f k hk'
-              rcases (mem_alter_push s.2 (r', f') (r, f) idx k).mp hk' with h1 | ⟨heq, rfl⟩
+              rcases (mem_getD_modify_alter_push s.2 f' f r' r idx k).mp hk' with h1 | ⟨rfl, rfl, rfl, _⟩
               · exact hs r f k h1
-              · cases heq; exact .inr (hget.trans (congrArg some (hgetD.symm.trans hnd)))
+              · exact .inr (hget.trans (congrArg some (hgetD.symm.trans hnd)))
             | succ _ => exact hs
         | _ => exact hs
       · have hgetD : c.table.nodes.getD idx .top = .top := by
           simp [Array.getD_eq_getD_getElem?, Nat.le_of_not_lt hlt]
         rw [hgetD]; exact hs
-    apply id_bind_inv P (fun (m : Std.HashMap (Nat × Nat) (Array Nat)) =>
-      ∀ r f k, k ∈ (m.getD (r, f) #[]).toList →
+    apply id_bind_inv P (fun (m : Array (Std.HashMap Nat (Array Nat))) =>
+      ∀ r f k, k ∈ ((m.getD f {}).getD r #[]).toList →
         c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f))
     · apply forIn_array_inv (P := P)
-      · intro r f k h; simp at h
+      · intro r f k h
+        by_cases hf : f < c.table.nodes.size <;> simp [Array.getD_eq_getD_getElem?, hf] at h
       · intro entry _ s hs
         by_cases hseen : s.1.contains entry.1 = true
         · simp only [hseen, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hs
@@ -465,8 +571,8 @@ theorem witnessedRestrictions_sound (c : CoreTBox p) (disj : DisjunctionIndex)
               | succ _ => simp only [Id.run_pure]; exact hs
           | _ => simp only [Id.run_pure]; exact hs
     · intro s1 hs1
-      apply id_bind_inv P (fun (m : Std.HashMap (Nat × Nat) (Array Nat)) =>
-        ∀ r f k, k ∈ (m.getD (r, f) #[]).toList →
+      apply id_bind_inv P (fun (m : Array (Std.HashMap Nat (Array Nat))) =>
+        ∀ r f k, k ∈ ((m.getD f {}).getD r #[]).toList →
           c.table.nodes[k]? = some (.some r f) ∨ c.table.nodes[k]? = some (.min 1 r f))
       · apply forIn_range_inv (P := P) hs1
         intro idx _ _ s hs
@@ -650,14 +756,15 @@ theorem relevance_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation 
       ∀ x, holds i x (c.concept sub) → holds i x (c.concept sup) := by
     unfold Relevance.build
     dsimp only
-    let P (m : Std.HashMap Nat (Array Nat)) : Prop :=
+    let P (m : Array (Array Nat)) : Prop :=
       ∀ sub sup, sup ∈ (m.getD sub #[]).toList → ∀ x, holds i x (c.concept sub) → holds i x (c.concept sup)
     apply foldl_array_inv (P := P)
-    · intro sub sup h; simp at h
+    · intro sub sup h
+      by_cases hsub : sub < c.table.nodes.size <;> simp [Array.getD_eq_getD_getElem?, hsub] at h
     · intro m hmap e he
       split
       · intro sub sup h
-        rcases (mem_alter_push m e.1 sub e.2 sup).mp h with h1 | ⟨rfl, rfl⟩
+        rcases (mem_getD_modify_push m e.1 sub e.2 sup).mp h with h1 | ⟨rfl, rfl, _⟩
         · exact hmap sub sup h1
         · exact (c.tbox_iff i).mpr hm.tbox e he
       · exact hmap
@@ -665,28 +772,32 @@ theorem relevance_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation 
 
 theorem relevance_fire_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) (lab : Std.HashSet Nat) (labels : Array Nat) (v id : Nat)
-    (adds : Array (Nat × Nat)) (x : i.Object)
+    (adds : WorkQueue) (x : i.Object)
     (hlab : ∀ j ∈ lab, holds i x (c.concept j))
     (hlist : ∀ j ∈ labels.toList, holds i x (c.concept j))
     (hid : holds i x (c.concept id))
-    (hadds : ∀ u j, (u, j) ∈ adds.toList → u = v → holds i x (c.concept j)) :
-    ∀ u j, (u, j) ∈ ((Relevance.build c c.index).fire lab labels v id adds).toList →
-      u = v → holds i x (c.concept j) := by
+    (hadds : adds.nodes.size = adds.labels.size ∧
+      ∀ k, k < adds.nodes.size → adds.nodes[k]! = v → holds i x (c.concept adds.labels[k]!)) :
+    let res := (Relevance.build c c.index).fire lab labels v id adds
+    res.nodes.size = res.labels.size ∧
+    ∀ k, k < res.nodes.size → res.nodes[k]! = v → holds i x (c.concept res.labels[k]!) := by
   obtain ⟨hbin, hpair, hct⟩ := relevance_sound c i hm
   unfold Relevance.fire
-  let P (acc : Array (Nat × Nat)) : Prop :=
-    ∀ u j, (u, j) ∈ acc.toList → u = v → holds i x (c.concept j)
+  let P (acc : WorkQueue) : Prop :=
+    acc.nodes.size = acc.labels.size ∧
+    ∀ k, k < acc.nodes.size → acc.nodes[k]! = v → holds i x (c.concept acc.labels[k]!)
   have htail : ∀ acc, P acc → P (ForIn.forIn (m := Id) ((Relevance.build c c.index).conjTold.getD id #[])
-      acc fun j __s => pure (ForInStep.yield (__s.push (v, j)))).run := by
+      acc fun j __s =>
+        if (!lab.contains j) = true then pure (ForInStep.yield (__s.push v j))
+        else pure (ForInStep.yield __s)).run := by
     intro acc hacc
     apply forIn_array_inv (P := P) hacc
     intro j hj b hb
-    simp only [Id.run_pure]
-    intro u k hk huv
-    simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hk
-    rcases hk with h0 | heq
-    · exact hb u k h0 huv
-    · cases heq; exact hct id j hj x hid
+    split
+    · simp only [Id.run_pure]
+      exact workQueue_push_sound (P := fun u l => u = v → holds i x (c.concept l)) hb.1 hb.2
+        (fun _ => hct id j hj x hid)
+    · simp only [Id.run_pure]; exact hb
   change P _
   dsimp only
   split
@@ -694,14 +805,12 @@ theorem relevance_fire_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpreta
     apply htail
     apply forIn_array_inv (P := P) hadds
     intro ok hok acc hacc
-    by_cases hcont : lab.contains ok.1 = true
+    by_cases hcont : (lab.contains ok.1 && !lab.contains ok.2) = true
     · simp only [hcont, ↓reduceIte, Id.run_pure]
-      intro u j hj huv
-      simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hj
-      rcases hj with h0 | heq
-      · exact hacc u j h0 huv
-      · cases heq; exact hbin id ok.1 ok.2 hok x hid (hlab ok.1 (Std.HashSet.contains_iff_mem.mp hcont))
-    · have hcf : lab.contains ok.1 = false := Bool.eq_false_iff.mpr hcont
+      have h1 : lab.contains ok.1 = true := (Bool.and_eq_true_iff.mp hcont).1
+      exact workQueue_push_sound (P := fun u l => u = v → holds i x (c.concept l)) hacc.1 hacc.2
+        (fun _ => hbin id ok.1 ok.2 hok x hid (hlab ok.1 (Std.HashSet.contains_iff_mem.mp h1)))
+    · have hcf : (lab.contains ok.1 && !lab.contains ok.2) = false := Bool.eq_false_iff.mpr hcont
       simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
       exact hacc
   · rw [Id.run_bind, Id.run_bind, Id.run_pure]
@@ -711,12 +820,11 @@ theorem relevance_fire_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpreta
     rw [Id.run_bind, Id.run_pure]
     apply forIn_array_inv (P := P) hacc
     intro k hk acc' hacc'
-    simp only [Id.run_pure]
-    intro u j hj huv
-    simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hj
-    rcases hj with h0 | heq
-    · exact hacc' u j h0 huv
-    · cases heq; exact hpair id o k hk x hid (hlist o ho)
+    split
+    · simp only [Id.run_pure]
+      exact workQueue_push_sound (P := fun u l => u = v → holds i x (c.concept l)) hacc'.1 hacc'.2
+        (fun _ => hpair id o k hk x hid (hlist o ho))
+    · simp only [Id.run_pure]; exact hacc'
 
 theorem subDataStar_sound {dm : DatatypeMap} (i : Interpretation dm) (hm : p.Models i)
     {q dp : IRI} (h : dp ∈ dataSupers p q) :
@@ -892,19 +1000,20 @@ theorem satConfig_selfLabels_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Inte
       if pos then holds i x (c.concept lbl) else ¬ holds i x (c.concept lbl) := by
   unfold SatConfig.build at h
   dsimp only at h
-  let P (m : Std.HashMap Nat (Array (Bool × Nat))) : Prop :=
+  let P (m : Array (Array (Bool × Nat))) : Prop :=
     ∀ s pos lbl, (pos, lbl) ∈ (m.getD s #[]).toList →
       ∀ x, holdsOriented i (c.role s) x x →
         if pos then holds i x (c.concept lbl) else ¬ holds i x (c.concept lbl)
-  have hall : P (c.table.concepts.foldl (init := ({} : Std.HashMap Nat (Array (Bool × Nat)))) fun acc label =>
+  have hall : P (c.table.concepts.foldl (init := Array.replicate c.table.roles.size #[]) fun acc label =>
       match label with
       | .self r positive =>
         match c.table.lookupRole r, c.table.lookup label with
-        | some id, some j => acc.alter id (fun old => some ((old.getD #[]).push (positive, j)))
+        | some id, some j => acc.modify id (·.push (positive, j))
         | _, _ => acc
       | _ => acc) := by
     apply foldl_array_inv (P := P)
-    · intro s pos lbl h0; simp at h0
+    · intro s pos lbl h0
+      by_cases hs : s < c.table.roles.size <;> simp [Array.getD_eq_getD_getElem?, hs] at h0
     · intro m hm cpt _
       cases cpt with
       | self r positive =>
@@ -916,7 +1025,7 @@ theorem satConfig_selfLabels_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Inte
           | some idx =>
             simp only [hr]
             intro s pos lbl hmem x hx
-            rcases (mem_alter_push m id s (positive, idx) (pos, lbl)).mp hmem with h0 | ⟨rfl, heq⟩
+            rcases (mem_getD_modify_push m id s (positive, idx) (pos, lbl)).mp hmem with h0 | ⟨rfl, heq, _⟩
             · exact hm s pos lbl h0 x hx
             · cases heq
               rw [c.role_eq_of_getElem? (Table.lookupRole_spec hr)] at hx
@@ -1125,7 +1234,9 @@ theorem pathConsequences_buildLegacy_sound (c : CoreTBox p) {dm : DatatypeMap} (
           apply forIn_list_inv (P := Pout)
           · exact ⟨fun _ _ _ => False,
               fun _ _ _ _ h => h,
-              fun _ _ _ h => by simp at h,
+              fun s _ _ h => by
+                by_cases hs : s < c.table.nodes.size <;>
+                  simp [Array.getD_eq_getD_getElem?, hs] at h,
               fun _ _ _ h => by simp at h,
               fun _ _ _ h => by simp at h⟩
           · intro chain hchainMem st hst
@@ -1393,7 +1504,7 @@ theorem pathConsequences_buildLegacy_sound (c : CoreTBox p) {dm : DatatypeMap} (
                                 accepting := __s.accepting.insert endState })
                             let __s ← ForIn.forIn (m := Id) targets __s_2 fun (x : Nat × Nat × Nat) __s =>
                               pure (ForInStep.yield { __s with
-                                seeds := __s.seeds.alter x.1 fun old => some ((old.getD #[]).push (endState, x.2.1))
+                                seeds := __s.seeds.modify x.1 (·.push (endState, x.2.1))
                                 conclusions := __s.conclusions.alter (next0, x.2.1) fun old => some ((old.getD #[]).push x.2.2) })
                             pure (ForInStep.yield (__s, endState + 1))).run := by
                         intro stepsList hstepsL
@@ -1435,7 +1546,7 @@ theorem pathConsequences_buildLegacy_sound (c : CoreTBox p) {dm : DatatypeMap} (
                               obtain ⟨hseedQ, hconclQ⟩ := htgt tgt.1 tgt.2.1 tgt.2.2 htgtMem
                               refine ⟨?_, hr', ?_⟩
                               · intro seed q query hmem
-                                rcases (mem_alter_push o'.seeds tgt.1 seed (endState, tgt.2.1) (q, query)).mp hmem with h0 | ⟨rfl, heq⟩
+                                rcases (mem_getD_modify_push o'.seeds tgt.1 seed (endState, tgt.2.1) (q, query)).mp hmem with h0 | ⟨rfl, heq, _⟩
                                 · exact hs' seed q query h0
                                 · cases heq
                                   exact ⟨by omega, fun x hx => ⟨x, hrel1_end_refl x, hseedQ x hx⟩⟩
@@ -1458,14 +1569,23 @@ theorem pathConsequences_buildLegacy_sound (c : CoreTBox p) {dm : DatatypeMap} (
                         intro letter before after hmem
                         exact hsteps_sound letter before after (by simp [steps, h, w, htrf, hmem])
         · intro ⟨outFinal, _⟩ ⟨rel, _, hseeds, hrev, hconcl⟩
-          simp only [Id.run_pure]
-          exact ⟨{
-            rel := rel
-            queryPred := qPred
-            seeds_sound := fun seed q query hmem => (hseeds seed q query hmem).2
-            reverseStep_sound := fun r after before hmem => (hrev r after before hmem).2.2
-            conclusions_sound := fun q query lbl hmem => (hconcl q query lbl hmem).2
-          }⟩
+          split
+          · simp only [Id.run_pure]
+            exact ⟨{
+              rel := rel
+              queryPred := qPred
+              seeds_sound := fun _ _ _ hmem => by simp at hmem
+              reverseStep_sound := fun r after before hmem => (hrev r after before hmem).2.2
+              conclusions_sound := fun q query lbl hmem => (hconcl q query lbl hmem).2
+            }⟩
+          · simp only [Id.run_pure]
+            exact ⟨{
+              rel := rel
+              queryPred := qPred
+              seeds_sound := fun seed q query hmem => (hseeds seed q query hmem).2
+              reverseStep_sound := fun r after before hmem => (hrev r after before hmem).2.2
+              conclusions_sound := fun q query lbl hmem => (hconcl q query lbl hmem).2
+            }⟩
 
 theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
     (i : Interpretation dm) (hm : p.Models i) {auto : RoleAuto}
@@ -1498,12 +1618,15 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
   let Pout1 (o : PathConsequences) : Prop := Pout (o, {})
   apply id_bind_inv Pex (fun res => Nonempty (PathSpec res c i))
   · -- Loop 1: existentials from witnessedRestrictions
-    apply forIn_hashMap_inv (P := Pex)
+    apply forIn_range_inv (P := Pex)
     · intro r f lbl h; simp at h
-    · intro kv _ ex hex
-      by_cases hcond : (decide (kv.1.1 < c.table.roles.size) && (chainRoles c c.index).contains kv.1.1) = true
+    · intro f0 _ _ ex0 hex0
+      refine id_bind_inv Pex (stepInv Pex) ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
+      apply forIn_hashMap_inv (P := Pex) hex0
+      intro kv _ ex hex
+      by_cases hcond : (decide (kv.1 < c.table.roles.size) && (chainRoles c c.index).contains kv.1) = true
       · simp only [hcond, ↓reduceIte]
-        have hrLt : kv.1.1 < c.table.roles.size :=
+        have hrLt : kv.1 < c.table.roles.size :=
           decide_eq_true_eq.mp (Bool.and_eq_true_iff.mp hcond).1
         refine id_bind_inv Pex (stepInv Pex) ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
         apply forIn_array_inv (P := Pex) hex
@@ -1517,10 +1640,10 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
           rw [hbang]
           cases hnd : c.table.nodes[idx] with
           | some r' f' =>
-            by_cases heq : (r' == kv.1.1 && f' == kv.1.2) = true
+            by_cases heq : (r' == kv.1 && f' == f0) = true
             · simp only [heq, ↓reduceIte, Id.run_pure]
-              have hrEq : r' = kv.1.1 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).1
-              have hfEq : f' = kv.1.2 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).2
+              have hrEq : r' = kv.1 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).1
+              have hfEq : f' = f0 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).2
               rw [hgetN, hnd] at hok
               cases hck : c.table.concepts[idx]? with
               | none => rw [hck] at hok; exact absurd hok id
@@ -1528,7 +1651,7 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
                 rw [hck] at hok
                 obtain ⟨hfLt, rr, cf, hrr, hcf, rfl⟩ := hok
                 intro r f lbl hmem
-                rcases (mem_alter_push acc kv.1.1 r (kv.1.2, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
+                rcases (mem_alter_push acc kv.1 r (f0, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
                 · exact hacc r f lbl h0
                 · cases heq'
                   rw [← hrEq] at hrLt ⊢; rw [← hfEq]
@@ -1537,7 +1660,7 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
                   rw [c.concept_eq_of_getElem? hcf] at hfy
                   rw [c.concept_eq_of_getElem? hck]
                   exact ⟨y, hxy, hfy⟩
-            · have hne : (r' == kv.1.1 && f' == kv.1.2) = false := Bool.eq_false_iff.mpr heq
+            · have hne : (r' == kv.1 && f' == f0) = false := Bool.eq_false_iff.mpr heq
               simp only [hne, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
           | min n r' f' =>
             cases n with
@@ -1545,10 +1668,10 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
             | succ m =>
               cases m with
               | zero =>
-                by_cases heq : (r' == kv.1.1 && f' == kv.1.2) = true
+                by_cases heq : (r' == kv.1 && f' == f0) = true
                 · simp only [heq, ↓reduceIte, Id.run_pure]
-                  have hrEq : r' = kv.1.1 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).1
-                  have hfEq : f' = kv.1.2 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).2
+                  have hrEq : r' = kv.1 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).1
+                  have hfEq : f' = f0 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).2
                   rw [hgetN, hnd] at hok
                   cases hck : c.table.concepts[idx]? with
                   | none => rw [hck] at hok; exact absurd hok id
@@ -1556,7 +1679,7 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
                     rw [hck] at hok
                     obtain ⟨hfLt, rr, cf, hrr, hcf, rfl⟩ := hok
                     intro r f lbl hmem
-                    rcases (mem_alter_push acc kv.1.1 r (kv.1.2, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
+                    rcases (mem_alter_push acc kv.1 r (f0, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
                     · exact hacc r f lbl h0
                     · cases heq'
                       rw [← hrEq] at hrLt ⊢; rw [← hfEq]
@@ -1565,12 +1688,12 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
                       rw [c.concept_eq_of_getElem? hcf] at hfy
                       rw [c.concept_eq_of_getElem? hck]
                       exact ⟨[y], rfl, by simp, by simp [hxy, hfy]⟩
-                · have hne : (r' == kv.1.1 && f' == kv.1.2) = false := Bool.eq_false_iff.mpr heq
+                · have hne : (r' == kv.1 && f' == f0) = false := Bool.eq_false_iff.mpr heq
                   simp only [hne, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
               | succ _ => simp only [Id.run_pure]; exact hacc
           | _ => simp only [Id.run_pure]; exact hacc
         · simp only [hidx, ↓reduceIte, Id.run_pure]; exact hacc
-      · have hcf : (decide (kv.1.1 < c.table.roles.size) && (chainRoles c c.index).contains kv.1.1) = false :=
+      · have hcf : (decide (kv.1 < c.table.roles.size) && (chainRoles c c.index).contains kv.1) = false :=
           Bool.eq_false_iff.mpr hcond
         simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hex
   · intro existentials hex
@@ -1619,7 +1742,10 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
       apply id_bind_inv Pout (fun res => Nonempty (PathSpec res c i))
       · -- Loop 3: per-role automaton transitions, seeds, and conclusions
         apply forIn_range_inv (P := Pout)
-        · exact ⟨fun _ _ _ h => by simp at h, fun _ _ _ h => by simp at h, fun _ _ _ h => by simp at h⟩
+        · exact ⟨fun s _ _ h => by
+              by_cases hs : s < c.table.nodes.size <;>
+                simp [Array.getD_eq_getD_getElem?, hs] at h,
+            fun _ _ _ h => by simp at h, fun _ _ _ h => by simp at h⟩
         · intro r _ hrLt st hst
           by_cases hemp : ((existentials.getD r #[]).isEmpty && (invUniversals.getD r #[]).isEmpty) = true
           · simp only [hemp, ↓reduceIte, Id.run_pure]; exact hst
@@ -1672,15 +1798,14 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
                   obtain ⟨_, hfLt, hflS⟩ := hex r fl.1 fl.2 hfl
                   have hseedLoop : ∀ o0, Pout1 o0 →
                       Pout1 (ForIn.forIn (m := Id) accStates o0 fun q o1 =>
-                        pure (ForInStep.yield { o1 with seeds := o1.seeds.alter fl.1 (fun old =>
-                          some ((old.getD #[]).push (q, fl.1))) })).run := by
+                        pure (ForInStep.yield { o1 with seeds := o1.seeds.modify fl.1 (·.push (q, fl.1)) })).run := by
                     intro o0 ho0
                     apply forIn_array_inv (P := Pout1) ho0
                     intro q hq o1 ⟨hs1', hr1', hc1'⟩
                     simp only [Id.run_pure]
                     refine ⟨?_, hr1', hc1'⟩
                     intro seed q' query hmem x hx
-                    rcases (mem_alter_push o1.seeds fl.1 seed (q, fl.1) (q', query)).mp hmem with h0 | ⟨rfl, heq⟩
+                    rcases (mem_getD_modify_push o1.seeds fl.1 seed (q, fl.1) (q', query)).mp hmem with h0 | ⟨rfl, heq, _⟩
                     · exact hs1' seed q' query h0 x hx
                     · cases heq
                       exact ⟨x, ⟨[], .nil (haccNull q hq), rfl⟩, by simp [qPred, hfLt, hx]⟩
@@ -1720,7 +1845,7 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
                     simp only [Id.run_pure]
                     refine ⟨?_, hr1', hc1'⟩
                     intro seed q' query hmem x hx
-                    rcases (mem_alter_push o1.seeds uf.1 seed (q, c.table.nodes.size + uf.1) (q', query)).mp hmem with h0 | ⟨rfl, heq⟩
+                    rcases (mem_getD_modify_push o1.seeds uf.1 seed (q, c.table.nodes.size + uf.1) (q', query)).mp hmem with h0 | ⟨rfl, heq, _⟩
                     · exact hs1' seed q' query h0 x hx
                     · cases heq
                       refine ⟨x, ⟨[], .nil (haccNull q hq), rfl⟩, ?_⟩
@@ -1735,14 +1860,23 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
                       simp only [qPred, t, hnge, ↓reduceIte, Nat.add_sub_cancel_left] at hy
                       exact hufS x y (hq0Sound x y hxy) hy
       · intro ⟨outFinal, _⟩ ⟨hseeds, hrev, hconcl⟩
-        simp only [Id.run_pure]
-        exact ⟨{
-          rel := rel
-          queryPred := qPred
-          seeds_sound := hseeds
-          reverseStep_sound := hrev
-          conclusions_sound := hconcl
-        }⟩
+        split
+        · simp only [Id.run_pure]
+          exact ⟨{
+            rel := rel
+            queryPred := qPred
+            seeds_sound := fun _ _ _ h => by simp at h
+            reverseStep_sound := hrev
+            conclusions_sound := hconcl
+          }⟩
+        · simp only [Id.run_pure]
+          exact ⟨{
+            rel := rel
+            queryPred := qPred
+            seeds_sound := hseeds
+            reverseStep_sound := hrev
+            conclusions_sound := hconcl
+          }⟩
 
 theorem pathConsequences_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) :
@@ -1850,8 +1984,10 @@ structure StateSoundWith (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation
     (∀ x, nodePremise c i st.rep scopeOf u x → holds i x (c.concept d)) ∧
     (∀ l r, c.table.nodes.getD d .top = .disj l r →
       st.nodeOf[l]? = some w ∨ st.nodeOf[r]? = some w)
-  queueSound : ∀ vj ∈ st.queue.toList,
-    vj.1 < st.rep.size ∧ (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2))
+  queueSound : st.queue.nodes.size = st.queue.labels.size ∧
+    ∀ k, k < st.queue.nodes.size →
+      st.queue.nodes[k]! < st.rep.size ∧
+      (∀ x, nodePremise c i st.rep scopeOf st.queue.nodes[k]! x → holds i x (c.concept st.queue.labels[k]!))
   pathFactsSound : ∀ v q query, (q, query) ∈ st.pathFacts.getD v {} →
     v < st.rep.size ∧
     (∀ x, nodePremise c i st.rep scopeOf v x → ∃ y, spec.rel q x y ∧ spec.queryPred query y)
@@ -1928,7 +2064,7 @@ theorem stateSoundWith_empty (c : CoreTBox p) {dm : DatatypeMap} (i : Interpreta
   innSound := fun _ h => by simp at h
   nominalWatchSound := fun _ _ h => by simp at h
   disjWatchSound := fun _ _ _ h => by simp at h
-  queueSound := fun _ h => by simp at h
+  queueSound := ⟨rfl, fun _ h => by cases h⟩
   pathFactsSound := fun _ _ _ h => by simp at h
   pathQueueSound := fun _ h => by simp at h
 
@@ -1984,16 +2120,20 @@ theorem ensureWitness_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretat
         st0 = (if scope.isEmpty then
           { st with
             rep := st.rep.push f, universals := st.universals.push #[], functional := st.functional.push #[]
-            loops := st.loops.push {}, labels := st.labels.push {}, labelList := st.labelList.push #[]
+            loops := st.loops.push {}
+            nominalWatch := st.nominalWatch.push #[], disjWatch := st.disjWatch.push #[], pathFacts := st.pathFacts.push {}
+            labels := st.labels.push {}, labelList := st.labelList.push #[]
             out := st.out.push #[], inn := st.inn.push #[], clashed := st.clashed.push false
-            queue := st.queue.push (v, f)
+            queue := st.queue.push v f
             nodeOf := st.nodeOf.insert f v }
         else
           { st with
             rep := st.rep.push f, universals := st.universals.push #[], functional := st.functional.push #[]
-            loops := st.loops.push {}, labels := st.labels.push {}, labelList := st.labelList.push #[]
+            loops := st.loops.push {}
+            nominalWatch := st.nominalWatch.push #[], disjWatch := st.disjWatch.push #[], pathFacts := st.pathFacts.push {}
+            labels := st.labels.push {}, labelList := st.labelList.push #[]
             out := st.out.push #[], inn := st.inn.push #[], clashed := st.clashed.push false
-            queue := st.queue.push (v, f)
+            queue := st.queue.push v f
             scopedNodes := st.scopedNodes.insert (f, scope) v }) →
         StateSoundWith c i spec st0 scopeOf' ∧ ExtendsState st st0 scopeOf scopeOf' ∧
         v < st0.rep.size ∧ st0.rep.getD v 0 = f ∧ scopeOf' v = scope.toList := by
@@ -2007,10 +2147,10 @@ theorem ensureWitness_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretat
       have houtEq0 : st0.out = st.out.push #[] := by subst hst0; split <;> rfl
       have hinnEq0 : st0.inn = st.inn.push #[] := by subst hst0; split <;> rfl
       have hclEq0 : st0.clashed = st.clashed.push false := by subst hst0; split <;> rfl
-      have hqEq0 : st0.queue = st.queue.push (v, f) := by subst hst0; split <;> rfl
-      have hnwEq0 : st0.nominalWatch = st.nominalWatch := by subst hst0; split <;> rfl
-      have hdwEq0 : st0.disjWatch = st.disjWatch := by subst hst0; split <;> rfl
-      have hpfEq0 : st0.pathFacts = st.pathFacts := by subst hst0; split <;> rfl
+      have hqEq0 : st0.queue = st.queue.push v f := by subst hst0; split <;> rfl
+      have hnwEq0 : st0.nominalWatch = st.nominalWatch.push #[] := by subst hst0; split <;> rfl
+      have hdwEq0 : st0.disjWatch = st.disjWatch.push #[] := by subst hst0; split <;> rfl
+      have hpfEq0 : st0.pathFacts = st.pathFacts.push {} := by subst hst0; split <;> rfl
       have hpqEq0 : st0.pathQueue = st.pathQueue := by subst hst0; split <;> rfl
       have hsz0 : st0.rep.size = v + 1 := by simp [hrepEq0, v]
       have hnodeOfMono : ∀ (k w : Nat), st.nodeOf[k]? = some w → st0.nodeOf[k]? = some w := by
@@ -2164,31 +2304,53 @@ theorem ensureWitness_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretat
         nominalWatchSound := by
           intro w u hu
           rw [hnwEq0] at hu
-          obtain ⟨hwlt, hult, himp⟩ := hs.nominalWatchSound w u hu
+          have hu' : u ∈ (st.nominalWatch.getD w #[]).toList := by
+            by_cases hw : w < st.nominalWatch.size
+            · rwa [array_getD_push_lt _ _ _ hw] at hu
+            · by_cases hweq : w = st.nominalWatch.size
+              · subst hweq; rw [array_getD_push_self] at hu; simp at hu
+              · have hge : (st.nominalWatch.push #[]).size ≤ w := by simp; omega
+                simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none hge] at hu
+          obtain ⟨hwlt, hult, himp⟩ := hs.nominalWatchSound w u hu'
           exact ⟨Nat.lt_of_lt_of_le hwlt hext0.sizeLe, Nat.lt_of_lt_of_le hult hext0.sizeLe,
             fun x hx => (hext0.nodePremise_iff hwlt x).mpr (himp x ((hext0.nodePremise_iff hult x).mp hx))⟩
         disjWatchSound := by
           intro w u d hud
           rw [hdwEq0] at hud
-          obtain ⟨hwlt, hult, hdH, hdisj⟩ := hs.disjWatchSound w u d hud
+          have hud' : (u, d) ∈ (st.disjWatch.getD w #[]).toList := by
+            by_cases hw : w < st.disjWatch.size
+            · rwa [array_getD_push_lt _ _ _ hw] at hud
+            · by_cases hweq : w = st.disjWatch.size
+              · subst hweq; rw [array_getD_push_self] at hud; simp at hud
+              · have hge : (st.disjWatch.push #[]).size ≤ w := by simp; omega
+                simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none hge] at hud
+          obtain ⟨hwlt, hult, hdH, hdisj⟩ := hs.disjWatchSound w u d hud'
           refine ⟨Nat.lt_of_lt_of_le hwlt hext0.sizeLe, Nat.lt_of_lt_of_le hult hext0.sizeLe,
             fun x hx => hdH x ((hext0.nodePremise_iff hult x).mp hx), fun l r hlr => ?_⟩
           rcases hdisj l r hlr with h1 | h2
           · exact .inl (hnodeOfMono l w h1)
           · exact .inr (hnodeOfMono r w h2)
         queueSound := by
-          intro vj hvj
-          rw [hqEq0, Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-          rcases hvj with h0 | heq
-          · obtain ⟨hult, hq⟩ := hs.queueSound vj h0
-            exact ⟨Nat.lt_of_lt_of_le hult hext0.sizeLe,
-              fun x hx => hq x ((hext0.nodePremise_iff hult x).mp hx)⟩
-          · cases heq
-            exact ⟨by rw [hsz0]; omega, fun x hx => by simpa [nodePremise, hrepV] using hx.1⟩
+          rw [hqEq0]
+          exact workQueue_push_sound
+            (P := fun u lbl => u < st0.rep.size ∧ ∀ x, nodePremise c i st0.rep scopeOf' u x → holds i x (c.concept lbl))
+            hs.queueSound.1
+            (fun k hk => by
+              obtain ⟨hult, hq⟩ := hs.queueSound.2 k hk
+              exact ⟨Nat.lt_of_lt_of_le hult hext0.sizeLe,
+                fun x hx => hq x ((hext0.nodePremise_iff hult x).mp hx)⟩)
+            ⟨by rw [hsz0]; omega, fun x hx => by simpa [nodePremise, hrepV] using hx.1⟩
         pathFactsSound := by
           intro w q query hmem
           rw [hpfEq0] at hmem
-          obtain ⟨hwlt, hpf⟩ := hs.pathFactsSound w q query hmem
+          have hmem' : (q, query) ∈ st.pathFacts.getD w {} := by
+            by_cases hw : w < st.pathFacts.size
+            · rwa [array_getD_push_lt _ _ _ hw] at hmem
+            · by_cases hweq : w = st.pathFacts.size
+              · subst hweq; rw [array_getD_push_self] at hmem; simp at hmem
+              · have hge : (st.pathFacts.push {}).size ≤ w := by simp; omega
+                simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none hge] at hmem
+          obtain ⟨hwlt, hpf⟩ := hs.pathFactsSound w q query hmem'
           exact ⟨Nat.lt_of_lt_of_le hwlt hext0.sizeLe,
             fun x hx => hpf x ((hext0.nodePremise_iff hwlt x).mp hx)⟩
         pathQueueSound := by
@@ -2204,17 +2366,14 @@ theorem ensureWitness_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretat
       v < s.rep.size ∧ s.rep.getD v 0 = f ∧ scopeOf' v = scope.toList
     have hpushQ : ∀ (s : State) (lbl : Nat), Pst s →
         (∀ x, nodePremise c i s.rep scopeOf' v x → holds i x (c.concept lbl)) →
-        Pst { s with queue := s.queue.push (v, lbl) } := by
+        Pst { s with queue := s.queue.push v lbl } := by
       intro s lbl ⟨hsS, hextS, hvlt, hvrep, hvsc⟩ hlbl
-      refine ⟨{ hsS with queueSound := ?_ },
+      refine ⟨{ hsS with queueSound := (workQueue_push_sound
+          (P := fun u l => u < s.rep.size ∧ ∀ x, nodePremise c i s.rep scopeOf' u x → holds i x (c.concept l))
+          hsS.queueSound.1 hsS.queueSound.2 ⟨hvlt, hlbl⟩) },
         ⟨hextS.sizeLe, hextS.repEq, hextS.scopeEq, hextS.nodeOfMono,
          hextS.labelsEq, hextS.labelListEq, hextS.outEq,
          hextS.universalsEq, hextS.functionalEq, hextS.loopsEq⟩, hvlt, hvrep, hvsc⟩
-      intro vj hvj
-      simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-      rcases hvj with h0 | heq
-      · exact hsS.queueSound vj h0
-      · cases heq; exact ⟨hvlt, hlbl⟩
     -- Now step through the two queue loops in ensureWitness
     by_cases hemp : scope.isEmpty = true
     · simp only [hemp, ↓reduceIte]
@@ -2282,17 +2441,10 @@ theorem addPathFact_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
     refine ⟨{ hs with pathFactsSound := ?_, pathQueueSound := ?_ },
       trivial, trivial, trivial, trivial, trivial, trivial, trivial, trivial, trivial⟩
     · intro w q' query' hmem
-      simp only [Std.HashMap.getD_eq_getD_getElem?, Std.HashMap.getElem?_alter] at hmem
-      by_cases hvw : (v == w) = true
-      · simp only [hvw, ↓reduceIte, Option.getD_some] at hmem
-        have hveq : v = w := beq_iff_eq.mp hvw
-        subst hveq
-        rcases Std.HashSet.mem_insert.mp hmem with heq | h0
-        · have hp : (q, query) = (q', query') := beq_iff_eq.mp heq
-          cases hp; exact ⟨hv, hfact⟩
-        · exact hs.pathFactsSound v q' query' (by simpa [Std.HashMap.getD_eq_getD_getElem?] using h0)
-      · simp only [hvw, Bool.false_eq_true, ↓reduceIte] at hmem
-        exact hs.pathFactsSound w q' query' (by simpa [Std.HashMap.getD_eq_getD_getElem?] using hmem)
+      rcases mem_getD_modify_insert_set st.pathFacts v w (q, query) (q', query') hmem with h0 | ⟨rfl, heq, _⟩
+      · exact hs.pathFactsSound w q' query' h0
+      · have hp : (q, query) = (q', query') := beq_iff_eq.mp heq
+        cases hp; exact ⟨hv, hfact⟩
     · intro tr hmem
       simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hmem
       rcases hmem with h0 | heq
@@ -2414,15 +2566,12 @@ theorem advance_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm
       exact ⟨hsS, hrep, hno, hinn, hlo⟩
     · have hcf : (s.labels.getD v {}).contains lbl = false := Bool.eq_false_iff.mpr hc
       simp only [hcf, Bool.not_false, ↓reduceIte, Id.run_pure]
-      refine ⟨{ hsS with queueSound := ?_ }, hrep, hno, hinn, hlo⟩
-      intro vj hvj
-      simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-      rcases hvj with h0 | heq
-      · exact hsS.queueSound vj h0
-      · cases heq
-        refine ⟨hrep ▸ hv, fun x hx => ?_⟩
-        obtain ⟨y, hxy, hqy⟩ := hfact x (hrep ▸ hx)
-        exact spec.conclusions_sound q query lbl hlbl x y hxy hqy
+      refine ⟨{ hsS with queueSound := (workQueue_push_sound
+          (P := fun u l => u < s.rep.size ∧ ∀ x, nodePremise c i s.rep scopeOf u x → holds i x (c.concept l))
+          hsS.queueSound.1 hsS.queueSound.2
+          ⟨hrep ▸ hv, fun x hx => by
+            obtain ⟨y, hxy, hqy⟩ := hfact x (hrep ▸ hx)
+            exact spec.conclusions_sound q query lbl hlbl x y hxy hqy⟩) }, hrep, hno, hinn, hlo⟩
   · intro s1 hs1
     refine id_bind_inv P Q ?_ ?_
     · apply forIn_array_inv (P := P) hs1
@@ -2461,28 +2610,69 @@ theorem scopeFor_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation d
     ∀ x, nodePremise c i st.rep scopeOf v x →
       ∀ y, holdsOriented i (c.role r) x y → holds i y (c.concept g) := by
   unfold State.scopeFor at hg
-  have hg' : g ∈ ((st.universals.getD v #[]).foldl (init := ({} : Std.HashSet Nat)) fun scope (s, g') =>
-      if (c.index.superRoles.getD r #[]).contains s then scope.insert g' else scope) := by
-    exact Std.HashSet.mem_toList.mp ((List.mergeSort_perm _ _).mem_iff.mp hg)
-  let P (sc : Std.HashSet Nat) : Prop :=
-    ∀ g' ∈ sc, ∀ x, nodePremise c i st.rep scopeOf v x →
-      ∀ y, holdsOriented i (c.role r) x y → holds i y (c.concept g')
-  have hall : P ((st.universals.getD v #[]).foldl (init := ({} : Std.HashSet Nat)) fun scope (s, g') =>
-      if (c.index.superRoles.getD r #[]).contains s then scope.insert g' else scope) := by
-    apply foldl_array_inv (P := P)
-    · intro _ h; simp at h
-    · intro sc hsc sg hsg
+  dsimp only at hg
+  by_cases hemp : (st.universals.getD v #[]).isEmpty = true
+  · simp only [hemp, ↓reduceIte] at hg; simp at hg
+  · have hempf : (st.universals.getD v #[]).isEmpty = false := Bool.eq_false_iff.mpr hemp
+    simp only [hempf, Bool.false_eq_true, ↓reduceIte] at hg
+    let Good (g' : Nat) : Prop :=
+      ∀ x, nodePremise c i st.rep scopeOf v x →
+        ∀ y, holdsOriented i (c.role r) x y → holds i y (c.concept g')
+    let P (acc : Option Nat × Option (Std.HashSet Nat)) : Prop :=
+      (∀ g0, acc.1 = some g0 → Good g0) ∧
+      (∀ sc, acc.2 = some sc → ∀ g' ∈ sc, Good g')
+    let Q (arr : Array Nat) : Prop := g ∈ arr.toList → Good g
+    revert hg
+    refine id_bind_inv P Q ?_ ?_
+    · apply forIn_array_inv (P := P) ⟨(fun _ h => by cases h), (fun _ h => by cases h)⟩
+      intro sg hsg acc ⟨h1, h2⟩
       by_cases hc : (c.index.superRoles.getD r #[]).contains sg.1 = true
       · simp only [hc, ↓reduceIte]
-        intro g' hg' x hx y hxy
-        rcases Std.HashSet.mem_insert.mp hg' with heq | h0
-        · rw [← beq_iff_eq.mp heq]
-          exact hs.universalsSound v hv sg hsg x hx y
+        have hgoodSg : Good sg.2 := fun x hx y hxy =>
+          hs.universalsSound v hv sg hsg x hx y
             (c.index_superRoles_sound i hm (mem_of_contains_array hc) x y hxy)
-        · exact hsc g' h0 x hx y hxy
+        cases hm2 : acc.2 with
+        | some sc =>
+          simp only [Id.run_pure]
+          refine ⟨h1, fun sc' hsc' g' hg' => ?_⟩
+          cases hsc'
+          rcases Std.HashSet.mem_insert.mp hg' with heq | h0
+          · rw [← beq_iff_eq.mp heq]; exact hgoodSg
+          · exact h2 sc hm2 g' h0
+        | none =>
+          cases hm1 : acc.1 with
+          | none =>
+            simp only [Id.run_pure]
+            refine ⟨?_, fun _ h => by cases h⟩
+            intro g0 hg0; cases hg0; exact hgoodSg
+          | some g0 =>
+            by_cases hne : (sg.2 != g0) = true
+            · simp only [hne, ↓reduceIte, Id.run_pure]
+              refine ⟨fun g1 hg1 => h1 g1 (hm1.trans hg1), fun sc' hsc' g' hg' => ?_⟩
+              cases hsc'
+              rcases Std.HashSet.mem_insert.mp hg' with heq | h0
+              · rw [← beq_iff_eq.mp heq]; exact hgoodSg
+              · rcases Std.HashSet.mem_insert.mp h0 with heq0 | hnil
+                · rw [← beq_iff_eq.mp heq0]; exact h1 g0 hm1
+                · simp at hnil
+            · have hnef : (sg.2 != g0) = false := Bool.eq_false_iff.mpr hne
+              simp only [hnef, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+              exact ⟨h1, h2⟩
       · have hcf : (c.index.superRoles.getD r #[]).contains sg.1 = false := Bool.eq_false_iff.mpr hc
-        simp only [hcf, Bool.false_eq_true, ↓reduceIte]; exact hsc
-  exact hall g hg'
+        simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact ⟨h1, h2⟩
+    · intro acc hall hg'
+      cases hm2 : acc.2 with
+      | some sc =>
+        rw [hm2] at hg'; simp only [Id.run_pure] at hg'
+        have hmem : g ∈ sc := Std.HashSet.mem_toList.mp ((List.mergeSort_perm _ _).mem_iff.mp hg')
+        exact hall.2 sc hm2 g hmem
+      | none =>
+        rw [hm2] at hg'
+        cases hm1 : acc.1 with
+        | some g0 =>
+          rw [hm1] at hg'; simp only [Id.run_pure, List.mem_singleton] at hg'
+          subst hg'; exact hall.1 g hm1
+        | none => rw [hm1] at hg'; simp [Id.run_pure] at hg'
 
 theorem foldl_min_mem (xs : List Nat) (acc : Nat) :
     xs.foldl min acc = acc ∨ xs.foldl min acc ∈ xs := by
@@ -3127,6 +3317,192 @@ theorem replaceEdges_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
         exact hpush s hsS hrep houtV
   · intro s hs'; simp only [Id.run_pure]; exact hs'
 
+/-- Soundness of batched incoming-edge additions waiting to be flushed by `State.applyInnBatch`. -/
+def InnAddSound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+    (rep : Array Nat) (scopeOf : Nat → List Nat)
+    (innAdd : Std.HashMap Nat (Array (Nat × Nat))) : Prop :=
+  ∀ w r u, (r, u) ∈ (innAdd.getD w #[]).toList →
+    w < rep.size ∧ u < rep.size ∧
+    ∀ x, nodePremise c i rep scopeOf u x →
+      ∃ y, holdsOriented i (c.role r) x y ∧ nodePremise c i rep scopeOf w y
+
+theorem innAddSound_of_extends {c : CoreTBox p} {dm : DatatypeMap} {i : Interpretation dm}
+    {st st' : State} {sc sc' : Nat → List Nat} (hext : ExtendsState st st' sc sc')
+    {innAdd : Std.HashMap Nat (Array (Nat × Nat))}
+    (h : InnAddSound c i st.rep sc innAdd) :
+    InnAddSound c i st'.rep sc' innAdd := by
+  intro w r u hmem
+  obtain ⟨hw, hu, hwit⟩ := h w r u hmem
+  refine ⟨Nat.lt_of_lt_of_le hw hext.sizeLe, Nat.lt_of_lt_of_le hu hext.sizeLe, fun x hx => ?_⟩
+  obtain ⟨y, hr, hy⟩ := hwit x ((hext.nodePremise_iff hu x).mp hx)
+  exact ⟨y, hr, (hext.nodePremise_iff hw y).mpr hy⟩
+
+theorem setOut_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+    {paths : PathConsequences} (spec : PathSpec paths c i)
+    {st : State} {scopeOf : Nat → List Nat}
+    (hs : StateSoundWith c i spec st scopeOf) {v : Nat} (hv : v < st.rep.size)
+    {edges : Array WitnessEdge} (he : EdgesSound c i st scopeOf v edges) :
+    let st0 : State := { st with out := st.out.set! v edges }
+    StateSoundWith c i spec st0 scopeOf ∧ st0.out.getD v #[] = edges := by
+  dsimp only
+  have hvOut : v < st.out.size := hs.outSize ▸ hv
+  have houtV : ({ st with out := st.out.set! v edges } : State).out.getD v #[] = edges := by
+    simp [Array.set!, Array.getD_eq_getD_getElem?, hvOut]
+  refine ⟨{ hs with
+    outSize := by simp [hs.outSize]
+    outCountSound := by
+      intro u hu e hmem
+      by_cases huv : u = v
+      · subst huv; rw [houtV] at hmem ⊢; exact he.1 e hmem
+      · have houtU : (st.out.set! v edges).getD u #[] = st.out.getD u #[] := by
+          simp [Array.set!, Array.getD_eq_getD_getElem?, show v ≠ u from fun h => huv h.symm]
+        rw [houtU] at hmem ⊢; exact hs.outCountSound u hu e hmem
+    outGroupSound := by
+      intro u hu g hg x hx
+      by_cases huv : u = v
+      · subst huv; rw [houtV] at hg ⊢; exact he.2 g hg x hx
+      · have houtU : (st.out.set! v edges).getD u #[] = st.out.getD u #[] := by
+          simp [Array.set!, Array.getD_eq_getD_getElem?, show v ≠ u from fun h => huv h.symm]
+        rw [houtU] at hg ⊢; exact hs.outGroupSound u hu g hg x hx
+  }, houtV⟩
+
+theorem applyInnBatch_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+    {paths : PathConsequences} (spec : PathSpec paths c i)
+    {st : State} {scopeOf : Nat → List Nat}
+    (hs : StateSoundWith c i spec st scopeOf)
+    (innRem : Std.HashMap Nat (Std.HashSet (Nat × Nat)))
+    {innAdd : Std.HashMap Nat (Array (Nat × Nat))}
+    (hadd : InnAddSound c i st.rep scopeOf innAdd) :
+    StateSoundWith c i spec (st.applyInnBatch innRem innAdd) scopeOf := by
+  unfold State.applyInnBatch
+  dsimp only
+  let InnOk (inn : Array (Array (Nat × Nat))) : Prop :=
+    inn.size = st.rep.size ∧
+    ∀ w, w < st.rep.size → ∀ rv, rv ∈ (inn.getD w #[]).toList →
+      rv.2 < st.rep.size ∧
+      ∀ x, nodePremise c i st.rep scopeOf rv.2 x →
+        ∃ y, holdsOriented i (c.role rv.1) x y ∧ nodePremise c i st.rep scopeOf w y
+  have hinit : InnOk st.inn := ⟨hs.innSize, hs.innSound⟩
+  refine id_bind_inv InnOk (fun s => StateSoundWith c i spec s scopeOf) ?_ ?_
+  · apply forIn_hashMap_inv (P := InnOk) hinit
+    intro ⟨w0, rem⟩ _ inn ⟨hsz, hsnd⟩
+    simp only [Id.run_pure]
+    refine ⟨by simp [hsz], fun w hw rv hrv => ?_⟩
+    by_cases hww : w0 = w
+    · subst hww
+      have hw' : w0 < inn.size := hsz ▸ hw
+      have hw'' : w0 < (inn.modify w0 (·.filter fun p => !rem.contains p)).size := by simpa using hw'
+      have hget : (inn.modify w0 (·.filter fun p => !rem.contains p)).getD w0 #[] =
+          (inn.getD w0 #[]).filter fun p => !rem.contains p := by
+        rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hw'', Option.getD_some,
+            Array.getElem_modify_self, Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hw',
+            Option.getD_some]
+      rw [hget] at hrv
+      have hmem0 : rv ∈ (inn.getD w0 #[]).toList := by
+        have := Array.mem_toList_iff.mp hrv
+        rw [Array.mem_filter] at this
+        exact Array.mem_toList_iff.mpr this.1
+      exact hsnd w0 hw rv hmem0
+    · rw [array_getD_modify_ne _ _ _ hww] at hrv
+      exact hsnd w hw rv hrv
+  · intro inn1 hinn1
+    refine id_bind_inv InnOk (fun s => StateSoundWith c i spec s scopeOf) ?_ ?_
+    · apply forIn_hashMap_inv (P := InnOk) hinn1
+      intro ⟨w0, adds⟩ hkv inn ⟨hsz, hsnd⟩
+      simp only [Id.run_pure]
+      have haddsEq : innAdd.getD w0 #[] = adds := by
+        have hget : innAdd[w0]? = some adds := Std.HashMap.mem_toList_iff_getElem?_eq_some.mp hkv
+        rw [Std.HashMap.getD_eq_getD_getElem?, hget, Option.getD_some]
+      have haddsSnd : ∀ rv, rv ∈ adds.toList →
+          rv.2 < st.rep.size ∧
+          ∀ x, nodePremise c i st.rep scopeOf rv.2 x →
+            ∃ y, holdsOriented i (c.role rv.1) x y ∧ nodePremise c i st.rep scopeOf w0 y := by
+        intro ⟨r, u⟩ hmem
+        have := hadd w0 r u (haddsEq ▸ hmem)
+        exact ⟨this.2.1, this.2.2⟩
+      refine ⟨by simp [hsz], fun w hw rv hrv => ?_⟩
+      by_cases hww : w0 = w
+      · subst hww
+        have hw' : w0 < inn.size := hsz ▸ hw
+        have hget : ∀ (f : Array (Nat × Nat) → Array (Nat × Nat)),
+            (inn.modify w0 f).getD w0 #[] = f (inn.getD w0 #[]) := fun f => by
+          have hw'' : w0 < (inn.modify w0 f).size := by simpa using hw'
+          rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hw'', Option.getD_some,
+              Array.getElem_modify_self, Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hw',
+              Option.getD_some]
+        rw [hget] at hrv
+        by_cases hsmall : (inn.getD w0 #[]).size + adds.size ≤ 16
+        · simp only [hsmall, ↓reduceIte] at hrv
+          have hfold : ∀ (arr : Array (Nat × Nat)), (∀ x ∈ arr.toList, x.2 < st.rep.size ∧
+              ∀ o, nodePremise c i st.rep scopeOf x.2 o →
+                ∃ y, holdsOriented i (c.role x.1) o y ∧ nodePremise c i st.rep scopeOf w0 y) →
+              ∀ x ∈ (adds.foldl (init := arr) fun inc p => if inc.contains p then inc else inc.push p).toList,
+              x.2 < st.rep.size ∧
+              ∀ o, nodePremise c i st.rep scopeOf x.2 o →
+                ∃ y, holdsOriented i (c.role x.1) o y ∧ nodePremise c i st.rep scopeOf w0 y := by
+            intro arr harr
+            rw [← Array.foldl_toList]
+            have : ∀ (xs : List (Nat × Nat)), (∀ p ∈ xs, p.2 < st.rep.size ∧
+                ∀ o, nodePremise c i st.rep scopeOf p.2 o →
+                  ∃ y, holdsOriented i (c.role p.1) o y ∧ nodePremise c i st.rep scopeOf w0 y) →
+                ∀ (a : Array (Nat × Nat)), (∀ x ∈ a.toList, x.2 < st.rep.size ∧
+                  ∀ o, nodePremise c i st.rep scopeOf x.2 o →
+                    ∃ y, holdsOriented i (c.role x.1) o y ∧ nodePremise c i st.rep scopeOf w0 y) →
+                ∀ x ∈ (xs.foldl (fun inc p => if inc.contains p then inc else inc.push p) a).toList,
+                x.2 < st.rep.size ∧
+                ∀ o, nodePremise c i st.rep scopeOf x.2 o →
+                  ∃ y, holdsOriented i (c.role x.1) o y ∧ nodePremise c i st.rep scopeOf w0 y := by
+              intro xs
+              induction xs with
+              | nil => intro _ a ha; exact ha
+              | cons hd tl ih =>
+                intro hxs a ha
+                simp only [List.foldl_cons]
+                apply ih (fun p hp => hxs p (List.mem_cons_of_mem _ hp))
+                split
+                · exact ha
+                · intro x hx
+                  simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hx
+                  rcases hx with h0 | rfl
+                  · exact ha x h0
+                  · exact hxs x List.mem_cons_self
+            exact this adds.toList haddsSnd arr harr
+          exact hfold (inn.getD w0 #[]) (fun x hx => hsnd w0 hw x hx) rv hrv
+        · simp only [hsmall, ↓reduceIte] at hrv
+          have hfold : ∀ (xs : List (Nat × Nat)), (∀ p ∈ xs, p.2 < st.rep.size ∧
+              ∀ o, nodePremise c i st.rep scopeOf p.2 o →
+                ∃ y, holdsOriented i (c.role p.1) o y ∧ nodePremise c i st.rep scopeOf w0 y) →
+              ∀ (acc : Array (Nat × Nat) × Std.HashSet (Nat × Nat)),
+              (∀ x ∈ acc.1.toList, x.2 < st.rep.size ∧
+                ∀ o, nodePremise c i st.rep scopeOf x.2 o →
+                  ∃ y, holdsOriented i (c.role x.1) o y ∧ nodePremise c i st.rep scopeOf w0 y) →
+              ∀ x ∈ (xs.foldl (fun (inc, seen) p =>
+                if seen.contains p then (inc, seen) else (inc.push p, seen.insert p)) acc).1.toList,
+              x.2 < st.rep.size ∧
+              ∀ o, nodePremise c i st.rep scopeOf x.2 o →
+                ∃ y, holdsOriented i (c.role x.1) o y ∧ nodePremise c i st.rep scopeOf w0 y := by
+            intro xs
+            induction xs with
+            | nil => intro _ acc hacc; exact hacc
+            | cons hd tl ih =>
+              intro hxs ⟨inc, seen⟩ hacc
+              simp only [List.foldl_cons]
+              apply ih (fun p hp => hxs p (List.mem_cons_of_mem _ hp))
+              split
+              · exact hacc
+              · intro x hx
+                simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hx
+                rcases hx with h0 | rfl
+                · exact hacc x h0
+                · exact hxs x List.mem_cons_self
+          rw [← Array.foldl_toList] at hrv
+          exact hfold adds.toList haddsSnd _ (fun x hx => hsnd w0 hw x hx) rv hrv
+      · rw [array_getD_modify_ne _ _ _ hww] at hrv
+        exact hsnd w hw rv hrv
+    · intro inn2 ⟨hsz2, hsnd2⟩
+      simp only [Id.run_pure]
+      exact { hs with innSize := hsz2, innSound := hsnd2 }
+
 theorem disjunctionIndex_refutes_isDisj (t : Table) {i d : Nat}
     (h : d ∈ ((DisjunctionIndex.build t).refutes.getD i #[]).toList) :
     ∃ l r, t.nodes[d]? = some (.disj l r) := by
@@ -3214,15 +3590,11 @@ theorem resolveUnits_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
       cases opt with
       | some a =>
         simp only [Id.run_pure]
-        refine ⟨{ hsS with queueSound := ?_ },
+        refine ⟨{ hsS with queueSound := (workQueue_push_sound
+            (P := fun u l => u < s.rep.size ∧ ∀ x, nodePremise c i s.rep scopeOf u x → holds i x (c.concept l))
+            hsS.queueSound.1 hsS.queueSound.2
+            ⟨hrep ▸ hv, fun x hx => by have h := hpu x (hrep ▸ hx); rw [hres] at h; exact h⟩) },
           hrep, hno, hlab, hll, hout, hinn, hlo, huniv, hfunc, hdw⟩
-        intro vj hvj
-        simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-        rcases hvj with h0 | heq
-        · exact hsS.queueSound vj h0
-        · cases heq
-          refine ⟨hrep ▸ hv, fun x hx => ?_⟩
-          have h := hpu x (hrep ▸ hx); rw [hres] at h; exact h
       | none =>
         simp only [Id.run_pure]
         refine ⟨{ hsS with
@@ -3244,104 +3616,117 @@ theorem resolveUnits_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
 
 theorem addWitnessed_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {st : State} {scopeOf : Nat → List Nat}
-    {adds : Array (Nat × Nat)} {v ρ f : Nat}
+    (labV : Std.HashSet Nat) {adds : WorkQueue} {v ρ f : Nat}
     (hv : v < st.rep.size)
-    (hadds : ∀ vj ∈ adds.toList, vj.1 < st.rep.size ∧
-      (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2)))
+    (hadds : adds.nodes.size = adds.labels.size ∧
+      ∀ k, k < adds.nodes.size → adds.nodes[k]! < st.rep.size ∧
+        (∀ x, nodePremise c i st.rep scopeOf adds.nodes[k]! x → holds i x (c.concept adds.labels[k]!)))
     (hwit : ∀ x, nodePremise c i st.rep scopeOf v x →
       ∃ y, holdsOriented i (c.role ρ) x y ∧ holds i y (c.concept f)) :
-    ∀ vj ∈ (addWitnessed c.index (witnessedRestrictions c (DisjunctionIndex.build c.table)) adds v ρ f).toList,
-      vj.1 < st.rep.size ∧ (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2)) := by
+    let res := addWitnessed c.index (witnessedRestrictions c (DisjunctionIndex.build c.table)) labV adds v ρ f
+    res.nodes.size = res.labels.size ∧
+    ∀ k, k < res.nodes.size → res.nodes[k]! < st.rep.size ∧
+      (∀ x, nodePremise c i st.rep scopeOf res.nodes[k]! x → holds i x (c.concept res.labels[k]!)) := by
   unfold addWitnessed
   dsimp only
-  let P (acc : Array (Nat × Nat)) : Prop :=
-    ∀ vj ∈ acc.toList, vj.1 < st.rep.size ∧
-      (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2))
-  refine id_bind_inv P P ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
-  apply forIn_array_inv (P := P) hadds
-  intro r hr acc hacc
-  refine id_bind_inv P (stepInv P) ?_ (fun acc' hacc' => by simp only [Id.run_pure]; exact hacc')
-  apply forIn_array_inv (P := P) hacc
-  intro lbl hlbl acc' hacc'
-  simp only [Id.run_pure]
-  intro vj hvj
-  simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-  rcases hvj with h0 | heq
-  · exact hacc' vj h0
-  · cases heq
-    refine ⟨hv, fun x hx => ?_⟩
-    obtain ⟨y, hxy, hfy⟩ := hwit x hx
-    exact witnessedRestrictions_sound c (DisjunctionIndex.build c.table) i hlbl x ⟨y, c.index_superRoles_sound i hm hr x y hxy, hfy⟩
+  let P (acc : WorkQueue) : Prop :=
+    acc.nodes.size = acc.labels.size ∧
+    ∀ k, k < acc.nodes.size → acc.nodes[k]! < st.rep.size ∧
+      (∀ x, nodePremise c i st.rep scopeOf acc.nodes[k]! x → holds i x (c.concept acc.labels[k]!))
+  split
+  · simp only [Id.run_pure]; exact hadds
+  · refine id_bind_inv P P ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
+    apply forIn_array_inv (P := P) hadds
+    intro r hr acc hacc
+    refine id_bind_inv P (stepInv P) ?_ (fun acc' hacc' => by simp only [Id.run_pure]; exact hacc')
+    apply forIn_array_inv (P := P) hacc
+    intro lbl hlbl acc' hacc'
+    split
+    · simp only [Id.run_pure]
+      exact workQueue_push_sound
+        (P := fun u l => u < st.rep.size ∧ ∀ x, nodePremise c i st.rep scopeOf u x → holds i x (c.concept l))
+        hacc'.1 hacc'.2
+        ⟨hv, fun x hx => by
+          obtain ⟨y, hxy, hfy⟩ := hwit x hx
+          exact witnessedRestrictions_sound c (DisjunctionIndex.build c.table) i hlbl x
+            ⟨y, c.index_superRoles_sound i hm hr x y hxy, hfy⟩⟩
+    · simp only [Id.run_pure]; exact hacc'
 
 theorem replayWitness_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     {st : State} {scopeOf : Nat → List Nat}
-    (hs : StateSoundWith c i spec st scopeOf) {adds : Array (Nat × Nat)} {v ρ w : Nat}
+    (hs : StateSoundWith c i spec st scopeOf) {adds : WorkQueue} {v ρ w : Nat}
     (hv : v < st.rep.size) (hw : w < st.rep.size)
-    (hadds : ∀ vj ∈ adds.toList, vj.1 < st.rep.size ∧
-      (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2)))
+    (hadds : adds.nodes.size = adds.labels.size ∧
+      ∀ k, k < adds.nodes.size → adds.nodes[k]! < st.rep.size ∧
+        (∀ x, nodePremise c i st.rep scopeOf adds.nodes[k]! x → holds i x (c.concept adds.labels[k]!)))
     (hedge : ∀ x, nodePremise c i st.rep scopeOf v x →
       ∃ y, holdsOriented i (c.role ρ) x y ∧ nodePremise c i st.rep scopeOf w y) :
-    ∀ vj ∈ (replayWitness c.table c.index (witnessedRestrictions c (DisjunctionIndex.build c.table)) st adds v ρ w).toList,
-      vj.1 < st.rep.size ∧ (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2)) := by
+    let res := replayWitness c.table c.index (witnessedRestrictions c (DisjunctionIndex.build c.table)) st adds v ρ w
+    res.nodes.size = res.labels.size ∧
+    ∀ k, k < res.nodes.size → res.nodes[k]! < st.rep.size ∧
+      (∀ x, nodePremise c i st.rep scopeOf res.nodes[k]! x → holds i x (c.concept res.labels[k]!)) := by
   unfold replayWitness
   dsimp only
-  let P (acc : Array (Nat × Nat)) : Prop :=
-    ∀ vj ∈ acc.toList, vj.1 < st.rep.size ∧
-      (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2))
+  let P (acc : WorkQueue) : Prop :=
+    acc.nodes.size = acc.labels.size ∧
+    ∀ k, k < acc.nodes.size → acc.nodes[k]! < st.rep.size ∧
+      (∀ x, nodePremise c i st.rep scopeOf acc.nodes[k]! x → holds i x (c.concept acc.labels[k]!))
   refine id_bind_inv P P ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
   apply forIn_array_inv (P := P) hadds
   intro j hj acc hacc
-  have hacc1 : P (addWitnessed c.index (witnessedRestrictions c (DisjunctionIndex.build c.table)) acc v ρ j) :=
-    addWitnessed_sound c i hm hv hacc (fun x hx => by
+  have hacc1 : P (addWitnessed c.index (witnessedRestrictions c (DisjunctionIndex.build c.table))
+      (st.labels.getD v {}) acc v ρ j) :=
+    addWitnessed_sound c i hm (st.labels.getD v {}) hv hacc (fun x hx => by
       obtain ⟨y, hxy, hwy⟩ := hedge x hx
       exact ⟨y, hxy, hs.labelListSound hw hj y hwy⟩)
   cases hnd : c.table.nodes.getD j .top with
   | all r g =>
-    by_cases hc : (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).contains r = true
+    by_cases hc : ((c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).contains r &&
+        !(st.labels.getD v {}).contains g) = true
     · simp only [hc, ↓reduceIte, Id.run_pure]
-      intro vj hvj
-      simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-      rcases hvj with h0 | heq
-      · exact hacc1 vj h0
-      · cases heq
-        refine ⟨hv, fun x hx => ?_⟩
-        obtain ⟨y, hxy, hwy⟩ := hedge x hx
-        have hjy := hs.labelListSound hw hj y hwy
-        have hjlt : j < c.table.nodes.size := by
-          apply Classical.byContradiction; intro hge
-          simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hnd
-        have hok := c.wf.nodes j hjlt
-        unfold Table.NodeOK at hok
-        have hnj : c.table.nodes[j]? = some (.all r g) := by
-          rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hjlt, Option.getD_some] at hnd
-          rw [Array.getElem?_eq_getElem hjlt, hnd]
-        rw [hnj] at hok
-        cases hcj : c.table.concepts[j]? with
-        | none => rw [hcj] at hok; exact absurd hok id
-        | some cj =>
-          rw [hcj] at hok
-          obtain ⟨_, rr, cg, hrr, hcg, rfl⟩ := hok
-          rw [c.concept_eq_of_getElem? hcj] at hjy
-          rw [c.concept_eq_of_getElem? hcg]
-          apply hjy x
-          rw [← c.role_eq_of_getElem? hrr]
-          have hsub := c.index_superRoles_sound i hm (mem_of_contains_array hc) y x
-          apply hsub
-          -- Need ρ < c.table.roles.size! Wait: if ρ ≥ c.table.roles.size, then superRoles[inv ρ] = #[], contradicting hc!
-          have hρlt : ρ < c.table.roles.size := by
-            apply Classical.byContradiction; intro hnot
-            have hge : c.table.roles.size ≤ ρ := Nat.le_of_not_lt hnot
-            have hisz : c.index.inverse.size = c.table.roles.size := by simp [CoreTBox.index]
-            have hinv : c.index.inverse.getD ρ ρ = ρ := by
-              simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (hisz ▸ hge)]
-            rw [hinv] at hc
-            have hssz : c.index.superRoles.size = c.table.roles.size := by simp [CoreTBox.index]
-            have hem : c.index.superRoles.getD ρ #[] = #[] := by
-              simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (hssz ▸ hge)]
-            rw [hem] at hc; simp at hc
-          exact (holdsOriented_index_inverse c i hρlt y x).mpr hxy
-    · have hcf : (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).contains r = false :=
+      have hcr : (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).contains r = true :=
+        (Bool.and_eq_true_iff.mp hc).1
+      exact workQueue_push_sound
+        (P := fun u l => u < st.rep.size ∧ ∀ x, nodePremise c i st.rep scopeOf u x → holds i x (c.concept l))
+        hacc1.1 hacc1.2
+        ⟨hv, fun x hx => by
+          obtain ⟨y, hxy, hwy⟩ := hedge x hx
+          have hjy := hs.labelListSound hw hj y hwy
+          have hjlt : j < c.table.nodes.size := by
+            apply Classical.byContradiction; intro hge
+            simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hnd
+          have hok := c.wf.nodes j hjlt
+          unfold Table.NodeOK at hok
+          have hnj : c.table.nodes[j]? = some (.all r g) := by
+            rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hjlt, Option.getD_some] at hnd
+            rw [Array.getElem?_eq_getElem hjlt, hnd]
+          rw [hnj] at hok
+          cases hcj : c.table.concepts[j]? with
+          | none => rw [hcj] at hok; exact absurd hok id
+          | some cj =>
+            rw [hcj] at hok
+            obtain ⟨_, rr, cg, hrr, hcg, rfl⟩ := hok
+            rw [c.concept_eq_of_getElem? hcj] at hjy
+            rw [c.concept_eq_of_getElem? hcg]
+            apply hjy x
+            rw [← c.role_eq_of_getElem? hrr]
+            have hsub := c.index_superRoles_sound i hm (mem_of_contains_array hcr) y x
+            apply hsub
+            have hρlt : ρ < c.table.roles.size := by
+              apply Classical.byContradiction; intro hnot
+              have hge : c.table.roles.size ≤ ρ := Nat.le_of_not_lt hnot
+              have hisz : c.index.inverse.size = c.table.roles.size := by simp [CoreTBox.index]
+              have hinv : c.index.inverse.getD ρ ρ = ρ := by
+                simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (hisz ▸ hge)]
+              rw [hinv] at hcr
+              have hssz : c.index.superRoles.size = c.table.roles.size := by simp [CoreTBox.index]
+              have hem : c.index.superRoles.getD ρ #[] = #[] := by
+                simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (hssz ▸ hge)]
+              rw [hem] at hcr; simp at hcr
+            exact (holdsOriented_index_inverse c i hρlt y x).mpr hxy⟩
+    · have hcf : ((c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).contains r &&
+          !(st.labels.getD v {}).contains g) = false :=
         Bool.eq_false_iff.mpr hc
       simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc1
   | _ => simp only [Id.run_pure]; exact hacc1
@@ -3422,7 +3807,7 @@ theorem propagateClashes_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpre
               if (s.nodeOf[surviving]?).any (s.clashed.getD · false) then
                 ({ s with clashed := s.clashed.set! u true }, u :: pend)
               else if !(s.labels.getD u {}).contains surviving then
-                ({ s with queue := s.queue.push (u, surviving) }, pend)
+                ({ s with queue := s.queue.push u surviving }, pend)
               else (s, pend)
             | _ => (s, pend)) := by
         intro st1 pending1 hstep1
@@ -3484,7 +3869,7 @@ theorem propagateClashes_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpre
                 P (if (s.nodeOf[surv]?).any (s.clashed.getD · false) then
                     ({ s with clashed := s.clashed.set! u true }, u :: pend)
                   else if !(s.labels.getD u {}).contains surv then
-                    ({ s with queue := s.queue.push (u, surv) }, pend)
+                    ({ s with queue := s.queue.push u surv }, pend)
                   else (s, pend)) := by
               intro surv hsurv'
               by_cases hsurvCl : (s.nodeOf[surv]?).any (s.clashed.getD · false) = true
@@ -3529,12 +3914,10 @@ theorem propagateClashes_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpre
                 · have hlabSf : (s.labels.getD u {}).contains surv = false :=
                     Bool.eq_false_iff.mpr hlabS
                   simp only [hlabSf, Bool.not_false, ↓reduceIte]
-                  refine ⟨{ hsS with queueSound := ?_ }, hrep, hno, hdw, hp⟩
-                  intro vj hvj
-                  simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-                  rcases hvj with h0 | heq
-                  · exact hsS.queueSound vj h0
-                  · cases heq; exact ⟨hrep ▸ huLt, fun x hx => hsurv' x (hrep ▸ hx)⟩
+                  refine ⟨{ hsS with queueSound := (workQueue_push_sound
+                      (P := fun u' l => u' < s.rep.size ∧ ∀ x, nodePremise c i s.rep scopeOf u' x → holds i x (c.concept l))
+                      hsS.queueSound.1 hsS.queueSound.2
+                      ⟨hrep ▸ huLt, fun x hx => hsurv' x (hrep ▸ hx)⟩) }, hrep, hno, hdw, hp⟩
             exact hstepSurv surviving hsurv
           | _ => exact ⟨hsS, hrep, hno, hdw, hp⟩
       obtain ⟨hs2, hrep2, _, _, hp2⟩ := hdisj _ _ hpred
@@ -3596,11 +3979,176 @@ theorem closeClashes_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
           rw [hget] at hcl
           exact hsS.clashedSound u hu hcl x hx
     }, hrep, hout, hlab, hll, hno, huniv, hlo⟩
-  refine id_bind_inv P (fun s => StateSoundWith c i spec s scopeOf ∧ s.rep = st.rep) ?_ ?_
-  · apply forIn_range_inv (P := P) ⟨hs, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have hfinish : ∀ sFinal, P sFinal →
+      StateSoundWith c i spec
+        (if (!sFinal.clashed.any id) = true then pure (f := Id) sFinal
+         else pure (f := Id) (propagateClashes c.table (sFinal.rep.size + 1)
+           ((List.range sFinal.rep.size).filter (sFinal.clashed.getD · false)) sFinal)).run scopeOf ∧
+      (if (!sFinal.clashed.any id) = true then pure (f := Id) sFinal
+       else pure (f := Id) (propagateClashes c.table (sFinal.rep.size + 1)
+         ((List.range sFinal.rep.size).filter (sFinal.clashed.getD · false)) sFinal)).run.rep = st.rep := by
+    intro sFinal ⟨hsF, hrepF, _, _, _, _, _, _⟩
+    split
+    · simp only [Id.run_pure]; exact ⟨hsF, hrepF⟩
+    · simp only [Id.run_pure]
+      have hpend : ∀ v ∈ (List.range sFinal.rep.size).filter (sFinal.clashed.getD · false),
+          v < sFinal.rep.size ∧ sFinal.clashed.getD v false = true := by
+        intro v hv
+        obtain ⟨hvR, hvCl⟩ := List.mem_filter.mp hv
+        exact ⟨List.mem_range.mp hvR, hvCl⟩
+      have hprop := propagateClashes_sound c i spec (sFinal.rep.size + 1) _ sFinal scopeOf hsF hpend
+      exact ⟨hprop.1, hprop.2.trans hrepF⟩
+  split
+  · refine id_bind_inv P (fun s => StateSoundWith c i spec s scopeOf ∧ s.rep = st.rep) ?_ hfinish
+    apply forIn_range_inv (P := P) ⟨hs, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     intro v _ hvLt s0 hs0
-    refine id_bind_inv P (stepInv P) ?_ ?_
-    · -- Loop 1: Condition 5 (edge.count > 1 with forced nominal)
+    have hAfter1 : ∀ (s1 : State), P s1 →
+        stepInv P (if (c.table.nodes.any fun nd => match nd with | .max _ _ _ => true | _ => false) = true then
+          do
+            let mut st := s1
+            for upper in st.labelList.getD v #[] do
+              let .max m r d := c.table.nodes.getD upper .top | continue
+              let lab := st.labels.getD v {}
+              if m == 0 && (st.loops.getD v {}).contains r && lab.contains d then
+                st := { st with clashed := st.clashed.set! v true }
+              for (edge : WitnessEdge) in st.out.getD v #[] do
+                if !(c.index.superRoles.getD edge.role #[]).contains r then continue
+                let forced := if m == 0 then (st.labels.getD edge.target {}).contains d
+                  else edge.filler == d ||
+                    (st.nodeOf[edge.filler]?).any (fun w => (st.labels.getD w {}).contains d) ||
+                    (st.scopeFor c.index v edge.role).contains d
+                if decide (edge.count > m) && forced then st := { st with clashed := st.clashed.set! v true }
+            pure (ForInStep.yield st)
+        else pure (ForInStep.yield s1) : Id _).run := by
+      intro s1 hs1
+      split
+      · refine id_bind_inv P (stepInv P) ?_ (fun s2 hs2 => by simp only [Id.run_pure]; exact hs2)
+        apply forIn_array_inv (P := P) hs1
+        intro upper hupper s hsS
+        have hupper0 : upper ∈ (st.labelList.getD v #[]).toList := hs1.2.2.2.2.1 ▸ hupper
+        cases hnd : c.table.nodes.getD upper .top with
+        | max m r d =>
+          have hupperLt : upper < c.table.nodes.size := by
+            apply Classical.byContradiction; intro hge
+            simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hnd
+          have hok := c.wf.nodes upper hupperLt
+          unfold Table.NodeOK at hok
+          have hnu : c.table.nodes[upper]? = some (.max m r d) := by
+            rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hupperLt, Option.getD_some] at hnd
+            rw [Array.getElem?_eq_getElem hupperLt, hnd]
+          rw [hnu] at hok
+          have hmaxH : ∀ x, nodePremise c i st.rep scopeOf v x →
+              ¬ AtLeast (m + 1) (fun y => holdsOriented i (c.role r) x y ∧ holds i y (c.concept d)) := by
+            intro x hx
+            have hu := hs.labelListSound hvLt hupper0 x hx
+            cases hcu : c.table.concepts[upper]? with
+            | none => rw [hcu] at hok; exact absurd hok id
+            | some cu =>
+              rw [hcu] at hok
+              obtain ⟨_, rr, cd, hrr, hcd, rfl⟩ := hok
+              rw [c.concept_eq_of_getElem? hcu] at hu
+              rw [c.role_eq_of_getElem? hrr, c.concept_eq_of_getElem? hcd]
+              exact hu
+          -- First check loop clash (m == 0 ∧ loop r ∧ d ∈ lab)
+          have hsAfterLoop : P (if (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = true
+              then { s with clashed := s.clashed.set! v true } else s) := by
+            by_cases hlc : (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = true
+            · simp only [hlc, ↓reduceIte]
+              simp only [Bool.and_eq_true, beq_iff_eq] at hlc
+              obtain ⟨⟨hm0, hrLoop⟩, hdLab⟩ := hlc
+              subst hm0
+              apply hclashSet s v hsS (hsS.2.1 ▸ hvLt)
+              intro x hx
+              have hx0 := hsS.2.1 ▸ hx
+              have hxx := hsS.1.loopsSound v (hsS.2.1 ▸ hvLt) r (Std.HashSet.contains_iff_mem.mp hrLoop) x hx
+              have hdx := hsS.1.labelsSound v (hsS.2.1 ▸ hvLt) d (Std.HashSet.contains_iff_mem.mp hdLab) x hx
+              exact hmaxH x hx0 ⟨[x], rfl, by simp, by simp [hxx, hdx]⟩
+            · have hlcf : (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = false :=
+                Bool.eq_false_iff.mpr hlc
+              simp only [hlcf, Bool.false_eq_true, ↓reduceIte]; exact hsS
+          -- Now inner loop over edges
+          have hloopInner : ∀ (sA : State), P sA →
+              P (ForIn.forIn (m := Id) (sA.out.getD v #[]) sA fun edge sB =>
+                if !((c.index.superRoles.getD edge.role #[]).contains r) then pure (ForInStep.yield sB)
+                else
+                  let forced := if m == 0 then (sB.labels.getD edge.target {}).contains d
+                    else edge.filler == d ||
+                      (sB.nodeOf[edge.filler]?).any (fun w => (sB.labels.getD w {}).contains d) ||
+                      (sB.scopeFor c.index v edge.role).contains d
+                  if decide (edge.count > m) && forced then
+                    pure (ForInStep.yield { sB with clashed := sB.clashed.set! v true })
+                  else pure (ForInStep.yield sB)).run := by
+            intro sA hsA
+            apply forIn_array_inv (P := P) hsA
+            intro edge hedge sB hsB
+            have hedge0 : edge ∈ (st.out.getD v #[]).toList := hsA.2.2.1 ▸ hedge
+            by_cases hsub : (c.index.superRoles.getD edge.role #[]).contains r = true
+            · simp only [hsub, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+              by_cases hcf : (decide (edge.count > m) &&
+                  (if m == 0 then (sB.labels.getD edge.target {}).contains d
+                    else edge.filler == d ||
+                      (sB.nodeOf[edge.filler]?).any (fun w => (sB.labels.getD w {}).contains d) ||
+                      (sB.scopeFor c.index v edge.role).contains d)) = true
+              · simp only [hcf, ↓reduceIte, Id.run_pure]
+                simp only [Bool.and_eq_true, decide_eq_true_eq] at hcf
+                obtain ⟨hgtM, hforced⟩ := hcf
+                apply hclashSet sB v hsB (hsB.2.1 ▸ hvLt)
+                intro x hx
+                have hx0 := hsB.2.1 ▸ hx
+                by_cases hm0 : m = 0
+                · subst hm0
+                  simp only [beq_self_eq_true, ↓reduceIte] at hforced
+                  obtain ⟨y, hy⟩ := hs.outGroupSound v hvLt edge.group ⟨edge, hedge0, rfl⟩ x hx0
+                  obtain ⟨hrE, _, hnpT⟩ := hy edge hedge0 rfl
+                  have htlt : edge.target < st.rep.size := (hs.outCountSound v hvLt edge hedge0).1
+                  have hrR := c.index_superRoles_sound i hm (mem_of_contains_array hsub) x y hrE
+                  have hdY := hs.labelsSound edge.target htlt d
+                    (Std.HashSet.contains_iff_mem.mp (hsB.2.2.2.1 ▸ hforced)) y hnpT
+                  exact hmaxH x hx0 ⟨[y], rfl, by simp, by simp [hrR, hdY]⟩
+                · have hm0f : (m == 0) = false := beq_false_of_ne hm0
+                  simp only [hm0f, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true] at hforced
+                  have hcnt := (hs.outCountSound v hvLt edge hedge0).2.2 x hx0
+                  have hcntM1 : AtLeast (m + 1) (fun y => holdsOriented i (c.role edge.role) x y ∧ holds i y (c.concept edge.filler)) :=
+                    atLeast_of_le hcnt (by omega)
+                  apply hmaxH x hx0
+                  apply atLeast_mono (Nat.le_refl _) _ hcntM1
+                  intro y ⟨hrE, hfY⟩
+                  refine ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsub) x y hrE, ?_⟩
+                  rcases hforced with (h1 | h2) | h3
+                  · rw [← beq_iff_eq.mp h1]; exact hfY
+                  · cases hnf : sB.nodeOf[edge.filler]? with
+                    | none => rw [hnf] at h2; simp at h2
+                    | some w =>
+                      rw [hnf] at h2; simp only [Option.any_some] at h2
+                      obtain ⟨hwLt, hwRep, hwSc⟩ := hsB.1.nodeOfSound edge.filler w hnf
+                      exact hsB.1.labelsSound w hwLt d (Std.HashSet.contains_iff_mem.mp h2) y
+                        ⟨by simpa [hwRep] using hfY, by simp [hwSc]⟩
+                  · exact scopeFor_sound c i hm spec hsB.1 (hsB.2.1 ▸ hvLt)
+                      (mem_of_contains_array h3) x hx y hrE
+              · have hcff : (decide (edge.count > m) &&
+                    (if m == 0 then (sB.labels.getD edge.target {}).contains d
+                      else edge.filler == d ||
+                        (sB.nodeOf[edge.filler]?).any (fun w => (sB.labels.getD w {}).contains d) ||
+                        (sB.scopeFor c.index v edge.role).contains d)) = false :=
+                  Bool.eq_false_iff.mpr hcf
+                simp only [hcff, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hsB
+            · have hsubf : (c.index.superRoles.getD edge.role #[]).contains r = false :=
+                Bool.eq_false_iff.mpr hsub
+              simp only [hsubf, Bool.not_false, ↓reduceIte, Id.run_pure]; exact hsB
+          by_cases hlc : (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = true
+          · simp only [hlc, ↓reduceIte] at hsAfterLoop ⊢
+            refine id_bind_inv P (stepInv P) (hloopInner _ hsAfterLoop)
+              (fun sB hsB => by simp only [Id.run_pure]; exact hsB)
+          · have hlcf : (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = false :=
+              Bool.eq_false_iff.mpr hlc
+            simp only [hlcf, Bool.false_eq_true, ↓reduceIte] at hsAfterLoop ⊢
+            refine id_bind_inv P (stepInv P) (hloopInner _ hsAfterLoop)
+              (fun sB hsB => by simp only [Id.run_pure]; exact hsB)
+        | _ => simp only [Id.run_pure]; exact hsS
+      · simp only [Id.run_pure]; exact hs1
+    split
+    · refine id_bind_inv P (stepInv P) ?_ hAfter1
+      -- Loop 1: Condition 5 (edge.count > 1 with forced nominal)
       apply forIn_array_inv (P := P) hs0
       intro edge hedge s hsS
       have hedge0 : edge ∈ (st.out.getD v #[]).toList := hs0.2.2.1 ▸ hedge
@@ -3645,153 +4193,22 @@ theorem closeClashes_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
         | none => exact hnomCheck #[] (fun k hk => by simp at hk)
       · have hgt1f : decide (edge.count > 1) = false := Bool.eq_false_iff.mpr hgt1
         simp only [hgt1f, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hsS
-    · intro s1 hs1
-      -- Loop 2: upper bounds (.max m r d) against loops and edges
-      refine id_bind_inv P (stepInv P) ?_ (fun s2 hs2 => by simp only [Id.run_pure]; exact hs2)
-      apply forIn_array_inv (P := P) hs1
-      intro upper hupper s hsS
-      have hupper0 : upper ∈ (st.labelList.getD v #[]).toList := hs1.2.2.2.2.1 ▸ hupper
-      cases hnd : c.table.nodes.getD upper .top with
-      | max m r d =>
-        have hupperLt : upper < c.table.nodes.size := by
-          apply Classical.byContradiction; intro hge
-          simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hnd
-        have hok := c.wf.nodes upper hupperLt
-        unfold Table.NodeOK at hok
-        have hnu : c.table.nodes[upper]? = some (.max m r d) := by
-          rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hupperLt, Option.getD_some] at hnd
-          rw [Array.getElem?_eq_getElem hupperLt, hnd]
-        rw [hnu] at hok
-        have hmaxH : ∀ x, nodePremise c i st.rep scopeOf v x →
-            ¬ AtLeast (m + 1) (fun y => holdsOriented i (c.role r) x y ∧ holds i y (c.concept d)) := by
-          intro x hx
-          have hu := hs.labelListSound hvLt hupper0 x hx
-          cases hcu : c.table.concepts[upper]? with
-          | none => rw [hcu] at hok; exact absurd hok id
-          | some cu =>
-            rw [hcu] at hok
-            obtain ⟨_, rr, cd, hrr, hcd, rfl⟩ := hok
-            rw [c.concept_eq_of_getElem? hcu] at hu
-            rw [c.role_eq_of_getElem? hrr, c.concept_eq_of_getElem? hcd]
-            exact hu
-        -- First check loop clash (m == 0 ∧ loop r ∧ d ∈ lab)
-        have hsAfterLoop : P (if (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = true
-            then { s with clashed := s.clashed.set! v true } else s) := by
-          by_cases hlc : (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = true
-          · simp only [hlc, ↓reduceIte]
-            simp only [Bool.and_eq_true, beq_iff_eq] at hlc
-            obtain ⟨⟨hm0, hrLoop⟩, hdLab⟩ := hlc
-            subst hm0
-            apply hclashSet s v hsS (hsS.2.1 ▸ hvLt)
-            intro x hx
-            have hx0 := hsS.2.1 ▸ hx
-            have hxx := hsS.1.loopsSound v (hsS.2.1 ▸ hvLt) r (Std.HashSet.contains_iff_mem.mp hrLoop) x hx
-            have hdx := hsS.1.labelsSound v (hsS.2.1 ▸ hvLt) d (Std.HashSet.contains_iff_mem.mp hdLab) x hx
-            exact hmaxH x hx0 ⟨[x], rfl, by simp, by simp [hxx, hdx]⟩
-          · have hlcf : (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = false :=
-              Bool.eq_false_iff.mpr hlc
-            simp only [hlcf, Bool.false_eq_true, ↓reduceIte]; exact hsS
-        -- Now inner loop over edges
-        have hloopInner : ∀ (sA : State), P sA →
-            P (ForIn.forIn (m := Id) (sA.out.getD v #[]) sA fun edge sB =>
-              if !((c.index.superRoles.getD edge.role #[]).contains r) then pure (ForInStep.yield sB)
-              else
-                let forced := if m == 0 then (sB.labels.getD edge.target {}).contains d
-                  else edge.filler == d ||
-                    (sB.nodeOf[edge.filler]?).any (fun w => (sB.labels.getD w {}).contains d) ||
-                    (sB.scopeFor c.index v edge.role).contains d
-                if decide (edge.count > m) && forced then
-                  pure (ForInStep.yield { sB with clashed := sB.clashed.set! v true })
-                else pure (ForInStep.yield sB)).run := by
-          intro sA hsA
-          apply forIn_array_inv (P := P) hsA
-          intro edge hedge sB hsB
-          have hedge0 : edge ∈ (st.out.getD v #[]).toList := hsA.2.2.1 ▸ hedge
-          by_cases hsub : (c.index.superRoles.getD edge.role #[]).contains r = true
-          · simp only [hsub, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-            by_cases hcf : (decide (edge.count > m) &&
-                (if m == 0 then (sB.labels.getD edge.target {}).contains d
-                  else edge.filler == d ||
-                    (sB.nodeOf[edge.filler]?).any (fun w => (sB.labels.getD w {}).contains d) ||
-                    (sB.scopeFor c.index v edge.role).contains d)) = true
-            · simp only [hcf, ↓reduceIte, Id.run_pure]
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at hcf
-              obtain ⟨hgtM, hforced⟩ := hcf
-              apply hclashSet sB v hsB (hsB.2.1 ▸ hvLt)
-              intro x hx
-              have hx0 := hsB.2.1 ▸ hx
-              by_cases hm0 : m = 0
-              · subst hm0
-                simp only [beq_self_eq_true, ↓reduceIte] at hforced
-                obtain ⟨y, hy⟩ := hs.outGroupSound v hvLt edge.group ⟨edge, hedge0, rfl⟩ x hx0
-                obtain ⟨hrE, _, hnpT⟩ := hy edge hedge0 rfl
-                have htlt : edge.target < st.rep.size := (hs.outCountSound v hvLt edge hedge0).1
-                have hrR := c.index_superRoles_sound i hm (mem_of_contains_array hsub) x y hrE
-                have hdY := hs.labelsSound edge.target htlt d
-                  (Std.HashSet.contains_iff_mem.mp (hsB.2.2.2.1 ▸ hforced)) y hnpT
-                exact hmaxH x hx0 ⟨[y], rfl, by simp, by simp [hrR, hdY]⟩
-              · have hm0f : (m == 0) = false := beq_false_of_ne hm0
-                simp only [hm0f, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true] at hforced
-                have hcnt := (hs.outCountSound v hvLt edge hedge0).2.2 x hx0
-                have hcntM1 : AtLeast (m + 1) (fun y => holdsOriented i (c.role edge.role) x y ∧ holds i y (c.concept edge.filler)) :=
-                  atLeast_of_le hcnt (by omega)
-                apply hmaxH x hx0
-                apply atLeast_mono (Nat.le_refl _) _ hcntM1
-                intro y ⟨hrE, hfY⟩
-                refine ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsub) x y hrE, ?_⟩
-                rcases hforced with (h1 | h2) | h3
-                · rw [← beq_iff_eq.mp h1]; exact hfY
-                · cases hnf : sB.nodeOf[edge.filler]? with
-                  | none => rw [hnf] at h2; simp at h2
-                  | some w =>
-                    rw [hnf] at h2; simp only [Option.any_some] at h2
-                    obtain ⟨hwLt, hwRep, hwSc⟩ := hsB.1.nodeOfSound edge.filler w hnf
-                    exact hsB.1.labelsSound w hwLt d (Std.HashSet.contains_iff_mem.mp h2) y
-                      ⟨by simpa [hwRep] using hfY, by simp [hwSc]⟩
-                · exact scopeFor_sound c i hm spec hsB.1 (hsB.2.1 ▸ hvLt)
-                    (mem_of_contains_array h3) x hx y hrE
-            · have hcff : (decide (edge.count > m) &&
-                  (if m == 0 then (sB.labels.getD edge.target {}).contains d
-                    else edge.filler == d ||
-                      (sB.nodeOf[edge.filler]?).any (fun w => (sB.labels.getD w {}).contains d) ||
-                      (sB.scopeFor c.index v edge.role).contains d)) = false :=
-                Bool.eq_false_iff.mpr hcf
-              simp only [hcff, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hsB
-          · have hsubf : (c.index.superRoles.getD edge.role #[]).contains r = false :=
-              Bool.eq_false_iff.mpr hsub
-            simp only [hsubf, Bool.not_false, ↓reduceIte, Id.run_pure]; exact hsB
-        by_cases hlc : (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = true
-        · simp only [hlc, ↓reduceIte] at hsAfterLoop ⊢
-          refine id_bind_inv P (stepInv P) (hloopInner _ hsAfterLoop)
-            (fun sB hsB => by simp only [Id.run_pure]; exact hsB)
-        · have hlcf : (m == 0 && (s.loops.getD v {}).contains r && (s.labels.getD v {}).contains d) = false :=
-            Bool.eq_false_iff.mpr hlc
-          simp only [hlcf, Bool.false_eq_true, ↓reduceIte] at hsAfterLoop ⊢
-          refine id_bind_inv P (stepInv P) (hloopInner _ hsAfterLoop)
-            (fun sB hsB => by simp only [Id.run_pure]; exact hsB)
-      | _ => simp only [Id.run_pure]; exact hsS
-  · intro sFinal ⟨hsF, hrepF, _, _, _, _, _, _⟩
-    simp only [Id.run_pure]
-    have hpend : ∀ v ∈ (List.range sFinal.rep.size).filter (sFinal.clashed.getD · false),
-        v < sFinal.rep.size ∧ sFinal.clashed.getD v false = true := by
-      intro v hv
-      obtain ⟨hvR, hvCl⟩ := List.mem_filter.mp hv
-      exact ⟨List.mem_range.mp hvR, hvCl⟩
-    have hprop := propagateClashes_sound c i spec (sFinal.rep.size + 1) _ sFinal scopeOf hsF hpend
-    exact ⟨hprop.1, hprop.2.trans hrepF⟩
+    · exact hAfter1 s0 hs0
+  · exact hfinish st ⟨hs, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### 6. Soundness of `satStepPop`, `satStepIdle`, `satLoop`, and `postClashPass` -/
 
 def AddsSound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
-    (st : State) (scopeOf : Nat → List Nat) (adds : Array (Nat × Nat)) : Prop :=
-  ∀ vj ∈ adds.toList, vj.1 < st.rep.size ∧
-    (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2))
+    (st : State) (scopeOf : Nat → List Nat) (adds : WorkQueue) : Prop :=
+  adds.nodes.size = adds.labels.size ∧
+  ∀ k, k < adds.nodes.size → adds.nodes[k]! < st.rep.size ∧
+    (∀ x, nodePremise c i st.rep scopeOf adds.nodes[k]! x → holds i x (c.concept adds.labels[k]!))
 
 theorem addsSound_of_extends {c : CoreTBox p} {dm : DatatypeMap} {i : Interpretation dm}
     {st st' : State} {s s' : Nat → List Nat} (hext : ExtendsState st st' s s')
-    {adds : Array (Nat × Nat)} (ha : AddsSound c i st s adds) : AddsSound c i st' s' adds := by
-  intro vj hvj
-  obtain ⟨hult, hhold⟩ := ha vj hvj
+    {adds : WorkQueue} (ha : AddsSound c i st s adds) : AddsSound c i st' s' adds := by
+  refine ⟨ha.1, fun k hk => ?_⟩
+  obtain ⟨hult, hhold⟩ := ha.2 k hk
   exact ⟨Nat.lt_of_lt_of_le hult hext.sizeLe,
     fun x hx => hhold x ((hext.nodePremise_iff hult x).mp hx)⟩
 
@@ -3799,19 +4216,11 @@ theorem pushAdds_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation d
     {paths : PathConsequences} (spec : PathSpec paths c i)
     {st : State} {scopeOf : Nat → List Nat}
     (hs : StateSoundWith c i spec st scopeOf)
-    {adds : Array (Nat × Nat)} (hadds : AddsSound c i st scopeOf adds) :
-    StateSoundWith c i spec { st with queue := adds.foldl Array.push st.queue } scopeOf := by
-  refine { hs with queueSound := ?_ }
-  let P (q : Array (Nat × Nat)) : Prop :=
-    ∀ vj ∈ q.toList, vj.1 < st.rep.size ∧
-      (∀ x, nodePremise c i st.rep scopeOf vj.1 x → holds i x (c.concept vj.2))
-  apply foldl_array_inv (P := P) hs.queueSound
-  intro q hq vj hvj
-  intro ab hab
-  simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hab
-  rcases hab with h0 | rfl
-  · exact hq ab h0
-  · exact hadds ab hvj
+    {adds : WorkQueue} (hadds : AddsSound c i st scopeOf adds) :
+    StateSoundWith c i spec { st with queue := adds.append st.queue } scopeOf :=
+  { hs with queueSound := (workQueue_append_sound
+      (P := fun u l => u < st.rep.size ∧ ∀ x, nodePremise c i st.rep scopeOf u x → holds i x (c.concept l))
+      hadds hs.queueSound) }
 
 structure WorkSound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     {paths : PathConsequences} (spec : PathSpec paths c i) (w : SatWork) : Prop where
@@ -3855,9 +4264,9 @@ theorem GrowsState.nodePremise_iff {c : CoreTBox p} {dm : DatatypeMap} {i : Inte
 
 theorem addsSound_of_grows {c : CoreTBox p} {dm : DatatypeMap} {i : Interpretation dm}
     {st st' : State} {s s' : Nat → List Nat} (hg : GrowsState st st' s s')
-    {adds : Array (Nat × Nat)} (ha : AddsSound c i st s adds) : AddsSound c i st' s' adds := by
-  intro vj hvj
-  obtain ⟨hult, hhold⟩ := ha vj hvj
+    {adds : WorkQueue} (ha : AddsSound c i st s adds) : AddsSound c i st' s' adds := by
+  refine ⟨ha.1, fun k hk => ?_⟩
+  obtain ⟨hult, hhold⟩ := ha.2 k hk
   exact ⟨Nat.lt_of_lt_of_le hult hg.sizeLe,
     fun x hx => hhold x ((hg.nodePremise_iff hult x).mp hx)⟩
 
@@ -3874,9 +4283,11 @@ theorem ensureWitness_empty_nodeOf (st : State) (f : Nat) (initial : Array Nat) 
     let P (s : State) : Prop := s.nodeOf[f]? = some v
     have h0 : P { st with
         rep := st.rep.push f, universals := st.universals.push #[], functional := st.functional.push #[]
-        loops := st.loops.push {}, labels := st.labels.push {}, labelList := st.labelList.push #[]
+        loops := st.loops.push {}
+        nominalWatch := st.nominalWatch.push #[], disjWatch := st.disjWatch.push #[], pathFacts := st.pathFacts.push {}
+        labels := st.labels.push {}, labelList := st.labelList.push #[]
         out := st.out.push #[], inn := st.inn.push #[], clashed := st.clashed.push false
-        queue := st.queue.push (v, f)
+        queue := st.queue.push v f
         nodeOf := st.nodeOf.insert f v } := by
       simp [P]
     refine id_bind_inv P (fun (res : Nat × State) => res.2.nodeOf[f]? = some res.1) ?_ ?_
@@ -4151,7 +4562,7 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     {st : State} {scopeOf : Nat → List Nat}
     (hs : StateSoundWith c i spec st scopeOf)
-    {adds : Array (Nat × Nat)} (hadds : AddsSound c i st scopeOf adds)
+    {adds : WorkQueue} (hadds : AddsSound c i st scopeOf adds)
     {forward : Std.HashSet Nat} (hfwd : ∀ u ∈ forward, u < st.rep.size)
     {v ρ f count : Nat} (hv : v < st.rep.size)
     (hcnt : ∀ x, nodePremise c i st.rep scopeOf v x →
@@ -4172,7 +4583,7 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
       have hne : count ≠ 0 := fun h => hc0 (beq_iff_eq.mpr h)
       omega
     simp only [hc0f, Bool.false_eq_true, ↓reduceIte]
-    have hfin : ∀ (st' : State) (adds' : Array (Nat × Nat)) (sc' : Nat → List Nat) (b : Bool),
+    have hfin : ∀ (st' : State) (adds' : WorkQueue) (sc' : Nat → List Nat) (b : Bool),
         StateSoundWith c i spec st' sc' →
         GrowsState st st' scopeOf sc' →
         AddsSound c i st' sc' adds' →
@@ -4342,7 +4753,7 @@ theorem satStepSelf_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     {st : State} {scopeOf : Nat → List Nat}
     (hs : StateSoundWith c i spec st scopeOf)
-    {adds : Array (Nat × Nat)} (hadds : AddsSound c i st scopeOf adds)
+    {adds : WorkQueue} (hadds : AddsSound c i st scopeOf adds)
     {v : Nat} (hv : v < st.rep.size)
     {r : Sabrina.ALC.OrientedRole}
     (hself : ∀ x, nodePremise c i st.rep scopeOf v x → holdsOriented i r x x) :
@@ -4366,14 +4777,14 @@ theorem satStepSelf_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
     have hinvSelf : ∀ x, nodePremise c i st.rep scopeOf v x → holdsOriented i (c.role inv) x x :=
       fun x hx => (holdsOriented_index_inverse c i hrLt x x).mpr (hroleSelf x hx)
     let cfg := SatConfig.build c c.index
-    let P (tup : State × Array (Nat × Nat) × Std.HashSet Nat) : Prop :=
+    let P (tup : State × WorkQueue × Std.HashSet Nat) : Prop :=
       StateSoundWith c i spec tup.1 scopeOf ∧
       tup.1.rep = st.rep ∧ tup.1.nodeOf = st.nodeOf ∧
       tup.1.labels = st.labels ∧ tup.1.labelList = st.labelList ∧
       tup.1.universals = st.universals ∧
       AddsSound c i tup.1 scopeOf tup.2.1 ∧
       (∀ ρ ∈ tup.2.2, ∀ x, nodePremise c i st.rep scopeOf v x → holdsOriented i (c.role ρ) x x)
-    refine id_bind_inv P (fun (res : State × Array (Nat × Nat)) =>
+    refine id_bind_inv P (fun (res : State × WorkQueue) =>
       StateSoundWith c i spec res.1 scopeOf ∧ res.1.rep = st.rep ∧ res.1.nodeOf = st.nodeOf ∧
       AddsSound c i res.1 scopeOf res.2) ?_ ?_
     · apply forIn_array_inv (P := P) ⟨hs, rfl, rfl, rfl, rfl, rfl, hadds, hs.loopsSound v hv⟩
@@ -4410,27 +4821,26 @@ theorem satStepSelf_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
         · apply forIn_array_inv (P := AddsSound c i st1 scopeOf) hadds1
           intro lbl hlbl acc hacc
           simp only [Id.run_pure]
-          exact addWitnessed_sound c i hm (hrep1 ▸ hv) hacc
+          exact addWitnessed_sound c i hm (st.labels.getD v {}) (hrep1 ▸ hv) hacc
             (fun x hx => ⟨x, hsSelf x (hrep1 ▸ hx), hs1.labelListSound (hrep1 ▸ hv) hlbl x hx⟩)
         · intro adds2 hadds2
           -- Sub-loop 2: universals
           refine id_bind_inv (AddsSound c i st1 scopeOf) (stepInv P) ?_ ?_
           · apply forIn_array_inv (P := AddsSound c i st1 scopeOf) hadds2
             intro ug hug acc hacc
-            by_cases hsu : (s == ug.1) = true
+            by_cases hsu : ((s == ug.1) && !(st.labels.getD v {}).contains ug.2) = true
             · simp only [hsu, ↓reduceIte, Id.run_pure]
-              intro vj hvj
-              simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-              rcases hvj with h0 | rfl
-              · exact hacc vj h0
-              · refine ⟨hrep1 ▸ hv, fun x hx => ?_⟩
-                have hseq : s = ug.1 := beq_iff_eq.mp hsu
-                exact hs1.universalsSound v (hrep1 ▸ hv) ug hug x hx x (hseq ▸ hsSelf x (hrep1 ▸ hx))
-            · have hsuf : (s == ug.1) = false := Bool.eq_false_iff.mpr hsu
+              have hseq : s = ug.1 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp hsu).1
+              exact workQueue_push_sound
+                (P := fun u l => u < st1.rep.size ∧ ∀ x, nodePremise c i st1.rep scopeOf u x → holds i x (c.concept l))
+                hacc.1 hacc.2
+                ⟨hrep1 ▸ hv, fun x hx =>
+                  hs1.universalsSound v (hrep1 ▸ hv) ug hug x hx x (hseq ▸ hsSelf x (hrep1 ▸ hx))⟩
+            · have hsuf : ((s == ug.1) && !(st.labels.getD v {}).contains ug.2) = false := Bool.eq_false_iff.mpr hsu
               simp only [hsuf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
           · intro adds3 hadds3
             -- Sub-loop 3: selfLabels
-            let Ps3 (sa : State × Array (Nat × Nat)) : Prop :=
+            let Ps3 (sa : State × WorkQueue) : Prop :=
               StateSoundWith c i spec sa.1 scopeOf ∧
               sa.1.rep = st.rep ∧ sa.1.nodeOf = st.nodeOf ∧
               sa.1.labels = st.labels ∧ sa.1.labelList = st.labelList ∧
@@ -4442,15 +4852,18 @@ theorem satStepSelf_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
               have hplSound := satConfig_selfLabels_sound c i hpl
               cases hpos : pl.1 with
               | true =>
-                simp only [↓reduceIte, Id.run_pure]
-                refine ⟨hsS, hrepS, hnoS, hlabS, hllS, hunivS, ?_⟩
-                intro vj hvj
-                simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-                rcases hvj with h0 | rfl
-                · exact haddsS vj h0
-                · refine ⟨hrepS ▸ hv, fun x hx => ?_⟩
-                  have h := hplSound x (hsSelf x (hrepS ▸ hx))
-                  rw [hpos] at h; exact h
+                simp only [↓reduceIte]
+                split
+                · simp only [Id.run_pure]
+                  refine ⟨hsS, hrepS, hnoS, hlabS, hllS, hunivS,
+                    workQueue_push_sound
+                      (P := fun u l => u < sS.rep.size ∧ ∀ x, nodePremise c i sS.rep scopeOf u x → holds i x (c.concept l))
+                      haddsS.1 haddsS.2
+                      ⟨hrepS ▸ hv, fun x hx => by
+                        have h := hplSound x (hsSelf x (hrepS ▸ hx))
+                        rw [hpos] at h; exact h⟩⟩
+                · simp only [Id.run_pure]
+                  exact ⟨hsS, hrepS, hnoS, hlabS, hllS, hunivS, haddsS⟩
               | false =>
                 simp only [Bool.false_eq_true, ↓reduceIte]
                 by_cases hlc : (st.labels.getD v {}).contains pl.2 = true
@@ -4511,7 +4924,7 @@ theorem satStepSelf_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
 
 private theorem relevance_fire_addsSound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {st : State} {scopeOf : Nat → List Nat}
-    {lab : Std.HashSet Nat} {labels : Array Nat} {v lbl : Nat} {adds : Array (Nat × Nat)}
+    {lab : Std.HashSet Nat} {labels : Array Nat} {v lbl : Nat} {adds : WorkQueue}
     (hv : v < st.rep.size)
     (hlab : ∀ j ∈ lab, ∀ x, nodePremise c i st.rep scopeOf v x → holds i x (c.concept j))
     (hlist : ∀ j ∈ labels.toList, ∀ x, nodePremise c i st.rep scopeOf v x → holds i x (c.concept j))
@@ -4521,32 +4934,34 @@ private theorem relevance_fire_addsSound (c : CoreTBox p) {dm : DatatypeMap} (i 
   obtain ⟨hbin, hpair, hct⟩ := relevance_sound c i hm
   unfold Relevance.fire
   dsimp only
-  let P (acc : Array (Nat × Nat)) : Prop := AddsSound c i st scopeOf acc
+  let P (acc : WorkQueue) : Prop := AddsSound c i st scopeOf acc
   have htail : ∀ acc, P acc → P (ForIn.forIn (m := Id) ((Relevance.build c c.index).conjTold.getD lbl #[])
-      acc fun j __s => pure (ForInStep.yield (__s.push (v, j)))).run := by
+      acc fun j __s =>
+        if (!lab.contains j) = true then pure (ForInStep.yield (__s.push v j))
+        else pure (ForInStep.yield __s)).run := by
     intro acc hacc
     apply forIn_array_inv (P := P) hacc
     intro j hj b hb
-    simp only [Id.run_pure]
-    intro vj hvj
-    simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-    rcases hvj with h0 | rfl
-    · exact hb vj h0
-    · exact ⟨hv, fun x hx => hct lbl j hj x (hlbl x hx)⟩
+    split
+    · simp only [Id.run_pure]
+      exact workQueue_push_sound
+        (P := fun u l => u < st.rep.size ∧ ∀ x, nodePremise c i st.rep scopeOf u x → holds i x (c.concept l))
+        hb.1 hb.2 ⟨hv, fun x hx => hct lbl j hj x (hlbl x hx)⟩
+    · simp only [Id.run_pure]; exact hb
   split
   · rw [Id.run_bind, Id.run_bind, Id.run_pure]
     apply htail
     apply forIn_array_inv (P := P) hadds
     intro ok hok acc hacc
-    by_cases hcont : lab.contains ok.1 = true
+    by_cases hcont : (lab.contains ok.1 && !lab.contains ok.2) = true
     · simp only [hcont, ↓reduceIte, Id.run_pure]
-      intro vj hvj
-      simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-      rcases hvj with h0 | rfl
-      · exact hacc vj h0
-      · exact ⟨hv, fun x hx => hbin lbl ok.1 ok.2 hok x (hlbl x hx)
-          (hlab ok.1 (Std.HashSet.contains_iff_mem.mp hcont) x hx)⟩
-    · have hcf : lab.contains ok.1 = false := Bool.eq_false_iff.mpr hcont
+      have h1 : lab.contains ok.1 = true := (Bool.and_eq_true_iff.mp hcont).1
+      exact workQueue_push_sound
+        (P := fun u l => u < st.rep.size ∧ ∀ x, nodePremise c i st.rep scopeOf u x → holds i x (c.concept l))
+        hacc.1 hacc.2
+        ⟨hv, fun x hx => hbin lbl ok.1 ok.2 hok x (hlbl x hx)
+          (hlab ok.1 (Std.HashSet.contains_iff_mem.mp h1) x hx)⟩
+    · have hcf : (lab.contains ok.1 && !lab.contains ok.2) = false := Bool.eq_false_iff.mpr hcont
       simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
       exact hacc
   · rw [Id.run_bind, Id.run_bind, Id.run_pure]
@@ -4556,44 +4971,49 @@ private theorem relevance_fire_addsSound (c : CoreTBox p) {dm : DatatypeMap} (i 
     rw [Id.run_bind, Id.run_pure]
     apply forIn_array_inv (P := P) hacc
     intro k hk acc' hacc'
-    simp only [Id.run_pure]
-    intro vj hvj
-    simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-    rcases hvj with h0 | rfl
-    · exact hacc' vj h0
-    · exact ⟨hv, fun x hx => hpair lbl o k hk x (hlbl x hx) (hlist o ho x hx)⟩
+    split
+    · simp only [Id.run_pure]
+      exact workQueue_push_sound
+        (P := fun u l => u < st.rep.size ∧ ∀ x, nodePremise c i st.rep scopeOf u x → holds i x (c.concept l))
+        hacc'.1 hacc'.2 ⟨hv, fun x hx => hpair lbl o k hk x (hlbl x hx) (hlist o ho x hx)⟩
+    · simp only [Id.run_pure]; exact hacc'
 
 theorem satStepTriggers_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     {st : State} {scopeOf : Nat → List Nat}
     (hs : StateSoundWith c i spec st scopeOf)
+    {adds : WorkQueue} (hadds : AddsSound c i st scopeOf adds)
     {forward : Std.HashSet Nat} (hfwd : ∀ u ∈ forward, u < st.rep.size)
     {v lbl : Nat} (hv : v < st.rep.size)
     (hlbl : ∀ x, nodePremise c i st.rep scopeOf v x → holds i x (c.concept lbl)) :
     let res := satStepTriggers c c.index paths (Relevance.build c c.index)
-      (SatConfig.build c c.index) st forward v lbl
-    StateSoundWith c i spec res.1 scopeOf ∧
-    res.1.rep = st.rep ∧ res.1.nodeOf = st.nodeOf ∧
-    AddsSound c i res.1 scopeOf res.2.1 ∧
-    (∀ u ∈ res.2.2, u < res.1.rep.size) := by
-  unfold satStepTriggers
+      (SatConfig.build c c.index) ⟨st, adds, forward⟩ v lbl
+    StateSoundWith c i spec res.st scopeOf ∧
+    res.st.rep = st.rep ∧ res.st.nodeOf = st.nodeOf ∧
+    AddsSound c i res.st scopeOf res.adds ∧
+    (∀ u ∈ res.forward, u < res.st.rep.size) := by
+  unfold satStepTriggers State.recordLabel State.markClashed setBoolTrue
   dsimp only
-  let Q (res : State × Array (Nat × Nat) × Std.HashSet Nat) : Prop :=
-    StateSoundWith c i spec res.1 scopeOf ∧
-    res.1.rep = st.rep ∧ res.1.nodeOf = st.nodeOf ∧
-    AddsSound c i res.1 scopeOf res.2.1 ∧
-    (∀ u ∈ res.2.2, u < res.1.rep.size)
-  -- Step 1: path seeds loop
+  let Q (res : StepAcc) : Prop :=
+    StateSoundWith c i spec res.st scopeOf ∧
+    res.st.rep = st.rep ∧ res.st.nodeOf = st.nodeOf ∧
+    AddsSound c i res.st scopeOf res.adds ∧
+    (∀ u ∈ res.forward, u < res.st.rep.size)
+  -- Step 1: path seeds fold
   let P1 (s : State) : Prop :=
     StateSoundWith c i spec s scopeOf ∧ s.rep = st.rep ∧ s.nodeOf = st.nodeOf
-  refine id_bind_inv P1 Q ?_ ?_
-  · apply forIn_array_inv (P := P1) ⟨hs, rfl, rfl⟩
-    intro qq hqq s ⟨hsS, hrepS, hnoS⟩
-    simp only [Id.run_pure]
-    have hadv := advance_sound c i spec hsS (v := v) (q := qq.1) (query := qq.2) (hrepS ▸ hv)
-      (fun x hx => spec.seeds_sound lbl qq.1 qq.2 hqq x (hlbl x (hrepS ▸ hx)))
-    exact ⟨hadv.1, hadv.2.1.trans hrepS, hadv.2.2.trans hnoS⟩
-  · intro st1 ⟨hs1, hrep1, hno1⟩
+  have hst1And : P1 (if paths.seeds.isEmpty then st else
+      (paths.seeds.getD lbl #[]).foldl (fun s qq => paths.advance s v qq.1 qq.2) st) := by
+    split
+    · exact ⟨hs, rfl, rfl⟩
+    · apply foldl_array_inv (P := P1) ⟨hs, rfl, rfl⟩
+      intro s ⟨hsS, hrepS, hnoS⟩ qq hqq
+      have hadv := advance_sound c i spec hsS (v := v) (q := qq.1) (query := qq.2) (hrepS ▸ hv)
+        (fun x hx => spec.seeds_sound lbl qq.1 qq.2 hqq x (hlbl x (hrepS ▸ hx)))
+      exact ⟨hadv.1, hadv.2.1.trans hrepS, hadv.2.2.trans hnoS⟩
+  generalize hst1Eq : (if paths.seeds.isEmpty = true then st else
+      (paths.seeds.getD lbl #[]).foldl (fun s qq => paths.advance s v qq.1 qq.2) st) = st1 at hst1And ⊢
+  · obtain ⟨hs1, hrep1, hno1⟩ := hst1And
     have hv1 : v < st1.rep.size := hrep1 ▸ hv
     have hlbl1 : ∀ x, nodePremise c i st1.rep scopeOf v x → holds i x (c.concept lbl) :=
       fun x hx => hlbl x (hrep1 ▸ hx)
@@ -4638,216 +5058,231 @@ theorem satStepTriggers_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
           rw [array_getD_modify_ne _ _ _ huv] at hj ⊢
           exact hs1.labelListSub u hu j hj
     }
+    have hadds0 : AddsSound c i st2 scopeOf adds :=
+      addsSound_of_grows (GrowsState.of_same hrep1 hno1) hadds
     -- Step 3: nominalWatch loop
     refine id_bind_inv (AddsSound c i st2 scopeOf) Q ?_ ?_
-    · apply forIn_array_inv (P := AddsSound c i st2 scopeOf) (fun _ h => by simp at h)
+    · apply forIn_array_inv (P := AddsSound c i st2 scopeOf) hadds0
       intro u hu acc hacc
-      simp only [Id.run_pure]
-      intro vj hvj
-      simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-      rcases hvj with h0 | rfl
-      · exact hacc vj h0
-      · obtain ⟨_, hult, himp⟩ := hs2.nominalWatchSound v u hu
-        exact ⟨hult, fun x hx => hlbl1 x (himp x hx)⟩
+      split
+      · simp only [Id.run_pure]
+        obtain ⟨_, hult, himp⟩ := hs2.nominalWatchSound v u hu
+        exact workQueue_push_sound
+          (P := fun u' l => u' < st2.rep.size ∧ ∀ x, nodePremise c i st2.rep scopeOf u' x → holds i x (c.concept l))
+          hacc.1 hacc.2 ⟨hult, fun x hx => hlbl1 x (himp x hx)⟩
+      · simp only [Id.run_pure]; exact hacc
     · intro adds1 hadds1
-      -- Step 4: loops loop
-      refine id_bind_inv (AddsSound c i st2 scopeOf) Q ?_ ?_
-      · apply forIn_hashSet_inv (P := AddsSound c i st2 scopeOf) hadds1
-        intro ρ hρ acc hacc
-        simp only [Id.run_pure]
-        have hρLoop : ρ ∈ st2.loops.getD v {} := by
-          cases hfill : (Relevance.build c c.index).witnessedFillers.contains lbl
-          · simp [hfill] at hρ
-          · simpa [hfill] using hρ
-        exact addWitnessed_sound c i hm hv1 hacc
-          (fun x hx => ⟨x, hs2.loopsSound v hv1 ρ hρLoop x hx, hlbl1 x hx⟩)
-      · intro adds2 hadds2
-        -- Step 5: inn loop -> (forward, adds)
-        let Paf (fa : Std.HashSet Nat × Array (Nat × Nat)) : Prop :=
-          (∀ u ∈ fa.1, u < st2.rep.size) ∧ AddsSound c i st2 scopeOf fa.2
-        refine id_bind_inv Paf Q ?_ ?_
-        · apply forIn_array_inv (P := Paf) ⟨fun u hu => hrep1 ▸ hfwd u hu, hadds2⟩
-          intro ρu hρu ⟨fwd, acc⟩ ⟨hfwdC, hacc⟩
-          have hρuInn : ρu ∈ (st2.inn.getD v #[]).toList := by
-            cases hcond : ((Relevance.build c c.index).witnessedFillers.contains lbl ||
-                (Relevance.build c c.index).anyFunctional)
-            · simp [hcond] at hρu
-            · simpa [hcond] using hρu
-          obtain ⟨hult, hinn⟩ := hs2.innSound v hv1 ρu hρuInn
-          have hacc' : AddsSound c i st2 scopeOf
-              (addWitnessed c.index (SatConfig.build c c.index).witnessed acc ρu.2 ρu.1 lbl) :=
-            addWitnessed_sound c i hm hult hacc (fun x hx => by
-              obtain ⟨y, hxy, hvy⟩ := hinn x hx
-              exact ⟨y, hxy, hlbl1 y hvy⟩)
-          by_cases hfe : (!(st1.functional.getD ρu.2 #[]).isEmpty) = true
-          · simp only [hfe, ↓reduceIte, Id.run_pure]
-            refine ⟨fun w hw => ?_, hacc'⟩
+      -- Step 4: loops fold (conditional on isFiller)
+      let isFiller := (Relevance.build c c.index).witnessedFillers.getD lbl false
+      let adds2 := if isFiller then
+          (st2.loops.getD v {}).fold (fun acc ρ => addWitnessed c.index (SatConfig.build c c.index).witnessed
+            (st2.labels.getD v {}) acc v ρ lbl) adds1
+        else adds1
+      have hadds2 : AddsSound c i st2 scopeOf adds2 := by
+        dsimp only [adds2]
+        by_cases hf : isFiller = true
+        · simp only [hf, ↓reduceIte]
+          apply fold_hashSet_inv (P := AddsSound c i st2 scopeOf) hadds1
+          intro acc hacc ρ hρ
+          exact addWitnessed_sound c i hm (st2.labels.getD v {}) hv1 hacc
+            (fun x hx => ⟨x, hs2.loopsSound v hv1 ρ hρ x hx, hlbl1 x hx⟩)
+        · have hff : isFiller = false := Bool.eq_false_iff.mpr hf
+          simp only [hff, Bool.false_eq_true, ↓reduceIte]; exact hadds1
+      -- Step 5: split inn folds -> adds3 and fwd3
+      let inc := st2.inn.getD v #[]
+      let adds3 := if isFiller && !inc.isEmpty then
+          inc.foldl (init := adds2) fun acc ρu =>
+            addWitnessed c.index (SatConfig.build c c.index).witnessed (st2.labels.getD ρu.2 {}) acc ρu.2 ρu.1 lbl
+        else adds2
+      have hadds3 : AddsSound c i st2 scopeOf adds3 := by
+        dsimp only [adds3]
+        split
+        · apply foldl_array_inv (P := AddsSound c i st2 scopeOf) hadds2
+          intro acc hacc ρu hρu
+          obtain ⟨hult, hinn⟩ := hs2.innSound v hv1 ρu hρu
+          exact addWitnessed_sound c i hm (st2.labels.getD ρu.2 {}) hult hacc (fun x hx => by
+            obtain ⟨y, hxy, hvy⟩ := hinn x hx
+            exact ⟨y, hxy, hlbl1 y hvy⟩)
+        · exact hadds2
+      let fwd3 := if (Relevance.build c c.index).anyFunctional && !inc.isEmpty then
+          inc.foldl (init := forward) fun fwd ρu =>
+            if !(st2.functional.getD ρu.2 #[]).isEmpty then fwd.insert ρu.2 else fwd
+        else forward
+      have hfwd3 : ∀ u ∈ fwd3, u < st2.rep.size := by
+        dsimp only [fwd3]
+        split
+        · apply foldl_array_inv (P := fun fwd => ∀ u ∈ fwd, u < st2.rep.size) (fun u hu => hrep1 ▸ hfwd u hu)
+          intro fwd hfwdC ρu hρu
+          obtain ⟨hult, _⟩ := hs2.innSound v hv1 ρu hρu
+          split
+          · intro w hw
             rcases Std.HashSet.mem_insert.mp hw with heq | h0
             · rw [← beq_iff_eq.mp heq]; exact hult
             · exact hfwdC w h0
-          · have hfef : (!(st1.functional.getD ρu.2 #[]).isEmpty) = false := Bool.eq_false_iff.mpr hfe
-            simp only [hfef, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-            exact ⟨hfwdC, hacc'⟩
-        · intro ⟨fwd3, adds3⟩ ⟨hfwd3, hadds3⟩
-          -- Step 6: booleanTriggers loop
-          refine id_bind_inv (AddsSound c i st2 scopeOf) Q ?_ ?_
-          · apply forIn_array_inv (P := AddsSound c i st2 scopeOf) hadds3
-            intro oj hoj acc hacc
-            by_cases hall : oj.1.all ((st1.labels.modify v (·.insert lbl)).getD v {}).contains = true
-            · simp only [hall, ↓reduceIte, Id.run_pure]
-              intro vj hvj
-              simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-              rcases hvj with h0 | rfl
-              · exact hacc vj h0
-              · exact ⟨hv1, fun x hx => (booleanAntecedents_sound c i hoj).2 x (hlbl1 x hx)⟩
-            · have hallf : oj.1.all ((st1.labels.modify v (·.insert lbl)).getD v {}).contains = false :=
-                Bool.eq_false_iff.mpr hall
-              simp only [hallf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
-          · intro adds4 hadds4
-            -- Step 7: told loop
-            refine id_bind_inv (AddsSound c i st2 scopeOf) Q ?_ ?_
-            · apply forIn_array_inv (P := AddsSound c i st2 scopeOf) hadds4
-              intro j hj acc hacc
-              simp only [Id.run_pure]
-              intro vj hvj
-              simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-              rcases hvj with h0 | rfl
-              · exact hacc vj h0
-              · exact ⟨hv1, fun x hx => c.index_told_sound i hm hj x (hlbl1 x hx)⟩
-            · intro adds5 hadds5
-              -- Step 8: Relevance.fire
-              have hadds6 : AddsSound c i st2 scopeOf
-                  ((Relevance.build c c.index).fire (st2.labels.getD v {})
-                    (st2.labelList.getD v #[]) v lbl adds5) :=
-                relevance_fire_addsSound c i hm hv1
-                  (fun j hj => hs2.labelsSound v hv1 j hj)
-                  (fun j hj => hs2.labelListSound hv1 hj)
-                  hlbl1 hadds5
-              -- Step 9: complement clash + resolveUnits
-              let st3 : State :=
-                match (SatConfig.build c c.index).disjunctions.complement.getD lbl none with
-                | some k =>
-                  if (st2.labels.getD v {}).contains k then { st2 with clashed := st2.clashed.set! v true }
-                  else st2
-                | none => st2
-              have hs3And : StateSoundWith c i spec st3 scopeOf ∧
-                  st3.rep = st2.rep ∧ st3.nodeOf = st2.nodeOf ∧ st3.labels = st2.labels := by
-                dsimp only [st3]
-                cases hcomp : (SatConfig.build c c.index).disjunctions.complement.getD lbl none with
-                | none => exact ⟨hs2, rfl, rfl, rfl⟩
-                | some k =>
-                  by_cases hc : (st2.labels.getD v {}).contains k = true
-                  · simp only [hc, ↓reduceIte]
-                    refine ⟨setClashed_sound c i spec hs2 (v := v) (fun x hx => ?_), trivial, trivial, trivial⟩
-                    exact (disjunctionIndex_complement_sound c i hcomp x).mp
-                      (hs2.labelsSound v hv1 k (Std.HashSet.contains_iff_mem.mp hc) x hx) (hlbl1 x hx)
-                  · have hcf : (st2.labels.getD v {}).contains k = false := Bool.eq_false_iff.mpr hc
-                    simp only [hcf, Bool.false_eq_true, ↓reduceIte]
-                    exact ⟨hs2, trivial, trivial, trivial⟩
-              have hresUnits := resolveUnits_sound c i spec hs3And.1 (hs3And.2.1 ▸ hv1)
-                ((SatConfig.build c c.index).disjunctions.refutes.getD lbl #[])
-                (fun d hd => disjunctionIndex_refutes_isDisj c.table hd)
-              -- Step 10: disjWatch loop and Step 11: dataAnte loop
-              let st4 := resolveUnits (SatConfig.build c c.index).disjunctions (st2.labels.getD v {}) v
-                ((SatConfig.build c c.index).disjunctions.refutes.getD lbl #[]) st3
-              have hs4 : StateSoundWith c i spec st4 scopeOf := by
-                have h := hresUnits.1; rw [hs3And.2.2.2] at h; exact h
-              have hrep4 : st4.rep = st.rep := by
-                have h := hresUnits.2.1; rw [hs3And.2.2.2] at h; exact h.trans (hs3And.2.1.trans hrep1)
-              have hno4 : st4.nodeOf = st.nodeOf := by
-                have h := hresUnits.2.2.1; rw [hs3And.2.2.2] at h; exact h.trans (hs3And.2.2.1.trans hno1)
-              have hrep4_2 : st4.rep = st2.rep := hrep4.trans hrep1.symm
-              have hadds6_4 : AddsSound c i st4 scopeOf
-                  ((Relevance.build c c.index).fire (st2.labels.getD v {})
-                    (st2.labelList.getD v #[]) v lbl adds5) :=
-                addsSound_of_grows (GrowsState.of_same hrep4_2 (hno4.trans hno1.symm)) hadds6
-              have hstepTail : ∀ (stCur : State) (addsCur : Array (Nat × Nat)),
-                  StateSoundWith c i spec stCur scopeOf →
-                  stCur.rep = st.rep → stCur.nodeOf = st.nodeOf →
-                  AddsSound c i stCur scopeOf addsCur →
-                  Q (do
-                    let __s ← forIn (stCur.disjWatch.getD v #[]) addsCur fun (x : Nat × Nat) __s =>
-                      match c.table.nodes.getD x.snd .top with
-                      | .disj l r =>
-                        match stCur.nodeOf[if (stCur.nodeOf[l]? == some v) = true then r else l]? with
-                        | some ov =>
-                          if (stCur.labels.getD ov ∅).contains lbl = true then pure (ForInStep.yield (__s.push (x.fst, lbl)))
-                          else pure (ForInStep.yield __s)
-                        | _ => pure (ForInStep.yield __s)
-                      | _ => pure (ForInStep.yield __s)
-                    match (c.table.concepts[lbl]?).bind dataLower with
-                    | some low =>
-                      let __s ← forIn (SatConfig.build c c.index).dataAnte __s fun k __s =>
-                        match c.table.concepts[k]? with
-                        | some con =>
-                          if (dataImplies p low con == some true) = true then pure (ForInStep.yield (__s.push (v, k)))
-                          else pure (ForInStep.yield __s)
-                        | _ => pure (ForInStep.yield __s)
-                      pure (stCur, __s, fwd3)
-                    | _ => pure (stCur, __s, fwd3) : Id _).run := by
-                intro stCur addsCur hsCur hrepCur hnoCur haddsCur
-                refine id_bind_inv (AddsSound c i stCur scopeOf) Q ?_ ?_
-                · apply forIn_array_inv (P := AddsSound c i stCur scopeOf) haddsCur
-                  intro ud hud acc hacc
-                  cases hnd : c.table.nodes.getD ud.2 .top with
-                  | disj l r =>
-                    dsimp only
-                    obtain ⟨_, hult, hdHold, hwatch⟩ := hsCur.disjWatchSound v ud.1 ud.2 hud
-                    have hdisjC := (concept_of_nodeAt_disj c hnd).2
-                    cases hov : stCur.nodeOf[if (stCur.nodeOf[l]? == some v) = true then r else l]? with
-                    | none => simp only [Id.run_pure]; exact hacc
+          · exact hfwdC
+        · exact fun u hu => hrep1 ▸ hfwd u hu
+      -- Step 6: booleanTriggers loop
+      refine id_bind_inv (AddsSound c i st2 scopeOf) Q ?_ ?_
+      · apply forIn_array_inv (P := AddsSound c i st2 scopeOf) hadds3
+        intro oj hoj acc hacc
+        split
+        · simp only [Id.run_pure]
+          exact workQueue_push_sound
+            (P := fun u l => u < st2.rep.size ∧ ∀ x, nodePremise c i st2.rep scopeOf u x → holds i x (c.concept l))
+            hacc.1 hacc.2 ⟨hv1, fun x hx => (booleanAntecedents_sound c i hoj).2 x (hlbl1 x hx)⟩
+        · simp only [Id.run_pure]; exact hacc
+      · intro adds4 hadds4
+        -- Step 7: told loop
+        refine id_bind_inv (AddsSound c i st2 scopeOf) Q ?_ ?_
+        · apply forIn_array_inv (P := AddsSound c i st2 scopeOf) hadds4
+          intro j hj acc hacc
+          split
+          · simp only [Id.run_pure]
+            exact workQueue_push_sound
+              (P := fun u l => u < st2.rep.size ∧ ∀ x, nodePremise c i st2.rep scopeOf u x → holds i x (c.concept l))
+              hacc.1 hacc.2 ⟨hv1, fun x hx => c.index_told_sound i hm hj x (hlbl1 x hx)⟩
+          · simp only [Id.run_pure]; exact hacc
+        · intro adds5 hadds5
+          -- Step 8: Relevance.fire
+          have hadds6 : AddsSound c i st2 scopeOf
+              ((Relevance.build c c.index).fire (st2.labels.getD v {})
+                (st2.labelList.getD v #[]) v lbl adds5) :=
+            relevance_fire_addsSound c i hm hv1
+              (fun j hj => hs2.labelsSound v hv1 j hj)
+              (fun j hj => hs2.labelListSound hv1 hj)
+              hlbl1 hadds5
+          -- Step 9: complement clash + resolveUnits
+          let st3 : State :=
+            match (SatConfig.build c c.index).disjunctions.complement.getD lbl none with
+            | some k =>
+              if (st2.labels.getD v {}).contains k then { st2 with clashed := st2.clashed.set! v true }
+              else st2
+            | none => st2
+          have hs3And : StateSoundWith c i spec st3 scopeOf ∧
+              st3.rep = st2.rep ∧ st3.nodeOf = st2.nodeOf ∧ st3.labels = st2.labels := by
+            dsimp only [st3]
+            cases hcomp : (SatConfig.build c c.index).disjunctions.complement.getD lbl none with
+            | none => exact ⟨hs2, rfl, rfl, rfl⟩
+            | some k =>
+              by_cases hc : (st2.labels.getD v {}).contains k = true
+              · simp only [hc, ↓reduceIte]
+                refine ⟨setClashed_sound c i spec hs2 (v := v) (fun x hx => ?_), trivial, trivial, trivial⟩
+                exact (disjunctionIndex_complement_sound c i hcomp x).mp
+                  (hs2.labelsSound v hv1 k (Std.HashSet.contains_iff_mem.mp hc) x hx) (hlbl1 x hx)
+              · have hcf : (st2.labels.getD v {}).contains k = false := Bool.eq_false_iff.mpr hc
+                simp only [hcf, Bool.false_eq_true, ↓reduceIte]
+                exact ⟨hs2, trivial, trivial, trivial⟩
+          have hresUnits := resolveUnits_sound c i spec hs3And.1 (hs3And.2.1 ▸ hv1)
+            ((SatConfig.build c c.index).disjunctions.refutes.getD lbl #[])
+            (fun d hd => disjunctionIndex_refutes_isDisj c.table hd)
+          -- Step 10: disjWatch loop and Step 11: dataAnte fold
+          let refutes := (SatConfig.build c c.index).disjunctions.refutes.getD lbl #[]
+          let st4 := if refutes.isEmpty then st3 else
+            resolveUnits (SatConfig.build c c.index).disjunctions (st2.labels.getD v {}) v refutes st3
+          have hs4And : StateSoundWith c i spec st4 scopeOf ∧ st4.rep = st.rep ∧ st4.nodeOf = st.nodeOf := by
+            dsimp only [st4]
+            split
+            · exact ⟨hs3And.1, hs3And.2.1.trans hrep1, hs3And.2.2.1.trans hno1⟩
+            · have h1 := hresUnits.1; rw [hs3And.2.2.2] at h1
+              have h2 := hresUnits.2.1; rw [hs3And.2.2.2] at h2
+              have h3 := hresUnits.2.2.1; rw [hs3And.2.2.2] at h3
+              exact ⟨h1, h2.trans (hs3And.2.1.trans hrep1), h3.trans (hs3And.2.2.1.trans hno1)⟩
+          obtain ⟨hs4, hrep4, hno4⟩ := hs4And
+          have hrep4_2 : st4.rep = st2.rep := hrep4.trans hrep1.symm
+          have hadds6_4 : AddsSound c i st4 scopeOf
+              ((Relevance.build c c.index).fire (st2.labels.getD v {})
+                (st2.labelList.getD v #[]) v lbl adds5) :=
+            addsSound_of_grows (GrowsState.of_same hrep4_2 (hno4.trans hno1.symm)) hadds6
+          have hstepTail : ∀ (stCur : State) (addsCur : WorkQueue),
+              StateSoundWith c i spec stCur scopeOf →
+              stCur.rep = st.rep → stCur.nodeOf = st.nodeOf →
+              AddsSound c i stCur scopeOf addsCur →
+              Q (do
+                let __s ← forIn (stCur.disjWatch.getD v #[]) addsCur fun (x : Nat × Nat) __s =>
+                  match c.table.nodes.getD x.snd .top with
+                  | .disj l r =>
+                    match stCur.nodeOf[if (stCur.nodeOf[l]? == some v) = true then r else l]? with
                     | some ov =>
-                      by_cases hc : (stCur.labels.getD ov {}).contains lbl = true
-                      · simp only [hc, ↓reduceIte, Id.run_pure]
-                        intro vj hvj
-                        simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-                        rcases hvj with h0 | rfl
-                        · exact hacc vj h0
-                        · refine ⟨hult, fun x hx => ?_⟩
-                          have hlr : holds i x (c.concept l) ∨ holds i x (c.concept r) := by
-                            have := hdHold x hx; rw [hdisjC] at this; exact this
-                          by_cases hlEq : (stCur.nodeOf[l]? == some v) = true
-                          · simp only [hlEq, ↓reduceIte] at hov
-                            have hlv : stCur.nodeOf[l]? = some v := beq_iff_eq.mp hlEq
-                            obtain ⟨_, hvRep, hvSc⟩ := hsCur.nodeOfSound l v hlv
-                            obtain ⟨hovLt, hovRep, hovSc⟩ := hsCur.nodeOfSound r ov hov
-                            rcases hlr with hlH | hrH
-                            · exact hlbl x (hrepCur ▸ ⟨by simpa [hvRep] using hlH, by simp [hvSc]⟩)
-                            · exact hsCur.labelsSound ov hovLt lbl (Std.HashSet.contains_iff_mem.mp hc) x
-                                ⟨by simpa [hovRep] using hrH, by simp [hovSc]⟩
-                          · simp only [hlEq, Bool.false_eq_true, ↓reduceIte] at hov
-                            have hlvNe : stCur.nodeOf[l]? ≠ some v := fun h => hlEq (beq_iff_eq.mpr h)
-                            have hrv : stCur.nodeOf[r]? = some v :=
-                              (hwatch l r hnd).resolve_left hlvNe
-                            obtain ⟨_, hvRep, hvSc⟩ := hsCur.nodeOfSound r v hrv
-                            obtain ⟨hovLt, hovRep, hovSc⟩ := hsCur.nodeOfSound l ov hov
-                            rcases hlr with hlH | hrH
-                            · exact hsCur.labelsSound ov hovLt lbl (Std.HashSet.contains_iff_mem.mp hc) x
-                                ⟨by simpa [hovRep] using hlH, by simp [hovSc]⟩
-                            · exact hlbl x (hrepCur ▸ ⟨by simpa [hvRep] using hrH, by simp [hvSc]⟩)
-                      · have hcf : (stCur.labels.getD ov {}).contains lbl = false := Bool.eq_false_iff.mpr hc
-                        simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
-                  | _ => simp only [Id.run_pure]; exact hacc
-                · intro adds7 hadds7
-                  cases hlow : (c.table.concepts[lbl]?).bind dataLower with
-                  | none =>
-                    dsimp only
-                    exact ⟨hsCur, hrepCur, hnoCur, hadds7, hrepCur ▸ hrep1 ▸ hfwd3⟩
+                      if ((stCur.labels.getD ov ∅).contains lbl && !(stCur.labels.getD x.fst ∅).contains lbl) = true then
+                        pure (ForInStep.yield (__s.push x.fst lbl))
+                      else pure (ForInStep.yield __s)
+                    | _ => pure (ForInStep.yield __s)
+                  | _ => pure (ForInStep.yield __s)
+                let __s := if (SatConfig.build c c.index).dataAnte.isEmpty = true then __s else
+                  match (c.table.concepts[lbl]?).bind dataLower with
+                  | none => __s
                   | some low =>
-                    dsimp only
-                    refine id_bind_inv (AddsSound c i stCur scopeOf) Q ?_ ?_
-                    · apply forIn_array_inv (P := AddsSound c i stCur scopeOf) hadds7
-                      intro k _ acc hacc
-                      cases hck : c.table.concepts[k]? with
-                      | none => simp only [Id.run_pure]; exact hacc
-                      | some con =>
-                        by_cases himp : (dataImplies p low con == some true) = true
-                        · simp only [himp, ↓reduceIte, Id.run_pure]
-                          intro vj hvj
-                          simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-                          rcases hvj with h0 | rfl
-                          · exact hacc vj h0
-                          · refine ⟨hrepCur ▸ hv, fun x hx => ?_⟩
+                    (SatConfig.build c c.index).dataAnte.foldl (init := __s) fun acc k =>
+                      if !(st2.labels.getD v {}).contains k = true then
+                        match c.table.concepts[k]? with
+                        | some con => if (dataImplies p low con == some true) = true then acc.push v k else acc
+                        | none => acc
+                      else acc
+                pure { st := stCur, adds := __s, forward := fwd3 } : Id _).run := by
+            intro stCur addsCur hsCur hrepCur hnoCur haddsCur
+            refine id_bind_inv (AddsSound c i stCur scopeOf) Q ?_ ?_
+            · apply forIn_array_inv (P := AddsSound c i stCur scopeOf) haddsCur
+              intro ud hud acc hacc
+              cases hnd : c.table.nodes.getD ud.2 .top with
+              | disj l r =>
+                dsimp only
+                obtain ⟨_, hult, hdHold, hwatch⟩ := hsCur.disjWatchSound v ud.1 ud.2 hud
+                have hdisjC := (concept_of_nodeAt_disj c hnd).2
+                cases hov : stCur.nodeOf[if (stCur.nodeOf[l]? == some v) = true then r else l]? with
+                | none => simp only [Id.run_pure]; exact hacc
+                | some ov =>
+                  by_cases hc : ((stCur.labels.getD ov {}).contains lbl && !(stCur.labels.getD ud.1 {}).contains lbl) = true
+                  · simp only [hc, ↓reduceIte, Id.run_pure]
+                    have hcov : (stCur.labels.getD ov {}).contains lbl = true := (Bool.and_eq_true_iff.mp hc).1
+                    exact workQueue_push_sound
+                      (P := fun u l => u < stCur.rep.size ∧ ∀ x, nodePremise c i stCur.rep scopeOf u x → holds i x (c.concept l))
+                      hacc.1 hacc.2
+                      ⟨hult, fun x hx => by
+                        have hlr : holds i x (c.concept l) ∨ holds i x (c.concept r) := by
+                          have := hdHold x hx; rw [hdisjC] at this; exact this
+                        by_cases hlEq : (stCur.nodeOf[l]? == some v) = true
+                        · simp only [hlEq, ↓reduceIte] at hov
+                          have hlv : stCur.nodeOf[l]? = some v := beq_iff_eq.mp hlEq
+                          obtain ⟨_, hvRep, hvSc⟩ := hsCur.nodeOfSound l v hlv
+                          obtain ⟨hovLt, hovRep, hovSc⟩ := hsCur.nodeOfSound r ov hov
+                          rcases hlr with hlH | hrH
+                          · exact hlbl x (hrepCur ▸ ⟨by simpa [hvRep] using hlH, by simp [hvSc]⟩)
+                          · exact hsCur.labelsSound ov hovLt lbl (Std.HashSet.contains_iff_mem.mp hcov) x
+                              ⟨by simpa [hovRep] using hrH, by simp [hovSc]⟩
+                        · simp only [hlEq, Bool.false_eq_true, ↓reduceIte] at hov
+                          have hlvNe : stCur.nodeOf[l]? ≠ some v := fun h => hlEq (beq_iff_eq.mpr h)
+                          have hrv : stCur.nodeOf[r]? = some v :=
+                            (hwatch l r hnd).resolve_left hlvNe
+                          obtain ⟨_, hvRep, hvSc⟩ := hsCur.nodeOfSound r v hrv
+                          obtain ⟨hovLt, hovRep, hovSc⟩ := hsCur.nodeOfSound l ov hov
+                          rcases hlr with hlH | hrH
+                          · exact hsCur.labelsSound ov hovLt lbl (Std.HashSet.contains_iff_mem.mp hcov) x
+                              ⟨by simpa [hovRep] using hlH, by simp [hovSc]⟩
+                          · exact hlbl x (hrepCur ▸ ⟨by simpa [hvRep] using hrH, by simp [hvSc]⟩)⟩
+                  · have hcf : ((stCur.labels.getD ov {}).contains lbl && !(stCur.labels.getD ud.1 {}).contains lbl) = false :=
+                      Bool.eq_false_iff.mpr hc
+                    simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
+              | _ => simp only [Id.run_pure]; exact hacc
+            · intro adds7 hadds7
+              simp only [Id.run_pure]
+              refine ⟨hsCur, hrepCur, hnoCur, ?_, hrepCur ▸ hrep1 ▸ hfwd3⟩
+              split
+              · exact hadds7
+              · cases hlow : (c.table.concepts[lbl]?).bind dataLower with
+                | none => exact hadds7
+                | some low =>
+                  apply foldl_array_inv (P := AddsSound c i stCur scopeOf) hadds7
+                  intro acc hacc k _
+                  split
+                  · cases hck : c.table.concepts[k]? with
+                    | none => exact hacc
+                    | some con =>
+                      by_cases himp : (dataImplies p low con == some true) = true
+                      · simp only [himp, ↓reduceIte]
+                        exact workQueue_push_sound
+                          (P := fun u l => u < stCur.rep.size ∧ ∀ x, nodePremise c i stCur.rep scopeOf u x → holds i x (c.concept l))
+                          hacc.1 hacc.2
+                          ⟨hrepCur ▸ hv, fun x hx => by
                             cases hcl : c.table.concepts[lbl]? with
                             | none => simp [hcl] at hlow
                             | some cl =>
@@ -4856,60 +5291,58 @@ theorem satStepTriggers_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
                               have h1 := hlbl x (hrepCur ▸ hx)
                               rw [c.concept_eq_of_getElem? hcl] at h1
                               rw [c.concept_eq_of_getElem? hck]
-                              exact dataImplies_sound i hm hlow (beq_iff_eq.mp himp) x h1
-                        · have himpf : (dataImplies p low con == some true) = false := Bool.eq_false_iff.mpr himp
-                          simp only [himpf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
-                    · intro adds8 hadds8
-                      simp only [Id.run_pure]
-                      exact ⟨hsCur, hrepCur, hnoCur, hadds8, hrepCur ▸ hrep1 ▸ hfwd3⟩
-              -- Connect st3 match directly to hstepTail st4
-              cases hcomp : (SatConfig.build c c.index).disjunctions.complement.getD lbl none with
-              | none =>
-                dsimp only
-                have hst3Eq : st3 = st2 := by simp [st3, hcomp]
-                have hst4Eq : resolveUnits (SatConfig.build c c.index).disjunctions (st2.labels.getD v {}) v
-                    ((SatConfig.build c c.index).disjunctions.refutes.getD lbl #[]) st2 = st4 := by
-                  simp [st4, hst3Eq]
-                rw [hst4Eq]
-                exact hstepTail st4 _ hs4 hrep4 hno4 hadds6_4
-              | some k =>
-                dsimp only
-                by_cases hc : ((st1.labels.modify v (·.insert lbl)).getD v {}).contains k = true
-                · simp only [hc, ↓reduceIte]
-                  have hst3Eq : st3 = { st2 with clashed := st2.clashed.set! v true } := by
-                    simp only [st3, st2, hcomp, hc, ↓reduceIte]
-                  have hst4Eq : resolveUnits (SatConfig.build c c.index).disjunctions (st2.labels.getD v {}) v
-                      ((SatConfig.build c c.index).disjunctions.refutes.getD lbl #[])
-                      { st2 with clashed := st2.clashed.set! v true } = st4 := by
-                    simp only [st4, hst3Eq]
-                  rw [hst4Eq]
-                  exact hstepTail st4 _ hs4 hrep4 hno4 hadds6_4
-                · have hcf : ((st1.labels.modify v (·.insert lbl)).getD v {}).contains k = false :=
-                    Bool.eq_false_iff.mpr hc
-                  simp only [hcf, Bool.false_eq_true, ↓reduceIte]
-                  have hst3Eq : st3 = st2 := by
-                    simp only [st3, st2, hcomp, hcf, Bool.false_eq_true, ↓reduceIte]
-                  have hst4Eq : resolveUnits (SatConfig.build c c.index).disjunctions (st2.labels.getD v {}) v
-                      ((SatConfig.build c c.index).disjunctions.refutes.getD lbl #[]) st2 = st4 := by
-                    simp only [st4, hst3Eq]
-                  rw [hst4Eq]
-                  exact hstepTail st4 _ hs4 hrep4 hno4 hadds6_4
+                              exact dataImplies_sound i hm hlow (beq_iff_eq.mp himp) x h1⟩
+                      · simp only [himp]; exact hacc
+                  · exact hacc
+          -- Connect st3 match directly to hstepTail st4
+          cases hcomp : (SatConfig.build c c.index).disjunctions.complement.getD lbl none with
+          | none =>
+            dsimp only
+            have hst3Eq : st3 = st2 := by simp [st3, hcomp]
+            have hst4Eq : (if refutes.isEmpty then st2 else
+                resolveUnits (SatConfig.build c c.index).disjunctions (st2.labels.getD v {}) v refutes st2) = st4 := by
+              simp [st4, hst3Eq]
+            rw [hst4Eq]
+            exact hstepTail st4 _ hs4 hrep4 hno4 hadds6_4
+          | some k =>
+            dsimp only
+            by_cases hc : ((st1.labels.modify v (·.insert lbl)).getD v {}).contains k = true
+            · simp only [hc, ↓reduceIte]
+              have hst3Eq : st3 = { st2 with clashed := st2.clashed.set! v true } := by
+                simp only [st3, st2, hcomp, hc, ↓reduceIte]
+              have hst4Eq : (if refutes.isEmpty then { st2 with clashed := st2.clashed.set! v true } else
+                  resolveUnits (SatConfig.build c c.index).disjunctions (st2.labels.getD v {}) v refutes
+                  { st2 with clashed := st2.clashed.set! v true }) = st4 := by
+                simp only [st4, hst3Eq]
+              rw [hst4Eq]
+              exact hstepTail st4 _ hs4 hrep4 hno4 hadds6_4
+            · have hcf : ((st1.labels.modify v (·.insert lbl)).getD v {}).contains k = false :=
+                Bool.eq_false_iff.mpr hc
+              simp only [hcf, Bool.false_eq_true, ↓reduceIte]
+              have hst3Eq : st3 = st2 := by
+                simp only [st3, st2, hcomp, hcf, Bool.false_eq_true, ↓reduceIte]
+              have hst4Eq : (if refutes.isEmpty then st2 else
+                  resolveUnits (SatConfig.build c c.index).disjunctions (st2.labels.getD v {}) v refutes st2) = st4 := by
+                simp only [st4, hst3Eq]
+              rw [hst4Eq]
+              exact hstepTail st4 _ hs4 hrep4 hno4 hadds6_4
 
 theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     {st : State} {scopeOf : Nat → List Nat}
     (hs : StateSoundWith c i spec st scopeOf)
-    {adds : Array (Nat × Nat)} (hadds : AddsSound c i st scopeOf adds)
+    {adds : WorkQueue} (hadds : AddsSound c i st scopeOf adds)
     {forward : Std.HashSet Nat} (hfwd : ∀ u ∈ forward, u < st.rep.size)
     {v lbl : Nat} (hv : v < st.rep.size)
     (hlbl : ∀ x, nodePremise c i st.rep scopeOf v x → holds i x (c.concept lbl)) :
-    let res := satStepNode c c.index paths (SatConfig.build c c.index) st adds forward v lbl
+    let res := satStepNode c c.index paths (SatConfig.build c c.index) ⟨st, adds, forward⟩ v lbl
     ∃ scopeOf',
-      StateSoundWith c i spec res.1 scopeOf' ∧
-      GrowsState st res.1 scopeOf scopeOf' ∧
-      AddsSound c i res.1 scopeOf' res.2.1 ∧
-      (∀ u ∈ res.2.2, u < res.1.rep.size) := by
-  unfold satStepNode
+      StateSoundWith c i spec res.st scopeOf' ∧
+      GrowsState st res.st scopeOf scopeOf' ∧
+      AddsSound c i res.st scopeOf' res.adds ∧
+      (∀ u ∈ res.forward, u < res.st.rep.size) := by
+  unfold satStepNode State.markClashed State.addFunctional State.addUniversal
+    State.addNominalWatch State.addDisjWatch modifyPushPair modifyPushNat setBoolTrue
   dsimp only
   cases hnd : c.table.nodes.getD lbl .top with
   | bottom =>
@@ -4920,15 +5353,29 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
     exact ⟨scopeOf, hsCl, GrowsState.of_same rfl rfl, hadds, hfwd⟩
   | conj l r =>
     dsimp only
-    simp only [Id.run_pure]
     have hconj := concept_of_nodeAt_conj c hnd
-    refine ⟨scopeOf, hs, GrowsState.refl st scopeOf, ?_, hfwd⟩
-    intro vj hvj
-    simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-    rcases hvj with (h0 | rfl) | rfl
-    · exact hadds vj h0
-    · exact ⟨hv, fun x hx => by have h := hlbl x hx; rw [hconj] at h; exact h.1⟩
-    · exact ⟨hv, fun x hx => by have h := hlbl x hx; rw [hconj] at h; exact h.2⟩
+    have hfinConj : ∀ a, AddsSound c i st scopeOf a →
+        ∃ scopeOf',
+          let res := (if !(st.labels.getD v {}).contains r = true then pure { st, adds := a.push v r, forward }
+                      else pure { st, adds := a, forward } : Id StepAcc).run
+          StateSoundWith c i spec res.st scopeOf' ∧
+          GrowsState st res.st scopeOf scopeOf' ∧
+          AddsSound c i res.st scopeOf' res.adds ∧
+          (∀ u ∈ res.forward, u < res.st.rep.size) := by
+      intro a ha
+      split
+      · simp only [Id.run_pure]
+        exact ⟨scopeOf, hs, GrowsState.refl st scopeOf,
+          workQueue_push_sound
+            (P := fun u k => u < st.rep.size ∧ ∀ x, nodePremise c i st.rep scopeOf u x → holds i x (c.concept k))
+            ha.1 ha.2 ⟨hv, fun x hx => by have h := hlbl x hx; rw [hconj] at h; exact h.2⟩, hfwd⟩
+      · simp only [Id.run_pure]
+        exact ⟨scopeOf, hs, GrowsState.refl st scopeOf, ha, hfwd⟩
+    split
+    · exact hfinConj (adds.push v l) (workQueue_push_sound
+        (P := fun u k => u < st.rep.size ∧ ∀ x, nodePremise c i st.rep scopeOf u x → holds i x (c.concept k))
+        hadds.1 hadds.2 ⟨hv, fun x hx => by have h := hlbl x hx; rw [hconj] at h; exact h.1⟩)
+    · exact hfinConj adds hadds
   | disj l r =>
     dsimp only
     obtain ⟨hndGet, hdisjC⟩ := concept_of_nodeAt_disj c hnd
@@ -4961,15 +5408,14 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
         have hv2 : v < st2.rep.size := Nat.lt_of_lt_of_le hv hg02.sizeLe
         have hlbl2 : ∀ x, nodePremise c i st2.rep sc2 v x → holds i x (c.concept lbl) :=
           fun x hx => hlbl x ((hg02.nodePremise_iff hv x).mp hx)
-        let dw2 := (st2.disjWatch.alter vl (fun o => some ((o.getD #[]).push (v, lbl)))).alter vr
-          (fun o => some ((o.getD #[]).push (v, lbl)))
+        let dw2 := (st2.disjWatch.modify vl (·.push (v, lbl))).modify vr (·.push (v, lbl))
         let st3 : State := { st2 with disjWatch := dw2 }
         have hs3 : StateSoundWith c i spec st3 sc2 := { hs2 with
           disjWatchSound := by
             intro w u d hud
             dsimp only [st3] at hud
-            rcases (mem_alter_push _ vr w (v, lbl) (u, d)).mp hud with h1 | ⟨rfl, heq⟩
-            · rcases (mem_alter_push _ vl w (v, lbl) (u, d)).mp h1 with h0 | ⟨rfl, heq⟩
+            rcases (mem_getD_modify_push _ vr w (v, lbl) (u, d)).mp hud with h1 | ⟨rfl, heq, _⟩
+            · rcases (mem_getD_modify_push _ vl w (v, lbl) (u, d)).mp h1 with h0 | ⟨rfl, heq, _⟩
               · exact hs2.disjWatchSound w u d h0
               · cases heq
                 refine ⟨hvllt2, hv2, hlbl2, fun l' r' hlr' => ?_⟩
@@ -4983,29 +5429,30 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
         have hvlRep2 : st3.rep.getD vl 0 = l := (hext2.repEq vl hvllt).trans hvlrep
         have hvlSc2 : sc2 vl = [] := (hext2.scopeEq vl hvllt).trans (by simpa using hvlsc)
         have hvrSc2 : sc2 vr = [] := by simpa using hvrsc
-        let Q (res : State × Array (Nat × Nat) × Std.HashSet Nat) : Prop :=
-          ∃ scopeOf', StateSoundWith c i spec res.1 scopeOf' ∧
-            GrowsState st res.1 scopeOf scopeOf' ∧
-            AddsSound c i res.1 scopeOf' res.2.1 ∧
-            (∀ u ∈ res.2.2, u < res.1.rep.size)
+        let Q (res : StepAcc) : Prop :=
+          ∃ scopeOf', StateSoundWith c i spec res.st scopeOf' ∧
+            GrowsState st res.st scopeOf scopeOf' ∧
+            AddsSound c i res.st scopeOf' res.adds ∧
+            (∀ u ∈ res.forward, u < res.st.rep.size)
         refine id_bind_inv (AddsSound c i st3 sc2) Q ?_ ?_
         · apply forIn_array_inv (P := AddsSound c i st3 sc2) hadds3
           intro d hd acc hacc
-          by_cases hc : (st2.labels.getD vl {}).contains d = true
+          by_cases hc : ((st2.labels.getD vl {}).contains d && !(st.labels.getD v {}).contains d) = true
           · simp only [hc, ↓reduceIte, Id.run_pure]
-            intro vj hvj
-            simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-            rcases hvj with h0 | rfl
-            · exact hacc vj h0
-            · refine ⟨hv2, fun x hx => ?_⟩
-              have hlr : holds i x (c.concept l) ∨ holds i x (c.concept r) := by
-                have h := hlbl2 x hx; rw [hdisjC] at h; exact h
-              rcases hlr with hlH | hrH
-              · exact hs3.labelsSound vl hvllt2 d (Std.HashSet.contains_iff_mem.mp hc) x
-                  ⟨by simpa [hvlRep2] using hlH, by simp [hvlSc2]⟩
-              · exact hs3.labelListSound hvrlt hd x
-                  ⟨by simpa [st3, hvrrep] using hrH, by simp [hvrSc2]⟩
-          · have hcf : (st2.labels.getD vl {}).contains d = false := Bool.eq_false_iff.mpr hc
+            have hcl : (st2.labels.getD vl {}).contains d = true := (Bool.and_eq_true_iff.mp hc).1
+            exact workQueue_push_sound
+              (P := fun u k => u < st3.rep.size ∧ ∀ x, nodePremise c i st3.rep sc2 u x → holds i x (c.concept k))
+              hacc.1 hacc.2
+              ⟨hv2, fun x hx => by
+                have hlr : holds i x (c.concept l) ∨ holds i x (c.concept r) := by
+                  have h := hlbl2 x hx; rw [hdisjC] at h; exact h
+                rcases hlr with hlH | hrH
+                · exact hs3.labelsSound vl hvllt2 d (Std.HashSet.contains_iff_mem.mp hcl) x
+                    ⟨by simpa [hvlRep2] using hlH, by simp [hvlSc2]⟩
+                · exact hs3.labelListSound hvrlt hd x
+                    ⟨by simpa [st3, hvrrep] using hrH, by simp [hvrSc2]⟩⟩
+          · have hcf : ((st2.labels.getD vl {}).contains d && !(st.labels.getD v {}).contains d) = false :=
+              Bool.eq_false_iff.mpr hc
             simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
         · intro addsF haddsF
           simp only [Id.run_pure]
@@ -5074,76 +5521,83 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
         · exact hs.universalsSound u hu rg h0 x hx y hxy
         · have h := hlbl x hx; rw [hall] at h; exact h y hxy
     }
-    have haddsLoop : ∀ (adds0 : Array (Nat × Nat)) (fwd0 : Std.HashSet Nat),
+    have haddsLoop : ∀ (adds0 : WorkQueue) (fwd0 : Std.HashSet Nat),
         AddsSound c i st1 scopeOf adds0 → (∀ u ∈ fwd0, u < st1.rep.size) →
         let res := (do
           let __s ← forIn (st.inn.getD v #[]) adds0 fun x __s =>
-            if (c.index.superRoles.getD (c.index.inverse.getD x.fst x.fst) #[]).contains ρ' = true then
-              pure (ForInStep.yield (__s.push (x.snd, g)))
+            if ((c.index.superRoles.getD (c.index.inverse.getD x.fst x.fst) #[]).contains ρ' &&
+                !(st.labels.getD x.snd ∅).contains g) = true then
+              pure (ForInStep.yield (__s.push x.snd g))
             else pure (ForInStep.yield __s)
-          pure (st1, __s, fwd0) : Id _).run
-        ∃ scopeOf', StateSoundWith c i spec res.1 scopeOf' ∧
-          GrowsState st res.1 scopeOf scopeOf' ∧
-          AddsSound c i res.1 scopeOf' res.2.1 ∧
-          (∀ u ∈ res.2.2, u < res.1.rep.size) := by
+          pure { st := st1, adds := __s, forward := fwd0 } : Id StepAcc).run
+        ∃ scopeOf', StateSoundWith c i spec res.st scopeOf' ∧
+          GrowsState st res.st scopeOf scopeOf' ∧
+          AddsSound c i res.st scopeOf' res.adds ∧
+          (∀ u ∈ res.forward, u < res.st.rep.size) := by
       intro adds0 fwd0 hadds0 hfwd0
-      let Q (res : State × Array (Nat × Nat) × Std.HashSet Nat) : Prop :=
-        ∃ scopeOf', StateSoundWith c i spec res.1 scopeOf' ∧
-          GrowsState st res.1 scopeOf scopeOf' ∧
-          AddsSound c i res.1 scopeOf' res.2.1 ∧
-          (∀ u ∈ res.2.2, u < res.1.rep.size)
+      let Q (res : StepAcc) : Prop :=
+        ∃ scopeOf', StateSoundWith c i spec res.st scopeOf' ∧
+          GrowsState st res.st scopeOf scopeOf' ∧
+          AddsSound c i res.st scopeOf' res.adds ∧
+          (∀ u ∈ res.forward, u < res.st.rep.size)
       refine id_bind_inv (AddsSound c i st1 scopeOf) Q ?_ ?_
       · apply forIn_array_inv (P := AddsSound c i st1 scopeOf) hadds0
         intro ρu hρu acc hacc
-        by_cases hsub : (c.index.superRoles.getD (c.index.inverse.getD ρu.1 ρu.1) #[]).contains ρ' = true
+        by_cases hsub : ((c.index.superRoles.getD (c.index.inverse.getD ρu.1 ρu.1) #[]).contains ρ' &&
+            !(st.labels.getD ρu.2 {}).contains g) = true
         · simp only [hsub, ↓reduceIte, Id.run_pure]
-          intro vj hvj
-          simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-          rcases hvj with h0 | rfl
-          · exact hacc vj h0
-          · obtain ⟨hult, hinn⟩ := hs.innSound v hv ρu hρu
-            refine ⟨hult, fun x hx => ?_⟩
-            obtain ⟨y, hxy, hvy⟩ := hinn x hx
-            have hyAll := hlbl y hvy; rw [hall] at hyAll
-            have hρlt : ρu.1 < c.table.roles.size := by
-              apply Classical.byContradiction; intro hnot
-              have hge : c.table.roles.size ≤ ρu.1 := Nat.le_of_not_lt hnot
-              have hisz : c.index.inverse.size = c.table.roles.size := by simp [CoreTBox.index]
-              have hinv : c.index.inverse.getD ρu.1 ρu.1 = ρu.1 := by
-                simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (hisz ▸ hge)]
-              rw [hinv] at hsub
-              have hssz : c.index.superRoles.size = c.table.roles.size := by simp [CoreTBox.index]
-              have hem : c.index.superRoles.getD ρu.1 #[] = #[] := by
-                simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (hssz ▸ hge)]
-              rw [hem] at hsub; simp at hsub
-            have hinvR := (holdsOriented_index_inverse c i hρlt y x).mpr hxy
-            exact hyAll x (c.index_superRoles_sound i hm (mem_of_contains_array hsub) y x hinvR)
-        · have hsubf : (c.index.superRoles.getD (c.index.inverse.getD ρu.1 ρu.1) #[]).contains ρ' = false :=
+          have hsub' : (c.index.superRoles.getD (c.index.inverse.getD ρu.1 ρu.1) #[]).contains ρ' = true :=
+            (Bool.and_eq_true_iff.mp hsub).1
+          obtain ⟨hult, hinn⟩ := hs.innSound v hv ρu hρu
+          exact workQueue_push_sound
+            (P := fun u k => u < st1.rep.size ∧ ∀ x, nodePremise c i st1.rep scopeOf u x → holds i x (c.concept k))
+            hacc.1 hacc.2
+            ⟨hult, fun x hx => by
+              obtain ⟨y, hxy, hvy⟩ := hinn x hx
+              have hyAll := hlbl y hvy; rw [hall] at hyAll
+              have hρlt : ρu.1 < c.table.roles.size := by
+                apply Classical.byContradiction; intro hnot
+                have hge : c.table.roles.size ≤ ρu.1 := Nat.le_of_not_lt hnot
+                have hisz : c.index.inverse.size = c.table.roles.size := by simp [CoreTBox.index]
+                have hinv : c.index.inverse.getD ρu.1 ρu.1 = ρu.1 := by
+                  simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (hisz ▸ hge)]
+                rw [hinv] at hsub'
+                have hssz : c.index.superRoles.size = c.table.roles.size := by simp [CoreTBox.index]
+                have hem : c.index.superRoles.getD ρu.1 #[] = #[] := by
+                  simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (hssz ▸ hge)]
+                rw [hem] at hsub'; simp at hsub'
+              have hinvR := (holdsOriented_index_inverse c i hρlt y x).mpr hxy
+              exact hyAll x (c.index_superRoles_sound i hm (mem_of_contains_array hsub') y x hinvR)⟩
+        · have hsubf : ((c.index.superRoles.getD (c.index.inverse.getD ρu.1 ρu.1) #[]).contains ρ' &&
+              !(st.labels.getD ρu.2 {}).contains g) = false :=
             Bool.eq_false_iff.mpr hsub
           simp only [hsubf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
       · intro addsF haddsF
         simp only [Id.run_pure]
         exact ⟨scopeOf, hs1, GrowsState.of_same rfl rfl, haddsF, hfwd0⟩
-    have haddsPush : (st.loops.getD v {}).contains ρ' = true → AddsSound c i st1 scopeOf (adds.push (v, g)) := by
-      intro hlc vj hvj
-      simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-      rcases hvj with h0 | rfl
-      · exact hadds vj h0
-      · refine ⟨hv, fun x hx => ?_⟩
-        have h := hlbl x hx; rw [hall] at h
-        exact h x (hs.loopsSound v hv ρ' (Std.HashSet.contains_iff_mem.mp hlc) x hx)
+    have haddsPush : ((st.loops.getD v {}).contains ρ' && !(st.labels.getD v {}).contains g) = true →
+        AddsSound c i st1 scopeOf (adds.push v g) := by
+      intro hlc
+      have hlc' : (st.loops.getD v {}).contains ρ' = true := (Bool.and_eq_true_iff.mp hlc).1
+      exact workQueue_push_sound
+        (P := fun u k => u < st1.rep.size ∧ ∀ x, nodePremise c i st1.rep scopeOf u x → holds i x (c.concept k))
+        hadds.1 hadds.2
+        ⟨hv, fun x hx => by
+          have h := hlbl x hx; rw [hall] at h
+          exact h x (hs.loopsSound v hv ρ' (Std.HashSet.contains_iff_mem.mp hlc') x hx)⟩
     have hfwdIns : ∀ u ∈ forward.insert v, u < st1.rep.size := by
       intro u hu
       rcases Std.HashSet.mem_insert.mp hu with heq | h0
       · rw [← beq_iff_eq.mp heq]; exact hv
       · exact hfwd u h0
-    by_cases hlc : (st.loops.getD v {}).contains ρ' = true
+    by_cases hlc : ((st.loops.getD v {}).contains ρ' && !(st.labels.getD v {}).contains g) = true
     · by_cases hany : (st.out.getD v #[]).any (fun edge => (c.index.superRoles.getD edge.role #[]).contains ρ') = true
       · simp only [hlc, hany, ↓reduceIte]; exact haddsLoop _ _ (haddsPush hlc) hfwdIns
       · have hanyf : (st.out.getD v #[]).any (fun edge => (c.index.superRoles.getD edge.role #[]).contains ρ') = false :=
           Bool.eq_false_iff.mpr hany
         simp only [hlc, hanyf, Bool.false_eq_true, ↓reduceIte]; exact haddsLoop _ _ (haddsPush hlc) hfwd
-    · have hlcf : (st.loops.getD v {}).contains ρ' = false := Bool.eq_false_iff.mpr hlc
+    · have hlcf : ((st.loops.getD v {}).contains ρ' && !(st.labels.getD v {}).contains g) = false :=
+        Bool.eq_false_iff.mpr hlc
       by_cases hany : (st.out.getD v #[]).any (fun edge => (c.index.superRoles.getD edge.role #[]).contains ρ') = true
       · simp only [hlcf, hany, Bool.false_eq_true, ↓reduceIte]; exact haddsLoop _ _ hadds hfwdIns
       · have hanyf : (st.out.getD v #[]).any (fun edge => (c.index.superRoles.getD edge.role #[]).contains ρ') = false :=
@@ -5172,32 +5626,32 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
           by_cases hne : (v != nominal) = true
           · simp only [hne, ↓reduceIte]
             let st2 : State := { next with
-              nominalWatch := next.nominalWatch.alter nominal (fun old => some ((old.getD #[]).push v)) }
+              nominalWatch := next.nominalWatch.modify nominal (·.push v) }
             have hs2 : StateSoundWith c i spec st2 sc1 := { hs1 with
               nominalWatchSound := by
                 intro w u hu
                 dsimp only [st2] at hu
-                rcases (mem_alter_push next.nominalWatch nominal w v u).mp hu with h0 | ⟨rfl, rfl⟩
+                rcases (mem_getD_modify_push next.nominalWatch nominal w v u).mp hu with h0 | ⟨rfl, rfl, _⟩
                 · exact hs1.nominalWatchSound w u h0
                 · exact ⟨hnomLt, hv1, htoNom⟩
             }
             have hg2 : GrowsState st st2 scopeOf sc1 :=
               (GrowsState.of_extends hext1).trans (GrowsState.of_same rfl rfl)
             have hadds2 : AddsSound c i st2 sc1 adds := addsSound_of_grows hg2 hadds
-            let Q (res : State × Array (Nat × Nat) × Std.HashSet Nat) : Prop :=
-              ∃ scopeOf', StateSoundWith c i spec res.1 scopeOf' ∧
-                GrowsState st res.1 scopeOf scopeOf' ∧
-                AddsSound c i res.1 scopeOf' res.2.1 ∧
-                (∀ u ∈ res.2.2, u < res.1.rep.size)
+            let Q (res : StepAcc) : Prop :=
+              ∃ scopeOf', StateSoundWith c i spec res.st scopeOf' ∧
+                GrowsState st res.st scopeOf scopeOf' ∧
+                AddsSound c i res.st scopeOf' res.adds ∧
+                (∀ u ∈ res.forward, u < res.st.rep.size)
             refine id_bind_inv (AddsSound c i st2 sc1) Q ?_ ?_
             · apply forIn_array_inv (P := AddsSound c i st2 sc1) hadds2
               intro j hj acc hacc
-              simp only [Id.run_pure]
-              intro vj hvj
-              simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-              rcases hvj with h0 | rfl
-              · exact hacc vj h0
-              · exact ⟨hv1, fun x hx => hs2.labelListSound hnomLt hj x (htoNom x hx)⟩
+              split
+              · simp only [Id.run_pure]
+                exact workQueue_push_sound
+                  (P := fun u k => u < st2.rep.size ∧ ∀ x, nodePremise c i st2.rep sc1 u x → holds i x (c.concept k))
+                  hacc.1 hacc.2 ⟨hv1, fun x hx => hs2.labelListSound hnomLt hj x (htoNom x hx)⟩
+              · simp only [Id.run_pure]; exact hacc
             · intro addsF haddsF
               simp only [Id.run_pure]
               exact ⟨sc1, hs2, hg2, haddsF, fun u hu => Nat.lt_of_lt_of_le (hfwd u hu) hg2.sizeLe⟩
@@ -5252,37 +5706,33 @@ theorem satStepPop_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation
         st qi pi forward clashDirty) := by
   obtain ⟨scopeOf, hs⟩ := hw.sound
   have hfwd := hw.forwardLt
-  unfold satStepPop
+  unfold satStepPop State.takeQueue State.putQueue
   dsimp only
-  have hmemQ : st.queue[qi]! ∈ st.queue.toList := by
-    rw [getElem!_pos st.queue qi hqi]; exact Array.getElem_mem_toList hqi
-  obtain ⟨hv, hlbl⟩ := hs.queueSound st.queue[qi]! hmemQ
-  by_cases hc : (st.labels.getD st.queue[qi]!.1 {}).contains st.queue[qi]!.2 = true
+  obtain ⟨hv, hlbl⟩ := hs.queueSound.2 qi hqi
+  by_cases hc : (if h : st.queue.nodes[qi]! < st.labels.size then st.labels[st.queue.nodes[qi]!].contains st.queue.labels[qi]! else false) = true
   · simp only [hc, ↓reduceIte]
     exact ⟨⟨scopeOf, hs⟩, hfwd⟩
-  · have hcf : (st.labels.getD st.queue[qi]!.1 {}).contains st.queue[qi]!.2 = false :=
+  · have hcf : (if h : st.queue.nodes[qi]! < st.labels.size then st.labels[st.queue.nodes[qi]!].contains st.queue.labels[qi]! else false) = false :=
       Bool.eq_false_iff.mpr hc
     simp only [hcf, Bool.false_eq_true, ↓reduceIte]
-    have htrig := satStepTriggers_sound c i hm spec hs hfwd hv hlbl
+    let st0 : State := { st with queue := {} }
+    have hs0 : StateSoundWith c i spec st0 scopeOf :=
+      { hs with queueSound := ⟨rfl, fun _ h => by cases h⟩ }
+    have hq0 : AddsSound c i st0 scopeOf st.queue := hs.queueSound
+    have htrig := satStepTriggers_sound c i hm spec hs0 hq0 hfwd hv hlbl
     cases htrEq : satStepTriggers c c.index paths (Relevance.build c c.index)
-        (SatConfig.build c c.index) st forward st.queue[qi]!.1 st.queue[qi]!.2 with
-    | mk st1 af1 =>
-      cases af1 with
-      | mk adds1 fwd1 =>
-        dsimp only
-        rw [htrEq] at htrig
-        obtain ⟨hs1, hrep1, _, hadds1, hfwd1⟩ := htrig
-        have hnode := satStepNode_sound c i hm spec hs1 hadds1 hfwd1 (hrep1 ▸ hv)
-          (fun x hx => hlbl x (hrep1 ▸ hx))
-        cases hndEq : satStepNode c c.index paths (SatConfig.build c c.index)
-            st1 adds1 fwd1 st.queue[qi]!.1 st.queue[qi]!.2 with
-        | mk st2 af2 =>
-          cases af2 with
-          | mk adds2 fwd2 =>
-            dsimp only
-            rw [hndEq] at hnode
-            obtain ⟨sc2, hs2, _, hadds2, hfwd2⟩ := hnode
-            exact ⟨⟨sc2, pushAdds_sound c i spec hs2 hadds2⟩, hfwd2⟩
+        (SatConfig.build c c.index) ⟨st0, st.queue, forward⟩ st.queue.nodes[qi]! st.queue.labels[qi]! with
+    | mk st1 adds1 fwd1 =>
+      rw [htrEq] at htrig
+      obtain ⟨hs1, hrep1, _, hadds1, hfwd1⟩ := htrig
+      have hnode := satStepNode_sound c i hm spec hs1 hadds1 hfwd1 (hrep1 ▸ hv)
+        (fun x hx => hlbl x (hrep1 ▸ hx))
+      cases hndEq : satStepNode c c.index paths (SatConfig.build c c.index)
+          ⟨st1, adds1, fwd1⟩ st.queue.nodes[qi]! st.queue.labels[qi]! with
+      | mk st2 adds2 fwd2 =>
+        rw [hndEq] at hnode
+        obtain ⟨sc2, hs2, _, hadds2, hfwd2⟩ := hnode
+        exact ⟨⟨sc2, pushAdds_sound c i spec hs2 hadds2⟩, hfwd2⟩
 
 theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
@@ -5315,11 +5765,15 @@ theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
       exact ⟨⟨scopeOf, hcl.1⟩, fun u hu => by rw [hcl.2]; exact hfwd u hu⟩
     · have hempf : forward.isEmpty = false := Bool.eq_false_iff.mpr hemp
       simp only [hempf, Bool.false_eq_true, ↓reduceIte]
-      let P (s : State) : Prop :=
-        ∃ sc, StateSoundWith c i spec s sc ∧ st.rep.size ≤ s.rep.size
+      let P (acc : State × Std.HashMap Nat (Std.HashSet (Nat × Nat)) ×
+          Std.HashMap Nat (Array (Nat × Nat))) : Prop :=
+        ∃ sc, StateSoundWith c i spec acc.1 sc ∧
+          InnAddSound c i acc.1.rep sc acc.2.2 ∧
+          st.rep.size ≤ acc.1.rep.size
       refine id_bind_inv P (WorkSound c i spec) ?_ ?_
-      · apply forIn_hashSet_inv (P := P) ⟨scopeOf, hs, Nat.le_refl _⟩
-        intro v hvFwd s ⟨sc, hsS, hszLe⟩
+      · apply forIn_hashSet_inv (P := P) ⟨scopeOf, hs,
+          fun _ _ _ h => by simp [Std.HashMap.getD_eq_getD_getElem?] at h, Nat.le_refl _⟩
+        intro v hvFwd ⟨s, rem, addM⟩ ⟨sc, hsS, haddS, hszLe⟩
         have hv : v < s.rep.size := Nat.lt_of_lt_of_le (hfwd v hvFwd) hszLe
         have hrefS := refineEdges_sound c i hm spec hsS hv (SatConfig.build c c.index).initial
           (fun tp htp => satConfig_initial_sound c i hm htp)
@@ -5329,23 +5783,26 @@ theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
           rw [href] at hrefS
           obtain ⟨sc1, hs1, hext1, hszE, hedgesS⟩ := hrefS
           have hszLe1 : st.rep.size ≤ next.rep.size := Nat.le_trans hszLe hext1.sizeLe
+          have hadd1 : InnAddSound c i next.rep sc1 addM := innAddSound_of_extends hext1 haddS
           by_cases hsame : (s.out.getD v #[] == edges) = true
           · simp only [hsame, ↓reduceIte, Id.run_pure]
-            exact ⟨sc1, hs1, hszLe1⟩
+            exact ⟨sc1, hs1, hadd1, hszLe1⟩
           · have hsamef : (s.out.getD v #[] == edges) = false := Bool.eq_false_iff.mpr hsame
             simp only [hsamef, Bool.false_eq_true, ↓reduceIte]
             have hv1 : v < next.rep.size := Nat.lt_of_lt_of_le hv hext1.sizeLe
-            have hszE1 : edges.size = (next.out.getD v #[]).size := by
-              rw [hext1.outEq v hv]; exact hszE
-            have hrepE := replaceEdges_sound c i spec hs1 hv1 hszE1 hedgesS
-            let st1 := next.replaceEdges v edges
-            let Pinner (sI : State) : Prop :=
-              StateSoundWith c i spec sI sc1 ∧ sI.rep = next.rep ∧ sI.out.getD v #[] = edges
+            have hsetO := setOut_sound c i spec hs1 hv1 hedgesS
+            let st1 : State := { next with out := next.out.set! v edges }
+            let Pinner (accI : State × Std.HashMap Nat (Std.HashSet (Nat × Nat)) ×
+                Std.HashMap Nat (Array (Nat × Nat))) : Prop :=
+              StateSoundWith c i spec accI.1 sc1 ∧
+              InnAddSound c i accI.1.rep sc1 accI.2.2 ∧
+              accI.1.rep = next.rep ∧
+              accI.1.out.getD v #[] = edges
             refine id_bind_inv Pinner (stepInv P) ?_ ?_
-            · apply forIn_range_inv (P := Pinner) ⟨hrepE.1, hrepE.2.1, hrepE.2.2⟩
-              intro idx _ hidx sI ⟨hsI, hrepI, houtI⟩
+            · apply forIn_range_inv (P := Pinner) ⟨hsetO.1, hadd1, rfl, hsetO.2⟩
+              intro idx _ hidx ⟨sI, remI, addI⟩ ⟨hsI, haddI, hrepI, houtI⟩
               by_cases hne : (edges[idx]!.target != (s.out.getD v #[])[idx]!.target) = true
-              · simp only [hne, ↓reduceIte, Id.run_pure]
+              · simp only [hne, ↓reduceIte]
                 have hedgeMem : edges[idx]! ∈ edges.toList := by
                   rw [getElem!_pos edges idx hidx]; exact Array.getElem_mem_toList hidx
                 have hedgeOut : edges[idx]! ∈ (sI.out.getD v #[]).toList := houtI ▸ hedgeMem
@@ -5359,15 +5816,22 @@ theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
                     ⟨edges[idx]!, hedgeOut, rfl⟩ x hx
                   obtain ⟨hr, _, hnp⟩ := hy edges[idx]! hedgeOut rfl
                   exact ⟨y, hr, hnp⟩
+                have haddI' : InnAddSound c i sI.rep sc1
+                    (addI.alter edges[idx]!.target fun a => some ((a.getD #[]).push (edges[idx]!.role, v))) := by
+                  intro w r u hmem
+                  rcases (mem_alter_push addI edges[idx]!.target w (edges[idx]!.role, v) (r, u)).mp hmem with h0 | ⟨hwEq, hpEq⟩
+                  · exact haddI w r u h0
+                  · cases hwEq; cases hpEq
+                    exact ⟨htlt, hrepI ▸ hv1, hedgeWit⟩
                 have hplay := replay_sound c i spec hsI (u := v) (r := edges[idx]!.role)
                   (v := edges[idx]!.target) (hrepI ▸ hv1) hedgeWit
                 let s1 := paths.replay sI v edges[idx]!.role edges[idx]!.target
                 have hs1' : StateSoundWith c i spec s1 sc1 := hplay.1
                 have hrep1' : s1.rep = sI.rep := hplay.2.1
                 have hout1' : s1.out = sI.out := hplay.2.2.2.2.2.1
-                let s2 : State := { s1 with queue := #[] }
+                let s2 : State := { s1 with queue := {} }
                 have hs2' : StateSoundWith c i spec s2 sc1 :=
-                  { hs1' with queueSound := fun _ h => by simp [s2] at h }
+                  { hs1' with queueSound := ⟨rfl, fun _ h => by cases h⟩ }
                 have haddsQ : AddsSound c i s2 sc1 s1.queue := hs1'.queueSound
                 have haddsNew : AddsSound c i s2 sc1
                     (replayWitness c.table c.index (SatConfig.build c c.index).witnessed s2 s1.queue
@@ -5376,19 +5840,112 @@ theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
                     haddsQ (fun x hx => by
                       obtain ⟨y, hr, hnp⟩ := hedgeWit x (hrep1' ▸ hx)
                       exact ⟨y, hr, hrep1' ▸ hnp⟩)
-                refine ⟨{ hs2' with queueSound := haddsNew }, hrep1'.trans hrepI, ?_⟩
-                change s1.out.getD v #[] = edges
-                rw [hout1']; exact houtI
+                let q3 := replayWitness c.table c.index
+                  (SatConfig.build c c.index).witnessed s2 s1.queue
+                  v edges[idx]!.role edges[idx]!.target
+                let s3 : State := { s2 with queue := q3 }
+                have hres : ∀ r', Pinner (s3, r',
+                    addI.alter edges[idx]!.target fun a => some ((a.getD #[]).push (edges[idx]!.role, v))) := by
+                  intro _
+                  refine ⟨{ hs2' with queueSound := haddsNew }, ?_, hrep1'.trans hrepI, ?_⟩
+                  · change InnAddSound c i s1.rep sc1 _
+                    rw [hrep1']; exact haddI'
+                  · change s1.out.getD v #[] = edges
+                    rw [hout1']; exact houtI
+                split
+                · simp only [Id.run_pure]; exact hres _
+                · simp only [Id.run_pure]; exact hres _
               · have hnef : (edges[idx]!.target != (s.out.getD v #[])[idx]!.target) = false :=
                   Bool.eq_false_iff.mpr hne
                 simp only [hnef, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-                exact ⟨hsI, hrepI, houtI⟩
-            · intro sF ⟨hsF, hrepF, _⟩
+                exact ⟨hsI, haddI, hrepI, houtI⟩
+            · intro ⟨sF, remF, addF⟩ ⟨hsF, haddF, hrepF, _⟩
               simp only [Id.run_pure]
-              exact ⟨sc1, hsF, hrepF ▸ hszLe1⟩
-      · intro sFinal ⟨scF, hsF, _⟩
+              exact ⟨sc1, hsF, haddF, hrepF ▸ hszLe1⟩
+      · intro ⟨sFinal, remFinal, addFinal⟩ ⟨scF, hsF, haddF, _⟩
         simp only [Id.run_pure]
-        exact ⟨⟨scF, hsF⟩, fun _ hu => by simp at hu⟩
+        exact ⟨⟨scF, applyInnBatch_sound c i spec hsF remFinal haddF⟩, fun _ hu => by simp at hu⟩
+
+theorem satLoopGo_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+    (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
+    (fuel : Nat) (acc : StepAcc) (qi pi : Nat) (clashDirty : Bool)
+    (hacc : ∃ scopeOf, StateSoundWith c i spec acc.st scopeOf ∧
+      AddsSound c i acc.st scopeOf acc.adds ∧
+      (∀ u ∈ acc.forward, u < acc.st.rep.size)) :
+    ∃ scopeOf, StateSoundWith c i spec
+      (satLoopGo c c.index paths (Relevance.build c c.index) (SatConfig.build c c.index)
+        fuel acc qi pi clashDirty) scopeOf := by
+  induction fuel generalizing acc qi pi clashDirty with
+  | zero =>
+    obtain ⟨sc, hs, hadds, _⟩ := hacc
+    unfold satLoopGo State.putQueue
+    exact ⟨sc, { pushAdds_sound c i spec hs hadds with }⟩
+  | succ fuel ih =>
+    unfold satLoopGo
+    by_cases hq : qi < acc.adds.size
+    · simp only [hq, ↓reduceIte]
+      obtain ⟨sc, hs, hadds, hfwd⟩ := hacc
+      obtain ⟨hv, hlbl⟩ := hadds.2 qi hq
+      by_cases hc : (if h : acc.adds.nodes[qi]! < acc.st.labels.size then
+          acc.st.labels[acc.adds.nodes[qi]!].contains acc.adds.labels[qi]! else false) = true
+      · simp only [hc, ↓reduceIte]
+        exact ih acc (qi + 1) pi clashDirty ⟨sc, hs, hadds, hfwd⟩
+      · have hcf : (if h : acc.adds.nodes[qi]! < acc.st.labels.size then
+            acc.st.labels[acc.adds.nodes[qi]!].contains acc.adds.labels[qi]! else false) = false :=
+          Bool.eq_false_iff.mpr hc
+        simp only [hcf, Bool.false_eq_true, ↓reduceIte]
+        cases acc with
+        | mk st0 adds0 fwd0 =>
+          dsimp only at hs hadds hfwd hv hlbl ⊢
+          have htrig := satStepTriggers_sound c i hm spec hs hadds hfwd hv hlbl
+          cases htrEq : satStepTriggers c c.index paths (Relevance.build c c.index)
+              (SatConfig.build c c.index) ⟨st0, adds0, fwd0⟩ adds0.nodes[qi]! adds0.labels[qi]! with
+          | mk st1 adds1 fwd1 =>
+            rw [htrEq] at htrig
+            obtain ⟨hs1, hrep1, _, hadds1, hfwd1⟩ := htrig
+            have hnode := satStepNode_sound c i hm spec hs1 hadds1 hfwd1 (hrep1 ▸ hv)
+              (fun x hx => hlbl x (hrep1 ▸ hx))
+            cases hndEq : satStepNode c c.index paths (SatConfig.build c c.index)
+                ⟨st1, adds1, fwd1⟩ adds0.nodes[qi]! adds0.labels[qi]! with
+            | mk st2 adds2 fwd2 =>
+              rw [hndEq] at hnode
+              obtain ⟨sc2, hs2, _, hadds2, hfwd2⟩ := hnode
+              have hdrain : ∃ scopeOf, StateSoundWith c i spec (StepAcc.drainStateQueue ⟨st2, adds2, fwd2⟩).st scopeOf ∧
+                  AddsSound c i (StepAcc.drainStateQueue ⟨st2, adds2, fwd2⟩).st scopeOf
+                    (StepAcc.drainStateQueue ⟨st2, adds2, fwd2⟩).adds ∧
+                  (∀ u ∈ (StepAcc.drainStateQueue ⟨st2, adds2, fwd2⟩).forward,
+                    u < (StepAcc.drainStateQueue ⟨st2, adds2, fwd2⟩).st.rep.size) := by
+                unfold StepAcc.drainStateQueue State.takeQueue
+                split
+                · exact ⟨sc2, hs2, hadds2, hfwd2⟩
+                · exact ⟨sc2, { hs2 with queueSound := ⟨rfl, fun _ h => by cases h⟩ },
+                    workQueue_append_sound
+                      (P := fun u l => u < st2.rep.size ∧ ∀ x, nodePremise c i st2.rep sc2 u x → holds i x (c.concept l))
+                      hadds2 hs2.queueSound,
+                    hfwd2⟩
+              exact ih _ (qi + 1) pi true hdrain
+    · simp only [hq, ↓reduceIte]
+      obtain ⟨sc, hs, hadds, hfwd⟩ := hacc
+      by_cases hidle : (pi < acc.st.pathQueue.size || !acc.forward.isEmpty || clashDirty) = true
+      · simp only [hidle, ↓reduceIte]
+        have hw : WorkSound c i spec
+            { st := acc.st.putQueue acc.adds, qi, pi, forward := acc.forward, clashDirty } := by
+          unfold State.putQueue
+          exact ⟨⟨sc, pushAdds_sound c i spec hs hadds⟩, hfwd⟩
+        have hid := satStepIdle_sound c i hm spec hw
+        cases hidEq : satStepIdle c c.index paths (SatConfig.build c c.index)
+            (acc.st.putQueue acc.adds) qi pi acc.forward clashDirty with
+        | mk st' qi' pi' fwd' cd' =>
+          rw [hidEq] at hid
+          obtain ⟨⟨sc', hs'⟩, hfwd'⟩ := hid
+          dsimp only [State.takeQueue]
+          exact ih ⟨{ st' with queue := {} }, st'.queue, fwd'⟩ qi' pi' cd'
+            ⟨sc', { hs' with queueSound := ⟨rfl, fun _ h => by cases h⟩ }, hs'.queueSound, hfwd'⟩
+      · have hidlef : (pi < acc.st.pathQueue.size || !acc.forward.isEmpty || clashDirty) = false :=
+          Bool.eq_false_iff.mpr hidle
+        simp only [hidlef, Bool.false_eq_true, ↓reduceIte]
+        unfold State.putQueue
+        exact ⟨sc, { pushAdds_sound c i spec hs hadds with }⟩
 
 theorem satLoop_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
@@ -5396,28 +5953,10 @@ theorem satLoop_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm
     ∃ scopeOf, StateSoundWith c i spec
       (satLoop c c.index paths (Relevance.build c c.index) (SatConfig.build c c.index) fuel w)
       scopeOf := by
-  induction fuel generalizing w with
-  | zero =>
-    cases w with
-    | mk st qi pi forward clashDirty =>
-      obtain ⟨sc, hs⟩ := hw.sound
-      exact ⟨sc, { hs with }⟩
-  | succ fuel ih =>
-    cases w with
-    | mk st qi pi forward clashDirty =>
-      unfold satLoop
-      by_cases hq : qi < st.queue.size
-      · simp only [hq, ↓reduceIte]
-        exact ih _ (satStepPop_sound c i hm spec hw hq)
-      · simp only [hq, ↓reduceIte]
-        by_cases hidle : (pi < st.pathQueue.size || !forward.isEmpty || clashDirty) = true
-        · simp only [hidle, ↓reduceIte]
-          exact ih _ (satStepIdle_sound c i hm spec hw)
-        · have hidlef : (pi < st.pathQueue.size || !forward.isEmpty || clashDirty) = false :=
-            Bool.eq_false_iff.mpr hidle
-          simp only [hidlef, Bool.false_eq_true, ↓reduceIte]
-          obtain ⟨sc, hs⟩ := hw.sound
-          exact ⟨sc, { hs with }⟩
+  unfold satLoop State.takeQueue
+  obtain ⟨sc, hs⟩ := hw.sound
+  exact satLoopGo_sound c i hm spec fuel ⟨{ w.st with queue := {} }, w.st.queue, w.forward⟩ w.qi w.pi w.clashDirty
+    ⟨sc, { hs with queueSound := ⟨rfl, fun _ h => by cases h⟩ }, hs.queueSound, hw.forwardLt⟩
 
 theorem postClashPass_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
@@ -5431,8 +5970,83 @@ theorem postClashPass_sound (c : CoreTBox p) (i : Interpretation Datatypes.datat
     StateSoundWith c i spec sb.1 scopeOf ∧
     sb.1.rep = st.rep ∧ sb.1.out = st.out ∧ sb.1.labelList = st.labelList
   let Q (s : State) : Prop := StateSoundWith c i spec s scopeOf
-  refine id_bind_inv P Q ?_ ?_
-  · -- Loop 1: role-characteristic edge clashes
+  have hAfter1 : ∀ (sb1 : State × Bool), P sb1 →
+      Q (do
+        let mut st := sb1.1
+        let mut dataClash := sb1.2
+        if c.table.concepts.any isDataConcept then
+          for v in [0:st.rep.size] do
+            let ds := nodeData c.table st v
+            if ds.isEmpty then continue
+            let csp := SROIQD.Termination.mkSubjectsDataCSP p [(0, ds)] []
+            if csp.isSROIQD && (SROIQD.Termination.solveDataCSP csp).isNone then
+              st := { st with clashed := st.clashed.set! v true }
+              dataClash := true
+        if dataClash then st := st.closeClashes c.table c.index
+        return st : Id _).run := by
+    intro ⟨s1, dc1⟩ hP1
+    have hAfter2 : ∀ (sb2 : State × Bool), P sb2 →
+        Q (if sb2.2 = true then pure (f := Id) (sb2.1.closeClashes c.table c.index)
+           else pure (f := Id) sb2.1).run := by
+      intro ⟨s2, dc2⟩ ⟨hs2, _, _, _⟩
+      cases dc2 with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+        exact hs2
+      | true =>
+        simp only [↓reduceIte, Id.run_pure]
+        exact (closeClashes_sound c i hm spec hs2).1
+    split
+    · refine id_bind_inv P Q ?_ hAfter2
+      -- Loop 2: per-node DataCSP clashes
+      apply forIn_range_inv (P := P) hP1
+      intro v _ hv ⟨s, dc⟩ ⟨hsS, hrepS, houtS, hllS⟩
+      by_cases hemp : (nodeData c.table s v).isEmpty = true
+      · simp only [hemp, ↓reduceIte, Id.run_pure]
+        exact ⟨hsS, hrepS, houtS, hllS⟩
+      · have hempf : (nodeData c.table s v).isEmpty = false := Bool.eq_false_iff.mpr hemp
+        simp only [hempf, Bool.false_eq_true, ↓reduceIte]
+        let csp := SROIQD.Termination.mkSubjectsDataCSP p [(0, nodeData c.table s v)] []
+        by_cases hbad : (csp.isSROIQD && (SROIQD.Termination.solveDataCSP csp).isNone) = true
+        · simp only [csp] at hbad
+          simp only [hbad, ↓reduceIte, Id.run_pure]
+          obtain ⟨hcsp, hnoneB⟩ := Bool.and_eq_true_iff.mp hbad
+          have hnone : SROIQD.Termination.solveDataCSP csp = none :=
+            Option.isNone_iff_eq_none.mp hnoneB
+          have hvS : v < s.rep.size := hrepS ▸ hP1.2.1 ▸ hv
+          have hunsat : ∀ x, ¬ nodePremise c i s.rep scopeOf v x := by
+            intro x hx
+            have hreal : csp.Realizes i (fun _ => x) := by
+              refine SROIQD.Termination.mkSubjectsDataCSP_realizes_of_models hm ?_
+                (fun _ h => by simp at h)
+              intro sl hsl cpt hcpt
+              simp only [List.mem_singleton] at hsl
+              subst hsl
+              unfold nodeData at hcpt
+              obtain ⟨j, hj, hfilt⟩ := List.mem_filterMap.mp hcpt
+              cases hcj : c.table.concepts[j]? with
+              | none => simp [hcj] at hfilt
+              | some cj =>
+                rw [hcj] at hfilt
+                have heq : cj = cpt := by
+                  simp only [Option.filter] at hfilt
+                  split at hfilt <;> simp at hfilt
+                  exact hfilt
+                subst heq
+                have hjHold := hsS.labelListSound hvS hj x hx
+                rw [c.concept_eq_of_getElem? hcj] at hjHold
+                exact hjHold
+            exact SROIQD.Termination.solveDataCSP_none_unsat hcsp hnone hreal
+          exact ⟨setClashed_sound c i spec hsS hunsat, hrepS, houtS, hllS⟩
+        · have hbadf : (csp.isSROIQD && (SROIQD.Termination.solveDataCSP csp).isNone) = false :=
+            Bool.eq_false_iff.mpr hbad
+          simp only [csp] at hbadf
+          simp only [hbadf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+          exact ⟨hsS, hrepS, houtS, hllS⟩
+    · exact hAfter2 (s1, dc1) hP1
+  split
+  · refine id_bind_inv P Q ?_ hAfter1
+    -- Loop 1: role-characteristic edge clashes
     apply forIn_range_inv (P := P) ⟨hs, rfl, rfl, rfl⟩
     intro v _ hv ⟨s, dc⟩ hP
     apply forIn_array_inv (P := P) hP
@@ -5486,61 +6100,7 @@ theorem postClashPass_sound (c : CoreTBox p) (i : Interpretation Datatypes.datat
       simp only [cond, asymIds, sup] at hcondf
       simp only [hcondf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
       exact ⟨hs1, hrep1, hout1, hll1⟩
-  · intro ⟨s1, dc1⟩ hP1
-    refine id_bind_inv P Q ?_ ?_
-    · -- Loop 2: per-node DataCSP clashes
-      apply forIn_range_inv (P := P) hP1
-      intro v _ hv ⟨s, dc⟩ ⟨hsS, hrepS, houtS, hllS⟩
-      by_cases hemp : (nodeData c.table s v).isEmpty = true
-      · simp only [hemp, ↓reduceIte, Id.run_pure]
-        exact ⟨hsS, hrepS, houtS, hllS⟩
-      · have hempf : (nodeData c.table s v).isEmpty = false := Bool.eq_false_iff.mpr hemp
-        simp only [hempf, Bool.false_eq_true, ↓reduceIte]
-        let csp := SROIQD.Termination.mkSubjectsDataCSP p [(0, nodeData c.table s v)] []
-        by_cases hbad : (csp.isSROIQD && (SROIQD.Termination.solveDataCSP csp).isNone) = true
-        · simp only [csp] at hbad
-          simp only [hbad, ↓reduceIte, Id.run_pure]
-          obtain ⟨hcsp, hnoneB⟩ := Bool.and_eq_true_iff.mp hbad
-          have hnone : SROIQD.Termination.solveDataCSP csp = none :=
-            Option.isNone_iff_eq_none.mp hnoneB
-          have hvS : v < s.rep.size := hrepS ▸ hP1.2.1 ▸ hv
-          have hunsat : ∀ x, ¬ nodePremise c i s.rep scopeOf v x := by
-            intro x hx
-            have hreal : csp.Realizes i (fun _ => x) := by
-              refine SROIQD.Termination.mkSubjectsDataCSP_realizes_of_models hm ?_
-                (fun _ h => by simp at h)
-              intro sl hsl cpt hcpt
-              simp only [List.mem_singleton] at hsl
-              subst hsl
-              unfold nodeData at hcpt
-              obtain ⟨j, hj, hfilt⟩ := List.mem_filterMap.mp hcpt
-              cases hcj : c.table.concepts[j]? with
-              | none => simp [hcj] at hfilt
-              | some cj =>
-                rw [hcj] at hfilt
-                have heq : cj = cpt := by
-                  simp only [Option.filter] at hfilt
-                  split at hfilt <;> simp at hfilt
-                  exact hfilt
-                subst heq
-                have hjHold := hsS.labelListSound hvS hj x hx
-                rw [c.concept_eq_of_getElem? hcj] at hjHold
-                exact hjHold
-            exact SROIQD.Termination.solveDataCSP_none_unsat hcsp hnone hreal
-          exact ⟨setClashed_sound c i spec hsS hunsat, hrepS, houtS, hllS⟩
-        · have hbadf : (csp.isSROIQD && (SROIQD.Termination.solveDataCSP csp).isNone) = false :=
-            Bool.eq_false_iff.mpr hbad
-          simp only [csp] at hbadf
-          simp only [hbadf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-          exact ⟨hsS, hrepS, houtS, hllS⟩
-    · intro ⟨s2, dc2⟩ ⟨hs2, _, _, _⟩
-      cases dc2 with
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-        exact hs2
-      | true =>
-        simp only [↓reduceIte, Id.run_pure]
-        exact (closeClashes_sound c i hm spec hs2).1
+  · exact hAfter1 (st, false) ⟨hs, rfl, rfl, rfl⟩
 
 /-! ### 7. Headline V3a soundness theorems -/
 
@@ -5570,14 +6130,10 @@ theorem saturateWithPaths_sound (c : CoreTBox p) (i : Interpretation Datatypes.d
       | some v =>
         simp only [Id.run_pure]
         obtain ⟨hvlt, hvrep, hvsc⟩ := hsS.nodeOfSound sl.1 v hns
-        refine { hsS with queueSound := ?_ }
-        intro vj hvj
-        simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hvj
-        rcases hvj with h0 | rfl
-        · exact hsS.queueSound vj h0
-        · refine ⟨hvlt, fun x hx => ?_⟩
-          have h1 : holds i x (c.concept sl.1) := by simpa [nodePremise, hvrep] using hx.1
-          exact hextra sl hsl x h1
+        exact { hsS with queueSound := (workQueue_push_sound
+            (P := fun u k => u < s.rep.size ∧ ∀ x, nodePremise c i s.rep sc0 u x → holds i x (c.concept k))
+            hsS.queueSound.1 hsS.queueSound.2
+            ⟨hvlt, fun x hx => hextra sl hsl x (by simpa [nodePremise, hvrep] using hx.1)⟩) }
     · intro st1 hs1
       simp only [Id.run_pure]
       have hw : WorkSound c i spec { st := st1, qi := 0, pi := 0, forward := {}, clashDirty := true } :=
@@ -5587,7 +6143,7 @@ theorem saturateWithPaths_sound (c : CoreTBox p) (i : Interpretation Datatypes.d
       have hsPost := postClashPass_sound c i hm spec hsLoop
       exact ⟨scLoop, { hsPost with
         disjWatchSound := fun _ _ _ h => by simp at h
-        queueSound := fun _ h => by simp at h
+        queueSound := ⟨rfl, fun _ h => by cases h⟩
         pathFactsSound := fun _ _ _ h => by simp at h
         pathQueueSound := fun _ h => by simp at h
       }⟩

@@ -120,7 +120,23 @@ Each milestone replaces the old component only after the four gates pass (`lake 
       - `uberon-base.owl` (17,143 classes): **2,169 / 2,169** non-critical exact vs Konclude, `lean_verified: true`, saturation **2.17 s → 1.63–2.07 s**, certify **388 ms → 46 ms** (8.4× faster), total **3.61 s → 2.52–3.24 s**.
       - OBO controls (`--saturation-report` + Konclude parity, all `lean_verified: true`, 0 mismatches): ZFA 3,293/3,293 (sat 31 ms, cert 24 ms), CL 5,633/5,633 (sat 292 ms, cert 183 ms), DOID 15,660/15,660 (sat 542 ms, cert 328 ms), GO 51,986/51,986 (sat 549 ms, cert 236 ms). End-to-end `--summary-only --classify` stays `CLASSIFIED` with `lean_verified: true` on ZFA (0.29 s), CL (0.96 s), DOID (3.35 s), GO (2.52 s).
       - ORE chain ontologies (all `lean_verified: true`, 0 mismatches vs Konclude): `ore_ont_2012.ofn` (38/38), `ore_ont_14325.ofn` (136/136), `ore_ont_10285.ofn` (101/101), `ore_ont_6234.ofn` (3,127/3,127 in 652 ms), `ore_ont_2848.ofn` (2,827/2,827 in 791 ms), `ore_ont_7195.ofn` (2,878/2,878 in 225 ms).
-  - **V4.3 not started: dense saturation data layout.** Decide after V4.2 measurements. The V3 proofs depend on the current `State`; prefer a refinement proof (new layout equivalent to the old) over rewriting them, and report the proof impact before starting.
+  - **V4.3 complete (2026-12-02): dense saturation data layout and RC/allocation elimination.**
+    - *Implementation & proof impact.*
+      - `Saturation/RoleAuto.lean`: replaced quadratic duplicate-pair checks in `checkAutoWf` with a local `HashSet` above degree 16 (`checkAutoWf_sound` reproved).
+      - `Saturation/Graph.lean`: eliminated the $O(N^2)$ `State.replaceEdges` filtering of `st.inn` in `satStepIdle` via batched per-target `State.applyInnBatch`; replaced internal `HashMap`/`HashSet` tables (`State.nominalWatch`, `State.disjWatch`, `State.pathFacts`, `PathConsequences.seeds`, `Relevance.witnessedFillers`, `Relevance.conjTold`, `SatConfig.selfLabels`, `SatConfig.witnessed`) with dense integer-indexed `Array`s; replaced `State.queue : Array (Nat × Nat)` with an unboxed SoA `WorkQueue`; eliminated 16-field `State` RC churn and per-pop `SatWork`/`Prod` heap allocations via `@[noinline]` single-field `State` mutators, flat in-place `StepAcc` threaded through `satLoopGo`/`satStepTriggers`/`satStepNode`, and borrowed `st.labels[v]` checks; added fast paths in `State.scopeFor`, `State.closeClashes`, `postClashPass`, and `statusWithPaths` (flat `StatusAcc` replacing 7-deep nested `Prod` unpack/repack plus empty-feature loop guards).
+      - *Proof impact:* `State.labels : Array (Std.HashSet Nat)` and `State.out`/`State.inn` signatures stayed intact, so **zero** downstream proof edits were needed in `SaturationCompleteness.lean`, `V5LocalModel.lean`, `V5Refute.lean`, `V5Classifier.lean`, or `Search.lean` — only `SaturationSoundness.lean` and `RoleAuto.lean` were updated. All four gates pass (`lake build`, `SabrinaTests`/`LogicTests`, `scripts/verify_axioms.py` under strictly standard axioms, W3C 42/42).
+    - *Verified measurements (`--saturation-report`, identical `non_critical` counts, all `lean_verified: true`):*
+
+      | Ontology | Baseline `ms_saturate` / `ms_total` | V4.3 `ms_saturate` / `ms_total` | `ms_saturate` speedup | `non_critical` |
+      |---|---:|---:|---:|---:|
+      | `ore_ont_7409.ofn` | 12,140 / 14,913 ms | **3,998 / 6,772 ms** | **3.04×** | 30,447 |
+      | `uberon-base.owl` | 1,596 / 2,457 ms | **651 / 1,517 ms** | **2.45×** | 2,169 |
+      | `go-basic.owl` | 422 / 1,949 ms | **166 / 1,685 ms** | **2.54×** | 51,986 |
+      | `doid-base.owl` | 405 / 1,058 ms | **151 / 767 ms** | **2.68×** | 15,660 |
+      | `cl-base.owl` | 230 / 576 ms | **90 / 430 ms** | **2.56×** | 5,633 |
+      | `zfa.owl` | 32 / 186 ms | **13 / 163 ms** | **2.46×** | 3,293 |
+
+      End-to-end `--summary-only --workers 16 --classify` stays `CLASSIFIED` with `lean_verified: true` on `uberon-base.owl`, `ore_ont_7409.ofn`, `ore_ont_10019.ofn`, `go-basic.owl`, `doid-base.owl`, `cl-base.owl`, and `zfa.owl`.
 - **Track P. Streaming RDF/XML parser (parallel with V4).** Rebuild RDF/XML loading to stream directly into the OWL 2 `Ontology` structure without materializing and re-mapping a full intermediate RDF graph (with optional parallel chunking), targeting parity with Konclude's RDF/XML parse speed (currently 2.4–3.4× slower and > Konclude's full classification time on Uberon/GO/DOID). Keep `OWL2/IO/RDF/{Graph,OWLMapping}.lean` intact for the audited round-trip correspondence proofs (`owl2_rdf_mapping_roundtrip_correspondence`, `owl2_rdf_swrl_roundtrip`); validate the streaming fast path against W3C 42/42 and Konclude comparisons.
   - **Landed and merged (2026-12, branch `track-p-streaming-rdfxml`, commit `1262a32`).** `OWL2/IO/RDF/StreamingXML.lean` (byte-level streaming RDF/XML parser) feeds the CLI; `OWL2/IO/RDF/{Graph,OWLMapping}.lean` and their round-trip proofs are untouched. Parse time: CL 1,841 → 227 ms, DOID 3,102 → 371 ms, Uberon 8,672 → 633 ms, GO 14,765 → 1,127 ms, i.e. 3.2–5.0× faster than Konclude's parser. Differential suite (`WorkspaceCLI/DiffRDFXML.lean`, `StreamingRDFXMLTests.lean`): 12/12 modern RDF/XML ontologies give the same multiset of declarations, axioms, rules and annotations as the existing parser; saturation reports have identical content (row order may differ); W3C 42/42.
 - **V5. Tableau for critical classes only.**
@@ -141,7 +157,7 @@ Each milestone replaces the old component only after the four gates pass (`lake 
       | ZFA / CL / DOID / GO | 0.22 / 0.66 / 1.56 / 1.94 s | unchanged |
 
       Tests: `SabrinaTests/V5Tests.lean` (satisfiable and unsatisfiable critical classes, nominal override, cardinality, unabsorbed unsupported TBox antecedents `(≤1 r.B ⊓ N) ⊑ G` / `≤1 r.B ⊑ G` / `(∀r.B ⊓ N) ⊑ G`, 1-vs-4 worker invariance).
-    - **Open items.** The broad ORE 2015 comparison is not run yet; `benchmarks/sabrina-vs-reasoners/run_ore_v5_bench.py` produces the classified/verified counts and per-ontology time ratio, so the 1.5x claim is not made until it is. V4.3 (`State.replaceEdges`) was not needed for these results.
+    - **Open items.** The broad ORE 2015 comparison is not run yet; `benchmarks/sabrina-vs-reasoners/run_ore_v5_bench.py` produces the classified/verified counts and per-ontology time ratio, so the 1.5x claim is not made until it is.
 - **V6. Retire v1 layers.** Delete `OWL2/Legacy`, repair, grafting, per-module pools and the v1 group pipeline once V2–V5 cover their inputs with equal outputs; update documentation and benchmarks. Acceptance: gates green, comparisons unchanged, smaller code base.
 
 **Later tracks (unchanged in intent).**
