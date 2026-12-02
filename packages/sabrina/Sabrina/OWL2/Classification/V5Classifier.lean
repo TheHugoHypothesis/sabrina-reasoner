@@ -80,13 +80,19 @@ private def collectMaxDuals : Concept → List Concept
   | .some _ b | .all _ b | .min _ _ b => collectMaxDuals b
   | _ => []
 
-/-- Collect duals of non-positive conjuncts in TBox antecedents so `ConjRefuted.dualPresent`
-    can refute `.max`/`.min ≥ 2`/`.all`/negated antecedents without forcing their RHS. -/
+/-- True if a TBox antecedent contains a conjunct outside the positive Horn fragment
+    (so it lands in `unsupTBox` and may be refuted via `ConjRefuted.dualPresent`). -/
+private def hasUnsupConjunct : Concept → Bool
+  | .conj a b => hasUnsupConjunct a || hasUnsupConjunct b
+  | .max _ _ _ | .min (_ + 2) _ _ | .min 0 _ _ | .all _ _
+  | .lit _ false | .self _ false | .nom _ false => true
+  | _ => false
+
+/-- Collect duals of all top-level conjuncts in an unsupported TBox antecedent so
+    `ConjRefuted.dualPresent` can refute any conjunct (`.some`, `.max`, `.all`, `.lit`, etc.). -/
 private def collectUnsupAnteDuals : Concept → List Concept
   | .conj a b => collectUnsupAnteDuals a ++ collectUnsupAnteDuals b
-  | c@(.max _ _ _) | c@(.min (_ + 2) _ _) | c@(.min 0 _ _) | c@(.all _ _)
-  | c@(.lit _ false) | c@(.self _ false) | c@(.nom _ false) => c.dual :: collectMaxDuals c.dual
-  | _ => []
+  | c => c.dual :: collectMaxDuals c.dual
 
 private def v5CoreSeeds (p : Problem) (namedClasses : List IRI) (abox : ABoxSeeds) :
     List Concept :=
@@ -95,7 +101,8 @@ private def v5CoreSeeds (p : Problem) (namedClasses : List IRI) (abox : ABoxSeed
   namedClasses.map (fun a => .lit a false) ++
   abox.concepts ++
   p.tbox.flatMap (fun q =>
-    collectMaxDuals q.sub ++ collectMaxDuals q.sup ++ collectUnsupAnteDuals q.sub)
+    collectMaxDuals q.sub ++ collectMaxDuals q.sup ++
+    if hasUnsupConjunct q.sub then collectUnsupAnteDuals q.sub else [])
 
 private def v5BuildSigSet (namedClasses : List IRI) : Std.HashSet IRI :=
   namedClasses.foldl (fun s c => s.insert c) {}
@@ -134,9 +141,29 @@ private def v5ClassStatusAt (c : CoreTBox p) (res : Result) (a : IRI) :
         some (idx, v, res.state.clashed.getD v false, res.critical.getD v false)
       else none
 
+private def v5ClassStatusAtBase (c : CoreTBox p) (res : Result)
+    (stBase : State) (critBase : Array Bool) (a : IRI) :
+    Option (Nat × Nat × Bool × Bool) :=
+  match c.table.lookup (.lit a true) with
+  | none => none
+  | some idx =>
+    match res.state.nodeOf[idx]? with
+    | none => none
+    | some v =>
+      if v < res.state.rep.size then
+        let cl := res.state.clashed.getD v false
+        let cr := res.critical.getD v false ||
+          !(decide (v < stBase.rep.size) && !critBase.getD v false &&
+            !stBase.clashed.getD v false && stBase.rep.getD v 0 == idx)
+        some (idx, v, cl, cr)
+      else none
+
+private def v5HasActiveNodeState (st : State) (crit : Array Bool) : Bool :=
+  (List.range st.rep.size).any fun v =>
+    !st.clashed.getD v false && !crit.getD v false
+
 private def v5HasActiveNode (res : Result) : Bool :=
-  (List.range res.state.rep.size).any fun v =>
-    !res.state.clashed.getD v false && !res.critical.getD v false
+  v5HasActiveNodeState res.state res.critical
 
 private def v5BuildHierarchy (namedClasses : List IRI)
     (isUnsat : IRI → Bool) (subsOf : IRI → Array IRI) : ClassHierarchy :=
@@ -213,10 +240,12 @@ private def V5ClassCert.isUnsat : V5ClassCert → Bool
   | .clashedSat | .critUnsat _ _ => true
   | .nonCritSat _ _ | .critSat _ _ _ _ _ => false
 
-/-- Check a single `V5ClassCert` for class `a` against the certified saturation context,
-    pre-verified `sharedModels` (checked once per ontology against `(res.state, res.critical, ctx)`),
-    and per-class SAT context `(stSat, critSat, ctxSat)`. -/
+/-- Check a single `V5ClassCert` for class `a` against the certified saturation context
+    `(stBase, critBase)` (for SAT models / non-critical completeness), original `res` (for
+    clashed / subsumers / UNSAT refutations), pre-verified `sharedModels`, and per-class SAT
+    context `(stSat, critSat, ctxSat)`. -/
 private def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (stBase : State) (critBase : Array Bool)
     (sharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (sig : Std.HashSet IRI) (a : IRI) : V5ClassCert → Bool
@@ -225,7 +254,7 @@ private def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result
     | some (_, _, clashed, _) => clashed
     | none => false
   | .nonCritSat idx subs =>
-    match v5ClassStatusAt c res a with
+    match v5ClassStatusAtBase c res stBase critBase a with
     | some (idx', _, clashed, crit) =>
       idx == idx' && !clashed && !crit && subs == subsumers c res sig idx
     | none => false
@@ -297,10 +326,11 @@ private def buildSharedModelIndex (sharedModels : Array LocalGraph) :
     Harvests O(1) satisfiability and bulk non-subsumptions from `sharedModels` first, and
     only invokes per-class SAT/UNSAT tableau search on any leftover candidates. -/
 private def solveOneClassV5 (c : CoreTBox p) (res : Result)
+    (stBase : State) (critBase : Array Bool)
     (sharedModels : Array LocalGraph) (sharedIdx : Array (Std.HashMap Nat Nat))
     (sctxSat sctxUnsat : V5SearchCtx)
     (cache : V5SubGraphCache) (sig : Std.HashSet IRI) (a : IRI) : Option V5ClassCert := Id.run do
-  match v5ClassStatusAt c res a with
+  match v5ClassStatusAtBase c res stBase critBase a with
   | some (_, _, true, _) =>
     return some .clashedSat
   | some (idx, _, false, false) =>
@@ -361,24 +391,25 @@ private def solveOneClassV5 (c : CoreTBox p) (res : Result)
 /-- Worker wrapper: solve class `a` and immediately check its certificate via `verifyClassCert`
     so verification runs in parallel across all workers with zero main-thread re-checking. -/
 private def v5SolveAndVerify (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (stBase : State) (critBase : Array Bool)
     (sharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (sig : Std.HashSet IRI) (solveFn : IRI → Option V5ClassCert)
     (a : IRI) : Option V5ClassCert :=
   match solveFn a with
   | some cert =>
-    if verifyClassCert core ix res sharedModels stSat critSat ctxSat sig a cert then some cert else none
+    if verifyClassCert core ix res stBase critBase sharedModels stSat critSat ctxSat sig a cert then some cert else none
   | none => none
 
 /-- Check that every class has a verified certificate, check consistency, and build the
     deterministic `ClassHierarchy` from `certsList`. -/
-private def v5Finalize (res : Result) (namedClasses : List IRI)
+private def v5Finalize (stBase : State) (critBase : Array Bool) (namedClasses : List IRI)
     (certsList : List (IRI × Option V5ClassCert)) : Option ClassHierarchy :=
   let allOk := certsList.all fun ac => ac.2.isSome
   if !allOk then none
   else
     let consistentOk :=
-      v5HasActiveNode res ||
+      v5HasActiveNodeState stBase critBase ||
       certsList.any fun ac =>
         match ac.2 with
         | some (.critSat _ _ _ _ _) => true
@@ -400,9 +431,121 @@ private def v5Finalize (res : Result) (namedClasses : List IRI)
         | none => #[]
       some (v5BuildHierarchy namedClasses isUnsat subsOf)
 
+/-- Run the V5 shared-model + parallel per-class tableau pipeline against a certified base
+    saturation state `(stBase, critBase, ctxBase)`. -/
+private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
+    (numWorkers : Nat) (namedClasses : List IRI) (sig : Std.HashSet IRI) :
+    Option ClassHierarchy :=
+  let sctxBase := buildV5SearchCtx core ix stBase critBase ctxBase
+  let sctxUnsat := buildV5SearchCtx core ix res.state res.critical
+    (buildLocalCertCtx core ix res.state res.critical)
+  -- Build & certify up to 4 shared multi-root completion graphs in parallel!
+  let sharedRaw : List (Option LocalGraph) :=
+    v5MapParallel numWorkers (fun seed =>
+      match buildSharedLocalModel core sctxBase seed with
+      | some g => if checkLocalModel core ix stBase critBase ctxBase g then some g else none
+      | none => none) [0, 1, 2, 3]
+  let sharedModels : Array LocalGraph :=
+    (sharedRaw.filterMap id).toArray
+  let sharedIdx := buildSharedModelIndex sharedModels
+  -- Optionally stack `sharedModels[0]` onto `(stBase, critBase)` so any
+  -- leftover Phase 1 / Phase 2 queries can graft onto all resolved critical nodes in O(1)!
+  let stacked? : Option (State × Array Bool × LocalCertCtx) :=
+    match sharedModels[0]? with
+    | some gBase =>
+      if gBase.rep.size ≥ 64 then
+        let (st1, crit1) := graftStateWithNodeOf stBase critBase gBase
+        let ctx1 := buildLocalCertCtx core ix st1 crit1
+        if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1)
+        else none
+      else none
+    | none => none
+  match stacked? with
+  | some (stSat, critSat, ctxSat) =>
+    let sctxSat := buildV5SearchCtx core ix stSat critSat ctxSat
+      (some stBase.rep.size) (some stBase.nodeOf)
+    let cache : V5SubGraphCache := {}
+    let certsList : List (IRI × Option V5ClassCert) :=
+      v5MapParallel numWorkers
+        (fun a => (a, v5SolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig
+          (solveOneClassV5 core res stBase critBase sharedModels sharedIdx sctxSat sctxUnsat cache sig) a))
+        namedClasses
+    v5Finalize stBase critBase namedClasses certsList
+  | none =>
+    let cache := if sharedModels.isEmpty then warmV5Cache core sctxBase else {}
+    let certsList : List (IRI × Option V5ClassCert) :=
+      v5MapParallel numWorkers
+        (fun a => (a, v5SolveAndVerify core ix res stBase critBase sharedModels stBase critBase ctxBase sig
+          (solveOneClassV5 core res stBase critBase sharedModels sharedIdx sctxBase sctxUnsat cache sig) a))
+        namedClasses
+    v5Finalize stBase critBase namedClasses certsList
+
+/-- Attempt to refute a critical named individual via `proveUnsatV5`, producing a kernel-checkable
+    inconsistency certificate `(iri, jInd, pf)`. -/
+private def v5TryABoxRefute (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (abox : ABoxSeeds) : Option (IRI × Nat × IntRefute) := Id.run do
+  let ctx0 := buildLocalCertCtx core ix res.state res.critical
+  let sctx0 := buildV5SearchCtx core ix res.state res.critical ctx0
+  let mut tried := 0
+  for ind in abox.individuals do
+    if tried ≥ 8 then break
+    if let .named iri := ind then
+      if let some jInd := core.table.lookup (.nom (.named iri) true) then
+        let isCrit := match res.state.nodeOf[jInd]? with
+          | some v => res.critical.getD v false
+          | none => true
+        if isCrit then
+          tried := tried + 1
+          if let some pf := proveUnsatV5 core sctx0 #[jInd] 400 then
+            if checkIntRefuteRoot core ix res.state #[jInd] pf then
+              return some (iri, jInd, pf)
+  return none
+
+/-- Try to build a certified base `(st1, crit1, ctx1)` covering critical ABox individuals by
+    stacking a critical-nominal shared local model onto `(res.state, res.critical)`. -/
+private def v5ResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (abox : ABoxSeeds) (numWorkers : Nat) (namedClasses : List IRI) (sig : Std.HashSet IRI) :
+    Option ClassHierarchy :=
+  let aboxBase? : Option (State × Array Bool × LocalCertCtx) :=
+    if res.state.labels.size == res.state.rep.size &&
+       res.state.labelList.size == res.state.rep.size then
+      let ctx0 := buildLocalCertCtx core ix res.state res.critical
+      let sctx0 := buildV5SearchCtx core ix res.state res.critical ctx0
+      let cands := v5MapParallel numWorkers (fun seed =>
+        match buildSharedLocalModel core sctx0 seed true with
+        | some gABox =>
+          let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
+          let ctx1 := buildLocalCertCtx core ix st1 crit1
+          if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1)
+          else none
+        | none => none) [0, 1, 2, 3]
+      cands.findSome? id
+    else none
+  match aboxBase? with
+  | some (st1, crit1, ctx1) =>
+    v5SolveWithBase core ix res st1 crit1 ctx1 numWorkers namedClasses sig
+  | none =>
+    match v5TryABoxRefute core ix res abox with
+    | some (iri, jInd, pf) =>
+      if core.table.lookup (.nom (.named iri) true) == some jInd &&
+         checkIntRefuteRoot core ix res.state #[jInd] pf then
+        some {
+          consistent := false
+          classes := namedClasses
+          unsatisfiable := namedClasses
+          subsumptions := []
+          equivalences := []
+          directParents := []
+        }
+      else none
+    | none => none
+
 /-- Certified parallel V5 classifier (`classifyV5`):
     - Returns `some h` with kernel-checked soundness & completeness (`classifyV5_sound_complete`)
       when every class in `namedClasses` is settled via saturation + V5 local models / UNSAT proofs.
+    - Handles critical ABox individuals by stacking a certified ABox local model (or certifying
+      ABox inconsistency via `checkIntRefuteRoot`).
     - Returns `none` cleanly if any class or consistency check cannot be certified (caller falls back). -/
 def classifyV5 (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8) :
     Option ClassHierarchy :=
@@ -430,6 +573,7 @@ def classifyV5 (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8) 
           none
         else
           let sig := v5BuildSigSet namedClasses
+          let ix := core.index
           -- Fast path: if all classes are already clashed or non-critical in saturation,
           -- certify `SatClosed` directly without building `LocalCertCtx` / `V5SearchCtx`!
           let allSatDecided := namedClasses.all fun a =>
@@ -437,8 +581,7 @@ def classifyV5 (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8) 
             | some (_, _, clashed, crit) => clashed || !crit
             | none => false
           if allSatDecided then
-            if !certifySatClosed core res.state res.critical || !v5HasActiveNode res then none
-            else
+            if certifySatClosed core res.state res.critical && v5HasActiveNode res then
               let isUnsat := fun a =>
                 match v5ClassStatusAt core res a with
                 | some (_, _, clashed, _) => clashed
@@ -448,60 +591,21 @@ def classifyV5 (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8) 
                 | some (idx, _, _, _) => subsumers core res sig idx
                 | none => #[]
               some (v5BuildHierarchy namedClasses isUnsat subsOf)
-          else
-            let ix := core.index
-            let ctx := buildLocalCertCtx core ix res.state res.critical
-            if !certLocalCertCtx core ix res.state res.critical ctx then
-              none
             else
-              let sctx := buildV5SearchCtx core ix res.state res.critical ctx
-              -- Build & certify up to 4 shared multi-root completion graphs in parallel!
-              let sharedRaw : List (Option LocalGraph) :=
-                v5MapParallel numWorkers (fun seed =>
-                  match buildSharedLocalModel core sctx seed with
-                  | some g => if checkLocalModel core ix res.state res.critical ctx g then some g else none
-                  | none => none) [0, 1, 2, 3]
-              let sharedModels : Array LocalGraph :=
-                (sharedRaw.filterMap id).toArray
-              let sharedIdx := buildSharedModelIndex sharedModels
-              -- Optionally stack `sharedModels[0]` onto `(res.state, res.critical)` so any
-              -- leftover Phase 1 / Phase 2 queries can graft onto all resolved critical nodes in O(1)!
-              let stacked? : Option (State × Array Bool × LocalCertCtx) :=
-                match sharedModels[0]? with
-                | some gBase =>
-                  if gBase.rep.size ≥ 64 then
-                    let (st1, crit1) := graftStateWithNodeOf res.state res.critical gBase
-                    let ctx1 := buildLocalCertCtx core ix st1 crit1
-                    if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1)
-                    else none
-                  else none
-                | none => none
-              match stacked? with
-              | some (stSat, critSat, ctxSat) =>
-                let sctxSat := buildV5SearchCtx core ix stSat critSat ctxSat
-                  (some res.state.rep.size) (some res.state.nodeOf)
-                let cache : V5SubGraphCache := {}
-                let certsList : List (IRI × Option V5ClassCert) :=
-                  v5MapParallel numWorkers
-                    (fun a => (a, v5SolveAndVerify core ix res sharedModels stSat critSat ctxSat sig
-                      (solveOneClassV5 core res sharedModels sharedIdx sctxSat sctx cache sig) a))
-                    namedClasses
-                v5Finalize res namedClasses certsList
-              | none =>
-                let cache := if sharedModels.isEmpty then warmV5Cache core sctx else {}
-                let certsList : List (IRI × Option V5ClassCert) :=
-                  v5MapParallel numWorkers
-                    (fun a => (a, v5SolveAndVerify core ix res sharedModels res.state res.critical ctx sig
-                      (solveOneClassV5 core res sharedModels sharedIdx sctx sctx cache sig) a))
-                    namedClasses
-                v5Finalize res namedClasses certsList
+              v5ResolveCritABox core ix res abox numWorkers namedClasses sig
+          else
+            let ctx := buildLocalCertCtx core ix res.state res.critical
+            if certLocalCertCtx core ix res.state res.critical ctx then
+              v5SolveWithBase core ix res res.state res.critical ctx numWorkers namedClasses sig
+            else
+              v5ResolveCritABox core ix res abox numWorkers namedClasses sig
 
 /-! ### 3. Worker-Count Invariance (`classifyV5_workers_eq`) -/
 
 /-- `classifyV5` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyV5_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat) :
     classifyV5 o namedClasses numWorkers = classifyV5 o namedClasses 1 := by
-  unfold classifyV5
+  unfold classifyV5 v5ResolveCritABox v5SolveWithBase
   simp only [v5MapParallel_eq]
 
 /-! ### 4. End-to-End Soundness & Completeness (`classifyV5_sound_complete`) -/
@@ -680,7 +784,7 @@ private theorem certLocalCertCtx_satClosed {c : CoreTBox p} {st : State} {crit :
     {ctx : LocalCertCtx} (h : certLocalCertCtx c c.index st crit ctx = true) :
     certifySatClosed c st crit = true := by
   unfold certLocalCertCtx at h; dsimp only at h; simp only [Bool.and_eq_true] at h
-  exact h.1.1.1.1.1.1.1.1.1.1.1.1.1
+  exact h.1.1.1.1.1.1.1.1.1.1.1.1.1.1
 
 private theorem array_all_sound' {α : Type} {a : Array α} {f : α → Bool}
     (h : a.all f = true) : ∀ x ∈ a.toList, f x = true := by
@@ -796,21 +900,129 @@ private theorem certMap_lookup_of_allOk (namedClasses : List IRI)
   intro a ha
   exact (hstep namedClasses {} (fun _ _ h => by simp at h) hxs).2 a (.inl ha)
 
+private theorem v5CheckIntRefute_ind_unsat {p : Problem} (c : CoreTBox p) (classes : List IRI)
+    {iri : IRI} {jInd : Nat} {pf : IntRefute}
+    (hlk : c.table.lookup (.nom (.named iri) true) = some jInd)
+    (hchk : checkIntRefuteRoot c c.index (runWithABox c classes (aboxSeeds p)).2.1.state #[jInd] pf = true) :
+    ¬ ∃ i : Interpretation datatypeMap, p.Models i := by
+  rintro ⟨i, hm⟩
+  refine checkIntRefute_sound c i hm (runWithABox_satFactsSound c classes i hm) hchk (i.individuals (.named iri)) ?_
+  intro k hk
+  have hk' : k = jInd := by simpa using hk
+  subst hk'
+  rw [c.concept_eq_of_getElem? (Table.lookup_spec hlk)]
+  rfl
+
+private theorem v5Subsumers_mem_of_label {p : Problem} (c : CoreTBox p) {res : Result}
+    {stBase : State} {critBase : Array Bool}
+    (hcl : SatClosed c stBase critBase) {signature : Std.HashSet IRI}
+    {idx v j : Nat} {b : IRI}
+    (hno : res.state.nodeOf[idx]? = some v) (hv : ActiveNode stBase critBase v)
+    (hllEq : stBase.labelList.getD v #[] = res.state.labelList.getD v #[])
+    (hj : j ∈ stBase.labels.getD v {}) (hcj : c.concept j = .lit b true)
+    (hsig : b ∈ signature) :
+    b ∈ (subsumers c res signature idx).toList := by
+  unfold subsumers
+  rw [hno]; dsimp only
+  have hjLL : j ∈ (res.state.labelList.getD v #[]).toList := by
+    rw [← hllEq]; exact (hcl.labelListIff v hv j).mpr hj
+  have hjlt : j < c.table.concepts.size := hcl.labelInBounds v hv j hj
+  have hjN : j < c.table.nodes.size := c.wf.size ▸ hjlt
+  have hnd : c.table.nodes.getD j .top = .lit b true := by
+    have hok := c.wf.nodes j hjN
+    have hgetN : c.table.nodes[j]? = some (c.table.nodes.getD j .top) := by
+      simp [Array.getD_eq_getD_getElem?, hjN]
+    have hgetC : c.table.concepts[j]? = some (c.concept j) := by
+      simp [CoreTBox.concept, Array.getD_eq_getD_getElem?, hjlt]
+    unfold Table.NodeOK at hok
+    rw [hgetN, hgetC, hcj] at hok
+    cases hndJ : c.table.nodes.getD j .top with
+    | lit a pos =>
+      rw [hndJ] at hok; cases hok; rfl
+    | atom a =>
+      rw [hndJ] at hok
+      have hav := hcl.atomValid v hv j hj a hndJ
+      rw [← hok] at hav
+      exact absurd hav id
+    | top | bottom | conj _ _ | disj _ _ | some _ _ | all _ _ | min _ _ _ | max _ _ _ =>
+      rw [hndJ] at hok; simp_all
+  have hstep : ∀ (l : List Nat) (out : Array IRI),
+      (b ∈ out.toList ∨ j ∈ l) →
+      b ∈ (ForIn.forIn (m := Id) l out fun k __s =>
+        match c.table.nodes.getD k .top with
+        | .lit a true =>
+          if signature.contains a = true then pure (ForInStep.yield (__s.push a))
+          else pure (ForInStep.yield __s)
+        | _ => pure (ForInStep.yield __s)).run.toList := by
+    intro l
+    induction l with
+    | nil =>
+      intro out hor
+      rcases hor with h0 | h1
+      · exact h0
+      · simp at h1
+    | cons k rest ih =>
+      intro out hor
+      have hbody : (ForIn.forIn (m := Id) (k :: rest) out fun k __s =>
+          match c.table.nodes.getD k .top with
+          | .lit a true =>
+            if signature.contains a = true then pure (ForInStep.yield (__s.push a))
+            else pure (ForInStep.yield __s)
+          | _ => pure (ForInStep.yield __s)).run =
+          (ForIn.forIn (m := Id) rest
+            (match c.table.nodes.getD k .top with
+             | .lit a true => if signature.contains a = true then out.push a else out
+             | _ => out) fun k __s =>
+          match c.table.nodes.getD k .top with
+          | .lit a true =>
+            if signature.contains a = true then pure (ForInStep.yield (__s.push a))
+            else pure (ForInStep.yield __s)
+          | _ => pure (ForInStep.yield __s)).run := by
+        simp only [List.forIn_cons]
+        cases hnk : c.table.nodes.getD k .top with
+        | lit a pos =>
+          cases pos with
+          | false => rfl
+          | true => by_cases hc : signature.contains a = true <;> simp [hc]
+        | _ => rfl
+      rw [hbody]
+      apply ih
+      rcases hor with h0 | hmem
+      · left
+        cases hnk : c.table.nodes.getD k .top with
+        | lit a pos =>
+          cases pos with
+          | false => exact h0
+          | true =>
+            by_cases hc : signature.contains a = true
+            · simp [hc, Array.toList_push, h0]
+            · simp [hc, h0]
+        | _ => exact h0
+      · rcases List.mem_cons.mp hmem with rfl | hrest
+        · left
+          rw [hnd]
+          have hc : signature.contains b = true := Std.HashSet.contains_iff_mem.mpr hsig
+          simp [hc, Array.toList_push]
+        · exact .inr hrest
+  rw [← Array.forIn_toList]
+  exact hstep (res.state.labelList.getD v #[]).toList #[] (.inr hjLL)
+
 private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
-    (namedClasses : List IRI) (ctx : LocalCertCtx)
+    (namedClasses : List IRI)
+    (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     (sharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
-    (hctx : certLocalCertCtx core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1.state
-      (runWithABox core namedClasses (aboxSeeds p)).2.1.critical ctx = true)
+    (hctx : certLocalCertCtx core core.index stBase critBase ctxBase = true)
+    (hllLt : ∀ v < (runWithABox core namedClasses (aboxSeeds p)).2.1.state.rep.size,
+      stBase.labelList.getD v #[] = (runWithABox core namedClasses (aboxSeeds p)).2.1.state.labelList.getD v #[])
     (hsharedOk : ∀ g ∈ sharedModels.toList,
-      checkLocalModel core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1.state
-        (runWithABox core namedClasses (aboxSeeds p)).2.1.critical ctx g = true)
+      checkLocalModel core core.index stBase critBase ctxBase g = true)
     (hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true)
     {a : IRI} (_haMem : a ∈ namedClasses) {cert : V5ClassCert}
     (hvc : verifyClassCert core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1
-      sharedModels stSat critSat ctxSat (v5BuildSigSet namedClasses) a cert = true) :
+      stBase critBase sharedModels stSat critSat ctxSat (v5BuildSigSet namedClasses) a cert = true) :
     (cert.isUnsat = true ↔
       ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
     (cert.isUnsat = false →
@@ -821,9 +1033,10 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
           ∀ x, i.classes a x → i.classes b x)) := by
   let res := (runWithABox core namedClasses (aboxSeeds p)).2.1
   let sig := v5BuildSigSet namedClasses
-  have hcertClosed : certifySatClosed core res.state res.critical = true :=
+  have hcertClosed : certifySatClosed core stBase critBase = true :=
     certLocalCertCtx_satClosed hctx
   have hcoreP : CoreProblem core := certifyCoreProblem_sound core hcertCore
+  have hclBase : SatClosed core stBase critBase := certifySatClosed_sound core hcoreP hcertClosed
   have hlabelListOfCheck : ∀ {st' : State} {crit' : Array Bool} {ctx' : LocalCertCtx} {g : LocalGraph} {u : Nat},
       certLocalCertCtx core core.index st' crit' ctx' = true →
       checkLocalModel core core.index st' crit' ctx' g = true →
@@ -894,14 +1107,14 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
           · cases hcs
   | nonCritSat idx subs =>
     unfold verifyClassCert at hvc
-    cases hcs : v5ClassStatusAt core res a with
+    cases hcs : v5ClassStatusAtBase core res stBase critBase a with
     | none => rw [hcs] at hvc; cases hvc
     | some tup =>
       rcases tup with ⟨idx', v, cl, cr⟩
       rw [hcs] at hvc
       simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hvc
       obtain ⟨⟨⟨rfl, hclF⟩, hcrF⟩, rfl⟩ := hvc
-      unfold v5ClassStatusAt at hcs
+      unfold v5ClassStatusAtBase at hcs
       cases hlk : core.table.lookup (.lit a true) with
       | none => simp [hlk] at hcs
       | some idx0 =>
@@ -913,10 +1126,16 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
           split at hcs
           · rename_i hvlt
             simp only [Option.some.injEq, Prod.mk.injEq] at hcs
-            obtain ⟨rfl, rfl, rfl, rfl⟩ := hcs
-            have hact : ActiveNode res.state res.critical v0 := ⟨hvlt, hcrF, hclF⟩
-            have hsatA := certified_runWithABox_noncritical_sat core namedClasses
-              hcertCore hcertClosed hlk hno hact
+            obtain ⟨rfl, rfl, rfl, hcrDef⟩ := hcs
+            rw [← hcrDef] at hcrF
+            simp only [Bool.or_eq_false_iff, Bool.not_eq_false', Bool.and_eq_true,
+              decide_eq_true_eq, Bool.not_eq_true', beq_iff_eq] at hcrF
+            obtain ⟨_, ⟨⟨⟨hvBaseLt, hcrBaseF⟩, hclBaseF⟩, hrepBaseEq⟩⟩ := hcrF
+            have hact : ActiveNode stBase critBase v0 := ⟨hvBaseLt, hcrBaseF, hclBaseF⟩
+            obtain ⟨hmU, hholdsU, hcompU⟩ := unravel_root_sat_and_complete core hclBase hcoreP hact
+            rw [hrepBaseEq, core.concept_eq_of_getElem? (Table.lookup_spec hlk)] at hholdsU hcompU
+            have hsatA : ∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x :=
+              ⟨_, hmU, _, hholdsU⟩
             refine ⟨⟨(fun h => by cases h), (fun hunsat => by
               obtain ⟨i, hm, x, hx⟩ := hsatA; exact False.elim (hunsat i hm x hx))⟩,
               fun _ => ⟨hsatA, fun b => ?_⟩⟩
@@ -928,8 +1147,8 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
             · rintro ⟨hbMem, hent⟩
               obtain ⟨hbCore, _⟩ := hclsCore b hbMem
               have hsigB := (mem_v5BuildSigSet namedClasses b).mpr hbMem
-              exact (certified_runWithABox_noncritical_subsumers_iff core namedClasses sig
-                hcertCore hcertClosed hlk hno hact hbCore hsigB).mpr hent
+              obtain ⟨jB, hjB, hcjB⟩ := hcompU b hbCore hent
+              exact v5Subsumers_mem_of_label core hclBase hno hact (hllLt v0 hvlt) hjB hcjB hsigB
           · cases hcs
   | critUnsat idxA pf =>
     unfold verifyClassCert at hvc
@@ -1077,22 +1296,23 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
       · exact .inr hex
 
 private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Problem}
-    (core : CoreTBox p) (namedClasses : List IRI) (ctx : LocalCertCtx)
+    (core : CoreTBox p) (namedClasses : List IRI)
+    (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     (sharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (solveFn : IRI → Option V5ClassCert) {h : ClassHierarchy}
     (hnorm : normalizeWithDefs (absorbOntology o) = some (defs, p))
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
-    (hctx : certLocalCertCtx core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1.state
-      (runWithABox core namedClasses (aboxSeeds p)).2.1.critical ctx = true)
+    (hctx : certLocalCertCtx core core.index stBase critBase ctxBase = true)
+    (hllLt : ∀ v < (runWithABox core namedClasses (aboxSeeds p)).2.1.state.rep.size,
+      stBase.labelList.getD v #[] = (runWithABox core namedClasses (aboxSeeds p)).2.1.state.labelList.getD v #[])
     (hsharedOk : ∀ g ∈ sharedModels.toList,
-      checkLocalModel core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1.state
-        (runWithABox core namedClasses (aboxSeeds p)).2.1.critical ctx g = true)
+      checkLocalModel core core.index stBase critBase ctxBase g = true)
     (hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true)
-    (hfin : v5Finalize (runWithABox core namedClasses (aboxSeeds p)).2.1 namedClasses
+    (hfin : v5Finalize stBase critBase namedClasses
       (namedClasses.map fun a => (a, v5SolveAndVerify core core.index
-        (runWithABox core namedClasses (aboxSeeds p)).2.1 sharedModels stSat critSat ctxSat
+        (runWithABox core namedClasses (aboxSeeds p)).2.1 stBase critBase sharedModels stSat critSat ctxSat
         (v5BuildSigSet namedClasses) solveFn a)) = some h) :
     (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
     (h.consistent = true →
@@ -1103,8 +1323,8 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
         a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
   let res := (runWithABox core namedClasses (aboxSeeds p)).2.1
   let sig := v5BuildSigSet namedClasses
-  let vf := v5SolveAndVerify core core.index res sharedModels stSat critSat ctxSat sig solveFn
-  have hcertClosed : certifySatClosed core res.state res.critical = true :=
+  let vf := v5SolveAndVerify core core.index res stBase critBase sharedModels stSat critSat ctxSat sig solveFn
+  have hcertClosed : certifySatClosed core stBase critBase = true :=
     certLocalCertCtx_satClosed hctx
   unfold v5Finalize at hfin
   dsimp only at hfin
@@ -1119,7 +1339,7 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
     rw [hallSome, Bool.not_true, ite_eq_right (by decide)] at hfin
     have hallOk : ((namedClasses.map fun a => (a, vf a)).all fun ac =>
         match ac.2 with
-        | some cert => verifyClassCert core core.index res sharedModels stSat critSat ctxSat sig ac.1 cert
+        | some cert => verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig ac.1 cert
         | none => false) = true := by
       rw [List.all_eq_true]
       intro ac hac
@@ -1130,20 +1350,20 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
       | none => simp [hsol] at hsome
       | some cert =>
         simp only [hsol] at hsome ⊢
-        cases hvc : verifyClassCert core core.index res sharedModels stSat critSat ctxSat sig a cert with
+        cases hvc : verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert with
         | false => simp [hvc] at hsome
         | true => simp [hvc]
-    cases hcons : (v5HasActiveNode res ||
+    cases hcons : (v5HasActiveNodeState stBase critBase ||
         (namedClasses.map fun a => (a, vf a)).any fun ac =>
           match ac.2 with | some (.critSat _ _ _ _ _) => true | _ => false) with
     | false =>
-      change (if !(v5HasActiveNode res ||
+      change (if !(v5HasActiveNodeState stBase critBase ||
         List.any (namedClasses.map fun a => (a, vf a)) fun ac =>
           match ac.2 with | some (.critSat _ _ _ _ _) => true | _ => false)
         then none else _) = some h at hfin
       rw [hcons] at hfin; simp at hfin
     | true =>
-      change (if !(v5HasActiveNode res ||
+      change (if !(v5HasActiveNodeState stBase critBase ||
         List.any (namedClasses.map fun a => (a, vf a)) fun ac =>
           match ac.2 with | some (.critSat _ _ _ _ _) => true | _ => false)
         then none else _) = some h at hfin
@@ -1151,16 +1371,18 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
       injection hfin with hfinEq
       subst hfinEq
       have hmapSpec := certMap_lookup_of_allOk namedClasses vf
-        (fun a cert => verifyClassCert core core.index res sharedModels stSat critSat ctxSat sig a cert) hallOk
+        (fun a cert => verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert) hallOk
       have hsatO : Satisfiable datatypeMap o := by
         rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, v5_problem_sat_iff_models]
         rcases Bool.or_eq_true_iff.mp hcons with hactAny | hcritAny
-        · unfold v5HasActiveNode at hactAny
+        · unfold v5HasActiveNodeState at hactAny
           obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
-          have hvLt : v < res.state.rep.size := List.mem_range.mp hvRange
+          have hvLt : v < stBase.rep.size := List.mem_range.mp hvRange
           simp only [Bool.and_eq_true, Bool.not_eq_true'] at hvAct
-          exact certified_runWithABox_sat_of_active core namedClasses hcertCore hcertClosed
-            ⟨hvLt, hvAct.2, hvAct.1⟩
+          have hcoreP := certifyCoreProblem_sound core hcertCore
+          have hclB := certifySatClosed_sound core hcoreP hcertClosed
+          obtain ⟨hm, _, _⟩ := unravel_root_sat_and_complete core hclB hcoreP ⟨hvLt, hvAct.2, hvAct.1⟩
+          exact ⟨_, hm⟩
         · obtain ⟨ac, hacMem, hacSat⟩ := List.any_eq_true.mp hcritAny
           have hvc := List.all_eq_true.mp hallOk ac hacMem
           obtain ⟨a, haMem, rfl⟩ := List.mem_map.mp hacMem
@@ -1170,8 +1392,8 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
             rw [hsol] at hacSat hvc
             cases cert with
             | critSat idxA satSubs sharedRefs models extraSubs =>
-              obtain ⟨i, hm, _, _⟩ := (verifyClassCert_spec core namedClasses ctx sharedModels stSat critSat ctxSat
-                hclsCore hcertCore hctx hsharedOk hctxSat haMem hvc).2 rfl |>.1
+              obtain ⟨i, hm, _, _⟩ := (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
+                hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 rfl |>.1
               exact ⟨i, hm⟩
             | _ => cases hacSat
       refine ⟨fun hc => Bool.noConfusion hc, fun _ => ⟨hsatO, ?_, ?_⟩⟩
@@ -1185,15 +1407,15 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
           refine ⟨hcMem, ?_⟩
           rw [← v5_absorbOntology_entails_unsat_iff hcPre,
               v5_normalizeWithDefs_entails_unsat_iff hnorm hcCore]
-          exact (verifyClassCert_spec core namedClasses ctx sharedModels stSat critSat ctxSat
-            hclsCore hcertCore hctx hsharedOk hctxSat hcMem hvc).1.mp hcl
+          exact (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
+            hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mp hcl
         · rintro ⟨hcMem, hent⟩
           obtain ⟨hcCore, hcPre⟩ := hclsCore c hcMem
           obtain ⟨cert, hget, hvc⟩ := hmapSpec c hcMem
           rw [← v5_absorbOntology_entails_unsat_iff hcPre,
               v5_normalizeWithDefs_entails_unsat_iff hnorm hcCore] at hent
-          exact ⟨hcMem, by rw [hget]; exact (verifyClassCert_spec core namedClasses ctx sharedModels stSat critSat ctxSat
-            hclsCore hcertCore hctx hsharedOk hctxSat hcMem hvc).1.mpr hent⟩
+          exact ⟨hcMem, by rw [hget]; exact (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
+            hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mpr hent⟩
       · intro a b
         simp only [v5BuildHierarchy, List.mem_flatMap]
         constructor
@@ -1210,14 +1432,14 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
             rw [← v5_absorbOntology_entails_subClass_iff haPre hbPre,
                 v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
             intro i hm x hx
-            exact False.elim ((verifyClassCert_spec core namedClasses ctx sharedModels stSat critSat ctxSat
-              hclsCore hcertCore hctx hsharedOk hctxSat ha'Mem hvc).1.mp hu i hm x hx)
+            exact False.elim ((verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
+              hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).1.mp hu i hm x hx)
           · have huF : cert.isUnsat = false := Bool.eq_false_iff.mpr hu
             simp only [huF, Bool.false_eq_true, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
             obtain ⟨b', hb'Sub, haEq, hbEq⟩ := hab
             subst haEq hbEq
-            obtain ⟨hbMem, hentP⟩ := ((verifyClassCert_spec core namedClasses ctx sharedModels stSat critSat ctxSat
-              hclsCore hcertCore hctx hsharedOk hctxSat ha'Mem hvc).2 huF).2 b' |>.mp hb'Sub
+            obtain ⟨hbMem, hentP⟩ := ((verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
+              hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).2 huF).2 b' |>.mp hb'Sub
             obtain ⟨haCore, haPre⟩ := hclsCore a' ha'Mem
             obtain ⟨hbCore, hbPre⟩ := hclsCore b' hbMem
             refine ⟨ha'Mem, hbMem, ?_⟩
@@ -1236,8 +1458,224 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
             obtain ⟨hbCore, hbPre⟩ := hclsCore b hbMem
             rw [← v5_absorbOntology_entails_subClass_iff haPre hbPre,
                 v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore] at hent
-            exact ⟨b, ((verifyClassCert_spec core namedClasses ctx sharedModels stSat critSat ctxSat
-              hclsCore hcertCore hctx hsharedOk hctxSat haMem hvc).2 huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
+            exact ⟨b, ((verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
+              hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
+
+private theorem v5SolveWithBase_spec {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+    (core : CoreTBox p) (namedClasses : List IRI) (numWorkers : Nat)
+    (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx) {h : ClassHierarchy}
+    (hnorm : normalizeWithDefs (absorbOntology o) = some (defs, p))
+    (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
+    (hcertCore : certifyCoreProblem core = true)
+    (hctx : certLocalCertCtx core core.index stBase critBase ctxBase = true)
+    (hllLt : ∀ v < (runWithABox core namedClasses (aboxSeeds p)).2.1.state.rep.size,
+      stBase.labelList.getD v #[] = (runWithABox core namedClasses (aboxSeeds p)).2.1.state.labelList.getD v #[])
+    (hsolve : v5SolveWithBase core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1
+      stBase critBase ctxBase numWorkers namedClasses (v5BuildSigSet namedClasses) = some h) :
+    (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+    (h.consistent = true →
+      Satisfiable datatypeMap o ∧
+      (∀ c, c ∈ h.unsatisfiable ↔
+        c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔
+        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+  unfold v5SolveWithBase at hsolve
+  simp only [v5MapParallel_eq] at hsolve
+  have hsharedOk : ∀ g ∈ ((([0, 1, 2, 3] : List Nat).map fun seed =>
+      match buildSharedLocalModel core
+          (buildV5SearchCtx core core.index stBase critBase ctxBase) seed with
+      | some g => if checkLocalModel core core.index stBase critBase ctxBase g then some g else none
+      | none => none).filterMap id).toArray.toList,
+      checkLocalModel core core.index stBase critBase ctxBase g = true := by
+    intro g hgMem
+    simp only [List.mem_filterMap] at hgMem
+    obtain ⟨og, hogMem, hogEq⟩ := hgMem
+    rw [List.mem_map] at hogMem
+    obtain ⟨seed, _, rfl⟩ := hogMem
+    dsimp only [id] at hogEq
+    cases hbm : buildSharedLocalModel core
+        (buildV5SearchCtx core core.index stBase critBase ctxBase) seed with
+    | none => rw [hbm] at hogEq; cases hogEq
+    | some g' =>
+      rw [hbm] at hogEq; dsimp only at hogEq
+      cases hchk : checkLocalModel core core.index stBase critBase ctxBase g' with
+      | false => rw [hchk] at hogEq; simp at hogEq
+      | true =>
+        rw [hchk] at hogEq; simp only [↓reduceIte, Option.some.injEq] at hogEq
+        subst hogEq; exact hchk
+  generalize hsmDef : ((([0, 1, 2, 3] : List Nat).map fun seed =>
+      match buildSharedLocalModel core
+          (buildV5SearchCtx core core.index stBase critBase ctxBase) seed with
+      | some g => if checkLocalModel core core.index stBase critBase ctxBase g then some g else none
+      | none => none).filterMap id).toArray = sharedModels at hsolve hsharedOk
+  cases hstack : (match sharedModels[0]? with
+    | some gBase =>
+      if gBase.rep.size ≥ 64 then
+        let (st1, crit1) := graftStateWithNodeOf stBase critBase gBase
+        let ctx1 := buildLocalCertCtx core core.index st1 crit1
+        if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
+        else none
+      else none
+    | none => none) with
+  | some tup =>
+    rcases tup with ⟨stSat, critSat, ctxSat⟩
+    simp only [hstack] at hsolve
+    have hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true := by
+      cases hg0 : sharedModels[0]? with
+      | none => rw [hg0] at hstack; cases hstack
+      | some gBase =>
+        rw [hg0] at hstack
+        by_cases hsz : gBase.rep.size ≥ 64
+        · simp only [hsz, ↓reduceIte] at hstack
+          cases hcs : certLocalCertCtx core core.index
+              (graftStateWithNodeOf stBase critBase gBase).1
+              (graftStateWithNodeOf stBase critBase gBase).2
+              (buildLocalCertCtx core core.index
+                (graftStateWithNodeOf stBase critBase gBase).1
+                (graftStateWithNodeOf stBase critBase gBase).2) with
+          | false => simp [hcs] at hstack
+          | true =>
+            simp only [hcs, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hstack
+            obtain ⟨rfl, rfl, rfl⟩ := hstack
+            exact hcs
+        · simp [hsz] at hstack
+    exact v5Finalize_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat _
+      hnorm hclsCore hcertCore hctx hllLt hsharedOk hctxSat hsolve
+  | none =>
+    simp only [hstack] at hsolve
+    exact v5Finalize_spec core namedClasses stBase critBase ctxBase sharedModels stBase critBase ctxBase _
+      hnorm hclsCore hcertCore hctx hllLt hsharedOk hctx hsolve
+
+private theorem v5ResolveCritABox_spec {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+    (core : CoreTBox p) (namedClasses : List IRI) (numWorkers : Nat) {h : ClassHierarchy}
+    (hnorm : normalizeWithDefs (absorbOntology o) = some (defs, p))
+    (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
+    (hcertCore : certifyCoreProblem core = true)
+    (hres : v5ResolveCritABox core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1
+      (aboxSeeds p) numWorkers namedClasses (v5BuildSigSet namedClasses) = some h) :
+    (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+    (h.consistent = true →
+      Satisfiable datatypeMap o ∧
+      (∀ c, c ∈ h.unsatisfiable ↔
+        c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔
+        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+  let res := (runWithABox core namedClasses (aboxSeeds p)).2.1
+  unfold v5ResolveCritABox at hres
+  simp only [v5MapParallel_eq] at hres
+  have hcandSpec : ∀ tup,
+      (if res.state.labels.size == res.state.rep.size &&
+          res.state.labelList.size == res.state.rep.size then
+        let ctx0 := buildLocalCertCtx core core.index res.state res.critical
+        let sctx0 := buildV5SearchCtx core core.index res.state res.critical ctx0
+        ([0, 1, 2, 3].map fun seed =>
+          match buildSharedLocalModel core sctx0 seed true with
+          | some gABox =>
+            let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
+            let ctx1 := buildLocalCertCtx core core.index st1 crit1
+            if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
+            else none
+          | none => none).findSome? id
+      else none) = some tup →
+      certLocalCertCtx core core.index tup.1 tup.2.1 tup.2.2 = true ∧
+      ∀ v < res.state.rep.size, tup.1.labelList.getD v #[] = res.state.labelList.getD v #[] := by
+    intro tup hEq
+    cases hsz : (res.state.labels.size == res.state.rep.size &&
+        res.state.labelList.size == res.state.rep.size) with
+    | false => rw [hsz] at hEq; simp at hEq
+    | true =>
+      rw [hsz] at hEq; simp only [↓reduceIte] at hEq
+      have hllS : res.state.labelList.size = res.state.rep.size :=
+        beq_iff_eq.mp (Bool.and_eq_true_iff.mp hsz).2
+      have hfind := List.exists_of_findSome?_eq_some hEq
+      obtain ⟨elem, hmem, hid⟩ := hfind
+      dsimp only [id] at hid
+      obtain ⟨seed, _, rfl⟩ := List.mem_map.mp hmem
+      cases hbm : buildSharedLocalModel core
+          (buildV5SearchCtx core core.index res.state res.critical
+            (buildLocalCertCtx core core.index res.state res.critical)) seed true with
+      | none => rw [hbm] at hid; cases hid
+      | some gABox =>
+        rw [hbm] at hid; dsimp only at hid
+        cases hchk : certLocalCertCtx core core.index
+            (graftStateWithNodeOf res.state res.critical gABox).1
+            (graftStateWithNodeOf res.state res.critical gABox).2
+            (buildLocalCertCtx core core.index
+              (graftStateWithNodeOf res.state res.critical gABox).1
+              (graftStateWithNodeOf res.state res.critical gABox).2) with
+        | false => rw [hchk] at hid; simp at hid
+        | true =>
+          rw [hchk] at hid; simp only [↓reduceIte, Option.some.injEq] at hid
+          subst hid
+          exact ⟨hchk, fun v hv => graftStateWithNodeOf_labelList_lt res.state res.critical gABox hllS hv⟩
+  cases hab : (if res.state.labels.size == res.state.rep.size &&
+      res.state.labelList.size == res.state.rep.size then
+    let ctx0 := buildLocalCertCtx core core.index res.state res.critical
+    let sctx0 := buildV5SearchCtx core core.index res.state res.critical ctx0
+    ([0, 1, 2, 3].map fun seed =>
+      match buildSharedLocalModel core sctx0 seed true with
+      | some gABox =>
+        let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
+        let ctx1 := buildLocalCertCtx core core.index st1 crit1
+        if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
+        else none
+      | none => none).findSome? id
+  else none) with
+  | some tup =>
+    rcases tup with ⟨st1, crit1, ctx1⟩
+    change (match (if res.state.labels.size == res.state.rep.size &&
+        res.state.labelList.size == res.state.rep.size then
+      let ctx0 := buildLocalCertCtx core core.index res.state res.critical
+      let sctx0 := buildV5SearchCtx core core.index res.state res.critical ctx0
+      ([0, 1, 2, 3].map fun seed =>
+        match buildSharedLocalModel core sctx0 seed true with
+        | some gABox =>
+          let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
+          let ctx1 := buildLocalCertCtx core core.index st1 crit1
+          if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
+          else none
+        | none => none).findSome? id
+    else none) with
+    | some (st1, crit1, ctx1) =>
+      v5SolveWithBase core core.index res st1 crit1 ctx1 numWorkers namedClasses (v5BuildSigSet namedClasses)
+    | none => _) = some h at hres
+    rw [hab] at hres; dsimp only at hres
+    obtain ⟨hctx1, hll1⟩ := hcandSpec (st1, crit1, ctx1) hab
+    exact v5SolveWithBase_spec core namedClasses numWorkers st1 crit1 ctx1
+      hnorm hclsCore hcertCore hctx1 hll1 hres
+  | none =>
+    change (match (if res.state.labels.size == res.state.rep.size &&
+        res.state.labelList.size == res.state.rep.size then
+      let ctx0 := buildLocalCertCtx core core.index res.state res.critical
+      let sctx0 := buildV5SearchCtx core core.index res.state res.critical ctx0
+      ([0, 1, 2, 3].map fun seed =>
+        match buildSharedLocalModel core sctx0 seed true with
+        | some gABox =>
+          let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
+          let ctx1 := buildLocalCertCtx core core.index st1 crit1
+          if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
+          else none
+        | none => none).findSome? id
+    else none) with
+    | some (st1, crit1, ctx1) =>
+      v5SolveWithBase core core.index res st1 crit1 ctx1 numWorkers namedClasses (v5BuildSigSet namedClasses)
+    | none => _) = some h at hres
+    rw [hab] at hres; dsimp only at hres
+    cases href : v5TryABoxRefute core core.index res (aboxSeeds p) with
+    | none => rw [href] at hres; cases hres
+    | some tup =>
+      rcases tup with ⟨iri, jInd, pf⟩
+      rw [href] at hres; dsimp only at hres
+      cases hchk : (core.table.lookup (.nom (.named iri) true) == some jInd &&
+          checkIntRefuteRoot core core.index res.state #[jInd] pf) with
+      | false => rw [hchk] at hres; simp at hres
+      | true =>
+        rw [hchk] at hres; simp only [↓reduceIte, Option.some.injEq] at hres
+        subst hres
+        simp only [Bool.and_eq_true, beq_iff_eq] at hchk
+        refine ⟨fun _ => ?_, fun hc => by cases hc⟩
+        rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, v5_problem_sat_iff_models]
+        exact v5CheckIntRefute_ind_unsat core namedClasses hchk.1 hchk.2
 
 /-- End-to-end kernel soundness and completeness of `classifyV5` under `datatypeMap`. -/
 theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
@@ -1250,7 +1688,6 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
       (∀ a b, (a, b) ∈ h.subsumptions ↔
         a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
   unfold classifyV5 at hcls
-  simp only [v5MapParallel_eq] at hcls
   cases hallCore : namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) with
   | false => simp [hallCore] at hcls
   | true =>
@@ -1294,232 +1731,172 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
                 | some (_, _, clashed, crit) => clashed || !crit
                 | none => false) with
             | true =>
-              -- Pure saturation fast path
+              -- Pure saturation fast path (or critical-ABox fallback)
               simp only [hallSat, ↓reduceIte] at hcls
-              cases hcertClosed : certifySatClosed core res.state res.critical with
-              | false => simp [hcertClosed] at hcls
+              cases hfast : (certifySatClosed core res.state res.critical && v5HasActiveNode res) with
+              | false =>
+                simp only [hfast, Bool.false_eq_true, ↓reduceIte] at hcls
+                rw [← hresEq] at hcls
+                exact v5ResolveCritABox_spec core namedClasses numWorkers hnorm hclsCore hcertCore hcls
               | true =>
-                cases hactAny : v5HasActiveNode res with
-                | false => simp [hcertClosed, hactAny] at hcls
-                | true =>
-                  simp only [hcertClosed, hactAny, Bool.not_true, Bool.or_self, Bool.false_eq_true,
-                    ↓reduceIte, Option.some.injEq] at hcls
-                  subst hcls
-                  have hcertClosed' : certifySatClosed core
-                      (runWithABox core namedClasses (aboxSeeds p)).2.1.state
-                      (runWithABox core namedClasses (aboxSeeds p)).2.1.critical = true := hresEq ▸ hcertClosed
-                  have hsatO : Satisfiable datatypeMap o := by
-                    rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, v5_problem_sat_iff_models]
-                    unfold v5HasActiveNode at hactAny
-                    obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
-                    have hvLt : v < res.state.rep.size := List.mem_range.mp hvRange
-                    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hvAct
-                    have hact : ActiveNode (runWithABox core namedClasses (aboxSeeds p)).2.1.state
-                        (runWithABox core namedClasses (aboxSeeds p)).2.1.critical v := by
-                      rw [hresEq]; exact ⟨hvLt, hvAct.2, hvAct.1⟩
-                    exact certified_runWithABox_sat_of_active core namedClasses hcertCore hcertClosed' hact
-                  have hdecAt : ∀ a ∈ namedClasses,
-                      ∃ idx v cl cr, v5ClassStatusAt core res a = some (idx, v, cl, cr) ∧
-                        core.table.lookup (.lit a true) = some idx ∧
-                        res.state.nodeOf[idx]? = some v ∧
-                        v < res.state.rep.size ∧
-                        cl = res.state.clashed.getD v false ∧
-                        cr = res.critical.getD v false ∧
-                        (cl = true ∨ cr = false) := by
-                    intro a ha
-                    have h1 := List.all_eq_true.mp hallSat a ha
-                    cases hcs : v5ClassStatusAt core res a with
-                    | none => rw [hcs] at h1; cases h1
-                    | some tup =>
-                      rcases tup with ⟨idx, v, cl, cr⟩
-                      rw [hcs] at h1
-                      unfold v5ClassStatusAt at hcs
-                      cases hlk : core.table.lookup (.lit a true) with
-                      | none => simp [hlk] at hcs
-                      | some idx' =>
-                        simp only [hlk] at hcs
-                        cases hno : res.state.nodeOf[idx']? with
-                        | none => simp [hno] at hcs
-                        | some v' =>
-                          simp only [hno] at hcs
-                          split at hcs
-                          · rename_i hvlt
-                            simp only [Option.some.injEq, Prod.mk.injEq] at hcs
-                            obtain ⟨rfl, rfl, rfl, rfl⟩ := hcs
-                            simp only [Bool.or_eq_true, Bool.not_eq_true'] at h1
-                            exact ⟨idx', v', _, _, rfl, rfl, hno, hvlt, rfl, rfl, h1⟩
-                          · cases hcs
-                  have hunsatIff : ∀ a ∈ namedClasses,
-                      ((match v5ClassStatusAt core res a with
+                simp only [hfast, ↓reduceIte, Option.some.injEq] at hcls
+                subst hcls
+                obtain ⟨hcertClosed, hactAny⟩ := Bool.and_eq_true_iff.mp hfast
+                have hcertClosed' : certifySatClosed core
+                    (runWithABox core namedClasses (aboxSeeds p)).2.1.state
+                    (runWithABox core namedClasses (aboxSeeds p)).2.1.critical = true := hresEq ▸ hcertClosed
+                have hsatO : Satisfiable datatypeMap o := by
+                  rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, v5_problem_sat_iff_models]
+                  unfold v5HasActiveNode v5HasActiveNodeState at hactAny
+                  obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
+                  have hvLt : v < res.state.rep.size := List.mem_range.mp hvRange
+                  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hvAct
+                  have hact : ActiveNode (runWithABox core namedClasses (aboxSeeds p)).2.1.state
+                      (runWithABox core namedClasses (aboxSeeds p)).2.1.critical v := by
+                    rw [hresEq]; exact ⟨hvLt, hvAct.2, hvAct.1⟩
+                  exact certified_runWithABox_sat_of_active core namedClasses hcertCore hcertClosed' hact
+                have hdecAt : ∀ a ∈ namedClasses,
+                    ∃ idx v cl cr, v5ClassStatusAt core res a = some (idx, v, cl, cr) ∧
+                      core.table.lookup (.lit a true) = some idx ∧
+                      res.state.nodeOf[idx]? = some v ∧
+                      v < res.state.rep.size ∧
+                      cl = res.state.clashed.getD v false ∧
+                      cr = res.critical.getD v false ∧
+                      (cl = true ∨ cr = false) := by
+                  intro a ha
+                  have h1 := List.all_eq_true.mp hallSat a ha
+                  cases hcs : v5ClassStatusAt core res a with
+                  | none => rw [hcs] at h1; cases h1
+                  | some tup =>
+                    rcases tup with ⟨idx, v, cl, cr⟩
+                    rw [hcs] at h1
+                    unfold v5ClassStatusAt at hcs
+                    cases hlk : core.table.lookup (.lit a true) with
+                    | none => simp [hlk] at hcs
+                    | some idx' =>
+                      simp only [hlk] at hcs
+                      cases hno : res.state.nodeOf[idx']? with
+                      | none => simp [hno] at hcs
+                      | some v' =>
+                        simp only [hno] at hcs
+                        split at hcs
+                        · rename_i hvlt
+                          simp only [Option.some.injEq, Prod.mk.injEq] at hcs
+                          obtain ⟨rfl, rfl, rfl, rfl⟩ := hcs
+                          simp only [Bool.or_eq_true, Bool.not_eq_true'] at h1
+                          exact ⟨idx', v', _, _, rfl, rfl, hno, hvlt, rfl, rfl, h1⟩
+                        · cases hcs
+                have hunsatIff : ∀ a ∈ namedClasses,
+                    ((match v5ClassStatusAt core res a with
+                      | some (_, _, clashed, _) => clashed
+                      | none => false) = true) ↔
+                    Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] := by
+                  intro a ha
+                  obtain ⟨haCore, haPre⟩ := hclsCore a ha
+                  obtain ⟨idx, v, cl, cr, hcs, hlk, hno, hvlt, hclEq, hcrEq, hor⟩ := hdecAt a ha
+                  rw [hcs, ← v5_absorbOntology_entails_unsat_iff haPre,
+                    v5_normalizeWithDefs_entails_unsat_iff hnorm haCore]
+                  constructor
+                  · intro hclT i hm x hx
+                    exact runWithABox_clashed_unsat core i hm namedClasses hlk (hresEq ▸ hno)
+                      (hresEq ▸ (hclEq ▸ hclT)) x hx
+                  · intro hunsat
+                    cases hclB : cl with
+                    | true => rfl
+                    | false =>
+                      have hcrF : cr = false := hor.resolve_left (by simp [hclB])
+                      have hact : ActiveNode (runWithABox core namedClasses (aboxSeeds p)).2.1.state
+                          (runWithABox core namedClasses (aboxSeeds p)).2.1.critical v := by
+                        rw [hresEq]; exact ⟨hvlt, hcrEq ▸ hcrF, hclEq ▸ hclB⟩
+                      obtain ⟨i, hm, x, hx⟩ :=
+                        certified_runWithABox_noncritical_sat core namedClasses hcertCore hcertClosed'
+                          hlk (hresEq ▸ hno) hact
+                      exact False.elim (hunsat i hm x hx)
+                refine ⟨fun hc => Bool.noConfusion hc, fun _ => ⟨hsatO, ?_, ?_⟩⟩
+                · intro c
+                  simp only [v5BuildHierarchy, List.mem_filter]
+                  exact ⟨fun ⟨hc, hcl⟩ => ⟨hc, (hunsatIff c hc).mp hcl⟩,
+                         fun ⟨hc, he⟩ => ⟨hc, (hunsatIff c hc).mpr he⟩⟩
+                · intro a b
+                  simp only [v5BuildHierarchy, List.mem_flatMap]
+                  constructor
+                  · rintro ⟨a', ha'Mem, hab⟩
+                    by_cases hcl : (match v5ClassStatusAt core res a' with
                         | some (_, _, clashed, _) => clashed
-                        | none => false) = true) ↔
-                      Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] := by
-                    intro a ha
-                    obtain ⟨haCore, haPre⟩ := hclsCore a ha
-                    obtain ⟨idx, v, cl, cr, hcs, hlk, hno, hvlt, hclEq, hcrEq, hor⟩ := hdecAt a ha
-                    rw [hcs, ← v5_absorbOntology_entails_unsat_iff haPre,
-                      v5_normalizeWithDefs_entails_unsat_iff hnorm haCore]
-                    constructor
-                    · intro hclT i hm x hx
-                      exact runWithABox_clashed_unsat core i hm namedClasses hlk (hresEq ▸ hno)
-                        (hresEq ▸ (hclEq ▸ hclT)) x hx
-                    · intro hunsat
-                      cases hclB : cl with
-                      | true => rfl
-                      | false =>
-                        have hcrF : cr = false := hor.resolve_left (by simp [hclB])
-                        have hact : ActiveNode (runWithABox core namedClasses (aboxSeeds p)).2.1.state
-                            (runWithABox core namedClasses (aboxSeeds p)).2.1.critical v := by
-                          rw [hresEq]; exact ⟨hvlt, hcrEq ▸ hcrF, hclEq ▸ hclB⟩
-                        obtain ⟨i, hm, x, hx⟩ :=
-                          certified_runWithABox_noncritical_sat core namedClasses hcertCore hcertClosed'
-                            hlk (hresEq ▸ hno) hact
-                        exact False.elim (hunsat i hm x hx)
-                  refine ⟨fun hc => Bool.noConfusion hc, fun _ => ⟨hsatO, ?_, ?_⟩⟩
-                  · intro c
-                    simp only [v5BuildHierarchy, List.mem_filter]
-                    exact ⟨fun ⟨hc, hcl⟩ => ⟨hc, (hunsatIff c hc).mp hcl⟩,
-                           fun ⟨hc, he⟩ => ⟨hc, (hunsatIff c hc).mpr he⟩⟩
-                  · intro a b
-                    simp only [v5BuildHierarchy, List.mem_flatMap]
-                    constructor
-                    · rintro ⟨a', ha'Mem, hab⟩
-                      by_cases hcl : (match v5ClassStatusAt core res a' with
+                        | none => false) = true
+                    · simp only [hcl, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
+                      obtain ⟨b', hb'Mem, haEq, hbEq⟩ := hab
+                      subst haEq hbEq
+                      refine ⟨ha'Mem, hb'Mem, ?_⟩
+                      have hunsatA := (hunsatIff a' ha'Mem).mp hcl
+                      intro i hi
+                      obtain ⟨assign, hsat⟩ := hunsatA i hi
+                      refine ⟨assign, fun ax hax => ?_⟩
+                      rw [List.mem_singleton.mp hax]
+                      intro x hx
+                      exact False.elim ((i.withAnonymous assign).nothingExt x
+                        (hsat _ (List.mem_singleton_self _) x hx))
+                    · have hclF : (match v5ClassStatusAt core res a' with
                           | some (_, _, clashed, _) => clashed
-                          | none => false) = true
-                      · simp only [hcl, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
-                        obtain ⟨b', hb'Mem, haEq, hbEq⟩ := hab
-                        subst haEq hbEq
-                        refine ⟨ha'Mem, hb'Mem, ?_⟩
-                        have hunsatA := (hunsatIff a' ha'Mem).mp hcl
-                        intro i hi
-                        obtain ⟨assign, hsat⟩ := hunsatA i hi
-                        refine ⟨assign, fun ax hax => ?_⟩
-                        rw [List.mem_singleton.mp hax]
-                        intro x hx
-                        exact False.elim ((i.withAnonymous assign).nothingExt x
-                          (hsat _ (List.mem_singleton_self _) x hx))
-                      · have hclF : (match v5ClassStatusAt core res a' with
-                            | some (_, _, clashed, _) => clashed
-                            | none => false) = false := Bool.eq_false_iff.mpr hcl
-                        simp only [hclF, Bool.false_eq_true, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
-                        obtain ⟨b', hb'Sub, haEq, hbEq⟩ := hab
-                        subst haEq hbEq
-                        obtain ⟨haCore, haPre⟩ := hclsCore a' ha'Mem
-                        obtain ⟨idx, v, cl, cr, hcs, hlk, hno, hvlt, hclEq, hcrEq, hor⟩ := hdecAt a' ha'Mem
-                        rw [hcs] at hb'Sub
-                        have hsigB := subsumers_mem_signature core res (v5BuildSigSet namedClasses) idx hb'Sub
-                        have hbMem := (mem_v5BuildSigSet namedClasses b').mp hsigB
-                        obtain ⟨hbCore, hbPre⟩ := hclsCore b' hbMem
-                        refine ⟨ha'Mem, hbMem, ?_⟩
-                        rw [← v5_absorbOntology_entails_subClass_iff haPre hbPre,
-                            v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
-                        intro i hm x hx
-                        exact runWithABox_subsumers_sound core i hm namedClasses
-                          (v5BuildSigSet namedClasses) hlk (hresEq ▸ hb'Sub) x hx
-                    · rintro ⟨haMem, hbMem, hent⟩
-                      refine ⟨a, haMem, ?_⟩
-                      by_cases hcl : (match v5ClassStatusAt core res a with
+                          | none => false) = false := Bool.eq_false_iff.mpr hcl
+                      simp only [hclF, Bool.false_eq_true, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
+                      obtain ⟨b', hb'Sub, haEq, hbEq⟩ := hab
+                      subst haEq hbEq
+                      obtain ⟨haCore, haPre⟩ := hclsCore a' ha'Mem
+                      obtain ⟨idx, v, cl, cr, hcs, hlk, hno, hvlt, hclEq, hcrEq, hor⟩ := hdecAt a' ha'Mem
+                      rw [hcs] at hb'Sub
+                      have hsigB := subsumers_mem_signature core res (v5BuildSigSet namedClasses) idx hb'Sub
+                      have hbMem := (mem_v5BuildSigSet namedClasses b').mp hsigB
+                      obtain ⟨hbCore, hbPre⟩ := hclsCore b' hbMem
+                      refine ⟨ha'Mem, hbMem, ?_⟩
+                      rw [← v5_absorbOntology_entails_subClass_iff haPre hbPre,
+                          v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
+                      intro i hm x hx
+                      exact runWithABox_subsumers_sound core i hm namedClasses
+                        (v5BuildSigSet namedClasses) hlk (hresEq ▸ hb'Sub) x hx
+                  · rintro ⟨haMem, hbMem, hent⟩
+                    refine ⟨a, haMem, ?_⟩
+                    by_cases hcl : (match v5ClassStatusAt core res a with
+                        | some (_, _, clashed, _) => clashed
+                        | none => false) = true
+                    · simp only [hcl, ↓reduceIte, List.mem_map]; exact ⟨b, hbMem, rfl⟩
+                    · have hclF0 : (match v5ClassStatusAt core res a with
                           | some (_, _, clashed, _) => clashed
-                          | none => false) = true
-                      · simp only [hcl, ↓reduceIte, List.mem_map]; exact ⟨b, hbMem, rfl⟩
-                      · have hclF0 : (match v5ClassStatusAt core res a with
-                            | some (_, _, clashed, _) => clashed
-                            | none => false) = false := Bool.eq_false_iff.mpr hcl
-                        simp only [hclF0, Bool.false_eq_true, ↓reduceIte, List.mem_map]
-                        obtain ⟨haCore, haPre⟩ := hclsCore a haMem
-                        obtain ⟨hbCore, hbPre⟩ := hclsCore b hbMem
-                        obtain ⟨idx, v, cl, cr, hcs, hlk, hno, hvlt, hclEq, hcrEq, hor⟩ := hdecAt a haMem
-                        rw [hcs] at hclF0 ⊢
-                        have hcrF : cr = false := hor.resolve_left (by simp [hclF0])
-                        have hact : ActiveNode (runWithABox core namedClasses (aboxSeeds p)).2.1.state
-                            (runWithABox core namedClasses (aboxSeeds p)).2.1.critical v := by
-                          rw [hresEq]; exact ⟨hvlt, hcrEq ▸ hcrF, hclEq ▸ hclF0⟩
-                        have hentP : ∀ i : Interpretation datatypeMap, p.Models i →
-                            ∀ x, i.classes a x → i.classes b x := by
-                          rw [← v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore,
-                              v5_absorbOntology_entails_subClass_iff haPre hbPre]
-                          exact hent
-                        have hsigB := (mem_v5BuildSigSet namedClasses b).mpr hbMem
-                        have hsub := (certified_runWithABox_noncritical_subsumers_iff core namedClasses
-                          (v5BuildSigSet namedClasses) hcertCore hcertClosed' hlk (hresEq ▸ hno) hact
-                          hbCore hsigB).mpr hentP
-                        exact ⟨b, hresEq ▸ hsub, rfl⟩
+                          | none => false) = false := Bool.eq_false_iff.mpr hcl
+                      simp only [hclF0, Bool.false_eq_true, ↓reduceIte, List.mem_map]
+                      obtain ⟨haCore, haPre⟩ := hclsCore a haMem
+                      obtain ⟨hbCore, hbPre⟩ := hclsCore b hbMem
+                      obtain ⟨idx, v, cl, cr, hcs, hlk, hno, hvlt, hclEq, hcrEq, hor⟩ := hdecAt a haMem
+                      rw [hcs] at hclF0 ⊢
+                      have hcrF : cr = false := hor.resolve_left (by simp [hclF0])
+                      have hact : ActiveNode (runWithABox core namedClasses (aboxSeeds p)).2.1.state
+                          (runWithABox core namedClasses (aboxSeeds p)).2.1.critical v := by
+                        rw [hresEq]; exact ⟨hvlt, hcrEq ▸ hcrF, hclEq ▸ hclF0⟩
+                      have hentP : ∀ i : Interpretation datatypeMap, p.Models i →
+                          ∀ x, i.classes a x → i.classes b x := by
+                        rw [← v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore,
+                            v5_absorbOntology_entails_subClass_iff haPre hbPre]
+                        exact hent
+                      have hsigB := (mem_v5BuildSigSet namedClasses b).mpr hbMem
+                      have hsub := (certified_runWithABox_noncritical_subsumers_iff core namedClasses
+                        (v5BuildSigSet namedClasses) hcertCore hcertClosed' hlk (hresEq ▸ hno) hact
+                        hbCore hsigB).mpr hentP
+                      exact ⟨b, hresEq ▸ hsub, rfl⟩
             | false =>
-              -- V5 hybrid saturation + parallel tableau path
+              -- V5 hybrid saturation + parallel tableau path (with critical-ABox support)
               simp only [hallSat, Bool.false_eq_true, ↓reduceIte] at hcls
               generalize hctxDef : buildLocalCertCtx core core.index res.state res.critical = ctx at hcls
               cases hctx : certLocalCertCtx core core.index res.state res.critical ctx with
-              | false => simp [hctx] at hcls
+              | false =>
+                simp only [hctx, Bool.false_eq_true, ↓reduceIte] at hcls
+                rw [← hresEq] at hcls
+                exact v5ResolveCritABox_spec core namedClasses numWorkers hnorm hclsCore hcertCore hcls
               | true =>
-                simp only [hctx, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-                have hsharedOk : ∀ g ∈ ((([0, 1, 2, 3] : List Nat).map fun seed =>
-                    match buildSharedLocalModel core
-                        (buildV5SearchCtx core core.index res.state res.critical ctx) seed with
-                    | some g => if checkLocalModel core core.index res.state res.critical ctx g then some g else none
-                    | none => none).filterMap id).toArray.toList,
-                    checkLocalModel core core.index res.state res.critical ctx g = true := by
-                  intro g hgMem
-                  simp only [List.mem_filterMap] at hgMem
-                  obtain ⟨og, hogMem, hogEq⟩ := hgMem
-                  rw [List.mem_map] at hogMem
-                  obtain ⟨seed, _, rfl⟩ := hogMem
-                  dsimp only [id] at hogEq
-                  cases hbm : buildSharedLocalModel core
-                      (buildV5SearchCtx core core.index res.state res.critical ctx) seed with
-                  | none => rw [hbm] at hogEq; cases hogEq
-                  | some g' =>
-                    rw [hbm] at hogEq; dsimp only at hogEq
-                    cases hchk : checkLocalModel core core.index res.state res.critical ctx g' with
-                    | false => rw [hchk] at hogEq; simp at hogEq
-                    | true =>
-                      rw [hchk] at hogEq; simp only [↓reduceIte, Option.some.injEq] at hogEq
-                      subst hogEq; exact hchk
-                generalize hsmDef : ((([0, 1, 2, 3] : List Nat).map fun seed =>
-                    match buildSharedLocalModel core
-                        (buildV5SearchCtx core core.index res.state res.critical ctx) seed with
-                    | some g => if checkLocalModel core core.index res.state res.critical ctx g then some g else none
-                    | none => none).filterMap id).toArray = sharedModels at hcls hsharedOk
-                cases hstack : (match sharedModels[0]? with
-                  | some gBase =>
-                    if gBase.rep.size ≥ 64 then
-                      let (st1, crit1) := graftStateWithNodeOf res.state res.critical gBase
-                      let ctx1 := buildLocalCertCtx core core.index st1 crit1
-                      if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
-                      else none
-                    else none
-                  | none => none) with
-                | some tup =>
-                  rcases tup with ⟨stSat, critSat, ctxSat⟩
-                  simp only [hstack] at hcls
-                  have hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true := by
-                    cases hg0 : sharedModels[0]? with
-                    | none => rw [hg0] at hstack; cases hstack
-                    | some gBase =>
-                      rw [hg0] at hstack
-                      by_cases hsz : gBase.rep.size ≥ 64
-                      · simp only [hsz, ↓reduceIte] at hstack
-                        cases hcs : certLocalCertCtx core core.index
-                            (graftStateWithNodeOf res.state res.critical gBase).1
-                            (graftStateWithNodeOf res.state res.critical gBase).2
-                            (buildLocalCertCtx core core.index
-                              (graftStateWithNodeOf res.state res.critical gBase).1
-                              (graftStateWithNodeOf res.state res.critical gBase).2) with
-                        | false => simp [hcs] at hstack
-                        | true =>
-                          simp only [hcs, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hstack
-                          obtain ⟨rfl, rfl, rfl⟩ := hstack
-                          exact hcs
-                      · simp [hsz] at hstack
-                  rw [← hresEq] at hctx hsharedOk hcls
-                  exact v5Finalize_spec core namedClasses ctx sharedModels stSat critSat ctxSat _
-                    hnorm hclsCore hcertCore hctx hsharedOk hctxSat hcls
-                | none =>
-                  simp only [hstack] at hcls
-                  rw [← hresEq] at hctx hsharedOk hcls
-                  exact v5Finalize_spec core namedClasses ctx sharedModels
-                    (runWithABox core namedClasses (aboxSeeds p)).2.1.state
-                    (runWithABox core namedClasses (aboxSeeds p)).2.1.critical ctx _
-                    hnorm hclsCore hcertCore hctx hsharedOk hctx hcls
+                simp only [hctx, ↓reduceIte] at hcls
+                rw [← hresEq] at hctx hcls
+                exact v5SolveWithBase_spec core namedClasses numWorkers
+                  (runWithABox core namedClasses (aboxSeeds p)).2.1.state
+                  (runWithABox core namedClasses (aboxSeeds p)).2.1.critical ctx
+                  hnorm hclsCore hcertCore hctx (fun _ _ => rfl) hcls
 
 end Sabrina.OWL2.FastClassification

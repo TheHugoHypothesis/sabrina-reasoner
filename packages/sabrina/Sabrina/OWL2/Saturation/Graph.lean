@@ -1462,17 +1462,11 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
     return (← t.lookupRole r, ← t.lookupRole s)
   -- Non-simple role characteristics (only possible outside OWL 2 DL simple-role constraints).
   let nonSimpleChar := charRoles.any affectedRoles.contains
-  let needCharLoop := nonSimpleChar || (!charRoles.isEmpty && hasAnyNom) || hasAnyMax
+  let needCharLoop := nonSimpleChar || hasAnyMax
   for v in [0:(if needCharLoop then n else 0)] do
     let edges := st.out.getD v #[]
     if nonSimpleChar && (!edges.isEmpty || !(st.inn.getD v #[]).isEmpty || !(st.loops.getD v {}).isEmpty) then
       acc := acc.mark v 6
-    if !charRoles.isEmpty && hasAnyNom then
-      let relevant := fun (e : WitnessEdge) =>
-        let sup := ix.superRoles.getD e.role #[]
-        charRoles.any sup.contains || charInv.any sup.contains
-      if edges.any (fun e => relevant e && acc.hasNominal.getD e.target false) then
-        acc := acc.mark v 57
     if hasAnyMax then
       let loops := st.loops.getD v {}
       if !disjIds.isEmpty || !asymIds.isEmpty || !loops.isEmpty then
@@ -1519,11 +1513,29 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
     let mut crit := crit
     let mut why := why
     let mut rsn := rsn
+    let alive (cr : Array Bool) (u : Nat) : Bool :=
+      !st.clashed.getD u false && !cr.getD u false
+    let buildCanon (cr : Array Bool) : Array Nat × Array (Array Nat) := Id.run do
+      let mut cArr : Array Nat := Array.range n
+      let mut members : Array (Array Nat) := Array.replicate n #[]
+      for v in [0:n] do
+        if !alive cr v then continue
+        if hasNominal.getD v false then
+          let mut best : Option Nat := none
+          for j in st.labelList.getD v #[] do
+            if let .atom (.nom _ true) := nodeAt j then
+              if let some r := st.nodeOf[j]? then
+                if alive cr r then
+                  best := some (match best with | none => r | some cur => min cur r)
+          let r := best.getD v
+          cArr := cArr.set! v r
+          members := members.modify r (·.push v)
+        else
+          members := members.modify v (·.push v)
+      return (cArr, members)
     match paths.auto? with
     | some auto =>
       let revStepMap := buildAutoRevStepMap auto
-      let alive (cr : Array Bool) (u : Nat) : Bool :=
-        !st.clashed.getD u false && !cr.getD u false
       -- 1. Antecedent existentials: incoming-edge check for non-affected roles, per-role DFA check for affected roles.
       if !anteExists.isEmpty then
         let mut nonAffByRole : Std.HashMap Nat (Array Nat) := {}
@@ -1550,8 +1562,9 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
                 for k in nonAffByRole.getD r #[] do
                   if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
         if !affectedAnteRoles.isEmpty then
+          let (canonArr, nomMembers) := buildCanon crit
+          let canonOf (u : Nat) : Nat := canonArr.getD u u
           -- Collect reachable automaton states and accepting-state filler maps for affected antecedent roles.
-          let mut relStates : Std.HashSet Nat := {}
           let mut initToRoles : Std.HashMap Nat (Array Nat) := {}
           let mut accStatesForFiller : Std.HashMap Nat (Array Nat) := {}
           for r in affectedAnteRoles do
@@ -1559,8 +1572,6 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
               let q0 := auto.init.getD r 0
               initToRoles := initToRoles.alter q0 (fun o => some ((o.getD #[]).push r))
               let reach := autoReachableStates auto q0
-              for q in reach do
-                relStates := relStates.insert q
               let acc := reach.filter fun q => auto.nullable.getD q false
               for k in chainAntesByRole.getD r #[] do
                 match nodeAt k with
@@ -1570,99 +1581,67 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
                       let arr := o.getD #[]
                       some (if arr.contains q then arr else arr.push q)
                 | _ => pure ()
-          -- Backward BFS for `nomBad` (alive nodes that can reach a nominal at a non-dead-end state).
-          let mut nomBad : Std.HashSet (Nat × Nat) := {}
-          let mut nomQ : Array (Nat × Nat) := #[]
-          for u in [0:n] do
-            if alive crit u && hasNominal.getD u false then
-              for q in relStates do
-                if !(auto.stepList.getD q #[]).isEmpty && !nomBad.contains (u, q) then
-                  nomBad := nomBad.insert (u, q)
-                  nomQ := nomQ.push (u, q)
-          let mut nh := 0
-          while nh < nomQ.size do
-            let (u', q') := nomQ[nh]!
-            nh := nh + 1
-            let rmap := revStepMap.getD q' {}
-            if rmap.isEmpty then continue
-            for (a, u) in st.inn.getD u' #[] do
-              if alive crit u then
-                for q in rmap.getD a #[] do
-                  if !nomBad.contains (u, q) then
-                    nomBad := nomBad.insert (u, q)
-                    nomQ := nomQ.push (u, q)
-            for e in st.out.getD u' #[] do
-              if alive crit e.target then
-                let a := ix.inverse.getD e.role e.role
-                for q in rmap.getD a #[] do
-                  if !nomBad.contains (e.target, q) then
-                    nomBad := nomBad.insert (e.target, q)
-                    nomQ := nomQ.push (e.target, q)
-            for a in st.loops.getD u' {} do
-              for q in rmap.getD a #[] do
-                if !nomBad.contains (u', q) then
-                  nomBad := nomBad.insert (u', q)
-                  nomQ := nomQ.push (u', q)
-          -- Backward BFS for `witnessedAt[(u, q)]` (relevant fillers reachable to an accepting state).
+          -- Backward BFS for `witnessedAt[(u, q)]` over nominal-collapsed graph steps.
           let mut witnessedAt : Std.HashMap (Nat × Nat) (Std.HashSet Nat) := {}
           let mut witQ : Array (Nat × Nat × Nat) := #[]
           for u in [0:n] do
             if !alive crit u then continue
+            let cu := canonOf u
             for f in st.labelList.getD u #[] do
               for q in accStatesForFiller.getD f #[] do
-                if !(witnessedAt.getD (u, q) {}).contains f then
-                  witnessedAt := witnessedAt.alter (u, q) fun old => some ((old.getD {}).insert f)
-                  witQ := witQ.push (u, q, f)
+                if !(witnessedAt.getD (cu, q) {}).contains f then
+                  witnessedAt := witnessedAt.alter (cu, q) fun old => some ((old.getD {}).insert f)
+                  witQ := witQ.push (cu, q, f)
           let mut wh := 0
           while wh < witQ.size do
             let (u', q', f) := witQ[wh]!
             wh := wh + 1
             let rmap := revStepMap.getD q' {}
             if rmap.isEmpty then continue
-            for (a, u) in st.inn.getD u' #[] do
-              if alive crit u then
-                for q in rmap.getD a #[] do
-                  if !(witnessedAt.getD (u, q) {}).contains f then
-                    witnessedAt := witnessedAt.alter (u, q) fun old => some ((old.getD {}).insert f)
-                    witQ := witQ.push (u, q, f)
+            for w in nomMembers.getD u' #[] do
+              for (a, u) in st.inn.getD w #[] do
+                if alive crit u then
+                  let cu := canonOf u
+                  for q in rmap.getD a #[] do
+                    if !(witnessedAt.getD (cu, q) {}).contains f then
+                      witnessedAt := witnessedAt.alter (cu, q) fun old => some ((old.getD {}).insert f)
+                      witQ := witQ.push (cu, q, f)
             for e in st.out.getD u' #[] do
               if alive crit e.target then
+                let cu := canonOf e.target
                 let a := ix.inverse.getD e.role e.role
                 for q in rmap.getD a #[] do
-                  if !(witnessedAt.getD (e.target, q) {}).contains f then
-                    witnessedAt := witnessedAt.alter (e.target, q) fun old => some ((old.getD {}).insert f)
-                    witQ := witQ.push (e.target, q, f)
+                  if !(witnessedAt.getD (cu, q) {}).contains f then
+                    witnessedAt := witnessedAt.alter (cu, q) fun old => some ((old.getD {}).insert f)
+                    witQ := witQ.push (cu, q, f)
             for a in st.loops.getD u' {} do
               for q in rmap.getD a #[] do
                 if !(witnessedAt.getD (u', q) {}).contains f then
                   witnessedAt := witnessedAt.alter (u', q) fun old => some ((old.getD {}).insert f)
                   witQ := witQ.push (u', q, f)
           -- Mark nodes whose missing antecedent existential could be witnessed along `auto`.
-          for (v, q) in nomBad do
-            if alive crit v then
-              let lab := st.labels.getD v {}
-              for r in initToRoles.getD q #[] do
-                for k in chainAntesByRole.getD r #[] do
-                  if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
-          for ((v, q), fs) in witnessedAt do
-            if alive crit v then
-              let lab := st.labels.getD v {}
-              for r in initToRoles.getD q #[] do
-                for f in fs do
-                  for k in chainAntesByRF.getD (r, f) #[] do
-                    if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
-      -- 2. Nonlocal universal obligations: per-`(ρ', g)` backward safe-set BFS over `auto`.
+          for ((cu, q), fs) in witnessedAt do
+            for v in nomMembers.getD cu #[] do
+              if alive crit v then
+                let lab := st.labels.getD v {}
+                for r in initToRoles.getD q #[] do
+                  for f in fs do
+                    for k in chainAntesByRF.getD (r, f) #[] do
+                      if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
+      -- 2. Nonlocal universal obligations: per-`(ρ', g)` backward safe-set BFS over `auto`
+      --    using exact nominal-collapsed graph steps.
       if !chainUniversals.isEmpty then
-        let mut aliveNominals : Array Nat := #[]
+        let (canonArr, nomMembers) := buildCanon crit
+        let canonOf (u : Nat) : Nat := canonArr.getD u u
         let mut targetNodesOfRole : Array (Array Nat) := Array.replicate t.roles.size #[]
         for u' in [0:n] do
-          if !alive crit u' then continue
-          if hasNominal.getD u' false then aliveNominals := aliveNominals.push u'
+          if !alive crit u' || canonOf u' != u' then continue
           let mut seenR : Std.HashSet Nat := {}
-          for (a, u) in st.inn.getD u' #[] do
-            if alive crit u && a < t.roles.size && !seenR.contains a then
-              seenR := seenR.insert a
-              targetNodesOfRole := targetNodesOfRole.modify a (·.push u')
+          for w in nomMembers.getD u' #[] do
+            for (a, u) in st.inn.getD w #[] do
+              if alive crit u && a < t.roles.size && !seenR.contains a then
+                seenR := seenR.insert a
+                targetNodesOfRole := targetNodesOfRole.modify a (·.push u')
           for e in st.out.getD u' #[] do
             if alive crit e.target then
               let a := ix.inverse.getD e.role e.role
@@ -1681,9 +1660,10 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
           let mut bq : Array (Nat × Nat) := #[]
           if auto.nullable.getD q0 false then
             for v in roots do
-              if alive crit v && !(st.labels.getD v {}).contains g && !bad.contains (v, q0) then
-                bad := bad.insert (v, q0)
-                bq := bq.push (v, q0)
+              let cv := canonOf v
+              if alive crit v && !(st.labels.getD cv {}).contains g && !bad.contains (cv, q0) then
+                bad := bad.insert (cv, q0)
+                bq := bq.push (cv, q0)
           for q in reach do
             if auto.nullable.getD q false then
               for (a, _) in revStepMap.getD q {} do
@@ -1691,39 +1671,35 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
                   if alive crit u && !(st.labels.getD u {}).contains g && !bad.contains (u, q) then
                     bad := bad.insert (u, q)
                     bq := bq.push (u, q)
-            if !(auto.stepList.getD q #[]).isEmpty then
-              for u in aliveNominals do
-                if alive crit u && !bad.contains (u, q) then
-                  bad := bad.insert (u, q)
-                  bq := bq.push (u, q)
           let mut bh := 0
           while bh < bq.size do
             let (u', q') := bq[bh]!
             bh := bh + 1
             let rmap := revStepMap.getD q' {}
             if rmap.isEmpty then continue
-            for (a, u) in st.inn.getD u' #[] do
-              if alive crit u then
-                for q in rmap.getD a #[] do
-                  if !bad.contains (u, q) then
-                    bad := bad.insert (u, q)
-                    bq := bq.push (u, q)
+            for w in nomMembers.getD u' #[] do
+              for (a, u) in st.inn.getD w #[] do
+                if alive crit u then
+                  let cu := canonOf u
+                  for q in rmap.getD a #[] do
+                    if !bad.contains (cu, q) then
+                      bad := bad.insert (cu, q)
+                      bq := bq.push (cu, q)
             for e in st.out.getD u' #[] do
               if alive crit e.target then
+                let cu := canonOf e.target
                 let a := ix.inverse.getD e.role e.role
                 for q in rmap.getD a #[] do
-                  if !bad.contains (e.target, q) then
-                    bad := bad.insert (e.target, q)
-                    bq := bq.push (e.target, q)
+                  if !bad.contains (cu, q) then
+                    bad := bad.insert (cu, q)
+                    bq := bq.push (cu, q)
             for a in st.loops.getD u' {} do
               for q in rmap.getD a #[] do
                 if !bad.contains (u', q) then
                   bad := bad.insert (u', q)
                   bq := bq.push (u', q)
           for v in roots do
-            if alive crit v &&
-                (!(st.out.getD v #[]).isEmpty || !(st.inn.getD v #[]).isEmpty || !(st.loops.getD v {}).isEmpty) &&
-                bad.contains (v, q0) then
+            if alive crit v && bad.contains (canonOf v, q0) then
               (crit, why, rsn) := mark crit why rsn v 6
     | none =>
       -- Conservative fallback when `RoleAuto` is unavailable (non-regular role hierarchy or empty chains).
@@ -1775,6 +1751,72 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
           if unsupTBox.any (fun (lhs, rhs) =>
               !lab.contains rhs && !conjRefutedAt t lab (t.nodes.size + 1) lhs) then
             (crit, why, rsn) := mark crit why rsn v 58
+    -- 4. Tightened nominal-edge role-characteristic conflicts (reason 57).
+    if !charRoles.isEmpty && hasAnyNom then
+      let (canonArr, _) := buildCanon crit
+      let canonOf (u : Nat) : Nat := canonArr.getD u u
+      let hasCharPair := !asymIds.isEmpty || !disjIds.isEmpty
+      let mut nomEdgesByPair : Std.HashMap (Nat × Nat) (Array Nat) := {}
+      if hasCharPair then
+        for v in [0:n] do
+          if !alive crit v || !hasNominal.getD v false then continue
+          let cv := canonOf v
+          for e in st.out.getD v #[] do
+            if alive crit e.target && hasNominal.getD e.target false then
+              let cw := canonOf e.target
+              nomEdgesByPair := nomEdgesByPair.alter (cv, cw) fun old =>
+                some ((old.getD #[]).push e.role)
+      for v in [0:n] do
+        if !alive crit v then continue
+        let edges := st.out.getD v #[]
+        let vHasNom := hasNominal.getD v false
+        let cv := canonOf v
+        let mut bad := false
+        for e in edges do
+          if bad then break
+          if !hasNominal.getD e.target false then continue
+          let sup := ix.superRoles.getD e.role #[]
+          let ce := canonOf e.target
+          if vHasNom && cv == ce then
+            if charRoles.any sup.contains || charInv.any sup.contains then
+              bad := true
+          if !bad && hasCharPair then
+            for e₂ in edges do
+              if bad then break
+              if !hasNominal.getD e₂.target false || canonOf e₂.target != ce then continue
+              let s2 := ix.superRoles.getD e₂.role #[]
+              if asymIds.any (fun ρ => sup.contains ρ && s2.contains (ix.inverse.getD ρ ρ)) ||
+                 disjIds.any (fun (a, b) =>
+                   (sup.contains a && s2.contains b) ||
+                   (sup.contains (ix.inverse.getD a a) && s2.contains (ix.inverse.getD b b))) then
+                bad := true
+            if !bad then
+              for (rIn, u) in st.inn.getD v #[] do
+                if bad then break
+                if !alive crit u || !hasNominal.getD u false || canonOf u != ce then continue
+                let sIn := ix.superRoles.getD rIn #[]
+                if asymIds.any (fun ρ =>
+                     (sIn.contains ρ && sup.contains ρ) ||
+                     (sIn.contains (ix.inverse.getD ρ ρ) && sup.contains (ix.inverse.getD ρ ρ))) ||
+                   disjIds.any (fun (a, b) =>
+                     (sIn.contains a && sup.contains (ix.inverse.getD b b)) ||
+                     (sIn.contains (ix.inverse.getD a a) && sup.contains b) ||
+                     (sIn.contains b && sup.contains (ix.inverse.getD a a)) ||
+                     (sIn.contains (ix.inverse.getD b b) && sup.contains a)) then
+                  bad := true
+            if !bad && vHasNom then
+              for r₂ in nomEdgesByPair.getD (ce, cv) #[] do
+                if bad then break
+                let s2 := ix.superRoles.getD r₂ #[]
+                if asymIds.any (fun ρ =>
+                     (sup.contains ρ && s2.contains ρ) ||
+                     (sup.contains (ix.inverse.getD ρ ρ) && s2.contains (ix.inverse.getD ρ ρ))) ||
+                   disjIds.any (fun (a, b) =>
+                     (sup.contains a && s2.contains (ix.inverse.getD b b)) ||
+                     (sup.contains (ix.inverse.getD a a) && s2.contains b)) then
+                  bad := true
+        if bad then
+          (crit, why, rsn) := mark crit why rsn v 57
     return (crit, why, rsn)
   crit := crit'
   why := why'

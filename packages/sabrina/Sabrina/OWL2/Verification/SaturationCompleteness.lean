@@ -254,29 +254,69 @@ inductive AutoReach (auto : RoleAuto) : Nat → Nat → Prop where
   | step {q q1 a q2 : Nat} :
       AutoReach auto q q1 → (auto.step.getD q1 {})[a]? = some q2 → AutoReach auto q q2
 
-/-- Co-inductive safe-set closure of universal `∀ρ'.g` at node `v` under a certified `RoleAuto`. -/
+/-- Single fold step for computing the canonical nominal representative of a node. -/
+def canonNomStep (c : CoreTBox p) (st : State) (crit : Array Bool) (acc : Option Nat) (j : Nat) :
+    Option Nat :=
+  if decide (j < c.table.concepts.size) then
+    match c.concept j with
+    | .nom _ true =>
+      match st.nodeOf[j]? with
+      | some r =>
+        if decide (r < st.rep.size) && !crit.getD r false && !st.clashed.getD r false then
+          some (match acc with | none => r | some cur => min cur r)
+        else acc
+      | none => acc
+    | _ => acc
+  else acc
+
+/-- Computable canonical nominal representative of node `v` in `(st, crit)`: the least active
+    representative `r` of a positive nominal label in `st.labelList[v]`, or `v` itself if none. -/
+def canonNom (c : CoreTBox p) (st : State) (crit : Array Bool) (v : Nat) : Nat :=
+  ((st.labelList.getD v #[]).foldl (canonNomStep c st crit) none).getD v
+
+/-- Exact nominal-collapsed directed step from canonical node `u` to canonical node `u'`
+    along role id `a` (exact projection of all 5 cases of `rawRel`). -/
+def CanonGraphStep (c : CoreTBox p) (st : State) (crit : Array Bool) (u a u' : Nat) : Prop :=
+  (u' = u ∧ a ∈ st.loops.getD u {}) ∨
+  (∃ e ∈ (st.out.getD u #[]).toList,
+    ActiveNode st crit e.target ∧ e.role = a ∧ canonNom c st crit e.target = u') ∨
+  (∃ w ρ_in, ActiveNode st crit w ∧ canonNom c st crit w = u ∧
+    (ρ_in, u') ∈ (st.inn.getD w #[]).toList ∧ c.index.inverse.getD ρ_in ρ_in = a)
+
+/-- Exact transpose of `CanonGraphStep`: reverse directed step from canonical node `u'` to `u`
+    along role id `a`. -/
+def CanonRevGraphStep (c : CoreTBox p) (st : State) (crit : Array Bool) (u' a u : Nat) : Prop :=
+  (u = u' ∧ a ∈ st.loops.getD u' {}) ∨
+  (∃ w, ActiveNode st crit w ∧ canonNom c st crit w = u' ∧
+    (a, u) ∈ (st.inn.getD w #[]).toList) ∨
+  (∃ e ∈ (st.out.getD u' #[]).toList,
+    ActiveNode st crit e.target ∧ canonNom c st crit e.target = u ∧
+    c.index.inverse.getD e.role e.role = a)
+
+/-- Co-inductive safe-set closure of universal `∀ρ'.g` at node `v` under a certified `RoleAuto`
+    over exact nominal-collapsed graph steps. -/
 def AutoAllClosed (c : CoreTBox p) (st : State) (crit : Array Bool)
     (auto : RoleAuto) (v ρ' g : Nat) : Prop :=
   ∃ R : Nat → Nat → Prop,
-    R v (auto.init.getD ρ' 0) ∧
-    (∀ u q, R u q → hasPosNom c st u → (auto.stepList.getD q #[]).isEmpty = true) ∧
+    R (canonNom c st crit v) (auto.init.getD ρ' 0) ∧
     (∀ u q, R u q → auto.nullable.getD q false = true → g ∈ st.labels.getD u {}) ∧
-    (∀ u q, R u q → ∀ fwd a u', ActiveNode st crit u' → GraphStep c st u fwd a u' →
+    (∀ u q, R u q → ∀ a u', ActiveNode st crit u' → canonNom c st crit u' = u' →
+      CanonGraphStep c st crit u a u' →
       ∀ q', (auto.step.getD q {})[a]? = some q' → R u' q')
 
-/-- Backward-closed refutation certificate showing no active path in `RoleAuto` from `(v, init[r])`
-    can witness `∃r.f` (or touch a nominal at a non-dead-end state). -/
+/-- Backward-closed refutation certificate showing no active nominal-collapsed path in `RoleAuto`
+    from `(canonNom v, init[r])` can witness `∃r.f`. -/
 def AutoExistClosed (c : CoreTBox p) (st : State) (crit : Array Bool)
     (auto : RoleAuto) (v r f : Nat) : Prop :=
   ∃ B : Nat → Nat → Prop,
-    ¬ B v (auto.init.getD r 0) ∧
-    (∀ u q, ActiveNode st crit u → AutoReach auto (auto.init.getD r 0) q →
-      hasPosNom c st u → (auto.stepList.getD q #[]).isEmpty = false → B u q) ∧
-    (∀ u q, ActiveNode st crit u → AutoReach auto (auto.init.getD r 0) q →
-      auto.nullable.getD q false = true → f ∈ st.labels.getD u {} → B u q) ∧
-    (∀ u u' a q q', ActiveNode st crit u → ActiveNode st crit u' →
+    ¬ B (canonNom c st crit v) (auto.init.getD r 0) ∧
+    (∀ u q, ActiveNode st crit u → canonNom c st crit u = u →
       AutoReach auto (auto.init.getD r 0) q →
-      RevGraphStep c st u' a u → (auto.step.getD q {})[a]? = some q' →
+      auto.nullable.getD q false = true → f ∈ st.labels.getD u {} → B u q) ∧
+    (∀ u u' a q q', ActiveNode st crit u → canonNom c st crit u = u →
+      ActiveNode st crit u' → canonNom c st crit u' = u' →
+      AutoReach auto (auto.init.getD r 0) q →
+      CanonRevGraphStep c st crit u' a u → (auto.step.getD q {})[a]? = some q' →
       B u' q' → B u q)
 
 /-- No role chain in `p.chains` composes with another chain: every chain either has a
@@ -353,24 +393,76 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
            b ∈ (c.index.superRoles.getD e₂.role #[]).toList) ∧
         ¬ (c.index.inverse.getD a a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
            c.index.inverse.getD b b ∈ (c.index.superRoles.getD e₂.role #[]).toList))
-  nomEdgeNoChar : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList,
-    hasPosNom c st e.target →
-    (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
-      ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-      c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
-    (∀ rs ∈ p.chars.disjoint, ∀ a b,
-      c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
-      a ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-      b ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-      c.index.inverse.getD a a ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-      c.index.inverse.getD b b ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
-    (∀ r ∈ p.chars.irreflexive, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
-      ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-      c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
-    (∀ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos) →
-      ∀ ρ, c.table.lookupRole r = some ρ →
-      ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-      c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList)
+  nomEdgeNoChar :
+    (∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList,
+      hasPosNom c st v → hasPosNom c st e.target →
+      canonNom c st crit v = canonNom c st crit e.target →
+      (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+        ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+        c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
+      (∀ rs ∈ p.chars.disjoint, ∀ a b,
+        c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
+        a ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+        b ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+        c.index.inverse.getD a a ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+        c.index.inverse.getD b b ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
+      (∀ r ∈ p.chars.irreflexive, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+        ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+        c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
+      (∀ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos) →
+        ∀ ρ, c.table.lookupRole r = some ρ →
+        ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+        c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList)) ∧
+    (∀ v, ActiveNode st crit v →
+      ∀ e₁ ∈ (st.out.getD v #[]).toList, ∀ e₂ ∈ (st.out.getD v #[]).toList,
+      hasPosNom c st e₁.target → hasPosNom c st e₂.target →
+      canonNom c st crit e₁.target = canonNom c st crit e₂.target →
+      (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+        ¬ (ρ ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+           c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e₂.role #[]).toList)) ∧
+      (∀ rs ∈ p.chars.disjoint, ∀ a b,
+        c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
+        ¬ (a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+           b ∈ (c.index.superRoles.getD e₂.role #[]).toList) ∧
+        ¬ (c.index.inverse.getD a a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+           c.index.inverse.getD b b ∈ (c.index.superRoles.getD e₂.role #[]).toList))) ∧
+    (∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList,
+      hasPosNom c st e.target →
+      ∀ u, ActiveNode st crit u → hasPosNom c st u →
+      canonNom c st crit u = canonNom c st crit e.target →
+      ∀ e_in ∈ (st.out.getD u #[]).toList, e_in.target = v →
+      (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+        ¬ (ρ ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+           ρ ∈ (c.index.superRoles.getD e.role #[]).toList) ∧
+        ¬ (c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+           c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e.role #[]).toList)) ∧
+      (∀ rs ∈ p.chars.disjoint, ∀ a b,
+        c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
+        ¬ (a ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+           c.index.inverse.getD b b ∈ (c.index.superRoles.getD e.role #[]).toList) ∧
+        ¬ (c.index.inverse.getD a a ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+           b ∈ (c.index.superRoles.getD e.role #[]).toList) ∧
+        ¬ (b ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+           c.index.inverse.getD a a ∈ (c.index.superRoles.getD e.role #[]).toList) ∧
+        ¬ (c.index.inverse.getD b b ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+           a ∈ (c.index.superRoles.getD e.role #[]).toList))) ∧
+    (∀ v₁, ActiveNode st crit v₁ → hasPosNom c st v₁ →
+      ∀ e₁ ∈ (st.out.getD v₁ #[]).toList, hasPosNom c st e₁.target →
+      ∀ v₂, ActiveNode st crit v₂ → hasPosNom c st v₂ →
+      ∀ e₂ ∈ (st.out.getD v₂ #[]).toList, hasPosNom c st e₂.target →
+      canonNom c st crit v₁ = canonNom c st crit e₂.target →
+      canonNom c st crit e₁.target = canonNom c st crit v₂ →
+      (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+        ¬ (ρ ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+           ρ ∈ (c.index.superRoles.getD e₂.role #[]).toList) ∧
+        ¬ (c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+           c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e₂.role #[]).toList)) ∧
+      (∀ rs ∈ p.chars.disjoint, ∀ a b,
+        c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
+        ¬ (a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+           c.index.inverse.getD b b ∈ (c.index.superRoles.getD e₂.role #[]).toList) ∧
+        ¬ (c.index.inverse.getD a a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+           b ∈ (c.index.superRoles.getD e₂.role #[]).toList)))
   nonSimpleChar : ∀ v, ActiveNode st crit v →
     ((∃ r ∈ p.chars.irreflexive, AffectedRole p (r, false)) ∨
      (∃ r ∈ p.chars.asymmetric, AffectedRole p (r, false)) ∨
@@ -399,13 +491,18 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
       ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {}) ∨
     (∃ e ∈ (st.out.getD v #[]).toList,
       e.role = ρ ∧ e.filler = f ∧ e.count ≥ n) ∨
-    (∃ es : List WitnessEdge,
+    (∃ es esNom : List WitnessEdge,
       (es.map (·.group)).Nodup ∧
       (∀ e ∈ es, e ∈ (st.out.getD v #[]).toList ∧
         ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧
         f ∈ st.labels.getD e.target {} ∧
         ¬ hasPosNom c st e.target) ∧
-      (es.foldl (fun acc e => acc + e.count) 0) ≥ n)
+      (esNom.map (fun e => canonNom c st crit e.target)).Nodup ∧
+      (∀ e ∈ esNom, e ∈ (st.out.getD v #[]).toList ∧
+        ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧
+        f ∈ st.labels.getD e.target {} ∧
+        hasPosNom c st e.target) ∧
+      (es.foldl (fun acc e => acc + e.count) 0) + esNom.length ≥ n)
   allClosedLoop : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
     c.table.nodes.getD j .top = .all ρ' g → ρ' ∈ st.loops.getD v {} → g ∈ st.labels.getD v {}
   allClosedOut : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
@@ -655,6 +752,351 @@ theorem nomCanon_idem (c : CoreTBox p) {st : State} {crit : Array Bool}
   exact (nomCanon_eq_of_labels_iff c hcl hv (nomCanon_spec c hcl hv hnom).1 hnom
     (nomCanon_spec c hcl hv hnom).2.1 (nomCanon_spec c hcl hv hnom).2.2).symm
 
+/-- Predicate characterizing candidate canonical representatives `(j, r)` inspected by `canonNomStep`. -/
+private def IsNomCand (c : CoreTBox p) (st : State) (crit : Array Bool) (j r : Nat) : Prop :=
+  j < c.table.concepts.size ∧ (∃ a, c.concept j = .nom a true) ∧
+  st.nodeOf[j]? = some r ∧ ActiveNode st crit r
+
+private theorem canonNomStep_spec (c : CoreTBox p) {st : State} {crit : Array Bool}
+    (acc : Option Nat) (j : Nat) :
+    (canonNomStep c st crit acc j = acc ∧ ∀ r, ¬ IsNomCand c st crit j r) ∨
+    (∃ r, IsNomCand c st crit j r ∧
+      canonNomStep c st crit acc j = some (match acc with | none => r | some cur => min cur r)) := by
+  unfold canonNomStep
+  by_cases hj : j < c.table.concepts.size
+  · simp only [hj, decide_true, ↓reduceIte]
+    cases hc : c.concept j with
+    | nom a pos =>
+      cases pos with
+      | false =>
+        left; exact ⟨rfl, fun r ⟨_, ⟨a', h⟩, _, _⟩ => by rw [hc] at h; cases h⟩
+      | true =>
+        cases hno : st.nodeOf[j]? with
+        | none =>
+          left; exact ⟨rfl, fun r ⟨_, _, h, _⟩ => by rw [hno] at h; cases h⟩
+        | some r =>
+          by_cases hact : (decide (r < st.rep.size) && !crit.getD r false && !st.clashed.getD r false) = true
+          · right
+            simp only [hact, ↓reduceIte]
+            simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hact
+            exact ⟨r, ⟨hj, ⟨a, hc⟩, hno, hact.1.1, hact.1.2, hact.2⟩, rfl⟩
+          · left
+            simp only [hact, Bool.false_eq_true, ↓reduceIte]
+            refine ⟨trivial, fun r' ⟨_, _, hno', hr'⟩ => ?_⟩
+            have hrEq : r = r' := Option.some.inj (hno.symm.trans hno')
+            subst hrEq
+            apply hact
+            simp [hr'.1, hr'.2.1, hr'.2.2]
+    | _ =>
+      left; exact ⟨rfl, fun r ⟨_, ⟨a', h⟩, _, _⟩ => by rw [hc] at h; cases h⟩
+  · simp only [hj, decide_false, Bool.false_eq_true, ↓reduceIte]
+    left; exact ⟨trivial, fun r ⟨h, _, _, _⟩ => hj h⟩
+
+private theorem foldl_canonNomStep_spec (c : CoreTBox p) {st : State} {crit : Array Bool}
+    (l : List Nat) (acc : Option Nat) :
+    (l.foldl (canonNomStep c st crit) acc = none →
+      acc = none ∧ ∀ j ∈ l, ∀ r, ¬ IsNomCand c st crit j r) ∧
+    (∀ m, l.foldl (canonNomStep c st crit) acc = some m →
+      (acc = some m ∨ ∃ j ∈ l, IsNomCand c st crit j m) ∧
+      (∀ x, acc = some x → m ≤ x) ∧
+      (∀ j ∈ l, ∀ r, IsNomCand c st crit j r → m ≤ r)) := by
+  induction l generalizing acc with
+  | nil =>
+    refine ⟨fun h => ⟨h, fun _ hm => by cases hm⟩, fun m h => ?_⟩
+    exact ⟨.inl h, fun x hx => by rw [hx] at h; exact Nat.le_of_eq (Option.some.inj h).symm,
+      fun _ hm => by cases hm⟩
+  | cons j rest ih =>
+    simp only [List.foldl_cons]
+    rcases canonNomStep_spec c acc j with ⟨hstep, hnoc⟩ | ⟨r₀, hc₀, hstep⟩
+    · rw [hstep]
+      obtain ⟨hnone, hsome⟩ := ih acc
+      refine ⟨fun h => ?_, fun m h => ?_⟩
+      · obtain ⟨ha, hall⟩ := hnone h
+        refine ⟨ha, fun j' hj' r hcand => ?_⟩
+        rcases List.mem_cons.mp hj' with rfl | hmem
+        · exact hnoc r hcand
+        · exact hall j' hmem r hcand
+      · obtain ⟨hsrc, hleAcc, hleAll⟩ := hsome m h
+        refine ⟨hsrc.elim .inl (fun ⟨j', hj', hc⟩ => .inr ⟨j', List.mem_cons_of_mem _ hj', hc⟩),
+          hleAcc, fun j' hj' r hcand => ?_⟩
+        rcases List.mem_cons.mp hj' with rfl | hmem
+        · exact absurd hcand (hnoc r)
+        · exact hleAll j' hmem r hcand
+    · rw [hstep]
+      let acc' := match acc with | none => r₀ | some cur => min cur r₀
+      obtain ⟨hnone, hsome⟩ := ih (some acc')
+      refine ⟨(fun h => False.elim (by cases (hnone h).1)), fun m h => ?_⟩
+      obtain ⟨hsrc, hleAcc', hleAll⟩ := hsome m h
+      have hmLeAcc' : m ≤ acc' := hleAcc' acc' rfl
+      refine ⟨?_, ?_, ?_⟩
+      · rcases hsrc with hEq | ⟨j', hj', hc⟩
+        · have hmEq : acc' = m := Option.some.inj hEq
+          cases acc with
+          | none =>
+            simp only [acc'] at hmEq; subst hmEq
+            exact .inr ⟨j, List.mem_cons_self .., hc₀⟩
+          | some cur =>
+            simp only [acc'] at hmEq
+            by_cases hle : cur ≤ r₀
+            · rw [Nat.min_eq_left hle] at hmEq; subst hmEq; exact .inl rfl
+            · rw [Nat.min_eq_right (Nat.le_of_not_le hle)] at hmEq; subst hmEq
+              exact .inr ⟨j, List.mem_cons_self .., hc₀⟩
+        · exact .inr ⟨j', List.mem_cons_of_mem _ hj', hc⟩
+      · intro x hx
+        dsimp only [acc'] at hmLeAcc'
+        rw [hx] at hmLeAcc'
+        exact Nat.le_trans hmLeAcc' (Nat.min_le_left x r₀)
+      · intro j' hj' r hcand
+        rcases List.mem_cons.mp hj' with rfl | hmem
+        · have hrEq : r = r₀ := Option.some.inj (hcand.2.2.1.symm.trans hc₀.2.2.1)
+          subst hrEq
+          cases acc with
+          | none => exact hmLeAcc'
+          | some cur => exact Nat.le_trans hmLeAcc' (Nat.min_le_right cur r)
+        · exact hleAll j' hmem r hcand
+
+theorem canonNom_eq_self_of_noNom (c : CoreTBox p) {st : State} {crit : Array Bool} {v : Nat}
+    (hll : ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hno : ¬ hasPosNom c st v) :
+    canonNom c st crit v = v := by
+  unfold canonNom
+  rw [← Array.foldl_toList]
+  cases hfold : (st.labelList.getD v #[]).toList.foldl (canonNomStep c st crit) none with
+  | none => rfl
+  | some m =>
+    obtain ⟨hsrc, _, _⟩ := (foldl_canonNomStep_spec c (st.labelList.getD v #[]).toList none).2 m hfold
+    rcases hsrc with hnone | ⟨j, hj, hcand⟩
+    · cases hnone
+    · exact absurd ⟨j, (hll j).mp hj, hcand.1, hcand.2.1⟩ hno
+
+theorem canonNom_spec_of_nomCoo (c : CoreTBox p) {st : State} {crit : Array Bool}
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hcoo : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ a,
+      c.table.nodes.getD j .top = .atom (.nom a true) →
+      ∃ r, st.nodeOf[j]? = some r ∧ ActiveNode st crit r ∧
+        (∀ k, k ∈ st.labels.getD v {} ↔ k ∈ st.labels.getD r {}))
+    {v : Nat} (hv : ActiveNode st crit v) :
+    let r := canonNom c st crit v
+    ActiveNode st crit r ∧
+    (hasPosNom c st v ↔ hasPosNom c st r) ∧
+    (∀ k, k ∈ st.labels.getD v {} ↔ k ∈ st.labels.getD r {}) ∧
+    canonNom c st crit r = r := by
+  have hndOf : ∀ j, j < c.table.concepts.size → ∀ a, c.concept j = .nom a true →
+      c.table.nodes.getD j .top = .atom (.nom a true) := by
+    intro j hjlt a hca
+    have hjN : j < c.table.nodes.size := c.wf.size ▸ hjlt
+    have hok := c.wf.nodes j hjN
+    unfold Table.NodeOK at hok
+    rw [Array.getElem?_eq_getElem hjN, Array.getElem?_eq_getElem hjlt] at hok
+    have hcj : c.table.concepts[j] = .nom a true := by
+      simpa [CoreTBox.concept, Array.getD_eq_getD_getElem?, hjlt] using hca
+    rw [hcj] at hok
+    cases hn : c.table.nodes[j] <;> simp [hn] at hok
+    · rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hjN, hn]; simp [hok]
+    all_goals obtain ⟨_, _, _, _, _, heq⟩ := hok; cases heq
+  by_cases hnom : hasPosNom c st v
+  · obtain ⟨j0, hj0, hj0lt, a0, hca0⟩ := hnom
+    obtain ⟨r0, hno0, hr0Act, _⟩ := hcoo v hv j0 hj0 a0 (hndOf j0 hj0lt a0 hca0)
+    have hfoldSome : ∃ m, (st.labelList.getD v #[]).toList.foldl (canonNomStep c st crit) none = some m := by
+      cases hf : (st.labelList.getD v #[]).toList.foldl (canonNomStep c st crit) none with
+      | some m => exact ⟨m, rfl⟩
+      | none =>
+        have hnoc := (foldl_canonNomStep_spec c (st.labelList.getD v #[]).toList none).1 hf
+        exact absurd ⟨hj0lt, ⟨a0, hca0⟩, hno0, hr0Act⟩ (hnoc.2 j0 ((hll v hv j0).mpr hj0) r0)
+    obtain ⟨m, hm⟩ := hfoldSome
+    have hcanEq : canonNom c st crit v = m := by
+      unfold canonNom; rw [← Array.foldl_toList, hm]; rfl
+    obtain ⟨hsrc, _, hmin⟩ := (foldl_canonNomStep_spec c (st.labelList.getD v #[]).toList none).2 m hm
+    rcases hsrc with hnone | ⟨jm, hjm, hcandM⟩
+    · cases hnone
+    · obtain ⟨am, hcam⟩ := hcandM.2.1
+      have hjmLab : jm ∈ st.labels.getD v {} := (hll v hv jm).mp hjm
+      obtain ⟨r', hno', hr'Act, hlabEq⟩ := hcoo v hv jm hjmLab am (hndOf jm hcandM.1 am hcam)
+      have hmEqR : m = r' := Option.some.inj (hcandM.2.2.1.symm.trans hno')
+      subst hmEqR
+      have hnomM : hasPosNom c st m := ⟨jm, (hlabEq jm).mp hjmLab, hcandM.1, am, hcam⟩
+      have hidem : canonNom c st crit m = m := by
+        unfold canonNom; rw [← Array.foldl_toList]
+        cases hfm : (st.labelList.getD m #[]).toList.foldl (canonNomStep c st crit) none with
+        | none =>
+          have hnoc := (foldl_canonNomStep_spec c (st.labelList.getD m #[]).toList none).1 hfm
+          exact absurd hcandM (hnoc.2 jm ((hll m hr'Act jm).mpr ((hlabEq jm).mp hjmLab)) m)
+        | some m2 =>
+          obtain ⟨hsrc2, _, hmin2⟩ := (foldl_canonNomStep_spec c (st.labelList.getD m #[]).toList none).2 m2 hfm
+          rcases hsrc2 with hnone | ⟨j2, hj2, hcand2⟩
+          · cases hnone
+          · have hle1 : m ≤ m2 := hmin j2 ((hll v hv j2).mpr ((hlabEq j2).mpr ((hll m hr'Act j2).mp hj2))) m2 hcand2
+            have hle2 : m2 ≤ m := hmin2 jm ((hll m hr'Act jm).mpr ((hlabEq jm).mp hjmLab)) m hcandM
+            exact Nat.le_antisymm hle2 hle1
+      rw [hcanEq]
+      exact ⟨hr'Act, ⟨fun _ => hnomM, fun _ => ⟨j0, hj0, hj0lt, a0, hca0⟩⟩, hlabEq, hidem⟩
+  · have hcanEq : canonNom c st crit v = v := canonNom_eq_self_of_noNom c (hll v hv) hnom
+    rw [hcanEq]
+    exact ⟨hv, Iff.rfl, fun _ => Iff.rfl, hcanEq⟩
+
+theorem canonNom_eq_nomCanon (c : CoreTBox p) {st : State} {crit : Array Bool}
+    (hcl : SatClosed c st crit) {v : Nat} (hv : ActiveNode st crit v) (hnom : hasPosNom c st v) :
+    canonNom c st crit v = nomCanon c st crit v hcl hv hnom := by
+  unfold canonNom nomCanon
+  rw [← Array.foldl_toList]
+  have hspec := minNat_spec (nomCanon_exists c hcl hv hnom)
+  obtain ⟨j0, hj0, hj0lt, ha0, hno0, hr0Act⟩ := hspec
+  cases hf : (st.labelList.getD v #[]).toList.foldl (canonNomStep c st crit) none with
+  | none =>
+    have hnoc := (foldl_canonNomStep_spec c (st.labelList.getD v #[]).toList none).1 hf
+    exact absurd ⟨hj0lt, ha0, hno0, hr0Act⟩ (hnoc.2 j0 ((hcl.labelListIff v hv j0).mpr hj0) _)
+  | some m =>
+    obtain ⟨hsrc, _, hmin⟩ := (foldl_canonNomStep_spec c (st.labelList.getD v #[]).toList none).2 m hf
+    rcases hsrc with hnone | ⟨jm, hjm, hcandM⟩
+    · cases hnone
+    · apply Nat.le_antisymm
+      · exact hmin j0 ((hcl.labelListIff v hv j0).mpr hj0) _ ⟨hj0lt, ha0, hno0, hr0Act⟩
+      · exact minNat_le (nomCanon_exists c hcl hv hnom)
+          ⟨jm, (hcl.labelListIff v hv jm).mp hjm, hcandM.1, hcandM.2.1, hcandM.2.2.1, hcandM.2.2.2⟩
+
+/-- Bridge lemma: an old-style `AutoAllClosed` witness (blocking nominals at non-dead-end states)
+    yields a new nominal-collapsed `AutoAllClosed` witness. -/
+theorem autoAllClosed_of_noNom (c : CoreTBox p) {st : State} {crit : Array Bool}
+    {auto : RoleAuto} (hcert : RoleAutoCert c auto)
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hcoo : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ a,
+      c.table.nodes.getD j .top = .atom (.nom a true) →
+      ∃ r, st.nodeOf[j]? = some r ∧ ActiveNode st crit r ∧
+        (∀ k, k ∈ st.labels.getD v {} ↔ k ∈ st.labels.getD r {}))
+    {v ρ' g : Nat} (hv : ActiveNode st crit v) (hρ' : ρ' < c.table.roles.size)
+    (R : Nat → Nat → Prop)
+    (hstart : R v (auto.init.getD ρ' 0))
+    (hnoNom : ∀ u q, R u q → hasPosNom c st u → (auto.stepList.getD q #[]).isEmpty = true)
+    (hacc : ∀ u q, R u q → auto.nullable.getD q false = true → g ∈ st.labels.getD u {})
+    (hstep : ∀ u q, R u q → ∀ fwd a u', ActiveNode st crit u' → GraphStep c st u fwd a u' →
+      ∀ q', (auto.step.getD q {})[a]? = some q' → R u' q') :
+    AutoAllClosed c st crit auto v ρ' g := by
+  refine ⟨fun u q => q < auto.numStates ∧
+    ((u = canonNom c st crit v ∧ R v q) ∨
+     (R u q ∧ canonNom c st crit u = u) ∨
+     (∃ w, ActiveNode st crit w ∧ canonNom c st crit w = u ∧ hasPosNom c st w ∧ R w q)),
+    ⟨hcert.wf.initLt ρ' hρ', .inl ⟨rfl, hstart⟩⟩, ?_, ?_⟩
+  · intro u q ⟨_, hR⟩ hnull
+    rcases hR with ⟨rfl, hRv⟩ | ⟨hRu, _⟩ | ⟨w, hwAct, rfl, _, hRw⟩
+    · exact ((canonNom_spec_of_nomCoo c hll hcoo hv).2.2.1 g).mp (hacc v q hRv hnull)
+    · exact hacc u q hRu hnull
+    · exact ((canonNom_spec_of_nomCoo c hll hcoo hwAct).2.2.1 g).mp (hacc w q hRw hnull)
+  · intro u q ⟨hqlt, hR⟩ a u' hu'Act hu'Can hgs q' hstq
+    obtain ⟨hlist, hq'lt⟩ := hcert.wf.stepMemList q hqlt a q' hstq
+    have hne : (auto.stepList.getD q #[]).isEmpty = false := by
+      cases hemp : (auto.stepList.getD q #[]).isEmpty with
+      | false => rfl
+      | true => rw [Array.isEmpty_iff.mp hemp] at hlist; simp at hlist
+    have ⟨hRu, hnoNomU⟩ : R u q ∧ ¬ hasPosNom c st u := by
+      rcases hR with ⟨rfl, hRv⟩ | ⟨hRu, _⟩ | ⟨w, _, _, hnomW, hRw⟩
+      · have hnoV : ¬ hasPosNom c st v := fun hnom => by
+          rw [hnoNom v q hRv hnom] at hne; cases hne
+        have hcanV : canonNom c st crit v = v := canonNom_eq_self_of_noNom c (hll v hv) hnoV
+        rw [hcanV]; exact ⟨hRv, hnoV⟩
+      · exact ⟨hRu, fun hnom => by rw [hnoNom u q hRu hnom] at hne; cases hne⟩
+      · exact absurd (hnoNom w q hRw hnomW) (by rw [hne]; decide)
+    refine ⟨hq'lt, ?_⟩
+    rcases hgs with ⟨rfl, hlo⟩ | ⟨e, he, htAct, rfl, rfl⟩ | ⟨w, ρ_in, hwAct, hwCan, hin, rfl⟩
+    · exact .inr (.inl ⟨hstep u' q hRu false a u' hu'Act (.inr (.inr ⟨rfl, rfl, hlo⟩)) q' hstq, hu'Can⟩)
+    · have hRt := hstep u q hRu true e.role e.target htAct (.inl ⟨rfl, e, he, rfl, rfl⟩) q' hstq
+      by_cases hnomT : hasPosNom c st e.target
+      · exact .inr (.inr ⟨e.target, htAct, rfl, hnomT, hRt⟩)
+      · have hcanT : canonNom c st crit e.target = e.target :=
+          canonNom_eq_self_of_noNom c (hll e.target htAct) hnomT
+        rw [hcanT]; exact .inr (.inl ⟨hRt, hcanT⟩)
+    · have hnoW : ¬ hasPosNom c st w := fun hnomW => by
+        have hnomU := (canonNom_spec_of_nomCoo c hll hcoo hwAct).2.1.mp hnomW
+        rw [hwCan] at hnomU; exact hnoNomU hnomU
+      have hwEq : w = u := (canonNom_eq_self_of_noNom c (hll w hwAct) hnoW).symm.trans hwCan
+      subst hwEq
+      exact .inr (.inl ⟨hstep w q hRu false _ u' hu'Act (.inr (.inl ⟨rfl, ρ_in, hin, rfl⟩)) q' hstq, hu'Can⟩)
+
+/-- Bridge lemma: an old-style `AutoExistClosed` witness (marking nominals bad at non-dead-end states)
+    yields a new nominal-collapsed `AutoExistClosed` witness. -/
+theorem autoExistClosed_of_noNom (c : CoreTBox p) {st : State} {crit : Array Bool}
+    {auto : RoleAuto} (hcert : RoleAutoCert c auto)
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hcoo : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ a,
+      c.table.nodes.getD j .top = .atom (.nom a true) →
+      ∃ r, st.nodeOf[j]? = some r ∧ ActiveNode st crit r ∧
+        (∀ k, k ∈ st.labels.getD v {} ↔ k ∈ st.labels.getD r {}))
+    {v r f : Nat} (hv : ActiveNode st crit v) (hr : r < c.table.roles.size)
+    (B : Nat → Nat → Prop)
+    (hnotB : ¬ B v (auto.init.getD r 0))
+    (hnomB : ∀ u q, ActiveNode st crit u → AutoReach auto (auto.init.getD r 0) q →
+      hasPosNom c st u → (auto.stepList.getD q #[]).isEmpty = false → B u q)
+    (haccB : ∀ u q, ActiveNode st crit u → AutoReach auto (auto.init.getD r 0) q →
+      auto.nullable.getD q false = true → f ∈ st.labels.getD u {} → B u q)
+    (hstepB : ∀ u u' a q q', ActiveNode st crit u → ActiveNode st crit u' →
+      AutoReach auto (auto.init.getD r 0) q →
+      RevGraphStep c st u' a u → (auto.step.getD q {})[a]? = some q' →
+      B u' q' → B u q) :
+    AutoExistClosed c st crit auto v r f := by
+  have hreachLt : ∀ q, AutoReach auto (auto.init.getD r 0) q → q < auto.numStates := by
+    intro q hqr
+    induction hqr with
+    | refl => exact hcert.wf.initLt r hr
+    | step _ hst ih => exact (hcert.wf.stepMemList _ ih _ _ hst).2
+  let B' : Nat → Nat → Prop := fun u q =>
+    if (auto.stepList.getD q #[]).isEmpty then
+      auto.nullable.getD q false = true ∧ f ∈ st.labels.getD u {}
+    else B u q
+  have hq0Ne : (auto.stepList.getD (auto.init.getD r 0) #[]).isEmpty = false := by
+    have hsingle := hcert.single r hr
+    cases hsingle with
+    | @cons _ _ q' _ hstA _ =>
+      obtain ⟨hlist, _⟩ := hcert.wf.stepMemList _ (hcert.wf.initLt r hr) r q' hstA
+      cases hemp : (auto.stepList.getD (auto.init.getD r 0) #[]).isEmpty with
+      | false => rfl
+      | true => rw [Array.isEmpty_iff.mp hemp] at hlist; simp at hlist
+  have hnoNomV : ¬ hasPosNom c st v := fun hnom =>
+    hnotB (hnomB v (auto.init.getD r 0) hv (.refl _) hnom hq0Ne)
+  refine ⟨B', ?_, ?_, ?_⟩
+  · rw [canonNom_eq_self_of_noNom c (hll v hv) hnoNomV]
+    simp only [B', hq0Ne, Bool.false_eq_true, ↓reduceIte]
+    exact hnotB
+  · intro u q hu _ hqr hnull hfU
+    simp only [B']
+    split
+    · exact ⟨hnull, hfU⟩
+    · exact haccB u q hu hqr hnull hfU
+  · intro u u' a q q' hu _ hu' _ hqr hrev hst hB'
+    have hqlt := hreachLt q hqr
+    obtain ⟨hlist, _⟩ := hcert.wf.stepMemList q hqlt a q' hst
+    have hqNe : (auto.stepList.getD q #[]).isEmpty = false := by
+      cases hemp : (auto.stepList.getD q #[]).isEmpty with
+      | false => rfl
+      | true => rw [Array.isEmpty_iff.mp hemp] at hlist; simp at hlist
+    simp only [B', hqNe, Bool.false_eq_true, ↓reduceIte]
+    by_cases hnomU : hasPosNom c st u
+    · exact hnomB u q hu hqr hnomU hqNe
+    · have hqr' : AutoReach auto (auto.init.getD r 0) q' := .step hqr hst
+      have hBu' : B u' q' := by
+        simp only [B'] at hB'
+        split at hB'
+        · exact haccB u' q' hu' hqr' hB'.1 hB'.2
+        · exact hB'
+      rcases hrev with ⟨rfl, hlo⟩ | ⟨w, hwAct, hwCan, hin⟩ | ⟨e, he, htAct, htCan, rfl⟩
+      · exact hstepB u u a q q' hu hu' hqr (.inr (.inr ⟨rfl, hlo⟩)) hst hBu'
+      · have hBw : B w q' := by
+          by_cases hnomW : hasPosNom c st w
+          · cases hemp' : (auto.stepList.getD q' #[]).isEmpty with
+            | false => exact hnomB w q' hwAct hqr' hnomW hemp'
+            | true =>
+              simp only [B', hemp', ↓reduceIte] at hB'
+              have hlabEq := (canonNom_spec_of_nomCoo c hll hcoo hwAct).2.2.1 f
+              rw [hwCan] at hlabEq
+              exact haccB w q' hwAct hqr' hB'.1 (hlabEq.mpr hB'.2)
+          · have hwEq : w = u' := (canonNom_eq_self_of_noNom c (hll w hwAct) hnomW).symm.trans hwCan
+            subst hwEq; exact hBu'
+        exact hstepB u w a q q' hu hwAct hqr (.inl hin) hst hBw
+      · have hnoT : ¬ hasPosNom c st e.target := fun hnomT => by
+          have hnomU' := (canonNom_spec_of_nomCoo c hll hcoo htAct).2.1.mp hnomT
+          rw [htCan] at hnomU'; exact hnomU hnomU'
+        have htEq : e.target = u := (canonNom_eq_self_of_noNom c (hll e.target htAct) hnoT).symm.trans htCan
+        exact hstepB u u' (c.index.inverse.getD e.role e.role) q q' hu hu' hqr
+          (.inr (.inl ⟨e, he, htEq, rfl⟩)) hst hBu'
+
 /-- Raw tree-unravelling elements: a root (for non-nominal `v₀`), canonical nominal nodes,
     and fresh tree children indexed by `(group, copy, target)`. -/
 inductive RawObj where
@@ -707,6 +1149,21 @@ theorem ValidObj.hasPosNom_iff {c : CoreTBox p} {st : State} {crit : Array Bool}
   | root _ hno => exact ⟨fun h => absurd h hno, fun ⟨_, heq⟩ => by cases heq⟩
   | nom r _ hnom _ => exact ⟨fun _ => ⟨r, rfl⟩, fun _ => hnom⟩
   | child _ hno _ => exact ⟨fun h => absurd h hno, fun ⟨_, heq⟩ => by cases heq⟩
+
+theorem ValidObj.canonNom_eq {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} {x : RawObj} (hx : ValidObj c st crit v₀ hcl x) :
+    canonNom c st crit (rawProj v₀ x) = rawProj v₀ x := by
+  cases hx with
+  | root hact hno => exact canonNom_eq_self_of_noNom c (hcl.labelListIff _ hact) hno
+  | nom r hr hnom hcan => exact (canonNom_eq_nomCanon c hcl hr hnom).trans hcan
+  | child hp hno hedge =>
+    obtain ⟨e, he, _, rfl, _⟩ := hedge
+    exact canonNom_eq_self_of_noNom c (hcl.labelListIff _ (hcl.activeOut _ hp.active e he)) hno
+
+theorem objProj_canonNom {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (x : UnravelObj c st crit v₀ hcl) :
+    canonNom c st crit (objProj x) = objProj x :=
+  x.2.canonNom_eq
 
 /-- Canonical root element corresponding to `v₀` in `UnravelObj`. -/
 noncomputable def rootObj (c : CoreTBox p) (st : State) (crit : Array Bool) (v₀ : Nat)
@@ -1573,66 +2030,89 @@ private theorem closedRel_to_autoWord {c : CoreTBox p} {st : State} {crit : Arra
   obtain ⟨n, hn⟩ := hrel
   exact (hmain n (c.role ρ) x y hn).1 ρ hρ rfl
 
-private theorem rawRel_to_graphStep_exact {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+private theorem rawRel_to_canonGraphStep {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} {x y : UnravelObj c st crit v₀ hcl} {r : Sabrina.ALC.OrientedRole}
-    (hnoX : ¬ hasPosNom c st (objProj x))
     (hraw : rawRel c st crit v₀ hcl r x y) :
-    (∃ fwd ρ, ρ < c.table.roles.size ∧ GraphStep c st (objProj x) fwd ρ (objProj y) ∧ c.role ρ = r) ∨
-    (∃ ρ w, ρ < c.table.roles.size ∧ ActiveNode st crit w ∧ GraphStep c st (objProj x) true ρ w ∧
-      hasPosNom c st w ∧ (∀ k, k ∈ st.labels.getD w {} ↔ k ∈ st.labels.getD (objProj y) {}) ∧
-      c.role ρ = r) := by
+    ∃ ρ, ρ < c.table.roles.size ∧
+      CanonGraphStep c st crit (objProj x) ρ (objProj y) ∧ c.role ρ = r := by
   rcases hraw with ⟨rfl, ρ, hρ, hcr⟩ | ⟨g, k, w, hy, e, he, hg, _, hcr⟩ |
     ⟨g, k, u, hx, e, he, hg, _, hcr⟩ | ⟨rnom, hy, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
-    ⟨rnom, hx, _, _, _, _⟩
-  · exact .inl ⟨false, ρ, hcl.loopsWf _ x.2.active ρ hρ, .inr (.inr ⟨rfl, rfl, hρ⟩), hcr⟩
+    ⟨rnom, hx, e, he, ⟨hnom, hcanon⟩, hcr⟩
+  · exact ⟨ρ, hcl.loopsWf _ x.2.active ρ hρ, .inl ⟨rfl, hρ⟩, hcr⟩
   · have ht := rawRel_child_target_eq hy he hg
     have hwf := hcl.outWf _ x.2.active e he
-    exact .inl ⟨true, e.role, hwf.2.1, .inl ⟨rfl, e, he, rfl, ht⟩, hcr⟩
+    have htAct := hcl.activeOut _ x.2.active e he
+    have htCan : canonNom c st crit e.target = objProj y := by
+      rw [ht]; exact y.2.canonNom_eq
+    exact ⟨e.role, hwf.2.1, .inr (.inl ⟨e, he, htAct, rfl, htCan⟩), hcr⟩
   · have ht := rawRel_child_target_eq (x := y) (y := x) hx he hg
     have hwf := hcl.outWf _ y.2.active e he
     have hinn := hwf.2.2.2.1; rw [ht] at hinn
     have hinv := c.index_inverse_sound hwf.2.1
-    refine .inl ⟨false, c.index.inverse.getD e.role e.role, hinv.1, .inr (.inl ⟨rfl, e.role, hinn, rfl⟩), ?_⟩
+    refine ⟨c.index.inverse.getD e.role e.role, hinv.1,
+      .inr (.inr ⟨objProj x, e.role, x.2.active, x.2.canonNom_eq, hinn, rfl⟩), ?_⟩
     have h2 := hinv.2
     change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
     rw [h2, hcr, flipRole_flip]
   · have hwAct := hcl.activeOut _ x.2.active e he
     have hwf := hcl.outWf _ x.2.active e he
-    have hsp := nomCanon_spec c hcl hwAct hnom
-    refine .inr ⟨e.role, e.target, hwf.2.1, hwAct, .inl ⟨rfl, e, he, rfl, rfl⟩, hnom, ?_, hcr⟩
-    intro k; simp only [objProj, hy, rawProj, ← hcanon]; exact hsp.2.2 k
-  · exact absurd ((x.2.hasPosNom_iff).mpr ⟨rnom, hx⟩) hnoX
+    have htCan : canonNom c st crit e.target = objProj y := by
+      simp only [objProj, hy, rawProj]
+      exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+    exact ⟨e.role, hwf.2.1, .inr (.inl ⟨e, he, hwAct, rfl, htCan⟩), hcr⟩
+  · have hwAct := hcl.activeOut _ y.2.active e he
+    have hwf := hcl.outWf _ y.2.active e he
+    have hinv := c.index_inverse_sound hwf.2.1
+    have hwCan : canonNom c st crit e.target = objProj x := by
+      simp only [objProj, hx, rawProj]
+      exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+    refine ⟨c.index.inverse.getD e.role e.role, hinv.1,
+      .inr (.inr ⟨e.target, e.role, hwAct, hwCan, hwf.2.2.2.1, rfl⟩), ?_⟩
+    have h2 := hinv.2
+    change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+    rw [h2, hcr, flipRole_flip]
 
-private theorem rawRel_to_revGraphStep {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+private theorem rawRel_to_canonRevGraphStep {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} {x y : UnravelObj c st crit v₀ hcl} {r : Sabrina.ALC.OrientedRole}
-    (hnoX : ¬ hasPosNom c st (objProj x))
     (hraw : rawRel c st crit v₀ hcl r x y) :
-    (∃ ρ, ρ < c.table.roles.size ∧ RevGraphStep c st (objProj y) ρ (objProj x) ∧ c.role ρ = r) ∨
-    (∃ ρ w, ρ < c.table.roles.size ∧ ActiveNode st crit w ∧
-      RevGraphStep c st w ρ (objProj x) ∧ hasPosNom c st w ∧
-      (∀ k, k ∈ st.labels.getD w {} ↔ k ∈ st.labels.getD (objProj y) {}) ∧
-      c.role ρ = r) := by
+    ∃ ρ, ρ < c.table.roles.size ∧
+      CanonRevGraphStep c st crit (objProj y) ρ (objProj x) ∧ c.role ρ = r := by
   rcases hraw with ⟨rfl, ρ, hρ, hcr⟩ | ⟨g, k, w, hy, e, he, hg, _, hcr⟩ |
     ⟨g, k, u, hx, e, he, hg, _, hcr⟩ | ⟨rnom, hy, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
-    ⟨rnom, hx, _, _, _, _⟩
-  · exact .inl ⟨ρ, hcl.loopsWf _ x.2.active ρ hρ, .inr (.inr ⟨rfl, hρ⟩), hcr⟩
+    ⟨rnom, hx, e, he, ⟨hnom, hcanon⟩, hcr⟩
+  · exact ⟨ρ, hcl.loopsWf _ x.2.active ρ hρ, .inl ⟨rfl, hρ⟩, hcr⟩
   · have ht := rawRel_child_target_eq hy he hg
     have hwf := hcl.outWf _ x.2.active e he
     have hinn := hwf.2.2.2.1; rw [ht] at hinn
-    exact .inl ⟨e.role, hwf.2.1, .inl hinn, hcr⟩
+    exact ⟨e.role, hwf.2.1, .inr (.inl ⟨objProj y, y.2.active, y.2.canonNom_eq, hinn⟩), hcr⟩
   · have ht := rawRel_child_target_eq (x := y) (y := x) hx he hg
     have hwf := hcl.outWf _ y.2.active e he
+    have htAct := hcl.activeOut _ y.2.active e he
+    have htCan : canonNom c st crit e.target = objProj x := by
+      rw [ht]; exact x.2.canonNom_eq
     have hinv := c.index_inverse_sound hwf.2.1
-    refine .inl ⟨c.index.inverse.getD e.role e.role, hinv.1, .inr (.inl ⟨e, he, ht, rfl⟩), ?_⟩
+    refine ⟨c.index.inverse.getD e.role e.role, hinv.1,
+      .inr (.inr ⟨e, he, htAct, htCan, rfl⟩), ?_⟩
     have h2 := hinv.2
     change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
     rw [h2, hcr, flipRole_flip]
   · have hwAct := hcl.activeOut _ x.2.active e he
     have hwf := hcl.outWf _ x.2.active e he
-    have hsp := nomCanon_spec c hcl hwAct hnom
-    refine .inr ⟨e.role, e.target, hwf.2.1, hwAct, .inl hwf.2.2.2.1, hnom, ?_, hcr⟩
-    intro k; simp only [objProj, hy, rawProj, ← hcanon]; exact hsp.2.2 k
-  · exact absurd ((x.2.hasPosNom_iff).mpr ⟨rnom, hx⟩) hnoX
+    have hwCan : canonNom c st crit e.target = objProj y := by
+      simp only [objProj, hy, rawProj]
+      exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+    exact ⟨e.role, hwf.2.1, .inr (.inl ⟨e.target, hwAct, hwCan, hwf.2.2.2.1⟩), hcr⟩
+  · have hwAct := hcl.activeOut _ y.2.active e he
+    have hwf := hcl.outWf _ y.2.active e he
+    have hwCan : canonNom c st crit e.target = objProj x := by
+      simp only [objProj, hx, rawProj]
+      exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+    have hinv := c.index_inverse_sound hwf.2.1
+    refine ⟨c.index.inverse.getD e.role e.role, hinv.1,
+      .inr (.inr ⟨e, he, hwAct, hwCan, rfl⟩), ?_⟩
+    have h2 := hinv.2
+    change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+    rw [h2, hcr, flipRole_flip]
 
 private theorem autoAllClosed_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto}
@@ -1641,54 +2121,33 @@ private theorem autoAllClosed_sound {c : CoreTBox p} {st : State} {crit : Array 
     (hclosed : AutoAllClosed c st crit auto (objProj x) ρ' g)
     (hrel : ClosedRel c st crit v₀ hcl (c.role ρ') x y) :
     g ∈ st.labels.getD (objProj y) {} := by
-  obtain ⟨R, hstart, hnoNom, hacc, hstep⟩ := hclosed
+  obtain ⟨R, hstart, hacc, hstep⟩ := hclosed
+  rw [objProj_canonNom x] at hstart
   obtain ⟨w, _, haw0, hpath0⟩ := closedRel_to_autoWord hcore hcert hρ' hrel
-  have hind : ∀ (w : List Nat) (q : Nat) (u : Nat) (z : UnravelObj c st crit v₀ hcl),
-      q < auto.numStates →
-      (u = objProj z ∨ (hasPosNom c st u ∧ ∀ k, k ∈ st.labels.getD u {} ↔ k ∈ st.labels.getD (objProj z) {})) →
-      R u q →
+  have hind : ∀ (w : List Nat) (q : Nat) (z : UnravelObj c st crit v₀ hcl),
+      R (objProj z) q →
       AutoWord auto q w →
       rawIdPath c st crit v₀ hcl w z y →
       g ∈ st.labels.getD (objProj y) {} := by
     intro w
     induction w with
     | nil =>
-      intro q u z _ heq hR haw hp
+      intro q z hR haw hp
       cases hp
       cases haw with
-      | nil hnull =>
-        have hgU := hacc u q hR hnull
-        rcases heq with rfl | ⟨_, hiff⟩
-        · exact hgU
-        · exact (hiff g).mp hgU
+      | nil hnull => exact hacc (objProj y) q hR hnull
     | cons a rest ih =>
-      intro q u z hqLt heq hR haw hp
+      intro q z hR haw hp
       cases haw with
       | @cons _ _ q' _ hstA haw' =>
         obtain ⟨z₁, haLt, hraw, hp'⟩ := hp
-        obtain ⟨hlist, hq'Lt⟩ := hcert.wf.stepMemList q hqLt a q' hstA
-        have hnotEmpty : (auto.stepList.getD q #[]).isEmpty = false := by
-          cases hemp : (auto.stepList.getD q #[]).isEmpty with
-          | false => rfl
-          | true => rw [Array.isEmpty_iff.mp hemp] at hlist; simp at hlist
-        have hnoNomU : ¬ hasPosNom c st u := fun hnom => by
-          have := hnoNom u q hR hnom; rw [this] at hnotEmpty; cases hnotEmpty
-        have huEq : u = objProj z := by
-          rcases heq with h1 | ⟨hnom, _⟩
-          · exact h1
-          · exact absurd hnom hnoNomU
-        subst huEq
-        rcases rawRel_to_graphStep_exact hnoNomU hraw with
-          ⟨fwd, ρ₁, hρ₁Lt, hgs, hcr⟩ | ⟨ρ₁, w₁, hρ₁Lt, hw₁Act, hgs, hnom₁, hiff₁, hcr⟩
-        · have hρEq : ρ₁ = a := hcore.canon.role_inj hρ₁Lt haLt hcr
-          subst hρEq
-          exact ih q' (objProj z₁) z₁ hq'Lt (.inl rfl)
-            (hstep (objProj z) q hR fwd ρ₁ (objProj z₁) z₁.2.active hgs q' hstA) haw' hp'
-        · have hρEq : ρ₁ = a := hcore.canon.role_inj hρ₁Lt haLt hcr
-          subst hρEq
-          exact ih q' w₁ z₁ hq'Lt (.inr ⟨hnom₁, hiff₁⟩)
-            (hstep (objProj z) q hR true ρ₁ w₁ hw₁Act hgs q' hstA) haw' hp'
-  exact hind w (auto.init.getD ρ' 0) (objProj x) x (hcert.wf.initLt ρ' hρ') (.inl rfl) hstart haw0 hpath0
+        obtain ⟨ρ₁, hρ₁Lt, hcgs, hcr⟩ := rawRel_to_canonGraphStep hraw
+        have hρEq : ρ₁ = a := hcore.canon.role_inj hρ₁Lt haLt hcr
+        subst hρEq
+        exact ih q' z₁
+          (hstep (objProj z) q hR ρ₁ (objProj z₁) z₁.2.active z₁.2.canonNom_eq hcgs q' hstA)
+          haw' hp'
+  exact hind w (auto.init.getD ρ' 0) x hstart haw0 hpath0
 
 private theorem autoExistClosed_contradiction {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto}
@@ -1697,10 +2156,10 @@ private theorem autoExistClosed_contradiction {c : CoreTBox p} {st : State} {cri
     (hclosed : AutoExistClosed c st crit auto (objProj x) ρ f)
     (hrel : ClosedRel c st crit v₀ hcl (c.role ρ) x y)
     (hf : f ∈ st.labels.getD (objProj y) {}) : False := by
-  obtain ⟨B, hnotB, hnomB, haccB, hstepB⟩ := hclosed
+  obtain ⟨B, hnotB, haccB, hstepB⟩ := hclosed
+  rw [objProj_canonNom x] at hnotB
   obtain ⟨w, _, haw0, hpath0⟩ := closedRel_to_autoWord hcore hcert hρ hrel
   have hind : ∀ (w : List Nat) (q : Nat) (z : UnravelObj c st crit v₀ hcl),
-      q < auto.numStates →
       AutoReach auto (auto.init.getD ρ 0) q →
       AutoWord auto q w →
       rawIdPath c st crit v₀ hcl w z y →
@@ -1708,61 +2167,22 @@ private theorem autoExistClosed_contradiction {c : CoreTBox p} {st : State} {cri
     intro w
     induction w with
     | nil =>
-      intro q z _ hreach haw hp
+      intro q z hreach haw hp
       cases hp
       cases haw with
-      | nil hnull => exact haccB (objProj y) q y.2.active hreach hnull hf
+      | nil hnull => exact haccB (objProj y) q y.2.active y.2.canonNom_eq hreach hnull hf
     | cons a rest ih =>
-      intro q z hqLt hreach haw hp
+      intro q z hreach haw hp
       cases haw with
       | @cons _ _ q' _ hstA haw' =>
         obtain ⟨z₁, haLt, hraw, hp'⟩ := hp
-        obtain ⟨hlist, hq'Lt⟩ := hcert.wf.stepMemList q hqLt a q' hstA
-        have hnotEmpty : (auto.stepList.getD q #[]).isEmpty = false := by
-          cases hemp : (auto.stepList.getD q #[]).isEmpty with
-          | false => rfl
-          | true => rw [Array.isEmpty_iff.mp hemp] at hlist; simp at hlist
-        by_cases hnomZ : hasPosNom c st (objProj z)
-        · exact hnomB (objProj z) q z.2.active hreach hnomZ hnotEmpty
-        · have hreach' : AutoReach auto (auto.init.getD ρ 0) q' := .step hreach hstA
-          rcases rawRel_to_revGraphStep hnomZ hraw with
-            ⟨ρ₁, hρ₁Lt, hrgs, hcr⟩ | ⟨ρ₁, w₁, hρ₁Lt, hw₁Act, hrgs, hnom₁, hiff₁, hcr⟩
-          · have hρEq : ρ₁ = a := hcore.canon.role_inj hρ₁Lt haLt hcr
-            subst hρEq
-            exact hstepB (objProj z) (objProj z₁) ρ₁ q q' z.2.active z₁.2.active hreach hrgs hstA
-              (ih q' z₁ hq'Lt hreach' haw' hp')
-          · have hρEq : ρ₁ = a := hcore.canon.role_inj hρ₁Lt haLt hcr
-            subst hρEq
-            cases haw' with
-            | nil hnull' =>
-              cases hp'
-              have hfW : f ∈ st.labels.getD w₁ {} := (hiff₁ f).mpr hf
-              exact hstepB (objProj z) w₁ ρ₁ q q' z.2.active hw₁Act hreach hrgs hstA
-                (haccB w₁ q' hw₁Act hreach' hnull' hfW)
-            | @cons _ a2 q'' _ hstA2 _ =>
-              obtain ⟨hlist2, _⟩ := hcert.wf.stepMemList q' hq'Lt a2 q'' hstA2
-              have hnotEmpty2 : (auto.stepList.getD q' #[]).isEmpty = false := by
-                cases hemp : (auto.stepList.getD q' #[]).isEmpty with
-                | false => rfl
-                | true => rw [Array.isEmpty_iff.mp hemp] at hlist2; simp at hlist2
-              exact hstepB (objProj z) w₁ ρ₁ q q' z.2.active hw₁Act hreach hrgs hstA
-                (hnomB w₁ q' hw₁Act hreach' hnom₁ hnotEmpty2)
-  exact hnotB (hind w (auto.init.getD ρ 0) x (hcert.wf.initLt ρ hρ) (.refl _) haw0 hpath0)
-
-private theorem not_autoExistClosed_of_hasPosNom {c : CoreTBox p} {st : State} {crit : Array Bool}
-    {v r f : Nat} (hv : ActiveNode st crit v) (hr : r < c.table.roles.size)
-    (hnom : hasPosNom c st v) :
-    ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto v r f := by
-  rintro ⟨auto, hcert, B, hnotB, hnomB, _, _⟩
-  have hsingle := hcert.single r hr
-  cases hsingle with
-  | @cons _ _ q' _ hstA _ =>
-    obtain ⟨hlist, _⟩ := hcert.wf.stepMemList _ (hcert.wf.initLt r hr) r q' hstA
-    have hnotEmpty : (auto.stepList.getD (auto.init.getD r 0) #[]).isEmpty = false := by
-      cases hemp : (auto.stepList.getD (auto.init.getD r 0) #[]).isEmpty with
-      | false => rfl
-      | true => rw [Array.isEmpty_iff.mp hemp] at hlist; simp at hlist
-    exact hnotB (hnomB v (auto.init.getD r 0) hv (.refl _) hnom hnotEmpty)
+        obtain ⟨ρ₁, hρ₁Lt, hcrgs, hcr⟩ := rawRel_to_canonRevGraphStep hraw
+        have hρEq : ρ₁ = a := hcore.canon.role_inj hρ₁Lt haLt hcr
+        subst hρEq
+        exact hstepB (objProj z) (objProj z₁) ρ₁ q q'
+          z.2.active z.2.canonNom_eq z₁.2.active z₁.2.canonNom_eq hreach hcrgs hstA
+          (ih q' z₁ (.step hreach hstA) haw' hp')
+  exact hnotB (hind w (auto.init.getD ρ 0) x (.refl _) haw0 hpath0)
 
 theorem unravel_all_closed {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} (hcore : CoreProblem c)
@@ -1785,51 +2205,38 @@ theorem unravel_all_closed {c : CoreTBox p} {st : State} {crit : Array Bool} {v�
   by_cases haff : AffectedRole p (c.role ρ')
   · rcases hcl.allChainClosed _ x.2.active j hj ρ' g hnd haff with
       hempty | ⟨auto, hcert, hautoCl⟩ | ⟨hnoNomX, hnc, hchCl⟩
-    · -- No incident edges on any node with `objProj x`'s labels ⇒ no raw step from `x`
+    · -- No incident edges on `objProj x`; only a backward nominal edge via another node `w` can exist
+      have hempty' : st.out.getD (objProj x) #[] = #[] ∧
+          st.inn.getD (objProj x) #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD (objProj x) {} := hempty
       obtain ⟨r', z, hraw⟩ := closedRel_has_raw_step hcore hrel
-      exfalso
-      apply rawRel_no_incident_false (x := x) (y := z) (r := r') _ hraw
-      intro w hwAct hlabEq
-      have hjW : j ∈ st.labels.getD w {} := (hlabEq j).mpr hj
-      rcases hcl.allChainClosed w hwAct j hjW ρ' g hnd haff with h0 | ⟨auto, hcert, R, hstR, hnoNomW, _, _⟩ | ⟨hnoW, _, _⟩
-      · exact h0
-      · by_cases hnomX : hasPosNom c st (objProj x)
-        · obtain ⟨jn, hjn, hjnlt, a, hca⟩ := hnomX
-          have hnomW : hasPosNom c st w := ⟨jn, (hlabEq jn).mpr hjn, hjnlt, a, hca⟩
-          have hempL := hnoNomW w (auto.init.getD ρ' 0) hstR hnomW
-          have hsingle := hcert.single ρ' hρ'lt
-          cases hsingle with
-          | @cons _ _ q' _ hstA _ =>
-            obtain ⟨hlist, _⟩ := hcert.wf.stepMemList _ (hcert.wf.initLt ρ' hρ'lt) ρ' q' hstA
-            rw [Array.isEmpty_iff.mp hempL] at hlist; simp at hlist
+      rcases hraw with ⟨rfl, ρ, hρ, _⟩ | ⟨_, _, _, _, e, he, _, _, _⟩ |
+        ⟨_, _, _, hx, e, he, hg, _, _⟩ | ⟨_, _, e, he, _, _⟩ |
+        ⟨rnom, hx, e, he, ⟨hnom, hcanon⟩, _⟩
+      · exact False.elim (hempty'.2.2 ρ hρ)
+      · exact False.elim (by rw [hempty'.1] at he; simp at he)
+      · exfalso
+        have ht := rawRel_child_target_eq (x := z) (y := x) hx he hg
+        have hinn := (hcl.outWf _ z.2.active e he).2.2.2.1
+        rw [ht, hempty'.2.1] at hinn; simp at hinn
+      · exact False.elim (by rw [hempty'.1] at he; simp at he)
+      · have hwAct := hcl.activeOut _ z.2.active e he
+        have hsp := nomCanon_spec c hcl hwAct hnom
+        have hjW : j ∈ st.labels.getD e.target {} := by
+          have : j ∈ st.labels.getD (nomCanon c st crit e.target hcl hwAct hnom) {} := by
+            simpa only [objProj, hx, rawProj, ← hcanon] using hj
+          exact (hsp.2.2 j).mpr this
+        rcases hcl.allChainClosed e.target hwAct j hjW ρ' g hnd haff with
+          hemptyW | ⟨auto, hcert, hautoW⟩ | ⟨hnoW, _, _⟩
         · exfalso
-          have hempty' : st.out.getD (objProj x) #[] = #[] ∧
-              st.inn.getD (objProj x) #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD (objProj x) {} := hempty
-          rcases hraw with ⟨rfl, ρ, hρ, _⟩ | ⟨_, _, _, _, e, he, _, _, _⟩ |
-            ⟨_, _, _, hx, e, he, hg, _, _⟩ | ⟨_, _, e, he, _, _⟩ | ⟨rnom, hx, _, _, _, _⟩
-          · exact hempty'.2.2 ρ hρ
-          · rw [hempty'.1] at he; simp at he
-          · have ht := rawRel_child_target_eq (x := z) (y := x) hx he hg
-            have hinn := (hcl.outWf _ z.2.active e he).2.2.2.1
-            rw [ht, hempty'.2.1] at hinn; simp at hinn
-          · rw [hempty'.1] at he; simp at he
-          · exact hnomX ((x.2.hasPosNom_iff).mpr ⟨rnom, hx⟩)
-      · -- If `w = objProj x`, use `hempty`; if `x` is nominal, `w` also has `hasPosNom`!
-        by_cases hnomX : hasPosNom c st (objProj x)
-        · obtain ⟨jn, hjn, hjnlt, a, hca⟩ := hnomX
-          exact absurd ⟨jn, (hlabEq jn).mpr hjn, hjnlt, a, hca⟩ hnoW
-        · exfalso
-          have hempty' : st.out.getD (objProj x) #[] = #[] ∧
-              st.inn.getD (objProj x) #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD (objProj x) {} := hempty
-          rcases hraw with ⟨rfl, ρ, hρ, _⟩ | ⟨_, _, _, _, e, he, _, _, _⟩ |
-            ⟨_, _, _, hx, e, he, hg, _, _⟩ | ⟨_, _, e, he, _, _⟩ | ⟨rnom, hx, _, _, _, _⟩
-          · exact hempty'.2.2 ρ hρ
-          · rw [hempty'.1] at he; simp at he
-          · have ht := rawRel_child_target_eq (x := z) (y := x) hx he hg
-            have hinn := (hcl.outWf _ z.2.active e he).2.2.2.1
-            rw [ht, hempty'.2.1] at hinn; simp at hinn
-          · rw [hempty'.1] at he; simp at he
-          · exact hnomX ((x.2.hasPosNom_iff).mpr ⟨rnom, hx⟩)
+          have hinn := (hcl.outWf _ z.2.active e he).2.2.2.1
+          rw [hemptyW.2.1] at hinn; simp at hinn
+        · have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
+            rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
+            simp only [objProj, hx, rawProj]
+          have hautoX : AutoAllClosed c st crit auto (objProj x) ρ' g := by
+            unfold AutoAllClosed at hautoW ⊢; rwa [← hcanEq]
+          exact autoAllClosed_sound hcore hcert hρ'lt hautoX hrel
+        · exact False.elim (hnoW hnom)
     · exact autoAllClosed_sound hcore hcert hρ'lt hautoCl hrel
     · obtain ⟨n, hn⟩ := hrel
       rcases closedRel_decomp hnc n _ x y hn with
@@ -1927,6 +2334,31 @@ theorem unravel_reflexive {c : CoreTBox p} {st : State} {crit : Array Bool} {v�
     have hloop := hcl.loopsReflexive _ x.2.active r hr ρ hlk
     exact .base (.inl ⟨rfl, ρ, hloop, c.role_eq_of_getElem? (Table.lookupRole_spec hlk)⟩)
 
+private theorem nom_validObj_canon {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} {x : UnravelObj c st crit v₀ hcl} {rnom : Nat}
+    (hx : x.val = .nom rnom) :
+    objProj x = rnom ∧ hasPosNom c st (objProj x) ∧ canonNom c st crit (objProj x) = rnom := by
+  have hval := x.2
+  rw [hx] at hval
+  cases hval with
+  | nom _ hact hnom hcan =>
+    have hp : objProj x = rnom := by simp [objProj, hx, rawProj]
+    exact ⟨hp, hp ▸ hnom, hp ▸ (canonNom_eq_nomCanon c hcl hact hnom).trans hcan⟩
+
+private theorem child_edge_target {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} {x y : UnravelObj c st crit v₀ hcl} {g k w : Nat}
+    (hy : y.val = .child x.val g k w) {e : WitnessEdge}
+    (he : e ∈ (st.out.getD (objProj x) #[]).toList) (hg : e.group = g) :
+    e.target = objProj y := by
+  have hval := y.2
+  rw [hy] at hval
+  cases hval with
+  | child hp _ hedge =>
+    obtain ⟨e₀, he₀, hg₀, hw₀, _⟩ := hedge
+    have hp_eq : objProj y = w := by simp [objProj, hy, rawProj]
+    rw [hp_eq, ← hw₀]
+    exact hcl.groupTargetEq _ hp.active e he e₀ he₀ (hg.trans hg₀.symm)
+
 theorem unravel_irreflexive {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} (hcore : CoreProblem c)
     {r : IRI} (hr : r ∈ p.chars.irreflexive) (x : UnravelObj c st crit v₀ hcl) :
@@ -1944,7 +2376,7 @@ theorem unravel_irreflexive {c : CoreTBox p} {st : State} {crit : Array Bool} {v
       have hρlt : ρ < c.table.roles.size := Table.lt_of_getElem? (Table.lookupRole_spec hlk)
       have hρeq : c.role ρ = (r, false) := c.role_eq_of_getElem? (Table.lookupRole_spec hlk)
       rcases hraw with ⟨_, ρ₀, hρ₀, hcr⟩ | ⟨g, k, w, hx, _⟩ | ⟨g, k, u, hx, _⟩ |
-        ⟨rnom, hx, e, he, ⟨hnom, _⟩, hcr⟩ | ⟨rnom, hx, e, he, ⟨hnom, _⟩, hcr⟩
+        ⟨rnom, hx, e, he, ⟨hnom, hnc⟩, hcr⟩ | ⟨rnom, hx, e, he, ⟨hnom, hnc⟩, hcr⟩
       · have hsup := superRoles_of_roleSubStar c hcore.canon
           (hcl.loopsWf _ x.2.active ρ₀ hρ₀) hρlt (hcr.symm ▸ hρeq.symm ▸ hsub)
         exact hcl.loopsIrref _ x.2.active r hr ρ hlk (hcl.loopsUpClosed _ x.2.active ρ₀ hρ₀ ρ hsup)
@@ -1953,7 +2385,10 @@ theorem unravel_irreflexive {c : CoreTBox p} {st : State} {crit : Array Bool} {v
       · have hwf := hcl.outWf _ x.2.active e he
         have hsup := superRoles_of_roleSubStar c hcore.canon hwf.2.1 hρlt
           (hcr.symm ▸ hρeq.symm ▸ hsub)
-        exact ((hcl.nomEdgeNoChar _ x.2.active e he hnom).2.2.1 r hr ρ hlk).1 hsup
+        obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx
+        have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e.target :=
+          hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e he) hnom).trans hnc).symm
+        exact ((hcl.nomEdgeNoChar.1 _ x.2.active e he hnomX hnom hcanEq).2.2.1 r hr ρ hlk).1 hsup
       · have hwf := hcl.outWf _ x.2.active e he
         have hinv := c.index_inverse_sound hρlt
         have hinvEq : c.role (c.index.inverse.getD ρ ρ) = flipRole (r, false) := by
@@ -1962,7 +2397,10 @@ theorem unravel_irreflexive {c : CoreTBox p} {st : State} {crit : Array Bool} {v
           rw [h2, hρeq]
         have hsup := superRoles_of_roleSubStar c hcore.canon hwf.2.1 hinv.1
           (by rw [hcr, hinvEq]; exact hsub.flip)
-        exact ((hcl.nomEdgeNoChar _ x.2.active e he hnom).2.2.1 r hr ρ hlk).2 hsup
+        obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx
+        have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e.target :=
+          hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e he) hnom).trans hnc).symm
+        exact ((hcl.nomEdgeNoChar.1 _ x.2.active e he hnomX hnom hcanEq).2.2.1 r hr ρ hlk).2 hsup
 
 theorem unravel_self_neg {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} (hcore : CoreProblem c)
@@ -1992,7 +2430,7 @@ theorem unravel_self_neg {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
     have hρlt : ρ < c.table.roles.size := Table.lt_of_getElem? (Table.lookupRole_spec hlk)
     have hρeq : c.role ρ = r := c.role_eq_of_getElem? (Table.lookupRole_spec hlk)
     rcases hraw with ⟨_, ρ₀, hρ₀, hcr⟩ | ⟨g, k, w, hx, _⟩ | ⟨g, k, u, hx, _⟩ |
-      ⟨rnom, hx, e, he, ⟨hnom, _⟩, hcr⟩ | ⟨rnom, hx, e, he, ⟨hnom, _⟩, hcr⟩
+      ⟨rnom, hx, e, he, ⟨hnom, hnc⟩, hcr⟩ | ⟨rnom, hx, e, he, ⟨hnom, hnc⟩, hcr⟩
     · have hsup := superRoles_of_roleSubStar c hcore.canon
         (hcl.loopsWf _ x.2.active ρ₀ hρ₀) hρlt (hcr.symm ▸ hρeq.symm ▸ hsub)
       exact hnoLoop ρ hlk (hcl.loopsUpClosed _ x.2.active ρ₀ hρ₀ ρ hsup)
@@ -2001,7 +2439,10 @@ theorem unravel_self_neg {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
     · have hwf := hcl.outWf _ x.2.active e he
       have hsup := superRoles_of_roleSubStar c hcore.canon hwf.2.1 hρlt
         (hcr.symm ▸ hρeq.symm ▸ hsub)
-      exact ((hcl.nomEdgeNoChar _ x.2.active e he hnom).2.2.2 r false ⟨j, hjlt, hcj⟩ ρ hlk).1 hsup
+      obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx
+      have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e.target :=
+        hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e he) hnom).trans hnc).symm
+      exact ((hcl.nomEdgeNoChar.1 _ x.2.active e he hnomX hnom hcanEq).2.2.2 r false ⟨j, hjlt, hcj⟩ ρ hlk).1 hsup
     · have hwf := hcl.outWf _ x.2.active e he
       have hinv := c.index_inverse_sound hρlt
       have hinvEq : c.role (c.index.inverse.getD ρ ρ) = flipRole r := by
@@ -2010,7 +2451,10 @@ theorem unravel_self_neg {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
         rw [h2, hρeq]
       have hsup := superRoles_of_roleSubStar c hcore.canon hwf.2.1 hinv.1
         (by rw [hcr, hinvEq]; exact hsub.flip)
-      exact ((hcl.nomEdgeNoChar _ x.2.active e he hnom).2.2.2 r false ⟨j, hjlt, hcj⟩ ρ hlk).2 hsup
+      obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx
+      have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e.target :=
+        hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e he) hnom).trans hnc).symm
+      exact ((hcl.nomEdgeNoChar.1 _ x.2.active e he hnomX hnom hcanEq).2.2.2 r false ⟨j, hjlt, hcj⟩ ρ hlk).2 hsup
 
 theorem unravel_asymmetric {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} (hcore : CoreProblem c)
@@ -2038,15 +2482,15 @@ theorem unravel_asymmetric {c : CoreTBox p} {st : State} {crit : Array Bool} {v�
         rw [h2, hρeq]; rfl
       have hsub₂' : RoleSubStar p (flipRole r₂) (r, true) := hsub₂.flip
       rcases hraw₁ with ⟨rfl, ρ₁, hρ₁, hcr₁⟩ | ⟨g₁, k₁, w₁, hy₁, e₁, he₁, hg₁, _, hcr₁⟩ |
-        ⟨g₁, k₁, u₁, hx₁, e₁, he₁, hg₁, _, hcr₁⟩ | ⟨rnom₁, hy₁, e₁, he₁, ⟨hnom₁, _⟩, hcr₁⟩ |
-        ⟨rnom₁, hx₁, e₁, he₁, ⟨hnom₁, _⟩, hcr₁⟩
+        ⟨g₁, k₁, u₁, hx₁, e₁, he₁, hg₁, _, hcr₁⟩ | ⟨rnom₁, hy₁, e₁, he₁, ⟨hnom₁, hnc₁⟩, hcr₁⟩ |
+        ⟨rnom₁, hx₁, e₁, he₁, ⟨hnom₁, hnc₁⟩, hcr₁⟩
       · -- `x = y` and `ρ₁ ∈ st.loops[objProj x]` with `c.role ρ₁ ≤ (r, false)`
         have hsup := superRoles_of_roleSubStar c hcore.canon
           (hcl.loopsWf _ x.2.active ρ₁ hρ₁) hρlt (hcr₁.symm ▸ hρeq.symm ▸ hsub₁)
         exact hcl.loopsAsym _ x.2.active r hr ρ hlk (hcl.loopsUpClosed _ x.2.active ρ₁ hρ₁ ρ hsup)
       · -- Forward tree edge `y.val = .child x.val g₁ k₁ w₁`
         rcases hraw₂' with ⟨hxyEq, _⟩ | ⟨g₂, k₂, w₂, hy₂, e₂, he₂, hg₂, _, hcr₂⟩ |
-          ⟨g₂, k₂, u₂, hx₂, _⟩ | ⟨rnom₂, hy₂, _⟩ | ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, _⟩, hcr₂⟩
+          ⟨g₂, k₂, u₂, hx₂, _⟩ | ⟨rnom₂, hy₂, _⟩ | ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩
         · exact RawObj.child_ne_self x.val g₁ k₁ w₁ (hxyEq ▸ hy₁)
         · rw [hy₁] at hy₂; injection hy₂ with _ hgeq _ _
           have hwf₁ := hcl.outWf _ x.2.active e₁ he₁
@@ -2061,13 +2505,21 @@ theorem unravel_asymmetric {c : CoreTBox p} {st : State} {crit : Array Bool} {v�
               r hr ρ hlk ⟨hsup₁, hsup₂⟩
         · exact RawObj.child_not_mutual hy₁ hx₂
         · rw [hy₁] at hy₂; cases hy₂
-        · have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+        · have hwf₁ := hcl.outWf _ x.2.active e₁ he₁
+          have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+          have hsup₁ := superRoles_of_roleSubStar c hcore.canon hwf₁.2.1 hρlt
+            (hcr₁.symm ▸ hρeq.symm ▸ hsub₁)
           have hsup₂ := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hρlt
             (by rw [hcr₂, flipRole_flip, hρeq]; exact hsub₂)
-          exact ((hcl.nomEdgeNoChar _ y.2.active e₂ he₂ hnom₂).1 r hr ρ hlk).1 hsup₂
+          obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₂
+          have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₂.target :=
+            hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+          have htgt := child_edge_target hy₁ he₁ hg₁
+          exact ((hcl.nomEdgeNoChar.2.2.1 _ y.2.active e₂ he₂ hnom₂ _ x.2.active hnomX hcanEq e₁ he₁ htgt).1
+            r hr ρ hlk).1 ⟨hsup₁, hsup₂⟩
       · -- Backward tree edge `x.val = .child y.val g₁ k₁ u₁`
         rcases hraw₂' with ⟨hxyEq, _⟩ | ⟨g₂, k₂, w₂, hy₂, _⟩ |
-          ⟨g₂, k₂, u₂, hx₂, e₂, he₂, hg₂, _, hcr₂⟩ | ⟨rnom₂, hy₂, e₂, he₂, ⟨hnom₂, _⟩, hcr₂⟩ |
+          ⟨g₂, k₂, u₂, hx₂, e₂, he₂, hg₂, _, hcr₂⟩ | ⟨rnom₂, hy₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩ |
           ⟨rnom₂, hx₂, _⟩
         · exact RawObj.child_ne_self y.val g₁ k₁ u₁ (hxyEq.symm ▸ hx₁)
         · exact RawObj.child_not_mutual hy₂ hx₁
@@ -2082,21 +2534,103 @@ theorem unravel_asymmetric {c : CoreTBox p} {st : State} {crit : Array Bool} {v�
           · subst heq; exact hcl.edgeAsym _ y.2.active e₁ he₁ r hr ρ hlk ⟨hsup₂, hsup₁⟩
           · exact (hcl.groupCharNoConflict _ y.2.active e₂ he₂ e₁ he₁
               (hg₂.trans (hgeq.symm.trans hg₁.symm)) (Ne.symm heq)).1 r hr ρ hlk ⟨hsup₂, hsup₁⟩
-        · have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+        · have hwf₁ := hcl.outWf _ y.2.active e₁ he₁
+          have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+          have hsup₁ := superRoles_of_roleSubStar c hcore.canon hwf₁.2.1 hinv.1
+            (by rw [hcr₁, hinvEq]; exact hsub₁.flip)
           have hsup₂ := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hinv.1
             (hcr₂.symm ▸ hinvEq.symm ▸ hsub₂')
-          exact ((hcl.nomEdgeNoChar _ x.2.active e₂ he₂ hnom₂).1 r hr ρ hlk).2 hsup₂
+          obtain ⟨_, hnomY, hcanY⟩ := nom_validObj_canon hy₂
+          have hcanEq : canonNom c st crit (objProj y) = canonNom c st crit e₂.target :=
+            hcanY.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+          have htgt := child_edge_target hx₁ he₁ hg₁
+          exact ((hcl.nomEdgeNoChar.2.2.1 _ x.2.active e₂ he₂ hnom₂ _ y.2.active hnomY hcanEq e₁ he₁ htgt).1
+            r hr ρ hlk).2 ⟨hsup₁, hsup₂⟩
         · rw [hx₁] at hx₂; cases hx₂
       · -- Forward nominal edge from `x` to `y = .nom rnom₁`
         have hwf₁ := hcl.outWf _ x.2.active e₁ he₁
         have hsup₁ := superRoles_of_roleSubStar c hcore.canon hwf₁.2.1 hρlt
           (hcr₁.symm ▸ hρeq.symm ▸ hsub₁)
-        exact ((hcl.nomEdgeNoChar _ x.2.active e₁ he₁ hnom₁).1 r hr ρ hlk).1 hsup₁
+        rcases hraw₂' with ⟨hxyEq, _⟩ | ⟨g₂, k₂, w₂, hy₂, _⟩ |
+          ⟨g₂, k₂, u₂, hx₂, e₂, he₂, hg₂, _, hcr₂⟩ | ⟨rnom₂, hy₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩ |
+          ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩
+        · subst hxyEq
+          obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hy₁
+          have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₁.target :=
+            hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).symm
+          exact ((hcl.nomEdgeNoChar.1 _ x.2.active e₁ he₁ hnomX hnom₁ hcanEq).1 r hr ρ hlk).1 hsup₁
+        · rw [hy₁] at hy₂; cases hy₂
+        · have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+          have hsup₂ := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hρlt
+            (by rw [hcr₂, flipRole_flip, hρeq]; exact hsub₂)
+          obtain ⟨_, hnomY, hcanY⟩ := nom_validObj_canon hy₁
+          have hcanEq : canonNom c st crit (objProj y) = canonNom c st crit e₁.target :=
+            hcanY.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).symm
+          have htgt := child_edge_target hx₂ he₂ hg₂
+          exact ((hcl.nomEdgeNoChar.2.2.1 _ x.2.active e₁ he₁ hnom₁ _ y.2.active hnomY hcanEq e₂ he₂ htgt).1
+            r hr ρ hlk).1 ⟨hsup₂, hsup₁⟩
+        · rw [hy₁] at hy₂; injection hy₂ with hrnomEq; subst hrnomEq
+          have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+          have hsup₂ := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hinv.1
+            (hcr₂.symm ▸ hinvEq.symm ▸ hsub₂')
+          have hcanEq : canonNom c st crit e₁.target = canonNom c st crit e₂.target :=
+            ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).trans
+            ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+          exact (hcl.nomEdgeNoChar.2.1 _ x.2.active e₁ he₁ e₂ he₂ hnom₁ hnom₂ hcanEq).1
+            r hr ρ hlk ⟨hsup₁, hsup₂⟩
+        · have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+          have hsup₂ := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hρlt
+            (by rw [hcr₂, flipRole_flip, hρeq]; exact hsub₂)
+          obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₂
+          obtain ⟨_, hnomY, hcanY⟩ := nom_validObj_canon hy₁
+          have hcan1 : canonNom c st crit (objProj x) = canonNom c st crit e₂.target :=
+            hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+          have hcan2 : canonNom c st crit e₁.target = canonNom c st crit (objProj y) :=
+            ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).trans hcanY.symm
+          exact ((hcl.nomEdgeNoChar.2.2.2 _ x.2.active hnomX e₁ he₁ hnom₁ _ y.2.active hnomY e₂ he₂ hnom₂ hcan1 hcan2).1
+            r hr ρ hlk).1 ⟨hsup₁, hsup₂⟩
       · -- Backward nominal edge from `y` to `x = .nom rnom₁`
         have hwf₁ := hcl.outWf _ y.2.active e₁ he₁
         have hsup₁ := superRoles_of_roleSubStar c hcore.canon hwf₁.2.1 hinv.1
           (by rw [hcr₁, hinvEq]; exact hsub₁.flip)
-        exact ((hcl.nomEdgeNoChar _ y.2.active e₁ he₁ hnom₁).1 r hr ρ hlk).2 hsup₁
+        rcases hraw₂' with ⟨hxyEq, _⟩ | ⟨g₂, k₂, w₂, hy₂, e₂, he₂, hg₂, _, hcr₂⟩ |
+          ⟨g₂, k₂, u₂, hx₂, _⟩ | ⟨rnom₂, hy₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩ |
+          ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩
+        · subst hxyEq
+          obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₁
+          have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₁.target :=
+            hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).symm
+          exact ((hcl.nomEdgeNoChar.1 _ x.2.active e₁ he₁ hnomX hnom₁ hcanEq).1 r hr ρ hlk).2 hsup₁
+        · have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+          have hsup₂ := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hinv.1
+            (hcr₂.symm ▸ hinvEq.symm ▸ hsub₂')
+          obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₁
+          have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₁.target :=
+            hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₁ he₁) hnom₁).trans hnc₁).symm
+          have htgt := child_edge_target hy₂ he₂ hg₂
+          exact ((hcl.nomEdgeNoChar.2.2.1 _ y.2.active e₁ he₁ hnom₁ _ x.2.active hnomX hcanEq e₂ he₂ htgt).1
+            r hr ρ hlk).2 ⟨hsup₂, hsup₁⟩
+        · rw [hx₁] at hx₂; cases hx₂
+        · have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+          have hsup₂ := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hinv.1
+            (hcr₂.symm ▸ hinvEq.symm ▸ hsub₂')
+          obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₁
+          obtain ⟨_, hnomY, hcanY⟩ := nom_validObj_canon hy₂
+          have hcan1 : canonNom c st crit (objProj y) = canonNom c st crit e₂.target :=
+            hcanY.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+          have hcan2 : canonNom c st crit e₁.target = canonNom c st crit (objProj x) :=
+            ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₁ he₁) hnom₁).trans hnc₁).trans hcanX.symm
+          exact ((hcl.nomEdgeNoChar.2.2.2 _ y.2.active hnomY e₁ he₁ hnom₁ _ x.2.active hnomX e₂ he₂ hnom₂ hcan1 hcan2).1
+            r hr ρ hlk).2 ⟨hsup₁, hsup₂⟩
+        · rw [hx₁] at hx₂; injection hx₂ with hrnomEq; subst hrnomEq
+          have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+          have hsup₂ := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hρlt
+            (by rw [hcr₂, flipRole_flip, hρeq]; exact hsub₂)
+          have hcanEq : canonNom c st crit e₂.target = canonNom c st crit e₁.target :=
+            ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₂ he₂) hnom₂).trans hnc₂).trans
+            ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₁ he₁) hnom₁).trans hnc₁).symm
+          exact (hcl.nomEdgeNoChar.2.1 _ y.2.active e₂ he₂ e₁ he₁ hnom₂ hnom₁ hcanEq).1
+            r hr ρ hlk ⟨hsup₂, hsup₁⟩
 
 theorem unravel_disjoint {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} (hcore : CoreProblem c)
@@ -2134,14 +2668,14 @@ theorem unravel_disjoint {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
           change c.role (c.index.inverse.getD b b) = flipRole (c.role b) at h2
           rw [h2, hbeq]
         rcases hraw₁ with ⟨rfl, ρ₁, hρ₁, hcr₁⟩ | ⟨g₁, k₁, w₁, hy₁, e₁, he₁, hg₁, _, hcr₁⟩ |
-          ⟨g₁, k₁, u₁, hx₁, e₁, he₁, hg₁, _, hcr₁⟩ | ⟨rnom₁, hy₁, e₁, he₁, ⟨hnom₁, _⟩, hcr₁⟩ |
-          ⟨rnom₁, hx₁, e₁, he₁, ⟨hnom₁, _⟩, hcr₁⟩
+          ⟨g₁, k₁, u₁, hx₁, e₁, he₁, hg₁, _, hcr₁⟩ | ⟨rnom₁, hy₁, e₁, he₁, ⟨hnom₁, hnc₁⟩, hcr₁⟩ |
+          ⟨rnom₁, hx₁, e₁, he₁, ⟨hnom₁, hnc₁⟩, hcr₁⟩
         · -- Self-loop on `x = y`
           have hsupA := superRoles_of_roleSubStar c hcore.canon
             (hcl.loopsWf _ x.2.active ρ₁ hρ₁) halt (hcr₁.symm ▸ haeq.symm ▸ hsub₁)
           have haLoop := hcl.loopsUpClosed _ x.2.active ρ₁ hρ₁ a hsupA
           rcases hraw₂ with ⟨_, ρ₂, hρ₂, hcr₂⟩ | ⟨g₂, k₂, w₂, hx₂, _⟩ | ⟨g₂, k₂, u₂, hx₂, _⟩ |
-            ⟨rnom₂, _, e₂, he₂, ⟨hnom₂, _⟩, hcr₂⟩ | ⟨rnom₂, _, e₂, he₂, ⟨hnom₂, _⟩, hcr₂⟩
+            ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩ | ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩
           · have hsupB := superRoles_of_roleSubStar c hcore.canon
               (hcl.loopsWf _ x.2.active ρ₂ hρ₂) hblt (hcr₂.symm ▸ hbeq.symm ▸ hsub₂)
             exact hcl.loopsDisj _ x.2.active rs hrs a b hlkA hlkB
@@ -2151,14 +2685,20 @@ theorem unravel_disjoint {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
           · have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
             have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hblt
               (hcr₂.symm ▸ hbeq.symm ▸ hsub₂)
-            exact ((hcl.nomEdgeNoChar _ x.2.active e₂ he₂ hnom₂).2.1 rs hrs a b hlkA hlkB).2.1 hsupB
+            obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₂
+            have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₂.target :=
+              hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+            exact ((hcl.nomEdgeNoChar.1 _ x.2.active e₂ he₂ hnomX hnom₂ hcanEq).2.1 rs hrs a b hlkA hlkB).2.1 hsupB
           · have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
             have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hinvB.1
               (by rw [hcr₂, hinvBeq]; exact hsub₂.flip)
-            exact ((hcl.nomEdgeNoChar _ x.2.active e₂ he₂ hnom₂).2.1 rs hrs a b hlkA hlkB).2.2.2 hsupB
+            obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₂
+            have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₂.target :=
+              hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+            exact ((hcl.nomEdgeNoChar.1 _ x.2.active e₂ he₂ hnomX hnom₂ hcanEq).2.1 rs hrs a b hlkA hlkB).2.2.2 hsupB
         · -- Forward tree edge `y.val = .child x.val g₁ k₁ w₁`
           rcases hraw₂ with ⟨hxyEq, _⟩ | ⟨g₂, k₂, w₂, hy₂, e₂, he₂, hg₂, _, hcr₂⟩ |
-            ⟨g₂, k₂, u₂, hx₂, _⟩ | ⟨rnom₂, hy₂, _⟩ | ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, _⟩, hcr₂⟩
+            ⟨g₂, k₂, u₂, hx₂, _⟩ | ⟨rnom₂, hy₂, _⟩ | ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩
           · exact RawObj.child_ne_self x.val g₁ k₁ w₁ (hxyEq ▸ hy₁)
           · rw [hy₁] at hy₂; injection hy₂ with _ hgeq _ _
             have hwf₁ := hcl.outWf _ x.2.active e₁ he₁
@@ -2173,13 +2713,21 @@ theorem unravel_disjoint {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                 (hg₁.trans (hgeq.trans hg₂.symm)) heq).2 rs hrs a b hlkA hlkB).1 ⟨hsupA, hsupB⟩
           · exact RawObj.child_not_mutual hy₁ hx₂
           · rw [hy₁] at hy₂; cases hy₂
-          · have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+          · have hwf₁ := hcl.outWf _ x.2.active e₁ he₁
+            have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+            have hsupA := superRoles_of_roleSubStar c hcore.canon hwf₁.2.1 halt
+              (hcr₁.symm ▸ haeq.symm ▸ hsub₁)
             have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hinvB.1
               (by rw [hcr₂, hinvBeq]; exact hsub₂.flip)
-            exact ((hcl.nomEdgeNoChar _ y.2.active e₂ he₂ hnom₂).2.1 rs hrs a b hlkA hlkB).2.2.2 hsupB
+            obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₂
+            have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₂.target :=
+              hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+            have htgt := child_edge_target hy₁ he₁ hg₁
+            exact ((hcl.nomEdgeNoChar.2.2.1 _ y.2.active e₂ he₂ hnom₂ _ x.2.active hnomX hcanEq e₁ he₁ htgt).2
+              rs hrs a b hlkA hlkB).1 ⟨hsupA, hsupB⟩
         · -- Backward tree edge `x.val = .child y.val g₁ k₁ u₁`
           rcases hraw₂ with ⟨hxyEq, _⟩ | ⟨g₂, k₂, w₂, hy₂, _⟩ |
-            ⟨g₂, k₂, u₂, hx₂, e₂, he₂, hg₂, _, hcr₂⟩ | ⟨rnom₂, hy₂, e₂, he₂, ⟨hnom₂, _⟩, hcr₂⟩ |
+            ⟨g₂, k₂, u₂, hx₂, e₂, he₂, hg₂, _, hcr₂⟩ | ⟨rnom₂, hy₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩ |
             ⟨rnom₂, hx₂, _⟩
           · exact RawObj.child_ne_self y.val g₁ k₁ u₁ (hxyEq.symm ▸ hx₁)
           · exact RawObj.child_not_mutual hy₂ hx₁
@@ -2194,21 +2742,103 @@ theorem unravel_disjoint {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
             · subst heq; exact (hcl.edgeDisj _ y.2.active e₁ he₁ rs hrs a b hlkA hlkB).2 ⟨hsupA, hsupB⟩
             · exact ((hcl.groupCharNoConflict _ y.2.active e₁ he₁ e₂ he₂
                 (hg₁.trans (hgeq.trans hg₂.symm)) heq).2 rs hrs a b hlkA hlkB).2 ⟨hsupA, hsupB⟩
-          · have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+          · have hwf₁ := hcl.outWf _ y.2.active e₁ he₁
+            have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+            have hsupA := superRoles_of_roleSubStar c hcore.canon hwf₁.2.1 hinvA.1
+              (by rw [hcr₁, hinvAeq]; exact hsub₁.flip)
             have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hblt
               (hcr₂.symm ▸ hbeq.symm ▸ hsub₂)
-            exact ((hcl.nomEdgeNoChar _ x.2.active e₂ he₂ hnom₂).2.1 rs hrs a b hlkA hlkB).2.1 hsupB
+            obtain ⟨_, hnomY, hcanY⟩ := nom_validObj_canon hy₂
+            have hcanEq : canonNom c st crit (objProj y) = canonNom c st crit e₂.target :=
+              hcanY.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+            have htgt := child_edge_target hx₁ he₁ hg₁
+            exact ((hcl.nomEdgeNoChar.2.2.1 _ x.2.active e₂ he₂ hnom₂ _ y.2.active hnomY hcanEq e₁ he₁ htgt).2
+              rs hrs a b hlkA hlkB).2.1 ⟨hsupA, hsupB⟩
           · rw [hx₁] at hx₂; cases hx₂
         · -- Forward nominal edge
           have hwf₁ := hcl.outWf _ x.2.active e₁ he₁
           have hsupA := superRoles_of_roleSubStar c hcore.canon hwf₁.2.1 halt
             (hcr₁.symm ▸ haeq.symm ▸ hsub₁)
-          exact ((hcl.nomEdgeNoChar _ x.2.active e₁ he₁ hnom₁).2.1 rs hrs a b hlkA hlkB).1 hsupA
+          rcases hraw₂ with ⟨hxyEq, _⟩ | ⟨g₂, k₂, w₂, hy₂, _⟩ |
+            ⟨g₂, k₂, u₂, hx₂, e₂, he₂, hg₂, _, hcr₂⟩ | ⟨rnom₂, hy₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩ |
+            ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩
+          · subst hxyEq
+            obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hy₁
+            have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₁.target :=
+              hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).symm
+            exact ((hcl.nomEdgeNoChar.1 _ x.2.active e₁ he₁ hnomX hnom₁ hcanEq).2.1 rs hrs a b hlkA hlkB).1 hsupA
+          · rw [hy₁] at hy₂; cases hy₂
+          · have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+            have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hinvB.1
+              (by rw [hcr₂, hinvBeq]; exact hsub₂.flip)
+            obtain ⟨_, hnomY, hcanY⟩ := nom_validObj_canon hy₁
+            have hcanEq : canonNom c st crit (objProj y) = canonNom c st crit e₁.target :=
+              hcanY.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).symm
+            have htgt := child_edge_target hx₂ he₂ hg₂
+            exact ((hcl.nomEdgeNoChar.2.2.1 _ x.2.active e₁ he₁ hnom₁ _ y.2.active hnomY hcanEq e₂ he₂ htgt).2
+              rs hrs a b hlkA hlkB).2.2.2 ⟨hsupB, hsupA⟩
+          · rw [hy₁] at hy₂; injection hy₂ with hrnomEq; subst hrnomEq
+            have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+            have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hblt
+              (hcr₂.symm ▸ hbeq.symm ▸ hsub₂)
+            have hcanEq : canonNom c st crit e₁.target = canonNom c st crit e₂.target :=
+              ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).trans
+              ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+            exact ((hcl.nomEdgeNoChar.2.1 _ x.2.active e₁ he₁ e₂ he₂ hnom₁ hnom₂ hcanEq).2
+              rs hrs a b hlkA hlkB).1 ⟨hsupA, hsupB⟩
+          · have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+            have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hinvB.1
+              (by rw [hcr₂, hinvBeq]; exact hsub₂.flip)
+            obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₂
+            obtain ⟨_, hnomY, hcanY⟩ := nom_validObj_canon hy₁
+            have hcan1 : canonNom c st crit (objProj x) = canonNom c st crit e₂.target :=
+              hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+            have hcan2 : canonNom c st crit e₁.target = canonNom c st crit (objProj y) :=
+              ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).trans hcanY.symm
+            exact ((hcl.nomEdgeNoChar.2.2.2 _ x.2.active hnomX e₁ he₁ hnom₁ _ y.2.active hnomY e₂ he₂ hnom₂ hcan1 hcan2).2
+              rs hrs a b hlkA hlkB).1 ⟨hsupA, hsupB⟩
         · -- Backward nominal edge
           have hwf₁ := hcl.outWf _ y.2.active e₁ he₁
           have hsupA := superRoles_of_roleSubStar c hcore.canon hwf₁.2.1 hinvA.1
             (by rw [hcr₁, hinvAeq]; exact hsub₁.flip)
-          exact ((hcl.nomEdgeNoChar _ y.2.active e₁ he₁ hnom₁).2.1 rs hrs a b hlkA hlkB).2.2.1 hsupA
+          rcases hraw₂ with ⟨hxyEq, _⟩ | ⟨g₂, k₂, w₂, hy₂, e₂, he₂, hg₂, _, hcr₂⟩ |
+            ⟨g₂, k₂, u₂, hx₂, _⟩ | ⟨rnom₂, hy₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩ |
+            ⟨rnom₂, hx₂, e₂, he₂, ⟨hnom₂, hnc₂⟩, hcr₂⟩
+          · subst hxyEq
+            obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₁
+            have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₁.target :=
+              hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₁ he₁) hnom₁).trans hnc₁).symm
+            exact ((hcl.nomEdgeNoChar.1 _ x.2.active e₁ he₁ hnomX hnom₁ hcanEq).2.1 rs hrs a b hlkA hlkB).2.2.1 hsupA
+          · have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+            have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hblt
+              (hcr₂.symm ▸ hbeq.symm ▸ hsub₂)
+            obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₁
+            have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e₁.target :=
+              hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₁ he₁) hnom₁).trans hnc₁).symm
+            have htgt := child_edge_target hy₂ he₂ hg₂
+            exact ((hcl.nomEdgeNoChar.2.2.1 _ y.2.active e₁ he₁ hnom₁ _ x.2.active hnomX hcanEq e₂ he₂ htgt).2
+              rs hrs a b hlkA hlkB).2.2.1 ⟨hsupB, hsupA⟩
+          · rw [hx₁] at hx₂; cases hx₂
+          · have hwf₂ := hcl.outWf _ x.2.active e₂ he₂
+            have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hblt
+              (hcr₂.symm ▸ hbeq.symm ▸ hsub₂)
+            obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx₁
+            obtain ⟨_, hnomY, hcanY⟩ := nom_validObj_canon hy₂
+            have hcan1 : canonNom c st crit (objProj y) = canonNom c st crit e₂.target :=
+              hcanY.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+            have hcan2 : canonNom c st crit e₁.target = canonNom c st crit (objProj x) :=
+              ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₁ he₁) hnom₁).trans hnc₁).trans hcanX.symm
+            exact ((hcl.nomEdgeNoChar.2.2.2 _ y.2.active hnomY e₁ he₁ hnom₁ _ x.2.active hnomX e₂ he₂ hnom₂ hcan1 hcan2).2
+              rs hrs a b hlkA hlkB).2 ⟨hsupA, hsupB⟩
+          · rw [hx₁] at hx₂; injection hx₂ with hrnomEq; subst hrnomEq
+            have hwf₂ := hcl.outWf _ y.2.active e₂ he₂
+            have hsupB := superRoles_of_roleSubStar c hcore.canon hwf₂.2.1 hinvB.1
+              (by rw [hcr₂, hinvBeq]; exact hsub₂.flip)
+            have hcanEq : canonNom c st crit e₁.target = canonNom c st crit e₂.target :=
+              ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₁ he₁) hnom₁).trans hnc₁).trans
+              ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ y.2.active e₂ he₂) hnom₂).trans hnc₂).symm
+            exact ((hcl.nomEdgeNoChar.2.1 _ y.2.active e₁ he₁ e₂ he₂ hnom₁ hnom₂ hcanEq).2
+              rs hrs a b hlkA hlkB).2 ⟨hsupA, hsupB⟩
 
 /-! ### 5. Cardinality (`AtLeast` / `AtMost`) and `mergeCandidates` -/
 
@@ -3041,7 +3671,7 @@ theorem unravel_holds_label {c : CoreTBox p} {st : State} {crit : Array Bool} {v
         | succ m' =>
           rcases hcl.minClosed _ x.2.active j hj (m' + 1) ρ f hndGet (by omega) with
             ⟨hn1, hloop, hfMem⟩ | ⟨hn1, e, he, hsup, hfMem⟩ | ⟨e, he, herole, hefil, hecnt⟩ |
-            ⟨es, hgrpNd, hesOk, hsum⟩
+            ⟨es, esNom, hgrpNd, hesOk, hnomNd, hesNomOk, hsum⟩
           · have hm0 : m' = 0 := by omega
             subst hm0
             refine ⟨[x], rfl, List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩, fun y hy => ?_⟩
@@ -3203,20 +3833,87 @@ theorem unravel_holds_label {c : CoreTBox p} {st : State} {crit : Array Bool} {v
                     exact ⟨e, List.mem_cons_self .., k, List.mem_range.mp hk, rfl⟩
                   · obtain ⟨e', he', k, hk, hval⟩ := hmem2 y hy2
                     exact ⟨e', List.mem_cons_of_mem _ he', k, hk, hval⟩
-            obtain ⟨ys, hlen, hnd, hmem⟩ := hbuild es hgrpNd hesOk
+            obtain ⟨ysNonNom, hlen1, hnd1, hmem1⟩ := hbuild es hgrpNd hesOk
+            have hbuildNom : ∀ (l : List WitnessEdge),
+                (l.map (fun e => canonNom c st crit e.target)).Nodup →
+                (∀ e ∈ l, e ∈ (st.out.getD (rawProj v₀ x.val) #[]).toList ∧
+                  ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧
+                  f ∈ st.labels.getD e.target {} ∧
+                  hasPosNom c st e.target) →
+                ∃ ys : List (UnravelObj c st crit v₀ hcl),
+                  ys.length = l.length ∧
+                  ys.Nodup ∧
+                  (∀ y ∈ ys, ∃ e ∈ l, ∃ (hnomE : hasPosNom c st e.target) (he : e ∈ (st.out.getD (rawProj v₀ x.val) #[]).toList),
+                    y.val = .nom (nomCanon c st crit e.target hcl (hcl.activeOut _ x.2.active e he) hnomE)) := by
+              intro l
+              induction l with
+              | nil =>
+                intro _ _
+                exact ⟨[], rfl, List.nodup_nil, fun _ h => by simp at h⟩
+              | cons e tl ih =>
+                intro hnd hokL
+                simp only [List.map_cons] at hnd
+                obtain ⟨hnotIn, hndTl⟩ := List.nodup_cons.mp hnd
+                obtain ⟨he, hsup, hfMem, hnomE⟩ := hokL e (List.mem_cons_self ..)
+                obtain ⟨ys2, hlen2, hnd2, hmem2⟩ := ih hndTl (fun e' he' => hokL e' (List.mem_cons_of_mem _ he'))
+                have hactE := hcl.activeOut _ x.2.active e he
+                have hsp := nomCanon_spec c hcl hactE hnomE
+                let y0 : UnravelObj c st crit v₀ hcl :=
+                  ⟨.nom (nomCanon c st crit e.target hcl hactE hnomE),
+                    .nom _ hsp.1 hsp.2.1 (nomCanon_idem c hcl _ hnomE)⟩
+                refine ⟨y0 :: ys2, by simp [hlen2], ?_, ?_⟩
+                · refine List.nodup_cons.mpr ⟨?_, hnd2⟩
+                  intro hm
+                  obtain ⟨e', he', hnomE', heE', hval'⟩ := hmem2 y0 hm
+                  have hnc : nomCanon c st crit e.target hcl hactE hnomE =
+                      nomCanon c st crit e'.target hcl (hcl.activeOut _ x.2.active e' heE') hnomE' := by
+                    dsimp only [y0] at hval'; injection hval'
+                  have hcEq : canonNom c st crit e.target = canonNom c st crit e'.target := by
+                    rw [canonNom_eq_nomCanon c hcl hactE hnomE,
+                        canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e' heE') hnomE', hnc]
+                  exact hnotIn (List.mem_map.mpr ⟨e', he', hcEq.symm⟩)
+                · intro y hy
+                  rcases List.mem_cons.mp hy with rfl | htl
+                  · exact ⟨e, List.mem_cons_self .., hnomE, he, rfl⟩
+                  · obtain ⟨e', he', hnomE', heE', hval'⟩ := hmem2 y htl
+                    exact ⟨e', List.mem_cons_of_mem _ he', hnomE', heE', hval'⟩
+            obtain ⟨ysNom, hlen2, hnd2, hmem2⟩ := hbuildNom esNom hnomNd hesNomOk
+            let ys := ysNonNom ++ ysNom
+            have hysLen : ys.length = (es.foldl (fun acc e => acc + e.count) 0) + esNom.length := by
+              simp only [ys, List.length_append, hlen1, hlen2]
+            have hysNd : ys.Nodup := by
+              refine List.nodup_append.mpr ⟨hnd1, hnd2, ?_⟩
+              intro y1 hy1 y2 hy2 heq
+              subst heq
+              obtain ⟨_, _, _, _, hval1⟩ := hmem1 y1 hy1
+              obtain ⟨_, _, _, _, hval2⟩ := hmem2 y1 hy2
+              rw [hval1] at hval2
+              cases hval2
             have hle : m' + 1 ≤ ys.length := by omega
             refine ⟨ys.take (m' + 1), ?_, ?_, ?_⟩
             · exact (List.length_take).trans (Nat.min_eq_left hle)
-            · exact hnd.take
+            · exact hysNd.take
             · intro y hy
-              obtain ⟨e, heEs, k, hklt, hval⟩ := hmem y (List.mem_of_mem_take hy)
-              obtain ⟨he, hsup, hfMem, _⟩ := hesOk e heEs
-              have hraw : rawRel c st crit v₀ hcl (c.role e.role) x y :=
-                .inr (.inl ⟨e.group, k, e.target, hval, e, he, rfl, hklt, rfl⟩)
-              have hclRel := ClosedRel.of_roleSubStar (roleSubStar_of_superRoles c hsup) (.base hraw)
-              have hnode : objProj y = e.target := by change rawProj v₀ y.val = e.target; rw [hval]; rfl
-              exact ⟨(holdsOriented_unravel_iff hcl hv₀ hrcore x y).mpr hclRel,
-                ihD (objQuantDepth (c.concept f)) (by omega) f hflt (Nat.le_refl _) y (by rw [hnode]; exact hfMem)⟩
+              rcases List.mem_append.mp (List.mem_of_mem_take hy) with hy1 | hy2
+              · obtain ⟨e, heEs, k, hklt, hval⟩ := hmem1 y hy1
+                obtain ⟨he, hsup, hfMem, _⟩ := hesOk e heEs
+                have hraw : rawRel c st crit v₀ hcl (c.role e.role) x y :=
+                  .inr (.inl ⟨e.group, k, e.target, hval, e, he, rfl, hklt, rfl⟩)
+                have hclRel := ClosedRel.of_roleSubStar (roleSubStar_of_superRoles c hsup) (.base hraw)
+                have hnode : objProj y = e.target := by change rawProj v₀ y.val = e.target; rw [hval]; rfl
+                exact ⟨(holdsOriented_unravel_iff hcl hv₀ hrcore x y).mpr hclRel,
+                  ihD (objQuantDepth (c.concept f)) (by omega) f hflt (Nat.le_refl _) y (by rw [hnode]; exact hfMem)⟩
+              · obtain ⟨e, heEs, hnomE, he, hval⟩ := hmem2 y hy2
+                obtain ⟨_, hsup, hfMem, _⟩ := hesNomOk e heEs
+                have hsp := nomCanon_spec c hcl (hcl.activeOut _ x.2.active e he) hnomE
+                have hraw : rawRel c st crit v₀ hcl (c.role e.role) x y :=
+                  .inr (.inr (.inr (.inl ⟨_, hval, e, he, ⟨hnomE, rfl⟩, rfl⟩)))
+                have hclRel := ClosedRel.of_roleSubStar (roleSubStar_of_superRoles c hsup) (.base hraw)
+                have hnode : objProj y = nomCanon c st crit e.target hcl (hcl.activeOut _ x.2.active e he) hnomE := by
+                  change rawProj v₀ y.val = _; rw [hval]; rfl
+                exact ⟨(holdsOriented_unravel_iff hcl hv₀ hrcore x y).mpr hclRel,
+                  ihD (objQuantDepth (c.concept f)) (by omega) f hflt (Nat.le_refl _) y
+                    (by rw [hnode]; exact (hsp.2.2 f).mp hfMem)⟩
       | max m s d =>
         rw [hnj] at hok hndGet
         obtain ⟨_, rr, cd, hrrGet, hcdGet, hcjEq⟩ := hok
@@ -3704,7 +4401,12 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                 rw [h'] at he; simp at he), hae⟩)))
           · have hwAct := hcl.activeOut _ z.2.active e he
             have hinn := (hcl.outWf _ z.2.active e he).2.2.2.1
-            have haeW := not_autoExistClosed_of_hasPosNom (f := f) hwAct hρlt hnom
+            have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
+              rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
+              simp only [objProj, hx, rawProj]
+            have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto e.target ρ f := by
+              rintro ⟨auto, hcert, hclW⟩
+              exact hae ⟨auto, hcert, by unfold AutoExistClosed at hclW ⊢; rwa [← hcanEq]⟩
             have hkW := hcl.tboxExist e.target hwAct k hkN ρ f (.inl hndGet) ⟨etb, hetbMem, hetbPos⟩
               (.inr (.inr (.inr ⟨haff, .inr (.inl fun h => by rw [h] at hinn; simp at hinn), haeW⟩)))
             have hsp := nomCanon_spec c hcl hwAct hnom
@@ -3750,7 +4452,12 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
               change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
               rw [h2, hcr, flipRole_flip]
             have hsup := superRoles_of_roleSubStar c hcore.canon hinv.1 hρlt (hinvRole.symm ▸ hsub)
-            have haeW := not_autoExistClosed_of_hasPosNom (f := f) hwAct hρlt hnom
+            have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
+              rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
+              simp only [objProj, hxNom, rawProj]
+            have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto e.target ρ f := by
+              rintro ⟨auto, hcert, hclW⟩
+              exact hae ⟨auto, hcert, by unfold AutoExistClosed at hclW ⊢; rwa [← hcanEq]⟩
             have hkW := hcl.tboxExist e.target hwAct k hkN ρ f (.inl hndGet) ⟨etb, hetbMem, hetbPos⟩
               (.inr (.inr (.inl ⟨⟨e.role, objProj y, hwf.2.2.2.1, hsup, hfMem⟩, haeW⟩)))
             have hsp := nomCanon_spec c hcl hwAct hnom
@@ -3807,7 +4514,12 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                       rw [h'] at he; simp at he), hae⟩)))
                 · have hwAct := hcl.activeOut _ z.2.active e he
                   have hinn := (hcl.outWf _ z.2.active e he).2.2.2.1
-                  have haeW := not_autoExistClosed_of_hasPosNom (f := f) hwAct hρlt hnom
+                  have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
+                    rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
+                    simp only [objProj, hx, rawProj]
+                  have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto e.target ρ f := by
+                    rintro ⟨auto, hcert, hclW⟩
+                    exact hae ⟨auto, hcert, by unfold AutoExistClosed at hclW ⊢; rwa [← hcanEq]⟩
                   have hkW := hcl.tboxExist e.target hwAct k hkN ρ f (.inr hndGet) ⟨etb, hetbMem, hetbPos⟩
                     (.inr (.inr (.inr ⟨haff, .inr (.inl fun h => by rw [h] at hinn; simp at hinn), haeW⟩)))
                   have hsp := nomCanon_spec c hcl hwAct hnom
@@ -3853,7 +4565,12 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                     change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
                     rw [h2, hcr, flipRole_flip]
                   have hsup := superRoles_of_roleSubStar c hcore.canon hinv.1 hρlt (hinvRole.symm ▸ hsub)
-                  have haeW := not_autoExistClosed_of_hasPosNom (f := f) hwAct hρlt hnom
+                  have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
+                    rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
+                    simp only [objProj, hxNom, rawProj]
+                  have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto e.target ρ f := by
+                    rintro ⟨auto, hcert, hclW⟩
+                    exact hae ⟨auto, hcert, by unfold AutoExistClosed at hclW ⊢; rwa [← hcanEq]⟩
                   have hkW := hcl.tboxExist e.target hwAct k hkN ρ f (.inr hndGet) ⟨etb, hetbMem, hetbPos⟩
                     (.inr (.inr (.inl ⟨⟨e.role, objProj y, hwf.2.2.2.1, hsup, hfMem⟩, haeW⟩)))
                   have hsp := nomCanon_spec c hcl hwAct hnom
@@ -3904,7 +4621,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
               have hρlt : ρ < c.table.roles.size := Table.lt_of_getElem? (Table.lookupRole_spec hlk)
               have hρeq : c.role ρ = r := c.role_eq_of_getElem? (Table.lookupRole_spec hlk)
               rcases hraw with ⟨_, ρ₀, hρ₀, hcr⟩ | ⟨g, copy, w, hx, _⟩ | ⟨g, copy, u, hx, _⟩ |
-                ⟨rnom, hx, e, he, ⟨hnom, _⟩, hcr⟩ | ⟨rnom, hx, e, he, ⟨hnom, _⟩, hcr⟩
+                ⟨rnom, hx, e, he, ⟨hnom, hnc⟩, hcr⟩ | ⟨rnom, hx, e, he, ⟨hnom, hnc⟩, hcr⟩
               · have hsup := superRoles_of_roleSubStar c hcore.canon
                   (hcl.loopsWf _ x.2.active ρ₀ hρ₀) hρlt (hcr.symm ▸ hρeq.symm ▸ hsub)
                 exact hcl.tboxSelf _ x.2.active k hkN r hndGet ρ hlk
@@ -3914,7 +4631,10 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
               · have hwf := hcl.outWf _ x.2.active e he
                 have hsup := superRoles_of_roleSubStar c hcore.canon hwf.2.1 hρlt
                   (hcr.symm ▸ hρeq.symm ▸ hsub)
-                exact False.elim (((hcl.nomEdgeNoChar _ x.2.active e he hnom).2.2.2 r true ⟨k, hklt, hck⟩ ρ hlk).1 hsup)
+                obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx
+                have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e.target :=
+                  hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e he) hnom).trans hnc).symm
+                exact False.elim (((hcl.nomEdgeNoChar.1 _ x.2.active e he hnomX hnom hcanEq).2.2.2 r true ⟨k, hklt, hck⟩ ρ hlk).1 hsup)
               · have hwf := hcl.outWf _ x.2.active e he
                 have hinv := c.index_inverse_sound hρlt
                 have hinvEq : c.role (c.index.inverse.getD ρ ρ) = flipRole r := by
@@ -3923,7 +4643,10 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                   rw [h2, hρeq]
                 have hsup := superRoles_of_roleSubStar c hcore.canon hwf.2.1 hinv.1
                   (by rw [hcr, hinvEq]; exact hsub.flip)
-                exact False.elim (((hcl.nomEdgeNoChar _ x.2.active e he hnom).2.2.2 r true ⟨k, hklt, hck⟩ ρ hlk).2 hsup)
+                obtain ⟨_, hnomX, hcanX⟩ := nom_validObj_canon hx
+                have hcanEq : canonNom c st crit (objProj x) = canonNom c st crit e.target :=
+                  hcanX.trans ((canonNom_eq_nomCanon c hcl (hcl.activeOut _ x.2.active e he) hnom).trans hnc).symm
+                exact False.elim (((hcl.nomEdgeNoChar.1 _ x.2.active e he hnomX hnom hcanEq).2.2.2 r true ⟨k, hklt, hck⟩ ρ hlk).2 hsup)
       | dataSome dp dr =>
         dsimp only at hcc
         apply Classical.byContradiction
@@ -5019,12 +5742,36 @@ private def certLoopsAndChars (c : CoreTBox p) (ix : CoreTBox.Index) (st : State
     | .self r _ => match t.lookupRole r with | some ρ => selfRoleIds.contains ρ | none => true
     | _ => true
   let hasCharPair : Bool := !p.chars.asymmetric.isEmpty || !p.chars.disjoint.isEmpty
-  selfIdsComplete &&
+  let nomEdgesByPair : Std.HashMap (Nat × Nat) (Array Nat) :=
+    if !hasCharPair then {}
+    else Id.run do
+      let mut m : Std.HashMap (Nat × Nat) (Array Nat) := {}
+      for v in [0:st.rep.size] do
+        if !isActive st crit v || !hasPosNomArr c st v then continue
+        let cv := canonNom c st crit v
+        for e in st.out.getD v #[] do
+          if hasPosNomArr c st e.target then
+            let cw := canonNom c st crit e.target
+            m := m.alter (cv, cw) fun old => some ((old.getD #[]).push e.role)
+      return m
+  let nomPairComplete : Bool :=
+    if !hasCharPair then true
+    else allRange st.rep.size fun v =>
+      if !isActive st crit v || !hasPosNomArr c st v then true
+      else
+        let cv := canonNom c st crit v
+        (st.out.getD v #[]).all fun e =>
+          if !hasPosNomArr c st e.target then true
+          else
+            let cw := canonNom c st crit e.target
+            (nomEdgesByPair.getD (cv, cw) #[]).contains e.role
+  selfIdsComplete && nomPairComplete &&
   allRange st.rep.size fun v =>
     if !isActive st crit v then true
     else
       let loops := st.loops.getD v {}
       let edges := st.out.getD v #[]
+      let vHasNom := hasPosNomArr c st v
       let loopsOk :=
         allHashSet loops (fun ρ =>
           decide (ρ < t.roles.size) &&
@@ -5048,8 +5795,9 @@ private def certLoopsAndChars (c : CoreTBox p) (ix : CoreTBox.Index) (st : State
             !(sup.contains a && sup.contains b) &&
             !(sup.contains (ix.inverse.getD a a) && sup.contains (ix.inverse.getD b b))
           | _, _ => true
-        let nomOk :=
-          if !hasPosNomArr c st e.target then true
+        let nomSelfOk :=
+          if !vHasNom || !hasPosNomArr c st e.target ||
+             canonNom c st crit v != canonNom c st crit e.target then true
           else
             p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with
               | some ρ => !sup.contains ρ && !sup.contains (ix.inverse.getD ρ ρ)
@@ -5063,7 +5811,56 @@ private def certLoopsAndChars (c : CoreTBox p) (ix : CoreTBox.Index) (st : State
               | some ρ => !sup.contains ρ && !sup.contains (ix.inverse.getD ρ ρ)
               | none => true) &&
             selfRoleIds.all (fun ρ => !sup.contains ρ && !sup.contains (ix.inverse.getD ρ ρ))
-        asymOk && disjOk && nomOk
+        let nomPairOk :=
+          if !hasCharPair || !hasPosNomArr c st e.target then true
+          else
+            let ce := canonNom c st crit e.target
+            let sameSrcOk := edges.all fun e₂ =>
+              if !hasPosNomArr c st e₂.target || canonNom c st crit e₂.target != ce then true
+              else
+                let s2 := ix.superRoles.getD e₂.role #[]
+                p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with
+                  | some ρ => !(sup.contains ρ && s2.contains (ix.inverse.getD ρ ρ))
+                  | none => true) &&
+                p.chars.disjoint.all (fun rs => match t.lookupRole rs.1, t.lookupRole rs.2 with
+                  | some a, some b =>
+                    !(sup.contains a && s2.contains b) &&
+                    !(sup.contains (ix.inverse.getD a a) && s2.contains (ix.inverse.getD b b))
+                  | _, _ => true)
+            let innBackOk := (st.inn.getD v #[]).all fun (rIn, u) =>
+              if !isActive st crit u || !hasPosNomArr c st u || canonNom c st crit u != ce then true
+              else
+                let sIn := ix.superRoles.getD rIn #[]
+                p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with
+                  | some ρ =>
+                    !(sIn.contains ρ && sup.contains ρ) &&
+                    !(sIn.contains (ix.inverse.getD ρ ρ) && sup.contains (ix.inverse.getD ρ ρ))
+                  | none => true) &&
+                p.chars.disjoint.all (fun rs => match t.lookupRole rs.1, t.lookupRole rs.2 with
+                  | some a, some b =>
+                    !(sIn.contains a && sup.contains (ix.inverse.getD b b)) &&
+                    !(sIn.contains (ix.inverse.getD a a) && sup.contains b) &&
+                    !(sIn.contains b && sup.contains (ix.inverse.getD a a)) &&
+                    !(sIn.contains (ix.inverse.getD b b) && sup.contains a)
+                  | _, _ => true)
+            let oppNomOk :=
+              if !vHasNom then true
+              else
+                let cv := canonNom c st crit v
+                (nomEdgesByPair.getD (ce, cv) #[]).all fun r₂ =>
+                  let s2 := ix.superRoles.getD r₂ #[]
+                  p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with
+                    | some ρ =>
+                      !(sup.contains ρ && s2.contains ρ) &&
+                      !(sup.contains (ix.inverse.getD ρ ρ) && s2.contains (ix.inverse.getD ρ ρ))
+                    | none => true) &&
+                  p.chars.disjoint.all (fun rs => match t.lookupRole rs.1, t.lookupRole rs.2 with
+                    | some a, some b =>
+                      !(sup.contains a && s2.contains (ix.inverse.getD b b)) &&
+                      !(sup.contains (ix.inverse.getD a a) && s2.contains b)
+                    | _, _ => true)
+            sameSrcOk && innBackOk && oppNomOk
+        asymOk && disjOk && nomSelfOk && nomPairOk
       let groupCharOk :=
         if !hasCharPair then true
         else
@@ -5100,6 +5897,9 @@ private theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool} {affSet : Std.HashSet Nat}
     (haff : checkAffSetClosed c c.index affSet = true)
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (houtWf : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList,
+      e.target < st.rep.size ∧ e.role < c.table.roles.size ∧ e.count ≥ 1 ∧
+      (e.role, v) ∈ (st.inn.getD e.target #[]).toList ∧ e.filler ∈ st.labels.getD e.target {})
     (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
     (h : certLoopsAndChars c c.index st crit affSet = true) :
     (∀ v, ActiveNode st crit v → ∀ ρ ∈ st.loops.getD v {}, ρ < c.table.roles.size) ∧
@@ -5139,24 +5939,75 @@ private theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
              b ∈ (c.index.superRoles.getD e₂.role #[]).toList) ∧
           ¬ (c.index.inverse.getD a a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
              c.index.inverse.getD b b ∈ (c.index.superRoles.getD e₂.role #[]).toList))) ∧
-    (∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList,
-      hasPosNom c st e.target →
-      (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
-        ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-        c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
-      (∀ rs ∈ p.chars.disjoint, ∀ a b,
-        c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
-        a ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-        b ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-        c.index.inverse.getD a a ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-        c.index.inverse.getD b b ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
-      (∀ r ∈ p.chars.irreflexive, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
-        ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-        c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
-      (∀ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos) →
-        ∀ ρ, c.table.lookupRole r = some ρ →
-        ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
-        c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList)) ∧
+    ((∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList,
+        hasPosNom c st v → hasPosNom c st e.target →
+        canonNom c st crit v = canonNom c st crit e.target →
+        (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+          ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+          c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
+        (∀ rs ∈ p.chars.disjoint, ∀ a b,
+          c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
+          a ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+          b ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+          c.index.inverse.getD a a ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+          c.index.inverse.getD b b ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
+        (∀ r ∈ p.chars.irreflexive, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+          ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+          c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList) ∧
+        (∀ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos) →
+          ∀ ρ, c.table.lookupRole r = some ρ →
+          ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+          c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e.role #[]).toList)) ∧
+      (∀ v, ActiveNode st crit v →
+        ∀ e₁ ∈ (st.out.getD v #[]).toList, ∀ e₂ ∈ (st.out.getD v #[]).toList,
+        hasPosNom c st e₁.target → hasPosNom c st e₂.target →
+        canonNom c st crit e₁.target = canonNom c st crit e₂.target →
+        (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+          ¬ (ρ ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+             c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e₂.role #[]).toList)) ∧
+        (∀ rs ∈ p.chars.disjoint, ∀ a b,
+          c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
+          ¬ (a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+             b ∈ (c.index.superRoles.getD e₂.role #[]).toList) ∧
+          ¬ (c.index.inverse.getD a a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+             c.index.inverse.getD b b ∈ (c.index.superRoles.getD e₂.role #[]).toList))) ∧
+      (∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList,
+        hasPosNom c st e.target →
+        ∀ u, ActiveNode st crit u → hasPosNom c st u →
+        canonNom c st crit u = canonNom c st crit e.target →
+        ∀ e_in ∈ (st.out.getD u #[]).toList, e_in.target = v →
+        (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+          ¬ (ρ ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+             ρ ∈ (c.index.superRoles.getD e.role #[]).toList) ∧
+          ¬ (c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+             c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e.role #[]).toList)) ∧
+        (∀ rs ∈ p.chars.disjoint, ∀ a b,
+          c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
+          ¬ (a ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+             c.index.inverse.getD b b ∈ (c.index.superRoles.getD e.role #[]).toList) ∧
+          ¬ (c.index.inverse.getD a a ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+             b ∈ (c.index.superRoles.getD e.role #[]).toList) ∧
+          ¬ (b ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+             c.index.inverse.getD a a ∈ (c.index.superRoles.getD e.role #[]).toList) ∧
+          ¬ (c.index.inverse.getD b b ∈ (c.index.superRoles.getD e_in.role #[]).toList ∧
+             a ∈ (c.index.superRoles.getD e.role #[]).toList))) ∧
+      (∀ v₁, ActiveNode st crit v₁ → hasPosNom c st v₁ →
+        ∀ e₁ ∈ (st.out.getD v₁ #[]).toList, hasPosNom c st e₁.target →
+        ∀ v₂, ActiveNode st crit v₂ → hasPosNom c st v₂ →
+        ∀ e₂ ∈ (st.out.getD v₂ #[]).toList, hasPosNom c st e₂.target →
+        canonNom c st crit v₁ = canonNom c st crit e₂.target →
+        canonNom c st crit e₁.target = canonNom c st crit v₂ →
+        (∀ r ∈ p.chars.asymmetric, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
+          ¬ (ρ ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+             ρ ∈ (c.index.superRoles.getD e₂.role #[]).toList) ∧
+          ¬ (c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+             c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e₂.role #[]).toList)) ∧
+        (∀ rs ∈ p.chars.disjoint, ∀ a b,
+          c.table.lookupRole rs.1 = some a → c.table.lookupRole rs.2 = some b →
+          ¬ (a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+             c.index.inverse.getD b b ∈ (c.index.superRoles.getD e₂.role #[]).toList) ∧
+          ¬ (c.index.inverse.getD a a ∈ (c.index.superRoles.getD e₁.role #[]).toList ∧
+             b ∈ (c.index.superRoles.getD e₂.role #[]).toList)))) ∧
     (∀ v, ActiveNode st crit v →
       ((∃ r ∈ p.chars.irreflexive, AffectedRole p (r, false)) ∨
        (∃ r ∈ p.chars.asymmetric, AffectedRole p (r, false)) ∨
@@ -5165,7 +6016,8 @@ private theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
       st.out.getD v #[] = #[] ∧ st.inn.getD v #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD v {}) := by
   unfold certLoopsAndChars at h
   dsimp only at h
-  obtain ⟨hselfComp, hnodes⟩ := Bool.and_eq_true_iff.mp h
+  obtain ⟨h1, hnodes⟩ := Bool.and_eq_true_iff.mp h
+  obtain ⟨hselfComp, hnomPairComp⟩ := Bool.and_eq_true_iff.mp h1
   have hmemNot : ∀ {arr : Array Nat} {x : Nat}, (!arr.contains x) = true → x ∉ arr.toList := by
     intro arr x hnot hmem
     have hc := Array.contains_iff_mem.mpr (Array.mem_def.mpr hmem)
@@ -5270,13 +6122,13 @@ private theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
   · intro v hv e he r hr ρ hlk
     have h1 := array_all_sound (hvAll v hv).1.1.2 e he
     simp only [Bool.and_eq_true] at h1
-    have h2 := List.all_eq_true.mp h1.1.1 r hr
+    have h2 := List.all_eq_true.mp h1.1.1.1 r hr
     rw [hlk] at h2; dsimp only at h2
     exact hpairNot h2
   · intro v hv e he rs hrs a b hlka hlkb
     have h1 := array_all_sound (hvAll v hv).1.1.2 e he
     simp only [Bool.and_eq_true] at h1
-    have h2 := List.all_eq_true.mp h1.1.2 rs hrs
+    have h2 := List.all_eq_true.mp h1.1.1.2 rs hrs
     rw [hlka, hlkb] at h2; dsimp only at h2
     obtain ⟨h2a, h2b⟩ := Bool.and_eq_true_iff.mp h2
     exact ⟨hpairNot h2a, hpairNot h2b⟩
@@ -5326,31 +6178,140 @@ private theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
         exact ⟨List.isEmpty_iff.mp hcp'.1, List.isEmpty_iff.mp hcp'.2⟩
       exact ⟨fun r hr => by rw [hemp.1] at hr; simp at hr,
              fun rs hrs => by rw [hemp.2] at hrs; simp at hrs⟩
-  · intro v hv e he hnom
-    have h1 := array_all_sound (hvAll v hv).1.1.2 e he
-    simp only [Bool.and_eq_true] at h1
-    have hnomB : hasPosNomArr c st e.target = true :=
-      (hasPosNomArr_iff c (hll e.target (hactOut v hv e he))).mpr hnom
-    have h2 := h1.2
-    simp only [hnomB, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at h2
-    rcases h2 with ⟨⟨⟨hasym, hdisj⟩, hirref⟩, hself⟩
-    refine ⟨fun r hr ρ hlk => ?_, fun rs hrs a b hlka hlkb => ?_, fun r hr ρ hlk => ?_,
-      fun r pos ⟨k, hklt, hck⟩ ρ hlk => ?_⟩
-    · have h3 := List.all_eq_true.mp hasym r hr; rw [hlk] at h3; dsimp only at h3
-      obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h3
-      exact ⟨hmemNot ha, hmemNot hb⟩
-    · have h3 := List.all_eq_true.mp hdisj rs hrs; rw [hlka, hlkb] at h3; dsimp only at h3
-      simp only [Bool.and_eq_true] at h3
-      exact ⟨hmemNot h3.1.1.1, hmemNot h3.1.1.2, hmemNot h3.1.2, hmemNot h3.2⟩
-    · have h3 := List.all_eq_true.mp hirref r hr; rw [hlk] at h3; dsimp only at h3
-      obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h3
-      exact ⟨hmemNot ha, hmemNot hb⟩
-    · have hsc := allRange_sound hselfComp k hklt
-      rw [hck] at hsc; dsimp only at hsc
-      rw [hlk] at hsc; dsimp only at hsc
-      have h3 := array_all_sound hself ρ (mem_of_contains_array hsc)
-      obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h3
-      exact ⟨hmemNot ha, hmemNot hb⟩
+  · have hcpEmpty : (!p.chars.asymmetric.isEmpty || !p.chars.disjoint.isEmpty) = false →
+        p.chars.asymmetric = [] ∧ p.chars.disjoint = [] := by
+      intro hcp
+      have hcp' : p.chars.asymmetric.isEmpty = true ∧ p.chars.disjoint.isEmpty = true := by
+        cases ha : p.chars.asymmetric.isEmpty <;> cases hd : p.chars.disjoint.isEmpty
+        · rw [ha, hd] at hcp; cases hcp
+        · rw [ha, hd] at hcp; cases hcp
+        · rw [ha, hd] at hcp; cases hcp
+        · exact ⟨rfl, rfl⟩
+      exact ⟨List.isEmpty_iff.mp hcp'.1, List.isEmpty_iff.mp hcp'.2⟩
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · intro v hv e he hnomV hnomT hcanEq
+      have h1 := array_all_sound (hvAll v hv).1.1.2 e he
+      simp only [Bool.and_eq_true] at h1
+      have hnomVB : hasPosNomArr c st v = true := (hasPosNomArr_iff c (hll v hv)).mpr hnomV
+      have hnomTB : hasPosNomArr c st e.target = true :=
+        (hasPosNomArr_iff c (hll e.target (hactOut v hv e he))).mpr hnomT
+      have hcanB : (canonNom c st crit v != canonNom c st crit e.target) = false := by
+        simp [hcanEq]
+      have h2 := h1.1.2
+      simp only [hnomVB, hnomTB, hcanB, Bool.not_true, Bool.or_false, Bool.false_eq_true,
+        ↓reduceIte, Bool.and_eq_true] at h2
+      rcases h2 with ⟨⟨⟨hasym, hdisj⟩, hirref⟩, hself⟩
+      refine ⟨fun r hr ρ hlk => ?_, fun rs hrs a b hlka hlkb => ?_, fun r hr ρ hlk => ?_,
+        fun r pos ⟨k, hklt, hck⟩ ρ hlk => ?_⟩
+      · have h3 := List.all_eq_true.mp hasym r hr; rw [hlk] at h3; dsimp only at h3
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h3
+        exact ⟨hmemNot ha, hmemNot hb⟩
+      · have h3 := List.all_eq_true.mp hdisj rs hrs; rw [hlka, hlkb] at h3; dsimp only at h3
+        simp only [Bool.and_eq_true] at h3
+        exact ⟨hmemNot h3.1.1.1, hmemNot h3.1.1.2, hmemNot h3.1.2, hmemNot h3.2⟩
+      · have h3 := List.all_eq_true.mp hirref r hr; rw [hlk] at h3; dsimp only at h3
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h3
+        exact ⟨hmemNot ha, hmemNot hb⟩
+      · have hsc := allRange_sound hselfComp k hklt
+        rw [hck] at hsc; dsimp only at hsc
+        rw [hlk] at hsc; dsimp only at hsc
+        have h3 := array_all_sound hself ρ (mem_of_contains_array hsc)
+        obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h3
+        exact ⟨hmemNot ha, hmemNot hb⟩
+    · intro v hv e₁ he₁ e₂ he₂ hnom₁ hnom₂ hcanEq
+      cases hcp : (!p.chars.asymmetric.isEmpty || !p.chars.disjoint.isEmpty) with
+      | false =>
+        have hemp := hcpEmpty hcp
+        exact ⟨fun r hr => by rw [hemp.1] at hr; simp at hr,
+               fun rs hrs => by rw [hemp.2] at hrs; simp at hrs⟩
+      | true =>
+        have h1 := array_all_sound (hvAll v hv).1.1.2 e₁ he₁
+        simp only [Bool.and_eq_true] at h1
+        have hnom1B : hasPosNomArr c st e₁.target = true :=
+          (hasPosNomArr_iff c (hll e₁.target (hactOut v hv e₁ he₁))).mpr hnom₁
+        have hnom2B : hasPosNomArr c st e₂.target = true :=
+          (hasPosNomArr_iff c (hll e₂.target (hactOut v hv e₂ he₂))).mpr hnom₂
+        have hnp := h1.2
+        simp only [hcp, hnom1B, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+          Bool.and_eq_true] at hnp
+        have hsame := array_all_sound hnp.1.1 e₂ he₂
+        have hcanB : (canonNom c st crit e₂.target != canonNom c st crit e₁.target) = false := by
+          simp [hcanEq]
+        simp only [hnom2B, hcanB, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+          Bool.and_eq_true] at hsame
+        refine ⟨fun r hr ρ hlk => ?_, fun rs hrs a b hlka hlkb => ?_⟩
+        · have h3 := List.all_eq_true.mp hsame.1 r hr; rw [hlk] at h3; dsimp only at h3
+          exact hpairNot h3
+        · have h3 := List.all_eq_true.mp hsame.2 rs hrs; rw [hlka, hlkb] at h3; dsimp only at h3
+          obtain ⟨h3a, h3b⟩ := Bool.and_eq_true_iff.mp h3
+          exact ⟨hpairNot h3a, hpairNot h3b⟩
+    · intro v hv e he hnomE u hu hnomU hcanEq e_in he_in htgt
+      cases hcp : (!p.chars.asymmetric.isEmpty || !p.chars.disjoint.isEmpty) with
+      | false =>
+        have hemp := hcpEmpty hcp
+        exact ⟨fun r hr => by rw [hemp.1] at hr; simp at hr,
+               fun rs hrs => by rw [hemp.2] at hrs; simp at hrs⟩
+      | true =>
+        have h1 := array_all_sound (hvAll v hv).1.1.2 e he
+        simp only [Bool.and_eq_true] at h1
+        have hnomEB : hasPosNomArr c st e.target = true :=
+          (hasPosNomArr_iff c (hll e.target (hactOut v hv e he))).mpr hnomE
+        have hnomUB : hasPosNomArr c st u = true := (hasPosNomArr_iff c (hll u hu)).mpr hnomU
+        have hactU : isActive st crit u = true := isActive_iff.mpr hu
+        have hnp := h1.2
+        simp only [hcp, hnomEB, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+          Bool.and_eq_true] at hnp
+        have hinMem : (e_in.role, u) ∈ (st.inn.getD v #[]).toList := by
+          have := (houtWf u hu e_in he_in).2.2.2.1
+          rwa [htgt] at this
+        have hinn := array_all_sound hnp.1.2 (e_in.role, u) hinMem
+        have hcanB : (canonNom c st crit u != canonNom c st crit e.target) = false := by
+          simp [hcanEq]
+        simp only [hactU, hnomUB, hcanB, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+          Bool.and_eq_true] at hinn
+        refine ⟨fun r hr ρ hlk => ?_, fun rs hrs a b hlka hlkb => ?_⟩
+        · have h3 := List.all_eq_true.mp hinn.1 r hr; rw [hlk] at h3; dsimp only at h3
+          obtain ⟨h3a, h3b⟩ := Bool.and_eq_true_iff.mp h3
+          exact ⟨hpairNot h3a, hpairNot h3b⟩
+        · have h3 := List.all_eq_true.mp hinn.2 rs hrs; rw [hlka, hlkb] at h3; dsimp only at h3
+          simp only [Bool.and_eq_true] at h3
+          exact ⟨hpairNot h3.1.1.1, hpairNot h3.1.1.2, hpairNot h3.1.2, hpairNot h3.2⟩
+    · intro v₁ hv₁ hnomV₁ e₁ he₁ hnomT₁ v₂ hv₂ hnomV₂ e₂ he₂ hnomT₂ hcan1 hcan2
+      cases hcp : (!p.chars.asymmetric.isEmpty || !p.chars.disjoint.isEmpty) with
+      | false =>
+        have hemp := hcpEmpty hcp
+        exact ⟨fun r hr => by rw [hemp.1] at hr; simp at hr,
+               fun rs hrs => by rw [hemp.2] at hrs; simp at hrs⟩
+      | true =>
+        have h1 := array_all_sound (hvAll v₁ hv₁).1.1.2 e₁ he₁
+        simp only [Bool.and_eq_true] at h1
+        have hnomV1B : hasPosNomArr c st v₁ = true := (hasPosNomArr_iff c (hll v₁ hv₁)).mpr hnomV₁
+        have hnomT1B : hasPosNomArr c st e₁.target = true :=
+          (hasPosNomArr_iff c (hll e₁.target (hactOut v₁ hv₁ e₁ he₁))).mpr hnomT₁
+        have hnomV2B : hasPosNomArr c st v₂ = true := (hasPosNomArr_iff c (hll v₂ hv₂)).mpr hnomV₂
+        have hnomT2B : hasPosNomArr c st e₂.target = true :=
+          (hasPosNomArr_iff c (hll e₂.target (hactOut v₂ hv₂ e₂ he₂))).mpr hnomT₂
+        have hnp := h1.2
+        simp only [hcp, hnomT1B, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+          Bool.and_eq_true] at hnp
+        have hopp := hnp.2
+        simp only [hnomV1B, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hopp
+        simp only [hcp, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hnomPairComp
+        have hpc2 := allRange_sound hnomPairComp v₂ hv₂.1
+        have hactV2 : isActive st crit v₂ = true := isActive_iff.mpr hv₂
+        simp only [hactV2, hnomV2B, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at hpc2
+        have he2in := array_all_sound hpc2 e₂ he₂
+        simp only [hnomT2B, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at he2in
+        rw [← hcan2, ← hcan1] at he2in
+        have hpair := array_all_sound hopp e₂.role (mem_of_contains_array he2in)
+        simp only [Bool.and_eq_true] at hpair
+        refine ⟨fun r hr ρ hlk => ?_, fun rs hrs a b hlka hlkb => ?_⟩
+        · have h3 := List.all_eq_true.mp hpair.1 r hr; rw [hlk] at h3; dsimp only at h3
+          obtain ⟨h3a, h3b⟩ := Bool.and_eq_true_iff.mp h3
+          exact ⟨hpairNot h3a, hpairNot h3b⟩
+        · have h3 := List.all_eq_true.mp hpair.2 rs hrs; rw [hlka, hlkb] at h3; dsimp only at h3
+          obtain ⟨h3a, h3b⟩ := Bool.and_eq_true_iff.mp h3
+          exact ⟨hpairNot h3a, hpairNot h3b⟩
   · intro v hv hns
     have hnsB := hnsTrue hns
     have hnsOk := (hvAll v hv).2
@@ -5382,25 +6343,96 @@ private theorem allGraphSteps_sound (c : CoreTBox p) {st : State} {w : Nat}
   · have h1 := Bool.and_eq_true_iff.mp (allHashSet_sound hloop ρ hlo)
     exact ⟨decide_eq_true_eq.mp h1.1, h1.2⟩
 
-/-- Helper: check a predicate over all `RevGraphStep`s from node `u'`. -/
-private def allRevGraphSteps (ix : CoreTBox.Index) (st : State) (u' : Nat)
-    (f : Nat → Nat → Bool) : Bool :=
-  (st.inn.getD u' #[]).all (fun p => f p.1 p.2) &&
-  (st.out.getD u' #[]).all (fun e => f (ix.inverse.getD e.role e.role) e.target) &&
-  allHashSet (st.loops.getD u' {}) (fun a => f a u')
+/-- Precomputed nominal-collapse table for active nodes: `canonArr[v] = canonNom v` and
+    `members[r]` lists every active `v` with `canonNom v = r`. -/
+private structure NomCanonTable where
+  canonArr : Array Nat
+  members : Array (Array Nat)
 
-private theorem allRevGraphSteps_sound (c : CoreTBox p) {st : State} {u' : Nat}
-    {f : Nat → Nat → Bool}
-    (h : allRevGraphSteps c.index st u' f = true)
-    {a u : Nat} (hstep : RevGraphStep c st u' a u) :
-    f a u = true := by
-  unfold allRevGraphSteps at h
+private def buildNomCanonTable (c : CoreTBox p) (st : State) (crit : Array Bool) : NomCanonTable := Id.run do
+  let n := st.rep.size
+  let mut cArr : Array Nat := Array.range n
+  let mut members : Array (Array Nat) := Array.replicate n #[]
+  for v in [0:n] do
+    if !isActive st crit v then continue
+    let r := canonNom c st crit v
+    cArr := cArr.set! v r
+    members := members.modify r (·.push v)
+  return { canonArr := cArr, members }
+
+private def checkNomCanonTable (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (tbl : NomCanonTable) : Bool :=
+  allRange st.rep.size fun v =>
+    if !isActive st crit v then true
+    else
+      let r := canonNom c st crit v
+      tbl.canonArr.getD v v == r &&
+      (tbl.members.getD r #[]).contains v
+
+private theorem checkNomCanonTable_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
+    {tbl : NomCanonTable} (h : checkNomCanonTable c st crit tbl = true) :
+    (∀ v, ActiveNode st crit v → tbl.canonArr.getD v v = canonNom c st crit v) ∧
+    (∀ v, ActiveNode st crit v → v ∈ (tbl.members.getD (canonNom c st crit v) #[]).toList) := by
+  refine ⟨fun v hv => ?_, fun v hv => ?_⟩
+  · have h1 := allRange_sound h v hv.1
+    rw [isActive_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at h1
+    exact beq_iff_eq.mp (Bool.and_eq_true_iff.mp h1).1
+  · have h1 := allRange_sound h v hv.1
+    rw [isActive_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at h1
+    exact mem_of_contains_array (Bool.and_eq_true_iff.mp h1).2
+
+/-- Helper: check a predicate over all `CanonGraphStep`s from canonical node `u`. -/
+private def allCanonGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (tbl : NomCanonTable) (u : Nat) (f : Nat → Nat → Bool) : Bool :=
+  allHashSet (st.loops.getD u {}) (fun a => f a u) &&
+  (st.out.getD u #[]).all (fun e => !isActive st crit e.target || f e.role (tbl.canonArr.getD e.target e.target)) &&
+  (tbl.members.getD u #[]).all (fun w =>
+    (st.inn.getD w #[]).all (fun p => f (ix.inverse.getD p.1 p.1) p.2))
+
+private theorem allCanonGraphSteps_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
+    {tbl : NomCanonTable} {u : Nat} {f : Nat → Nat → Bool}
+    (htbl : checkNomCanonTable c st crit tbl = true)
+    (h : allCanonGraphSteps c.index st crit tbl u f = true)
+    {a u' : Nat} (hstep : CanonGraphStep c st crit u a u') :
+    f a u' = true := by
+  obtain ⟨hcan, hmem⟩ := checkNomCanonTable_sound c htbl
+  unfold allCanonGraphSteps at h
   simp only [Bool.and_eq_true] at h
-  rcases h with ⟨⟨hinn, hout⟩, hloop⟩
-  rcases hstep with hin | ⟨e, he, rfl, rfl⟩ | ⟨rfl, hlo⟩
-  · exact array_all_sound hinn (a, u) hin
-  · exact array_all_sound hout e he
+  rcases h with ⟨⟨hloop, hout⟩, hinn⟩
+  rcases hstep with ⟨rfl, hlo⟩ | ⟨e, he, htAct, rfl, rfl⟩ | ⟨w, ρ_in, hwAct, hwCan, hin, rfl⟩
   · exact allHashSet_sound hloop a hlo
+  · have h1 := array_all_sound hout e he
+    rw [isActive_iff.mpr htAct, Bool.not_true, Bool.false_or, hcan e.target htAct] at h1
+    exact h1
+  · have hwMem : w ∈ (tbl.members.getD u #[]).toList := hwCan ▸ hmem w hwAct
+    exact array_all_sound (array_all_sound hinn w hwMem) (ρ_in, u') hin
+
+/-- Helper: check a predicate over all `CanonRevGraphStep`s from canonical node `u'`. -/
+private def allCanonRevGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (tbl : NomCanonTable) (u' : Nat) (f : Nat → Nat → Bool) : Bool :=
+  allHashSet (st.loops.getD u' {}) (fun a => f a u') &&
+  (tbl.members.getD u' #[]).all (fun w =>
+    (st.inn.getD w #[]).all (fun p => f p.1 p.2)) &&
+  (st.out.getD u' #[]).all (fun e =>
+    !isActive st crit e.target || f (ix.inverse.getD e.role e.role) (tbl.canonArr.getD e.target e.target))
+
+private theorem allCanonRevGraphSteps_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
+    {tbl : NomCanonTable} {u' : Nat} {f : Nat → Nat → Bool}
+    (htbl : checkNomCanonTable c st crit tbl = true)
+    (h : allCanonRevGraphSteps c.index st crit tbl u' f = true)
+    {a u : Nat} (hstep : CanonRevGraphStep c st crit u' a u) :
+    f a u = true := by
+  obtain ⟨hcan, hmem⟩ := checkNomCanonTable_sound c htbl
+  unfold allCanonRevGraphSteps at h
+  simp only [Bool.and_eq_true] at h
+  rcases h with ⟨⟨hloop, hinn⟩, hout⟩
+  rcases hstep with ⟨rfl, hlo⟩ | ⟨w, hwAct, hwCan, hin⟩ | ⟨e, he, htAct, rfl, rfl⟩
+  · exact allHashSet_sound hloop a hlo
+  · have hwMem : w ∈ (tbl.members.getD u' #[]).toList := hwCan ▸ hmem w hwAct
+    exact array_all_sound (array_all_sound hinn w hwMem) (a, u) hin
+  · have h1 := array_all_sound hout e he
+    rw [isActive_iff.mpr htAct, Bool.not_true, Bool.false_or, hcan e.target htAct] at h1
+    exact h1
 
 private theorem mem_getD_hashMap_hashSet {α β : Type} [BEq α] [Hashable α]
     [EquivBEq α] [LawfulHashable α] [BEq β] [Hashable β]
@@ -5415,22 +6447,25 @@ private theorem mem_getD_hashMap_hashSet {α β : Type} [BEq α] [Hashable α]
     rw [hk] at h
     exact ⟨s, rfl, h⟩
 
-/-- Untrusted multi-source forward BFS computing reachable `(u, q)` pairs per active
-    chain-affected universal `(ρ', g)` (seeded from 1-step active successors of active roots). -/
+/-- Untrusted multi-source forward BFS computing reachable canonical `(u, q)` pairs per active
+    chain-affected universal `(ρ', g)` over nominal-collapsed graph steps. -/
 private def buildChainAllVis (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
-    (affSet : Std.HashSet Nat) (auto : RoleAuto) :
+    (affSet : Std.HashSet Nat) (auto : RoleAuto) (nomTbl : NomCanonTable) :
     Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := Id.run do
   let t := c.table
   let n := st.rep.size
+  let canonOf (u : Nat) : Nat := nomTbl.canonArr.getD u u
   let mut rootsByPair : Std.HashMap (Nat × Nat) (Array Nat) := {}
   for v in [0:n] do
     if !isActive st crit v then continue
-    if (st.out.getD v #[]).isEmpty && (st.inn.getD v #[]).isEmpty && (st.loops.getD v {}).isEmpty then
+    if !hasPosNomArr c st v &&
+        (st.out.getD v #[]).isEmpty && (st.inn.getD v #[]).isEmpty && (st.loops.getD v {}).isEmpty then
       continue
+    let cv := canonOf v
     for j in st.labelList.getD v #[] do
       if let .all ρ' g := t.nodes.getD j .top then
         if affSet.contains ρ' then
-          rootsByPair := rootsByPair.alter (ρ', g) fun o => some ((o.getD #[]).push v)
+          rootsByPair := rootsByPair.alter (ρ', g) fun o => some ((o.getD #[]).push cv)
   let mut out : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
   for ((ρ', g), roots) in rootsByPair do
     let q0 := auto.init.getD ρ' 0
@@ -5438,22 +6473,24 @@ private def buildChainAllVis (c : CoreTBox p) (ix : CoreTBox.Index) (st : State)
     if step0.isEmpty then continue
     let mut vis : Std.HashSet (Nat × Nat) := {}
     let mut queue : Array (Nat × Nat) := #[]
-    for v in roots do
-      for e in st.out.getD v #[] do
+    for cv in roots do
+      for e in st.out.getD cv #[] do
         if isActive st crit e.target then
+          let cu' := canonOf e.target
           if let some q' := step0[e.role]? then
-            if !vis.contains (e.target, q') then
-              vis := vis.insert (e.target, q'); queue := queue.push (e.target, q')
-      for (ρ_in, u') in st.inn.getD v #[] do
-        if isActive st crit u' then
-          let a := ix.inverse.getD ρ_in ρ_in
-          if let some q' := step0[a]? then
-            if !vis.contains (u', q') then
-              vis := vis.insert (u', q'); queue := queue.push (u', q')
-      for a in st.loops.getD v {} do
+            if !vis.contains (cu', q') then
+              vis := vis.insert (cu', q'); queue := queue.push (cu', q')
+      for w in nomTbl.members.getD cv #[] do
+        for (ρ_in, u') in st.inn.getD w #[] do
+          if isActive st crit u' && canonOf u' == u' then
+            let a := ix.inverse.getD ρ_in ρ_in
+            if let some q' := step0[a]? then
+              if !vis.contains (u', q') then
+                vis := vis.insert (u', q'); queue := queue.push (u', q')
+      for a in st.loops.getD cv {} do
         if let some q' := step0[a]? then
-          if !vis.contains (v, q') then
-            vis := vis.insert (v, q'); queue := queue.push (v, q')
+          if !vis.contains (cv, q') then
+            vis := vis.insert (cv, q'); queue := queue.push (cv, q')
     let mut head := 0
     while head < queue.size do
       let (u, q) := queue[head]!
@@ -5462,15 +6499,17 @@ private def buildChainAllVis (c : CoreTBox p) (ix : CoreTBox.Index) (st : State)
       if stepQ.isEmpty then continue
       for e in st.out.getD u #[] do
         if isActive st crit e.target then
+          let cu' := canonOf e.target
           if let some q' := stepQ[e.role]? then
-            if !vis.contains (e.target, q') then
-              vis := vis.insert (e.target, q'); queue := queue.push (e.target, q')
-      for (ρ_in, u') in st.inn.getD u #[] do
-        if isActive st crit u' then
-          let a := ix.inverse.getD ρ_in ρ_in
-          if let some q' := stepQ[a]? then
-            if !vis.contains (u', q') then
-              vis := vis.insert (u', q'); queue := queue.push (u', q')
+            if !vis.contains (cu', q') then
+              vis := vis.insert (cu', q'); queue := queue.push (cu', q')
+      for w in nomTbl.members.getD u #[] do
+        for (ρ_in, u') in st.inn.getD w #[] do
+          if isActive st crit u' && canonOf u' == u' then
+            let a := ix.inverse.getD ρ_in ρ_in
+            if let some q' := stepQ[a]? then
+              if !vis.contains (u', q') then
+                vis := vis.insert (u', q'); queue := queue.push (u', q')
       for a in st.loops.getD u {} do
         if let some q' := stepQ[a]? then
           if !vis.contains (u, q') then
@@ -5609,13 +6648,13 @@ private def certLabelsBasic (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) 
 /-- Sub-checker 4b: nonlocal chain universals and at-most cardinality bounds (`allChainClosed`,
     `maxNotAffected`, `maxBound`, `maxLoopDecided`, `maxOutDecided`, `maxTightParent`). -/
 private def certLabelsChainMax (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
-    (affSet : Std.HashSet Nat) (auto? : Option RoleAuto) : Bool :=
+    (affSet : Std.HashSet Nat) (auto? : Option RoleAuto) (nomTbl : NomCanonTable) : Bool :=
   let t := c.table
   let n := st.rep.size
   let nonComp := if auto?.isSome then true else checkNonComposedChains c ix affSet
   let visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) :=
     match auto? with
-    | some auto => buildChainAllVis c ix st crit affSet auto
+    | some auto => buildChainAllVis c ix st crit affSet auto nomTbl
     | none => {}
   let visOk := match auto? with
     | none => true
@@ -5624,11 +6663,9 @@ private def certLabelsChainMax (c : CoreTBox p) (ix : CoreTBox.Index) (st : Stat
         let g := pg.2
         allHashSet vis fun uq =>
           let (u, q) := uq
-          isActive st crit u &&
-          (!hasPosNomArr c st u || (auto.stepList.getD q #[]).isEmpty) &&
           (!auto.nullable.getD q false || (st.labels.getD u {}).contains g) &&
-          allGraphSteps c ix st u fun _ a u' =>
-            !isActive st crit u' ||
+          allCanonGraphSteps ix st crit nomTbl u fun a u' =>
+            !(isActive st crit u' && nomTbl.canonArr.getD u' u' == u') ||
             match (auto.step.getD q {})[a]? with
             | some q' => vis.contains (u', q')
             | none => true
@@ -5664,12 +6701,12 @@ private def certLabelsChainMax (c : CoreTBox p) (ix : CoreTBox.Index) (st : Stat
           (edges.isEmpty && inc.isEmpty && loops.isEmpty) ||
           match auto? with
           | some auto =>
+            let cv := nomTbl.canonArr.getD v v
             let q0 := auto.init.getD ρ' 0
             let vis := visByPair.getD (ρ', g) {}
-            (!vHasNom || (auto.stepList.getD q0 #[]).isEmpty) &&
-            (!auto.nullable.getD q0 false || lab.contains g) &&
-            allGraphSteps c ix st v fun _ a u' =>
-              !isActive st crit u' ||
+            (!auto.nullable.getD q0 false || (st.labels.getD cv {}).contains g) &&
+            allCanonGraphSteps ix st crit nomTbl cv fun a u' =>
+              !(isActive st crit u' && nomTbl.canonArr.getD u' u' == u') ||
               match (auto.step.getD q0 {})[a]? with
               | some q' => vis.contains (u', q')
               | none => true
@@ -5718,13 +6755,18 @@ private theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
       (n = 1 ∧ ∃ e ∈ (st.out.getD v #[]).toList,
         ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {}) ∨
       (∃ e ∈ (st.out.getD v #[]).toList, e.role = ρ ∧ e.filler = f ∧ e.count ≥ n) ∨
-      (∃ es : List WitnessEdge,
+      (∃ es esNom : List WitnessEdge,
         (es.map (·.group)).Nodup ∧
         (∀ e ∈ es, e ∈ (st.out.getD v #[]).toList ∧
           ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧
           f ∈ st.labels.getD e.target {} ∧
           ¬ hasPosNom c st e.target) ∧
-        (es.foldl (fun acc e => acc + e.count) 0) ≥ n)) ∧
+        (esNom.map (fun e => canonNom c st crit e.target)).Nodup ∧
+        (∀ e ∈ esNom, e ∈ (st.out.getD v #[]).toList ∧
+          ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧
+          f ∈ st.labels.getD e.target {} ∧
+          hasPosNom c st e.target) ∧
+        (es.foldl (fun acc e => acc + e.count) 0) + esNom.length ≥ n)) ∧
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
       c.table.nodes.getD j .top = .all ρ' g → ρ' ∈ st.loops.getD v {} → g ∈ st.labels.getD v {}) ∧
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
@@ -5812,7 +6854,8 @@ private theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
         (st.labels.getD e.target {}).contains f
       let es := collectSatMinWitnesses [] okE (st.out.getD v #[]).toList
       obtain ⟨hnd, hmem⟩ := collectSatMinWitnesses_spec okE (st.out.getD v #[]).toList []
-      refine .inr (.inr (.inr ⟨es, hnd, fun e heEs => ?_, decide_eq_true_eq.mp h4⟩))
+      refine .inr (.inr (.inr ⟨es, [], hnd, fun e heEs => ?_, List.nodup_nil, (fun _ h => by cases h),
+        by simp only [List.length_nil, Nat.add_zero]; exact decide_eq_true_eq.mp h4⟩))
       obtain ⟨he, hok, _⟩ := hmem e heEs
       simp only [okE, Bool.and_eq_true] at hok
       refine ⟨he, mem_of_contains_array hok.1.2, Std.HashSet.contains_iff_mem.mp hok.2, ?_⟩
@@ -5868,12 +6911,14 @@ private theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
 
 private theorem certLabelsChainMax_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool} {affSet : Std.HashSet Nat} {auto? : Option RoleAuto}
+    {nomTbl : NomCanonTable}
     (haff : checkAffSetClosed c c.index affSet = true)
     (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
+    (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
     (hlb : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, j < c.table.concepts.size)
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
     (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
-    (h : certLabelsChainMax c c.index st crit affSet auto? = true) :
+    (h : certLabelsChainMax c c.index st crit affSet auto? nomTbl = true) :
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
       c.table.nodes.getD j .top = .all ρ' g → AffectedRole p (c.role ρ') →
       (st.out.getD v #[] = #[] ∧ st.inn.getD v #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD v {}) ∨
@@ -5958,58 +7003,54 @@ private theorem certLabelsChainMax_sound (c : CoreTBox p) (hcore : CoreProblem c
           not_mem_of_hashSet_isEmpty hemp.2⟩
       · cases hautoEq : auto? with
         | some auto =>
+          have htbl := hnomTbl auto hautoEq
+          have hcan := (checkNomCanonTable_sound c htbl).1
           rw [hautoEq] at hrest hvisOk
           dsimp only at hrest hvisOk
           simp only [Bool.and_eq_true] at hrest
-          obtain ⟨⟨hnom0, hnull0⟩, hstep0⟩ := hrest
-          let visMap := buildChainAllVis c c.index st crit affSet auto
+          obtain ⟨hnull0, hstep0⟩ := hrest
+          let visMap := buildChainAllVis c c.index st crit affSet auto nomTbl
           let vis := visMap.getD (ρ', g) {}
           have hvisMem : ∀ u q, (u, q) ∈ vis →
-              ActiveNode st crit u ∧
-              (hasPosNom c st u → (auto.stepList.getD q #[]).isEmpty = true) ∧
               (auto.nullable.getD q false = true → g ∈ st.labels.getD u {}) ∧
-              (∀ fwd a u', ActiveNode st crit u' → GraphStep c st u fwd a u' →
+              (∀ a u', ActiveNode st crit u' → canonNom c st crit u' = u' →
+                CanonGraphStep c st crit u a u' →
                 ∀ q', (auto.step.getD q {})[a]? = some q' → (u', q') ∈ vis) := by
             intro u q huq
             obtain ⟨visS, hvisGet, huqS⟩ := mem_getD_hashMap_hashSet huq
             have hEntry := allHashSet_sound (allHashMap_sound hvisOk (ρ', g) visS hvisGet) (u, q) huqS
             simp only [Bool.and_eq_true] at hEntry
-            have huAct : ActiveNode st crit u := isActive_iff.mp hEntry.1.1.1
             have hvisEq : vis = visS := by
               change visMap.getD (ρ', g) {} = visS
               rw [Std.HashMap.getD_eq_getD_getElem?, hvisGet]; rfl
-            refine ⟨huAct, ?_, ?_, ?_⟩
-            · intro hnom
-              have hnb := (hasPosNomArr_iff c (hll u huAct)).mpr hnom
-              have h1 := hEntry.1.1.2
-              rw [hnb] at h1; simpa using h1
+            refine ⟨?_, ?_⟩
             · intro hnull
-              have h1 := hEntry.1.2
+              have h1 := hEntry.1
               rw [hnull] at h1; simp only [Bool.not_true, Bool.false_or] at h1
               exact Std.HashSet.contains_iff_mem.mp h1
-            · intro fwd a u' hu'Act hgs q' hstq
-              have h1 := (allGraphSteps_sound c hEntry.2 hgs).2
-              rw [isActive_iff.mpr hu'Act, Bool.not_true, Bool.false_or, hstq] at h1
+            · intro a u' hu'Act hu'Can hcgs q' hstq
+              have h1 := allCanonGraphSteps_sound c htbl hEntry.2 hcgs
+              rw [isActive_iff.mpr hu'Act, hcan u' hu'Act, hu'Can, beq_self_eq_true,
+                Bool.and_self, Bool.not_true, Bool.false_or, hstq] at h1
               rw [hvisEq]
               exact Std.HashSet.contains_iff_mem.mp h1
+          have hcvEq : nomTbl.canonArr.getD v v = canonNom c st crit v := hcan v hv
+          rw [hcvEq] at hnull0 hstep0
           refine .inr (.inl ⟨auto, hauto auto hautoEq,
-            fun u q => (u = v ∧ q = auto.init.getD ρ' 0) ∨ (u, q) ∈ vis, .inl ⟨rfl, rfl⟩, ?_, ?_, ?_⟩)
-          · intro u q hR hnom
-            rcases hR with ⟨rfl, rfl⟩ | huq
-            · have hnb := (hasPosNomArr_iff c (hll u hv)).mpr hnom
-              rw [hnb] at hnom0; simpa using hnom0
-            · exact (hvisMem u q huq).2.1 hnom
+            fun u q => (u = canonNom c st crit v ∧ q = auto.init.getD ρ' 0) ∨ (u, q) ∈ vis,
+            .inl ⟨rfl, rfl⟩, ?_, ?_⟩)
           · intro u q hR hnull
             rcases hR with ⟨rfl, rfl⟩ | huq
             · rw [hnull] at hnull0; simp only [Bool.not_true, Bool.false_or] at hnull0
               exact Std.HashSet.contains_iff_mem.mp hnull0
-            · exact (hvisMem u q huq).2.2.1 hnull
-          · intro u q hR fwd a u' hu'Act hgs q' hstq
+            · exact (hvisMem u q huq).1 hnull
+          · intro u q hR a u' hu'Act hu'Can hcgs q' hstq
             rcases hR with ⟨rfl, rfl⟩ | huq
-            · have h1 := (allGraphSteps_sound c hstep0 hgs).2
-              rw [isActive_iff.mpr hu'Act, Bool.not_true, Bool.false_or, hstq] at h1
+            · have h1 := allCanonGraphSteps_sound c htbl hstep0 hcgs
+              rw [isActive_iff.mpr hu'Act, hcan u' hu'Act, hu'Can, beq_self_eq_true,
+                Bool.and_self, Bool.not_true, Bool.false_or, hstq] at h1
               exact .inr (Std.HashSet.contains_iff_mem.mp h1)
-            · exact .inr ((hvisMem u q huq).2.2.2 fwd a u' hu'Act hgs q' hstq)
+            · exact .inr ((hvisMem u q huq).2 a u' hu'Act hu'Can hcgs q' hstq)
         | none =>
           rw [hautoEq] at hrest
           simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at hrest
@@ -6311,28 +7352,24 @@ private theorem certData_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
   exact beq_iff_eq.mp h3
 
 /-- Untrusted backward-BFS witness for verifying `AutoExistClosed` over chain-affected
-    antecedent existentials. -/
+    antecedent existentials using exact nominal-collapsed graph steps. -/
 private structure ChainExistWitness where
   reachByRole : Std.HashMap Nat (Std.HashSet Nat)
-  relStates : Std.HashSet Nat
   accStatesForFiller : Std.HashMap Nat (Array Nat)
   revStepMap : Array (Std.HashMap Nat (Array Nat))
-  nomBad : Std.HashSet (Nat × Nat)
   witnessedAt : Std.HashMap (Nat × Nat) (Std.HashSet Nat)
-  initToChainAntes : Std.HashMap Nat (Array Nat)
   initToChainAntesF : Std.HashMap (Nat × Nat) (Array Nat)
 
-private def buildChainExistWitness (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
-    (auto : RoleAuto) (chainExistTriples : Array (Nat × Nat × Nat)) : ChainExistWitness := Id.run do
+private def buildChainExistWitness (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (auto : RoleAuto) (nomTbl : NomCanonTable) (chainExistTriples : Array (Nat × Nat × Nat)) :
+    ChainExistWitness := Id.run do
   let n := st.rep.size
+  let canonOf (u : Nat) : Nat := nomTbl.canonArr.getD u u
   let mut reachByRole : Std.HashMap Nat (Std.HashSet Nat) := {}
-  let mut relStates : Std.HashSet Nat := {}
   let mut accStatesForFiller : Std.HashMap Nat (Array Nat) := {}
-  let mut initToChainAntes : Std.HashMap Nat (Array Nat) := {}
   let mut initToChainAntesF : Std.HashMap (Nat × Nat) (Array Nat) := {}
   for (k, r, f) in chainExistTriples do
     let q0 := auto.init.getD r 0
-    initToChainAntes := initToChainAntes.alter q0 fun o => some ((o.getD #[]).push k)
     initToChainAntesF := initToChainAntesF.alter (q0, f) fun o => some ((o.getD #[]).push k)
     let rset ← match reachByRole[r]? with
       | some s => pure s
@@ -6341,7 +7378,6 @@ private def buildChainExistWitness (c : CoreTBox p) (ix : CoreTBox.Index) (st : 
         let mut s : Std.HashSet Nat := {}
         for q in reach do
           s := s.insert q
-          relStates := relStates.insert q
         reachByRole := reachByRole.insert r s
         pure s
     for q in rset do
@@ -6350,39 +7386,10 @@ private def buildChainExistWitness (c : CoreTBox p) (ix : CoreTBox.Index) (st : 
           let arr := o.getD #[]
           some (if arr.contains q then arr else arr.push q)
   let revStepMap := buildAutoRevStepMap auto
-  let mut nomBad : Std.HashSet (Nat × Nat) := {}
-  let mut nomQ : Array (Nat × Nat) := #[]
-  for u in [0:n] do
-    if isActive st crit u && hasPosNomArr c st u then
-      for q in relStates do
-        if !(auto.stepList.getD q #[]).isEmpty && !nomBad.contains (u, q) then
-          nomBad := nomBad.insert (u, q)
-          nomQ := nomQ.push (u, q)
-  let mut nh := 0
-  while nh < nomQ.size do
-    let (u', q') := nomQ[nh]!
-    nh := nh + 1
-    let rmap := revStepMap.getD q' {}
-    if rmap.isEmpty then continue
-    for (a, u) in st.inn.getD u' #[] do
-      if isActive st crit u then
-        for q in rmap.getD a #[] do
-          if !nomBad.contains (u, q) then
-            nomBad := nomBad.insert (u, q); nomQ := nomQ.push (u, q)
-    for e in st.out.getD u' #[] do
-      if isActive st crit e.target then
-        let a := ix.inverse.getD e.role e.role
-        for q in rmap.getD a #[] do
-          if !nomBad.contains (e.target, q) then
-            nomBad := nomBad.insert (e.target, q); nomQ := nomQ.push (e.target, q)
-    for a in st.loops.getD u' {} do
-      for q in rmap.getD a #[] do
-        if !nomBad.contains (u', q) then
-          nomBad := nomBad.insert (u', q); nomQ := nomQ.push (u', q)
   let mut witnessedAt : Std.HashMap (Nat × Nat) (Std.HashSet Nat) := {}
   let mut witQ : Array (Nat × Nat × Nat) := #[]
   for u in [0:n] do
-    if !isActive st crit u then continue
+    if !isActive st crit u || canonOf u != u then continue
     for f in st.labelList.getD u #[] do
       for q in accStatesForFiller.getD f #[] do
         if !(witnessedAt.getD (u, q) {}).contains f then
@@ -6394,40 +7401,40 @@ private def buildChainExistWitness (c : CoreTBox p) (ix : CoreTBox.Index) (st : 
     wh := wh + 1
     let rmap := revStepMap.getD q' {}
     if rmap.isEmpty then continue
-    for (a, u) in st.inn.getD u' #[] do
-      if isActive st crit u then
-        for q in rmap.getD a #[] do
-          if !(witnessedAt.getD (u, q) {}).contains f then
-            witnessedAt := witnessedAt.alter (u, q) fun old => some ((old.getD {}).insert f)
-            witQ := witQ.push (u, q, f)
+    for w in nomTbl.members.getD u' #[] do
+      for (a, u) in st.inn.getD w #[] do
+        if isActive st crit u && canonOf u == u then
+          for q in rmap.getD a #[] do
+            if !(witnessedAt.getD (u, q) {}).contains f then
+              witnessedAt := witnessedAt.alter (u, q) fun old => some ((old.getD {}).insert f)
+              witQ := witQ.push (u, q, f)
     for e in st.out.getD u' #[] do
       if isActive st crit e.target then
+        let cu := canonOf e.target
         let a := ix.inverse.getD e.role e.role
         for q in rmap.getD a #[] do
-          if !(witnessedAt.getD (e.target, q) {}).contains f then
-            witnessedAt := witnessedAt.alter (e.target, q) fun old => some ((old.getD {}).insert f)
-            witQ := witQ.push (e.target, q, f)
+          if !(witnessedAt.getD (cu, q) {}).contains f then
+            witnessedAt := witnessedAt.alter (cu, q) fun old => some ((old.getD {}).insert f)
+            witQ := witQ.push (cu, q, f)
     for a in st.loops.getD u' {} do
       for q in rmap.getD a #[] do
         if !(witnessedAt.getD (u', q) {}).contains f then
           witnessedAt := witnessedAt.alter (u', q) fun old => some ((old.getD {}).insert f)
           witQ := witQ.push (u', q, f)
-  return { reachByRole, relStates, accStatesForFiller, revStepMap,
-           nomBad, witnessedAt, initToChainAntes, initToChainAntesF }
+  return { reachByRole, accStatesForFiller, revStepMap, witnessedAt, initToChainAntesF }
 
-private def checkChainExistAuto (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
-    (auto : RoleAuto) (chainExistTriples : Array (Nat × Nat × Nat)) : Bool :=
+private def checkChainExistAuto (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (auto : RoleAuto) (nomTbl : NomCanonTable) (chainExistTriples : Array (Nat × Nat × Nat)) : Bool :=
   if chainExistTriples.isEmpty then true
   else
     let n := st.rep.size
-    let w := buildChainExistWitness c ix st crit auto chainExistTriples
+    let w := buildChainExistWitness ix st crit auto nomTbl chainExistTriples
     let reachOk := chainExistTriples.all fun krf =>
       let r := krf.2.1
       let q0 := auto.init.getD r 0
       let rset := w.reachByRole.getD r {}
       rset.contains q0 &&
       allHashSet rset fun q =>
-        w.relStates.contains q &&
         (auto.stepList.getD q #[]).all fun aq => rset.contains aq.2
     let accMapOk := chainExistTriples.all fun krf =>
       let r := krf.2.1
@@ -6436,46 +7443,38 @@ private def checkChainExistAuto (c : CoreTBox p) (ix : CoreTBox.Index) (st : Sta
         !auto.nullable.getD q false || (w.accStatesForFiller.getD f #[]).contains q
     let initMapOk := chainExistTriples.all fun krf =>
       let q0 := auto.init.getD krf.2.1 0
-      (w.initToChainAntes.getD q0 #[]).contains krf.1 &&
       (w.initToChainAntesF.getD (q0, krf.2.2) #[]).contains krf.1
     let revStepOk := allRange auto.numStates fun q =>
       (auto.stepList.getD q #[]).all fun aq =>
         ((w.revStepMap.getD aq.2 {}).getD aq.1 #[]).contains q
     let witBaseOk := allRange n fun u =>
-      if !isActive st crit u then true
+      if !isActive st crit u || nomTbl.canonArr.getD u u != u then true
       else
-        let nomOk := !hasPosNomArr c st u ||
-          allHashSet w.relStates fun q =>
-            (auto.stepList.getD q #[]).isEmpty || w.nomBad.contains (u, q)
-        let fillOk := (st.labelList.getD u #[]).all fun f =>
+        (st.labelList.getD u #[]).all fun f =>
           (w.accStatesForFiller.getD f #[]).all fun q =>
             (w.witnessedAt.getD (u, q) {}).contains f
-        nomOk && fillOk
-    let nomStepOk := allHashSet w.nomBad fun uq =>
-      allRevGraphSteps ix st uq.1 fun a u =>
-        !isActive st crit u ||
-        ((w.revStepMap.getD uq.2 {}).getD a #[]).all fun q => w.nomBad.contains (u, q)
     let witStepOk := allHashMap w.witnessedAt fun uq fs =>
-      allRevGraphSteps ix st uq.1 fun a u =>
-        !isActive st crit u ||
+      allCanonRevGraphSteps ix st crit nomTbl uq.1 fun a u =>
+        !(isActive st crit u && nomTbl.canonArr.getD u u == u) ||
         ((w.revStepMap.getD uq.2 {}).getD a #[]).all fun q =>
           let dst := w.witnessedAt.getD (u, q) {}
           allHashSet fs fun f => dst.contains f
-    let nomInitOk := allHashSet w.nomBad fun vq =>
-      !isActive st crit vq.1 ||
-      (w.initToChainAntes.getD vq.2 #[]).all (st.labels.getD vq.1 {}).contains
     let witInitOk := allHashMap w.witnessedAt fun vq fs =>
       !isActive st crit vq.1 ||
       allHashSet fs fun f =>
         (w.initToChainAntesF.getD (vq.2, f) #[]).all (st.labels.getD vq.1 {}).contains
-    reachOk && accMapOk && initMapOk && revStepOk && witBaseOk &&
-    nomStepOk && witStepOk && nomInitOk && witInitOk
+    reachOk && accMapOk && initMapOk && revStepOk && witBaseOk && witStepOk && witInitOk
 
 private theorem checkChainExistAuto_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
-    {auto : RoleAuto} {chainExistTriples : Array (Nat × Nat × Nat)}
+    {auto : RoleAuto} {nomTbl : NomCanonTable} {chainExistTriples : Array (Nat × Nat × Nat)}
     (hauto : RoleAutoCert c auto)
+    (htbl : checkNomCanonTable c st crit nomTbl = true)
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
-    (h : checkChainExistAuto c c.index st crit auto chainExistTriples = true)
+    (hcoo : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ a,
+      c.table.nodes.getD j .top = .atom (.nom a true) →
+      ∃ r, st.nodeOf[j]? = some r ∧ ActiveNode st crit r ∧
+        (∀ k, k ∈ st.labels.getD v {} ↔ k ∈ st.labels.getD r {}))
+    (h : checkChainExistAuto c.index st crit auto nomTbl chainExistTriples = true)
     {v k r f : Nat} (hv : ActiveNode st crit v) (hrlt : r < c.table.roles.size)
     (hmem : (k, r, f) ∈ chainExistTriples.toList)
     (hkNot : k ∉ st.labels.getD v {}) :
@@ -6488,80 +7487,60 @@ private theorem checkChainExistAuto_sound (c : CoreTBox p) {st : State} {crit : 
   rw [hne, ite_eq_right (by decide)] at h
   dsimp only at h
   simp only [Bool.and_eq_true] at h
-  rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨hreachOk, haccMapOk⟩, hinitMapOk⟩, hrevStepOk⟩, hwitBaseOk⟩,
-    hnomStepOk⟩, hwitStepOk⟩, hnomInitOk⟩, hwitInitOk⟩
-  let w := buildChainExistWitness c c.index st crit auto chainExistTriples
+  rcases h with ⟨⟨⟨⟨⟨⟨hreachOk, haccMapOk⟩, hinitMapOk⟩, hrevStepOk⟩, hwitBaseOk⟩,
+    hwitStepOk⟩, hwitInitOk⟩
+  have hcan := (checkNomCanonTable_sound c htbl).1
+  let w := buildChainExistWitness c.index st crit auto nomTbl chainExistTriples
   let q0 := auto.init.getD r 0
   have hrTriple := Bool.and_eq_true_iff.mp (array_all_sound hreachOk (k, r, f) hmem)
   have hreach : ∀ q, AutoReach auto q0 q →
-      q < auto.numStates ∧ q ∈ w.reachByRole.getD r {} ∧ q ∈ w.relStates := by
+      q < auto.numStates ∧ q ∈ w.reachByRole.getD r {} := by
     intro q hqr
     induction hqr with
     | refl =>
-      have hq0Mem : q0 ∈ w.reachByRole.getD r {} := Std.HashSet.contains_iff_mem.mp hrTriple.1
-      have hq0Rel := (Bool.and_eq_true_iff.mp (allHashSet_sound hrTriple.2 q0 hq0Mem)).1
-      exact ⟨hauto.wf.initLt r hrlt, hq0Mem, Std.HashSet.contains_iff_mem.mp hq0Rel⟩
+      exact ⟨hauto.wf.initLt r hrlt, Std.HashSet.contains_iff_mem.mp hrTriple.1⟩
     | step _ hst ih =>
-      obtain ⟨hq1lt, hq1Mem, _⟩ := ih
+      obtain ⟨hq1lt, hq1Mem⟩ := ih
       obtain ⟨haMem, hq2lt⟩ := hauto.wf.stepMemList _ hq1lt _ _ hst
-      have hq1All := (Bool.and_eq_true_iff.mp (allHashSet_sound hrTriple.2 _ hq1Mem)).2
-      have hq2Mem : _ ∈ w.reachByRole.getD r {} :=
-        Std.HashSet.contains_iff_mem.mp (array_all_sound hq1All (_, _) haMem)
-      have hq2Rel := (Bool.and_eq_true_iff.mp (allHashSet_sound hrTriple.2 _ hq2Mem)).1
-      exact ⟨hq2lt, hq2Mem, Std.HashSet.contains_iff_mem.mp hq2Rel⟩
-  have hinitPair := Bool.and_eq_true_iff.mp (array_all_sound hinitMapOk (k, r, f) hmem)
-  refine ⟨fun u q => (u, q) ∈ w.nomBad ∨ f ∈ w.witnessedAt.getD (u, q) {}, ?_, ?_, ?_, ?_⟩
-  · -- ¬ B v q0
-    rintro (hnb | hwt)
-    · have h1 := allHashSet_sound hnomInitOk (v, q0) hnb
-      rw [isActive_iff.mpr hv, Bool.not_true, Bool.false_or] at h1
-      have hk := Std.HashSet.contains_iff_mem.mp (array_all_sound h1 k (mem_of_contains_array hinitPair.1))
-      exact hkNot hk
-    · obtain ⟨fs, hget, hfFs⟩ := mem_getD_hashMap_hashSet hwt
-      have h1 := allHashMap_sound hwitInitOk (v, q0) fs hget
-      rw [isActive_iff.mpr hv, Bool.not_true, Bool.false_or] at h1
-      have h2 := allHashSet_sound h1 f hfFs
-      have hk := Std.HashSet.contains_iff_mem.mp (array_all_sound h2 k (mem_of_contains_array hinitPair.2))
-      exact hkNot hk
-  · -- nominal base
-    intro u q hu hqr hnom hneStep
-    have hqRel := (hreach q hqr).2.2
-    have h1 := allRange_sound hwitBaseOk u hu.1
-    rw [isActive_iff.mpr hu, Bool.not_true, ite_eq_right (by decide)] at h1
-    have hnomOk := (Bool.and_eq_true_iff.mp h1).1
-    rw [(hasPosNomArr_iff c (hll u hu)).mpr hnom, Bool.not_true, Bool.false_or] at hnomOk
-    have h2 := allHashSet_sound hnomOk q hqRel
-    rw [hneStep, Bool.false_or] at h2
-    exact .inl (Std.HashSet.contains_iff_mem.mp h2)
+      have hq1All := allHashSet_sound hrTriple.2 _ hq1Mem
+      exact ⟨hq2lt, Std.HashSet.contains_iff_mem.mp (array_all_sound hq1All (_, _) haMem)⟩
+  have hinitK := mem_of_contains_array (array_all_sound hinitMapOk (k, r, f) hmem)
+  refine ⟨fun u q => f ∈ w.witnessedAt.getD (u, q) {}, ?_, ?_, ?_⟩
+  · -- ¬ B (canonNom v) q0
+    intro hwt
+    have hcvSpec := canonNom_spec_of_nomCoo c hll hcoo hv
+    obtain ⟨fs, hget, hfFs⟩ := mem_getD_hashMap_hashSet hwt
+    have h1 := allHashMap_sound hwitInitOk (canonNom c st crit v, q0) fs hget
+    rw [isActive_iff.mpr hcvSpec.1, Bool.not_true, Bool.false_or] at h1
+    have h2 := allHashSet_sound h1 f hfFs
+    have hk := Std.HashSet.contains_iff_mem.mp (array_all_sound h2 k hinitK)
+    exact hkNot ((hcvSpec.2.2.1 k).mpr hk)
   · -- nullable filler base
-    intro u q hu hqr hnull hfU
-    have hqMem := (hreach q hqr).2.1
+    intro u q hu huCan hqr hnull hfU
+    have hqMem := (hreach q hqr).2
     have hacc1 := allHashSet_sound (array_all_sound haccMapOk (k, r, f) hmem) q hqMem
     rw [hnull, Bool.not_true, Bool.false_or] at hacc1
     have h1 := allRange_sound hwitBaseOk u hu.1
-    rw [isActive_iff.mpr hu, Bool.not_true, ite_eq_right (by decide)] at h1
-    have hfillOk := (Bool.and_eq_true_iff.mp h1).2
-    have h2 := array_all_sound hfillOk f ((hll u hu f).mpr hfU)
+    rw [isActive_iff.mpr hu, hcan u hu, huCan] at h1
+    simp only [Bool.not_true, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte] at h1
+    have h2 := array_all_sound h1 f ((hll u hu f).mpr hfU)
     have h3 := array_all_sound h2 q (mem_of_contains_array hacc1)
-    exact .inr (Std.HashSet.contains_iff_mem.mp h3)
+    exact Std.HashSet.contains_iff_mem.mp h3
   · -- backward step
-    intro u u' a q q' hu _ hqr hrev hst hB
+    intro u u' a q q' hu huCan _ _ hqr hrev hst hwt
     have hqlt := (hreach q hqr).1
     have haMem := (hauto.wf.stepMemList q hqlt a q' hst).1
     have hqRev := mem_of_contains_array (array_all_sound (allRange_sound hrevStepOk q hqlt) (a, q') haMem)
-    rcases hB with hnb | hwt
-    · have h1 := allRevGraphSteps_sound c (allHashSet_sound hnomStepOk (u', q') hnb) hrev
-      rw [isActive_iff.mpr hu, Bool.not_true, Bool.false_or] at h1
-      exact .inl (Std.HashSet.contains_iff_mem.mp (array_all_sound h1 q hqRev))
-    · obtain ⟨fs, hget, hfFs⟩ := mem_getD_hashMap_hashSet hwt
-      have h1 := allRevGraphSteps_sound c (allHashMap_sound hwitStepOk (u', q') fs hget) hrev
-      rw [isActive_iff.mpr hu, Bool.not_true, Bool.false_or] at h1
-      have h2 := array_all_sound h1 q hqRev
-      exact .inr (Std.HashSet.contains_iff_mem.mp (allHashSet_sound h2 f hfFs))
+    obtain ⟨fs, hget, hfFs⟩ := mem_getD_hashMap_hashSet hwt
+    have h1 := allCanonRevGraphSteps_sound c htbl (allHashMap_sound hwitStepOk (u', q') fs hget) hrev
+    rw [isActive_iff.mpr hu, hcan u hu, huCan, beq_self_eq_true, Bool.and_self,
+      Bool.not_true, Bool.false_or] at h1
+    have h2 := array_all_sound h1 q hqRev
+    exact Std.HashSet.contains_iff_mem.mp (allHashSet_sound h2 f hfFs)
 
 /-- Sub-checker 7: all 6 TBox antecedent closure fields of `SatClosed` in O(|active| + |posSet| + |tbox|). -/
 private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
-    (posSet affSet : Std.HashSet Nat) (auto? : Option RoleAuto) : Bool :=
+    (posSet affSet : Std.HashSet Nat) (auto? : Option RoleAuto) (nomTbl : NomCanonTable) : Bool :=
   let t := c.table
   let toldMap : Std.HashMap Nat (Array Nat) :=
     c.tbox.foldl (init := {}) fun m e => mapPush m e.1 e.2
@@ -6602,7 +7581,7 @@ private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       match t.lookupRole r with | some ρ => (selfByRole.getD ρ #[]).contains k | none => true
     | _ => true
   let chainAutoOk := match auto? with
-    | some auto => checkChainExistAuto c ix st crit auto chainExistTriples
+    | some auto => checkChainExistAuto ix st crit auto nomTbl chainExistTriples
     | none => true
   let nodesOk := allRange st.rep.size fun v =>
     if !isActive st crit v then true
@@ -6639,11 +7618,17 @@ private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
 
 private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool} {posSet affSet : Std.HashSet Nat} {auto? : Option RoleAuto}
+    {nomTbl : NomCanonTable}
     (hpos : checkPosSetClosed c posSet = true)
     (haff : checkAffSetClosed c c.index affSet = true)
     (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
+    (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
-    (h : certTBox c c.index st crit posSet affSet auto? = true) :
+    (hcoo : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ a,
+      c.table.nodes.getD j .top = .atom (.nom a true) →
+      ∃ r, st.nodeOf[j]? = some r ∧ ActiveNode st crit r ∧
+        (∀ k, k ∈ st.labels.getD v {} ↔ k ∈ st.labels.getD r {}))
+    (h : certTBox c c.index st crit posSet affSet auto? nomTbl = true) :
     (∀ v, ActiveNode st crit v → ∀ e ∈ c.tbox.toList, e.1 ∈ st.labels.getD v {} → e.2 ∈ st.labels.getD v {}) ∧
     (∀ v, ActiveNode st crit v → ∀ k, k < c.table.nodes.size →
       ∀ l r, c.table.nodes.getD k .top = .conj l r →
@@ -6756,7 +7741,8 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
         rw [hautoEq] at hchainAutoOk; dsimp only at hchainAutoOk
         exact Classical.byContradiction fun hkNot =>
           hnoAuto ⟨auto, hauto auto hautoEq,
-            checkChainExistAuto_sound c (hauto auto hautoEq) hll hchainAutoOk hv hrlt hkrfMem hkNot⟩
+            checkChainExistAuto_sound c (hauto auto hautoEq) (hnomTbl auto hautoEq) hll hcoo
+              hchainAutoOk hv hrlt hkrfMem hkNot⟩
       | none =>
         have hcr := (hvOk v hv).2
         rw [hautoEq] at hcr; dsimp only at hcr
@@ -7095,16 +8081,25 @@ def certifySatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
   let posSet := posSubtermSet c
   let affSet := chainRoles c ix
   let auto? := certRoleAutoOpt c ix
+  let nomTbl : NomCanonTable :=
+    match auto? with
+    | some _ => buildNomCanonTable c st crit
+    | none => { canonArr := #[], members := #[] }
+  let nomTblOk :=
+    match auto? with
+    | some _ => checkNomCanonTable c st crit nomTbl
+    | none => true
   checkPosSetClosed c posSet &&
   checkAffSetClosed c ix affSet &&
   certSizesAndNodes c st crit &&
   certEdges c st crit &&
   certLoopsAndChars c ix st crit affSet &&
   certLabelsBasic c ix st crit affSet &&
-  certLabelsChainMax c ix st crit affSet auto? &&
+  nomTblOk &&
+  certLabelsChainMax c ix st crit affSet auto? nomTbl &&
   certNominals c ix st crit &&
   certData c st crit posSet &&
-  certTBox c ix st crit posSet affSet auto? &&
+  certTBox c ix st crit posSet affSet auto? nomTbl &&
   certTBoxAnte c st crit &&
   certABox c ix st crit
 
@@ -7116,23 +8111,29 @@ theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
   unfold certifySatClosed at h
   dsimp only at h
   simp only [Bool.and_eq_true] at h
-  rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hpos, haff⟩, hsn⟩, hed⟩, hlc⟩, hlb1⟩, hlb2⟩, hnm⟩, hdt⟩, htb⟩, hta⟩, hab⟩
+  rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hpos, haff⟩, hsn⟩, hed⟩, hlc⟩, hlb1⟩, hntbl⟩, hlb2⟩, hnm⟩, hdt⟩, htb⟩, hta⟩, hab⟩
   have hauto : ∀ a, certRoleAutoOpt c c.index = some a → RoleAutoCert c a :=
     fun _ ha => certRoleAutoOpt_sound c ha
+  have hnomTbl : ∀ a, certRoleAutoOpt c c.index = some a →
+      checkNomCanonTable c st crit
+        (match certRoleAutoOpt c c.index with
+          | some _ => buildNomCanonTable c st crit
+          | none => { canonArr := #[], members := #[] }) = true := by
+    intro a ha; rw [ha] at hntbl ⊢; exact hntbl
   obtain ⟨hs1, hs2, hs3, hs4, hs5, hs6, hs7, hnoWf, hlabB, hrepL, htopL, hllIff⟩ :=
     certSizesAndNodes_sound c hsn
   obtain ⟨houtWf, hgrpEq, hactOut⟩ := certEdges_sound c hed
   obtain ⟨hlWf, hlUp, hlInv, hlRef, hlIrr, hlAsy, hlDisj, heAsy, heDisj, hgChr, hnChr, hnsChr⟩ :=
-    certLoopsAndChars_sound c hcore haff hllIff hactOut hlc
+    certLoopsAndChars_sound c hcore haff hllIff houtWf hactOut hlc
   obtain ⟨hnoBot, hnoComp, hconj, hdisj, hsome, hmin, hallL, hallO, hallI,
     hselfP, hselfN, hatomV⟩ :=
     certLabelsBasic_sound c hcore haff hlabB hllIff hactOut hlb1
   obtain ⟨hallCh, hmaxNA, hmaxB, hmaxLD, hmaxOD, hmaxTP⟩ :=
-    certLabelsChainMax_sound c hcore haff hauto hlabB hllIff hactOut hlb2
+    certLabelsChainMax_sound c hcore haff hauto hnomTbl hlabB hllIff hactOut hlb2
   obtain ⟨hcoo, hcole, hnegN, hcnt1⟩ := certNominals_sound c hllIff hactOut hnm
   obtain ⟨hdCSP, hdAnte⟩ := certData_sound c hpos hdt
   obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
-    certTBox_sound c hcore hpos haff hauto hllIff htb
+    certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hcoo htb
   have htAnte := certTBoxAnte_sound c hta
   obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hab
   exact {
