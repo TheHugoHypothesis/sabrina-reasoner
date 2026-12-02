@@ -661,7 +661,7 @@ private theorem checkChainSim_sound {p : Problem} {c : CoreTBox p} {auto : RoleA
     (hwf : AutoWf c auto) {body : Array Nat} {hInit : Nat}
     (hbodyLt : ∀ i (hi : i < body.size), body[i] < c.table.roles.size)
     (hsim : checkChainSim auto body hInit = true) :
-    ∀ (i : Nat) (hi : i < body.size) (qc qt : Nat) (u : List Nat) (ws : List (List Nat)),
+    ∀ (i : Nat) (_hi : i < body.size) (qc qt : Nat) (u : List Nat) (ws : List (List Nat)),
       qc < auto.numStates →
       (collectChainSim auto body hInit).contains (i, qc, qt) = true →
       AutoWord auto qc u →

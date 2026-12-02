@@ -1623,7 +1623,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       let tctx? : Option TBoxFastCtx := match initModel? with
         | some _ => (normalizeWithDefs o).bind fun (_, p) => buildTBoxFastCtx o p
         | none => none
-      let st0 := stage "seed-declarations" st0
+      let _st0 := stage "seed-declarations" st0
       let stSeeded := seedKPFromBatchModels o namedClasses namedClassSet numWorkers satOrder initModel? stInit
       let stSeeded := stage "seed-batch-models" stSeeded
       let (satModules, completionPool) :=
@@ -1889,7 +1889,7 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     FastCB.classifyFastCB_workers_eq,
     FastCB.runFastCBWithPartialModel_workers_eq,
     seedDeclarationWitnesses, FastCB.checkCBCanonicalModel_workers_eq,
-    seedKPFromBatchModels, checkComponentBatches, mapIndependent_eq,
+    seedKPFromBatchModels, mapIndependent_eq,
     sweepKPSatParallel_eq, verifyKPPairsDeferred_workers_eq, FastCB.CompletionCache.build_workers_eq]
 
 /-- Result of deterministic monotone positive ABox forward chaining:

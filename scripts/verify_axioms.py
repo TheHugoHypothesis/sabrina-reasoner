@@ -150,6 +150,8 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.FastClassification.classifyPureSaturation_sound_complete",
     "Sabrina.OWL2.SatGraph.V5.checkLocalModel_sound",
     "Sabrina.OWL2.SatGraph.V5.checkLocalModel_sat_and_nonEntails",
+    "Sabrina.OWL2.SatGraph.V5.checkLocalModel_sound_at",
+    "Sabrina.OWL2.SatGraph.V5.checkLocalModel_sat_and_nonEntails_at",
     "Sabrina.OWL2.SatGraph.V5.checkIntRefute_sound",
     "Sabrina.OWL2.FastClassification.classifyV5_sound_complete",
     "Sabrina.OWL2.FastClassification.classifyV5_workers_eq",

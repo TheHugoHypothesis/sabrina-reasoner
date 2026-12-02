@@ -2369,7 +2369,7 @@ theorem replay_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
       hsb.2.2.2.2.2.2.2.1.trans hlo, hsb.2.2.2.2.2.2.2.2.1.trans huniv, hsb.2.2.2.2.2.2.2.2.2.trans hfunc⟩
   by_cases hemp : paths.seeds.isEmpty = true
   · simp only [hemp, ↓reduceIte]; exact hst1
-  · simp only [hemp, ↓reduceIte]
+  · simp only [hemp]
     apply foldl_array_inv (P := P) hst1
     intro s1 hP1 lbl hlbl
     have hlblMem : lbl ∈ (st.labelList.getD v #[]).toList := hst1.2.2.2.2.1 ▸ hlbl
