@@ -37,10 +37,10 @@ max_bytes = 3_000_000
 def run_sabrina(f: Path):
     t0 = time.perf_counter()
     p = subprocess.run(
-        ["timeout", str(timeout), str(SAB), "--summary-only", "--workers", "16", "--classify", str(f)],
+        ["timeout", "-k", "5", str(timeout), str(SAB), "--summary-only", "--workers", "16", "--classify", str(f)],
         capture_output=True, text=True)
     dt = time.perf_counter() - t0
-    if p.returncode == 124:
+    if p.returncode in (124, 137):
         return dt, "TIMEOUT", False
     try:
         d = json.loads(p.stdout)
@@ -53,7 +53,7 @@ def run_konclude(f: Path):
     tmp = Path(f"/tmp/ore_bench_konc_{os.getpid()}.owl")
     t0 = time.perf_counter()
     p = subprocess.run(
-        ["timeout", str(timeout), "./Konclude", "classification", "-i", str(f), "-o", str(tmp), "-w", "16"],
+        ["timeout", "-k", "5", str(timeout), "./Konclude", "classification", "-i", str(f), "-o", str(tmp), "-w", "16"],
         cwd=KONC, capture_output=True, text=True)
     dt = time.perf_counter() - t0
     ok = p.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0
@@ -78,17 +78,25 @@ def main():
         out_path.write_text(json.dumps(rows, indent=1))
 
     classified = [r for r in rows if r["verdict"] == "CLASSIFIED"]
+    inconsistent = [r for r in rows if r["verdict"] == "INCONSISTENT_ONTOLOGY"]
+    unsupported = [r for r in rows if r["verdict"] == "UNSUPPORTED"]
+    timeouts = [r for r in rows if r["verdict"] == "TIMEOUT"]
     both = [r for r in classified if r["konc_ok"]]
     ratios = [r["ratio"] for r in both if r["ratio"] is not None]
     print("\n== Summary ==")
     print(f"ontologies run:          {len(rows)}")
     print(f"CLASSIFIED:              {len(classified)}")
     print(f"CLASSIFIED + verified:   {sum(r['verified'] for r in classified)}")
+    print(f"INCONSISTENT (verified): {len(inconsistent)} ({sum(r['verified'] for r in inconsistent)})")
+    print(f"UNSUPPORTED:             {len(unsupported)}")
+    print(f"TIMEOUT:                 {len(timeouts)}")
     print(f"Konclude finished:       {sum(r['konc_ok'] for r in rows)}")
     print(f"both finished:           {len(both)}")
     if ratios:
         print(f"ratio median/mean/max:   {statistics.median(ratios):.2f} / {statistics.mean(ratios):.2f} / {max(ratios):.2f}")
         print(f"within 1.5x of Konclude: {sum(r <= 1.5 for r in ratios)}/{len(ratios)}")
+        print(f"within 2.0x of Konclude: {sum(r <= 2.0 for r in ratios)}/{len(ratios)}")
+        print(f"within 5.0x of Konclude: {sum(r <= 5.0 for r in ratios)}/{len(ratios)}")
         print(f"faster than Konclude:    {sum(r < 1.0 for r in ratios)}/{len(ratios)}")
 
 
