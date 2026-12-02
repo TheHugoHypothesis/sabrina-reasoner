@@ -1126,6 +1126,24 @@ def buildAutoRevStepMap (auto : RoleAuto) : Array (Std.HashMap Nat (Array Nat)) 
         rev := rev.modify q' fun m => m.alter a fun old => some ((old.getD #[]).push q)
   return rev
 
+/-- Whether a conjunction antecedent `k` is refuted at `lab` (either by an absent positive
+    sub-conjunct or by a sub-conjunct whose dual is present in `lab`). Mirrors `conjRefutedBool`
+    in `SaturationCompleteness.lean`. -/
+private def conjRefutedAt (t : Table) (lab : Std.HashSet Nat) : Nat → Nat → Bool
+  | 0, _ => false
+  | fuel + 1, k =>
+    if decide (k < t.concepts.size) &&
+       !isUnsupportedAntecedent t (k + 1) k &&
+       !lab.contains k then true
+    else if (match t.lookup (t.concepts.getD k .top).dual with
+        | some nk => lab.contains nk
+        | none => false) then true
+    else if k < t.nodes.size then
+      match t.nodes.getD k .top with
+      | .conj l r => conjRefutedAt t lab fuel l || conjRefutedAt t lab fuel r
+      | _ => false
+    else false
+
 /-- Saturation status (Tables 3–4): critical and tight nodes. -/
 def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
     (st : State) : Result := Id.run do
@@ -1529,6 +1547,16 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
         else
           for v in paths.nonlocalRoots ix st hasNominal r roots do
             (crit, why, rsn) := mark crit why rsn v 6
+    -- 3. Unsupported TBox antecedents (`≤m`, `≥2`, `∀`, negations): any node whose positive
+    --    conjuncts do not refute `lhs` (nor dual-refute it) and that lacks `rhs` is critical.
+    let unsupTBox := c.tbox.filter fun e => isUnsupportedAntecedent t (t.nodes.size + 1) e.1
+    if !unsupTBox.isEmpty then
+      for v in [0:n] do
+        if !crit.getD v false && !st.clashed.getD v false then
+          let lab := st.labels.getD v {}
+          if unsupTBox.any (fun (lhs, rhs) =>
+              !lab.contains rhs && !conjRefutedAt t lab (t.nodes.size + 1) lhs) then
+            (crit, why, rsn) := mark crit why rsn v 58
     return (crit, why, rsn)
   crit := crit'
   why := why'

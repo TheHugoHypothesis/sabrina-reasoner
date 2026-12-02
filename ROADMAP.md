@@ -140,8 +140,8 @@ Each milestone replaces the old component only after the four gates pass (`lake 
       | `ore_ont_10019.ofn` (47 classes) | 0.07 s | parity exact |
       | ZFA / CL / DOID / GO | 0.22 / 0.66 / 1.56 / 1.94 s | unchanged |
 
-      Tests: `SabrinaTests/V5Tests.lean` (satisfiable and unsatisfiable critical classes, nominal override, cardinality, 1-vs-4 worker invariance).
-    - **Open items.** The broad ORE 2015 comparison is not run yet; `benchmarks/sabrina-vs-reasoners/run_ore_v5_bench.py` produces the classified/verified counts and per-ontology time ratio, so the 1.5x claim is not made until it is. V4.3 (`State.replaceEdges`) was not needed for these results. `(≤1 r.B ⊓ N) ⊑ G` makes `certLocalCertCtx` fail, so `classifyV5` declines and the pipeline falls back (sound but incomplete).
+      Tests: `SabrinaTests/V5Tests.lean` (satisfiable and unsatisfiable critical classes, nominal override, cardinality, unabsorbed unsupported TBox antecedents `(≤1 r.B ⊓ N) ⊑ G` / `≤1 r.B ⊑ G` / `(∀r.B ⊓ N) ⊑ G`, 1-vs-4 worker invariance).
+    - **Open items.** The broad ORE 2015 comparison is not run yet; `benchmarks/sabrina-vs-reasoners/run_ore_v5_bench.py` produces the classified/verified counts and per-ontology time ratio, so the 1.5x claim is not made until it is. V4.3 (`State.replaceEdges`) was not needed for these results.
 - **V6. Retire v1 layers.** Delete `OWL2/Legacy`, repair, grafting, per-module pools and the v1 group pipeline once V2–V5 cover their inputs with equal outputs; update documentation and benchmarks. Acceptance: gates green, comparisons unchanged, smaller code base.
 
 **Later tracks (unchanged in intent).**

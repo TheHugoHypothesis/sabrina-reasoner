@@ -256,11 +256,18 @@ private def certABoxOk (q : Problem) : Bool :=
 #guard certABoxOk functionalOne
 
 -- `ConjRefuted`: non-positive antecedent `X ⊓ ≥2 r.B ⊑ C` is refuted on active nodes `A, B` (missing `X`),
--- whereas `A ⊓ ≥2 r.B ⊑ C` is not refuted on active node `A` and is soundly rejected by `certifySatClosed`.
+-- whereas `A ⊓ ≥2 r.B ⊑ C` marks `A` critical (leaving `B` active) so `certifySatClosed` succeeds,
+-- and forging `A` as active is soundly rejected by `certifySatClosed`.
 private def conjRefutedProb : Problem :=
   { tbox := [⟨.conj (.lit "urn:test:X" true) (.min 2 r b), .lit "urn:test:C" true⟩] }
+private def conjUnrefutedProb : Problem :=
+  { tbox := [⟨.conj a (.min 2 r b), .lit "urn:test:C" true⟩] }
 #guard certABoxOk conjRefutedProb
-#guard !certABoxOk { tbox := [⟨.conj a (.min 2 r b), .lit "urn:test:C" true⟩] }
+#guard certABoxOk conjUnrefutedProb
+#guard criticalAt (charRun conjUnrefutedProb).1 (charRun conjUnrefutedProb).2 a
+#guard !criticalAt (charRun conjUnrefutedProb).1 (charRun conjUnrefutedProb).2 b
+#guard let (core, res) := charRun conjUnrefutedProb
+  !Verification.certifySatClosed core res.state (Array.replicate res.state.rep.size false)
 
 -- Disjoint inverse roles on an edge (`t ⊑ r⁻`, `t ⊑ s⁻`, `r` disjoint `s`) must clash.
 private def disjointInvEdge : Problem :=
