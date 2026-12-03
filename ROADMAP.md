@@ -171,6 +171,14 @@ Each milestone replaces the old component only after the four gates pass (`lake 
         | `envo-base.owl` | TIMEOUT | 0.65 s |
         | `foodon.owl` | TIMEOUT | 3.31 s |
         | `pato.owl` | TIMEOUT | TIMEOUT (>60 s) |
+- **V5.5. Konclude-parity optimization (`uberon-base.owl`, `ore_ont_7409.ofn`).** Target: ≤ 1.5–2× of Konclude 0.7.0 on `uberon-base.owl` (currently 14.40 s vs Konclude 5.16 s, with 1.73 s up to certified saturation) and `ore_ont_7409.ofn` (currently 33.29 s vs Konclude 4.34 s, with 10.80 s up to certified saturation) while staying 100% `lean_verified: true`:
+  - **V5.5a — Bottom-up critical-subgraph caching:** Replace the 4 full-ontology `buildSharedLocalModel` copies + `graftStateWithNodeOf` / `certLocalCertCtx` stack (4×14,974 roots on Uberon; 4×69,533 roots on `ore_ont_7409` despite only 33 directly critical nodes) with bottom-up completion-graph caching from directly critical nodes, and keep `V5SubGraphCache` populated across `solveOneClassV5` instead of `cache := {}` when `stacked?` is active.
+  - **V5.5b — Dynamic work-stealing & parallel/integer-indexed hierarchy + certification:** Replace static `List.splitAt` chunking in `v5SpawnChunks` with work-stealing; parallelize `certifySatClosed` across active nodes (`ore_ont_7409.ofn`: 1.28 s); move `v5BuildHierarchy` (`V5Classifier.lean`) from sequential `Std.HashMap IRI (Std.HashSet IRI)` string-set reduction to parallel integer-ID equivalence and transitive reduction.
+  - **V5.5c — Saturation profiling on `ore_ont_7409.ofn`:** Profile and cut 100k-node / scoped-witness / role-chain saturation cost in `Saturation/Graph.lean` (`ms_saturate`: currently 6.94 s vs Konclude ~1.8 s).
+- **V5.6. Remaining V5 coverage before V6.** Eliminate remaining v1 fallbacks:
+  - Resolve the 44 uncertified individuals on `envo-base.owl` (`crit_ind_r: 0:38, 99:4, 58:2`) and the uncertified-individual slowdowns on `ore_ont_10212.ofn` (17.50 s vs 0.12 s) and `ore_ont_16056.ofn` (7.08 s vs 0.08 s).
+  - Support `nonlocal_role_constraints` (`certified_core: false`) on `foodon.owl` so it stays in V5 instead of falling back to v1.
+  - Improve open-disjunction caching/pruning for `pato.owl` (3,893 open disjunctions; Konclude also times out at >60 s).
 - **V6. Retire v1 layers.** Delete `OWL2/Legacy`, repair, grafting, per-module pools and the v1 group pipeline once V2–V5 cover their inputs with equal outputs; update documentation and benchmarks. Acceptance: gates green, comparisons unchanged, smaller code base.
 
 **Later tracks (unchanged in intent).**
