@@ -410,13 +410,19 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       return (2, response "UNSUPPORTED" false
         (("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson false) :: ("reason", toJson err) :: baseContext))
   let hasRules := !closure.rules.isEmpty
-  let (ont, _, _) ← match lowerClosureSWRL closure (SWRL.axiomNamedInds qAx) (StrictTyping.axiomClasses qAx) with
-    | .ok r => pure r
-    | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
   let strictCtx := if strictOwl2DL then
       ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseContext
     else baseContext
   let context := if hasRules then ("swrl_rules", toJson closure.rules.length) :: strictCtx else strictCtx
+  if hasRules then
+    if let some err := SWRL.diagnoseDLSafeRules closure.rules then
+      return (2, response "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
+    if FastClassification.isOntologyInconsistentBySat rawOnt then
+      return (0, response "INCONSISTENT_ONTOLOGY" true
+        (("decision_basis", toJson "base-saturation-inconsistent-v1") :: context))
+  let (ont, _, _) ← match lowerClosureSWRL closure (SWRL.axiomNamedInds qAx) (StrictTyping.axiomClasses qAx) with
+    | .ok r => pure r
+    | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
   let qp := FastLocality.profileQueryFast ont (some qAx)
   let tryGrounding := fun () =>
     if strictOwl2DL || hasRules then none else tryObjectSubclass ofnText queryText lib qp context
@@ -632,6 +638,38 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)])
+  -- Fast path for SWRL ontologies whose base OWL 2 DL ontology is already inconsistent:
+  -- by monotonicity (`SWRL.unsatisfiable_withRules_of_base`), adding DL-safe rules cannot
+  -- restore consistency, so we avoid grounding potentially huge multi-variable rules.
+  if !closure.rules.isEmpty then
+    if let some err := SWRL.diagnoseDLSafeRules closure.rules then
+      return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+    if FastClassification.isOntologyInconsistentBySat closure.ontology then
+      let namedClasses := Classification.collectNamedClasses closure.ontology closure.declarations
+      let hier : Classification.ClassHierarchy := {
+        consistent := false
+        classes := namedClasses
+        unsatisfiable := namedClasses
+        subsumptions := []
+        equivalences := []
+        directParents := []
+      }
+      let base := if summaryOnly then
+          let summary := Json.mkObj [
+            ("consistent", toJson false),
+            ("engine", toJson "base-saturation-fast"),
+            ("workers", toJson numWorkers),
+            ("class_count", toJson hier.classes.length),
+            ("unsatisfiable_count", toJson hier.unsatisfiable.length),
+            ("subsumption_count", toJson 0),
+            ("equivalence_count", toJson 0),
+            ("direct_parent_edges", toJson 0)]
+          [("classification_summary", summary), ("scope", scope)]
+        else
+          [("classification", encodeClassHierarchy hier), ("scope", scope)]
+      let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
+      let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
+      return (0, response "INCONSISTENT_ONTOLOGY" true fields)
   let boundedInput := if closure.rules.any (fun r =>
       (SWRL.ValueBounds.successorAtoms r).any Option.isSome) then
     let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
@@ -712,6 +750,19 @@ def runRealize (j : Json) (cliStrict : Bool := false)
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)])
+  if !closure.rules.isEmpty then
+    if let some err := SWRL.diagnoseDLSafeRules closure.rules then
+      return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+    if FastClassification.isOntologyInconsistentBySat closure.ontology then
+      let real : Classification.RealizationResult := {
+        consistent := false
+        individuals := []
+        entries := []
+      }
+      let base := [("realization", encodeRealization real), ("scope", scope)]
+      let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
+      let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
+      return (0, response "INCONSISTENT_ONTOLOGY" true fields)
   let (ont, _, guardCls?) ← match lowerClosureSWRL closure with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
@@ -740,6 +791,13 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)], none)
+  if !closure.rules.isEmpty then
+    if let some err := SWRL.diagnoseDLSafeRules closure.rules then
+      return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
+    if FastClassification.isOntologyInconsistentBySat closure.ontology then
+      let base := [("consistent", toJson false), ("swrl_rules", toJson closure.rules.length), ("scope", scope)]
+      let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+      return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
   let (ont, _, guardCls?) ← match lowerClosureSWRL closure with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)

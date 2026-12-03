@@ -1222,114 +1222,284 @@ private theorem satisfiesDLSafeRule_subst_one_iff {dm : DatatypeMap} (bSem : Bui
 
 /-! ### 4. Unified Exact Encoding for Data-Variable-Free DL-Safe Rules -/
 
+/-- Monotonicity: if the base OWL 2 DL ontology is unsatisfiable, adding any DL-safe SWRL
+    rules cannot restore satisfiability. -/
+theorem unsatisfiable_withRules_of_base {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    {namedInds : List IRI} {o : Ontology} {rules : List SWRLRule}
+    (h : ¬ Satisfiable dm o) :
+    ¬ SatisfiableWithRules dm bSem namedInds o rules := by
+  rintro ⟨i, assign, hsat, _⟩
+  exact h ⟨i, assign, hsat⟩
+
+/-- Check whether a single SWRL atom is trivially unsatisfiable under every assignment
+    (e.g., `DifferentIndividuals(a, a)` or `owl:Nothing(x)`). -/
+def isVacuousAtom : SWRLAtom → Bool
+  | .differentIndividualsAtom (.ind x) (.ind y) => x == y
+  | .classAtom (.named c) _ => c == nothing
+  | _ => false
+
+/-- Check whether a SWRL rule body is trivially unsatisfiable under every assignment. -/
+def isVacuousBody (body : List SWRLAtom) : Bool :=
+  body.any isVacuousAtom
+
+theorem isVacuousAtom_false {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    (i : Interpretation dm) (σI : IRI → i.Object) (σD : IRI → i.Data)
+    {a : SWRLAtom} (h : isVacuousAtom a = true) :
+    ¬ atomHolds bSem i σI σD a := by
+  cases a with
+  | differentIndividualsAtom x y =>
+    cases x with
+    | var _ => simp [isVacuousAtom] at h
+    | ind x =>
+      cases y with
+      | var _ => simp [isVacuousAtom] at h
+      | ind y =>
+        simp only [isVacuousAtom, beq_iff_eq] at h; subst h
+        simp [atomHolds, evalIArg]
+  | classAtom c arg =>
+    cases c with
+    | named cn =>
+      simp only [isVacuousAtom, beq_iff_eq] at h; subst h
+      simp [atomHolds, classHolds, i.nothingExt]
+    | _ => simp [isVacuousAtom] at h
+  | _ => simp [isVacuousAtom] at h
+
+theorem isVacuousBody_satisfies {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    (namedInds : List IRI) (i : Interpretation dm) {r : SWRLRule}
+    (h : isVacuousBody r.body = true) :
+    satisfiesDLSafeRule bSem namedInds i r := by
+  intro σI σD _ hbody
+  obtain ⟨a, haMem, haVac⟩ := List.any_eq_true.mp h
+  exact absurd (hbody a haMem) (isVacuousAtom_false bSem i σI σD haVac)
+
+private def isVarIArg (v : IRI) : IArg → Bool
+  | .var u => u == v
+  | .ind _ => false
+
+/-- Binary inter-variable degree of `v` in a single SWRL atom.
+    Variables participating in many binary/inequality atoms with other variables are grounded
+    first to break cycles and joins in the rule body graph. -/
+def varBinaryDegree (v : IRI) : SWRLAtom → Nat
+  | .objectPropertyAtom _ (.var u1) (.var u2) =>
+    if u1 == u2 then 0
+    else (if u1 == v then 2 else 0) + (if u2 == v then 2 else 0)
+  | .sameIndividualAtom (.var u1) (.var u2)
+  | .differentIndividualsAtom (.var u1) (.var u2) =>
+    if u1 == u2 then 0
+    else (if u1 == v then 4 else 0) + (if u2 == v then 4 else 0)
+  | _ => 0
+
+/-- Count of unary/local atoms (`classAtom`, `dataPropertyAtom`, self-loop) attached to `v`.
+    Variables carrying local atoms are kept ungrounded longer so their constraints fold
+    directly into nominal-anchored unary class expressions without `owl:topObjectProperty`. -/
+def varLocalAtomCount (v : IRI) : SWRLAtom → Nat
+  | .classAtom _ x => if isVarIArg v x then 1 else 0
+  | .dataPropertyAtom _ x _ => if isVarIArg v x then 1 else 0
+  | .objectPropertyAtom _ (.var u1) (.var u2) => if u1 == u2 && u1 == v then 1 else 0
+  | _ => 0
+
+def varGroundScore (r : SWRLRule) (v : IRI) : Nat :=
+  let binDeg :=
+    r.body.foldl (fun acc a => acc + varBinaryDegree v a) 0 +
+    r.head.foldl (fun acc a => acc + varBinaryDegree v a) 0
+  let locCnt :=
+    r.body.foldl (fun acc a => acc + varLocalAtomCount v a) 0 +
+    r.head.foldl (fun acc a => acc + varLocalAtomCount v a) 0
+  1000 + binDeg - min 1000 locCnt
+
+/-- Pick the highest-scoring variable from `vs` (guaranteed to be a member of `vs`
+    when `some v` is returned). -/
+def pickGroundVar (r : SWRLRule) : List IRI → Option IRI
+  | [] => none
+  | v :: vs =>
+    some (vs.foldl (fun best u =>
+      if varGroundScore r u > varGroundScore r best then u else best) v)
+
+theorem pickGroundVar_mem {r : SWRLRule} {vs : List IRI} {v : IRI}
+    (h : pickGroundVar r vs = some v) : v ∈ vs := by
+  cases vs with
+  | nil => simp [pickGroundVar] at h
+  | cons w tl =>
+    simp only [pickGroundVar, Option.some.injEq] at h
+    have hfold : ∀ (l : List IRI) (acc : IRI),
+        acc ∈ w :: tl → (∀ x ∈ l, x ∈ w :: tl) →
+        l.foldl (fun best u => if varGroundScore r u > varGroundScore r best then u else best) acc ∈ w :: tl := by
+      intro l
+      induction l with
+      | nil => intro acc hacc _; exact hacc
+      | cons x xs ih =>
+        intro acc hacc hxs
+        dsimp only [List.foldl]
+        apply ih
+        · split
+          · exact hxs x (List.mem_cons_self ..)
+          · exact hacc
+        · intro y hy; exact hxs y (List.mem_cons_of_mem _ hy)
+    rw [← h]
+    exact hfold tl w (List.mem_cons_self ..) (fun x hx => List.mem_cons_of_mem _ hx)
+
+/-- Budget-bounded `mapM` + flatten: fails fast with `none` if the total emitted axioms
+    exceed `budget`. Vacuous branches returning `some []` consume zero budget. -/
+def mapMBudget {α β : Type} (f : Nat → α → Option (List β)) :
+    Nat → List α → Option (List β)
+  | _, [] => some []
+  | budget, a :: as =>
+    match f budget a with
+    | none => none
+    | some xs =>
+      if xs.length > budget then none
+      else
+        match mapMBudget f (budget - xs.length) as with
+        | none => none
+        | some ys => some (xs ++ ys)
+
+theorem mem_mapMBudget_some {α β : Type} {f : Nat → α → Option (List β)}
+    {budget : Nat} {l : List α} {res : List β}
+    (h : mapMBudget f budget l = some res) :
+    (∀ a ∈ l, ∃ b, ∃ xs, f b a = some xs ∧ ∀ x ∈ xs, x ∈ res) ∧
+    (∀ x ∈ res, ∃ a ∈ l, ∃ b, ∃ xs, f b a = some xs ∧ x ∈ xs) := by
+  induction l generalizing budget res with
+  | nil =>
+    simp only [mapMBudget, Option.some.injEq] at h
+    subst h
+    exact ⟨(fun _ ha => by cases ha), (fun _ hx => by cases hx)⟩
+  | cons a as ih =>
+    simp only [mapMBudget] at h
+    cases hf : f budget a with
+    | none => simp [hf] at h
+    | some xs =>
+      simp only [hf] at h
+      split at h
+      · simp at h
+      · cases hm : mapMBudget f (budget - xs.length) as with
+        | none => simp [hm] at h
+        | some ys =>
+          simp only [hm, Option.some.injEq] at h
+          subst h
+          obtain ⟨hFwd, hBwd⟩ := ih hm
+          constructor
+          · intro a' ha'
+            rcases List.mem_cons.mp ha' with rfl | hmem
+            · exact ⟨budget, xs, hf, fun x hx => List.mem_append_left _ hx⟩
+            · obtain ⟨b, zs, hfz, hsub⟩ := hFwd a' hmem
+              exact ⟨b, zs, hfz, fun x hx => List.mem_append_right _ (hsub x hx)⟩
+          · intro x hx
+            rcases List.mem_append.mp hx with hxs | hys
+            · exact ⟨a, List.mem_cons_self .., budget, xs, hf, hxs⟩
+            · obtain ⟨a', ha', b, zs, hfz, hxz⟩ := hBwd x hys
+              exact ⟨a', List.mem_cons_of_mem _ ha', b, zs, hfz, hxz⟩
+
 /-- Recursive tree-rolling + partial-grounding encoder for any data-variable-free DL-safe rule:
+    - Prunes trivially vacuous bodies (`DifferentIndividuals(a, a)`, `owl:Nothing(x)`) to `[]`.
     - Iteratively rolls up body-only individual variables into nominal-guarded `∃r.(oneOf(N) ⊓ …)`.
     - Encodes 0-variable rules via `encodeSingleIndGroundRule` (no `topObjectProperty`) or `encodeGroundRule`.
     - Encodes 1-variable rules via `encodeUnaryRule` (1 axiom per head atom, $O(1)$ in $|N_I|$).
-    - For $\ge 2$ variables, instantiates the trailing variable over `namedInds` and recurses so
-      tree/chain/diamond rules collapse to linear $O(|N_I|)$ ordinary OWL 2 axioms. -/
+    - For $\ge 2$ variables, instantiates the highest-degree cycle-breaking variable over `namedInds`
+      and recurses so tree/chain/diamond rules collapse to linear $O(|N_I|)$ ordinary OWL 2 axioms. -/
 def encodeRuleSmartAux (namedInds : List IRI) : Nat → SWRLRule → Option (List Axiom)
-  | 0, r => groundRuleAll namedInds r
+  | 0, r => if isVacuousBody r.body then some [] else groundRuleAll namedInds r
   | fuel + 1, r =>
-    let r' := rollupLocalIndVars namedInds r
-    match r'.iVars with
-    | [] =>
-      match encodeSingleIndGroundRule r' with
-      | some axs => some axs
-      | none => encodeGroundRule r'
-    | [_] =>
-      match encodeUnaryRule namedInds r' with
-      | some axs => some axs
-      | none => groundRuleAll namedInds r'
-    | vs =>
-      match vs.getLast? with
-      | none => groundRuleAll namedInds r'
-      | some v =>
-        (namedInds.mapM fun a =>
-          encodeRuleSmartAux namedInds fuel (r'.subst [(v, .named a)] [])).map List.flatten
-
-private theorem getLast?_mem {α : Type} {xs : List α} {x : α} (h : xs.getLast? = some x) :
-    x ∈ xs := by
-  induction xs with
-  | nil => simp at h
-  | cons a tl ih =>
-    cases tl with
-    | nil => simp at h; subst h; exact List.mem_cons_self ..
-    | cons b tl' =>
-      simp only [List.getLast?_cons_cons] at h
-      exact List.mem_cons_of_mem _ (ih h)
+    if isVacuousBody r.body then some []
+    else
+      let r' := rollupLocalIndVars namedInds r
+      if isVacuousBody r'.body then some []
+      else
+        match r'.iVars with
+        | [] =>
+          match encodeSingleIndGroundRule r' with
+          | some axs => some axs
+          | none => encodeGroundRule r'
+        | [_] =>
+          match encodeUnaryRule namedInds r' with
+          | some axs => some axs
+          | none => groundRuleAll namedInds r'
+        | vs =>
+          match pickGroundVar r' vs with
+          | none => groundRuleAll namedInds r'
+          | some v =>
+            (namedInds.mapM fun a =>
+              encodeRuleSmartAux namedInds fuel (r'.subst [(v, .named a)] [])).map List.flatten
 
 theorem encodeRuleSmartAux_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     {namedInds : List IRI} {i : Interpretation dm} :
     ∀ (fuel : Nat) {r : SWRLRule} {axs : List Axiom},
       encodeRuleSmartAux namedInds fuel r = some axs →
       (satisfies i axs ↔ satisfiesDLSafeRule bSem namedInds i r)
-  | 0, _, _, h => groundRuleAll_holds_iff bSem h
+  | 0, r, axs, h => by
+    unfold encodeRuleSmartAux at h
+    split at h
+    · rename_i hvac; cases h
+      exact ⟨fun _ => isVacuousBody_satisfies bSem namedInds i hvac, fun _ _ hmem => by cases hmem⟩
+    · exact groundRuleAll_holds_iff bSem h
   | fuel + 1, r, axs, h => by
     unfold encodeRuleSmartAux at h
     dsimp only at h
-    let r' := rollupLocalIndVars namedInds r
-    have hRoll := rollupLocalIndVars_holds_iff bSem (namedInds := namedInds) (i := i) r
-    suffices satisfies i axs ↔ satisfiesDLSafeRule bSem namedInds i r' from this.trans hRoll
-    change (match r'.iVars with
-      | [] => match encodeSingleIndGroundRule r' with | some axs => some axs | none => encodeGroundRule r'
-      | [_] => match encodeUnaryRule namedInds r' with | some axs => some axs | none => groundRuleAll namedInds r'
-      | vs => match vs.getLast? with
-        | none => groundRuleAll namedInds r'
-        | some v => (namedInds.mapM fun a => encodeRuleSmartAux namedInds fuel (r'.subst [(v, .named a)] [])).map List.flatten) = some axs at h
-    cases hvars : r'.iVars with
-    | nil =>
-      rw [hvars] at h
-      cases hs : encodeSingleIndGroundRule r' with
-      | some sAxs =>
-        rw [hs] at h; cases h
-        constructor
-        · intro hsat σI σD _ hbody a ha
-          exact (encodeSingleIndGroundRule_holds_iff bSem i σI σD hs).mp hsat hbody a ha
-        · intro hr
-          obtain ⟨w0⟩ := i.objectNonempty
-          let y0 : i.Data := i.literalValue ⟨"0", xsd "integer"⟩
-          exact (encodeSingleIndGroundRule_holds_iff bSem i (fun _ => w0) (fun _ => y0) hs).mpr
-            (hr (fun _ => w0) (fun _ => y0) (fun v hv => by rw [hvars] at hv; cases hv))
-      | none =>
-        rw [hs] at h
-        constructor
-        · intro hsat σI σD _ hbody a ha
-          exact (encodeGroundRule_holds_iff bSem i σI σD h).mp hsat hbody a ha
-        · intro hr
-          obtain ⟨w0⟩ := i.objectNonempty
-          let y0 : i.Data := i.literalValue ⟨"0", xsd "integer"⟩
-          exact (encodeGroundRule_holds_iff bSem i (fun _ => w0) (fun _ => y0) h).mpr
-            (hr (fun _ => w0) (fun _ => y0) (fun v hv => by rw [hvars] at hv; cases hv))
-    | cons v1 tl =>
-      cases tl with
-      | nil =>
-        rw [hvars] at h
-        cases hu : encodeUnaryRule namedInds r' with
-        | some uAxs => rw [hu] at h; cases h; exact encodeUnaryRule_holds_iff bSem hu
-        | none => rw [hu] at h; exact groundRuleAll_holds_iff bSem h
-      | cons v2 tl2 =>
-        rw [hvars] at h; dsimp only at h
-        cases hlast : (v1 :: v2 :: tl2).getLast? with
-        | none => rw [hlast] at h; dsimp only at h; exact groundRuleAll_holds_iff bSem h
-        | some v =>
-          rw [hlast] at h; dsimp only at h
-          have hvMem : v ∈ r'.iVars := by rw [hvars]; exact getLast?_mem hlast
-          cases hM : namedInds.mapM (fun a => encodeRuleSmartAux namedInds fuel (r'.subst [(v, .named a)] [])) with
-          | none => rw [hM] at h; cases h
-          | some axLists =>
-            rw [hM] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
-            obtain ⟨hFwd, hBwd⟩ := mem_mapM_some hM
-            rw [← satisfiesDLSafeRule_subst_one_iff bSem hvMem]
+    split at h
+    · rename_i hvac; cases h
+      exact ⟨fun _ => isVacuousBody_satisfies bSem namedInds i hvac, fun _ _ hmem => by cases hmem⟩
+    · let r' := rollupLocalIndVars namedInds r
+      have hRoll := rollupLocalIndVars_holds_iff bSem (namedInds := namedInds) (i := i) r
+      suffices satisfies i axs ↔ satisfiesDLSafeRule bSem namedInds i r' from this.trans hRoll
+      cases hvac' : isVacuousBody r'.body with
+      | true =>
+        simp only [r', hvac', ↓reduceIte, Option.some.injEq] at h
+        subst h
+        exact ⟨fun _ => isVacuousBody_satisfies bSem namedInds i hvac', fun _ _ hmem => by cases hmem⟩
+      | false =>
+        simp only [r', hvac', Bool.false_eq_true, ↓reduceIte] at h
+        cases hvars : r'.iVars with
+        | nil =>
+          rw [hvars] at h
+          cases hs : encodeSingleIndGroundRule r' with
+          | some sAxs =>
+            rw [hs] at h; cases h
             constructor
-            · intro hsat a ha
-              obtain ⟨rAxs, hrAxsMem, hRec⟩ := hFwd a ha
-              exact (encodeRuleSmartAux_holds_iff bSem fuel hRec).mp fun ax hax =>
-                hsat ax (List.mem_flatten.mpr ⟨rAxs, hrAxsMem, hax⟩)
-            · intro hall ax hax
-              obtain ⟨rAxs, hrAxsMem, haxIn⟩ := List.mem_flatten.mp hax
-              obtain ⟨a, haMem, hRec⟩ := hBwd rAxs hrAxsMem
-              exact (encodeRuleSmartAux_holds_iff bSem fuel hRec).mpr (hall a haMem) ax haxIn
+            · intro hsat σI σD _ hbody a ha
+              exact (encodeSingleIndGroundRule_holds_iff bSem i σI σD hs).mp hsat hbody a ha
+            · intro hr
+              obtain ⟨w0⟩ := i.objectNonempty
+              let y0 : i.Data := i.literalValue ⟨"0", xsd "integer"⟩
+              exact (encodeSingleIndGroundRule_holds_iff bSem i (fun _ => w0) (fun _ => y0) hs).mpr
+                (hr (fun _ => w0) (fun _ => y0) (fun v hv => by rw [hvars] at hv; cases hv))
+          | none =>
+            rw [hs] at h
+            constructor
+            · intro hsat σI σD _ hbody a ha
+              exact (encodeGroundRule_holds_iff bSem i σI σD h).mp hsat hbody a ha
+            · intro hr
+              obtain ⟨w0⟩ := i.objectNonempty
+              let y0 : i.Data := i.literalValue ⟨"0", xsd "integer"⟩
+              exact (encodeGroundRule_holds_iff bSem i (fun _ => w0) (fun _ => y0) h).mpr
+                (hr (fun _ => w0) (fun _ => y0) (fun v hv => by rw [hvars] at hv; cases hv))
+        | cons v1 tl =>
+          cases tl with
+          | nil =>
+            rw [hvars] at h
+            cases hu : encodeUnaryRule namedInds r' with
+            | some uAxs => rw [hu] at h; cases h; exact encodeUnaryRule_holds_iff bSem hu
+            | none => rw [hu] at h; exact groundRuleAll_holds_iff bSem h
+          | cons v2 tl2 =>
+            rw [hvars] at h; dsimp only at h
+            cases hpick : pickGroundVar r' (v1 :: v2 :: tl2) with
+            | none => rw [hpick] at h; dsimp only at h; exact groundRuleAll_holds_iff bSem h
+            | some v =>
+              rw [hpick] at h; dsimp only at h
+              have hvMem : v ∈ r'.iVars := by rw [hvars]; exact pickGroundVar_mem hpick
+              cases hM : namedInds.mapM (fun a => encodeRuleSmartAux namedInds fuel (r'.subst [(v, .named a)] [])) with
+              | none => rw [hM] at h; cases h
+              | some axLists =>
+                rw [hM] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
+                obtain ⟨hFwd, hBwd⟩ := mem_mapM_some hM
+                rw [← satisfiesDLSafeRule_subst_one_iff bSem hvMem]
+                constructor
+                · intro hsat a ha
+                  obtain ⟨rAxs, hrAxsMem, hRec⟩ := hFwd a ha
+                  exact (encodeRuleSmartAux_holds_iff bSem fuel hRec).mp fun ax hax =>
+                    hsat ax (List.mem_flatten.mpr ⟨rAxs, hrAxsMem, hax⟩)
+                · intro hall ax hax
+                  obtain ⟨rAxs, hrAxsMem, haxIn⟩ := List.mem_flatten.mp hax
+                  obtain ⟨a, haMem, hRec⟩ := hBwd rAxs hrAxsMem
+                  exact (encodeRuleSmartAux_holds_iff bSem fuel hRec).mpr (hall a haMem) ax haxIn
 
 /-- Encode a data-variable-free DL-safe rule using tree-shaped individual roll-up,
     nominal-guarded unary encoding, direct single-individual grounding, and recursive
@@ -1965,150 +2135,181 @@ theorem rollupLocalIndVarsWithGuard_complete {dm : DatatypeMap} (bSem : BuiltinS
 
 /-- Guard-parameterized smart encoder preferring nominal-anchored unary axioms
     (`encodeAnchoredUnaryRuleWithGuard`, zero `owl:topObjectProperty`) before general
-    unary and recursive partial grounding. -/
+    unary and recursive partial grounding, with vacuous-body pruning, cycle-breaking
+    variable selection, and an axiom-count grounding budget (`budget`). -/
 def encodeRuleSmartAuxWithGuard (namedInds : List IRI) (guard : ClassExpr) :
-    Nat → SWRLRule → Option (List Axiom)
-  | 0, r => groundRuleAll namedInds r
-  | fuel + 1, r =>
-    let r' := rollupLocalIndVarsWithGuard guard r
-    match r'.iVars with
-    | [] =>
-      match encodeSingleIndGroundRule r' with
-      | some axs => some axs
-      | none => encodeGroundRule r'
-    | [_] =>
-      match encodeAnchoredUnaryRuleWithGuard guard r' with
-      | some axs => some axs
-      | none =>
-        match encodeUnaryRuleWithGuard guard r' with
-        | some axs => some axs
-        | none => groundRuleAll namedInds r'
-    | vs =>
-      match vs.getLast? with
-      | none => groundRuleAll namedInds r'
-      | some v =>
-        (namedInds.mapM fun a =>
-          encodeRuleSmartAuxWithGuard namedInds guard fuel (r'.subst [(v, .named a)] [])).map List.flatten
+    Nat → Nat → SWRLRule → Option (List Axiom)
+  | 0, _, r => if isVacuousBody r.body then some [] else groundRuleAll namedInds r
+  | fuel + 1, budget, r =>
+    if isVacuousBody r.body then some []
+    else
+      let r' := rollupLocalIndVarsWithGuard guard r
+      if isVacuousBody r'.body then some []
+      else
+        match r'.iVars with
+        | [] =>
+          match encodeSingleIndGroundRule r' with
+          | some axs => some axs
+          | none => encodeGroundRule r'
+        | [_] =>
+          match encodeAnchoredUnaryRuleWithGuard guard r' with
+          | some axs => some axs
+          | none =>
+            match encodeUnaryRuleWithGuard guard r' with
+            | some axs => some axs
+            | none => groundRuleAll namedInds r'
+        | vs =>
+          if budget == 0 && !namedInds.isEmpty then none
+          else
+            match pickGroundVar r' vs with
+            | none => groundRuleAll namedInds r'
+            | some v =>
+              mapMBudget (fun b a =>
+                encodeRuleSmartAuxWithGuard namedInds guard fuel b (r'.subst [(v, .named a)] []))
+                budget namedInds
 
 theorem encodeRuleSmartAuxWithGuard_sound {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     {namedInds : List IRI} {i : Interpretation dm} {guard : ClassExpr}
     (hCov : GuardCovers namedInds i guard) :
-    ∀ (fuel : Nat) {r : SWRLRule} {axs : List Axiom},
-      encodeRuleSmartAuxWithGuard namedInds guard fuel r = some axs →
+    ∀ (fuel budget : Nat) {r : SWRLRule} {axs : List Axiom},
+      encodeRuleSmartAuxWithGuard namedInds guard fuel budget r = some axs →
       satisfies i axs →
       satisfiesDLSafeRule bSem namedInds i r
-  | 0, _, _, h, hsat => (groundRuleAll_holds_iff bSem h).mp hsat
-  | fuel + 1, r, axs, h, hsat => by
+  | 0, _, r, _, h, hsat => by
+    unfold encodeRuleSmartAuxWithGuard at h
+    split at h
+    · rename_i hvac; exact isVacuousBody_satisfies bSem namedInds i hvac
+    · exact (groundRuleAll_holds_iff bSem h).mp hsat
+  | fuel + 1, budget, r, axs, h, hsat => by
     unfold encodeRuleSmartAuxWithGuard at h
     dsimp only at h
-    let r' := rollupLocalIndVarsWithGuard guard r
-    suffices satisfiesDLSafeRule bSem namedInds i r' from
-      rollupLocalIndVarsWithGuard_sound bSem hCov r this
-    cases hvars : r'.iVars with
-    | nil =>
-      rw [hvars] at h
-      cases hs : encodeSingleIndGroundRule r' with
-      | some sAxs =>
-        rw [hs] at h; cases h
-        intro σI σD _ hbody a ha
-        exact (encodeSingleIndGroundRule_holds_iff bSem i σI σD hs).mp hsat hbody a ha
-      | none =>
-        rw [hs] at h
-        intro σI σD _ hbody a ha
-        exact (encodeGroundRule_holds_iff bSem i σI σD h).mp hsat hbody a ha
-    | cons v1 tl =>
-      cases tl with
-      | nil =>
-        rw [hvars] at h
-        cases ha : encodeAnchoredUnaryRuleWithGuard guard r' with
-        | some aAxs => rw [ha] at h; cases h; exact encodeAnchoredUnaryRuleWithGuard_sound bSem hCov ha hsat
-        | none =>
-          rw [ha] at h
-          cases hu : encodeUnaryRuleWithGuard guard r' with
-          | some uAxs => rw [hu] at h; cases h; exact encodeUnaryRuleWithGuard_sound bSem hCov hu hsat
-          | none => rw [hu] at h; exact (groundRuleAll_holds_iff bSem h).mp hsat
-      | cons v2 tl2 =>
-        rw [hvars] at h; dsimp only at h
-        cases hlast : (v1 :: v2 :: tl2).getLast? with
-        | none => rw [hlast] at h; dsimp only at h; exact (groundRuleAll_holds_iff bSem h).mp hsat
-        | some v =>
-          rw [hlast] at h; dsimp only at h
-          have hvMem : v ∈ r'.iVars := by rw [hvars]; exact getLast?_mem hlast
-          cases hM : namedInds.mapM (fun a => encodeRuleSmartAuxWithGuard namedInds guard fuel (r'.subst [(v, .named a)] [])) with
-          | none => rw [hM] at h; cases h
-          | some axLists =>
-            rw [hM] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
-            obtain ⟨hFwd, _⟩ := mem_mapM_some hM
-            rw [← satisfiesDLSafeRule_subst_one_iff bSem hvMem]
-            intro a ha
-            obtain ⟨rAxs, hrAxsMem, hRec⟩ := hFwd a ha
-            exact encodeRuleSmartAuxWithGuard_sound bSem hCov fuel hRec fun ax hax =>
-              hsat ax (List.mem_flatten.mpr ⟨rAxs, hrAxsMem, hax⟩)
+    split at h
+    · rename_i hvac; exact isVacuousBody_satisfies bSem namedInds i hvac
+    · let r' := rollupLocalIndVarsWithGuard guard r
+      suffices satisfiesDLSafeRule bSem namedInds i r' from
+        rollupLocalIndVarsWithGuard_sound bSem hCov r this
+      cases hvac' : isVacuousBody r'.body with
+      | true =>
+        exact isVacuousBody_satisfies bSem namedInds i hvac'
+      | false =>
+        simp only [r', hvac', Bool.false_eq_true, ↓reduceIte] at h
+        cases hvars : r'.iVars with
+        | nil =>
+          rw [hvars] at h
+          cases hs : encodeSingleIndGroundRule r' with
+          | some sAxs =>
+            rw [hs] at h; cases h
+            intro σI σD _ hbody a ha
+            exact (encodeSingleIndGroundRule_holds_iff bSem i σI σD hs).mp hsat hbody a ha
+          | none =>
+            rw [hs] at h
+            intro σI σD _ hbody a ha
+            exact (encodeGroundRule_holds_iff bSem i σI σD h).mp hsat hbody a ha
+        | cons v1 tl =>
+          cases tl with
+          | nil =>
+            rw [hvars] at h
+            cases ha : encodeAnchoredUnaryRuleWithGuard guard r' with
+            | some aAxs => rw [ha] at h; cases h; exact encodeAnchoredUnaryRuleWithGuard_sound bSem hCov ha hsat
+            | none =>
+              rw [ha] at h
+              cases hu : encodeUnaryRuleWithGuard guard r' with
+              | some uAxs => rw [hu] at h; cases h; exact encodeUnaryRuleWithGuard_sound bSem hCov hu hsat
+              | none => rw [hu] at h; exact (groundRuleAll_holds_iff bSem h).mp hsat
+          | cons v2 tl2 =>
+            rw [hvars] at h; dsimp only at h
+            split at h
+            · cases h
+            · cases hpick : pickGroundVar r' (v1 :: v2 :: tl2) with
+              | none => rw [hpick] at h; dsimp only at h; exact (groundRuleAll_holds_iff bSem h).mp hsat
+              | some v =>
+                rw [hpick] at h; dsimp only at h
+                have hvMem : v ∈ r'.iVars := by rw [hvars]; exact pickGroundVar_mem hpick
+                obtain ⟨hFwd, _⟩ := mem_mapMBudget_some h
+                rw [← satisfiesDLSafeRule_subst_one_iff bSem hvMem]
+                intro a ha
+                obtain ⟨b, rAxs, hRec, hSub⟩ := hFwd a ha
+                exact encodeRuleSmartAuxWithGuard_sound bSem hCov fuel b hRec fun ax hax =>
+                  hsat ax (hSub ax hax)
 
 theorem encodeRuleSmartAuxWithGuard_complete {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     {namedInds : List IRI} {i : Interpretation dm} {guard : ClassExpr}
     (hEx : GuardExact namedInds i guard) :
-    ∀ (fuel : Nat) {r : SWRLRule} {axs : List Axiom},
-      encodeRuleSmartAuxWithGuard namedInds guard fuel r = some axs →
+    ∀ (fuel budget : Nat) {r : SWRLRule} {axs : List Axiom},
+      encodeRuleSmartAuxWithGuard namedInds guard fuel budget r = some axs →
       satisfiesDLSafeRule bSem namedInds i r →
       satisfies i axs
-  | 0, _, _, h, hr => (groundRuleAll_holds_iff bSem h).mpr hr
-  | fuel + 1, r, axs, h, hr => by
+  | 0, _, _, _, h, hr => by
+    unfold encodeRuleSmartAuxWithGuard at h
+    split at h
+    · cases h; intro _ hmem; cases hmem
+    · exact (groundRuleAll_holds_iff bSem h).mpr hr
+  | fuel + 1, budget, r, axs, h, hr => by
     unfold encodeRuleSmartAuxWithGuard at h
     dsimp only at h
-    let r' := rollupLocalIndVarsWithGuard guard r
-    have hr' : satisfiesDLSafeRule bSem namedInds i r' :=
-      rollupLocalIndVarsWithGuard_complete bSem hEx r hr
-    cases hvars : r'.iVars with
-    | nil =>
-      rw [hvars] at h
-      obtain ⟨w0⟩ := i.objectNonempty
-      let y0 : i.Data := i.literalValue ⟨"0", xsd "integer"⟩
-      cases hs : encodeSingleIndGroundRule r' with
-      | some sAxs =>
-        rw [hs] at h; cases h
-        exact (encodeSingleIndGroundRule_holds_iff bSem i (fun _ => w0) (fun _ => y0) hs).mpr
-          (hr' (fun _ => w0) (fun _ => y0) (fun v hv => by rw [hvars] at hv; cases hv))
-      | none =>
-        rw [hs] at h
-        exact (encodeGroundRule_holds_iff bSem i (fun _ => w0) (fun _ => y0) h).mpr
-          (hr' (fun _ => w0) (fun _ => y0) (fun v hv => by rw [hvars] at hv; cases hv))
-    | cons v1 tl =>
-      cases tl with
-      | nil =>
-        rw [hvars] at h
-        cases ha : encodeAnchoredUnaryRuleWithGuard guard r' with
-        | some aAxs => rw [ha] at h; cases h; exact encodeAnchoredUnaryRuleWithGuard_complete bSem hEx ha hr'
-        | none =>
-          rw [ha] at h
-          cases hu : encodeUnaryRuleWithGuard guard r' with
-          | some uAxs => rw [hu] at h; cases h; exact encodeUnaryRuleWithGuard_complete bSem hEx hu hr'
-          | none => rw [hu] at h; exact (groundRuleAll_holds_iff bSem h).mpr hr'
-      | cons v2 tl2 =>
-        rw [hvars] at h; dsimp only at h
-        cases hlast : (v1 :: v2 :: tl2).getLast? with
-        | none => rw [hlast] at h; dsimp only at h; exact (groundRuleAll_holds_iff bSem h).mpr hr'
-        | some v =>
-          rw [hlast] at h; dsimp only at h
-          have hvMem : v ∈ r'.iVars := by rw [hvars]; exact getLast?_mem hlast
-          cases hM : namedInds.mapM (fun a => encodeRuleSmartAuxWithGuard namedInds guard fuel (r'.subst [(v, .named a)] [])) with
-          | none => rw [hM] at h; cases h
-          | some axLists =>
-            rw [hM] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
-            obtain ⟨_, hBwd⟩ := mem_mapM_some hM
-            have hall := (satisfiesDLSafeRule_subst_one_iff bSem hvMem).mpr hr'
-            intro ax hax
-            obtain ⟨rAxs, hrAxsMem, haxIn⟩ := List.mem_flatten.mp hax
-            obtain ⟨a, haMem, hRec⟩ := hBwd rAxs hrAxsMem
-            exact encodeRuleSmartAuxWithGuard_complete bSem hEx fuel hRec (hall a haMem) ax haxIn
+    split at h
+    · cases h; intro _ hmem; cases hmem
+    · let r' := rollupLocalIndVarsWithGuard guard r
+      have hr' : satisfiesDLSafeRule bSem namedInds i r' :=
+        rollupLocalIndVarsWithGuard_complete bSem hEx r hr
+      cases hvac' : isVacuousBody r'.body with
+      | true =>
+        simp only [r', hvac', ↓reduceIte, Option.some.injEq] at h
+        subst h
+        intro _ hmem; cases hmem
+      | false =>
+        simp only [r', hvac', Bool.false_eq_true, ↓reduceIte] at h
+        cases hvars : r'.iVars with
+        | nil =>
+          rw [hvars] at h
+          obtain ⟨w0⟩ := i.objectNonempty
+          let y0 : i.Data := i.literalValue ⟨"0", xsd "integer"⟩
+          cases hs : encodeSingleIndGroundRule r' with
+          | some sAxs =>
+            rw [hs] at h; cases h
+            exact (encodeSingleIndGroundRule_holds_iff bSem i (fun _ => w0) (fun _ => y0) hs).mpr
+              (hr' (fun _ => w0) (fun _ => y0) (fun v hv => by rw [hvars] at hv; cases hv))
+          | none =>
+            rw [hs] at h
+            exact (encodeGroundRule_holds_iff bSem i (fun _ => w0) (fun _ => y0) h).mpr
+              (hr' (fun _ => w0) (fun _ => y0) (fun v hv => by rw [hvars] at hv; cases hv))
+        | cons v1 tl =>
+          cases tl with
+          | nil =>
+            rw [hvars] at h
+            cases ha : encodeAnchoredUnaryRuleWithGuard guard r' with
+            | some aAxs => rw [ha] at h; cases h; exact encodeAnchoredUnaryRuleWithGuard_complete bSem hEx ha hr'
+            | none =>
+              rw [ha] at h
+              cases hu : encodeUnaryRuleWithGuard guard r' with
+              | some uAxs => rw [hu] at h; cases h; exact encodeUnaryRuleWithGuard_complete bSem hEx hu hr'
+              | none => rw [hu] at h; exact (groundRuleAll_holds_iff bSem h).mpr hr'
+          | cons v2 tl2 =>
+            rw [hvars] at h; dsimp only at h
+            split at h
+            · cases h
+            · cases hpick : pickGroundVar r' (v1 :: v2 :: tl2) with
+              | none => rw [hpick] at h; dsimp only at h; exact (groundRuleAll_holds_iff bSem h).mpr hr'
+              | some v =>
+                rw [hpick] at h; dsimp only at h
+                have hvMem : v ∈ r'.iVars := by rw [hvars]; exact pickGroundVar_mem hpick
+                obtain ⟨_, hBwd⟩ := mem_mapMBudget_some h
+                have hall := (satisfiesDLSafeRule_subst_one_iff bSem hvMem).mpr hr'
+                intro ax hax
+                obtain ⟨a, haMem, b, rAxs, hRec, haxIn⟩ := hBwd ax hax
+                exact encodeRuleSmartAuxWithGuard_complete bSem hEx fuel b hRec (hall a haMem) ax haxIn
 
-def encodeDLSafeRuleWithGuard (namedInds : List IRI) (guard : ClassExpr) (r : SWRLRule) :
-    Option (List Axiom) :=
-  encodeRuleSmartAuxWithGuard namedInds guard (r.iVars.length + 1) r
+def defaultSWRLGroundingBudget : Nat := 20000
 
-def groundAllRulesWithGuard (namedInds : List IRI) (guard : ClassExpr) (rules : List SWRLRule) :
+def encodeDLSafeRuleWithGuard (namedInds : List IRI) (guard : ClassExpr) (r : SWRLRule)
+    (maxAxioms : Nat := defaultSWRLGroundingBudget) :
     Option (List Axiom) :=
-  (rules.mapM (encodeDLSafeRuleWithGuard namedInds guard)).map List.flatten
+  encodeRuleSmartAuxWithGuard namedInds guard (r.iVars.length + 1) maxAxioms r
+
+def groundAllRulesWithGuard (namedInds : List IRI) (guard : ClassExpr) (rules : List SWRLRule)
+    (maxAxioms : Nat := defaultSWRLGroundingBudget) :
+    Option (List Axiom) :=
+  (rules.mapM (fun r => encodeDLSafeRuleWithGuard namedInds guard r maxAxioms)).map List.flatten
 
 /-- ABox guard assertions `ClassAssertion(guardCls, a)` for each named individual `a ∈ namedInds`. -/
 def dlSafeGuardAssertions (guardCls : IRI) (namedInds : List IRI) : List Axiom :=
@@ -2372,7 +2573,7 @@ theorem groundAllRulesWithGuard_sat_iff {dm : DatatypeMap} (bSem : BuiltinSemant
     Satisfiable dm (o ++ dlSafeGuardAssertions guardCls namedInds ++ ruleAxs) ↔
       SatisfiableWithRules dm bSem namedInds o rules := by
   unfold groundAllRulesWithGuard at hG
-  cases hM : rules.mapM (encodeDLSafeRuleWithGuard namedInds (.named guardCls)) with
+  cases hM : rules.mapM (fun r => encodeDLSafeRuleWithGuard namedInds (.named guardCls) r defaultSWRLGroundingBudget) with
   | none => rw [hM] at hG; cases hG
   | some axLists =>
     rw [hM] at hG; simp only [Option.map_some, Option.some.injEq] at hG; subst hG
@@ -2385,7 +2586,7 @@ theorem groundAllRulesWithGuard_sat_iff {dm : DatatypeMap} (bSem : BuiltinSemant
           (List.mem_append_left _ (List.mem_append_right _ (List.mem_map_of_mem ha)))
       refine ⟨i, assign, fun ax hax => hsat ax (List.mem_append_left _ (List.mem_append_left _ hax)), fun r hr => ?_⟩
       obtain ⟨rAxs, hrAxsMem, hEnc⟩ := hFwd r hr
-      exact encodeRuleSmartAuxWithGuard_sound bSem hCov (r.iVars.length + 1) hEnc fun ax hax =>
+      exact encodeRuleSmartAuxWithGuard_sound bSem hCov (r.iVars.length + 1) defaultSWRLGroundingBudget hEnc fun ax hax =>
         hsat ax (List.mem_append_right _ (List.mem_flatten.mpr ⟨rAxs, hrAxsMem, hax⟩))
     · rintro ⟨i, assign, hsatO, hsatR⟩
       let ext : i.Object → Prop := fun x => ∃ a ∈ namedInds, x = i.individuals (.named a)
@@ -2417,7 +2618,7 @@ theorem groundAllRulesWithGuard_sat_iff {dm : DatatypeMap} (bSem : BuiltinSemant
             have hUnB : atomHasClass guardCls b = false := Bool.eq_false_iff.mpr (hUnR.1 b hb)
             (atomHolds_withClassExt_of_unused bSem (i.withAnonymous assign) hT hN ext
               (hBSemExt (i.withAnonymous assign) guardCls hT hN ext) σI σD b hUnB).mp (hbody b hb)) a ha
-        exact encodeRuleSmartAuxWithGuard_complete bSem hEx (r.iVars.length + 1) hEnc hsatR' ax haxIn
+        exact encodeRuleSmartAuxWithGuard_complete bSem hEx (r.iVars.length + 1) defaultSWRLGroundingBudget hEnc hsatR' ax haxIn
 
 /-- Headline entailment-preservation theorem for Motik–Sattler–Studer auxiliary-guard DL-Safe SWRL
     reduction for any query `q` not mentioning `guardCls`. -/
@@ -2435,7 +2636,7 @@ theorem groundAllRulesWithGuard_entails_iff {dm : DatatypeMap} (bSem : BuiltinSe
     Entails dm (o ++ dlSafeGuardAssertions guardCls namedInds ++ ruleAxs) q ↔
       EntailsWithRules dm bSem namedInds o rules q := by
   unfold groundAllRulesWithGuard at hG
-  cases hM : rules.mapM (encodeDLSafeRuleWithGuard namedInds (.named guardCls)) with
+  cases hM : rules.mapM (fun r => encodeDLSafeRuleWithGuard namedInds (.named guardCls) r defaultSWRLGroundingBudget) with
   | none => rw [hM] at hG; cases hG
   | some axLists =>
     rw [hM] at hG; simp only [Option.map_some, Option.some.injEq] at hG; subst hG
@@ -2472,7 +2673,7 @@ theorem groundAllRulesWithGuard_entails_iff {dm : DatatypeMap} (bSem : BuiltinSe
               have hUnB : atomHasClass guardCls b = false := Bool.eq_false_iff.mpr (hUnR.1 b hb)
               (atomHolds_withClassExt_of_unused bSem (i.withAnonymous assign) hT hN ext
                 (hBSemExt (i.withAnonymous assign) guardCls hT hN ext) σI σD b hUnB).mp (hbody b hb)) a ha
-          exact encodeRuleSmartAuxWithGuard_complete bSem hEx (r.iVars.length + 1) hEnc hsatR' ax haxIn
+          exact encodeRuleSmartAuxWithGuard_complete bSem hEx (r.iVars.length + 1) defaultSWRLGroundingBudget hEnc hsatR' ax haxIn
       obtain ⟨assignQ, hsatQ'⟩ := hent i' hMod'
       refine ⟨assignQ, fun ax hax => ?_⟩
       have hUnQ : axiomHasClass guardCls ax = false := by
@@ -2486,7 +2687,7 @@ theorem groundAllRulesWithGuard_entails_iff {dm : DatatypeMap} (bSem : BuiltinSe
           (List.mem_append_left _ (List.mem_append_right _ (List.mem_map_of_mem ha)))
       refine hent i ⟨assign, fun ax hax => hsat ax (List.mem_append_left _ (List.mem_append_left _ hax)), fun r hr => ?_⟩
       obtain ⟨rAxs, hrAxsMem, hEnc⟩ := hFwd r hr
-      exact encodeRuleSmartAuxWithGuard_sound bSem hCov (r.iVars.length + 1) hEnc fun ax hax =>
+      exact encodeRuleSmartAuxWithGuard_sound bSem hCov (r.iVars.length + 1) defaultSWRLGroundingBudget hEnc fun ax hax =>
         hsat ax (List.mem_append_right _ (List.mem_flatten.mpr ⟨rAxs, hrAxsMem, hax⟩))
 
 private theorem realBuiltinSem_withClassExt (i : Interpretation realDatatypeMap)
@@ -3107,7 +3308,7 @@ def lowerSWRLRulesGuardedWithProvenance (o : Ontology) (namedInds : List IRI)
     | none => []
   let staticAxs ← static.flatMapM fun (original, r) => do
     let some axs := encodeDLSafeRuleWithGuard namedInds guardExpr r
-      | throw "failed to encode DL-safe SWRL rule into OWL 2 DL"
+      | throw s!"SWRL rule grounding exceeded budget ({defaultSWRLGroundingBudget} axioms) or could not be encoded into OWL 2 DL"
     return axs.map (·, original)
   let more ← groundConcreteRules o namedInds concrete (static.flatMap fun (_, r) => headDataCandidates r)
   return (guardCls?, guardAxs, staticAxs ++ more)
@@ -3122,7 +3323,7 @@ def lowerSWRLRulesWithProvenance (o : Ontology) (namedInds : List IRI)
   let guardExpr := ClassExpr.oneOf (namedInds.map Individual.named)
   let staticAxs ← static.flatMapM fun (original, r) => do
     let some axs := encodeDLSafeRuleWithGuard namedInds guardExpr r
-      | throw "failed to encode DL-safe SWRL rule into OWL 2 DL"
+      | throw s!"SWRL rule grounding exceeded budget ({defaultSWRLGroundingBudget} axioms) or could not be encoded into OWL 2 DL"
     return axs.map (·, original)
   let more ← groundConcreteRules o namedInds concrete (static.flatMap fun (_, r) => headDataCandidates r)
   return staticAxs ++ more

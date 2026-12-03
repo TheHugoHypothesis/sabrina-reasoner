@@ -666,4 +666,41 @@ def analyzeSaturation (o : Ontology) (namedClasses : List IRI) : Option SatSeedR
               criticalCount := critCount
             }
 
+/-- Fast kernel-verified base-ontology inconsistency check via global saturation.
+    Returns `true` only when `runWithABox` proves that the base OWL 2 DL ontology `o`
+    has no model (without needing to ground any SWRL rules or run full classification). -/
+def isOntologyInconsistentBySat (o : Ontology) : Bool :=
+  let absorbed := absorbOntology o
+  match normalizeWithDefs absorbed with
+  | none => false
+  | some (_, p) =>
+    if problemUsesOwlReal p then false
+    else
+      let abox := aboxSeeds p
+      let core := CoreTBox.build p (.top :: abox.concepts)
+      let (_, _, aboxStatus) := runWithABox core [] abox
+      aboxStatus.inconsistent
+
+theorem isOntologyInconsistentBySat_unsat {o : Ontology}
+    (h : isOntologyInconsistentBySat o = true) :
+    ¬ Satisfiable datatypeMap o := by
+  unfold isOntologyInconsistentBySat at h
+  cases hnorm : normalizeWithDefs (absorbOntology o) with
+  | none => simp [hnorm] at h
+  | some dp =>
+    rcases dp with ⟨defs, p⟩
+    simp only [hnorm] at h
+    cases hreal : problemUsesOwlReal p with
+    | true => simp [hreal] at h
+    | false =>
+      simp only [hreal, Bool.false_eq_true, ↓reduceIte] at h
+      generalize hcoreDef : CoreTBox.build p (.top :: (aboxSeeds p).concepts) = core at h
+      generalize hresDef : runWithABox core [] (aboxSeeds p) = runOut at h
+      rcases runOut with ⟨namedArr, res, aboxStatus⟩
+      have haboxEq : (runWithABox core [] (aboxSeeds p)).2.2 = aboxStatus := by rw [hresDef]
+      dsimp only at h
+      rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, problem_sat_iff_models]
+      rintro ⟨i, hm⟩
+      exact runWithABox_inconsistent_unsat core [] (haboxEq ▸ h) i hm
+
 end Sabrina.OWL2.FastClassification
