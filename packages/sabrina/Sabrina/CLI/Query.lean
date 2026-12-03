@@ -202,6 +202,12 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
     ("ms_write", toJson (t5 - t4)), ("ms_total", toJson (t5 - tStart)),
     ("scoped_witnesses", toJson res.state.scopedNodes.size),
     ("direct_critical_by_reason", toJson res.reasons),
+    ("direct_critical_detail", toJson (Id.run do
+      let mut byRsn : Std.HashMap Nat Nat := {}
+      for r in res.directReason do
+        if r != 99 then byRsn := byRsn.alter r (fun o => some (o.getD 0 + 1))
+      return ((byRsn.toList.toArray.qsort (fun a b => a.2 > b.2)).toList).map
+        fun (r, k) => s!"{r}:{k}")),
     ("open_disjunction_shapes", toJson (Id.run do
       let mut byShape : Std.HashMap String Nat := {}
       for (d, k) in res.openDisjunctions.toList do

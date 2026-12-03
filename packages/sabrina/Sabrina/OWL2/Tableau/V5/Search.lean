@@ -952,11 +952,97 @@ private def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : V5Search
                 nomOverrides := nomOverrides.push (r, uTwin)
   let mut nomDeact : Array Nat := #[]
   let mut deactSeen : Std.HashSet Nat := {}
-  for (r, _) in nomOverrides do
-    for v in sctx.ctx.stNomUsers.getD r #[] do
+  let mut ovMap : Std.HashMap Nat Nat := {}
+  let mut deactQ : Array Nat := #[]
+  for (r, u) in nomOverrides do
+    ovMap := ovMap.insert r u
+    deactQ := deactQ.push r
+  let isNomRep (v : Nat) : Bool :=
+    match t.nodes.getD (sctx.st.rep.getD v 0) .top with
+    | .atom (.nom _ true) => true
+    | _ => false
+  let mut cloneNodes : Array Nat := #[]
+  let mut dh : Nat := 0
+  while dh < deactQ.size do
+    let cur := deactQ[dh]!
+    dh := dh + 1
+    let handlePred (p : Nat) (nomOverrides : Array (Nat × Nat)) (overriddenR : Std.HashSet Nat)
+        (ovMap : Std.HashMap Nat Nat) (nomDeact : Array Nat) (deactSeen : Std.HashSet Nat)
+        (deactQ : Array Nat) (rep : Array Nat) (labels : Array (Std.HashSet Nat))
+        (labelList : Array (Array Nat)) (out : Array (Array LocalEdge))
+        (loops : Array (Std.HashSet Nat)) (cloneNodes : Array Nat) :=
+      if overriddenR.contains p || deactSeen.contains p then
+        (nomOverrides, overriddenR, ovMap, nomDeact, deactSeen, deactQ, rep, labels, labelList, out, loops, cloneNodes)
+      else if isNomRep p then
+        let uClone := rep.size
+        let pOut := (sctx.st.out.getD p #[]).map fun e =>
+          { role := e.role, filler := e.filler, target := .satNode e.target, count := e.count, group := e.group : LocalEdge }
+        (nomOverrides.push (p, uClone), overriddenR.insert p, ovMap.insert p uClone,
+          nomDeact, deactSeen, deactQ.push p,
+          rep.push (sctx.st.rep.getD p 0),
+          labels.push (sctx.st.labels.getD p {}),
+          labelList.push (sctx.st.labelList.getD p #[]),
+          out.push pOut,
+          loops.push (sctx.st.loops.getD p {}),
+          cloneNodes.push uClone)
+      else
+        (nomOverrides, overriddenR, ovMap, nomDeact.push p, deactSeen.insert p, deactQ.push p,
+          rep, labels, labelList, out, loops, cloneNodes)
+    for v in sctx.ctx.stNomUsers.getD cur #[] do
       if !overriddenR.contains v && !deactSeen.contains v then
-        deactSeen := deactSeen.insert v
-        nomDeact := nomDeact.push v
+        if isNomRep v then
+          if let some uCur := ovMap[cur]? then
+            let uTwin := rep.size
+            nomOverrides := nomOverrides.push (v, uTwin)
+            overriddenR := overriddenR.insert v
+            ovMap := ovMap.insert v uTwin
+            deactQ := deactQ.push v
+            rep := rep.push (sctx.st.rep.getD v 0)
+            labels := labels.push labels[uCur]!
+            labelList := labelList.push labelList[uCur]!
+            out := out.push out[uCur]!
+            loops := loops.push loops[uCur]!
+          else
+            (nomOverrides, overriddenR, ovMap, nomDeact, deactSeen, deactQ, rep, labels, labelList, out, loops, cloneNodes) :=
+              handlePred v nomOverrides overriddenR ovMap nomDeact deactSeen deactQ rep labels labelList out loops cloneNodes
+        else
+          (nomOverrides, overriddenR, ovMap, nomDeact, deactSeen, deactQ, rep, labels, labelList, out, loops, cloneNodes) :=
+            handlePred v nomOverrides overriddenR ovMap nomDeact deactSeen deactQ rep labels labelList out loops cloneNodes
+    for (_, p) in sctx.st.inn.getD cur #[] do
+      if p != cur && sctx.satActive.getD p false then
+        (nomOverrides, overriddenR, ovMap, nomDeact, deactSeen, deactQ, rep, labels, labelList, out, loops, cloneNodes) :=
+          handlePred p nomOverrides overriddenR ovMap nomDeact deactSeen deactQ rep labels labelList out loops cloneNodes
+  -- Clone any `nomDeact` target reached by a local/cloned node so no `.satNode` edge points to a deactivated node.
+  let mut deactClone : Std.HashMap Nat Nat := {}
+  let mut scanIdx : Nat := 0
+  while scanIdx < out.size do
+    let es := out[scanIdx]!
+    let mut newEs := es
+    let mut changed := false
+    for ei in [0:es.size] do
+      let e := es[ei]!
+      if let .satNode r := e.target then
+        if let some uOv := ovMap[r]? then
+          newEs := newEs.set! ei { e with target := .localNode uOv }
+          changed := true
+        else if deactSeen.contains r then
+          let uV ← match deactClone[r]? with
+            | some uOld => pure uOld
+            | none =>
+              let uNew := rep.size
+              let rOut := (sctx.st.out.getD r #[]).map fun e' =>
+                { role := e'.role, filler := e'.filler, target := .satNode e'.target, count := e'.count, group := e'.group : LocalEdge }
+              rep := rep.push (sctx.st.rep.getD r 0)
+              labels := labels.push (sctx.st.labels.getD r {})
+              labelList := labelList.push (sctx.st.labelList.getD r #[])
+              out := out.push rOut
+              loops := loops.push (sctx.st.loops.getD r {})
+              deactClone := deactClone.insert r uNew
+              pure uNew
+          newEs := newEs.set! ei { e with target := .localNode uV }
+          changed := true
+    if changed then out := out.set! scanIdx newEs
+    scanIdx := scanIdx + 1
   return { rep, labels, labelList, out, loops, nomOverrides, nomDeact }
 
 /-- Merge local node `u2` into `u1` inside `SatState` (redirecting edges/groups). -/
@@ -3766,11 +3852,23 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
 
   let mut nomDeact : Array Nat := #[]
   let mut deactSeen : Std.HashSet Nat := {}
+  let mut deactQ : Array Nat := #[]
   for (r, _) in nomOverrides do
-    for v in sctx.ctx.stNomUsers.getD r #[] do
+    deactQ := deactQ.push r
+  let mut dh : Nat := 0
+  while dh < deactQ.size do
+    let cur := deactQ[dh]!
+    dh := dh + 1
+    for v in sctx.ctx.stNomUsers.getD cur #[] do
       if !overriddenR.contains v && !deactSeen.contains v then
         deactSeen := deactSeen.insert v
         nomDeact := nomDeact.push v
+        deactQ := deactQ.push v
+    for (_, p) in sctx.st.inn.getD cur #[] do
+      if p != cur && sctx.satActive.getD p false && !overriddenR.contains p && !deactSeen.contains p then
+        deactSeen := deactSeen.insert p
+        nomDeact := nomDeact.push p
+        deactQ := deactQ.push p
 
   let g : LocalGraph := {
     rep := cRep, labels := cLabels, labelList := cLabelList,

@@ -786,10 +786,31 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
     if !cas.isEmpty then stChainAlls := stChainAlls.set! v cas
   let mut stNomCanOverride : Array Bool := Array.replicate n false
   for v in [0:n] do
-    if isActiveB st crit v && stHasNom.getD v false && stNoActiveInn.getD v false then
-      if (stNomUsers.getD v #[]).all (fun u =>
-          isActiveB st crit u && stNoActiveInn.getD u false &&
-          !isPosNomConcept c (st.rep.getD u 0)) then
+    if isActiveB st crit v && stHasNom.getD v false then
+      -- Check via bounded backward BFS along `stNomUsers` and active `st.inn` that the
+      -- override closure of `v` is small (non-nominals are deactivated, nominals are cloned).
+      let mut vis : Std.HashSet Nat := ({} : Std.HashSet Nat).insert v
+      let mut q : Array Nat := #[v]
+      let mut h : Nat := 0
+      let mut ok := true
+      while h < q.size && ok do
+        let cur := q[h]!
+        h := h + 1
+        if vis.size > 512 then
+          ok := false
+          break
+        for u in stNomUsers.getD cur #[] do
+          if !vis.contains u then
+            if !isActiveB st crit u then
+              ok := false; break
+            vis := vis.insert u
+            q := q.push u
+        if !ok then break
+        for (_, p) in st.inn.getD cur #[] do
+          if p != cur && isActiveB st crit p && !vis.contains p then
+            vis := vis.insert p
+            q := q.push p
+      if ok then
         stNomCanOverride := stNomCanOverride.set! v true
   -- Also collect chain-affected `.all ρ' g'` from critical non-clashed nodes so graft edges
   -- from local nodes to active `.satNode`s find safe `(v, q')` in `ctx.visByPair`.
@@ -1636,12 +1657,12 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
     let nomOvOk :=
       (g.nomDeact.all fun v =>
         isActiveB st crit v &&
-        ctx.stNoActiveInn.getD v false &&
+        ((st.inn.getD v #[]).all fun p => p.2 == v || !isActiveB st crit p.2 || isDeactivated g p.2) &&
         !isPosNomConcept c (st.rep.getD v 0)) &&
       (g.nomOverrides.all fun ru =>
         let (r, u) := ru
         isActiveB st crit r &&
-        ctx.stNoActiveInn.getD r false &&
+        ((st.inn.getD r #[]).all fun p => p.2 == r || !isActiveB st crit p.2 || isDeactivated g p.2) &&
         (ctx.stNomUsers.getD r #[]).all (isDeactivated g) &&
         decide (u < m) &&
         g.rep.getD u 0 == st.rep.getD r 0 &&
@@ -2915,15 +2936,20 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨hnomDeactOk, hnomOvListOk⟩ := Bool.and_eq_true_iff.mp hnomOvOk
   have hdeactEntry : ∀ v, v ∈ g.nomDeact.toList →
       ActiveNode st crit v ∧
-      ctx.stNoActiveInn.getD v false = true ∧
+      (∀ pair ∈ (st.inn.getD v #[]).toList, pair.2 = v ∨ ¬ ActiveNode st crit pair.2 ∨ isDeactivated g pair.2 = true) ∧
       isPosNomConcept c (st.rep.getD v 0) = false := by
     intro v hv
     have h1 := array_all_sound hnomDeactOk v hv
     simp only [Bool.and_eq_true] at h1
-    exact ⟨isActiveB_iff.mp h1.1.1, h1.1.2, by simpa using h1.2⟩
+    refine ⟨isActiveB_iff.mp h1.1.1, fun pair hp => ?_, by simpa using h1.2⟩
+    rcases Bool.or_eq_true_iff.mp (array_all_sound h1.1.2 pair hp) with h12 | h3
+    · rcases Bool.or_eq_true_iff.mp h12 with heq | hnotA
+      · exact .inl (beq_iff_eq.mp heq)
+      · exact .inr (.inl fun ha => by rw [isActiveB_iff.mpr ha] at hnotA; cases hnotA)
+    · exact .inr (.inr h3)
   have hovEntry : ∀ r u, overrideLookup g.nomOverrides r = some u →
       ActiveNode st crit r ∧
-      ctx.stNoActiveInn.getD r false = true ∧
+      (∀ pair ∈ (st.inn.getD r #[]).toList, pair.2 = r ∨ ¬ ActiveNode st crit pair.2 ∨ isDeactivated g pair.2 = true) ∧
       (∀ w ∈ (ctx.stNomUsers.getD r #[]).toList, isDeactivated g w = true) ∧
       u < m ∧
       g.rep.getD u 0 = st.rep.getD r 0 ∧
@@ -2945,7 +2971,13 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
     simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h1
     obtain ⟨⟨⟨⟨⟨⟨⟨hrActB, hnoInn⟩, husers⟩, hult⟩, hrepEq⟩, hsub⟩, hdiff⟩, hneg⟩ := h1
     have hrAct := isActiveB_iff.mp hrActB
-    refine ⟨hrAct, hnoInn, (fun w hw => array_all_sound husers w hw), hult, hrepEq, ?_, ?_, ?_⟩
+    refine ⟨hrAct, ?_, (fun w hw => array_all_sound husers w hw), hult, hrepEq, ?_, ?_, ?_⟩
+    · intro pair hp
+      rcases Bool.or_eq_true_iff.mp (array_all_sound hnoInn pair hp) with h12 | h3
+      · rcases Bool.or_eq_true_iff.mp h12 with heq | hnotA
+        · exact .inl (beq_iff_eq.mp heq)
+        · exact .inr (.inl fun ha => by rw [isActiveB_iff.mpr ha] at hnotA; cases hnotA)
+      · exact .inr (.inr h3)
     · intro k hk
       exact Std.HashSet.contains_iff_mem.mp (array_all_sound hsub k ((hcl.labelListIff r hrAct k).mpr hk))
     · intro ab hab ⟨h1', h2'⟩
@@ -3791,7 +3823,8 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
           | false => rfl
           | true =>
             exfalso
-            have hni : ctx.stNoActiveInn.getD e.target false = true := by
+            have hni : ∀ pair ∈ (st.inn.getD e.target #[]).toList,
+                pair.2 = e.target ∨ ¬ ActiveNode st crit pair.2 ∨ isDeactivated g pair.2 = true := by
               unfold isDeactivated at hd
               rcases Bool.or_eq_true_iff.mp hd with hovB | hcont
               · unfold isOverridden at hovB
@@ -3800,10 +3833,12 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
                 | some u => exact (hovEntry e.target u hov).2.1
               · exact (hdeactEntry e.target (mem_of_contains_array hcont)).2.1
             have hinn := (hcl.outWf v hvSt e he).2.2.2.1
-            rcases (hstOvInfo e.target ha).2 hni (e.role, v) hinn with hvEq | hnotAct
+            rcases hni (e.role, v) hinn with hvEq | hnotAct | hvDeact
             · dsimp only at hvEq
               rw [hvEq, hd] at hvNotDeact; cases hvNotDeact
             · exact hnotAct hvSt
+            · dsimp only at hvDeact
+              rw [hvDeact] at hvNotDeact; cases hvNotDeact
         exact (hact_iff e.target).mpr (.inl ⟨ha.1, ha, htNotDeact⟩)
       · obtain ⟨u, hu, rfl⟩ : ∃ u < m, v = n + u := ⟨v - n, by omega, by omega⟩
         rw [hout_ge u hu, Array.toList_map, List.mem_map] at he
@@ -3978,7 +4013,8 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
         | false => rfl
         | true =>
           exfalso
-          have hni : ctx.stNoActiveInn.getD e.target false = true := by
+          have hni : ∀ pair ∈ (st.inn.getD e.target #[]).toList,
+              pair.2 = e.target ∨ ¬ ActiveNode st crit pair.2 ∨ isDeactivated g pair.2 = true := by
             unfold isDeactivated at hd
             rcases Bool.or_eq_true_iff.mp hd with hovB | hcont
             · unfold isOverridden at hovB
@@ -3987,9 +4023,10 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
               | some u => exact (hovEntry e.target u hov).2.1
             · exact (hdeactEntry e.target (mem_of_contains_array hcont)).2.1
           have hinn := (hcl.outWf v hvSt e he).2.2.2.1
-          rcases (hstOvInfo e.target ha).2 hni (e.role, v) hinn with hvEq | hnotAct
+          rcases hni (e.role, v) hinn with hvEq | hnotAct | hvDeact
           · dsimp only at hvEq; rw [hvEq, hd] at hvNotDeact; cases hvNotDeact
           · exact hnotAct hvSt
+          · dsimp only at hvDeact; rw [hvDeact] at hvNotDeact; cases hvNotDeact
       have hlocNoChar : ∀ u (hu : u < m) (e₀ : LocalEdge), e₀ ∈ (g.out.getD u #[]).toList →
           (hasPosNom c (graftState st g) (resolveTarget n e₀.target) ∨
             (hasPosNom c (graftState st g) (n + u) ∧ (match e₀.target with | .satNode _ => true | .localNode _ => false) = true)) →
@@ -4304,7 +4341,8 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
                 | false => rfl
                 | true =>
                   exfalso
-                  have hni : ctx.stNoActiveInn.getD e.target false = true := by
+                  have hni : ∀ pair ∈ (st.inn.getD e.target #[]).toList,
+                      pair.2 = e.target ∨ ¬ ActiveNode st crit pair.2 ∨ isDeactivated g pair.2 = true := by
                     unfold isDeactivated at hd
                     rcases Bool.or_eq_true_iff.mp hd with hovB | hcont
                     · unfold isOverridden at hovB
@@ -4313,10 +4351,12 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
                       | some u => exact (hovEntry e.target u hov).2.1
                     · exact (hdeactEntry e.target (mem_of_contains_array hcont)).2.1
                   have hinn := (hcl.outWf v hvSt e he).2.2.2.1
-                  rcases (hstOvInfo e.target hactT).2 hni (e.role, v) hinn with hvEq | hnotAct
+                  rcases hni (e.role, v) hinn with hvEq | hnotAct | hvDeact
                   · dsimp only at hvEq
                     rw [hvEq, hd] at hvNd; cases hvNd
                   · exact hnotAct hvSt
+                  · dsimp only at hvDeact
+                    rw [hvDeact] at hvNd; cases hvNd
               exact hcanonGraftLt e.target hactT hndT
             rw [hmapEq]; exact hndN
           · obtain ⟨he, hsup, hf, hnom⟩ := hesNomOk e heEs

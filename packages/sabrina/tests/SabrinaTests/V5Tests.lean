@@ -117,9 +117,106 @@ private def unsupAllNames : List IRI := ["B", "N", "G", "P"].map iri
   | some h => h.consistent && subs h "P" "G" && !subs h "N" "G" && !unsat h "N"
   | none => false
 
--- 5. Worker-count invariance across all fixtures.
+-- 5. Nominal `min ≥ 2` over `ObjectOneOf` (Wine `Meritage` pattern: SAT with ≥2 distinct nominals, UNSAT with 1).
+private def ind (s : String) : Individual := .named ("urn:v5:ind:" ++ s)
+private def sProp : ObjectProperty := .named "urn:v5:s"
+
+private def nomMinOnt : Ontology := [
+  .differentIndividuals [ind "g1", ind "g2", ind "g3"],
+  .subClassOf (n "M") (.objectMin 2 r (.named thing)),
+  .subClassOf (n "M") (.objectAll r (.oneOf [ind "g1", ind "g2", ind "g3"])),
+  .subClassOf (n "BadM") (.objectMin 2 r (.named thing)),
+  .subClassOf (n "BadM") (.objectAll r (.oneOf [ind "g1"]))]
+private def nomMinNames : List IRI := ["M", "BadM"].map iri
+
+#guard match classifyV5 nomMinOnt nomMinNames 4 with
+  | some h => h.consistent && !unsat h "M" && unsat h "BadM"
+  | none => false
+
+-- 6. Tightened `nomEdgeNoChar`: irreflexive & asymmetric edges between distinct individuals certify
+--    cleanly, while a reverse asymmetric pair is detected as inconsistent.
+private def nomCharSatOnt : Ontology := [
+  .irreflexiveObjectProperty r,
+  .asymmetricObjectProperty sProp,
+  .differentIndividuals [ind "a", ind "b"],
+  .objectAssertion r (ind "a") (ind "b"),
+  .objectAssertion sProp (ind "a") (ind "b"),
+  .classAssertion (n "A") (ind "a"),
+  .subClassOf (n "A") (n "B")]
+private def nomCharSatNames : List IRI := ["A", "B"].map iri
+
+#guard match classifyV5 nomCharSatOnt nomCharSatNames 4 with
+  | some h => h.consistent && !unsat h "A" && subs h "A" "B"
+  | none => false
+
+private def nomCharSelfUnsatOnt : Ontology := [
+  .asymmetricObjectProperty sProp,
+  .objectAssertion sProp (ind "a") (ind "a"),
+  .classAssertion (n "A") (ind "a")]
+private def nomCharSelfUnsatNames : List IRI := ["A"].map iri
+
+-- Self-edge and reverse-edge asymmetric clashes on individuals must never be certified consistent.
+#guard match classifyV5 nomCharSelfUnsatOnt nomCharSelfUnsatNames 4 with
+  | some h => !h.consistent
+  | none => true
+
+private def nomCharUnsatOnt : Ontology := [
+  .asymmetricObjectProperty sProp,
+  .objectAssertion sProp (ind "a") (ind "b"),
+  .objectAssertion sProp (ind "b") (ind "a"),
+  .classAssertion (n "A") (ind "a")]
+private def nomCharUnsatNames : List IRI := ["A"].map iri
+
+-- Reverse asymmetric pair must never be certified consistent by `classifyV5`.
+#guard match classifyV5 nomCharUnsatOnt nomCharUnsatNames 4 with
+  | some h => !h.consistent
+  | none => true
+
+-- 7. Critical-individual ABox: consistent open-union individual (`v5ResolveCritABox`) and
+--    inconsistent open-union individual (`v5TryABoxRefute`).
+private def critAboxSatOnt : Ontology := [
+  .classAssertion (.union (n "B") (n "C")) (ind "a"),
+  .subClassOf (n "B") (n "D"),
+  .subClassOf (n "C") (n "D"),
+  .subClassOf (n "A") (n "B")]
+private def critAboxSatNames : List IRI := ["A", "B", "C", "D"].map iri
+
+#guard match classifyV5 critAboxSatOnt critAboxSatNames 4 with
+  | some h => h.consistent && !unsat h "A" && subs h "A" "D" && !subs h "D" "A"
+  | none => false
+
+private def critAboxUnsatOnt : Ontology := [
+  .classAssertion (.union (n "B") (n "C")) (ind "a"),
+  .subClassOf (n "B") (n "X"),
+  .subClassOf (n "C") (n "X"),
+  .classAssertion (.complement (n "X")) (ind "a"),
+  .subClassOf (n "A") (n "B")]
+private def critAboxUnsatNames : List IRI := ["A", "B", "C", "X"].map iri
+
+#guard match classifyV5 critAboxUnsatOnt critAboxUnsatNames 4 with
+  | some h => !h.consistent
+  | none => false
+
+-- 8. `SameIndividual` + `ObjectHasValue` + incoming nominal predecessor cloning (SWEET pattern).
+private def sweetPatternOnt : Ontology := [
+  .sameIndividuals [ind "i1", ind "i2"],
+  .classAssertion (n "Ion") (ind "x"),
+  .subClassOf (n "Ion") (.objectValue r (ind "i1")),
+  .subClassOf (n "C") (.objectValue sProp (ind "i2")),
+  .subClassOf (n "C") (.objectAll sProp (n "Extra")),
+  .classAssertion (n "State") (ind "i1")]
+private def sweetPatternNames : List IRI := ["Ion", "C", "Extra", "State"].map iri
+
+#guard match classifyV5 sweetPatternOnt sweetPatternNames 4 with
+  | some h => h.consistent && !unsat h "C" && !unsat h "Ion" && !subs h "C" "Ion"
+  | none => false
+
+-- 9. Worker-count invariance across all fixtures.
 #guard [(satOnt, satNames), (unsatOnt, unsatNames), (nomOnt, nomNames), (cardOnt, cardNames),
-    (unsupMaxOnt, unsupMaxNames), (unsupPureOnt, unsupPureNames), (unsupAllOnt, unsupAllNames)].all
+    (unsupMaxOnt, unsupMaxNames), (unsupPureOnt, unsupPureNames), (unsupAllOnt, unsupAllNames),
+    (nomMinOnt, nomMinNames), (nomCharSatOnt, nomCharSatNames), (nomCharUnsatOnt, nomCharUnsatNames),
+    (critAboxSatOnt, critAboxSatNames), (critAboxUnsatOnt, critAboxUnsatNames),
+    (sweetPatternOnt, sweetPatternNames)].all
   fun (o, ns) =>
     match classifyV5 o ns 1, classifyV5 o ns 4 with
     | some h₁, some h₂ => sameHierarchy h₁ h₂

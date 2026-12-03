@@ -976,6 +976,23 @@ def satStepTriggers (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
         else acc
   return { st, adds, forward }
 
+/-- Whether `f` is a positive nominal node `.atom (.nom _ true)` in `t`. -/
+def isNomConcept (t : Table) (f : Nat) : Bool :=
+  if f < t.nodes.size then
+    match t.nodes.getD f .top with
+    | .atom (.nom _ true) => true
+    | _ => false
+  else false
+
+/-- Whether `v` is the canonical (unscoped) node of a positive nominal `{a}`. -/
+def isBareNominal (t : Table) (st : State) (v : Nat) : Bool :=
+  let rep := st.rep.getD v 0
+  if rep < t.nodes.size then
+    match t.nodes.getD rep .top with
+    | .atom (.nom _ true) => st.nodeOf[rep]? == some v
+    | _ => false
+  else false
+
 /-- Existential / at-least witness expansion for `(v, ρ, f, count)`. -/
 def satStepExist (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (cfg : SatConfig)
     (st : State) (adds : WorkQueue) (forward : Std.HashSet Nat)
@@ -996,13 +1013,18 @@ def satStepExist (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequence
        !outgoing.any (fun edge =>
          roleSub edge.role ρ && (st.labels.getD edge.target {}).contains f)) then
     let scope := st.scopeFor ix v ρ
-    let (w', st1) := st.ensureWitness f scope cfg.initial
+    let nomDirect := isBareNominal t st v && isNomConcept t f
+    let (w', st1) := st.ensureWitness f (if nomDirect then #[] else scope) cfg.initial
     let edge : WitnessEdge := { role := ρ, filler := f, target := w', count, group := outgoing.size }
     st := { st1 with
       out := st1.out.modify v (·.push edge)
       inn := st1.inn.modify w' (·.push (ρ, v)) }
     st := paths.replay st v ρ w'
     adds := replayWitness t ix cfg.witnessed st adds v ρ w'
+    if nomDirect then
+      let wLab := st.labels.getD w' {}
+      for g in scope do
+        if !wLab.contains g then adds := adds.push w' g
   if !(st.functional.getD v #[]).isEmpty then forward := forward.insert v
   return (st, adds, forward)
 
@@ -1068,6 +1090,11 @@ def satStepNode (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences
   | .all ρ' g =>
     if (st.loops.getD v {}).contains ρ' && !lab.contains g then adds := adds.push v g
     st := st.addUniversal v ρ' g
+    if isBareNominal t st v then
+      for edge in st.out.getD v #[] do
+        if roleSub edge.role ρ' && isBareNominal t st edge.target then
+          if !(st.labels.getD edge.target {}).contains g then
+            adds := adds.push edge.target g
     if (st.out.getD v #[]).any (fun edge => roleSub edge.role ρ') then
       forward := forward.insert v
     for (ρ, u) in st.inn.getD v #[] do
@@ -1080,6 +1107,11 @@ def satStepNode (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences
       st := st.addNominalWatch nominal v
       for label in st.labelList.getD nominal #[] do
         if !lab.contains label then adds := adds.push v label
+      if isBareNominal t st v then
+        st := st.addNominalWatch v nominal
+        let nLab := st.labels.getD nominal {}
+        for label in st.labelList.getD v #[] do
+          if !nLab.contains label then adds := adds.push nominal label
   | .atom (.self r true) =>
     (st, adds) := satStepSelf c ix paths cfg st adds v r
   | .atom (.self r false) =>
