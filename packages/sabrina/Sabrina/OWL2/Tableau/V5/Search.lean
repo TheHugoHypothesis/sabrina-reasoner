@@ -60,7 +60,12 @@ structure V5SearchCtx where
   -- Precomputed per-sat-node backward-universal list `(ρ', g')` for fast graft checks
   satBackAlls : Array (Array (Nat × Nat))
   hasAnyNom : Bool := false
-  -- Precomputed non-affected existByRole check per `(satNode, invRole)`: computed on demand
+  /-- O(1) lookup `(role, filler) ↦ existConceptIds` from `ctx.existByRole`. -/
+  existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  /-- Fast filter: `true` iff concept ID `j` appears as a filler in any `ctx.existByRole` entry. -/
+  hasExistFiller : Array Bool := #[]
+  /-- Precomputed `isUnsupportedAntecedent c.table (k + 1) k` for each concept ID `k`. -/
+  isUnsupArr : Array Bool := #[]
 
 private def mapPushArr {α β : Type} [BEq α] [Hashable α]
     (m : Std.HashMap α (Array β)) (k : α) (v : β) : Std.HashMap α (Array β) :=
@@ -156,6 +161,16 @@ def buildV5SearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       satBackAlls := satBackAlls.push alls
     else
       satBackAlls := satBackAlls.push #[]
+  let mut existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  let mut hasExistFiller : Array Bool := Array.replicate csz false
+  for (r, fks) in ctx.existByRole do
+    for (f, k) in fks do
+      existByRoleFiller := mapPushArr existByRoleFiller (r, f) k
+      if f < hasExistFiller.size then
+        hasExistFiller := hasExistFiller.set! f true
+  let mut isUnsupArr : Array Bool := Array.mkEmpty csz
+  for k in [0:csz] do
+    isUnsupArr := isUnsupArr.push (isUnsupportedAntecedent t (k + 1) k)
   return {
     ix, st, crit, ctx,
     origNodeCount := origNodeCount?.getD st.rep.size,
@@ -167,7 +182,8 @@ def buildV5SearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
     classAssByNom, sameIndByNom, diffIndByNom,
     objAssByNom, negObjByRole, dataAssByNom,
     satActive, satBackAlls,
-    hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false
+    hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false,
+    existByRoleFiller, hasExistFiller, isUnsupArr
   }
 
 /-! ### 2. Cached Completion-Graph Pool (`V5SubGraphCache`) -/
@@ -337,10 +353,19 @@ private def checkSatGraft (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
   -- Check `invSups`: `tboxExist` on `v` (only for fillers present on `u`), `nomCoLe` on `v`, and backward universals
   let invR := sctx.ix.inverse.getD role role
   let invSups := sctx.ix.superRoles.getD invR #[]
+  let uLL := s.labelList[u]!
   for r in invSups do
     if !sctx.ctx.affSet.contains r then
-      for (f, k) in sctx.ctx.existByRole.getD r #[] do
-        if uLab.contains f && !vLab.contains k then return none
+      let exR := sctx.ctx.existByRole.getD r #[]
+      if !exR.isEmpty then
+        if uLL.size < exR.size then
+          for f in uLL do
+            if sctx.hasExistFiller.getD f false then
+              for k in sctx.existByRoleFiller.getD (r, f) #[] do
+                if !vLab.contains k then return none
+        else
+          for (f, k) in exR do
+            if uLab.contains f && !vLab.contains k then return none
   if vHasNom then
     for j in sctx.st.labelList.getD v #[] do
       if let .max _ sRole _ := t.nodes.getD j .top then
@@ -425,21 +450,43 @@ private def SatState.addEdge (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState
           if st.clashed then return st
     -- Incoming `tboxExist` (non-affected) onto `u'` from `u`'s labels
     let uLab := st.labels[u]!
+    let uLL := st.labelList[u]!
     for r in invSups do
       if !sctx.ctx.affSet.contains r then
-        for (f, k) in sctx.ctx.existByRole.getD r #[] do
-          if uLab.contains f then
-            st := st.addLabel c sctx u' k
-            if st.clashed then return st
+        let exR := sctx.ctx.existByRole.getD r #[]
+        if !exR.isEmpty then
+          if uLL.size < exR.size then
+            for f in uLL do
+              if sctx.hasExistFiller.getD f false then
+                for k in sctx.existByRoleFiller.getD (r, f) #[] do
+                  st := st.addLabel c sctx u' k
+                  if st.clashed then return st
+          else
+            for (f, k) in exR do
+              if uLab.contains f then
+                st := st.addLabel c sctx u' k
+                if st.clashed then return st
   -- 2. Forward `tboxExist` onto `u` from `tgt`'s existing labels
   let tgtLab := match tgt with
     | .localNode u' => st.labels.getD u' {}
     | .satNode v => sctx.st.labels.getD v {}
+  let tgtLL := match tgt with
+    | .localNode u' => st.labelList.getD u' #[]
+    | .satNode v => sctx.st.labelList.getD v #[]
   for r in sup do
-    for (f, k) in sctx.ctx.existByRole.getD r #[] do
-      if tgtLab.contains f then
-        st := st.addLabel c sctx u k
-        if st.clashed then return st
+    let exR := sctx.ctx.existByRole.getD r #[]
+    if !exR.isEmpty then
+      if tgtLL.size < exR.size then
+        for f in tgtLL do
+          if sctx.hasExistFiller.getD f false then
+            for k in sctx.existByRoleFiller.getD (r, f) #[] do
+              st := st.addLabel c sctx u k
+              if st.clashed then return st
+      else
+        for (f, k) in exR do
+          if tgtLab.contains f then
+            st := st.addLabel c sctx u k
+            if st.clashed then return st
   return st
 
 /-- Try to inline a cached certified `LocalGraph` `subG` as the target of `(u, role, filler, count)`. -/
@@ -720,31 +767,27 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0
     for k in sctx.ctx.disjByArg.getD j #[] do
       st := st.addLabel c sctx u k
       if st.clashed then return st
-    -- 4. Loop existential trigger for `j` as filler
-    let loU := st.loops[u]!
-    if !loU.isEmpty then
-      for ρ in loU do
-        for supR in sctx.ix.superRoles.getD ρ #[] do
-          for (f, k) in sctx.ctx.existByRole.getD supR #[] do
-            if f == j then
+    -- 4-5b. Loop, incoming, and outgoing `tboxExist` triggers (O(1) via `hasExistFiller` + `existByRoleFiller`)
+    if sctx.hasExistFiller.getD j false then
+      let loU := st.loops[u]!
+      if !loU.isEmpty then
+        for ρ in loU do
+          for supR in sctx.ix.superRoles.getD ρ #[] do
+            for k in sctx.existByRoleFiller.getD (supR, j) #[] do
               st := st.addLabel c sctx u k
               if st.clashed then return st
-    -- 5. Incoming edge `tboxExist` trigger: `u` got new label `j`, propagate `∃r.j` to parents
-    let innU := st.inn[u]!
-    for (rIn, pSrc) in innU do
-      for supR in sctx.ix.superRoles.getD rIn #[] do
-        for (f, k) in sctx.ctx.existByRole.getD supR #[] do
-          if f == j then
+      let innU := st.inn[u]!
+      for (rIn, pSrc) in innU do
+        for supR in sctx.ix.superRoles.getD rIn #[] do
+          for k in sctx.existByRoleFiller.getD (supR, j) #[] do
             st := st.addLabel c sctx pSrc k
             if st.clashed then return st
-    -- 5b. Outgoing edge inverse `tboxExist` trigger: `u` got new label `j`, propagate `∃inv(r).j` to children
-    let outU := st.out[u]!
-    for e in outU do
-      let invE := sctx.ix.inverse.getD e.role e.role
-      for r in sctx.ix.superRoles.getD invE #[] do
-        if !sctx.ctx.affSet.contains r then
-          for (f, k) in sctx.ctx.existByRole.getD r #[] do
-            if f == j then
+      let outU := st.out[u]!
+      for e in outU do
+        let invE := sctx.ix.inverse.getD e.role e.role
+        for r in sctx.ix.superRoles.getD invE #[] do
+          if !sctx.ctx.affSet.contains r then
+            for k in sctx.existByRoleFiller.getD (r, j) #[] do
               match e.target with
               | .localNode u' =>
                 st := st.addLabel c sctx u' k
@@ -780,78 +823,83 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0
   let mut chainAdded := false
   if let some auto := sctx.ctx.auto? then
     let m := st.rep.size
-    let mut queues : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) := {}
-    let mut visMap : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
-    let mut touchedPairs : Array (Nat × Nat) := #[]
-    let enqueuePair := fun (vm : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))
-        (qm : Std.HashMap (Nat × Nat) (Array (Nat × Nat)))
-        (tp : Array (Nat × Nat)) (pg : Nat × Nat) (u' q' : Nat) =>
-      if (vm.getD pg {}).contains (u', q') then (vm, qm, tp)
-      else
-        let tp' := if vm.contains pg then tp else tp.push pg
-        (vm.alter pg (fun o => some ((o.getD {}).insert (u', q'))),
-         qm.alter pg (fun o => some ((o.getD #[]).push (u', q'))),
-         tp')
+    let mut hasEdgeOrLoop8 := false
     for u in [0:m] do
-      for j in st.labelList[u]! do
-        if let .all ρ' g' := t.nodes.getD j .top then
-          if sctx.ctx.affSet.contains ρ' then
-            let q0 := auto.init.getD ρ' 0
-            if auto.nullable.getD q0 false && !(st.labels[u]!).contains g' then
-              st := st.addLabel c sctx u g'
-              chainAdded := true
-              if st.clashed then return st
-            let step0 := auto.step.getD q0 {}
-            if !step0.isEmpty then
-              for e in st.out[u]! do
-                if let .localNode u' := e.target then
-                  if let some q' := step0[e.role]? then
+      if !(st.out[u]!).isEmpty || !(st.loops[u]!).isEmpty then
+        hasEdgeOrLoop8 := true; break
+    if hasEdgeOrLoop8 then
+      let mut queues : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) := {}
+      let mut visMap : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
+      let mut touchedPairs : Array (Nat × Nat) := #[]
+      let enqueuePair := fun (vm : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))
+          (qm : Std.HashMap (Nat × Nat) (Array (Nat × Nat)))
+          (tp : Array (Nat × Nat)) (pg : Nat × Nat) (u' q' : Nat) =>
+        if (vm.getD pg {}).contains (u', q') then (vm, qm, tp)
+        else
+          let tp' := if vm.contains pg then tp else tp.push pg
+          (vm.alter pg (fun o => some ((o.getD {}).insert (u', q'))),
+           qm.alter pg (fun o => some ((o.getD #[]).push (u', q'))),
+           tp')
+      for u in [0:m] do
+        for j in st.labelList[u]! do
+          if let .all ρ' g' := t.nodes.getD j .top then
+            if sctx.ctx.affSet.contains ρ' then
+              let q0 := auto.init.getD ρ' 0
+              if auto.nullable.getD q0 false && !(st.labels[u]!).contains g' then
+                st := st.addLabel c sctx u g'
+                chainAdded := true
+                if st.clashed then return st
+              let step0 := auto.step.getD q0 {}
+              if !step0.isEmpty then
+                for e in st.out[u]! do
+                  if let .localNode u' := e.target then
+                    if let some q' := step0[e.role]? then
+                      (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u' q'
+                for (rIn, u') in st.inn[u]! do
+                  if let some q' := step0[sctx.ix.inverse.getD rIn rIn]? then
                     (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u' q'
-              for (rIn, u') in st.inn[u]! do
-                if let some q' := step0[sctx.ix.inverse.getD rIn rIn]? then
-                  (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u' q'
-              for a in st.loops[u]! do
-                if let some q' := step0[a]? then
-                  (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
-      for e in st.out[u]! do
-        if let .satNode v := e.target then
-          let a := sctx.ix.inverse.getD e.role e.role
-          for (ρ', g') in sctx.ctx.stChainAlls.getD v #[] do
-            let q0 := auto.init.getD ρ' 0
-            if let some q' := (auto.step.getD q0 {})[a]? then
-              (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
-          for (ρ', g', q) in sctx.ctx.visByNode.getD v #[] do
-            if let some q' := (auto.step.getD q {})[a]? then
-              (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
-    for pg in touchedPairs do
-      let g' := pg.2
-      let mut vis := visMap.getD pg {}
-      visMap := visMap.erase pg
-      let mut queue := queues.getD pg #[]
-      queues := queues.erase pg
-      let mut head := 0
-      while head < queue.size do
-        let (u, q) := queue[head]!
-        head := head + 1
-        if u < st.rep.size && auto.nullable.getD q false && !(st.labels[u]!).contains g' then
-          st := st.addLabel c sctx u g'
-          chainAdded := true
-          if st.clashed then return st
-        let stepQ := auto.step.getD q {}
-        if stepQ.isEmpty || u ≥ st.rep.size then continue
+                for a in st.loops[u]! do
+                  if let some q' := step0[a]? then
+                    (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
         for e in st.out[u]! do
-          if let .localNode u' := e.target then
-            if let some q' := stepQ[e.role]? then
+          if let .satNode v := e.target then
+            let a := sctx.ix.inverse.getD e.role e.role
+            for (ρ', g') in sctx.ctx.stChainAlls.getD v #[] do
+              let q0 := auto.init.getD ρ' 0
+              if let some q' := (auto.step.getD q0 {})[a]? then
+                (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
+            for (ρ', g', q) in sctx.ctx.visByNode.getD v #[] do
+              if let some q' := (auto.step.getD q {})[a]? then
+                (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
+      for pg in touchedPairs do
+        let g' := pg.2
+        let mut vis := visMap.getD pg {}
+        visMap := visMap.erase pg
+        let mut queue := queues.getD pg #[]
+        queues := queues.erase pg
+        let mut head := 0
+        while head < queue.size do
+          let (u, q) := queue[head]!
+          head := head + 1
+          if u < st.rep.size && auto.nullable.getD q false && !(st.labels[u]!).contains g' then
+            st := st.addLabel c sctx u g'
+            chainAdded := true
+            if st.clashed then return st
+          let stepQ := auto.step.getD q {}
+          if stepQ.isEmpty || u ≥ st.rep.size then continue
+          for e in st.out[u]! do
+            if let .localNode u' := e.target then
+              if let some q' := stepQ[e.role]? then
+                if !vis.contains (u', q') then
+                  vis := vis.insert (u', q'); queue := queue.push (u', q')
+          for (rIn, u') in st.inn[u]! do
+            if let some q' := stepQ[sctx.ix.inverse.getD rIn rIn]? then
               if !vis.contains (u', q') then
                 vis := vis.insert (u', q'); queue := queue.push (u', q')
-        for (rIn, u') in st.inn[u]! do
-          if let some q' := stepQ[sctx.ix.inverse.getD rIn rIn]? then
-            if !vis.contains (u', q') then
-              vis := vis.insert (u', q'); queue := queue.push (u', q')
-        for a in st.loops[u]! do
-          if let some q' := stepQ[a]? then
-            if !vis.contains (u, q') then
-              vis := vis.insert (u, q'); queue := queue.push (u, q')
+          for a in st.loops[u]! do
+            if let some q' := stepQ[a]? then
+              if !vis.contains (u, q') then
+                vis := vis.insert (u, q'); queue := queue.push (u, q')
     -- 9. O(|g|) chain-existential backward propagation (when `!chainExistTriples.isEmpty`)
     if !sctx.ctx.chainExistTriples.isEmpty && !st.clashed then
       let mut hasAnyEdgeOrLoop := false
@@ -1722,7 +1770,7 @@ where
     | 0, _ => false
     | fuel + 1, k =>
       if decide (k < c.table.concepts.size) &&
-         !isUnsupportedAntecedent c.table (k + 1) k &&
+         !sctx.isUnsupArr.getD k false &&
          !lab.contains k then true
       else if (match sctx.dualOf.getD k none with
           | some nk => lab.contains nk
@@ -1740,7 +1788,7 @@ where
         | .conj l r =>
           collectUnsupDuals c sctx fuel l ++ collectUnsupDuals c sctx fuel r
         | _ =>
-          if isUnsupportedAntecedent c.table (k + 1) k then
+          if sctx.isUnsupArr.getD k false then
             match sctx.dualOf.getD k none with
             | some nk => #[nk]
             | none => #[]
@@ -2519,7 +2567,7 @@ def solveV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
 /-- Warm `V5SubGraphCache` by pre-solving directly critical saturation nodes bottom-up
     (and recording winning disjunct preferences). Tracks failed nodes across passes so they
     are not redundantly retried. -/
-def warmV5Cache (c : CoreTBox p) (sctx : V5SearchCtx) (maxNodes : Nat := 256) : V5SubGraphCache := Id.run do
+def warmV5Cache (c : CoreTBox p) (sctx : V5SearchCtx) (maxNodes : Nat := 512) : V5SubGraphCache := Id.run do
   let n := sctx.st.rep.size
   let t := c.table
   let mut cache : V5SubGraphCache := {}
@@ -2549,7 +2597,7 @@ def warmV5Cache (c : CoreTBox p) (sctx : V5SearchCtx) (maxNodes : Nat := 256) : 
                 pref := pref.insert j true
               else if lab0.contains l then
                 pref := pref.insert j false
-        let byN := if g.rep.size ≤ 24 then cache.byNode.insert v g else cache.byNode
+        let byN := if g.rep.size ≤ 64 then cache.byNode.insert v g else cache.byNode
         cache := { byNode := byN, disjPrefRight := pref }
         solvedCount := solvedCount + 1
         progress := true
@@ -2575,7 +2623,7 @@ private def collectUnsupDualsShared (c : CoreTBox p) (sctx : V5SearchCtx) : Nat 
       | .conj l r =>
         collectUnsupDualsShared c sctx fuel l ++ collectUnsupDualsShared c sctx fuel r
       | _ =>
-        if isUnsupportedAntecedent c.table (k + 1) k then
+        if sctx.isUnsupArr.getD k false then
           match sctx.dualOf.getD k none with
           | some nk => #[nk]
           | none => #[]
@@ -2587,7 +2635,7 @@ private def checkUnsupRefutedShared (c : CoreTBox p) (sctx : V5SearchCtx) (lab :
   | 0, _ => false
   | fuel + 1, k =>
     if decide (k < c.table.concepts.size) &&
-       !isUnsupportedAntecedent c.table (k + 1) k &&
+       !sctx.isUnsupArr.getD k false &&
        !lab.contains k then true
     else if (match sctx.dualOf.getD k none with
         | some nk => lab.contains nk
@@ -2963,24 +3011,24 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
       for k in sctx.ctx.disjByArg.getD j #[] do
         pendingAdds := pendingAdds.push (u, k)
 
-      -- 2d. Loop existentials & incoming/outgoing `tboxExist`
-      let loU := loops[u]!
-      if !loU.isEmpty then
-        for ρ in loU do
-          for supR in sctx.ix.superRoles.getD ρ #[] do
-            for (f, k) in sctx.ctx.existByRole.getD supR #[] do
-              if f == j then pendingAdds := pendingAdds.push (u, k)
-      for (rIn, pSrc) in inn[u]! do
-        if pSrc < rep.size && !bad.getD pSrc true then
-          for supR in sctx.ix.superRoles.getD rIn #[] do
-            for (f, k) in sctx.ctx.existByRole.getD supR #[] do
-              if f == j then pendingAdds := pendingAdds.push (pSrc, k)
-      for e in out[u]! do
-        let invE := sctx.ix.inverse.getD e.role e.role
-        for r in sctx.ix.superRoles.getD invE #[] do
-          if !sctx.ctx.affSet.contains r then
-            for (f, k) in sctx.ctx.existByRole.getD r #[] do
-              if f == j then
+      -- 2d. Loop existentials & incoming/outgoing `tboxExist` (O(1) via `hasExistFiller` + `existByRoleFiller`)
+      if sctx.hasExistFiller.getD j false then
+        let loU := loops[u]!
+        if !loU.isEmpty then
+          for ρ in loU do
+            for supR in sctx.ix.superRoles.getD ρ #[] do
+              for k in sctx.existByRoleFiller.getD (supR, j) #[] do
+                pendingAdds := pendingAdds.push (u, k)
+        for (rIn, pSrc) in inn[u]! do
+          if pSrc < rep.size && !bad.getD pSrc true then
+            for supR in sctx.ix.superRoles.getD rIn #[] do
+              for k in sctx.existByRoleFiller.getD (supR, j) #[] do
+                pendingAdds := pendingAdds.push (pSrc, k)
+        for e in out[u]! do
+          let invE := sctx.ix.inverse.getD e.role e.role
+          for r in sctx.ix.superRoles.getD invE #[] do
+            if !sctx.ctx.affSet.contains r then
+              for k in sctx.existByRoleFiller.getD (r, j) #[] do
                 match e.target with
                 | .localNode u' =>
                   if u' < rep.size && !bad.getD u' true then
@@ -3911,12 +3959,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
     rep := cRep, labels := cLabels, labelList := cLabelList,
     out := cOut, loops := cLoops, nomOverrides, nomDeact
   }
-  if allowCritNoms then
-    return some g
-  else if checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx g then
-    return some g
-  else
-    return none
+  return some g
 
 /-- Stack a certified shared `LocalGraph` `g` onto `(st, crit)` in O(|st| + |g|) time, updating
     `nodeOf` so newly resolved critical concepts point to their active node `st.rep.size + u`.

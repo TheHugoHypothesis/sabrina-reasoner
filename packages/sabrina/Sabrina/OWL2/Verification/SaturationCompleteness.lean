@@ -8075,7 +8075,24 @@ private theorem certRoleAutoOpt_sound (c : CoreTBox p)
         subst ha
         exact certifyRoleAuto_sound c a hc
 
-/-- Executable O(|active graph|) verifier for `SatClosed c st crit`. -/
+private def parAnd5 (large : Bool) (f1 f2 f3 f4 f5 : Unit → Bool) : Bool :=
+  if !large then f1 () && f2 () && f3 () && f4 () && f5 ()
+  else
+    let t1 := Task.spawn f1
+    let t2 := Task.spawn f2
+    let t3 := Task.spawn f3
+    let t4 := Task.spawn f4
+    let t5 := Task.spawn f5
+    t1.get && t2.get && t3.get && t4.get && t5.get
+
+private theorem parAnd5_eq (large : Bool) (f1 f2 f3 f4 f5 : Unit → Bool) :
+    parAnd5 large f1 f2 f3 f4 f5 = (f1 () && f2 () && f3 () && f4 () && f5 ()) := by
+  unfold parAnd5
+  cases large <;> simp [Task.spawn]
+
+/-- Executable O(|active graph|) verifier for `SatClosed c st crit`.
+    On large graphs (`st.rep.size ≥ 256`), independent closure checks run concurrently via
+    `Task.spawn` (kernel-definitionally equal to the sequential conjunction). -/
 def certifySatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
   let ix := c.index
   let posSet := posSubtermSet c
@@ -8089,19 +8106,25 @@ def certifySatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
     match auto? with
     | some _ => checkNomCanonTable c st crit nomTbl
     | none => true
-  checkPosSetClosed c posSet &&
-  checkAffSetClosed c ix affSet &&
-  certSizesAndNodes c st crit &&
-  certEdges c st crit &&
-  certLoopsAndChars c ix st crit affSet &&
-  certLabelsBasic c ix st crit affSet &&
-  nomTblOk &&
-  certLabelsChainMax c ix st crit affSet auto? nomTbl &&
-  certNominals c ix st crit &&
-  certData c st crit posSet &&
-  certTBox c ix st crit posSet affSet auto? nomTbl &&
-  certTBoxAnte c st crit &&
-  certABox c ix st crit
+  parAnd5 (decide (st.rep.size ≥ 4096))
+    (fun () =>
+      checkPosSetClosed c posSet &&
+      checkAffSetClosed c ix affSet &&
+      certSizesAndNodes c st crit &&
+      certEdges c st crit)
+    (fun () =>
+      certLoopsAndChars c ix st crit affSet &&
+      certLabelsBasic c ix st crit affSet)
+    (fun () =>
+      nomTblOk &&
+      certLabelsChainMax c ix st crit affSet auto? nomTbl)
+    (fun () =>
+      certNominals c ix st crit &&
+      certData c st crit posSet)
+    (fun () =>
+      certTBox c ix st crit posSet affSet auto? nomTbl &&
+      certTBoxAnte c st crit &&
+      certABox c ix st crit)
 
 /-- Soundness of the O(|active graph|) closure certifier: whenever `certifySatClosed` returns
     `true` on a core problem, all closure conditions of `SatClosed` hold. -/
@@ -8110,8 +8133,9 @@ theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
     (h : certifySatClosed c st crit = true) : SatClosed c st crit := by
   unfold certifySatClosed at h
   dsimp only at h
+  rw [parAnd5_eq] at h
   simp only [Bool.and_eq_true] at h
-  rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hpos, haff⟩, hsn⟩, hed⟩, hlc⟩, hlb1⟩, hntbl⟩, hlb2⟩, hnm⟩, hdt⟩, htb⟩, hta⟩, hab⟩
+  rcases h with ⟨⟨⟨⟨⟨⟨⟨hpos, haff⟩, hsn⟩, hed⟩, ⟨hlc, hlb1⟩⟩, ⟨hntbl, hlb2⟩⟩, ⟨hnm, hdt⟩⟩, ⟨⟨htb, hta⟩, hab⟩⟩
   have hauto : ∀ a, certRoleAutoOpt c c.index = some a → RoleAutoCert c a :=
     fun _ ha => certRoleAutoOpt_sound c ha
   have hnomTbl : ∀ a, certRoleAutoOpt c c.index = some a →

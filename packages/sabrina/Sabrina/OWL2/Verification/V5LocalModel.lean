@@ -670,6 +670,8 @@ structure LocalCertCtx where
   conjByL : Std.HashMap Nat (Array (Nat × Nat))
   disjByArg : Std.HashMap Nat (Array Nat)
   existByRole : Std.HashMap Nat (Array (Nat × Nat))
+  existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat)
+  dualOf : Array (Option Nat)
   chainExistTriples : Array (Nat × Nat × Nat)
   selfByRole : Std.HashMap Nat (Array Nat)
   unsupTBox : Array (Nat × Nat)
@@ -729,6 +731,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
   let mut conjByL : Std.HashMap Nat (Array (Nat × Nat)) := {}
   let mut disjByArg : Std.HashMap Nat (Array Nat) := {}
   let mut existByRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  let mut existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
   let mut chainExistTriples : Array (Nat × Nat × Nat) := #[]
   let mut dataAnte : Array Nat := #[]
   for k in posSet do
@@ -738,10 +741,14 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
       | .disj l r => disjByArg := mapPush (mapPush disjByArg l k) r k
       | .some r f | .min 1 r f =>
         existByRole := mapPush existByRole r (f, k)
+        existByRoleFiller := mapPush existByRoleFiller (r, f) k
         if affSet.contains r then chainExistTriples := chainExistTriples.push (k, r, f)
       | _ => pure ()
     if k < t.concepts.size && isDataConcept (c.concept k) then
       dataAnte := dataAnte.push k
+  let mut dualOf : Array (Option Nat) := Array.mkEmpty t.concepts.size
+  for k in [0:t.concepts.size] do
+    dualOf := dualOf.push (t.lookup (c.concept k).dual)
   let mut selfByRole : Std.HashMap Nat (Array Nat) := {}
   for k in [0:t.nodes.size] do
     if let .atom (.self r true) := t.nodes.getD k .top then
@@ -1059,7 +1066,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
     return (← t.lookupRole (r, false), ← t.lookup (.nom a true), ← t.lookup (.nom b true))).toArray
   return {
     posSet, affSet, auto?, topOpt, hasNonSimpleChar, hasActiveChainAll,
-    toldMap, conjByL, disjByArg, existByRole, chainExistTriples, selfByRole,
+    toldMap, conjByL, disjByArg, existByRole, existByRoleFiller, dualOf, chainExistTriples, selfByRole,
     unsupTBox, dataAnte, tightList, stHasNom, stIsolated,
     stChainAlls, visByPair, visByNode,
     reachByRole, relStates, accStatesForFiller, revStepMap,
@@ -1133,7 +1140,9 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
   let autoOk := match ctx.auto? with
     | none => true
     | some auto => certifyRoleAuto c auto
-  let topOk := ctx.topOpt == t.lookup .top
+  let topOk :=
+    ctx.topOpt == t.lookup .top &&
+    allRange t.concepts.size fun k => ctx.dualOf.getD k none == t.lookup (c.concept k).dual
   let nonSimpleOk := ctx.hasNonSimpleChar ||
     (p.chars.irreflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
      p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
@@ -1151,6 +1160,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       | .disj l r => (ctx.disjByArg.getD l #[]).contains k && (ctx.disjByArg.getD r #[]).contains k
       | .some r f | .min 1 r f =>
         (ctx.existByRole.getD r #[]).contains (f, k) &&
+        (ctx.existByRoleFiller.getD (r, f) #[]).contains k &&
         (!ctx.affSet.contains r || ctx.chainExistTriples.contains (k, r, f))
       | _ => true
     else true) &&
@@ -1629,6 +1639,38 @@ private def buildLocalTight (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) 
     if !ts.isEmpty then out := out.set! u ts
   return out
 
+private def checkExistFast (ctx : LocalCertCtx) (r : Nat)
+    (srcLL : Array Nat) (srcLab : Std.HashSet Nat) (dstLab : Std.HashSet Nat) : Bool :=
+  let exR := ctx.existByRole.getD r #[]
+  if exR.isEmpty then true
+  else if srcLL.size < exR.size then
+    srcLL.all fun f => (ctx.existByRoleFiller.getD (r, f) #[]).all dstLab.contains
+  else
+    exR.all fun fk => !srcLab.contains fk.1 || dstLab.contains fk.2
+
+private theorem checkExistFast_sound {ctx : LocalCertCtx} {r f k : Nat}
+    {srcLL : Array Nat} {srcLab dstLab : Std.HashSet Nat}
+    (hchk : checkExistFast ctx r srcLL srcLab dstLab = true)
+    (hiff : ∀ j, j ∈ srcLL.toList ↔ j ∈ srcLab)
+    (hfk : (f, k) ∈ (ctx.existByRole.getD r #[]).toList)
+    (hfkF : k ∈ (ctx.existByRoleFiller.getD (r, f) #[]).toList)
+    (hf : f ∈ srcLab) : k ∈ dstLab := by
+  unfold checkExistFast at hchk
+  dsimp only at hchk
+  have hne : (ctx.existByRole.getD r #[]).isEmpty = false := by
+    cases he : (ctx.existByRole.getD r #[]).isEmpty with
+    | false => rfl
+    | true => rw [Array.isEmpty_iff.mp he] at hfk; simp at hfk
+  rw [hne, ite_eq_right (by decide)] at hchk
+  by_cases hlt : srcLL.size < (ctx.existByRole.getD r #[]).size
+  · rw [ite_eq_left hlt] at hchk
+    have hfLL : f ∈ srcLL.toList := (hiff f).mpr hf
+    exact Std.HashSet.contains_iff_mem.mp (array_all_sound (array_all_sound hchk f hfLL) k hfkF)
+  · rw [ite_eq_right hlt] at hchk
+    have h1 := array_all_sound hchk (f, k) hfk
+    rw [Std.HashSet.contains_iff_mem.mpr hf, Bool.not_true, Bool.false_or] at h1
+    exact Std.HashSet.contains_iff_mem.mp h1
+
 /-- Executable O(|g|) verifier certifying that `g` grafted onto `(st, crit)` yields a
     `SatClosed` completion graph and therefore a model of `p` realizing `g.labels[0]`. -/
 def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
@@ -1654,6 +1696,9 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
     let targetLabels (tgt : LocalTarget) : Std.HashSet Nat := match tgt with
       | .localNode u' => g.labels.getD u' {}
       | .satNode v => st.labels.getD v {}
+    let targetLabelList (tgt : LocalTarget) : Array Nat := match tgt with
+      | .localNode u' => g.labelList.getD u' #[]
+      | .satNode v => st.labelList.getD v #[]
     let nomOvOk :=
       (g.nomDeact.all fun v =>
         isActiveB st crit v &&
@@ -1682,7 +1727,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
       | .localNode u' => hasPosNomList c (g.labelList.getD u' #[])
       | .satNode v => ctx.stHasNom.getD v false
     let decidedAt (lab : Std.HashSet Nat) (d : Nat) : Bool :=
-      lab.contains d || match t.lookup (c.concept d).dual with
+      lab.contains d || match ctx.dualOf.getD d none with
         | some nd => lab.contains nd
         | none => false
     -- Local nominal-collapse table (when `ctx.auto?.isSome`).
@@ -1826,11 +1871,11 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             -- `tboxExist` (non-affected `inn` disjunct) on `v`
             invSups.all (fun r =>
               ctx.affSet.contains r ||
-              (ctx.existByRole.getD r #[]).all fun fk => !lab.contains fk.1 || (st.labels.getD v {}).contains fk.2) &&
+              checkExistFast ctx r ll lab (st.labels.getD v {})) &&
             -- `maxTightParent` on `v`
             (ctx.tightList.getD v #[]).all (fun sd =>
               !(ix.superRoles.getD e.role #[]).contains (ix.inverse.getD sd.1 sd.1) ||
-              (!lab.contains sd.2 && match t.lookup (c.concept sd.2).dual with
+              (!lab.contains sd.2 && match ctx.dualOf.getD sd.2 none with
                 | some nd => lab.contains nd | none => false))) &&
         -- `groupTargetEq`
         edges.all (fun e₁ => edges.all fun e₂ =>
@@ -1841,7 +1886,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           | .localNode u' =>
             (locTight.getD u' #[]).all fun sd =>
               !(ix.superRoles.getD e.role #[]).contains (ix.inverse.getD sd.1 sd.1) ||
-              (!lab.contains sd.2 && match t.lookup (c.concept sd.2).dual with
+              (!lab.contains sd.2 && match ctx.dualOf.getD sd.2 none with
                 | some nd => lab.contains nd | none => false))
       -- 3. Loops & role characteristics
       let loopsOk :=
@@ -1880,7 +1925,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
       -- 4. Label-expansion closure + nominals + max bounds + chain universals
       let labelsOk := ll.all fun j =>
         let notBot := match c.concept j with | .bottom => false | _ => true
-        let noComp := match t.lookup (c.concept j).dual with
+        let noComp := match ctx.dualOf.getD j none with
           | some k => !lab.contains k | none => true
         let nodeOk := match t.nodes.getD j .top with
           | .conj l r => lab.contains l && lab.contains r
@@ -1991,16 +2036,18 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
         allHashSet loops (fun ρ =>
           (ctx.selfByRole.getD ρ #[]).all lab.contains &&
           (ix.superRoles.getD ρ #[]).all fun r =>
-            (ctx.existByRole.getD r #[]).all fun fk => !lab.contains fk.1 || lab.contains fk.2) &&
+            checkExistFast ctx r ll lab lab) &&
         edges.all (fun e =>
           let lw := targetLabels e.target
+          let lwLL := targetLabelList e.target
           (ix.superRoles.getD e.role #[]).all fun r =>
-            (ctx.existByRole.getD r #[]).all fun fk => !lw.contains fk.1 || lab.contains fk.2) &&
+            checkExistFast ctx r lwLL lw lab) &&
         inc.all (fun p =>
           let lu := g.labels.getD p.2 {}
+          let luLL := g.labelList.getD p.2 #[]
           (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).all fun r =>
             ctx.affSet.contains r ||
-            (ctx.existByRole.getD r #[]).all fun fk => !lu.contains fk.1 || lab.contains fk.2) &&
+            checkExistFast ctx r luLL lu lab) &&
         ctx.unsupTBox.all (fun e => lab.contains e.2 || conjRefutedLocal c lab (t.nodes.size + 1) e.1)
       syncOk && edgesOk && loopsOk && labelsOk && dataOk && tboxOk
     sizesOk && nomOvOk && locInnOk && locCanonOk && chainAllOk && chainExistOk && nodesOk
@@ -2205,6 +2252,24 @@ private theorem node_all_role_lt (c : CoreTBox p) {j ρ' g' : Nat}
     rw [hcj] at hok
     obtain ⟨_, _, _, hrrGet, _, _⟩ := hok
     exact Table.lt_of_getElem? hrrGet
+
+private theorem node_max_filler_lt (c : CoreTBox p) {j cnt s d : Nat}
+    (hj : j < c.table.concepts.size) (hnd : c.table.nodes.getD j .top = .max cnt s d) :
+    d < c.table.concepts.size := by
+  have hjN : j < c.table.nodes.size := c.wf.size ▸ hj
+  have hok := c.wf.nodes j hjN
+  have hget : c.table.nodes[j]? = some (.max cnt s d) := by
+    have h1 := Array.getElem?_eq_getElem hjN
+    have h2 : c.table.nodes.getD j .top = c.table.nodes[j] := by simp [Array.getD_eq_getD_getElem?, h1]
+    exact h1.trans (congrArg some (h2.symm.trans hnd))
+  unfold Table.NodeOK at hok
+  rw [hget] at hok
+  cases hcj : c.table.concepts[j]? with
+  | none => rw [hcj] at hok; exact absurd hok id
+  | some cpt =>
+    rw [hcj] at hok
+    obtain ⟨_, _, _, _, hdLt, _⟩ := hok
+    exact Table.lt_of_getElem? hdLt
 
 private theorem node_exist_role_lt (c : CoreTBox p) {k r f : Nat}
     (hk : k < c.table.nodes.size)
@@ -2719,7 +2784,10 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hsatOk, hposOk⟩, haffOk⟩, hautoOk⟩, htopOk⟩, hnonSimpleOk⟩,
     htoldOk⟩, hposMapsOk⟩, hselfMapOk⟩, hunsupOk⟩, hcharsOk⟩, hstNomCanonOk⟩, hstNodesOk⟩, hvisOk⟩, hceOk⟩ := hctx
   have hcl : SatClosed c st crit := certifySatClosed_sound c hcore hsatOk
-  have htopEq : ctx.topOpt = c.table.lookup .top := beq_iff_eq.mp htopOk
+  obtain ⟨htopOk1, hdualOk⟩ := htopOk
+  have htopEq : ctx.topOpt = c.table.lookup .top := beq_iff_eq.mp htopOk1
+  have hdualEq : ∀ k, k < c.table.concepts.size → ctx.dualOf.getD k none = c.table.lookup (c.concept k).dual :=
+    fun k hk => beq_iff_eq.mp (allRange_sound hdualOk k hk)
   have hautoCert : ∀ auto, ctx.auto? = some auto → RoleAutoCert c auto := by
     intro auto ha; rw [ha] at hautoOk; exact certifyRoleAuto_sound c auto hautoOk
   -- 2. Unpack `checkLocalModel`
@@ -3117,10 +3185,12 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨⟨⟨⟨⟨⟨hchAsy, hchDisj⟩, hchIrr⟩, hchRef⟩, hchSelf⟩, hchDiff⟩, hchNegObj⟩ := hcharsOk
   -- Helper: `decidedAt` soundness
   have hdecided_sound : ∀ {lab : Std.HashSet Nat} {d : Nat},
-      (lab.contains d || match c.table.lookup (c.concept d).dual with
+      d < c.table.concepts.size →
+      (lab.contains d || match ctx.dualOf.getD d none with
         | some nd => lab.contains nd | none => false) = true →
       d ∈ lab ∨ ∃ nd ∈ lab, c.concept nd = (c.concept d).dual := by
-    intro lab d h
+    intro lab d hdlt h
+    rw [hdualEq d hdlt] at h
     rcases Bool.or_eq_true_iff.mp h with hd | hnd
     · exact .inl (Std.HashSet.contains_iff_mem.mp hd)
     · cases hlk : c.table.lookup (c.concept d).dual with
@@ -4266,8 +4336,9 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
           exact this.symm.trans hdual
         have hlk : c.table.lookup (c.concept j).dual = some k := by
           rw [← hck]; exact hcore.canon.lookupComplete k hklt
+        have hjlt := (hlocSync u hu).2.1 j hj
         have hnc := h1.1.2
-        rw [hlk] at hnc; dsimp only at hnc
+        rw [hdualEq j hjlt, hlk] at hnc; dsimp only at hnc
         rw [Std.HashSet.contains_iff_mem.mpr hk] at hnc; cases hnc
     conjClosed := by
       intro v hv j hj l r hnd
@@ -4837,7 +4908,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
         simp only [Bool.and_eq_true] at hn
         have hd := hn.1.1.1.2
         rw [Std.HashSet.contains_iff_mem.mpr hlo, Bool.not_true, Bool.false_or] at hd
-        exact hdecided_sound hd
+        exact hdecided_sound (node_max_filler_lt c ((hlocSync u hu).2.1 j hj) hnd) hd
     maxOutDecided := by
       intro v hv j hj cnt s d hnd e he hsup
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
@@ -4857,7 +4928,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
         simp only [toWitnessEdge] at hsup ⊢
         rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup), Bool.not_true, Bool.false_or] at hd
         rw [htargetLab u hu e₀ he₀]
-        exact hdecided_sound hd
+        exact hdecided_sound (node_max_filler_lt c ((hlocSync u hu).2.1 j hj) hnd) hd
     maxTightParent := by
       intro u hu e he j hj cnt s d hnd hmc hsup
       rcases (hact_iff u).mp hu with ⟨ult, uSt, _⟩ | ⟨hge, hlt⟩
@@ -4894,6 +4965,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
           rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup), Bool.not_true, Bool.false_or] at htp
           obtain ⟨hnotD, hndE⟩ := Bool.and_eq_true_iff.mp htp
           refine ⟨(fun hd => by rw [Std.HashSet.contains_iff_mem.mpr hd] at hnotD; cases hnotD), ?_⟩
+          rw [hdualEq d (node_max_filler_lt c (hcl.labelInBounds v' ht.1 j hj) hnd)] at hndE
           cases hlk : c.table.lookup (c.concept d).dual with
           | none => rw [hlk] at hndE; cases hndE
           | some nd =>
@@ -4921,6 +4993,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
           rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup), Bool.not_true, Bool.false_or] at htp
           obtain ⟨hnotD, hndE⟩ := Bool.and_eq_true_iff.mp htp
           refine ⟨(fun hd => by rw [Std.HashSet.contains_iff_mem.mpr hd] at hnotD; cases hnotD), ?_⟩
+          rw [hdualEq d (node_max_filler_lt c ((hlocSync u' ht.1).2.1 j hj) hnd)] at hndE
           cases hlk : c.table.lookup (c.concept d).dual with
           | none => rw [hlk] at hndE; cases hndE
           | some nd =>
@@ -5205,10 +5278,12 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
       have hkPos := mem_posSet_of_tbox_posSubterm c hposOk hpt
       have hpm0 := (Bool.and_eq_true_iff.mp (allHashSet_sound hposMapsOk k hkPos)).1
       have hpm : (ctx.existByRole.getD r #[]).contains (f, k) = true ∧
+          (ctx.existByRoleFiller.getD (r, f) #[]).contains k = true ∧
           (!ctx.affSet.contains r || ctx.chainExistTriples.contains (k, r, f)) = true := by
         rcases hnd with hnd | hnd <;>
-          (simp only [hklt, ↓reduceIte, hnd] at hpm0; exact Bool.and_eq_true_iff.mp hpm0)
+          (simp only [hklt, ↓reduceIte, hnd, Bool.and_eq_true] at hpm0; exact ⟨hpm0.1.1, hpm0.1.2, hpm0.2⟩)
       have hfkMem : (f, k) ∈ (ctx.existByRole.getD r #[]).toList := mem_of_contains_array hpm.1
+      have hfkFMem : k ∈ (ctx.existByRoleFiller.getD (r, f) #[]).toList := mem_of_contains_array hpm.2.1
       rcases hcond with ⟨ρ, hρ, hsup, hf⟩ | ⟨e, he, hsup, hf⟩ | ⟨⟨ρ, w, hin, hsup, hfW⟩, hnoAuto⟩ | ⟨haffR, _, hnoAuto⟩
       · -- Loop disjunct
         rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
@@ -5219,9 +5294,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
           have htb := (hnodeU u hu).2
           simp only [Bool.and_eq_true] at htb
           have h1 := (Bool.and_eq_true_iff.mp (allHashSet_sound htb.1.1.1.2 ρ hρ)).2
-          have h2 := array_all_sound (array_all_sound h1 r hsup) (f, k) hfkMem
-          rw [Std.HashSet.contains_iff_mem.mpr hf, Bool.not_true, Bool.false_or] at h2
-          exact Std.HashSet.contains_iff_mem.mp h2
+          exact checkExistFast_sound (array_all_sound h1 r hsup) (hlocSync u hu).1 hfkMem hfkFMem hf
       · -- Outgoing edge disjunct
         rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
         · rw [hout_lt v hvlt] at he
@@ -5238,13 +5311,21 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
           have htb := (hnodeU u hu).2
           simp only [Bool.and_eq_true] at htb
           have h1 := array_all_sound (array_all_sound htb.1.1.2 e₀ he₀) r hsup
-          have h2 := array_all_sound h1 (f, k) hfkMem
-          rw [Std.HashSet.contains_iff_mem.mpr hf, Bool.not_true, Bool.false_or] at h2
-          exact Std.HashSet.contains_iff_mem.mp h2
+          have htgIff : ∀ j, j ∈ (match e₀.target with
+              | .localNode u' => g.labelList.getD u' #[]
+              | .satNode v' => st.labelList.getD v' #[]).toList ↔
+              j ∈ (match e₀.target with
+              | .localNode u' => g.labels.getD u' {}
+              | .satNode v' => st.labels.getD v' {}) := by
+            have htbE := hlocEdgeTgt u hu e₀ he₀
+            cases hte : e₀.target with
+            | localNode u' => rw [hte] at htbE; exact (hlocSync u' htbE.1).1
+            | satNode v' => rw [hte] at htbE; exact hcl.labelListIff v' htbE.1
+          exact checkExistFast_sound h1 htgIff hfkMem hfkFMem hf
       · -- Incoming edge disjunct
         cases hrAff : ctx.affSet.contains r with
         | true =>
-          have htr := hpm.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
+          have htr := hpm.2.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
           exact Classical.byContradiction fun hkNot =>
             hnoAuto (hAutoExistClosed v hv k r f (mem_of_contains_array htr) hrlt hkNot)
         | false =>
@@ -5274,9 +5355,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
               simp only [Bool.and_eq_true] at hgr
               have hi := array_all_sound hgr.1.2 r hsup
               rw [hrAff, Bool.false_or] at hi
-              have hfk2 := array_all_sound hi (f, k) hfkMem
-              rw [Std.HashSet.contains_iff_mem.mpr hfW, Bool.not_true, Bool.false_or] at hfk2
-              exact Std.HashSet.contains_iff_mem.mp hfk2
+              exact checkExistFast_sound hi (hlocSync u₀ hu₀).1 hfkMem hfkFMem hfW
           · obtain ⟨u, hu, rfl⟩ : ∃ u < m, v = n + u := ⟨v - n, by omega, by omega⟩
             simp only [graftState] at hin
             rw [mem_graftInn_ge hu] at hin
@@ -5297,14 +5376,12 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
             simp only [Bool.and_eq_true] at htb
             have hi := array_all_sound (array_all_sound htb.1.2 (e.role, u₀) hmemI) r hsup
             rw [hrAff, Bool.false_or] at hi
-            have hfk2 := array_all_sound hi (f, k) hfkMem
-            rw [Std.HashSet.contains_iff_mem.mpr hfW, Bool.not_true, Bool.false_or] at hfk2
             rw [hlab_ge u hu]
-            exact Std.HashSet.contains_iff_mem.mp hfk2
+            exact checkExistFast_sound hi (hlocSync u₀ hu₀).1 hfkMem hfkFMem hfW
       · -- Affected role disjunct
         have hrAff : ctx.affSet.contains r = true :=
           Std.HashSet.contains_iff_mem.mpr (mem_affSet_of_affected c hcore haffOk hrlt haffR)
-        have htr := hpm.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
+        have htr := hpm.2.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
         exact Classical.byContradiction fun hkNot =>
           hnoAuto (hAutoExistClosed v hv k r f (mem_of_contains_array htr) hrlt hkNot)
     tboxSelf := by
