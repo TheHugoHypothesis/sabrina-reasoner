@@ -60,6 +60,9 @@ structure V5SearchCtx where
   -- Precomputed per-sat-node backward-universal list `(ρ', g')` for fast graft checks
   satBackAlls : Array (Array (Nat × Nat))
   hasAnyNom : Bool := false
+  /-- Cap on local completion-graph nodes per query. Not ontology-tuned: `searchSatV5` doubles it
+      (and quadruples the call budget) each time a query ends `.incomplete`. -/
+  maxLocalNodes : Nat := 96
   /-- O(1) lookup `(role, filler) ↦ existConceptIds` from `ctx.existByRole`. -/
   existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
   /-- Fast filter: `true` iff concept ID `j` appears as a filler in any `ctx.existByRole` entry. -/
@@ -584,7 +587,7 @@ private def tryInlineSubGraph (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatStat
     into a fresh local node `uNew` initialized from `st.labelList[v]` and `st.loops[v]`. -/
 private def SatState.materializeSatTarget (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
     (u grp v : Nat) : Option (Nat × SatState) := Id.run do
-  if s.rep.size ≥ 96 then return none
+  if s.rep.size ≥ sctx.maxLocalNodes then return none
   let repV := sctx.st.rep.getD v 0
   let (uNew, st1) := s.allocNode c sctx repV
   let mut st := st1
@@ -1708,7 +1711,7 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
             if !sReuse.clashed then
               return searchSatAux c sctx cache allowGraft rem sReuse repairFuel
         -- Allocate fresh local witness node `uNew`
-        if m ≥ 96 then return (.incomplete, rem)
+        if m ≥ sctx.maxLocalNodes then return (.incomplete, rem)
         let (uNew, s1) := s.allocNode c sctx f
         let mut s2 := { s1 with seedToNode := s1.seedToNode.insert seedArr uNew }
         for k in seedArr do
@@ -1802,9 +1805,9 @@ where
           else #[]
       else #[]
 
-/-- Run fast local completion-graph search for `premises` with a bounded total call budget. -/
-def searchSatV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
-    (cache : V5SubGraphCache := {}) (budget : Nat := 1500) : SatSearchRes := Id.run do
+/-- One search attempt at a fixed budget / local-node cap. -/
+private def searchSatV5Once (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
+    (cache : V5SubGraphCache) (budget : Nat) : SatSearchRes := Id.run do
   if premises.isEmpty then return .incomplete
   let (u0, s0) := SatState.empty.allocNode c sctx premises[0]!
   let mut s := s0
@@ -1816,6 +1819,16 @@ def searchSatV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
   | .clashed | .incomplete =>
     let (res2, _) := searchSatAux c sctx cache false (min budget 800) s 2
     return res2
+
+/-- Run fast local completion-graph search for `premises`. Instead of a fixed ontology-tuned budget,
+    an `.incomplete` outcome escalates geometrically (budget ×4, local-node cap ×2) for up to
+    `levels` extra attempts, so hard queries get more room and easy ones stay cheap. -/
+def searchSatV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
+    (cache : V5SubGraphCache := {}) (budget : Nat := 1500) (levels : Nat := 2) : SatSearchRes :=
+  match searchSatV5Once c sctx premises cache budget, levels with
+  | .incomplete, levels' + 1 =>
+    searchSatV5 c { sctx with maxLocalNodes := sctx.maxLocalNodes * 2 } premises cache (budget * 4) levels'
+  | res, _ => res
 
 /-! ### 4. Proof-Producing UNSAT Tableau (`proveUnsatV5`) -/
 
@@ -2889,7 +2902,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
       satToLoc := satToLoc.insert v u
   let m0 := critNodes.size
   if m0 == 0 then return none
-  let maxNodes := m0 + 4096
+  let maxNodes := m0 + max 4096 (m0 / 4)
 
   -- Initialize arrays with copy-on-write sharing from `st`
   let mut rep : Array Nat := Array.mkEmpty m0
