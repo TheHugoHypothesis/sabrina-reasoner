@@ -826,4 +826,129 @@ Ontology(<http://example.org/swrl/base-inconsistent>
   let guardExpr := ClassExpr.named (ex "G")
   (encodeDLSafeRuleWithGuard inds guardExpr cliqueRule (maxAxioms := 5)).isNone
 
+/-! ### 12. Lazy CEGAR Classification for High-Arity Multi-Variable SWRL Rules -/
+
+-- 12a. Consistent ontology with 30 individuals and a 4-variable cyclic SWRL rule
+--      (30^4 = 810,000 groundings, exceeding the 20,000 eager budget):
+--      `runClassifyDocument` automatically engages `classifyWithSWRLCEGAR` and certifies it.
+private def cegarConsistentDoc : String :=
+  let indDecls := String.intercalate "\n  " ((List.range 30).map fun k => s!"ClassAssertion(ex:Node ex:n{k})")
+  s!"
+Prefix(ex:=<http://example.org/cegar#>)
+Prefix(var:=<urn:swrl:var#>)
+Ontology(<http://example.org/cegar/consistent>
+  Declaration(Class(ex:Node))
+  Declaration(Class(ex:Special))
+  Declaration(ObjectProperty(ex:r))
+  Declaration(ObjectProperty(ex:s))
+  SubClassOf(ex:Special ex:Node)
+  {indDecls}
+  ObjectPropertyAssertion(ex:r ex:n0 ex:n1)
+  ObjectPropertyAssertion(ex:r ex:n1 ex:n2)
+  ObjectPropertyAssertion(ex:r ex:n2 ex:n3)
+  ObjectPropertyAssertion(ex:r ex:n3 ex:n0)
+  DLSafeRule(
+    Body(
+      ObjectPropertyAtom(ex:r Variable(var:a) Variable(var:b))
+      ObjectPropertyAtom(ex:r Variable(var:b) Variable(var:c))
+      ObjectPropertyAtom(ex:r Variable(var:c) Variable(var:d))
+      ObjectPropertyAtom(ex:r Variable(var:d) Variable(var:a))
+    )
+    Head(
+      ObjectPropertyAtom(ex:s Variable(var:a) Variable(var:c))
+      ObjectPropertyAtom(ex:s Variable(var:b) Variable(var:d))
+    )
+  )
+)
+"
+
+#guard
+  let (c, j) := OFNQuery.runClassifyDocument "cegar-consistent" cegarConsistentDoc [] false 2 true
+  c == 0 && jsonFieldStr j "verdict" == "CLASSIFIED"
+
+-- 12b. Base-consistent ontology made INCONSISTENT by a 4-variable cyclic SWRL rule
+--      over 30 individuals (exceeding the 20,000 eager budget):
+--      CEGAR lazily discovers the single violated 4-cycle and proves INCONSISTENT_ONTOLOGY.
+private def cegarInconsistentDoc : String :=
+  let indDecls := String.intercalate "\n  " ((List.range 30).map fun k => s!"ClassAssertion(ex:Node ex:n{k})")
+  s!"
+Prefix(ex:=<http://example.org/cegar#>)
+Prefix(var:=<urn:swrl:var#>)
+Ontology(<http://example.org/cegar/inconsistent>
+  Declaration(Class(ex:Node))
+  Declaration(Class(ex:Flagged))
+  Declaration(Class(ex:Safe))
+  Declaration(ObjectProperty(ex:r))
+  Declaration(ObjectProperty(ex:s))
+  DisjointClasses(ex:Flagged ex:Safe)
+  {indDecls}
+  ClassAssertion(ex:Safe ex:n0)
+  ObjectPropertyAssertion(ex:r ex:n0 ex:n1)
+  ObjectPropertyAssertion(ex:r ex:n1 ex:n2)
+  ObjectPropertyAssertion(ex:r ex:n2 ex:n3)
+  ObjectPropertyAssertion(ex:r ex:n3 ex:n0)
+  DLSafeRule(
+    Body(
+      ObjectPropertyAtom(ex:r Variable(var:a) Variable(var:b))
+      ObjectPropertyAtom(ex:r Variable(var:b) Variable(var:c))
+      ObjectPropertyAtom(ex:r Variable(var:c) Variable(var:d))
+      ObjectPropertyAtom(ex:r Variable(var:d) Variable(var:a))
+    )
+    Head(
+      ClassAtom(ex:Flagged Variable(var:a))
+      ObjectPropertyAtom(ex:s Variable(var:b) Variable(var:d))
+    )
+  )
+)
+"
+
+#guard
+  let (c, j) := OFNQuery.runClassifyDocument "cegar-inconsistent" cegarInconsistentDoc [] false 2 true
+  c == 0 && jsonFieldStr j "verdict" == "INCONSISTENT_ONTOLOGY"
+
+-- 12c. Lazy CEGAR discovers a new TBox subsumption (`Anchor ⊑ Target`) induced by a
+--      4-variable cyclic SWRL rule over 30 individuals.
+private def cegarSubsumptionDoc : String :=
+  let indDecls := String.intercalate "\n  " ((List.range 30).map fun k => s!"ClassAssertion(ex:Node ex:n{k})")
+  s!"
+Prefix(ex:=<http://example.org/cegar#>)
+Prefix(var:=<urn:swrl:var#>)
+Ontology(<http://example.org/cegar/subsumption>
+  Declaration(Class(ex:Node))
+  Declaration(Class(ex:Anchor))
+  Declaration(Class(ex:Target))
+  Declaration(ObjectProperty(ex:r))
+  Declaration(ObjectProperty(ex:s))
+  EquivalentClasses(ex:Anchor ObjectOneOf(ex:n0))
+  {indDecls}
+  ObjectPropertyAssertion(ex:r ex:n0 ex:n1)
+  ObjectPropertyAssertion(ex:r ex:n1 ex:n2)
+  ObjectPropertyAssertion(ex:r ex:n2 ex:n3)
+  ObjectPropertyAssertion(ex:r ex:n3 ex:n0)
+  DLSafeRule(
+    Body(
+      ObjectPropertyAtom(ex:r Variable(var:a) Variable(var:b))
+      ObjectPropertyAtom(ex:r Variable(var:b) Variable(var:c))
+      ObjectPropertyAtom(ex:r Variable(var:c) Variable(var:d))
+      ObjectPropertyAtom(ex:r Variable(var:d) Variable(var:a))
+    )
+    Head(
+      ClassAtom(ex:Target Variable(var:a))
+      ObjectPropertyAtom(ex:s Variable(var:b) Variable(var:d))
+    )
+  )
+)
+"
+
+#guard
+  match parseDocument cegarSubsumptionDoc with
+  | .ok doc =>
+    match OFNQuery.classifyWithSWRLCEGAR doc.ontology doc.declarations doc.rules 2 false with
+    | some (h, _) =>
+      h.consistent &&
+      h.subsumptions.contains ("http://example.org/cegar#Anchor", "http://example.org/cegar#Target") &&
+      !h.subsumptions.contains ("http://example.org/cegar#Target", "http://example.org/cegar#Anchor")
+    | none => false
+  | .error _ => false
+
 end SabrinaTests.SWRLTests

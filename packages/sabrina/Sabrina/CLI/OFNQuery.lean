@@ -623,6 +623,96 @@ private def parseServiceRequest (j : Json) (cliStrict : Bool) (extraLib : List (
     return (id, docText, lib ++ extraLib, opts.strictOwl2DL)
   | _ => throw "expected [format, id, ontologyText, (optional importsObj), (optional optionsObj)]"
 
+/-- Lazy CEGAR classification for OWL 2 DL + multi-variable DL-safe SWRL rules whose
+    eager grounding exceeds the static budget:
+    1. Partition rules into compact eager axioms + `lazyRules`.
+    2. Repeatedly classify `baseOnt ++ activeAxs` using the exact OWL 2 classifier.
+    3. If inconsistent, return immediately (kernel-sound by `SWRL.entailsWithRules_of_ground_instances`).
+    4. If consistent, verify base consistency, each satisfiable class, and each non-subsumption
+       pair via finite `SROIQDModel` witnesses checked against `lazyRules` on `namedInds`.
+       Whenever any witness violates a rule grounding, instantiate only those violated
+       groundings (`encodeGroundRuleSmart`) into `activeAxs` and repeat. -/
+def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRL.SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
+    (maxRounds : Nat := 32) (eagerBudget : Nat := 512) :
+    Option (Classification.ClassHierarchy × Option IRI) := Id.run do
+  let namedInds := SWRL.collectNamedIndividuals ontology rules
+    (declaredNamedInds declarations)
+  let (guardCls?, guardAxs, eagerAxs, lazyRules) ←
+    match SWRL.partitionSWRLRulesForCEGAR ontology namedInds rules [] eagerBudget with
+    | .ok r => pure r
+    | .error _ => return none
+  let baseOnt := ontology ++ guardAxs ++ eagerAxs
+  if lazyRules.isEmpty then
+    match FastClassification.classifyOntologyFastRuntime baseOnt declarations numWorkers guardCls? profilePairs with
+    | some h => return some (h, guardCls?)
+    | none => return none
+  -- Fresh witness individual outside `namedInds` (so DL-safe rules do not bind to it)
+  let mut witnessIdx := namedInds.length
+  let mut freshInd := s!"urn:sabrina:cegar:witness#{witnessIdx}"
+  while namedInds.contains freshInd do
+    witnessIdx := witnessIdx + 1
+    freshInd := s!"urn:sabrina:cegar:witness#{witnessIdx}"
+  let mut activeAxs : List Axiom := []
+  for _ in List.range maxRounds do
+    let curOnt := baseOnt ++ activeAxs
+    let some h := FastClassification.classifyOntologyFastRuntime curOnt declarations numWorkers guardCls? profilePairs
+      | return none
+    if !h.consistent then
+      return some (h, guardCls?)
+    -- Step 1: verify base consistency model against `lazyRules`
+    let mut verifiedModels : Array SROIQD.SROIQDModel := #[]
+    let mut violatedAxs : List Axiom := []
+    match SWRL.proposeAndVerifyModelForCEGAR curOnt namedInds lazyRules with
+    | .verifiedModel m0 => verifiedModels := verifiedModels.push m0
+    | .violated newAxs => violatedAxs := newAxs
+    | .refuted =>
+      let incHier : Classification.ClassHierarchy := {
+        consistent := false
+        classes := h.classes
+        unsatisfiable := h.classes
+        subsumptions := []
+        equivalences := []
+        directParents := []
+      }
+      return some (incHier, guardCls?)
+    | .unknown => return none
+    if !violatedAxs.isEmpty then
+      activeAxs := activeAxs ++ violatedAxs
+      continue
+    -- Step 2: verify every satisfiable class and non-subsumption pair against `lazyRules`
+    let unsatSet : Std.HashSet IRI := h.unsatisfiable.foldl (fun s c => s.insert c) {}
+    let subSet : Std.HashSet (IRI × IRI) := h.subsumptions.foldl (fun s p => s.insert p) {}
+    let satClasses := h.classes.filter fun c => !unsatSet.contains c
+    let mut failed := false
+    for a in satClasses do
+      if !violatedAxs.isEmpty || failed then break
+      -- Ensure at least one verified model satisfies `a`
+      if !verifiedModels.any (fun m => SWRL.modelWitnessesClassSat m a) then
+        let probeOnt := curOnt ++ [.classAssertion (.named a) (.named freshInd)]
+        match SWRL.proposeAndVerifyModelForCEGAR probeOnt namedInds lazyRules with
+        | .verifiedModel mA => verifiedModels := verifiedModels.push mA
+        | .violated newAxs => violatedAxs := newAxs
+        | .refuted | .unknown => failed := true
+      if !violatedAxs.isEmpty || failed then break
+      -- Ensure every non-subsumer `b` of `a` is witnessed by a verified model
+      for b in h.classes do
+        if !violatedAxs.isEmpty || failed then break
+        if a == b || subSet.contains (a, b) then continue
+        if verifiedModels.any (fun m => SWRL.modelWitnessesNonSub m a b) then continue
+        let probeOnt := curOnt ++
+          [.classAssertion (.intersection (.named a) (.complement (.named b))) (.named freshInd)]
+        match SWRL.proposeAndVerifyModelForCEGAR probeOnt namedInds lazyRules with
+        | .verifiedModel mAB => verifiedModels := verifiedModels.push mAB
+        | .violated newAxs => violatedAxs := newAxs
+        | .refuted | .unknown => failed := true
+    if failed then return none
+    if !violatedAxs.isEmpty then
+      activeAxs := activeAxs ++ violatedAxs
+      continue
+    return some (h, guardCls?)
+  return none
+
 /-- Classify an OWL 2 document (FSS, RDF/XML, or Turtle) directly from CLI `--classify`.
     When `summaryOnly = true`, uses the compact parallel $\mathcal{EL}^{++}$ engine
     when applicable and outputs compact counts without serializing millions of JSON strings. -/
@@ -676,12 +766,64 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
       (declaredNamedInds closure.declarations)
     SWRL.ValueBounds.lowerBounded closure.ontology closure.rules names
     else none
+  -- Prefer lazy CEGAR upfront when multi-variable SWRL rules would explode on a larger ABox
+  if boundedInput.isNone && !closure.rules.isEmpty then
+    let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
+      (declaredNamedInds closure.declarations)
+    let hasHighArity := names.length > 12 && closure.rules.any fun r =>
+      r.dVars.isEmpty && r.iVars.length ≥ 3
+    if hasHighArity then
+      if let some (h, gCls?) := classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs then
+        let hier := if gCls?.isSome then
+            { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
+          else h
+        let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
+        let base := if summaryOnly then
+            let summary := Json.mkObj [
+              ("consistent", toJson hier.consistent),
+              ("engine", toJson "swrl-lazy-cegar"),
+              ("workers", toJson numWorkers),
+              ("class_count", toJson hier.classes.length),
+              ("unsatisfiable_count", toJson hier.unsatisfiable.length),
+              ("subsumption_count", toJson hier.subsumptions.length),
+              ("equivalence_count", toJson hier.equivalences.length),
+              ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
+            [("classification_summary", summary), ("scope", scope)]
+          else
+            [("classification", encodeClassHierarchy hier), ("scope", scope)]
+        let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
+        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
+        return (0, response verdict true fields)
   let (ont, guardCls?, bounded) ← match boundedInput with
     | some (_, lowered) => pure (lowered, none, true)
     | none =>
       match lowerClosureSWRL closure with
       | .ok (o, _, g) => pure (o, g, false)
-      | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+      | .error err =>
+        -- Eager SWRL grounding exceeded budget: try lazy CEGAR classification before failing
+        if !closure.rules.isEmpty then
+          if let some (h, gCls?) := classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs then
+            let hier := if gCls?.isSome then
+                { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
+              else h
+            let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
+            let base := if summaryOnly then
+                let summary := Json.mkObj [
+                  ("consistent", toJson hier.consistent),
+                  ("engine", toJson "swrl-lazy-cegar"),
+                  ("workers", toJson numWorkers),
+                  ("class_count", toJson hier.classes.length),
+                  ("unsatisfiable_count", toJson hier.unsatisfiable.length),
+                  ("subsumption_count", toJson hier.subsumptions.length),
+                  ("equivalence_count", toJson hier.equivalences.length),
+                  ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
+                [("classification_summary", summary), ("scope", scope)]
+              else
+                [("classification", encodeClassHierarchy hier), ("scope", scope)]
+            let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
+            let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
+            return (0, response verdict true fields)
+        return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
   if summaryOnly && closure.rules.isEmpty then
     if let some ch := FastClassification.classifyOntologyCompactELRuntime ont closure.declarations numWorkers then
       let verdict := if ch.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"

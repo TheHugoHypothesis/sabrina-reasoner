@@ -3496,26 +3496,40 @@ private def abstractIndAtom (ind v : IRI) : SWRLAtom → SWRLAtom
   | .differentIndividualsAtom a1 a2 => .differentIndividualsAtom (abstractIndIArg ind v a1) (abstractIndIArg ind v a2)
   | a => a
 
-/-- Fold a connected ground SWRL rule into a `topObjectProperty`-free single-anchor axiom
-    by rolling up body-only ground individuals via singleton nominal guards `{a}` before
-    applying `encodeSingleIndGroundRule`, falling back to `encodeGroundRule` if disconnected. -/
-private def encodeGroundRuleSmart (gr : SWRLRule) : Option (List Axiom) :=
+/-- Fold a single-head connected ground SWRL rule into a `topObjectProperty`-free
+    single-anchor axiom by rolling up all non-anchor body individuals via singleton
+    nominal guards `{a}` (keeping head individuals concrete) before applying
+    `encodeSingleIndGroundRule`, falling back to `encodeGroundRule` if disconnected. -/
+private def encodeSingleHeadGroundRuleSmart (gr : SWRLRule) : Option (List Axiom) :=
   match encodeSingleIndGroundRule gr with
   | some axs => some axs
   | none =>
     let headInds := (gr.head.flatMap SWRLAtom.namedIndividuals).eraseDups
-    let bodyOnlyInds := ((gr.body.flatMap SWRLAtom.namedIndividuals).eraseDups).filter fun a =>
-      !headInds.contains a
-    let folded := bodyOnlyInds.foldl (fun cur a =>
-      let v := "urn:swrl:ground#" ++ a
-      let absRule : SWRLRule := {
-        body := cur.body.map (abstractIndAtom a v),
-        head := cur.head
-      }
-      match rollupOneIndVar [a] absRule v with
-      | some rolled => rolled
-      | none => cur) gr
+    let anchor? := headInds.head?
+    let bodyInds := (gr.body.flatMap SWRLAtom.namedIndividuals).eraseDups
+    let toRoll := match anchor? with
+      | some anc => bodyInds.filter (· != anc)
+      | none => bodyInds
+    let rollPass (cur : SWRLRule) : SWRLRule :=
+      toRoll.foldl (fun acc a =>
+        let v := "urn:swrl:ground#" ++ a
+        let absRule : SWRLRule := {
+          body := acc.body.map (abstractIndAtom a v),
+          head := acc.head
+        }
+        match rollupOneIndVar [a] absRule v with
+        | some rolled => rolled
+        | none => acc) cur
+    let folded := rollPass (rollPass gr)
     encodeSingleIndGroundRule folded <|> encodeGroundRule gr
+
+/-- Fold a connected ground SWRL rule into `topObjectProperty`-free single-anchor axioms
+    by splitting multi-atom heads and rolling up non-anchor body individuals. -/
+private def encodeGroundRuleSmart (gr : SWRLRule) : Option (List Axiom) :=
+  if gr.head.length ≤ 1 then
+    encodeSingleHeadGroundRuleSmart gr
+  else
+    (gr.head.mapM fun h => encodeSingleHeadGroundRuleSmart { body := gr.body, head := [h] }).map List.flatten
 
 /-- Fast verified CEGAR consistency solver for OWL 2 DL + DL-Safe SWRL rules:
     - Small rules (≤ 8 named individuals and compact unary/rolled-up form) are lowered directly.
@@ -3607,6 +3621,112 @@ def decideWithSWRLFast? (o : Ontology) (namedInds : List IRI) (rules : List SWRL
     | none => throw "failed to encode DL-safe SWRL rule"
   return Classification.fastConsistencyCheck (baseOnt ++ fullAxs)
 
+/-! ### 8. Lazy CEGAR Primitives for SWRL Classification -/
+
+/-- Monotonicity theorem for lazy CEGAR classification: if every model of `(o, rules)`
+    satisfies the accumulated ground-rule instances `activeAxs`, then any entailment
+    (in particular, any subsumption `A ⊑ B` or inconsistency) of `o ++ activeAxs`
+    is provably entailed by `(o, rules)`. -/
+theorem entailsWithRules_of_ground_instances {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    {namedInds : List IRI} {o activeAxs q : Ontology} {rules : List SWRLRule}
+    (hAct : ∀ (i : Interpretation dm) assign,
+      satisfies (i.withAnonymous assign) o →
+      (∀ r ∈ rules, satisfiesDLSafeRule bSem namedInds (i.withAnonymous assign) r) →
+      satisfies (i.withAnonymous assign) activeAxs)
+    (hEnt : Entails dm (o ++ activeAxs) q) :
+    EntailsWithRules dm bSem namedInds o rules q := by
+  intro i ⟨assign, hsatO, hsatR⟩
+  have hMod : models i (o ++ activeAxs) := by
+    refine ⟨assign, fun ax hax => ?_⟩
+    rcases List.mem_append.mp hax with h1 | h2
+    · exact hsatO ax h1
+    · exact hAct i assign hsatO hsatR ax h2
+  exact hEnt i hMod
+
+/-- Result of probing a candidate model for `(ont, lazyRules)` during lazy CEGAR classification. -/
+inductive CEGARProbeResult where
+  | verifiedModel (m : SROIQDModel)
+  | violated (newAxioms : List Axiom)
+  | refuted
+  | unknown
+
+/-- Check whether a verified `SROIQDModel` witnesses satisfiability of class `a`. -/
+def modelWitnessesClassSat (m : SROIQDModel) (a : IRI) : Bool :=
+  m.graph.worlds.any fun w => m.graph.atom a w
+
+/-- Check whether a verified `SROIQDModel` witnesses non-subsumption `a ⋢ b`. -/
+def modelWitnessesNonSub (m : SROIQDModel) (a b : IRI) : Bool :=
+  m.graph.worlds.any fun w => m.graph.atom a w && !m.graph.atom b w
+
+/-- Partition DL-safe SWRL rules into eagerly lowered axioms (rules that encode compactly
+    within `eagerBudget`) and remaining `lazyRules` to be instantiated on demand via CEGAR. -/
+def partitionSWRLRulesForCEGAR (o : Ontology) (namedInds : List IRI)
+    (rules : List SWRLRule) (extraForbidden : List IRI := [])
+    (eagerBudget : Nat := 512) :
+    Except String (Option IRI × List Axiom × List Axiom × List SWRLRule) := do
+  if let some err := diagnoseDLSafeRules rules then throw err
+  let rolled := rules.map fun r => (r, rollupLocalDataVars r)
+  let (concrete, static) := rolled.partition (fun (_, r) => needsConcreteGrounding r)
+  let useAuxGuard := namedInds.length > 8 && static.any (fun (_, r) => !r.iVars.isEmpty)
+  let guardCls? : Option IRI :=
+    if useAuxGuard then some (freshGuardClass o rules extraForbidden) else none
+  let guardExpr : ClassExpr :=
+    match guardCls? with
+    | some g => .named g
+    | none => .oneOf (namedInds.map Individual.named)
+  let guardAxs : List Axiom :=
+    match guardCls? with
+    | some g => dlSafeGuardAssertions g namedInds
+    | none => []
+  let mut eagerAxs : List Axiom := []
+  let mut lazyRules : List SWRLRule := []
+  for (_, r) in static do
+    let rInd := rollupLocalIndVarsWithGuard guardExpr r
+    if rInd.iVars.length ≥ 2 && namedInds.length > 8 then
+      lazyRules := lazyRules ++ [r]
+    else
+      match encodeDLSafeRuleWithGuard namedInds guardExpr r eagerBudget with
+      | some axs => eagerAxs := eagerAxs ++ axs
+      | none => lazyRules := lazyRules ++ [r]
+  let more ← groundConcreteRules o namedInds concrete (static.flatMap fun (_, r) => headDataCandidates r)
+  return (guardCls?, guardAxs, eagerAxs ++ more.map Prod.fst, lazyRules)
+
+/-- Propose and kernel-verify a finite `SROIQDModel` for `ont`, then check it against
+    `lazyRules` on `namedInds`. Returns `.verifiedModel m` if `m` satisfies all `lazyRules`,
+    `.violated newAxs` with encoded ground-rule axioms for violated instances, `.refuted`
+    if `ont` is provably unsatisfiable, or `.unknown` if finite verification cannot decide. -/
+def proposeAndVerifyModelForCEGAR (ont : Ontology) (namedInds : List IRI)
+    (lazyRules : List SWRLRule) (maxBatch : Nat := 64) : CEGARProbeResult :=
+  match Normalize.normalizeWithDefs ont with
+  | none => .unknown
+  | some (_, p) =>
+    let hasRealOrBuiltIn :=
+      p.allDataAtoms.any (fun | .datatype t | .restriction t _ => t == owlReal | _ => false) ||
+      p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty)
+    if hasRealOrBuiltIn then .unknown
+    else
+      let limits := SROIQD.Limits.forProblem p
+      match SROIQD.propose p limits with
+      | none => .unknown
+      | some ev =>
+        if !(p.checkSimple && SROIQD.checkEvidence p limits.worlds ev) then .unknown
+        else if !ev.isModel then .refuted
+        else
+          match ev with
+          | .refutation _ => .refuted
+          | .model m =>
+            match findViolatedGroundRules m namedInds lazyRules maxBatch with
+            | some [] => .verifiedModel m
+            | some grs =>
+              let newAxs := grs.foldl (fun acc gr =>
+                match encodeGroundRuleSmart gr with
+                | some gAxs => acc ++ gAxs
+                | none => acc) []
+              if newAxs.isEmpty then .unknown else .violated newAxs
+            | none => .unknown
+
+#print axioms unsatisfiable_withRules_of_base
+#print axioms entailsWithRules_of_ground_instances
 #print axioms encodeGroundAtom_holds_iff
 #print axioms encodeGroundRule_holds_iff
 #print axioms encodeSingleIndGroundRule_holds_iff
