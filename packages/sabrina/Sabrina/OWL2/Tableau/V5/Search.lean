@@ -59,6 +59,7 @@ structure V5SearchCtx where
   satActive : Array Bool                                 -- isActiveB st crit v
   -- Precomputed per-sat-node backward-universal list `(ρ', g')` for fast graft checks
   satBackAlls : Array (Array (Nat × Nat))
+  hasAnyNom : Bool := false
   -- Precomputed non-affected existByRole check per `(satNode, invRole)`: computed on demand
 
 private def mapPushArr {α β : Type} [BEq α] [Hashable α]
@@ -165,7 +166,8 @@ def buildV5SearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
     irrefByRole, asymByRole, disjByRole, refArr,
     classAssByNom, sameIndByNom, diffIndByNom,
     objAssByNom, negObjByRole, dataAssByNom,
-    satActive, satBackAlls
+    satActive, satBackAlls,
+    hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false
   }
 
 /-! ### 2. Cached Completion-Graph Pool (`V5SubGraphCache`) -/
@@ -1662,7 +1664,7 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
         match rFull with
         | .sat g => return (.sat g, remFull)
         | .clashed =>
-          if cnt ≥ 2 && remFull > 0 then
+          if cnt ≥ 2 && remFull > 0 && sctx.hasAnyNom then
             let (uSplit, s1b) := s.allocNode c sctx f
             let mut s2b := s1b
             for k in seedArr do
@@ -1738,9 +1740,11 @@ where
         | .conj l r =>
           collectUnsupDuals c sctx fuel l ++ collectUnsupDuals c sctx fuel r
         | _ =>
-          match sctx.dualOf.getD k none with
-          | some nk => #[nk]
-          | none => #[]
+          if isUnsupportedAntecedent c.table (k + 1) k then
+            match sctx.dualOf.getD k none with
+            | some nk => #[nk]
+            | none => #[]
+          else #[]
       else #[]
 
 /-- Run fast local completion-graph search for `premises` with a bounded total call budget. -/
@@ -2355,9 +2359,10 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : V5SearchCtx)
                       pick? := some (k, nk); break
                   | none => pure ()
             else
-              -- Chained `unsupTBox`: split on a missing supported conjunct `k` whose dual is interned
+              -- Chained `unsupTBox`: split on a missing supported conjunct `k` if `k` is an `unsupTBox` rhs
               for k in leaves do
-                if !ps.branch.hasLabel u k && !isUnsupportedAntecedent t (k + 1) k then
+                if !ps.branch.hasLabel u k && !isUnsupportedAntecedent t (k + 1) k &&
+                   sctx.ctx.unsupTBox.any (fun e => e.2 == k) then
                   match sctx.dualOf.getD k none with
                   | some nk =>
                     if !ps.branch.hasLabel u nk then
@@ -2418,6 +2423,38 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : V5SearchCtx)
         | _ => none
       if let some (ρ, f, cnt) := needCnt? then
         return expandExist u j ρ f cnt rem
+
+  -- Priority 3.4: Broad `unsupTBox` backward-chaining (only after disjunctions and existentials
+  -- have been expanded, so it never hijacks proofs that close via Priorities 2–3).
+  if !sctx.ctx.unsupTBox.isEmpty then
+    for u in ps.activeNodes do
+      for (lhs, rhs) in sctx.ctx.unsupTBox do
+        if !ps.branch.hasLabel u rhs then
+          let negRhsPresent := match sctx.dualOf.getD rhs none with
+            | some nr => ps.branch.hasLabel u nr | none => false
+          let rhsClashes := negRhsPresent || match sctx.st.nodeOf[rhs]? with
+            | some vr =>
+              let vrLab := sctx.st.labels.getD vr {}
+              (ps.labelLists.getD u #[]).any fun j =>
+                match sctx.dualOf.getD j none with
+                | some nj => vrLab.contains nj
+                | none => false
+            | none => false
+          if rhsClashes then
+            let leaves := collectConjLeavesP t (t.nodes.size + 1) lhs
+            for k in leaves do
+              if !ps.branch.hasLabel u k && !isUnsupportedAntecedent t (k + 1) k then
+                if let some nk := sctx.dualOf.getD k none then
+                  if !ps.branch.hasLabel u nk then
+                    let (pfPos?, rem1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k)
+                    let some pfPos := pfPos? | return (none, rem1)
+                    if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                      return (some (wrapPSteps steps pfPos), rem1)
+                    let (pfNeg?, rem2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk)
+                    let some pfNeg := pfNeg? | return (none, rem2)
+                    if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
+                      return (some (wrapPSteps steps pfNeg), rem2)
+                    return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2)
 
   -- Priority 3.5: Contrapositive backward-chaining on positive TBox conjunctions (`A ⊓ B ⊑ C`
   -- when `¬C` is present at `u` and all leaves of `lhs` except one `k` are already in `u`).
