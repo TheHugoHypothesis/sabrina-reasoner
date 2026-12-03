@@ -158,6 +158,35 @@ private theorem allRange_sound {n : Nat} {f : Nat → Bool} (h : allRange n f = 
     ∀ k, k < n → f k = true :=
   fun k hk => allRangeAux_sound f n 0 h k (Nat.zero_le _) (by simpa using hk)
 
+private def parAllRange4 (n : Nat) (f : Nat → Bool) : Bool :=
+  if n < 8192 then allRange n f
+  else
+    let q := n / 4
+    let t1 := Task.spawn fun _ => allRangeAux f q 0
+    let t2 := Task.spawn fun _ => allRangeAux f q q
+    let t3 := Task.spawn fun _ => allRangeAux f q (2 * q)
+    let b4 := allRangeAux f (n - 3 * q) (3 * q)
+    t1.get && t2.get && t3.get && b4
+
+private theorem parAllRange4_sound {n : Nat} {f : Nat → Bool} (h : parAllRange4 n f = true) :
+    ∀ k, k < n → f k = true := by
+  unfold parAllRange4 at h
+  by_cases hlt : n < 8192
+  · rw [ite_eq_left hlt] at h
+    exact allRange_sound h
+  · rw [ite_eq_right hlt] at h
+    dsimp only at h
+    simp only [Task.spawn, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
+    intro k hk
+    by_cases hk1 : k < n / 4
+    · exact allRangeAux_sound f (n / 4) 0 h1 k (Nat.zero_le _) (by omega)
+    · by_cases hk2 : k < 2 * (n / 4)
+      · exact allRangeAux_sound f (n / 4) (n / 4) h2 k (by omega) (by omega)
+      · by_cases hk3 : k < 3 * (n / 4)
+        · exact allRangeAux_sound f (n / 4) (2 * (n / 4)) h3 k (by omega) (by omega)
+        · exact allRangeAux_sound f (n - 3 * (n / 4)) (3 * (n / 4)) h4 k (by omega) (by omega)
+
 private def allHashSet {α : Type} [BEq α] [Hashable α] (s : Std.HashSet α) (f : α → Bool) : Bool :=
   s.fold (fun acc x => acc && f x) true
 
@@ -1142,7 +1171,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
     | some auto => certifyRoleAuto c auto
   let topOk :=
     ctx.topOpt == t.lookup .top &&
-    allRange t.concepts.size fun k => ctx.dualOf.getD k none == t.lookup (c.concept k).dual
+    parAllRange4 t.concepts.size fun k => ctx.dualOf.getD k none == t.lookup (c.concept k).dual
   let nonSimpleOk := ctx.hasNonSimpleChar ||
     (p.chars.irreflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
      p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
@@ -1190,14 +1219,14 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
   let stNomCanonOk := match ctx.auto? with
     | none => true
     | some _ =>
-      allRange n fun v =>
+      parAllRange4 n fun v =>
         if !isActiveB st crit v then true
         else
           let r := canonNom c st crit v
           ctx.stCanonArr.getD v v == r &&
           (ctx.stNomMembers.getD r #[]).contains v
   -- Per-node `st` invariants needed for graft checks (O(|active st|), run once).
-  let stNodesOk := allRange n fun v =>
+  let stNodesOk := parAllRange4 n fun v =>
     if !isActiveB st crit v then true
     else
       let ll := st.labelList.getD v #[]
@@ -1778,14 +1807,14 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
     let locInnSets := buildLocInnSets locInn
     -- Verify `locInn` contains every local-to-local edge (and only valid local edges).
     let locInnOk :=
-      allRange m (fun u =>
+      parAllRange4 m (fun u =>
         (g.out.getD u #[]).all fun e => match e.target with
           | .localNode u' => decide (u' < m) &&
             match locInnSets.getD u' none with
             | some s => s.contains (e.role, u)
             | none => (locInn.getD u' #[]).contains (e.role, u)
           | .satNode v => isActiveB st crit v && !isDeactivated g v) &&
-      allRange m (fun u' =>
+      parAllRange4 m (fun u' =>
         (locInn.getD u' #[]).all fun rp =>
           decide (rp.2 < m) &&
           (g.out.getD rp.2 #[]).any fun e => e.role == rp.1 && e.target == .localNode u')
@@ -1833,7 +1862,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
     let locCanonOk := match ctx.auto? with
       | none => true
       | some _ =>
-        allRange m fun u =>
+        parAllRange4 m fun u =>
           let cu := localCanon c st crit g u
           locTbl.canonArr.getD u (.localNode u) == cu &&
           match cu with
@@ -1867,7 +1896,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
                 | .satNode cv => stVis.contains (cv, q')
         -- 2. Every graft/collapsed edge `(u, role, tgt)` with `targetCanon tgt = .satNode cv`
         --    checks `ctx.stChainAlls[cv]` and `ctx.visByNode[cv]`.
-        let graftStepOk := allRange m fun u =>
+        let graftStepOk := parAllRange4 m fun u =>
           if locTbl.canonArr.getD u (.localNode u) != .localNode u then true
           else
             (g.out.getD u #[]).all fun e => match targetCanon ctx locTbl e.target with
@@ -1930,8 +1959,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           allHashSet fs fun f =>
             (ctx.initToChainAntesF.getD (uq.2, f) #[]).all (g.labels.getD uq.1 {}).contains
         baseOk && graftInOk && locWitStepOk && locWitInitOk
-    -- Per-node local closure checks on `0 .. m-1`.
-    let nodesOk := allRange m fun u =>
+    -- Per-node local closure checks on `0 .. m-1` (4-way parallel for large shared models).
+    let nodesOk := parAllRange4 m fun u =>
       let lab := g.labels.getD u {}
       let ll := g.labelList.getD u #[]
       let edges := g.out.getD u #[]
@@ -2882,7 +2911,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨htopOk1, hdualOk⟩ := htopOk
   have htopEq : ctx.topOpt = c.table.lookup .top := beq_iff_eq.mp htopOk1
   have hdualEq : ∀ k, k < c.table.concepts.size → ctx.dualOf.getD k none = c.table.lookup (c.concept k).dual :=
-    fun k hk => beq_iff_eq.mp (allRange_sound hdualOk k hk)
+    fun k hk => beq_iff_eq.mp (parAllRange4_sound hdualOk k hk)
   have hautoCert : ∀ auto, ctx.auto? = some auto → RoleAutoCert c auto := by
     intro auto ha; rw [ha] at hautoOk; exact certifyRoleAuto_sound c auto hautoOk
   -- 2. Unpack `checkLocalModel`
@@ -2958,7 +2987,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
       | .localNode u' => u' < m ∧ (e.role, u) ∈ (locInn.getD u' #[]).toList
       | .satNode v => ActiveNode st crit v ∧ isDeactivated g v = false := by
     intro u hu e he
-    have h1 := array_all_sound (allRange_sound hlocInnFwd u hu) e he
+    have h1 := array_all_sound (parAllRange4_sound hlocInnFwd u hu) e he
     cases ht : e.target with
     | localNode u' =>
       rw [ht] at h1
@@ -2989,7 +3018,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
     | satNode v => rw [ht] at hb; simp only [resolveTarget]; exact hlab_lt v hb
   -- Extract per-node `nodesOk` for `u < m` (splitting only the top-level 5 `&&`s)
   have hnodeU : ∀ u, u < m → _ := fun u hu =>
-    let h0 := allRange_sound hnodesOk u hu
+    let h0 := parAllRange4_sound hnodesOk u hu
     let h1 := Bool.and_eq_true_iff.mp h0
     let h2 := Bool.and_eq_true_iff.mp h1.1
     let h3 := Bool.and_eq_true_iff.mp h2.1
@@ -3054,7 +3083,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
                  | none => true)
         | _ => true) = true := by
     intro v hv
-    have hv1 := allRange_sound hstNodesOk v hv.1
+    have hv1 := parAllRange4_sound hstNodesOk v hv.1
     rw [isActiveB_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at hv1
     simp only [Bool.and_eq_true, beq_iff_eq] at hv1
     obtain ⟨⟨⟨⟨hnom, hiso⟩, hinn⟩, _hov⟩, hlab⟩ := hv1
@@ -3079,7 +3108,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
       (ctx.stNoActiveInn.getD v false = true →
         ∀ pair ∈ (st.inn.getD v #[]).toList, pair.2 = v ∨ ¬ ActiveNode st crit pair.2) := by
     intro v hv
-    have hv1 := allRange_sound hstNodesOk v hv.1
+    have hv1 := parAllRange4_sound hstNodesOk v hv.1
     rw [isActiveB_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at hv1
     simp only [Bool.and_eq_true] at hv1
     obtain ⟨hnomRef, hnoInn⟩ := hv1.1.2
@@ -3373,10 +3402,10 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
     intro auto ha
     have h1 := hstNomCanonOk; rw [ha] at h1
     refine ⟨fun v hv => ?_, fun v hv => ?_⟩
-    · have h2 := allRange_sound h1 v hv.1
+    · have h2 := parAllRange4_sound h1 v hv.1
       rw [isActiveB_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at h2
       exact beq_iff_eq.mp (Bool.and_eq_true_iff.mp h2).1
-    · have h2 := allRange_sound h1 v hv.1
+    · have h2 := parAllRange4_sound h1 v hv.1
       rw [isActiveB_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at h2
       exact mem_of_contains_array (Bool.and_eq_true_iff.mp h2).2
   have hcanonGraftLt : ∀ v, ActiveNode st crit v → isDeactivated g v = false →
@@ -3428,7 +3457,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
     intro auto ha u hu
     have hlocTblEq : locTbl = buildLocalCanonTable c st crit g := by simp only [locTbl, ha]
     have h1 := hlocCanonOk; rw [ha] at h1
-    have h2 := allRange_sound h1 u hu
+    have h2 := parAllRange4_sound h1 u hu
     obtain ⟨heqB, hcase⟩ := Bool.and_eq_true_iff.mp h2
     have heq : locTbl.canonArr.getD u (.localNode u) = localCanon c st crit g u := by
       rw [hlocTblEq]; exact beq_iff_eq.mp heqB
@@ -3574,7 +3603,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
                 cases hte : targetCanon ctx locTbl e.target with
                 | localNode u1 => rw [hte] at h1; simp only [resolveTarget] at h1; omega
                 | satNode cv => rw [hte] at h1; simp only [resolveTarget] at h1; rw [h1]
-              have hg0 := allRange_sound hgraftStepOk u₀ hu₀
+              have hg0 := parAllRange4_sound hgraftStepOk u₀ hu₀
               simp only [hu₀Can, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hg0
               have hg1 := array_all_sound hg0 e he
               rw [htgCan] at hg1
@@ -3606,7 +3635,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
               cases hte : targetCanon ctx locTbl e.target with
               | localNode u1 => rw [hte] at h1; simp only [resolveTarget] at h1; omega
               | satNode cv => rw [hte] at h1; simp only [resolveTarget] at h1; rw [h1]
-            have hg0 := allRange_sound hgraftStepOk u₀ hu₀
+            have hg0 := parAllRange4_sound hgraftStepOk u₀ hu₀
             simp only [hu₀Can, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hg0
             have hg1 := array_all_sound hg0 e he
             rw [htgCan] at hg1
@@ -4820,7 +4849,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
                     cases hte : targetCanon ctx locTbl e.target with
                     | localNode u1 => rw [hte] at h1; simp only [resolveTarget] at h1; omega
                     | satNode cv => rw [hte] at h1; simp only [resolveTarget] at h1; rw [h1]
-                  have hg0 := allRange_sound hgraftStepOk u₀ hu₀
+                  have hg0 := parAllRange4_sound hgraftStepOk u₀ hu₀
                   simp only [hu₀Can, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hg0
                   have hg1 := array_all_sound hg0 e he
                   rw [htgCan] at hg1
@@ -4850,7 +4879,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
                   cases hte : targetCanon ctx locTbl e.target with
                   | localNode u1 => rw [hte] at h1; simp only [resolveTarget] at h1; omega
                   | satNode cv => rw [hte] at h1; simp only [resolveTarget] at h1; rw [h1]
-                have hg0 := allRange_sound hgraftStepOk u₀ hu₀
+                have hg0 := parAllRange4_sound hgraftStepOk u₀ hu₀
                 simp only [hu₀Can, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hg0
                 have hg1 := array_all_sound hg0 e he
                 rw [htgCan] at hg1
