@@ -1,5 +1,6 @@
 import Sabrina.OWL2.Classification.SaturationClassifier
 import Sabrina.OWL2.Tableau.V5.Search
+import Sabrina.OWL2.Tableau.SROIQD.Termination.WiderDataReduction
 
 /-! # V5.4 Certified Parallel Saturation + Exact Tableau Classifier
 
@@ -37,6 +38,7 @@ open Sabrina.OWL2.SatGraph.Verification
 open Sabrina.OWL2.SatGraph.V5
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
+open Sabrina.OWL2.SROIQD.Termination.WiderData
 
 /-! ### 1. Local Parallel Map & Helpers -/
 
@@ -471,6 +473,7 @@ private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
     (ctxOrig? : Option LocalCertCtx := none) :
     Option ClassHierarchy :=
   let sctxBase := buildV5SearchCtx core ix stBase critBase ctxBase
+    (some res.state.rep.size) (some res.state.nodeOf)
   let sctxUnsat := match ctxOrig? with
     | some _ => sctxBase
     | none =>
@@ -502,7 +505,7 @@ private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
   match stacked? with
   | some (stSat, critSat, ctxSat) =>
     let sctxSat := buildV5SearchCtx core ix stSat critSat ctxSat
-      (some stBase.rep.size) (some stBase.nodeOf)
+      (some res.state.rep.size) (some res.state.nodeOf)
     let cache := warmV5Cache core sctxSat 512 (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0)))
     let certsList : List (IRI × Option V5ClassCert) :=
       v5MapParallel numWorkers
@@ -579,6 +582,15 @@ private def v5ResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : R
       else none
     | none => none
 
+/-- Encode wider OWL 2 datatypes (e.g. `xsd:decimal`, `xsd:dateTime`, `xsd:float`) into
+    SROIQD integer-interval ranges when `p` has non-SROIQD data ranges. Zero-cost no-op
+    when all data ranges in `p` are already SROIQD. -/
+private def v5NormalizeData (p : Problem) : Problem :=
+  if p.dataRanges.all (fun rd => rd.2.isSROIQD) then p
+  else match encodeWiderData p with
+    | some q => q
+    | none => p
+
 /-- Certified parallel V5 classifier (`classifyV5`):
     - Returns `some h` with kernel-checked soundness & completeness (`classifyV5_sound_complete`)
       when every class in `namedClasses` is settled via saturation + V5 local models / UNSAT proofs.
@@ -592,9 +604,10 @@ def classifyV5 (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8) 
     let absorbed := absorbOntology o
     match normalizeWithDefs absorbed with
     | none => none
-    | some (_, p) =>
-      if problemUsesOwlReal p then none
+    | some (_, p0) =>
+      if problemUsesOwlReal p0 then none
       else
+        let p := v5NormalizeData p0
         let abox := aboxSeeds p
         let core := CoreTBox.build p (v5CoreSeeds p namedClasses abox)
         let (_, res, aboxStatus) := runWithABox core namedClasses abox
@@ -1333,13 +1346,49 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
       · exact .inl hsat
       · exact .inr hex
 
-private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+private theorem v5NormalizeData_models_iff (p : Problem) :
+    (∃ i : Interpretation datatypeMap, (v5NormalizeData p).Models i) ↔
+    (∃ i : Interpretation datatypeMap, p.Models i) := by
+  unfold v5NormalizeData
+  split
+  · exact Iff.rfl
+  · cases h : encodeWiderData p with
+    | none => exact Iff.rfl
+    | some q => exact encodeWiderData_models_iff h
+
+private theorem v5NormalizeData_entails_unsat_iff (p : Problem) (a : IRI) :
+    (∀ i : Interpretation datatypeMap, (v5NormalizeData p).Models i → ∀ x, ¬ i.classes a x) ↔
+    (∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) := by
+  unfold v5NormalizeData
+  split
+  · exact Iff.rfl
+  · cases h : encodeWiderData p with
+    | none => exact Iff.rfl
+    | some q => exact encodeWiderData_entails_unsat_iff h a
+
+private theorem v5NormalizeData_entails_subClass_iff (p : Problem) (a b : IRI) :
+    (∀ i : Interpretation datatypeMap, (v5NormalizeData p).Models i → ∀ x, i.classes a x → i.classes b x) ↔
+    (∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) := by
+  unfold v5NormalizeData
+  split
+  · exact Iff.rfl
+  · cases h : encodeWiderData p with
+    | none => exact Iff.rfl
+    | some q => exact encodeWiderData_entails_subClass_iff h a b
+
+private theorem v5Finalize_spec {o : Ontology} {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     (sharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (solveFn : IRI → Option V5ClassCert) {numWorkers : Nat} {h : ClassHierarchy}
-    (hnorm : normalizeWithDefs (absorbOntology o) = some (defs, p))
+    (hmodels : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p.Models i)
+    (hunsatEq : ∀ c ∈ namedClasses,
+      Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x)
+    (hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
+      Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
     (hctx : certLocalCertCtx core core.index stBase critBase ctxBase = true)
@@ -1411,7 +1460,7 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
       have hmapSpec := certMap_lookup_of_allOk namedClasses vf
         (fun a cert => verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert) hallOk
       have hsatO : Satisfiable datatypeMap o := by
-        rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, v5_problem_sat_iff_models]
+        rw [hmodels]
         rcases Bool.or_eq_true_iff.mp hcons with hactAny | hcritAny
         · unfold v5HasActiveNodeState at hactAny
           obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
@@ -1439,19 +1488,15 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
         simp only [v5BuildHierarchy, List.mem_filter]
         constructor
         · rintro ⟨hcMem, hcl⟩
-          obtain ⟨hcCore, hcPre⟩ := hclsCore c hcMem
           obtain ⟨cert, hget, hvc⟩ := hmapSpec c hcMem
           rw [hget] at hcl
           refine ⟨hcMem, ?_⟩
-          rw [← v5_absorbOntology_entails_unsat_iff hcPre,
-              v5_normalizeWithDefs_entails_unsat_iff hnorm hcCore]
+          rw [hunsatEq c hcMem]
           exact (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
             hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mp hcl
         · rintro ⟨hcMem, hent⟩
-          obtain ⟨hcCore, hcPre⟩ := hclsCore c hcMem
           obtain ⟨cert, hget, hvc⟩ := hmapSpec c hcMem
-          rw [← v5_absorbOntology_entails_unsat_iff hcPre,
-              v5_normalizeWithDefs_entails_unsat_iff hnorm hcCore] at hent
+          rw [hunsatEq c hcMem] at hent
           exact ⟨hcMem, by rw [hget]; exact (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
             hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mpr hent⟩
       · intro a b
@@ -1464,11 +1509,8 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
           · simp only [hu, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
             obtain ⟨b', hb'Mem, haEq, hbEq⟩ := hab
             subst haEq hbEq
-            obtain ⟨haCore, haPre⟩ := hclsCore a' ha'Mem
-            obtain ⟨hbCore, hbPre⟩ := hclsCore b' hb'Mem
             refine ⟨ha'Mem, hb'Mem, ?_⟩
-            rw [← v5_absorbOntology_entails_subClass_iff haPre hbPre,
-                v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
+            rw [hsubEq a' ha'Mem b' hb'Mem]
             intro i hm x hx
             exact False.elim ((verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
               hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).1.mp hu i hm x hx)
@@ -1478,11 +1520,8 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
             subst haEq hbEq
             obtain ⟨hbMem, hentP⟩ := ((verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
               hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).2 huF).2 b' |>.mp hb'Sub
-            obtain ⟨haCore, haPre⟩ := hclsCore a' ha'Mem
-            obtain ⟨hbCore, hbPre⟩ := hclsCore b' hbMem
             refine ⟨ha'Mem, hbMem, ?_⟩
-            rw [← v5_absorbOntology_entails_subClass_iff haPre hbPre,
-                v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
+            rw [hsubEq a' ha'Mem b' hbMem]
             exact hentP
         · rintro ⟨haMem, hbMem, hent⟩
           obtain ⟨cert, hget, hvc⟩ := hmapSpec a haMem
@@ -1492,18 +1531,21 @@ private theorem v5Finalize_spec {o : Ontology} {defs : DatatypeDefs} {p : Proble
           · simp only [hu, ↓reduceIte, List.mem_map]; exact ⟨b, hbMem, rfl⟩
           · have huF : cert.isUnsat = false := Bool.eq_false_iff.mpr hu
             simp only [huF, Bool.false_eq_true, ↓reduceIte, List.mem_map]
-            obtain ⟨haCore, haPre⟩ := hclsCore a haMem
-            obtain ⟨hbCore, hbPre⟩ := hclsCore b hbMem
-            rw [← v5_absorbOntology_entails_subClass_iff haPre hbPre,
-                v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore] at hent
+            rw [hsubEq a haMem b hbMem] at hent
             exact ⟨b, ((verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
               hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
 
-private theorem v5SolveWithBase_spec {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+private theorem v5SolveWithBase_spec {o : Ontology} {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (numWorkers : Nat)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     {ctxOrig? : Option LocalCertCtx} {h : ClassHierarchy}
-    (hnorm : normalizeWithDefs (absorbOntology o) = some (defs, p))
+    (hmodels : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p.Models i)
+    (hunsatEq : ∀ c ∈ namedClasses,
+      Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x)
+    (hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
+      Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
     (hctx : certLocalCertCtx core core.index stBase critBase ctxBase = true)
@@ -1520,9 +1562,11 @@ private theorem v5SolveWithBase_spec {o : Ontology} {defs : DatatypeDefs} {p : P
         a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
   unfold v5SolveWithBase at hsolve
   simp only [v5MapParallel_eq] at hsolve
+  let res0 := (runWithABox core namedClasses (aboxSeeds p)).2.1
+  let sctxBase0 := buildV5SearchCtx core core.index stBase critBase ctxBase
+    (some res0.state.rep.size) (some res0.state.nodeOf)
   have hsharedOk : ∀ g ∈ ((([0, 1] : List Nat).map fun seed =>
-      match buildSharedLocalModel core
-          (buildV5SearchCtx core core.index stBase critBase ctxBase) seed with
+      match buildSharedLocalModel core sctxBase0 seed with
       | some g => if checkLocalModel core core.index stBase critBase ctxBase g then some g else none
       | none => none).filterMap id).toArray.toList,
       checkLocalModel core core.index stBase critBase ctxBase g = true := by
@@ -1532,8 +1576,7 @@ private theorem v5SolveWithBase_spec {o : Ontology} {defs : DatatypeDefs} {p : P
     rw [List.mem_map] at hogMem
     obtain ⟨seed, _, rfl⟩ := hogMem
     dsimp only [id] at hogEq
-    cases hbm : buildSharedLocalModel core
-        (buildV5SearchCtx core core.index stBase critBase ctxBase) seed with
+    cases hbm : buildSharedLocalModel core sctxBase0 seed with
     | none => rw [hbm] at hogEq; cases hogEq
     | some g' =>
       rw [hbm] at hogEq; dsimp only at hogEq
@@ -1543,8 +1586,7 @@ private theorem v5SolveWithBase_spec {o : Ontology} {defs : DatatypeDefs} {p : P
         rw [hchk] at hogEq; simp only [↓reduceIte, Option.some.injEq] at hogEq
         subst hogEq; exact hchk
   generalize hsmDef : ((([0, 1] : List Nat).map fun seed =>
-      match buildSharedLocalModel core
-          (buildV5SearchCtx core core.index stBase critBase ctxBase) seed with
+      match buildSharedLocalModel core sctxBase0 seed with
       | some g => if checkLocalModel core core.index stBase critBase ctxBase g then some g else none
       | none => none).filterMap id).toArray = sharedModels at hsolve hsharedOk
   cases hstack : (match sharedModels[0]? with
@@ -1579,15 +1621,21 @@ private theorem v5SolveWithBase_spec {o : Ontology} {defs : DatatypeDefs} {p : P
             exact hcs
         · simp [hsz] at hstack
     exact v5Finalize_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat _
-      hnorm hclsCore hcertCore hctx hllLt hsharedOk hctxSat hsolve
+      hmodels hunsatEq hsubEq hclsCore hcertCore hctx hllLt hsharedOk hctxSat hsolve
   | none =>
     simp only [hstack] at hsolve
     exact v5Finalize_spec core namedClasses stBase critBase ctxBase sharedModels stBase critBase ctxBase _
-      hnorm hclsCore hcertCore hctx hllLt hsharedOk hctx hsolve
+      hmodels hunsatEq hsubEq hclsCore hcertCore hctx hllLt hsharedOk hctx hsolve
 
-private theorem v5ResolveCritABox_spec {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+private theorem v5ResolveCritABox_spec {o : Ontology} {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (numWorkers : Nat) {h : ClassHierarchy}
-    (hnorm : normalizeWithDefs (absorbOntology o) = some (defs, p))
+    (hmodels : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p.Models i)
+    (hunsatEq : ∀ c ∈ namedClasses,
+      Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x)
+    (hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
+      Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
     (hres : v5ResolveCritABox core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1
@@ -1681,7 +1729,7 @@ private theorem v5ResolveCritABox_spec {o : Ontology} {defs : DatatypeDefs} {p :
     rw [hab] at hres; dsimp only at hres
     obtain ⟨hctx1, hll1⟩ := hcandSpec (st1, crit1, ctx1) hab
     exact v5SolveWithBase_spec core namedClasses numWorkers st1 crit1 ctx1
-      hnorm hclsCore hcertCore hctx1 hll1 hres
+      hmodels hunsatEq hsubEq hclsCore hcertCore hctx1 hll1 hres
   | none =>
     change (match (if res.state.labels.size == res.state.rep.size &&
         res.state.labelList.size == res.state.rep.size then
@@ -1713,7 +1761,7 @@ private theorem v5ResolveCritABox_spec {o : Ontology} {defs : DatatypeDefs} {p :
         subst hres
         simp only [Bool.and_eq_true, beq_iff_eq] at hchk
         refine ⟨fun _ => ?_, fun hc => by cases hc⟩
-        rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, v5_problem_sat_iff_models]
+        rw [hmodels]
         exact v5CheckIntRefute_ind_unsat core namedClasses hchk.1 hchk.2
 
 /-- End-to-end kernel soundness and completeness of `classifyV5` under `datatypeMap`. -/
@@ -1739,12 +1787,33 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
     cases hnorm : normalizeWithDefs (absorbOntology o) with
     | none => simp [hnorm] at hcls
     | some dp =>
-      rcases dp with ⟨defs, p⟩
+      rcases dp with ⟨defs, p0⟩
       simp only [hnorm] at hcls
-      cases hreal : problemUsesOwlReal p with
+      cases hreal : problemUsesOwlReal p0 with
       | true => simp [hreal] at hcls
       | false =>
         simp only [hreal, Bool.false_eq_true, ↓reduceIte] at hcls
+        let p := v5NormalizeData p0
+        have hmodels : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p.Models i := by
+          rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm,
+              v5_problem_sat_iff_models, ← v5NormalizeData_models_iff p0]
+        have hunsatEq : ∀ c ∈ namedClasses,
+            Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
+              ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x := by
+          intro c hc
+          obtain ⟨hcCore, hcPre⟩ := hclsCore c hc
+          rw [← v5_absorbOntology_entails_unsat_iff hcPre,
+              v5_normalizeWithDefs_entails_unsat_iff hnorm hcCore,
+              ← v5NormalizeData_entails_unsat_iff p0 c]
+        have hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
+            Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+              ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x := by
+          intro a ha b hb
+          obtain ⟨haCore, haPre⟩ := hclsCore a ha
+          obtain ⟨hbCore, hbPre⟩ := hclsCore b hb
+          rw [← v5_absorbOntology_entails_subClass_iff haPre hbPre,
+              v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore,
+              ← v5NormalizeData_entails_subClass_iff p0 a b]
         generalize hcoreDef : CoreTBox.build p (v5CoreSeeds p namedClasses (aboxSeeds p)) = core at hcls
         generalize hresDef : runWithABox core namedClasses (aboxSeeds p) = runOut at hcls
         rcases runOut with ⟨namedArr, res, aboxStatus⟩
@@ -1756,7 +1825,7 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
           simp only [hinc, ↓reduceIte, Option.some.injEq] at hcls
           subst hcls
           refine ⟨fun _ => ?_, fun hc => by cases hc⟩
-          rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, v5_problem_sat_iff_models]
+          rw [hmodels]
           rintro ⟨i, hm⟩
           exact runWithABox_inconsistent_unsat core namedClasses (haboxEq ▸ hinc) i hm
         | false =>
@@ -1776,7 +1845,7 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
               | false =>
                 simp only [hfast, Bool.false_eq_true, ↓reduceIte] at hcls
                 rw [← hresEq] at hcls
-                exact v5ResolveCritABox_spec core namedClasses numWorkers hnorm hclsCore hcertCore hcls
+                exact v5ResolveCritABox_spec core namedClasses numWorkers hmodels hunsatEq hsubEq hclsCore hcertCore hcls
               | true =>
                 simp only [hfast, ↓reduceIte, Option.some.injEq] at hcls
                 subst hcls
@@ -1785,7 +1854,7 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
                     (runWithABox core namedClasses (aboxSeeds p)).2.1.state
                     (runWithABox core namedClasses (aboxSeeds p)).2.1.critical = true := hresEq ▸ hcertClosed
                 have hsatO : Satisfiable datatypeMap o := by
-                  rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, v5_problem_sat_iff_models]
+                  rw [hmodels]
                   unfold v5HasActiveNode v5HasActiveNodeState at hactAny
                   obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
                   have hvLt : v < res.state.rep.size := List.mem_range.mp hvRange
@@ -1831,10 +1900,8 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
                       | none => false) = true) ↔
                     Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] := by
                   intro a ha
-                  obtain ⟨haCore, haPre⟩ := hclsCore a ha
                   obtain ⟨idx, v, cl, cr, hcs, hlk, hno, hvlt, hclEq, hcrEq, hor⟩ := hdecAt a ha
-                  rw [hcs, ← v5_absorbOntology_entails_unsat_iff haPre,
-                    v5_normalizeWithDefs_entails_unsat_iff hnorm haCore]
+                  rw [hcs, hunsatEq a ha]
                   constructor
                   · intro hclT i hm x hx
                     exact runWithABox_clashed_unsat core i hm namedClasses hlk (hresEq ▸ hno)
@@ -1886,10 +1953,8 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
                       rw [hcs] at hb'Sub
                       have hsigB := subsumers_mem_signature core res (v5BuildSigSet namedClasses) idx hb'Sub
                       have hbMem := (mem_v5BuildSigSet namedClasses b').mp hsigB
-                      obtain ⟨hbCore, hbPre⟩ := hclsCore b' hbMem
                       refine ⟨ha'Mem, hbMem, ?_⟩
-                      rw [← v5_absorbOntology_entails_subClass_iff haPre hbPre,
-                          v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
+                      rw [hsubEq a' ha'Mem b' hbMem]
                       intro i hm x hx
                       exact runWithABox_subsumers_sound core i hm namedClasses
                         (v5BuildSigSet namedClasses) hlk (hresEq ▸ hb'Sub) x hx
@@ -1903,8 +1968,7 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
                           | some (_, _, clashed, _) => clashed
                           | none => false) = false := Bool.eq_false_iff.mpr hcl
                       simp only [hclF0, Bool.false_eq_true, ↓reduceIte, List.mem_map]
-                      obtain ⟨haCore, haPre⟩ := hclsCore a haMem
-                      obtain ⟨hbCore, hbPre⟩ := hclsCore b hbMem
+                      obtain ⟨hbCore, _⟩ := hclsCore b hbMem
                       obtain ⟨idx, v, cl, cr, hcs, hlk, hno, hvlt, hclEq, hcrEq, hor⟩ := hdecAt a haMem
                       rw [hcs] at hclF0 ⊢
                       have hcrF : cr = false := hor.resolve_left (by simp [hclF0])
@@ -1912,10 +1976,7 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
                           (runWithABox core namedClasses (aboxSeeds p)).2.1.critical v := by
                         rw [hresEq]; exact ⟨hvlt, hcrEq ▸ hcrF, hclEq ▸ hclF0⟩
                       have hentP : ∀ i : Interpretation datatypeMap, p.Models i →
-                          ∀ x, i.classes a x → i.classes b x := by
-                        rw [← v5_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore,
-                            v5_absorbOntology_entails_subClass_iff haPre hbPre]
-                        exact hent
+                          ∀ x, i.classes a x → i.classes b x := (hsubEq a haMem b hbMem).mp hent
                       have hsigB := (mem_v5BuildSigSet namedClasses b).mpr hbMem
                       have hsub := (certified_runWithABox_noncritical_subsumers_iff core namedClasses
                         (v5BuildSigSet namedClasses) hcertCore hcertClosed' hlk (hresEq ▸ hno) hact
@@ -1929,13 +1990,13 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
               | false =>
                 simp only [hctx, Bool.false_eq_true, ↓reduceIte] at hcls
                 rw [← hresEq] at hcls
-                exact v5ResolveCritABox_spec core namedClasses numWorkers hnorm hclsCore hcertCore hcls
+                exact v5ResolveCritABox_spec core namedClasses numWorkers hmodels hunsatEq hsubEq hclsCore hcertCore hcls
               | true =>
                 simp only [hctx, ↓reduceIte] at hcls
                 rw [← hresEq] at hctx hcls
                 exact v5SolveWithBase_spec core namedClasses numWorkers
                   (runWithABox core namedClasses (aboxSeeds p)).2.1.state
                   (runWithABox core namedClasses (aboxSeeds p)).2.1.critical ctx
-                  hnorm hclsCore hcertCore hctx (fun _ _ => rfl) hcls
+                  hmodels hunsatEq hsubEq hclsCore hcertCore hctx (fun _ _ => rfl) hcls
 
 end Sabrina.OWL2.FastClassification

@@ -1882,10 +1882,10 @@ private theorem objPath_eq_of_objProps {dm₁ dm₂ : DatatypeMap}
     refine exists_congr fun z => and_congr ?_ (ih z)
     rcases r with ⟨rn, _ | _⟩ <;> exact hProp rn _ _
 
-private theorem encodeWiderData_sat_with_target {p : Problem} {enc : WiderEncoding}
+private theorem encodeWiderData_models_with_target {p : Problem} {enc : WiderEncoding}
     (hv : ValidEncoding p enc) {dm : DatatypeMap} (target : enc.Target dm)
-    (hsat' : (enc.encodeProblem p).Sat) : p.SatWith dm := by
-  obtain ⟨i', hm', x₀, hx₀⟩ := hsat'
+    (i' : Interpretation datatypeMap) (hm' : (enc.encodeProblem p).Models i') :
+    p.Models (decodeInterp i' enc target) := by
   let i := decodeInterp i' enc target
   have hconc (c : Concept) (hc : c ∈ p.allConcepts) (x : i'.Object) :
       holds i' x (enc.encodeConcept c) ↔ holds i x c := by
@@ -1894,7 +1894,6 @@ private theorem encodeWiderData_sat_with_target {p : Problem} {enc : WiderEncodi
   have htotGe : enc.litVals.length ≤ enc.totalSlots := by
     have := buildCellTable_total_ge enc.K enc.lits enc.litVals.length (prunedWiderPartitions enc.atoms)
     rw [congrArg Prod.snd hv.htable.symm] at this; exact this
-  refine ⟨i, ?_, x₀, (hconc p.root (List.mem_cons_self ..) x₀).mp hx₀⟩
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro q hq x hx
     have hsubC : q.sub ∈ p.allConcepts := by
@@ -2035,6 +2034,14 @@ private theorem encodeWiderData_sat_with_target {p : Problem} {enc : WiderEncodi
       exact i'.lexicalAgreement _ _ (decodeLiteral_natLit _)
     rw [hlit'] at hnda'
     exact hnda' hrel
+
+private theorem encodeWiderData_sat_with_target {p : Problem} {enc : WiderEncoding}
+    (hv : ValidEncoding p enc) {dm : DatatypeMap} (target : enc.Target dm)
+    (hsat' : (enc.encodeProblem p).Sat) : p.SatWith dm := by
+  obtain ⟨i', hm', x₀, hx₀⟩ := hsat'
+  have ⟨h1, h2, h3⟩ := mem_allConcepts_subs hv (List.mem_cons_self ..)
+  exact ⟨decodeInterp i' enc target, encodeWiderData_models_with_target hv target i' hm',
+    x₀, (holds_decodeInterp_iff hv target hm' h1 h2 h3 x₀).mp hx₀⟩
 
 private theorem encodeWiderData_sat_mp {p : Problem} {enc : WiderEncoding}
     (hv : ValidEncoding p enc) (hsat : (enc.encodeProblem p).Sat) : p.Sat :=
@@ -2697,10 +2704,13 @@ private noncomputable def buildSlotMap {p : Problem} {enc : WiderEncoding}
             subst heq; exact hev
           · cases hfilt
 
-private theorem encodeWiderData_sat_of_source {p : Problem} {enc : WiderEncoding}
+private theorem encodeWiderData_models_of_source {p : Problem} {enc : WiderEncoding}
     (hv : ValidEncoding p enc) {dm : DatatypeMap} (i : Interpretation dm)
-    (source : enc.Source i) (hm : p.Models i) {x₀ : i.Object}
-    (hx₀ : holds i x₀ p.root) : (enc.encodeProblem p).Sat := by
+    (source : enc.Source i) (hm : p.Models i) :
+    ∃ i' : Interpretation datatypeMap, (enc.encodeProblem p).Models i' ∧
+      (∀ c, (∃ x, i'.classes c x) ↔ (∃ x, i.classes c x)) ∧
+      (∀ a b, (∀ x, i'.classes a x → i'.classes b x) ↔ (∀ x, i.classes a x → i.classes b x)) ∧
+      (∀ x : i.Object, holds i x p.root → ∃ x' : i'.Object, holds i' x' (enc.encodeConcept p.root)) := by
   classical
   letI : DecidableEq i.Object := fun a b => Classical.propDecidable (a = b)
   -- Decide whether keys use any data properties (if so, share one slot map across all named objects)
@@ -3078,7 +3088,8 @@ private theorem encodeWiderData_sat_of_source {p : Problem} {enc : WiderEncoding
   have hrootInd : ∀ ind ∈ p.root.individuals, ind ∈ p.allIndividuals := fun ind h => by
     simp only [Problem.allIndividuals, List.mem_eraseDups, List.mem_append]
     left; left; left; left; left; left; left; left; left; exact h
-  refine ⟨i', ?_, x₀, (hconcAll p.root (List.mem_cons_self ..) hrootInd x₀).mpr hx₀⟩
+  refine ⟨i', ?_, fun _ => Iff.rfl, fun _ _ => Iff.rfl,
+    fun x hx => ⟨x, (hconcAll p.root (List.mem_cons_self ..) hrootInd x).mpr hx⟩⟩
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · -- tbox
     intro q' hq' x hx
@@ -3312,6 +3323,14 @@ private theorem encodeWiderData_sat_of_source {p : Problem} {enc : WiderEncoding
     subst hyEq
     exact horig hrel
 
+private theorem encodeWiderData_sat_of_source {p : Problem} {enc : WiderEncoding}
+    (hv : ValidEncoding p enc) {dm : DatatypeMap} (i : Interpretation dm)
+    (source : enc.Source i) (hm : p.Models i) {x₀ : i.Object}
+    (hx₀ : holds i x₀ p.root) : (enc.encodeProblem p).Sat := by
+  obtain ⟨i', hm', _, _, hroot⟩ := encodeWiderData_models_of_source hv i source hm
+  obtain ⟨x', hx'⟩ := hroot x₀ hx₀
+  exact ⟨i', hm', x', hx'⟩
+
 /-! ### 6. Equisatisfiability theorem and composed verified decision adapter -/
 
 private def standardSource {p : Problem} {enc : WiderEncoding} (hv : ValidEncoding p enc)
@@ -3349,6 +3368,50 @@ theorem encodeWiderData_sat_iff {p p' : Problem} (h : encodeWiderData p = some p
   obtain ⟨enc, henc, rfl⟩ := h
   have hv := buildWiderEncoding_valid henc
   exact ⟨encodeWiderData_sat_mp hv, encodeWiderData_sat_mpr hv⟩
+
+theorem encodeWiderData_models_iff {p p' : Problem} (h : encodeWiderData p = some p') :
+    (∃ i : Interpretation datatypeMap, p'.Models i) ↔
+    (∃ i : Interpretation datatypeMap, p.Models i) := by
+  simp only [encodeWiderData, Option.map_eq_some_iff] at h
+  obtain ⟨enc, henc, rfl⟩ := h
+  have hv := buildWiderEncoding_valid henc
+  constructor
+  · rintro ⟨i', hm'⟩
+    exact ⟨decodeInterp i' enc (standardTarget hv),
+      encodeWiderData_models_with_target hv (standardTarget hv) i' hm'⟩
+  · rintro ⟨i, hm⟩
+    obtain ⟨i', hm', _⟩ := encodeWiderData_models_of_source hv i (standardSource hv i) hm
+    exact ⟨i', hm'⟩
+
+theorem encodeWiderData_entails_unsat_iff {p p' : Problem} (h : encodeWiderData p = some p') (a : IRI) :
+    (∀ i : Interpretation datatypeMap, p'.Models i → ∀ x, ¬ i.classes a x) ↔
+    (∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) := by
+  simp only [encodeWiderData, Option.map_eq_some_iff] at h
+  obtain ⟨enc, henc, rfl⟩ := h
+  have hv := buildWiderEncoding_valid henc
+  constructor
+  · intro h' i hm x hx
+    obtain ⟨i', hm', hex, _⟩ := encodeWiderData_models_of_source hv i (standardSource hv i) hm
+    obtain ⟨x', hx'⟩ := (hex a).mpr ⟨x, hx⟩
+    exact h' i' hm' x' hx'
+  · intro h0 i' hm' x' hx'
+    exact h0 (decodeInterp i' enc (standardTarget hv))
+      (encodeWiderData_models_with_target hv (standardTarget hv) i' hm') x' hx'
+
+theorem encodeWiderData_entails_subClass_iff {p p' : Problem} (h : encodeWiderData p = some p')
+    (a b : IRI) :
+    (∀ i : Interpretation datatypeMap, p'.Models i → ∀ x, i.classes a x → i.classes b x) ↔
+    (∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) := by
+  simp only [encodeWiderData, Option.map_eq_some_iff] at h
+  obtain ⟨enc, henc, rfl⟩ := h
+  have hv := buildWiderEncoding_valid henc
+  constructor
+  · intro h' i hm
+    obtain ⟨i', hm', _, hsub, _⟩ := encodeWiderData_models_of_source hv i (standardSource hv i) hm
+    exact (hsub a b).mp (h' i' hm')
+  · intro h0 i' hm'
+    exact h0 (decodeInterp i' enc (standardTarget hv))
+      (encodeWiderData_models_with_target hv (standardTarget hv) i' hm')
 
 theorem intIntervalDR_isSROIQD (lo hi : Nat) : (intIntervalDR lo hi).isSROIQD = true := by
   simp only [intIntervalDR, DataRange.isSROIQD, isExactAtomicDataRange, isOrderIntFacet,
