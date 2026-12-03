@@ -1671,6 +1671,98 @@ private theorem checkExistFast_sound {ctx : LocalCertCtx} {r f k : Nat}
     rw [Std.HashSet.contains_iff_mem.mpr hf, Bool.not_true, Bool.false_or] at h1
     exact Std.HashSet.contains_iff_mem.mp h1
 
+private def checkLabSubLL (lab : Std.HashSet Nat) (ll : Array Nat) : Bool :=
+  if ll.size ≤ 16 then
+    allHashSet lab ll.contains
+  else
+    let llSet : Std.HashSet Nat := ll.foldl (fun s j => s.insert j) {}
+    allHashSet lab llSet.contains
+
+private theorem contains_foldl_insert_nat_lm (arr : Array Nat)
+    (init : Std.HashSet Nat) (x : Nat) :
+    (arr.foldl (fun s p => s.insert p) init).contains x = true →
+    init.contains x = true ∨ x ∈ arr.toList := by
+  rw [← Array.foldl_toList]
+  induction arr.toList generalizing init with
+  | nil => intro h; exact Or.inl h
+  | cons hd tl ih =>
+    intro h
+    simp only [List.foldl_cons] at h
+    rcases ih (init.insert hd) h with h1 | h2
+    · rw [Std.HashSet.contains_insert] at h1
+      rcases Bool.or_eq_true_iff.mp h1 with hhd | hinit
+      · have heq := beq_iff_eq.mp hhd
+        subst heq
+        exact Or.inr List.mem_cons_self
+      · exact Or.inl hinit
+    · exact Or.inr (List.mem_cons_of_mem _ h2)
+
+private theorem checkLabSubLL_sound {lab : Std.HashSet Nat} {ll : Array Nat}
+    (h : checkLabSubLL lab ll = true) (j : Nat) (hj : j ∈ lab) : j ∈ ll.toList := by
+  unfold checkLabSubLL at h
+  by_cases hsz : ll.size ≤ 16
+  · rw [ite_eq_left hsz] at h
+    exact mem_of_contains_array (allHashSet_sound h j hj)
+  · rw [ite_eq_right hsz] at h
+    rcases contains_foldl_insert_nat_lm ll {} j (allHashSet_sound h j hj) with hnil | hmem
+    · simp at hnil
+    · exact hmem
+
+private def buildLocInnSets (locInn : Array (Array (Nat × Nat))) :
+    Array (Option (Std.HashSet (Nat × Nat))) :=
+  locInn.map fun arr =>
+    if arr.size ≤ 16 then none
+    else some (arr.foldl (fun s p => s.insert p) {})
+
+private theorem contains_foldl_insert_pair_lm (arr : Array (Nat × Nat))
+    (init : Std.HashSet (Nat × Nat)) (x : Nat × Nat) :
+    (arr.foldl (fun s p => s.insert p) init).contains x = true →
+    init.contains x = true ∨ x ∈ arr.toList := by
+  rw [← Array.foldl_toList]
+  induction arr.toList generalizing init with
+  | nil => intro h; exact Or.inl h
+  | cons hd tl ih =>
+    intro h
+    simp only [List.foldl_cons] at h
+    rcases ih (init.insert hd) h with h1 | h2
+    · rw [Std.HashSet.contains_insert] at h1
+      rcases Bool.or_eq_true_iff.mp h1 with hhd | hinit
+      · have heq := beq_iff_eq.mp hhd
+        subst heq
+        exact Or.inr List.mem_cons_self
+      · exact Or.inl hinit
+    · exact Or.inr (List.mem_cons_of_mem _ h2)
+
+private theorem checkLocInnMem_sound {locInn : Array (Array (Nat × Nat))} {u' : Nat} {x : Nat × Nat}
+    (h : (match (buildLocInnSets locInn).getD u' none with
+      | some s => s.contains x
+      | none => (locInn.getD u' #[]).contains x) = true) :
+    x ∈ (locInn.getD u' #[]).toList := by
+  by_cases hlt : u' < locInn.size
+  · have hltM : u' < (buildLocInnSets locInn).size := by
+      simp [buildLocInnSets, hlt]
+    have hgetM : (buildLocInnSets locInn).getD u' none =
+        if (locInn[u']).size ≤ 16 then none else some ((locInn[u']).foldl (fun s p => s.insert p) {}) := by
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hltM]
+      simp [buildLocInnSets]
+    have hgetI : locInn.getD u' #[] = locInn[u'] := by
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hlt]; rfl
+    rw [hgetM, hgetI] at h
+    rw [hgetI]
+    by_cases hsz : (locInn[u']).size ≤ 16
+    · rw [ite_eq_left hsz] at h
+      exact mem_of_contains_array h
+    · rw [ite_eq_right hsz] at h
+      rcases contains_foldl_insert_pair_lm (locInn[u']) {} x h with hnil | hmem
+      · simp at hnil
+      · exact hmem
+  · have hgeM : ¬ (u' < (buildLocInnSets locInn).size) := by
+      simp [buildLocInnSets, hlt]
+    have hgetM : (buildLocInnSets locInn).getD u' none = none := by
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (by omega)]; rfl
+    rw [hgetM] at h
+    exact mem_of_contains_array h
+
 /-- Executable O(|g|) verifier certifying that `g` grafted onto `(st, crit)` yields a
     `SatClosed` completion graph and therefore a model of `p` realizing `g.labels[0]`. -/
 def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
@@ -1683,11 +1775,15 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
       g.labels.size == m && g.labelList.size == m && g.out.size == m && g.loops.size == m
     -- Build local incoming edges (`locInn[u']` = all `(e.role, u)` with `e.target = .localNode u'`).
     let locInn := buildLocalInn g
+    let locInnSets := buildLocInnSets locInn
     -- Verify `locInn` contains every local-to-local edge (and only valid local edges).
     let locInnOk :=
       allRange m (fun u =>
         (g.out.getD u #[]).all fun e => match e.target with
-          | .localNode u' => decide (u' < m) && (locInn.getD u' #[]).contains (e.role, u)
+          | .localNode u' => decide (u' < m) &&
+            match locInnSets.getD u' none with
+            | some s => s.contains (e.role, u)
+            | none => (locInn.getD u' #[]).contains (e.role, u)
           | .satNode v => isActiveB st crit v && !isDeactivated g v) &&
       allRange m (fun u' =>
         (locInn.getD u' #[]).all fun rp =>
@@ -1843,10 +1939,9 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
       let loops := g.loops.getD u {}
       let uHasNom := hasPosNomList c ll
       -- 1. Label sync, rep, top
-      let llSet : Std.HashSet Nat := ll.foldl (fun s j => s.insert j) {}
       let syncOk :=
         ll.all (fun j => lab.contains j && decide (j < t.concepts.size)) &&
-        allHashSet lab llSet.contains &&
+        checkLabSubLL lab ll &&
         lab.contains (g.rep.getD u 0) &&
         match ctx.topOpt with | some j => lab.contains j | none => true
       -- 2. Edges & groups & graft obligations on `.satNode v`
@@ -2868,7 +2963,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
     | localNode u' =>
       rw [ht] at h1
       obtain ⟨hlt, hmem⟩ := Bool.and_eq_true_iff.mp h1
-      exact ⟨decide_eq_true_eq.mp hlt, mem_of_contains_array hmem⟩
+      exact ⟨decide_eq_true_eq.mp hlt, checkLocInnMem_sound hmem⟩
     | satNode v =>
       rw [ht] at h1
       obtain ⟨hact, hnotDeact⟩ := Bool.and_eq_true_iff.mp h1
@@ -2917,8 +3012,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
       · intro hj
         exact Std.HashSet.contains_iff_mem.mp (Bool.and_eq_true_iff.mp (array_all_sound hllAll j hj)).1
       · intro hj
-        have hc := allHashSet_sound hlabAll j hj
-        exact (mem_array_foldl_insert_iff (g.labelList.getD u #[]) j).mp (Std.HashSet.contains_iff_mem.mp hc)
+        exact checkLabSubLL_sound hlabAll j hj
     refine ⟨hiff, ?_, Std.HashSet.contains_iff_mem.mp hrepIn, ?_⟩
     · intro j hj
       exact decide_eq_true_eq.mp (Bool.and_eq_true_iff.mp (array_all_sound hllAll j ((hiff j).mpr hj))).2

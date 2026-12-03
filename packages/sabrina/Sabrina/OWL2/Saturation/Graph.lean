@@ -574,11 +574,14 @@ def PathConsequences.build (c : CoreTBox p) (ix : CoreTBox.Index) :
   | some auto => PathConsequences.buildFromAuto c ix auto
   | none => PathConsequences.buildLegacy c ix
 
-def State.addPathFact (st : State) (v q f : Nat) : State :=
+@[noinline] def State.addPathFact (st : State) (v q f : Nat) : State :=
   if (st.pathFacts.getD v {}).contains (q, f) then st else
-  { st with
-    pathFacts := st.pathFacts.modify v (·.insert (q, f))
-    pathQueue := st.pathQueue.push (v, q, f) }
+  let pf := st.pathFacts
+  let pq := st.pathQueue
+  let st0 := { st with pathFacts := #[], pathQueue := #[] }
+  { st0 with
+    pathFacts := pf.modify v (·.insert (q, f))
+    pathQueue := pq.push (v, q, f) }
 
 def PathConsequences.stepBack (p : PathConsequences) (st : State)
     (u r q f : Nat) : State :=
@@ -599,7 +602,9 @@ def PathConsequences.advance (p : PathConsequences) (st : State)
   for label in p.conclusions.getD (q, f) #[] do
     if !(st.labels.getD v {}).contains label then st := { st with queue := st.queue.push v label }
   for (r, parent) in st.inn.getD v #[] do st := p.stepBack st parent r q f
-  for r in st.loops.getD v {} do st := p.stepBack st v r q f
+  let lo := st.loops.getD v {}
+  if !lo.isEmpty then
+    for r in lo do st := p.stepBack st v r q f
   return st
 
 /-- Detect a prefix of an unprocessed nonlocal universal. A chain needs two edges
@@ -936,7 +941,9 @@ def satStepTriggers (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
     if !(st.labels.getD u {}).contains i then adds := adds.push u i
   let isFiller := rel.witnessedFillers.getD i false
   adds := if isFiller then
-    (st.loops.getD v {}).fold (fun acc ρ => addWitnessed ix cfg.witnessed lab acc v ρ i) adds
+    let lo := st.loops.getD v {}
+    if lo.isEmpty then adds
+    else lo.fold (fun acc ρ => addWitnessed ix cfg.witnessed lab acc v ρ i) adds
   else adds
   let inc := st.inn.getD v #[]
   adds := if isFiller && !inc.isEmpty then
@@ -1013,7 +1020,7 @@ def satStepExist (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequence
        !outgoing.any (fun edge =>
          roleSub edge.role ρ && (st.labels.getD edge.target {}).contains f)) then
     let scope := st.scopeFor ix v ρ
-    let nomDirect := isBareNominal t st v && isNomConcept t f
+    let nomDirect := isNomConcept t f && isBareNominal t st v
     let (w', st1) := st.ensureWitness f (if nomDirect then #[] else scope) cfg.initial
     let edge : WitnessEdge := { role := ρ, filler := f, target := w', count, group := outgoing.size }
     st := { st1 with

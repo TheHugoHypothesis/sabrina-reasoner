@@ -2567,7 +2567,8 @@ def solveV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
 /-- Warm `V5SubGraphCache` by pre-solving directly critical saturation nodes bottom-up
     (and recording winning disjunct preferences). Tracks failed nodes across passes so they
     are not redundantly retried. -/
-def warmV5Cache (c : CoreTBox p) (sctx : V5SearchCtx) (maxNodes : Nat := 512) : V5SubGraphCache := Id.run do
+def warmV5Cache (c : CoreTBox p) (sctx : V5SearchCtx) (maxNodes : Nat := 512)
+    (skipNode : Nat → Bool := fun _ => false) : V5SubGraphCache := Id.run do
   let n := sctx.st.rep.size
   let t := c.table
   let mut cache : V5SubGraphCache := {}
@@ -2578,7 +2579,7 @@ def warmV5Cache (c : CoreTBox p) (sctx : V5SearchCtx) (maxNodes : Nat := 512) : 
     for v in [0:n] do
       if solvedCount ≥ maxNodes then break
       if !sctx.crit.getD v false || sctx.st.clashed.getD v false ||
-         cache.byNode.contains v || failed.contains v then continue
+         skipNode v || cache.byNode.contains v || failed.contains v then continue
       -- Passes 0..2: solve nodes whose critical children are already cached; pass 3: solve remaining roots
       let ready := pass == 3 || !(sctx.st.out.getD v #[]).any fun e =>
         sctx.crit.getD e.target false && !sctx.st.clashed.getD e.target false && !cache.byNode.contains e.target
@@ -2830,6 +2831,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
     return true
 
   -- Resolve open disjunctions, deterministic propagation, new existentials, `.max`, `unsupTBox`, chains
+  let mut step6Dirty := true
   for _round in [0:20] do
     let mut changed := false
 
@@ -3569,13 +3571,16 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
               queue := queue.push (u, rhs); changed := true; fixed := true
             if !fixed then bad := bad.set! u true
 
-    -- 6. Chain-universal and chain-existential propagation (only when `auto?.isSome` and `changed || _round == 0`)
-    if changed || _round == 0 then
+    -- 6. Chain-universal and chain-existential propagation (only when `auto?.isSome` and `changed || step6Dirty`)
+    if changed || step6Dirty then
+     step6Dirty := false
      if let some auto := sctx.ctx.auto? then
       let curM := rep.size
       let mut queues : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) := {}
       let mut visMap : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
       let mut touchedPairs : Array (Nat × Nat) := #[]
+      let mut missSatV : Std.HashSet Nat := {}
+      let mut missSatList : Array Nat := #[]
       let enqP := fun (vm : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))
           (qm : Std.HashMap (Nat × Nat) (Array (Nat × Nat)))
           (tp : Array (Nat × Nat)) (pg : Nat × Nat) (u' q' : Nat) =>
@@ -3612,7 +3617,12 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
                     let cv := sctx.ctx.stCanonArr.getD v v
                     if let some q' := step0[e.role]? then
                       if !stVis.contains (cv, q') then
-                        bad := bad.set! u true; break
+                        if !sctx.ctx.stHasNom.getD v false && rep.size + missSatList.size < maxNodes then
+                          if !missSatV.contains v then
+                            missSatV := missSatV.insert v
+                            missSatList := missSatList.push v
+                        else
+                          bad := bad.set! u true; break
                 for (rIn, u') in inn[u]! do
                   if u' < curM && !bad.getD u' true then
                     if let some q' := step0[sctx.ix.inverse.getD rIn rIn]? then
@@ -3663,7 +3673,12 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
               let cv := sctx.ctx.stCanonArr.getD v v
               if let some q' := stepQ[e.role]? then
                 if !stVis.contains (cv, q') then
-                  bad := bad.set! u true; break
+                  if !sctx.ctx.stHasNom.getD v false && rep.size + missSatList.size < maxNodes then
+                    if !missSatV.contains v then
+                      missSatV := missSatV.insert v
+                      missSatList := missSatList.push v
+                  else
+                    bad := bad.set! u true; break
           if bad.getD u true then continue
           for (rIn, u') in inn[u]! do
             if u' < curM && !bad.getD u' true then
@@ -3674,6 +3689,73 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
             if let some q' := stepQ[a]? then
               if !vis.contains (u, q') then
                 vis := vis.insert (u, q'); qArr := qArr.push (u, q')
+      -- Cleanly materialize the small set of non-nominal `.satNode v`s that blocked chain-universal
+      -- propagation, and redirect all local edges pointing to them in a single pass.
+      if !missSatList.isEmpty then
+        let mut newMatMap : Std.HashMap Nat Nat := {}
+        for v in missSatList do
+          match satToLoc[v]? with
+          | some uExisting => newMatMap := newMatMap.insert v uExisting
+          | none =>
+            if rep.size < maxNodes then
+              let uV := rep.size
+              let vEdgesSt := sctx.st.out.getD v #[]
+              let mut vLocEdges : Array LocalEdge := Array.mkEmpty vEdgesSt.size
+              let mut vMaxGrp := 0
+              for e' in vEdgesSt do
+                if e'.group + 1 > vMaxGrp then vMaxGrp := e'.group + 1
+                match satToLoc[e'.target]? with
+                | some u' =>
+                  vLocEdges := vLocEdges.push {
+                    role := e'.role, filler := e'.filler, target := .localNode u',
+                    count := e'.count, group := e'.group
+                  }
+                | none =>
+                  vLocEdges := vLocEdges.push {
+                    role := e'.role, filler := e'.filler, target := .satNode e'.target,
+                    count := e'.count, group := e'.group
+                  }
+              rep := rep.push (sctx.st.rep.getD v 0)
+              labels := labels.push (sctx.st.labels.getD v {})
+              labelList := labelList.push (sctx.st.labelList.getD v #[])
+              loops := loops.push (sctx.st.loops.getD v {})
+              out := out.push vLocEdges
+              inn := inn.push #[]
+              bad := bad.push false
+              hasNom := hasNom.push false
+              nextGroup := nextGroup.push vMaxGrp
+              satToLoc := satToLoc.insert v uV
+              newMatMap := newMatMap.insert v uV
+              for e' in vLocEdges do
+                if let .localNode u' := e'.target then
+                  if u' < inn.size then
+                    inn := inn.modify u' (·.push (e'.role, uV))
+              for j in sctx.st.labelList.getD v #[] do
+                if sctx.isDataId.getD j false && !hasDataNode.contains uV then
+                  hasDataNode := hasDataNode.insert uV; dataNodes := dataNodes.push uV
+                if let .max .. := t.nodes.getD j .top then
+                  if !hasMaxNode.contains uV then
+                    hasMaxNode := hasMaxNode.insert uV; maxNodesArr := maxNodesArr.push uV
+        -- Single pass: redirect all `.satNode v` edges in `out[0..rep.size)` where `v ∈ newMatMap`
+        for u in [0:rep.size] do
+          if bad.getD u true then continue
+          let es := out[u]!
+          let hasHit := es.any fun e => match e.target with
+            | .satNode v => newMatMap.contains v
+            | .localNode _ => false
+          if hasHit then
+            let newEs := es.map fun e => match e.target with
+              | .satNode v => match newMatMap[v]? with
+                | some uV => { e with target := .localNode uV }
+                | none => e
+              | .localNode _ => e
+            for e in es do
+              if let .satNode v := e.target then
+                if let some uV := newMatMap[v]? then
+                  inn := inn.modify uV (·.push (e.role, u))
+            out := out.set! u newEs
+            changed := true
+            step6Dirty := true
 
     if !changed && qHead ≥ queue.size && eHead ≥ newExists.size && openDisjNodes.isEmpty then
       break
@@ -3797,6 +3879,8 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
               bad := bad.set! u true; break
           else
             let rLab := sctx.st.labels.getD r {}
+            if !(sctx.st.labelList.getD r #[]).all lab.contains then
+              bad := bad.set! u true; break
             let hasExtra := ll.any fun k => !rLab.contains k
             if hasExtra then
               if !sctx.ctx.stNomCanOverride.getD r false then
@@ -3809,6 +3893,21 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
               | none =>
                 usedNomOverride := usedNomOverride.insert r u
       | _ => pure ()
+
+  -- Ensure all surviving nominal-bearing nodes agree with `usedNomOverride` (handles nodes without
+  -- extra labels that share a nominal with an overriding node).
+  if !usedNomOverride.isEmpty then
+    for u in [0:curM] do
+      if bad.getD u true || !hasNom.getD u false then continue
+      let lab := labels[u]!
+      let ll := labelList[u]!
+      for j in ll do
+        if let .atom (.nom _ true) := t.nodes.getD j .top then
+          if let some r := sctx.st.nodeOf[j]? then
+            if let some uPrev := usedNomOverride[r]? then
+              if bad.getD uPrev true ||
+                 (uPrev != u && !(ll.all (labels[uPrev]!).contains && (labelList[uPrev]!).all lab.contains)) then
+                bad := bad.set! u true; break
 
   -- Redirect edges pointing to an overridden `.satNode r` to `.localNode uOv` when safe;
   -- mark any node still pointing to a deactivated `.satNode v` as `bad`.

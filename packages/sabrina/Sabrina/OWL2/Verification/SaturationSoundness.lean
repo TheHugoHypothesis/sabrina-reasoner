@@ -2587,20 +2587,25 @@ theorem advance_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm
       exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.1.trans hno, hsb.2.2.2.2.2.2.1.trans hinn,
         hsb.2.2.2.2.2.2.2.1.trans hlo⟩
     · intro s2 hs2
-      refine id_bind_inv P Q ?_ ?_
-      · apply forIn_hashSet_inv (P := P) hs2
-        intro r hr s ⟨hsS, hrep, hno, hinn, hlo⟩
-        simp only [Id.run_pure]
-        have hr0 : r ∈ st.loops.getD v {} := hs2.2.2.2.2 ▸ hr
-        have hloop := hs.loopsSound v hv r hr0
-        have hsb := stepBack_sound c i spec hsS (u := v) (r := r) (q := q) (query := query) (hrep ▸ hv)
-          (fun x hx => by
-            have hxx := hloop x (hrep ▸ hx)
-            obtain ⟨z, hxz, hqz⟩ := hfact x (hrep ▸ hx)
-            exact ⟨x, z, hxx, hxz, hqz⟩)
-        exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.1.trans hno, hsb.2.2.2.2.2.2.1.trans hinn,
-          hsb.2.2.2.2.2.2.2.1.trans hlo⟩
-      · intro s3 hs3; simp only [Id.run_pure]; exact ⟨hs3.1, hs3.2.1, hs3.2.2.1⟩
+      by_cases hloE : (s2.loops.getD v {}).isEmpty = true
+      · simp only [hloE, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+        exact ⟨hs2.1, hs2.2.1, hs2.2.2.1⟩
+      · have hloEf : (s2.loops.getD v {}).isEmpty = false := Bool.eq_false_iff.mpr hloE
+        simp only [hloEf, Bool.not_false, ↓reduceIte]
+        refine id_bind_inv P Q ?_ ?_
+        · apply forIn_hashSet_inv (P := P) hs2
+          intro r hr s ⟨hsS, hrep, hno, hinn, hlo⟩
+          simp only [Id.run_pure]
+          have hr0 : r ∈ st.loops.getD v {} := hs2.2.2.2.2 ▸ hr
+          have hloop := hs.loopsSound v hv r hr0
+          have hsb := stepBack_sound c i spec hsS (u := v) (r := r) (q := q) (query := query) (hrep ▸ hv)
+            (fun x hx => by
+              have hxx := hloop x (hrep ▸ hx)
+              obtain ⟨z, hxz, hqz⟩ := hfact x (hrep ▸ hx)
+              exact ⟨x, z, hxx, hxz, hqz⟩)
+          exact ⟨hsb.1, hsb.2.1.trans hrep, hsb.2.2.1.trans hno, hsb.2.2.2.2.2.2.1.trans hinn,
+            hsb.2.2.2.2.2.2.2.1.trans hlo⟩
+        · intro s3 hs3; simp only [Id.run_pure]; exact ⟨hs3.1, hs3.2.1, hs3.2.2.1⟩
 
 theorem scopeFor_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
@@ -4727,7 +4732,7 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
       · simp only [cond] at hcond
         simp only [hcond, ↓reduceIte]
         let scope := st.scopeFor c.index v ρ
-        let nomDirect : Bool := isBareNominal c.table st v && isNomConcept c.table f
+        let nomDirect : Bool := isNomConcept c.table f && isBareNominal c.table st v
         have hewSound :=
           ensureWitness_sound c i spec hs f (if nomDirect then #[] else scope)
             (SatConfig.build c c.index).initial
@@ -4784,11 +4789,11 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
               (fun x hx => by
                 obtain ⟨y, hr, _, hnp⟩ := hwit1 x (hrep3Eq ▸ hx)
                 exact ⟨y, hr, hrep3Eq ▸ hnp⟩)
-          by_cases hndB : (isBareNominal c.table st v && isNomConcept c.table f) = true
+          by_cases hndB : (isNomConcept c.table f && isBareNominal c.table st v) = true
           · simp only [hndB, ↓reduceIte]
             have hndParts := Bool.and_eq_true_iff.mp hndB
-            have hvb := hndParts.1
-            have hfb := hndParts.2
+            have hfb := hndParts.1
+            have hvb := hndParts.2
             obtain ⟨_, a, haIff⟩ := isBareNominal_exists c i hs hvb
             have hfNom : ∃ b, c.concept f = .nom b true := by
               unfold isNomConcept at hfb
@@ -4832,7 +4837,7 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
               · simp only [Id.run_pure]; exact hacc
             · intro addsF haddsF
               exact hfin st3 addsF sc1 _ hs3 hg3 haddsF
-          · have hndBf : (isBareNominal c.table st v && isNomConcept c.table f) = false :=
+          · have hndBf : (isNomConcept c.table f && isBareNominal c.table st v) = false :=
               Bool.eq_false_iff.mpr hndB
             simp only [hndBf, Bool.false_eq_true, ↓reduceIte]
             exact hfin st3 (replayWitness c.table c.index (SatConfig.build c c.index).witnessed st3 adds v ρ w')
@@ -5168,17 +5173,21 @@ theorem satStepTriggers_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
       -- Step 4: loops fold (conditional on isFiller)
       let isFiller := (Relevance.build c c.index).witnessedFillers.getD lbl false
       let adds2 := if isFiller then
-          (st2.loops.getD v {}).fold (fun acc ρ => addWitnessed c.index (SatConfig.build c c.index).witnessed
+          let lo := st2.loops.getD v {}
+          if lo.isEmpty then adds1
+          else lo.fold (fun acc ρ => addWitnessed c.index (SatConfig.build c c.index).witnessed
             (st2.labels.getD v {}) acc v ρ lbl) adds1
         else adds1
       have hadds2 : AddsSound c i st2 scopeOf adds2 := by
         dsimp only [adds2]
         by_cases hf : isFiller = true
         · simp only [hf, ↓reduceIte]
-          apply fold_hashSet_inv (P := AddsSound c i st2 scopeOf) hadds1
-          intro acc hacc ρ hρ
-          exact addWitnessed_sound c i hm (st2.labels.getD v {}) hv1 hacc
-            (fun x hx => ⟨x, hs2.loopsSound v hv1 ρ hρ x hx, hlbl1 x hx⟩)
+          split
+          · exact hadds1
+          · apply fold_hashSet_inv (P := AddsSound c i st2 scopeOf) hadds1
+            intro acc hacc ρ hρ
+            exact addWitnessed_sound c i hm (st2.labels.getD v {}) hv1 hacc
+              (fun x hx => ⟨x, hs2.loopsSound v hv1 ρ hρ x hx, hlbl1 x hx⟩)
         · have hff : isFiller = false := Bool.eq_false_iff.mpr hf
           simp only [hff, Bool.false_eq_true, ↓reduceIte]; exact hadds1
       -- Step 5: split inn folds -> adds3 and fwd3

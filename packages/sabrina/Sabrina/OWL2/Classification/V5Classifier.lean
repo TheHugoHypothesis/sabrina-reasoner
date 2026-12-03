@@ -471,10 +471,11 @@ private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
     (ctxOrig? : Option LocalCertCtx := none) :
     Option ClassHierarchy :=
   let sctxBase := buildV5SearchCtx core ix stBase critBase ctxBase
-  let ctxUnsat := match ctxOrig? with
-    | some ctx0 => ctx0
-    | none => buildLocalCertCtx core ix res.state res.critical
-  let sctxUnsat := buildV5SearchCtx core ix res.state res.critical ctxUnsat
+  let sctxUnsat := match ctxOrig? with
+    | some _ => sctxBase
+    | none =>
+      let ctxUnsat := buildLocalCertCtx core ix res.state res.critical
+      buildV5SearchCtx core ix res.state res.critical ctxUnsat
   -- Build & certify 2 complementary shared multi-root completion graphs in parallel!
   -- Two complementary disjunct seeds already refute all disjuncts of any union (cutting
   -- shared-model construction & verification work in half vs 4 full-graph copies).
@@ -502,7 +503,7 @@ private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
   | some (stSat, critSat, ctxSat) =>
     let sctxSat := buildV5SearchCtx core ix stSat critSat ctxSat
       (some stBase.rep.size) (some stBase.nodeOf)
-    let cache := warmV5Cache core sctxSat 512
+    let cache := warmV5Cache core sctxSat 512 (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0)))
     let certsList : List (IRI × Option V5ClassCert) :=
       v5MapParallel numWorkers
         (fun a => (a, v5SolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig
@@ -510,7 +511,7 @@ private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
         namedClasses
     v5Finalize stBase critBase namedClasses certsList numWorkers
   | none =>
-    let cache := warmV5Cache core sctxBase 512
+    let cache := warmV5Cache core sctxBase 512 (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0)))
     let certsList : List (IRI × Option V5ClassCert) :=
       v5MapParallel numWorkers
         (fun a => (a, v5SolveAndVerify core ix res stBase critBase sharedModels stBase critBase ctxBase sig
