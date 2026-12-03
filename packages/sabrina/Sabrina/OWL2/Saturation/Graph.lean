@@ -1455,7 +1455,14 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
           let .max m r _ := nodeAt k | continue
           let outCount := outV.foldl
             (fun n e => if roleSub e.role r then n + e.count else n) 0
-          let incoming := (st.inn.getD v #[]).any fun (ρ, _) => roleSub (ix.inverse.getD ρ ρ) r
+          let selfCanon := (st.labelList.getD v #[]).all fun jn =>
+            match nodeAt jn with
+            | .atom (.nom _ true) => st.nodeOf[jn]? == some v
+            | _ => true
+          let incoming := (st.inn.getD v #[]).any fun (ρ, u) =>
+            roleSub (ix.inverse.getD ρ ρ) r &&
+            !(selfCanon && acc.hasNominal.getD u false &&
+              outV.any (fun e' => roleSub e'.role r && e'.target == u))
           let loop := (st.loops.getD v {}).toList.any (roleSub · r)
           if incoming || loop || decide (outCount > m) then
             acc := acc.mark v 51
@@ -1484,10 +1491,11 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
         -- Condition 5: at-least-2 edge targeting a nominal cannot be satisfied by one element.
         if decide (edge.count > 1) && acc.hasNominal.getD w false then
           acc := acc.mark v 51
-        for (s, d) in acc.tightBounds.getD w #[] do
-          if roleSub ρ (ix.inverse.getD s s) then
-            let nd := complementOf d
-            if lab.contains d || !(nd.map lab.contains).getD false then acc := acc.mark v 4
+        if !acc.hasNominal.getD w false then
+          for (s, d) in acc.tightBounds.getD w #[] do
+            if roleSub ρ (ix.inverse.getD s s) then
+              let nd := complementOf d
+              if lab.contains d || !(nd.map lab.contains).getD false then acc := acc.mark v 4
   -- Role characteristics (reason 57, counted as 5). In the unravelled model distinct edges
   -- reach distinct elements, except at individuals and when an at-most restriction merges
   -- successors; a reflexive loop makes a node its own neighbour under at-most bounds.
@@ -1577,7 +1585,7 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
       let revStepMap := buildAutoRevStepMap auto
       -- 1. Antecedent existentials: incoming-edge check for non-affected roles, per-role DFA check for affected roles.
       if !anteExists.isEmpty then
-        let mut nonAffByRole : Std.HashMap Nat (Array Nat) := {}
+        let mut nonAffByRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
         let mut chainAntesByRole : Std.HashMap Nat (Array Nat) := {}
         let mut chainAntesByRF : Std.HashMap (Nat × Nat) (Array Nat) := {}
         let mut affectedAnteRoles : Std.HashSet Nat := {}
@@ -1590,16 +1598,20 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
               chainAntesByRF := chainAntesByRF.alter (r, f) (fun o => some ((o.getD #[]).push k))
             | _ => pure ()
           else
-            nonAffByRole := nonAffByRole.alter r (fun o => some ((o.getD #[]).push k))
+            match nodeAt k with
+            | .some _ f | .min 1 _ f =>
+              nonAffByRole := nonAffByRole.alter r (fun o => some ((o.getD #[]).push (k, f)))
+            | _ => pure ()
         if !nonAffByRole.isEmpty then
           for v in [0:n] do
             if !alive crit v then continue
             let lab := st.labels.getD v {}
-            for (ρ, _) in st.inn.getD v #[] do
+            for (ρ, u) in st.inn.getD v #[] do
               let invρ := ix.inverse.getD ρ ρ
+              let uLab := st.labels.getD u {}
               for r in ix.superRoles.getD invρ #[] do
-                for k in nonAffByRole.getD r #[] do
-                  if !lab.contains k then (crit, why, rsn) := mark crit why rsn v 6
+                for (k, f) in nonAffByRole.getD r #[] do
+                  if !lab.contains k && uLab.contains f then (crit, why, rsn) := mark crit why rsn v 6
         if !affectedAnteRoles.isEmpty then
           let (canonArr, nomMembers) := buildCanon crit
           let canonOf (u : Nat) : Nat := canonArr.getD u u

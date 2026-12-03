@@ -5053,7 +5053,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
         rw [htargetLab u hu e₀ he₀]
         exact hdecided_sound (node_max_filler_lt c ((hlocSync u hu).2.1 j hj) hnd) hd
     maxTightParent := by
-      intro u hu e he j hj cnt s d hnd hmc hsup
+      intro u hu e he hnoNom j hj cnt s d hnd hmc hsup
       rcases (hact_iff u).mp hu with ⟨ult, uSt, _⟩ | ⟨hge, hlt⟩
       · rw [hout_lt u ult] at he
         have htAct := hcl.activeOut u uSt e he
@@ -5061,7 +5061,9 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
         rw [mergeCandidates_graft_lt c hcl.labelsSize hcl.loopsSize hcl.outSize htAct.1
             (fun e' he' => (hcl.outWf e.target htAct e' he').1)] at hmc
         rw [hlab_lt u ult]
-        exact hcl.maxTightParent u uSt e he j hj cnt s d hnd hmc hsup
+        exact hcl.maxTightParent u uSt e he
+          (fun hn => hnoNom ((hasPosNom_graft_lt c hcl.labelsSize htAct.1).mpr hn))
+          j hj cnt s d hnd hmc hsup
       · obtain ⟨u₀, hu₀, rfl⟩ : ∃ u₀ < m, u = n + u₀ := ⟨u - n, by omega, by omega⟩
         rw [hout_ge u₀ hu₀, Array.toList_map, List.mem_map] at he
         obtain ⟨e₀, he₀, rfl⟩ := he
@@ -5169,7 +5171,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
     nomCoo := hgraftNomCoo
     nomCoLe := by
       intro v hv hnom j hj cnt s d hnd
-      rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
+      rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, hvNotDeact⟩ | ⟨hge, hlt⟩
       · rw [hlab_lt v hvlt] at hj
         have hnomSt := (hasPosNom_graft_lt c hcl.labelsSize hvlt).mp hnom
         obtain ⟨hinnSt, hloSt, houtSt⟩ := hcl.nomCoLe v hvSt hnomSt j hj cnt s d hnd
@@ -5178,7 +5180,18 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
         simp only [graftState] at hin
         rw [mem_graftInn_lt hvlt] at hin
         rcases hin with hin0 | ⟨u₀, hu₀, e, he, hres, hpair⟩
-        · exact hinnSt ρ w hin0 hsup
+        · obtain ⟨hwNom, hselfC, e', he', hsup', htgt'⟩ := hinnSt ρ w hin0 hsup
+          have hwlt : w < n := htgt' ▸ (hcl.outWf v hvSt e' he').1
+          have hvNotOv : overrideLookup g.nomOverrides v = none := by
+            cases hov : overrideLookup g.nomOverrides v with
+            | none => rfl
+            | some _ => simp [isDeactivated, isOverridden, hov] at hvNotDeact
+          refine ⟨(hasPosNom_graft_lt c hcl.labelsSize hwlt).mpr hwNom, ?_,
+            e', by rw [hout_lt v hvlt]; exact he', hsup', htgt'⟩
+          intro jn hjn a hndN
+          rw [hlab_lt v hvlt] at hjn
+          have hno := hselfC jn hjn a hndN
+          simp only [graftState, graftNodeOf_getElem?, hno, Option.map_some, hvNotOv]
         · have hpair1 : ρ = e.role := (Prod.mk.inj hpair).1
           subst hpair1
           have htg : e.target = .satNode v := by

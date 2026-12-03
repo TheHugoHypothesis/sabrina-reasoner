@@ -543,6 +543,7 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
       d ∈ st.labels.getD e.target {} ∨
       ∃ nd ∈ st.labels.getD e.target {}, c.concept nd = (c.concept d).dual
   maxTightParent : ∀ u, ActiveNode st crit u → ∀ e ∈ (st.out.getD u #[]).toList,
+    ¬ hasPosNom c st e.target →
     ∀ j ∈ st.labels.getD e.target {}, ∀ m s d,
       c.table.nodes.getD j .top = .max m s d →
       mergeCandidates c c.index st e.target s d = m →
@@ -569,7 +570,12 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
     ∀ j ∈ st.labels.getD v {}, ∀ m s d,
       c.table.nodes.getD j .top = .max m s d →
       (∀ ρ u, (ρ, u) ∈ (st.inn.getD v #[]).toList →
-        s ∉ (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).toList) ∧
+        s ∈ (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).toList →
+        hasPosNom c st u ∧
+        (∀ jn ∈ st.labels.getD v {}, ∀ a, c.table.nodes.getD jn .top = .atom (.nom a true) →
+          st.nodeOf[jn]? = some v) ∧
+        ∃ e' ∈ (st.out.getD v #[]).toList,
+          s ∈ (c.index.superRoles.getD e'.role #[]).toList ∧ e'.target = u) ∧
       (∀ ρ ∈ st.loops.getD v {}, s ∉ (c.index.superRoles.getD ρ #[]).toList) ∧
       (st.out.getD v #[]).foldl
         (fun acc e => if (c.index.superRoles.getD e.role #[]).contains s then acc + e.count else acc) 0 ≤ m
@@ -3201,7 +3207,46 @@ theorem unravel_atMost {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ :
           change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
           rw [h2, hcr, flipRole_flip]
         have hsup := superRoles_of_roleSubStar c hcore.canon hinvE.1 hslt (hinvRole.symm ▸ hsub)
-        exact absurd hsup (hnoInnW e.role (objProj y) hwf.2.2.2.1)
+        obtain ⟨hnomY, hselfC, e', he', hsup', htgt'⟩ := hnoInnW e.role (objProj y) hwf.2.2.2.1 hsup
+        have hcanEq : nomCanon c st crit e.target hcl hwAct hnomE = e.target := by
+          have hms := minNat_spec (nomCanon_exists c hcl hwAct hnomE)
+          obtain ⟨jn, hjn, hjnLt, ⟨an, hcanA⟩, hnoN, _⟩ := hms
+          have hndN : c.table.nodes.getD jn .top = .atom (.nom an true) := by
+            have hjN : jn < c.table.nodes.size := c.wf.size ▸ hjnLt
+            have hok := c.wf.nodes jn hjN
+            unfold Table.NodeOK at hok
+            rw [Array.getElem?_eq_getElem hjN, Array.getElem?_eq_getElem hjnLt] at hok
+            have hcj : c.table.concepts[jn] = .nom an true := by
+              simpa [CoreTBox.concept, Array.getD_eq_getD_getElem?, hjnLt] using hcanA
+            rw [hcj] at hok
+            cases hn : c.table.nodes[jn] <;> simp [hn] at hok
+            · rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hjN, hn]; simp [hok]
+            all_goals obtain ⟨_, _, _, _, _, heq⟩ := hok; cases heq
+          exact Option.some.inj (hnoN.symm.trans (hselfC jn hjn an hndN))
+        have hxEq : objProj x = e.target := by
+          simp only [objProj, hxN, rawProj, ← hcanon, hcanEq]
+        have he'X : e' ∈ (st.out.getD (objProj x) #[]).toList := hxEq.symm ▸ he'
+        have hcon' : (c.index.superRoles.getD e'.role #[]).contains s = true :=
+          Array.contains_iff_mem.mpr (Array.mem_toList_iff.mp hsup')
+        obtain ⟨ry, hyNom⟩ := (y.2.hasPosNom_iff).mp hnomY
+        have hyCan : nomCanon c st crit ry hcl (by simpa [objProj, hyNom, rawProj] using y.2.active)
+            (by simpa [objProj, hyNom, rawProj] using hnomY) = ry := by
+          rcases y with ⟨yRaw, hyV⟩
+          dsimp only at hyNom
+          subst hyNom
+          cases hyV with
+          | nom _ _ _ hc' => exact hc'
+        have hnomT' : hasPosNom c st e'.target := htgt'.symm ▸ hnomY
+        refine List.mem_flatMap.mpr ⟨e', he'X, ?_⟩
+        dsimp only [edgeObjs]
+        simp only [hcon', he'X, hnomT', ↓reduceIte, ↓reduceDIte, List.mem_singleton]
+        have htgRy : e'.target = ry := by simpa [objProj, hyNom, rawProj] using htgt'
+        have hcanT' : nomCanon c st crit e'.target hcl (hcl.activeOut _ x.2.active e' he'X) hnomT' = ry := by
+          have := nomCanon_eq_of_labels_iff c hcl (hcl.activeOut _ x.2.active e' he'X)
+            (by simpa [objProj, hyNom, rawProj] using y.2.active) hnomT'
+            (by simpa [objProj, hyNom, rawProj] using hnomY) (by rw [htgRy]; exact fun _ => Iff.rfl)
+          exact this.trans hyCan
+        rw [hyNom, hcanT']
     have hndMap : (xs.map Subtype.val).Nodup :=
       list_nodup_map_inj (fun _ _ h => Subtype.ext h) hndXs
     have hle := hndMap.length_le_of_subset hsubU
@@ -3349,7 +3394,7 @@ theorem unravel_atMost {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ :
               (by rw [hcr, hinvRole]; exact hsub.flip)
             have hjT : j ∈ st.labels.getD e.target {} := ht.symm ▸ hj
             have hmcT : mergeCandidates c c.index st e.target s d = m := ht.symm ▸ heqM
-            have ⟨_, hndY⟩ := hcl.maxTightParent _ y.2.active e he j hjT m s d hnd hmcT hsupInv
+            have ⟨_, hndY⟩ := hcl.maxTightParent _ y.2.active e he (ht ▸ hnomX) j hjT m s d hnd hmcT hsupInv
             exact ih_nd y hndY hyD
           · have hmcBound' : mergeCandidates c c.index st (objProj x) s d ≤ m := hmcBound
             omega
@@ -6721,6 +6766,7 @@ private def certLabelsChainMax (c : CoreTBox p) (ix : CoreTBox.Index) (st : Stat
           (mergeCandidates c ix st v s d != m || (tightList.getD v #[]).contains (s, d))
         | _ => true
       let tightParentOk := edges.all fun e =>
+        hasPosNomArr c st e.target ||
         (tightList.getD e.target #[]).all fun (s, d) =>
           !(ix.superRoles.getD e.role #[]).contains (ix.inverse.getD s s) ||
           (!lab.contains d && match t.lookup (c.concept d).dual with
@@ -6947,6 +6993,7 @@ private theorem certLabelsChainMax_sound (c : CoreTBox p) (hcore : CoreProblem c
         d ∈ st.labels.getD e.target {} ∨
         ∃ nd ∈ st.labels.getD e.target {}, c.concept nd = (c.concept d).dual) ∧
     (∀ u, ActiveNode st crit u → ∀ e ∈ (st.out.getD u #[]).toList,
+      ¬ hasPosNom c st e.target →
       ∀ j ∈ st.labels.getD e.target {}, ∀ m s d,
         c.table.nodes.getD j .top = .max m s d →
         mergeCandidates c c.index st e.target s d = m →
@@ -7151,7 +7198,7 @@ private theorem certLabelsChainMax_sound (c : CoreTBox p) (hcore : CoreProblem c
     simp only [Bool.not_true, Bool.false_or] at h2
     exact hdecSound h2
   · -- maxTightParent
-    intro u hu e he j hj m s d hnd htight hsup
+    intro u hu e he hnoNom j hj m s d hnd htight hsup
     have hwAct := hactOut u hu e he
     have h1 := array_all_sound (hvBoth e.target hwAct).1 j ((hll e.target hwAct j).mpr hj)
     rw [hnd] at h1; dsimp only at h1
@@ -7161,6 +7208,9 @@ private theorem certLabelsChainMax_sound (c : CoreTBox p) (hcore : CoreProblem c
       simp [htight]
     rw [heqB, Bool.false_or] at h2
     have htp := array_all_sound (hvBoth u hu).2 e he
+    have hnomF : hasPosNomArr c st e.target = false :=
+      Bool.eq_false_iff.mpr fun ht => hnoNom ((hasPosNomArr_iff c (hll e.target hwAct)).mp ht)
+    rw [hnomF, Bool.false_or] at htp
     have hpair := array_all_sound htp (s, d) (mem_of_contains_array h2)
     have hc := Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup)
     rw [hc] at hpair; simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true] at hpair
@@ -7203,7 +7253,14 @@ private def certNominals (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (cr
         | .max m s _ =>
           if !hasNomV then true
           else
-            inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s) &&
+            let selfCanon := ll.all fun jn =>
+              match t.nodes.getD jn .top with
+              | .atom (.nom _ true) => st.nodeOf[jn]? == some v
+              | _ => true
+            inc.all (fun p =>
+              !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s ||
+              (selfCanon && isActive st crit p.2 && hasPosNomArr c st p.2 &&
+                edges.any (fun e' => (ix.superRoles.getD e'.role #[]).contains s && e'.target == p.2))) &&
             allHashSet loops (fun ρ => !(ix.superRoles.getD ρ #[]).contains s) &&
             decide (edges.foldl
               (fun acc e => if (ix.superRoles.getD e.role #[]).contains s then acc + e.count else acc) 0 ≤ m)
@@ -7224,7 +7281,12 @@ private theorem certNominals_sound (c : CoreTBox p) {st : State} {crit : Array B
       ∀ j ∈ st.labels.getD v {}, ∀ m s d,
         c.table.nodes.getD j .top = .max m s d →
         (∀ ρ u, (ρ, u) ∈ (st.inn.getD v #[]).toList →
-          s ∉ (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).toList) ∧
+          s ∈ (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).toList →
+          hasPosNom c st u ∧
+          (∀ jn ∈ st.labels.getD v {}, ∀ a, c.table.nodes.getD jn .top = .atom (.nom a true) →
+            st.nodeOf[jn]? = some v) ∧
+          ∃ e' ∈ (st.out.getD v #[]).toList,
+            s ∈ (c.index.superRoles.getD e'.role #[]).toList ∧ e'.target = u) ∧
         (∀ ρ ∈ st.loops.getD v {}, s ∉ (c.index.superRoles.getD ρ #[]).toList) ∧
         (st.out.getD v #[]).foldl
           (fun acc e => if (c.index.superRoles.getD e.role #[]).contains s then acc + e.count else acc) 0 ≤ m) ∧
@@ -7264,7 +7326,18 @@ private theorem certNominals_sound (c : CoreTBox p) {st : State} {crit : Array B
     refine ⟨fun ρ u hin hs => ?_, fun ρ hlo hs => ?_, decide_eq_true_eq.mp h1.2⟩
     · have h2 := array_all_sound h1.1.1 (ρ, u) hin
       have hc := Array.contains_iff_mem.mpr (Array.mem_def.mpr hs)
-      rw [hc] at h2; cases h2
+      rw [hc] at h2; simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true] at h2
+      obtain ⟨⟨⟨hself, huActB⟩, huNomB⟩, houtAny⟩ := h2
+      have huAct := isActive_iff.mp huActB
+      refine ⟨(hasPosNomArr_iff c (hll u huAct)).mp huNomB, ?_, ?_⟩
+      · intro jn hjn a hndN
+        have h3 := array_all_sound hself jn ((hll v hv jn).mpr hjn)
+        rw [hndN] at h3
+        exact beq_iff_eq.mp h3
+      · obtain ⟨i, hi, he'Ok⟩ := Array.any_eq_true.mp houtAny
+        obtain ⟨hs', ht'⟩ := Bool.and_eq_true_iff.mp he'Ok
+        exact ⟨(st.out.getD v #[])[i], Array.getElem_mem_toList hi,
+          Array.mem_toList_iff.mpr (Array.contains_iff_mem.mp hs'), beq_iff_eq.mp ht'⟩
     · have h2 := allHashSet_sound h1.1.2 ρ hlo
       have hc := Array.contains_iff_mem.mpr (Array.mem_def.mpr hs)
       rw [hc] at h2; cases h2

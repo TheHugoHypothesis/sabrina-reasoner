@@ -2403,20 +2403,26 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : V5SearchCtx)
     for u in ps.activeNodes do
       for (lhs, rhs) in sctx.ctx.unsupTBox do
         if !ps.branch.hasLabel u rhs then
+          let leaves := collectConjLeavesP t (t.nodes.size + 1) lhs
+          let allSupPresent := leaves.all fun k =>
+            isUnsupportedAntecedent t (k + 1) k || ps.branch.hasLabel u k
           let negRhsPresent := match sctx.dualOf.getD rhs none with
             | some nr => ps.branch.hasLabel u nr | none => false
-          let rhsClashes := negRhsPresent || match sctx.st.nodeOf[rhs]? with
-            | some vr =>
-              let vrLab := sctx.st.labels.getD vr {}
-              (ps.labelLists.getD u #[]).any fun j =>
-                match sctx.dualOf.getD j none with
-                | some nj => vrLab.contains nj
-                | none => false
-            | none => false
+          let rhsClashes := negRhsPresent ||
+            if allSupPresent then
+              (match sctx.st.nodeOf[rhs]? with
+               | some vr =>
+                 let vrLab := sctx.st.labels.getD vr {}
+                 (ps.labelLists.getD u #[]).any fun j =>
+                   match sctx.dualOf.getD j none with
+                   | some nj => vrLab.contains nj
+                   | none => false
+               | none => false) ||
+              (((sctx.ctx.conjByL.getD rhs #[]).any (fun (r, _) => ps.branch.hasLabel u r) ||
+                (sctx.conjByR.getD rhs #[]).any (fun (l, _) => ps.branch.hasLabel u l)) &&
+               ((ps.addLabelLocal c sctx u rhs).propagate c sctx).1.clash.isSome)
+            else false
           if rhsClashes then
-            let leaves := collectConjLeavesP t (t.nodes.size + 1) lhs
-            let allSupPresent := leaves.all fun k =>
-              isUnsupportedAntecedent t (k + 1) k || ps.branch.hasLabel u k
             let mut pick? : Option (Nat × Nat) := none
             if allSupPresent then
               for k in leaves do
@@ -2834,15 +2840,26 @@ private def sharedStep8Hygiene (t : Table) (sctx : V5SearchCtx) (curM : Nat)
         let mc := grps.toArray.foldl (fun acc x => acc + x.2) selfC
         if mc > cnt then bad := bad.set! u true; break
         if hasNom.getD u false then
+          let selfCanon := ll.all fun jn =>
+            match t.nodes.getD jn .top with
+            | .atom (.nom _ true) =>
+              match sctx.st.nodeOf[jn]? with
+              | some r => satToLoc[r]? == some u
+              | none => false
+            | _ => true
           let incOk := (inn[u]!).all fun p =>
-            bad.getD p.2 true || !(sctx.ix.superRoles.getD (sctx.ix.inverse.getD p.1 p.1) #[]).contains sRole
+            bad.getD p.2 true ||
+            !(sctx.ix.superRoles.getD (sctx.ix.inverse.getD p.1 p.1) #[]).contains sRole ||
+            (selfCanon && hasNom.getD p.2 false &&
+              (out[u]!).any fun e' =>
+                (sctx.ix.superRoles.getD e'.role #[]).contains sRole && e'.target == .localNode p.2)
           let loOk := (loops[u]!).fold (init := true) fun acc ρ =>
             acc && !(sctx.ix.superRoles.getD ρ #[]).contains sRole
           let outCnt := (out[u]!).foldl (init := 0) fun acc e =>
             if (sctx.ix.superRoles.getD e.role #[]).contains sRole then acc + e.count else acc
           if !incOk || !loOk || outCnt > cnt then
             bad := bad.set! u true; break
-        if mc == cnt then
+        if mc == cnt && !hasNom.getD u false then
           let invS := sctx.ix.inverse.getD sRole sRole
           for (rIn, pSrc) in inn[u]! do
             if !bad.getD pSrc true && (sctx.ix.superRoles.getD rIn #[]).contains invS then
@@ -3432,7 +3449,11 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
         let seedArr := seedSet.toArray.qsort (· < ·)
         let mut reused := false
         if let some uOld := seedToNode[seedArr]? then
-          if uOld < rep.size && !bad.getD uOld true && !hasMaxNode.contains uOld &&
+          let maxConflict := hasMaxNode.contains uOld && (labelList[uOld]!).any fun j =>
+            match t.nodes.getD j .top with
+            | .max _ sRole _ => invSups.contains sRole
+            | _ => false
+          if uOld < rep.size && !bad.getD uOld true && !maxConflict &&
              (!hasNom.getD uOld false || cnt ≤ 1) && !edgeHasCharClash sctx ρ (hasNom.getD uOld false) then
             let uOldLab := labels[uOld]!
             let mut okReuse := true
@@ -3763,7 +3784,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
                          if e.group == gMin then inn := inn.modify uM (·.push (e.role, u))
                        changed := true; merged := true; curMc := curMc - 1; break
                if !merged then break
-            else if mc == cnt then
+            else if mc == cnt && !hasNom.getD u false then
               let invS := sctx.ix.inverse.getD sRole sRole
               for (rIn, pSrc) in inn[u]! do
                 if pSrc < rep.size && !bad.getD pSrc true && (sctx.ix.superRoles.getD rIn #[]).contains invS then
@@ -3889,8 +3910,88 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
             if let some q' := stepQ[a]? then
               if !vis.contains (u, q') then
                 vis := vis.insert (u, q'); qArr := qArr.push (u, q')
+      -- 6b. Chain-existential backward propagation (when `!chainExistTriples.isEmpty`)
+      if !sctx.ctx.chainExistTriples.isEmpty then
+        let mut locWit : Std.HashMap (Nat × Nat) (Std.HashSet Nat) := {}
+        let mut witQ : Array (Nat × Nat × Nat) := #[]
+        for u in [0:curM] do
+          if bad.getD u true then continue
+          for f in labelList[u]! do
+            for q in sctx.ctx.accStatesForFiller.getD f #[] do
+              if !(locWit.getD (u, q) {}).contains f then
+                locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
+                witQ := witQ.push (u, q, f)
+          for e in out[u]! do
+            if let .satNode v := e.target then
+              let cv := sctx.ctx.stCanonArr.getD v v
+              for q in sctx.ctx.relStates do
+                if let some q' := (auto.step.getD q {})[e.role]? then
+                  for f in sctx.ctx.witnessedAt.getD (cv, q') {} do
+                    if !(locWit.getD (u, q) {}).contains f then
+                      locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
+                      witQ := witQ.push (u, q, f)
+        let mut wh := 0
+        while wh < witQ.size do
+          let (u', q', f) := witQ[wh]!
+          wh := wh + 1
+          let rmap := sctx.ctx.revStepMap.getD q' {}
+          if rmap.isEmpty then continue
+          for (a, u) in inn[u']! do
+            if u < curM && !bad.getD u true then
+              for q in rmap.getD a #[] do
+                if !(locWit.getD (u, q) {}).contains f then
+                  locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
+                  witQ := witQ.push (u, q, f)
+          for e in out[u']! do
+            if let .localNode u := e.target then
+              if u < curM && !bad.getD u true then
+                let a := sctx.ix.inverse.getD e.role e.role
+                for q in rmap.getD a #[] do
+                  if !(locWit.getD (u, q) {}).contains f then
+                    locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
+                    witQ := witQ.push (u, q, f)
+          for a in loops[u']! do
+            for q in rmap.getD a #[] do
+              if !(locWit.getD (u', q) {}).contains f then
+                locWit := locWit.alter (u', q) fun o => some ((o.getD {}).insert f)
+                witQ := witQ.push (u', q, f)
+        for ((u, q), fs) in locWit do
+          if u < curM && !bad.getD u true then
+            for f in fs do
+              for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                if !(labels[u]!).contains k then
+                  if checkLabelClash (labels[u]!) k then
+                    bad := bad.set! u true
+                  else
+                    labels := labels.modify u (·.insert k)
+                    labelList := labelList.modify u (·.push k)
+                    queue := queue.push (u, k)
+                    changed := true
+                    step6Dirty := true
+        -- Materialize non-nominal `.satNode v`s that gain a missing chain-existential via `inv(e.role)`.
+        for u in [0:curM] do
+          if bad.getD u true then continue
+          for e in out[u]! do
+            if let .satNode v := e.target then
+              if !sctx.ctx.stHasNom.getD v false && !missSatV.contains v &&
+                 rep.size + missSatList.size < maxNodes then
+                let invA := sctx.ix.inverse.getD e.role e.role
+                let cv := sctx.ctx.stCanonArr.getD v v
+                let vLab := sctx.st.labels.getD v {}
+                let mut needMat := false
+                for q in sctx.ctx.relStates do
+                  if let some q' := (auto.step.getD q {})[invA]? then
+                    for f in locWit.getD (u, q') {} do
+                      if !(sctx.ctx.witnessedAt.getD (cv, q) {}).contains f then
+                        for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                          if !vLab.contains k then needMat := true; break
+                        if needMat then break
+                  if needMat then break
+                if needMat then
+                  missSatV := missSatV.insert v
+                  missSatList := missSatList.push v
       -- Cleanly materialize the small set of non-nominal `.satNode v`s that blocked chain-universal
-      -- propagation, and redirect all local edges pointing to them in a single pass.
+      -- or chain-existential propagation, and redirect all local edges pointing to them in a single pass.
       if !missSatList.isEmpty then
         let mut newMatMap : Std.HashMap Nat Nat := {}
         for v in missSatList do

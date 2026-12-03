@@ -475,7 +475,7 @@ private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
   let sctxBase := buildV5SearchCtx core ix stBase critBase ctxBase
     (some res.state.rep.size) (some res.state.nodeOf)
   let sctxUnsat := match ctxOrig? with
-    | some _ => sctxBase
+    | some ctxOrig => buildV5SearchCtx core ix res.state res.critical ctxOrig
     | none =>
       let ctxUnsat := buildLocalCertCtx core ix res.state res.critical
       buildV5SearchCtx core ix res.state res.critical ctxUnsat
