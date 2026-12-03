@@ -390,8 +390,9 @@ structure ELRuleIndex where
   sub2ByA1    : Array (Array (Nat × Nat × Nat))      -- a1 ↦ #[(a2, b, axIdx)]
   sub2ByA2    : Array (Array (Nat × Nat × Nat))      -- a2 ↦ #[(a1, b, axIdx)]
   existRByA   : Array (Array (Nat × Nat × Nat))      -- a ↦ #[(r, b, axIdx)]
-  existLByRA  : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) -- (r, a) ↦ #[(b, axIdx)]
-  existLRoles : Std.HashSet Nat
+  existLByA   : Array (Array (Nat × Nat × Nat))      -- a ↦ #[(r, b, axIdx)]
+  existLRoles : Array Bool                           -- r ↦ has existL
+  hasExistL   : Bool
   roleSubByR  : Array (Array (Nat × Nat))            -- r ↦ #[(s, axIdx)]
   chainByR1   : Array (Array (Nat × Nat × Nat))      -- r1 ↦ #[(r2, s, axIdx)]
   reflRoles   : Array (Nat × Nat)                    -- #[(r, axIdx)]
@@ -403,8 +404,9 @@ def buildRuleIndex (numClasses numRoles : Nat) (intAxs : Array IntELAxiom) : ELR
   let mut sub2ByA1 : Array (Array (Nat × Nat × Nat)) := Array.replicate numClasses #[]
   let mut sub2ByA2 : Array (Array (Nat × Nat × Nat)) := Array.replicate numClasses #[]
   let mut existRByA : Array (Array (Nat × Nat × Nat)) := Array.replicate numClasses #[]
-  let mut existLByRA : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) := {}
-  let mut existLRoles : Std.HashSet Nat := {}
+  let mut existLByA : Array (Array (Nat × Nat × Nat)) := Array.replicate numClasses #[]
+  let mut existLRoles : Array Bool := Array.replicate numRoles false
+  let mut hasExistL := false
   let mut roleSubByR : Array (Array (Nat × Nat)) := Array.replicate numRoles #[]
   let mut chainByR1 : Array (Array (Nat × Nat × Nat)) := Array.replicate numRoles #[]
   let mut reflRoles : Array (Nat × Nat) := #[]
@@ -425,11 +427,10 @@ def buildRuleIndex (numClasses numRoles : Nat) (intAxs : Array IntELAxiom) : ELR
       existRByA := existRByA.modify a (·.push (r, b, axIdx))
       axPos := axPos.push pos
     | .existL r a b =>
-      existLRoles := existLRoles.insert r
-      let pos := (existLByRA[(r, a)]?).map (·.size) |>.getD 0
-      existLByRA := existLByRA.alter (r, a) fun
-        | some arr => some (arr.push (b, axIdx))
-        | none => some #[(b, axIdx)]
+      if r < existLRoles.size then existLRoles := existLRoles.set! r true
+      hasExistL := true
+      let pos := (existLByA[a]?).map (·.size) |>.getD 0
+      existLByA := existLByA.modify a (·.push (r, b, axIdx))
       axPos := axPos.push pos
     | .roleSub r s =>
       let pos := (roleSubByR[r]?).map (·.size) |>.getD 0
@@ -445,7 +446,7 @@ def buildRuleIndex (numClasses numRoles : Nat) (intAxs : Array IntELAxiom) : ELR
       axPos := axPos.push pos
   return {
     numClasses, numRoles, sub1ByA, sub2ByA1, sub2ByA2, existRByA,
-    existLByRA, existLRoles, roleSubByR, chainByR1, reflRoles, axPos
+    existLByA, existLRoles, hasExistL, roleSubByR, chainByR1, reflRoles, axPos
   }
 
 /-- Parallel $O(|\mathcal{O}|)$ checker verifying every integer axiom is present in
@@ -461,8 +462,8 @@ def checkRuleIndex (intAxs : Array IntELAxiom) (idx : ELRuleIndex)
       | .sub2 a1 a2 b => ((idx.sub2ByA1[a1]?).bind (·[pos]?)) == some (a2, b, axIdx)
       | .existR a r b => ((idx.existRByA[a]?).bind (·[pos]?)) == some (r, b, axIdx)
       | .existL r a b =>
-        idx.existLRoles.contains r &&
-        ((idx.existLByRA[(r, a)]?).bind (·[pos]?)) == some (b, axIdx)
+        idx.existLRoles.getD r false &&
+        ((idx.existLByA[a]?).bind (·[pos]?)) == some (r, b, axIdx)
       | .roleSub r s => ((idx.roleSubByR[r]?).bind (·[pos]?)) == some (s, axIdx)
       | .roleChain r1 r2 s => ((idx.chainByR1[r1]?).bind (·[pos]?)) == some (r2, s, axIdx)
       | .roleRefl r => idx.reflRoles[pos]? == some (r, axIdx)
@@ -482,86 +483,244 @@ inductive FactReason where
   | cr10 (r axIdx : Nat)
   | cr11 (r1 r2 mid axIdx : Nat)
   | crRefl (axIdx : Nat)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
+
+@[inline] private def arrBinSearchNat (arr : Array Nat) (k : Nat) : Option Nat :=
+  let rec go (lo hi fuel : Nat) : Option Nat :=
+    match fuel with
+    | 0 => none
+    | f + 1 =>
+      if lo < hi then
+        let mid := (lo + hi) / 2
+        match arr[mid]? with
+        | none => none
+        | some v =>
+          if v == k then some mid
+          else if v < k then go (mid + 1) hi f
+          else go lo mid f
+      else none
+  go 0 arr.size arr.size
+
+private theorem arrBinSearchNat_go_sound (arr : Array Nat) (k : Nat) :
+    ∀ fuel lo hi pos, arrBinSearchNat.go arr k lo hi fuel = some pos → arr[pos]? = some k := by
+  intro fuel
+  induction fuel with
+  | zero => intro lo hi pos h; simp [arrBinSearchNat.go] at h
+  | succ f ih =>
+    intro lo hi pos h
+    simp only [arrBinSearchNat.go] at h
+    split at h
+    · cases hm : arr[(lo + hi) / 2]? with
+      | none => rw [hm] at h; cases h
+      | some v =>
+        rw [hm] at h
+        by_cases heq : (v == k) = true
+        · simp only [heq, ↓reduceIte, Option.some.injEq] at h
+          subst h
+          rwa [beq_iff_eq.mp heq] at hm
+        · simp only [heq, Bool.false_eq_true, ↓reduceIte] at h
+          split at h
+          · exact ih _ _ _ h
+          · exact ih _ _ _ h
+    · cases h
+
+private theorem arrBinSearchNat_sound {arr : Array Nat} {k pos : Nat}
+    (h : arrBinSearchNat arr k = some pos) : arr[pos]? = some k :=
+  arrBinSearchNat_go_sound arr k arr.size 0 arr.size pos h
+
+@[inline] private def ltPair (a b : Nat × Nat) : Bool :=
+  a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)
+
+@[inline] private def arrBinSearchPair (arr : Array (Nat × Nat)) (k : Nat × Nat) : Option Nat :=
+  let rec go (lo hi fuel : Nat) : Option Nat :=
+    match fuel with
+    | 0 => none
+    | f + 1 =>
+      if lo < hi then
+        let mid := (lo + hi) / 2
+        match arr[mid]? with
+        | none => none
+        | some v =>
+          if v == k then some mid
+          else if ltPair v k then go (mid + 1) hi f
+          else go lo mid f
+      else none
+  go 0 arr.size arr.size
+
+private theorem arrBinSearchPair_go_sound (arr : Array (Nat × Nat)) (k : Nat × Nat) :
+    ∀ fuel lo hi pos, arrBinSearchPair.go arr k lo hi fuel = some pos → arr[pos]? = some k := by
+  intro fuel
+  induction fuel with
+  | zero => intro lo hi pos h; simp [arrBinSearchPair.go] at h
+  | succ f ih =>
+    intro lo hi pos h
+    simp only [arrBinSearchPair.go] at h
+    split at h
+    · cases hm : arr[(lo + hi) / 2]? with
+      | none => rw [hm] at h; cases h
+      | some v =>
+        rw [hm] at h
+        by_cases heq : (v == k) = true
+        · simp only [heq, ↓reduceIte, Option.some.injEq] at h
+          subst h
+          rwa [beq_iff_eq.mp heq] at hm
+        · simp only [heq, Bool.false_eq_true, ↓reduceIte] at h
+          split at h
+          · exact ih _ _ _ h
+          · exact ih _ _ _ h
+    · cases h
+
+private theorem arrBinSearchPair_sound {arr : Array (Nat × Nat)} {k : Nat × Nat} {pos : Nat}
+    (h : arrBinSearchPair arr k = some pos) : arr[pos]? = some k :=
+  arrBinSearchPair_go_sound arr k arr.size 0 arr.size pos h
 
 /-- Certified saturated completion state indexed by context `x < numClasses`.
-    Each derived fact stores `(rank, reason)` where `rank` strictly exceeds
-    the ranks of all premises, enabling $O(|S| + |R|)$ parallel soundness checking
-    and $O(|\mathcal{O}| + |S| + |R|)$ parallel single-model completeness checking. -/
+    Uses flat sorted key arrays + parallel witness arrays to avoid per-class `HashMap`
+    allocations and enable O(log |S|) binary-search queries. -/
 structure ELCertState where
   numClasses : Nat
-  subCert    : Array (Std.HashMap Nat (Nat × FactReason))
-  relCert    : Array (Std.HashMap (Nat × Nat) (Nat × FactReason))
+  subKeys    : Array (Array Nat)
+  subWits    : Array (Array (Nat × FactReason))
+  relKeys    : Array (Array (Nat × Nat))
+  relWits    : Array (Array (Nat × FactReason))
 
 def ELCertState.getSub? (cert : ELCertState) (x b : Nat) : Option (Nat × FactReason) :=
-  (cert.subCert[x]?).bind (·[b]?)
+  match cert.subKeys[x]?, cert.subWits[x]? with
+  | some ks, some ws => (arrBinSearchNat ks b).bind (ws[·]?)
+  | _, _ => none
 
 def ELCertState.getRel? (cert : ELCertState) (r x y : Nat) : Option (Nat × FactReason) :=
-  (cert.relCert[x]?).bind (·[(r, y)]?)
+  match cert.relKeys[x]?, cert.relWits[x]? with
+  | some ks, some ws => (arrBinSearchPair ks (r, y)).bind (ws[·]?)
+  | _, _ => none
 
 def ELCertState.hasSub (cert : ELCertState) (x b : Nat) : Bool :=
-  (cert.subCert[x]?).map (·.contains b) |>.getD false
+  match cert.subKeys[x]? with
+  | some ks => (arrBinSearchNat ks b).isSome
+  | none => false
 
 def ELCertState.hasRel (cert : ELCertState) (r x y : Nat) : Bool :=
-  (cert.relCert[x]?).map (·.contains (r, y)) |>.getD false
+  match cert.relKeys[x]? with
+  | some ks => (arrBinSearchPair ks (r, y)).isSome
+  | none => false
 
 def ELCertState.isLive (cert : ELCertState) (x : Nat) : Bool :=
   x < cert.numClasses && !cert.hasSub x 1
 
-/-- Mutable per-context state used by untrusted BSP saturation workers. -/
+/-- Mutable per-context state used by untrusted BSP saturation workers.
+    Uses flat arrays for small contexts (`subKeys.size ≤ 24`, `relKeys.size ≤ 16`) and
+    promotes lazily to a `Std.HashMap` only for large contexts. -/
 private structure CtxWork where
-  subMap  : Std.HashMap Nat (Nat × FactReason) := {}
   subKeys : Array Nat := #[]
-  relMap  : Std.HashMap (Nat × Nat) (Nat × FactReason) := {}
+  subWits : Array (Nat × FactReason) := #[]
+  subBig? : Option (Std.HashMap Nat Nat) := none
   relKeys : Array (Nat × Nat) := #[]
+  relWits : Array (Nat × FactReason) := #[]
+  relBig? : Option (Std.HashMap (Nat × Nat) Nat) := none
   deriving Inhabited
+
+@[inline] private def CtxWork.subPos? (cw : CtxWork) (k : Nat) : Option Nat :=
+  match cw.subBig? with
+  | some mp => mp[k]?
+  | none =>
+    Id.run do
+      for i in [0:cw.subKeys.size] do
+        if cw.subKeys[i]! == k then return some i
+      return none
+
+@[inline] private def CtxWork.subContains (cw : CtxWork) (k : Nat) : Bool :=
+  (cw.subPos? k).isSome
+
+@[inline] private def CtxWork.subInsert (cw : CtxWork) (k : Nat) (w : Nat × FactReason) : CtxWork :=
+  if cw.subContains k then cw
+  else
+    let pos := cw.subKeys.size
+    let subKeys := cw.subKeys.push k
+    let subWits := cw.subWits.push w
+    let subBig? := match cw.subBig? with
+      | some mp => some (mp.insert k pos)
+      | none =>
+        if subKeys.size > 24 then
+          let mp := Id.run do
+            let mut m : Std.HashMap Nat Nat := {}
+            for i in [0:subKeys.size] do
+              m := m.insert subKeys[i]! i
+            return m
+          some mp
+        else none
+    { cw with subKeys, subWits, subBig? }
+
+@[inline] private def CtxWork.relPos? (cw : CtxWork) (k : Nat × Nat) : Option Nat :=
+  match cw.relBig? with
+  | some mp => mp[k]?
+  | none =>
+    Id.run do
+      for i in [0:cw.relKeys.size] do
+        if cw.relKeys[i]! == k then return some i
+      return none
+
+@[inline] private def CtxWork.relContains (cw : CtxWork) (k : Nat × Nat) : Bool :=
+  (cw.relPos? k).isSome
+
+@[inline] private def CtxWork.relInsert (cw : CtxWork) (k : Nat × Nat) (w : Nat × FactReason) : CtxWork :=
+  if cw.relContains k then cw
+  else
+    let pos := cw.relKeys.size
+    let relKeys := cw.relKeys.push k
+    let relWits := cw.relWits.push w
+    let relBig? := match cw.relBig? with
+      | some mp => some (mp.insert k pos)
+      | none =>
+        if relKeys.size > 16 then
+          let mp := Id.run do
+            let mut m : Std.HashMap (Nat × Nat) Nat := {}
+            for i in [0:relKeys.size] do
+              m := m.insert relKeys[i]! i
+            return m
+          some mp
+        else none
+    { cw with relKeys, relWits, relBig? }
 
 /-- Drain all purely local rules (`CR1`, `CR2`, `CR3`, `CR10`) for a single context `x`
     starting from frontier offsets `(si0, ri0)`. -/
 private def drainLocalCtx (idx : ELRuleIndex) (cw0 : CtxWork) (si0 ri0 : Nat) : CtxWork := Id.run do
-  let mut subMap := cw0.subMap
-  let mut subKeys := cw0.subKeys
-  let mut relMap := cw0.relMap
-  let mut relKeys := cw0.relKeys
+  let mut cw := cw0
   let mut si := si0
   let mut ri := ri0
-  while si < subKeys.size || ri < relKeys.size do
-    while si < subKeys.size do
-      let a := subKeys[si]!
+  while si < cw.subKeys.size || ri < cw.relKeys.size do
+    while si < cw.subKeys.size do
+      let a := cw.subKeys[si]!
+      let rkA := (cw.subWits[si]!).1
       si := si + 1
-      let rkA := (subMap[a]?).map Prod.fst |>.getD 0
       -- CR1: a ⊑ b
       for (b, axIdx) in idx.sub1ByA[a]! do
-        if !subMap.contains b then
-          subMap := subMap.insert b (rkA + 1, .cr1 a axIdx)
-          subKeys := subKeys.push b
+        if !cw.subContains b then
+          cw := cw.subInsert b (rkA + 1, .cr1 a axIdx)
       -- CR2: a1 ⊓ a2 ⊑ b (left)
       for (a2, b, axIdx) in idx.sub2ByA1[a]! do
-        if let some (rk2, _) := subMap[a2]? then
-          if !subMap.contains b then
-            subMap := subMap.insert b (max rkA rk2 + 1, .cr2 a a2 axIdx)
-            subKeys := subKeys.push b
+        if let some pos2 := cw.subPos? a2 then
+          if !cw.subContains b then
+            let rk2 := (cw.subWits[pos2]!).1
+            cw := cw.subInsert b (max rkA rk2 + 1, .cr2 a a2 axIdx)
       -- CR2: a1 ⊓ a2 ⊑ b (right)
       for (a1, b, axIdx) in idx.sub2ByA2[a]! do
-        if let some (rk1, _) := subMap[a1]? then
-          if !subMap.contains b then
-            subMap := subMap.insert b (max rk1 rkA + 1, .cr2 a1 a axIdx)
-            subKeys := subKeys.push b
+        if let some pos1 := cw.subPos? a1 then
+          if !cw.subContains b then
+            let rk1 := (cw.subWits[pos1]!).1
+            cw := cw.subInsert b (max rk1 rkA + 1, .cr2 a1 a axIdx)
       -- CR3: a ⊑ ∃r.b
       for (r, b, axIdx) in idx.existRByA[a]! do
-        if !relMap.contains (r, b) then
-          relMap := relMap.insert (r, b) (rkA + 1, .cr3 a axIdx)
-          relKeys := relKeys.push (r, b)
-    while ri < relKeys.size do
-      let (r, y) := relKeys[ri]!
+        if !cw.relContains (r, b) then
+          cw := cw.relInsert (r, b) (rkA + 1, .cr3 a axIdx)
+    while ri < cw.relKeys.size do
+      let (r, y) := cw.relKeys[ri]!
+      let rkR := (cw.relWits[ri]!).1
       ri := ri + 1
-      let rkR := (relMap[(r, y)]?).map Prod.fst |>.getD 0
       -- CR10: r ⊑ s
       for (s, axIdx) in idx.roleSubByR[r]! do
-        if !relMap.contains (s, y) then
-          relMap := relMap.insert (s, y) (rkR + 1, .cr10 r axIdx)
-          relKeys := relKeys.push (s, y)
-  return { subMap, subKeys, relMap, relKeys }
+        if !cw.relContains (s, y) then
+          cw := cw.relInsert (s, y) (rkR + 1, .cr10 r axIdx)
+  return cw
 
 /-- Untrusted multi-threaded BSP context-sharded $\mathcal{EL}^{++}$ saturation engine.
     Phase 0 saturates all `numClasses` contexts under local rules (`refl`, `top`,
@@ -572,7 +731,7 @@ def saturateFastEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState := 
   let n := idx.numClasses
   let workers := if n < 256 || numWorkers ≤ 1 then 1 else numWorkers
   let chunk := (n + workers - 1) / workers
-  let hasExistL := !idx.existLRoles.isEmpty
+  let hasExistL := idx.hasExistL
   let hasChains := idx.chainByR1.any (!·.isEmpty)
 
   -- Round 0: parallel local saturation for every context x ∈ [0, n)
@@ -580,40 +739,43 @@ def saturateFastEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState := 
     let lo := min (w * chunk) n
     let hi := min ((w + 1) * chunk) n
     Task.spawn fun () => Id.run do
-      let mut shard := Array.mkEmpty (hi - lo)
+      let sz := hi - lo
+      let mut shard := Array.mkEmpty sz
+      let mut subEnds := Array.mkEmpty sz
+      let mut relEnds := Array.mkEmpty sz
       let mut anyRel := false
       for x in [lo:hi] do
-        let mut subMap : Std.HashMap Nat (Nat × FactReason) := {}
-        let mut subKeys : Array Nat := Array.mkEmpty 8
-        let mut relMap : Std.HashMap (Nat × Nat) (Nat × FactReason) := {}
-        let mut relKeys : Array (Nat × Nat) := #[]
-        subMap := subMap.insert x (0, .refl)
-        subKeys := subKeys.push x
-        if !subMap.contains 0 then
-          subMap := subMap.insert 0 (0, .top)
-          subKeys := subKeys.push 0
+        let mut cw : CtxWork := {
+          subKeys := Array.mkEmpty 8
+          subWits := Array.mkEmpty 8
+        }
+        cw := cw.subInsert x (0, .refl)
+        if !cw.subContains 0 then
+          cw := cw.subInsert 0 (0, .top)
         for (r, axIdx) in idx.reflRoles do
-          if !relMap.contains (r, x) then
-            relMap := relMap.insert (r, x) (0, .crRefl axIdx)
-            relKeys := relKeys.push (r, x)
-        let cw := drainLocalCtx idx { subMap, subKeys, relMap, relKeys } 0 0
-        if !cw.relKeys.isEmpty then anyRel := true
-        shard := shard.push cw
-      return (shard, anyRel)
+          if !cw.relContains (r, x) then
+            cw := cw.relInsert (r, x) (0, .crRefl axIdx)
+        let cw1 := drainLocalCtx idx cw 0 0
+        if !cw1.relKeys.isEmpty then anyRel := true
+        subEnds := subEnds.push cw1.subKeys.size
+        relEnds := relEnds.push cw1.relKeys.size
+        shard := shard.push cw1
+      return (shard, subEnds, relEnds, anyRel)
 
-  let mut ctxs := Array.mkEmpty n
+  let mut shards : Array (Array CtxWork) := Array.mkEmpty workers
+  let mut prevSubStart : Array (Array Nat) := Array.mkEmpty workers
+  let mut prevRelStart : Array (Array Nat) := Array.mkEmpty workers
+  let mut curSubEnd : Array (Array Nat) := Array.mkEmpty workers
+  let mut curRelEnd : Array (Array Nat) := Array.mkEmpty workers
   let mut anyRel := false
   for t in initTasks do
-    let (shard, hr) := t.get
+    let (shard, subEnds, relEnds, hr) := t.get
     if hr then anyRel := true
-    for cw in shard do
-      ctxs := ctxs.push cw
-
-  -- Semi-naive frontiers: facts at index < prev*Frontier were already processed in earlier rounds
-  let mut prevSubStart := Array.replicate n 0
-  let mut prevRelStart := Array.replicate n 0
-  let mut curSubEnd := ctxs.map (·.subKeys.size)
-  let mut curRelEnd := ctxs.map (·.relKeys.size)
+    shards := shards.push shard
+    prevSubStart := prevSubStart.push (Array.replicate shard.size 0)
+    prevRelStart := prevRelStart.push (Array.replicate shard.size 0)
+    curSubEnd := curSubEnd.push subEnds
+    curRelEnd := curRelEnd.push relEnds
 
   -- BSP cross-context rounds (only needed if any existential edges exist)
   let mut keepGoing := anyRel
@@ -621,7 +783,7 @@ def saturateFastEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState := 
   let mut round : Nat := 0
   while keepGoing && round < maxRounds do
     round := round + 1
-    let snap := ctxs
+    let snap := shards
     let pSub := prevSubStart
     let pRel := prevRelStart
     let cSub := curSubEnd
@@ -631,85 +793,152 @@ def saturateFastEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState := 
       let lo := min (w * chunk) n
       let hi := min ((w + 1) * chunk) n
       Task.spawn fun () => Id.run do
-        let mut shard := Array.mkEmpty (hi - lo)
+        let sz := hi - lo
+        let shard0 := snap[w]!
+        let pRelW := pRel[w]!
+        let mut shard := Array.mkEmpty sz
+        let mut subEnds := Array.mkEmpty sz
+        let mut relEnds := Array.mkEmpty sz
         let mut changed := false
-        for x in [lo:hi] do
-          let cw0 := snap[x]!
+        for ix in [0:sz] do
+          let cw0 := shard0[ix]!
           if cw0.relKeys.isEmpty then
+            subEnds := subEnds.push cw0.subKeys.size
+            relEnds := relEnds.push 0
             shard := shard.push cw0
           else
             let relCnt := cw0.relKeys.size
-            let xOldRel := pRel[x]!
-            let mut subMap := cw0.subMap
-            let mut subKeys := cw0.subKeys
-            let mut relMap := cw0.relMap
-            let mut relKeys := cw0.relKeys
-            let si0 := subKeys.size
-            let ri0 := relKeys.size
+            let xOldRel := pRelW[ix]!
+            let mut cw := cw0
+            let si0 := cw.subKeys.size
+            let ri0 := cw.relKeys.size
             for ei in [0:relCnt] do
               let (r, y) := cw0.relKeys[ei]!
               let isNewEdge := ei ≥ xOldRel
-              let ySnap : CtxWork := snap[y]!
-              let ySubLo := if isNewEdge then 0 else pSub[y]!
-              let ySubHi := cSub[y]!
-              let yRelLo := if isNewEdge then 0 else pRel[y]!
-              let yRelHi := cRel[y]!
-              let rkRel := (cw0.relMap[(r, y)]?).map Prod.fst |>.getD 0
+              let wy := y / chunk
+              let iy := y - wy * chunk
+              let ySnap : CtxWork := snap[wy]![iy]!
+              let ySubLo := if isNewEdge then 0 else pSub[wy]![iy]!
+              let ySubHi := cSub[wy]![iy]!
+              let yRelLo := if isNewEdge then 0 else pRel[wy]![iy]!
+              let yRelHi := cRel[wy]![iy]!
+              let rkRel := (cw0.relWits[ei]!).1
               -- CR5: (r, x, y) + (y, ⊥) → (x, ⊥)
               if ySubLo < ySubHi then
-                if !subMap.contains 1 then
-                  if let some (rkBot, _) := ySnap.subMap[(1 : Nat)]? then
-                    subMap := subMap.insert 1 (max rkRel rkBot + 1, .cr5 r y)
-                    subKeys := subKeys.push 1
+                if !cw.subContains 1 then
+                  if let some posBot := ySnap.subPos? 1 then
+                    let rkBot := (ySnap.subWits[posBot]!).1
+                    cw := cw.subInsert 1 (max rkRel rkBot + 1, .cr5 r y)
                 -- CR4: (r, x, y) + (y, a) + ∃r.a ⊑ b → (x, b)
-                if hasExistL && idx.existLRoles.contains r then
+                if hasExistL && idx.existLRoles.getD r false then
                   for ai in [ySubLo:ySubHi] do
                     let a := ySnap.subKeys[ai]!
-                    if let some bs := idx.existLByRA[(r, a)]? then
-                      let rkA := (ySnap.subMap[a]?).map Prod.fst |>.getD 0
-                      for (b, axIdx) in bs do
-                        if !subMap.contains b then
-                          subMap := subMap.insert b (max rkRel rkA + 1, .cr4 r y a axIdx)
-                          subKeys := subKeys.push b
+                    let bs := idx.existLByA[a]!
+                    if !bs.isEmpty then
+                      let rkA := (ySnap.subWits[ai]!).1
+                      for (r', b, axIdx) in bs do
+                        if r' == r && !cw.subContains b then
+                          cw := cw.subInsert b (max rkRel rkA + 1, .cr4 r y a axIdx)
               -- CR11: (r1, x, y) + (r2, y, z) + r1 ∘ r2 ⊑ s → (s, x, z)
               if hasChains && yRelLo < yRelHi then
                 let chains := idx.chainByR1[r]!
                 if !chains.isEmpty then
                   for yi in [yRelLo:yRelHi] do
                     let (r2, z) := ySnap.relKeys[yi]!
-                    let rk2 := (ySnap.relMap[(r2, z)]?).map Prod.fst |>.getD 0
+                    let rk2 := (ySnap.relWits[yi]!).1
                     for (r2', s, axIdx) in chains do
                       if r2' == r2 then
-                        if !relMap.contains (s, z) then
-                          relMap := relMap.insert (s, z) (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
-                          relKeys := relKeys.push (s, z)
-            if subKeys.size > si0 || relKeys.size > ri0 then
+                        if !cw.relContains (s, z) then
+                          cw := cw.relInsert (s, z) (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
+            if cw.subKeys.size > si0 || cw.relKeys.size > ri0 then
               changed := true
-              let cw1 := drainLocalCtx idx { subMap, subKeys, relMap, relKeys } si0 ri0
+              let cw1 := drainLocalCtx idx cw si0 ri0
+              subEnds := subEnds.push cw1.subKeys.size
+              relEnds := relEnds.push cw1.relKeys.size
               shard := shard.push cw1
             else
+              subEnds := subEnds.push cw0.subKeys.size
+              relEnds := relEnds.push cw0.relKeys.size
               shard := shard.push cw0
-        return (shard, changed)
+        return (shard, subEnds, relEnds, changed)
 
-    let mut nextCtxs := Array.mkEmpty n
+    let mut nextShards := Array.mkEmpty workers
+    let mut nextSubEnds := Array.mkEmpty workers
+    let mut nextRelEnds := Array.mkEmpty workers
     let mut anyChanged := false
+    let mut w := 0
     for t in roundTasks do
-      let (shard, ch) := t.get
-      if ch then anyChanged := true
-      for cw in shard do
-        nextCtxs := nextCtxs.push cw
+      let (shard, subEnds, relEnds, ch) := t.get
+      if ch then
+        anyChanged := true
+        nextShards := nextShards.push shard
+      else
+        nextShards := nextShards.push (shards[w]!)
+      nextSubEnds := nextSubEnds.push subEnds
+      nextRelEnds := nextRelEnds.push relEnds
+      w := w + 1
     prevSubStart := curSubEnd
     prevRelStart := curRelEnd
-    curSubEnd := nextCtxs.map (·.subKeys.size)
-    curRelEnd := nextCtxs.map (·.relKeys.size)
-    ctxs := nextCtxs
+    curSubEnd := nextSubEnds
+    curRelEnd := nextRelEnds
+    shards := nextShards
     keepGoing := anyChanged
 
-  return {
-    numClasses := n
-    subCert := ctxs.map (·.subMap)
-    relCert := ctxs.map (·.relMap)
-  }
+  -- Sort each context's key/witness arrays in parallel for binary-search queries
+  let sortTasks := (List.range workers).map fun w =>
+    let shard := shards[w]!
+    Task.spawn fun () => Id.run do
+      let sz := shard.size
+      let mut sks := Array.mkEmpty sz
+      let mut sws := Array.mkEmpty sz
+      let mut rks := Array.mkEmpty sz
+      let mut rws := Array.mkEmpty sz
+      for cw in shard do
+        let mSub := cw.subKeys.size
+        if mSub ≤ 1 then
+          sks := sks.push cw.subKeys
+          sws := sws.push cw.subWits
+        else
+          let mut pairs := Array.mkEmpty mSub
+          for i in [0:mSub] do
+            pairs := pairs.push (cw.subKeys[i]!, cw.subWits[i]!)
+          pairs := pairs.qsort (fun a b => a.1 < b.1)
+          let mut ks := Array.mkEmpty mSub
+          let mut ws := Array.mkEmpty mSub
+          for (k, wt) in pairs do
+            ks := ks.push k
+            ws := ws.push wt
+          sks := sks.push ks
+          sws := sws.push ws
+        let mRel := cw.relKeys.size
+        if mRel ≤ 1 then
+          rks := rks.push cw.relKeys
+          rws := rws.push cw.relWits
+        else
+          let mut pairs := Array.mkEmpty mRel
+          for i in [0:mRel] do
+            pairs := pairs.push (cw.relKeys[i]!, cw.relWits[i]!)
+          pairs := pairs.qsort (fun a b => ltPair a.1 b.1)
+          let mut ks := Array.mkEmpty mRel
+          let mut ws := Array.mkEmpty mRel
+          for (k, wt) in pairs do
+            ks := ks.push k
+            ws := ws.push wt
+          rks := rks.push ks
+          rws := rws.push ws
+      return (sks, sws, rks, rws)
+
+  let mut subKeys := Array.mkEmpty n
+  let mut subWits := Array.mkEmpty n
+  let mut relKeys := Array.mkEmpty n
+  let mut relWits := Array.mkEmpty n
+  for t in sortTasks do
+    let (sks, sws, rks, rws) := t.get
+    for ks in sks do subKeys := subKeys.push ks
+    for ws in sws do subWits := subWits.push ws
+    for ks in rks do relKeys := relKeys.push ks
+    for ws in rws do relWits := relWits.push ws
+  return { numClasses := n, subKeys, subWits, relKeys, relWits }
 
 /-! ### 5. Parallel O(|S| + |R|) Rank-Stratified Soundness Checker & Proof -/
 
@@ -795,14 +1024,24 @@ private theorem hashMapAll_key_of_contains {α β : Type} [BEq α] [Hashable α]
 /-- Parallel $O(|S| + |R|)$ soundness verifier for the entire saturated state. -/
 def checkCertSound (intAxs : Array IntELAxiom) (cert : ELCertState)
     (numWorkers : Nat := 8) : Bool :=
-  (cert.subCert.size == cert.numClasses) &&
-  (cert.relCert.size == cert.numClasses) &&
+  (cert.subKeys.size == cert.numClasses) &&
+  (cert.subWits.size == cert.numClasses) &&
+  (cert.relKeys.size == cert.numClasses) &&
+  (cert.relWits.size == cert.numClasses) &&
   allRangePar cert.numClasses (fun x =>
-    match cert.subCert[x]?, cert.relCert[x]? with
-    | some sm, some rm =>
-      hashMapAll sm (fun b (rk, rsn) => checkSubReason intAxs cert x b rk rsn) &&
-      hashMapAll rm (fun (r, y) (rk, rsn) => checkRelReason intAxs cert r x y rk rsn)
-    | _, _ => false) numWorkers
+    match cert.subKeys[x]?, cert.subWits[x]?, cert.relKeys[x]?, cert.relWits[x]? with
+    | some sks, some sws, some rks, some rws =>
+      (sks.size == sws.size) &&
+      (rks.size == rws.size) &&
+      allRangeSeq (fun i =>
+        match sks[i]?, sws[i]? with
+        | some b, some (rk, rsn) => checkSubReason intAxs cert x b rk rsn
+        | _, _ => false) 0 sks.size &&
+      allRangeSeq (fun i =>
+        match rks[i]?, rws[i]? with
+        | some (r, y), some (rk, rsn) => checkRelReason intAxs cert r x y rk rsn
+        | _, _ => false) 0 rks.size
+    | _, _, _, _ => false) numWorkers
 
 private theorem checkCertSound_holds {dm : DatatypeMap}
     {t : InternTable} {origAxs : Array ELAxiom} {intAxs : Array IntELAxiom}
@@ -817,42 +1056,70 @@ private theorem checkCertSound_holds {dm : DatatypeMap}
         elGoalHolds i (.rel (t.roleName r) (t.clsName x) (t.clsName y)))) := by
   unfold checkCertSound at hchk
   simp only [Bool.and_eq_true, beq_iff_eq] at hchk
-  obtain ⟨⟨hsubSz, hrelSz⟩, hall⟩ := hchk
+  obtain ⟨⟨⟨⟨hskSz, hswSz⟩, hrkSz⟩, hrwSz⟩, hall⟩ := hchk
   simp only [allRangePar_iff] at hall
   have hsubOk : ∀ x b rk rsn, cert.getSub? x b = some (rk, rsn) →
       checkSubReason intAxs cert x b rk rsn = true := by
     intro x b rk rsn hget
     unfold ELCertState.getSub? at hget
-    cases hcx : cert.subCert[x]? with
-    | none => rw [hcx] at hget; cases hget
-    | some sm =>
-      rw [hcx] at hget
-      have hxlt : x < cert.numClasses := by
-        rw [← hsubSz]
-        exact Classical.byContradiction fun hge => by
-          rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hcx; cases hcx
-      have hx := hall x hxlt
-      have hrlt : x < cert.relCert.size := hrelSz ▸ hxlt
-      rw [hcx, Array.getElem?_eq_getElem hrlt] at hx
-      simp only [Bool.and_eq_true, hashMapAll_eq_true_iff] at hx
-      exact hx.1 b (rk, rsn) hget
+    cases hskx : cert.subKeys[x]? with
+    | none => rw [hskx] at hget; cases hget
+    | some sks =>
+      cases hswx : cert.subWits[x]? with
+      | none => rw [hskx, hswx] at hget; cases hget
+      | some sws =>
+        rw [hskx, hswx] at hget
+        dsimp only at hget
+        cases hbin : arrBinSearchNat sks b with
+        | none => rw [hbin] at hget; cases hget
+        | some pos =>
+          rw [hbin, Option.bind_some] at hget
+          have hxlt : x < cert.numClasses := by
+            rw [← hskSz]
+            exact Classical.byContradiction fun hge => by
+              rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hskx; cases hskx
+          have hx := hall x hxlt
+          have hrklt : x < cert.relKeys.size := hrkSz ▸ hxlt
+          have hrwlt : x < cert.relWits.size := hrwSz ▸ hxlt
+          rw [hskx, hswx, Array.getElem?_eq_getElem hrklt, Array.getElem?_eq_getElem hrwlt] at hx
+          simp only [Bool.and_eq_true, beq_iff_eq, allRangeSeq_iff] at hx
+          have hposKey := arrBinSearchNat_sound hbin
+          have hposLt : pos < sks.size := Classical.byContradiction fun hge => by
+            rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hposKey; cases hposKey
+          have hstep := hx.1.2 pos (Nat.zero_le _) hposLt
+          rw [hposKey, hget] at hstep
+          exact hstep
   have hrelOk : ∀ r x y rk rsn, cert.getRel? r x y = some (rk, rsn) →
       checkRelReason intAxs cert r x y rk rsn = true := by
     intro r x y rk rsn hget
     unfold ELCertState.getRel? at hget
-    cases hcx : cert.relCert[x]? with
-    | none => rw [hcx] at hget; cases hget
-    | some rm =>
-      rw [hcx] at hget
-      have hxlt : x < cert.numClasses := by
-        rw [← hrelSz]
-        exact Classical.byContradiction fun hge => by
-          rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hcx; cases hcx
-      have hx := hall x hxlt
-      have hslt : x < cert.subCert.size := hsubSz ▸ hxlt
-      rw [Array.getElem?_eq_getElem hslt, hcx] at hx
-      simp only [Bool.and_eq_true, hashMapAll_eq_true_iff] at hx
-      exact hx.2 (r, y) (rk, rsn) hget
+    cases hrkx : cert.relKeys[x]? with
+    | none => rw [hrkx] at hget; cases hget
+    | some rks =>
+      cases hrwx : cert.relWits[x]? with
+      | none => rw [hrkx, hrwx] at hget; cases hget
+      | some rws =>
+        rw [hrkx, hrwx] at hget
+        dsimp only at hget
+        cases hbin : arrBinSearchPair rks (r, y) with
+        | none => rw [hbin] at hget; cases hget
+        | some pos =>
+          rw [hbin, Option.bind_some] at hget
+          have hxlt : x < cert.numClasses := by
+            rw [← hrkSz]
+            exact Classical.byContradiction fun hge => by
+              rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hrkx; cases hrkx
+          have hx := hall x hxlt
+          have hsklt : x < cert.subKeys.size := hskSz ▸ hxlt
+          have hswlt : x < cert.subWits.size := hswSz ▸ hxlt
+          rw [Array.getElem?_eq_getElem hsklt, Array.getElem?_eq_getElem hswlt, hrkx, hrwx] at hx
+          simp only [Bool.and_eq_true, beq_iff_eq, allRangeSeq_iff] at hx
+          have hposKey := arrBinSearchPair_sound hbin
+          have hposLt : pos < rks.size := Classical.byContradiction fun hge => by
+            rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hposKey; cases hposKey
+          have hstep := hx.2 pos (Nat.zero_le _) hposLt
+          rw [hposKey, hget] at hstep
+          exact hstep
   intro rk
   induction rk using Nat.strongRecOn with
   | ind rk ih =>
@@ -987,18 +1254,48 @@ private theorem checkCertSound_holds {dm : DatatypeMap}
             exact ⟨w, hsatAx u w ⟨v, hr1, w, hr2, rfl⟩, hyw⟩
       | refl | top | cr1 _ _ | cr2 _ _ _ | cr4 _ _ _ _ | cr5 _ _ => simp [checkRelReason] at hr
 
-private theorem hasSub_iff_exists_getSub {cert : ELCertState} {x b : Nat} :
+private theorem hasSub_iff_exists_getSub_of_sizes {cert : ELCertState} {x b : Nat}
+    (hsz : cert.subWits.size = cert.subKeys.size)
+    (helem : ∀ (i : Nat) (hi : i < cert.subKeys.size),
+      (cert.subWits[i]'(hsz ▸ hi)).size = cert.subKeys[i].size) :
     cert.hasSub x b = true ↔ ∃ p, cert.getSub? x b = some p := by
   unfold ELCertState.hasSub ELCertState.getSub?
-  cases h : cert.subCert[x]? with
+  cases hsk : cert.subKeys[x]? with
   | none => simp
-  | some sm =>
-    simp only [Option.map_some, Option.getD_some, Option.bind_some, Std.HashMap.contains_iff_mem]
-    constructor
-    · intro hmem
-      exact ⟨sm[b]'hmem, Std.HashMap.getElem?_eq_some_iff.mpr ⟨hmem, rfl⟩⟩
-    · rintro ⟨p, hp⟩
-      exact (Std.HashMap.getElem?_eq_some_iff.mp hp).1
+  | some ks =>
+    have hxLt : x < cert.subKeys.size := Classical.byContradiction fun hge => by
+      rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hsk; cases hsk
+    have hsw : cert.subWits[x]? = some (cert.subWits[x]'(hsz ▸ hxLt)) :=
+      Array.getElem?_eq_getElem (hsz ▸ hxLt)
+    rw [hsw]
+    dsimp only
+    cases hbin : arrBinSearchNat ks b with
+    | none => simp
+    | some pos =>
+      simp only [Option.isSome_some, Option.bind_some, true_iff]
+      have hposKey := arrBinSearchNat_sound hbin
+      have hposLt : pos < ks.size := Classical.byContradiction fun hge => by
+        rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hposKey; cases hposKey
+      have hksEq : ks = cert.subKeys[x] := by
+        rw [Array.getElem?_eq_getElem hxLt] at hsk; exact Option.some.inj hsk.symm
+      have hposW : pos < (cert.subWits[x]'(hsz ▸ hxLt)).size := (helem x hxLt).symm ▸ hksEq ▸ hposLt
+      exact ⟨(cert.subWits[x]'(hsz ▸ hxLt))[pos], Array.getElem?_eq_getElem hposW⟩
+
+private theorem checkCertSound_subSizes {intAxs : Array IntELAxiom} {cert : ELCertState} {nw : Nat}
+    (hchk : checkCertSound intAxs cert nw = true) :
+    ∃ hsz : cert.subWits.size = cert.subKeys.size,
+    ∀ (i : Nat) (hi : i < cert.subKeys.size),
+      (cert.subWits[i]'(hsz ▸ hi)).size = cert.subKeys[i].size := by
+  unfold checkCertSound at hchk
+  simp only [Bool.and_eq_true, beq_iff_eq] at hchk
+  obtain ⟨⟨⟨⟨hskSz, hswSz⟩, hrkSz⟩, hrwSz⟩, hall⟩ := hchk
+  simp only [allRangePar_iff] at hall
+  refine ⟨hswSz.trans hskSz.symm, fun i hi => ?_⟩
+  have hxi := hall i (hskSz ▸ hi)
+  rw [Array.getElem?_eq_getElem hi, Array.getElem?_eq_getElem (hswSz ▸ hskSz ▸ hi),
+      Array.getElem?_eq_getElem (hrkSz ▸ hskSz ▸ hi), Array.getElem?_eq_getElem (hrwSz ▸ hskSz ▸ hi)] at hxi
+  simp only [Bool.and_eq_true, beq_iff_eq] at hxi
+  exact hxi.1.1.1.symm
 
 theorem checkCertSound_entails_sub {dm : DatatypeMap}
     {t : InternTable} {origAxs : Array ELAxiom} {intAxs : Array IntELAxiom}
@@ -1007,7 +1304,8 @@ theorem checkCertSound_entails_sub {dm : DatatypeMap}
     (hchk : checkCertSound intAxs cert nw = true)
     (hsub : cert.hasSub x b = true) :
     Entails dm (elOntology origAxs.toList) [.subClassOf (.named (t.clsName x)) (.named (t.clsName b))] := by
-  obtain ⟨⟨rk, rsn⟩, hget⟩ := hasSub_iff_exists_getSub.mp hsub
+  have hszs := checkCertSound_subSizes hchk
+  obtain ⟨⟨rk, rsn⟩, hget⟩ := (hasSub_iff_exists_getSub_of_sizes hszs.1 hszs.2).mp hsub
   intro i ⟨assign, hsat⟩
   refine ⟨assign, fun q hq => ?_⟩
   rcases List.mem_singleton.mp hq with rfl
@@ -1021,7 +1319,8 @@ theorem checkCertSound_inconsistent {dm : DatatypeMap}
     (hbot : cert.hasSub 0 1 = true) :
     ¬ Satisfiable dm (elOntology origAxs.toList) := by
   rintro ⟨i, assign, hsat⟩
-  obtain ⟨⟨rk, rsn⟩, hget⟩ := hasSub_iff_exists_getSub.mp hbot
+  have hszs := checkCertSound_subSizes hchk
+  obtain ⟨⟨rk, rsn⟩, hget⟩ := (hasSub_iff_exists_getSub_of_sizes hszs.1 hszs.2).mp hbot
   have h := (checkCertSound_holds hv hchk hsat rk).1 0 1 rsn hget
   rw [hv.clsName_zero, hv.clsName_one] at h
   obtain ⟨u⟩ := (i.withAnonymous assign).objectNonempty
@@ -1035,37 +1334,37 @@ theorem checkCertSound_inconsistent {dm : DatatypeMap}
 def checkCanonicalModel (t : InternTable) (idx : ELRuleIndex) (cert : ELCertState)
     (numWorkers : Nat := 8) : Bool :=
   (cert.numClasses == t.classes.size) &&
-  (cert.subCert.size == t.classes.size) &&
-  (cert.relCert.size == t.classes.size) &&
+  (cert.subKeys.size == t.classes.size) &&
+  (cert.relKeys.size == t.classes.size) &&
   cert.isLive 0 &&
   allRangePar t.classes.size (fun u =>
     if !cert.isLive u then true
     else
       cert.hasSub u u &&
       cert.hasSub u 0 &&
-      (match cert.subCert[u]? with
-       | some sm =>
-         hashMapAll sm fun a _ =>
+      (match cert.subKeys[u]? with
+       | some sks =>
+         sks.all fun a =>
            ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => cert.hasSub u b) &&
            ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) => !cert.hasSub u a2 || cert.hasSub u b) &&
            ((idx.existRByA[a]?).getD #[]).all (fun (r, b, _) => cert.isLive b && cert.hasRel r u b && cert.hasSub b b)
        | none => false) &&
-      (match cert.relCert[u]? with
-       | some rm =>
-         hashMapAll rm fun (r, v) _ =>
+      (match cert.relKeys[u]? with
+       | some rks =>
+         rks.all fun (r, v) =>
            if !cert.isLive v then true
            else
              ((idx.roleSubByR[r]?).getD #[]).all (fun (s, _) => cert.hasRel s u v) &&
-             (!idx.existLRoles.contains r ||
-               match cert.subCert[v]? with
-               | some smV =>
-                 hashMapAll smV fun a _ =>
-                   ((idx.existLByRA[(r, a)]?).getD #[]).all (fun (b, _) => cert.hasSub u b)
+             (!idx.existLRoles.getD r false ||
+               match cert.subKeys[v]? with
+               | some sksV =>
+                 sksV.all fun a =>
+                   ((idx.existLByA[a]?).getD #[]).all (fun (r', b, _) => r' != r || cert.hasSub u b)
                | none => false) &&
              ((idx.chainByR1[r]?).getD #[]).all (fun (r2, s, _) =>
-               match cert.relCert[v]? with
-               | some rmV =>
-                 hashMapAll rmV fun (r', w) _ =>
+               match cert.relKeys[v]? with
+               | some rksV =>
+                 rksV.all fun (r', w) =>
                    !(r' == r2 && cert.isLive w) || cert.hasRel s u w
                | none => false)
        | none => false) &&
@@ -1196,29 +1495,29 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
       u < t.classes.size ∧
       cert.hasSub u u = true ∧
       cert.hasSub u 0 = true ∧
-      (match cert.subCert[u]? with
-       | some sm =>
-         hashMapAll sm (fun a _ =>
+      (match cert.subKeys[u]? with
+       | some sks =>
+         sks.all (fun a =>
            ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => cert.hasSub u b) &&
            ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) => !cert.hasSub u a2 || cert.hasSub u b) &&
            ((idx.existRByA[a]?).getD #[]).all (fun (r, b, _) => cert.isLive b && cert.hasRel r u b && cert.hasSub b b))
        | none => false) = true ∧
-      (match cert.relCert[u]? with
-       | some rm =>
-         hashMapAll rm (fun (r, v) _ =>
+      (match cert.relKeys[u]? with
+       | some rks =>
+         rks.all (fun (r, v) =>
            if !cert.isLive v then true
            else
              ((idx.roleSubByR[r]?).getD #[]).all (fun (s, _) => cert.hasRel s u v) &&
-             (!idx.existLRoles.contains r ||
-               match cert.subCert[v]? with
-               | some smV =>
-                 hashMapAll smV fun a _ =>
-                   ((idx.existLByRA[(r, a)]?).getD #[]).all (fun (b, _) => cert.hasSub u b)
+             (!idx.existLRoles.getD r false ||
+               match cert.subKeys[v]? with
+               | some sksV =>
+                 sksV.all fun a =>
+                   ((idx.existLByA[a]?).getD #[]).all (fun (r', b, _) => r' != r || cert.hasSub u b)
                | none => false) &&
              ((idx.chainByR1[r]?).getD #[]).all (fun (r2, s, _) =>
-               match cert.relCert[v]? with
-               | some rmV =>
-                 hashMapAll rmV fun (r', w) _ =>
+               match cert.relKeys[v]? with
+               | some rksV =>
+                 rksV.all fun (r', w) =>
                    !(r' == r2 && cert.isLive w) || cert.hasRel s u w
                | none => false))
        | none => false) = true ∧
@@ -1249,11 +1548,11 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     rw [canonical_classHolds_iff hv hlive0 hp.2.2.1 hbnd.1] at hu
     rw [canonical_classHolds_iff hv hlive0 hp.2.2.1 hbnd.2]
     have hsm := hp.2.2.2.1
-    have hsuLt : u.val < cert.subCert.size := hsubSz.symm ▸ hp.1
+    have hsuLt : u.val < cert.subKeys.size := hsubSz.symm ▸ hp.1
     rw [Array.getElem?_eq_getElem hsuLt] at hsm
-    have hconA : cert.subCert[u.val].contains a = true := by
-      simpa [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] using hu
-    have hkeyA := hashMapAll_key_of_contains hsm hconA
+    simp only [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] at hu
+    obtain ⟨posA, hbinA⟩ := Option.isSome_iff_exists.mp hu
+    have hkeyA := array_all_mem_of_getElem?_eq_some hsm (arrBinSearchNat_sound hbinA)
     simp only [Bool.and_eq_true] at hkeyA
     cases hbk : idx.sub1ByA[a]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1271,11 +1570,11 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     rw [canonical_classHolds_iff hv hlive0 hp.2.2.1 hbnd.1.2] at hu2
     rw [canonical_classHolds_iff hv hlive0 hp.2.2.1 hbnd.2]
     have hsm := hp.2.2.2.1
-    have hsuLt : u.val < cert.subCert.size := hsubSz.symm ▸ hp.1
+    have hsuLt : u.val < cert.subKeys.size := hsubSz.symm ▸ hp.1
     rw [Array.getElem?_eq_getElem hsuLt] at hsm
-    have hconA1 : cert.subCert[u.val].contains a1 = true := by
-      simpa [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] using hu1
-    have hkeyA1 := hashMapAll_key_of_contains hsm hconA1
+    simp only [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] at hu1
+    obtain ⟨posA1, hbinA1⟩ := Option.isSome_iff_exists.mp hu1
+    have hkeyA1 := array_all_mem_of_getElem?_eq_some hsm (arrBinSearchNat_sound hbinA1)
     simp only [Bool.and_eq_true] at hkeyA1
     cases hbk : idx.sub2ByA1[a1]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1292,11 +1591,11 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     have hp := hliveProps u.val u.property
     rw [canonical_classHolds_iff hv hlive0 hp.2.2.1 hbnd.1.1.1] at hu
     have hsm := hp.2.2.2.1
-    have hsuLt : u.val < cert.subCert.size := hsubSz.symm ▸ hp.1
+    have hsuLt : u.val < cert.subKeys.size := hsubSz.symm ▸ hp.1
     rw [Array.getElem?_eq_getElem hsuLt] at hsm
-    have hconA : cert.subCert[u.val].contains a = true := by
-      simpa [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] using hu
-    have hkeyA := hashMapAll_key_of_contains hsm hconA
+    simp only [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] at hu
+    obtain ⟨posA, hbinA⟩ := Option.isSome_iff_exists.mp hu
+    have hkeyA := array_all_mem_of_getElem?_eq_some hsm (arrBinSearchNat_sound hbinA)
     simp only [Bool.and_eq_true] at hkeyA
     cases hbk : idx.existRByA[a]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1321,26 +1620,26 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     rw [canonical_classHolds_iff (dm := dm) hv hlive0 hpv.2.2.1 hbnd.1.2] at hav
     rw [canonical_classHolds_iff (dm := dm) hv hlive0 hpu.2.2.1 hbnd.2]
     have hrm := hpu.2.2.2.2.1
-    have hruLt : u.val < cert.relCert.size := hrelSz.symm ▸ hpu.1
+    have hruLt : u.val < cert.relKeys.size := hrelSz.symm ▸ hpu.1
     rw [Array.getElem?_eq_getElem hruLt] at hrm
-    have hconRV : cert.relCert[u.val].contains (r, v.val) = true := by
-      simpa [ELCertState.hasRel, Array.getElem?_eq_getElem hruLt] using hruv
-    have hkeyRV := hashMapAll_key_of_contains hrm hconRV
+    simp only [ELCertState.hasRel, Array.getElem?_eq_getElem hruLt] at hruv
+    obtain ⟨posRV, hbinRV⟩ := Option.isSome_iff_exists.mp hruv
+    have hkeyRV := array_all_mem_of_getElem?_eq_some hrm (arrBinSearchPair_sound hbinRV)
     simp only [v.property, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
       Bool.and_eq_true, hmemR, Bool.false_or] at hkeyRV
     have hsmV := hkeyRV.1.2
-    have hsvLt : v.val < cert.subCert.size := hsubSz.symm ▸ hpv.1
+    have hsvLt : v.val < cert.subKeys.size := hsubSz.symm ▸ hpv.1
     rw [Array.getElem?_eq_getElem hsvLt] at hsmV
-    have hconA : cert.subCert[v.val].contains a = true := by
-      simpa [ELCertState.hasSub, Array.getElem?_eq_getElem hsvLt] using hav
-    have hkeyA := hashMapAll_key_of_contains hsmV hconA
-    cases hbk : idx.existLByRA[(r, a)]? with
+    simp only [ELCertState.hasSub, Array.getElem?_eq_getElem hsvLt] at hav
+    obtain ⟨posA, hbinA⟩ := Option.isSome_iff_exists.mp hav
+    have hkeyA := array_all_mem_of_getElem?_eq_some hsmV (arrBinSearchNat_sound hbinA)
+    cases hbk : idx.existLByA[a]? with
     | none => rw [hbk] at hposL; cases hposL
     | some bk =>
       rw [hbk, Option.bind_some] at hposL
       rw [hbk, Option.getD_some] at hkeyA
       have hres := array_all_mem_of_getElem?_eq_some hkeyA hposL
-      exact hres
+      simpa using hres
   | roleSub r s =>
     simp only [IntELAxiom.inBounds, Bool.and_eq_true, decide_eq_true_eq] at hbnd
     simp only [beq_iff_eq] at hidxAx
@@ -1349,11 +1648,11 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     rw [canonical_roleHolds_iff (dm := dm) hv hlive0 hbnd.1.1.1 hbnd.1.1.2] at hruv
     rw [canonical_roleHolds_iff (dm := dm) hv hlive0 hbnd.1.2 hbnd.2]
     have hrm := hpu.2.2.2.2.1
-    have hruLt : u.val < cert.relCert.size := hrelSz.symm ▸ hpu.1
+    have hruLt : u.val < cert.relKeys.size := hrelSz.symm ▸ hpu.1
     rw [Array.getElem?_eq_getElem hruLt] at hrm
-    have hconRV : cert.relCert[u.val].contains (r, v.val) = true := by
-      simpa [ELCertState.hasRel, Array.getElem?_eq_getElem hruLt] using hruv
-    have hkeyRV := hashMapAll_key_of_contains hrm hconRV
+    simp only [ELCertState.hasRel, Array.getElem?_eq_getElem hruLt] at hruv
+    obtain ⟨posRV, hbinRV⟩ := Option.isSome_iff_exists.mp hruv
+    have hkeyRV := array_all_mem_of_getElem?_eq_some hrm (arrBinSearchPair_sound hbinRV)
     simp only [v.property, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at hkeyRV
     cases hbk : idx.roleSubByR[r]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1373,11 +1672,11 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     rw [canonical_roleHolds_iff (dm := dm) hv hlive0 hbnd.1.1.1.2 hbnd.1.1.2] at hvw
     rw [canonical_roleHolds_iff (dm := dm) hv hlive0 hbnd.1.2 hbnd.2]
     have hrm := hpu.2.2.2.2.1
-    have hruLt : u.val < cert.relCert.size := hrelSz.symm ▸ hpu.1
+    have hruLt : u.val < cert.relKeys.size := hrelSz.symm ▸ hpu.1
     rw [Array.getElem?_eq_getElem hruLt] at hrm
-    have hconRV : cert.relCert[u.val].contains (r1, v.val) = true := by
-      simpa [ELCertState.hasRel, Array.getElem?_eq_getElem hruLt] using huv
-    have hkeyRV := hashMapAll_key_of_contains hrm hconRV
+    simp only [ELCertState.hasRel, Array.getElem?_eq_getElem hruLt] at huv
+    obtain ⟨posRV, hbinRV⟩ := Option.isSome_iff_exists.mp huv
+    have hkeyRV := array_all_mem_of_getElem?_eq_some hrm (arrBinSearchPair_sound hbinRV)
     simp only [v.property, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at hkeyRV
     cases hbk : idx.chainByR1[r1]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1385,11 +1684,11 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
       rw [hbk, Option.bind_some] at hidxAx
       rw [hbk, Option.getD_some] at hkeyRV
       have hch := array_all_mem_of_getElem?_eq_some hkeyRV.2 hidxAx
-      have hrvLt : v.val < cert.relCert.size := hrelSz.symm ▸ hpv.1
+      have hrvLt : v.val < cert.relKeys.size := hrelSz.symm ▸ hpv.1
       rw [Array.getElem?_eq_getElem hrvLt] at hch
-      have hconVW : cert.relCert[v.val].contains (r2, w.val) = true := by
-        simpa [ELCertState.hasRel, Array.getElem?_eq_getElem hrvLt] using hvw
-      have hres := hashMapAll_key_of_contains hch hconVW
+      simp only [ELCertState.hasRel, Array.getElem?_eq_getElem hrvLt] at hvw
+      obtain ⟨posVW, hbinVW⟩ := Option.isSome_iff_exists.mp hvw
+      have hres := array_all_mem_of_getElem?_eq_some hch (arrBinSearchPair_sound hbinVW)
       simp only [beq_self_eq_true, w.property, Bool.and_self, Bool.not_true, Bool.false_or] at hres
       exact hres
   | roleRefl r =>
@@ -1510,10 +1809,10 @@ def classifyFastELCore (axs : List ELAxiom) (namedClasses : List IRI)
             let cid := ids[i]!
             if cert.hasSub cid 1 then #[]
             else
-              match cert.subCert[cid]? with
+              match cert.subKeys[cid]? with
               | none => #[]
-              | some sm =>
-                sm.fold (fun sups bCid _ =>
+              | some ks =>
+                ks.foldl (fun sups bCid =>
                   match idToOutIdx[bCid]? with
                   | some j => sups.push j
                   | none => sups) #[]) numWorkers
@@ -1788,10 +2087,10 @@ private def extractHierarchyLists (t : InternTable) (cert : ELCertState)
             if cert.hasSub ia 1 then
               (goSubs rest).map fun tl => namedClasses.map (fun b => (a, b)) ++ tl
             else
-              match cert.subCert[ia]? with
+              match cert.subKeys[ia]? with
               | none => none
-              | some sm =>
-                let row := sm.keys.flatMap fun ib =>
+              | some ks =>
+                let row := (ks.toList.filter (cert.hasSub ia ·)).flatMap fun ib =>
                   (idToNamed[ib]?.getD []).map fun b => (a, b)
                 (goSubs rest).map fun tl => row ++ tl
       (goSubs namedClasses).map fun subs => (unsat, subs)
@@ -2048,20 +2347,17 @@ theorem classifyFastELToHierarchy_sound_complete {dm : DatatypeMap}
               · exact Or.inr ⟨ha, hb, hd⟩
           | false =>
             simp only [hbot, Bool.false_eq_true, ↓reduceIte] at hs
-            cases hsm : cert.subCert[ix]? with
+            cases hsm : cert.subKeys[ix]? with
             | none => rw [hsm] at hs; cases hs
-            | some sm =>
+            | some ks =>
               rw [hsm] at hs
               obtain ⟨tl, htl, rfl⟩ := Option.map_eq_some_iff.mp hs
               have ih' := ih tl htl a b
-              simp only [List.mem_append, List.mem_flatMap, List.mem_map, Prod.mk.injEq, ih', List.mem_cons]
+              simp only [List.mem_append, List.mem_flatMap, List.mem_filter, List.mem_map,
+                Prod.mk.injEq, ih', List.mem_cons]
               constructor
-              · rintro (⟨ib, hib, b', hb', rfl, rfl⟩ | ⟨ha, hb, hd⟩)
+              · rintro (⟨ib, ⟨_, hhas⟩, b', hb', rfl, rfl⟩ | ⟨ha, hb, hd⟩)
                 · have hbMem := (idToNamed_mem_iff t namedClasses ib b').mp hb'
-                  have hhas : cert.hasSub ix ib = true := by
-                    simp only [ELCertState.hasSub, hsm, Option.map_some, Option.getD_some,
-                      Std.HashMap.contains_iff_mem]
-                    exact Std.HashMap.mem_keys.mp hib
                   exact ⟨Or.inl rfl, hbMem.1, by simp [ELCertState.decidesSub, hx, hbMem.2, hbot, hhas]⟩
                 · exact ⟨Or.inr ha, hb, hd⟩
               · rintro ⟨rfl | ha, hb, hd⟩
@@ -2072,12 +2368,19 @@ theorem classifyFastELToHierarchy_sound_complete {dm : DatatypeMap}
                   | some ib =>
                     rw [hby] at hd
                     simp only [hbot, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hd
-                    have hib : ib ∈ sm.keys := by
-                      rw [Std.HashMap.mem_keys, ← Std.HashMap.contains_iff_mem]
-                      simpa [ELCertState.hasSub, hsm] using hd
+                    have hhas : cert.hasSub ix ib = true := hd
+                    have hibMem : ib ∈ ks.toList := by
+                      unfold ELCertState.hasSub at hhas
+                      rw [hsm] at hhas
+                      obtain ⟨pos, hbin⟩ := Option.isSome_iff_exists.mp hhas
+                      have hpk := arrBinSearchNat_sound hbin
+                      have hposLt : pos < ks.size := Classical.byContradiction fun hge => by
+                        rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hpk; cases hpk
+                      rw [Array.getElem?_eq_getElem hposLt] at hpk
+                      exact (Option.some.inj hpk) ▸ Array.mem_toList_iff.mpr (Array.getElem_mem hposLt)
                     have hbIn : b ∈ idToNamed[ib]?.getD [] :=
                       (idToNamed_mem_iff t namedClasses ib b).mpr ⟨hb, hby⟩
-                    exact Or.inl ⟨ib, hib, b, hbIn, rfl, rfl⟩
+                    exact Or.inl ⟨ib, ⟨hibMem, hhas⟩, b, hbIn, rfl, rfl⟩
                 · exact Or.inr ⟨ha, hb, hd⟩
     refine ⟨(fun hf => by cases hf), fun _ => ⟨hSat, ?_, ?_⟩⟩
     · intro c
