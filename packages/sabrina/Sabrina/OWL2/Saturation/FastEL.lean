@@ -37,8 +37,8 @@ open Sabrina.OWL2.Classification
 /-! ### 1. Verified Parallel Range Primitives (`Task.spawn`) -/
 
 /-- Check `f i = true` for all `i ∈ [lo, hi)` sequentially. -/
-def allRangeSeq (f : Nat → Bool) (lo hi : Nat) : Bool :=
-  let rec go (i fuel : Nat) : Bool :=
+@[inline] def allRangeSeq (f : Nat → Bool) (lo hi : Nat) : Bool :=
+  let rec @[specialize] go (i fuel : Nat) : Bool :=
     match fuel with
     | 0 => true
     | k + 1 => if f i then go (i + 1) k else false
@@ -79,7 +79,7 @@ theorem allRangeSeq_iff (f : Nat → Bool) (lo hi : Nat) :
 /-- Multi-threaded range predicate check using `Task.spawn` across `numWorkers` shards.
     Because `(Task.spawn g).get = g ()` is definitional in the Lean 4 kernel,
     `allRangePar_iff` requires zero extra axioms. -/
-def allRangePar (n : Nat) (f : Nat → Bool) (numWorkers : Nat := 8) : Bool :=
+@[inline] def allRangePar (n : Nat) (f : Nat → Bool) (numWorkers : Nat := 8) : Bool :=
   if n < 256 || numWorkers ≤ 1 then
     allRangeSeq f 0 n
   else
@@ -140,7 +140,7 @@ theorem allRangePar_iff (n : Nat) (f : Nat → Bool) (numWorkers : Nat := 8) :
       exact h i (Nat.lt_of_lt_of_le hhi (Nat.min_le_right _ _))
 
 /-- Parallel `Array.ofFn`-equivalent using `Task.spawn`. -/
-def mapRangePar {α : Type} (n : Nat) (f : Nat → α) (numWorkers : Nat := 8) : Array α :=
+@[inline] def mapRangePar {α : Type} (n : Nat) (f : Nat → α) (numWorkers : Nat := 8) : Array α :=
   if n < 256 || numWorkers ≤ 1 then
     Id.run do
       let mut out := Array.mkEmpty n
@@ -759,6 +759,39 @@ private def checkRelReason (intAxs : Array IntELAxiom) (cert : ELCertState)
     | _, _ => false
   | _ => false
 
+private theorem list_foldl_and_all {γ : Type} (xs : List γ) (p : γ → Bool) (init : Bool) :
+    xs.foldl (fun ok x => ok && p x) init = (init && xs.all p) := by
+  induction xs generalizing init with
+  | nil => simp
+  | cons x xs ih =>
+    cases init <;> simp [List.foldl_cons, ih]
+
+/-- Allocation-free `Std.HashMap` universal predicate check via `Std.HashMap.fold`. -/
+@[inline] private def hashMapAll {α β : Type} [BEq α] [Hashable α]
+    (m : Std.HashMap α β) (p : α → β → Bool) : Bool :=
+  m.fold (fun ok k v => ok && p k v) true
+
+private theorem hashMapAll_eq_true_iff {α β : Type} [BEq α] [Hashable α] [LawfulBEq α] [LawfulHashable α]
+    (m : Std.HashMap α β) (p : α → β → Bool) :
+    hashMapAll m p = true ↔ ∀ k v, m[k]? = some v → p k v = true := by
+  unfold hashMapAll
+  rw [Std.HashMap.fold_eq_foldl_toList, list_foldl_and_all]
+  simp only [Bool.true_and, List.all_eq_true]
+  constructor
+  · intro h k v hget
+    exact h (k, v) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hget)
+  · intro h kv hmem
+    exact h kv.1 kv.2 (Std.HashMap.mem_toList_iff_getElem?_eq_some.mp hmem)
+
+private theorem hashMapAll_key_of_contains {α β : Type} [BEq α] [Hashable α] [LawfulBEq α] [LawfulHashable α]
+    {m : Std.HashMap α β} {q : α → Bool}
+    (hall : hashMapAll m (fun k _ => q k) = true) {k : α} (hc : m.contains k = true) :
+    q k = true := by
+  have his : m[k]?.isSome = true := by
+    rwa [← Std.HashMap.contains_eq_isSome_getElem?]
+  obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp his
+  exact (hashMapAll_eq_true_iff m (fun k _ => q k)).mp hall k v hv
+
 /-- Parallel $O(|S| + |R|)$ soundness verifier for the entire saturated state. -/
 def checkCertSound (intAxs : Array IntELAxiom) (cert : ELCertState)
     (numWorkers : Nat := 8) : Bool :=
@@ -767,8 +800,8 @@ def checkCertSound (intAxs : Array IntELAxiom) (cert : ELCertState)
   allRangePar cert.numClasses (fun x =>
     match cert.subCert[x]?, cert.relCert[x]? with
     | some sm, some rm =>
-      sm.toList.all (fun (b, (rk, rsn)) => checkSubReason intAxs cert x b rk rsn) &&
-      rm.toList.all (fun ((r, y), (rk, rsn)) => checkRelReason intAxs cert r x y rk rsn)
+      hashMapAll sm (fun b (rk, rsn) => checkSubReason intAxs cert x b rk rsn) &&
+      hashMapAll rm (fun (r, y) (rk, rsn) => checkRelReason intAxs cert r x y rk rsn)
     | _, _ => false) numWorkers
 
 private theorem checkCertSound_holds {dm : DatatypeMap}
@@ -801,8 +834,8 @@ private theorem checkCertSound_holds {dm : DatatypeMap}
       have hx := hall x hxlt
       have hrlt : x < cert.relCert.size := hrelSz ▸ hxlt
       rw [hcx, Array.getElem?_eq_getElem hrlt] at hx
-      simp only [Bool.and_eq_true, List.all_eq_true] at hx
-      exact hx.1 (b, (rk, rsn)) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hget)
+      simp only [Bool.and_eq_true, hashMapAll_eq_true_iff] at hx
+      exact hx.1 b (rk, rsn) hget
   have hrelOk : ∀ r x y rk rsn, cert.getRel? r x y = some (rk, rsn) →
       checkRelReason intAxs cert r x y rk rsn = true := by
     intro r x y rk rsn hget
@@ -818,8 +851,8 @@ private theorem checkCertSound_holds {dm : DatatypeMap}
       have hx := hall x hxlt
       have hslt : x < cert.subCert.size := hsubSz ▸ hxlt
       rw [Array.getElem?_eq_getElem hslt, hcx] at hx
-      simp only [Bool.and_eq_true, List.all_eq_true] at hx
-      exact hx.2 ((r, y), (rk, rsn)) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hget)
+      simp only [Bool.and_eq_true, hashMapAll_eq_true_iff] at hx
+      exact hx.2 (r, y) (rk, rsn) hget
   intro rk
   induction rk using Nat.strongRecOn with
   | ind rk ih =>
@@ -1012,27 +1045,27 @@ def checkCanonicalModel (t : InternTable) (idx : ELRuleIndex) (cert : ELCertStat
       cert.hasSub u 0 &&
       (match cert.subCert[u]? with
        | some sm =>
-         sm.keys.all fun a =>
+         hashMapAll sm fun a _ =>
            ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => cert.hasSub u b) &&
            ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) => !cert.hasSub u a2 || cert.hasSub u b) &&
            ((idx.existRByA[a]?).getD #[]).all (fun (r, b, _) => cert.isLive b && cert.hasRel r u b && cert.hasSub b b)
        | none => false) &&
       (match cert.relCert[u]? with
        | some rm =>
-         rm.keys.all fun (r, v) =>
+         hashMapAll rm fun (r, v) _ =>
            if !cert.isLive v then true
            else
              ((idx.roleSubByR[r]?).getD #[]).all (fun (s, _) => cert.hasRel s u v) &&
              (!idx.existLRoles.contains r ||
                match cert.subCert[v]? with
                | some smV =>
-                 smV.keys.all fun a =>
+                 hashMapAll smV fun a _ =>
                    ((idx.existLByRA[(r, a)]?).getD #[]).all (fun (b, _) => cert.hasSub u b)
                | none => false) &&
              ((idx.chainByR1[r]?).getD #[]).all (fun (r2, s, _) =>
                match cert.relCert[v]? with
                | some rmV =>
-                 rmV.keys.all fun (r', w) =>
+                 hashMapAll rmV fun (r', w) _ =>
                    !(r' == r2 && cert.isLive w) || cert.hasRel s u w
                | none => false)
        | none => false) &&
@@ -1165,27 +1198,27 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
       cert.hasSub u 0 = true ∧
       (match cert.subCert[u]? with
        | some sm =>
-         sm.keys.all (fun a =>
+         hashMapAll sm (fun a _ =>
            ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => cert.hasSub u b) &&
            ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) => !cert.hasSub u a2 || cert.hasSub u b) &&
            ((idx.existRByA[a]?).getD #[]).all (fun (r, b, _) => cert.isLive b && cert.hasRel r u b && cert.hasSub b b))
        | none => false) = true ∧
       (match cert.relCert[u]? with
        | some rm =>
-         rm.keys.all (fun (r, v) =>
+         hashMapAll rm (fun (r, v) _ =>
            if !cert.isLive v then true
            else
              ((idx.roleSubByR[r]?).getD #[]).all (fun (s, _) => cert.hasRel s u v) &&
              (!idx.existLRoles.contains r ||
                match cert.subCert[v]? with
                | some smV =>
-                 smV.keys.all fun a =>
+                 hashMapAll smV fun a _ =>
                    ((idx.existLByRA[(r, a)]?).getD #[]).all (fun (b, _) => cert.hasSub u b)
                | none => false) &&
              ((idx.chainByR1[r]?).getD #[]).all (fun (r2, s, _) =>
                match cert.relCert[v]? with
                | some rmV =>
-                 rmV.keys.all fun (r', w) =>
+                 hashMapAll rmV fun (r', w) _ =>
                    !(r' == r2 && cert.isLive w) || cert.hasRel s u w
                | none => false))
        | none => false) = true ∧
@@ -1218,10 +1251,9 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     have hsm := hp.2.2.2.1
     have hsuLt : u.val < cert.subCert.size := hsubSz.symm ▸ hp.1
     rw [Array.getElem?_eq_getElem hsuLt] at hsm
-    have hmemA : a ∈ cert.subCert[u.val].keys := by
-      rw [Std.HashMap.mem_keys, ← Std.HashMap.contains_iff_mem]
+    have hconA : cert.subCert[u.val].contains a = true := by
       simpa [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] using hu
-    have hkeyA := List.all_eq_true.mp hsm a hmemA
+    have hkeyA := hashMapAll_key_of_contains hsm hconA
     simp only [Bool.and_eq_true] at hkeyA
     cases hbk : idx.sub1ByA[a]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1241,10 +1273,9 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     have hsm := hp.2.2.2.1
     have hsuLt : u.val < cert.subCert.size := hsubSz.symm ▸ hp.1
     rw [Array.getElem?_eq_getElem hsuLt] at hsm
-    have hmemA1 : a1 ∈ cert.subCert[u.val].keys := by
-      rw [Std.HashMap.mem_keys, ← Std.HashMap.contains_iff_mem]
+    have hconA1 : cert.subCert[u.val].contains a1 = true := by
       simpa [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] using hu1
-    have hkeyA1 := List.all_eq_true.mp hsm a1 hmemA1
+    have hkeyA1 := hashMapAll_key_of_contains hsm hconA1
     simp only [Bool.and_eq_true] at hkeyA1
     cases hbk : idx.sub2ByA1[a1]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1263,10 +1294,9 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     have hsm := hp.2.2.2.1
     have hsuLt : u.val < cert.subCert.size := hsubSz.symm ▸ hp.1
     rw [Array.getElem?_eq_getElem hsuLt] at hsm
-    have hmemA : a ∈ cert.subCert[u.val].keys := by
-      rw [Std.HashMap.mem_keys, ← Std.HashMap.contains_iff_mem]
+    have hconA : cert.subCert[u.val].contains a = true := by
       simpa [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] using hu
-    have hkeyA := List.all_eq_true.mp hsm a hmemA
+    have hkeyA := hashMapAll_key_of_contains hsm hconA
     simp only [Bool.and_eq_true] at hkeyA
     cases hbk : idx.existRByA[a]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1293,19 +1323,17 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     have hrm := hpu.2.2.2.2.1
     have hruLt : u.val < cert.relCert.size := hrelSz.symm ▸ hpu.1
     rw [Array.getElem?_eq_getElem hruLt] at hrm
-    have hmemRV : (r, v.val) ∈ cert.relCert[u.val].keys := by
-      rw [Std.HashMap.mem_keys, ← Std.HashMap.contains_iff_mem]
+    have hconRV : cert.relCert[u.val].contains (r, v.val) = true := by
       simpa [ELCertState.hasRel, Array.getElem?_eq_getElem hruLt] using hruv
-    have hkeyRV := List.all_eq_true.mp hrm (r, v.val) hmemRV
+    have hkeyRV := hashMapAll_key_of_contains hrm hconRV
     simp only [v.property, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
       Bool.and_eq_true, hmemR, Bool.false_or] at hkeyRV
     have hsmV := hkeyRV.1.2
     have hsvLt : v.val < cert.subCert.size := hsubSz.symm ▸ hpv.1
     rw [Array.getElem?_eq_getElem hsvLt] at hsmV
-    have hmemA : a ∈ cert.subCert[v.val].keys := by
-      rw [Std.HashMap.mem_keys, ← Std.HashMap.contains_iff_mem]
+    have hconA : cert.subCert[v.val].contains a = true := by
       simpa [ELCertState.hasSub, Array.getElem?_eq_getElem hsvLt] using hav
-    have hkeyA := List.all_eq_true.mp hsmV a hmemA
+    have hkeyA := hashMapAll_key_of_contains hsmV hconA
     cases hbk : idx.existLByRA[(r, a)]? with
     | none => rw [hbk] at hposL; cases hposL
     | some bk =>
@@ -1323,10 +1351,9 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     have hrm := hpu.2.2.2.2.1
     have hruLt : u.val < cert.relCert.size := hrelSz.symm ▸ hpu.1
     rw [Array.getElem?_eq_getElem hruLt] at hrm
-    have hmemRV : (r, v.val) ∈ cert.relCert[u.val].keys := by
-      rw [Std.HashMap.mem_keys, ← Std.HashMap.contains_iff_mem]
+    have hconRV : cert.relCert[u.val].contains (r, v.val) = true := by
       simpa [ELCertState.hasRel, Array.getElem?_eq_getElem hruLt] using hruv
-    have hkeyRV := List.all_eq_true.mp hrm (r, v.val) hmemRV
+    have hkeyRV := hashMapAll_key_of_contains hrm hconRV
     simp only [v.property, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at hkeyRV
     cases hbk : idx.roleSubByR[r]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1348,10 +1375,9 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     have hrm := hpu.2.2.2.2.1
     have hruLt : u.val < cert.relCert.size := hrelSz.symm ▸ hpu.1
     rw [Array.getElem?_eq_getElem hruLt] at hrm
-    have hmemRV : (r1, v.val) ∈ cert.relCert[u.val].keys := by
-      rw [Std.HashMap.mem_keys, ← Std.HashMap.contains_iff_mem]
+    have hconRV : cert.relCert[u.val].contains (r1, v.val) = true := by
       simpa [ELCertState.hasRel, Array.getElem?_eq_getElem hruLt] using huv
-    have hkeyRV := List.all_eq_true.mp hrm (r1, v.val) hmemRV
+    have hkeyRV := hashMapAll_key_of_contains hrm hconRV
     simp only [v.property, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at hkeyRV
     cases hbk : idx.chainByR1[r1]? with
     | none => rw [hbk] at hidxAx; cases hidxAx
@@ -1361,10 +1387,9 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
       have hch := array_all_mem_of_getElem?_eq_some hkeyRV.2 hidxAx
       have hrvLt : v.val < cert.relCert.size := hrelSz.symm ▸ hpv.1
       rw [Array.getElem?_eq_getElem hrvLt] at hch
-      have hmemVW : (r2, w.val) ∈ cert.relCert[v.val].keys := by
-        rw [Std.HashMap.mem_keys, ← Std.HashMap.contains_iff_mem]
+      have hconVW : cert.relCert[v.val].contains (r2, w.val) = true := by
         simpa [ELCertState.hasRel, Array.getElem?_eq_getElem hrvLt] using hvw
-      have hres := List.all_eq_true.mp hch (r2, w.val) hmemVW
+      have hres := hashMapAll_key_of_contains hch hconVW
       simp only [beq_self_eq_true, w.property, Bool.and_self, Bool.not_true, Bool.false_or] at hres
       exact hres
   | roleRefl r =>
@@ -1488,12 +1513,10 @@ def classifyFastELCore (axs : List ELAxiom) (namedClasses : List IRI)
               match cert.subCert[cid]? with
               | none => #[]
               | some sm =>
-                Id.run do
-                  let mut sups : Array Nat := #[]
-                  for (bCid, _) in sm.toList do
-                    if let some j := idToOutIdx[bCid]? then
-                      sups := sups.push j
-                  return sups) numWorkers
+                sm.fold (fun sups bCid _ =>
+                  match idToOutIdx[bCid]? with
+                  | some j => sups.push j
+                  | none => sups) #[]) numWorkers
           -- Parallel sparse direct parents (O(|S[i]|²) per class, NOT O(N²)!)
           let directParents : Array (Array Nat) := mapRangePar n (fun i =>
             let cid := ids[i]!
