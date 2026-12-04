@@ -103,11 +103,15 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
     | "--inferred-only" :: tail =>
       cfg := { cfg with matOpts := { cfg.matOpts with includeAsserted := false } }
       rest := tail
+    | "--types-only" :: tail =>
+      cfg := { cfg with matOpts := { cfg.matOpts with
+        includeObjectPropertyAssertions := false, includeDataPropertyAssertions := false } }
+      rest := tail
     | "--all-inferred" :: tail =>
       cfg := { cfg with matOpts := { cfg.matOpts with includeAllSubClass := true, includeAllTypes := true } }
       rest := tail
     | flag :: _ =>
-      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred)"
+      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only)"
     | [] => break
   return .ok cfg
 
