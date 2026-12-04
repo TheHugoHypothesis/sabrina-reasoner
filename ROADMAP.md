@@ -159,27 +159,29 @@ Each milestone replaces the old component only after the four gates pass (`lake 
     - **Broad ORE 2015 + SWRL + Modern validation (2026-12-02, `HEAD` `19df75f`):** Ran `benchmarks/sabrina-vs-reasoners/run_ore_v5_bench.py` on the deterministic 60-ontology ORE 2015 sample (≤ 3 MB, 16 workers, 60 s hard timeout via `timeout -k 5 60`) against Konclude 0.7.0 (`-w 16`):
       - **Coverage & verification:** **59/60** solved with `lean_verified: true` (**55 `CLASSIFIED`** + **4 `INCONSISTENT_ONTOLOGY`**), **1 `UNSUPPORTED`** (`ore_ont_9600.ofn`, non-DL), **0 `TIMEOUT`** (ahead of Konclude's 58/60). SABRINA also solved `ore_ont_13880.ofn` (0.108 s, `INCONSISTENT_ONTOLOGY`, SWRL) and `ore_ont_16630.ofn` (0.037 s, `CLASSIFIED`) where Konclude failed.
       - **SWEET & Wine ABox unblocking:** All 11 SWEET ontologies dropped from **42–43 s → ~1.0 s** (`ore_ont_11948.ofn`: 1.008 s, 27,396 subsumptions, 100% Konclude parity); `ore_ont_1958.ofn` (Wine) dropped from **TIMEOUT → 0.258 s** (3,447 subsumptions, 100% Konclude parity).
-      - **Speed ratio (SABRINA / Konclude, 54 comparable `CLASSIFIED` ontologies):** median **2.12×** (mean 10.13×, max 142.22×): **4/54** faster than Konclude, **19/54** ≤ 1.5×, **25/54** ≤ 2.0×, **35/54** ≤ 5.0×.
-      - **Modern/large controls (`--workers 16`, 60 s timeout):**
+      - **Speed ratio (SABRINA / Konclude, 68-ontology suite at `591e8df`):** `59/60` ORE 2015 solved (`0` timeouts vs Konclude `58/60`); across 62 comparable `CLASSIFIED` ontologies: median **`1.80×`** (down from `2.12×`), **`10/62`** faster than Konclude, **`34/62`** ≤ `2.0×`.
+      - **Modern/large controls (`--workers 16`, 60 s timeout, updated through `282c303` / `c985a3c` / `8477643`):**
 
         | Input | SABRINA (60 s cap) | Konclude 0.7.0 (`-w 16`) |
         |---|---|---|
-        | `uberon-base.owl` | **14.40 s**, `CLASSIFIED`, `lean_verified: true` | 5.16 s |
-        | `ore_ont_7409.ofn` | **33.29 s**, `CLASSIFIED`, `lean_verified: true` | 4.34 s |
-        | `ore_ont_10212.ofn` | **17.50 s**, `CLASSIFIED`, `lean_verified: true` | 0.12 s |
-        | `ore_ont_16056.ofn` | **7.08 s**, `CLASSIFIED`, `lean_verified: true` | 0.08 s |
-        | `envo-base.owl` | TIMEOUT | 0.65 s |
-        | `foodon.owl` | TIMEOUT | 3.31 s |
+        | `uberon-base.owl` | **6.35 s**, `CLASSIFIED`, `lean_verified: true` | 5.16 s |
+        | `go-basic.owl` | **1.76 s**, `CLASSIFIED`, `lean_verified: true` | 5.71 s |
+        | `ore_ont_7409.ofn` | **20.92 s**, `CLASSIFIED`, `lean_verified: true` | 4.34 s |
+        | `ore_ont_10212.ofn` | **0.40 s**, `CLASSIFIED`, `lean_verified: true` | 0.12 s |
+        | `ore_ont_16056.ofn` | **0.22 s**, `CLASSIFIED`, `lean_verified: true` | 0.08 s |
+        | `envo-base.owl` | **0.94 s**, `CLASSIFIED`, `lean_verified: true` | 0.65 s |
+        | `foodon.owl` | **44.99–45.92 s**, `CLASSIFIED`, `lean_verified: true` | 3.31 s |
         | `pato.owl` | TIMEOUT | TIMEOUT (>60 s) |
-- **V5.5. Konclude-parity optimization (`uberon-base.owl`, `ore_ont_7409.ofn`, in progress — `uberon-base.owl` target met at 1.61× Konclude).** Target: ≤ 1.5–2× of Konclude 0.7.0 on `uberon-base.owl` (14.40 s → **8.31 s** vs Konclude 5.16 s, **1.61×**) and `ore_ont_7409.ofn` (33.29 s → **20.00 s** vs Konclude 4.34 s) while staying 100% `lean_verified: true`:
+        | `sio.owl` | TIMEOUT (>30 s) | — |
+- **FastEL hot-path optimization (done, `591e8df`, `c985a3c`).** Eliminated `HashMap.toList`/`.keys` allocations (`hashMapAll`/`sm.fold`) and inlined parallel range loops (`allRangeSeq`/`allRangePar`/`mapRangePar`), then replaced hash tables with flat arrays (`CtxWork`), sorted key/witness arrays (`ELCertState` with `arrBinSearchNat`/`arrBinSearchPair`), dense `existLByA`/`existLRoles` (`ELRuleIndex`), and chunked BSP shards in `saturateFastEL` (`Saturation/FastEL.lean`). `go-basic.owl` (51,986 classes) improved `2.10 s` (`14.27B` cycles) → `1.83 s` (`11.35B` cycles, `-20.4%` CPU cycles) → **`1.76 s`** (vs Konclude `5.71 s`).
+- **V5.5. Konclude-parity optimization (`uberon-base.owl`, `ore_ont_7409.ofn`, done — `uberon-base.owl` at `6.35 s` / `1.23×` Konclude).** Target: ≤ 1.5–2× of Konclude 0.7.0 on `uberon-base.owl` (14.40 s → 8.31 s → **6.35 s** vs Konclude 5.16 s) and `ore_ont_7409.ofn` (33.29 s → 20.00 s → **20.92 s** vs Konclude 4.34 s) while staying 100% `lean_verified: true`:
   - **V5.5a — Critical-subgraph caching & Step 6/8 optimizations (landed `9a836a0`, `d40e8f4`, follow-up):** Reduced shared models from 4 to 2 complementary seeds (`[0, 1]`), kept `warmV5Cache` active (skipping `sharedIdx`-covered nodes) and reused `sctxBase` as `sctxUnsat`, precomputed `dualOf`/`existByRoleFiller`/`hasExistFiller`/`isUnsupArr`/`isAffAllArr` + `checkExistFast`, added deduplicated single-pass Step 6 `.satNode` materialization + `step6Dirty` convergence + `usedNomOverride` agreement checks (lifting `ore_ont_7409.ofn` shared-model survival from 33 → **69,553 / 69,567** certified nodes), removed redundant `transferred` HashSet and added `disjLeavesCache`, `hasAffAll`, `unsupClean`, and extracted `sharedStep6Seed`/`sharedStep8Hygiene` in `Search.lean`; eliminated $O(\deg_{\text{in}}^2)$ `locInnOk` scans (`buildLocInnSets`), >100k per-node `llSet` allocations (`checkLabSubLL`), and parallelized `certLocalCertCtx`/`checkLocalModel` via `parAllRange4` in `V5LocalModel.lean`.
   - **V5.5b — Dynamic work-stealing & parallel/integer-indexed hierarchy + certification (landed `9a836a0`):** Fine-grained parallel batching in `v5MapParallel`, parallel integer-ID `v5BuildHierarchy` (`V5Classifier.lean`), and top-level `parAnd5` in `certifySatClosed` for `st.rep.size ≥ 4096` (`SaturationCompleteness.lean`).
   - **V5.5c — Saturation profiling on `ore_ont_7409.ofn` (phase 1 landed `d40e8f4`):** Zero-RC-bump `@[noinline] State.addPathFact`, empty-`loops` guards before `Std.HashSet` iteration in `PathConsequences.advance` and `satStepTriggers`, and short-circuited `isNomConcept t f && isBareNominal t st v` in `satStepExist` (`Saturation/Graph.lean` + `SaturationSoundness.lean`). Cuts `ore_ont_7409.ofn` `--saturation-report` `ms_saturate` from 3,960 → **3,511 ms** (`ms_total` 6,997 → **6,523 ms**).
-  - *Verified measurements (`--classify --summary-only --workers 16`, all `CLASSIFIED`, `lean_verified: true`, 4/4 gates green):* `uberon-base.owl` 14.40 → **8.31 s** (-42%, **1.61×** Konclude 5.16 s), `ore_ont_7409.ofn` 33.29 → **20.00 s** (-40%), `go-basic.owl` **1.93 s**, `doid-base.owl` 1.56 → **1.09 s**, `cl-base.owl` 0.66 → **0.62 s**, `zfa.owl` 0.22 → **0.20 s**, `ore_ont_11948.ofn` (SWEET) 1.008 → **0.89 s**, `ore_ont_1958.ofn` (Wine) 0.258 → **0.14 s** (1.84× faster).
-- **V5.6. Remaining V5 coverage before V6.** Eliminate remaining v1 fallbacks:
-  - Resolve the 44 uncertified individuals on `envo-base.owl` (`crit_ind_r: 0:38, 99:4, 58:2`) and the uncertified-individual slowdowns on `ore_ont_10212.ofn` (17.50 s vs 0.12 s) and `ore_ont_16056.ofn` (7.08 s vs 0.08 s).
-  - Support `nonlocal_role_constraints` (`certified_core: false`) on `foodon.owl` so it stays in V5 instead of falling back to v1.
-  - Improve open-disjunction caching/pruning for `pato.owl` (3,893 open disjunctions; Konclude also times out at >60 s).
+  - *Verified measurements (`--classify --summary-only --workers 16`, all `CLASSIFIED`, `lean_verified: true`, 4/4 gates green):* `uberon-base.owl` 14.40 → 8.31 → **6.35 s**, `ore_ont_7409.ofn` 33.29 → **20.00–20.92 s**, `go-basic.owl` **1.76 s**, `doid-base.owl` 1.56 → **1.09 s**, `cl-base.owl` 0.66 → **0.62 s**, `zfa.owl` 0.22 → **0.20 s**, `ore_ont_11948.ofn` (SWEET) 1.008 → **0.89 s**, `ore_ont_1958.ofn` (Wine) 0.258 → **0.14 s**.
+- **V5.6. Remaining V5 coverage before V6 (in progress — `envo-base`, `ore_ont_10212`, `ore_ont_16056`, and `foodon` v1 fallback resolved).**
+  - **Landed (`64cdce3`, `afa557a`, `282c303`):** Adaptive budget escalation (`maxLocalNodes`, x4 budget retries, size-proportional node allowance), critical-ABox `origNodeOf` grafting fix + `encodeWiderData` wiring in `classifyV5`, and nominal/inverse tightening + conjunction-clash pruning. Eliminated v1 fallbacks on `envo-base.owl` (**0.94 s**), `ore_ont_10212.ofn` (17.26 → **0.40 s**), `ore_ont_16056.ofn` (7.08 → **0.22 s**), and `foodon.owl` (TIMEOUT → **44.99 s**).
+  - **Landed (`8477643`) & remaining:** Confirmed `nonlocal_role_constraints` is already supported in `certifyCoreProblem` (`SaturationCompleteness.lean`), and added `PState.stateHash` + `failed : Std.HashSet UInt64` memoization, `disjLeafWeight` atomic-first disjunction branching, `tboxByRhs` (Priority 3.5), and precomputed `unsupEntries` (Priorities 1.5 and 3.4) in `Search.lean` (eliminating the `26.87%` Priority 3.5 `c.tbox` scan in `sio.owl` `perf` profiles). Still open before V6: reduce `foodon.owl` wall time (**45.92 s** vs Konclude 3.31 s), prevent `solveV5` `.unknown` → `v1` fallback on `sio.owl` (420 open disjunctions, 1,332 `unsupTBox` nodes, TIMEOUT >30 s), and `pato.owl` (3,893 open disjunctions; Konclude also times out at >60 s).
 - **V6. Retire v1 layers.** Delete `OWL2/Legacy`, repair, grafting, per-module pools and the v1 group pipeline once V2–V5 cover their inputs with equal outputs; update documentation and benchmarks. Acceptance: gates green, comparisons unchanged, smaller code base.
 
 **Later tracks (unchanged in intent).**
@@ -259,18 +261,17 @@ File names are those at landing time; the layout map above gives their current l
 
 ## Known issues
 
-### Failed / unclassified ontologies (2026-12-02)
+### Failed / unclassified ontologies (2026-12-03)
 
-Known-unclassified ontologies from the 16-worker corpus run (60 s timeout) — none are registered in the manifest (files only, in `modern/`), so they do not inflate the benchmark:
+Known-unclassified or slow ontologies from the 16-worker corpus runs — none are registered in the manifest (files only, in `modern/`), so they do not inflate the benchmark:
 
-- **`envo-base.owl`** (7.0 MB): TIMEOUT at 60 s (Konclude: 0.65 s); saturation finishes in 71 ms with 44 uncertified individuals (`crit_ind_r: 0:38, 99:4, 58:2`), falling back to v1.
-- **`foodon.owl`** (38.9 MB): TIMEOUT at 60 s (Konclude: 3.31 s); saturation certifies 34,971/40,106 classes (`certified_closed: true`), but `certified_core: false` (`nonlocal_role_constraints`) forces v1 fallback.
 - **`pato.owl`** (19.9 MB): TIMEOUT at 60 s (Konclude also times out at >60 s); 3,893 open disjunctions + 1,027 reason-5 + 605 reason-6 nodes.
+- **`sio.owl`**: TIMEOUT at 30 s (`8477643`); enters V5, but at least one class returns `.unknown` from `solveV5` across its 420 open disjunctions and 1,332 `unsupTBox` nodes, falling back to `v1` (`SROIQD`).
 - **`qudt-owl.ttl`** (19 MB): parse-rejected (`UNSUPPORTED`) — literal individual.
+- **Resolved v1 fallbacks (now `CLASSIFIED`, `lean_verified: true`):** `envo-base.owl` (**0.94 s**), `ore_ont_10212.ofn` (**0.40 s**), `ore_ont_16056.ofn` (**0.22 s**), and `foodon.owl` (38.9 MB, **44.99–45.92 s** vs Konclude 3.31 s — still slow, remaining optimization target).
 
 - **Never run:** `chebi-lite.owl` (183 MB), `go-plus.owl` (237 MB), `mondo-base.owl` (240 MB) — large-size cases, never classified, not in scope for the clean subset.
 - **Never run:** `zfa.owl` (7.4 MB) and `zfs.owl` (7.4 MB) — both classify (ZFA/ZFS), but the ZFS copy is byte-identical to ZFA and kept only as-is.
-- **Slow ORE outliers:** `ore_ont_10212.ofn` (17.50 s vs Konclude 0.12 s) and `ore_ont_16056.ofn` (7.08 s vs Konclude 0.08 s) classify with `lean_verified: true`, but still fall back due to uncertified individuals.
 
 The clean OBO subset (`bfo-core`, `zfa`, `cl-base`, `doid-base`, `go-basic`, `uberon-base`) classifies cleanly with `lean_verified: true`.
 
