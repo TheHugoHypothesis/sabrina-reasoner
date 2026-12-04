@@ -32,6 +32,7 @@ import Sabrina.OWL2.ABox.IncrementalABox
 import Sabrina.OWL2.IO.RDF.Serialize
 import Sabrina.OWL2.IO.RDF.StreamingXML
 import Sabrina.OWL2.ABox.Materialize
+import Sabrina.OWL2.ABox.V5Materialize
 import Sabrina.OWL2.Classification.Pipeline
 import Sabrina.OWL2.Classification.Justification
 import Sabrina.OWL2.Rules.SWRL
