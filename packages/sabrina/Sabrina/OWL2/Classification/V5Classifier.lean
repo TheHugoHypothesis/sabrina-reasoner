@@ -79,6 +79,16 @@ private theorem v5MapParallel_eq {α β : Type} (workers : Nat) (f : α → β) 
   · rfl
   · apply v5SpawnChunks_get
 
+/-- Evaluate `a ()` on its own task while evaluating `b ()`; semantically `(a (), b ())`.
+    `@[noinline]` keeps the compiler from floating `b`'s work past `a`'s join. -/
+@[noinline] private def v5Par2 {α β : Type} (a : Unit → α) (b : Unit → β) : α × β :=
+  let t := Task.spawn a
+  let y := b ()
+  (t.get, y)
+
+private theorem v5Par2_eq {α β : Type} (a : Unit → α) (b : Unit → β) :
+    v5Par2 a b = (a (), b ()) := rfl
+
 private def collectMaxDuals : Concept → List Concept
   | .max _ _ d => d.dual :: collectMaxDuals d
   | .conj a b | .disj a b => collectMaxDuals a ++ collectMaxDuals b
@@ -402,6 +412,14 @@ private def solveOneClassV5 (c : CoreTBox p) (res : Result)
             !(sharedModels[mi]!.labels.getD u {}).contains j
           if !refutedByShared then
             remaining := remaining.push (b, j)
+    -- Phase 2a: one joint search `A ⊓ ¬B₁ ⊓ … ⊓ ¬Bₖ` usually refutes every leftover candidate
+    -- at once (non-subsumptions dominate); otherwise fall back to the per-candidate loop.
+    let open_ := remaining.filter fun bj => !models.any (fun g => !(g.labels.getD 0 {}).contains bj.2)
+    if open_.size ≥ 2 then
+      let negs := open_.filterMap fun bj => c.table.lookup (.lit bj.1 false)
+      if negs.size == open_.size then
+        if let .sat g := searchSatV5 c sctxSat (#[idxA] ++ negs) cache then
+          models := models.push g
     -- Phase 2: Resolve leftover candidates (usually 0!)
     let mut extraSubs : Array (IRI × Nat × IntRefute) := #[]
     let mut idxRem := 0
@@ -465,11 +483,25 @@ private def v5Finalize (stBase : State) (critBase : Array Bool) (namedClasses : 
         | none => #[]
       some (v5BuildHierarchy namedClasses isUnsat subsOf numWorkers)
 
+/-- Build & check 2 complementary shared multi-root completion graphs in parallel. Two
+    complementary disjunct seeds already refute all disjuncts of any union. Needs no
+    certification of `ctxBase` to run, so callers may overlap it with that certification. -/
+private def v5SharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx) (numWorkers : Nat) :
+    List (Option LocalGraph) :=
+  let sctxBase := buildV5SearchCtx core ix stBase critBase ctxBase
+    (some res.state.rep.size) (some res.state.nodeOf)
+  v5MapParallel numWorkers (fun seed =>
+    match buildSharedLocalModel core sctxBase seed with
+    | some g => if checkLocalModel core ix stBase critBase ctxBase g false then some g else none
+    | none => none) [0, 1]
+
 /-- Run the V5 shared-model + parallel per-class tableau pipeline against a certified base
-    saturation state `(stBase, critBase, ctxBase)`. -/
+    saturation state `(stBase, critBase, ctxBase)`, with `sharedRaw = v5SharedRaw …`. -/
 private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     (numWorkers : Nat) (namedClasses : List IRI) (sig : Std.HashSet IRI)
+    (sharedRaw : List (Option LocalGraph))
     (ctxOrig? : Option LocalCertCtx := none) :
     Option ClassHierarchy :=
   let sctxBase := buildV5SearchCtx core ix stBase critBase ctxBase
@@ -479,41 +511,21 @@ private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
     | none =>
       let ctxUnsat := buildLocalCertCtx core ix res.state res.critical
       buildV5SearchCtx core ix res.state res.critical ctxUnsat
-  -- Build & certify 2 complementary shared multi-root completion graphs in parallel!
-  -- Two complementary disjunct seeds already refute all disjuncts of any union (cutting
-  -- shared-model construction & verification work in half vs 4 full-graph copies).
-  let sharedRaw : List (Option LocalGraph) :=
-    v5MapParallel numWorkers (fun seed =>
-      match buildSharedLocalModel core sctxBase seed with
-      | some g => if checkLocalModel core ix stBase critBase ctxBase g false then some g else none
-      | none => none) [0, 1]
   let sharedModels : Array LocalGraph :=
     (sharedRaw.filterMap id).toArray
   let sharedIdx := buildSharedModelIndex sharedModels
-  -- Optionally stack `sharedModels[0]` onto `(stBase, critBase)` so any
-  -- leftover Phase 1 / Phase 2 queries can graft onto all resolved critical nodes in O(1)!
-  let stacked? : Option (State × Array Bool × LocalCertCtx) :=
+  -- Optionally stack `sharedModels[0]` onto `(stBase, critBase)` so any leftover Phase 1 /
+  -- Phase 2 queries can graft onto all resolved critical nodes in O(1). The stacked context is
+  -- certified on its own task while the per-class phase runs against it.
+  let stackPre? : Option (State × Array Bool × LocalCertCtx) :=
     match sharedModels[0]? with
     | some gBase =>
       if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
         let (st1, crit1) := graftStateWithNodeOf stBase critBase gBase
-        let ctx1 := buildLocalCertCtx core ix st1 crit1
-        if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1)
-        else none
+        some (st1, crit1, buildLocalCertCtx core ix st1 crit1)
       else none
     | none => none
-  match stacked? with
-  | some (stSat, critSat, ctxSat) =>
-    let sctxSat := buildV5SearchCtx core ix stSat critSat ctxSat
-      (some res.state.rep.size) (some res.state.nodeOf)
-    let cache := warmV5Cache core sctxSat 512 (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0)))
-    let certsList : List (IRI × Option V5ClassCert) :=
-      v5MapParallel numWorkers
-        (fun a => (a, v5SolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig
-          (solveOneClassV5 core res stBase critBase sharedModels sharedIdx sctxSat sctxUnsat cache sig) a))
-        namedClasses
-    v5Finalize stBase critBase namedClasses certsList numWorkers
-  | none =>
+  let baseRun : Unit → Option ClassHierarchy := fun _ =>
     let cache := warmV5Cache core sctxBase 512 (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0)))
     let certsList : List (IRI × Option V5ClassCert) :=
       v5MapParallel numWorkers
@@ -521,6 +533,19 @@ private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
           (solveOneClassV5 core res stBase critBase sharedModels sharedIdx sctxBase sctxUnsat cache sig) a))
         namedClasses
     v5Finalize stBase critBase namedClasses certsList numWorkers
+  match stackPre? with
+  | some (stSat, critSat, ctxSat) =>
+    let (okSat, certsList) := v5Par2 (fun _ => certLocalCertCtx core ix stSat critSat ctxSat) fun _ =>
+      let sctxSat := buildV5SearchCtx core ix stSat critSat ctxSat
+        (some res.state.rep.size) (some res.state.nodeOf)
+      let cache := warmV5Cache core sctxSat 512 (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0)))
+      (v5MapParallel numWorkers
+        (fun a => (a, v5SolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig
+          (solveOneClassV5 core res stBase critBase sharedModels sharedIdx sctxSat sctxUnsat cache sig) a))
+        namedClasses : List (IRI × Option V5ClassCert))
+    if okSat then v5Finalize stBase critBase namedClasses certsList numWorkers
+    else baseRun ()
+  | none => baseRun ()
 
 /-- Attempt to refute a critical named individual via `proveUnsatV5`, producing a kernel-checkable
     inconsistency certificate `(iri, jInd, pf)`. -/
@@ -566,6 +591,7 @@ private def v5ResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : R
   match aboxBase? with
   | some (st1, crit1, ctx1) =>
     v5SolveWithBase core ix res st1 crit1 ctx1 numWorkers namedClasses sig
+      (v5SharedRaw core ix res st1 crit1 ctx1 numWorkers)
   | none =>
     match v5TryABoxRefute core ix res abox with
     | some (iri, jInd, pf) =>
@@ -646,8 +672,11 @@ def classifyV5 (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8) 
               v5ResolveCritABox core ix res abox numWorkers namedClasses sig
           else
             let ctx := buildLocalCertCtx core ix res.state res.critical
-            if certLocalCertCtx core ix res.state res.critical ctx then
-              v5SolveWithBase core ix res res.state res.critical ctx numWorkers namedClasses sig (some ctx)
+            -- Certify the base context on its own task while the shared models are built.
+            let (ctxOk, sharedRaw) := v5Par2 (fun _ => certLocalCertCtx core ix res.state res.critical ctx)
+              (fun _ => v5SharedRaw core ix res res.state res.critical ctx numWorkers)
+            if ctxOk then
+              v5SolveWithBase core ix res res.state res.critical ctx numWorkers namedClasses sig sharedRaw (some ctx)
             else
               v5ResolveCritABox core ix res abox numWorkers namedClasses sig
 
@@ -656,8 +685,8 @@ def classifyV5 (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8) 
 /-- `classifyV5` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyV5_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat) :
     classifyV5 o namedClasses numWorkers = classifyV5 o namedClasses 1 := by
-  unfold classifyV5 v5ResolveCritABox v5SolveWithBase v5Finalize v5BuildHierarchy
-  simp only [v5MapParallel_eq]
+  unfold classifyV5 v5ResolveCritABox v5SolveWithBase v5SharedRaw v5Finalize v5BuildHierarchy
+  simp only [v5MapParallel_eq, v5Par2_eq]
 
 /-! ### 4. End-to-End Soundness & Completeness (`classifyV5_sound_complete`) -/
 
@@ -1555,7 +1584,9 @@ private theorem v5SolveWithBase_spec {o : Ontology} {p : Problem}
     (hllLt : ∀ v < (runWithABox core namedClasses (aboxSeeds p)).2.1.state.rep.size,
       stBase.labelList.getD v #[] = (runWithABox core namedClasses (aboxSeeds p)).2.1.state.labelList.getD v #[])
     (hsolve : v5SolveWithBase core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1
-      stBase critBase ctxBase numWorkers namedClasses (v5BuildSigSet namedClasses) ctxOrig? = some h) :
+      stBase critBase ctxBase numWorkers namedClasses (v5BuildSigSet namedClasses)
+      (v5SharedRaw core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1
+        stBase critBase ctxBase numWorkers) ctxOrig? = some h) :
     (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
     (h.consistent = true →
       Satisfiable datatypeMap o ∧
@@ -1563,8 +1594,8 @@ private theorem v5SolveWithBase_spec {o : Ontology} {p : Problem}
         c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
       (∀ a b, (a, b) ∈ h.subsumptions ↔
         a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
-  unfold v5SolveWithBase at hsolve
-  simp only [v5MapParallel_eq] at hsolve
+  unfold v5SolveWithBase v5SharedRaw at hsolve
+  simp only [v5MapParallel_eq, v5Par2_eq] at hsolve
   let res0 := (runWithABox core namedClasses (aboxSeeds p)).2.1
   let sctxBase0 := buildV5SearchCtx core core.index stBase critBase ctxBase
     (some res0.state.rep.size) (some res0.state.nodeOf)
@@ -1596,35 +1627,21 @@ private theorem v5SolveWithBase_spec {o : Ontology} {p : Problem}
     | some gBase =>
       if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
         let (st1, crit1) := graftStateWithNodeOf stBase critBase gBase
-        let ctx1 := buildLocalCertCtx core core.index st1 crit1
-        if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
-        else none
+        some (st1, crit1, buildLocalCertCtx core core.index st1 crit1)
       else none
     | none => none) with
   | some tup =>
     rcases tup with ⟨stSat, critSat, ctxSat⟩
     simp only [hstack] at hsolve
-    have hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true := by
-      cases hg0 : sharedModels[0]? with
-      | none => rw [hg0] at hstack; cases hstack
-      | some gBase =>
-        rw [hg0] at hstack
-        by_cases hsz : (decide (gBase.rep.size ≥ 1) && gBase.nomOverrides.isEmpty) = true
-        · simp only [hsz, ↓reduceIte] at hstack
-          cases hcs : certLocalCertCtx core core.index
-              (graftStateWithNodeOf stBase critBase gBase).1
-              (graftStateWithNodeOf stBase critBase gBase).2
-              (buildLocalCertCtx core core.index
-                (graftStateWithNodeOf stBase critBase gBase).1
-                (graftStateWithNodeOf stBase critBase gBase).2) with
-          | false => simp [hcs] at hstack
-          | true =>
-            simp only [hcs, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hstack
-            obtain ⟨rfl, rfl, rfl⟩ := hstack
-            exact hcs
-        · simp [hsz] at hstack
-    exact v5Finalize_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat _
-      hmodels hunsatEq hsubEq hclsCore hcertCore hctx hllLt hsharedOk hctxSat hsolve
+    cases hcs : certLocalCertCtx core core.index stSat critSat ctxSat with
+    | true =>
+      simp only [hcs, ↓reduceIte] at hsolve
+      exact v5Finalize_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat _
+        hmodels hunsatEq hsubEq hclsCore hcertCore hctx hllLt hsharedOk hcs hsolve
+    | false =>
+      simp only [hcs, Bool.false_eq_true, ↓reduceIte] at hsolve
+      exact v5Finalize_spec core namedClasses stBase critBase ctxBase sharedModels stBase critBase ctxBase _
+        hmodels hunsatEq hsubEq hclsCore hcertCore hctx hllLt hsharedOk hctx hsolve
   | none =>
     simp only [hstack] at hsolve
     exact v5Finalize_spec core namedClasses stBase critBase ctxBase sharedModels stBase critBase ctxBase _
@@ -1728,6 +1745,7 @@ private theorem v5ResolveCritABox_spec {o : Ontology} {p : Problem}
     else none) with
     | some (st1, crit1, ctx1) =>
       v5SolveWithBase core core.index res st1 crit1 ctx1 numWorkers namedClasses (v5BuildSigSet namedClasses)
+        (v5SharedRaw core core.index res st1 crit1 ctx1 numWorkers)
     | none => _) = some h at hres
     rw [hab] at hres; dsimp only at hres
     obtain ⟨hctx1, hll1⟩ := hcandSpec (st1, crit1, ctx1) hab
@@ -1749,6 +1767,7 @@ private theorem v5ResolveCritABox_spec {o : Ontology} {p : Problem}
     else none) with
     | some (st1, crit1, ctx1) =>
       v5SolveWithBase core core.index res st1 crit1 ctx1 numWorkers namedClasses (v5BuildSigSet namedClasses)
+        (v5SharedRaw core core.index res st1 crit1 ctx1 numWorkers)
     | none => _) = some h at hres
     rw [hab] at hres; dsimp only at hres
     cases href : v5TryABoxRefute core core.index res (aboxSeeds p) with
@@ -1989,6 +2008,7 @@ theorem classifyV5_sound_complete {o : Ontology} {namedClasses : List IRI} {numW
               -- V5 hybrid saturation + parallel tableau path (with critical-ABox support)
               simp only [hallSat, Bool.false_eq_true, ↓reduceIte] at hcls
               generalize hctxDef : buildLocalCertCtx core core.index res.state res.critical = ctx at hcls
+              simp only [v5Par2_eq] at hcls
               cases hctx : certLocalCertCtx core core.index res.state res.critical ctx with
               | false =>
                 simp only [hctx, Bool.false_eq_true, ↓reduceIte] at hcls

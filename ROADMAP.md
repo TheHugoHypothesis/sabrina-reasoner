@@ -164,13 +164,13 @@ Each milestone replaces the old component only after the four gates pass (`lake 
 
         | Input | SABRINA (60 s cap) | Konclude 0.7.0 (`-w 16`) |
         |---|---|---|
-        | `uberon-base.owl` | **6.35–6.71 s**, `CLASSIFIED`, `lean_verified: true` | 5.16 s |
+        | `uberon-base.owl` | **5.08 s**, `CLASSIFIED`, `lean_verified: true` | 5.16 s |
         | `go-basic.owl` | **1.76 s**, `CLASSIFIED`, `lean_verified: true` | 5.71 s |
-        | `ore_ont_7409.ofn` | **20.13–20.92 s**, `CLASSIFIED`, `lean_verified: true` | 4.34 s |
+        | `ore_ont_7409.ofn` | **17.88 s**, `CLASSIFIED`, `lean_verified: true` | 4.34 s |
         | `ore_ont_10212.ofn` | **0.40 s**, `CLASSIFIED`, `lean_verified: true` | 0.12 s |
         | `ore_ont_16056.ofn` | **0.22 s**, `CLASSIFIED`, `lean_verified: true` | 0.08 s |
         | `envo-base.owl` | **0.94 s**, `CLASSIFIED`, `lean_verified: true` | 0.65 s |
-        | `foodon.owl` | **24.4–25.2 s** (was 44.99–45.92 s), `CLASSIFIED`, `lean_verified: true` | 3.31 s |
+        | `foodon.owl` | **8.4 s** (was 44.99 s → 25.1 s), `CLASSIFIED`, `lean_verified: true` | 3.31 s |
         | `pato.owl` | TIMEOUT | TIMEOUT (>60 s) |
         | `sio.owl` | **3.05 s** (was TIMEOUT), `CLASSIFIED`, `lean_verified: true` | 0.17 s |
 - **FastEL hot-path optimization (done, `591e8df`, `c985a3c`).** Eliminated `HashMap.toList`/`.keys` allocations (`hashMapAll`/`sm.fold`) and inlined parallel range loops (`allRangeSeq`/`allRangePar`/`mapRangePar`), then replaced hash tables with flat arrays (`CtxWork`), sorted key/witness arrays (`ELCertState` with `arrBinSearchNat`/`arrBinSearchPair`), dense `existLByA`/`existLRoles` (`ELRuleIndex`), and chunked BSP shards in `saturateFastEL` (`Saturation/FastEL.lean`). `go-basic.owl` (51,986 classes) improved `2.10 s` (`14.27B` cycles) → `1.83 s` (`11.35B` cycles, `-20.4%` CPU cycles) → **`1.76 s`** (vs Konclude `5.71 s`).
@@ -192,8 +192,13 @@ Each milestone replaces the old component only after the four gates pass (`lake 
     - *Search (untrusted).* Priority 3 treats parent-witnessed `∃`/`≥n` as satisfied; Strategy P pushes `f` into qualifying parents under an at-most on a super-role of `ρ`; Strategy R lets an existing local successor absorb `f` instead of opening a witness that would overflow the at-most (`SIO_000500`, polygon vertex/edge).
     - *Data ranges.* `v5NormalizeData` also encodes wider datatypes when non-SROIQD ranges occur only inside class expressions (`dataSome … xsd:double[…]`, 4 `sio` classes).
     - `sio.owl`: 1,585 / 1,585 classes through V5, **10,488 strict subsumptions, identical to Konclude** (0 missing, 0 extra), 3.05 s end to end (Konclude 0.17 s).
+  - **Landed (2026-12-04): foodon 25.1 → 8.4 s.**
+    - *`∀`-weakening in the saturation (V3a).* `∀r'.Z ⊑ ∀r.X` when `r ⊑* r'` and `Z ⊑ X` (read off the label of `Z`'s node). After the worklist fixpoint, `allWeakenRounds` queues the weakened universals that occur as conjuncts of TBox antecedents and resumes the worklist (`allWeakenOk_sound`, `allWeakenPush_sound`, `allWeakenRounds_sound`; zero sorry). OBO closure axioms `B ≡ ∃r.X ⊓ ∀r.X` now fire in the saturation: the 1,670 foodon subsumptions that each needed a ~17 ms clashing V5 search plus an UNSAT proof are found directly (per-class sequential work 43 s → 7.9 s).
+    - *Certifier hot paths.* `certTBoxAnte` buckets unsupported antecedents by a refuting key conjunct (`conjKey`, `conjKey_refuted`) and drops a quadratic membership check; `checkLocalModel` reads duals from the certified `ctx.dualOf` (`conjRefutedLocalD`) instead of rebuilding and hashing dual concepts (shared-model check 0.98 → 0.58 s).
+    - *Overlap.* `v5Par2` (provably `(a (), b ())`) certifies the base context while the shared models are built, and the stacked context while the per-class phase runs against it.
+    - *Search (untrusted).* One joint `A ⊓ ¬B₁ ⊓ … ⊓ ¬Bₖ` search per class before the per-candidate loop; `buildSharedLocalModel` / `sharedStep6Seed` loops no longer walk whole labels under a large mutable loop state (shared-model build 2.26 → 0.85 s).
   - **Remaining before V6:**
-    - `foodon.owl` (24.4 s vs 3.31 s): the per-class phase is bound by cross-thread refcount contention on the shared search context (49 s CPU at 1 worker vs ~96–178 s at 16), and a failed `proveUnsatV5` costs ~100 ms regardless of budget because it rebuilds the model step by step.
+    - `foodon.owl` (8.4 s vs 3.31 s): sequential saturation (~2.0 s) and parsing (~0.8 s) are now on the critical path, and the per-class phase still costs ~4× more CPU at 16 workers than at 1 (refcount contention on the shared search context).
     - `pato.owl` (3,893 open disjunctions; Konclude also times out at >60 s).
 - **V6. Retire v1 layers.** Delete `OWL2/Legacy`, repair, grafting, per-module pools and the v1 group pipeline once V2–V5 cover their inputs with equal outputs; update documentation and benchmarks. Acceptance: gates green, comparisons unchanged, smaller code base.
 

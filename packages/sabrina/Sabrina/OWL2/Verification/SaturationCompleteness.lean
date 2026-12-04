@@ -8361,52 +8361,181 @@ private theorem conjRefutedBoolFast_sound (c : CoreTBox p) {st : State} {v fuel 
           | _ => rw [hnd] at h; cases h
         · rw [ite_eq_right hkN] at h; cases h
 
+/-- A supported positive conjunct of `k` (descending through conjunctions): wherever it is
+    missing, `k` is refuted. -/
+private def conjKey (c : CoreTBox p) (ua : Array Bool) : Nat → Nat → Option Nat
+  | 0, _ => none
+  | fuel + 1, k =>
+    if decide (k < c.table.concepts.size) && !ua.getD k true then some k
+    else if k < c.table.nodes.size then
+      match c.table.nodes.getD k .top with
+      | .conj l r =>
+        match conjKey c ua fuel l with
+        | some key => some key
+        | none => conjKey c ua fuel r
+      | _ => none
+    else none
+
+private theorem conjKey_refuted (c : CoreTBox p) {st : State} {v fuel k key : Nat}
+    (h : conjKey c (mkUnsupArr c) fuel k = some key) (hmiss : key ∉ st.labels.getD v {}) :
+    ConjRefuted c st v k := by
+  induction fuel generalizing k with
+  | zero => cases h
+  | succ fuel ih =>
+    unfold conjKey at h
+    by_cases h1 : (decide (k < c.table.concepts.size) && !(mkUnsupArr c).getD k true) = true
+    · rw [if_pos h1] at h
+      cases h
+      simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h1
+      have h2 := h1.2
+      rw [mkUnsupArr_getD c h1.1] at h2
+      exact .posAbsent h1.1 h2 hmiss
+    · rw [if_neg h1] at h
+      by_cases hkN : k < c.table.nodes.size
+      · rw [if_pos hkN] at h
+        cases hnd : c.table.nodes.getD k .top with
+        | conj l r =>
+          rw [hnd] at h; dsimp only at h
+          cases hl : conjKey c (mkUnsupArr c) fuel l with
+          | some kl =>
+            rw [hl] at h; cases h
+            exact .conjL hkN hnd (ih hl)
+          | none =>
+            rw [hl] at h
+            exact .conjR hkN hnd (ih h)
+        | _ => rw [hnd] at h; cases h
+      · rw [if_neg hkN] at h; cases h
+
+private def parAllRangeC (n : Nat) (f : Nat → Bool) : Bool :=
+  if n < 8192 then allRange n f
+  else
+    let q := n / 4
+    let t1 := Task.spawn fun _ => allRangeAux f q 0
+    let t2 := Task.spawn fun _ => allRangeAux f q q
+    let t3 := Task.spawn fun _ => allRangeAux f q (2 * q)
+    let b4 := allRangeAux f (n - 3 * q) (3 * q)
+    t1.get && t2.get && t3.get && b4
+
+private theorem parAllRangeC_sound {n : Nat} {f : Nat → Bool} (h : parAllRangeC n f = true) :
+    ∀ k, k < n → f k = true := by
+  unfold parAllRangeC at h
+  by_cases hlt : n < 8192
+  · rw [if_pos hlt] at h
+    exact allRange_sound h
+  · rw [if_neg hlt] at h
+    dsimp only at h
+    simp only [Task.spawn, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
+    intro k hk
+    by_cases hk1 : k < n / 4
+    · exact allRangeAux_sound f (n / 4) 0 h1 k (Nat.zero_le _) (by omega)
+    · by_cases hk2 : k < 2 * (n / 4)
+      · exact allRangeAux_sound f (n / 4) (n / 4) h2 k (by omega) (by omega)
+      · by_cases hk3 : k < 3 * (n / 4)
+        · exact allRangeAux_sound f (n / 4) (2 * (n / 4)) h3 k (by omega) (by omega)
+        · exact allRangeAux_sound f (n - 3 * (n / 4)) (3 * (n / 4)) h4 k (by omega) (by omega)
+
 /-- Sub-checker 7b: `tboxAnteHandled` (non-positive TBox antecedents are either satisfied
-    by their RHS or refuted by a missing positive conjunct on every active node). -/
+    by their RHS or refuted by a missing positive conjunct on every active node). Antecedents are
+    bucketed by their `conjKey`; a node only examines the buckets of its own labels (any other
+    keyed antecedent misses its key there) plus the keyless antecedents. -/
 private def certTBoxAnte (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
   let t := c.table
   let unsup : Array (Nat × Nat) :=
     c.tbox.filter fun e => isUnsupportedAntecedent t (t.nodes.size + 1) e.1
-  let unsupOk := c.tbox.all fun e =>
-    !isUnsupportedAntecedent t (t.nodes.size + 1) e.1 || unsup.contains e
-  unsupOk &&
   if unsup.isEmpty then true
   else
     let ua := mkUnsupArr c
     let da := mkDualArr c
+    let keyOf : Array (Option Nat) := unsup.map fun e => conjKey c ua (t.nodes.size + 1) e.1
+    let byKey : Std.HashMap Nat (Array Nat) :=
+      (Array.range keyOf.size).foldl (fun m i => match keyOf[i]! with
+        | some k => m.alter k fun o => some ((o.getD #[]).push i)
+        | none => m) {}
+    let noKey : Array Nat := (Array.range keyOf.size).filter fun i => keyOf[i]! == none
+    let indexOk := allRange keyOf.size fun i =>
+      match keyOf[i]? with
+      | some (some k) => (byKey.getD k #[]).contains i
+      | some none => noKey.contains i
+      | none => true
+    indexOk &&
     allRange st.rep.size fun v =>
       if !isActive st crit v then true
       else
         let lab := st.labels.getD v {}
-        unsup.all fun e => lab.contains e.2 || conjRefutedBoolFast c ua da lab (t.nodes.size + 1) e.1
+        let entryOk := fun (i : Nat) =>
+          match unsup[i]? with
+          | none => true
+          | some e => lab.contains e.2 || conjRefutedBoolFast c ua da lab (t.nodes.size + 1) e.1
+        noKey.all entryOk &&
+        (st.labelList.getD v #[]).all fun k => (byKey.getD k #[]).all entryOk
 
 private theorem certTBoxAnte_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
     (h : certTBoxAnte c st crit = true) :
     ∀ v, ActiveNode st crit v → ∀ e ∈ c.tbox.toList,
       isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1 = false ∨
       e.2 ∈ st.labels.getD v {} ∨
       ConjRefuted c st v e.1 := by
-  unfold certTBoxAnte at h
-  dsimp only at h
-  obtain ⟨hunsupOk, hrest⟩ := Bool.and_eq_true_iff.mp h
   intro v hv e he
   cases hu : isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1 with
   | false => exact .inl rfl
   | true =>
-    have he1 := array_all_sound hunsupOk e he
-    rw [hu] at he1; simp only [Bool.not_true, Bool.false_or] at he1
-    have heIn := mem_of_contains_array he1
-    have hne : (c.tbox.filter fun e => isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1).isEmpty = false := by
-      cases hemp : (c.tbox.filter fun e => isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1).isEmpty with
+    refine .inr ?_
+    unfold certTBoxAnte at h
+    dsimp only at h
+    have heIn : e ∈ c.tbox.filter fun e => isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1 :=
+      Array.mem_filter.mpr ⟨Array.mem_toList_iff.mp he, hu⟩
+    generalize hU : (c.tbox.filter fun e => isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1) = unsup at h heIn
+    have hne : unsup.isEmpty = false := by
+      cases hemp : unsup.isEmpty with
       | false => rfl
       | true => rw [Array.isEmpty_iff.mp hemp] at heIn; simp at heIn
-    rw [hne, ite_eq_right (by decide)] at hrest
-    have hv1 := allRange_sound hrest v hv.1
-    rw [isActive_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at hv1
-    have he2 := array_all_sound hv1 e heIn
-    rcases Bool.or_eq_true_iff.mp he2 with hsup | href
-    · exact .inr (.inl (Std.HashSet.contains_iff_mem.mp hsup))
-    · exact .inr (.inr (conjRefutedBoolFast_sound c href))
+    rw [hne, if_neg (by decide)] at h
+    generalize hK : unsup.map (fun e => conjKey c (mkUnsupArr c) (c.table.nodes.size + 1) e.1) = keyOf at h
+    generalize hB : ((Array.range keyOf.size).foldl (fun m i => match keyOf[i]! with
+        | some k => m.alter k fun o => some ((o.getD #[]).push i)
+        | none => m) ({} : Std.HashMap Nat (Array Nat))) = byKey at h
+    generalize hN : (Array.range keyOf.size).filter (fun i => keyOf[i]! == none) = noKey at h
+    rw [Bool.and_eq_true] at h
+    obtain ⟨hidx, hnodes⟩ := h
+    have hv1 := allRange_sound hnodes v hv.1
+    rw [isActive_iff.mpr hv, Bool.not_true, if_neg (by decide)] at hv1
+    try dsimp only at hv1
+    rw [Bool.and_eq_true] at hv1
+    obtain ⟨hnoK, hlabs⟩ := hv1
+    obtain ⟨i, hi, hei⟩ := Array.mem_iff_getElem.mp heIn
+    have hentry : ∀ ix ∈ (noKey.toList ++ []), ix = i → e.2 ∈ st.labels.getD v {} ∨ ConjRefuted c st v e.1 := by
+      intro ix hix hixi
+      subst hixi
+      have := array_all_sound hnoK ix (by simpa using hix)
+      rw [Array.getElem?_eq_getElem hi, hei] at this
+      try dsimp only at this
+      rcases Bool.or_eq_true_iff.mp this with hs | hc
+      · exact .inl (Std.HashSet.contains_iff_mem.mp hs)
+      · exact .inr (conjRefutedBoolFast_sound c hc)
+    have hiK : i < keyOf.size := by rw [← hK, Array.size_map]; exact hi
+    have hki := allRange_sound hidx i hiK
+    have hkeyEq : keyOf[i]? = some (conjKey c (mkUnsupArr c) (c.table.nodes.size + 1) e.1) := by
+      rw [← hK, Array.getElem?_map, Array.getElem?_eq_getElem hi, hei]; rfl
+    rw [hkeyEq] at hki
+    try dsimp only at hki
+    cases hck : conjKey c (mkUnsupArr c) (c.table.nodes.size + 1) e.1 with
+    | none =>
+      rw [hck] at hki
+      exact hentry i (by simpa using mem_of_contains_array hki) rfl
+    | some k =>
+      rw [hck] at hki
+      by_cases hkl : k ∈ st.labels.getD v {}
+      · have hkLL := (hll v hv k).mpr hkl
+        have hb := array_all_sound hlabs k hkLL
+        have := array_all_sound hb i (mem_of_contains_array hki)
+        rw [Array.getElem?_eq_getElem hi, hei] at this
+        try dsimp only at this
+        rcases Bool.or_eq_true_iff.mp this with hs | hc
+        · exact .inl (Std.HashSet.contains_iff_mem.mp hs)
+        · exact .inr (conjRefutedBoolFast_sound c hc)
+      · exact .inr (conjKey_refuted c hck hkl)
 
 private def certRoleAutoOpt (c : CoreTBox p) (ix : CoreTBox.Index) : Option RoleAuto :=
   if p.chains.isEmpty then none
@@ -8516,7 +8645,7 @@ theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨hdCSP, hdAnte⟩ := certData_sound c hpos hdt
   obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
     certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hcoo htb
-  have htAnte := certTBoxAnte_sound c hta
+  have htAnte := certTBoxAnte_sound c hllIff hta
   obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hab
   exact {
     labelsSize := hs1, labelListSize := hs2, outSize := hs3, innSize := hs4

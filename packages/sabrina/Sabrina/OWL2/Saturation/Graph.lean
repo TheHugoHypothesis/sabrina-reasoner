@@ -1247,6 +1247,87 @@ def postClashPass (c : CoreTBox p) (ix : CoreTBox.Index) (cfg : SatConfig) (st :
   if dataClash then st := st.closeClashes t ix
   return st
 
+/-! #### `∀`-weakening
+
+`∀r'.Z ⊑ ∀r.X` whenever `r ⊑* r'` and `Z ⊑ X`. The saturation never derives a universal that is
+not told, so an antecedent such as `∃r.X ⊓ ∀r.X ⊑ B` (OBO closure axioms) stays undecided at a
+node with `∀r'.Z`, which makes the node critical. After the worklist reaches its fixpoint, the
+weakened universals that occur as conjuncts of TBox antecedents are queued and the worklist
+resumes. `Z ⊑ X` is read off the label of `Z`'s node. -/
+
+/-- `.all` nodes occurring as (nested) conjuncts of a TBox antecedent, keyed by filler. -/
+def allWeakenCands (c : CoreTBox p) : Std.HashMap Nat (Array (Nat × Nat)) := Id.run do
+  let t := c.table
+  let rec go : Nat → Nat → Array Nat → Array Nat
+    | 0, _, acc => acc
+    | fuel + 1, k, acc =>
+      match t.nodes.getD k .top with
+      | .conj l r => go fuel r (go fuel l acc)
+      | .all _ _ => acc.push k
+      | _ => acc
+  let mut seen : Std.HashSet Nat := {}
+  let mut out : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  for e in c.tbox do
+    for k in go (t.nodes.size + 1) e.1 #[] do
+      if !seen.contains k then
+        seen := seen.insert k
+        if let .all ρ g := t.nodes.getD k .top then
+          out := out.alter g fun o => some ((o.getD #[]).push (k, ρ))
+  return out
+
+/-- The checked `∀`-weakening condition: `k = ∀ρ.g`, and `v` has a universal `(ρ', z)` with
+    `ρ ⊑* ρ'` and `z = g` or `g` in the label of `z`'s node. -/
+def allWeakenOk (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v k : Nat) : Bool :=
+  decide (v < st.rep.size) &&
+  match c.table.nodes[k]? with
+  | some (.all ρ g) =>
+    (st.universals.getD v #[]).any fun rz =>
+      (ix.superRoles.getD ρ #[]).contains rz.1 &&
+      (rz.2 == g || match st.nodeOf[rz.2]? with
+        | some w => (st.labels.getD w {}).contains g
+        | none => false)
+  | _ => false
+
+/-- Candidate `(v, ∀ρ.g)` pairs missing from labels (filtered by `allWeakenOk` before use). -/
+def allWeakenAdds (cands : Std.HashMap Nat (Array (Nat × Nat))) (st : State) :
+    Array (Nat × Nat) := Id.run do
+  let mut out : Array (Nat × Nat) := #[]
+  if cands.isEmpty then return out
+  for v in [0:st.rep.size] do
+    let us := st.universals.getD v #[]
+    if us.isEmpty || st.clashed.getD v false then continue
+    let lab := st.labels.getD v {}
+    for (_, z) in us do
+      for (k, _) in cands.getD z #[] do
+        if !lab.contains k then out := out.push (v, k)
+      if let some w := st.nodeOf[z]? then
+        for g in st.labelList.getD w #[] do
+          for (k, _) in cands.getD g #[] do
+            if !lab.contains k then out := out.push (v, k)
+  return out
+
+/-- Queue the checked `∀`-weakening consequences. -/
+def allWeakenPush (c : CoreTBox p) (ix : CoreTBox.Index)
+    (cands : Std.HashMap Nat (Array (Nat × Nat))) (st : State) : State := Id.run do
+  let mut q := st.queue
+  for vk in allWeakenAdds cands st do
+    if allWeakenOk c ix st vk.1 vk.2 then q := q.push vk.1 vk.2
+  return { st with queue := q }
+
+/-- Alternate `∀`-weakening and the worklist until nothing new is queued (at most `rounds`). -/
+def allWeakenRounds (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
+    (rel : Relevance) (cfg : SatConfig) (cands : Std.HashMap Nat (Array (Nat × Nat)))
+    (budget : Nat) : Nat → State → State
+  | 0, st => st
+  | n + 1, st =>
+    let st' := allWeakenPush c ix cands st
+    if st'.queue.nodes.size == st.queue.nodes.size then st
+    else
+      allWeakenRounds c ix paths rel cfg cands budget n
+        (satLoop c ix paths rel cfg budget
+          { st := st', qi := st.queue.nodes.size, pi := st'.pathQueue.size, forward := {},
+            clashDirty := true })
+
 /-- Saturate the representative nodes of `seeds` (and every node they reach). -/
 def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
     (rel : Relevance) (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) : State := Id.run do
@@ -1259,6 +1340,7 @@ def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseq
     if let some v := st.nodeOf[s]? then st := { st with queue := st.queue.push v l }
   let budget := max 20_000_000 (c.table.concepts.size * c.table.concepts.size * 16)
   let st1 := satLoop c ix paths rel cfg budget { st, qi := 0, pi := 0, forward := {}, clashDirty := true }
+  let st1 := allWeakenRounds c ix paths rel cfg (allWeakenCands c) budget 8 st1
   let st2 := postClashPass c ix cfg st1
   return { st2 with queue := {}, disjWatch := #[], pathQueue := #[], pathFacts := #[] }
 

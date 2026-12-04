@@ -6328,6 +6328,77 @@ theorem postClashPass_sound (c : CoreTBox p) (i : Interpretation Datatypes.datat
       exact ⟨hs1, hrep1, hout1, hll1⟩
   · exact hAfter1 (st, false) ⟨hs, rfl, rfl, rfl⟩
 
+/-! ### 6b. `∀`-weakening -/
+
+theorem allWeakenOk_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+    (hm : p.Models i) {paths : PathConsequences} {spec : PathSpec paths c i}
+    {st : State} {sc : Nat → List Nat} (hs : StateSoundWith c i spec st sc) {v k : Nat}
+    (h : allWeakenOk c c.index st v k = true) :
+    v < st.rep.size ∧ ∀ x, nodePremise c i st.rep sc v x → holds i x (c.concept k) := by
+  unfold allWeakenOk at h
+  rw [Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨hv, h⟩ := h
+  refine ⟨hv, fun x hx => ?_⟩
+  split at h
+  · rename_i ρ g hk
+    rw [c.concept_of_node_all hk]
+    obtain ⟨rz, hrzMem, hrz⟩ := Array.any_eq_true'.mp h
+    rw [Bool.and_eq_true] at hrz
+    obtain ⟨hsup, hz⟩ := hrz
+    have hU := hs.universalsSound v hv rz (Array.mem_toList_iff.mpr hrzMem) x hx
+    intro y hxy
+    have hzy := hU y (c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hxy)
+    rcases Bool.or_eq_true_iff.mp hz with hzg | hnode
+    · rw [beq_iff_eq.mp hzg] at hzy; exact hzy
+    · split at hnode
+      · rename_i w hw
+        obtain ⟨hwlt, hwrep, hwsc⟩ := hs.nodeOfSound _ w hw
+        exact hs.labelsSound w hwlt g (Std.HashSet.contains_iff_mem.mp hnode) y
+          ⟨by rw [hwrep]; exact hzy, by rw [hwsc]; simp⟩
+      · cases hnode
+  · cases h
+
+/-- Pushing checked `∀`-weakening consequences keeps the state sound. -/
+theorem allWeakenPush_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+    (hm : p.Models i) {paths : PathConsequences} {spec : PathSpec paths c i}
+    (cands : Std.HashMap Nat (Array (Nat × Nat)))
+    {st : State} {sc : Nat → List Nat} (hs : StateSoundWith c i spec st sc) :
+    StateSoundWith c i spec (allWeakenPush c c.index cands st) sc := by
+  unfold allWeakenPush
+  dsimp only
+  let P := fun (q : WorkQueue) => q.nodes.size = q.labels.size ∧ ∀ k, k < q.nodes.size →
+    q.nodes[k]! < st.rep.size ∧
+    (∀ x, nodePremise c i st.rep sc q.nodes[k]! x → holds i x (c.concept q.labels[k]!))
+  refine id_bind_inv P (fun s => StateSoundWith c i spec s sc) ?_ ?_
+  · apply forIn_array_inv (P := P) hs.queueSound
+    intro vk _ q hq
+    split
+    · rename_i hok
+      obtain ⟨hv, hhold⟩ := allWeakenOk_sound c i hm hs hok
+      exact workQueue_push_sound (P := fun u k => u < st.rep.size ∧
+        ∀ x, nodePremise c i st.rep sc u x → holds i x (c.concept k)) hq.1 hq.2 ⟨hv, hhold⟩
+    · exact hq
+  · intro q hq
+    exact { hs with queueSound := hq }
+
+theorem allWeakenRounds_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+    (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
+    (cands : Std.HashMap Nat (Array (Nat × Nat))) (budget : Nat) :
+    ∀ (n : Nat) (st : State), (∃ sc, StateSoundWith c i spec st sc) →
+      ∃ sc, StateSoundWith c i spec
+        (allWeakenRounds c c.index paths (Relevance.build c c.index) (SatConfig.build c c.index)
+          cands budget n st) sc
+  | 0, st, h => by unfold allWeakenRounds; exact h
+  | n + 1, st, ⟨sc, hs⟩ => by
+    unfold allWeakenRounds
+    dsimp only
+    split
+    · exact ⟨sc, hs⟩
+    · let w : SatWork := ⟨allWeakenPush c c.index cands st, st.queue.nodes.size,
+        (allWeakenPush c c.index cands st).pathQueue.size, {}, true⟩
+      have hw : WorkSound c i spec w := ⟨⟨sc, allWeakenPush_sound c i hm cands hs⟩, fun _ h => by simp [w] at h⟩
+      exact allWeakenRounds_sound c i hm spec cands budget n _ (satLoop_sound c i hm spec budget _ hw)
+
 /-! ### 7. Headline V3a soundness theorems -/
 
 theorem saturateWithPaths_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
@@ -6364,8 +6435,10 @@ theorem saturateWithPaths_sound (c : CoreTBox p) (i : Interpretation Datatypes.d
       simp only [Id.run_pure]
       have hw : WorkSound c i spec { st := st1, qi := 0, pi := 0, forward := {}, clashDirty := true } :=
         ⟨⟨sc0, hs1⟩, fun _ h => by simp at h⟩
-      obtain ⟨scLoop, hsLoop⟩ := satLoop_sound c i hm spec
-        (max 20_000_000 (c.table.concepts.size * c.table.concepts.size * 16)) _ hw
+      obtain ⟨scLoop, hsLoop⟩ := allWeakenRounds_sound c i hm spec (allWeakenCands c)
+        (max 20_000_000 (c.table.concepts.size * c.table.concepts.size * 16)) 8 _
+        (satLoop_sound c i hm spec
+          (max 20_000_000 (c.table.concepts.size * c.table.concepts.size * 16)) _ hw)
       have hsPost := postClashPass_sound c i hm spec hsLoop
       exact ⟨scLoop, { hsPost with
         disjWatchSound := fun _ _ _ h => by simp at h

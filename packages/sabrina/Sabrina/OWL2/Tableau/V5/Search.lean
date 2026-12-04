@@ -2867,7 +2867,7 @@ private def sharedStep6Seed (t : Table) (sctx : V5SearchCtx) (auto : RoleAuto)
       let loU := loops[u]!
       let labU := labels[u]!
       let hasAnyStep := !outU.isEmpty || !innU.isEmpty || !loU.isEmpty
-      for j in labelList[u]! do
+      for j in (labelList[u]!).filter (fun j => match t.nodes.getD j .top with | .all ρ' _ => sctx.ctx.affSet.contains ρ' | _ => false) do
         if uBad then break
         if let .all ρ' g' := t.nodes.getD j .top then
           if sctx.ctx.affSet.contains ρ' then
@@ -3686,7 +3686,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
     -- 4. Resolve `.max` qualifier deciding & `maxTightParent` on `maxNodesArr`
     for u in maxNodesArr do
       if u ≥ rep.size || bad.getD u true then continue
-      for j in labelList[u]! do
+      for j in (labelList[u]!).filter (fun j => match t.nodes.getD j .top with | .max .. => true | _ => false) do
         if bad.getD u true then break
         if let .max cnt sRole d := t.nodes.getD j .top then
           if sctx.ctx.affSet.contains sRole then
@@ -3964,7 +3964,10 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
       for u in [0:rep.size] do
         if bad.getD u true || unsupClean.getD u false then continue
         let mut uModified := false
-        for (lhs, rhs) in sctx.ctx.unsupTBox do
+        let labU0 := labels[u]!
+        let viol := sctx.ctx.unsupTBox.filter fun (lhs, rhs) =>
+          !labU0.contains rhs && !checkUnsupRefutedShared c sctx labU0 (t.nodes.size + 1) lhs
+        for (lhs, rhs) in viol do
           if bad.getD u true then break
           if !(labels[u]!).contains rhs && !checkUnsupRefutedShared c sctx (labels[u]!) (t.nodes.size + 1) lhs then
             let duals := collectUnsupDualsShared c sctx (t.nodes.size + 1) lhs

@@ -636,47 +636,54 @@ private theorem not_affected_of_not_mem_affSet (c : CoreTBox p) (hcore : CorePro
   cases hnot
 
 /-- Check whether a conjunction antecedent `k` is refuted at `lab` (either by an absent positive
-    sub-conjunct or by a sub-conjunct whose dual is present in `lab`). -/
-private def conjRefutedLocal (c : CoreTBox p) (lab : Std.HashSet Nat) : Nat → Nat → Bool
+    sub-conjunct or by a sub-conjunct whose dual is present in `lab`), reading duals from a
+    certified table `dualOf` instead of rebuilding and hashing each dual concept. -/
+private def conjRefutedLocalD (c : CoreTBox p) (dualOf : Array (Option Nat)) (lab : Std.HashSet Nat) :
+    Nat → Nat → Bool
   | 0, _ => false
   | fuel + 1, k =>
     if decide (k < c.table.concepts.size) &&
        !isUnsupportedAntecedent c.table (k + 1) k &&
        !lab.contains k then true
-    else if (match c.table.lookup (c.concept k).dual with
+    else if decide (k < c.table.concepts.size) && (match dualOf.getD k none with
         | some nk => lab.contains nk
         | none => false) then true
     else if k < c.table.nodes.size then
       match c.table.nodes.getD k .top with
-      | .conj l r => conjRefutedLocal c lab fuel l || conjRefutedLocal c lab fuel r
+      | .conj l r => conjRefutedLocalD c dualOf lab fuel l || conjRefutedLocalD c dualOf lab fuel r
       | _ => false
     else false
 
-private theorem conjRefutedLocal_sound (c : CoreTBox p) {st : State} {v fuel k : Nat}
-    (h : conjRefutedLocal c (st.labels.getD v {}) fuel k = true) : ConjRefuted c st v k := by
+private theorem conjRefutedLocalD_sound (c : CoreTBox p) {dualOf : Array (Option Nat)}
+    (hdual : ∀ k, k < c.table.concepts.size → dualOf.getD k none = c.table.lookup (c.concept k).dual)
+    {st : State} {v fuel k : Nat}
+    (h : conjRefutedLocalD c dualOf (st.labels.getD v {}) fuel k = true) : ConjRefuted c st v k := by
   induction fuel generalizing k with
   | zero => cases h
   | succ fuel ih =>
-    unfold conjRefutedLocal at h
+    unfold conjRefutedLocalD at h
     by_cases h1 : (decide (k < c.table.concepts.size) &&
         !isUnsupportedAntecedent c.table (k + 1) k &&
         !(st.labels.getD v {}).contains k) = true
     · simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h1
       exact .posAbsent h1.1.1 h1.1.2 (fun hm => by rw [Std.HashSet.contains_iff_mem.mpr hm] at h1; cases h1.2)
-    · rw [ite_eq_right h1] at h
-      by_cases hdual : (match c.table.lookup (c.concept k).dual with
+    · rw [if_neg h1] at h
+      by_cases hdual' : (decide (k < c.table.concepts.size) && (match dualOf.getD k none with
           | some nk => (st.labels.getD v {}).contains nk
-          | none => false) = true
-      · cases hlk : c.table.lookup (c.concept k).dual with
-        | none => rw [hlk] at hdual; cases hdual
+          | none => false)) = true
+      · rw [Bool.and_eq_true, decide_eq_true_eq] at hdual'
+        obtain ⟨hk, hd⟩ := hdual'
+        rw [hdual k hk] at hd
+        cases hlk : c.table.lookup (c.concept k).dual with
+        | none => rw [hlk] at hd; cases hd
         | some nk =>
-          rw [hlk] at hdual
+          rw [hlk] at hd
           have hsp := Table.lookup_spec hlk
           exact .dualPresent (Table.lt_of_getElem? hsp) (c.concept_eq_of_getElem? hsp)
-            (Std.HashSet.contains_iff_mem.mp hdual)
-      · rw [ite_eq_right hdual] at h
+            (Std.HashSet.contains_iff_mem.mp hd)
+      · rw [if_neg hdual'] at h
         by_cases hkN : k < c.table.nodes.size
-        · rw [ite_eq_left hkN] at h
+        · rw [if_pos hkN] at h
           cases hnd : c.table.nodes.getD k .top with
           | conj l r =>
             rw [hnd] at h; dsimp only at h
@@ -684,7 +691,7 @@ private theorem conjRefutedLocal_sound (c : CoreTBox p) {st : State} {v fuel k :
             · exact .conjL hkN hnd (ih hl)
             · exact .conjR hkN hnd (ih hr)
           | _ => rw [hnd] at h; cases h
-        · rw [ite_eq_right hkN] at h; cases h
+        · rw [if_neg hkN] at h; cases h
 
 /-- Precomputed, once-per-ontology context enabling O(|g|) verification of local completion graphs
     grafted onto a certified global saturation `(st, crit)`. -/
@@ -2184,7 +2191,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).all fun r =>
             ctx.affSet.contains r ||
             checkExistFast ctx r luLL lu lab) &&
-        ctx.unsupTBox.all (fun e => lab.contains e.2 || conjRefutedLocal c lab (t.nodes.size + 1) e.1)
+        ctx.unsupTBox.all (fun e => lab.contains e.2 || conjRefutedLocalD c ctx.dualOf lab (t.nodes.size + 1) e.1)
       syncOk && edgesOk && loopsOk && labelsOk && dataOk && tboxOk
     sizesOk && nomOvOk && locInnOk && locCanonOk && chainAllOk && chainExistOk && nodesOk
 
@@ -5485,7 +5492,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           have h1 := array_all_sound htb.2 e (mem_of_contains_array hu1)
           rcases Bool.or_eq_true_iff.mp h1 with h2 | h3
           · exact .inr (.inl (by rw [hlab_ge u hu]; exact Std.HashSet.contains_iff_mem.mp h2))
-          · exact .inr (.inr (conjRefutedLocal_sound c (by rw [hlab_ge u hu]; exact h3)))
+          · exact .inr (.inr (conjRefutedLocalD_sound c hdualEq (by rw [hlab_ge u hu]; exact h3)))
     tboxTold := by
       intro v hv e he he1
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
