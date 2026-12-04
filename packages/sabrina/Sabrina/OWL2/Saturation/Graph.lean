@@ -1288,29 +1288,41 @@ def allWeakenOk (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v k : Nat) 
         | none => false)
   | _ => false
 
-/-- Candidate `(v, ∀ρ.g)` pairs missing from labels (filtered by `allWeakenOk` before use). -/
-def allWeakenAdds (cands : Std.HashMap Nat (Array (Nat × Nat))) (st : State) :
-    Array (Nat × Nat) := Id.run do
+/-- Candidate `(v, ∀ρ.g)` pairs missing from labels (filtered by `allWeakenOk` before use).
+    Untrusted: the candidate label entries of each filler node are computed once per call, the
+    role condition is pre-checked, and duplicates are dropped. -/
+def allWeakenAdds (ix : CoreTBox.Index) (cands : Std.HashMap Nat (Array (Nat × Nat)))
+    (st : State) : Array (Nat × Nat) := Id.run do
   let mut out : Array (Nat × Nat) := #[]
   if cands.isEmpty then return out
+  let mut memo : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  let mut seen : Std.HashSet (Nat × Nat) := {}
   for v in [0:st.rep.size] do
     let us := st.universals.getD v #[]
     if us.isEmpty || st.clashed.getD v false then continue
     let lab := st.labels.getD v {}
-    for (_, z) in us do
-      for (k, _) in cands.getD z #[] do
-        if !lab.contains k then out := out.push (v, k)
-      if let some w := st.nodeOf[z]? then
-        for g in st.labelList.getD w #[] do
-          for (k, _) in cands.getD g #[] do
-            if !lab.contains k then out := out.push (v, k)
+    for (ρ', z) in us do
+      let direct := cands.getD z #[]
+      let viaNode ← match st.nodeOf[z]? with
+        | none => pure #[]
+        | some w =>
+          match memo[w]? with
+          | some m => pure m
+          | none =>
+            let m := (st.labelList.getD w #[]).foldl (fun acc g => acc ++ cands.getD g #[]) #[]
+            memo := memo.insert w m
+            pure m
+      for (k, ρ) in direct ++ viaNode do
+        if !lab.contains k && (ix.superRoles.getD ρ #[]).contains ρ' && !seen.contains (v, k) then
+          seen := seen.insert (v, k)
+          out := out.push (v, k)
   return out
 
 /-- Queue the checked `∀`-weakening consequences. -/
 def allWeakenPush (c : CoreTBox p) (ix : CoreTBox.Index)
     (cands : Std.HashMap Nat (Array (Nat × Nat))) (st : State) : State := Id.run do
   let mut q := st.queue
-  for vk in allWeakenAdds cands st do
+  for vk in allWeakenAdds ix cands st do
     if allWeakenOk c ix st vk.1 vk.2 then q := q.push vk.1 vk.2
   return { st with queue := q }
 
@@ -1832,55 +1844,142 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
             if a < t.roles.size && !seenR.contains a then
               seenR := seenR.insert a
               targetNodesOfRole := targetNodesOfRole.modify a (·.push u')
+        -- Inverse of `targetNodesOfRole`, and forward graph steps `x --a--> u'` (the reverse of the
+        -- backward steps below), with the node whose aliveness guards the step (`n` = none).
+        let mut inRoles : Array (Array Nat) := Array.replicate n #[]
+        for a in [0:t.roles.size] do
+          for u in targetNodesOfRole.getD a #[] do
+            inRoles := inRoles.modify u (·.push a)
+        let mut succ : Array (Array (Nat × Nat × Nat)) := Array.replicate n #[]
+        for u' in [0:n] do
+          if canonOf u' != u' then continue
+          for w in nomMembers.getD u' #[] do
+            for (a, u) in st.inn.getD w #[] do
+              succ := succ.modify (canonOf u) (·.push (a, u', u))
+          for e in st.out.getD u' #[] do
+            succ := succ.modify (canonOf e.target) (·.push (ix.inverse.getD e.role e.role, u', e.target))
+          for a in st.loops.getD u' {} do
+            succ := succ.modify u' (·.push (a, u', n))
+        let mut fwdStep : Array (Std.HashMap Nat (Array Nat)) := Array.replicate auto.numStates {}
+        for q in [0:auto.numStates] do
+          for (a, q') in auto.stepList.getD q #[] do
+            if q' < auto.numStates then
+              fwdStep := fwdStep.modify q fun m => m.alter a fun o => some ((o.getD #[]).push q')
+        -- Per `(ρ', g)`: a root `v` is marked iff `(canon v, q0)` reaches a bad seed. Only states
+        -- forward-reachable from the roots matter, so explore those, then propagate badness back
+        -- within them (same seeds and steps as a whole-graph backward search).
         for ((ρ', g), roots) in chainUniversals do
           if ρ' ≥ t.roles.size then continue
           let q0 := auto.init.getD ρ' 0
-          let reach := autoReachableStates auto q0
-          let mut bad : Std.HashSet (Nat × Nat) := {}
-          let mut bq : Array (Nat × Nat) := #[]
-          if auto.nullable.getD q0 false then
-            for v in roots do
-              let cv := canonOf v
-              if alive crit v && !(st.labels.getD cv {}).contains g && !bad.contains (cv, q0) then
-                bad := bad.insert (cv, q0)
-                bq := bq.push (cv, q0)
-          for q in reach do
-            if auto.nullable.getD q false then
-              for (a, _) in revStepMap.getD q {} do
-                for u in targetNodesOfRole.getD a #[] do
-                  if alive crit u && !(st.labels.getD u {}).contains g && !bad.contains (u, q) then
-                    bad := bad.insert (u, q)
-                    bq := bq.push (u, q)
-          let mut bh := 0
-          while bh < bq.size do
-            let (u', q') := bq[bh]!
-            bh := bh + 1
-            let rmap := revStepMap.getD q' {}
-            if rmap.isEmpty then continue
-            for w in nomMembers.getD u' #[] do
-              for (a, u) in st.inn.getD w #[] do
-                if alive crit u then
-                  let cu := canonOf u
+          let reachSet : Std.HashSet Nat := (autoReachableStates auto q0).foldl (·.insert ·) {}
+          let mut idx : Std.HashMap (Nat × Nat) Nat := {}
+          let mut states : Array (Nat × Nat) := #[]
+          let mut preds : Array (Array Nat) := #[]
+          -- Forward exploration pays off only for sparse roots; dense ones go straight to the
+          -- whole-graph backward search (`cap = 0`).
+          let cap := if roots.size * 8 < n then n / 4 else 0
+          for v in roots do
+            if cap > 0 && alive crit v then
+              let s0 := (canonOf v, q0)
+              if !idx.contains s0 then
+                idx := idx.insert s0 states.size
+                states := states.push s0
+                preds := preds.push #[]
+          let mut fh := 0
+          while fh < states.size && states.size ≤ cap do
+            let (x, q) := states[fh]!
+            let i := fh
+            fh := fh + 1
+            let steps := fwdStep.getD q {}
+            if steps.isEmpty then continue
+            for (a, u', guard) in succ.getD x #[] do
+              if guard == n || alive crit guard then
+                for q' in steps.getD a #[] do
+                    match idx[(u', q')]? with
+                    | some j => preds := preds.modify j (·.push i)
+                    | none =>
+                      idx := idx.insert (u', q') states.size
+                      states := states.push (u', q')
+                      preds := preds.push #[i]
+          if cap == 0 || states.size > cap then
+            -- Forward cone too large: whole-graph backward search instead.
+            let reach := autoReachableStates auto q0
+            let mut bad : Std.HashSet (Nat × Nat) := {}
+            let mut bq : Array (Nat × Nat) := #[]
+            if auto.nullable.getD q0 false then
+              for v in roots do
+                let cv := canonOf v
+                if alive crit v && !(st.labels.getD cv {}).contains g && !bad.contains (cv, q0) then
+                  bad := bad.insert (cv, q0)
+                  bq := bq.push (cv, q0)
+            for q in reach do
+              if auto.nullable.getD q false then
+                for (a, _) in revStepMap.getD q {} do
+                  for u in targetNodesOfRole.getD a #[] do
+                    if alive crit u && !(st.labels.getD u {}).contains g && !bad.contains (u, q) then
+                      bad := bad.insert (u, q)
+                      bq := bq.push (u, q)
+            let mut bh := 0
+            while bh < bq.size do
+              let (u', q') := bq[bh]!
+              bh := bh + 1
+              let rmap := revStepMap.getD q' {}
+              if rmap.isEmpty then continue
+              for w in nomMembers.getD u' #[] do
+                for (a, u) in st.inn.getD w #[] do
+                  if alive crit u then
+                    let cu := canonOf u
+                    for q in rmap.getD a #[] do
+                      if !bad.contains (cu, q) then
+                        bad := bad.insert (cu, q)
+                        bq := bq.push (cu, q)
+              for e in st.out.getD u' #[] do
+                if alive crit e.target then
+                  let cu := canonOf e.target
+                  let a := ix.inverse.getD e.role e.role
                   for q in rmap.getD a #[] do
                     if !bad.contains (cu, q) then
                       bad := bad.insert (cu, q)
                       bq := bq.push (cu, q)
-            for e in st.out.getD u' #[] do
-              if alive crit e.target then
-                let cu := canonOf e.target
-                let a := ix.inverse.getD e.role e.role
+              for a in st.loops.getD u' {} do
                 for q in rmap.getD a #[] do
-                  if !bad.contains (cu, q) then
-                    bad := bad.insert (cu, q)
-                    bq := bq.push (cu, q)
-            for a in st.loops.getD u' {} do
-              for q in rmap.getD a #[] do
-                if !bad.contains (u', q) then
-                  bad := bad.insert (u', q)
-                  bq := bq.push (u', q)
-          for v in roots do
-            if alive crit v && bad.contains (canonOf v, q0) then
-              (crit, why, rsn) := mark crit why rsn v 6
+                  if !bad.contains (u', q) then
+                    bad := bad.insert (u', q)
+                    bq := bq.push (u', q)
+            for v in roots do
+              if alive crit v && bad.contains (canonOf v, q0) then
+                (crit, why, rsn) := mark crit why rsn v 6
+          else
+            let mut badA : Array Bool := Array.replicate states.size false
+            let mut bq : Array Nat := #[]
+            for j in [0:states.size] do
+              let (u, q) := states[j]!
+              if auto.nullable.getD q false && reachSet.contains q && alive crit u &&
+                  !(st.labels.getD u {}).contains g then
+                let rq := revStepMap.getD q {}
+                if (inRoles.getD u #[]).any (fun a => rq.contains a) then
+                  badA := badA.set! j true
+                  bq := bq.push j
+            if auto.nullable.getD q0 false then
+              for v in roots do
+                let cv := canonOf v
+                if alive crit v && !(st.labels.getD cv {}).contains g then
+                  if let some j := idx[(cv, q0)]? then
+                    if !badA.getD j true then
+                      badA := badA.set! j true
+                      bq := bq.push j
+            let mut bh := 0
+            while bh < bq.size do
+              let j := bq[bh]!
+              bh := bh + 1
+              for i in preds.getD j #[] do
+                if !badA.getD i true then
+                  badA := badA.set! i true
+                  bq := bq.push i
+            for v in roots do
+              if alive crit v then
+                if let some j := idx[(canonOf v, q0)]? then
+                  if badA.getD j false then (crit, why, rsn) := mark crit why rsn v 6
     | none =>
       -- Conservative fallback when `RoleAuto` is unavailable (non-regular role hierarchy or empty chains).
       if !anteExists.isEmpty then

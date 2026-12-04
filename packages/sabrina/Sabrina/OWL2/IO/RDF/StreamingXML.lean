@@ -2919,15 +2919,32 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
       else if rIsDataProp (← get) t.predicate then
         rMarkConsumed i
         let ind ← match rTermToInd docId t.subject with | .ok x => pure x | .error e => throw e
-        let lit ← match t.object.toOwlLiteral with
-          | some l => pure l
-          | none => throw s!"data property assertion '{t.predicate}' requires literal object"
-        rAddAxiom (.dataAssertion t.predicate ind lit)
+        match t.object with
+        | .literal _ _ _ =>
+          let lit ← match t.object.toOwlLiteral with
+            | some l => pure l
+            | none => throw s!"data property assertion '{t.predicate}' requires literal object"
+          rAddAxiom (.dataAssertion t.predicate ind lit)
+        | _ =>
+          -- A declared data property used with an IRI/blank-node value (e.g. `qudt:dbpediaMatch`) is
+          -- read as an object property assertion on the same IRI (sound punning: separate maps).
+          let oInd ← match rTermToInd docId t.object with | .ok x => pure x | .error e => throw e
+          rAddAxiom (.objectAssertion (.named t.predicate) ind oInd)
       else if rIsObjProp (← get) t.predicate then
         rMarkConsumed i
         let sInd ← match rTermToInd docId t.subject with | .ok x => pure x | .error e => throw e
-        let oInd ← match rTermToInd docId t.object with | .ok x => pure x | .error e => throw e
-        rAddAxiom (.objectAssertion (.named t.predicate) sInd oInd)
+        match t.object with
+        | .literal _ _ _ =>
+          -- Lax mode: a declared object property used with a literal value (e.g. `qudt:value`)
+          -- is read as a data property assertion on the same IRI, as the OWL API does. Object
+          -- and data property names are interpreted by separate maps, so this punning is sound.
+          if strictUnconsumed then
+            throw s!"object property '{t.predicate}' used with a literal object"
+          let lit ← match t.object.toOwlLiteral with | some l => pure l | none => throw "invalid literal"
+          rAddAxiom (.dataAssertion t.predicate sInd lit)
+        | _ =>
+          let oInd ← match rTermToInd docId t.object with | .ok x => pure x | .error e => throw e
+          rAddAxiom (.objectAssertion (.named t.predicate) sInd oInd)
       else if isKnownMetadataVocab t.predicate then
         rMarkConsumed i
         if keepAnn then

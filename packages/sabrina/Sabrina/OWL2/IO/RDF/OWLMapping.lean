@@ -964,15 +964,31 @@ private def passAssertions (fuel : Nat) : MapM Unit := do
     else if isDataPropIRI st t.predicate then
       markConsumed i
       let ind ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
-      let lit ← match t.object.toOwlLiteral with
-        | some l => pure l
-        | none => throw s!"data property assertion '{t.predicate}' requires literal object"
-      addAxiom (.dataAssertion t.predicate ind lit)
+      match t.object with
+      | .literal _ _ _ =>
+        let lit ← match t.object.toOwlLiteral with
+          | some l => pure l
+          | none => throw s!"data property assertion '{t.predicate}' requires literal object"
+        addAxiom (.dataAssertion t.predicate ind lit)
+      | _ =>
+        -- A declared data property used with an IRI/blank-node value (e.g. `qudt:dbpediaMatch`) is
+        -- read as an object property assertion on the same IRI (sound punning: separate maps).
+        let oInd ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
+        addAxiom (.objectAssertion (.named t.predicate) ind oInd)
     else if isObjPropIRI st t.predicate then
       markConsumed i
       let sInd ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
-      let oInd ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
-      addAxiom (.objectAssertion (.named t.predicate) sInd oInd)
+      match t.object with
+      | .literal _ _ _ =>
+        -- A declared object property used with a literal value (e.g. `qudt:value`) is read as a
+        -- data property assertion on the same IRI, as the OWL API does. Object and data property
+        -- names are interpreted by separate maps, so this punning is sound; StrictTyping still
+        -- rejects it in strict mode (no DataProperty declaration).
+        let lit ← match t.object.toOwlLiteral with | some l => pure l | none => throw "invalid literal"
+        addAxiom (.dataAssertion t.predicate sInd lit)
+      | _ =>
+        let oInd ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
+        addAxiom (.objectAssertion (.named t.predicate) sInd oInd)
     else if isKnownMetadataVocab t.predicate then
       -- Undeclared standard metadata predicate (Dublin Core, SKOS, VANN, oboInOwl, FOAF):
       -- preserve as annotation assertion rather than a logical data/object property assertion.
