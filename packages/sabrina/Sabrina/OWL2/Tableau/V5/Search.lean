@@ -1633,7 +1633,13 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
               (match e.target with
                | .localNode u' => (s.labels[u']!).contains f
                | .satNode v => (sctx.st.labels.getD v {}).contains f)
-          if sat then none else some (ρ, f, 1)
+          -- Predecessor witnessing (mirrors `checkLocalModel`): every local parent carries `f`
+          -- via `ρ'⁻ ⊑ ρ`; never at the query root `0`.
+          let predSat := u != 0 && !hasPosNomArr c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
+            (s.inn[u]!).all fun (rIn, pSrc) =>
+              (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
+              (s.labels[pSrc]!).contains f
+          if sat || predSat then none else some (ρ, f, 1)
         | .min cnt ρ f =>
           if cnt == 0 then none
           else
@@ -1674,7 +1680,23 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
                 | .satNode v => (sctx.st.labels.getD v {}, sctx.ctx.stHasNom.getD v false)
               tNom && e.role == ρ && e.filler == f && e.count == 1 && tLab.contains f)
               edges.toList).length
-            let sat :=
+            -- Predecessor witnessing (`PredMin`): under an at-most on a super-role of `ρ`, every
+            -- local parent carrying `f` via `ρ'⁻ ⊑ ρ` counts as one of the `cnt` witnesses.
+            let supR := sctx.ix.superRoles.getD ρ #[]
+            let predPart := u != 0 && !hasPosNomArr c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
+              ((s.labelList[u]!).any fun jj => match t.nodes.getD jj .top with
+                | .max _ sRole _ => supR.contains sRole
+                | _ => false) &&
+              (s.inn[u]!).all fun (rIn, pSrc) =>
+                (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
+                (s.labels[pSrc]!).contains f
+            let predMinSat := predPart && (cnt ≤ 1 || edges.any fun e =>
+              let (tLab, tNom) := match e.target with
+                | .localNode u' => (s.labels[u']!, hasPosNomArr c (s.labelList.getD u' #[]))
+                | .satNode v => (sctx.st.labels.getD v {}, sctx.ctx.stHasNom.getD v false)
+              !tNom && (sctx.ix.superRoles.getD e.role #[]).contains ρ && tLab.contains f &&
+                cnt ≤ e.count + 1)
+            let sat := predMinSat ||
               (cnt == 1 && lo.contains ρ && lab.contains f) ||
               (cnt == 1 && edges.any fun e =>
                 (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
@@ -1684,6 +1706,7 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
               edges.any (fun e => e.role == ρ && e.filler == f && e.count ≥ cnt) ||
               (haveNonNom + haveNom ≥ cnt)
             if sat then none
+            else if predPart then some (ρ, f, cnt - 1)
             else if cnt ≥ 2 && haveNomEdges.size > haveNomDistinct then some (ρ, f, 0)
             else some (ρ, f, cnt)
         | _ => none
@@ -1711,6 +1734,40 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
                 if sup.contains sRole && vLab.contains d && !origLab.contains d then false
                 else true
               | _ => true
+        -- Strategy P: predecessor witnessing for `.some ρ f` under an at-most on a super-role of
+        -- `ρ` (e.g. a functional inverse): add `f` to every local parent instead of spawning a
+        -- successor that would overflow the at-most together with the parent.
+        let fromSome := match t.nodes.getD j .top with | .some .. => true | _ => false
+        let fromExist := match t.nodes.getD j .top with | .some .. | .min .. => true | _ => false
+        let inc := s.inn[u]!
+        if fromSome && hasRelMax && u != 0 && !inc.isEmpty && !hasPosNomArr c (s.labelList[u]!) &&
+            inc.all (fun (rIn, _) =>
+              (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ) &&
+            !inc.all (fun (_, pSrc) => (s.labels[pSrc]!).contains f) then
+          let mut sP := s
+          for (_, pSrc) in inc do
+            sP := sP.addLabel c sctx pSrc f
+          let sPp := sP.propagate c sctx
+          if !sPp.clashed then
+            let (rP, remP) := searchSatAux c sctx cache allowGraft rem sPp repairFuel
+            rem := remP
+            match rP with
+            | .sat g => return (.sat g, rem)
+            | .clashed | .incomplete => pure ()
+            if rem == 0 then return (.incomplete, 0)
+        -- Strategy R: under an at-most on a super-role of `ρ`, let an existing local `ρ`-successor
+        -- absorb `f` instead of spawning a new witness that would overflow the at-most.
+        if fromExist && hasRelMax && cnt == 1 then
+          for e in edges do
+            if let .localNode u' := e.target then
+              if u' != u && (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
+                  !(s.labels[u']!).contains f && !hasPosNomArr c (s.labelList[u']!) then
+                let sR := (s.addLabel c sctx u' f).propagate c sctx
+                if !sR.clashed then
+                  if rem == 0 then return (.incomplete, 0)
+                  let (rR, remR) := searchSatAux c sctx cache allowGraft rem sR repairFuel
+                  rem := remR
+                  if let .sat g := rR then return (.sat g, rem)
         if allowGraft then
           -- Strategy A: Canonical `.satNode v` graft via `st.nodeOf[f]`
           if let some v := sctx.st.nodeOf[f]? then

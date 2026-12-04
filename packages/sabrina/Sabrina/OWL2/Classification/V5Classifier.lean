@@ -485,7 +485,7 @@ private def v5SolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
   let sharedRaw : List (Option LocalGraph) :=
     v5MapParallel numWorkers (fun seed =>
       match buildSharedLocalModel core sctxBase seed with
-      | some g => if checkLocalModel core ix stBase critBase ctxBase g then some g else none
+      | some g => if checkLocalModel core ix stBase critBase ctxBase g false then some g else none
       | none => none) [0, 1]
   let sharedModels : Array LocalGraph :=
     (sharedRaw.filterMap id).toArray
@@ -583,10 +583,10 @@ private def v5ResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : R
     | none => none
 
 /-- Encode wider OWL 2 datatypes (e.g. `xsd:decimal`, `xsd:dateTime`, `xsd:float`) into
-    SROIQD integer-interval ranges when `p` has non-SROIQD data ranges. Zero-cost no-op
-    when all data ranges in `p` are already SROIQD. -/
+    SROIQD integer-interval ranges when `p` has non-SROIQD data ranges (in property ranges or
+    in class expressions). Zero-cost no-op when all data ranges in `p` are already SROIQD. -/
 private def v5NormalizeData (p : Problem) : Problem :=
-  if p.dataRanges.all (fun rd => rd.2.isSROIQD) then p
+  if p.dataRanges.all (fun rd => rd.2.isSROIQD) && p.allDataRanges.all (·.isSROIQD) then p
   else match encodeWiderData p with
     | some q => q
     | none => p
@@ -1069,7 +1069,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
     (hllLt : ∀ v < (runWithABox core namedClasses (aboxSeeds p)).2.1.state.rep.size,
       stBase.labelList.getD v #[] = (runWithABox core namedClasses (aboxSeeds p)).2.1.state.labelList.getD v #[])
     (hsharedOk : ∀ g ∈ sharedModels.toList,
-      checkLocalModel core core.index stBase critBase ctxBase g = true)
+      checkLocalModel core core.index stBase critBase ctxBase g false = true)
     (hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true)
     {a : IRI} (_haMem : a ∈ namedClasses) {cert : V5ClassCert}
     (hvc : verifyClassCert core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1
@@ -1088,12 +1088,13 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
     certLocalCertCtx_satClosed hctx
   have hcoreP : CoreProblem core := certifyCoreProblem_sound core hcertCore
   have hclBase : SatClosed core stBase critBase := certifySatClosed_sound core hcoreP hcertClosed
-  have hlabelListOfCheck : ∀ {st' : State} {crit' : Array Bool} {ctx' : LocalCertCtx} {g : LocalGraph} {u : Nat},
+  have hlabelListOfCheck : ∀ {st' : State} {crit' : Array Bool} {ctx' : LocalCertCtx} {g : LocalGraph} {u : Nat}
+      {ap : Bool},
       certLocalCertCtx core core.index st' crit' ctx' = true →
-      checkLocalModel core core.index st' crit' ctx' g = true →
+      checkLocalModel core core.index st' crit' ctx' g ap = true →
       u < g.rep.size →
       ∀ j, j ∈ g.labels.getD u {} → j ∈ (g.labelList.getD u #[]).toList := by
-    intro st' crit' ctx' g u hctx' hg' hu j hj
+    intro st' crit' ctx' g u ap hctx' hg' hu j hj
     have hcl' := checkLocalModel_satClosed core hcoreP hctx' hg'
     have hstCl' := certifySatClosed_sound core hcoreP (certLocalCertCtx_satClosed hctx')
     have hglabS : g.labels.size = g.rep.size := by
@@ -1184,6 +1185,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
             obtain ⟨_, ⟨⟨⟨hvBaseLt, hcrBaseF⟩, hclBaseF⟩, hrepBaseEq⟩⟩ := hcrF
             have hact : ActiveNode stBase critBase v0 := ⟨hvBaseLt, hcrBaseF, hclBaseF⟩
             obtain ⟨hmU, hholdsU, hcompU⟩ := unravel_root_sat_and_complete core hclBase hcoreP hact
+              (certifySatClosed_rootSomeOk core hcoreP hcertClosed _ hact)
             rw [hrepBaseEq, core.concept_eq_of_getElem? (Table.lookup_spec hlk)] at hholdsU hcompU
             have hsatA : ∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x :=
               ⟨_, hmU, _, hholdsU⟩
@@ -1244,7 +1246,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
           rw [hsm0] at href0Ok; dsimp only at href0Ok
           simp only [Bool.and_eq_true, decide_eq_true_eq] at href0Ok
           have hg0Check := hsharedOk g0 (hgetMem hsm0)
-          have hspec := checkLocalModel_sat_and_nonEntails_at core hcertCore hctx hg0Check ref0.2 href0Ok.1
+          have hspec := checkLocalModel_sat_and_nonEntails_at core hcertCore hctx hg0Check ref0.2 href0Ok.1 (by simp [localRootOk])
           refine ⟨g0, ref0.2, by simp [hsm0], hspec.2.1 a idxA hlkA (Std.HashSet.contains_iff_mem.mp href0Ok.2),
             fun b hbCore hent => Classical.byContradiction fun hnone =>
               hspec.2.2 a idxA hlkA (Std.HashSet.contains_iff_mem.mp href0Ok.2) b hbCore
@@ -1320,7 +1322,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
               subst heq
               rw [Std.HashSet.contains_iff_mem.mpr hmem'] at hkc; cases hkc
             exact False.elim ((checkLocalModel_sat_and_nonEntails_at core hcertCore hctx hgCheck
-              sharedRefs[k].2 hrefOk.1).2.2 a idxA hlkA
+              sharedRefs[k].2 hrefOk.1 (by simp [localRootOk])).2.2 a idxA hlkA
               (Std.HashSet.contains_iff_mem.mp hrefOk.2) b hbCore hnotIn hent)
       have hnotModAny : (models.any fun g => !(g.labels.getD 0 {}).contains idxB) = false := by
         cases hany : (models.any fun g => !(g.labels.getD 0 {}).contains idxB) with
@@ -1395,7 +1397,7 @@ private theorem v5Finalize_spec {o : Ontology} {p : Problem}
     (hllLt : ∀ v < (runWithABox core namedClasses (aboxSeeds p)).2.1.state.rep.size,
       stBase.labelList.getD v #[] = (runWithABox core namedClasses (aboxSeeds p)).2.1.state.labelList.getD v #[])
     (hsharedOk : ∀ g ∈ sharedModels.toList,
-      checkLocalModel core core.index stBase critBase ctxBase g = true)
+      checkLocalModel core core.index stBase critBase ctxBase g false = true)
     (hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true)
     (hfin : v5Finalize stBase critBase namedClasses
       (namedClasses.map fun a => (a, v5SolveAndVerify core core.index
@@ -1469,6 +1471,7 @@ private theorem v5Finalize_spec {o : Ontology} {p : Problem}
           have hcoreP := certifyCoreProblem_sound core hcertCore
           have hclB := certifySatClosed_sound core hcoreP hcertClosed
           obtain ⟨hm, _, _⟩ := unravel_root_sat_and_complete core hclB hcoreP ⟨hvLt, hvAct.2, hvAct.1⟩
+            (certifySatClosed_rootSomeOk core hcoreP hcertClosed _ ⟨hvLt, hvAct.2, hvAct.1⟩)
           exact ⟨_, hm⟩
         · obtain ⟨ac, hacMem, hacSat⟩ := List.any_eq_true.mp hcritAny
           have hvc := List.all_eq_true.mp hallOk ac hacMem
@@ -1567,9 +1570,9 @@ private theorem v5SolveWithBase_spec {o : Ontology} {p : Problem}
     (some res0.state.rep.size) (some res0.state.nodeOf)
   have hsharedOk : ∀ g ∈ ((([0, 1] : List Nat).map fun seed =>
       match buildSharedLocalModel core sctxBase0 seed with
-      | some g => if checkLocalModel core core.index stBase critBase ctxBase g then some g else none
+      | some g => if checkLocalModel core core.index stBase critBase ctxBase g false then some g else none
       | none => none).filterMap id).toArray.toList,
-      checkLocalModel core core.index stBase critBase ctxBase g = true := by
+      checkLocalModel core core.index stBase critBase ctxBase g false = true := by
     intro g hgMem
     simp only [List.mem_filterMap] at hgMem
     obtain ⟨og, hogMem, hogEq⟩ := hgMem
@@ -1580,14 +1583,14 @@ private theorem v5SolveWithBase_spec {o : Ontology} {p : Problem}
     | none => rw [hbm] at hogEq; cases hogEq
     | some g' =>
       rw [hbm] at hogEq; dsimp only at hogEq
-      cases hchk : checkLocalModel core core.index stBase critBase ctxBase g' with
+      cases hchk : checkLocalModel core core.index stBase critBase ctxBase g' false with
       | false => rw [hchk] at hogEq; simp at hogEq
       | true =>
         rw [hchk] at hogEq; simp only [↓reduceIte, Option.some.injEq] at hogEq
         subst hogEq; exact hchk
   generalize hsmDef : ((([0, 1] : List Nat).map fun seed =>
       match buildSharedLocalModel core sctxBase0 seed with
-      | some g => if checkLocalModel core core.index stBase critBase ctxBase g then some g else none
+      | some g => if checkLocalModel core core.index stBase critBase ctxBase g false then some g else none
       | none => none).filterMap id).toArray = sharedModels at hsolve hsharedOk
   cases hstack : (match sharedModels[0]? with
     | some gBase =>
