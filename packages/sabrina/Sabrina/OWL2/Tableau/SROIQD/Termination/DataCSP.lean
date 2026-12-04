@@ -668,6 +668,107 @@ theorem solveDataCSP_edge_origin {csp : DataCSP} {sol : List DataEdge}
           (fun _ h => by simp at h)
   exact hall (dp, s, v) he
 
+private theorem pickForLower_edge_origin_mem {subData : List (IRI × IRI)} {subj : Nat} {dp : IRI}
+    {k : Nat} {vs : List Value} {edges : List DataEdge}
+    {cont : List DataEdge → Option (List DataEdge)} {sol : List DataEdge}
+    (hpick : pickForLower subData subj dp k vs edges cont = some sol)
+    (P : DataEdge → Prop)
+    (hcont : ∀ es, (∀ e ∈ es, P e) → cont es = some sol → ∀ e ∈ sol, P e)
+    (hdp : ∀ dp' ∈ subDataStar subData dp, ∀ v ∈ vs, P (dp', subj, v))
+    (hedges : ∀ e ∈ edges, P e) :
+    ∀ e ∈ sol, P e := by
+  induction k generalizing vs edges with
+  | zero =>
+    unfold pickForLower at hpick
+    exact hcont edges hedges hpick
+  | succ k ihk =>
+    induction vs generalizing edges with
+    | nil => simp [pickForLower] at hpick
+    | cons v rest ihvs =>
+      unfold pickForLower at hpick
+      have hdpRest : ∀ dp' ∈ subDataStar subData dp, ∀ w ∈ rest, P (dp', subj, w) :=
+        fun dp' hdp' w hw => hdp dp' hdp' w (List.mem_cons_of_mem _ hw)
+      have hedges' : ∀ e ∈ addSubDataStar subData dp subj v edges, P e := by
+        intro e he
+        rcases mem_addSubDataStar.mp he with ⟨dp', hdp', rfl⟩ | h0
+        · exact hdp dp' hdp' v List.mem_cons_self
+        · exact hedges e h0
+      cases h1 : pickForLower subData subj dp k rest (addSubDataStar subData dp subj v edges) cont with
+      | some s =>
+        rw [h1] at hpick; cases hpick
+        exact ihk h1 hdpRest hedges'
+      | none =>
+        rw [h1] at hpick
+        exact ihvs hpick hdpRest hedges
+
+private theorem solveLowers_edge_origin_range {pool : List Value}
+    {subData disjointData : List (IRI × IRI)}
+    {keyDisjoint : List (Nat × Nat × IRI)} {uppers : List DataUpper}
+    {lowers : List DataLower} {edges sol : List DataEdge}
+    (hsolve : solveLowers pool subData disjointData keyDisjoint uppers lowers edges = some sol)
+    (P : DataEdge → Prop)
+    (hlow : ∀ L ∈ lowers, ∀ dp' ∈ subDataStar subData L.dp, ∀ v,
+      evalDataRange L.range v = true → P (dp', L.subj, v))
+    (hedges : ∀ e ∈ edges, P e) :
+    ∀ e ∈ sol, P e := by
+  induction lowers generalizing edges with
+  | nil =>
+    unfold solveLowers at hsolve
+    split at hsolve
+    · cases hsolve; exact hedges
+    · cases hsolve
+  | cons L rest ih =>
+    unfold solveLowers at hsolve
+    split at hsolve
+    · cases hsolve
+    · exact pickForLower_edge_origin_mem hsolve P
+        (fun es hes hcont => ih hcont (fun L' hL' => hlow L' (List.mem_cons_of_mem _ hL')) hes)
+        (fun dp' hdp' v hv =>
+          hlow L List.mem_cons_self dp' hdp' v (Bool.and_eq_true_iff.mp (List.mem_filter.mp hv).2).2)
+        hedges
+
+/-- Every data edge produced by `solveDataCSP` lies on a `subDataStar`-superproperty of some
+    lower bound in `csp.lowers` for the same subject, and its value is in that bound's range. -/
+theorem solveDataCSP_edge_origin_range {csp : DataCSP} {sol : List DataEdge}
+    (hsol : solveDataCSP csp = some sol) {dp : IRI} {s : Nat} {v : Value}
+    (he : (dp, s, v) ∈ sol) :
+    ∃ L ∈ csp.lowers, L.subj = s ∧ dp ∈ subDataStar csp.subData L.dp ∧
+      evalDataRange L.range v = true := by
+  let P (e : DataEdge) : Prop :=
+    ∃ L ∈ csp.lowers, L.subj = e.2.1 ∧ e.1 ∈ subDataStar csp.subData L.dp ∧
+      evalDataRange L.range e.2.2 = true
+  have hall : ∀ e ∈ sol, P e := by
+    unfold solveDataCSP at hsol
+    split at hsol
+    · cases hsol; intro _ h; simp at h
+    · dsimp only at hsol
+      split at hsol
+      · cases hsol
+        intro e hm
+        unfold literalWitness at hm
+        obtain ⟨L, hL, h1⟩ := List.mem_flatMap.mp (List.mem_eraseDups.mp hm)
+        cases hcnt : L.count <;> simp [hcnt] at h1
+        rename_i m
+        cases m <;> simp at h1
+        cases hrng : L.range <;> simp [hrng] at h1
+        rename_i ls
+        cases ls with
+        | nil => simp at h1
+        | cons lit tl =>
+          cases tl with
+          | cons _ _ => simp at h1
+          | nil =>
+            cases hdec : decodeLiteral lit <;> simp [hdec] at h1
+            rename_i val
+            obtain ⟨dp', hdp', rfl⟩ := h1
+            refine ⟨L, hL, rfl, hdp', ?_⟩
+            rw [hrng]
+            simp [evalDataRange, evalAtom, decodeLiteralsList, hdec]
+      · exact solveLowers_edge_origin_range hsol P
+          (fun L hL dp' hdp' w hw => ⟨L, hL, rfl, hdp', hw⟩)
+          (fun _ h => by simp at h)
+  exact hall (dp, s, v) he
+
 /-- Any interpretation `i` whose data-property edges on the subjects of `csp`
 agree with `sol` satisfies `csp.Realizes i env`. -/
 theorem solveDataCSP_realizes {csp : DataCSP} {sol : List DataEdge}

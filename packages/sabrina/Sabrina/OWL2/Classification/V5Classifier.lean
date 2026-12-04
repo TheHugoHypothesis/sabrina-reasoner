@@ -568,27 +568,35 @@ private def v5TryABoxRefute (core : CoreTBox p) (ix : CoreTBox.Index) (res : Res
               return some (iri, jInd, pf)
   return none
 
-/-- Try to build a certified base `(st1, crit1, ctx1)` covering critical ABox individuals by
-    stacking a critical-nominal shared local model onto `(res.state, res.critical)`. -/
+/-- Graft an ABox local model onto `(res.state, res.critical)` and certify the whole state. -/
+private def v5CertifyABoxGraft (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (g : LocalGraph) : Option (State × Array Bool × LocalCertCtx) :=
+  let (st1, crit1) := graftStateWithNodeOf res.state res.critical g
+  let ctx1 := buildLocalCertCtx core ix st1 crit1
+  if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1) else none
+
+/-- A certified base `(st1, crit1, ctx1)` covering the critical ABox individuals: a stacked
+    critical-nominal shared local model, else a critical-ABox tableau model
+    (`buildCritABoxModel`). -/
+private def v5CritABoxBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (numWorkers : Nat) : Option (State × Array Bool × LocalCertCtx) :=
+  if res.state.labels.size == res.state.rep.size &&
+     res.state.labelList.size == res.state.rep.size then
+    let ctx0 := buildLocalCertCtx core ix res.state res.critical
+    let sctx0 := buildV5SearchCtx core ix res.state res.critical ctx0
+    let cands := v5MapParallel numWorkers (fun seed =>
+      (buildSharedLocalModel core sctx0 seed true).bind (v5CertifyABoxGraft core ix res)) [0, 1, 2, 3]
+    match cands.findSome? id with
+    | some b => some b
+    | none => (buildCritABoxModel core sctx0).bind (v5CertifyABoxGraft core ix res)
+  else none
+
+/-- Try to build a certified base `(st1, crit1, ctx1)` covering critical ABox individuals
+    (`v5CritABoxBase`), else refute the ABox. -/
 private def v5ResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (abox : ABoxSeeds) (numWorkers : Nat) (namedClasses : List IRI) (sig : Std.HashSet IRI) :
     Option ClassHierarchy :=
-  let aboxBase? : Option (State × Array Bool × LocalCertCtx) :=
-    if res.state.labels.size == res.state.rep.size &&
-       res.state.labelList.size == res.state.rep.size then
-      let ctx0 := buildLocalCertCtx core ix res.state res.critical
-      let sctx0 := buildV5SearchCtx core ix res.state res.critical ctx0
-      let cands := v5MapParallel numWorkers (fun seed =>
-        match buildSharedLocalModel core sctx0 seed true with
-        | some gABox =>
-          let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
-          let ctx1 := buildLocalCertCtx core ix st1 crit1
-          if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1)
-          else none
-        | none => none) [0, 1, 2, 3]
-      cands.findSome? id
-    else none
-  match aboxBase? with
+  match v5CritABoxBase core ix res numWorkers with
   | some (st1, crit1, ctx1) =>
     v5SolveWithBase core ix res st1 crit1 ctx1 numWorkers namedClasses sig
       (v5SharedRaw core ix res st1 crit1 ctx1 numWorkers)
@@ -685,7 +693,7 @@ def classifyV5 (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8) 
 /-- `classifyV5` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyV5_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat) :
     classifyV5 o namedClasses numWorkers = classifyV5 o namedClasses 1 := by
-  unfold classifyV5 v5ResolveCritABox v5SolveWithBase v5SharedRaw v5Finalize v5BuildHierarchy
+  unfold classifyV5 v5ResolveCritABox v5CritABoxBase v5SolveWithBase v5SharedRaw v5Finalize v5BuildHierarchy
   simp only [v5MapParallel_eq, v5Par2_eq]
 
 /-! ### 4. End-to-End Soundness & Completeness (`classifyV5_sound_complete`) -/
@@ -1669,24 +1677,30 @@ private theorem v5ResolveCritABox_spec {o : Ontology} {p : Problem}
         a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
   let res := (runWithABox core namedClasses (aboxSeeds p)).2.1
   unfold v5ResolveCritABox at hres
-  simp only [v5MapParallel_eq] at hres
-  have hcandSpec : ∀ tup,
-      (if res.state.labels.size == res.state.rep.size &&
-          res.state.labelList.size == res.state.rep.size then
-        let ctx0 := buildLocalCertCtx core core.index res.state res.critical
-        let sctx0 := buildV5SearchCtx core core.index res.state res.critical ctx0
-        ([0, 1, 2, 3].map fun seed =>
-          match buildSharedLocalModel core sctx0 seed true with
-          | some gABox =>
-            let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
-            let ctx1 := buildLocalCertCtx core core.index st1 crit1
-            if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
-            else none
-          | none => none).findSome? id
-      else none) = some tup →
+  have hgraft : ∀ g tup, res.state.labelList.size = res.state.rep.size →
+      v5CertifyABoxGraft core core.index res g = some tup →
+      certLocalCertCtx core core.index tup.1 tup.2.1 tup.2.2 = true ∧
+      ∀ v < res.state.rep.size, tup.1.labelList.getD v #[] = res.state.labelList.getD v #[] := by
+    intro g tup hllS hEq
+    unfold v5CertifyABoxGraft at hEq
+    dsimp only at hEq
+    cases hchk : certLocalCertCtx core core.index
+        (graftStateWithNodeOf res.state res.critical g).1
+        (graftStateWithNodeOf res.state res.critical g).2
+        (buildLocalCertCtx core core.index
+          (graftStateWithNodeOf res.state res.critical g).1
+          (graftStateWithNodeOf res.state res.critical g).2) with
+    | false => rw [hchk] at hEq; simp at hEq
+    | true =>
+      rw [hchk] at hEq; simp only [↓reduceIte, Option.some.injEq] at hEq
+      subst hEq
+      exact ⟨hchk, fun v hv => graftStateWithNodeOf_labelList_lt res.state res.critical g hllS hv⟩
+  have hcandSpec : ∀ tup, v5CritABoxBase core core.index res numWorkers = some tup →
       certLocalCertCtx core core.index tup.1 tup.2.1 tup.2.2 = true ∧
       ∀ v < res.state.rep.size, tup.1.labelList.getD v #[] = res.state.labelList.getD v #[] := by
     intro tup hEq
+    unfold v5CritABoxBase at hEq
+    simp only [v5MapParallel_eq] at hEq
     cases hsz : (res.state.labels.size == res.state.rep.size &&
         res.state.labelList.size == res.state.rep.size) with
     | false => rw [hsz] at hEq; simp at hEq
@@ -1694,81 +1708,25 @@ private theorem v5ResolveCritABox_spec {o : Ontology} {p : Problem}
       rw [hsz] at hEq; simp only [↓reduceIte] at hEq
       have hllS : res.state.labelList.size = res.state.rep.size :=
         beq_iff_eq.mp (Bool.and_eq_true_iff.mp hsz).2
-      have hfind := List.exists_of_findSome?_eq_some hEq
-      obtain ⟨elem, hmem, hid⟩ := hfind
-      dsimp only [id] at hid
-      obtain ⟨seed, _, rfl⟩ := List.mem_map.mp hmem
-      cases hbm : buildSharedLocalModel core
-          (buildV5SearchCtx core core.index res.state res.critical
-            (buildLocalCertCtx core core.index res.state res.critical)) seed true with
-      | none => rw [hbm] at hid; cases hid
-      | some gABox =>
-        rw [hbm] at hid; dsimp only at hid
-        cases hchk : certLocalCertCtx core core.index
-            (graftStateWithNodeOf res.state res.critical gABox).1
-            (graftStateWithNodeOf res.state res.critical gABox).2
-            (buildLocalCertCtx core core.index
-              (graftStateWithNodeOf res.state res.critical gABox).1
-              (graftStateWithNodeOf res.state res.critical gABox).2) with
-        | false => rw [hchk] at hid; simp at hid
-        | true =>
-          rw [hchk] at hid; simp only [↓reduceIte, Option.some.injEq] at hid
-          subst hid
-          exact ⟨hchk, fun v hv => graftStateWithNodeOf_labelList_lt res.state res.critical gABox hllS hv⟩
-  cases hab : (if res.state.labels.size == res.state.rep.size &&
-      res.state.labelList.size == res.state.rep.size then
-    let ctx0 := buildLocalCertCtx core core.index res.state res.critical
-    let sctx0 := buildV5SearchCtx core core.index res.state res.critical ctx0
-    ([0, 1, 2, 3].map fun seed =>
-      match buildSharedLocalModel core sctx0 seed true with
-      | some gABox =>
-        let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
-        let ctx1 := buildLocalCertCtx core core.index st1 crit1
-        if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
-        else none
-      | none => none).findSome? id
-  else none) with
+      split at hEq
+      next b hfs =>
+        cases hEq
+        obtain ⟨elem, hmem, hid⟩ := List.exists_of_findSome?_eq_some hfs
+        dsimp only [id] at hid
+        obtain ⟨seed, _, rfl⟩ := List.mem_map.mp hmem
+        obtain ⟨g, _, hg⟩ := Option.bind_eq_some_iff.mp hid
+        exact hgraft g _ hllS hg
+      next =>
+        obtain ⟨g, _, hg⟩ := Option.bind_eq_some_iff.mp hEq
+        exact hgraft g _ hllS hg
+  cases hab : v5CritABoxBase core core.index res numWorkers with
   | some tup =>
     rcases tup with ⟨st1, crit1, ctx1⟩
-    change (match (if res.state.labels.size == res.state.rep.size &&
-        res.state.labelList.size == res.state.rep.size then
-      let ctx0 := buildLocalCertCtx core core.index res.state res.critical
-      let sctx0 := buildV5SearchCtx core core.index res.state res.critical ctx0
-      ([0, 1, 2, 3].map fun seed =>
-        match buildSharedLocalModel core sctx0 seed true with
-        | some gABox =>
-          let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
-          let ctx1 := buildLocalCertCtx core core.index st1 crit1
-          if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
-          else none
-        | none => none).findSome? id
-    else none) with
-    | some (st1, crit1, ctx1) =>
-      v5SolveWithBase core core.index res st1 crit1 ctx1 numWorkers namedClasses (v5BuildSigSet namedClasses)
-        (v5SharedRaw core core.index res st1 crit1 ctx1 numWorkers)
-    | none => _) = some h at hres
     rw [hab] at hres; dsimp only at hres
     obtain ⟨hctx1, hll1⟩ := hcandSpec (st1, crit1, ctx1) hab
     exact v5SolveWithBase_spec core namedClasses numWorkers st1 crit1 ctx1
       hmodels hunsatEq hsubEq hclsCore hcertCore hctx1 hll1 hres
   | none =>
-    change (match (if res.state.labels.size == res.state.rep.size &&
-        res.state.labelList.size == res.state.rep.size then
-      let ctx0 := buildLocalCertCtx core core.index res.state res.critical
-      let sctx0 := buildV5SearchCtx core core.index res.state res.critical ctx0
-      ([0, 1, 2, 3].map fun seed =>
-        match buildSharedLocalModel core sctx0 seed true with
-        | some gABox =>
-          let (st1, crit1) := graftStateWithNodeOf res.state res.critical gABox
-          let ctx1 := buildLocalCertCtx core core.index st1 crit1
-          if certLocalCertCtx core core.index st1 crit1 ctx1 then some (st1, crit1, ctx1)
-          else none
-        | none => none).findSome? id
-    else none) with
-    | some (st1, crit1, ctx1) =>
-      v5SolveWithBase core core.index res st1 crit1 ctx1 numWorkers namedClasses (v5BuildSigSet namedClasses)
-        (v5SharedRaw core core.index res st1 crit1 ctx1 numWorkers)
-    | none => _) = some h at hres
     rw [hab] at hres; dsimp only at hres
     cases href : v5TryABoxRefute core core.index res (aboxSeeds p) with
     | none => rw [href] at hres; cases hres

@@ -370,6 +370,16 @@ def PredMin (c : CoreTBox p) (st : State) (crit : Array Bool) (v n ρ f : Nat) :
     ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {} ∧
     ¬ hasPosNom c st e.target ∧ n ≤ e.count + 1)
 
+/-- A positive data value antecedent `∃dp.{l}` is refuted at a subject whose data-CSP
+    solution has no `dp` edge to the value of `l` (any other antecedent: not refuted here). -/
+def dataSolRefutes (a : Concept) (sol : List DataEdge) : Bool :=
+  match a with
+  | .dataValue dp lit true =>
+    match decodeLiteral lit with
+    | some val => !sol.contains (dp, 0, val)
+    | none => true
+  | _ => false
+
 /-- Local closure specification of a saturated graph `(st, crit)` on its active
     (non-critical, non-clashed) subgraph. -/
 structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop where
@@ -620,8 +630,10 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
     (∃ e ∈ c.tbox.toList, PosSubterm c.table e.1 k) →
     isDataConcept (c.concept k) = true →
     k ∉ st.labels.getD v {} →
-    ∀ d ∈ nodeData c.table st v, ∀ low, dataLower d = some low →
-      dataImplies p low (c.concept k) = some false
+    (∀ d ∈ nodeData c.table st v, ∀ low, dataLower d = some low →
+      dataImplies p low (c.concept k) = some false) ∨
+    dataSolRefutes (c.concept k)
+      ((solveDataCSP (mkSubjectsDataCSP p [(0, nodeData c.table st v)] [])).getD []) = true
   -- 7. TBox antecedent closure on active nodes
   tboxAnteHandled : ∀ v, ActiveNode st crit v → ∀ e ∈ c.tbox.toList,
     isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1 = false ∨
@@ -4943,8 +4955,9 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
           · rename_i pos; cases pos <;> simp at hdLow; obtain rfl := hdLow; exact ⟨_, _, rfl⟩
           · obtain rfl := hdLow; rfl
         obtain ⟨⟨q, rng, cnt⟩, hdlEq, hlowDp⟩ := hlow
-        have himp := hcl.dataAnteClosed _ x.2.active k hklt ⟨etb, hetbMem, hetbPos⟩
-          (by rw [hck]; rfl) hkNot d hdMem (q, rng, cnt) hdlEq
+        have himp := ((hcl.dataAnteClosed _ x.2.active k hklt ⟨etb, hetbMem, hetbPos⟩
+          (by rw [hck]; rfl) hkNot).resolve_right (by rw [hck]; simp [dataSolRefutes]))
+          d hdMem (q, rng, cnt) hdlEq
         rw [hck] at himp
         unfold dataImplies dataSupers at himp
         dsimp only at himp hlowDp
@@ -4964,28 +4977,62 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
             simp only [Bool.and_eq_true, bne_iff_ne] at hcc
             exact hcc
           simp only [holds, unravelInterp, hnt, hnb, ↓reduceIte] at hholds
-          obtain ⟨vVal, _, hvSol⟩ := hholds
+          obtain ⟨vVal, hvLit, hvSol⟩ := hholds
           have hne : nodeData c.table st (objProj x) ≠ [] := by
             intro hempty; simp [nodeDataSol, hempty] at hvSol
           obtain ⟨_, hsol, _⟩ := unravel_data_sol hcl hv₀ hne
-          obtain ⟨L, hLmem, _, hdpSub⟩ := solveDataCSP_edge_origin hsol hvSol
+          obtain ⟨L, hLmem, _, hdpSub, hrngEval⟩ := solveDataCSP_edge_origin_range hsol hvSol
           simp only [mkSubjectsDataCSP, List.mem_flatMap, List.mem_singleton, List.mem_filterMap] at hLmem
           obtain ⟨_, rfl, d, hdMem, hdLow⟩ := hLmem
-          have hlow : ∃ low, dataLower d = some low ∧ low.1 = L.dp := by
-            cases d <;> simp [conceptToLower, dataLower] at hdLow ⊢
-            · obtain rfl := hdLow; rfl
-            · rename_i pos; cases pos <;> simp at hdLow; obtain rfl := hdLow; exact ⟨_, _, rfl⟩
-            · obtain rfl := hdLow; rfl
-          obtain ⟨⟨q, rng, cnt⟩, hdlEq, hlowDp⟩ := hlow
-          have himp := hcl.dataAnteClosed _ x.2.active k hklt ⟨etb, hetbMem, hetbPos⟩
-            (by rw [hck]; rfl) hkNot d hdMem (q, rng, cnt) hdlEq
+          have hlow : ∃ low, dataLower d = some low ∧ low.1 = L.dp ∧ low.2.1 = L.range := by
+            cases d <;> simp [conceptToLower, dataLower] at hdLow ⊢ <;>
+              first
+              | (obtain rfl := hdLow; simp)
+              | (rename_i pos; cases pos <;> simp at hdLow ⊢; obtain rfl := hdLow; simp)
+          obtain ⟨⟨q, rng, cnt⟩, hdlEq, hlowDp, hlowRng⟩ := hlow
+          rcases hcl.dataAnteClosed _ x.2.active k hklt ⟨etb, hetbMem, hetbPos⟩
+            (by rw [hck]; rfl) hkNot with hallLow | hsr
+          rotate_left
+          · rw [hck] at hsr
+            have hneB : (nodeData c.table st (objProj x)).isEmpty = false := by
+              cases h : nodeData c.table st (objProj x) with
+              | nil => exact absurd h hne
+              | cons _ _ => rfl
+            have hsolEq : nodeDataSol c st (objProj x) =
+                (solveDataCSP (mkSubjectsDataCSP p [(0, nodeData c.table st (objProj x))] [])).getD [] := by
+              simp only [nodeDataSol, hneB]; rfl
+            rw [hsolEq] at hvSol
+            have hdec : decodeLiteral lit = some vVal := by
+              first | exact hvLit | exact hvLit.symm
+            simp only [dataSolRefutes, hdec, Bool.not_eq_true'] at hsr
+            exact Bool.false_ne_true (hsr.symm.trans (List.contains_iff_mem.mpr hvSol))
+          have himp := hallLow d hdMem (q, rng, cnt) hdlEq
           rw [hck] at himp
           unfold dataImplies dataSupers at himp
-          dsimp only at himp hlowDp
+          dsimp only at himp hlowDp hlowRng
           rw [hlowDp] at himp
+          rw [← hlowRng] at hrngEval
           have hcon : (subDataStar p.subData L.dp).contains dp = true := List.contains_iff_mem.mpr hdpSub
           simp only [hcon, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at himp
-          split at himp <;> cases himp
+          split at himp
+          · cases himp
+          · split at himp
+            · rename_i l'
+              split at himp
+              · rename_i v' v hv' hv
+                split at himp
+                · cases himp
+                · rename_i hne'
+                  apply hne'
+                  have h1 : vVal = v' := by
+                    simpa [evalDataRange, evalAtom, decodeLiteralsList, hv'] using hrngEval.symm
+                  have h2 : vVal = v := by
+                    have := hvLit
+                    simp only [hv, Option.some.injEq] at this
+                    exact this.symm
+                  rw [← h1, h2]
+              · cases himp
+            · cases himp
       | dataMin n dp dr =>
         cases n with
         | zero => simp at hunsupK
@@ -5016,8 +5063,9 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
               · rename_i pos; cases pos <;> simp at hdLow; obtain rfl := hdLow; exact ⟨_, _, rfl⟩
               · obtain rfl := hdLow; rfl
             obtain ⟨⟨q, rng, cnt⟩, hdlEq, hlowDp⟩ := hlow
-            have himp := hcl.dataAnteClosed _ x.2.active k hklt ⟨etb, hetbMem, hetbPos⟩
-              (by rw [hck]; rfl) hkNot d hdMem (q, rng, cnt) hdlEq
+            have himp := ((hcl.dataAnteClosed _ x.2.active k hklt ⟨etb, hetbMem, hetbPos⟩
+              (by rw [hck]; rfl) hkNot).resolve_right (by rw [hck]; simp [dataSolRefutes]))
+              d hdMem (q, rng, cnt) hdlEq
             rw [hck] at himp
             unfold dataImplies dataSupers at himp
             dsimp only at himp hlowDp
@@ -7683,9 +7731,12 @@ private def certData (c : CoreTBox p) (st : State) (crit : Array Bool)
       else
         let csp := mkSubjectsDataCSP p [(0, ds)] []
         let lab := st.labels.getD v {}
-        csp.isSROIQD && (solveDataCSP csp).isSome &&
+        let solO := solveDataCSP csp
+        let sol := solO.getD []
+        csp.isSROIQD && solO.isSome &&
         dataAnte.all fun k =>
-          lab.contains k || ds.all fun d =>
+          lab.contains k || dataSolRefutes (c.concept k) sol ||
+          ds.all fun d =>
             match dataLower d with
             | none => true
             | some low => dataImplies p low (c.concept k) == some false
@@ -7699,8 +7750,10 @@ private theorem certData_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
     (∀ v, ActiveNode st crit v → ∀ k, k < c.table.concepts.size →
       (∃ e ∈ c.tbox.toList, PosSubterm c.table e.1 k) →
       isDataConcept (c.concept k) = true → k ∉ st.labels.getD v {} →
-      ∀ d ∈ nodeData c.table st v, ∀ low, dataLower d = some low →
-        dataImplies p low (c.concept k) = some false) := by
+      (∀ d ∈ nodeData c.table st v, ∀ low, dataLower d = some low →
+        dataImplies p low (c.concept k) = some false) ∨
+      dataSolRefutes (c.concept k)
+        ((solveDataCSP (mkSubjectsDataCSP p [(0, nodeData c.table st v)] [])).getD []) = true) := by
   unfold certData at h
   dsimp only at h
   obtain ⟨hdaOk, hnodes⟩ := Bool.and_eq_true_iff.mp h
@@ -7714,8 +7767,9 @@ private theorem certData_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
     rw [hact, Bool.not_true, ite_eq_right (by decide), hneB, ite_eq_right (by decide)] at h1
     exact Bool.and_eq_true_iff.mp h1
   refine ⟨fun v hv hne => Bool.and_eq_true_iff.mp (hvOk v hv hne).1,
-    fun v hv k hklt hpt hdata hkNot d hd low hlow => ?_⟩
-  have hne : nodeData c.table st v ≠ [] := fun hnil => by rw [hnil] at hd; simp at hd
+    fun v hv k hklt hpt hdata hkNot => ?_⟩
+  by_cases hne : nodeData c.table st v = []
+  · exact .inl fun d hd => by rw [hne] at hd; simp at hd
   have hkPos : k ∈ posSet := mem_posSet_of_tbox_posSubterm c hpos hpt
   have hkIn := mem_of_contains_array (by
     have h1 := allHashSet_sound hdaOk k hkPos
@@ -7727,9 +7781,12 @@ private theorem certData_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
     | false => rfl
     | true => exact absurd (Std.HashSet.contains_iff_mem.mp hc) hkNot
   rw [hnotB, Bool.false_or] at h2
-  have h3 := List.all_eq_true.mp h2 d hd
-  rw [hlow] at h3; dsimp only at h3
-  exact beq_iff_eq.mp h3
+  rcases Bool.or_eq_true_iff.mp h2 with hsr | hall
+  · exact .inr hsr
+  · refine .inl fun d hd low hlow => ?_
+    have h3 := List.all_eq_true.mp hall d hd
+    rw [hlow] at h3; dsimp only at h3
+    exact beq_iff_eq.mp h3
 
 /-- Untrusted backward-BFS witness for verifying `AutoExistClosed` over chain-affected
     antecedent existentials using exact nominal-collapsed graph steps. -/

@@ -56,6 +56,7 @@ structure V5SearchCtx where
   sameIndByNom : Std.HashMap Nat (Array (Nat × Nat))     -- ja ↦ #[(jb, idx)]
   diffIndByNom : Std.HashMap Nat (Array (Nat × Nat))     -- ja ↦ #[(jb, idx)]
   objAssByNom : Std.HashMap Nat (Array (Nat × Nat × Nat)) -- ja ↦ #[(r, jb, idx)]
+  objAssByTgt : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {} -- jb ↦ #[(r, ja, idx)]
   negObjByRole : Std.HashMap Nat (Array (Nat × Nat × Nat)) -- r ↦ #[(ja, jb, idx)]
   dataAssByNom : Std.HashMap Nat (Array (Nat × Nat × Bool)) -- ja ↦ #[(jd, idx, isNeg)]
   satActive : Array Bool                                 -- isActiveB st crit v
@@ -73,11 +74,21 @@ structure V5SearchCtx where
   isUnsupArr : Array Bool := #[]
   /-- Precomputed `true` iff concept ID `j` is `.all ρ' _` with `ctx.affSet.contains ρ'`. -/
   isAffAllArr : Array Bool := #[]
+  -- `j` drives chain propagation: an affected `.all`, or a filler with accepting states.
+  chainRel : Array Bool := #[]
+  -- `j` is a search obligation: `.disj`, `.max`, `.some` or `.min`.
+  isObl : Array Bool := #[]
   /-- For each saturation node `v < origNodeCount`, the labels `k ∈ L(v)` whose own node's label
       `L(origNodeOf[k])` is not contained in `L(v)`. Transferring `L(v)` into a local node already
       transfers `L(origNodeOf[k])` for every other `k ∈ L(v)`, so those need no transfer of their
       own (search only; answers are checked independently). -/
   satTransferOpen : Array (Std.HashSet Nat) := #[]
+  /-- Critical-ABox search only (`buildCritABoxModel`): critical nominal saturation node `r` ↦ its
+      local root. A local node reaching such a nominal is synchronised with the root instead of
+      clashing; the resulting graph is certified as a whole by the caller. -/
+  critNomRoot : Std.HashMap Nat Nat := {}
+  /-- Critical-ABox search only: saturation nodes the graft will deactivate (no `.satNode` edges). -/
+  graftBan : Std.HashSet Nat := {}
 
 private def mapPushArr {α β : Type} [BEq α] [Hashable α]
     (m : Std.HashMap α (Array β)) (k : α) (v : β) : Std.HashMap α (Array β) :=
@@ -174,6 +185,10 @@ def buildV5SearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
   for idx in [0:c.objAssertions.size] do
     let (r, ja, jb) := c.objAssertions[idx]!
     objAssByNom := mapPushArr objAssByNom ja (r, jb, idx)
+  let mut objAssByTgt : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
+  for idx in [0:c.objAssertions.size] do
+    let (r, ja, jb) := c.objAssertions[idx]!
+    objAssByTgt := mapPushArr objAssByTgt jb (r, ja, idx)
   let mut negObjByRole : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
   for idx in [0:c.negObjAssertions.size] do
     let (r, ja, jb) := c.negObjAssertions[idx]!
@@ -213,6 +228,12 @@ def buildV5SearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       | .all ρ' _ => ctx.affSet.contains ρ'
       | _ => false
     isAffAllArr := isAffAllArr.push isAff
+  let isObl : Array Bool := (Array.range csz).map fun k =>
+    match t.nodes.getD k .top with
+    | .disj .. | .max .. | .some .. | .min .. => true
+    | _ => false
+  let chainRel : Array Bool := (Array.range csz).map fun k =>
+    isAffAllArr.getD k false || !(ctx.accStatesForFiller.getD k #[]).isEmpty
   let rec collectLeavesAux (fuel k : Nat) : Array Nat :=
     match fuel with
     | 0 => #[k]
@@ -235,11 +256,11 @@ def buildV5SearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
     tboxByLhs, conjByR, disjByArgDir,
     irrefByRole, asymByRole, disjByRole, refArr,
     classAssByNom, sameIndByNom, diffIndByNom,
-    objAssByNom, negObjByRole, dataAssByNom,
+    objAssByNom, objAssByTgt, negObjByRole, dataAssByNom,
     satActive, satBackAlls,
     hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false,
     tboxByRhs, unsupEntries,
-    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr,
+    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, isObl,
     satTransferOpen := buildSatTransferOpen st (origNodeOf?.getD st.nodeOf)
       (origNodeCount?.getD st.rep.size)
   }
@@ -277,6 +298,10 @@ private structure SatState where
   -- Mapping from sorted seed key to local node index for DAG/cycle reuse
   seedToNode : Std.HashMap (Array Nat) Nat
   clashed : Bool
+  -- `(u, j)` for every chain-relevant label `j ∈ labelList[u]` (`V5SearchCtx.chainRel`)
+  chainLabs : Array (Nat × Nat) := #[]
+  -- `oblList[u]`: the obligation labels of `labelList[u]` (`V5SearchCtx.isObl`), in order
+  oblList : Array (Array Nat) := #[]
 
 private instance : Inhabited LocalEdge :=
   ⟨{ role := 0, filler := 0, target := .localNode 0 }⟩
@@ -320,7 +345,9 @@ private def SatState.addLabel (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatStat
             labels := s.labels.modify u (·.insert j)
             labelList := s.labelList.modify u (·.push j)
             hasNom := if isNom then s.hasNom.set! u true else s.hasNom
-            labelQueue := s.labelQueue.push (u, j) }
+            labelQueue := s.labelQueue.push (u, j)
+            chainLabs := if sctx.chainRel.getD j false then s.chainLabs.push (u, j) else s.chainLabs
+            oblList := if sctx.isObl.getD j false then s.oblList.modify u (·.push j) else s.oblList }
           s
 
 private def SatState.addLoop (sctx : V5SearchCtx) (s : SatState) (u ρ : Nat) : SatState := Id.run do
@@ -354,6 +381,7 @@ private def SatState.allocNode (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatSta
     rep := s.rep.push repId
     labels := s.labels.push {}
     labelList := s.labelList.push #[]
+    oblList := s.oblList.push #[]
     out := s.out.push #[]
     inn := s.inn.push #[]
     loops := s.loops.push {}
@@ -372,7 +400,7 @@ private def SatState.allocNode (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatSta
 private def checkSatGraft (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
     (u role filler count v : Nat) : Option (Array Nat) := Id.run do
   if sctx.ctx.hasNonSimpleChar then return none
-  if !sctx.satActive.getD v false then return none
+  if !sctx.satActive.getD v false || sctx.graftBan.contains v then return none
   let vLab := sctx.st.labels.getD v {}
   if !vLab.contains filler then return none
   let vHasNom := sctx.ctx.stHasNom.getD v false
@@ -606,7 +634,10 @@ private def tryInlineSubGraph (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatStat
       loops := st.loops.push (subG.loops.getD i {})
       transferred := st.transferred.push (subG.labels.getD i {})
       nextGroup := st.nextGroup.push maxGrp
-      hasNom := st.hasNom.push (hasPosNomArr c (subG.labelList.getD i #[])) }
+      hasNom := st.hasNom.push (hasPosNomArr c (subG.labelList.getD i #[]))
+      chainLabs := (subG.labelList.getD i #[]).foldl (init := st.chainLabs) fun acc j =>
+        if sctx.chainRel.getD j false then acc.push (base + i, j) else acc
+      oblList := st.oblList.push ((subG.labelList.getD i #[]).filter fun j => sctx.isObl.getD j false) }
   -- Populate internal `inn` for inlined nodes
   for i in [0:k] do
     for e in st.out[base + i]! do
@@ -688,10 +719,13 @@ private def SatState.materializeSatTarget (c : CoreTBox p) (sctx : V5SearchCtx) 
 private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0 : SatState) : SatState := Id.run do
   let t := c.table
   let mut st := s0
+  -- Nodes that received a data label in this pass: only their DataCSP can have changed.
+  let mut dataDirty : Std.HashSet Nat := {}
   while !st.clashed && st.qHead < st.labelQueue.size do
     let (u, j) := st.labelQueue[st.qHead]!
     st := { st with qHead := st.qHead + 1 }
     if u ≥ st.rep.size then continue
+    if sctx.isDataId.getD j false then dataDirty := dataDirty.insert u
     -- 1. Saturation label transfer (ONLY from original saturation `origNodeOf` so grafted
     --    shared-model nodes with arbitrary disjunction choices never pollute `u`'s label!)
     if !(st.transferred[u]!).contains j then
@@ -777,7 +811,7 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0
               return { st with clashed := true }
       match sctx.st.nodeOf[j]? with
       | some r =>
-        if !sctx.satActive.getD r false then
+        if !sctx.satActive.getD r false && !sctx.critNomRoot.contains r then
           return { st with clashed := true }
         for (jb, _) in sctx.diffIndByNom.getD j #[] do
           if (st.labels[u]!).contains jb then
@@ -874,8 +908,9 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0
               st := st.addLabel c sctx u k
               if st.clashed then return st
   if st.clashed then return st
-  -- 7. Data CSP check on nodes carrying data concepts
-  for u in [0:st.rep.size] do
+  -- 7. Data CSP check on nodes whose data concepts changed in this pass
+  for u in dataDirty do
+    if u ≥ st.rep.size then continue
     let mut ds : List Concept := []
     for j in st.labelList[u]! do
       if sctx.isDataId.getD j false then
@@ -905,8 +940,8 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0
           (vm.alter pg (fun o => some ((o.getD {}).insert (u', q'))),
            qm.alter pg (fun o => some ((o.getD #[]).push (u', q'))),
            tp')
-      for u in [0:m] do
-        for j in st.labelList[u]! do
+      for (u, j) in st.chainLabs do
+        if u < m then
           if let .all ρ' g' := t.nodes.getD j .top then
             if sctx.ctx.affSet.contains ρ' then
               let q0 := auto.init.getD ρ' 0
@@ -926,6 +961,7 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0
                 for a in st.loops[u]! do
                   if let some q' := step0[a]? then
                     (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
+      for u in [0:m] do
         for e in st.out[u]! do
           if let .satNode v := e.target then
             let a := sctx.ix.inverse.getD e.role e.role
@@ -974,12 +1010,13 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0
       if hasAnyEdgeOrLoop then
         let mut locWit : Std.HashMap (Nat × Nat) (Std.HashSet Nat) := {}
         let mut witQ : Array (Nat × Nat × Nat) := #[]
-        for u in [0:m] do
-          for f in st.labelList[u]! do
+        for (u, f) in st.chainLabs do
+          if u < m then
             for q in sctx.ctx.accStatesForFiller.getD f #[] do
               if !(locWit.getD (u, q) {}).contains f then
                 locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
                 witQ := witQ.push (u, q, f)
+        for u in [0:m] do
           for e in st.out[u]! do
             if let .satNode v := e.target then
               let cv := sctx.ctx.stCanonArr.getD v v
@@ -1395,7 +1432,7 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
   -- Priority 1: Open disjunctions on any local node
   for u in [0:m] do
     let lab := s.labels[u]!
-    for j in s.labelList[u]! do
+    for j in s.oblList[u]! do
       if let .disj l r := t.nodes.getD j .top then
         if !labeledAlternative t lab t.nodes.size l && !labeledAlternative t lab t.nodes.size r then
           -- Choose order: if `l` is a positive nominal already reached by an incoming parent
@@ -1439,7 +1476,7 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
     let lab := s.labels[u]!
     let lo := s.loops[u]!
     let edges := s.out[u]!
-    for j in s.labelList[u]! do
+    for j in s.oblList[u]! do
       if let .max cnt sRole d := t.nodes.getD j .top then
         -- 2a. Loop qualifier choice
         if lo.contains sRole then
@@ -1624,7 +1661,7 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
     let lab := s.labels[u]!
     let lo := s.loops[u]!
     let edges := s.out[u]!
-    for j in s.labelList[u]! do
+    for j in s.oblList[u]! do
       let need? : Option (Nat × Nat × Nat) := match t.nodes.getD j .top with
         | .some ρ f =>
           let sat := (lo.contains ρ && lab.contains f) ||
@@ -1768,6 +1805,16 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
                   let (rR, remR) := searchSatAux c sctx cache allowGraft rem sR repairFuel
                   rem := remR
                   if let .sat g := rR then return (.sat g, rem)
+        -- Strategy N (critical-ABox search): a nominal filler whose saturation node is critical
+        -- points to that nominal's local root.
+        if cnt ≤ 1 && !sctx.critNomRoot.isEmpty then
+          if let .atom (.nom _ true) := t.nodes.getD f .top then
+            if let some r := sctx.st.nodeOf[f]? then
+              if let some uR := sctx.critNomRoot[r]? then
+                if uR < m then
+                  let sN := (s.addEdge c sctx u ρ f 1 (.localNode uR)).propagate c sctx
+                  if !sN.clashed then
+                    return searchSatAux c sctx cache allowGraft rem sN repairFuel
         if allowGraft then
           -- Strategy A: Canonical `.satNode v` graft via `st.nodeOf[f]`
           if let some v := sctx.st.nodeOf[f]? then
@@ -1881,6 +1928,9 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
             | .incomplete => allClashed := false
           return (if allClashed then .clashed else .incomplete, rem)
 
+  -- Critical-ABox search: the caller grafts the raw graph and certifies the whole state.
+  if !sctx.critNomRoot.isEmpty then
+    return (.sat s.toLocalGraph, rem)
   -- All obligations satisfied: certify with `checkLocalModel` (attaching any needed `nomOverrides`)!
   let g := s.toLocalGraphWithOverrides c sctx
   if checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx g then
@@ -1942,6 +1992,87 @@ def searchSatV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
     searchSatV5 c { sctx with maxLocalNodes := sctx.maxLocalNodes * 2 } premises cache (budget * 4) levels'
   | res, _ => res
 
+/-- Critical-ABox model search. Roots `R`: every critical, non-clashed saturation node of a
+    positive nominal, plus every active nominal node the model must change. `D`: the backward
+    closure of `R` over active predecessors and nominal users; nominal nodes in `D` join `R`. Each
+    root becomes a local node initialised with its saturation label, `searchSatAux` completes the
+    graph without grafting onto `D`, and active nominal nodes whose local copies gained labels join
+    `R` for the next round. The result overrides `R` and deactivates `D \ R`. Untrusted: the caller
+    grafts it with `graftStateWithNodeOf` and certifies it with `certLocalCertCtx`. -/
+def buildCritABoxModel (c : CoreTBox p) (sctx0 : V5SearchCtx) (budget : Nat := 200000)
+    (levels : Nat := 2) : Option LocalGraph := Id.run do
+  let t := c.table
+  let n := sctx0.st.rep.size
+  let isNomNode (r : Nat) : Bool :=
+    match t.nodes.getD (sctx0.st.rep.getD r 0) .top with
+    | .atom (.nom _ true) => sctx0.st.nodeOf[sctx0.st.rep.getD r 0]? == some r
+    | _ => false
+  let mut roots : Array Nat := #[]
+  let mut inR : Std.HashSet Nat := {}
+  for r in [0:n] do
+    if sctx0.crit.getD r false && !sctx0.st.clashed.getD r false && isNomNode r then
+      roots := roots.push r; inR := inR.insert r
+  if roots.isEmpty then return none
+  let mut maxNodes := roots.size + 4096
+  let mut bud := budget
+  let mut lvl := 0
+  while true do
+    -- `D`: backward closure of the active roots; nominal nodes reached become roots.
+    let mut ban : Std.HashSet Nat := {}
+    let mut q : Array Nat := #[]
+    for r in roots do
+      if sctx0.satActive.getD r false then ban := ban.insert r; q := q.push r
+    let mut h := 0
+    while h < q.size do
+      let cur := q[h]!
+      h := h + 1
+      let users := sctx0.ctx.stNomUsers.getD cur #[]
+      let preds := (sctx0.st.inn.getD cur #[]).map (·.2)
+      for v in users ++ preds do
+        if v != cur && sctx0.satActive.getD v false && !ban.contains v then
+          ban := ban.insert v; q := q.push v
+          if isNomNode v && !inR.contains v then
+            roots := roots.push v; inR := inR.insert v
+    let mut critNomRoot : Std.HashMap Nat Nat := {}
+    for i in [0:roots.size] do
+      critNomRoot := critNomRoot.insert roots[i]! i
+    let sctx := { sctx0 with critNomRoot, graftBan := ban, maxLocalNodes := max maxNodes (roots.size + 4096) }
+    let mut s := SatState.empty
+    for r in roots do
+      let (u, s1) := s.allocNode c sctx (sctx.st.rep.getD r 0)
+      s := s1
+      for k in sctx.st.labelList.getD r #[] do
+        s := s.addLabel c sctx u k
+      for ρ in sctx.st.loops.getD r {} do
+        s := s.addLoop sctx u ρ
+    if s.clashed then return none
+    match (searchSatAux c sctx {} true bud s 2).1 with
+    | .clashed => return none
+    | .incomplete =>
+      if lvl ≥ levels then return none
+      lvl := lvl + 1
+      maxNodes := maxNodes * 2
+      bud := bud * 4
+    | .sat g =>
+      -- Active nominal nodes whose local copies carry extra labels must be overridden too.
+      let mut grown := false
+      for u in [0:g.rep.size] do
+        let lab := g.labels.getD u {}
+        for j in g.labelList.getD u #[] do
+          if let .atom (.nom _ true) := t.nodes.getD j .top then
+            if let some r := sctx0.st.nodeOf[j]? then
+              if !inR.contains r && sctx0.satActive.getD r false &&
+                  lab.toArray.any (fun k => !(sctx0.st.labels.getD r {}).contains k) then
+                roots := roots.push r; inR := inR.insert r; grown := true
+      if !grown then
+        let mut nomOverrides : Array (Nat × Nat) := #[]
+        for i in [0:roots.size] do
+          if sctx0.satActive.getD roots[i]! false then
+            nomOverrides := nomOverrides.push (roots[i]!, i)
+        let nomDeact := ban.toArray.filter fun v => !inR.contains v
+        return some { g with nomOverrides, nomDeact }
+  return none
+
 /-! ### 4. Proof-Producing UNSAT Tableau (`proveUnsatV5`) -/
 
 /-- Linear proof step logged during deterministic propagation in `proveUnsatV5`. -/
@@ -1964,6 +2095,7 @@ private inductive PStep where
   | nomMerge (u w j : Nat)
   | aboxClass (u idx : Nat)
   | aboxObj (u w idx : Nat)
+  | introNom (a : Individual) (j : Nat)
   | aboxSame (u idx : Nat)
   | aboxData (u idx : Nat) (isNeg : Bool)
   | dataImpliesStep (u j k : Nat)
@@ -1989,6 +2121,7 @@ private def wrapPSteps (steps : Array PStep) (leaf : IntRefute) : IntRefute :=
     | .nomMerge u w j => .nomMerge u w j acc
     | .aboxClass u idx => .aboxClass u idx acc
     | .aboxObj u w idx => .aboxObj u w idx acc
+    | .introNom a j => .introNom a j acc
     | .aboxSame u idx => .aboxSame u idx acc
     | .aboxData u idx isNeg => .aboxData u idx isNeg acc
     | .dataImpliesStep u j k => .dataImpliesStep u j k acc
@@ -2277,6 +2410,43 @@ private partial def PState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (ps0 
           if ps.clash.isSome then return (ps, steps)
       | none =>
         ps := { ps with nomNodes := ps.nomNodes.insert j u }
+      -- ABox object assertions on `j`, in both directions: the partner individual's node is
+      -- reused, or introduced (`introNom`), and the asserted edge added (`aboxObj`).
+      let uc := (ps.nomNodes[j]?).getD u
+      if ps.branch.hasLabel uc j then
+        let outs := (sctx.objAssByNom.getD j #[]).map fun (r, jb, idx) => (r, jb, idx, true)
+        let ins := (sctx.objAssByTgt.getD j #[]).map fun (r, ja, idx) => (r, ja, idx, false)
+        for (r, jo, idx, fwd) in outs ++ ins do
+          if ps.clash.isSome then return (ps, steps)
+          let w? : Option Nat := match ps.nomNodes[jo]? with
+            | some w => if ps.branch.hasLabel w jo then some w else none
+            | none => none
+          let w ← match w? with
+            | some w => pure w
+            | none =>
+              match c.concept jo with
+              | .nom a true =>
+                let w := ps.branch.nextNode
+                let b' : RBranch := { ps.branch with
+                  labels := ps.branch.labels.alter w fun o => some ((o.getD {}).insert jo)
+                  nextNode := w + 1 }
+                steps := steps.push (.introNom a jo)
+                ps := { ps with
+                  branch := b'
+                  activeNodes := ps.activeNodes.push w
+                  labelLists := ps.labelLists.insert w #[jo]
+                  labelQueue := ps.labelQueue.push (w, jo)
+                  nomNodes := ps.nomNodes.insert jo w }
+                pure w
+              | _ => pure uc
+          if w == uc && !(match c.concept jo with | .nom _ true => ps.branch.hasLabel uc jo | _ => false) then
+            continue
+          let (x, y) := if fwd then (uc, w) else (w, uc)
+          if !ps.branch.edges.contains (r, x, y) then
+            steps := steps.push (if fwd then .aboxObj uc w idx else .aboxObj w uc idx)
+            let (ps1, steps1) := addEdgeClosed ps steps r x y
+            ps := ps1; steps := steps1
+            if ps.clash.isSome then return (ps, steps)
     | _ => pure ()
 
     -- 3. TBox told / conjIntro / disjIntro

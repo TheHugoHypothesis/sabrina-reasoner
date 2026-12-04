@@ -256,7 +256,7 @@ def run (args : List String) : IO UInt32 := do
       | none, some outP => Sabrina.OWL2.Materialize.OutputFormat.fromPath outP
       | none, none => Sabrina.OWL2.Materialize.OutputFormat.fromPath inPath
     let (code, metaJson, rendered?) :=
-      OFNQuery.runMaterializeDocument inPath docText cfg.extraLib cfg.strictOwl2DL fmt cfg.matOpts
+      OFNQuery.runMaterializeDocument inPath docText cfg.extraLib cfg.strictOwl2DL fmt cfg.matOpts cfg.workers
     match rendered?, cfg.outputPath with
     | some txt, some outP =>
       try

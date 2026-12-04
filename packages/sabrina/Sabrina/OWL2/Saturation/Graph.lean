@@ -741,8 +741,11 @@ def dataAntecedents (c : CoreTBox p) (_ix : CoreTBox.Index) : Array Nat :=
   let fuel := roots.length + 2 * t.nodes.size + 1
   (collectDataAntecedents t fuel roots {} {}).toArray
 
-/-- Whether lower bound `low` on property `q` implies antecedent `a`, refutes nothing, or
-    leaves it undecided (`none`). Only the same range, or `rdfs:Literal`, is implied. -/
+/-- Whether lower bound `low` on property `q` implies antecedent `a` (`some true`), cannot be
+    the reason it holds (`some false`), or leaves it undecided (`none`). Only the same range, or
+    `rdfs:Literal`, is implied. A value `{l}` is refuted when the bound's property is unrelated,
+    or when the bound is a single literal `{l'}` denoting a different value: every data edge the
+    bound contributes carries a value of its own range. -/
 def dataImplies (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Option Bool :=
   let (q, range, count) := low
   match a with
@@ -753,7 +756,13 @@ def dataImplies (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Op
     else none
   | .dataValue dp l true =>
     if !(dataSupers p q).contains dp then some false
-    else if decide (count ≥ 1) && range == .oneOf [l] then some true else none
+    else if decide (count ≥ 1) && range == .oneOf [l] then some true
+    else match range with
+      | .oneOf [l'] =>
+        match Datatypes.decodeLiteral l', Datatypes.decodeLiteral l with
+        | some v', some v => if v' = v then none else some false
+        | _, _ => none
+      | _ => none
   | _ => none
 
 /-- Data antecedents with negative polarity (or zero min) hold at nodes without data, so the

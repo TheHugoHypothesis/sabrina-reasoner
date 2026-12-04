@@ -2164,9 +2164,11 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
         if ds.isEmpty then true
         else
           let csp := mkSubjectsDataCSP p [(0, ds)] []
-          csp.isSROIQD && (solveDataCSP csp).isSome &&
+          let solO := solveDataCSP csp
+          let sol := solO.getD []
+          csp.isSROIQD && solO.isSome &&
           ctx.dataAnte.all fun k =>
-            lab.contains k ||
+            lab.contains k || dataSolRefutes (c.concept k) sol ||
             ds.all fun d => match dataLower d with
               | none => true
               | some low => dataImplies p low (c.concept k) == some false
@@ -5448,21 +5450,23 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         simp only [Bool.and_eq_true] at hdt
         exact ⟨hdt.1.1, hdt.1.2⟩
     dataAnteClosed := by
-      intro v hv k hklt hpt hdt hkNot d hd low hlow
+      intro v hv k hklt hpt hdt hkNot
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
       · rw [hlab_lt v hvlt] at hkNot
-        rw [nodeData_graft_lt c.table hcl.labelListSize hvlt] at hd
-        exact hcl.dataAnteClosed v hvSt k hklt hpt hdt hkNot d hd low hlow
+        rw [nodeData_graft_lt c.table hcl.labelListSize hvlt]
+        exact hcl.dataAnteClosed v hvSt k hklt hpt hdt hkNot
       · obtain ⟨u, hu, rfl⟩ : ∃ u < m, v = n + u := ⟨v - n, by omega, by omega⟩
         rw [hlab_ge u hu] at hkNot
-        rw [nodeData_graft_ge c.table hcl.labelListSize hgllS hu] at hd
+        rw [nodeData_graft_ge c.table hcl.labelListSize hgllS hu]
+        by_cases hne0 : localNodeData c.table g u = []
+        · exact .inl fun d hd => by rw [hne0] at hd; cases hd
         have hkPos := mem_posSet_of_tbox_posSubterm c hposOk hpt
         have hpm := (Bool.and_eq_true_iff.mp (allHashSet_sound hposMapsOk k hkPos)).2
         rw [decide_eq_true hklt, hdt, Bool.and_true, Bool.not_true, Bool.false_or] at hpm
         have hdtU := (hnodeU u hu).1.2
         have hneB : (localNodeData c.table g u).isEmpty = false := by
           cases h : localNodeData c.table g u with
-          | nil => rw [h] at hd; cases hd
+          | nil => exact absurd h hne0
           | cons _ _ => rfl
         rw [hneB, ite_eq_right (by decide)] at hdtU
         have ha1 := array_all_sound (Bool.and_eq_true_iff.mp hdtU).2 k (mem_of_contains_array hpm)
@@ -5471,9 +5475,12 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           | false => rfl
           | true => exact absurd (Std.HashSet.contains_iff_mem.mp hc) hkNot
         rw [hnotC, Bool.false_or] at ha1
-        have ha2 := List.all_eq_true.mp ha1 d hd
-        rw [hlow] at ha2
-        exact beq_iff_eq.mp ha2
+        rcases Bool.or_eq_true_iff.mp ha1 with hsr | hall
+        · exact .inr hsr
+        · refine .inl fun d hd low hlow => ?_
+          have ha2 := List.all_eq_true.mp hall d hd
+          rw [hlow] at ha2
+          exact beq_iff_eq.mp ha2
     tboxAnteHandled := by
       intro v hv e he
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩

@@ -915,7 +915,11 @@ theorem dataImplies_sound {dm : DatatypeMap} (i : Interpretation dm) (hm : p.Mod
           obtain ⟨l', hl', rfl⟩ := hd
           rw [List.mem_singleton.mp hl'] at hy
           exact subDataStar_sound i hm hsup x _ hy
-      · cases himp
+      · split at himp
+        · split at himp
+          · split at himp <;> cases himp
+          · cases himp
+        · cases himp
     · cases himp
   · rename_i n dp d
     split at himp

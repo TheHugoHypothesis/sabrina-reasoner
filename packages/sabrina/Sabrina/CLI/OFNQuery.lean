@@ -11,6 +11,7 @@ import Sabrina.OWL2.Saturation.EL
 import Sabrina.OWL2.Classification.Hierarchy
 import Sabrina.OWL2.Classification.Pipeline.Runtime
 import Sabrina.OWL2.ABox.Materialize
+import Sabrina.OWL2.ABox.V5Materialize
 import Sabrina.OWL2.Classification.Justification
 import Sabrina.OWL2.Rules.SWRLReduction
 import Sabrina.OWL2.Rules.SWRLBoundedAdmission
@@ -922,7 +923,8 @@ def runRealize (j : Json) (cliStrict : Bool := false)
     inferred ontology in `.ofn`, `.ttl`, or `.owl` (RDF/XML). -/
 def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     (strict : Bool) (fmt : Materialize.OutputFormat)
-    (opts : Materialize.MaterializeOptions := {}) : UInt32 × Json × Option String := Id.run do
+    (opts : Materialize.MaterializeOptions := {}) (numWorkers : Nat := 8) :
+    UInt32 × Json × Option String := Id.run do
   let scope := Json.mkObj [("semantics", toJson "owl2-materialize-v1"), ("id", toJson id)]
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true with
     | .ok r => pure r
@@ -943,7 +945,15 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   let (ont, _, guardCls?) ← match lowerClosureSWRL closure with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
-  match Materialize.materializeOntologyRuntime ont closure.declarations opts (auxiliaryClass? := guardCls?) with
+  -- Without SWRL rules, the certified V5 materializer (`V5Materialize`, proved sound and
+  -- complete) answers first; anything outside its fragment falls back to the runtime engine.
+  let v5Res? := if guardCls?.isNone then
+      (V5Materialize.v5MaterializeWith ont closure.declarations opts numWorkers).map (·.2)
+    else none
+  let res? := match v5Res? with
+    | some r => some r
+    | none => Materialize.materializeOntologyRuntime ont closure.declarations opts (auxiliaryClass? := guardCls?)
+  match res? with
   | none =>
     return (2, response "UNSUPPORTED" false [
       ("reason", toJson "ontology outside exact materialization fragment"), ("scope", scope)], none)
