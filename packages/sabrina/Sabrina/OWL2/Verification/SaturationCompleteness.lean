@@ -5918,8 +5918,102 @@ private theorem checkGroupTargets_sound {edges : Array WitnessEdge}
   rw [hgrp] at h1
   exact Option.some.inj (h1.symm.trans h2)
 
+/-! #### Hashed membership indices for the sub-checkers -/
+
+/-- All `(key, value)` pairs of a map of arrays, as a hash set (for fast membership checks). -/
+def mapArrSet {β : Type} [BEq β] [Hashable β] (m : Std.HashMap Nat (Array β)) :
+    Std.HashSet (Nat × β) :=
+  m.fold (fun s a arr => arr.foldl (fun s b => s.insert (a, b)) s) {}
+
+private theorem mapArrSet_inner {β : Type} [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    (a : Nat) (bs : List β) (s : Std.HashSet (Nat × β)) (x : Nat × β)
+    (h : (bs.foldl (fun s b => s.insert (a, b)) s).contains x = true) :
+    s.contains x = true ∨ (x.1 = a ∧ x.2 ∈ bs) := by
+  induction bs generalizing s with
+  | nil => exact .inl h
+  | cons b bs ih =>
+    rcases ih _ h with h' | h'
+    · rw [Std.HashSet.contains_insert] at h'
+      rcases Bool.or_eq_true_iff.mp h' with he | hs
+      · have := eq_of_beq he; subst this; exact .inr ⟨rfl, List.mem_cons_self⟩
+      · exact .inl hs
+    · exact .inr ⟨h'.1, List.mem_cons_of_mem _ h'.2⟩
+
+private theorem mapArrSet_outer {β : Type} [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    (L : List (Nat × Array β)) (s : Std.HashSet (Nat × β)) (x : Nat × β)
+    (h : (L.foldl (fun s p => p.2.foldl (fun s b => s.insert (p.1, b)) s) s).contains x = true) :
+    s.contains x = true ∨ ∃ p ∈ L, x.1 = p.1 ∧ x.2 ∈ p.2.toList := by
+  induction L generalizing s with
+  | nil => exact .inl h
+  | cons p L ih =>
+    rcases ih _ h with h' | h'
+    · simp only [] at h'; rw [← Array.foldl_toList] at h'
+      rcases mapArrSet_inner p.1 p.2.toList s x h' with h'' | h''
+      · exact .inl h''
+      · exact .inr ⟨p, List.mem_cons_self, h''⟩
+    · obtain ⟨q, hq, h1, h2⟩ := h'
+      exact .inr ⟨q, List.mem_cons_of_mem _ hq, h1, h2⟩
+
+theorem mapArrSet_sound {β : Type} [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    {m : Std.HashMap Nat (Array β)} {a : Nat} {b : β}
+    (h : (mapArrSet m).contains (a, b) = true) : b ∈ (m.getD a #[]).toList := by
+  unfold mapArrSet at h
+  rw [Std.HashMap.fold_eq_foldl_toList] at h
+  rcases mapArrSet_outer m.toList {} (a, b) h with h' | ⟨p, hp, h1, h2⟩
+  · simp at h'
+  · have hp' : (p.1, p.2) ∈ m.toList := hp
+    rw [Std.HashMap.mem_toList_iff_getElem?_eq_some] at hp'
+    simp only at h1; subst h1
+    rw [Std.HashMap.getD_eq_getD_getElem?, hp']
+    exact h2
+
+/-- `(i, b)` pairs of the inner arrays of `A` larger than `thr`, as a hash set. -/
+def arrArrSet {β : Type} [BEq β] [Hashable β] (A : Array (Array β)) (thr : Nat) :
+    Std.HashSet (Nat × β) :=
+  (List.range A.size).foldl (fun s i =>
+    let a := A.getD i #[]
+    if thr < a.size then a.foldl (fun s b => s.insert (i, b)) s else s) {}
+
+/-- Membership of `x` in `A[i]`: linear for small arrays, hashed for large ones. -/
+def arrHas {β : Type} [BEq β] [Hashable β] (big : Std.HashSet (Nat × β)) (A : Array (Array β))
+    (i : Nat) (x : β) : Bool :=
+  let a := A.getD i #[]
+  if a.size ≤ 16 then a.contains x else big.contains (i, x)
+
+private theorem arrArrSet_outer {β : Type} [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    (A : Array (Array β)) (thr : Nat) (L : List Nat) (s : Std.HashSet (Nat × β)) (x : Nat × β)
+    (h : (L.foldl (fun s i =>
+      let a := A.getD i #[]
+      if thr < a.size then a.foldl (fun s b => s.insert (i, b)) s else s) s).contains x = true) :
+    s.contains x = true ∨ x.2 ∈ (A.getD x.1 #[]).toList := by
+  induction L generalizing s with
+  | nil => exact .inl h
+  | cons i L ih =>
+    rcases ih _ h with h' | h'
+    · simp only [] at h'
+      split at h'
+      · rw [← Array.foldl_toList] at h'
+        rcases mapArrSet_inner i (A.getD i #[]).toList s x h' with h'' | ⟨h1, h2⟩
+        · exact .inl h''
+        · exact .inr (h1 ▸ h2)
+      · exact .inl h'
+    · exact .inr h'
+
+theorem arrHas_sound {β : Type} [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    {A : Array (Array β)} {thr i : Nat} {x : β}
+    (h : arrHas (arrArrSet A thr) A i x = true) : x ∈ (A.getD i #[]).toList := by
+  unfold arrHas at h
+  simp only [] at h
+  split at h
+  · exact Array.mem_def.mp (Array.contains_iff_mem.mp h)
+  · unfold arrArrSet at h
+    rcases arrArrSet_outer A thr _ {} (i, x) h with h' | h'
+    · simp at h'
+    · exact h'
+
 /-- Sub-checker 2: `outWf`, `groupTargetEq`, `activeOut`. -/
 private def certEdges (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
+  let innSet := arrArrSet st.inn 16
   allRange st.rep.size fun v =>
     if !isActive st crit v then true
     else
@@ -5929,7 +6023,7 @@ private def certEdges (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :
         isActive st crit e.target &&
         decide (e.role < c.table.roles.size) &&
         decide (e.count ≥ 1) &&
-        (st.inn.getD e.target #[]).contains (e.role, v) &&
+        arrHas innSet st.inn e.target (e.role, v) &&
         (st.labels.getD e.target {}).contains e.filler
 
 private theorem certEdges_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
@@ -5954,7 +6048,7 @@ private theorem certEdges_sound (c : CoreTBox p) {st : State} {crit : Array Bool
     have h2 := array_all_sound h1.2 e he
     simp only [Bool.and_eq_true] at h2
     exact ⟨isActive_iff.mp h2.1.1.1.1, decide_eq_true_eq.mp h2.1.1.1.2,
-      decide_eq_true_eq.mp h2.1.1.2, mem_of_contains_array h2.1.2,
+      decide_eq_true_eq.mp h2.1.1.2, arrHas_sound h2.1.2,
       Std.HashSet.contains_iff_mem.mp h2.2⟩
   exact ⟨fun v hv e he => by
       obtain ⟨ha, hr, hc, hi, hf⟩ := (hvOk v hv).2 e he
@@ -7844,13 +7938,16 @@ private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
             (cM, dM, mapPush eM r (f, k), if affSet.contains r then chE.push (k, r, f) else chE)
           | _ => (cM, dM, eM, chE)
         else (cM, dM, eM, chE)
+  let conjSet := mapArrSet conjByL
+  let disjSet := mapArrSet disjByArg
+  let existSet := mapArrSet existByRole
   let posMapsOk := allHashSet posSet fun k =>
     if k < t.nodes.size then
       match t.nodes.getD k .top with
-      | .conj l r => (conjByL.getD l #[]).contains (r, k)
-      | .disj l r => (disjByArg.getD l #[]).contains k && (disjByArg.getD r #[]).contains k
+      | .conj l r => conjSet.contains (l, (r, k))
+      | .disj l r => disjSet.contains (l, k) && disjSet.contains (r, k)
       | .some r f | .min 1 r f =>
-        (existByRole.getD r #[]).contains (f, k) && (!affSet.contains r || chainExistTriples.contains (k, r, f))
+        existSet.contains (r, (f, k)) && (!affSet.contains r || chainExistTriples.contains (k, r, f))
       | .atom (.nom _ true) =>
         match st.nodeOf[k]? with | some r => isActive st crit r | none => false
       | _ => true
@@ -7978,7 +8075,7 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
     simp only [hklt, ↓reduceIte, hnd] at hpm
     have h1 := array_all_sound (hvOk v hv).1.1.1.1 l ((hll v hv l).mpr hl)
     simp only [Bool.and_eq_true] at h1
-    have h2 := array_all_sound h1.1.2 (r, k) (mem_of_contains_array hpm)
+    have h2 := array_all_sound h1.1.2 (r, k) (mapArrSet_sound hpm)
     rw [Std.HashSet.contains_iff_mem.mpr hr] at h2
     simp only [Bool.not_true, Bool.false_or] at h2
     exact Std.HashSet.contains_iff_mem.mp h2
@@ -7990,18 +8087,18 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
     rcases hlr with hl | hr
     · have h1 := array_all_sound (hvOk v hv).1.1.1.1 l ((hll v hv l).mpr hl)
       simp only [Bool.and_eq_true] at h1
-      exact Std.HashSet.contains_iff_mem.mp (array_all_sound h1.2 k (mem_of_contains_array hpm.1))
+      exact Std.HashSet.contains_iff_mem.mp (array_all_sound h1.2 k (mapArrSet_sound hpm.1))
     · have h1 := array_all_sound (hvOk v hv).1.1.1.1 r ((hll v hv r).mpr hr)
       simp only [Bool.and_eq_true] at h1
-      exact Std.HashSet.contains_iff_mem.mp (array_all_sound h1.2 k (mem_of_contains_array hpm.2))
+      exact Std.HashSet.contains_iff_mem.mp (array_all_sound h1.2 k (mapArrSet_sound hpm.2))
   · -- tboxExist
     intro v hv k hklt r f hnd hpt hcase
     have hkPos := mem_posSet_of_tbox_posSubterm c hpos hpt
     have hpm := allHashSet_sound hposOk k hkPos
-    have hpm' : (maps.2.2.1.getD r #[]).contains (f, k) = true ∧
+    have hpm' : (mapArrSet maps.2.2.1).contains (r, (f, k)) = true ∧
         (!affSet.contains r || maps.2.2.2.contains (k, r, f)) = true := by
       rcases hnd with hnd | hnd <;> (simp only [hklt, ↓reduceIte, hnd, Bool.and_eq_true] at hpm; exact hpm)
-    have hfkMem := mem_of_contains_array hpm'.1
+    have hfkMem := mapArrSet_sound hpm'.1
     have hrlt : r < c.table.roles.size := by
       have hok := c.wf.nodes k hklt
       have hget : c.table.nodes[k]? = some (c.table.nodes.getD k .top) := by
