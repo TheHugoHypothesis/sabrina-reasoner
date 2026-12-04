@@ -467,7 +467,8 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
     ((∃ r ∈ p.chars.irreflexive, AffectedRole p (r, false)) ∨
      (∃ r ∈ p.chars.asymmetric, AffectedRole p (r, false)) ∨
      (∃ rs ∈ p.chars.disjoint, AffectedRole p rs.1 ∨ AffectedRole p rs.2) ∨
-     (∃ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos) ∧ AffectedRole p r)) →
+     (∃ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos ∧
+       (pos = false ∨ ∃ e ∈ c.tbox.toList, PosSubterm c.table e.1 k)) ∧ AffectedRole p r)) →
     st.out.getD v #[] = #[] ∧ st.inn.getD v #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD v {}
   -- 4. Label-expansion closure on active nodes
   noBottom : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, c.concept j ≠ .bottom
@@ -4314,6 +4315,56 @@ private theorem PosSubterm.trans {t : Table} {a b k : Nat}
   | someF hnd _ ih => exact .someF hnd (ih h2)
   | min1F hnd _ ih => exact .min1F hnd (ih h2)
 
+theorem posSubAny_complete {t : Table} {pred : Nat → Bool} {a k : Nat}
+    (h : PosSubterm t a k) : pred k = true → ∀ fuel, posSubAny t pred fuel a = true := by
+  induction h with
+  | refl =>
+    intro hk fuel; cases fuel with
+    | zero => rfl
+    | succ n => simp [posSubAny, hk]
+  | conjL hnd _ ih =>
+    intro hk fuel; cases fuel with
+    | zero => rfl
+    | succ n => simp [posSubAny, hnd, ih hk n]
+  | conjR hnd _ ih =>
+    intro hk fuel; cases fuel with
+    | zero => rfl
+    | succ n => simp [posSubAny, hnd, ih hk n]
+  | disjL hnd _ ih =>
+    intro hk fuel; cases fuel with
+    | zero => rfl
+    | succ n => simp [posSubAny, hnd, ih hk n]
+  | disjR hnd _ ih =>
+    intro hk fuel; cases fuel with
+    | zero => rfl
+    | succ n => simp [posSubAny, hnd, ih hk n]
+  | someF hnd _ ih =>
+    intro hk fuel; cases fuel with
+    | zero => rfl
+    | succ n => simp [posSubAny, hnd, ih hk n]
+  | min1F hnd _ ih =>
+    intro hk fuel; cases fuel with
+    | zero => rfl
+    | succ n => simp [posSubAny, hnd, ih hk n]
+
+/-- `selfCharAffected` detects every unsafe `Self` restriction over an affected role. -/
+theorem selfCharAffected_of {c : CoreTBox p} {aff : Nat → Bool} {r : Sabrina.ALC.OrientedRole}
+    {pos : Bool} {k : Nat} (hklt : k < c.table.concepts.size) (hck : c.concept k = .self r pos)
+    (hpos : pos = false ∨ ∃ e ∈ c.tbox.toList, PosSubterm c.table e.1 k)
+    {ρ : Nat} (hlk : c.table.lookupRole r = some ρ) (haff : aff ρ = true) :
+    selfCharAffected c aff = true := by
+  unfold selfCharAffected
+  simp only [Bool.or_eq_true]
+  rcases hpos with hp | ⟨e, he, hps⟩
+  · subst hp
+    exact Or.inl (List.any_eq_true.mpr ⟨k, List.mem_range.mpr hklt, by rw [hck]; simp [hlk, haff]⟩)
+  · cases pos with
+    | false =>
+      exact Or.inl (List.any_eq_true.mpr ⟨k, List.mem_range.mpr hklt, by rw [hck]; simp [hlk, haff]⟩)
+    | true =>
+      refine Or.inr (Array.any_eq_true'.mpr ⟨e, Array.mem_toList_iff.mp he, posSubAny_complete hps ?_ _⟩)
+      rw [hck]; simp [hlk, haff]
+
 /-- Positive TBox antecedent closure: if a positive TBox antecedent subterm `k` holds at `x`
     in `unravelInterp`, then `k` is recorded in `st.labels[objProj x]`. -/
 theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
@@ -4657,7 +4708,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
           by_cases haff : AffectedRole p r
           · obtain ⟨r', z, hraw⟩ := closedRel_has_raw_step hcore hclRel
             exact False.elim (rawRel_no_incident_false
-              (fun w hw _ => hcl.nonSimpleChar w hw (.inr (.inr (.inr ⟨r, true, ⟨k, hklt, hck⟩, haff⟩))))
+              (fun w hw _ => hcl.nonSimpleChar w hw (.inr (.inr (.inr ⟨r, true, ⟨k, hklt, hck, .inr ⟨etb, hetbMem, hetbPos⟩⟩, haff⟩))))
               hraw)
           · obtain ⟨r₀, hraw, hsub⟩ := closedRel_of_not_affected haff hclRel
             cases hlk : c.table.lookupRole r with
@@ -5772,10 +5823,7 @@ private def certLoopsAndChars (c : CoreTBox p) (ix : CoreTBox.Index) (st : State
     p.chars.asymmetric.any (fun r => (t.lookupRole (r, false)).any affSet.contains) ||
     p.chars.disjoint.any (fun rs =>
       (t.lookupRole rs.1).any affSet.contains || (t.lookupRole rs.2).any affSet.contains) ||
-    !allRange t.concepts.size fun k =>
-      match c.concept k with
-      | .self r _ => !(t.lookupRole r).any affSet.contains
-      | _ => true
+    selfCharAffected c affSet.contains
   let selfRoleIds : Array Nat := Id.run do
     let mut out : Array Nat := #[]
     for k in [0:t.concepts.size] do
@@ -6057,7 +6105,8 @@ private theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
       ((∃ r ∈ p.chars.irreflexive, AffectedRole p (r, false)) ∨
        (∃ r ∈ p.chars.asymmetric, AffectedRole p (r, false)) ∨
        (∃ rs ∈ p.chars.disjoint, AffectedRole p rs.1 ∨ AffectedRole p rs.2) ∨
-       (∃ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos) ∧ AffectedRole p r)) →
+       (∃ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos ∧
+       (pos = false ∨ ∃ e ∈ c.tbox.toList, PosSubterm c.table e.1 k)) ∧ AffectedRole p r)) →
       st.out.getD v #[] = #[] ∧ st.inn.getD v #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD v {}) := by
   unfold certLoopsAndChars at h
   dsimp only at h
@@ -6076,15 +6125,13 @@ private theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
   have hnsTrue : ((∃ r ∈ p.chars.irreflexive, AffectedRole p (r, false)) ∨
       (∃ r ∈ p.chars.asymmetric, AffectedRole p (r, false)) ∨
       (∃ rs ∈ p.chars.disjoint, AffectedRole p rs.1 ∨ AffectedRole p rs.2) ∨
-      (∃ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos) ∧ AffectedRole p r)) →
+      (∃ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos ∧
+       (pos = false ∨ ∃ e ∈ c.tbox.toList, PosSubterm c.table e.1 k)) ∧ AffectedRole p r)) →
       (p.chars.irreflexive.any (fun r => (c.table.lookupRole (r, false)).any affSet.contains) ||
        p.chars.asymmetric.any (fun r => (c.table.lookupRole (r, false)).any affSet.contains) ||
        p.chars.disjoint.any (fun rs =>
          (c.table.lookupRole rs.1).any affSet.contains || (c.table.lookupRole rs.2).any affSet.contains) ||
-       !allRange c.table.concepts.size fun k =>
-         match c.concept k with
-         | .self r _ => !(c.table.lookupRole r).any affSet.contains
-         | _ => true) = true := by
+       selfCharAffected c affSet.contains) = true := by
     have hlookAff : ∀ {r : Sabrina.ALC.OrientedRole} {ρ : Nat},
         c.table.lookupRole r = some ρ → AffectedRole p r → affSet.contains ρ = true := by
       intro r ρ hlk ha
@@ -6092,7 +6139,7 @@ private theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
       have hlt : ρ < c.table.roles.size := Table.lt_of_getElem? hspec
       have heq : c.role ρ = r := c.role_eq_of_getElem? hspec
       exact Std.HashSet.contains_iff_mem.mpr (mem_affSet_of_affected c hcore haff hlt (heq.symm ▸ ha))
-    rintro (⟨r, hr, ha⟩ | ⟨r, hr, ha⟩ | ⟨rs, hrs, ha | ha⟩ | ⟨r, pos, ⟨k, hklt, hck⟩, ha⟩)
+    rintro (⟨r, hr, ha⟩ | ⟨r, hr, ha⟩ | ⟨rs, hrs, ha | ha⟩ | ⟨r, pos, ⟨k, hklt, hck, hpos⟩, ha⟩)
     · obtain ⟨ρ, hlk⟩ := Option.isSome_iff_exists.mp (hcore.charsCore.2.1 r hr).2
       have h1 : p.chars.irreflexive.any (fun r => (c.table.lookupRole (r, false)).any affSet.contains) = true :=
         List.any_eq_true.mpr ⟨r, hr, by rw [hlk]; exact hlookAff hlk ha⟩
@@ -6114,21 +6161,7 @@ private theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
     · have hcc := hcore.conceptsCore k hklt
       rw [hck] at hcc
       obtain ⟨ρ, hlk⟩ := Option.isSome_iff_exists.mp hcc.2
-      have hfalse : (allRange c.table.concepts.size fun k =>
-          match c.concept k with
-          | .self r _ => !(c.table.lookupRole r).any affSet.contains
-          | _ => true) = false := by
-        cases hall : allRange c.table.concepts.size fun k =>
-            match c.concept k with
-            | .self r _ => !(c.table.lookupRole r).any affSet.contains
-            | _ => true with
-        | false => rfl
-        | true =>
-          have h1 := allRange_sound hall k hklt
-          rw [hck] at h1; dsimp only at h1
-          rw [hlk] at h1
-          simp [hlookAff hlk ha] at h1
-      simp [hfalse]
+      simp [selfCharAffected_of hklt hck hpos hlk (hlookAff hlk ha)]
   have hvAll : ∀ v, ActiveNode st crit v → _ := fun v hv => by
     have h1 := allRange_sound hnodes v hv.1
     have hact : isActive st crit v = true := isActive_iff.mpr hv
@@ -8078,6 +8111,76 @@ private theorem conjRefutedBool_sound (c : CoreTBox p) {st : State} {v fuel k : 
           | _ => rw [hnd] at h; cases h
         · rw [ite_eq_right hkN] at h; cases h
 
+/-- `conjRefutedBool` with per-concept unsupported flags and dual ids precomputed. -/
+private def conjRefutedBoolFast (c : CoreTBox p) (unsupArr : Array Bool)
+    (dualArr : Array (Option Nat)) (lab : Std.HashSet Nat) : Nat → Nat → Bool
+  | 0, _ => false
+  | fuel + 1, k =>
+    if decide (k < c.table.concepts.size) && !unsupArr.getD k true && !lab.contains k then true
+    else if (match dualArr.getD k none with
+        | some nk => lab.contains nk
+        | none => false) then true
+    else if k < c.table.nodes.size then
+      match c.table.nodes.getD k .top with
+      | .conj l r => conjRefutedBoolFast c unsupArr dualArr lab fuel l ||
+          conjRefutedBoolFast c unsupArr dualArr lab fuel r
+      | _ => false
+    else false
+
+private def mkUnsupArr (c : CoreTBox p) : Array Bool :=
+  Array.ofFn (n := c.table.concepts.size) fun i => isUnsupportedAntecedent c.table (i.1 + 1) i.1
+
+private def mkDualArr (c : CoreTBox p) : Array (Option Nat) :=
+  Array.ofFn (n := c.table.concepts.size) fun i => c.table.lookup (c.concept i.1).dual
+
+private theorem mkUnsupArr_getD (c : CoreTBox p) {k : Nat} (hk : k < c.table.concepts.size) :
+    (mkUnsupArr c).getD k true = isUnsupportedAntecedent c.table (k + 1) k := by
+  simp [mkUnsupArr, Array.getD_eq_getD_getElem?, hk]
+
+private theorem mkDualArr_getD (c : CoreTBox p) {k nk : Nat}
+    (h : (mkDualArr c).getD k none = some nk) :
+    c.table.lookup (c.concept k).dual = some nk := by
+  unfold mkDualArr at h
+  by_cases hk : k < c.table.concepts.size
+  · simpa [Array.getD_eq_getD_getElem?, hk] using h
+  · simp [Array.getD_eq_getD_getElem?, hk] at h
+
+private theorem conjRefutedBoolFast_sound (c : CoreTBox p) {st : State} {v fuel k : Nat}
+    (h : conjRefutedBoolFast c (mkUnsupArr c) (mkDualArr c) (st.labels.getD v {}) fuel k = true) :
+    ConjRefuted c st v k := by
+  induction fuel generalizing k with
+  | zero => cases h
+  | succ fuel ih =>
+    unfold conjRefutedBoolFast at h
+    by_cases h1 : (decide (k < c.table.concepts.size) && !(mkUnsupArr c).getD k true &&
+        !(st.labels.getD v {}).contains k) = true
+    · simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h1
+      have h2 := h1.1.2
+      rw [mkUnsupArr_getD c h1.1.1] at h2
+      exact .posAbsent h1.1.1 h2 (fun hm => by rw [Std.HashSet.contains_iff_mem.mpr hm] at h1; cases h1.2)
+    · rw [ite_eq_right h1] at h
+      by_cases hdual : (match (mkDualArr c).getD k none with
+          | some nk => (st.labels.getD v {}).contains nk
+          | none => false) = true
+      · cases hlk : (mkDualArr c).getD k none with
+        | none => rw [hlk] at hdual; cases hdual
+        | some nk =>
+          rw [hlk] at hdual
+          have hsp := Table.lookup_spec (mkDualArr_getD c hlk)
+          exact .dualPresent (Table.lt_of_getElem? hsp) (c.concept_eq_of_getElem? hsp)
+            (Std.HashSet.contains_iff_mem.mp hdual)
+      · rw [ite_eq_right hdual] at h
+        by_cases hkN : k < c.table.nodes.size
+        · rw [ite_eq_left hkN] at h
+          cases hnd : c.table.nodes.getD k .top with
+          | conj l r =>
+            rw [hnd] at h; dsimp only at h
+            rcases Bool.or_eq_true_iff.mp h with hl | hr
+            · exact .conjL hkN hnd (ih hl)
+            · exact .conjR hkN hnd (ih hr)
+          | _ => rw [hnd] at h; cases h
+        · rw [ite_eq_right hkN] at h; cases h
+
 /-- Sub-checker 7b: `tboxAnteHandled` (non-positive TBox antecedents are either satisfied
     by their RHS or refuted by a missing positive conjunct on every active node). -/
 private def certTBoxAnte (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
@@ -8089,11 +8192,13 @@ private def certTBoxAnte (c : CoreTBox p) (st : State) (crit : Array Bool) : Boo
   unsupOk &&
   if unsup.isEmpty then true
   else
+    let ua := mkUnsupArr c
+    let da := mkDualArr c
     allRange st.rep.size fun v =>
       if !isActive st crit v then true
       else
         let lab := st.labels.getD v {}
-        unsup.all fun e => lab.contains e.2 || conjRefutedBool c st v (t.nodes.size + 1) e.1
+        unsup.all fun e => lab.contains e.2 || conjRefutedBoolFast c ua da lab (t.nodes.size + 1) e.1
 
 private theorem certTBoxAnte_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
     (h : certTBoxAnte c st crit = true) :
@@ -8121,7 +8226,7 @@ private theorem certTBoxAnte_sound (c : CoreTBox p) {st : State} {crit : Array B
     have he2 := array_all_sound hv1 e heIn
     rcases Bool.or_eq_true_iff.mp he2 with hsup | href
     · exact .inr (.inl (Std.HashSet.contains_iff_mem.mp hsup))
-    · exact .inr (.inr (conjRefutedBool_sound c href))
+    · exact .inr (.inr (conjRefutedBoolFast_sound c href))
 
 private def certRoleAutoOpt (c : CoreTBox p) (ix : CoreTBox.Index) : Option RoleAuto :=
   if p.chains.isEmpty then none

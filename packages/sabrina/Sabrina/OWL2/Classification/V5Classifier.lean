@@ -62,13 +62,13 @@ private theorem v5SpawnChunks_get {α β : Type} (chunk : Nat) (f : α → β)
       simp only [v5SpawnChunks, List.splitAt_eq, List.flatMap_cons, Task.spawn, ih]
       rw [← List.map_append, List.take_append_drop]
 
-/-- Dynamic work-stealing parallel map: splits `xs` into fine-grained batches (~8× `workers` tasks)
+/-- Dynamic work-stealing parallel map: splits `xs` into fine-grained batches (~64× `workers` tasks)
     so Lean's work-stealing thread pool balances uneven critical classes dynamically while avoiding
     per-item task overhead on trivial classes. Kernel-proved equal to `xs.map f`. -/
 private def v5MapParallel {α β : Type} (workers : Nat) (f : α → β) (xs : List α) : List β :=
   if workers ≤ 1 || xs.length ≤ 1 then xs.map f
   else
-    let targetTasks := min (workers * 8) xs.length
+    let targetTasks := min (workers * 64) xs.length
     let chunk := max 1 ((xs.length + targetTasks - 1) / targetTasks)
     (v5SpawnChunks chunk f targetTasks xs).flatMap Task.get
 

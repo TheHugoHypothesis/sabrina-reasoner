@@ -753,9 +753,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
     p.chars.asymmetric.any (fun r => (t.lookupRole (r, false)).any affSet.contains) ||
     p.chars.disjoint.any (fun rs => (t.lookupRole rs.1).any affSet.contains ||
       (t.lookupRole rs.2).any affSet.contains) ||
-    (List.range t.concepts.size).any (fun k => match c.concept k with
-      | .self r _ => (t.lookupRole r).any affSet.contains
-      | _ => false)
+    selfCharAffected c affSet.contains
   let toldMap := c.tbox.foldl (init := ({} : Std.HashMap Nat (Array Nat))) fun m e => mapPush m e.1 e.2
   let mut conjByL : Std.HashMap Nat (Array (Nat × Nat)) := {}
   let mut disjByArg : Std.HashMap Nat (Array Nat) := {}
@@ -1178,9 +1176,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
      p.chars.disjoint.all (fun rs =>
        (match t.lookupRole rs.1 with | some ρ => !ctx.affSet.contains ρ | none => false) &&
        (match t.lookupRole rs.2 with | some ρ => !ctx.affSet.contains ρ | none => false)) &&
-     allRange t.concepts.size (fun k => match c.concept k with
-       | .self r _ => match t.lookupRole r with | some ρ => !ctx.affSet.contains ρ | none => false
-       | _ => true))
+     !selfCharAffected c ctx.affSet.contains)
   let toldOk := c.tbox.all fun e => (ctx.toldMap.getD e.1 #[]).contains e.2
   let posMapsOk := allHashSet ctx.posSet fun k =>
     (if k < t.nodes.size then
@@ -3247,7 +3243,8 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
       ((∃ r ∈ p.chars.irreflexive, AffectedRole p (r, false)) ∨
        (∃ r ∈ p.chars.asymmetric, AffectedRole p (r, false)) ∨
        (∃ rs ∈ p.chars.disjoint, AffectedRole p rs.1 ∨ AffectedRole p rs.2) ∨
-       (∃ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos) ∧ AffectedRole p r)) →
+       (∃ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos ∧
+         (pos = false ∨ ∃ e ∈ c.tbox.toList, PosSubterm c.table e.1 k)) ∧ AffectedRole p r)) →
       ctx.hasNonSimpleChar = true := by
     intro hns
     cases hflag : ctx.hasNonSimpleChar with
@@ -3257,7 +3254,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
       simp only [Bool.and_eq_true] at hnonSimpleOk
       obtain ⟨⟨⟨hirr, hasy⟩, hdisj⟩, hself⟩ := hnonSimpleOk
       exfalso
-      rcases hns with ⟨r, hr, haff⟩ | ⟨r, hr, haff⟩ | ⟨rs, hrs, haff | haff⟩ | ⟨r, pos, ⟨k, hk, hck⟩, haff⟩
+      rcases hns with ⟨r, hr, haff⟩ | ⟨r, hr, haff⟩ | ⟨rs, hrs, haff | haff⟩ | ⟨r, pos, ⟨k, hk, hck, hpos⟩, haff⟩
       · have h1 := List.all_eq_true.mp hirr r hr
         cases hlk : c.table.lookupRole (r, false) with
         | none => rw [hlk] at h1; cases h1
@@ -3294,16 +3291,18 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
           have hlt := Table.lt_of_getElem? hspec
           have heq := c.role_eq_of_getElem? hspec
           exact not_affected_of_not_mem_affSet c hcore haffOk hlt (by simpa using h1.2) (heq.symm ▸ haff)
-      · have h1 := allRange_sound hself k hk
-        rw [hck] at h1; dsimp only at h1
-        cases hlk : c.table.lookupRole r with
-        | none => rw [hlk] at h1; cases h1
-        | some ρ =>
-          rw [hlk] at h1
-          have hspec := Table.lookupRole_spec hlk
-          have hlt := Table.lt_of_getElem? hspec
-          have heq := c.role_eq_of_getElem? hspec
-          exact not_affected_of_not_mem_affSet c hcore haffOk hlt (by simpa using h1) (heq.symm ▸ haff)
+      · have hcc := hcore.conceptsCore k hk
+        rw [hck] at hcc
+        obtain ⟨ρ, hlk⟩ := Option.isSome_iff_exists.mp hcc.2
+        have hspec := Table.lookupRole_spec hlk
+        have hlt := Table.lt_of_getElem? hspec
+        have heq := c.role_eq_of_getElem? hspec
+        cases hm : ctx.affSet.contains ρ with
+        | false =>
+          exact not_affected_of_not_mem_affSet c hcore haffOk hlt (by simp [hm]) (heq.symm ▸ haff)
+        | true =>
+          rw [selfCharAffected_of hk hck hpos hlk hm] at hself
+          cases hself
   -- Helper: `charsOk` unpack
   obtain ⟨⟨⟨⟨⟨⟨hchAsy, hchDisj⟩, hchIrr⟩, hchRef⟩, hchSelf⟩, hchDiff⟩, hchNegObj⟩ := hcharsOk
   -- Helper: `decidedAt` soundness

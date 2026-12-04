@@ -73,10 +73,37 @@ structure V5SearchCtx where
   isUnsupArr : Array Bool := #[]
   /-- Precomputed `true` iff concept ID `j` is `.all ρ' _` with `ctx.affSet.contains ρ'`. -/
   isAffAllArr : Array Bool := #[]
+  /-- For each saturation node `v < origNodeCount`, the labels `k ∈ L(v)` whose own node's label
+      `L(origNodeOf[k])` is not contained in `L(v)`. Transferring `L(v)` into a local node already
+      transfers `L(origNodeOf[k])` for every other `k ∈ L(v)`, so those need no transfer of their
+      own (search only; answers are checked independently). -/
+  satTransferOpen : Array (Std.HashSet Nat) := #[]
 
 private def mapPushArr {α β : Type} [BEq α] [Hashable α]
     (m : Std.HashMap α (Array β)) (k : α) (v : β) : Std.HashMap α (Array β) :=
   m.alter k fun old => some ((old.getD #[]).push v)
+
+/-- Exceptions to label-transfer closure (`V5SearchCtx.satTransferOpen`), computed in parallel. -/
+def buildSatTransferOpen (st : State) (nodeOf : Std.HashMap Nat Nat) (limit : Nat) :
+    Array (Std.HashSet Nat) :=
+  let n := min limit st.rep.size
+  let one (v : Nat) : Std.HashSet Nat := Id.run do
+    let lv := st.labels.getD v {}
+    let mut out : Std.HashSet Nat := {}
+    for k in st.labelList.getD v #[] do
+      if let some w := nodeOf[k]? then
+        if w < n && w != v && !(st.labelList.getD w #[]).all lv.contains then
+          out := out.insert k
+    return out
+  let chunk := max 512 ((n + 127) / 128)
+  let nChunks := (n + chunk - 1) / chunk
+  let tasks := (List.range nChunks).map fun i => Task.spawn fun _ => Id.run do
+    let lo := i * chunk
+    let hi := min n (lo + chunk)
+    let mut out : Array (Std.HashSet Nat) := Array.mkEmpty (hi - lo)
+    for v in [lo:hi] do out := out.push (one v)
+    return out
+  tasks.foldl (fun acc t => acc ++ t.get) (Array.mkEmpty n)
 
 /-- Build the read-only `V5SearchCtx` once per ontology.
     When `st` has a shared model stacked on top of the original saturation `origSt`, pass
@@ -212,7 +239,9 @@ def buildV5SearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
     satActive, satBackAlls,
     hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false,
     tboxByRhs, unsupEntries,
-    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr
+    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr,
+    satTransferOpen := buildSatTransferOpen st (origNodeOf?.getD st.nodeOf)
+      (origNodeCount?.getD st.rep.size)
   }
 
 /-! ### 2. Cached Completion-Graph Pool (`V5SubGraphCache`) -/
@@ -674,6 +703,13 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0
           for k in sctx.st.labelList.getD v #[] do
             st := st.addLabel c sctx u k
             if st.clashed then return st
+          -- `L(v) ⊆ L(u)` now: every `k ∈ L(v)` outside the exceptions is transferred too.
+          let opn := sctx.satTransferOpen.getD v {}
+          let mut tr := st.transferred[u]!
+          st := { st with transferred := st.transferred.set! u {} }
+          for k in sctx.st.labelList.getD v #[] do
+            if !opn.contains k then tr := tr.insert k
+          st := { st with transferred := st.transferred.set! u tr }
     -- 2. Structural expansion of `j`
     match t.nodes.getD j .top with
     | .conj l r =>
@@ -2119,6 +2155,15 @@ private partial def PState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (ps0 
             for k in ks do
               ps := ps.addLabelLocal c sctx u k
               if ps.clash.isSome then return (ps, steps)
+          -- `L(v) ⊆ L(u)` now: every `k ∈ L(v)` outside the exceptions is transferred too
+          -- (exceptions are computed over `origNodeOf`, which is `st.nodeOf` when unstacked).
+          if sctx.origNodeCount == sctx.st.rep.size then
+            let opn := sctx.satTransferOpen.getD v {}
+            let mut tr := ps.transferred
+            ps := { ps with transferred := {} }
+            for k in sctx.st.labelList.getD v #[] do
+              if !opn.contains k then tr := tr.insert (u, k)
+            ps := { ps with transferred := tr }
 
     -- 2. Concept structural rules
     match t.nodes.getD j .top with

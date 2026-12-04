@@ -1300,6 +1300,32 @@ def spreadFlag (inn : Array (Array (Nat × Nat))) (watch : Array (Array Nat))
     else (flags1, stack1)
     spreadFlag inn watch useWatch fuel stack2 flags2
 
+/-- Over-approximating search: does some positive subterm of `a` (through `⊓`, `⊔`, `∃` and
+    `≥1` fillers) satisfy `pred`? Returns `true` when `fuel` runs out, so a `false` answer is
+    exact. -/
+def posSubAny (t : Table) (pred : Nat → Bool) : Nat → Nat → Bool
+  | 0, _ => true
+  | fuel + 1, a =>
+    pred a || match t.nodes.getD a .top with
+      | .conj l r | .disj l r => posSubAny t pred fuel l || posSubAny t pred fuel r
+      | .some _ f => posSubAny t pred fuel f
+      | .min 1 _ f => posSubAny t pred fuel f
+      | _ => false
+
+/-- `Self` restrictions that are unsafe over a non-simple (chain-affected) role: a negative
+    `¬∃r.Self` anywhere, or a positive `∃r.Self` occurring positively in a TBox premise (a chain
+    cycle can satisfy it without a loop). A positive `∃r.Self` that only occurs on right-hand
+    sides, such as `⊤ ⊑ ∃r.Self` from `ReflexiveObjectProperty(r)`, is satisfied by the loop the
+    saturation adds and needs no restriction. -/
+def selfCharAffected (c : CoreTBox p) (aff : Nat → Bool) : Bool :=
+  let t := c.table
+  (List.range t.concepts.size).any (fun k => match c.concept k with
+    | .self r false => (t.lookupRole r).any aff
+    | _ => false) ||
+  c.tbox.any fun e => posSubAny t (fun k => match c.concept k with
+    | .self r true => (t.lookupRole r).any aff
+    | _ => false) (t.nodes.size + 1) e.1
+
 /-- Whether a concept id appearing in a TBox premise is outside the positive premise fragment
     handled by the unravelling lemma (negations, universals, at-most, at-least ≥2, zero min). -/
 def isUnsupportedAntecedent (t : Table) : Nat → Nat → Bool
@@ -1344,6 +1370,23 @@ private def conjRefutedAt (t : Table) (lab : Std.HashSet Nat) : Nat → Nat → 
     else if k < t.nodes.size then
       match t.nodes.getD k .top with
       | .conj l r => conjRefutedAt t lab fuel l || conjRefutedAt t lab fuel r
+      | _ => false
+    else false
+
+/-- `conjRefutedAt` with the per-concept `isUnsupportedAntecedent t (k + 1) k` and dual lookups
+    precomputed (`unsupArr`, `dualArr`); same answers, no concept hashing per node. -/
+private def conjRefutedAtFast (t : Table) (unsupArr : Array Bool) (dualArr : Array (Option Nat))
+    (lab : Std.HashSet Nat) : Nat → Nat → Bool
+  | 0, _ => false
+  | fuel + 1, k =>
+    if decide (k < t.concepts.size) && !unsupArr.getD k true && !lab.contains k then true
+    else if (match dualArr.getD k none with
+        | some nk => lab.contains nk
+        | none => false) then true
+    else if k < t.nodes.size then
+      match t.nodes.getD k .top with
+      | .conj l r => conjRefutedAtFast t unsupArr dualArr lab fuel l ||
+          conjRefutedAtFast t unsupArr dualArr lab fuel r
       | _ => false
     else false
 
@@ -1508,7 +1551,11 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
   let disjIds := p.chars.disjoint.filterMap fun (r, s) => do
     return (← t.lookupRole r, ← t.lookupRole s)
   -- Non-simple role characteristics (only possible outside OWL 2 DL simple-role constraints).
-  let nonSimpleChar := charRoles.any affectedRoles.contains
+  let nonSimpleChar :=
+    (((p.chars.irreflexive ++ p.chars.asymmetric).map (·, false) ++
+      p.chars.disjoint.flatMap (fun (r, s) => [r, s])).toArray.filterMap (t.lookupRole ·)).any
+      affectedRoles.contains ||
+    selfCharAffected c affectedRoles.contains
   let needCharLoop := nonSimpleChar || hasAnyMax
   for v in [0:(if needCharLoop then n else 0)] do
     let edges := st.out.getD v #[]
@@ -1796,11 +1843,14 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
     --    conjuncts do not refute `lhs` (nor dual-refute it) and that lacks `rhs` is critical.
     let unsupTBox := c.tbox.filter fun e => isUnsupportedAntecedent t (t.nodes.size + 1) e.1
     if !unsupTBox.isEmpty then
+      let unsupArr : Array Bool :=
+        (Array.range t.concepts.size).map fun k => isUnsupportedAntecedent t (k + 1) k
+      let dualArr : Array (Option Nat) := t.concepts.map fun con => t.lookup con.dual
       for v in [0:n] do
         if !crit.getD v false && !st.clashed.getD v false then
           let lab := st.labels.getD v {}
           if unsupTBox.any (fun (lhs, rhs) =>
-              !lab.contains rhs && !conjRefutedAt t lab (t.nodes.size + 1) lhs) then
+              !lab.contains rhs && !conjRefutedAtFast t unsupArr dualArr lab (t.nodes.size + 1) lhs) then
             (crit, why, rsn) := mark crit why rsn v 58
     -- 4. Tightened nominal-edge role-characteristic conflicts (reason 57).
     if !charRoles.isEmpty && hasAnyNom then
