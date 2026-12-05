@@ -3944,7 +3944,7 @@ private theorem models_of_withRoot {i : Interpretation datatypeMap} {p : Problem
    h.objAssertions, h.negObjAssertions, h.sameInds, h.diffInds, h.dataAssertions,
    h.negDataAssertions⟩
 
-private theorem entails_subClass_iff (p : Problem) (q : Inclusion)
+theorem entails_subClass_iff (p : Problem) (q : Inclusion)
     (hsubNo : q.sub.hasNoAnon = true) (hsupNo : q.sup.hasNoAnon = true) :
     Entails datatypeMap p.toOntology [.subClassOf q.sub.toClassExpr q.sup.toClassExpr] ↔
       ¬ (counterProblem p q).Sat := by

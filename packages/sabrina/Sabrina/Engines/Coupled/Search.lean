@@ -73,6 +73,9 @@ structure CoupledSearchCtx where
   /-- Cap on local completion-graph nodes per query. Not ontology-tuned: `searchSatCoupled` doubles it
       (and quadruples the call budget) each time a query ends `.incomplete`. -/
   maxLocalNodes : Nat := 96
+  -- An unmet at-least is witnessed by its shortfall only (existing witnesses count); the
+  -- fallback search witnesses the full count instead.
+  minShortfall : Bool := true
   /-- O(1) lookup `(role, filler) ↦ existConceptIds` from `ctx.existByRole`. -/
   existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
   /-- Fast filter: `true` iff concept ID `j` appears as a filler in any `ctx.existByRole` entry. -/
@@ -399,6 +402,10 @@ private def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : S
     st := st.addLabel c sctx u topJ
   for r in sctx.ctx.refIds do
     st := st.addLoop sctx u r
+  -- A reflexive loop satisfies every `∃ρ.Self` antecedent on its role (and super-roles).
+  for ρ in st.loops[u]! do
+    for k in sctx.ctx.selfByRole.getD ρ #[] do
+      st := st.addLabel c sctx u k
   st := st.addLabel c sctx u repId
   return (u, st)
 
@@ -504,6 +511,55 @@ private def edgeHasCharClash (sctx : CoupledSearchCtx) (role : Nat) (tgtHasNom :
       if sup.contains ρ || sup.contains (sctx.ix.inverse.getD ρ ρ) then return true
   return false
 
+/-- Untrusted: does a node with lower bound `low` satisfy the data antecedent `a`? Extends
+    `dataImplies` to a literal lying in the antecedent's range (`dir = 10` gives `∃dir.[0,56]`).
+    A label added this way is re-checked with the node's data CSP by the certifier. -/
+private def dataForces (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Bool :=
+  dataImplies p low a == some true ||
+  match low, a with
+  | (q, .oneOf [l], count), .dataSome dp d =>
+    decide (count ≥ 1) && (dataSupers p q).contains dp && d.isSROIQD &&
+      match decodeLiteral l with
+      | some v => Termination.evalDataRange d v
+      | none => false
+  | _, _ => false
+
+/-- Reusing `uOld` as an `r`-witness of `u` adds the parent `u` to `uOld`. An existential of
+    `uOld` under an at-most on a super-role that is currently met only by its parents
+    (predecessor witnessing) cannot move to a fresh successor without exceeding the at-most,
+    and predecessor witnessing needs every parent to qualify: reuse is refused when `u` would
+    not. -/
+private def SatState.reuseKeepsPredWitness (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
+    (u r uOld : Nat) : Bool :=
+  let t := c.table
+  let lab := s.labels[uOld]!
+  let viaNew := sctx.ix.superRoles.getD (sctx.ix.inverse.getD r r) #[]
+  let lU := s.labels[u]!
+  (s.oblList[uOld]!).all fun j =>
+    let need? := match t.nodes.getD j .top with
+      | .some ρ f => some (ρ, f)
+      | .min n ρ f => if n == 0 then none else some (ρ, f)
+      | _ => none
+    match need? with
+    | none => true
+    | some (ρ, f) =>
+      let supR := sctx.ix.superRoles.getD ρ #[]
+      let predWitnessed := uOld != 0 && !(s.inn[uOld]!).isEmpty &&
+        (s.inn[uOld]!).all fun (rIn, pSrc) =>
+          (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
+          (s.labels[pSrc]!).contains f
+      !predWitnessed ||
+      !((s.labelList[uOld]!).any fun jj => match t.nodes.getD jj .top with
+        | .max _ sRole _ => supR.contains sRole
+        | _ => false) ||
+      (viaNew.contains ρ && lU.contains f) ||
+      ((s.loops[uOld]!).contains ρ && lab.contains f) ||
+      (s.out[uOld]!).any fun e =>
+        (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
+        match e.target with
+        | .localNode u' => (s.labels[u']!).contains f
+        | .satNode v => (sctx.st.labels.getD v {}).contains f
+
 /-- Add an outgoing edge from local node `u` and propagate immediate edge triggers. -/
 private def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u role filler count : Nat) (tgt : LocalTarget) (grp? : Option Nat := none) : SatState := Id.run do
@@ -515,6 +571,10 @@ private def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : Sat
     return { s with clashed := true }
   if tgtHasNom && count > 1 then
     return { s with clashed := true }
+  -- A nominal target is one element: a second edge with the same role adds no successor, and
+  -- would only inflate the edge count that at-most restrictions are checked against.
+  if tgtHasNom && (s.out.getD u #[]).any (fun e => e.role == role && e.target == tgt) then
+    return s
   let grp := match grp? with
     | some g => g
     | none => s.nextGroup.getD u 0
@@ -911,11 +971,12 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx
       if let some low := sctx.dataLowerArr.getD j none then
         for k in sctx.ctx.dataAnte do
           if !(st.labels[u]!).contains k then
-            if dataImplies p low (c.concept k) == some true then
+            if dataForces p low (c.concept k) then
               st := st.addLabel c sctx u k
               if st.clashed then return st
   if st.clashed then return st
   -- 7. Data CSP check on nodes whose data concepts changed in this pass
+  let mut dataAdded := false
   for u in dataDirty do
     if u ≥ st.rep.size then continue
     let mut ds : List Concept := []
@@ -924,8 +985,17 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx
         ds := c.concept j :: ds
     if !ds.isEmpty then
       let csp := mkSubjectsDataCSP p [(0, ds)] []
-      if !csp.isSROIQD || (solveDataCSP csp).isNone then
-        return { st with clashed := true }
+      match csp.isSROIQD, solveDataCSP csp with
+      | true, some sol =>
+        -- The model takes the solution's values, so it satisfies every data antecedent the
+        -- solution witnesses; label those (the certifier accepts the rest as refuted by it).
+        for k in sctx.ctx.dataAnte do
+          if !(st.labels[u]!).contains k && !dataSolRefutes (c.concept k) sol &&
+              (match c.concept k with | .dataSome .. => true | _ => false) then
+            st := st.addLabel c sctx u k
+            dataAdded := true
+            if st.clashed then return st
+      | _, _ => return { st with clashed := true }
   -- 8. O(|g|) chain-universal propagation via indexed `stChainAlls` & `visByNode`
   let mut chainAdded := false
   if let some auto := sctx.ctx.auto? then
@@ -1064,12 +1134,26 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx
                   st := st.addLabel c sctx u k
                   chainAdded := true
                   if st.clashed then return st
-  if chainAdded && !st.clashed then
+  if (chainAdded || dataAdded) && !st.clashed then
     st := st.propagate c sctx
   return st
 
 private def SatState.toLocalGraph (s : SatState) : LocalGraph :=
   { rep := s.rep, labels := s.labels, labelList := s.labelList, out := s.out, loops := s.loops }
+
+/-- Merges and redirects can leave parallel edges with one role to one nominal node. A nominal
+    is one element, so keep the first: the copies add no successor, and would only inflate the
+    edge count that at-most restrictions are checked against. -/
+private def dedupNomEdges (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : LocalGraph) : LocalGraph :=
+  let isNomTarget : LocalTarget → Bool
+    | .localNode u => hasPosNomArr c (g.labelList.getD u #[])
+    | .satNode v => sctx.ctx.stHasNom.getD v false
+  { g with out := g.out.map fun es => Id.run do
+      let mut kept : Array LocalEdge := #[]
+      for e in es do
+        unless isNomTarget e.target && kept.any (fun k => k.role == e.role && k.target == e.target) do
+          kept := kept.push e
+      return kept }
 
 /-- Build a `LocalGraph` from `s`, automatically populating `nomOverrides` for any local node
     whose label strictly extends an eligible saturation nominal node `r`. -/
@@ -1202,7 +1286,7 @@ private def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : CoupledS
           changed := true
     if changed then out := out.set! scanIdx newEs
     scanIdx := scanIdx + 1
-  return { rep, labels, labelList, out, loops, nomOverrides, nomDeact }
+  return dedupNomEdges c sctx { rep, labels, labelList, out, loops, nomOverrides, nomDeact }
 
 /-- Merge local node `u2` into `u1` inside `SatState` (redirecting edges/groups). -/
 private def SatState.mergeLocalNodes (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
@@ -1405,6 +1489,27 @@ private def mergesBreakMinLevel (c : CoreTBox p) (sctx : CoupledSearchCtx)
           if fForcesD then return 2
           lvl := max lvl 1
   return lvl
+
+/-- Order existential obligations specific-first: one whose filler is implied by the filler of
+    another obligation on a sub-role goes after it. Under `=1 r.A`, `=3 r.B`, `=4 r.C` with
+    `A, B ⊑ C`, the `A` and `B` witnesses then count towards `≥4 r.C` instead of four fresh `C`
+    witnesses that the at-most would have to merge into them. -/
+private def specificFirst (c : CoreTBox p) (sctx : CoupledSearchCtx) (obl : Array Nat) : Array Nat :=
+  let t := c.table
+  let exist? (j : Nat) : Option (Nat × Nat) := match t.nodes.getD j .top with
+    | .some ρ f => some (ρ, f)
+    | .min n ρ f => if n == 0 then none else some (ρ, f)
+    | _ => none
+  let generic (j : Nat) : Bool := match exist? j with
+    | none => false
+    | some (ρ, f) => obl.any fun j' => j' != j && match exist? j' with
+      | some (ρ', f') =>
+        f' != f && (sctx.ix.superRoles.getD ρ' #[]).contains ρ &&
+        match sctx.origNodeOf[f']? with
+        | some v => (sctx.st.labels.getD v {}).contains f
+        | none => false
+      | none => false
+  if obl.any generic then obl.filter (!generic ·) ++ obl.filter generic else obl
 
 /-- Find the next unsatisfied obligation in `SatState` and branch/expand with a global step budget. -/
 private partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
@@ -1629,7 +1734,17 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cac
         if mc == cnt then
           let invS := sctx.ix.inverse.getD sRole sRole
           for (rIn, pSrc) in s.inn[u]! do
-            if (sctx.ix.superRoles.getD rIn #[]).contains invS then
+            -- A parent already reached by a qualifying out-edge is the same neighbour, counted
+            -- once; so is a successor sharing a positive nominal with the parent.
+            let pNoms := (s.labelList[pSrc]!).filter fun j => match c.concept j with
+              | .nom _ true => true
+              | _ => false
+            let parentIsSucc := edges.any fun e =>
+              (sctx.ix.superRoles.getD e.role #[]).contains sRole &&
+              match e.target with
+              | .localNode x => x == pSrc || pNoms.any (s.labels[x]!).contains
+              | .satNode _ => false
+            if !parentIsSucc && (sctx.ix.superRoles.getD rIn #[]).contains invS then
               let pLab := s.labels[pSrc]!
               if pLab.contains d then
                 if cnt == 0 then return (.clashed, rem)
@@ -1668,7 +1783,7 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cac
     let lab := s.labels[u]!
     let lo := s.loops[u]!
     let edges := s.out[u]!
-    for j in s.oblList[u]! do
+    for j in specificFirst c sctx (s.oblList[u]!) do
       let need? : Option (Nat × Nat × Nat) := match t.nodes.getD j .top with
         | .some ρ f =>
           let sat := (lo.contains ρ && lab.contains f) ||
@@ -1752,7 +1867,9 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cac
             if sat then none
             else if predPart then some (ρ, f, cnt - 1)
             else if cnt ≥ 2 && haveNomEdges.size > haveNomDistinct then some (ρ, f, 0)
-            else some (ρ, f, cnt)
+            -- Witness only the shortfall (`sctx.minShortfall`); the fallback search witnesses
+            -- the full count.
+            else some (ρ, f, if sctx.minShortfall then cnt - (haveNonNom + haveNom) else cnt)
         | _ => none
       if let some (ρ, f, cnt) := need? then
         if cnt == 0 then
@@ -1872,7 +1989,8 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cac
         if let some uOld := s.seedToNode[seedArr]? then
           let dupNomReuse := cnt ≥ 2 && s.hasNom.getD uOld false &&
             edges.any (fun e => e.target == .localNode uOld && (sctx.ix.superRoles.getD e.role #[]).contains ρ)
-          if uOld < m && !dupNomReuse && (!s.hasNom.getD uOld false || cnt ≤ 1) then
+          if uOld < m && !dupNomReuse && (!s.hasNom.getD uOld false || cnt ≤ 1) &&
+              s.reuseKeepsPredWitness c sctx u ρ uOld then
             let sReuse := (s.addEdge c sctx u ρ f cnt (.localNode uOld)).propagate c sctx
             if !sReuse.clashed then
               return searchSatAux c sctx cache allowGraft rem sReuse repairFuel
@@ -1937,7 +2055,7 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cac
 
   -- Critical-ABox search: the caller grafts the raw graph and certifies the whole state.
   if !sctx.critNomRoot.isEmpty then
-    return (.sat s.toLocalGraph, rem)
+    return (.sat (dedupNomEdges c sctx s.toLocalGraph), rem)
   -- All obligations satisfied: certify with `checkLocalModel` (attaching any needed `nomOverrides`)!
   let g := s.toLocalGraphWithOverrides c sctx
   if checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx g then
@@ -1987,7 +2105,14 @@ private def searchSatCoupledOnce (c : CoreTBox p) (sctx : CoupledSearchCtx) (pre
   | .sat g => return .sat g
   | .clashed | .incomplete =>
     let (res2, _) := searchSatAux c sctx cache false (min budget 800) s 2
-    return res2
+    match res2 with
+    | .sat g => return .sat g
+    | _ =>
+      if !sctx.minShortfall then return res2
+      let (res3, _) := searchSatAux c { sctx with minShortfall := false } cache true budget s 2
+      match res3 with
+      | .sat g => return .sat g
+      | _ => return res2
 
 /-- Run fast local completion-graph search for `premises`. Instead of a fixed ontology-tuned budget,
     an `.incomplete` outcome escalates geometrically (budget ×4, local-node cap ×2) for up to
@@ -3646,7 +3771,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
         if let some low := sctx.dataLowerArr.getD j none then
           for k in sctx.ctx.dataAnte do
             if !(labels[u]!).contains k then
-              if dataImplies p low (c.concept k) == some true then
+              if dataForces p low (c.concept k) then
                 pendingAdds := pendingAdds.push (u, k)
 
       -- Flush `pendingAdds`

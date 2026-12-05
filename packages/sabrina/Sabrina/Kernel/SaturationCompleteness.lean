@@ -370,14 +370,17 @@ def PredMin (c : CoreTBox p) (st : State) (crit : Array Bool) (v n ρ f : Nat) :
     ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {} ∧
     ¬ hasPosNom c st e.target ∧ n ≤ e.count + 1)
 
-/-- A positive data value antecedent `∃dp.{l}` is refuted at a subject whose data-CSP
-    solution has no `dp` edge to the value of `l` (any other antecedent: not refuted here). -/
+/-- A positive data antecedent is refuted at a subject whose data-CSP solution witnesses it
+    nowhere: `∃dp.{l}` when no `dp` edge goes to the value of `l`, and `∃dp.R` when no `dp`
+    edge goes to a value in `R` (any other antecedent: not refuted here). -/
 def dataSolRefutes (a : Concept) (sol : List DataEdge) : Bool :=
   match a with
   | .dataValue dp lit true =>
     match decodeLiteral lit with
     | some val => !sol.contains (dp, 0, val)
     | none => true
+  | .dataSome dp dr =>
+    dr.isSROIQD && sol.all fun e => e.1 != dp || e.2.1 != 0 || !evalDataRange dr e.2.2
   | _ => false
 
 /-- Local closure specification of a saturated graph `(st, crit)` on its active
@@ -4936,17 +4939,37 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
         dsimp only at hcc
         apply Classical.byContradiction
         intro hkNot
-        obtain ⟨y, hyDp, _⟩ := hholds
+        obtain ⟨y, hyDp, hyR⟩ := hholds
         have ⟨hnt, hnb⟩ : dp ≠ topDataProperty ∧ dp ≠ bottomDataProperty := by
           unfold isCoreDataPropIRI at hcc
           simp only [Bool.and_eq_true, bne_iff_ne] at hcc
           exact hcc
         simp only [unravelInterp, hnt, hnb, ↓reduceIte] at hyDp
-        obtain ⟨vVal, _, hvSol⟩ := hyDp
+        obtain ⟨vVal, hyV, hvSol⟩ := hyDp
         have hne : nodeData c.table st (objProj x) ≠ [] := by
           intro hempty; simp [nodeDataSol, hempty] at hvSol
         obtain ⟨_, hsol, _⟩ := unravel_data_sol hcl hv₀ hne
         obtain ⟨L, hLmem, _, hdpSub⟩ := solveDataCSP_edge_origin hsol hvSol
+        -- Refutation by the solution: the witness value lies in `dr`, so some `dp` edge does.
+        have hnoRef : dataSolRefutes (c.concept k)
+            ((solveDataCSP (mkSubjectsDataCSP p [(0, nodeData c.table st (objProj x))] [])).getD []) = false := by
+          rw [hck]
+          have hneB : (nodeData c.table st (objProj x)).isEmpty = false := by
+            cases h : nodeData c.table st (objProj x) with
+            | nil => exact absurd h hne
+            | cons _ _ => rfl
+          have hsolEq : nodeDataSol c st (objProj x) =
+              (solveDataCSP (mkSubjectsDataCSP p [(0, nodeData c.table st (objProj x))] [])).getD [] := by
+            simp only [nodeDataSol, hneB]; rfl
+          rw [← hsolEq]
+          cases hdr : dr.isSROIQD with
+          | false => simp [dataSolRefutes, hdr]
+          | true =>
+            have hev : evalDataRange dr vVal = true := by
+              rw [evalDataRange_iff hdr (unravelInterp c st crit v₀ hcl hv₀) vVal]
+              rw [hyV] at hyR; exact hyR
+            simp only [dataSolRefutes, hdr, Bool.true_and, List.all_eq_false]
+            exact ⟨(dp, 0, vVal), hvSol, by simp [hev]⟩
         simp only [mkSubjectsDataCSP, List.mem_flatMap, List.mem_singleton, List.mem_filterMap] at hLmem
         obtain ⟨_, rfl, d, hdMem, hdLow⟩ := hLmem
         have hlow : ∃ low, dataLower d = some low ∧ low.1 = L.dp := by
@@ -4956,7 +4979,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
           · obtain rfl := hdLow; rfl
         obtain ⟨⟨q, rng, cnt⟩, hdlEq, hlowDp⟩ := hlow
         have himp := ((hcl.dataAnteClosed _ x.2.active k hklt ⟨etb, hetbMem, hetbPos⟩
-          (by rw [hck]; rfl) hkNot).resolve_right (by rw [hck]; simp [dataSolRefutes]))
+          (by rw [hck]; rfl) hkNot).resolve_right (fun h => Bool.false_ne_true (hnoRef.symm.trans h)))
           d hdMem (q, rng, cnt) hdlEq
         rw [hck] at himp
         unfold dataImplies dataSupers at himp

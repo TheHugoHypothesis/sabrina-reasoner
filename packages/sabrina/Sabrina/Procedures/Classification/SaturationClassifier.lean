@@ -33,14 +33,6 @@ open Sabrina.OWL2.SatGraph.Verification
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
-/-- Whether an IRI uses any of the four reserved fresh prefixes introduced by
-    `RoleAbsorption.absorbOntology`. -/
-def usesAbsorbPrefix (s : IRI) : Bool :=
-  s.startsWith absorbPrefix ||
-  s.startsWith subAbsorbPrefix1 ||
-  s.startsWith subAbsorbPrefix2 ||
-  s.startsWith subAbsorbPrefix3
-
 /-- Whether a normalized `Problem` mentions `owl:real` (handled by the
     `realDatatypeMap` path rather than `datatypeMap`). -/
 def problemUsesOwlReal (p : Problem) : Bool :=
@@ -183,108 +175,6 @@ def classifyPureSaturation (o : Ontology) (namedClasses : List IRI) : Option Cla
             some (buildHierarchyFromSat namedClasses isUnsat subsOf)
 
 /-! ### Semantic Soundness & Completeness Bridge -/
-
-private theorem not_usesPrefix_of_not_usesAbsorbPrefix {s : IRI} (h : usesAbsorbPrefix s = false) :
-    s.startsWith absorbPrefix = false ∧
-    s.startsWith subAbsorbPrefix1 = false ∧
-    s.startsWith subAbsorbPrefix2 = false ∧
-    s.startsWith subAbsorbPrefix3 = false := by
-  unfold usesAbsorbPrefix at h
-  simp only [Bool.or_eq_false_iff] at h
-  exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
-
-private theorem entails_iff_not_sat_counter {O : Ontology} {qAx wAx : Axiom}
-    (hneg : negateQueryAxiom qAx = some wAx) :
-    Entails datatypeMap O [qAx] ↔ ¬ Satisfiable datatypeMap (wAx :: O) := by
-  rw [counterexample_sat_iff O hneg]
-  exact Classical.not_not.symm
-
-private theorem not_prefix_thing_of_head_u {pre : String} (hhead : pre.toList.head? = some 'u') :
-    ¬ pre.toList <+: thing.toList := by
-  intro ⟨t, ht⟩
-  cases hpl : pre.toList with
-  | nil => rw [hpl] at hhead; cases hhead
-  | cons c cs =>
-    rw [hpl] at hhead ht
-    injection hhead with hc
-    subst hc
-    have hthing : thing.toList.head? = some 'h' := by decide
-    rw [← ht] at hthing
-    cases hthing
-
-private theorem absorbOntology_entails_subClass_iff {o : Ontology} {a b : IRI}
-    (ha : usesAbsorbPrefix a = false) (hb : usesAbsorbPrefix b = false) :
-    Entails datatypeMap (absorbOntology o) [.subClassOf (.named a) (.named b)] ↔
-      Entails datatypeMap o [.subClassOf (.named a) (.named b)] := by
-  have hneg : negateQueryAxiom (.subClassOf (.named a) (.named b)) =
-      some (existsWitnessAxiom (.intersection (.named a) (.complement (.named b)))) := rfl
-  rw [entails_iff_not_sat_counter hneg, entails_iff_not_sat_counter hneg]
-  apply not_congr
-  let wAx := existsWitnessAxiom (.intersection (.named a) (.complement (.named b)))
-  have hcons : ∀ O : Ontology, Satisfiable datatypeMap (wAx :: O) ↔ Satisfiable datatypeMap (O ++ [wAx]) := fun O =>
-    satisfiable_congr_mem fun ax => by simp [or_comm]
-  rw [hcons (absorbOntology o), hcons o]
-  obtain ⟨ha0, ha1, ha2, ha3⟩ := not_usesPrefix_of_not_usesAbsorbPrefix ha
-  obtain ⟨hb0, hb1, hb2, hb3⟩ := not_usesPrefix_of_not_usesAbsorbPrefix hb
-  have hw : ∀ pre : String, pre.toList.head? = some 'u' →
-      a.startsWith pre = false → b.startsWith pre = false →
-      ∀ ax ∈ [wAx], axiomUsesPrefix pre ax = false := by
-    intro pre hhead hpa hpb ax hax
-    rw [List.mem_singleton.mp hax]
-    simp [wAx, existsWitnessAxiom, axiomUsesPrefix, exprUsesPrefix, hpa, hpb,
-      not_prefix_thing_of_head_u hhead]
-  exact absorbOntology_append_sat_iff o [wAx]
-    (hw absorbPrefix (by decide) ha0 hb0)
-    (hw subAbsorbPrefix1 (by decide) ha1 hb1)
-    (hw subAbsorbPrefix2 (by decide) ha2 hb2)
-    (hw subAbsorbPrefix3 (by decide) ha3 hb3)
-
-private theorem entails_unsat_iff_not_sat_witness (O : Ontology) (a : IRI) :
-    Entails datatypeMap O [.subClassOf (.named a) (.named nothing)] ↔
-      ¬ Satisfiable datatypeMap (existsWitnessAxiom (.named a) :: O) := by
-  have hneg : negateQueryAxiom (.subClassOf (.named a) (.named nothing)) =
-      some (existsWitnessAxiom (.intersection (.named a) (.complement (.named nothing)))) := rfl
-  rw [entails_iff_not_sat_counter hneg]
-  apply not_congr
-  constructor
-  · rintro ⟨i, assign, hsat⟩
-    refine ⟨i, assign, fun ax hax => ?_⟩
-    rcases List.mem_cons.mp hax with rfl | htail
-    · intro x hx
-      obtain ⟨y, hxy, hy⟩ := hsat _ (List.mem_cons_self ..) x hx
-      exact ⟨y, hxy, hy.1⟩
-    · exact hsat ax (List.mem_cons_of_mem _ htail)
-  · rintro ⟨i, assign, hsat⟩
-    refine ⟨i, assign, fun ax hax => ?_⟩
-    rcases List.mem_cons.mp hax with rfl | htail
-    · intro x hx
-      obtain ⟨y, hxy, hy⟩ := hsat _ (List.mem_cons_self ..) x hx
-      exact ⟨y, hxy, hy, (i.withAnonymous assign).nothingExt y⟩
-    · exact hsat ax (List.mem_cons_of_mem _ htail)
-
-private theorem absorbOntology_entails_unsat_iff {o : Ontology} {a : IRI}
-    (ha : usesAbsorbPrefix a = false) :
-    Entails datatypeMap (absorbOntology o) [.subClassOf (.named a) (.named nothing)] ↔
-      Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] := by
-  rw [entails_unsat_iff_not_sat_witness, entails_unsat_iff_not_sat_witness]
-  apply not_congr
-  let wAx := existsWitnessAxiom (.named a)
-  have hcons : ∀ O : Ontology, Satisfiable datatypeMap (wAx :: O) ↔ Satisfiable datatypeMap (O ++ [wAx]) := fun O =>
-    satisfiable_congr_mem fun ax => by simp [or_comm]
-  rw [hcons (absorbOntology o), hcons o]
-  obtain ⟨ha0, ha1, ha2, ha3⟩ := not_usesPrefix_of_not_usesAbsorbPrefix ha
-  have hw : ∀ pre : String, pre.toList.head? = some 'u' →
-      a.startsWith pre = false →
-      ∀ ax ∈ [wAx], axiomUsesPrefix pre ax = false := by
-    intro pre hhead hpa ax hax
-    rw [List.mem_singleton.mp hax]
-    simp [wAx, existsWitnessAxiom, axiomUsesPrefix, exprUsesPrefix, hpa,
-      not_prefix_thing_of_head_u hhead]
-  exact absorbOntology_append_sat_iff o [wAx]
-    (hw absorbPrefix (by decide) ha0)
-    (hw subAbsorbPrefix1 (by decide) ha1)
-    (hw subAbsorbPrefix2 (by decide) ha2)
-    (hw subAbsorbPrefix3 (by decide) ha3)
 
 private theorem problem_sat_iff_models {p : Problem} :
     Satisfiable datatypeMap p.toOntology ↔ ∃ i : Interpretation datatypeMap, p.Models i := by
