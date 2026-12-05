@@ -24,7 +24,7 @@ Sources live under `packages/sabrina/Sabrina/`. A module may import modules of i
 
 ### Calculi vs engines
 
-- **Calculi** (layer 2) are proved: their answers are correct by theorem, whatever input they get. The Kernel builds on them: its checkers are stated over saturation states, and refutation trees close data clashes with the proved datatype-constraint solver. Changing a calculus means re-proving it. Turning the global saturation into a certified engine (emitting derivations for a Kernel checker) is ROADMAP W.5.
+- **Calculi** (layer 2) are proved: their answers are correct by theorem, whatever input they get. The Kernel builds on them: its checkers are stated over saturation states, and refutation trees close data clashes with the proved datatype-constraint solver. Changing a calculus means re-proving it. Turning the global saturation into a certified engine (emitting derivations for a Kernel checker) is a later ROADMAP step.
 - **Engines** (layer 4) are certified: they may use any heuristic, budget or parallel schedule, and nothing they compute is trusted until a Kernel checker accepts it. They sit above the Kernel, so no checker can depend on them.
 
 ## Naming

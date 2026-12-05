@@ -5,8 +5,8 @@ import Lean.Data.Json
 # Strategy record
 
 Every knob that decides *how* SABRINA answers, in one place: which engines the classification
-pipeline may try, the coupled-search parameters, worker counts and thresholds. See ARCHITECTURE.md
-(layer 5) and ROADMAP item W.2.
+pipeline may try, the coupled-search parameters, worker counts and thresholds. See ARCHITECTURE.md,
+"Strategy".
 
 Correctness never depends on a strategy. Engines are either proved or certified by the Kernel,
 and the exact SROIQ(D) tableau is always the last, complete fallback. So a strategy can only
