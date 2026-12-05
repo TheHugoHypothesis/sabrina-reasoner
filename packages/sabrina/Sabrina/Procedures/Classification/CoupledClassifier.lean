@@ -7,7 +7,8 @@ import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
 
 /-! # Certified classifier coupling global saturation with tableau search
 
-    Combines certified global saturation (`runWithABox` + `certifyCoreProblem` + `certifySatClosed`)
+    Combines certified global saturation (`runWithABox` + `certifyCoreProblem` + `certifySatClosed`;
+    a base node answers a class, or witnesses consistency, only when it passes `rootOkB`)
     with certified local models (`checkLocalModel`), certified refutations
     (`checkIntRefuteRoot`), and the parallel saturation-coupled tableau search (`solveCoupled` + `warmCoupledCache`):
 
@@ -112,7 +113,7 @@ def coupledClassStatusAt (c : CoreTBox p) (res : Result) (a : IRI) :
         some (idx, v, res.state.clashed.getD v false, res.critical.getD v false)
       else none
 
-private def coupledClassStatusAtBase (c : CoreTBox p) (res : Result)
+private def coupledClassStatusAtBase (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stBase : State) (critBase : Array Bool) (a : IRI) :
     Option (Nat × Nat × Bool × Bool) :=
   match c.table.lookup (.lit a true) with
@@ -125,7 +126,7 @@ private def coupledClassStatusAtBase (c : CoreTBox p) (res : Result)
         let cl := res.state.clashed.getD v false
         let cr := res.critical.getD v false ||
           !(decide (v < stBase.rep.size) && !critBase.getD v false &&
-            !stBase.clashed.getD v false && stBase.rep.getD v 0 == idx)
+            !stBase.clashed.getD v false && stBase.rep.getD v 0 == idx && rootOkB c ix stBase v)
         some (idx, v, cl, cr)
       else none
 
@@ -135,6 +136,12 @@ private def coupledHasActiveNodeState (st : State) (crit : Array Bool) : Bool :=
 
 private def coupledHasActiveNode (res : Result) : Bool :=
   coupledHasActiveNodeState res.state res.critical
+
+/-- Some active node of `(st, crit)` can be the root of the unravelling (`rootOkB`). -/
+private def coupledHasRootNodeState (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
+  let ix := c.index
+  (List.range st.rep.size).any fun v =>
+    !st.clashed.getD v false && !crit.getD v false && rootOkB c ix st v
 
 /-! ### 2. Per-Class Certified Evidence (`CoupledClassCert`) & Verification -/
 
@@ -179,7 +186,7 @@ private def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result
     | some (_, _, clashed, _) => clashed
     | none => false
   | .nonCritSat idx subs =>
-    match coupledClassStatusAtBase c res stBase critBase a with
+    match coupledClassStatusAtBase c ix res stBase critBase a with
     | some (idx', _, clashed, crit) =>
       idx == idx' && !clashed && !crit && subs == subsumers c res sig idx
     | none => false
@@ -261,7 +268,7 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
     (sharedModels : Array LocalGraph) (sharedIdx : Array (Std.HashMap Nat Nat))
     (sctxSat sctxUnsat : CoupledSearchCtx)
     (cache : CoupledSubGraphCache) (sig : Std.HashSet IRI) (a : IRI) : Option CoupledClassCert := Id.run do
-  match coupledClassStatusAtBase c res stBase critBase a with
+  match coupledClassStatusAtBase c sctxSat.ix res stBase critBase a with
   | some (_, _, true, _) =>
     return some .clashedSat
   | some (idx, _, false, false) =>
@@ -342,13 +349,13 @@ private def coupledSolveAndVerify (core : CoreTBox p) (ix : CoreTBox.Index) (res
 
 /-- Check that every class has a verified certificate, check consistency, and build the
     deterministic `ClassHierarchy` from `certsList`. -/
-private def coupledFinalize (stBase : State) (critBase : Array Bool) (namedClasses : List IRI)
+private def coupledFinalize (c : CoreTBox p) (stBase : State) (critBase : Array Bool) (namedClasses : List IRI)
     (certsList : List (IRI × Option CoupledClassCert)) (numWorkers : Nat := 8) : Option ClassHierarchy :=
   let allOk := certsList.all fun ac => ac.2.isSome
   if !allOk then none
   else
     let consistentOk :=
-      coupledHasActiveNodeState stBase critBase ||
+      coupledHasRootNodeState c stBase critBase ||
       certsList.any fun ac =>
         match ac.2 with
         | some (.critSat _ _ _ _ _) => true
@@ -401,6 +408,12 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
   let sharedModels : Array LocalGraph :=
     (sharedRaw.filterMap id).toArray
   let sharedIdx := buildSharedModelIndex sharedModels
+  -- Warm the sub-graph cache in proportion to the classes the base leaves to the search.
+  let searchClasses := namedClasses.countP fun a =>
+    match coupledClassStatusAtBase core ix res stBase critBase a with
+    | some (_, _, clashed, crit) => !clashed && crit
+    | none => true
+  let warmNodes := min params.warmCacheNodes (8 * searchClasses)
   -- Optionally stack `sharedModels[0]` onto `(stBase, critBase)` so any leftover Phase 1 /
   -- Phase 2 queries can graft onto all resolved critical nodes in O(1). The stacked context is
   -- certified on its own task while the per-class phase runs against it.
@@ -413,24 +426,24 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
       else none
     | none => none
   let baseRun : Unit → Option ClassHierarchy := fun _ =>
-    let cache := warmCoupledCache core sctxBase params.warmCacheNodes (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0)))
+    let cache := warmCoupledCache core sctxBase warmNodes (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0)))
     let certsList : List (IRI × Option CoupledClassCert) :=
       mapParallel numWorkers
         (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stBase critBase ctxBase sig
           (solveOneClassCoupled core params res stBase critBase sharedModels sharedIdx sctxBase sctxUnsat cache sig) a))
         namedClasses params.tasksPerWorker
-    coupledFinalize stBase critBase namedClasses certsList numWorkers
+    coupledFinalize core stBase critBase namedClasses certsList numWorkers
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
     let (okSat, certsList) := par2 (fun _ => certLocalCertCtx core ix stSat critSat ctxSat) fun _ =>
       let sctxSat := coupledSearchCtxP params core ix stSat critSat ctxSat
         (some res.state.rep.size) (some res.state.nodeOf)
-      let cache := warmCoupledCache core sctxSat params.warmCacheNodes (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0)))
+      let cache := warmCoupledCache core sctxSat warmNodes (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0)))
       (mapParallel numWorkers
         (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig
           (solveOneClassCoupled core params res stBase critBase sharedModels sharedIdx sctxSat sctxUnsat cache sig) a))
         namedClasses params.tasksPerWorker : List (IRI × Option CoupledClassCert))
-    if okSat then coupledFinalize stBase critBase namedClasses certsList numWorkers
+    if okSat then coupledFinalize core stBase critBase namedClasses certsList numWorkers
     else baseRun ()
   | none => baseRun ()
 
@@ -559,7 +572,7 @@ def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat :
             | some (_, _, clashed, crit) => clashed || !crit
             | none => false
           if allSatDecided then
-            if certifySatClosed core res.state res.critical && coupledHasActiveNode res then
+            if certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res then
               let isUnsat := fun a =>
                 match coupledClassStatusAt core res a with
                 | some (_, _, clashed, _) => clashed
@@ -627,7 +640,7 @@ def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers :
             | none => false
           if Observability.emit "coupled.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
               fun _ => allSatDecided then
-            if (Observability.timed "coupled.certify_closed" fun _ => certifySatClosed core res.state res.critical) &&
+            if (Observability.timed "coupled.certify_closed" fun _ => certifySatClosedStrict core res.state res.critical) &&
                 coupledHasActiveNode res then
               let isUnsat := fun a =>
                 match coupledClassStatusAt core res a with
@@ -1074,7 +1087,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
           · cases hcs
   | nonCritSat idx subs =>
     unfold verifyClassCert at hvc
-    cases hcs : coupledClassStatusAtBase core res stBase critBase a with
+    cases hcs : coupledClassStatusAtBase core core.index res stBase critBase a with
     | none => rw [hcs] at hvc; cases hvc
     | some tup =>
       rcases tup with ⟨idx', v, cl, cr⟩
@@ -1097,10 +1110,10 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
             rw [← hcrDef] at hcrF
             simp only [Bool.or_eq_false_iff, Bool.not_eq_false', Bool.and_eq_true,
               decide_eq_true_eq, Bool.not_eq_true', beq_iff_eq] at hcrF
-            obtain ⟨_, ⟨⟨⟨hvBaseLt, hcrBaseF⟩, hclBaseF⟩, hrepBaseEq⟩⟩ := hcrF
+            obtain ⟨_, ⟨⟨⟨⟨hvBaseLt, hcrBaseF⟩, hclBaseF⟩, hrepBaseEq⟩, hrootBase⟩⟩ := hcrF
             have hact : ActiveNode stBase critBase v0 := ⟨hvBaseLt, hcrBaseF, hclBaseF⟩
             obtain ⟨hmU, hholdsU, hcompU⟩ := unravel_root_sat_and_complete core hclBase hcoreP hact
-              (certifySatClosed_rootSomeOk core hcoreP hcertClosed _ hact)
+              (certifySatClosed_rootSomeOk core hcoreP hcertClosed _ hact hrootBase)
             rw [hrepBaseEq, core.concept_eq_of_getElem? (Table.lookup_spec hlk)] at hholdsU hcompU
             have hsatA : ∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x :=
               ⟨_, hmU, _, hholdsU⟩
@@ -1314,7 +1327,7 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
     (hsharedOk : ∀ g ∈ sharedModels.toList,
       checkLocalModel core core.index stBase critBase ctxBase g false = true)
     (hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true)
-    (hfin : coupledFinalize stBase critBase namedClasses
+    (hfin : coupledFinalize core stBase critBase namedClasses
       (namedClasses.map fun a => (a, coupledSolveAndVerify core core.index
         (runWithABox core namedClasses (aboxSeeds p)).2.1 stBase critBase sharedModels stSat critSat ctxSat
         (coupledBuildSigSet namedClasses) solveFn a)) numWorkers = some h) :
@@ -1357,17 +1370,17 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
         cases hvc : verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert with
         | false => simp [hvc] at hsome
         | true => simp [hvc]
-    cases hcons : (coupledHasActiveNodeState stBase critBase ||
+    cases hcons : (coupledHasRootNodeState core stBase critBase ||
         (namedClasses.map fun a => (a, vf a)).any fun ac =>
           match ac.2 with | some (.critSat _ _ _ _ _) => true | _ => false) with
     | false =>
-      change (if !(coupledHasActiveNodeState stBase critBase ||
+      change (if !(coupledHasRootNodeState core stBase critBase ||
         List.any (namedClasses.map fun a => (a, vf a)) fun ac =>
           match ac.2 with | some (.critSat _ _ _ _ _) => true | _ => false)
         then none else _) = some h at hfin
       rw [hcons] at hfin; simp at hfin
     | true =>
-      change (if !(coupledHasActiveNodeState stBase critBase ||
+      change (if !(coupledHasRootNodeState core stBase critBase ||
         List.any (namedClasses.map fun a => (a, vf a)) fun ac =>
           match ac.2 with | some (.critSat _ _ _ _ _) => true | _ => false)
         then none else _) = some h at hfin
@@ -1379,14 +1392,15 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
       have hsatO : Satisfiable datatypeMap o := by
         rw [hmodels]
         rcases Bool.or_eq_true_iff.mp hcons with hactAny | hcritAny
-        · unfold coupledHasActiveNodeState at hactAny
+        · unfold coupledHasRootNodeState at hactAny
           obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
           have hvLt : v < stBase.rep.size := List.mem_range.mp hvRange
           simp only [Bool.and_eq_true, Bool.not_eq_true'] at hvAct
+          obtain ⟨⟨hvCl, hvCr⟩, hvRoot⟩ := hvAct
           have hcoreP := certifyCoreProblem_sound core hcertCore
           have hclB := certifySatClosed_sound core hcoreP hcertClosed
-          obtain ⟨hm, _, _⟩ := unravel_root_sat_and_complete core hclB hcoreP ⟨hvLt, hvAct.2, hvAct.1⟩
-            (certifySatClosed_rootSomeOk core hcoreP hcertClosed _ ⟨hvLt, hvAct.2, hvAct.1⟩)
+          obtain ⟨hm, _, _⟩ := unravel_root_sat_and_complete core hclB hcoreP ⟨hvLt, hvCr, hvCl⟩
+            (certifySatClosed_rootSomeOk core hcoreP hcertClosed _ ⟨hvLt, hvCr, hvCl⟩ hvRoot)
           exact ⟨_, hm⟩
         · obtain ⟨ac, hacMem, hacSat⟩ := List.any_eq_true.mp hcritAny
           have hvc := List.all_eq_true.mp hallOk ac hacMem
@@ -1700,7 +1714,7 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
             | true =>
               -- Pure saturation fast path (or critical-ABox fallback)
               simp only [hallSat, ↓reduceIte] at hcls
-              cases hfast : (certifySatClosed core res.state res.critical && coupledHasActiveNode res) with
+              cases hfast : (certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res) with
               | false =>
                 simp only [hfast, Bool.false_eq_true, ↓reduceIte] at hcls
                 rw [← hresEq] at hcls
@@ -1709,7 +1723,7 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
                 simp only [hfast, ↓reduceIte, Option.some.injEq] at hcls
                 subst hcls
                 obtain ⟨hcertClosed, hactAny⟩ := Bool.and_eq_true_iff.mp hfast
-                have hcertClosed' : certifySatClosed core
+                have hcertClosed' : certifySatClosedStrict core
                     (runWithABox core namedClasses (aboxSeeds p)).2.1.state
                     (runWithABox core namedClasses (aboxSeeds p)).2.1.critical = true := hresEq ▸ hcertClosed
                 have hsatO : Satisfiable datatypeMap o := by

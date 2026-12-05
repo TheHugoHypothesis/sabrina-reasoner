@@ -6,7 +6,7 @@ import Sabrina.Kernel.SaturationCompleteness
 
     Answers ontology classification directly from the certified global
     saturation graph (`SatGraph.runWithABox` + `certifyCoreProblem` +
-    `certifySatClosed`):
+    `certifySatClosedStrict`):
 
     - `classifyPureSaturation`: when `runWithABox` detects ABox inconsistency,
       or when every named class is either clashed or certified non-critical
@@ -152,7 +152,7 @@ def classifyPureSaturation (o : Ontology) (namedClasses : List IRI) : Option Cla
             equivalences := []
             directParents := []
           }
-        else if !certifyCoreProblem core || !certifySatClosed core res.state res.critical then
+        else if !certifyCoreProblem core || !certifySatClosedStrict core res.state res.critical then
           none
         else if !hasActiveNode res then
           none
@@ -296,7 +296,7 @@ theorem classifyPureSaturation_sound_complete {o : Ontology} {namedClasses : Lis
           cases hcertCore : certifyCoreProblem core with
           | false => simp [hcertCore] at hcls
           | true =>
-            cases hcertClosed : certifySatClosed core res.state res.critical with
+            cases hcertClosed : certifySatClosedStrict core res.state res.critical with
             | false => simp [hcertCore, hcertClosed] at hcls
             | true =>
               simp only [hcertCore, hcertClosed, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte] at hcls
@@ -312,7 +312,7 @@ theorem classifyPureSaturation_sound_complete {o : Ontology} {namedClasses : Lis
                 | true =>
                   simp only [hdec, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hcls
                   subst hcls
-                  have hcertClosed' : certifySatClosed core
+                  have hcertClosed' : certifySatClosedStrict core
                       (runWithABox core namedClasses (aboxSeeds p)).2.1.state
                       (runWithABox core namedClasses (aboxSeeds p)).2.1.critical = true := by
                     rw [hresEq]; exact hcertClosed
@@ -468,7 +468,7 @@ theorem classifyPureSaturation_sound_complete {o : Ontology} {namedClasses : Lis
 /-- Outcome of running global saturation once on an ontology:
     - `pureHierarchy?`: complete certified `ClassHierarchy` when inconsistent or
       all named classes are certified non-critical / clashed;
-    - `certified`: whether `certifyCoreProblem && certifySatClosed` succeeded;
+    - `certified`: whether `certifyCoreProblem && certifySatClosedStrict` succeeded;
     - `clashed`: named classes provably unsatisfiable by saturation soundness;
     - `nonCritical`: named classes provably satisfiable with exact subsumers
       (only populated when `certified = true`);
@@ -510,7 +510,7 @@ def analyzeSaturation (o : Ontology) (namedClasses : List IRI) : Option SatSeedR
             certified := true
           }
         else
-          let certOk := certifyCoreProblem core && certifySatClosed core res.state res.critical
+          let certOk := certifyCoreProblem core && certifySatClosedStrict core res.state res.critical
           let sig := buildSignatureSet namedClasses
           let (clashedArr, nonCritSet, kSups, critCount) := Id.run do
             let mut clashedArr : Array IRI := #[]

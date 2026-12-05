@@ -7019,6 +7019,149 @@ private theorem collectSatMinWitnesses_spec (okEdge : WitnessEdge → Bool) :
     · obtain ⟨hnd, hmem⟩ := ih seen
       exact ⟨hnd, fun e' he' => let h := hmem e' he'; ⟨List.mem_cons_of_mem _ h.1, h.2.1, h.2.2⟩⟩
 
+/-- Successor / self-loop witnessing of `∃ρ.f` at `v` (no predecessor). -/
+def someOldB (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v ρ f : Nat) : Bool :=
+  ((st.loops.getD v {}).contains ρ && (st.labels.getD v {}).contains f) ||
+  (st.out.getD v #[]).any fun e =>
+    (ix.superRoles.getD e.role #[]).contains ρ && (st.labels.getD e.target {}).contains f
+
+private theorem someOldB_sound {c : CoreTBox p} {st : State} {v ρ f : Nat}
+    (h : someOldB c c.index st v ρ f = true) :
+    (ρ ∈ st.loops.getD v {} ∧ f ∈ st.labels.getD v {}) ∨
+    ∃ e ∈ (st.out.getD v #[]).toList,
+      ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {} := by
+  unfold someOldB at h
+  rcases Bool.or_eq_true_iff.mp h with hlo | hex
+  · obtain ⟨h1a, h1b⟩ := Bool.and_eq_true_iff.mp hlo
+    exact .inl ⟨Std.HashSet.contains_iff_mem.mp h1a, Std.HashSet.contains_iff_mem.mp h1b⟩
+  · obtain ⟨idx, hidx, hcond⟩ := Array.any_eq_true.mp hex
+    obtain ⟨hsup, hf⟩ := Bool.and_eq_true_iff.mp hcond
+    exact .inr ⟨(st.out.getD v #[])[idx], array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩,
+      mem_of_contains_array hsup, Std.HashSet.contains_iff_mem.mp hf⟩
+
+/-- Successor / self-loop witnessing of `≥ cnt ρ.f` at `v` (`MinOld` with non-nominal groups). -/
+def minOldB (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v cnt ρ f : Nat) : Bool :=
+  let lab := st.labels.getD v {}
+  let edges := st.out.getD v #[]
+  (cnt == 1 && (st.loops.getD v {}).contains ρ && lab.contains f) ||
+  (cnt == 1 && edges.any fun e =>
+    (ix.superRoles.getD e.role #[]).contains ρ && (st.labels.getD e.target {}).contains f) ||
+  edges.any (fun e => e.role == ρ && e.filler == f && decide (e.count ≥ cnt)) ||
+  decide ((collectSatMinWitnesses [] (fun e =>
+    !hasPosNomArr c st e.target &&
+    (ix.superRoles.getD e.role #[]).contains ρ &&
+    (st.labels.getD e.target {}).contains f) edges.toList).foldl (fun acc e => acc + e.count) 0 ≥ cnt)
+
+private theorem minOldB_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {v cnt ρ f : Nat}
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
+    (hv : ActiveNode st crit v) (h : minOldB c c.index st v cnt ρ f = true) :
+    MinOld c st crit v cnt ρ f := by
+  unfold minOldB at h
+  dsimp only at h
+  rcases Bool.or_eq_true_iff.mp h with h123 | h4
+  · rcases Bool.or_eq_true_iff.mp h123 with h12 | h3
+    · rcases Bool.or_eq_true_iff.mp h12 with hlo | hex
+      · simp only [Bool.and_eq_true, beq_iff_eq] at hlo
+        exact .inl ⟨hlo.1.1, Std.HashSet.contains_iff_mem.mp hlo.1.2, Std.HashSet.contains_iff_mem.mp hlo.2⟩
+      · obtain ⟨hc1, hex'⟩ := Bool.and_eq_true_iff.mp hex
+        obtain ⟨idx, hidx, hcond⟩ := Array.any_eq_true.mp hex'
+        obtain ⟨hsup, hf⟩ := Bool.and_eq_true_iff.mp hcond
+        exact .inr (.inl ⟨beq_iff_eq.mp hc1, (st.out.getD v #[])[idx],
+          array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩,
+          mem_of_contains_array hsup, Std.HashSet.contains_iff_mem.mp hf⟩)
+    · obtain ⟨idx, hidx, hcond⟩ := Array.any_eq_true.mp h3
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+      exact .inr (.inr (.inl ⟨(st.out.getD v #[])[idx], array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩,
+        hcond.1.1, hcond.1.2, hcond.2⟩))
+  · let okE : WitnessEdge → Bool := fun e =>
+      !hasPosNomArr c st e.target &&
+      (c.index.superRoles.getD e.role #[]).contains ρ &&
+      (st.labels.getD e.target {}).contains f
+    let es := collectSatMinWitnesses [] okE (st.out.getD v #[]).toList
+    obtain ⟨hnd, hmem⟩ := collectSatMinWitnesses_spec okE (st.out.getD v #[]).toList []
+    refine .inr (.inr (.inr ⟨es, [], hnd, fun e heEs => ?_, List.nodup_nil, (fun _ h => by cases h),
+      by simp only [List.length_nil, Nat.add_zero]; exact decide_eq_true_eq.mp h4⟩))
+    obtain ⟨he, hok, _⟩ := hmem e heEs
+    simp only [okE, Bool.and_eq_true] at hok
+    refine ⟨he, mem_of_contains_array hok.1.2, Std.HashSet.contains_iff_mem.mp hok.2, ?_⟩
+    intro hnom
+    have htAct := hactOut v hv e he
+    have htrue := (hasPosNomArr_iff c (hll e.target htAct)).mpr hnom
+    rw [htrue] at hok; cases hok.1.1
+
+/-- Executable `PredSome`: `v` has no positive nominal, some active predecessor, and every active
+    predecessor carries `f` along a role whose inverse is below `ρ`. -/
+def predSomeB (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool) (v ρ f : Nat) : Bool :=
+  !hasPosNomArr c st v &&
+  (st.inn.getD v #[]).any (fun q => isActive st crit q.2) &&
+  (st.inn.getD v #[]).all fun q => !isActive st crit q.2 ||
+    ((ix.superRoles.getD (ix.inverse.getD q.1 q.1) #[]).contains ρ && (st.labels.getD q.2 {}).contains f)
+
+private theorem predSomeB_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {v ρ f : Nat}
+    (hllv : ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (h : predSomeB c c.index st crit v ρ f = true) : PredSome c st crit v ρ f := by
+  unfold predSomeB at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨⟨hnom, hany⟩, hall⟩ := h
+  refine ⟨fun hn => ?_, ?_, fun ρ' u hin hu => ?_⟩
+  · rw [(hasPosNomArr_iff c hllv).mpr hn] at hnom; cases hnom
+  · obtain ⟨idx, hidx, hcond⟩ := Array.any_eq_true.mp hany
+    exact ⟨_, _, array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩, isActive_iff.mp hcond⟩
+  · have h1 := array_all_sound hall (ρ', u) hin
+    rw [isActive_iff.mpr hu, Bool.not_true, Bool.false_or] at h1
+    obtain ⟨hsup, hf⟩ := Bool.and_eq_true_iff.mp h1
+    exact ⟨mem_of_contains_array hsup, Std.HashSet.contains_iff_mem.mp hf⟩
+
+/-- Executable `PredMin`. -/
+def predMinB (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool) (v cnt ρ f : Nat) : Bool :=
+  predSomeB c ix st crit v ρ f &&
+  (decide (cnt ≤ 1) || (st.out.getD v #[]).any fun e =>
+    (ix.superRoles.getD e.role #[]).contains ρ && (st.labels.getD e.target {}).contains f &&
+    !hasPosNomArr c st e.target && decide (cnt ≤ e.count + 1))
+
+private theorem predMinB_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {v cnt ρ f : Nat}
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
+    (hv : ActiveNode st crit v) (h : predMinB c c.index st crit v cnt ρ f = true) :
+    PredMin c st crit v cnt ρ f := by
+  unfold predMinB at h
+  obtain ⟨hps, hrest⟩ := Bool.and_eq_true_iff.mp h
+  refine ⟨predSomeB_sound (hll v hv) hps, ?_⟩
+  rcases Bool.or_eq_true_iff.mp hrest with hle | hex
+  · exact .inl (decide_eq_true_eq.mp hle)
+  · obtain ⟨idx, hidx, hcond⟩ := Array.any_eq_true.mp hex
+    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hcond
+    obtain ⟨⟨⟨hsup, hf⟩, hnn⟩, hcnt⟩ := hcond
+    have he : (st.out.getD v #[])[idx] ∈ (st.out.getD v #[]).toList :=
+      array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩
+    refine .inr ⟨_, he, mem_of_contains_array hsup, Std.HashSet.contains_iff_mem.mp hf, fun hn => ?_, hcnt⟩
+    rw [(hasPosNomArr_iff c (hll _ (hactOut v hv _ he))).mpr hn] at hnn; cases hnn
+
+/-- Root condition, executable: every existential label of `v` is witnessed by a self-loop or an
+    outgoing edge, so `v` can be the root of the tree unravelling (`rootSomeOk_of_rootOkB`). -/
+def rootOkB (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v : Nat) : Bool :=
+  (st.labelList.getD v #[]).all fun j =>
+    match c.table.nodes.getD j .top with
+    | .some ρ f => someOldB c ix st v ρ f
+    | .min cnt ρ f => cnt == 0 || minOldB c ix st v cnt ρ f
+    | _ => true
+
+theorem rootSomeOk_of_rootOkB {c : CoreTBox p} {st : State} {crit : Array Bool} {v : Nat}
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
+    (hv : ActiveNode st crit v) (h : rootOkB c c.index st v = true) : RootSomeOk c st crit v := by
+  unfold rootOkB at h
+  refine ⟨fun j hj ρ f hnd => ?_, fun j hj n ρ f hnd hn => ?_⟩
+  · have h1 := array_all_sound h j ((hll v hv j).mpr hj)
+    rw [hnd] at h1; dsimp only at h1
+    exact someOldB_sound h1
+  · have h1 := array_all_sound h j ((hll v hv j).mpr hj)
+    rw [hnd] at h1; dsimp only at h1
+    have hnz : (n == 0) = false := beq_false_of_ne (by omega)
+    rw [hnz, Bool.false_or] at h1
+    exact minOldB_sound hll hactOut hv h1
+
 /-- Sub-checker 4a: basic label-expansion fields (noBottom, noComplement, conj, disj, some, min,
     local all, self, atomValid). -/
 private def certLabelsBasic (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
@@ -7040,20 +7183,10 @@ private def certLabelsBasic (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) 
           | .conj l r => lab.contains l && lab.contains r
           | .disj l r =>
             labeledAlternative t lab t.nodes.size l || labeledAlternative t lab t.nodes.size r
-          | .some ρ f =>
-            (loops.contains ρ && lab.contains f) ||
-            edges.any fun e => (ix.superRoles.getD e.role #[]).contains ρ && (st.labels.getD e.target {}).contains f
+          | .some ρ f => someOldB c ix st v ρ f || predSomeB c ix st crit v ρ f
           | .min cnt ρ f =>
             if cnt == 0 then true
-            else
-              (cnt == 1 && loops.contains ρ && lab.contains f) ||
-              (cnt == 1 && edges.any fun e =>
-                (ix.superRoles.getD e.role #[]).contains ρ && (st.labels.getD e.target {}).contains f) ||
-              edges.any (fun e => e.role == ρ && e.filler == f && decide (e.count ≥ cnt)) ||
-              decide ((collectSatMinWitnesses [] (fun e =>
-                !hasPosNomArr c st e.target &&
-                (ix.superRoles.getD e.role #[]).contains ρ &&
-                (st.labels.getD e.target {}).contains f) edges.toList).foldl (fun acc e => acc + e.count) 0 ≥ cnt)
+            else minOldB c ix st v cnt ρ f || predMinB c ix st crit v cnt ρ f
           | .all ρ' g =>
             (!loops.contains ρ' || lab.contains g) &&
             edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains ρ' || (st.labels.getD e.target {}).contains g) &&
@@ -7171,26 +7304,12 @@ private theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ f,
       c.table.nodes.getD j .top = .some ρ f →
       (ρ ∈ st.loops.getD v {} ∧ f ∈ st.labels.getD v {}) ∨
-      ∃ e ∈ (st.out.getD v #[]).toList,
-        ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {}) ∧
+      (∃ e ∈ (st.out.getD v #[]).toList,
+        ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {}) ∨
+      PredSome c st crit v ρ f) ∧
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ n ρ f,
       c.table.nodes.getD j .top = .min n ρ f → n ≥ 1 →
-      (n = 1 ∧ ρ ∈ st.loops.getD v {} ∧ f ∈ st.labels.getD v {}) ∨
-      (n = 1 ∧ ∃ e ∈ (st.out.getD v #[]).toList,
-        ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {}) ∨
-      (∃ e ∈ (st.out.getD v #[]).toList, e.role = ρ ∧ e.filler = f ∧ e.count ≥ n) ∨
-      (∃ es esNom : List WitnessEdge,
-        (es.map (·.group)).Nodup ∧
-        (∀ e ∈ es, e ∈ (st.out.getD v #[]).toList ∧
-          ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧
-          f ∈ st.labels.getD e.target {} ∧
-          ¬ hasPosNom c st e.target) ∧
-        (esNom.map (fun e => canonNom c st crit e.target)).Nodup ∧
-        (∀ e ∈ esNom, e ∈ (st.out.getD v #[]).toList ∧
-          ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧
-          f ∈ st.labels.getD e.target {} ∧
-          hasPosNom c st e.target) ∧
-        (es.foldl (fun acc e => acc + e.count) 0) + esNom.length ≥ n)) ∧
+      MinOld c st crit v n ρ f ∨ PredMin c st crit v n ρ f) ∧
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
       c.table.nodes.getD j .top = .all ρ' g → ρ' ∈ st.loops.getD v {} → g ∈ st.labels.getD v {}) ∧
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
@@ -7246,47 +7365,16 @@ private theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
     exact Bool.or_eq_true_iff.mp h1
   · intro v hv j hj ρ f hnd
     have h1 := (hjEntry v hv j hj).2; rw [hnd] at h1; dsimp only at h1
-    rcases Bool.or_eq_true_iff.mp h1 with hlo | hex
-    · obtain ⟨h1a, h1b⟩ := Bool.and_eq_true_iff.mp hlo
-      exact .inl ⟨Std.HashSet.contains_iff_mem.mp h1a, Std.HashSet.contains_iff_mem.mp h1b⟩
-    · obtain ⟨idx, hidx, hcond⟩ := Array.any_eq_true.mp hex
-      obtain ⟨hsup, hf⟩ := Bool.and_eq_true_iff.mp hcond
-      exact .inr ⟨(st.out.getD v #[])[idx], array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩,
-        mem_of_contains_array hsup, Std.HashSet.contains_iff_mem.mp hf⟩
+    rcases Bool.or_eq_true_iff.mp h1 with hold | hpred
+    · exact (someOldB_sound hold).elim .inl (fun h => .inr (.inl h))
+    · exact .inr (.inr (predSomeB_sound (hll v hv) hpred))
   · intro v hv j hj cnt ρ f hnd hge
     have h1 := (hjEntry v hv j hj).2; rw [hnd] at h1; dsimp only at h1
     have hnz : (cnt == 0) = false := beq_false_of_ne (by omega)
     rw [ite_eq_right (by rw [hnz]; decide)] at h1
-    rcases Bool.or_eq_true_iff.mp h1 with h123 | h4
-    · rcases Bool.or_eq_true_iff.mp h123 with h12 | h3
-      · rcases Bool.or_eq_true_iff.mp h12 with hlo | hex
-        · simp only [Bool.and_eq_true, beq_iff_eq] at hlo
-          exact .inl ⟨hlo.1.1, Std.HashSet.contains_iff_mem.mp hlo.1.2, Std.HashSet.contains_iff_mem.mp hlo.2⟩
-        · obtain ⟨hc1, hex'⟩ := Bool.and_eq_true_iff.mp hex
-          obtain ⟨idx, hidx, hcond⟩ := Array.any_eq_true.mp hex'
-          obtain ⟨hsup, hf⟩ := Bool.and_eq_true_iff.mp hcond
-          exact .inr (.inl ⟨beq_iff_eq.mp hc1, (st.out.getD v #[])[idx],
-            array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩,
-            mem_of_contains_array hsup, Std.HashSet.contains_iff_mem.mp hf⟩)
-      · obtain ⟨idx, hidx, hcond⟩ := Array.any_eq_true.mp h3
-        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
-        exact .inr (.inr (.inl ⟨(st.out.getD v #[])[idx], array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩,
-          hcond.1.1, hcond.1.2, hcond.2⟩))
-    · let okE : WitnessEdge → Bool := fun e =>
-        !hasPosNomArr c st e.target &&
-        (c.index.superRoles.getD e.role #[]).contains ρ &&
-        (st.labels.getD e.target {}).contains f
-      let es := collectSatMinWitnesses [] okE (st.out.getD v #[]).toList
-      obtain ⟨hnd, hmem⟩ := collectSatMinWitnesses_spec okE (st.out.getD v #[]).toList []
-      refine .inr (.inr (.inr ⟨es, [], hnd, fun e heEs => ?_, List.nodup_nil, (fun _ h => by cases h),
-        by simp only [List.length_nil, Nat.add_zero]; exact decide_eq_true_eq.mp h4⟩))
-      obtain ⟨he, hok, _⟩ := hmem e heEs
-      simp only [okE, Bool.and_eq_true] at hok
-      refine ⟨he, mem_of_contains_array hok.1.2, Std.HashSet.contains_iff_mem.mp hok.2, ?_⟩
-      intro hnom
-      have htAct := hactOut v hv e he
-      have htrue := (hasPosNomArr_iff c (hll e.target htAct)).mpr hnom
-      rw [htrue] at hok; cases hok.1.1
+    rcases Bool.or_eq_true_iff.mp h1 with hold | hpred
+    · exact .inl (minOldB_sound hll hactOut hv hold)
+    · exact .inr (predMinB_sound hll hactOut hv hpred)
   · intro v hv j hj ρ' g hnd hlo
     have h1 := (hjEntry v hv j hj).2; rw [hnd] at h1; dsimp only at h1
     simp only [Bool.and_eq_true] at h1
@@ -8790,6 +8878,26 @@ def certifySatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
       certTBoxAnte c st crit &&
       certABox c ix st crit)
 
+/-- Diagnostic only (no proof uses it): the individual checks of `certifySatClosed`, by name. -/
+def certifySatClosedParts (c : CoreTBox p) (st : State) (crit : Array Bool) : List (String × Bool) :=
+  let ix := c.index
+  let posSet := posSubtermSet c
+  let affSet := chainRoles c ix
+  let auto? := certRoleAutoOpt c ix
+  let nomTbl : NomCanonTable :=
+    match auto? with
+    | some _ => buildNomCanonTable c st crit
+    | none => { canonArr := #[], members := #[] }
+  [("posSet", checkPosSetClosed c posSet), ("affSet", checkAffSetClosed c ix affSet),
+   ("sizesAndNodes", certSizesAndNodes c st crit), ("edges", certEdges c st crit),
+   ("loopsAndChars", certLoopsAndChars c ix st crit affSet),
+   ("labelsBasic", certLabelsBasic c ix st crit affSet),
+   ("nomTbl", match auto? with | some _ => checkNomCanonTable c st crit nomTbl | none => true),
+   ("labelsChainMax", certLabelsChainMax c ix st crit affSet auto? nomTbl),
+   ("nominals", certNominals c ix st crit), ("data", certData c st crit posSet),
+   ("tbox", certTBox c ix st crit posSet affSet auto? nomTbl),
+   ("tboxAnte", certTBoxAnte c st crit), ("abox", certABox c ix st crit)]
+
 /-- Soundness of the O(|active graph|) closure certifier: whenever `certifySatClosed` returns
     `true` on a core problem, all closure conditions of `SatClosed` hold. -/
 theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
@@ -8834,8 +8942,8 @@ theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
     edgeAsym := heAsy, edgeDisj := heDisj, groupCharNoConflict := hgChr
     nomEdgeNoChar := hnChr, nonSimpleChar := hnsChr
     noBottom := hnoBot, noComplement := hnoComp, conjClosed := hconj, disjClosed := hdisj
-    someClosed := fun v hv j hj ρ f hnd => (hsome v hv j hj ρ f hnd).elim .inl (fun h => .inr (.inl h))
-    minClosed := fun v hv j hj n ρ f hnd hn => .inl (hmin v hv j hj n ρ f hnd hn), allClosedLoop := hallL, allClosedOut := hallO
+    someClosed := hsome
+    minClosed := hmin, allClosedLoop := hallL, allClosedOut := hallO
     allClosedInn := hallI, allChainClosed := hallCh
     maxNotAffected := hmaxNA, maxBound := hmaxB, maxLoopDecided := hmaxLD
     maxOutDecided := hmaxOD, maxTightParent := hmaxTP
@@ -8847,22 +8955,36 @@ theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
     aboxLabels := haLbl, aboxDiffInds := haDiff, aboxNegObj := haNegObj
   }
 
-/-- The saturation certifier only accepts successor / self-loop witnesses for existentials, so every
-    active node of a certified graph can serve as the root of the unravelling. -/
+/-- Every active node of a certified graph that passes `rootOkB` can serve as the root of the
+    unravelling (the certifier also accepts predecessor witnessing, which a root cannot use). -/
 theorem certifySatClosed_rootSomeOk (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool}
     (h : certifySatClosed c st crit = true) :
+    ∀ v, ActiveNode st crit v → rootOkB c c.index st v = true → RootSomeOk c st crit v := by
+  have hcl := certifySatClosed_sound c hcore h
+  exact fun v hv hr => rootSomeOk_of_rootOkB hcl.labelListIff hcl.activeOut hv hr
+
+/-- `certifySatClosed` plus the root condition at every active node: the certifier of the plain
+    saturation paths, where any active node may be the root of the unravelling. -/
+def certifySatClosedStrict (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
+  certifySatClosed c st crit &&
+  let ix := c.index
+  allRange st.rep.size fun v => !isActive st crit v || rootOkB c ix st v
+
+theorem certifySatClosedStrict_sound (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool}
+    (h : certifySatClosedStrict c st crit = true) : SatClosed c st crit :=
+  certifySatClosed_sound c hcore (Bool.and_eq_true_iff.mp h).1
+
+theorem certifySatClosedStrict_rootSomeOk (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool}
+    (h : certifySatClosedStrict c st crit = true) :
     ∀ v, ActiveNode st crit v → RootSomeOk c st crit v := by
-  unfold certifySatClosed at h
-  dsimp only at h
-  rw [parAnd5_eq] at h
-  simp only [Bool.and_eq_true] at h
-  rcases h with ⟨⟨⟨⟨⟨⟨⟨_, haff⟩, hsn⟩, hed⟩, ⟨_, hlb1⟩⟩, _⟩, _⟩, _⟩
-  obtain ⟨_, _, _, _, _, _, _, _, hlabB, _, _, hllIff⟩ := certSizesAndNodes_sound c hsn
-  obtain ⟨_, _, hactOut⟩ := certEdges_sound c hed
-  obtain ⟨_, _, _, _, hsome, hmin, _⟩ := certLabelsBasic_sound c hcore haff hlabB hllIff hactOut hlb1
-  exact fun v hv => ⟨fun j hj ρ f hnd => hsome v hv j hj ρ f hnd,
-    fun j hj n ρ f hnd hn => hmin v hv j hj n ρ f hnd hn⟩
+  obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+  intro v hv
+  have hr := allRange_sound h2 v hv.1
+  rw [isActive_iff.mpr hv, Bool.not_true, Bool.false_or] at hr
+  exact certifySatClosed_rootSomeOk c hcore h1 v hv hr
 
 /-! #### 8.4 Combined soundness & completeness headline theorems -/
 
@@ -9084,14 +9206,14 @@ theorem runWithABox_subsumers_sound (c : CoreTBox p) (i : Interpretation datatyp
 theorem certified_run_noncritical_sat (c : CoreTBox p) (classes : List IRI)
     {a : IRI} {idx v : Nat}
     (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosed c (run c classes).2.state (run c classes).2.critical = true)
+    (hcert : certifySatClosedStrict c (run c classes).2.state (run c classes).2.critical = true)
     (hlook : c.table.lookup (.lit a true) = some idx)
     (hno : (run c classes).2.state.nodeOf[idx]? = some v)
     (hact : ActiveNode (run c classes).2.state (run c classes).2.critical v) :
     ∃ (i : Interpretation datatypeMap), p.Models i ∧ ∃ x, i.classes a x := by
   have hcore := certifyCoreProblem_sound c hcoreB
-  have hcl := certifySatClosed_sound c hcore hcert
-  obtain ⟨hm, hholds, _⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosed_rootSomeOk c hcore hcert _ hact)
+  have hcl := certifySatClosedStrict_sound c hcore hcert
+  obtain ⟨hm, hholds, _⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosedStrict_rootSomeOk c hcore hcert _ hact)
   have hrep : (run c classes).2.state.rep.getD v 0 = idx := (hcl.nodeOfWf idx v hno).2
   rw [hrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)] at hholds
   exact ⟨_, hm, _, hholds⟩
@@ -9102,7 +9224,7 @@ theorem certified_run_noncritical_sat (c : CoreTBox p) (classes : List IRI)
 theorem certified_run_noncritical_subsumers_iff (c : CoreTBox p) (classes : List IRI)
     (signature : Std.HashSet IRI) {a b : IRI} {idx v : Nat}
     (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosed c (run c classes).2.state (run c classes).2.critical = true)
+    (hcert : certifySatClosedStrict c (run c classes).2.state (run c classes).2.critical = true)
     (hlook : c.table.lookup (.lit a true) = some idx)
     (hno : (run c classes).2.state.nodeOf[idx]? = some v)
     (hact : ActiveNode (run c classes).2.state (run c classes).2.critical v)
@@ -9115,8 +9237,8 @@ theorem certified_run_noncritical_subsumers_iff (c : CoreTBox p) (classes : List
     exact run_subsumers_sound c i hm classes signature hlook hsub x hx
   · intro hent
     have hcore := certifyCoreProblem_sound c hcoreB
-    have hcl := certifySatClosed_sound c hcore hcert
-    obtain ⟨_, _, hcomp⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosed_rootSomeOk c hcore hcert _ hact)
+    have hcl := certifySatClosedStrict_sound c hcore hcert
+    obtain ⟨_, _, hcomp⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosedStrict_rootSomeOk c hcore hcert _ hact)
     have hrep : (run c classes).2.state.rep.getD v 0 = idx := (hcl.nodeOfWf idx v hno).2
     have hconc : c.concept ((run c classes).2.state.rep.getD v 0) = .lit a true := by
       rw [hrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)]
@@ -9128,7 +9250,7 @@ theorem certified_run_noncritical_subsumers_iff (c : CoreTBox p) (classes : List
 theorem certified_runWithABox_noncritical_subsumers_iff (c : CoreTBox p) (classes : List IRI)
     (signature : Std.HashSet IRI) {a b : IRI} {idx v : Nat}
     (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosed c (runWithABox c classes (aboxSeeds p)).2.1.state
+    (hcert : certifySatClosedStrict c (runWithABox c classes (aboxSeeds p)).2.1.state
       (runWithABox c classes (aboxSeeds p)).2.1.critical = true)
     (hlook : c.table.lookup (.lit a true) = some idx)
     (hno : (runWithABox c classes (aboxSeeds p)).2.1.state.nodeOf[idx]? = some v)
@@ -9143,8 +9265,8 @@ theorem certified_runWithABox_noncritical_subsumers_iff (c : CoreTBox p) (classe
     exact runWithABox_subsumers_sound c i hm classes signature hlook hsub x hx
   · intro hent
     have hcore := certifyCoreProblem_sound c hcoreB
-    have hcl := certifySatClosed_sound c hcore hcert
-    obtain ⟨_, _, hcomp⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosed_rootSomeOk c hcore hcert _ hact)
+    have hcl := certifySatClosedStrict_sound c hcore hcert
+    obtain ⟨_, _, hcomp⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosedStrict_rootSomeOk c hcore hcert _ hact)
     have hrep : (runWithABox c classes (aboxSeeds p)).2.1.state.rep.getD v 0 = idx :=
       (hcl.nodeOfWf idx v hno).2
     have hconc : c.concept ((runWithABox c classes (aboxSeeds p)).2.1.state.rep.getD v 0) = .lit a true := by
@@ -9257,7 +9379,7 @@ theorem runWithABox_clashed_unsat (c : CoreTBox p) (i : Interpretation datatypeM
 theorem certified_runWithABox_noncritical_sat (c : CoreTBox p) (classes : List IRI)
     {a : IRI} {idx v : Nat}
     (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosed c (runWithABox c classes (aboxSeeds p)).2.1.state
+    (hcert : certifySatClosedStrict c (runWithABox c classes (aboxSeeds p)).2.1.state
       (runWithABox c classes (aboxSeeds p)).2.1.critical = true)
     (hlook : c.table.lookup (.lit a true) = some idx)
     (hno : (runWithABox c classes (aboxSeeds p)).2.1.state.nodeOf[idx]? = some v)
@@ -9265,8 +9387,8 @@ theorem certified_runWithABox_noncritical_sat (c : CoreTBox p) (classes : List I
       (runWithABox c classes (aboxSeeds p)).2.1.critical v) :
     ∃ (i : Interpretation datatypeMap), p.Models i ∧ ∃ x, i.classes a x := by
   have hcore := certifyCoreProblem_sound c hcoreB
-  have hcl := certifySatClosed_sound c hcore hcert
-  obtain ⟨hm, hholds, _⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosed_rootSomeOk c hcore hcert _ hact)
+  have hcl := certifySatClosedStrict_sound c hcore hcert
+  obtain ⟨hm, hholds, _⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosedStrict_rootSomeOk c hcore hcert _ hact)
   have hrep : (runWithABox c classes (aboxSeeds p)).2.1.state.rep.getD v 0 = idx :=
     (hcl.nodeOfWf idx v hno).2
   rw [hrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)] at hholds
@@ -9275,14 +9397,14 @@ theorem certified_runWithABox_noncritical_sat (c : CoreTBox p) (classes : List I
 /-- Certified ontology satisfiability from any active node in `runWithABox`. -/
 theorem certified_runWithABox_sat_of_active (c : CoreTBox p) (classes : List IRI) {v : Nat}
     (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosed c (runWithABox c classes (aboxSeeds p)).2.1.state
+    (hcert : certifySatClosedStrict c (runWithABox c classes (aboxSeeds p)).2.1.state
       (runWithABox c classes (aboxSeeds p)).2.1.critical = true)
     (hact : ActiveNode (runWithABox c classes (aboxSeeds p)).2.1.state
       (runWithABox c classes (aboxSeeds p)).2.1.critical v) :
     ∃ (i : Interpretation datatypeMap), p.Models i := by
   have hcore := certifyCoreProblem_sound c hcoreB
-  have hcl := certifySatClosed_sound c hcore hcert
-  obtain ⟨hm, _, _⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosed_rootSomeOk c hcore hcert _ hact)
+  have hcl := certifySatClosedStrict_sound c hcore hcert
+  obtain ⟨hm, _, _⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosedStrict_rootSomeOk c hcore hcert _ hact)
   exact ⟨_, hm⟩
 
 end Sabrina.OWL2.SatGraph.Verification

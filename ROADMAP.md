@@ -36,6 +36,11 @@ Later tracks:
 
 - `pato.owl` times out (see step 4).
 - `qudt-owl.ttl` is rejected as `UNSUPPORTED` (see step 5).
-- `ore_ont_4961` and `ore_ont_9662` fall back to the v1 pipeline and do not finish in reasonable time (see step 1).
+- 14 ORE 2015 inputs time out at 60 s (see step 1):
+  - The search for a model of the individuals does not converge on nominal-heavy ABoxes: `ore_ont_4961`, `6272`, `11477`, `14334`, `15682`, `1397`, `3077`.
+  - The per-class search runs out of budget: `ore_ont_1478` (5 DOLCE classes), `6333`, `15344`.
+  - Saturation is slow: `ore_ont_10425`, `15063`.
+  - `ore_ont_10109` has data cardinalities on the left of inclusions, which `certifyCoreProblem` rejects, so it falls back to v1.
+  - `ore_ont_1123` and `ore_ont_14607` are not yet diagnosed (`14607` exhausts memory).
 - `uberon-ext` and `go-plus` are slow in saturation and memory-heavy (see step 3).
 - Value-generating SWRL rules outside the admitted bounded-successor fragment (for example, list-index arithmetic) still use the grounding limits.

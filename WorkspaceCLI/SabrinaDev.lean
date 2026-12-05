@@ -15,6 +15,8 @@ sabrina-dev materialize <file> [flags]            same for --materialize (output
 sabrina-dev saturation <file> [-o <tsv>]          global saturation report (critical classes, timings)
 sabrina-dev critical <file> [--limit n]           named classes the saturation leaves critical
 sabrina-dev class <file> <class IRI> [--steps n]  coupled search for one class at escalating budgets
+sabrina-dev certify <file>                         which closure checks reject the base saturation
+sabrina-dev critabox <file>                        critical-ABox model candidates and why their grafts fail
 ```
 -/
 
@@ -36,11 +38,14 @@ private def usage : String :=
   "  sabrina-dev materialize <file> [sabrina-query flags]\n" ++
   "  sabrina-dev saturation <file> [-o <tsv>]\n" ++
   "  sabrina-dev critical <file> [--limit <n>]\n" ++
-  "  sabrina-dev class <file> <class IRI> [--steps <n>]"
+  "  sabrina-dev class <file> <class IRI> [--steps <n>]\n" ++
+  "  sabrina-dev certify <file>\n" ++
+  "  sabrina-dev critabox <file>"
 
 /-- Print one diagnostic event as a JSON line on stdout. -/
-private def line (name : String) (fields : List (String × Json)) : IO Unit :=
+private def line (name : String) (fields : List (String × Json)) : IO Unit := do
   IO.println (Json.mkObj (("dev", Json.str name) :: fields)).compress
+  (← IO.getStdout).flush
 
 private def timedIO {α : Type} (f : Unit → α) : IO (α × Nat) := do
   let t0 ← IO.monoMsNow
@@ -125,8 +130,73 @@ private def classMode (path cls : String) (steps : Nat) : IO UInt32 :=
   line "verdict" [("decided_by", toJson "undecided within the given steps")]
   return 0
 
+/-- Which checks of `certifySatClosed` and `certLocalCertCtx` reject the base saturation. -/
+private def certifyMode (path : String) : IO UInt32 :=
+  withSaturated path fun _ core res => do
+  line "certify_core" [("ok", toJson (certifyCoreProblem core))]
+  for (n, b) in certifySatClosedParts core res.state res.critical do
+    line "sat_closed" [("part", toJson n), ("ok", toJson b)]
+  let ix := core.index
+  let ctx := buildLocalCertCtx core ix res.state res.critical
+  line "certify_ctx" [("ok", toJson (certLocalCertCtx core ix res.state res.critical ctx))]
+  return 0
+
+/-- Report a grafted ABox model: which closure checks reject it. -/
+private def reportGraft {p : SROIQD.Problem} (core : CoreTBox p) (res : Result) (tag : String)
+    (g : LocalGraph) : IO Unit := do
+  let ix := core.index
+  let (st1, crit1) := graftStateWithNodeOf res.state res.critical g
+  let bad := (certifySatClosedParts core st1 crit1).filterMap fun (n, b) => if b then none else some n
+  let ctx1 := buildLocalCertCtx core ix st1 crit1
+  line "graft" [("model", toJson tag), ("local_nodes", toJson g.rep.size),
+    ("sat_closed_failed", toJson bad), ("ctx_ok", toJson (certLocalCertCtx core ix st1 crit1 ctx1))]
+
+/-- Mirror `coupledCritABoxBase`: the seeded shared models, then `buildCritABoxModel`, with
+    timings and the checks that reject each graft. -/
+private def critABoxMode (path : String) (budget? : Option Nat := none) : IO UInt32 :=
+  withSaturated path fun named core res => do
+  let ix := core.index
+  let params : CoupledParams := {}
+  let ctx0 := buildLocalCertCtx core ix res.state res.critical
+  let sctx0 := { buildCoupledSearchCtx core ix res.state res.critical ctx0 with
+    maxLocalNodes := params.maxLocalNodes }
+  for seed in params.critABoxSeeds do
+    let (g?, ms) ← timedIO fun _ => buildSharedLocalModel core sctx0 seed true
+    line "seeded_model" [("seed", toJson seed), ("ms", toJson ms), ("found", toJson g?.isSome)]
+    if let some g := g? then reportGraft core res s!"seed {seed}" g
+  let budget := budget?.getD params.critABoxBudget
+  let (g?, ms) ← timedIO fun _ => buildCritABoxModel core sctx0 budget 0
+  line "crit_abox_model" [("budget", toJson budget), ("ms", toJson ms), ("found", toJson g?.isSome)]
+  if let some g := g? then
+    reportGraft core res "crit_abox" g
+    -- Per-class SAT search against the grafted base, for classes the base does not decide.
+    let (st1, crit1) := graftStateWithNodeOf res.state res.critical g
+    let ctx1 := buildLocalCertCtx core ix st1 crit1
+    if certLocalCertCtx core ix st1 crit1 ctx1 then
+      line "pred_set" [("size", toJson ctx1.stPredSet.size)]
+      let sctx1 := { buildCoupledSearchCtx core ix st1 crit1 ctx1 (some res.state.rep.size) (some res.state.nodeOf)
+        with maxLocalNodes := params.maxLocalNodes }
+      Observability.setEnabled true
+      let mut tally : Std.HashMap String Nat := {}
+      for a in named do
+        let some idx := core.table.lookup (.lit a true) | continue
+        let some v := res.state.nodeOf[idx]? | continue
+        let decided := v < st1.rep.size && !crit1.getD v false && !st1.clashed.getD v false && rootOkB core ix st1 v
+        if decided || res.state.clashed.getD v false then
+          tally := tally.alter "decided_by_base" (fun o => some (o.getD 0 + 1)); continue
+        let (r, ms) ← timedIO fun _ => searchSatCoupled core sctx1 #[idx] {} params.satBudget params.satLevels
+        let k := ((satStr r).splitOn " ").headD ""
+        tally := tally.alter k (fun o => some (o.getD 0 + 1))
+        if k != "sat" then line "class" [("iri", toJson a), ("result", toJson k), ("ms", toJson ms)]
+      Observability.setEnabled false
+      line "per_class_tally" (tally.toList.map fun (k, n) => (k, toJson n))
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["certify", file] => certifyMode file
+  | ["critabox", file] => critABoxMode file
+  | ["critabox", file, b] => critABoxMode file b.toNat?
   | "stages" :: file :: rest =>
     Sabrina.CLI.Query.run (["--trace", "--classify", file, "--summary-only"] ++ rest)
   | "materialize" :: file :: rest =>

@@ -8,19 +8,20 @@
 
 **A kernel-verified SROIQ(D) OWL 2 DL and DL-Safe SWRL reasoner in Lean 4.**
 
-SABRINA proves its decision procedure sound and complete for admitted inputs under its Direct Semantics - zero `sorry`, strictly standard axioms, 183 headline theorems audited, and the W3C OWL 2 DL conformance gate passing 42/42. Search is untrusted; every answer is either computed by proved code or certified by a proved checker.
+SABRINA's decision procedure is proved sound and complete in Lean for the inputs it admits, under the OWL 2 Direct Semantics. There is no `sorry`, the only axioms are `propext`, `Classical.choice` and `Quot.sound` (checked over 183 headline theorems), and the W3C OWL 2 DL conformance gate passes 42/42. The search engines are untrusted: every answer is either computed by proved code or checked by a proved certificate checker before it is reported.
 
 ## What it covers
 
-- **OWL 2 DL & datatypes:** all 16 class constructors, TBox/RBox/ABox reasoning, regular and dependency-acyclic role hierarchies, 33 XML Schema and OWL datatypes (Unicode 17.0.0 XSD 1.1 regular expressions, Exclusive XML Canonicalization), and strict W3C §5.8.1-§5.8.2 / §11.2 validation (`--strict-owl2dl`).
-- **DL-Safe SWRL:** Functional-Style Syntax, Turtle, and RDF/XML rules, roll-up and partial/CEGAR grounding, multi-rule concrete fixpoint chaining, and `swrlb:*` built-ins.
-- **Reasoning services & formats:** OWL 2 Functional-Style Syntax, RDF/XML 1.1, Turtle 1.1, OASIS XML import catalogs, parallel EL++ classification (`--classify`), ABox realization, inferred-ontology materialization (`--materialize` to `.ofn`, `.ttl`, `.owl`), parallel minimal justifications (`--explain`), hash-indexed ⊥-locality extraction, and incremental sessions (`sabrina-session`).
+- **OWL 2 DL and datatypes:** all 16 class constructors; TBox, RBox and ABox reasoning; regular role hierarchies; 33 XML Schema and OWL datatypes (Unicode 17.0.0 XSD 1.1 regular expressions, Exclusive XML Canonicalization); strict W3C §5.8.1-§5.8.2 and §11.2 validation (`--strict-owl2dl`).
+- **DL-Safe SWRL:** rules in Functional-Style Syntax, Turtle and RDF/XML; roll-up and partial (CEGAR) grounding; multi-rule fixpoint chaining; `swrlb:*` built-ins.
+- **Services:** classification (`--classify`), ABox realization, materialization of the inferred ontology (`--materialize` to `.ofn`, `.ttl` or `.owl`), minimal justifications (`--explain`), ⊥-locality module extraction and incremental sessions (`sabrina-session`).
+- **Formats:** OWL 2 Functional-Style Syntax, RDF/XML 1.1 (streaming parser), Turtle 1.1 and OASIS XML import catalogs.
 
-The formalization also characterizes which role hierarchies the compiler can rank and reduces context-free grammar intersection emptiness to satisfiability under the literal pairwise reading of OWL 2 sections 11.1 and 11.2.
+The formalization also characterizes which role hierarchies the compiler can rank, and reduces context-free grammar intersection emptiness to satisfiability under the literal pairwise reading of OWL 2 §11.1-§11.2.
 
-## Build & verification
+## Build and verify
 
-Use Lean 4.35.0 via the pinned [toolchain](lean-toolchain). The audit and test scripts require Python 3.
+Use Lean 4.35.0 through the pinned [toolchain](lean-toolchain). The audit scripts need Python 3.
 
 ```sh
 lake build
@@ -31,7 +32,7 @@ python3 scripts/check_trust.py
 python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
 ```
 
-The default build checks [Verification.lean](Verification.lean) and builds `sabrina-query`, `sabrina-session` and `sabrina-dev`. `check_layers.py` enforces the import layering; `check_trust.py` checks that no correctness proof depends on what an untrusted engine computes. CI runs all six gates on every push to `main` and every PR. See [CLI_USAGE.md](CLI_USAGE.md) for the flag reference, [ARCHITECTURE.md](ARCHITECTURE.md) for the layers and trust boundary, and [ROADMAP.md](ROADMAP.md) for milestones and known gaps.
+`lake build` checks [Verification.lean](Verification.lean) and builds `sabrina-query`, `sabrina-session` and `sabrina-dev`. `verify_axioms.py` lists the axioms behind every headline theorem, `check_layers.py` rejects upward imports, and `check_trust.py` fails if a correctness proof relies on anything an untrusted engine computes. CI runs all six gates on every push to `main` and on every pull request.
 
 ## Quick start
 
@@ -41,33 +42,49 @@ The default build checks [Verification.lean](Verification.lean) and builds `sabr
 .lake/build/bin/sabrina-query --explain input.owl --query "SubClassOf(:A :C)"
 ```
 
-Use `--workers` for large inputs; the clean subset (BFO, cl-base, doid-base, go-basic, hp-base, ZFA) classifies reliably at 16 workers. `--strategy <preset>` and `--budget` restrict engines and tune search without changing the answer; `--trace` prints stage timings as JSON lines on stderr. `sabrina-dev` drives the same pipeline for diagnostics (`stages`, `critical`, `class`).
+- `--workers` sets the thread count; answers never depend on it.
+- `--strategy <preset>` (`default`, `horn-only`, `saturation-only`, `coupled-only`, `tableau-only`) and `--budget key=value,...` choose engines and tune search. They change speed, never answers.
+- `--trace` prints stage events with timings as JSON lines on stderr.
 
-## Architecture
+`sabrina-dev` runs the same pipeline for diagnostics:
 
-**Search where you like, but trust only checkers.** Sources are layered (`Observability`, `Logics`/`Semantics`/`Frontend`, `Calculi`, `Kernel`, `Engines`, `Procedures`, `Strategy`, `Services`, `CLI`) and no module imports a higher layer. Proved calculi and the Kernel's checkers sit below the untrusted engines, so no checker can depend on them.
+| Mode | Shows |
+|---|---|
+| `stages <file>` | stage timings of a classification |
+| `saturation <file>` | the global saturation report |
+| `critical <file>` | the named classes the saturation leaves to the search |
+| `class <file> <IRI>` | the coupled search for one class at growing budgets |
+| `certify <file>` | which closure checks reject the base saturation |
+| `critabox <file>` | models for the individuals, why their grafts fail, and the per-class search on the grafted base |
+
+[CLI_USAGE.md](CLI_USAGE.md) has the full flag reference.
+
+## How it works
+
+**Search however you like; trust only checkers.** The sources are layered, from bottom to top: `Observability`, `Logics`/`Semantics`/`Frontend`, `Calculi`, `Kernel`, `Engines`, `Procedures`, `Strategy`, `Services`, `CLI`. No module imports a higher layer, so the proved calculi and the Kernel's checkers cannot depend on the engines they check. [ARCHITECTURE.md](ARCHITECTURE.md) describes the layers and the trust boundary.
 
 Classification tries, in order:
 
-- **Parallel EL++.** Pure EL++ ontologies take a parallel, integer-interned completion classifier (SNOMED CT scale, 100k-350k classes).
-- **Saturation coupled with tableau.** A global saturation settles most classes; the critical ones go to a parallel per-class tableau search that reuses the saturation (Steigmiller & Glimm, JAIR 2015). Each satisfiable class is certified by a local model (`checkLocalModel`), each unsatisfiable one by a refutation tree (`checkIntRefute`).
-- **Saturation and Horn-SHIQ.** The global saturation alone, then consequence-based Horn-SHIQ/SHI saturation with a kernel-checked canonical model.
-- **Exact SROIQ(D) tableau.** The complete fallback: verified-model seeding, locality modules, countermodel harvesting, then the proved tableau for the pairs that remain.
+1. **Parallel EL++.** Pure EL++ ontologies go to a parallel, integer-interned completion classifier (SNOMED CT scale).
+2. **Saturation coupled with tableau.** One global saturation settles most classes; the critical ones go to a parallel per-class tableau search that reuses the saturation (after Steigmiller and Glimm, JAIR 2015). The saturation is certified closed by `certifySatClosed`; a node answers a class directly only if it passes the root check `rootOkB`. Each satisfiable class is certified by a local model (`checkLocalModel`), and each unsatisfiable one by a refutation tree (`checkIntRefute`). Individuals that need search get one certified model grafted into the saturation first.
+3. **Saturation alone, then Horn-SHIQ.** The certified saturation on its own, then consequence-based Horn-SHIQ saturation with a kernel-checked canonical model.
+4. **Exact SROIQ(D) tableau.** The complete fallback, for whatever is left.
 
 Throughout:
 
-- **Certificates, not trust.** Every model and refutation an engine produces is checked by a proved Kernel checker before it closes a pair. Parallelism and budgets change scheduling, never soundness.
+- **Certificates, not trust.** No model or refutation closes a question until a proved Kernel checker accepts it. Parallelism and budgets change scheduling, never soundness.
 - **No early give-up.** When a budget runs out the strategy escalates or switches engine; it never turns a slow case into `UNSUPPORTED`.
 - **Locality.** A hash-indexed ⊥-module index confines each search to the module of its signature.
 - **Role axioms.** Chains, inverses, symmetry and transitivity are compiled to automata and closed incrementally, with a proof that closure preserves earlier facts.
-- **W3C validation.** `--strict-owl2dl` enforces §5.8.1-§5.8.2 declarations and §11.2 global restrictions, so admitted inputs stay inside the supported fragment.
-- **Tracing is proof-neutral.** Trace hooks are logically the identity (`rfl`), and the traced coupled classifier is proved equal to the verified one.
+- **Proof-neutral tracing.** Trace hooks are the identity (`rfl`), and the traced classifier is proved equal to the verified one.
 
 ## Evaluation
 
+On the 392-ontology benchmark (375 ORE 2015 ontologies and 17 current releases such as `chebi-lite`, `go-basic`, `mondo-base` and `uberon-base`; 16 workers, 60 s timeout), SABRINA answers 373, all of them Lean-verified. The median time is 0.08 s, and 327 of the 373 finish in under a second. [ROADMAP.md](ROADMAP.md) lists the inputs that still time out and the plan for them.
+
 The [counterexamples](counterexamples/) are standalone OWL ontologies. T1 is an inconsistent nine-axiom ontology that OWL API accepts as OWL 2 DL; HermiT 1.4.5.519 and Openllet 2.6.5 report it as consistent.
 
-Run the cross-reasoner boundary audit after building SABRINA. It requires Java 17 or later and Maven.
+The cross-reasoner boundary audit runs after building SABRINA and needs Java 17 or later and Maven:
 
 ```sh
 python3 benchmarks/sabrina-vs-reasoners/run_boundary_audit.py --out /tmp/boundary_audit.json
@@ -77,4 +94,4 @@ The [benchmark guide](benchmarks/sabrina-vs-reasoners/README.md) explains how to
 
 ## Citation and license
 
-Cite the archived software release [10.5281/zenodo.24521179](https://doi.org/10.5281/zenodo.24521179). See [CITATION.cff](CITATION.cff) for citation metadata and [LICENSE](LICENSE) for the MIT license.
+Cite the archived release [10.5281/zenodo.24521179](https://doi.org/10.5281/zenodo.24521179). [CITATION.cff](CITATION.cff) has the citation metadata, and [LICENSE](LICENSE) the MIT license.

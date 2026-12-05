@@ -186,7 +186,7 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
     else false
   let certClosed :=
     if blockers.isEmpty && !aboxStatus.inconsistent then
-      Sabrina.OWL2.SatGraph.Verification.certifySatClosed core res.state res.critical
+      Sabrina.OWL2.SatGraph.Verification.certifySatClosedStrict core res.state res.critical
     else false
   let leanVerified := certCore && certClosed
   let t4 ← IO.monoMsNow

@@ -414,7 +414,7 @@ private def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : S
 private def checkSatGraft (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u role filler count v : Nat) : Option (Array Nat) := Id.run do
   if sctx.ctx.hasNonSimpleChar then return none
-  if !sctx.satActive.getD v false || sctx.graftBan.contains v then return none
+  if !sctx.satActive.getD v false || sctx.graftBan.contains v || sctx.ctx.stPredSet.contains v then return none
   let vLab := sctx.st.labels.getD v {}
   if !vLab.contains filler then return none
   let vHasNom := sctx.ctx.stHasNom.getD v false
@@ -2061,7 +2061,8 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cac
   if checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx g then
     return (.sat g, rem)
   else
-    return (.incomplete, rem)
+    return Observability.emit "coupled.local_model_rejected" (fun _ => [("nodes", .nat g.rep.size)])
+      fun _ => (.incomplete, rem)
 where
   checkUnsupRefuted (c : CoreTBox p) (sctx : CoupledSearchCtx) (lab : Std.HashSet Nat) : Nat → Nat → Bool
     | 0, _ => false
@@ -3065,7 +3066,9 @@ def warmCoupledCache (c : CoreTBox p) (sctx : CoupledSearchCtx) (maxNodes : Nat 
   for pass in [0:4] do
     let mut progress := false
     for v in [0:n] do
-      if solvedCount ≥ maxNodes then break
+      -- Failed attempts count too: on a base with many hard critical nodes, warming must not
+      -- cost more than the per-class phase it speeds up.
+      if solvedCount + failed.size ≥ maxNodes then break
       if !sctx.crit.getD v false || sctx.st.clashed.getD v false ||
          skipNode v || cache.byNode.contains v || failed.contains v then continue
       -- Passes 0..2: solve nodes whose critical children are already cached; pass 3: solve remaining roots
@@ -3092,7 +3095,7 @@ def warmCoupledCache (c : CoreTBox p) (sctx : CoupledSearchCtx) (maxNodes : Nat 
         progress := true
       | _ =>
         failed := failed.insert v
-    if !progress || solvedCount ≥ maxNodes then break
+    if !progress || solvedCount + failed.size ≥ maxNodes then break
   return cache
 
 /-! ### 6. Shared Multi-Root Certified Local Completion Graphs (`buildSharedLocalModel`) -/
@@ -3405,7 +3408,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
 
   -- Helper: check whether keeping/adding a graft edge `(u, ρ, f, cnt, .satNode v)` is safe.
   let canGraftSat := fun (labU : Std.HashSet Nat) (llU : Array Nat) (ρ f cnt v : Nat) => Id.run do
-    if !sctx.satActive.getD v false then return (false, (#[] : Array Nat))
+    if !sctx.satActive.getD v false || sctx.ctx.stPredSet.contains v then return (false, (#[] : Array Nat))
     let vLab := sctx.st.labels.getD v {}
     let vHasNom := sctx.ctx.stHasNom.getD v false
     if !vLab.contains f || (vHasNom && cnt > 1) || edgeHasCharClash sctx ρ vHasNom then
