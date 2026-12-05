@@ -6,6 +6,7 @@ import Sabrina.CLI.ImportCatalog
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Engines.Saturation.Graph
 import Sabrina.Kernel.SaturationCompleteness
+import Sabrina.Observability.Trace
 
 namespace Sabrina.CLI.Query
 
@@ -43,6 +44,7 @@ private structure CliConfig where
   matOpts : Sabrina.OWL2.Materialize.MaterializeOptions := {}
   saturationInput : Option String := none
   strategy : Sabrina.Strategy := {}
+  trace : Bool := false
 
 private def parseCliArgs (args : List String) : IO (Except String CliConfig) := do
   let mut cfg : CliConfig := {}
@@ -116,6 +118,9 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       | some s => preset := s
       | none => return .error s!"unknown --strategy '{name}' (expected one of: {", ".intercalate Sabrina.Strategy.presetNames})"
       rest := tail
+    | "--trace" :: tail =>
+      cfg := { cfg with trace := true }
+      rest := tail
     | "--budget" :: spec :: tail =>
       budgets := budgets ++ [spec]
       rest := tail
@@ -123,7 +128,7 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       cfg := { cfg with matOpts := { cfg.matOpts with includeAllSubClass := true, includeAllTypes := true } }
       rest := tail
     | flag :: _ =>
-      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only, --strategy <preset>, --budget <key=value,...>)"
+      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only, --strategy <preset>, --budget <key=value,...>, --trace)"
     | [] => break
   let mut strategy := preset
   for spec in budgets do
@@ -244,11 +249,13 @@ def run (args : List String) : IO UInt32 := do
     | .error err =>
       IO.println (response "UNSUPPORTED" false [("reason", toJson err)]).compress
       return 2
+  if cfg.trace then Sabrina.Observability.setEnabled true
   if let some inPath := cfg.saturationInput then
     return ← runSaturationReport inPath cfg
   if let some inPath := cfg.classifyInput then
     let docText ← try
-        IO.FS.readFile (System.FilePath.mk inPath)
+        Sabrina.Observability.stageIO "read" (IO.FS.readFile (System.FilePath.mk inPath))
+          (fun t => [("bytes", .nat t.utf8ByteSize)])
       catch e =>
         IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
         return 2
@@ -258,7 +265,8 @@ def run (args : List String) : IO UInt32 := do
     return code
   if let some inPath := cfg.explainInput then
     let docText ← try
-        IO.FS.readFile (System.FilePath.mk inPath)
+        Sabrina.Observability.stageIO "read" (IO.FS.readFile (System.FilePath.mk inPath))
+          (fun t => [("bytes", .nat t.utf8ByteSize)])
       catch e =>
         IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
         return 2
@@ -268,7 +276,8 @@ def run (args : List String) : IO UInt32 := do
     return code
   if let some inPath := cfg.materializeInput then
     let docText ← try
-        IO.FS.readFile (System.FilePath.mk inPath)
+        Sabrina.Observability.stageIO "read" (IO.FS.readFile (System.FilePath.mk inPath))
+          (fun t => [("bytes", .nat t.utf8ByteSize)])
       catch e =>
         IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
         return 2

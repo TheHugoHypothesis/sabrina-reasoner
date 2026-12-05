@@ -714,7 +714,7 @@ def v5MatCore (o : Ontology) (classes inds props : List IRI) (objCands : List (I
   let ds := buildDefs inds props objCands dataCands
   if guards o classes inds objCands ds then
     let names := classes ++ (List.range ds.length).map (fun i => nm (1 + i))
-    match classifyV5 (defAxioms ds 1 ++ o) names numWorkers params with
+    match classifyV5Traced (defAxioms ds 1 ++ o) names numWorkers params with
     | none => none
     | some h =>
       if h.consistent then
@@ -889,7 +889,7 @@ theorem v5MatCore_sound_complete {o : Ontology} {classes inds props : List IRI}
   split at hm
   case h_1 => cases hm
   rename_i hh hcls5
-  have spec := classifyV5_sound_complete hcls5
+  have spec := classifyV5_sound_complete ((classifyV5Traced_eq _ _ _ _).symm.trans hcls5)
   split at hm
   case isFalse hcons =>
     cases hm

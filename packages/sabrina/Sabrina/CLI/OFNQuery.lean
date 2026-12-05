@@ -737,7 +737,9 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
     (strict : Bool) (numWorkers : Nat) (summaryOnly : Bool)
     (profilePairs : Bool) (strategy : Strategy) : UInt32 × Json := Id.run do
   let scope := Json.mkObj [("semantics", toJson "owl2-classify-v1"), ("id", toJson id)]
-  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict with
+  let closure ← match Observability.timed "parse"
+      (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict)
+      (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => []) with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
   if strict then
@@ -956,7 +958,9 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     (strategy : Strategy := {}) :
     UInt32 × Json × Option String := Id.run do
   let scope := Json.mkObj [("semantics", toJson "owl2-materialize-v1"), ("id", toJson id)]
-  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true with
+  let closure ← match Observability.timed "parse"
+      (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true)
+      (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => []) with
     | .ok r => pure r
     | .error err =>
       return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)], none)
@@ -978,12 +982,16 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   -- Without SWRL rules, the certified V5 materializer (`V5Materialize`, proved sound and
   -- complete) answers first; anything outside its fragment falls back to the runtime engine.
   let v5Res? := if guardCls?.isNone && strategy.useV5 then
-      (V5Materialize.v5MaterializeWith ont closure.declarations opts numWorkers strategy.v5).map (·.2)
+      Observability.timed "materialize.v5"
+        (fun _ => (V5Materialize.v5MaterializeWith ont closure.declarations opts numWorkers strategy.v5).map (·.2))
+        (fun r => [("answered", .bool r.isSome)])
     else none
   let res? := match v5Res? with
     | some r => some r
-    | none => Materialize.materializeOntologyRuntime ont closure.declarations opts
-        (auxiliaryClass? := guardCls?) (strategy := strategy)
+    | none => Observability.timed "materialize.runtime"
+        (fun _ => Materialize.materializeOntologyRuntime ont closure.declarations opts
+          (auxiliaryClass? := guardCls?) (strategy := strategy))
+        (fun r => [("answered", .bool r.isSome)])
   match res? with
   | none =>
     return (2, response "UNSUPPORTED" false [
@@ -1004,9 +1012,9 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       (match guardCls? with | some g => !SWRL.axiomHasClass g ax | none => true)
     let finalOnt := if opts.includeAsserted then closure.ontology ++ freshInferred else freshInferred
     let finalRules := if opts.includeAsserted then closure.rules else []
-    let rendered := Materialize.renderMaterialized fmt closure.declarations
+    let rendered := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt closure.declarations
       closure.annotationAxioms finalOnt closure.prefixes
-      closure.ontologyIRI closure.versionIRI finalRules
+      closure.ontologyIRI closure.versionIRI finalRules) (fun t => [("bytes", .nat t.utf8ByteSize)])
     let base := [
       ("consistent", toJson true),
       ("output_format", toJson fmt.name),

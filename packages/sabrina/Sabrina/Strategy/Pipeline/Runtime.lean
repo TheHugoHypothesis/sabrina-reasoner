@@ -1,5 +1,6 @@
 import Sabrina.Strategy.Pipeline.EL
 import Sabrina.Strategy.Config
+import Sabrina.Observability.Trace
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Procedures.Classification.V5Classifier
 import Sabrina.Engines.Saturation.Horn
@@ -485,7 +486,7 @@ private def tracePair {α : Type} (pair : Option String) (event : String)
   | none => run ()
   | some id =>
     let fields := (Lean.Json.mkObj (("event", .str event) :: details ())).compress
-    dbgTrace s!"sabrina-pair {id} {fields}" run
+    Observability.profileLine s!"sabrina-pair {id} {fields}" run
 
 private def timePairStage {α : Type} (pair : Option String) (stage : String) (run : Unit → α) : α :=
   match pair with
@@ -812,7 +813,7 @@ private def ModuleCompletionPool.intern (pool : ModuleCompletionPool) (mod : Ont
 private def traceModulePool {α : Type} (profile : Bool) (stage : String)
     (pool : ModuleCompletionPool) (value : α) : α :=
   if profile then
-    dbgTrace s!"sabrina-module-cache {stage} hits={pool.hits} misses={pool.misses} slots={pool.slots} budget={pool.budget}"
+    Observability.profileLine s!"sabrina-module-cache {stage} hits={pool.hits} misses={pool.misses} slots={pool.slots} budget={pool.budget}"
       fun _ => value
   else value
 
@@ -891,7 +892,7 @@ private def runModuleGroups {o : Ontology} (profile : Bool) (pool : ModuleComple
         | none => prep
       job.groups.reverse.map fun group => (group.2.2.1, run mod prep group)
     if profile then
-      dbgTrace s!"sabrina-module-group groups={job.groups.length} from_sat={fromSat.isSome} axioms={mod.length}"
+      Observability.profileLine s!"sabrina-module-group groups={job.groups.length} from_sat={fromSat.isSome} axioms={mod.length}"
         runGroups
     else runGroups ()
   let results := (mapDynamic runJob jobs).flatten
@@ -1307,7 +1308,7 @@ private def verifyKPPairsInWaves (workers : Nat) (query : KPSubQuery) (profile :
     let dispatch := if profile then
         let refuted := wave.countP fun (a, b) =>
           st.isPairDecided a b && !(st.knownSups.getD a {}).contains b
-        dbgTrace s!"sabrina-exact-wave scheduled={dispatch.length} replay_refuted={refuted} skipped={wave.length - dispatch.length}"
+        Observability.profileLine s!"sabrina-exact-wave scheduled={dispatch.length} replay_refuted={refuted} skipped={wave.length - dispatch.length}"
           fun _ => dispatch
       else dispatch
     let next ← verifyKPPairsDispatched workers query dispatch wave st
@@ -1353,7 +1354,7 @@ private def verifyKPPairsDeferred (workers : Nat)
       | some (true, _) => st.addTrue a b
       | some (false, _) => st.addFalse a b) st
     let refuted := gaps.countP fun (a, b) => !raw.isPairDecided a b && ready.isPairDecided a b
-    dbgTrace s!"sabrina-stage pair-deferred {gaps.length} {pending.length} replay_refuted={refuted}"
+    Observability.profileLine s!"sabrina-stage pair-deferred {gaps.length} {pending.length} replay_refuted={refuted}"
       fun _ => pending
     else pending
   let scored := pending.map fun pair => (pair, cost pair)
@@ -1560,7 +1561,7 @@ private def profileKPLocality (idx : LocalityIndex) (o : Ontology) (satSet : Std
          ("lhs_satisfiable", Lean.toJson (satSet.contains a)), ("rhs_in_signature", Lean.toJson (sig.hasCls b)),
          ("locality_refutes", Lean.toJson refuted)]
       (modules, eligible + if refuted then 1 else 0, lines.push entry)
-  dbgTrace (s!"sabrina-pair-locality-summary {pairs.length} {modules.size} {eligible}\n" ++
+  Observability.profileLine (s!"sabrina-pair-locality-summary {pairs.length} {modules.size} {eligible}\n" ++
     String.intercalate "\n" (lines.toList.map fun line => "sabrina-pair-locality " ++ line.compress)) finish
 
 /-- Print the final status of every initial candidate. Joined with the `start` events,
@@ -1576,7 +1577,7 @@ private def traceCandidateOutcomes {α : Type} (cands : List (IRI × IRI)) (st :
         | none => "undecided"
     "sabrina-pair-outcome " ++ (Lean.Json.mkObj
       [("pair", Lean.toJson (a, b)), ("status", .str status)]).compress
-  dbgTrace (String.intercalate "\n" lines) finish
+  Observability.profileLine (String.intercalate "\n" lines) finish
 
 /-- Smallest left module routed through checked module-model pair tests before exact search.
     Small modules also stall the exact tableau (ORE 11064: 32–400 axioms), and every
@@ -1587,7 +1588,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
     (numWorkers : Nat) (initModel? : Option SROIQDModel) (profilePairs : Bool)
     (sat? : Option SatSeedResult := none) : Option ClassHierarchy :=
   let idx := LocalityIndex.build o
-  let idx := if profilePairs then dbgTrace s!"sabrina-stage locality-index {o.length}" fun _ => idx else idx
+  let idx := if profilePairs then Observability.profileLine s!"sabrina-stage locality-index {o.length}" fun _ => idx else idx
   let satCertConsistent : Bool := match sat? with
     | some sat => sat.certified && !sat.nonCritical.isEmpty
     | none => false
@@ -1613,7 +1614,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
         if skipFastCB then ({ subs := [], unsats := [], isPureHornSHIQ := false, verified := true }, [])
         else FastCB.runFastCBWithPartialModel o idx namedClasses namedClassSet numWorkers
       let stage := fun {α : Type} (name : String) (x : α) =>
-        if profilePairs then dbgTrace s!"sabrina-stage {name}" fun _ => x else x
+        if profilePairs then Observability.profileLine s!"sabrina-stage {name}" fun _ => x else x
       let cb := stage "fastcb" cb
       let st0 := seedDeclarationWitnesses o idx namedClasses numWorkers
         ((KPState.init o namedClasses namedClassSet cb.subs cb.unsats sat?).mergeSummary cbPartialSummary)
@@ -1633,9 +1634,9 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       let satQuery := fun c =>
         queryKPSat idx o namedClassSet initModel? tctx? satModules c profilePairs
       let satQuery := if !profilePairs then satQuery else fun c =>
-        dbgTrace s!"sabrina-sat-start {c}" fun _ =>
+        Observability.profileLine s!"sabrina-sat-start {c}" fun _ =>
           let r := satQuery c
-          dbgTrace s!"sabrina-sat-done {c} {match r with | none => "unknown" | some (u, _) => if u then "unsat" else "sat"}" fun _ => r
+          Observability.profileLine s!"sabrina-sat-done {c} {match r with | none => "unknown" | some (u, _) => if u then "unsat" else "sat"}" fun _ => r
       (sweepKPSatParallel numWorkers satQuery satOrder stSeeded).bind fun st1 =>
         let st1 := stage "sat-sweep" st1
         let cands := collectKPCandidates namedClasses st1
@@ -1669,7 +1670,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
         let global? := if useGlobalCompletionGraph && moduleJobs.length ≥ 2 then
             FastCB.CompletionCache.build o numWorkers else none
         let global? := if profilePairs then
-            dbgTrace s!"sabrina-global-graph built={global?.isSome} nodes={global?.map (·.model.numNodes)}" fun _ => global?
+            Observability.profileLine s!"sabrina-global-graph built={global?.isSome} nodes={global?.map (·.model.numNodes)}" fun _ => global?
           else global?
         let stageResults := runModuleGroups profilePairs completionPool moduleJobs global?
           (fun mod prep (a, bs, i, sig) => (Id.run do
@@ -1680,13 +1681,13 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             let deterministic := saturated.map (a, ·)
             let bs := bs.filter (!saturated.contains ·)
             let deterministic := if profilePairs then
-                dbgTrace s!"sabrina-group-saturation {(Lean.toJson a).compress} entailed={saturated.length}"
+                Observability.profileLine s!"sabrina-group-saturation {(Lean.toJson a).compress} entailed={saturated.length}"
                   fun _ => deterministic
               else deterministic
             if bs.isEmpty then return { entailed := deterministic }
             let cache? := prep.graph.get
             let cache? := if profilePairs then
-                dbgTrace s!"sabrina-group {(Lean.toJson a).compress} module={mod.length} cb_model={cache?.isSome}" fun _ => cache?
+                Observability.profileLine s!"sabrina-group {(Lean.toJson a).compress} module={mod.length} cb_model={cache?.isSome}" fun _ => cache?
               else cache?
             let some cache := cache?
               | let entries := negFallback bs
@@ -1716,7 +1717,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
               | .unknown =>
                 let out := cache.classCheck a 3000
                 let out := if profilePairs then
-                    dbgTrace s!"sabrina-group-escalate {(Lean.toJson a).compress} {match out with | .refuted _ => "refuted" | .entailed => "entailed" | .unknown => "unknown"}" fun _ => out
+                    Observability.profileLine s!"sabrina-group-escalate {(Lean.toJson a).compress} {match out with | .refuted _ => "refuted" | .entailed => "entailed" | .unknown => "unknown"}" fun _ => out
                   else out
                 if let .refuted root := out then roots := root :: roots
             let byClass := (bs.filter (refutedNow roots)).length
@@ -1756,7 +1757,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
                 | .unknown => unknown := b :: unknown
             let open_ := unknown.filter fun b => !refutedNow roots b
             let open_ := if profilePairs then
-                dbgTrace s!"sabrina-group-done {(Lean.toJson a).compress} candidates={bs.length} by_merge={byMerge} by_graph={byGraph} by_atmost={byAtMost} open={open_.length}" fun _ => open_
+                Observability.profileLine s!"sabrina-group-done {(Lean.toJson a).compress} candidates={bs.length} by_merge={byMerge} by_graph={byGraph} by_atmost={byAtMost} open={open_.length}" fun _ => open_
               else open_
             return {
               entailed := entailed
@@ -1776,7 +1777,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             let additional := cands.countP fun (a, b) =>
               !ownEvidence.isPairDecided a b && replayed.isPairDecided a b
             let projections := (stageResults.map fun r => r.sharedWitnesses.length).sum
-            dbgTrace s!"sabrina-completion-replay additional={additional} projections={projections}"
+            Observability.profileLine s!"sabrina-completion-replay additional={additional} projections={projections}"
               fun _ => replayed
           else shareEvidence ()
         let st1 := if profilePairs then
@@ -1787,7 +1788,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
             let multi := (stageResults.map (·.refutedByMulti)).sum
             let summary := s!"sabrina-class-completion {groups.length} {cands.length} entailed={(stageResults.map (·.entailed.length)).sum} by_class={byClass} by_multi={multi} cached_worlds={worlds} open={unknown.length}"
             let lines := unknown.map fun pair => s!"sabrina-cached-unknown {(Lean.toJson pair).compress}"
-            dbgTrace (String.intercalate "\n" (summary :: lines)) fun _ => st1
+            Observability.profileLine (String.intercalate "\n" (summary :: lines)) fun _ => st1
           else st1
         let finish := fun _ : Unit =>
           let prepare := fun mode pairs =>
@@ -1801,7 +1802,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
               traceCandidateOutcomes cands st fun _ => buildHierarchyFromKP namedClasses st
             else buildHierarchyFromKP namedClasses st
         if profilePairs then
-          dbgTrace s!"sabrina-pair-inventory {cands.length}" fun _ =>
+          Observability.profileLine s!"sabrina-pair-inventory {cands.length}" fun _ =>
             profileKPLocality idx o st1.satSet cands finish
         else finish ()
 
@@ -1837,12 +1838,16 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       | none =>
         if o.length > strategy.modelSeedMaxAxioms then none
         else (proposeVerifiedModel o).map Prod.fst
-    classifyEnhancedRuntimeCore o namedClasses numWorkers m0? profilePairs sat?
+    Observability.timed "pipeline.tableau"
+      (fun _ => classifyEnhancedRuntimeCore o namedClasses numWorkers m0? profilePairs sat?)
+      (fun r => [("answered", .bool r.isSome)])
   if fp.leastFragment == .el && strategy.useFastEL then
     match normalizeEL o with
     | some elAxs =>
       if checkELRegular elAxs then
-        match FastEL.classifyFastELToHierarchy elAxs namedClasses numWorkers with
+        match Observability.timed "pipeline.fast_el"
+            (fun _ => FastEL.classifyFastELToHierarchy elAxs namedClasses numWorkers)
+            (fun r => [("answered", .bool r.isSome)]) with
         | some h => some h
         | none =>
           match classifyELSinglePass elAxs namedClasses with
@@ -1852,10 +1857,16 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     | none => enhanced none
   else
     if initModel?.isNone then
-      match (if strategy.useV5 then classifyV5 o namedClasses numWorkers strategy.v5 else none) with
+      match (if strategy.useV5 then
+          Observability.timed "pipeline.v5" (fun _ => classifyV5Traced o namedClasses numWorkers strategy.v5)
+            (fun r => [("answered", .bool r.isSome)])
+        else none) with
       | some h => some h
       | none =>
-        let sat? := if strategy.useSaturation then analyzeSaturation o namedClasses else none
+        let sat? := if strategy.useSaturation then
+            Observability.timed "pipeline.saturation" (fun _ => analyzeSaturation o namedClasses)
+              (fun r => [("pure", .bool (r.bind (·.pureHierarchy?)).isSome)])
+          else none
         match sat?.bind (·.pureHierarchy?) with
         | some h => some h
         | none =>
@@ -1864,7 +1875,8 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
                 sat.criticalCount * strategy.hornCriticalRatio ≤ namedClasses.length)
             | none => true
           if tryFastCB then
-            match FastCB.classifyFastCB o namedClasses numWorkers with
+            match Observability.timed "pipeline.horn" (fun _ => FastCB.classifyFastCB o namedClasses numWorkers)
+                (fun r => [("answered", .bool r.isSome)]) with
             | some h => some h
             | none => enhanced sat?
           else enhanced sat?
@@ -1890,7 +1902,8 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     classifyOntologyFastRuntime o decls workers auxiliaryClass? false strategy =
       classifyOntologyFastRuntime o decls 1 auxiliaryClass? false strategy := by
   simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime,
-    classifyEnhancedRuntimeCore, Bool.and_eq_true, beq_iff_eq, h, false_and, Bool.false_eq_true, ↓reduceIte,
+    classifyEnhancedRuntimeCore, Observability.timed_eq, Observability.profileLine_eq, classifyV5Traced_eq,
+    Bool.and_eq_true, beq_iff_eq, h, false_and, Bool.false_eq_true, ↓reduceIte,
     classifyV5_workers_eq,
     FastCB.classifyFastCB_workers_eq,
     FastCB.runFastCBWithPartialModel_workers_eq,

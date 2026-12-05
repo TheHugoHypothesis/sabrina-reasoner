@@ -2,6 +2,7 @@ import Sabrina.Kernel.V5LocalModel
 import Sabrina.Kernel.V5Refute
 import Sabrina.Kernel.V5Graft
 import Sabrina.Engines.V5.Params
+import Sabrina.Observability.Trace
 
 /-! # V5.3 Untrusted Fast Tableau Search over Interned CoreTBox & Global Saturation
 
@@ -2048,7 +2049,10 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : V5SearchCtx) (budget : Nat := 2
       for ρ in sctx.st.loops.getD r {} do
         s := s.addLoop sctx u ρ
     if s.clashed then return none
-    match (searchSatAux c sctx {} true bud s 2).1 with
+    let res := Observability.timed "v5.crit_abox.round" (fun _ => (searchSatAux c sctx {} true bud s 2).1)
+      (fun r => [("roots", .nat roots.size), ("budget", .nat bud), ("level", .nat lvl),
+                 ("result", .str (match r with | .sat _ => "sat" | .clashed => "clashed" | .incomplete => "incomplete"))])
+    match res with
     | .clashed => return none
     | .incomplete =>
       if lvl ≥ levels then return none

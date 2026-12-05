@@ -111,7 +111,30 @@ Policy: a strategy never gives up early. When a budget runs out it escalates or 
 
 ## Observability
 
-`Observability/` (ROADMAP item W.4) provides structured trace events: stage begin and end with timings, counters, and engine decisions. A `--trace` flag turns them on. This replaces ad hoc `dbgTrace` calls, and the useful diagnostic modes of the old private `V5Diag` tool become a committed `sabrina-dev` executable.
+`Observability/Trace.lean` (layer 0) is the only place that prints diagnostics:
+
+| Function | Purpose |
+|---|---|
+| `timed name k fields` | runs `k ()` and reports its wall time plus `fields` of the result |
+| `emit name fields k` | reports a point event (a decision or counters) |
+| `profileLine line k` | the legacy `--profile-pairs` text lines, byte-identical because benchmark scripts parse them |
+| `stageIO` | the IO-level version of `timed` |
+
+All of them are *logically* `k ()`: `timed_eq`, `emit_eq` and `profileLine_eq` hold by `rfl`, and printing happens only in their `implemented_by` runtime versions. Wrapping code in them therefore changes no theorem. Tracing is off unless `--trace` is given. Events are JSON lines on stderr, for example:
+
+```
+{"trace":"v5.saturate","ms":391,"nodes":4346,"critical":72,"inconsistent":false}
+```
+
+The certified `classifyV5` stays exactly as proved. The pipeline runs `classifyV5Traced`, a copy with stage events (absorb, normalize, core build, saturation, core and closure certification, critical-ABox resolution, context certification, shared models, per-class phase). `classifyV5Traced_eq` proves it equal to `classifyV5` by `rfl`, so what runs is provably what was verified. The pipeline reports each engine attempt (`pipeline.fast_el`, `pipeline.v5`, `pipeline.saturation`, `pipeline.horn`, `pipeline.tableau`); the CLI reports `read`, `parse`, `materialize.*` and `render`; the untrusted critical-ABox search reports each round.
+
+`sabrina-dev` (`WorkspaceCLI/SabrinaDev.lean`, built by default) replaces the private V5 diagnostic tool:
+
+- `stages <file>`: classification with tracing on;
+- `materialize <file>`: materialization with tracing on;
+- `saturation <file>`: the V2 saturation report;
+- `critical <file>`: the named classes the saturation leaves critical;
+- `class <file> <IRI>`: the untrusted V5 SAT and UNSAT searches for one class at escalating budgets, each attempt with its time and outcome.
 
 ## Adding an engine
 

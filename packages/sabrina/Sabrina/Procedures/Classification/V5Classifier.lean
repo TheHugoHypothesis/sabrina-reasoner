@@ -1,6 +1,7 @@
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Engines.V5.Search
 import Sabrina.Engines.V5.Params
+import Sabrina.Observability.Trace
 import Sabrina.Engines.Tableau.SROIQD.Termination.WiderDataReduction
 
 /-! # V5.4 Certified Parallel Saturation + Exact Tableau Classifier
@@ -110,7 +111,7 @@ private def collectUnsupAnteDuals : Concept → List Concept
   | .conj a b => collectUnsupAnteDuals a ++ collectUnsupAnteDuals b
   | c => c.dual :: collectMaxDuals c.dual
 
-private def v5CoreSeeds (p : Problem) (namedClasses : List IRI) (abox : ABoxSeeds) :
+def v5CoreSeeds (p : Problem) (namedClasses : List IRI) (abox : ABoxSeeds) :
     List Concept :=
   .top ::
   namedClasses.map (fun a => .lit a true) ++
@@ -145,7 +146,7 @@ private theorem mem_v5BuildSigSet (namedClasses : List IRI) (b : IRI) :
   rw [mem_v5BuildSigSet_aux]
   simp
 
-private def v5ClassStatusAt (c : CoreTBox p) (res : Result) (a : IRI) :
+def v5ClassStatusAt (c : CoreTBox p) (res : Result) (a : IRI) :
     Option (Nat × Nat × Bool × Bool) :=
   match c.table.lookup (.lit a true) with
   | none => none
@@ -627,7 +628,7 @@ private def v5ResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : R
 /-- Encode wider OWL 2 datatypes (e.g. `xsd:decimal`, `xsd:dateTime`, `xsd:float`) into
     SROIQD integer-interval ranges when `p` has non-SROIQD data ranges (in property ranges or
     in class expressions). Zero-cost no-op when all data ranges in `p` are already SROIQD. -/
-private def v5NormalizeData (p : Problem) : Problem :=
+def v5NormalizeData (p : Problem) : Problem :=
   if p.dataRanges.all (fun rd => rd.2.isSROIQD) && p.allDataRanges.all (·.isSROIQD) then p
   else match encodeWiderData p with
     | some q => q
@@ -695,6 +696,92 @@ def classifyV5 (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
               v5SolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses sig sharedRaw (some ctx)
             else
               v5ResolveCritABox core ix res abox numWorkers params namedClasses sig
+
+/-- `classifyV5` with structured trace events (`Observability`) at every stage: absorb, normalize,
+    core build, saturation, core and closure certification, critical-ABox resolution, context
+    certification, shared models and the per-class phase. Definitionally equal to `classifyV5`
+    (`classifyV5Traced_eq`, proved by `rfl`), so every theorem about `classifyV5` holds for it. -/
+def classifyV5Traced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+    (params : V5Params := {}) : Option ClassHierarchy :=
+  if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
+  else
+    let absorbed := Observability.timed "v5.absorb" fun _ => absorbOntology o
+    match Observability.timed "v5.normalize" fun _ => normalizeWithDefs absorbed with
+    | none => none
+    | some (_, p0) =>
+      if problemUsesOwlReal p0 then none
+      else
+        let p := v5NormalizeData p0
+        let abox := aboxSeeds p
+        let core := Observability.timed "v5.core_build"
+          (fun _ => CoreTBox.build p (v5CoreSeeds p namedClasses abox))
+          (fun c => [("concepts", .nat c.table.nodes.size)])
+        let (_, res, aboxStatus) := Observability.timed "v5.saturate"
+          (fun _ => runWithABox core namedClasses abox)
+          (fun r => [("nodes", .nat r.2.1.state.rep.size),
+                     ("critical", .nat (r.2.1.critical.foldl (fun n b => if b then n + 1 else n) 0)),
+                     ("inconsistent", .bool r.2.2.inconsistent)])
+        if aboxStatus.inconsistent then
+          some {
+            consistent := false
+            classes := namedClasses
+            unsatisfiable := namedClasses
+            subsumptions := []
+            equivalences := []
+            directParents := []
+          }
+        else if !(Observability.timed "v5.certify_core" fun _ => certifyCoreProblem core) then
+          none
+        else
+          let sig := v5BuildSigSet namedClasses
+          let ix := core.index
+          -- Fast path: if all classes are already clashed or non-critical in saturation,
+          -- certify `SatClosed` directly without building `LocalCertCtx` / `V5SearchCtx`!
+          let allSatDecided := namedClasses.all fun a =>
+            match v5ClassStatusAt core res a with
+            | some (_, _, clashed, crit) => clashed || !crit
+            | none => false
+          if Observability.emit "v5.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
+              fun _ => allSatDecided then
+            if (Observability.timed "v5.certify_closed" fun _ => certifySatClosed core res.state res.critical) &&
+                v5HasActiveNode res then
+              let isUnsat := fun a =>
+                match v5ClassStatusAt core res a with
+                | some (_, _, clashed, _) => clashed
+                | none => false
+              let subsOf := fun a =>
+                match v5ClassStatusAt core res a with
+                | some (idx, _, _, _) => subsumers core res sig idx
+                | none => #[]
+              some (v5BuildHierarchy namedClasses isUnsat subsOf numWorkers)
+            else
+              Observability.timed "v5.crit_abox"
+                (fun _ => v5ResolveCritABox core ix res abox numWorkers params namedClasses sig)
+                (fun r => [("answered", .bool r.isSome)])
+          else
+            let ctx := Observability.timed "v5.build_ctx" fun _ => buildLocalCertCtx core ix res.state res.critical
+            -- Certify the base context on its own task while the shared models are built.
+            let (ctxOk, sharedRaw) := v5Par2
+              (fun _ => Observability.timed "v5.certify_ctx"
+                (fun _ => certLocalCertCtx core ix res.state res.critical ctx) (fun b => [("ok", .bool b)]))
+              (fun _ => Observability.timed "v5.shared_models"
+                (fun _ => v5SharedRaw core ix res res.state res.critical ctx numWorkers params)
+                (fun r => [("built", .nat (r.filterMap id).length)]))
+            if ctxOk then
+              Observability.timed "v5.per_class"
+                (fun _ => v5SolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
+                  sig sharedRaw (some ctx))
+                (fun r => [("answered", .bool r.isSome), ("classes", .nat namedClasses.length)])
+            else
+              Observability.timed "v5.crit_abox"
+                (fun _ => v5ResolveCritABox core ix res abox numWorkers params namedClasses sig)
+                (fun r => [("answered", .bool r.isSome)])
+
+set_option maxHeartbeats 4000000 in
+theorem classifyV5Traced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
+    (params : V5Params) :
+    classifyV5Traced o namedClasses numWorkers params = classifyV5 o namedClasses numWorkers params :=
+  rfl
 
 /-! ### 3. Worker-Count Invariance (`classifyV5_workers_eq`) -/
 
