@@ -2,7 +2,7 @@ import Sabrina.Services.ABox.Materialize
 import Sabrina.Procedures.Classification.CoupledClassifier
 
 /-!
-# Coupled materialization (`CoupledMaterialize`)
+# Materialization by the saturation-coupled classifier (`CoupledMaterialize`)
 
 Materializes an ontology with **one** `classifyCoupled` call instead of one tableau run per
 candidate axiom (`Materialize.materializeWith`, which this file leaves untouched).

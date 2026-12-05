@@ -11,7 +11,7 @@ Sources live under `packages/sabrina/Sabrina/`. A module may import modules of i
 | Layer | Folder | Trusted? | Contents |
 |---|---|---|---|
 | 0 | `Observability/` | no (pure) | Structured tracing and stage timings. Imports nothing from SABRINA, so any layer may use it. |
-| 1 | `Logics/` | yes | Proved description-logic theory library (`ALC`, `ALCH`, `ALCHI`, `Graded`, `RoleChains`). |
+| 1 | `Logics/` | yes | Proved description-logic theory library: `ALC` and `ALCHI` checkers, `ALCH` role hierarchies, `Graded` cardinality, `RoleChains` regularity and path automata. |
 | 1 | `Semantics/` | yes | The specification: OWL 2 syntax and direct semantics (`OWL2/`), classification and realization results with their reduction to satisfiability (`OWL2/ClassHierarchy`), query entailment by exact negation (`OWL2/QueryEntailment`), entity typing (`OWL2/StrictTyping`), datatypes and data ranges (`Data/`, including `rdf:XMLLiteral`), SWRL (`Rules/`), normalized-concept semantics (`SROIQD/`). |
 | 1 | `Frontend/` | yes | Parsing and serialization (`IO/`: functional syntax, RDF/XML, Turtle), plus preprocessing proved to preserve meaning (`Preprocess/`: normalization, absorption, interning, locality modules). |
 | 2 | `Calculi/` | yes: proved | Reasoning calculi with their own correctness proofs: global saturation (`Saturation/Graph`, role automata `RoleAuto`), EL completion (`Saturation/EL`, `ParallelEL`), consequence-based Horn-SHIQ saturation (`Saturation/Horn`), and the SROIQ(D) tableau with its datatype solvers (`Tableau/`). |

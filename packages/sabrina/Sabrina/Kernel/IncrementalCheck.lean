@@ -1188,28 +1188,4 @@ theorem checkCBExtensionPrep_sound {dm : DatatypeMap} {o : Ontology} (prep : Ext
     ∃ hne : 0 < g.numNodes, satisfies (g.toInterpretation dm hne) o :=
   checkCBExtension_sound (w' := 1) hbase (checkCBExtension_of_prep prep h)
 
-/-! ### Checked against an ontology, checked against its modules -/
-
-/-- A model checked against `o` is checked against every `mod` whose axioms are in `o`: one
-    global completion graph serves every locality module. -/
-theorem checkCBCanonicalModel_subset {o mod : Ontology} {m : CBCanonicalModel} {w w' : Nat}
-    (h : checkCBCanonicalModel o m w = true) (hsub : ∀ ax ∈ mod, ax ∈ o) :
-    checkCBCanonicalModel mod m w' = true := by
-  unfold checkCBCanonicalModel at h ⊢
-  simp only [Bool.and_eq_true, allRangePar_iff] at h ⊢
-  obtain ⟨hadj, hax⟩ := h
-  refine ⟨by rw [checkAdjConsistent_workers_eq] at hadj ⊢; exact hadj, fun i hi => ?_⟩
-  have hi' : i < mod.length := by simpa using hi
-  have hget : mod.toArray[i]? = some mod[i] := by
-    rw [Array.getElem?_eq_getElem hi]; rfl
-  rw [hget]
-  have hmem : mod[i] ∈ o := hsub _ (List.getElem_mem hi')
-  obtain ⟨j, hj, hjeq⟩ := List.getElem_of_mem hmem
-  have hj' : j < o.toArray.size := by simpa using hj
-  have := hax j hj'
-  have hgetj : o.toArray[j]? = some o[j] := by
-    rw [Array.getElem?_eq_getElem hj']; rfl
-  rw [hgetj, hjeq] at this
-  exact this
-
 end Sabrina.OWL2.HornCB

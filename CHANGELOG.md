@@ -8,7 +8,13 @@
 - Technique-based names (ROADMAP W.6). Modules, namespaces and declarations are named after what they implement rather than roadmap stages: V5 → `Coupled` (`classifyCoupled`, `CoupledParams`, `Engines/Coupled`, `CoupledClassifier`, `CoupledMaterialize`; Kernel files `LocalModelCheck`, `RefutationCheck`, `SaturationGraft`), `FastCB` → `HornCB`, `FastEL` → `ParallelEL`, `FastClassification` → `Classifiers`, `FastLocality` → `ModuleExtraction`, `Legacy/` → `CompletionGraph/`. Library users must update `import`, `open` and declaration names; the CLI and its JSON output are unchanged.
 - Shared types and lemmas moved down a layer: `Semantics/OWL2/ClassHierarchy`, `Semantics/OWL2/QueryEntailment`, `Semantics/Data/Datatypes/XMLLiteral`; tableau theorems over source ontologies moved to `Calculi/Tableau/SROIQD/OntologyQueries`; strict OWL 2 DL validation moved to `Procedures/Validation/`.
 
+### Removed
+
+- Dead code with no caller: the switched-off global completion graph (`useGlobalCompletionGraph`, `CompletionCache.restrict`, `checkCBCanonicalModel_subset`; the `sabrina-global-graph` profile line, which always printed `built=false`, is gone), `Transitions.lean` (commented out since 2026-11-29; it depended on tableau internals that no longer exist), and the standalone ALCH and role-chain checkers superseded by the SROIQ(D) tableau (`Logics/ALCH/Query`, `Logics/ALCH/Reduction`, `Logics/RoleChains/Search`).
+
 ### Fixed
+
+- `TextbookSRIQABoxAdmissionExamples.lean` compiles again. Its two `decide` proofs stopped reducing after the decision procedures moved to well-founded recursion; those two facts are now evaluated `#guard` checks, and the two theorems derived from them were dropped. The rest are proofs again.
 
 - `--materialize` honours `--workers` when the coupled materializer cannot answer; the runtime fallback was fixed at 8 workers. The output does not depend on the worker count.
 

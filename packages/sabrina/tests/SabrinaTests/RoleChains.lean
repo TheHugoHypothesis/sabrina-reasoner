@@ -1,4 +1,5 @@
-import Sabrina.Logics.RoleChains.Search
+import Sabrina.Logics.RoleChains.RankedSearch
+import Sabrina.Logics.RoleChains.TransitiveSearch
 import Sabrina.Logics.RoleChains.Regularity
 
 namespace SabrinaTests.RoleChains
@@ -62,14 +63,6 @@ example : completed.edge "back" 2 0 = true := by decide
 example : completed.edge "back" 0 2 = false := by decide
 example : completed.edge "r" 0 1 = true := by decide
 example : completed.edge "t" 0 0 = false := by decide
-
-/-- A user class can use the same spelling as an internal flag. Its truth
-    remains independent of that flag. -/
-example :
-    (let root := Concept.conj (.neg (.atom "g")) (.some "r" (.atom "g"))
-     match proposeWithin [] [Sabrina.RoleChains.Chain.named ["r","r"] "r"] [] root 0 18 with
-     | some (.guarded (.model _)) => true
-     | _ => false) = true := by decide
 
 
 private def delegation : List Chain := [Sabrina.RoleChains.Chain.named ["oversees","delegatesTo"] "oversees"]

@@ -1,7 +1,8 @@
 import Sabrina.Logics.ALC.Query
-import Sabrina.Logics.ALCH.Query
+import Sabrina.Logics.ALCH.Hierarchy
 import Sabrina.Logics.ALCHI.Query
-import Sabrina.Logics.RoleChains.Search
+import Sabrina.Logics.RoleChains.RankedSearch
+import Sabrina.Logics.RoleChains.TransitiveSearch
 import Sabrina.Logics.RoleChains.Regularity
 import Sabrina.Logics.Graded.Search
 import Sabrina.Semantics.Data.Datatypes

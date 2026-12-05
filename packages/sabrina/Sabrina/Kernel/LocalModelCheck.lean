@@ -5881,7 +5881,7 @@ theorem localRootOk_sound (c : CoreTBox p) (hcore : CoreProblem c)
 
 /-! ### 6. Headline Soundness & Bulk Countermodel Theorems -/
 
-/-- Generalized soundness theorem for Coupled certified local models at any local node `u < g.rep.size`:
+/-- Generalized soundness theorem for certified local models at any local node `u < g.rep.size`:
     if `certLocalCertCtx` and `checkLocalModel` pass on a core problem, then for every `u < g.rep.size`
     there exists a model `i` of `p` and an element `x₀` realizing every concept in `g.labels[u]`,
     and a core named class `b` holds at `x₀` iff `b` appears as a positive literal in `g.labels[u]`. -/
@@ -5932,7 +5932,7 @@ theorem checkLocalModel_sound_at (c : CoreTBox p)
     rw [hv₀Lab] at hiff
     exact hiff
 
-/-- Headline soundness theorem for Coupled certified local models at root node `0`. -/
+/-- Headline soundness theorem for certified local models at root node `0`. -/
 theorem checkLocalModel_sound (c : CoreTBox p)
     {st : State} {crit : Array Bool} {ctx : LocalCertCtx} {g : LocalGraph} {allowPred : Bool}
     (hcoreB : certifyCoreProblem c = true)

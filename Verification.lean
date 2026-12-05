@@ -16,7 +16,6 @@ import Sabrina.Calculi.Tableau.SROIQD.Termination.TextbookHierarchy
 import Sabrina.Calculi.Tableau.SROIQD.Termination.TextbookSRIQABoxAdmissionExamples
 import Sabrina.Calculi.Tableau.SROIQD.Termination.TextbookSRIQABoxExamples
 import Sabrina.Calculi.Tableau.SROIQD.Termination.TextbookSRIQExamples
-import Sabrina.Calculi.Tableau.SROIQD.Termination.Transitions
 import Sabrina.Calculi.Tableau.SROIQD.Termination.UniversalRoleAxiomsExamples
 import Sabrina.Calculi.Tableau.SROIQD.Termination.UniversalRoleExamples
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WeakRegularity

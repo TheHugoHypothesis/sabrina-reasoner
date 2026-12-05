@@ -504,7 +504,7 @@ private def coupledSharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Re
     | some g => if checkLocalModel core ix stBase critBase ctxBase g false then some g else none
     | none => none) params.sharedSeeds params.tasksPerWorker
 
-/-- Run the Coupled shared-model + parallel per-class tableau pipeline against a certified base
+/-- Run the shared-model and parallel per-class tableau search against a certified base
     saturation state `(stBase, critBase, ctxBase)`, with `sharedRaw = coupledSharedRaw …`. -/
 private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
@@ -634,9 +634,9 @@ def coupledNormalizeData (p : Problem) : Problem :=
     | some q => q
     | none => p
 
-/-- Certified parallel Coupled classifier (`classifyCoupled`):
+/-- Certified parallel saturation-coupled classifier (`classifyCoupled`):
     - Returns `some h` with kernel-checked soundness & completeness (`classifyCoupled_sound_complete`)
-      when every class in `namedClasses` is settled via saturation + Coupled local models / UNSAT proofs.
+      when every class in `namedClasses` is settled via saturation, certified local models or refutation trees.
     - Handles critical ABox individuals by stacking a certified ABox local model (or certifying
       ABox inconsistency via `checkIntRefuteRoot`).
     - Returns `none` cleanly if any class or consistency check cannot be certified (caller falls back). -/
@@ -2060,7 +2060,7 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
                         hbCore hsigB).mpr hentP
                       exact ⟨b, hresEq ▸ hsub, rfl⟩
             | false =>
-              -- Coupled hybrid saturation + parallel tableau path (with critical-ABox support)
+              -- Saturation-coupled parallel tableau path (with critical-ABox support)
               simp only [hallSat, Bool.false_eq_true, ↓reduceIte] at hcls
               generalize hctxDef : buildLocalCertCtx core core.index res.state res.critical = ctx at hcls
               simp only [coupledPar2_eq] at hcls

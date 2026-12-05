@@ -78,14 +78,6 @@ theorem build_workers_eq (mod : Ontology) (workers : Nat) : build mod workers = 
   unfold build
   simp only [checkCBCanonicalModel_workers_eq]
 
-/-- The global completion graph of `o` as the cache of a module `mod ⊆ o`: the same model and
-    witnesses, its check transported (`checkCBCanonicalModel_subset`), and the module's own
-    query, closure and incremental-check data built lazily. -/
-def restrict {o : Ontology} (c : CompletionCache o) (mod : Ontology) (hsub : ∀ ax ∈ mod, ax ∈ o) :
-    CompletionCache mod :=
-  { model := c.model, witnesses := c.witnesses, subs := c.subs,
-    checked := checkCBCanonicalModel_subset c.checked hsub }
-
 variable {mod : Ontology}
 
 /-- The node reused for `∃r.y`: the copy kept for `r` when there is one, else `y`'s root. -/

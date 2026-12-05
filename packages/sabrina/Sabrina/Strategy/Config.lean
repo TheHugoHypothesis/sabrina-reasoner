@@ -5,7 +5,7 @@ import Lean.Data.Json
 # Strategy record
 
 Every knob that decides *how* SABRINA answers, in one place: which engines the classification
-pipeline may try, the Coupled search parameters, worker counts and thresholds. See ARCHITECTURE.md
+pipeline may try, the coupled-search parameters, worker counts and thresholds. See ARCHITECTURE.md
 (layer 5) and ROADMAP item W.2.
 
 Correctness never depends on a strategy. Engines are either proved or certified by the Kernel,
@@ -23,7 +23,7 @@ open Sabrina.OWL2.SatGraph.Coupled
 structure Strategy where
   /-- Parallel $\mathcal{EL}^{++}$ classifier for ontologies in the EL profile. -/
   useParallelEL : Bool := true
-  /-- Global saturation plus Coupled tableau for critical classes (`classifyCoupled`), and the Coupled
+  /-- Global saturation plus the coupled tableau search for critical classes (`classifyCoupled`), and the coupled
       materializer for `--materialize`. -/
   useCoupled : Bool := true
   /-- Classification read directly off the certified saturation when it decides every class. -/
@@ -36,7 +36,7 @@ structure Strategy where
   /-- Largest ontology (in axioms) for which a global verified model is proposed to seed the
       tableau classifier. -/
   modelSeedMaxAxioms : Nat := 10000
-  /-- Coupled search parameters. -/
+  /-- Parameters of the saturation-coupled search. -/
   coupled : CoupledParams := {}
   deriving Repr, Inhabited, BEq
 

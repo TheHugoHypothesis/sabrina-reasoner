@@ -1,9 +1,9 @@
 import Sabrina.Procedures.Classification.CoupledClassifier
 
-/-! # Coupled certified tableau classifier tests
+/-! # Saturation-coupled certified classifier tests
 
     Every ontology below contains an open union, so the touched classes are critical in the
-    global saturation and must be settled by Coupled local models (`checkLocalModel`) or
+    global saturation and must be settled by certified local models (`checkLocalModel`) or
     refutations (`checkIntRefute`). `classifyCoupled` returns `none` unless every class is certified. -/
 
 namespace SabrinaTests.CoupledTableauTests
@@ -81,7 +81,7 @@ private def cardNames : List IRI := ["T", "U", "V", "Bad", "Z", "Q", "N", "B"].m
   | none => false
 
 -- 4b. Unabsorbed unsupported TBox antecedents (`(≤1 r.B ⊓ N) ⊑ G`, `≤1 r.B ⊑ G`, `(∀r.B ⊓ N) ⊑ G`):
---     `statusWithPaths` must mark unrefuted nodes critical so `certLocalCertCtx` succeeds and Coupled
+--     `statusWithPaths` must mark unrefuted nodes critical so `certLocalCertCtx` succeeds and the coupled search
 --     certifies both positive entailments (including via `∀r.¬B ⊑ ≤1 r.B`) and countermodels.
 private def unsupMaxOnt : Ontology := [
   .subClassOf (.intersection (.objectMax 1 r (n "B")) (n "N")) (n "G"),

@@ -981,7 +981,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   let (ont, _, guardCls?) ← match lowerClosureSWRL closure with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
-  -- Without SWRL rules, the certified Coupled materializer (`CoupledMaterialize`, proved sound and
+  -- Without SWRL rules, the certified coupled materializer (`CoupledMaterialize`, proved sound and
   -- complete) answers first; anything outside its fragment falls back to the runtime engine.
   let coupledRes? := if guardCls?.isNone && strategy.useCoupled then
       Observability.timed "materialize.coupled"
