@@ -1,4 +1,4 @@
-import Sabrina.OWL2.Classification.V5Classifier
+import Sabrina.Procedures.Classification.V5Classifier
 
 /-! # V5 certified tableau classifier tests
 

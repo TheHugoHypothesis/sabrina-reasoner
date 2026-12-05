@@ -1,5 +1,5 @@
-import Sabrina.OWL2.Saturation.FastEL
-import Sabrina.OWL2.Classification.Pipeline
+import Sabrina.Engines.Saturation.FastEL
+import Sabrina.Strategy.Pipeline
 
 /-! Unit and cross-check tests for `Sabrina.OWL2.FastEL` (parallel integer-interned
     single-global-canonical-model $\mathcal{EL}^{++}$ classifier). -/

@@ -1,8 +1,8 @@
 import Std.Data.HashMap
-import Sabrina.OWL2.IO.RDF.OWLMapping
-import Sabrina.OWL2.IO.RDF.StreamingXML
-import Sabrina.OWL2.IO.RDF.Serialize
-import Sabrina.OWL2.IO.FunctionalSyntax
+import Sabrina.Frontend.IO.RDF.OWLMapping
+import Sabrina.Frontend.IO.RDF.StreamingXML
+import Sabrina.Frontend.IO.RDF.Serialize
+import Sabrina.Frontend.IO.FunctionalSyntax
 
 /-! Differential tests verifying exact semantic and structural parity between
     the streaming RDF/XML parser (`StreamingXML.resolveImportClosureAutoFast` /

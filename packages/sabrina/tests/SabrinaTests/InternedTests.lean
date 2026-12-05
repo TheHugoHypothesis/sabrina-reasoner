@@ -1,4 +1,4 @@
-import Sabrina.OWL2.Preprocess.Interned
+import Sabrina.Frontend.Preprocess.Interned
 
 /-! Unit tests for the interned core representation (architecture v2, V1). -/
 

@@ -1,9 +1,9 @@
-import Sabrina.OWL2.IO.RDF.OWLMapping
-import Sabrina.OWL2.Data.DataRanges
-import Sabrina.OWL2.Tableau.SROIQD.Termination.DataRangeExact
-import Sabrina.OWL2.Tableau.SROIQD.Termination.WiderDataReduction
-import Sabrina.OWL2.Tableau.SROIQD.Termination.RealDecision
-import Sabrina.OWL2.Classification.Pipeline
+import Sabrina.Frontend.IO.RDF.OWLMapping
+import Sabrina.Semantics.Data.DataRanges
+import Sabrina.Engines.Tableau.SROIQD.Termination.DataRangeExact
+import Sabrina.Engines.Tableau.SROIQD.Termination.WiderDataReduction
+import Sabrina.Engines.Tableau.SROIQD.Termination.RealDecision
+import Sabrina.Strategy.Pipeline
 
 /-!
 Regression tests for RDF/Turtle ontology-header metadata mapping, cross-file

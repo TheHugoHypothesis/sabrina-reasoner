@@ -1,7 +1,7 @@
-import Sabrina.OWL2.Saturation.Graph
-import Sabrina.OWL2.Verification.SaturationCompleteness
-import Sabrina.OWL2.Classification.SaturationClassifier
-import Sabrina.OWL2.Classification.Pipeline.Runtime
+import Sabrina.Engines.Saturation.Graph
+import Sabrina.Kernel.SaturationCompleteness
+import Sabrina.Procedures.Classification.SaturationClassifier
+import Sabrina.Strategy.Pipeline.Runtime
 
 namespace SabrinaTests.SaturationGraphTests
 

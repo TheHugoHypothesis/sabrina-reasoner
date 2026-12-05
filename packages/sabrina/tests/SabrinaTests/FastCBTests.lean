@@ -1,6 +1,6 @@
-import Sabrina.OWL2.Saturation.Horn
-import Sabrina.OWL2.Legacy.NonHorn
-import Sabrina.OWL2.Legacy.GraphSaturation
+import Sabrina.Engines.Saturation.Horn
+import Sabrina.Engines.Legacy.NonHorn
+import Sabrina.Engines.Legacy.GraphSaturation
 
 /-! Unit tests for `Sabrina.OWL2.FastCB` (H.1 Horn-$\mathcal{SHIQ}$ extraction +
     H.2 Horn-$\mathcal{SHI}$ saturation & kernel-verified derivation checker). -/

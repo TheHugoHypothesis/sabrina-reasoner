@@ -1,6 +1,6 @@
 # Roadmap
 
-SABRINA is a Lean 4 OWL 2 DL reasoner whose answers carry the guarantee that every Lean module builds with zero `sorry` and strictly standard axioms (`propext`, `Classical.choice`, `Quot.sound`), checked by `scripts/verify_axioms.py`. This roadmap describes architecture v2 (branch `architecture-v2`) and keeps the history of v1.
+SABRINA is a Lean 4 OWL 2 DL reasoner whose answers carry the guarantee that every Lean module builds with zero `sorry` and strictly standard axioms (`propext`, `Classical.choice`, `Quot.sound`), checked by `scripts/verify_axioms.py`. This roadmap describes architecture v2 (released as `v1.3.0`), the modular layered architecture that follows it (track W, branch `modular-architecture`, see [ARCHITECTURE.md](ARCHITECTURE.md)), and keeps the history of v1.
 
 ## Why a new architecture
 
@@ -28,23 +28,7 @@ Konclude (Steigmiller & Glimm, *Pay-As-You-Go Description Logic Reasoning by Cou
 4. **Tableau only for critical classes** (`OWL2/Tableau`): the exact $\mathcal{SROIQ}(\mathcal{D})$ tableau, extended to copy saturation labels in, to block on non-critical saturation nodes, to reuse cached completion graphs under the locally checked conditions C1–C12, and to apply model merging (Definition 15).
 5. **Verification** (`OWL2/Verification`): engines are proven once wherever feasible (saturation soundness; the unravelling lemma that turns a non-critical saturation node into a model, JAIR §3.3 Definition 13), so their answers need no per-answer checks. Until a proof lands, the existing checkers certify the corresponding answers, so no answer is ever unchecked.
 
-**Source layout** (`packages/sabrina/Sabrina`; module paths changed, namespaces did not):
-
-| Folder | Contents | Role |
-|---|---|---|
-| `Logics/` | `ALC`, `ALCH`, `ALCHI`, `Graded`, `RoleChains` | verified base fragments used by the tableau |
-| `OWL2/Core/` | `Syntax`, `DirectSemantics`, `WellFormed`, `StrictTyping`, `StrictOWL2DL`, `Profile` | language and semantics |
-| `OWL2/IO/` | `FunctionalSyntax`, `RDF/` (`Graph`, `OWLMapping`, `StreamingXML`, `TurtleParser`, `XMLParser`, `Serialize`) | parsing and serialization |
-| `OWL2/Data/` | `Datatypes` (+ folder), `DataRanges`, `DataCertificates` | datatypes |
-| `OWL2/Preprocess/` | `Interned`, `Normalize`, `RoleAbsorption`, `PackedIndex`, `Locality` | V1 |
-| `OWL2/Saturation/` | `Graph`, `RoleAuto`, `EL`, `FastEL`, `Horn` (`Normalize`, `Saturate`, `Canonical`, `NegRefute`) | V2 |
-| `OWL2/Verification/` | `IncrementalCheck`, `SaturationSoundness`, `SaturationCompleteness`, `V5LocalModel`, `V5Refute` | V3 / V5 |
-| `OWL2/Tableau/` | `V5/` (`Search`), `SROIQD/`, `DecisionProcedure`, `GradedBridge`, `RankedBridge` | V5 |
-| `OWL2/Classification/` | `Hierarchy`, `Pipeline` (`Runtime`, `EL`, `Reference`), `SaturationClassifier`, `V5Classifier`, `Justification` | V4 / V5 |
-| `OWL2/ABox/` | `IncrementalABox`, `Materialize`, `V5Materialize` | ABox services |
-| `OWL2/Rules/` | `SWRL*` | DL-safe rules |
-| `OWL2/Legacy/` | `LocalCompletion`, `CompletionCache`, `GraphSaturation`, `NonHorn` | v1 patch layers, retired in V6 |
-| `CLI/` | query, session, responses | command line |
+**Source layout.** Since track W the sources follow the layers in [ARCHITECTURE.md](ARCHITECTURE.md): `Semantics/`, `Frontend/` (IO, Preprocess), `Kernel/` (checkers, formerly `OWL2/Verification`), `Engines/` (Saturation, V5, Tableau, Legacy), `Procedures/`, `Strategy/`, `Services/`, `CLI/`. The milestone text below keeps the old `OWL2/...` paths it was written with; ARCHITECTURE.md maps old module paths to new ones.
 
 **What carries over and what is retired.**
 
@@ -202,6 +186,16 @@ Each milestone replaces the old component only after the four gates pass (`lake 
     - `foodon.owl` (8.4 s vs 3.31 s): sequential saturation (~2.0 s) and parsing (~0.8 s) are now on the critical path, and the per-class phase still costs ~4× more CPU at 16 workers than at 1 (refcount contention on the shared search context).
     - `pato.owl` (3,893 open disjunctions; Konclude also times out at >60 s).
 - **V6. Retire v1 layers.** Delete `OWL2/Legacy`, repair, grafting, per-module pools and the v1 group pipeline once V2–V5 cover their inputs with equal outputs; update documentation and benchmarks. Acceptance: gates green, comparisons unchanged, smaller code base.
+
+## Track W: modular, strategy-centred architecture (branch `modular-architecture`)
+
+Goal: keep proofs and running algorithms apart, so engines and search parameters can change without touching trusted code, and so a run can be steered (e.g. Horn only, other budgets) and observed. W changes no behaviour: every step must leave outputs, timings and the four gates unchanged, plus the new layer check.
+
+- **W.1. Layered layout and ARCHITECTURE.md (done).** 149 modules moved into `Semantics`, `Frontend`, `Kernel`, `Engines`, `Procedures`, `Strategy`, `Services` and `CLI`, with imports rewritten. No namespace or declaration was renamed. `ARCHITECTURE.md` describes the layers, the import rules and the certificate/checker interface. `scripts/check_layers.py` enforces the rules: the Kernel never imports certified engines (`Engines/V5`) or anything above Engines, and other upward imports are frozen in `scripts/layer_allowlist.txt` (9 entries), which may only shrink.
+- **W.2. Strategy record.** Gather the V5 search budgets, node caps, escalation levels, model seeds, worker counts and parallel thresholds, plus the engine order in the pipeline, into one `Strategy` record. Its defaults equal today's constants. Thread it through procedures and engines, and expose it as `--strategy <preset>` (`default`, `horn-only`, `saturation-only`, `tableau-only`), `--budget ...` and a `"strategy"` JSON object. No option can change correctness, and none may fail fast: an exhausted budget escalates or switches engine.
+- **W.3. Trust boundary.** Shrink the allow-list to zero by moving the shared types and lemmas down: the hierarchy result type out of `Procedures/Classification/Hierarchy`; the tableau lemmas used by `Normalize`, and the validation code used by `XMLCorrespondence`/`StrictOWL2DL`, into `Semantics`. Then add a theorem-level check next to `verify_axioms.py`: no headline theorem in `Kernel`, `Procedures` or `Services` may depend (through `#print axioms`-style constant closure) on a declaration from a certified engine.
+- **W.4. Observability.** An `Observability/Trace` module with structured events (stage begin/end and timings, counters, engine decisions), enabled by `--trace` and emitted as JSON lines. It replaces `dbgTrace` calls, and the useful modes of the private V5 diagnostic tool become a committed `sabrina-dev` executable.
+- **W.5. Proved engines become certified (later).** Make the global saturation emit its derivation for a Kernel checker, so `Engines/Saturation` can change without re-proving soundness. This is the step that would allow an unproved fast saturation; it is not planned yet.
 
 **Later tracks (unchanged in intent).**
 

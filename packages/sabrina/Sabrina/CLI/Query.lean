@@ -3,9 +3,9 @@ import Sabrina.CLI.DataQuery
 import Sabrina.CLI.SROIQDQuery
 import Sabrina.CLI.OFNQuery
 import Sabrina.CLI.ImportCatalog
-import Sabrina.OWL2.IO.RDF.StreamingXML
-import Sabrina.OWL2.Saturation.Graph
-import Sabrina.OWL2.Verification.SaturationCompleteness
+import Sabrina.Frontend.IO.RDF.StreamingXML
+import Sabrina.Engines.Saturation.Graph
+import Sabrina.Kernel.SaturationCompleteness
 
 namespace Sabrina.CLI.Query
 

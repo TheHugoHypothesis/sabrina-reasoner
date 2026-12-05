@@ -1,13 +1,13 @@
 import Lean.Data.Json
-import Sabrina.OWL2.Rules.SWRL
-import Sabrina.OWL2.Rules.SWRLBuiltins
-import Sabrina.OWL2.Rules.SWRLReduction
-import Sabrina.OWL2.Rules.SWRLValueBounds
-import Sabrina.OWL2.Rules.SWRLBoundedModel
-import Sabrina.OWL2.Rules.SWRLBoundedAdmission
-import Sabrina.OWL2.IO.FunctionalSyntax
-import Sabrina.OWL2.IO.RDF.OWLMapping
-import Sabrina.OWL2.ABox.Materialize
+import Sabrina.Semantics.Rules.SWRL
+import Sabrina.Semantics.Rules.SWRLBuiltins
+import Sabrina.Services.Rules.SWRLReduction
+import Sabrina.Services.Rules.SWRLValueBounds
+import Sabrina.Services.Rules.SWRLBoundedModel
+import Sabrina.Services.Rules.SWRLBoundedAdmission
+import Sabrina.Frontend.IO.FunctionalSyntax
+import Sabrina.Frontend.IO.RDF.OWLMapping
+import Sabrina.Services.ABox.Materialize
 import Sabrina.CLI.OFNQuery
 
 /-! Comprehensive generic regression tests for Kernel-Verified DL-Safe SWRL rules:

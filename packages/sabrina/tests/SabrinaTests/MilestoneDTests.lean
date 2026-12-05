@@ -1,5 +1,5 @@
-import Sabrina.OWL2.IO.RDF.OWLMapping
-import Sabrina.OWL2.Classification.Hierarchy
+import Sabrina.Frontend.IO.RDF.OWLMapping
+import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.CLI.OFNQuery
 
 /-! Regression tests for Milestone D:

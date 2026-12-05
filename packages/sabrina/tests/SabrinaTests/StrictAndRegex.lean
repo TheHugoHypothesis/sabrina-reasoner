@@ -1,4 +1,4 @@
-import Sabrina.OWL2.Core.StrictOWL2DL
+import Sabrina.Semantics.OWL2.StrictOWL2DL
 import Sabrina.CLI.OFNQuery
 
 /-! Regression tests for:

@@ -1,5 +1,5 @@
 import Sabrina.CLI.Response
-import Sabrina.OWL2.Data.DataCertificates
+import Sabrina.Kernel.Data.DataCertificates
 
 namespace Sabrina.CLI.DataQuery
 

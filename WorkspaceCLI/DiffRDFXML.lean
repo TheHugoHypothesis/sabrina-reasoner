@@ -1,5 +1,5 @@
-import Sabrina.OWL2.IO.RDF.OWLMapping
-import Sabrina.OWL2.IO.RDF.StreamingXML
+import Sabrina.Frontend.IO.RDF.OWLMapping
+import Sabrina.Frontend.IO.RDF.StreamingXML
 import SabrinaTests.StreamingRDFXMLTests
 
 open Sabrina.OWL2.RDF.OWLMapping

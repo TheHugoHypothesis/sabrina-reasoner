@@ -1,6 +1,6 @@
-import Sabrina.OWL2.IO.FunctionalSyntax
-import Sabrina.OWL2.Preprocess.Normalize
-import Sabrina.OWL2.Core.WellFormed
+import Sabrina.Frontend.IO.FunctionalSyntax
+import Sabrina.Frontend.Preprocess.Normalize
+import Sabrina.Semantics.OWL2.WellFormed
 import Sabrina.CLI.OFNQuery
 
 /-! Regression tests for M2/M3/M10: W3C OWL 2 Functional-Style Syntax parsing,

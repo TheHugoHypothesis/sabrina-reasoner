@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (branch `modular-architecture`)
+
+### Changed
+
+- Layered source layout (ROADMAP track W.1). 149 modules moved from `OWL2/*` into `Semantics/`, `Frontend/`, `Kernel/`, `Engines/`, `Procedures/`, `Strategy/` and `Services/`, with every import rewritten. Namespaces and declaration names are unchanged, so code that `open`s SABRINA namespaces needs only its `import` lines updated. ARCHITECTURE.md lists the old-to-new mapping.
+
+### Added
+
+- `ARCHITECTURE.md`: the layers, the import rules and the certificate/checker interface.
+- `scripts/check_layers.py` and `scripts/layer_allowlist.txt`: enforce the import rules. The Kernel may never import certified engines or higher layers. Existing upward imports (9) are frozen in an allow-list that may only shrink.
+
 ## v1.3.0 (2026-12-04)
 
 Architecture v2: one certified global saturation plus the V5 tableau for critical classes, taking over from the per-class SROIQ tableau as the main path for expressive classification (the tableau remains a fallback). Every answer is checked by machinery proved sound and complete in Lean (only `propext`, `Classical.choice`, `Quot.sound`).

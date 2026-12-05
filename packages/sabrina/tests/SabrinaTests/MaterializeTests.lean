@@ -1,6 +1,6 @@
-import Sabrina.OWL2.ABox.Materialize
-import Sabrina.OWL2.IO.RDF.TurtleParser
-import Sabrina.OWL2.IO.RDF.XMLParser
+import Sabrina.Services.ABox.Materialize
+import Sabrina.Frontend.IO.RDF.TurtleParser
+import Sabrina.Frontend.IO.RDF.XMLParser
 
 /-! End-to-end regression tests for `Sabrina.OWL2.Materialize` and
     `Sabrina.OWL2.RDF.Serialize`:

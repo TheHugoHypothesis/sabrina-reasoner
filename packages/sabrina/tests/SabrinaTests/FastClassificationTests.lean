@@ -1,4 +1,4 @@
-import Sabrina.OWL2.Classification.Pipeline
+import Sabrina.Strategy.Pipeline
 
 /-! Regression tests for `Sabrina.OWL2.FastClassification`:
     verifies exact subsumption/unsatisfiability agreement between

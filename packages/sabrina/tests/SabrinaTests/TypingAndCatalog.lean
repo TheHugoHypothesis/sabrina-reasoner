@@ -1,4 +1,4 @@
-import Sabrina.OWL2.Core.StrictTyping
+import Sabrina.Semantics.OWL2.StrictTyping
 import Sabrina.CLI.OFNQuery
 import Sabrina.CLI.ImportCatalog
 
