@@ -49,13 +49,16 @@ SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrin
 | `--format <ofn\|ttl\|rdfxml>` | With `--materialize`: force output serialization format (otherwise inferred from `-o` extension or input file). |
 | `--inferred-only` | With `--materialize`: omit asserted axioms and output only inferred axioms. |
 | `--all-inferred` | With `--materialize`: include full transitive `SubClassOf` and `ClassAssertion` closure instead of direct parents/types only. |
+| `--types-only` | With `--materialize`: omit object and data property assertions (class assertions, sameAs and sub-properties only; comparable to realization in other reasoners). |
+| `--strategy <preset>` | With `--classify` / `--materialize`: which engines may run. `default` (all), `horn-only`, `saturation-only`, `v5-only`, `tableau-only`. The exact tableau always stays as the complete final fallback, so every preset gives the same answer; only speed differs. A non-default strategy is echoed as `"strategy"` in the JSON response. |
+| `--budget <key=value,...>` | Search parameters, applied on top of the preset: `sat`, `sat-levels`, `nodes`, `unsat`, `crit-abox`, `abox-refute`, `abox-refute-tries`, `warm-cache`, `tasks-per-worker`, `horn-critical-ratio`, `model-seed-max-axioms`, and `shared-seeds` / `crit-abox-seeds` (colon-separated, e.g. `shared-seeds=0:1:2`). Answers stay certified; a small budget only makes a query fall through to the next engine. |
 | `--explain <file>` | Compute minimal justifications (explanations) for inconsistency, or for a specific `--query` entailment. |
 | `--query <ofn-axiom>` | With `--explain`: target axiom in OWL 2 Functional-Style Syntax (e.g. `"SubClassOf(:Dog :Animal)"`). |
 | `--max-justifications <n>` | With `--explain`: maximum number of minimal justifications to enumerate (default: `5`). |
 | `--catalog <file>` | Load an OASIS `catalog-v001.xml` for `owl:imports` resolution. |
 | `--import-dir <dir>` | Load all ontologies in `<dir>` for `owl:imports` resolution. |
 | `--strict-owl2dl` | Enforce strict W3C OWL 2 DL syntax, declarations, and global restrictions. |
-| *(no file flag; reads `stdin`)* | Accept a JSON array request (`sabrina-ofn-query-v1`, `sabrina-classify-v1`, `sabrina-realize-v1`, `sabrina-materialize-v1`, `sabrina-explain-v1`). |
+| *(no file flag; reads `stdin`)* | Accept a JSON array request (`sabrina-ofn-query-v1`, `sabrina-classify-v1`, `sabrina-realize-v1`, `sabrina-materialize-v1`, `sabrina-explain-v1`). Classify and materialize requests accept a `"strategy"` object in their options object, e.g. `{"strategy": {"preset": "horn-only", "v5": {"sat": 6000}, "engines": {"saturation": true}}}`; field names are those of the echoed `"strategy"` response object. |
 
 ---
 

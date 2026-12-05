@@ -42,10 +42,14 @@ private structure CliConfig where
   outputFormat : Option Sabrina.OWL2.Materialize.OutputFormat := none
   matOpts : Sabrina.OWL2.Materialize.MaterializeOptions := {}
   saturationInput : Option String := none
+  strategy : Sabrina.Strategy := {}
 
 private def parseCliArgs (args : List String) : IO (Except String CliConfig) := do
   let mut cfg : CliConfig := {}
   let mut rest := args
+  -- `--strategy` picks the base preset and `--budget` items apply on top, in any flag order.
+  let mut preset : Sabrina.Strategy := {}
+  let mut budgets : List String := []
   while !rest.isEmpty do
     match rest with
     | "--strict-owl2dl" :: tail =>
@@ -107,13 +111,26 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       cfg := { cfg with matOpts := { cfg.matOpts with
         includeObjectPropertyAssertions := false, includeDataPropertyAssertions := false } }
       rest := tail
+    | "--strategy" :: name :: tail =>
+      match Sabrina.Strategy.preset? name with
+      | some s => preset := s
+      | none => return .error s!"unknown --strategy '{name}' (expected one of: {", ".intercalate Sabrina.Strategy.presetNames})"
+      rest := tail
+    | "--budget" :: spec :: tail =>
+      budgets := budgets ++ [spec]
+      rest := tail
     | "--all-inferred" :: tail =>
       cfg := { cfg with matOpts := { cfg.matOpts with includeAllSubClass := true, includeAllTypes := true } }
       rest := tail
     | flag :: _ =>
-      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only)"
+      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only, --strategy <preset>, --budget <key=value,...>)"
     | [] => break
-  return .ok cfg
+  let mut strategy := preset
+  for spec in budgets do
+    match strategy.applyBudgets spec with
+    | .ok s => strategy := s
+    | .error err => return .error err
+  return .ok { cfg with strategy }
 
 /-- Diagnostic for the v2 saturation (untrusted, not used for answers): saturate every named
     class of the normalized ontology and report how many are neither critical nor clashed.
@@ -236,7 +253,7 @@ def run (args : List String) : IO UInt32 := do
         IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
         return 2
     let (code, outJson) := OFNQuery.runClassifyDocument inPath docText
-      cfg.extraLib cfg.strictOwl2DL cfg.workers cfg.summaryOnly cfg.profilePairs
+      cfg.extraLib cfg.strictOwl2DL cfg.workers cfg.summaryOnly cfg.profilePairs cfg.strategy
     IO.println outJson.compress
     return code
   if let some inPath := cfg.explainInput then
@@ -261,6 +278,7 @@ def run (args : List String) : IO UInt32 := do
       | none, none => Sabrina.OWL2.Materialize.OutputFormat.fromPath inPath
     let (code, metaJson, rendered?) :=
       OFNQuery.runMaterializeDocument inPath docText cfg.extraLib cfg.strictOwl2DL fmt cfg.matOpts cfg.workers
+        cfg.strategy
     match rendered?, cfg.outputPath with
     | some txt, some outP =>
       try

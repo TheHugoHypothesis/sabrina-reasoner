@@ -9,6 +9,7 @@
 ### Added
 
 - `ARCHITECTURE.md`: the layers, the import rules and the certificate/checker interface.
+- Strategy record (ROADMAP W.2): `Sabrina.Strategy` and `V5Params` gather every engine choice and search parameter (budgets, node caps, escalation levels, seeds, worker granularity, thresholds). Defaults equal the previous constants, and default output is unchanged. New CLI flags `--strategy <preset>` (`default`, `horn-only`, `saturation-only`, `v5-only`, `tableau-only`) and `--budget key=value,...`; JSON classify and materialize requests take a `"strategy"` object. The exact tableau always remains the complete fallback, so a strategy changes speed, never answers. `classifyV5` and its soundness, completeness and worker-invariance theorems now hold for every `V5Params`.
 - `scripts/check_layers.py` and `scripts/layer_allowlist.txt`: enforce the import rules. The Kernel may never import certified engines or higher layers. Existing upward imports (9) are frozen in an allow-list that may only shrink.
 
 ## v1.3.0 (2026-12-04)

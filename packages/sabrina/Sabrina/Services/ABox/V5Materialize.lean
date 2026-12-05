@@ -709,11 +709,12 @@ def guards (o : Ontology) (classes inds : List IRI) (objCands : List (IRI × IRI
 /-- Materialize with one `classifyV5` call over `o` plus fresh definitions. `none` when the
     guards fail or `classifyV5` cannot certify the extended ontology. -/
 def v5MatCore (o : Ontology) (classes inds props : List IRI) (objCands : List (IRI × IRI))
-    (dataCands : List (IRI × Literal)) (numWorkers : Nat := 8) : Option V5MatOut :=
+    (dataCands : List (IRI × Literal)) (numWorkers : Nat := 8)
+    (params : SatGraph.V5.V5Params := {}) : Option V5MatOut :=
   let ds := buildDefs inds props objCands dataCands
   if guards o classes inds objCands ds then
     let names := classes ++ (List.range ds.length).map (fun i => nm (1 + i))
-    match classifyV5 (defAxioms ds 1 ++ o) names numWorkers with
+    match classifyV5 (defAxioms ds 1 ++ o) names numWorkers params with
     | none => none
     | some h =>
       if h.consistent then
@@ -824,7 +825,8 @@ theorem mem_names_nm {classes : List IRI} {ds : List Def} {i : Nat} {d : Def}
     property assertions are complete for the candidate pairs handed in. -/
 theorem v5MatCore_sound_complete {o : Ontology} {classes inds props : List IRI}
     {objCands : List (IRI × IRI)} {dataCands : List (IRI × Literal)} {numWorkers : Nat}
-    {m : V5MatOut} (hm : v5MatCore o classes inds props objCands dataCands numWorkers = some m) :
+    {params : SatGraph.V5.V5Params}
+    {m : V5MatOut} (hm : v5MatCore o classes inds props objCands dataCands numWorkers params = some m) :
     (m.consistent = false → ¬ Satisfiable datatypeMap o) ∧
     (m.consistent = true →
       Satisfiable datatypeMap o ∧
@@ -1277,7 +1279,8 @@ def assertedIndex (o : Ontology) : Std.HashMap String (List Axiom) :=
 
 /-- Classes, individuals, properties, and candidates for `o`, then `v5MatCore`. -/
 def v5MaterializeWith (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
-    (opts : MaterializeOptions := {}) (numWorkers : Nat := 8) : Option (V5MatOut × MaterializeResult) :=
+    (opts : MaterializeOptions := {}) (numWorkers : Nat := 8)
+    (params : SatGraph.V5.V5Params := {}) : Option (V5MatOut × MaterializeResult) :=
   let classes := (Classification.collectNamedClasses o decls).filter fun c =>
     SROIQD.isCoreClassIRI c && !usesAbsorbPrefix c && !c.startsWith pre
   let inds := Classification.collectNamedIndividuals o decls
@@ -1285,7 +1288,7 @@ def v5MaterializeWith (o : Ontology) (decls : List FunctionalSyntax.EntityDecl :
   let props := if opts.includeSubObjectProperties then allProps else []
   let objCands := if opts.includeObjectPropertyAssertions then objCandidates o inds allProps else []
   let dataCands := if opts.includeDataPropertyAssertions then dataCandidates o else []
-  match v5MatCore o classes inds props objCands dataCands numWorkers with
+  match v5MatCore o classes inds props objCands dataCands numWorkers params with
   | none => none
   | some m =>
     if m.consistent then
@@ -1479,8 +1482,9 @@ theorem entails_equivalent {D : DatatypeMap} {o : Ontology} {g : List IRI}
     sound and complete (`v5MatCore_sound_complete`), and every axiom of a requested category is
     either asserted or inferred. -/
 theorem v5MaterializeWith_spec {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
-    {opts : MaterializeOptions} {numWorkers : Nat} {m : V5MatOut} {res : MaterializeResult}
-    (hm : v5MaterializeWith o decls opts numWorkers = some (m, res)) :
+    {opts : MaterializeOptions} {numWorkers : Nat} {params : SatGraph.V5.V5Params}
+    {m : V5MatOut} {res : MaterializeResult}
+    (hm : v5MaterializeWith o decls opts numWorkers params = some (m, res)) :
     (res.consistent = false → ¬ Satisfiable datatypeMap o) ∧
     (res.consistent = true →
       Satisfiable datatypeMap o ∧
@@ -1489,7 +1493,7 @@ theorem v5MaterializeWith_spec {o : Ontology} {decls : List FunctionalSyntax.Ent
         ∀ i : Interpretation datatypeMap, models i res.materializedOntology ↔ models i o) ∧
       (∀ ax ∈ rawInferred m opts, ax ∈ o ∨ ax ∈ res.inferredAxioms)) ∧
     ∃ classes inds props objCands dataCands,
-      v5MatCore o classes inds props objCands dataCands numWorkers = some m ∧
+      v5MatCore o classes inds props objCands dataCands numWorkers params = some m ∧
       m.consistent = res.consistent := by
   unfold v5MaterializeWith at hm
   dsimp only at hm

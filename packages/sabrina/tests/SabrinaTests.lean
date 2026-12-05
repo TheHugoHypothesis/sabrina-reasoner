@@ -21,3 +21,4 @@ import SabrinaTests.SWRLTests
 import SabrinaTests.InternedTests
 import SabrinaTests.StreamingRDFXMLTests
 import SabrinaTests.V5Tests
+import SabrinaTests.StrategyTests

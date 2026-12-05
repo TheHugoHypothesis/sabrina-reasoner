@@ -1,4 +1,5 @@
 import Sabrina.Strategy.Pipeline.EL
+import Sabrina.Strategy.Config
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Procedures.Classification.V5Classifier
 import Sabrina.Engines.Saturation.Horn
@@ -1819,11 +1820,14 @@ private def collectOutputClasses (o : Ontology) (decls : List FunctionalSyntax.E
     2. General $\mathcal{SROIQ}(\mathcal{D})$ ontologies: pre-built `FastLocality.LocalityIndex`,
        told subsumers + transitive closure, initial verified-model seeding, parallel
        sat/unsat sweep with per-module countermodel harvesting, downward told-disjointness
-       closure, and parallel Enhanced Traversal with per-pair countermodel harvesting. -/
+       closure, and parallel Enhanced Traversal with per-pair countermodel harvesting.
+    `strategy` selects which of these engines may run and their parameters (`Strategy`); the
+    Enhanced Traversal tableau always remains as the complete final fallback. -/
 def classifyOntologyFastWithModelRuntime (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl := [])
     (numWorkers : Nat := 8) (initModel? : Option SROIQDModel := none)
-    (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false) :
+    (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false)
+    (strategy : Strategy := {}) :
     Option ClassHierarchy :=
   let namedClasses := collectOutputClasses o decls auxiliaryClass?
   let fp := profileOntology o
@@ -1831,10 +1835,10 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     let m0? := match initModel? with
       | some m => some m
       | none =>
-        if o.length > 10000 then none
+        if o.length > strategy.modelSeedMaxAxioms then none
         else (proposeVerifiedModel o).map Prod.fst
     classifyEnhancedRuntimeCore o namedClasses numWorkers m0? profilePairs sat?
-  if fp.leastFragment == .el then
+  if fp.leastFragment == .el && strategy.useFastEL then
     match normalizeEL o with
     | some elAxs =>
       if checkELRegular elAxs then
@@ -1848,15 +1852,16 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     | none => enhanced none
   else
     if initModel?.isNone then
-      match classifyV5 o namedClasses numWorkers with
+      match (if strategy.useV5 then classifyV5 o namedClasses numWorkers strategy.v5 else none) with
       | some h => some h
       | none =>
-        let sat? := analyzeSaturation o namedClasses
+        let sat? := if strategy.useSaturation then analyzeSaturation o namedClasses else none
         match sat?.bind (·.pureHierarchy?) with
         | some h => some h
         | none =>
-          let tryFastCB := match sat? with
-            | some sat => !(sat.certified && sat.criticalCount * 4 ≤ namedClasses.length)
+          let tryFastCB := strategy.useHorn && match sat? with
+            | some sat => !(sat.certified &&
+                sat.criticalCount * strategy.hornCriticalRatio ≤ namedClasses.length)
             | none => true
           if tryFastCB then
             match FastCB.classifyFastCB o namedClasses numWorkers with
@@ -1866,9 +1871,10 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     else enhanced none
 
 def classifyOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
-    (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false) :
+    (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false)
+    (strategy : Strategy := {}) :
     Option ClassHierarchy :=
-  classifyOntologyFastWithModelRuntime o decls numWorkers none auxiliaryClass? profilePairs
+  classifyOntologyFastWithModelRuntime o decls numWorkers none auxiliaryClass? profilePairs strategy
 
 /-- Start directly with the locality classifier for an already lowered rule
     set. A single global model proposal can be expensive on many nominal
@@ -1880,11 +1886,11 @@ def classifyLoweredRulesRuntime (o : Ontology) (decls : List FunctionalSyntax.En
 theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl)
     (h : (profileOntology o).leastFragment ≠ .el) (workers : Nat)
-    (auxiliaryClass? : Option IRI := none) :
-    classifyOntologyFastRuntime o decls workers auxiliaryClass? =
-      classifyOntologyFastRuntime o decls 1 auxiliaryClass? := by
+    (auxiliaryClass? : Option IRI := none) (strategy : Strategy := {}) :
+    classifyOntologyFastRuntime o decls workers auxiliaryClass? false strategy =
+      classifyOntologyFastRuntime o decls 1 auxiliaryClass? false strategy := by
   simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime,
-    classifyEnhancedRuntimeCore, beq_iff_eq, h, Bool.false_eq_true, ↓reduceIte,
+    classifyEnhancedRuntimeCore, Bool.and_eq_true, beq_iff_eq, h, false_and, Bool.false_eq_true, ↓reduceIte,
     classifyV5_workers_eq,
     FastCB.classifyFastCB_workers_eq,
     FastCB.runFastCBWithPartialModel_workers_eq,

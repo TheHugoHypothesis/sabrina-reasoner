@@ -150,8 +150,24 @@ private def isOptionsObj (j : Json) : Bool :=
   | .ok obj =>
     obj.contains "max_worlds" || obj.contains "max_depth" ||
     obj.contains "max_visits" || obj.contains "max_steps" ||
-    obj.contains "strict_owl2dl"
+    obj.contains "strict_owl2dl" || obj.contains "strategy"
   | .error _ => false
+
+/-- The `"strategy"` object of a service request (in its options object), else the default. -/
+def requestStrategy (j : Json) : Except String Strategy := do
+  let fields ← j.getArr?
+  let mut s : Strategy := {}
+  for f in fields do
+    if let .ok sj := f.getObjVal? "strategy" then
+      s ← Strategy.ofJson sj
+  return s
+
+/-- Report a non-default strategy in a response object (`"strategy"`, see `Strategy.json`). -/
+def withStrategy (s : Strategy) (j : Json) : Json :=
+  if s == ({} : Strategy) then j
+  else match j.getObj? with
+    | .ok obj => Json.mkObj (obj.toList ++ [("strategy", s.json)])
+    | .error _ => j
 
 private def encodeProfile (qp : QueryProfile) (engine : String) : Json :=
   Json.mkObj [
@@ -635,7 +651,7 @@ private def parseServiceRequest (j : Json) (cliStrict : Bool) (extraLib : List (
        groundings (`encodeGroundRuleSmart`) into `activeAxs` and repeat. -/
 def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalSyntax.EntityDecl)
     (rules : List SWRL.SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
-    (maxRounds : Nat := 32) (eagerBudget : Nat := 512) :
+    (maxRounds : Nat := 32) (eagerBudget : Nat := 512) (strategy : Strategy := {}) :
     Option (Classification.ClassHierarchy × Option IRI) := Id.run do
   let namedInds := SWRL.collectNamedIndividuals ontology rules
     (declaredNamedInds declarations)
@@ -645,7 +661,7 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
     | .error _ => return none
   let baseOnt := ontology ++ guardAxs ++ eagerAxs
   if lazyRules.isEmpty then
-    match FastClassification.classifyOntologyFastRuntime baseOnt declarations numWorkers guardCls? profilePairs with
+    match FastClassification.classifyOntologyFastRuntime baseOnt declarations numWorkers guardCls? profilePairs strategy with
     | some h => return some (h, guardCls?)
     | none => return none
   -- Fresh witness individual outside `namedInds` (so DL-safe rules do not bind to it)
@@ -657,7 +673,7 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
   let mut activeAxs : List Axiom := []
   for _ in List.range maxRounds do
     let curOnt := baseOnt ++ activeAxs
-    let some h := FastClassification.classifyOntologyFastRuntime curOnt declarations numWorkers guardCls? profilePairs
+    let some h := FastClassification.classifyOntologyFastRuntime curOnt declarations numWorkers guardCls? profilePairs strategy
       | return none
     if !h.consistent then
       return some (h, guardCls?)
@@ -717,9 +733,9 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
 /-- Classify an OWL 2 document (FSS, RDF/XML, or Turtle) directly from CLI `--classify`.
     When `summaryOnly = true`, uses the compact parallel $\mathcal{EL}^{++}$ engine
     when applicable and outputs compact counts without serializing millions of JSON strings. -/
-def runClassifyDocument (id docText : String) (lib : List (IRI × String))
-    (strict : Bool) (numWorkers : Nat := 8) (summaryOnly : Bool := false)
-    (profilePairs : Bool := false) : UInt32 × Json := Id.run do
+private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × String))
+    (strict : Bool) (numWorkers : Nat) (summaryOnly : Bool)
+    (profilePairs : Bool) (strategy : Strategy) : UInt32 × Json := Id.run do
   let scope := Json.mkObj [("semantics", toJson "owl2-classify-v1"), ("id", toJson id)]
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict with
     | .ok r => pure r
@@ -774,7 +790,7 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
     let hasHighArity := names.length > 12 && closure.rules.any fun r =>
       r.dVars.isEmpty && r.iVars.length ≥ 3
     if hasHighArity then
-      if let some (h, gCls?) := classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs then
+      if let some (h, gCls?) := classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs (strategy := strategy) then
         let hier := if gCls?.isSome then
             { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
           else h
@@ -803,7 +819,7 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
       | .error err =>
         -- Eager SWRL grounding exceeded budget: try lazy CEGAR classification before failing
         if !closure.rules.isEmpty then
-          if let some (h, gCls?) := classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs then
+          if let some (h, gCls?) := classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs (strategy := strategy) then
             let hier := if gCls?.isSome then
                 { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
               else h
@@ -825,7 +841,7 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
             let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
             return (0, response verdict true fields)
         return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
-  if summaryOnly && closure.rules.isEmpty then
+  if summaryOnly && closure.rules.isEmpty && strategy.useFastEL then
     if let some ch := FastClassification.classifyOntologyCompactELRuntime ont closure.declarations numWorkers then
       let verdict := if ch.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
       let subCount := ch.superClasses.foldl (fun acc arr => acc + arr.size) 0
@@ -844,7 +860,7 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
       return (0, response verdict true fields)
   let result := if bounded then
       FastClassification.classifyLoweredRulesRuntime ont closure.declarations numWorkers profilePairs
-    else FastClassification.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs
+    else FastClassification.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs strategy
   match result with
   | some h =>
     let hier := if guardCls?.isSome then
@@ -870,13 +886,26 @@ def runClassifyDocument (id docText : String) (lib : List (IRI × String))
   | none =>
     return (2, response "UNSUPPORTED" false [("reason", toJson "ontology outside exact classification fragment"), ("scope", scope)])
 
+/-- Classify an OWL 2 document (FSS, RDF/XML, or Turtle) directly from CLI `--classify`.
+    When `summaryOnly = true`, uses the compact parallel $\mathcal{EL}^{++}$ engine
+    when applicable and outputs compact counts without serializing millions of JSON strings.
+    `strategy` chooses engines and search parameters; it never changes the answer. -/
+def runClassifyDocument (id docText : String) (lib : List (IRI × String))
+    (strict : Bool) (numWorkers : Nat := 8) (summaryOnly : Bool := false)
+    (profilePairs : Bool := false) (strategy : Strategy := {}) : UInt32 × Json :=
+  let (code, j) := runClassifyDocumentCore id docText lib strict numWorkers summaryOnly profilePairs strategy
+  (code, withStrategy strategy j)
+
 /-- Certified full TBox classification CLI handler (`sabrina-classify-v1`). -/
 def runClassify (j : Json) (cliStrict : Bool := false)
     (extraLib : List (IRI × String) := []) : UInt32 × Json := Id.run do
   let (id, docText, lib, strict) ← match parseServiceRequest j cliStrict extraLib with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
-  return runClassifyDocument id docText lib strict 8 false
+  let strategy ← match requestStrategy j with
+    | .ok s => pure s
+    | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
+  return runClassifyDocument id docText lib strict 8 false false strategy
 
 /-- Certified ABox realization CLI handler (`sabrina-realize-v1`). -/
 def runRealize (j : Json) (cliStrict : Bool := false)
@@ -923,7 +952,8 @@ def runRealize (j : Json) (cliStrict : Bool := false)
     inferred ontology in `.ofn`, `.ttl`, or `.owl` (RDF/XML). -/
 def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     (strict : Bool) (fmt : Materialize.OutputFormat)
-    (opts : Materialize.MaterializeOptions := {}) (numWorkers : Nat := 8) :
+    (opts : Materialize.MaterializeOptions := {}) (numWorkers : Nat := 8)
+    (strategy : Strategy := {}) :
     UInt32 × Json × Option String := Id.run do
   let scope := Json.mkObj [("semantics", toJson "owl2-materialize-v1"), ("id", toJson id)]
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true with
@@ -947,12 +977,13 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
   -- Without SWRL rules, the certified V5 materializer (`V5Materialize`, proved sound and
   -- complete) answers first; anything outside its fragment falls back to the runtime engine.
-  let v5Res? := if guardCls?.isNone then
-      (V5Materialize.v5MaterializeWith ont closure.declarations opts numWorkers).map (·.2)
+  let v5Res? := if guardCls?.isNone && strategy.useV5 then
+      (V5Materialize.v5MaterializeWith ont closure.declarations opts numWorkers strategy.v5).map (·.2)
     else none
   let res? := match v5Res? with
     | some r => some r
-    | none => Materialize.materializeOntologyRuntime ont closure.declarations opts (auxiliaryClass? := guardCls?)
+    | none => Materialize.materializeOntologyRuntime ont closure.declarations opts
+        (auxiliaryClass? := guardCls?) (strategy := strategy)
   match res? with
   | none =>
     return (2, response "UNSUPPORTED" false [
@@ -985,7 +1016,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       ("scope", scope)]
     let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
     let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-    return (0, response "MATERIALIZED" true fields, some rendered)
+    return (0, withStrategy strategy (response "MATERIALIZED" true fields), some rendered)
 
 private def isMaterializeOptionsObj (j : Json) : Bool :=
   match j.getObj? with
@@ -1055,7 +1086,10 @@ def runMaterialize (j : Json) (cliStrict : Bool := false)
   match parsed with
   | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
   | .ok (id, docText, lib, fmt, opts, strict) =>
-    let (code, metaJson, rendered?) := runMaterializeDocument id docText lib strict fmt opts
+    let strategy ← match requestStrategy j with
+      | .ok s => pure s
+      | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
+    let (code, metaJson, rendered?) := runMaterializeDocument id docText lib strict fmt opts 8 strategy
     match rendered?, metaJson.getObj? with
     | some txt, .ok obj =>
       return (code, Json.mkObj (("output", toJson txt) :: obj.toList))

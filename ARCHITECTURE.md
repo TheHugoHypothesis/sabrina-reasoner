@@ -91,7 +91,13 @@ Parallel schedules are handled the same way: theorems like `classifyV5_workers_e
 
 ## Strategy
 
-`Strategy/` decides *how* to answer: which procedure (EL fast path, Horn, global saturation plus V5, tableau fallback), search budgets, node caps, escalation levels, model seeds, worker counts and parallel thresholds. ROADMAP item W.2 gathers these knobs, now spread as constants across `Engines/V5/Search.lean`, `Procedures/Classification/V5Classifier.lean` and `Strategy/Pipeline/Runtime.lean`, into one `Strategy` record. Its defaults are today's values, it is exposed on the CLI and in JSON, and no choice can change correctness.
+`Strategy/` decides *how* to answer. The `Sabrina.Strategy` record (`Strategy/Config.lean`) holds:
+
+- **engine selection:** `useFastEL`, `useV5`, `useSaturation`, `useHorn`. The exact tableau is always the final, complete fallback;
+- **thresholds:** `hornCriticalRatio`, `modelSeedMaxAxioms`;
+- **`v5 : V5Params`** (`Engines/V5/Params.lean`): SAT and UNSAT budgets, escalation levels, local-node cap, critical-ABox and ABox-refutation budgets, cache warm-up size, shared-model seeds, and tasks per worker.
+
+`V5Params` lives in layer 3 so that engines and procedures can take it without importing the Strategy layer; the Strategy record owns one and passes it down. Defaults are exactly the v1.3.0 constants. The record is exposed as `--strategy <preset>`, `--budget key=value,...` and a `"strategy"` JSON object (CLI_USAGE.md). Procedure theorems are stated for every parameter value (`classifyV5_sound_complete` takes any `params`), so no choice can change correctness.
 
 Policy: a strategy never gives up early. When a budget runs out it escalates or switches engine; it never turns a slow case into `UNSUPPORTED`.
 

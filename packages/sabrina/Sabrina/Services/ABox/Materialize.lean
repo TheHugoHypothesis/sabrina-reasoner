@@ -866,11 +866,12 @@ private def materializeExtraRuntime (o : Ontology) (decls : List EntityDecl) (pr
     and its hierarchy across classification, realization, and extra entailments. -/
 def materializeOntologyRuntime (o : Ontology) (decls : List EntityDecl := [])
     (opts : MaterializeOptions := {}) (numWorkers : Nat := 8)
-    (auxiliaryClass? : Option IRI := none) : Option MaterializeResult := do
+    (auxiliaryClass? : Option IRI := none) (strategy : Strategy := {}) : Option MaterializeResult := do
   let verifiedModel? := FastClassification.proposeVerifiedModel o
   let m0? := verifiedModel?.map Prod.fst
   let p0? := verifiedModel?.map Prod.snd
   let hier ← FastClassification.classifyOntologyFastWithModelRuntime o decls numWorkers m0? auxiliaryClass?
+    (strategy := strategy)
   if !hier.consistent then
     return {
       consistent := false
