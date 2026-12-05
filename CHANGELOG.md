@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## v1.3.0 (2026-12-04)
+
+Architecture v2: one certified global saturation plus the V5 tableau for critical classes, taking over from the per-class SROIQ tableau as the main path for expressive classification (the tableau remains a fallback). Every answer is checked by machinery proved sound and complete in Lean (only `propext`, `Classical.choice`, `Quot.sound`).
+
+- Saturation (V1–V4): interned core representation; global saturation with individuals, data properties, role characteristics and per-role regular-chain automata; soundness (V3a) and completeness via the unravelling lemma (V3b), with a self-verifying closure certifier (`certifySatClosed`).
+- V5 tableau for critical classes: certified local models, certified UNSAT refutations, shared multi-root models, critical-individual ABox models, predecessor witnessing. `foodon.owl` 8.4 s, `uberon-base.owl` 3.5 s, `chebi-lite.owl` 11.4 s and `mondo-base.owl` 11.8 s (both previously timed out), `sio.owl` 2.3 s.
+- Materialization: `V5Materialize` reduces types, sameAs, sub-properties and property assertions to one certified `classifyV5` call, proved sound and complete; `--materialize` uses it without SWRL rules (`ore_ont_15184` 23.9 → 8.4 s, `ore_ont_7474` 28.6 → 16.0 s). New `--types-only` flag.
+- Also: streaming RDF/XML parser (8–14× faster parsing), FastEL hot-path work, lazy CEGAR for high-arity SWRL rules, SWRL inconsistency fast path.
 
 ### Added
 
