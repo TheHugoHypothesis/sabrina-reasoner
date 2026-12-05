@@ -8,7 +8,7 @@
 
 **A kernel-verified SROIQ(D) OWL 2 DL and DL-Safe SWRL reasoner in Lean 4.**
 
-SABRINA proves its decision procedure sound and complete for admitted inputs under its Direct Semantics - zero `sorry`, strictly standard axioms, 106 headline theorems audited, and the W3C OWL 2 DL conformance gate passing 42/42.
+SABRINA proves its decision procedure sound and complete for admitted inputs under its Direct Semantics - zero `sorry`, strictly standard axioms, 183 headline theorems audited, and the W3C OWL 2 DL conformance gate passing 42/42. Search is untrusted; every answer is either computed by proved code or certified by a proved checker.
 
 ## What it covers
 
@@ -24,11 +24,14 @@ Use Lean 4.35.0 via the pinned [toolchain](lean-toolchain). The audit and test s
 
 ```sh
 lake build
+lake build SabrinaTests LogicTests
 python3 scripts/verify_axioms.py
+python3 scripts/check_layers.py
+python3 scripts/check_trust.py
 python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
 ```
 
-The default build checks [Verification.lean](Verification.lean) and builds `sabrina-query` and `sabrina-session`. CI runs the same three gates on every push to `main` and every PR. See [CLI_USAGE.md](CLI_USAGE.md) for the full flag reference and [ROADMAP.md](ROADMAP.md) for milestone coverage and known gaps.
+The default build checks [Verification.lean](Verification.lean) and builds `sabrina-query`, `sabrina-session` and `sabrina-dev`. `check_layers.py` enforces the import layering; `check_trust.py` checks that no correctness proof depends on what an untrusted engine computes. CI runs all six gates on every push to `main` and every PR. See [CLI_USAGE.md](CLI_USAGE.md) for the flag reference, [ARCHITECTURE.md](ARCHITECTURE.md) for the layers and trust boundary, and [ROADMAP.md](ROADMAP.md) for milestones and known gaps.
 
 ## Quick start
 
@@ -38,28 +41,27 @@ The default build checks [Verification.lean](Verification.lean) and builds `sabr
 .lake/build/bin/sabrina-query --explain input.owl --query "SubClassOf(:A :C)"
 ```
 
-Use `--workers` (not the default) for large inputs; the clean subset (BFO, cl-base, doid-base, go-basic, hp-base, ZFA) classifies reliably at 16 workers. Add `--profile-pairs` to file-mode classification for residual candidate and settlement diagnostics on stderr.
+Use `--workers` for large inputs; the clean subset (BFO, cl-base, doid-base, go-basic, hp-base, ZFA) classifies reliably at 16 workers. `--strategy <preset>` and `--budget` restrict engines and tune search without changing the answer; `--trace` prints stage timings as JSON lines on stderr. `sabrina-dev` drives the same pipeline for diagnostics (`stages`, `critical`, `class`).
 
 ## Architecture
 
-SABRINA is a kernel-verified pipeline with three escalating engines, chosen by the shape of the input:
+**Search where you like, but trust only checkers.** Sources are layered (`Observability`, `Logics`/`Semantics`/`Frontend`, `Calculi`, `Kernel`, `Engines`, `Procedures`, `Strategy`, `Services`, `CLI`) and no module imports a higher layer. Proved calculi and the Kernel's checkers sit below the untrusted engines, so no checker can depend on them.
 
-- **EL++ fast path.** Pure EL++ ontologies take a parallel, integer-interned, kernel-verified classifier (SNOMED CT scale, 100k-350k classes). It works in one model pass, and only falls back to a single-pass classifier when the ontology uses built-in top/bottom object properties.
-- **Consequence-based Horn-SHIQ / Horn-SHI path.** General TBoxes are first extracted into an integer-interned Horn SHIQ/SHI fragment and normalized. The kernel verifies each saturation certificate against the extractor before anything is accepted. A canonical finite model is built, repaired, and kernel-checked; once it passes, its root refutes every class it lacks, and pair-level rechecks reuse the same cached world.
-- **Verified-model seeding + exact SROIQ(D) tableau fallback.** For non-EL inputs, the pipeline proposes a finite SROIQ(D) model (only when the fragment is standard and the role IRI is not composite), kernel-verifies it with `checkModel`, and seeds the search with it before any pair is queried. Residual pairs then run through a parallel, consequence-based sweep (sat sweep) with per-module countermodel harvesting - pairs that a verified model already refutes are closed in O(1). The remaining pairs are refuted by a Horn-encoding model of `a ⊓ ¬b` (batched per left-hand class), and only pairs that still stand reach the exact tableau - staged finite-first, then full.
+Classification tries, in order:
 
-Conceptually, the pieces that keep the proof kernel-valid at the model level:
+- **Parallel EL++.** Pure EL++ ontologies take a parallel, integer-interned completion classifier (SNOMED CT scale, 100k-350k classes).
+- **Saturation coupled with tableau.** A global saturation settles most classes; the critical ones go to a parallel per-class tableau search that reuses the saturation (Steigmiller & Glimm, JAIR 2015). Each satisfiable class is certified by a local model (`checkLocalModel`), each unsatisfiable one by a refutation tree (`checkIntRefute`).
+- **Saturation and Horn-SHIQ.** The global saturation alone, then consequence-based Horn-SHIQ/SHI saturation with a kernel-checked canonical model.
+- **Exact SROIQ(D) tableau.** The complete fallback: verified-model seeding, locality modules, countermodel harvesting, then the proved tableau for the pairs that remain.
 
-- **Verified models are gate-kept.** Every model - whole-problem, per-class, per-pair - is validated by the kernel checker before a pair is closed as entailed. The certificate is only a candidate; soundness is decided, not assumed.
-- **O(1)-closed coverage.** Verified models and canonical models refute whole groups of pairs at once (a class model that holds `a` but lacks `b` refutes `a ⊑ b`), so most pairs never touch the tableau.
-- **Locality.** A hash-indexed, syntactic bottom-module index means a pair's search is confined to the module where the left-hand and right-hand classes appear - global reasoning is skipped whenever the local module refutes the pair.
-- **Role absorption.** Definitions like `X ≡ D ⊓ ∃R.F` are absorbed into the saturated concepts, so the exact tableau only ever sees the unfolded fragment.
-- **Forest fold.** The open leaf of the exact search is folded into a finite candidate model; it is accepted only when the checker validates it, so unbounded branches never reach the output stage.
-- **Role axioms.** Role chains, inverses, symmetry, transitivity, and qualified-role-chain (Min/Max) constraints are closed incrementally as edges are added, with a proof that closure preserves every earlier fact.
-- **Parallelism without trust.** Pair scheduling runs across workers, but each pair still carries its own kernel-checked certificate - parallelism changes scheduling, never soundness.
+Throughout:
+
+- **Certificates, not trust.** Every model and refutation an engine produces is checked by a proved Kernel checker before it closes a pair. Parallelism and budgets change scheduling, never soundness.
+- **No early give-up.** When a budget runs out the strategy escalates or switches engine; it never turns a slow case into `UNSUPPORTED`.
+- **Locality.** A hash-indexed ⊥-module index confines each search to the module of its signature.
+- **Role axioms.** Chains, inverses, symmetry and transitivity are compiled to automata and closed incrementally, with a proof that closure preserves earlier facts.
 - **W3C validation.** `--strict-owl2dl` enforces §5.8.1-§5.8.2 declarations and §11.2 global restrictions, so admitted inputs stay inside the supported fragment.
-
-Each engine is supervised by a regression test, and the arithmetic of the whole pipeline - EL++ → HornCB → verified-model seeds → sat sweep → Horn-encoding refutation → exact tableau staged finite-then-full - is the dispatch order in the implementation. See [ROADMAP.md](ROADMAP.md) for the milestone ledger and the diagram notes.
+- **Tracing is proof-neutral.** Trace hooks are logically the identity (`rfl`), and the traced coupled classifier is proved equal to the verified one.
 
 ## Evaluation
 
