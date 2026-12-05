@@ -3,10 +3,10 @@ import Sabrina.Strategy.Config
 import Sabrina.Observability.Trace
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Procedures.Classification.CoupledClassifier
-import Sabrina.Engines.Saturation.Horn
+import Sabrina.Calculi.Saturation.Horn
 import Sabrina.Frontend.Preprocess.Locality
-import Sabrina.Engines.Tableau.SROIQD.Termination.ForestFold
-import Sabrina.Engines.Saturation.Horn.NegRefute
+import Sabrina.Calculi.Tableau.SROIQD.Termination.ForestFold
+import Sabrina.Calculi.Saturation.Horn.NegRefute
 import Sabrina.Frontend.Preprocess.RoleAbsorption
 import Sabrina.Engines.CompletionGraph.LocalCompletion
 import Sabrina.Engines.CompletionGraph.CompletionCache

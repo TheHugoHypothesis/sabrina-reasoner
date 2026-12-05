@@ -2,7 +2,7 @@ import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Engines.Coupled.Search
 import Sabrina.Engines.Coupled.Params
 import Sabrina.Observability.Trace
-import Sabrina.Engines.Tableau.SROIQD.Termination.WiderDataReduction
+import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
 
 /-! # Certified classifier coupling global saturation with tableau search
 

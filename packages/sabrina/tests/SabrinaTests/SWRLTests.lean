@@ -9,6 +9,7 @@ import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Services.ABox.Materialize
 import Sabrina.CLI.OFNQuery
+import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 
 /-! Comprehensive generic regression tests for Kernel-Verified DL-Safe SWRL rules:
     1. FSS (`DLSafeRule`) parsing & round-trip rendering.

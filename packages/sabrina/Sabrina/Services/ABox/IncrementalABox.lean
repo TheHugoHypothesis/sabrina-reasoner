@@ -1,7 +1,7 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Sabrina.Semantics.OWL2.DirectSemantics
-import Sabrina.Engines.Saturation.EL
+import Sabrina.Calculi.Saturation.EL
 import Sabrina.Semantics.Data.Datatypes
 
 /-! Kernel-verified Incremental ABox Inference over EL++ TBoxes/RBoxes.

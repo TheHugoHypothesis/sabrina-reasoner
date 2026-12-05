@@ -1,39 +1,35 @@
 #!/usr/bin/env python3
 """Enforce SABRINA's layered architecture on the Lean import graph (see ARCHITECTURE.md).
 
-Layers (a module may import its own layer or lower ones):
-  0 Observability   1 Logics, Semantics, Frontend   2 Kernel   3 Engines
-  4 Procedures      5 Strategy                       6 Services   7 CLI
+Layers (a module may import its own layer or lower ones, never a higher one):
+  0 Observability   1 Logics, Semantics, Frontend   2 Calculi   3 Kernel
+  4 Engines         5 Procedures   6 Strategy   7 Services   8 CLI
 
-Hard rules (never allow-listed):
-  * Kernel never imports untrusted engines (Engines.Coupled), Procedures, Strategy, Services, or CLI.
-  * Observability imports nothing from Sabrina.
-Upward imports that predate the restructure are listed in scripts/layer_allowlist.txt.
-The allow-list may only shrink: an entry that no longer occurs is reported as stale.
+Additional rule: Observability imports nothing from Sabrina.
+There is no allow-list: every upward import is an error.
 
-Usage: check_layers.py [--update-allowlist]
+Usage: check_layers.py
 """
 from __future__ import annotations
-import os, re, sys
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "packages" / "sabrina"
-ALLOW = ROOT / "scripts" / "layer_allowlist.txt"
 
 LAYERS = [  # (module prefix, layer, name)
     ("Sabrina.Observability", 0, "Observability"),
     ("Sabrina.Logics", 1, "Logics"),
     ("Sabrina.Semantics", 1, "Semantics"),
     ("Sabrina.Frontend", 1, "Frontend"),
-    ("Sabrina.Kernel", 2, "Kernel"),
-    ("Sabrina.Engines", 3, "Engines"),
-    ("Sabrina.Procedures", 4, "Procedures"),
-    ("Sabrina.Strategy", 5, "Strategy"),
-    ("Sabrina.Services", 6, "Services"),
-    ("Sabrina.CLI", 7, "CLI"),
+    ("Sabrina.Calculi", 2, "Calculi"),
+    ("Sabrina.Kernel", 3, "Kernel"),
+    ("Sabrina.Engines", 4, "Engines"),
+    ("Sabrina.Procedures", 5, "Procedures"),
+    ("Sabrina.Strategy", 6, "Strategy"),
+    ("Sabrina.Services", 7, "Services"),
+    ("Sabrina.CLI", 8, "CLI"),
 ]
-UNTRUSTED = ("Sabrina.Engines.Coupled",)
 
 
 def layer(mod: str):
@@ -54,7 +50,8 @@ def modules() -> dict[str, list[str]]:
 
 def main() -> int:
     mods = modules()
-    errors, upward = [], set()
+    errors = []
+    edges = 0
     for m, imps in sorted(mods.items()):
         lm = layer(m)
         if lm is None:
@@ -66,26 +63,12 @@ def main() -> int:
             li = layer(i)
             if li is None:
                 continue
+            edges += 1
             if lm[1] == "Observability":
-                errors.append(f"HARD {m} -> {i}: Observability must not import Sabrina modules")
-            elif lm[1] == "Kernel" and (i.startswith(UNTRUSTED) or li[1] in ("Procedures", "Strategy", "Services", "CLI")):
-                errors.append(f"HARD {m} -> {i}: the Kernel must not import untrusted engines, Procedures, Strategy, Services or CLI")
+                errors.append(f"{m} -> {i}: Observability must not import Sabrina modules")
             elif li[0] > lm[0]:
-                upward.add(f"{m} -> {i}")
-    allow = set()
-    if ALLOW.exists():
-        allow = {l.strip() for l in ALLOW.read_text().splitlines() if l.strip() and not l.startswith("#")}
-    if "--update-allowlist" in sys.argv:
-        new = sorted(upward & allow) if allow else sorted(upward)
-        ALLOW.write_text("# Upward imports that predate the layered structure. This list may only shrink.\n"
-                         + "".join(e + "\n" for e in new))
-        allow = set(new)
-    for e in sorted(upward - allow):
-        errors.append(f"UPWARD {e} (lower layers must not import higher ones)")
-    stale = sorted(allow - upward)
-    for e in stale:
-        print(f"note: stale allow-list entry (remove it): {e}")
-    print(f"modules={len(mods)} upward(allow-listed)={len(upward & allow)} errors={len(errors)}")
+                errors.append(f"UPWARD {m} ({lm[1]}) -> {i} ({li[1]})")
+    print(f"modules={len(mods)} imports={edges} errors={len(errors)}")
     for e in errors:
         print(e)
     return 1 if errors else 0

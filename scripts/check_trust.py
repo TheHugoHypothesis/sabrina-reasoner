@@ -17,7 +17,8 @@ Engines may still appear in a statement as the producer of a certificate: the pr
 the Kernel checker accepting it.
 
 Second check: the transitive closure of every Kernel theorem, definitions included, contains no
-constant from a certified engine, Procedures, Strategy, Services or CLI module.
+constant from an Engines, Procedures, Strategy, Services or CLI module (the Kernel builds only on
+Semantics, Frontend and the proved Calculi).
 
 Limitation: definitional unfolding by `rfl`/`decide` leaves no constant behind, so it cannot be
 seen; such proofs would still have to name the engine definition in their statement.
@@ -33,7 +34,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from verify_axioms import HEADLINE_MODULES, HEADLINE_THEOREMS  # noqa: E402
 
 CERTIFIED_ENGINE_MODULES = ["Sabrina.Engines.Coupled"]
-ABOVE_KERNEL_MODULES = ["Sabrina.Procedures", "Sabrina.Strategy", "Sabrina.Services", "Sabrina.CLI"]
+ABOVE_KERNEL_MODULES = ["Sabrina.Engines", "Sabrina.Procedures", "Sabrina.Strategy", "Sabrina.Services", "Sabrina.CLI"]
 
 
 def lean_names(xs) -> str:

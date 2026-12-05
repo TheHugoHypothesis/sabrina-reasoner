@@ -1,4 +1,4 @@
-import Sabrina.Engines.Saturation.Horn
+import Sabrina.Calculi.Saturation.Horn
 import Sabrina.Engines.CompletionGraph.NonHorn
 import Sabrina.Engines.CompletionGraph.GraphSaturation
 

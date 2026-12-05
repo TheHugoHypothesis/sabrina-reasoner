@@ -1,4 +1,4 @@
-import Sabrina.Engines.Tableau.GradedBridge
+import Sabrina.Calculi.Tableau.GradedBridge
 
 namespace SabrinaTests.OWL2
 

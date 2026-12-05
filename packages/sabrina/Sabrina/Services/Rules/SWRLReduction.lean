@@ -1,7 +1,7 @@
 import Sabrina.Semantics.Rules.SWRL
 import Sabrina.Semantics.Rules.SWRLBuiltins
-import Sabrina.Engines.Tableau.SROIQD.Search
-import Sabrina.Engines.Tableau.SROIQD.Termination.RealDecision
+import Sabrina.Calculi.Tableau.SROIQD.Search
+import Sabrina.Calculi.Tableau.SROIQD.Termination.RealDecision
 import Sabrina.Procedures.Classification.Hierarchy
 
 /-!

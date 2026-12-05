@@ -1,6 +1,6 @@
 import Sabrina.Semantics.Data.Datatypes
 import Sabrina.Kernel.Data.DataCertificates
-import Sabrina.Engines.Tableau.GradedBridge
+import Sabrina.Calculi.Tableau.GradedBridge
 
 namespace SabrinaTests.OWL2Datatypes
 

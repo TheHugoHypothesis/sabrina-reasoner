@@ -1,6 +1,7 @@
 import Sabrina.Semantics.OWL2.StrictTyping
 import Sabrina.CLI.OFNQuery
 import Sabrina.CLI.ImportCatalog
+import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 
 /-! Typing and catalog regression tests:
 1. Entity `Declaration(...)` and annotation-axiom parsing in `FunctionalSyntax`.

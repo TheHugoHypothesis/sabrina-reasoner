@@ -1,8 +1,8 @@
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Semantics.Data.DataRanges
-import Sabrina.Engines.Tableau.SROIQD.Termination.DataRangeExact
-import Sabrina.Engines.Tableau.SROIQD.Termination.WiderDataReduction
-import Sabrina.Engines.Tableau.SROIQD.Termination.RealDecision
+import Sabrina.Calculi.Tableau.SROIQD.Termination.DataRangeExact
+import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
+import Sabrina.Calculi.Tableau.SROIQD.Termination.RealDecision
 import Sabrina.Strategy.Pipeline
 
 /-!

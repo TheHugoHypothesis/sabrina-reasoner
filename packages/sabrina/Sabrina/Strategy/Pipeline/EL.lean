@@ -1,8 +1,8 @@
 import Std.Data.HashSet
 import Std.Data.HashMap
 import Sabrina.Procedures.Classification.Hierarchy
-import Sabrina.Engines.Saturation.EL
-import Sabrina.Engines.Saturation.ParallelEL
+import Sabrina.Calculi.Saturation.EL
+import Sabrina.Calculi.Saturation.ParallelEL
 
 /-! Single-pass EL classification and its direct OWL 2 normalization bridge. -/
 

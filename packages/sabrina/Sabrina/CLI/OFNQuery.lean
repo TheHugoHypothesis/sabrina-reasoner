@@ -3,11 +3,11 @@ import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Frontend.Preprocess.Normalize
-import Sabrina.Semantics.OWL2.StrictOWL2DL
+import Sabrina.Procedures.Validation.StrictOWL2DL
 import Sabrina.Semantics.OWL2.StrictTyping
 import Sabrina.Semantics.OWL2.Profile
 import Sabrina.Frontend.Preprocess.Locality
-import Sabrina.Engines.Saturation.EL
+import Sabrina.Calculi.Saturation.EL
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Services.ABox.Materialize
@@ -15,9 +15,11 @@ import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLBoundedAdmission
-import Sabrina.Engines.Tableau.SROIQD.Termination.SourceImportConformance
-import Sabrina.Engines.Tableau.SROIQD.Termination.ExactQueryDecision
-import Sabrina.Engines.Tableau.SROIQD.Termination.ExtendedQueryDecision
+import Sabrina.Calculi.Tableau.SROIQD.Termination.SourceImportConformance
+import Sabrina.Calculi.Tableau.SROIQD.Termination.ExactQueryDecision
+import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
+import Sabrina.Procedures.Validation.StrictTypedOWL2DL
+import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 
 /-! CLI JSON wire interface (`sabrina-ofn-query-v1`) accepting W3C OWL 2
     Functional-Style Syntax (`.ofn`) documents, optional multi-document

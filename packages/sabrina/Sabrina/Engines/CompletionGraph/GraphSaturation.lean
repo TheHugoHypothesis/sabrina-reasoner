@@ -1,4 +1,4 @@
-import Sabrina.Engines.Saturation.Horn.Canonical
+import Sabrina.Calculi.Saturation.Horn.Canonical
 import Sabrina.Kernel.IncrementalCheck
 
 /-! Finite graph saturation for model proposals. The edge relation and shared

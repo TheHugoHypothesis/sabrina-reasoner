@@ -6,54 +6,45 @@ The design rule: **search where you like, but trust only checkers.** Engines may
 
 ## Layers
 
-Sources live under `packages/sabrina/Sabrina/`. A module may import modules of its own layer or of lower layers only.
+Sources live under `packages/sabrina/Sabrina/`. A module may import modules of its own layer or of lower layers only, with no exceptions.
 
 | Layer | Folder | Trusted? | Contents |
 |---|---|---|---|
 | 0 | `Observability/` | no (pure) | Structured tracing and stage timings. Imports nothing from SABRINA, so any layer may use it. |
 | 1 | `Logics/` | yes | Proved description-logic theory library (`ALC`, `ALCH`, `ALCHI`, `Graded`, `RoleChains`). |
-| 1 | `Semantics/` | yes | The specification: OWL 2 syntax and direct semantics (`OWL2/`), datatypes and data ranges (`Data/`), SWRL syntax and semantics (`Rules/`), normalized-concept semantics (`SROIQD/`). |
+| 1 | `Semantics/` | yes | The specification: OWL 2 syntax and direct semantics (`OWL2/`), classification and realization results with their reduction to satisfiability (`OWL2/ClassHierarchy`), query entailment by exact negation (`OWL2/QueryEntailment`), entity typing (`OWL2/StrictTyping`), datatypes and data ranges (`Data/`, including `rdf:XMLLiteral`), SWRL (`Rules/`), normalized-concept semantics (`SROIQD/`). |
 | 1 | `Frontend/` | yes | Parsing and serialization (`IO/`: functional syntax, RDF/XML, Turtle), plus preprocessing proved to preserve meaning (`Preprocess/`: normalization, absorption, interning, locality modules). |
-| 2 | `Kernel/` | **yes: the checkers** | Certificate checkers with soundness and completeness theorems: `certifySatClosed` and the unravelling lemma (`SaturationCompleteness`), saturation soundness (`SaturationSoundness`), V5 local models (`LocalModelCheck`), V5 refutations (`RefutationCheck`), incremental and data certificates. |
-| 3 | `Engines/` | mixed, see below | Algorithms that produce answers or certificates: global saturation (`Saturation/`: `Graph`, `RoleAuto`, `EL`, `ParallelEL`, `Horn`), V5 search (`V5/`), the SROIQ(D) tableau (`Tableau/`), legacy v1 layers (`Legacy/`). |
-| 4 | `Procedures/` | yes (thin) | Certified procedures: run engines, check the result with the Kernel, state the correctness theorem (`Classification/`: `SaturationClassifier`, `CoupledClassifier`, `Hierarchy`). |
-| 5 | `Strategy/` | no | Chooses procedures, engines and their parameters (`Pipeline/`: profile routing, fallbacks). Never affects correctness. |
-| 6 | `Services/` | yes (thin reductions) | User-level tasks expressed as reductions to procedures: materialization (`ABox/`: `CoupledMaterialize`, `Materialize`, `IncrementalABox`), SWRL reductions (`Rules/`), explanations (`Explain/`). |
-| 7 | `CLI/` | no | Command line, sessions, JSON responses. |
+| 2 | `Calculi/` | yes: proved | Reasoning calculi with their own correctness proofs: global saturation (`Saturation/Graph`, role automata `RoleAuto`), EL completion (`Saturation/EL`, `ParallelEL`), consequence-based Horn-SHIQ saturation (`Saturation/Horn`), and the SROIQ(D) tableau with its datatype solvers (`Tableau/`). |
+| 3 | `Kernel/` | **yes: the checkers** | Certificate checkers with soundness and completeness theorems: `certifySatClosed` and the unravelling lemma (`SaturationCompleteness`), saturation soundness (`SaturationSoundness`), local models (`LocalModelCheck`), refutation trees (`RefutationCheck`), grafting (`SaturationGraft`), incremental and data certificates. |
+| 4 | `Engines/` | **no: certified** | Search with no correctness proof; every answer is checked by the Kernel. The saturation-coupled tableau (`Coupled/`) and the completion-graph cache (`CompletionGraph/`). |
+| 5 | `Procedures/` | yes (thin) | Certified procedures: run engines, check the result with the Kernel, state the correctness theorem (`Classification/`: `SaturationClassifier`, `CoupledClassifier`, `Hierarchy`; `Validation/`: strict OWL 2 DL). |
+| 6 | `Strategy/` | no | Chooses procedures, engines and their parameters (`Config`, `Pipeline/`: profile routing, fallbacks). Never affects correctness. |
+| 7 | `Services/` | yes (thin reductions) | User-level tasks expressed as reductions to procedures: materialization (`ABox/`: `CoupledMaterialize`, `Materialize`, `IncrementalABox`), SWRL reductions (`Rules/`), explanations (`Explain/`). |
+| 8 | `CLI/` | no | Command line, sessions, JSON responses. |
 
-### Engines: certified vs proved
+### Calculi vs engines
 
-- **Certified engines** have no correctness proof. Every answer they give is checked by the Kernel. Example: `Engines/Coupled/Search.lean`, the critical-class model search and refutation builder. The Kernel must never import them.
-- **Proved engines** carry their own correctness proof, which predates this architecture:
-  - **Global saturation** (`Engines/Saturation/Graph.lean`): its soundness is proved in `Kernel/SaturationSoundness.lean`.
-  - **SROIQ(D) tableau** (`Engines/Tableau/`): proved as a decision procedure.
+- **Calculi** (layer 2) are proved: their answers are correct by theorem, whatever input they get. The Kernel builds on them: its checkers are stated over saturation states, and refutation trees close data clashes with the proved datatype-constraint solver. Changing a calculus means re-proving it. Turning the global saturation into a certified engine (emitting derivations for a Kernel checker) is ROADMAP W.5.
+- **Engines** (layer 4) are certified: they may use any heuristic, budget or parallel schedule, and nothing they compute is trusted until a Kernel checker accepts it. They sit above the Kernel, so no checker can depend on them.
 
-  Changing a proved engine means re-proving it. Moving them to "certified" (emitting derivations checked by the Kernel) is future work, recorded in ROADMAP item W.5.
+## Naming
+
+Roadmap labels (V1–V6, W.x, milestone letters) name pieces of work, never code. Files, namespaces and declarations are named after the technique they implement or the check they perform: `Coupled` for the coupling of tableau and saturation (Steigmiller & Glimm, JAIR 54, 2015), `HornCB` for consequence-based Horn-SHIQ saturation, `ParallelEL` for the parallel EL completion, `LocalModelCheck` and `RefutationCheck` for the checkers. Docstrings cite the technique or paper. Folders name the layer; namespaces (`Sabrina.OWL2.*`) name the logic and technique and are independent of the folder.
 
 ## Import rules
 
-Enforced by `scripts/check_layers.py` (run it next to `verify_axioms.py`):
+Enforced by `scripts/check_layers.py` (run it next to `verify_axioms.py`; also in CI):
 
-1. **Hard rules.** These are never allow-listed.
-   - The Kernel never imports certified (untrusted) engines (`Engines/Coupled`), Procedures, Strategy, Services or CLI.
-   - Observability imports nothing from SABRINA.
-2. **Layering.** A module imports only its own layer or lower layers.
-3. **Allow-list.** Upward imports that existed when the layers were introduced are listed in `scripts/layer_allowlist.txt`. The list may only shrink: a new upward import fails the check, and an entry that no longer occurs is reported as stale. The 9 current entries:
+1. A module imports only its own layer or lower layers. Every upward import is an error; there is no allow-list.
+2. Observability imports nothing from SABRINA.
 
-| Upward import | Why |
-|---|---|
-| `Kernel/SaturationSoundness` → `Engines/Saturation/Graph` | proved engine: the Kernel proves the saturation sound directly |
-| `Kernel/IncrementalCheck` → `Engines/Saturation/Horn/Canonical` | checker reuses the Horn canonical-model structures |
-| `Engines/Saturation/{ParallelEL, Horn/Canonical, Horn/NegRefute}` → `Procedures/Classification/Hierarchy` | engines build the hierarchy result type directly; split the type out of `Hierarchy` |
-| `Frontend/Preprocess/Normalize` → `Engines/Tableau/SROIQD/{Search, CoreCompleteness}` | normalization reuses tableau lemmas; move them into `Semantics/SROIQD` |
-| `Semantics/Data/Datatypes/XMLCorrespondence` → `Engines/Tableau/SROIQD/Termination/XMLLiteralValidation` | validation code lives in the tableau tree; move it to `Semantics/Data` |
-| `Semantics/OWL2/StrictOWL2DL` → `Engines/Tableau/SROIQD/Termination/RegularOWL2DLDecision` | strict-mode regularity check uses the tableau's decision; move it to `Semantics` |
+In particular the Kernel never imports an engine, a procedure, the strategy, a service or the CLI.
 
 ### Theorem-level check
 
-`scripts/check_trust.py` checks proofs, where `check_layers.py` checks imports. It starts from every headline theorem of the axiom audit plus every theorem declared in a Kernel module. It follows statements (types) of all constants reached and proofs (values) of all theorems reached, treating definitions as opaque, and fails if it reaches any theorem declared in a certified-engine module (`Engines/Coupled`), including the equation lemmas Lean generates when a proof unfolds an engine definition. A passing run means no correctness proof reasons about what an untrusted engine computes: engines appear in statements only as producers of certificates. A second pass checks that the full closure of every Kernel theorem, definitions included, contains nothing from `Engines/Coupled`, Procedures, Strategy, Services or CLI.
+`scripts/check_trust.py` checks proofs, where `check_layers.py` checks imports. It starts from every headline theorem of the axiom audit plus every theorem declared in a Kernel module. It follows statements (types) of all constants reached and proofs (values) of all theorems reached, treating definitions as opaque, and fails if it reaches any theorem declared in a certified-engine module (`Engines/Coupled`), including the equation lemmas Lean generates when a proof unfolds an engine definition. A passing run means no correctness proof reasons about what an untrusted engine computes: engines appear in statements only as producers of certificates. A second pass checks that the full closure of every Kernel theorem, definitions included, contains nothing from `Engines/`, Procedures, Strategy, Services or CLI.
 
-Its first run found one real leak: the V5 procedures relied on `graftStateWithNodeOf_labelList_lt`, a lemma in the untrusted `Engines/Coupled/Search.lean`. Grafting decides the state the Kernel then certifies, so `graftStateWithNodeOf` and its lemmas moved to `Kernel/SaturationGraft.lean`.
+Its first run found one real leak: the coupled procedures relied on `graftStateWithNodeOf_labelList_lt`, a lemma in the untrusted `Engines/Coupled/Search.lean`. Grafting decides the state the Kernel then certifies, so `graftStateWithNodeOf` and its lemmas moved to `Kernel/SaturationGraft.lean`.
 
 Limitation: unfolding by `rfl`/`decide` leaves no constant behind, so such a proof would escape the check. None of the current proofs do this to engine code.
 
@@ -90,8 +81,8 @@ Existing instances:
 | Certificate | Engine | Checker | Theorem |
 |---|---|---|---|
 | closed saturation graph `(st, crit)` | `runWithABox` | `certifySatClosed` | `certifySatClosed_sound`, `unravel_models` |
-| V5 local model `LocalGraph` | `searchSatCoupled`, `buildSharedLocalModel`, `buildCritABoxModel` | `checkLocalModel`, `certLocalCertCtx` | `checkLocalModel_sound_at`, `checkLocalModel_sat_and_nonEntails_at` |
-| V5 refutation `IntRefute` | `proveUnsatCoupled` | `checkIntRefute` | `checkIntRefuteRoot` soundness |
+| local model `LocalGraph` | `searchSatCoupled`, `buildSharedLocalModel`, `buildCritABoxModel` | `checkLocalModel`, `certLocalCertCtx` | `checkLocalModel_sound_at`, `checkLocalModel_sat_and_nonEntails_at` |
+| refutation tree `IntRefute` | `proveUnsatCoupled` | `checkIntRefute` | `checkIntRefuteRoot` soundness |
 | role automaton | `buildCertifiedRoleAuto` | `certifyRoleAutoSound` | `certifyRoleAutoSound_sound` |
 | Horn-SHIQ saturation | HornCB | `checkCBSound`, `checkCBCanonicalModel` | `checkCBSound_holds`, `checkCBCanonicalModel_sound` |
 
@@ -103,9 +94,9 @@ Parallel schedules are handled the same way: theorems like `classifyCoupled_work
 
 - **engine selection:** `useParallelEL`, `useCoupled`, `useSaturation`, `useHorn`. The exact tableau is always the final, complete fallback;
 - **thresholds:** `hornCriticalRatio`, `modelSeedMaxAxioms`;
-- **`v5 : CoupledParams`** (`Engines/Coupled/Params.lean`): SAT and UNSAT budgets, escalation levels, local-node cap, critical-ABox and ABox-refutation budgets, cache warm-up size, shared-model seeds, and tasks per worker.
+- **`coupled : CoupledParams`** (`Engines/Coupled/Params.lean`): SAT and UNSAT budgets, escalation levels, local-node cap, critical-ABox and ABox-refutation budgets, cache warm-up size, shared-model seeds, and tasks per worker.
 
-`CoupledParams` lives in layer 3 so that engines and procedures can take it without importing the Strategy layer; the Strategy record owns one and passes it down. Defaults are exactly the v1.3.0 constants. The record is exposed as `--strategy <preset>`, `--budget key=value,...` and a `"strategy"` JSON object (CLI_USAGE.md). Procedure theorems are stated for every parameter value (`classifyCoupled_sound_complete` takes any `params`), so no choice can change correctness.
+`CoupledParams` lives in `Engines/` so that engines and procedures can take it without importing the Strategy layer; the Strategy record owns one and passes it down. Defaults are exactly the v1.3.0 constants. The record is exposed as `--strategy <preset>`, `--budget key=value,...` and a `"strategy"` JSON object (CLI_USAGE.md). Procedure theorems are stated for every parameter value (`classifyCoupled_sound_complete` takes any `params`), so no choice can change correctness.
 
 Policy: a strategy never gives up early. When a budget runs out it escalates or switches engine; it never turns a slow case into `UNSUPPORTED`.
 
@@ -123,18 +114,18 @@ Policy: a strategy never gives up early. When a budget runs out it escalates or 
 All of them are *logically* `k ()`: `timed_eq`, `emit_eq` and `profileLine_eq` hold by `rfl`, and printing happens only in their `implemented_by` runtime versions. Wrapping code in them therefore changes no theorem. Tracing is off unless `--trace` is given. Events are JSON lines on stderr, for example:
 
 ```
-{"trace":"v5.saturate","ms":391,"nodes":4346,"critical":72,"inconsistent":false}
+{"trace":"coupled.saturate","ms":391,"nodes":4346,"critical":72,"inconsistent":false}
 ```
 
-The certified `classifyCoupled` stays exactly as proved. The pipeline runs `classifyCoupledTraced`, a copy with stage events (absorb, normalize, core build, saturation, core and closure certification, critical-ABox resolution, context certification, shared models, per-class phase). `classifyCoupledTraced_eq` proves it equal to `classifyCoupled` by `rfl`, so what runs is provably what was verified. The pipeline reports each engine attempt (`pipeline.fast_el`, `pipeline.v5`, `pipeline.saturation`, `pipeline.horn`, `pipeline.tableau`); the CLI reports `read`, `parse`, `materialize.*` and `render`; the untrusted critical-ABox search reports each round.
+The certified `classifyCoupled` stays exactly as proved. The pipeline runs `classifyCoupledTraced`, a copy with stage events (absorb, normalize, core build, saturation, core and closure certification, critical-ABox resolution, context certification, shared models, per-class phase). `classifyCoupledTraced_eq` proves it equal to `classifyCoupled` by `rfl`, so what runs is provably what was verified. The pipeline reports each engine attempt (`pipeline.parallel_el`, `pipeline.coupled`, `pipeline.saturation`, `pipeline.horn`, `pipeline.tableau`); the CLI reports `read`, `parse`, `materialize.*` and `render`; the untrusted critical-ABox search reports each round.
 
-`sabrina-dev` (`WorkspaceCLI/SabrinaDev.lean`, built by default) replaces the private V5 diagnostic tool:
+`sabrina-dev` (`WorkspaceCLI/SabrinaDev.lean`, built by default) is the developer diagnostics tool:
 
 - `stages <file>`: classification with tracing on;
 - `materialize <file>`: materialization with tracing on;
-- `saturation <file>`: the V2 saturation report;
+- `saturation <file>`: the global saturation report;
 - `critical <file>`: the named classes the saturation leaves critical;
-- `class <file> <IRI>`: the untrusted V5 SAT and UNSAT searches for one class at escalating budgets, each attempt with its time and outcome.
+- `class <file> <IRI>`: the untrusted coupled SAT and UNSAT searches for one class at escalating budgets, each attempt with its time and outcome.
 
 ## Adding an engine
 
@@ -149,26 +140,47 @@ The certified `classifyCoupled` stays exactly as proved. The pipeline runs `clas
    - `python3 scripts/check_trust.py`
    - `python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py` (42/42)
 
-## Module path changes (v1.3.0 → modular layout)
+## Module path changes (v1.3.0 → current)
 
-Only module paths moved. Namespaces and declaration names did not, so `open` lines, theorem names and the axiom audit's theorem list are unchanged.
+Paths moved and, where the old name was a roadmap stage, modules, namespaces and declarations were renamed. Other namespaces are unchanged.
 
-| Old module prefix | New module prefix |
+| v1.3.0 module | Current module |
 |---|---|
-| `Sabrina.OWL2.Core` | `Sabrina.Semantics.OWL2` |
-| `Sabrina.OWL2.Data` (except `DataCertificates`) | `Sabrina.Semantics.Data` |
+| `Sabrina.OWL2.Core.*` | `Sabrina.Semantics.OWL2.*` |
+| `Sabrina.OWL2.Core.StrictOWL2DL` | `Sabrina.Procedures.Validation.StrictOWL2DL` |
+| `Sabrina.OWL2.Data.*` (except `DataCertificates`) | `Sabrina.Semantics.Data.*` |
 | `Sabrina.OWL2.Data.DataCertificates` | `Sabrina.Kernel.Data.DataCertificates` |
 | `Sabrina.OWL2.Rules.SWRL`, `.SWRLBuiltins` | `Sabrina.Semantics.Rules.SWRL`, `.SWRLBuiltins` |
 | `Sabrina.OWL2.Tableau.SROIQD.Semantics`, `.ConceptHash` | `Sabrina.Semantics.SROIQD.Semantics`, `.ConceptHash` |
-| `Sabrina.OWL2.IO` | `Sabrina.Frontend.IO` |
-| `Sabrina.OWL2.Preprocess` | `Sabrina.Frontend.Preprocess` |
-| `Sabrina.OWL2.Verification` | `Sabrina.Kernel` |
-| `Sabrina.OWL2.Saturation` | `Sabrina.Engines.Saturation` |
-| `Sabrina.OWL2.Tableau.V5.Search` | `Sabrina.Engines.Coupled.Search` |
-| `Sabrina.OWL2.Tableau` (rest) | `Sabrina.Engines.Tableau` |
-| `Sabrina.OWL2.Legacy` | `Sabrina.Engines.CompletionGraph` |
-| `Sabrina.OWL2.Classification.{Hierarchy, SaturationClassifier, CoupledClassifier}` | `Sabrina.Procedures.Classification.*` |
-| `Sabrina.OWL2.Classification.Pipeline` | `Sabrina.Strategy.Pipeline` |
+| `Sabrina.OWL2.IO.*` | `Sabrina.Frontend.IO.*` |
+| `Sabrina.OWL2.Preprocess.*` | `Sabrina.Frontend.Preprocess.*` |
+| `Sabrina.OWL2.Verification.*` | `Sabrina.Kernel.*` |
+| `Sabrina.OWL2.Verification.V5LocalModel`, `.V5Refute` | `Sabrina.Kernel.LocalModelCheck`, `.RefutationCheck` |
+| `Sabrina.OWL2.Saturation.*` | `Sabrina.Calculi.Saturation.*` |
+| `Sabrina.OWL2.Saturation.FastEL` | `Sabrina.Calculi.Saturation.ParallelEL` |
+| `Sabrina.OWL2.Tableau.*` (rest) | `Sabrina.Calculi.Tableau.*` |
+| `Sabrina.OWL2.Tableau.V5.Search` | `Sabrina.Engines.Coupled.Search` (graft lemmas: `Sabrina.Kernel.SaturationGraft`) |
+| `Sabrina.OWL2.Legacy.*` | `Sabrina.Engines.CompletionGraph.*` |
+| `Sabrina.OWL2.Classification.Hierarchy` | `Sabrina.Procedures.Classification.Hierarchy` (result types: `Sabrina.Semantics.OWL2.ClassHierarchy`) |
+| `Sabrina.OWL2.Classification.SaturationClassifier` | `Sabrina.Procedures.Classification.SaturationClassifier` |
+| `Sabrina.OWL2.Classification.V5Classifier` | `Sabrina.Procedures.Classification.CoupledClassifier` |
+| `Sabrina.OWL2.Classification.Pipeline.*` | `Sabrina.Strategy.Pipeline.*` |
 | `Sabrina.OWL2.Classification.Justification` | `Sabrina.Services.Explain.Justification` |
-| `Sabrina.OWL2.ABox` | `Sabrina.Services.ABox` |
-| `Sabrina.OWL2.Rules` (rest) | `Sabrina.Services.Rules` |
+| `Sabrina.OWL2.ABox.*` | `Sabrina.Services.ABox.*` |
+| `Sabrina.OWL2.ABox.V5Materialize` | `Sabrina.Services.ABox.CoupledMaterialize` |
+| `Sabrina.OWL2.Rules.*` (rest) | `Sabrina.Services.Rules.*` |
+
+New modules from splits: `Semantics.OWL2.QueryEntailment` (from `ExactQueryDecision`), `Semantics.Data.Datatypes.XMLLiteral` (from `XMLLiteralValidation`), `Calculi.Tableau.SROIQD.OntologyQueries` (from `Normalize`), `Procedures.Validation.StrictTypedOWL2DL` (from `StrictTyping`).
+
+| v1.3.0 name | Current name |
+|---|---|
+| namespace `Sabrina.OWL2.SatGraph.V5` | `Sabrina.OWL2.SatGraph.Coupled` |
+| namespace `Sabrina.OWL2.V5Materialize` | `Sabrina.OWL2.CoupledMaterialize` |
+| namespace `Sabrina.OWL2.FastCB` | `Sabrina.OWL2.HornCB` |
+| namespace `Sabrina.OWL2.FastEL` | `Sabrina.OWL2.ParallelEL` |
+| namespace `Sabrina.OWL2.FastClassification` | `Sabrina.OWL2.Classifiers` |
+| namespace `Sabrina.OWL2.FastLocality` | `Sabrina.OWL2.ModuleExtraction` |
+| `*V5*` / `*v5*` declarations (`classifyV5`, `V5SearchCtx`, `searchSatV5`, ...) | `*Coupled*` / `*coupled*` (`classifyCoupled`, `CoupledSearchCtx`, `searchSatCoupled`, ...) |
+| `*FastCB*`, `*FastEL*` declarations (`runFastCB`, `classifyFastEL`, ...) | `*HornCB*`, `*ParallelEL*` |
+| `legacy_*` wider-datatype atoms | `base_*` |
+| `PathConsequences.buildLegacy` | `PathConsequences.buildFromChains` |

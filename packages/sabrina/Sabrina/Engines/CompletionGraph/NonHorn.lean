@@ -1,5 +1,6 @@
-import Sabrina.Engines.Tableau.SROIQD.Termination.RealNormalization
+import Sabrina.Calculi.Tableau.SROIQD.Termination.RealNormalization
 import Sabrina.Frontend.Preprocess.Normalize
+import Sabrina.Calculi.Tableau.SROIQD.CoreCompleteness
 
 /-! Deterministic saturation of non-Horn class constraints. A context keeps
     only certain labels. Unrefuted alternatives are possible labels, and a

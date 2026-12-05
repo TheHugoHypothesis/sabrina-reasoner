@@ -1,5 +1,6 @@
-import Sabrina.Semantics.OWL2.StrictOWL2DL
+import Sabrina.Procedures.Validation.StrictOWL2DL
 import Sabrina.CLI.OFNQuery
+import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 
 /-! Regression tests for:
 1. W3C XSD 1.1 regular expressions (`\d` = Unicode `\p{Nd}`,

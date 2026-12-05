@@ -5,13 +5,13 @@ import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Frontend.Preprocess.Normalize
 import Sabrina.Semantics.OWL2.Profile
 import Sabrina.Frontend.Preprocess.Locality
-import Sabrina.Engines.Saturation.EL
+import Sabrina.Calculi.Saturation.EL
 import Sabrina.Services.ABox.IncrementalABox
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Rules.SWRLReduction
-import Sabrina.Engines.Tableau.SROIQD.Termination.ExtendedQueryDecision
+import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 
 /-! Persistent JSON-lines session server (`sabrina-session`) for incremental
     ABox inference over a compiled TBox/RBox.

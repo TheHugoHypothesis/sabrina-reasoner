@@ -1,5 +1,5 @@
 import Sabrina.CLI.Response
-import Sabrina.Engines.Tableau.SROIQD.Search
+import Sabrina.Calculi.Tableau.SROIQD.Search
 import Sabrina.Logics.RoleChains.Regularity
 import Sabrina.Logics.ALCHI.Query
 

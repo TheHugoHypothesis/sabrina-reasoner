@@ -1,4 +1,4 @@
-import Sabrina.Engines.Saturation.Horn.Canonical
+import Sabrina.Calculi.Saturation.Horn.Canonical
 
 /-!
 # Incremental model checking

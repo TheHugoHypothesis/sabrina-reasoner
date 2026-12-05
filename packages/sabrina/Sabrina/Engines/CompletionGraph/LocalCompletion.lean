@@ -1,8 +1,8 @@
-import Sabrina.Engines.Saturation.Horn.Canonical
+import Sabrina.Calculi.Saturation.Horn.Canonical
 import Sabrina.Kernel.IncrementalCheck
 import Sabrina.Engines.CompletionGraph.GraphSaturation
-import Sabrina.Engines.Tableau.SROIQD.Termination.ForestFold
-import Sabrina.Engines.Tableau.SROIQD.Termination.ExtendedQueryDecision
+import Sabrina.Calculi.Tableau.SROIQD.Termination.ForestFold
+import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.Frontend.Preprocess.RoleAbsorption
 
 /-!

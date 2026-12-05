@@ -1,4 +1,4 @@
-import Sabrina.Engines.Saturation.ParallelEL
+import Sabrina.Calculi.Saturation.ParallelEL
 import Sabrina.Strategy.Pipeline
 
 /-! Unit and cross-check tests for `Sabrina.OWL2.ParallelEL` (parallel integer-interned

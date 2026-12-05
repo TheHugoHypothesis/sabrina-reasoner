@@ -1,6 +1,7 @@
 import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.StreamingXML
+import Sabrina.Calculi.Tableau.SROIQD.CoreCompleteness
 
 /-! OASIS XML Catalog (`catalog-v001.xml`) and local directory loader for
     OWL 2 Functional-Style Syntax import libraries.

@@ -1,4 +1,4 @@
-import Sabrina.Engines.Saturation.Graph
+import Sabrina.Calculi.Saturation.Graph
 import Std.Data.HashMap.Lemmas
 import Std.Data.HashSet.Lemmas
 

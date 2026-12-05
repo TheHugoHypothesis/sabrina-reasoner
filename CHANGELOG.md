@@ -4,16 +4,22 @@
 
 ### Changed
 
-- Layered source layout (ROADMAP track W.1). 149 modules moved from `OWL2/*` into `Semantics/`, `Frontend/`, `Kernel/`, `Engines/`, `Procedures/`, `Strategy/` and `Services/`, with every import rewritten. Namespaces and declaration names are unchanged, so code that `open`s SABRINA namespaces needs only its `import` lines updated. ARCHITECTURE.md lists the old-to-new mapping.
+- Layered source layout (ROADMAP W.1, W.3). Sources live in `Observability/`, `Logics/`, `Semantics/`, `Frontend/`, `Calculi/` (proved saturation and tableau calculi), `Kernel/` (certificate checkers), `Engines/` (certified, untrusted search), `Procedures/`, `Strategy/`, `Services/` and `CLI/`, with no upward import anywhere. ARCHITECTURE.md maps old module paths to new ones.
+- Technique-based names (ROADMAP W.6). Modules, namespaces and declarations are named after what they implement rather than roadmap stages: V5 → `Coupled` (`classifyCoupled`, `CoupledParams`, `Engines/Coupled`, `CoupledClassifier`, `CoupledMaterialize`; Kernel files `LocalModelCheck`, `RefutationCheck`, `SaturationGraft`), `FastCB` → `HornCB`, `FastEL` → `ParallelEL`, `FastClassification` → `Classifiers`, `FastLocality` → `ModuleExtraction`, `Legacy/` → `CompletionGraph/`. Library users must update `import`, `open` and declaration names; the CLI and its JSON output are unchanged.
+- Shared types and lemmas moved down a layer: `Semantics/OWL2/ClassHierarchy`, `Semantics/OWL2/QueryEntailment`, `Semantics/Data/Datatypes/XMLLiteral`; tableau theorems over source ontologies moved to `Calculi/Tableau/SROIQD/OntologyQueries`; strict OWL 2 DL validation moved to `Procedures/Validation/`.
+
+### Fixed
+
+- `--materialize` honours `--workers` when the coupled materializer cannot answer; the runtime fallback was fixed at 8 workers. The output does not depend on the worker count.
 
 ### Added
 
 - `ARCHITECTURE.md`: the layers, the import rules and the certificate/checker interface.
-- Strategy record (ROADMAP W.2): `Sabrina.Strategy` and `CoupledParams` gather every engine choice and search parameter (budgets, node caps, escalation levels, seeds, worker granularity, thresholds). Defaults equal the previous constants, and default output is unchanged. New CLI flags `--strategy <preset>` (`default`, `horn-only`, `saturation-only`, `v5-only`, `tableau-only`) and `--budget key=value,...`; JSON classify and materialize requests take a `"strategy"` object. The exact tableau always remains the complete fallback, so a strategy changes speed, never answers. `classifyCoupled` and its soundness, completeness and worker-invariance theorems now hold for every `CoupledParams`.
-- Structured tracing (ROADMAP W.4): `--trace` prints JSON-line stage events on stderr (`read`, `parse`, each pipeline engine attempt, every V5 stage with timings and counts, materialization and rendering). `Observability/Trace.lean` is now the only place that prints diagnostics, and `--profile-pairs` output is unchanged. The pipeline runs `classifyCoupledTraced`, proved equal to the certified `classifyCoupled` by `rfl`.
-- `sabrina-dev` executable: `stages`, `materialize`, `saturation`, `critical` and `class` (V5 search for one class at escalating budgets) diagnostics.
-- `scripts/check_trust.py` (ROADMAP W.3), also in CI: fails if any headline or Kernel theorem's proof uses a lemma about a certified engine (`Engines/Coupled`), or if a Kernel theorem's full closure reaches certified-engine or higher-layer code. It found that the V5 procedures relied on a grafting lemma in the untrusted search; `graftStateWithNodeOf` and its lemmas moved to `Kernel/SaturationGraft.lean`.
-- `scripts/check_layers.py` and `scripts/layer_allowlist.txt`: enforce the import rules. The Kernel may never import certified engines or higher layers. Existing upward imports (9) are frozen in an allow-list that may only shrink.
+- Strategy record (ROADMAP W.2): `Sabrina.Strategy` and `CoupledParams` gather every engine choice and search parameter (budgets, node caps, escalation levels, seeds, worker granularity, thresholds). Defaults equal the previous constants, and default output is unchanged. New CLI flags `--strategy <preset>` (`default`, `horn-only`, `saturation-only`, `coupled-only`, `tableau-only`) and `--budget key=value,...`; JSON classify and materialize requests take a `"strategy"` object. The exact tableau always remains the complete fallback, so a strategy changes speed, never answers. `classifyCoupled` and its soundness, completeness and worker-invariance theorems hold for every `CoupledParams`.
+- Structured tracing (ROADMAP W.4): `--trace` prints JSON-line stage events on stderr (`read`, `parse`, each pipeline engine attempt, every stage of the coupled classifier with timings and counts, materialization and rendering). `Observability/Trace.lean` is the only place that prints diagnostics, and `--profile-pairs` output is unchanged. The pipeline runs `classifyCoupledTraced`, proved equal to the certified `classifyCoupled` by `rfl`.
+- `sabrina-dev` executable: `stages`, `materialize`, `saturation`, `critical` and `class` (the coupled search for one class at escalating budgets).
+- `scripts/check_layers.py` (CI): rejects every upward import between layers.
+- `scripts/check_trust.py` (CI): fails if any headline or Kernel theorem's proof uses a lemma about the untrusted search (`Engines/Coupled`), or if a Kernel theorem's full closure reaches `Engines/` or a higher layer. It found that the coupled procedures relied on a grafting lemma in the untrusted search; the graft moved to `Kernel/SaturationGraft.lean`.
 
 ## v1.3.0 (2026-12-04)
 

@@ -1,7 +1,7 @@
-import Sabrina.Engines.Tableau.SROIQD.Search
-import Sabrina.Engines.Tableau.SROIQD.CoreCompleteness
-import Sabrina.Engines.Tableau.SROIQD.Termination.SROIQSearch
-import Sabrina.Engines.Tableau.DecisionProcedure
+import Sabrina.Calculi.Tableau.SROIQD.Search
+import Sabrina.Calculi.Tableau.SROIQD.CoreCompleteness
+import Sabrina.Calculi.Tableau.SROIQD.Termination.SROIQSearch
+import Sabrina.Calculi.Tableau.DecisionProcedure
 
 /-! Regression tests for the unified SROIQ(D) engine: mixed object + data HasKey
     with SameIndividual merge propagation, ABox + TBox + 33-datatype reasoning,
