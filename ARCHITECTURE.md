@@ -49,6 +49,14 @@ Enforced by `scripts/check_layers.py` (run it next to `verify_axioms.py`):
 | `Semantics/Data/Datatypes/XMLCorrespondence` → `Engines/Tableau/SROIQD/Termination/XMLLiteralValidation` | validation code lives in the tableau tree; move it to `Semantics/Data` |
 | `Semantics/OWL2/StrictOWL2DL` → `Engines/Tableau/SROIQD/Termination/RegularOWL2DLDecision` | strict-mode regularity check uses the tableau's decision; move it to `Semantics` |
 
+### Theorem-level check
+
+`scripts/check_trust.py` checks proofs, where `check_layers.py` checks imports. It starts from every headline theorem of the axiom audit plus every theorem declared in a Kernel module. It follows statements (types) of all constants reached and proofs (values) of all theorems reached, treating definitions as opaque, and fails if it reaches any theorem declared in a certified-engine module (`Engines/V5`), including the equation lemmas Lean generates when a proof unfolds an engine definition. A passing run means no correctness proof reasons about what an untrusted engine computes: engines appear in statements only as producers of certificates. A second pass checks that the full closure of every Kernel theorem, definitions included, contains nothing from `Engines/V5`, Procedures, Strategy, Services or CLI.
+
+Its first run found one real leak: the V5 procedures relied on `graftStateWithNodeOf_labelList_lt`, a lemma in the untrusted `Engines/V5/Search.lean`. Grafting decides the state the Kernel then certifies, so `graftStateWithNodeOf` and its lemmas moved to `Kernel/V5Graft.lean`.
+
+Limitation: unfolding by `rfl`/`decide` leaves no constant behind, so such a proof would escape the check. None of the current proofs do this to engine code.
+
 ## The certificate / checker interface
 
 Every certified path has the same three parts:
@@ -115,6 +123,7 @@ Policy: a strategy never gives up early. When a budget runs out it escalates or 
    - `lake build SabrinaTests LogicTests`
    - `python3 scripts/verify_axioms.py`
    - `python3 scripts/check_layers.py`
+   - `python3 scripts/check_trust.py`
    - `python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py` (42/42)
 
 ## Module path changes (v1.3.0 → modular layout)

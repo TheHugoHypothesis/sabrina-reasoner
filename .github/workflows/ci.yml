@@ -31,5 +31,8 @@ jobs:
       - name: Layer check (trust boundary and import rules, see ARCHITECTURE.md)
         run: python3 scripts/check_layers.py
 
+      - name: Trust check (no proof reasons about certified engines)
+        run: python3 scripts/check_trust.py
+
       - name: W3C OWL 2 DL conformance gate
         run: python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
