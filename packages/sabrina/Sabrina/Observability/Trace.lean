@@ -4,7 +4,7 @@ import Lean.Data.Json
 # Structured tracing (layer 0)
 
 One place for every diagnostic SABRINA prints. Imports nothing from SABRINA, so any layer may use
-it (ARCHITECTURE.md, ROADMAP W.4).
+it (ARCHITECTURE.md, "Observability").
 
 * `timed name k fields` runs `k ()` and, when tracing is on, prints one JSON line with the
   elapsed milliseconds and `fields` computed from the result.
@@ -18,7 +18,7 @@ wrapping proved code in them changes no theorem. The printing happens only in th
 
 Tracing is off by default. `sabrina-query --trace` and `sabrina-dev` switch it on with
 `setEnabled`. Lines go to stderr and look like
-`{"trace":"v5.saturate","ms":37775,"nodes":58551}`.
+`{"trace":"coupled.saturate","ms":37775,"nodes":58551}`.
 -/
 
 namespace Sabrina.Observability

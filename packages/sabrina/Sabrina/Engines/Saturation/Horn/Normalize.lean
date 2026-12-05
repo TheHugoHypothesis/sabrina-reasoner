@@ -2,7 +2,7 @@ import Std.Data.HashMap
 import Std.Data.HashSet
 import Sabrina.Semantics.OWL2.DirectSemantics
 
-/-! # H.1: Integer-Interned Horn-$\mathcal{SHIQ}$ Extractor and Normalizer
+/-! # Integer-Interned Horn-$\mathcal{SHIQ}$ Extractor and Normalizer
 
 Extracts the maximal Horn-$\mathcal{SHIQ}$ lower-bound axiom set from any OWL 2 DL
 ontology into integer-interned Kazakov normal form, with:
@@ -22,7 +22,7 @@ ontology into integer-interned Kazakov normal form, with:
 Zero `sorry`, zero `admit`, strictly standard Lean 4 core axioms
 (`[propext, Classical.choice, Quot.sound]`). -/
 
-namespace Sabrina.OWL2.FastCB
+namespace Sabrina.OWL2.HornCB
 
 open Sabrina.OWL2
 
@@ -805,7 +805,7 @@ private theorem normPosBody_spec {dm : DatatypeMap} {i : Interpretation dm} :
             have ha' := hpre ca (by simp)
             rw [exprOf_of_getElem? heqa3] at ha'
             exact Or.inl ha'
-        have hv5 : (emitAxiom (.sub #[cb] id) (emitAxiom (.sub #[ca] id) st3)).Valid i := by
+        have hcoupled : (emitAxiom (.sub #[cb] id) (emitAxiom (.sub #[ca] id) st3)).Valid i := by
           apply emitAxiom_valid hv4
           · refine ⟨fun c hc => ?_, hlt3⟩
             simp only [List.mem_cons, List.not_mem_nil, or_false] at hc; subst hc; exact hltb3
@@ -815,7 +815,7 @@ private theorem normPosBody_spec {dm : DatatypeMap} {i : Interpretation dm} :
             have hb' := hpre cb (by simp)
             rw [exprOf_of_getElem? heqb3] at hb'
             exact Or.inr hb'
-        exact ⟨hv5, (hext1.trans hext2).trans hext3, fun id' hid => by cases hid; exact ⟨hlt3, heq3⟩⟩
+        exact ⟨hcoupled, (hext1.trans hext2).trans hext3, fun id' hid => by cases hid; exact ⟨hlt3, heq3⟩⟩
   | .objectSome r f, st, hv => by
     simp only [normPosBody]
     have hsp1 := normPosBody_spec f hv
@@ -1142,10 +1142,10 @@ private theorem normHornHead_spec {dm : DatatypeMap} {i : Interpretation dm} :
     have htbl4 : st4.table = st2.table := by
       dsimp only [st4, st3]
       split <;> rfl
-    obtain ⟨hv5, hext5⟩ := normHornHead_spec f cf hv4 (htbl4 ▸ hltf) (fun x hx => by
+    obtain ⟨hcoupled, hext5⟩ := normHornHead_spec f cf hv4 (htbl4 ▸ hltf) (fun x hx => by
       rw [htbl4, exprOf_of_getElem? heqf] at hx; exact hx)
     rw [htbl4] at hext5
-    exact ⟨hv5, hext12.trans hext5⟩
+    exact ⟨hcoupled, hext12.trans hext5⟩
   | .objectAll r f, lhs, st, hv, hlhs, hent => by
     simp only [normHornHead]
     have hsp1 := internRole_spec r hv
@@ -1230,7 +1230,7 @@ private theorem normHornHead_spec {dm : DatatypeMap} {i : Interpretation dm} :
           rw [exprOf_of_getElem? heqc]
           intro hyf
           exact hent x hx ((atLeast_one_iff _).mpr ⟨y, hry, hyf⟩)
-      have hv5 : (emitAxiom (.sub #[cNotF, cf] 1) (emitAxiom (.allR lhs rid cNotF) st3)).Valid i := by
+      have hcoupled : (emitAxiom (.sub #[cNotF, cf] 1) (emitAxiom (.allR lhs rid cNotF) st3)).Valid i := by
         apply emitAxiom_valid hv4
         · refine ⟨fun c hc => ?_, wf_one_lt hv3.1⟩
           simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
@@ -1242,7 +1242,7 @@ private theorem normHornHead_spec {dm : DatatypeMap} {i : Interpretation dm} :
           rw [exprOf_of_getElem? heqc] at h1'
           rw [exprOf_of_getElem? heqf3] at h2'
           exact absurd h2' h1'
-      exact ⟨hv5, hext13⟩
+      exact ⟨hcoupled, hext13⟩
   | .objectMax 1 r f, lhs, st, hv, hlhs, hent => by
     simp only [normHornHead]
     have hsp1 := normPosBody_spec f hv
@@ -1299,10 +1299,10 @@ private theorem normHornHead_spec {dm : DatatypeMap} {i : Interpretation dm} :
     have hsp5 := normPosBody_spec f hv4
     rcases h5 : normPosBody f (normHornHead cf f (emitAxiom (.existR lhs rid cf) st2)) with ⟨ob, st5⟩
     rw [h5] at hsp5; dsimp only
-    obtain ⟨hv5, hext5, hpos5⟩ := hsp5
+    obtain ⟨hcoupled, hext5, hpos5⟩ := hsp5
     have hext15 := (hext12.trans hext4).trans hext5
     cases ob with
-    | none => exact ⟨markNonHorn_valid hv5, hext15⟩
+    | none => exact ⟨markNonHorn_valid hcoupled, hext15⟩
     | some cfPos =>
       dsimp only
       obtain ⟨hltp, heqp⟩ := hpos5 cfPos rfl
@@ -1311,7 +1311,7 @@ private theorem normHornHead_spec {dm : DatatypeMap} {i : Interpretation dm} :
       have hltr5 : rid < st5.table.roles.size := Nat.lt_of_lt_of_le hltr hext25.2.1
       have heqr5 : st5.table.roles[rid]? = some [r] := by rw [hext25.2.2.2 rid hltr, heqr]
       have hv6 : (emitAxiom (.maxOne lhs rid cfPos) st5).Valid i := by
-        apply emitAxiom_valid hv5
+        apply emitAxiom_valid hcoupled
         · exact ⟨hlhs5, hltr5, hltp⟩
         · intro x hx y z hry hyf hrz hzf
           rw [hext15.exprOf_eq hlhs] at hx
@@ -1878,15 +1878,15 @@ private theorem extractAxiom_valid {dm : DatatypeMap} {i : Interpretation dm}
     rcases h5 : internExpr (.objectSome r.converse (.named thing))
         (normHornHead rngId rng (emitAxiom (.allR 0 rid rngId) st2)) with ⟨rngLhs, st5⟩
     rw [h5] at hsp5; dsimp only
-    obtain ⟨hv5, hext5, hltl, heql⟩ := hsp5
+    obtain ⟨hcoupled, hext5, hltl, heql⟩ := hsp5
     have hext25 := hext4.trans hext5
     have hltr5 : rid < st5.table.roles.size := Nat.lt_of_lt_of_le hltr2 hext25.2.1
     have heqr5 : st5.table.roles[rid]? = some [r] := by rw [hext25.2.2.2 rid hltr2]; exact heqr2
     have hv6 : (emitAxiom (.existL (invRole rid) 0 rngLhs) st5).Valid i := by
-      apply emitAxiom_valid hv5
-      · exact ⟨invRole_lt hv5.1 hltr5, wf_zero_lt hv5.1, hltl⟩
+      apply emitAxiom_valid hcoupled
+      · exact ⟨invRole_lt hcoupled.1 hltr5, wf_zero_lt hcoupled.1, hltl⟩
       · intro x y hry _
-        rw [CBTable.roleOf_invRole hv5.1 i rid x y, roleOf_of_getElem? heqr5,
+        rw [CBTable.roleOf_invRole hcoupled.1 i rid x y, roleOf_of_getElem? heqr5,
           rolePath_singleton] at hry
         rw [exprOf_of_getElem? heql]
         exact ⟨y, (objectHolds_converse i r x y).mpr hry, i.thingExt y⟩
@@ -2107,4 +2107,4 @@ theorem extractHornSHIQ_sound {dm : DatatypeMap} {o : Ontology} {i : Interpretat
         _ _ hv0 (CBTable.Extends.refl _) hv0.2.1
   refine ⟨hv.1, fun ax hax => (hv.2.1 ax hax).2, fun p hp => exprOf_of_getElem? (hv.2.2 p hp).2⟩
 
-end Sabrina.OWL2.FastCB
+end Sabrina.OWL2.HornCB

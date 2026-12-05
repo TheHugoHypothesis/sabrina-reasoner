@@ -1,15 +1,15 @@
-import Sabrina.Engines.Saturation.FastEL
+import Sabrina.Engines.Saturation.ParallelEL
 import Sabrina.Strategy.Pipeline
 
-/-! Unit and cross-check tests for `Sabrina.OWL2.FastEL` (parallel integer-interned
+/-! Unit and cross-check tests for `Sabrina.OWL2.ParallelEL` (parallel integer-interned
     single-global-canonical-model $\mathcal{EL}^{++}$ classifier). -/
 
-namespace SabrinaTests.FastELTests
+namespace SabrinaTests.ParallelELTests
 
 open Sabrina.OWL2
 open Sabrina.OWL2.EL
-open Sabrina.OWL2.FastEL
-open Sabrina.OWL2.FastClassification
+open Sabrina.OWL2.ParallelEL
+open Sabrina.OWL2.Classifiers
 
 private def iri (s : String) : IRI := s!"http://example.org/fastel#{s}"
 
@@ -34,7 +34,7 @@ private def richClasses : List IRI :=
   ["A", "B", "C", "D", "E", "F", "G", "H", "BadLeaf", "BadParent"].map iri
 
 #guard
-  match classifyFastELToHierarchy richELAxioms richClasses 4,
+  match classifyParallelELToHierarchy richELAxioms richClasses 4,
         classifyELSinglePass richELAxioms richClasses with
   | some hf, some hs =>
     hf.consistent == true && hs.consistent == true &&
@@ -57,7 +57,7 @@ private def inconsELAxioms : List ELAxiom := [
 ]
 
 #guard
-  match classifyFastEL inconsELAxioms [iri "X"] 4 with
+  match classifyParallelEL inconsELAxioms [iri "X"] 4 with
   | some ch => ch.consistent == false && ch.unsatisfiable.size == 1
   | none => false
 
@@ -73,7 +73,7 @@ private def equivELAxioms : List ELAxiom := [
 private def equivClasses : List IRI := ["Root", "P", "Q", "Child"].map iri
 
 #guard
-  match classifyFastELToHierarchy equivELAxioms equivClasses 2 with
+  match classifyParallelELToHierarchy equivELAxioms equivClasses 2 with
   | some h =>
     h.consistent == true &&
     h.unsatisfiable.isEmpty &&
@@ -101,7 +101,7 @@ private def genLargeEL (n : Nat) : List ELAxiom × List IRI := Id.run do
 
 #guard
   let (axs, cls) := genLargeEL 320
-  match classifyFastEL axs cls 1, classifyFastEL axs cls 8 with
+  match classifyParallelEL axs cls 1, classifyParallelEL axs cls 8 with
   | some h1, some h8 =>
     let cnt1 := h1.superClasses.foldl (fun a b => a + b.size) 0
     let cnt8 := h8.superClasses.foldl (fun a b => a + b.size) 0
@@ -110,11 +110,11 @@ private def genLargeEL (n : Nat) : List ELAxiom × List IRI := Id.run do
     h1.unsatisfiable.isEmpty && h8.unsatisfiable.isEmpty &&
     cnt1 == cnt8 &&
     -- C32 -> partOf C16 -> ... -> C0, so C32 ⊑ HasRootPart via CR3 + CR1 + CR4!
-    (match classifyFastELCore axs cls 8 with
+    (match classifyParallelELCore axs cls 8 with
      | some (t, cert, _) =>
        cert.decidesSub t (iri "C32") (iri "HasRootPart") == some true &&
        cert.decidesSub t (iri "C0") (iri "HasRootPart") == some false
      | none => false)
   | _, _ => false
 
-end SabrinaTests.FastELTests
+end SabrinaTests.ParallelELTests

@@ -1,7 +1,7 @@
 import Sabrina.Frontend.Preprocess.Normalize
 import Sabrina.Engines.Tableau.RankedBridge
 
-/-! M9 — Terminating Verified Search & Total Decision Procedures:
+/-! Terminating Verified Search & Total Decision Procedures:
     1. Well-founded budget-free tableau search (`TerminatingRuleSet`, `decideBranch`)
        with proved fairness, exhaustiveness, well-founded termination, and
        both-direction model/refutation completeness composed with source `Ontology`
@@ -192,7 +192,7 @@ theorem decideBranch_unsat_iff {p : Problem} {s0 : Branch} (rs : TerminatingRule
     rw [hd] at hspec
     exact ⟨fun _ hsat => coreRefutation_sound hspec (initial_sat hinit hsat), fun _ => ⟨d, rfl⟩⟩
 
-/-- End-to-end M9 decision-procedure equivalence for a normalized source OWL 2 DL
+/-- End-to-end decision-procedure equivalence for a normalized source OWL 2 DL
     `Ontology` `o`: `decideBranch` returns `.sat` iff `o` is satisfiable under
     OWL 2 Direct Semantics, and `.unsat` iff `o` is unsatisfiable. -/
 theorem decideBranch_ontology_iff {o : Ontology} {defs : DatatypeDefs}

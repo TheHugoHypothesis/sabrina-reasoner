@@ -1,11 +1,11 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Sabrina.Procedures.Classification.Hierarchy
-import Sabrina.Engines.Saturation.FastEL
+import Sabrina.Engines.Saturation.ParallelEL
 import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Engines.Saturation.Horn.Saturate
 
-/-! # H.4: Verified Horn-$\mathcal{SHIQ}$ Canonical Model & Zero-Tableau Classification
+/-! # Verified Horn-$\mathcal{SHIQ}$ Canonical Model & Zero-Tableau Classification
 
 Constructs a single finite canonical interpretation `CBCanonicalModel` from a
 saturated Horn-$\mathcal{SHIQ}$ derivation certificate and kernel-verifies that it
@@ -16,21 +16,21 @@ satisfies every axiom of the original OWL 2 ontology `o` in parallel
   `m.toInterpretation dm hne` satisfies every axiom in `o` (for arbitrary `dm`).
 - `checkCBCanonicalModel_counter_sub`: any node `x` where `m.hasCls a x = true`
   and `m.hasCls b x = false` refutes `Entails dm o [subClassOf (.named a) (.named b)]`.
-- `classifyFastCB`: when `o` is pure Horn-$\mathcal{SHIQ}$ and `m` passes both
+- `classifyHornCB`: when `o` is pure Horn-$\mathcal{SHIQ}$ and `m` passes both
   `checkCBCanonicalModel` and $O(|C| \cdot \text{deg})$ singleton-witness coverage,
   classifies `o` with **zero tableau calls**, proved sound & complete by
-  `classifyFastCB_sound_complete` and worker-count invariant by
-  `classifyFastCB_workers_eq`.
+  `classifyHornCB_sound_complete` and worker-count invariant by
+  `classifyHornCB_workers_eq`.
 
 Zero `sorry`, zero `admit`, strictly standard Lean 4 core axioms
 (`[propext, Classical.choice, Quot.sound]`). -/
 
-namespace Sabrina.OWL2.FastCB
+namespace Sabrina.OWL2.HornCB
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Classification
-open Sabrina.OWL2.FastEL
+open Sabrina.OWL2.ParallelEL
 
 /-! ### 1. `CBCanonicalModel` & Exact Interpretation Bridge -/
 
@@ -2631,7 +2631,7 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert)
             clsNodes := clsNodes, roleOutNodes := roleOutNodes, roleInNodes := roleInNodes },
           witnessNode)
 
-/-! ### 6. Zero-Tableau Complete Classifier for Pure Horn-$\mathcal{SHIQ}$ (`classifyFastCB`) -/
+/-! ### 6. Zero-Tableau Complete Classifier for Pure Horn-$\mathcal{SHIQ}$ (`classifyHornCB`) -/
 
 /-- Build `ClassHierarchy` from exact `knownSups` + `unsatSet` in $O(|C| \cdot \text{deg}^2)$. -/
 private def buildCBHierarchy (namedClasses : List IRI)
@@ -2687,7 +2687,7 @@ private def buildCBHierarchy (namedClasses : List IRI)
        and every class `b` true at `x_a` is already certified entailed from `a`.
     Returns `none` immediately on non-Horn ontologies or whenever any check does not close,
     falling back seamlessly to KP enhanced traversal. -/
-def classifyFastCB (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+def classifyHornCB (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
     (maxContexts : Nat := 16384) (maxCtxSize : Nat := 16) (maxLinks : Nat := 131072) :
     Option ClassHierarchy :=
   let norm := extractHornSHIQ o
@@ -2754,7 +2754,7 @@ def classifyFastCB (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat :=
           some (buildCBHierarchy namedClasses knownSups unsatSet)
         else none
 
-/-- Worker-count invariance for `checkAdjConsistent`, `checkCBCanonicalModel`, and `classifyFastCB`. -/
+/-- Worker-count invariance for `checkAdjConsistent`, `checkCBCanonicalModel`, and `classifyHornCB`. -/
 theorem checkAdjConsistent_workers_eq (m : CBCanonicalModel) (w : Nat) :
     checkAdjConsistent m w = checkAdjConsistent m 1 := by
   apply Bool.eq_iff_iff.mpr
@@ -2765,11 +2765,11 @@ theorem checkCBCanonicalModel_workers_eq (o : Ontology) (m : CBCanonicalModel) (
   apply Bool.eq_iff_iff.mpr
   simp only [checkCBCanonicalModel, Bool.and_eq_true, checkAdjConsistent_workers_eq, allRangePar_iff]
 
-theorem classifyFastCB_workers_eq (o : Ontology) (namedClasses : List IRI)
+theorem classifyHornCB_workers_eq (o : Ontology) (namedClasses : List IRI)
     (w maxContexts maxCtxSize maxLinks : Nat) :
-    classifyFastCB o namedClasses w maxContexts maxCtxSize maxLinks =
-      classifyFastCB o namedClasses 1 maxContexts maxCtxSize maxLinks := by
-  dsimp only [classifyFastCB]
+    classifyHornCB o namedClasses w maxContexts maxCtxSize maxLinks =
+      classifyHornCB o namedClasses 1 maxContexts maxCtxSize maxLinks := by
+  dsimp only [classifyHornCB]
   rw [checkCBSound_workers_eq, checkCBCanonicalModel_workers_eq]
   have hall : ∀ (n : Nat) (f : Nat → Bool), allRangePar n f w = allRangePar n f 1 := fun n f => by
     apply Bool.eq_iff_iff.mpr
@@ -2783,14 +2783,14 @@ theorem classifyFastCB_workers_eq (o : Ontology) (namedClasses : List IRI)
     every axiom of `o` must either be syntactically ⊥-local w.r.t. `fs` (hence holds
     vacuously on `restrictToSig m fs.toSig`) or have its entire signature inside `fs`
     and hold on `m` (`checkCBAxiom m ax = true`). -/
-def checkCBPartialModel (o : Ontology) (m : CBCanonicalModel) (fs : FastLocality.FastSig)
+def checkCBPartialModel (o : Ontology) (m : CBCanonicalModel) (fs : ModuleExtraction.ModuleSig)
     (numWorkers : Nat := 8) : Bool :=
   let axArr := o.toArray
   checkAdjConsistent m numWorkers &&
   allRangePar axArr.size (fun idx =>
     match axArr[idx]? with
     | some ax =>
-      FastLocality.isBotLocalAxiomFast fs ax ||
+      ModuleExtraction.isBotLocalAxiomFast fs ax ||
       (fs.coversSig (Profile.axiomSig ax) && checkCBAxiom m ax)
     | none => false) numWorkers
 
@@ -2799,7 +2799,7 @@ def checkCBPartialModel (o : Ontology) (m : CBCanonicalModel) (fs : FastLocality
     defines a valid OWL 2 Direct Semantics model of the ENTIRE ontology `o`
     for arbitrary `DatatypeMap`. -/
 theorem checkCBPartialModel_sound {dm : DatatypeMap} {o : Ontology} {m : CBCanonicalModel}
-    {fs : FastLocality.FastSig} {numWorkers : Nat}
+    {fs : ModuleExtraction.ModuleSig} {numWorkers : Nat}
     (hcheck : checkCBPartialModel o m fs numWorkers = true) :
     ∃ hne : 0 < m.numNodes,
       satisfies (Profile.restrictToSig (m.toInterpretation dm hne) fs.toSig) o := by
@@ -2819,9 +2819,9 @@ theorem checkCBPartialModel_sound {dm : DatatypeMap} {o : Ontology} {m : CBCanon
   rw [hget] at hchk
   simp only [Bool.or_eq_true, Bool.and_eq_true] at hchk
   rcases hchk with hloc | ⟨hcov, haxm⟩
-  · rw [FastLocality.isBotLocalAxiomFast_eq] at hloc
+  · rw [ModuleExtraction.isBotLocalAxiomFast_eq] at hloc
     exact Profile.isBotLocalAxiom_sound (m.toInterpretation dm hne) fs.toSig hloc
-  · have hsub := (FastLocality.FastSig.coversSig_iff fs (Profile.axiomSig o[idx])).mp hcov
+  · have hsub := (ModuleExtraction.ModuleSig.coversSig_iff fs (Profile.axiomSig o[idx])).mp hcov
     exact (Profile.restrictToSig_axiomHolds (m.toInterpretation dm hne) hsub).mpr
       (checkCBAxiom_sound hadj hne haxm)
 
@@ -2830,7 +2830,7 @@ theorem checkCBPartialModel_sound {dm : DatatypeMap} {o : Ontology} {m : CBCanon
     and `b` does not hold (either `b = nothing`, `b ∉ fs`, or `m.hasCls b x = false`)
     soundly refutes `o ⊨ a ⊑ b`. -/
 theorem checkCBPartialModel_counter_sub {dm : DatatypeMap} {o : Ontology} {m : CBCanonicalModel}
-    {fs : FastLocality.FastSig} {numWorkers : Nat}
+    {fs : ModuleExtraction.ModuleSig} {numWorkers : Nat}
     (hcheck : checkCBPartialModel o m fs numWorkers = true)
     {a b : IRI} {x : Nat} (hx : x < m.numNodes)
     (haSig : a = thing ∨ (a ≠ nothing ∧ fs.hasCls a = true))
@@ -2848,7 +2848,7 @@ theorem checkCBPartialModel_counter_sub {dm : DatatypeMap} {o : Ontology} {m : C
     · simp
     · by_cases hat : a = thing
       · simp [hat]
-      · rw [FastLocality.FastSig.hasCls_eq] at has
+      · rw [ModuleExtraction.ModuleSig.hasCls_eq] at has
         simp [hat, han, has]
         exact ha
   have hbHolds := hq _ (List.mem_singleton.mpr rfl) ⟨x, hx⟩ haHolds
@@ -2857,7 +2857,7 @@ theorem checkCBPartialModel_counter_sub {dm : DatatypeMap} {o : Ontology} {m : C
   simp only [hbt, ↓reduceIte] at hbRest hbHolds
   rcases hbRest with rfl | hbf | hbm
   · simp at hbHolds
-  · rw [FastLocality.FastSig.hasCls_eq] at hbf
+  · rw [ModuleExtraction.ModuleSig.hasCls_eq] at hbf
     by_cases hbn : b = nothing
     · simp [hbn] at hbHolds
     · simp [hbn, hbf] at hbHolds
@@ -2874,7 +2874,7 @@ theorem checkCBPartialModel_counter_sub {dm : DatatypeMap} {o : Ontology} {m : C
     any class `a` in `fs` (or `owl:Thing`) holding at `x < m.numNodes` in `m`
     is proved satisfiable in `o` (`o ⊭ a ⊑ owl:Nothing`). -/
 theorem checkCBPartialModel_witness_sat {dm : DatatypeMap} {o : Ontology} {m : CBCanonicalModel}
-    {fs : FastLocality.FastSig} {numWorkers : Nat}
+    {fs : ModuleExtraction.ModuleSig} {numWorkers : Nat}
     (hcheck : checkCBPartialModel o m fs numWorkers = true)
     {a : IRI} {x : Nat} (hx : x < m.numNodes)
     (haSig : a = thing ∨ (a ≠ nothing ∧ fs.hasCls a = true))
@@ -2883,7 +2883,7 @@ theorem checkCBPartialModel_witness_sat {dm : DatatypeMap} {o : Ontology} {m : C
   checkCBPartialModel_counter_sub hcheck hx haSig ha ⟨by simp [thing, nothing], Or.inl rfl⟩
 
 theorem checkCBPartialModel_workers_eq (o : Ontology) (m : CBCanonicalModel)
-    (fs : FastLocality.FastSig) (w : Nat) :
+    (fs : ModuleExtraction.ModuleSig) (w : Nat) :
     checkCBPartialModel o m fs w = checkCBPartialModel o m fs 1 := by
   apply Bool.eq_iff_iff.mpr
   simp only [checkCBPartialModel, Bool.and_eq_true, checkAdjConsistent_workers_eq, allRangePar_iff]
@@ -2928,7 +2928,7 @@ private inductive SigSym where
   | data (iri : IRI)
   deriving BEq, Hashable
 
-private def symDeg (idx : FastLocality.LocalityIndex) : SigSym → Nat
+private def symDeg (idx : ModuleExtraction.LocalityIndex) : SigSym → Nat
   | .cls c => (idx.clsIdx.getD c #[]).size
   | .obj r => (idx.objIdx.getD r #[]).size
   | .data p => (idx.dataIdx.getD p #[]).size
@@ -2945,7 +2945,7 @@ private def combinePlans (a b : Option (Nat × List SigSym)) : Option (Nat × Li
   | some (ca, sa), some (cb, sb) => some (ca + cb, sa ++ sb)
   | _, _ => none
 
-private def planBotObj (idx : FastLocality.LocalityIndex) (fs : FastLocality.FastSig)
+private def planBotObj (idx : ModuleExtraction.LocalityIndex) (fs : ModuleExtraction.ModuleSig)
     (r : ObjectProperty) : Option (Nat × List SigSym) :=
   let iri := Profile.objPropIRI r
   if iri == bottomObjectProperty then some (0, [])
@@ -2953,7 +2953,7 @@ private def planBotObj (idx : FastLocality.LocalityIndex) (fs : FastLocality.Fas
   else if !fs.hasObj iri then some (0, [])
   else some (symDeg idx (.obj iri) + 1, [.obj iri])
 
-private def planBotData (idx : FastLocality.LocalityIndex) (fs : FastLocality.FastSig)
+private def planBotData (idx : ModuleExtraction.LocalityIndex) (fs : ModuleExtraction.ModuleSig)
     (p : IRI) : Option (Nat × List SigSym) :=
   if p == bottomDataProperty then some (0, [])
   else if p == topDataProperty then none
@@ -2961,7 +2961,7 @@ private def planBotData (idx : FastLocality.LocalityIndex) (fs : FastLocality.Fa
   else some (symDeg idx (.data p) + 1, [.data p])
 
 mutual
-  private def planBotExpr (idx : FastLocality.LocalityIndex) (fs : FastLocality.FastSig) :
+  private def planBotExpr (idx : ModuleExtraction.LocalityIndex) (fs : ModuleExtraction.ModuleSig) :
       ClassExpr → Option (Nat × List SigSym)
     | .named c =>
       if c == nothing then some (0, [])
@@ -2986,7 +2986,7 @@ mutual
     | .dataMin n p _ | .dataExact n p _ => if n > 0 then planBotData idx fs p else none
     | .dataMax _ _ _ => none
 
-  private def planTopExpr (idx : FastLocality.LocalityIndex) (fs : FastLocality.FastSig) :
+  private def planTopExpr (idx : ModuleExtraction.LocalityIndex) (fs : ModuleExtraction.ModuleSig) :
       ClassExpr → Option (Nat × List SigSym)
     | .named c => if c == thing then some (0, []) else none
     | .complement c => planBotExpr idx fs c
@@ -3028,7 +3028,7 @@ private def planAtMostOne (plans : List (Option (Nat × List SigSym))) : Option 
         syms := s ++ syms
   return some (totalCost, syms)
 
-private def planBotLocalAxiom (idx : FastLocality.LocalityIndex) (fs : FastLocality.FastSig) :
+private def planBotLocalAxiom (idx : ModuleExtraction.LocalityIndex) (fs : ModuleExtraction.ModuleSig) :
     Axiom → Option (Nat × List SigSym)
   | .subClassOf a b => pickCheaper (planBotExpr idx fs a) (planTopExpr idx fs b)
   | .equivalentClasses cs =>
@@ -3082,8 +3082,8 @@ private def planBotLocalAxiom (idx : FastLocality.LocalityIndex) (fs : FastLocal
     every axiom failing `axOk` (and every axiom losing a symbol from `fs`) becomes
     syntactically ⊥-local w.r.t. `fs`. Untrusted heuristic — independently verified
     by `checkCBPartialModel`. -/
-def buildCBPartialSig (idx : FastLocality.LocalityIndex) (axOk : Array Bool) :
-    Option FastLocality.FastSig := Id.run do
+def buildCBPartialSig (idx : ModuleExtraction.LocalityIndex) (axOk : Array Bool) :
+    Option ModuleExtraction.ModuleSig := Id.run do
   let n := idx.axioms.size
   if axOk.size != n then return none
   let mut clsSet : Std.HashSet IRI := {}
@@ -3095,7 +3095,7 @@ def buildCBPartialSig (idx : FastLocality.LocalityIndex) (axOk : Array Bool) :
   let mut dataSet : Std.HashSet IRI := {}
   for (p, _) in idx.dataIdx do
     dataSet := dataSet.insert p
-  let mut fs : FastLocality.FastSig := ⟨clsSet, objSet, dataSet⟩
+  let mut fs : ModuleExtraction.ModuleSig := ⟨clsSet, objSet, dataSet⟩
   let mut dropped : Array Bool := Array.replicate n false
   let mut queue : Array Nat := #[]
   for i in [0:n] do
@@ -3107,7 +3107,7 @@ def buildCBPartialSig (idx : FastLocality.LocalityIndex) (axOk : Array Bool) :
     let i := queue[head]!
     head := head + 1
     let some ax := idx.axioms[i]? | continue
-    if FastLocality.isBotLocalAxiomFast fs ax then continue
+    if ModuleExtraction.isBotLocalAxiomFast fs ax then continue
     match planBotLocalAxiom idx fs ax with
     | none => return none
     | some (_, syms) =>
@@ -3130,14 +3130,14 @@ def buildCBPartialSig (idx : FastLocality.LocalityIndex) (axOk : Array Bool) :
           if j < n && !dropped[j]! then
             dropped := dropped.set! j true
             if let some axj := idx.axioms[j]? then
-              if !FastLocality.isBotLocalAxiomFast fs axj then
+              if !ModuleExtraction.isBotLocalAxiomFast fs axj then
                 queue := queue.push j
-      if !FastLocality.isBotLocalAxiomFast fs ax then
+      if !ModuleExtraction.isBotLocalAxiomFast fs ax then
         return none
   if fs.cls.isEmpty then return none
   return some fs
 
-private def hasUnsupportedAlwaysNonLocal (idx : FastLocality.LocalityIndex) : Bool :=
+private def hasUnsupportedAlwaysNonLocal (idx : ModuleExtraction.LocalityIndex) : Bool :=
   idx.alwaysNonLocal.any fun i =>
     match idx.axioms[i]? with
     | some (.classAssertion ..) | some (.objectAssertion ..) | some (.dataAssertion ..)
@@ -3213,19 +3213,19 @@ def axiomNoIndivData : Axiom → Bool
   | _ => false
 
 mutual
-  def isZeroOnRightFast (fs : FastLocality.FastSig) : ClassExpr → Bool
+  def isZeroOnRightFast (fs : ModuleExtraction.ModuleSig) : ClassExpr → Bool
     | .named c => c == nothing || (c != thing && !fs.hasCls c)
     | .complement c => isTopOnRightFast fs c
     | .intersection a b => isZeroOnRightFast fs a || isZeroOnRightFast fs b
     | .union a b => isZeroOnRightFast fs a && isZeroOnRightFast fs b
     | .oneOf _ => true
-    | .objectSome r c => FastLocality.isBotObjPropFast fs r || isZeroOnRightFast fs c
+    | .objectSome r c => ModuleExtraction.isBotObjPropFast fs r || isZeroOnRightFast fs c
     | .objectAll _ _ => false
     | .objectValue r _ => objPropNotTop r
-    | .objectSelf r => FastLocality.isBotObjPropFast fs r
-    | .objectMin n r c => decide (n > 0) && (FastLocality.isBotObjPropFast fs r || isZeroOnRightFast fs c)
+    | .objectSelf r => ModuleExtraction.isBotObjPropFast fs r
+    | .objectMin n r c => decide (n > 0) && (ModuleExtraction.isBotObjPropFast fs r || isZeroOnRightFast fs c)
     | .objectMax _ _ _ => false
-    | .objectExact n r c => decide (n > 0) && (FastLocality.isBotObjPropFast fs r || isZeroOnRightFast fs c)
+    | .objectExact n r c => decide (n > 0) && (ModuleExtraction.isBotObjPropFast fs r || isZeroOnRightFast fs c)
     | .dataSome p _ => p != topDataProperty
     | .dataAll _ _ => false
     | .dataValue p _ => p != topDataProperty
@@ -3233,36 +3233,36 @@ mutual
     | .dataMax _ _ _ => false
     | .dataExact n p _ => decide (n > 0) && (p != topDataProperty)
 
-  def isTopOnRightFast (fs : FastLocality.FastSig) : ClassExpr → Bool
+  def isTopOnRightFast (fs : ModuleExtraction.ModuleSig) : ClassExpr → Bool
     | .named c => c == thing
     | .complement c => isZeroOnRightFast fs c
     | .intersection a b => isTopOnRightFast fs a && isTopOnRightFast fs b
     | .union a b => isTopOnRightFast fs a || isTopOnRightFast fs b
     | .oneOf _ | .objectSome _ _ | .objectValue _ _ | .objectSelf _ | .objectExact _ _ _
     | .dataSome _ _ | .dataValue _ _ | .dataExact _ _ _ => false
-    | .objectAll r c => FastLocality.isBotObjPropFast fs r || isTopOnRightFast fs c
+    | .objectAll r c => ModuleExtraction.isBotObjPropFast fs r || isTopOnRightFast fs c
     | .objectMin n _ _ => n == 0
-    | .objectMax _ r c => FastLocality.isBotObjPropFast fs r || isZeroOnRightFast fs c
+    | .objectMax _ r c => ModuleExtraction.isBotObjPropFast fs r || isZeroOnRightFast fs c
     | .dataAll p _ => p != topDataProperty
     | .dataMin n _ _ => n == 0
     | .dataMax _ p _ => p != topDataProperty
 end
 
-def isRightLocalAxiomFast (fs : FastLocality.FastSig) : Axiom → Bool
+def isRightLocalAxiomFast (fs : ModuleExtraction.ModuleSig) : Axiom → Bool
   | .subClassOf a b => isZeroOnRightFast fs a || isTopOnRightFast fs b
   | .equivalentClasses cs => cs.all (isZeroOnRightFast fs) || cs.all (isTopOnRightFast fs)
   | .disjointClasses cs => Profile.atMostOne (fun c => !isZeroOnRightFast fs c) cs
   | .disjointUnion h cs => isZeroOnRightFast fs (.named h) && cs.all (isZeroOnRightFast fs)
-  | .subObjectProperty r _ => FastLocality.isBotObjPropFast fs r
-  | .subObjectPropertyChain rs _ => !rs.isEmpty && rs.any (FastLocality.isBotObjPropFast fs)
-  | .equivalentObjectProperties rs => rs.all (FastLocality.isBotObjPropFast fs)
-  | .disjointObjectProperties rs => Profile.atMostOne (fun r => !FastLocality.isBotObjPropFast fs r) rs
-  | .inverseObjectProperties r s => FastLocality.isBotObjPropFast fs r && FastLocality.isBotObjPropFast fs s
+  | .subObjectProperty r _ => ModuleExtraction.isBotObjPropFast fs r
+  | .subObjectPropertyChain rs _ => !rs.isEmpty && rs.any (ModuleExtraction.isBotObjPropFast fs)
+  | .equivalentObjectProperties rs => rs.all (ModuleExtraction.isBotObjPropFast fs)
+  | .disjointObjectProperties rs => Profile.atMostOne (fun r => !ModuleExtraction.isBotObjPropFast fs r) rs
+  | .inverseObjectProperties r s => ModuleExtraction.isBotObjPropFast fs r && ModuleExtraction.isBotObjPropFast fs s
   | .objectPropertyDomain r c | .objectPropertyRange r c =>
-    FastLocality.isBotObjPropFast fs r || isTopOnRightFast fs c
+    ModuleExtraction.isBotObjPropFast fs r || isTopOnRightFast fs c
   | .functionalObjectProperty r | .inverseFunctionalObjectProperty r
   | .irreflexiveObjectProperty r | .symmetricObjectProperty r
-  | .asymmetricObjectProperty r | .transitiveObjectProperty r => FastLocality.isBotObjPropFast fs r
+  | .asymmetricObjectProperty r | .transitiveObjectProperty r => ModuleExtraction.isBotObjPropFast fs r
   | .reflexiveObjectProperty _ => false
   | .subDataProperty _ _ | .equivalentDataProperties _ | .disjointDataProperties _
   | .dataPropertyDomain _ _ | .dataPropertyRange _ _ | .functionalDataProperty _
@@ -3274,7 +3274,7 @@ def isRightLocalAxiomFast (fs : FastLocality.FastSig) : Axiom → Bool
     every axiom of `o` must avoid `owl:topObjectProperty`/`owl:topDataProperty`, and
     must either hold trivially on the right component (`isRightLocalAxiomFast fs ax`),
     or be an individual/data-free TBox/RBox axiom covered by `fs` and verified on `m`. -/
-def checkCBDisjointPartialModel (o : Ontology) (m : CBCanonicalModel) (fs : FastLocality.FastSig)
+def checkCBDisjointPartialModel (o : Ontology) (m : CBCanonicalModel) (fs : ModuleExtraction.ModuleSig)
     (numWorkers : Nat := 8) : Bool :=
   let axArr := o.toArray
   checkAdjConsistent m numWorkers &&
@@ -3289,7 +3289,7 @@ def checkCBDisjointPartialModel (o : Ontology) (m : CBCanonicalModel) (fs : Fast
 /-- Disjoint union `base ⊕ restrictToSig(m, fs)` placing all named/anonymous individuals
     in the `Sum.inl` (`base`) component and zero cross-component edges for non-top roles. -/
 def disjointUnionInterp {dm : DatatypeMap} (base : Interpretation dm) (m : CBCanonicalModel)
-    (hne : 0 < m.numNodes) (fs : FastLocality.FastSig) : Interpretation dm where
+    (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig) : Interpretation dm where
   Object := Sum base.Object (Fin m.numNodes)
   objectNonempty := ⟨Sum.inr ⟨0, hne⟩⟩
   Data := base.Data
@@ -3351,7 +3351,7 @@ def disjointUnionInterp {dm : DatatypeMap} (base : Interpretation dm) (m : CBCan
   datatypeAgreement := base.datatypeAgreement
 
 private theorem disjointUnion_dataHolds {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig)
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig)
     (d : base.Data) (dr : DataRange) :
     dataHolds (disjointUnionInterp base m hne fs) d dr ↔ dataHolds base d dr := by
   induction dr with
@@ -3361,7 +3361,7 @@ private theorem disjointUnion_dataHolds {dm : DatatypeMap} (base : Interpretatio
   | union _ _ ha hb => exact or_congr ha hb
 
 private theorem disjointUnion_obj_inl {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig)
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig)
     {r : ObjectProperty} (hr : objPropNotTop r = true) (x : base.Object) :
     ∀ (z : Sum base.Object (Fin m.numNodes)),
       objectHolds (disjointUnionInterp base m hne fs) r (Sum.inl x) z ↔
@@ -3377,7 +3377,7 @@ private theorem disjointUnion_obj_inl {dm : DatatypeMap} (base : Interpretation 
     | inr y => simp [objectHolds, disjointUnionInterp, hnt]
 
 private theorem disjointUnion_obj_inr {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig)
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig)
     {r : ObjectProperty} (hr : objPropNotTop r = true) (x : Fin m.numNodes) :
     ∀ (z : Sum base.Object (Fin m.numNodes)),
       objectHolds (disjointUnionInterp base m hne fs) r (Sum.inr x) z ↔
@@ -3426,7 +3426,7 @@ private theorem atLeast_congr' {α : Type} {n : Nat} {P Q : α → Prop} (h : �
    fun ⟨xs, hl, hn, hp⟩ => ⟨xs, hl, hn, fun x hx => (h x).mpr (hp x hx)⟩⟩
 
 private theorem disjointUnion_classHolds_inl {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig) :
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig) :
     ∀ (c : ClassExpr), exprNoTopProp c = true →
       ∀ (x : base.Object),
         classHolds (disjointUnionInterp base m hne fs) (Sum.inl x) c ↔ classHolds base x c
@@ -3519,7 +3519,7 @@ private theorem disjointUnion_classHolds_inl {dm : DatatypeMap} (base : Interpre
       (not_congr (atLeast_congr' fun d => and_congr_right fun _ => disjointUnion_dataHolds base m hne fs d dr))
 
 private theorem disjointUnion_classHolds_inr {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig) :
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig) :
     ∀ (c : ClassExpr), exprNoTopProp c = true → exprNoIndivData c = true →
       ∀ (x : Fin m.numNodes),
         classHolds (disjointUnionInterp base m hne fs) (Sum.inr x) c ↔
@@ -3596,14 +3596,14 @@ private theorem disjointUnion_classHolds_inr {dm : DatatypeMap} (base : Interpre
   | .dataMax _ _ _, _, hi, _ | .dataExact _ _ _, _, hi, _ => by cases hi
 
 private theorem disjointUnion_botObj_inr {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig)
-    {r : ObjectProperty} (hb : FastLocality.isBotObjPropFast fs r = true)
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig)
+    {r : ObjectProperty} (hb : ModuleExtraction.isBotObjPropFast fs r = true)
     (x : Fin m.numNodes) (z : Sum base.Object (Fin m.numNodes)) :
     ¬ objectHolds (disjointUnionInterp base m hne fs) r (Sum.inr x) z := by
   have hb' : Profile.objPropIRI r = bottomObjectProperty ∨
       (Profile.objPropIRI r ≠ topObjectProperty ∧ fs.toSig.hasObj (Profile.objPropIRI r) = false) := by
-    simp only [FastLocality.isBotObjPropFast, Bool.or_eq_true, Bool.and_eq_true,
-      beq_iff_eq, bne_iff_ne, Bool.not_eq_true', FastLocality.FastSig.hasObj_eq] at hb
+    simp only [ModuleExtraction.isBotObjPropFast, Bool.or_eq_true, Bool.and_eq_true,
+      beq_iff_eq, bne_iff_ne, Bool.not_eq_true', ModuleExtraction.ModuleSig.hasObj_eq] at hb
     exact hb
   have hnt : objPropNotTop r = true := by
     simp only [objPropNotTop, bne_iff_ne]
@@ -3623,7 +3623,7 @@ private theorem disjointUnion_botObj_inr {dm : DatatypeMap} (base : Interpretati
       · simp [hnt', hbot, hnf] at hry
 
 private theorem isZeroTopOnRight_sound {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig) :
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig) :
     ∀ (c : ClassExpr), exprNoTopProp c = true →
       (∀ y : Fin m.numNodes, isZeroOnRightFast fs c = true →
         ¬ classHolds (disjointUnionInterp base m hne fs) (Sum.inr y) c) ∧
@@ -3637,7 +3637,7 @@ private theorem isZeroTopOnRight_sound {dm : DatatypeMap} (base : Interpretation
       simp only [classHolds, disjointUnionInterp, Profile.restrictToSig] at hc
       rcases hz with rfl | ⟨hnt, hnf⟩
       · simp [thing, nothing] at hc
-      · rw [FastLocality.FastSig.hasCls_eq] at hnf
+      · rw [ModuleExtraction.ModuleSig.hasCls_eq] at hnf
         by_cases hcn : cn = nothing
         · simp [hcn, thing, nothing] at hc
         · simp [hnt, hcn, hnf] at hc
@@ -3765,7 +3765,7 @@ private theorem isZeroTopOnRight_sound {dm : DatatypeMap} (base : Interpretation
     | cons d _ => exact hnt (hp d (List.mem_cons_self ..)).1
 
 private theorem disjointUnion_rolePath_inl {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig) :
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig) :
     ∀ (rs : List ObjectProperty), rs.all objPropNotTop = true →
       ∀ (x : base.Object) (z : Sum base.Object (Fin m.numNodes)),
         rolePath (disjointUnionInterp base m hne fs) rs (Sum.inl x) z ↔
@@ -3786,7 +3786,7 @@ private theorem disjointUnion_rolePath_inl {dm : DatatypeMap} (base : Interpreta
         (disjointUnion_rolePath_inl base m hne fs rs h.2 m0 (Sum.inl y)).mpr ⟨y, rfl, hy⟩⟩
 
 private theorem disjointUnion_rolePath_inr {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig) :
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig) :
     ∀ (rs : List ObjectProperty), rs.all objPropNotTop = true →
       ∀ (x : Fin m.numNodes) (z : Sum base.Object (Fin m.numNodes)),
         rolePath (disjointUnionInterp base m hne fs) rs (Sum.inr x) z ↔
@@ -3808,9 +3808,9 @@ private theorem disjointUnion_rolePath_inr {dm : DatatypeMap} (base : Interpreta
         (disjointUnion_rolePath_inr base m hne fs rs h.2 m0 (Sum.inr y)).mpr ⟨y, rfl, hy⟩⟩
 
 private theorem disjointUnion_rolePath_bot_inr {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig) :
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig) :
     ∀ (rs : List ObjectProperty), rs.all objPropNotTop = true →
-      rs.any (FastLocality.isBotObjPropFast fs) = true →
+      rs.any (ModuleExtraction.isBotObjPropFast fs) = true →
       ∀ (x : Fin m.numNodes) (z : Sum base.Object (Fin m.numNodes)),
         ¬ rolePath (disjointUnionInterp base m hne fs) rs (Sum.inr x) z
   | [], _, hany, _, _ => by simp at hany
@@ -3841,7 +3841,7 @@ private theorem disjointUnion_pairwise_atMostOne {α : Type} {P : α → Prop} {
       exact pairwise_of_all_not (fun y hy => hf y (h y hy))
 
 private theorem disjointUnion_axiom_rightLocal {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig)
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig)
     {ax : Axiom} (hnt : axiomNoTopProp ax = true) (hloc : isRightLocalAxiomFast fs ax = true)
     (hbase : axiomHolds base ax) :
     axiomHolds (disjointUnionInterp base m hne fs) ax := by
@@ -4206,7 +4206,7 @@ private theorem disjointUnion_axiom_rightLocal {dm : DatatypeMap} (base : Interp
   | negativeDataAssertion p a l => exact hbase
 
 private theorem disjointUnion_axiom_checked {dm : DatatypeMap} (base : Interpretation dm)
-    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : FastLocality.FastSig)
+    (m : CBCanonicalModel) (hne : 0 < m.numNodes) (fs : ModuleExtraction.ModuleSig)
     {ax : Axiom} (hnt : axiomNoTopProp ax = true) (hi : axiomNoIndivData ax = true)
     (hbase : axiomHolds base ax)
     (hright : axiomHolds (Profile.restrictToSig (m.toInterpretation dm hne) fs.toSig) ax) :
@@ -4473,7 +4473,7 @@ private theorem disjointUnion_axiom_checked {dm : DatatypeMap} (base : Interpret
     the disjoint union `base ⊕ restrictToSig(m, fs)` satisfies EVERY axiom of `o`
     (including ABox assertions, nominals, `HasKey`, and datatype axioms). -/
 theorem checkCBDisjointPartialModel_sound {dm : DatatypeMap} {o : Ontology}
-    {m : CBCanonicalModel} {fs : FastLocality.FastSig} {numWorkers : Nat}
+    {m : CBCanonicalModel} {fs : ModuleExtraction.ModuleSig} {numWorkers : Nat}
     (hcheck : checkCBDisjointPartialModel o m fs numWorkers = true)
     (base : Interpretation dm) (hbase : satisfies base o) :
     ∃ hne : 0 < m.numNodes, satisfies (disjointUnionInterp base m hne fs) o := by
@@ -4495,7 +4495,7 @@ theorem checkCBDisjointPartialModel_sound {dm : DatatypeMap} {o : Ontology}
   obtain ⟨hnt, hrest⟩ := hchk
   rcases hrest with hloc | ⟨⟨hi, hcov⟩, haxm⟩
   · exact disjointUnion_axiom_rightLocal base m hne fs hnt hloc (hbase o[idx] hax)
-  · have hsub := (FastLocality.FastSig.coversSig_iff fs (Profile.axiomSig o[idx])).mp hcov
+  · have hsub := (ModuleExtraction.ModuleSig.coversSig_iff fs (Profile.axiomSig o[idx])).mp hcov
     have hr := (Profile.restrictToSig_axiomHolds (m.toInterpretation dm hne) hsub).mpr
       (checkCBAxiom_sound hadj hne haxm)
     exact disjointUnion_axiom_checked base m hne fs hnt hi (hbase o[idx] hax) hr
@@ -4505,7 +4505,7 @@ theorem checkCBDisjointPartialModel_sound {dm : DatatypeMap} {o : Ontology}
     a witness node `x < m.numNodes` separating `a` (in `fs`) from `b` soundly refutes
     `o ⊨ a ⊑ b`. -/
 theorem checkCBDisjointPartialModel_counter_sub {dm : DatatypeMap} {o : Ontology}
-    {m : CBCanonicalModel} {fs : FastLocality.FastSig} {numWorkers : Nat}
+    {m : CBCanonicalModel} {fs : ModuleExtraction.ModuleSig} {numWorkers : Nat}
     (hcheck : checkCBDisjointPartialModel o m fs numWorkers = true)
     (hsat : Satisfiable dm o)
     {a b : IRI} {x : Nat} (hx : x < m.numNodes)
@@ -4525,7 +4525,7 @@ theorem checkCBDisjointPartialModel_counter_sub {dm : DatatypeMap} {o : Ontology
     · simp
     · by_cases hat : a = thing
       · simp [hat]
-      · rw [FastLocality.FastSig.hasCls_eq] at has
+      · rw [ModuleExtraction.ModuleSig.hasCls_eq] at has
         simp [hat, han, has]
         exact ha
   have hbHolds := hq _ (List.mem_singleton.mpr rfl) (Sum.inr ⟨x, hx⟩) haHolds
@@ -4534,7 +4534,7 @@ theorem checkCBDisjointPartialModel_counter_sub {dm : DatatypeMap} {o : Ontology
   simp only [hbt, ↓reduceIte] at hbRest hbHolds
   rcases hbRest with rfl | hbf | hbm
   · simp at hbHolds
-  · rw [FastLocality.FastSig.hasCls_eq] at hbf
+  · rw [ModuleExtraction.ModuleSig.hasCls_eq] at hbf
     by_cases hbn : b = nothing
     · simp [hbn] at hbHolds
     · simp [hbn, hbf] at hbHolds
@@ -4549,7 +4549,7 @@ theorem checkCBDisjointPartialModel_counter_sub {dm : DatatypeMap} {o : Ontology
 
 /-- Satisfiability witness theorem for disjoint-union TBox+ABox CB partial models. -/
 theorem checkCBDisjointPartialModel_witness_sat {dm : DatatypeMap} {o : Ontology}
-    {m : CBCanonicalModel} {fs : FastLocality.FastSig} {numWorkers : Nat}
+    {m : CBCanonicalModel} {fs : ModuleExtraction.ModuleSig} {numWorkers : Nat}
     (hcheck : checkCBDisjointPartialModel o m fs numWorkers = true)
     (hsat : Satisfiable dm o)
     {a : IRI} {x : Nat} (hx : x < m.numNodes)
@@ -4559,13 +4559,13 @@ theorem checkCBDisjointPartialModel_witness_sat {dm : DatatypeMap} {o : Ontology
   checkCBDisjointPartialModel_counter_sub hcheck hsat hx haSig ha ⟨by simp [thing, nothing], Or.inl rfl⟩
 
 theorem checkCBDisjointPartialModel_workers_eq (o : Ontology) (m : CBCanonicalModel)
-    (fs : FastLocality.FastSig) (w : Nat) :
+    (fs : ModuleExtraction.ModuleSig) (w : Nat) :
     checkCBDisjointPartialModel o m fs w = checkCBDisjointPartialModel o m fs 1 := by
   apply Bool.eq_iff_iff.mpr
   simp only [checkCBDisjointPartialModel, Bool.and_eq_true, checkAdjConsistent_workers_eq, allRangePar_iff]
 
 mutual
-  private def planRightZeroExpr (idx : FastLocality.LocalityIndex) (fs : FastLocality.FastSig) :
+  private def planRightZeroExpr (idx : ModuleExtraction.LocalityIndex) (fs : ModuleExtraction.ModuleSig) :
       ClassExpr → Option (Nat × List SigSym)
     | .named c =>
       if c == nothing then some (0, [])
@@ -4591,7 +4591,7 @@ mutual
       if n > 0 && p != topDataProperty then some (0, []) else none
     | .dataMax _ _ _ => none
 
-  private def planRightTopExpr (idx : FastLocality.LocalityIndex) (fs : FastLocality.FastSig) :
+  private def planRightTopExpr (idx : ModuleExtraction.LocalityIndex) (fs : ModuleExtraction.ModuleSig) :
       ClassExpr → Option (Nat × List SigSym)
     | .named c => if c == thing then some (0, []) else none
     | .complement c => planRightZeroExpr idx fs c
@@ -4606,7 +4606,7 @@ mutual
     | .dataMin n _ _ => if n == 0 then some (0, []) else none
 end
 
-private def planRightLocalAxiom (idx : FastLocality.LocalityIndex) (fs : FastLocality.FastSig) :
+private def planRightLocalAxiom (idx : ModuleExtraction.LocalityIndex) (fs : ModuleExtraction.ModuleSig) :
     Axiom → Option (Nat × List SigSym)
   | .subClassOf a b => pickCheaper (planRightZeroExpr idx fs a) (planRightTopExpr idx fs b)
   | .equivalentClasses cs =>
@@ -4637,8 +4637,8 @@ private def planRightLocalAxiom (idx : FastLocality.LocalityIndex) (fs : FastLoc
 /-- Compute a maximal clean sub-signature `fs` for `checkCBDisjointPartialModel` in $O(|O|)$ time:
     ABox assertions, `HasKey`, datatype axioms, and `ObjectOneOf`/`ObjectHasValue` on the right
     component incur zero symbol drops! Independently verified by `checkCBDisjointPartialModel`. -/
-def buildCBDisjointPartialSig (idx : FastLocality.LocalityIndex) (axOk : Array Bool) :
-    Option FastLocality.FastSig := Id.run do
+def buildCBDisjointPartialSig (idx : ModuleExtraction.LocalityIndex) (axOk : Array Bool) :
+    Option ModuleExtraction.ModuleSig := Id.run do
   let n := idx.axioms.size
   if axOk.size != n then return none
   let mut clsSet : Std.HashSet IRI := {}
@@ -4650,7 +4650,7 @@ def buildCBDisjointPartialSig (idx : FastLocality.LocalityIndex) (axOk : Array B
   let mut dataSet : Std.HashSet IRI := {}
   for (p, _) in idx.dataIdx do
     dataSet := dataSet.insert p
-  let mut fs : FastLocality.FastSig := ⟨clsSet, objSet, dataSet⟩
+  let mut fs : ModuleExtraction.ModuleSig := ⟨clsSet, objSet, dataSet⟩
   let mut dropped : Array Bool := Array.replicate n false
   let mut queue : Array Nat := #[]
   for i in [0:n] do
@@ -5343,7 +5343,7 @@ def repairCBCanonicalModel (o : Ontology)
        (verified by `checkCBDisjointPartialModel`, keeping ABox assertions, `ObjectOneOf`,
        `ObjectHasValue`, `HasKey`, and datatype axioms intact at zero cost!).
     3. Otherwise, falls back to standalone ⊥-locality `checkCBPartialModel`. -/
-def harvestVerifiedCBModel (o : Ontology) (idx : FastLocality.LocalityIndex)
+def harvestVerifiedCBModel (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     (namedClasses : List IRI) (namedClassSet : Std.HashSet IRI)
     (m : CBCanonicalModel) (witnessNode : Std.HashMap IRI Nat) (numWorkers : Nat) :
     List (IRI × List IRI) :=
@@ -5374,7 +5374,7 @@ def harvestVerifiedCBModel (o : Ontology) (idx : FastLocality.LocalityIndex)
           return out.toList
       else []
     else
-      let extractForSig (fs : FastLocality.FastSig) : List (IRI × List IRI) := Id.run do
+      let extractForSig (fs : ModuleExtraction.ModuleSig) : List (IRI × List IRI) := Id.run do
         let mut out : Array (IRI × List IRI) := #[]
         for c in namedClasses do
           if c == thing then
@@ -5402,7 +5402,7 @@ def harvestVerifiedCBModel (o : Ontology) (idx : FastLocality.LocalityIndex)
           if checkCBPartialModel o m fs numWorkers then extractForSig fs else []
         | none => []
 
-private theorem harvestVerifiedCBModel_workers_eq (o : Ontology) (idx : FastLocality.LocalityIndex)
+private theorem harvestVerifiedCBModel_workers_eq (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     (namedClasses : List IRI) (namedClassSet : Std.HashSet IRI)
     (m : CBCanonicalModel) (witnessNode : Std.HashMap IRI Nat) (w : Nat) :
     harvestVerifiedCBModel o idx namedClasses namedClassSet m witnessNode w =
@@ -5412,24 +5412,24 @@ private theorem harvestVerifiedCBModel_workers_eq (o : Ontology) (idx : FastLoca
     checkCBPartialModel_workers_eq]
 
 /-- Run Horn-$\mathcal{SHIQ}$ saturation, returning both:
-    1. the kernel-verified positive subsumptions & unsatisfiable classes (`FastCBResult`), and
+    1. the kernel-verified positive subsumptions & unsatisfiable classes (`HornCBResult`), and
     2. kernel-verified countermodel summaries `List (IRI × List IRI)` verified against the
        ORIGINAL ontology `o` via `checkCBCanonicalModel` / `checkCBDisjointPartialModel` /
        `checkCBPartialModel`.
     On nearly-Horn ontologies with positive disjunctions (`owl:unionOf`), also builds two
     Horn-strengthened countermodels (picking left vs. right disjuncts) in parallel and
     verifies them directly against the original unmodified ontology `o`. -/
-def runFastCBWithPartialModel (o : Ontology) (idx : FastLocality.LocalityIndex)
+def runHornCBWithPartialModel (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     (namedClasses : List IRI) (namedClassSet : Std.HashSet IRI) (numWorkers : Nat := 8)
     (maxContexts : Nat := 4096) (maxCtxSize : Nat := 10) (maxLinks : Nat := 32768) :
-    FastCBResult × List (IRI × List IRI) :=
+    HornCBResult × List (IRI × List IRI) :=
   let norm := extractHornSHIQ o
   let canPartial := o.all axiomNoTopProp || !hasUnsupportedAlwaysNonLocal idx
   let effMaxContexts := max maxContexts (norm.table.classes.size * 2)
   let effMaxLinks := max maxLinks (norm.table.classes.size * 16)
   let cert := saturateHornSHI norm effMaxContexts maxCtxSize effMaxLinks
   if checkCBSound norm cert numWorkers then
-    let res : FastCBResult := {
+    let res : HornCBResult := {
       subs := extractNamedSubs norm cert
       unsats := extractNamedUnsats norm cert
       isPureHornSHIQ := norm.isPureHornSHIQ
@@ -5486,12 +5486,12 @@ def runFastCBWithPartialModel (o : Ontology) (idx : FastLocality.LocalityIndex)
   else
     ({ subs := [], unsats := [], isPureHornSHIQ := false, verified := false }, [])
 
-theorem runFastCBWithPartialModel_workers_eq (o : Ontology) (idx : FastLocality.LocalityIndex)
+theorem runHornCBWithPartialModel_workers_eq (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     (namedClasses : List IRI) (namedClassSet : Std.HashSet IRI)
     (w maxContexts maxCtxSize maxLinks : Nat) :
-    runFastCBWithPartialModel o idx namedClasses namedClassSet w maxContexts maxCtxSize maxLinks =
-      runFastCBWithPartialModel o idx namedClasses namedClassSet 1 maxContexts maxCtxSize maxLinks := by
-  simp only [runFastCBWithPartialModel, runPar2_eq, checkCBSound_workers_eq,
+    runHornCBWithPartialModel o idx namedClasses namedClassSet w maxContexts maxCtxSize maxLinks =
+      runHornCBWithPartialModel o idx namedClasses namedClassSet 1 maxContexts maxCtxSize maxLinks := by
+  simp only [runHornCBWithPartialModel, runPar2_eq, checkCBSound_workers_eq,
     harvestVerifiedCBModel_workers_eq]
 
-end Sabrina.OWL2.FastCB
+end Sabrina.OWL2.HornCB

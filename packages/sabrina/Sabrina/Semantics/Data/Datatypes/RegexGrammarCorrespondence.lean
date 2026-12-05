@@ -1,7 +1,7 @@
 import Sabrina.Semantics.Data.Datatypes.PatternAutomata
 
 /-! Independent W3C XSD 1.1 Part 2 Appendix G Regular Expression BNF Grammar,
-    Denotational Semantics, and Correspondence Proofs (Milestone C.2.3).
+    Denotational Semantics, and Correspondence Proofs.
 
 Defines an independent inductive AST mirroring W3C XSD 1.1 Appendix G:
 - `GrammarRegExp` (`branch` alternation)

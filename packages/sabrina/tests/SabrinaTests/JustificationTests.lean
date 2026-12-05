@@ -3,7 +3,7 @@ import Sabrina.Services.Explain.Justification
 /-! Regression tests for `Sabrina.OWL2.Justification`:
     - Single & multiple (diamond) minimal justifications for entailment
     - Single & multiple minimal justifications for inconsistency
-    - Stripping noisy irrelevant axioms via `FastLocality` + QuickXplain
+    - Stripping noisy irrelevant axioms via `ModuleExtraction` + QuickXplain
     - Non-entailed queries / satisfiable ontologies cleanly return empty justification lists
     - Verifies strict minimality (removing any single axiom breaks entailment/inconsistency). -/
 

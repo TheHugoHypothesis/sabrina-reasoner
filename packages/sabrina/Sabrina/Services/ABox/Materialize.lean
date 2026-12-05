@@ -595,8 +595,8 @@ private def computeToldObjEdges (p : SROIQD.Problem) (inds : List IRI) :
 /-- Every recorded row lists the superproperties still possible at one edge of a
     previously unpopulated role. The edge comes from a checked model of `p` (or a
     checked TBox module component passing `checkNomRightOnComponent`). -/
-private def roleWitnessSuperproperties (o : Ontology) (idx : FastLocality.LocalityIndex)
-    (tctx? : Option FastClassification.TBoxFastCtx)
+private def roleWitnessSuperproperties (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx)
     (p : SROIQD.Problem) (baseModel : SROIQD.SROIQDModel)
     (base : SROIQD.ModelIndex baseModel) (props : List IRI) (numWorkers : Nat) :
     Std.HashMap IRI (Std.HashSet IRI) :=
@@ -613,21 +613,21 @@ private def roleWitnessSuperproperties (o : Ontology) (idx : FastLocality.Locali
   -- Phase 1: fast batched witness seeding (16 roles per model)
   let phase1 : Std.HashMap IRI (Std.HashSet IRI) :=
     if p.classAssertions.length ≥ 64 then
-      let core := FastClassification.counterWithoutIndividuals p
-      let comps := (FastClassification.mapIndependent numWorkers (fun i =>
+      let core := Classifiers.counterWithoutIndividuals p
+      let comps := (Classifiers.mapIndependent numWorkers (fun i =>
         let roles := (missing.extract (i * batchSize) ((i + 1) * batchSize)).toList
         let seeds := roles.map fun r => SROIQD.Concept.some (r, false) .top
         (SROIQD.proposeSeededCanonicalModel core seeds).map Subtype.val) batches).filterMap id
-      let verified := FastClassification.checkComponentBatches p baseModel comps numWorkers
+      let verified := Classifiers.checkComponentBatches p baseModel comps numWorkers
       let missingList := missing.toList
-      let rows := FastClassification.mapIndependent numWorkers (fun m =>
+      let rows := Classifiers.mapIndependent numWorkers (fun m =>
         harvestFromModel m missingList) verified
       rows.foldl (fun acc batch => batch.foldl (fun acc (r, supers) =>
         match acc[r]? with
         | some prev => acc.insert r (prev.filter fun s => supers.contains s)
         | none => acc.insert r supers) acc) {}
     else
-      let rows := FastClassification.mapIndependent numWorkers (fun i =>
+      let rows := Classifiers.mapIndependent numWorkers (fun i =>
         let roles := (missing.extract (i * batchSize) ((i + 1) * batchSize)).toList
         let seeds := roles.map fun r => SROIQD.Concept.some (r, false) .top
         match SROIQD.proposeSeededCanonicalModel p seeds with
@@ -652,7 +652,7 @@ private def roleWitnessSuperproperties (o : Ontology) (idx : FastLocality.Locali
         | some (.model comp) =>
           let ok := pCnt.checkSimple && SROIQD.checkModel pCnt comp &&
             match nomChecks? with
-            | some checks => FastClassification.checkNomRightOnComponent checks comp
+            | some checks => Classifiers.checkNomRightOnComponent checks comp
             | none => true
           if !ok then none
           else
@@ -665,14 +665,14 @@ private def roleWitnessSuperproperties (o : Ontology) (idx : FastLocality.Locali
             return (r, supers)
         | _ => none
       let viaTBox := tctx?.bind fun tctx =>
-        let (modT, sigT) := FastLocality.extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt (Profile.axiomSig ax)
+        let (modT, sigT) := ModuleExtraction.extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt (Profile.axiomSig ax)
         tryMod modT (some sigT.obj) (some tctx.nomChecks)
       match viaTBox with
       | some res => some res
       | none =>
-        let (modFull, sigFull) := FastLocality.extractBotModuleWithIndex idx o (Profile.axiomSig ax)
+        let (modFull, sigFull) := ModuleExtraction.extractBotModuleWithIndex idx o (Profile.axiomSig ax)
         tryMod modFull (some sigFull.obj) none
-    let extraRows := (FastClassification.mapIndependent numWorkers singleRoleWitness stillMissing).filterMap id
+    let extraRows := (Classifiers.mapIndependent numWorkers singleRoleWitness stillMissing).filterMap id
     extraRows.foldl (fun acc (r, supers) => acc.insert r supers) phase1
 
 /-- Check extra entailments using sound & complete model-based pre-filtering
@@ -683,11 +683,11 @@ private def materializeExtraRuntime (o : Ontology) (decls : List EntityDecl) (pr
     (hier : ClassHierarchy) (opts : MaterializeOptions)
     (verifiedModel? : Option (SROIQD.SROIQDModel × SROIQD.Problem) := none)
     (numWorkers : Nat := 8) : Option (List Axiom) := do
-  let idx := FastLocality.LocalityIndex.build o
-  let tctx? : Option FastClassification.TBoxFastCtx :=
-    verifiedModel?.bind fun (_, p) => FastClassification.buildTBoxFastCtx o p
-  let egoIdx? : Option FastClassification.ABoxEgoIndex :=
-    if inds.length ≥ 32 then some (FastClassification.ABoxEgoIndex.build o) else none
+  let idx := ModuleExtraction.LocalityIndex.build o
+  let tctx? : Option Classifiers.TBoxFastCtx :=
+    verifiedModel?.bind fun (_, p) => Classifiers.buildTBoxFastCtx o p
+  let egoIdx? : Option Classifiers.ABoxEgoIndex :=
+    if inds.length ≥ 32 then some (Classifiers.ABoxEgoIndex.build o) else none
   let axSeedInds : Axiom → List IRI
     | .objectAssertion _ (.named a) (.named b) => [a, b]
     | .dataAssertion _ (.named a) _ => [a]
@@ -696,26 +696,26 @@ private def materializeExtraRuntime (o : Ontology) (decls : List EntityDecl) (pr
   let checkAx (ax : Axiom) : Option (Option Axiom) := do
     match ax, tctx? with
     | .subObjectProperty (.named r) (.named s), some tctx =>
-      if let some entailed := FastClassification.tryDecideSubObjPropViaTBox tctx r s then
+      if let some entailed := Classifiers.tryDecideSubObjPropViaTBox tctx r s then
         return if entailed then some ax else none
     | _, _ => pure ()
     let seed := Profile.axiomSig ax
     let provedLocal := match egoIdx?, axSeedInds ax with
       | some eidx, sInds@(_ :: _) =>
-        let egoMod := (FastLocality.extractBotModuleFast (eidx.egoOntology sInds) seed).1
+        let egoMod := (ModuleExtraction.extractBotModuleFast (eidx.egoOntology sInds) seed).1
         decidesAxiomEntails fastConsistencyCheck egoMod ax == some true
       | _, _ => false
     if provedLocal then return some ax
     else
-      let axioms := (FastLocality.extractBotModuleWithIndex idx o seed).1
+      let axioms := (ModuleExtraction.extractBotModuleWithIndex idx o seed).1
       let entailed ← decidesAxiomEntails fastConsistencyCheck axioms ax
       return if entailed then some ax else none
   let checkBatch (cands : List Axiom) : Option (List Axiom) := do
-    let results ← (FastClassification.mapIndependent numWorkers checkAx cands).mapM id
+    let results ← (Classifiers.mapIndependent numWorkers checkAx cands).mapM id
     return results.filterMap id
   let midx? : Option (Sigma fun m => SROIQD.Problem × SROIQD.ModelIndex m) :=
     verifiedModel?.map fun (m, p) => ⟨m, p, SROIQD.ModelIndex.build m⟩
-  let posClosure? : Option FastClassification.PositiveABoxClosure :=
+  let posClosure? : Option Classifiers.PositiveABoxClosure :=
     if opts.includeObjectPropertyAssertions || opts.includeDataPropertyAssertions then
       match midx? with
       | some ⟨_, p, _⟩ =>
@@ -724,7 +724,7 @@ private def materializeExtraRuntime (o : Ontology) (decls : List EntityDecl) (pr
           for (a, b) in hier.subsumptions do
             m := m.insert a (b :: m.getD a [])
           return m
-        some (FastClassification.computePositiveABoxClosure p superMap inds)
+        some (Classifiers.computePositiveABoxClosure p superMap inds)
       | none => none
     else none
   let mut inferred : Array Axiom := #[]
@@ -867,10 +867,10 @@ private def materializeExtraRuntime (o : Ontology) (decls : List EntityDecl) (pr
 def materializeOntologyRuntime (o : Ontology) (decls : List EntityDecl := [])
     (opts : MaterializeOptions := {}) (numWorkers : Nat := 8)
     (auxiliaryClass? : Option IRI := none) (strategy : Strategy := {}) : Option MaterializeResult := do
-  let verifiedModel? := FastClassification.proposeVerifiedModel o
+  let verifiedModel? := Classifiers.proposeVerifiedModel o
   let m0? := verifiedModel?.map Prod.fst
   let p0? := verifiedModel?.map Prod.snd
-  let hier ← FastClassification.classifyOntologyFastWithModelRuntime o decls numWorkers m0? auxiliaryClass?
+  let hier ← Classifiers.classifyOntologyFastWithModelRuntime o decls numWorkers m0? auxiliaryClass?
     (strategy := strategy)
   if !hier.consistent then
     return {
@@ -879,7 +879,7 @@ def materializeOntologyRuntime (o : Ontology) (decls : List EntityDecl := [])
       inferredAxioms := []
       materializedOntology := if opts.includeAsserted then o else []
     }
-  let real ← FastClassification.realizeFromHierarchyWithModelRuntime o decls hier numWorkers m0? auxiliaryClass? p0?
+  let real ← Classifiers.realizeFromHierarchyWithModelRuntime o decls hier numWorkers m0? auxiliaryClass? p0?
   let extraInferred ←
     if opts.includeSubObjectProperties || opts.includeObjectPropertyAssertions ||
         opts.includeSameIndividuals || opts.includeDataPropertyAssertions then do

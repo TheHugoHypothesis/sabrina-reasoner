@@ -2,11 +2,11 @@ import Std.Data.HashSet
 import Std.Data.HashMap
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Engines.Saturation.EL
-import Sabrina.Engines.Saturation.FastEL
+import Sabrina.Engines.Saturation.ParallelEL
 
 /-! Single-pass EL classification and its direct OWL 2 normalization bridge. -/
 
-namespace Sabrina.OWL2.FastClassification
+namespace Sabrina.OWL2.Classifiers
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
@@ -342,7 +342,7 @@ private theorem certifyELClasses_sound {dm : DatatypeMap} {axs : List ELAxiom}
         · simp only [List.mem_append, List.mem_map, Prod.mk.injEq, ihs, List.mem_cons]
           constructor
           · rintro (⟨b, hb, rfl, rfl⟩ | ⟨hx, hy, he⟩)
-            · exact ⟨Or.inl rfl, hb, FastClassification.entails_sub_of_unsat hEntBot⟩
+            · exact ⟨Or.inl rfl, hb, Classifiers.entails_sub_of_unsat hEntBot⟩
             · exact ⟨Or.inr hx, hy, he⟩
           · rintro ⟨rfl | hx, hy, he⟩
             · exact Or.inl ⟨y, hy, rfl, rfl⟩
@@ -406,7 +406,7 @@ def classifyELSinglePass (axs : List ELAxiom) (namedClasses : List IRI) :
     if checkELModel axs m0 then
       (certifyELClasses axs sat namedClasses namedClasses).map fun (unsat, subs) =>
         let satClasses := namedClasses.filter (!unsat.contains ·)
-        let subSet := FastClassification.setOfPairs subs
+        let subSet := Classifiers.setOfPairs subs
         {
           consistent := true
           classes := namedClasses
@@ -628,11 +628,11 @@ theorem directELNormalize_models_iff {dm : DatatypeMap} (i : Interpretation dm)
   exists_congr fun assign => directELNormalize_satisfies_iff (i.withAnonymous assign) h
 
 /-- Certified parallel polynomial $\mathcal{EL}^{++}$ classifier directly on OWL 2 `Ontology`.
-    Dispatches to the parallel integer-interned single-model engine (`FastEL.classifyFastELToHierarchy`)
+    Dispatches to the parallel integer-interned single-model engine (`ParallelEL.classifyParallelELToHierarchy`)
     and falls back to `classifyELSinglePass` only if built-in top/bottom object properties appear. -/
 def classifyDirectEL (o : Ontology) (namedClasses : List IRI) : Option ClassHierarchy :=
   (directELNormalize o).bind fun axs =>
-    match FastEL.classifyFastELToHierarchy axs namedClasses with
+    match ParallelEL.classifyParallelELToHierarchy axs namedClasses with
     | some h => some h
     | none => classifyELSinglePass axs namedClasses
 
@@ -658,10 +658,10 @@ theorem classifyDirectEL_sound_complete {dm : DatatypeMap}
         (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ Entails dm (elOntology axs) [.subClassOf (.named c) (.named nothing)]) ∧
         (∀ a b, (a, b) ∈ h.subsumptions ↔
           a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails dm (elOntology axs) [.subClassOf (.named a) (.named b)])) := by
-    cases hfast : FastEL.classifyFastELToHierarchy axs namedClasses with
+    cases hfast : ParallelEL.classifyParallelELToHierarchy axs namedClasses with
     | some h0 =>
       rw [hfast] at hel; simp only [Option.some.injEq] at hel; subst hel
-      exact FastEL.classifyFastELToHierarchy_sound_complete (dm := dm) hfast
+      exact ParallelEL.classifyParallelELToHierarchy_sound_complete (dm := dm) hfast
     | none =>
       rw [hfast] at hel
       exact classifyELSinglePass_sound_complete (dm := dm) hel
@@ -670,4 +670,4 @@ theorem classifyDirectEL_sound_complete {dm : DatatypeMap}
   obtain ⟨hs, hu, hsub⟩ := h2 ht
   refine ⟨hsatEq.mpr hs, fun c => by rw [hu c, hentEq], fun a b => by rw [hsub a b, hentEq]⟩
 
-end Sabrina.OWL2.FastClassification
+end Sabrina.OWL2.Classifiers

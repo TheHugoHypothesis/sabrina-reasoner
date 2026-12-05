@@ -46,7 +46,7 @@ def gen_clinical_ofn(n_axioms: int, add_sroiqd: bool = False) -> tuple[str, int]
 
 
 def bench_cold_query() -> None:
-    print("=== [1] Cold End-to-End sabrina-query (OFN Parse + FastLocality + EL++ Proof) ===")
+    print("=== [1] Cold End-to-End sabrina-query (OFN Parse + ModuleExtraction + EL++ Proof) ===")
     for n in (10_000, 100_000, 350_000):
         ofn, cnt = gen_clinical_ofn(n, add_sroiqd=False)
         query = "SubClassOf(:C_42_12 :C_42_0)"

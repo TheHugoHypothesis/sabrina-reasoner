@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""ORE 2015 sample benchmark: SABRINA V5 (`--classify`, 16 workers) vs Konclude 0.7.0 (`-w 16`).
+"""ORE 2015 sample benchmark: SABRINA Coupled (`--classify`, 16 workers) vs Konclude 0.7.0 (`-w 16`).
 
 Usage (from the repo root, after `lake build sabrina-query`):
 
-    python3 benchmarks/sabrina-vs-reasoners/run_ore_v5_bench.py OUT.json [N=60] [TIMEOUT=60]
+    python3 benchmarks/sabrina-vs-reasoners/run_ore_bench.py OUT.json [N=60] [TIMEOUT=60]
 
 Takes a deterministic, evenly spaced sample of N ontologies of at most 3 MB from the ORE 2015
 corpus, runs both reasoners sequentially with a per-run timeout, and writes one JSON row per

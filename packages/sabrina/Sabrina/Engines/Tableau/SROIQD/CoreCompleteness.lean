@@ -1,6 +1,6 @@
 import Sabrina.Engines.Tableau.SROIQD.Search
 
-/-! M4 — Recursive Boolean/quantified core (`ALCHI`) with budget-independent
+/-! Recursive Boolean/quantified core (`ALCHI`) with budget-independent
     tableau saturation, canonical model construction from open saturated
     branches, and refutation completeness. -/
 
@@ -188,7 +188,7 @@ theorem core_saturated_holds {p : Problem} {s : Branch}
   | dataSome _ _ | dataAll _ _ | dataValue _ _ _ | dataMin _ _ _ | dataMax _ _ _ =>
     simp [Concept.isCore] at hcore
 
-/-- Model construction theorem for M4: every open (`CoreClashFree`),
+/-- Model construction theorem for the `ALCHI` core: every open (`CoreClashFree`),
     saturated (`CoreSaturated`) tableau branch for a core problem `p` yields a
     genuine OWL 2 Direct Semantics model of `p`. -/
 theorem core_saturated_sat {p : Problem} {s : Branch}
@@ -310,7 +310,7 @@ theorem coreDerivation_unsat_iff_refutation {p : Problem} {s0 : Branch}
   ⟨coreDerivation_refutation_complete hp hd,
    fun href hsat => coreRefutation_sound href (initial_sat hinit hsat)⟩
 
-/-! ### 5. M5 / M6 / M7 / M8 — Full `SROIQ(D)` Saturation, Model Construction & Refutation Completeness -/
+/-! ### 5. Full `SROIQ(D)` Saturation, Model Construction & Refutation Completeness -/
 
 def isCoreDataPropIRI (r : IRI) : Bool := r != topDataProperty && r != bottomDataProperty
 
@@ -722,7 +722,7 @@ theorem sroiqd_saturated_holds {p : Problem} {s : Branch}
     holds (s.toSROIQDInterpretation (Branch.label_support hsat.root)) x c :=
   (sroiqd_saturated_holds_pair hcf hsat hord).1 x hl
 
-/-- Full `SROIQ(D)` Model Construction Theorem (M5 / M6 / M7 / M8):
+/-- Full `SROIQ(D)` Model Construction Theorem:
     every open (`CoreClashFree`), saturated (`SROIQDSaturated`) tableau branch
     for an ordinary `SROIQ(D)` problem `p` constructs a genuine OWL 2 Direct
     Semantics model of `p`. -/
@@ -775,7 +775,7 @@ theorem sroiqdDerivation_dichotomy {p : Problem} {s : Branch}
     · exact Or.inl hsat
     · exact Or.inr (.step t fun b hb => (ih b hb).resolve_left hsat)
 
-/-- Refutation completeness for the full `SROIQ(D)` tableau calculus (M8):
+/-- Refutation completeness for the full `SROIQ(D)` tableau calculus:
     every unsatisfiable `SROIQ(D)` problem (`¬ p.Sat`) with a saturated
     tableau derivation from `s` produces a closed finite refutation tree
     `CoreRefutation p s`. -/

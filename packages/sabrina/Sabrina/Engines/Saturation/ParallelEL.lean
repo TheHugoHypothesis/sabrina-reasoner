@@ -8,7 +8,7 @@ import Sabrina.Procedures.Classification.Hierarchy
 
     1. **Integer interning (`InternTable`, `IntELAxiom`)** with parallel $O(N + |\mathcal{O}|)$
        injectivity and axiom-correspondence checking (`checkInternTable`).
-    2. **Multi-threaded BSP context-sharded saturation (`saturateFastEL`)** using
+    2. **Multi-threaded BSP context-sharded saturation (`saturateParallelEL`)** using
        Lean 4 `Task.spawn` across worker shards with semi-naive cross-context
        propagation (CR1–CR5, CR10–CR11, reflexivity) and derivation-rank tracking.
     3. **Parallel $O(|S| + |R|)$ rank-stratified soundness verification (`checkCertSound`)**:
@@ -21,13 +21,13 @@ import Sabrina.Procedures.Classification.Hierarchy
        classes that simultaneously refutes every non-derived subsumption pair
        `(A, B)` and certifies satisfiability of the ontology and every live class.
     5. **Parallel sparse transitive reduction & equivalence partitioning**
-       (`CompactELHierarchy`, `classifyFastEL`, `classifyFastELToHierarchy`) with
+       (`CompactELHierarchy`, `classifyParallelEL`, `classifyParallelELToHierarchy`) with
        zero $O(N^2)$ scans.
 
     Zero `sorry`, zero `admit`, strictly standard Lean 4 core axioms
     (`[propext, Classical.choice, Quot.sound]`). -/
 
-namespace Sabrina.OWL2.FastEL
+namespace Sabrina.OWL2.ParallelEL
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
@@ -727,7 +727,7 @@ private def drainLocalCtx (idx : ELRuleIndex) (cw0 : CtxWork) (si0 ri0 : Nat) : 
     `CR1`, `CR2`, `CR3`, `CR10`, `roleRefl`) in parallel across `numWorkers` threads.
     Subsequent BSP rounds propagate semi-naive cross-context rules (`CR4`, `CR5`, `CR11`)
     and re-drain local rules in parallel until global fixpoint. -/
-def saturateFastEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState := Id.run do
+def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState := Id.run do
   let n := idx.numClasses
   let workers := if n < 256 || numWorkers ≤ 1 then 1 else numWorkers
   let chunk := (n + workers - 1) / workers
@@ -1748,7 +1748,7 @@ structure CompactELHierarchy where
 
 /-- Certified single-pass parallel $\mathcal{EL}^{++}$ classifier returning
     `CompactELHierarchy` + the underlying verified `InternTable` and `ELCertState`. -/
-def classifyFastELCore (axs : List ELAxiom) (namedClasses : List IRI)
+def classifyParallelELCore (axs : List ELAxiom) (namedClasses : List IRI)
     (numWorkers : Nat := 8) :
     Option (InternTable × ELCertState × CompactELHierarchy) :=
   let origAxs := axs.toArray
@@ -1760,7 +1760,7 @@ def classifyFastELCore (axs : List ELAxiom) (namedClasses : List IRI)
     if !checkRuleIndex intAxs idx numWorkers then
       none
     else
-      let cert := saturateFastEL idx numWorkers
+      let cert := saturateParallelEL idx numWorkers
       if !checkCertSound intAxs cert numWorkers then
         none
       else if cert.hasSub 0 1 then
@@ -1856,9 +1856,9 @@ def classifyFastELCore (axs : List ELAxiom) (namedClasses : List IRI)
           })
 
 /-- Certified parallel $\mathcal{EL}^{++}$ classifier returning `CompactELHierarchy`. -/
-def classifyFastEL (axs : List ELAxiom) (namedClasses : List IRI)
+def classifyParallelEL (axs : List ELAxiom) (namedClasses : List IRI)
     (numWorkers : Nat := 8) : Option CompactELHierarchy :=
-  (classifyFastELCore axs namedClasses numWorkers).map fun (_, _, h) => h
+  (classifyParallelELCore axs namedClasses numWorkers).map fun (_, _, h) => h
 
 /-- Certified parallel $\mathcal{EL}^{++}$ query oracle over the verified
     `ELCertState`: answers `a ⊑ b` in $O(1)$ hash lookup for any two interned classes. -/
@@ -1869,16 +1869,16 @@ def ELCertState.decidesSub (t : InternTable) (cert : ELCertState) (a b : IRI) : 
     else some (cert.hasSub ia ib)
   | _, _ => none
 
-/-- Headline soundness & completeness theorem for `classifyFastELCore` over
+/-- Headline soundness & completeness theorem for `classifyParallelELCore` over
     **arbitrary `DatatypeMap`** (including `realDatatypeMap`):
     - If `consistent = false`, `elOntology axs` is unsatisfiable.
     - If `consistent = true`, `elOntology axs` is satisfiable, AND for EVERY
       `a, b ∈ namedClasses`, `cert.decidesSub t a b` is `some true` iff
       `elOntology axs ⊨ SubClassOf(a, b)` and `some false` iff not entailed. -/
-theorem classifyFastELCore_sound_complete {dm : DatatypeMap}
+theorem classifyParallelELCore_sound_complete {dm : DatatypeMap}
     {axs : List ELAxiom} {namedClasses : List IRI} {numWorkers : Nat}
     {t : InternTable} {cert : ELCertState} {h : CompactELHierarchy}
-    (hcls : classifyFastELCore axs namedClasses numWorkers = some (t, cert, h)) :
+    (hcls : classifyParallelELCore axs namedClasses numWorkers = some (t, cert, h)) :
     (h.consistent = false → ¬ Satisfiable dm (elOntology axs)) ∧
     (h.consistent = true →
       Satisfiable dm (elOntology axs) ∧
@@ -1889,7 +1889,7 @@ theorem classifyFastELCore_sound_complete {dm : DatatypeMap}
       (∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
         ∃ bRes, cert.decidesSub t a b = some bRes ∧
           (bRes = true ↔ Entails dm (elOntology axs) [.subClassOf (.named a) (.named b)]))) := by
-  unfold classifyFastELCore at hcls
+  unfold classifyParallelELCore at hcls
   dsimp only at hcls
   let origAxs := axs.toArray
   have horig : origAxs.toList = axs := by simp [origAxs]
@@ -1914,7 +1914,7 @@ theorem classifyFastELCore_sound_complete {dm : DatatypeMap}
       change (if !checkRuleIndex intAxs idx numWorkers then none else _) = _ at hcls
       rw [hri] at hcls
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-      let cert0 := saturateFastEL idx numWorkers
+      let cert0 := saturateParallelEL idx numWorkers
       cases hcs : checkCertSound intAxs cert0 numWorkers with
       | false =>
         change (if !checkCertSound intAxs cert0 numWorkers then none else _) = _ at hcls
@@ -2097,9 +2097,9 @@ private def extractHierarchyLists (t : InternTable) (cert : ELCertState)
 
 /-- Convert `CompactELHierarchy` to `ClassHierarchy` for full backwards compatibility
     with `classifyOntologyFastRuntime`, `Materialize`, and `sabrina-classify-v1`. -/
-def classifyFastELToHierarchy (axs : List ELAxiom) (namedClasses : List IRI)
+def classifyParallelELToHierarchy (axs : List ELAxiom) (namedClasses : List IRI)
     (numWorkers : Nat := 8) : Option ClassHierarchy :=
-  (classifyFastELCore axs namedClasses numWorkers).bind fun (t, cert, ch) =>
+  (classifyParallelELCore axs namedClasses numWorkers).bind fun (t, cert, ch) =>
     if !ch.consistent then
       some {
         consistent := false
@@ -2271,23 +2271,23 @@ private theorem idToNamed_mem_iff (t : InternTable) (namedClasses : List IRI) (i
   have hf := hfold namedClasses {} ib b
   simpa using hf
 
-/-- Soundness & completeness theorem for `classifyFastELToHierarchy` over arbitrary
+/-- Soundness & completeness theorem for `classifyParallelELToHierarchy` over arbitrary
     `DatatypeMap`, matching `classifyELSinglePass_sound_complete` with zero $O(N^2)$
     non-subsumption checking. -/
-theorem classifyFastELToHierarchy_sound_complete {dm : DatatypeMap}
+theorem classifyParallelELToHierarchy_sound_complete {dm : DatatypeMap}
     {axs : List ELAxiom} {namedClasses : List IRI} {numWorkers : Nat}
     {h : ClassHierarchy}
-    (hcls : classifyFastELToHierarchy axs namedClasses numWorkers = some h) :
+    (hcls : classifyParallelELToHierarchy axs namedClasses numWorkers = some h) :
     (h.consistent = false → ¬ Satisfiable dm (elOntology axs)) ∧
     (h.consistent = true →
       Satisfiable dm (elOntology axs) ∧
       (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ Entails dm (elOntology axs) [.subClassOf (.named c) (.named nothing)]) ∧
       (∀ a b, (a, b) ∈ h.subsumptions ↔
         a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails dm (elOntology axs) [.subClassOf (.named a) (.named b)])) := by
-  unfold classifyFastELToHierarchy at hcls
+  unfold classifyParallelELToHierarchy at hcls
   simp only [Option.bind_eq_some_iff] at hcls
   obtain ⟨⟨t, cert, ch⟩, hcore, hrest⟩ := hcls
-  obtain ⟨hIncons, hCons⟩ := classifyFastELCore_sound_complete (dm := dm) hcore
+  obtain ⟨hIncons, hCons⟩ := classifyParallelELCore_sound_complete (dm := dm) hcore
   cases hc : ch.consistent with
   | false =>
     simp only [hc, Bool.not_false, ↓reduceIte, Option.some.injEq] at hrest
@@ -2409,7 +2409,7 @@ theorem classifyFastELToHierarchy_sound_complete {dm : DatatypeMap}
 #print axioms checkCertSound_inconsistent
 #print axioms checkCanonicalModel_sound
 #print axioms checkCanonicalModel_counter_sub
-#print axioms classifyFastELCore_sound_complete
-#print axioms classifyFastELToHierarchy_sound_complete
+#print axioms classifyParallelELCore_sound_complete
+#print axioms classifyParallelELToHierarchy_sound_complete
 
-end Sabrina.OWL2.FastEL
+end Sabrina.OWL2.ParallelEL

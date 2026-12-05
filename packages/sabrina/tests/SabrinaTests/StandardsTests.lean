@@ -2,7 +2,7 @@ import Sabrina.Semantics.Data.Datatypes.StandardsCorrespondence
 import Sabrina.Semantics.Data.Datatypes.XMLCorrespondence
 import Sabrina.Semantics.Data.Datatypes.RegexGrammarCorrespondence
 
-/-! Milestone C.2 runtime & correspondence regression suite covering:
+/-! Datatype-standards runtime & correspondence regression suite covering:
 1. IEEE-754 binary32 & binary64 ties-to-even, subnormal, underflow, overflow,
    and lexical scientific notation boundaries.
 2. W3C XSD 1.1 `xsd:dateTime` & `xsd:dateTimeStamp` proleptic Gregorian year `0000`,

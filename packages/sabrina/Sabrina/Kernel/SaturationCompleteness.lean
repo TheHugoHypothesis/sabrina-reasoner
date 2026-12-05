@@ -1,7 +1,7 @@
 import Sabrina.Kernel.SaturationSoundness
 
 /-!
-# Completeness of global saturation — Unravelling Lemma (architecture v2, V3b)
+# Completeness of global saturation — Unravelling Lemma
 
 Follows Steigmiller & Glimm, *Pay-As-You-Go Description Logic Reasoning by Coupling Tableau
 and Saturation Procedures* (JAIR 54, 2015), §3.3 Definition 13 & Lemma 14:
@@ -8841,7 +8841,7 @@ theorem certifySatClosed_rootSomeOk (c : CoreTBox p) (hcore : CoreProblem c)
   exact fun v hv => ⟨fun j hj ρ f hnd => hsome v hv j hj ρ f hnd,
     fun j hj n ρ f hnd hn => hmin v hv j hj n ρ f hnd hn⟩
 
-/-! #### 8.4 Combined soundness & completeness headline theorems (V3a + V3b) -/
+/-! #### 8.4 Combined soundness & completeness headline theorems -/
 
 private theorem statusWithPaths_state' (c : CoreTBox p) (ix : CoreTBox.Index)
     (paths : PathConsequences) (st : State) :
@@ -8950,7 +8950,7 @@ private theorem subsumers_mem_of_label (c : CoreTBox p) {res : Result}
   rw [← Array.forIn_toList]
   exact hstep (res.state.labelList.getD v #[]).toList #[] (.inr hjLL)
 
-/-- V3a soundness for `runWithABox` subsumers (mirrors `run_subsumers_sound`). -/
+/-- Soundness for `runWithABox` subsumers (mirrors `run_subsumers_sound`). -/
 theorem runWithABox_subsumers_sound (c : CoreTBox p) (i : Interpretation datatypeMap)
     (hm : p.Models i) (classes : List IRI) (signature : Std.HashSet IRI)
     {a b : IRI} {idx : Nat}
@@ -9073,7 +9073,7 @@ theorem certified_run_noncritical_sat (c : CoreTBox p) (classes : List IRI)
   rw [hrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)] at hholds
   exact ⟨_, hm, _, hholds⟩
 
-/-- End-to-end soundness and completeness for non-critical classes in `run` (V3a + V3b):
+/-- End-to-end soundness and completeness for non-critical classes in `run`:
     for a certified saturated graph, a core named class `b ∈ signature` is returned by
     `subsumers` for `a` iff `a ⊑ b` holds in every model of `p`. -/
 theorem certified_run_noncritical_subsumers_iff (c : CoreTBox p) (classes : List IRI)
@@ -9101,7 +9101,7 @@ theorem certified_run_noncritical_subsumers_iff (c : CoreTBox p) (classes : List
       hent i hm x (by rw [hconc] at hx; exact hx)
     exact subsumers_mem_of_label c hcl hno hact hj hcj hsigB
 
-/-- End-to-end soundness and completeness for non-critical classes in `runWithABox` (V3a + V3b). -/
+/-- End-to-end soundness and completeness for non-critical classes in `runWithABox`. -/
 theorem certified_runWithABox_noncritical_subsumers_iff (c : CoreTBox p) (classes : List IRI)
     (signature : Std.HashSet IRI) {a b : IRI} {idx v : Nat}
     (hcoreB : certifyCoreProblem c = true)
@@ -9166,7 +9166,7 @@ theorem subsumers_mem_signature (c : CoreTBox p) (res : Result)
       | _ => simp only [Id.run_pure]; exact hout
     exact hall b hb
 
-/-- V3a soundness for clashed named classes in `runWithABox`. -/
+/-- Soundness for clashed named classes in `runWithABox`. -/
 theorem runWithABox_clashed_unsat (c : CoreTBox p) (i : Interpretation datatypeMap)
     (hm : p.Models i) (classes : List IRI) {a : IRI} {idx v : Nat}
     (hlook : c.table.lookup (.lit a true) = some idx)

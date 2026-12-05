@@ -6,7 +6,7 @@ import Sabrina.Frontend.Preprocess.Normalize
     clause requests a choice only while none of its possible labels is certain.
     Neither possible labels nor an exhausted saturation count as evidence. -/
 
-namespace Sabrina.OWL2.FastCB.NonHorn
+namespace Sabrina.OWL2.HornCB.NonHorn
 
 open Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes Sabrina.OWL2.DataRanges
 open Sabrina.OWL2.SROIQD.Termination.WiderData (lowerSmallRanges_real_iff)
@@ -234,7 +234,7 @@ theorem namedConsequences_sound {o : Ontology} {a b : IRI} {targets : List IRI}
       ((Normalize.normClassExpr_iff_with lowerSmallRanges_real_iff j x _).mp hx)
       (List.mem_filter.mp h).2)
 
-/-! ### Indexed labels (R.4)
+/-! ### Indexed labels
 
 `certain` scans the label list with structural comparisons, and saturation calls it for every
 literal of every clause on every pass. `LabelIx` mirrors the labels in a hash set (`hashConcept`
@@ -567,4 +567,4 @@ def namedConsequencesFromFast (labels : List Concept) (targets : List IRI) : Lis
 #print axioms saturate_eq_fast
 #print axioms namedConsequencesFrom_eq_fast
 
-end Sabrina.OWL2.FastCB.NonHorn
+end Sabrina.OWL2.HornCB.NonHorn

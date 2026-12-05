@@ -44,7 +44,7 @@ private structure SessionState where
   declarations : List EntityDecl := []
   baseOnt : Ontology := []
   rules : List SWRL.SWRLRule := []
-  baseIndex : Option FastLocality.LocalityIndex := none
+  baseIndex : Option ModuleExtraction.LocalityIndex := none
   fullFragment : Fragment := .el
   elState : Option IncrementalState := none
   -- Active ABox assertions stored by caller string ID → (numeric Tag, Axiom)
@@ -195,7 +195,7 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     declarations := closure.declarations
     baseOnt := ont
     rules := closure.rules
-    baseIndex := some (FastLocality.LocalityIndex.build ont)
+    baseIndex := some (ModuleExtraction.LocalityIndex.build ont)
     fullFragment := frag
     elState := elState
     nextTag := 1
@@ -296,7 +296,7 @@ private def handleCheckConsistency (st : SessionState) (obj : Std.TreeMap.Raw St
             ("ok", toJson true), ("cmd", toJson "check_consistency"),
             ("verdict", toJson "INCONSISTENT_ONTOLOGY"), ("lean_verified", toJson true),
             ("mode", toJson "el-incremental"), ("certificate", encodeABoxProof pf)]
-  -- Cached SROIQ(D) path: extract ⊥-local module (provably equisatisfiable via FastLocality.extractBotModuleWithIndex_sat_iff)
+  -- Cached SROIQ(D) path: extract ⊥-local module (provably equisatisfiable via ModuleExtraction.extractBotModuleWithIndex_sat_iff)
   if !st.rules.isEmpty then
     let ont := activeOnt st
     let declInds := st.declarations.filterMap fun d =>
@@ -320,8 +320,8 @@ private def handleCheckConsistency (st : SessionState) (obj : Std.TreeMap.Raw St
   let mod := match st.baseIndex with
     | some baseIdx =>
       let idx := if st.aboxByName.isEmpty then baseIdx else baseIdx.extend (activeABox st)
-      (FastLocality.extractBotModuleWithIndex idx ont Sig.empty).1
-    | none => (FastLocality.extractBotModuleFast ont Sig.empty).1
+      (ModuleExtraction.extractBotModuleWithIndex idx ont Sig.empty).1
+    | none => (ModuleExtraction.extractBotModuleFast ont Sig.empty).1
   let some (_, p) := normalizeWithDefs mod | return Json.mkObj [
     ("ok", toJson false), ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false),
     ("reason", toJson "active ontology outside normalized SROIQ(D)")]
@@ -401,12 +401,12 @@ private def handleQuery (st : SessionState) (obj : Std.TreeMap.Raw String Json c
     | .ok r => pure r
     | .error err => return Json.mkObj [("ok", toJson false), ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)]
   let qp :=
-    if !st.rules.isEmpty then FastLocality.profileQueryFast ont (some qAx)
+    if !st.rules.isEmpty then ModuleExtraction.profileQueryFast ont (some qAx)
     else match st.baseIndex with
       | some baseIdx =>
         let idx := if st.aboxByName.isEmpty then baseIdx else baseIdx.extend (activeABox st)
-        FastLocality.profileQueryWithIndex idx ont (some qAx)
-      | none => FastLocality.profileQueryFast ont (some qAx)
+        ModuleExtraction.profileQueryWithIndex idx ont (some qAx)
+      | none => ModuleExtraction.profileQueryFast ont (some qAx)
   let some (defs, p) := normalizeWithDefs qp.extractedModule | return Json.mkObj [
     ("ok", toJson false), ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false),
     ("reason", toJson "active ontology outside normalized SROIQ(D)")]
@@ -449,7 +449,7 @@ private def handleClassify (st : SessionState) : Json :=
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "classify"), ("lean_verified", toJson false), ("error", toJson err)]
     | .ok (ont, _) =>
-      match FastClassification.classifyOntologyFastRuntime ont st.declarations with
+      match Classifiers.classifyOntologyFastRuntime ont st.declarations with
       | some h =>
         Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "classify"),
@@ -472,7 +472,7 @@ private def handleRealize (st : SessionState) : Json :=
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "realize"), ("lean_verified", toJson false), ("error", toJson err)]
     | .ok (ont, _) =>
-      match FastClassification.realizeOntologyFastRuntime ont st.declarations with
+      match Classifiers.realizeOntologyFastRuntime ont st.declarations with
       | some r =>
         Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "realize"),

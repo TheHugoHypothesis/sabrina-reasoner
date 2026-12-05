@@ -1,20 +1,20 @@
-import Sabrina.Procedures.Classification.V5Classifier
+import Sabrina.Procedures.Classification.CoupledClassifier
 
-/-! # V5 certified tableau classifier tests
+/-! # Coupled certified tableau classifier tests
 
     Every ontology below contains an open union, so the touched classes are critical in the
-    global saturation and must be settled by V5 local models (`checkLocalModel`) or
-    refutations (`checkIntRefute`). `classifyV5` returns `none` unless every class is certified. -/
+    global saturation and must be settled by Coupled local models (`checkLocalModel`) or
+    refutations (`checkIntRefute`). `classifyCoupled` returns `none` unless every class is certified. -/
 
-namespace SabrinaTests.V5Tests
+namespace SabrinaTests.CoupledTableauTests
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Classification
-open Sabrina.OWL2.FastClassification
+open Sabrina.OWL2.Classifiers
 
-private def n (s : String) : ClassExpr := .named ("urn:v5:" ++ s)
-private def iri (s : String) : IRI := "urn:v5:" ++ s
-private def r : ObjectProperty := .named "urn:v5:r"
+private def n (s : String) : ClassExpr := .named ("urn:coupled:" ++ s)
+private def iri (s : String) : IRI := "urn:coupled:" ++ s
+private def r : ObjectProperty := .named "urn:coupled:r"
 
 private def subs (h : ClassHierarchy) (a b : String) : Bool :=
   h.subsumptions.contains (iri a, iri b)
@@ -34,7 +34,7 @@ private def satOnt : Ontology := [
   .subClassOf (n "C") (n "D")]
 private def satNames : List IRI := ["A", "B", "C", "D"].map iri
 
-#guard match classifyV5 satOnt satNames 4 with
+#guard match classifyCoupled satOnt satNames 4 with
   | some h => h.consistent && !unsat h "A" && subs h "A" "D" && !subs h "A" "B" && !subs h "D" "A"
   | none => false
 
@@ -47,20 +47,20 @@ private def unsatOnt : Ontology := [
   .subClassOf (n "S") (.union (n "B") (n "C"))]
 private def unsatNames : List IRI := ["U", "B", "C", "X", "S"].map iri
 
-#guard match classifyV5 unsatOnt unsatNames 4 with
+#guard match classifyCoupled unsatOnt unsatNames 4 with
   | some h => unsat h "U" && !unsat h "S" && subs h "S" "X" && !unsat h "B"
   | none => false
 
 -- 3. Nominal override: `C ≡ {a}` with `D ⊑ C`, next to an open union.
 private def nomOnt : Ontology := [
-  .equivalentClasses [n "C", .oneOf [.named "urn:v5:a"]],
+  .equivalentClasses [n "C", .oneOf [.named "urn:coupled:a"]],
   .subClassOf (n "D") (n "C"),
   .subClassOf (n "A") (.union (n "B") (n "E")),
   .subClassOf (n "B") (n "C"),
   .subClassOf (n "E") (n "C")]
 private def nomNames : List IRI := ["A", "B", "C", "D", "E"].map iri
 
-#guard match classifyV5 nomOnt nomNames 4 with
+#guard match classifyCoupled nomOnt nomNames 4 with
   | some h => h.consistent && subs h "D" "C" && subs h "A" "C" && !subs h "C" "D" && !unsat h "D"
   | none => false
 
@@ -76,12 +76,12 @@ private def cardOnt : Ontology := [
   .subClassOf (n "Q") (n "N")]
 private def cardNames : List IRI := ["T", "U", "V", "Bad", "Z", "Q", "N", "B"].map iri
 
-#guard match classifyV5 cardOnt cardNames 4 with
+#guard match classifyCoupled cardOnt cardNames 4 with
   | some h => unsat h "Bad" && !unsat h "U" && subs h "U" "T" && !subs h "V" "T" && subs h "Z" "N"
   | none => false
 
 -- 4b. Unabsorbed unsupported TBox antecedents (`(≤1 r.B ⊓ N) ⊑ G`, `≤1 r.B ⊑ G`, `(∀r.B ⊓ N) ⊑ G`):
---     `statusWithPaths` must mark unrefuted nodes critical so `certLocalCertCtx` succeeds and V5
+--     `statusWithPaths` must mark unrefuted nodes critical so `certLocalCertCtx` succeeds and Coupled
 --     certifies both positive entailments (including via `∀r.¬B ⊑ ≤1 r.B`) and countermodels.
 private def unsupMaxOnt : Ontology := [
   .subClassOf (.intersection (.objectMax 1 r (n "B")) (n "N")) (n "G"),
@@ -92,7 +92,7 @@ private def unsupMaxOnt : Ontology := [
   .subClassOf (n "W") (.objectAll r (.complement (n "B")))]
 private def unsupMaxNames : List IRI := ["B", "N", "G", "P", "Q", "W"].map iri
 
-#guard match classifyV5 unsupMaxOnt unsupMaxNames 4 with
+#guard match classifyCoupled unsupMaxOnt unsupMaxNames 4 with
   | some h =>
     h.consistent && !unsat h "N" && !unsat h "P" && !unsat h "W" &&
     subs h "P" "G" && subs h "W" "G" && !subs h "N" "G" && !subs h "G" "N"
@@ -103,7 +103,7 @@ private def unsupPureOnt : Ontology := [
   .subClassOf (n "P") (.objectMax 1 r (n "B"))]
 private def unsupPureNames : List IRI := ["B", "G", "P"].map iri
 
-#guard match classifyV5 unsupPureOnt unsupPureNames 4 with
+#guard match classifyCoupled unsupPureOnt unsupPureNames 4 with
   | some h => h.consistent && subs h "P" "G" && !subs h "B" "G" && !unsat h "B"
   | none => false
 
@@ -113,13 +113,13 @@ private def unsupAllOnt : Ontology := [
   .subClassOf (n "P") (.objectAll r (n "B"))]
 private def unsupAllNames : List IRI := ["B", "N", "G", "P"].map iri
 
-#guard match classifyV5 unsupAllOnt unsupAllNames 4 with
+#guard match classifyCoupled unsupAllOnt unsupAllNames 4 with
   | some h => h.consistent && subs h "P" "G" && !subs h "N" "G" && !unsat h "N"
   | none => false
 
 -- 5. Nominal `min ≥ 2` over `ObjectOneOf` (Wine `Meritage` pattern: SAT with ≥2 distinct nominals, UNSAT with 1).
-private def ind (s : String) : Individual := .named ("urn:v5:ind:" ++ s)
-private def sProp : ObjectProperty := .named "urn:v5:s"
+private def ind (s : String) : Individual := .named ("urn:coupled:ind:" ++ s)
+private def sProp : ObjectProperty := .named "urn:coupled:s"
 
 private def nomMinOnt : Ontology := [
   .differentIndividuals [ind "g1", ind "g2", ind "g3"],
@@ -129,7 +129,7 @@ private def nomMinOnt : Ontology := [
   .subClassOf (n "BadM") (.objectAll r (.oneOf [ind "g1"]))]
 private def nomMinNames : List IRI := ["M", "BadM"].map iri
 
-#guard match classifyV5 nomMinOnt nomMinNames 4 with
+#guard match classifyCoupled nomMinOnt nomMinNames 4 with
   | some h => h.consistent && !unsat h "M" && unsat h "BadM"
   | none => false
 
@@ -145,7 +145,7 @@ private def nomCharSatOnt : Ontology := [
   .subClassOf (n "A") (n "B")]
 private def nomCharSatNames : List IRI := ["A", "B"].map iri
 
-#guard match classifyV5 nomCharSatOnt nomCharSatNames 4 with
+#guard match classifyCoupled nomCharSatOnt nomCharSatNames 4 with
   | some h => h.consistent && !unsat h "A" && subs h "A" "B"
   | none => false
 
@@ -156,7 +156,7 @@ private def nomCharSelfUnsatOnt : Ontology := [
 private def nomCharSelfUnsatNames : List IRI := ["A"].map iri
 
 -- Self-edge and reverse-edge asymmetric clashes on individuals must never be certified consistent.
-#guard match classifyV5 nomCharSelfUnsatOnt nomCharSelfUnsatNames 4 with
+#guard match classifyCoupled nomCharSelfUnsatOnt nomCharSelfUnsatNames 4 with
   | some h => !h.consistent
   | none => true
 
@@ -167,13 +167,13 @@ private def nomCharUnsatOnt : Ontology := [
   .classAssertion (n "A") (ind "a")]
 private def nomCharUnsatNames : List IRI := ["A"].map iri
 
--- Reverse asymmetric pair must never be certified consistent by `classifyV5`.
-#guard match classifyV5 nomCharUnsatOnt nomCharUnsatNames 4 with
+-- Reverse asymmetric pair must never be certified consistent by `classifyCoupled`.
+#guard match classifyCoupled nomCharUnsatOnt nomCharUnsatNames 4 with
   | some h => !h.consistent
   | none => true
 
--- 7. Critical-individual ABox: consistent open-union individual (`v5ResolveCritABox`) and
---    inconsistent open-union individual (`v5TryABoxRefute`).
+-- 7. Critical-individual ABox: consistent open-union individual (`coupledResolveCritABox`) and
+--    inconsistent open-union individual (`coupledTryABoxRefute`).
 private def critAboxSatOnt : Ontology := [
   .classAssertion (.union (n "B") (n "C")) (ind "a"),
   .subClassOf (n "B") (n "D"),
@@ -181,7 +181,7 @@ private def critAboxSatOnt : Ontology := [
   .subClassOf (n "A") (n "B")]
 private def critAboxSatNames : List IRI := ["A", "B", "C", "D"].map iri
 
-#guard match classifyV5 critAboxSatOnt critAboxSatNames 4 with
+#guard match classifyCoupled critAboxSatOnt critAboxSatNames 4 with
   | some h => h.consistent && !unsat h "A" && subs h "A" "D" && !subs h "D" "A"
   | none => false
 
@@ -193,7 +193,7 @@ private def critAboxUnsatOnt : Ontology := [
   .subClassOf (n "A") (n "B")]
 private def critAboxUnsatNames : List IRI := ["A", "B", "C", "X"].map iri
 
-#guard match classifyV5 critAboxUnsatOnt critAboxUnsatNames 4 with
+#guard match classifyCoupled critAboxUnsatOnt critAboxUnsatNames 4 with
   | some h => !h.consistent
   | none => false
 
@@ -207,7 +207,7 @@ private def sweetPatternOnt : Ontology := [
   .classAssertion (n "State") (ind "i1")]
 private def sweetPatternNames : List IRI := ["Ion", "C", "Extra", "State"].map iri
 
-#guard match classifyV5 sweetPatternOnt sweetPatternNames 4 with
+#guard match classifyCoupled sweetPatternOnt sweetPatternNames 4 with
   | some h => h.consistent && !unsat h "C" && !unsat h "Ion" && !subs h "C" "Ion"
   | none => false
 
@@ -218,9 +218,9 @@ private def sweetPatternNames : List IRI := ["Ion", "C", "Extra", "State"].map i
     (critAboxSatOnt, critAboxSatNames), (critAboxUnsatOnt, critAboxUnsatNames),
     (sweetPatternOnt, sweetPatternNames)].all
   fun (o, ns) =>
-    match classifyV5 o ns 1, classifyV5 o ns 4 with
+    match classifyCoupled o ns 1, classifyCoupled o ns 4 with
     | some h₁, some h₂ => sameHierarchy h₁ h₂
     | none, none => true
     | _, _ => false
 
-end SabrinaTests.V5Tests
+end SabrinaTests.CoupledTableauTests

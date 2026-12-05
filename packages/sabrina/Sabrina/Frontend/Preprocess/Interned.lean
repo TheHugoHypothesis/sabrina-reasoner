@@ -3,14 +3,14 @@ import Sabrina.Semantics.SROIQD.ConceptHash
 import Std.Data.HashSet.Lemmas
 
 /-!
-# Interned core representation (architecture v2, V1)
+# Interned core representation
 
 One integer representation of a normalized problem, shared by the v2 engines. Every concept
 and subconcept of the TBox gets an id whose `Node` records its shape with the ids of its
 children and roles, so saturation and search walk integers instead of strings or concept
 trees. Roles get ids as well.
 
-Interning is self-verifying (as `FastCB.internExprRaw`): a hash-map hit is used only when the
+Interning is self-verifying (as `HornCB.internExprRaw`): a hash-map hit is used only when the
 stored concept is equal to the requested one, so correctness does not depend on hash-map
 invariants. `Table.WF` states that every node decodes to its concept, with children earlier in
 the table; `intern_spec` proves interning preserves it and returns an id for exactly the given

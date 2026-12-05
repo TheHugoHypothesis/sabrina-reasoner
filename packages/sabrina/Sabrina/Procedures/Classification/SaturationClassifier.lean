@@ -2,9 +2,9 @@ import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Frontend.Preprocess.RoleAbsorption
 import Sabrina.Kernel.SaturationCompleteness
 
-/-! # Certified Global-Saturation Classifier (architecture v2, V4.1)
+/-! # Certified Global-Saturation Classifier
 
-    Answers ontology classification directly from the certified V2/V3 global
+    Answers ontology classification directly from the certified global
     saturation graph (`SatGraph.runWithABox` + `certifyCoreProblem` +
     `certifySatClosed`):
 
@@ -19,7 +19,7 @@ import Sabrina.Kernel.SaturationCompleteness
       (`SatSeedResult`) for hybrid ontologies with remaining critical classes.
 -/
 
-namespace Sabrina.OWL2.FastClassification
+namespace Sabrina.OWL2.Classifiers
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
@@ -579,11 +579,11 @@ theorem classifyPureSaturation_sound_complete {o : Ontology} {namedClasses : Lis
     - `pureHierarchy?`: complete certified `ClassHierarchy` when inconsistent or
       all named classes are certified non-critical / clashed;
     - `certified`: whether `certifyCoreProblem && certifySatClosed` succeeded;
-    - `clashed`: named classes provably unsatisfiable by V3a;
+    - `clashed`: named classes provably unsatisfiable by saturation soundness;
     - `nonCritical`: named classes provably satisfiable with exact subsumers
       (only populated when `certified = true`);
-    - `knownSups`: provably entailed subsumers per named class (V3a sound for
-      all classes, V3b exact for every class in `nonCritical`);
+    - `knownSups`: provably entailed subsumers per named class (sound for
+      all classes, exact, by the unravelling lemma, for every class in `nonCritical`);
     - `criticalCount`: number of named classes still requiring downstream work. -/
 structure SatSeedResult where
   pureHierarchy? : Option ClassHierarchy := none
@@ -703,4 +703,4 @@ theorem isOntologyInconsistentBySat_unsat {o : Ontology}
       rintro ⟨i, hm⟩
       exact runWithABox_inconsistent_unsat core [] (haboxEq ▸ h) i hm
 
-end Sabrina.OWL2.FastClassification
+end Sabrina.OWL2.Classifiers

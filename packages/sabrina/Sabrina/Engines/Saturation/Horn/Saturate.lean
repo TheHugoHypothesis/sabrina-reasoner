@@ -1,9 +1,9 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
-import Sabrina.Engines.Saturation.FastEL
+import Sabrina.Engines.Saturation.ParallelEL
 import Sabrina.Engines.Saturation.Horn.Normalize
 
-/-! # H.2: Horn-$\mathcal{SHI}$ Consequence-Based Saturator & Kernel-Verified Checker
+/-! # Horn-$\mathcal{SHI}$ Consequence-Based Saturator & Kernel-Verified Checker
 
 Implements a fast integer-interned worklist saturator for Horn-$\mathcal{SHI}$
 (conjunctions, existentials, universals, inverse roles, disjointness/bottom,
@@ -15,7 +15,7 @@ parallel linear-time kernel-verified derivation checker (`checkCBSound`):
    existential context link `⋀ H ⊑ ∃r.(⋀ K)` records a compact rank-stratified
    justification.
 2. **Parallel $O(|R| + |S| + |L|)$ verifier (`checkCBSound`)**:
-   Uses `FastEL.allRangePar` across worker shards. Proved 100% sound by strong
+   Uses `ParallelEL.allRangePar` across worker shards. Proved 100% sound by strong
    induction on derivation rank (`checkCBSound_holds`, `checkCBSound_entails_sub`,
    `checkCBSound_entails_unsat`).
 3. **Fast worklist saturator (`saturateHornSHI`)**:
@@ -23,18 +23,18 @@ parallel linear-time kernel-verified derivation checker (`checkCBSound`):
    `allProp`, incoming-link wakeups for `exElim`/`invAll`/`botLink`, bidirectional
    role-chain link composition, and configurable context caps so lower-bound
    saturation is always fast and bounded even on cyclic non-Horn ontologies.
-4. **Verified entry point (`runFastCB`)**:
+4. **Verified entry point (`runHornCB`)**:
    Extracts Horn-$\mathcal{SHIQ}$ axioms, saturates, kernel-verifies the
    derivation certificate, and returns certified `(a, b)` named-class subsumptions
-   and unsatisfiable named classes (`runFastCB_subs_sound`, `runFastCB_unsats_sound`).
+   and unsatisfiable named classes (`runHornCB_subs_sound`, `runHornCB_unsats_sound`).
 
 Zero `sorry`, zero `admit`, strictly standard Lean 4 core axioms
 (`[propext, Classical.choice, Quot.sound]`). -/
 
-namespace Sabrina.OWL2.FastCB
+namespace Sabrina.OWL2.HornCB
 
 open Sabrina.OWL2
-open Sabrina.OWL2.FastEL
+open Sabrina.OWL2.ParallelEL
 
 /-! ### 1. Derivation Certificate Types & Semantics -/
 
@@ -1621,7 +1621,7 @@ def saturateHornSHI (norm : NormResult)
 /-! ### 5. Certified Named-Class Extraction & Public Entry Point -/
 
 /-- Certified lower-bound output of Horn-$\mathcal{SHI}$ saturation. -/
-structure FastCBResult where
+structure HornCBResult where
   subs : List (IRI × IRI)
   unsats : List IRI
   isPureHornSHIQ : Bool
@@ -1664,8 +1664,8 @@ def extractNamedUnsats (norm : NormResult) (cert : CBCert) : List IRI :=
     kernel-verified soundness checking on `o`. Only returns facts if `checkCBSound` passes.
     Automatically scales context and link budgets so all named-class singleton contexts
     are always covered even on 10k–50k class non-Horn ontologies. -/
-def runFastCB (o : Ontology) (numWorkers : Nat := 8)
-    (maxContexts : Nat := 4096) (maxCtxSize : Nat := 10) (maxLinks : Nat := 32768) : FastCBResult :=
+def runHornCB (o : Ontology) (numWorkers : Nat := 8)
+    (maxContexts : Nat := 4096) (maxCtxSize : Nat := 10) (maxLinks : Nat := 32768) : HornCBResult :=
   let norm := extractHornSHIQ o
   let effMaxContexts := max maxContexts (norm.namedClassIds.size + 4096)
   let effMaxLinks := max maxLinks (norm.namedClassIds.size * 8)
@@ -1698,13 +1698,13 @@ private theorem ctxHolds_singleton_of_getElem? {dm : DatatypeMap} {t : CBTable}
   simp only [CBTable.exprOf, heq, Option.getD_some, classHolds]
   exact hx
 
-/-- Kernel soundness theorem for `runFastCB`: every returned `(a, b)` in `subs` is
+/-- Kernel soundness theorem for `runHornCB`: every returned `(a, b)` in `subs` is
     semantically entailed by `o` under arbitrary `DatatypeMap`. -/
-theorem runFastCB_subs_sound {dm : DatatypeMap} {o : Ontology}
+theorem runHornCB_subs_sound {dm : DatatypeMap} {o : Ontology}
     {numWorkers maxContexts maxCtxSize maxLinks : Nat} {a b : IRI}
-    (hmem : (a, b) ∈ (runFastCB o numWorkers maxContexts maxCtxSize maxLinks).subs) :
+    (hmem : (a, b) ∈ (runHornCB o numWorkers maxContexts maxCtxSize maxLinks).subs) :
     Entails dm o [.subClassOf (.named a) (.named b)] := by
-  dsimp only [runFastCB] at hmem
+  dsimp only [runHornCB] at hmem
   split at hmem
   · rename_i hcheck
     simp only [extractNamedSubs, List.mem_filterMap] at hmem
@@ -1758,13 +1758,13 @@ theorem runFastCB_subs_sound {dm : DatatypeMap} {o : Ontology}
       · cases hsfEq
   · simp at hmem
 
-/-- Kernel soundness theorem for `runFastCB`: every returned `a` in `unsats` is
+/-- Kernel soundness theorem for `runHornCB`: every returned `a` in `unsats` is
     semantically unsatisfiable in `o` under arbitrary `DatatypeMap`. -/
-theorem runFastCB_unsats_sound {dm : DatatypeMap} {o : Ontology}
+theorem runHornCB_unsats_sound {dm : DatatypeMap} {o : Ontology}
     {numWorkers maxContexts maxCtxSize maxLinks : Nat} {a : IRI}
-    (hmem : a ∈ (runFastCB o numWorkers maxContexts maxCtxSize maxLinks).unsats) :
+    (hmem : a ∈ (runHornCB o numWorkers maxContexts maxCtxSize maxLinks).unsats) :
     Entails dm o [.subClassOf (.named a) (.named nothing)] := by
-  dsimp only [runFastCB] at hmem
+  dsimp only [runHornCB] at hmem
   split at hmem
   · rename_i hcheck
     simp only [extractNamedUnsats, List.mem_filterMap] at hmem
@@ -1817,16 +1817,16 @@ theorem runFastCB_unsats_sound {dm : DatatypeMap} {o : Ontology}
     · cases hsfEq
   · simp at hmem
 
-/-- Worker-count invariance of `runFastCB`: `checkCBSound` is independent of `numWorkers`. -/
+/-- Worker-count invariance of `runHornCB`: `checkCBSound` is independent of `numWorkers`. -/
 theorem checkCBSound_workers_eq (norm : NormResult) (cert : CBCert) (w : Nat) :
     checkCBSound norm cert w = checkCBSound norm cert 1 := by
   apply Bool.eq_iff_iff.mpr
   simp only [checkCBSound, Bool.and_eq_true, allRangePar_iff]
 
-theorem runFastCB_workers_eq (o : Ontology) (w maxContexts maxCtxSize maxLinks : Nat) :
-    runFastCB o w maxContexts maxCtxSize maxLinks =
-      runFastCB o 1 maxContexts maxCtxSize maxLinks := by
-  dsimp only [runFastCB]
+theorem runHornCB_workers_eq (o : Ontology) (w maxContexts maxCtxSize maxLinks : Nat) :
+    runHornCB o w maxContexts maxCtxSize maxLinks =
+      runHornCB o 1 maxContexts maxCtxSize maxLinks := by
+  dsimp only [runHornCB]
   rw [checkCBSound_workers_eq]
 
-end Sabrina.OWL2.FastCB
+end Sabrina.OWL2.HornCB

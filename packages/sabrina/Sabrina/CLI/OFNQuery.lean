@@ -11,7 +11,7 @@ import Sabrina.Engines.Saturation.EL
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Services.ABox.Materialize
-import Sabrina.Services.ABox.V5Materialize
+import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLBoundedAdmission
@@ -294,7 +294,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     | .ok none =>
       return (2, response "UNKNOWN" false
         (("reason", toJson "SWRL + SROIQ(D) consistency check could not decide within limits") :: swrlCtx))
-  let qp := FastLocality.profileQueryFast ont none
+  let qp := ModuleExtraction.profileQueryFast ont none
   -- Fast path: polynomial EL++ consequence-based classifier
   if qp.moduleFragment == .el then
     if let some elAxs := normalizeEL ont then
@@ -434,13 +434,13 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   if hasRules then
     if let some err := SWRL.diagnoseDLSafeRules closure.rules then
       return (2, response "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
-    if FastClassification.isOntologyInconsistentBySat rawOnt then
+    if Classifiers.isOntologyInconsistentBySat rawOnt then
       return (0, response "INCONSISTENT_ONTOLOGY" true
         (("decision_basis", toJson "base-saturation-inconsistent-v1") :: context))
   let (ont, _, _) ← match lowerClosureSWRL closure (SWRL.axiomNamedInds qAx) (StrictTyping.axiomClasses qAx) with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
-  let qp := FastLocality.profileQueryFast ont (some qAx)
+  let qp := ModuleExtraction.profileQueryFast ont (some qAx)
   let tryGrounding := fun () =>
     if strictOwl2DL || hasRules then none else tryObjectSubclass ofnText queryText lib qp context
   -- Validate global OWL 2 DL structural/role restrictions on the full ontology
@@ -661,7 +661,7 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
     | .error _ => return none
   let baseOnt := ontology ++ guardAxs ++ eagerAxs
   if lazyRules.isEmpty then
-    match FastClassification.classifyOntologyFastRuntime baseOnt declarations numWorkers guardCls? profilePairs strategy with
+    match Classifiers.classifyOntologyFastRuntime baseOnt declarations numWorkers guardCls? profilePairs strategy with
     | some h => return some (h, guardCls?)
     | none => return none
   -- Fresh witness individual outside `namedInds` (so DL-safe rules do not bind to it)
@@ -673,7 +673,7 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
   let mut activeAxs : List Axiom := []
   for _ in List.range maxRounds do
     let curOnt := baseOnt ++ activeAxs
-    let some h := FastClassification.classifyOntologyFastRuntime curOnt declarations numWorkers guardCls? profilePairs strategy
+    let some h := Classifiers.classifyOntologyFastRuntime curOnt declarations numWorkers guardCls? profilePairs strategy
       | return none
     if !h.consistent then
       return some (h, guardCls?)
@@ -753,7 +753,7 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
   if !closure.rules.isEmpty then
     if let some err := SWRL.diagnoseDLSafeRules closure.rules then
       return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
-    if FastClassification.isOntologyInconsistentBySat closure.ontology then
+    if Classifiers.isOntologyInconsistentBySat closure.ontology then
       let namedClasses := Classification.collectNamedClasses closure.ontology closure.declarations
       let hier : Classification.ClassHierarchy := {
         consistent := false
@@ -843,8 +843,8 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
             let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
             return (0, response verdict true fields)
         return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
-  if summaryOnly && closure.rules.isEmpty && strategy.useFastEL then
-    if let some ch := FastClassification.classifyOntologyCompactELRuntime ont closure.declarations numWorkers then
+  if summaryOnly && closure.rules.isEmpty && strategy.useParallelEL then
+    if let some ch := Classifiers.classifyOntologyCompactELRuntime ont closure.declarations numWorkers then
       let verdict := if ch.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
       let subCount := ch.superClasses.foldl (fun acc arr => acc + arr.size) 0
       let dpCount := ch.directParents.foldl (fun acc arr => acc + if arr.isEmpty then 1 else arr.size) 0
@@ -861,8 +861,8 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (0, response verdict true fields)
   let result := if bounded then
-      FastClassification.classifyLoweredRulesRuntime ont closure.declarations numWorkers profilePairs
-    else FastClassification.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs strategy
+      Classifiers.classifyLoweredRulesRuntime ont closure.declarations numWorkers profilePairs
+    else Classifiers.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs strategy
   match result with
   | some h =>
     let hier := if guardCls?.isSome then
@@ -927,7 +927,7 @@ def runRealize (j : Json) (cliStrict : Bool := false)
   if !closure.rules.isEmpty then
     if let some err := SWRL.diagnoseDLSafeRules closure.rules then
       return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
-    if FastClassification.isOntologyInconsistentBySat closure.ontology then
+    if Classifiers.isOntologyInconsistentBySat closure.ontology then
       let real : Classification.RealizationResult := {
         consistent := false
         individuals := []
@@ -940,7 +940,7 @@ def runRealize (j : Json) (cliStrict : Bool := false)
   let (ont, _, guardCls?) ← match lowerClosureSWRL closure with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
-  match FastClassification.realizeOntologyFastRuntime ont closure.declarations (auxiliaryClass? := guardCls?) with
+  match Classifiers.realizeOntologyFastRuntime ont closure.declarations (auxiliaryClass? := guardCls?) with
   | some real =>
     let verdict := if real.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY"
     let base := [("realization", encodeRealization real), ("scope", scope)]
@@ -972,24 +972,24 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   if !closure.rules.isEmpty then
     if let some err := SWRL.diagnoseDLSafeRules closure.rules then
       return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
-    if FastClassification.isOntologyInconsistentBySat closure.ontology then
+    if Classifiers.isOntologyInconsistentBySat closure.ontology then
       let base := [("consistent", toJson false), ("swrl_rules", toJson closure.rules.length), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
   let (ont, _, guardCls?) ← match lowerClosureSWRL closure with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
-  -- Without SWRL rules, the certified V5 materializer (`V5Materialize`, proved sound and
+  -- Without SWRL rules, the certified Coupled materializer (`CoupledMaterialize`, proved sound and
   -- complete) answers first; anything outside its fragment falls back to the runtime engine.
-  let v5Res? := if guardCls?.isNone && strategy.useV5 then
-      Observability.timed "materialize.v5"
-        (fun _ => (V5Materialize.v5MaterializeWith ont closure.declarations opts numWorkers strategy.v5).map (·.2))
+  let coupledRes? := if guardCls?.isNone && strategy.useCoupled then
+      Observability.timed "materialize.coupled"
+        (fun _ => (CoupledMaterialize.coupledMaterializeWith ont closure.declarations opts numWorkers strategy.coupled).map (·.2))
         (fun r => [("answered", .bool r.isSome)])
     else none
-  let res? := match v5Res? with
+  let res? := match coupledRes? with
     | some r => some r
     | none => Observability.timed "materialize.runtime"
-        (fun _ => Materialize.materializeOntologyRuntime ont closure.declarations opts
+        (fun _ => Materialize.materializeOntologyRuntime ont closure.declarations opts numWorkers
           (auxiliaryClass? := guardCls?) (strategy := strategy))
         (fun r => [("answered", .bool r.isSome)])
   match res? with

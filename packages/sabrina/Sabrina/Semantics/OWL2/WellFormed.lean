@@ -13,7 +13,7 @@ open Sabrina.OWL2.Datatypes (datatypeMap supportedDatatype decodeLiteral checkAp
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Normalize
 
-/-! ### 1. Reserved Vocabulary, Arity, and Structural Typing Discipline (M1 / M3) -/
+/-! ### 1. Reserved Vocabulary, Arity, and Structural Typing Discipline -/
 
 def isReservedPrefix (s : IRI) : Bool :=
   s.startsWith "http://www.w3.org/2002/07/owl#" ||
@@ -249,7 +249,7 @@ theorem checkWellFormedOntology_iff (o : Ontology) :
       cases hnorm
       exact ⟨⟨hax, hsim⟩, hreg⟩
 
-/-! ### 2. Multi-Document Import-Closure Flattening with Document-Scoped Anonymous Individuals (M2) -/
+/-! ### 2. Multi-Document Import-Closure Flattening with Document-Scoped Anonymous Individuals -/
 
 /-- Flatten a list of ontology documents in an import closure into a single ontology. -/
 def flattenDocs (docs : List Ontology) : Ontology :=
@@ -490,7 +490,7 @@ private theorem axiomHolds_withAnonymous_congr {i : Interpretation dm}
     exact forall_congr' fun x => forall_congr' fun y => imp_congr (hrp rs x y) Iff.rfl
   | _ => rfl
 
-/-- M2 Import-Closure Flattening Theorem:
+/-- Import-Closure Flattening Theorem:
     Given a list of `(docId, ontology)` documents in an import closure with
     pairwise distinct `docId`s (`(scopedDocs.map Prod.fst).Nodup`) where each
     document's anonymous individuals are scoped to its `docId` (`docInScope`),

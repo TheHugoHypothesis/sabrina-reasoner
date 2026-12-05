@@ -1,6 +1,6 @@
 import Sabrina.Kernel.SaturationCompleteness
 
-/-! # V5.1 Certified Local Completion-Graph Models (Grafted onto Global Saturation)
+/-! # Certified local completion-graph models (Grafted onto Global Saturation)
 
     Verifies small finite completion graphs `LocalGraph` over interned `CoreTBox p`
     integer IDs whose outgoing edges may graft directly onto active non-critical nodes
@@ -9,7 +9,7 @@ import Sabrina.Kernel.SaturationCompleteness
     Soundness (`checkLocalModel_sound`) constructs a virtual grafted state
     `graftState st g` (erased at runtime), proves `SatClosed c (graftState st g) (graftCrit crit g)`
     by combining the pre-verified saturation closure on `v < st.rep.size` with the O(|g|)
-    local closure check on `st.rep.size + u`, and invokes V3b's `unravel_models`,
+    local closure check on `st.rep.size + u`, and invokes the unravelling lemma's `unravel_models`,
     `unravel_holds_label`, and `unravel_named_iff` as a black box.
 
     Runtime cost: `O(|g|)` per local model (typically 1–10 nodes), independent of
@@ -17,7 +17,7 @@ import Sabrina.Kernel.SaturationCompleteness
     per ontology.
 -/
 
-namespace Sabrina.OWL2.SatGraph.V5
+namespace Sabrina.OWL2.SatGraph.Coupled
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
@@ -5881,7 +5881,7 @@ theorem localRootOk_sound (c : CoreTBox p) (hcore : CoreProblem c)
 
 /-! ### 6. Headline Soundness & Bulk Countermodel Theorems -/
 
-/-- Generalized soundness theorem for V5 certified local models at any local node `u < g.rep.size`:
+/-- Generalized soundness theorem for Coupled certified local models at any local node `u < g.rep.size`:
     if `certLocalCertCtx` and `checkLocalModel` pass on a core problem, then for every `u < g.rep.size`
     there exists a model `i` of `p` and an element `x₀` realizing every concept in `g.labels[u]`,
     and a core named class `b` holds at `x₀` iff `b` appears as a positive literal in `g.labels[u]`. -/
@@ -5932,7 +5932,7 @@ theorem checkLocalModel_sound_at (c : CoreTBox p)
     rw [hv₀Lab] at hiff
     exact hiff
 
-/-- Headline soundness theorem for V5 certified local models at root node `0`. -/
+/-- Headline soundness theorem for Coupled certified local models at root node `0`. -/
 theorem checkLocalModel_sound (c : CoreTBox p)
     {st : State} {crit : Array Bool} {ctx : LocalCertCtx} {g : LocalGraph} {allowPred : Bool}
     (hcoreB : certifyCoreProblem c = true)
@@ -6022,4 +6022,4 @@ theorem checkLocalModel_sat_and_nonEntails (c : CoreTBox p)
     unfold checkLocalModel at hg; simp [hz] at hg
   exact checkLocalModel_sat_and_nonEntails_at c hcoreB hctx hg 0 hmPos (by simp [localRootOk])
 
-end Sabrina.OWL2.SatGraph.V5
+end Sabrina.OWL2.SatGraph.Coupled

@@ -2,7 +2,7 @@ import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.CLI.OFNQuery
 
-/-! Regression tests for Milestone D:
+/-! Regression tests for the RDF syntaxes:
     - Native W3C RDF/XML parser & OWL 2 RDF-to-Structural mapping
     - Native W3C Turtle 1.1 parser & OWL 2 RDF-to-Structural mapping
     - Extended exact query entailment (property axioms, chains, n-ary, anonymous individuals)

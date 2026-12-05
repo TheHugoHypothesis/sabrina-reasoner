@@ -1,20 +1,20 @@
 import Sabrina.CLI.Query
-import Sabrina.Procedures.Classification.V5Classifier
+import Sabrina.Procedures.Classification.CoupledClassifier
 import Sabrina.Observability.Trace
 
 /-!
-# `sabrina-dev`: developer diagnostics (ROADMAP W.4)
+# `sabrina-dev`: developer diagnostics
 
 Nothing here produces answers; every mode either drives the normal (certified) pipeline with
-tracing on, or runs the untrusted V5 search on one query to show why it does or does not finish.
-It replaces the private V5 diagnostic tool.
+tracing on, or runs the untrusted Coupled search on one query to show why it does or does not finish.
+It replaces the private Coupled diagnostic tool.
 
 ```
 sabrina-dev stages <file> [sabrina-query flags]   stage timings of a classification (JSON lines on stderr)
 sabrina-dev materialize <file> [flags]            same for --materialize (output discarded unless -o)
-sabrina-dev saturation <file> [-o <tsv>]          V2 saturation report (critical classes, timings)
+sabrina-dev saturation <file> [-o <tsv>]          global saturation report (critical classes, timings)
 sabrina-dev critical <file> [--limit n]           named classes the saturation leaves critical
-sabrina-dev class <file> <class IRI> [--steps n]  V5 search for one class at escalating budgets
+sabrina-dev class <file> <class IRI> [--steps n]  Coupled search for one class at escalating budgets
 ```
 -/
 
@@ -27,8 +27,8 @@ open Sabrina.OWL2.RoleAbsorption
 open Sabrina.OWL2.Interned
 open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
-open Sabrina.OWL2.SatGraph.V5
-open Sabrina.OWL2.FastClassification
+open Sabrina.OWL2.SatGraph.Coupled
+open Sabrina.OWL2.Classifiers
 
 private def usage : String :=
   "usage:\n" ++
@@ -52,7 +52,7 @@ private def satStr : SatSearchRes → String
   | .clashed => "clashed"
   | .incomplete => "incomplete"
 
-/-- Run the untrusted V5 SAT and UNSAT searches for one class at escalating budgets
+/-- Run the untrusted Coupled SAT and UNSAT searches for one class at escalating budgets
     (×4 budget, ×2 local-node cap per step), as the classifier would, and report each attempt. -/
 private def classMode (path cls : String) (steps : Nat) : IO UInt32 := do
   let text ← IO.FS.readFile path
@@ -64,14 +64,14 @@ private def classMode (path cls : String) (steps : Nat) : IO UInt32 := do
   unless named.contains cls do
     IO.eprintln s!"class not found: {cls}"; return 2
   let some (_, p0) := normalizeWithDefs (absorbOntology o)
-    | IO.eprintln "normalization failed (outside the V5 fragment)"; return 2
-  let p := v5NormalizeData p0
+    | IO.eprintln "normalization failed (outside the Coupled fragment)"; return 2
+  let p := coupledNormalizeData p0
   let abox := aboxSeeds p
-  let (core, msCore) ← timedIO fun _ => CoreTBox.build p (v5CoreSeeds p named abox)
+  let (core, msCore) ← timedIO fun _ => CoreTBox.build p (coupledCoreSeeds p named abox)
   let ((_, res, aboxStatus), msSat) ← timedIO fun _ => runWithABox core named abox
   line "saturation" [("ms_core_build", toJson msCore), ("ms_saturate", toJson msSat),
     ("nodes", toJson res.state.rep.size), ("inconsistent", toJson aboxStatus.inconsistent)]
-  match v5ClassStatusAt core res cls with
+  match coupledClassStatusAt core res cls with
   | none => line "class" [("iri", toJson cls), ("status", toJson "no saturation node")]; return 0
   | some (idx, v, clashed, crit) =>
     line "class" [("iri", toJson cls), ("concept", toJson idx), ("node", toJson v),
@@ -81,14 +81,14 @@ private def classMode (path cls : String) (steps : Nat) : IO UInt32 := do
       return 0
     let ix := core.index
     let ctx := buildLocalCertCtx core ix res.state res.critical
-    let base := buildV5SearchCtx core ix res.state res.critical ctx
-    let params : V5Params := {}
+    let base := buildCoupledSearchCtx core ix res.state res.critical ctx
+    let params : CoupledParams := {}
     let mut budget := params.satBudget
     let mut nodes := params.maxLocalNodes
     let mut satFound := false
     for step in [0:steps] do
       let sctx := { base with maxLocalNodes := nodes }
-      let (r, ms) ← timedIO fun _ => searchSatV5 core sctx #[idx] {} budget 0
+      let (r, ms) ← timedIO fun _ => searchSatCoupled core sctx #[idx] {} budget 0
       line "sat" [("step", toJson step), ("budget", toJson budget), ("nodes", toJson nodes),
         ("result", toJson (satStr r)), ("ms", toJson ms)]
       if let .sat _ := r then
@@ -97,18 +97,18 @@ private def classMode (path cls : String) (steps : Nat) : IO UInt32 := do
       budget := budget * 4
       nodes := nodes * 2
     if satFound then
-      line "verdict" [("decided_by", toJson "V5 local model (certified by checkLocalModel)")]
+      line "verdict" [("decided_by", toJson "Coupled local model (certified by checkLocalModel)")]
       return 0
     let mut ub := params.unsatBudget
     for step in [0:steps] do
-      let (r, ms) ← timedIO fun _ => proveUnsatV5 core base #[idx] ub
+      let (r, ms) ← timedIO fun _ => proveUnsatCoupled core base #[idx] ub
       line "unsat" [("step", toJson step), ("budget", toJson ub),
         ("result", toJson (if r.isSome then "refuted (certified)" else "no refutation")), ("ms", toJson ms)]
       if r.isSome then break
       ub := ub * 4
     return 0
 
-/-- List the named classes whose saturation node is critical (they go to the V5 tableau). -/
+/-- List the named classes whose saturation node is critical (they go to the Coupled tableau). -/
 private def criticalMode (path : String) (limit : Nat) : IO UInt32 := do
   let text ← IO.FS.readFile path
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast text [] false with
@@ -117,13 +117,13 @@ private def criticalMode (path : String) (limit : Nat) : IO UInt32 := do
   let o := closure.ontology
   let named := Classification.collectNamedClasses o closure.declarations
   let some (_, p0) := normalizeWithDefs (absorbOntology o)
-    | IO.eprintln "normalization failed (outside the V5 fragment)"; return 2
-  let p := v5NormalizeData p0
+    | IO.eprintln "normalization failed (outside the Coupled fragment)"; return 2
+  let p := coupledNormalizeData p0
   let abox := aboxSeeds p
-  let core := CoreTBox.build p (v5CoreSeeds p named abox)
+  let core := CoreTBox.build p (coupledCoreSeeds p named abox)
   let ((_, res, _), ms) ← timedIO fun _ => runWithABox core named abox
   let crit := named.filter fun a =>
-    match v5ClassStatusAt core res a with
+    match coupledClassStatusAt core res a with
     | some (_, _, clashed, c) => c && !clashed
     | none => false
   line "saturation" [("ms", toJson ms), ("classes", toJson named.length), ("critical", toJson crit.length)]

@@ -110,7 +110,7 @@ private def aSubB : Inclusion := ⟨.atom "urn:ex:A", .atom "urn:ex:B"⟩
     checkInclusion cyclicInvFuncProblem aSubB 16 ev && ev.verdict == .independent
   | _, _ => false
 
--- 7. M4 Core ALCHI fragment boundary (`Problem.isCore`) & nested core refutation
+-- 7. Core ALCHI fragment boundary (`Problem.isCore`) & nested core refutation
 private def nestedCoreUnsatProblem : Problem := {
   tbox := [
     ⟨.atom "urn:ex:A", .some ("urn:ex:r", false) (.conj (.atom "urn:ex:B") (.some ("urn:ex:s", true) (.atom "urn:ex:C")))⟩,
@@ -125,7 +125,7 @@ private def nestedCoreUnsatProblem : Problem := {
   | some (.refutation d) => checkEvidence nestedCoreUnsatProblem 16 (.refutation d)
   | _ => false
 
--- 8. M9 Total, budget-free decision procedure over Ranked ALCHI + Regular Role Chains
+-- 8. Total, budget-free decision procedure over Ranked ALCHI + Regular Role Chains
 private def m9RankedInput : Sabrina.OWL2.DecisionProcedure.RankedInput where
   rules := [(("r", false), ("s", false))]
   chains := [Sabrina.RoleChains.Chain.named ["s", "s"] "s"]

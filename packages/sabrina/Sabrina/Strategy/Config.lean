@@ -1,11 +1,11 @@
-import Sabrina.Engines.V5.Params
+import Sabrina.Engines.Coupled.Params
 import Lean.Data.Json
 
 /-!
 # Strategy record
 
 Every knob that decides *how* SABRINA answers, in one place: which engines the classification
-pipeline may try, the V5 search parameters, worker counts and thresholds. See ARCHITECTURE.md
+pipeline may try, the Coupled search parameters, worker counts and thresholds. See ARCHITECTURE.md
 (layer 5) and ROADMAP item W.2.
 
 Correctness never depends on a strategy. Engines are either proved or certified by the Kernel,
@@ -18,57 +18,57 @@ Defaults are exactly the constants used up to v1.3.0 (`default` preset).
 
 namespace Sabrina
 
-open Sabrina.OWL2.SatGraph.V5
+open Sabrina.OWL2.SatGraph.Coupled
 
 structure Strategy where
   /-- Parallel $\mathcal{EL}^{++}$ classifier for ontologies in the EL profile. -/
-  useFastEL : Bool := true
-  /-- Global saturation plus V5 tableau for critical classes (`classifyV5`), and the V5
+  useParallelEL : Bool := true
+  /-- Global saturation plus Coupled tableau for critical classes (`classifyCoupled`), and the Coupled
       materializer for `--materialize`. -/
-  useV5 : Bool := true
+  useCoupled : Bool := true
   /-- Classification read directly off the certified saturation when it decides every class. -/
   useSaturation : Bool := true
-  /-- Horn-$\mathcal{SHIQ}$ consequence-based classifier (FastCB). -/
+  /-- Horn-$\mathcal{SHIQ}$ consequence-based classifier (HornCB). -/
   useHorn : Bool := true
-  /-- Skip FastCB when the certified saturation leaves at most `1 / hornCriticalRatio` of the
+  /-- Skip HornCB when the certified saturation leaves at most `1 / hornCriticalRatio` of the
       classes critical (the tableau then finishes them faster). -/
   hornCriticalRatio : Nat := 4
   /-- Largest ontology (in axioms) for which a global verified model is proposed to seed the
       tableau classifier. -/
   modelSeedMaxAxioms : Nat := 10000
-  /-- V5 search parameters. -/
-  v5 : V5Params := {}
+  /-- Coupled search parameters. -/
+  coupled : CoupledParams := {}
   deriving Repr, Inhabited, BEq
 
 namespace Strategy
 
 /-- Names accepted by `--strategy`. -/
 def presetNames : List String :=
-  ["default", "horn-only", "saturation-only", "v5-only", "tableau-only"]
+  ["default", "horn-only", "saturation-only", "coupled-only", "tableau-only"]
 
 /-- Named presets. Each keeps the tableau as the final complete fallback. -/
 def preset? : String → Option Strategy
   | "default" => some {}
-  | "horn-only" => some { useFastEL := false, useV5 := false, useSaturation := false }
-  | "saturation-only" => some { useFastEL := false, useV5 := false, useHorn := false }
-  | "v5-only" => some { useFastEL := false, useSaturation := false, useHorn := false }
+  | "horn-only" => some { useParallelEL := false, useCoupled := false, useSaturation := false }
+  | "saturation-only" => some { useParallelEL := false, useCoupled := false, useHorn := false }
+  | "coupled-only" => some { useParallelEL := false, useSaturation := false, useHorn := false }
   | "tableau-only" =>
-    some { useFastEL := false, useV5 := false, useSaturation := false, useHorn := false }
+    some { useParallelEL := false, useCoupled := false, useSaturation := false, useHorn := false }
   | _ => none
 
 /-- Set one budget from a `key=value` item of `--budget`. Unknown keys and non-numeric values
     are rejected so typos never pass silently. -/
 def setBudget (s : Strategy) (key : String) (v : Nat) : Option Strategy :=
   match key with
-  | "sat" => some { s with v5 := { s.v5 with satBudget := v } }
-  | "sat-levels" => some { s with v5 := { s.v5 with satLevels := v } }
-  | "nodes" => some { s with v5 := { s.v5 with maxLocalNodes := v } }
-  | "unsat" => some { s with v5 := { s.v5 with unsatBudget := v } }
-  | "crit-abox" => some { s with v5 := { s.v5 with critABoxBudget := v } }
-  | "abox-refute" => some { s with v5 := { s.v5 with aboxRefuteBudget := v } }
-  | "abox-refute-tries" => some { s with v5 := { s.v5 with aboxRefuteTries := v } }
-  | "warm-cache" => some { s with v5 := { s.v5 with warmCacheNodes := v } }
-  | "tasks-per-worker" => some { s with v5 := { s.v5 with tasksPerWorker := max 1 v } }
+  | "sat" => some { s with coupled := { s.coupled with satBudget := v } }
+  | "sat-levels" => some { s with coupled := { s.coupled with satLevels := v } }
+  | "nodes" => some { s with coupled := { s.coupled with maxLocalNodes := v } }
+  | "unsat" => some { s with coupled := { s.coupled with unsatBudget := v } }
+  | "crit-abox" => some { s with coupled := { s.coupled with critABoxBudget := v } }
+  | "abox-refute" => some { s with coupled := { s.coupled with aboxRefuteBudget := v } }
+  | "abox-refute-tries" => some { s with coupled := { s.coupled with aboxRefuteTries := v } }
+  | "warm-cache" => some { s with coupled := { s.coupled with warmCacheNodes := v } }
+  | "tasks-per-worker" => some { s with coupled := { s.coupled with tasksPerWorker := max 1 v } }
   | "horn-critical-ratio" => some { s with hornCriticalRatio := v }
   | "model-seed-max-axioms" => some { s with modelSeedMaxAxioms := v }
   | _ => none
@@ -89,8 +89,8 @@ def applyBudgets (s : Strategy) (spec : String) : Except String Strategy :=
       if k == "shared-seeds" || k == "crit-abox-seeds" then
         match parseSeeds v with
         | some seeds =>
-          if k == "shared-seeds" then .ok { s with v5 := { s.v5 with sharedSeeds := seeds } }
-          else .ok { s with v5 := { s.v5 with critABoxSeeds := seeds } }
+          if k == "shared-seeds" then .ok { s with coupled := { s.coupled with sharedSeeds := seeds } }
+          else .ok { s with coupled := { s.coupled with critABoxSeeds := seeds } }
         | none => .error s!"--budget {k}: expected colon-separated numbers, got '{v}'"
       else
         match v.toNat? with
@@ -106,19 +106,19 @@ open Lean in
 def json (s : Strategy) : Json :=
   Json.mkObj [
     ("engines", Json.mkObj [
-      ("fast_el", toJson s.useFastEL), ("v5", toJson s.useV5),
+      ("parallel_el", toJson s.useParallelEL), ("coupled", toJson s.useCoupled),
       ("saturation", toJson s.useSaturation), ("horn", toJson s.useHorn),
       ("tableau", toJson true)]),
     ("horn_critical_ratio", toJson s.hornCriticalRatio),
     ("model_seed_max_axioms", toJson s.modelSeedMaxAxioms),
-    ("v5", Json.mkObj [
-      ("sat", toJson s.v5.satBudget), ("sat_levels", toJson s.v5.satLevels),
-      ("nodes", toJson s.v5.maxLocalNodes), ("unsat", toJson s.v5.unsatBudget),
-      ("crit_abox", toJson s.v5.critABoxBudget), ("abox_refute", toJson s.v5.aboxRefuteBudget),
-      ("abox_refute_tries", toJson s.v5.aboxRefuteTries),
-      ("warm_cache", toJson s.v5.warmCacheNodes),
-      ("shared_seeds", toJson s.v5.sharedSeeds), ("crit_abox_seeds", toJson s.v5.critABoxSeeds),
-      ("tasks_per_worker", toJson s.v5.tasksPerWorker)])]
+    ("coupled", Json.mkObj [
+      ("sat", toJson s.coupled.satBudget), ("sat_levels", toJson s.coupled.satLevels),
+      ("nodes", toJson s.coupled.maxLocalNodes), ("unsat", toJson s.coupled.unsatBudget),
+      ("crit_abox", toJson s.coupled.critABoxBudget), ("abox_refute", toJson s.coupled.aboxRefuteBudget),
+      ("abox_refute_tries", toJson s.coupled.aboxRefuteTries),
+      ("warm_cache", toJson s.coupled.warmCacheNodes),
+      ("shared_seeds", toJson s.coupled.sharedSeeds), ("crit_abox_seeds", toJson s.coupled.critABoxSeeds),
+      ("tasks_per_worker", toJson s.coupled.tasksPerWorker)])]
 
 private def getNat? (j : Lean.Json) (k : String) : Option Nat :=
   (j.getObjValAs? Nat k).toOption
@@ -135,27 +135,27 @@ def ofJson (j : Lean.Json) : Except String Strategy := do
       | none => throw s!"strategy.preset: unknown preset '{n}'"
     | none => pure ({} : Strategy)
   let eng := (j.getObjVal? "engines").toOption.getD Lean.Json.null
-  let v := (j.getObjVal? "v5").toOption.getD Lean.Json.null
+  let v := (j.getObjVal? "coupled").toOption.getD Lean.Json.null
   let seeds (k : String) (d : List Nat) : List Nat := ((v.getObjValAs? (List Nat) k).toOption).getD d
   pure {
-    useFastEL := (getBool? eng "fast_el").getD base.useFastEL
-    useV5 := (getBool? eng "v5").getD base.useV5
+    useParallelEL := (getBool? eng "parallel_el").getD base.useParallelEL
+    useCoupled := (getBool? eng "coupled").getD base.useCoupled
     useSaturation := (getBool? eng "saturation").getD base.useSaturation
     useHorn := (getBool? eng "horn").getD base.useHorn
     hornCriticalRatio := (getNat? j "horn_critical_ratio").getD base.hornCriticalRatio
     modelSeedMaxAxioms := (getNat? j "model_seed_max_axioms").getD base.modelSeedMaxAxioms
-    v5 := {
-      satBudget := (getNat? v "sat").getD base.v5.satBudget
-      satLevels := (getNat? v "sat_levels").getD base.v5.satLevels
-      maxLocalNodes := (getNat? v "nodes").getD base.v5.maxLocalNodes
-      unsatBudget := (getNat? v "unsat").getD base.v5.unsatBudget
-      critABoxBudget := (getNat? v "crit_abox").getD base.v5.critABoxBudget
-      aboxRefuteBudget := (getNat? v "abox_refute").getD base.v5.aboxRefuteBudget
-      aboxRefuteTries := (getNat? v "abox_refute_tries").getD base.v5.aboxRefuteTries
-      warmCacheNodes := (getNat? v "warm_cache").getD base.v5.warmCacheNodes
-      sharedSeeds := seeds "shared_seeds" base.v5.sharedSeeds
-      critABoxSeeds := seeds "crit_abox_seeds" base.v5.critABoxSeeds
-      tasksPerWorker := max 1 ((getNat? v "tasks_per_worker").getD base.v5.tasksPerWorker) } }
+    coupled := {
+      satBudget := (getNat? v "sat").getD base.coupled.satBudget
+      satLevels := (getNat? v "sat_levels").getD base.coupled.satLevels
+      maxLocalNodes := (getNat? v "nodes").getD base.coupled.maxLocalNodes
+      unsatBudget := (getNat? v "unsat").getD base.coupled.unsatBudget
+      critABoxBudget := (getNat? v "crit_abox").getD base.coupled.critABoxBudget
+      aboxRefuteBudget := (getNat? v "abox_refute").getD base.coupled.aboxRefuteBudget
+      aboxRefuteTries := (getNat? v "abox_refute_tries").getD base.coupled.aboxRefuteTries
+      warmCacheNodes := (getNat? v "warm_cache").getD base.coupled.warmCacheNodes
+      sharedSeeds := seeds "shared_seeds" base.coupled.sharedSeeds
+      critABoxSeeds := seeds "crit_abox_seeds" base.coupled.critABoxSeeds
+      tasksPerWorker := max 1 ((getNat? v "tasks_per_worker").getD base.coupled.tasksPerWorker) } }
 
 end Strategy
 

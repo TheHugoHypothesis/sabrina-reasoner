@@ -1,6 +1,6 @@
 import Sabrina.Frontend.Preprocess.Interned
 
-/-! # Per-Role Regular-Chain Automaton (`RoleAuto`, architecture v2, V4.2)
+/-! # Per-Role Regular-Chain Automaton (`RoleAuto`)
 
     Compiles a regular OWL 2 DL role hierarchy (`p.rules`, `p.chains`) into a
     compact, Moore-minimized deterministic finite automaton per interned role

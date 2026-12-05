@@ -1,14 +1,14 @@
 import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Frontend.IO.FunctionalSyntax
 
-/-! Regression tests for `Sabrina.OWL2.FastLocality`:
+/-! Regression tests for `Sabrina.OWL2.ModuleExtraction`:
     verifies exact agreement between `extractBotModuleFast` / `extractBotModuleWithIndex`
     and `Profile.extractBotModule` across diverse OWL 2 DL axiom forms, always-non-local
     axioms, `LocalityIndex.extend`, and stale-index fallback certification. -/
 
-namespace SabrinaTests.FastLocalityTests
+namespace SabrinaTests.ModuleExtractionTests
 
-open Sabrina.OWL2 Sabrina.OWL2.Profile Sabrina.OWL2.FastLocality
+open Sabrina.OWL2 Sabrina.OWL2.Profile Sabrina.OWL2.ModuleExtraction
 
 private def sameAxiomSet (xs ys : Ontology) : Bool :=
   xs.all (fun a => ys.contains a) && ys.all (fun a => xs.contains a)
@@ -129,4 +129,4 @@ private def sampleWithAlwaysNonLocal : Ontology :=
   sig.hasCls "ex:C" && sig.hasCls "ex:GlobalSuper" && !sig.hasCls "ex:P" &&
     sameAxiomSet leftModule pairModule
 
-end SabrinaTests.FastLocalityTests
+end SabrinaTests.ModuleExtractionTests

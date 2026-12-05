@@ -1831,7 +1831,7 @@ private def isOrderFacet (f : Facet) : Bool :=
   (ratFacetBounds f).isSome
 
 /-- Exact atomic data ranges supported by the wider algebra. -/
-def legacy_isWiderExactAtom : DataRange → Bool
+def base_isWiderExactAtom : DataRange → Bool
   | .datatype t =>
     t == literalDatatype ||
     t == xsd "boolean" ||
@@ -1859,8 +1859,8 @@ private def atomUsesStrSubtype : DataRange → Bool
   | _ => false
 
 /-- Each input atom must be in the wider exact datatype algebra. -/
-def legacy_widerAtomsAdmissible (atoms : List DataRange) : Bool :=
-  atoms.all legacy_isWiderExactAtom
+def base_widerAtomsAdmissible (atoms : List DataRange) : Bool :=
+  atoms.all base_isWiderExactAtom
 
 /-- Total atomic evaluator for all wider exact atoms. -/
 def evalWiderAtom : DataRange → Value → Bool
@@ -1887,9 +1887,9 @@ def evalWiderDataRange : DataRange → Value → Bool
 def evalWiderPartition (pos neg : List DataRange) (v : Value) : Bool :=
   pos.all (evalWiderAtom · v) && neg.all (fun a => !evalWiderAtom a v)
 
-theorem legacy_widerDatatype_supported {t : IRI} (h : legacy_isWiderExactAtom (.datatype t) = true)
+theorem base_widerDatatype_supported {t : IRI} (h : base_isWiderExactAtom (.datatype t) = true)
     (hne : t ≠ literalDatatype) : supportedDatatype t = true := by
-  simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at h
+  simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at h
   rcases h with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
   · exact (hne rfl).elim
   · decide
@@ -1902,10 +1902,10 @@ theorem legacy_widerDatatype_supported {t : IRI} (h : legacy_isWiderExactAtom (.
   · decide
   · decide
 
-theorem legacy_widerRestriction_supported {t : IRI} {fs : List Facet}
-    (h : legacy_isWiderExactAtom (.restriction t fs) = true) :
+theorem base_widerRestriction_supported {t : IRI} {fs : List Facet}
+    (h : base_isWiderExactAtom (.restriction t fs) = true) :
     supportedDatatype t = true ∧ ∀ f ∈ fs, (decodeLiteral f.bound).isSome = true := by
-  simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at h
+  simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at h
   rcases h with ⟨hnum, hfs⟩ | ⟨ht, hfs⟩
   · obtain ⟨⟨k, b⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
     refine ⟨numericBase_supported hb, fun f hf => ?_⟩
@@ -1918,7 +1918,7 @@ theorem legacy_widerRestriction_supported {t : IRI} {fs : List Facet}
       unfold isLenFacet lenFacetBounds at hlf
       cases lengthFacet f.name <;> cases hdec : decodeLiteral f.bound <;> simp [hdec] at hlf ⊢
 
-theorem legacy_evalWiderAtom_iff {a : DataRange} (ha : legacy_isWiderExactAtom a = true)
+theorem base_evalWiderAtom_iff {a : DataRange} (ha : base_isWiderExactAtom a = true)
     (i : Interpretation datatypeMap) (v : Value) :
     evalWiderAtom a v = true ↔ dataHolds i (i.embedValue v) a := by
   cases a with
@@ -1926,13 +1926,13 @@ theorem legacy_evalWiderAtom_iff {a : DataRange} (ha : legacy_isWiderExactAtom a
     simp only [evalWiderAtom]
     by_cases hlit : t = literalDatatype
     · subst hlit; simp [dataHolds, i.literalDatatypeExt]
-    · have hsup : datatypeMap.builtin t := legacy_widerDatatype_supported ha hlit
+    · have hsup : datatypeMap.builtin t := base_widerDatatype_supported ha hlit
       rw [beq_false_of_ne hlit]
       change checkValue t v = true ↔ i.datatypes t (i.embedValue v)
       rw [checkValue_iff, i.datatypeAgreement t hsup (i.embedValue v)]
       exact ⟨fun hv => ⟨v, hv, rfl⟩, fun ⟨w, hw, he⟩ => i.embedValue_injective he ▸ hw⟩
   | restriction t fs =>
-    have ⟨hsup, hbounds⟩ := legacy_widerRestriction_supported ha
+    have ⟨hsup, hbounds⟩ := base_widerRestriction_supported ha
     simp only [evalWiderAtom, Bool.and_eq_true, List.all_eq_true, dataHolds]
     refine and_congr ?_ ?_
     · rw [checkValue_iff, i.datatypeAgreement t hsup (i.embedValue v)]
@@ -1942,7 +1942,7 @@ theorem legacy_evalWiderAtom_iff {a : DataRange} (ha : legacy_isWiderExactAtom a
       simp only [hb]
       exact (facetHolds_iff_check i t f b v hb).symm
   | oneOf ls =>
-    simp only [legacy_isWiderExactAtom] at ha
+    simp only [base_isWiderExactAtom] at ha
     obtain ⟨vs, hvs⟩ := Option.isSome_iff_exists.mp (decodeLiteralsList_isSome ha)
     rw [decodeLiteralsList_iff hvs i (i.embedValue v)]
     simp only [evalWiderAtom, hvs, List.contains_iff_mem]
@@ -2065,7 +2065,7 @@ private def quickSubtypeCandidates (K : Nat) (pos neg : List DataRange) (bounds 
       StringLengthCells.sampleShortlist count n accept
   ((samples.map Value.string).filter (evalWiderPartition pos neg)).eraseDups
 
-def legacy_widerCandidates (K : Nat) (pos neg : List DataRange) : List Value :=
+def base_widerCandidates (K : Nat) (pos neg : List DataRange) : List Value :=
   let M := K + (allOneOfValues neg).length
   let bools := [Value.boolean false, Value.boolean true]
   let oneOfs := allOneOfValues pos ++ allOneOfValues neg
@@ -2165,10 +2165,10 @@ private theorem w_bounded_family_ge_K {pos neg : List DataRange} (K : Nat)
     (hinj : ∀ {k₁ k₂}, k₁ < K + (allOneOfValues neg).length →
       k₂ < K + (allOneOfValues neg).length → mkVal k₁ = mkVal k₂ → k₁ = k₂)
     (hsub : ∀ x ∈ (List.range (K + (allOneOfValues neg).length)).map mkVal,
-      x ∈ legacy_widerCandidates K pos neg)
+      x ∈ base_widerCandidates K pos neg)
     (heval : ∀ k < K + (allOneOfValues neg).length,
       mkVal k ∉ allOneOfValues neg → evalWiderPartition pos neg (mkVal k) = true) :
-    K ≤ ((legacy_widerCandidates K pos neg).eraseDups.filter (evalWiderPartition pos neg)).length := by
+    K ≤ ((base_widerCandidates K pos neg).eraseDups.filter (evalWiderPartition pos neg)).length := by
   let M := K + (allOneOfValues neg).length
   let xs := (List.range M).map mkVal
   have hnd : xs.Nodup := w_nodup_map_range M mkVal hinj
@@ -2176,7 +2176,7 @@ private theorem w_bounded_family_ge_K {pos neg : List DataRange} (K : Nat)
     hnd fun x hx hnb => by
       obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hx
       exact heval k (List.mem_range.mp hk) hnb
-  have h2 := w_filter_length_le_of_sub_eraseDups xs (legacy_widerCandidates K pos neg)
+  have h2 := w_filter_length_le_of_sub_eraseDups xs (base_widerCandidates K pos neg)
     (evalWiderPartition pos neg) hnd hsub
   have hlen : xs.length = M := by simp [xs]
   omega
@@ -2214,20 +2214,20 @@ private theorem checkValue_strTier_false {t : IRI} {tier : StrTier}
     exact (h s l hq).elim
 
 private theorem evalWiderAtom_extractNumAtom_iff {a : DataRange} {k : NumericKind} {b : RatBounds}
-    (ha : legacy_isWiderExactAtom a = true) (hex : extractNumAtom a = some (k, b))
+    (ha : base_isWiderExactAtom a = true) (hex : extractNumAtom a = some (k, b))
     (i : Interpretation datatypeMap) (v : Value)
     (hnot : ∀ q, v ≠ .irrational q := by intro q h; cases h) :
     evalWiderAtom a v = true ↔ ∃ q, v = .number q ∧ k.holds q ∧ b.contains q := by
-  rw [legacy_evalWiderAtom_iff ha i v]
+  rw [base_evalWiderAtom_iff ha i v]
   exact extractNumAtom_iff hex i v hnot
 
 private theorem evalWiderAtom_nonNum_number_false {a : DataRange}
-    (ha : legacy_isWiderExactAtom a = true) (hnoLit : a ≠ .datatype literalDatatype)
+    (ha : base_isWiderExactAtom a = true) (hnoLit : a ≠ .datatype literalDatatype)
     (hnoOneOf : ∀ ls, a ≠ .oneOf ls) (hnoNum : extractNumAtom a = none)
     (q : Rat) : evalWiderAtom a (.number q) = false := by
   cases a with
   | datatype t =>
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
     have hne : t ≠ literalDatatype := fun h => hnoLit (congrArg DataRange.datatype h)
     simp only [evalWiderAtom, beq_false_of_ne hne]
     rcases ha with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
@@ -2244,7 +2244,7 @@ private theorem evalWiderAtom_nonNum_number_false {a : DataRange}
     · rfl
     · rfl
   | restriction t fs =>
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
     rcases ha with ⟨hnum, hfs⟩ | ⟨ht, _⟩
     · obtain ⟨⟨k, b⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
       have hfold : (foldRatFacetBounds b fs).isSome = true := by
@@ -2267,7 +2267,7 @@ private theorem evalWiderAtom_nonNum_number_false {a : DataRange}
   | _ => cases ha
 
 theorem evalWiderAtom_float_or_double_false {a : DataRange}
-    (ha : legacy_isWiderExactAtom a = true) (hnoLit : a ≠ .datatype literalDatatype)
+    (ha : base_isWiderExactAtom a = true) (hnoLit : a ≠ .datatype literalDatatype)
     (hnoOneOf : ∀ ls, a ≠ .oneOf ls) (v : Value)
     (hfd : (∃ f, v = .float f) ∨ (∃ d, v = .double d)) :
     evalWiderAtom a v = false := by
@@ -2275,7 +2275,7 @@ theorem evalWiderAtom_float_or_double_false {a : DataRange}
   have hnotPL : ∀ s l, v ≠ .plainLiteral s l := fun s l h => by rcases hfd with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases h
   cases a with
   | datatype t =>
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
     have hne : t ≠ literalDatatype := fun h => hnoLit (congrArg DataRange.datatype h)
     simp only [evalWiderAtom, beq_false_of_ne hne]
     rcases ha with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
@@ -2294,7 +2294,7 @@ theorem evalWiderAtom_float_or_double_false {a : DataRange}
     · rcases hfd with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> rfl
     · rcases hfd with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> rfl
   | restriction t fs =>
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at ha
     simp only [evalWiderAtom, Bool.and_eq_false_iff]; left
     rcases ha with ⟨hnum, _⟩ | ⟨ht, _⟩
     · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
@@ -2331,7 +2331,7 @@ theorem decimalValue_ofInt (z : Int) : DecimalValue (Rat.ofInt z) :=
   ⟨z, 0, by apply Rat.ext <;> simp [Rat.ofInt, Rat.num_mkRat, Rat.den_mkRat]⟩
 
 private theorem evalWiderAtom_neg_int_iff {a : DataRange}
-    (ha : legacy_isWiderExactAtom a = true) (hnoLit : a ≠ .datatype literalDatatype)
+    (ha : base_isWiderExactAtom a = true) (hnoLit : a ≠ .datatype literalDatatype)
     (i : Interpretation datatypeMap) (z : Int) :
     evalWiderAtom a (.integer z) = false ↔
       ∀ b ∈ (match a with
@@ -2345,7 +2345,7 @@ private theorem evalWiderAtom_neg_int_iff {a : DataRange}
         ¬ b.contains z := by
   cases a with
   | oneOf ls =>
-    simp only [legacy_isWiderExactAtom] at ha
+    simp only [base_isWiderExactAtom] at ha
     obtain ⟨vs, hvs⟩ := Option.isSome_iff_exists.mp (decodeLiteralsList_isSome ha)
     simp only [evalWiderAtom, hvs, Option.getD_some, Bool.eq_false_iff, ne_eq,
       List.contains_iff_mem, List.mem_filterMap]
@@ -2410,7 +2410,7 @@ private theorem evalWiderAtom_neg_int_iff {a : DataRange}
   | _ => cases ha
 
 private theorem evalWiderAtom_neg_rat_iff {a : DataRange} {stratum : NumericKind}
-    (ha : legacy_isWiderExactAtom a = true) (hnoLit : a ≠ .datatype literalDatatype)
+    (ha : base_isWiderExactAtom a = true) (hnoLit : a ≠ .datatype literalDatatype)
     (i : Interpretation datatypeMap) {q : Rat}
     (hstratum : (stratum = .dec ∧ DecimalValue q ∧ q.den ≠ 1) ∨
       (stratum = .rat ∧ ¬ DecimalValue q)) :
@@ -2448,7 +2448,7 @@ private theorem evalWiderAtom_neg_rat_iff {a : DataRange} {stratum : NumericKind
         · simp [NumericKind.holds]
   cases a with
   | oneOf ls =>
-    simp only [legacy_isWiderExactAtom] at ha
+    simp only [base_isWiderExactAtom] at ha
     obtain ⟨vs, hvs⟩ := Option.isSome_iff_exists.mp (decodeLiteralsList_isSome ha)
     simp only [evalWiderAtom, hvs, negRatBoundsForStratum, Option.getD_some,
       Bool.eq_false_iff, ne_eq, List.contains_iff_mem, List.mem_filterMap]
@@ -2510,7 +2510,7 @@ private theorem lenFacetBounds_isSome_spec {f : Facet} (h : isLenFacet f = true)
       all_goals cases lf <;> contradiction
 
 private theorem evalWiderAtom_lenRestriction_iff {t : IRI} {fs : List Facet} {b : NatBounds}
-    (ha : legacy_isWiderExactAtom (.restriction t fs) = true)
+    (ha : base_isWiderExactAtom (.restriction t fs) = true)
     (hfsAll : ∀ f ∈ fs, isLenFacet f = true)
     (hfold : foldLenFacetBounds {} fs = some b)
     (i : Interpretation datatypeMap) (v : Value) (n : Nat)
@@ -2519,8 +2519,8 @@ private theorem evalWiderAtom_lenRestriction_iff {t : IRI} {fs : List Facet} {b 
         (facetSpace t f.name (.number q) v ↔
           ∃ lf, lengthFacet f.name = some lf ∧ lf.holdsNat q.num.toNat n)) :
     evalWiderAtom (.restriction t fs) v = true ↔ valueSpace t v ∧ b.contains n := by
-  have ⟨hsup, _⟩ := legacy_widerRestriction_supported ha
-  rw [legacy_evalWiderAtom_iff ha i v]
+  have ⟨hsup, _⟩ := base_widerRestriction_supported ha
+  rw [base_evalWiderAtom_iff ha i v]
   simp only [dataHolds, i.datatypeAgreement t hsup (i.embedValue v)]
   constructor
   · rintro ⟨⟨w, hw, he⟩, hfs⟩
@@ -2556,12 +2556,12 @@ private theorem sampleWordBounds_cover {α} (alphabet : BoundedWords.Alphabet α
     {K : Nat} {pos neg : List DataRange} {bounds : List NatBounds}
     (wrap : List α → Value) (hwrapInj : ∀ {xs ys}, wrap xs = wrap ys → xs = ys)
     (hsub : ∀ xs ∈ sampleWordBounds alphabet filler (K + (allOneOfValues neg).length) bounds,
-      wrap xs ∈ legacy_widerCandidates K pos neg)
+      wrap xs ∈ base_widerCandidates K pos neg)
     (heval : ∀ xs, wrap xs ∉ allOneOfValues neg →
       (∃ b ∈ bounds, b.contains xs.length) → evalWiderPartition pos neg (wrap xs) = true)
     {xs : List α} (hxs : ∃ b ∈ bounds, b.contains xs.length) :
-    K ≤ ((legacy_widerCandidates K pos neg).eraseDups.filter (evalWiderPartition pos neg)).length ∨
-      wrap xs ∈ legacy_widerCandidates K pos neg := by
+    K ≤ ((base_widerCandidates K pos neg).eraseDups.filter (evalWiderPartition pos neg)).length ∨
+      wrap xs ∈ base_widerCandidates K pos neg := by
   let count := K + (allOneOfValues neg).length
   obtain ⟨b, hb, hcontains⟩ := hxs
   cases upper : b.upper with
@@ -2600,12 +2600,12 @@ private theorem sampleWordBounds_cover {α} (alphabet : BoundedWords.Alphabet α
 private theorem sampleLenStrings_cover {K : Nat} {pos neg : List DataRange} {bounds : List NatBounds}
     (wrap : String → Value) (hwrapInj : ∀ {s₁ s₂}, wrap s₁ = wrap s₂ → s₁ = s₂)
     (hsub : ∀ s ∈ sampleLenStringsForBounds (K + (allOneOfValues neg).length) bounds,
-      wrap s ∈ legacy_widerCandidates K pos neg)
+      wrap s ∈ base_widerCandidates K pos neg)
     (heval : ∀ s, wrap s ∉ allOneOfValues neg →
       (∃ b ∈ bounds, b.contains s.length) → evalWiderPartition pos neg (wrap s) = true)
     {s : String} (hs : ∃ b ∈ bounds, b.contains s.length) :
-    K ≤ ((legacy_widerCandidates K pos neg).eraseDups.filter (evalWiderPartition pos neg)).length ∨
-      wrap s ∈ legacy_widerCandidates K pos neg := by
+    K ≤ ((base_widerCandidates K pos neg).eraseDups.filter (evalWiderPartition pos neg)).length ∨
+      wrap s ∈ base_widerCandidates K pos neg := by
   have h := sampleWordBounds_cover (K := K) (pos := pos) (neg := neg) (bounds := bounds)
     BoundedWords.scalars 'a' (fun xs => wrap (String.ofList xs))
     (fun {xs ys} eq => by
@@ -2620,10 +2620,10 @@ private theorem lengthFacet_holds_iff_holdsNat (lf : LengthFacet) (n : Nat) (s :
     lf.holds n s ↔ lf.holdsNat n s.length := by
   cases lf <;> rfl
 
-/-! Standalone per-sort atom evaluators (keeps `legacy_cover_of_evalWiderPartition` fast) -/
+/-! Standalone per-sort atom evaluators (keeps `base_cover_of_evalWiderPartition` fast) -/
 
 private theorem evalWiderAtom_plainLiteral_lang_iff (i : Interpretation datatypeMap)
-    {a : DataRange} (ha : legacy_isWiderExactAtom a = true)
+    {a : DataRange} (ha : base_isWiderExactAtom a = true)
     (hnoLit : a ≠ .datatype literalDatatype) (hnoOneOf : ∀ ls, a ≠ .oneOf ls)
     (s' l' : String) (hlne : l' ≠ "") :
     evalWiderAtom a (.plainLiteral s' l') = true ↔
@@ -2635,7 +2635,7 @@ private theorem evalWiderAtom_plainLiteral_lang_iff (i : Interpretation datatype
   cases a with
   | datatype t =>
     have hne : t ≠ literalDatatype := fun h => hnoLit (congrArg DataRange.datatype h)
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
     simp only [evalWiderAtom, beq_false_of_ne hne, extractLenOf]
     rcases ha with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
     · exact (hne rfl).elim
@@ -2678,7 +2678,7 @@ private theorem evalWiderAtom_plainLiteral_lang_iff (i : Interpretation datatype
     · exact ⟨(fun h => by cases h), (fun ⟨_, h, _⟩ => by split at h <;> first | (rename_i he; exact absurd he (by decide)) | cases h)⟩
   | restriction t fs =>
     have ha' := ha
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
     rcases ha with ⟨hnum, _⟩ | ⟨ht, hfs⟩
     · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
       have hneP : t ≠ rdf "PlainLiteral" := by intro rfl; cases hb
@@ -2712,14 +2712,14 @@ private theorem evalWiderAtom_plainLiteral_lang_iff (i : Interpretation datatype
   | _ => cases ha
 
 private theorem evalWiderAtom_string_noSub_iff (i : Interpretation datatypeMap)
-    {a : DataRange} (ha : legacy_isWiderExactAtom a = true) (hns : atomUsesStrSubtype a = false)
+    {a : DataRange} (ha : base_isWiderExactAtom a = true) (hns : atomUsesStrSubtype a = false)
     (hnoLit : a ≠ .datatype literalDatatype) (hnoOneOf : ∀ ls, a ≠ .oneOf ls) (s' : String) :
     evalWiderAtom a (Value.string s') = true ↔
       ∃ b, extractStrOrPlainLen a = some b ∧ b.contains s'.length := by
   cases a with
   | datatype t =>
     have hne : t ≠ literalDatatype := fun h => hnoLit (congrArg DataRange.datatype h)
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
     simp only [evalWiderAtom, beq_false_of_ne hne, extractStrOrPlainLen]
     rcases ha with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
     · exact (hne rfl).elim
@@ -2752,7 +2752,7 @@ private theorem evalWiderAtom_string_noSub_iff (i : Interpretation datatypeMap)
     · exact ⟨(fun h => by cases h), (fun ⟨_, h, _⟩ => by split at h <;> first | (rename_i he; exact absurd he (by decide)) | cases h)⟩
   | restriction t fs =>
     have ha' := ha
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
     rcases ha with ⟨hnum, _⟩ | ⟨ht, hfs⟩
     · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
       have hneSP : (t == xsd "string" || t == rdf "PlainLiteral") = false := by
@@ -2826,14 +2826,14 @@ private theorem evalWiderAtom_subtype_eq {a : DataRange} (h : atomUsesStrSubtype
   | _ => cases h
 
 private theorem evalWiderAtom_anyURI_iff (i : Interpretation datatypeMap)
-    {a : DataRange} (ha : legacy_isWiderExactAtom a = true)
+    {a : DataRange} (ha : base_isWiderExactAtom a = true)
     (hnoLit : a ≠ .datatype literalDatatype) (hnoOneOf : ∀ ls, a ≠ .oneOf ls) (s' : String) :
     evalWiderAtom a (.anyURI s') = true ↔
       ∃ b, extractLenOf (xsd "anyURI") a = some b ∧ b.contains s'.length := by
   cases a with
   | datatype t =>
     have hne : t ≠ literalDatatype := fun h => hnoLit (congrArg DataRange.datatype h)
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
     simp only [evalWiderAtom, beq_false_of_ne hne, extractLenOf]
     rcases ha with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
     · exact (hne rfl).elim
@@ -2856,7 +2856,7 @@ private theorem evalWiderAtom_anyURI_iff (i : Interpretation datatypeMap)
     · exact ⟨(fun h => by cases h), (fun ⟨_, h, _⟩ => by split at h <;> first | (rename_i he; exact absurd he (by decide)) | cases h)⟩
   | restriction t fs =>
     have ha' := ha
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
     rcases ha with ⟨hnum, _⟩ | ⟨ht, hfs⟩
     · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
       have hneU : t ≠ xsd "anyURI" := by intro rfl; cases hb
@@ -2886,14 +2886,14 @@ private theorem evalWiderAtom_anyURI_iff (i : Interpretation datatypeMap)
   | _ => cases ha
 
 private theorem evalWiderAtom_hexBinary_iff (i : Interpretation datatypeMap)
-    {a : DataRange} (ha : legacy_isWiderExactAtom a = true)
+    {a : DataRange} (ha : base_isWiderExactAtom a = true)
     (hnoLit : a ≠ .datatype literalDatatype) (hnoOneOf : ∀ ls, a ≠ .oneOf ls) (bs' : List UInt8) :
     evalWiderAtom a (.hexBinary bs') = true ↔
       ∃ b, extractLenOf (xsd "hexBinary") a = some b ∧ b.contains bs'.length := by
   cases a with
   | datatype t =>
     have hne : t ≠ literalDatatype := fun h => hnoLit (congrArg DataRange.datatype h)
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
     simp only [evalWiderAtom, beq_false_of_ne hne, extractLenOf]
     rcases ha with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
     · exact (hne rfl).elim
@@ -2916,7 +2916,7 @@ private theorem evalWiderAtom_hexBinary_iff (i : Interpretation datatypeMap)
     · exact ⟨(fun h => by cases h), (fun ⟨_, h, _⟩ => by split at h <;> first | (rename_i he; exact absurd he (by decide)) | cases h)⟩
   | restriction t fs =>
     have ha' := ha
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
     rcases ha with ⟨hnum, _⟩ | ⟨ht, hfs⟩
     · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
       have hneH : t ≠ xsd "hexBinary" := by intro rfl; cases hb
@@ -2946,14 +2946,14 @@ private theorem evalWiderAtom_hexBinary_iff (i : Interpretation datatypeMap)
   | _ => cases ha
 
 private theorem evalWiderAtom_base64Binary_iff (i : Interpretation datatypeMap)
-    {a : DataRange} (ha : legacy_isWiderExactAtom a = true)
+    {a : DataRange} (ha : base_isWiderExactAtom a = true)
     (hnoLit : a ≠ .datatype literalDatatype) (hnoOneOf : ∀ ls, a ≠ .oneOf ls) (bs' : List UInt8) :
     evalWiderAtom a (.base64Binary bs') = true ↔
       ∃ b, extractLenOf (xsd "base64Binary") a = some b ∧ b.contains bs'.length := by
   cases a with
   | datatype t =>
     have hne : t ≠ literalDatatype := fun h => hnoLit (congrArg DataRange.datatype h)
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
     simp only [evalWiderAtom, beq_false_of_ne hne, extractLenOf]
     rcases ha with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
     · exact (hne rfl).elim
@@ -2976,7 +2976,7 @@ private theorem evalWiderAtom_base64Binary_iff (i : Interpretation datatypeMap)
     · exact ⟨(fun h => by cases h), (fun ⟨_, h, _⟩ => by split at h <;> first | (rename_i he; exact absurd he (by decide)) | cases h)⟩
   | restriction t fs =>
     have ha' := ha
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at ha
     rcases ha with ⟨hnum, _⟩ | ⟨ht, hfs⟩
     · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
       have hneB : t ≠ xsd "base64Binary" := by intro rfl; cases hb
@@ -3005,7 +3005,7 @@ private theorem evalWiderAtom_base64Binary_iff (i : Interpretation datatypeMap)
   | oneOf ls => exact (hnoOneOf ls rfl).elim
   | _ => cases ha
 
-private theorem evalWiderAtom_xmlLiteral_eq {a : DataRange} (ha : legacy_isWiderExactAtom a = true)
+private theorem evalWiderAtom_xmlLiteral_eq {a : DataRange} (ha : base_isWiderExactAtom a = true)
     (hno1 : ∀ ls, a ≠ .oneOf ls) {s₁ s₂ : String}
     (hs₁ : checkCanonicalXMLLiteral s₁ = true) (hs₂ : checkCanonicalXMLLiteral s₂ = true) :
     evalWiderAtom a (.xmlLiteral s₁) = evalWiderAtom a (.xmlLiteral s₂) := by
@@ -3014,7 +3014,7 @@ private theorem evalWiderAtom_xmlLiteral_eq {a : DataRange} (ha : legacy_isWider
     by_cases hlit : t = literalDatatype
     · subst hlit; simp [evalWiderAtom]
     · simp only [evalWiderAtom, beq_false_of_ne hlit]
-      simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
+      simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at ha
       rcases ha with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
       · exact (hlit rfl).elim
       · rfl
@@ -3035,7 +3035,7 @@ private theorem evalWiderAtom_xmlLiteral_eq {a : DataRange} (ha : legacy_isWider
       · rfl
       · rfl
   | restriction t fs =>
-    simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at ha
+    simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at ha
     have hf (u : String) : checkValue t (.xmlLiteral u) = false := by
       rcases ha with ⟨hnum, _⟩ | ⟨ht, _⟩
       · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
@@ -3176,18 +3176,18 @@ private theorem evalWiderPartition_irrational_iff {pos neg : List DataRange} {q 
       · exact hneg ha
       · exact h b ⟨a, ha, hb⟩ hc
 
-theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
-    (hadm : legacy_widerAtomsAdmissible (pos ++ neg) = true)
+theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
+    (hadm : base_widerAtomsAdmissible (pos ++ neg) = true)
     (i : Interpretation datatypeMap)
     {v₀ : Value} (hv₀ : evalWiderPartition pos neg v₀ = true)
     (ha₀ : ∃ a₀ ∈ pos, a₀ ≠ .datatype literalDatatype)
     (hdate : ∀ dt, v₀ ≠ .dateTime dt) :
-    K ≤ ((legacy_widerCandidates K pos neg).eraseDups.filter (evalWiderPartition pos neg)).length ∨
-      v₀ ∈ legacy_widerCandidates K pos neg := by
-  simp only [legacy_widerAtomsAdmissible, List.all_eq_true, List.mem_append] at hadm
+    K ≤ ((base_widerCandidates K pos neg).eraseDups.filter (evalWiderPartition pos neg)).length ∨
+      v₀ ∈ base_widerCandidates K pos neg := by
+  simp only [base_widerAtomsAdmissible, List.all_eq_true, List.mem_append] at hadm
   have hallAtom := hadm
-  have hpos : ∀ a ∈ pos, legacy_isWiderExactAtom a = true := fun a ha => hallAtom a (.inl ha)
-  have hneg : ∀ a ∈ neg, legacy_isWiderExactAtom a = true := fun a ha => hallAtom a (.inr ha)
+  have hpos : ∀ a ∈ pos, base_isWiderExactAtom a = true := fun a ha => hallAtom a (.inl ha)
+  have hneg : ∀ a ∈ neg, base_isWiderExactAtom a = true := fun a ha => hallAtom a (.inr ha)
   obtain ⟨hposAll, hnegAll⟩ := Bool.and_eq_true_iff.mp hv₀
   have hposEv (a : DataRange) (ha : a ∈ pos) : evalWiderAtom a v₀ = true :=
     List.all_eq_true.mp hposAll a ha
@@ -3200,7 +3200,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
     have hmem : v₀ ∈ allOneOfValues pos :=
       w_mem_allOneOfValues_of_mem hls (evalWiderAtom_oneOf_mem (hposEv (.oneOf ls) hls))
     refine .inr ?_
-    simp only [legacy_widerCandidates, List.mem_append]
+    simp only [base_widerCandidates, List.mem_append]
     right
     left; left; left; left; left; left; left; left; left; left; left; left; right; left
     exact hmem
@@ -3211,7 +3211,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
     cases v₀ with
     | boolean b =>
       refine .inr ?_
-      simp only [legacy_widerCandidates, List.mem_append]
+      simp only [base_widerCandidates, List.mem_append]
       right
       left; left; left; left; left; left; left; left; left; left; left; left; left
       cases b <;> simp
@@ -3283,7 +3283,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           have hmem : q.num ∈ sInts := sampleIntSet_complete_of_lt K _ hlt hqIn
           refine .inr ?_
           rw [hqEq]
-          simp only [legacy_widerCandidates, List.mem_append]
+          simp only [base_widerCandidates, List.mem_append]
           right
           left; left; left; left; left; left; left; left; left; left; left; right
           exact List.mem_map_of_mem hmem
@@ -3291,8 +3291,8 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           let xs := sInts.map Value.integer
           have hnd : xs.Nodup := w_nodup_map_inj
             (fun h => congrArg Rat.num (Value.number.inj h)) (sampleIntSet_nodup K _)
-          have hsub : ∀ x ∈ xs, x ∈ legacy_widerCandidates K pos neg := fun x hx => by
-            simp only [legacy_widerCandidates, List.mem_append]
+          have hsub : ∀ x ∈ xs, x ∈ base_widerCandidates K pos neg := fun x hx => by
+            simp only [base_widerCandidates, List.mem_append]
             right
             left; left; left; left; left; left; left; left; left; left; left; right
             exact hx
@@ -3302,7 +3302,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
                 obtain ⟨z, hz, rfl⟩ := List.mem_map.mp hx
                 exact (hevalInt z).mpr (sampleIntSet_sound K _ hz)
             rw [hfeq]
-          have hle := w_filter_length_le_of_sub_eraseDups xs (legacy_widerCandidates K pos neg)
+          have hle := w_filter_length_le_of_sub_eraseDups xs (base_widerCandidates K pos neg)
             (evalWiderPartition pos neg) hnd hsub
           have hlen : xs.length = sInts.length := List.length_map Value.integer
           omega
@@ -3347,15 +3347,15 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           · have hqIn := (hevalDec q hdec hden1).mp hv₀
             have hmem : q ∈ sDecs := sampleProperDecSet_complete_of_lt K _ hlt hqIn hdec hden1
             refine .inr ?_
-            simp only [legacy_widerCandidates, List.mem_append]
+            simp only [base_widerCandidates, List.mem_append]
             right
             left; left; left; left; left; left; left; left; left; left; right
             exact List.mem_map_of_mem hmem
           · refine .inl ?_
             let xs := sDecs.map Value.number
             have hnd : xs.Nodup := w_nodup_map_inj (fun h => Value.number.inj h) (sampleProperDecSet_nodup K _)
-            have hsub : ∀ x ∈ xs, x ∈ legacy_widerCandidates K pos neg := fun x hx => by
-              simp only [legacy_widerCandidates, List.mem_append]
+            have hsub : ∀ x ∈ xs, x ∈ base_widerCandidates K pos neg := fun x hx => by
+              simp only [base_widerCandidates, List.mem_append]
               right
               left; left; left; left; left; left; left; left; left; left; right
               exact hx
@@ -3366,7 +3366,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
                   obtain ⟨hcon, hdec', hden'⟩ := sampleProperDecSet_sound K _ hq'
                   exact (hevalDec q' hdec' hden').mpr hcon
               rw [hfeq]
-            have hle := w_filter_length_le_of_sub_eraseDups xs (legacy_widerCandidates K pos neg)
+            have hle := w_filter_length_le_of_sub_eraseDups xs (base_widerCandidates K pos neg)
               (evalWiderPartition pos neg) hnd hsub
             have hlen : xs.length = sDecs.length := List.length_map Value.number
             omega
@@ -3410,15 +3410,15 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           · have hqIn := (hevalRat q hdec).mp hv₀
             have hmem : q ∈ sRats := sampleNonDecRatSet_complete_of_lt K _ hlt hqIn hdec
             refine .inr ?_
-            simp only [legacy_widerCandidates, List.mem_append]
+            simp only [base_widerCandidates, List.mem_append]
             right
             left; left; left; left; left; left; left; left; left; right
             exact List.mem_map_of_mem hmem
           · refine .inl ?_
             let xs := sRats.map Value.number
             have hnd : xs.Nodup := w_nodup_map_inj (fun h => Value.number.inj h) (sampleNonDecRatSet_nodup K _)
-            have hsub : ∀ x ∈ xs, x ∈ legacy_widerCandidates K pos neg := fun x hx => by
-              simp only [legacy_widerCandidates, List.mem_append]
+            have hsub : ∀ x ∈ xs, x ∈ base_widerCandidates K pos neg := fun x hx => by
+              simp only [base_widerCandidates, List.mem_append]
               right
               left; left; left; left; left; left; left; left; left; right
               exact hx
@@ -3429,7 +3429,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
                   obtain ⟨hcon, hndec'⟩ := sampleNonDecRatSet_sound K _ hq'
                   exact (hevalRat q' hndec').mpr hcon
               rw [hfeq]
-            have hle := w_filter_length_le_of_sub_eraseDups xs (legacy_widerCandidates K pos neg)
+            have hle := w_filter_length_le_of_sub_eraseDups xs (base_widerCandidates K pos neg)
               (evalWiderPartition pos neg) hnd hsub
             have hlen : xs.length = sRats.length := List.length_map Value.number
             omega
@@ -3438,7 +3438,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
       · subst hlang
         by_cases hsub : (pos ++ neg).any atomUsesStrSubtype = true
         · let bounds := vennLenBounds extractStrOrPlainLen pos neg
-          have hallLen (a : DataRange) (b : NatBounds) (hexact : legacy_isWiderExactAtom a = true)
+          have hallLen (a : DataRange) (b : NatBounds) (hexact : base_isWiderExactAtom a = true)
               (hb : extractStrOrPlainLen a = some b) (s' : String) :
               evalWiderAtom a (Value.string s') = true ↔ b.contains s'.length := by
             have hnolit : a ≠ .datatype literalDatatype := by intro rfl; cases hb
@@ -3612,15 +3612,15 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
             intro v hv
             have hholds := (List.mem_filter.mp (List.mem_eraseDups.mp hv)).2
             refine List.mem_filter.mpr ⟨List.mem_eraseDups.mpr ?_, hholds⟩
-            simp only [legacy_widerCandidates, List.mem_append]
+            simp only [base_widerCandidates, List.mem_append]
             right
             left; left; left; left; left; left; left; right
             rw [ite_eq_left htier, ite_eq_left hquick]
             exact hv
           let count := K + (allOneOfValues neg).length
           have hCandidate (s' : String) (hs' : s' ∈ sampleSubtypeLengths count bounds accept) :
-              Value.string s' ∈ legacy_widerCandidates K pos neg := by
-            simp only [legacy_widerCandidates, List.mem_append]
+              Value.string s' ∈ base_widerCandidates K pos neg := by
+            simp only [base_widerCandidates, List.mem_append]
             right
             left; left; left; left; left; left; left; right
             rw [ite_eq_left htier, ite_eq_right hquick]
@@ -3653,7 +3653,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
             have haccept : accept (String.ofList (s.toList.map stringCharacterProfile)) = true :=
               hacceptFlags _ (by simpa using stringSubtypeFlags_profile s.toList)
             have hm (t : String) (ht : t ∈ StringLengthCells.sample count s.length accept) :
-                Value.string t ∈ legacy_widerCandidates K pos neg := by
+                Value.string t ∈ base_widerCandidates K pos neg := by
               apply hCandidate
               rw [sampleSubtypeLengths, List.mem_flatMap]
               refine ⟨b, hb, ?_⟩
@@ -3674,7 +3674,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
                   obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hx
                   obtain ⟨_, hl, hf⟩ := hw t ht
                   exact heval t hf havoid ⟨b, hb, hl.symm ▸ hsLength⟩
-              have hle := w_filter_length_le_of_sub_eraseDups vs (legacy_widerCandidates K pos neg)
+              have hle := w_filter_length_le_of_sub_eraseDups vs (base_widerCandidates K pos neg)
                 (evalWiderPartition pos neg) hvnd fun x hx => by
                   obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hx
                   exact hm t (hw t ht).1
@@ -3726,7 +3726,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           exact sampleLenStrings_cover
             Value.string (fun h => (Value.plainLiteral.inj h).1)
             (fun s' hs' => by
-              simp only [legacy_widerCandidates, List.mem_append]
+              simp only [base_widerCandidates, List.mem_append]
               right
               left; left; left; left; left; left; left; left; right
               exact List.mem_map_of_mem hs')
@@ -3767,7 +3767,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
             simp [String.length] at hl; omega)
           (fun x hx => by
             obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hx
-            simp only [legacy_widerCandidates, List.mem_append]
+            simp only [base_widerCandidates, List.mem_append]
             right
             left; left; left; left; left; left; right
             rw [List.mem_flatMap]
@@ -3833,7 +3833,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
       exact sampleLenStrings_cover
         Value.anyURI (fun h => Value.anyURI.inj h)
         (fun s' hs' => by
-          simp only [legacy_widerCandidates, List.mem_append]
+          simp only [base_widerCandidates, List.mem_append]
           right
           left; left; left; left; left; right
           exact List.mem_map_of_mem hs')
@@ -3845,7 +3845,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
         | datatype t =>
           have hne : t ≠ literalDatatype := fun h => ha₀Ne (congrArg DataRange.datatype h)
           simp only [evalWiderAtom, beq_false_of_ne hne] at ha₀Ev
-          simp only [legacy_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at hwa
+          simp only [base_isWiderExactAtom, Bool.or_eq_true, beq_iff_eq] at hwa
           rcases hwa with (((((((((rfl | rfl) | hnum) | hstr) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl)
           · exact (hne rfl).elim
           · cases ha₀Ev
@@ -3861,7 +3861,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           · cases ha₀Ev
           · cases ha₀Ev
         | restriction t fs =>
-          simp only [legacy_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hwa
+          simp only [base_isWiderExactAtom, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hwa
           have hf : checkValue t (.xmlLiteral s) = false := by
             rcases hwa with ⟨hnum, _⟩ | ⟨ht, _⟩
             · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp hnum
@@ -3876,7 +3876,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           have hl := congrArg String.length (Value.xmlLiteral.inj h)
           simp [String.length] at hl; exact hl)
         (fun x hx => by
-          simp only [legacy_widerCandidates, List.mem_append]
+          simp only [base_widerCandidates, List.mem_append]
           right
           left; left; left; left; right; exact hx)
         (fun k _ hnb => by
@@ -3927,7 +3927,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
       exact sampleWordBounds_cover BoundedWords.bytes 0
         Value.hexBinary (fun h => Value.hexBinary.inj h)
         (fun bs' hbs' => by
-          simp only [legacy_widerCandidates, List.mem_append]
+          simp only [base_widerCandidates, List.mem_append]
           right
           left; left; left; right
           exact List.mem_map_of_mem hbs')
@@ -3970,7 +3970,7 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
       exact sampleWordBounds_cover BoundedWords.bytes 0
         Value.base64Binary (fun h => Value.base64Binary.inj h)
         (fun bs' hbs' => by
-          simp only [legacy_widerCandidates, List.mem_append]
+          simp only [base_widerCandidates, List.mem_append]
           right
           left; left; right
           exact List.mem_map_of_mem hbs')
@@ -3995,12 +3995,12 @@ theorem legacy_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
         exact .inr (List.mem_append_left _ (List.mem_map_of_mem hm))
       · let xs := samples.map Value.irrational
         have hnd : xs.Nodup := w_nodup_map_inj Value.irrational.inj (sampleProperDecSet_nodup K bs)
-        have hsub : ∀ x ∈ xs, x ∈ legacy_widerCandidates K pos neg := fun x hx => List.mem_append_left _ hx
+        have hsub : ∀ x ∈ xs, x ∈ base_widerCandidates K pos neg := fun x hx => List.mem_append_left _ hx
         have hfilter : xs.filter (evalWiderPartition pos neg) = xs := List.filter_eq_self.mpr fun x hx => by
           obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hx
           obtain ⟨hb, hd, hi⟩ := sampleProperDecSet_sound K bs hr
           exact (evalWiderPartition_irrational_iff ⟨hd, hi⟩ hn hp).mpr hb
-        have hle := w_filter_length_le_of_sub_eraseDups xs (legacy_widerCandidates K pos neg)
+        have hle := w_filter_length_le_of_sub_eraseDups xs (base_widerCandidates K pos neg)
           (evalWiderPartition pos neg) hnd hsub
         rw [hfilter] at hle
         have hlen : xs.length = samples.length := List.length_map ..

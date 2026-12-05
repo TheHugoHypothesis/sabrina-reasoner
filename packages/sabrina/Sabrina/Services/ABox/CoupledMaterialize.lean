@@ -1,14 +1,14 @@
 import Sabrina.Services.ABox.Materialize
-import Sabrina.Procedures.Classification.V5Classifier
+import Sabrina.Procedures.Classification.CoupledClassifier
 
 /-!
-# V5 materialization (`V5Materialize`)
+# Coupled materialization (`CoupledMaterialize`)
 
-Materializes an ontology with **one** `classifyV5` call instead of one tableau run per
+Materializes an ontology with **one** `classifyCoupled` call instead of one tableau run per
 candidate axiom (`Materialize.materializeWith`, which this file leaves untouched).
 
 Every query becomes a subsumption between fresh class names `nm k` (prefix
-`urn:sabrina:v5mat:`) added to the ontology by definitions:
+`urn:sabrina:coupledmat:`) added to the ontology by definitions:
 
 | query                | fresh definition                    | subsumption          |
 |----------------------|-------------------------------------|----------------------|
@@ -20,24 +20,24 @@ Every query becomes a subsumption between fresh class names `nm k` (prefix
 
 The fresh names are a conservative extension (`withDefs`: reinterpret every fresh name by
 its definition), so each subsumption is entailed by the extended ontology iff the original
-query is entailed by `o`. `classifyV5_sound_complete` then gives soundness **and**
-completeness of every output category (`v5MatCore_sound_complete`). Property assertions are
+query is entailed by `o`. `classifyCoupled_sound_complete` then gives soundness **and**
+completeness of every output category (`coupledMatCore_sound_complete`). Property assertions are
 decided exactly for every candidate pair `(r, b)` / `(dp, v)` handed in; the wrapper builds
 these candidates from the told role/data-property closure.
 -/
 
-namespace Sabrina.OWL2.V5Materialize
+namespace Sabrina.OWL2.CoupledMaterialize
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.RoleAbsorption
-open Sabrina.OWL2.FastClassification
+open Sabrina.OWL2.Classifiers
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery (axiomAnonDocs classAnonDocs indAnonDocs axiomHolds_withAnonymous_agree)
 
 /-! ### 1. Fresh names -/
 
-def pre : String := "urn:sabrina:v5mat:"
+def pre : String := "urn:sabrina:coupledmat:"
 
 def nm (k : Nat) : IRI := pre ++ Nat.repr k
 
@@ -633,9 +633,9 @@ theorem entails_dataAssert_iff (hF : Fresh o ds) {i k : Nat} {a dp : IRI} {l : L
 end Reductions
 
 
-/-! ### 6. The materializer core (`v5MatCore`) -/
+/-! ### 6. The materializer core (`coupledMatCore`) -/
 
-structure V5MatOut where
+structure CoupledMatOut where
   consistent : Bool
   subsumptions : List (IRI × IRI)
   unsatisfiable : List IRI
@@ -706,15 +706,15 @@ def guards (o : Ontology) (classes inds : List IRI) (objCands : List (IRI × IRI
   (List.range ds.length).all (fun i => pm[nm (1 + i)]? == some i) &&
   objCands.all (fun rb => !indsSet.contains rb.2 || (idx[rb.2]?).isSome)
 
-/-- Materialize with one `classifyV5` call over `o` plus fresh definitions. `none` when the
-    guards fail or `classifyV5` cannot certify the extended ontology. -/
-def v5MatCore (o : Ontology) (classes inds props : List IRI) (objCands : List (IRI × IRI))
+/-- Materialize with one `classifyCoupled` call over `o` plus fresh definitions. `none` when the
+    guards fail or `classifyCoupled` cannot certify the extended ontology. -/
+def coupledMatCore (o : Ontology) (classes inds props : List IRI) (objCands : List (IRI × IRI))
     (dataCands : List (IRI × Literal)) (numWorkers : Nat := 8)
-    (params : SatGraph.V5.V5Params := {}) : Option V5MatOut :=
+    (params : SatGraph.Coupled.CoupledParams := {}) : Option CoupledMatOut :=
   let ds := buildDefs inds props objCands dataCands
   if guards o classes inds objCands ds then
     let names := classes ++ (List.range ds.length).map (fun i => nm (1 + i))
-    match classifyV5Traced (defAxioms ds 1 ++ o) names numWorkers params with
+    match classifyCoupledTraced (defAxioms ds 1 ++ o) names numWorkers params with
     | none => none
     | some h =>
       if h.consistent then
@@ -821,12 +821,12 @@ theorem mem_names_nm {classes : List IRI} {ds : List Def} {i : Nat} {d : Def}
   have hi : i < ds.length := (List.getElem?_eq_some_iff.mp hd).1
   exact List.mem_append_right _ (List.mem_map.mpr ⟨i, List.mem_range.mpr hi, rfl⟩)
 
-/-- Soundness **and** completeness of every output category of `v5MatCore`. Object and data
+/-- Soundness **and** completeness of every output category of `coupledMatCore`. Object and data
     property assertions are complete for the candidate pairs handed in. -/
-theorem v5MatCore_sound_complete {o : Ontology} {classes inds props : List IRI}
+theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List IRI}
     {objCands : List (IRI × IRI)} {dataCands : List (IRI × Literal)} {numWorkers : Nat}
-    {params : SatGraph.V5.V5Params}
-    {m : V5MatOut} (hm : v5MatCore o classes inds props objCands dataCands numWorkers params = some m) :
+    {params : SatGraph.Coupled.CoupledParams}
+    {m : CoupledMatOut} (hm : coupledMatCore o classes inds props objCands dataCands numWorkers params = some m) :
     (m.consistent = false → ¬ Satisfiable datatypeMap o) ∧
     (m.consistent = true →
       Satisfiable datatypeMap o ∧
@@ -845,7 +845,7 @@ theorem v5MatCore_sound_complete {o : Ontology} {classes inds props : List IRI}
         Entails datatypeMap o [.objectAssertion (.named r) (.named a) (.named b)]) ∧
       (∀ dp a l, (dp, a, l) ∈ m.dataAsserts ↔
         (dp, l) ∈ dataCands ∧ a ∈ inds ∧ Entails datatypeMap o [.dataAssertion dp (.named a) l])) := by
-  unfold v5MatCore at hm
+  unfold coupledMatCore at hm
   generalize hds : buildDefs inds props objCands dataCands = ds at hm
   dsimp only at hm
   split at hm
@@ -889,7 +889,7 @@ theorem v5MatCore_sound_complete {o : Ontology} {classes inds props : List IRI}
   split at hm
   case h_1 => cases hm
   rename_i hh hcls5
-  have spec := classifyV5_sound_complete ((classifyV5Traced_eq _ _ _ _).symm.trans hcls5)
+  have spec := classifyCoupled_sound_complete ((classifyCoupledTraced_eq _ _ _ _).symm.trans hcls5)
   split at hm
   case isFalse hcons =>
     cases hm
@@ -1189,7 +1189,7 @@ def dataCandidates (o : Ontology) : List (IRI × Literal) := Id.run do
       for s in sup.getD dp #[] do queue := queue.push (s, l)
   return out.toList
 
-/-! ### 9. Materialization output (`v5MaterializeWith`) -/
+/-! ### 9. Materialization output (`coupledMaterializeWith`) -/
 
 open Sabrina.OWL2.Materialize (MaterializeOptions MaterializeResult)
 
@@ -1220,7 +1220,7 @@ private def directTypePairs (types : List (IRI × IRI)) (subsSet : Std.HashSet (
     (cs.filter fun c => !cs.any fun d => d != c && subsSet.contains (d, c) && !subsSet.contains (c, d)).toList.map (a, ·)
 
 /-- Inferred axioms of each requested category. -/
-def rawInferred (m : V5MatOut) (opts : MaterializeOptions) : List Axiom :=
+def rawInferred (m : CoupledMatOut) (opts : MaterializeOptions) : List Axiom :=
   let subsSet := Std.HashSet.ofList m.subsumptions
   let typesSet := Std.HashSet.ofList m.types
   let unsSet := Std.HashSet.ofList m.unsatisfiable
@@ -1277,10 +1277,10 @@ def assertedStep (m : Std.HashMap String (List Axiom)) (a : Axiom) : Std.HashMap
 def assertedIndex (o : Ontology) : Std.HashMap String (List Axiom) :=
   o.foldl assertedStep {}
 
-/-- Classes, individuals, properties, and candidates for `o`, then `v5MatCore`. -/
-def v5MaterializeWith (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
+/-- Classes, individuals, properties, and candidates for `o`, then `coupledMatCore`. -/
+def coupledMaterializeWith (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
     (opts : MaterializeOptions := {}) (numWorkers : Nat := 8)
-    (params : SatGraph.V5.V5Params := {}) : Option (V5MatOut × MaterializeResult) :=
+    (params : SatGraph.Coupled.CoupledParams := {}) : Option (CoupledMatOut × MaterializeResult) :=
   let classes := (Classification.collectNamedClasses o decls).filter fun c =>
     SROIQD.isCoreClassIRI c && !usesAbsorbPrefix c && !c.startsWith pre
   let inds := Classification.collectNamedIndividuals o decls
@@ -1288,7 +1288,7 @@ def v5MaterializeWith (o : Ontology) (decls : List FunctionalSyntax.EntityDecl :
   let props := if opts.includeSubObjectProperties then allProps else []
   let objCands := if opts.includeObjectPropertyAssertions then objCandidates o inds allProps else []
   let dataCands := if opts.includeDataPropertyAssertions then dataCandidates o else []
-  match v5MatCore o classes inds props objCands dataCands numWorkers params with
+  match coupledMatCore o classes inds props objCands dataCands numWorkers params with
   | none => none
   | some m =>
     if m.consistent then
@@ -1302,9 +1302,9 @@ def v5MaterializeWith (o : Ontology) (decls : List FunctionalSyntax.EntityDecl :
       some (m, { consistent := false, assertedAxioms := o, inferredAxioms := [],
                  materializedOntology := if opts.includeAsserted then o else [] })
 
-def v5Materialize (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
+def coupledMaterialize (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
     (opts : MaterializeOptions := {}) (numWorkers : Nat := 8) : Option MaterializeResult :=
-  (v5MaterializeWith o decls opts numWorkers).map Prod.snd
+  (coupledMaterializeWith o decls opts numWorkers).map Prod.snd
 
 /-! ### 10. Correctness of the materialization output -/
 
@@ -1394,7 +1394,7 @@ theorem mem_assertedIndex {o : Ontology} {k : String} {b : Axiom}
   · exact h'
 
 /-- Every raw inferred axiom comes from one of the output categories. -/
-theorem mem_rawInferred {m : V5MatOut} {opts : MaterializeOptions} {ax : Axiom}
+theorem mem_rawInferred {m : CoupledMatOut} {opts : MaterializeOptions} {ax : Axiom}
     (h : ax ∈ rawInferred m opts) :
     (∃ a b, (a, b) ∈ m.subsumptions ∧ ax = .subClassOf (.named a) (.named b)) ∨
     (∃ g : List IRI, (∀ a ∈ g, ∀ b ∈ g, a ≠ b → (a, b) ∈ m.subsumptions) ∧
@@ -1478,13 +1478,13 @@ theorem entails_equivalent {D : DatatypeMap} {o : Ontology} {g : List IRI}
   have hba := holds_of_entails (by simp [axiomAnonDocs, classAnonDocs]) (h b hb a ha (Ne.symm hne)) hJ
   exact ⟨hab x, hba x⟩
 
-/-- `v5MaterializeWith` meets the `materializeWith_entailed` specification, its core output is
-    sound and complete (`v5MatCore_sound_complete`), and every axiom of a requested category is
+/-- `coupledMaterializeWith` meets the `materializeWith_entailed` specification, its core output is
+    sound and complete (`coupledMatCore_sound_complete`), and every axiom of a requested category is
     either asserted or inferred. -/
-theorem v5MaterializeWith_spec {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
-    {opts : MaterializeOptions} {numWorkers : Nat} {params : SatGraph.V5.V5Params}
-    {m : V5MatOut} {res : MaterializeResult}
-    (hm : v5MaterializeWith o decls opts numWorkers params = some (m, res)) :
+theorem coupledMaterializeWith_spec {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
+    {opts : MaterializeOptions} {numWorkers : Nat} {params : SatGraph.Coupled.CoupledParams}
+    {m : CoupledMatOut} {res : MaterializeResult}
+    (hm : coupledMaterializeWith o decls opts numWorkers params = some (m, res)) :
     (res.consistent = false → ¬ Satisfiable datatypeMap o) ∧
     (res.consistent = true →
       Satisfiable datatypeMap o ∧
@@ -1493,14 +1493,14 @@ theorem v5MaterializeWith_spec {o : Ontology} {decls : List FunctionalSyntax.Ent
         ∀ i : Interpretation datatypeMap, models i res.materializedOntology ↔ models i o) ∧
       (∀ ax ∈ rawInferred m opts, ax ∈ o ∨ ax ∈ res.inferredAxioms)) ∧
     ∃ classes inds props objCands dataCands,
-      v5MatCore o classes inds props objCands dataCands numWorkers params = some m ∧
+      coupledMatCore o classes inds props objCands dataCands numWorkers params = some m ∧
       m.consistent = res.consistent := by
-  unfold v5MaterializeWith at hm
+  unfold coupledMaterializeWith at hm
   dsimp only at hm
   split at hm
   · cases hm
   rename_i m' hcore
-  have hspec := v5MatCore_sound_complete hcore
+  have hspec := coupledMatCore_sound_complete hcore
   split at hm
   case isFalse hcons =>
     cases hm
@@ -1550,4 +1550,4 @@ theorem v5MaterializeWith_spec {o : Ontology} {decls : List FunctionalSyntax.Ent
 
 end OutputProof
 
-end Sabrina.OWL2.V5Materialize
+end Sabrina.OWL2.CoupledMaterialize

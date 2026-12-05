@@ -1,5 +1,5 @@
-import Sabrina.Engines.Legacy.LocalCompletion
-import Sabrina.Engines.Legacy.GraphSaturation
+import Sabrina.Engines.CompletionGraph.LocalCompletion
+import Sabrina.Engines.CompletionGraph.GraphSaturation
 
 /-!
 # Completion-graph cache
@@ -25,7 +25,7 @@ that model and are answered only when the extension passes the same check:
   witnesses reused through the cache.
 -/
 
-namespace Sabrina.OWL2.FastCB
+namespace Sabrina.OWL2.HornCB
 
 open Sabrina.OWL2
 
@@ -456,4 +456,4 @@ def atLeastRefute (c : CompletionCache mod) (a b : IRI) (numWorkers : Nat := 1) 
 
 end CompletionCache
 
-end Sabrina.OWL2.FastCB
+end Sabrina.OWL2.HornCB

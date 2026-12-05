@@ -1,10 +1,14 @@
-import Sabrina.Kernel.V5LocalModel
-import Sabrina.Kernel.V5Refute
-import Sabrina.Kernel.V5Graft
-import Sabrina.Engines.V5.Params
+import Sabrina.Kernel.LocalModelCheck
+import Sabrina.Kernel.RefutationCheck
+import Sabrina.Kernel.SaturationGraft
+import Sabrina.Engines.Coupled.Params
 import Sabrina.Observability.Trace
 
-/-! # V5.3 Untrusted Fast Tableau Search over Interned CoreTBox & Global Saturation
+/-! # Saturation-coupled tableau search (untrusted)
+
+    Tableau search over the interned `CoreTBox` coupled with the global saturation, after
+    Steigmiller & Glimm, *Pay-As-You-Go Description Logic Reasoning by Coupling Tableau and
+    Saturation Procedures* (JAIR 54, 2015).
 
     Produces kernel-checkable certificates directly over `CoreTBox p` integer IDs:
     - SAT answers return a `LocalGraph` verified by `checkLocalModel`.
@@ -15,14 +19,14 @@ import Sabrina.Observability.Trace
        on arrival of any concept `j` with `st.nodeOf[j]? = some v`.
     2. Saturation blocking (grafting): emit `.satNode v` edges directly onto active
        non-critical saturation nodes whenever graft checks hold.
-    3. Cached completion-graph inlining (`V5SubGraphCache`): pre-solve directly critical
+    3. Cached completion-graph inlining (`CoupledSubGraphCache`): pre-solve directly critical
        saturation nodes once and inline their `LocalGraph`s into critical descendants.
     4. Local DAG/cycle reuse (blocking) and disjunct-choice caching.
-    5. Clean proof-producing tableau (`proveUnsatV5`) with dependency-directed backjumping
+    5. Clean proof-producing tableau (`proveUnsatCoupled`) with dependency-directed backjumping
        emitting certified `IntRefute` trees on UNSAT.
 -/
 
-namespace Sabrina.OWL2.SatGraph.V5
+namespace Sabrina.OWL2.SatGraph.Coupled
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
@@ -32,10 +36,10 @@ open Sabrina.OWL2.Interned
 open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
 
-/-! ### 1. Precomputed Immutable Search Context (`V5SearchCtx`) -/
+/-! ### 1. Precomputed Immutable Search Context (`CoupledSearchCtx`) -/
 
 /-- Read-only search index built once per ontology and shared across parallel workers. -/
-structure V5SearchCtx where
+structure CoupledSearchCtx where
   ix : CoreTBox.Index
   st : State
   crit : Array Bool
@@ -66,7 +70,7 @@ structure V5SearchCtx where
   -- Precomputed per-sat-node backward-universal list `(ρ', g')` for fast graft checks
   satBackAlls : Array (Array (Nat × Nat))
   hasAnyNom : Bool := false
-  /-- Cap on local completion-graph nodes per query. Not ontology-tuned: `searchSatV5` doubles it
+  /-- Cap on local completion-graph nodes per query. Not ontology-tuned: `searchSatCoupled` doubles it
       (and quadruples the call budget) each time a query ends `.incomplete`. -/
   maxLocalNodes : Nat := 96
   /-- O(1) lookup `(role, filler) ↦ existConceptIds` from `ctx.existByRole`. -/
@@ -97,7 +101,7 @@ private def mapPushArr {α β : Type} [BEq α] [Hashable α]
     (m : Std.HashMap α (Array β)) (k : α) (v : β) : Std.HashMap α (Array β) :=
   m.alter k fun old => some ((old.getD #[]).push v)
 
-/-- Exceptions to label-transfer closure (`V5SearchCtx.satTransferOpen`), computed in parallel. -/
+/-- Exceptions to label-transfer closure (`CoupledSearchCtx.satTransferOpen`), computed in parallel. -/
 def buildSatTransferOpen (st : State) (nodeOf : Std.HashMap Nat Nat) (limit : Nat) :
     Array (Std.HashSet Nat) :=
   let n := min limit st.rep.size
@@ -119,15 +123,15 @@ def buildSatTransferOpen (st : State) (nodeOf : Std.HashMap Nat Nat) (limit : Na
     return out
   tasks.foldl (fun acc t => acc ++ t.get) (Array.mkEmpty n)
 
-/-- Build the read-only `V5SearchCtx` once per ontology.
+/-- Build the read-only `CoupledSearchCtx` once per ontology.
     When `st` has a shared model stacked on top of the original saturation `origSt`, pass
     `origNodeCount? := some origSt.rep.size` and `origNodeOf? := some origSt.nodeOf` so
     saturation label transfer only copies necessary consequences from `origSt`, while
     `.satNode` witness grafting uses all active nodes of `st`. -/
-def buildV5SearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (ctx : LocalCertCtx)
     (origNodeCount? : Option Nat := none)
-    (origNodeOf? : Option (Std.HashMap Nat Nat) := none) : V5SearchCtx := Id.run do
+    (origNodeOf? : Option (Std.HashMap Nat Nat) := none) : CoupledSearchCtx := Id.run do
   let t := c.table
   let csz := t.concepts.size
   let n := st.rep.size
@@ -268,23 +272,23 @@ def buildV5SearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       (origNodeCount?.getD st.rep.size)
   }
 
-/-! ### 2. Cached Completion-Graph Pool (`V5SubGraphCache`) -/
+/-! ### 2. Cached Completion-Graph Pool (`CoupledSubGraphCache`) -/
 
 /-- Pre-solved certified `LocalGraph` cache for directly critical saturation nodes
     and preferred disjunct choices. Immutable once warmed, shared across workers. -/
-structure V5SubGraphCache where
+structure CoupledSubGraphCache where
   /-- Maps critical saturation node `v` to a certified `LocalGraph` realizing `st.labels[v]`. -/
   byNode : Std.HashMap Nat LocalGraph := {}
   /-- Maps disjunction concept ID `j` to `true` if the right disjunct should be tried first. -/
   disjPrefRight : Std.HashMap Nat Bool := {}
 
-/-- Result of a V5 tableau query. Every `.sat` / `.unsat` is kernel-checked before returning. -/
-inductive V5Result where
+/-- Result of a Coupled tableau query. Every `.sat` / `.unsat` is kernel-checked before returning. -/
+inductive CoupledResult where
   | sat (g : LocalGraph)
   | unsat (pf : IntRefute)
   | unknown
 
-/-! ### 3. Fast Local Completion-Graph Search (`searchSatV5`) -/
+/-! ### 3. Fast Local Completion-Graph Search (`searchSatCoupled`) -/
 
 private structure SatState where
   rep : Array Nat
@@ -301,9 +305,9 @@ private structure SatState where
   -- Mapping from sorted seed key to local node index for DAG/cycle reuse
   seedToNode : Std.HashMap (Array Nat) Nat
   clashed : Bool
-  -- `(u, j)` for every chain-relevant label `j ∈ labelList[u]` (`V5SearchCtx.chainRel`)
+  -- `(u, j)` for every chain-relevant label `j ∈ labelList[u]` (`CoupledSearchCtx.chainRel`)
   chainLabs : Array (Nat × Nat) := #[]
-  -- `oblList[u]`: the obligation labels of `labelList[u]` (`V5SearchCtx.isObl`), in order
+  -- `oblList[u]`: the obligation labels of `labelList[u]` (`CoupledSearchCtx.isObl`), in order
   oblList : Array (Array Nat) := #[]
 
 private instance : Inhabited LocalEdge :=
@@ -324,7 +328,7 @@ private def SatState.empty : SatState := {
 
 private instance : Inhabited SatState := ⟨SatState.empty⟩
 
-private def SatState.addLabel (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
+private def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u j : Nat) : SatState :=
   if s.clashed || u ≥ s.rep.size then s
   else if (s.labels[u]!).contains j then s
@@ -353,7 +357,7 @@ private def SatState.addLabel (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatStat
             oblList := if sctx.isObl.getD j false then s.oblList.modify u (·.push j) else s.oblList }
           s
 
-private def SatState.addLoop (sctx : V5SearchCtx) (s : SatState) (u ρ : Nat) : SatState := Id.run do
+private def SatState.addLoop (sctx : CoupledSearchCtx) (s : SatState) (u ρ : Nat) : SatState := Id.run do
   if s.clashed || u ≥ s.rep.size || ρ ≥ sctx.ix.superRoles.size then return s
   if (s.loops[u]!).contains ρ then return s
   let mut st := s
@@ -372,12 +376,12 @@ private def SatState.addLoop (sctx : V5SearchCtx) (s : SatState) (u ρ : Nat) : 
     if !(st.loops[u]!).contains invR then todo := todo.push invR
   return st
 where
-  ctx_check_loop_clash (st : SatState) (sctx : V5SearchCtx) (u r : Nat) : Bool :=
+  ctx_check_loop_clash (st : SatState) (sctx : CoupledSearchCtx) (u r : Nat) : Bool :=
     if sctx.irrefByRole.contains r || sctx.asymByRole.contains r then true
     else
       (sctx.disjByRole.getD r #[]).any fun (other, _, _) => (st.loops[u]!).contains other
 
-private def SatState.allocNode (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
+private def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (repId : Nat) : Nat × SatState := Id.run do
   let u := s.rep.size
   let mut st : SatState := { s with
@@ -400,7 +404,7 @@ private def SatState.allocNode (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatSta
 
 /-- Check if grafting an edge `(u, role, filler) → .satNode v` satisfies all `checkLocalModel`
     per-edge obligations on `v` (and return any backward-universal fillers `g'` needed at `u`). -/
-private def checkSatGraft (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
+private def checkSatGraft (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u role filler count v : Nat) : Option (Array Nat) := Id.run do
   if sctx.ctx.hasNonSimpleChar then return none
   if !sctx.satActive.getD v false || sctx.graftBan.contains v then return none
@@ -479,7 +483,7 @@ private def checkSatGraft (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
   return some backNeed
 
 /-- Check if a single edge `(role, target)` has any role-characteristic clash on `u`. -/
-private def edgeHasCharClash (sctx : V5SearchCtx) (role : Nat) (tgtHasNom : Bool) : Bool := Id.run do
+private def edgeHasCharClash (sctx : CoupledSearchCtx) (role : Nat) (tgtHasNom : Bool) : Bool := Id.run do
   if sctx.ctx.hasNonSimpleChar then return true
   let sup := sctx.ix.superRoles.getD role #[]
   for ρ in sctx.ctx.asymIds do
@@ -501,7 +505,7 @@ private def edgeHasCharClash (sctx : V5SearchCtx) (role : Nat) (tgtHasNom : Bool
   return false
 
 /-- Add an outgoing edge from local node `u` and propagate immediate edge triggers. -/
-private def SatState.addEdge (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
+private def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u role filler count : Nat) (tgt : LocalTarget) (grp? : Option Nat := none) : SatState := Id.run do
   if s.clashed || u ≥ s.rep.size then return s
   let tgtHasNom := match tgt with
@@ -579,7 +583,7 @@ private def SatState.addEdge (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState
   return st
 
 /-- Try to inline a cached certified `LocalGraph` `subG` as the target of `(u, role, filler, count)`. -/
-private def tryInlineSubGraph (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
+private def tryInlineSubGraph (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u role filler count : Nat) (subG : LocalGraph) : Option SatState := Id.run do
   if subG.rep.isEmpty || s.rep.size + subG.rep.size > 64 || sctx.ctx.hasNonSimpleChar then return none
   let rootLab := subG.labels.getD 0 {}
@@ -667,7 +671,7 @@ private def tryInlineSubGraph (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatStat
 
 /-- Materialize all edges in group `grp` at local node `u` pointing to `.satNode v`
     into a fresh local node `uNew` initialized from `st.labelList[v]` and `st.loops[v]`. -/
-private def SatState.materializeSatTarget (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
+private def SatState.materializeSatTarget (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u grp v : Nat) : Option (Nat × SatState) := Id.run do
   if s.rep.size ≥ sctx.maxLocalNodes then return none
   let repV := sctx.st.rep.getD v 0
@@ -719,7 +723,7 @@ private def SatState.materializeSatTarget (c : CoreTBox p) (sctx : V5SearchCtx) 
 /-- Deterministic propagation loop for `SatState` (labels, saturation transfer,
     TBox antecedents, loops, universals, nominals, data CSP & data antecedents,
     and O(|g|) chain-universal + chain-existential propagation). -/
-private partial def SatState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (s0 : SatState) : SatState := Id.run do
+private partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SatState) : SatState := Id.run do
   let t := c.table
   let mut st := s0
   -- Nodes that received a data label in this pass: only their DataCSP can have changed.
@@ -1069,7 +1073,7 @@ private def SatState.toLocalGraph (s : SatState) : LocalGraph :=
 
 /-- Build a `LocalGraph` from `s`, automatically populating `nomOverrides` for any local node
     whose label strictly extends an eligible saturation nominal node `r`. -/
-private def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState) :
+private def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) :
     LocalGraph := Id.run do
   let m := s.rep.size
   let mut rep := s.rep
@@ -1201,7 +1205,7 @@ private def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : V5Search
   return { rep, labels, labelList, out, loops, nomOverrides, nomDeact }
 
 /-- Merge local node `u2` into `u1` inside `SatState` (redirecting edges/groups). -/
-private def SatState.mergeLocalNodes (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
+private def SatState.mergeLocalNodes (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u1 u2 : Nat) : SatState := Id.run do
   if s.clashed || u1 == u2 || u1 ≥ s.rep.size || u2 ≥ s.rep.size then return s
   let mut st := s
@@ -1236,7 +1240,7 @@ private def SatState.mergeLocalNodes (c : CoreTBox p) (sctx : V5SearchCtx) (s : 
   return st
 
 /-- Merge two distinct edge groups `g1`, `g2` at node `u` (unifying their targets and groups). -/
-private def SatState.mergeEdgeGroups (c : CoreTBox p) (sctx : V5SearchCtx) (s : SatState)
+private def SatState.mergeEdgeGroups (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u g1 g2 : Nat) : Option SatState := Id.run do
   let edgesU := s.out[u]!
   let mut tgt1? : Option LocalTarget := none
@@ -1368,7 +1372,7 @@ inductive SatSearchRes where
     - `0`: does not break any `.min` (safe to merge immediately)
     - `1`: breaks a `.min` whose filler does not force `(sRole, d)` (last-resort repair merge only)
     - `2`: breaks a `.min` irreparably (`sameTarget` or `(ρ, f)` forces `(sRole, d)`) — must skip. -/
-private def mergesBreakMinLevel (c : CoreTBox p) (sctx : V5SearchCtx)
+private def mergesBreakMinLevel (c : CoreTBox p) (sctx : CoupledSearchCtx)
     (locLabels : Array (Std.HashSet Nat)) (locHasNom : Array Bool)
     (labelListU : Array Nat) (edgesU : Array LocalEdge)
     (sRole d g1 g2 : Nat) (sameTarget : Bool) : Nat := Id.run do
@@ -1403,7 +1407,7 @@ private def mergesBreakMinLevel (c : CoreTBox p) (sctx : V5SearchCtx)
   return lvl
 
 /-- Find the next unsatisfied obligation in `SatState` and branch/expand with a global step budget. -/
-private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : V5SubGraphCache)
+private partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
     (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatSearchRes × Nat := Id.run do
   if budget == 0 then
     return (.incomplete, 0)
@@ -1941,7 +1945,7 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : V5SearchCtx) (cache : 
   else
     return (.incomplete, rem)
 where
-  checkUnsupRefuted (c : CoreTBox p) (sctx : V5SearchCtx) (lab : Std.HashSet Nat) : Nat → Nat → Bool
+  checkUnsupRefuted (c : CoreTBox p) (sctx : CoupledSearchCtx) (lab : Std.HashSet Nat) : Nat → Nat → Bool
     | 0, _ => false
     | fuel + 1, k =>
       if decide (k < c.table.concepts.size) &&
@@ -1955,7 +1959,7 @@ where
         | .conj l r => checkUnsupRefuted c sctx lab fuel l || checkUnsupRefuted c sctx lab fuel r
         | _ => false
       else false
-  collectUnsupDuals (c : CoreTBox p) (sctx : V5SearchCtx) : Nat → Nat → Array Nat
+  collectUnsupDuals (c : CoreTBox p) (sctx : CoupledSearchCtx) : Nat → Nat → Array Nat
     | 0, _ => #[]
     | fuel + 1, k =>
       if k < c.table.nodes.size then
@@ -1971,8 +1975,8 @@ where
       else #[]
 
 /-- One search attempt at a fixed budget / local-node cap. -/
-private def searchSatV5Once (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
-    (cache : V5SubGraphCache) (budget : Nat) : SatSearchRes := Id.run do
+private def searchSatCoupledOnce (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
+    (cache : CoupledSubGraphCache) (budget : Nat) : SatSearchRes := Id.run do
   if premises.isEmpty then return .incomplete
   let (u0, s0) := SatState.empty.allocNode c sctx premises[0]!
   let mut s := s0
@@ -1988,11 +1992,11 @@ private def searchSatV5Once (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Ar
 /-- Run fast local completion-graph search for `premises`. Instead of a fixed ontology-tuned budget,
     an `.incomplete` outcome escalates geometrically (budget ×4, local-node cap ×2) for up to
     `levels` extra attempts, so hard queries get more room and easy ones stay cheap. -/
-def searchSatV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
-    (cache : V5SubGraphCache := {}) (budget : Nat := 1500) (levels : Nat := 2) : SatSearchRes :=
-  match searchSatV5Once c sctx premises cache budget, levels with
+def searchSatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
+    (cache : CoupledSubGraphCache := {}) (budget : Nat := 1500) (levels : Nat := 2) : SatSearchRes :=
+  match searchSatCoupledOnce c sctx premises cache budget, levels with
   | .incomplete, levels' + 1 =>
-    searchSatV5 c { sctx with maxLocalNodes := sctx.maxLocalNodes * 2 } premises cache (budget * 4) levels'
+    searchSatCoupled c { sctx with maxLocalNodes := sctx.maxLocalNodes * 2 } premises cache (budget * 4) levels'
   | res, _ => res
 
 /-- Critical-ABox model search. Roots `R`: every critical, non-clashed saturation node of a
@@ -2002,7 +2006,7 @@ def searchSatV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
     graph without grafting onto `D`, and active nominal nodes whose local copies gained labels join
     `R` for the next round. The result overrides `R` and deactivates `D \ R`. Untrusted: the caller
     grafts it with `graftStateWithNodeOf` and certifies it with `certLocalCertCtx`. -/
-def buildCritABoxModel (c : CoreTBox p) (sctx0 : V5SearchCtx) (budget : Nat := 200000)
+def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat := 200000)
     (levels : Nat := 2) : Option LocalGraph := Id.run do
   let t := c.table
   let n := sctx0.st.rep.size
@@ -2049,7 +2053,7 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : V5SearchCtx) (budget : Nat := 2
       for ρ in sctx.st.loops.getD r {} do
         s := s.addLoop sctx u ρ
     if s.clashed then return none
-    let res := Observability.timed "v5.crit_abox.round" (fun _ => (searchSatAux c sctx {} true bud s 2).1)
+    let res := Observability.timed "coupled.crit_abox.round" (fun _ => (searchSatAux c sctx {} true bud s 2).1)
       (fun r => [("roots", .nat roots.size), ("budget", .nat bud), ("level", .nat lvl),
                  ("result", .str (match r with | .sat _ => "sat" | .clashed => "clashed" | .incomplete => "incomplete"))])
     match res with
@@ -2079,9 +2083,9 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : V5SearchCtx) (budget : Nat := 2
         return some { g with nomOverrides, nomDeact }
   return none
 
-/-! ### 4. Proof-Producing UNSAT Tableau (`proveUnsatV5`) -/
+/-! ### 4. Proof-Producing UNSAT Tableau (`proveUnsatCoupled`) -/
 
-/-- Linear proof step logged during deterministic propagation in `proveUnsatV5`. -/
+/-- Linear proof step logged during deterministic propagation in `proveUnsatCoupled`. -/
 private inductive PStep where
   | satTransfer (u j : Nat) (ks : Array Nat)
   | addTop (u j : Nat)
@@ -2163,7 +2167,7 @@ private def PState.init (premises : Array Nat) : PState := Id.run do
     labelQueue := q
   }
 
-private def PState.addLabelLocal (c : CoreTBox p) (sctx : V5SearchCtx) (ps : PState)
+private def PState.addLabelLocal (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps : PState)
     (u k : Nat) : PState :=
   if ps.clash.isSome || ps.branch.hasLabel u k || u ≥ ps.branch.nextNode then ps
   else
@@ -2226,7 +2230,7 @@ private def PState.applyMerge (ps : PState) (keep drop : Nat) : PState := Id.run
   }
 
 /-- Check edge clashes (`irref`, `asym`, `disj`, `selfNeg`, `negObj`) after adding `(ρ, u, w)`. -/
-private def checkEdgeClashes (c : CoreTBox p) (sctx : V5SearchCtx) (ps : PState)
+private def checkEdgeClashes (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps : PState)
     (ρ u w : Nat) : Option IntRefute := Id.run do
   if u == w then
     if let some idx := sctx.irrefByRole[ρ]? then
@@ -2250,7 +2254,7 @@ private def checkEdgeClashes (c : CoreTBox p) (sctx : V5SearchCtx) (ps : PState)
 private instance : Inhabited PState := ⟨{ branch := {} }⟩
 
 /-- Propagate deterministic rules in `PState`, returning `(newState, loggedSteps)`. -/
-private partial def PState.propagate (c : CoreTBox p) (sctx : V5SearchCtx) (ps0 : PState) :
+private partial def PState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps0 : PState) :
     PState × Array PStep := Id.run do
   let t := c.table
   let mut ps := ps0
@@ -2543,7 +2547,7 @@ private def PState.stateHash (ps : PState) : UInt64 := Id.run do
 
 /-- Exact proof-producing tableau search for UNSAT (`IntRefute`) with global call budget
     and failed-state memoization (`failed` hashes). -/
-private partial def proveUnsatAux (c : CoreTBox p) (sctx : V5SearchCtx)
+private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
     (budget : Nat) (ps0 : PState) (failed : Std.HashSet UInt64 := {}) :
     Option IntRefute × Nat × Std.HashSet UInt64 := Id.run do
   if budget == 0 then return (none, 0, failed)
@@ -2900,7 +2904,7 @@ where
       else #[k]
 
 /-- Run the proof-producing UNSAT tableau and certify the resulting `IntRefute`. -/
-def proveUnsatV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
+def proveUnsatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
     (budget : Nat := 1500) : Option IntRefute :=
   let ps0 := PState.init premises
   match (proveUnsatAux c sctx budget ps0).1 with
@@ -2914,23 +2918,23 @@ def proveUnsatV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
     - `.sat g` implies `checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx g = true`
     - `.unsat pf` implies `checkIntRefuteRoot c sctx.ix sctx.st premises pf = true`
     - `.unknown` means neither succeeded within budget (caller falls back safely). -/
-def solveV5 (c : CoreTBox p) (sctx : V5SearchCtx) (premises : Array Nat)
-    (cache : V5SubGraphCache := {}) (satBudget : Nat := 1500) (unsatBudget : Nat := 1500) : V5Result :=
-  match searchSatV5 c sctx premises cache satBudget with
+def solveCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
+    (cache : CoupledSubGraphCache := {}) (satBudget : Nat := 1500) (unsatBudget : Nat := 1500) : CoupledResult :=
+  match searchSatCoupled c sctx premises cache satBudget with
   | .sat g => .sat g
   | .clashed | .incomplete =>
-    match proveUnsatV5 c sctx premises unsatBudget with
+    match proveUnsatCoupled c sctx premises unsatBudget with
     | some pf => .unsat pf
     | none => .unknown
 
-/-- Warm `V5SubGraphCache` by pre-solving directly critical saturation nodes bottom-up
+/-- Warm `CoupledSubGraphCache` by pre-solving directly critical saturation nodes bottom-up
     (and recording winning disjunct preferences). Tracks failed nodes across passes so they
     are not redundantly retried. -/
-def warmV5Cache (c : CoreTBox p) (sctx : V5SearchCtx) (maxNodes : Nat := 512)
-    (skipNode : Nat → Bool := fun _ => false) : V5SubGraphCache := Id.run do
+def warmCoupledCache (c : CoreTBox p) (sctx : CoupledSearchCtx) (maxNodes : Nat := 512)
+    (skipNode : Nat → Bool := fun _ => false) : CoupledSubGraphCache := Id.run do
   let n := sctx.st.rep.size
   let t := c.table
-  let mut cache : V5SubGraphCache := {}
+  let mut cache : CoupledSubGraphCache := {}
   let mut failed : Std.HashSet Nat := {}
   let mut solvedCount := 0
   for pass in [0:4] do
@@ -2946,7 +2950,7 @@ def warmV5Cache (c : CoreTBox p) (sctx : V5SearchCtx) (maxNodes : Nat := 512)
       let repJ := sctx.st.rep.getD v 0
       let seed := sctx.st.labelList.getD v #[]
       let premises := if seed.isEmpty then #[repJ] else seed
-      match searchSatV5 c sctx premises cache 300 with
+      match searchSatCoupled c sctx premises cache 300 with
       | .sat g =>
         let lab0 := g.labels.getD 0 {}
         let mut pref := cache.disjPrefRight
@@ -2975,7 +2979,7 @@ private def flattenDisjLeaves (t : Table) : Nat → Nat → Array Nat
     | .disj l r => flattenDisjLeaves t fuel l ++ flattenDisjLeaves t fuel r
     | _ => #[j]
 
-private def collectUnsupDualsShared (c : CoreTBox p) (sctx : V5SearchCtx) : Nat → Nat → Array Nat
+private def collectUnsupDualsShared (c : CoreTBox p) (sctx : CoupledSearchCtx) : Nat → Nat → Array Nat
   | 0, _ => #[]
   | fuel + 1, k =>
     if k < c.table.nodes.size then
@@ -2990,7 +2994,7 @@ private def collectUnsupDualsShared (c : CoreTBox p) (sctx : V5SearchCtx) : Nat 
         else #[]
     else #[]
 
-private def checkUnsupRefutedShared (c : CoreTBox p) (sctx : V5SearchCtx) (lab : Std.HashSet Nat) :
+private def checkUnsupRefutedShared (c : CoreTBox p) (sctx : CoupledSearchCtx) (lab : Std.HashSet Nat) :
     Nat → Nat → Bool
   | 0, _ => false
   | fuel + 1, k =>
@@ -3009,7 +3013,7 @@ private def checkUnsupRefutedShared (c : CoreTBox p) (sctx : V5SearchCtx) (lab :
 
 /-- Extracted Step 6 seeding loop for `buildSharedLocalModel` (avoids 20-deep nested `Prod`
     unpacking/repacking inside the `for u in [0:curM]` hot loop). -/
-private def sharedStep6Seed (t : Table) (sctx : V5SearchCtx) (auto : RoleAuto)
+private def sharedStep6Seed (t : Table) (sctx : CoupledSearchCtx) (auto : RoleAuto)
     (curM maxNodes repSize : Nat)
     (labels : Array (Std.HashSet Nat)) (labelList : Array (Array Nat))
     (out : Array (Array LocalEdge)) (inn : Array (Array (Nat × Nat)))
@@ -3097,7 +3101,7 @@ private def sharedStep6Seed (t : Table) (sctx : V5SearchCtx) (auto : RoleAuto)
 
 /-- Extracted Step 8 pre-compaction hygiene loop for `buildSharedLocalModel` (mutates only
     `bad` and `usedNomOverride`, eliminating 100+ nested `Prod` allocations per node). -/
-private def sharedStep8Hygiene (t : Table) (sctx : V5SearchCtx) (curM : Nat)
+private def sharedStep8Hygiene (t : Table) (sctx : CoupledSearchCtx) (curM : Nat)
     (labels : Array (Std.HashSet Nat)) (labelList : Array (Array Nat))
     (out : Array (Array LocalEdge)) (inn : Array (Array (Nat × Nat)))
     (loops : Array (Std.HashSet Nat)) (hasNom : Array Bool)
@@ -3238,7 +3242,7 @@ private def sharedStep8Hygiene (t : Table) (sctx : V5SearchCtx) (curM : Nat)
 /-- Build one shared multi-root certified `LocalGraph` covering as many critical non-clashed
     saturation nodes as possible. `prefSeed` rotates disjunct selection so multiple shared
     models bulk-refute non-entailed disjuncts in O(1) per class. -/
-def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat := 0)
+def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed : Nat := 0)
     (allowCritNoms : Bool := false) :
     Option LocalGraph := Id.run do
   let n := sctx.st.rep.size
@@ -4583,4 +4587,4 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : V5SearchCtx) (prefSeed : Nat 
   }
   return some g
 
-end Sabrina.OWL2.SatGraph.V5
+end Sabrina.OWL2.SatGraph.Coupled

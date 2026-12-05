@@ -35,7 +35,7 @@ private def impossible : Problem :=
       !checkEvidence {impossible with root := .min 3 "r" (.atom "B")} 16 (.refutation depth)
   | _ => false
 
--- M6 nominal reasoning tests:
+-- Nominal reasoning tests:
 -- 1. Nominal pigeonhole: ≥ 3 r.{a, b} is unsatisfiable.
 private def nomPigeonhole : Problem :=
   ⟨[],[],[],.min 3 "r" (.oneOf ["a", "b"]),{}⟩
@@ -83,7 +83,7 @@ private def nomIndepQuery : Inclusion :=
     checkInclusion [] [] [] nomIndepQuery 16 ev && ev.verdict == .independent
   | _, _ => false
 
--- M5 object property characteristics & ObjectHasSelf tests:
+-- Object property characteristics & ObjectHasSelf tests:
 -- 1. Reflexive role entails ObjectHasSelf and ∃r.⊤.
 private def reflQuery : Inclusion := ⟨.top, .self "r" true⟩
 private def reflChars : RoleChars := { reflexive := ["r"] }

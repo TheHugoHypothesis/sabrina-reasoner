@@ -2,7 +2,7 @@ import Sabrina.Engines.Tableau.SROIQD.Termination.XMLLiteralValidation
 
 /-! Independent W3C XML 1.0 + Namespaces in XML 1.0 + Exclusive XML Canonicalization
     (Exc-C14N, https://www.w3.org/TR/xml-exc-c14n/) specification and correspondence
-    theorems for SABRINA's `rdf:XMLLiteral` datatype (Milestone C.2.2). -/
+    theorems for SABRINA's `rdf:XMLLiteral` datatype. -/
 
 namespace Sabrina.OWL2.Datatypes.XMLCorrespondence
 

@@ -5,7 +5,7 @@ import Sabrina.Kernel.IncrementalCheck
 witnesses are fixed. Formula variables are class memberships of private nodes.
 Only the full ontology model checker can turn a labeling into evidence. -/
 
-namespace Sabrina.OWL2.FastCB.GraphSaturation
+namespace Sabrina.OWL2.HornCB.GraphSaturation
 
 abbrev Atom := Nat × IRI
 abbrev Labels := Std.HashMap Atom Bool
@@ -264,4 +264,4 @@ theorem checkedCounterexample {o : Ontology} {graph : CBCanonicalModel} {base wo
 
 #print axioms checkedCounterexample
 
-end Sabrina.OWL2.FastCB.GraphSaturation
+end Sabrina.OWL2.HornCB.GraphSaturation

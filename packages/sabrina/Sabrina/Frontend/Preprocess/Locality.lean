@@ -3,10 +3,10 @@ import Std.Data.HashMap
 import Sabrina.Semantics.OWL2.Profile
 
 /-! Hash-indexed O(|O| + |M|) syntactic ⊥-locality module extraction
-    (Milestone E.1), targeting sub-second extraction on 350,000+-axiom clinical
+    targeting sub-second extraction on 350,000+-axiom clinical
     ontologies such as SNOMED CT.
 
-    Maintains a `Std.HashSet`-backed signature (`FastSig`) and an inverted
+    Maintains a `Std.HashSet`-backed signature (`ModuleSig`) and an inverted
     symbol-to-axiom-index map (`LocalityIndex`), runs an indexed worklist
     fixpoint, and certifies both locality and minimality in linear time with
     O(1) hash lookups.
@@ -14,12 +14,12 @@ import Sabrina.Semantics.OWL2.Profile
     Kernel-checked theorems (strictly `[propext, Classical.choice, Quot.sound]`):
     * `isBotLocalAxiom_antitone` — syntactic ⊥-locality is anti-monotone in σ
     * `extractBotModule_least` — `extractBotModule` is the unique least ⊥-local module
-    * `isBotLocalAxiomFast_eq` — exact agreement between `FastSig` and `Sig` locality
+    * `isBotLocalAxiomFast_eq` — exact agreement between `ModuleSig` and `Sig` locality
     * `extractBotModuleFast_mem_iff` — exact set equality with `extractBotModule`
     * `extractBotModuleFast_sat_iff` — satisfiability preservation
     * `extractBotModuleFast_entails_iff` — entailment conservativity. -/
 
-namespace Sabrina.OWL2.FastLocality
+namespace Sabrina.OWL2.ModuleExtraction
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Profile
@@ -338,46 +338,46 @@ private theorem sig_subset_union_of {a b c : Sig} (ha : a.Subset c) (hb : b.Subs
     exact hx.elim (fun h1 => ha.2.2 x (List.contains_iff_mem.mpr h1))
       (fun h2 => hb.2.2 x (List.contains_iff_mem.mpr h2))
 
-/-! ### 2. HashSet-Backed `FastSig` and Exact Agreement with `Sig` -/
+/-! ### 2. HashSet-Backed `ModuleSig` and Exact Agreement with `Sig` -/
 
-structure FastSig where
+structure ModuleSig where
   cls : Std.HashSet IRI := {}
   obj : Std.HashSet IRI := {}
   data : Std.HashSet IRI := {}
 
-namespace FastSig
+namespace ModuleSig
 
-def empty : FastSig := {}
+def empty : ModuleSig := {}
 
-def hasCls (fs : FastSig) (c : IRI) : Bool := fs.cls.contains c
-def hasObj (fs : FastSig) (r : IRI) : Bool := fs.obj.contains r
-def hasData (fs : FastSig) (p : IRI) : Bool := fs.data.contains p
+def hasCls (fs : ModuleSig) (c : IRI) : Bool := fs.cls.contains c
+def hasObj (fs : ModuleSig) (r : IRI) : Bool := fs.obj.contains r
+def hasData (fs : ModuleSig) (p : IRI) : Bool := fs.data.contains p
 
-def addCls (fs : FastSig) (c : IRI) : FastSig :=
+def addCls (fs : ModuleSig) (c : IRI) : ModuleSig :=
   if c == thing || c == nothing then fs else { fs with cls := fs.cls.insert c }
 
-def addObj (fs : FastSig) (r : IRI) : FastSig :=
+def addObj (fs : ModuleSig) (r : IRI) : ModuleSig :=
   if r == topObjectProperty || r == bottomObjectProperty then fs else { fs with obj := fs.obj.insert r }
 
-def addData (fs : FastSig) (p : IRI) : FastSig :=
+def addData (fs : ModuleSig) (p : IRI) : ModuleSig :=
   if p == topDataProperty || p == bottomDataProperty then fs else { fs with data := fs.data.insert p }
 
-def ofSig (σ : Sig) : FastSig :=
+def ofSig (σ : Sig) : ModuleSig :=
   let c := σ.cls.foldl (fun s x => s.insert x) {}
   let o := σ.obj.foldl (fun s x => s.insert x) {}
   let d := σ.data.foldl (fun s x => s.insert x) {}
   ⟨c, o, d⟩
 
-def toSig (fs : FastSig) : Sig :=
+def toSig (fs : ModuleSig) : Sig :=
   ⟨fs.cls.toList, fs.obj.toList, fs.data.toList⟩
 
-def insertSig (fs : FastSig) (σ : Sig) : FastSig :=
+def insertSig (fs : ModuleSig) (σ : Sig) : ModuleSig :=
   let c := σ.cls.foldl (fun s x => s.insert x) fs.cls
   let o := σ.obj.foldl (fun s x => s.insert x) fs.obj
   let d := σ.data.foldl (fun s x => s.insert x) fs.data
   ⟨c, o, d⟩
 
-def coversSig (fs : FastSig) (σ : Sig) : Bool :=
+def coversSig (fs : ModuleSig) (σ : Sig) : Bool :=
   σ.cls.all (fs.hasCls ·) && σ.obj.all (fs.hasObj ·) && σ.data.all (fs.hasData ·)
 
 private theorem hashSet_contains_eq_toList (m : Std.HashSet IRI) (x : IRI) :
@@ -385,16 +385,16 @@ private theorem hashSet_contains_eq_toList (m : Std.HashSet IRI) (x : IRI) :
   apply Bool.eq_iff_iff.mpr
   rw [Std.HashSet.contains_iff_mem, List.contains_iff_mem, Std.HashSet.mem_toList]
 
-theorem hasCls_eq (fs : FastSig) (c : IRI) : fs.hasCls c = fs.toSig.hasCls c :=
+theorem hasCls_eq (fs : ModuleSig) (c : IRI) : fs.hasCls c = fs.toSig.hasCls c :=
   hashSet_contains_eq_toList fs.cls c
 
-theorem hasObj_eq (fs : FastSig) (r : IRI) : fs.hasObj r = fs.toSig.hasObj r :=
+theorem hasObj_eq (fs : ModuleSig) (r : IRI) : fs.hasObj r = fs.toSig.hasObj r :=
   hashSet_contains_eq_toList fs.obj r
 
-theorem hasData_eq (fs : FastSig) (p : IRI) : fs.hasData p = fs.toSig.hasData p :=
+theorem hasData_eq (fs : ModuleSig) (p : IRI) : fs.hasData p = fs.toSig.hasData p :=
   hashSet_contains_eq_toList fs.data p
 
-theorem coversSig_iff (fs : FastSig) (σ : Sig) :
+theorem coversSig_iff (fs : ModuleSig) (σ : Sig) :
     fs.coversSig σ = true ↔ σ.Subset fs.toSig := by
   simp only [coversSig, Bool.and_eq_true, List.all_eq_true, hasCls_eq, hasObj_eq, hasData_eq,
     Sig.Subset, Sig.hasCls, Sig.hasObj, Sig.hasData, List.contains_iff_mem]
@@ -413,7 +413,7 @@ private theorem mem_foldl_insert (xs : List IRI) (m : Std.HashSet IRI) (x : IRI)
     exact ⟨fun h => h.elim (fun h1 => h1.elim (fun e => Or.inr (Or.inl e.symm)) Or.inl) (fun h2 => Or.inr (Or.inr h2)),
            fun h => h.elim (fun h1 => Or.inl (Or.inr h1)) (fun h2 => h2.elim (fun e => Or.inl (Or.inl e.symm)) Or.inr)⟩
 
-theorem insertSig_subset_of {fs : FastSig} {σ tgt : Sig}
+theorem insertSig_subset_of {fs : ModuleSig} {σ tgt : Sig}
     (h1 : fs.toSig.Subset tgt) (h2 : σ.Subset tgt) :
     (fs.insertSig σ).toSig.Subset tgt := by
   refine ⟨?_, ?_, ?_⟩
@@ -437,24 +437,24 @@ theorem insertSig_subset_of {fs : FastSig} {σ tgt : Sig}
       (fun hl => h2.2.2 x (List.contains_iff_mem.mpr hl))
 
 theorem ofSig_subset (σ : Sig) : (ofSig σ).toSig.Subset σ := by
-  have hempty : FastSig.empty.toSig.Subset σ := by
+  have hempty : ModuleSig.empty.toSig.Subset σ := by
     refine ⟨?_, ?_, ?_⟩ <;> intro x hx <;>
-      simp [FastSig.empty, toSig, Sig.hasCls, Sig.hasObj, Sig.hasData] at hx
+      simp [ModuleSig.empty, toSig, Sig.hasCls, Sig.hasObj, Sig.hasData] at hx
   exact insertSig_subset_of hempty (Sig.Subset.refl σ)
 
-end FastSig
+end ModuleSig
 
-/-! ### 3. O(1)-Per-Symbol Syntactic ⊥-Locality Check on `FastSig` -/
+/-! ### 3. O(1)-Per-Symbol Syntactic ⊥-Locality Check on `ModuleSig` -/
 
-def isBotObjPropFast (fs : FastSig) (r : ObjectProperty) : Bool :=
+def isBotObjPropFast (fs : ModuleSig) (r : ObjectProperty) : Bool :=
   let iri := objPropIRI r
   iri == bottomObjectProperty || (iri != topObjectProperty && !fs.hasObj iri)
 
-def isBotDataPropFast (fs : FastSig) (p : IRI) : Bool :=
+def isBotDataPropFast (fs : ModuleSig) (p : IRI) : Bool :=
   p == bottomDataProperty || (p != topDataProperty && !fs.hasData p)
 
 mutual
-  def isBotExprFast (fs : FastSig) : ClassExpr → Bool
+  def isBotExprFast (fs : ModuleSig) : ClassExpr → Bool
     | .named c => c == nothing || (c != thing && !fs.hasCls c)
     | .complement c => isTopExprFast fs c
     | .intersection a b => isBotExprFast fs a || isBotExprFast fs b
@@ -474,7 +474,7 @@ mutual
     | .dataMax _ _ _ => false
     | .dataExact n p _ => decide (n > 0) && isBotDataPropFast fs p
 
-  def isTopExprFast (fs : FastSig) : ClassExpr → Bool
+  def isTopExprFast (fs : ModuleSig) : ClassExpr → Bool
     | .named c => c == thing
     | .complement c => isBotExprFast fs c
     | .intersection a b => isTopExprFast fs a && isTopExprFast fs b
@@ -495,7 +495,7 @@ mutual
     | .dataExact _ _ _ => false
 end
 
-def isBotLocalAxiomFast (fs : FastSig) : Axiom → Bool
+def isBotLocalAxiomFast (fs : ModuleSig) : Axiom → Bool
   | .subClassOf a b => isBotExprFast fs a || isTopExprFast fs b
   | .equivalentClasses cs => cs.all (isBotExprFast fs) || cs.all (isTopExprFast fs)
   | .disjointClasses cs => atMostOne (fun c => !isBotExprFast fs c) cs
@@ -530,19 +530,19 @@ def isBotLocalAxiomFast (fs : FastSig) : Axiom → Bool
   | .dataAssertion p _ _ => p == topDataProperty
   | .negativeDataAssertion p _ _ => isBotDataPropFast fs p
 
-private theorem isBotObjPropFast_eq (fs : FastSig) (r : ObjectProperty) :
+private theorem isBotObjPropFast_eq (fs : ModuleSig) (r : ObjectProperty) :
     isBotObjPropFast fs r = isBotObjProp fs.toSig r := by
-  simp [isBotObjPropFast, isBotObjProp, FastSig.hasObj_eq]
+  simp [isBotObjPropFast, isBotObjProp, ModuleSig.hasObj_eq]
 
-private theorem isBotDataPropFast_eq (fs : FastSig) (p : IRI) :
+private theorem isBotDataPropFast_eq (fs : ModuleSig) (p : IRI) :
     isBotDataPropFast fs p = isBotDataProp fs.toSig p := by
-  simp [isBotDataPropFast, isBotDataProp, FastSig.hasData_eq]
+  simp [isBotDataPropFast, isBotDataProp, ModuleSig.hasData_eq]
 
-private theorem isBotTopExprFast_eq (fs : FastSig) (c : ClassExpr) :
+private theorem isBotTopExprFast_eq (fs : ModuleSig) (c : ClassExpr) :
     isBotExprFast fs c = isBotExpr fs.toSig c ∧ isTopExprFast fs c = isTopExpr fs.toSig c := by
   induction c with
   | named cn =>
-    simp [isBotExprFast, isBotExpr, isTopExprFast, isTopExpr, FastSig.hasCls_eq]
+    simp [isBotExprFast, isBotExpr, isTopExprFast, isTopExpr, ModuleSig.hasCls_eq]
   | complement a ih =>
     simp [isBotExprFast, isBotExpr, isTopExprFast, isTopExpr, ih.1, ih.2]
   | intersection a b iha ihb | union a b iha ihb =>
@@ -578,7 +578,7 @@ private theorem list_any_congr {α : Type} {p q : α → Bool} (h : ∀ x, p x =
 
 /-- Exact extensional equality between hash-backed `isBotLocalAxiomFast` and
     specification `isBotLocalAxiom`. -/
-theorem isBotLocalAxiomFast_eq (fs : FastSig) (a : Axiom) :
+theorem isBotLocalAxiomFast_eq (fs : ModuleSig) (a : Axiom) :
     isBotLocalAxiomFast fs a = isBotLocalAxiom fs.toSig a := by
   cases a with
   | subClassOf c1 c2 =>
@@ -655,7 +655,7 @@ def LocalityIndex.build (o : Ontology) : LocalityIndex := Id.run do
   let mut alwaysNonLocal : Array Nat := #[]
   for h : i in [:axioms.size] do
     let ax := axioms[i]
-    if !isBotLocalAxiomFast FastSig.empty ax then
+    if !isBotLocalAxiomFast ModuleSig.empty ax then
       alwaysNonLocal := alwaysNonLocal.push i
     let sig := axiomSig ax
     for c in sig.cls do
@@ -677,7 +677,7 @@ def LocalityIndex.extend (idx : LocalityIndex) (extra : Ontology) : LocalityInde
   for ax in extra do
     let i := axioms.size
     axioms := axioms.push ax
-    if !isBotLocalAxiomFast FastSig.empty ax then
+    if !isBotLocalAxiomFast ModuleSig.empty ax then
       alwaysNonLocal := alwaysNonLocal.push i
     let sig := axiomSig ax
     for c in sig.cls do
@@ -688,11 +688,11 @@ def LocalityIndex.extend (idx : LocalityIndex) (extra : Ontology) : LocalityInde
       dataIdx := pushMap dataIdx p i
   return { axioms, clsIdx, objIdx, dataIdx, alwaysNonLocal }
 
-/-- Indexed worklist extraction returning `(pickedOrder, inModuleMask, finalFastSig)`. -/
+/-- Indexed worklist extraction returning `(pickedOrder, inModuleMask, finalModuleSig)`. -/
 def LocalityIndex.runWorklist (idx : LocalityIndex) (seed : Sig) :
-    Array Nat × Array Bool × FastSig := Id.run do
+    Array Nat × Array Bool × ModuleSig := Id.run do
   let n := idx.axioms.size
-  let mut sig := FastSig.ofSig seed
+  let mut sig := ModuleSig.ofSig seed
   let mut inMod : Array Bool := Array.replicate n false
   let mut queued : Array Bool := Array.replicate n false
   let mut queue : Array Nat := #[]
@@ -762,7 +762,7 @@ def LocalityIndex.runWorklist (idx : LocalityIndex) (seed : Sig) :
 /-! ### 5. Linear-Time O(|O|) Certificate Verifier & Exact Equivalence Proofs -/
 
 /-- O(|O|) linear verifier checking every axiom `o[i]` against `(mark[i], fs)` in O(1) per symbol. -/
-private def verifyMaskAux (mark : Array Bool) (fs : FastSig) :
+private def verifyMaskAux (mark : Array Bool) (fs : ModuleSig) :
     Nat → List Axiom → List Axiom → Option (List Axiom)
   | _, [], acc => some acc.reverse
   | i, a :: rest, acc =>
@@ -775,7 +775,7 @@ private def verifyMaskAux (mark : Array Bool) (fs : FastSig) :
         verifyMaskAux mark fs (i + 1) rest acc
       else none
 
-private theorem verifyMaskAux_sound (mark : Array Bool) (fs : FastSig) :
+private theorem verifyMaskAux_sound (mark : Array Bool) (fs : ModuleSig) :
     ∀ (i : Nat) (xs acc mod : List Axiom),
       verifyMaskAux mark fs i xs acc = some mod →
       (∀ a ∈ mod, a ∈ acc ∨ (∃ (k : Nat) (hk : k < xs.length), xs[k] = a ∧ mark.getD (i + k) false = true ∧ (axiomSig a).Subset fs.toSig)) ∧
@@ -811,7 +811,7 @@ private theorem verifyMaskAux_sound (mark : Array Bool) (fs : FastSig) :
     · simp only [hmk, ↓reduceIte] at h
       split at h
       · rename_i hcov
-        have hsub := (FastSig.coversSig_iff fs (axiomSig a)).mp hcov
+        have hsub := (ModuleSig.coversSig_iff fs (axiomSig a)).mp hcov
         obtain ⟨h1, h2, h3⟩ := ih (i + 1) (a :: acc) mod h
         refine ⟨fun x hx => ?_, fun x hx => h2 x (List.mem_cons_of_mem _ hx), fun x hx => ?_⟩
         · rcases h1 x hx with ha' | ⟨k, hk, heq, hmk', hxs⟩
@@ -830,7 +830,7 @@ private theorem verifyMaskAux_sound (mark : Array Bool) (fs : FastSig) :
     non-local under the signature accumulated from `seed`, building the certified
     boolean mask `mark'`. -/
 private def verifyMinimalBuild (axioms : Array Axiom) :
-    FastSig → List Nat → Array Bool → Option (Array Bool)
+    ModuleSig → List Nat → Array Bool → Option (Array Bool)
   | _, [], mark => some mark
   | fs, i :: rest, mark =>
     if h : i < axioms.size then
@@ -856,7 +856,7 @@ private theorem array_getD_setIfInBounds {α : Type} (arr : Array α) (i j : Nat
 
 private theorem verifyMinimalBuild_sound {o M : Ontology} {seed σ : Sig}
     (hv : ValidBotModule o seed M σ) :
-    ∀ (order : List Nat) (fs : FastSig) (mark mark' : Array Bool),
+    ∀ (order : List Nat) (fs : ModuleSig) (mark mark' : Array Bool),
       fs.toSig.Subset σ →
       mark.size = o.toArray.size →
       (∀ j (hj : j < o.toArray.size), mark.getD j false = true → o.toArray[j] ∈ M) →
@@ -885,7 +885,7 @@ private theorem verifyMinimalBuild_sound {o M : Ontology} {seed σ : Sig}
       · have hloc := isBotLocalAxiom_antitone hsub (hv.localRest _ hi_o hin)
         rw [hnonloc] at hloc; cases hloc
     have hsub' : (fs.insertSig (axiomSig o.toArray[i])).toSig.Subset σ :=
-      FastSig.insertSig_subset_of hsub (hv.modSig _ hi_M)
+      ModuleSig.insertSig_subset_of hsub (hv.modSig _ hi_M)
     have hsz' : (mark.setIfInBounds i true).size = o.toArray.size := by
       simp [Array.size_setIfInBounds, hsz]
     have hmk' : ∀ j (hj : j < o.toArray.size),
@@ -906,7 +906,7 @@ def extractBotModuleWithIndex (idx : LocalityIndex) (o : Ontology) (seed : Sig) 
   let (picked, _, fs) := idx.runWorklist seed
   if fs.coversSig seed then
     let axioms := o.toArray
-    match verifyMinimalBuild axioms (FastSig.ofSig seed) picked.toList (Array.replicate axioms.size false) with
+    match verifyMinimalBuild axioms (ModuleSig.ofSig seed) picked.toList (Array.replicate axioms.size false) with
     | some mark =>
       match verifyMaskAux mark fs 0 o [] with
       | some mod => (mod, fs.toSig)
@@ -934,7 +934,7 @@ theorem extractBotModuleWithIndex_valid (idx : LocalityIndex) (o : Ontology) (se
       split
       · rename_i mod hmask
         obtain ⟨h1, _, h3⟩ := verifyMaskAux_sound mark _ 0 o [] mod hmask
-        refine ⟨fun a ha => ?_, (FastSig.coversSig_iff _ seed).mp hseed,
+        refine ⟨fun a ha => ?_, (ModuleSig.coversSig_iff _ seed).mp hseed,
           fun a ha => ?_, fun a ha hnot => (h3 a ha).elim (fun hin => absurd hin hnot) id⟩
         · rcases h1 a ha with h | ⟨k, hk, rfl, _, _⟩
           · cases h
@@ -1058,9 +1058,9 @@ theorem extractBotModuleWithIndex_mem_iff (idx : LocalityIndex) (o : Ontology) (
                 o.toArray[j] ∈ (extractBotModule o seed).1 := by
               intro j _ hget
               simp [Array.getD] at hget
-            have hmarkM := verifyMinimalBuild_sound hspec _ (FastSig.ofSig seed)
+            have hmarkM := verifyMinimalBuild_sound hspec _ (ModuleSig.ofSig seed)
               (Array.replicate o.toArray.size false) mark
-              (Sig.Subset.trans (FastSig.ofSig_subset seed) hspec.seedSub)
+              (Sig.Subset.trans (ModuleSig.ofSig_subset seed) hspec.seedSub)
               (by simp) h0 hmin
             have hk_arr : k < o.toArray.size := by simpa using hk
             have hget : mark.getD k false = true := by simpa using hmk
@@ -1112,4 +1112,4 @@ def profileQueryFast (o : Ontology) (q : Option Axiom) : QueryProfile :=
     moduleFragment := modFp.leastFragment
     extractedModule := mod }
 
-end Sabrina.OWL2.FastLocality
+end Sabrina.OWL2.ModuleExtraction

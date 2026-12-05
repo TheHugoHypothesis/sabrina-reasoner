@@ -59,7 +59,7 @@ Conceptually, the pieces that keep the proof kernel-valid at the model level:
 - **Parallelism without trust.** Pair scheduling runs across workers, but each pair still carries its own kernel-checked certificate - parallelism changes scheduling, never soundness.
 - **W3C validation.** `--strict-owl2dl` enforces §5.8.1-§5.8.2 declarations and §11.2 global restrictions, so admitted inputs stay inside the supported fragment.
 
-Each engine is supervised by a regression test, and the arithmetic of the whole pipeline - EL++ → FastCB → verified-model seeds → sat sweep → Horn-encoding refutation → exact tableau staged finite-then-full - is the dispatch order in the implementation. See [ROADMAP.md](ROADMAP.md) for the milestone ledger and the diagram notes.
+Each engine is supervised by a regression test, and the arithmetic of the whole pipeline - EL++ → HornCB → verified-model seeds → sat sweep → Horn-encoding refutation → exact tableau staged finite-then-full - is the dispatch order in the implementation. See [ROADMAP.md](ROADMAP.md) for the milestone ledger and the diagram notes.
 
 ## Evaluation
 

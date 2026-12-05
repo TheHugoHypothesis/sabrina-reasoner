@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Theorem-level trust boundary check (ROADMAP W.3, ARCHITECTURE.md "Import rules").
+"""Theorem-level trust boundary check (ARCHITECTURE.md, "Import rules").
 
 `check_layers.py` checks imports. This script checks proofs. For every headline theorem of the
 axiom audit (`verify_axioms.py`) and every theorem declared in a `Sabrina.Kernel` module it walks
@@ -9,7 +9,7 @@ the constants reachable through
   * the proof (value) of every theorem reached,
 
 treating definitions as opaque (their bodies are not followed). It fails if any theorem declared
-in a certified-engine module (`Sabrina.Engines.V5.*`) is reached, including the equation lemmas
+in a certified-engine module (`Sabrina.Engines.Coupled.*`) is reached, including the equation lemmas
 Lean generates when a proof unfolds an engine definition.
 
 So a passing run means no correctness proof reasons about what an untrusted engine computes.
@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from verify_axioms import HEADLINE_MODULES, HEADLINE_THEOREMS  # noqa: E402
 
-CERTIFIED_ENGINE_MODULES = ["Sabrina.Engines.V5"]
+CERTIFIED_ENGINE_MODULES = ["Sabrina.Engines.Coupled"]
 ABOVE_KERNEL_MODULES = ["Sabrina.Procedures", "Sabrina.Strategy", "Sabrina.Services", "Sabrina.CLI"]
 
 

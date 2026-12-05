@@ -1,13 +1,13 @@
 import Sabrina.Kernel.SaturationCompleteness
 
-/-! # V5.2 Certified UNSAT Refutation Proofs over Interned CoreTBox IDs
+/-! # Certified refutation proofs over Interned CoreTBox IDs
 
     Defines `IntRefute`, a compact proof tree over `CoreTBox p` integer concept/role IDs
     with O(1)-per-step checking (`checkIntRefute` / `checkIntRefuteRoot`) and kernel-verified
     soundness (`checkIntRefute_sound`) under `datatypeMap` using strictly standard axioms.
 
     Supported rules:
-    - Saturation bridge: `clashSat`, `satTransfer` (verified via V3a `runWithABox_satFactsSound`)
+    - Saturation bridge: `clashSat`, `satTransfer` (verified via saturation soundness, `runWithABox_satFactsSound`)
     - Clashes: `clashBot`, `clashDual`, `clashNeqSelf`, `clashIrref`, `clashAsym`, `clashDisj`,
       `clashSelfNeg`, `clashDiffInd`, `clashNegObj`, `clashData` (via `solveDataCSP_none_unsat`)
     - Linear rules: `addTop`, `told`, `conjElim`, `conjIntro`, `disjIntro`, `existIntro`,
@@ -17,7 +17,7 @@ import Sabrina.Kernel.SaturationCompleteness
     - Branching rules: `disjElim`, `choose` (LEM), `maxMerge` (qualified `≤ m` pigeonhole)
 -/
 
-namespace Sabrina.OWL2.SatGraph.V5
+namespace Sabrina.OWL2.SatGraph.Coupled
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
@@ -30,7 +30,7 @@ open Sabrina.OWL2.SatGraph.Verification
 /-! ### 1. Saturation Soundness Interface -/
 
 /-- Semantic soundness of global saturation facts (`st.nodeOf`, `st.clashed`, `st.labels`)
-    for a model `i` of `p`. Proven for `runWithABox` via V3a (`runWithABox_satFactsSound`). -/
+    for a model `i` of `p`. Proven for `runWithABox` by saturation soundness (`runWithABox_satFactsSound`). -/
 structure SatFactsSound (c : CoreTBox p) (st : State) (i : Interpretation datatypeMap) : Prop where
   clashed : ∀ j v, st.nodeOf[j]? = some v → v < st.rep.size →
     st.clashed.getD v false = true → ∀ x, ¬ holds i x (c.concept j)
@@ -51,7 +51,7 @@ private theorem statusWithPaths_state' (c : CoreTBox p) (ix : CoreTBox.Index)
     id_bind_const' (P := P) (fun _ => id_bind_const' (P := P) (fun _ => ?_))))
   rfl
 
-/-- V3a bridge: the saturation state produced by `runWithABox` satisfies `SatFactsSound`
+/-- Saturation-soundness bridge: the saturation state produced by `runWithABox` satisfies `SatFactsSound`
     for every model `i` of `p`. -/
 theorem runWithABox_satFactsSound (c : CoreTBox p) (classes : List IRI)
     (i : Interpretation datatypeMap) (hm : p.Models i) :
@@ -1518,7 +1518,7 @@ end
 
 /-! ### 6. Headline Soundness & Classification Corollaries -/
 
-/-- Headline soundness theorem for V5.2 certified UNSAT refutations:
+/-- Headline soundness theorem for certified refutations:
     if `checkIntRefuteRoot` succeeds on `premises`, then in every model `i` of `p` satisfying
     `SatFactsSound c st i`, no object `x₀` satisfies all concepts in `premises`. -/
 theorem checkIntRefute_sound (c : CoreTBox p) {st : State} {premises : Array Nat} {pf : IntRefute}
@@ -1568,4 +1568,4 @@ theorem checkIntRefute_inconsistent (c : CoreTBox p) (classes : List IRI) {pf : 
   exact checkIntRefute_sound c i hm (runWithABox_satFactsSound c classes i hm) hchk
     (i.individuals (.named "")) (fun _ h => by simp at h)
 
-end Sabrina.OWL2.SatGraph.V5
+end Sabrina.OWL2.SatGraph.Coupled

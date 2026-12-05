@@ -1,6 +1,6 @@
 import Sabrina.Strategy.Pipeline.Runtime
 
-/-! # Strategy record tests (ROADMAP W.2)
+/-! # Strategy record tests
 
     The default strategy reproduces the v1.3.0 constants, presets and `--budget` parsing behave
     as documented, and the classification answer does not depend on the strategy. -/
@@ -10,17 +10,17 @@ namespace SabrinaTests.StrategyTests
 open Sabrina
 open Sabrina.OWL2
 open Sabrina.OWL2.Classification
-open Sabrina.OWL2.FastClassification
+open Sabrina.OWL2.Classifiers
 
 -- Defaults equal the constants used up to v1.3.0.
 #guard
   let s : Strategy := {}
-  s.useFastEL && s.useV5 && s.useSaturation && s.useHorn &&
+  s.useParallelEL && s.useCoupled && s.useSaturation && s.useHorn &&
   s.hornCriticalRatio == 4 && s.modelSeedMaxAxioms == 10000 &&
-  s.v5.satBudget == 1500 && s.v5.satLevels == 2 && s.v5.maxLocalNodes == 96 &&
-  s.v5.unsatBudget == 1500 && s.v5.critABoxBudget == 200000 &&
-  s.v5.aboxRefuteBudget == 400 && s.v5.aboxRefuteTries == 8 && s.v5.warmCacheNodes == 512 &&
-  s.v5.sharedSeeds == [0, 1] && s.v5.critABoxSeeds == [0, 1, 2, 3] && s.v5.tasksPerWorker == 64
+  s.coupled.satBudget == 1500 && s.coupled.satLevels == 2 && s.coupled.maxLocalNodes == 96 &&
+  s.coupled.unsatBudget == 1500 && s.coupled.critABoxBudget == 200000 &&
+  s.coupled.aboxRefuteBudget == 400 && s.coupled.aboxRefuteTries == 8 && s.coupled.warmCacheNodes == 512 &&
+  s.coupled.sharedSeeds == [0, 1] && s.coupled.critABoxSeeds == [0, 1, 2, 3] && s.coupled.tasksPerWorker == 64
 
 -- Every documented preset exists; `default` is the default record.
 #guard Strategy.presetNames.all fun n => (Strategy.preset? n).isSome
@@ -29,7 +29,7 @@ open Sabrina.OWL2.FastClassification
 
 -- `--budget` parsing.
 #guard match ({} : Strategy).applyBudgets "sat=6000,nodes=192,shared-seeds=0:1:2" with
-  | .ok s => s.v5.satBudget == 6000 && s.v5.maxLocalNodes == 192 && s.v5.sharedSeeds == [0, 1, 2]
+  | .ok s => s.coupled.satBudget == 6000 && s.coupled.maxLocalNodes == 192 && s.coupled.sharedSeeds == [0, 1, 2]
   | .error _ => false
 #guard match ({} : Strategy).applyBudgets "bogus=1" with
   | .ok _ => false
@@ -41,7 +41,7 @@ open Sabrina.OWL2.FastClassification
 -- JSON round trip of every field through `json` / `ofJson`.
 private def sample : Strategy :=
   { useHorn := false, hornCriticalRatio := 3,
-    v5 := { satBudget := 7, sharedSeeds := [5], tasksPerWorker := 2 } }
+    coupled := { satBudget := 7, sharedSeeds := [5], tasksPerWorker := 2 } }
 
 #guard match Strategy.ofJson sample.json with
   | .ok s' => s' == sample

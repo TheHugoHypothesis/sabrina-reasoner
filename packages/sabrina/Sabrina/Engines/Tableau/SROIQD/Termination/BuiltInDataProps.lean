@@ -223,11 +223,11 @@ private theorem pos_has_nonLiteral_of_not_extra {dm : DatatypeMap}
         | restriction _ _ | oneOf _ => rfl
         | complement _ | intersection _ _ | union _ _ =>
           simp [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom,
-            legacy_isWiderExactAtom] at haWider
+            base_isWiderExactAtom] at haWider
       have haRange : isWiderDataRange a = true := by
         cases a <;> first | exact haWider |
           (simp [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom,
-            legacy_isWiderExactAtom] at haWider)
+            base_isWiderExactAtom] at haWider)
       rw [evalExtraDataRange_iff hbuiltin i hy₀ haRange, haExtra]
       decide
   have hdY0 : dataHolds i y₀ d :=

@@ -3,7 +3,7 @@ import Std.Data.HashMap.Lemmas
 import Std.Data.HashSet.Lemmas
 
 /-!
-# Soundness of global saturation (architecture v2, V3a)
+# Soundness of global saturation
 
 Kernel-verified soundness proofs for every rule in `Sabrina.OWL2.SatGraph`:
 - `DisjunctionIndex`, `propagateUnit`, `resolveUnits`
@@ -1106,10 +1106,10 @@ theorem objPath_converse_word (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
   rw [hmap]
   exact (objPath_flip_iff i (word.map c.role) y x).mp
 
-theorem pathConsequences_buildLegacy_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) :
-    Nonempty (PathSpec (PathConsequences.buildLegacy c c.index) c i) := by
-  unfold PathConsequences.buildLegacy
+    Nonempty (PathSpec (PathConsequences.buildFromChains c c.index) c i) := by
+  unfold PathConsequences.buildFromChains
   dsimp only
   by_cases hempty : p.chains.isEmpty = true
   · simp only [hempty, ↓reduceIte, Id.run_pure]
@@ -1897,7 +1897,7 @@ theorem pathConsequences_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpre
     }⟩
   · simp only [hempty, Bool.false_eq_true, ↓reduceIte]
     cases hauto : buildCertifiedRoleAuto c c.index with
-    | none => exact pathConsequences_buildLegacy_sound c i hm
+    | none => exact pathConsequences_buildFromChains_sound c i hm
     | some auto =>
       obtain ⟨hcert, hsound⟩ := buildCertifiedRoleAuto_sound c hauto
       exact pathConsequences_buildFromAuto_sound c i hm hcert hsound
@@ -6403,7 +6403,7 @@ theorem allWeakenRounds_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
       have hw : WorkSound c i spec w := ⟨⟨sc, allWeakenPush_sound c i hm cands hs⟩, fun _ h => by simp [w] at h⟩
       exact allWeakenRounds_sound c i hm spec cands budget n _ (satLoop_sound c i hm spec budget _ hw)
 
-/-! ### 7. Headline V3a soundness theorems -/
+/-! ### 7. Headline soundness theorems -/
 
 theorem saturateWithPaths_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)

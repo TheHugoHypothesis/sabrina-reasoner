@@ -1,6 +1,6 @@
 import Sabrina.Engines.Saturation.Horn.Canonical
 import Sabrina.Kernel.IncrementalCheck
-import Sabrina.Engines.Legacy.GraphSaturation
+import Sabrina.Engines.CompletionGraph.GraphSaturation
 import Sabrina.Engines.Tableau.SROIQD.Termination.ForestFold
 import Sabrina.Engines.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.Frontend.Preprocess.RoleAbsorption
@@ -19,7 +19,7 @@ witness pointing at the cached node of its class. The graft is accepted only whe
 `b`; the root's classes then refute every class missing from them.
 -/
 
-namespace Sabrina.OWL2.FastCB
+namespace Sabrina.OWL2.HornCB
 
 open Sabrina.OWL2
 open Sabrina.OWL2.SROIQD
@@ -635,4 +635,4 @@ def cachedMultiCheck (mod : Ontology) (m : CBCanonicalModel) (wmap : Std.HashMap
     (fuel : Nat := 3000) : CachedPairOutcome mod :=
   if bs.length < 2 then .unknown else ({} : CachedQueryIndex mod).check m wmap subs a bs numWorkers [0] fuel
 
-end Sabrina.OWL2.FastCB
+end Sabrina.OWL2.HornCB

@@ -6,7 +6,7 @@ import Sabrina.Services.ABox.Materialize
     entailment and ontology inconsistency (Horridge–Kalyanpur–Parsia
     expand-and-shrink with QuickXplain binary split + Reiter Hitting-Set Tree).
 
-    Pre-filters the source ontology via `FastLocality.extractBotModuleFast`
+    Pre-filters the source ontology via `ModuleExtraction.extractBotModuleFast`
     (shrinking 350k-axiom ontologies to small local modules before shrinking),
     uses QuickXplain binary-split shrink (`O(k log |M|)` oracle calls) followed
     by a certified minimality sweep, and optionally enumerates multiple distinct
@@ -29,7 +29,7 @@ namespace Sabrina.OWL2.Justification
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Profile
-open Sabrina.OWL2.FastLocality
+open Sabrina.OWL2.ModuleExtraction
 open Sabrina.OWL2.Classification
 open Sabrina.OWL2.Materialize
 open Sabrina.OWL2.SROIQD.Termination.WiderData
@@ -679,7 +679,7 @@ private theorem unsatPred_iff {dm : DatatypeMap} {solve : Ontology → Option Bo
     exact (hsolve hsat).mp rfl
 
 /-- Find one certified minimal justification for inconsistency of `o`.
-    Pre-filters `o` with `FastLocality.extractBotModuleFast o Sig.empty`. -/
+    Pre-filters `o` with `ModuleExtraction.extractBotModuleFast o Sig.empty`. -/
 def findOneUnsatJustificationWith (solve : Ontology → Option Bool) (o : Ontology) :
     Option UnsatExplanation :=
   let mod := (extractBotModuleFast o Sig.empty).1
@@ -772,7 +772,7 @@ theorem findAllUnsatJustificationsWith_sound {dm : DatatypeMap} {solve : Ontolog
       fun a ha => Classical.byContradiction (hminJ a ha)⟩
 
 /-- Find one certified minimal justification for `o ⊨ qAx`.
-    Pre-filters `o` with `FastLocality.extractBotModuleFast o (axiomSig qAx)`. -/
+    Pre-filters `o` with `ModuleExtraction.extractBotModuleFast o (axiomSig qAx)`. -/
 def findOneJustificationWith (solve : Ontology → Option Bool) (o : Ontology) (qAx : Axiom) :
     Option EntailmentExplanation :=
   let mod := (extractBotModuleFast o (axiomSig qAx)).1
@@ -1068,7 +1068,7 @@ theorem findAllJustificationsParReal_sound {o : Ontology} {qAx : Axiom}
       ∀ J ∈ res.justifications, IsMinimalJustification realDatatypeMap o qAx J) :=
   findAllJustificationsParWith_sound decideRealOntology_iff h
 
-/-- Fast hybrid runtime inconsistency explainer (backed by `FastLocality` + parallel HST + `fastConsistencyCheck`). -/
+/-- Fast hybrid runtime inconsistency explainer (backed by `ModuleExtraction` + parallel HST + `fastConsistencyCheck`). -/
 def explainInconsistencyRuntime (o : Ontology) (maxJusts : Nat := 5) (numWorkers : Nat := 8) :
     Option UnsatExplanation :=
   if maxJusts ≤ 1 then
@@ -1076,7 +1076,7 @@ def explainInconsistencyRuntime (o : Ontology) (maxJusts : Nat := 5) (numWorkers
   else
     findAllUnsatJustificationsParWith fastConsistencyCheck o maxJusts numWorkers
 
-/-- Fast hybrid runtime entailment explainer (backed by `FastLocality` + parallel HST + `fastConsistencyCheck`). -/
+/-- Fast hybrid runtime entailment explainer (backed by `ModuleExtraction` + parallel HST + `fastConsistencyCheck`). -/
 def explainEntailmentRuntime (o : Ontology) (qAx : Axiom) (maxJusts : Nat := 5)
     (numWorkers : Nat := 8) : Option EntailmentExplanation :=
   if maxJusts ≤ 1 then

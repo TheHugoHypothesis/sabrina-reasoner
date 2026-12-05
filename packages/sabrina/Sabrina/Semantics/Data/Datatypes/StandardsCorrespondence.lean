@@ -1,7 +1,7 @@
 import Sabrina.Semantics.Data.Datatypes
 
 /-! Independent W3C XSD 1.1 / IEEE-754 / RFC 4647 lexical-decoder correspondence
-    proofs for SABRINA's 33-datatype map (Milestone C.2.1). -/
+    proofs for SABRINA's 33-datatype map. -/
 
 namespace Sabrina.OWL2.Datatypes.StandardsCorrespondence
 

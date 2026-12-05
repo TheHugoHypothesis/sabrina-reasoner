@@ -3,12 +3,12 @@ import Sabrina.Frontend.Preprocess.Normalize
 import Sabrina.Semantics.OWL2.WellFormed
 import Sabrina.CLI.OFNQuery
 
-/-! Regression tests for M2/M3/M10: W3C OWL 2 Functional-Style Syntax parsing,
+/-! Regression tests for W3C OWL 2 Functional-Style Syntax parsing,
     multi-document Import(...) closure with version IRIs and document-scoped
     anonymous individuals, two-way verified normalization (ObjectInverseOf,
     InverseFunctionalObjectProperty, SubDataPropertyOf/EquivalentDataProperties/
     DisjointDataProperties, acyclic DatatypeDefinition unfolding, xsd:pattern,
-    rdf:langRange, anonymous individuals), and M10 query services. -/
+    rdf:langRange, anonymous individuals), and query services. -/
 
 namespace SabrinaTests.OFN
 
@@ -285,7 +285,7 @@ Ontology(
 "
 #guard checkOFNUnsat disjointIntersectionExistentialUnsatOFN
 
--- 11. M2 Canonical .ofn rendering & structural S-expression round-trip verification
+-- 11. Canonical .ofn rendering & structural S-expression round-trip verification
 private def checkOFNRoundTrip (ofn : String) : Bool :=
   match parseDocument ofn with
   | .ok doc1 =>
@@ -306,7 +306,7 @@ private def checkOFNRoundTrip (ofn : String) : Bool :=
 #guard checkOFNRoundTrip anonNoKeyOFN
 #guard checkOFNRoundTrip patternExistentialSatOFN
 
--- 12. M3 Fresh-class allocation & Worked Proof Checkpoint (A ⊑ ∃R.(B ⊓ ∃S.C))
+-- 12. Fresh-class allocation & Worked Proof Checkpoint (A ⊑ ∃R.(B ⊓ ∃S.C))
 private def m3WorkedSourceOFN : String := "
 Prefix(ex:=<http://example.org/>)
 Ontology(
@@ -330,7 +330,7 @@ Ontology(
     checkFreshClass fresh doc.ontology [.subClassOf (.named "http://example.org/A") (.named "http://example.org/Target")]
   | .error _ => false
 
--- 13. M12 W3C OWL 2 Conformance & Adversarial Mutation Suite
+-- 13. W3C OWL 2 Conformance & Adversarial Mutation Suite
 
 -- W3C Conformance: ObjectOneOf + ObjectMinCardinality pigeonhole clash
 private def w3cNominalPigeonholeOFN : String := "

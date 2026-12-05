@@ -15,11 +15,11 @@ disjunct, one negated conjunct), so an unsatisfiable `Z` proves nothing and is i
 Only checked refutations are used.
 -/
 
-namespace Sabrina.OWL2.FastCB
+namespace Sabrina.OWL2.HornCB
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Profile
-open Sabrina.OWL2.FastLocality
+open Sabrina.OWL2.ModuleExtraction
 
 private partial def conjParts : ClassExpr → List ClassExpr
   | .intersection a b => conjParts a ++ conjParts b
@@ -117,4 +117,4 @@ def negRefuteBatch (o : Ontology) (idx : LocalityIndex) (supsOf : IRI → Std.Ha
   let (entries, refuted, _) := negAttempt o idx supsOf tag pairs
   (entries, refuted)
 
-end Sabrina.OWL2.FastCB
+end Sabrina.OWL2.HornCB

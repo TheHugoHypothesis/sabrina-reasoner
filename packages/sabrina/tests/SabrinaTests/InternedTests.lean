@@ -1,6 +1,6 @@
 import Sabrina.Frontend.Preprocess.Interned
 
-/-! Unit tests for the interned core representation (architecture v2, V1). -/
+/-! Unit tests for the interned core representation. -/
 
 namespace SabrinaTests.InternedTests
 
@@ -39,7 +39,7 @@ private def roleOf (ρ : Sabrina.ALC.OrientedRole) : Nat := (core.table.roles.fi
 #guard ix.superRoles[roleOf ("urn:t:r", true)]!.contains (roleOf ("urn:t:s", true))
 #guard !(ix.superRoles[roleOf s]!.contains (roleOf r))
 
-/-! ### Chains, role characteristics, and ABox interning (V3.1) -/
+/-! ### Chains, role characteristics, and ABox interning -/
 
 private def indA : Sabrina.OWL2.Individual := .named "urn:t:a"
 private def indB : Sabrina.OWL2.Individual := .named "urn:t:b"

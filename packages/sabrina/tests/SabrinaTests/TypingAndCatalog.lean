@@ -2,7 +2,7 @@ import Sabrina.Semantics.OWL2.StrictTyping
 import Sabrina.CLI.OFNQuery
 import Sabrina.CLI.ImportCatalog
 
-/-! Milestone B regression tests:
+/-! Typing and catalog regression tests:
 1. Entity `Declaration(...)` and annotation-axiom parsing in `FunctionalSyntax`.
 2. Enhanced FSS grammar: prefixed ontology/version IRIs, Unicode identifiers,
    `PN_LOCAL_ESC` escaping, and rejection of invalid `<IRI>` whitespace.

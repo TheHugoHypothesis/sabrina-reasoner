@@ -1,7 +1,7 @@
 import Sabrina.Engines.Saturation.Horn.Canonical
 
 /-!
-# Incremental model checking (R.2)
+# Incremental model checking
 
 A checked model `m` of `o` (the completion-graph cache) is extended many times by a few fresh
 nodes and edges (merges, grafts, at-most extensions). `checkCBCanonicalModel` rechecks every
@@ -26,10 +26,10 @@ are checked in full as well. `checkCBExtension_sound` gives the same guarantee a
 `checkCBCanonicalModel_sound`, given that `m` passed the full check.
 -/
 
-namespace Sabrina.OWL2.FastCB
+namespace Sabrina.OWL2.HornCB
 
 open Sabrina.OWL2
-open Sabrina.OWL2.FastEL
+open Sabrina.OWL2.ParallelEL
 
 /-! ### Local expressions -/
 
@@ -1212,4 +1212,4 @@ theorem checkCBCanonicalModel_subset {o mod : Ontology} {m : CBCanonicalModel} {
   rw [hgetj, hjeq] at this
   exact this
 
-end Sabrina.OWL2.FastCB
+end Sabrina.OWL2.HornCB

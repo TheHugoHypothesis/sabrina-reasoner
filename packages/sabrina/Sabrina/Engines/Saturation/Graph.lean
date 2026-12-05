@@ -3,7 +3,7 @@ import Sabrina.Engines.Saturation.RoleAuto
 import Sabrina.Engines.Tableau.SROIQD.Termination.DataCSP
 
 /-!
-# Global saturation graph (architecture v2, V2)
+# Global saturation graph
 
 One saturation of the whole interned problem, following Steigmiller & Glimm, *Pay-As-You-Go
 Description Logic Reasoning by Coupling Tableau and Saturation Procedures* (JAIR 54, 2015),
@@ -18,7 +18,7 @@ contradictions and removes impossible disjuncts.
 
 The status pass tracks unresolved alternatives, cardinality and role obligations, and nominal
 dependencies, then spreads criticality to ancestors. A `complete` row records the absence of
-these flags under the implemented rules. V3 establishes the link to verified answers.
+these flags under the implemented rules. `SaturationSoundness` and `SaturationCompleteness` link it to verified answers.
 -/
 
 namespace Sabrina.OWL2.SatGraph
@@ -506,7 +506,7 @@ def PathConsequences.buildFromAuto (c : CoreTBox p) (ix : CoreTBox.Index) (auto 
   return out
 
 /-- Fallback per-chain `PathConsequences` builder used when `buildCertifiedRoleAuto` returns `none`. -/
-def PathConsequences.buildLegacy (c : CoreTBox p) (ix : CoreTBox.Index) :
+def PathConsequences.buildFromChains (c : CoreTBox p) (ix : CoreTBox.Index) :
     PathConsequences := Id.run do
   if p.chains.isEmpty then return {}
   let t := c.table
@@ -572,7 +572,7 @@ def PathConsequences.build (c : CoreTBox p) (ix : CoreTBox.Index) :
   if p.chains.isEmpty then {}
   else match buildCertifiedRoleAuto c ix with
   | some auto => PathConsequences.buildFromAuto c ix auto
-  | none => PathConsequences.buildLegacy c ix
+  | none => PathConsequences.buildFromChains c ix
 
 @[noinline] def State.addPathFact (st : State) (v q f : Nat) : State :=
   if (st.pathFacts.getD v {}).contains (q, f) then st else

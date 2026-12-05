@@ -241,7 +241,7 @@ private def functionalTwo : Problem :=
   { tbox := [⟨.top, .max 1 r .top⟩], objAssertions := [(r.1, ia, ib), (r.1, ia, ic)] }
 #guard (aboxRun functionalTwo).incomplete
 
--- V3b certification (`certifyCoreProblem` + `certifySatClosed`) across all SROIQ(D) features.
+-- Saturation certification (`certifyCoreProblem` + `certifySatClosed`) across all SROIQ(D) features.
 private def certABoxOk (q : Problem) : Bool :=
   let abox := aboxSeeds q
   let core := CoreTBox.build q (.top :: a :: b :: abox.concepts)
@@ -275,7 +275,7 @@ private def disjointInvEdge : Problem :=
     chars := { disjoint := [(r, s)] } }
 #guard clashedAt (charRun disjointInvEdge).1 (charRun disjointInvEdge).2.state a
 
--- V4.1: Pure certified global-saturation classification on a non-EL ontology with
+-- Pure certified global-saturation classification on a non-EL ontology with
 -- inverse properties, universal restrictions, equivalences, and an unsatisfiable class.
 private def v4PureOnt : Sabrina.OWL2.Ontology := [
   .subClassOf (.named "urn:v4:Dog") (.named "urn:v4:Mammal"),
@@ -291,7 +291,7 @@ private def v4PureClasses : List Sabrina.OWL2.IRI :=
   ["urn:v4:Dog", "urn:v4:Canine", "urn:v4:Mammal", "urn:v4:Animal",
    "urn:v4:Cat", "urn:v4:CatDog", "urn:v4:Owner", "urn:v4:Person"]
 
-#guard match Sabrina.OWL2.FastClassification.classifyPureSaturation v4PureOnt v4PureClasses with
+#guard match Sabrina.OWL2.Classifiers.classifyPureSaturation v4PureOnt v4PureClasses with
   | some h =>
     h.consistent &&
     h.unsatisfiable == ["urn:v4:CatDog"] &&
@@ -301,17 +301,17 @@ private def v4PureClasses : List Sabrina.OWL2.IRI :=
     !h.subsumptions.contains ("urn:v4:Animal", "urn:v4:Dog")
   | none => false
 
--- V4.1: Inconsistent ABox detected directly by pure saturation classifier.
+-- Inconsistent ABox detected directly by pure saturation classifier.
 private def v4InconsistentOnt : Sabrina.OWL2.Ontology := [
   .disjointClasses [.named "urn:v4:A", .named "urn:v4:B"],
   .classAssertion (.named "urn:v4:A") (.named "urn:v4:x"),
   .classAssertion (.named "urn:v4:B") (.named "urn:v4:x")
 ]
-#guard match Sabrina.OWL2.FastClassification.classifyPureSaturation v4InconsistentOnt ["urn:v4:A", "urn:v4:B"] with
+#guard match Sabrina.OWL2.Classifiers.classifyPureSaturation v4InconsistentOnt ["urn:v4:A", "urn:v4:B"] with
   | some h => !h.consistent
   | none => false
 
--- V4.1: Hybrid ontology (non-critical classes certified by saturation + critical disjunction class).
+-- Hybrid ontology (non-critical classes certified by saturation + critical disjunction class).
 private def v4HybridOnt : Sabrina.OWL2.Ontology := [
   .subClassOf (.named "urn:v4:P") (.union (.named "urn:v4:Q") (.named "urn:v4:R")),
   .subClassOf (.named "urn:v4:Q") (.named "urn:v4:S"),
@@ -321,13 +321,13 @@ private def v4HybridOnt : Sabrina.OWL2.Ontology := [
 private def v4HybridClasses : List Sabrina.OWL2.IRI :=
   ["urn:v4:P", "urn:v4:Q", "urn:v4:R", "urn:v4:S", "urn:v4:T"]
 
-#guard match Sabrina.OWL2.FastClassification.analyzeSaturation v4HybridOnt v4HybridClasses with
+#guard match Sabrina.OWL2.Classifiers.analyzeSaturation v4HybridOnt v4HybridClasses with
   | some sat =>
     sat.certified && sat.nonCritical.contains "urn:v4:Q" &&
     sat.nonCritical.contains "urn:v4:S" && sat.criticalCount == 1
   | none => false
 
-#guard match Sabrina.OWL2.FastClassification.classifyOntologyFastRuntime v4HybridOnt with
+#guard match Sabrina.OWL2.Classifiers.classifyOntologyFastRuntime v4HybridOnt with
   | some h =>
     h.consistent &&
     h.subsumptions.contains ("urn:v4:P", "urn:v4:S") &&
@@ -335,7 +335,7 @@ private def v4HybridClasses : List Sabrina.OWL2.IRI :=
     !h.subsumptions.contains ("urn:v4:P", "urn:v4:R")
   | none => false
 
--- V4.2: Per-role regular-chain automaton (`RoleAuto`) wired into global saturation & certifier.
+-- Per-role regular-chain automaton (`RoleAuto`) wired into global saturation & certifier.
 -- Composed chains `r ∘ s ⊑ t`, `t ∘ u ⊑ v` with:
 --   - chain consequence `A ⊑ ∃r.∃s.∃u.D`, `∃v.D ⊑ E` deriving `A ⊑ E`;
 --   - global domain/range universal `⊤ ⊑ ∀v.F` on chain-affected role `v`;
@@ -356,7 +356,7 @@ private def v42ComposedClasses : List Sabrina.OWL2.IRI :=
 
 -- Without `D ⊑ F`, `A` has an open forward chain `A -r-> -s-> -u-> D` under `∀v.F` so `A` is
 -- genuinely critical, while `U` (with unrelated edge `p`) stays non-critical and certified.
-#guard match Sabrina.OWL2.FastClassification.analyzeSaturation v42ComposedOnt v42ComposedClasses with
+#guard match Sabrina.OWL2.Classifiers.analyzeSaturation v42ComposedOnt v42ComposedClasses with
   | some sat =>
     sat.certified &&
     !sat.nonCritical.contains "urn:v42:A" &&
@@ -370,7 +370,7 @@ private def v42ComposedClasses : List Sabrina.OWL2.IRI :=
 private def v42ComposedClosedOnt : Sabrina.OWL2.Ontology :=
   .subClassOf (.named "urn:v42:D") (.named "urn:v42:F") :: v42ComposedOnt
 
-#guard match Sabrina.OWL2.FastClassification.analyzeSaturation v42ComposedClosedOnt v42ComposedClasses with
+#guard match Sabrina.OWL2.Classifiers.analyzeSaturation v42ComposedClosedOnt v42ComposedClasses with
   | some sat =>
     sat.certified &&
     sat.nonCritical.contains "urn:v42:A" &&
@@ -378,7 +378,7 @@ private def v42ComposedClosedOnt : Sabrina.OWL2.Ontology :=
     sat.criticalCount == 0
   | none => false
 
-#guard match Sabrina.OWL2.FastClassification.classifyPureSaturation v42ComposedClosedOnt v42ComposedClasses with
+#guard match Sabrina.OWL2.Classifiers.classifyPureSaturation v42ComposedClosedOnt v42ComposedClasses with
   | some h =>
     h.consistent &&
     h.subsumptions.contains ("urn:v42:A", "urn:v42:E") &&
@@ -386,7 +386,7 @@ private def v42ComposedClosedOnt : Sabrina.OWL2.Ontology :=
     !h.subsumptions.contains ("urn:v42:U", "urn:v42:F")
   | none => false
 
--- V4.2: Left-recursive & transitive chains (`r ∘ s ⊑ s`, `s ∘ s ⊑ s`):
+-- Left-recursive & transitive chains (`r ∘ s ⊑ s`, `s ∘ s ⊑ s`):
 -- `buildCertifiedRoleAuto` succeeds, `certifySatClosed` passes, and unrelated edges stay non-critical.
 private def v42RecOnt : Sabrina.OWL2.Ontology := [
   .subObjectPropertyChain [.named "urn:v42r:r", .named "urn:v42r:s"] (.named "urn:v42r:s"),
@@ -400,14 +400,14 @@ private def v42RecOnt : Sabrina.OWL2.Ontology := [
 private def v42RecClasses : List Sabrina.OWL2.IRI :=
   ["urn:v42r:X", "urn:v42r:Y", "urn:v42r:Z", "urn:v42r:G", "urn:v42r:W"]
 
-#guard match Sabrina.OWL2.FastClassification.classifyPureSaturation v42RecOnt v42RecClasses with
+#guard match Sabrina.OWL2.Classifiers.classifyPureSaturation v42RecOnt v42RecClasses with
   | some h =>
     h.consistent &&
     h.subsumptions.contains ("urn:v42r:X", "urn:v42r:Z") &&
     !h.subsumptions.contains ("urn:v42r:W", "urn:v42r:Z")
   | none => false
 
--- V4.2: Non-regular cyclic role hierarchy falls back gracefully (`buildCertifiedRoleAuto = none`).
+-- Non-regular cyclic role hierarchy falls back gracefully (`buildCertifiedRoleAuto = none`).
 private def v42NonRegProb : Problem := {
   tbox := [⟨a, .some r b⟩],
   chains := [
@@ -418,7 +418,7 @@ private def v42NonRegProb : Problem := {
 private def v42NonRegCore := CoreTBox.build v42NonRegProb [.top, a, b]
 #guard (buildCertifiedRoleAuto v42NonRegCore v42NonRegCore.index).isNone
 
--- V4.2: Certified automaton built on regular composed chain hierarchy (`buildCertifiedRoleAuto = some`).
+-- Certified automaton built on regular composed chain hierarchy (`buildCertifiedRoleAuto = some`).
 private def v42RegProb : Problem := {
   tbox := [⟨a, .some r b⟩],
   chains := [

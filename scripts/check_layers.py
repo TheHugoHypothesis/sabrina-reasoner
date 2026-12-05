@@ -6,7 +6,7 @@ Layers (a module may import its own layer or lower ones):
   4 Procedures      5 Strategy                       6 Services   7 CLI
 
 Hard rules (never allow-listed):
-  * Kernel never imports untrusted engines (Engines.V5), Procedures, Strategy, Services, or CLI.
+  * Kernel never imports untrusted engines (Engines.Coupled), Procedures, Strategy, Services, or CLI.
   * Observability imports nothing from Sabrina.
 Upward imports that predate the restructure are listed in scripts/layer_allowlist.txt.
 The allow-list may only shrink: an entry that no longer occurs is reported as stale.
@@ -33,7 +33,7 @@ LAYERS = [  # (module prefix, layer, name)
     ("Sabrina.Services", 6, "Services"),
     ("Sabrina.CLI", 7, "CLI"),
 ]
-UNTRUSTED = ("Sabrina.Engines.V5",)
+UNTRUSTED = ("Sabrina.Engines.Coupled",)
 
 
 def layer(mod: str):

@@ -1462,7 +1462,7 @@ private theorem encodeWiderData_exists_of_core {p : Problem}
     simp only [Bool.and_eq_true, List.all_eq_true, widerAtomsAdmissible, List.mem_cons]
     refine ⟨⟨fun dp hdp => Bool.and_eq_true_iff.mp (hcoreDP dp hdp), ha.literals⟩, fun a ha' => ?_⟩
     rcases ha' with rfl | haMem
-    · simp only [isWiderExactAtom, legacy_isWiderExactAtom, Bool.or_eq_true]
+    · simp only [isWiderExactAtom, base_isWiderExactAtom, Bool.or_eq_true]
       exact Or.inl (Or.inl (List.all_eq_true.mpr ha.literals))
     · obtain ⟨d, hd, hda⟩ := List.mem_flatMap.mp (List.mem_eraseDups.mp haMem)
       exact isWiderExactAtom_of_mem_atoms (ha.dataRanges d hd) a hda

@@ -1,16 +1,16 @@
 import Sabrina.Strategy.Pipeline
 
-/-! Regression tests for `Sabrina.OWL2.FastClassification`:
+/-! Regression tests for `Sabrina.OWL2.Classifiers`:
     verifies exact subsumption/unsatisfiability agreement between
     `classifyDirectEL`, `classifyEnhancedWith`, `classifyEnhancedStd`,
     `classifyOntologyFastRuntime`, and the baseline `Classification.classifyOntologyRuntime`
     across EL++ and expressive SROIQ(D) ontologies. -/
 
-namespace SabrinaTests.FastClassificationTests
+namespace SabrinaTests.ClassifierAgreementTests
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Classification
-open Sabrina.OWL2.FastClassification
+open Sabrina.OWL2.Classifiers
 
 private def samePairSet (xs ys : List (IRI × IRI)) : Bool :=
   xs.all (ys.contains ·) && ys.all (xs.contains ·)
@@ -97,4 +97,4 @@ private def sroiqdSample : Ontology := [
   | some h1, some h2 => !h1.consistent && !h2.consistent
   | _, _ => false
 
-end SabrinaTests.FastClassificationTests
+end SabrinaTests.ClassifierAgreementTests

@@ -2,12 +2,12 @@ import Sabrina.Strategy.Pipeline.Runtime
 
 /-! Certified Enhanced Traversal classification and countermodel harvesting. -/
 
-namespace Sabrina.OWL2.FastClassification
+namespace Sabrina.OWL2.Classifiers
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Profile
-open Sabrina.OWL2.FastLocality
+open Sabrina.OWL2.ModuleExtraction
 open Sabrina.OWL2.EL
 open Sabrina.OWL2.Classification
 open Sabrina.OWL2.SROIQD
@@ -90,7 +90,7 @@ private theorem unsat_downward {dm : DatatypeMap} {o : Ontology} {a b : IRI}
     Entails dm o [.subClassOf (.named a) (.named nothing)] :=
   entails_sub_trans hab hunsatB
 
-/-! ### Certified Enhanced Traversal with `FastLocality.LocalityIndex` -/
+/-! ### Certified Enhanced Traversal with `ModuleExtraction.LocalityIndex` -/
 
 /-- Certified deduction cache maintained during Enhanced Traversal. -/
 structure ClsCache where
@@ -613,7 +613,7 @@ private theorem seedToldDisjoint_valid {dm : DatatypeMap} {o : Ontology}
     | disjointClasses cs => exact htl _ (seedDisjointFromList_valid namedClasses hmem st hv)
     | _ => exact htl st hv
 
-/-- Monotone sat/unsat sweep over `namedClasses` using cached `FastLocality.LocalityIndex`:
+/-- Monotone sat/unsat sweep over `namedClasses` using cached `ModuleExtraction.LocalityIndex`:
     skips classes already decided by `satSet`/`unsatSet`, propagates unsatisfiability
     downward to known subclasses (and adds `(u, d)` to `knownTrue`), and propagates
     satisfiability upward to known superclasses. -/
@@ -717,7 +717,7 @@ private theorem sweepSatUnsat_sound {dm : DatatypeMap} {solve : Ontology → Opt
               · simp only [Bool.false_eq_true, ↓reduceIte]; exact ihd s hvs
               · simp only [↓reduceIte]
                 exact ihd _ (ClsCache.valid_insertTrue hvs
-                  (FastClassification.entails_sub_of_unsat (hvs.2.2.2 _ hc)))
+                  (Classifiers.entails_sub_of_unsat (hvs.2.2.2 _ hc)))
           obtain ⟨hvFinal, hmem⟩ := ih _ us1 st1 (hv3 allClasses _ (hv2 allClasses _ hv1)) hrec
           refine ⟨hvFinal, fun x => ?_⟩
           simp only [List.mem_cons, hmem]
@@ -996,7 +996,7 @@ private def classifyEnhancedCoreWith (solve : Ontology → Option Bool)
         let allPairs := orderedPairs namedClasses
         (traverse idx o namedClasses allPairs st3).map fun (subs, _) =>
           let satClasses := namedClasses.filter (!unsat.contains ·)
-          let subSet := FastClassification.setOfPairs subs
+          let subSet := Classifiers.setOfPairs subs
           {
             consistent := true
             classes := namedClasses
@@ -1243,4 +1243,4 @@ theorem classifyEnhancedStd_sound_complete {o : Ontology} {namedClasses : List I
     exact classifyEnhancedCore_sound_complete decideWithWiderDataRanges_iff
       proposeInitModelPairs_sound (fun _ hp => by cases hp) hcls
 
-end Sabrina.OWL2.FastClassification
+end Sabrina.OWL2.Classifiers

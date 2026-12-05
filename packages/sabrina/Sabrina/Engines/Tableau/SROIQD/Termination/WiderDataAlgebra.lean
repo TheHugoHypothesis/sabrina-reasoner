@@ -20,10 +20,10 @@ def isOrderedExactAtom : DataRange → Bool
   | _ => false
 
 def isStringFacetExtraAtom (a : DataRange) : Bool :=
-  isStringFacetExactAtom a && !legacy_isWiderExactAtom a
+  isStringFacetExactAtom a && !base_isWiderExactAtom a
 
 def isWiderExactAtom (a : DataRange) : Bool :=
-  legacy_isWiderExactAtom a || isOrderedExactAtom a || isStringFacetExactAtom a
+  base_isWiderExactAtom a || isOrderedExactAtom a || isStringFacetExactAtom a
 
 def isWiderDataRange : DataRange → Bool
   | .complement r => isWiderDataRange r
@@ -42,7 +42,7 @@ theorem widerDatatype_supported {t : IRI} (h : isWiderExactAtom (.datatype t) = 
     (hne : t ≠ literalDatatype) : supportedDatatype t = true := by
   rcases Bool.or_eq_true_iff.mp h with h | h
   · rcases Bool.or_eq_true_iff.mp h with h | h
-    · exact legacy_widerDatatype_supported h hne
+    · exact base_widerDatatype_supported h hne
     · exact orderedDatatype_supported h
   · exact lexicalDatatype_supported h
 
@@ -51,7 +51,7 @@ theorem widerRestriction_supported {t : IRI} {fs : List Facet}
     supportedDatatype t = true ∧ ∀ f ∈ fs, (decodeLiteral f.bound).isSome = true := by
   rcases Bool.or_eq_true_iff.mp h with h | h
   · rcases Bool.or_eq_true_iff.mp h with h | h
-    · exact legacy_widerRestriction_supported h
+    · exact base_widerRestriction_supported h
     · obtain ⟨ht, hfs⟩ := Bool.and_eq_true_iff.mp h
       refine ⟨orderedDatatype_supported ht, fun f hf => ?_⟩
       have hb := List.all_eq_true.mp hfs f hf
@@ -61,7 +61,7 @@ theorem widerRestriction_supported {t : IRI} {fs : List Facet}
 theorem widerOneOf_decoded {ls : List Literal}
     (h : isWiderExactAtom (.oneOf ls) = true) :
     ls.all (fun l => (decodeLiteral l).isSome) = true := by
-  simpa [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, legacy_isWiderExactAtom] using h
+  simpa [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, base_isWiderExactAtom] using h
 
 theorem evalWiderAtom_iff {a : DataRange} (ha : isWiderExactAtom a = true)
     (i : Interpretation datatypeMap) (v : Value) :
@@ -88,13 +88,13 @@ theorem evalWiderAtom_iff {a : DataRange} (ha : isWiderExactAtom a = true)
       exact (facetHolds_iff_check i t f b v hb).symm
   | oneOf ls =>
     have ha : ls.all (fun l => (decodeLiteral l).isSome) = true := by
-      simpa [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, legacy_isWiderExactAtom] using ha
+      simpa [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, base_isWiderExactAtom] using ha
     obtain ⟨vs, hvs⟩ := Option.isSome_iff_exists.mp (decodeLiteralsList_isSome ha)
     rw [decodeLiteralsList_iff hvs i (i.embedValue v)]
     simp only [evalWiderAtom, hvs, List.contains_iff_mem]
     exact ⟨fun hv => ⟨v, hv, rfl⟩, fun ⟨w, hw, he⟩ => i.embedValue_injective he ▸ hw⟩
   | complement _ | intersection _ _ | union _ _ =>
-    simp [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, legacy_isWiderExactAtom] at ha
+    simp [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, base_isWiderExactAtom] at ha
 
 theorem evalWiderDataRange_iff {d : DataRange} (hd : isWiderDataRange d = true)
     (i : Interpretation datatypeMap) (v : Value) :
@@ -148,11 +148,11 @@ theorem widerEmbedded_of_nonLiteral_atom {a : DataRange}
     exact ⟨v, rfl⟩
   | oneOf ls =>
     have ha : ls.all (fun l => (decodeLiteral l).isSome) = true := by
-      simpa [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, legacy_isWiderExactAtom] using ha
+      simpa [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, base_isWiderExactAtom] using ha
     obtain ⟨vs, hvs⟩ := Option.isSome_iff_exists.mp (decodeLiteralsList_isSome ha)
     obtain ⟨v, _, rfl⟩ := (decodeLiteralsList_iff hvs i y).mp hy
     exact ⟨v, rfl⟩
-  | _ => simp [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, legacy_isWiderExactAtom] at ha
+  | _ => simp [isWiderExactAtom, isOrderedExactAtom, isStringFacetExactAtom, base_isWiderExactAtom] at ha
 
 def isOrderedValue : Value → Bool
   | .float _ | .double _ | .dateTime _ => true
@@ -259,7 +259,7 @@ private theorem widerRestriction_stringFacets_supported {t : IRI} {fs : List Fac
     · have hnotNum : (numericBase t).isSome = false := by
         simp only [isLexicalDatatype, isStringDatatype, Bool.or_eq_true, beq_iff_eq] at ht
         rcases ht with (((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl <;> decide
-      simp only [legacy_isWiderExactAtom, hnotNum, Bool.false_and, Bool.false_or,
+      simp only [base_isWiderExactAtom, hnotNum, Bool.false_and, Bool.false_or,
         Bool.and_eq_true, List.all_eq_true] at ha
       intro f hf
       exact stringFacetSupported_of_lenFacet ht (ha.2 f hf)
@@ -291,8 +291,8 @@ private theorem eval_pos_of_checkValue {a : DataRange} {v : Value} {t : IRI}
   obtain ⟨s, hs, hc⟩ := atomDatatype_of_positive h hn (by intro ls he; subst a; cases ha)
   exact Option.some.inj (hs.symm.trans ha) ▸ hc
 
-private def legacyAtoms (as : List DataRange) : List DataRange :=
-  as.filter legacy_isWiderExactAtom
+private def baseAtoms (as : List DataRange) : List DataRange :=
+  as.filter base_isWiderExactAtom
 
 private def hasOrderedConstraint (pos : List DataRange) : Bool :=
   pos.any fun a => (atomDatatype a).any isOrderedDatatype
@@ -339,7 +339,7 @@ def widerCandidates (K : Nat) (pos neg : List DataRange) : List Value :=
   else if hasStringFacetExtra pos neg && hasURIConstraint pos then
     stringFacetURICandidates K pos neg
   else
-    legacy_widerCandidates K (legacyAtoms pos) (legacyAtoms neg)
+    base_widerCandidates K (baseAtoms pos) (baseAtoms neg)
 
 /-- Collect at most `K` distinct elements of `xs` satisfying `p`, stopping early
     as soon as `K` matches are found (avoiding quadratic `eraseDups` on non-matching
@@ -525,16 +525,16 @@ private theorem filteredCandidates_bound {pos neg : List DataRange}
     let ⟨hx, he⟩ := List.mem_filter.mp hv
     List.mem_filter.mpr ⟨List.mem_eraseDups.mpr (hsub v (List.mem_eraseDups.mp hx)), he⟩
 
-private theorem eval_legacyPartition_iff {pos neg : List DataRange}
+private theorem eval_basePartition_iff {pos neg : List DataRange}
     (hnadm : ∀ a ∈ neg, isWiderExactAtom a = true)
     {v : Value} (hv : isOrderedValue v = false)
     (hlex : hasStringFacetExtra pos neg = false ∨ isLexicalValue v = false) :
-    evalWiderPartition pos (legacyAtoms neg) v = true ↔ evalWiderPartition pos neg v = true := by
+    evalWiderPartition pos (baseAtoms neg) v = true ↔ evalWiderPartition pos neg v = true := by
   simp only [evalWiderPartition, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true']
   refine and_congr Iff.rfl ?_
   constructor
   · intro he a ha
-    cases h : legacy_isWiderExactAtom a
+    cases h : base_isWiderExactAtom a
     · rcases Bool.or_eq_true_iff.mp (hnadm a ha) with ha' | ha'
       · have hord : isOrderedExactAtom a = true := by simpa [h] using ha'
         exact eval_orderedAtom_false hord hv
@@ -734,8 +734,8 @@ private theorem orderedCell_cover {K : Nat} {pos neg : List DataRange} {v : Valu
               rw [checkValue_lexical_false (by decide : isLexicalDatatype (xsd "anyURI") = true) (by rfl)] at hcvB
               cases hcvB
           | false =>
-            -- Branch 6: standard legacy candidates
-            have hwc : widerCandidates K pos neg = legacy_widerCandidates K (legacyAtoms pos) (legacyAtoms neg) := by
+            -- Branch 6: base-fragment candidates
+            have hwc : widerCandidates K pos neg = base_widerCandidates K (baseAtoms pos) (baseAtoms neg) := by
               simp [widerCandidates, hOne, hBool, hOrd, hStrEx, hUriEx]
             have hlex : hasStringFacetExtra pos neg = false ∨ isLexicalValue v = false := by
               cases hex : hasStringFacetExtra pos neg with
@@ -756,10 +756,10 @@ private theorem orderedCell_cover {K : Nat} {pos neg : List DataRange} {v : Valu
                     List.any_eq_true.mpr ⟨a, ha, by simp [ht, huriT]⟩
                   simp [hex, hhas] at hUriEx
                 | _ => rfl
-            have hposScope : legacyAtoms pos = pos := by
+            have hposScope : baseAtoms pos = pos := by
               apply List.filter_eq_self.mpr
               intro b hb
-              cases h : legacy_isWiderExactAtom b
+              cases h : base_isWiderExactAtom b
               · rcases Bool.or_eq_true_iff.mp (hp b hb) with hc | hc
                 · have hord : isOrderedExactAtom b = true := by simpa [h] using hc
                   have hpass := hpos b hb
@@ -773,14 +773,14 @@ private theorem orderedCell_cover {K : Nat} {pos neg : List DataRange} {v : Valu
                     rw [eval_lexicalAtom_false hc hnotlex] at hpass
                     contradiction
               · rfl
-            have hall : legacy_widerAtomsAdmissible (pos ++ legacyAtoms neg) = true := by
+            have hall : base_widerAtomsAdmissible (pos ++ baseAtoms neg) = true := by
               apply List.all_eq_true.mpr
               intro b hb
               rcases List.mem_append.mp hb with hb | hb
               · exact (List.mem_filter.mp (hposScope ▸ hb)).2
               · exact (List.mem_filter.mp hb).2
-            have hpart := (eval_legacyPartition_iff hn hnotOrdV hlex).mpr hev
-            have hasTag (w : Value) (hw : evalWiderPartition pos (legacyAtoms neg) w = true) :
+            have hpart := (eval_basePartition_iff hn hnotOrdV hlex).mpr hev
+            have hasTag (w : Value) (hw : evalWiderPartition pos (baseAtoms neg) w = true) :
                 isOrderedValue w = false := by
               cases hw' : isOrderedValue w
               · rfl
@@ -788,7 +788,7 @@ private theorem orderedCell_cover {K : Nat} {pos neg : List DataRange} {v : Valu
                   (List.all_eq_true.mp (Bool.and_eq_true_iff.mp hw).1 a ha) hane
                 exact False.elim (by rw [checkValue_ordered_false (orderedType_of_checkValue hw' hc) hnotOrdV] at htv
                                      cases htv)
-            have hasLexTag (w : Value) (hw : evalWiderPartition pos (legacyAtoms neg) w = true) :
+            have hasLexTag (w : Value) (hw : evalWiderPartition pos (baseAtoms neg) w = true) :
                 hasStringFacetExtra pos neg = false ∨ isLexicalValue w = false := by
               rcases hlex with hnoex | hnotlex
               · exact .inl hnoex
@@ -799,15 +799,15 @@ private theorem orderedCell_cover {K : Nat} {pos neg : List DataRange} {v : Valu
                     (List.all_eq_true.mp (Bool.and_eq_true_iff.mp hw).1 a ha) hane
                   exact False.elim (by rw [checkValue_lexical_false (lexicalType_of_checkValue hw' hc) hnotlex] at htv
                                        cases htv)
-            have hle : ((legacy_widerCandidates K pos (legacyAtoms neg)).eraseDups.filter
-                (evalWiderPartition pos (legacyAtoms neg))).length ≤
+            have hle : ((base_widerCandidates K pos (baseAtoms neg)).eraseDups.filter
+                (evalWiderPartition pos (baseAtoms neg))).length ≤
                 ((widerCandidates K pos neg).eraseDups.filter (evalWiderPartition pos neg)).length := by
               apply (List.filter_sublist.nodup (nodup_eraseDups_list _)).length_le_of_subset
               intro w hw
               obtain ⟨hm, he⟩ := List.mem_filter.mp hw
               refine List.mem_filter.mpr ⟨List.mem_eraseDups.mpr (by rw [hwc, hposScope]; exact List.mem_eraseDups.mp hm), ?_⟩
-              exact (eval_legacyPartition_iff hn (hasTag w he) (hasLexTag w he)).mp he
-            rcases legacy_cover_of_evalWiderPartition (K := K) hall i hpart ⟨a, ha, hane⟩ (by
+              exact (eval_basePartition_iff hn (hasTag w he) (hasLexTag w he)).mp he
+            rcases base_cover_of_evalWiderPartition (K := K) hall i hpart ⟨a, ha, hane⟩ (by
               intro dt he; rw [he] at hnotOrdV; cases hnotOrdV) with hge | hm
             · omega
             · rw [hwc, hposScope]; exact hm

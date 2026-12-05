@@ -1,14 +1,14 @@
-import Sabrina.Kernel.V5LocalModel
+import Sabrina.Kernel.LocalModelCheck
 
 /-! # Grafting a local model onto a saturation state
 
-`graftStateWithNodeOf` stacks a V5 `LocalGraph` onto a saturation state. The V5 procedures certify
+`graftStateWithNodeOf` stacks a Coupled `LocalGraph` onto a saturation state. The Coupled procedures certify
 the grafted state with `certLocalCertCtx` and use the lemmas here (labels of existing nodes are
 unchanged), so this code is part of the trusted base: it was moved out of the untrusted
-`Engines/V5/Search.lean` when `scripts/check_trust.py` flagged the dependency.
+`Engines/Coupled/Search.lean` when `scripts/check_trust.py` flagged the dependency.
 -/
 
-namespace Sabrina.OWL2.SatGraph.V5
+namespace Sabrina.OWL2.SatGraph.Coupled
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Interned
@@ -18,7 +18,7 @@ open Sabrina.OWL2.SatGraph.Verification
 /-- Stack a certified shared `LocalGraph` `g` onto `(st, crit)` in O(|st| + |g|) time, updating
     `nodeOf` so newly resolved critical concepts point to their active node `st.rep.size + u`.
     The caller still certifies the resulting `(st1, crit1)` with `certLocalCertCtx`; the lemmas
-    below (old nodes keep their labels) are what the V5 procedures need about it, which is why
+    below (old nodes keep their labels) are what the Coupled procedures need about it, which is why
     the graft lives in the Kernel rather than in the untrusted search. -/
 def graftStateWithNodeOf (st : State) (crit : Array Bool) (g : LocalGraph) :
     State × Array Bool :=
@@ -82,4 +82,4 @@ theorem graftStateWithNodeOf_rep_size_le (st : State) (crit : Array Bool) (g : L
   unfold graftStateWithNodeOf
   simp
 
-end Sabrina.OWL2.SatGraph.V5
+end Sabrina.OWL2.SatGraph.Coupled

@@ -1,5 +1,5 @@
 /-!
-Regression (2026-11-29): this file no longer compiles after the L–O commits.
+Regression (2026-11-29): this file no longer compiles after the 2026-11 tableau refactor.
 The original content is preserved below this banner, commented out.
 See ROADMAP.md (Planned milestones, `L` regression note) for the tracking entry.
 

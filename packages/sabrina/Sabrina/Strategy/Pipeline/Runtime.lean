@@ -2,26 +2,26 @@ import Sabrina.Strategy.Pipeline.EL
 import Sabrina.Strategy.Config
 import Sabrina.Observability.Trace
 import Sabrina.Procedures.Classification.SaturationClassifier
-import Sabrina.Procedures.Classification.V5Classifier
+import Sabrina.Procedures.Classification.CoupledClassifier
 import Sabrina.Engines.Saturation.Horn
 import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Engines.Tableau.SROIQD.Termination.ForestFold
 import Sabrina.Engines.Saturation.Horn.NegRefute
 import Sabrina.Frontend.Preprocess.RoleAbsorption
-import Sabrina.Engines.Legacy.LocalCompletion
-import Sabrina.Engines.Legacy.CompletionCache
-import Sabrina.Engines.Legacy.NonHorn
+import Sabrina.Engines.CompletionGraph.LocalCompletion
+import Sabrina.Engines.CompletionGraph.CompletionCache
+import Sabrina.Engines.CompletionGraph.NonHorn
 import Lean.Data.Json
 import Lean.Util.Profile
 
 /-! Parallel runtime classification and realization using checked SROIQ(D) models and locality modules. -/
 
-namespace Sabrina.OWL2.FastClassification
+namespace Sabrina.OWL2.Classifiers
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Profile
-open Sabrina.OWL2.FastLocality
+open Sabrina.OWL2.ModuleExtraction
 open Sabrina.OWL2.EL
 open Sabrina.OWL2.Classification
 open Sabrina.OWL2.SROIQD
@@ -64,18 +64,18 @@ private def checkELRegular (elAxs : List ELAxiom) : Bool := Id.run do
   return RoleChains.checkInferredRank rules chains
 
 /-- Fast parallel compact $\mathcal{EL}^{++}$ classifier for 100k–350k class ontologies:
-    returns `FastEL.CompactELHierarchy` without materializing flat `List (IRI × IRI)`
+    returns `ParallelEL.CompactELHierarchy` without materializing flat `List (IRI × IRI)`
     subsumption pairs. -/
 def classifyOntologyCompactELRuntime (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl := []) (numWorkers : Nat := 8) :
-    Option FastEL.CompactELHierarchy :=
+    Option ParallelEL.CompactELHierarchy :=
   let namedClasses := collectNamedClasses o decls
   let fp := profileOntology o
   if fp.leastFragment == .el then
     match normalizeEL o with
     | some elAxs =>
       if checkELRegular elAxs then
-        FastEL.classifyFastEL elAxs namedClasses numWorkers
+        ParallelEL.classifyParallelEL elAxs namedClasses numWorkers
       else none
     | none => none
   else none
@@ -773,12 +773,12 @@ private def KPState.isPairDecided (st : KPState) (a b : IRI) : Bool :=
 /-- A module's deterministic program and checked graph. Failures are memoized too.
     Lazy fields avoid running saturation for a group already settled by earlier evidence. -/
 private structure ModuleCompletion (mod : Ontology) where
-  clauses : Thunk (List FastCB.NonHorn.Clause) := Thunk.mk fun _ => FastCB.NonHorn.compile mod
-  graph : Thunk (Option (FastCB.CompletionCache mod)) := Thunk.mk fun _ =>
-    FastCB.CompletionCache.build mod
+  clauses : Thunk (List HornCB.NonHorn.Clause) := Thunk.mk fun _ => HornCB.NonHorn.compile mod
+  graph : Thunk (Option (HornCB.CompletionCache mod)) := Thunk.mk fun _ =>
+    HornCB.CompletionCache.build mod
 
 private def ModuleCompletion.labels (prep : ModuleCompletion mod) (a : IRI) : List Concept :=
-  FastCB.NonHorn.saturate prep.clauses.get (normClassExpr (.named a))
+  HornCB.NonHorn.saturate prep.clauses.get (normClassExpr (.named a))
 
 /-- Classification-local pool. The budget limits the total module axiom slots retained by
     the pool. Modules outside the budget still use the same checked, query-local path. -/
@@ -877,7 +877,7 @@ private def groupCompletionModules (idx : LocalityIndex) (o : Ontology)
 private def useGlobalCompletionGraph : Bool := false
 
 private def runModuleGroups {o : Ontology} (profile : Bool) (pool : ModuleCompletionPool)
-    (jobs : List (ModuleWork o)) (global? : Option (FastCB.CompletionCache o))
+    (jobs : List (ModuleWork o)) (global? : Option (HornCB.CompletionCache o))
     (run : (mod : Ontology) → ModuleCompletion mod → CompletionGroup → CompletionGroupResult) :
     List CompletionGroupResult :=
   let runJob := fun job : ModuleWork o =>
@@ -902,7 +902,7 @@ private def runModuleGroups {o : Ontology} (profile : Bool) (pool : ModuleComple
     left-hand class belongs to the certified module signature. An absent right-hand
     class is empty in the bottom extension. -/
 theorem completionRoot_replay_sound {o mod : Ontology} {seed sig : Sig}
-    (valid : ValidBotModule o seed mod sig) (root : FastCB.CheckedCompletionRoot mod)
+    (valid : ValidBotModule o seed mod sig) (root : HornCB.CheckedCompletionRoot mod)
     {a b : IRI} (ha : a ∈ root.labels) (has : sig.hasCls a = true) (han : a ≠ nothing)
     (hb : b ∉ root.labels) (hbt : b ≠ thing) :
     ¬ Entails realDatatypeMap o [.subClassOf (.named a) (.named b)] := by
@@ -925,7 +925,7 @@ theorem completionRoot_replay_sound {o mod : Ontology} {seed sig : Sig}
     · simp [hat]
     · simp only [hat, han, has, ↓reduceIte]
       change m.hasCls a x = true
-      simpa only [FastCB.CBCanonicalModel.hasCls, beq_iff_eq, hat, han, ↓reduceIte] using hma
+      simpa only [HornCB.CBCanonicalModel.hasCls, beq_iff_eq, hat, han, ↓reduceIte] using hma
   have hright := hq _ (List.mem_singleton.mpr rfl) ⟨x, hx⟩ hleft
   change (restrictToSig i sig).classes b ⟨x, hx⟩ at hright
   by_cases hbn : b = nothing
@@ -933,7 +933,7 @@ theorem completionRoot_replay_sound {o mod : Ontology} {seed sig : Sig}
   by_cases hbs : sig.hasCls b = true
   · have hholds : i.classes b ⟨x, hx⟩ := by simpa [restrictToSig, hbt, hbn, hbs] using hright
     change m.hasCls b x = true at hholds
-    simp only [FastCB.CBCanonicalModel.hasCls, beq_iff_eq, hbt, hbn, ↓reduceIte, hmb] at hholds
+    simp only [HornCB.CBCanonicalModel.hasCls, beq_iff_eq, hbt, hbn, ↓reduceIte, hmb] at hholds
     contradiction
   · have hbs' : sig.hasCls b = false := Bool.eq_false_iff.mpr hbs
     simp [restrictToSig, hbt, hbn, hbs'] at hright
@@ -943,7 +943,7 @@ theorem completionRoot_replay_sound {o mod : Ontology} {seed sig : Sig}
 /-- The same accepted root is a witness for every named class it holds in the module signature.
     Projecting the root only keeps the evidence the traversal needs. -/
 private def summarizeCompletionRoots (sig : Sig) (candidates : Std.HashSet IRI) (lhs : IRI)
-    (roots : List (FastCB.CheckedCompletionRoot mod)) : List (IRI × List IRI) :=
+    (roots : List (HornCB.CheckedCompletionRoot mod)) : List (IRI × List IRI) :=
   roots.flatMap fun root =>
     let possible := thing :: root.labels
     root.labels.filterMap fun c =>
@@ -959,7 +959,7 @@ private def summarizeCompletionRoots (sig : Sig) (candidates : Std.HashSet IRI) 
 private def cachedSatAttempt (prep : ModuleCompletion mod) (sig : Sig)
     (namedClassSet : Std.HashSet IRI) (c : IRI) :
     Option (Bool × List (IRI × List IRI)) :=
-  if !(FastCB.NonHorn.namedConsequencesFrom (prep.labels c) [nothing]).isEmpty then some (true, []) else
+  if !(HornCB.NonHorn.namedConsequencesFrom (prep.labels c) [nothing]).isEmpty then some (true, []) else
   match prep.graph.get with
   | none => none
   | some cache =>
@@ -1533,14 +1533,14 @@ private def seedDeclarationWitnesses (o : Ontology) (idx : LocalityIndex)
   let mut clsNodes : Std.HashMap IRI (Array Nat) := {}
   for i in [:classes.size] do
     clsNodes := clsNodes.insert classes[i]! #[i]
-  let model : FastCB.CBCanonicalModel := {
+  let model : HornCB.CBCanonicalModel := {
     numNodes := classes.size
     nodeClasses := classes.map fun c => ({} : Std.HashSet IRI).insert c
     outAdj := Array.replicate classes.size {}
     inAdj := Array.replicate classes.size {}
     clsNodes := clsNodes
   }
-  if FastCB.checkCBCanonicalModel o model numWorkers then
+  if HornCB.checkCBCanonicalModel o model numWorkers then
     return st.mergeSummary (fresh.map fun c => (c, [c]))
   return st
 
@@ -1607,12 +1607,12 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
       }
     else
       let namedClassSet : Std.HashSet IRI := namedClasses.foldl (fun s c => s.insert c) {}
-      let skipFastCB : Bool := match sat? with
+      let skipHornCB : Bool := match sat? with
         | some sat => sat.certified && sat.criticalCount * 4 ≤ namedClasses.length
         | none => false
       let (cb, cbPartialSummary) :=
-        if skipFastCB then ({ subs := [], unsats := [], isPureHornSHIQ := false, verified := true }, [])
-        else FastCB.runFastCBWithPartialModel o idx namedClasses namedClassSet numWorkers
+        if skipHornCB then ({ subs := [], unsats := [], isPureHornSHIQ := false, verified := true }, [])
+        else HornCB.runHornCBWithPartialModel o idx namedClasses namedClassSet numWorkers
       let stage := fun {α : Type} (name : String) (x : α) =>
         if profilePairs then Observability.profileLine s!"sabrina-stage {name}" fun _ => x else x
       let cb := stage "fastcb" cb
@@ -1666,18 +1666,18 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
         -- A checked model can settle several candidates before the traversal reaches exact search.
         -- T: one global completion graph for every module. Sound (`CompletionCache.restrict`),
         -- but off for now: roots that need the untrusted repair still rebuild the whole graph,
-        -- which makes Uberon's class completion slower than per-module graphs (ROADMAP T).
+        -- which makes Uberon's class completion slower than per-module graphs.
         let global? := if useGlobalCompletionGraph && moduleJobs.length ≥ 2 then
-            FastCB.CompletionCache.build o numWorkers else none
+            HornCB.CompletionCache.build o numWorkers else none
         let global? := if profilePairs then
             Observability.profileLine s!"sabrina-global-graph built={global?.isSome} nodes={global?.map (·.model.numNodes)}" fun _ => global?
           else global?
         let stageResults := runModuleGroups profilePairs completionPool moduleJobs global?
           (fun mod prep (a, bs, i, sig) => (Id.run do
             let negFallback := fun (bs : List IRI) =>
-              if bs.isEmpty then [] else (FastCB.negRefuteBatch o idx supsOf (i + 1) (bs.map (a, ·))).1
+              if bs.isEmpty then [] else (HornCB.negRefuteBatch o idx supsOf (i + 1) (bs.map (a, ·))).1
             let labels := prep.labels a
-            let saturated := FastCB.NonHorn.namedConsequencesFrom labels bs
+            let saturated := HornCB.NonHorn.namedConsequencesFrom labels bs
             let deterministic := saturated.map (a, ·)
             let bs := bs.filter (!saturated.contains ·)
             let deterministic := if profilePairs then
@@ -1696,10 +1696,10 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
                   openTargets := bs.filter (fun b => !entries.any fun (_, cls) => !cls.contains b)
                 }
             let mut entailed : List (IRI × IRI) := deterministic
-            let mut roots : List (FastCB.CheckedCompletionRoot mod) := []
+            let mut roots : List (HornCB.CheckedCompletionRoot mod) := []
             let seed := cache.prepareClass a labels
             let mut unknown : List IRI := []
-            let refutedNow := fun (roots : List (FastCB.CheckedCompletionRoot mod)) (b : IRI) =>
+            let refutedNow := fun (roots : List (HornCB.CheckedCompletionRoot mod)) (b : IRI) =>
               b != thing && roots.any fun root => !root.labels.contains b
             -- Pseudo-model merging: `a`'s pseudo-model merged into the checked cache, no search.
             if let some root := seed.mergeRefute bs then roots := [root]
@@ -1761,7 +1761,7 @@ private def classifyEnhancedRuntimeCore (o : Ontology) (namedClasses : List IRI)
               else open_
             return {
               entailed := entailed
-              ownWitnesses := roots.map fun (root : FastCB.CheckedCompletionRoot mod) => (a, thing :: root.labels)
+              ownWitnesses := roots.map fun (root : HornCB.CheckedCompletionRoot mod) => (a, thing :: root.labels)
               sharedWitnesses := summarizeCompletionRoots sig candidateLefts a roots
               openTargets := open_
               refutedByClass := byClass
@@ -1816,9 +1816,9 @@ private def collectOutputClasses (o : Ontology) (decls : List FunctionalSyntax.E
 /-- Fast hybrid runtime TBox classifier reusing an optional already-verified full model `initModel?`.
     `auxiliaryClass?` restricts the output signature. Its axioms still participate in reasoning.
     1. Pure $\mathcal{EL}^{++}$ ontologies: parallel integer-interned single-model
-       `FastEL.classifyFastELToHierarchy` (falling back to `classifyELSinglePass`
+       `ParallelEL.classifyParallelELToHierarchy` (falling back to `classifyELSinglePass`
        only if built-in top/bottom object properties appear).
-    2. General $\mathcal{SROIQ}(\mathcal{D})$ ontologies: pre-built `FastLocality.LocalityIndex`,
+    2. General $\mathcal{SROIQ}(\mathcal{D})$ ontologies: pre-built `ModuleExtraction.LocalityIndex`,
        told subsumers + transitive closure, initial verified-model seeding, parallel
        sat/unsat sweep with per-module countermodel harvesting, downward told-disjointness
        closure, and parallel Enhanced Traversal with per-pair countermodel harvesting.
@@ -1841,12 +1841,12 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     Observability.timed "pipeline.tableau"
       (fun _ => classifyEnhancedRuntimeCore o namedClasses numWorkers m0? profilePairs sat?)
       (fun r => [("answered", .bool r.isSome)])
-  if fp.leastFragment == .el && strategy.useFastEL then
+  if fp.leastFragment == .el && strategy.useParallelEL then
     match normalizeEL o with
     | some elAxs =>
       if checkELRegular elAxs then
-        match Observability.timed "pipeline.fast_el"
-            (fun _ => FastEL.classifyFastELToHierarchy elAxs namedClasses numWorkers)
+        match Observability.timed "pipeline.parallel_el"
+            (fun _ => ParallelEL.classifyParallelELToHierarchy elAxs namedClasses numWorkers)
             (fun r => [("answered", .bool r.isSome)]) with
         | some h => some h
         | none =>
@@ -1857,8 +1857,8 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     | none => enhanced none
   else
     if initModel?.isNone then
-      match (if strategy.useV5 then
-          Observability.timed "pipeline.v5" (fun _ => classifyV5Traced o namedClasses numWorkers strategy.v5)
+      match (if strategy.useCoupled then
+          Observability.timed "pipeline.coupled" (fun _ => classifyCoupledTraced o namedClasses numWorkers strategy.coupled)
             (fun r => [("answered", .bool r.isSome)])
         else none) with
       | some h => some h
@@ -1870,12 +1870,12 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
         match sat?.bind (·.pureHierarchy?) with
         | some h => some h
         | none =>
-          let tryFastCB := strategy.useHorn && match sat? with
+          let tryHornCB := strategy.useHorn && match sat? with
             | some sat => !(sat.certified &&
                 sat.criticalCount * strategy.hornCriticalRatio ≤ namedClasses.length)
             | none => true
-          if tryFastCB then
-            match Observability.timed "pipeline.horn" (fun _ => FastCB.classifyFastCB o namedClasses numWorkers)
+          if tryHornCB then
+            match Observability.timed "pipeline.horn" (fun _ => HornCB.classifyHornCB o namedClasses numWorkers)
                 (fun r => [("answered", .bool r.isSome)]) with
             | some h => some h
             | none => enhanced sat?
@@ -1902,14 +1902,14 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     classifyOntologyFastRuntime o decls workers auxiliaryClass? false strategy =
       classifyOntologyFastRuntime o decls 1 auxiliaryClass? false strategy := by
   simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime,
-    classifyEnhancedRuntimeCore, Observability.timed_eq, Observability.profileLine_eq, classifyV5Traced_eq,
+    classifyEnhancedRuntimeCore, Observability.timed_eq, Observability.profileLine_eq, classifyCoupledTraced_eq,
     Bool.and_eq_true, beq_iff_eq, h, false_and, Bool.false_eq_true, ↓reduceIte,
-    classifyV5_workers_eq,
-    FastCB.classifyFastCB_workers_eq,
-    FastCB.runFastCBWithPartialModel_workers_eq,
-    seedDeclarationWitnesses, FastCB.checkCBCanonicalModel_workers_eq,
+    classifyCoupled_workers_eq,
+    HornCB.classifyHornCB_workers_eq,
+    HornCB.runHornCBWithPartialModel_workers_eq,
+    seedDeclarationWitnesses, HornCB.checkCBCanonicalModel_workers_eq,
     seedKPFromBatchModels, mapIndependent_eq,
-    sweepKPSatParallel_eq, verifyKPPairsDeferred_workers_eq, FastCB.CompletionCache.build_workers_eq]
+    sweepKPSatParallel_eq, verifyKPPairsDeferred_workers_eq, HornCB.CompletionCache.build_workers_eq]
 
 /-- Result of deterministic monotone positive ABox forward chaining:
     every type, object edge, and data value recorded is provably entailed by `o`. -/
@@ -2348,7 +2348,7 @@ def realizeFromHierarchyWithModelRuntime (o : Ontology) (decls : List Functional
     some { consistent := false, individuals := namedInds, entries := [] }
   else
     let idx := LocalityIndex.build o
-    let subSet := FastClassification.setOfPairs hier.subsumptions
+    let subSet := Classifiers.setOfPairs hier.subsumptions
     let superMap : Std.HashMap IRI (List IRI) := Id.run do
       let mut m : Std.HashMap IRI (List IRI) := {}
       for (a, b) in hier.subsumptions do
@@ -2530,4 +2530,4 @@ def realizeOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.Ent
   (classifyOntologyFastWithModelRuntime o decls numWorkers m0? auxiliaryClass?).bind fun hier =>
     realizeFromHierarchyWithModelRuntime o decls hier numWorkers m0? auxiliaryClass? p0?
 
-end Sabrina.OWL2.FastClassification
+end Sabrina.OWL2.Classifiers

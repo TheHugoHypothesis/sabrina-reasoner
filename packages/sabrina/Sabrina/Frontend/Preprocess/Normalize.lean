@@ -6,7 +6,7 @@ import Sabrina.Logics.RoleChains.Regularity
     `Sabrina.OWL2.SROIQD.Problem` with two-way model preservation,
     acyclic `DatatypeDefinition` unfolding, `ObjectInverseOf` support,
     data property hierarchy & disjointness, anonymous individuals,
-    global restriction validation, and M10 query service reductions. -/
+    global restriction validation, and query-service reductions. -/
 
 namespace Sabrina.OWL2.Normalize
 
@@ -2125,7 +2125,7 @@ private theorem unfoldAxiom_bwd_iff (i : Interpretation datatypeMap) {defs : Dat
     exact fun x y hp => hax x y (hrp rs x y hp)
   | _ => simp [unfoldAxiom] at h; subst h; exact hax
 
-/-- Top-level semantic claim for an M10 ontology query verdict over the source
+/-- Top-level semantic claim for an ontology query verdict over the source
     `Ontology` and source query `Axiom`. -/
 def queryVerdictClaim (o : Ontology) (qAx : Axiom) : InclusionVerdict → Prop
   | .entailed => Satisfiable datatypeMap o ∧ Entails datatypeMap o [qAx]
@@ -2288,7 +2288,7 @@ theorem query_entails_iff_inclusions {o : Ontology} {defs : DatatypeDefs} {p : P
         exact ⟨j', satisfies_models fun ax hax =>
           (List.mem_cons.mp hax).elim (fun e => e ▸ hqAx) (hsatO ax)⟩
 
-/-- M10 soundness theorem for single-inclusion OWL 2 DL queries (`SubClassOf`,
+/-- Soundness theorem for single-inclusion OWL 2 DL queries (`SubClassOf`,
     binary `DisjointClasses`, `ClassAssertion`, `ObjectPropertyAssertion`,
     `NegativeObjectPropertyAssertion`, `DataPropertyAssertion`,
     `NegativeDataPropertyAssertion`, binary `SameIndividual`, and binary
@@ -2347,7 +2347,7 @@ def equivQueryVerdictClaim (o : Ontology) (qAx : Axiom) : InclusionVerdict → P
   | .independent => ¬ Entails datatypeMap o [qAx]
   | .inconsistent => ¬ Satisfiable datatypeMap o
 
-/-- M10 soundness theorem for binary `EquivalentClasses` queries (`[q1, q2]`). -/
+/-- Soundness theorem for binary `EquivalentClasses` queries (`[q1, q2]`). -/
 theorem checkOntologyEquivQuery_sound {o : Ontology} {defs : DatatypeDefs} {p : Problem}
     {qAx : Axiom} {q1 q2 : Inclusion} {maxNodes : Nat} {e1 e2 : InclusionEvidence}
     (hnorm : normalizeWithDefs o = some (defs, p))
@@ -2405,7 +2405,7 @@ theorem checkOntologyEquivQuery_sound {o : Ontology} {defs : DatatypeDefs} {p : 
     · rcases List.mem_singleton.mp hq2 with rfl
       exact hvc2.2
 
-/-! ### M3 Definitional Conservative Extension, Fresh-Name Allocation & Worked Checkpoint -/
+/-! ### Definitional Conservative Extension, Fresh-Name Allocation & Worked Checkpoint -/
 
 /-- Check whether class IRI `x` occurs in `ClassExpr`. -/
 def exprUsesClass (x : IRI) : ClassExpr → Bool
@@ -2718,11 +2718,11 @@ theorem definitional_extension_entails_iff {D : DatatypeMap}
     obtain ⟨assign', hq⟩ := hent i ⟨assign, (definitional_model_reduct (i.withAnonymous assign) hsat).1⟩
     exact ⟨assign', hq⟩
 
-/-- M3 Worked Proof Checkpoint: source axiom `A ⊑ ∃R.(B ⊓ ∃S.C)`. -/
+/-- Worked proof checkpoint: source axiom `A ⊑ ∃R.(B ⊓ ∃S.C)`. -/
 def workedNestedAxiom (A : IRI) (R : ObjectProperty) (B : IRI) (S : ObjectProperty) (C : IRI) : Axiom :=
   .subClassOf (.named A) (.objectSome R (.intersection (.named B) (.objectSome S (.named C))))
 
-/-- M3 Worked Proof Checkpoint: definitional compilation through fresh class `X`
+/-- Worked proof checkpoint: definitional compilation through fresh class `X`
     into `{X ≡ B ⊓ ∃S.C, A ⊑ ∃R.X}`. -/
 def workedFlattenedAxioms (A : IRI) (R : ObjectProperty) (B : IRI) (S : ObjectProperty) (C : IRI) (X : IRI) :
     List Axiom :=
@@ -2801,9 +2801,9 @@ theorem workedCheckpoint_entails_iff {D : DatatypeMap}
   · intro hent i ⟨assign, hsat⟩
     exact hent i ⟨assign, workedCheckpoint_reduct (i.withAnonymous assign) hsat⟩
 
-/-! ### M8 End-to-End Composition: Source Ontology Normalization + Full `SROIQ(D)` Refutation Completeness -/
+/-! ### End-to-End Composition: Source Ontology Normalization + Full `SROIQ(D)` Refutation Completeness -/
 
-/-- End-to-end M8 theorem composing source `Ontology` normalization
+/-- End-to-end theorem composing source `Ontology` normalization
     (`normalizeWithDefs_sat_iff`), canonical `SROIQ(D)` model construction
     (`sroiqd_saturated_sat`), and tableau refutation soundness/completeness
     (`sroiqdDerivation_unsat_iff_refutation`): an OWL 2 DL `Ontology` `o` is
@@ -2821,7 +2821,7 @@ theorem ontology_unsat_iff_sroiqdRefutation {o : Ontology} {defs : DatatypeDefs}
     (normalizeWithDefs_sat_iff hnorm).trans (satisfiable_iff_sat p hroot)
   exact (not_congr hsatIff).trans (sroiqdDerivation_unsat_iff_refutation hord hinit hd)
 
-/-- End-to-end M8 dichotomy for any normalized OWL 2 DL `Ontology` `o`:
+/-- End-to-end dichotomy for any normalized OWL 2 DL `Ontology` `o`:
     either `o` is satisfiable under OWL 2 Direct Semantics (`Satisfiable datatypeMap o`)
     or its initial tableau branch has a closed finite refutation (`CoreRefutation p s0`). -/
 theorem ontology_sat_or_refutation {o : Ontology} {defs : DatatypeDefs}

@@ -2,12 +2,12 @@ import Sabrina.Semantics.OWL2.StrictOWL2DL
 import Sabrina.CLI.OFNQuery
 
 /-! Regression tests for:
-1. Milestone C.1: W3C XSD 1.1 regular expressions (`\d` = Unicode `\p{Nd}`,
+1. W3C XSD 1.1 regular expressions (`\d` = Unicode `\p{Nd}`,
    `\w` = `[^\p{P}\p{Z}\p{C}]`, `\p{...}` / `\P{...}` Unicode General Categories
    and `Is...` blocks, nested character-class subtraction `[base-[sub]]`,
    and malformed pattern rejection), including exact OWL 2 DL satisfiability
    over the full Unicode scalar space.
-2. Milestone A: Strict W3C OWL 2 DL §11.1–§11.2 global restriction validator
+2. Strict W3C OWL 2 DL §11.1–§11.2 global restriction validator
    (`checkStrictOWL2DL`, `diagnoseStrictOWL2DL`, `decideStrictOWL2DLReal`,
    and `--strict-owl2dl` / `"strict_owl2dl": true` CLI dispatch). -/
 
@@ -19,7 +19,7 @@ open Sabrina.OWL2.FunctionalSyntax
 open Sabrina.OWL2.StrictOWL2DL
 open Sabrina.OWL2.SROIQD.Termination.SourceImport
 
-/-! ### 1. Milestone C.1 — Unicode `\d`, `\w`, `\p{...}`, and Character Class Subtraction -/
+/-! ### 1. Unicode `\d`, `\w`, `\p{...}`, and Character Class Subtraction -/
 
 -- \d matches ASCII digits AND non-ASCII Unicode Nd decimal digits
 #guard matchesPattern "\\d" "0"
@@ -162,7 +162,7 @@ Ontology(<http://example.org/rx>
 #guard (decideRealSourceClosure? greekDisjointBasicLatinOFN []).map Prod.snd == some false
 #guard (decideRealSourceClosure? nonAsciiDigitSubSatOFN []).map Prod.snd == some true
 
-/-! ### 2. Milestone A — Strict W3C OWL 2 DL §11.1–§11.2 Validator -/
+/-! ### 2. Strict W3C OWL 2 DL §11.1–§11.2 Validator -/
 
 private def parseOnt! (s : String) : Ontology :=
   match parseDocument s with

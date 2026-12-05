@@ -1,14 +1,14 @@
 import Sabrina.Engines.Saturation.Horn
-import Sabrina.Engines.Legacy.NonHorn
-import Sabrina.Engines.Legacy.GraphSaturation
+import Sabrina.Engines.CompletionGraph.NonHorn
+import Sabrina.Engines.CompletionGraph.GraphSaturation
 
-/-! Unit tests for `Sabrina.OWL2.FastCB` (H.1 Horn-$\mathcal{SHIQ}$ extraction +
-    H.2 Horn-$\mathcal{SHI}$ saturation & kernel-verified derivation checker). -/
+/-! Unit tests for `Sabrina.OWL2.HornCB` (Horn-$\mathcal{SHIQ}$ extraction +
+    Horn-$\mathcal{SHI}$ saturation & kernel-verified derivation checker). -/
 
-namespace SabrinaTests.FastCBTests
+namespace SabrinaTests.HornCBTests
 
 open Sabrina.OWL2
-open Sabrina.OWL2.FastCB
+open Sabrina.OWL2.HornCB
 
 private def choiceProgram : Ontology :=
   [.subClassOf (.named "A") (.union (.named "B") (.named "C"))]
@@ -54,10 +54,10 @@ private def choiceProgram : Ontology :=
   | some m => m.val.hasCls "C" 0 && !m.val.hasCls "B" 0
   | none => false
 
-private def hasSub (res : FastCBResult) (a b : IRI) : Bool :=
+private def hasSub (res : HornCBResult) (a b : IRI) : Bool :=
   res.verified && res.subs.contains (a, b)
 
-private def hasUnsat (res : FastCBResult) (a : IRI) : Bool :=
+private def hasUnsat (res : HornCBResult) (a : IRI) : Bool :=
   res.verified && res.unsats.contains a
 
 -- 1. Conjunction + existential + universal (`A ⊑ ∃r.B`, `A ⊑ ∀r.C`, `B ⊓ C ⊑ D`, `∃r.D ⊑ E`)
@@ -68,8 +68,8 @@ private def ontExAll : Ontology := [
   .subClassOf (.objectSome (.named "r") (.named "D")) (.named "E")
 ]
 
-#guard hasSub (runFastCB ontExAll 1) "A" "E"
-#guard (runFastCB ontExAll 1).isPureHornSHIQ
+#guard hasSub (runHornCB ontExAll 1) "A" "E"
+#guard (runHornCB ontExAll 1).isPureHornSHIQ
 
 -- 2. Inverse universal (`A ⊑ ∃r.B`, `B ⊑ ∀r⁻.C` ⇒ `A ⊑ C`)
 private def ontInvAll : Ontology := [
@@ -77,8 +77,8 @@ private def ontInvAll : Ontology := [
   .subClassOf (.named "B") (.objectAll (.inverse "r") (.named "C"))
 ]
 
-#guard hasSub (runFastCB ontInvAll 1) "A" "C"
-#guard (runFastCB ontInvAll 1).isPureHornSHIQ
+#guard hasSub (runHornCB ontInvAll 1) "A" "C"
+#guard (runHornCB ontInvAll 1).isPureHornSHIQ
 
 -- 3. Bottom propagation (`A ⊑ ∃r.B`, `A ⊑ ∀r.C`, `Disjoint(B, C)` ⇒ `A ⊑ ⊥`)
 private def ontBotProp : Ontology := [
@@ -87,7 +87,7 @@ private def ontBotProp : Ontology := [
   .disjointClasses [.named "B", .named "C"]
 ]
 
-#guard hasUnsat (runFastCB ontBotProp 1) "A"
+#guard hasUnsat (runHornCB ontBotProp 1) "A"
 
 -- 4. Role chain composition (`r1 ∘ r2 ⊑ s`)
 private def ontChain : Ontology := [
@@ -97,7 +97,7 @@ private def ontChain : Ontology := [
   .subClassOf (.objectSome (.named "s") (.named "C")) (.named "D")
 ]
 
-#guard hasSub (runFastCB ontChain 1) "A" "D"
+#guard hasSub (runHornCB ontChain 1) "A" "D"
 
 -- 5. Transitive role + universal propagation (`Transitive(p)`, `A ⊑ ∀p.X`, `A ⊑ ∃p.B`, `B ⊑ ∃p.C`)
 private def ontTransAll : Ontology := [
@@ -109,7 +109,7 @@ private def ontTransAll : Ontology := [
   .subClassOf (.objectSome (.named "p") (.named "D")) (.named "E")
 ]
 
-#guard hasSub (runFastCB ontTransAll 1) "A" "E"
+#guard hasSub (runHornCB ontTransAll 1) "A" "E"
 
 -- 6. Domain & range + inverse universal
 private def ontDomRange : Ontology := [
@@ -119,8 +119,8 @@ private def ontDomRange : Ontology := [
   .subClassOf (.named "Rng") (.objectAll (.inverse "r") (.named "Back"))
 ]
 
-#guard hasSub (runFastCB ontDomRange 1) "A" "Dom"
-#guard hasSub (runFastCB ontDomRange 1) "A" "Back"
+#guard hasSub (runHornCB ontDomRange 1) "A" "Dom"
+#guard hasSub (runHornCB ontDomRange 1) "A" "Back"
 
 -- 7. Reflexive role + universal (`Reflexive(r)`, `A ⊑ ∀r.B` ⇒ `A ⊑ B`)
 private def ontReflAll : Ontology := [
@@ -128,7 +128,7 @@ private def ontReflAll : Ontology := [
   .subClassOf (.named "A") (.objectAll (.named "r") (.named "B"))
 ]
 
-#guard hasSub (runFastCB ontReflAll 1) "A" "B"
+#guard hasSub (runHornCB ontReflAll 1) "A" "B"
 
 -- 8. Disjunctive complement Horn form (`A ⊑ ¬B ⊔ C`, `A ⊑ B` ⇒ `A ⊑ C`)
 private def ontDisjComp : Ontology := [
@@ -136,7 +136,7 @@ private def ontDisjComp : Ontology := [
   .subClassOf (.named "A") (.named "B")
 ]
 
-#guard hasSub (runFastCB ontDisjComp 1) "A" "C"
+#guard hasSub (runHornCB ontDisjComp 1) "A" "C"
 
 -- 9. `objectMax 0` (`A ⊑ ≤0 r.B`, `A ⊑ ∃r.B` ⇒ `A ⊑ ⊥`)
 private def ontMaxZero : Ontology := [
@@ -144,7 +144,7 @@ private def ontMaxZero : Ontology := [
   .subClassOf (.named "A") (.objectSome (.named "r") (.named "B"))
 ]
 
-#guard hasUnsat (runFastCB ontMaxZero 1) "A"
+#guard hasUnsat (runHornCB ontMaxZero 1) "A"
 
 -- 10. Non-Horn ontology still yields verified Horn lower-bound (`isPureHornSHIQ = false`)
 private def ontMixed : Ontology := [
@@ -153,8 +153,8 @@ private def ontMixed : Ontology := [
   .subClassOf (.named "B") (.objectAll (.inverse "r") (.named "C"))
 ]
 
-#guard !(runFastCB ontMixed 1).isPureHornSHIQ
-#guard hasSub (runFastCB ontMixed 1) "A" "C"
+#guard !(runHornCB ontMixed 1).isPureHornSHIQ
+#guard hasSub (runHornCB ontMixed 1) "A" "C"
 
 -- 11. 3-step property chain binarization (`r1 ∘ r2 ∘ r3 ⊑ s`)
 private def ontChain3 : Ontology := [
@@ -165,7 +165,7 @@ private def ontChain3 : Ontology := [
   .subClassOf (.objectSome (.named "s") (.named "D")) (.named "E")
 ]
 
-#guard hasSub (runFastCB ontChain3 1) "A" "E"
+#guard hasSub (runHornCB ontChain3 1) "A" "E"
 
 -- 12. H.4a FunctionalObjectProperty sibling merge (`Functional(r)`, `A ⊑ ∃r.B`, `A ⊑ ∃r.C`, `B ⊓ C ⊑ D`, `∃r.D ⊑ E`)
 private def ontFuncSibling : Ontology := [
@@ -176,8 +176,8 @@ private def ontFuncSibling : Ontology := [
   .subClassOf (.objectSome (.named "r") (.named "D")) (.named "E")
 ]
 
-#guard hasSub (runFastCB ontFuncSibling 1) "A" "E"
-#guard (runFastCB ontFuncSibling 1).isPureHornSHIQ
+#guard hasSub (runHornCB ontFuncSibling 1) "A" "E"
+#guard (runHornCB ontFuncSibling 1).isPureHornSHIQ
 
 -- 13. H.4a Qualified `objectMax 1` sibling merge (`A ⊑ ≤1 r.B`, `A ⊑ ∃r.(B ⊓ C)`, `A ⊑ ∃r.(B ⊓ D)`, `C ⊓ D ⊑ E`)
 private def ontMaxOneQCR : Ontology := [
@@ -188,8 +188,8 @@ private def ontMaxOneQCR : Ontology := [
   .subClassOf (.objectSome (.named "r") (.named "E")) (.named "F")
 ]
 
-#guard hasSub (runFastCB ontMaxOneQCR 1) "A" "F"
-#guard (runFastCB ontMaxOneQCR 1).isPureHornSHIQ
+#guard hasSub (runHornCB ontMaxOneQCR 1) "A" "F"
+#guard (runHornCB ontMaxOneQCR 1).isPureHornSHIQ
 
 -- 14. H.4a InverseFunctionalObjectProperty parent-child merge (`InverseFunctional(r)`, `A ⊑ ∃r.B`, `B ⊑ ∃r⁻.C` ⇒ `A ⊑ C`)
 private def ontInvFuncParent : Ontology := [
@@ -198,8 +198,8 @@ private def ontInvFuncParent : Ontology := [
   .subClassOf (.named "B") (.objectSome (.inverse "r") (.named "C"))
 ]
 
-#guard hasSub (runFastCB ontInvFuncParent 1) "A" "C"
-#guard (runFastCB ontInvFuncParent 1).isPureHornSHIQ
+#guard hasSub (runHornCB ontInvFuncParent 1) "A" "C"
+#guard (runHornCB ontInvFuncParent 1).isPureHornSHIQ
 
 -- 15. H.4a `objectExact 1` sibling merge + bottom propagation (`A ⊑ =1 r.B`, `A ⊑ ∃r.C`, `C ⊑ B`, `Disjoint(B, C)` ⇒ `A ⊑ ⊥`)
 private def ontExactOne : Ontology := [
@@ -210,11 +210,11 @@ private def ontExactOne : Ontology := [
   .subClassOf (.objectSome (.named "r") (.named "D")) (.named "E")
 ]
 
-#guard hasSub (runFastCB ontExactOne 1) "A" "E"
+#guard hasSub (runHornCB ontExactOne 1) "A" "E"
 
--- 16. H.4b Zero-tableau complete classification (`classifyFastCB` returns `some h`) on pure Horn-SHI & Horn-SHIQ
+-- 16. H.4b Zero-tableau complete classification (`classifyHornCB` returns `some h`) on pure Horn-SHI & Horn-SHIQ
 private def checkCBComplete (o : Ontology) (cls : List IRI) (sub : IRI × IRI) (notSub : IRI × IRI) : Bool :=
-  match classifyFastCB o cls 1 with
+  match classifyHornCB o cls 1 with
   | none => false
   | some h =>
     h.consistent &&
@@ -231,22 +231,22 @@ private def checkCBComplete (o : Ontology) (cls : List IRI) (sub : IRI × IRI) (
 #guard checkCBComplete ontInvFuncParent ["A", "B", "C"] ("A", "C") ("C", "A")
 #guard checkCBComplete ontExactOne ["A", "B", "C", "D", "E"] ("A", "E") ("E", "A")
 
--- 17. H.4b Unsatisfiable class handled completely by `classifyFastCB`
-#guard match classifyFastCB ontBotProp ["A", "B", "C"] 1 with
+-- 17. H.4b Unsatisfiable class handled completely by `classifyHornCB`
+#guard match classifyHornCB ontBotProp ["A", "B", "C"] 1 with
   | some h => h.consistent && h.unsatisfiable.contains "A" && !h.unsatisfiable.contains "B"
   | none => false
 
 -- 18. H.4b Non-Horn ontology returns `none` cleanly (falls back to KP)
-#guard (classifyFastCB ontMixed ["X", "Y", "Z", "A", "B", "C"] 1).isNone
+#guard (classifyHornCB ontMixed ["X", "Y", "Z", "A", "B", "C"] 1).isNone
 
--- 19. Nearly-Horn countermodel harvesting (`runFastCBWithPartialModel`):
+-- 19. Nearly-Horn countermodel harvesting (`runHornCBWithPartialModel`):
 --     (a) On `ontMixed` (`X ⊑ Y ⊔ Z` + Horn-SHI), Horn-strengthened dual models
 --         verify against the original `ontMixed` and cover BOTH `A/B/C` and `X`!
 private def checkPartialMixed : Bool :=
   let cls := ["X", "Y", "Z", "A", "B", "C"]
   let clsSet : Std.HashSet IRI := cls.foldl (fun s c => s.insert c) {}
-  let idx := Sabrina.OWL2.FastLocality.LocalityIndex.build ontMixed
-  let (res, summary) := runFastCBWithPartialModel ontMixed idx cls clsSet 1
+  let idx := Sabrina.OWL2.ModuleExtraction.LocalityIndex.build ontMixed
+  let (res, summary) := runHornCBWithPartialModel ontMixed idx cls clsSet 1
   let summaryHas (a : IRI) (sup : IRI) : Bool :=
     match summary.lookup a with
     | some cands => cands.contains sup
@@ -279,8 +279,8 @@ private def ontMixedNom : Ontology := [
 private def checkPartialNom : Bool :=
   let cls := ["N", "A", "B", "C"]
   let clsSet : Std.HashSet IRI := cls.foldl (fun s c => s.insert c) {}
-  let idx := Sabrina.OWL2.FastLocality.LocalityIndex.build ontMixedNom
-  let (res, summary) := runFastCBWithPartialModel ontMixedNom idx cls clsSet 1
+  let idx := Sabrina.OWL2.ModuleExtraction.LocalityIndex.build ontMixedNom
+  let (res, summary) := runHornCBWithPartialModel ontMixedNom idx cls clsSet 1
   res.verified &&
   (summary.lookup "A").isSome &&
   (summary.lookup "B").isSome &&
@@ -304,8 +304,8 @@ private def ontMixedABoxOneOf : Ontology := [
 private def checkDisjointPartialABox : Bool :=
   let cls := ["A", "B", "C", "MetaEnum"]
   let clsSet : Std.HashSet IRI := cls.foldl (fun s c => s.insert c) {}
-  let idx := Sabrina.OWL2.FastLocality.LocalityIndex.build ontMixedABoxOneOf
-  let (res, summary) := runFastCBWithPartialModel ontMixedABoxOneOf idx cls clsSet 1
+  let idx := Sabrina.OWL2.ModuleExtraction.LocalityIndex.build ontMixedABoxOneOf
+  let (res, summary) := runHornCBWithPartialModel ontMixedABoxOneOf idx cls clsSet 1
   res.verified &&
   (summary.lookup "A").isSome &&
   (summary.lookup "B").isSome &&
@@ -314,4 +314,4 @@ private def checkDisjointPartialABox : Bool :=
 
 #guard checkDisjointPartialABox
 
-end SabrinaTests.FastCBTests
+end SabrinaTests.HornCBTests

@@ -1,7 +1,7 @@
 /-!
-# V5 search parameters
+# Coupled search parameters
 
-Knobs of the untrusted V5 search (`Engines/V5/Search.lean`) and of the V5 classifier that drives
+Knobs of the untrusted Coupled search (`Engines/Coupled/Search.lean`) and of the Coupled classifier that drives
 it. They only steer search: every answer is still certified by the Kernel, so no value can make an
 answer wrong; a too-small value only makes a procedure fall back to the next engine.
 
@@ -9,17 +9,17 @@ Defaults are exactly the constants used up to v1.3.0. The `Strategy` record (lay
 `Strategy/Config.lean`) owns an instance of this record and passes it down.
 -/
 
-namespace Sabrina.OWL2.SatGraph.V5
+namespace Sabrina.OWL2.SatGraph.Coupled
 
-structure V5Params where
-  /-- Call budget of the first local completion-graph search per query (`searchSatV5`). -/
+structure CoupledParams where
+  /-- Call budget of the first local completion-graph search per query (`searchSatCoupled`). -/
   satBudget : Nat := 1500
   /-- Escalation levels after an `.incomplete` search: each level multiplies the budget by 4 and
       the local-node cap by 2. -/
   satLevels : Nat := 2
   /-- Initial cap on local completion-graph nodes per query. -/
   maxLocalNodes : Nat := 96
-  /-- Budget of the proof-producing UNSAT search (`proveUnsatV5`). -/
+  /-- Budget of the proof-producing UNSAT search (`proveUnsatCoupled`). -/
   unsatBudget : Nat := 1500
   /-- Budget of the critical-ABox model search (`buildCritABoxModel`). -/
   critABoxBudget : Nat := 200000
@@ -37,4 +37,4 @@ structure V5Params where
   tasksPerWorker : Nat := 64
   deriving Repr, Inhabited, BEq
 
-end Sabrina.OWL2.SatGraph.V5
+end Sabrina.OWL2.SatGraph.Coupled
