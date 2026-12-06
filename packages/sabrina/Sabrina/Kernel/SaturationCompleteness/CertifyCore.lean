@@ -40,7 +40,55 @@ theorem allRange_sound {n : Nat} {f : Nat → Bool}
     (h : allRange n f = true) : ∀ i, i < n → f i = true :=
   fun i hi => allRangeAux_sound f n 0 h i (Nat.zero_le i) (by omega)
 
-def allHashSet {α : Type} [BEq α] [Hashable α]
+/-- Parallel 8-way range check above threshold `thresh`, kernel-proved sound. -/
+@[inline] def parAllRangeAt (thresh n : Nat) (f : Nat → Bool) : Bool :=
+  if n < thresh then allRange n f
+  else
+    let c := n / 8
+    let t1 := Task.spawn fun _ => allRangeAux f c 0
+    let t2 := Task.spawn fun _ => allRangeAux f c c
+    let t3 := Task.spawn fun _ => allRangeAux f c (2 * c)
+    let t4 := Task.spawn fun _ => allRangeAux f c (3 * c)
+    let t5 := Task.spawn fun _ => allRangeAux f c (4 * c)
+    let t6 := Task.spawn fun _ => allRangeAux f c (5 * c)
+    let t7 := Task.spawn fun _ => allRangeAux f c (6 * c)
+    let r8 := allRangeAux f (n - 7 * c) (7 * c)
+    t1.get && t2.get && t3.get && t4.get && t5.get && t6.get && t7.get && r8
+
+theorem parAllRangeAt_sound {thresh n : Nat} {f : Nat → Bool} (h : parAllRangeAt thresh n f = true) :
+    ∀ k, k < n → f k = true := by
+  unfold parAllRangeAt at h
+  by_cases hlt : n < thresh
+  · rw [ite_eq_left hlt] at h; exact allRange_sound h
+  · rw [ite_eq_right hlt] at h
+    simp only [Task.spawn, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
+    intro k hk
+    by_cases hk1 : k < n / 8
+    · exact allRangeAux_sound f (n / 8) 0 h1 k (by omega) (by omega)
+    · by_cases hk2 : k < 2 * (n / 8)
+      · exact allRangeAux_sound f (n / 8) (n / 8) h2 k (by omega) (by omega)
+      · by_cases hk3 : k < 3 * (n / 8)
+        · exact allRangeAux_sound f (n / 8) (2 * (n / 8)) h3 k (by omega) (by omega)
+        · by_cases hk4 : k < 4 * (n / 8)
+          · exact allRangeAux_sound f (n / 8) (3 * (n / 8)) h4 k (by omega) (by omega)
+          · by_cases hk5 : k < 5 * (n / 8)
+            · exact allRangeAux_sound f (n / 8) (4 * (n / 8)) h5 k (by omega) (by omega)
+            · by_cases hk6 : k < 6 * (n / 8)
+              · exact allRangeAux_sound f (n / 8) (5 * (n / 8)) h6 k (by omega) (by omega)
+              · by_cases hk7 : k < 7 * (n / 8)
+                · exact allRangeAux_sound f (n / 8) (6 * (n / 8)) h7 k (by omega) (by omega)
+                · exact allRangeAux_sound f (n - 7 * (n / 8)) (7 * (n / 8)) h8 k (by omega) (by omega)
+
+/-- Parallel 8-way range check for large graphs (`n ≥ 2048`), kernel-proved sound. -/
+@[inline] def parAllRangeC (n : Nat) (f : Nat → Bool) : Bool :=
+  parAllRangeAt 2048 n f
+
+theorem parAllRangeC_sound {n : Nat} {f : Nat → Bool} (h : parAllRangeC n f = true) :
+    ∀ k, k < n → f k = true :=
+  parAllRangeAt_sound h
+
+@[inline] def allHashSet {α : Type} [BEq α] [Hashable α]
     (s : Std.HashSet α) (f : α → Bool) : Bool :=
   s.fold (fun acc x => acc && f x) true
 
@@ -66,7 +114,7 @@ theorem allHashSet_sound {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
   have hall := (foldl_and_true s.toList f true h).2
   exact fun x hx => hall x (Std.HashSet.mem_toList.mpr hx)
 
-def allHashMap {κ ν : Type} [BEq κ] [Hashable κ]
+@[inline] def allHashMap {κ ν : Type} [BEq κ] [Hashable κ]
     (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
   m.fold (fun acc k v => acc && f k v) true
 
@@ -77,6 +125,90 @@ theorem allHashMap_sound {κ ν : Type} [BEq κ] [Hashable κ] [LawfulBEq κ]
   rw [Std.HashMap.fold_eq_foldl_toList] at h
   have hall := (foldl_and_true m.toList (fun kv => f kv.1 kv.2) true h).2
   exact fun k v hget => hall (k, v) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hget)
+
+/-- Parallel 8-way `HashSet` check (above 512 entries), kernel-proved sound. -/
+@[inline] def parAllHashSet {α : Type} [BEq α] [Hashable α]
+    (s : Std.HashSet α) (f : α → Bool) : Bool :=
+  if s.size < 512 then allHashSet s f
+  else
+    let arr := s.toArray
+    parAllRangeAt 512 arr.size fun i =>
+      match arr[i]? with
+      | some x => f x
+      | none => true
+
+theorem parAllHashSet_sound {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
+    {s : Std.HashSet α} {f : α → Bool} (h : parAllHashSet s f = true) :
+    ∀ x ∈ s, f x = true := by
+  unfold parAllHashSet at h
+  by_cases hlt : s.size < 512
+  · rw [ite_eq_left hlt] at h; exact allHashSet_sound h
+  · rw [ite_eq_right hlt] at h
+    intro x hx
+    have hmemL : x ∈ s.toArray.toList := by
+      rw [Std.HashSet.toList_toArray]; exact Std.HashSet.mem_toList.mpr hx
+    obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hmemL
+    have hiA : i < s.toArray.size := hi
+    have h1 := parAllRangeAt_sound h i hiA
+    rw [Array.getElem?_eq_getElem hiA] at h1
+    exact h1
+
+/-- Parallel 8-way `HashMap` check (above 8 entries), kernel-proved sound. -/
+@[inline] def parAllHashMap {κ ν : Type} [BEq κ] [Hashable κ]
+    (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
+  if m.size < 8 then allHashMap m f
+  else
+    let arr := m.toArray
+    parAllRangeAt 8 arr.size fun i =>
+      match arr[i]? with
+      | some kv => f kv.1 kv.2
+      | none => true
+
+theorem parAllHashMap_sound {κ ν : Type} [BEq κ] [Hashable κ] [LawfulBEq κ]
+    {m : Std.HashMap κ ν} {f : κ → ν → Bool} (h : parAllHashMap m f = true) :
+    ∀ k v, m[k]? = some v → f k v = true := by
+  unfold parAllHashMap at h
+  by_cases hlt : m.size < 8
+  · rw [ite_eq_left hlt] at h; exact allHashMap_sound h
+  · rw [ite_eq_right hlt] at h
+    intro k v hget
+    have hmemL : (k, v) ∈ m.toArray.toList := by
+      rw [Std.HashMap.toList_toArray]
+      exact Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hget
+    obtain ⟨i, hi, heq⟩ := List.getElem_of_mem hmemL
+    have hiA : i < m.toArray.size := hi
+    have h1 := parAllRangeAt_sound h i hiA
+    rw [Array.getElem?_eq_getElem hiA] at h1
+    have heq' : m.toArray[i] = (k, v) := heq
+    rw [heq'] at h1
+    exact h1
+
+/-- Build a `Std.HashSet` indexing an array's elements for O(1) verified membership checks. -/
+def arrayContainsSetC {α : Type} [BEq α] [Hashable α] (a : Array α) : Std.HashSet α :=
+  a.foldl (fun s x => s.insert x) {}
+
+theorem mem_of_arrayContainsSetC {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
+    {a : Array α} {x : α} (h : (arrayContainsSetC a).contains x = true) : x ∈ a.toList := by
+  unfold arrayContainsSetC at h
+  have hmem : x ∈ a.foldl (fun s y => s.insert y) ({} : Std.HashSet α) :=
+    Std.HashSet.contains_iff_mem.mp h
+  rw [← Array.foldl_toList] at hmem
+  have haux : ∀ (l : List α) (s : Std.HashSet α),
+      x ∈ l.foldl (fun s y => s.insert y) s → x ∈ s ∨ x ∈ l := by
+    intro l
+    induction l with
+    | nil => intro s hs; exact .inl hs
+    | cons hd tl ih =>
+      intro s hs
+      simp only [List.foldl_cons] at hs
+      rcases ih _ hs with hhd | htl
+      · rcases Std.HashSet.mem_insert.mp hhd with hbeq | hs'
+        · exact .inr (List.mem_cons.mpr (.inl (beq_iff_eq.mp hbeq).symm))
+        · exact .inl hs'
+      · exact .inr (List.mem_cons_of_mem hd htl)
+  rcases haux a.toList {} hmem with h0 | h1
+  · exact absurd h0 (by simp)
+  · exact h1
 
 private theorem array_mem_toList_iff {α : Type} {a : Array α} {x : α} :
     x ∈ a.toList ↔ ∃ (i : Nat) (h : i < a.size), a[i] = x := by
@@ -255,7 +387,7 @@ def posSubtermSet (c : CoreTBox p) : Std.HashSet Nat :=
 
 def checkPosSetClosed (c : CoreTBox p) (posSet : Std.HashSet Nat) : Bool :=
   c.tbox.all (fun e => posSet.contains e.1) &&
-  allHashSet posSet fun k =>
+  parAllHashSet posSet fun k =>
     match c.table.nodes.getD k .top with
     | .conj l r | .disj l r => posSet.contains l && posSet.contains r
     | .some _ f | .min 1 _ f => posSet.contains f
@@ -265,7 +397,7 @@ private theorem posSet_closed_sound (c : CoreTBox p) {posSet : Std.HashSet Nat}
     (h : checkPosSetClosed c posSet = true)
     {a k : Nat} (ha : a ∈ posSet) (hsub : PosSubterm c.table a k) : k ∈ posSet := by
   obtain ⟨_, hstep⟩ := Bool.and_eq_true_iff.mp h
-  have hall := allHashSet_sound hstep
+  have hall := parAllHashSet_sound hstep
   induction hsub with
   | refl => exact ha
   | @conjL a l r k hnd _ ih =>
@@ -426,7 +558,7 @@ def certSizesAndNodes (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :
   let nodeOfOk := allHashMap st.nodeOf fun k v =>
     decide (v < n) && st.rep.getD v 0 == k
   let topOpt := c.table.lookup .top
-  let nodesOk := allRange n fun v =>
+  let nodesOk := parAllRangeC n fun v =>
     if !isActive st crit v then true
     else
       let lab := st.labels.getD v {}
@@ -458,7 +590,7 @@ theorem certSizesAndNodes_sound (c : CoreTBox p) {st : State} {crit : Array Bool
       (st.rep.getD v 0 ∈ st.labels.getD v {}) ∧
       (∀ j, c.table.lookup .top = some j → j ∈ st.labels.getD v {}) := by
     intro v hv
-    have hvn := allRange_sound hnodes v hv.1
+    have hvn := parAllRangeC_sound hnodes v hv.1
     have hact : isActive st crit v = true := isActive_iff.mpr hv
     simp only [hact, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at hvn
     rcases hvn with ⟨⟨⟨hllSub, hlabSub⟩, hrep⟩, htop⟩
@@ -589,7 +721,7 @@ theorem arrHas_sound {β : Type} [BEq β] [LawfulBEq β] [Hashable β] [LawfulHa
 /-- Sub-checker 2: `outWf`, `groupTargetEq`, `activeOut`. -/
 def certEdges (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
   let innSet := arrArrSet st.inn 16
-  allRange st.rep.size fun v =>
+  parAllRangeC st.rep.size fun v =>
     if !isActive st crit v then true
     else
       let edges := st.out.getD v #[]
@@ -616,7 +748,7 @@ theorem certEdges_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
         ActiveNode st crit e.target ∧ e.role < c.table.roles.size ∧ e.count ≥ 1 ∧
         (e.role, v) ∈ (st.inn.getD e.target #[]).toList ∧ e.filler ∈ st.labels.getD e.target {} := by
     intro v hv
-    have h1 := allRange_sound h v hv.1
+    have h1 := parAllRangeC_sound h v hv.1
     have hact : isActive st crit v = true := isActive_iff.mpr hv
     simp only [hact, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at h1
     refine ⟨h1.1, fun e he => ?_⟩
@@ -708,7 +840,7 @@ def certLoopsAndChars (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
             let cw := canonNom c st crit e.target
             (nomEdgesByPair.getD (cv, cw) #[]).contains e.role
   selfIdsComplete && nomPairComplete &&
-  allRange st.rep.size fun v =>
+  parAllRangeC st.rep.size fun v =>
     if !isActive st crit v then true
     else
       let loops := st.loops.getD v {}
@@ -1012,7 +1144,7 @@ theorem certLoopsAndChars_sound (c : CoreTBox p) (hcore : CoreProblem c)
       obtain ⟨ρ, hlk⟩ := Option.isSome_iff_exists.mp hcc.2
       simp [selfCharAffected_of hklt hck hpos hlk (hlookAff hlk ha)]
   have hvAll : ∀ v, ActiveNode st crit v → _ := fun v hv => by
-    have h1 := allRange_sound hnodes v hv.1
+    have h1 := parAllRangeC_sound hnodes v hv.1
     have hact : isActive st crit v = true := isActive_iff.mpr hv
     simp only [hact, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at h1
     exact h1
@@ -1289,7 +1421,7 @@ def buildNomCanonTable (c : CoreTBox p) (st : State) (crit : Array Bool) : NomCa
 
 def checkNomCanonTable (c : CoreTBox p) (st : State) (crit : Array Bool)
     (tbl : NomCanonTable) : Bool :=
-  allRange st.rep.size fun v =>
+  parAllRangeC st.rep.size fun v =>
     if !isActive st crit v then true
     else
       let r := canonNom c st crit v
@@ -1301,15 +1433,15 @@ theorem checkNomCanonTable_sound (c : CoreTBox p) {st : State} {crit : Array Boo
     (∀ v, ActiveNode st crit v → tbl.canonArr.getD v v = canonNom c st crit v) ∧
     (∀ v, ActiveNode st crit v → v ∈ (tbl.members.getD (canonNom c st crit v) #[]).toList) := by
   refine ⟨fun v hv => ?_, fun v hv => ?_⟩
-  · have h1 := allRange_sound h v hv.1
+  · have h1 := parAllRangeC_sound h v hv.1
     rw [isActive_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at h1
     exact beq_iff_eq.mp (Bool.and_eq_true_iff.mp h1).1
-  · have h1 := allRange_sound h v hv.1
+  · have h1 := parAllRangeC_sound h v hv.1
     rw [isActive_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at h1
     exact mem_of_contains_array (Bool.and_eq_true_iff.mp h1).2
 
 /-- Helper: check a predicate over all `CanonGraphStep`s from canonical node `u`. -/
-def allCanonGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+@[inline] def allCanonGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (tbl : NomCanonTable) (u : Nat) (f : Nat → Nat → Bool) : Bool :=
   allHashSet (st.loops.getD u {}) (fun a => f a u) &&
   (st.out.getD u #[]).all (fun e => !isActive st crit e.target || f e.role (tbl.canonArr.getD e.target e.target)) &&
@@ -1335,7 +1467,7 @@ theorem allCanonGraphSteps_sound (c : CoreTBox p) {st : State} {crit : Array Boo
     exact array_all_sound (array_all_sound hinn w hwMem) (ρ_in, u') hin
 
 /-- Helper: check a predicate over all `CanonRevGraphStep`s from canonical node `u'`. -/
-def allCanonRevGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+@[inline] def allCanonRevGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (tbl : NomCanonTable) (u' : Nat) (f : Nat → Nat → Bool) : Bool :=
   allHashSet (st.loops.getD u' {}) (fun a => f a u') &&
   (tbl.members.getD u' #[]).all (fun w =>

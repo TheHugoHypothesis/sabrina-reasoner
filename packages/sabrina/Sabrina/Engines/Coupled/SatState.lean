@@ -780,6 +780,240 @@ private def checkDisjUnit (c : CoreTBox p) (sctx : CoupledSearchCtx) (st : SatSt
           else none
   | _ => none
 
+/-- Process one popped `(u, j)` label entry during deterministic `SatState` propagation.
+    Factored out of the `while` loop so Lean compiles the queue driver as a direct tail-recursive
+    loop with zero per-iteration closure allocation or `lean_apply_2` RC contention. -/
+private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SatState)
+    (u j : Nat) : SatState := Id.run do
+  let t := c.table
+  let mut st := s0
+  -- 1. Saturation label transfer (ONLY from original saturation `origNodeOf` so grafted
+  --    shared-model nodes with arbitrary disjunction choices never pollute `u`'s label!)
+  if !(st.transferred[u]!).contains j then
+    let trArr0 := st.transferred
+    st := { st with transferred := #[] }
+    let trArr1 := trArr0.modify u (·.insert j)
+    st := { st with transferred := trArr1 }
+    if let some v := sctx.origNodeOf[j]? then
+      if v < sctx.origNodeCount then
+        if sctx.st.clashed.getD v false then
+          return { st with clashed := true }
+        for k in sctx.st.labelList.getD v #[] do
+          st := st.addLabel c sctx u k
+          if st.clashed then return st
+        -- `L(v) ⊆ L(u)` now: every `k ∈ L(v)` outside the exceptions is transferred too.
+        let opn := sctx.satTransferOpen.getD v {}
+        let trArr2 := st.transferred
+        st := { st with transferred := #[] }
+        let trArr3 := trArr2.modify u fun tr0 => Id.run do
+          let mut tr := tr0
+          for k in sctx.st.labelList.getD v #[] do
+            if !opn.contains k then tr := tr.insert k
+          return tr
+        st := { st with transferred := trArr3 }
+  -- 2. Structural expansion of `j`
+  match t.nodes.getD j .top with
+  | .conj l r =>
+    st := st.addLabel c sctx u l
+    if st.clashed then return st
+    st := st.addLabel c sctx u r
+    if st.clashed then return st
+  | .disj _ _ =>
+    match checkDisjUnit c sctx st u j with
+    | some none => return { st with clashed := true }
+    | some (some k1) =>
+      st := st.addLabel c sctx u k1
+      if st.clashed then return st
+    | none => pure ()
+  | .all ρ' g' =>
+    if sctx.ctx.affSet.contains ρ' then
+      if let some auto := sctx.ctx.auto? then
+        let q0 := auto.init.getD ρ' 0
+        if auto.nullable.getD q0 false && !(st.labels[u]!).contains g' then
+          st := st.addLabel c sctx u g'
+          if st.clashed then return st
+    if (st.loops[u]!).contains ρ' then
+      st := st.addLabel c sctx u g'
+      if st.clashed then return st
+    let edgesU := st.out[u]!
+    for e in edgesU do
+      let needSat := (sctx.ix.superRoles.getD e.role #[]).contains ρ'
+      match e.target with
+      | .localNode u' =>
+        if needSat then
+          st := st.addLabel c sctx u' g'
+          if st.clashed then return st
+      | .satNode v =>
+        if (needSat && !(sctx.st.labels.getD v {}).contains g') || !chainAllOkOnSat sctx e.role ρ' g' v then
+          -- Materialize `.satNode v` in-place into a local node instead of clashing!
+          match st.materializeSatTarget c sctx u e.group v with
+          | some (uNew, st') =>
+            st := if needSat then st'.addLabel c sctx uNew g' else st'
+            if st.clashed then return st
+          | none =>
+            return { st with clashed := true }
+    let innU := st.inn[u]!
+    for (rIn, pSrc) in innU do
+      if (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ' then
+        st := st.addLabel c sctx pSrc g'
+        if st.clashed then return st
+  | .atom (.self r true) =>
+    if let some ρ := t.lookupRole r then
+      st := st.addLoop sctx u ρ
+      if st.clashed then return st
+      -- Loop triggers on `u`
+      let loU := st.loops[u]!
+      for ρ' in loU do
+        for k in sctx.ctx.selfByRole.getD ρ' #[] do
+          st := st.addLabel c sctx u k
+          if st.clashed then return st
+        for supR in sctx.ix.superRoles.getD ρ' #[] do
+          for (f, k) in sctx.ctx.existByRole.getD supR #[] do
+            if (st.labels[u]!).contains f then
+              st := st.addLabel c sctx u k
+              if st.clashed then return st
+        for jj in st.labelList[u]! do
+          if let .all ra ga := t.nodes.getD jj .top then
+            if ra == ρ' then
+              st := st.addLabel c sctx u ga
+              if st.clashed then return st
+  | .atom (.self r false) =>
+    if let some ρ := t.lookupRole r then
+      if (st.loops[u]!).contains ρ then
+        return { st with clashed := true }
+  | .atom (.nom _ true) =>
+    -- Check incoming edges to `u`: nominal targets require `count ≤ 1` and no nominal char clash!
+    for (rIn, pSrc) in st.inn[u]! do
+      if edgeHasCharClash sctx rIn true then
+        return { st with clashed := true }
+      if pSrc < st.out.size then
+        for e in st.out[pSrc]! do
+          if e.target == .localNode u && e.count > 1 then
+            return { st with clashed := true }
+    match sctx.st.nodeOf[j]? with
+    | some r =>
+      if !sctx.satActive.getD r false && !sctx.critNomRoot.contains r then
+        return { st with clashed := true }
+      for (jb, _) in sctx.diffIndByNom.getD j #[] do
+        if (st.labels[u]!).contains jb then
+          return { st with clashed := true }
+      for k in sctx.st.labelList.getD r #[] do
+        st := st.addLabel c sctx u k
+        if st.clashed then return st
+      for ρ in sctx.st.loops.getD r {} do
+        st := st.addLoop sctx u ρ
+        if st.clashed then return st
+      -- Sync labels and loops with any other local node `u2` sharing this nominal `j`
+      -- (required by `nomCoo`: co-occurring nominal nodes must have identical labels)
+      for u2 in st.nomNodes.getD j #[] do
+        if u2 != u then
+          for k in st.labelList[u2]! do
+            st := st.addLabel c sctx u k
+            if st.clashed then return st
+          for k in st.labelList[u]! do
+            st := st.addLabel c sctx u2 k
+            if st.clashed then return st
+          for ρ in st.loops[u2]! do
+            st := st.addLoop sctx u ρ
+            if st.clashed then return st
+          for ρ in st.loops[u]! do
+            st := st.addLoop sctx u2 ρ
+            if st.clashed then return st
+    | none => return { st with clashed := true }
+  | _ => pure ()
+  -- 2a. Re-check existing disjunctions on `u` when a new label could refute a disjunct (unit propagation).
+  if st.hasDisj.getD u false then
+    let recheckDisj := match t.nodes.getD j .top with
+      | .atom _ => true
+      | _ => (sctx.dualOf.getD j none).isSome
+    if recheckDisj then
+      for jd in st.oblList[u]! do
+        if let .disj _ _ := t.nodes.getD jd .top then
+          match checkDisjUnit c sctx st u jd with
+          | some none => return { st with clashed := true }
+          | some (some k1) =>
+            st := st.addLabel c sctx u k1
+            if st.clashed then return st
+          | none => pure ()
+  -- 2b. If `u` carries a positive nominal, propagate `j` to any other local node sharing a nominal with `u`
+  if st.hasNom.getD u false then
+    for jn in st.nodeNoms.getD u #[] do
+      for u2 in st.nomNodes.getD jn #[] do
+        if u2 != u && !(st.labels[u2]!).contains j then
+          st := st.addLabel c sctx u2 j
+          if st.clashed then return st
+  -- 3. TBox told / conj / disj triggers from `j`
+  for rhs in sctx.ctx.toldMap.getD j #[] do
+    st := st.addLabel c sctx u rhs
+    if st.clashed then return st
+  for (r, k) in sctx.ctx.conjByL.getD j #[] do
+    if (st.labels[u]!).contains r then
+      st := st.addLabel c sctx u k
+      if st.clashed then return st
+  for (l, k) in sctx.conjByR.getD j #[] do
+    if (st.labels[u]!).contains l then
+      st := st.addLabel c sctx u k
+      if st.clashed then return st
+  for k in sctx.ctx.disjByArg.getD j #[] do
+    st := st.addLabel c sctx u k
+    if st.clashed then return st
+  -- 4-5b. Loop, incoming, and outgoing `tboxExist` triggers (O(1) via `hasExistFiller` + `existByRoleFiller`)
+  if sctx.hasExistFiller.getD j false then
+    let loU := st.loops[u]!
+    if !loU.isEmpty then
+      for ρ in loU do
+        for supR in sctx.ix.superRoles.getD ρ #[] do
+          for k in sctx.existByRoleFiller.getD (supR, j) #[] do
+            st := st.addLabel c sctx u k
+            if st.clashed then return st
+    let innU := st.inn[u]!
+    for (rIn, pSrc) in innU do
+      for supR in sctx.ix.superRoles.getD rIn #[] do
+        for k in sctx.existByRoleFiller.getD (supR, j) #[] do
+          st := st.addLabel c sctx pSrc k
+          if st.clashed then return st
+    let outU := st.out[u]!
+    for e in outU do
+      let invE := sctx.ix.inverse.getD e.role e.role
+      for r in sctx.ix.superRoles.getD invE #[] do
+        if !sctx.ctx.affSet.contains r then
+          for k in sctx.existByRoleFiller.getD (r, j) #[] do
+            match e.target with
+            | .localNode u' =>
+              st := st.addLabel c sctx u' k
+              if st.clashed then return st
+            | .satNode v =>
+              if !(sctx.st.labels.getD v {}).contains k then
+                match st.materializeSatTarget c sctx u e.group v with
+                | some (uNew, st') =>
+                  st := st'.addLabel c sctx uNew k
+                  if st.clashed then return st
+                | none =>
+                  return { st with clashed := true }
+  -- 6. Positive data antecedent triggers & DataCSP clash check
+  if sctx.isDataId.getD j false then
+    if let some low := sctx.dataLowerArr.getD j none then
+      for k in sctx.ctx.dataAnte do
+        if !(st.labels[u]!).contains k then
+          if dataForces p low (c.concept k) then
+            st := st.addLabel c sctx u k
+            if st.clashed then return st
+  return st
+
+/-- Tail-recursive queue drain for `SatState.propagate` (zero closure allocation per popped label). -/
+private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
+    (st : SatState) (dataDirty : Std.HashSet Nat) : SatState × Std.HashSet Nat :=
+  if st.clashed || st.qHead ≥ st.labelQueue.size then (st, dataDirty)
+  else
+    let (uRaw, j) := st.labelQueue[st.qHead]!
+    let st := { st with qHead := st.qHead + 1 }
+    let u := st.findRoot uRaw
+    if u ≥ st.rep.size then propagateQueue c sctx st dataDirty
+    else
+      let dataDirty := if sctx.isDataId.getD j false then dataDirty.insert u else dataDirty
+      let st := propagateOneLabel c sctx st u j
+      propagateQueue c sctx st dataDirty
+
 /-- Deterministic propagation loop for `SatState` (labels, saturation transfer,
     TBox antecedents, loops, universals, nominals, data CSP & data antecedents,
     and O(|g|) chain-universal + chain-existential propagation). -/
@@ -787,226 +1021,9 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
     (runChainPass : Bool := true) : SatState := Id.run do
   if s0.clashed || (s0.qHead ≥ s0.labelQueue.size && (!runChainPass || !s0.chainDirty)) then return s0
   let t := c.table
-  let mut st := s0
   -- Nodes that received a data label in this pass: only their DataCSP can have changed.
-  let mut dataDirty : Std.HashSet Nat := {}
-  while !st.clashed && st.qHead < st.labelQueue.size do
-    let (uRaw, j) := st.labelQueue[st.qHead]!
-    st := { st with qHead := st.qHead + 1 }
-    let u := st.findRoot uRaw
-    if u ≥ st.rep.size then continue
-    if sctx.isDataId.getD j false then dataDirty := dataDirty.insert u
-    -- 1. Saturation label transfer (ONLY from original saturation `origNodeOf` so grafted
-    --    shared-model nodes with arbitrary disjunction choices never pollute `u`'s label!)
-    if !(st.transferred[u]!).contains j then
-      let trArr0 := st.transferred
-      st := { st with transferred := #[] }
-      let trArr1 := trArr0.modify u (·.insert j)
-      st := { st with transferred := trArr1 }
-      if let some v := sctx.origNodeOf[j]? then
-        if v < sctx.origNodeCount then
-          if sctx.st.clashed.getD v false then
-            return { st with clashed := true }
-          for k in sctx.st.labelList.getD v #[] do
-            st := st.addLabel c sctx u k
-            if st.clashed then return st
-          -- `L(v) ⊆ L(u)` now: every `k ∈ L(v)` outside the exceptions is transferred too.
-          let opn := sctx.satTransferOpen.getD v {}
-          let trArr2 := st.transferred
-          st := { st with transferred := #[] }
-          let trArr3 := trArr2.modify u fun tr0 => Id.run do
-            let mut tr := tr0
-            for k in sctx.st.labelList.getD v #[] do
-              if !opn.contains k then tr := tr.insert k
-            return tr
-          st := { st with transferred := trArr3 }
-    -- 2. Structural expansion of `j`
-    match t.nodes.getD j .top with
-    | .conj l r =>
-      st := st.addLabel c sctx u l
-      if st.clashed then return st
-      st := st.addLabel c sctx u r
-      if st.clashed then return st
-    | .disj _ _ =>
-      match checkDisjUnit c sctx st u j with
-      | some none => return { st with clashed := true }
-      | some (some k1) =>
-        st := st.addLabel c sctx u k1
-        if st.clashed then return st
-      | none => pure ()
-    | .all ρ' g' =>
-      if sctx.ctx.affSet.contains ρ' then
-        if let some auto := sctx.ctx.auto? then
-          let q0 := auto.init.getD ρ' 0
-          if auto.nullable.getD q0 false && !(st.labels[u]!).contains g' then
-            st := st.addLabel c sctx u g'
-            if st.clashed then return st
-      if (st.loops[u]!).contains ρ' then
-        st := st.addLabel c sctx u g'
-        if st.clashed then return st
-      let edgesU := st.out[u]!
-      for e in edgesU do
-        let needSat := (sctx.ix.superRoles.getD e.role #[]).contains ρ'
-        match e.target with
-        | .localNode u' =>
-          if needSat then
-            st := st.addLabel c sctx u' g'
-            if st.clashed then return st
-        | .satNode v =>
-          if (needSat && !(sctx.st.labels.getD v {}).contains g') || !chainAllOkOnSat sctx e.role ρ' g' v then
-            -- Materialize `.satNode v` in-place into a local node instead of clashing!
-            match st.materializeSatTarget c sctx u e.group v with
-            | some (uNew, st') =>
-              st := if needSat then st'.addLabel c sctx uNew g' else st'
-              if st.clashed then return st
-            | none =>
-              return { st with clashed := true }
-      let innU := st.inn[u]!
-      for (rIn, pSrc) in innU do
-        if (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ' then
-          st := st.addLabel c sctx pSrc g'
-          if st.clashed then return st
-    | .atom (.self r true) =>
-      if let some ρ := t.lookupRole r then
-        st := st.addLoop sctx u ρ
-        if st.clashed then return st
-        -- Loop triggers on `u`
-        let loU := st.loops[u]!
-        for ρ' in loU do
-          for k in sctx.ctx.selfByRole.getD ρ' #[] do
-            st := st.addLabel c sctx u k
-            if st.clashed then return st
-          for supR in sctx.ix.superRoles.getD ρ' #[] do
-            for (f, k) in sctx.ctx.existByRole.getD supR #[] do
-              if (st.labels[u]!).contains f then
-                st := st.addLabel c sctx u k
-                if st.clashed then return st
-          for jj in st.labelList[u]! do
-            if let .all ra ga := t.nodes.getD jj .top then
-              if ra == ρ' then
-                st := st.addLabel c sctx u ga
-                if st.clashed then return st
-    | .atom (.self r false) =>
-      if let some ρ := t.lookupRole r then
-        if (st.loops[u]!).contains ρ then
-          return { st with clashed := true }
-    | .atom (.nom _ true) =>
-      -- Check incoming edges to `u`: nominal targets require `count ≤ 1` and no nominal char clash!
-      for (rIn, pSrc) in st.inn[u]! do
-        if edgeHasCharClash sctx rIn true then
-          return { st with clashed := true }
-        if pSrc < st.out.size then
-          for e in st.out[pSrc]! do
-            if e.target == .localNode u && e.count > 1 then
-              return { st with clashed := true }
-      match sctx.st.nodeOf[j]? with
-      | some r =>
-        if !sctx.satActive.getD r false && !sctx.critNomRoot.contains r then
-          return { st with clashed := true }
-        for (jb, _) in sctx.diffIndByNom.getD j #[] do
-          if (st.labels[u]!).contains jb then
-            return { st with clashed := true }
-        for k in sctx.st.labelList.getD r #[] do
-          st := st.addLabel c sctx u k
-          if st.clashed then return st
-        for ρ in sctx.st.loops.getD r {} do
-          st := st.addLoop sctx u ρ
-          if st.clashed then return st
-        -- Sync labels and loops with any other local node `u2` sharing this nominal `j`
-        -- (required by `nomCoo`: co-occurring nominal nodes must have identical labels)
-        for u2 in st.nomNodes.getD j #[] do
-          if u2 != u then
-            for k in st.labelList[u2]! do
-              st := st.addLabel c sctx u k
-              if st.clashed then return st
-            for k in st.labelList[u]! do
-              st := st.addLabel c sctx u2 k
-              if st.clashed then return st
-            for ρ in st.loops[u2]! do
-              st := st.addLoop sctx u ρ
-              if st.clashed then return st
-            for ρ in st.loops[u]! do
-              st := st.addLoop sctx u2 ρ
-              if st.clashed then return st
-      | none => return { st with clashed := true }
-    | _ => pure ()
-    -- 2a. Re-check existing disjunctions on `u` when a new label could refute a disjunct (unit propagation).
-    if st.hasDisj.getD u false then
-      let recheckDisj := match t.nodes.getD j .top with
-        | .atom _ => true
-        | _ => (sctx.dualOf.getD j none).isSome
-      if recheckDisj then
-        for jd in st.oblList[u]! do
-          if let .disj _ _ := t.nodes.getD jd .top then
-            match checkDisjUnit c sctx st u jd with
-            | some none => return { st with clashed := true }
-            | some (some k1) =>
-              st := st.addLabel c sctx u k1
-              if st.clashed then return st
-            | none => pure ()
-    -- 2b. If `u` carries a positive nominal, propagate `j` to any other local node sharing a nominal with `u`
-    if st.hasNom.getD u false then
-      for jn in st.nodeNoms.getD u #[] do
-        for u2 in st.nomNodes.getD jn #[] do
-          if u2 != u && !(st.labels[u2]!).contains j then
-            st := st.addLabel c sctx u2 j
-            if st.clashed then return st
-    -- 3. TBox told / conj / disj triggers from `j`
-    for rhs in sctx.ctx.toldMap.getD j #[] do
-      st := st.addLabel c sctx u rhs
-      if st.clashed then return st
-    for (r, k) in sctx.ctx.conjByL.getD j #[] do
-      if (st.labels[u]!).contains r then
-        st := st.addLabel c sctx u k
-        if st.clashed then return st
-    for (l, k) in sctx.conjByR.getD j #[] do
-      if (st.labels[u]!).contains l then
-        st := st.addLabel c sctx u k
-        if st.clashed then return st
-    for k in sctx.ctx.disjByArg.getD j #[] do
-      st := st.addLabel c sctx u k
-      if st.clashed then return st
-    -- 4-5b. Loop, incoming, and outgoing `tboxExist` triggers (O(1) via `hasExistFiller` + `existByRoleFiller`)
-    if sctx.hasExistFiller.getD j false then
-      let loU := st.loops[u]!
-      if !loU.isEmpty then
-        for ρ in loU do
-          for supR in sctx.ix.superRoles.getD ρ #[] do
-            for k in sctx.existByRoleFiller.getD (supR, j) #[] do
-              st := st.addLabel c sctx u k
-              if st.clashed then return st
-      let innU := st.inn[u]!
-      for (rIn, pSrc) in innU do
-        for supR in sctx.ix.superRoles.getD rIn #[] do
-          for k in sctx.existByRoleFiller.getD (supR, j) #[] do
-            st := st.addLabel c sctx pSrc k
-            if st.clashed then return st
-      let outU := st.out[u]!
-      for e in outU do
-        let invE := sctx.ix.inverse.getD e.role e.role
-        for r in sctx.ix.superRoles.getD invE #[] do
-          if !sctx.ctx.affSet.contains r then
-            for k in sctx.existByRoleFiller.getD (r, j) #[] do
-              match e.target with
-              | .localNode u' =>
-                st := st.addLabel c sctx u' k
-                if st.clashed then return st
-              | .satNode v =>
-                if !(sctx.st.labels.getD v {}).contains k then
-                  match st.materializeSatTarget c sctx u e.group v with
-                  | some (uNew, st') =>
-                    st := st'.addLabel c sctx uNew k
-                    if st.clashed then return st
-                  | none =>
-                    return { st with clashed := true }
-    -- 6. Positive data antecedent triggers & DataCSP clash check
-    if sctx.isDataId.getD j false then
-      if let some low := sctx.dataLowerArr.getD j none then
-        for k in sctx.ctx.dataAnte do
-          if !(st.labels[u]!).contains k then
-            if dataForces p low (c.concept k) then
-              st := st.addLabel c sctx u k
-              if st.clashed then return st
+  let (st0, dataDirty) := propagateQueue c sctx s0 {}
+  let mut st := st0
   if st.clashed then return st
   -- 7. Data CSP check on nodes whose data concepts changed in this pass
   let mut dataAdded := false

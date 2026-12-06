@@ -115,33 +115,84 @@ def graftCrit (crit : Array Bool) (g : LocalGraph) : Array Bool :=
 /-! ### 2. Indexing & Helper Lemmas -/
 
 def parAllRange4 (n : Nat) (f : Nat → Bool) : Bool :=
-  if n < 8192 then allRange n f
+  if n < 2048 then allRange n f
   else
-    let q := n / 4
+    let q := n / 8
     let t1 := Task.spawn fun _ => allRangeAux f q 0
     let t2 := Task.spawn fun _ => allRangeAux f q q
     let t3 := Task.spawn fun _ => allRangeAux f q (2 * q)
-    let b4 := allRangeAux f (n - 3 * q) (3 * q)
-    t1.get && t2.get && t3.get && b4
+    let t4 := Task.spawn fun _ => allRangeAux f q (3 * q)
+    let t5 := Task.spawn fun _ => allRangeAux f q (4 * q)
+    let t6 := Task.spawn fun _ => allRangeAux f q (5 * q)
+    let t7 := Task.spawn fun _ => allRangeAux f q (6 * q)
+    let b8 := allRangeAux f (n - 7 * q) (7 * q)
+    t1.get && t2.get && t3.get && t4.get && t5.get && t6.get && t7.get && b8
 
 theorem parAllRange4_sound {n : Nat} {f : Nat → Bool} (h : parAllRange4 n f = true) :
     ∀ k, k < n → f k = true := by
   unfold parAllRange4 at h
-  by_cases hlt : n < 8192
+  by_cases hlt : n < 2048
   · rw [ite_eq_left hlt] at h
     exact allRange_sound h
   · rw [ite_eq_right hlt] at h
     dsimp only at h
     simp only [Task.spawn, Bool.and_eq_true] at h
-    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
+    obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
     intro k hk
-    by_cases hk1 : k < n / 4
-    · exact allRangeAux_sound f (n / 4) 0 h1 k (Nat.zero_le _) (by omega)
-    · by_cases hk2 : k < 2 * (n / 4)
-      · exact allRangeAux_sound f (n / 4) (n / 4) h2 k (by omega) (by omega)
-      · by_cases hk3 : k < 3 * (n / 4)
-        · exact allRangeAux_sound f (n / 4) (2 * (n / 4)) h3 k (by omega) (by omega)
-        · exact allRangeAux_sound f (n - 3 * (n / 4)) (3 * (n / 4)) h4 k (by omega) (by omega)
+    by_cases hk1 : k < n / 8
+    · exact allRangeAux_sound f (n / 8) 0 h1 k (Nat.zero_le _) (by omega)
+    · by_cases hk2 : k < 2 * (n / 8)
+      · exact allRangeAux_sound f (n / 8) (n / 8) h2 k (by omega) (by omega)
+      · by_cases hk3 : k < 3 * (n / 8)
+        · exact allRangeAux_sound f (n / 8) (2 * (n / 8)) h3 k (by omega) (by omega)
+        · by_cases hk4 : k < 4 * (n / 8)
+          · exact allRangeAux_sound f (n / 8) (3 * (n / 8)) h4 k (by omega) (by omega)
+          · by_cases hk5 : k < 5 * (n / 8)
+            · exact allRangeAux_sound f (n / 8) (4 * (n / 8)) h5 k (by omega) (by omega)
+            · by_cases hk6 : k < 6 * (n / 8)
+              · exact allRangeAux_sound f (n / 8) (5 * (n / 8)) h6 k (by omega) (by omega)
+              · by_cases hk7 : k < 7 * (n / 8)
+                · exact allRangeAux_sound f (n / 8) (6 * (n / 8)) h7 k (by omega) (by omega)
+                · exact allRangeAux_sound f (n - 7 * (n / 8)) (7 * (n / 8)) h8 k (by omega) (by omega)
+
+/-- Evaluate two pure Boolean checks in parallel when `large = true`. -/
+def parAnd2 (large : Bool) (a b : Unit → Bool) : Bool :=
+  if large then
+    let t1 := Task.spawn a
+    let b2 := b ()
+    t1.get && b2
+  else
+    a () && b ()
+
+theorem parAnd2_eq (large : Bool) (a b : Unit → Bool) :
+    parAnd2 large a b = (a () && b ()) := by
+  unfold parAnd2; cases large <;> simp [Task.spawn]
+
+/-- HashSet index over an `Array` for O(1) membership checks in certificates. -/
+def arrayContainsSet {α : Type} [BEq α] [Hashable α] (a : Array α) : Std.HashSet α :=
+  a.foldl (fun s e => s.insert e) {}
+
+theorem mem_of_arrayContainsSet {α : Type} [BEq α] [Hashable α] [LawfulBEq α] [LawfulHashable α]
+    {a : Array α} {x : α} (h : (arrayContainsSet a).contains x = true) : x ∈ a.toList := by
+  have h1 : x ∈ arrayContainsSet a := Std.HashSet.contains_iff_mem.mp h
+  unfold arrayContainsSet at h1
+  rw [← Array.foldl_toList] at h1
+  have hfold : ∀ (l : List α) (s : Std.HashSet α),
+      x ∈ l.foldl (fun acc e => acc.insert e) s → x ∈ s ∨ x ∈ l := by
+    intro l
+    induction l with
+    | nil => intro s hs; exact .inl hs
+    | cons y rest ih =>
+      intro s hs
+      simp only [List.foldl_cons] at hs
+      rcases ih _ hs with hmem | hrest
+      · rcases Std.HashSet.mem_insert.mp hmem with hbeq | hs0
+        · exact .inr (List.mem_cons.mpr (.inl (beq_iff_eq.mp hbeq).symm))
+        · exact .inl hs0
+      · exact .inr (List.mem_cons_of_mem _ hrest)
+  rcases hfold a.toList {} h1 with h0 | hm
+  · exact absurd h0 (by simp)
+  · exact hm
 
 theorem not_mem_of_not_contains_array {α : Type} [BEq α] [LawfulBEq α] {a : Array α} {x : α}
     (h : (!a.contains x) = true) : x ∉ a.toList := by

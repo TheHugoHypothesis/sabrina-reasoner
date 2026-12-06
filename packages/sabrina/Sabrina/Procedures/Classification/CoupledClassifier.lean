@@ -497,9 +497,9 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
   let sctxBase := coupledSearchCtxP params core ix stBase critBase ctxBase
     (some res.state.rep.size) (some res.state.nodeOf)
   let sctxUnsat := match ctxOrig? with
-    | some ctxOrig => coupledSearchCtxP params core ix res.state res.critical ctxOrig
+    | some _ => sctxBase
     | none =>
-      let ctxUnsat := buildLocalCertCtx core ix res.state res.critical
+      let ctxUnsat := buildLocalCertCtx core ix res.state res.critical (some ctxBase)
       coupledSearchCtxP params core ix res.state res.critical ctxUnsat
   let sharedModels : Array LocalGraph :=
     (sharedRaw.filterMap id).toArray
@@ -510,17 +510,17 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
     | some (_, _, clashed, crit) => !clashed && crit
     | none => true
   let warmNodes := min params.warmCacheNodes (8 * searchClasses)
-  -- Optionally stack `sharedModels[0]` onto `(stBase, critBase)` so any leftover Phase 1 /
-  -- Phase 2 queries can graft onto all resolved critical nodes in O(1). The stacked context is
-  -- certified on its own task while the per-class phase runs against it.
+  -- Optionally stack `sharedModels[0]` onto `(stBase, critBase)` when enough critical classes
+  -- remain (`searchClasses ≥ 512`) to amortize certifying the stacked state.
   let stackPre? : Option (State × Array Bool × LocalCertCtx) :=
-    match sharedModels[0]? with
-    | some gBase =>
-      if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
-        let (st1, crit1) := graftStateWithNodeOf stBase critBase gBase
-        some (st1, crit1, buildLocalCertCtx core ix st1 crit1)
-      else none
-    | none => none
+    if searchClasses < 512 then none
+    else match sharedModels[0]? with
+      | some gBase =>
+        if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
+          let (st1, crit1) := graftStateWithNodeOf stBase critBase gBase
+          some (st1, crit1, buildLocalCertCtx core ix st1 crit1 (some ctxBase))
+        else none
+      | none => none
   let baseRun : Unit → Option ClassHierarchy := fun _ =>
     let cache := Observability.timed "coupled.per_class.warm"
       (fun _ => warmCoupledCache core sctxBase warmNodes (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0))))
@@ -535,15 +535,28 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
     coupledFinalize core stBase critBase namedClasses certsList numWorkers
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
-    let (okSat, certsList) := par2 (fun _ => certLocalCertCtx core ix stSat critSat ctxSat) fun _ =>
-      let sctxSat := coupledSearchCtxP params core ix stSat critSat ctxSat
-        (some res.state.rep.size) (some res.state.nodeOf)
-      let cache := warmCoupledCache core sctxSat warmNodes (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0)))
-      (mapParallel numWorkers
-        (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig
-          (solveOneClassCoupled core params res stBase critBase sharedModels sharedIdx sctxSat sctxUnsat cache sig) a))
-        namedClasses params.tasksPerWorker : List (IRI × Option VerifiedClassOut))
-    if okSat then coupledFinalize core stBase critBase namedClasses certsList numWorkers
+    let (okSat, certsList) := par2
+      (fun _ => Observability.timed "coupled.per_class.stack_cert"
+        (fun _ => certLocalCertCtx core ix stSat critSat ctxSat)
+        (fun b => [("ok", .bool b)]))
+      fun _ =>
+        let sctxSat := Observability.timed "coupled.per_class.stack_sctx"
+          (fun _ => coupledSearchCtxP params core ix stSat critSat ctxSat
+            (some res.state.rep.size) (some res.state.nodeOf))
+          (fun _ => [])
+        let cache := Observability.timed "coupled.per_class.stack_warm"
+          (fun _ => warmCoupledCache core sctxSat warmNodes (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0))))
+          (fun c => [("warm_nodes", .nat warmNodes), ("cached", .nat c.byNode.size)])
+        Observability.timed "coupled.per_class.stack_par"
+          (fun _ => (mapParallel numWorkers
+            (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig
+              (solveOneClassCoupled core params res stBase critBase sharedModels sharedIdx sctxSat sctxUnsat cache sig) a))
+            namedClasses params.tasksPerWorker : List (IRI × Option VerifiedClassOut)))
+          (fun cs => [("classes", .nat cs.length), ("failed", .nat (cs.countP (fun p => p.2.isNone)))])
+    if okSat then
+      Observability.timed "coupled.per_class.finalize"
+        (fun _ => coupledFinalize core stBase critBase namedClasses certsList numWorkers)
+        (fun r => [("ok", .bool r.isSome)])
     else baseRun ()
   | none => baseRun ()
 
@@ -570,9 +583,9 @@ private def coupledTryABoxRefute (core : CoreTBox p) (ix : CoreTBox.Index) (res 
 
 /-- Graft an ABox local model onto `(res.state, res.critical)` and certify the whole state. -/
 private def coupledCertifyABoxGraft (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
-    (g : LocalGraph) : Option (State × Array Bool × LocalCertCtx) :=
+    (g : LocalGraph) (baseCtx? : Option LocalCertCtx := none) : Option (State × Array Bool × LocalCertCtx) :=
   let (st1, crit1) := graftStateWithNodeOf res.state res.critical g
-  let ctx1 := buildLocalCertCtx core ix st1 crit1
+  let ctx1 := buildLocalCertCtx core ix st1 crit1 baseCtx?
   if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1) else none
 
 /-- A certified base `(st1, crit1, ctx1)` covering the critical ABox individuals: a stacked
@@ -586,14 +599,14 @@ private def coupledCritABoxBase (core : CoreTBox p) (ix : CoreTBox.Index) (res :
     let sctx0 := coupledSearchCtxP params core ix res.state res.critical ctx0
     let cands := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
       mapParallel numWorkers (fun seed =>
-        (buildSharedLocalModel core sctx0 seed true).bind (coupledCertifyABoxGraft core ix res))
+        (buildSharedLocalModel core sctx0 seed true).bind (fun g => coupledCertifyABoxGraft core ix res g (some ctx0)))
         params.critABoxSeeds params.tasksPerWorker)
       (fun cs => [("tried", .nat params.critABoxSeeds.length), ("found", .bool (cs.findSome? id).isSome)])
     match cands.findSome? id with
     | some b => some b
     | none =>
       (buildCritABoxModel core sctx0 params.critABoxBudget).bind fun g =>
-        Observability.timed "coupled.crit_abox.graft" (fun _ => coupledCertifyABoxGraft core ix res g)
+        Observability.timed "coupled.crit_abox.graft" (fun _ => coupledCertifyABoxGraft core ix res g (some ctx0))
           (fun r => [("ok", .bool r.isSome)])
   else none
 
@@ -864,12 +877,6 @@ private theorem coupled_normalizeWithDefs_entails_unsat_iff {o : Ontology} {defs
     intro x hx
     exact False.elim (h (i.withAnonymous assign) ((satisfies_toOntology_iff _ p).mp hsat) x hx)
 
-private theorem certLocalCertCtx_satClosed {c : CoreTBox p} {st : State} {crit : Array Bool}
-    {ctx : LocalCertCtx} (h : certLocalCertCtx c c.index st crit ctx = true) :
-    certifySatClosed c st crit = true := by
-  unfold certLocalCertCtx at h; dsimp only at h; simp only [Bool.and_eq_true] at h
-  exact h.1.1.1.1.1.1.1.1.1.1.1.1.1.1
-
 private theorem array_all_sound' {α : Type} {a : Array α} {f : α → Bool}
     (h : a.all f = true) : ∀ x ∈ a.toList, f x = true := by
   intro x hx
@@ -1106,10 +1113,8 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
           ∀ x, i.classes a x → i.classes b x)) := by
   let res := (runWithABox core namedClasses (aboxSeeds p)).2.1
   let sig := coupledBuildSigSet namedClasses
-  have hcertClosed : certifySatClosed core stBase critBase = true :=
-    certLocalCertCtx_satClosed hctx
   have hcoreP : CoreProblem core := certifyCoreProblem_sound core hcertCore
-  have hclBase : SatClosed core stBase critBase := certifySatClosed_sound core hcoreP hcertClosed
+  have hclBase : SatClosed core stBase critBase := certLocalCertCtx_satClosed core hcoreP hctx
   have hlabelListOfCheck : ∀ {st' : State} {crit' : Array Bool} {ctx' : LocalCertCtx} {g : LocalGraph} {u : Nat}
       {ap : Bool},
       certLocalCertCtx core core.index st' crit' ctx' = true →
@@ -1118,7 +1123,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
       ∀ j, j ∈ g.labels.getD u {} → j ∈ (g.labelList.getD u #[]).toList := by
     intro st' crit' ctx' g u ap hctx' hg' hu j hj
     have hcl' := checkLocalModel_satClosed core hcoreP hctx' hg'
-    have hstCl' := certifySatClosed_sound core hcoreP (certLocalCertCtx_satClosed hctx')
+    have hstCl' := certLocalCertCtx_satClosed core hcoreP hctx'
     have hglabS : g.labels.size = g.rep.size := by
       have h1 := hcl'.labelsSize; have h2 := hstCl'.labelsSize
       simp only [graftState, Array.size_append] at h1; omega
@@ -1207,7 +1212,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
             obtain ⟨_, ⟨⟨⟨⟨hvBaseLt, hcrBaseF⟩, hclBaseF⟩, hrepBaseEq⟩, hrootBase⟩⟩ := hcrF
             have hact : ActiveNode stBase critBase v0 := ⟨hvBaseLt, hcrBaseF, hclBaseF⟩
             obtain ⟨hmU, hholdsU, hcompU⟩ := unravel_root_sat_and_complete core hclBase hcoreP hact
-              (certifySatClosed_rootSomeOk core hcoreP hcertClosed _ hact hrootBase)
+              (certLocalCertCtx_rootSomeOk core hcoreP hctx _ hact hrootBase)
             rw [hrepBaseEq, core.concept_eq_of_getElem? (Table.lookup_spec hlk)] at hholdsU hcompU
             have hsatA : ∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x :=
               ⟨_, hmU, _, hholdsU⟩
@@ -1435,8 +1440,6 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
   let res := (runWithABox core namedClasses (aboxSeeds p)).2.1
   let sig := coupledBuildSigSet namedClasses
   let vf := coupledSolveAndVerify core core.index res stBase critBase sharedModels stSat critSat ctxSat sig solveFn
-  have hcertClosed : certifySatClosed core stBase critBase = true :=
-    certLocalCertCtx_satClosed hctx
   unfold coupledFinalize at hfin
   dsimp only at hfin
   cases hallSome : ((namedClasses.map fun a => (a, vf a)).all fun ac => ac.2.isSome) with
@@ -1497,9 +1500,9 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
           simp only [Bool.and_eq_true, Bool.not_eq_true'] at hvAct
           obtain ⟨⟨hvCl, hvCr⟩, hvRoot⟩ := hvAct
           have hcoreP := certifyCoreProblem_sound core hcertCore
-          have hclB := certifySatClosed_sound core hcoreP hcertClosed
+          have hclB := certLocalCertCtx_satClosed core hcoreP hctx
           obtain ⟨hm, _, _⟩ := unravel_root_sat_and_complete core hclB hcoreP ⟨hvLt, hvCr, hvCl⟩
-            (certifySatClosed_rootSomeOk core hcoreP hcertClosed _ ⟨hvLt, hvCr, hvCl⟩ hvRoot)
+            (certLocalCertCtx_rootSomeOk core hcoreP hctx _ ⟨hvLt, hvCr, hvCl⟩ hvRoot)
           exact ⟨_, hm⟩
         · obtain ⟨ac, hacMem, hacSat⟩ := List.any_eq_true.mp hcritAny
           obtain ⟨a, haMem, rfl⟩ := List.mem_map.mp hacMem
@@ -1650,13 +1653,18 @@ private theorem coupledSolveWithBase_spec {o : Ontology} {p : Problem}
           rw [hchk] at hogEq; simp only [↓reduceIte, Option.some.injEq] at hogEq
           subst hogEq; exact hchk
   generalize hsmDef : (sharedRaw0.filterMap id).toArray = sharedModels at hsolve hsharedOk
-  cases hstack : (match sharedModels[0]? with
-    | some gBase =>
-      if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
-        let (st1, crit1) := graftStateWithNodeOf stBase critBase gBase
-        some (st1, crit1, buildLocalCertCtx core core.index st1 crit1)
-      else none
-    | none => none) with
+  cases hstack : (if (namedClasses.countP fun a =>
+      match coupledClassStatusAtBase core core.index
+          (runWithABox core namedClasses (aboxSeeds p)).2.1 stBase critBase a with
+      | some (_, _, clashed, crit) => !clashed && crit
+      | none => true) < 512 then none
+    else match sharedModels[0]? with
+      | some gBase =>
+        if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
+          let (st1, crit1) := graftStateWithNodeOf stBase critBase gBase
+          some (st1, crit1, buildLocalCertCtx core core.index st1 crit1 (some ctxBase))
+        else none
+      | none => none) with
   | some tup =>
     rcases tup with ⟨stSat, critSat, ctxSat⟩
     simp only [hstack] at hsolve
@@ -1697,11 +1705,11 @@ private theorem coupledResolveCritABox_spec {o : Ontology} {p : Problem}
         a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
   let res := (runWithABox core namedClasses (aboxSeeds p)).2.1
   unfold coupledResolveCritABox at hres
-  have hgraft : ∀ g tup, res.state.labelList.size = res.state.rep.size →
-      coupledCertifyABoxGraft core core.index res g = some tup →
+  have hgraft : ∀ g baseCtx? tup, res.state.labelList.size = res.state.rep.size →
+      coupledCertifyABoxGraft core core.index res g baseCtx? = some tup →
       certLocalCertCtx core core.index tup.1 tup.2.1 tup.2.2 = true ∧
       ∀ v < res.state.rep.size, tup.1.labelList.getD v #[] = res.state.labelList.getD v #[] := by
-    intro g tup hllS hEq
+    intro g baseCtx? tup hllS hEq
     unfold coupledCertifyABoxGraft at hEq
     dsimp only at hEq
     cases hchk : certLocalCertCtx core core.index
@@ -1709,7 +1717,7 @@ private theorem coupledResolveCritABox_spec {o : Ontology} {p : Problem}
         (graftStateWithNodeOf res.state res.critical g).2
         (buildLocalCertCtx core core.index
           (graftStateWithNodeOf res.state res.critical g).1
-          (graftStateWithNodeOf res.state res.critical g).2) with
+          (graftStateWithNodeOf res.state res.critical g).2 baseCtx?) with
     | false => rw [hchk] at hEq; simp at hEq
     | true =>
       rw [hchk] at hEq; simp only [↓reduceIte, Option.some.injEq] at hEq
@@ -1735,10 +1743,10 @@ private theorem coupledResolveCritABox_spec {o : Ontology} {p : Problem}
         dsimp only [id] at hid
         obtain ⟨seed, _, rfl⟩ := List.mem_map.mp hmem
         obtain ⟨g, _, hg⟩ := Option.bind_eq_some_iff.mp hid
-        exact hgraft g _ hllS hg
+        exact hgraft g _ _ hllS hg
       next =>
         obtain ⟨g, _, hg⟩ := Option.bind_eq_some_iff.mp hEq
-        exact hgraft g _ hllS hg
+        exact hgraft g _ _ hllS hg
   cases hab : coupledCritABoxBase core core.index res numWorkers params with
   | some tup =>
     rcases tup with ⟨st1, crit1, ctx1⟩

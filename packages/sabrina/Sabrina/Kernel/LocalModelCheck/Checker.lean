@@ -182,6 +182,18 @@ def allLocalCanonRevGraphSteps (ix : CoreTBox.Index) (ctx : LocalCertCtx) (g : L
     (locInn.getD w #[]).all (fun p => f p.1 (.localNode p.2))) &&
   (g.out.getD u' #[]).all (fun e => f (ix.inverse.getD e.role e.role) (targetCanon ctx locTbl e.target))
 
+private def enqueueVisPair (vm : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))
+    (qm : Std.HashMap (Nat × Nat) (Array (Nat × Nat)))
+    (tp : Array (Nat × Nat)) (pg : Nat × Nat) (u' q' : Nat) :
+    Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) ×
+      Std.HashMap (Nat × Nat) (Array (Nat × Nat)) × Array (Nat × Nat) :=
+  if (vm.getD pg {}).contains (u', q') then (vm, qm, tp)
+  else
+    let tp' := if vm.contains pg then tp else tp.push pg
+    (vm.alter pg (fun o => some ((o.getD {}).insert (u', q'))),
+     qm.alter pg (fun o => some ((o.getD #[]).push (u', q'))),
+     tp')
+
 /-- Untrusted O(|g|) builder for `localAllVis` (chain-universal forward closure on `g`
     over exact nominal-collapsed steps). -/
 def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
@@ -192,15 +204,6 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
   let mut queues : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) := {}
   let mut visMap : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
   let mut touchedPairs : Array (Nat × Nat) := #[]
-  let enqueuePair := fun (vm : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))
-      (qm : Std.HashMap (Nat × Nat) (Array (Nat × Nat)))
-      (tp : Array (Nat × Nat)) (pg : Nat × Nat) (u' q' : Nat) =>
-    if (vm.getD pg {}).contains (u', q') then (vm, qm, tp)
-    else
-      let tp' := if vm.contains pg then tp else tp.push pg
-      (vm.alter pg (fun o => some ((o.getD {}).insert (u', q'))),
-       qm.alter pg (fun o => some ((o.getD #[]).push (u', q'))),
-       tp')
   let isCanonLoc (u : Nat) : Bool := locTbl.canonArr.getD u (.localNode u) == .localNode u
   for u in [0:m] do
     -- Seed 1: 1-step local canonical successors from local nodes carrying chain-affected `.all ρ' g'`.
@@ -214,15 +217,15 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
               for e in g.out.getD cu #[] do
                 if let .localNode u' := targetCanon ctx locTbl e.target then
                   if let some q' := step0[e.role]? then
-                    (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u' q'
+                    (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') u' q'
               for w in locTbl.members.getD cu #[] do
                 for (ρ_in, u') in locInn.getD w #[] do
                   if isCanonLoc u' then
                     if let some q' := step0[ix.inverse.getD ρ_in ρ_in]? then
-                      (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u' q'
+                      (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') u' q'
               for a in g.loops.getD cu {} do
                 if let some q' := step0[a]? then
-                  (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') cu q'
+                  (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') cu q'
     -- Seed 2: transitions crossing a graft/nominal-collapsed edge into a canonical `.satNode cv`.
     if isCanonLoc u then
       for e in g.out.getD u #[] do
@@ -231,10 +234,10 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
           for (ρ', g') in ctx.stChainAlls.getD cv #[] do
             let q0 := auto.init.getD ρ' 0
             if let some q' := (auto.step.getD q0 {})[a]? then
-              (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
+              (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') u q'
           for (ρ', g', q) in ctx.visByNode.getD cv #[] do
             if let some q' := (auto.step.getD q {})[a]? then
-              (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
+              (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') u q'
   if touchedPairs.isEmpty then return {}
   let mut out : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
   for pg in touchedPairs do
@@ -474,12 +477,66 @@ theorem checkLocInnMem_sound {locInn : Array (Array (Nat × Nat))} {u' : Nat} {x
 def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Bool :=
   !allowPred || u == 0 || g.out.all fun es => es.all fun e => resolveTarget st.rep.size e.target != st.rep.size + u
 
+@[inline] abbrev localTargetLabels (st : State) (g : LocalGraph) (tgt : LocalTarget) :
+    Std.HashSet Nat :=
+  match tgt with
+  | .localNode u' => g.labels.getD u' {}
+  | .satNode v => st.labels.getD v {}
+
+@[inline] abbrev localTargetLabelList (st : State) (g : LocalGraph) (tgt : LocalTarget) :
+    Array Nat :=
+  match tgt with
+  | .localNode u' => g.labelList.getD u' #[]
+  | .satNode v => st.labelList.getD v #[]
+
+@[inline] abbrev localTargetHasNom (c : CoreTBox p) (ctx : LocalCertCtx) (g : LocalGraph)
+    (tgt : LocalTarget) : Bool :=
+  match tgt with
+  | .localNode u' => hasPosNomList c (g.labelList.getD u' #[])
+  | .satNode v => ctx.stHasNom.getD v false
+
+@[inline] abbrev localDecidedAt (ctx : LocalCertCtx) (lab : Std.HashSet Nat) (d : Nat) : Bool :=
+  lab.contains d || match ctx.dualOf.getD d none with
+    | some nd => lab.contains nd
+    | none => false
+
+/-- Out-of-line `.min` label witness check so Lean never hoists the `localCanon` closure
+    allocation to the top of `checkLocalModel`'s per-label loop for non-`.min` labels. -/
+@[noinline] def checkLocalMinWitness (c : CoreTBox p) (ix : CoreTBox.Index) (st : State)
+    (crit : Array Bool) (ctx : LocalCertCtx) (g : LocalGraph) (u : Nat)
+    (uHasNom allowPred : Bool) (lab loops : Std.HashSet Nat)
+    (edges : Array LocalEdge) (inc : Array (Nat × Nat)) (cnt ρ f : Nat) : Bool :=
+  if cnt == 0 then true
+  else
+    (cnt == 1 && loops.contains ρ && lab.contains f) ||
+    (cnt == 1 && edges.any fun e =>
+      (ix.superRoles.getD e.role #[]).contains ρ && (localTargetLabels st g e.target).contains f) ||
+    edges.any (fun e => e.role == ρ && e.filler == f && decide (e.count ≥ cnt)) ||
+    decide ((collectMinWitnesses [] (fun e =>
+      !localTargetHasNom c ctx g e.target &&
+      (ix.superRoles.getD e.role #[]).contains ρ &&
+      (localTargetLabels st g e.target).contains f) edges.toList).foldl (fun acc e => acc + e.count) 0 +
+      (collectMinNomWitnesses [] (fun e => match e.target with
+        | .localNode u' => resolveTarget st.rep.size (localCanon c st crit g u')
+        | .satNode v' => canonNom c st crit v') (fun e =>
+      localTargetHasNom c ctx g e.target &&
+      (ix.superRoles.getD e.role #[]).contains ρ &&
+      (localTargetLabels st g e.target).contains f) edges.toList).length ≥ cnt) ||
+    -- Predecessor witnessing (`PredMin`): the parent plus `cnt - 1` copies of one edge
+    (allowPred && u != 0 && !uHasNom && !inc.isEmpty &&
+      inc.all (fun p =>
+        (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains ρ && (g.labels.getD p.2 {}).contains f) &&
+      (decide (cnt ≤ 1) || edges.any fun e =>
+        !localTargetHasNom c ctx g e.target && (ix.superRoles.getD e.role #[]).contains ρ &&
+        (localTargetLabels st g e.target).contains f && decide (cnt ≤ e.count + 1)))
+
 /-- Executable O(|g|) verifier certifying that `g` grafted onto `(st, crit)` yields a
     `SatClosed` completion graph and therefore a model of `p` realizing `g.labels[0]`. -/
 def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (ctx : LocalCertCtx) (g : LocalGraph) (allowPred : Bool := true) : Bool :=
   let t := c.table
   let m := g.rep.size
+  let botId? := t.lookup .bottom
   if m == 0 then false
   else
     -- Saturation nodes that may rely on predecessor witnessing keep it in the grafted graph:
@@ -506,12 +563,6 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
         (locInn.getD u' #[]).all fun rp =>
           decide (rp.2 < m) &&
           (g.out.getD rp.2 #[]).any fun e => e.role == rp.1 && e.target == .localNode u')
-    let targetLabels (tgt : LocalTarget) : Std.HashSet Nat := match tgt with
-      | .localNode u' => g.labels.getD u' {}
-      | .satNode v => st.labels.getD v {}
-    let targetLabelList (tgt : LocalTarget) : Array Nat := match tgt with
-      | .localNode u' => g.labelList.getD u' #[]
-      | .satNode v => st.labelList.getD v #[]
     let nomOvOk :=
       (g.nomDeact.all fun v =>
         isActiveB st crit v &&
@@ -532,17 +583,10 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           (!(g.labels.getD u {}).contains ja || (
             !((g.loops.getD u {}).contains ρ && (g.labels.getD u {}).contains jb) &&
             (g.out.getD u #[]).all fun e =>
-              !((ix.superRoles.getD e.role #[]).contains ρ && (targetLabels e.target).contains jb))) &&
+              !((ix.superRoles.getD e.role #[]).contains ρ && (localTargetLabels st g e.target).contains jb))) &&
           (!(g.labels.getD u {}).contains jb ||
             (g.out.getD u #[]).all fun e =>
-              !((ix.superRoles.getD e.role #[]).contains (ix.inverse.getD ρ ρ) && (targetLabels e.target).contains ja))))
-    let targetHasNom (tgt : LocalTarget) : Bool := match tgt with
-      | .localNode u' => hasPosNomList c (g.labelList.getD u' #[])
-      | .satNode v => ctx.stHasNom.getD v false
-    let decidedAt (lab : Std.HashSet Nat) (d : Nat) : Bool :=
-      lab.contains d || match ctx.dualOf.getD d none with
-        | some nd => lab.contains nd
-        | none => false
+              !((ix.superRoles.getD e.role #[]).contains (ix.inverse.getD ρ ρ) && (localTargetLabels st g e.target).contains ja))))
     -- Local nominal-collapse table (when `ctx.auto?.isSome`).
     let locTbl : LocalCanonTable := match ctx.auto? with
       | some _ => buildLocalCanonTable c st crit g
@@ -665,8 +709,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
       let edgesOk :=
         edges.all (fun e =>
           decide (e.role < t.roles.size) && decide (e.count ≥ 1) &&
-          (targetLabels e.target).contains e.filler &&
-          (!targetHasNom e.target || decide (e.count ≤ 1)) &&
+          (localTargetLabels st g e.target).contains e.filler &&
+          (!localTargetHasNom c ctx g e.target || decide (e.count ≤ 1)) &&
           -- Non-simple char: forbid edges if any char role is non-simple
           (!ctx.hasNonSimpleChar) &&
           -- Graft-specific checks on `.satNode v`
@@ -718,7 +762,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           let disjOk := ctx.disjIds.all fun ab =>
             !(sup.contains ab.1 && sup.contains ab.2) &&
             !(sup.contains (ix.inverse.getD ab.1 ab.1) && sup.contains (ix.inverse.getD ab.2 ab.2))
-          let nomCharOk := !(targetHasNom e.target || (uHasNom && match e.target with | .satNode _ => true | .localNode _ => false)) || (
+          let nomCharOk := !(localTargetHasNom c ctx g e.target || (uHasNom && match e.target with | .satNode _ => true | .localNode _ => false)) || (
             ctx.asymIds.all (fun ρ => !sup.contains ρ && !sup.contains (ix.inverse.getD ρ ρ)) &&
             ctx.disjIds.all (fun ab =>
               !sup.contains ab.1 && !sup.contains ab.2 &&
@@ -736,7 +780,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
               !(s1.contains (ix.inverse.getD ab.1 ab.1) && s2.contains (ix.inverse.getD ab.2 ab.2)))))
       -- 4. Label-expansion closure + nominals + max bounds + chain universals
       let labelsOk := ll.all fun j =>
-        let notBot := match c.concept j with | .bottom => false | _ => true
+        let notBot := match botId? with | some bj => j != bj | none => true
         let noComp := match ctx.dualOf.getD j none with
           | some k => !lab.contains k | none => true
         let nodeOk := match t.nodes.getD j .top with
@@ -745,38 +789,16 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             labeledAlternative t lab t.nodes.size l || labeledAlternative t lab t.nodes.size r
           | .some ρ f =>
             (loops.contains ρ && lab.contains f) ||
-            (edges.any fun e => (ix.superRoles.getD e.role #[]).contains ρ && (targetLabels e.target).contains f) ||
+            (edges.any fun e => (ix.superRoles.getD e.role #[]).contains ρ && (localTargetLabels st g e.target).contains f) ||
             -- Predecessor witnessing (`PredSome`): every local parent carries `f` via `ρ'⁻ ⊑ ρ`
             (allowPred && u != 0 && !uHasNom && !inc.isEmpty && inc.all fun p =>
               (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains ρ && (g.labels.getD p.2 {}).contains f)
           | .min cnt ρ f =>
-            if cnt == 0 then true
-            else
-              (cnt == 1 && loops.contains ρ && lab.contains f) ||
-              (cnt == 1 && edges.any fun e =>
-                (ix.superRoles.getD e.role #[]).contains ρ && (targetLabels e.target).contains f) ||
-              edges.any (fun e => e.role == ρ && e.filler == f && decide (e.count ≥ cnt)) ||
-              decide ((collectMinWitnesses [] (fun e =>
-                !targetHasNom e.target &&
-                (ix.superRoles.getD e.role #[]).contains ρ &&
-                (targetLabels e.target).contains f) edges.toList).foldl (fun acc e => acc + e.count) 0 +
-                (collectMinNomWitnesses [] (fun e => match e.target with
-                  | .localNode u' => resolveTarget st.rep.size (localCanon c st crit g u')
-                  | .satNode v' => canonNom c st crit v') (fun e =>
-                targetHasNom e.target &&
-                (ix.superRoles.getD e.role #[]).contains ρ &&
-                (targetLabels e.target).contains f) edges.toList).length ≥ cnt) ||
-              -- Predecessor witnessing (`PredMin`): the parent plus `cnt - 1` copies of one edge
-              (allowPred && u != 0 && !uHasNom && !inc.isEmpty &&
-                inc.all (fun p =>
-                  (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains ρ && (g.labels.getD p.2 {}).contains f) &&
-                (decide (cnt ≤ 1) || edges.any fun e =>
-                  !targetHasNom e.target && (ix.superRoles.getD e.role #[]).contains ρ &&
-                  (targetLabels e.target).contains f && decide (cnt ≤ e.count + 1)))
+            checkLocalMinWitness c ix st crit ctx g u uHasNom allowPred lab loops edges inc cnt ρ f
           | .all ρ' g' =>
             (!loops.contains ρ' || lab.contains g') &&
             edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains ρ' ||
-              labeledAlternative t (targetLabels e.target) t.nodes.size g') &&
+              labeledAlternative t (localTargetLabels st g e.target) t.nodes.size g') &&
             inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains ρ' || (g.labels.getD p.2 {}).contains g') &&
             (!ctx.affSet.contains ρ' ||
               (edges.isEmpty && inc.isEmpty && loops.isEmpty) ||
@@ -801,8 +823,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             decide (s < t.roles.size) &&
             !ctx.affSet.contains s &&
             decide (localMergeCandidates ix st g u s d ≤ cnt) &&
-            (!loops.contains s || decidedAt lab d) &&
-            edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains s || decidedAt (targetLabels e.target) d) &&
+            (!loops.contains s || localDecidedAt ctx lab d) &&
+            edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains s || localDecidedAt ctx (localTargetLabels st g e.target) d) &&
             (localMergeCandidates ix st g u s d != cnt || (locTight.getD u #[]).contains (s, d)) &&
             (!uHasNom || inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s))
           | .atom (.self r true) =>
@@ -860,8 +882,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           (ix.superRoles.getD ρ #[]).all fun r =>
             checkExistFast ctx r ll lab lab) &&
         edges.all (fun e =>
-          let lw := targetLabels e.target
-          let lwLL := targetLabelList e.target
+          let lw := localTargetLabels st g e.target
+          let lwLL := localTargetLabelList st g e.target
           (ix.superRoles.getD e.role #[]).all fun r =>
             checkExistFast ctx r lwLL lw lab) &&
         inc.all (fun p =>

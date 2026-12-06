@@ -121,52 +121,81 @@ structure LocalCertCtx where
   diffIndIds : Array (Nat × Nat)
   negObjIds : Array (Nat × Nat × Nat)
 
-/-- Build the untrusted `LocalCertCtx` once per ontology after global saturation. -/
-def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool) :
-    LocalCertCtx := Id.run do
+/-- Build the untrusted `LocalCertCtx` once per ontology after global saturation.
+    When `baseCtx? = some bctx` (same `CoreTBox`), reuse all problem-only tables (`posSet`,
+    `affSet`, `auto?`, `dualOf`, TBox maps, role-characteristic IDs) without rebuilding them. -/
+def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (baseCtx? : Option LocalCertCtx := none) : LocalCertCtx := Id.run do
   let t := c.table
   let n := st.rep.size
-  let posSet := posSubtermSet c
-  let affSet := chainRoles c ix
-  let auto? : Option RoleAuto :=
-    if p.chains.isEmpty then none
-    else match RoleAuto.build c ix with
-      | some a => if certifyRoleAuto c a then some a else none
-      | none => none
-  let topOpt := t.lookup .top
-  let hasNonSimpleChar : Bool :=
-    p.chars.irreflexive.any (fun r => (t.lookupRole (r, false)).any affSet.contains) ||
-    p.chars.asymmetric.any (fun r => (t.lookupRole (r, false)).any affSet.contains) ||
-    p.chars.disjoint.any (fun rs => (t.lookupRole rs.1).any affSet.contains ||
-      (t.lookupRole rs.2).any affSet.contains) ||
-    selfCharAffected c affSet.contains
-  let toldMap := c.tbox.foldl (init := ({} : Std.HashMap Nat (Array Nat))) fun m e => mapPush m e.1 e.2
-  let mut conjByL : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  let mut disjByArg : Std.HashMap Nat (Array Nat) := {}
-  let mut existByRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  let mut existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
-  let mut chainExistTriples : Array (Nat × Nat × Nat) := #[]
-  let mut dataAnte : Array Nat := #[]
-  for k in posSet do
-    if k < t.nodes.size then
-      match t.nodes.getD k .top with
-      | .conj l r => conjByL := mapPush conjByL l (r, k)
-      | .disj l r => disjByArg := mapPush (mapPush disjByArg l k) r k
-      | .some r f | .min 1 r f =>
-        existByRole := mapPush existByRole r (f, k)
-        existByRoleFiller := mapPush existByRoleFiller (r, f) k
-        if affSet.contains r then chainExistTriples := chainExistTriples.push (k, r, f)
-      | _ => pure ()
-    if k < t.concepts.size && isPosDataConcept (c.concept k) then
-      dataAnte := dataAnte.push k
-  let mut dualOf : Array (Option Nat) := Array.mkEmpty t.concepts.size
-  for k in [0:t.concepts.size] do
-    dualOf := dualOf.push (t.lookup (c.concept k).dual)
-  let mut selfByRole : Std.HashMap Nat (Array Nat) := {}
-  for k in [0:t.nodes.size] do
-    if let .atom (.self r true) := t.nodes.getD k .top then
-      if let some ρ := t.lookupRole r then selfByRole := mapPush selfByRole ρ k
-  let unsupTBox := c.tbox.filter fun e => isUnsupportedAntecedent t (t.nodes.size + 1) e.1
+  let (posSet, affSet, auto?, topOpt, hasNonSimpleChar, toldMap, conjByL, disjByArg,
+      existByRole, existByRoleFiller, chainExistTriples, dataAnte, dualOf, selfByRole,
+      unsupTBox, asymIds, disjIds, irrefIds, refIds, selfRoleIds, diffIndIds, negObjIds) :=
+    match baseCtx? with
+    | some b =>
+      (b.posSet, b.affSet, b.auto?, b.topOpt, b.hasNonSimpleChar, b.toldMap, b.conjByL,
+       b.disjByArg, b.existByRole, b.existByRoleFiller, b.chainExistTriples, b.dataAnte,
+       b.dualOf, b.selfByRole, b.unsupTBox, b.asymIds, b.disjIds, b.irrefIds, b.refIds,
+       b.selfRoleIds, b.diffIndIds, b.negObjIds)
+    | none => Id.run do
+      let posSet := posSubtermSet c
+      let affSet := chainRoles c ix
+      let auto? : Option RoleAuto :=
+        if p.chains.isEmpty then none
+        else match RoleAuto.build c ix with
+          | some a => if certifyRoleAuto c a then some a else none
+          | none => none
+      let topOpt := t.lookup .top
+      let hasNonSimpleChar : Bool :=
+        p.chars.irreflexive.any (fun r => (t.lookupRole (r, false)).any affSet.contains) ||
+        p.chars.asymmetric.any (fun r => (t.lookupRole (r, false)).any affSet.contains) ||
+        p.chars.disjoint.any (fun rs => (t.lookupRole rs.1).any affSet.contains ||
+          (t.lookupRole rs.2).any affSet.contains) ||
+        selfCharAffected c affSet.contains
+      let toldMap := c.tbox.foldl (init := ({} : Std.HashMap Nat (Array Nat))) fun m (e : Nat × Nat) => mapPush m e.1 e.2
+      let mut conjByL : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      let mut disjByArg : Std.HashMap Nat (Array Nat) := {}
+      let mut existByRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      let mut existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
+      let mut chainExistTriples : Array (Nat × Nat × Nat) := #[]
+      let mut dataAnte : Array Nat := #[]
+      for k in posSet do
+        if k < t.nodes.size then
+          match t.nodes.getD k .top with
+          | .conj l r => conjByL := mapPush conjByL l (r, k)
+          | .disj l r => disjByArg := mapPush (mapPush disjByArg l k) r k
+          | .some r f | .min 1 r f =>
+            existByRole := mapPush existByRole r (f, k)
+            existByRoleFiller := mapPush existByRoleFiller (r, f) k
+            if affSet.contains r then chainExistTriples := chainExistTriples.push (k, r, f)
+          | _ => pure ()
+        if k < t.concepts.size && isPosDataConcept (c.concept k) then
+          dataAnte := dataAnte.push k
+      let mut dualOf : Array (Option Nat) := Array.mkEmpty t.concepts.size
+      for k in [0:t.concepts.size] do
+        dualOf := dualOf.push (t.lookup (c.concept k).dual)
+      let mut selfByRole : Std.HashMap Nat (Array Nat) := {}
+      for k in [0:t.nodes.size] do
+        if let .atom (.self r true) := t.nodes.getD k .top then
+          if let some ρ := t.lookupRole r then selfByRole := mapPush selfByRole ρ k
+      let unsupTBox := c.tbox.filter fun (e : Nat × Nat) => isUnsupportedAntecedent t (t.nodes.size + 1) e.1
+      let asymIds := (p.chars.asymmetric.filterMap fun r => t.lookupRole (r, false)).toArray
+      let disjIds := (p.chars.disjoint.filterMap fun (r, s) => do
+        return (← t.lookupRole r, ← t.lookupRole s)).toArray
+      let irrefIds := (p.chars.irreflexive.filterMap fun r => t.lookupRole (r, false)).toArray
+      let refIds := (p.chars.reflexive.filterMap fun r => t.lookupRole (r, false)).toArray
+      let mut selfRoleIds : Array Nat := #[]
+      for k in [0:t.concepts.size] do
+        if let .self r _ := c.concept k then
+          if let some ρ := t.lookupRole r then
+            if !selfRoleIds.contains ρ then selfRoleIds := selfRoleIds.push ρ
+      let diffIndIds := (p.diffInds.filterMap fun (a, b) => do
+        return (← t.lookup (.nom a true), ← t.lookup (.nom b true))).toArray
+      let negObjIds := (p.negObjAssertions.filterMap fun (r, a, b) => do
+        return (← t.lookupRole (r, false), ← t.lookup (.nom a true), ← t.lookup (.nom b true))).toArray
+      return (posSet, affSet, auto?, topOpt, hasNonSimpleChar, toldMap, conjByL, disjByArg,
+        existByRole, existByRoleFiller, chainExistTriples, dataAnte, dualOf, selfByRole,
+        unsupTBox, asymIds, disjIds, irrefIds, refIds, selfRoleIds, diffIndIds, negObjIds)
   let mut tightList : Array (Array (Nat × Nat)) := Array.replicate n #[]
   let mut stHasNom : Array Bool := Array.replicate n false
   let mut stIsolated : Array Bool := Array.replicate n false
@@ -509,20 +538,6 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
             if !(witnessedAt.getD (u', q) {}).contains f then
               witnessedAt := witnessedAt.alter (u', q) fun o => some ((o.getD {}).insert f)
               witQ := witQ.push (u', q, f)
-  let asymIds := (p.chars.asymmetric.filterMap fun r => t.lookupRole (r, false)).toArray
-  let disjIds := (p.chars.disjoint.filterMap fun (r, s) => do
-    return (← t.lookupRole r, ← t.lookupRole s)).toArray
-  let irrefIds := (p.chars.irreflexive.filterMap fun r => t.lookupRole (r, false)).toArray
-  let refIds := (p.chars.reflexive.filterMap fun r => t.lookupRole (r, false)).toArray
-  let mut selfRoleIds : Array Nat := #[]
-  for k in [0:t.concepts.size] do
-    if let .self r _ := c.concept k then
-      if let some ρ := t.lookupRole r then
-        if !selfRoleIds.contains ρ then selfRoleIds := selfRoleIds.push ρ
-  let diffIndIds := (p.diffInds.filterMap fun (a, b) => do
-    return (← t.lookup (.nom a true), ← t.lookup (.nom b true))).toArray
-  let negObjIds := (p.negObjAssertions.filterMap fun (r, a, b) => do
-    return (← t.lookupRole (r, false), ← t.lookup (.nom a true), ← t.lookup (.nom b true))).toArray
   return {
     posSet, affSet, auto?, topOpt, hasNonSimpleChar, hasActiveChainAll,
     toldMap, conjByL, disjByArg, existByRole, existByRoleFiller, dualOf, chainExistTriples, selfByRole,
@@ -535,7 +550,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
   }
 
 /-- Helper: check predicate over all `CanonGraphStep`s in `st` from canonical node `u`. -/
-def allStCanonGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+@[inline] def allStCanonGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (ctx : LocalCertCtx) (u : Nat) (f : Nat → Nat → Bool) : Bool :=
   allHashSet (st.loops.getD u {}) (fun a => f a u) &&
   (st.out.getD u #[]).all (fun e => !isActiveB st crit e.target || f e.role (ctx.stCanonArr.getD e.target e.target)) &&
@@ -561,7 +576,7 @@ theorem allStCanonGraphSteps_sound (c : CoreTBox p) {st : State} {crit : Array B
     exact array_all_sound (array_all_sound hinn w hwMem) (ρ_in, u') hin
 
 /-- Helper: check predicate over all `CanonRevGraphStep`s in `st` from canonical node `u'`. -/
-private def allStCanonRevGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+@[inline] private def allStCanonRevGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (ctx : LocalCertCtx) (u' : Nat) (f : Nat → Nat → Bool) : Bool :=
   allHashSet (st.loops.getD u' {}) (fun a => f a u') &&
   (ctx.stNomMembers.getD u' #[]).all (fun w =>
@@ -588,180 +603,225 @@ theorem allStCanonRevGraphSteps_sound (c : CoreTBox p) {st : State} {crit : Arra
     exact h1
 
 /-- One-time executable certificate verifying that `ctx` accurately reflects `(c, st, crit)`
-    and that `certifySatClosed c st crit = true`. -/
+    and that `(st, crit)` is `SatClosed` (reusing `ctx`'s precomputed `posSet`, `affSet`, `auto?`,
+    nominal-collapse table, and chain-all visibility map without rebuilding them). -/
 def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (ctx : LocalCertCtx) : Bool :=
   let t := c.table
   let n := st.rep.size
-  let satOk := certifySatClosed c st crit
-  let posOk := checkPosSetClosed c ctx.posSet
-  let affOk := checkAffSetClosed c ix ctx.affSet
-  let autoOk := match ctx.auto? with
-    | none => true
-    | some auto => certifyRoleAuto c auto
-  let topOk :=
-    ctx.topOpt == t.lookup .top &&
-    parAllRange4 t.concepts.size fun k => ctx.dualOf.getD k none == t.lookup (c.concept k).dual
-  let nonSimpleOk := ctx.hasNonSimpleChar ||
-    (p.chars.irreflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
-     p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
-     p.chars.disjoint.all (fun rs =>
-       (match t.lookupRole rs.1 with | some ρ => !ctx.affSet.contains ρ | none => false) &&
-       (match t.lookupRole rs.2 with | some ρ => !ctx.affSet.contains ρ | none => false)) &&
-     !selfCharAffected c ctx.affSet.contains)
-  let toldOk := c.tbox.all fun e => (ctx.toldMap.getD e.1 #[]).contains e.2
-  let posMapsOk := allHashSet ctx.posSet fun k =>
-    (if k < t.nodes.size then
-      match t.nodes.getD k .top with
-      | .conj l r => (ctx.conjByL.getD l #[]).contains (r, k)
-      | .disj l r => (ctx.disjByArg.getD l #[]).contains k && (ctx.disjByArg.getD r #[]).contains k
-      | .some r f | .min 1 r f =>
-        (ctx.existByRole.getD r #[]).contains (f, k) &&
-        (ctx.existByRoleFiller.getD (r, f) #[]).contains k &&
-        (!ctx.affSet.contains r || ctx.chainExistTriples.contains (k, r, f))
-      | _ => true
-    else true) &&
-    (!(decide (k < t.concepts.size) && isPosDataConcept (c.concept k)) || ctx.dataAnte.contains k)
-  let selfMapOk := allRange t.nodes.size fun k =>
-    match t.nodes.getD k .top with
-    | .atom (.self r true) =>
-      match t.lookupRole r with | some ρ => (ctx.selfByRole.getD ρ #[]).contains k | none => true
-    | _ => true
-  let unsupOk := c.tbox.all fun e =>
-    !isUnsupportedAntecedent t (t.nodes.size + 1) e.1 || ctx.unsupTBox.contains e
-  let charsOk :=
-    p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with | some ρ => ctx.asymIds.contains ρ | none => true) &&
-    p.chars.disjoint.all (fun rs => match t.lookupRole rs.1, t.lookupRole rs.2 with
-      | some a, some b => ctx.disjIds.contains (a, b) | _, _ => true) &&
-    p.chars.irreflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => ctx.irrefIds.contains ρ | none => true) &&
-    p.chars.reflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => ctx.refIds.contains ρ | none => true) &&
-    allRange t.concepts.size (fun k => match c.concept k with
-      | .self r _ => match t.lookupRole r with | some ρ => ctx.selfRoleIds.contains ρ | none => true
-      | _ => true) &&
-    p.diffInds.all (fun ab => match t.lookup (.nom ab.1 true), t.lookup (.nom ab.2 true) with
-      | some ja, some jb => ctx.diffIndIds.contains (ja, jb) | _, _ => true) &&
-    p.negObjAssertions.all (fun rab =>
-      match t.lookupRole (rab.1, false), t.lookup (.nom rab.2.1 true), t.lookup (.nom rab.2.2 true) with
-      | some ρ, some ja, some jb => ctx.negObjIds.contains (ρ, ja, jb) | _, _, _ => true)
-  -- Nominal-collapse table verification (when `ctx.auto?.isSome`).
-  let stNomCanonOk := match ctx.auto? with
-    | none => true
-    | some _ =>
-      parAllRange4 n fun v =>
+  let large := decide (n ≥ 512)
+  let nomTbl : NomCanonTable := { canonArr := ctx.stCanonArr, members := ctx.stNomMembers }
+  parAnd2 large (fun _ => certifySatClosedWithVis c st crit ctx.posSet ctx.affSet ctx.auto? nomTbl ctx.visByPair) fun _ =>
+    let checkMeta : Unit → Bool := fun _ =>
+      let posOk := checkPosSetClosed c ctx.posSet
+      let affOk := checkAffSetClosed c ix ctx.affSet
+      let autoOk := match ctx.auto? with
+        | none => true
+        | some auto => certifyRoleAuto c auto
+      let topOk :=
+        ctx.topOpt == t.lookup .top &&
+        parAllRange4 t.concepts.size fun k => ctx.dualOf.getD k none == t.lookup (c.concept k).dual
+      let nonSimpleOk := ctx.hasNonSimpleChar ||
+        (p.chars.irreflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
+         p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
+         p.chars.disjoint.all (fun rs =>
+           (match t.lookupRole rs.1 with | some ρ => !ctx.affSet.contains ρ | none => false) &&
+           (match t.lookupRole rs.2 with | some ρ => !ctx.affSet.contains ρ | none => false)) &&
+         !selfCharAffected c ctx.affSet.contains)
+      let toldOk := c.tbox.all fun e => (ctx.toldMap.getD e.1 #[]).contains e.2
+      let chExistSet := arrayContainsSet ctx.chainExistTriples
+      let dataAnteSet := arrayContainsSet ctx.dataAnte
+      let posMapsOk := parAllHashSet ctx.posSet fun k =>
+        (if k < t.nodes.size then
+          match t.nodes.getD k .top with
+          | .conj l r => (ctx.conjByL.getD l #[]).contains (r, k)
+          | .disj l r => (ctx.disjByArg.getD l #[]).contains k && (ctx.disjByArg.getD r #[]).contains k
+          | .some r f | .min 1 r f =>
+            (ctx.existByRole.getD r #[]).contains (f, k) &&
+            (ctx.existByRoleFiller.getD (r, f) #[]).contains k &&
+            (!ctx.affSet.contains r || chExistSet.contains (k, r, f))
+          | _ => true
+        else true) &&
+        (!(decide (k < t.concepts.size) && isPosDataConcept (c.concept k)) || dataAnteSet.contains k)
+      let selfMapOk := allRange t.nodes.size fun k =>
+        match t.nodes.getD k .top with
+        | .atom (.self r true) =>
+          match t.lookupRole r with | some ρ => (ctx.selfByRole.getD ρ #[]).contains k | none => true
+        | _ => true
+      let unsupSet := arrayContainsSet ctx.unsupTBox
+      let unsupOk := c.tbox.all fun e =>
+        !isUnsupportedAntecedent t (t.nodes.size + 1) e.1 || unsupSet.contains e
+      let diffSet := arrayContainsSet ctx.diffIndIds
+      let charsOk :=
+        p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with | some ρ => ctx.asymIds.contains ρ | none => true) &&
+        p.chars.disjoint.all (fun rs => match t.lookupRole rs.1, t.lookupRole rs.2 with
+          | some a, some b => ctx.disjIds.contains (a, b) | _, _ => true) &&
+        p.chars.irreflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => ctx.irrefIds.contains ρ | none => true) &&
+        p.chars.reflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => ctx.refIds.contains ρ | none => true) &&
+        allRange t.concepts.size (fun k => match c.concept k with
+          | .self r _ => match t.lookupRole r with | some ρ => ctx.selfRoleIds.contains ρ | none => true
+          | _ => true) &&
+        p.diffInds.all (fun ab => match t.lookup (.nom ab.1 true), t.lookup (.nom ab.2 true) with
+          | some ja, some jb => diffSet.contains (ja, jb) | _, _ => true) &&
+        p.negObjAssertions.all (fun rab =>
+          match t.lookupRole (rab.1, false), t.lookup (.nom rab.2.1 true), t.lookup (.nom rab.2.2 true) with
+          | some ρ, some ja, some jb => ctx.negObjIds.contains (ρ, ja, jb) | _, _, _ => true)
+      posOk && affOk && autoOk && topOk && nonSimpleOk && toldOk && posMapsOk && selfMapOk && unsupOk && charsOk
+    let checkNodesAndChains : Unit → Bool := fun _ =>
+      -- Nominal-collapse table verification (when `ctx.auto?.isSome`).
+      let stNomCanonOk := match ctx.auto? with
+        | none => true
+        | some _ => checkNomCanonTable c st crit nomTbl
+      -- Per-node `st` invariants needed for graft checks (O(|active st|), run once).
+      let stNodesOk := parAllRange4 n fun v =>
         if !isActiveB st crit v then true
         else
-          let r := canonNom c st crit v
-          ctx.stCanonArr.getD v v == r &&
-          (ctx.stNomMembers.getD r #[]).contains v
-  -- Per-node `st` invariants needed for graft checks (O(|active st|), run once).
-  let stNodesOk := parAllRange4 n fun v =>
-    if !isActiveB st crit v then true
-    else
-      let ll := st.labelList.getD v #[]
-      let nomSync := ctx.stHasNom.getD v false == hasPosNomList c ll
-      let isoSync := !ctx.stIsolated.getD v false ||
-        ((st.out.getD v #[]).isEmpty && (st.inn.getD v #[]).isEmpty && (st.loops.getD v {}).isEmpty)
-      let innSync := (st.inn.getD v #[]).all fun p =>
-        decide (p.2 < n) &&
-        let lu := st.labels.getD p.2 {}
-        (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).all fun r =>
-          ctx.affSet.contains r ||
-          (ctx.existByRole.getD r #[]).all fun fk => !lu.contains fk.1 || (st.labels.getD v {}).contains fk.2
-      let ovSync :=
-        (ll.all fun j => match t.nodes.getD j .top with
-          | .atom (.nom _ true) =>
-            match st.nodeOf[j]? with
-            | some r => r == v || (ctx.stNomUsers.getD r #[]).contains v
-            | none => true
-          | _ => true) &&
-        (!ctx.stNoActiveInn.getD v false ||
-          (st.inn.getD v #[]).all fun p => p.2 == v || !isActiveB st crit p.2)
-      let labelsSync := ll.all fun j =>
-        match t.nodes.getD j .top with
-        | .max m s d =>
-          mergeCandidates c ix st v s d != m || (ctx.tightList.getD v #[]).contains (s, d)
-        | .all ρ' g =>
-          if !ctx.affSet.contains ρ' then true
-          else
-            ctx.hasActiveChainAll &&
-            match ctx.auto? with
-            | none => false
-            | some auto =>
-              let cv := ctx.stCanonArr.getD v v
-              let q0 := auto.init.getD ρ' 0
-              let vis := ctx.visByPair.getD (ρ', g) {}
-              (ctx.stChainAlls.getD cv #[]).contains (ρ', g) &&
-              (!auto.nullable.getD q0 false || (st.labels.getD cv {}).contains g) &&
-              ((ctx.stIsolated.getD v false && !ctx.stHasNom.getD v false) ||
-               allStCanonGraphSteps ix st crit ctx cv fun a u' =>
-                 !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
-                 match (auto.step.getD q0 {})[a]? with
-                 | some q' => vis.contains (u', q')
-                 | none => true)
-        | _ => true
-      let predSync := rootOkB c ix st crit v || ctx.stPredSet.contains v
-      predSync && nomSync && isoSync && innSync && ovSync && labelsSync
-  -- Forward-closure verification of `ctx.visByPair` (when `hasActiveChainAll = true`).
-  let visOk :=
-    if !ctx.hasActiveChainAll then allHashMap ctx.visByPair fun _ _ => false
-    else match ctx.auto? with
-    | none => false
-    | some auto =>
-      allHashMap ctx.visByPair fun pg vis =>
-        let g := pg.2
-        allHashSet vis fun uq =>
-          let (u, q) := uq
-          isActiveB st crit u &&
-          ctx.stCanonArr.getD u u == u &&
-          (ctx.visByNode.getD u #[]).contains (pg.1, pg.2, q) &&
-          (!auto.nullable.getD q false || (st.labels.getD u {}).contains g) &&
-          allStCanonGraphSteps ix st crit ctx u fun a u' =>
-            !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
-            match (auto.step.getD q {})[a]? with
-            | some q' => vis.contains (u', q')
-            | none => true
-  -- Backward-closure verification of `ctx.witnessedAt` (when `!chainExistTriples.isEmpty`).
-  let ceOk :=
-    if ctx.chainExistTriples.isEmpty then true
-    else match ctx.auto? with
-    | none => false
-    | some auto =>
-      let reachOk := ctx.chainExistTriples.all fun krf =>
-        let r := krf.2.1
-        let q0 := auto.init.getD r 0
-        let rset := ctx.reachByRole.getD r {}
-        rset.contains q0 &&
-        allHashSet rset fun q =>
-          ctx.relStates.contains q &&
-          (auto.stepList.getD q #[]).all fun aq => rset.contains aq.2
-      let accMapOk := ctx.chainExistTriples.all fun krf =>
-        allHashSet (ctx.reachByRole.getD krf.2.1 {}) fun q =>
-          !auto.nullable.getD q false || (ctx.accStatesForFiller.getD krf.2.2 #[]).contains q
-      let initMapOk := ctx.chainExistTriples.all fun krf =>
-        let q0 := auto.init.getD krf.2.1 0
-        (ctx.initToChainAntesF.getD (q0, krf.2.2) #[]).contains krf.1
-      let revStepOk := allRange auto.numStates fun q =>
-        (auto.stepList.getD q #[]).all fun aq =>
-          ((ctx.revStepMap.getD aq.2 {}).getD aq.1 #[]).contains q
-      let witBaseOk := allRange n fun u =>
-        if !isActiveB st crit u || ctx.stCanonArr.getD u u != u then true
-        else
-          (st.labelList.getD u #[]).all fun f =>
-            (ctx.accStatesForFiller.getD f #[]).all fun q =>
-              (ctx.witnessedAt.getD (u, q) {}).contains f
-      let witStepOk := allHashMap ctx.witnessedAt fun uq fs =>
-        allStCanonRevGraphSteps ix st crit ctx uq.1 fun a u =>
-          !(isActiveB st crit u && ctx.stCanonArr.getD u u == u) ||
-          ((ctx.revStepMap.getD uq.2 {}).getD a #[]).all fun q =>
-            let dst := ctx.witnessedAt.getD (u, q) {}
-            allHashSet fs fun f => dst.contains f
-      let witInitOk := allHashMap ctx.witnessedAt fun vq fs =>
-        !isActiveB st crit vq.1 ||
-        allHashSet fs fun f =>
-          (ctx.initToChainAntesF.getD (vq.2, f) #[]).all (st.labels.getD vq.1 {}).contains
-      reachOk && accMapOk && initMapOk && revStepOk && witBaseOk && witStepOk && witInitOk
-  satOk && posOk && affOk && autoOk && topOk && nonSimpleOk && toldOk && posMapsOk &&
-  selfMapOk && unsupOk && charsOk && stNomCanonOk && stNodesOk && visOk && ceOk
+          let ll := st.labelList.getD v #[]
+          let nomSync := ctx.stHasNom.getD v false == hasPosNomList c ll
+          let isoSync := !ctx.stIsolated.getD v false ||
+            ((st.out.getD v #[]).isEmpty && (st.inn.getD v #[]).isEmpty && (st.loops.getD v {}).isEmpty)
+          let innSync := (st.inn.getD v #[]).all fun p =>
+            decide (p.2 < n) &&
+            let lu := st.labels.getD p.2 {}
+            (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).all fun r =>
+              ctx.affSet.contains r ||
+              (ctx.existByRole.getD r #[]).all fun fk => !lu.contains fk.1 || (st.labels.getD v {}).contains fk.2
+          let ovSync :=
+            (ll.all fun j => match t.nodes.getD j .top with
+              | .atom (.nom _ true) =>
+                match st.nodeOf[j]? with
+                | some r => r == v || (ctx.stNomUsers.getD r #[]).contains v
+                | none => true
+              | _ => true) &&
+            (!ctx.stNoActiveInn.getD v false ||
+              (st.inn.getD v #[]).all fun p => p.2 == v || !isActiveB st crit p.2)
+          let labelsSync := ll.all fun j =>
+            match t.nodes.getD j .top with
+            | .max m s d =>
+              mergeCandidates c ix st v s d != m || (ctx.tightList.getD v #[]).contains (s, d)
+            | .all ρ' g =>
+              if !ctx.affSet.contains ρ' then true
+              else
+                ctx.hasActiveChainAll &&
+                match ctx.auto? with
+                | none => false
+                | some auto =>
+                  let cv := ctx.stCanonArr.getD v v
+                  let q0 := auto.init.getD ρ' 0
+                  let vis := ctx.visByPair.getD (ρ', g) {}
+                  (ctx.stChainAlls.getD cv #[]).contains (ρ', g) &&
+                  (!auto.nullable.getD q0 false || (st.labels.getD cv {}).contains g) &&
+                  ((ctx.stIsolated.getD v false && !ctx.stHasNom.getD v false) ||
+                   allStCanonGraphSteps ix st crit ctx cv fun a u' =>
+                     !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
+                     match (auto.step.getD q0 {})[a]? with
+                     | some q' => vis.contains (u', q')
+                     | none => true)
+            | _ => true
+          let predSync := rootOkB c ix st crit v || ctx.stPredSet.contains v
+          predSync && nomSync && isoSync && innSync && ovSync && labelsSync
+      -- Forward-closure verification of `ctx.visByPair` (when `hasActiveChainAll = true`).
+      let visOk :=
+        if !ctx.hasActiveChainAll then allHashMap ctx.visByPair fun _ _ => false
+        else match ctx.auto? with
+        | none => false
+        | some auto =>
+          parAllHashMap ctx.visByPair fun pg vis =>
+            let g := pg.2
+            parAllHashSet vis fun uq =>
+              let (u, q) := uq
+              isActiveB st crit u &&
+              ctx.stCanonArr.getD u u == u &&
+              (ctx.visByNode.getD u #[]).contains (pg.1, pg.2, q) &&
+              (!auto.nullable.getD q false || (st.labels.getD u {}).contains g) &&
+              allStCanonGraphSteps ix st crit ctx u fun a u' =>
+                !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
+                match (auto.step.getD q {})[a]? with
+                | some q' => vis.contains (u', q')
+                | none => true
+      -- Backward-closure verification of `ctx.witnessedAt` (when `!chainExistTriples.isEmpty`).
+      let ceOk :=
+        if ctx.chainExistTriples.isEmpty then true
+        else match ctx.auto? with
+        | none => false
+        | some auto =>
+          let reachOk := ctx.chainExistTriples.all fun krf =>
+            let r := krf.2.1
+            let q0 := auto.init.getD r 0
+            let rset := ctx.reachByRole.getD r {}
+            rset.contains q0 &&
+            allHashSet rset fun q =>
+              ctx.relStates.contains q &&
+              (auto.stepList.getD q #[]).all fun aq => rset.contains aq.2
+          let accMapOk := ctx.chainExistTriples.all fun krf =>
+            allHashSet (ctx.reachByRole.getD krf.2.1 {}) fun q =>
+              !auto.nullable.getD q false || (ctx.accStatesForFiller.getD krf.2.2 #[]).contains q
+          let initMapOk := ctx.chainExistTriples.all fun krf =>
+            let q0 := auto.init.getD krf.2.1 0
+            (ctx.initToChainAntesF.getD (q0, krf.2.2) #[]).contains krf.1
+          let revStepOk := allRange auto.numStates fun q =>
+            (auto.stepList.getD q #[]).all fun aq =>
+              ((ctx.revStepMap.getD aq.2 {}).getD aq.1 #[]).contains q
+          let witBaseOk := parAllRange4 n fun u =>
+            if !isActiveB st crit u || ctx.stCanonArr.getD u u != u then true
+            else
+              (st.labelList.getD u #[]).all fun f =>
+                (ctx.accStatesForFiller.getD f #[]).all fun q =>
+                  (ctx.witnessedAt.getD (u, q) {}).contains f
+          let witStepOk := parAllHashMap ctx.witnessedAt fun uq fs =>
+            allStCanonRevGraphSteps ix st crit ctx uq.1 fun a u =>
+              !(isActiveB st crit u && ctx.stCanonArr.getD u u == u) ||
+              ((ctx.revStepMap.getD uq.2 {}).getD a #[]).all fun q =>
+                let dst := ctx.witnessedAt.getD (u, q) {}
+                allHashSet fs fun f => dst.contains f
+          let witInitOk := parAllHashMap ctx.witnessedAt fun vq fs =>
+            !isActiveB st crit vq.1 ||
+            allHashSet fs fun f =>
+              (ctx.initToChainAntesF.getD (vq.2, f) #[]).all (st.labels.getD vq.1 {}).contains
+          reachOk && accMapOk && initMapOk && revStepOk && witBaseOk && witStepOk && witInitOk
+      stNomCanonOk && stNodesOk && visOk && ceOk
+    parAnd2 large checkMeta checkNodesAndChains
+
+theorem certLocalCertCtx_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool} {ctx : LocalCertCtx}
+    (h : certLocalCertCtx c c.index st crit ctx = true) :
+    SatClosed c st crit := by
+  unfold certLocalCertCtx at h
+  simp only [parAnd2_eq, Bool.and_eq_true] at h
+  obtain ⟨hsatOk, ⟨⟨⟨⟨⟨⟨⟨⟨⟨hposOk, haffOk⟩, hautoOk⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩,
+    ⟨⟨⟨hstNomCanonOk, _⟩, hvisOk⟩, _⟩⟩ := h
+  have hautoCert : ∀ auto, ctx.auto? = some auto → RoleAutoCert c auto := by
+    intro auto ha; rw [ha] at hautoOk; exact certifyRoleAuto_sound c auto hautoOk
+  have hnomTblOk : ∀ auto, ctx.auto? = some auto →
+      checkNomCanonTable c st crit { canonArr := ctx.stCanonArr, members := ctx.stNomMembers } = true := by
+    intro auto ha; rw [ha] at hstNomCanonOk; exact hstNomCanonOk
+  have hvisSound : ∀ auto, ctx.auto? = some auto → ChainAllVisSound c st crit auto ctx.visByPair := by
+    intro auto ha ρ' g vis hget u q huq
+    cases hha : ctx.hasActiveChainAll with
+    | false =>
+      rw [hha] at hvisOk; simp only [Bool.not_false, ↓reduceIte] at hvisOk
+      exact absurd (allHashMap_sound hvisOk (ρ', g) vis hget) (by decide)
+    | true =>
+      rw [hha] at hvisOk; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, ha] at hvisOk
+      have h1 := parAllHashSet_sound (parAllHashMap_sound hvisOk (ρ', g) vis hget) (u, q) huq
+      simp only [Bool.and_eq_true] at h1
+      obtain ⟨hcan, hmem⟩ := checkNomCanonTable_sound c (hnomTblOk auto ha)
+      refine ⟨fun hnull => ?_, fun a u' hu'Act hu'Can hcgs q' hstq => ?_⟩
+      · have h2 := h1.1.2
+        rw [hnull, Bool.not_true, Bool.false_or] at h2
+        exact Std.HashSet.contains_iff_mem.mp h2
+      · have h2 := allStCanonGraphSteps_sound c hcan hmem h1.2 hcgs
+        rw [isActiveB_iff.mpr hu'Act, hcan u' hu'Act, hu'Can, beq_self_eq_true,
+          Bool.and_self, Bool.not_true, Bool.false_or, hstq] at h2
+        exact Std.HashSet.contains_iff_mem.mp h2
+  exact certifySatClosedWithVis_sound c hcore hposOk haffOk hautoCert hnomTblOk hvisSound hsatOk
+
+theorem certLocalCertCtx_rootSomeOk (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool} {ctx : LocalCertCtx}
+    (h : certLocalCertCtx c c.index st crit ctx = true) :
+    ∀ v, ActiveNode st crit v → rootOkB c c.index st crit v = true → RootSomeOk c st crit v := by
+  have hcl := certLocalCertCtx_satClosed c hcore h
+  exact fun _ hv hr => rootSomeOk_of_rootOkB hcl.labelListIff hcl.activeOut hv hr
 
 
 end Sabrina.OWL2.SatGraph.Coupled

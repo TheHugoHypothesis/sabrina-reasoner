@@ -32,13 +32,14 @@ private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
   let conjSet := mapArrSet conjByL
   let disjSet := mapArrSet disjByArg
   let existSet := mapArrSet existByRole
+  let chExistSet := arrayContainsSetC chainExistTriples
   let posMapsOk := allHashSet posSet fun k =>
     if k < t.nodes.size then
       match t.nodes.getD k .top with
       | .conj l r => conjSet.contains (l, (r, k))
       | .disj l r => disjSet.contains (l, k) && disjSet.contains (r, k)
       | .some r f | .min 1 r f =>
-        existSet.contains (r, (f, k)) && (!affSet.contains r || chainExistTriples.contains (k, r, f))
+        existSet.contains (r, (f, k)) && (!affSet.contains r || chExistSet.contains (k, r, f))
       | .atom (.nom _ true) =>
         match st.nodeOf[k]? with | some r => isActive st crit r | none => false
       | _ => true
@@ -57,7 +58,7 @@ private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
   let chainAutoOk := match auto? with
     | some auto => checkChainExistAuto ix st crit auto nomTbl chainExistTriples
     | none => true
-  let nodesOk := allRange st.rep.size fun v =>
+  let nodesOk := parAllRangeC st.rep.size fun v =>
     if !isActive st crit v then true
     else
       let lab := st.labels.getD v {}
@@ -149,7 +150,7 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
         | _ => (cM, dM, eM, chE)
       else (cM, dM, eM, chE)) = maps at hposOk hchainAutoOk hnodes
   have hvOk : ∀ v, ActiveNode st crit v → _ := fun v hv => by
-    have h1 := allRange_sound hnodes v hv.1
+    have h1 := parAllRangeC_sound hnodes v hv.1
     have hact : isActive st crit v = true := isActive_iff.mpr hv
     simp only [hact, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at h1
     exact h1
@@ -187,7 +188,7 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
     have hkPos := mem_posSet_of_tbox_posSubterm c hpos hpt
     have hpm := allHashSet_sound hposOk k hkPos
     have hpm' : (mapArrSet maps.2.2.1).contains (r, (f, k)) = true ∧
-        (!affSet.contains r || maps.2.2.2.contains (k, r, f)) = true := by
+        (!affSet.contains r || (arrayContainsSetC maps.2.2.2).contains (k, r, f)) = true := by
       rcases hnd with hnd | hnd <;> (simp only [hklt, ↓reduceIte, hnd, Bool.and_eq_true] at hpm; exact hpm)
     have hfkMem := mapArrSet_sound hpm'.1
     have hrlt : r < c.table.roles.size := by
@@ -209,7 +210,7 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
       intro hrAff hinc hnoAuto
       have hkCh := hpm'.2
       rw [hrAff] at hkCh; simp only [Bool.not_true, Bool.false_or] at hkCh
-      have hkrfMem := mem_of_contains_array hkCh
+      have hkrfMem := mem_of_arrayContainsSetC hkCh
       cases hautoEq : auto? with
       | some auto =>
         rw [hautoEq] at hchainAutoOk; dsimp only at hchainAutoOk
@@ -594,35 +595,6 @@ private theorem conjKey_refuted (c : CoreTBox p) {st : State} {v fuel k key : Na
         | _ => rw [hnd] at h; cases h
       · rw [if_neg hkN] at h; cases h
 
-private def parAllRangeC (n : Nat) (f : Nat → Bool) : Bool :=
-  if n < 8192 then allRange n f
-  else
-    let q := n / 4
-    let t1 := Task.spawn fun _ => allRangeAux f q 0
-    let t2 := Task.spawn fun _ => allRangeAux f q q
-    let t3 := Task.spawn fun _ => allRangeAux f q (2 * q)
-    let b4 := allRangeAux f (n - 3 * q) (3 * q)
-    t1.get && t2.get && t3.get && b4
-
-private theorem parAllRangeC_sound {n : Nat} {f : Nat → Bool} (h : parAllRangeC n f = true) :
-    ∀ k, k < n → f k = true := by
-  unfold parAllRangeC at h
-  by_cases hlt : n < 8192
-  · rw [if_pos hlt] at h
-    exact allRange_sound h
-  · rw [if_neg hlt] at h
-    dsimp only at h
-    simp only [Task.spawn, Bool.and_eq_true] at h
-    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
-    intro k hk
-    by_cases hk1 : k < n / 4
-    · exact allRangeAux_sound f (n / 4) 0 h1 k (Nat.zero_le _) (by omega)
-    · by_cases hk2 : k < 2 * (n / 4)
-      · exact allRangeAux_sound f (n / 4) (n / 4) h2 k (by omega) (by omega)
-      · by_cases hk3 : k < 3 * (n / 4)
-        · exact allRangeAux_sound f (n / 4) (2 * (n / 4)) h3 k (by omega) (by omega)
-        · exact allRangeAux_sound f (n - 3 * (n / 4)) (3 * (n / 4)) h4 k (by omega) (by omega)
-
 /-- Sub-checker 7b: `tboxAnteHandled` (non-positive TBox antecedents are either satisfied
     by their RHS or refuted by a missing positive conjunct on every active node). Antecedents are
     bucketed by their `conjKey`; a node only examines the buckets of its own labels (any other
@@ -647,7 +619,7 @@ private def certTBoxAnte (c : CoreTBox p) (st : State) (crit : Array Bool) : Boo
       | some none => noKey.contains i
       | none => true
     indexOk &&
-    allRange st.rep.size fun v =>
+    parAllRangeC st.rep.size fun v =>
       if !isActive st crit v then true
       else
         let lab := st.labels.getD v {}
@@ -687,7 +659,7 @@ private theorem certTBoxAnte_sound (c : CoreTBox p) {st : State} {crit : Array B
     generalize hN : (Array.range keyOf.size).filter (fun i => keyOf[i]! == none) = noKey at h
     rw [Bool.and_eq_true] at h
     obtain ⟨hidx, hnodes⟩ := h
-    have hv1 := allRange_sound hnodes v hv.1
+    have hv1 := parAllRangeC_sound hnodes v hv.1
     rw [isActive_iff.mpr hv, Bool.not_true, if_neg (by decide)] at hv1
     try dsimp only at hv1
     rw [Bool.and_eq_true] at hv1
@@ -765,8 +737,59 @@ private theorem parAnd5_eq (large : Bool) (f1 f2 f3 f4 f5 : Unit → Bool) :
   unfold parAnd5
   cases large <;> simp [Task.spawn]
 
+/-- Executable O(|active graph|) verifier for `SatClosed c st crit` reusing precomputed
+    `posSet`, `affSet`, `auto?`, `nomTbl`, and an externally verified `visByPair` (skipping the
+    duplicate `certLabelsChainMaxVisOk` pass). -/
+def certifySatClosedWithVis (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (posSet : Std.HashSet Nat) (affSet : Std.HashSet Nat)
+    (auto? : Option RoleAuto) (nomTbl : NomCanonTable)
+    (visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))) : Bool :=
+  let ix := c.index
+  parAnd5 (decide (st.rep.size ≥ 2048))
+    (fun () =>
+      certSizesAndNodes c st crit &&
+      certEdges c st crit)
+    (fun () =>
+      certLoopsAndChars c ix st crit affSet &&
+      certLabelsBasic c ix st crit affSet)
+    (fun () =>
+      certLabelsChainMaxNodes c ix st crit affSet auto? nomTbl visByPair)
+    (fun () =>
+      certNominals c ix st crit &&
+      certData c st crit posSet)
+    (fun () =>
+      certTBox c ix st crit posSet affSet auto? nomTbl &&
+      certTBoxAnte c st crit &&
+      certABox c ix st crit)
+
+/-- Executable O(|active graph|) verifier for `SatClosed c st crit` reusing precomputed
+    `posSet`, `affSet`, `auto?`, `nomTbl`, and optional `visByPair?` (verified by the caller).
+    On large graphs (`st.rep.size ≥ 2048`), independent closure checks run concurrently via
+    `Task.spawn` (kernel-definitionally equal to the sequential conjunction). -/
+def certifySatClosedWith (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (posSet : Std.HashSet Nat) (affSet : Std.HashSet Nat)
+    (auto? : Option RoleAuto) (nomTbl : NomCanonTable)
+    (visByPair? : Option (Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))) := none) : Bool :=
+  let ix := c.index
+  parAnd5 (decide (st.rep.size ≥ 2048))
+    (fun () =>
+      certSizesAndNodes c st crit &&
+      certEdges c st crit)
+    (fun () =>
+      certLoopsAndChars c ix st crit affSet &&
+      certLabelsBasic c ix st crit affSet)
+    (fun () =>
+      certLabelsChainMax c ix st crit affSet auto? nomTbl visByPair?)
+    (fun () =>
+      certNominals c ix st crit &&
+      certData c st crit posSet)
+    (fun () =>
+      certTBox c ix st crit posSet affSet auto? nomTbl &&
+      certTBoxAnte c st crit &&
+      certABox c ix st crit)
+
 /-- Executable O(|active graph|) verifier for `SatClosed c st crit`.
-    On large graphs (`st.rep.size ≥ 256`), independent closure checks run concurrently via
+    On large graphs (`st.rep.size ≥ 2048`), independent closure checks run concurrently via
     `Task.spawn` (kernel-definitionally equal to the sequential conjunction). -/
 def certifySatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
   let ix := c.index
@@ -781,25 +804,10 @@ def certifySatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
     match auto? with
     | some _ => checkNomCanonTable c st crit nomTbl
     | none => true
-  parAnd5 (decide (st.rep.size ≥ 4096))
-    (fun () =>
-      checkPosSetClosed c posSet &&
-      checkAffSetClosed c ix affSet &&
-      certSizesAndNodes c st crit &&
-      certEdges c st crit)
-    (fun () =>
-      certLoopsAndChars c ix st crit affSet &&
-      certLabelsBasic c ix st crit affSet)
-    (fun () =>
-      nomTblOk &&
-      certLabelsChainMax c ix st crit affSet auto? nomTbl)
-    (fun () =>
-      certNominals c ix st crit &&
-      certData c st crit posSet)
-    (fun () =>
-      certTBox c ix st crit posSet affSet auto? nomTbl &&
-      certTBoxAnte c st crit &&
-      certABox c ix st crit)
+  checkPosSetClosed c posSet &&
+  checkAffSetClosed c ix affSet &&
+  nomTblOk &&
+  certifySatClosedWith c st crit posSet affSet auto? nomTbl none
 
 /-- Diagnostic only (no proof uses it): the individual checks of `certifySatClosed`, by name. -/
 def certifySatClosedParts (c : CoreTBox p) (st : State) (crit : Array Bool) : List (String × Bool) :=
@@ -961,24 +969,79 @@ def certTBoxFailures (c : CoreTBox p) (st : State) (crit : Array Bool) (limit : 
           if lab.contains f && !lab.contains k then out := out.push (v, k, s!"loop role {ρ}")
   return out.extract 0 limit
 
-/-- Soundness of the O(|active graph|) closure certifier: whenever `certifySatClosed` returns
-    `true` on a core problem, all closure conditions of `SatClosed` hold. -/
-theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
+/-- Soundness of `certifySatClosedWithVis` given verified `posSet`, `affSet`, `auto?`, `nomTbl`,
+    and `ChainAllVisSound`. -/
+theorem certifySatClosedWithVis_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool}
-    (h : certifySatClosed c st crit = true) : SatClosed c st crit := by
-  unfold certifySatClosed at h
+    {posSet affSet : Std.HashSet Nat} {auto? : Option RoleAuto} {nomTbl : NomCanonTable}
+    {visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))}
+    (hpos : checkPosSetClosed c posSet = true)
+    (haff : checkAffSetClosed c c.index affSet = true)
+    (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
+    (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
+    (hvisSound : ∀ a, auto? = some a → ChainAllVisSound c st crit a visByPair)
+    (h : certifySatClosedWithVis c st crit posSet affSet auto? nomTbl visByPair = true) :
+    SatClosed c st crit := by
+  unfold certifySatClosedWithVis at h
   dsimp only at h
   rw [parAnd5_eq] at h
   simp only [Bool.and_eq_true] at h
-  rcases h with ⟨⟨⟨⟨⟨⟨⟨hpos, haff⟩, hsn⟩, hed⟩, ⟨hlc, hlb1⟩⟩, ⟨hntbl, hlb2⟩⟩, ⟨hnm, hdt⟩⟩, ⟨⟨htb, hta⟩, hab⟩⟩
-  have hauto : ∀ a, certRoleAutoOpt c c.index = some a → RoleAutoCert c a :=
-    fun _ ha => certRoleAutoOpt_sound c ha
-  have hnomTbl : ∀ a, certRoleAutoOpt c c.index = some a →
-      checkNomCanonTable c st crit
-        (match certRoleAutoOpt c c.index with
-          | some _ => buildNomCanonTable c st crit
-          | none => { canonArr := #[], members := #[] }) = true := by
-    intro a ha; rw [ha] at hntbl ⊢; exact hntbl
+  rcases h with ⟨⟨⟨⟨⟨hsn, hed⟩, ⟨hlc, hlb1⟩⟩, hlb2⟩, ⟨hnm, hdt⟩⟩, ⟨⟨htb, hta⟩, hab⟩⟩
+  obtain ⟨hs1, hs2, hs3, hs4, hs5, hs6, hs7, hnoWf, hlabB, hrepL, htopL, hllIff⟩ :=
+    certSizesAndNodes_sound c hsn
+  obtain ⟨houtWf, hgrpEq, hactOut⟩ := certEdges_sound c hed
+  obtain ⟨hlWf, hlUp, hlInv, hlRef, hlIrr, hlAsy, hlDisj, heAsy, heDisj, hgChr, hnChr, hnsChr⟩ :=
+    certLoopsAndChars_sound c hcore haff hllIff houtWf hactOut hlc
+  obtain ⟨hnoBot, hnoComp, hconj, hdisj, hsome, hmin, hallL, hallO, hallI,
+    hselfP, hselfN, hatomV⟩ :=
+    certLabelsBasic_sound c hcore haff hlabB hllIff hactOut hlb1
+  obtain ⟨hallCh, hmaxNA, hmaxB, hmaxLD, hmaxOD, hmaxTP⟩ :=
+    certLabelsChainMaxNodes_sound c hcore haff hauto hnomTbl hvisSound hlabB hllIff hactOut hlb2
+  obtain ⟨hcoo, hcole, hnegN, hcnt1⟩ := certNominals_sound c hllIff hactOut hnm
+  obtain ⟨hdCSP, hdAnte⟩ := certData_sound c hpos hdt
+  obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
+    certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hcoo htb
+  have htAnte := certTBoxAnte_sound c hllIff hta
+  obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hab
+  exact {
+    labelsSize := hs1, labelListSize := hs2, outSize := hs3, innSize := hs4
+    loopsSize := hs5, clashedSize := hs6, critSize := hs7, nodeOfWf := hnoWf
+    labelInBounds := hlabB, repInLabels := hrepL, topInLabels := htopL, labelListIff := hllIff
+    outWf := houtWf, groupTargetEq := hgrpEq, activeOut := hactOut
+    loopsWf := hlWf, loopsUpClosed := hlUp, loopsInvClosed := hlInv
+    loopsReflexive := hlRef, loopsIrref := hlIrr, loopsAsym := hlAsy, loopsDisj := hlDisj
+    edgeAsym := heAsy, edgeDisj := heDisj, groupCharNoConflict := hgChr
+    nomEdgeNoChar := hnChr, nonSimpleChar := hnsChr
+    noBottom := hnoBot, noComplement := hnoComp, conjClosed := hconj, disjClosed := hdisj
+    someClosed := hsome
+    minClosed := hmin, allClosedLoop := hallL, allClosedOut := hallO
+    allClosedInn := hallI, allChainClosed := hallCh
+    maxNotAffected := hmaxNA, maxBound := hmaxB, maxLoopDecided := hmaxLD
+    maxOutDecided := hmaxOD, maxTightParent := hmaxTP
+    selfPosClosed := hselfP, selfNegClosed := hselfN, atomValid := hatomV
+    nomCoo := hcoo, nomCoLe := hcole, nomNegHasNode := hnegN, nomTargetCountOne := hcnt1
+    dataCSPClosed := hdCSP, dataAnteClosed := hdAnte
+    tboxAnteHandled := htAnte, tboxTold := htTold, tboxConj := htConj, tboxDisj := htDisj
+    tboxExist := htExist, tboxSelf := htSelf, tboxNomSeeded := htNom
+    aboxLabels := haLbl, aboxDiffInds := haDiff, aboxNegObj := haNegObj
+  }
+
+/-- Soundness of `certifySatClosedWith` given verified `posSet`, `affSet`, `auto?`, `nomTbl`. -/
+theorem certifySatClosedWith_sound (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool}
+    {posSet affSet : Std.HashSet Nat} {auto? : Option RoleAuto} {nomTbl : NomCanonTable}
+    {visByPair? : Option (Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))}
+    (hpos : checkPosSetClosed c posSet = true)
+    (haff : checkAffSetClosed c c.index affSet = true)
+    (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
+    (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
+    (h : certifySatClosedWith c st crit posSet affSet auto? nomTbl visByPair? = true) :
+    SatClosed c st crit := by
+  unfold certifySatClosedWith at h
+  dsimp only at h
+  rw [parAnd5_eq] at h
+  simp only [Bool.and_eq_true] at h
+  rcases h with ⟨⟨⟨⟨⟨hsn, hed⟩, ⟨hlc, hlb1⟩⟩, hlb2⟩, ⟨hnm, hdt⟩⟩, ⟨⟨htb, hta⟩, hab⟩⟩
   obtain ⟨hs1, hs2, hs3, hs4, hs5, hs6, hs7, hnoWf, hlabB, hrepL, htopL, hllIff⟩ :=
     certSizesAndNodes_sound c hsn
   obtain ⟨houtWf, hgrpEq, hactOut⟩ := certEdges_sound c hed
@@ -1018,6 +1081,25 @@ theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
     aboxLabels := haLbl, aboxDiffInds := haDiff, aboxNegObj := haNegObj
   }
 
+/-- Soundness of the O(|active graph|) closure certifier: whenever `certifySatClosed` returns
+    `true` on a core problem, all closure conditions of `SatClosed` hold. -/
+theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool}
+    (h : certifySatClosed c st crit = true) : SatClosed c st crit := by
+  unfold certifySatClosed at h
+  dsimp only at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨⟨⟨hpos, haff⟩, hntbl⟩, hcoreW⟩ := h
+  have hauto : ∀ a, certRoleAutoOpt c c.index = some a → RoleAutoCert c a :=
+    fun _ ha => certRoleAutoOpt_sound c ha
+  have hnomTbl : ∀ a, certRoleAutoOpt c c.index = some a →
+      checkNomCanonTable c st crit
+        (match certRoleAutoOpt c c.index with
+          | some _ => buildNomCanonTable c st crit
+          | none => { canonArr := #[], members := #[] }) = true := by
+    intro a ha; rw [ha] at hntbl ⊢; exact hntbl
+  exact certifySatClosedWith_sound c hcore hpos haff hauto hnomTbl hcoreW
+
 /-- Every active node of a certified graph that passes `rootOkB` can serve as the root of the
     unravelling (the certifier also accepts predecessor witnessing, which a root cannot use). -/
 theorem certifySatClosed_rootSomeOk (c : CoreTBox p) (hcore : CoreProblem c)
@@ -1032,7 +1114,7 @@ theorem certifySatClosed_rootSomeOk (c : CoreTBox p) (hcore : CoreProblem c)
 def certifySatClosedStrict (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
   certifySatClosed c st crit &&
   let ix := c.index
-  allRange st.rep.size fun v => !isActive st crit v || rootOkB c ix st crit v
+  parAllRangeC st.rep.size fun v => !isActive st crit v || rootOkB c ix st crit v
 
 theorem certifySatClosedStrict_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool}
@@ -1045,7 +1127,7 @@ theorem certifySatClosedStrict_rootSomeOk (c : CoreTBox p) (hcore : CoreProblem 
     ∀ v, ActiveNode st crit v → RootSomeOk c st crit v := by
   obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
   intro v hv
-  have hr := allRange_sound h2 v hv.1
+  have hr := parAllRangeC_sound h2 v hv.1
   rw [isActive_iff.mpr hv, Bool.not_true, Bool.false_or] at hr
   exact certifySatClosed_rootSomeOk c hcore h1 v hv hr
 
