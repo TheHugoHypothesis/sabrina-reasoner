@@ -2,13 +2,11 @@
   <img src="images/logo-dark.webp" alt="SABRINA" width="680">
 </p>
 
-# SABRINA
-
 [![CI](https://github.com/TheHugoHypothesis/sabrina-reasoner/actions/workflows/ci.yml/badge.svg)](https://github.com/TheHugoHypothesis/sabrina-reasoner/actions/workflows/ci.yml)
 
 **A kernel-verified SROIQ(D) OWL 2 DL and DL-Safe SWRL reasoner in Lean 4.**
 
-SABRINA's decision procedure is proved sound and complete in Lean for the inputs it admits, under the OWL 2 Direct Semantics. There is no `sorry`, the only axioms are `propext`, `Classical.choice` and `Quot.sound` (checked over 183 headline theorems), and the W3C OWL 2 DL conformance gate passes 42/42. The search engines are untrusted: every answer is either computed by proved code or checked by a proved certificate checker before it is reported.
+SABRINA's decision procedure is proved sound and complete in Lean for the inputs it admits, under the OWL 2 Direct Semantics. There is no `sorry`, the only axioms are `propext`, `Classical.choice` and `Quot.sound` (checked over 179 headline theorems), and the W3C OWL 2 DL conformance gate passes 42/42. The search engines are untrusted: every answer is either computed by proved code or checked by a proved certificate checker before it is reported.
 
 ## What it covers
 
@@ -25,7 +23,7 @@ Use Lean 4.35.0 through the pinned [toolchain](lean-toolchain). The audit script
 
 ```sh
 lake build
-lake build SabrinaTests LogicTests
+lake build SabrinaTests
 python3 scripts/verify_axioms.py
 python3 scripts/check_layers.py
 python3 scripts/check_trust.py
@@ -61,14 +59,14 @@ python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
 
 ## How it works
 
-**Search however you like; trust only checkers.** The sources are layered, from bottom to top: `Observability`, `Logics`/`Semantics`/`Frontend`, `Calculi`, `Kernel`, `Engines`, `Procedures`, `Strategy`, `Services`, `CLI`. No module imports a higher layer, so the proved calculi and the Kernel's checkers cannot depend on the engines they check. [ARCHITECTURE.md](ARCHITECTURE.md) describes the layers and the trust boundary.
+**Search however you like; trust only checkers.** The sources are layered, from bottom to top: `Observability`, `Semantics`/`Frontend`, `Calculi`, `Kernel`, `Engines`, `Procedures`, `Strategy`, `Services`, `CLI`. No module imports a higher layer, so the proved calculi and the Kernel's checkers cannot depend on the engines they check. [ARCHITECTURE.md](ARCHITECTURE.md) describes the layers and the trust boundary.
 
 Classification tries, in order:
 
 1. **Parallel EL++.** Pure EL++ ontologies go to a parallel, integer-interned completion classifier (SNOMED CT scale).
 2. **Saturation coupled with tableau.** One global saturation settles most classes; the critical ones go to a parallel per-class tableau search that reuses the saturation (after Steigmiller and Glimm, JAIR 2015). The saturation is certified closed by `certifySatClosed`; a node answers a class directly only if it passes the root check `rootOkB`. Each satisfiable class is certified by a local model (`checkLocalModel`), and each unsatisfiable one by a refutation tree (`checkIntRefute`). Individuals that need search get one certified model grafted into the saturation first.
 3. **Saturation alone, then Horn-SHIQ.** The certified saturation on its own, then consequence-based Horn-SHIQ saturation with a kernel-checked canonical model.
-4. **Exact SROIQ(D) tableau.** The complete fallback, for whatever is left.
+4. **Exact per-class SROIQ(D) tableau.** The complete fallback, using ⊥-locality modules and the proved tableau, for inputs outside the coupled fragment (such as `owl:real`, `HasKey`, or lowered SWRL rules).
 
 Throughout:
 
@@ -82,7 +80,7 @@ Throughout:
 
 On the 392-ontology benchmark (375 ORE 2015 ontologies and 17 current releases such as `chebi-lite`, `go-basic`, `mondo-base` and `uberon-base`; 16 workers, 60 s timeout), SABRINA answers 373, all of them Lean-verified. The median time is 0.08 s, and 327 of the 373 finish in under a second. [ROADMAP.md](ROADMAP.md) lists the inputs that still time out and the plan for them.
 
-The [counterexamples](counterexamples/) are standalone OWL ontologies. T1 is an inconsistent nine-axiom ontology that OWL API accepts as OWL 2 DL; HermiT 1.4.5.519 and Openllet 2.6.5 report it as consistent.
+The [counterexamples](counterexamples/) are standalone OWL ontologies. T1 is an inconsistent nine-axiom ontology that OWL API accepts as OWL 2 DL; HermiT 1.4.5.519 and Openllet 2.6.5 report it as consistent. K1 is a minimal extract from `ore_ont_6333` where Konclude v0.7.0 misses `Ketone ⊑ AcylCompound`, which SABRINA proves in Lean's kernel.
 
 The cross-reasoner boundary audit runs after building SABRINA and needs Java 17 or later and Maven:
 

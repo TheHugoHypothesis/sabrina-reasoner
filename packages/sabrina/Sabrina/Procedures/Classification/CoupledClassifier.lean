@@ -55,9 +55,11 @@ private def collectMaxDuals : Concept → List Concept
 /-- True if a TBox antecedent contains a conjunct outside the positive Horn fragment
     (so it lands in `unsupTBox` and may be refuted via `ConjRefuted.dualPresent`). -/
 private def hasUnsupConjunct : Concept → Bool
-  | .conj a b => hasUnsupConjunct a || hasUnsupConjunct b
+  | .conj a b | .disj a b => hasUnsupConjunct a || hasUnsupConjunct b
+  | .some _ b | .min 1 _ b => hasUnsupConjunct b
   | .max _ _ _ | .min (_ + 2) _ _ | .min 0 _ _ | .all _ _
-  | .lit _ false | .self _ false | .nom _ false => true
+  | .lit _ false | .self _ false | .nom _ false
+  | .dataAll _ _ | .dataMax _ _ _ | .dataMin 0 _ _ | .dataValue _ _ false => true
   | _ => false
 
 /-- Collect duals of all top-level conjuncts in an unsupported TBox antecedent so

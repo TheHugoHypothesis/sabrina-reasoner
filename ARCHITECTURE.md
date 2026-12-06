@@ -16,7 +16,7 @@ Sources live under `packages/sabrina/Sabrina/`. A module may import modules of i
 | 1 | `Frontend/` | yes | Parsing and serialization (`IO/`: functional syntax, RDF/XML, Turtle), plus preprocessing proved to preserve meaning (`Preprocess/`: normalization, absorption, interning, locality modules). |
 | 2 | `Calculi/` | yes: proved | Reasoning calculi with their own correctness proofs: global saturation (`Saturation/Graph`, role automata `RoleAuto`), EL completion (`Saturation/EL`, `ParallelEL`), consequence-based Horn-SHIQ saturation (`Saturation/Horn`), and the SROIQ(D) tableau with its datatype solvers (`Tableau/`). |
 | 3 | `Kernel/` | **yes: the checkers** | Certificate checkers with soundness and completeness theorems: `certifySatClosed` and the unravelling lemma (`SaturationCompleteness`), saturation soundness (`SaturationSoundness`), local models (`LocalModelCheck`), refutation trees (`RefutationCheck`), grafting (`SaturationGraft`), incremental and data certificates. |
-| 4 | `Engines/` | **no: certified** | Search with no correctness proof; every answer is checked by the Kernel. The saturation-coupled tableau (`Coupled/`) and the completion-graph cache (`CompletionGraph/`). |
+| 4 | `Engines/` | **no: certified** | Search with no correctness proof; every answer is checked by the Kernel. The saturation-coupled tableau (`Coupled/`). |
 | 5 | `Procedures/` | yes (thin) | Certified procedures: run engines, check the result with the Kernel, state the correctness theorem (`Classification/`: `SaturationClassifier`, `CoupledClassifier`, `Hierarchy`; `Validation/`: strict OWL 2 DL). |
 | 6 | `Strategy/` | no | Chooses procedures, engines and their parameters (`Config`, `Pipeline/`: profile routing, fallbacks). Never affects correctness. |
 | 7 | `Services/` | yes (thin reductions) | User-level tasks expressed as reductions to procedures: materialization (`ABox/`: `CoupledMaterialize`, `Materialize`, `IncrementalABox`), SWRL reductions (`Rules/`), explanations (`Explain/`). |
@@ -160,7 +160,7 @@ Paths moved and, where the old name was a roadmap stage, modules, namespaces and
 | `Sabrina.OWL2.Saturation.FastEL` | `Sabrina.Calculi.Saturation.ParallelEL` |
 | `Sabrina.OWL2.Tableau.*` (rest) | `Sabrina.Calculi.Tableau.*` |
 | `Sabrina.OWL2.Tableau.V5.Search` | `Sabrina.Engines.Coupled.Search` (graft lemmas: `Sabrina.Kernel.SaturationGraft`) |
-| `Sabrina.OWL2.Legacy.*` | `Sabrina.Engines.CompletionGraph.*` |
+| `Sabrina.OWL2.Legacy.*` | *(retired; replaced by exact per-class tableau fallback in `Sabrina.Strategy.Pipeline.Runtime`)* |
 | `Sabrina.OWL2.Classification.Hierarchy` | `Sabrina.Procedures.Classification.Hierarchy` (result types: `Sabrina.Semantics.OWL2.ClassHierarchy`) |
 | `Sabrina.OWL2.Classification.SaturationClassifier` | `Sabrina.Procedures.Classification.SaturationClassifier` |
 | `Sabrina.OWL2.Classification.V5Classifier` | `Sabrina.Procedures.Classification.CoupledClassifier` |

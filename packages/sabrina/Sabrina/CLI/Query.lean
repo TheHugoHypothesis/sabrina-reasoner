@@ -178,7 +178,6 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
   let t3 ← IO.monoMsNow
   let blockers := Sabrina.OWL2.SatGraph.completenessBlockers prob ++
     (if closure.rules.isEmpty then [] else ["swrl_rules"]) ++
-    (if Sabrina.OWL2.SatGraph.negativeDataAntecedent core core.index then ["data_negative_antecedent"] else []) ++
     (if aboxStatus.incomplete && !aboxStatus.inconsistent then ["individuals_not_certified"] else [])
   let certCore :=
     if blockers.isEmpty && !aboxStatus.inconsistent then

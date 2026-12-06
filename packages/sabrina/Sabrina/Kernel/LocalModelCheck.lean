@@ -780,7 +780,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
         existByRoleFiller := mapPush existByRoleFiller (r, f) k
         if affSet.contains r then chainExistTriples := chainExistTriples.push (k, r, f)
       | _ => pure ()
-    if k < t.concepts.size && isDataConcept (c.concept k) then
+    if k < t.concepts.size && isPosDataConcept (c.concept k) then
       dataAnte := dataAnte.push k
   let mut dualOf : Array (Option Nat) := Array.mkEmpty t.concepts.size
   for k in [0:t.concepts.size] do
@@ -1244,7 +1244,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
         (!ctx.affSet.contains r || ctx.chainExistTriples.contains (k, r, f))
       | _ => true
     else true) &&
-    (!(decide (k < t.concepts.size) && isDataConcept (c.concept k)) || ctx.dataAnte.contains k)
+    (!(decide (k < t.concepts.size) && isPosDataConcept (c.concept k)) || ctx.dataAnte.contains k)
   let selfMapOk := allRange t.nodes.size fun k =>
     match t.nodes.getD k .top with
     | .atom (.self r true) =>
@@ -2180,10 +2180,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             (!loops.contains s || decidedAt lab d) &&
             edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains s || decidedAt (targetLabels e.target) d) &&
             (localMergeCandidates ix st g u s d != cnt || (locTight.getD u #[]).contains (s, d)) &&
-            (!uHasNom || (
-              inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s) &&
-              allHashSet loops (fun ρ => !(ix.superRoles.getD ρ #[]).contains s) &&
-              decide (edges.foldl (fun acc e => if (ix.superRoles.getD e.role #[]).contains s then acc + e.count else acc) 0 ≤ cnt)))
+            (!uHasNom || inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s))
           | .atom (.self r true) =>
             match t.lookupRole r with | some ρ => loops.contains ρ | none => true
           | .atom (.self r false) =>
@@ -5439,8 +5436,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, hvNotDeact⟩ | ⟨hge, hlt⟩
       · rw [hlab_lt v hvlt] at hj
         have hnomSt := (hasPosNom_graft_lt c hcl.labelsSize hvlt).mp hnom
-        obtain ⟨hinnSt, hloSt, houtSt⟩ := hcl.nomCoLe v hvSt hnomSt j hj cnt s d hnd
-        refine ⟨?_, by rw [hlo_lt v hvlt]; exact hloSt, by rw [hout_lt v hvlt]; exact houtSt⟩
+        have hinnSt := hcl.nomCoLe v hvSt hnomSt j hj cnt s d hnd
         intro ρ w hin hsup
         simp only [graftState] at hin
         rw [mem_graftInn_lt hvlt] at hin
@@ -5507,32 +5503,22 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         have hnomB : hasPosNomList c (g.labelList.getD u #[]) = true :=
           (hasPosNomList_iff c (hlocSync u hu).1).mpr ((hasPosNom_graft_ge c hcl.labelsSize hglabS hu).mp hnom)
         rw [hnomB, Bool.not_true, Bool.false_or] at hnc
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hnc
-        obtain ⟨⟨hinc, hlo⟩, hcnt⟩ := hnc
-        refine ⟨?_, ?_, ?_⟩
-        · intro ρ w hin hsup
-          simp only [graftState] at hin
-          rw [mem_graftInn_ge hu] at hin
-          obtain ⟨u₀, hu₀, e, he, hres, hpair⟩ := hin
-          have hpair1 : ρ = e.role := (Prod.mk.inj hpair).1
-          subst hpair1
-          have htb := hlocEdgeBounds u₀ hu₀ e he
-          have hmemI : (e.role, u₀) ∈ (locInn.getD u #[]).toList := by
-            cases hte : e.target with
-            | satNode v' => rw [hte] at htb hres; simp only [resolveTarget] at hres; omega
-            | localNode u' =>
-              rw [hte] at htb hres; simp only [resolveTarget] at hres
-              have : u' = u := by omega
-              subst this; exact htb.2
-          have hi := array_all_sound hinc (e.role, u₀) hmemI
-          rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup)] at hi; cases hi
-        · intro ρ hρ hsup
-          rw [hlo_ge u hu] at hρ
-          have hl := allHashSet_sound hlo ρ hρ
-          rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup)] at hl; cases hl
-        · rw [hout_ge u hu, ← Array.foldl_toList, Array.toList_map, List.foldl_map]
-          rw [← Array.foldl_toList] at hcnt
-          exact hcnt
+        intro ρ w hin hsup
+        simp only [graftState] at hin
+        rw [mem_graftInn_ge hu] at hin
+        obtain ⟨u₀, hu₀, e, he, hres, hpair⟩ := hin
+        have hpair1 : ρ = e.role := (Prod.mk.inj hpair).1
+        subst hpair1
+        have htb := hlocEdgeBounds u₀ hu₀ e he
+        have hmemI : (e.role, u₀) ∈ (locInn.getD u #[]).toList := by
+          cases hte : e.target with
+          | satNode v' => rw [hte] at htb hres; simp only [resolveTarget] at hres; omega
+          | localNode u' =>
+            rw [hte] at htb hres; simp only [resolveTarget] at hres
+            have : u' = u := by omega
+            subst this; exact htb.2
+        have hi := array_all_sound hnc (e.role, u₀) hmemI
+        rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup)] at hi; cases hi
     nomNegHasNode := by
       intro v hv j hj a hnd
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩

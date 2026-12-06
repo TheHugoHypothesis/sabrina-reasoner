@@ -1,6 +1,4 @@
 import Sabrina.Calculi.Saturation.Horn
-import Sabrina.Engines.CompletionGraph.NonHorn
-import Sabrina.Engines.CompletionGraph.GraphSaturation
 
 /-! Unit tests for `Sabrina.OWL2.HornCB` (Horn-$\mathcal{SHIQ}$ extraction +
     Horn-$\mathcal{SHI}$ saturation & kernel-verified derivation checker). -/
@@ -9,50 +7,6 @@ namespace SabrinaTests.HornCBTests
 
 open Sabrina.OWL2
 open Sabrina.OWL2.HornCB
-
-private def choiceProgram : Ontology :=
-  [.subClassOf (.named "A") (.union (.named "B") (.named "C"))]
-
-#guard NonHorn.namedConsequences choiceProgram "A" ["B", "C"] == [] &&
-  !(NonHorn.choices (NonHorn.compile choiceProgram) (NonHorn.namedContext choiceProgram "A")).isEmpty
-
-#guard NonHorn.namedConsequences
-  (choiceProgram ++ [.subClassOf (.named "A") (.complement (.named "B"))]) "A" ["B", "C"] == ["C"]
-
-#guard NonHorn.namedConsequences
-  [.subClassOf (.named "A") (.objectExact 3 (.named "r") (.named "Y")),
-   .subClassOf (.objectMin 2 (.named "r") (.named "Y")) (.named "D"),
-   .subClassOf (.objectMin 2 (.inverse "r") (.named "Y")) (.named "E")] "A" ["D", "E"] == ["D"]
-
-#guard NonHorn.namedConsequences
-  [.subClassOf (.named "A") (.objectMin 3 (.named "r") (.named "Y")),
-   .subClassOf (.named "A") (.objectMax 2 (.named "r") (.named "Y"))] "A" [nothing] == [nothing]
-
--- The universal spreads D along both edges. One successor is prohibited from
--- taking B, so the exact cardinality and disjunction force different choices.
-#guard
-  let r := ObjectProperty.named "r"
-  let seed := mkCBModel #[({} : Std.HashSet IRI).insert "A", {},
-    ({} : Std.HashSet IRI).insert "C"] #[("r", 0, 1), ("r", 0, 2)]
-  let o : Ontology :=
-    [.subClassOf (.named "A") (.objectAll r (.named "D")),
-     .subClassOf (.named "A") (.objectExact 1 r (.named "B")),
-     .subClassOf (.named "D") (.union (.named "B") (.named "E")),
-     .disjointClasses [.named "B", .named "C"]]
-  match GraphSaturation.complete o seed 0 with
-  | some m =>
-    m.val.hasCls "D" 1 && m.val.hasCls "D" 2 &&
-    m.val.hasCls "B" 1 && !m.val.hasCls "B" 2 && m.val.hasCls "E" 2
-  | none => false
-
-#guard
-  let graph := mkCBModel #[({} : Std.HashSet IRI).insert "A"] #[]
-  let o : Ontology :=
-    [.subClassOf (.named "A") (.union (.named "B") (.named "C")),
-     .subClassOf (.named "B") (.objectSome (.named "r") (.named "A"))]
-  match GraphSaturation.complete o graph 0 with
-  | some m => m.val.hasCls "C" 0 && !m.val.hasCls "B" 0
-  | none => false
 
 private def hasSub (res : HornCBResult) (a b : IRI) : Bool :=
   res.verified && res.subs.contains (a, b)

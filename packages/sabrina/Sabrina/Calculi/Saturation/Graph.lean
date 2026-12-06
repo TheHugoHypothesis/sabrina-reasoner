@@ -778,6 +778,11 @@ def isDataConcept : Concept → Bool
   | .dataSome .. | .dataAll .. | .dataValue .. | .dataMin .. | .dataMax .. => true
   | _ => false
 
+/-- Positive data restrictions handled by `dataAnteClosed` (negative forms are routed to `unsupTBox`). -/
+def isPosDataConcept : Concept → Bool
+  | .dataSome .. | .dataValue _ _ true | .dataMin (_ + 1) _ _ => true
+  | _ => false
+
 def nodeData (t : Table) (st : State) (v : Nat) : List Concept :=
   (st.labelList.getD v #[]).toList.filterMap fun j =>
     (t.concepts[j]?).filter isDataConcept

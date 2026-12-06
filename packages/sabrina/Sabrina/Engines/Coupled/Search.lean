@@ -1423,7 +1423,7 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx
         -- solution witnesses; label those (the certifier accepts the rest as refuted by it).
         for k in sctx.ctx.dataAnte do
           if !(st.labels[u]!).contains k && !dataSolRefutes (c.concept k) sol &&
-              (match c.concept k with | .dataSome .. => true | _ => false) then
+              isPosDataConcept (c.concept k) then
             let kClashes :=
               (st.addLabel c sctx u k).clashed ||
               (sctx.ctx.toldMap.getD k #[]).any (fun rhs => (st.addLabel c sctx u rhs).clashed) ||
@@ -1483,9 +1483,29 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx
               let step0 := auto.step.getD q0 {}
               if !step0.isEmpty then
                 for e in st.out[u]! do
-                  if let .localNode u' := e.target then
+                  match e.target with
+                  | .localNode u' =>
                     if let some q' := step0[e.role]? then
                       (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u' q'
+                  | .satNode v =>
+                    if let some q' := step0[e.role]? then
+                      let cv := sctx.ctx.stCanonArr.getD v v
+                      if !(sctx.ctx.visByPair.getD (ρ', g') {}).contains (cv, q') then
+                        let mat? := (st.out[u]!).findSome? fun e' =>
+                          if e'.group == e.group then
+                            match e'.target with | .localNode u' => some u' | .satNode _ => none
+                          else none
+                        match mat? with
+                        | some uNew =>
+                          (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') uNew q'
+                        | none =>
+                          match st.materializeSatTarget c sctx u e.group v with
+                          | some (uNew, st') =>
+                            st := st'
+                            chainAdded := true
+                            (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') uNew q'
+                          | none =>
+                            return { st with clashed := true }
                 for (rIn, u') in st.inn[u]! do
                   if let some q' := step0[sctx.ix.inverse.getD rIn rIn]? then
                     (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u' q'
@@ -1515,10 +1535,32 @@ private partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx
           let stepQ := auto.step.getD q {}
           if stepQ.isEmpty || u ≥ st.rep.size then continue
           for e in st.out[u]! do
-            if let .localNode u' := e.target then
+            match e.target with
+            | .localNode u' =>
               if let some q' := stepQ[e.role]? then
                 if !vis.contains (u', q') then
                   vis := vis.insert (u', q'); queue := queue.push (u', q')
+            | .satNode v =>
+              if let some q' := stepQ[e.role]? then
+                let cv := sctx.ctx.stCanonArr.getD v v
+                if !(sctx.ctx.visByPair.getD pg {}).contains (cv, q') then
+                  let mat? := (st.out[u]!).findSome? fun e' =>
+                    if e'.group == e.group then
+                      match e'.target with | .localNode u' => some u' | .satNode _ => none
+                    else none
+                  match mat? with
+                  | some uNew =>
+                    if !vis.contains (uNew, q') then
+                      vis := vis.insert (uNew, q'); queue := queue.push (uNew, q')
+                  | none =>
+                    match st.materializeSatTarget c sctx u e.group v with
+                    | some (uNew, st') =>
+                      st := st'
+                      chainAdded := true
+                      if !vis.contains (uNew, q') then
+                        vis := vis.insert (uNew, q'); queue := queue.push (uNew, q')
+                    | none =>
+                      return { st with clashed := true }
           for (rIn, u') in st.inn[u]! do
             if let some q' := stepQ[sctx.ix.inverse.getD rIn rIn]? then
               if !vis.contains (u', q') then
@@ -3279,7 +3321,18 @@ private partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cac
                 | .sat g => return (.sat g, rem)
                 | .clashed => pure ()
                 | .incomplete => allClashed := false
-            let tailChoices : Array Nat := if rhsBlocked || altRhsFirst then spawn else #[rhs] ++ spawn
+            let preferSpawnNom := !sctx.critNomRoot.isEmpty && s.hasNom.getD u false &&
+              spawn.any fun nk => match t.nodes.getD nk .top with
+                | .some ρ _ =>
+                  let supR := sctx.ix.superRoles.getD ρ #[]
+                  (s.labelList[u]!).any fun k0 => match t.nodes.getD k0 .top with
+                    | .all ρ' _ => supR.contains ρ'
+                    | _ => false
+                | _ => false
+            let tailChoices : Array Nat :=
+              if rhsBlocked || altRhsFirst then spawn
+              else if preferSpawnNom then spawn.push rhs
+              else #[rhs] ++ spawn
             for ch in tailChoices do
               if rem == 0 then return (.incomplete, 0)
               let (rC, remC) := searchSatAux c sctx cache allowGraft rem (sU.addLabel c sctx u ch) repairFuel
@@ -5908,6 +5961,22 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                   labels := labels.modify u (·.insert nk)
                   labelList := labelList.modify u (·.push nk)
                   queue := queue.push (u, nk); changed := true; uModified := true; fixed := true; break
+            if !fixed && allowCritNoms && hasNom.getD u false then
+              for nk in duals do
+                if let .some ρ _ := t.nodes.getD nk .top then
+                  let supR := sctx.ix.superRoles.getD ρ #[]
+                  let hasRelAll := (labelList[u]!).any fun k0 =>
+                    match t.nodes.getD k0 .top with
+                    | .all ρ' _ => supR.contains ρ'
+                    | _ => false
+                  let hasRelMax := (labelList[u]!).any fun k0 =>
+                    match t.nodes.getD k0 .top with
+                    | .max _ sM _ => supR.contains sM
+                    | _ => false
+                  if hasRelAll && !hasRelMax && !checkLabelClash (labels[u]!) nk then
+                    labels := labels.modify u (·.insert nk)
+                    labelList := labelList.modify u (·.push nk)
+                    queue := queue.push (u, nk); changed := true; uModified := true; fixed := true; break
             if !fixed && !checkLabelClash (labels[u]!) rhs then
               labels := labels.modify u (·.insert rhs)
               labelList := labelList.modify u (·.push rhs)
