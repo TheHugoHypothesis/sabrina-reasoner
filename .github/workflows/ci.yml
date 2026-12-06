@@ -22,8 +22,8 @@ jobs:
           lint: "false"
           use-mathlib-cache: "false"
 
-      - name: Build test libraries (SabrinaTests + LogicTests)
-        run: lake build SabrinaTests LogicTests
+      - name: Build test library (SabrinaTests)
+        run: lake build SabrinaTests
 
       - name: Axiom audit (standard axioms only, zero sorry)
         run: python3 scripts/verify_axioms.py

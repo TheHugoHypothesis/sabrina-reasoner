@@ -4,7 +4,6 @@ open Lake DSL
 package sabrinaWorkspace where
   version := v!"1.3.0"
 
-require logicCore from "packages/logic-core"
 require sabrina from "packages/sabrina"
 
 @[default_target]

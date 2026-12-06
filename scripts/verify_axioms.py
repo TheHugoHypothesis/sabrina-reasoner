@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone foundational-axiom and zero-sorry audit for LogicCore + SABRINA."""
+"""Standalone foundational-axiom and zero-sorry audit for SABRINA."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 HEADLINE_MODULES = [
-    "Logic",
     "Sabrina",
     "Sabrina.Semantics.Data.Datatypes.StandardsCorrespondence",
     "Sabrina.Semantics.Data.Datatypes.XMLCorrespondence",
@@ -270,7 +269,7 @@ def strip_lean_comments(text: str) -> str:
 
 def scan_source() -> list[str]:
     violations: list[str] = []
-    for pkg in ("packages/logic-core", "packages/sabrina"):
+    for pkg in ("packages/sabrina",):
         for p in sorted((ROOT / pkg).rglob("*.lean")):
             if ".lake" in p.parts:
                 continue
@@ -320,7 +319,7 @@ def main() -> int:
         for e in src_err:
             print("ERROR:", e)
         return 1
-    print("  OK: zero sorry/admit/custom axioms across LogicCore and SABRINA.")
+    print("  OK: zero sorry/admit/custom axioms across SABRINA.")
 
     print("[2/2] Auditing Lean 4 kernel axiom dependencies for headline theorems...")
     ax_err = check_kernel_axioms()

@@ -1,6 +1,3 @@
-import Logic
-import Logic.FOL.Signature
-import LogicTests
 import Sabrina
 import SabrinaTests
 import Sabrina.Calculi.Tableau.SROIQD.Termination.Acyclic

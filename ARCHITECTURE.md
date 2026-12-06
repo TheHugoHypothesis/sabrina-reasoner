@@ -134,7 +134,7 @@ The certified `classifyCoupled` stays exactly as proved. The pipeline runs `clas
 3. Wire it into a procedure through the pattern above, and let the Strategy choose it.
 4. Run the gates:
    - `lake build`
-   - `lake build SabrinaTests LogicTests`
+   - `lake build SabrinaTests`
    - `python3 scripts/verify_axioms.py`
    - `python3 scripts/check_layers.py`
    - `python3 scripts/check_trust.py`

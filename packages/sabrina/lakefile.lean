@@ -4,8 +4,6 @@ open Lake DSL
 package sabrina where
   version := v!"1.3.0"
 
-require logicCore from "../logic-core"
-
 @[default_target]
 lean_lib Sabrina where
   globs := #[Glob.one `Sabrina, Glob.submodules `Sabrina]

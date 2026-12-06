@@ -22,8 +22,8 @@ jobs:
           lint: "false"
           use-mathlib-cache: "false"
 
-      - name: Build test libraries
-        run: lake build SabrinaTests LogicTests
+      - name: Build test library
+        run: lake build SabrinaTests
 
       - name: Strip binaries for release
         run: |

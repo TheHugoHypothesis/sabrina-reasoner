@@ -15,7 +15,7 @@ Materialization reduces to one certified call of the coupled classifier when the
 
 The source tree is layered, with no upward imports (`scripts/check_layers.py`). No correctness proof depends on what the untrusted search computes (`scripts/check_trust.py`). Search parameters live in one `Strategy` record exposed on the command line, and tracing is proof-neutral (`--trace`, `sabrina-dev`).
 
-Gates for every change: `lake build`, `lake build SabrinaTests LogicTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, W3C conformance 42/42. Performance is compared against Konclude.
+Gates for every change: `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, W3C conformance 42/42. Performance is compared against Konclude.
 
 ## Next steps
 
