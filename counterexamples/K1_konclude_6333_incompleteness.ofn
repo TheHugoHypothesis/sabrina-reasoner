@@ -1,0 +1,70 @@
+Prefix(:=<http://ontology.dumontierlab.com/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+
+Ontology(<http://example.org/sabrina/counterexamples/K1_konclude_6333_incompleteness>
+
+  Declaration(Class(:AcylCompound))
+  Declaration(Class(:AcylGroup))
+  Declaration(Class(:Alkyl))
+  Declaration(Class(:Aryl))
+  Declaration(Class(:CarbonAtom))
+  Declaration(Class(:CarbonGroup))
+  Declaration(Class(:CarbonylCompound))
+  Declaration(Class(:CarbonylGroup))
+  Declaration(Class(:HydrogenAtom))
+  Declaration(Class(:Ketone))
+  Declaration(Class(:KetoneGroup))
+  Declaration(Class(:OrganicCompound))
+  Declaration(Class(:OrganicGroup))
+  Declaration(Class(:OxygenAtom))
+
+  Declaration(ObjectProperty(:hasAromaticBondWith))
+  Declaration(ObjectProperty(:hasDoubleBondWith))
+  Declaration(ObjectProperty(:hasPart))
+  Declaration(ObjectProperty(:hasSingleBondWith))
+
+  SymmetricObjectProperty(:hasSingleBondWith)
+
+  SubClassOf(:CarbonGroup :OrganicGroup)
+
+  EquivalentClasses(:OrganicGroup ObjectUnionOf(:Alkyl :Aryl :HydrogenAtom))
+  EquivalentClasses(:Aryl ObjectIntersectionOf(
+    ObjectSomeValuesFrom(:hasAromaticBondWith :CarbonAtom)
+    :CarbonAtom))
+  EquivalentClasses(:OrganicCompound ObjectIntersectionOf(
+    ObjectSomeValuesFrom(:hasPart :OrganicGroup)
+    ObjectSomeValuesFrom(:hasPart :CarbonGroup)))
+  EquivalentClasses(:CarbonylGroup ObjectIntersectionOf(
+    ObjectSomeValuesFrom(:hasSingleBondWith ObjectIntersectionOf(
+      ObjectSomeValuesFrom(:hasDoubleBondWith :OxygenAtom)
+      :CarbonAtom))
+    :OrganicGroup))
+  EquivalentClasses(:CarbonylCompound ObjectIntersectionOf(
+    ObjectSomeValuesFrom(:hasPart :CarbonylGroup)
+    :OrganicCompound))
+  EquivalentClasses(:AcylGroup ObjectIntersectionOf(
+    ObjectSomeValuesFrom(:hasSingleBondWith ObjectIntersectionOf(
+      :CarbonAtom
+      ObjectSomeValuesFrom(:hasDoubleBondWith :OxygenAtom)
+      ObjectSomeValuesFrom(:hasSingleBondWith :OrganicGroup)
+      ObjectMinCardinality(2 :hasSingleBondWith)))
+    :OrganicGroup))
+  EquivalentClasses(:AcylCompound ObjectIntersectionOf(
+    ObjectSomeValuesFrom(:hasPart :AcylGroup)
+    :OrganicCompound))
+  EquivalentClasses(:KetoneGroup ObjectIntersectionOf(
+    ObjectSomeValuesFrom(:hasSingleBondWith ObjectIntersectionOf(
+      :CarbonAtom
+      ObjectSomeValuesFrom(:hasDoubleBondWith :OxygenAtom)
+      ObjectSomeValuesFrom(:hasSingleBondWith :CarbonGroup)
+      ObjectExactCardinality(2 :hasSingleBondWith :CarbonAtom)))
+    :CarbonGroup))
+  EquivalentClasses(:Ketone ObjectIntersectionOf(
+    ObjectSomeValuesFrom(:hasPart :KetoneGroup)
+    :OrganicCompound))
+
+)

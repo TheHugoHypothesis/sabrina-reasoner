@@ -66,6 +66,49 @@ private def collectUnsupAnteDuals : Concept → List Concept
   | .conj a b => collectUnsupAnteDuals a ++ collectUnsupAnteDuals b
   | c => c.dual :: collectMaxDuals c.dual
 
+/-- True if `c` mentions any class IRI in `deps` positively. -/
+private def mentionsDepClass (deps : Std.HashSet IRI) : Concept → Bool
+  | .lit a true => deps.contains a
+  | .conj a b | .disj a b => mentionsDepClass deps a || mentionsDepClass deps b
+  | .some _ b | .all _ b | .min _ _ b | .max _ _ b => mentionsDepClass deps b
+  | _ => false
+
+/-- Extract the target class IRI from a TBox consequent, including role-absorbed forms
+    `∀ ρ . A` produced by `absorbOntology`. -/
+private def supTargetClass : Concept → Option IRI
+  | .lit a true => some a
+  | .all _ b => supTargetClass b
+  | _ => none
+
+/-- Collect duals for unsupported TBox antecedents and for supported TBox axioms that
+    transitively depend on classes defined by unsupported antecedents (so contrapositive
+    backward-chaining in `searchSatAux` / `proveUnsatAux` can intern their antecedent duals). -/
+private def collectUnsupDepDuals (p : Problem) : List Concept := Id.run do
+  let mut deps : Std.HashSet IRI := {}
+  let mut hasAny := false
+  for q in p.tbox do
+    if hasUnsupConjunct q.sub then
+      hasAny := true
+      if let some a := supTargetClass q.sup then
+        deps := deps.insert a
+  if !hasAny then return []
+  -- Fixed-point closure over classes whose defining antecedent mentions a `deps` class.
+  for _ in [0:16] do
+    let mut changed := false
+    for q in p.tbox do
+      if let some a := supTargetClass q.sup then
+        if !deps.contains a && mentionsDepClass deps q.sub then
+          deps := deps.insert a
+          changed := true
+    if !changed then break
+  let mut out : List Concept := []
+  for q in p.tbox do
+    if hasUnsupConjunct q.sub || mentionsDepClass deps q.sub then
+      out := collectUnsupAnteDuals q.sub ++ out
+      if let some a := supTargetClass q.sup then
+        out := .lit a false :: out
+  return out
+
 /-- Collect duals of positive data restrictions in TBox antecedents so the local search can
     refute a `dataAnte` rule (`∃dp.d ⊑ B` when `¬B` holds) by adding `∀dp.¬d`. -/
 private def collectDataAnteDuals : Concept → List Concept
@@ -79,10 +122,10 @@ def coupledCoreSeeds (p : Problem) (namedClasses : List IRI) (abox : ABoxSeeds) 
   namedClasses.map (fun a => .lit a true) ++
   namedClasses.map (fun a => .lit a false) ++
   abox.concepts ++
+  collectUnsupDepDuals p ++
   p.tbox.flatMap (fun q =>
     collectMaxDuals q.sub ++ collectMaxDuals q.sup ++
-    collectDataAnteDuals q.sub ++
-    if hasUnsupConjunct q.sub then collectUnsupAnteDuals q.sub else [])
+    collectDataAnteDuals q.sub)
 
 private def coupledBuildSigSet (namedClasses : List IRI) : Std.HashSet IRI :=
   namedClasses.foldl (fun s c => s.insert c) {}
@@ -243,22 +286,35 @@ private def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result
           models.any (fun g => !(g.labels.getD 0 {}).contains j)
         | _ => true
 
-/-- Build per-shared-model concept-ID → local-node index for O(1) class lookup. -/
-private def buildSharedModelIndex (sharedModels : Array LocalGraph) :
-    Array (Std.HashMap Nat Nat) := Id.run do
-  let mut idxs : Array (Std.HashMap Nat Nat) := Array.mkEmpty sharedModels.size
+/-- Build per-shared-model concept-ID → local-node index for O(1) class lookup.
+    For hub+bit-slice models (`g.rep.size ∈ [2, 32]`, no overrides, large root hub `0`),
+    collect all slice nodes `u ≥ 1` carrying each excluded-side named class so `sharedRefs`
+    can bulk-refute all non-subsumers in O(1). -/
+private def buildSharedModelIndex (c : CoreTBox p) (sharedModels : Array LocalGraph) :
+    Array (Std.HashMap Nat (Array Nat)) := Id.run do
+  let mut idxs : Array (Std.HashMap Nat (Array Nat)) := Array.mkEmpty sharedModels.size
   for g in sharedModels do
-    let mut m : Std.HashMap Nat Nat := {}
-    -- Primary pass: map each node's representative concept to that node
-    for u in [0:g.rep.size] do
-      let k := g.rep[u]!
-      if !m.contains k then m := m.insert k u
-    -- Secondary pass (for nodes whose rep was overwritten by a nominal override):
-    -- map any concept in `g.labelList[u]` not yet indexed
-    if !g.nomOverrides.isEmpty then
-      for u in [0:g.rep.size] do
+    let mut m : Std.HashMap Nat (Array Nat) := {}
+    let isHubSlices := g.rep.size ≥ 2 && g.rep.size ≤ 32 && g.nomOverrides.isEmpty &&
+      (g.labelList.getD 0 #[]).size ≥ 64
+    if isHubSlices then
+      let lab0 := g.labels.getD 0 {}
+      for u in [1:g.rep.size] do
         for k in g.labelList.getD u #[] do
-          if !m.contains k then m := m.insert k u
+          if !lab0.contains k then
+            if let .lit _ true := c.table.nodes.getD k .top then
+              m := m.alter k fun o => some ((o.getD #[]).push u)
+    else
+      -- Primary pass: map each node's representative concept to that node
+      for u in [0:g.rep.size] do
+        let k := g.rep[u]!
+        if !m.contains k then m := m.insert k #[u]
+      -- Secondary pass (for nodes whose rep was overwritten by a nominal override):
+      -- map any concept in `g.labelList[u]` not yet indexed
+      if !g.nomOverrides.isEmpty then
+        for u in [0:g.rep.size] do
+          for k in g.labelList.getD u #[] do
+            if !m.contains k then m := m.insert k #[u]
     idxs := idxs.push m
   return idxs
 
@@ -273,7 +329,7 @@ private def coupledSearchCtxP (params : CoupledParams) (core : CoreTBox p) (ix :
     only invokes per-class SAT/UNSAT tableau search on any leftover candidates. -/
 private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res : Result)
     (stBase : State) (critBase : Array Bool)
-    (sharedModels : Array LocalGraph) (sharedIdx : Array (Std.HashMap Nat Nat))
+    (sharedModels : Array LocalGraph) (sharedIdx : Array (Std.HashMap Nat (Array Nat)))
     (sctxSat sctxUnsat : CoupledSearchCtx)
     (cache : CoupledSubGraphCache) (sig : Std.HashSet IRI) (a : IRI) : Option CoupledClassCert := Id.run do
   match coupledClassStatusAtBase c sctxSat.ix res stBase critBase a with
@@ -287,9 +343,10 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
     -- Phase 1: Check `sharedModels` in O(k) before running per-class search!
     let mut sharedRefs : Array (Nat × Nat) := #[]
     for mi in [0:sharedModels.size] do
-      if let some u := (sharedIdx[mi]!)[idxA]? then
-        if u < sharedModels[mi]!.rep.size && (sharedModels[mi]!.labels.getD u {}).contains idxA then
-          sharedRefs := sharedRefs.push (mi, u)
+      if let some us := (sharedIdx[mi]!)[idxA]? then
+        for u in us do
+          if u < sharedModels[mi]!.rep.size && (sharedModels[mi]!.labels.getD u {}).contains idxA then
+            sharedRefs := sharedRefs.push (mi, u)
     let mut models : Array LocalGraph := #[]
     let (g0, u0) ← match sharedRefs[0]? with
       | some (mi, u) => pure (sharedModels[mi]!, u)
@@ -315,6 +372,11 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
             !(sharedModels[mi]!.labels.getD u {}).contains j
           if !refutedByShared then
             remaining := remaining.push (b, j)
+    -- If `g0` came from `sharedRefs` and left open candidates on a large `unsupTBox` ontology,
+    -- one fresh per-class model `searchSatCoupled #[idxA]` usually refutes all remaining candidates at once.
+    if models.isEmpty && !remaining.isEmpty && sctxSat.ctx.unsupTBox.size > 32 then
+      if let .sat g := searchSatCoupled c sctxSat #[idxA] cache params.satBudget params.satLevels then
+        models := models.push g
     -- Phase 2a: one joint search `A ⊓ ¬B₁ ⊓ … ⊓ ¬Bₖ` usually refutes every leftover candidate
     -- at once (non-subsumptions dominate); otherwise fall back to the per-candidate loop.
     let open_ := remaining.filter fun bj => !models.any (fun g => !(g.labels.getD 0 {}).contains bj.2)
@@ -344,6 +406,13 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
           return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "pair"), ("a", .str a), ("b", .str b)]) fun _ => none
     return some (.critSat idxA satSubs sharedRefs models extraSubs)
 
+/-- Lightweight summary of a verified `CoupledClassCert`, allowing the large `LocalGraph` /
+    `IntRefute` witness objects to be freed as soon as `verifyClassCert` accepts them. -/
+private structure VerifiedClassOut where
+  isUnsat : Bool
+  isCritSat : Bool
+  allSubs : Array IRI
+
 /-- Worker wrapper: solve class `a` and immediately check its certificate via `verifyClassCert`
     so verification runs in parallel across all workers with zero main-thread re-checking. -/
 private def coupledSolveAndVerify (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
@@ -351,16 +420,29 @@ private def coupledSolveAndVerify (core : CoreTBox p) (ix : CoreTBox.Index) (res
     (sharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (sig : Std.HashSet IRI) (solveFn : IRI → Option CoupledClassCert)
-    (a : IRI) : Option CoupledClassCert :=
+    (a : IRI) : Option VerifiedClassOut :=
   match solveFn a with
   | some cert =>
-    if verifyClassCert core ix res stBase critBase sharedModels stSat critSat ctxSat sig a cert then some cert else none
+    if verifyClassCert core ix res stBase critBase sharedModels stSat critSat ctxSat sig a cert then
+      some {
+        isUnsat := cert.isUnsat
+        isCritSat := match cert with | .critSat .. => true | _ => false
+        allSubs := cert.allSubs
+      }
+    else none
   | none => none
+
+private def buildCertMap (certsList : List (IRI × Option VerifiedClassOut)) :
+    Std.HashMap IRI VerifiedClassOut :=
+  certsList.foldl (init := {}) fun m ac =>
+    match ac.2 with
+    | some out => m.insert ac.1 out
+    | none => m
 
 /-- Check that every class has a verified certificate, check consistency, and build the
     deterministic `ClassHierarchy` from `certsList`. -/
 private def coupledFinalize (c : CoreTBox p) (stBase : State) (critBase : Array Bool) (namedClasses : List IRI)
-    (certsList : List (IRI × Option CoupledClassCert)) (numWorkers : Nat := 8) : Option ClassHierarchy :=
+    (certsList : List (IRI × Option VerifiedClassOut)) (numWorkers : Nat := 8) : Option ClassHierarchy :=
   let allOk := certsList.all fun ac => ac.2.isSome
   if !allOk then none
   else
@@ -368,22 +450,18 @@ private def coupledFinalize (c : CoreTBox p) (stBase : State) (critBase : Array 
       coupledHasRootNodeState c stBase critBase ||
       certsList.any fun ac =>
         match ac.2 with
-        | some (.critSat _ _ _ _ _) => true
-        | _ => false
+        | some out => out.isCritSat
+        | none => false
     if !consistentOk then none
     else
-      let certMap : Std.HashMap IRI CoupledClassCert :=
-        certsList.foldl (init := {}) fun m ac =>
-          match ac.2 with
-          | some cert => m.insert ac.1 cert
-          | none => m
+      let certMap := buildCertMap certsList
       let isUnsat := fun a =>
         match certMap[a]? with
-        | some cert => cert.isUnsat
+        | some out => out.isUnsat
         | none => false
       let subsOf := fun a =>
         match certMap[a]? with
-        | some cert => cert.allSubs
+        | some out => out.allSubs
         | none => #[]
       some (buildHierarchy namedClasses isUnsat subsOf numWorkers)
 
@@ -395,10 +473,16 @@ private def coupledSharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Re
     (params : CoupledParams) : List (Option LocalGraph) :=
   let sctxBase := coupledSearchCtxP params core ix stBase critBase ctxBase
     (some res.state.rep.size) (some res.state.nodeOf)
-  mapParallel numWorkers (fun seed =>
-    match buildSharedLocalModel core sctxBase seed with
-    | some g => if checkLocalModel core ix stBase critBase ctxBase g false then some g else none
-    | none => none) params.sharedSeeds params.tasksPerWorker
+  match buildHubSliceInputs core sctxBase with
+  | some (gFull, sctxSlice, sliceSeeds) =>
+    let slices := mapParallel numWorkers (buildOneHubSlice core sctxSlice) sliceSeeds.toList 1
+    let g := packHubSlices stBase.rep.size gFull slices
+    if checkLocalModel core ix stBase critBase ctxBase g false then [some g] else []
+  | none =>
+    mapParallel numWorkers (fun seed =>
+      match buildSharedLocalModel core sctxBase seed with
+      | some g => if checkLocalModel core ix stBase critBase ctxBase g false then some g else none
+      | none => none) params.sharedSeeds params.tasksPerWorker
 
 /-- Run the shared-model and parallel per-class tableau search against a certified base
     saturation state `(stBase, critBase, ctxBase)`, with `sharedRaw = coupledSharedRaw …`. -/
@@ -417,7 +501,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
       coupledSearchCtxP params core ix res.state res.critical ctxUnsat
   let sharedModels : Array LocalGraph :=
     (sharedRaw.filterMap id).toArray
-  let sharedIdx := buildSharedModelIndex sharedModels
+  let sharedIdx := buildSharedModelIndex core sharedModels
   -- Warm the sub-graph cache in proportion to the classes the base leaves to the search.
   let searchClasses := namedClasses.countP fun a =>
     match coupledClassStatusAtBase core ix res stBase critBase a with
@@ -439,7 +523,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
     let cache := Observability.timed "coupled.per_class.warm"
       (fun _ => warmCoupledCache core sctxBase warmNodes (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0))))
       (fun c => [("warm_nodes", .nat warmNodes), ("cached", .nat c.byNode.size)])
-    let certsList : List (IRI × Option CoupledClassCert) :=
+    let certsList : List (IRI × Option VerifiedClassOut) :=
       Observability.timed "coupled.per_class.par" (fun _ =>
         mapParallel numWorkers
           (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stBase critBase ctxBase sig
@@ -456,7 +540,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
       (mapParallel numWorkers
         (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig
           (solveOneClassCoupled core params res stBase critBase sharedModels sharedIdx sctxSat sctxUnsat cache sig) a))
-        namedClasses params.tasksPerWorker : List (IRI × Option CoupledClassCert))
+        namedClasses params.tasksPerWorker : List (IRI × Option VerifiedClassOut))
     if okSat then coupledFinalize core stBase critBase namedClasses certsList numWorkers
     else baseRun ()
   | none => baseRun ()
@@ -841,20 +925,17 @@ private theorem mem_foldl_insert_extra (xs : List (IRI × Nat × IntRefute))
       · exact .inr ⟨e, he, heq⟩
 
 private theorem certMap_lookup_of_allOk (namedClasses : List IRI)
-    (f : IRI → Option CoupledClassCert) (P : IRI → CoupledClassCert → Bool)
-    (hall : (namedClasses.map fun a => (a, f a)).all
-      (fun ac => match ac.2 with | some cert => P ac.1 cert | none => false) = true) :
-    let m : Std.HashMap IRI CoupledClassCert :=
-      (namedClasses.map fun a => (a, f a)).foldl (init := {}) fun m ac =>
-        match ac.2 with | some cert => m.insert ac.1 cert | none => m
-    ∀ a ∈ namedClasses, ∃ cert, m[a]? = some cert ∧ P a cert = true := by
-  have hstep : ∀ (xs : List IRI) (init : Std.HashMap IRI CoupledClassCert),
-      (∀ a cert, init[a]? = some cert → P a cert = true) →
-      (∀ x ∈ xs, ∃ cert, f x = some cert ∧ P x cert = true) →
+    (f : IRI → Option VerifiedClassOut) (P : IRI → VerifiedClassOut → Prop)
+    (hall : ∀ x ∈ namedClasses, ∃ out, f x = some out ∧ P x out) :
+    let m := buildCertMap (namedClasses.map fun a => (a, f a))
+    ∀ a ∈ namedClasses, ∃ out, m[a]? = some out ∧ P a out := by
+  have hstep : ∀ (xs : List IRI) (init : Std.HashMap IRI VerifiedClassOut),
+      (∀ a out, init[a]? = some out → P a out) →
+      (∀ x ∈ xs, ∃ out, f x = some out ∧ P x out) →
       let m := (xs.map fun a => (a, f a)).foldl (init := init) fun m ac =>
-        match ac.2 with | some cert => m.insert ac.1 cert | none => m
-      (∀ a cert, m[a]? = some cert → P a cert = true) ∧
-      (∀ a, (a ∈ xs ∨ ∃ c0, init[a]? = some c0) → ∃ cert, m[a]? = some cert ∧ P a cert = true) := by
+        match ac.2 with | some out => m.insert ac.1 out | none => m
+      (∀ a out, m[a]? = some out → P a out) ∧
+      (∀ a, (a ∈ xs ∨ ∃ c0, init[a]? = some c0) → ∃ out, m[a]? = some out ∧ P a out) := by
     intro xs
     induction xs with
     | nil =>
@@ -865,37 +946,29 @@ private theorem certMap_lookup_of_allOk (namedClasses : List IRI)
       · exact ⟨c0, hget, hinit a c0 hget⟩
     | cons x rest ih =>
       intro init hinit hxs
-      obtain ⟨certX, hfx, hPx⟩ := hxs x (List.mem_cons_self ..)
+      obtain ⟨outX, hfx, hPx⟩ := hxs x (List.mem_cons_self ..)
       simp only [List.map_cons, List.foldl_cons, hfx]
-      have hinit' : ∀ a cert, (init.insert x certX)[a]? = some cert → P a cert = true := by
-        intro a cert hget
+      have hinit' : ∀ a out, (init.insert x outX)[a]? = some out → P a out := by
+        intro a out hget
         rw [Std.HashMap.getElem?_insert] at hget
         by_cases heq : (x == a) = true
         · rw [heq, ite_eq_left rfl, Option.some.injEq] at hget
           have haEq := beq_iff_eq.mp heq
           subst haEq hget; exact hPx
-        · rw [ite_eq_right heq] at hget; exact hinit a cert hget
-      obtain ⟨h1, h2⟩ := ih (init.insert x certX) hinit' (fun y hy => hxs y (List.mem_cons_of_mem _ hy))
+        · rw [ite_eq_right heq] at hget; exact hinit a out hget
+      obtain ⟨h1, h2⟩ := ih (init.insert x outX) hinit' (fun y hy => hxs y (List.mem_cons_of_mem _ hy))
       refine ⟨h1, fun a ha => ?_⟩
       apply h2 a
       rcases ha with hmem | ⟨c0, hget⟩
       · rcases List.mem_cons.mp hmem with rfl | hrest
-        · exact .inr ⟨certX, by rw [Std.HashMap.getElem?_insert]; simp⟩
+        · exact .inr ⟨outX, by rw [Std.HashMap.getElem?_insert]; simp⟩
         · exact .inl hrest
       · by_cases heq : (x == a) = true
-        · exact .inr ⟨certX, by rw [Std.HashMap.getElem?_insert, ite_eq_left heq]⟩
+        · exact .inr ⟨outX, by rw [Std.HashMap.getElem?_insert, ite_eq_left heq]⟩
         · exact .inr ⟨c0, by rw [Std.HashMap.getElem?_insert, ite_eq_right heq]; exact hget⟩
-  have hxs : ∀ x ∈ namedClasses, ∃ cert, f x = some cert ∧ P x cert = true := by
-    intro x hx
-    have h1 := List.all_eq_true.mp hall (x, f x) (List.mem_map_of_mem hx)
-    cases hfx : f x with
-    | none => rw [hfx] at h1; cases h1
-    | some cert =>
-      rw [hfx] at h1
-      exact ⟨cert, rfl, h1⟩
-  dsimp only
+  dsimp only [buildCertMap]
   intro a ha
-  exact (hstep namedClasses {} (fun _ _ h => by simp at h) hxs).2 a (.inl ha)
+  exact (hstep namedClasses {} (fun _ _ h => by simp at h) hall).2 a (.inl ha)
 
 private theorem coupledCheckIntRefute_ind_unsat {p : Problem} (c : CoreTBox p) (classes : List IRI)
     {iri : IRI} {jInd : Nat} {pf : IntRefute}
@@ -1372,14 +1445,13 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
     change (if !(List.all (namedClasses.map fun a => (a, vf a)) fun ac => ac.2.isSome)
       then none else _) = some h at hfin
     rw [hallSome, Bool.not_true, ite_eq_right (by decide)] at hfin
-    have hallOk : ((namedClasses.map fun a => (a, vf a)).all fun ac =>
-        match ac.2 with
-        | some cert => verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig ac.1 cert
-        | none => false) = true := by
-      rw [List.all_eq_true]
-      intro ac hac
-      have hsome := List.all_eq_true.mp hallSome ac hac
-      obtain ⟨a, _, rfl⟩ := List.mem_map.mp hac
+    have hallOk : ∀ a ∈ namedClasses, ∃ out, vf a = some out ∧
+        ∃ cert, verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert = true ∧
+          out.isUnsat = cert.isUnsat ∧
+          out.isCritSat = (match cert with | .critSat .. => true | _ => false) ∧
+          out.allSubs = cert.allSubs := by
+      intro a ha
+      have hsome := List.all_eq_true.mp hallSome (a, vf a) (List.mem_map_of_mem ha)
       dsimp only [vf, coupledSolveAndVerify] at hsome ⊢
       cases hsol : solveFn a with
       | none => simp [hsol] at hsome
@@ -1387,26 +1459,32 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
         simp only [hsol] at hsome ⊢
         cases hvc : verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert with
         | false => simp [hvc] at hsome
-        | true => simp [hvc]
+        | true =>
+          simp only [↓reduceIte]
+          exact ⟨_, rfl, cert, hvc, rfl, rfl, rfl⟩
     cases hcons : (coupledHasRootNodeState core stBase critBase ||
         (namedClasses.map fun a => (a, vf a)).any fun ac =>
-          match ac.2 with | some (.critSat _ _ _ _ _) => true | _ => false) with
+          match ac.2 with | some out => out.isCritSat | none => false) with
     | false =>
       change (if !(coupledHasRootNodeState core stBase critBase ||
         List.any (namedClasses.map fun a => (a, vf a)) fun ac =>
-          match ac.2 with | some (.critSat _ _ _ _ _) => true | _ => false)
+          match ac.2 with | some out => out.isCritSat | none => false)
         then none else _) = some h at hfin
       rw [hcons] at hfin; simp at hfin
     | true =>
       change (if !(coupledHasRootNodeState core stBase critBase ||
         List.any (namedClasses.map fun a => (a, vf a)) fun ac =>
-          match ac.2 with | some (.critSat _ _ _ _ _) => true | _ => false)
+          match ac.2 with | some out => out.isCritSat | none => false)
         then none else _) = some h at hfin
       rw [hcons, Bool.not_true, ite_eq_right (by decide)] at hfin
       injection hfin with hfinEq
       subst hfinEq
       have hmapSpec := certMap_lookup_of_allOk namedClasses vf
-        (fun a cert => verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert) hallOk
+        (fun a out => ∃ cert, verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert = true ∧
+          out.isUnsat = cert.isUnsat ∧
+          out.isCritSat = (match cert with | .critSat .. => true | _ => false) ∧
+          out.allSubs = cert.allSubs) hallOk
+      dsimp only [vf, res, sig] at hmapSpec
       have hsatO : Satisfiable datatypeMap o := by
         rw [hmodels]
         rcases Bool.or_eq_true_iff.mp hcons with hactAny | hcritAny
@@ -1421,40 +1499,47 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
             (certifySatClosed_rootSomeOk core hcoreP hcertClosed _ ⟨hvLt, hvCr, hvCl⟩ hvRoot)
           exact ⟨_, hm⟩
         · obtain ⟨ac, hacMem, hacSat⟩ := List.any_eq_true.mp hcritAny
-          have hvc := List.all_eq_true.mp hallOk ac hacMem
           obtain ⟨a, haMem, rfl⟩ := List.mem_map.mp hacMem
-          cases hsol : vf a with
-          | none => rw [hsol] at hacSat; cases hacSat
-          | some cert =>
-            rw [hsol] at hacSat hvc
-            cases cert with
-            | critSat idxA satSubs sharedRefs models extraSubs =>
-              obtain ⟨i, hm, _, _⟩ := (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
-                hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 rfl |>.1
-              exact ⟨i, hm⟩
-            | _ => cases hacSat
+          obtain ⟨out, hvfa, cert, hvc, _, hcs, _⟩ := hallOk a haMem
+          rw [hvfa] at hacSat
+          dsimp only at hacSat
+          rw [hcs] at hacSat
+          cases cert with
+          | critSat idxA satSubs sharedRefs models extraSubs =>
+            obtain ⟨i, hm, _, _⟩ := (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
+              hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 rfl |>.1
+            exact ⟨i, hm⟩
+          | _ => cases hacSat
       refine ⟨fun hc => Bool.noConfusion hc, fun _ => ⟨hsatO, ?_, ?_⟩⟩
       · intro c
         simp only [buildHierarchy, List.mem_filter]
         constructor
         · rintro ⟨hcMem, hcl⟩
-          obtain ⟨cert, hget, hvc⟩ := hmapSpec c hcMem
+          obtain ⟨out, hget, cert, hvc, huEq, _, _⟩ := hmapSpec c hcMem
           rw [hget] at hcl
+          dsimp only at hcl
+          rw [huEq] at hcl
           refine ⟨hcMem, ?_⟩
           rw [hunsatEq c hcMem]
           exact (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
             hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mp hcl
         · rintro ⟨hcMem, hent⟩
-          obtain ⟨cert, hget, hvc⟩ := hmapSpec c hcMem
+          obtain ⟨out, hget, cert, hvc, huEq, _, _⟩ := hmapSpec c hcMem
           rw [hunsatEq c hcMem] at hent
-          exact ⟨hcMem, by rw [hget]; exact (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
-            hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mpr hent⟩
+          refine ⟨hcMem, ?_⟩
+          rw [hget]
+          dsimp only
+          rw [huEq]
+          exact (verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
+            hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mpr hent
       · intro a b
         simp only [buildHierarchy, List.mem_flatMap]
         constructor
         · rintro ⟨a', ha'Mem, hab⟩
-          obtain ⟨cert, hget, hvc⟩ := hmapSpec a' ha'Mem
+          obtain ⟨out, hget, cert, hvc, huEq, _, hsEq⟩ := hmapSpec a' ha'Mem
           rw [hget] at hab
+          dsimp only at hab
+          simp only [huEq, hsEq] at hab
           by_cases hu : cert.isUnsat = true
           · simp only [hu, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
             obtain ⟨b', hb'Mem, haEq, hbEq⟩ := hab
@@ -1474,9 +1559,11 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
             rw [hsubEq a' ha'Mem b' hbMem]
             exact hentP
         · rintro ⟨haMem, hbMem, hent⟩
-          obtain ⟨cert, hget, hvc⟩ := hmapSpec a haMem
+          obtain ⟨out, hget, cert, hvc, huEq, _, hsEq⟩ := hmapSpec a haMem
           refine ⟨a, haMem, ?_⟩
           rw [hget]
+          dsimp only
+          simp only [huEq, hsEq]
           by_cases hu : cert.isUnsat = true
           · simp only [hu, ↓reduceIte, List.mem_map]; exact ⟨b, hbMem, rfl⟩
           · have huF : cert.isUnsat = false := Bool.eq_false_iff.mpr hu
@@ -1518,28 +1605,47 @@ private theorem coupledSolveWithBase_spec {o : Ontology} {p : Problem}
   let sctxBase0 := coupledSearchCtxP params core core.index stBase critBase ctxBase
     (some res0.state.rep.size) (some res0.state.nodeOf)
   let sharedRaw0 : List (Option LocalGraph) :=
-    params.sharedSeeds.map fun seed =>
-      match buildSharedLocalModel core sctxBase0 seed with
-      | some g => if checkLocalModel core core.index stBase critBase ctxBase g false then some g else none
-      | none => none
+    match buildHubSliceInputs core sctxBase0 with
+    | some (gFull, sctxSlice, sliceSeeds) =>
+      let slices := sliceSeeds.toList.map (buildOneHubSlice core sctxSlice)
+      let g := packHubSlices stBase.rep.size gFull slices
+      if checkLocalModel core core.index stBase critBase ctxBase g false then [some g] else []
+    | none =>
+      params.sharedSeeds.map fun seed =>
+        match buildSharedLocalModel core sctxBase0 seed with
+        | some g => if checkLocalModel core core.index stBase critBase ctxBase g false then some g else none
+        | none => none
   have hsharedOk : ∀ g ∈ (sharedRaw0.filterMap id).toArray.toList,
       checkLocalModel core core.index stBase critBase ctxBase g false = true := by
     intro g hgMem
     dsimp only [sharedRaw0] at hgMem
-    simp only [List.mem_filterMap] at hgMem
-    obtain ⟨og, hogMem, hogEq⟩ := hgMem
-    rw [List.mem_map] at hogMem
-    obtain ⟨seed, _, rfl⟩ := hogMem
-    dsimp only [id] at hogEq
-    cases hbm : buildSharedLocalModel core sctxBase0 seed with
-    | none => rw [hbm] at hogEq; cases hogEq
-    | some g' =>
-      rw [hbm] at hogEq; dsimp only at hogEq
-      cases hchk : checkLocalModel core core.index stBase critBase ctxBase g' false with
-      | false => rw [hchk] at hogEq; simp at hogEq
+    cases hbi : buildHubSliceInputs core sctxBase0 with
+    | some tri =>
+      rcases tri with ⟨gFull, sctxSlice, sliceSeeds⟩
+      rw [hbi] at hgMem; dsimp only at hgMem
+      cases hchk : checkLocalModel core core.index stBase critBase ctxBase
+          (packHubSlices stBase.rep.size gFull (sliceSeeds.toList.map (buildOneHubSlice core sctxSlice))) false with
+      | false => rw [hchk] at hgMem; simp at hgMem
       | true =>
-        rw [hchk] at hogEq; simp only [↓reduceIte, Option.some.injEq] at hogEq
-        subst hogEq; exact hchk
+        rw [hchk] at hgMem
+        simp only [↓reduceIte, List.filterMap_cons, id, List.filterMap_nil, List.mem_singleton] at hgMem
+        subst hgMem; exact hchk
+    | none =>
+      rw [hbi] at hgMem; dsimp only at hgMem
+      simp only [List.mem_filterMap] at hgMem
+      obtain ⟨og, hogMem, hogEq⟩ := hgMem
+      rw [List.mem_map] at hogMem
+      obtain ⟨seed, _, rfl⟩ := hogMem
+      dsimp only [id] at hogEq
+      cases hbm : buildSharedLocalModel core sctxBase0 seed with
+      | none => rw [hbm] at hogEq; cases hogEq
+      | some g' =>
+        rw [hbm] at hogEq; dsimp only at hogEq
+        cases hchk : checkLocalModel core core.index stBase critBase ctxBase g' false with
+        | false => rw [hchk] at hogEq; simp at hogEq
+        | true =>
+          rw [hchk] at hogEq; simp only [↓reduceIte, Option.some.injEq] at hogEq
+          subst hogEq; exact hchk
   generalize hsmDef : (sharedRaw0.filterMap id).toArray = sharedModels at hsolve hsharedOk
   cases hstack : (match sharedModels[0]? with
     | some gBase =>
