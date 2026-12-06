@@ -1,0 +1,956 @@
+import Sabrina.Engines.Coupled.Context
+
+namespace Sabrina.OWL2.SatGraph.Coupled
+
+open Sabrina.OWL2
+open Sabrina.OWL2.Datatypes
+open Sabrina.OWL2.SROIQD
+open Sabrina.OWL2.SROIQD.Termination
+open Sabrina.OWL2.Interned
+open Sabrina.OWL2.SatGraph
+open Sabrina.OWL2.SatGraph.Verification
+
+/-! ### 4. Proof-Producing UNSAT Tableau (`proveUnsatCoupled`) -/
+
+/-- Linear proof step logged during deterministic propagation in `proveUnsatCoupled`. -/
+private inductive PStep where
+  | satTransfer (u j : Nat) (ks : Array Nat)
+  | addTop (u j : Nat)
+  | told (u idx : Nat)
+  | conjElim (u j : Nat)
+  | conjIntro (u l r k : Nat)
+  | disjIntro (u j k : Nat) (isRight : Bool)
+  | existIntro (u w ρ f k : Nat)
+  | selfIntro (u ρ k : Nat)
+  | selfElim (u j ρ : Nat)
+  | reflexiveEdge (u idx : Nat)
+  | roleSub (u w ρ s : Nat)
+  | roleInv (u w ρ : Nat)
+  | roleChain (nodes roles : Array Nat) (chainIdx : Nat)
+  | existsElim (u j : Nat)
+  | allElim (u w j ρ : Nat)
+  | nomMerge (u w j : Nat)
+  | aboxClass (u idx : Nat)
+  | aboxObj (u w idx : Nat)
+  | introNom (a : Individual) (j : Nat)
+  | aboxSame (u idx : Nat)
+  | aboxData (u idx : Nat) (isNeg : Bool)
+  | dataImpliesStep (u j k : Nat)
+
+private def wrapPSteps (steps : Array PStep) (leaf : IntRefute) : IntRefute :=
+  steps.foldr (init := leaf) fun step acc =>
+    match step with
+    | .satTransfer u j ks => .satTransfer u j ks acc
+    | .addTop u j => .addTop u j acc
+    | .told u idx => .told u idx acc
+    | .conjElim u j => .conjElim u j acc
+    | .conjIntro u l r k => .conjIntro u l r k acc
+    | .disjIntro u j k isR => .disjIntro u j k isR acc
+    | .existIntro u w ρ f k => .existIntro u w ρ f k acc
+    | .selfIntro u ρ k => .selfIntro u ρ k acc
+    | .selfElim u j ρ => .selfElim u j ρ acc
+    | .reflexiveEdge u idx => .reflexiveEdge u idx acc
+    | .roleSub u w ρ s => .roleSub u w ρ s acc
+    | .roleInv u w ρ => .roleInv u w ρ acc
+    | .roleChain ns rs ci => .roleChain ns rs ci acc
+    | .existsElim u j => .existsElim u j acc
+    | .allElim u w j ρ => .allElim u w j ρ acc
+    | .nomMerge u w j => .nomMerge u w j acc
+    | .aboxClass u idx => .aboxClass u idx acc
+    | .aboxObj u w idx => .aboxObj u w idx acc
+    | .introNom a j => .introNom a j acc
+    | .aboxSame u idx => .aboxSame u idx acc
+    | .aboxData u idx isNeg => .aboxData u idx isNeg acc
+    | .dataImpliesStep u j k => .dataImpliesStep u j k acc
+
+/-- Proof-search branch state mirroring `RBranch` with indexed lookups for fast rule firing. -/
+private structure PState where
+  branch : RBranch
+  labelLists : Std.HashMap Nat (Array Nat) := {}
+  outEdges : Std.HashMap Nat (Array (Nat × Nat)) := {}   -- u ↦ #[(ρ, w)]
+  inEdges : Std.HashMap Nat (Array (Nat × Nat)) := {}    -- w ↦ #[(ρ, u)]
+  activeNodes : Array Nat := #[0]
+  transferred : Std.HashSet (Nat × Nat) := {}
+  expanded : Std.HashSet (Nat × Nat) := {}
+  nomNodes : Std.HashMap Nat Nat := {}                   -- nomId ↦ canonical node u
+  labelQueue : Array (Nat × Nat) := #[]
+  qHead : Nat := 0
+  clash : Option IntRefute := none
+
+private def PState.init (premises : Array Nat) : PState := Id.run do
+  let b := RBranch.ofPremises premises
+  let mut ll : Array Nat := #[]
+  let mut q : Array (Nat × Nat) := #[]
+  let mut seen : Std.HashSet Nat := {}
+  for k in premises do
+    if !seen.contains k then
+      seen := seen.insert k
+      ll := ll.push k
+      q := q.push (0, k)
+  return {
+    branch := b
+    labelLists := ({} : Std.HashMap Nat (Array Nat)).insert 0 ll
+    activeNodes := #[0]
+    labelQueue := q
+  }
+
+private def PState.addLabelLocal (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps : PState)
+    (u k : Nat) : PState :=
+  if ps.clash.isSome || ps.branch.hasLabel u k || u ≥ ps.branch.nextNode then ps
+  else
+    let b' := ps.branch.addLabel u k
+    let ps' : PState := { ps with
+      branch := b'
+      labelLists := ps.labelLists.alter u fun o => some ((o.getD #[]).push k)
+      labelQueue := ps.labelQueue.push (u, k) }
+    -- Immediate clash checks
+    match c.concept k with
+    | .bottom => { ps' with clash := some (.clashBot u k) }
+    | _ =>
+      match sctx.dualOf.getD k none with
+      | some nk =>
+        if b'.hasLabel u nk then { ps' with clash := some (.clashDual u k nk) }
+        else checkSatClash ps'
+      | none => checkSatClash ps'
+where
+  checkSatClash (ps' : PState) : PState :=
+    match sctx.st.nodeOf[k]? with
+    | some v =>
+      if v < sctx.st.rep.size && sctx.st.clashed.getD v false then
+        { ps' with clash := some (.clashSat u k) }
+      else ps'
+    | none => ps'
+
+private def PState.addEdgeLocal (ps : PState) (ρ u w : Nat) : PState :=
+  if ps.clash.isSome || ps.branch.edges.contains (ρ, u, w) then ps
+  else
+    { ps with
+      branch := ps.branch.addEdge ρ u w
+      outEdges := ps.outEdges.alter u fun o => some ((o.getD #[]).push (ρ, w))
+      inEdges := ps.inEdges.alter w fun o => some ((o.getD #[]).push (ρ, u)) }
+
+private def PState.applyMerge (ps : PState) (keep drop : Nat) : PState := Id.run do
+  let b' := ps.branch.mergeNodes keep drop
+  let mut ll : Std.HashMap Nat (Array Nat) := {}
+  let mut q : Array (Nat × Nat) := #[]
+  for (u, s) in b'.labels do
+    let arr := s.toArray
+    ll := ll.insert u arr
+    if u == keep then
+      for k in arr do q := q.push (keep, k)
+  let mut outE : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  let mut inE : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  for (ρ, u, w) in b'.edges do
+    outE := outE.alter u fun o => some ((o.getD #[]).push (ρ, w))
+    inE := inE.alter w fun o => some ((o.getD #[]).push (ρ, u))
+  let mut clash : Option IntRefute := none
+  if b'.negs.contains (keep, keep) then
+    clash := some (.clashNeqSelf keep)
+  let act := ps.activeNodes.filter (· != drop)
+  let mut nomN : Std.HashMap Nat Nat := {}
+  for (j, u) in ps.nomNodes do
+    nomN := nomN.insert j (if u == drop then keep else u)
+  return {
+    branch := b', labelLists := ll, outEdges := outE, inEdges := inE,
+    activeNodes := act, transferred := ps.transferred, expanded := ps.expanded,
+    nomNodes := nomN, labelQueue := q, qHead := 0, clash
+  }
+
+/-- Check edge clashes (`irref`, `asym`, `disj`, `selfNeg`, `negObj`) after adding `(ρ, u, w)`. -/
+private def checkEdgeClashes (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps : PState)
+    (ρ u w : Nat) : Option IntRefute := Id.run do
+  if u == w then
+    if let some idx := sctx.irrefByRole[ρ]? then
+      return some (.clashIrref u idx)
+    for j in ps.labelLists.getD u #[] do
+      if let .atom (.self r false) := c.table.nodes.getD j .top then
+        if c.table.lookupRole r == some ρ then
+          return some (.clashSelfNeg u j ρ)
+  if let some idx := sctx.asymByRole[ρ]? then
+    if ps.branch.edges.contains (ρ, w, u) then
+      return some (.clashAsym u w idx)
+  for (other, idx, isSecond) in sctx.disjByRole.getD ρ #[] do
+    if ps.branch.edges.contains (other, u, w) then
+      let _ := isSecond
+      return some (.clashDisj u w idx)
+  for (ja, jb, idx) in sctx.negObjByRole.getD ρ #[] do
+    if ps.branch.hasLabel u ja && ps.branch.hasLabel w jb then
+      return some (.clashNegObj u w idx)
+  return none
+
+private instance : Inhabited PState := ⟨{ branch := {} }⟩
+
+/-- Propagate deterministic rules in `PState`, returning `(newState, loggedSteps)`. -/
+private partial def PState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps0 : PState) :
+    PState × Array PStep := Id.run do
+  let t := c.table
+  let mut ps := ps0
+  let mut steps : Array PStep := #[]
+
+  -- Helper closure-free edge addition with superRole + inverse closure
+  let addEdgeClosed := fun (ps : PState) (steps : Array PStep) (ρ u w : Nat) => Id.run do
+    let mut ps := ps
+    let mut steps := steps
+    if ps.clash.isSome then return (ps, steps)
+    let mut newEdges : Array (Nat × Nat × Nat) := #[]
+    if !ps.branch.edges.contains (ρ, u, w) then
+      ps := ps.addEdgeLocal ρ u w
+      newEdges := newEdges.push (ρ, u, w)
+    for sup in sctx.ix.superRoles.getD ρ #[] do
+      if !ps.branch.edges.contains (sup, u, w) then
+        ps := ps.addEdgeLocal sup u w
+        steps := steps.push (.roleSub u w ρ sup)
+        newEdges := newEdges.push (sup, u, w)
+    if ρ < t.roles.size then
+      let invR := sctx.ix.inverse.getD ρ ρ
+      if !ps.branch.edges.contains (invR, w, u) then
+        ps := ps.addEdgeLocal invR w u
+        steps := steps.push (.roleInv u w ρ)
+        newEdges := newEdges.push (invR, w, u)
+        for sup in sctx.ix.superRoles.getD invR #[] do
+          if !ps.branch.edges.contains (sup, w, u) then
+            ps := ps.addEdgeLocal sup w u
+            steps := steps.push (.roleSub w u invR sup)
+            newEdges := newEdges.push (sup, w, u)
+    -- Check clashes and fire `.all`, `selfIntro`, `existIntro` on all newly added edges
+    for (rE, x, y) in newEdges do
+      if let some cl := checkEdgeClashes c sctx ps rE x y then
+        return ({ ps with clash := some cl }, steps)
+      -- Forward `.all` on `x`
+      for j in ps.labelLists.getD x #[] do
+        if let .all ρ' g' := t.nodes.getD j .top then
+          if (sctx.ix.superRoles.getD rE #[]).contains ρ' && !ps.branch.hasLabel y g' then
+            ps := ps.addLabelLocal c sctx y g'
+            steps := steps.push (.allElim x y j rE)
+            if ps.clash.isSome then return (ps, steps)
+      -- `selfIntro` when `x == y`
+      if x == y then
+        for k in sctx.ctx.selfByRole.getD rE #[] do
+          if !ps.branch.hasLabel x k then
+            ps := ps.addLabelLocal c sctx x k
+            steps := steps.push (.selfIntro x rE k)
+            if ps.clash.isSome then return (ps, steps)
+      -- `existIntro` onto `x` from `y`'s labels
+      for (f, k) in sctx.ctx.existByRole.getD rE #[] do
+        if ps.branch.hasLabel y f && !ps.branch.hasLabel x k then
+          ps := ps.addLabelLocal c sctx x k
+          steps := steps.push (.existIntro x y rE f k)
+          if ps.clash.isSome then return (ps, steps)
+    return (ps, steps)
+
+  -- Seed `top` and reflexive loops on active nodes that don't have them yet
+  if let some topJ := sctx.topId then
+    for u in ps.activeNodes do
+      if !ps.branch.hasLabel u topJ then
+        ps := ps.addLabelLocal c sctx u topJ
+        steps := steps.push (.addTop u topJ)
+        if ps.clash.isSome then return (ps, steps)
+  for u in ps.activeNodes do
+    for (rRef, idxRef) in sctx.refArr do
+      if !ps.branch.edges.contains (rRef, u, u) then
+        steps := steps.push (.reflexiveEdge u idxRef)
+        let (ps1, steps1) := addEdgeClosed ps steps rRef u u
+        ps := ps1; steps := steps1
+        if ps.clash.isSome then return (ps, steps)
+
+  while ps.clash.isNone && ps.qHead < ps.labelQueue.size do
+    let (u, j) := ps.labelQueue[ps.qHead]!
+    ps := { ps with qHead := ps.qHead + 1 }
+    if !ps.branch.hasLabel u j then continue
+
+    -- 0. Check clash on initial premises (bot / dual / sat)
+    match c.concept j with
+    | .bottom => return ({ ps with clash := some (.clashBot u j) }, steps)
+    | _ => pure ()
+    if let some nj := sctx.dualOf.getD j none then
+      if ps.branch.hasLabel u nj then
+        return ({ ps with clash := some (.clashDual u j nj) }, steps)
+    if let some v := sctx.st.nodeOf[j]? then
+      if v < sctx.st.rep.size && sctx.st.clashed.getD v false then
+        return ({ ps with clash := some (.clashSat u j) }, steps)
+
+    -- 1. Saturation transfer (`satTransfer`)
+    if !ps.transferred.contains (u, j) then
+      ps := { ps with transferred := ps.transferred.insert (u, j) }
+      if let some v := sctx.st.nodeOf[j]? then
+        if v < sctx.st.rep.size then
+          let mut ks : Array Nat := #[]
+          for k in sctx.st.labelList.getD v #[] do
+            if !ps.branch.hasLabel u k then ks := ks.push k
+          if !ks.isEmpty then
+            steps := steps.push (.satTransfer u j ks)
+            for k in ks do
+              ps := ps.addLabelLocal c sctx u k
+              if ps.clash.isSome then return (ps, steps)
+          -- `L(v) ⊆ L(u)` now: every `k ∈ L(v)` outside the exceptions is transferred too
+          -- (exceptions are computed over `origNodeOf`, which is `st.nodeOf` when unstacked).
+          if sctx.origNodeCount == sctx.st.rep.size then
+            let opn := sctx.satTransferOpen.getD v {}
+            let mut tr := ps.transferred
+            ps := { ps with transferred := {} }
+            for k in sctx.st.labelList.getD v #[] do
+              if !opn.contains k then tr := tr.insert (u, k)
+            ps := { ps with transferred := tr }
+
+    -- 2. Concept structural rules
+    match t.nodes.getD j .top with
+    | .conj l r =>
+      if !ps.branch.hasLabel u l || !ps.branch.hasLabel u r then
+        steps := steps.push (.conjElim u j)
+        ps := ps.addLabelLocal c sctx u l
+        if ps.clash.isSome then return (ps, steps)
+        ps := ps.addLabelLocal c sctx u r
+        if ps.clash.isSome then return (ps, steps)
+    | .all ρ' g' =>
+      for (rE, y) in ps.outEdges.getD u #[] do
+        if (sctx.ix.superRoles.getD rE #[]).contains ρ' && !ps.branch.hasLabel y g' then
+          steps := steps.push (.allElim u y j rE)
+          ps := ps.addLabelLocal c sctx y g'
+          if ps.clash.isSome then return (ps, steps)
+    | .atom (.self r true) =>
+      if let some ρ := t.lookupRole r then
+        if !ps.branch.edges.contains (ρ, u, u) then
+          steps := steps.push (.selfElim u j ρ)
+          let (ps1, steps1) := addEdgeClosed ps steps ρ u u
+          ps := ps1; steps := steps1
+          if ps.clash.isSome then return (ps, steps)
+    | .atom (.self r false) =>
+      if let some ρ := t.lookupRole r then
+        if ps.branch.edges.contains (ρ, u, u) then
+          return ({ ps with clash := some (.clashSelfNeg u j ρ) }, steps)
+    | .atom (.nom _ true) =>
+      -- ABox rules on nominal `j`
+      for (jb, idx) in sctx.diffIndByNom.getD j #[] do
+        if ps.branch.hasLabel u jb then
+          return ({ ps with clash := some (.clashDiffInd u idx) }, steps)
+      for (jc, idx) in sctx.classAssByNom.getD j #[] do
+        if !ps.branch.hasLabel u jc then
+          steps := steps.push (.aboxClass u idx)
+          ps := ps.addLabelLocal c sctx u jc
+          if ps.clash.isSome then return (ps, steps)
+      for (jb, idx) in sctx.sameIndByNom.getD j #[] do
+        if !ps.branch.hasLabel u jb then
+          steps := steps.push (.aboxSame u idx)
+          ps := ps.addLabelLocal c sctx u jb
+          if ps.clash.isSome then return (ps, steps)
+      for (jd, idx, isNeg) in sctx.dataAssByNom.getD j #[] do
+        if !ps.branch.hasLabel u jd then
+          steps := steps.push (.aboxData u idx isNeg)
+          ps := ps.addLabelLocal c sctx u jd
+          if ps.clash.isSome then return (ps, steps)
+      -- Nominal merge if another node already carries `j`
+      match ps.nomNodes[j]? with
+      | some uPrev =>
+        if uPrev != u && ps.branch.hasLabel uPrev j then
+          steps := steps.push (.nomMerge uPrev u j)
+          ps := ps.applyMerge uPrev u
+          if ps.clash.isSome then return (ps, steps)
+          -- `u` is gone: `applyMerge` re-queued every label of `uPrev`, so the rest of this item
+          -- must not log steps on `u` (the checker would see an empty node).
+          continue
+      | none =>
+        ps := { ps with nomNodes := ps.nomNodes.insert j u }
+      -- ABox object assertions on `j`, in both directions: the partner individual's node is
+      -- reused, or introduced (`introNom`), and the asserted edge added (`aboxObj`).
+      let uc := (ps.nomNodes[j]?).getD u
+      if ps.branch.hasLabel uc j then
+        let outs := (sctx.objAssByNom.getD j #[]).map fun (r, jb, idx) => (r, jb, idx, true)
+        let ins := (sctx.objAssByTgt.getD j #[]).map fun (r, ja, idx) => (r, ja, idx, false)
+        for (r, jo, idx, fwd) in outs ++ ins do
+          if ps.clash.isSome then return (ps, steps)
+          let w? : Option Nat := match ps.nomNodes[jo]? with
+            | some w => if ps.branch.hasLabel w jo then some w else none
+            | none => none
+          let w ← match w? with
+            | some w => pure w
+            | none =>
+              match c.concept jo with
+              | .nom a true =>
+                let w := ps.branch.nextNode
+                let b' : RBranch := { ps.branch with
+                  labels := ps.branch.labels.alter w fun o => some ((o.getD {}).insert jo)
+                  nextNode := w + 1 }
+                steps := steps.push (.introNom a jo)
+                ps := { ps with
+                  branch := b'
+                  activeNodes := ps.activeNodes.push w
+                  labelLists := ps.labelLists.insert w #[jo]
+                  labelQueue := ps.labelQueue.push (w, jo)
+                  nomNodes := ps.nomNodes.insert jo w }
+                pure w
+              | _ => pure uc
+          if w == uc && !(match c.concept jo with | .nom _ true => ps.branch.hasLabel uc jo | _ => false) then
+            continue
+          let (x, y) := if fwd then (uc, w) else (w, uc)
+          if !ps.branch.edges.contains (r, x, y) then
+            steps := steps.push (if fwd then .aboxObj uc w idx else .aboxObj w uc idx)
+            let (ps1, steps1) := addEdgeClosed ps steps r x y
+            ps := ps1; steps := steps1
+            if ps.clash.isSome then return (ps, steps)
+    | _ => pure ()
+
+    -- 3. TBox told / conjIntro / disjIntro
+    for (rhs, idx) in sctx.tboxByLhs.getD j #[] do
+      if !ps.branch.hasLabel u rhs then
+        steps := steps.push (.told u idx)
+        ps := ps.addLabelLocal c sctx u rhs
+        if ps.clash.isSome then return (ps, steps)
+    for (r, k) in sctx.ctx.conjByL.getD j #[] do
+      if ps.branch.hasLabel u r && !ps.branch.hasLabel u k then
+        steps := steps.push (.conjIntro u j r k)
+        ps := ps.addLabelLocal c sctx u k
+        if ps.clash.isSome then return (ps, steps)
+    for (l, k) in sctx.conjByR.getD j #[] do
+      if ps.branch.hasLabel u l && !ps.branch.hasLabel u k then
+        steps := steps.push (.conjIntro u l j k)
+        ps := ps.addLabelLocal c sctx u k
+        if ps.clash.isSome then return (ps, steps)
+    for (k, isR) in sctx.disjByArgDir.getD j #[] do
+      if !ps.branch.hasLabel u k then
+        steps := steps.push (.disjIntro u j k isR)
+        ps := ps.addLabelLocal c sctx u k
+        if ps.clash.isSome then return (ps, steps)
+
+    -- 4. Incoming-edge `existIntro` when `u` gained label `j`
+    for (rIn, pSrc) in ps.inEdges.getD u #[] do
+      for (f, k) in sctx.ctx.existByRole.getD rIn #[] do
+        if f == j && !ps.branch.hasLabel pSrc k then
+          steps := steps.push (.existIntro pSrc u rIn j k)
+          ps := ps.addLabelLocal c sctx pSrc k
+          if ps.clash.isSome then return (ps, steps)
+
+    -- 5. Positive data antecedent implication
+    if sctx.isDataId.getD j false then
+      if let some low := sctx.dataLowerArr.getD j none then
+        for k in sctx.ctx.dataAnte do
+          if !ps.branch.hasLabel u k then
+            if dataImplies p low (c.concept k) == some true then
+              steps := steps.push (.dataImpliesStep u j k)
+              ps := ps.addLabelLocal c sctx u k
+              if ps.clash.isSome then return (ps, steps)
+
+  if ps.clash.isSome then return (ps, steps)
+
+  -- 6. Role chains (fire 2-step / k-step chains when edges exist)
+  if !c.chains.isEmpty && !ps.branch.edges.isEmpty then
+    let mut firedChain := false
+    for ci in [0:c.chains.size] do
+      let ch := c.chains[ci]!
+      if ch.body.size == 2 then
+        let r0 := ch.body[0]!
+        let r1 := ch.body[1]!
+        for u in ps.activeNodes do
+          for (e0, mid) in ps.outEdges.getD u #[] do
+            if e0 == r0 then
+              for (e1, w) in ps.outEdges.getD mid #[] do
+                if e1 == r1 && !ps.branch.edges.contains (ch.head, u, w) then
+                  steps := steps.push (.roleChain #[u, mid, w] #[r0, r1] ci)
+                  let (ps1, steps1) := addEdgeClosed ps steps ch.head u w
+                  ps := ps1; steps := steps1
+                  firedChain := true
+                  if ps.clash.isSome then return (ps, steps)
+    if firedChain then
+      let (ps2, steps2) := ps.propagate c sctx
+      return (ps2, steps ++ steps2)
+
+  -- 7. Data CSP clash check on nodes with data concepts
+  for u in ps.activeNodes do
+    let mut js : Array Nat := #[]
+    for j in ps.labelLists.getD u #[] do
+      if sctx.isDataId.getD j false then js := js.push j
+    if !js.isEmpty then
+      let ds := js.toList.map c.concept
+      let csp := mkSubjectsDataCSP p [(0, ds)] []
+      if csp.isSROIQD && (solveDataCSP csp).isNone then
+        return ({ ps with clash := some (.clashData u js) }, steps)
+
+  return (ps, steps)
+
+private def PState.stateHash (ps : PState) : UInt64 := Id.run do
+  let mut h : UInt64 := hash ps.branch.nextNode
+  for u in ps.activeNodes do
+    for k in ps.labelLists.getD u #[] do
+      h := h ^^^ mixHash (hash u) (hash k)
+    for (ρ, w) in ps.outEdges.getD u #[] do
+      h := h ^^^ mixHash (hash ρ) (mixHash (hash u) (hash w))
+  return h
+
+/-- Exact proof-producing tableau search for UNSAT (`IntRefute`) with global call budget
+    and failed-state memoization (`failed` hashes). -/
+private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
+    (budget : Nat) (ps0 : PState) (failed : Std.HashSet UInt64 := {}) :
+    Option IntRefute × Nat × Std.HashSet UInt64 := Id.run do
+  if budget == 0 then return (none, 0, failed)
+  let mut rem := budget - 1
+  let (ps, steps) := ps0.propagate c sctx
+  if let some cl := ps.clash then
+    return (some (wrapPSteps steps cl), rem, failed)
+  let stHash := ps.stateHash
+  if failed.contains stHash then
+    return (none, rem, failed)
+  let mut failed := failed
+  let failOut := fun (r : Nat) (f : Std.HashSet UInt64) =>
+    (none, r, if r > 0 then f.insert stHash else f)
+  let t := c.table
+  -- Rule order: nodes connected to the query root (node 0) first, then the rest (individuals
+  -- of a large ABox), so expansions near the root are not crowded out by unrelated ones.
+  let (near, far) : Array Nat × Array Nat := Id.run do
+    let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert 0
+    let mut q : Array Nat := #[0]
+    let mut h := 0
+    while h < q.size do
+      let u := q[h]!
+      h := h + 1
+      for (_, w) in (ps.outEdges.getD u #[]) ++ (ps.inEdges.getD u #[]) do
+        if !seen.contains w then
+          seen := seen.insert w
+          q := q.push w
+    let active : Std.HashSet Nat := ps.activeNodes.foldl (·.insert ·) {}
+    let near := q.filter active.contains
+    return (near, ps.activeNodes.filter (!seen.contains ·))
+  let order := near ++ far
+
+  -- Priority 0: Unit disjunction elimination (immediately-clashing disjunct first!)
+  let immClashes := fun (u k : Nat) =>
+    (match c.concept k with | .bottom => true | _ => false) ||
+    (match sctx.dualOf.getD k none with | some nk => ps.branch.hasLabel u nk | none => false) ||
+    (match sctx.st.nodeOf[k]? with
+      | some v => v < sctx.st.rep.size && sctx.st.clashed.getD v false
+      | none => false)
+  for u in order do
+    for j in ps.labelLists.getD u #[] do
+      if let .disj l r := t.nodes.getD j .top then
+        if !ps.branch.hasLabel u l && !ps.branch.hasLabel u r then
+          let lClash := immClashes u l
+          let rClash := immClashes u r
+          if lClash || rClash then
+            let (pfL?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u l) failed
+            let some pfL := pfL? | return failOut rem1 f1
+            if checkIntRefute c sctx.ix sctx.st ps.branch pfL then
+              return (some (wrapPSteps steps pfL), rem1, f1)
+            let (pfR?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u r) f1
+            let some pfR := pfR? | return failOut rem2 f2
+            if checkIntRefute c sctx.ix sctx.st ps.branch pfR then
+              return (some (wrapPSteps steps pfR), rem2, f2)
+            return (some (wrapPSteps steps (.disjElim u j pfL pfR)), rem2, f2)
+
+  -- Priority 1: `.max cnt sRole d` qualifier choice, `.max`-relevant existentials, & merge
+  let expandExist := fun (u j ρ f cnt : Nat) (rem : Nat) (f0 : Std.HashSet UInt64) => Id.run do
+    -- At most 48 anonymous nodes; nodes introduced for individuals (`nomNodes`) do not count,
+    -- or a large ABox would leave no room for any existential.
+    if ps.branch.nextNode + cnt > 48 + ps.nomNodes.size then return failOut rem f0
+    let base := ps.branch.nextNode
+    let b' := ps.branch.addMinWitnesses u ρ f cnt
+    let mut ps' : PState := { ps with
+      branch := b'
+      expanded := ps.expanded.insert (u, j) }
+    let mut steps' := steps.push (.existsElim u j)
+    for idx in [0:cnt] do
+      let w := base + idx
+      ps' := { ps' with
+        activeNodes := ps'.activeNodes.push w
+        labelLists := ps'.labelLists.insert w #[f]
+        outEdges := ps'.outEdges.alter u fun o => some ((o.getD #[]).push (ρ, w))
+        inEdges := ps'.inEdges.alter w fun o => some ((o.getD #[]).push (ρ, u))
+        labelQueue := ps'.labelQueue.push (w, f) }
+      if let some cl := checkEdgeClashes c sctx ps' ρ u w then
+        return (some (wrapPSteps steps' cl), rem, f0)
+      for sup in sctx.ix.superRoles.getD ρ #[] do
+        if !ps'.branch.edges.contains (sup, u, w) then
+          ps' := ps'.addEdgeLocal sup u w
+          steps' := steps'.push (.roleSub u w ρ sup)
+          if let some cl := checkEdgeClashes c sctx ps' sup u w then
+            return (some (wrapPSteps steps' cl), rem, f0)
+      if ρ < t.roles.size then
+        let invR := sctx.ix.inverse.getD ρ ρ
+        if !ps'.branch.edges.contains (invR, w, u) then
+          ps' := ps'.addEdgeLocal invR w u
+          steps' := steps'.push (.roleInv u w ρ)
+          if let some cl := checkEdgeClashes c sctx ps' invR w u then
+            return (some (wrapPSteps steps' cl), rem, f0)
+          for sup in sctx.ix.superRoles.getD invR #[] do
+            if !ps'.branch.edges.contains (sup, w, u) then
+              ps' := ps'.addEdgeLocal sup w u
+              steps' := steps'.push (.roleSub w u invR sup)
+              if let some cl := checkEdgeClashes c sctx ps' sup w u then
+                return (some (wrapPSteps steps' cl), rem, f0)
+      for jAll in ps'.labelLists.getD u #[] do
+        if let .all ρ' g' := t.nodes.getD jAll .top then
+          if (sctx.ix.superRoles.getD ρ #[]).contains ρ' && !ps'.branch.hasLabel w g' then
+            ps' := ps'.addLabelLocal c sctx w g'
+            steps' := steps'.push (.allElim u w jAll ρ)
+            if let some cl := ps'.clash then
+              return (some (wrapPSteps steps' cl), rem, f0)
+      -- Backward `existIntro` onto `w` from `u`'s labels along `inv(ρ)` super-roles
+      if ρ < t.roles.size then
+        let invR := sctx.ix.inverse.getD ρ ρ
+        for rE in sctx.ix.superRoles.getD invR #[] do
+          for (fu, ku) in sctx.ctx.existByRole.getD rE #[] do
+            if ps'.branch.hasLabel u fu && !ps'.branch.hasLabel w ku then
+              ps' := ps'.addLabelLocal c sctx w ku
+              steps' := steps'.push (.existIntro w u rE fu ku)
+              if let some cl := ps'.clash then
+                return (some (wrapPSteps steps' cl), rem, f0)
+    let (pf?, rem1, f1) := proveUnsatAux c sctx rem ps' f0
+    match pf? with
+    | some pf => return (some (wrapPSteps steps' pf), rem1, f1)
+    | none => return failOut rem1 f1
+
+  -- When the branch has ABox individuals (`!ps.nomNodes.isEmpty`), expand every priority on one
+  -- node before the next in `order` (root first) so unrelated individuals do not crowd out node 0;
+  -- otherwise run priority-first across all active nodes.
+  let groups : Array (Array Nat) :=
+    if ps.nomNodes.isEmpty then #[order]
+    else order.map fun u => #[u]
+  for grp in groups do
+    if grp.isEmpty then continue
+    for u in grp do
+      let mut maxRolesU : Array Nat := #[]
+      for j in ps.labelLists.getD u #[] do
+        if let .max cnt sRole d := t.nodes.getD j .top then
+          maxRolesU := maxRolesU.push sRole
+          let mut sNeighbors : Array (Nat × Nat) := #[]
+          let mut seenW : Std.HashSet Nat := {}
+          for (rE, w) in ps.outEdges.getD u #[] do
+            if (sctx.ix.superRoles.getD rE #[]).contains sRole && !seenW.contains w then
+              seenW := seenW.insert w
+              sNeighbors := sNeighbors.push (w, rE)
+          -- 1a. Decide `d` vs `¬d` on any undecided `sRole`-neighbor
+          for (w, _) in sNeighbors do
+            let hasD := ps.branch.hasLabel w d
+            let hasNegD := match sctx.dualOf.getD d none with
+              | some nd => ps.branch.hasLabel w nd | none => false
+            if !hasD && !hasNegD then
+              if let some nd := sctx.dualOf.getD d none then
+                let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx w d) failed
+                let some pfPos := pfPos? | return failOut rem1 f1
+                let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx w nd) f1
+                let some pfNeg := pfNeg? | return failOut rem2 f2
+                return (some (wrapPSteps steps (.choose w d nd pfPos pfNeg)), rem2, f2)
+          -- 1b. If `cnt + 1` qualified neighbors exist, apply `maxMerge`
+          let mut qualW : Array Nat := #[]
+          let mut qualR : Array Nat := #[]
+          for (w, rE) in sNeighbors do
+            if ps.branch.hasLabel w d then
+              qualW := qualW.push w
+              qualR := qualR.push rE
+          if qualW.size ≥ cnt + 1 then
+            let ws := qualW.extract 0 (cnt + 1)
+            let rs := qualR.extract 0 (cnt + 1)
+            let mut brs : List (Nat × Nat × IntRefute) := []
+            for aIdx in [0:ws.size] do
+              for bIdx in [aIdx+1:ws.size] do
+                let wa := ws[aIdx]!
+                let wb := ws[bIdx]!
+                if !ps.branch.negs.contains (wa, wb) && !ps.branch.negs.contains (wb, wa) then
+                  let psM := ps.applyMerge wa wb
+                  let (pfM?, remM, fM) := proveUnsatAux c sctx rem psM failed
+                  rem := remM
+                  failed := fM
+                  let some pfM := pfM? | return failOut rem failed
+                  brs := (wa, wb, pfM) :: brs
+            return (some (wrapPSteps steps (.maxMerge u j ws rs brs)), rem, failed)
+      -- 1c. If `u` has a `.max` bound on `sRole`, expand any unexpanded `.some`/`.min` on sub-roles of `sRole` FIRST!
+      if !maxRolesU.isEmpty then
+        for j in ps.labelLists.getD u #[] do
+          if ps.expanded.contains (u, j) then continue
+          let needCnt? : Option (Nat × Nat × Nat) := match t.nodes.getD j .top with
+            | .some ρ f =>
+              if maxRolesU.any (fun sRole => (sctx.ix.superRoles.getD ρ #[]).contains sRole) then
+                let sat := (ps.outEdges.getD u #[]).any fun (rE, w) =>
+                  (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w f
+                if sat then none else some (ρ, f, 1)
+              else none
+            | .min cnt ρ f =>
+              if cnt ≥ 1 && maxRolesU.any (fun sRole => (sctx.ix.superRoles.getD ρ #[]).contains sRole) then
+                if cnt == 1 then
+                  let sat := (ps.outEdges.getD u #[]).any fun (rE, w) =>
+                    (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w f
+                  if sat then none else some (ρ, f, 1)
+                else some (ρ, f, cnt)
+              else none
+            | _ => none
+          if let some (ρ, f, cnt) := needCnt? then
+            return expandExist u j ρ f cnt rem failed
+
+    -- Priority 1.5a (O(1) indexed): direct `¬rhs` hits in `unsupByNegRhs` before full scan
+    if !sctx.unsupByNegRhs.isEmpty then
+      for u in grp do
+        for j in ps.labelLists.getD u #[] do
+          for (lhs, rhs) in sctx.unsupByNegRhs.getD j #[] do
+            if !ps.branch.hasLabel u rhs then
+              let leaves := (collectConjLeavesP t (t.nodes.size + 1) lhs).map fun k => (k, sctx.isUnsupArr.getD k false)
+              if leaves.all (fun (k, isU) => isU || ps.branch.hasLabel u k) then
+                for (k, _) in leaves do
+                  if !ps.branch.hasLabel u k then
+                    if let some nk := sctx.dualOf.getD k none then
+                      if !ps.branch.hasLabel u nk then
+                        let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                        let some pfPos := pfPos? | return failOut rem1 f1
+                        if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                          return (some (wrapPSteps steps pfPos), rem1, f1)
+                        let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                        let some pfNeg := pfNeg? | return failOut rem2 f2
+                        if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
+                          return (some (wrapPSteps steps pfNeg), rem2, f2)
+                        return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
+
+    -- Priority 1.5b: `unsupTBox` refutation via `.choose` when `¬rhs` is in `u` (or `rhs` clashes
+    -- with a negated label in `u` via saturation subsumption or an `.all` neighbor)!
+    -- First try rules where all supported conjuncts of `lhs` are already in `u`;
+    -- otherwise allow chaining on a missing supported conjunct `k` whose dual is interned.
+    if !sctx.unsupEntries.isEmpty then
+      for u in grp do
+        for (_, rhs, leaves) in sctx.unsupEntries do
+          if !ps.branch.hasLabel u rhs then
+            let allSupPresent := leaves.all fun (k, isUnsup) =>
+              isUnsup || ps.branch.hasLabel u k
+            let negRhsPresent := match sctx.dualOf.getD rhs none with
+              | some nr => ps.branch.hasLabel u nr | none => false
+            let allRhsClashes := match t.nodes.getD rhs .top with
+              | .all ρ g =>
+                match sctx.dualOf.getD g none with
+                | some ng =>
+                  (ps.outEdges.getD u #[]).any fun (rE, w) =>
+                    (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w ng
+                | none => false
+              | _ => false
+            let rhsClashes := negRhsPresent || allRhsClashes ||
+              if allSupPresent then
+                (match sctx.st.nodeOf[rhs]? with
+                 | some vr =>
+                   let vrLab := sctx.st.labels.getD vr {}
+                   (ps.labelLists.getD u #[]).any fun j =>
+                     match sctx.dualOf.getD j none with
+                     | some nj => vrLab.contains nj
+                     | none => false
+                 | none => false) ||
+                (((sctx.ctx.conjByL.getD rhs #[]).any (fun (r, _) => ps.branch.hasLabel u r) ||
+                  (sctx.conjByR.getD rhs #[]).any (fun (l, _) => ps.branch.hasLabel u l)) &&
+                 ((ps.addLabelLocal c sctx u rhs).propagate c sctx).1.clash.isSome)
+              else false
+            if rhsClashes then
+              let mut pick? : Option (Nat × Nat) := none
+              if allSupPresent then
+                for (k, _) in leaves do
+                  if !ps.branch.hasLabel u k then
+                    match sctx.dualOf.getD k none with
+                    | some nk =>
+                      if !ps.branch.hasLabel u nk then
+                        pick? := some (k, nk); break
+                    | none => pure ()
+              else
+                -- Chained `unsupTBox`: split on a missing supported conjunct `k` if `k` is an `unsupTBox` rhs
+                for (k, isUnsup) in leaves do
+                  if !ps.branch.hasLabel u k && !isUnsup &&
+                     sctx.ctx.unsupTBox.any (fun e => e.2 == k) then
+                    match sctx.dualOf.getD k none with
+                    | some nk =>
+                      if !ps.branch.hasLabel u nk then
+                        pick? := some (k, nk); break
+                    | none => pure ()
+              if let some (k, nk) := pick? then
+                let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                let some pfPos := pfPos? | return failOut rem1 f1
+                if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                  return (some (wrapPSteps steps pfPos), rem1, f1)
+                let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                let some pfNeg := pfNeg? | return failOut rem2 f2
+                if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
+                  return (some (wrapPSteps steps pfNeg), rem2, f2)
+                return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
+
+    -- Priority 1.6: Contrapositive unit propagation for role-absorbed axioms (`lhs ⊑ ∀ρ.g` when a
+    -- `ρ`-neighbor carries `¬g`, and `A ⊓ B ⊑ C` when `¬C` is present and the sole missing leaf `k`
+    -- directly unlocks a role-absorbed `unsupAllByNegFiller` / `tboxAllByNegFiller` rule).
+    if !sctx.unsupAllByNegFiller.isEmpty || !sctx.tboxAllByNegFiller.isEmpty then
+      for u in grp do
+        for j in ps.labelLists.getD u #[] do
+          if let some rhs := sctx.dualOf.getD j none then
+            if !ps.branch.hasLabel u rhs then
+              for lhs in sctx.tboxByRhs.getD rhs #[] do
+                if !sctx.isUnsupArr.getD lhs false then
+                  let leaves := collectConjLeavesP t (t.nodes.size + 1) lhs
+                  if leaves.size ≥ 2 then
+                    let missing := leaves.filter fun k => !ps.branch.hasLabel u k
+                    if missing.size == 1 then
+                      let k := missing[0]!
+                      if let some nk := sctx.dualOf.getD k none then
+                        if !ps.branch.hasLabel u nk &&
+                            (sctx.unsupAllByNegFiller.contains nk || sctx.tboxAllByNegFiller.contains nk) then
+                          let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                          let some pfPos := pfPos? | return failOut rem1 f1
+                          if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                            return (some (wrapPSteps steps pfPos), rem1, f1)
+                          let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                          let some pfNeg := pfNeg? | return failOut rem2 f2
+                          if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
+                            return (some (wrapPSteps steps pfNeg), rem2, f2)
+                          return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
+        if !sctx.tboxAllByNegFiller.isEmpty then
+          for (rE, w) in ps.outEdges.getD u #[] do
+            let supRE := sctx.ix.superRoles.getD rE #[]
+            for ng in ps.labelLists.getD w #[] do
+              for (lhs, ρ) in sctx.tboxAllByNegFiller.getD ng #[] do
+                if supRE.contains ρ && !ps.branch.hasLabel u lhs then
+                  if let some nl := sctx.dualOf.getD lhs none then
+                    if !ps.branch.hasLabel u nl then
+                      let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u lhs) failed
+                      let some pfPos := pfPos? | return failOut rem1 f1
+                      if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                        return (some (wrapPSteps steps pfPos), rem1, f1)
+                      let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nl) f1
+                      let some pfNeg := pfNeg? | return failOut rem2 f2
+                      if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
+                        return (some (wrapPSteps steps pfNeg), rem2, f2)
+                      return (some (wrapPSteps steps (.choose u lhs nl pfPos pfNeg)), rem2, f2)
+
+    -- Priority 2: Open disjunctions (pick smallest leaf-count disjunction first, and branch
+    -- on atomic/smaller disjunct before nested disjunctions so SAT branches prune early!)
+    let mut bestDisj? : Option (Nat × Nat × Nat × Nat × Nat) := none  -- (leafCount, u, j, l, r)
+    for u in grp do
+      for j in ps.labelLists.getD u #[] do
+        if let .disj l r := t.nodes.getD j .top then
+          if !ps.branch.hasLabel u l && !ps.branch.hasLabel u r then
+            let sz := disjLeafWeight t 4 l + disjLeafWeight t 4 r
+            match bestDisj? with
+            | none => bestDisj? := some (sz, u, j, l, r)
+            | some (bSz, _, _, _, _) => if sz < bSz then bestDisj? := some (sz, u, j, l, r)
+            if sz == 2 then break
+      if let some (2, _, _, _, _) := bestDisj? then break
+    if let some (_, u, j, l, r) := bestDisj? then
+      let lIsDisj := match t.nodes.getD l .top with | .disj .. => true | _ => false
+      let rIsDisj := match t.nodes.getD r .top with | .disj .. => true | _ => false
+      if lIsDisj && !rIsDisj then
+        let (pfR?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u r) failed
+        let some pfR := pfR? | return failOut rem1 f1
+        if checkIntRefute c sctx.ix sctx.st ps.branch pfR then
+          return (some (wrapPSteps steps pfR), rem1, f1)
+        let (pfL?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u l) f1
+        let some pfL := pfL? | return failOut rem2 f2
+        if checkIntRefute c sctx.ix sctx.st ps.branch pfL then
+          return (some (wrapPSteps steps pfL), rem2, f2)
+        return (some (wrapPSteps steps (.disjElim u j pfL pfR)), rem2, f2)
+      else
+        let (pfL?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u l) failed
+        let some pfL := pfL? | return failOut rem1 f1
+        -- Dependency-directed backjump: if `pfL` already checks on `ps.branch`, skip `r`!
+        if checkIntRefute c sctx.ix sctx.st ps.branch pfL then
+          return (some (wrapPSteps steps pfL), rem1, f1)
+        let (pfR?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u r) f1
+        let some pfR := pfR? | return failOut rem2 f2
+        if checkIntRefute c sctx.ix sctx.st ps.branch pfR then
+          return (some (wrapPSteps steps pfR), rem2, f2)
+        return (some (wrapPSteps steps (.disjElim u j pfL pfR)), rem2, f2)
+
+    -- Priority 3: Unexpanded `.some ρ f` / `.min cnt ρ f`
+    for u in grp do
+      for j in ps.labelLists.getD u #[] do
+        if ps.expanded.contains (u, j) then continue
+        let needCnt? : Option (Nat × Nat × Nat) := match t.nodes.getD j .top with
+          | .some ρ f =>
+            let sat := (ps.outEdges.getD u #[]).any fun (rE, w) =>
+              (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w f
+            if sat then none else some (ρ, f, 1)
+          | .min cnt ρ f =>
+            if cnt == 0 then none
+            else if cnt == 1 then
+              let sat := (ps.outEdges.getD u #[]).any fun (rE, w) =>
+                (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w f
+              if sat then none else some (ρ, f, 1)
+            else some (ρ, f, cnt)
+          | _ => none
+        if let some (ρ, f, cnt) := needCnt? then
+          return expandExist u j ρ f cnt rem failed
+
+    -- Priority 3.4: Broad `unsupTBox` backward-chaining (only after disjunctions and existentials
+    -- have been expanded, so it never hijacks proofs that close via Priorities 2–3).
+    if !sctx.unsupEntries.isEmpty then
+      for u in grp do
+        for (_, rhs, leaves) in sctx.unsupEntries do
+          if !ps.branch.hasLabel u rhs then
+            let negRhsPresent := match sctx.dualOf.getD rhs none with
+              | some nr => ps.branch.hasLabel u nr | none => false
+            let allRhsClashes := match t.nodes.getD rhs .top with
+              | .all ρ g =>
+                match sctx.dualOf.getD g none with
+                | some ng =>
+                  (ps.outEdges.getD u #[]).any fun (rE, w) =>
+                    (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w ng
+                | none => false
+              | _ => false
+            let rhsClashes := negRhsPresent || allRhsClashes || match sctx.st.nodeOf[rhs]? with
+              | some vr =>
+                let vrLab := sctx.st.labels.getD vr {}
+                (ps.labelLists.getD u #[]).any fun j =>
+                  match sctx.dualOf.getD j none with
+                  | some nj => vrLab.contains nj
+                  | none => false
+              | none => false
+            if rhsClashes then
+              for (k, isUnsup) in leaves do
+                if !ps.branch.hasLabel u k && !isUnsup then
+                  if let some nk := sctx.dualOf.getD k none then
+                    if !ps.branch.hasLabel u nk then
+                      let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                      let some pfPos := pfPos? | return failOut rem1 f1
+                      if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                        return (some (wrapPSteps steps pfPos), rem1, f1)
+                      let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                      let some pfNeg := pfNeg? | return failOut rem2 f2
+                      if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
+                        return (some (wrapPSteps steps pfNeg), rem2, f2)
+                      return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
+
+    -- Priority 3.5: Contrapositive backward-chaining on positive TBox conjunctions (`A ⊓ B ⊑ C`
+    -- when `¬C` is present at `u` and all leaves of `lhs` except one `k` are already in `u`).
+    for u in grp do
+      for j in ps.labelLists.getD u #[] do
+        if let some rhs := sctx.dualOf.getD j none then
+          if !ps.branch.hasLabel u rhs then
+            for lhs in sctx.tboxByRhs.getD rhs #[] do
+              let leaves := collectConjLeavesP t (t.nodes.size + 1) lhs
+              if leaves.size ≥ 2 then
+                let missing := leaves.filter fun k => !ps.branch.hasLabel u k
+                if missing.size == 1 then
+                  let k := missing[0]!
+                  if let some nk := sctx.dualOf.getD k none then
+                    if !ps.branch.hasLabel u nk then
+                      let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                      let some pfPos := pfPos? | return failOut rem1 f1
+                      if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                        return (some (wrapPSteps steps pfPos), rem1, f1)
+                      let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                      let some pfNeg := pfNeg? | return failOut rem2 f2
+                      if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
+                        return (some (wrapPSteps steps pfNeg), rem2, f2)
+                      return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
+
+  return failOut rem failed
+where
+  disjLeafWeight (t : Table) : Nat → Nat → Nat
+    | 0, _ => 2
+    | fuel + 1, k =>
+      match t.nodes.getD k .top with
+      | .disj l r => disjLeafWeight t fuel l + disjLeafWeight t fuel r
+      | _ => 1
+  collectConjLeavesP (t : Table) : Nat → Nat → Array Nat
+    | 0, k => #[k]
+    | fuel + 1, k =>
+      if k < t.nodes.size then
+        match t.nodes.getD k .top with
+        | .conj l r => collectConjLeavesP t fuel l ++ collectConjLeavesP t fuel r
+        | _ => #[k]
+      else #[k]
+
+/-- Run the proof-producing UNSAT tableau and certify the resulting `IntRefute`. -/
+def proveUnsatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
+    (budget : Nat := 1500) : Option IntRefute :=
+  let ps0 := PState.init premises
+  match (proveUnsatAux c sctx budget ps0).1 with
+  | some pf =>
+    if checkIntRefuteRoot c sctx.ix sctx.st premises pf then some pf else none
+  | none => none
+
+
+end Sabrina.OWL2.SatGraph.Coupled

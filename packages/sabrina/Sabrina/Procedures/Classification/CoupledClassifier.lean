@@ -701,7 +701,7 @@ def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat :
 /-- `classifyCoupled` with structured trace events (`Observability`) at every stage: absorb, normalize,
     core build, saturation, core and closure certification, critical-ABox resolution, context
     certification, shared models and the per-class phase. Definitionally equal to `classifyCoupled`
-    (`classifyCoupledTraced_eq`, proved by `rfl`), so every theorem about `classifyCoupled` holds for it. -/
+    (`classifyCoupledTraced_eq`), so every theorem about `classifyCoupled` holds for it. -/
 def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
     (params : CoupledParams := {}) : Option ClassHierarchy :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
@@ -778,10 +778,11 @@ def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers :
                 (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
                 (fun r => [("answered", .bool r.isSome)])
 
-set_option maxHeartbeats 4000000 in
 theorem classifyCoupledTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams) :
-    classifyCoupledTraced o namedClasses numWorkers params = classifyCoupled o namedClasses numWorkers params :=
+    classifyCoupledTraced o namedClasses numWorkers params = classifyCoupled o namedClasses numWorkers params := by
+  unfold classifyCoupledTraced classifyCoupled
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq]
   rfl
 
 /-! ### 3. Worker-Count Invariance (`classifyCoupled_workers_eq`) -/
