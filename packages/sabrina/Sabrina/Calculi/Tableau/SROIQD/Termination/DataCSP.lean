@@ -403,6 +403,66 @@ private def literalWitness (csp : DataCSP) : List DataEdge :=
       | none => []
     | _, _ => []).eraseDups
 
+private def isSingletonRange : DataRange → Bool
+  | .oneOf [_] => true
+  | _ => false
+
+private def isNarrowRange : DataRange → Bool
+  | .oneOf _ | .restriction _ _ | .intersection _ _ => true
+  | _ => false
+
+/-- Group lowers with the same `(subj, dp)` consecutively so multiple restrictions on one
+    functional property fail immediately instead of backtracking across unrelated properties. -/
+private def groupLowersByPropFuel : Nat → List DataLower → List DataLower
+  | 0, l => l
+  | _ + 1, [] => []
+  | fuel + 1, L :: rest =>
+    let same := rest.filter fun x => x.subj == L.subj && x.dp == L.dp
+    let other := rest.filter fun x => !(x.subj == L.subj && x.dp == L.dp)
+    L :: (same ++ groupLowersByPropFuel fuel other)
+
+private theorem mem_groupLowersByPropFuel (fuel : Nat) :
+    ∀ (lowers : List DataLower) (L : DataLower),
+      L ∈ groupLowersByPropFuel fuel lowers ↔ L ∈ lowers := by
+  induction fuel with
+  | zero => intro lowers L; rfl
+  | succ fuel ih =>
+    intro lowers L
+    cases lowers with
+    | nil => simp [groupLowersByPropFuel]
+    | cons x rest =>
+      simp only [groupLowersByPropFuel, List.mem_cons, List.mem_append, List.mem_filter, ih]
+      constructor
+      · rintro (rfl | ⟨h, _⟩ | ⟨h, _⟩)
+        · exact .inl rfl
+        · exact .inr h
+        · exact .inr h
+      · rintro (rfl | h)
+        · exact .inl rfl
+        · cases (L.subj == x.subj && L.dp == x.dp) <;> simp [h]
+
+/-- Order lower bounds most-constrained first: singleton literals, then other narrow ranges
+    (`.oneOf`, facet restrictions, intersections), then broad datatype ranges, grouped by
+    `(subj, dp)`. Prevents combinatorial backtracking when a broad lower precedes a functional
+    literal assertion or when multiple bounds on one property are separated by other properties. -/
+private def orderLowersNarrowFirst (lowers : List DataLower) : List DataLower :=
+  let singletons := lowers.filter fun l => isSingletonRange l.range
+  let narrow := lowers.filter fun l => !isSingletonRange l.range && isNarrowRange l.range
+  let broad := lowers.filter fun l => !isSingletonRange l.range && !isNarrowRange l.range
+  let base := singletons ++ narrow ++ broad
+  groupLowersByPropFuel base.length base
+
+private theorem mem_orderLowersNarrowFirst {lowers : List DataLower} {L : DataLower} :
+    L ∈ orderLowersNarrowFirst lowers ↔ L ∈ lowers := by
+  unfold orderLowersNarrowFirst
+  dsimp only
+  rw [mem_groupLowersByPropFuel]
+  simp only [List.mem_append, List.mem_filter]
+  constructor
+  · rintro ((⟨h, _⟩ | ⟨h, _⟩) | ⟨h, _⟩) <;> exact h
+  · intro h
+    cases isSingletonRange L.range <;> cases isNarrowRange L.range <;> simp [h]
+
 def solveDataCSP (csp : DataCSP) : Option (List DataEdge) :=
   if csp.lowers.isEmpty then some []
   else
@@ -412,7 +472,11 @@ def solveDataCSP (csp : DataCSP) : Option (List DataEdge) :=
         csp.lowers.all (fun lower =>
           decide (lower.count ≤ (qualPoolValues pool edges lower.subj lower.dp lower.range).length)) then
       some edges
-    else solveLowers pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers csp.lowers []
+    else
+      let ordered := orderLowersNarrowFirst csp.lowers
+      match solveLowers pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers ordered edges with
+      | some sol => some sol
+      | none => solveLowers pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers ordered []
 
 /-! ### 4. Soundness of `solveDataCSP` -/
 
@@ -573,9 +637,20 @@ theorem solveDataCSP_sound {csp : DataCSP} {sol : List DataEdge}
       obtain rfl := (Option.some.inj hsol).symm
       have ⟨hadm, hlower⟩ := Bool.and_eq_true_iff.mp hvalid
       exact ⟨hadm, fun lower hmem => of_decide_eq_true (List.all_eq_true.mp hlower lower hmem)⟩
-    · obtain ⟨_, hadm, hlow⟩ := solveLowers_spec csp.pool csp.subData csp.disjointData
-        csp.keyDisjoint csp.uppers csp.pool_nodup csp.lowers [] sol hsol
-      exact ⟨hadm, hlow⟩
+    · cases hfast : solveLowers csp.pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers
+          (orderLowersNarrowFirst csp.lowers) (literalWitness csp) with
+      | some s =>
+        rw [hfast] at hsol
+        obtain rfl := Option.some.inj hsol
+        obtain ⟨_, hadm, hlow⟩ := solveLowers_spec csp.pool csp.subData csp.disjointData
+            csp.keyDisjoint csp.uppers csp.pool_nodup (orderLowersNarrowFirst csp.lowers)
+            (literalWitness csp) s hfast
+        exact ⟨hadm, fun L hL => hlow L (mem_orderLowersNarrowFirst.mpr hL)⟩
+      | none =>
+        rw [hfast] at hsol
+        obtain ⟨_, hadm, hlow⟩ := solveLowers_spec csp.pool csp.subData csp.disjointData
+            csp.keyDisjoint csp.uppers csp.pool_nodup (orderLowersNarrowFirst csp.lowers) [] sol hsol
+        exact ⟨hadm, fun L hL => hlow L (mem_orderLowersNarrowFirst.mpr hL)⟩
 
 private theorem pickForLower_edge_origin {subData : List (IRI × IRI)} {subj : Nat} {dp : IRI}
     {k : Nat} {vs : List Value} {edges : List DataEdge}
@@ -639,6 +714,24 @@ theorem solveDataCSP_edge_origin {csp : DataCSP} {sol : List DataEdge}
     ∃ L ∈ csp.lowers, L.subj = s ∧ dp ∈ subDataStar csp.subData L.dp := by
   let P (e : DataEdge) : Prop :=
     ∃ L ∈ csp.lowers, L.subj = e.2.1 ∧ e.1 ∈ subDataStar csp.subData L.dp
+  have hlit : ∀ e ∈ literalWitness csp, P e := by
+    intro e hm
+    unfold literalWitness at hm
+    obtain ⟨L, hL, h1⟩ := List.mem_flatMap.mp (List.mem_eraseDups.mp hm)
+    cases hcnt : L.count <;> simp [hcnt] at h1
+    rename_i m
+    cases m <;> simp at h1
+    cases hrng : L.range <;> simp [hrng] at h1
+    rename_i ls
+    cases ls with
+    | nil => simp at h1
+    | cons lit tl =>
+      cases tl with
+      | cons _ _ => simp at h1
+      | nil =>
+        cases hdec : decodeLiteral lit <;> simp [hdec] at h1
+        obtain ⟨dp', hdp', rfl⟩ := h1
+        exact ⟨L, hL, rfl, hdp'⟩
   have hall : ∀ e ∈ sol, P e := by
     unfold solveDataCSP at hsol
     split at hsol
@@ -646,26 +739,20 @@ theorem solveDataCSP_edge_origin {csp : DataCSP} {sol : List DataEdge}
     · dsimp only at hsol
       split at hsol
       · cases hsol
-        intro e hm
-        unfold literalWitness at hm
-        obtain ⟨L, hL, h1⟩ := List.mem_flatMap.mp (List.mem_eraseDups.mp hm)
-        cases hcnt : L.count <;> simp [hcnt] at h1
-        rename_i m
-        cases m <;> simp at h1
-        cases hrng : L.range <;> simp [hrng] at h1
-        rename_i ls
-        cases ls with
-        | nil => simp at h1
-        | cons lit tl =>
-          cases tl with
-          | cons _ _ => simp at h1
-          | nil =>
-            cases hdec : decodeLiteral lit <;> simp [hdec] at h1
-            obtain ⟨dp', hdp', rfl⟩ := h1
-            exact ⟨L, hL, rfl, hdp'⟩
-      · exact solveLowers_edge_origin hsol P
-          (fun L hL dp' hdp' _ => ⟨L, hL, rfl, hdp'⟩)
-          (fun _ h => by simp at h)
+        exact hlit
+      · cases hfast : solveLowers csp.pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers
+            (orderLowersNarrowFirst csp.lowers) (literalWitness csp) with
+        | some s =>
+          rw [hfast] at hsol
+          cases hsol
+          exact solveLowers_edge_origin hfast P
+            (fun L hL dp' hdp' _ => ⟨L, mem_orderLowersNarrowFirst.mp hL, rfl, hdp'⟩)
+            hlit
+        | none =>
+          rw [hfast] at hsol
+          exact solveLowers_edge_origin hsol P
+            (fun L hL dp' hdp' _ => ⟨L, mem_orderLowersNarrowFirst.mp hL, rfl, hdp'⟩)
+            (fun _ h => by simp at h)
   exact hall (dp, s, v) he
 
 private theorem pickForLower_edge_origin_mem {subData : List (IRI × IRI)} {subj : Nat} {dp : IRI}
@@ -737,6 +824,27 @@ theorem solveDataCSP_edge_origin_range {csp : DataCSP} {sol : List DataEdge}
   let P (e : DataEdge) : Prop :=
     ∃ L ∈ csp.lowers, L.subj = e.2.1 ∧ e.1 ∈ subDataStar csp.subData L.dp ∧
       evalDataRange L.range e.2.2 = true
+  have hlit : ∀ e ∈ literalWitness csp, P e := by
+    intro e hm
+    unfold literalWitness at hm
+    obtain ⟨L, hL, h1⟩ := List.mem_flatMap.mp (List.mem_eraseDups.mp hm)
+    cases hcnt : L.count <;> simp [hcnt] at h1
+    rename_i m
+    cases m <;> simp at h1
+    cases hrng : L.range <;> simp [hrng] at h1
+    rename_i ls
+    cases ls with
+    | nil => simp at h1
+    | cons lit tl =>
+      cases tl with
+      | cons _ _ => simp at h1
+      | nil =>
+        cases hdec : decodeLiteral lit <;> simp [hdec] at h1
+        rename_i val
+        obtain ⟨dp', hdp', rfl⟩ := h1
+        refine ⟨L, hL, rfl, hdp', ?_⟩
+        rw [hrng]
+        simp [evalDataRange, evalAtom, decodeLiteralsList, hdec]
   have hall : ∀ e ∈ sol, P e := by
     unfold solveDataCSP at hsol
     split at hsol
@@ -744,29 +852,20 @@ theorem solveDataCSP_edge_origin_range {csp : DataCSP} {sol : List DataEdge}
     · dsimp only at hsol
       split at hsol
       · cases hsol
-        intro e hm
-        unfold literalWitness at hm
-        obtain ⟨L, hL, h1⟩ := List.mem_flatMap.mp (List.mem_eraseDups.mp hm)
-        cases hcnt : L.count <;> simp [hcnt] at h1
-        rename_i m
-        cases m <;> simp at h1
-        cases hrng : L.range <;> simp [hrng] at h1
-        rename_i ls
-        cases ls with
-        | nil => simp at h1
-        | cons lit tl =>
-          cases tl with
-          | cons _ _ => simp at h1
-          | nil =>
-            cases hdec : decodeLiteral lit <;> simp [hdec] at h1
-            rename_i val
-            obtain ⟨dp', hdp', rfl⟩ := h1
-            refine ⟨L, hL, rfl, hdp', ?_⟩
-            rw [hrng]
-            simp [evalDataRange, evalAtom, decodeLiteralsList, hdec]
-      · exact solveLowers_edge_origin_range hsol P
-          (fun L hL dp' hdp' w hw => ⟨L, hL, rfl, hdp', hw⟩)
-          (fun _ h => by simp at h)
+        exact hlit
+      · cases hfast : solveLowers csp.pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers
+            (orderLowersNarrowFirst csp.lowers) (literalWitness csp) with
+        | some s =>
+          rw [hfast] at hsol
+          cases hsol
+          exact solveLowers_edge_origin_range hfast P
+            (fun L hL dp' hdp' w hw => ⟨L, mem_orderLowersNarrowFirst.mp hL, rfl, hdp', hw⟩)
+            hlit
+        | none =>
+          rw [hfast] at hsol
+          exact solveLowers_edge_origin_range hsol P
+            (fun L hL dp' hdp' w hw => ⟨L, mem_orderLowersNarrowFirst.mp hL, rfl, hdp', hw⟩)
+            (fun _ h => by simp at h)
   exact hall (dp, s, v) he
 
 /-- Any interpretation `i` whose data-property edges on the subjects of `csp`
@@ -1508,9 +1607,15 @@ theorem solveDataCSP_complete {csp : DataCSP} (hcsp : csp.isSROIQD = true)
   · dsimp only
     split
     · rfl
-    · exact solveLowers_isSome_of_target csp.pool_nodup hadmT htClosed csp.lowers []
-        hlowT (fun _ h => (List.not_mem_nil h).elim)
-        (fun _ _ _ _ _ h => (List.not_mem_nil h).elim)
+    · cases solveLowers csp.pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers
+          (orderLowersNarrowFirst csp.lowers) (literalWitness csp) with
+      | some _ => rfl
+      | none =>
+        exact solveLowers_isSome_of_target csp.pool_nodup hadmT htClosed
+          (orderLowersNarrowFirst csp.lowers) []
+          (fun L hL => hlowT L (mem_orderLowersNarrowFirst.mp hL))
+          (fun _ h => (List.not_mem_nil h).elim)
+          (fun _ _ _ _ _ h => (List.not_mem_nil h).elim)
 
 theorem solveDataCSP_none_unsat {csp : DataCSP} (hcsp : csp.isSROIQD = true)
     (hnone : solveDataCSP csp = none)

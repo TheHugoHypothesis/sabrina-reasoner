@@ -66,6 +66,13 @@ private def collectUnsupAnteDuals : Concept → List Concept
   | .conj a b => collectUnsupAnteDuals a ++ collectUnsupAnteDuals b
   | c => c.dual :: collectMaxDuals c.dual
 
+/-- Collect duals of positive data restrictions in TBox antecedents so the local search can
+    refute a `dataAnte` rule (`∃dp.d ⊑ B` when `¬B` holds) by adding `∀dp.¬d`. -/
+private def collectDataAnteDuals : Concept → List Concept
+  | c@(.dataSome _ _) | c@(.dataMin _ _ _) | c@(.dataValue _ _ true) => [c.dual]
+  | .conj a b => collectDataAnteDuals a ++ collectDataAnteDuals b
+  | _ => []
+
 def coupledCoreSeeds (p : Problem) (namedClasses : List IRI) (abox : ABoxSeeds) :
     List Concept :=
   .top ::
@@ -74,6 +81,7 @@ def coupledCoreSeeds (p : Problem) (namedClasses : List IRI) (abox : ABoxSeeds) 
   abox.concepts ++
   p.tbox.flatMap (fun q =>
     collectMaxDuals q.sub ++ collectMaxDuals q.sup ++
+    collectDataAnteDuals q.sub ++
     if hasUnsupConjunct q.sub then collectUnsupAnteDuals q.sub else [])
 
 private def coupledBuildSigSet (namedClasses : List IRI) : Std.HashSet IRI :=
@@ -126,7 +134,7 @@ private def coupledClassStatusAtBase (c : CoreTBox p) (ix : CoreTBox.Index) (res
         let cl := res.state.clashed.getD v false
         let cr := res.critical.getD v false ||
           !(decide (v < stBase.rep.size) && !critBase.getD v false &&
-            !stBase.clashed.getD v false && stBase.rep.getD v 0 == idx && rootOkB c ix stBase v)
+            !stBase.clashed.getD v false && stBase.rep.getD v 0 == idx && rootOkB c ix stBase critBase v)
         some (idx, v, cl, cr)
       else none
 
@@ -141,7 +149,7 @@ private def coupledHasActiveNode (res : Result) : Bool :=
 private def coupledHasRootNodeState (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
   let ix := c.index
   (List.range st.rep.size).any fun v =>
-    !st.clashed.getD v false && !crit.getD v false && rootOkB c ix st v
+    !st.clashed.getD v false && !crit.getD v false && rootOkB c ix st crit v
 
 /-! ### 2. Per-Class Certified Evidence (`CoupledClassCert`) & Verification -/
 
@@ -293,7 +301,8 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
         | _ =>
           match proveUnsatCoupled c sctxUnsat #[idxA] params.unsatBudget with
           | some pf => return some (.critUnsat idxA pf)
-          | none => return none
+          | none =>
+            return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a)]) fun _ => none
     -- Harvest leftover candidates from `(g0, u0)` that are NOT already refuted by `sharedRefs`!
     let mut knownSet : Std.HashSet IRI := satSubs.foldl (fun s b => s.insert b) {}
     let mut remaining : Array (IRI × Nat) := #[]
@@ -331,7 +340,8 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
         | some pf =>
           extraSubs := extraSubs.push (b, idxNotB, pf)
           knownSet := knownSet.insert b
-        | none => return none
+        | none =>
+          return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "pair"), ("a", .str a), ("b", .str b)]) fun _ => none
     return some (.critSat idxA satSubs sharedRefs models extraSubs)
 
 /-- Worker wrapper: solve class `a` and immediately check its certificate via `verifyClassCert`
@@ -426,12 +436,16 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
       else none
     | none => none
   let baseRun : Unit → Option ClassHierarchy := fun _ =>
-    let cache := warmCoupledCache core sctxBase warmNodes (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0)))
+    let cache := Observability.timed "coupled.per_class.warm"
+      (fun _ => warmCoupledCache core sctxBase warmNodes (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0))))
+      (fun c => [("warm_nodes", .nat warmNodes), ("cached", .nat c.byNode.size)])
     let certsList : List (IRI × Option CoupledClassCert) :=
-      mapParallel numWorkers
-        (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stBase critBase ctxBase sig
-          (solveOneClassCoupled core params res stBase critBase sharedModels sharedIdx sctxBase sctxUnsat cache sig) a))
-        namedClasses params.tasksPerWorker
+      Observability.timed "coupled.per_class.par" (fun _ =>
+        mapParallel numWorkers
+          (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stBase critBase ctxBase sig
+            (solveOneClassCoupled core params res stBase critBase sharedModels sharedIdx sctxBase sctxUnsat cache sig) a))
+          namedClasses params.tasksPerWorker)
+        (fun cs => [("classes", .nat cs.length), ("failed", .nat (cs.countP (fun p => p.2.isNone)))])
     coupledFinalize core stBase critBase namedClasses certsList numWorkers
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
@@ -484,9 +498,11 @@ private def coupledCritABoxBase (core : CoreTBox p) (ix : CoreTBox.Index) (res :
      res.state.labelList.size == res.state.rep.size then
     let ctx0 := buildLocalCertCtx core ix res.state res.critical
     let sctx0 := coupledSearchCtxP params core ix res.state res.critical ctx0
-    let cands := mapParallel numWorkers (fun seed =>
-      (buildSharedLocalModel core sctx0 seed true).bind (coupledCertifyABoxGraft core ix res))
-      params.critABoxSeeds params.tasksPerWorker
+    let cands := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
+      mapParallel numWorkers (fun seed =>
+        (buildSharedLocalModel core sctx0 seed true).bind (coupledCertifyABoxGraft core ix res))
+        params.critABoxSeeds params.tasksPerWorker)
+      (fun cs => [("tried", .nat params.critABoxSeeds.length), ("found", .bool (cs.findSome? id).isSome)])
     match cands.findSome? id with
     | some b => some b
     | none =>
@@ -502,9 +518,11 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
     (sig : Std.HashSet IRI) : Option ClassHierarchy :=
   match coupledCritABoxBase core ix res numWorkers params with
   | some (st1, crit1, ctx1) =>
+    let shared := Observability.timed "coupled.crit_abox.shared"
+      (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params)
+      (fun rs => [("built", .nat (rs.filterMap id).length)])
     Observability.timed "coupled.crit_abox.per_class"
-      (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params namedClasses sig
-        (coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params))
+      (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params namedClasses sig shared)
       (fun r => [("answered", .bool r.isSome)])
   | none =>
     match coupledTryABoxRefute core ix res abox params with
@@ -1495,16 +1513,19 @@ private theorem coupledSolveWithBase_spec {o : Ontology} {p : Problem}
       (∀ a b, (a, b) ∈ h.subsumptions ↔
         a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
   unfold coupledSolveWithBase coupledSharedRaw at hsolve
-  simp only [mapParallel_eq, par2_eq] at hsolve
+  simp only [mapParallel_eq, par2_eq, Observability.timed] at hsolve
   let res0 := (runWithABox core namedClasses (aboxSeeds p)).2.1
   let sctxBase0 := coupledSearchCtxP params core core.index stBase critBase ctxBase
     (some res0.state.rep.size) (some res0.state.nodeOf)
-  have hsharedOk : ∀ g ∈ ((params.sharedSeeds.map fun seed =>
+  let sharedRaw0 : List (Option LocalGraph) :=
+    params.sharedSeeds.map fun seed =>
       match buildSharedLocalModel core sctxBase0 seed with
       | some g => if checkLocalModel core core.index stBase critBase ctxBase g false then some g else none
-      | none => none).filterMap id).toArray.toList,
+      | none => none
+  have hsharedOk : ∀ g ∈ (sharedRaw0.filterMap id).toArray.toList,
       checkLocalModel core core.index stBase critBase ctxBase g false = true := by
     intro g hgMem
+    dsimp only [sharedRaw0] at hgMem
     simp only [List.mem_filterMap] at hgMem
     obtain ⟨og, hogMem, hogEq⟩ := hgMem
     rw [List.mem_map] at hogMem
@@ -1519,10 +1540,7 @@ private theorem coupledSolveWithBase_spec {o : Ontology} {p : Problem}
       | true =>
         rw [hchk] at hogEq; simp only [↓reduceIte, Option.some.injEq] at hogEq
         subst hogEq; exact hchk
-  generalize hsmDef : ((params.sharedSeeds.map fun seed =>
-      match buildSharedLocalModel core sctxBase0 seed with
-      | some g => if checkLocalModel core core.index stBase critBase ctxBase g false then some g else none
-      | none => none).filterMap id).toArray = sharedModels at hsolve hsharedOk
+  generalize hsmDef : (sharedRaw0.filterMap id).toArray = sharedModels at hsolve hsharedOk
   cases hstack : (match sharedModels[0]? with
     | some gBase =>
       if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then

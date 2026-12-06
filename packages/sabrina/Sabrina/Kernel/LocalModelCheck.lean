@@ -807,7 +807,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
     if iso then stIsolated := stIsolated.set! v true
     if (st.inn.getD v #[]).all (fun p => p.2 == v || !isActiveB st crit p.2) then
       stNoActiveInn := stNoActiveInn.set! v true
-    if !rootOkB c ix st v then stPredSet := stPredSet.insert v
+    if !rootOkB c ix st crit v then stPredSet := stPredSet.insert v
     let mut ts : Array (Nat × Nat) := #[]
     let mut cas : Array (Nat × Nat) := #[]
     for j in ll do
@@ -888,6 +888,30 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
       let mut allPairs : Std.HashSet (Nat × Nat) := {}
       for (pg, _) in rootsByPair do allPairs := allPairs.insert pg
       for (pg, _) in critRootsByPair do allPairs := allPairs.insert pg
+      -- Active canonical nominal nodes referenced by a TBox concept (`.some`/`.min`/`.all`/`.max`/`.conj`/`.disj`),
+      -- i.e. nominals a local model can actually graft onto along a chain-affected role.
+      let activeTBoxCanonNoms : Array Nat := Id.run do
+        let mut nomIds : Std.HashSet Nat := {}
+        let addIfNom (s : Std.HashSet Nat) (x : Nat) : Std.HashSet Nat :=
+          match t.nodes.getD x .top with
+          | .atom (.nom _ true) => s.insert x
+          | _ => s
+        for k in [0:t.nodes.size] do
+          match t.nodes.getD k .top with
+          | .some _ f | .min _ _ f | .all _ f | .max _ _ f => nomIds := addIfNom nomIds f
+          | .conj l r | .disj l r => nomIds := addIfNom (addIfNom nomIds l) r
+          | _ => pure ()
+        if nomIds.isEmpty then return #[]
+        let mut seen : Std.HashSet Nat := {}
+        let mut out : Array Nat := #[]
+        for j in nomIds do
+          if let some v := st.nodeOf[j]? then
+            if isActiveB st crit v then
+              let cv := stCanonOf v
+              if !seen.contains cv && isActiveB st crit cv then
+                seen := seen.insert cv
+                out := out.push cv
+        return out
       for pg in allPairs do
         let (ρ', g) := pg
         let q0 := auto.init.getD ρ' 0
@@ -945,6 +969,26 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
             return (bv, q)
         (bfsVis, queue) := seedActive (rootsByPair.getD pg #[]) bfsVis queue
         (bfsVis, queue) := seedCrit (critRootsByPair.getD pg #[]) bfsVis queue
+        -- Also seed active canonical TBox nominal nodes for every state `q'` reachable from `q0` (1+ steps),
+        -- so local models reaching an unvisited nominal via a chain-affected role find `(cv, q')` in
+        -- `visByPair`. Unsafe states are pruned by the backward-pruning pass below.
+        if !activeTBoxCanonNoms.isEmpty then
+          let mut stepTargets : Array Nat := #[]
+          let mut qSeen : Std.HashSet Nat := {}
+          let mut qTodo : Array Nat := #[]
+          for (_, q') in auto.stepList.getD q0 #[] do
+            if !qSeen.contains q' then
+              qSeen := qSeen.insert q'; qTodo := qTodo.push q'; stepTargets := stepTargets.push q'
+          let mut qH := 0
+          while qH < qTodo.size do
+            let qc := qTodo[qH]!; qH := qH + 1
+            for (_, q') in auto.stepList.getD qc #[] do
+              if !qSeen.contains q' then
+                qSeen := qSeen.insert q'; qTodo := qTodo.push q'; stepTargets := stepTargets.push q'
+          for v in activeTBoxCanonNoms do
+            for q' in stepTargets do
+              if (!auto.nullable.getD q' false || (st.labels.getD v {}).contains g) && !bfsVis.contains (v, q') then
+                bfsVis := bfsVis.insert (v, q'); queue := queue.push (v, q')
         let mut head := 0
         while head < queue.size do
           let (u, q) := queue[head]!
@@ -1278,7 +1322,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
                  | some q' => vis.contains (u', q')
                  | none => true)
         | _ => true
-      let predSync := rootOkB c ix st v || ctx.stPredSet.contains v
+      let predSync := rootOkB c ix st crit v || ctx.stPredSet.contains v
       predSync && nomSync && isoSync && innSync && ovSync && labelsSync
   -- Forward-closure verification of `ctx.visByPair` (when `hasActiveChainAll = true`).
   let visOk :=
@@ -2107,7 +2151,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
                   (targetLabels e.target).contains f && decide (cnt ≤ e.count + 1)))
           | .all ρ' g' =>
             (!loops.contains ρ' || lab.contains g') &&
-            edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains ρ' || (targetLabels e.target).contains g') &&
+            edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains ρ' ||
+              labeledAlternative t (targetLabels e.target) t.nodes.size g') &&
             inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains ρ' || (g.labels.getD p.2 {}).contains g') &&
             (!ctx.affSet.contains ρ' ||
               (edges.isEmpty && inc.isEmpty && loops.isEmpty) ||
@@ -3979,7 +4024,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
     · rw [beq_iff_eq.mp htgt]; rfl
     · rw [beq_iff_eq.mp hrole]
   -- Saturation nodes failing `rootOkB` are listed in `ctx.stPredSet` ...
-  have hpredMem : ∀ v, ActiveNode st crit v → rootOkB c c.index st v = false → v ∈ ctx.stPredSet := by
+  have hpredMem : ∀ v, ActiveNode st crit v → rootOkB c c.index st crit v = false → v ∈ ctx.stPredSet := by
     intro v hv hr
     have hv1 := parAllRange4_sound hstNodesOk v hv.1
     rw [isActiveB_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at hv1
@@ -3989,7 +4034,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
     exact Std.HashSet.contains_iff_mem.mp h1
   -- ... and keep predecessor witnessing in the grafted graph (`predOk`).
   have hpredXfer : ∀ v, v < n → ActiveNode st crit v → isDeactivated g v = false →
-      rootOkB c c.index st v = false → ∀ ρ f, PredSome c st crit v ρ f →
+      rootOkB c c.index st crit v = false → ∀ ρ f, PredSome c st crit v ρ f →
       PredSome c (graftState st g) (graftCrit crit g) v ρ f := by
     intro v hvlt hvSt hvNd hr ρ f hps
     obtain ⟨hnn, _, hall⟩ := hps
@@ -4022,7 +4067,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         have h2 := array_all_sound (array_all_sound hno _ hgo) e he
         rw [hres] at h2; simp at h2
   have hpredMinXfer : ∀ v, v < n → ActiveNode st crit v → isDeactivated g v = false →
-      rootOkB c c.index st v = false → ∀ cnt ρ f, PredMin c st crit v cnt ρ f →
+      rootOkB c c.index st crit v = false → ∀ cnt ρ f, PredMin c st crit v cnt ρ f →
       PredMin c (graftState st g) (graftCrit crit g) v cnt ρ f := by
     intro v hvlt hvSt hvNd hr cnt ρ f ⟨hps, hrest⟩
     refine ⟨hpredXfer v hvlt hvSt hvNd hr ρ f hps, ?_⟩
@@ -4044,8 +4089,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       have hsrc : ((ρ ∈ st.loops.getD v {} ∧ f ∈ st.labels.getD v {}) ∨
           ∃ e ∈ (st.out.getD v #[]).toList,
             ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {}) ∨
-          (rootOkB c c.index st v = false ∧ PredSome c st crit v ρ f) := by
-        cases hr : rootOkB c c.index st v with
+          (rootOkB c c.index st crit v = false ∧ PredSome c st crit v ρ f) := by
+        cases hr : rootOkB c c.index st crit v with
         | true => exact .inl ((certifySatClosed_rootSomeOk c hcore hsatOk v hvSt hr).1 j hj ρ f hnd)
         | false =>
           rcases hcl.someClosed v hvSt j hj ρ f hnd with h | h | h
@@ -4111,8 +4156,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
     intro v hv j hj cnt ρ f hnd hge1
     rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, hvNd⟩ | ⟨hge, hlt⟩
     · rw [hlab_lt v hvlt] at hj
-      have hsrc : MinOld c st crit v cnt ρ f ∨ (rootOkB c c.index st v = false ∧ PredMin c st crit v cnt ρ f) := by
-        cases hr : rootOkB c c.index st v with
+      have hsrc : MinOld c st crit v cnt ρ f ∨ (rootOkB c c.index st crit v = false ∧ PredMin c st crit v cnt ρ f) := by
+        cases hr : rootOkB c c.index st crit v with
         | true => exact .inl ((certifySatClosed_rootSomeOk c hcore hsatOk v hvSt hr).2 j hj cnt ρ f hnd hge1)
         | false => exact (hcl.minClosed v hvSt j hj cnt ρ f hnd hge1).imp id (fun h => ⟨rfl, h⟩)
       rcases hsrc with hsrc | ⟨hr, hpm⟩
@@ -4900,7 +4945,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         simp only [toWitnessEdge] at hsup ⊢
         rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup), Bool.not_true, Bool.false_or] at ho
         rw [htargetLab u hu e₀ he₀]
-        exact Std.HashSet.contains_iff_mem.mp ho
+        exact ho
     allClosedInn := by
       intro v hv j hj ρ' g' hnd ρ w hin hsup
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
@@ -5400,18 +5445,43 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         simp only [graftState] at hin
         rw [mem_graftInn_lt hvlt] at hin
         rcases hin with hin0 | ⟨u₀, hu₀, e, he, hres, hpair⟩
-        · obtain ⟨hwNom, hselfC, e', he', hsup', htgt'⟩ := hinnSt ρ w hin0 hsup
-          have hwlt : w < n := htgt' ▸ (hcl.outWf v hvSt e' he').1
+        · obtain ⟨hwNom, ⟨j0, hj0, a0, hnd0, hno0⟩, hminC, e', he', hsup', htgt'⟩ := hinnSt ρ w hin0 hsup
+          have hwlt : w < n := by
+            rcases htgt' with heq | ⟨jn, hjnW, _, _, _⟩
+            · exact heq ▸ (hcl.outWf v hvSt e' he').1
+            · exact Nat.lt_of_not_le fun hge => by
+                have hnotlt : st.labels.size ≤ w := by rw [hcl.labelsSize]; exact hge
+                rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none hnotlt] at hjnW
+                simp at hjnW
+          have he'lt : e'.target < n := (hcl.outWf v hvSt e' he').1
           have hvNotOv : overrideLookup g.nomOverrides v = none := by
             cases hov : overrideLookup g.nomOverrides v with
             | none => rfl
             | some _ => simp [isDeactivated, isOverridden, hov] at hvNotDeact
-          refine ⟨(hasPosNom_graft_lt c hcl.labelsSize hwlt).mpr hwNom, ?_,
-            e', by rw [hout_lt v hvlt]; exact he', hsup', htgt'⟩
-          intro jn hjn a hndN
-          rw [hlab_lt v hvlt] at hjn
-          have hno := hselfC jn hjn a hndN
-          simp only [graftState, graftNodeOf_getElem?, hno, Option.map_some, hvNotOv]
+          refine ⟨(hasPosNom_graft_lt c hcl.labelsSize hwlt).mpr hwNom,
+            ⟨j0, (hlab_lt v hvlt).symm ▸ hj0, a0, hnd0, by
+              simp only [graftState, graftNodeOf_getElem?, hno0, Option.map_some, hvNotOv]⟩,
+            ?_, e', by rw [hout_lt v hvlt]; exact he', hsup', ?_⟩
+          · intro jn hjn a r' hndN hnoN
+            rw [hlab_lt v hvlt] at hjn
+            simp only [graftState, graftNodeOf_getElem?] at hnoN
+            cases hno0 : st.nodeOf[jn]? with
+            | none => rw [hno0] at hnoN; simp at hnoN
+            | some r0 =>
+              rw [hno0] at hnoN
+              have hle := hminC jn hjn a r0 hndN hno0
+              cases hov : overrideLookup g.nomOverrides r0 with
+              | none =>
+                rw [Option.map_some, hov] at hnoN
+                have hrEq : r0 = r' := Option.some.inj hnoN
+                omega
+              | some uOv =>
+                rw [Option.map_some, hov] at hnoN
+                have hrEq : n + uOv = r' := Option.some.inj hnoN
+                omega
+          · rcases htgt' with heq | ⟨jn, hjnW, an, hndJn, hjnT⟩
+            · exact .inl heq
+            · exact .inr ⟨jn, (hlab_lt w hwlt).symm ▸ hjnW, an, hndJn, (hlab_lt e'.target he'lt).symm ▸ hjnT⟩
         · have hpair1 : ρ = e.role := (Prod.mk.inj hpair).1
           subst hpair1
           have htg : e.target = .satNode v := by
