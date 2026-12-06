@@ -30,12 +30,13 @@ jobs:
           mkdir -p dist
           cp .lake/build/bin/sabrina-query dist/sabrina-query-linux-x86_64
           cp .lake/build/bin/sabrina-session dist/sabrina-session-linux-x86_64
-          strip --strip-all dist/sabrina-query-linux-x86_64 dist/sabrina-session-linux-x86_64
+          cp .lake/build/bin/sabrina-dev dist/sabrina-dev-linux-x86_64
+          strip --strip-all dist/sabrina-query-linux-x86_64 dist/sabrina-session-linux-x86_64 dist/sabrina-dev-linux-x86_64
 
       - name: Generate checksums
         run: |
           cd dist
-          sha256sum sabrina-query-linux-x86_64 sabrina-session-linux-x86_64 > checksums.txt
+          sha256sum sabrina-query-linux-x86_64 sabrina-session-linux-x86_64 sabrina-dev-linux-x86_64 > checksums.txt
           cat checksums.txt
 
       - name: Create GitHub release
@@ -47,4 +48,5 @@ jobs:
             --generate-notes \
             dist/sabrina-query-linux-x86_64 \
             dist/sabrina-session-linux-x86_64 \
+            dist/sabrina-dev-linux-x86_64 \
             dist/checksums.txt

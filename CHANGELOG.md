@@ -1,18 +1,30 @@
 # Changelog
 
-## Unreleased (branch `modular-architecture`)
+## v1.4.0 (2026-12-06)
+
+Layered modular architecture, complete retirement of the legacy v1 pair pipeline, major coupled-classifier gap closure across ORE 2015, and contention-free parallel scaling with 8-way parallel saturation/context certification. Every answer remains proved or checked in Lean 4 with zero `sorry` and strictly standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
 
 ### Changed
 
 - Layered source layout (ROADMAP W.1, W.3). Sources live in `Observability/`, `Logics/`, `Semantics/`, `Frontend/`, `Calculi/` (proved saturation and tableau calculi), `Kernel/` (certificate checkers), `Engines/` (certified, untrusted search), `Procedures/`, `Strategy/`, `Services/` and `CLI/`, with no upward import anywhere. ARCHITECTURE.md maps old module paths to new ones.
-- Technique-based names (ROADMAP W.6). Modules, namespaces and declarations are named after what they implement rather than roadmap stages: V5 → `Coupled` (`classifyCoupled`, `CoupledParams`, `Engines/Coupled`, `CoupledClassifier`, `CoupledMaterialize`; Kernel files `LocalModelCheck`, `RefutationCheck`, `SaturationGraft`), `FastCB` → `HornCB`, `FastEL` → `ParallelEL`, `FastClassification` → `Classifiers`, `FastLocality` → `ModuleExtraction`, `Legacy/` → `CompletionGraph/`. Library users must update `import`, `open` and declaration names; the CLI and its JSON output are unchanged.
+- Modularized all large (>3k-line) modules into focused submodules (Tier 1: `SaturationSoundness`, `SaturationCompleteness`, `LocalModelCheck`, `Engines/Coupled/Search`; Tier 2: 10 remaining large modules split into 35 focused submodules) with thin re-export facades and zero API or trust-boundary changes.
+- Technique-based names (ROADMAP W.6). Modules, namespaces and declarations are named after what they implement rather than roadmap stages: V5 → `Coupled` (`classifyCoupled`, `CoupledParams`, `Engines/Coupled`, `CoupledClassifier`, `CoupledMaterialize`; Kernel files `LocalModelCheck`, `RefutationCheck`, `SaturationGraft`), `FastCB` → `HornCB`, `FastEL` → `ParallelEL`, `FastClassification` → `Classifiers`, `FastLocality` → `ModuleExtraction`. Library users must update `import`, `open` and declaration names; the CLI and its JSON output are unchanged.
 - Shared types and lemmas moved down a layer: `Semantics/OWL2/ClassHierarchy`, `Semantics/OWL2/QueryEntailment`, `Semantics/Data/Datatypes/XMLLiteral`; tableau theorems over source ontologies moved to `Calculi/Tableau/SROIQD/OntologyQueries`; strict OWL 2 DL validation moved to `Procedures/Validation/`.
+- Parallel scaling & certification (`SatState.lean`, `LocalModelCheck/`, `SaturationCompleteness/`, `CoupledClassifier.lean`):
+  - Extracted `propagateOneLabel`/`propagateQueue` out of `SatState.propagate` and lifted helper closures in `LocalModelCheck.Checker`, eliminating the 56-slot per-iteration closure and MT atomic refcount contention across workers.
+  - Wired 8-way `parAllRangeC`/`parAllHashMap`/`parAllHashSet` and `@[inline]` step helpers across saturation/context certifiers; added `certifySatClosedWithVis` so `certLocalCertCtx` reuses `ctx`'s precomputed `posSet`, `affSet`, `RoleAuto`, nominal table, and `visByPair` without rebuilding or double-checking `visOk`.
+  - Replaced O(n²) `Array.contains` scans on `diffIndIds`, `unsupTBox`, `chainExistTriples`, and `dataAnte` with verified O(1) hash-set lookups; short-circuited `hasPosNomArr` when `tightList` is empty; reused `sctxBase` as `sctxUnsat` on the base path and gated `stackPre?` on `searchClasses ≥ 512`.
+  - Benchmarks (8C/16T): `foodon.owl` (w=16) 10.28 s / 62.64 s CPU → **7.65 s / 27.94 s CPU** (-55% CPU, 5.52× `stack_par` scaling); `ore_ont_2313.ofn` (w=16) 11.76 s → **1.98 s** (5.94×); `ore_ont_2678.ofn` 7.97 s → **5.64 s**; `mondo-base.owl` **7.57 s** (53 ms per-class).
 
 ### Removed
 
+- Legacy v1 pair pipeline (`Engines/CompletionGraph/` and the pair-queue machinery in `Strategy/Pipeline/Runtime.lean`), replaced by an exact per-class SROIQ(D) tableau fallback for inputs outside the coupled fragment.
+- Extracted `logic-core` package removed from `sabrina-reasoner`.
 - Dead code with no caller: the switched-off global completion graph (`useGlobalCompletionGraph`, `CompletionCache.restrict`, `checkCBCanonicalModel_subset`; the `sabrina-global-graph` profile line, which always printed `built=false`, is gone), `Transitions.lean` (commented out since 2026-11-29; it depended on tableau internals that no longer exist), and the standalone ALCH and role-chain checkers superseded by the SROIQ(D) tableau (`Logics/ALCH/Query`, `Logics/ALCH/Reduction`, `Logics/RoleChains/Search`).
 
 ### Fixed
+
+- Closed coupled-classifier gaps across ORE 2015 (`ore_ont_10109` left-hand data cardinalities, nominal-heavy critical-ABox convergence, `ore_ont_1478` per-class budget, large `unsupTBox` and role-absorbed per-class search, kernel nominal/all closure): 10 previously timing-out ORE 2015 ontologies (`4961`, `6272`, `11477`, `14334`, `15682`, `1397`, `1478`, `6333`, `15344`, `10109`) now solve on `pipeline.coupled`.
 
 - The closure certifier `certifySatClosed` accepts predecessor witnessing (`∃r.C` met by the parent, e.g. under an inverse-functional role), as the `SatClosed` specification always allowed. A node is used as the root of the unravelling only if it passes the new per-node check `rootOkB`: classes decided by the base saturation, the consistency witness, and graft targets in `checkLocalModel` (which also requires such nodes to keep an active parent and receive no local edge). The plain saturation paths use `certifySatClosedStrict`, which behaves as the old certifier. `ore_ont_6934` now classifies on the coupled path (1.9 s, previously the v1 fallback); `ore_ont_1478` gets a certified critical-ABox base but still times out in the per-class search.
 - The sub-graph cache warm-up counts failed attempts and is capped at 8 nodes per class left to the per-class search. On the 392-ontology benchmark, verdicts and answers are unchanged, 20 inputs are 1.5 to 5× faster and total time fell from 1462 s to 1368 s.
