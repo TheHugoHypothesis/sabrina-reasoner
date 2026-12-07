@@ -9,7 +9,7 @@ open Sabrina.OWL2.SatGraph
 
 variable {p : Problem}
 
-theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+theorem satStepNode_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     {st : State} {scopeOf : Nat → List Nat}
     (hs : StateSoundWith c i spec st scopeOf)
@@ -504,7 +504,7 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
     | _ => dsimp only; exact ⟨scopeOf, hs, GrowsState.refl st scopeOf, hadds, hfwd⟩
   | _ => dsimp only; exact ⟨scopeOf, hs, GrowsState.refl st scopeOf, hadds, hfwd⟩
 
-theorem satStepPop_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+theorem satStepPop_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     {st : State} {qi pi : Nat} {forward : Std.HashSet Nat} {clashDirty : Bool}
     (hw : WorkSound c i spec { st, qi, pi, forward, clashDirty })
@@ -669,7 +669,7 @@ theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
         simp only [Id.run_pure]
         exact ⟨⟨scF, applyInnBatch_sound c i spec hsF remFinal haddF⟩, fun _ hu => by simp at hu⟩
 
-theorem satLoopGo_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+theorem satLoopGo_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     (fuel : Nat) (acc : StepAcc) (qi pi : Nat) (clashDirty : Bool)
     (hacc : ∃ scopeOf, StateSoundWith c i spec acc.st scopeOf ∧
@@ -750,7 +750,7 @@ theorem satLoopGo_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation 
         unfold State.putQueue
         exact ⟨sc, { pushAdds_sound c i spec hs hadds with }⟩
 
-theorem satLoop_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+theorem satLoop_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     (fuel : Nat) (w : SatWork) (hw : WorkSound c i spec w) :
     ∃ scopeOf, StateSoundWith c i spec
@@ -958,7 +958,7 @@ theorem allWeakenPush_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretat
   · intro q hq
     exact { hs with queueSound := hq }
 
-theorem allWeakenRounds_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+theorem allWeakenRounds_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     (cands : Std.HashMap Nat (Array (Nat × Nat))) (budget : Nat) :
     ∀ (n : Nat) (st : State), (∃ sc, StateSoundWith c i spec st sc) →

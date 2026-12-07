@@ -262,7 +262,18 @@ private noncomputable def buildSlotMap {p : Problem} {enc : WiderEncoding}
                         (hemptyImp [.oneOf ls, a] [] (fun x hx => by simp at hx; rcases hx with rfl | rfl; exact hps _ hb; exact haIn)
                           (fun _ hx => by cases hx) ⟨.oneOf ls, List.mem_cons_self .., by intro h; cases h⟩ hno y)
                   | _ => simp at hbo
-                · cases hadt : atomDatatypeW a with
+                · split
+                  · rename_i hint
+                    have hps' : ∀ x ∈ a :: ps, x ∈ enc.atoms := fun x hx => by
+                      rcases List.mem_cons.mp hx with rfl | hx'; exact haIn; exact hps x hx'
+                    obtain ⟨hne, hno⟩ := intPartitionEmpty_sound
+                      (fun x hx => validEncoding_atoms_wider hv x (hps' x hx))
+                      (fun x hx => validEncoding_atoms_wider hv x (hns x hx)) hint
+                    exact absurd ((dataHolds_partitionRange_iff i y (a :: ps) ns).mpr
+                      ⟨fun x hx => by rcases List.mem_cons.mp hx with rfl | hx'; exact ha; exact hholdP x hx',
+                       hholdN⟩)
+                      (hemptyImp (a :: ps) ns hps' hns hne hno y)
+                  · cases hadt : atomDatatypeW a with
                   | none => rfl
                   | some sub =>
                     dsimp only
@@ -371,7 +382,18 @@ private noncomputable def buildSlotMap {p : Problem} {enc : WiderEncoding}
                         (fun x hx => by simp at hx; subst hx; exact haIn)
                         ⟨.oneOf ls, List.mem_cons_self .., by intro h; cases h⟩ hno y)
                 | _ => simp at hbo
-              · cases a with
+              · split
+                · rename_i hint
+                  have hns' : ∀ x ∈ a :: ns, x ∈ enc.atoms := fun x hx => by
+                    rcases List.mem_cons.mp hx with rfl | hx'; exact haIn; exact hns x hx'
+                  obtain ⟨hne, hno⟩ := intPartitionEmpty_sound
+                    (fun x hx => validEncoding_atoms_wider hv x (hps x hx))
+                    (fun x hx => validEncoding_atoms_wider hv x (hns' x hx)) hint
+                  exact absurd ((dataHolds_partitionRange_iff i y ps (a :: ns)).mpr
+                    ⟨hholdP,
+                     fun x hx => by rcases List.mem_cons.mp hx with rfl | hx'; exact ha; exact hholdN x hx'⟩)
+                    (hemptyImp ps (a :: ns) hps hns' hne hno y)
+                · cases a with
                 | datatype sup =>
                   dsimp only
                   split
@@ -1321,7 +1343,7 @@ theorem WiderEncoding.literal_decoded {p : Problem} {enc : WiderEncoding}
 
 theorem encodeWiderData_sat_iff {p p' : Problem} (h : encodeWiderData p = some p') :
     p'.Sat ↔ p.Sat := by
-  simp only [encodeWiderData, Option.map_eq_some_iff] at h
+  simp only [encodeWiderData_eq_spec, Option.map_eq_some_iff] at h
   obtain ⟨enc, henc, rfl⟩ := h
   have hv := buildWiderEncoding_valid henc
   exact ⟨encodeWiderData_sat_mp hv, encodeWiderData_sat_mpr hv⟩
@@ -1329,7 +1351,7 @@ theorem encodeWiderData_sat_iff {p p' : Problem} (h : encodeWiderData p = some p
 theorem encodeWiderData_models_iff {p p' : Problem} (h : encodeWiderData p = some p') :
     (∃ i : Interpretation datatypeMap, p'.Models i) ↔
     (∃ i : Interpretation datatypeMap, p.Models i) := by
-  simp only [encodeWiderData, Option.map_eq_some_iff] at h
+  simp only [encodeWiderData_eq_spec, Option.map_eq_some_iff] at h
   obtain ⟨enc, henc, rfl⟩ := h
   have hv := buildWiderEncoding_valid henc
   constructor
@@ -1343,7 +1365,7 @@ theorem encodeWiderData_models_iff {p p' : Problem} (h : encodeWiderData p = som
 theorem encodeWiderData_entails_unsat_iff {p p' : Problem} (h : encodeWiderData p = some p') (a : IRI) :
     (∀ i : Interpretation datatypeMap, p'.Models i → ∀ x, ¬ i.classes a x) ↔
     (∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) := by
-  simp only [encodeWiderData, Option.map_eq_some_iff] at h
+  simp only [encodeWiderData_eq_spec, Option.map_eq_some_iff] at h
   obtain ⟨enc, henc, rfl⟩ := h
   have hv := buildWiderEncoding_valid henc
   constructor
@@ -1359,7 +1381,7 @@ theorem encodeWiderData_entails_subClass_iff {p p' : Problem} (h : encodeWiderDa
     (a b : IRI) :
     (∀ i : Interpretation datatypeMap, p'.Models i → ∀ x, i.classes a x → i.classes b x) ↔
     (∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) := by
-  simp only [encodeWiderData, Option.map_eq_some_iff] at h
+  simp only [encodeWiderData_eq_spec, Option.map_eq_some_iff] at h
   obtain ⟨enc, henc, rfl⟩ := h
   have hv := buildWiderEncoding_valid henc
   constructor

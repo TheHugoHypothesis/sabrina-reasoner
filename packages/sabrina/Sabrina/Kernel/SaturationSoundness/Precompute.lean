@@ -581,10 +581,44 @@ theorem atLeast_mono {α : Type} {m n : Nat} {P Q : α → Prop}
   intro y hy
   exact himp y (hall y (List.mem_of_mem_take hy))
 
-theorem dataImplies_sound {dm : DatatypeMap} (i : Interpretation dm) (hm : p.Models i)
-    {con a : Concept} {low : IRI × DataRange × Nat}
+theorem buildDataSupersMap_sound (p : Problem) (q : IRI) :
+    ∀ dp ∈ (buildDataSupersMap p)[q]?.getD [q], dp ∈ dataSupers p q := by
+  have hinv : ∀ (xs : List (IRI × IRI)) (m : Std.HashMap IRI (List IRI)),
+      (∀ k v, m[k]? = some v → v = dataSupers p k) →
+      ∀ k v, (xs.foldl (fun acc ab => if acc.contains ab.1 then acc else acc.insert ab.1 (dataSupers p ab.1)) m)[k]? = some v →
+        v = dataSupers p k := by
+    intro xs
+    induction xs with
+    | nil => intro m hm; exact hm
+    | cons ab rest ih =>
+      intro m hm
+      simp only [List.foldl_cons]
+      apply ih
+      intro k v hkv
+      split at hkv
+      · exact hm k v hkv
+      · by_cases heq : ab.1 = k
+        · subst heq
+          rw [Std.HashMap.getElem?_insert_self, Option.some.injEq] at hkv
+          exact hkv.symm
+        · rw [Std.HashMap.getElem?_insert, beq_false_of_ne heq] at hkv
+          simp only [Bool.false_eq_true, ↓reduceIte] at hkv
+          exact hm k v hkv
+  cases h : (buildDataSupersMap p)[q]? with
+  | some vs =>
+    have heq := hinv p.subData {} (fun _ _ hm => by simp at hm) q vs h
+    subst heq; intro dp hdp; exact hdp
+  | none =>
+    intro dp hdp
+    simp only [Option.getD_none, List.mem_singleton] at hdp
+    subst hdp
+    exact SROIQD.Termination.self_mem_subDataStar p.subData dp
+
+theorem dataImpliesWith_sound (i : Interpretation Datatypes.datatypeMap) (hm : p.Models i)
+    {con a : Concept} {low : IRI × DataRange × Nat} {supers : List IRI}
     (hlow : dataLower con = some low)
-    (himp : dataImplies p low a = some true) :
+    (hsupSub : ∀ dp ∈ supers, dp ∈ dataSupers p low.1)
+    (himp : dataImpliesWith supers low a = some true) :
     ∀ x, holds i x con → holds i x a := by
   intro x hx
   have hlowAt : AtLeast low.2.2 (fun y => i.dataProperties low.1 x y ∧ dataHolds i y low.2.1) := by
@@ -600,28 +634,69 @@ theorem dataImplies_sound {dm : DatatypeMap} (i : Interpretation dm) (hm : p.Mod
         fun z hz => (List.mem_singleton.mp hz) ▸ ⟨hx, l, List.mem_singleton_self _, rfl⟩⟩
     · rcases hlow with rfl
       exact hx
+  have hdataHoldsLit : ∀ (l : Literal) (d : DataRange) (v : Datatypes.Value) (y : i.Data),
+      d.isSROIQD = true → Datatypes.decodeLiteral l = some v →
+      SROIQD.Termination.evalDataRange d v = true →
+      dataHolds i y (.oneOf [l]) → dataHolds i y d := by
+    intro l d v y hdS hdec hev hy
+    obtain ⟨l', hl', rfl⟩ := hy
+    rw [List.mem_singleton.mp hl']
+    have hlit : i.literalValue l = i.embedValue v := i.lexicalAgreement l v hdec
+    rw [hlit]
+    exact (SROIQD.Termination.evalDataRange_iff hdS i v).mp hev
   rcases low with ⟨q, range, count⟩
-  cases a <;> simp [dataImplies] at himp
+  cases a <;> simp [dataImpliesWith] at himp
   · rename_i dp d
     split at himp
     · rename_i hsup
+      have hsup' : dp ∈ dataSupers p q := hsupSub dp hsup
       split at himp
       · rename_i hcond
         obtain ⟨hge, hrange⟩ := hcond
         have hat : AtLeast 1 (fun y => i.dataProperties dp x y ∧ dataHolds i y d) :=
           atLeast_mono hge (fun y ⟨hy, hr⟩ =>
-            ⟨subDataStar_sound i hm hsup x y hy,
+            ⟨subDataStar_sound i hm hsup' x y hy,
              hrange.elim (fun heq => heq ▸ hr) (fun heq => by rw [heq]; exact i.literalDatatypeExt y)⟩) hlowAt
         obtain ⟨ys, hlen, _, hall⟩ := hat
         cases ys with
         | nil => simp at hlen
         | cons y _ => exact show ∃ y, _ from ⟨y, hall y (by simp)⟩
-      · cases himp
+      · cases range with
+        | oneOf ls =>
+          cases ls with
+          | nil => simp at himp
+          | cons l rest =>
+            cases rest with
+            | cons _ _ => simp at himp
+            | nil =>
+              dsimp only at himp
+              split at himp
+              · rename_i hdS
+                cases hdec : Datatypes.decodeLiteral l with
+                | none => rw [hdec] at himp; simp at himp
+                | some v =>
+                  rw [hdec] at himp; dsimp only at himp
+                  split at himp
+                  · rename_i hev
+                    split at himp
+                    · rename_i hge
+                      have hat : AtLeast 1 (fun y => i.dataProperties dp x y ∧ dataHolds i y d) :=
+                        atLeast_mono hge (fun y ⟨hy, hr⟩ =>
+                          ⟨subDataStar_sound i hm hsup' x y hy, hdataHoldsLit l d v y hdS hdec hev hr⟩) hlowAt
+                      obtain ⟨ys, hlen, _, hall⟩ := hat
+                      cases ys with
+                      | nil => simp at hlen
+                      | cons y _ => exact show ∃ y, _ from ⟨y, hall y (by simp)⟩
+                    · cases himp
+                  · cases himp
+              · cases himp
+        | _ => cases himp
     · cases himp
   · rename_i dp l sign
     cases sign <;> simp at himp
     split at himp
     · rename_i hsup
+      have hsup' : dp ∈ dataSupers p q := hsupSub dp hsup
       split at himp
       · rename_i hcond
         obtain ⟨hge, hreq⟩ := hcond
@@ -634,7 +709,7 @@ theorem dataImplies_sound {dm : DatatypeMap} (i : Interpretation dm) (hm : p.Mod
           rw [hreq] at hd
           obtain ⟨l', hl', rfl⟩ := hd
           rw [List.mem_singleton.mp hl'] at hy
-          exact subDataStar_sound i hm hsup x _ hy
+          exact subDataStar_sound i hm hsup' x _ hy
       · split at himp
         · split at himp
           · split at himp <;> cases himp
@@ -644,14 +719,46 @@ theorem dataImplies_sound {dm : DatatypeMap} (i : Interpretation dm) (hm : p.Mod
   · rename_i n dp d
     split at himp
     · rename_i hsup
+      have hsup' : dp ∈ dataSupers p q := hsupSub dp hsup
       split at himp
       · rename_i hcond
         obtain ⟨hge, hrange⟩ := hcond
         exact atLeast_mono hge (fun y ⟨hy, hr⟩ =>
-          ⟨subDataStar_sound i hm hsup x y hy,
+          ⟨subDataStar_sound i hm hsup' x y hy,
            hrange.elim (fun heq => heq ▸ hr) (fun heq => by rw [heq]; exact i.literalDatatypeExt y)⟩) hlowAt
-      · cases himp
+      · cases range with
+        | oneOf ls =>
+          cases ls with
+          | nil => simp at himp
+          | cons l rest =>
+            cases rest with
+            | cons _ _ => simp at himp
+            | nil =>
+              dsimp only at himp
+              split at himp
+              · rename_i hdS
+                cases hdec : Datatypes.decodeLiteral l with
+                | none => rw [hdec] at himp; simp at himp
+                | some v =>
+                  rw [hdec] at himp; dsimp only at himp
+                  split at himp
+                  · rename_i hev
+                    split at himp
+                    · rename_i hge
+                      exact atLeast_mono hge (fun y ⟨hy, hr⟩ =>
+                        ⟨subDataStar_sound i hm hsup' x y hy, hdataHoldsLit l d v y hdS hdec hev hr⟩) hlowAt
+                    · cases himp
+                  · cases himp
+              · cases himp
+        | _ => cases himp
     · cases himp
+
+theorem dataImplies_sound (i : Interpretation Datatypes.datatypeMap) (hm : p.Models i)
+    {con a : Concept} {low : IRI × DataRange × Nat}
+    (hlow : dataLower con = some low)
+    (himp : dataImplies p low a = some true) :
+    ∀ x, holds i x con → holds i x a :=
+  dataImpliesWith_sound i hm hlow (fun _ h => h) himp
 
 /-- Every initial label in `SatConfig.initial` holds at every element of any model of `p`. -/
 theorem satConfig_initial_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)

@@ -1,3 +1,5 @@
+import Std.Data.HashSet
+import Std.Data.HashMap
 import Sabrina.Calculi.Tableau.SROIQD.Termination.OWLUniversal
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataAlgebra
 import Sabrina.Calculi.Tableau.SROIQD.Termination.BuiltInDataProps
@@ -149,13 +151,13 @@ private theorem prependInterval_covers (iv : Nat × Nat) (ivs : List (Nat × Nat
   | nil => simp [prependInterval]
   | cons next rest =>
     by_cases h : iv.1 ≤ iv.2 ∧ next.1 ≤ next.2 ∧ iv.1 ≤ next.2 + 1 ∧ next.1 ≤ iv.2 + 1
-    · simp only [prependInterval, if_pos h]
+    · simp only [prependInterval, ite_eq_left h]
       have hmerge : (min iv.1 next.1 ≤ n ∧ n ≤ max iv.2 next.2) ↔
           (iv.1 ≤ n ∧ n ≤ iv.2) ∨ (next.1 ≤ n ∧ n ≤ next.2) := by
         obtain ⟨_, _, _, _⟩ := h
         omega
       simp only [List.mem_cons, exists_eq_or_imp, hmerge, or_assoc]
-    · simp only [prependInterval, if_neg h, List.mem_cons, exists_eq_or_imp]
+    · simp only [prependInterval, ite_eq_right h, List.mem_cons, exists_eq_or_imp]
 
 private theorem compactIntervals_covers (ivs : List (Nat × Nat)) (n : Nat) :
     (∃ p ∈ compactIntervals ivs, p.1 ≤ n ∧ n ≤ p.2) ↔
@@ -619,8 +621,145 @@ theorem checkValue_of_isSubtypeDatatype {sub sup : IRI} {v : Value}
                             have hle : hi1 ≤ hi2 := decide_eq_true_eq.mp hsub.2
                             exact Int.le_trans hzhi hle
 
+def isIntNumAtom (a : DataRange) : Bool :=
+  match extractNumAtom a with
+  | some (.int, _) => true
+  | _ => false
+
+def intBoundsHasPoint (b : IntegerBounds) : Bool :=
+  match b.lower, b.upper with
+  | some lo, some hi => decide (lo ≤ hi)
+  | _, _ => true
+
+/-- Decide whether an integer-constrained partial Venn cell `(pos, neg)` has an empty
+    integer interval set (`foldSubtractBounds`). Avoids $2^N$ blowup across ordered
+    integer restrictions (e.g. `≤ 3, > 3, ≤ 8, > 8, ...`). -/
+def intPartitionEmpty (pos neg : List DataRange) : Bool :=
+  pos.any isIntNumAtom &&
+  let posBounds := pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds
+  let base : IntegerBounds := posBounds.foldr IntegerBounds.intersect {}
+  let negBounds := neg.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds
+  (foldSubtractBounds [base] negBounds).all fun b => !intBoundsHasPoint b
+
+private theorem isIntNumAtom_ne_literal {a : DataRange} (h : isIntNumAtom a = true) :
+    a ≠ .datatype literalDatatype := by
+  intro he; subst he
+  have hf : isIntNumAtom (.datatype literalDatatype) = false := by decide
+  rw [hf] at h; cases h
+
+theorem intPartitionEmpty_sound {pos neg : List DataRange}
+    (hp : ∀ a ∈ pos, isWiderExactAtom a = true)
+    (hn : ∀ a ∈ neg, isWiderExactAtom a = true)
+    (hemp : intPartitionEmpty pos neg = true) :
+    (∃ a ∈ pos, a ≠ .datatype literalDatatype) ∧
+    ∀ v : Value, evalWiderPartition pos neg v = false := by
+  unfold intPartitionEmpty at hemp
+  simp only [Bool.and_eq_true, List.any_eq_true, List.all_eq_true, Bool.not_eq_true'] at hemp
+  obtain ⟨⟨a₀, ha₀, ha₀Int⟩, hnoPt⟩ := hemp
+  refine ⟨⟨a₀, ha₀, isIntNumAtom_ne_literal ha₀Int⟩, fun v => ?_⟩
+  cases hev : evalWiderPartition pos neg v with
+  | false => rfl
+  | true =>
+    exfalso
+    obtain ⟨hposEv, hnegEv⟩ := Bool.and_eq_true_iff.mp hev
+    have hposA : ∀ a ∈ pos, evalWiderAtom a v = true := List.all_eq_true.mp hposEv
+    have hnegA : ∀ a ∈ neg, evalWiderAtom a v = false := fun a ha => by
+      simpa [Bool.not_eq_true'] using List.all_eq_true.mp hnegEv a ha
+    cases hex₀ : extractNumAtom a₀ with
+    | none => simp [isIntNumAtom, hex₀] at ha₀Int
+    | some kb₀ =>
+      rcases kb₀ with ⟨k₀, b₀⟩
+      cases k₀ with
+      | dec | rat => simp [isIntNumAtom, hex₀] at ha₀Int
+      | int =>
+        have hnotIrr : ∀ q, v ≠ .irrational q := by
+          intro q hq; subst hq
+          have ha₀E := hposA a₀ ha₀
+          have hnbNotReal : ∀ t, numericBase t = some (.int, b₀) → t ≠ owlReal := by
+            intro t ht hr; subst hr; simp [numericBase, owlReal, owlRational, xsd] at ht
+          cases a₀ with
+          | datatype t =>
+            simp only [extractNumAtom] at hex₀
+            have hneLit : t ≠ literalDatatype := fun h => isIntNumAtom_ne_literal ha₀Int (congrArg DataRange.datatype h)
+            simp only [evalWiderAtom, beq_false_of_ne hneLit] at ha₀E
+            have hvs := (checkValue_iff t (.irrational q)).mp ha₀E
+            have hr := ((valueSpace_irrational_iff t q).mp hvs).1
+            exact hnbNotReal t hex₀ hr
+          | restriction t fs =>
+            simp only [extractNumAtom, Option.bind_eq_bind] at hex₀
+            cases hnb : numericBase t with
+            | none => simp [hnb] at hex₀
+            | some kb' =>
+              cases hfb : foldRatFacetBounds kb'.2 fs with
+              | none => simp [hnb, hfb] at hex₀
+              | some b'' =>
+                simp [hnb, hfb] at hex₀
+                obtain ⟨hk', _⟩ := hex₀
+                have hcv := (Bool.and_eq_true_iff.mp ha₀E).1
+                have hvs := (checkValue_iff t (.irrational q)).mp hcv
+                have hr := ((valueSpace_irrational_iff t q).mp hvs).1
+                subst hr; simp [numericBase, owlReal, owlRational, xsd] at hnb
+                cases hnb; cases hk'
+          | _ => simp [extractNumAtom] at hex₀
+        have hi₀ := (extractNumAtom_iff hex₀ observationInterpretation v hnotIrr).mp
+          ((evalWiderAtom_iff (hp a₀ ha₀) observationInterpretation v).mp (hposA a₀ ha₀))
+        obtain ⟨q, rfl, hqInt, _⟩ := hi₀
+        have hqDen : q.den = 1 := hqInt
+        have hqEq : Rat.ofInt q.num = q := by
+          apply Rat.ext <;> simp [Rat.ofInt, hqDen]
+        have hposB : ∀ b ∈ (pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds),
+            b.contains q.num := by
+          intro b hb
+          obtain ⟨a, ha, hab⟩ := List.mem_filterMap.mp hb
+          cases hex : extractNumAtom a with
+          | none => rw [hex] at hab; simp at hab
+          | some kb =>
+            rw [hex] at hab; simp only [Option.map_some, Option.some.injEq] at hab; subst hab
+            have hi := (extractNumAtom_iff hex observationInterpretation (.number q) hnotIrr).mp
+              ((evalWiderAtom_iff (hp a ha) observationInterpretation (.number q)).mp (hposA a ha))
+            obtain ⟨q', hqq', _, hbc⟩ := hi
+            cases Value.number.inj hqq'
+            exact (kb.2.toIntBounds_iff q.num).mpr (hqEq.symm ▸ hbc)
+        have hnegB : ∀ b ∈ (neg.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds),
+            ¬ b.contains q.num := by
+          intro b hb hcon
+          obtain ⟨a, ha, hab⟩ := List.mem_filterMap.mp hb
+          cases hex : extractNumAtom a with
+          | none => rw [hex] at hab; simp at hab
+          | some kb =>
+            rw [hex] at hab; simp only [Option.map_some, Option.some.injEq] at hab; subst hab
+            have hkHolds : kb.1.holds q := by
+              cases kb.1 with
+              | int => exact hqInt
+              | dec =>
+                rw [← hqEq]
+                exact ⟨q.num, 0, by apply Rat.ext <;> simp [Rat.num_mkRat, Rat.den_mkRat]⟩
+              | rat => trivial
+            have hbc : kb.2.contains q := hqEq ▸ (kb.2.toIntBounds_iff q.num).mp hcon
+            have hdh := (extractNumAtom_iff hex observationInterpretation (.number q) hnotIrr).mpr
+              ⟨q, rfl, hkHolds, hbc⟩
+            have hevA := (evalWiderAtom_iff (hn a ha) observationInterpretation (.number q)).mpr hdh
+            rw [hnegA a ha] at hevA; cases hevA
+        have hbase : ((pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds).foldr
+            IntegerBounds.intersect {}).contains q.num :=
+          (foldr_intersect_int_iff _ _).mpr hposB
+        have hexB : ∃ b ∈ foldSubtractBounds
+            [((pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds).foldr
+              IntegerBounds.intersect {})]
+            (neg.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds),
+            b.contains q.num :=
+          (mem_foldSubtractBounds_iff _ _ _).mpr ⟨⟨_, List.mem_singleton_self _, hbase⟩, hnegB⟩
+        obtain ⟨b, hbMem, hbCon⟩ := hexB
+        have hpt : intBoundsHasPoint b = true := by
+          unfold intBoundsHasPoint
+          rcases b with ⟨lo, hi⟩
+          cases lo <;> cases hi <;> try rfl
+          simp only [IntegerBounds.contains, Option.elim_some] at hbCon
+          exact decide_eq_true (Int.le_trans hbCon.1 hbCon.2)
+        rw [hnoPt b hbMem] at hpt; cases hpt
+
 /-- Decide whether placing `a` into `pos` is consistent with existing `(pos, neg)`
-    under disjoint datatype families, subtype chains, and finite `oneOf` sets. -/
+    under disjoint datatype families, subtype chains, integer intervals, and finite `oneOf` sets. -/
 def canAddPos (a : DataRange) (pos neg : List DataRange) : Bool :=
   if a == .oneOf [] then false
   else if pos.any (fun b =>
@@ -633,6 +772,7 @@ def canAddPos (a : DataRange) (pos neg : List DataRange) : Bool :=
       | some vs => vs.all (fun v => !evalWiderAtom a v)
       | none => false
     | _ => false) then false
+  else if intPartitionEmpty (a :: pos) neg then false
   else if (match atomDatatypeW a with
     | some sub => neg.any (fun
       | .datatype sup => isSubtypeDatatype sub sup
@@ -641,8 +781,8 @@ def canAddPos (a : DataRange) (pos neg : List DataRange) : Bool :=
   else true
 
 /-- Decide whether placing `a` into `neg` is consistent with existing `(pos, neg)`
-    under `rdfs:Literal`, datatype subtype chains, and finite `oneOf` sets. -/
-def canAddNeg (a : DataRange) (pos _neg : List DataRange) : Bool :=
+    under `rdfs:Literal`, datatype subtype chains, integer intervals, and finite `oneOf` sets. -/
+def canAddNeg (a : DataRange) (pos neg : List DataRange) : Bool :=
   if a == .datatype literalDatatype then false
   else if pos.any (fun
     | .oneOf ls =>
@@ -650,6 +790,7 @@ def canAddNeg (a : DataRange) (pos _neg : List DataRange) : Bool :=
       | some vs => vs.all (fun v => evalWiderAtom a v)
       | none => false
     | _ => false) then false
+  else if intPartitionEmpty pos (a :: neg) then false
   else if (match a with
     | .datatype sup => pos.any (fun b =>
       match atomDatatypeW b with
@@ -1000,6 +1141,40 @@ structure WiderEncoding where
   cells : List CellSpec
   totalSlots : Nat
 
+/-- Group literal values by datatype family (and numeric order within numbers) so
+    `compactIntervals` collapses each datatype / numeric interval into a single interval. -/
+def valueSortTag : Value → Nat
+  | .boolean _ => 0
+  | .number q => if q.den == 1 then 1 else 2
+  | .irrational _ => 3
+  | .float _ => 4
+  | .double _ => 5
+  | .plainLiteral _ "" => 6
+  | .plainLiteral _ _ => 7
+  | .anyURI _ => 8
+  | .hexBinary _ => 9
+  | .base64Binary _ => 10
+  | .dateTime _ => 11
+  | .xmlLiteral _ => 12
+
+def valueGroupLe (a b : Value) : Bool :=
+  let ta := valueSortTag a
+  let tb := valueSortTag b
+  if ta != tb then ta < tb
+  else match a, b with
+    | .boolean x, .boolean y => !x || y
+    | .number x, .number y => decide (x ≤ y)
+    | .irrational x, .irrational y => decide (x ≤ y)
+    | .plainLiteral s1 l1, .plainLiteral s2 l2 =>
+      if l1 != l2 then l1 ≤ l2 else s1.length ≤ s2.length
+    | _, _ => true
+
+def groupLitVals (vs : List Value) : List Value :=
+  vs.mergeSort valueGroupLe
+
+theorem groupLitVals_perm (vs : List Value) : (groupLitVals vs).Perm vs :=
+  List.mergeSort_perm vs valueGroupLe
+
 def buildWiderEncoding (p : Problem) : Option WiderEncoding :=
   let dprops := p.allDataProps
   let lits := p.allDataLiterals
@@ -1008,7 +1183,7 @@ def buildWiderEncoding (p : Problem) : Option WiderEncoding :=
   if dprops.all (fun dp => dp != topDataProperty && dp != bottomDataProperty) &&
      lits.all (fun l => (decodeLiteral l).isSome) &&
      widerAtomsAdmissible (.oneOf lits :: atoms) then
-    let litVals := (lits.filterMap decodeLiteral).eraseDups
+    let litVals := groupLitVals (lits.filterMap decodeLiteral).eraseDups
     let parts := prunedWiderPartitions atoms
     let (cells, totalSlots) := buildCellTable K lits litVals.length parts
     some ⟨K, lits, litVals, atoms, cells, totalSlots⟩
@@ -1113,11 +1288,661 @@ def WiderEncoding.encodeProblem (enc : WiderEncoding) (p : Problem) : Problem :=
     dataAssertions := p.dataAssertions.map fun (dp, a, l) => (dp, a, enc.encodeLiteral l)
     negDataAssertions := p.negDataAssertions.map fun (dp, a, l) => (dp, a, enc.encodeLiteral l) }
 
+/-! ### 4. O(N) hash-accelerated encoding proved equal to the spec -/
+
+private local instance : Hashable Literal := ⟨Literal.shash⟩
+private local instance : Hashable DataRange := ⟨DataRange.shash⟩
+
+private def eraseDupsFast {α : Type} [BEq α] [Hashable α] (as : List α) : List α :=
+  go as {} []
+where
+  go : List α → Std.HashSet α → List α → List α
+  | [], _, bs => bs.reverse
+  | a :: rest, seen, bs =>
+    if seen.contains a then go rest seen bs
+    else go rest (seen.insert a) (a :: bs)
+
+private theorem eraseDupsFast_go_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
+    (as : List α) (seen : Std.HashSet α) (bs : List α)
+    (hseen : ∀ x, seen.contains x = bs.any (· == x)) :
+    eraseDupsFast.go as seen bs = List.eraseDupsBy.loop (· == ·) as bs := by
+  induction as generalizing seen bs with
+  | nil => simp [eraseDupsFast.go, List.eraseDupsBy.loop]
+  | cons a rest ih =>
+    simp only [eraseDupsFast.go, List.eraseDupsBy.loop]
+    have hany : (bs.any fun b => a == b) = bs.any (· == a) := by
+      congr 1; funext b
+      by_cases h : a = b
+      · subst h; simp
+      · simp [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]
+    rw [hseen a, hany]
+    cases hb : bs.any (· == a)
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      apply ih
+      intro x
+      rw [Std.HashSet.contains_insert, hseen x, List.any_cons]
+    · simp only [↓reduceIte]
+      exact ih seen bs hseen
+
+private theorem eraseDupsFast_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α] (as : List α) :
+    eraseDupsFast as = as.eraseDups :=
+  eraseDupsFast_go_eq as {} [] (fun _ => by simp)
+
+private def allDataPropsFast (p : Problem) : List IRI :=
+  eraseDupsFast
+    ((p.allConcepts.flatMap Concept.dataPropsOf) ++
+      (p.dataRanges.map Prod.fst) ++
+      (p.subData.flatMap fun ab => [ab.1, ab.2]) ++
+      (p.disjointData.flatMap fun ab => [ab.1, ab.2]) ++
+      p.funcData ++
+      (p.keys.flatMap KeyAxiom.dataProps) ++
+      (p.dataAssertions.map Prod.fst) ++
+      (p.negDataAssertions.map Prod.fst))
+
+private theorem allDataPropsFast_eq (p : Problem) : allDataPropsFast p = p.allDataProps :=
+  eraseDupsFast_eq _
+
+private def allDataLiteralsFast (p : Problem) : List Literal :=
+  eraseDupsFast
+    ((p.allConcepts.flatMap Concept.dataLiteralsOf) ++
+      (p.dataAssertions.map fun x => x.2.2) ++
+      (p.negDataAssertions.map fun x => x.2.2))
+
+private theorem allDataLiteralsFast_eq (p : Problem) : allDataLiteralsFast p = p.allDataLiterals :=
+  eraseDupsFast_eq _
+
+private def allDataAtomsFast (p : Problem) : List DataRange :=
+  eraseDupsFast (p.allDataRanges.flatMap atomsOfDataRange)
+
+private theorem allDataAtomsFast_eq (p : Problem) : allDataAtomsFast p = p.allDataAtoms :=
+  eraseDupsFast_eq _
+
+private def decodeLiteralsPairsGo :
+    List Literal → List (Literal × Value) → Option (List (Literal × Value))
+  | [], acc => some acc.reverse
+  | l :: rest, acc =>
+    match decodeLiteral l with
+    | none => none
+    | some v => decodeLiteralsPairsGo rest ((l, v) :: acc)
+
+private def decodeLiteralsPairs (ls : List Literal) : Option (List (Literal × Value)) :=
+  decodeLiteralsPairsGo ls []
+
+private def decodeLiteralsPairsAux : List Literal → Option (List (Literal × Value))
+  | [] => some []
+  | l :: rest =>
+    match decodeLiteral l with
+    | none => none
+    | some v => (decodeLiteralsPairsAux rest).map ((l, v) :: ·)
+
+private theorem decodeLiteralsPairsGo_eq (ls : List Literal) (acc : List (Literal × Value)) :
+    decodeLiteralsPairsGo ls acc = (decodeLiteralsPairsAux ls).map (acc.reverse ++ ·) := by
+  induction ls generalizing acc with
+  | nil => simp [decodeLiteralsPairsGo, decodeLiteralsPairsAux]
+  | cons l rest ih =>
+    unfold decodeLiteralsPairsGo decodeLiteralsPairsAux
+    cases decodeLiteral l with
+    | none => rfl
+    | some v =>
+      dsimp only
+      rw [ih ((l, v) :: acc)]
+      cases decodeLiteralsPairsAux rest with
+      | none => rfl
+      | some ps => simp [List.reverse_cons, List.append_assoc]
+
+private theorem decodeLiteralsPairs_eq (ls : List Literal) :
+    decodeLiteralsPairs ls = decodeLiteralsPairsAux ls := by
+  unfold decodeLiteralsPairs
+  rw [decodeLiteralsPairsGo_eq]
+  cases decodeLiteralsPairsAux ls <;> simp
+
+private theorem decodeLiteralsPairs_spec (ls : List Literal) :
+    match decodeLiteralsPairs ls with
+    | none => ls.all (fun l => (decodeLiteral l).isSome) = false
+    | some pairs =>
+      ls.all (fun l => (decodeLiteral l).isSome) = true ∧
+      decodeLiteralsList ls = some (pairs.map Prod.snd) ∧
+      ls.filterMap decodeLiteral = pairs.map Prod.snd ∧
+      (∀ lv ∈ pairs, decodeLiteral lv.1 = some lv.2) := by
+  rw [decodeLiteralsPairs_eq]
+  induction ls with
+  | nil => simp [decodeLiteralsPairsAux, decodeLiteralsList]
+  | cons l rest ih =>
+    unfold decodeLiteralsPairsAux
+    cases hdl : decodeLiteral l with
+    | none => simp [hdl]
+    | some v =>
+      dsimp only
+      cases hrest : decodeLiteralsPairsAux rest with
+      | none =>
+        rw [hrest] at ih
+        simp [hdl, ih]
+      | some ps =>
+        rw [hrest] at ih
+        obtain ⟨hall, hlist, hfm, hmem⟩ := ih
+        simp only [Option.map_some]
+        refine ⟨by simp [hdl, hall], by simp [decodeLiteralsList, hdl, hlist],
+          by simp [List.filterMap_cons, hdl, hfm], ?_⟩
+        intro lv hlv
+        rcases List.mem_cons.mp hlv with rfl | hlv'
+        · exact hdl
+        · exact hmem lv hlv'
+
+private def buildCellTableFast (litSet : Std.HashSet Value) (K : Nat) (lits : List Literal) :
+    Nat → List (List DataRange × List DataRange) → List CellSpec × Nat
+  | offset, [] => ([], offset)
+  | offset, (pos, neg) :: rest =>
+    if neg.contains (.datatype literalDatatype) then
+      buildCellTableFast litSet K lits offset rest
+    else if pos.all (· == .datatype literalDatatype) then
+      let cs : CellSpec := ⟨pos, neg, offset, none, K⟩
+      let (tail, total) := buildCellTableFast litSet K lits (offset + K) rest
+      (cs :: tail, total)
+    else
+      let ws := sampleWiderCellWithLitSet litSet K lits pos neg
+      let cs : CellSpec := ⟨pos, neg, offset, some ws, ws.length⟩
+      let (tail, total) := buildCellTableFast litSet K lits (offset + ws.length) rest
+      (cs :: tail, total)
+
+private theorem buildCellTableFast_eq {litSet : Std.HashSet Value} {lits : List Literal}
+    {decVals : List Value}
+    (hdec : decodeLiteralsList lits = some decVals)
+    (hset : ∀ v, litSet.contains v = decVals.contains v)
+    (K : Nat) (offset : Nat) (parts : List (List DataRange × List DataRange)) :
+    buildCellTableFast litSet K lits offset parts = buildCellTable K lits offset parts := by
+  induction parts generalizing offset with
+  | nil => rfl
+  | cons pn rest ih =>
+    rcases pn with ⟨pos, neg⟩
+    unfold buildCellTableFast buildCellTable
+    split
+    · exact ih offset
+    · split
+      · simp only [ih (offset + K)]
+      · rw [sampleWiderCellWithLitSet_eq hdec hset K pos neg]
+        simp only [ih]
+
+private theorem mem_foldl_insert_hs_val (vs : List Value) (s : Std.HashSet Value) (x : Value) :
+    (vs.foldl (fun acc v => acc.insert v) s).contains x = (s.contains x || vs.contains x) := by
+  induction vs generalizing s with
+  | nil => simp
+  | cons a rest ih =>
+    simp only [List.foldl_cons, ih, Std.HashSet.contains_insert, List.contains_cons]
+    by_cases h : a = x
+    · subst h; simp
+    · simp [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]
+
+private def buildWiderEncodingFastWithPairs (p : Problem) :
+    Option (WiderEncoding × List (Literal × Value)) :=
+  let dprops := allDataPropsFast p
+  if !dprops.all (fun dp => dp != topDataProperty && dp != bottomDataProperty) then none
+  else
+    let atoms := allDataAtomsFast p
+    if !widerAtomsAdmissible atoms then none
+    else
+      let lits := allDataLiteralsFast p
+      match decodeLiteralsPairs lits with
+      | none => none
+      | some pairs =>
+        let decVals := pairs.map Prod.snd
+        let litVals := groupLitVals (eraseDupsFast decVals)
+        let litSet : Std.HashSet Value := decVals.foldl (fun acc v => acc.insert v) {}
+        let K := p.widerWitnessCap
+        let parts := prunedWiderPartitions atoms
+        let (cells, totalSlots) := buildCellTableFast litSet K lits litVals.length parts
+        some (⟨K, lits, litVals, atoms, cells, totalSlots⟩, pairs)
+
+private theorem buildWiderEncodingFastWithPairs_spec (p : Problem) :
+    (buildWiderEncodingFastWithPairs p).map Prod.fst = buildWiderEncoding p ∧
+    ∀ enc pairs, buildWiderEncodingFastWithPairs p = some (enc, pairs) →
+      ∀ lv ∈ pairs, decodeLiteral lv.1 = some lv.2 := by
+  unfold buildWiderEncodingFastWithPairs buildWiderEncoding
+  dsimp only
+  rw [allDataPropsFast_eq, allDataAtomsFast_eq, allDataLiteralsFast_eq]
+  cases hd : p.allDataProps.all (fun dp => dp != topDataProperty && dp != bottomDataProperty) with
+  | false =>
+    simp
+  | true =>
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+    cases ha : widerAtomsAdmissible p.allDataAtoms with
+    | false =>
+      have hadmF : widerAtomsAdmissible (.oneOf p.allDataLiterals :: p.allDataAtoms) = false := by
+        unfold widerAtomsAdmissible at ha ⊢
+        simp [ha]
+      simp [hadmF]
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      have hspec := decodeLiteralsPairs_spec p.allDataLiterals
+      cases hp : decodeLiteralsPairs p.allDataLiterals with
+      | none =>
+        rw [hp] at hspec
+        simp [hspec]
+      | some pairs =>
+        rw [hp] at hspec
+        obtain ⟨hall, hlist, hfm, hmem⟩ := hspec
+        have honeOf : isWiderExactAtom (.oneOf p.allDataLiterals) = true := by
+          simp [isWiderExactAtom, base_isWiderExactAtom, hall]
+        have hadmT : widerAtomsAdmissible (.oneOf p.allDataLiterals :: p.allDataAtoms) = true := by
+          unfold widerAtomsAdmissible at ha ⊢
+          simp [honeOf, ha]
+        have hset : ∀ v, ((pairs.map Prod.snd).foldl (fun acc v => acc.insert v) ({} : Std.HashSet Value)).contains v =
+            (pairs.map Prod.snd).contains v := fun v => by
+          simpa using mem_foldl_insert_hs_val (pairs.map Prod.snd) {} v
+        constructor
+        · simp only [Option.map_some, hall, hadmT, Bool.and_self, ↓reduceIte, hfm, eraseDupsFast_eq]
+          rw [buildCellTableFast_eq hlist hset]
+        · intro enc' pairs' heq
+          obtain ⟨_, rfl⟩ := Prod.mk.inj (Option.some.inj heq)
+          exact hmem
+
+private def buildLitIdxMap (xs : List Value) : Std.HashMap Value Nat :=
+  go 0 xs {}
+where
+  go : Nat → List Value → Std.HashMap Value Nat → Std.HashMap Value Nat
+  | _, [], m => m
+  | idx, a :: rest, m =>
+    if m.contains a then go (idx + 1) rest m
+    else go (idx + 1) rest (m.insert a idx)
+
+private theorem idxOfList_of_not_mem {α : Type} [DecidableEq α] {xs : List α} {x : α} (h : x ∉ xs) :
+    idxOfList xs x = xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons a rest ih =>
+    have hne : a ≠ x := fun he => h (he ▸ List.mem_cons_self ..)
+    have hnr : x ∉ rest := fun hr => h (List.mem_cons_of_mem _ hr)
+    simp only [idxOfList, hne, ↓reduceIte, List.length_cons, ih hnr]
+
+private theorem buildLitIdxMap_go_getElem? (idx : Nat) (xs : List Value)
+    (m : Std.HashMap Value Nat) (v : Value) :
+    (buildLitIdxMap.go idx xs m)[v]? =
+      match m[v]? with
+      | some k => some k
+      | none => if v ∈ xs then some (idx + idxOfList xs v) else none := by
+  induction xs generalizing idx m with
+  | nil =>
+    simp only [buildLitIdxMap.go, List.not_mem_nil, ↓reduceIte]
+    cases m[v]? <;> rfl
+  | cons a rest ih =>
+    unfold buildLitIdxMap.go
+    split
+    · rename_i hcon
+      rw [ih (idx + 1) m]
+      cases hmv : m[v]? with
+      | some k => rfl
+      | none =>
+        have hne : a ≠ v := by
+          intro he; subst he
+          rw [Std.HashMap.contains_eq_isSome_getElem?, hmv] at hcon; cases hcon
+        have hidx : idxOfList (a :: rest) v = idxOfList rest v + 1 := by
+          rw [idxOfList]; simp [hne]
+        simp only [List.mem_cons, hne.symm, false_or, hidx]
+        split
+        · congr 1; omega
+        · rfl
+    · rename_i hncon
+      rw [ih (idx + 1) (m.insert a idx)]
+      by_cases hav : a = v
+      · subst hav
+        have hnone : m[a]? = none := by
+          cases h : m[a]? with
+          | none => rfl
+          | some _ =>
+            have : m.contains a = true := by rw [Std.HashMap.contains_eq_isSome_getElem?, h]; rfl
+            exact absurd this hncon
+        rw [Std.HashMap.getElem?_insert_self, hnone]
+        simp [idxOfList]
+      · have hbeq : (a == v) = false := beq_false_of_ne hav
+        rw [Std.HashMap.getElem?_insert, hbeq]
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        cases m[v]? with
+        | some k => rfl
+        | none =>
+          have hidx : idxOfList (a :: rest) v = idxOfList rest v + 1 := by
+            rw [idxOfList]; simp [hav]
+          simp only [List.mem_cons, Ne.symm hav, false_or, hidx]
+          split
+          · congr 1; omega
+          · rfl
+
+private theorem buildLitIdxMap_getD_eq (xs : List Value) (v : Value) :
+    (buildLitIdxMap xs)[v]?.getD xs.length = idxOfList xs v := by
+  unfold buildLitIdxMap
+  rw [buildLitIdxMap_go_getElem? 0 xs {} v]
+  simp only [Std.HashMap.getElem?_empty]
+  split
+  · simp
+  · rename_i hnm; simp [idxOfList_of_not_mem hnm]
+
+private def compileWiderDR : DataRange → Value → Bool
+  | .complement r =>
+    let f := compileWiderDR r
+    fun v => !f v
+  | .intersection a b =>
+    let fa := compileWiderDR a
+    let fb := compileWiderDR b
+    fun v => fa v && fb v
+  | .union a b =>
+    let fa := compileWiderDR a
+    let fb := compileWiderDR b
+    fun v => fa v || fb v
+  | .datatype t =>
+    if t == literalDatatype then fun _ => true else fun v => checkValue t v
+  | .restriction t fs =>
+    let decFs := fs.map fun f => (f.name, decodeLiteral f.bound)
+    fun v => checkValue t v && decFs.all fun (name, b?) =>
+      match b? with
+      | some b => checkFacet t name b v
+      | none => false
+  | .oneOf ls =>
+    match decodeLiteralsList ls with
+    | some vs =>
+      let s : Std.HashSet Value := vs.foldl (fun acc v => acc.insert v) {}
+      fun v => s.contains v
+    | none => fun _ => false
+
+private theorem mem_foldl_insert_hs {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
+    (vs : List α) (s : Std.HashSet α) (x : α) :
+    (vs.foldl (fun acc v => acc.insert v) s).contains x = (s.contains x || vs.contains x) := by
+  induction vs generalizing s with
+  | nil => simp
+  | cons a rest ih =>
+    simp only [List.foldl_cons, ih, Std.HashSet.contains_insert, List.contains_cons]
+    by_cases h : a = x
+    · subst h; simp
+    · have h1 : (a == x) = false := beq_false_of_ne h
+      have h2 : (x == a) = false := beq_false_of_ne (Ne.symm h)
+      simp [h1, h2]
+
+private theorem compileWiderDR_eq (d : DataRange) (v : Value) :
+    compileWiderDR d v = evalWiderDataRange d v := by
+  induction d with
+  | complement r ih => simp [compileWiderDR, evalWiderDataRange, ih]
+  | intersection a b iha ihb => simp [compileWiderDR, evalWiderDataRange, iha, ihb]
+  | union a b iha ihb => simp [compileWiderDR, evalWiderDataRange, iha, ihb]
+  | datatype t =>
+    simp only [compileWiderDR, evalWiderDataRange, evalWiderAtom]
+    split <;> rfl
+  | restriction t fs =>
+    simp only [compileWiderDR, evalWiderDataRange, evalWiderAtom]
+    congr 1
+    induction fs with
+    | nil => rfl
+    | cons f rest ih => simp only [List.map_cons, List.all_cons, ih]; rfl
+  | oneOf ls =>
+    simp only [compileWiderDR, evalWiderDataRange, evalWiderAtom]
+    cases decodeLiteralsList ls with
+    | none => rfl
+    | some vs => simpa using mem_foldl_insert_hs vs {} v
+
+private def litIntervalsGo (f : Value → Bool) (idx : Nat) : List Value → List (Nat × Nat)
+  | [] => []
+  | v :: rest =>
+    if f v then (idx, idx) :: litIntervalsGo f (idx + 1) rest
+    else litIntervalsGo f (idx + 1) rest
+
+private theorem litIntervalsGo_eq (f g : Value → Bool) (hfg : ∀ v, f v = g v)
+    (idx : Nat) (xs : List Value) :
+    litIntervalsGo f idx xs =
+      (List.range xs.length).filterMap fun k =>
+        if h : k < xs.length then
+          if g xs[k] then some (idx + k, idx + k) else none
+        else none := by
+  induction xs generalizing idx with
+  | nil => rfl
+  | cons a rest ih =>
+    have hrange : List.range (a :: rest).length = 0 :: (List.range rest.length).map Nat.succ := by
+      rw [List.length_cons, List.range_succ_eq_map]
+    rw [hrange, List.filterMap_cons]
+    simp only [litIntervalsGo, hfg a, List.length_cons, Nat.zero_lt_succ, ↓reduceDIte,
+      List.getElem_cons_zero, Nat.add_zero]
+    rw [List.filterMap_map]
+    have htail :
+        (List.range rest.length).filterMap
+          ((fun k => if h : k < rest.length + 1 then
+              if g (a :: rest)[k] then some (idx + k, idx + k) else none else none) ∘ Nat.succ) =
+        (List.range rest.length).filterMap fun k =>
+          if h : k < rest.length then
+            if g rest[k] then some (idx + 1 + k, idx + 1 + k) else none
+          else none := by
+      congr 1; funext k
+      simp only [Function.comp]
+      by_cases hk : k < rest.length
+      · have hk' : k + 1 < rest.length + 1 := by omega
+        simp only [hk, hk', ↓reduceDIte, List.getElem_cons_succ]
+        have hadd : idx + (k + 1) = idx + 1 + k := by omega
+        rw [hadd]
+      · have hk' : ¬ k + 1 < rest.length + 1 := by omega
+        simp only [hk, hk', ↓reduceDIte]
+    rw [htail, ← ih (idx + 1)]
+    cases g a <;> rfl
+
+private def WiderEncoding.encodeIntervalsFast (enc : WiderEncoding) (d : DataRange) :
+    List (Nat × Nat) :=
+  let litIvs := litIntervalsGo (compileWiderDR d) 0 enc.litVals
+  let cellIvs := enc.cells.filterMap fun cs =>
+    if 0 < cs.len && evalOnPartition cs.pos d then some (cs.lo, cs.lo + cs.len - 1) else none
+  litIvs ++ cellIvs
+
+private theorem encodeIntervalsFast_eq (enc : WiderEncoding) (d : DataRange) :
+    enc.encodeIntervalsFast d = enc.encodeIntervals d := by
+  unfold WiderEncoding.encodeIntervalsFast WiderEncoding.encodeIntervals
+  congr 1
+  simpa using litIntervalsGo_eq (compileWiderDR d) (evalWiderDataRange d)
+    (compileWiderDR_eq d) 0 enc.litVals
+
+private def WiderEncoding.encodeDataRangeFast (enc : WiderEncoding) (d : DataRange) : DataRange :=
+  intIntervalsDR (compactIntervals (enc.encodeIntervalsFast d))
+
+private theorem encodeDataRangeFast_eq (enc : WiderEncoding) (d : DataRange) :
+    enc.encodeDataRangeFast d = enc.encodeDataRange d := by
+  simp only [WiderEncoding.encodeDataRangeFast, WiderEncoding.encodeDataRange,
+    encodeIntervalsFast_eq]
+
+private def buildDRCache (enc : WiderEncoding) (drs : List DataRange) :
+    Std.HashMap DataRange DataRange :=
+  drs.foldl (fun m d => if m.contains d then m else m.insert d (enc.encodeDataRangeFast d)) {}
+
+private theorem buildDRCache_sound (enc : WiderEncoding) (drs : List DataRange) :
+    ∀ d r, (buildDRCache enc drs)[d]? = some r → r = enc.encodeDataRange d := by
+  have hgen : ∀ (xs : List DataRange) (m : Std.HashMap DataRange DataRange),
+      (∀ d r, m[d]? = some r → r = enc.encodeDataRange d) →
+      ∀ d r, (xs.foldl (fun acc x =>
+        if acc.contains x then acc else acc.insert x (enc.encodeDataRangeFast x)) m)[d]? = some r →
+        r = enc.encodeDataRange d := by
+    intro xs
+    induction xs with
+    | nil => intro m hm; exact hm
+    | cons x rest ih =>
+      intro m hm
+      simp only [List.foldl_cons]
+      apply ih
+      intro d r hdr
+      split at hdr
+      · exact hm d r hdr
+      · by_cases hxd : x = d
+        · subst hxd
+          rw [Std.HashMap.getElem?_insert_self, Option.some.injEq] at hdr
+          rw [← hdr, encodeDataRangeFast_eq]
+        · rw [Std.HashMap.getElem?_insert, beq_false_of_ne hxd] at hdr
+          simp only [Bool.false_eq_true, ↓reduceIte] at hdr
+          exact hm d r hdr
+  exact hgen drs {} (fun d r h => by simp at h)
+
+private def buildLitStrMap (litMap : Std.HashMap Value Nat) (n : Nat)
+    (pairs : List (Literal × Value)) : Std.HashMap Literal Literal :=
+  pairs.foldl (fun m (l, v) => m.insert l (natLit (litMap[v]?.getD n))) {}
+
+private theorem buildLitStrMap_sound (enc : WiderEncoding)
+    (pairs : List (Literal × Value))
+    (hpairs : ∀ lv ∈ pairs, decodeLiteral lv.1 = some lv.2) :
+    ∀ l r, (buildLitStrMap (buildLitIdxMap enc.litVals) enc.litVals.length pairs)[l]? = some r →
+      r = enc.encodeLiteral l := by
+  have hgen : ∀ (ps : List (Literal × Value)) (m : Std.HashMap Literal Literal),
+      (∀ lv ∈ ps, decodeLiteral lv.1 = some lv.2) →
+      (∀ l r, m[l]? = some r → r = enc.encodeLiteral l) →
+      ∀ l r, (ps.foldl (fun acc (x, v) =>
+        acc.insert x (natLit ((buildLitIdxMap enc.litVals)[v]?.getD enc.litVals.length))) m)[l]? = some r →
+        r = enc.encodeLiteral l := by
+    intro ps
+    induction ps with
+    | nil => intro m _ hm; exact hm
+    | cons xv rest ih =>
+      intro m hps hm
+      simp only [List.foldl_cons]
+      apply ih _ (fun lv hlv => hps lv (List.mem_cons_of_mem _ hlv))
+      intro l r hlr
+      by_cases hxl : xv.1 = l
+      · subst hxl
+        rw [Std.HashMap.getElem?_insert_self, Option.some.injEq] at hlr
+        rw [← hlr, WiderEncoding.encodeLiteral, hps xv (List.mem_cons_self ..), buildLitIdxMap_getD_eq]
+      · rw [Std.HashMap.getElem?_insert, beq_false_of_ne hxl] at hlr
+        simp only [Bool.false_eq_true, ↓reduceIte] at hlr
+        exact hm l r hlr
+  exact hgen pairs {} hpairs (fun _ _ h => by simp at h)
+
+private def WiderEncoding.encodeConceptFast (enc : WiderEncoding)
+    (litMap : Std.HashMap Value Nat) (litStrMap : Std.HashMap Literal Literal)
+    (drCache : Std.HashMap DataRange DataRange) :
+    Concept → Concept
+  | .top => .top
+  | .bottom => .bottom
+  | .lit n b => .lit n b
+  | .nom a b => .nom a b
+  | .self r b => .self r b
+  | .conj a b => .conj (enc.encodeConceptFast litMap litStrMap drCache a) (enc.encodeConceptFast litMap litStrMap drCache b)
+  | .disj a b => .disj (enc.encodeConceptFast litMap litStrMap drCache a) (enc.encodeConceptFast litMap litStrMap drCache b)
+  | .some r c => .some r (enc.encodeConceptFast litMap litStrMap drCache c)
+  | .all r c => .all r (enc.encodeConceptFast litMap litStrMap drCache c)
+  | .min n r c => .min n r (enc.encodeConceptFast litMap litStrMap drCache c)
+  | .max n r c => .max n r (enc.encodeConceptFast litMap litStrMap drCache c)
+  | .dataSome dp d => .dataSome dp (drCache[d]?.getD (enc.encodeDataRangeFast d))
+  | .dataAll dp d => .dataAll dp (drCache[d]?.getD (enc.encodeDataRangeFast d))
+  | .dataValue dp l b =>
+    let l' := match litStrMap[l]? with
+      | some cached => cached
+      | none =>
+        match decodeLiteral l with
+        | some v => natLit (litMap[v]?.getD enc.litVals.length)
+        | none => natLit 0
+    .dataValue dp l' b
+  | .dataMin n dp d => .dataMin n dp (drCache[d]?.getD (enc.encodeDataRangeFast d))
+  | .dataMax n dp d => .dataMax n dp (drCache[d]?.getD (enc.encodeDataRangeFast d))
+
+private theorem lookupDRCache_eq (enc : WiderEncoding) (drCache : Std.HashMap DataRange DataRange)
+    (hcache : ∀ d r, drCache[d]? = some r → r = enc.encodeDataRange d) (d : DataRange) :
+    drCache[d]?.getD (enc.encodeDataRangeFast d) = enc.encodeDataRange d := by
+  cases h : drCache[d]? with
+  | none => exact encodeDataRangeFast_eq enc d
+  | some r => exact hcache d r h
+
+private theorem lookupLitStrMap_eq (enc : WiderEncoding)
+    (litStrMap : Std.HashMap Literal Literal)
+    (hlsm : ∀ l r, litStrMap[l]? = some r → r = enc.encodeLiteral l) (l : Literal) :
+    (match litStrMap[l]? with
+      | some cached => cached
+      | none =>
+        match decodeLiteral l with
+        | some v => natLit ((buildLitIdxMap enc.litVals)[v]?.getD enc.litVals.length)
+        | none => natLit 0) = enc.encodeLiteral l := by
+  cases h : litStrMap[l]? with
+  | some cached => exact hlsm l cached h
+  | none =>
+    unfold WiderEncoding.encodeLiteral
+    cases decodeLiteral l with
+    | none => rfl
+    | some v => simp [buildLitIdxMap_getD_eq]
+
+private theorem encodeConceptFast_eq (enc : WiderEncoding)
+    (litStrMap : Std.HashMap Literal Literal)
+    (hlsm : ∀ l r, litStrMap[l]? = some r → r = enc.encodeLiteral l)
+    (drCache : Std.HashMap DataRange DataRange)
+    (hcache : ∀ d r, drCache[d]? = some r → r = enc.encodeDataRange d) (c : Concept) :
+    enc.encodeConceptFast (buildLitIdxMap enc.litVals) litStrMap drCache c = enc.encodeConcept c := by
+  induction c with
+  | top | bottom | lit _ _ | nom _ _ | self _ _ => rfl
+  | conj a b iha ihb => simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, iha, ihb]
+  | disj a b iha ihb => simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, iha, ihb]
+  | some r c ih => simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, ih]
+  | all r c ih => simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, ih]
+  | min n r c ih => simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, ih]
+  | max n r c ih => simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, ih]
+  | dataSome dp d =>
+    simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, lookupDRCache_eq enc drCache hcache d]
+  | dataAll dp d =>
+    simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, lookupDRCache_eq enc drCache hcache d]
+  | dataMin n dp d =>
+    simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, lookupDRCache_eq enc drCache hcache d]
+  | dataMax n dp d =>
+    simp [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept, lookupDRCache_eq enc drCache hcache d]
+  | dataValue dp l b =>
+    simp only [WiderEncoding.encodeConceptFast, WiderEncoding.encodeConcept]
+    rw [lookupLitStrMap_eq enc litStrMap hlsm l]
+
+private def WiderEncoding.encodeProblemFast (enc : WiderEncoding)
+    (pairs : List (Literal × Value)) (p : Problem) : Problem :=
+  let litMap := buildLitIdxMap enc.litVals
+  let litStrMap := buildLitStrMap litMap enc.litVals.length pairs
+  let drCache := buildDRCache enc p.allDataRanges
+  let encLit (l : Literal) : Literal :=
+    match litStrMap[l]? with
+    | some cached => cached
+    | none =>
+      match decodeLiteral l with
+      | some v => natLit (litMap[v]?.getD enc.litVals.length)
+      | none => natLit 0
+  let encDR (d : DataRange) : DataRange := drCache[d]?.getD (enc.encodeDataRangeFast d)
+  let encC := enc.encodeConceptFast litMap litStrMap drCache
+  let domRanges := (allDataPropsFast p).map fun dp => (dp, allSlotsDR enc.totalSlots)
+  { p with
+    root := encC p.root
+    tbox := p.tbox.map fun q => ⟨encC q.sub, encC q.sup⟩
+    keys := p.keys.map fun k => { k with cls := encC k.cls }
+    classAssertions := p.classAssertions.map fun (a, c) => (a, encC c)
+    dataRanges := (p.dataRanges.map fun (dp, d) => (dp, encDR d)) ++ domRanges
+    dataAssertions := p.dataAssertions.map fun (dp, a, l) => (dp, a, encLit l)
+    negDataAssertions := p.negDataAssertions.map fun (dp, a, l) => (dp, a, encLit l) }
+
+private theorem encodeProblemFast_eq (enc : WiderEncoding)
+    (pairs : List (Literal × Value))
+    (hpairs : ∀ lv ∈ pairs, decodeLiteral lv.1 = some lv.2)
+    (p : Problem) :
+    enc.encodeProblemFast pairs p = enc.encodeProblem p := by
+  have hcache := buildDRCache_sound enc p.allDataRanges
+  have hlsm := buildLitStrMap_sound enc pairs hpairs
+  have hc : ∀ c, enc.encodeConceptFast (buildLitIdxMap enc.litVals)
+      (buildLitStrMap (buildLitIdxMap enc.litVals) enc.litVals.length pairs)
+      (buildDRCache enc p.allDataRanges) c =
+      enc.encodeConcept c := encodeConceptFast_eq enc _ hlsm _ hcache
+  have hdr : ∀ d, (buildDRCache enc p.allDataRanges)[d]?.getD (enc.encodeDataRangeFast d) =
+      enc.encodeDataRange d := lookupDRCache_eq enc _ hcache
+  have hlit : ∀ l, (match (buildLitStrMap (buildLitIdxMap enc.litVals) enc.litVals.length pairs)[l]? with
+      | some cached => cached
+      | none =>
+        match decodeLiteral l with
+        | some v => natLit ((buildLitIdxMap enc.litVals)[v]?.getD enc.litVals.length)
+        | none => natLit 0) = enc.encodeLiteral l := lookupLitStrMap_eq enc _ hlsm
+  unfold WiderEncoding.encodeProblemFast WiderEncoding.encodeProblem
+  simp only [allDataPropsFast_eq, hc, hdr, hlit]
+
 /-- Encode a `Problem` in the wider exact datatype/facet fragment into an
 equisatisfiable `Problem` whose data ranges are finite unions of `xsd:integer`
 intervals (`DataRange.isSROIQD = true`). -/
 def encodeWiderData (p : Problem) : Option Problem :=
-  (buildWiderEncoding p).map (·.encodeProblem p)
+  (buildWiderEncodingFastWithPairs p).map fun (enc, pairs) => enc.encodeProblemFast pairs p
+
+theorem encodeWiderData_eq_spec (p : Problem) :
+    encodeWiderData p = (buildWiderEncoding p).map (·.encodeProblem p) := by
+  obtain ⟨hmap, hpairs⟩ := buildWiderEncodingFastWithPairs_spec p
+  unfold encodeWiderData
+  rw [← hmap]
+  cases h : buildWiderEncodingFastWithPairs p with
+  | none => rfl
+  | some ep =>
+    rcases ep with ⟨enc, pairs⟩
+    simp only [Option.map_some]
+    congr 1
+    exact encodeProblemFast_eq enc pairs (hpairs enc pairs h) p
 
 
 end Sabrina.OWL2.SROIQD.Termination.WiderData

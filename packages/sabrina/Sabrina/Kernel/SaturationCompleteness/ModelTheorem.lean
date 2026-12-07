@@ -603,7 +603,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
         have hne : nodeData c.table st (objProj x) ≠ [] := by
           intro hempty; simp [nodeDataSol, hempty] at hvSol
         obtain ⟨_, hsol, _⟩ := unravel_data_sol hcl hv₀ hne
-        obtain ⟨L, hLmem, _, hdpSub⟩ := solveDataCSP_edge_origin hsol hvSol
+        obtain ⟨L, hLmem, _, hdpSub, hrngEval⟩ := solveDataCSP_edge_origin_range hsol hvSol
         -- Refutation by the solution: the witness value lies in `dr`, so some `dp` edge does.
         have hnoRef : dataSolRefutes (c.concept k)
             ((solveDataCSP (mkSubjectsDataCSP p [(0, nodeData c.table st (objProj x))] [])).getD []) = false := by
@@ -626,22 +626,49 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
             exact ⟨(dp, 0, vVal), hvSol, by simp [hev]⟩
         simp only [mkSubjectsDataCSP, List.mem_flatMap, List.mem_singleton, List.mem_filterMap] at hLmem
         obtain ⟨_, rfl, d, hdMem, hdLow⟩ := hLmem
-        have hlow : ∃ low, dataLower d = some low ∧ low.1 = L.dp := by
+        have hlow : ∃ low, dataLower d = some low ∧ low.1 = L.dp ∧ low.2.1 = L.range := by
           cases d <;> simp [conceptToLower, dataLower] at hdLow ⊢
-          · obtain rfl := hdLow; rfl
-          · rename_i pos; cases pos <;> simp at hdLow; obtain rfl := hdLow; exact ⟨_, _, rfl⟩
-          · obtain rfl := hdLow; rfl
-        obtain ⟨⟨q, rng, cnt⟩, hdlEq, hlowDp⟩ := hlow
+          · obtain rfl := hdLow; simp
+          · rename_i pos; cases pos <;> simp at hdLow; obtain rfl := hdLow; simp
+          · obtain rfl := hdLow; simp
+        obtain ⟨⟨q, rng, cnt⟩, hdlEq, hlowDp, hlowRng⟩ := hlow
         have himp := ((hcl.dataAnteClosed _ x.2.active k hklt ⟨etb, hetbMem, hetbPos⟩
           (by rw [hck]; rfl) hkNot).resolve_right (fun h => Bool.false_ne_true (hnoRef.symm.trans h)))
           d hdMem (q, rng, cnt) hdlEq
         rw [hck] at himp
-        unfold dataImplies dataSupers at himp
-        dsimp only at himp hlowDp
+        unfold dataImplies dataImpliesWith dataSupers at himp
+        dsimp only at himp hlowDp hlowRng
         rw [hlowDp] at himp
+        rw [← hlowRng] at hrngEval
         have hcon : (subDataStar p.subData L.dp).contains dp = true := List.contains_iff_mem.mpr hdpSub
         simp only [hcon, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at himp
-        split at himp <;> cases himp
+        split at himp
+        · cases himp
+        · cases rng with
+          | oneOf ls =>
+            cases ls with
+            | nil => simp at himp
+            | cons l rest =>
+              cases rest with
+              | cons _ _ => simp at himp
+              | nil =>
+                dsimp only at himp
+                split at himp
+                · rename_i hdr
+                  cases hdec : decodeLiteral l with
+                  | none => rw [hdec] at himp; simp at himp
+                  | some v =>
+                    rw [hdec] at himp; dsimp only at himp
+                    split at himp
+                    · split at himp <;> cases himp
+                    · rename_i hneEv
+                      have hvEq : vVal = v := by
+                        simpa [evalDataRange, evalAtom, decodeLiteralsList, hdec] using hrngEval.symm
+                      subst hvEq
+                      rw [hyV] at hyR
+                      exact hneEv ((evalDataRange_iff hdr (unravelInterp c st crit v₀ hcl hv₀) vVal).mpr hyR)
+                · cases himp
+          | _ => cases himp
       | dataValue dp lit pos =>
         cases pos with
         | false => simp at hunsupK
@@ -685,7 +712,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
             exact Bool.false_ne_true (hsr.symm.trans (List.contains_iff_mem.mpr hvSol))
           have himp := hallLow d hdMem (q, rng, cnt) hdlEq
           rw [hck] at himp
-          unfold dataImplies dataSupers at himp
+          unfold dataImplies dataImpliesWith dataSupers at himp
           dsimp only at himp hlowDp hlowRng
           rw [hlowDp] at himp
           rw [← hlowRng] at hrngEval
@@ -721,17 +748,17 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
           cases ys with
           | nil => simp at hylen
           | cons y ysTail =>
-            obtain ⟨hyDp, _⟩ := hyq y (List.mem_cons_self ..)
+            obtain ⟨hyDp, hyR⟩ := hyq y (List.mem_cons_self ..)
             have ⟨hnt, hnb⟩ : dp ≠ topDataProperty ∧ dp ≠ bottomDataProperty := by
               unfold isCoreDataPropIRI at hcc
               simp only [Bool.and_eq_true, bne_iff_ne] at hcc
               exact hcc
             simp only [unravelInterp, hnt, hnb, ↓reduceIte] at hyDp
-            obtain ⟨vVal, _, hvSol⟩ := hyDp
+            obtain ⟨vVal, hyV, hvSol⟩ := hyDp
             have hne : nodeData c.table st (objProj x) ≠ [] := by
               intro hempty; simp [nodeDataSol, hempty] at hvSol
             obtain ⟨_, hsol, _⟩ := unravel_data_sol hcl hv₀ hne
-            obtain ⟨L, hLmem, _, hdpSub⟩ := solveDataCSP_edge_origin hsol hvSol
+            obtain ⟨L, hLmem, _, hdpSub, hrngEval⟩ := solveDataCSP_edge_origin_range hsol hvSol
             have hnoRef : dataSolRefutes (c.concept k)
                 ((solveDataCSP (mkSubjectsDataCSP p [(0, nodeData c.table st (objProj x))] [])).getD []) = false := by
               rw [hck]
@@ -763,22 +790,49 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                 exact Nat.le_trans (Nat.le_of_eq hylen.symm) (Nat.le_trans hle (Nat.le_of_eq (List.length_map ..)))
             simp only [mkSubjectsDataCSP, List.mem_flatMap, List.mem_singleton, List.mem_filterMap] at hLmem
             obtain ⟨_, rfl, d, hdMem, hdLow⟩ := hLmem
-            have hlow : ∃ low, dataLower d = some low ∧ low.1 = L.dp := by
+            have hlow : ∃ low, dataLower d = some low ∧ low.1 = L.dp ∧ low.2.1 = L.range := by
               cases d <;> simp [conceptToLower, dataLower] at hdLow ⊢
-              · obtain rfl := hdLow; rfl
-              · rename_i pos; cases pos <;> simp at hdLow; obtain rfl := hdLow; exact ⟨_, _, rfl⟩
-              · obtain rfl := hdLow; rfl
-            obtain ⟨⟨q, rng, cnt⟩, hdlEq, hlowDp⟩ := hlow
+              · obtain rfl := hdLow; simp
+              · rename_i pos; cases pos <;> simp at hdLow; obtain rfl := hdLow; simp
+              · obtain rfl := hdLow; simp
+            obtain ⟨⟨q, rng, cnt⟩, hdlEq, hlowDp, hlowRng⟩ := hlow
             have himp := ((hcl.dataAnteClosed _ x.2.active k hklt ⟨etb, hetbMem, hetbPos⟩
               (by rw [hck]; rfl) hkNot).resolve_right (fun h => Bool.false_ne_true (hnoRef.symm.trans h)))
               d hdMem (q, rng, cnt) hdlEq
             rw [hck] at himp
-            unfold dataImplies dataSupers at himp
-            dsimp only at himp hlowDp
+            unfold dataImplies dataImpliesWith dataSupers at himp
+            dsimp only at himp hlowDp hlowRng
             rw [hlowDp] at himp
+            rw [← hlowRng] at hrngEval
             have hcon : (subDataStar p.subData L.dp).contains dp = true := List.contains_iff_mem.mpr hdpSub
             simp only [hcon, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at himp
-            split at himp <;> cases himp
+            split at himp
+            · cases himp
+            · cases rng with
+              | oneOf ls =>
+                cases ls with
+                | nil => simp at himp
+                | cons l rest =>
+                  cases rest with
+                  | cons _ _ => simp at himp
+                  | nil =>
+                    dsimp only at himp
+                    split at himp
+                    · rename_i hdr
+                      cases hdec : decodeLiteral l with
+                      | none => rw [hdec] at himp; simp at himp
+                      | some v =>
+                        rw [hdec] at himp; dsimp only at himp
+                        split at himp
+                        · split at himp <;> cases himp
+                        · rename_i hneEv
+                          have hvEq : vVal = v := by
+                            simpa [evalDataRange, evalAtom, decodeLiteralsList, hdec] using hrngEval.symm
+                          subst hvEq
+                          rw [hyV] at hyR
+                          exact hneEv ((evalDataRange_iff hdr (unravelInterp c st crit v₀ hcl hv₀) vVal).mpr hyR)
+                    · cases himp
+              | _ => cases himp
       | top | bottom | lit _ _ | conj _ _ | disj _ _ | some _ _ | all _ _ | min _ _ _ | max _ _ _
       | dataAll _ _ | dataMax _ _ =>
         simp at hunsupK

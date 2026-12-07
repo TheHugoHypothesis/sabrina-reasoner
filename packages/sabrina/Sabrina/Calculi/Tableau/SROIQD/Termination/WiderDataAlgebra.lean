@@ -1,3 +1,4 @@
+import Std.Data.HashSet
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderOrderCells
 import Sabrina.Calculi.Tableau.SROIQD.Termination.StringFacetCells
 
@@ -490,32 +491,426 @@ private theorem takeDistinctFilter_length_eq {α : Type} [BEq α] [LawfulBEq α]
   have hle := (List.filter_sublist.nodup (nodup_eraseDups_list xs)).length_le_of_subset hsub
   exact Nat.lt_of_le_of_lt hle hlt
 
+private def hashRat (q : Rat) : UInt64 := mixHash (hash q.num) (hash q.den)
+
+private def hashFloatVal : FloatVal → UInt64
+  | .negInf => 1
+  | .finite q => mixHash 2 (hashRat q)
+  | .negZero => 3
+  | .posZero => 4
+  | .posInf => 5
+  | .nan => 6
+
+instance instHashableValue : Hashable Value where
+  hash
+    | .boolean b => mixHash 10 (hash b)
+    | .number q => mixHash 11 (hashRat q)
+    | .float f => mixHash 12 (hashFloatVal f)
+    | .double f => mixHash 13 (hashFloatVal f)
+    | .plainLiteral s l => mixHash 14 (mixHash (hash s) (hash l))
+    | .anyURI s => mixHash 15 (hash s)
+    | .hexBinary bs => mixHash 16 (hash bs)
+    | .base64Binary bs => mixHash 17 (hash bs)
+    | .dateTime dt => mixHash 18 (mixHash (hashRat dt.epochSeconds) (hash dt.timezoneOffset))
+    | .xmlLiteral s => mixHash 19 (hash s)
+    | .irrational q => mixHash 20 (hashRat q)
+
+private theorem mem_foldl_insert_hashSet {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
+    (vs : List α) (s : Std.HashSet α) (x : α) :
+    (vs.foldl (fun acc v => acc.insert v) s).contains x = (s.contains x || vs.contains x) := by
+  induction vs generalizing s with
+  | nil => simp
+  | cons a rest ih =>
+    simp only [List.foldl_cons, ih, Std.HashSet.contains_insert, List.contains_cons]
+    by_cases h : a = x
+    · subst h; simp
+    · have h1 : (a == x) = false := beq_false_of_ne h
+      have h2 : (x == a) = false := beq_false_of_ne (Ne.symm h)
+      simp [h1, h2]
+
+/-- Pre-compile an atomic data range evaluator so `.oneOf ls` decodes its literals once
+    into a `Std.HashSet Value` and `.restriction t fs` decodes facet bounds once. -/
+private def compileWiderAtom : DataRange → Value → Bool
+  | .datatype t =>
+    if t == literalDatatype then fun _ => true else fun v => checkValue t v
+  | .restriction t fs =>
+    let decFs := fs.map fun f => (f.name, decodeLiteral f.bound)
+    fun v => checkValue t v && decFs.all fun (name, b?) =>
+      match b? with
+      | some b => checkFacet t name b v
+      | none => false
+  | .oneOf ls =>
+    match decodeLiteralsList ls with
+    | some vs =>
+      let s : Std.HashSet Value := vs.foldl (fun acc v => acc.insert v) {}
+      fun v => s.contains v
+    | none => fun _ => false
+  | _ => fun _ => false
+
+private theorem compileWiderAtom_eq (a : DataRange) (v : Value) :
+    compileWiderAtom a v = evalWiderAtom a v := by
+  cases a with
+  | datatype t =>
+    simp only [compileWiderAtom, evalWiderAtom]
+    split <;> rfl
+  | restriction t fs =>
+    simp only [compileWiderAtom, evalWiderAtom]
+    congr 1
+    induction fs with
+    | nil => rfl
+    | cons f rest ih =>
+      simp only [List.map_cons, List.all_cons, ih]
+      rfl
+  | oneOf ls =>
+    simp only [compileWiderAtom, evalWiderAtom]
+    cases decodeLiteralsList ls with
+    | none => rfl
+    | some vs =>
+      simpa using mem_foldl_insert_hashSet vs {} v
+  | complement _ | intersection _ _ | union _ _ => rfl
+
+private def compileWiderPartition (pos neg : List DataRange) : Value → Bool :=
+  let cpos := pos.map compileWiderAtom
+  let cneg := neg.map compileWiderAtom
+  fun v => cpos.all (· v) && cneg.all (fun f => !f v)
+
+private theorem compileWiderPartition_eq (pos neg : List DataRange) (v : Value) :
+    compileWiderPartition pos neg v = evalWiderPartition pos neg v := by
+  simp only [compileWiderPartition, evalWiderPartition, List.all_map]
+  congr 1
+  · induction pos with
+    | nil => rfl
+    | cons a rest ih => simp only [List.all_cons, Function.comp, compileWiderAtom_eq, ih]
+  · induction neg with
+    | nil => rfl
+    | cons a rest ih => simp only [List.all_cons, Function.comp, compileWiderAtom_eq, ih]
+
+/-- Hash-accelerated `takeDistinctFilter` using `Std.HashSet` for O(1) duplicate checks. -/
+private def takeDistinctFilterHash {α : Type} [BEq α] [Hashable α]
+    (K : Nat) (p : α → Bool) (xs : List α) : List α :=
+  go K xs {} []
+where
+  go : Nat → List α → Std.HashSet α → List α → List α
+  | 0, _, _, acc => acc.reverse
+  | _, [], _, acc => acc.reverse
+  | rem + 1, x :: rest, seen, acc =>
+    if p x && !seen.contains x then
+      go rem rest (seen.insert x) (x :: acc)
+    else
+      go (rem + 1) rest seen acc
+
+private theorem takeDistinctFilterHash_go_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
+    (p q : α → Bool) (hpq : ∀ x, p x = q x)
+    (rem : Nat) (xs : List α) (seen : Std.HashSet α) (acc : List α)
+    (hseen : ∀ x, seen.contains x = acc.contains x) :
+    takeDistinctFilterHash.go p rem xs seen acc = takeDistinctFilter.go q rem xs acc := by
+  induction rem generalizing xs seen acc with
+  | zero => simp [takeDistinctFilterHash.go, takeDistinctFilter.go]
+  | succ k ih =>
+    induction xs generalizing seen acc with
+    | nil => simp [takeDistinctFilterHash.go, takeDistinctFilter.go]
+    | cons x rest ihx =>
+      unfold takeDistinctFilterHash.go takeDistinctFilter.go
+      rw [hpq x, hseen x]
+      split
+      · apply ih
+        intro y
+        rw [Std.HashSet.contains_insert, hseen y, List.contains_cons]
+        by_cases h : x = y
+        · subst h; simp
+        · have h1 : (x == y) = false := beq_false_of_ne h
+          have h2 : (y == x) = false := beq_false_of_ne (Ne.symm h)
+          simp [h1, h2]
+      · exact ihx seen acc hseen
+
+private theorem takeDistinctFilterHash_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
+    (K : Nat) (p q : α → Bool) (hpq : ∀ x, p x = q x) (xs : List α) :
+    takeDistinctFilterHash K p xs = takeDistinctFilter K q xs :=
+  takeDistinctFilterHash_go_eq p q hpq K xs {} [] (fun _ => by simp)
+
+/-- Probe up to `steps` generated values `gen 0, gen 1, ...`, collecting up to `rem`
+    distinct values satisfying `p`. Stops immediately once `rem` values are found. -/
+private def probeFastGo (p : Value → Bool) (gen : Nat → Value) :
+    Nat → Nat → Nat → Std.HashSet Value → List Value → Std.HashSet Value × List Value
+  | 0, _, _, seen, acc => (seen, acc)
+  | _, 0, _, seen, acc => (seen, acc)
+  | rem + 1, steps + 1, idx, seen, acc =>
+    let v := gen idx
+    if p v && !seen.contains v then
+      probeFastGo p gen rem steps (idx + 1) (seen.insert v) (v :: acc)
+    else
+      probeFastGo p gen (rem + 1) steps (idx + 1) seen acc
+
+private theorem probeFastGo_inv (p : Value → Bool) (gen : Nat → Value)
+    (rem steps idx : Nat) (seen : Std.HashSet Value) (acc : List Value)
+    (hnd : acc.Nodup)
+    (hseen : ∀ x, seen.contains x = acc.contains x)
+    (hp : ∀ x ∈ acc, p x = true) :
+    let res := probeFastGo p gen rem steps idx seen acc
+    res.2.Nodup ∧ (∀ x, res.1.contains x = res.2.contains x) ∧
+      (∀ x ∈ res.2, p x = true) ∧ res.2.length ≤ rem + acc.length := by
+  induction steps generalizing rem idx seen acc with
+  | zero =>
+    cases rem <;> exact ⟨hnd, hseen, hp, by simp [probeFastGo]⟩
+  | succ s ih =>
+    cases rem with
+    | zero => exact ⟨hnd, hseen, hp, by simp [probeFastGo]⟩
+    | succ r =>
+      unfold probeFastGo; dsimp only
+      split
+      · rename_i hc
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
+        have hnot : gen idx ∉ acc := by
+          intro hm
+          have : seen.contains (gen idx) = true := by rw [hseen]; exact List.contains_iff_mem.mpr hm
+          rw [hc.2] at this; cases this
+        have hseen' : ∀ x, (seen.insert (gen idx)).contains x = (gen idx :: acc).contains x := by
+          intro x
+          rw [Std.HashSet.contains_insert, hseen x, List.contains_cons]
+          by_cases h : gen idx = x
+          · subst h; simp
+          · simp [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]
+        have hp' : ∀ x ∈ gen idx :: acc, p x = true := by
+          intro x hx
+          rcases List.mem_cons.mp hx with rfl | hx'
+          · exact hc.1
+          · exact hp x hx'
+        have hres := ih r (idx + 1) (seen.insert (gen idx)) (gen idx :: acc)
+          (List.nodup_cons.mpr ⟨hnot, hnd⟩) hseen' hp'
+        refine ⟨hres.1, hres.2.1, hres.2.2.1, ?_⟩
+        have hlen := hres.2.2.2
+        simp only [List.length_cons] at hlen; omega
+      · exact ih (r + 1) (idx + 1) seen acc hnd hseen hp
+
+private def fastProbeStream (K : Nat) (p : Value → Bool) (gens : List (Nat × (Nat → Value))) :
+    List Value :=
+  go gens {} []
+where
+  go : List (Nat × (Nat → Value)) → Std.HashSet Value → List Value → List Value
+  | [], _, acc => acc.reverse
+  | (steps, gen) :: rest, seen, acc =>
+    if acc.length ≥ K then acc.reverse
+    else
+      let (seen', acc') := probeFastGo p gen (K - acc.length) steps 0 seen acc
+      go rest seen' acc'
+
+private theorem fastProbeStream_go_inv (K : Nat) (p : Value → Bool)
+    (gens : List (Nat × (Nat → Value))) (seen : Std.HashSet Value) (acc : List Value)
+    (hnd : acc.Nodup)
+    (hseen : ∀ x, seen.contains x = acc.contains x)
+    (hp : ∀ x ∈ acc, p x = true)
+    (hlen : acc.length ≤ K) :
+    let out := fastProbeStream.go K p gens seen acc
+    out.Nodup ∧ (∀ x ∈ out, p x = true) ∧ out.length ≤ K := by
+  induction gens generalizing seen acc with
+  | nil =>
+    exact ⟨nodup_reverse_aux hnd, fun x hx => hp x (List.mem_reverse.mp hx),
+      by simpa [fastProbeStream.go] using hlen⟩
+  | cons sg rest ih =>
+    rcases sg with ⟨steps, gen⟩
+    unfold fastProbeStream.go; dsimp only
+    split
+    · exact ⟨nodup_reverse_aux hnd, fun x hx => hp x (List.mem_reverse.mp hx),
+        by simpa using hlen⟩
+    · rename_i hlt
+      have hpr := probeFastGo_inv p gen (K - acc.length) steps 0 seen acc hnd hseen hp
+      exact ih _ _ hpr.1 hpr.2.1 hpr.2.2.1 (by have := hpr.2.2.2; omega)
+
+private def fastSampleGenerators (K : Nat) (pos neg : List DataRange) : List (Nat × (Nat → Value)) :=
+  let budget := K + 1024
+  let intGen : Nat → Value := fun k =>
+    if k % 2 == 0 then Value.integer (Int.ofNat (k / 2))
+    else Value.integer (-(Int.ofNat (k / 2 + 1)))
+  let decGen : Nat → Value := fun k => Value.number (mkRat (2 * Int.ofNat k + 1) 2)
+  let ratGen : Nat → Value := fun k => Value.number (mkRat (3 * Int.ofNat k + 1) 3)
+  let strGen : Nat → Value := fun k => Value.string s!"__w{k}"
+  let plainGen : Nat → Value := fun k => Value.plainLiteral "a" s!"en{k}"
+  let floatGen : Nat → Value := fun k =>
+    match k with
+    | 0 => Value.float .posZero
+    | 1 => Value.float .negZero
+    | _ => Value.float (.finite (Rat.ofInt (Int.ofNat (k + 1000001))))
+  let doubleGen : Nat → Value := fun k =>
+    match k with
+    | 0 => Value.double .posZero
+    | 1 => Value.double .negZero
+    | _ => Value.double (.finite (Rat.ofInt (Int.ofNat (k + 1000001))))
+  let dateGen : Nat → Value := fun k =>
+    if k % 2 == 0 then Value.dateTime ⟨Rat.ofInt (Int.ofNat (k / 2)), some 0⟩
+    else Value.dateTime ⟨Rat.ofInt (Int.ofNat (k / 2)), none⟩
+  let uriGen : Nat → Value := fun k => Value.anyURI s!"http://e.org/__w{k}"
+  let xmlGen : Nat → Value := fun k => Value.xmlLiteral s!"x{k}"
+  let hexGen : Nat → Value := fun k =>
+    Value.hexBinary [UInt8.ofNat (k % 256), UInt8.ofNat ((k / 256) % 256), UInt8.ofNat (k / 65536)]
+  let b64Gen : Nat → Value := fun k =>
+    Value.base64Binary [UInt8.ofNat (k % 256), UInt8.ofNat ((k / 256) % 256), UInt8.ofNat (k / 65536)]
+  let dt? := pos.findSome? fun a =>
+    match atomDatatype a with
+    | some t => if t == literalDatatype then none else some t
+    | none => none
+  match dt? with
+  | some t =>
+    if t == xsd "float" then [(budget, floatGen)]
+    else if t == xsd "double" then [(budget, doubleGen)]
+    else if t == xsd "dateTime" || t == xsd "dateTimeStamp" then [(budget, dateGen)]
+    else if t == xsd "boolean" then [(2, fun k => Value.boolean (k == 1))]
+    else if isStringDatatype t || t == rdf "PlainLiteral" then
+      [(budget, strGen), (budget, plainGen)]
+    else if t == xsd "anyURI" then [(budget, uriGen)]
+    else if t == rdf "XMLLiteral" then [(budget, xmlGen)]
+    else if t == xsd "hexBinary" then [(budget, hexGen)]
+    else if t == xsd "base64Binary" then [(budget, b64Gen)]
+    else if (numericBase t).isSome then
+      let posB := pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds
+      let base : IntegerBounds := posB.foldr IntegerBounds.intersect {}
+      let negB := neg.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds
+      let intIvs := foldSubtractBounds [base] negB
+      let ivGens := intIvs.filterMap fun b =>
+        match b.lower, b.upper with
+        | some lo, some hi =>
+          if lo ≤ hi then some (min budget (Int.toNat (hi - lo) + 1), fun k => Value.integer (lo + Int.ofNat k))
+          else none
+        | some lo, none => some (budget, fun k => Value.integer (lo + Int.ofNat k))
+        | none, some hi => some (budget, fun k => Value.integer (hi - Int.ofNat k))
+        | none, none => some (budget, intGen)
+      ivGens ++ [(budget, intGen), (budget, decGen), (budget, ratGen)]
+    else []
+  | none => []
+
+private theorem probeFastGo_congr (p q : Value → Bool) (hpq : ∀ v, p v = q v) (gen : Nat → Value)
+    (rem steps idx : Nat) (seen : Std.HashSet Value) (acc : List Value) :
+    probeFastGo p gen rem steps idx seen acc = probeFastGo q gen rem steps idx seen acc := by
+  induction steps generalizing rem idx seen acc with
+  | zero => cases rem <;> rfl
+  | succ s ih =>
+    cases rem with
+    | zero => rfl
+    | succ r =>
+      unfold probeFastGo
+      dsimp only
+      rw [hpq]
+      split
+      · exact ih r (idx + 1) _ _
+      · exact ih (r + 1) (idx + 1) _ _
+
+private theorem fastProbeStream_go_congr (K : Nat) (p q : Value → Bool) (hpq : ∀ v, p v = q v)
+    (gens : List (Nat × (Nat → Value))) (seen : Std.HashSet Value) (acc : List Value) :
+    fastProbeStream.go K p gens seen acc = fastProbeStream.go K q gens seen acc := by
+  induction gens generalizing seen acc with
+  | nil => rfl
+  | cons sg rest ih =>
+    rcases sg with ⟨steps, gen⟩
+    unfold fastProbeStream.go
+    dsimp only
+    split
+    · rfl
+    · rw [probeFastGo_congr p q hpq]
+      exact ih _ _
+
+private theorem fastProbeStream_congr (K : Nat) (p q : Value → Bool) (hpq : ∀ v, p v = q v)
+    (gens : List (Nat × (Nat → Value))) :
+    fastProbeStream K p gens = fastProbeStream K q gens :=
+  fastProbeStream_go_congr K p q hpq gens {} []
+
 def sampleWiderCell (K : Nat) (pos neg : List DataRange) : List Value :=
-  takeDistinctFilter K (evalWiderPartition pos neg) (widerCandidates K pos neg)
+  let eval := compileWiderPartition pos neg
+  let fast := fastProbeStream K eval (fastSampleGenerators K pos neg)
+  if fast.length == K then fast
+  else takeDistinctFilterHash K eval (widerCandidates K pos neg)
+
+/-- Fast variant of `sampleWiderCell K pos (.oneOf lits :: neg)` that reuses a
+    precomputed `Std.HashSet Value` for `lits` instead of re-decoding all literals
+    on every Venn cell. -/
+def sampleWiderCellWithLitSet (litSet : Std.HashSet Value) (K : Nat)
+    (lits : List Literal) (pos neg : List DataRange) : List Value :=
+  let evalBase := compileWiderPartition pos neg
+  let eval : Value → Bool := fun v => evalBase v && !litSet.contains v
+  let fast := fastProbeStream K eval (fastSampleGenerators K pos neg)
+  if fast.length == K then fast
+  else takeDistinctFilterHash K eval (widerCandidates K pos (.oneOf lits :: neg))
+
+theorem sampleWiderCellWithLitSet_eq {litSet : Std.HashSet Value} {lits : List Literal}
+    {decVals : List Value}
+    (hdec : decodeLiteralsList lits = some decVals)
+    (hset : ∀ v, litSet.contains v = decVals.contains v)
+    (K : Nat) (pos neg : List DataRange) :
+    sampleWiderCellWithLitSet litSet K lits pos neg =
+      sampleWiderCell K pos (.oneOf lits :: neg) := by
+  have heval : ∀ v, (compileWiderPartition pos neg v && !litSet.contains v) =
+      compileWiderPartition pos (.oneOf lits :: neg) v := by
+    intro v
+    rw [compileWiderPartition_eq, compileWiderPartition_eq]
+    unfold evalWiderPartition
+    simp only [List.all_cons]
+    have h1 : evalWiderAtom (.oneOf lits) v = litSet.contains v := by
+      simp [evalWiderAtom, hdec, hset v]
+    rw [h1]
+    cases pos.all (evalWiderAtom · v) <;> cases litSet.contains v <;>
+      cases neg.all (fun a => !evalWiderAtom a v) <;> rfl
+  have hgens : fastSampleGenerators K pos neg = fastSampleGenerators K pos (.oneOf lits :: neg) := rfl
+  unfold sampleWiderCellWithLitSet sampleWiderCell
+  dsimp only
+  rw [hgens, fastProbeStream_congr K _ _ heval]
+  split
+  · rfl
+  · exact takeDistinctFilterHash_eq K _ _ heval _ |>.trans
+      (takeDistinctFilterHash_eq K _ _ (fun _ => rfl) _).symm
+
+private theorem sampleWiderCell_eq_spec_of_lt {K : Nat} {pos neg : List DataRange}
+    (hlt : (sampleWiderCell K pos neg).length < K) :
+    sampleWiderCell K pos neg =
+      takeDistinctFilter K (evalWiderPartition pos neg) (widerCandidates K pos neg) := by
+  unfold sampleWiderCell at hlt ⊢
+  dsimp only at hlt ⊢
+  split at hlt
+  · rename_i heq
+    have hK : (fastProbeStream K (compileWiderPartition pos neg) (fastSampleGenerators K pos neg)).length = K :=
+      beq_iff_eq.mp heq
+    omega
+  · rename_i hne
+    simp only [hne]
+    exact takeDistinctFilterHash_eq K (compileWiderPartition pos neg) (evalWiderPartition pos neg)
+      (compileWiderPartition_eq pos neg) (widerCandidates K pos neg)
 
 theorem sampleWiderCell_nodup (K : Nat) (pos neg : List DataRange) :
-    (sampleWiderCell K pos neg).Nodup :=
-  takeDistinctFilter_go_nodup (evalWiderPartition pos neg) K _ [] List.nodup_nil
+    (sampleWiderCell K pos neg).Nodup := by
+  unfold sampleWiderCell; dsimp only
+  split
+  · exact (fastProbeStream_go_inv K _ _ {} [] List.nodup_nil (fun _ => by simp)
+      (fun _ h => by cases h) (Nat.zero_le _)).1
+  · rw [takeDistinctFilterHash_eq K (compileWiderPartition pos neg) (evalWiderPartition pos neg)
+      (compileWiderPartition_eq pos neg)]
+    exact takeDistinctFilter_go_nodup (evalWiderPartition pos neg) K _ [] List.nodup_nil
 
 theorem sampleWiderCell_length_le (K : Nat) (pos neg : List DataRange) :
     (sampleWiderCell K pos neg).length ≤ K := by
-  simpa [sampleWiderCell, takeDistinctFilter] using
-    takeDistinctFilter_go_length_le (evalWiderPartition pos neg) K (widerCandidates K pos neg) []
+  unfold sampleWiderCell; dsimp only
+  split
+  · rename_i heq; exact Nat.le_of_eq (beq_iff_eq.mp heq)
+  · rw [takeDistinctFilterHash_eq K (compileWiderPartition pos neg) (evalWiderPartition pos neg)
+      (compileWiderPartition_eq pos neg)]
+    simpa [takeDistinctFilter] using
+      takeDistinctFilter_go_length_le (evalWiderPartition pos neg) K (widerCandidates K pos neg) []
 
 theorem sampleWiderCell_eval {K : Nat} {pos neg : List DataRange} {v : Value}
     (hv : v ∈ sampleWiderCell K pos neg) :
-    evalWiderPartition pos neg v = true :=
-  (takeDistinctFilter_go_mem (evalWiderPartition pos neg) K _ [] (fun _ h => by cases h) v hv).2
+    evalWiderPartition pos neg v = true := by
+  unfold sampleWiderCell at hv; dsimp only at hv
+  split at hv
+  · have h := (fastProbeStream_go_inv K _ _ {} [] List.nodup_nil (fun _ => by simp)
+      (fun _ h => by cases h) (Nat.zero_le _)).2.1 v hv
+    rwa [compileWiderPartition_eq] at h
+  · rw [takeDistinctFilterHash_eq K (compileWiderPartition pos neg) (evalWiderPartition pos neg)
+      (compileWiderPartition_eq pos neg)] at hv
+    exact (takeDistinctFilter_go_mem (evalWiderPartition pos neg) K _ [] (fun _ h => by cases h) v hv).2
 
 theorem sampleWiderCell_sound {K : Nat} {pos neg : List DataRange}
     (hpos : ∀ a ∈ pos, isWiderExactAtom a = true)
     (hneg : ∀ a ∈ neg, isWiderExactAtom a = true)
     {v : Value} (hv : v ∈ sampleWiderCell K pos neg)
     (i : Interpretation datatypeMap) :
-    dataHolds i (i.embedValue v) (partitionRange pos neg) := by
-  have heval := (takeDistinctFilter_go_mem (evalWiderPartition pos neg) K _ []
-    (fun _ h => by cases h) v hv).2
-  exact (evalWiderPartition_iff hpos hneg i v).mp heval
+    dataHolds i (i.embedValue v) (partitionRange pos neg) :=
+  (evalWiderPartition_iff hpos hneg i v).mp (sampleWiderCell_eval hv)
 
 private theorem filteredCandidates_bound {pos neg : List DataRange}
     {xs ys : List Value} (hsub : ∀ v ∈ xs, v ∈ ys) :
@@ -821,6 +1216,8 @@ theorem sampleWiderCell_complete_of_lt {K : Nat} {pos neg : List DataRange}
     (i : Interpretation datatypeMap) (y : i.Data)
     (hy : dataHolds i y (partitionRange pos neg)) :
     ∃ v ∈ sampleWiderCell K pos neg, i.embedValue v = y := by
+  have hspec := sampleWiderCell_eq_spec_of_lt hlt
+  rw [hspec] at hlt ⊢
   have hp a ha := List.all_eq_true.mp hadm a (List.mem_append_left neg ha)
   have hn a ha := List.all_eq_true.mp hadm a (List.mem_append_right pos ha)
   have hshort : (((widerCandidates K pos neg).eraseDups).filter
@@ -833,7 +1230,7 @@ theorem sampleWiderCell_complete_of_lt {K : Nat} {pos neg : List DataRange}
   refine ⟨v, ?_, rfl⟩
   have hmem := orderedCell_cover hadm i hev ⟨a, ha, hne⟩ hshort
   exact takeDistinctFilter_go_complete_of_lt (evalWiderPartition pos neg) K (widerCandidates K pos neg) []
-    (by simpa [sampleWiderCell, takeDistinctFilter] using hlt) v hmem hev
+    (by simpa [takeDistinctFilter] using hlt) v hmem hev
 
 theorem sampleWiderCell_complete_value_of_lt {K : Nat} {pos neg : List DataRange} {v : Value}
     (hadm : widerAtomsAdmissible (pos ++ neg) = true)

@@ -317,54 +317,199 @@ def checkDataAdmissible (pool : List Value) (subData : List (IRI × IRI))
   (uppers.all fun u =>
     decide ((qualPoolValues pool edges u.subj u.dp u.range).length ≤ u.bound))
 
-private def checkUppersIndexed (pool : List Value) (uppers : List DataUpper)
-    (edges : List DataEdge) : Bool :=
-  let occupied := Std.HashSet.ofList (edges.map fun (dp, subj, _) => (dp, subj))
-  uppers.all fun u =>
-    !occupied.contains (u.dp, u.subj) ||
-      decide ((qualPoolValues pool edges u.subj u.dp u.range).length ≤ u.bound)
+private def hashRatCSP (q : Rat) : UInt64 :=
+  mixHash (hash q.num) (hash q.den)
 
-private theorem checkUppersIndexed_eq (pool : List Value) (uppers : List DataUpper)
-    (edges : List DataEdge) :
-    checkUppersIndexed pool uppers edges = uppers.all (fun u =>
-      decide ((qualPoolValues pool edges u.subj u.dp u.range).length ≤ u.bound)) := by
-  unfold checkUppersIndexed
-  apply List.all_congr rfl
-  intro u
+private def hashFloatValCSP : FloatVal → UInt64
+  | .negInf => 1
+  | .posInf => 2
+  | .nan => 3
+  | .negZero => 4
+  | .posZero => 5
+  | .finite q => mixHash 6 (hashRatCSP q)
+
+private local instance : Hashable Value where
+  hash
+    | .boolean b => mixHash 10 (hash b)
+    | .number q => mixHash 11 (hashRatCSP q)
+    | .float f => mixHash 12 (hashFloatValCSP f)
+    | .double f => mixHash 13 (hashFloatValCSP f)
+    | .plainLiteral s l => mixHash 14 (mixHash (hash s) (hash l))
+    | .anyURI s => mixHash 15 (hash s)
+    | .hexBinary bs => mixHash 16 (hash bs)
+    | .base64Binary bs => mixHash 17 (hash bs)
+    | .dateTime dt => mixHash 18 (mixHash (hashRatCSP dt.epochSeconds) (hash dt.timezoneOffset))
+    | .xmlLiteral s => mixHash 19 (hash s)
+    | .irrational q => mixHash 20 (hashRatCSP q)
+
+private def eraseDupsCSPFast {α : Type} [BEq α] [Hashable α] (as : List α) : List α :=
+  go as {} []
+where
+  go : List α → Std.HashSet α → List α → List α
+  | [], _, bs => bs.reverse
+  | a :: rest, seen, bs =>
+    if seen.contains a then go rest seen bs
+    else go rest (seen.insert a) (a :: bs)
+
+private theorem eraseDupsCSPFast_go_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
+    (as : List α) (seen : Std.HashSet α) (bs : List α)
+    (hseen : ∀ x, seen.contains x = bs.any (· == x)) :
+    eraseDupsCSPFast.go as seen bs = List.eraseDupsBy.loop (· == ·) as bs := by
+  induction as generalizing seen bs with
+  | nil => simp [eraseDupsCSPFast.go, List.eraseDupsBy.loop]
+  | cons a rest ih =>
+    simp only [eraseDupsCSPFast.go, List.eraseDupsBy.loop]
+    have hany : (bs.any fun b => a == b) = bs.any (· == a) := by
+      congr 1; funext b
+      by_cases h : a = b
+      · subst h; simp
+      · simp [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]
+    rw [hseen a, hany]
+    cases hb : bs.any (· == a)
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      apply ih
+      intro x
+      rw [Std.HashSet.contains_insert, hseen x, List.any_cons]
+    · simp only [↓reduceIte]
+      exact ih seen bs hseen
+
+private theorem eraseDupsCSPFast_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α] (as : List α) :
+    eraseDupsCSPFast as = as.eraseDups :=
+  eraseDupsCSPFast_go_eq as {} [] (fun _ => by simp)
+
+private theorem qualPoolValues_eq_active (pool : List Value) (edges : List DataEdge)
+    (s : Nat) (dp : IRI) (d : DataRange) :
+    let activeVals := Std.HashSet.ofList (edges.map fun (_, _, v) => v)
+    let activePool := pool.filter activeVals.contains
+    let edgeSet := Std.HashSet.ofList edges
+    (activePool.filter fun v => edgeSet.contains (dp, s, v) && evalDataRange d v) =
+    qualPoolValues pool edges s dp d := by
+  dsimp only
+  rw [List.filter_filter]
+  unfold qualPoolValues hasDataEdge
+  apply List.filter_congr
+  intro v _
   simp only [Std.HashSet.contains_ofList]
-  cases h : (edges.map fun (dp, subj, _) => (dp, subj)).contains (u.dp, u.subj) with
-  | true => simp
-  | false =>
-    have hempty : qualPoolValues pool edges u.subj u.dp u.range = [] := by
-      apply List.filter_eq_nil_iff.mpr
-      intro v _ hval
-      have hv : (u.dp, u.subj, v) ∈ edges :=
-        List.contains_iff_mem.mp (Bool.and_eq_true_iff.mp hval).1
-      have hseen : (u.dp, u.subj) ∈ edges.map (fun (dp, subj, _) => (dp, subj)) :=
-        List.mem_map_of_mem hv
-      exact Bool.eq_false_iff.mp h (List.contains_iff_mem.mpr hseen)
-    simp [hempty]
+  cases h : edges.contains (dp, s, v) with
+  | false => simp
+  | true =>
+    have hmem : (dp, s, v) ∈ edges := List.contains_iff_mem.mp h
+    have hv : (edges.map fun (_, _, v) => v).contains v = true :=
+      List.contains_iff_mem.mpr (List.mem_map.mpr ⟨(dp, s, v), hmem, rfl⟩)
+    rw [hv, Bool.and_true]
 
 private def checkDataAdmissibleIndexed (pool : List Value) (subData : List (IRI × IRI))
     (disjointData : List (IRI × IRI)) (keyDisjoint : List (Nat × Nat × IRI))
     (uppers : List DataUpper) (edges : List DataEdge) : Bool :=
-  (edges.all fun (_, _, v) => pool.contains v) &&
+  let poolSet := Std.HashSet.ofList pool
+  let edgeSet := Std.HashSet.ofList edges
+  let occupied := Std.HashSet.ofList (edges.map fun (dp, subj, _) => (dp, subj))
+  let props := Std.HashSet.ofList (edges.map fun (dp, _, _) => dp)
+  let activeVals := Std.HashSet.ofList (edges.map fun (_, _, v) => v)
+  let activePool := pool.filter activeVals.contains
+  (edges.all fun (_, _, v) => poolSet.contains v) &&
   (subData.all fun (r, t) =>
-    edges.all fun (dp, s, v) => !(dp == r) || hasDataEdge edges t s v) &&
+    !props.contains r ||
+      edges.all fun (dp, s, v) => !(dp == r) || edgeSet.contains (t, s, v)) &&
   (disjointData.all fun (r, t) =>
-    edges.all fun (dp, s, v) => !(dp == r && hasDataEdge edges t s v)) &&
+    !props.contains r ||
+      edges.all fun (dp, s, v) => !(dp == r && edgeSet.contains (t, s, v))) &&
   (keyDisjoint.all fun (s₁, s₂, dp) =>
-    edges.all fun (dp', s, v) => !(dp' == dp && s == s₁ && hasDataEdge edges dp s₂ v)) &&
-  checkUppersIndexed pool uppers edges
+    !occupied.contains (dp, s₁) ||
+      edges.all fun (dp', s, v) => !(dp' == dp && s == s₁ && edgeSet.contains (dp, s₂, v))) &&
+  (uppers.all fun u =>
+    !occupied.contains (u.dp, u.subj) ||
+      decide ((activePool.filter fun v => edgeSet.contains (u.dp, u.subj, v) && evalDataRange u.range v).length ≤ u.bound))
 
 @[csimp] private theorem checkDataAdmissible_eq_indexed :
     checkDataAdmissible = checkDataAdmissibleIndexed := by
   funext pool subData disjointData keyDisjoint uppers edges
-  simp only [checkDataAdmissible, checkDataAdmissibleIndexed, checkUppersIndexed_eq]
+  unfold checkDataAdmissible checkDataAdmissibleIndexed
+  dsimp only
+  have h1 : (edges.all fun x => pool.contains x.2.2) =
+      (edges.all fun x => (Std.HashSet.ofList pool).contains x.2.2) := by
+    apply List.all_congr rfl; intro x; simp [Std.HashSet.contains_ofList]
+  have h2 : (subData.all fun p => edges.all fun e => !(e.1 == p.1) || hasDataEdge edges p.2 e.2.1 e.2.2) =
+      (subData.all fun p => !(Std.HashSet.ofList (edges.map fun e => e.1)).contains p.1 ||
+        edges.all fun e => !(e.1 == p.1) || (Std.HashSet.ofList edges).contains (p.2, e.2.1, e.2.2)) := by
+    apply List.all_congr rfl; intro ⟨r, t⟩
+    simp only [Std.HashSet.contains_ofList, hasDataEdge]
+    cases hr : (edges.map fun e => e.1).contains r with
+    | true => simp
+    | false =>
+      simp only [Bool.not_false, Bool.true_or]
+      apply List.all_eq_true.mpr
+      intro ⟨dp, s, v⟩ he
+      by_cases heq : dp = r
+      · subst heq
+        have hm : dp ∈ edges.map (fun e => e.1) := List.mem_map.mpr ⟨(dp, s, v), he, rfl⟩
+        exact absurd (List.contains_iff_mem.mpr hm) (Bool.eq_false_iff.mp hr)
+      · simp [beq_false_of_ne heq]
+  have h3 : (disjointData.all fun p => edges.all fun e => !(e.1 == p.1 && hasDataEdge edges p.2 e.2.1 e.2.2)) =
+      (disjointData.all fun p => !(Std.HashSet.ofList (edges.map fun e => e.1)).contains p.1 ||
+        edges.all fun e => !(e.1 == p.1 && (Std.HashSet.ofList edges).contains (p.2, e.2.1, e.2.2))) := by
+    apply List.all_congr rfl; intro ⟨r, t⟩
+    simp only [Std.HashSet.contains_ofList, hasDataEdge]
+    cases hr : (edges.map fun e => e.1).contains r with
+    | true => simp
+    | false =>
+      simp only [Bool.not_false, Bool.true_or]
+      apply List.all_eq_true.mpr
+      intro ⟨dp, s, v⟩ he
+      by_cases heq : dp = r
+      · subst heq
+        have hm : dp ∈ edges.map (fun e => e.1) := List.mem_map.mpr ⟨(dp, s, v), he, rfl⟩
+        exact absurd (List.contains_iff_mem.mpr hm) (Bool.eq_false_iff.mp hr)
+      · simp [beq_false_of_ne heq]
+  have h4 : (keyDisjoint.all fun p => edges.all fun e => !(e.1 == p.2.2 && e.2.1 == p.1 && hasDataEdge edges p.2.2 p.2.1 e.2.2)) =
+      (keyDisjoint.all fun p => !(Std.HashSet.ofList (edges.map fun e => (e.1, e.2.1))).contains (p.2.2, p.1) ||
+        edges.all fun e => !(e.1 == p.2.2 && e.2.1 == p.1 && (Std.HashSet.ofList edges).contains (p.2.2, p.2.1, e.2.2))) := by
+    apply List.all_congr rfl; intro ⟨s₁, s₂, dp⟩
+    simp only [Std.HashSet.contains_ofList, hasDataEdge]
+    cases ho : (edges.map fun e => (e.1, e.2.1)).contains (dp, s₁) with
+    | true => simp
+    | false =>
+      simp only [Bool.not_false, Bool.true_or]
+      apply List.all_eq_true.mpr
+      intro ⟨dp', s, v⟩ he
+      by_cases hdp : dp' = dp ∧ s = s₁
+      · obtain ⟨rfl, rfl⟩ := hdp
+        have hm : (dp', s) ∈ edges.map (fun e => (e.1, e.2.1)) := List.mem_map.mpr ⟨(dp', s, v), he, rfl⟩
+        exact absurd (List.contains_iff_mem.mpr hm) (Bool.eq_false_iff.mp ho)
+      · cases h1' : (dp' == dp) <;> cases h2' : (s == s₁) <;> simp_all
+  have h5 : (uppers.all fun u => decide ((qualPoolValues pool edges u.subj u.dp u.range).length ≤ u.bound)) =
+      (uppers.all fun u =>
+        !(Std.HashSet.ofList (edges.map fun e => (e.1, e.2.1))).contains (u.dp, u.subj) ||
+          decide (((pool.filter (Std.HashSet.ofList (edges.map fun e => e.2.2)).contains).filter fun v =>
+            (Std.HashSet.ofList edges).contains (u.dp, u.subj, v) && evalDataRange u.range v).length ≤ u.bound)) := by
+    apply List.all_congr rfl; intro u
+    rw [qualPoolValues_eq_active pool edges u.subj u.dp u.range]
+    simp only [Std.HashSet.contains_ofList]
+    cases ho : (edges.map fun e => (e.1, e.2.1)).contains (u.dp, u.subj) with
+    | true => simp
+    | false =>
+      have hempty : qualPoolValues pool edges u.subj u.dp u.range = [] := by
+        apply List.filter_eq_nil_iff.mpr
+        intro v _ hval
+        have hv : (u.dp, u.subj, v) ∈ edges :=
+          List.contains_iff_mem.mp (Bool.and_eq_true_iff.mp hval).1
+        have hseen : (u.dp, u.subj) ∈ edges.map (fun e => (e.1, e.2.1)) := List.mem_map.mpr ⟨_, hv, rfl⟩
+        exact Bool.eq_false_iff.mp ho (List.contains_iff_mem.mpr hseen)
+      simp [hempty]
+  rw [h1, h2, h3, h4, h5]
 
 def addSubDataStar (subData : List (IRI × IRI)) (dp : IRI) (s : Nat) (v : Value)
     (edges : List DataEdge) : List DataEdge :=
   ((subDataStar subData dp).map (fun dp' => (dp', s, v)) ++ edges).eraseDups
+
+private def addSubDataStarFast (subData : List (IRI × IRI)) (dp : IRI) (s : Nat) (v : Value)
+    (edges : List DataEdge) : List DataEdge :=
+  eraseDupsCSPFast ((subDataStar subData dp).map (fun dp' => (dp', s, v)) ++ edges)
+
+@[csimp] private theorem addSubDataStar_eq_fast :
+    addSubDataStar = addSubDataStarFast := by
+  funext subData dp s v edges
+  exact (eraseDupsCSPFast_eq _).symm
 
 def pickForLower (subData : List (IRI × IRI)) (subj : Nat) (dp : IRI) :
     Nat → List Value → List DataEdge →
@@ -393,6 +538,41 @@ def solveLowers (pool : List Value) (subData : List (IRI × IRI))
       pickForLower subData L.subj L.dp need cands edges
         (solveLowers pool subData disjointData keyDisjoint uppers rest)
 
+private def solveLowersFast (pool : List Value) (subData : List (IRI × IRI))
+    (disjointData : List (IRI × IRI)) (keyDisjoint : List (Nat × Nat × IRI))
+    (uppers : List DataUpper) :
+    List DataLower → List DataEdge → Option (List DataEdge)
+  | [], edges =>
+    if checkDataAdmissible pool subData disjointData keyDisjoint uppers edges then
+      some edges
+    else none
+  | L :: rest, edges =>
+    if !checkDataAdmissible pool subData disjointData keyDisjoint uppers edges then none
+    else
+      let edgeSet := Std.HashSet.ofList edges
+      let activeVals := Std.HashSet.ofList (edges.map fun (_, _, v) => v)
+      let activePool := pool.filter activeVals.contains
+      let haveCnt := (activePool.filter fun v => edgeSet.contains (L.dp, L.subj, v) && evalDataRange L.range v).length
+      let need := L.count - haveCnt
+      let cands := pool.filter fun v => !edgeSet.contains (L.dp, L.subj, v) && evalDataRange L.range v
+      pickForLower subData L.subj L.dp need cands edges
+        (solveLowersFast pool subData disjointData keyDisjoint uppers rest)
+
+@[csimp] private theorem solveLowers_eq_fast :
+    solveLowers = solveLowersFast := by
+  funext pool subData disjointData keyDisjoint uppers lowers
+  induction lowers with
+  | nil => funext edges; rfl
+  | cons L rest ih =>
+    funext edges
+    unfold solveLowers solveLowersFast
+    dsimp only
+    rw [qualPoolValues_eq_active pool edges L.subj L.dp L.range, ih]
+    have hc : (pool.filter fun v => !hasDataEdge edges L.dp L.subj v && evalDataRange L.range v) =
+        (pool.filter fun v => !(Std.HashSet.ofList edges).contains (L.dp, L.subj, v) && evalDataRange L.range v) := by
+      apply List.filter_congr; intro v _; simp [hasDataEdge, Std.HashSet.contains_ofList]
+    rw [hc]
+
 private def literalWitness (csp : DataCSP) : List DataEdge :=
   (csp.lowers.flatMap fun lower =>
     match lower.count, lower.range with
@@ -402,6 +582,21 @@ private def literalWitness (csp : DataCSP) : List DataEdge :=
         (subDataStar csp.subData lower.dp).map fun dp => (dp, lower.subj, value)
       | none => []
     | _, _ => []).eraseDups
+
+private def literalWitnessFast (csp : DataCSP) : List DataEdge :=
+  eraseDupsCSPFast (csp.lowers.flatMap fun lower =>
+    match lower.count, lower.range with
+    | 1, .oneOf [literal] =>
+      match decodeLiteral literal with
+      | some value =>
+        (subDataStar csp.subData lower.dp).map fun dp => (dp, lower.subj, value)
+      | none => []
+    | _, _ => [])
+
+@[csimp] private theorem literalWitness_eq_fast :
+    literalWitness = literalWitnessFast := by
+  funext csp
+  exact (eraseDupsCSPFast_eq _).symm
 
 private def isSingletonRange : DataRange → Bool
   | .oneOf [_] => true
@@ -477,6 +672,41 @@ def solveDataCSP (csp : DataCSP) : Option (List DataEdge) :=
       match solveLowers pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers ordered edges with
       | some sol => some sol
       | none => solveLowers pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers ordered []
+
+private def solveDataCSPFast (csp : DataCSP) : Option (List DataEdge) :=
+  if csp.lowers.isEmpty then some []
+  else
+    let pool := csp.pool
+    let edges := literalWitness csp
+    let edgeSet := Std.HashSet.ofList edges
+    let activeVals := Std.HashSet.ofList (edges.map fun (_, _, v) => v)
+    let activePool := pool.filter activeVals.contains
+    if checkDataAdmissible pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers edges &&
+        csp.lowers.all (fun lower =>
+          decide (lower.count ≤ (activePool.filter fun v =>
+            edgeSet.contains (lower.dp, lower.subj, v) && evalDataRange lower.range v).length)) then
+      some edges
+    else
+      let ordered := orderLowersNarrowFirst csp.lowers
+      match solveLowers pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers ordered edges with
+      | some sol => some sol
+      | none => solveLowers pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers ordered []
+
+@[csimp] private theorem solveDataCSP_eq_fast :
+    solveDataCSP = solveDataCSPFast := by
+  funext csp
+  unfold solveDataCSP solveDataCSPFast
+  dsimp only
+  have hall :
+      (csp.lowers.all fun lower =>
+        decide (lower.count ≤ (qualPoolValues csp.pool (literalWitness csp) lower.subj lower.dp lower.range).length)) =
+      (csp.lowers.all fun lower =>
+        decide (lower.count ≤ ((csp.pool.filter (Std.HashSet.ofList ((literalWitness csp).map fun (_, _, v) => v)).contains).filter
+          fun v => (Std.HashSet.ofList (literalWitness csp)).contains (lower.dp, lower.subj, v) && evalDataRange lower.range v).length)) := by
+    apply List.all_congr rfl
+    intro lower
+    rw [qualPoolValues_eq_active]
+  rw [hall]
 
 /-! ### 4. Soundness of `solveDataCSP` -/
 

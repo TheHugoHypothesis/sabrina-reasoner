@@ -1500,10 +1500,10 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
   -- returning `.sat`, then close `∃r.f` labels along edges; if any were added, keep searching.
   if !sctx.critNomRoot.isEmpty then
     if s.chainDirty then
-      let prevQ := s.qHead
+      let prevQ := s.qProcessed
       let sFlushed := s.propagate c sctx true
       if sFlushed.clashed then return (.clashed, rem)
-      if sFlushed.qHead > prevQ then
+      if sFlushed.qProcessed > prevQ then
         return searchSatAux c sctx cache allowGraft rem sFlushed repairFuel
       s := sFlushed
     let (sC, added) := s.closeExistLabels c sctx
@@ -1605,7 +1605,7 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
   -- Start at `budget / 64` per variant and escalate ×4 per level up to `budget` (`levels + 1`,
   -- 4 levels total: `budget/64`, `budget/16`, `budget/4`, `budget`). Total work across all 4
   -- variants stays well below the old single-variant 3-level schedule (`21 * budget`).
-  let mut bud := max 1000 (budget / 64)
+  let mut bud := max (max 1000 (budget / 64)) (roots.size * 4)
   let levels := levels + 1
   let mut lvl := 0
   let variants : Array (Bool × Bool) := #[(true, false), (true, true), (false, false), (false, true)]

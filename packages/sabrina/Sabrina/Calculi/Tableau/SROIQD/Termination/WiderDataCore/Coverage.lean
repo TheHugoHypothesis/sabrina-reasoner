@@ -564,6 +564,31 @@ private theorem evalWiderPartition_irrational_iff {pos neg : List DataRange} {q 
       · exact hneg ha
       · exact h b ⟨a, ha, hb⟩ hc
 
+private theorem noNumericPosAtom_true_of_nonNum {pos : List DataRange} {v : Value}
+    (hv : ∀ q, v ≠ .number q) (hirr : ∀ q, v ≠ .irrational q)
+    (hpos : ∀ a ∈ pos, evalWiderAtom a v = true) :
+    noNumericPosAtom pos = true := by
+  unfold noNumericPosAtom
+  rw [Bool.not_eq_true', List.any_eq_false]
+  intro a ha
+  have hev := hpos a ha
+  cases a with
+  | datatype t =>
+    cases h : (numericBase t).isSome
+    · simp [h]
+    · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp h
+      have hne : t ≠ literalDatatype := by
+        intro rfl
+        have hf : (numericBase literalDatatype).isSome = false := by decide
+        rw [hf] at h; cases h
+      simp [evalWiderAtom, beq_false_of_ne hne, checkValue_numericBase_false hb hv (hnot := hirr)] at hev
+  | restriction t fs =>
+    cases h : (numericBase t).isSome
+    · simp [h]
+    · obtain ⟨⟨_, _⟩, hb⟩ := Option.isSome_iff_exists.mp h
+      simp [evalWiderAtom, checkValue_numericBase_false hb hv (hnot := hirr)] at hev
+  | _ => simp
+
 theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
     (hadm : base_widerAtomsAdmissible (pos ++ neg) = true)
     (i : Interpretation datatypeMap)
@@ -822,6 +847,8 @@ theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
             have hlen : xs.length = sRats.length := List.length_map Value.number
             omega
     | plainLiteral s lang =>
+      have hnoNum : noNumericPosAtom pos = true :=
+        noNumericPosAtom_true_of_nonNum (fun _ h => by cases h) (fun _ h => by cases h) hposEv
       by_cases hlang : lang = ""
       · subst hlang
         by_cases hsub : (pos ++ neg).any atomUsesStrSubtype = true
@@ -1000,7 +1027,7 @@ theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
             intro v hv
             have hholds := (List.mem_filter.mp (List.mem_eraseDups.mp hv)).2
             refine List.mem_filter.mpr ⟨List.mem_eraseDups.mpr ?_, hholds⟩
-            simp only [base_widerCandidates, List.mem_append]
+            simp only [base_widerCandidates, hnoNum, ↓reduceIte, List.mem_append]
             right
             left; left; left; left; left; left; left; right
             rw [ite_eq_left htier, ite_eq_left hquick]
@@ -1008,7 +1035,7 @@ theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           let count := K + (allOneOfValues neg).length
           have hCandidate (s' : String) (hs' : s' ∈ sampleSubtypeLengths count bounds accept) :
               Value.string s' ∈ base_widerCandidates K pos neg := by
-            simp only [base_widerCandidates, List.mem_append]
+            simp only [base_widerCandidates, hnoNum, ↓reduceIte, List.mem_append]
             right
             left; left; left; left; left; left; left; right
             rw [ite_eq_left htier, ite_eq_right hquick]
@@ -1114,7 +1141,7 @@ theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           exact sampleLenStrings_cover
             Value.string (fun h => (Value.plainLiteral.inj h).1)
             (fun s' hs' => by
-              simp only [base_widerCandidates, List.mem_append]
+              simp only [base_widerCandidates, hnoNum, ↓reduceIte, List.mem_append]
               right
               left; left; left; left; left; left; left; left; right
               exact List.mem_map_of_mem hs')
@@ -1155,7 +1182,7 @@ theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
             simp [String.length] at hl; omega)
           (fun x hx => by
             obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hx
-            simp only [base_widerCandidates, List.mem_append]
+            simp only [base_widerCandidates, hnoNum, ↓reduceIte, List.mem_append]
             right
             left; left; left; left; left; left; right
             rw [List.mem_flatMap]
@@ -1221,7 +1248,9 @@ theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
       exact sampleLenStrings_cover
         Value.anyURI (fun h => Value.anyURI.inj h)
         (fun s' hs' => by
-          simp only [base_widerCandidates, List.mem_append]
+          have hnoNum : noNumericPosAtom pos = true :=
+            noNumericPosAtom_true_of_nonNum (fun _ h => by cases h) (fun _ h => by cases h) hposEv
+          simp only [base_widerCandidates, hnoNum, ↓reduceIte, List.mem_append]
           right
           left; left; left; left; left; right
           exact List.mem_map_of_mem hs')
@@ -1264,7 +1293,9 @@ theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
           have hl := congrArg String.length (Value.xmlLiteral.inj h)
           simp [String.length] at hl; exact hl)
         (fun x hx => by
-          simp only [base_widerCandidates, List.mem_append]
+          have hnoNum : noNumericPosAtom pos = true :=
+            noNumericPosAtom_true_of_nonNum (fun _ h => by cases h) (fun _ h => by cases h) hposEv
+          simp only [base_widerCandidates, hnoNum, ↓reduceIte, List.mem_append]
           right
           left; left; left; left; right; exact hx)
         (fun k _ hnb => by
@@ -1315,7 +1346,9 @@ theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
       exact sampleWordBounds_cover BoundedWords.bytes 0
         Value.hexBinary (fun h => Value.hexBinary.inj h)
         (fun bs' hbs' => by
-          simp only [base_widerCandidates, List.mem_append]
+          have hnoNum : noNumericPosAtom pos = true :=
+            noNumericPosAtom_true_of_nonNum (fun _ h => by cases h) (fun _ h => by cases h) hposEv
+          simp only [base_widerCandidates, hnoNum, ↓reduceIte, List.mem_append]
           right
           left; left; left; right
           exact List.mem_map_of_mem hbs')
@@ -1358,7 +1391,9 @@ theorem base_cover_of_evalWiderPartition {K : Nat} {pos neg : List DataRange}
       exact sampleWordBounds_cover BoundedWords.bytes 0
         Value.base64Binary (fun h => Value.base64Binary.inj h)
         (fun bs' hbs' => by
-          simp only [base_widerCandidates, List.mem_append]
+          have hnoNum : noNumericPosAtom pos = true :=
+            noNumericPosAtom_true_of_nonNum (fun _ h => by cases h) (fun _ h => by cases h) hposEv
+          simp only [base_widerCandidates, hnoNum, ↓reduceIte, List.mem_append]
           right
           left; left; right
           exact List.mem_map_of_mem hbs')

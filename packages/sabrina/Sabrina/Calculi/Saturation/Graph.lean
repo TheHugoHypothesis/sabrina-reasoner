@@ -1078,21 +1078,43 @@ def dataAntecedents (c : CoreTBox p) (_ix : CoreTBox.Index) : Array Nat :=
   let fuel := roots.length + 2 * t.nodes.size + 1
   (collectDataAntecedents t fuel roots {} {}).toArray
 
-/-- Whether lower bound `low` on property `q` implies antecedent `a` (`some true`), cannot be
-    the reason it holds (`some false`), or leaves it undecided (`none`). Only the same range, or
-    `rdfs:Literal`, is implied. A value `{l}` is refuted when the bound's property is unrelated,
-    or when the bound is a single literal `{l'}` denoting a different value: every data edge the
-    bound contributes carries a value of its own range. -/
-def dataImplies (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Option Bool :=
-  let (q, range, count) := low
+/-- Precomputed super-property table for data properties appearing on the LHS of `p.subData`.
+    Any property not present as a key has no declared super-properties other than itself. -/
+def buildDataSupersMap (p : Problem) : Std.HashMap IRI (List IRI) :=
+  p.subData.foldl (fun m ab => if m.contains ab.1 then m else m.insert ab.1 (dataSupers p ab.1)) {}
+
+/-- Key a concept's data property if it is a positive data antecedent handled by `dataImplies`. -/
+def dataAnteProp : Concept → Option IRI
+  | .dataSome dp _ | .dataMin _ dp _ | .dataValue dp _ true => some dp
+  | _ => none
+
+def buildDataAnteByProp (t : Table) (dataAnte : Array Nat) : Std.HashMap IRI (Array Nat) :=
+  dataAnte.foldl (init := {}) fun m k =>
+    match (t.concepts[k]?).bind dataAnteProp with
+    | some dp => m.alter dp fun old => some ((old.getD #[]).push k)
+    | none => m
+
+/-- Core implication test parameterized by precomputed super-properties `supers` of `low.1`. -/
+def dataImpliesWith (supers : List IRI) (low : IRI × DataRange × Nat) (a : Concept) : Option Bool :=
+  let (_, range, count) := low
   match a with
   | .dataSome dp d | .dataMin _ dp d =>
     let need := match a with | .dataMin n _ _ => n | _ => 1
-    if !(dataSupers p q).contains dp then some false
+    if !supers.contains dp then some false
     else if decide (count ≥ need) && (range == d || d == .datatype literalDatatype) then some true
-    else none
+    else match range with
+      | .oneOf [l] =>
+        if d.isSROIQD then
+          match Datatypes.decodeLiteral l with
+          | some v =>
+            if SROIQD.Termination.evalDataRange d v then
+              if decide (count ≥ need) then some true else none
+            else some false
+          | none => none
+        else none
+      | _ => none
   | .dataValue dp l true =>
-    if !(dataSupers p q).contains dp then some false
+    if !supers.contains dp then some false
     else if decide (count ≥ 1) && range == .oneOf [l] then some true
     else match range with
       | .oneOf [l'] =>
@@ -1101,6 +1123,13 @@ def dataImplies (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Op
         | _, _ => none
       | _ => none
   | _ => none
+
+/-- Whether lower bound `low` on property `q` implies antecedent `a` (`some true`), cannot be
+    the reason it holds (`some false`), or leaves it undecided (`none`). Handles equal ranges,
+    `rdfs:Literal`, and decoded singleton literals `{l}` against any SROIQD range `d` (including
+    integer-interval encodings produced by `encodeWiderData`). -/
+def dataImplies (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Option Bool :=
+  dataImpliesWith (dataSupers p low.1) low a
 
 /-- Data antecedents with negative polarity (or zero min) hold at nodes without data, so the
     graph cannot add them; their presence voids completeness. -/
@@ -1208,6 +1237,8 @@ structure SatConfig where
   roleSub : RoleSubTable
   booleanTriggers : Array (Array (Option Nat × Nat))
   dataAnte : Array Nat
+  dataSupersMap : Std.HashMap IRI (List IRI)
+  dataAnteByProp : Std.HashMap IRI (Array Nat)
 
 def SatConfig.build (c : CoreTBox p) (ix : CoreTBox.Index) : SatConfig :=
   let t := c.table
@@ -1228,13 +1259,16 @@ def SatConfig.build (c : CoreTBox p) (ix : CoreTBox.Index) : SatConfig :=
     | _ => acc
   let disjunctions := DisjunctionIndex.build t
   let witnessed := witnessedRestrictions c disjunctions
+  let dataAnte := dataAntecedents c ix
   { initial, forbiddenLoops, disjointLoops, selfLabels
     disjunctions
     witnessed
     witnessedFillers := witnessed.map fun m => !m.isEmpty
     roleSub := RoleSubTable.build ix
     booleanTriggers := booleanAntecedents c
-    dataAnte := dataAntecedents c ix }
+    dataAnte
+    dataSupersMap := buildDataSupersMap p
+    dataAnteByProp := buildDataAnteByProp t dataAnte }
 
 /-- Mutable worklist cursors carried across `satStep` iterations. -/
 structure SatWork where
@@ -1327,17 +1361,19 @@ def satStepTriggers (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
       if let some ov := st.nodeOf[other]? then
         if (st.labels.getD ov {}).contains i && !(st.labels.getD u {}).contains i then
           adds := adds.push u i
-  -- Data antecedents implied by a new data lower bound.
+  -- Data antecedents implied by a new data lower bound (indexed by super-property).
   adds := if cfg.dataAnte.isEmpty then adds else
     match (t.concepts[i]?).bind dataLower with
     | none => adds
     | some low =>
-      cfg.dataAnte.foldl (init := adds) fun acc k =>
-        if !lab.contains k then
-          match t.concepts[k]? with
-          | some con => if dataImplies p low con == some true then acc.push v k else acc
-          | none => acc
-        else acc
+      let supers := cfg.dataSupersMap[low.1]?.getD [low.1]
+      supers.foldl (init := adds) fun acc0 dp =>
+        (cfg.dataAnteByProp[dp]?.getD #[]).foldl (init := acc0) fun acc k =>
+          if !lab.contains k then
+            match t.concepts[k]? with
+            | some con => if dataImpliesWith supers low con == some true then acc.push v k else acc
+            | none => acc
+          else acc
   return { st, adds, forward }
 
 /-- Whether `f` is a positive nominal node `.atom (.nom _ true)` in `t`. -/
@@ -2043,17 +2079,28 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
   -- Data: ranges outside the decided fragment, or antecedents a lower bound leaves open.
   let hasData := t.concepts.any isDataConcept
   let dataAnte := if hasData then dataAntecedents c ix else #[]
+  let dataSupersTbl := if hasData then buildDataSupersMap p else {}
+  let dataAntePropTbl := if hasData then buildDataAnteByProp t dataAnte else {}
   for v in [0:(if hasData then n else 0)] do
     let ds := nodeData t st v
     if ds.isEmpty then continue
     let csp := SROIQD.Termination.mkSubjectsDataCSP p [(0, ds)] []
     if !csp.isSROIQD then acc := acc.mark v 55
     let lab := st.labels.getD v {}
-    for k in dataAnte do
-      if lab.contains k then continue
-      let some con := t.concepts[k]? | continue
-      if ds.any (fun d => (dataLower d).any fun low => (dataImplies p low con).isNone) then
-        acc := acc.mark v 56
+    let mut marked56 := false
+    for d in ds do
+      if marked56 then break
+      let some low := dataLower d | continue
+      let supers := dataSupersTbl[low.1]?.getD [low.1]
+      for dp in supers do
+        if marked56 then break
+        for k in dataAntePropTbl[dp]?.getD #[] do
+          if lab.contains k then continue
+          let some con := t.concepts[k]? | continue
+          if (dataImpliesWith supers low con).isNone then
+            acc := acc.mark v 56
+            marked56 := true
+            break
   let mark := fun (crit : Array Bool) (why rsn : Array Nat) (v k : Nat) =>
     if crit.getD v false then (crit, why, rsn)
     else (crit.set! v true, why.modify (if k ≥ 50 then 5 else k) (· + 1), rsn.set! v k)

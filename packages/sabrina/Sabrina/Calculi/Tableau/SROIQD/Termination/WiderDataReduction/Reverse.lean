@@ -15,7 +15,7 @@ structure ValidEncoding (p : Problem) (enc : WiderEncoding) : Prop where
   hK : enc.K = p.widerWitnessCap
   hlits : enc.lits = p.allDataLiterals
   hatoms : enc.atoms = p.allDataAtoms
-  hlitVals : enc.litVals = (enc.lits.filterMap decodeLiteral).eraseDups
+  hlitVals : enc.litVals = groupLitVals (enc.lits.filterMap decodeLiteral).eraseDups
   htable : (enc.cells, enc.totalSlots) =
     buildCellTable enc.K enc.lits enc.litVals.length (prunedWiderPartitions enc.atoms)
   hdprops : ∀ dp ∈ p.allDataProps, dp ≠ topDataProperty ∧ dp ≠ bottomDataProperty
@@ -35,7 +35,8 @@ theorem buildWiderEncoding_valid {p : Problem} {enc : WiderEncoding}
 
 private theorem validEncoding_litVals_nodup {p : Problem} {enc : WiderEncoding}
     (hv : ValidEncoding p enc) : enc.litVals.Nodup := by
-  rw [hv.hlitVals]; exact nodup_eraseDups_list _
+  rw [hv.hlitVals]
+  exact (groupLitVals_perm _).nodup_iff.mpr (nodup_eraseDups_list _)
 
 theorem validEncoding_atoms_wider {p : Problem} {enc : WiderEncoding}
     (hv : ValidEncoding p enc) : ∀ a ∈ enc.atoms, isWiderExactAtom a = true := by
@@ -62,7 +63,7 @@ theorem validEncoding_dataRange_wider {p : Problem} {enc : WiderEncoding}
 theorem mem_litVals_iff {p : Problem} {enc : WiderEncoding}
     (hv : ValidEncoding p enc) (v : Value) :
     v ∈ enc.litVals ↔ ∃ l ∈ enc.lits, decodeLiteral l = some v := by
-  rw [hv.hlitVals, List.mem_eraseDups, List.mem_filterMap]
+  rw [hv.hlitVals, (groupLitVals_perm _).mem_iff, List.mem_eraseDups, List.mem_filterMap]
 
 theorem decodeLiteral_mem_litVals {p : Problem} {enc : WiderEncoding}
     (hv : ValidEncoding p enc) {l : Literal} (hl : l ∈ enc.lits) :

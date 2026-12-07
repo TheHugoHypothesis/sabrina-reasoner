@@ -944,6 +944,567 @@ def modelWitnessesClassSat (m : SROIQDModel) (a : IRI) : Bool :=
 def modelWitnessesNonSub (m : SROIQDModel) (a b : IRI) : Bool :=
   m.graph.worlds.any fun w => m.graph.atom a w && !m.graph.atom b w
 
+/-! ### 8a. Elimination of Inert Head-Object-Property DL-Safe Rules -/
+
+private def objPropMentions (s : IRI) : ObjectProperty → Bool
+  | .named r | .inverse r => r == s
+
+private def classExprHasObjProp (s : IRI) : ClassExpr → Bool
+  | .named _ | .oneOf _ | .dataSome .. | .dataAll .. | .dataValue ..
+  | .dataMin .. | .dataMax .. | .dataExact .. => false
+  | .complement c => classExprHasObjProp s c
+  | .intersection a b | .union a b => classExprHasObjProp s a || classExprHasObjProp s b
+  | .objectSome r c | .objectAll r c | .objectMin _ r c | .objectMax _ r c | .objectExact _ r c =>
+    objPropMentions s r || classExprHasObjProp s c
+  | .objectValue r _ | .objectSelf r => objPropMentions s r
+
+private def axiomHasObjProp (s : IRI) : Axiom → Bool
+  | .subClassOf a b => classExprHasObjProp s a || classExprHasObjProp s b
+  | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs => cs.any (classExprHasObjProp s)
+  | .subObjectProperty a b | .inverseObjectProperties a b => objPropMentions s a || objPropMentions s b
+  | .subObjectPropertyChain bs sup => bs.any (objPropMentions s) || objPropMentions s sup
+  | .equivalentObjectProperties rs | .disjointObjectProperties rs => rs.any (objPropMentions s)
+  | .objectPropertyDomain r c | .objectPropertyRange r c => objPropMentions s r || classExprHasObjProp s c
+  | .functionalObjectProperty r | .inverseFunctionalObjectProperty r | .reflexiveObjectProperty r
+  | .irreflexiveObjectProperty r | .symmetricObjectProperty r | .asymmetricObjectProperty r
+  | .transitiveObjectProperty r => objPropMentions s r
+  | .dataPropertyDomain _ c | .classAssertion c _ => classExprHasObjProp s c
+  | .hasKey c rs _ => classExprHasObjProp s c || rs.any (objPropMentions s)
+  | .objectAssertion r _ _ | .negativeObjectAssertion r _ _ => objPropMentions s r
+  | .subDataProperty .. | .equivalentDataProperties .. | .disjointDataProperties ..
+  | .dataPropertyRange .. | .functionalDataProperty .. | .datatypeDefinition ..
+  | .sameIndividuals .. | .differentIndividuals .. | .dataAssertion .. | .negativeDataAssertion .. => false
+
+private def atomHasObjProp (s : IRI) : SWRLAtom → Bool
+  | .classAtom c _ => classExprHasObjProp s c
+  | .objectPropertyAtom r _ _ => objPropMentions s r
+  | _ => false
+
+private def ruleHasObjProp (s : IRI) (r : SWRLRule) : Bool :=
+  r.body.any (atomHasObjProp s) || r.head.any (atomHasObjProp s)
+
+private def bodyImpliesClass (o : Ontology) (body : List SWRLAtom) (v : IRI) (c : ClassExpr) : Bool :=
+  body.any fun
+    | .classAtom c' (.var v') => v' == v && c' == c
+    | .objectPropertyAtom p a1 a2 =>
+      (a1 == .var v && o.any (fun | .objectPropertyDomain p' c' => p' == p && c' == c | _ => false)) ||
+      (a2 == .var v && o.any (fun | .objectPropertyRange p' c' => p' == p && c' == c | _ => false))
+    | _ => false
+
+/-- True when a DL-safe rule `body → s(vx, vz)` writes exclusively to a fresh/inert object
+    property `s` that is never read by any rule or negatively constrained in `o` (allowing
+    positive assertions and `ObjectPropertyDomain`/`ObjectPropertyRange` axioms already
+    implied by `body`). Such rules can be eliminated without changing consistency or any
+    class-expression entailment not mentioning `s`. -/
+def isInertHeadObjPropRule (o : Ontology) (rules : List SWRLRule) (r : SWRLRule) : Bool :=
+  match r.head with
+  | [.objectPropertyAtom (.named s) (.var vx) (.var vz)] =>
+    s != topObjectProperty && s != bottomObjectProperty &&
+    !r.body.any (atomHasObjProp s) &&
+    rules.all (fun r' => r' == r || !ruleHasObjProp s r') &&
+    o.all fun ax =>
+      !axiomHasObjProp s ax ||
+      match ax with
+      | .objectPropertyDomain (.named s') d =>
+        s' == s && !classExprHasObjProp s d && bodyImpliesClass o r.body vx d
+      | .objectPropertyRange (.named s') d =>
+        s' == s && !classExprHasObjProp s d && bodyImpliesClass o r.body vz d
+      | .objectAssertion (.named s') _ _ => s' == s
+      | _ => false
+  | _ => false
+
+private def extendObjProp {dm : DatatypeMap} (i : Interpretation dm) (s : IRI)
+    (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
+    (extra : i.Object → i.Object → Prop) : Interpretation dm where
+  Object := i.Object
+  objectNonempty := i.objectNonempty
+  Data := i.Data
+  dataNonempty := i.dataNonempty
+  embedValue := i.embedValue
+  embedValue_injective := i.embedValue_injective
+  classes := i.classes
+  objectProperties := fun p x y => if p = s then i.objectProperties s x y ∨ extra x y else i.objectProperties p x y
+  dataProperties := i.dataProperties
+  individuals := i.individuals
+  datatypes := i.datatypes
+  literalValue := i.literalValue
+  lexicalAgreement := i.lexicalAgreement
+  named := i.named
+  namedIndividual := i.namedIndividual
+  thingExt := i.thingExt
+  nothingExt := i.nothingExt
+  topObjectExt := fun x y => by simp [Ne.symm hsTop, i.topObjectExt]
+  bottomObjectExt := fun x y => by simp [Ne.symm hsBot, i.bottomObjectExt]
+  topDataExt := i.topDataExt
+  bottomDataExt := i.bottomDataExt
+  literalDatatypeExt := i.literalDatatypeExt
+  datatypeAgreement := i.datatypeAgreement
+
+private theorem objectHolds_extendObjProp_of_ne {dm : DatatypeMap} (i : Interpretation dm)
+    {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
+    (extra : i.Object → i.Object → Prop) {r : ObjectProperty}
+    (hr : objPropMentions s r = false) (x y : i.Object) :
+    objectHolds (extendObjProp i s hsTop hsBot extra) r x y ↔ objectHolds i r x y := by
+  cases r with
+  | named p =>
+    have hne : p ≠ s := fun h => by subst h; simp [objPropMentions] at hr
+    simp [objectHolds, extendObjProp, hne]
+  | inverse p =>
+    have hne : p ≠ s := fun h => by subst h; simp [objPropMentions] at hr
+    simp [objectHolds, extendObjProp, hne]
+
+private theorem dataHolds_extendObjProp {dm : DatatypeMap} (i : Interpretation dm)
+    {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
+    (extra : i.Object → i.Object → Prop) (x : i.Data) (dr : DataRange) :
+    dataHolds (extendObjProp i s hsTop hsBot extra) x dr ↔ dataHolds i x dr := by
+  induction dr with
+  | datatype _ | oneOf _ | restriction _ _ => rfl
+  | complement _ ih => exact not_congr ih
+  | intersection _ _ iha ihb => exact and_congr iha ihb
+  | union _ _ iha ihb => exact or_congr iha ihb
+
+private theorem classHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (i : Interpretation dm)
+    {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
+    (extra : i.Object → i.Object → Prop) :
+    ∀ (c : ClassExpr), classExprHasObjProp s c = false → ∀ x,
+      classHolds (extendObjProp i s hsTop hsBot extra) x c ↔ classHolds i x c
+  | .named _, _, _ => Iff.rfl
+  | .oneOf _, _, _ => Iff.rfl
+  | .dataSome r t, _, x => exists_congr fun y => and_congr Iff.rfl (dataHolds_extendObjProp i hsTop hsBot extra y t)
+  | .dataAll r t, _, x => forall_congr' fun y => imp_congr Iff.rfl (dataHolds_extendObjProp i hsTop hsBot extra y t)
+  | .dataValue .., _, _ => Iff.rfl
+  | .dataMin n r t, _, x => by
+    have hp : (fun y => i.dataProperties r x y ∧ dataHolds (extendObjProp i s hsTop hsBot extra) y t) =
+        (fun y => i.dataProperties r x y ∧ dataHolds i y t) := by
+      funext y; exact propext (and_congr Iff.rfl (dataHolds_extendObjProp i hsTop hsBot extra y t))
+    change AtLeast n (fun y => i.dataProperties r x y ∧ dataHolds (extendObjProp i s hsTop hsBot extra) y t) ↔ _
+    rw [hp]; rfl
+  | .dataMax n r t, _, x => by
+    have hp : (fun y => i.dataProperties r x y ∧ dataHolds (extendObjProp i s hsTop hsBot extra) y t) =
+        (fun y => i.dataProperties r x y ∧ dataHolds i y t) := by
+      funext y; exact propext (and_congr Iff.rfl (dataHolds_extendObjProp i hsTop hsBot extra y t))
+    change ¬ AtLeast (n + 1) (fun y => i.dataProperties r x y ∧ dataHolds (extendObjProp i s hsTop hsBot extra) y t) ↔ _
+    rw [hp]; rfl
+  | .dataExact n r t, _, x => by
+    have hp : (fun y => i.dataProperties r x y ∧ dataHolds (extendObjProp i s hsTop hsBot extra) y t) =
+        (fun y => i.dataProperties r x y ∧ dataHolds i y t) := by
+      funext y; exact propext (and_congr Iff.rfl (dataHolds_extendObjProp i hsTop hsBot extra y t))
+    change Exactly n (fun y => i.dataProperties r x y ∧ dataHolds (extendObjProp i s hsTop hsBot extra) y t) ↔ _
+    rw [hp]; rfl
+  | .complement c, h, x =>
+    not_congr (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra c h x)
+  | .intersection a b, h, x => by
+    simp only [classExprHasObjProp, Bool.or_eq_false_iff] at h
+    exact and_congr (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra a h.1 x)
+      (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra b h.2 x)
+  | .union a b, h, x => by
+    simp only [classExprHasObjProp, Bool.or_eq_false_iff] at h
+    exact or_congr (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra a h.1 x)
+      (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra b h.2 x)
+  | .objectSome r c, h, x => by
+    simp only [classExprHasObjProp, Bool.or_eq_false_iff] at h
+    exact exists_congr fun y =>
+      and_congr (objectHolds_extendObjProp_of_ne i hsTop hsBot extra h.1 x y)
+        (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra c h.2 y)
+  | .objectAll r c, h, x => by
+    simp only [classExprHasObjProp, Bool.or_eq_false_iff] at h
+    exact forall_congr' fun y =>
+      imp_congr (objectHolds_extendObjProp_of_ne i hsTop hsBot extra h.1 x y)
+        (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra c h.2 y)
+  | .objectValue r a, h, x =>
+    objectHolds_extendObjProp_of_ne i hsTop hsBot extra h x (i.individuals a)
+  | .objectSelf r, h, x =>
+    objectHolds_extendObjProp_of_ne i hsTop hsBot extra h x x
+  | .objectMin n r c, h, x => by
+    simp only [classExprHasObjProp, Bool.or_eq_false_iff] at h
+    have hpred : (fun y => objectHolds (extendObjProp i s hsTop hsBot extra) r x y ∧
+        classHolds (extendObjProp i s hsTop hsBot extra) y c) =
+        (fun y => objectHolds i r x y ∧ classHolds i y c) := by
+      funext y
+      exact propext (and_congr (objectHolds_extendObjProp_of_ne i hsTop hsBot extra h.1 x y)
+        (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra c h.2 y))
+    change AtLeast n (fun y => objectHolds (extendObjProp i s hsTop hsBot extra) r x y ∧
+        classHolds (extendObjProp i s hsTop hsBot extra) y c) ↔ _
+    rw [hpred]; rfl
+  | .objectMax n r c, h, x => by
+    simp only [classExprHasObjProp, Bool.or_eq_false_iff] at h
+    have hpred : (fun y => objectHolds (extendObjProp i s hsTop hsBot extra) r x y ∧
+        classHolds (extendObjProp i s hsTop hsBot extra) y c) =
+        (fun y => objectHolds i r x y ∧ classHolds i y c) := by
+      funext y
+      exact propext (and_congr (objectHolds_extendObjProp_of_ne i hsTop hsBot extra h.1 x y)
+        (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra c h.2 y))
+    change ¬ AtLeast (n + 1) (fun y => objectHolds (extendObjProp i s hsTop hsBot extra) r x y ∧
+        classHolds (extendObjProp i s hsTop hsBot extra) y c) ↔ _
+    rw [hpred]; rfl
+  | .objectExact n r c, h, x => by
+    simp only [classExprHasObjProp, Bool.or_eq_false_iff] at h
+    have hpred : (fun y => objectHolds (extendObjProp i s hsTop hsBot extra) r x y ∧
+        classHolds (extendObjProp i s hsTop hsBot extra) y c) =
+        (fun y => objectHolds i r x y ∧ classHolds i y c) := by
+      funext y
+      exact propext (and_congr (objectHolds_extendObjProp_of_ne i hsTop hsBot extra h.1 x y)
+        (classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra c h.2 y))
+    change Exactly n (fun y => objectHolds (extendObjProp i s hsTop hsBot extra) r x y ∧
+        classHolds (extendObjProp i s hsTop hsBot extra) y c) ↔ _
+    rw [hpred]; rfl
+
+private theorem pairwise_iff_of_mem {α : Type} {P Q : α → α → Prop} :
+    ∀ {xs : List α}, (∀ a ∈ xs, ∀ b ∈ xs, P a b ↔ Q a b) → (xs.Pairwise P ↔ xs.Pairwise Q)
+  | [], _ => by simp
+  | a :: rest, h => by
+    simp only [List.pairwise_cons]
+    refine and_congr (forall_congr' fun b => ?_)
+      (pairwise_iff_of_mem fun x hx y hy =>
+        h x (List.mem_cons_of_mem _ hx) y (List.mem_cons_of_mem _ hy))
+    by_cases hb : b ∈ rest
+    · exact imp_congr Iff.rfl (h a (List.mem_cons_self ..) b (List.mem_cons_of_mem _ hb))
+    · simp [hb]
+
+private theorem axiomHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (i : Interpretation dm)
+    {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
+    (extra : i.Object → i.Object → Prop) {ax : Axiom}
+    (h : axiomHasObjProp s ax = false) :
+    axiomHolds (extendObjProp i s hsTop hsBot extra) ax ↔ axiomHolds i ax := by
+  have hc := fun {c} (hc' : classExprHasObjProp s c = false) x =>
+    classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra c hc' x
+  have ho := fun {r} (hr' : objPropMentions s r = false) x y =>
+    objectHolds_extendObjProp_of_ne i hsTop hsBot extra hr' x y
+  cases ax with
+  | subClassOf a b =>
+    simp only [axiomHasObjProp, Bool.or_eq_false_iff] at h
+    exact forall_congr' fun x => imp_congr (hc h.1 x) (hc h.2 x)
+  | equivalentClasses cs =>
+    simp only [axiomHasObjProp, List.any_eq_false] at h
+    refine forall_congr' fun a => ?_
+    by_cases ha : a ∈ cs
+    · refine imp_congr Iff.rfl (forall_congr' fun b => ?_)
+      by_cases hb : b ∈ cs
+      · exact imp_congr Iff.rfl (forall_congr' fun x =>
+          iff_congr (hc (Bool.eq_false_iff.mpr (h a ha)) x) (hc (Bool.eq_false_iff.mpr (h b hb)) x))
+      · simp [hb]
+    · simp [ha]
+  | disjointClasses cs =>
+    simp only [axiomHasObjProp, List.any_eq_false] at h
+    exact pairwise_iff_of_mem fun a ha b hb =>
+      forall_congr' fun x => not_congr
+        (and_congr (hc (Bool.eq_false_iff.mpr (h a ha)) x) (hc (Bool.eq_false_iff.mpr (h b hb)) x))
+  | disjointUnion head cs =>
+    simp only [axiomHasObjProp, List.any_eq_false] at h
+    refine and_congr (forall_congr' fun x => iff_congr Iff.rfl (exists_congr fun c => ?_))
+      (pairwise_iff_of_mem fun a ha b hb =>
+        forall_congr' fun x => not_congr
+          (and_congr (hc (Bool.eq_false_iff.mpr (h a ha)) x) (hc (Bool.eq_false_iff.mpr (h b hb)) x)))
+    by_cases hcm : c ∈ cs
+    · exact and_congr Iff.rfl (hc (Bool.eq_false_iff.mpr (h c hcm)) x)
+    · simp [hcm]
+  | subObjectProperty a b =>
+    simp only [axiomHasObjProp, Bool.or_eq_false_iff] at h
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ho h.1 x y) (ho h.2 x y)
+  | subObjectPropertyChain bs sup =>
+    simp only [axiomHasObjProp, Bool.or_eq_false_iff, List.any_eq_false] at h
+    have hchain : ∀ (l : List ObjectProperty) (x y : i.Object), (∀ r ∈ l, objPropMentions s r = false) →
+        (rolePath (extendObjProp i s hsTop hsBot extra) l x y ↔ rolePath i l x y) := by
+      intro l
+      induction l with
+      | nil => intro x y _; rfl
+      | cons r rs ih =>
+        intro x y hl
+        exact exists_congr fun z => and_congr (ho (hl r (List.mem_cons_self ..)) x z)
+          (ih z y fun r' hr' => hl r' (List.mem_cons_of_mem _ hr'))
+    exact forall_congr' fun x => forall_congr' fun y =>
+      imp_congr (hchain bs x y fun r hr => Bool.eq_false_iff.mpr (h.1 r hr)) (ho h.2 x y)
+  | equivalentObjectProperties rs =>
+    simp only [axiomHasObjProp, List.any_eq_false] at h
+    refine forall_congr' fun a => ?_
+    by_cases ha : a ∈ rs
+    · refine imp_congr Iff.rfl (forall_congr' fun b => ?_)
+      by_cases hb : b ∈ rs
+      · exact imp_congr Iff.rfl (forall_congr' fun x => forall_congr' fun y =>
+          iff_congr (ho (Bool.eq_false_iff.mpr (h a ha)) x y) (ho (Bool.eq_false_iff.mpr (h b hb)) x y))
+      · simp [hb]
+    · simp [ha]
+  | disjointObjectProperties rs =>
+    simp only [axiomHasObjProp, List.any_eq_false] at h
+    exact pairwise_iff_of_mem fun a ha b hb =>
+      forall_congr' fun x => forall_congr' fun y => not_congr
+        (and_congr (ho (Bool.eq_false_iff.mpr (h a ha)) x y) (ho (Bool.eq_false_iff.mpr (h b hb)) x y))
+  | inverseObjectProperties a b =>
+    simp only [axiomHasObjProp, Bool.or_eq_false_iff] at h
+    exact forall_congr' fun x => forall_congr' fun y => iff_congr (ho h.1 x y) (ho h.2 y x)
+  | objectPropertyDomain r c =>
+    simp only [axiomHasObjProp, Bool.or_eq_false_iff] at h
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ho h.1 x y) (hc h.2 x)
+  | objectPropertyRange r c =>
+    simp only [axiomHasObjProp, Bool.or_eq_false_iff] at h
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ho h.1 x y) (hc h.2 y)
+  | functionalObjectProperty r =>
+    exact forall_congr' fun x => forall_congr' fun y => forall_congr' fun z =>
+      imp_congr (ho h x y) (imp_congr (ho h x z) Iff.rfl)
+  | inverseFunctionalObjectProperty r =>
+    exact forall_congr' fun x => forall_congr' fun y => forall_congr' fun z =>
+      imp_congr (ho h y x) (imp_congr (ho h z x) Iff.rfl)
+  | reflexiveObjectProperty r =>
+    exact forall_congr' fun x => ho h x x
+  | irreflexiveObjectProperty r =>
+    exact forall_congr' fun x => not_congr (ho h x x)
+  | symmetricObjectProperty r =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ho h x y) (ho h y x)
+  | asymmetricObjectProperty r =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ho h x y) (not_congr (ho h y x))
+  | transitiveObjectProperty r =>
+    exact forall_congr' fun x => forall_congr' fun y => forall_congr' fun z =>
+      imp_congr (ho h x y) (imp_congr (ho h y z) (ho h x z))
+  | dataPropertyDomain _ c =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr Iff.rfl (hc h x)
+  | classAssertion c a => exact hc h (i.individuals a)
+  | objectAssertion r a b => exact ho h (i.individuals a) (i.individuals b)
+  | negativeObjectAssertion r a b => exact not_congr (ho h (i.individuals a) (i.individuals b))
+  | hasKey c rs _ =>
+    simp only [axiomHasObjProp, Bool.or_eq_false_iff, List.any_eq_false] at h
+    simp only [axiomHolds]
+    refine forall_congr' fun x => forall_congr' fun y => imp_congr (hc h.1 x) (imp_congr (hc h.1 y)
+      (imp_congr Iff.rfl (imp_congr Iff.rfl (imp_congr (forall_congr' fun r => ?_) Iff.rfl))))
+    by_cases hrm : r ∈ rs
+    · exact imp_congr Iff.rfl (exists_congr fun z => and_congr Iff.rfl
+        (and_congr (ho (Bool.eq_false_iff.mpr (h.2 r hrm)) x z) (ho (Bool.eq_false_iff.mpr (h.2 r hrm)) y z)))
+    · simp [hrm]
+  | dataPropertyRange _ t =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr Iff.rfl (dataHolds_extendObjProp i hsTop hsBot extra y t)
+  | datatypeDefinition _ t =>
+    exact forall_congr' fun y => iff_congr Iff.rfl (dataHolds_extendObjProp i hsTop hsBot extra y t)
+  | subDataProperty _ _ | equivalentDataProperties _ | disjointDataProperties _
+  | functionalDataProperty _
+  | sameIndividuals _ | differentIndividuals _ | dataAssertion _ _ _ | negativeDataAssertion _ _ _ =>
+    exact Iff.rfl
+
+private theorem atomHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
+      bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)
+    (i : Interpretation dm) {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
+    (extra : i.Object → i.Object → Prop) (σI : IRI → i.Object) (σD : IRI → i.Data)
+    {a : SWRLAtom} (h : atomHasObjProp s a = false) :
+    atomHolds bSem (extendObjProp i s hsTop hsBot extra) σI σD a ↔ atomHolds bSem i σI σD a := by
+  cases a with
+  | classAtom c arg =>
+    exact classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra c h (evalIArg i σI arg)
+  | objectPropertyAtom r a1 a2 =>
+    exact objectHolds_extendObjProp_of_ne i hsTop hsBot extra h (evalIArg i σI a1) (evalIArg i σI a2)
+  | dataRangeAtom dr arg =>
+    exact dataHolds_extendObjProp i hsTop hsBot extra (evalDArg i σD arg) dr
+  | builtinAtom b args =>
+    have hmap : args.map (evalDArg (extendObjProp i s hsTop hsBot extra) σD) = args.map (evalDArg i σD) := by
+      apply List.map_congr_left; intro x _; cases x <;> rfl
+    simp only [atomHolds, hmap]
+    exact hbSem i s hsTop hsBot extra b _
+  | dataPropertyAtom _ _ _ | sameIndividualAtom _ _ | differentIndividualsAtom _ _ =>
+    exact Iff.rfl
+
+private theorem bodyImpliesClass_sound {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    {i : Interpretation dm} {o : Ontology} {body : List SWRLAtom} {v : IRI} {c : ClassExpr}
+    (hsat : satisfies i o) (σI : IRI → i.Object) (σD : IRI → i.Data)
+    (hbody : ∀ ba ∈ body, atomHolds bSem i σI σD ba)
+    (himp : bodyImpliesClass o body v c = true) :
+    classHolds i (σI v) c := by
+  obtain ⟨ba, hbaMem, hbaOk⟩ := List.any_eq_true.mp himp
+  have hba := hbody ba hbaMem
+  cases ba with
+  | classAtom c' arg =>
+    cases arg with
+    | ind _ => simp at hbaOk
+    | var v' =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hbaOk
+      obtain ⟨rfl, rfl⟩ := hbaOk
+      exact hba
+  | objectPropertyAtom p a1 a2 =>
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, List.any_eq_true] at hbaOk
+    rcases hbaOk with ⟨rfl, ax, haxMem, haxOk⟩ | ⟨rfl, ax, haxMem, haxOk⟩
+    · cases ax with
+      | objectPropertyDomain p' c' =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at haxOk
+        obtain ⟨rfl, rfl⟩ := haxOk
+        exact hsat _ haxMem (σI v) (evalIArg i σI a2) hba
+      | _ => simp at haxOk
+    · cases ax with
+      | objectPropertyRange p' c' =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at haxOk
+        obtain ⟨rfl, rfl⟩ := haxOk
+        exact hsat _ haxMem (evalIArg i σI a1) (σI v) hba
+      | _ => simp at haxOk
+  | _ => simp at hbaOk
+
+/-- Eliminate all head-property-inert DL-safe rules from `rules`. -/
+def dropInertHeadObjPropRules (o : Ontology) (rules : List SWRLRule) : List SWRLRule :=
+  rules.filter fun r => !isInertHeadObjPropRule o rules r
+
+theorem isInertHeadObjPropRule_extend {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
+      bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)
+    {namedInds : List IRI} {o : Ontology} {rules : List SWRLRule} {r : SWRLRule}
+    {P : SWRLRule → Prop}
+    (hinert : isInertHeadObjPropRule o rules r = true)
+    (i : Interpretation dm) (hsatO : satisfies i o)
+    (hsatOther : ∀ r' ∈ rules, P r' → r' ≠ r → satisfiesDLSafeRule bSem namedInds i r') :
+    ∃ i' : Interpretation dm,
+      (∀ a b, (∀ x, i'.classes a x → i'.classes b x) ↔ (∀ x, i.classes a x → i.classes b x)) ∧
+      satisfies i' o ∧
+      satisfiesDLSafeRule bSem namedInds i' r ∧
+      ∀ r' ∈ rules, P r' → r' ≠ r → satisfiesDLSafeRule bSem namedInds i' r' := by
+  unfold isInertHeadObjPropRule at hinert
+  cases hhead : r.head with
+  | nil => rw [hhead] at hinert; simp at hinert
+  | cons h0 htl =>
+    cases htl with
+    | cons _ _ => rw [hhead] at hinert; simp at hinert
+    | nil =>
+      cases h0 with
+      | objectPropertyAtom rp a1 a2 =>
+        cases rp with
+        | inverse _ => rw [hhead] at hinert; simp at hinert
+        | named s =>
+          cases a1 with
+          | ind _ => rw [hhead] at hinert; simp at hinert
+          | var vx =>
+            cases a2 with
+            | ind _ => rw [hhead] at hinert; simp at hinert
+            | var vz =>
+              rw [hhead] at hinert
+              simp only [Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true', List.any_eq_false,
+                List.all_eq_true, Bool.or_eq_true, beq_iff_eq] at hinert
+              obtain ⟨⟨⟨⟨hsTop, hsBot⟩, hbodyNoS⟩, hotherNoS⟩, hontOk⟩ := hinert
+              let extra : i.Object → i.Object → Prop := fun x z =>
+                ∃ σI σD, (∀ v ∈ r.iVars, ∃ a ∈ namedInds, σI v = i.individuals (.named a)) ∧
+                  (∀ ba ∈ r.body, atomHolds bSem i σI σD ba) ∧
+                  σI vx = x ∧ σI vz = z
+              let i' := extendObjProp i s hsTop hsBot extra
+              refine ⟨i', fun _ _ => Iff.rfl, ?_, ?_, ?_⟩
+              · intro ax hax
+                rcases hontOk ax hax with hnoS | hspecial
+                · exact (axiomHolds_extendObjProp_of_not_mentions i hsTop hsBot extra hnoS).mpr (hsatO ax hax)
+                · cases ax with
+                  | objectPropertyDomain rp' d =>
+                    cases rp' with
+                    | inverse _ => simp at hspecial
+                    | named s' =>
+                      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hspecial
+                      obtain ⟨⟨rfl, hdNoS⟩, hdomImp⟩ := hspecial
+                      intro x y hxy
+                      rw [classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra d hdNoS]
+                      simp only [objectHolds, i', extendObjProp, ↓reduceIte] at hxy
+                      rcases hxy with hOld | ⟨σI, σD, _, hbody, rfl, _⟩
+                      · exact hsatO _ hax x y hOld
+                      · exact bodyImpliesClass_sound bSem hsatO σI σD hbody hdomImp
+                  | objectPropertyRange rp' d =>
+                    cases rp' with
+                    | inverse _ => simp at hspecial
+                    | named s' =>
+                      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hspecial
+                      obtain ⟨⟨rfl, hdNoS⟩, hrngImp⟩ := hspecial
+                      intro x y hxy
+                      rw [classHolds_extendObjProp_of_not_mentions i hsTop hsBot extra d hdNoS]
+                      simp only [objectHolds, i', extendObjProp, ↓reduceIte] at hxy
+                      rcases hxy with hOld | ⟨σI, σD, _, hbody, _, rfl⟩
+                      · exact hsatO _ hax x y hOld
+                      · exact bodyImpliesClass_sound bSem hsatO σI σD hbody hrngImp
+                  | objectAssertion rp' a b =>
+                    cases rp' with
+                    | inverse _ => simp at hspecial
+                    | named s' =>
+                      simp only [beq_iff_eq] at hspecial; subst hspecial
+                      simp only [axiomHolds, objectHolds, i', extendObjProp, ↓reduceIte]
+                      exact Or.inl (hsatO _ hax)
+                  | _ => simp at hspecial
+              · intro σI σD hsafe hbody ha haMem
+                rw [hhead] at haMem
+                have hha := List.mem_singleton.mp haMem; subst hha
+                simp only [atomHolds, evalIArg, objectHolds, i', extendObjProp, ↓reduceIte]
+                refine Or.inr ⟨σI, σD, hsafe, fun ba hba => ?_, rfl, rfl⟩
+                have hno : atomHasObjProp s ba = false := Bool.eq_false_iff.mpr (hbodyNoS ba hba)
+                exact (atomHolds_extendObjProp_of_not_mentions bSem hbSem i hsTop hsBot extra σI σD hno).mp (hbody ba hba)
+              · intro r' hr' hP hrr
+                have hnoR : ruleHasObjProp s r' = false := by
+                  rcases hotherNoS r' hr' with hEq | hno
+                  · exact absurd hEq hrr
+                  · exact hno
+                simp only [ruleHasObjProp, Bool.or_eq_false_iff, List.any_eq_false] at hnoR
+                intro σI σD hsafe hbody ha haMem
+                have haNo : atomHasObjProp s ha = false := Bool.eq_false_iff.mpr (hnoR.2 ha haMem)
+                rw [atomHolds_extendObjProp_of_not_mentions bSem hbSem i hsTop hsBot extra σI σD haNo]
+                refine hsatOther r' hr' hP hrr σI σD hsafe (fun ba hba => ?_) ha haMem
+                have hbNo : atomHasObjProp s ba = false := Bool.eq_false_iff.mpr (hnoR.1 ba hba)
+                exact (atomHolds_extendObjProp_of_not_mentions bSem hbSem i hsTop hsBot extra σI σD hbNo).mp (hbody ba hba)
+      | _ => rw [hhead] at hinert; simp at hinert
+
+theorem dropInertHeadObjPropRules_models_extend {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
+      bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)
+    {namedInds : List IRI} {o : Ontology} {rules : List SWRLRule}
+    (i : Interpretation dm) (hsatO : satisfies i o)
+    (hsatKeep : ∀ r ∈ dropInertHeadObjPropRules o rules, satisfiesDLSafeRule bSem namedInds i r) :
+    ∃ i' : Interpretation dm,
+      (∀ a b, (∀ x, i'.classes a x → i'.classes b x) ↔ (∀ x, i.classes a x → i.classes b x)) ∧
+      satisfies i' o ∧
+      ∀ r ∈ rules, satisfiesDLSafeRule bSem namedInds i' r := by
+  have hstep : ∀ (todo : List SWRLRule),
+      (∀ r ∈ todo, r ∈ rules ∧ isInertHeadObjPropRule o rules r = true) →
+      ∀ (j : Interpretation dm), satisfies j o →
+        (∀ r ∈ rules, r ∉ todo → satisfiesDLSafeRule bSem namedInds j r) →
+        ∃ j' : Interpretation dm,
+          (∀ a b, (∀ x, j'.classes a x → j'.classes b x) ↔ (∀ x, j.classes a x → j.classes b x)) ∧
+          satisfies j' o ∧ ∀ r ∈ rules, satisfiesDLSafeRule bSem namedInds j' r := by
+    intro todo
+    induction todo with
+    | nil => intro _ j hjO hjR; exact ⟨j, fun _ _ => Iff.rfl, hjO, fun r hr => hjR r hr List.not_mem_nil⟩
+    | cons r0 rest ih =>
+      intro htodo j hjO hjR
+      obtain ⟨_, hr0Inert⟩ := htodo r0 (List.mem_cons_self ..)
+      have hrest : ∀ r ∈ rest, r ∈ rules ∧ isInertHeadObjPropRule o rules r = true :=
+        fun r hr => htodo r (List.mem_cons_of_mem _ hr)
+      obtain ⟨j1, hj1Cls, hj1O, hj1r0, hj1Other⟩ :=
+        isInertHeadObjPropRule_extend bSem hbSem (P := fun r => r ∉ rest) hr0Inert j hjO
+          (fun r' hr' hnotRest hne => hjR r' hr' (fun hm =>
+            (List.mem_cons.mp hm).elim hne hnotRest))
+      obtain ⟨j2, hj2Cls, hj2O, hj2All⟩ := ih hrest j1 hj1O (fun r' hr' hnotRest =>
+        if hEq : r' = r0 then hEq ▸ hj1r0 else hj1Other r' hr' hnotRest hEq)
+      exact ⟨j2, fun a b => (hj2Cls a b).trans (hj1Cls a b), hj2O, hj2All⟩
+  let dropped := rules.filter (isInertHeadObjPropRule o rules)
+  refine hstep dropped (fun r hr => ?_) i hsatO (fun r hr hnot => ?_)
+  · exact List.mem_filter.mp hr
+  · apply hsatKeep r
+    refine List.mem_filter.mpr ⟨hr, ?_⟩
+    cases hi : isInertHeadObjPropRule o rules r with
+    | false => rfl
+    | true => exact absurd (List.mem_filter.mpr ⟨hr, hi⟩) hnot
+
+private theorem withAnonymous_self {dm : DatatypeMap} (i : Interpretation dm) :
+    i.withAnonymous (fun d l => i.individuals (.anonymous d l)) = i := by
+  cases i
+  simp only [Interpretation.withAnonymous]
+  congr 1
+  funext ind
+  cases ind <;> rfl
+
+theorem dropInertHeadObjPropRules_entails_subClass_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
+      bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)
+    {namedInds : List IRI} {o : Ontology} {rules : List SWRLRule} {a b : IRI} :
+    EntailsWithRules dm bSem namedInds o rules [.subClassOf (.named a) (.named b)] ↔
+    EntailsWithRules dm bSem namedInds o (dropInertHeadObjPropRules o rules) [.subClassOf (.named a) (.named b)] := by
+  constructor
+  · intro h i ⟨assign, hsatO, hsatKeep⟩
+    obtain ⟨i', hCls, hsatO', hsatAll'⟩ :=
+      dropInertHeadObjPropRules_models_extend bSem hbSem (i.withAnonymous assign) hsatO hsatKeep
+    have hax := h i' ⟨fun d l => i'.individuals (.anonymous d l),
+      by rw [withAnonymous_self]; exact hsatO',
+      by rw [withAnonymous_self]; exact hsatAll'⟩
+    obtain ⟨assign', hax'⟩ := hax
+    have hsub := hax' (.subClassOf (.named a) (.named b)) (List.mem_singleton_self _)
+    refine ⟨assign, fun ax hmem => ?_⟩
+    have hEq := List.mem_singleton.mp hmem; subst hEq
+    exact (hCls a b).mp hsub
+  · intro h i ⟨assign, hsatO, hsatAll⟩
+    exact h i ⟨assign, hsatO, fun r hr => hsatAll r (List.mem_filter.mp hr).1⟩
+
 /-- Partition DL-safe SWRL rules into eagerly lowered axioms (rules that encode compactly
     within `eagerBudget`) and remaining `lazyRules` to be instantiated on demand via CEGAR. -/
 def partitionSWRLRulesForCEGAR (o : Ontology) (namedInds : List IRI)
@@ -951,11 +1512,12 @@ def partitionSWRLRulesForCEGAR (o : Ontology) (namedInds : List IRI)
     (eagerBudget : Nat := 512) :
     Except String (Option IRI × List Axiom × List Axiom × List SWRLRule) := do
   if let some err := diagnoseDLSafeRules rules then throw err
-  let rolled := rules.map fun r => (r, rollupLocalDataVars r)
+  let activeRules := dropInertHeadObjPropRules o rules
+  let rolled := activeRules.map fun r => (r, rollupLocalDataVars r)
   let (concrete, static) := rolled.partition (fun (_, r) => needsConcreteGrounding r)
   let useAuxGuard := namedInds.length > 8 && static.any (fun (_, r) => !r.iVars.isEmpty)
   let guardCls? : Option IRI :=
-    if useAuxGuard then some (freshGuardClass o rules extraForbidden) else none
+    if useAuxGuard then some (freshGuardClass o activeRules extraForbidden) else none
   let guardExpr : ClassExpr :=
     match guardCls? with
     | some g => .named g
@@ -1031,6 +1593,8 @@ def proposeAndVerifyModelForCEGAR (ont : Ontology) (namedInds : List IRI)
 #print axioms rollupOneDataVar_holds_iff
 #print axioms rollupLocalDataVars_real_holds_iff
 #print axioms decideRealWithSWRL_iff
+#print axioms dropInertHeadObjPropRules_models_extend
+#print axioms dropInertHeadObjPropRules_entails_subClass_iff
 
 
 end Sabrina.OWL2.SWRL

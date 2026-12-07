@@ -4,6 +4,7 @@ import Sabrina.Engines.Coupled.Search
 import Sabrina.Engines.Coupled.Params
 import Sabrina.Observability.Trace
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
+import Sabrina.Procedures.Classification.CustomDatatypeSandwich
 
 /-! # Certified classifier coupling global saturation with tableau search
 
@@ -617,11 +618,13 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
     (sig : Std.HashSet IRI) : Option ClassHierarchy :=
   match coupledCritABoxBase core ix res numWorkers params with
   | some (st1, crit1, ctx1) =>
+    let params1 := if namedClasses.length ≤ 256 && st1.rep.size > 1000 then
+      { params with sharedSeeds := [] } else params
     let shared := Observability.timed "coupled.crit_abox.shared"
-      (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params)
+      (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params1)
       (fun rs => [("built", .nat (rs.filterMap id).length)])
     Observability.timed "coupled.crit_abox.per_class"
-      (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params namedClasses sig shared)
+      (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params1 namedClasses sig shared)
       (fun r => [("answered", .bool r.isSome)])
   | none =>
     match coupledTryABoxRefute core ix res abox params with
@@ -648,11 +651,138 @@ def coupledNormalizeData (p : Problem) : Problem :=
     | some q => q
     | none => p
 
+/-- Run the coupled classifier on a normalized `SROIQD.Problem`. -/
+private def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
+    (params : CoupledParams) : Option ClassHierarchy :=
+  let p := coupledNormalizeData p0
+  let abox := aboxSeeds p
+  let core := CoreTBox.build p (coupledCoreSeeds p namedClasses abox)
+  let (_, res, aboxStatus) := runWithABox core namedClasses abox
+  if aboxStatus.inconsistent then
+    some {
+      consistent := false
+      classes := namedClasses
+      unsatisfiable := namedClasses
+      subsumptions := []
+      equivalences := []
+      directParents := []
+    }
+  else if !certifyCoreProblem core then
+    none
+  else
+    let sig := coupledBuildSigSet namedClasses
+    let ix := core.index
+    -- Fast path: if all classes are already clashed or non-critical in saturation,
+    -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
+    let allSatDecided := namedClasses.all fun a =>
+      match coupledClassStatusAt core res a with
+      | some (_, _, clashed, crit) => clashed || !crit
+      | none => false
+    if allSatDecided then
+      if certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res then
+        let isUnsat := fun a =>
+          match coupledClassStatusAt core res a with
+          | some (_, _, clashed, _) => clashed
+          | none => false
+        let subsOf := fun a =>
+          match coupledClassStatusAt core res a with
+          | some (idx, _, _, _) => subsumers core res sig idx
+          | none => #[]
+        some (buildHierarchy namedClasses isUnsat subsOf numWorkers)
+      else
+        coupledResolveCritABox core ix res abox numWorkers params namedClasses sig
+    else
+      let ctx := buildLocalCertCtx core ix res.state res.critical
+      -- Certify the base context on its own task while the shared models are built.
+      let (ctxOk, sharedRaw) := par2 (fun _ => certLocalCertCtx core ix res.state res.critical ctx)
+        (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
+      if ctxOk then
+        coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses sig sharedRaw (some ctx)
+      else
+        coupledResolveCritABox core ix res abox numWorkers params namedClasses sig
+
+private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
+    (params : CoupledParams) : Option ClassHierarchy :=
+  let p := coupledNormalizeData p0
+  let abox := aboxSeeds p
+  let core := Observability.timed "coupled.core_build"
+    (fun _ => CoreTBox.build p (coupledCoreSeeds p namedClasses abox))
+    (fun c => [("concepts", .nat c.table.nodes.size)])
+  let (_, res, aboxStatus) := Observability.timed "coupled.saturate"
+    (fun _ => runWithABox core namedClasses abox)
+    (fun r => [("nodes", .nat r.2.1.state.rep.size),
+               ("critical", .nat (r.2.1.critical.foldl (fun n b => if b then n + 1 else n) 0)),
+               ("inconsistent", .bool r.2.2.inconsistent)])
+  if aboxStatus.inconsistent then
+    some {
+      consistent := false
+      classes := namedClasses
+      unsatisfiable := namedClasses
+      subsumptions := []
+      equivalences := []
+      directParents := []
+    }
+  else if !(Observability.timed "coupled.certify_core" fun _ => certifyCoreProblem core) then
+    none
+  else
+    let sig := coupledBuildSigSet namedClasses
+    let ix := core.index
+    -- Fast path: if all classes are already clashed or non-critical in saturation,
+    -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
+    let allSatDecided := namedClasses.all fun a =>
+      match coupledClassStatusAt core res a with
+      | some (_, _, clashed, crit) => clashed || !crit
+      | none => false
+    if Observability.emit "coupled.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
+        fun _ => allSatDecided then
+      if (Observability.timed "coupled.certify_closed" fun _ => certifySatClosedStrict core res.state res.critical) &&
+          coupledHasActiveNode res then
+        let isUnsat := fun a =>
+          match coupledClassStatusAt core res a with
+          | some (_, _, clashed, _) => clashed
+          | none => false
+        let subsOf := fun a =>
+          match coupledClassStatusAt core res a with
+          | some (idx, _, _, _) => subsumers core res sig idx
+          | none => #[]
+        some (buildHierarchy namedClasses isUnsat subsOf numWorkers)
+      else
+        Observability.timed "coupled.crit_abox"
+          (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
+          (fun r => [("answered", .bool r.isSome)])
+    else
+      let ctx := Observability.timed "coupled.build_ctx" fun _ => buildLocalCertCtx core ix res.state res.critical
+      -- Certify the base context on its own task while the shared models are built.
+      let (ctxOk, sharedRaw) := par2
+        (fun _ => Observability.timed "coupled.certify_ctx"
+          (fun _ => certLocalCertCtx core ix res.state res.critical ctx) (fun b => [("ok", .bool b)]))
+        (fun _ => Observability.timed "coupled.shared_models"
+          (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
+          (fun r => [("built", .nat (r.filterMap id).length)]))
+      if ctxOk then
+        Observability.timed "coupled.per_class"
+          (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
+            sig sharedRaw (some ctx))
+          (fun r => [("answered", .bool r.isSome), ("classes", .nat namedClasses.length)])
+      else
+        Observability.timed "coupled.crit_abox"
+          (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
+          (fun r => [("answered", .bool r.isSome)])
+
+private theorem classifyCoupledProblemTraced_eq (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
+    (params : CoupledParams) :
+    classifyCoupledProblemTraced p0 namedClasses numWorkers params =
+      classifyCoupledProblem p0 namedClasses numWorkers params := by
+  unfold classifyCoupledProblemTraced classifyCoupledProblem
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq]
+  rfl
+
 /-- Certified parallel saturation-coupled classifier (`classifyCoupled`):
     - Returns `some h` with kernel-checked soundness & completeness (`classifyCoupled_sound_complete`)
       when every class in `namedClasses` is settled via saturation, certified local models or refutation trees.
     - Handles critical ABox individuals by stacking a certified ABox local model (or certifying
       ABox inconsistency via `checkIntRefuteRoot`).
+    - Handles non-builtin custom datatypes/literals via the soundness-preserving weak/strong sandwich.
     - Returns `none` cleanly if any class or consistency check cannot be certified (caller falls back). -/
 def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
     (params : CoupledParams := {}) : Option ClassHierarchy :=
@@ -663,53 +793,24 @@ def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat :
     | none => none
     | some (_, p0) =>
       if problemUsesOwlReal p0 then none
+      else if problemHasCustomData p0 then
+        let (hWeak?, hStrong?) := par2
+          (fun _ => classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params)
+          (fun _ => classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params)
+        match hWeak? with
+        | none => none
+        | some hWeak =>
+          if !hWeak.consistent then some hWeak
+          else match hStrong? with
+            | some hStrong =>
+              if hStrong.consistent &&
+                 hWeak.unsatisfiable == hStrong.unsatisfiable &&
+                 hWeak.subsumptions == hStrong.subsumptions then
+                some hWeak
+              else none
+            | none => none
       else
-        let p := coupledNormalizeData p0
-        let abox := aboxSeeds p
-        let core := CoreTBox.build p (coupledCoreSeeds p namedClasses abox)
-        let (_, res, aboxStatus) := runWithABox core namedClasses abox
-        if aboxStatus.inconsistent then
-          some {
-            consistent := false
-            classes := namedClasses
-            unsatisfiable := namedClasses
-            subsumptions := []
-            equivalences := []
-            directParents := []
-          }
-        else if !certifyCoreProblem core then
-          none
-        else
-          let sig := coupledBuildSigSet namedClasses
-          let ix := core.index
-          -- Fast path: if all classes are already clashed or non-critical in saturation,
-          -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
-          let allSatDecided := namedClasses.all fun a =>
-            match coupledClassStatusAt core res a with
-            | some (_, _, clashed, crit) => clashed || !crit
-            | none => false
-          if allSatDecided then
-            if certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res then
-              let isUnsat := fun a =>
-                match coupledClassStatusAt core res a with
-                | some (_, _, clashed, _) => clashed
-                | none => false
-              let subsOf := fun a =>
-                match coupledClassStatusAt core res a with
-                | some (idx, _, _, _) => subsumers core res sig idx
-                | none => #[]
-              some (buildHierarchy namedClasses isUnsat subsOf numWorkers)
-            else
-              coupledResolveCritABox core ix res abox numWorkers params namedClasses sig
-          else
-            let ctx := buildLocalCertCtx core ix res.state res.critical
-            -- Certify the base context on its own task while the shared models are built.
-            let (ctxOk, sharedRaw) := par2 (fun _ => certLocalCertCtx core ix res.state res.critical ctx)
-              (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
-            if ctxOk then
-              coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses sig sharedRaw (some ctx)
-            else
-              coupledResolveCritABox core ix res abox numWorkers params namedClasses sig
+        classifyCoupledProblem p0 namedClasses numWorkers params
 
 /-- `classifyCoupled` with structured trace events (`Observability`) at every stage: absorb, normalize,
     core build, saturation, core and closure certification, critical-ABox resolution, context
@@ -724,79 +825,34 @@ def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers :
     | none => none
     | some (_, p0) =>
       if problemUsesOwlReal p0 then none
+      else if problemHasCustomData p0 then
+        let (hWeak?, hStrong?) := par2
+          (fun _ => Observability.timed "coupled.custom_weak"
+            (fun _ => classifyCoupledProblemTraced (weakenCustomData p0) namedClasses numWorkers params)
+            (fun r => [("answered", .bool r.isSome)]))
+          (fun _ => Observability.timed "coupled.custom_strong"
+            (fun _ => classifyCoupledProblemTraced (strengthenCustomData p0) namedClasses numWorkers params)
+            (fun r => [("answered", .bool r.isSome)]))
+        match hWeak? with
+        | none => none
+        | some hWeak =>
+          if !hWeak.consistent then some hWeak
+          else match hStrong? with
+            | some hStrong =>
+              if hStrong.consistent &&
+                 hWeak.unsatisfiable == hStrong.unsatisfiable &&
+                 hWeak.subsumptions == hStrong.subsumptions then
+                some hWeak
+              else none
+            | none => none
       else
-        let p := coupledNormalizeData p0
-        let abox := aboxSeeds p
-        let core := Observability.timed "coupled.core_build"
-          (fun _ => CoreTBox.build p (coupledCoreSeeds p namedClasses abox))
-          (fun c => [("concepts", .nat c.table.nodes.size)])
-        let (_, res, aboxStatus) := Observability.timed "coupled.saturate"
-          (fun _ => runWithABox core namedClasses abox)
-          (fun r => [("nodes", .nat r.2.1.state.rep.size),
-                     ("critical", .nat (r.2.1.critical.foldl (fun n b => if b then n + 1 else n) 0)),
-                     ("inconsistent", .bool r.2.2.inconsistent)])
-        if aboxStatus.inconsistent then
-          some {
-            consistent := false
-            classes := namedClasses
-            unsatisfiable := namedClasses
-            subsumptions := []
-            equivalences := []
-            directParents := []
-          }
-        else if !(Observability.timed "coupled.certify_core" fun _ => certifyCoreProblem core) then
-          none
-        else
-          let sig := coupledBuildSigSet namedClasses
-          let ix := core.index
-          -- Fast path: if all classes are already clashed or non-critical in saturation,
-          -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
-          let allSatDecided := namedClasses.all fun a =>
-            match coupledClassStatusAt core res a with
-            | some (_, _, clashed, crit) => clashed || !crit
-            | none => false
-          if Observability.emit "coupled.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
-              fun _ => allSatDecided then
-            if (Observability.timed "coupled.certify_closed" fun _ => certifySatClosedStrict core res.state res.critical) &&
-                coupledHasActiveNode res then
-              let isUnsat := fun a =>
-                match coupledClassStatusAt core res a with
-                | some (_, _, clashed, _) => clashed
-                | none => false
-              let subsOf := fun a =>
-                match coupledClassStatusAt core res a with
-                | some (idx, _, _, _) => subsumers core res sig idx
-                | none => #[]
-              some (buildHierarchy namedClasses isUnsat subsOf numWorkers)
-            else
-              Observability.timed "coupled.crit_abox"
-                (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
-                (fun r => [("answered", .bool r.isSome)])
-          else
-            let ctx := Observability.timed "coupled.build_ctx" fun _ => buildLocalCertCtx core ix res.state res.critical
-            -- Certify the base context on its own task while the shared models are built.
-            let (ctxOk, sharedRaw) := par2
-              (fun _ => Observability.timed "coupled.certify_ctx"
-                (fun _ => certLocalCertCtx core ix res.state res.critical ctx) (fun b => [("ok", .bool b)]))
-              (fun _ => Observability.timed "coupled.shared_models"
-                (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
-                (fun r => [("built", .nat (r.filterMap id).length)]))
-            if ctxOk then
-              Observability.timed "coupled.per_class"
-                (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
-                  sig sharedRaw (some ctx))
-                (fun r => [("answered", .bool r.isSome), ("classes", .nat namedClasses.length)])
-            else
-              Observability.timed "coupled.crit_abox"
-                (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
-                (fun r => [("answered", .bool r.isSome)])
+        classifyCoupledProblemTraced p0 namedClasses numWorkers params
 
 theorem classifyCoupledTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams) :
     classifyCoupledTraced o namedClasses numWorkers params = classifyCoupled o namedClasses numWorkers params := by
   unfold classifyCoupledTraced classifyCoupled
-  simp -zeta only [Observability.timed_eq, Observability.emit_eq]
-  rfl
+  simp -zeta only [Observability.timed_eq, classifyCoupledProblemTraced_eq]
 
 /-! ### 3. Worker-Count Invariance (`classifyCoupled_workers_eq`) -/
 
@@ -804,7 +860,7 @@ theorem classifyCoupledTraced_eq (o : Ontology) (namedClasses : List IRI) (numWo
 theorem classifyCoupled_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams := {}) :
     classifyCoupled o namedClasses numWorkers params = classifyCoupled o namedClasses 1 params := by
-  unfold classifyCoupled coupledResolveCritABox coupledCritABoxBase coupledSolveWithBase coupledSharedRaw coupledFinalize buildHierarchy
+  unfold classifyCoupled classifyCoupledProblem coupledResolveCritABox coupledCritABoxBase coupledSolveWithBase coupledSharedRaw coupledFinalize buildHierarchy
   simp only [mapParallel_eq, par2_eq]
 
 /-! ### 4. End-to-End Soundness & Completeness (`classifyCoupled_sound_complete`) -/
@@ -1405,18 +1461,19 @@ private theorem coupledNormalizeData_entails_subClass_iff (p : Problem) (a b : I
     | none => exact Iff.rfl
     | some q => exact encodeWiderData_entails_subClass_iff h a b
 
-private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
+private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
+    {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     (sharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (solveFn : IRI → Option CoupledClassCert) {numWorkers : Nat} {h : ClassHierarchy}
-    (hmodels : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p.Models i)
+    (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
     (hunsatEq : ∀ c ∈ namedClasses,
-      Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
+      UnsatP c ↔
         ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x)
     (hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
-      Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+      SubP a b ↔
         ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
@@ -1430,13 +1487,11 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
       (namedClasses.map fun a => (a, coupledSolveAndVerify core core.index
         (runWithABox core namedClasses (aboxSeeds p)).2.1 stBase critBase sharedModels stSat critSat ctxSat
         (coupledBuildSigSet namedClasses) solveFn a)) numWorkers = some h) :
-    (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+    (h.consistent = false → ¬ SatP) ∧
     (h.consistent = true →
-      Satisfiable datatypeMap o ∧
-      (∀ c, c ∈ h.unsatisfiable ↔
-        c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
-      (∀ a b, (a, b) ∈ h.subsumptions ↔
-        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+      SatP ∧
+      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b)) := by
   let res := (runWithABox core namedClasses (aboxSeeds p)).2.1
   let sig := coupledBuildSigSet namedClasses
   let vf := coupledSolveAndVerify core core.index res stBase critBase sharedModels stSat critSat ctxSat sig solveFn
@@ -1491,7 +1546,7 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
           out.isCritSat = (match cert with | .critSat .. => true | _ => false) ∧
           out.allSubs = cert.allSubs) hallOk
       dsimp only [vf, res, sig] at hmapSpec
-      have hsatO : Satisfiable datatypeMap o := by
+      have hsatO : SatP := by
         rw [hmodels]
         rcases Bool.or_eq_true_iff.mp hcons with hactAny | hcritAny
         · unfold coupledHasRootNodeState at hactAny
@@ -1578,16 +1633,17 @@ private theorem coupledFinalize_spec {o : Ontology} {p : Problem}
             exact ⟨b, ((verifyClassCert_spec core namedClasses stBase critBase ctxBase sharedModels stSat critSat ctxSat
               hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
 
-private theorem coupledSolveWithBase_spec {o : Ontology} {p : Problem}
+private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
+    {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (numWorkers : Nat) (params : CoupledParams)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     {ctxOrig? : Option LocalCertCtx} {h : ClassHierarchy}
-    (hmodels : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p.Models i)
+    (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
     (hunsatEq : ∀ c ∈ namedClasses,
-      Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
+      UnsatP c ↔
         ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x)
     (hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
-      Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+      SubP a b ↔
         ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
@@ -1598,13 +1654,11 @@ private theorem coupledSolveWithBase_spec {o : Ontology} {p : Problem}
       stBase critBase ctxBase numWorkers params namedClasses (coupledBuildSigSet namedClasses)
       (coupledSharedRaw core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1
         stBase critBase ctxBase numWorkers params) ctxOrig? = some h) :
-    (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+    (h.consistent = false → ¬ SatP) ∧
     (h.consistent = true →
-      Satisfiable datatypeMap o ∧
-      (∀ c, c ∈ h.unsatisfiable ↔
-        c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
-      (∀ a b, (a, b) ∈ h.subsumptions ↔
-        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+      SatP ∧
+      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b)) := by
   unfold coupledSolveWithBase coupledSharedRaw at hsolve
   simp only [mapParallel_eq, par2_eq, Observability.timed] at hsolve
   let res0 := (runWithABox core namedClasses (aboxSeeds p)).2.1
@@ -1682,27 +1736,26 @@ private theorem coupledSolveWithBase_spec {o : Ontology} {p : Problem}
     exact coupledFinalize_spec core namedClasses stBase critBase ctxBase sharedModels stBase critBase ctxBase _
       hmodels hunsatEq hsubEq hclsCore hcertCore hctx hllLt hsharedOk hctx hsolve
 
-private theorem coupledResolveCritABox_spec {o : Ontology} {p : Problem}
+private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
+    {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (numWorkers : Nat) (params : CoupledParams)
     {h : ClassHierarchy}
-    (hmodels : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p.Models i)
+    (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
     (hunsatEq : ∀ c ∈ namedClasses,
-      Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
+      UnsatP c ↔
         ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x)
     (hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
-      Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+      SubP a b ↔
         ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
     (hres : coupledResolveCritABox core core.index (runWithABox core namedClasses (aboxSeeds p)).2.1
       (aboxSeeds p) numWorkers params namedClasses (coupledBuildSigSet namedClasses) = some h) :
-    (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+    (h.consistent = false → ¬ SatP) ∧
     (h.consistent = true →
-      Satisfiable datatypeMap o ∧
-      (∀ c, c ∈ h.unsatisfiable ↔
-        c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
-      (∀ a b, (a, b) ∈ h.subsumptions ↔
-        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+      SatP ∧
+      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b)) := by
   let res := (runWithABox core namedClasses (aboxSeeds p)).2.1
   unfold coupledResolveCritABox at hres
   have hgraft : ∀ g baseCtx? tup, res.state.labelList.size = res.state.rep.size →
@@ -1752,7 +1805,7 @@ private theorem coupledResolveCritABox_spec {o : Ontology} {p : Problem}
     rcases tup with ⟨st1, crit1, ctx1⟩
     rw [hab] at hres; dsimp only [Observability.timed] at hres
     obtain ⟨hctx1, hll1⟩ := hcandSpec (st1, crit1, ctx1) hab
-    exact coupledSolveWithBase_spec core namedClasses numWorkers params st1 crit1 ctx1
+    exact coupledSolveWithBase_spec core namedClasses numWorkers _ st1 crit1 ctx1
       hmodels hunsatEq hsubEq hclsCore hcertCore hctx1 hll1 hres
   | none =>
     rw [hab] at hres; dsimp only at hres
@@ -1773,72 +1826,50 @@ private theorem coupledResolveCritABox_spec {o : Ontology} {p : Problem}
         exact coupledCheckIntRefute_ind_unsat core namedClasses hchk.1 hchk.2
 
 /-- End-to-end kernel soundness and completeness of `classifyCoupled` under `datatypeMap`. -/
-theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
-    {params : CoupledParams} {h : ClassHierarchy} (hcls : classifyCoupled o namedClasses numWorkers params = some h) :
-    (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClasses : List IRI}
+    {numWorkers : Nat} {params : CoupledParams} {h : ClassHierarchy}
+    (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
+    (hcls : classifyCoupledProblem p0 namedClasses numWorkers params = some h) :
+    (h.consistent = false → ¬ ∃ i : Interpretation datatypeMap, p0.Models i) ∧
     (h.consistent = true →
-      Satisfiable datatypeMap o ∧
+      (∃ i : Interpretation datatypeMap, p0.Models i) ∧
       (∀ c, c ∈ h.unsatisfiable ↔
-        c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+        c ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, ¬ i.classes c x) ∧
       (∀ a b, (a, b) ∈ h.subsumptions ↔
-        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
-  unfold classifyCoupled at hcls
-  cases hallCore : namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) with
-  | false => simp [hallCore] at hcls
+        a ∈ namedClasses ∧ b ∈ namedClasses ∧
+          ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x)) := by
+  unfold classifyCoupledProblem at hcls
+  dsimp only at hcls
+  let p := coupledNormalizeData p0
+  have hmodels : (∃ i : Interpretation datatypeMap, p0.Models i) ↔
+      ∃ i : Interpretation datatypeMap, p.Models i :=
+    (coupledNormalizeData_models_iff p0).symm
+  have hunsatEq : ∀ c ∈ namedClasses,
+      (∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, ¬ i.classes c x) ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x :=
+    fun c _ => (coupledNormalizeData_entails_unsat_iff p0 c).symm
+  have hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
+      (∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x) ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x :=
+    fun a _ b _ => (coupledNormalizeData_entails_subClass_iff p0 a b).symm
+  change (let core := CoreTBox.build p (coupledCoreSeeds p namedClasses (aboxSeeds p)); _) = some h at hcls
+  generalize hcoreDef : CoreTBox.build p (coupledCoreSeeds p namedClasses (aboxSeeds p)) = core at hcls
+  generalize hresDef : runWithABox core namedClasses (aboxSeeds p) = runOut at hcls
+  rcases runOut with ⟨namedArr, res, aboxStatus⟩
+  have hresEq : (runWithABox core namedClasses (aboxSeeds p)).2.1 = res := by rw [hresDef]
+  have haboxEq : (runWithABox core namedClasses (aboxSeeds p)).2.2 = aboxStatus := by rw [hresDef]
+  dsimp only at hcls
+  cases hinc : aboxStatus.inconsistent with
   | true =>
-    simp only [hallCore, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-    have hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false := by
-      intro c hc
-      have h1 := List.all_eq_true.mp hallCore c hc
-      simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
-      exact h1
-    cases hnorm : normalizeWithDefs (absorbOntology o) with
-    | none => simp [hnorm] at hcls
-    | some dp =>
-      rcases dp with ⟨defs, p0⟩
-      simp only [hnorm] at hcls
-      cases hreal : problemUsesOwlReal p0 with
-      | true => simp [hreal] at hcls
-      | false =>
-        simp only [hreal, Bool.false_eq_true, ↓reduceIte] at hcls
-        let p := coupledNormalizeData p0
-        have hmodels : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p.Models i := by
-          rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm,
-              coupled_problem_sat_iff_models, ← coupledNormalizeData_models_iff p0]
-        have hunsatEq : ∀ c ∈ namedClasses,
-            Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
-              ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x := by
-          intro c hc
-          obtain ⟨hcCore, hcPre⟩ := hclsCore c hc
-          rw [← absorbOntology_entails_unsat_iff hcPre,
-              coupled_normalizeWithDefs_entails_unsat_iff hnorm hcCore,
-              ← coupledNormalizeData_entails_unsat_iff p0 c]
-        have hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
-            Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
-              ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x := by
-          intro a ha b hb
-          obtain ⟨haCore, haPre⟩ := hclsCore a ha
-          obtain ⟨hbCore, hbPre⟩ := hclsCore b hb
-          rw [← absorbOntology_entails_subClass_iff haPre hbPre,
-              coupled_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore,
-              ← coupledNormalizeData_entails_subClass_iff p0 a b]
-        generalize hcoreDef : CoreTBox.build p (coupledCoreSeeds p namedClasses (aboxSeeds p)) = core at hcls
-        generalize hresDef : runWithABox core namedClasses (aboxSeeds p) = runOut at hcls
-        rcases runOut with ⟨namedArr, res, aboxStatus⟩
-        have hresEq : (runWithABox core namedClasses (aboxSeeds p)).2.1 = res := by rw [hresDef]
-        have haboxEq : (runWithABox core namedClasses (aboxSeeds p)).2.2 = aboxStatus := by rw [hresDef]
-        dsimp only at hcls
-        cases hinc : aboxStatus.inconsistent with
-        | true =>
-          simp only [hinc, ↓reduceIte, Option.some.injEq] at hcls
-          subst hcls
-          refine ⟨fun _ => ?_, fun hc => by cases hc⟩
-          rw [hmodels]
-          rintro ⟨i, hm⟩
-          exact runWithABox_inconsistent_unsat core namedClasses (haboxEq ▸ hinc) i hm
-        | false =>
-          simp only [hinc, Bool.false_eq_true, ↓reduceIte] at hcls
-          cases hcertCore : certifyCoreProblem core with
+    simp only [hinc, ↓reduceIte, Option.some.injEq] at hcls
+    subst hcls
+    refine ⟨fun _ => ?_, fun hc => by cases hc⟩
+    rw [hmodels]
+    rintro ⟨i, hm⟩
+    exact runWithABox_inconsistent_unsat core namedClasses (haboxEq ▸ hinc) i hm
+  | false =>
+    simp only [hinc, Bool.false_eq_true, ↓reduceIte] at hcls
+    cases hcertCore : certifyCoreProblem core with
           | false => simp [hcertCore] at hcls
           | true =>
             simp only [hcertCore, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
@@ -1861,7 +1892,7 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
                 have hcertClosed' : certifySatClosedStrict core
                     (runWithABox core namedClasses (aboxSeeds p)).2.1.state
                     (runWithABox core namedClasses (aboxSeeds p)).2.1.critical = true := hresEq ▸ hcertClosed
-                have hsatO : Satisfiable datatypeMap o := by
+                have hsatO : ∃ i : Interpretation datatypeMap, p0.Models i := by
                   rw [hmodels]
                   unfold coupledHasActiveNode coupledHasActiveNodeState at hactAny
                   obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
@@ -1906,7 +1937,7 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
                     ((match coupledClassStatusAt core res a with
                       | some (_, _, clashed, _) => clashed
                       | none => false) = true) ↔
-                    Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] := by
+                    ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, ¬ i.classes a x := by
                   intro a ha
                   obtain ⟨idx, v, cl, cr, hcs, hlk, hno, hvlt, hclEq, hcrEq, hor⟩ := hdecAt a ha
                   rw [hcs, hunsatEq a ha]
@@ -1943,13 +1974,8 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
                       subst haEq hbEq
                       refine ⟨ha'Mem, hb'Mem, ?_⟩
                       have hunsatA := (hunsatIff a' ha'Mem).mp hcl
-                      intro i hi
-                      obtain ⟨assign, hsat⟩ := hunsatA i hi
-                      refine ⟨assign, fun ax hax => ?_⟩
-                      rw [List.mem_singleton.mp hax]
-                      intro x hx
-                      exact False.elim ((i.withAnonymous assign).nothingExt x
-                        (hsat _ (List.mem_singleton_self _) x hx))
+                      intro i hi x hx
+                      exact False.elim (hunsatA i hi x hx)
                     · have hclF : (match coupledClassStatusAt core res a' with
                           | some (_, _, clashed, _) => clashed
                           | none => false) = false := Bool.eq_false_iff.mpr hcl
@@ -2007,5 +2033,117 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
                   (runWithABox core namedClasses (aboxSeeds p)).2.1.state
                   (runWithABox core namedClasses (aboxSeeds p)).2.1.critical ctx
                   hmodels hunsatEq hsubEq hclsCore hcertCore hctx (fun _ _ => rfl) hcls
+
+theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
+    {params : CoupledParams} {h : ClassHierarchy} (hcls : classifyCoupled o namedClasses numWorkers params = some h) :
+    (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+    (h.consistent = true →
+      Satisfiable datatypeMap o ∧
+      (∀ c, c ∈ h.unsatisfiable ↔
+        c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔
+        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+  unfold classifyCoupled at hcls
+  cases hallCore : namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) with
+  | false => simp [hallCore] at hcls
+  | true =>
+    simp only [hallCore, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
+    have hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false := by
+      intro c hc
+      have h1 := List.all_eq_true.mp hallCore c hc
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
+      exact h1
+    cases hnorm : normalizeWithDefs (absorbOntology o) with
+    | none => simp [hnorm] at hcls
+    | some dp =>
+      rcases dp with ⟨defs, p0⟩
+      simp only [hnorm] at hcls
+      cases hreal : problemUsesOwlReal p0 with
+      | true => simp [hreal] at hcls
+      | false =>
+        simp only [hreal, Bool.false_eq_true, ↓reduceIte] at hcls
+        have hmodels0 : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p0.Models i := by
+          rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, coupled_problem_sat_iff_models]
+        have hunsatEq0 : ∀ c ∈ namedClasses,
+            Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
+              ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, ¬ i.classes c x := by
+          intro c hc
+          obtain ⟨hcCore, hcPre⟩ := hclsCore c hc
+          rw [← absorbOntology_entails_unsat_iff hcPre, coupled_normalizeWithDefs_entails_unsat_iff hnorm hcCore]
+        have hsubEq0 : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
+            Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+              ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x := by
+          intro a ha b hb
+          obtain ⟨haCore, haPre⟩ := hclsCore a ha
+          obtain ⟨hbCore, hbPre⟩ := hclsCore b hb
+          rw [← absorbOntology_entails_subClass_iff haPre hbPre,
+              coupled_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
+        cases hcust : problemHasCustomData p0 with
+        | false =>
+          simp only [hcust, Bool.false_eq_true, ↓reduceIte] at hcls
+          obtain ⟨hinc, hcon⟩ := classifyCoupledProblem_sound_complete hclsCore hcls
+          refine ⟨fun hf => mt hmodels0.mp (hinc hf), fun ht => ?_⟩
+          obtain ⟨hsat, huns, hsub⟩ := hcon ht
+          exact ⟨hmodels0.mpr hsat,
+            fun c => (huns c).trans ⟨fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mpr hu⟩,
+                                     fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mp hu⟩⟩,
+            fun a b => (hsub a b).trans ⟨fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mpr hs⟩,
+                                         fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mp hs⟩⟩⟩
+        | true =>
+          simp only [hcust, ↓reduceIte, par2_eq] at hcls
+          cases hW : classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params with
+          | none => rw [hW] at hcls; simp at hcls
+          | some hWeak =>
+            rw [hW] at hcls; dsimp only at hcls
+            obtain ⟨hWinc, hWcon⟩ := classifyCoupledProblem_sound_complete hclsCore hW
+            cases hWc : hWeak.consistent with
+            | false =>
+              simp only [hWc, Bool.not_false, ↓reduceIte, Option.some.injEq] at hcls
+              subst hcls
+              refine ⟨fun _ hsat => ?_, fun hc => by rw [hWc] at hc; cases hc⟩
+              obtain ⟨i, hm⟩ := hmodels0.mp hsat
+              exact hWinc hWc ⟨i, weakenCustomData_models hm⟩
+            | true =>
+              simp only [hWc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
+              cases hS : classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params with
+              | none => rw [hS] at hcls; simp at hcls
+              | some hStrong =>
+                rw [hS] at hcls; dsimp only at hcls
+                cases hMatch : (hStrong.consistent &&
+                    (hWeak.unsatisfiable == hStrong.unsatisfiable) &&
+                    (hWeak.subsumptions == hStrong.subsumptions)) with
+                | false => rw [hMatch] at hcls; simp at hcls
+                | true =>
+                  rw [hMatch] at hcls; simp only [↓reduceIte, Option.some.injEq] at hcls
+                  subst hcls
+                  simp only [Bool.and_eq_true, beq_iff_eq] at hMatch
+                  obtain ⟨⟨hSc, hUnsEq⟩, hSubEq⟩ := hMatch
+                  obtain ⟨_, hWuns, hWsub⟩ := hWcon hWc
+                  obtain ⟨hSsat, hSuns, hSsub⟩ := (classifyCoupledProblem_sound_complete hclsCore hS).2 hSc
+                  refine ⟨fun hf => (by rw [hWc] at hf; cases hf), fun _ => ?_⟩
+                  refine ⟨?_, ?_, ?_⟩
+                  · obtain ⟨i', hm'⟩ := hSsat
+                    exact hmodels0.mpr ⟨strengthenInterp i', strengthenCustomData_models hcust hm'⟩
+                  · intro c
+                    constructor
+                    · intro hcMem
+                      obtain ⟨hcN, hWimp⟩ := (hWuns c).mp hcMem
+                      exact ⟨hcN, (hunsatEq0 c hcN).mpr fun i hm x => hWimp i (weakenCustomData_models hm) x⟩
+                    · rintro ⟨hcN, hent⟩
+                      have hp0 := (hunsatEq0 c hcN).mp hent
+                      rw [hUnsEq]
+                      exact (hSuns c).mpr ⟨hcN, fun i' hm' x =>
+                        hp0 (strengthenInterp i') (strengthenCustomData_models hcust hm') x⟩
+                  · intro a b
+                    constructor
+                    · intro habMem
+                      obtain ⟨haN, hbN, hWimp⟩ := (hWsub a b).mp habMem
+                      exact ⟨haN, hbN, (hsubEq0 a haN b hbN).mpr fun i hm x =>
+                        hWimp i (weakenCustomData_models hm) x⟩
+                    · rintro ⟨haN, hbN, hent⟩
+                      have hp0 := (hsubEq0 a haN b hbN).mp hent
+                      rw [hSubEq]
+                      exact (hSsub a b).mpr ⟨haN, hbN, fun i' hm' x =>
+                        hp0 (strengthenInterp i') (strengthenCustomData_models hcust hm') x⟩
 
 end Sabrina.OWL2.Classifiers

@@ -397,6 +397,8 @@ private structure NormState where
   axs : List ELAxiom := []
   clsDefs : List (IRI × ClassExpr) := []
   roleDefs : List (IRI × IRI × IRI) := []
+  interCache : Std.HashMap (IRI × IRI) IRI := {}
+  someCache : Std.HashMap (IRI × IRI) IRI := {}
 
 private def normExpr (c : ClassExpr) (st : NormState) : Option (IRI × NormState) :=
   match c with
@@ -404,23 +406,62 @@ private def normExpr (c : ClassExpr) (st : NormState) : Option (IRI × NormState
   | .intersection a b => do
     let (na, st1) ← normExpr a st
     let (nb, st2) ← normExpr b st1
-    let aux := s!"{elAuxPrefix}{st2.nextId}"
-    let newAxs := [.sub2 na nb aux, .sub1 aux na, .sub1 aux nb]
-    some (aux, { st2 with
-      nextId := st2.nextId + 1
-      axs := newAxs ++ st2.axs
-      clsDefs := (aux, .intersection (.named na) (.named nb)) :: st2.clsDefs })
+    if let some aux := st2.interCache[(na, nb)]? then
+      some (aux, st2)
+    else
+      let aux := s!"{elAuxPrefix}{st2.nextId}"
+      let newAxs := [.sub2 na nb aux, .sub1 aux na, .sub1 aux nb]
+      some (aux, { st2 with
+        nextId := st2.nextId + 1
+        axs := newAxs ++ st2.axs
+        clsDefs := (aux, .intersection (.named na) (.named nb)) :: st2.clsDefs
+        interCache := st2.interCache.insert (na, nb) aux })
   | .objectSome (.named r) fill =>
     if r == topObjectProperty || r == bottomObjectProperty then none
     else do
       let (nf, st1) ← normExpr fill st
-      let aux := s!"{elAuxPrefix}{st1.nextId}"
-      let newAxs := [.existL r nf aux, .existR aux r nf]
-      some (aux, { st1 with
-        nextId := st1.nextId + 1
-        axs := newAxs ++ st1.axs
-        clsDefs := (aux, .objectSome (.named r) (.named nf)) :: st1.clsDefs })
+      if let some aux := st1.someCache[(r, nf)]? then
+        some (aux, st1)
+      else
+        let aux := s!"{elAuxPrefix}{st1.nextId}"
+        let newAxs := [.existL r nf aux, .existR aux r nf]
+        some (aux, { st1 with
+          nextId := st1.nextId + 1
+          axs := newAxs ++ st1.axs
+          clsDefs := (aux, .objectSome (.named r) (.named nf)) :: st1.clsDefs
+          someCache := st1.someCache.insert (r, nf) aux })
   | _ => none
+
+/-- Normalize `SubClassOf c1 c2` directly into primitive `ELAxiom`s whenever the top-level
+    shape is already primitive (`A ⊑ ∃r.B`, `∃r.B ⊑ C`, `A ⊓ B ⊑ C`, `A ⊑ B ⊓ C`),
+    avoiding unnecessary bidirectional auxiliary definitions that cause quadratic `existL` blowup. -/
+private def normSubClassOf (c1 c2 : ClassExpr) (st : NormState) : Option NormState :=
+  match c1, c2 with
+  | _, .intersection a b => do
+    let (n1, st1) ← normExpr c1 st
+    let st2 ← normSubClassOf (.named n1) a st1
+    normSubClassOf (.named n1) b st2
+  | c1, .objectSome (.named r) fill =>
+    if r == topObjectProperty || r == bottomObjectProperty then none
+    else do
+      let (n1, st1) ← normExpr c1 st
+      let (nf, st2) ← normExpr fill st1
+      some { st2 with axs := .existR n1 r nf :: st2.axs }
+  | .objectSome (.named r) fill, c2 =>
+    if r == topObjectProperty || r == bottomObjectProperty then none
+    else do
+      let (nf, st1) ← normExpr fill st
+      let (n2, st2) ← normExpr c2 st1
+      some { st2 with axs := .existL r nf n2 :: st2.axs }
+  | .intersection a b, c2 => do
+    let (na, st1) ← normExpr a st
+    let (nb, st2) ← normExpr b st1
+    let (n2, st3) ← normExpr c2 st2
+    some { st3 with axs := .sub2 na nb n2 :: st3.axs }
+  | c1, c2 => do
+    let (n1, st1) ← normExpr c1 st
+    let (n2, st2) ← normExpr c2 st1
+    some { st2 with axs := .sub1 n1 n2 :: st2.axs }
 
 private def normChain (rs : List IRI) (sup : IRI) (st : NormState) : Option NormState :=
   match rs with
@@ -448,18 +489,15 @@ private def normPairs {α : Type} (f : α → α → NormState → Option NormSt
 
 private def normAxiom (a : Axiom) (st : NormState) : Option NormState :=
   match a with
-  | .subClassOf c1 c2 => do
-    let (n1, st1) ← normExpr c1 st
-    let (n2, st2) ← normExpr c2 st1
-    some { st2 with axs := .sub1 n1 n2 :: st2.axs }
+  | .subClassOf c1 c2 => normSubClassOf c1 c2 st
   | .equivalentClasses cs =>
     match cs with
     | [] | [_] => some st
     | c0 :: rest => do
       let (n0, st0) ← normExpr c0 st
       rest.foldlM (fun acc c => do
-        let (nc, acc1) ← normExpr c acc
-        some { acc1 with axs := .sub1 n0 nc :: .sub1 nc n0 :: acc1.axs }) st0
+        let st1 ← normSubClassOf (.named n0) c acc
+        normSubClassOf c (.named n0) st1) st0
   | .disjointClasses cs => do
     let (names, st1) ← cs.foldlM (fun (accNames, accSt) c => do
       let (nc, accSt1) ← normExpr c accSt

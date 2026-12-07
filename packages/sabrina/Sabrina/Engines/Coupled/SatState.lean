@@ -24,6 +24,7 @@ structure SatState where
   hasNom : Array Bool
   labelQueue : Array (Nat × Nat)        -- `(u, j)` pending deterministic expansion
   qHead : Nat
+  qProcessed : Nat := 0                 -- total queue entries drained across `propagate` calls
   -- Mapping from sorted seed key to local node index for DAG/cycle reuse
   seedToNode : Std.HashMap (Array Nat) Nat
   clashed : Bool
@@ -139,7 +140,7 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
           let isOblJ := sctx.isObl.getD j false
           let isNegRhsJ := sctx.isNegRhs.getD j false
           let { rep, labels, labelList, out, inn, loops, transferred, nextGroup,
-                hasNom, nomNodes, nodeNoms, labelQueue, qHead, chainLabs, chainDirty,
+                hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs, chainDirty,
                 nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
                 hasChainEdge, clashed, disjParity } := s
           let uHasChain := hasChainEdge.getD u false
@@ -158,7 +159,7 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
             nomNodes := if isNom then nomNodes.alter j (fun o => some ((o.getD #[]).push u)) else nomNodes,
             nodeNoms := if isNom then nodeNoms.modify u (·.push j) else nodeNoms,
             labelQueue := labelQueue.push (u, j),
-            qHead,
+            qHead, qProcessed,
             chainLabs := if isChain then chainLabs.push (u, j) else chainLabs,
             chainDirty := chainDirty || (isChain && uHasChain),
             nodeDirty := nd2,
@@ -1003,7 +1004,10 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
 /-- Tail-recursive queue drain for `SatState.propagate` (zero closure allocation per popped label). -/
 private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
     (st : SatState) (dataDirty : Std.HashSet Nat) : SatState × Std.HashSet Nat :=
-  if st.clashed || st.qHead ≥ st.labelQueue.size then (st, dataDirty)
+  if st.clashed || st.qHead ≥ st.labelQueue.size then
+    let st := if st.labelQueue.isEmpty then st
+      else { st with labelQueue := #[], qHead := 0, qProcessed := st.qProcessed + st.qHead }
+    (st, dataDirty)
   else
     let (uRaw, j) := st.labelQueue[st.qHead]!
     let st := { st with qHead := st.qHead + 1 }
@@ -1043,8 +1047,8 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
           if !(st.labels[u]!).contains k && !dataSolRefutes (c.concept k) sol &&
               isPosDataConcept (c.concept k) then
             let kClashes :=
-              (st.addLabel c sctx u k).clashed ||
-              (sctx.ctx.toldMap.getD k #[]).any (fun rhs => (st.addLabel c sctx u rhs).clashed) ||
+              !st.canAddLabel c sctx u k ||
+              (sctx.ctx.toldMap.getD k #[]).any (fun rhs => !st.canAddLabel c sctx u rhs) ||
               (match sctx.origNodeOf[k]? with
                | some vk =>
                  vk < sctx.origNodeCount &&

@@ -161,6 +161,7 @@ private noncomputable def realTarget {p : Problem} {enc : WiderEncoding}
 qualified cardinalities preserved in both directions. -/
 theorem encodeWiderData_real_sat_iff {p p' : Problem} (h : encodeWiderData p = some p') :
     p'.Sat ↔ p.SatWith realDatatypeMap := by
+  rw [encodeWiderData_eq_spec] at h
   obtain ⟨enc, henc, rfl⟩ := Option.map_eq_some_iff.mp h
   constructor
   · exact enc.decode_with_target henc (realTarget henc)

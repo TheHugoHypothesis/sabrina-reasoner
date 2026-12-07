@@ -889,7 +889,7 @@ private theorem relevance_fire_addsSound (c : CoreTBox p) {dm : DatatypeMap} (i 
         hacc'.1 hacc'.2 ⟨hv, fun x hx => hpair lbl o k hk x (hlbl x hx) (hlist o ho x hx)⟩
     · simp only [Id.run_pure]; exact hacc'
 
-theorem satStepTriggers_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
+theorem satStepTriggers_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
     (hm : p.Models i) {paths : PathConsequences} (spec : PathSpec paths c i)
     {st : State} {scopeOf : Nat → List Nat}
     (hs : StateSoundWith c i spec st scopeOf)
@@ -1127,12 +1127,14 @@ theorem satStepTriggers_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
                   match (c.table.concepts[lbl]?).bind dataLower with
                   | none => __s
                   | some low =>
-                    (SatConfig.build c c.index).dataAnte.foldl (init := __s) fun acc k =>
-                      if !(st2.labels.getD v {}).contains k = true then
-                        match c.table.concepts[k]? with
-                        | some con => if (dataImplies p low con == some true) = true then acc.push v k else acc
-                        | none => acc
-                      else acc
+                    let supers := (SatConfig.build c c.index).dataSupersMap[low.1]?.getD [low.1]
+                    supers.foldl (init := __s) fun acc0 dp =>
+                      ((SatConfig.build c c.index).dataAnteByProp[dp]?.getD #[]).foldl (init := acc0) fun acc k =>
+                        if !(st2.labels.getD v {}).contains k = true then
+                          match c.table.concepts[k]? with
+                          | some con => if (dataImpliesWith supers low con == some true) = true then acc.push v k else acc
+                          | none => acc
+                        else acc
                 pure { st := stCur, adds := __s, forward := fwd3 } : Id _).run := by
             intro stCur addsCur hsCur hrepCur hnoCur haddsCur
             refine id_bind_inv (AddsSound c i stCur scopeOf) Q ?_ ?_
@@ -1186,13 +1188,15 @@ theorem satStepTriggers_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
               · cases hlow : (c.table.concepts[lbl]?).bind dataLower with
                 | none => exact hadds7
                 | some low =>
-                  apply foldl_array_inv (P := AddsSound c i stCur scopeOf) hadds7
+                  apply foldl_list_inv (P := AddsSound c i stCur scopeOf) hadds7
+                  intro acc0 hacc0 dp _
+                  apply foldl_array_inv (P := AddsSound c i stCur scopeOf) hacc0
                   intro acc hacc k _
                   split
                   · cases hck : c.table.concepts[k]? with
                     | none => exact hacc
                     | some con =>
-                      by_cases himp : (dataImplies p low con == some true) = true
+                      by_cases himp : (dataImpliesWith ((SatConfig.build c c.index).dataSupersMap[low.1]?.getD [low.1]) low con == some true) = true
                       · simp only [himp, ↓reduceIte]
                         exact workQueue_push_sound
                           (P := fun u l => u < stCur.rep.size ∧ ∀ x, nodePremise c i stCur.rep scopeOf u x → holds i x (c.concept l))
@@ -1206,7 +1210,8 @@ theorem satStepTriggers_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpret
                               have h1 := hlbl x (hrepCur ▸ hx)
                               rw [c.concept_eq_of_getElem? hcl] at h1
                               rw [c.concept_eq_of_getElem? hck]
-                              exact dataImplies_sound i hm hlow (beq_iff_eq.mp himp) x h1⟩
+                              exact dataImpliesWith_sound i hm hlow
+                                (buildDataSupersMap_sound p low.1) (beq_iff_eq.mp himp) x h1⟩
                       · simp only [himp]; exact hacc
                   · exact hacc
           -- Connect st3 match directly to hstepTail st4

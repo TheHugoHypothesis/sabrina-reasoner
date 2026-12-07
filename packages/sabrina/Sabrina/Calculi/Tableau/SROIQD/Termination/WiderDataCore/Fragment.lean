@@ -251,37 +251,45 @@ def quickSubtypeCandidates (K : Nat) (pos neg : List DataRange) (bounds : List N
       StringLengthCells.sampleShortlist count n accept
   ((samples.map Value.string).filter (evalWiderPartition pos neg)).eraseDups
 
+def noNumericPosAtom (pos : List DataRange) : Bool :=
+  !pos.any fun a => match a with
+    | .datatype t | .restriction t _ => (numericBase t).isSome
+    | _ => false
+
 def base_widerCandidates (K : Nat) (pos neg : List DataRange) : List Value :=
-  let M := K + (allOneOfValues neg).length
+  let noNum := noNumericPosAtom pos
+  let M := if noNum then K + (allOneOfValues neg).length else 0
   let bools := [Value.boolean false, Value.boolean true]
-  let oneOfs := allOneOfValues pos ++ allOneOfValues neg
+  let oneOfs := allOneOfValues pos ++ (if noNum then allOneOfValues neg else [])
   let ints := (sampleIntSet K (vennNumIntBounds pos neg)).map Value.integer
   let decs := (sampleProperDecSet K (vennNumRatBounds .dec pos neg)).map Value.number
   let rats := (sampleNonDecRatSet K (vennNumRatBounds .rat pos neg)).map Value.number
-  let strLenBs := vennLenBounds extractStrOrPlainLen pos neg
-  let strLens := (sampleLenStringsForBounds M strLenBs).map Value.string
+  let strLenBs := if noNum then vennLenBounds extractStrOrPlainLen pos neg else []
+  let strLens := if noNum then (sampleLenStringsForBounds M strLenBs).map Value.string else []
   let strTiers :=
-    let accept := matchesSubtypes pos neg
-    if (pos ++ neg).any atomUsesStrSubtype &&
-        stringCharacterProfiles.any (fun c => accept (stratumWitness c 0)) then
-      let quick := quickSubtypeCandidates K pos neg strLenBs
-      if K ≤ quick.length then quick
-      else (sampleSubtypeLengths M strLenBs accept).map Value.string
+    if noNum then
+      let accept := matchesSubtypes pos neg
+      if (pos ++ neg).any atomUsesStrSubtype &&
+          stringCharacterProfiles.any (fun c => accept (stratumWitness c 0)) then
+        let quick := quickSubtypeCandidates K pos neg strLenBs
+        if K ≤ quick.length then quick
+        else (sampleSubtypeLengths M strLenBs accept).map Value.string
+      else []
     else []
-  let plainLenBs := vennLenBounds (extractLenOf (rdf "PlainLiteral")) pos neg
-  let plainLangs := plainLenBs.flatMap fun b =>
+  let plainLenBs := if noNum then vennLenBounds (extractLenOf (rdf "PlainLiteral")) pos neg else []
+  let plainLangs := if noNum then plainLenBs.flatMap fun b =>
     (List.range M).map fun k =>
       Value.plainLiteral (String.ofList (List.replicate b.lower 'a'))
-        (String.ofList (List.replicate (k + 1) 'e'))
-  let uriLenBs := vennLenBounds (extractLenOf (xsd "anyURI")) pos neg
-  let uris := (sampleLenStringsForBounds M uriLenBs).map Value.anyURI
-  let xmls := (List.range M).map fun k => Value.xmlLiteral (String.ofList (List.replicate k 'a'))
-  let hexLenBs := vennLenBounds (extractLenOf (xsd "hexBinary")) pos neg
-  let hexs := (sampleLenBytesForBounds M hexLenBs).map Value.hexBinary
-  let b64LenBs := vennLenBounds (extractLenOf (xsd "base64Binary")) pos neg
-  let b64s := (sampleLenBytesForBounds M b64LenBs).map Value.base64Binary
-  let dtsZ := (List.range M).map fun k => Value.dateTime ⟨Rat.ofInt (Int.ofNat k), some 0⟩
-  let dtsL := (List.range M).map fun k => Value.dateTime ⟨Rat.ofInt (Int.ofNat k), none⟩
+        (String.ofList (List.replicate (k + 1) 'e')) else []
+  let uriLenBs := if noNum then vennLenBounds (extractLenOf (xsd "anyURI")) pos neg else []
+  let uris := if noNum then (sampleLenStringsForBounds M uriLenBs).map Value.anyURI else []
+  let xmls := if noNum then (List.range M).map fun k => Value.xmlLiteral (String.ofList (List.replicate k 'a')) else []
+  let hexLenBs := if noNum then vennLenBounds (extractLenOf (xsd "hexBinary")) pos neg else []
+  let hexs := if noNum then (sampleLenBytesForBounds M hexLenBs).map Value.hexBinary else []
+  let b64LenBs := if noNum then vennLenBounds (extractLenOf (xsd "base64Binary")) pos neg else []
+  let b64s := if noNum then (sampleLenBytesForBounds M b64LenBs).map Value.base64Binary else []
+  let dtsZ := if noNum then (List.range M).map fun k => Value.dateTime ⟨Rat.ofInt (Int.ofNat k), some 0⟩ else []
+  let dtsL := if noNum then (List.range M).map fun k => Value.dateTime ⟨Rat.ofInt (Int.ofNat k), none⟩ else []
   let irrationals := (sampleProperDecSet K (vennIrrationalBounds pos neg)).map Value.irrational
   irrationals ++ (bools ++ oneOfs ++ ints ++ decs ++ rats ++ strLens ++ strTiers ++ plainLangs ++
     uris ++ xmls ++ hexs ++ b64s ++ dtsZ ++ dtsL)

@@ -1472,7 +1472,7 @@ private theorem encodeWiderData_exists_of_core {p : Problem}
     rw [hcond]
     exact ⟨_, rfl⟩
   obtain ⟨enc, henc⟩ := hbuild
-  refine ⟨enc.encodeProblem p, by simp [encodeWiderData, henc], ?_⟩
+  refine ⟨enc.encodeProblem p, by simp [encodeWiderData_eq_spec, henc], ?_⟩
   have hconcOrig : ∀ c ∈ (enc.encodeProblem p).allConcepts, ∃ c0 ∈ p.allConcepts, c = enc.encodeConcept c0 := by
     intro c hc
     simp only [WiderEncoding.encodeProblem, Problem.allConcepts, List.mem_cons, List.mem_append,
