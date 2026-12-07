@@ -932,10 +932,38 @@ private theorem converseRange_holds {D : DatatypeMap} (i : Interpretation D)
   exact ⟨fun h x y hxy => h y x ((objectHolds_converse i r y x).mpr hxy),
     fun h x y hxy => h y x ((objectHolds_converse i r x y).mp hxy)⟩
 
+private def isPositiveExpr : ClassExpr → Bool
+  | .named _ | .oneOf _ | .objectValue _ _ | .objectSelf _
+  | .dataSome _ _ | .dataValue _ _ | .dataMin (_ + 1) _ _ => true
+  | .intersection a b | .union a b => isPositiveExpr a && isPositiveExpr b
+  | .objectSome _ f | .objectMin 1 _ f => isPositiveExpr f
+  | _ => false
+
+private theorem existentialDisjoint_holds_sym {D : DatatypeMap} (i : Interpretation D)
+    (f b : ClassExpr) (r : ObjectProperty) :
+    axiomHolds i (.subClassOf f (.objectAll r.converse (.complement b))) ↔
+      axiomHolds i (.disjointClasses [.objectSome r f, b]) := by
+  simp [axiomHolds, classHolds]
+  exact ⟨fun h x y hxy hf hb => h y hf x ((objectHolds_converse i r y x).mpr hxy) hb,
+    fun h y hf x hyx hb => h x y ((objectHolds_converse i r y x).mp hyx) hf hb⟩
+
 private def rewriteDisjointPair (a b : ClassExpr) : Axiom :=
   match a, b with
   | .objectSome r f, .objectSome s g =>
-    .subClassOf g (.objectAll s.converse (.complement (.objectSome r f)))
+    if !isPositiveExpr g && isPositiveExpr f then
+      .subClassOf f (.objectAll r.converse (.complement (.objectSome s g)))
+    else
+      .subClassOf g (.objectAll s.converse (.complement (.objectSome r f)))
+  | a, .objectSome s g =>
+    if isPositiveExpr g then
+      .subClassOf g (.objectAll s.converse (.complement a))
+    else
+      .disjointClasses [a, .objectSome s g]
+  | .objectSome r f, b =>
+    if isPositiveExpr f then
+      .subClassOf f (.objectAll r.converse (.complement b))
+    else
+      .disjointClasses [.objectSome r f, b]
   | _, _ => .disjointClasses [a, b]
 
 private theorem rewriteDisjointPair_holds {D : DatatypeMap} (i : Interpretation D)
@@ -948,7 +976,15 @@ private theorem rewriteDisjointPair_holds {D : DatatypeMap} (i : Interpretation 
   apply Iff.trans _ equivalent
   unfold rewriteDisjointPair
   split
-  · exact existentialDisjoint_holds _ _ _ _
+  · split
+    · exact existentialDisjoint_holds_sym _ _ _ _
+    · exact existentialDisjoint_holds _ _ _ _
+  · split
+    · exact existentialDisjoint_holds _ _ _ _
+    · rfl
+  · split
+    · exact existentialDisjoint_holds_sym _ _ _ _
+    · rfl
   · rfl
 
 private def rewriteDisjoint : List ClassExpr → List Axiom
@@ -983,7 +1019,7 @@ private def rewriteExactInclusions : Axiom → List Axiom
     if isNamedExpr a || isNamedExpr b then [.equivalentClasses [a, b]]
     else splitUnionInclusion a b ++ splitUnionInclusion b a
   | .disjointClasses cs =>
-    if (cs.countP fun | .objectSome _ _ => true | _ => false) ≥ 2 then
+    if cs.any (fun | .objectSome _ _ => true | _ => false) then
       rewriteDisjoint cs
     else [.disjointClasses cs]
   | .objectPropertyDomain r c => [.objectPropertyRange r.converse c]
@@ -1025,34 +1061,105 @@ private theorem exactInclusions_append_sat_iff {D : DatatypeMap} (o q : Ontology
   intro assign
   rw [satisfies_append_iff, satisfies_append_iff, satisfies_exactInclusions]
 
-def subAbsorbPrefix1 : String := "urn:sabrina:absorbs1:"
-def subAbsorbPrefix2 : String := "urn:sabrina:absorbs2:"
-def subAbsorbPrefix3 : String := "urn:sabrina:absorbs3:"
+def subAbsorbBasePrefix : String := "urn:sabrina:absorbs:"
 
-/-- Definition absorption, three inclusion-absorption passes (one existential each), then
-    model-equivalent rewrites of the remaining complex antecedents and domains. -/
+def subAbsorbRoundPrefix (r : Nat) : String :=
+  subAbsorbBasePrefix ++ Nat.repr r ++ ":"
+
+private theorem startsWith_append_false {s p suf : String} (h : s.startsWith p = false) :
+    s.startsWith (p ++ suf) = false := by
+  cases h2 : s.startsWith (p ++ suf)
+  · rfl
+  · exfalso
+    simp only [Bool.eq_false_iff, ne_eq] at h
+    have hp : (p ++ suf).toList <+: s.toList := by simpa using h2
+    obtain ⟨t, ht⟩ := hp
+    have h1 : s.startsWith p = true := by
+      have hp' : p.toList <+: s.toList := ⟨suf.toList ++ t, by simpa [String.toList_append, List.append_assoc] using ht⟩
+      simpa using hp'
+    exact h h1
+
+private theorem exprUsesPrefix_append_false {p suf : String} :
+    ∀ {e : ClassExpr}, exprUsesPrefix p e = false → exprUsesPrefix (p ++ suf) e = false := by
+  intro e
+  induction e with
+  | named c => intro h; exact startsWith_append_false h
+  | complement a ih => intro h; exact ih h
+  | intersection a b iha ihb =>
+    intro h; simp only [exprUsesPrefix, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨iha h.1, ihb h.2⟩
+  | union a b iha ihb =>
+    intro h; simp only [exprUsesPrefix, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨iha h.1, ihb h.2⟩
+  | objectSome _ a ih | objectAll _ a ih | objectMin _ _ a ih | objectMax _ _ a ih
+  | objectExact _ _ a ih => intro h; exact ih h
+  | _ => intro _; rfl
+
+private theorem any_exprUsesPrefix_append_false {p suf : String} {cs : List ClassExpr}
+    (h : cs.any (exprUsesPrefix p) = false) : cs.any (exprUsesPrefix (p ++ suf)) = false := by
+  rw [List.any_eq_false] at h ⊢
+  intro c hc hcu
+  have := exprUsesPrefix_append_false (suf := suf) (Bool.eq_false_iff.mpr (h c hc))
+  rw [this] at hcu; cases hcu
+
+private theorem axiomUsesPrefix_append_false {p suf : String} {ax : Axiom}
+    (h : axiomUsesPrefix p ax = false) : axiomUsesPrefix (p ++ suf) ax = false := by
+  cases ax with
+  | subClassOf a b =>
+    simp only [axiomUsesPrefix, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨exprUsesPrefix_append_false h.1, exprUsesPrefix_append_false h.2⟩
+  | equivalentClasses cs => exact any_exprUsesPrefix_append_false h
+  | disjointClasses cs => exact any_exprUsesPrefix_append_false h
+  | disjointUnion hd cs =>
+    simp only [axiomUsesPrefix, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨startsWith_append_false h.1, any_exprUsesPrefix_append_false h.2⟩
+  | objectPropertyDomain _ c | objectPropertyRange _ c | dataPropertyDomain _ c
+  | hasKey c _ _ | classAssertion c _ => exact exprUsesPrefix_append_false h
+  | _ => rfl
+
+/-- Run up to `n` rounds of inclusion absorption with distinct prefixes under
+    `subAbsorbBasePrefix`, stopping early once no `subClassOf` antecedent contains
+    an absorbable existential conjunct. -/
+def subAbsorbIter : Nat → Ontology → Ontology
+  | 0, o => o
+  | r + 1, o =>
+    if o.any (fun | .subClassOf lhs _ => (pullExists lhs).isSome | _ => false) then
+      subAbsorbIter r (subAbsorbPass (subAbsorbRoundPrefix r) o)
+    else o
+
+private theorem subAbsorbIter_append_sat_iff {D : DatatypeMap} (n : Nat) (o q : Ontology)
+    (hq : ∀ ax ∈ q, axiomUsesPrefix subAbsorbBasePrefix ax = false) :
+    Satisfiable D (subAbsorbIter n o ++ q) ↔ Satisfiable D (o ++ q) := by
+  induction n generalizing o with
+  | zero => exact Iff.rfl
+  | succ r ih =>
+    unfold subAbsorbIter
+    split
+    · have hqr : ∀ ax ∈ q, axiomUsesPrefix (subAbsorbRoundPrefix r) ax = false := fun ax hax => by
+        have h := axiomUsesPrefix_append_false (suf := Nat.repr r ++ ":") (hq ax hax)
+        simpa [subAbsorbRoundPrefix, String.append_assoc] using h
+      exact (ih _).trans (subAbsorbPass_append_sat_iff (subAbsorbRoundPrefix r) o q hqr)
+    · exact Iff.rfl
+
+/-- Definition absorption, iterative existential absorption (up to 32 rounds with early exit),
+    and final exact-inclusion rewrites. -/
 def absorbOntology (o : Ontology) : Ontology :=
-  (subAbsorbPass subAbsorbPrefix3 (subAbsorbPass subAbsorbPrefix2
-    (subAbsorbPass subAbsorbPrefix1 (absorbDefinitions o)))).flatMap rewriteExactInclusions
+  (subAbsorbIter 32 (absorbDefinitions o)).flatMap rewriteExactInclusions
 
 /-- All passes preserve satisfiability under added axioms that use none of the reserved
     prefixes, such as the witness axiom of a subsumption query. -/
 theorem absorbOntology_append_sat_iff {D : DatatypeMap} (o q : Ontology)
     (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false)
-    (hq1 : ∀ ax ∈ q, axiomUsesPrefix subAbsorbPrefix1 ax = false)
-    (hq2 : ∀ ax ∈ q, axiomUsesPrefix subAbsorbPrefix2 ax = false)
-    (hq3 : ∀ ax ∈ q, axiomUsesPrefix subAbsorbPrefix3 ax = false) :
+    (hqSub : ∀ ax ∈ q, axiomUsesPrefix subAbsorbBasePrefix ax = false) :
     Satisfiable D (absorbOntology o ++ q) ↔ Satisfiable D (o ++ q) :=
   (exactInclusions_append_sat_iff _ q).trans <|
-    (subAbsorbPass_append_sat_iff _ _ q hq3).trans <|
-    (subAbsorbPass_append_sat_iff _ _ q hq2).trans <|
-    (subAbsorbPass_append_sat_iff _ _ q hq1).trans <|
+    (subAbsorbIter_append_sat_iff 32 _ q hqSub).trans <|
     absorbDefinitions_append_sat_iff o q hq
 
 /-- All passes preserve satisfiability. -/
 theorem absorbOntology_sat_iff {D : DatatypeMap} (o : Ontology) :
     Satisfiable D (absorbOntology o) ↔ Satisfiable D o := by
-  simpa using absorbOntology_append_sat_iff (D := D) o [] (by simp) (by simp) (by simp) (by simp)
+  simpa using absorbOntology_append_sat_iff (D := D) o [] (by simp) (by simp)
 
 /-! ### Subsumption queries through absorption -/
 
@@ -1060,22 +1167,18 @@ section
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
 open Sabrina.OWL2.Datatypes (datatypeMap)
 
-/-- Whether an IRI uses any of the four reserved fresh prefixes introduced by
+/-- Whether an IRI uses any of the reserved fresh prefixes introduced by
     `RoleAbsorption.absorbOntology`. -/
 def usesAbsorbPrefix (s : IRI) : Bool :=
   s.startsWith absorbPrefix ||
-  s.startsWith subAbsorbPrefix1 ||
-  s.startsWith subAbsorbPrefix2 ||
-  s.startsWith subAbsorbPrefix3
+  s.startsWith subAbsorbBasePrefix
 
 private theorem not_usesPrefix_of_not_usesAbsorbPrefix {s : IRI} (h : usesAbsorbPrefix s = false) :
     s.startsWith absorbPrefix = false ∧
-    s.startsWith subAbsorbPrefix1 = false ∧
-    s.startsWith subAbsorbPrefix2 = false ∧
-    s.startsWith subAbsorbPrefix3 = false := by
+    s.startsWith subAbsorbBasePrefix = false := by
   unfold usesAbsorbPrefix at h
   simp only [Bool.or_eq_false_iff] at h
-  exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+  exact h
 
 private theorem entails_iff_not_sat_counter {O : Ontology} {qAx wAx : Axiom}
     (hneg : negateQueryAxiom qAx = some wAx) :
@@ -1108,8 +1211,8 @@ theorem absorbOntology_entails_subClass_iff {o : Ontology} {a b : IRI}
   have hcons : ∀ O : Ontology, Satisfiable datatypeMap (wAx :: O) ↔ Satisfiable datatypeMap (O ++ [wAx]) := fun O =>
     satisfiable_congr_mem fun ax => by simp [or_comm]
   rw [hcons (absorbOntology o), hcons o]
-  obtain ⟨ha0, ha1, ha2, ha3⟩ := not_usesPrefix_of_not_usesAbsorbPrefix ha
-  obtain ⟨hb0, hb1, hb2, hb3⟩ := not_usesPrefix_of_not_usesAbsorbPrefix hb
+  obtain ⟨ha0, ha1⟩ := not_usesPrefix_of_not_usesAbsorbPrefix ha
+  obtain ⟨hb0, hb1⟩ := not_usesPrefix_of_not_usesAbsorbPrefix hb
   have hw : ∀ pre : String, pre.toList.head? = some 'u' →
       a.startsWith pre = false → b.startsWith pre = false →
       ∀ ax ∈ [wAx], axiomUsesPrefix pre ax = false := by
@@ -1119,9 +1222,7 @@ theorem absorbOntology_entails_subClass_iff {o : Ontology} {a b : IRI}
       not_prefix_thing_of_head_u hhead]
   exact absorbOntology_append_sat_iff o [wAx]
     (hw absorbPrefix (by decide) ha0 hb0)
-    (hw subAbsorbPrefix1 (by decide) ha1 hb1)
-    (hw subAbsorbPrefix2 (by decide) ha2 hb2)
-    (hw subAbsorbPrefix3 (by decide) ha3 hb3)
+    (hw subAbsorbBasePrefix (by decide) ha1 hb1)
 
 private theorem entails_unsat_iff_not_sat_witness (O : Ontology) (a : IRI) :
     Entails datatypeMap O [.subClassOf (.named a) (.named nothing)] ↔
@@ -1156,7 +1257,7 @@ theorem absorbOntology_entails_unsat_iff {o : Ontology} {a : IRI}
   have hcons : ∀ O : Ontology, Satisfiable datatypeMap (wAx :: O) ↔ Satisfiable datatypeMap (O ++ [wAx]) := fun O =>
     satisfiable_congr_mem fun ax => by simp [or_comm]
   rw [hcons (absorbOntology o), hcons o]
-  obtain ⟨ha0, ha1, ha2, ha3⟩ := not_usesPrefix_of_not_usesAbsorbPrefix ha
+  obtain ⟨ha0, ha1⟩ := not_usesPrefix_of_not_usesAbsorbPrefix ha
   have hw : ∀ pre : String, pre.toList.head? = some 'u' →
       a.startsWith pre = false →
       ∀ ax ∈ [wAx], axiomUsesPrefix pre ax = false := by
@@ -1166,9 +1267,7 @@ theorem absorbOntology_entails_unsat_iff {o : Ontology} {a : IRI}
       not_prefix_thing_of_head_u hhead]
   exact absorbOntology_append_sat_iff o [wAx]
     (hw absorbPrefix (by decide) ha0)
-    (hw subAbsorbPrefix1 (by decide) ha1)
-    (hw subAbsorbPrefix2 (by decide) ha2)
-    (hw subAbsorbPrefix3 (by decide) ha3)
+    (hw subAbsorbBasePrefix (by decide) ha1)
 
 end
 

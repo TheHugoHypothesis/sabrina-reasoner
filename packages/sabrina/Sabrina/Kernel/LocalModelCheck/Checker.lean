@@ -182,50 +182,59 @@ def allLocalCanonRevGraphSteps (ix : CoreTBox.Index) (ctx : LocalCertCtx) (g : L
     (locInn.getD w #[]).all (fun p => f p.1 (.localNode p.2))) &&
   (g.out.getD u' #[]).all (fun e => f (ix.inverse.getD e.role e.role) (targetCanon ctx locTbl e.target))
 
-private def enqueueVisPair (vm : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))
-    (qm : Std.HashMap (Nat × Nat) (Array (Nat × Nat)))
-    (tp : Array (Nat × Nat)) (pg : Nat × Nat) (u' q' : Nat) :
-    Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) ×
-      Std.HashMap (Nat × Nat) (Array (Nat × Nat)) × Array (Nat × Nat) :=
-  if (vm.getD pg {}).contains (u', q') then (vm, qm, tp)
-  else
-    let tp' := if vm.contains pg then tp else tp.push pg
-    (vm.alter pg (fun o => some ((o.getD {}).insert (u', q'))),
-     qm.alter pg (fun o => some ((o.getD #[]).push (u', q'))),
-     tp')
-
 /-- Untrusted O(|g|) builder for `localAllVis` (chain-universal forward closure on `g`
-    over exact nominal-collapsed steps). -/
+    over exact nominal-collapsed steps). Uses dense pair IDs, packed `u * stride + q` keys,
+    precomputed local canonical adjacency, and parallel per-pair BFS on large graphs. -/
 def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
     (ctx : LocalCertCtx) (g : LocalGraph) (locInn : Array (Array (Nat × Nat)))
     (locTbl : LocalCanonTable) (auto : RoleAuto) :
     Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := Id.run do
   let m := g.rep.size
-  let mut queues : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) := {}
-  let mut visMap : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
-  let mut touchedPairs : Array (Nat × Nat) := #[]
+  let stride := max 1 auto.numStates
   let isCanonLoc (u : Nat) : Bool := locTbl.canonArr.getD u (.localNode u) == .localNode u
+  -- Precompute canonical local-to-local adjacency once across all `(ρ', g')` pairs.
+  let locCanonAdj : Array (Array (Nat × Nat)) := Id.run do
+    let mut adj : Array (Array (Nat × Nat)) := Array.replicate m #[]
+    for u in [0:m] do
+      if !isCanonLoc u then continue
+      let mut es : Array (Nat × Nat) := #[]
+      for e in g.out.getD u #[] do
+        if let .localNode u' := targetCanon ctx locTbl e.target then
+          es := es.push (e.role, u')
+      for w in locTbl.members.getD u #[] do
+        for (ρ_in, u') in locInn.getD w #[] do
+          if isCanonLoc u' then
+            es := es.push (ix.inverse.getD ρ_in ρ_in, u')
+      for a in g.loops.getD u {} do
+        es := es.push (a, u)
+      if !es.isEmpty then adj := adj.set! u es
+    return adj
+  let mut pairIdx : Std.HashMap (Nat × Nat) Nat := {}
+  let mut touchedPairs : Array (Nat × Nat) := #[]
+  let mut pairSeeds : Array (Array Nat) := #[]
   for u in [0:m] do
     -- Seed 1: 1-step local canonical successors from local nodes carrying chain-affected `.all ρ' g'`.
     if let .localNode cu := locTbl.canonArr.getD u (.localNode u) then
-      for j in g.labelList.getD u #[] do
-        if let .all ρ' g' := c.table.nodes.getD j .top then
-          if ctx.affSet.contains ρ' then
-            let q0 := auto.init.getD ρ' 0
-            let step0 := auto.step.getD q0 {}
-            if !step0.isEmpty then
-              for e in g.out.getD cu #[] do
-                if let .localNode u' := targetCanon ctx locTbl e.target then
-                  if let some q' := step0[e.role]? then
-                    (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') u' q'
-              for w in locTbl.members.getD cu #[] do
-                for (ρ_in, u') in locInn.getD w #[] do
-                  if isCanonLoc u' then
-                    if let some q' := step0[ix.inverse.getD ρ_in ρ_in]? then
-                      (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') u' q'
-              for a in g.loops.getD cu {} do
-                if let some q' := step0[a]? then
-                  (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') cu q'
+      let adjCu := locCanonAdj.getD cu #[]
+      if !adjCu.isEmpty then
+        for j in g.labelList.getD u #[] do
+          if let .all ρ' g' := c.table.nodes.getD j .top then
+            if ctx.affSet.contains ρ' then
+              let q0 := auto.init.getD ρ' 0
+              let step0 := auto.step.getD q0 {}
+              if !step0.isEmpty then
+                for (a, u') in adjCu do
+                  if let some q' := step0[a]? then
+                    let pg := (ρ', g')
+                    let pk := u' * stride + q'
+                    match pairIdx[pg]? with
+                    | some pid =>
+                      pairSeeds := pairSeeds.modify pid (·.push pk)
+                    | none =>
+                      let pid := touchedPairs.size
+                      pairIdx := pairIdx.insert pg pid
+                      touchedPairs := touchedPairs.push pg
+                      pairSeeds := pairSeeds.push #[pk]
     -- Seed 2: transitions crossing a graft/nominal-collapsed edge into a canonical `.satNode cv`.
     if isCanonLoc u then
       for e in g.out.getD u #[] do
@@ -234,39 +243,79 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
           for (ρ', g') in ctx.stChainAlls.getD cv #[] do
             let q0 := auto.init.getD ρ' 0
             if let some q' := (auto.step.getD q0 {})[a]? then
-              (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') u q'
-          for (ρ', g', q) in ctx.visByNode.getD cv #[] do
+              let pg := (ρ', g')
+              let pk := u * stride + q'
+              match pairIdx[pg]? with
+              | some pid =>
+                pairSeeds := pairSeeds.modify pid (·.push pk)
+              | none =>
+                let pid := touchedPairs.size
+                pairIdx := pairIdx.insert pg pid
+                touchedPairs := touchedPairs.push pg
+                pairSeeds := pairSeeds.push #[pk]
+          for x in ctx.visByNode.getD cv #[] do
+            let (ρ', g', q) := unpackVisNode ctx.visNodeStrideG ctx.visNodeStrideQ x
             if let some q' := (auto.step.getD q {})[a]? then
-              (visMap, queues, touchedPairs) := enqueueVisPair visMap queues touchedPairs (ρ', g') u q'
+              let pg := (ρ', g')
+              let pk := u * stride + q'
+              match pairIdx[pg]? with
+              | some pid =>
+                pairSeeds := pairSeeds.modify pid (·.push pk)
+              | none =>
+                let pid := touchedPairs.size
+                pairIdx := pairIdx.insert pg pid
+                touchedPairs := touchedPairs.push pg
+                pairSeeds := pairSeeds.push #[pk]
   if touchedPairs.isEmpty then return {}
-  let mut out : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
-  for pg in touchedPairs do
-    let mut vis := visMap.getD pg {}
-    visMap := visMap.erase pg
-    let mut queue := queues.getD pg #[]
-    queues := queues.erase pg
+  let bfsOne := fun (seeds : Array Nat) => Id.run do
+    let mut visPacked : Std.HashSet Nat := {}
+    let mut queue : Array Nat := Array.mkEmpty seeds.size
+    for pk in seeds do
+      if !visPacked.contains pk then
+        visPacked := visPacked.insert pk; queue := queue.push pk
     let mut head := 0
     while head < queue.size do
-      let (u, q) := queue[head]!
+      let pk := queue[head]!
       head := head + 1
+      let u := pk / stride
+      let q := pk % stride
       let stepQ := auto.step.getD q {}
       if stepQ.isEmpty then continue
-      for e in g.out.getD u #[] do
-        if let .localNode u' := targetCanon ctx locTbl e.target then
-          if let some q' := stepQ[e.role]? then
-            if !vis.contains (u', q') then
-              vis := vis.insert (u', q'); queue := queue.push (u', q')
-      for w in locTbl.members.getD u #[] do
-        for (ρ_in, u') in locInn.getD w #[] do
-          if isCanonLoc u' then
-            if let some q' := stepQ[ix.inverse.getD ρ_in ρ_in]? then
-              if !vis.contains (u', q') then
-                vis := vis.insert (u', q'); queue := queue.push (u', q')
-      for a in g.loops.getD u {} do
+      for (a, u') in locCanonAdj.getD u #[] do
         if let some q' := stepQ[a]? then
-          if !vis.contains (u, q') then
-            vis := vis.insert (u, q'); queue := queue.push (u, q')
-    if !vis.isEmpty then out := out.insert pg vis
+          let pk' := u' * stride + q'
+          if !visPacked.contains pk' then
+            visPacked := visPacked.insert pk'; queue := queue.push pk'
+    let mut vis : Std.HashSet (Nat × Nat) := {}
+    for pk in queue do
+      vis := vis.insert (pk / stride, pk % stride)
+    return vis
+  let runSlice := fun (lo hi : Nat) => Id.run do
+    let mut res : Array ((Nat × Nat) × Std.HashSet (Nat × Nat)) := Array.mkEmpty (hi - lo)
+    for pid in [lo:hi] do
+      let vis := bfsOne (pairSeeds[pid]!)
+      if !vis.isEmpty then
+        res := res.push (touchedPairs[pid]!, vis)
+    return res
+  let results : Array ((Nat × Nat) × Std.HashSet (Nat × Nat)) :=
+    if touchedPairs.size < 64 then runSlice 0 touchedPairs.size
+    else Id.run do
+      let chunks := 8
+      let sz := (touchedPairs.size + chunks - 1) / chunks
+      let mut tasks : Array (Task (Array ((Nat × Nat) × Std.HashSet (Nat × Nat)))) := #[]
+      for k in [0:chunks] do
+        let lo := k * sz
+        let hi := min touchedPairs.size (lo + sz)
+        if lo < hi then
+          tasks := tasks.push (Task.spawn fun _ => runSlice lo hi)
+      let mut merged : Array ((Nat × Nat) × Std.HashSet (Nat × Nat)) := #[]
+      for tk in tasks do
+        for item in tk.get do
+          merged := merged.push item
+      return merged
+  let mut out : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
+  for (pg, vis) in results do
+    out := out.insert pg vis
   return out
 
 /-- Untrusted O(|g|) builder for local chain-existential backward-closure map
@@ -530,6 +579,21 @@ def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Boo
         !localTargetHasNom c ctx g e.target && (ix.superRoles.getD e.role #[]).contains ρ &&
         (localTargetLabels st g e.target).contains f && decide (cnt ≤ e.count + 1)))
 
+@[inline] def parAllHashMapIf {κ ν : Type} [BEq κ] [Hashable κ]
+    (usePar : Bool) (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
+  if usePar then parAllHashMap m f else allHashMap m f
+
+theorem parAllHashMapIf_sound {κ ν : Type} [BEq κ] [Hashable κ] [LawfulBEq κ]
+    {usePar : Bool} {m : Std.HashMap κ ν} {f : κ → ν → Bool}
+    (h : parAllHashMapIf usePar m f = true) :
+    ∀ k v, m[k]? = some v → f k v = true := by
+  unfold parAllHashMapIf at h
+  cases usePar
+  · simp only [Bool.false_eq_true, ↓reduceIte] at h
+    exact allHashMap_sound h
+  · simp only [↓reduceIte] at h
+    exact parAllHashMap_sound h
+
 /-- Executable O(|g|) verifier certifying that `g` grafted onto `(st, crit)` yields a
     `SatClosed` completion graph and therefore a model of `p` realizing `g.labels[0]`. -/
 def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
@@ -612,7 +676,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
       | none => true
       | some auto =>
         -- 1. Every `(u, q) ∈ locAllVis[(ρ', g')]` is locally closed and respects `ctx.visByPair` across graft edges.
-        let locVisOk := allHashMap locAllVis fun pg lvis =>
+        let locVisOk := parAllHashMapIf (decide (m ≥ 256)) locAllVis fun pg lvis =>
           let stVis := ctx.visByPair.getD pg {}
           let g' := pg.2
           allHashSet lvis fun uq =>
@@ -642,8 +706,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
                   match (auto.step.getD q0 {})[a]? with
                   | none => true
                   | some q' => lvis.contains (u, q')
-                let visStepOk := (ctx.visByNode.getD cv #[]).all fun pgq =>
-                  let (ρ', g', q) := pgq
+                let visStepOk := (ctx.visByNode.getD cv #[]).all fun x =>
+                  let (ρ', g', q) := unpackVisNode ctx.visNodeStrideG ctx.visNodeStrideQ x
                   match (auto.step.getD q {})[a]? with
                   | none => true
                   | some q' => (locAllVis.getD (ρ', g') {}).contains (u, q')

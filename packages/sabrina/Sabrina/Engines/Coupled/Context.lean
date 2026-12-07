@@ -57,7 +57,8 @@ structure CoupledSearchCtx where
   satActive : Array Bool                                 -- isActiveB st crit v
   -- Precomputed per-sat-node backward-universal list `(ρ', g')` for fast graft checks
   satBackAlls : Array (Std.HashMap Nat (Array Nat))
-  satChainInByRole : Array (Std.HashMap Nat (Array (Nat × Nat × Nat))) := #[] -- v ↦ (stepRole ↦ #[(ρ', g', q')])
+  satChainInByRole : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) := #[] -- v ↦ (stepRole ↦ #[(q', #[(ρ', g')])])
+  relStepsByRole : Std.HashMap Nat (Array (Nat × Nat)) := {} -- stepRole ↦ #[(q, q')] for q ∈ ctx.relStates
   hasAnyNom : Bool := false
   /-- Cap on local completion-graph nodes per query. Not ontology-tuned: `searchSatCoupled` doubles it
       (and quadruples the call budget) each time a query ends `.incomplete`. -/
@@ -95,6 +96,9 @@ structure CoupledSearchCtx where
   nodeFirst : Bool := false
   /-- Critical-ABox search only: saturation nodes the graft will deactivate (no `.satNode` edges). -/
   graftBan : Std.HashSet Nat := {}
+  /-- Local node reuse aggressiveness: 2 = full (`exact + subRep + subAny + compatRep + self-loop`),
+      1 = chain-guarded `exact + subRep + compatRep`, 0 = chain-guarded `exact` only. -/
+  reuseMode : Nat := 2
 
 private def mapPushArr {α β : Type} [BEq α] [Hashable α]
     (m : Std.HashMap α (Array β)) (k : α) (v : β) : Std.HashMap α (Array β) :=
@@ -219,24 +223,73 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
       satBackAlls := satBackAlls.push alls
     else
       satBackAlls := satBackAlls.push {}
-  let mut satChainInByRole : Array (Std.HashMap Nat (Array (Nat × Nat × Nat))) := #[]
-  if let some auto := ctx.auto? then
-    satChainInByRole := Array.mkEmpty n
-    for v in [0:n] do
-      let allsV := ctx.stChainAlls.getD v #[]
-      let visV := ctx.visByNode.getD v #[]
-      if !satActive.getD v false || (allsV.isEmpty && visV.isEmpty) then
-        satChainInByRole := satChainInByRole.push {}
-      else
-        let mut byRole : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
-        for (ρ', g') in allsV do
-          let q0 := auto.init.getD ρ' 0
-          for (a, q') in auto.step.getD q0 {} do
-            byRole := mapPushArr byRole a (ρ', g', q')
-        for (ρ', g', q) in visV do
-          for (a, q') in auto.step.getD q {} do
-            byRole := mapPushArr byRole a (ρ', g', q')
-        satChainInByRole := satChainInByRole.push byRole
+  let satChainInByRole : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) :=
+    match ctx.auto? with
+    | none => #[]
+    | some auto =>
+      let buildRange := fun (lo hi : Nat) => Id.run do
+        let mut out : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) := Array.mkEmpty (hi - lo)
+        for v in [lo:hi] do
+          let allsV := ctx.stChainAlls.getD v #[]
+          let visV := ctx.visByNode.getD v #[]
+          if !satActive.getD v false || (allsV.isEmpty && visV.isEmpty) then
+            out := out.push {}
+          else
+            -- Group all `(ρ', g')` on `v` by their current automaton state `q` first so we expand
+            -- `auto.stepList[q]` once per distinct state `q` instead of once per `(ρ', g')` pair.
+            let mut qIdx : Std.HashMap Nat Nat := {}
+            let mut qStates : Array Nat := #[]
+            let mut qPairs : Array (Array (Nat × Nat)) := #[]
+            for (ρ', g') in allsV do
+              let q0 := auto.init.getD ρ' 0
+              match qIdx[q0]? with
+              | some qi => qPairs := qPairs.modify qi (·.push (ρ', g'))
+              | none =>
+                let qi := qStates.size
+                qIdx := qIdx.insert q0 qi
+                qStates := qStates.push q0
+                qPairs := qPairs.push #[(ρ', g')]
+            for x in visV do
+              let (ρ', g', q) := unpackVisNode ctx.visNodeStrideG ctx.visNodeStrideQ x
+              match qIdx[q]? with
+              | some qi => qPairs := qPairs.modify qi (·.push (ρ', g'))
+              | none =>
+                let qi := qStates.size
+                qIdx := qIdx.insert q qi
+                qStates := qStates.push q
+                qPairs := qPairs.push #[(ρ', g')]
+            let mut byRole : Std.HashMap Nat (Array (Nat × Array (Nat × Nat))) := {}
+            for qi in [0:qStates.size] do
+              let q := qStates[qi]!
+              let pairs := qPairs[qi]!
+              for (a, q') in auto.stepList.getD q #[] do
+                byRole := mapPushArr byRole a (q', pairs)
+            out := out.push byRole
+        return out
+      if n < 1024 then buildRange 0 n
+      else Id.run do
+        let chunks := 8
+        let sz := (n + chunks - 1) / chunks
+        let mut tasks : Array (Task (Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))))) := #[]
+        for k in [0:chunks] do
+          let lo := k * sz
+          let hi := min n (lo + sz)
+          if lo < hi then
+            tasks := tasks.push (Task.spawn fun _ => buildRange lo hi)
+        let mut merged : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) := Array.mkEmpty n
+        for tk in tasks do
+          for mp in tk.get do merged := merged.push mp
+        return merged
+  let relStepsByRole : Std.HashMap Nat (Array (Nat × Nat)) :=
+    match ctx.auto? with
+    | none => {}
+    | some auto => Id.run do
+      if ctx.chainExistTriples.isEmpty || ctx.relStates.isEmpty then return {}
+      let mut mp : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      for q in ctx.relStates do
+        for (r, q') in auto.stepList.getD q #[] do
+          mp := mapPushArr mp r (q, q')
+      return mp
   let mut existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
   let mut hasExistFiller : Array Bool := Array.replicate csz false
   for (r, fks) in ctx.existByRole do
@@ -362,7 +415,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     irrefByRole, asymByRole, disjByRole, refArr,
     classAssByNom, sameIndByNom, diffIndByNom,
     objAssByNom, objAssByTgt, negObjByRole, dataAssByNom,
-    satActive, satBackAlls, satChainInByRole,
+    satActive, satBackAlls, satChainInByRole, relStepsByRole,
     hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
     unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs,

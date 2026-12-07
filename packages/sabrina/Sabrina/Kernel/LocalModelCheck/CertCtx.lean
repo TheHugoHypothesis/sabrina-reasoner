@@ -70,6 +70,32 @@ theorem conjRefutedLocalD_sound (c : CoreTBox p) {dualOf : Array (Option Nat)}
           | _ => rw [hnd] at h; cases h
         · rw [if_neg hkN] at h; cases h
 
+/-- Pack `(ρ', g, q)` into a single unboxed scalar `Nat` for `LocalCertCtx.visByNode`,
+    eliminating ~40M boxed `Prod` allocations and `lean_mark_mt` traversals on large chain graphs. -/
+@[inline] def packVisNode (strideG strideQ ρ' g q : Nat) : Nat :=
+  (ρ' * strideG + g) * strideQ + q
+
+@[inline] def unpackVisNode (strideG strideQ x : Nat) : Nat × Nat × Nat :=
+  let q := x % strideQ
+  let pg := x / strideQ
+  (pg / strideG, pg % strideG, q)
+
+theorem unpackVisNode_packVisNode {strideG strideQ ρ' g q : Nat}
+    (hg : g < strideG) (hq : q < strideQ) :
+    unpackVisNode strideG strideQ (packVisNode strideG strideQ ρ' g q) = (ρ', g, q) := by
+  have hQpos : 0 < strideQ := Nat.lt_of_le_of_lt (Nat.zero_le _) hq
+  have hGpos : 0 < strideG := Nat.lt_of_le_of_lt (Nat.zero_le _) hg
+  unfold unpackVisNode packVisNode
+  have hmodQ : ((ρ' * strideG + g) * strideQ + q) % strideQ = q := by
+    rw [Nat.mul_add_mod_self_right, Nat.mod_eq_of_lt hq]
+  have hdivQ : ((ρ' * strideG + g) * strideQ + q) / strideQ = ρ' * strideG + g := by
+    rw [Nat.mul_comm (ρ' * strideG + g) strideQ, Nat.mul_add_div hQpos, Nat.div_eq_of_lt hq, Nat.add_zero]
+  have hdivG : (ρ' * strideG + g) / strideG = ρ' := by
+    rw [Nat.mul_comm ρ' strideG, Nat.mul_add_div hGpos, Nat.div_eq_of_lt hg, Nat.add_zero]
+  have hmodG : (ρ' * strideG + g) % strideG = g := by
+    rw [Nat.mul_add_mod_self_right, Nat.mod_eq_of_lt hg]
+  simp only [hmodQ, hdivQ, hdivG, hmodG]
+
 /-- Precomputed, once-per-ontology context enabling O(|g|) verification of local completion graphs
     grafted onto a certified global saturation `(st, crit)`. -/
 structure LocalCertCtx where
@@ -95,7 +121,9 @@ structure LocalCertCtx where
   -- Chain-universal forward-closure cache on `st` (non-empty only when `hasActiveChainAll = true`).
   stChainAlls : Array (Array (Nat × Nat))
   visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))
-  visByNode : Array (Array (Nat × Nat × Nat))
+  visByNode : Array (Array Nat)
+  visNodeStrideG : Nat := 1
+  visNodeStrideQ : Nat := 1
   -- Chain-existential backward-closure cache on `st` (non-empty only when `!chainExistTriples.isEmpty`).
   reachByRole : Std.HashMap Nat (Std.HashSet Nat)
   relStates : Std.HashSet Nat
@@ -205,8 +233,10 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
   let mut stNomUsers : Std.HashMap Nat (Array Nat) := {}
   let mut stNoActiveInn : Array Bool := Array.replicate n false
   let mut stPredSet : Std.HashSet Nat := {}
+  let mut hasActive := false
   for v in [0:n] do
     if !isActiveB st crit v then continue
+    hasActive := true
     let ll := st.labelList.getD v #[]
     if hasPosNomList c ll then stHasNom := stHasNom.set! v true
     let iso := (st.out.getD v #[]).isEmpty && (st.inn.getD v #[]).isEmpty && (st.loops.getD v {}).isEmpty
@@ -263,12 +293,17 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
             q := q.push p
       if ok then
         stNomCanOverride := stNomCanOverride.set! v true
-  -- Also collect chain-affected `.all ρ' g'` from critical non-clashed nodes so graft edges
-  -- from local nodes to active `.satNode`s find safe `(v, q')` in `ctx.visByPair`.
+  -- Also collect chain-affected `.all ρ' g'` from critical non-clashed nodes that directly border
+  -- an active node, so graft edges from local nodes to active `.satNode`s find safe `(v, q')` in
+  -- `ctx.visByPair` without running full-graph BFSes over disconnected critical subgraphs.
   let mut critRootsByPair : Std.HashMap (Nat × Nat) (Array Nat) := {}
-  if auto?.isSome then
+  if hasActive && auto?.isSome then
     for v in [0:n] do
       if isActiveB st crit v || st.clashed.getD v false then continue
+      let touchesActive :=
+        (st.out.getD v #[]).any (fun e => isActiveB st crit e.target) ||
+        (st.inn.getD v #[]).any (fun p => isActiveB st crit p.2)
+      if !touchesActive then continue
       for j in st.labelList.getD v #[] do
         if let .all ρ' g := t.nodes.getD j .top then
           if affSet.contains ρ' then
@@ -286,14 +321,51 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
       mems := mems.modify r (·.push v)
     return (cArr, mems)
   let stCanonOf (u : Nat) : Nat := stCanonArr.getD u u
-  -- Forward BFS for active chain universals on `st` (only when `hasActiveChainAll` and `auto? = some auto`).
+  -- Forward BFS for active chain universals on `st` (only when `hasActive`, `hasActiveChainAll`, and `auto? = some auto`).
   let mut visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
-  let mut visByNode : Array (Array (Nat × Nat × Nat)) := Array.replicate n #[]
-  if hasActiveChainAll then
+  let mut visByNode : Array (Array Nat) := Array.replicate n #[]
+  let visNodeStrideG : Nat := max 1 t.nodes.size
+  let visNodeStrideQ : Nat := match auto? with | some auto => max 1 auto.numStates | none => 1
+  if hasActive && hasActiveChainAll then
     if let some auto := auto? then
-      let mut allPairs : Std.HashSet (Nat × Nat) := {}
-      for (pg, _) in rootsByPair do allPairs := allPairs.insert pg
-      for (pg, _) in critRootsByPair do allPairs := allPairs.insert pg
+      let mut allPairsSet : Std.HashSet (Nat × Nat) := {}
+      let mut allPairsArr : Array (Nat × Nat) := #[]
+      for (pg, _) in rootsByPair do
+        if !allPairsSet.contains pg then
+          allPairsSet := allPairsSet.insert pg; allPairsArr := allPairsArr.push pg
+      for (pg, _) in critRootsByPair do
+        if !allPairsSet.contains pg then
+          allPairsSet := allPairsSet.insert pg; allPairsArr := allPairsArr.push pg
+      -- Precompute canonical active adjacency once across all `(ρ', g)` pairs.
+      let activeAdj : Array (Array (Nat × Nat)) := Id.run do
+        let mut adj : Array (Array (Nat × Nat)) := Array.replicate n #[]
+        for u in [0:n] do
+          if !isActiveB st crit u || stCanonOf u != u then continue
+          let mut es : Array (Nat × Nat) := #[]
+          for e in st.out.getD u #[] do
+            if isActiveB st crit e.target then
+              es := es.push (e.role, stCanonOf e.target)
+          for w in stNomMembers.getD u #[] do
+            for (ρ_in, u') in st.inn.getD w #[] do
+              if isActiveB st crit u' then
+                es := es.push (ix.inverse.getD ρ_in ρ_in, stCanonOf u')
+          for a in st.loops.getD u {} do
+            es := es.push (a, u)
+          if !es.isEmpty then adj := adj.set! u es
+        return adj
+      let critAdj : Array (Array (Nat × Nat)) := Id.run do
+        let mut adj : Array (Array (Nat × Nat)) := Array.replicate n #[]
+        for v in [0:n] do
+          if isActiveB st crit v || st.clashed.getD v false then continue
+          let mut es : Array (Nat × Nat) := #[]
+          for e in st.out.getD v #[] do
+            if isActiveB st crit e.target then
+              es := es.push (e.role, stCanonOf e.target)
+          for (ρ_in, u') in st.inn.getD v #[] do
+            if isActiveB st crit u' then
+              es := es.push (ix.inverse.getD ρ_in ρ_in, stCanonOf u')
+          if !es.isEmpty then adj := adj.set! v es
+        return adj
       -- Active canonical nominal nodes referenced by a TBox concept (`.some`/`.min`/`.all`/`.max`/`.conj`/`.disj`),
       -- i.e. nominals a local model can actually graft onto along a chain-affected role.
       let activeTBoxCanonNoms : Array Nat := Id.run do
@@ -318,165 +390,153 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
                 seen := seen.insert cv
                 out := out.push cv
         return out
-      for pg in allPairs do
-        let (ρ', g) := pg
-        let q0 := auto.init.getD ρ' 0
-        let step0 := auto.step.getD q0 {}
-        if step0.isEmpty then continue
-        let mut bfsVis : Std.HashSet (Nat × Nat) := {}
-        let mut queue : Array (Nat × Nat) := #[]
-        let seedActive := fun (roots : Array Nat) (bv : Std.HashSet (Nat × Nat)) (q : Array (Nat × Nat)) =>
-          Id.run do
-            let mut bv := bv
-            let mut q := q
-            for v in roots do
-              let cv := stCanonOf v
-              for e in st.out.getD cv #[] do
-                if !st.clashed.getD e.target false then
-                  let cu' := if isActiveB st crit e.target then stCanonOf e.target else e.target
-                  if let some q' := step0[e.role]? then
-                    if !bv.contains (cu', q') then
-                      bv := bv.insert (cu', q'); q := q.push (cu', q')
-              for w in stNomMembers.getD cv #[] do
-                for (ρ_in, u') in st.inn.getD w #[] do
-                  if !st.clashed.getD u' false then
-                    let cu' := if isActiveB st crit u' then stCanonOf u' else u'
-                    let a := ix.inverse.getD ρ_in ρ_in
-                    if let some q' := step0[a]? then
-                      if !bv.contains (cu', q') then
-                        bv := bv.insert (cu', q'); q := q.push (cu', q')
-              for a in st.loops.getD cv {} do
-                if let some q' := step0[a]? then
-                  if !bv.contains (cv, q') then
-                    bv := bv.insert (cv, q'); q := q.push (cv, q')
-            return (bv, q)
-        let seedCrit := fun (roots : Array Nat) (bv : Std.HashSet (Nat × Nat)) (q : Array (Nat × Nat)) =>
-          Id.run do
-            let mut bv := bv
-            let mut q := q
-            for v in roots do
-              for e in st.out.getD v #[] do
-                if !st.clashed.getD e.target false then
-                  let cu' := if isActiveB st crit e.target then stCanonOf e.target else e.target
-                  if let some q' := step0[e.role]? then
-                    if !bv.contains (cu', q') then
-                      bv := bv.insert (cu', q'); q := q.push (cu', q')
-              for (ρ_in, u') in st.inn.getD v #[] do
-                if !st.clashed.getD u' false then
-                  let cu' := if isActiveB st crit u' then stCanonOf u' else u'
-                  let a := ix.inverse.getD ρ_in ρ_in
-                  if let some q' := step0[a]? then
-                    if !bv.contains (cu', q') then
-                      bv := bv.insert (cu', q'); q := q.push (cu', q')
-              for a in st.loops.getD v {} do
-                if let some q' := step0[a]? then
-                  if !bv.contains (v, q') then
-                    bv := bv.insert (v, q'); q := q.push (v, q')
-            return (bv, q)
-        (bfsVis, queue) := seedActive (rootsByPair.getD pg #[]) bfsVis queue
-        (bfsVis, queue) := seedCrit (critRootsByPair.getD pg #[]) bfsVis queue
-        -- Also seed active canonical TBox nominal nodes for every state `q'` reachable from `q0` (1+ steps),
-        -- so local models reaching an unvisited nominal via a chain-affected role find `(cv, q')` in
-        -- `visByPair`. Unsafe states are pruned by the backward-pruning pass below.
-        if !activeTBoxCanonNoms.isEmpty then
-          let mut stepTargets : Array Nat := #[]
+      let stride := max 1 auto.numStates
+      let stepTargetsByQ0 : Std.HashMap Nat (Array Nat) := Id.run do
+        if activeTBoxCanonNoms.isEmpty then return {}
+        let mut m : Std.HashMap Nat (Array Nat) := {}
+        for (ρ', _) in allPairsArr do
+          let q0 := auto.init.getD ρ' 0
+          if m.contains q0 then continue
+          let mut stTgt : Array Nat := #[]
           let mut qSeen : Std.HashSet Nat := {}
           let mut qTodo : Array Nat := #[]
           for (_, q') in auto.stepList.getD q0 #[] do
             if !qSeen.contains q' then
-              qSeen := qSeen.insert q'; qTodo := qTodo.push q'; stepTargets := stepTargets.push q'
+              qSeen := qSeen.insert q'; qTodo := qTodo.push q'; stTgt := stTgt.push q'
           let mut qH := 0
           while qH < qTodo.size do
             let qc := qTodo[qH]!; qH := qH + 1
             for (_, q') in auto.stepList.getD qc #[] do
               if !qSeen.contains q' then
-                qSeen := qSeen.insert q'; qTodo := qTodo.push q'; stepTargets := stepTargets.push q'
+                qSeen := qSeen.insert q'; qTodo := qTodo.push q'; stTgt := stTgt.push q'
+          m := m.insert q0 stTgt
+        return m
+      let computePairVis := fun (pg : Nat × Nat) => Id.run do
+        let (ρ', g) := pg
+        let q0 := auto.init.getD ρ' 0
+        let step0 := auto.step.getD q0 {}
+        if step0.isEmpty then return (none : Option (Std.HashSet (Nat × Nat)))
+        let mut bfsVis : Std.HashSet Nat := {}
+        let mut queue : Array Nat := #[]
+        for v in rootsByPair.getD pg #[] do
+          let cv := stCanonOf v
+          for (a, cu') in activeAdj.getD cv #[] do
+            if let some q' := step0[a]? then
+              let pk := cu' * stride + q'
+              if !bfsVis.contains pk then
+                bfsVis := bfsVis.insert pk; queue := queue.push pk
+        for v in critRootsByPair.getD pg #[] do
+          for (a, cu') in critAdj.getD v #[] do
+            if let some q' := step0[a]? then
+              let pk := cu' * stride + q'
+              if !bfsVis.contains pk then
+                bfsVis := bfsVis.insert pk; queue := queue.push pk
+        if !activeTBoxCanonNoms.isEmpty then
+          let stepTargets := stepTargetsByQ0.getD q0 #[]
           for v in activeTBoxCanonNoms do
             for q' in stepTargets do
-              if (!auto.nullable.getD q' false || (st.labels.getD v {}).contains g) && !bfsVis.contains (v, q') then
-                bfsVis := bfsVis.insert (v, q'); queue := queue.push (v, q')
+              if !auto.nullable.getD q' false || (st.labels.getD v {}).contains g then
+                let pk := v * stride + q'
+                if !bfsVis.contains pk then
+                  bfsVis := bfsVis.insert pk; queue := queue.push pk
+        if queue.isEmpty then return none
         let mut head := 0
         while head < queue.size do
-          let (u, q) := queue[head]!
+          let pk := queue[head]!
           head := head + 1
+          let u := pk / stride
+          let q := pk % stride
           let stepQ := auto.step.getD q {}
           if stepQ.isEmpty then continue
-          for e in st.out.getD u #[] do
-            if !st.clashed.getD e.target false then
-              let cu' := if isActiveB st crit e.target then stCanonOf e.target else e.target
-              if let some q' := stepQ[e.role]? then
-                if !bfsVis.contains (cu', q') then
-                  bfsVis := bfsVis.insert (cu', q'); queue := queue.push (cu', q')
-          if isActiveB st crit u && stCanonOf u == u then
-            for w in stNomMembers.getD u #[] do
-              for (ρ_in, u') in st.inn.getD w #[] do
-                if !st.clashed.getD u' false then
-                  let cu' := if isActiveB st crit u' then stCanonOf u' else u'
-                  let a := ix.inverse.getD ρ_in ρ_in
-                  if let some q' := stepQ[a]? then
-                    if !bfsVis.contains (cu', q') then
-                      bfsVis := bfsVis.insert (cu', q'); queue := queue.push (cu', q')
-          else
-            for (ρ_in, u') in st.inn.getD u #[] do
-              if !st.clashed.getD u' false then
-                let cu' := if isActiveB st crit u' then stCanonOf u' else u'
-                let a := ix.inverse.getD ρ_in ρ_in
-                if let some q' := stepQ[a]? then
-                  if !bfsVis.contains (cu', q') then
-                    bfsVis := bfsVis.insert (cu', q'); queue := queue.push (cu', q')
-          for a in st.loops.getD u {} do
+          for (a, cu') in activeAdj.getD u #[] do
             if let some q' := stepQ[a]? then
-              if !bfsVis.contains (u, q') then
-                bfsVis := bfsVis.insert (u, q'); queue := queue.push (u, q')
-        -- Restrict to active canonical saturation nodes and backward-prune any state violating `visOk`.
-        let mut cand : Std.HashSet (Nat × Nat) := {}
-        for (u, q) in bfsVis do
-          if isActiveB st crit u && stCanonOf u == u then cand := cand.insert (u, q)
-        if cand.isEmpty then continue
-        let mut revEdges : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) := {}
-        let mut bad : Std.HashSet (Nat × Nat) := {}
-        let mut badQ : Array (Nat × Nat) := #[]
-        for (u, q) in cand do
+              let pk' := cu' * stride + q'
+              if !bfsVis.contains pk' then
+                bfsVis := bfsVis.insert pk'; queue := queue.push pk'
+        -- Backward-prune unsafe states (missing nullable `g` or stepping outside `bfsVis`).
+        let mut revEdges : Std.HashMap Nat (Array Nat) := {}
+        let mut bad : Std.HashSet Nat := {}
+        let mut badQ : Array Nat := #[]
+        for pk in queue do
+          let u := pk / stride
+          let q := pk % stride
           let mut ok := !auto.nullable.getD q false || (st.labels.getD u {}).contains g
           let stepQ := auto.step.getD q {}
           if ok && !stepQ.isEmpty then
-            for e in st.out.getD u #[] do
-              if isActiveB st crit e.target then
-                let cu' := stCanonOf e.target
-                if let some q' := stepQ[e.role]? then
-                  if cand.contains (cu', q') then
-                    revEdges := revEdges.alter (cu', q') fun o => some ((o.getD #[]).push (u, q))
-                  else ok := false
-            for w in stNomMembers.getD u #[] do
-              for (ρ_in, u') in st.inn.getD w #[] do
-                if isActiveB st crit u' && stCanonOf u' == u' then
-                  let a := ix.inverse.getD ρ_in ρ_in
-                  if let some q' := stepQ[a]? then
-                    if cand.contains (u', q') then
-                      revEdges := revEdges.alter (u', q') fun o => some ((o.getD #[]).push (u, q))
-                    else ok := false
-            for a in st.loops.getD u {} do
+            for (a, cu') in activeAdj.getD u #[] do
               if let some q' := stepQ[a]? then
-                if cand.contains (u, q') then
-                  revEdges := revEdges.alter (u, q') fun o => some ((o.getD #[]).push (u, q))
+                let pk' := cu' * stride + q'
+                if bfsVis.contains pk' then
+                  revEdges := revEdges.alter pk' fun o => some ((o.getD #[]).push pk)
                 else ok := false
-          if !ok && !bad.contains (u, q) then
-            bad := bad.insert (u, q); badQ := badQ.push (u, q)
+          if !ok && !bad.contains pk then
+            bad := bad.insert pk; badQ := badQ.push pk
         let mut bh := 0
         while bh < badQ.size do
-          let uq := badQ[bh]!
+          let pk := badQ[bh]!
           bh := bh + 1
-          for prev in revEdges.getD uq #[] do
+          for prev in revEdges.getD pk #[] do
             if !bad.contains prev then
               bad := bad.insert prev; badQ := badQ.push prev
-        let vis : Std.HashSet (Nat × Nat) :=
-          if bad.isEmpty then cand
-          else cand.fold (init := {}) fun s uq => if bad.contains uq then s else s.insert uq
-        if !vis.isEmpty then
-          visByPair := visByPair.insert pg vis
-          for (u, q) in vis do
-            if u < n then
-              visByNode := visByNode.modify u (·.push (ρ', g, q))
+        let mut vis : Std.HashSet (Nat × Nat) := {}
+        for pk in queue do
+          if !bad.contains pk then
+            vis := vis.insert (pk / stride, pk % stride)
+        return if vis.isEmpty then none else some vis
+      let runSlice := fun (lo hi : Nat) => Id.run do
+        let mut res : Array ((Nat × Nat) × Std.HashSet (Nat × Nat)) := #[]
+        for i in [lo:hi] do
+          let pg := allPairsArr[i]!
+          if let some vis := computePairVis pg then
+            res := res.push (pg, vis)
+        return res
+      let results : Array ((Nat × Nat) × Std.HashSet (Nat × Nat)) :=
+        if allPairsArr.size < 64 then runSlice 0 allPairsArr.size
+        else Id.run do
+          let chunks := 8
+          let sz := (allPairsArr.size + chunks - 1) / chunks
+          let mut tasks : Array (Task (Array ((Nat × Nat) × Std.HashSet (Nat × Nat)))) := #[]
+          for k in [0:chunks] do
+            let lo := k * sz
+            let hi := min allPairsArr.size (lo + sz)
+            if lo < hi then
+              tasks := tasks.push (Task.spawn fun _ => runSlice lo hi)
+          let mut merged : Array ((Nat × Nat) × Std.HashSet (Nat × Nat)) := #[]
+          for tk in tasks do
+            for item in tk.get do
+              merged := merged.push item
+          return merged
+      for (pg, vis) in results do
+        let (ρ', g) := pg
+        visByPair := visByPair.insert pg vis
+        for (u, q) in vis do
+          if u < n then
+            visByNode := visByNode.modify u (·.push (packVisNode visNodeStrideG visNodeStrideQ ρ' g q))
+      -- Sort large `stChainAlls` and `visByNode` slots in parallel so `certLocalCertCtx` can use
+      -- zero-allocation binary search (`checkArrMemSorted`) instead of building 20M-entry HashSets.
+      let sortArr2 (arr : Array (Nat × Nat)) : Array (Nat × Nat) :=
+        if arr.size ≤ 16 then arr
+        else arr.qsort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)
+      let sortArrNat (arr : Array Nat) : Array Nat :=
+        if arr.size ≤ 16 then arr
+        else arr.qsort (· < ·)
+      let parSortArr {α : Type} (f : Array α → Array α) (arrs : Array (Array α)) : Array (Array α) :=
+        if arrs.size < 2048 then arrs.map f
+        else Id.run do
+          let chunks := 8
+          let sz := (arrs.size + chunks - 1) / chunks
+          let mut tasks : Array (Task (Array (Array α))) := #[]
+          for k in [0:chunks] do
+            let lo := k * sz
+            let hi := min arrs.size (lo + sz)
+            if lo < hi then
+              tasks := tasks.push (Task.spawn fun _ => (arrs.extract lo hi).map f)
+          let mut out : Array (Array α) := Array.mkEmpty arrs.size
+          for tk in tasks do
+            for x in tk.get do out := out.push x
+          return out
+      stChainAlls := parSortArr sortArr2 stChainAlls
+      visByNode := parSortArr sortArrNat visByNode
   -- Backward BFS for chain-affected antecedent existentials on `st` over exact nominal-collapsed steps.
   let mut reachByRole : Std.HashMap Nat (Std.HashSet Nat) := {}
   let mut relStates : Std.HashSet Nat := {}
@@ -542,7 +602,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
     posSet, affSet, auto?, topOpt, hasNonSimpleChar, hasActiveChainAll,
     toldMap, conjByL, disjByArg, existByRole, existByRoleFiller, dualOf, chainExistTriples, selfByRole,
     unsupTBox, dataAnte, tightList, stHasNom, stIsolated,
-    stChainAlls, visByPair, visByNode,
+    stChainAlls, visByPair, visByNode, visNodeStrideG, visNodeStrideQ,
     reachByRole, relStates, accStatesForFiller, revStepMap,
     witnessedAt, initToChainAntesF, stCanonArr, stNomMembers,
     asymIds, disjIds, irrefIds, refIds, selfRoleIds,
@@ -602,6 +662,69 @@ theorem allStCanonRevGraphSteps_sound (c : CoreTBox p) {st : State} {crit : Arra
     rw [isActiveB_iff.mpr htAct, Bool.not_true, Bool.false_or, hcan e.target htAct] at h1
     exact h1
 
+/-- Zero-allocation binary search membership check for sorted `Array α` (used in `certLocalCertCtx`
+    for `ctx.stChainAlls` and `ctx.visByNode`, avoiding multi-GB HashSet allocations). Soundness
+    does not depend on the array being sorted: it only returns `true` upon an exact `v == x` match. -/
+private def binSearchGo {α : Type} [BEq α] (lt : α → α → Bool) (arr : Array α) (x : α) :
+    Nat → Nat → Nat → Bool
+  | 0, _, _ => false
+  | fuel + 1, lo, hi =>
+    if lo ≥ hi then false
+    else
+      let mid := lo + (hi - lo) / 2
+      match arr[mid]? with
+      | none => false
+      | some v =>
+        if v == x then true
+        else if lt v x then binSearchGo lt arr x fuel (mid + 1) hi
+        else binSearchGo lt arr x fuel lo mid
+
+private theorem binSearchGo_sound {α : Type} [BEq α] [LawfulBEq α] {lt : α → α → Bool}
+    {arr : Array α} {x : α} {fuel lo hi : Nat}
+    (h : binSearchGo lt arr x fuel lo hi = true) : x ∈ arr.toList := by
+  induction fuel generalizing lo hi with
+  | zero => cases h
+  | succ fuel ih =>
+    unfold binSearchGo at h
+    split at h
+    · cases h
+    · dsimp only at h
+      cases hget : arr[lo + (hi - lo) / 2]? with
+      | none => rw [hget] at h; cases h
+      | some v =>
+        rw [hget] at h; dsimp only at h
+        by_cases heq : (v == x) = true
+        · have hveq := beq_iff_eq.mp heq; subst hveq
+          exact Array.mem_toList_iff.mpr (Array.mem_of_getElem? hget)
+        · rw [ite_eq_right heq] at h
+          by_cases hlt : lt v x = true
+          · rw [ite_eq_left hlt] at h; exact ih h
+          · rw [ite_eq_right hlt] at h; exact ih h
+
+@[inline] def checkArrMemSorted {α : Type} [BEq α] (lt : α → α → Bool)
+    (arrs : Array (Array α)) (u : Nat) (x : α) : Bool :=
+  let arr := arrs.getD u #[]
+  if arr.size ≤ 16 then arr.contains x
+  else binSearchGo lt arr x 32 0 arr.size
+
+theorem checkArrMemSorted_sound {α : Type} [BEq α] [LawfulBEq α] {lt : α → α → Bool}
+    {arrs : Array (Array α)} {u : Nat} {x : α}
+    (h : checkArrMemSorted lt arrs u x = true) :
+    x ∈ (arrs.getD u #[]).toList := by
+  unfold checkArrMemSorted at h
+  dsimp only at h
+  by_cases hsz : (arrs.getD u #[]).size ≤ 16
+  · rw [ite_eq_left hsz] at h
+    exact mem_of_contains_array h
+  · rw [ite_eq_right hsz] at h
+    exact binSearchGo_sound h
+
+@[inline] def ltPair2 (a b : Nat × Nat) : Bool :=
+  a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)
+
+@[inline] def ltPair3 (a b : Nat × Nat × Nat) : Bool :=
+  a.1 < b.1 || (a.1 == b.1 && (a.2.1 < b.2.1 || (a.2.1 == b.2.1 && a.2.2 < b.2.2)))
+
 /-- One-time executable certificate verifying that `ctx` accurately reflects `(c, st, crit)`
     and that `(st, crit)` is `SatClosed` (reusing `ctx`'s precomputed `posSet`, `affSet`, `auto?`,
     nominal-collapse table, and chain-all visibility map without rebuilding them). -/
@@ -631,13 +754,15 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       let toldOk := c.tbox.all fun e => (ctx.toldMap.getD e.1 #[]).contains e.2
       let chExistSet := arrayContainsSet ctx.chainExistTriples
       let dataAnteSet := arrayContainsSet ctx.dataAnte
+      let existByRoleSet : Array (Std.HashSet (Nat × Nat)) :=
+        Array.ofFn (n := t.roles.size) fun r => arrayContainsSet (ctx.existByRole.getD r.1 #[])
       let posMapsOk := parAllHashSet ctx.posSet fun k =>
         (if k < t.nodes.size then
           match t.nodes.getD k .top with
           | .conj l r => (ctx.conjByL.getD l #[]).contains (r, k)
           | .disj l r => (ctx.disjByArg.getD l #[]).contains k && (ctx.disjByArg.getD r #[]).contains k
           | .some r f | .min 1 r f =>
-            (ctx.existByRole.getD r #[]).contains (f, k) &&
+            (existByRoleSet.getD r {}).contains (f, k) &&
             (ctx.existByRoleFiller.getD (r, f) #[]).contains k &&
             (!ctx.affSet.contains r || chExistSet.contains (k, r, f))
           | _ => true
@@ -683,9 +808,16 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
           let innSync := (st.inn.getD v #[]).all fun p =>
             decide (p.2 < n) &&
             let lu := st.labels.getD p.2 {}
+            let luAct := isActiveB st crit p.2
+            let luLL := st.labelList.getD p.2 #[]
             (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).all fun r =>
               ctx.affSet.contains r ||
-              (ctx.existByRole.getD r #[]).all fun fk => !lu.contains fk.1 || (st.labels.getD v {}).contains fk.2
+              let exR := ctx.existByRole.getD r #[]
+              if exR.isEmpty then true
+              else if luAct && luLL.size < exR.size then
+                luLL.all fun f => (ctx.existByRoleFiller.getD (r, f) #[]).all (st.labels.getD v {}).contains
+              else
+                exR.all fun fk => !lu.contains fk.1 || (st.labels.getD v {}).contains fk.2
           let ovSync :=
             (ll.all fun j => match t.nodes.getD j .top with
               | .atom (.nom _ true) =>
@@ -709,7 +841,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
                   let cv := ctx.stCanonArr.getD v v
                   let q0 := auto.init.getD ρ' 0
                   let vis := ctx.visByPair.getD (ρ', g) {}
-                  (ctx.stChainAlls.getD cv #[]).contains (ρ', g) &&
+                  checkArrMemSorted ltPair2 ctx.stChainAlls cv (ρ', g) &&
                   (!auto.nullable.getD q0 false || (st.labels.getD cv {}).contains g) &&
                   ((ctx.stIsolated.getD v false && !ctx.stHasNom.getD v false) ||
                    allStCanonGraphSteps ix st crit ctx cv fun a u' =>
@@ -728,11 +860,13 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
         | some auto =>
           parAllHashMap ctx.visByPair fun pg vis =>
             let g := pg.2
-            parAllHashSet vis fun uq =>
+            allHashSet vis fun uq =>
               let (u, q) := uq
               isActiveB st crit u &&
               ctx.stCanonArr.getD u u == u &&
-              (ctx.visByNode.getD u #[]).contains (pg.1, pg.2, q) &&
+              decide (pg.2 < ctx.visNodeStrideG) &&
+              decide (q < ctx.visNodeStrideQ) &&
+              checkArrMemSorted (· < ·) ctx.visByNode u (packVisNode ctx.visNodeStrideG ctx.visNodeStrideQ pg.1 pg.2 q) &&
               (!auto.nullable.getD q false || (st.labels.getD u {}).contains g) &&
               allStCanonGraphSteps ix st crit ctx u fun a u' =>
                 !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
@@ -803,7 +937,7 @@ theorem certLocalCertCtx_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
       exact absurd (allHashMap_sound hvisOk (ρ', g) vis hget) (by decide)
     | true =>
       rw [hha] at hvisOk; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, ha] at hvisOk
-      have h1 := parAllHashSet_sound (parAllHashMap_sound hvisOk (ρ', g) vis hget) (u, q) huq
+      have h1 := allHashSet_sound (parAllHashMap_sound hvisOk (ρ', g) vis hget) (u, q) huq
       simp only [Bool.and_eq_true] at h1
       obtain ⟨hcan, hmem⟩ := checkNomCanonTable_sound c (hnomTblOk auto ha)
       refine ⟨fun hnull => ?_, fun a u' hu'Act hu'Can hcgs q' hstq => ?_⟩

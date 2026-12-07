@@ -43,9 +43,12 @@ def solveCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Na
 
 /-- Warm `CoupledSubGraphCache` by pre-solving directly critical saturation nodes bottom-up
     (and recording winning disjunct preferences). Tracks failed nodes across passes so they
-    are not redundantly retried. -/
+    are not redundantly retried. Accepts a caller-supplied `mapFn` (e.g. `mapParallel`) so
+    ready nodes in each pass can be solved in parallel while keeping worker-count invariance. -/
 def warmCoupledCache (c : CoreTBox p) (sctx : CoupledSearchCtx) (maxNodes : Nat := 512)
-    (skipNode : Nat → Bool := fun _ => false) : CoupledSubGraphCache := Id.run do
+    (skipNode : Nat → Bool := fun _ => false)
+    (mapFn : (Nat → Nat × Option LocalGraph) → List Nat → List (Nat × Option LocalGraph) :=
+      fun f xs => xs.map f) : CoupledSubGraphCache := Id.run do
   if sctx.ctx.unsupTBox.size > 128 then return {}
   let n := sctx.st.rep.size
   let t := c.table
@@ -54,10 +57,12 @@ def warmCoupledCache (c : CoreTBox p) (sctx : CoupledSearchCtx) (maxNodes : Nat 
   let mut solvedCount := 0
   for pass in [0:4] do
     let mut progress := false
+    let need := maxNodes - (solvedCount + failed.size)
+    if need == 0 then break
+    let cap := if pass == 0 then min need 64 else need
+    let mut readyNodes : Array Nat := #[]
     for v in [0:n] do
-      -- Failed attempts count too: on a base with many hard critical nodes, warming must not
-      -- cost more than the per-class phase it speeds up.
-      if solvedCount + failed.size ≥ maxNodes then break
+      if readyNodes.size ≥ cap then break
       if !sctx.crit.getD v false || sctx.st.clashed.getD v false ||
          skipNode v || cache.byNode.contains v || failed.contains v then continue
       -- Passes 0..2: solve nodes whose critical children are already cached; pass 3: solve remaining roots
@@ -72,25 +77,35 @@ def warmCoupledCache (c : CoreTBox p) (sctx : CoupledSearchCtx) (maxNodes : Nat 
         | some w => w < n && !sctx.crit.getD w false && !sctx.st.clashed.getD w false
         | none => false
       if alreadyActive then continue
-      let seed := sctx.st.labelList.getD v #[]
-      let premises := if seed.isEmpty then #[repJ] else seed
-      match searchSatCoupled c sctx premises cache 300 0 with
-      | .sat g =>
-        let lab0 := g.labels.getD 0 {}
-        let mut pref := cache.disjPrefRight
-        for j in g.labelList.getD 0 #[] do
-          if let .disj l r := t.nodes.getD j .top then
-            if !pref.contains j then
-              if lab0.contains r && !lab0.contains l then
-                pref := pref.insert j true
-              else if lab0.contains l then
-                pref := pref.insert j false
-        let byN := if g.rep.size ≤ 64 then cache.byNode.insert v g else cache.byNode
-        cache := { byNode := byN, disjPrefRight := pref }
-        solvedCount := solvedCount + 1
-        progress := true
-      | _ =>
-        failed := failed.insert v
+      readyNodes := readyNodes.push v
+    if !readyNodes.isEmpty then
+      let cacheSnap := cache
+      let results := mapFn (fun v =>
+        let repJ := sctx.st.rep.getD v 0
+        let seed := sctx.st.labelList.getD v #[]
+        let premises := if seed.isEmpty then #[repJ] else seed
+        let res := match searchSatCoupled c sctx premises cacheSnap 300 0 with
+          | .sat g => some g
+          | _ => none
+        (v, res)) readyNodes.toList
+      for (v, g?) in results do
+        match g? with
+        | some g =>
+          let lab0 := g.labels.getD 0 {}
+          let mut pref := cache.disjPrefRight
+          for j in g.labelList.getD 0 #[] do
+            if let .disj l r := t.nodes.getD j .top then
+              if !pref.contains j then
+                if lab0.contains r && !lab0.contains l then
+                  pref := pref.insert j true
+                else if lab0.contains l then
+                  pref := pref.insert j false
+          let byN := if g.rep.size ≤ 64 then cache.byNode.insert v g else cache.byNode
+          cache := { byNode := byN, disjPrefRight := pref }
+          solvedCount := solvedCount + 1
+          progress := true
+        | none =>
+          failed := failed.insert v
     if !progress || solvedCount + failed.size ≥ maxNodes then break
   return cache
 

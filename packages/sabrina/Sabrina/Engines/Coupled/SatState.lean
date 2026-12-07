@@ -30,6 +30,21 @@ structure SatState where
   clashed : Bool
   -- `(u, j)` for every chain-relevant label `j ∈ labelList[u]` (`CoupledSearchCtx.chainRel`)
   chainLabs : Array (Nat × Nat) := #[]
+  -- Event-driven incremental Step 8 state (every `(pid, u, q)` is popped at most once across
+  -- the entire search; new edges/loops advance only already-visited states at their endpoints).
+  chainPairIdx : Std.HashMap (Nat × Nat) Nat := {}
+  chainPairs : Array (Nat × Nat) := #[]
+  chainPairVis : Array (Std.HashSet Nat) := #[]
+  chainStatesAtU : Array (Array (Nat × Array Nat)) := #[]
+  chainStatesIdx : Array (Std.HashMap Nat Nat) := #[]
+  chainQueue : Array (Nat × Nat × Nat) := #[]
+  newChainAlls : Array (Nat × Nat × Nat) := #[]
+  newLocEdges : Array (Nat × Nat × Nat) := #[]
+  newSatEdges : Array (Nat × Nat × Nat × Nat) := #[]
+  newLoops : Array (Nat × Nat) := #[]
+  chainFullRebuild : Bool := false
+  -- `(u, f)` for chain-existential fillers only (`!(accStatesForFiller[f]).isEmpty`).
+  chainExistLabs : Array (Nat × Nat) := #[]
   -- `oblList[u]`: the obligation labels of `labelList[u]` (`CoupledSearchCtx.isObl`), in order
   oblList : Array (Array Nat) := #[]
   -- `negRhsList[u]`: labels `nr ∈ labelList[u]` with `sctx.isNegRhs[nr] = true` (O(1) Priority 0.5)
@@ -40,6 +55,10 @@ structure SatState where
   nodeNoms : Array (Array Nat) := #[]
   -- True when chain-relevant labels, edges or loops changed since the last chain pass.
   chainDirty : Bool := false
+  -- True when a chain-existential filler label or chain edge/loop changed since last Step 9.
+  chainExistDirty : Bool := false
+  -- Flat per-node loop list mirroring `loops[u]` (avoids allocating `HashSet.toArray` every Step 8).
+  loopsList : Array (Array Nat) := #[]
   -- Per-node priority dirty bitmask (1=p05, 2=disj, 4=max, 8=exist, 16=unsup; 31=all).
   nodeDirty : Array UInt8 := #[]
   -- Critical-ABox search: alternating disjunct parity per disjunction ID so distinct
@@ -136,13 +155,23 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
               | none => true
           if nomMergeClash then { s with clashed := true } else
           let isChain := sctx.chainRel.getD j false
+          let isAffAllJ := sctx.isAffAllArr.getD j false
+          let isChainExistJ := isChain && !(sctx.ctx.accStatesForFiller.getD j #[]).isEmpty
           let isDisjJ := match c.table.nodes.getD j .top with | .disj .. => true | _ => false
           let isOblJ := sctx.isObl.getD j false
           let isNegRhsJ := sctx.isNegRhs.getD j false
-          let { rep, labels, labelList, out, inn, loops, transferred, nextGroup,
-                hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs, chainDirty,
+          let { rep, labels, labelList, out, inn, loops, loopsList, transferred, nextGroup,
+                hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs,
+                chainPairIdx, chainPairs, chainPairVis, chainStatesAtU, chainStatesIdx,
+                chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
+                chainExistLabs, chainDirty, chainExistDirty,
                 nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
                 hasChainEdge, clashed, disjParity } := s
+          let newChainAlls' :=
+            if !isAffAllJ || chainFullRebuild then newChainAlls
+            else match c.table.nodes.getD j .top with
+              | .all ρ' g' => newChainAlls.push (u, ρ', g')
+              | _ => newChainAlls
           let uHasChain := hasChainEdge.getD u false
           let nd0 := if u < nodeDirty.size then nodeDirty.set! u 31 else nodeDirty
           let nd1 := (inn[u]!).foldl (init := nd0) fun arr (_, pSrc) =>
@@ -154,14 +183,20 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
           { rep,
             labels := labels.modify u (·.insert j),
             labelList := labelList.modify u (·.push j),
-            out, inn, loops, transferred, nextGroup,
+            out, inn, loops, loopsList, transferred, nextGroup,
             hasNom := if isNom then hasNom.set! u true else hasNom,
             nomNodes := if isNom then nomNodes.alter j (fun o => some ((o.getD #[]).push u)) else nomNodes,
             nodeNoms := if isNom then nodeNoms.modify u (·.push j) else nodeNoms,
             labelQueue := labelQueue.push (u, j),
             qHead, qProcessed,
             chainLabs := if isChain then chainLabs.push (u, j) else chainLabs,
-            chainDirty := chainDirty || (isChain && uHasChain),
+            chainPairIdx, chainPairs, chainPairVis, chainStatesAtU, chainStatesIdx,
+            chainQueue,
+            newChainAlls := newChainAlls',
+            newLocEdges, newSatEdges, newLoops, chainFullRebuild,
+            chainExistLabs := if isChainExistJ then chainExistLabs.push (u, j) else chainExistLabs,
+            chainDirty := chainDirty || isAffAllJ || (isChain && uHasChain),
+            chainExistDirty := chainExistDirty || (isChainExistJ && uHasChain),
             nodeDirty := nd2,
             oblList := if isOblJ then oblList.modify u (·.push j) else oblList,
             negRhsList := if isNegRhsJ then negRhsList.modify u (·.push j) else negRhsList,
@@ -187,7 +222,10 @@ def SatState.addLoop (sctx : CoupledSearchCtx) (s : SatState) (u ρ : Nat) : Sat
     let hce := if isChR && u < st.hasChainEdge.size then st.hasChainEdge.set! u true else st.hasChainEdge
     st := { st with
       loops := st.loops.modify u (·.insert r)
+      loopsList := st.loopsList.modify u (·.push r)
+      newLoops := if isChR && !st.chainFullRebuild then st.newLoops.push (u, r) else st.newLoops
       chainDirty := st.chainDirty || isChR
+      chainExistDirty := st.chainExistDirty || isChR
       hasChainEdge := hce
       nodeDirty := nd }
     for sup in sctx.ix.superRoles.getD r #[] do
@@ -213,6 +251,7 @@ def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     out := s.out.push #[]
     inn := s.inn.push #[]
     loops := s.loops.push {}
+    loopsList := s.loopsList.push #[]
     transferred := s.transferred.push {}
     nextGroup := s.nextGroup.push 0
     hasNom := s.hasNom.push false
@@ -220,7 +259,9 @@ def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     nodeDirty := s.nodeDirty.push 31
     mergedInto := s.mergedInto.push none
     hasDisj := s.hasDisj.push false
-    hasChainEdge := s.hasChainEdge.push false }
+    hasChainEdge := s.hasChainEdge.push false
+    chainStatesAtU := s.chainStatesAtU.push #[]
+    chainStatesIdx := s.chainStatesIdx.push {} }
   if let some topJ := sctx.topId then
     st := st.addLabel c sctx u topJ
   for r in sctx.ctx.refIds do
@@ -288,6 +329,17 @@ def checkSatGraft (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
           | some nd => vLab.contains nd | none => false
         if !dec then return none
     | _ => pure ()
+  -- Also check inherited chain-universal states already active at `u` so we don't graft onto
+  -- `.satNode v` only for Step 8 to immediately materialize a duplicate local copy of `v`.
+  if let some auto := sctx.ctx.auto? then
+    let stAtU := s.chainStatesAtU.getD u #[]
+    if !stAtU.isEmpty then
+      let cv := sctx.ctx.stCanonArr.getD v v
+      for (q, pids) in stAtU do
+        if let some q' := (auto.step.getD q {})[role]? then
+          for pid in pids do
+            if !(sctx.ctx.visByPair.getD (s.chainPairs[pid]!) {}).contains (cv, q') then
+              return none
   -- Check `invSups`: `tboxExist` on `v` (only for fillers present on `u`), `nomCoLe` on `v`, and backward universals
   let invR := sctx.ix.inverse.getD role role
   let invSups := sctx.ix.superRoles.getD invR #[]
@@ -494,7 +546,14 @@ def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
   let mut st : SatState := { s with
     out := s.out.modify u (·.push edge)
     nextGroup := match grp? with | some _ => s.nextGroup | none => s.nextGroup.set! u (grp + 1)
-    chainDirty := s.chainDirty || isChRole
+    newLocEdges := match tgt with
+      | .localNode u' => if isChRole && !s.chainFullRebuild then s.newLocEdges.push (u, role, u') else s.newLocEdges
+      | .satNode _ => s.newLocEdges
+    newSatEdges := match tgt with
+      | .localNode _ => s.newSatEdges
+      | .satNode v => if !s.chainFullRebuild then s.newSatEdges.push (u, grp, v, role) else s.newSatEdges
+    chainDirty := s.chainDirty || isChRole || (match tgt with | .satNode _ => true | .localNode _ => false)
+    chainExistDirty := s.chainExistDirty || isChRole
     hasChainEdge := hce1
     nodeDirty := nd1 }
   if let .localNode u' := tgt then
@@ -581,12 +640,21 @@ def tryInlineSubGraph (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     | _ => pure ()
   -- Check non-affected `tboxExist` on `subG`'s root `0` for `inv(role)` (for fillers present on `u`)
   let uLab := s.labels[u]!
+  let uLL := s.labelList[u]!
   let invR := sctx.ix.inverse.getD role role
   let invSups := sctx.ix.superRoles.getD invR #[]
   for r in invSups do
     if !sctx.ctx.affSet.contains r then
-      for (f, k) in sctx.ctx.existByRole.getD r #[] do
-        if uLab.contains f && !rootLab.contains k then return none
+      let exR := sctx.ctx.existByRole.getD r #[]
+      if !exR.isEmpty then
+        if uLL.size < exR.size then
+          for f in uLL do
+            if sctx.hasExistFiller.getD f false then
+              for k in sctx.existByRoleFiller.getD (r, f) #[] do
+                if !rootLab.contains k then return none
+        else
+          for (f, k) in exR do
+            if uLab.contains f && !rootLab.contains k then return none
   -- Check `maxTightParent` on `subG` root `0`: disallow if root `0` has any tight `.max` on `inv(sup)`
   for j in rootLL do
     if let .max _ sRole _ := t.nodes.getD j .top then
@@ -619,6 +687,7 @@ def tryInlineSubGraph (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
       out := st.out.push edgesI
       inn := st.inn.push #[]
       loops := st.loops.push (subG.loops.getD i {})
+      loopsList := st.loopsList.push (subG.loops.getD i {}).toArray
       transferred := st.transferred.push (subG.labels.getD i {})
       nextGroup := st.nextGroup.push maxGrp
       hasNom := st.hasNom.push (!nomsI.isEmpty)
@@ -626,7 +695,15 @@ def tryInlineSubGraph (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
       nodeNoms := st.nodeNoms.push nomsI
       chainLabs := llI.foldl (init := st.chainLabs) fun acc j =>
         if sctx.chainRel.getD j false then acc.push (base + i, j) else acc
+      chainStatesAtU := st.chainStatesAtU.push #[]
+      chainStatesIdx := st.chainStatesIdx.push {}
+      chainExistLabs := llI.foldl (init := st.chainExistLabs) fun acc j =>
+        if sctx.chainRel.getD j false && !(sctx.ctx.accStatesForFiller.getD j #[]).isEmpty then
+          acc.push (base + i, j)
+        else acc
       chainDirty := true
+      chainFullRebuild := true
+      chainExistDirty := true
       nodeDirty := st.nodeDirty.push 31
       oblList := st.oblList.push (llI.filter fun j => sctx.isObl.getD j false)
       negRhsList := st.negRhsList.push (llI.filter fun j => sctx.isNegRhs.getD j false)
@@ -652,10 +729,19 @@ def tryInlineSubGraph (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     if st.clashed then return none
   -- Forward `tboxExist` onto `u` from `rootLab`
   for r in sup do
-    for (f, kk) in sctx.ctx.existByRole.getD r #[] do
-      if rootLab.contains f then
-        st := st.addLabel c sctx u kk
-        if st.clashed then return none
+    let exR := sctx.ctx.existByRole.getD r #[]
+    if !exR.isEmpty then
+      if rootLL.size < exR.size then
+        for f in rootLL do
+          if sctx.hasExistFiller.getD f false then
+            for kk in sctx.existByRoleFiller.getD (r, f) #[] do
+              st := st.addLabel c sctx u kk
+              if st.clashed then return none
+      else
+        for (f, kk) in exR do
+          if rootLab.contains f then
+            st := st.addLabel c sctx u kk
+            if st.clashed then return none
   return some st
 
 /-- Materialize all edges in group `grp` at local node `u` pointing to `.satNode v`
@@ -685,11 +771,13 @@ def SatState.materializeSatTarget (c : CoreTBox p) (sctx : CoupledSearchCtx) (s 
   for e in edgesU do
     if e.group == grp && e.target == .satNode v then
       newEdgesU := newEdgesU.push { e with target := .localNode uNew }
-      st := { st with inn := st.inn.modify uNew (·.push (e.role, u)) }
+      st := { st with
+        inn := st.inn.modify uNew (·.push (e.role, u))
+        newLocEdges := if !st.chainFullRebuild then st.newLocEdges.push (u, e.role, uNew) else st.newLocEdges }
     else
       newEdgesU := newEdgesU.push e
   let ndM := if u < st.nodeDirty.size then st.nodeDirty.set! u 31 else st.nodeDirty
-  st := { st with out := st.out.set! u newEdgesU, chainDirty := true, nodeDirty := ndM }
+  st := { st with out := st.out.set! u newEdgesU, chainDirty := true, chainExistDirty := true, nodeDirty := ndM }
   -- Propagate existing forward `.all` and incoming `tboxExist` from `u` onto `uNew`
   let t := c.table
   let uLab := st.labels[u]!
@@ -702,12 +790,22 @@ def SatState.materializeSatTarget (c : CoreTBox p) (sctx : CoupledSearchCtx) (s 
             st := st.addLabel c sctx uNew g'
             if st.clashed then return some (uNew, st)
       let invE := sctx.ix.inverse.getD e.role e.role
+      let uLLM := st.labelList[u]!
       for r in sctx.ix.superRoles.getD invE #[] do
         if !sctx.ctx.affSet.contains r then
-          for (f, k) in sctx.ctx.existByRole.getD r #[] do
-            if uLab.contains f then
-              st := st.addLabel c sctx uNew k
-              if st.clashed then return some (uNew, st)
+          let exR := sctx.ctx.existByRole.getD r #[]
+          if !exR.isEmpty then
+            if uLLM.size < exR.size then
+              for f in uLLM do
+                if sctx.hasExistFiller.getD f false then
+                  for k in sctx.existByRoleFiller.getD (r, f) #[] do
+                    st := st.addLabel c sctx uNew k
+                    if st.clashed then return some (uNew, st)
+            else
+              for (f, k) in exR do
+                if uLab.contains f then
+                  st := st.addLabel c sctx uNew k
+                  if st.clashed then return some (uNew, st)
   return some (uNew, st)
 
 /-- Check whether adding concept `k` to node `u` would immediately clash (bottom, dual,
@@ -868,11 +966,21 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
         for k in sctx.ctx.selfByRole.getD ρ' #[] do
           st := st.addLabel c sctx u k
           if st.clashed then return st
+        let uLLL := st.labelList[u]!
         for supR in sctx.ix.superRoles.getD ρ' #[] do
-          for (f, k) in sctx.ctx.existByRole.getD supR #[] do
-            if (st.labels[u]!).contains f then
-              st := st.addLabel c sctx u k
-              if st.clashed then return st
+          let exR := sctx.ctx.existByRole.getD supR #[]
+          if !exR.isEmpty then
+            if uLLL.size < exR.size then
+              for f in uLLL do
+                if sctx.hasExistFiller.getD f false then
+                  for k in sctx.existByRoleFiller.getD (supR, f) #[] do
+                    st := st.addLabel c sctx u k
+                    if st.clashed then return st
+            else
+              for (f, k) in exR do
+                if (st.labels[u]!).contains f then
+                  st := st.addLabel c sctx u k
+                  if st.clashed then return st
         for jj in st.labelList[u]! do
           if let .all ra ga := t.nodes.getD jj .top then
             if ra == ρ' then
@@ -1018,6 +1126,146 @@ private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
       let st := propagateOneLabel c sctx st u j
       propagateQueue c sctx st dataDirty
 
+/-- Enqueue `(pid, u, q)` into the incremental Step 8 worklist if `(u, q)` has not yet been visited for `pid`. -/
+@[inline] private def enqueueChainPid (s : SatState) (stride pid u q : Nat) : SatState :=
+  let pk := u * stride + q
+  if (s.chainPairVis[pid]!).contains pk then s
+  else
+    let { rep, labels, labelList, out, inn, loops, loopsList, transferred, nextGroup,
+          hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs,
+          chainPairIdx, chainPairs, chainPairVis, chainStatesAtU, chainStatesIdx,
+          chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
+          chainExistLabs, chainDirty, chainExistDirty,
+          nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+          hasChainEdge, clashed, disjParity } := s
+    { rep, labels, labelList, out, inn, loops, loopsList, transferred, nextGroup,
+      hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs,
+      chainPairIdx, chainPairs,
+      chainPairVis := chainPairVis.modify pid (·.insert pk),
+      chainStatesAtU, chainStatesIdx,
+      chainQueue := chainQueue.push (pid, u, q),
+      newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
+      chainExistLabs, chainDirty, chainExistDirty,
+      nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+      hasChainEdge, clashed, disjParity }
+
+/-- Intern `(ρ', g')` into `chainPairs` and enqueue `(pid, u, q)` if not yet visited. -/
+@[inline] private def enqueueChainPG (s : SatState) (stride ρ' g' u q : Nat) : SatState :=
+  let pg := (ρ', g')
+  match s.chainPairIdx[pg]? with
+  | some pid => enqueueChainPid s stride pid u q
+  | none =>
+    let { rep, labels, labelList, out, inn, loops, loopsList, transferred, nextGroup,
+          hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs,
+          chainPairIdx, chainPairs, chainPairVis, chainStatesAtU, chainStatesIdx,
+          chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
+          chainExistLabs, chainDirty, chainExistDirty,
+          nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+          hasChainEdge, clashed, disjParity } := s
+    let pid := chainPairs.size
+    let pk := u * stride + q
+    { rep, labels, labelList, out, inn, loops, loopsList, transferred, nextGroup,
+      hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs,
+      chainPairIdx := chainPairIdx.insert pg pid,
+      chainPairs := chainPairs.push pg,
+      chainPairVis := chainPairVis.push (({} : Std.HashSet Nat).insert pk),
+      chainStatesAtU, chainStatesIdx,
+      chainQueue := chainQueue.push (pid, u, q),
+      newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
+      chainExistLabs, chainDirty, chainExistDirty,
+      nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+      hasChainEdge, clashed, disjParity }
+
+/-- Record `(q, pid)` at node `u` so future edges/loops incident to `u` advance `pid` in O(#distinct q at u). -/
+@[inline] private def recordChainStateAtU (s : SatState) (u q pid : Nat) : SatState :=
+  let { rep, labels, labelList, out, inn, loops, loopsList, transferred, nextGroup,
+        hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs,
+        chainPairIdx, chainPairs, chainPairVis, chainStatesAtU, chainStatesIdx,
+        chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
+        chainExistLabs, chainDirty, chainExistDirty,
+        nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+        hasChainEdge, clashed, disjParity } := s
+  let (csU', csIdx') := match (chainStatesIdx.getD u {})[q]? with
+    | some slot =>
+      (chainStatesAtU.modify u (fun arr => arr.modify slot (fun (qq, ps) => (qq, ps.push pid))),
+       chainStatesIdx)
+    | none =>
+      let slot := (chainStatesAtU.getD u #[]).size
+      (chainStatesAtU.modify u (·.push (q, #[pid])),
+       chainStatesIdx.modify u (·.insert q slot))
+  { rep, labels, labelList, out, inn, loops, loopsList, transferred, nextGroup,
+    hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs,
+    chainPairIdx, chainPairs, chainPairVis,
+    chainStatesAtU := csU',
+    chainStatesIdx := csIdx',
+    chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
+    chainExistLabs, chainDirty, chainExistDirty,
+    nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+    hasChainEdge, clashed, disjParity }
+
+/-- Advance one popped `(pid, u, q)` entry in Step 8 (factored out for zero-closure tail recursion). -/
+private def stepOneChainEntry (c : CoreTBox p) (sctx : CoupledSearchCtx) (auto : RoleAuto)
+    (stride : Nat) (s0 : SatState) (added0 : Bool) (pid uRaw q : Nat) : SatState × Bool := Id.run do
+  let u := s0.findRoot uRaw
+  if u ≥ s0.rep.size || (s0.mergedInto.getD u none).isSome then return (s0, added0)
+  let mut st := s0
+  let mut added := added0
+  let pg := st.chainPairs[pid]!
+  let g' := pg.2
+  if auto.nullable.getD q false && !(st.labels[u]!).contains g' then
+    st := st.addLabel c sctx u g'
+    added := true
+    if st.clashed then return (st, added)
+  let stepQ := auto.step.getD q {}
+  if stepQ.isEmpty then return (st, added)
+  st := recordChainStateAtU st u q pid
+  for e in st.out[u]! do
+    match e.target with
+    | .localNode u' =>
+      if let some q' := stepQ[e.role]? then
+        let u'r := st.findRoot u'
+        if u'r < st.rep.size && (st.mergedInto.getD u'r none).isNone then
+          st := enqueueChainPid st stride pid u'r q'
+    | .satNode v =>
+      if let some q' := stepQ[e.role]? then
+        let cv := sctx.ctx.stCanonArr.getD v v
+        if !(sctx.ctx.visByPair.getD pg {}).contains (cv, q') then
+          let mat? := (st.out[u]!).findSome? fun e' =>
+            if e'.group == e.group then
+              match e'.target with | .localNode u' => some u' | .satNode _ => none
+            else none
+          match mat? with
+          | some uNew =>
+            st := enqueueChainPid st stride pid uNew q'
+          | none =>
+            match st.materializeSatTarget c sctx u e.group v with
+            | some (uNew, st') =>
+              st := enqueueChainPid st' stride pid uNew q'
+              added := true
+              if st.clashed then return (st, added)
+            | none =>
+              return ({ st with clashed := true }, added)
+  for (rIn, u') in st.inn[u]! do
+    if let some q' := stepQ[sctx.ix.inverse.getD rIn rIn]? then
+      let u'r := st.findRoot u'
+      if u'r < st.rep.size && (st.mergedInto.getD u'r none).isNone then
+        st := enqueueChainPid st stride pid u'r q'
+  for a in st.loopsList.getD u #[] do
+    if let some q' := stepQ[a]? then
+      st := enqueueChainPid st stride pid u q'
+  return (st, added)
+
+/-- Tail-recursive drain for Step 8 `chainQueue` (zero `repeatM_erased` closure allocation). -/
+private partial def drainChainQueue (c : CoreTBox p) (sctx : CoupledSearchCtx) (auto : RoleAuto)
+    (stride head : Nat) (st : SatState) (added : Bool) : SatState × Bool :=
+  if st.clashed || head ≥ st.chainQueue.size then
+    let st := if st.chainQueue.isEmpty then st else { st with chainQueue := #[] }
+    (st, added)
+  else
+    let (pid, u, q) := st.chainQueue[head]!
+    let (st', added') := stepOneChainEntry c sctx auto stride st added pid u q
+    drainChainQueue c sctx auto stride (head + 1) st' added'
+
 /-- Deterministic propagation loop for `SatState` (labels, saturation transfer,
     TBox antecedents, loops, universals, nominals, data CSP & data antecedents,
     and O(|g|) chain-universal + chain-existential propagation). -/
@@ -1069,154 +1317,125 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
             dataAdded := true
             if st.clashed then return st
       | _, _ => return { st with clashed := true }
-  -- 8. O(|g|) chain-universal propagation via indexed `stChainAlls` & `visByNode`
+  -- 8. Event-driven incremental chain-universal propagation via `chainPairVis` & `chainStatesAtU`
   let mut chainAdded := false
   let runChains := runChainPass && st.chainDirty
-  if runChains then st := { st with chainDirty := false }
+  let existDirty := st.chainExistDirty
+  let fullRebuild := st.chainFullRebuild
+  let newAlls := st.newChainAlls
+  let newLocs := st.newLocEdges
+  let newSats := st.newSatEdges
+  let newLos := st.newLoops
+  if runChains then
+    st := { st with
+      chainDirty := false, chainExistDirty := false, chainFullRebuild := false,
+      newChainAlls := #[], newLocEdges := #[], newSatEdges := #[], newLoops := #[] }
   if let some auto := (if runChains then sctx.ctx.auto? else none) then
     let m := st.rep.size
-    let mut hasEdgeOrLoop8 := false
-    for u in [0:m] do
-      if !(st.out[u]!).isEmpty || !(st.loops[u]!).isEmpty then
-        hasEdgeOrLoop8 := true; break
-    if hasEdgeOrLoop8 then
-      let mut queues : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) := {}
-      let mut visMap : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
-      let mut touchedPairs : Array (Nat × Nat) := #[]
-      let enqueuePair := fun (vm : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))
-          (qm : Std.HashMap (Nat × Nat) (Array (Nat × Nat)))
-          (tp : Array (Nat × Nat)) (pg : Nat × Nat) (u' q' : Nat) =>
-        if (vm.getD pg {}).contains (u', q') then (vm, qm, tp)
-        else
-          let tp' := if vm.contains pg then tp else tp.push pg
-          (vm.alter pg (fun o => some ((o.getD {}).insert (u', q'))),
-           qm.alter pg (fun o => some ((o.getD #[]).push (u', q'))),
-           tp')
-      for (uRaw, j) in st.chainLabs do
-        let u := st.findRoot uRaw
-        if u < m && st.hasChainEdge.getD u false then
-          if let .all ρ' g' := t.nodes.getD j .top then
-            if sctx.ctx.affSet.contains ρ' then
-              let q0 := auto.init.getD ρ' 0
-              if auto.nullable.getD q0 false && !(st.labels[u]!).contains g' then
-                st := st.addLabel c sctx u g'
-                chainAdded := true
-                if st.clashed then return st
-              let step0 := auto.step.getD q0 {}
-              if !step0.isEmpty then
-                for e in st.out[u]! do
-                  match e.target with
-                  | .localNode u' =>
-                    if let some q' := step0[e.role]? then
-                      (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u' q'
-                  | .satNode v =>
-                    if let some q' := step0[e.role]? then
-                      let cv := sctx.ctx.stCanonArr.getD v v
-                      if !(sctx.ctx.visByPair.getD (ρ', g') {}).contains (cv, q') then
-                        let mat? := (st.out[u]!).findSome? fun e' =>
-                          if e'.group == e.group then
-                            match e'.target with | .localNode u' => some u' | .satNode _ => none
-                          else none
-                        match mat? with
-                        | some uNew =>
-                          (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') uNew q'
-                        | none =>
-                          match st.materializeSatTarget c sctx u e.group v with
-                          | some (uNew, st') =>
-                            st := st'
-                            chainAdded := true
-                            (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') uNew q'
-                          | none =>
-                            return { st with clashed := true }
-                for (rIn, u') in st.inn[u]! do
-                  if let some q' := step0[sctx.ix.inverse.getD rIn rIn]? then
-                    (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u' q'
-                for a in st.loops[u]! do
-                  if let some q' := step0[a]? then
-                    (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
+    let stride := max 1 auto.numStates
+    if fullRebuild then
+      st := { st with
+        chainPairIdx := {}, chainPairs := #[], chainPairVis := #[],
+        chainStatesAtU := Array.replicate m #[],
+        chainStatesIdx := Array.replicate m {},
+        chainQueue := #[] }
       for u in [0:m] do
+        if (st.mergedInto.getD u none).isSome then continue
+        for j in st.labelList[u]! do
+          if sctx.isAffAllArr.getD j false then
+            if let .all ρ' g' := t.nodes.getD j .top then
+              st := enqueueChainPG st stride ρ' g' u (auto.init.getD ρ' 0)
         for e in st.out[u]! do
           if let .satNode v := e.target then
             let a := sctx.ix.inverse.getD e.role e.role
-            for (ρ', g', q') in (sctx.satChainInByRole.getD v {}).getD a #[] do
-              (visMap, queues, touchedPairs) := enqueuePair visMap queues touchedPairs (ρ', g') u q'
-      for pg in touchedPairs do
-        let g' := pg.2
-        let mut vis := visMap.getD pg {}
-        visMap := visMap.erase pg
-        let mut queue := queues.getD pg #[]
-        queues := queues.erase pg
-        let mut head := 0
-        while head < queue.size do
-          let (u, q) := queue[head]!
-          head := head + 1
-          if u < st.rep.size && auto.nullable.getD q false && !(st.labels[u]!).contains g' then
-            st := st.addLabel c sctx u g'
-            chainAdded := true
-            if st.clashed then return st
-          let stepQ := auto.step.getD q {}
-          if stepQ.isEmpty || u ≥ st.rep.size then continue
-          for e in st.out[u]! do
-            match e.target with
-            | .localNode u' =>
-              if let some q' := stepQ[e.role]? then
-                if !vis.contains (u', q') then
-                  vis := vis.insert (u', q'); queue := queue.push (u', q')
-            | .satNode v =>
-              if let some q' := stepQ[e.role]? then
-                let cv := sctx.ctx.stCanonArr.getD v v
+            for (q', pairsSlice) in (sctx.satChainInByRole.getD v {}).getD a #[] do
+              for (ρ', g') in pairsSlice do
+                st := enqueueChainPG st stride ρ' g' u q'
+    else
+      for (uRaw, ρ', g') in newAlls do
+        let u := st.findRoot uRaw
+        if u < m && (st.mergedInto.getD u none).isNone then
+          st := enqueueChainPG st stride ρ' g' u (auto.init.getD ρ' 0)
+      for (uRaw, r) in newLos do
+        let u := st.findRoot uRaw
+        if u < m && (st.mergedInto.getD u none).isNone then
+          for (q, pids) in st.chainStatesAtU.getD u #[] do
+            if let some q' := (auto.step.getD q {})[r]? then
+              for pid in pids do
+                st := enqueueChainPid st stride pid u q'
+      for (uRaw, role, u'Raw) in newLocs do
+        let u := st.findRoot uRaw
+        let u' := st.findRoot u'Raw
+        if u < m && u' < m && (st.mergedInto.getD u none).isNone && (st.mergedInto.getD u' none).isNone then
+          for (q, pids) in st.chainStatesAtU.getD u #[] do
+            if let some q' := (auto.step.getD q {})[role]? then
+              for pid in pids do
+                st := enqueueChainPid st stride pid u' q'
+          let invR := sctx.ix.inverse.getD role role
+          for (q, pids) in st.chainStatesAtU.getD u' #[] do
+            if let some q' := (auto.step.getD q {})[invR]? then
+              for pid in pids do
+                st := enqueueChainPid st stride pid u q'
+      for (uRaw, grp, v, role) in newSats do
+        let u := st.findRoot uRaw
+        if u < m && (st.mergedInto.getD u none).isNone then
+          let cv := sctx.ctx.stCanonArr.getD v v
+          let mut materialized := false
+          for (q, pids) in st.chainStatesAtU.getD u #[] do
+            if materialized then break
+            if let some q' := (auto.step.getD q {})[role]? then
+              for pid in pids do
+                let pg := st.chainPairs[pid]!
                 if !(sctx.ctx.visByPair.getD pg {}).contains (cv, q') then
-                  let mat? := (st.out[u]!).findSome? fun e' =>
-                    if e'.group == e.group then
-                      match e'.target with | .localNode u' => some u' | .satNode _ => none
-                    else none
-                  match mat? with
-                  | some uNew =>
-                    if !vis.contains (uNew, q') then
-                      vis := vis.insert (uNew, q'); queue := queue.push (uNew, q')
-                  | none =>
-                    match st.materializeSatTarget c sctx u e.group v with
-                    | some (uNew, st') =>
+                  let alreadyMat := (st.out.getD u #[]).any fun e' =>
+                    e'.group == grp && match e'.target with | .localNode _ => true | .satNode _ => false
+                  if !alreadyMat then
+                    match st.materializeSatTarget c sctx u grp v with
+                    | some (_, st') =>
                       st := st'
                       chainAdded := true
-                      if !vis.contains (uNew, q') then
-                        vis := vis.insert (uNew, q'); queue := queue.push (uNew, q')
+                      if st.clashed then return st
                     | none =>
                       return { st with clashed := true }
-          for (rIn, u') in st.inn[u]! do
-            if let some q' := stepQ[sctx.ix.inverse.getD rIn rIn]? then
-              if !vis.contains (u', q') then
-                vis := vis.insert (u', q'); queue := queue.push (u', q')
-          for a in st.loops[u]! do
-            if let some q' := stepQ[a]? then
-              if !vis.contains (u, q') then
-                vis := vis.insert (u, q'); queue := queue.push (u, q')
-    -- 9. O(|g|) chain-existential backward propagation (when `!chainExistTriples.isEmpty`)
-    if !sctx.ctx.chainExistTriples.isEmpty && !st.clashed then
+                  materialized := true
+                  break
+          if !materialized then
+            let a := sctx.ix.inverse.getD role role
+            for (q', pairsSlice) in (sctx.satChainInByRole.getD v {}).getD a #[] do
+              for (ρ', g') in pairsSlice do
+                st := enqueueChainPG st stride ρ' g' u q'
+    if !st.chainQueue.isEmpty && !st.clashed then
+      let (st', chAdd) := drainChainQueue c sctx auto stride 0 st chainAdded
+      st := st'
+      chainAdded := chAdd
+      if st.clashed then return st
+    -- 9. O(|g|) chain-existential backward propagation (when `existDirty && !chainExistTriples.isEmpty`)
+    if existDirty && !sctx.ctx.chainExistTriples.isEmpty && !st.clashed then
       let mut hasAnyEdgeOrLoop := false
       for u in [0:m] do
-        if !(st.out[u]!).isEmpty || !(st.loops[u]!).isEmpty then
+        if !(st.out[u]!).isEmpty || !(st.loopsList.getD u #[]).isEmpty then
           hasAnyEdgeOrLoop := true; break
       if hasAnyEdgeOrLoop then
-        let mut locWit : Std.HashMap (Nat × Nat) (Std.HashSet Nat) := {}
+        let mut locWit : Std.HashMap Nat (Std.HashSet Nat) := {}
         let mut witQ : Array (Nat × Nat × Nat) := #[]
-        for (uRaw, f) in st.chainLabs do
+        for (uRaw, f) in st.chainExistLabs do
           let u := st.findRoot uRaw
           if u < m && st.hasChainEdge.getD u false then
             for q in sctx.ctx.accStatesForFiller.getD f #[] do
-              if !(locWit.getD (u, q) {}).contains f then
-                locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
+              let pk := u * stride + q
+              if !(locWit.getD pk {}).contains f then
+                locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
                 witQ := witQ.push (u, q, f)
         for u in [0:m] do
           for e in st.out[u]! do
             if let .satNode v := e.target then
               let cv := sctx.ctx.stCanonArr.getD v v
-              for q in sctx.ctx.relStates do
-                if let some q' := (auto.step.getD q {})[e.role]? then
-                  for f in sctx.ctx.witnessedAt.getD (cv, q') {} do
-                    if !(locWit.getD (u, q) {}).contains f then
-                      locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
-                      witQ := witQ.push (u, q, f)
+              for (q, q') in sctx.relStepsByRole.getD e.role #[] do
+                for f in sctx.ctx.witnessedAt.getD (cv, q') {} do
+                  let pk := u * stride + q
+                  if !(locWit.getD pk {}).contains f then
+                    locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
+                    witQ := witQ.push (u, q, f)
         let mut wh := 0
         while wh < witQ.size do
           let (u', q', f) := witQ[wh]!
@@ -1225,22 +1444,27 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
           if rmap.isEmpty then continue
           for (a, u) in st.inn[u']! do
             for q in rmap.getD a #[] do
-              if !(locWit.getD (u, q) {}).contains f then
-                locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
+              let pk := u * stride + q
+              if !(locWit.getD pk {}).contains f then
+                locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
                 witQ := witQ.push (u, q, f)
           for e in st.out[u']! do
             if let .localNode u := e.target then
               let a := sctx.ix.inverse.getD e.role e.role
               for q in rmap.getD a #[] do
-                if !(locWit.getD (u, q) {}).contains f then
-                  locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
+                let pk := u * stride + q
+                if !(locWit.getD pk {}).contains f then
+                  locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
                   witQ := witQ.push (u, q, f)
-          for a in st.loops[u']! do
+          for a in st.loopsList.getD u' #[] do
             for q in rmap.getD a #[] do
-              if !(locWit.getD (u', q) {}).contains f then
-                locWit := locWit.alter (u', q) fun o => some ((o.getD {}).insert f)
+              let pk := u' * stride + q
+              if !(locWit.getD pk {}).contains f then
+                locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
                 witQ := witQ.push (u', q, f)
-        for ((u, q), fs) in locWit do
+        for (pk, fs) in locWit do
+          let u := pk / stride
+          let q := pk % stride
           if u < m then
             for f in fs do
               for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do

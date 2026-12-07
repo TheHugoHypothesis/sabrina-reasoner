@@ -9,6 +9,43 @@ open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.SROIQD.Termination
 
+/-- Fast existential closure check: iterates over the source node's `labelList` via `existByRF`
+    when it is smaller than `existByRole[r]`, avoiding O(|active| * |existByRole[r]|) scans on
+    reflexive roles like `part_of`. -/
+@[inline] private def checkExistSat (existByRole : Std.HashMap Nat (Array (Nat × Nat)))
+    (existByRF : Std.HashMap (Nat × Nat) (Array Nat))
+    (r : Nat) (srcLL : Array Nat) (srcLab dstLab : Std.HashSet Nat) : Bool :=
+  let exR := existByRole.getD r #[]
+  if exR.isEmpty then true
+  else if srcLL.size < exR.size then
+    srcLL.all fun f => (existByRF.getD (r, f) #[]).all dstLab.contains
+  else
+    exR.all fun fk => !srcLab.contains fk.1 || dstLab.contains fk.2
+
+private theorem checkExistSat_sound {existByRole : Std.HashMap Nat (Array (Nat × Nat))}
+    {existByRF : Std.HashMap (Nat × Nat) (Array Nat)}
+    {r f k : Nat} {srcLL : Array Nat} {srcLab dstLab : Std.HashSet Nat}
+    (hiff : ∀ x, x ∈ srcLL.toList ↔ x ∈ srcLab)
+    (hfk : (f, k) ∈ (existByRole.getD r #[]).toList)
+    (hfkF : k ∈ (existByRF.getD (r, f) #[]).toList)
+    (hchk : checkExistSat existByRole existByRF r srcLL srcLab dstLab = true)
+    (hf : f ∈ srcLab) : k ∈ dstLab := by
+  unfold checkExistSat at hchk
+  dsimp only at hchk
+  have hne : (existByRole.getD r #[]).isEmpty = false := by
+    cases h : (existByRole.getD r #[]).isEmpty with
+    | false => rfl
+    | true => rw [Array.isEmpty_iff.mp h] at hfk; simp at hfk
+  rw [hne, ite_eq_right (by decide)] at hchk
+  by_cases hlt : srcLL.size < (existByRole.getD r #[]).size
+  · rw [ite_eq_left hlt] at hchk
+    have hfLL : f ∈ srcLL.toList := (hiff f).mpr hf
+    exact Std.HashSet.contains_iff_mem.mp (array_all_sound (array_all_sound hchk f hfLL) k hfkF)
+  · rw [ite_eq_right hlt] at hchk
+    have h1 := array_all_sound hchk (f, k) hfk
+    rw [Std.HashSet.contains_iff_mem.mpr hf, Bool.not_true, Bool.false_or] at h1
+    exact Std.HashSet.contains_iff_mem.mp h1
+
 /-- Sub-checker 7: all 6 TBox antecedent closure fields of `SatClosed` in O(|active| + |posSet| + |tbox|). -/
 private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (posSet affSet : Std.HashSet Nat) (auto? : Option RoleAuto) (nomTbl : NomCanonTable) : Bool :=
@@ -16,19 +53,19 @@ private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
   let toldMap : Std.HashMap Nat (Array Nat) :=
     c.tbox.foldl (init := {}) fun m e => mapPush m e.1 e.2
   let toldMapOk := c.tbox.all fun e => (toldMap.getD e.1 #[]).contains e.2
-  let (conjByL, disjByArg, existByRole, chainExistTriples) :=
+  let (conjByL, disjByArg, existByRole, existByRF, chainExistTriples) :=
     posSet.fold (init := (({} : Std.HashMap Nat (Array (Nat × Nat))),
         ({} : Std.HashMap Nat (Array Nat)), ({} : Std.HashMap Nat (Array (Nat × Nat))),
-        (#[] : Array (Nat × Nat × Nat))))
-      fun (cM, dM, eM, chE) k =>
+        ({} : Std.HashMap (Nat × Nat) (Array Nat)), (#[] : Array (Nat × Nat × Nat))))
+      fun (cM, dM, eM, eRF, chE) k =>
         if k < t.nodes.size then
           match t.nodes.getD k .top with
-          | .conj l r => (mapPush cM l (r, k), dM, eM, chE)
-          | .disj l r => (cM, mapPush (mapPush dM l k) r k, eM, chE)
+          | .conj l r => (mapPush cM l (r, k), dM, eM, eRF, chE)
+          | .disj l r => (cM, mapPush (mapPush dM l k) r k, eM, eRF, chE)
           | .some r f | .min 1 r f =>
-            (cM, dM, mapPush eM r (f, k), if affSet.contains r then chE.push (k, r, f) else chE)
-          | _ => (cM, dM, eM, chE)
-        else (cM, dM, eM, chE)
+            (cM, dM, mapPush eM r (f, k), mapPush eRF (r, f) k, if affSet.contains r then chE.push (k, r, f) else chE)
+          | _ => (cM, dM, eM, eRF, chE)
+        else (cM, dM, eM, eRF, chE)
   let conjSet := mapArrSet conjByL
   let disjSet := mapArrSet disjByArg
   let existSet := mapArrSet existByRole
@@ -39,7 +76,8 @@ private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       | .conj l r => conjSet.contains (l, (r, k))
       | .disj l r => disjSet.contains (l, k) && disjSet.contains (r, k)
       | .some r f | .min 1 r f =>
-        existSet.contains (r, (f, k)) && (!affSet.contains r || chExistSet.contains (k, r, f))
+        existSet.contains (r, (f, k)) && (existByRF.getD (r, f) #[]).contains k &&
+        (!affSet.contains r || chExistSet.contains (k, r, f))
       | .atom (.nom _ true) =>
         match st.nodeOf[k]? with | some r => isActive st crit r | none => false
       | _ => true
@@ -73,16 +111,20 @@ private def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       let loopRules := allHashSet loops fun ρ =>
         (selfByRole.getD ρ #[]).all lab.contains &&
         (ix.superRoles.getD ρ #[]).all fun r =>
-          (existByRole.getD r #[]).all fun fk => !lab.contains fk.1 || lab.contains fk.2
+          checkExistSat existByRole existByRF r ll lab lab
       let outRules := edges.all fun e =>
         let lw := st.labels.getD e.target {}
+        let lwLL := st.labelList.getD e.target #[]
         (ix.superRoles.getD e.role #[]).all fun r =>
-          (existByRole.getD r #[]).all fun fk => !lw.contains fk.1 || lab.contains fk.2
+          checkExistSat existByRole existByRF r lwLL lw lab
       let innRules := inc.all fun p =>
         let lu := st.labels.getD p.2 {}
+        let luAct := isActive st crit p.2
+        let luLL := st.labelList.getD p.2 #[]
         (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).all fun r =>
           affSet.contains r ||
-          (existByRole.getD r #[]).all fun fk => !lu.contains fk.1 || lab.contains fk.2
+          if luAct then checkExistSat existByRole existByRF r luLL lu lab
+          else (existByRole.getD r #[]).all fun fk => !lu.contains fk.1 || lab.contains fk.2
       let chainRules := match auto? with
         | some _ => true
         | none =>
@@ -99,6 +141,7 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
     (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
     (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
     (hcoo : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ a,
       c.table.nodes.getD j .top = .atom (.nom a true) →
       ∃ r, st.nodeOf[j]? = some r ∧ ActiveNode st crit r ∧
@@ -139,16 +182,16 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
   rcases h with ⟨⟨⟨⟨htoldOk, hposOk⟩, hselfOk⟩, hchainAutoOk⟩, hnodes⟩
   generalize hmapsEq : posSet.fold (init := (({} : Std.HashMap Nat (Array (Nat × Nat))),
       ({} : Std.HashMap Nat (Array Nat)), ({} : Std.HashMap Nat (Array (Nat × Nat))),
-      (#[] : Array (Nat × Nat × Nat))))
-    (fun (cM, dM, eM, chE) k =>
+      ({} : Std.HashMap (Nat × Nat) (Array Nat)), (#[] : Array (Nat × Nat × Nat))))
+    (fun (cM, dM, eM, eRF, chE) k =>
       if k < c.table.nodes.size then
         match c.table.nodes.getD k .top with
-        | .conj l r => (mapPush cM l (r, k), dM, eM, chE)
-        | .disj l r => (cM, mapPush (mapPush dM l k) r k, eM, chE)
+        | .conj l r => (mapPush cM l (r, k), dM, eM, eRF, chE)
+        | .disj l r => (cM, mapPush (mapPush dM l k) r k, eM, eRF, chE)
         | .some r f | .min 1 r f =>
-          (cM, dM, mapPush eM r (f, k), if affSet.contains r then chE.push (k, r, f) else chE)
-        | _ => (cM, dM, eM, chE)
-      else (cM, dM, eM, chE)) = maps at hposOk hchainAutoOk hnodes
+          (cM, dM, mapPush eM r (f, k), mapPush eRF (r, f) k, if affSet.contains r then chE.push (k, r, f) else chE)
+        | _ => (cM, dM, eM, eRF, chE)
+      else (cM, dM, eM, eRF, chE)) = maps at hposOk hchainAutoOk hnodes
   have hvOk : ∀ v, ActiveNode st crit v → _ := fun v hv => by
     have h1 := parAllRangeC_sound hnodes v hv.1
     have hact : isActive st crit v = true := isActive_iff.mpr hv
@@ -187,10 +230,12 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
     intro v hv k hklt r f hnd hpt hcase
     have hkPos := mem_posSet_of_tbox_posSubterm c hpos hpt
     have hpm := allHashSet_sound hposOk k hkPos
-    have hpm' : (mapArrSet maps.2.2.1).contains (r, (f, k)) = true ∧
-        (!affSet.contains r || (arrayContainsSetC maps.2.2.2).contains (k, r, f)) = true := by
+    have hpm' : ((mapArrSet maps.2.2.1).contains (r, (f, k)) = true ∧
+        (maps.2.2.2.1.getD (r, f) #[]).contains k = true) ∧
+        (!affSet.contains r || (arrayContainsSetC maps.2.2.2.2).contains (k, r, f)) = true := by
       rcases hnd with hnd | hnd <;> (simp only [hklt, ↓reduceIte, hnd, Bool.and_eq_true] at hpm; exact hpm)
-    have hfkMem := mapArrSet_sound hpm'.1
+    have hfkMem := mapArrSet_sound hpm'.1.1
+    have hfkRFMem := mem_of_contains_array hpm'.1.2
     have hrlt : r < c.table.roles.size := by
       have hok := c.wf.nodes k hklt
       have hget : c.table.nodes[k]? = some (c.table.nodes.getD k .top) := by
@@ -234,23 +279,25 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
         exact Std.HashSet.contains_iff_mem.mp (array_all_sound hcr (k, r, f) hkrfMem)
     rcases hcase with ⟨ρ, hlo, hsup, hf⟩ | ⟨e, he, hsup, hf⟩ | ⟨⟨ρ, u, hin, hsup, hf⟩, hnoAuto⟩ | ⟨haffR, hinc, hnoAuto⟩
     · have h1 := allHashSet_sound (hvOk v hv).1.1.1.2 ρ hlo
-      have h2 := array_all_sound (array_all_sound (Bool.and_eq_true_iff.mp h1).2 r hsup) (f, k) hfkMem
-      rw [Std.HashSet.contains_iff_mem.mpr hf] at h2
-      simp only [Bool.not_true, Bool.false_or] at h2
-      exact Std.HashSet.contains_iff_mem.mp h2
+      have h2 := array_all_sound (Bool.and_eq_true_iff.mp h1).2 r hsup
+      exact checkExistSat_sound (hll v hv) hfkMem hfkRFMem h2 hf
     · have h1 := array_all_sound (hvOk v hv).1.1.2 e he
-      have h2 := array_all_sound (array_all_sound h1 r hsup) (f, k) hfkMem
-      rw [Std.HashSet.contains_iff_mem.mpr hf] at h2
-      simp only [Bool.not_true, Bool.false_or] at h2
-      exact Std.HashSet.contains_iff_mem.mp h2
+      have h2 := array_all_sound h1 r hsup
+      exact checkExistSat_sound (hll e.target (hactOut v hv e he)) hfkMem hfkRFMem h2 hf
     · cases hrAff : affSet.contains r with
       | false =>
         have h1 := array_all_sound (array_all_sound (hvOk v hv).1.2 (ρ, u) hin) r hsup
         rw [hrAff, Bool.false_or] at h1
-        have h2 := array_all_sound h1 (f, k) hfkMem
-        rw [Std.HashSet.contains_iff_mem.mpr hf] at h2
-        simp only [Bool.not_true, Bool.false_or] at h2
-        exact Std.HashSet.contains_iff_mem.mp h2
+        cases huAct : isActive st crit u with
+        | true =>
+          rw [huAct, ite_eq_left rfl] at h1
+          exact checkExistSat_sound (hll u (isActive_iff.mp huAct)) hfkMem hfkRFMem h1 hf
+        | false =>
+          rw [huAct, ite_eq_right (by decide)] at h1
+          have h2 := array_all_sound h1 (f, k) hfkMem
+          rw [Std.HashSet.contains_iff_mem.mpr hf] at h2
+          simp only [Bool.not_true, Bool.false_or] at h2
+          exact Std.HashSet.contains_iff_mem.mp h2
       | true =>
         exact hchainClose hrAff (.inr (.inl fun hemp => by rw [hemp] at hin; simp at hin)) hnoAuto
     · have hrAff : affSet.contains r = true :=
@@ -1000,7 +1047,7 @@ theorem certifySatClosedWithVis_sound (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨hcoo, hcole, hnegN, hcnt1⟩ := certNominals_sound c hllIff hactOut hnm
   obtain ⟨hdCSP, hdAnte⟩ := certData_sound c hpos hdt
   obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
-    certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hcoo htb
+    certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hactOut hcoo htb
   have htAnte := certTBoxAnte_sound c hllIff hta
   obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hab
   exact {
@@ -1055,7 +1102,7 @@ theorem certifySatClosedWith_sound (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨hcoo, hcole, hnegN, hcnt1⟩ := certNominals_sound c hllIff hactOut hnm
   obtain ⟨hdCSP, hdAnte⟩ := certData_sound c hpos hdt
   obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
-    certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hcoo htb
+    certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hactOut hcoo htb
   have htAnte := certTBoxAnte_sound c hllIff hta
   obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hab
   exact {

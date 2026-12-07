@@ -354,15 +354,26 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
     let (g0, u0) ← match sharedRefs[0]? with
       | some (mi, u) => pure (sharedModels[mi]!, u)
       | none =>
-        match searchSatCoupled c sctxSat #[idxA] cache params.satBudget params.satLevels with
-        | .sat g =>
-          models := models.push g
-          pure (g, 0)
-        | _ =>
-          match proveUnsatCoupled c sctxUnsat #[idxA] params.unsatBudget with
-          | some pf => return some (.critUnsat idxA pf)
-          | none =>
-            return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a)]) fun _ => none
+        let cachedG? : Option LocalGraph := match res.state.nodeOf[idxA]? with
+          | some vA =>
+            match cache.byNode[vA]? with
+            | some gC => if gC.rep.size > 0 && (gC.labels.getD 0 {}).contains idxA then some gC else none
+            | none => none
+          | none => none
+        match cachedG? with
+        | some gC =>
+          models := models.push gC
+          pure (gC, 0)
+        | none =>
+          match searchSatCoupled c sctxSat #[idxA] cache params.satBudget params.satLevels with
+          | .sat g =>
+            models := models.push g
+            pure (g, 0)
+          | _ =>
+            match proveUnsatCoupled c sctxUnsat #[idxA] params.unsatBudget with
+            | some pf => return some (.critUnsat idxA pf)
+            | none =>
+              return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a)]) fun _ => none
     -- Harvest leftover candidates from `(g0, u0)` that are NOT already refuted by `sharedRefs`!
     let mut knownSet : Std.HashSet IRI := satSubs.foldl (fun s b => s.insert b) {}
     let mut remaining : Array (IRI × Nat) := #[]
@@ -386,7 +397,7 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
     if open_.size ≥ 2 then
       let negs := open_.filterMap fun bj => c.table.lookup (.lit bj.1 false)
       if negs.size == open_.size then
-        if let .sat g := searchSatCoupled c sctxSat (#[idxA] ++ negs) cache params.satBudget params.satLevels then
+        if let .sat g := searchSatCoupled c sctxSat (#[idxA] ++ negs) cache (min params.satBudget 1500) 0 then
           models := models.push g
     -- Phase 2: Resolve leftover candidates (usually 0!)
     let mut extraSubs : Array (IRI × Nat × IntRefute) := #[]
@@ -473,30 +484,31 @@ private def coupledFinalize (c : CoreTBox p) (stBase : State) (critBase : Array 
     certification of `ctxBase` to run, so callers may overlap it with that certification. -/
 private def coupledSharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx) (numWorkers : Nat)
-    (params : CoupledParams) : List (Option LocalGraph) :=
+    (params : CoupledParams) : CoupledSearchCtx × List (Option LocalGraph) :=
   let sctxBase := coupledSearchCtxP params core ix stBase critBase ctxBase
     (some res.state.rep.size) (some res.state.nodeOf)
-  match buildHubSliceInputs core sctxBase with
-  | some (gFull, sctxSlice, sliceSeeds) =>
-    let slices := mapParallel numWorkers (buildOneHubSlice core sctxSlice) sliceSeeds.toList 1
-    let g := packHubSlices stBase.rep.size gFull slices
-    if checkLocalModel core ix stBase critBase ctxBase g false then [some g] else []
-  | none =>
-    mapParallel numWorkers (fun seed =>
-      match buildSharedLocalModel core sctxBase seed with
-      | some g => if checkLocalModel core ix stBase critBase ctxBase g false then some g else none
-      | none => none) params.sharedSeeds params.tasksPerWorker
+  let raw := match buildHubSliceInputs core sctxBase with
+    | some (gFull, sctxSlice, sliceSeeds) =>
+      let slices := mapParallel numWorkers (buildOneHubSlice core sctxSlice) sliceSeeds.toList 1
+      let g := packHubSlices stBase.rep.size gFull slices
+      if checkLocalModel core ix stBase critBase ctxBase g false then [some g] else []
+    | none =>
+      mapParallel numWorkers (fun seed =>
+        match buildSharedLocalModel core sctxBase seed with
+        | some g => if checkLocalModel core ix stBase critBase ctxBase g false then some g else none
+        | none => none) params.sharedSeeds params.tasksPerWorker
+  (sctxBase, raw)
 
 /-- Run the shared-model and parallel per-class tableau search against a certified base
-    saturation state `(stBase, critBase, ctxBase)`, with `sharedRaw = coupledSharedRaw …`. -/
+    saturation state `(stBase, critBase, ctxBase)`, with `sharedWithCtx = coupledSharedRaw …`. -/
 private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI) (sig : Std.HashSet IRI)
-    (sharedRaw : List (Option LocalGraph))
+    (sharedWithCtx : CoupledSearchCtx × List (Option LocalGraph))
     (ctxOrig? : Option LocalCertCtx := none) :
     Option ClassHierarchy :=
-  let sctxBase := coupledSearchCtxP params core ix stBase critBase ctxBase
-    (some res.state.rep.size) (some res.state.nodeOf)
+  let sctxBase := sharedWithCtx.1
+  let sharedRaw := sharedWithCtx.2
   let sctxUnsat := match ctxOrig? with
     | some _ => sctxBase
     | none =>
@@ -514,7 +526,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
   -- Optionally stack `sharedModels[0]` onto `(stBase, critBase)` when enough critical classes
   -- remain (`searchClasses ≥ 512`) to amortize certifying the stacked state.
   let stackPre? : Option (State × Array Bool × LocalCertCtx) :=
-    if searchClasses < 512 then none
+    if searchClasses < 512 || stBase.rep.size > 50_000 then none
     else match sharedModels[0]? with
       | some gBase =>
         if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
@@ -524,7 +536,9 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
       | none => none
   let baseRun : Unit → Option ClassHierarchy := fun _ =>
     let cache := Observability.timed "coupled.per_class.warm"
-      (fun _ => warmCoupledCache core sctxBase warmNodes (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0))))
+      (fun _ => warmCoupledCache core sctxBase warmNodes
+        (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0)))
+        (fun f xs => mapParallel numWorkers f xs 1))
       (fun c => [("warm_nodes", .nat warmNodes), ("cached", .nat c.byNode.size)])
     let certsList : List (IRI × Option VerifiedClassOut) :=
       Observability.timed "coupled.per_class.par" (fun _ =>
@@ -546,7 +560,9 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
             (some res.state.rep.size) (some res.state.nodeOf))
           (fun _ => [])
         let cache := Observability.timed "coupled.per_class.stack_warm"
-          (fun _ => warmCoupledCache core sctxSat warmNodes (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0))))
+          (fun _ => warmCoupledCache core sctxSat warmNodes
+            (fun v => sharedIdx.any (·.contains (stSat.rep.getD v 0)))
+            (fun f xs => mapParallel numWorkers f xs 1))
           (fun c => [("warm_nodes", .nat warmNodes), ("cached", .nat c.byNode.size)])
         Observability.timed "coupled.per_class.stack_par"
           (fun _ => (mapParallel numWorkers
@@ -622,7 +638,7 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
       { params with sharedSeeds := [] } else params
     let shared := Observability.timed "coupled.crit_abox.shared"
       (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params1)
-      (fun rs => [("built", .nat (rs.filterMap id).length)])
+      (fun rs => [("built", .nat (rs.2.filterMap id).length)])
     Observability.timed "coupled.crit_abox.per_class"
       (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params1 namedClasses sig shared)
       (fun r => [("answered", .bool r.isSome)])
@@ -758,7 +774,7 @@ private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI
           (fun _ => certLocalCertCtx core ix res.state res.critical ctx) (fun b => [("ok", .bool b)]))
         (fun _ => Observability.timed "coupled.shared_models"
           (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
-          (fun r => [("built", .nat (r.filterMap id).length)]))
+          (fun r => [("built", .nat (r.2.filterMap id).length)]))
       if ctxOk then
         Observability.timed "coupled.per_class"
           (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
@@ -1711,7 +1727,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
       match coupledClassStatusAtBase core core.index
           (runWithABox core namedClasses (aboxSeeds p)).2.1 stBase critBase a with
       | some (_, _, clashed, crit) => !clashed && crit
-      | none => true) < 512 then none
+      | none => true) < 512 || stBase.rep.size > 50_000 then none
     else match sharedModels[0]? with
       | some gBase =>
         if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
