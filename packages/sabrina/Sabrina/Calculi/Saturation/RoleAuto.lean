@@ -167,7 +167,7 @@ private def epsClose (eps : Array (Array Nat)) (seeds : Array Nat) : Array Nat :
 
 private def determinizeAndMinimize (eps : Array (Array Nat))
     (trans : Array (Array (Nat × Nat))) (startNode acceptNode : Nat)
-    (maxStates : Nat := 512) : Option (LocalDFA × SubsetDfaCert) := Id.run do
+    (maxStates : Nat := 2048) : Option (LocalDFA × SubsetDfaCert) := Id.run do
   let initSet := epsClose eps #[startNode]
   let mut idOf : Std.HashMap (List Nat) Nat := ({} : Std.HashMap (List Nat) Nat).insert initSet.toList 0
   let mut sets : Array (Array Nat) := #[initSet]
@@ -319,11 +319,13 @@ def RoleAuto.buildWithWitness {p : Problem} (c : CoreTBox p) (ix : CoreTBox.Inde
     -- 1. Direct subroles as single-letter transitions `0 →[a] 1`.
     for a in sub.getD r #[] do
       trans := trans.modify 0 (·.push (a, 1))
-    -- 2. Strictly smaller subroles' DFAs.
+    -- 2. Strictly smaller complex (chain-affected) subroles' DFAs.
+    --    Simple subroles only accept single subroles of `r`, already added in step 1.
     for s in sub.getD r #[] do
       if !isSame s r then
-        if let some dfaS := dfas.getD s none then
-          (tags, eps, trans) := spliceLocalDFA s dfaS 0 1 tags eps trans
+        if let .complex .. := certs.getD s .simple then
+          if let some dfaS := dfas.getD s none then
+            (tags, eps, trans) := spliceLocalDFA s dfaS 0 1 tags eps trans
     -- 3. Chains whose head is equivalent to `r`.
     for (word, h) in normChains do
       if isSame h r then
@@ -392,7 +394,8 @@ def RoleAuto.buildWithWitness {p : Problem} (c : CoreTBox p) (ix : CoreTBox.Inde
     let some (dfaR, subCert) := determinizeAndMinimize eps trans 0 1 | return none
     dfas := dfas.set! r (some dfaR)
     certs := certs.set! r (.complex { numStates := eps.size, tags, eps, trans } subCert)
-  -- Pack all per-role DFAs into one flat `RoleAuto`.
+  -- Pack all per-role DFAs into one flat `RoleAuto` with disjoint state IDs per role so
+  -- reverse path-fact propagation stays scoped to the originating role's automaton.
   let mut init : Array Nat := Array.replicate nRoles 0
   let mut nullable : Array Bool := #[]
   let mut step : Array (Std.HashMap Nat Nat) := #[]
@@ -404,12 +407,14 @@ def RoleAuto.buildWithWitness {p : Problem} (c : CoreTBox p) (ix : CoreTBox.Inde
     for q in [0:dfaR.numStates] do
       nullable := nullable.push (dfaR.nullable.getD q false)
       let rawRow := dfaR.trans.getD q #[]
-      let shifted := rawRow.map fun (a, q2) => (a, base + q2)
       let mut m : Std.HashMap Nat Nat := {}
-      for (a, q2) in shifted do
-        m := m.insert a q2
+      let mut row : Array (Nat × Nat) := Array.mkEmpty rawRow.size
+      for (a, q2) in rawRow do
+        let g2 := base + q2
+        m := m.insert a g2
+        row := row.push (a, g2)
       step := step.push m
-      stepList := stepList.push shifted
+      stepList := stepList.push row
   -- Shift spliced `qB` indices in witness tags to global `auto` state IDs.
   let shiftedCerts := certs.map fun
     | .simple => .simple
@@ -1369,14 +1374,31 @@ private def checkSubsetDfa (auto : RoleAuto) (r : Nat) (nfa : LocalNfaCert) (dfa
   -- Every subset state `q < m`: nullable contains `1`, and transitions match `nfa.trans` + `eps*`.
   allRangeRA m (fun q =>
     let sq := dfa0.sets.getD q #[]
+    let byA : Std.HashMap Nat (Array (Nat × Nat)) := Id.run do
+      let mut mA : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      for iv in [0:sq.size] do
+        let v := sq[iv]!
+        if v < n then
+          let tr := nfa.trans.getD v #[]
+          for it in [0:tr.size] do
+            let (a', _) := tr[it]!
+            mA := mA.alter a' fun o => some ((o.getD #[]).push (iv, it))
+      return mA
     (!dfa0.dfa.nullable.getD q false || sq.contains 1) &&
     (dfa0.dfa.stepList.getD q #[]).all fun (a, q') =>
+      let cands := byA.getD a #[]
       (dfa0.sets.getD q' #[]).all fun v' =>
         decide (v' < n) &&
-        sq.any fun v =>
-          decide (v < n) &&
-          (nfa.trans.getD v #[]).any fun (a', v1) =>
-            a' == a && decide (v1 < n) && ((epsData.getD v1 (#[], #[])).1.getD v' none).isSome) &&
+        cands.any fun (iv, it) =>
+          if h1 : iv < sq.size then
+            let v := sq[iv]
+            decide (v < n) &&
+            let tr := nfa.trans.getD v #[]
+            if h2 : it < tr.size then
+              let (a', v1) := tr[it]
+              a' == a && decide (v1 < n) && ((epsData.getD v1 (#[], #[])).1.getD v' none).isSome
+            else false
+          else false) &&
   -- Final minimized DFA at `auto.init[r]` is simulated by `dfa0` at `0`.
   checkSubSimCross auto dfa0.dfa (auto.init.getD r 0) 0
 
@@ -1706,27 +1728,36 @@ private theorem checkSubsetDfa_sound {p : Problem} (c : CoreTBox p) {dm : Dataty
         have hv'Ok := Array.all_eq_true.mp htrRow idx2 hidx2
         have heq2' : (dfa0.sets.getD q' #[])[idx2] = v' := heq2
         rw [heq2'] at hv'Ok
-        obtain ⟨hv'Lt, hanyV⟩ := Bool.and_eq_true_iff.mp hv'Ok
-        obtain ⟨iv, hiv, hvCond⟩ := Array.any_eq_true.mp hanyV
-        obtain ⟨hvLt, hanyTr⟩ := Bool.and_eq_true_iff.mp hvCond
-        obtain ⟨it, hit, htCond⟩ := Array.any_eq_true.mp hanyTr
-        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at htCond
-        let v := (dfa0.sets.getD q #[])[iv]
-        let tv := (nfa.trans.getD v #[])[it]
-        have hvIn : v ∈ (dfa0.sets.getD q #[]).toList :=
-          Array.mem_toList_iff.mpr (Array.getElem_mem hiv)
-        have htvIn : (a, tv.2) ∈ (nfa.trans.getD v #[]).toList := by
-          have hm0 : tv ∈ (nfa.trans.getD v #[]).toList :=
-            Array.mem_toList_iff.mpr (Array.getElem_mem hit)
-          have heqPair : (a, tv.2) = tv := by
-            cases htv : tv with
-            | mk a' v1 =>
-              dsimp only [tv] at htCond htv
-              rw [htv] at htCond
-              exact congrArg (·, v1) htCond.1.1.symm
-          rwa [heqPair]
-        have hv1Sem := hepsReach tv.2 v' htCond.1.2 (decide_eq_true_eq.mp hv'Lt) htCond.2 y z hv'Sem
-        exact ⟨v, hvIn, htrans v a tv.2 (decide_eq_true_eq.mp hvLt) htvIn x y z hxy hv1Sem⟩
+        obtain ⟨hv'Lt, hanyC⟩ := Bool.and_eq_true_iff.mp hv'Ok
+        obtain ⟨ic, _, hcCond⟩ := Array.any_eq_true.mp hanyC
+        rcases hpair : ((_ : Array (Nat × Nat))[ic]) with ⟨iv, it⟩
+        rw [hpair] at hcCond
+        dsimp only at hcCond
+        split at hcCond
+        · rename_i hiv
+          obtain ⟨hvLt, htrCond⟩ := Bool.and_eq_true_iff.mp hcCond
+          split at htrCond
+          · rename_i hit
+            let v := (dfa0.sets.getD q #[])[iv]
+            let tv := (nfa.trans.getD v #[])[it]
+            have htCond : tv.1 == a && decide (tv.2 < nfa.numStates) &&
+                ((epsData.getD tv.2 (#[], #[])).1.getD v' none).isSome = true := htrCond
+            simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at htCond
+            have hvIn : v ∈ (dfa0.sets.getD q #[]).toList :=
+              Array.mem_toList_iff.mpr (Array.getElem_mem hiv)
+            have htvIn : (a, tv.2) ∈ (nfa.trans.getD v #[]).toList := by
+              have hm0 : tv ∈ (nfa.trans.getD v #[]).toList :=
+                Array.mem_toList_iff.mpr (Array.getElem_mem hit)
+              have heqPair : (a, tv.2) = tv := by
+                cases htv : tv with
+                | mk a' v1 =>
+                  rw [htv] at htCond
+                  exact congrArg (·, v1) htCond.1.1.symm
+              rwa [heqPair]
+            have hv1Sem := hepsReach tv.2 v' htCond.1.2 (decide_eq_true_eq.mp hv'Lt) htCond.2 y z hv'Sem
+            exact ⟨v, hvIn, htrans v a tv.2 (decide_eq_true_eq.mp hvLt) htvIn x y z hxy hv1Sem⟩
+          · cases htrCond
+        · cases hcCond
   intro w haw x z hp
   have haw0 := checkSubSimCross_sound hwfA (hwfAuto.initLt r hr) hsim w haw
   obtain ⟨v, hvMem, hvSem⟩ := hdfa0 w 0 hmPos haw0 x z hp

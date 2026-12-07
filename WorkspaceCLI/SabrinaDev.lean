@@ -19,6 +19,7 @@ sabrina-dev certify <file>                         which closure checks reject t
 sabrina-dev critabox <file>                        critical-ABox model candidates and why their grafts fail
 sabrina-dev pair <file> <A IRI> <B IRI>            SAT search and refutation prover on A ⊓ ¬B at growing budgets
 sabrina-dev concepts <file> <id>...                print interned concepts by id
+sabrina-dev paths <file> [--sat]                   role-chain automaton and path-fact diagnostics
 ```
 
 `critabox` reads optional environment variables: `SABRINA_DEV_INDS="a;b"` (individuals' nodes and
@@ -49,7 +50,8 @@ private def usage : String :=
   "  sabrina-dev certify <file>\n" ++
   "  sabrina-dev critabox <file>\n" ++
   "  sabrina-dev pair <file> <A IRI> <B IRI>\n" ++
-  "  sabrina-dev concepts <file> <id>..."
+  "  sabrina-dev concepts <file> <id>...\n" ++
+  "  sabrina-dev paths <file> [--sat]"
 
 /-- Print one diagnostic event as a JSON line on stdout. -/
 private def line (name : String) (fields : List (String × Json)) : IO Unit := do
@@ -308,9 +310,212 @@ private def pairMode (path a b : String) (steps : Nat) : IO UInt32 :=
     ub := ub * 4
   return 0
 
+/-- Print role-chain automaton and `PathConsequences` statistics (and optional saturation breakdown). -/
+private def pathsMode (path : String) (runSat : Bool) : IO UInt32 := do
+  let text ← IO.FS.readFile path
+  let (closure, msParse) ← timedIO fun _ => RDF.StreamingXML.resolveImportClosureAutoFast text [] false
+  let closure ← match closure with
+    | .ok c => pure c
+    | .error e => IO.eprintln s!"parse error: {e}"; return 2
+  let o := closure.ontology
+  let named := Classification.collectNamedClasses o closure.declarations
+  let (normOpt, msNorm) ← timedIO fun _ => normalizeWithDefs (absorbOntology o)
+  let some (_, p0) := normOpt | IO.eprintln "norm failed"; return 2
+  let p := coupledNormalizeData p0
+  let abox := aboxSeeds p
+  let (core, msCore) ← timedIO fun _ => CoreTBox.build p (coupledCoreSeeds p named abox)
+  let ix := core.index
+  let (rawAuto?, msRawAuto) ← timedIO fun _ => RoleAuto.buildWithWitness core ix
+  let (auto?, msAuto) ← timedIO fun _ => buildCertifiedRoleAuto core ix
+  let disj := DisjunctionIndex.build core.table
+  let wit := witnessedRestrictions core disj
+  let aff := chainRoles core ix
+  let mut exAffCount := 0
+  let mut univAffCount := 0
+  for f in [0:wit.size] do
+    for (r, ids) in wit[f]! do
+      if r < core.table.roles.size && aff.contains r then
+        exAffCount := exAffCount + ids.size
+  for i in [0:core.table.nodes.size] do
+    if let .all rInv _ := core.table.nodes[i]! then
+      if rInv < core.table.roles.size then
+        let r := ix.inverse.getD rInv rInv
+        if r < core.table.roles.size && aff.contains r then
+          univAffCount := univAffCount + 1
+  let (paths, msPaths) ← timedIO fun _ => PathConsequences.build core ix
+  let mut seedConcepts := 0
+  let mut totalSeeds := 0
+  for arr in paths.seeds do
+    if !arr.isEmpty then
+      seedConcepts := seedConcepts + 1
+      totalSeeds := totalSeeds + arr.size
+  let mut revEntries := 0
+  let mut revDests : Std.HashSet Nat := {}
+  let mut revSources : Std.HashSet Nat := {}
+  let mut revRoles : Std.HashSet Nat := {}
+  for ((r, after), befores) in paths.reverseStep do
+    revEntries := revEntries + befores.size
+    revSources := revSources.insert after
+    revRoles := revRoles.insert r
+    for b in befores do revDests := revDests.insert b
+  let mut deadEndStates := 0
+  for b in revDests do
+    if !revSources.contains b then deadEndStates := deadEndStates + 1
+  let autoStates := match auto? with | some a => a.numStates | none => 0
+  -- Count active edge roles (roles that can actually appear on `st.inn` or `st.loops`)
+  -- and how much of `auto` survives active-role forward-reachability + co-accessibility pruning!
+  let mut activeRoles : Std.HashSet Nat := {}
+  for i in [0:core.table.nodes.size] do
+    match core.table.nodes[i]! with
+    | .some r _ => activeRoles := activeRoles.insert r
+    | .min n r _ => if n > 0 then activeRoles := activeRoles.insert r
+    | .atom (.self r true) =>
+      if let some rid := core.table.lookupRole r then
+        let inv := ix.inverse.getD rid rid
+        for s in (ix.superRoles.getD rid #[]) ++ (ix.superRoles.getD inv #[]) do
+          activeRoles := activeRoles.insert s
+    | _ => pure ()
+  let (actStates, actRevEntries, actLiveRoles, actDeadRoles) := match auto? with
+    | none => (0, 0, 0, 0)
+    | some (auto : RoleAuto) => Id.run do
+      let mut totalSt := 0
+      let mut totalRev := 0
+      let mut liveR := 0
+      let mut deadR := 0
+      let mut seenQ : Std.HashSet Nat := {}
+      for r in [0:core.table.roles.size] do
+        if !aff.contains r then continue
+        let q0 := auto.init.getD r 0
+        if q0 ≥ auto.numStates then continue
+        -- Forward BFS from q0 using ONLY `activeRoles`
+        let mut fwd : Std.HashSet Nat := ({} : Std.HashSet Nat).insert q0
+        let mut fq : Array Nat := #[q0]
+        let mut fh := 0
+        let mut bwdAdj : Std.HashMap Nat (Array (Nat × Nat)) := {}
+        while fh < fq.size do
+          let q := fq[fh]!; fh := fh + 1
+          for (a, q') in auto.stepList.getD q #[] do
+            if activeRoles.contains a && q' < auto.numStates then
+              bwdAdj := bwdAdj.alter q' fun o => some ((o.getD #[]).push (a, q))
+              if !fwd.contains q' then
+                fwd := fwd.insert q'; fq := fq.push q'
+        -- Backward BFS from nullable states in `fwd`
+        let mut live : Std.HashSet Nat := {}
+        let mut bq : Array Nat := #[]
+        for q in fq do
+          if auto.nullable.getD q false then
+            live := live.insert q; bq := bq.push q
+        let mut bh := 0
+        while bh < bq.size do
+          let q' := bq[bh]!; bh := bh + 1
+          for (_, q) in bwdAdj.getD q' #[] do
+            if !live.contains q then
+              live := live.insert q; bq := bq.push q
+        if live.contains q0 then
+          liveR := liveR + 1
+          for q in bq do
+            if !seenQ.contains q then
+              seenQ := seenQ.insert q
+              totalSt := totalSt + 1
+              for (a, q') in auto.stepList.getD q #[] do
+                if activeRoles.contains a && live.contains q' then
+                  totalRev := totalRev + 1
+        else deadR := deadR + 1
+      return (totalSt, totalRev, liveR, deadR)
+  line "paths_build" [
+    ("ms_parse", toJson msParse), ("ms_norm", toJson msNorm), ("ms_core", toJson msCore),
+    ("ms_raw_auto", toJson msRawAuto), ("raw_auto_ok", toJson rawAuto?.isSome),
+    ("ex_aff", toJson exAffCount), ("univ_aff", toJson univAffCount),
+    ("ms_auto", toJson msAuto), ("ms_paths", toJson msPaths),
+    ("roles", toJson core.table.roles.size), ("active_edge_roles", toJson activeRoles.size),
+    ("act_states", toJson actStates), ("act_rev_entries", toJson actRevEntries),
+    ("act_live_roles", toJson actLiveRoles), ("act_dead_roles", toJson actDeadRoles),
+    ("chains", toJson p.chains.length),
+    ("concepts", toJson core.table.concepts.size),
+    ("auto_ok", toJson auto?.isSome), ("auto_states", toJson autoStates),
+    ("seed_concepts", toJson seedConcepts), ("total_seeds", toJson totalSeeds),
+    ("rev_keys", toJson paths.reverseStep.size), ("rev_entries", toJson revEntries),
+    ("rev_roles", toJson revRoles.size), ("rev_dest_states", toJson revDests.size),
+    ("rev_src_states", toJson revSources.size), ("dead_end_states", toJson deadEndStates),
+    ("concl_keys", toJson paths.conclusions.size)]
+  if runSat then
+    let seeds := ((named.toArray.map fun a => core.table.lookup (.lit a true)).filterMap id) ++
+      ((abox.individuals.map fun a => core.table.lookup (.nom a true)).filterMap id)
+    let rel := Relevance.build core ix
+    let cfg := SatConfig.build core ix
+    let mut st0 : State := {}
+    for s in seeds do st0 := (st0.ensureWitness s #[] cfg.initial).2
+    let budget := max 20_000_000 (core.table.concepts.size * core.table.concepts.size * 16)
+    let (st1, msLoop) ← timedIO fun _ =>
+      satLoop core ix paths rel cfg budget { st := st0, qi := 0, pi := 0, forward := {}, clashDirty := true }
+    let initSet : Std.HashSet Nat := cfg.initial.foldl (·.insert ·) {}
+    let mut totalPF := 0
+    let mut deadPF := 0
+    let mut exPF := 0
+    let mut univPFGlobal := 0
+    let mut univPFLocal := 0
+    let mut maxPF := 0
+    let mut qCounts : Std.HashMap Nat Nat := {}
+    let mut fCounts : Std.HashMap Nat Nat := {}
+    let mut localFCounts : Std.HashMap Nat Nat := {}
+    for pf in st1.pathFacts do
+      totalPF := totalPF + pf.size
+      if pf.size > maxPF then maxPF := pf.size
+      for k in pf do
+        let q := unpackPathQ k
+        let f := unpackPathF k
+        if !revSources.contains q then deadPF := deadPF + 1
+        if f < core.table.nodes.size then
+          exPF := exPF + 1
+        else
+          let u := f - core.table.nodes.size
+          if initSet.contains u then univPFGlobal := univPFGlobal + 1
+          else
+            univPFLocal := univPFLocal + 1
+            localFCounts := localFCounts.alter u fun old => some (old.getD 0 + 1)
+        qCounts := qCounts.alter q fun old => some (old.getD 0 + 1)
+        fCounts := fCounts.alter f fun old => some (old.getD 0 + 1)
+    let topLocal := ((localFCounts.toList.mergeSort fun a b => a.2 ≥ b.2).take 8).map fun (u, cnt) =>
+      s!"u({u}):{(reprStr (core.concept u)).take 90}={cnt}"
+    let nonSimpleChar :=
+      (((p.chars.irreflexive ++ p.chars.asymmetric).map (·, false) ++
+        p.chars.disjoint.flatMap (fun (r, s) => [r, s])).toArray.filterMap (core.table.lookupRole ·)).any
+        aff.contains ||
+      selfCharAffected core aff.contains
+    let mut totalEdges := 0
+    let mut totalLabels := 0
+    for v in [0:st1.rep.size] do
+      totalEdges := totalEdges + (st1.out.getD v #[]).size
+      totalLabels := totalLabels + (st1.labelList.getD v #[]).size
+    let (st2, msWeaken) ← timedIO fun _ =>
+      allWeakenRounds core ix paths rel cfg (allWeakenCands core) budget 8 st1
+    let (res, msStatus) ← timedIO fun _ => statusWithPaths core ix paths st2
+    line "paths_sat" [
+      ("ms_loop", toJson msLoop), ("ms_weaken", toJson msWeaken), ("ms_status", toJson msStatus),
+      ("nodes", toJson st1.rep.size), ("edges", toJson totalEdges), ("labels", toJson totalLabels),
+      ("init_size", toJson cfg.initial.size), ("non_simple_char", toJson nonSimpleChar),
+      ("path_queue", toJson st1.pathQueue.size), ("total_pf", toJson totalPF),
+      ("ex_pf", toJson exPF), ("univ_pf_global", toJson univPFGlobal),
+      ("univ_pf_local", toJson univPFLocal),
+      ("distinct_q", toJson qCounts.size), ("distinct_f", toJson fCounts.size),
+      ("distinct_local_u", toJson localFCounts.size),
+      ("dead_end_pf", toJson deadPF), ("max_pf_node", toJson maxPF),
+      ("top_local_u", toJson topLocal),
+      ("crit_count", toJson (res.critical.foldl (fun n b => if b then n + 1 else n) 0))]
+  return 0
+
 /-- Print the interned table entries `ids` (node shape and concept). -/
-private def conceptsMode (path : String) (ids : List Nat) : IO UInt32 :=
-  withSaturated path fun _ core _ => do
+private def conceptsMode (path : String) (ids : List Nat) : IO UInt32 := do
+  let text ← IO.FS.readFile path
+  let .ok closure := RDF.StreamingXML.resolveImportClosureAutoFast text [] false | do
+    IO.eprintln s!"parse failed: {path}"; return 1
+  let o := closure.ontology
+  let named := Classification.collectNamedClasses o closure.declarations
+  let some (_, p0) := normalizeWithDefs (absorbOntology o) | do
+    IO.eprintln "norm failed"; return 1
+  let p := coupledNormalizeData p0
+  let abox := aboxSeeds p
+  let core := CoreTBox.build p (coupledCoreSeeds p named abox)
   for j in ids do
     let shown := if j < core.table.concepts.size then (reprStr (core.concept j)).take 300 else "-"
     line "concept" [("id", toJson j), ("concept", toJson shown)]
@@ -319,6 +524,8 @@ private def conceptsMode (path : String) (ids : List Nat) : IO UInt32 :=
 def main (args : List String) : IO UInt32 := do
   match args with
   | "concepts" :: file :: ids => conceptsMode file (ids.filterMap String.toNat?)
+  | ["paths", file] => pathsMode file false
+  | ["paths", file, "--sat"] => pathsMode file true
   | ["pair", file, a, b] => pairMode file a b 4
   | ["certify", file] => certifyMode file
   | ["critabox", file] => critABoxMode file

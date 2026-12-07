@@ -21,6 +21,12 @@ structure PathSpec (paths : PathConsequences) (c : CoreTBox p) {dm : DatatypeMap
     ∀ x y z, holdsOriented i (c.role r) x y → rel after y z → rel before x z
   conclusions_sound : ∀ q query label, label ∈ (paths.conclusions.getD (q, query) #[]).toList →
     ∀ x y, rel q x y → queryPred query y → holds i x (c.concept label)
+  revStepByState_sound : ∀ after r befores, (paths.revStepByState.getD after {})[r]? = some befores →
+    ∀ before ∈ befores.toList, ∀ x y z, holdsOriented i (c.role r) x y → rel after y z → rel before x z
+  revStepByRole_sound : ∀ r after befores, (paths.revStepByRole.getD r {})[after]? = some befores →
+    ∀ before ∈ befores.toList, ∀ x y z, holdsOriented i (c.role r) x y → rel after y z → rel before x z
+  conclByState_sound : ∀ q query label, label ∈ ((paths.conclByState.getD q {}).getD query #[]).toList →
+    ∀ x y, rel q x y → queryPred query y → holds i x (c.concept label)
 
 theorem list_mapM_lookupRole_spec {t : Table} {bs : List Sabrina.ALC.OrientedRole} {ws : List Nat}
     (h : bs.mapM (fun role => t.lookupRole role) = some ws) :
@@ -90,6 +96,9 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
       seeds_sound := fun _ _ _ h => by simp at h
       reverseStep_sound := fun _ _ _ h => by simp at h
       conclusions_sound := fun _ _ _ h => by simp at h
+      revStepByState_sound := fun _ _ _ h => by simp at h
+      revStepByRole_sound := fun _ _ _ h => by simp at h
+      conclByState_sound := fun _ _ _ h => by simp at h
     }⟩
   · have hne : p.chains.isEmpty = false := Bool.eq_false_iff.mpr hempty
     simp only [hne, Bool.false_eq_true, ↓reduceIte]
@@ -98,14 +107,14 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
     let qPred (query : Nat) (y : i.Object) : Prop :=
       if query < t.nodes.size then holds i y (c.concept query)
       else holds i y (c.concept (query - t.nodes.size))
-    -- 1. Invariants for existentials & universals tables
-    let Pexu (s : Std.HashMap Nat (Array (Nat × Nat)) × Std.HashMap Nat (Array (Nat × Nat))) : Prop :=
-      (∀ r f lbl, (f, lbl) ∈ (s.1.getD r #[]).toList →
+    let Pex (ex : Std.HashMap Nat (Array (Nat × Nat))) : Prop :=
+      ∀ r f lbl, (f, lbl) ∈ (ex.getD r #[]).toList →
         f < t.nodes.size ∧
-        (∀ x y, holdsOriented i (c.role r) x y → holds i y (c.concept f) → holds i x (c.concept lbl))) ∧
-      (∀ r lbl f, (lbl, f) ∈ (s.2.getD r #[]).toList →
+        (∀ x y, holdsOriented i (c.role r) x y → holds i y (c.concept f) → holds i x (c.concept lbl))
+    let Puniv (un : Std.HashMap Nat (Array (Nat × Nat))) : Prop :=
+      ∀ r lbl f, (lbl, f) ∈ (un.getD r #[]).toList →
         r < t.roles.size ∧ lbl < t.nodes.size ∧
-        (∀ x y, holdsOriented i (c.role r) x y → holds i x (c.concept lbl) → holds i y (c.concept f)))
+        (∀ x y, holdsOriented i (c.role r) x y → holds i x (c.concept lbl) → holds i y (c.concept f))
     -- 2. Invariant for subRoles table
     let Psub (subRoles : Array (Array Nat)) : Prop :=
       ∀ letter a, a ∈ (subRoles.getD letter #[]).toList →
@@ -120,74 +129,115 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
           before < st.2 ∧ after < st.2 ∧
           (∀ x y z, holdsOriented i (c.role r) x y → rel after y z → rel before x z)) ∧
         (∀ q query lbl, lbl ∈ (st.1.conclusions.getD (q, query) #[]).toList →
-          q < st.2 ∧ (∀ x y, rel q x y → qPred query y → holds i x (c.concept lbl)))
-    apply id_bind_inv Pexu (fun res => Nonempty (PathSpec res c i))
-    · -- Loop 1: existentials & universals
-      apply forIn_range_inv (P := Pexu)
-      · exact ⟨fun _ _ _ h => by simp at h, fun _ _ _ h => by simp at h⟩
-      · intro k _ hklt s ⟨hex, huniv⟩
-        have hok := c.wf.nodes k hklt
-        unfold Table.NodeOK at hok
-        cases hnk : t.nodes[k]? with
-        | none => rw [hnk] at hok; exact absurd hok id
-        | some nd =>
-          cases hck : t.concepts[k]? with
-          | none => rw [hnk, hck] at hok; exact absurd hok id
-          | some cpt =>
-            have hbang : c.table.nodes[k]! = nd := by
-              rw [getElem!_pos c.table.nodes k hklt]
-              exact Option.some.inj (by rw [← Array.getElem?_eq_getElem hklt]; exact hnk)
-            rw [hnk, hck] at hok
-            rw [hbang]
-            cases nd with
-            | some r f =>
-              simp only [Id.run_pure]
-              obtain ⟨hf, rr, cf, hrr, hcf, rfl⟩ := hok
-              refine ⟨?_, huniv⟩
-              intro r' f' lbl' hmem
-              rcases (mem_alter_push s.1 r r' (f, k) (f', lbl')).mp hmem with h0 | ⟨rfl, heq⟩
-              · exact hex r' f' lbl' h0
-              · cases heq
-                refine ⟨Nat.lt_trans hf hklt, fun x y hxy hfy => ?_⟩
-                rw [c.role_eq_of_getElem? hrr] at hxy
-                rw [c.concept_eq_of_getElem? hcf] at hfy
-                rw [c.concept_eq_of_getElem? hck]
-                exact ⟨y, hxy, hfy⟩
-            | min n r f =>
-              cases n with
-              | zero => simp only [Id.run_pure]; exact ⟨hex, huniv⟩
-              | succ m =>
-                cases m with
-                | zero =>
-                  simp only [Id.run_pure]
-                  obtain ⟨hf, rr, cf, hrr, hcf, rfl⟩ := hok
-                  refine ⟨?_, huniv⟩
-                  intro r' f' lbl' hmem
-                  rcases (mem_alter_push s.1 r r' (f, k) (f', lbl')).mp hmem with h0 | ⟨rfl, heq⟩
-                  · exact hex r' f' lbl' h0
-                  · cases heq
-                    refine ⟨Nat.lt_trans hf hklt, fun x y hxy hfy => ?_⟩
-                    rw [c.role_eq_of_getElem? hrr] at hxy
-                    rw [c.concept_eq_of_getElem? hcf] at hfy
-                    rw [c.concept_eq_of_getElem? hck]
-                    exact ⟨[y], rfl, by simp, by simp [hxy, hfy]⟩
-                | succ _ => simp only [Id.run_pure]; exact ⟨hex, huniv⟩
-            | all r f =>
-              simp only [Id.run_pure]
-              obtain ⟨_, rr, cf, hrr, hcf, rfl⟩ := hok
-              refine ⟨hex, ?_⟩
-              intro r' lbl' f' hmem
-              rcases (mem_alter_push s.2 r r' (k, f) (lbl', f')).mp hmem with h0 | ⟨rfl, heq⟩
-              · exact huniv r' lbl' f' h0
-              · cases heq
-                refine ⟨Table.lt_of_getElem? hrr, hklt, fun x y hxy hkx => ?_⟩
-                rw [c.role_eq_of_getElem? hrr] at hxy
-                rw [c.concept_eq_of_getElem? hck] at hkx
-                rw [c.concept_eq_of_getElem? hcf]
-                exact hkx y hxy
-            | _ => simp only [Id.run_pure]; exact ⟨hex, huniv⟩
-    · intro ⟨existentials, universals⟩ ⟨hex, huniv⟩
-      dsimp only
+          q < st.2 ∧ (∀ x y, rel q x y → qPred query y → holds i x (c.concept lbl))) ∧
+        st.1.revStepByState = #[] ∧ st.1.revStepByRole = #[] ∧ st.1.conclByState = #[]
+    apply id_bind_inv Pex (fun res => Nonempty (PathSpec res c i))
+    · -- Loop 1a: existentials from witnessedRestrictions
+      apply forIn_range_inv (P := Pex)
+      · intro _ _ _ h; simp at h
+      · intro f0 _ _ ex0 hex0
+        refine id_bind_inv Pex (stepInv Pex) ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
+        apply forIn_hashMap_inv (P := Pex) hex0
+        intro kv _ ex hex
+        refine id_bind_inv Pex (stepInv Pex) ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
+        apply forIn_array_inv (P := Pex) hex
+        intro idx _ acc hacc
+        by_cases hidx : idx < c.table.nodes.size
+        · simp only [hidx, ↓reduceIte]
+          have hok := c.wf.nodes idx hidx
+          unfold Table.NodeOK at hok
+          have hgetN : c.table.nodes[idx]? = some c.table.nodes[idx] := Array.getElem?_eq_getElem hidx
+          have hbang : c.table.nodes[idx]! = c.table.nodes[idx] := getElem!_pos c.table.nodes idx hidx
+          rw [hbang]
+          cases hnd : c.table.nodes[idx] with
+          | some r' f' =>
+            by_cases heq : (r' == kv.1 && f' == f0) = true
+            · simp only [heq, ↓reduceIte, Id.run_pure]
+              have hrEq : r' = kv.1 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).1
+              have hfEq : f' = f0 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).2
+              rw [hgetN, hnd] at hok
+              cases hck : c.table.concepts[idx]? with
+              | none => rw [hck] at hok; exact absurd hok id
+              | some cpt =>
+                rw [hck] at hok
+                obtain ⟨hfLt, rr, cf, hrr, hcf, rfl⟩ := hok
+                intro r f lbl hmem
+                rcases (mem_alter_push acc kv.1 r (f0, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
+                · exact hacc r f lbl h0
+                · cases heq'
+                  rw [← hrEq, ← hfEq]
+                  refine ⟨Nat.lt_trans hfLt hidx, fun x y hxy hfy => ?_⟩
+                  rw [c.role_eq_of_getElem? hrr] at hxy
+                  rw [c.concept_eq_of_getElem? hcf] at hfy
+                  rw [c.concept_eq_of_getElem? hck]
+                  exact ⟨y, hxy, hfy⟩
+            · have hne : (r' == kv.1 && f' == f0) = false := Bool.eq_false_iff.mpr heq
+              simp only [hne, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
+          | min n r' f' =>
+            cases n with
+            | zero => simp only [Id.run_pure]; exact hacc
+            | succ m =>
+              cases m with
+              | zero =>
+                by_cases heq : (r' == kv.1 && f' == f0) = true
+                · simp only [heq, ↓reduceIte, Id.run_pure]
+                  have hrEq : r' = kv.1 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).1
+                  have hfEq : f' = f0 := beq_iff_eq.mp (Bool.and_eq_true_iff.mp heq).2
+                  rw [hgetN, hnd] at hok
+                  cases hck : c.table.concepts[idx]? with
+                  | none => rw [hck] at hok; exact absurd hok id
+                  | some cpt =>
+                    rw [hck] at hok
+                    obtain ⟨hfLt, rr, cf, hrr, hcf, rfl⟩ := hok
+                    intro r f lbl hmem
+                    rcases (mem_alter_push acc kv.1 r (f0, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
+                    · exact hacc r f lbl h0
+                    · cases heq'
+                      rw [← hrEq, ← hfEq]
+                      refine ⟨Nat.lt_trans hfLt hidx, fun x y hxy hfy => ?_⟩
+                      rw [c.role_eq_of_getElem? hrr] at hxy
+                      rw [c.concept_eq_of_getElem? hcf] at hfy
+                      rw [c.concept_eq_of_getElem? hck]
+                      exact ⟨[y], rfl, by simp, by simp [hxy, hfy]⟩
+                · have hne : (r' == kv.1 && f' == f0) = false := Bool.eq_false_iff.mpr heq
+                  simp only [hne, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
+              | succ _ => simp only [Id.run_pure]; exact hacc
+          | _ => simp only [Id.run_pure]; exact hacc
+        · simp only [hidx, ↓reduceIte, Id.run_pure]; exact hacc
+    · intro existentials hex
+      apply id_bind_inv Puniv (fun res => Nonempty (PathSpec res c i))
+      · -- Loop 1b: universals
+        apply forIn_range_inv (P := Puniv)
+        · intro _ _ _ h; simp at h
+        · intro k _ hklt un huniv
+          have hok := c.wf.nodes k hklt
+          unfold Table.NodeOK at hok
+          cases hnk : t.nodes[k]? with
+          | none => rw [hnk] at hok; exact absurd hok id
+          | some nd =>
+            cases hck : t.concepts[k]? with
+            | none => rw [hnk, hck] at hok; exact absurd hok id
+            | some cpt =>
+              have hbang : c.table.nodes[k]! = nd := by
+                rw [getElem!_pos c.table.nodes k hklt]
+                exact Option.some.inj (by rw [← Array.getElem?_eq_getElem hklt]; exact hnk)
+              rw [hnk, hck] at hok
+              rw [hbang]
+              cases nd with
+              | all r f =>
+                simp only [Id.run_pure]
+                obtain ⟨_, rr, cf, hrr, hcf, rfl⟩ := hok
+                intro r' lbl' f' hmem
+                rcases (mem_alter_push un r r' (k, f) (lbl', f')).mp hmem with h0 | ⟨rfl, heq⟩
+                · exact huniv r' lbl' f' h0
+                · cases heq
+                  refine ⟨Table.lt_of_getElem? hrr, hklt, fun x y hxy hkx => ?_⟩
+                  rw [c.role_eq_of_getElem? hrr] at hxy
+                  rw [c.concept_eq_of_getElem? hck] at hkx
+                  rw [c.concept_eq_of_getElem? hcf]
+                  exact hkx y hxy
+              | _ => simp only [Id.run_pure]; exact huniv
+      intro universals huniv
       apply id_bind_inv Psub (fun res => Nonempty (PathSpec res c i))
       · -- Loop 2: subRoles
         apply forIn_range_inv (P := Psub)
@@ -213,7 +263,8 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
                 by_cases hs : s < c.table.nodes.size <;>
                   simp [Array.getD_eq_getD_getElem?, hs] at h,
               fun _ _ _ h => by simp at h,
-              fun _ _ _ h => by simp at h⟩
+              fun _ _ _ h => by simp at h,
+              rfl, rfl, rfl⟩
           · intro chain hchainMem st hst
             cases hhead : t.lookupRole (chain.head, false) with
             | none => simp only [Id.run_pure]; exact hst
@@ -243,7 +294,7 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
                     exact (holdsOriented_index_inverse c i hheadLt x y).mpr hh
                   -- Loop over the 2 orientations [(head, word), (inverse, converse)]
                   apply forIn_list_inv (P := Pout) hst
-                  intro pair hpairMem ⟨out0, next0⟩ ⟨rel0, hfresh0, hseeds0, hrev0, hconcl0⟩
+                  intro pair hpairMem ⟨out0, next0⟩ ⟨rel0, hfresh0, hseeds0, hrev0, hconcl0, hrs0, hrr0, hcs0⟩
                   have horient : pair.2.length ≥ 2 ∧
                       (∀ x y, objPath i (pair.2.map c.role) x y → holdsOriented i (c.role pair.1) x y) := by
                     simp only [List.mem_cons, List.not_mem_nil, or_false] at hpairMem
@@ -306,7 +357,7 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
                     dsimp only
                     by_cases hskip : (targets.isEmpty && checked.isEmpty) = true
                     · simp only [hskip, ↓reduceIte, Id.run_pure]
-                      exact ⟨rel0, hfresh0, hseeds0, hrev0, hconcl0⟩
+                      exact ⟨rel0, hfresh0, hseeds0, hrev0, hconcl0, hrs0, hrr0, hcs0⟩
                     · have hskipf : (targets.isEmpty && checked.isEmpty) = false := Bool.eq_false_iff.mpr hskip
                       simp only [hskipf, Bool.false_eq_true, ↓reduceIte]
                       -- Define the extended relation rel1 on [next0, endState]
@@ -439,9 +490,10 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
                           before < endState + 1 ∧ after < endState + 1 ∧
                           (∀ x y z, holdsOriented i (c.role r) x y → rel1 after y z → rel1 before x z)) ∧
                         (∀ q query lbl, lbl ∈ (o.conclusions.getD (q, query) #[]).toList →
-                          q < endState + 1 ∧ (∀ x y, rel1 q x y → qPred query y → holds i x (c.concept lbl)))
+                          q < endState + 1 ∧ (∀ x y, rel1 q x y → qPred query y → holds i x (c.concept lbl))) ∧
+                        o.revStepByState = #[] ∧ o.revStepByRole = #[] ∧ o.conclByState = #[]
                       have hcur0 : Pcur out0 := by
-                        refine ⟨?_, ?_, ?_⟩
+                        refine ⟨?_, ?_, ?_, hrs0, hrr0, hcs0⟩
                         · intro seed q query hmem
                           obtain ⟨hqlt, hqS⟩ := hseeds0 seed q query hmem
                           refine ⟨by omega, fun x hx => ?_⟩
@@ -488,7 +540,7 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
                           intro stp hstp o ho
                           refine id_bind_inv Pcur (stepInv Pcur) ?_ ?_
                           · apply forIn_array_inv (P := Pcur) ho
-                            intro a ha o' ⟨hs', hr', hc'⟩
+                            intro a ha o' ⟨hs', hr', hc', hrs', hrr', hcs'⟩
                             have hrevUpd : ∀ r after before,
                                 before ∈ ((o'.reverseStep.alter (a, stp.2.2)
                                   (fun old => some ((old.getD #[]).push stp.2.1))).getD (r, after) #[]).toList →
@@ -503,10 +555,10 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
                                 exact hsS x y z (hsub stp.1 a ha x y hxy) hyz
                             by_cases hchk : checked.isEmpty = true
                             · simp only [hchk, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-                              exact ⟨hs', hrevUpd, hc'⟩
+                              exact ⟨hs', hrevUpd, hc', hrs', hrr', hcs'⟩
                             · have hchkf : checked.isEmpty = false := Bool.eq_false_iff.mpr hchk
                               simp only [hchkf, Bool.not_false, ↓reduceIte, Id.run_pure]
-                              exact ⟨hs', hrevUpd, hc'⟩
+                              exact ⟨hs', hrevUpd, hc', hrs', hrr', hcs'⟩
                           · intro o' ho'; simp only [Id.run_pure]; exact ho'
                         · intro o1 ho1
                           refine id_bind_inv Pcur (stepInv Pout) ?_ ?_
@@ -516,10 +568,10 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
                           · intro o2 ho2
                             refine id_bind_inv Pcur (stepInv Pout) ?_ ?_
                             · apply forIn_array_inv (P := Pcur) ho2
-                              intro tgt htgtMem o' ⟨hs', hr', hc'⟩
+                              intro tgt htgtMem o' ⟨hs', hr', hc', hrs', hrr', hcs'⟩
                               simp only [Id.run_pure]
                               obtain ⟨hseedQ, hconclQ⟩ := htgt tgt.1 tgt.2.1 tgt.2.2 htgtMem
-                              refine ⟨?_, hr', ?_⟩
+                              refine ⟨?_, hr', ?_, hrs', hrr', hcs'⟩
                               · intro seed q query hmem
                                 rcases (mem_getD_modify_push o'.seeds tgt.1 seed (endState, tgt.2.1) (q, query)).mp hmem with h0 | ⟨rfl, heq, _⟩
                                 · exact hs' seed q query h0
@@ -530,9 +582,9 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
                                 · exact hc' q query lbl h0
                                 · cases heqk
                                   exact ⟨by omega, fun x y hxy hy => hconclQ x y (hrel1_start x y hxy) hy⟩
-                            · intro o3 ⟨hs3, hr3, hc3⟩
+                            · intro o3 ⟨hs3, hr3, hc3, hrs3, hrr3, hcs3⟩
                               simp only [Id.run_pure]
-                              exact ⟨rel1, hrel1_fresh, hs3, hr3, hc3⟩
+                              exact ⟨rel1, hrel1_fresh, hs3, hr3, hc3, hrs3, hrr3, hcs3⟩
                       by_cases htr : (pair.2 == [pair.1, pair.1]) = true
                       · simp only [htr, ↓reduceIte]
                         apply hrun3 ((h, endState, endState) :: baseSteps)
@@ -543,7 +595,8 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
                         apply hrun3 baseSteps
                         intro letter before after hmem
                         exact hsteps_sound letter before after (by simp [steps, h, w, htrf, hmem])
-        · intro ⟨outFinal, _⟩ ⟨rel, _, hseeds, hrev, hconcl⟩
+        · intro ⟨outFinal, _⟩ ⟨rel, _, hseeds, hrev, hconcl, hrs, hrr, hcs⟩
+          dsimp only at hrs hrr hcs
           split
           · simp only [Id.run_pure]
             exact ⟨{
@@ -552,6 +605,9 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
               seeds_sound := fun _ _ _ hmem => by simp at hmem
               reverseStep_sound := fun r after before hmem => (hrev r after before hmem).2.2
               conclusions_sound := fun q query lbl hmem => (hconcl q query lbl hmem).2
+              revStepByState_sound := fun _ _ _ h => by rw [hrs] at h; simp at h
+              revStepByRole_sound := fun _ _ _ h => by rw [hrr] at h; simp at h
+              conclByState_sound := fun _ _ _ h => by rw [hcs] at h; simp at h
             }⟩
           · simp only [Id.run_pure]
             exact ⟨{
@@ -560,18 +616,70 @@ theorem pathConsequences_buildFromChains_sound (c : CoreTBox p) {dm : DatatypeMa
               seeds_sound := fun seed q query hmem => (hseeds seed q query hmem).2
               reverseStep_sound := fun r after before hmem => (hrev r after before hmem).2.2
               conclusions_sound := fun q query lbl hmem => (hconcl q query lbl hmem).2
+              revStepByState_sound := fun _ _ _ h => by rw [hrs] at h; simp at h
+              revStepByRole_sound := fun _ _ _ h => by rw [hrr] at h; simp at h
+              conclByState_sound := fun _ _ _ h => by rw [hcs] at h; simp at h
             }⟩
+
+inductive TrimWord (d : TrimmedRoleDFA) : Nat → List Nat → Prop where
+  | nil {c : Nat} : c < d.numStates → d.nullable.getD c false = true → TrimWord d c []
+  | cons {c a c' : Nat} {w : List Nat} :
+      c < d.numStates → c' < d.numStates →
+      (a, c') ∈ (d.out.getD c #[]).toList →
+      TrimWord d c' w → TrimWord d c (a :: w)
+
+theorem checkTrimmedRoleDFA_sound {auto : RoleAuto} {q0 : Nat} {d : TrimmedRoleDFA}
+    (hchk : checkTrimmedRoleDFA auto q0 d = true) :
+    d.init < d.numStates ∧ d.repOf[q0]? = some d.init ∧
+    ∀ {w : List Nat} {orig c : Nat},
+      d.repOf[orig]? = some c → TrimWord d c w → AutoWord auto orig w := by
+  unfold checkTrimmedRoleDFA at hchk
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hchk
+  obtain ⟨⟨hinitLt, hrepQ0⟩, hall⟩ := hchk
+  refine ⟨hinitLt, hrepQ0, ?_⟩
+  intro w
+  induction w with
+  | nil =>
+    intro orig c hrep hw
+    cases hw with
+    | nil _ hnull =>
+      have hmem : (orig, c) ∈ d.repOf.toList := Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hrep
+      have hpair := List.all_eq_true.mp hall (orig, c) hmem
+      simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hpair
+      have horigNull : auto.nullable.getD orig false = true := by
+        rcases hpair.1.2 with hfalse | htrue
+        · rw [hnull] at hfalse; cases hfalse
+        · exact htrue
+      exact .nil horigNull
+  | cons a rest ih =>
+    intro orig c hrep hw
+    cases hw with
+    | @cons _ _ c' _ _ _ hstep hrest =>
+      have hmem : (orig, c) ∈ d.repOf.toList := Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hrep
+      have hpair := List.all_eq_true.mp hall (orig, c) hmem
+      simp only [Bool.and_eq_true] at hpair
+      obtain ⟨idx, hidx, hget⟩ := List.mem_iff_getElem.mp hstep
+      have hidx' : idx < (d.out.getD c #[]).size := by simpa [Array.length_toList] using hidx
+      have htr := Array.all_eq_true.mp hpair.2 idx hidx'
+      have hget' : (d.out.getD c #[])[idx]'hidx' = (a, c') := by
+        simpa [Array.getElem_toList] using hget
+      rw [hget'] at htr
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at htr
+      cases hst : (auto.step.getD orig {})[a]? with
+      | none => rw [hst] at htr; simp at htr
+      | some orig' =>
+        rw [hst] at htr
+        have hrep' : d.repOf[orig']? = some c' := beq_iff_eq.mp htr.2
+        exact .cons hst (ih hrep' hrest)
 
 theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
     (i : Interpretation dm) (hm : p.Models i) {auto : RoleAuto}
-    (hcert : RoleAutoCert c auto) (hsound : RoleAutoSound c auto) :
+    (_hcert : RoleAutoCert c auto) (hsound : RoleAutoSound c auto) :
     Nonempty (PathSpec (PathConsequences.buildFromAuto c c.index auto) c i) := by
   unfold PathConsequences.buildFromAuto
   dsimp only
   let t := c.table
   let ix := c.index
-  let rel : Nat → i.Object → i.Object → Prop := fun q x y =>
-    ∃ w, AutoWord auto q w ∧ objPath i (w.map c.role) x y
   let qPred (query : Nat) (y : i.Object) : Prop :=
     if query < t.nodes.size then holds i y (c.concept query)
     else holds i y (c.concept (query - t.nodes.size))
@@ -583,14 +691,17 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
     ∀ r u f, (u, f) ∈ (un.getD r #[]).toList →
       r < t.roles.size ∧ u < t.nodes.size ∧
       (∀ x y, holdsOriented i (c.role r) x y → holds i y (c.concept u) → holds i x (c.concept f))
-  let Pout (s : PathConsequences × Std.HashSet Nat) : Prop :=
-    (∀ seed q query, (q, query) ∈ (s.1.seeds.getD seed #[]).toList →
-      ∀ x, holds i x (c.concept seed) → ∃ y, rel q x y ∧ qPred query y) ∧
-    (∀ a after before, before ∈ (s.1.reverseStep.getD (a, after) #[]).toList →
-      ∀ x y z, holdsOriented i (c.role a) x y → rel after y z → rel before x z) ∧
-    (∀ q query lbl, lbl ∈ (s.1.conclusions.getD (q, query) #[]).toList →
-      ∀ x y, rel q x y → qPred query y → holds i x (c.concept lbl))
-  let Pout1 (o : PathConsequences) : Prop := Pout (o, {})
+  let Pout (s : PathConsequences × Nat) : Prop :=
+    ∃ rel : Nat → i.Object → i.Object → Prop,
+      (∀ q, s.2 ≤ q → ∀ x y, ¬ rel q x y) ∧
+      (∀ seed q query, (q, query) ∈ (s.1.seeds.getD seed #[]).toList →
+        q < s.2 ∧ (∀ x, holds i x (c.concept seed) → ∃ y, rel q x y ∧ qPred query y)) ∧
+      (∀ a after before, before ∈ (s.1.reverseStep.getD (a, after) #[]).toList →
+        before < s.2 ∧ after < s.2 ∧
+        (∀ x y z, holdsOriented i (c.role a) x y → rel after y z → rel before x z)) ∧
+      (∀ q query lbl, lbl ∈ (s.1.conclusions.getD (q, query) #[]).toList →
+        q < s.2 ∧ (∀ x y, rel q x y → qPred query y → holds i x (c.concept lbl))) ∧
+      s.1.revStepByState = #[] ∧ s.1.revStepByRole = #[] ∧ s.1.conclByState = #[]
   apply id_bind_inv Pex (fun res => Nonempty (PathSpec res c i))
   · -- Loop 1: existentials from witnessedRestrictions
     apply forIn_range_inv (P := Pex)
@@ -603,6 +714,20 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
       · simp only [hcond, ↓reduceIte]
         have hrLt : kv.1 < c.table.roles.size :=
           decide_eq_true_eq.mp (Bool.and_eq_true_iff.mp hcond).1
+        let rRep := ((Array.range c.table.roles.size).map (equivRoleRep c.index c.table.roles.size)).getD kv.1 kv.1
+        let rUse := if rRep < c.table.roles.size && (c.index.superRoles.getD rRep #[]).contains kv.1 then rRep else kv.1
+        have hrUseSpec : rUse < c.table.roles.size ∧
+            ∀ x y, holdsOriented i (c.role rUse) x y → holdsOriented i (c.role kv.1) x y := by
+          dsimp only [rUse]
+          by_cases hs : (decide (rRep < c.table.roles.size) && (c.index.superRoles.getD rRep #[]).contains kv.1) = true
+          · simp only [hs, ↓reduceIte]
+            obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp hs
+            exact ⟨decide_eq_true_eq.mp h1, fun x y hxy =>
+              c.index_superRoles_sound i hm (mem_of_contains_array h2) x y hxy⟩
+          · have hsf : (decide (rRep < c.table.roles.size) && (c.index.superRoles.getD rRep #[]).contains kv.1) = false :=
+              Bool.eq_false_iff.mpr hs
+            simp only [hsf, Bool.false_eq_true, ↓reduceIte]
+            exact ⟨hrLt, fun _ _ h => h⟩
         refine id_bind_inv Pex (stepInv Pex) ?_ (fun acc hacc => by simp only [Id.run_pure]; exact hacc)
         apply forIn_array_inv (P := Pex) hex
         intro idx _ acc hacc
@@ -626,15 +751,16 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
                 rw [hck] at hok
                 obtain ⟨hfLt, rr, cf, hrr, hcf, rfl⟩ := hok
                 intro r f lbl hmem
-                rcases (mem_alter_push acc kv.1 r (f0, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
+                rcases (mem_alter_push acc rUse r (f0, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
                 · exact hacc r f lbl h0
                 · cases heq'
-                  rw [← hrEq] at hrLt ⊢; rw [← hfEq]
-                  refine ⟨hrLt, Nat.lt_trans hfLt hidx, fun x y hxy hfy => ?_⟩
-                  rw [c.role_eq_of_getElem? hrr] at hxy
+                  rw [← hfEq]
+                  refine ⟨hrUseSpec.1, Nat.lt_trans hfLt hidx, fun x y hxy hfy => ?_⟩
+                  have hxy' : holdsOriented i (c.role r') x y := hrEq ▸ hrUseSpec.2 x y hxy
+                  rw [c.role_eq_of_getElem? hrr] at hxy'
                   rw [c.concept_eq_of_getElem? hcf] at hfy
                   rw [c.concept_eq_of_getElem? hck]
-                  exact ⟨y, hxy, hfy⟩
+                  exact ⟨y, hxy', hfy⟩
             · have hne : (r' == kv.1 && f' == f0) = false := Bool.eq_false_iff.mpr heq
               simp only [hne, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
           | min n r' f' =>
@@ -654,15 +780,16 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
                     rw [hck] at hok
                     obtain ⟨hfLt, rr, cf, hrr, hcf, rfl⟩ := hok
                     intro r f lbl hmem
-                    rcases (mem_alter_push acc kv.1 r (f0, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
+                    rcases (mem_alter_push acc rUse r (f0, idx) (f, lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
                     · exact hacc r f lbl h0
                     · cases heq'
-                      rw [← hrEq] at hrLt ⊢; rw [← hfEq]
-                      refine ⟨hrLt, Nat.lt_trans hfLt hidx, fun x y hxy hfy => ?_⟩
-                      rw [c.role_eq_of_getElem? hrr] at hxy
+                      rw [← hfEq]
+                      refine ⟨hrUseSpec.1, Nat.lt_trans hfLt hidx, fun x y hxy hfy => ?_⟩
+                      have hxy' : holdsOriented i (c.role r') x y := hrEq ▸ hrUseSpec.2 x y hxy
+                      rw [c.role_eq_of_getElem? hrr] at hxy'
                       rw [c.concept_eq_of_getElem? hcf] at hfy
                       rw [c.concept_eq_of_getElem? hck]
-                      exact ⟨[y], rfl, by simp, by simp [hxy, hfy]⟩
+                      exact ⟨[y], rfl, by simp, by simp [hxy', hfy]⟩
                 · have hne : (r' == kv.1 && f' == f0) = false := Bool.eq_false_iff.mpr heq
                   simp only [hne, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
               | succ _ => simp only [Id.run_pure]; exact hacc
@@ -671,57 +798,110 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
       · have hcf : (decide (kv.1 < c.table.roles.size) && (chainRoles c c.index).contains kv.1) = false :=
           Bool.eq_false_iff.mpr hcond
         simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hex
-  · intro existentials hex
-    apply id_bind_inv Puniv (fun res => Nonempty (PathSpec res c i))
-    · -- Loop 2: inverse universals
-      apply forIn_range_inv (P := Puniv)
-      · intro r u f h; simp at h
-      · intro idx _ hidx acc hacc
-        have hok := c.wf.nodes idx hidx
-        unfold Table.NodeOK at hok
-        have hgetN : c.table.nodes[idx]? = some c.table.nodes[idx] := Array.getElem?_eq_getElem hidx
-        have hbang : c.table.nodes[idx]! = c.table.nodes[idx] := getElem!_pos c.table.nodes idx hidx
-        rw [hbang]
-        cases hnd : c.table.nodes[idx] with
-        | all rInv f =>
-          by_cases hrInvLt : rInv < c.table.roles.size
-          · simp only [hrInvLt, ↓reduceIte]
-            by_cases hcond : (decide (c.index.inverse.getD rInv rInv < c.table.roles.size) &&
-                (chainRoles c c.index).contains (c.index.inverse.getD rInv rInv)) = true
-            · simp only [hcond, ↓reduceIte, Id.run_pure]
-              have hrLt : c.index.inverse.getD rInv rInv < c.table.roles.size :=
-                decide_eq_true_eq.mp (Bool.and_eq_true_iff.mp hcond).1
-              rw [hgetN, hnd] at hok
-              cases hck : c.table.concepts[idx]? with
-              | none => rw [hck] at hok; exact absurd hok id
-              | some cpt =>
-                rw [hck] at hok
-                obtain ⟨_, rr, cf, hrr, hcf, rfl⟩ := hok
+  · intro existentials0 hex0
+    let PexUn (eu : Std.HashMap Nat (Array (Nat × Nat)) × Std.HashMap Nat (Array (Nat × Nat))) : Prop :=
+      Pex eu.1 ∧ Puniv eu.2
+    apply id_bind_inv PexUn (fun res => Nonempty (PathSpec res c i))
+    · -- Loop 2: inverse universals (collapsing told-only `.all` into `existentials`)
+      apply forIn_range_inv (P := PexUn) ⟨hex0, fun r u f h => by simp at h⟩
+      intro idx _ hidx ⟨exAcc, unAcc⟩ ⟨hexA, hunA⟩
+      have hok := c.wf.nodes idx hidx
+      unfold Table.NodeOK at hok
+      have hgetN : c.table.nodes[idx]? = some c.table.nodes[idx] := Array.getElem?_eq_getElem hidx
+      have hbang : c.table.nodes[idx]! = c.table.nodes[idx] := getElem!_pos c.table.nodes idx hidx
+      rw [hbang]
+      cases hnd : c.table.nodes[idx] with
+      | all rInv f =>
+        by_cases hrInvLt : rInv < c.table.roles.size
+        · simp only [hrInvLt, ↓reduceIte]
+          by_cases hcond : (decide (c.index.inverse.getD rInv rInv < c.table.roles.size) &&
+              (chainRoles c c.index).contains (c.index.inverse.getD rInv rInv)) = true
+          · simp only [hcond, ↓reduceIte]
+            let r0 := c.index.inverse.getD rInv rInv
+            have hrLt : r0 < c.table.roles.size :=
+              decide_eq_true_eq.mp (Bool.and_eq_true_iff.mp hcond).1
+            let rRep := ((Array.range c.table.roles.size).map (equivRoleRep c.index c.table.roles.size)).getD r0 r0
+            let rUse := if rRep < c.table.roles.size && (c.index.superRoles.getD rRep #[]).contains r0 then rRep else r0
+            have hrUseSpec : rUse < c.table.roles.size ∧
+                ∀ x y, holdsOriented i (c.role rUse) x y → holdsOriented i (c.role r0) x y := by
+              dsimp only [rUse]
+              by_cases hs : (decide (rRep < c.table.roles.size) && (c.index.superRoles.getD rRep #[]).contains r0) = true
+              · simp only [hs, ↓reduceIte]
+                obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp hs
+                exact ⟨decide_eq_true_eq.mp h1, fun x y hxy =>
+                  c.index_superRoles_sound i hm (mem_of_contains_array h2) x y hxy⟩
+              · have hsf : (decide (rRep < c.table.roles.size) && (c.index.superRoles.getD rRep #[]).contains r0) = false :=
+                  Bool.eq_false_iff.mpr hs
+                simp only [hsf, Bool.false_eq_true, ↓reduceIte]
+                exact ⟨hrLt, fun _ _ h => h⟩
+            rw [hgetN, hnd] at hok
+            cases hck : c.table.concepts[idx]? with
+            | none => rw [hck] at hok; exact absurd hok id
+            | some cpt =>
+              rw [hck] at hok
+              obtain ⟨_, rr, cf, hrr, hcf, rfl⟩ := hok
+              have hallSound : ∀ x y, holdsOriented i (c.role rUse) x y →
+                  holds i y (c.concept idx) → holds i x (c.concept f) := by
+                intro x y hxy hyu
+                have hinv := (holdsOriented_index_inverse c i hrInvLt x y).mp (hrUseSpec.2 x y hxy)
+                rw [c.role_eq_of_getElem? hrr] at hinv
+                rw [c.concept_eq_of_getElem? hck] at hyu
+                rw [c.concept_eq_of_getElem? hcf]
+                exact hyu x hinv
+              by_cases hcoll : (!((toldOnlyAllPreds c c.index).getD idx #[]).isEmpty &&
+                  decide (((toldOnlyAllPreds c c.index).getD idx #[]).size ≤ 4) &&
+                  ((toldOnlyAllPreds c c.index).getD idx #[]).all
+                    (fun a => decide (a < c.table.nodes.size) && (c.index.told.getD a #[]).contains idx)) = true
+              · simp only [hcoll, ↓reduceIte]
+                refine id_bind_inv Pex (stepInv PexUn) ?_ (fun ex' hex' => by
+                  simp only [Id.run_pure]; exact ⟨hex', hunA⟩)
+                apply forIn_array_inv (P := Pex) hexA
+                intro a _ acc hacc
+                by_cases ha : (decide (a < c.table.nodes.size) && (c.index.told.getD a #[]).contains idx) = true
+                · simp only [ha, ↓reduceIte, Id.run_pure]
+                  obtain ⟨haLtB, haToldB⟩ := Bool.and_eq_true_iff.mp ha
+                  have haLt : a < c.table.nodes.size := decide_eq_true_eq.mp haLtB
+                  have haTold : idx ∈ (c.index.told.getD a #[]).toList := mem_of_contains_array haToldB
+                  intro r f' lbl hmem
+                  rcases (mem_alter_push acc rUse r (a, f) (f', lbl)).mp hmem with h0 | ⟨rfl, heq'⟩
+                  · exact hacc r f' lbl h0
+                  · cases heq'
+                    refine ⟨hrUseSpec.1, haLt, fun x y hxy hya => ?_⟩
+                    exact hallSound x y hxy (c.index_told_sound i hm haTold y hya)
+                · have haf : (decide (a < c.table.nodes.size) && (c.index.told.getD a #[]).contains idx) = false :=
+                    Bool.eq_false_iff.mpr ha
+                  simp only [haf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
+              · have hcollf : (!((toldOnlyAllPreds c c.index).getD idx #[]).isEmpty &&
+                    decide (((toldOnlyAllPreds c c.index).getD idx #[]).size ≤ 4) &&
+                    ((toldOnlyAllPreds c c.index).getD idx #[]).all
+                      (fun a => decide (a < c.table.nodes.size) && (c.index.told.getD a #[]).contains idx)) = false :=
+                  Bool.eq_false_iff.mpr hcoll
+                simp only [hcollf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+                refine ⟨hexA, ?_⟩
                 intro r u f' hmem
-                rcases (mem_alter_push acc (c.index.inverse.getD rInv rInv) r (idx, f) (u, f')).mp hmem with h0 | ⟨rfl, heq'⟩
-                · exact hacc r u f' h0
+                rcases (mem_alter_push unAcc rUse r (idx, f) (u, f')).mp hmem with h0 | ⟨rfl, heq'⟩
+                · exact hunA r u f' h0
                 · cases heq'
-                  refine ⟨hrLt, hidx, fun x y hxy hyu => ?_⟩
-                  have hinv := (holdsOriented_index_inverse c i hrInvLt x y).mp hxy
-                  rw [c.role_eq_of_getElem? hrr] at hinv
-                  rw [c.concept_eq_of_getElem? hck] at hyu
-                  rw [c.concept_eq_of_getElem? hcf]
-                  exact hyu x hinv
-            · have hcf : (decide (c.index.inverse.getD rInv rInv < c.table.roles.size) &&
-                  (chainRoles c c.index).contains (c.index.inverse.getD rInv rInv)) = false :=
-                Bool.eq_false_iff.mpr hcond
-              simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
-          · simp only [hrInvLt, ↓reduceIte, Id.run_pure]; exact hacc
-        | _ => simp only [Id.run_pure]; exact hacc
-    · intro invUniversals huniv
+                  exact ⟨hrUseSpec.1, hidx, hallSound⟩
+          · have hcf : (decide (c.index.inverse.getD rInv rInv < c.table.roles.size) &&
+                (chainRoles c c.index).contains (c.index.inverse.getD rInv rInv)) = false :=
+              Bool.eq_false_iff.mpr hcond
+            simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact ⟨hexA, hunA⟩
+        · simp only [hrInvLt, ↓reduceIte, Id.run_pure]; exact ⟨hexA, hunA⟩
+      | _ => simp only [Id.run_pure]; exact ⟨hexA, hunA⟩
+    · intro ⟨existentials, invUniversals⟩ ⟨hex, huniv⟩
       apply id_bind_inv Pout (fun res => Nonempty (PathSpec res c i))
-      · -- Loop 3: per-role automaton transitions, seeds, and conclusions
+      · -- Loop 3: per-role active-role minimized automaton transitions, seeds, and conclusions
         apply forIn_range_inv (P := Pout)
-        · exact ⟨fun s _ _ h => by
+        · exact ⟨fun _ _ _ => False,
+            fun _ _ _ _ h => h,
+            fun s _ _ h => by
               by_cases hs : s < c.table.nodes.size <;>
                 simp [Array.getD_eq_getD_getElem?, hs] at h,
-            fun _ _ _ h => by simp at h, fun _ _ _ h => by simp at h⟩
-        · intro r _ hrLt st hst
+            fun _ _ _ h => by simp at h,
+            fun _ _ _ h => by simp at h,
+            rfl, rfl, rfl⟩
+        · intro r _ hrLt ⟨out0, next0⟩ hst
           by_cases hemp : ((existentials.getD r #[]).isEmpty && (invUniversals.getD r #[]).isEmpty) = true
           · simp only [hemp, ↓reduceIte, Id.run_pure]; exact hst
           · have hne : ((existentials.getD r #[]).isEmpty && (invUniversals.getD r #[]).isEmpty) = false :=
@@ -730,128 +910,331 @@ theorem pathConsequences_buildFromAuto_sound (c : CoreTBox p) {dm : DatatypeMap}
             by_cases hq0Ge : auto.init.getD r 0 ≥ auto.numStates
             · simp only [hq0Ge, ↓reduceIte, Id.run_pure]; exact hst
             · simp only [hq0Ge, ↓reduceIte]
-              have hq0Sound : ∀ x y, rel (auto.init.getD r 0) x y → holdsOriented i (c.role r) x y := by
-                intro x y ⟨w, haw, hp⟩
-                exact hsound i hm r hrLt w haw x y hp
-              -- Sub-loop 3a: reverseStep from `auto.stepList`
-              refine id_bind_inv Pout (stepInv Pout) ?_ ?_
-              · apply forIn_array_inv (P := Pout) hst
-                intro q _ s ⟨hsS, hrS, hcS⟩
-                by_cases hcond : (decide (q < auto.numStates) && !s.2.contains q) = true
-                · simp only [hcond, ↓reduceIte]
-                  have hqLt : q < auto.numStates :=
-                    decide_eq_true_eq.mp (Bool.and_eq_true_iff.mp hcond).1
-                  refine id_bind_inv Pout1 (stepInv Pout) ?_ (fun o ho => by
-                    simp only [Id.run_pure]; exact ho)
-                  apply forIn_array_inv (P := Pout1) ⟨hsS, hrS, hcS⟩
-                  intro aq' haq' o ⟨hsO, hrO, hcO⟩
-                  simp only [Id.run_pure]
-                  refine ⟨hsO, ?_, hcO⟩
-                  intro a after before hmem x y z hxy hyz
-                  rcases (mem_alter_push o.reverseStep (aq'.1, aq'.2) (a, after) q before).mp hmem with h0 | ⟨heq, rfl⟩
-                  · exact hrO a after before h0 x y z hxy hyz
-                  · cases heq
-                    have hstep := (hcert.wf.listMemStep before hqLt aq'.1 aq'.2 haq').1
-                    obtain ⟨w, haw, hp⟩ := hyz
-                    exact ⟨aq'.1 :: w, .cons hstep haw, ⟨y, hxy, hp⟩⟩
-                · have hcf : (decide (q < auto.numStates) && !s.2.contains q) = false :=
-                    Bool.eq_false_iff.mpr hcond
-                  simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-                  exact ⟨hsS, hrS, hcS⟩
-              · intro s1 hs1
-                let accStates := (autoReachableStates auto (auto.init.getD r 0)).filter
-                  fun q => auto.nullable.getD q false
-                have haccNull : ∀ q ∈ accStates.toList, auto.nullable.getD q false = true := by
-                  intro q hq
-                  rw [Array.toList_filter, List.mem_filter] at hq
-                  exact hq.2
-                -- Sub-loop 3b: existential seeds & conclusions
-                refine id_bind_inv (fun p : PathConsequences × Std.HashSet Nat => Pout1 p.1) (stepInv Pout) ?_ ?_
-                · apply forIn_array_inv (P := fun p : PathConsequences × Std.HashSet Nat => Pout1 p.1)
-                    (init := (s1.1, {})) hs1
-                  intro fl hfl ⟨o, seenF⟩ ⟨hsO, hrO, hcO⟩
-                  obtain ⟨_, hfLt, hflS⟩ := hex r fl.1 fl.2 hfl
-                  have hseedLoop : ∀ o0, Pout1 o0 →
-                      Pout1 (ForIn.forIn (m := Id) accStates o0 fun q o1 =>
-                        pure (ForInStep.yield { o1 with seeds := o1.seeds.modify fl.1 (·.push (q, fl.1)) })).run := by
-                    intro o0 ho0
-                    apply forIn_array_inv (P := Pout1) ho0
-                    intro q hq o1 ⟨hs1', hr1', hc1'⟩
-                    simp only [Id.run_pure]
-                    refine ⟨?_, hr1', hc1'⟩
-                    intro seed q' query hmem x hx
-                    rcases (mem_getD_modify_push o1.seeds fl.1 seed (q, fl.1) (q', query)).mp hmem with h0 | ⟨rfl, heq, _⟩
-                    · exact hs1' seed q' query h0 x hx
-                    · cases heq
-                      exact ⟨x, ⟨[], .nil (haccNull q hq), rfl⟩, by simp [qPred, hfLt, hx]⟩
-                  by_cases hnf : (!seenF.contains fl.1) = true
-                  · simp only [hnf, ↓reduceIte]
-                    refine id_bind_inv Pout1 (stepInv (fun p : PathConsequences × Std.HashSet Nat => Pout1 p.1))
-                      (hseedLoop o ⟨hsO, hrO, hcO⟩) ?_
-                    intro o1 ⟨hs1', hr1', hc1'⟩
-                    simp only [Id.run_pure]
-                    refine ⟨hs1', hr1', ?_⟩
-                    intro q query lbl hmem x y hxy hy
-                    rcases (mem_alter_push o1.conclusions (auto.init.getD r 0, fl.1) (q, query) fl.2 lbl).mp hmem with h0 | ⟨heq, rfl⟩
-                    · exact hc1' q query lbl h0 x y hxy hy
-                    · cases heq
-                      simp only [qPred, hfLt, ↓reduceIte] at hy
-                      exact hflS x y (hq0Sound x y hxy) hy
-                  · have hnff : (!seenF.contains fl.1) = false := Bool.eq_false_iff.mpr hnf
-                    simp only [hnff, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-                    refine ⟨hsO, hrO, ?_⟩
-                    intro q query lbl hmem x y hxy hy
-                    rcases (mem_alter_push o.conclusions (auto.init.getD r 0, fl.1) (q, query) fl.2 lbl).mp hmem with h0 | ⟨heq, rfl⟩
-                    · exact hcO q query lbl h0 x y hxy hy
-                    · cases heq
-                      simp only [qPred, hfLt, ↓reduceIte] at hy
-                      exact hflS x y (hq0Sound x y hxy) hy
-                · intro ⟨o2, _⟩ ho2
-                  -- Sub-loop 3c: inverse universal seeds & conclusions
-                  refine id_bind_inv Pout1 (stepInv Pout) ?_ (fun o3 ho3 => by
-                    simp only [Id.run_pure]; exact ho3)
-                  apply forIn_array_inv (P := Pout1) ho2
-                  intro uf huf o ⟨hsO, hrO, hcO⟩
-                  obtain ⟨_, huLt, hufS⟩ := huniv r uf.1 uf.2 huf
-                  have hnge : ¬ (c.table.nodes.size + uf.1 < c.table.nodes.size) := by omega
-                  refine id_bind_inv Pout1 (stepInv Pout1) ?_ ?_
-                  · apply forIn_array_inv (P := Pout1) ⟨hsO, hrO, hcO⟩
-                    intro q hq o1 ⟨hs1', hr1', hc1'⟩
-                    simp only [Id.run_pure]
-                    refine ⟨?_, hr1', hc1'⟩
-                    intro seed q' query hmem x hx
-                    rcases (mem_getD_modify_push o1.seeds uf.1 seed (q, c.table.nodes.size + uf.1) (q', query)).mp hmem with h0 | ⟨rfl, heq, _⟩
-                    · exact hs1' seed q' query h0 x hx
-                    · cases heq
-                      refine ⟨x, ⟨[], .nil (haccNull q hq), rfl⟩, ?_⟩
-                      simp only [qPred, t, hnge, ↓reduceIte, Nat.add_sub_cancel_left]; exact hx
-                  · intro o1 ⟨hs1', hr1', hc1'⟩
-                    simp only [Id.run_pure]
-                    refine ⟨hs1', hr1', ?_⟩
-                    intro q query lbl hmem x y hxy hy
-                    rcases (mem_alter_push o1.conclusions (auto.init.getD r 0, c.table.nodes.size + uf.1) (q, query) uf.2 lbl).mp hmem with h0 | ⟨heq, rfl⟩
-                    · exact hc1' q query lbl h0 x y hxy hy
-                    · cases heq
-                      simp only [qPred, t, hnge, ↓reduceIte, Nat.add_sub_cancel_left] at hy
-                      exact hufS x y (hq0Sound x y hxy) hy
-      · intro ⟨outFinal, _⟩ ⟨hseeds, hrev, hconcl⟩
+              cases htrim : trimAndMinimizeRoleDFA auto (activeEdgeRoles c c.index) (auto.init.getD r 0) with
+              | none => simp only [Id.run_pure]; exact hst
+              | some d =>
+                dsimp only
+                by_cases hchk : (!checkTrimmedRoleDFA auto (auto.init.getD r 0) d) = true
+                · simp only [hchk, ↓reduceIte, Id.run_pure]; exact hst
+                · have hchkf : (!checkTrimmedRoleDFA auto (auto.init.getD r 0) d) = false :=
+                    Bool.eq_false_iff.mpr hchk
+                  have hchkTrue : checkTrimmedRoleDFA auto (auto.init.getD r 0) d = true := by
+                    simpa [Bool.not_eq_false] using hchkf
+                  simp only [hchkf, Bool.false_eq_true, ↓reduceIte]
+                  obtain ⟨hinitLt, hrepQ0, htrimSound⟩ := checkTrimmedRoleDFA_sound hchkTrue
+                  obtain ⟨rel0, hfresh0, hseeds0, hrev0, hconcl0, hrs0, hrr0, hcs0⟩ := hst
+                  let next1 := next0 + d.numStates
+                  let rel1 : Nat → i.Object → i.Object → Prop := fun q x y =>
+                    if q < next0 then rel0 q x y
+                    else if q < next1 then ∃ w, TrimWord d (q - next0) w ∧ objPath i (w.map c.role) x y
+                    else False
+                  have hrel1_old : ∀ q, q < next0 → ∀ x y, rel1 q x y ↔ rel0 q x y := by
+                    intro q hq x y; simp [rel1, hq]
+                  have hrel1_fresh : ∀ q, next1 ≤ q → ∀ x y, ¬ rel1 q x y := by
+                    intro q hq x y
+                    have h1 : ¬ q < next0 := by omega
+                    have h2 : ¬ q < next1 := by omega
+                    simp only [rel1, h1, h2, ↓reduceIte]; exact id
+                  have hrel1_new : ∀ cIdx, cIdx < d.numStates → ∀ x y,
+                      rel1 (next0 + cIdx) x y ↔ ∃ w, TrimWord d cIdx w ∧ objPath i (w.map c.role) x y := by
+                    intro cIdx hc x y
+                    have h1 : ¬ (next0 + cIdx < next0) := by omega
+                    have h2 : next0 + cIdx < next1 := by omega
+                    simp only [rel1, h1, h2, ↓reduceIte, Nat.add_sub_cancel_left]
+                  have hinitSound : ∀ x y, rel1 (next0 + d.init) x y → holdsOriented i (c.role r) x y := by
+                    intro x y hr
+                    obtain ⟨w, htw, hp⟩ := (hrel1_new d.init hinitLt x y).mp hr
+                    exact hsound i hm r hrLt w (htrimSound hrepQ0 htw) x y hp
+                  let Pcur (o : PathConsequences) : Prop :=
+                    (∀ seed q query, (q, query) ∈ (o.seeds.getD seed #[]).toList →
+                      q < next1 ∧ (∀ x, holds i x (c.concept seed) → ∃ y, rel1 q x y ∧ qPred query y)) ∧
+                    (∀ a after before, before ∈ (o.reverseStep.getD (a, after) #[]).toList →
+                      before < next1 ∧ after < next1 ∧
+                      (∀ x y z, holdsOriented i (c.role a) x y → rel1 after y z → rel1 before x z)) ∧
+                    (∀ q query lbl, lbl ∈ (o.conclusions.getD (q, query) #[]).toList →
+                      q < next1 ∧ (∀ x y, rel1 q x y → qPred query y → holds i x (c.concept lbl))) ∧
+                    o.revStepByState = #[] ∧ o.revStepByRole = #[] ∧ o.conclByState = #[]
+                  have hcur0 : Pcur out0 := by
+                    refine ⟨?_, ?_, ?_, hrs0, hrr0, hcs0⟩
+                    · intro seed q query hmem
+                      obtain ⟨hqlt, hqS⟩ := hseeds0 seed q query hmem
+                      refine ⟨by omega, fun x hx => ?_⟩
+                      obtain ⟨y, hry, hqy⟩ := hqS x hx
+                      exact ⟨y, (hrel1_old q hqlt x y).mpr hry, hqy⟩
+                    · intro a after before hmem
+                      obtain ⟨hblt, halt, hstepS⟩ := hrev0 a after before hmem
+                      refine ⟨by omega, by omega, fun x y z hxy hyz => ?_⟩
+                      exact (hrel1_old before hblt x z).mpr
+                        (hstepS x y z hxy ((hrel1_old after halt y z).mp hyz))
+                    · intro q query lbl hmem
+                      obtain ⟨hqlt, hqC⟩ := hconcl0 q query lbl hmem
+                      refine ⟨by omega, fun x y hxy hy => ?_⟩
+                      exact hqC x y ((hrel1_old q hqlt x y).mp hxy) hy
+                  -- Sub-loop 3a: reverseStep from `d.out`
+                  refine id_bind_inv Pcur (stepInv Pout) ?_ ?_
+                  · apply forIn_range_inv (P := Pcur) hcur0
+                    intro cIdx _ hcIdx o ho
+                    have hcIdxLt : cIdx < d.numStates := hcIdx
+                    refine id_bind_inv Pcur (stepInv Pcur) ?_ (fun o' ho' => by simp only [Id.run_pure]; exact ho')
+                    apply forIn_array_inv (P := Pcur) ho
+                    intro ac' hac' o' ⟨hsO, hrO, hcO, hrsO, hrrO, hcsO⟩
+                    by_cases hc'Lt : ac'.2 < d.numStates
+                    · simp only [hc'Lt, ↓reduceIte, Id.run_pure]
+                      refine ⟨hsO, ?_, hcO, hrsO, hrrO, hcsO⟩
+                      intro a after before hmem
+                      rcases (mem_alter_push o'.reverseStep (ac'.1, next0 + ac'.2) (a, after) (next0 + cIdx) before).mp hmem with h0 | ⟨heq, rfl⟩
+                      · exact hrO a after before h0
+                      · cases heq
+                        refine ⟨by omega, by omega, fun x y z hxy hyz => ?_⟩
+                        obtain ⟨w, htw, hp⟩ := (hrel1_new ac'.2 hc'Lt y z).mp hyz
+                        exact (hrel1_new cIdx hcIdxLt x z).mpr ⟨ac'.1 :: w, .cons hcIdxLt hc'Lt hac' htw, ⟨y, hxy, hp⟩⟩
+                    · simp only [hc'Lt, ↓reduceIte, Id.run_pure]
+                      exact ⟨hsO, hrO, hcO, hrsO, hrrO, hcsO⟩
+                  · intro o1 ho1
+                    let accStates : Array Nat := (Array.range d.numStates).filterMap fun cIdx =>
+                      if d.nullable.getD cIdx false then some (next0 + cIdx) else none
+                    have haccSpec : ∀ q ∈ accStates.toList, ∃ cIdx, cIdx < d.numStates ∧
+                        d.nullable.getD cIdx false = true ∧ q = next0 + cIdx := by
+                      intro q hq
+                      have hq' : q ∈ (List.range d.numStates).filterMap
+                          (fun cIdx => if d.nullable.getD cIdx false then some (next0 + cIdx) else none) := by
+                        simpa [accStates, Array.toList_filterMap, Array.toList_range] using hq
+                      obtain ⟨cIdx, hcMem, hsome⟩ := List.mem_filterMap.mp hq'
+                      have hcLt : cIdx < d.numStates := List.mem_range.mp hcMem
+                      by_cases hnull : d.nullable.getD cIdx false = true
+                      · simp only [hnull, ↓reduceIte, Option.some.injEq] at hsome
+                        exact ⟨cIdx, hcLt, hnull, hsome.symm⟩
+                      · have hnullf : d.nullable.getD cIdx false = false := Bool.eq_false_iff.mpr hnull
+                        simp only [hnullf, Bool.false_eq_true, ↓reduceIte] at hsome; cases hsome
+                    -- Sub-loop 3b: existential seeds & conclusions
+                    refine id_bind_inv (fun p : PathConsequences × Std.HashSet Nat => Pcur p.1) (stepInv Pout) ?_ ?_
+                    · apply forIn_array_inv (P := fun p : PathConsequences × Std.HashSet Nat => Pcur p.1)
+                        (init := (o1, {})) ho1
+                      intro fl hfl ⟨o, seenF⟩ ⟨hsO, hrO, hcO, hrsO, hrrO, hcsO⟩
+                      obtain ⟨_, hfLt, hflS⟩ := hex r fl.1 fl.2 hfl
+                      have hseedLoop : ∀ o0, Pcur o0 →
+                          Pcur (ForIn.forIn (m := Id) accStates o0 fun q o' =>
+                            pure (ForInStep.yield { o' with seeds := o'.seeds.modify fl.1 (·.push (q, fl.1)) })).run := by
+                        intro o0 ho0
+                        apply forIn_array_inv (P := Pcur) ho0
+                        intro q hq o' ⟨hs1', hr1', hc1', hrs1', hrr1', hcs1'⟩
+                        simp only [Id.run_pure]
+                        refine ⟨?_, hr1', hc1', hrs1', hrr1', hcs1'⟩
+                        intro seed q' query hmem
+                        rcases (mem_getD_modify_push o'.seeds fl.1 seed (q, fl.1) (q', query)).mp hmem with h0 | ⟨rfl, heq, _⟩
+                        · exact hs1' seed q' query h0
+                        · cases heq
+                          obtain ⟨cIdx, hcLt, hnull, rfl⟩ := haccSpec q hq
+                          refine ⟨by omega, fun x hx => ⟨x, (hrel1_new cIdx hcLt x x).mpr ⟨[], .nil hcLt hnull, rfl⟩,
+                            by simp [qPred, hfLt, hx]⟩⟩
+                      by_cases hnf : (!seenF.contains fl.1) = true
+                      · simp only [hnf, ↓reduceIte]
+                        refine id_bind_inv Pcur (stepInv (fun p : PathConsequences × Std.HashSet Nat => Pcur p.1))
+                          (hseedLoop o ⟨hsO, hrO, hcO, hrsO, hrrO, hcsO⟩) ?_
+                        intro o' ⟨hs1', hr1', hc1', hrs1', hrr1', hcs1'⟩
+                        simp only [Id.run_pure]
+                        refine ⟨hs1', hr1', ?_, hrs1', hrr1', hcs1'⟩
+                        intro q query lbl hmem
+                        rcases (mem_alter_push o'.conclusions (next0 + d.init, fl.1) (q, query) fl.2 lbl).mp hmem with h0 | ⟨heq, rfl⟩
+                        · exact hc1' q query lbl h0
+                        · cases heq
+                          refine ⟨by omega, fun x y hxy hy => ?_⟩
+                          simp only [qPred, hfLt, ↓reduceIte] at hy
+                          exact hflS x y (hinitSound x y hxy) hy
+                      · have hnff : (!seenF.contains fl.1) = false := Bool.eq_false_iff.mpr hnf
+                        simp only [hnff, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+                        refine ⟨hsO, hrO, ?_, hrsO, hrrO, hcsO⟩
+                        intro q query lbl hmem
+                        rcases (mem_alter_push o.conclusions (next0 + d.init, fl.1) (q, query) fl.2 lbl).mp hmem with h0 | ⟨heq, rfl⟩
+                        · exact hcO q query lbl h0
+                        · cases heq
+                          refine ⟨by omega, fun x y hxy hy => ?_⟩
+                          simp only [qPred, hfLt, ↓reduceIte] at hy
+                          exact hflS x y (hinitSound x y hxy) hy
+                    · intro ⟨o2, _⟩ ho2
+                      -- Sub-loop 3c: inverse universal seeds & conclusions
+                      refine id_bind_inv Pcur (stepInv Pout) ?_ ?_
+                      · apply forIn_array_inv (P := Pcur) ho2
+                        intro uf huf o ⟨hsO, hrO, hcO, hrsO, hrrO, hcsO⟩
+                        obtain ⟨_, huLt, hufS⟩ := huniv r uf.1 uf.2 huf
+                        have hnge : ¬ (c.table.nodes.size + uf.1 < c.table.nodes.size) := by omega
+                        refine id_bind_inv Pcur (stepInv Pcur) ?_ ?_
+                        · apply forIn_array_inv (P := Pcur) ⟨hsO, hrO, hcO, hrsO, hrrO, hcsO⟩
+                          intro q hq o' ⟨hs1', hr1', hc1', hrs1', hrr1', hcs1'⟩
+                          simp only [Id.run_pure]
+                          refine ⟨?_, hr1', hc1', hrs1', hrr1', hcs1'⟩
+                          intro seed q' query hmem
+                          rcases (mem_getD_modify_push o'.seeds uf.1 seed (q, c.table.nodes.size + uf.1) (q', query)).mp hmem with h0 | ⟨rfl, heq, _⟩
+                          · exact hs1' seed q' query h0
+                          · cases heq
+                            obtain ⟨cIdx, hcLt, hnull, rfl⟩ := haccSpec q hq
+                            refine ⟨by omega, fun x hx => ⟨x, (hrel1_new cIdx hcLt x x).mpr ⟨[], .nil hcLt hnull, rfl⟩, ?_⟩⟩
+                            simp only [qPred, t, hnge, ↓reduceIte, Nat.add_sub_cancel_left]; exact hx
+                        · intro o' ⟨hs1', hr1', hc1', hrs1', hrr1', hcs1'⟩
+                          simp only [Id.run_pure]
+                          refine ⟨hs1', hr1', ?_, hrs1', hrr1', hcs1'⟩
+                          intro q query lbl hmem
+                          rcases (mem_alter_push o'.conclusions (next0 + d.init, c.table.nodes.size + uf.1) (q, query) uf.2 lbl).mp hmem with h0 | ⟨heq, rfl⟩
+                          · exact hc1' q query lbl h0
+                          · cases heq
+                            refine ⟨by omega, fun x y hxy hy => ?_⟩
+                            simp only [qPred, t, hnge, ↓reduceIte, Nat.add_sub_cancel_left] at hy
+                            exact hufS x y (hinitSound x y hxy) hy
+                      · intro o3 ⟨hs3, hr3, hc3, hrs3, hrr3, hcs3⟩
+                        simp only [Id.run_pure]
+                        exact ⟨rel1, hrel1_fresh, hs3, hr3, hc3, hrs3, hrr3, hcs3⟩
+      · intro ⟨outFinal, _⟩ ⟨rel, _, hseeds, hrev, hconcl, hrs, hrr, hcs⟩
+        dsimp only at hrs hrr hcs
         split
         · simp only [Id.run_pure]
           exact ⟨{
             rel := rel
             queryPred := qPred
             seeds_sound := fun _ _ _ h => by simp at h
-            reverseStep_sound := hrev
-            conclusions_sound := hconcl
+            reverseStep_sound := fun a after before h => (hrev a after before h).2.2
+            conclusions_sound := fun q query lbl h => (hconcl q query lbl h).2
+            revStepByState_sound := fun _ _ _ h => by rw [hrs] at h; simp at h
+            revStepByRole_sound := fun _ _ _ h => by rw [hrr] at h; simp at h
+            conclByState_sound := fun _ _ _ h => by rw [hcs] at h; simp at h
           }⟩
         · simp only [Id.run_pure]
           exact ⟨{
             rel := rel
             queryPred := qPred
-            seeds_sound := hseeds
-            reverseStep_sound := hrev
-            conclusions_sound := hconcl
+            seeds_sound := fun seed q query h => (hseeds seed q query h).2
+            reverseStep_sound := fun a after before h => (hrev a after before h).2.2
+            conclusions_sound := fun q query lbl h => (hconcl q query lbl h).2
+            revStepByState_sound := fun _ _ _ h => by rw [hrs] at h; simp at h
+            revStepByRole_sound := fun _ _ _ h => by rw [hrr] at h; simp at h
+            conclByState_sound := fun _ _ _ h => by rw [hcs] at h; simp at h
           }⟩
+
+theorem pathConsequences_finalize_sound {raw : PathConsequences} {c : CoreTBox p}
+    {dm : DatatypeMap} {i : Interpretation dm}
+    (spec : PathSpec raw c i) :
+    Nonempty (PathSpec raw.finalize c i) := by
+  unfold PathConsequences.finalize
+  dsimp only
+  -- Skip the two pure Nat sizing loops (`maxState`, `maxRole`).
+  apply id_bind_inv (fun _ => True) (fun res => Nonempty (PathSpec res c i)) trivial
+  intro stSz _
+  apply id_bind_inv (fun _ => True) (fun res => Nonempty (PathSpec res c i)) trivial
+  intro maxState _
+  let Prev (acc : Array (Std.HashMap Nat (Array Nat)) × Array (Std.HashMap Nat (Array Nat))) : Prop :=
+    (∀ after r befores, (acc.1.getD after {})[r]? = some befores →
+      ∀ before ∈ befores.toList, ∀ x y z, holdsOriented i (c.role r) x y → spec.rel after y z → spec.rel before x z) ∧
+    (∀ r after befores, (acc.2.getD r {})[after]? = some befores →
+      ∀ before ∈ befores.toList, ∀ x y z, holdsOriented i (c.role r) x y → spec.rel after y z → spec.rel before x z)
+  apply id_bind_inv Prev (fun res => Nonempty (PathSpec res c i))
+  · apply forIn_hashMap_inv (P := Prev)
+    · refine ⟨fun after r befores h => ?_, fun r after befores h => ?_⟩
+      · have : (Array.replicate maxState ({} : Std.HashMap Nat (Array Nat))).getD after {} = {} := by
+          by_cases ha : after < maxState <;> simp [Array.getD_eq_getD_getElem?, ha]
+        rw [this] at h; simp at h
+      · have : (Array.replicate stSz.2 ({} : Std.HashMap Nat (Array Nat))).getD r {} = {} := by
+          by_cases hr : r < stSz.2 <;> simp [Array.getD_eq_getD_getElem?, hr]
+        rw [this] at h; simp at h
+    · intro ⟨⟨r0, after0⟩, befores0⟩ hkv ⟨byS, byR⟩ ⟨hS, hR⟩
+      have hget0 : raw.reverseStep[(r0, after0)]? = some befores0 :=
+        Std.HashMap.mem_toList_iff_getElem?_eq_some.mp hkv
+      have hbef0 : ∀ b ∈ befores0.toList, b ∈ (raw.reverseStep.getD (r0, after0) #[]).toList := by
+        intro b hb; simp [Std.HashMap.getD_eq_getD_getElem?, hget0, hb]
+      by_cases hemp : (!befores0.isEmpty) = true
+      · simp only [hemp, ↓reduceIte, Id.run_pure]
+        refine ⟨fun after r befores h => ?_, fun r after befores h => ?_⟩
+        · rcases getElem?_getD_modify_insert_map byS after0 after r0 r befores0 befores h with h0 | ⟨rfl, rfl, rfl⟩
+          · exact hS after r befores h0
+          · intro b hb; exact spec.reverseStep_sound r0 after0 b (hbef0 b hb)
+        · rcases getElem?_getD_modify_insert_map byR r0 r after0 after befores0 befores h with h0 | ⟨rfl, rfl, rfl⟩
+          · exact hR r after befores h0
+          · intro b hb; exact spec.reverseStep_sound r0 after0 b (hbef0 b hb)
+      · have hempf : (!befores0.isEmpty) = false := Bool.eq_false_iff.mpr hemp
+        simp only [hempf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+        exact ⟨hS, hR⟩
+  · intro ⟨revStepByState, revStepByRole⟩ ⟨hRevS, hRevR⟩
+    let Pconcl (acc : Array (Std.HashMap Nat (Array Nat))) : Prop :=
+      ∀ q query lbl, lbl ∈ ((acc.getD q {}).getD query #[]).toList →
+        ∀ x y, spec.rel q x y → spec.queryPred query y → holds i x (c.concept lbl)
+    apply id_bind_inv Pconcl (fun res => Nonempty (PathSpec res c i))
+    · apply forIn_hashMap_inv (P := Pconcl)
+      · intro q query lbl h
+        have : (Array.replicate maxState ({} : Std.HashMap Nat (Array Nat))).getD q {} = {} := by
+          by_cases hq : q < maxState <;> simp [Array.getD_eq_getD_getElem?, hq]
+        rw [this] at h; simp at h
+      · intro ⟨⟨q0, query0⟩, lbls0⟩ hkv acc hacc
+        have hget0 : raw.conclusions[(q0, query0)]? = some lbls0 :=
+          Std.HashMap.mem_toList_iff_getElem?_eq_some.mp hkv
+        have hlbl0 : ∀ l ∈ lbls0.toList, l ∈ (raw.conclusions.getD (q0, query0) #[]).toList := by
+          intro l hl; simp [Std.HashMap.getD_eq_getD_getElem?, hget0, hl]
+        by_cases hemp : (!lbls0.isEmpty) = true
+        · simp only [hemp, ↓reduceIte, Id.run_pure]
+          intro q query lbl h
+          rw [Std.HashMap.getD_eq_getD_getElem?] at h
+          cases hopt : ((acc.modify q0 fun m => m.insert query0 lbls0).getD q {})[query]? with
+          | none => rw [hopt] at h; simp at h
+          | some arr =>
+            rw [hopt] at h; simp only [Option.getD_some] at h
+            rcases getElem?_getD_modify_insert_map acc q0 q query0 query lbls0 arr hopt with h0 | ⟨rfl, rfl, rfl⟩
+            · exact hacc q query lbl (by rw [Std.HashMap.getD_eq_getD_getElem?, h0]; exact h)
+            · exact spec.conclusions_sound q0 query0 lbl (hlbl0 lbl h)
+        · have hempf : (!lbls0.isEmpty) = false := Bool.eq_false_iff.mpr hemp
+          simp only [hempf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
+    · intro conclByState hConcl
+      simp only [Id.run_pure]
+      let dedupFn : Array (Nat × Nat) → Array (Nat × Nat) := fun arr =>
+        if arr.size ≤ 1 then arr else Id.run do
+          let mut seen : Std.HashSet (Nat × Nat) := {}
+          let mut out : Array (Nat × Nat) := Array.mkEmpty arr.size
+          for y in arr do
+            if !seen.contains y then
+              seen := seen.insert y
+              out := out.push y
+          return out
+      have hdedupSub : ∀ (arr : Array (Nat × Nat)) (x : Nat × Nat),
+          x ∈ (dedupFn arr).toList → x ∈ arr.toList := by
+        intro arr x hx
+        dsimp only [dedupFn] at hx
+        by_cases hle : arr.size ≤ 1
+        · simpa [hle] using hx
+        · simp only [hle, ↓reduceIte] at hx
+          let Psub (so : Std.HashSet (Nat × Nat) × Array (Nat × Nat)) : Prop :=
+            ∀ z ∈ so.2.toList, z ∈ arr.toList
+          have hsub : Psub (ForIn.forIn (m := Id) arr ({}, Array.mkEmpty arr.size) fun y so =>
+              if (!so.1.contains y) = true then
+                pure (ForInStep.yield (so.1.insert y, so.2.push y))
+              else pure (ForInStep.yield so)).run := by
+            apply forIn_array_inv (P := Psub) (fun _ h => by simp at h)
+            intro y hy ⟨seen, out⟩ hout
+            by_cases hc : (!seen.contains y) = true
+            · simp only [hc, ↓reduceIte, Id.run_pure]
+              intro z hz
+              simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hz
+              rcases hz with h0 | rfl
+              · exact hout z h0
+              · exact hy
+            · have hcf : (!seen.contains y) = false := Bool.eq_false_iff.mpr hc
+              simp only [hcf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hout
+          exact hsub x (by simpa [Id.run_bind, Id.run_pure] using hx)
+      refine ⟨{
+        rel := spec.rel
+        queryPred := spec.queryPred
+        seeds_sound := fun seed q query hmem => by
+          change (q, query) ∈ ((raw.seeds.map dedupFn).getD seed #[]).toList at hmem
+          by_cases hs : seed < raw.seeds.size
+          · have hs' : seed < (raw.seeds.map dedupFn).size := by simpa using hs
+            simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hs',
+              Option.getD_some, Array.getElem_map] at hmem
+            have hmem0 := hdedupSub raw.seeds[seed] (q, query) hmem
+            exact spec.seeds_sound seed q query
+              (by simpa [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hs] using hmem0)
+          · have hs' : ¬ seed < (raw.seeds.map dedupFn).size := by simpa using hs
+            simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt hs')] at hmem
+        reverseStep_sound := spec.reverseStep_sound
+        conclusions_sound := spec.conclusions_sound
+        revStepByState_sound := hRevS
+        revStepByRole_sound := hRevR
+        conclByState_sound := hConcl
+      }⟩
 
 theorem pathConsequences_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretation dm)
     (hm : p.Models i) :
@@ -865,11 +1248,17 @@ theorem pathConsequences_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpre
       seeds_sound := fun _ _ _ h => by simp at h
       reverseStep_sound := fun _ _ _ h => by simp at h
       conclusions_sound := fun _ _ _ h => by simp at h
+      revStepByState_sound := fun _ _ _ h => by simp at h
+      revStepByRole_sound := fun _ _ _ h => by simp at h
+      conclByState_sound := fun _ _ _ h => by simp at h
     }⟩
   · simp only [hempty, Bool.false_eq_true, ↓reduceIte]
     cases hauto : buildCertifiedRoleAuto c c.index with
-    | none => exact pathConsequences_buildFromChains_sound c i hm
+    | none =>
+      obtain ⟨spec⟩ := pathConsequences_buildFromChains_sound c i hm
+      exact pathConsequences_finalize_sound spec
     | some auto =>
       obtain ⟨hcert, hsound⟩ := buildCertifiedRoleAuto_sound c hauto
-      exact pathConsequences_buildFromAuto_sound c i hm hcert hsound
+      obtain ⟨spec⟩ := pathConsequences_buildFromAuto_sound c i hm hcert hsound
+      exact pathConsequences_finalize_sound spec
 

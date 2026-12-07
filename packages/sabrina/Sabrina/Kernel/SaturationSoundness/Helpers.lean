@@ -272,3 +272,161 @@ theorem workQueue_append_sound {P : Nat → Nat → Prop} {q1 q2 : WorkQueue}
           ← getElem!_pos q2.labels (k - q1.labels.size) hk2', ← h1.1]
       exact h2.2 (k - q1.nodes.size) hk2
 
+theorem getElem?_getD_modify_insert_map {α : Type}
+    (arr : Array (Std.HashMap Nat α)) (i i' k k' : Nat) (v w : α) :
+    ((arr.modify i (fun m => m.insert k v)).getD i' {})[k']? = some w →
+      (arr.getD i' {})[k']? = some w ∨ (i = i' ∧ k = k' ∧ v = w) := by
+  intro h
+  by_cases hi : i' < arr.size
+  · have hi' : i' < (arr.modify i (fun m => m.insert k v)).size := by simpa using hi
+    simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hi',
+      Option.getD_some, Array.getElem_modify] at h
+    by_cases hii : i = i'
+    · subst hii
+      simp only [↓reduceIte, Std.HashMap.getElem?_insert] at h
+      by_cases hkk : (k == k') = true
+      · simp only [hkk, ↓reduceIte, Option.some.injEq] at h
+        exact .inr ⟨rfl, beq_iff_eq.mp hkk, h⟩
+      · have hkkf : (k == k') = false := Bool.eq_false_iff.mpr hkk
+        simp only [hkkf, Bool.false_eq_true, ↓reduceIte] at h
+        exact .inl (by simpa [Array.getD_eq_getD_getElem?, hi] using h)
+    · simp only [hii, ↓reduceIte] at h
+      exact .inl (by simpa [Array.getD_eq_getD_getElem?, hi] using h)
+  · have hi' : ¬ i' < (arr.modify i (fun m => m.insert k v)).size := by simpa using hi
+    have hnone : (arr.modify i (fun m => m.insert k v))[i']? = none :=
+      Array.getElem?_eq_none (Nat.le_of_not_lt hi')
+    simp [Array.getD_eq_getD_getElem?, hnone] at h
+
+theorem unpackPathQ_packPathKey {q f : Nat} (hf : f < pathKeyStride) :
+    unpackPathQ (packPathKey q f) = q := by
+  unfold unpackPathQ packPathKey
+  have hpos : 0 < pathKeyStride := by decide
+  rw [Nat.mul_comm, Nat.mul_add_div hpos, Nat.div_eq_of_lt hf, Nat.add_zero]
+
+theorem unpackPathF_packPathKey {q f : Nat} (hf : f < pathKeyStride) :
+    unpackPathF (packPathKey q f) = f := by
+  unfold unpackPathF packPathKey
+  rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt hf]
+
+theorem pathQueue_push_sound {P : Nat → Nat → Nat → Prop} {pq : PathQueue} {v s f : Nat}
+    (hsz1 : pq.nodes.size = pq.states.size)
+    (hsz2 : pq.nodes.size = pq.queries.size)
+    (hpq : ∀ k, k < pq.nodes.size → P pq.nodes[k]! pq.states[k]! pq.queries[k]!)
+    (hnew : P v s f) :
+    (pq.push v s f).nodes.size = (pq.push v s f).states.size ∧
+    (pq.push v s f).nodes.size = (pq.push v s f).queries.size ∧
+    ∀ k, k < (pq.push v s f).nodes.size →
+      P (pq.push v s f).nodes[k]! (pq.push v s f).states[k]! (pq.push v s f).queries[k]! := by
+  refine ⟨by simp [PathQueue.push, hsz1], by simp [PathQueue.push, hsz2], fun k hk => ?_⟩
+  simp only [PathQueue.push, Array.size_push] at hk ⊢
+  by_cases hlt : k < pq.nodes.size
+  · have hlt1 : k < pq.states.size := hsz1 ▸ hlt
+    have hlt2 : k < pq.queries.size := hsz2 ▸ hlt
+    have hk0 : k < (pq.nodes.push v).size := by simp; omega
+    have hk1 : k < (pq.states.push s).size := by simp; omega
+    have hk2 : k < (pq.queries.push f).size := by simp; omega
+    rw [getElem!_pos (pq.nodes.push v) k hk0, Array.getElem_push_lt hlt,
+        getElem!_pos (pq.states.push s) k hk1, Array.getElem_push_lt hlt1,
+        getElem!_pos (pq.queries.push f) k hk2, Array.getElem_push_lt hlt2,
+        ← getElem!_pos pq.nodes k hlt, ← getElem!_pos pq.states k hlt1,
+        ← getElem!_pos pq.queries k hlt2]
+    exact hpq k hlt
+  · have heq : k = pq.nodes.size := by omega
+    subst heq
+    have hk0 : pq.nodes.size < (pq.nodes.push v).size := by simp
+    have hk1 : pq.nodes.size < (pq.states.push s).size := by simp [hsz1]
+    have hk2 : pq.nodes.size < (pq.queries.push f).size := by simp [hsz2]
+    rw [getElem!_pos (pq.nodes.push v) pq.nodes.size hk0, Array.getElem_push_eq,
+        getElem!_pos (pq.states.push s) pq.nodes.size hk1,
+        getElem!_pos (pq.queries.push f) pq.nodes.size hk2]
+    have hsEq : (pq.states.push s)[pq.nodes.size]'hk1 = s := by simp [hsz1]
+    have hfEq : (pq.queries.push f)[pq.nodes.size]'hk2 = f := by simp [hsz2]
+    rw [hsEq, hfEq]
+    exact hnew
+
+theorem roleSubTable_sub_sound (ix : CoreTBox.Index) {a b : Nat}
+    (h : (RoleSubTable.build ix).sub ix a b = true) :
+    b ∈ (ix.superRoles.getD a #[]).toList := by
+  unfold RoleSubTable.build at h
+  dsimp only at h
+  generalize ix.superRoles.size = n at h
+  split at h
+  · simp only [Id.run_pure] at h
+    unfold RoleSubTable.sub at h
+    simp only [Nat.lt_irrefl, ↓reduceIte] at h
+    exact mem_of_contains_array h
+  · rename_i hskip
+    have hnPos : 0 < n := by
+      have : ¬ (n = 0 ∨ n > 2048) := by
+        simpa [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] using hskip
+      omega
+    let P (data : Array UInt8) : Prop :=
+      data.size = n * n ∧
+      ∀ a' b', a' < n → b' < n → data.getD (a' * n + b') 0 ≠ 0 →
+        b' ∈ (ix.superRoles.getD a' #[]).toList
+    let finalData : Array UInt8 :=
+      (ForIn.forIn (m := Id) [0:n] (Array.replicate (n * n) (0 : UInt8)) fun a0 data => do
+        let mut d := data
+        for b0 in ix.superRoles.getD a0 #[] do
+          if b0 < n then d := d.set! (a0 * n + b0) 1
+        return .yield d).run
+    have hP : P finalData := by
+      apply forIn_range_inv (P := P)
+      · refine ⟨by simp, fun a' b' ha' hb' hnz => ?_⟩
+        have hlt : a' * n + b' < n * n := by
+          have : a' * n + b' < (a' + 1) * n := by rw [Nat.add_mul, Nat.one_mul]; omega
+          have : (a' + 1) * n ≤ n * n := Nat.mul_le_mul_right n (by omega)
+          omega
+        simp [Array.getD_eq_getD_getElem?, hlt] at hnz
+      · intro a0 _ ha0 data hdata
+        refine id_bind_inv P (stepInv P) ?_ (fun d hd => by simp only [Id.run_pure]; exact hd)
+        apply forIn_array_inv (P := P) hdata
+        intro b0 hb0 d ⟨hsz, hinv⟩
+        by_cases hb0Lt : b0 < n
+        · simp only [hb0Lt, ↓reduceIte, Id.run_pure]
+          refine ⟨by simp [hsz], fun a' b' ha' hb' hnz => ?_⟩
+          have hidxLt : a' * n + b' < d.size := by
+            rw [hsz]
+            have : a' * n + b' < (a' + 1) * n := by rw [Nat.add_mul, Nat.one_mul]; omega
+            have : (a' + 1) * n ≤ n * n := Nat.mul_le_mul_right n (by omega)
+            omega
+          by_cases heq : a0 * n + b0 = a' * n + b'
+          · have haEq : a0 = a' := by
+              have hd1 := congrArg (· / n) heq
+              rw [Nat.mul_comm a0 n, Nat.mul_add_div hnPos, Nat.div_eq_of_lt hb0Lt, Nat.add_zero] at hd1
+              rw [Nat.mul_comm a' n, Nat.mul_add_div hnPos, Nat.div_eq_of_lt hb', Nat.add_zero] at hd1
+              exact hd1
+            have hbEq : b0 = b' := by
+              have hm1 := congrArg (· % n) heq
+              rw [Nat.mul_comm a0 n, Nat.mul_add_mod, Nat.mod_eq_of_lt hb0Lt] at hm1
+              rw [Nat.mul_comm a' n, Nat.mul_add_mod, Nat.mod_eq_of_lt hb'] at hm1
+              exact hm1
+            subst haEq; subst hbEq; exact hb0
+          · have hget : (d.set! (a0 * n + b0) 1).getD (a' * n + b') 0 = d.getD (a' * n + b') 0 := by
+              simp [Array.set!, Array.getD_eq_getD_getElem?, hidxLt, heq]
+            rw [hget] at hnz
+            exact hinv a' b' ha' hb' hnz
+        · simp only [hb0Lt, ↓reduceIte, Id.run_pure]; exact ⟨hsz, hinv⟩
+    simp only [Id.run_bind, Id.run_pure] at h
+    unfold RoleSubTable.sub at h
+    simp only [hnPos, ↓reduceIte] at h
+    split at h
+    · rename_i hab
+      have ⟨ha', hb'⟩ : a < n ∧ b < n := by
+        simpa [Bool.and_eq_true, decide_eq_true_eq] using hab
+      have hidxLt : a * n + b < finalData.size := by
+        rw [hP.1]
+        have : a * n + b < (a + 1) * n := by rw [Nat.add_mul, Nat.one_mul]; omega
+        have : (a + 1) * n ≤ n * n := Nat.mul_le_mul_right n (by omega)
+        omega
+      have hnz : finalData.getD (a * n + b) 0 ≠ (0 : UInt8) := by
+        intro hz
+        have hget : (ByteArray.mk finalData).get! (a * n + b) = 0 := by
+          change finalData[a * n + b]! = 0
+          rw [getElem!_pos finalData (a * n + b) hidxLt]
+          simpa [Array.getD_eq_getD_getElem?, hidxLt] using hz
+        change ((ByteArray.mk finalData).get! (a * n + b) != 0) = true at h
+        rw [hget] at h; simp at h
+      exact hP.2 a b ha' hb' hnz
+    · cases h
+

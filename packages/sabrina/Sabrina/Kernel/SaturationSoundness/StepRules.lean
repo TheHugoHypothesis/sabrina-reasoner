@@ -535,11 +535,13 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
       let cond := decide (count > 1) ||
         (!((st.loops.getD v {}).contains ρ && (st.labels.getD v {}).contains f) &&
          !(st.out.getD v #[]).any (fun edge =>
-           (c.index.superRoles.getD edge.role #[]).contains ρ && (st.labels.getD edge.target {}).contains f))
+           (SatConfig.build c c.index).roleSub.sub c.index edge.role ρ && (st.labels.getD edge.target {}).contains f))
       by_cases hcond : cond = true
       · simp only [cond] at hcond
         simp only [hcond, ↓reduceIte]
-        let scope := st.scopeFor c.index v ρ
+        have hrsub : ∀ a b, (SatConfig.build c c.index).roleSub.sub c.index a b = true →
+            b ∈ (c.index.superRoles.getD a #[]).toList := fun _ _ h => roleSubTable_sub_sound c.index h
+        let scope := st.scopeFor c.index (SatConfig.build c c.index).roleSub v ρ
         let nomDirect : Bool := isNomConcept c.table f && isBareNominal c.table st v
         have hewSound :=
           ensureWitness_sound c i spec hs f (if nomDirect then #[] else scope)
@@ -565,7 +567,7 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
               | true => rw [hndB] at hg; simp at hg
               | false =>
                 rw [hndB] at hg; simp only [Bool.false_eq_true, ↓reduceIte] at hg
-                exact scopeFor_sound c i hm spec hs hv hg x hx0 y hxy
+                exact scopeFor_sound c i hm spec hs hrsub hv hg x hx0 y hxy
           let edge : WitnessEdge :=
             { role := ρ, filler := f, target := w', count, group := (st.out.getD v #[]).size }
           have hgrpEq : edge.group = (st1.out.getD v #[]).size := by
@@ -592,8 +594,10 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
             (GrowsState.of_extends hext1).trans (GrowsState.of_same hrep3Eq hno3Eq)
           have hadds3 : AddsSound c i st3 sc1 adds := addsSound_of_grows hg3 hadds
           have hadds4 : AddsSound c i st3 sc1
-              (replayWitness c.table c.index (SatConfig.build c c.index).witnessed st3 adds v ρ w') :=
-            replayWitness_sound c i hm spec hs3 (hrep3Eq ▸ hv1) (hrep3Eq ▸ hwlt) hadds3
+              (replayWitness c.index (SatConfig.build c c.index).roleSub (SatConfig.build c c.index).witnessed
+                (SatConfig.build c c.index).witnessedFillers st3 adds v ρ w') :=
+            replayWitness_sound c i hm spec hs3 hrsub (SatConfig.build c c.index).witnessedFillers
+              (hrep3Eq ▸ hv1) (hrep3Eq ▸ hwlt) hadds3
               (fun x hx => by
                 obtain ⟨y, hr, _, hnp⟩ := hwit1 x (hrep3Eq ▸ hx)
                 exact ⟨y, hr, hrep3Eq ▸ hnp⟩)
@@ -640,7 +644,7 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
                   have h1 := hy.1; rw [hrep3Eq, hwrep] at h1; exact h1
                 rw [hbEq] at hyF; simp only [holds] at hyF
                 rw [hyF]
-                exact scopeFor_sound c i hm spec hs hv hg (i.individuals a) ((haIff _).mpr rfl)
+                exact scopeFor_sound c i hm spec hs hrsub hv hg (i.individuals a) ((haIff _).mpr rfl)
                   (i.individuals b) hrelAB
               · simp only [Id.run_pure]; exact hacc
             · intro addsF haddsF
@@ -648,7 +652,8 @@ theorem satStepExist_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretati
           · have hndBf : (isNomConcept c.table f && isBareNominal c.table st v) = false :=
               Bool.eq_false_iff.mpr hndB
             simp only [hndBf, Bool.false_eq_true, ↓reduceIte]
-            exact hfin st3 (replayWitness c.table c.index (SatConfig.build c c.index).witnessed st3 adds v ρ w')
+            exact hfin st3 (replayWitness c.index (SatConfig.build c c.index).roleSub
+                (SatConfig.build c c.index).witnessed (SatConfig.build c c.index).witnessedFillers st3 adds v ρ w')
               sc1 _ hs3 hg3 hadds4
       · have hcondf : cond = false := Bool.eq_false_iff.mpr hcond
         simp only [cond] at hcondf

@@ -203,11 +203,13 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
         · exact hs.universalsSound u hu rg h0 x hx y hxy
         · have h := hlbl x hx; rw [hall] at h; exact h y hxy
     }
+    have hrsub : ∀ a b, (SatConfig.build c c.index).roleSub.sub c.index a b = true →
+        b ∈ (c.index.superRoles.getD a #[]).toList := fun _ _ h => roleSubTable_sub_sound c.index h
     have haddsLoop : ∀ (adds0 : WorkQueue) (fwd0 : Std.HashSet Nat),
         AddsSound c i st1 scopeOf adds0 → (∀ u ∈ fwd0, u < st1.rep.size) →
         let res := (do
           let __s ← forIn (st.inn.getD v #[]) adds0 fun x __s =>
-            if ((c.index.superRoles.getD (c.index.inverse.getD x.fst x.fst) #[]).contains ρ' &&
+            if ((SatConfig.build c c.index).roleSub.sub c.index (c.index.inverse.getD x.fst x.fst) ρ' &&
                 !(st.labels.getD x.snd ∅).contains g) = true then
               pure (ForInStep.yield (__s.push x.snd g))
             else pure (ForInStep.yield __s)
@@ -225,11 +227,11 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
       refine id_bind_inv (AddsSound c i st1 scopeOf) Q ?_ ?_
       · apply forIn_array_inv (P := AddsSound c i st1 scopeOf) hadds0
         intro ρu hρu acc hacc
-        by_cases hsub : ((c.index.superRoles.getD (c.index.inverse.getD ρu.1 ρu.1) #[]).contains ρ' &&
+        by_cases hsub : ((SatConfig.build c c.index).roleSub.sub c.index (c.index.inverse.getD ρu.1 ρu.1) ρ' &&
             !(st.labels.getD ρu.2 {}).contains g) = true
         · simp only [hsub, ↓reduceIte, Id.run_pure]
-          have hsub' : (c.index.superRoles.getD (c.index.inverse.getD ρu.1 ρu.1) #[]).contains ρ' = true :=
-            (Bool.and_eq_true_iff.mp hsub).1
+          have hsub' : ρ' ∈ (c.index.superRoles.getD (c.index.inverse.getD ρu.1 ρu.1) #[]).toList :=
+            hrsub _ _ (Bool.and_eq_true_iff.mp hsub).1
           obtain ⟨hult, hinn⟩ := hs.innSound v hv ρu hρu
           exact workQueue_push_sound
             (P := fun u k => u < st1.rep.size ∧ ∀ x, nodePremise c i st1.rep scopeOf u x → holds i x (c.concept k))
@@ -249,8 +251,8 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
                   simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (hssz ▸ hge)]
                 rw [hem] at hsub'; simp at hsub'
               have hinvR := (holdsOriented_index_inverse c i hρlt y x).mpr hxy
-              exact hyAll x (c.index_superRoles_sound i hm (mem_of_contains_array hsub') y x hinvR)⟩
-        · have hsubf : ((c.index.superRoles.getD (c.index.inverse.getD ρu.1 ρu.1) #[]).contains ρ' &&
+              exact hyAll x (c.index_superRoles_sound i hm hsub' y x hinvR)⟩
+        · have hsubf : ((SatConfig.build c c.index).roleSub.sub c.index (c.index.inverse.getD ρu.1 ρu.1) ρ' &&
               !(st.labels.getD ρu.2 {}).contains g) = false :=
             Bool.eq_false_iff.mpr hsub
           simp only [hsubf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
@@ -275,7 +277,7 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
     have hnomOut : ∀ (adds0 : WorkQueue), AddsSound c i st1 scopeOf adds0 →
         let adds1 := (if isBareNominal c.table st1 v = true then
           forIn (st1.out.getD v #[]) adds0 fun edge r =>
-            if ((c.index.superRoles.getD edge.role #[]).contains ρ' && isBareNominal c.table st1 edge.target) = true then
+            if ((SatConfig.build c c.index).roleSub.sub c.index edge.role ρ' && isBareNominal c.table st1 edge.target) = true then
               if !(st1.labels.getD edge.target {}).contains g = true then pure (.yield (r.push edge.target g))
               else pure (.yield r)
             else pure (.yield r)
@@ -289,7 +291,7 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
         obtain ⟨_, a, haIff⟩ := isBareNominal_exists c i hs1 hvb
         apply forIn_array_inv (P := AddsSound c i st1 scopeOf) hadds0
         intro edge hedge acc hacc
-        by_cases hcond : ((c.index.superRoles.getD edge.role #[]).contains ρ' &&
+        by_cases hcond : ((SatConfig.build c c.index).roleSub.sub c.index edge.role ρ' &&
             isBareNominal c.table st1 edge.target) = true
         · simp only [hcond, ↓reduceIte]
           obtain ⟨hsubE, htb⟩ := Bool.and_eq_true_iff.mp hcond
@@ -305,11 +307,11 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
             obtain ⟨hrel, _, hnp⟩ := hy' edge hedge rfl
             have hy'B : y' = i.individuals b := (hbIff y').mp hnp
             have hrelAB : holdsOriented i (c.role edge.role) (i.individuals a) y := hyB ▸ hy'B ▸ hrel
-            have hsubR := c.index_superRoles_sound i hm (mem_of_contains_array hsubE) _ _ hrelAB
+            have hsubR := c.index_superRoles_sound i hm (hrsub _ _ hsubE) _ _ hrelAB
             have haAll := hlbl (i.individuals a) hva; rw [hall] at haAll
             exact haAll y hsubR
           · simp only [Id.run_pure]; exact hacc
-        · have hcondf : ((c.index.superRoles.getD edge.role #[]).contains ρ' &&
+        · have hcondf : ((SatConfig.build c c.index).roleSub.sub c.index edge.role ρ' &&
               isBareNominal c.table st1 edge.target) = false := Bool.eq_false_iff.mpr hcond
           simp only [hcondf, Bool.false_eq_true, ↓reduceIte, Id.run_pure]; exact hacc
     have hrunAfterNom : ∀ (adds0 : WorkQueue), AddsSound c i st1 scopeOf adds0 →
@@ -322,14 +324,14 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
           let mut adds := adds0
           if isBareNominal c.table st1 v then
             for edge in st1.out.getD v #[] do
-              if (c.index.superRoles.getD edge.role #[]).contains ρ' && isBareNominal c.table st1 edge.target then
+              if (SatConfig.build c c.index).roleSub.sub c.index edge.role ρ' && isBareNominal c.table st1 edge.target then
                 if !(st1.labels.getD edge.target {}).contains g then
                   adds := adds.push edge.target g
           let mut fwd := forward
-          if (st1.out.getD v #[]).any (fun edge => (c.index.superRoles.getD edge.role #[]).contains ρ') then
+          if (st1.out.getD v #[]).any (fun edge => (SatConfig.build c c.index).roleSub.sub c.index edge.role ρ') then
             fwd := fwd.insert v
           for (ρ, u) in st1.inn.getD v #[] do
-            if (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).contains ρ' && !(st1.labels.getD u {}).contains g then
+            if (SatConfig.build c c.index).roleSub.sub c.index (c.index.inverse.getD ρ ρ) ρ' && !(st1.labels.getD u {}).contains g then
               adds := adds.push u g
           return { st := st1, adds, forward := fwd }) := by
       intro adds0 hadds0
@@ -342,9 +344,9 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
       cases hvb : isBareNominal c.table st1 v with
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
-        by_cases hany : (st1.out.getD v #[]).any (fun edge => (c.index.superRoles.getD edge.role #[]).contains ρ') = true
+        by_cases hany : (st1.out.getD v #[]).any (fun edge => (SatConfig.build c c.index).roleSub.sub c.index edge.role ρ') = true
         · simp only [hany, ↓reduceIte]; exact haddsLoop _ _ hadds0 hfwdIns
-        · have hanyf : (st1.out.getD v #[]).any (fun edge => (c.index.superRoles.getD edge.role #[]).contains ρ') = false :=
+        · have hanyf : (st1.out.getD v #[]).any (fun edge => (SatConfig.build c c.index).roleSub.sub c.index edge.role ρ') = false :=
             Bool.eq_false_iff.mpr hany
           simp only [hanyf, Bool.false_eq_true, ↓reduceIte]; exact haddsLoop _ _ hadds0 hfwd
       | true =>
@@ -352,9 +354,9 @@ theorem satStepNode_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
         simp only [↓reduceIte]
         refine id_bind_inv (AddsSound c i st1 scopeOf) Q h1 ?_
         intro adds1 hadds1
-        by_cases hany : (st1.out.getD v #[]).any (fun edge => (c.index.superRoles.getD edge.role #[]).contains ρ') = true
+        by_cases hany : (st1.out.getD v #[]).any (fun edge => (SatConfig.build c c.index).roleSub.sub c.index edge.role ρ') = true
         · simp only [hany, ↓reduceIte]; exact haddsLoop _ _ hadds1 hfwdIns
-        · have hanyf : (st1.out.getD v #[]).any (fun edge => (c.index.superRoles.getD edge.role #[]).contains ρ') = false :=
+        · have hanyf : (st1.out.getD v #[]).any (fun edge => (SatConfig.build c c.index).roleSub.sub c.index edge.role ρ') = false :=
             Bool.eq_false_iff.mpr hany
           simp only [hanyf, Bool.false_eq_true, ↓reduceIte]; exact haddsLoop _ _ hadds1 hfwd
     by_cases hlc : ((st.loops.getD v {}).contains ρ' && !(st.labels.getD v {}).contains g) = true
@@ -551,23 +553,16 @@ theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
   unfold satStepIdle
   dsimp only
   by_cases hpi : pi < st.pathQueue.size
+  · simp only [hpi, ↓reduceIte, Id.run_pure]
+    obtain ⟨hv, hfact⟩ := hs.pathQueueSound.2.2 pi hpi
+    have hadv := advance_sound c i spec hs hv hfact
+    exact ⟨⟨scopeOf, hadv.1⟩, fun u hu => by rw [hadv.2.1]; exact hfwd u hu⟩
   · simp only [hpi, ↓reduceIte]
-    have hmemP : st.pathQueue[pi]! ∈ st.pathQueue.toList := by
-      rw [getElem!_pos st.pathQueue pi hpi]; exact Array.getElem_mem_toList hpi
-    cases hpq : st.pathQueue[pi]! with
-    | mk v qf =>
-      cases qf with
-      | mk q f =>
-        dsimp only
-        simp only [Id.run_pure]
-        rw [hpq] at hmemP
-        obtain ⟨hv, hfact⟩ := hs.pathQueueSound (v, q, f) hmemP
-        have hadv := advance_sound c i spec hs hv hfact
-        exact ⟨⟨scopeOf, hadv.1⟩, fun u hu => by rw [hadv.2.1]; exact hfwd u hu⟩
-  · simp only [hpi, ↓reduceIte]
+    have hrsub : ∀ a b, (SatConfig.build c c.index).roleSub.sub c.index a b = true →
+        b ∈ (c.index.superRoles.getD a #[]).toList := fun _ _ h => roleSubTable_sub_sound c.index h
     by_cases hemp : forward.isEmpty = true
     · simp only [hemp, ↓reduceIte, Id.run_pure]
-      have hcl := closeClashes_sound c i hm spec hs
+      have hcl := closeClashes_sound c i hm spec hs hrsub
       exact ⟨⟨scopeOf, hcl.1⟩, fun u hu => by rw [hcl.2]; exact hfwd u hu⟩
     · have hempf : forward.isEmpty = false := Bool.eq_false_iff.mpr hemp
       simp only [hempf, Bool.false_eq_true, ↓reduceIte]
@@ -581,9 +576,9 @@ theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
           fun _ _ _ h => by simp [Std.HashMap.getD_eq_getD_getElem?] at h, Nat.le_refl _⟩
         intro v hvFwd ⟨s, rem, addM⟩ ⟨sc, hsS, haddS, hszLe⟩
         have hv : v < s.rep.size := Nat.lt_of_lt_of_le (hfwd v hvFwd) hszLe
-        have hrefS := refineEdges_sound c i hm spec hsS hv (SatConfig.build c c.index).initial
+        have hrefS := refineEdges_sound c i hm spec hsS hrsub hv (SatConfig.build c c.index).initial
           (fun tp htp => satConfig_initial_sound c i hm htp)
-        cases href : s.refineEdges c.index v (SatConfig.build c c.index).initial with
+        cases href : s.refineEdges c.index (SatConfig.build c c.index).roleSub v (SatConfig.build c c.index).initial with
         | mk next edges =>
           dsimp only
           rw [href] at hrefS
@@ -640,14 +635,16 @@ theorem satStepIdle_sound (c : CoreTBox p) {dm : DatatypeMap} (i : Interpretatio
                   { hs1' with queueSound := ⟨rfl, fun _ h => by cases h⟩ }
                 have haddsQ : AddsSound c i s2 sc1 s1.queue := hs1'.queueSound
                 have haddsNew : AddsSound c i s2 sc1
-                    (replayWitness c.table c.index (SatConfig.build c c.index).witnessed s2 s1.queue
+                    (replayWitness c.index (SatConfig.build c c.index).roleSub
+                      (SatConfig.build c c.index).witnessed (SatConfig.build c c.index).witnessedFillers s2 s1.queue
                       v edges[idx]!.role edges[idx]!.target) :=
-                  replayWitness_sound c i hm spec hs2' (hrep1' ▸ hrepI ▸ hv1) (hrep1' ▸ htlt)
+                  replayWitness_sound c i hm spec hs2' hrsub (SatConfig.build c c.index).witnessedFillers
+                    (hrep1' ▸ hrepI ▸ hv1) (hrep1' ▸ htlt)
                     haddsQ (fun x hx => by
                       obtain ⟨y, hr, hnp⟩ := hedgeWit x (hrep1' ▸ hx)
                       exact ⟨y, hr, hrep1' ▸ hnp⟩)
-                let q3 := replayWitness c.table c.index
-                  (SatConfig.build c c.index).witnessed s2 s1.queue
+                let q3 := replayWitness c.index (SatConfig.build c c.index).roleSub
+                  (SatConfig.build c c.index).witnessed (SatConfig.build c c.index).witnessedFillers s2 s1.queue
                   v edges[idx]!.role edges[idx]!.target
                 let s3 : State := { s2 with queue := q3 }
                 have hres : ∀ r', Pinner (s3, r',
@@ -788,11 +785,11 @@ theorem postClashPass_sound (c : CoreTBox p) (i : Interpretation Datatypes.datat
             if csp.isSROIQD && (SROIQD.Termination.solveDataCSP csp).isNone then
               st := { st with clashed := st.clashed.set! v true }
               dataClash := true
-        if dataClash then st := st.closeClashes c.table c.index
+        if dataClash then st := st.closeClashes c.table c.index (SatConfig.build c c.index).roleSub
         return st : Id _).run := by
     intro ⟨s1, dc1⟩ hP1
     have hAfter2 : ∀ (sb2 : State × Bool), P sb2 →
-        Q (if sb2.2 = true then pure (f := Id) (sb2.1.closeClashes c.table c.index)
+        Q (if sb2.2 = true then pure (f := Id) (sb2.1.closeClashes c.table c.index (SatConfig.build c c.index).roleSub)
            else pure (f := Id) sb2.1).run := by
       intro ⟨s2, dc2⟩ ⟨hs2, _, _, _⟩
       cases dc2 with
@@ -801,7 +798,7 @@ theorem postClashPass_sound (c : CoreTBox p) (i : Interpretation Datatypes.datat
         exact hs2
       | true =>
         simp only [↓reduceIte, Id.run_pure]
-        exact (closeClashes_sound c i hm spec hs2).1
+        exact (closeClashes_sound c i hm spec hs2 (fun _ _ h => roleSubTable_sub_sound c.index h)).1
     split
     · refine id_bind_inv P Q ?_ hAfter2
       -- Loop 2: per-node DataCSP clashes
@@ -1023,8 +1020,8 @@ theorem saturateWithPaths_sound (c : CoreTBox p) (i : Interpretation Datatypes.d
       exact ⟨scLoop, { hsPost with
         disjWatchSound := fun _ _ _ h => by simp at h
         queueSound := ⟨rfl, fun _ h => by cases h⟩
-        pathFactsSound := fun _ _ _ h => by simp at h
-        pathQueueSound := fun _ h => by simp at h
+        pathFactsSound := fun _ _ h => by simp at h
+        pathQueueSound := ⟨rfl, rfl, fun _ h => by cases h⟩
       }⟩
 
 theorem saturate_labels_sound (c : CoreTBox p) (i : Interpretation Datatypes.datatypeMap)
