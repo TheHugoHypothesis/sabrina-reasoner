@@ -51,6 +51,17 @@ private def checkUnsupRefutedShared (c : CoreTBox p) (sctx : CoupledSearchCtx) (
       | _ => false
     else false
 
+private def unsupConjKeyShared (t : Table) (isUnsupArr : Array Bool) : Nat → Nat → Option Nat
+  | 0, _ => none
+  | fuel + 1, k =>
+    if decide (k < t.concepts.size) && !isUnsupArr.getD k false then some k
+    else if k < t.nodes.size then
+      match t.nodes.getD k .top with
+      | .conj l r =>
+        (unsupConjKeyShared t isUnsupArr fuel l).orElse fun _ => unsupConjKeyShared t isUnsupArr fuel r
+      | _ => none
+    else none
+
 /-- Extracted Step 6 chain-universal propagation for `buildSharedLocalModel`:
     precomputes local/graft adjacency once, seeds dense pair IDs without RC-copying
     inner `HashSet`s, and runs per-pair packed-`Nat` BFSes in parallel across workers. -/
@@ -593,13 +604,38 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
   let mut m0 := critNodes.size
   if m0 == 0 then return none
   if m0 * sctx.ctx.visByPair.size > 25_000_000 then return none
-  if m0 * sctx.ctx.unsupTBox.size > 2_000_000 then
-    if prefSeed == 0 && !allowCritNoms then
+  if !allowCritNoms && m0 * sctx.ctx.unsupTBox.size > 2_000_000 then
+    if prefSeed == 0 then
       if let some (gFull, sctxSlice, sliceSeeds) := buildHubSliceInputs c sctx then
         let slices := sliceSeeds.toList.map (buildOneHubSlice c sctxSlice)
         return some (packHubSlices n gFull slices)
     return none
   let maxNodes := m0 + max 4096 (m0 / 4)
+  -- Index `unsupTBox` by a supported positive sub-conjunct of `lhs` so Step 5 is O(1) per node
+  -- instead of scanning all of `unsupTBox` for every node. Also record which `rhs` concepts
+  -- force a positive nominal (via saturation closure or told subsumers), so Step 5 prefers
+  -- refuting `lhs` via an existential dual over collapsing every node onto a single nominal.
+  let (unsupByKey, unsupKeyless, rhsImpliesNom) :
+      Std.HashMap Nat (Array (Nat × Nat)) × Array (Nat × Nat) × Std.HashSet Nat :=
+    if sctx.ctx.unsupTBox.isEmpty then ({}, #[], {})
+    else Id.run do
+      let mut byKey : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      let mut keyless : Array (Nat × Nat) := #[]
+      let mut rNom : Std.HashSet Nat := {}
+      for (lhs, rhs) in sctx.ctx.unsupTBox do
+        match unsupConjKeyShared t sctx.isUnsupArr (t.nodes.size + 1) lhs with
+        | some key => byKey := byKey.alter key (fun o => some ((o.getD #[]).push (lhs, rhs)))
+        | none => keyless := keyless.push (lhs, rhs)
+        if !rNom.contains rhs then
+          let isNom := fun k => match t.nodes.getD k .top with
+            | .atom (.nom _ true) => true | _ => false
+          let forcesNom := isNom rhs ||
+            (sctx.ctx.toldMap.getD rhs #[]).any isNom ||
+            match sctx.st.nodeOf[rhs]? with
+            | some vr => (sctx.st.labelList.getD vr #[]).any isNom
+            | none => false
+          if forcesNom then rNom := rNom.insert rhs
+      return (byKey, keyless, rNom)
 
   -- Initialize arrays with copy-on-write sharing from `st`
   let mut rep : Array Nat := Array.mkEmpty m0
@@ -1621,14 +1657,23 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                           bad := bad.set! pSrc true
                     | none => bad := bad.set! pSrc true
 
-    -- 5. Resolve `unsupTBox` (only if non-empty, skipping unchanged nodes)
+    -- 5. Resolve `unsupTBox` (only if non-empty, skipping unchanged nodes, keyed by positive conjunct)
     if !sctx.ctx.unsupTBox.isEmpty then
       for u in [0:rep.size] do
         if bad.getD u true || unsupClean.getD u false then continue
         let mut uModified := false
-        let labU0 := labels[u]!
-        let viol := sctx.ctx.unsupTBox.filter fun (lhs, rhs) =>
-          !labU0.contains rhs && !checkUnsupRefutedShared c sctx labU0 (t.nodes.size + 1) lhs
+        let viol : Array (Nat × Nat) := Id.run do
+          let labU0 := labels[u]!
+          let mut acc : Array (Nat × Nat) := #[]
+          for (lhs, rhs) in unsupKeyless do
+            if !labU0.contains rhs && !checkUnsupRefutedShared c sctx labU0 (t.nodes.size + 1) lhs then
+              acc := acc.push (lhs, rhs)
+          if !unsupByKey.isEmpty then
+            for k in labelList[u]! do
+              for (lhs, rhs) in unsupByKey.getD k #[] do
+                if !labU0.contains rhs && !checkUnsupRefutedShared c sctx labU0 (t.nodes.size + 1) lhs then
+                  acc := acc.push (lhs, rhs)
+          return acc
         for (lhs, rhs) in viol do
           if bad.getD u true then break
           if !(labels[u]!).contains rhs && !checkUnsupRefutedShared c sctx (labels[u]!) (t.nodes.size + 1) lhs then
@@ -1636,7 +1681,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
             let mut fixed := false
             for nk in duals do
               match t.nodes.getD nk .top with
-              | .some ρ f =>
+              | .some ρ f | .min 1 ρ f =>
                 let alreadyWit := ((loops[u]!).contains ρ && (labels[u]!).contains f) ||
                   (out[u]!).any fun e =>
                     (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
@@ -1669,19 +1714,24 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                   labels := labels.modify u (·.insert nk)
                   labelList := labelList.modify u (·.push nk)
                   queue := queue.push (u, nk); changed := true; uModified := true; fixed := true; break
-            if !fixed && allowCritNoms && hasNom.getD u false then
+            let rhsNom := rhsImpliesNom.contains rhs
+            if !fixed && (rhsNom || (allowCritNoms && hasNom.getD u false)) then
               for nk in duals do
-                if let .some ρ _ := t.nodes.getD nk .top then
+                let rOpt : Option Nat := match t.nodes.getD nk .top with
+                  | .some ρ _ | .min 1 ρ _ => some ρ
+                  | _ => none
+                if let some ρ := rOpt then
                   let supR := sctx.ix.superRoles.getD ρ #[]
-                  let hasRelAll := (labelList[u]!).any fun k0 =>
-                    match t.nodes.getD k0 .top with
-                    | .all ρ' _ => supR.contains ρ'
-                    | _ => false
                   let hasRelMax := (labelList[u]!).any fun k0 =>
                     match t.nodes.getD k0 .top with
                     | .max _ sM _ => supR.contains sM
                     | _ => false
-                  if hasRelAll && !hasRelMax && !checkLabelClash (labels[u]!) nk then
+                  let okExist := !hasRelMax && (rhsNom ||
+                    (labelList[u]!).any fun k0 =>
+                      match t.nodes.getD k0 .top with
+                      | .all ρ' _ => supR.contains ρ'
+                      | _ => false)
+                  if okExist && !checkLabelClash (labels[u]!) nk then
                     labels := labels.modify u (·.insert nk)
                     labelList := labelList.modify u (·.push nk)
                     queue := queue.push (u, nk); changed := true; uModified := true; fixed := true; break
@@ -1689,6 +1739,23 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
               labels := labels.modify u (·.insert rhs)
               labelList := labelList.modify u (·.push rhs)
               queue := queue.push (u, rhs); changed := true; uModified := true; fixed := true
+            if !fixed then
+              -- `rhs` clashed with `labels[u]`: refute `lhs` by introducing an existential dual
+              -- (`.some` / `.min 1`) when it has no conflicting `.max` on `u`.
+              for nk in duals do
+                let rOpt : Option Nat := match t.nodes.getD nk .top with
+                  | .some ρ _ | .min 1 ρ _ => some ρ
+                  | _ => none
+                if let some ρ := rOpt then
+                  let supR := sctx.ix.superRoles.getD ρ #[]
+                  let hasRelMax := (labelList[u]!).any fun k0 =>
+                    match t.nodes.getD k0 .top with
+                    | .max _ sM _ => supR.contains sM
+                    | _ => false
+                  if !hasRelMax && !checkLabelClash (labels[u]!) nk then
+                    labels := labels.modify u (·.insert nk)
+                    labelList := labelList.modify u (·.push nk)
+                    queue := queue.push (u, nk); changed := true; uModified := true; fixed := true; break
             if !fixed then bad := bad.set! u true
         if !uModified && !bad.getD u true then
           unsupClean := unsupClean.set! u true

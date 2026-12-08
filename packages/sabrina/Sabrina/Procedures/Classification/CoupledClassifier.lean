@@ -717,6 +717,24 @@ private def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (num
       else
         coupledResolveCritABox core ix res abox numWorkers params namedClasses sig
 
+/-- When `seqFirst` is true, evaluate `f ()` before `g ()` (skipping `g ()` when `f () = false`);
+    otherwise run `f` and `g` in parallel via `par2`. Semantically identical to `par2 f g`. -/
+private def par2IfSeq {α γ : Type} (seqFirst : Bool) (f : Unit → Bool) (g : Unit → α)
+    (onTrue : α → γ) (onFalse : Unit → γ) : γ :=
+  if seqFirst then
+    if f () then onTrue (g ()) else onFalse ()
+  else
+    let (ok, x) := par2 f g
+    if ok then onTrue x else onFalse ()
+
+private theorem par2IfSeq_eq {α γ : Type} (seqFirst : Bool) (f : Unit → Bool) (g : Unit → α)
+    (onTrue : α → γ) (onFalse : Unit → γ) :
+    par2IfSeq seqFirst f g onTrue onFalse =
+      (let p := par2 f g; if p.1 then onTrue p.2 else onFalse ()) := by
+  unfold par2IfSeq
+  rw [par2_eq]
+  cases seqFirst <;> rfl
+
 private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams) : Option ClassHierarchy :=
   let p := coupledNormalizeData p0
@@ -768,29 +786,34 @@ private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI
           (fun r => [("answered", .bool r.isSome)])
     else
       let ctx := Observability.timed "coupled.build_ctx" fun _ => buildLocalCertCtx core ix res.state res.critical
-      -- Certify the base context on its own task while the shared models are built.
-      let (ctxOk, sharedRaw) := par2
+      let hasCritABox := !abox.individuals.isEmpty && abox.individuals.any fun ind =>
+        match core.table.lookup (.nom ind true) with
+        | some j => match res.state.nodeOf[j]? with
+          | some v => res.critical.getD v false
+          | none => true
+        | none => true
+      -- When an ABox individual is critical, check `ctxOk` before building `sharedRaw`
+      -- so we do not waste time building `sharedRaw` only to discard it.
+      par2IfSeq hasCritABox
         (fun _ => Observability.timed "coupled.certify_ctx"
           (fun _ => certLocalCertCtx core ix res.state res.critical ctx) (fun b => [("ok", .bool b)]))
         (fun _ => Observability.timed "coupled.shared_models"
           (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
           (fun r => [("built", .nat (r.2.filterMap id).length)]))
-      if ctxOk then
-        Observability.timed "coupled.per_class"
+        (fun sharedRaw => Observability.timed "coupled.per_class"
           (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
             sig sharedRaw (some ctx))
-          (fun r => [("answered", .bool r.isSome), ("classes", .nat namedClasses.length)])
-      else
-        Observability.timed "coupled.crit_abox"
+          (fun r => [("answered", .bool r.isSome), ("classes", .nat namedClasses.length)]))
+        (fun _ => Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
-          (fun r => [("answered", .bool r.isSome)])
+          (fun r => [("answered", .bool r.isSome)]))
 
 private theorem classifyCoupledProblemTraced_eq (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams) :
     classifyCoupledProblemTraced p0 namedClasses numWorkers params =
       classifyCoupledProblem p0 namedClasses numWorkers params := by
   unfold classifyCoupledProblemTraced classifyCoupledProblem
-  simp -zeta only [Observability.timed_eq, Observability.emit_eq]
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq, par2IfSeq_eq]
   rfl
 
 /-- Certified parallel saturation-coupled classifier (`classifyCoupled`):
