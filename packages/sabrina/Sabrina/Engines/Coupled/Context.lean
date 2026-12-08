@@ -381,11 +381,11 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
         else return false
       | none => return false
   let mut hubSatNodes : Array Nat := #[]
-  if origN < n then
+  if origN < n && !isPoolSafeFiller.isEmpty then
     for v in [origN:n] do
       if satActive.getD v false && !ctx.stHasNom.getD v false && !ctx.stPredSet.contains v then
         let llV := st.labelList.getD v #[]
-        if llV.size ≥ 64 && (isPoolSafeFiller.isEmpty || llV.any fun k => isPoolSafeFiller.getD k false) then
+        if llV.size ≥ 64 && llV.any (fun k => isPoolSafeFiller.getD k false) then
           hubSatNodes := hubSatNodes.push v
   let hubSatNode? : Option Nat := hubSatNodes[0]?
   let mut tboxAllByNegFiller : Std.HashMap Nat (Array (Nat × Nat)) := {}

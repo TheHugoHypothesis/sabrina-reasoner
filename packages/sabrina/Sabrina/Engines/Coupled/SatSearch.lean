@@ -453,7 +453,8 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
             | .min 1 ρ f => some (ρ, f, false)
             | _ => none
           if let some (ρ, f, fromSome) := rf? then
-            let sat := (loU.contains ρ && lab.contains f) ||
+            let sat := (!loU.isEmpty && loU.contains ρ && lab.contains f) ||
+              edges.any (fun e => e.role == ρ && e.filler == f) ||
               edges.any fun e =>
                 (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
                 (match e.target with
@@ -1032,7 +1033,8 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
       for j in orderedObl do
         let need? : Option (Nat × Nat × Nat) := match t.nodes.getD j .top with
           | .some ρ f =>
-            let sat := (lo.contains ρ && lab.contains f) ||
+            let sat := (!lo.isEmpty && lo.contains ρ && lab.contains f) ||
+              edges.any (fun e => e.role == ρ && e.filler == f) ||
               edges.any fun e =>
                 (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
                 (match e.target with
@@ -1046,7 +1048,9 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                 (s.labels[pSrc]!).contains f
             if sat || predSat then none else some (ρ, f, 1)
           | .min cnt ρ f =>
-            if cnt == 0 then none
+            if cnt == 0 ||
+               (cnt == 1 && !lo.isEmpty && lo.contains ρ && lab.contains f) ||
+               edges.any (fun e => e.role == ρ && e.filler == f && e.count ≥ cnt) then none
             else
               let nSat := sctx.st.rep.size
               let keyNom := fun (e : LocalEdge) => match e.target with
