@@ -569,8 +569,10 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
   let mut queue : Array (Nat × Nat) := #[]
   let mut newExists : Array (Nat × Nat × Nat × Nat) := #[]
 
-  -- Helper: check whether keeping/adding a graft edge `(u, ρ, f, cnt, .satNode v)` is safe.
-  let canGraftSat := fun (labU : Std.HashSet Nat) (llU : Array Nat) (ρ f cnt v : Nat) => Id.run do
+  -- Helper: check whether keeping/adding a graft edge `(u, ρ, f, cnt, .satNode v)` is safe
+  -- using pre-extracted `(uAlls, uMaxes, uExistFillers)` for `u`.
+  let canGraftSatWith := fun (labU : Std.HashSet Nat) (uAlls uMaxes : Array (Nat × Nat))
+      (uExistFillers : Array Nat) (ρ f cnt v : Nat) => Id.run do
     if !sctx.satActive.getD v false || sctx.ctx.stPredSet.contains v then return (false, (#[] : Array Nat))
     let vLab := sctx.st.labels.getD v {}
     let vHasNom := sctx.ctx.stHasNom.getD v false
@@ -579,32 +581,28 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
     let sup := sctx.ix.superRoles.getD ρ #[]
     let invR := sctx.ix.inverse.getD ρ ρ
     let invSups := sctx.ix.superRoles.getD invR #[]
-    for j in llU do
-      match t.nodes.getD j .top with
-      | .all ρ' g' =>
-        if sup.contains ρ' && !vLab.contains g' then return (false, #[])
-        if sctx.ctx.affSet.contains ρ' then
-          if let some auto := sctx.ctx.auto? then
-            let q0 := auto.init.getD ρ' 0
-            let cv := sctx.ctx.stCanonArr.getD v v
-            if let some q' := (auto.step.getD q0 {})[ρ]? then
-              if !(sctx.ctx.visByPair.getD (ρ', g') {}).contains (cv, q') then
-                return (false, #[])
-      | .max _ sRole d =>
-        if sup.contains sRole then
-          let dec := vLab.contains d || match sctx.dualOf.getD d none with
-            | some nd => vLab.contains nd | none => false
-          if !dec then return (false, #[])
-      | _ => pure ()
+    for (ρ', g') in uAlls do
+      if sup.contains ρ' && !vLab.contains g' then return (false, #[])
+      if sctx.ctx.affSet.contains ρ' then
+        if let some auto := sctx.ctx.auto? then
+          let q0 := auto.init.getD ρ' 0
+          let cv := sctx.ctx.stCanonArr.getD v v
+          if let some q' := (auto.step.getD q0 {})[ρ]? then
+            if !(sctx.ctx.visByPair.getD (ρ', g') {}).contains (cv, q') then
+              return (false, #[])
+    for (sRole, d) in uMaxes do
+      if sup.contains sRole then
+        let dec := vLab.contains d || match sctx.dualOf.getD d none with
+          | some nd => vLab.contains nd | none => false
+        if !dec then return (false, #[])
     for r in invSups do
       if !sctx.ctx.affSet.contains r then
         let exR := sctx.ctx.existByRole.getD r #[]
         if !exR.isEmpty then
-          if llU.size < exR.size then
-            for ff in llU do
-              if sctx.hasExistFiller.getD ff false then
-                for kk in sctx.existByRoleFiller.getD (r, ff) #[] do
-                  if !vLab.contains kk then return (false, #[])
+          if uExistFillers.size < exR.size then
+            for ff in uExistFillers do
+              for kk in sctx.existByRoleFiller.getD (r, ff) #[] do
+                if !vLab.contains kk then return (false, #[])
           else
             for (ff, kk) in exR do
               if labU.contains ff && !vLab.contains kk then return (false, #[])
@@ -626,6 +624,25 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
         | none => return (false, #[])
     return (true, backNeed)
 
+  -- Helper: check whether keeping/adding a graft edge `(u, ρ, f, cnt, .satNode v)` is safe.
+  let canGraftSat := fun (labU : Std.HashSet Nat) (llU : Array Nat) (ρ f cnt v : Nat) => Id.run do
+    if !sctx.satActive.getD v false || sctx.ctx.stPredSet.contains v then return (false, (#[] : Array Nat))
+    let vLab := sctx.st.labels.getD v {}
+    let vHasNom := sctx.ctx.stHasNom.getD v false
+    if !vLab.contains f || (vHasNom && cnt > 1) || edgeHasCharClash sctx ρ vHasNom then
+      return (false, #[])
+    let mut uAlls : Array (Nat × Nat) := #[]
+    let mut uMaxes : Array (Nat × Nat) := #[]
+    let mut uExistFillers : Array Nat := #[]
+    for j in llU do
+      match t.nodes.getD j .top with
+      | .all ρ' g' => uAlls := uAlls.push (ρ', g')
+      | .max _ sRole d => uMaxes := uMaxes.push (sRole, d)
+      | _ => pure ()
+      if sctx.hasExistFiller.getD j false then
+        uExistFillers := uExistFillers.push j
+    canGraftSatWith labU uAlls uMaxes uExistFillers ρ f cnt v
+
   for u in [0:m0] do
     let v := critNodes[u]!
     let mut lab := sctx.st.labels.getD v {}
@@ -635,6 +652,10 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
     let edgesSt := sctx.st.out.getD v #[]
     let mut locEdges : Array LocalEdge := Array.mkEmpty edgesSt.size
     let mut maxGrp := 0
+    let mut uCacheReady := false
+    let mut uAlls : Array (Nat × Nat) := #[]
+    let mut uMaxes : Array (Nat × Nat) := #[]
+    let mut uExistFillers : Array Nat := #[]
     for e in edgesSt do
       if e.group + 1 > maxGrp then maxGrp := e.group + 1
       match satToLoc[e.target]? with
@@ -644,7 +665,16 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
           count := e.count, group := e.group
         }
       | none =>
-        let (okG, backNeed) := canGraftSat lab ll e.role e.filler e.count e.target
+        if !uCacheReady then
+          for j in ll do
+            match t.nodes.getD j .top with
+            | .all ρ' g' => uAlls := uAlls.push (ρ', g')
+            | .max _ sRole d => uMaxes := uMaxes.push (sRole, d)
+            | _ => pure ()
+            if sctx.hasExistFiller.getD j false then
+              uExistFillers := uExistFillers.push j
+          uCacheReady := true
+        let (okG, backNeed) := canGraftSatWith lab uAlls uMaxes uExistFillers e.role e.filler e.count e.target
         if okG then
           locEdges := locEdges.push {
             role := e.role, filler := e.filler, target := .satNode e.target,
@@ -653,6 +683,12 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
           for g' in backNeed do
             if !lab.contains g' then
               lab := lab.insert g'; ll := ll.push g'; queue := queue.push (u, g')
+              match t.nodes.getD g' .top with
+              | .all ρ' g2 => uAlls := uAlls.push (ρ', g2)
+              | .max _ sRole d => uMaxes := uMaxes.push (sRole, d)
+              | _ => pure ()
+              if sctx.hasExistFiller.getD g' false then
+                uExistFillers := uExistFillers.push g'
         else
           newExists := newExists.push (u, e.role, e.filler, e.count)
     labels := labels.push lab
