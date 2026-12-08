@@ -1437,12 +1437,26 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
                 if !(locWit[u]!).contains pk then
                   locWit := locWit.modify u (·.insert pk)
                   witQU := witQU.push u; witQQ := witQQ.push q; witQF := witQF.push f
+        if !fullRebuild then
+          for (uRaw, _, v, role) in newSats do
+            let u := st.findRoot uRaw
+            if u < m && (st.mergedInto.getD u none).isNone then
+              let cv := sctx.ctx.stCanonArr.getD v v
+              for (q, q') in sctx.relStepsByRole.getD role #[] do
+                if (sctx.ctx.revStepMap.getD q {}).isEmpty then
+                  for f in sctx.ctx.witnessedAt.getD (cv, q') {} do
+                    for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                      if !(st.labels[u]!).contains k then
+                        st := st.addLabel c sctx u k
+                        chainAdded := true
+                        if st.clashed then return st
         for u in [0:m] do
           for e in st.out[u]! do
             if let .satNode v := e.target then
               let cv := sctx.ctx.stCanonArr.getD v v
               for (q, q') in sctx.relStepsByRole.getD e.role #[] do
                 let isDead := (sctx.ctx.revStepMap.getD q {}).isEmpty
+                if isDead && !fullRebuild then continue
                 for f in sctx.ctx.witnessedAt.getD (cv, q') {} do
                   if isDead then
                     for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
