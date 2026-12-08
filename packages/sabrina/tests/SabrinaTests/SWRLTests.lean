@@ -1005,7 +1005,7 @@ private def jsonStrContains (j : Json) (key sub : String) : Bool :=
 
 #guard
   let (code, j) := OFNQuery.runClassifyDocument "tab" swrltabDoc [] false 2 true (swrlProfile := .dlSafe)
-  code == 2 && jsonStrContains j "reason" "needs --swrl-profile swrltab"
+  code == 2 && jsonStrContains j "reason" "needs the swrltab SWRL profile"
 
 #guard
   let (code, _, out?) := OFNQuery.runMaterializeDocument "tab" swrltabDoc [] false .ofn {} 2 {} .swrltab

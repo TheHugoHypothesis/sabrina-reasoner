@@ -249,10 +249,10 @@ private def usesReal (p : Problem) : Bool :=
     | .datatype t | .restriction t _ => t == owlReal
     | _ => false
 
-private def declaredNamedInds (decls : List EntityDecl) : List IRI :=
+def declaredNamedInds (decls : List EntityDecl) : List IRI :=
   decls.filterMap fun d => if d.kind == .namedIndividual then some d.iri else none
 
-private def lowerClosureSWRL (closure : ResolvedOFNClosure) (extraInds : List IRI := [])
+def lowerClosureSWRL (closure : ResolvedOFNClosure) (extraInds : List IRI := [])
     (extraForbidden : List IRI := []) :
     Except String (Ontology × List (Axiom × SWRL.SWRLRule) × Option IRI) := do
   if closure.rules.isEmpty then
@@ -263,7 +263,7 @@ private def lowerClosureSWRL (closure : ResolvedOFNClosure) (extraInds : List IR
     SWRL.lowerSWRLRulesGuardedWithProvenance closure.ontology inds closure.rules extraForbidden
   return (closure.ontology ++ guardAxs ++ prov.map Prod.fst, prov, guardCls?)
 
-private def renderJustificationWithRules (prov : List (Axiom × SWRL.SWRLRule))
+def renderJustificationWithRules (prov : List (Axiom × SWRL.SWRLRule))
     (guardCls? : Option IRI) (J : Ontology) : List String :=
   (J.filterMap fun ax =>
     if let some g := guardCls? then
@@ -754,6 +754,67 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
     return some (h, guardCls?)
   return none
 
+/-- Rule-aware classification shared by `--classify` and `sabrina-session`. Applies, in order:
+    the inconsistent-base shortcut (`SWRL.unsatisfiable_withRules_of_base`), the
+    bounded-successor reduction (always under `bounded-successor`, for successor rules under
+    `dl-safe`), lazy CEGAR for high-arity rules on larger ABoxes, guarded eager grounding,
+    and lazy CEGAR again when eager grounding fails. `closure` must already have its SWRL
+    profile applied (`prepareSWRLProfile`). Returns the hierarchy and the engine name. -/
+def classifyResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat := 8)
+    (profilePairs : Bool := false) (strategy : Strategy := {})
+    (swrlProfile : SWRLProfile := .dlSafe) :
+    Except String (Classification.ClassHierarchy × String) := Id.run do
+  let trimAux := fun (h : Classification.ClassHierarchy) (g : Option IRI) =>
+    if g.isSome then { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
+    else h
+  let cegar := fun (_ : Unit) =>
+    (classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs
+      (strategy := strategy)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")
+  if !closure.rules.isEmpty then
+    if let some err := SWRL.diagnoseDLSafeRules closure.rules then return .error err
+    -- By monotonicity, DL-safe rules cannot restore consistency of an inconsistent base.
+    if Classifiers.isOntologyInconsistentBySat closure.ontology then
+      let namedClasses := Classification.collectNamedClasses closure.ontology closure.declarations
+      return .ok ({
+        consistent := false
+        classes := namedClasses
+        unsatisfiable := namedClasses
+        subsumptions := []
+        equivalences := []
+        directParents := [] }, "base-saturation-fast")
+    let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
+      (declaredNamedInds closure.declarations)
+    -- `dl-safe` uses the bounded-successor reduction automatically for successor rules;
+    -- `bounded-successor` uses nothing else and rejects inputs outside its fragment.
+    let boundedInput := if swrlProfile == .boundedSuccessor || closure.rules.any (fun r =>
+        (SWRL.ValueBounds.successorAtoms r).any Option.isSome) then
+      SWRL.ValueBounds.lowerBounded closure.ontology closure.rules names
+      else none
+    if let some (_, lowered) := boundedInput then
+      match Classifiers.classifyLoweredRulesRuntime lowered closure.declarations numWorkers profilePairs with
+      | some h => return .ok (h, "hybrid-fast")
+      | none => return .error "ontology outside exact classification fragment"
+    if swrlProfile == .boundedSuccessor then
+      let why := match SWRL.ValueBounds.admitInput closure.ontology closure.rules names with
+        | .error e => e
+        | .ok _ => "its literal table could not be encoded"
+      return .error s!"outside the bounded-successor SWRL profile: {why}"
+    -- Prefer lazy CEGAR upfront when multi-variable rules would explode on a larger ABox.
+    let hasHighArity := names.length > 12 && closure.rules.any fun r =>
+      r.dVars.isEmpty && r.iVars.length ≥ 3
+    if hasHighArity then
+      if let some r := cegar () then return .ok r
+  match lowerClosureSWRL closure with
+  | .ok (ont, _, guardCls?) =>
+    match Classifiers.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs strategy with
+    | some h => return .ok (trimAux h guardCls?, "hybrid-fast")
+    | none => return .error "ontology outside exact classification fragment"
+  | .error err =>
+    -- Eager grounding exceeded its budget: try lazy CEGAR classification before failing.
+    if !closure.rules.isEmpty then
+      if let some r := cegar () then return .ok r
+    return .error err
+
 /-- Classify an OWL 2 document (FSS, RDF/XML, or Turtle) directly from CLI `--classify`.
     When `summaryOnly = true`, uses the compact parallel $\mathcal{EL}^{++}$ engine
     when applicable and outputs compact counts without serializing millions of JSON strings. -/
@@ -779,113 +840,30 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)])
-  -- Fast path for SWRL ontologies whose base OWL 2 DL ontology is already inconsistent:
-  -- by monotonicity (`SWRL.unsatisfiable_withRules_of_base`), adding DL-safe rules cannot
-  -- restore consistency, so we avoid grounding potentially huge multi-variable rules.
+  let encode := fun (hier : Classification.ClassHierarchy) (engine : String) =>
+    let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
+    let base := if summaryOnly then
+        let summary := Json.mkObj [
+          ("consistent", toJson hier.consistent),
+          ("engine", toJson engine),
+          ("workers", toJson numWorkers),
+          ("class_count", toJson hier.classes.length),
+          ("unsatisfiable_count", toJson hier.unsatisfiable.length),
+          ("subsumption_count", toJson hier.subsumptions.length),
+          ("equivalence_count", toJson hier.equivalences.length),
+          ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
+        [("classification_summary", summary), ("scope", scope)]
+      else
+        [("classification", encodeClassHierarchy hier), ("scope", scope)]
+    let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
+    let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
+    ((0 : UInt32), response verdict true fields)
   if !closure.rules.isEmpty then
-    if let some err := SWRL.diagnoseDLSafeRules closure.rules then
-      return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
-    if Classifiers.isOntologyInconsistentBySat closure.ontology then
-      let namedClasses := Classification.collectNamedClasses closure.ontology closure.declarations
-      let hier : Classification.ClassHierarchy := {
-        consistent := false
-        classes := namedClasses
-        unsatisfiable := namedClasses
-        subsumptions := []
-        equivalences := []
-        directParents := []
-      }
-      let base := if summaryOnly then
-          let summary := Json.mkObj [
-            ("consistent", toJson false),
-            ("engine", toJson "base-saturation-fast"),
-            ("workers", toJson numWorkers),
-            ("class_count", toJson hier.classes.length),
-            ("unsatisfiable_count", toJson hier.unsatisfiable.length),
-            ("subsumption_count", toJson 0),
-            ("equivalence_count", toJson 0),
-            ("direct_parent_edges", toJson 0)]
-          [("classification_summary", summary), ("scope", scope)]
-        else
-          [("classification", encodeClassHierarchy hier), ("scope", scope)]
-      let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
-      let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-      return (0, response "INCONSISTENT_ONTOLOGY" true fields)
-  -- `dl-safe` uses the bounded-successor reduction automatically for successor rules;
-  -- `bounded-successor` uses nothing else and rejects inputs outside its fragment.
-  let boundedInput := if swrlProfile == .boundedSuccessor || closure.rules.any (fun r =>
-      (SWRL.ValueBounds.successorAtoms r).any Option.isSome) then
-    let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
-      (declaredNamedInds closure.declarations)
-    SWRL.ValueBounds.lowerBounded closure.ontology closure.rules names
-    else none
-  if swrlProfile == .boundedSuccessor && !closure.rules.isEmpty && boundedInput.isNone then
-    let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
-      (declaredNamedInds closure.declarations)
-    let why := match SWRL.ValueBounds.admitInput closure.ontology closure.rules names with
-      | .error e => e
-      | .ok _ => "its literal table could not be encoded"
-    return (2, response "UNSUPPORTED" false
-      [("reason", toJson s!"outside the bounded-successor SWRL profile: {why}"), ("scope", scope)])
-  -- Prefer lazy CEGAR upfront when multi-variable SWRL rules would explode on a larger ABox
-  if boundedInput.isNone && !closure.rules.isEmpty then
-    let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
-      (declaredNamedInds closure.declarations)
-    let hasHighArity := names.length > 12 && closure.rules.any fun r =>
-      r.dVars.isEmpty && r.iVars.length ≥ 3
-    if hasHighArity then
-      if let some (h, gCls?) := classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs (strategy := strategy) then
-        let hier := if gCls?.isSome then
-            { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
-          else h
-        let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
-        let base := if summaryOnly then
-            let summary := Json.mkObj [
-              ("consistent", toJson hier.consistent),
-              ("engine", toJson "swrl-lazy-cegar"),
-              ("workers", toJson numWorkers),
-              ("class_count", toJson hier.classes.length),
-              ("unsatisfiable_count", toJson hier.unsatisfiable.length),
-              ("subsumption_count", toJson hier.subsumptions.length),
-              ("equivalence_count", toJson hier.equivalences.length),
-              ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
-            [("classification_summary", summary), ("scope", scope)]
-          else
-            [("classification", encodeClassHierarchy hier), ("scope", scope)]
-        let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
-        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-        return (0, response verdict true fields)
-  let (ont, guardCls?, bounded) ← match boundedInput with
-    | some (_, lowered) => pure (lowered, none, true)
-    | none =>
-      match lowerClosureSWRL closure with
-      | .ok (o, _, g) => pure (o, g, false)
-      | .error err =>
-        -- Eager SWRL grounding exceeded budget: try lazy CEGAR classification before failing
-        if !closure.rules.isEmpty then
-          if let some (h, gCls?) := classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs (strategy := strategy) then
-            let hier := if gCls?.isSome then
-                { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
-              else h
-            let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
-            let base := if summaryOnly then
-                let summary := Json.mkObj [
-                  ("consistent", toJson hier.consistent),
-                  ("engine", toJson "swrl-lazy-cegar"),
-                  ("workers", toJson numWorkers),
-                  ("class_count", toJson hier.classes.length),
-                  ("unsatisfiable_count", toJson hier.unsatisfiable.length),
-                  ("subsumption_count", toJson hier.subsumptions.length),
-                  ("equivalence_count", toJson hier.equivalences.length),
-                  ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
-                [("classification_summary", summary), ("scope", scope)]
-              else
-                [("classification", encodeClassHierarchy hier), ("scope", scope)]
-            let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
-            let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-            return (0, response verdict true fields)
-        return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
-  if summaryOnly && closure.rules.isEmpty && strategy.useParallelEL then
+    match classifyResolvedWithRules closure numWorkers profilePairs strategy swrlProfile with
+    | .ok (hier, engine) => return encode hier engine
+    | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+  let ont := closure.ontology
+  if summaryOnly && strategy.useParallelEL then
     if let some ch := Classifiers.classifyOntologyCompactELRuntime ont closure.declarations numWorkers then
       let verdict := if ch.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
       let subCount := ch.superClasses.foldl (fun acc arr => acc + arr.size) 0
@@ -902,31 +880,8 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       let base := [("classification_summary", summary), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (0, response verdict true fields)
-  let result := if bounded then
-      Classifiers.classifyLoweredRulesRuntime ont closure.declarations numWorkers profilePairs
-    else Classifiers.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs strategy
-  match result with
-  | some h =>
-    let hier := if guardCls?.isSome then
-        { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
-      else h
-    let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
-    let base := if summaryOnly then
-        let summary := Json.mkObj [
-          ("consistent", toJson hier.consistent),
-          ("engine", toJson "hybrid-fast"),
-          ("workers", toJson numWorkers),
-          ("class_count", toJson hier.classes.length),
-          ("unsatisfiable_count", toJson hier.unsatisfiable.length),
-          ("subsumption_count", toJson hier.subsumptions.length),
-          ("equivalence_count", toJson hier.equivalences.length),
-          ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
-        [("classification_summary", summary), ("scope", scope)]
-      else
-        [("classification", encodeClassHierarchy hier), ("scope", scope)]
-    let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
-    let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-    return (0, response verdict true fields)
+  match Classifiers.classifyOntologyFastRuntime ont closure.declarations numWorkers none profilePairs strategy with
+  | some h => return encode h "hybrid-fast"
   | none =>
     return (2, response "UNSUPPORTED" false [("reason", toJson "ontology outside exact classification fragment"), ("scope", scope)])
 

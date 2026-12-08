@@ -1,6 +1,9 @@
 import Lean.Data.Json
 import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.CLI.SQWRL
+import Sabrina.CLI.SWRLProfiles
+import Sabrina.CLI.OFNQuery
+import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Frontend.Preprocess.Normalize
@@ -18,13 +21,20 @@ import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
     ABox inference over a compiled TBox/RBox.
 
     Protocol (one JSON object per stdin line, one JSON object per stdout line):
-      * `{"cmd": "load_tbox", "id": "...", "ofn": "...", "imports": {...}}`
+      * `{"cmd": "load_tbox", "id": "...", "ofn": "...", "imports": {...},
+          "dl_profile": "owl2-dl", "swrl_profile": "dl-safe", "workers": 8, "strategy": {...}}`
       * `{"cmd": "assert", "id": "f1", "ofn": "ClassAssertion(...)"}`
       * `{"cmd": "retract", "id": "f1"}`
       * `{"cmd": "query", "ofn": "ClassAssertion(...)"}`
       * `{"cmd": "check_consistency"}`
+      * `{"cmd": "classify"}`, `{"cmd": "realize"}`
+      * `{"cmd": "explain"}` (inconsistency) or `{"cmd": "explain", "ofn": "..."}` (entailment)
       * `{"cmd": "status"}`
       * `{"cmd": "quit"}`
+
+    SWRL rules go through the same profile preparation (`prepareSWRLProfile`), guarded
+    grounding (`OFNQuery.lowerClosureSWRL`) and rule-aware classification
+    (`OFNQuery.classifyResolvedWithRules`) as the one-shot `sabrina-query`.
 
     Runs in `el-incremental` mode (true incremental delta propagation + DRed
     justification-tracked retraction) whenever the compiled TBox is in `EL++`
@@ -52,6 +62,10 @@ private structure SessionState where
   nextTag : Nat := 1
   aboxByName : List (String × Nat × Axiom) := []
   sroiqdOnlyCount : Nat := 0
+  strict : Bool := false
+  swrlProfile : SWRLProfile := .dlSafe
+  workers : Nat := 8
+  strategy : Strategy := {}
 
 private def toABoxFact? : Axiom → Option ABoxFact
   | .classAssertion (.named c) (.named a) => some (.cls c a)
@@ -99,19 +113,32 @@ private def activeABox (st : SessionState) : Ontology :=
 private def activeOnt (st : SessionState) : Ontology :=
   st.baseOnt ++ activeABox st
 
-private def activeOntWithRules (st : SessionState) (extraInds : List IRI := []) :
-    Except String (Ontology × List (Axiom × SWRL.SWRLRule)) := do
-  let ont := activeOnt st
-  if st.rules.isEmpty then return (ont, [])
-  let declInds := st.declarations.filterMap fun d =>
-    if d.kind == .namedIndividual then some d.iri else none
-  let inds := SWRL.collectNamedIndividuals ont st.rules (declInds ++ extraInds)
-  let prov ← SWRL.lowerSWRLRulesWithProvenance ont inds st.rules
-  return (ont ++ prov.map Prod.fst, prov)
+/-- The active ontology and rules as a resolved closure, for the shared CLI pipeline. -/
+private def activeClosure (st : SessionState) : ResolvedOFNClosure :=
+  { prefixes := st.prefixes, declarations := st.declarations, annotationAxioms := [],
+    ontology := activeOnt st, rules := st.rules }
 
-private def renderSessionJust (prov : List (Axiom × SWRL.SWRLRule)) (J : Ontology) : List String :=
+/-- The active closure with the session's SWRL profile applied (SWRLTab expansion uses the
+    active ontology as its base). `classify` admits the bounded-successor profile. -/
+private def preparedClosure (st : SessionState) (classify : Bool := false) :
+    Except String ResolvedOFNClosure :=
+  (Sabrina.CLI.prepareSWRLProfile st.swrlProfile (activeClosure st) st.workers classify).map (·.1)
+
+/-- Active ontology with rules lowered exactly as `sabrina-query` lowers them; returns the
+    lowered ontology, the rule provenance of each lowered axiom and the auxiliary guard class. -/
+private def activeOntWithRules (st : SessionState) (extraInds : List IRI := []) :
+    Except String (Ontology × List (Axiom × SWRL.SWRLRule) × Option IRI) := do
+  if st.rules.isEmpty then return (activeOnt st, [], none)
+  let c ← preparedClosure st
+  OFNQuery.lowerClosureSWRL c extraInds
+
+private def profileFields (st : SessionState) : List (String × Json) :=
+  Sabrina.CLI.profileScopeFields st.strict st.swrlProfile
+
+private def renderSessionJust (prov : List (Axiom × SWRL.SWRLRule)) (guardCls? : Option IRI)
+    (J : Ontology) : List String :=
   if prov.isEmpty then J.map renderAxiom
-  else (J.map fun ax => match prov.lookup ax with | some r => renderSWRLRule r | none => renderAxiom ax).eraseDups
+  else OFNQuery.renderJustificationWithRules prov guardCls? J
 
 private def verdictName : InclusionVerdict → String
   | .entailed => "ENTAILED"
@@ -159,16 +186,39 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
   let lib ← match parseImportsField obj with
     | .ok l => pure l
     | .error err => return ({}, Json.mkObj [("ok", toJson false), ("error", toJson s!"invalid imports: {err}")])
-  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib false with
+  let fail := fun (err : String) => (({} : SessionState), Json.mkObj [
+    ("ok", toJson false), ("cmd", toJson "load_tbox"), ("error", toJson err)])
+  let (dl?, swrl?) ← match Sabrina.CLI.requestProfiles (.arr #[.obj obj]) with
     | .ok r => pure r
-    | .error err => return ({}, Json.mkObj [("ok", toJson false), ("error", toJson s!"parse/import error: {err}")])
+    | .error err => return fail err
+  let strictFlag := match obj.get? "strict_owl2dl" with | some (.bool b) => b | _ => false
+  let strict := strictFlag || dl?.any DLProfile.isStrict
+  let swrlProfile := swrl?.getD .dlSafe
+  let workers := match obj.get? "workers" with
+    | some (.num n) => if n.mantissa > 0 && n.exponent == 0 then n.mantissa.toNat else 8
+    | _ => 8
+  let strategy ← match obj.get? "strategy" with
+    | none | some .null => pure ({} : Strategy)
+    | some sj => match Strategy.ofJson sj with
+      | .ok s => pure s
+      | .error err => return fail s!"invalid strategy: {err}"
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strict with
+    | .ok r => pure r
+    | .error err => return fail s!"parse/import error: {err}"
   -- SQWRL queries are not axioms (see `Sabrina.CLI.SQWRL`).
   let (closure, nSQWRL) := Sabrina.CLI.dropSQWRLQueries closure
+  if strict then
+    if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations
+        closure.annotationAxioms closure.ontology closure.rules then
+      return fail err
   let prefixes := closure.prefixes
   let ont := closure.ontology
   if !closure.rules.isEmpty then
     if let some err := SWRL.diagnoseDLSafeRules closure.rules then
-      return ({}, Json.mkObj [("ok", toJson false), ("error", toJson err)])
+      return fail err
+    -- Reject built-ins without semantics in the chosen profile now, not at the first query.
+    if let .error err := Sabrina.CLI.prepareSWRLProfile swrlProfile closure workers true then
+      return fail err
   let fp := profileOntology ont
   let frag := fp.leastFragment
   -- Validate global restrictions once at TBox load time
@@ -204,6 +254,10 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     nextTag := 1
     aboxByName := []
     sroiqdOnlyCount := 0
+    strict := strict
+    swrlProfile := swrlProfile
+    workers := workers
+    strategy := strategy
   }
   let res := Json.mkObj [
     ("ok", toJson true),
@@ -212,7 +266,8 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     ("tbox_axioms", toJson ont.length),
     ("swrl_rules", toJson closure.rules.length),
     ("fragment", toJson frag.name),
-    ("mode", toJson (currentMode st))] |>.setObjVal! "ignored_sqwrl_queries" (toJson nSQWRL)
+    ("mode", toJson (currentMode st)),
+    ("ignored_sqwrl_queries", toJson nSQWRL)] |>.mergeObj (Json.mkObj (profileFields st))
   return (st, res)
 
 private def handleAssert (st : SessionState) (obj : Std.TreeMap.Raw String Json compare) : SessionState × Json := Id.run do
@@ -301,24 +356,36 @@ private def handleCheckConsistency (st : SessionState) (obj : Std.TreeMap.Raw St
             ("mode", toJson "el-incremental"), ("certificate", encodeABoxProof pf)]
   -- Cached SROIQ(D) path: extract ⊥-local module (provably equisatisfiable via ModuleExtraction.extractBotModuleWithIndex_sat_iff)
   if !st.rules.isEmpty then
-    let ont := activeOnt st
+    let classifyFallback := fun (_ : Unit) =>
+      match preparedClosure st true with
+      | .error err => Json.mkObj [("ok", toJson false), ("cmd", toJson "check_consistency"),
+          ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)]
+      | .ok c =>
+        match OFNQuery.classifyResolvedWithRules c st.workers false st.strategy st.swrlProfile with
+        | .ok (h, engine) =>
+          Json.mkObj [("ok", toJson true), ("cmd", toJson "check_consistency"),
+            ("verdict", toJson (if h.consistent then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY")),
+            ("lean_verified", toJson true), ("mode", toJson "sroiqd-swrl"), ("engine", toJson engine)]
+        | .error err => Json.mkObj [("ok", toJson false), ("cmd", toJson "check_consistency"),
+            ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)]
+    -- `bounded-successor` is decided only by its reduction, which runs inside classification.
+    if st.swrlProfile == .boundedSuccessor then return classifyFallback ()
+    let c ← match preparedClosure st with
+      | .ok c => pure c
+      | .error err => return Json.mkObj [("ok", toJson false), ("cmd", toJson "check_consistency"),
+          ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)]
     let declInds := st.declarations.filterMap fun d =>
       if d.kind == .namedIndividual then some d.iri else none
-    let inds := SWRL.collectNamedIndividuals ont st.rules declInds
-    match SWRL.decideWithSWRLFast? ont inds st.rules with
-    | .error err =>
-      return Json.mkObj [("ok", toJson false), ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)]
+    let inds := SWRL.collectNamedIndividuals c.ontology c.rules declInds
+    match SWRL.decideWithSWRLFast? c.ontology inds c.rules with
     | .ok (some sat) =>
       let verdict := if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY"
       return Json.mkObj [
         ("ok", toJson true), ("cmd", toJson "check_consistency"),
         ("verdict", toJson verdict), ("lean_verified", toJson true),
         ("mode", toJson "sroiqd-swrl")]
-    | .ok none =>
-      return Json.mkObj [
-        ("ok", toJson true), ("cmd", toJson "check_consistency"),
-        ("verdict", toJson "UNKNOWN"), ("lean_verified", toJson false),
-        ("mode", toJson "sroiqd-swrl")]
+    -- The fast check could not decide: classification decides consistency completely.
+    | .ok none | .error _ => return classifyFallback ()
   let ont := activeOnt st
   let mod := match st.baseIndex with
     | some baseIdx =>
@@ -400,7 +467,7 @@ private def handleQuery (st : SessionState) (obj : Std.TreeMap.Raw String Json c
               ("mode", toJson "el-incremental"), ("certificate", encodeABoxProof pf)]
       | _ => pure ()
   -- General cached SROIQ(D) path over ⊥-local module of (baseOnt ++ activeABox ++ loweredRules)
-  let (ont, _) ← match activeOntWithRules st (SWRL.axiomNamedInds qAx) with
+  let (ont, _, _) ← match activeOntWithRules st (SWRL.axiomNamedInds qAx) with
     | .ok r => pure r
     | .error err => return Json.mkObj [("ok", toJson false), ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)]
   let qp :=
@@ -448,24 +515,26 @@ private def handleClassify (st : SessionState) : Json :=
   if !st.loaded then
     Json.mkObj [("ok", toJson false), ("error", toJson "no TBox loaded; call load_tbox first")]
   else
-    match activeOntWithRules st with
+    match preparedClosure st true with
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "classify"), ("lean_verified", toJson false), ("error", toJson err)]
-    | .ok (ont, _) =>
-      match Classifiers.classifyOntologyFastRuntime ont st.declarations with
-      | some h =>
+    | .ok c =>
+      match OFNQuery.classifyResolvedWithRules c st.workers false st.strategy st.swrlProfile with
+      | .ok (h, engine) =>
         Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "classify"),
+          ("verdict", toJson (if h.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY")),
           ("lean_verified", toJson true),
+          ("engine", toJson engine),
           ("consistent", toJson h.consistent),
           ("classes", toJson h.classes),
           ("unsatisfiable", toJson h.unsatisfiable),
           ("subsumptions", toJson (h.subsumptions.map fun (a, b) => #[toJson a, toJson b])),
           ("equivalences", toJson h.equivalences),
           ("direct_parents", Json.mkObj (h.directParents.map fun (c, ps) => (c, toJson ps)))]
-      | none =>
+      | .error err =>
         Json.mkObj [("ok", toJson false), ("cmd", toJson "classify"), ("lean_verified", toJson false),
-          ("error", toJson "active ontology outside exact classification fragment")]
+          ("error", toJson err)]
 
 private def handleRealize (st : SessionState) : Json :=
   if !st.loaded then
@@ -474,11 +543,12 @@ private def handleRealize (st : SessionState) : Json :=
     match activeOntWithRules st with
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "realize"), ("lean_verified", toJson false), ("error", toJson err)]
-    | .ok (ont, _) =>
-      match Classifiers.realizeOntologyFastRuntime ont st.declarations with
+    | .ok (ont, _, guardCls?) =>
+      match Classifiers.realizeOntologyFastRuntime ont st.declarations (auxiliaryClass? := guardCls?) with
       | some r =>
         Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "realize"),
+          ("verdict", toJson (if r.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY")),
           ("lean_verified", toJson true),
           ("consistent", toJson r.consistent),
           ("individuals", toJson r.individuals),
@@ -498,7 +568,7 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
     | _ => 5
   match obj.get? "ofn" with
   | none | some .null =>
-    let (ont, prov) ← match activeOntWithRules st with
+    let (ont, prov, guardCls?) ← match activeOntWithRules st with
       | .ok r => pure r
       | .error err => return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false), ("error", toJson err)]
     match Justification.explainInconsistencyRuntime ont maxJ with
@@ -509,7 +579,7 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
         ("verdict", toJson verdict), ("lean_verified", toJson true),
         ("inconsistent", toJson res.inconsistent),
         ("justification_count", toJson res.justifications.length),
-        ("justifications", toJson (res.justifications.map fun J => toJson (renderSessionJust prov J)))]
+        ("justifications", toJson (res.justifications.map fun J => toJson (renderSessionJust prov guardCls? J)))]
     | none =>
       return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false),
         ("error", toJson "active ontology outside exact justification fragment")]
@@ -517,7 +587,7 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
     let qAx ← match parseQueryAxiom st.prefixes qText with
       | .ok a => pure a
       | .error err => return Json.mkObj [("ok", toJson false), ("error", toJson s!"OFN query parse error: {err}")]
-    let (ont, prov) ← match activeOntWithRules st (SWRL.axiomNamedInds qAx) with
+    let (ont, prov, guardCls?) ← match activeOntWithRules st (SWRL.axiomNamedInds qAx) with
       | .ok r => pure r
       | .error err => return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false), ("error", toJson err)]
     match Justification.explainEntailmentRuntime ont qAx maxJ with
@@ -528,7 +598,7 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
         ("query", toJson qText), ("verdict", toJson verdict), ("lean_verified", toJson true),
         ("entailed", toJson res.entailed),
         ("justification_count", toJson res.justifications.length),
-        ("justifications", toJson (res.justifications.map fun J => toJson (renderSessionJust prov J)))]
+        ("justifications", toJson (res.justifications.map fun J => toJson (renderSessionJust prov guardCls? J)))]
     | none =>
       return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false),
         ("error", toJson "query/ontology outside exact justification fragment")]
@@ -548,7 +618,9 @@ private def handleStatus (st : SessionState) : Json :=
     ("tbox_axioms", toJson st.baseOnt.length),
     ("active_abox_count", toJson st.aboxByName.length),
     ("derived_cls_count", toJson dCls),
-    ("derived_rel_count", toJson dRel)]
+    ("derived_rel_count", toJson dRel),
+    ("swrl_rules", toJson st.rules.length),
+    ("workers", toJson st.workers)] |>.mergeObj (Json.mkObj (profileFields st))
 
 def run (_args : List String) : IO UInt32 := do
   let stdin ← IO.getStdin
@@ -579,7 +651,8 @@ def run (_args : List String) : IO UInt32 := do
       break
     | "load_tbox" =>
       let (st', resp) := handleLoadTBox obj
-      st := st'
+      -- A failed load keeps the previously loaded session.
+      if resp.getObjValAs? Bool "ok" |>.toOption |>.getD false then st := st'
       stdout.putStrLn resp.compress
       stdout.flush
     | "assert" =>

@@ -55,7 +55,7 @@ private def ruleBuiltins (r : SWRL.SWRLRule) : List IRI :=
 private def builtinRejection (profile : SWRLProfile) (b : IRI) : Option String :=
   if SWRL.isSupportedConcreteBuiltin b then none
   else if SWRL.SWRLTab.isMetaBuiltin b then
-    some s!"SWRLTab built-in '{b}' needs --swrl-profile swrltab (selected: {profile.name})"
+    some s!"SWRLTab built-in '{b}' needs the swrltab SWRL profile (--swrl-profile swrltab, or \"swrl_profile\": \"swrltab\"; selected: {profile.name})"
   else if SWRL.SWRLTab.isSWRLTabBuiltin b then
     some s!"SWRLTab built-in '{b}' has no semantics in any SWRL profile"
   else some s!"unsupported SWRL built-in '{b}'"

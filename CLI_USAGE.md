@@ -1,6 +1,6 @@
 # SABRINA CLI Usage Guide
 
-Practical reference for running **SABRINA** from the command line on OWL 2 DL ontologies (`.ofn`, `.ttl`, `.owl` / RDF-XML) and DL-Safe SWRL rules.
+Practical reference for running **SABRINA** from the command line on OWL 2 DL ontologies (`.ofn`, `.ttl`, `.owl` / RDF-XML) and SWRL rules (DL-safe, bounded-successor and SWRLTab profiles).
 
 ---
 
@@ -189,12 +189,27 @@ Queries use **OWL 2 Functional-Style Syntax** (prefixes declared in the ontology
 
 ---
 
-### Pattern 4: Strict OWL 2 DL Validation (`--strict-owl2dl`)
+### Pattern 4: Strict OWL 2 DL Validation (`--dl-profile owl2-dl-strict`)
 
 ```bash
-"$SABRINA" --strict-owl2dl --classify my_ontology.owl --summary-only | jq .
+"$SABRINA" --dl-profile owl2-dl-strict --classify my_ontology.owl --summary-only | jq .
+# same as: "$SABRINA" --strict-owl2dl --classify my_ontology.owl --summary-only
 ```
 If the ontology violates W3C OWL 2 DL declarations, punning rules, anonymous-individual forest constraints, or non-simple/non-regular role restrictions, SABRINA exits with code `2` and reports the exact reason in `"reason"`.
+
+### Pattern 4b: Choosing a SWRL profile (`--swrl-profile`)
+
+```bash
+# Default: W3C DL-safe semantics.
+"$SABRINA" --classify rules.owl --summary-only | jq '{verdict, scope, reason}'
+
+# Only the verified bounded-successor reduction (recursive swrlb:add(?y, ?x, 1) rules):
+"$SABRINA" --classify counters.owl --summary-only --swrl-profile bounded-successor | jq .
+
+# SWRLTab meta built-ins (abox:hasClass, tbox:isSubClassOf, tbox:isOWLClass):
+"$SABRINA" --materialize swrltab.owl --inferred-only --types-only --swrl-profile swrltab
+```
+Under the default profile, an ontology using SWRLTab built-ins is `UNSUPPORTED` with a reason naming the built-in and the profile that would accept it. See §3.1 for what each profile means.
 
 ---
 
@@ -236,7 +251,7 @@ p = subprocess.run([sys.argv[3]], input=json.dumps(req), text=True, capture_outp
 print(p.stdout)
 ' my_ontology.ttl "SubClassOf(:Dog :Animal)" "$SABRINA" | jq .
 ```
-*(You can also pass `--catalog catalog-v001.xml` or `--strict-owl2dl` to `"$SABRINA"` when piping JSON on `stdin`.)*
+*(You can also pass `--catalog catalog-v001.xml`, `--dl-profile`, `--strict-owl2dl` or `--swrl-profile` to `"$SABRINA"` when piping JSON on `stdin`; they are the defaults for the request. Inside a request, an options object such as `{"dl_profile": "owl2-dl-strict", "swrl_profile": "swrltab"}` sets them per request. When the fast SWRL consistency check cannot decide a rule-bearing ontology, this request type answers `UNKNOWN`; `--classify` and `sabrina-session` decide consistency completely.)*
 
 ---
 
@@ -258,7 +273,7 @@ print(p.stdout)
 
 ### Pattern 7: Incremental Interactive Session (`sabrina-session`)
 
-Load a TBox once and interactively `assert`, `retract`, and `query` ABox facts via JSON-lines (one JSON object per line on `stdin`, one response per line on `stdout`):
+Load a TBox once, then `assert`, `retract`, `query`, `classify`, `realize` and `explain` against the current ABox through JSON lines: one JSON object per line on `stdin`, one response per line on `stdout`.
 
 ```bash
 cat <<'EOF' | "$SABRINA_SESSION"
@@ -267,31 +282,45 @@ cat <<'EOF' | "$SABRINA_SESSION"
 {"cmd": "query", "ofn": "ClassAssertion(:Mammal :fido)"}
 {"cmd": "assert", "id": "f2", "ofn": "ClassAssertion(:Cat :fido)"}
 {"cmd": "check_consistency"}
+{"cmd": "explain"}
 {"cmd": "retract", "id": "f2"}
 {"cmd": "check_consistency"}
+{"cmd": "classify"}
+{"cmd": "realize"}
+{"cmd": "explain", "ofn": "ClassAssertion(:Mammal :fido)"}
 {"cmd": "status"}
 {"cmd": "quit"}
 EOF
 ```
 
-Supported session commands:
-- `load_tbox` (`id`, `ofn`, optional `imports` map)
-- `assert` (`id`, `ofn`)
-- `retract` (`id`)
-- `query` (`ofn`)
-- `check_consistency`
-- `status`
-- `quit`
+Session commands:
+
+| Command | Fields | Result |
+|---|---|---|
+| `load_tbox` | `ofn` (or `ontology`): the document in any input syntax; optional `id`, `imports` (IRI → document text), `dl_profile` / `strict_owl2dl`, `swrl_profile`, `workers` (default `8`), `strategy` (same object as in JSON requests) | Replaces the session. Reports `fragment`, `mode`, `tbox_axioms`, `swrl_rules`, `ignored_sqwrl_queries`, `dl_profile`, `swrl_profile`. Built-ins with no semantics in the chosen SWRL profile are rejected here. A failed load keeps the previous session. |
+| `assert` | `ofn`: one axiom; optional `id` (default `a<n>`) | Adds it to the ABox. Ids must be unique. In `el-incremental` mode reports `delta_derived_count` and `consistent_hint`. |
+| `retract` | `id` | Removes that assertion (DRed retraction in `el-incremental` mode). |
+| `query` | `ofn`: one axiom; optional `max_worlds`, `max_steps` | `ENTAILED`, `REFUTED`, `SENTENCE_INDEPENDENT` or `INCONSISTENT_ONTOLOGY`, with a certificate. `UNKNOWN` if the `sroiqd-cached` search hits its limits. |
+| `check_consistency` | optional `max_worlds`, `max_steps` | `SATISFIABLE` or `INCONSISTENT_ONTOLOGY`. With rules, an undecided fast check falls back to rule-aware classification. |
+| `classify` | | `CLASSIFIED` or `INCONSISTENT_ONTOLOGY` with the full hierarchy and the `engine` used. Same rule-aware procedure as `sabrina-query --classify`. |
+| `realize` | | `REALIZED` or `INCONSISTENT_ONTOLOGY` with all and direct types of every named individual. |
+| `explain` | optional `ofn` (entailment; omit for inconsistency), `max_justifications` (default `5`) | `EXPLAINED`, `SATISFIABLE` or `NOT_ENTAILED`, with justifications; lowered rules are shown as the source rule. |
+| `status` | | Session id, mode, counts, profiles, workers. |
+| `quit` / `exit` | | Ends the session. |
+
+Modes: `el-incremental` when the TBox is EL++, has no rules, and every assertion is a named class or (negative) object property assertion; otherwise `sroiqd-cached`, which reuses the cached ⊥-locality index of the TBox. Rules are handled exactly as by `sabrina-query`: SQWRL queries are dropped, the SWRL profile is applied (SWRLTab expansion uses the current TBox and ABox as its base), and rules are lowered with the same guarded grounding, bounded-successor reduction and lazy CEGAR. `bounded-successor` sessions answer `classify` and `check_consistency` only. Errors are objects with `"ok": false` and an `"error"` (or, for verdict-bearing commands, `"verdict": "UNSUPPORTED"` and a `"reason"`).
 
 ---
 
 ## 5. Verdicts & Exit Codes
 
-Every JSON response includes `"verdict"` and `"lean_verified"`:
+Every `sabrina-query` response includes `"verdict"` and `"lean_verified"` (session responses use `"ok"` plus a `"verdict"` on verdict-bearing commands):
 
 | Verdict | Meaning |
 |---|---|
 | `CLASSIFIED` | Ontology classified cleanly (consistent, hierarchy computed). |
+| `REALIZED` | Realization computed (consistent; types of every named individual). |
+| `MATERIALIZED` | Inferred ontology rendered. |
 | `ENTAILED` | The queried axiom is logically entailed by the ontology. |
 | `REFUTED` | The negation of the queried axiom is entailed (contradicts the ontology). |
 | `SENTENCE_INDEPENDENT` | Neither the query nor its negation is entailed (a finite countermodel is returned). |
@@ -299,7 +328,12 @@ Every JSON response includes `"verdict"` and `"lean_verified"`:
 | `INCONSISTENT_ONTOLOGY` | The ontology has no model (unsatisfiable). |
 | `EXPLAINED` | Minimal justification(s) computed for inconsistency or entailment. |
 | `NOT_ENTAILED` | With `--explain --query`: the queried axiom is not entailed. |
-| `UNSUPPORTED` | Parse error, invalid CLI flag, `--strict-owl2dl` violation, or outside the admitted fragment (check `"reason"`). |
+| `UNKNOWN` | Undecided: a limit-bounded search (`max_worlds` / `max_steps`) or the fast SWRL consistency check ran out. Not a certified answer. |
+| `REJECTED` | An engine produced evidence that the Kernel checker refused; nothing is reported as true. Please report it. |
+| `UNSUPPORTED` | Parse error, invalid flag or profile, strict-profile violation, a built-in without semantics in the chosen SWRL profile, or input outside the admitted fragment (check `"reason"`). |
+
+Responses also carry `"scope"` (`semantics`, `id`, `dl_profile`, `swrl_profile`) and, where relevant, `swrl_rules`, `ignored_sqwrl_queries`, `swrltab_meta_rules` / `swrltab_expanded_rules` and a non-default `"strategy"`.
 
 - **Exit code `0`:** Decided result (`lean_verified: true` on verified decision paths).
-- **Exit code `2`:** Parse error, invalid flag, missing file, or `UNSUPPORTED` input.
+- **Exit code `1`:** `REJECTED`, or `--materialize` on an inconsistent ontology (nothing to render).
+- **Exit code `2`:** Parse error, invalid flag, missing file, `UNKNOWN`, or `UNSUPPORTED` input.
