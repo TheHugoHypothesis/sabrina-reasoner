@@ -285,7 +285,8 @@ def renderJustificationWithRules (prov : List (Axiom × SWRL.SWRLRule))
        groundings (`encodeGroundRuleSmart`) into `activeAxs` and repeat. -/
 def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalSyntax.EntityDecl)
     (rules : List SWRL.SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
-    (maxRounds : Nat := 32) (eagerBudget : Nat := 512) (strategy : Strategy := {}) :
+    (maxRounds : Nat := 32) (eagerBudget : Nat := 512) (strategy : Strategy := {})
+    (outputClasses? : Option (List IRI) := none) :
     Option (Classification.ClassHierarchy × Option IRI) := Id.run do
   let namedInds := SWRL.collectNamedIndividuals ontology rules
     (declaredNamedInds declarations)
@@ -295,7 +296,7 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
     | .error _ => return none
   let baseOnt := ontology ++ guardAxs ++ eagerAxs
   if lazyRules.isEmpty then
-    match Classifiers.classifyOntologyFastRuntime baseOnt declarations numWorkers guardCls? profilePairs strategy with
+    match Classifiers.classifyOntologyFastRuntime baseOnt declarations numWorkers guardCls? profilePairs strategy outputClasses? with
     | some h => return some (h, guardCls?)
     | none => return none
   -- Fresh witness individual outside `namedInds` (so DL-safe rules do not bind to it)
@@ -307,7 +308,7 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
   let mut activeAxs : List Axiom := []
   for _ in List.range maxRounds do
     let curOnt := baseOnt ++ activeAxs
-    let some h := Classifiers.classifyOntologyFastRuntime curOnt declarations numWorkers guardCls? profilePairs strategy
+    let some h := Classifiers.classifyOntologyFastRuntime curOnt declarations numWorkers guardCls? profilePairs strategy outputClasses?
       | return none
     if !h.consistent then
       return some (h, guardCls?)
@@ -372,14 +373,16 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
     profile applied (`prepareSWRLProfile`). Returns the hierarchy and the engine name. -/
 def classifyResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat := 8)
     (profilePairs : Bool := false) (strategy : Strategy := {})
-    (swrlProfile : SWRLProfile := .dlSafe) :
+    (swrlProfile : SWRLProfile := .dlSafe) (consistencyOnly : Bool := false) :
     Except String (Classification.ClassHierarchy × String) := Id.run do
+  -- `consistencyOnly` classifies no class: every engine still decides consistency.
+  let outputClasses? : Option (List IRI) := if consistencyOnly then some [] else none
   let trimAux := fun (h : Classification.ClassHierarchy) (g : Option IRI) =>
     if g.isSome then { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
     else h
   let cegar := fun (_ : Unit) =>
     (classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs
-      (strategy := strategy)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")
+      (strategy := strategy) (outputClasses? := outputClasses?)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")
   if !closure.rules.isEmpty then
     if let some err := SWRL.diagnoseDLSafeRules closure.rules then return .error err
     -- By monotonicity, DL-safe rules cannot restore consistency of an inconsistent base.
@@ -401,7 +404,7 @@ def classifyResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat :
       SWRL.ValueBounds.lowerBounded closure.ontology closure.rules names
       else none
     if let some (_, lowered) := boundedInput then
-      match Classifiers.classifyLoweredRulesRuntime lowered closure.declarations numWorkers profilePairs with
+      match Classifiers.classifyLoweredRulesRuntime lowered closure.declarations numWorkers profilePairs outputClasses? with
       | some h => return .ok (h, "hybrid-fast")
       | none => return .error "ontology outside exact classification fragment"
     if swrlProfile == .boundedSuccessor then
@@ -416,7 +419,7 @@ def classifyResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat :
       if let some r := cegar () then return .ok r
   match lowerClosureSWRL closure with
   | .ok (ont, _, guardCls?) =>
-    match Classifiers.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs strategy with
+    match Classifiers.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs strategy outputClasses? with
     | some h => return .ok (trimAux h guardCls?, "hybrid-fast")
     | none => return .error "ontology outside exact classification fragment"
   | .error err =>
@@ -424,6 +427,89 @@ def classifyResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat :
     if !closure.rules.isEmpty then
       if let some r := cegar () then return .ok r
     return .error err
+
+/-- Rule-aware consistency: `classifyResolvedWithRules` with an empty output signature.
+    Decides `SatisfiableWithRules` for rule-bearing closures and `Satisfiable` otherwise. -/
+def decideResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat := 8)
+    (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe) :
+    Except String (Bool × String) :=
+  (classifyResolvedWithRules closure numWorkers false strategy swrlProfile (consistencyOnly := true)).map
+    fun (h, engine) => (h.consistent, engine)
+
+/-- Rule-aware entailment by consistency (`SWRL.counterexample_satWithRules_iff`, and
+    `counterexample_sat_iff` without rules): the query is entailed exactly when the
+    ontology with its negation has no model. The query's individuals are declared, so
+    all three checks use the same named-individual set. -/
+def entailsResolvedWithRules (closure : ResolvedOFNClosure) (qAx : Axiom) (numWorkers : Nat := 8)
+    (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe) :
+    Except String (InclusionVerdict × String) := do
+  let some negAx := Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx
+    | throw "query axiom form is outside the supported exact query language"
+  let qDecls := (SWRL.axiomNamedInds qAx).map fun a => ({ kind := .namedIndividual, iri := a } : EntityDecl)
+  let base := { closure with declarations := closure.declarations ++ qDecls }
+  let decide := fun (extra : List Axiom) =>
+    decideResolvedWithRules { base with ontology := extra ++ base.ontology } numWorkers strategy swrlProfile
+  let (consistent, e0) ← decide []
+  if !consistent then return (.inconsistent, e0)
+  let (counterexample, e1) ← decide [negAx]
+  if !counterexample then return (.entailed, e1)
+  let (withQuery, e2) ← decide [qAx]
+  return (if withQuery then .independent else .refuted, e2)
+
+/-- Lowering for realize, materialize and explain. Guarded eager grounding first; the
+    bounded-successor reduction under that profile, or when grounding fails on successor rules.
+    The reduction keeps the original signature and has exactly the rule-aware data-free
+    entailments (`ValueBounds.lowerBounded_query_entails_iff`). Returns the lowered ontology,
+    rule provenance, guard class, and whether the bounded reduction was used. -/
+def lowerClosureForServices (closure : ResolvedOFNClosure) (swrlProfile : SWRLProfile)
+    (extraInds : List IRI := []) (extraForbidden : List IRI := []) :
+    Except String (Ontology × List (Axiom × SWRL.SWRLRule) × Option IRI × Bool) := do
+  let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
+    (declaredNamedInds closure.declarations ++ extraInds)
+  let bounded := fun (_ : Unit) => SWRL.ValueBounds.lowerBounded closure.ontology closure.rules names
+  if !closure.rules.isEmpty && swrlProfile == .boundedSuccessor then
+    match bounded () with
+    | some (_, out) => return (out, [], none, true)
+    | none =>
+      let why := match SWRL.ValueBounds.admitInput closure.ontology closure.rules names with
+        | .error e => e
+        | .ok _ => "its literal table could not be encoded"
+      throw s!"outside the bounded-successor SWRL profile: {why}"
+  match lowerClosureSWRL closure extraInds extraForbidden with
+  | .ok (o, prov, g) => return (o, prov, g, false)
+  | .error err =>
+    if closure.rules.any (fun r => (SWRL.ValueBounds.successorAtoms r).any Option.isSome) then
+      if let some (_, out) := bounded () then return (out, [], none, true)
+    throw err
+
+/-- Inferred axioms of a bounded-reduced ontology that `lowerBounded_query_entails_iff` (or the
+    subsumption / object-property variants) transfers without a further check. -/
+def boundedTransfers (ax : Axiom) : Bool :=
+  match ax with
+  | .subObjectProperty .. => true
+  | .equivalentClasses cs => cs.all fun | .named _ => true | _ => false
+  | _ => SWRL.ValueBounds.transferable ax &&
+      (Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom ax).isSome
+
+/-- One justification over the original axioms and rules: start from `seed` (or everything when
+    the seed does not suffice) and delete each element whose removal keeps `holds`. Every
+    `holds` call is a complete rule-aware decision, so the result is a minimal subset among
+    those the SWRL profile admits: a subset the profile rejects keeps the element. -/
+def shrinkJustification (closure : ResolvedOFNClosure) (seed : List Axiom)
+    (holds : ResolvedOFNClosure → Except String Bool) :
+    Except String (List Axiom × List SWRL.SWRLRule) := do
+  let holdsOrKeep := fun c => match holds c with | .ok b => b | .error _ => false
+  -- The full closure must hold; it is the one the verdict was decided on.
+  unless ← holds closure do throw "justification search: the full closure does not hold"
+  let mut axs := if holdsOrKeep { closure with ontology := seed } then seed else closure.ontology
+  let mut rs := closure.rules
+  for a in axs do
+    let rest := axs.erase a
+    if holdsOrKeep { closure with ontology := rest, rules := rs } then axs := rest
+  for r in rs do
+    let rest := rs.erase r
+    if holdsOrKeep { closure with ontology := axs, rules := rest } then rs := rest
+  return (axs, rs)
 
 private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     (opts : QueryOptions) : UInt32 × Json := Id.run do
@@ -438,7 +524,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"parse/import error: {err}") :: baseContext))
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let (closure, profileFields) ← match prepareSWRLProfile opts.swrlProfile closure 8 true with
+  let (closure, profileFields) ← match prepareSWRLProfile opts.swrlProfile closure 8 with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
@@ -455,13 +541,13 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     let inds := SWRL.collectNamedIndividuals ont closure.rules (declaredNamedInds closure.declarations)
     -- When the fast check cannot decide, rule-aware classification decides consistency.
     let classifyFallback := fun (why : String) =>
-      match classifyResolvedWithRules closure 8 false {} opts.swrlProfile with
-      | .ok (h, engine) =>
-        ((0 : UInt32), response (if h.consistent then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY") true
+      match decideResolvedWithRules closure 8 {} opts.swrlProfile with
+      | .ok (sat, engine) =>
+        ((0 : UInt32), response (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY") true
           (("decision_basis", toJson "rule-aware-classification-v1") :: ("engine", toJson engine) :: swrlCtx))
       | .error err =>
         (2, response "UNSUPPORTED" false
-          (("reason", toJson s!"{err} (fast SWRL check: {why})") :: swrlCtx))
+          (("reason", toJson err) :: ("first_attempt", toJson s!"fast SWRL check: {why}") :: swrlCtx))
     -- `bounded-successor` is decided only by its reduction, which runs inside classification.
     if opts.swrlProfile == .boundedSuccessor then return classifyFallback "not used under bounded-successor"
     match SWRL.decideWithSWRLFast? ont inds closure.rules with
@@ -470,21 +556,25 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
       let verdict := if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY"
       return (0, response verdict true (("decision_basis", toJson "sroiqd-swrl-dl-safe-v1") :: swrlCtx))
     | .ok none => return classifyFallback "undecided within its limits"
-  let qp := ModuleExtraction.profileQueryFast ont none
+  let qp := Observability.timed "consistency.profile" (fun _ => ModuleExtraction.profileQueryFast ont none)
+    (fun _ => [])
   -- Fast path: polynomial EL++ consequence-based classifier
   if qp.moduleFragment == .el then
-    if let some elAxs := normalizeEL ont then
+    if let some elAxs := Observability.timed "consistency.normalize_el" (fun _ => normalizeEL ont)
+        (fun r => [("el", .bool r.isSome)]) then
       if let some err := checkELRoleRegularity elAxs then
         if !strictOwl2DL then
           if let some verdict := tryObjectConsistency ofnText lib qp context then return verdict
         return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ("profile", encodeProfile qp "el-polynomial") :: context))
-      if let some res := decideELConsistency elAxs then
+      if let some res := Observability.timed "consistency.el" (fun _ => decideELConsistency elAxs)
+          (fun r => [("answered", .bool r.isSome)]) then
         let ctx := ("profile", encodeProfile qp "el-polynomial") :: context
         match res with
         | .inl m => return (0, response "SATISFIABLE" true (("certificate", encodeELModel m) :: ctx))
         | .inr pf => return (0, response "INCONSISTENT_ONTOLOGY" true (("certificate", encodeELProof pf) :: ctx))
   let ctx := ("profile", encodeProfile qp "sroiqd-tableau") :: context
-  let some (_, p) := normalizeWithDefs ont | return (2, response "UNSUPPORTED" false
+  let some (_, p) := Observability.timed "consistency.normalize" (fun _ => normalizeWithDefs ont)
+      (fun r => [("ok", .bool r.isSome)]) | return (2, response "UNSUPPORTED" false
     (("reason", toJson "ontology contains cyclic datatype definitions or constructors outside the normalized SROIQ(D) fragment") :: ctx))
   let limits := opts.limitsForProblem p
   let hasReal := usesReal p
@@ -511,10 +601,23 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
       return (0, response verdict true
         (("decision_basis", toJson (basis ++ "-v1")) ::
           ("profile", encodeProfile qp basis) :: context))
-  if let some err := checkRoleRestrictions p then
+  if let some err := Observability.timed "consistency.role_check" (fun _ => checkRoleRestrictions p)
+      (fun r => [("ok", .bool r.isNone)]) then
     if !strictOwl2DL then
       if let some verdict := tryObjectConsistency ofnText lib qp context then return verdict
     return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
+  -- Without custom limits, the classification engines (the ones `--classify` uses) decide
+  -- consistency; the bounded search below runs only when they cannot or limits were given.
+  -- Data features with a dedicated exact reduction keep it first, so its basis is reported.
+  let byClassification := fun (_ : Unit) =>
+    match decideResolvedWithRules closure 8 {} opts.swrlProfile with
+    | .ok (sat, engine) =>
+      some ((0 : UInt32), response (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY") true
+        (("decision_basis", toJson "classification-consistency-v1") :: ("engine", toJson engine) ::
+          ("profile", encodeProfile qp "classification-pipeline") :: context))
+    | .error _ => none
+  if allowExact && exactBasis?.isNone then
+    if let some r := byClassification () then return r
   let some ev := propose p limits | do
     if allowExact then
       let exactSat :=
@@ -526,6 +629,8 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
         return (0, response verdict true
           (("decision_basis", toJson (basis ++ "-v1")) ::
             ("profile", encodeProfile qp basis) :: context))
+      if exactBasis?.isSome then
+        if let some r := byClassification () then return r
     return (2, response "UNKNOWN" false
       (("reason", toJson "SROIQ(D) search could not certify consistency within interactive limits") ::
        ("limits", encodeLimits limits) :: ctx))
@@ -595,7 +700,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"parse/import error: {err}") :: baseContext))
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let (closure, profileFields) ← match prepareSWRLProfile opts.swrlProfile closure 8 false with
+  let (closure, profileFields) ← match prepareSWRLProfile opts.swrlProfile closure 8 with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
@@ -620,9 +725,31 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     if Classifiers.isOntologyInconsistentBySat rawOnt then
       return (0, response "INCONSISTENT_ONTOLOGY" true
         (("decision_basis", toJson "base-saturation-inconsistent-v1") :: context))
+  -- Complete fallback: entailment by rule-aware consistency (bounded-successor reduction,
+  -- guarded grounding, lazy CEGAR; the classification engines without rules).
+  let fallback := fun (why : String) (ctx : List (String × Json)) =>
+    match entailsResolvedWithRules closure qAx 8 {} opts.swrlProfile with
+    | .ok (v, engine) =>
+      ((0 : UInt32), response (verdictName v) true
+        (("decision_basis", toJson "consistency-reduction-v1") :: ("engine", toJson engine) :: ctx))
+    | .error err =>
+      let first := if why.isEmpty then [] else [("first_attempt", toJson why)]
+      (2, response "UNSUPPORTED" false (("reason", toJson err) :: first ++ ctx))
+  -- Primary engine without custom limits. Rule-free queries use the ⊥-module, which preserves
+  -- entailment (`Profile.extractBotModule_entails_iff`); rules need the whole ontology.
+  let primary := fun (_ : List (String × Json)) (qp : QueryProfile) =>
+    let target := if hasRules then closure else { closure with ontology := qp.extractedModule }
+    match entailsResolvedWithRules target qAx 8 {} opts.swrlProfile with
+    | .ok (v, engine) =>
+      some ((0 : UInt32), response (verdictName v) true
+        (("decision_basis", toJson "consistency-reduction-v1") :: ("engine", toJson engine) ::
+          ("profile", encodeProfile qp "classification-pipeline") :: context))
+    | .error _ => none
+  if hasRules && opts.swrlProfile == .boundedSuccessor then
+    return fallback "" context
   let (ont, _, _) ← match lowerClosureSWRL closure (SWRL.axiomNamedInds qAx) (StrictTyping.axiomClasses qAx) with
     | .ok r => pure r
-    | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
+    | .error _ => return fallback "" context
   let qp := ModuleExtraction.profileQueryFast ont (some qAx)
   let tryGrounding := fun () =>
     if strictOwl2DL || hasRules then none else tryObjectSubclass ofnText queryText lib qp context
@@ -704,6 +831,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     if let some err := checkRoleRestrictions (inclusionProblem p q) then
       if let some verdict := tryGrounding () then return verdict
       return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
+    if allowExact && exactBasis?.isNone then
+      if let some r := primary ctx qp then return r
     let pair := do
       let a ← propose (counterProblem p q) limits
       let b ← propose (inclusionProblem p q) limits
@@ -712,6 +841,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       if allowExact then
         if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
           return res
+      if allowExact && exactBasis?.isSome then
+        if let some r := primary ctx qp then return r
       return (2, response "UNKNOWN" false
         (("reason", toJson "SROIQ(D) search could not produce both certificates within interactive limits") ::
          ("limits", encodeLimits limits) :: ctx))
@@ -725,6 +856,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     for q in [q1, q2] do
       if let some err := checkRoleRestrictions (inclusionProblem p q) then
         return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
+    if allowExact && exactBasis?.isNone then
+      if let some r := primary ctx qp then return r
     let pair1 := do
       return (⟨← propose (counterProblem p q1) limits, ← propose (inclusionProblem p q1) limits⟩ : InclusionEvidence)
     let pair2 := do
@@ -733,6 +866,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       if allowExact then
         if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
           return res
+      if allowExact && exactBasis?.isSome then
+        if let some r := primary ctx qp then return r
       return (2, response "UNKNOWN" false
         (("reason", toJson "SROIQ(D) search could not certify equivalence within interactive limits") ::
          ("limits", encodeLimits limits) :: ctx))
@@ -839,7 +974,7 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure numWorkers true with
+  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure numWorkers with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
@@ -939,7 +1074,7 @@ def runRealize (j : Json) (cliStrict : Bool := false)
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure 8 false with
+  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure 8 with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
@@ -961,7 +1096,7 @@ def runRealize (j : Json) (cliStrict : Bool := false)
       let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
       return (0, response "INCONSISTENT_ONTOLOGY" true fields)
-  let (ont, _, guardCls?) ← match lowerClosureSWRL closure with
+  let (ont, _, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
   match Classifiers.realizeOntologyFastRuntime ont closure.declarations (auxiliaryClass? := guardCls?) with
@@ -969,6 +1104,8 @@ def runRealize (j : Json) (cliStrict : Bool := false)
     let verdict := if real.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY"
     let base := [("realization", encodeRealization real), ("scope", scope)]
     let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
+    -- Class assertions transfer from the bounded reduction (`lowerBounded_query_entails_iff`).
+    let baseWithSWRL := if bounded then ("rule_reduction", toJson "bounded-successor") :: baseWithSWRL else baseWithSWRL
     let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
     return (0, response verdict true fields)
   | none =>
@@ -991,7 +1128,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)], none)
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure numWorkers false with
+  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure numWorkers with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
@@ -1007,7 +1144,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       let base := [("consistent", toJson false), ("swrl_rules", toJson closure.rules.length), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
-  let (ont, _, guardCls?) ← match lowerClosureSWRL closure with
+  let (ont, _, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
   -- Without SWRL rules, the certified coupled materializer (`CoupledMaterialize`, proved sound and
@@ -1041,6 +1178,15 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     let freshInferred := res.inferredAxioms.filter fun ax =>
       !(assertedByKey.getD (FunctionalSyntax.renderAxiom ax) []).contains ax &&
       (match guardCls? with | some g => !SWRL.axiomHasClass g ax | none => true)
+    -- From the bounded reduction, data-free facts transfer (`lowerBounded_query_entails_iff`);
+    -- every other inferred axiom is kept only if rule-aware entailment confirms it.
+    let freshInferred ← if !bounded then pure freshInferred else
+      match freshInferred.filterM (fun ax =>
+          if boundedTransfers ax then pure true
+          else (entailsResolvedWithRules closure ax numWorkers strategy swrlProfile).map
+            (fun (v, _) => v == .entailed)) with
+      | .ok r => pure r
+      | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
     let finalOnt := if opts.includeAsserted then closure.ontology ++ freshInferred else freshInferred
     let finalRules := if opts.includeAsserted then closure.rules else []
     let rendered := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt closure.declarations
@@ -1054,6 +1200,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       ("total_axioms", toJson finalOnt.length),
       ("scope", scope)]
     let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
+    let baseWithSWRL := if bounded then ("rule_reduction", toJson "bounded-successor") :: baseWithSWRL else baseWithSWRL
     let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
     return (0, withStrategy strategy (response "MATERIALIZED" true fields), some rendered)
 
@@ -1160,10 +1307,17 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
       return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure 8 false with
+  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure 8 with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
+  -- After the bounded reduction, justifications are searched over the original axioms and
+  -- rules against complete rule-aware decisions (`shrinkJustification`).
+  let shrunk := fun (seed : List Axiom) (holds : ResolvedOFNClosure → Except String Bool) =>
+    (shrinkJustification closure seed holds).map fun (axs, rs) =>
+      toJson [toJson (axs.map renderAxiom ++ rs.map renderSWRLRule)]
+  let seedOf := fun (justs : List Ontology) =>
+    (justs.head?.getD []).filter fun ax => closure.ontology.contains ax
   match queryText? with
   | none =>
     if strict then
@@ -1171,7 +1325,7 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
         return (2, response "UNSUPPORTED" false [
           ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
           ("reason", toJson err), ("scope", scope)])
-    let (ont, prov, guardCls?) ← match lowerClosureSWRL closure with
+    let (ont, prov, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile with
       | .ok r => pure r
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
     match Justification.explainInconsistencyRuntime ont maxJusts with
@@ -1179,12 +1333,20 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
       return (2, response "UNSUPPORTED" false [("reason", toJson "ontology outside exact justification fragment"), ("scope", scope)])
     | some res =>
       let verdict := if res.inconsistent then "EXPLAINED" else "SATISFIABLE"
+      let (count, justs) ← if !(bounded && res.inconsistent) then
+          pure (res.justifications.length, encodeJustifications res.justifications prov guardCls?)
+        else
+          match shrunk (seedOf res.justifications) (fun c =>
+              (decideResolvedWithRules c 8 {} swrlProfile).map fun (sat, _) => !sat) with
+          | .ok j => pure (1, j)
+          | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
       let base := [
         ("kind", toJson "inconsistency"),
         ("inconsistent", toJson res.inconsistent),
-        ("justification_count", toJson res.justifications.length),
-        ("justifications", encodeJustifications res.justifications prov guardCls?),
+        ("justification_count", toJson count),
+        ("justifications", justs),
         ("scope", scope)]
+      let base := if bounded then ("rule_reduction", toJson "bounded-successor") :: base else base
       let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
       return (0, response verdict true fields)
@@ -1199,21 +1361,37 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
         return (2, response "UNSUPPORTED" false [
           ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
           ("reason", toJson err), ("query", toJson qText), ("scope", scope)])
-    let (ont, prov, guardCls?) ← match lowerClosureSWRL closure (SWRL.axiomNamedInds qAx) (StrictTyping.axiomClasses qAx) with
+    let (ont, prov, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile
+        (SWRL.axiomNamedInds qAx) (StrictTyping.axiomClasses qAx) with
       | .ok r => pure r
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("query", toJson qText), ("scope", scope)])
     match Justification.explainEntailmentRuntime ont qAx maxJusts with
     | none =>
       return (2, response "UNSUPPORTED" false [("reason", toJson "query/ontology outside exact justification fragment"), ("query", toJson qText), ("scope", scope)])
     | some res =>
-      let verdict := if res.entailed then "EXPLAINED" else "NOT_ENTAILED"
+      let entailsQ := fun (c : ResolvedOFNClosure) =>
+        (entailsResolvedWithRules c qAx 8 {} swrlProfile).map fun (v, _) => v == .entailed
+      -- After the bounded reduction, the verdict is the rule-aware one.
+      let entailed ← if !bounded then pure res.entailed else
+        match entailsQ closure with
+        | .ok e => pure e
+        | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("query", toJson qText), ("scope", scope)])
+      let verdict := if entailed then "EXPLAINED" else "NOT_ENTAILED"
+      let (count, justs) ← if !bounded then
+          pure (res.justifications.length, encodeJustifications res.justifications prov guardCls?)
+        else if !entailed then pure (0, toJson ([] : List Json))
+        else
+          match shrunk (seedOf res.justifications) entailsQ with
+          | .ok j => pure (1, j)
+          | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("query", toJson qText), ("scope", scope)])
       let base := [
         ("kind", toJson "entailment"),
         ("query", toJson qText),
-        ("entailed", toJson res.entailed),
-        ("justification_count", toJson res.justifications.length),
-        ("justifications", encodeJustifications res.justifications prov guardCls?),
+        ("entailed", toJson entailed),
+        ("justification_count", toJson count),
+        ("justifications", justs),
         ("scope", scope)]
+      let base := if bounded then ("rule_reduction", toJson "bounded-successor") :: base else base
       let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
       return (0, response verdict true fields)

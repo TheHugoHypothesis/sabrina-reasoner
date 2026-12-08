@@ -1022,6 +1022,6 @@ private def jsonStrContains (j : Json) (key sub : String) : Bool :=
 
 #guard
   let (code, j, _) := OFNQuery.runMaterializeDocument "tab" swrltabDoc [] false .ofn {} 2 {} .boundedSuccessor
-  code == 2 && jsonStrContains j "reason" "--classify only"
+  code == 2 && jsonStrContains j "reason" "needs the swrltab SWRL profile"
 
 end SabrinaTests.SWRLTests

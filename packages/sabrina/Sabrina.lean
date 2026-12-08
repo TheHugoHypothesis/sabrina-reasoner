@@ -40,6 +40,7 @@ import Sabrina.Semantics.Rules.SWRL
 import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.Rules.Profile
 import Sabrina.Semantics.Rules.SWRLTab
+import Sabrina.Semantics.Rules.QueryEntailment
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLTabExpand
 import Sabrina.Frontend.Preprocess.Interned

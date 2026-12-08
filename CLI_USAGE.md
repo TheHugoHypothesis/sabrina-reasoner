@@ -74,7 +74,7 @@ A profile chooses the semantics; `--strategy` and `--budget` only choose engines
 | `--dl-profile owl2-dl` *(default)* | OWL 2 Direct Semantics with lenient structural checks. |
 | `--dl-profile owl2-dl-strict` | Also enforce W3C §5.8.1–§5.8.2 typing/punning and the §11.2 global restrictions. |
 | `--swrl-profile dl-safe` *(default)* | Motik–Sattler–Studer DL-safe semantics (rule variables bind to named individuals) with the W3C `swrlb:` built-ins. Recursive successor rules (`swrlb:add(?y, ?x, 1)`) are decided by the bounded-successor reduction when it applies; other rules by eager or lazy (CEGAR) grounding. |
-| `--swrl-profile bounded-successor` | The same DL-safe semantics, decided only by the verified bounded-successor reduction. Inputs outside its fragment are `UNSUPPORTED` with the admission reason, instead of using other groundings. `--classify` only. |
+| `--swrl-profile bounded-successor` | The same DL-safe semantics, decided only by the verified bounded-successor reduction. Inputs outside its fragment are `UNSUPPORTED` with the admission reason, instead of using other groundings. Available in every command. |
 | `--swrl-profile swrltab` | DL-safe semantics extended with the SWRLTab meta built-ins `abox:hasClass(?e, ?H)`, `tbox:isSubClassOf(?H1, ?H2)` and `tbox:isOWLClass(?H)`. Class variables range over the named classes; `hasClass` is a class atom, `isSubClassOf` means the OWL ontology *without the rules* entails the subsumption (stratified, reflexive), `isOWLClass` means a named class. Each such rule is expanded into DL-safe rules (`SWRLTab.expandRule_iff` proves the expansion equivalent); responses report `swrltab_meta_rules` and `swrltab_expanded_rules`. Not a W3C semantics. |
 
 Under `dl-safe` and `bounded-successor`, a SWRLTab built-in is rejected by name before any grounding, with a hint to select `swrltab`. Other SWRLTab libraries have no semantics in any profile. SQWRL queries are ignored in every profile (`ignored_sqwrl_queries`).
@@ -251,7 +251,9 @@ p = subprocess.run([sys.argv[3]], input=json.dumps(req), text=True, capture_outp
 print(p.stdout)
 ' my_ontology.ttl "SubClassOf(:Dog :Animal)" "$SABRINA" | jq .
 ```
-*(You can also pass `--catalog catalog-v001.xml`, `--dl-profile`, `--strict-owl2dl` or `--swrl-profile` to `"$SABRINA"` when piping JSON on `stdin`; they are the defaults for the request. Inside a request, an options object such as `{"dl_profile": "owl2-dl-strict", "swrl_profile": "swrltab"}` sets them per request. For a rule-bearing ontology, a consistency request first tries the fast SWRL check and otherwise decides consistency by rule-aware classification (`"decision_basis": "rule-aware-classification-v1"`), as `--classify` and `sabrina-session` do.)*
+*(You can also pass `--catalog catalog-v001.xml`, `--dl-profile`, `--strict-owl2dl` or `--swrl-profile` to `"$SABRINA"` when piping JSON on `stdin`; they are the defaults for the request. Inside a request, an options object such as `{"dl_profile": "owl2-dl-strict", "swrl_profile": "swrltab"}` sets them per request. Without `max_worlds` / `max_steps`, consistency and entailment requests that the EL++ fast path and the dedicated data reductions do not settle are decided by the classification engines that `--classify` uses: consistency directly (`"decision_basis": "classification-consistency-v1"`), entailment by reduction to consistency (`"consistency-reduction-v1"`: entailed exactly when the ontology plus the negated query has no model). With rules, this goes through the same rule-aware procedure as `--classify` (bounded-successor reduction, guarded grounding, lazy CEGAR). The bounded `sroiqd` search with its certificate runs only when limits are given or the engines cannot decide.)*
+
+*(`--realize`, `--materialize` and `--explain` on rule-bearing ontologies use guarded grounding, and the bounded-successor reduction under that profile or when grounding fails on successor rules (`"rule_reduction": "bounded-successor"`). The reduction keeps every data-free entailment (class and object-property facts, subsumptions; `lowerBounded_query_entails_iff`). Each inferred data-property assertion is confirmed by rule-aware entailment. Explanations after the reduction are one justification over the original axioms and rules, minimised against complete rule-aware decisions; under `bounded-successor` they may keep axioms that subsets need to stay inside the profile.)*
 
 ---
 
@@ -300,8 +302,8 @@ Session commands:
 | `load_tbox` | `ofn` (or `ontology`): the document in any input syntax; optional `id`, `imports` (IRI → document text), `dl_profile` / `strict_owl2dl`, `swrl_profile`, `workers` (default `8`), `strategy` (same object as in JSON requests) | Replaces the session. Reports `fragment`, `mode`, `tbox_axioms`, `swrl_rules`, `ignored_sqwrl_queries`, `dl_profile`, `swrl_profile`. Built-ins with no semantics in the chosen SWRL profile are rejected here. A failed load keeps the previous session. |
 | `assert` | `ofn`: one axiom; optional `id` (default `a<n>`) | Adds it to the ABox. Ids must be unique. In `el-incremental` mode reports `delta_derived_count` and `consistent_hint`. |
 | `retract` | `id` | Removes that assertion (DRed retraction in `el-incremental` mode). |
-| `query` | `ofn`: one axiom; optional `max_worlds`, `max_steps` | `ENTAILED`, `REFUTED`, `SENTENCE_INDEPENDENT` or `INCONSISTENT_ONTOLOGY`, with a certificate. `UNKNOWN` if the `sroiqd-cached` search hits its limits. |
-| `check_consistency` | optional `max_worlds`, `max_steps` | `SATISFIABLE` or `INCONSISTENT_ONTOLOGY`. With rules, an undecided fast check falls back to rule-aware classification. |
+| `query` | `ofn`: one axiom; optional `max_worlds`, `max_steps` | `ENTAILED`, `REFUTED`, `SENTENCE_INDEPENDENT` or `INCONSISTENT_ONTOLOGY`. Without limits, decided by the classification engines (`mode: consistency-reduction`); with `max_worlds` / `max_steps`, by the `sroiqd-cached` search with a certificate, `UNKNOWN` if it hits them. |
+| `check_consistency` | optional `max_worlds`, `max_steps` | `SATISFIABLE` or `INCONSISTENT_ONTOLOGY`. Without limits, decided by the classification engines (`mode: classification-consistency`), rule-aware with rules. |
 | `classify` | | `CLASSIFIED` or `INCONSISTENT_ONTOLOGY` with the full hierarchy and the `engine` used. Same rule-aware procedure as `sabrina-query --classify`. |
 | `realize` | | `REALIZED` or `INCONSISTENT_ONTOLOGY` with all and direct types of every named individual. |
 | `explain` | optional `ofn` (entailment; omit for inconsistency), `max_justifications` (default `5`) | `EXPLAINED`, `SATISFIABLE` or `NOT_ENTAILED`, with justifications; lowered rules are shown as the source rule. |
@@ -328,7 +330,7 @@ Every `sabrina-query` response includes `"verdict"` and `"lean_verified"` (sessi
 | `INCONSISTENT_ONTOLOGY` | The ontology has no model (unsatisfiable). |
 | `EXPLAINED` | Minimal justification(s) computed for inconsistency or entailment. |
 | `NOT_ENTAILED` | With `--explain --query`: the queried axiom is not entailed. |
-| `UNKNOWN` | Undecided: a limit-bounded SROIQ(D) search (`max_worlds` / `max_steps`) in `sabrina-ofn-query-v1` or `sabrina-session` ran out. Not a certified answer. |
+| `UNKNOWN` | Undecided: a SROIQ(D) search with user-given limits (`max_worlds` / `max_steps`) in `sabrina-ofn-query-v1` or `sabrina-session` ran out. Not a certified answer. |
 | `REJECTED` | An engine produced evidence that the Kernel checker refused; nothing is reported as true. Please report it. |
 | `UNSUPPORTED` | Parse error, invalid flag or profile, strict-profile violation, a built-in without semantics in the chosen SWRL profile, or input outside the admitted fragment (check `"reason"`). |
 

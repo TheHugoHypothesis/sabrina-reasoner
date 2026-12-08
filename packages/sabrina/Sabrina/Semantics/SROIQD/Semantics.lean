@@ -567,6 +567,61 @@ def Problem.allIndividuals (p : Problem) : List Individual :=
   (p.root.individuals ++ tboxInds ++ keyInds ++ caInds ++ oaInds ++ noaInds ++
     sameInds' ++ diffInds' ++ daInds ++ ndaInds).eraseDups
 
+/-- `List.eraseDups` through a hash set: linear instead of quadratic on large ABoxes. -/
+private def eraseDupsHash {α : Type} [BEq α] [Hashable α] (as : List α) : List α :=
+  go as {} []
+where
+  go : List α → Std.HashSet α → List α → List α
+  | [], _, bs => bs.reverse
+  | a :: rest, seen, bs =>
+    if seen.contains a then go rest seen bs
+    else go rest (seen.insert a) (a :: bs)
+
+private theorem eraseDupsHash_go_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
+    (as : List α) (seen : Std.HashSet α) (bs : List α)
+    (hseen : ∀ x, seen.contains x = bs.any (· == x)) :
+    eraseDupsHash.go as seen bs = List.eraseDupsBy.loop (· == ·) as bs := by
+  induction as generalizing seen bs with
+  | nil => simp [eraseDupsHash.go, List.eraseDupsBy.loop]
+  | cons a rest ih =>
+    simp only [eraseDupsHash.go, List.eraseDupsBy.loop]
+    have hany : (bs.any fun b => a == b) = bs.any (· == a) := by
+      congr 1; funext b
+      by_cases h : a = b
+      · subst h; simp
+      · simp [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]
+    rw [hseen a, hany]
+    cases hb : bs.any (· == a)
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      apply ih
+      intro x
+      rw [Std.HashSet.contains_insert, hseen x, List.any_cons]
+    · simp only [↓reduceIte]
+      exact ih seen bs hseen
+
+private theorem eraseDupsHash_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α] (as : List α) :
+    eraseDupsHash as = as.eraseDups :=
+  eraseDupsHash_go_eq as {} [] (fun _ => by simp)
+
+/-- Runtime implementation of `Problem.allIndividuals` (`allIndividuals_eq_fast`). -/
+def Problem.allIndividualsFast (p : Problem) : List Individual :=
+  let tboxInds : List Individual := p.tbox.flatMap fun (q : Inclusion) => q.sub.individuals ++ q.sup.individuals
+  let keyInds : List Individual := p.keys.flatMap fun (k : KeyAxiom) => k.cls.individuals
+  let caInds : List Individual := p.classAssertions.flatMap fun ((a, c) : Individual × Concept) => a :: c.individuals
+  let oaInds : List Individual := p.objAssertions.flatMap fun (_, a, b) => [a, b]
+  let noaInds : List Individual := p.negObjAssertions.flatMap fun (_, a, b) => [a, b]
+  let sameInds' : List Individual := p.sameInds.flatMap fun (a, b) => [a, b]
+  let diffInds' : List Individual := p.diffInds.flatMap fun (a, b) => [a, b]
+  let daInds : List Individual := p.dataAssertions.map fun (_, a, _) => a
+  let ndaInds : List Individual := p.negDataAssertions.map fun (_, a, _) => a
+  eraseDupsHash (p.root.individuals ++ tboxInds ++ keyInds ++ caInds ++ oaInds ++ noaInds ++
+    sameInds' ++ diffInds' ++ daInds ++ ndaInds)
+
+@[csimp] theorem Problem.allIndividuals_eq_fast :
+    @Problem.allIndividuals = @Problem.allIndividualsFast := by
+  funext p
+  simp only [Problem.allIndividuals, Problem.allIndividualsFast, eraseDupsHash_eq]
+
 def Problem.nominals (p : Problem) : List IRI :=
   p.allIndividuals.filterMap fun | .named a => some a | .anonymous _ _ => none
 

@@ -53,6 +53,7 @@ HEADLINE_MODULES = [
     "Sabrina.Services.Rules.SWRLBoundedAdmission",
     "Sabrina.Semantics.Rules.SWRLTab",
     "Sabrina.Services.Rules.SWRLTabExpand",
+    "Sabrina.Semantics.Rules.QueryEntailment",
 ]
 
 HEADLINE_THEOREMS = [
@@ -221,6 +222,11 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.SWRL.groundAllRulesNominalSelf_holds_iff",
     "Sabrina.OWL2.SWRL.ValueBounds.lowerBounded_sat_iff",
     "Sabrina.OWL2.SWRL.ValueBounds.lowerBounded_subsumption_iff",
+    "Sabrina.OWL2.SWRL.ValueBounds.lowerBounded_entails_iff",
+    "Sabrina.OWL2.SWRL.ValueBounds.lowerBounded_query_entails_iff",
+    "Sabrina.OWL2.SWRL.ValueBounds.lowerBounded_subObjectProperty_iff",
+    "Sabrina.OWL2.SWRL.counterexample_satWithRules_iff",
+    "Sabrina.OWL2.SROIQD.Problem.allIndividuals_eq_fast",
     "Sabrina.OWL2.SWRL.builtinToDataRange_equal_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_notEqual_iff",
     "Sabrina.OWL2.SWRL.builtinToDataRange_real_iff",

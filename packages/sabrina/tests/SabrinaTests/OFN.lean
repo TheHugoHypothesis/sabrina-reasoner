@@ -645,14 +645,15 @@ private def exactQueryOFNReports (body query verdict basis : String)
    SubClassOf(:A DataMinCardinality(2 :p xsd:integer))"
   "SubClassOf(:A :B)" "SENTENCE_INDEPENDENT" "sroiqd-builtin-data-prop-query-v1"
 
--- Exact fallback on an infinite-model ontology (no finite model exists for bounded propose)
+-- Infinite-model ontology (no finite model exists for bounded propose): decided by the
+-- classification engines through the consistency reduction
 #guard exactQueryOFNReports
   "Declaration(Class(:A)) Declaration(ObjectProperty(:r)) Declaration(NamedIndividual(:a))
    InverseFunctionalObjectProperty(:r)
    SubClassOf(:A ObjectSomeValuesFrom(:r :A))
    ClassAssertion(:A :a)
    ClassAssertion(ObjectComplementOf(ObjectSomeValuesFrom(ObjectInverseOf(:r) owl:Thing)) :a)"
-  "ClassAssertion(ObjectSomeValuesFrom(:r :A) :a)" "ENTAILED" "sroiqd-exact-query-v1"
+  "ClassAssertion(ObjectSomeValuesFrom(:r :A) :a)" "ENTAILED" "consistency-reduction-v1"
 
 -- Exact query with finite import resolution
 #guard exactQueryOFNReports

@@ -75,13 +75,11 @@ private def swrltabContext (closure : FunctionalSyntax.ResolvedOFNClosure) (numW
   return { classes, subsumes := fun a b => !h.consistent || a == b || subs.contains (a, b) }
 
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
-    response fields. `classify` says whether the caller is `--classify`. -/
+    response fields. -/
 def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure)
-    (numWorkers : Nat) (classify : Bool) :
+    (numWorkers : Nat) :
     Except String (FunctionalSyntax.ResolvedOFNClosure × List (String × Json)) := do
   if closure.rules.isEmpty then return (closure, [])
-  if profile == .boundedSuccessor && !classify then
-    throw "the bounded-successor SWRL profile is available for --classify only"
   let mut closure := closure
   let mut extra : List (String × Json) := []
   if profile == .swrltab && closure.rules.any SWRL.SWRLTab.hasMetaBuiltin then

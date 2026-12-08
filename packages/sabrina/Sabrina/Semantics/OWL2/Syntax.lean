@@ -19,7 +19,7 @@ def literalDatatype : IRI := "http://www.w3.org/2000/01/rdf-schema#Literal"
 inductive Individual where
   | named (iri : IRI)
   | anonymous (document localId : String)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Hashable, Repr
 
 inductive ObjectProperty where
   | named (iri : IRI)

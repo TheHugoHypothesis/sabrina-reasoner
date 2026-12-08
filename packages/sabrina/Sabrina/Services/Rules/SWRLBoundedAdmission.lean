@@ -1334,6 +1334,120 @@ theorem lowerBounded_subsumption_iff {o : Ontology} {rules : List SWRLRule} {nam
     obtain ⟨base, rulesHold⟩ := (equiv (i.withAnonymous assign)).mp model
     exact ent i ⟨assign, (fun ax hm => base ax (List.mem_append_left _ hm)), rulesHold⟩
 
+/-! ### Data-free entailments
+
+The compaction behind `lowerBounded` changes only data values, so every axiom whose
+truth does not read data properties has the same entailments in the compiled ontology
+as in the ontology with its rules. Realization and materialization of the compiled
+ontology therefore report exactly the rule-aware class and object facts. -/
+
+/-- Class expressions that never read a data property. -/
+def classDataFree : ClassExpr → Bool
+  | .named _ | .oneOf _ | .objectValue _ _ | .objectSelf _ => true
+  | .complement c | .objectSome _ c | .objectAll _ c | .objectMin _ _ c
+  | .objectMax _ _ c | .objectExact _ _ c => classDataFree c
+  | .intersection a b | .union a b => classDataFree a && classDataFree b
+  | _ => false
+
+/-- Axioms whose truth reads no data property. -/
+def transferable : Axiom → Bool
+  | .subClassOf a b => classDataFree a && classDataFree b
+  | .equivalentClasses cs => cs.all classDataFree
+  | .classAssertion c _ => classDataFree c
+  | .objectAssertion .. | .negativeObjectAssertion .. | .sameIndividuals _
+  | .differentIndividuals _ | .subObjectProperty .. => true
+  | _ => false
+
+private theorem classCompatible_of_dataFree {j : Interpretation realDatatypeMap}
+    (t : DataTransport.Transport j) :
+    ∀ c, classDataFree c = true → t.classCompatible c := by
+  intro c
+  induction c with
+  | named | oneOf | objectValue | objectSelf => intro _; trivial
+  | complement c ih => exact ih
+  | objectSome _ c ih | objectAll _ c ih | objectMin _ _ c ih | objectMax _ _ c ih
+  | objectExact _ _ c ih => exact ih
+  | intersection a b iha ihb | union a b iha ihb =>
+    intro h
+    obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp h
+    exact ⟨iha ha, ihb hb⟩
+  | dataSome | dataAll | dataValue | dataMin | dataMax | dataExact =>
+    intro h; simp [classDataFree] at h
+
+private theorem transfer_back {j : Interpretation realDatatypeMap}
+    (t : DataTransport.Transport j) {q : Axiom} (hq : transferable q = true) :
+    axiomHolds t.interpretation q → axiomHolds j q := by
+  have cc := classCompatible_of_dataFree t
+  cases q with
+  | subClassOf a b =>
+    obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp hq
+    intro H x hx
+    exact (t.classHolds_iff (cc b hb) x).mp (H x ((t.classHolds_iff (cc a ha) x).mpr hx))
+  | equivalentClasses cs =>
+    have hall := List.all_eq_true.mp hq
+    intro H a ha b hb x
+    exact (t.classHolds_iff (cc a (hall a ha)) x).symm.trans
+      ((H a ha b hb x).trans (t.classHolds_iff (cc b (hall b hb)) x))
+  | classAssertion c ind =>
+    intro H
+    exact (t.classHolds_iff (cc c hq) (j.individuals ind)).mp H
+  | objectAssertion | negativeObjectAssertion | sameIndividuals | differentIndividuals
+  | subObjectProperty => exact id
+  | _ => simp [transferable] at hq
+
+/-- The compiled ontology has exactly the rule-aware entailments among data-free axioms
+    whose truth ignores anonymous individuals. -/
+theorem lowerBounded_entails_iff {o : Ontology} {rules : List SWRLRule} {names : List IRI}
+    {plan : BoundedInput} {out : Ontology} (h : lowerBounded o rules names = some (plan, out))
+    {q : Axiom} (hq : transferable q = true)
+    (hanon : ∀ (i : Interpretation realDatatypeMap) assign,
+      axiomHolds (i.withAnonymous assign) q ↔ axiomHolds i q) :
+    Entails realDatatypeMap out [q] ↔
+      EntailsWithRules realDatatypeMap realBuiltinSem names o rules [q] := by
+  obtain ⟨hAdmission, lits, equiv⟩ := lowerBounded_model_iff h
+  have single (i : Interpretation realDatatypeMap) : models i [q] ↔ axiomHolds i q := by
+    constructor
+    · rintro ⟨assign, hsat⟩
+      exact (hanon i assign).mp (hsat q (List.mem_cons_self ..))
+    · intro hax
+      obtain ⟨x₀⟩ := i.objectNonempty
+      refine ⟨fun _ _ => x₀, fun a ha => ?_⟩
+      simp only [List.mem_singleton] at ha
+      subst ha
+      exact (hanon i _).mpr hax
+  constructor
+  · rintro ent i ⟨assign, base, rule⟩
+    obtain ⟨_, c, bounded, rulesHold⟩ :=
+      compactRuleModel hAdmission lits (j := i.withAnonymous assign) base rule
+    have encoded := satisfies_models ((equiv c.transport.interpretation).mpr ⟨bounded, rulesHold⟩)
+    have hq' := (single _).mp (ent c.transport.interpretation encoded)
+    exact (single i).mpr ((hanon i assign).mp (transfer_back c.transport hq hq'))
+  · rintro ent i ⟨assign, model⟩
+    obtain ⟨base, rulesHold⟩ := (equiv (i.withAnonymous assign)).mp model
+    exact ent i ⟨assign, (fun ax hm => base ax (List.mem_append_left _ hm)), rulesHold⟩
+
+/-- Every data-free query axiom (`negateQueryAxiom` accepts it, so its truth ignores
+    anonymous individuals) has the same entailment status in the compiled ontology. -/
+theorem lowerBounded_query_entails_iff {o : Ontology} {rules : List SWRLRule} {names : List IRI}
+    {plan : BoundedInput} {out : Ontology} (h : lowerBounded o rules names = some (plan, out))
+    {q negQ : Axiom} (hq : transferable q = true)
+    (hneg : SROIQD.Termination.ExactQuery.negateQueryAxiom q = some negQ) :
+    Entails realDatatypeMap out [q] ↔
+      EntailsWithRules realDatatypeMap realBuiltinSem names o rules [q] :=
+  lowerBounded_entails_iff h hq fun i _ =>
+    (SROIQD.Termination.ExactQuery.negateQueryAxiom_spec i hneg).2.1 _
+
+/-- Object-property inclusions read no individual, so anonymous individuals are irrelevant. -/
+theorem lowerBounded_subObjectProperty_iff {o : Ontology} {rules : List SWRLRule}
+    {names : List IRI} {plan : BoundedInput} {out : Ontology}
+    (h : lowerBounded o rules names = some (plan, out)) (r s : ObjectProperty) :
+    Entails realDatatypeMap out [.subObjectProperty r s] ↔
+      EntailsWithRules realDatatypeMap realBuiltinSem names o rules [.subObjectProperty r s] :=
+  lowerBounded_entails_iff h rfl fun _ _ => Iff.rfl
+
+#print axioms lowerBounded_entails_iff
+#print axioms lowerBounded_query_entails_iff
+#print axioms lowerBounded_subObjectProperty_iff
 #print axioms checkSlot_sound
 #print axioms extractSlots
 #print axioms checkOntology_sound

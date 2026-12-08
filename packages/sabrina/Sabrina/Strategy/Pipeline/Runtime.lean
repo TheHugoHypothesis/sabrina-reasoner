@@ -653,9 +653,9 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl := [])
     (numWorkers : Nat := 8) (initModel? : Option SROIQDModel := none)
     (auxiliaryClass? : Option IRI := none) (_profilePairs : Bool := false)
-    (strategy : Strategy := {}) :
+    (strategy : Strategy := {}) (outputClasses? : Option (List IRI) := none) :
     Option ClassHierarchy :=
-  let namedClasses := collectOutputClasses o decls auxiliaryClass?
+  let namedClasses := outputClasses?.getD (collectOutputClasses o decls auxiliaryClass?)
   let fp := profileOntology o
   let fallback := fun (sat? : Option SatSeedResult) =>
     let m0? := match initModel? with
@@ -709,16 +709,25 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
 
 def classifyOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
     (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false)
-    (strategy : Strategy := {}) :
+    (strategy : Strategy := {}) (outputClasses? : Option (List IRI) := none) :
     Option ClassHierarchy :=
   classifyOntologyFastWithModelRuntime o decls numWorkers none auxiliaryClass? profilePairs strategy
+    outputClasses?
+
+/-- Consistency through the classification pipeline with an empty output signature:
+    every engine still decides consistency, and no class is classified. -/
+def consistencyFastRuntime (o : Ontology) (numWorkers : Nat := 8) (strategy : Strategy := {}) :
+    Option Bool :=
+  (classifyOntologyFastWithModelRuntime o [] numWorkers none none false strategy (some [])).map
+    (·.consistent)
 
 /-- Start directly with the per-class locality tableau for an already lowered rule
     set. A single global model proposal can be expensive on many nominal
     guards; the locality path still checks consistency and every answer. -/
 def classifyLoweredRulesRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
-    (numWorkers : Nat) (_profilePairs : Bool := false) : Option ClassHierarchy :=
-  classifyTableauFallback o (collectOutputClasses o decls none) numWorkers none
+    (numWorkers : Nat) (_profilePairs : Bool := false) (outputClasses? : Option (List IRI) := none) :
+    Option ClassHierarchy :=
+  classifyTableauFallback o (outputClasses?.getD (collectOutputClasses o decls none)) numWorkers none
 
 theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl)
