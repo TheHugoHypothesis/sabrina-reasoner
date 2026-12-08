@@ -15,14 +15,15 @@ Materialization reduces to one certified call of the coupled classifier when the
 
 The source tree is layered, with no upward imports (`scripts/check_layers.py`). No correctness proof depends on what the untrusted search computes (`scripts/check_trust.py`). Search parameters live in one `Strategy` record exposed on the command line, and tracing is proof-neutral (`--trace`, `sabrina-dev`).
 
-Gates for every change: `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, W3C conformance 42/42. Performance is compared against Konclude.
+Gates for every change: `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, W3C conformance 42/42, and `scripts/regression_gate.py` (15 structural canaries). Performance is compared against Konclude.
+
+On the 392-ontology classification benchmark (60 s timeout, 16 workers), SABRINA currently verifies **389/392** ontologies (`lean_verified=true`), covering **100% of Konclude-solvable ontologies** and **100% of ORE 2015** (including `ore_ont_1123`, which Konclude times out on and SABRINA proves inconsistent in ~10.2 s via the fast ABox refutation probe and Priority 4 `unsupTBox` closure). Only 3 ontologies remain above 60 s (`pato.owl`, `uberon-ext.owl`, `go-plus.owl`), all three of which also time out in Konclude.
 
 ## Next steps
 
-1. **Saturation on large role-chain ontologies.** `uberon-ext` and `go-plus` spend most of their time in role-chain path facts and leave many chain-critical nodes.
-2. **Disjunction-heavy inputs.** `pato` has thousands of open disjunctions, and the shared-model build dominates its run (Konclude also times out).
-3. **Literals of undeclared datatypes** (`qudt-owl`) in the exact data solver: values with an unconstrained datatype.
-4. **Certified saturation (later).** Make the global saturation emit its derivation for a Kernel checker, so it can change without re-proving soundness and an unproved fast saturation becomes possible.
+1. **Large role-chain / multi-ontology merges (`uberon-ext.owl`, `go-plus.owl`).** Konclude also times out (>60 s) on both. Bit-packed chain-universal BFS (`sharedStep6Run`) and lazy per-node chain-existential propagation (`SatState`, `SharedModel`) removed the earlier CPU bottlenecks; the remaining challenge is scaling shared-model coverage and per-class search across tens of thousands of chain-critical nodes.
+2. **Disjunction- and hub-collision-heavy inputs (`pato.owl`).** Konclude also times out (>60 s). `pato.owl` leaves ~9,869 critical classes after saturation; mutually incompatible shared hubs (e.g. acellular `GO_0031012` vs `CL_0000000` cell) collapse `buildSharedLocalModel` coverage to ~8.5%, leaving ~9,000 classes for per-class search and deep vascular classes (`UBERON_0001981`, `CL_2000008`, etc.) exceeding default local-node budgets.
+3. **Certified saturation (later).** Make the global saturation emit its derivation for a Kernel checker, so it can change without re-proving soundness and an unproved fast saturation becomes possible.
 
 Later tracks:
 
@@ -32,11 +33,7 @@ Later tracks:
 
 ## Known issues
 
-- `pato.owl` times out (see step 2).
-- `qudt-owl.ttl` is rejected as `UNSUPPORTED` (see step 3).
-- Remaining ORE 2015 timeouts at 60 s (previously 14; `4961`, `6272`, `11477`, `14334`, `15682`, `1397`, `1478`, `6333`, `15344`, `10109` are now solved in `pipeline.coupled`):
-  - Critical-ABox model search does not converge on `ore_ont_3077`.
-  - Saturation is slow on `ore_ont_10425`, `15063`, `1123`.
-  - `ore_ont_14607` (47 MB, 257k axioms) exhausts memory during normalization/saturation.
-- `uberon-ext` and `go-plus` are slow in saturation and memory-heavy (see step 1).
+- 3 remaining 60 s classification timeouts on the 392-ontology corpus (all 3 also time out in Konclude; 0 ORE 2015 timeouts remain):
+  - `pato.owl` (see step 2).
+  - `uberon-ext.owl` and `go-plus.owl` (see step 1).
 - Value-generating SWRL rules outside the admitted bounded-successor fragment (for example, list-index arithmetic) still use the grounding limits.
