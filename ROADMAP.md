@@ -17,7 +17,7 @@ The source tree is layered, with no upward imports (`scripts/check_layers.py`). 
 
 Gates for every change: `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, W3C conformance 42/42, and `scripts/regression_gate.py` (15 structural canaries). Performance is compared against Konclude.
 
-On the 392-ontology classification benchmark (60 s timeout, 16 workers), SABRINA currently verifies **389/392** ontologies (`lean_verified=true`), covering **100% of Konclude-solvable ontologies** and **100% of ORE 2015** (including `ore_ont_1123`, which Konclude times out on and SABRINA proves inconsistent in ~10.2 s via the fast ABox refutation probe and Priority 4 `unsupTBox` closure). Only 3 ontologies remain above 60 s (`pato.owl`, `uberon-ext.owl`, `go-plus.owl`), all three of which also time out in Konclude.
+On the 392-ontology base classification benchmark (60 s timeout, 16 workers), SABRINA verifies **389/392** ontologies (`lean_verified=true`), covering **100% of Konclude-solvable ontologies** and **100% of the base ORE 2015 sample** (including `ore_ont_1123`, which Konclude times out on and SABRINA proves inconsistent in ~11–15 s via the fast ABox refutation probe and Priority 4 `unsupTBox` closure). Extending the benchmark with 300 additional stratified ORE 2015 ontologies (up to 10 MB) brings total coverage to **681/692** Lean-verified (**292/300** on the unseen extension).
 
 ## Next steps
 
@@ -33,7 +33,10 @@ Later tracks:
 
 ## Known issues
 
-- 3 remaining 60 s classification timeouts on the 392-ontology corpus (all 3 also time out in Konclude; 0 ORE 2015 timeouts remain):
+- 3 remaining 60 s classification timeouts on the 392-ontology base corpus (all 3 also time out in Konclude):
   - `pato.owl` (see step 2).
   - `uberon-ext.owl` and `go-plus.owl` (see step 1).
+- Extended 300-ontology ORE 2015 sample (≤10 MB, 292/300 verified; 8 non-verified):
+  - 6 timeouts at 60 s (Konclude solves all 6): `ore_ont_7668`, `ore_ont_16708`, `ore_ont_9540`, `ore_ont_9577`, `ore_ont_16853`, `ore_ont_14012`.
+  - 2 `UNSUPPORTED`: `ore_ont_3726` (Konclude solves), `ore_ont_10860` (Konclude also fails).
 - Value-generating SWRL rules outside the admitted bounded-successor fragment (for example, list-index arithmetic) still use the grounding limits.
