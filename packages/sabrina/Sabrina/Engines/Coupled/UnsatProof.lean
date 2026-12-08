@@ -975,28 +975,35 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                         return (some (wrapPSteps steps pfNeg), rem2, f2)
                       return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
 
-    -- Priority 4: Complete `unsupTBox` closure when all other rules are exhausted and a rule has
-    -- all supported conjuncts present at `u`, `rhs` not yet present, and no leaf already refuted.
+    -- Priority 4: Unit `unsupTBox` closure when all other rules are exhausted and a rule has
+    -- all leaves except one (`missCnt == 1`) already present at `u`, `rhs` not yet present, and
+    -- no leaf already refuted.
     if !sctx.unsupEntries.isEmpty then
       for u in grp do
         for (_, rhs, leaves) in sctx.unsupEntries do
           if !ps.branch.hasLabel u rhs &&
-             leaves.all (fun (k, isU) => isU || ps.branch.hasLabel u k) &&
              !leaves.any (fun (k, _) => match sctx.dualOf.getD k none with
                | some nk => ps.branch.hasLabel u nk | none => false) then
+            let mut missCnt := 0
+            let mut missK := 0
             for (k, _) in leaves do
               if !ps.branch.hasLabel u k then
-                if let some nk := sctx.dualOf.getD k none then
-                  if !ps.branch.hasLabel u nk then
-                    let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
-                    let some pfPos := pfPos? | return failOut rem1 f1
-                    if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
-                      return (some (wrapPSteps steps pfPos), rem1, f1)
-                    let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
-                    let some pfNeg := pfNeg? | return failOut rem2 f2
-                    if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
-                      return (some (wrapPSteps steps pfNeg), rem2, f2)
-                    return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
+                missCnt := missCnt + 1
+                missK := k
+                if missCnt ≥ 2 then break
+            if missCnt == 1 then
+              let k := missK
+              if let some nk := sctx.dualOf.getD k none then
+                if !ps.branch.hasLabel u nk then
+                  let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                  let some pfPos := pfPos? | return failOut rem1 f1
+                  if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                    return (some (wrapPSteps steps pfPos), rem1, f1)
+                  let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                  let some pfNeg := pfNeg? | return failOut rem2 f2
+                  if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
+                    return (some (wrapPSteps steps pfNeg), rem2, f2)
+                  return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
 
   return failOut rem failed
 where
