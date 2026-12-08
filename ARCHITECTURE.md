@@ -100,6 +100,14 @@ Parallel schedules are handled the same way: theorems like `classifyCoupled_work
 
 Policy: a strategy never gives up early. When a budget runs out it escalates or switches engine; it never turns a slow case into `UNSUPPORTED`.
 
+## Profiles
+
+A strategy decides *how* to answer; a profile decides *what the question means*. `Semantics/Rules/Profile.lean` defines `DLProfile` (`owl2-dl`, `owl2-dl-strict`) and `SWRLProfile` (`dl-safe`, `bounded-successor`, `swrltab`). Profiles are never part of `Strategy`, because they may change answers; the CLI echoes both in each response `scope`.
+
+- `dl-safe` and `bounded-successor` share the DL-safe semantics (`satisfiesDLSafeRule`) and differ only in which procedures may decide it.
+- `swrltab` adds the stratified semantics of the SWRLTab meta built-ins (`Semantics/Rules/SWRLTab.lean`, `satisfiesRule`). `Services/Rules/SWRLTabExpand.lean` reduces it to DL-safe rules; `expandRule_iff` proves the reduction exact given a subsumption table that is correct for the base ontology (`Context.Correct`), which is the relation `classifyOntologyWith_sound_complete` states for a classifier's output.
+- `CLI/SWRLProfiles.lean` applies the selected profile to the parsed rules before reasoning: it rejects built-ins the profile gives no semantics to, and for `swrltab` classifies the base ontology once and expands the meta rules.
+
 ## Observability
 
 `Observability/Trace.lean` (layer 0) is the only place that prints diagnostics:

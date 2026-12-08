@@ -38,7 +38,10 @@ import Sabrina.Strategy.Pipeline
 import Sabrina.Services.Explain.Justification
 import Sabrina.Semantics.Rules.SWRL
 import Sabrina.Semantics.Rules.SWRLBuiltins
+import Sabrina.Semantics.Rules.Profile
+import Sabrina.Semantics.Rules.SWRLTab
 import Sabrina.Services.Rules.SWRLReduction
+import Sabrina.Services.Rules.SWRLTabExpand
 import Sabrina.Frontend.Preprocess.Interned
 import Sabrina.Semantics.OWL2.ClassHierarchy
 import Sabrina.Semantics.OWL2.QueryEntailment

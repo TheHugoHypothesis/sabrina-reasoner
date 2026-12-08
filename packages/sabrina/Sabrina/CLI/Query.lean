@@ -15,22 +15,24 @@ open Lean
 open Sabrina.CLI (response)
 
 private def solveJSON (j : Json) (cliStrict : Bool := false)
-    (extraLib : List (Sabrina.OWL2.IRI × String) := []) : UInt32 × Json :=
+    (extraLib : List (Sabrina.OWL2.IRI × String) := [])
+    (cliSWRL : Sabrina.OWL2.SWRLProfile := .dlSafe) : UInt32 × Json :=
   let version : Option Json := j.getArr?.toOption.bind fun fields => fields[0]?
   match version with
   | some (.str format) =>
     if format == DataQuery.requestFormat then DataQuery.run j
     else if format == SROIQDQuery.requestFormat then SROIQDQuery.run j
-    else if format == OFNQuery.requestFormat then OFNQuery.run j cliStrict extraLib
-    else if format == OFNQuery.classifyFormat then OFNQuery.runClassify j cliStrict extraLib
-    else if format == OFNQuery.realizeFormat then OFNQuery.runRealize j cliStrict extraLib
-    else if format == OFNQuery.materializeFormat then OFNQuery.runMaterialize j cliStrict extraLib
-    else if format == OFNQuery.explainFormat then OFNQuery.runExplain j cliStrict extraLib
+    else if format == OFNQuery.requestFormat then OFNQuery.run j cliStrict extraLib cliSWRL
+    else if format == OFNQuery.classifyFormat then OFNQuery.runClassify j cliStrict extraLib cliSWRL
+    else if format == OFNQuery.realizeFormat then OFNQuery.runRealize j cliStrict extraLib cliSWRL
+    else if format == OFNQuery.materializeFormat then OFNQuery.runMaterialize j cliStrict extraLib cliSWRL
+    else if format == OFNQuery.explainFormat then OFNQuery.runExplain j cliStrict extraLib cliSWRL
     else (2, response "UNSUPPORTED" false [("reason", toJson s!"unsupported request format: {format}")])
   | _ => (2, response "UNSUPPORTED" false [("reason", toJson "expected a JSON array starting with a request format")])
 
 private structure CliConfig where
   strictOwl2DL : Bool := false
+  swrlProfile : Sabrina.OWL2.SWRLProfile := .dlSafe
   extraLib : List (Sabrina.OWL2.IRI × String) := []
   classifyInput : Option String := none
   summaryOnly : Bool := false
@@ -57,6 +59,16 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
     match rest with
     | "--strict-owl2dl" :: tail =>
       cfg := { cfg with strictOwl2DL := true }
+      rest := tail
+    | "--dl-profile" :: name :: tail =>
+      match Sabrina.OWL2.DLProfile.ofName? name with
+      | some p => cfg := { cfg with strictOwl2DL := p.isStrict }
+      | none => return .error s!"unknown --dl-profile '{name}' (expected one of {Sabrina.OWL2.DLProfile.names})"
+      rest := tail
+    | "--swrl-profile" :: name :: tail =>
+      match Sabrina.OWL2.SWRLProfile.ofName? name with
+      | some p => cfg := { cfg with swrlProfile := p }
+      | none => return .error s!"unknown --swrl-profile '{name}' (expected one of {Sabrina.OWL2.SWRLProfile.names})"
       rest := tail
     | "--catalog" :: path :: tail =>
       match ← ImportCatalog.loadOasisCatalog (System.FilePath.mk path) with
@@ -129,7 +141,7 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       cfg := { cfg with matOpts := { cfg.matOpts with includeAllSubClass := true, includeAllTypes := true } }
       rest := tail
     | flag :: _ =>
-      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --strict-owl2dl, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only, --strategy <preset>, --budget <key=value,...>, --trace)"
+      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --dl-profile <owl2-dl|owl2-dl-strict>, --strict-owl2dl, --swrl-profile <dl-safe|bounded-successor|swrltab>, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only, --strategy <preset>, --budget <key=value,...>, --trace)"
     | [] => break
   let mut strategy := preset
   for spec in budgets do
@@ -261,6 +273,7 @@ def run (args : List String) : IO UInt32 := do
         return 2
     let (code, outJson) := OFNQuery.runClassifyDocument inPath docText
       cfg.extraLib cfg.strictOwl2DL cfg.workers cfg.summaryOnly cfg.profilePairs cfg.strategy
+      cfg.swrlProfile
     IO.println outJson.compress
     return code
   if let some inPath := cfg.explainInput then
@@ -271,7 +284,7 @@ def run (args : List String) : IO UInt32 := do
         IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
         return 2
     let (code, outJson) := OFNQuery.runExplainDocument inPath docText cfg.explainQuery
-      cfg.extraLib cfg.strictOwl2DL cfg.maxJustifications
+      cfg.extraLib cfg.strictOwl2DL cfg.maxJustifications cfg.swrlProfile
     IO.println outJson.compress
     return code
   if let some inPath := cfg.materializeInput then
@@ -287,7 +300,7 @@ def run (args : List String) : IO UInt32 := do
       | none, none => Sabrina.OWL2.Materialize.OutputFormat.fromPath inPath
     let (code, metaJson, rendered?) :=
       OFNQuery.runMaterializeDocument inPath docText cfg.extraLib cfg.strictOwl2DL fmt cfg.matOpts cfg.workers
-        cfg.strategy
+        cfg.strategy cfg.swrlProfile
     match rendered?, cfg.outputPath with
     | some txt, some outP =>
       try
@@ -308,7 +321,7 @@ def run (args : List String) : IO UInt32 := do
       return code
   let input ← (← IO.getStdin).readToEnd
   let (code, result) := match Json.parse input with
-    | .ok j => solveJSON j cfg.strictOwl2DL cfg.extraLib
+    | .ok j => solveJSON j cfg.strictOwl2DL cfg.extraLib cfg.swrlProfile
     | .error reason => (2, response "UNSUPPORTED" false [("reason", toJson reason)])
   IO.println result.compress
   return code

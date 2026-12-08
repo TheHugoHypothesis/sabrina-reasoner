@@ -979,4 +979,49 @@ DLSafeRule(Body(ClassAtom(:B Variable(:x))) Head(ClassAtom(:A Variable(:x))))
   (j.getObjValAs? Nat "ignored_sqwrl_queries").toOption == some 1 &&
   (j.getObjValAs? Nat "swrl_rules").toOption == some 1
 
+/-! SWRL profiles: SWRLTab meta built-ins are rejected by name under `dl-safe` and given
+    the stratified semantics under `swrltab`; `bounded-successor` is classification-only. -/
+#guard SWRLProfile.names.all fun n => (SWRLProfile.ofName? n).map (·.name) == some n
+#guard DLProfile.names.all fun n => (DLProfile.ofName? n).map (·.name) == some n
+
+private def swrltabDoc : String := "Prefix(:=<http://example.org/tab#>)
+Prefix(abox:=<http://swrl.stanford.edu/ontologies/built-ins/3.3/abox.owl#>)
+Prefix(tbox:=<http://swrl.stanford.edu/ontologies/built-ins/3.3/tbox.owl#>)
+Ontology(<http://example.org/tab>
+Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:Q))
+Declaration(ObjectProperty(:r))
+Declaration(NamedIndividual(:x)) Declaration(NamedIndividual(:y)) Declaration(NamedIndividual(:z)) Declaration(NamedIndividual(:w))
+SubClassOf(:B :A)
+ClassAssertion(:B :x) ClassAssertion(:A :y) ObjectPropertyAssertion(:r :x :y)
+ClassAssertion(:C :z) ClassAssertion(:D :w) ObjectPropertyAssertion(:r :z :w)
+DLSafeRule(Body(ObjectPropertyAtom(:r Variable(:e1) Variable(:e2)) BuiltInAtom(abox:hasClass Variable(:e1) Variable(:H1)) BuiltInAtom(abox:hasClass Variable(:e2) Variable(:H2)) BuiltInAtom(tbox:isSubClassOf Variable(:H1) Variable(:H2))) Head(ClassAtom(:Q Variable(:e1))))
+)
+"
+
+private def jsonStrContains (j : Json) (key sub : String) : Bool :=
+  match j.getObjValAs? String key with
+  | .ok v => (v.splitOn sub).length > 1
+  | .error _ => false
+
+#guard
+  let (code, j) := OFNQuery.runClassifyDocument "tab" swrltabDoc [] false 2 true (swrlProfile := .dlSafe)
+  code == 2 && jsonStrContains j "reason" "needs --swrl-profile swrltab"
+
+#guard
+  let (code, _, out?) := OFNQuery.runMaterializeDocument "tab" swrltabDoc [] false .ofn {} 2 {} .swrltab
+  code == 0 &&
+  match out? with
+  | some txt =>
+    (txt.splitOn "ClassAssertion(<http://example.org/tab#Q> <http://example.org/tab#x>)").length > 1 &&
+    (txt.splitOn "ClassAssertion(<http://example.org/tab#Q> <http://example.org/tab#z>)").length == 1
+  | none => false
+
+#guard
+  let (code, j) := OFNQuery.runClassifyDocument "tab" swrltabDoc [] false 2 true (swrlProfile := .swrltab)
+  code == 0 && (j.getObjValAs? Nat "swrltab_meta_rules").toOption == some 1
+
+#guard
+  let (code, j, _) := OFNQuery.runMaterializeDocument "tab" swrltabDoc [] false .ofn {} 2 {} .boundedSuccessor
+  code == 2 && jsonStrContains j "reason" "--classify only"
+
 end SabrinaTests.SWRLTests

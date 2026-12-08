@@ -1,0 +1,99 @@
+import Lean.Data.Json
+import Sabrina.Semantics.Rules.Profile
+import Sabrina.Semantics.Rules.SWRLBuiltins
+import Sabrina.Semantics.OWL2.ClassHierarchy
+import Sabrina.Services.Rules.SWRLTabExpand
+import Sabrina.Strategy.Pipeline.Runtime
+import Sabrina.Frontend.IO.FunctionalSyntax
+
+/-!
+# Applying the selected profiles in the CLI
+
+The CLI reads `--dl-profile` / `--swrl-profile` (or `"dl_profile"` / `"swrl_profile"` in a
+JSON options object), echoes both in the response `scope`, and calls `prepareSWRLProfile`
+on the parsed closure before any reasoning:
+
+* every profile rejects built-ins it gives no semantics to, naming the built-in, before
+  grounding starts (so the reason is the built-in, not a later grounding failure);
+* `swrltab` classifies the base ontology once, then replaces each rule with SWRLTab meta
+  built-ins by its DL-safe expansion (`SWRLTab.expandRules`, proved equivalent by
+  `SWRLTab.expandRule_iff`);
+* `bounded-successor` is decided only by the bounded-successor reduction, which exists for
+  classification.
+-/
+
+namespace Sabrina.CLI
+
+open Lean Sabrina.OWL2
+
+/-- Profile fields for a response `scope`. -/
+def profileScopeFields (strict : Bool) (swrl : SWRLProfile) : List (String × Json) :=
+  [("dl_profile", toJson (DLProfile.ofStrict strict).name), ("swrl_profile", toJson swrl.name)]
+
+/-- `"dl_profile"` / `"swrl_profile"` from any object of a JSON request array. -/
+def requestProfiles (j : Json) : Except String (Option DLProfile × Option SWRLProfile) := do
+  let fields ← j.getArr?
+  let mut dl : Option DLProfile := none
+  let mut swrl : Option SWRLProfile := none
+  for f in fields do
+    if let .ok v := f.getObjVal? "dl_profile" then
+      let s ← v.getStr?
+      let some p := DLProfile.ofName? s
+        | throw s!"unknown dl_profile '{s}' (expected one of {DLProfile.names})"
+      dl := some p
+    if let .ok v := f.getObjVal? "swrl_profile" then
+      let s ← v.getStr?
+      let some p := SWRLProfile.ofName? s
+        | throw s!"unknown swrl_profile '{s}' (expected one of {SWRLProfile.names})"
+      swrl := some p
+  return (dl, swrl)
+
+private def ruleBuiltins (r : SWRL.SWRLRule) : List IRI :=
+  (r.body ++ r.head).filterMap fun | .builtinAtom b _ => some b | _ => none
+
+/-- Why `b` has no semantics under `profile`, if it has none. -/
+private def builtinRejection (profile : SWRLProfile) (b : IRI) : Option String :=
+  if SWRL.isSupportedConcreteBuiltin b then none
+  else if SWRL.SWRLTab.isMetaBuiltin b then
+    some s!"SWRLTab built-in '{b}' needs --swrl-profile swrltab (selected: {profile.name})"
+  else if SWRL.SWRLTab.isSWRLTabBuiltin b then
+    some s!"SWRLTab built-in '{b}' has no semantics in any SWRL profile"
+  else some s!"unsupported SWRL built-in '{b}'"
+
+/-- The SWRLTab context: named classes of the base ontology and, when some rule uses
+    `tbox:isSubClassOf`, its entailed subsumptions from one classification run. -/
+private def swrltabContext (closure : FunctionalSyntax.ResolvedOFNClosure) (numWorkers : Nat) :
+    Except String SWRL.SWRLTab.Context := do
+  let classes := Classification.collectNamedClasses closure.ontology closure.declarations
+  let usesSub := closure.rules.any fun r => (ruleBuiltins r).any SWRL.SWRLTab.isIsSubClassOf
+  if !usesSub then
+    return { classes, subsumes := fun _ _ => false }
+  let some h := Classifiers.classifyOntologyFastRuntime closure.ontology closure.declarations numWorkers
+    | throw "swrltab: the base ontology could not be classified, so tbox:isSubClassOf has no table"
+  let subs : Std.HashSet (IRI × IRI) := h.subsumptions.foldl (·.insert ·) {}
+  -- An inconsistent base entails every subsumption; `a ⊑ a` always holds.
+  return { classes, subsumes := fun a b => !h.consistent || a == b || subs.contains (a, b) }
+
+/-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
+    response fields. `classify` says whether the caller is `--classify`. -/
+def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure)
+    (numWorkers : Nat) (classify : Bool) :
+    Except String (FunctionalSyntax.ResolvedOFNClosure × List (String × Json)) := do
+  if closure.rules.isEmpty then return (closure, [])
+  if profile == .boundedSuccessor && !classify then
+    throw "the bounded-successor SWRL profile is available for --classify only"
+  let mut closure := closure
+  let mut extra : List (String × Json) := []
+  if profile == .swrltab && closure.rules.any SWRL.SWRLTab.hasMetaBuiltin then
+    if let some err := SWRL.SWRLTab.diagnoseRules closure.rules then throw err
+    let ctx ← swrltabContext closure numWorkers
+    let metaRules := (closure.rules.filter SWRL.SWRLTab.hasMetaBuiltin).length
+    let expanded := SWRL.SWRLTab.expandRules ctx closure.rules
+    extra := [("swrltab_meta_rules", toJson metaRules),
+      ("swrltab_expanded_rules", toJson (expanded.length - (closure.rules.length - metaRules)))]
+    closure := { closure with rules := expanded }
+  if let some err := closure.rules.findSome? fun r => (ruleBuiltins r).findSome? (builtinRejection profile) then
+    throw err
+  return (closure, extra)
+
+end Sabrina.CLI

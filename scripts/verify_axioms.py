@@ -51,6 +51,8 @@ HEADLINE_MODULES = [
     "Sabrina.Services.Rules.SWRLDataTransport",
     "Sabrina.Services.Rules.SWRLBoundedModel",
     "Sabrina.Services.Rules.SWRLBoundedAdmission",
+    "Sabrina.Semantics.Rules.SWRLTab",
+    "Sabrina.Services.Rules.SWRLTabExpand",
 ]
 
 HEADLINE_THEOREMS = [
@@ -196,6 +198,8 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.SWRL.modelsWithRules_nil_iff",
     "Sabrina.OWL2.SWRL.atomHolds_subst_iff",
     "Sabrina.OWL2.SWRL.atomHolds_ground_irrel",
+    "Sabrina.OWL2.SWRL.SWRLTab.instantiate_of_no_meta",
+    "Sabrina.OWL2.SWRL.SWRLTab.expandRule_iff",
     "Sabrina.OWL2.SWRL.satisfiesDLSafeRule_ground_instance",
     "Sabrina.OWL2.SWRL.evalBuiltinRel_of_output",
     "Sabrina.OWL2.SWRL.realBuiltinSem_add_nat_succ_iff",

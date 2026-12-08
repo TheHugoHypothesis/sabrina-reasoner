@@ -32,7 +32,8 @@ SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrin
   - `--catalog <path/to/catalog-v001.xml>` — loads a Protégé / OASIS XML import catalog (can be passed multiple times).
   - `--import-dir <dir>` — scans a directory of ontology files to resolve `owl:imports` (can be passed multiple times).
 - **Strict W3C OWL 2 DL mode:**
-  - Add `--strict-owl2dl` to any command to enforce W3C §5.8.1–§5.8.2 declarations/punning and §11.2 global restrictions.
+  - Add `--dl-profile owl2-dl-strict` (alias `--strict-owl2dl`) to any command to enforce W3C §5.8.1–§5.8.2 declarations/punning and §11.2 global restrictions.
+- **Profiles (which semantics an answer is about):** see §3.1. Both are echoed in every response `scope` as `"dl_profile"` and `"swrl_profile"`.
 
 ---
 
@@ -59,8 +60,24 @@ SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrin
 | `--max-justifications <n>` | With `--explain`: maximum number of minimal justifications to enumerate (default: `5`). |
 | `--catalog <file>` | Load an OASIS `catalog-v001.xml` for `owl:imports` resolution. |
 | `--import-dir <dir>` | Load all ontologies in `<dir>` for `owl:imports` resolution. |
-| `--strict-owl2dl` | Enforce strict W3C OWL 2 DL syntax, declarations, and global restrictions. |
+| `--dl-profile <owl2-dl\|owl2-dl-strict>` | How the OWL part is read (§3.1). Default `owl2-dl`. |
+| `--strict-owl2dl` | Alias for `--dl-profile owl2-dl-strict`: enforce strict W3C OWL 2 DL syntax, declarations, and global restrictions. |
+| `--swrl-profile <dl-safe\|bounded-successor\|swrltab>` | How SWRL rules are read (§3.1). Default `dl-safe`. |
 | *(no file flag; reads `stdin`)* | Accept a JSON array request (`sabrina-ofn-query-v1`, `sabrina-classify-v1`, `sabrina-realize-v1`, `sabrina-materialize-v1`, `sabrina-explain-v1`). Classify and materialize requests accept a `"strategy"` object in their options object, e.g. `{"strategy": {"preset": "horn-only", "coupled": {"sat": 6000}, "engines": {"saturation": true}}}`; field names are those of the echoed `"strategy"` response object. |
+
+### 3.1 DL and SWRL profiles
+
+A profile chooses the semantics; `--strategy` and `--budget` only choose engines and never change an answer. Two profiles can give different answers for the same document, so both are reported in `scope`. In JSON requests put `"dl_profile"` and `"swrl_profile"` in the options object; CLI flags are the defaults for piped requests.
+
+| Profile | Meaning |
+|---|---|
+| `--dl-profile owl2-dl` *(default)* | OWL 2 Direct Semantics with lenient structural checks. |
+| `--dl-profile owl2-dl-strict` | Also enforce W3C §5.8.1–§5.8.2 typing/punning and the §11.2 global restrictions. |
+| `--swrl-profile dl-safe` *(default)* | Motik–Sattler–Studer DL-safe semantics (rule variables bind to named individuals) with the W3C `swrlb:` built-ins. Recursive successor rules (`swrlb:add(?y, ?x, 1)`) are decided by the bounded-successor reduction when it applies; other rules by eager or lazy (CEGAR) grounding. |
+| `--swrl-profile bounded-successor` | The same DL-safe semantics, decided only by the verified bounded-successor reduction. Inputs outside its fragment are `UNSUPPORTED` with the admission reason, instead of using other groundings. `--classify` only. |
+| `--swrl-profile swrltab` | DL-safe semantics extended with the SWRLTab meta built-ins `abox:hasClass(?e, ?H)`, `tbox:isSubClassOf(?H1, ?H2)` and `tbox:isOWLClass(?H)`. Class variables range over the named classes; `hasClass` is a class atom, `isSubClassOf` means the OWL ontology *without the rules* entails the subsumption (stratified, reflexive), `isOWLClass` means a named class. Each such rule is expanded into DL-safe rules (`SWRLTab.expandRule_iff` proves the expansion equivalent); responses report `swrltab_meta_rules` and `swrltab_expanded_rules`. Not a W3C semantics. |
+
+Under `dl-safe` and `bounded-successor`, a SWRLTab built-in is rejected by name before any grounding, with a hint to select `swrltab`. Other SWRLTab libraries have no semantics in any profile. SQWRL queries are ignored in every profile (`ignored_sqwrl_queries`).
 
 ---
 

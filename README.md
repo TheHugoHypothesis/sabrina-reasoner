@@ -12,6 +12,7 @@ SABRINA's decision procedure is proved sound and complete in Lean for the inputs
 
 - **OWL 2 DL and datatypes:** all 16 class constructors; TBox, RBox and ABox reasoning; regular role hierarchies; 33 XML Schema and OWL datatypes (Unicode 17.0.0 XSD 1.1 regular expressions, Exclusive XML Canonicalization); strict W3C §5.8.1-§5.8.2 and §11.2 validation (`--strict-owl2dl`).
 - **DL-Safe SWRL:** rules in Functional-Style Syntax, Turtle and RDF/XML; roll-up and partial (CEGAR) grounding; multi-rule fixpoint chaining; `swrlb:*` built-ins.
+- **Profiles:** `--dl-profile` (`owl2-dl`, `owl2-dl-strict`) and `--swrl-profile` (`dl-safe`, `bounded-successor`, `swrltab` for SWRLTab's `abox:hasClass` / `tbox:isSubClassOf` / `tbox:isOWLClass`) choose the semantics and are echoed in every response; SQWRL queries are ignored and counted.
 - **Services:** classification (`--classify`), ABox realization, materialization of the inferred ontology (`--materialize` to `.ofn`, `.ttl` or `.owl`), minimal justifications (`--explain`), ⊥-locality module extraction and incremental sessions (`sabrina-session`).
 - **Formats:** OWL 2 Functional-Style Syntax, RDF/XML 1.1 (streaming parser), Turtle 1.1 and OASIS XML import catalogs.
 

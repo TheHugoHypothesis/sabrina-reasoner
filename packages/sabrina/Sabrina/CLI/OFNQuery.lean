@@ -1,5 +1,6 @@
 import Sabrina.CLI.Response
 import Sabrina.CLI.SQWRL
+import Sabrina.CLI.SWRLProfiles
 import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.StreamingXML
@@ -35,7 +36,7 @@ import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 
 namespace Sabrina.CLI.OFNQuery
 
-open Sabrina.CLI (response dropSQWRLQueries responseSQWRL)
+open Sabrina.CLI (response dropSQWRLQueries responseSQWRL profileScopeFields requestProfiles prepareSWRLProfile)
 
 open Lean Sabrina.OWL2 Sabrina.OWL2.FunctionalSyntax Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes Sabrina.OWL2.Profile Sabrina.OWL2.EL
@@ -116,11 +117,13 @@ private structure QueryOptions where
   hasAbsoluteWorldLimit : Bool := false
   hasCustomLimits : Bool := false
   strictOwl2DL : Bool := false
+  swrlProfile : SWRLProfile := .dlSafe
 
 private def QueryOptions.limitsForProblem (opts : QueryOptions) (p : Problem) : Limits :=
   if opts.hasAbsoluteWorldLimit then opts.limits else Limits.forProblem p opts.limits
 
-private def parseOptionsObj (j : Json) (cliStrict : Bool := false) : Except String QueryOptions := do
+private def parseOptionsObj (j : Json) (cliStrict : Bool := false)
+    (cliSWRL : SWRLProfile := .dlSafe) : Except String QueryOptions := do
   let obj ← j.getObj?
   let mut limits : Limits := {}
   let mut hasCustomLimits := false
@@ -140,7 +143,10 @@ private def parseOptionsObj (j : Json) (cliStrict : Bool := false) : Except Stri
   if let some v := obj.get? "strict_owl2dl" then
     let b ← v.getBool?
     strictOwl2DL := strictOwl2DL || b
-  return { limits, hasAbsoluteWorldLimit := obj.contains "max_worlds", hasCustomLimits, strictOwl2DL }
+  let (dl?, swrl?) ← requestProfiles (.arr #[j])
+  strictOwl2DL := strictOwl2DL || dl?.any DLProfile.isStrict
+  return { limits, hasAbsoluteWorldLimit := obj.contains "max_worlds", hasCustomLimits, strictOwl2DL,
+           swrlProfile := swrl?.getD cliSWRL }
 
 private def encodeLimits (limits : Limits) : Json :=
   Json.mkObj [
@@ -153,7 +159,8 @@ private def isOptionsObj (j : Json) : Bool :=
   | .ok obj =>
     obj.contains "max_worlds" || obj.contains "max_depth" ||
     obj.contains "max_visits" || obj.contains "max_steps" ||
-    obj.contains "strict_owl2dl" || obj.contains "strategy"
+    obj.contains "strict_owl2dl" || obj.contains "strategy" ||
+    obj.contains "dl_profile" || obj.contains "swrl_profile"
   | .error _ => false
 
 /-- The `"strategy"` object of a service request (in its options object), else the default. -/
@@ -272,14 +279,18 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
   let strictOwl2DL := opts.strictOwl2DL
   let allowExact := !opts.hasCustomLimits
   if id.isEmpty then return (2, response "UNSUPPORTED" false [("reason", toJson "empty ontology ID")])
-  let scope := Json.mkObj [("semantics", toJson "owl2-ofn-sroiqd"), ("id", toJson id)]
+  let scope := Json.mkObj ([("semantics", toJson "owl2-ofn-sroiqd"), ("id", toJson id)] ++
+    profileScopeFields opts.strictOwl2DL opts.swrlProfile)
   let baseContext := [("scope", scope)]
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strictOwl2DL with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"parse/import error: {err}") :: baseContext))
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let response := responseSQWRL nSQWRL
+  let (closure, profileFields) ← match prepareSWRLProfile opts.swrlProfile closure 8 false with
+    | .ok r => pure r
+    | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
+  let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   let ont := closure.ontology
   if strictOwl2DL then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms ont closure.rules then
@@ -417,14 +428,18 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   let strictOwl2DL := opts.strictOwl2DL
   let allowExact := !opts.hasCustomLimits
   if id.isEmpty then return (2, response "UNSUPPORTED" false [("reason", toJson "empty ontology ID")])
-  let scope := Json.mkObj [("semantics", toJson "owl2-ofn-sroiqd"), ("id", toJson id)]
+  let scope := Json.mkObj ([("semantics", toJson "owl2-ofn-sroiqd"), ("id", toJson id)] ++
+    profileScopeFields opts.strictOwl2DL opts.swrlProfile)
   let baseContext := [("scope", scope), ("query", toJson queryText)]
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strictOwl2DL with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"parse/import error: {err}") :: baseContext))
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let response := responseSQWRL nSQWRL
+  let (closure, profileFields) ← match prepareSWRLProfile opts.swrlProfile closure 8 false with
+    | .ok r => pure r
+    | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
+  let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   let prefixes := closure.prefixes
   let rawOnt := closure.ontology
   let qAx ← match parseQueryAxiom prefixes queryText with
@@ -574,39 +589,39 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   | _ => return (2, response "UNSUPPORTED" false (("reason", toJson "unsupported query reduction arity") :: ctx))
 
 def run (j : Json) (cliStrict : Bool := false)
-    (extraLib : List (IRI × String) := []) : UInt32 × Json := Id.run do
+    (extraLib : List (IRI × String) := []) (cliSWRL : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
   let .ok fields := j.getArr? | return (2, response "UNSUPPORTED" false
     [("reason", toJson "expected JSON array [\"sabrina-ofn-query-v1\", ontologyID, ofnText, (optional queryOfn), (optional importsObj), (optional optionsObj)]")])
   match fields.toList with
   | [.str _, .str id, .str ofnText] =>
-    return runConsistency id ofnText extraLib { strictOwl2DL := cliStrict }
+    return runConsistency id ofnText extraLib { strictOwl2DL := cliStrict, swrlProfile := cliSWRL }
   | [.str _, .str id, .str ofnText, .str queryText] =>
-    return runQuery id ofnText queryText extraLib { strictOwl2DL := cliStrict }
+    return runQuery id ofnText queryText extraLib { strictOwl2DL := cliStrict, swrlProfile := cliSWRL }
   | [.str _, .str id, .str ofnText, obj@(.obj _)] =>
     if isOptionsObj obj then
-      match parseOptionsObj obj cliStrict with
+      match parseOptionsObj obj cliStrict cliSWRL with
       | .ok opts => return runConsistency id ofnText extraLib opts
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid options: {err}")])
     else
       match parseImportsObj obj with
-      | .ok lib => return runConsistency id ofnText (lib ++ extraLib) { strictOwl2DL := cliStrict }
+      | .ok lib => return runConsistency id ofnText (lib ++ extraLib) { strictOwl2DL := cliStrict, swrlProfile := cliSWRL }
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid imports map: {err}")])
   | [.str _, .str id, .str ofnText, impJson@(.obj _), optJson@(.obj _)] =>
-    match parseImportsObj impJson, parseOptionsObj optJson cliStrict with
+    match parseImportsObj impJson, parseOptionsObj optJson cliStrict cliSWRL with
     | .ok lib, .ok opts => return runConsistency id ofnText (lib ++ extraLib) opts
     | .error err, _ => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid imports map: {err}")])
     | _, .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid options: {err}")])
   | [.str _, .str id, .str ofnText, .str queryText, obj@(.obj _)] =>
     if isOptionsObj obj then
-      match parseOptionsObj obj cliStrict with
+      match parseOptionsObj obj cliStrict cliSWRL with
       | .ok opts => return runQuery id ofnText queryText extraLib opts
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid options: {err}")])
     else
       match parseImportsObj obj with
-      | .ok lib => return runQuery id ofnText queryText (lib ++ extraLib) { strictOwl2DL := cliStrict }
+      | .ok lib => return runQuery id ofnText queryText (lib ++ extraLib) { strictOwl2DL := cliStrict, swrlProfile := cliSWRL }
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid imports map: {err}")])
   | [.str _, .str id, .str ofnText, .str queryText, impJson@(.obj _), optJson@(.obj _)] =>
-    match parseImportsObj impJson, parseOptionsObj optJson cliStrict with
+    match parseImportsObj impJson, parseOptionsObj optJson cliStrict cliSWRL with
     | .ok lib, .ok opts => return runQuery id ofnText queryText (lib ++ extraLib) opts
     | .error err, _ => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid imports map: {err}")])
     | _, .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid options: {err}")])
@@ -744,8 +759,10 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
     when applicable and outputs compact counts without serializing millions of JSON strings. -/
 private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × String))
     (strict : Bool) (numWorkers : Nat) (summaryOnly : Bool)
-    (profilePairs : Bool) (strategy : Strategy) : UInt32 × Json := Id.run do
-  let scope := Json.mkObj [("semantics", toJson "owl2-classify-v1"), ("id", toJson id)]
+    (profilePairs : Bool) (strategy : Strategy) (swrlProfile : SWRLProfile := .dlSafe) :
+    UInt32 × Json := Id.run do
+  let scope := Json.mkObj ([("semantics", toJson "owl2-classify-v1"), ("id", toJson id)] ++
+    profileScopeFields strict swrlProfile)
   let closure ← match Observability.timed "parse"
       (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict)
       (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => []) with
@@ -753,7 +770,10 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let response := responseSQWRL nSQWRL
+  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure numWorkers true with
+    | .ok r => pure r
+    | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+  let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strict then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
       return (2, response "UNSUPPORTED" false [
@@ -791,12 +811,22 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
       return (0, response "INCONSISTENT_ONTOLOGY" true fields)
-  let boundedInput := if closure.rules.any (fun r =>
+  -- `dl-safe` uses the bounded-successor reduction automatically for successor rules;
+  -- `bounded-successor` uses nothing else and rejects inputs outside its fragment.
+  let boundedInput := if swrlProfile == .boundedSuccessor || closure.rules.any (fun r =>
       (SWRL.ValueBounds.successorAtoms r).any Option.isSome) then
     let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
       (declaredNamedInds closure.declarations)
     SWRL.ValueBounds.lowerBounded closure.ontology closure.rules names
     else none
+  if swrlProfile == .boundedSuccessor && !closure.rules.isEmpty && boundedInput.isNone then
+    let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
+      (declaredNamedInds closure.declarations)
+    let why := match SWRL.ValueBounds.admitInput closure.ontology closure.rules names with
+      | .error e => e
+      | .ok _ => "its literal table could not be encoded"
+    return (2, response "UNSUPPORTED" false
+      [("reason", toJson s!"outside the bounded-successor SWRL profile: {why}"), ("scope", scope)])
   -- Prefer lazy CEGAR upfront when multi-variable SWRL rules would explode on a larger ABox
   if boundedInput.isNone && !closure.rules.isEmpty then
     let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
@@ -906,34 +936,50 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
     `strategy` chooses engines and search parameters; it never changes the answer. -/
 def runClassifyDocument (id docText : String) (lib : List (IRI × String))
     (strict : Bool) (numWorkers : Nat := 8) (summaryOnly : Bool := false)
-    (profilePairs : Bool := false) (strategy : Strategy := {}) : UInt32 × Json :=
+    (profilePairs : Bool := false) (strategy : Strategy := {})
+    (swrlProfile : SWRLProfile := .dlSafe) : UInt32 × Json :=
   let (code, j) := runClassifyDocumentCore id docText lib strict numWorkers summaryOnly profilePairs strategy
+    swrlProfile
   (code, withStrategy strategy j)
 
 /-- Certified full TBox classification CLI handler (`sabrina-classify-v1`). -/
 def runClassify (j : Json) (cliStrict : Bool := false)
-    (extraLib : List (IRI × String) := []) : UInt32 × Json := Id.run do
+    (extraLib : List (IRI × String) := []) (cliSWRL : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
+  let (dl?, swrl?) ← match requestProfiles j with
+    | .ok r => pure r
+    | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
+  let cliStrict := cliStrict || dl?.any DLProfile.isStrict
+  let swrlProfile := swrl?.getD cliSWRL
   let (id, docText, lib, strict) ← match parseServiceRequest j cliStrict extraLib with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
   let strategy ← match requestStrategy j with
     | .ok s => pure s
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
-  return runClassifyDocument id docText lib strict 8 false false strategy
+  return runClassifyDocument id docText lib strict 8 false false strategy swrlProfile
 
 /-- Certified ABox realization CLI handler (`sabrina-realize-v1`). -/
 def runRealize (j : Json) (cliStrict : Bool := false)
-    (extraLib : List (IRI × String) := []) : UInt32 × Json := Id.run do
+    (extraLib : List (IRI × String) := []) (cliSWRL : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
   let (id, docText, lib, strict) ← match parseServiceRequest j cliStrict extraLib with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
-  let scope := Json.mkObj [("semantics", toJson "owl2-realize-v1"), ("id", toJson id)]
+  let (dl?, swrl?) ← match requestProfiles j with
+    | .ok r => pure r
+    | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
+  let strict := strict || dl?.any DLProfile.isStrict
+  let swrlProfile := swrl?.getD cliSWRL
+  let scope := Json.mkObj ([("semantics", toJson "owl2-realize-v1"), ("id", toJson id)] ++
+    profileScopeFields strict swrlProfile)
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let response := responseSQWRL nSQWRL
+  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure 8 false with
+    | .ok r => pure r
+    | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+  let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strict then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
       return (2, response "UNSUPPORTED" false [
@@ -970,9 +1016,10 @@ def runRealize (j : Json) (cliStrict : Bool := false)
 def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     (strict : Bool) (fmt : Materialize.OutputFormat)
     (opts : Materialize.MaterializeOptions := {}) (numWorkers : Nat := 8)
-    (strategy : Strategy := {}) :
+    (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe) :
     UInt32 × Json × Option String := Id.run do
-  let scope := Json.mkObj [("semantics", toJson "owl2-materialize-v1"), ("id", toJson id)]
+  let scope := Json.mkObj ([("semantics", toJson "owl2-materialize-v1"), ("id", toJson id)] ++
+    profileScopeFields strict swrlProfile)
   let closure ← match Observability.timed "parse"
       (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true)
       (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => []) with
@@ -981,7 +1028,10 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)], none)
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let response := responseSQWRL nSQWRL
+  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure numWorkers false with
+    | .ok r => pure r
+    | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
+  let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strict then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
       return (2, response "UNSUPPORTED" false [
@@ -1088,7 +1138,12 @@ private def parseMaterializeOptsObj (j : Json) (cliStrict : Bool) :
 
 /-- Certified OWL 2 materialization CLI handler (`sabrina-materialize-v1`). -/
 def runMaterialize (j : Json) (cliStrict : Bool := false)
-    (extraLib : List (IRI × String) := []) : UInt32 × Json := Id.run do
+    (extraLib : List (IRI × String) := []) (cliSWRL : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
+  let (dl?, swrl?) ← match requestProfiles j with
+    | .ok r => pure r
+    | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
+  let cliStrict := cliStrict || dl?.any DLProfile.isStrict
+  let swrlProfile := swrl?.getD cliSWRL
   let .ok fields := j.getArr? | return (2, response "UNSUPPORTED" false
     [("reason", toJson "expected [\"sabrina-materialize-v1\", id, ontologyText, (optional importsObj), (optional optionsObj)]")])
   let parsed : Except String (String × String × List (IRI × String) × Materialize.OutputFormat × Materialize.MaterializeOptions × Bool) :=
@@ -1115,7 +1170,7 @@ def runMaterialize (j : Json) (cliStrict : Bool := false)
     let strategy ← match requestStrategy j with
       | .ok s => pure s
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
-    let (code, metaJson, rendered?) := runMaterializeDocument id docText lib strict fmt opts 8 strategy
+    let (code, metaJson, rendered?) := runMaterializeDocument id docText lib strict fmt opts 8 strategy swrlProfile
     match rendered?, metaJson.getObj? with
     | some txt, .ok obj =>
       return (code, Json.mkObj (("output", toJson txt) :: obj.toList))
@@ -1131,8 +1186,10 @@ private def encodeJustifications (justs : List Ontology)
 /-- Explain inconsistency (`queryText? = none`) or entailment (`queryText? = some q`)
     with kernel-verified minimal justifications (Horridge–Kalyanpur–Parsia + Reiter HST). -/
 def runExplainDocument (id docText : String) (queryText? : Option String)
-    (lib : List (IRI × String)) (strict : Bool) (maxJusts : Nat := 5) : UInt32 × Json := Id.run do
-  let baseScope := [("semantics", toJson "owl2-explain-v1"), ("id", toJson id)]
+    (lib : List (IRI × String)) (strict : Bool) (maxJusts : Nat := 5)
+    (swrlProfile : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
+  let baseScope := [("semantics", toJson "owl2-explain-v1"), ("id", toJson id)] ++
+    profileScopeFields strict swrlProfile
   let scope := Json.mkObj baseScope
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict with
     | .ok r => pure r
@@ -1140,7 +1197,10 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
       return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
   -- SQWRL queries are not axioms: drop them and report the count in every later response.
   let (closure, nSQWRL) := dropSQWRLQueries closure
-  let response := responseSQWRL nSQWRL
+  let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure 8 false with
+    | .ok r => pure r
+    | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+  let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   match queryText? with
   | none =>
     if strict then
@@ -1212,39 +1272,44 @@ private def parseExplainOptsObj (j : Json) (cliStrict : Bool) : Except String (N
 
 /-- Certified minimal justification CLI handler (`sabrina-explain-v1`). -/
 def runExplain (j : Json) (cliStrict : Bool := false)
-    (extraLib : List (IRI × String) := []) : UInt32 × Json := Id.run do
+    (extraLib : List (IRI × String) := []) (cliSWRL : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
+  let (dl?, swrl?) ← match requestProfiles j with
+    | .ok r => pure r
+    | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
+  let cliStrict := cliStrict || dl?.any DLProfile.isStrict
+  let swrlProfile := swrl?.getD cliSWRL
   let .ok fields := j.getArr? | return (2, response "UNSUPPORTED" false
     [("reason", toJson "expected [\"sabrina-explain-v1\", id, ontologyText, (optional queryOfn), (optional importsObj), (optional optionsObj)]")])
   match fields.toList with
   | [.str _, .str id, .str docText] =>
-    return runExplainDocument id docText none extraLib cliStrict 5
+    return runExplainDocument id docText none extraLib cliStrict 5 swrlProfile
   | [.str _, .str id, .str docText, .str qText] =>
-    return runExplainDocument id docText (some qText) extraLib cliStrict 5
+    return runExplainDocument id docText (some qText) extraLib cliStrict 5 swrlProfile
   | [.str _, .str id, .str docText, obj@(.obj _)] =>
     if isExplainOptionsObj obj then
       match parseExplainOptsObj obj cliStrict with
-      | .ok (maxJ, strict) => return runExplainDocument id docText none extraLib strict maxJ
+      | .ok (maxJ, strict) => return runExplainDocument id docText none extraLib strict maxJ swrlProfile
       | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
     else
       match parseImportsObj obj with
-      | .ok lib => return runExplainDocument id docText none (lib ++ extraLib) cliStrict 5
+      | .ok lib => return runExplainDocument id docText none (lib ++ extraLib) cliStrict 5 swrlProfile
       | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
   | [.str _, .str id, .str docText, impJson@(.obj _), optJson@(.obj _)] =>
     match parseImportsObj impJson, parseExplainOptsObj optJson cliStrict with
-    | .ok lib, .ok (maxJ, strict) => return runExplainDocument id docText none (lib ++ extraLib) strict maxJ
+    | .ok lib, .ok (maxJ, strict) => return runExplainDocument id docText none (lib ++ extraLib) strict maxJ swrlProfile
     | .error e, _ | _, .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
   | [.str _, .str id, .str docText, .str qText, obj@(.obj _)] =>
     if isExplainOptionsObj obj then
       match parseExplainOptsObj obj cliStrict with
-      | .ok (maxJ, strict) => return runExplainDocument id docText (some qText) extraLib strict maxJ
+      | .ok (maxJ, strict) => return runExplainDocument id docText (some qText) extraLib strict maxJ swrlProfile
       | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
     else
       match parseImportsObj obj with
-      | .ok lib => return runExplainDocument id docText (some qText) (lib ++ extraLib) cliStrict 5
+      | .ok lib => return runExplainDocument id docText (some qText) (lib ++ extraLib) cliStrict 5 swrlProfile
       | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
   | [.str _, .str id, .str docText, .str qText, impJson@(.obj _), optJson@(.obj _)] =>
     match parseImportsObj impJson, parseExplainOptsObj optJson cliStrict with
-    | .ok lib, .ok (maxJ, strict) => return runExplainDocument id docText (some qText) (lib ++ extraLib) strict maxJ
+    | .ok lib, .ok (maxJ, strict) => return runExplainDocument id docText (some qText) (lib ++ extraLib) strict maxJ swrlProfile
     | .error e, _ | _, .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
   | _ => return (2, response "UNSUPPORTED" false
     [("reason", toJson "expected [\"sabrina-explain-v1\", id, ontologyText, (optional queryOfn), (optional importsObj), (optional optionsObj)]")])
