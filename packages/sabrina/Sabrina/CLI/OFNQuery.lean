@@ -244,6 +244,11 @@ private def tryObjectConsistency (ofnText : String) (lib : List (IRI × String))
     (("decision_basis", toJson (basis ++ "-v1")) ::
       ("profile", encodeProfile qp basis) :: context))
 
+/-- Above this many module axioms, the classification engines go before the bounded search even
+    when a dedicated data reduction applies. Both routes return certified answers, so this
+    only chooses speed: the bounded search scales poorly, the engines decide large inputs fast. -/
+private def enginesFirstAxioms : Nat := 64
+
 private def usesReal (p : Problem) : Bool :=
   p.allDataAtoms.any fun
     | .datatype t | .restriction t _ => t == owlReal
@@ -373,10 +378,9 @@ def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalS
     profile applied (`prepareSWRLProfile`). Returns the hierarchy and the engine name. -/
 def classifyResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat := 8)
     (profilePairs : Bool := false) (strategy : Strategy := {})
-    (swrlProfile : SWRLProfile := .dlSafe) (consistencyOnly : Bool := false) :
+    (swrlProfile : SWRLProfile := .dlSafe) (outputClasses? : Option (List IRI) := none) :
     Except String (Classification.ClassHierarchy × String) := Id.run do
-  -- `consistencyOnly` classifies no class: every engine still decides consistency.
-  let outputClasses? : Option (List IRI) := if consistencyOnly then some [] else none
+  -- `outputClasses?` restricts the classified signature; `some []` decides consistency only.
   let trimAux := fun (h : Classification.ClassHierarchy) (g : Option IRI) =>
     if g.isSome then { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
     else h
@@ -433,7 +437,7 @@ def classifyResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat :
 def decideResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat := 8)
     (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe) :
     Except String (Bool × String) :=
-  (classifyResolvedWithRules closure numWorkers false strategy swrlProfile (consistencyOnly := true)).map
+  (classifyResolvedWithRules closure numWorkers false strategy swrlProfile (outputClasses? := some [])).map
     fun (h, engine) => (h.consistent, engine)
 
 /-- Rule-aware entailment by consistency (`SWRL.counterexample_satWithRules_iff`, and
@@ -449,6 +453,18 @@ def entailsResolvedWithRules (closure : ResolvedOFNClosure) (qAx : Axiom) (numWo
   let base := { closure with declarations := closure.declarations ++ qDecls }
   let decide := fun (extra : List Axiom) =>
     decideResolvedWithRules { base with ontology := extra ++ base.ontology } numWorkers strategy swrlProfile
+  -- A subsumption between named classes: a classification restricted to the two classes decides
+  -- consistency and entailment together (`classifyOntologyWith_sound_complete`), which the
+  -- per-class engines do far faster than consistency with an `A ⊓ ¬B` witness added.
+  let named := fun (c : IRI) => c != thing && c != nothing
+  if let .subClassOf (.named a) (.named b) := qAx then
+    if named a && named b then
+      if let .ok (h, e) := classifyResolvedWithRules base numWorkers false strategy swrlProfile
+          (outputClasses? := some [a, b].eraseDups) then
+        if !h.consistent then return (.inconsistent, e)
+        if a == b || h.subsumptions.contains (a, b) then return (.entailed, e)
+        let (withQuery, e2) ← decide [qAx]
+        return (if withQuery then .independent else .refuted, e2)
   let (consistent, e0) ← decide []
   if !consistent then return (.inconsistent, e0)
   let (counterexample, e1) ← decide [negAx]
@@ -621,7 +637,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
   -- Without custom limits, the classification engines (the ones `--classify` uses) decide
   -- consistency; the bounded search below runs only when they cannot or limits were given.
   -- Data features with a dedicated exact reduction keep it first, so its basis is reported.
-  if allowExact && exactBasis?.isNone then
+  if allowExact && (exactBasis?.isNone || qp.fullAxiomCount > enginesFirstAxioms) then
     if let some r := byClassification () then return r
   let some ev := propose p limits | do
     if allowExact then
@@ -634,7 +650,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
         return (0, response verdict true
           (("decision_basis", toJson (basis ++ "-v1")) ::
             ("profile", encodeProfile qp basis) :: context))
-      if exactBasis?.isSome then
+      if (exactBasis?.isSome && qp.fullAxiomCount ≤ enginesFirstAxioms) then
         if let some r := byClassification () then return r
     return (2, response "UNKNOWN" false
       (("reason", toJson "SROIQ(D) search could not certify consistency within interactive limits") ::
@@ -840,7 +856,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       if let some verdict := tryGrounding () then return verdict
       if !strictOwl2DL then if let some r := primary [] qp then return r
       return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
-    if allowExact && exactBasis?.isNone then
+    if allowExact && (exactBasis?.isNone || qp.moduleAxiomCount > enginesFirstAxioms) then
       if let some r := primary ctx qp then return r
     let pair := do
       let a ← propose (counterProblem p q) limits
@@ -850,7 +866,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       if allowExact then
         if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
           return res
-      if allowExact && exactBasis?.isSome then
+      if allowExact && (exactBasis?.isSome && qp.moduleAxiomCount ≤ enginesFirstAxioms) then
         if let some r := primary ctx qp then return r
       return (2, response "UNKNOWN" false
         (("reason", toJson "SROIQ(D) search could not produce both certificates within interactive limits") ::
@@ -866,7 +882,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       if let some err := checkRoleRestrictions (inclusionProblem p q) then
         if !strictOwl2DL then if let some r := primary [] qp then return r
         return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
-    if allowExact && exactBasis?.isNone then
+    if allowExact && (exactBasis?.isNone || qp.moduleAxiomCount > enginesFirstAxioms) then
       if let some r := primary ctx qp then return r
     let pair1 := do
       return (⟨← propose (counterProblem p q1) limits, ← propose (inclusionProblem p q1) limits⟩ : InclusionEvidence)
@@ -876,7 +892,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       if allowExact then
         if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
           return res
-      if allowExact && exactBasis?.isSome then
+      if allowExact && (exactBasis?.isSome && qp.moduleAxiomCount ≤ enginesFirstAxioms) then
         if let some r := primary ctx qp then return r
       return (2, response "UNKNOWN" false
         (("reason", toJson "SROIQ(D) search could not certify equivalence within interactive limits") ::
