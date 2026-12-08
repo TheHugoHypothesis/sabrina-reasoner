@@ -506,8 +506,26 @@ private def twoSuccessors :=
 #guard unrankedOFNReports twoSuccessors "SATISFIABLE" "ranked-role-bounds-v1"
 #guard unrankedOFNReports (twoSuccessors ++ " ClassAssertion(ObjectMaxCardinality(1 :s :C) :a)")
   "INCONSISTENT_ONTOLOGY" "ranked-role-bounds-v1"
--- The original non-simple chain head cannot be used in a number restriction.
-#guard (unrankedOFNResponse "ClassAssertion(ObjectMinCardinality(2 :r :C) :a)").1 == 2
+-- The non-simple chain head in a number restriction violates OWL 2 DL. The lenient profile still
+-- decides it with the classification engines, whose certificates do not need simple roles.
+#guard unrankedOFNReports "ClassAssertion(ObjectMinCardinality(2 :r :C) :a)"
+  "SATISFIABLE" "classification-consistency-v1"
+#guard unrankedOFNReports
+  "ClassAssertion(ObjectMinCardinality(2 :r :C) :a) ClassAssertion(ObjectMaxCardinality(1 :r owl:Thing) :a)"
+  "INCONSISTENT_ONTOLOGY" "classification-consistency-v1"
+-- The strict profile rejects it up front.
+#guard
+  let (code, body) := Sabrina.CLI.OFNQuery.run (Lean.Json.arr #[
+    Lean.toJson "sabrina-ofn-query-v1", Lean.toJson "unranked-role-chain",
+    Lean.toJson (r#"Prefix(:=<http://example.org/>)
+Ontology(
+  SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r) ObjectInverseOf(:r)) :r)
+  ObjectPropertyAssertion(:r :b :a)
+  ObjectPropertyAssertion(:r :b :b)
+  DifferentIndividuals(:a :b)
+  ClassAssertion(ObjectMinCardinality(2 :r :C) :a))"#),
+    Lean.Json.mkObj [("dl_profile", Lean.toJson "owl2-dl-strict")]])
+  code == 2 && (body.getObjValAs? String "verdict").toOption == some "UNSUPPORTED"
 
 private def realOFNReports (range verdict : String) (basis := "sroiqd-real-reduction-v1") : Bool :=
   let ofn := r#"Prefix(:=<http://example.org/>)

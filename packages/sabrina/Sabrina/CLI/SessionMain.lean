@@ -428,6 +428,10 @@ private def handleCheckConsistency (st : SessionState) (obj : Std.TreeMap.Raw St
     ("ok", toJson false), ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false),
     ("reason", toJson "active ontology outside normalized SROIQ(D)")]
   if let some err := checkRoleRestrictions p then
+    -- Lenient profile: the classification engines' certificates do not need simple roles.
+    if !st.strict then
+      let r := consistencyByClassification st
+      if (r.getObjValAs? Bool "lean_verified").toOption == some true then return r
     return Json.mkObj [("ok", toJson false), ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)]
   -- Without custom limits, the classification engines decide; the bounded search is the fallback.
   if noCustomLimits obj then
@@ -530,6 +534,8 @@ private def handleQuery (st : SessionState) (obj : Std.TreeMap.Raw String Json c
   match incs with
   | [q] =>
     if let some err := checkRoleRestrictions (inclusionProblem p q) then
+      if !st.strict then
+        if let .ok r := queryByConsistency st qText qAx (some qp.extractedModule) then return r
       return Json.mkObj [("ok", toJson false), ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)]
     if noCustomLimits obj then
       if let .ok r := queryByConsistency st qText qAx (some qp.extractedModule) then return r
@@ -554,7 +560,10 @@ private def handleQuery (st : SessionState) (obj : Std.TreeMap.Raw String Json c
       ("certificate", cert)]
   | qs =>
     for q in qs do
-      if let some err := checkRoleRestrictions (inclusionProblem p q) then return unsupported err
+      if let some err := checkRoleRestrictions (inclusionProblem p q) then
+        if !st.strict then
+          if let .ok r := queryByConsistency st qText qAx (some qp.extractedModule) then return r
+        return unsupported err
     return byConsistency (some qp.extractedModule) ""
 
 private def handleClassify (st : SessionState) : Json :=

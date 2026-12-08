@@ -558,6 +558,16 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     | .ok none => return classifyFallback "undecided within its limits"
   let qp := Observability.timed "consistency.profile" (fun _ => ModuleExtraction.profileQueryFast ont none)
     (fun _ => [])
+  -- The classification engines. Their certificates are sound without simple roles or regular
+  -- role hierarchies (`checkModel_sound`, `checkEvidence_sound`, `normalizeWithDefs_sat_iff`), so
+  -- the lenient profile also uses them where OWL 2 DL role restrictions are violated.
+  let byClassification := fun (_ : Unit) =>
+    match decideResolvedWithRules closure 8 {} opts.swrlProfile with
+    | .ok (sat, engine) =>
+      some ((0 : UInt32), response (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY") true
+        (("decision_basis", toJson "classification-consistency-v1") :: ("engine", toJson engine) ::
+          ("profile", encodeProfile qp "classification-pipeline") :: context))
+    | .error _ => none
   -- Fast path: polynomial EL++ consequence-based classifier
   if qp.moduleFragment == .el then
     if let some elAxs := Observability.timed "consistency.normalize_el" (fun _ => normalizeEL ont)
@@ -565,6 +575,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
       if let some err := checkELRoleRegularity elAxs then
         if !strictOwl2DL then
           if let some verdict := tryObjectConsistency ofnText lib qp context then return verdict
+          if let some r := byClassification () then return r
         return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ("profile", encodeProfile qp "el-polynomial") :: context))
       if let some res := Observability.timed "consistency.el" (fun _ => decideELConsistency elAxs)
           (fun r => [("answered", .bool r.isSome)]) then
@@ -605,17 +616,11 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
       (fun r => [("ok", .bool r.isNone)]) then
     if !strictOwl2DL then
       if let some verdict := tryObjectConsistency ofnText lib qp context then return verdict
+      if let some r := byClassification () then return r
     return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
   -- Without custom limits, the classification engines (the ones `--classify` uses) decide
   -- consistency; the bounded search below runs only when they cannot or limits were given.
   -- Data features with a dedicated exact reduction keep it first, so its basis is reported.
-  let byClassification := fun (_ : Unit) =>
-    match decideResolvedWithRules closure 8 {} opts.swrlProfile with
-    | .ok (sat, engine) =>
-      some ((0 : UInt32), response (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY") true
-        (("decision_basis", toJson "classification-consistency-v1") :: ("engine", toJson engine) ::
-          ("profile", encodeProfile qp "classification-pipeline") :: context))
-    | .error _ => none
   if allowExact && exactBasis?.isNone then
     if let some r := byClassification () then return r
   let some ev := propose p limits | do
@@ -735,7 +740,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     | .error err =>
       let first := if why.isEmpty then [] else [("first_attempt", toJson why)]
       (2, response "UNSUPPORTED" false (("reason", toJson err) :: first ++ ctx))
-  -- Primary engine without custom limits. Rule-free queries use the ⊥-module, which preserves
+  -- Primary engine without custom limits; also the lenient profile's engine where OWL 2 DL role
+  -- restrictions are violated (its certificates do not need simple roles). Rule-free queries use the ⊥-module, which preserves
   -- entailment (`Profile.extractBotModule_entails_iff`); rules need the whole ontology.
   let primary := fun (_ : List (String × Json)) (qp : QueryProfile) =>
     let target := if hasRules then closure else { closure with ontology := qp.extractedModule }
@@ -766,6 +772,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       | some dp =>
         if let some err := checkRoleRestrictions dp.2 then
           if let some verdict := tryGrounding () then return verdict
+          if !strictOwl2DL then if let some r := primary [] qp then return r
           return (2, response "UNSUPPORTED" false
             (("reason", toJson err) :: ("profile", encodeProfile qp "sroiqd-tableau") :: context))
         pure (some dp)
@@ -774,6 +781,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     if let some elAxs := normalizeEL qp.extractedModule then
       if let some err := checkELRoleRegularity elAxs then
         if let some verdict := tryGrounding () then return verdict
+        if !strictOwl2DL then if let some r := primary [] qp then return r
         return (2, response "UNSUPPORTED" false
           (("reason", toJson err) :: ("profile", encodeProfile qp "el-polynomial") :: context))
       if let some (verdict, cert) := tryELQuery elAxs qAx then
@@ -830,6 +838,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   | [q] =>
     if let some err := checkRoleRestrictions (inclusionProblem p q) then
       if let some verdict := tryGrounding () then return verdict
+      if !strictOwl2DL then if let some r := primary [] qp then return r
       return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
     if allowExact && exactBasis?.isNone then
       if let some r := primary ctx qp then return r
@@ -855,6 +864,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   | [q1, q2] =>
     for q in [q1, q2] do
       if let some err := checkRoleRestrictions (inclusionProblem p q) then
+        if !strictOwl2DL then if let some r := primary [] qp then return r
         return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
     if allowExact && exactBasis?.isNone then
       if let some r := primary ctx qp then return r

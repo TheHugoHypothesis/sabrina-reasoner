@@ -71,8 +71,8 @@ A profile chooses the semantics; `--strategy` and `--budget` only choose engines
 
 | Profile | Meaning |
 |---|---|
-| `--dl-profile owl2-dl` *(default)* | OWL 2 Direct Semantics with lenient structural checks. |
-| `--dl-profile owl2-dl-strict` | Also enforce W3C §5.8.1–§5.8.2 typing/punning and the §11.2 global restrictions. |
+| `--dl-profile owl2-dl` *(default)* | OWL 2 Direct Semantics with lenient structural checks. Inputs that break the §11.2 role restrictions (a non-simple role in a number restriction, `ObjectHasSelf` or a disjointness; an irregular role hierarchy) are still decided wherever a certificate exists: the checked models and refutations do not depend on those restrictions. Reasoning there is undecidable in general, so an input may stay `UNSUPPORTED` with the violated restriction as the reason. |
+| `--dl-profile owl2-dl-strict` | Also enforce W3C §5.8.1–§5.8.2 typing/punning and the §11.2 global restrictions: a violating input is `UNSUPPORTED` before any reasoning. |
 | `--swrl-profile dl-safe` *(default)* | Motik–Sattler–Studer DL-safe semantics (rule variables bind to named individuals) with the W3C `swrlb:` built-ins. Recursive successor rules (`swrlb:add(?y, ?x, 1)`) are decided by the bounded-successor reduction when it applies; other rules by eager or lazy (CEGAR) grounding. |
 | `--swrl-profile bounded-successor` | The same DL-safe semantics, decided only by the verified bounded-successor reduction. Inputs outside its fragment are `UNSUPPORTED` with the admission reason, instead of using other groundings. Available in every command. |
 | `--swrl-profile swrltab` | DL-safe semantics extended with the SWRLTab meta built-ins `abox:hasClass(?e, ?H)`, `tbox:isSubClassOf(?H1, ?H2)` and `tbox:isOWLClass(?H)`. Class variables range over the named classes; `hasClass` is a class atom, `isSubClassOf` means the OWL ontology *without the rules* entails the subsumption (stratified, reflexive), `isOWLClass` means a named class. Each such rule is expanded into DL-safe rules (`SWRLTab.expandRule_iff` proves the expansion equivalent); responses report `swrltab_meta_rules` and `swrltab_expanded_rules`. Not a W3C semantics. |
