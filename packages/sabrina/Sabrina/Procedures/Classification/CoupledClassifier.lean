@@ -397,7 +397,7 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
     if open_.size ≥ 2 then
       let negs := open_.filterMap fun bj => c.table.lookup (.lit bj.1 false)
       if negs.size == open_.size then
-        if let .sat g := searchSatCoupled c sctxSat (#[idxA] ++ negs) cache (min params.satBudget 1500) 0 then
+        if let .sat g := searchSatCoupled c sctxSat (#[idxA] ++ negs) cache params.satBudget params.satLevels then
           models := models.push g
     -- Phase 2: Resolve leftover candidates (usually 0!)
     let mut extraSubs : Array (IRI × Nat × IntRefute) := #[]
@@ -526,7 +526,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
   -- Optionally stack `sharedModels[0]` onto `(stBase, critBase)` when enough critical classes
   -- remain (`searchClasses ≥ 512`) to amortize certifying the stacked state.
   let stackPre? : Option (State × Array Bool × LocalCertCtx) :=
-    if searchClasses < 512 || stBase.rep.size > 50_000 then none
+    if searchClasses < 512 || stBase.rep.size * ctxBase.visByPair.size > 50_000_000 then none
     else match sharedModels[0]? with
       | some gBase =>
         if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
@@ -1727,7 +1727,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
       match coupledClassStatusAtBase core core.index
           (runWithABox core namedClasses (aboxSeeds p)).2.1 stBase critBase a with
       | some (_, _, clashed, crit) => !clashed && crit
-      | none => true) < 512 || stBase.rep.size > 50_000 then none
+      | none => true) < 512 || stBase.rep.size * ctxBase.visByPair.size > 50_000_000 then none
     else match sharedModels[0]? with
       | some gBase =>
         if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then

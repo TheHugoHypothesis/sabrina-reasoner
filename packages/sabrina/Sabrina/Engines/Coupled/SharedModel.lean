@@ -540,7 +540,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
       satToLoc := satToLoc.insert v u
   let mut m0 := critNodes.size
   if m0 == 0 then return none
-  if m0 > 30_000 && sctx.ctx.auto?.isSome then return none
+  if m0 * sctx.ctx.visByPair.size > 25_000_000 then return none
   if m0 * sctx.ctx.unsupTBox.size > 2_000_000 then
     if prefSeed == 0 && !allowCritNoms then
       if let some (gFull, sctxSlice, sliceSeeds) := buildHubSliceInputs c sctx then
@@ -730,7 +730,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
 
   -- Resolve open disjunctions, deterministic propagation, new existentials, `.max`, `unsupTBox`, chains
   let mut step6Dirty := true
-  let maxRounds := if m0 > 4096 && sctx.ctx.auto?.isSome then 8 else 20
+  let maxRounds := 20
   for _round in [0:maxRounds] do
     let mut changed := false
 
@@ -794,6 +794,8 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
         if let .all ρ' g' := t.nodes.getD j .top then
           affAlls := affAlls.modify u (·.push (ρ', g'))
           step6Dirty := true
+      if !(sctx.ctx.accStatesForFiller.getD j #[]).isEmpty then
+        step6Dirty := true
 
       -- Helper to push label `(u', k)` inline
       let mut pendingAdds : Array (Nat × Nat) := #[]

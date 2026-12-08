@@ -1019,7 +1019,7 @@ private def rewriteExactInclusions : Axiom → List Axiom
     if isNamedExpr a || isNamedExpr b then [.equivalentClasses [a, b]]
     else splitUnionInclusion a b ++ splitUnionInclusion b a
   | .disjointClasses cs =>
-    if cs.any (fun | .objectSome _ _ => true | _ => false) then
+    if (cs.countP fun | .objectSome _ _ => true | _ => false) ≥ 2 then
       rewriteDisjoint cs
     else [.disjointClasses cs]
   | .objectPropertyDomain r c => [.objectPropertyRange r.converse c]

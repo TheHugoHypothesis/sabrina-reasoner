@@ -60,6 +60,7 @@ structure CoupledSearchCtx where
   satChainInByRole : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) := #[] -- v ↦ (stepRole ↦ #[(q', #[(ρ', g')])])
   relStepsByRole : Std.HashMap Nat (Array (Nat × Nat)) := {} -- stepRole ↦ #[(q, q')] for q ∈ ctx.relStates
   hasAnyNom : Bool := false
+  hasMultiMin : Bool := false
   /-- Cap on local completion-graph nodes per query. Not ontology-tuned: `searchSatCoupled` doubles it
       (and quadruples the call budget) each time a query ends `.incomplete`. -/
   maxLocalNodes : Nat := 96
@@ -417,6 +418,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     objAssByNom, objAssByTgt, negObjByRole, dataAssByNom,
     satActive, satBackAlls, satChainInByRole, relStepsByRole,
     hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false,
+    hasMultiMin := t.nodes.any fun nd => match nd with | .min n _ _ => n ≥ 2 | _ => false,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
     unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs,
     existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl,
