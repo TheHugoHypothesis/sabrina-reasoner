@@ -27,6 +27,7 @@ SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrin
   - Turtle 1.1 (`.ttl`)
   - RDF/XML 1.1 (`.owl`, `.rdf`, `.xml`)
   - DL-Safe SWRL rules embedded in any of the three formats
+  - SQWRL queries (rules using any `http://sqwrl.stanford.edu/` built-in, such as `sqwrl:select`) are queries, not axioms: they are left out of reasoning and counted in the `ignored_sqwrl_queries` response field
 - **Multi-file `owl:imports`:**
   - `--catalog <path/to/catalog-v001.xml>` — loads a Protégé / OASIS XML import catalog (can be passed multiple times).
   - `--import-dir <dir>` — scans a directory of ontology files to resolve `owl:imports` (can be passed multiple times).

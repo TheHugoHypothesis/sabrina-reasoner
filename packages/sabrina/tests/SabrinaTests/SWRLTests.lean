@@ -952,4 +952,31 @@ Ontology(<http://example.org/cegar/subsumption>
     | none => false
   | .error _ => false
 
+/-! SQWRL queries (`sqwrl:select` and friends) are dropped before reasoning and counted
+    in `ignored_sqwrl_queries`; ordinary rules in the same document are kept. -/
+private def sqwrlDoc : String := "Prefix(:=<http://example.org/sqwrl#>)
+Prefix(sqwrl:=<http://sqwrl.stanford.edu/ontologies/built-ins/3.4/sqwrl.owl#>)
+Ontology(<http://example.org/sqwrl>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(NamedIndividual(:a))
+ClassAssertion(:A :a)
+DLSafeRule(Body(ClassAtom(:A Variable(:x))) Head(BuiltInAtom(sqwrl:select Variable(:x)) ClassAtom(:B Variable(:x))))
+DLSafeRule(Body(ClassAtom(:B Variable(:x))) Head(ClassAtom(:A Variable(:x))))
+)
+"
+
+#guard
+  match parseDocument sqwrlDoc with
+  | .ok doc => (doc.rules.filter Sabrina.CLI.isSQWRLQuery).length == 1 &&
+      (doc.rules.filter (!Sabrina.CLI.isSQWRLQuery ·)).length == 1
+  | .error _ => false
+
+#guard
+  let (code, j) := OFNQuery.runClassifyDocument "sqwrl" sqwrlDoc [] false 2 true
+  code == 0 &&
+  (j.getObjValAs? String "verdict").toOption == some "CLASSIFIED" &&
+  (j.getObjValAs? Nat "ignored_sqwrl_queries").toOption == some 1 &&
+  (j.getObjValAs? Nat "swrl_rules").toOption == some 1
+
 end SabrinaTests.SWRLTests

@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Sabrina.Frontend.IO.FunctionalSyntax
+import Sabrina.CLI.SQWRL
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Frontend.Preprocess.Normalize
@@ -161,6 +162,8 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib false with
     | .ok r => pure r
     | .error err => return ({}, Json.mkObj [("ok", toJson false), ("error", toJson s!"parse/import error: {err}")])
+  -- SQWRL queries are not axioms (see `Sabrina.CLI.SQWRL`).
+  let (closure, nSQWRL) := Sabrina.CLI.dropSQWRLQueries closure
   let prefixes := closure.prefixes
   let ont := closure.ontology
   if !closure.rules.isEmpty then
@@ -209,7 +212,7 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     ("tbox_axioms", toJson ont.length),
     ("swrl_rules", toJson closure.rules.length),
     ("fragment", toJson frag.name),
-    ("mode", toJson (currentMode st))]
+    ("mode", toJson (currentMode st))] |>.setObjVal! "ignored_sqwrl_queries" (toJson nSQWRL)
   return (st, res)
 
 private def handleAssert (st : SessionState) (obj : Std.TreeMap.Raw String Json compare) : SessionState × Json := Id.run do

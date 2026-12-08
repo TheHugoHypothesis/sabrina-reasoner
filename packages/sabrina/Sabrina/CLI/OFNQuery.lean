@@ -1,4 +1,5 @@
 import Sabrina.CLI.Response
+import Sabrina.CLI.SQWRL
 import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.StreamingXML
@@ -34,7 +35,7 @@ import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 
 namespace Sabrina.CLI.OFNQuery
 
-open Sabrina.CLI (response)
+open Sabrina.CLI (response dropSQWRLQueries responseSQWRL)
 
 open Lean Sabrina.OWL2 Sabrina.OWL2.FunctionalSyntax Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes Sabrina.OWL2.Profile Sabrina.OWL2.EL
@@ -276,6 +277,9 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strictOwl2DL with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"parse/import error: {err}") :: baseContext))
+  -- SQWRL queries are not axioms: drop them and report the count in every later response.
+  let (closure, nSQWRL) := dropSQWRLQueries closure
+  let response := responseSQWRL nSQWRL
   let ont := closure.ontology
   if strictOwl2DL then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms ont closure.rules then
@@ -418,6 +422,9 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strictOwl2DL with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"parse/import error: {err}") :: baseContext))
+  -- SQWRL queries are not axioms: drop them and report the count in every later response.
+  let (closure, nSQWRL) := dropSQWRLQueries closure
+  let response := responseSQWRL nSQWRL
   let prefixes := closure.prefixes
   let rawOnt := closure.ontology
   let qAx ← match parseQueryAxiom prefixes queryText with
@@ -744,6 +751,9 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => []) with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
+  -- SQWRL queries are not axioms: drop them and report the count in every later response.
+  let (closure, nSQWRL) := dropSQWRLQueries closure
+  let response := responseSQWRL nSQWRL
   if strict then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
       return (2, response "UNSUPPORTED" false [
@@ -921,6 +931,9 @@ def runRealize (j : Json) (cliStrict : Bool := false)
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
+  -- SQWRL queries are not axioms: drop them and report the count in every later response.
+  let (closure, nSQWRL) := dropSQWRLQueries closure
+  let response := responseSQWRL nSQWRL
   if strict then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
       return (2, response "UNSUPPORTED" false [
@@ -966,6 +979,9 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     | .ok r => pure r
     | .error err =>
       return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)], none)
+  -- SQWRL queries are not axioms: drop them and report the count in every later response.
+  let (closure, nSQWRL) := dropSQWRLQueries closure
+  let response := responseSQWRL nSQWRL
   if strict then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
       return (2, response "UNSUPPORTED" false [
@@ -1122,6 +1138,9 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
     | .ok r => pure r
     | .error err =>
       return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
+  -- SQWRL queries are not axioms: drop them and report the count in every later response.
+  let (closure, nSQWRL) := dropSQWRLQueries closure
+  let response := responseSQWRL nSQWRL
   match queryText? with
   | none =>
     if strict then
