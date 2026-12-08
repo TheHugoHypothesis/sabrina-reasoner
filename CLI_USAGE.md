@@ -251,7 +251,7 @@ p = subprocess.run([sys.argv[3]], input=json.dumps(req), text=True, capture_outp
 print(p.stdout)
 ' my_ontology.ttl "SubClassOf(:Dog :Animal)" "$SABRINA" | jq .
 ```
-*(You can also pass `--catalog catalog-v001.xml`, `--dl-profile`, `--strict-owl2dl` or `--swrl-profile` to `"$SABRINA"` when piping JSON on `stdin`; they are the defaults for the request. Inside a request, an options object such as `{"dl_profile": "owl2-dl-strict", "swrl_profile": "swrltab"}` sets them per request. When the fast SWRL consistency check cannot decide a rule-bearing ontology, this request type answers `UNKNOWN`; `--classify` and `sabrina-session` decide consistency completely.)*
+*(You can also pass `--catalog catalog-v001.xml`, `--dl-profile`, `--strict-owl2dl` or `--swrl-profile` to `"$SABRINA"` when piping JSON on `stdin`; they are the defaults for the request. Inside a request, an options object such as `{"dl_profile": "owl2-dl-strict", "swrl_profile": "swrltab"}` sets them per request. For a rule-bearing ontology, a consistency request first tries the fast SWRL check and otherwise decides consistency by rule-aware classification (`"decision_basis": "rule-aware-classification-v1"`), as `--classify` and `sabrina-session` do.)*
 
 ---
 
@@ -328,7 +328,7 @@ Every `sabrina-query` response includes `"verdict"` and `"lean_verified"` (sessi
 | `INCONSISTENT_ONTOLOGY` | The ontology has no model (unsatisfiable). |
 | `EXPLAINED` | Minimal justification(s) computed for inconsistency or entailment. |
 | `NOT_ENTAILED` | With `--explain --query`: the queried axiom is not entailed. |
-| `UNKNOWN` | Undecided: a limit-bounded search (`max_worlds` / `max_steps`) or the fast SWRL consistency check ran out. Not a certified answer. |
+| `UNKNOWN` | Undecided: a limit-bounded SROIQ(D) search (`max_worlds` / `max_steps`) in `sabrina-ofn-query-v1` or `sabrina-session` ran out. Not a certified answer. |
 | `REJECTED` | An engine produced evidence that the Kernel checker refused; nothing is reported as true. Please report it. |
 | `UNSUPPORTED` | Parse error, invalid flag or profile, strict-profile violation, a built-in without semantics in the chosen SWRL profile, or input outside the admitted fragment (check `"reason"`). |
 
