@@ -661,10 +661,11 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
     out := out.push locEdges
     nextGroup := nextGroup.push maxGrp
     let mut hasOpenDisj := false
+    let mut affU : Array (Nat × Nat) := #[]
     for j in ll do
       if sctx.isAffAllArr.getD j false then
         if let .all ρ' g' := t.nodes.getD j .top then
-          affAlls := affAlls.modify u (·.push (ρ', g'))
+          affU := affU.push (ρ', g')
       if sctx.isDataId.getD j false && !hasDataNode.contains u then
         hasDataNode := hasDataNode.insert u
         dataNodes := dataNodes.push u
@@ -681,6 +682,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
         hasNom := hasNom.set! u true
         queue := queue.push (u, j)
       | _ => pure ()
+    if !affU.isEmpty then affAlls := affAlls.set! u affU
     if hasOpenDisj then openDisjNodes := openDisjNodes.push u
 
   for u in [0:m0] do
@@ -741,12 +743,13 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
       for u in curDisj do
         if bad.getD u true then continue
         let mut madeChoice := false
-        let llU := labelList[u]!
-        for j in llU do
+        let lenU := (labelList[u]!).size
+        for idx in [0:lenU] do
           if bad.getD u true then break
+          let j := (labelList[u]!)[idx]!
           if let .disj l r := t.nodes.getD j .top then
-            let labU := labels[u]!
-            if !labeledAlternative t labU t.nodes.size l && !labeledAlternative t labU t.nodes.size r then
+            if !labeledAlternative t (labels[u]!) t.nodes.size l &&
+               !labeledAlternative t (labels[u]!) t.nodes.size r then
               let leaves ← match disjLeavesCache[j]? with
                 | some arr => pure arr
                 | none =>
@@ -761,7 +764,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
               let mut picked? : Option Nat := none
               for off in [0:kLen] do
                 let cand := leaves[(start + off) % kLen]!
-                if canSafelyAddLeaf u labU (labelList.getD u #[]) cand nomClaimedBy then
+                if canSafelyAddLeaf u (labels[u]!) (labelList.getD u #[]) cand nomClaimedBy then
                   picked? := some cand
                   break
               match picked? with
@@ -994,23 +997,23 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
       let (u, ρ, f, cnt) := newExists[eHead]!
       eHead := eHead + 1
       if u ≥ rep.size || bad.getD u true then continue
-      let labU := labels[u]!
-      let loU := loops[u]!
-      let edgesU := out[u]!
-      let alreadySat :=
-        (cnt == 1 && loU.contains ρ && labU.contains f) ||
-        (cnt == 1 && edgesU.any fun e =>
-          (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
-          (match e.target with
-           | .localNode u' => (labels.getD u' {}).contains f
-           | .satNode v => (sctx.st.labels.getD v {}).contains f)) ||
-        edgesU.any (fun e => e.role == ρ && e.filler == f && e.count ≥ cnt) ||
-        ((collectMinWitnesses [] (fun e =>
-          let (tLab, tNom) := match e.target with
-            | .localNode u' => (labels.getD u' {}, hasNom.getD u' false)
-            | .satNode v => (sctx.st.labels.getD v {}, sctx.ctx.stHasNom.getD v false)
-          !tNom && (sctx.ix.superRoles.getD e.role #[]).contains ρ && tLab.contains f)
-          edgesU.toList).foldl (fun acc e => acc + e.count) 0 ≥ cnt)
+      let alreadySat : Bool := Id.run do
+        let labU := labels[u]!
+        let loU := loops[u]!
+        let edgesU := out[u]!
+        return (cnt == 1 && loU.contains ρ && labU.contains f) ||
+          (cnt == 1 && edgesU.any fun e =>
+            (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
+            (match e.target with
+             | .localNode u' => (labels.getD u' {}).contains f
+             | .satNode v => (sctx.st.labels.getD v {}).contains f)) ||
+          edgesU.any (fun e => e.role == ρ && e.filler == f && e.count ≥ cnt) ||
+          ((collectMinWitnesses [] (fun e =>
+            let (tLab, tNom) := match e.target with
+              | .localNode u' => (labels.getD u' {}, hasNom.getD u' false)
+              | .satNode v => (sctx.st.labels.getD v {}, sctx.ctx.stHasNom.getD v false)
+            !tNom && (sctx.ix.superRoles.getD e.role #[]).contains ρ && tLab.contains f)
+            edgesU.toList).foldl (fun acc e => acc + e.count) 0 ≥ cnt)
       if alreadySat then continue
 
       let sup := sctx.ix.superRoles.getD ρ #[]
@@ -1021,7 +1024,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
       -- Try Strategy A: `.satNode v` graft
       if !sctx.ctx.hasNonSimpleChar then
         if let some v := sctx.st.nodeOf[f]? then
-          let (okG, backNeed) := canGraftSat labU (labelList[u]!) ρ f cnt v
+          let (okG, backNeed) := canGraftSat (labels[u]!) (labelList[u]!) ρ f cnt v
           if okG then
             let vLab := sctx.st.labels.getD v {}
             let grp := nextGroup[u]!
@@ -1094,7 +1097,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                                 if !ufLab.contains kk then ok := false; break
                         else
                           for (ff, kk) in exR do
-                            if labU.contains ff && !ufLab.contains kk then ok := false; break
+                            if (labels[u]!).contains ff && !ufLab.contains kk then ok := false; break
                 if ok && hasMaxNode.contains uf then ok := false
                 if ok then
                   let grp := nextGroup[u]!
@@ -1154,7 +1157,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                       seedSet := seedSet.insert kk
               else
                 for (ff, kk) in exR do
-                  if labU.contains ff then seedSet := seedSet.insert kk
+                  if (labels[u]!).contains ff then seedSet := seedSet.insert kk
         let seedArr := seedSet.toArray.qsort (· < ·)
         let mut reused := false
         if let some uOld := seedToNode[seedArr]? then
