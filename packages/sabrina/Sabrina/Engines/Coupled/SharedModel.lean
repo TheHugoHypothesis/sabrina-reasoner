@@ -176,7 +176,20 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
   if touchedPairs.isEmpty then
     return (nullAdds, missSatList, badNodes)
   let flatSize := curM * stride
-  let useFlat := flatSize ≤ 16_000_000
+  let useFlat := flatSize ≤ 128_000_000
+  let byteSize := (flatSize + 7) / 8
+  let numRoles := sctx.ix.superRoles.size
+  let useFlatStep := numRoles > 0 && stride * numRoles ≤ 2_000_000
+  let stepFlat : Array Nat :=
+    if useFlatStep then Id.run do
+      let mut arr := Array.replicate (stride * numRoles) 0
+      for q in [0:stride] do
+        let base := q * numRoles
+        for (a, q') in auto.step.getD q {} do
+          if a < numRoles then
+            arr := arr.set! (base + a) (q' + 1)
+      return arr
+    else #[]
   -- Parallel per-pair BFS: NEVER capture mutable `labels` in `Task.spawn` (which would mark
   -- `labels` MT and break in-place `labels.modify`). Instead pre-filter already-known labels
   -- using read-only `sctx.st.labels[critNodes[u]]`, and filter against `labels` on main thread.
@@ -187,8 +200,8 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
     let mut bads : Array Nat := #[]
     let mut visFlat : ByteArray :=
       if useFlat then Id.run do
-        let mut ba := ByteArray.emptyWithCapacity flatSize
-        for _ in [0:flatSize] do ba := ba.push 0
+        let mut ba := ByteArray.emptyWithCapacity byteSize
+        for _ in [0:byteSize] do ba := ba.push 0
         return ba
       else ByteArray.empty
     let mut qArr : Array Nat := Array.mkEmpty 256
@@ -200,8 +213,11 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
       if useFlat then
         qArr := #[]
         for pk in seeds do
-          if visFlat.get! pk == 0 then
-            visFlat := visFlat.set! pk 1; qArr := qArr.push pk
+          let bIdx := pk >>> 3
+          let mask : UInt8 := (1 : UInt8) <<< (pk &&& 7).toUInt8
+          let b := visFlat.get! bIdx
+          if (b &&& mask) == 0 then
+            visFlat := visFlat.set! bIdx (b ||| mask); qArr := qArr.push pk
         let mut h := 0
         while h < qArr.size do
           let pk := qArr[h]!
@@ -214,10 +230,16 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
               adds := adds.push (u, g')
           let stepQ := auto.step.getD q {}
           if stepQ.isEmpty then continue
+          let qOff := q * numRoles
           let mut uFailed := false
           for (r, v) in satAdj[u]! do
-            let cv := sctx.ctx.stCanonArr.getD v v
-            if let some q' := stepQ[r]? then
+            let q'Opt : Option Nat :=
+              if useFlatStep && r < numRoles then
+                let v1 := stepFlat[qOff + r]!
+                if v1 == 0 then none else some (v1 - 1)
+              else stepQ[r]?
+            if let some q' := q'Opt then
+              let cv := sctx.ctx.stCanonArr.getD v v
               if !stVis.contains (cv, q') then
                 if !sctx.ctx.stHasNom.getD v false then
                   if !missSeen.contains (u, v) then
@@ -225,13 +247,28 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
                 else
                   bads := bads.push u; uFailed := true; break
           if uFailed then continue
-          for (a, u') in locAdj[u]! do
-            if let some q' := stepQ[a]? then
-              let pk' := u' * stride + q'
-              if visFlat.get! pk' == 0 then
-                visFlat := visFlat.set! pk' 1; qArr := qArr.push pk'
+          if useFlatStep then
+            for (a, u') in locAdj[u]! do
+              if a < numRoles then
+                let v1 := stepFlat[qOff + a]!
+                if v1 != 0 then
+                  let pk' := u' * stride + (v1 - 1)
+                  let bIdx := pk' >>> 3
+                  let mask : UInt8 := (1 : UInt8) <<< (pk' &&& 7).toUInt8
+                  let b := visFlat.get! bIdx
+                  if (b &&& mask) == 0 then
+                    visFlat := visFlat.set! bIdx (b ||| mask); qArr := qArr.push pk'
+          else
+            for (a, u') in locAdj[u]! do
+              if let some q' := stepQ[a]? then
+                let pk' := u' * stride + q'
+                let bIdx := pk' >>> 3
+                let mask : UInt8 := (1 : UInt8) <<< (pk' &&& 7).toUInt8
+                let b := visFlat.get! bIdx
+                if (b &&& mask) == 0 then
+                  visFlat := visFlat.set! bIdx (b ||| mask); qArr := qArr.push pk'
         for pk in qArr do
-          visFlat := visFlat.set! pk 0
+          visFlat := visFlat.set! (pk >>> 3) 0
       else
         let mut vis : Std.HashSet Nat := {}
         qArr := #[]
@@ -250,10 +287,16 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
               adds := adds.push (u, g')
           let stepQ := auto.step.getD q {}
           if stepQ.isEmpty then continue
+          let qOff := q * numRoles
           let mut uFailed := false
           for (r, v) in satAdj[u]! do
-            let cv := sctx.ctx.stCanonArr.getD v v
-            if let some q' := stepQ[r]? then
+            let q'Opt : Option Nat :=
+              if useFlatStep && r < numRoles then
+                let v1 := stepFlat[qOff + r]!
+                if v1 == 0 then none else some (v1 - 1)
+              else stepQ[r]?
+            if let some q' := q'Opt then
+              let cv := sctx.ctx.stCanonArr.getD v v
               if !stVis.contains (cv, q') then
                 if !sctx.ctx.stHasNom.getD v false then
                   if !missSeen.contains (u, v) then
@@ -261,11 +304,20 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
                 else
                   bads := bads.push u; uFailed := true; break
           if uFailed then continue
-          for (a, u') in locAdj[u]! do
-            if let some q' := stepQ[a]? then
-              let pk' := u' * stride + q'
-              if !vis.contains pk' then
-                vis := vis.insert pk'; qArr := qArr.push pk'
+          if useFlatStep then
+            for (a, u') in locAdj[u]! do
+              if a < numRoles then
+                let v1 := stepFlat[qOff + a]!
+                if v1 != 0 then
+                  let pk' := u' * stride + (v1 - 1)
+                  if !vis.contains pk' then
+                    vis := vis.insert pk'; qArr := qArr.push pk'
+          else
+            for (a, u') in locAdj[u]! do
+              if let some q' := stepQ[a]? then
+                let pk' := u' * stride + q'
+                if !vis.contains pk' then
+                  vis := vis.insert pk'; qArr := qArr.push pk'
     return (adds, missSats, bads)
   let slices : Array (Array (Nat × Nat) × Array (Nat × Nat) × Array Nat) :=
     if touchedPairs.size < 32 then #[runSlice 0 touchedPairs.size]
