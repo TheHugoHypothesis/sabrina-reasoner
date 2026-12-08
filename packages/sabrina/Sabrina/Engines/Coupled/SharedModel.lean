@@ -1716,82 +1716,131 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
               queue := queue.push (u, g'); changed := true
       -- 6b. Chain-existential backward propagation (when `!chainExistTriples.isEmpty` and edges/loops changed)
       if runStep6All && !sctx.ctx.chainExistTriples.isEmpty then
-        let mut locWit : Std.HashMap (Nat × Nat) (Std.HashSet Nat) := {}
-        let mut witQ : Array (Nat × Nat × Nat) := #[]
+        let fStride := max 1 t.nodes.size
+        let mut locWit : Array (Std.HashSet Nat) := Array.replicate curM {}
+        let mut witQU : Array Nat := #[]
+        let mut witQQ : Array Nat := #[]
+        let mut witQF : Array Nat := #[]
+        let mut deadAdds : Array (Nat × Nat) := #[]
         for u in [0:curM] do
           if bad.getD u true then continue
           for f in labelList[u]! do
             for q in sctx.ctx.accStatesForFiller.getD f #[] do
-              if !(locWit.getD (u, q) {}).contains f then
-                locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
-                witQ := witQ.push (u, q, f)
+              if (sctx.ctx.revStepMap.getD q {}).isEmpty then
+                for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                  if !(labels[u]!).contains k then deadAdds := deadAdds.push (u, k)
+              else
+                let pk := q * fStride + f
+                if !(locWit[u]!).contains pk then
+                  locWit := locWit.modify u (·.insert pk)
+                  witQU := witQU.push u; witQQ := witQQ.push q; witQF := witQF.push f
           for e in out[u]! do
             if let .satNode v := e.target then
               let cv := sctx.ctx.stCanonArr.getD v v
               for (q, q') in sctx.relStepsByRole.getD e.role #[] do
+                let isDead := (sctx.ctx.revStepMap.getD q {}).isEmpty
                 for f in sctx.ctx.witnessedAt.getD (cv, q') {} do
-                  if !(locWit.getD (u, q) {}).contains f then
-                    locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
-                    witQ := witQ.push (u, q, f)
+                  if isDead then
+                    for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                      if !(labels[u]!).contains k then deadAdds := deadAdds.push (u, k)
+                  else
+                    let pk := q * fStride + f
+                    if !(locWit[u]!).contains pk then
+                      locWit := locWit.modify u (·.insert pk)
+                      witQU := witQU.push u; witQQ := witQQ.push q; witQF := witQF.push f
         let mut wh := 0
-        while wh < witQ.size do
-          let (u', q', f) := witQ[wh]!
+        while wh < witQU.size do
+          let u' := witQU[wh]!
+          let q' := witQQ[wh]!
+          let f := witQF[wh]!
           wh := wh + 1
           let rmap := sctx.ctx.revStepMap.getD q' {}
           if rmap.isEmpty then continue
           for (a, u) in inn[u']! do
             if u < curM && !bad.getD u true then
               for q in rmap.getD a #[] do
-                if !(locWit.getD (u, q) {}).contains f then
-                  locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
-                  witQ := witQ.push (u, q, f)
+                if (sctx.ctx.revStepMap.getD q {}).isEmpty then
+                  for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                    if !(labels[u]!).contains k then deadAdds := deadAdds.push (u, k)
+                else
+                  let pk := q * fStride + f
+                  if !(locWit[u]!).contains pk then
+                    locWit := locWit.modify u (·.insert pk)
+                    witQU := witQU.push u; witQQ := witQQ.push q; witQF := witQF.push f
           for e in out[u']! do
             if let .localNode u := e.target then
               if u < curM && !bad.getD u true then
                 let a := sctx.ix.inverse.getD e.role e.role
                 for q in rmap.getD a #[] do
-                  if !(locWit.getD (u, q) {}).contains f then
-                    locWit := locWit.alter (u, q) fun o => some ((o.getD {}).insert f)
-                    witQ := witQ.push (u, q, f)
+                  if (sctx.ctx.revStepMap.getD q {}).isEmpty then
+                    for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                      if !(labels[u]!).contains k then deadAdds := deadAdds.push (u, k)
+                  else
+                    let pk := q * fStride + f
+                    if !(locWit[u]!).contains pk then
+                      locWit := locWit.modify u (·.insert pk)
+                      witQU := witQU.push u; witQQ := witQQ.push q; witQF := witQF.push f
           for a in loops[u']! do
             for q in rmap.getD a #[] do
-              if !(locWit.getD (u', q) {}).contains f then
-                locWit := locWit.alter (u', q) fun o => some ((o.getD {}).insert f)
-                witQ := witQ.push (u', q, f)
-        for ((u, q), fs) in locWit do
+              if (sctx.ctx.revStepMap.getD q {}).isEmpty then
+                for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                  if !(labels[u']!).contains k then deadAdds := deadAdds.push (u', k)
+              else
+                let pk := q * fStride + f
+                if !(locWit[u']!).contains pk then
+                  locWit := locWit.modify u' (·.insert pk)
+                  witQU := witQU.push u'; witQQ := witQQ.push q; witQF := witQF.push f
+        for (u, k) in deadAdds do
+          if !bad.getD u true && !(labels[u]!).contains k then
+            if checkLabelClash (labels[u]!) k then
+              bad := bad.set! u true
+            else
+              labels := labels.modify u (·.insert k)
+              labelList := labelList.modify u (·.push k)
+              queue := queue.push (u, k)
+              changed := true
+              step6Dirty := true
+        for wi in [0:witQU.size] do
+          let u := witQU[wi]!
           if u < curM && !bad.getD u true then
-            for f in fs do
-              for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
-                if !(labels[u]!).contains k then
-                  if checkLabelClash (labels[u]!) k then
-                    bad := bad.set! u true
-                  else
-                    labels := labels.modify u (·.insert k)
-                    labelList := labelList.modify u (·.push k)
-                    queue := queue.push (u, k)
-                    changed := true
-                    step6Dirty := true
+            let q := witQQ[wi]!
+            let f := witQF[wi]!
+            for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+              if !(labels[u]!).contains k then
+                if checkLabelClash (labels[u]!) k then
+                  bad := bad.set! u true
+                else
+                  labels := labels.modify u (·.insert k)
+                  labelList := labelList.modify u (·.push k)
+                  queue := queue.push (u, k)
+                  changed := true
+                  step6Dirty := true
         -- Materialize non-nominal `.satNode v`s that gain a missing chain-existential via `inv(e.role)`.
         for u in [0:curM] do
-          if bad.getD u true then continue
+          if bad.getD u true || (locWit[u]!).isEmpty then continue
+          let locWitU := locWit[u]!
           for e in out[u]! do
             if let .satNode v := e.target then
               if !sctx.ctx.stHasNom.getD v false && !missSatV.contains v &&
                  rep.size + missSatList.size < maxNodes then
                 let invA := sctx.ix.inverse.getD e.role e.role
-                let cv := sctx.ctx.stCanonArr.getD v v
-                let vLab := sctx.st.labels.getD v {}
-                let mut needMat := false
-                for (q, q') in sctx.relStepsByRole.getD invA #[] do
-                  for f in locWit.getD (u, q') {} do
-                    if !(sctx.ctx.witnessedAt.getD (cv, q) {}).contains f then
+                let relSteps := sctx.relStepsByRole.getD invA #[]
+                if !relSteps.isEmpty then
+                  let cv := sctx.ctx.stCanonArr.getD v v
+                  let vLab := sctx.st.labels.getD v {}
+                  let mut needMat := false
+                  for pk in locWitU do
+                    let q' := pk / fStride
+                    let f := pk % fStride
+                    for (q, qTo) in relSteps do
+                      if qTo == q' && !(sctx.ctx.witnessedAt.getD (cv, q) {}).contains f then
                         for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
                           if !vLab.contains k then needMat := true; break
                         if needMat then break
-                  if needMat then break
-                if needMat then
-                  missSatV := missSatV.insert v
-                  missSatList := missSatList.push v
+                    if needMat then break
+                  if needMat then
+                    missSatV := missSatV.insert v
+                    missSatList := missSatList.push v
       -- Cleanly materialize the small set of non-nominal `.satNode v`s that blocked chain-universal
       -- or chain-existential propagation, and redirect all local edges pointing to them in a single pass.
       if !missSatList.isEmpty then
