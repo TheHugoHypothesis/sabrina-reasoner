@@ -627,36 +627,43 @@ private def coupledCritABoxBase (core : CoreTBox p) (ix : CoreTBox.Index) (res :
           (fun r => [("ok", .bool r.isSome)])
   else none
 
-/-- Try to build a certified base `(st1, crit1, ctx1)` covering critical ABox individuals
-    (`coupledCritABoxBase`), else refute the ABox. -/
+/-- Try a fast single-individual ABox refutation probe first (catches inconsistent ontologies in
+    milliseconds instead of building a huge critical-ABox model), then try to build a certified
+    base `(st1, crit1, ctx1)` covering critical ABox individuals (`coupledCritABoxBase`), else
+    run the full ABox refutation sweep. -/
 private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (abox : ABoxSeeds) (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI)
     (sig : Std.HashSet IRI) : Option ClassHierarchy :=
-  match coupledCritABoxBase core ix res numWorkers params with
-  | some (st1, crit1, ctx1) =>
-    let params1 := if namedClasses.length ≤ 256 && st1.rep.size > 1000 then
-      { params with sharedSeeds := [] } else params
-    let shared := Observability.timed "coupled.crit_abox.shared"
-      (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params1)
-      (fun rs => [("built", .nat (rs.2.filterMap id).length)])
-    Observability.timed "coupled.crit_abox.per_class"
-      (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params1 namedClasses sig shared)
-      (fun r => [("answered", .bool r.isSome)])
+  let mkInconsistent (iri : IRI) (jInd : Nat) (pf : IntRefute) : Option ClassHierarchy :=
+    if core.table.lookup (.nom (.named iri) true) == some jInd &&
+       checkIntRefuteRoot core ix res.state #[jInd] pf then
+      some {
+        consistent := false
+        classes := namedClasses
+        unsatisfiable := namedClasses
+        subsumptions := []
+        equivalences := []
+        directParents := []
+      }
+    else none
+  let probe := Observability.timed "coupled.crit_abox.refute_probe" (fun _ =>
+    coupledTryABoxRefute core ix res abox { params with aboxRefuteTries := min 1 params.aboxRefuteTries })
+    (fun r => [("refuted", .bool r.isSome)])
+  match probe.bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf) with
+  | some h => some h
   | none =>
-    match coupledTryABoxRefute core ix res abox params with
-    | some (iri, jInd, pf) =>
-      if core.table.lookup (.nom (.named iri) true) == some jInd &&
-         checkIntRefuteRoot core ix res.state #[jInd] pf then
-        some {
-          consistent := false
-          classes := namedClasses
-          unsatisfiable := namedClasses
-          subsumptions := []
-          equivalences := []
-          directParents := []
-        }
-      else none
-    | none => none
+    match coupledCritABoxBase core ix res numWorkers params with
+    | some (st1, crit1, ctx1) =>
+      let params1 := if namedClasses.length ≤ 256 && st1.rep.size > 1000 then
+        { params with sharedSeeds := [] } else params
+      let shared := Observability.timed "coupled.crit_abox.shared"
+        (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params1)
+        (fun rs => [("built", .nat (rs.2.filterMap id).length)])
+      Observability.timed "coupled.crit_abox.per_class"
+        (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params1 namedClasses sig shared)
+        (fun r => [("answered", .bool r.isSome)])
+    | none =>
+      (coupledTryABoxRefute core ix res abox params).bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf)
 
 /-- Encode wider OWL 2 datatypes (e.g. `xsd:decimal`, `xsd:dateTime`, `xsd:float`) into
     SROIQD integer-interval ranges when `p` has non-SROIQD data ranges (in property ranges or
@@ -1839,30 +1846,52 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
       next =>
         obtain ⟨g, _, hg⟩ := Option.bind_eq_some_iff.mp hEq
         exact hgraft g _ _ hllS hg
-  cases hab : coupledCritABoxBase core core.index res numWorkers params with
-  | some tup =>
-    rcases tup with ⟨st1, crit1, ctx1⟩
-    rw [hab] at hres; dsimp only [Observability.timed] at hres
-    obtain ⟨hctx1, hll1⟩ := hcandSpec (st1, crit1, ctx1) hab
-    exact coupledSolveWithBase_spec core namedClasses numWorkers _ st1 crit1 ctx1
-      hmodels hunsatEq hsubEq hclsCore hcertCore hctx1 hll1 hres
-  | none =>
-    rw [hab] at hres; dsimp only at hres
-    cases href : coupledTryABoxRefute core core.index res (aboxSeeds p) params with
-    | none => rw [href] at hres; cases hres
+  have hmkIncon : ∀ iri jInd pf,
+      (if core.table.lookup (.nom (.named iri) true) == some jInd &&
+          checkIntRefuteRoot core core.index res.state #[jInd] pf then
+        some {
+          consistent := false
+          classes := namedClasses
+          unsatisfiable := namedClasses
+          subsumptions := []
+          equivalences := []
+          directParents := []
+        }
+      else none) = some h →
+      (h.consistent = false → ¬ SatP) ∧
+      (h.consistent = true →
+        SatP ∧
+        (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
+        (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b)) := by
+    intro iri jInd pf hEq
+    cases hchk : (core.table.lookup (.nom (.named iri) true) == some jInd &&
+        checkIntRefuteRoot core core.index res.state #[jInd] pf) with
+    | false => rw [hchk] at hEq; simp at hEq
+    | true =>
+      rw [hchk] at hEq; simp only [↓reduceIte, Option.some.injEq] at hEq
+      subst hEq
+      simp only [Bool.and_eq_true, beq_iff_eq] at hchk
+      refine ⟨fun _ => ?_, fun hc => by cases hc⟩
+      rw [hmodels]
+      exact coupledCheckIntRefute_ind_unsat core namedClasses hchk.1 hchk.2
+  dsimp only [Observability.timed] at hres
+  split at hres
+  next h0 hpr =>
+    simp only [Option.some.injEq] at hres; subst hres
+    obtain ⟨⟨iri, jInd, pf⟩, _, hmk⟩ := Option.bind_eq_some_iff.mp hpr
+    exact hmkIncon iri jInd pf hmk
+  next =>
+    cases hab : coupledCritABoxBase core core.index res numWorkers params with
     | some tup =>
-      rcases tup with ⟨iri, jInd, pf⟩
-      rw [href] at hres; dsimp only at hres
-      cases hchk : (core.table.lookup (.nom (.named iri) true) == some jInd &&
-          checkIntRefuteRoot core core.index res.state #[jInd] pf) with
-      | false => rw [hchk] at hres; simp at hres
-      | true =>
-        rw [hchk] at hres; simp only [↓reduceIte, Option.some.injEq] at hres
-        subst hres
-        simp only [Bool.and_eq_true, beq_iff_eq] at hchk
-        refine ⟨fun _ => ?_, fun hc => by cases hc⟩
-        rw [hmodels]
-        exact coupledCheckIntRefute_ind_unsat core namedClasses hchk.1 hchk.2
+      rcases tup with ⟨st1, crit1, ctx1⟩
+      rw [hab] at hres; dsimp only [Observability.timed] at hres
+      obtain ⟨hctx1, hll1⟩ := hcandSpec (st1, crit1, ctx1) hab
+      exact coupledSolveWithBase_spec core namedClasses numWorkers _ st1 crit1 ctx1
+        hmodels hunsatEq hsubEq hclsCore hcertCore hctx1 hll1 hres
+    | none =>
+      rw [hab] at hres; dsimp only at hres
+      obtain ⟨⟨iri, jInd, pf⟩, _, hmk⟩ := Option.bind_eq_some_iff.mp hres
+      exact hmkIncon iri jInd pf hmk
 
 /-- End-to-end kernel soundness and completeness of `classifyCoupled` under `datatypeMap`. -/
 private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClasses : List IRI}
