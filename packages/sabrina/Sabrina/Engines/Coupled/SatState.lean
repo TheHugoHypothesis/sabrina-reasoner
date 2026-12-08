@@ -1416,62 +1416,107 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
         if !(st.out[u]!).isEmpty || !(st.loopsList.getD u #[]).isEmpty then
           hasAnyEdgeOrLoop := true; break
       if hasAnyEdgeOrLoop then
-        let mut locWit : Std.HashMap Nat (Std.HashSet Nat) := {}
-        let mut witQ : Array (Nat × Nat × Nat) := #[]
+        let fStride := max 1 t.nodes.size
+        let mut locWit : Array (Std.HashSet Nat) := #[]
+        let mut witQU : Array Nat := #[]
+        let mut witQQ : Array Nat := #[]
+        let mut witQF : Array Nat := #[]
         for (uRaw, f) in st.chainExistLabs do
           let u := st.findRoot uRaw
           if u < m && st.hasChainEdge.getD u false then
             for q in sctx.ctx.accStatesForFiller.getD f #[] do
-              let pk := u * stride + q
-              if !(locWit.getD pk {}).contains f then
-                locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
-                witQ := witQ.push (u, q, f)
+              if (sctx.ctx.revStepMap.getD q {}).isEmpty then
+                for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                  if !(st.labels[u]!).contains k then
+                    st := st.addLabel c sctx u k
+                    chainAdded := true
+                    if st.clashed then return st
+              else
+                if locWit.isEmpty then locWit := Array.replicate m {}
+                let pk := q * fStride + f
+                if !(locWit[u]!).contains pk then
+                  locWit := locWit.modify u (·.insert pk)
+                  witQU := witQU.push u; witQQ := witQQ.push q; witQF := witQF.push f
         for u in [0:m] do
           for e in st.out[u]! do
             if let .satNode v := e.target then
               let cv := sctx.ctx.stCanonArr.getD v v
               for (q, q') in sctx.relStepsByRole.getD e.role #[] do
+                let isDead := (sctx.ctx.revStepMap.getD q {}).isEmpty
                 for f in sctx.ctx.witnessedAt.getD (cv, q') {} do
-                  let pk := u * stride + q
-                  if !(locWit.getD pk {}).contains f then
-                    locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
-                    witQ := witQ.push (u, q, f)
+                  if isDead then
+                    for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                      if !(st.labels[u]!).contains k then
+                        st := st.addLabel c sctx u k
+                        chainAdded := true
+                        if st.clashed then return st
+                  else
+                    if locWit.isEmpty then locWit := Array.replicate m {}
+                    let pk := q * fStride + f
+                    if !(locWit[u]!).contains pk then
+                      locWit := locWit.modify u (·.insert pk)
+                      witQU := witQU.push u; witQQ := witQQ.push q; witQF := witQF.push f
         let mut wh := 0
-        while wh < witQ.size do
-          let (u', q', f) := witQ[wh]!
+        while wh < witQU.size do
+          let u' := witQU[wh]!
+          let q' := witQQ[wh]!
+          let f := witQF[wh]!
           wh := wh + 1
           let rmap := sctx.ctx.revStepMap.getD q' {}
           if rmap.isEmpty then continue
           for (a, u) in st.inn[u']! do
-            for q in rmap.getD a #[] do
-              let pk := u * stride + q
-              if !(locWit.getD pk {}).contains f then
-                locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
-                witQ := witQ.push (u, q, f)
+            if u < m then
+              for q in rmap.getD a #[] do
+                if (sctx.ctx.revStepMap.getD q {}).isEmpty then
+                  for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                    if !(st.labels[u]!).contains k then
+                      st := st.addLabel c sctx u k
+                      chainAdded := true
+                      if st.clashed then return st
+                else
+                  let pk := q * fStride + f
+                  if !(locWit[u]!).contains pk then
+                    locWit := locWit.modify u (·.insert pk)
+                    witQU := witQU.push u; witQQ := witQQ.push q; witQF := witQF.push f
           for e in st.out[u']! do
             if let .localNode u := e.target then
-              let a := sctx.ix.inverse.getD e.role e.role
-              for q in rmap.getD a #[] do
-                let pk := u * stride + q
-                if !(locWit.getD pk {}).contains f then
-                  locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
-                  witQ := witQ.push (u, q, f)
+              if u < m then
+                let a := sctx.ix.inverse.getD e.role e.role
+                for q in rmap.getD a #[] do
+                  if (sctx.ctx.revStepMap.getD q {}).isEmpty then
+                    for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                      if !(st.labels[u]!).contains k then
+                        st := st.addLabel c sctx u k
+                        chainAdded := true
+                        if st.clashed then return st
+                  else
+                    let pk := q * fStride + f
+                    if !(locWit[u]!).contains pk then
+                      locWit := locWit.modify u (·.insert pk)
+                      witQU := witQU.push u; witQQ := witQQ.push q; witQF := witQF.push f
           for a in st.loopsList.getD u' #[] do
             for q in rmap.getD a #[] do
-              let pk := u' * stride + q
-              if !(locWit.getD pk {}).contains f then
-                locWit := locWit.alter pk fun o => some ((o.getD {}).insert f)
-                witQ := witQ.push (u', q, f)
-        for (pk, fs) in locWit do
-          let u := pk / stride
-          let q := pk % stride
+              if (sctx.ctx.revStepMap.getD q {}).isEmpty then
+                for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+                  if !(st.labels[u']!).contains k then
+                    st := st.addLabel c sctx u' k
+                    chainAdded := true
+                    if st.clashed then return st
+              else
+                let pk := q * fStride + f
+                if !(locWit[u']!).contains pk then
+                  locWit := locWit.modify u' (·.insert pk)
+                  witQU := witQU.push u'; witQQ := witQQ.push q; witQF := witQF.push f
+        for wi in [0:witQU.size] do
+          let u := witQU[wi]!
           if u < m then
-            for f in fs do
-              for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
-                if !(st.labels[u]!).contains k then
-                  st := st.addLabel c sctx u k
-                  chainAdded := true
-                  if st.clashed then return st
+            let q := witQQ[wi]!
+            let f := witQF[wi]!
+            for k in sctx.ctx.initToChainAntesF.getD (q, f) #[] do
+              if !(st.labels[u]!).contains k then
+                st := st.addLabel c sctx u k
+                chainAdded := true
+                if st.clashed then return st
   if (chainAdded || dataAdded) && !st.clashed then
     st := st.propagate c sctx runChainPass
   return st
