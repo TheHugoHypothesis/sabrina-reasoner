@@ -473,14 +473,19 @@ def entailsResolvedWithRules (closure : ResolvedOFNClosure) (qAx : Axiom) (numWo
   let (withQuery, e2) ← decide [qAx]
   return (if withQuery then .independent else .refuted, e2)
 
-/-- Consistency of the closure by the fast DL-safe check (`SWRL.decideWithSWRLFast?`); `none`
-    when it is undecided. -/
-def consistentBySWRLFast? (closure : ResolvedOFNClosure) : Option Bool :=
+/-- Consistency of the closure by the fast DL-safe check (`SWRL.decideWithSWRLFastWitness?`);
+    `none` when it is undecided. A satisfiable verdict from the CEGAR loop comes with its model. -/
+def consistentBySWRLFastWitness? (closure : ResolvedOFNClosure) :
+    Option Bool × Option SWRL.FastWitness :=
   let o := closure.ontology
   let inds := SWRL.collectNamedIndividuals o closure.rules (declaredNamedInds closure.declarations)
-  match SWRL.decideWithSWRLFast? o inds closure.rules with
+  match SWRL.decideWithSWRLFastWitness? o inds closure.rules with
   | .ok r => r
-  | .error _ => none
+  | .error _ => (none, none)
+
+/-- `consistentBySWRLFastWitness?` without the model. -/
+def consistentBySWRLFast? (closure : ResolvedOFNClosure) : Option Bool :=
+  (consistentBySWRLFastWitness? closure).1
 
 /-- Rule-aware entailment by consistency through the fast DL-safe check that consistency
     requests use (`SWRL.decideWithSWRLFast?`): the same three checks as

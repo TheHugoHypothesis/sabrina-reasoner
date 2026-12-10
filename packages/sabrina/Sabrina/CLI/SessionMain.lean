@@ -71,6 +71,8 @@ private structure SessionState where
   -- (filled by the first query or consistency request that needs it; `none` = not known).
   prepared : Option ResolvedOFNClosure := none
   consistent : Option Bool := none
+  -- The model behind a satisfiable `consistent` verdict, when the fast check's CEGAR loop found one.
+  witness : Option SWRL.FastWitness := none
 
 private def toABoxFact? : Axiom → Option ABoxFact
   | .classAssertion (.named c) (.named a) => some (.cls c a)
@@ -137,7 +139,7 @@ private def preparedClosure (st : SessionState) : Except String ResolvedOFNClosu
 
 /-- Rebuild the caches after the active ontology changed. -/
 private def refreshCaches (st : SessionState) : SessionState :=
-  { st with prepared := (computePreparedClosure st).toOption, consistent := none }
+  { st with prepared := (computePreparedClosure st).toOption, consistent := none, witness := none }
 
 /-- Active ontology with rules lowered exactly as `sabrina-query` lowers them; returns the
     lowered ontology, the rule provenance of each lowered axiom and the auxiliary guard class. -/
@@ -723,8 +725,8 @@ private def ensureConsistent (st : SessionState) : SessionState × Option Bool :
     match preparedClosure st with
     | .error _ => (st, none)
     | .ok c =>
-      let r := OFNQuery.consistentBySWRLFast? c
-      ({ st with consistent := r }, r)
+      let (r, w) := OFNQuery.consistentBySWRLFastWitness? c
+      ({ st with consistent := r, witness := w }, r)
 
 /-- `query` with the fast DL-safe reduction on the cached prepared closure and consistency, as
     `sabrina-query` decides rule ontologies; the general path runs when it is undecided. -/
@@ -774,6 +776,8 @@ private def handleStatus (st : SessionState) : Json :=
     ("derived_cls_count", toJson dCls),
     ("derived_rel_count", toJson dRel),
     ("swrl_rules", toJson st.rules.length),
+    ("consistency_cached", match st.consistent with | some b => toJson b | none => Json.null),
+    ("model_cached", toJson st.witness.isSome),
     ("workers", toJson st.workers)] |>.mergeObj (Json.mkObj (profileFields st))
 
 def run (_args : List String) : IO UInt32 := do

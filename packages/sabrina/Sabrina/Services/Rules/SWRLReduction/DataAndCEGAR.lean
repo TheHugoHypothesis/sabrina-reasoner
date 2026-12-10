@@ -817,16 +817,27 @@ private def encodeGroundRuleSmart (gr : SWRLRule) : Option (List Axiom) :=
   else
     (gr.head.mapM fun h => encodeSingleHeadGroundRuleSmart { body := gr.body, head := [h] }).map List.flatten
 
+/-- A model found by the fast check's CEGAR loop: `model` passed `checkModel` for the normalized
+    `ontology` (the input ontology, the statically encoded rules and the ground rule instances the
+    loop added) and satisfies every ground instance of `lazyRules` over `namedInds`. -/
+structure FastWitness where
+  ontology : Ontology
+  model : SROIQDModel
+  namedInds : List IRI
+  lazyRules : List SWRLRule
+
 /-- Fast verified CEGAR consistency solver for OWL 2 DL + DL-Safe SWRL rules:
     - Small rules (≤ 8 named individuals and compact unary/rolled-up form) are lowered directly.
     - Larger ABoxes (`namedInds.length > 8`) or multi-variable rules are instantiated lazily via
       verified CEGAR only when violated by a kernel-verified countermodel `m`, falling back to
       exact smart encoding + `fastConsistencyCheck` if limits are reached (preserving soundness,
-      completeness, and termination). -/
-def decideWithSWRLFast? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
-    Except String (Option Bool) := do
+      completeness, and termination).
+    A satisfiable verdict reached by the CEGAR loop also returns its verified model
+    (`FastWitness`), which later checks can reuse. -/
+def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
+    Except String (Option Bool × Option FastWitness) := do
   if rules.isEmpty then
-    return Classification.fastConsistencyCheck o
+    return (Classification.fastConsistencyCheck o, none)
   if let some err := diagnoseDLSafeRules rules then
     throw err
   let rolled := rules.map fun r => (r, rollupLocalDataVars r)
@@ -852,7 +863,7 @@ def decideWithSWRLFast? (o : Ontology) (namedInds : List IRI) (rules : List SWRL
           lazyRules := lazyRules ++ [rInd]
   let baseOnt := o ++ staticAxs
   if lazyRules.isEmpty then
-    return Classification.fastConsistencyCheck baseOnt
+    return (Classification.fastConsistencyCheck baseOnt, none)
   -- Verified lazy CEGAR loop for larger ABoxes / multi-variable rules
   let mut activeAxs : List Axiom := []
   let maxRounds := 32
@@ -871,12 +882,13 @@ def decideWithSWRLFast? (o : Ontology) (namedInds : List IRI) (rules : List SWRL
         if p.checkSimple && SROIQD.checkEvidence p limits.worlds ev then
           if !ev.isModel then
             -- Sound UNSAT: every axiom in `activeAxs` is a proved consequence of `lazyRules`
-            return some false
+            return (some false, none)
           else
             match ev with
             | .model m =>
               match findViolatedGroundRules m namedInds lazyRules with
-              | some [] => return some true -- Verified model satisfies all SWRL rules!
+              | some [] => -- Verified model satisfies all SWRL rules!
+                return (some true, some { ontology := curOnt, model := m, namedInds, lazyRules })
               | some grs =>
                 let mut addedAny := false
                 for gr in grs do
@@ -887,7 +899,7 @@ def decideWithSWRLFast? (o : Ontology) (namedInds : List IRI) (rules : List SWRL
                   | none => pure ()
                 if !addedAny then break
               | none => break
-            | .refutation _ => return some false
+            | .refutation _ => return (some false, none)
         else break
       | none => break
     | none => break
@@ -905,7 +917,29 @@ def decideWithSWRLFast? (o : Ontology) (namedInds : List IRI) (rules : List SWRL
     match encodeDLSafeRuleWithGuard namedInds guardExpr r with
     | some axs => fullAxs := fullAxs ++ axs
     | none => throw "failed to encode DL-safe SWRL rule"
-  return Classification.fastConsistencyCheck (baseOnt ++ fullAxs)
+  return (Classification.fastConsistencyCheck (baseOnt ++ fullAxs), none)
+
+
+/-- Whether the witness model also satisfies `extra`: the same checks the CEGAR loop used to
+    accept it (`checkModel` on the normalized ontology, now with `extra`, simple roles, no
+    `owl:real` or built-in data properties, and every ground rule instance satisfied). A `true`
+    answer shows `ontology ++ extra` satisfiable with the rules, on the same basis as the fast
+    check's own satisfiable verdict. `extra` may only name individuals the rules range over. -/
+def FastWitness.satisfies (w : FastWitness) (extra : List Axiom) : Bool :=
+  (extra.flatMap axiomNamedInds).all (w.namedInds.contains ·) &&
+  match Normalize.normalizeWithDefs (w.ontology ++ extra) with
+  | some (_, p) =>
+    let hasRealOrBuiltIn :=
+      p.allDataAtoms.any (fun | .datatype t | .restriction t _ => t == owlReal | _ => false) ||
+      p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty)
+    !hasRealOrBuiltIn && p.checkSimple && checkModel p w.model &&
+      findViolatedGroundRules w.model w.namedInds w.lazyRules == some []
+  | none => false
+
+/-- `decideWithSWRLFastWitness?` without the model. -/
+def decideWithSWRLFast? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
+    Except String (Option Bool) :=
+  (·.1) <$> decideWithSWRLFastWitness? o namedInds rules
 
 /-! ### 8. Lazy CEGAR Primitives for SWRL Classification -/
 
