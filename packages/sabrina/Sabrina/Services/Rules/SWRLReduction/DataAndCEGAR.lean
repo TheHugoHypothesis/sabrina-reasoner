@@ -743,7 +743,7 @@ private def filteredVarAssignments (m : SROIQDModel) (namedInds : List IRI)
     (batched up to `maxBatch` per CEGAR round).
     Returns `some []` if all groundings are verified satisfied in `m`,
     `some grs` (non-empty) if violated ground instances are found, or `none` if uncertain. -/
-private def findViolatedGroundRules (m : SROIQDModel) (namedInds : List IRI)
+def findViolatedGroundRules (m : SROIQDModel) (namedInds : List IRI)
     (rules : List SWRLRule) (maxBatch : Nat := 64) : Option (List SWRLRule) := Id.run do
   let mut violated : List SWRLRule := []
   for r in rules do
@@ -819,12 +819,19 @@ private def encodeGroundRuleSmart (gr : SWRLRule) : Option (List Axiom) :=
 
 /-- A model found by the fast check's CEGAR loop: `model` passed `checkModel` for the normalized
     `ontology` (the input ontology, the statically encoded rules and the ground rule instances the
-    loop added) and satisfies every ground instance of `lazyRules` over `namedInds`. -/
+    loop added) and satisfies every ground instance of `lazyRules` over `namedInds` (`rulesOk`).
+    `roleRules` / `chains` are the normalized RBox, `closed` its role closure and `simpleRoles`
+    the roles already checked simple against it. -/
 structure FastWitness where
   ontology : Ontology
   model : SROIQDModel
   namedInds : List IRI
   lazyRules : List SWRLRule
+  rulesOk : findViolatedGroundRules model namedInds lazyRules = some []
+  roleRules : Sabrina.ALC.RoleTheory
+  chains : List Sabrina.RoleChains.Chain
+  closed : Sabrina.ALC.RoleTheory
+  simpleRoles : List Sabrina.ALC.OrientedRole
 
 /-- Fast verified CEGAR consistency solver for OWL 2 DL + DL-Safe SWRL rules:
     - Small rules (≤ 8 named individuals and compact unary/rolled-up form) are lowered directly.
@@ -886,9 +893,19 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
           else
             match ev with
             | .model m =>
-              match findViolatedGroundRules m namedInds lazyRules with
+              match hRules : findViolatedGroundRules m namedInds lazyRules with
               | some [] => -- Verified model satisfies all SWRL rules!
-                return (some true, some { ontology := curOnt, model := m, namedInds, lazyRules })
+                let w : FastWitness := {
+                  ontology := curOnt
+                  model := m
+                  namedInds := namedInds
+                  lazyRules := lazyRules
+                  rulesOk := hRules
+                  roleRules := p.rules
+                  chains := p.chains
+                  closed := Sabrina.ALC.roleClosure p.rules
+                  simpleRoles := p.simpleRoles }
+                return (some true, some w)
               | some grs =>
                 let mut addedAny := false
                 for gr in grs do
@@ -922,7 +939,7 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
 
 /-- Whether the witness model also satisfies `extra`: the same checks the CEGAR loop used to
     accept it (`checkModel` on the normalized ontology, now with `extra`, simple roles, no
-    `owl:real` or built-in data properties, and every ground rule instance satisfied). A `true`
+    `owl:real` or built-in data properties; every ground rule instance is satisfied by `rulesOk`). A `true`
     answer shows `ontology ++ extra` satisfiable with the rules, on the same basis as the fast
     check's own satisfiable verdict. `extra` may only name individuals the rules range over. -/
 def FastWitness.satisfies (w : FastWitness) (extra : List Axiom) : Bool :=
@@ -932,8 +949,15 @@ def FastWitness.satisfies (w : FastWitness) (extra : List Axiom) : Bool :=
     let hasRealOrBuiltIn :=
       p.allDataAtoms.any (fun | .datatype t | .restriction t _ => t == owlReal | _ => false) ||
       p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty)
-    !hasRealOrBuiltIn && p.checkSimple && checkModel p w.model &&
-      findViolatedGroundRules w.model w.namedInds w.lazyRules == some []
+    -- `checkSimple` from the cached closure when the RBox is unchanged: simplicity of a role
+    -- depends only on the RBox, so only roles not checked before are checked.
+    let simple :=
+      if p.rules == w.roleRules && p.chains == w.chains then
+        (p.simpleRoles.filter (!w.simpleRoles.contains ·)).all fun r =>
+          (Sabrina.RoleChains.SimpleRoles.firstComposite w.closed w.chains r).isNone
+      else p.checkSimple
+    -- The rules need no new check: `model`, `namedInds` and `lazyRules` are unchanged (`rulesOk`).
+    !hasRealOrBuiltIn && simple && checkModel p w.model
   | none => false
 
 /-- `decideWithSWRLFastWitness?` without the model. -/

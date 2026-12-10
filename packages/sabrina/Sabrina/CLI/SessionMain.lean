@@ -745,7 +745,7 @@ private def handleQueryCached (st : SessionState) (obj : Std.TreeMap.Raw String 
   | some false => return (st, fast .inconsistent)
   | some true =>
     if let .ok c := preparedClosure st then
-      if let some v := OFNQuery.entailsBySWRLFast? c qAx (knownConsistent := true) then
+      if let some v := OFNQuery.entailsBySWRLFast? c qAx (knownConsistent := true) (witness? := st.witness) then
         return (st, fast v)
     return (st, handleQuery st obj)
   | none => return (st, handleQuery st obj)

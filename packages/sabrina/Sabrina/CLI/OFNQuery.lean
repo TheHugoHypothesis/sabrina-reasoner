@@ -492,7 +492,8 @@ def consistentBySWRLFast? (closure : ResolvedOFNClosure) : Option Bool :=
     `entailsResolvedWithRules`. `none` when any check is undecided, so the caller falls back to
     the classification engines. -/
 def entailsBySWRLFast? (closure : ResolvedOFNClosure) (qAx : Axiom)
-    (knownConsistent : Bool := false) : Option InclusionVerdict := do
+    (knownConsistent : Bool := false) (witness? : Option SWRL.FastWitness := none) :
+    Option InclusionVerdict := do
   let negAx ← Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx
   let decls := declaredNamedInds closure.declarations ++ SWRL.axiomNamedInds qAx
   -- With at most 8 named individuals the fast check encodes rules with `ObjectOneOf` over all
@@ -505,9 +506,21 @@ def entailsBySWRLFast? (closure : ResolvedOFNClosure) (qAx : Axiom)
     | .ok r => r
     | .error _ => none
   -- A caller that already decided the closure consistent (a session caches it until the next
-  -- assert or retract) skips the first check.
+  -- assert or retract) skips the first check, and may pass the model that check found.
+  let mut witness? := witness?
   if !knownConsistent then
-    if !(← decide []) then return .inconsistent
+    let o := closure.ontology
+    match SWRL.decideWithSWRLFastWitness? o (SWRL.collectNamedIndividuals o closure.rules decls) closure.rules with
+    | .ok (some false, _) => return .inconsistent
+    | .ok (some true, w) => witness? := w
+    | _ => none
+  -- Upper bound: when the consistency model also satisfies `extra`, `extra` is consistent with
+  -- the ontology and rules without a search (`SWRL.FastWitness.satisfies`). The model satisfies
+  -- either the query or its negation, so each query needs at most one search.
+  let sat := fun (extra : List Axiom) =>
+    let byModel := Observability.timed "query.model_check" (fun _ => witness?.any (·.satisfies extra))
+      (fun r => [("satisfied", .bool r)])
+    if byModel then some true else decide extra
   -- A negation `existsWitnessAxiom e` (subclass, equivalence and disjointness queries) uses
   -- `owl:topObjectProperty`, which the fast check handles poorly. A model of the witness
   -- assertion on a named individual is also a model of the negation
@@ -517,9 +530,9 @@ def entailsBySWRLFast? (closure : ResolvedOFNClosure) (qAx : Axiom)
     if t == thing && u == topObjectProperty then
       let some a := (SWRL.collectNamedIndividuals closure.ontology closure.rules decls).head? | none
       if !(← decide [SWRL.witnessAssertion "urn:sabrina:query-witness" a e]) then none
-      return if (← decide [qAx]) then .independent else .refuted
-  if !(← decide [negAx]) then return .entailed
-  return if (← decide [qAx]) then .independent else .refuted
+      return if (← sat [qAx]) then .independent else .refuted
+  if !(← sat [negAx]) then return .entailed
+  return if (← sat [qAx]) then .independent else .refuted
 
 /-- Lowering for realize, materialize and explain. Guarded eager grounding first; the
     bounded-successor reduction under that profile, or when grounding fails on successor rules.
