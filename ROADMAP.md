@@ -46,6 +46,19 @@ Done (2026-12-08/09, uncommitted):
   classification pipeline, skipping the consistency check it already knows. On FPSO-BS: load
   0.8 s, first consistency 1.8 s, then 0 s; queries 0.3–1.1 s entailed, 2.5–3.7 s refuted or
   independent (were >25 s).
+- **Cached model as an upper bound** (2026-12-10). The fast check's CEGAR loop returns its
+  verified model (`SWRL.FastWitness`: the model, the ontology it was checked against, the rules,
+  a proof that every ground rule instance holds, and the role closure). The session keeps it
+  with the cached consistency, and one-shot queries reuse the one from their first check.
+  `FastWitness.satisfies` re-runs `checkModel` on the normalized ontology plus the query or its
+  negation (61 ms on FPSO-BS); the model satisfies one of them, so that side needs no search.
+  `satisfiesPatched` flips the query's fact in the model (a class atom, or an object edge with
+  the edges of its super- or sub-roles), re-runs `checkModel`, and re-checks only the rules that
+  mention a changed name; when it passes, `INDEPENDENT` needs no search at all. The SAT side rests
+  on the same basis as the fast check's own satisfiable verdict (`checkModel_sound` plus the
+  rule-instance check). On FPSO-BS session queries: `INDEPENDENT` 0.2 s when the flip checks,
+  `REFUTED` 0.9 s, `ENTAILED` 0.5–1.2 s; a replay of 90 queries from the CQ run (30 per
+  verdict) matched every verdict, ~1 s average.
 - **Witness assertion for class-level queries.** The negation of `SubClassOf` /
   `EquivalentClasses` / `DisjointClasses` is `⊤ ⊑ ∃owl:topObjectProperty.(…)`, which the fast check
   handles poorly. A model of `ClassAssertion(ObjectSomeValuesFrom(r e) a)` also models that
@@ -54,11 +67,7 @@ Done (2026-12-08/09, uncommitted):
 
 Next, in order:
 
-1. **Cached model as an upper bound.** Keep a model of the loaded ontology, which the fast
-   engines already build, in the session. A query that the model falsifies is not entailed,
-   certified by `checkModel`, with no search. After an assertion, check the model against the new
-   fact and rebuild only if it fails.
-2. **DRed beyond EL++: RL/SWRL lower bound.** Today DRed (`Services/ABox/IncrementalABox.lean`:
+1. **DRed beyond EL++: RL/SWRL lower bound.** Today DRed (`Services/ABox/IncrementalABox.lean`:
    `checkABoxProof_sound`, `checkABoxProof_mono_add`, `checkABoxProof_retract_preserve`) runs only
    for EL++ TBoxes without rules. SROIQ(D) has no unique materialization, but its deterministic
    part does. Generalise the incremental engine to:
@@ -72,21 +81,22 @@ Next, in order:
    the approximation is entailed by the ontology, so a derived fact is a certified `ENTAILED`
    answer and a derived clash a certified `INCONSISTENT`. This is the lower/upper-bound design of
    PAGOdA (Zhou et al.): Datalog bounds first, full reasoning only for the gap.
-3. **Session routing.** For each query:
+2. **Session routing.** For each query:
    - lower bound (DRed materialization) → `ENTAILED`;
-   - model (step 1) → not entailed; one more check splits `REFUTED` from `INDEPENDENT`;
+   - cached model (done) → not entailed, and the flipped model often settles `REFUTED` versus
+     `INDEPENDENT`;
    - only otherwise, full reasoning.
 
    Most CQ checks (class and property assertions inherited through the hierarchy, inverse and
    symmetric properties, and rules) should then take milliseconds.
-4. **Fast entailed class-level queries.** When the witness assertion has no model (the query is
+3. **Fast entailed class-level queries.** When the witness assertion has no model (the query is
    entailed), the answer still comes from the full pipeline: `ThreePhaseSeparator ⊑
    GasLiquidSeparator` takes over 25 s. Concluding `ENTAILED` from the witness form needs the
    converse lemma: with `r` fresh, redefine `r := {(a, x)}` without changing any axiom or rule.
    That is a role-update invariance lemma (via `restrictToSig`), plus a hypothesis that the
    built-in semantics does not depend on object properties, since `BuiltinSemantics` takes the
    whole interpretation.
-5. **Tableau data-range caching.** Profiles of the slow paths are dominated by re-decoding the
+4. **Tableau data-range caching.** Profiles of the slow paths are dominated by re-decoding the
    same literals and facets (`intFacetBounds`, `foldIntFacetBounds`, `decodeLiteral`,
    `findDatatype`). Cache compiled facet bounds and decoded literals per branch or problem. This
    also helps the classification timeouts (`ore_ont_16708`; see the investigation on branch
@@ -107,6 +117,6 @@ Later tracks:
   - 6 timeouts at 60 s (Konclude solves all 6): `ore_ont_7668`, `ore_ont_16708`, `ore_ont_9540`, `ore_ont_9577`, `ore_ont_16853`, `ore_ont_14012`.
   - 2 `UNSUPPORTED`: `ore_ont_3726` (Konclude solves), `ore_ont_10860` (Konclude also fails).
 - Agent-style query workloads are slow (see *Query and session performance*): one-off queries
-  take 1–8 s on large SROIQ(D) + SWRL ontologies and session queries 0.3–4 s; entailed
+  take 1–8 s on large SROIQ(D) + SWRL ontologies and session queries 0.2–1.2 s; entailed
   class-level queries with rules can exceed 25 s.
 - Value-generating SWRL rules outside the admitted bounded-successor fragment (for example, list-index arithmetic) still use the grounding limits.
