@@ -25,6 +25,73 @@ On the 392-ontology base classification benchmark (60 s timeout, 16 workers), SA
 2. **Disjunction- and hub-collision-heavy inputs (`pato.owl`).** Konclude also times out (>60 s). `pato.owl` leaves ~9,869 critical classes after saturation; mutually incompatible shared hubs (e.g. acellular `GO_0031012` vs `CL_0000000` cell) collapse `buildSharedLocalModel` coverage to ~8.5%, leaving ~9,000 classes for per-class search and deep vascular classes (`UBERON_0001981`, `CL_2000008`, etc.) exceeding default local-node budgets.
 3. **Certified saturation (later).** Make the global saturation emit its derivation for a Kernel checker, so it can change without re-proving soundness and an unproved fast saturation becomes possible.
 
+### Query and session performance for agent workloads
+
+An agent answering competency questions sends many small queries against one ontology. On the
+FPSO-BS ontology (FPEO + IOF + BFO + UO + O3PO through a catalog, SROIQ(D), 7,578 TBox axioms, 4
+DL-safe SWRL rules), 36 CQs made 486 `owl_query` calls averaging **7.6 s** each, which was 52% of
+the total time. Consistency alone takes ~4 s. Every call is a fresh `sabrina-query` process that
+re-parses the closure, lowers the rules and runs up to three whole-ontology consistency checks;
+nothing is reused. The goal is millisecond answers for the common cases.
+
+Done (2026-12-08/09, uncommitted):
+
+- **Fast entailment with SWRL rules.** `runQuery` decides the entailment reduction with
+  `SWRL.decideWithSWRLFast?`, the check consistency requests use, before the classification
+  pipeline (`entailsBySWRLFast?`). Asserted-fact queries went from >200 s to 3–6 s; cross-checked
+  with Konclude.
+- **Fast path in `sabrina-session`** (2026-12-10). The session caches the prepared closure
+  (rebuilt at load, assert and retract) and the fast consistency verdict (until the next assert
+  or retract), and decides queries on rule ontologies with `entailsBySWRLFast?` before the
+  classification pipeline, skipping the consistency check it already knows. On FPSO-BS: load
+  0.8 s, first consistency 1.8 s, then 0 s; queries 0.3–1.1 s entailed, 2.5–3.7 s refuted or
+  independent (were >25 s).
+- **Witness assertion for class-level queries.** The negation of `SubClassOf` /
+  `EquivalentClasses` / `DisjointClasses` is `⊤ ⊑ ∃owl:topObjectProperty.(…)`, which the fast check
+  handles poorly. A model of `ClassAssertion(ObjectSomeValuesFrom(r e) a)` also models that
+  negation (`SWRL.not_entailsWithRules_of_witnessAssertion`), so refuted and independent class
+  queries now take ~5 s.
+
+Next, in order:
+
+1. **Cached model as an upper bound.** Keep a model of the loaded ontology, which the fast
+   engines already build, in the session. A query that the model falsifies is not entailed,
+   certified by `checkModel`, with no search. After an assertion, check the model against the new
+   fact and rebuild only if it fails.
+2. **DRed beyond EL++: RL/SWRL lower bound.** Today DRed (`Services/ABox/IncrementalABox.lean`:
+   `checkABoxProof_sound`, `checkABoxProof_mono_add`, `checkABoxProof_retract_preserve`) runs only
+   for EL++ TBoxes without rules. SROIQ(D) has no unique materialization, but its deterministic
+   part does. Generalise the incremental engine to:
+   - OWL 2 RL-style rules: subclass, subproperty, domain and range, inverse, symmetric,
+     transitive, property chains, `hasValue`, `someValuesFrom` on the left, `allValuesFrom` on
+     the right, disjointness and negative assertions for clashes;
+   - plus the DL-safe SWRL rules, which are Datalog over named individuals.
+
+   Every derived fact carries a provenance proof, and retraction uses the same DRed scheme.
+   Needed proofs: one soundness theorem per rule against the direct semantics, and a lemma that
+   the approximation is entailed by the ontology, so a derived fact is a certified `ENTAILED`
+   answer and a derived clash a certified `INCONSISTENT`. This is the lower/upper-bound design of
+   PAGOdA (Zhou et al.): Datalog bounds first, full reasoning only for the gap.
+3. **Session routing.** For each query:
+   - lower bound (DRed materialization) → `ENTAILED`;
+   - model (step 1) → not entailed; one more check splits `REFUTED` from `INDEPENDENT`;
+   - only otherwise, full reasoning.
+
+   Most CQ checks (class and property assertions inherited through the hierarchy, inverse and
+   symmetric properties, and rules) should then take milliseconds.
+4. **Fast entailed class-level queries.** When the witness assertion has no model (the query is
+   entailed), the answer still comes from the full pipeline: `ThreePhaseSeparator ⊑
+   GasLiquidSeparator` takes over 25 s. Concluding `ENTAILED` from the witness form needs the
+   converse lemma: with `r` fresh, redefine `r := {(a, x)}` without changing any axiom or rule.
+   That is a role-update invariance lemma (via `restrictToSig`), plus a hypothesis that the
+   built-in semantics does not depend on object properties, since `BuiltinSemantics` takes the
+   whole interpretation.
+5. **Tableau data-range caching.** Profiles of the slow paths are dominated by re-decoding the
+   same literals and facets (`intFacetBounds`, `foldIntFacetBounds`, `decodeLiteral`,
+   `findDatatype`). Cache compiled facet bounds and decoded literals per branch or problem. This
+   also helps the classification timeouts (`ore_ont_16708`; see the investigation on branch
+   `wip/classification-timeouts`).
+
 Later tracks:
 
 - **Decomposition:** classify independent parts on separate workers and prove that the merged hierarchy equals the whole ontology's.
@@ -39,4 +106,7 @@ Later tracks:
 - Extended 300-ontology ORE 2015 sample (≤10 MB, 292/300 verified; 8 non-verified):
   - 6 timeouts at 60 s (Konclude solves all 6): `ore_ont_7668`, `ore_ont_16708`, `ore_ont_9540`, `ore_ont_9577`, `ore_ont_16853`, `ore_ont_14012`.
   - 2 `UNSUPPORTED`: `ore_ont_3726` (Konclude solves), `ore_ont_10860` (Konclude also fails).
+- Agent-style query workloads are slow (see *Query and session performance*): one-off queries
+  take 1–8 s on large SROIQ(D) + SWRL ontologies and session queries 0.3–4 s; entailed
+  class-level queries with rules can exceed 25 s.
 - Value-generating SWRL rules outside the admitted bounded-successor fragment (for example, list-index arithmetic) still use the grounding limits.

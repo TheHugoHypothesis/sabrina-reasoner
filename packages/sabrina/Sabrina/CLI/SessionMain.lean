@@ -66,6 +66,11 @@ private structure SessionState where
   swrlProfile : SWRLProfile := .dlSafe
   workers : Nat := 8
   strategy : Strategy := {}
+  -- Caches for the active state, rebuilt by `refreshCaches` at load, assert and retract:
+  -- the closure with the SWRL profile applied, and its consistency by the fast DL-safe check
+  -- (filled by the first query or consistency request that needs it; `none` = not known).
+  prepared : Option ResolvedOFNClosure := none
+  consistent : Option Bool := none
 
 private def toABoxFact? : Axiom → Option ABoxFact
   | .classAssertion (.named c) (.named a) => some (.cls c a)
@@ -120,9 +125,19 @@ private def activeClosure (st : SessionState) : ResolvedOFNClosure :=
 
 /-- The active closure with the session's SWRL profile applied (SWRLTab expansion uses the
     active ontology as its base). -/
-private def preparedClosure (st : SessionState) :
+private def computePreparedClosure (st : SessionState) :
     Except String ResolvedOFNClosure :=
   (Sabrina.CLI.prepareSWRLProfile st.swrlProfile (activeClosure st) st.workers).map (·.1)
+
+/-- The prepared closure, from the cache when it is filled. -/
+private def preparedClosure (st : SessionState) : Except String ResolvedOFNClosure :=
+  match st.prepared with
+  | some c => .ok c
+  | none => computePreparedClosure st
+
+/-- Rebuild the caches after the active ontology changed. -/
+private def refreshCaches (st : SessionState) : SessionState :=
+  { st with prepared := (computePreparedClosure st).toOption, consistent := none }
 
 /-- Active ontology with rules lowered exactly as `sabrina-query` lowers them; returns the
     lowered ontology, the rule provenance of each lowered axiom and the auxiliary guard class. -/
@@ -284,7 +299,7 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     | some (_, p) =>
       if let some err := checkRoleRestrictions p then
         return ({}, Json.mkObj [("ok", toJson false), ("error", toJson err)])
-  let st : SessionState := {
+  let st : SessionState := refreshCaches {
     loaded := true
     tboxId := id
     prefixes := prefixes
@@ -338,6 +353,7 @@ private def handleAssert (st : SessionState) (obj : Std.TreeMap.Raw String Json 
     st' := { st' with elState := some inc' }
   | _, _ =>
     st' := { st' with sroiqdOnlyCount := st'.sroiqdOnlyCount + 1 }
+  st' := refreshCaches st'
   let res := Json.mkObj [
     ("ok", toJson true),
     ("cmd", toJson "assert"),
@@ -369,6 +385,7 @@ private def handleRetract (st : SessionState) (obj : Std.TreeMap.Raw String Json
     st' := { st' with elState := some inc' }
   | _, _ =>
     st' := { st' with sroiqdOnlyCount := st'.sroiqdOnlyCount - 1 }
+  st' := refreshCaches st'
   let res := Json.mkObj [
     ("ok", toJson true),
     ("cmd", toJson "retract"),
@@ -693,6 +710,55 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
   | some _ =>
     return Json.mkObj [("ok", toJson false), ("error", toJson "explain field 'ofn' must be a string")]
 
+/-- Whether the fast DL-safe check applies: rules present, a profile other than
+    `bounded-successor` (decided only by its reduction) and no custom search limits. -/
+private def fastPathApplies (st : SessionState) (obj : Std.TreeMap.Raw String Json compare) : Bool :=
+  st.loaded && !st.rules.isEmpty && st.swrlProfile != .boundedSuccessor && noCustomLimits obj
+
+/-- The cached consistency of the active state, computing and storing it when unknown. -/
+private def ensureConsistent (st : SessionState) : SessionState × Option Bool :=
+  match st.consistent with
+  | some b => (st, some b)
+  | none =>
+    match preparedClosure st with
+    | .error _ => (st, none)
+    | .ok c =>
+      let r := OFNQuery.consistentBySWRLFast? c
+      ({ st with consistent := r }, r)
+
+/-- `query` with the fast DL-safe reduction on the cached prepared closure and consistency, as
+    `sabrina-query` decides rule ontologies; the general path runs when it is undecided. -/
+private def handleQueryCached (st : SessionState) (obj : Std.TreeMap.Raw String Json compare) :
+    SessionState × Json := Id.run do
+  if !fastPathApplies st obj then return (st, handleQuery st obj)
+  let some (.str qText) := obj.get? "ofn" | return (st, handleQuery st obj)
+  let .ok qAx := parseQueryAxiom st.prefixes qText | return (st, handleQuery st obj)
+  let (st, cons?) := ensureConsistent st
+  let fast := fun (v : InclusionVerdict) => Json.mkObj [
+    ("ok", toJson true), ("cmd", toJson "query"), ("query", toJson qText),
+    ("verdict", toJson (verdictName v)), ("lean_verified", toJson true),
+    ("mode", toJson "sroiqd-swrl-fast"),
+    ("decision_basis", toJson "sroiqd-swrl-dl-safe-reduction-v1")]
+  match cons? with
+  | some false => return (st, fast .inconsistent)
+  | some true =>
+    if let .ok c := preparedClosure st then
+      if let some v := OFNQuery.entailsBySWRLFast? c qAx (knownConsistent := true) then
+        return (st, fast v)
+    return (st, handleQuery st obj)
+  | none => return (st, handleQuery st obj)
+
+/-- `check_consistency` answered from the cache when the fast check has decided it. -/
+private def handleCheckConsistencyCached (st : SessionState)
+    (obj : Std.TreeMap.Raw String Json compare) : SessionState × Json :=
+  if !fastPathApplies st obj then (st, handleCheckConsistency st obj) else
+  match ensureConsistent st with
+  | (st', some sat) => (st', Json.mkObj [
+      ("ok", toJson true), ("cmd", toJson "check_consistency"),
+      ("verdict", toJson (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY")),
+      ("lean_verified", toJson true), ("mode", toJson "sroiqd-swrl")])
+  | (st', none) => (st', handleCheckConsistency st' obj)
+
 private def handleStatus (st : SessionState) : Json :=
   let (dCls, dRel) := match st.elState with
     | some inc => (inc.derivedCls.size, inc.derivedRel.size)
@@ -754,10 +820,14 @@ def run (_args : List String) : IO UInt32 := do
       stdout.putStrLn resp.compress
       stdout.flush
     | "query" =>
-      stdout.putStrLn (handleQuery st obj).compress
+      let (st', resp) := handleQueryCached st obj
+      st := st'
+      stdout.putStrLn resp.compress
       stdout.flush
     | "check_consistency" =>
-      stdout.putStrLn (handleCheckConsistency st obj).compress
+      let (st', resp) := handleCheckConsistencyCached st obj
+      st := st'
+      stdout.putStrLn resp.compress
       stdout.flush
     | "classify" =>
       stdout.putStrLn (handleClassify st).compress

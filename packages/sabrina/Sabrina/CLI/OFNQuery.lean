@@ -8,6 +8,7 @@ import Sabrina.Frontend.Preprocess.Normalize
 import Sabrina.Procedures.Validation.StrictOWL2DL
 import Sabrina.Semantics.OWL2.StrictTyping
 import Sabrina.Semantics.OWL2.Profile
+import Sabrina.Semantics.Rules.QueryEntailment
 import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Calculi.Saturation.EL
 import Sabrina.Procedures.Classification.Hierarchy
@@ -472,6 +473,49 @@ def entailsResolvedWithRules (closure : ResolvedOFNClosure) (qAx : Axiom) (numWo
   let (withQuery, e2) ← decide [qAx]
   return (if withQuery then .independent else .refuted, e2)
 
+/-- Consistency of the closure by the fast DL-safe check (`SWRL.decideWithSWRLFast?`); `none`
+    when it is undecided. -/
+def consistentBySWRLFast? (closure : ResolvedOFNClosure) : Option Bool :=
+  let o := closure.ontology
+  let inds := SWRL.collectNamedIndividuals o closure.rules (declaredNamedInds closure.declarations)
+  match SWRL.decideWithSWRLFast? o inds closure.rules with
+  | .ok r => r
+  | .error _ => none
+
+/-- Rule-aware entailment by consistency through the fast DL-safe check that consistency
+    requests use (`SWRL.decideWithSWRLFast?`): the same three checks as
+    `entailsResolvedWithRules`. `none` when any check is undecided, so the caller falls back to
+    the classification engines. -/
+def entailsBySWRLFast? (closure : ResolvedOFNClosure) (qAx : Axiom)
+    (knownConsistent : Bool := false) : Option InclusionVerdict := do
+  let negAx ← Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx
+  let decls := declaredNamedInds closure.declarations ++ SWRL.axiomNamedInds qAx
+  -- With at most 8 named individuals the fast check encodes rules with `ObjectOneOf` over all
+  -- of them, which is slow to refute; the classification pipeline decides small ABoxes quickly.
+  -- The fast reduction is for large ABoxes, where the check instantiates rules lazily (CEGAR).
+  if (SWRL.collectNamedIndividuals closure.ontology closure.rules decls).length ≤ 8 then none
+  let decide := fun (extra : List Axiom) =>
+    let o := extra ++ closure.ontology
+    match SWRL.decideWithSWRLFast? o (SWRL.collectNamedIndividuals o closure.rules decls) closure.rules with
+    | .ok r => r
+    | .error _ => none
+  -- A caller that already decided the closure consistent (a session caches it until the next
+  -- assert or retract) skips the first check.
+  if !knownConsistent then
+    if !(← decide []) then return .inconsistent
+  -- A negation `existsWitnessAxiom e` (subclass, equivalence and disjointness queries) uses
+  -- `owl:topObjectProperty`, which the fast check handles poorly. A model of the witness
+  -- assertion on a named individual is also a model of the negation
+  -- (`SWRL.not_entailsWithRules_of_witnessAssertion`), so it shows non-entailment; when it has no
+  -- model nothing is concluded and the full pipeline decides.
+  if let .subClassOf (.named t) (.objectSome (.named u) e) := negAx then
+    if t == thing && u == topObjectProperty then
+      let some a := (SWRL.collectNamedIndividuals closure.ontology closure.rules decls).head? | none
+      if !(← decide [SWRL.witnessAssertion "urn:sabrina:query-witness" a e]) then none
+      return if (← decide [qAx]) then .independent else .refuted
+  if !(← decide [negAx]) then return .entailed
+  return if (← decide [qAx]) then .independent else .refuted
+
 /-- Lowering for realize, materialize and explain. Guarded eager grounding first; the
     bounded-successor reduction under that profile, or when grounding fails on successor rules.
     The reduction keeps the original signature and has exactly the rule-aware data-free
@@ -769,6 +813,13 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     | .error _ => none
   if hasRules && opts.swrlProfile == .boundedSuccessor then
     return fallback "" context
+  -- Rules without limits: the fast DL-safe check decides each consistency of the reduction
+  -- exactly as for consistency requests; the full pipeline runs only when it is undecided.
+  if hasRules && allowExact then
+    if let some v := Observability.timed "query.swrl_fast" (fun _ => entailsBySWRLFast? closure qAx)
+        (fun r => [("decided", .bool r.isSome)]) then
+      return (0, response (verdictName v) true
+        (("decision_basis", toJson "sroiqd-swrl-dl-safe-reduction-v1") :: context))
   let (ont, _, _) ← match lowerClosureSWRL closure (SWRL.axiomNamedInds qAx) (StrictTyping.axiomClasses qAx) with
     | .ok r => pure r
     | .error _ => return fallback "" context

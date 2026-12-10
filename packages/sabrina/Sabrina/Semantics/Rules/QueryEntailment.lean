@@ -56,4 +56,42 @@ theorem counterexample_satWithRules_iff {dm : DatatypeMap} (bSem : BuiltinSemant
 
 #print axioms counterexample_satWithRules_iff
 
+/-- A witness of `∃ x, x ∈ e` attached to one named individual through an object property:
+    `ClassAssertion(ObjectSomeValuesFrom(r e) a)`. Unlike `existsWitnessAxiom e`, it does not use
+    `owl:topObjectProperty`, which the fast consistency checks handle far better. -/
+def witnessAssertion (r a : IRI) (e : ClassExpr) : Axiom :=
+  .classAssertion (.objectSome (.named r) e) (.named a)
+
+/-- Any model of the witness assertion is a model of `existsWitnessAxiom e`: the `r`-successor of
+    `a` is the witness. So a model found for the witness assertion shows that the negated query
+    has a model, whatever `r` and `a` are. -/
+theorem satWithRules_existsWitness_of_witnessAssertion {dm : DatatypeMap}
+    (bSem : BuiltinSemantics dm) (names : List IRI) (o : Ontology) (rules : List SWRLRule)
+    (r a : IRI) (e : ClassExpr)
+    (h : SatisfiableWithRules dm bSem names (witnessAssertion r a e :: o) rules) :
+    SatisfiableWithRules dm bSem names (existsWitnessAxiom e :: o) rules := by
+  obtain ⟨i, assign, hsat, hrules⟩ := h
+  refine ⟨i, assign, ?_, hrules⟩
+  intro ax hax
+  rcases List.mem_cons.mp hax with rfl | hmem
+  · have hw := hsat _ (List.mem_cons_self ..)
+    simp only [witnessAssertion, axiomHolds, classHolds] at hw
+    obtain ⟨y, _, hy⟩ := hw
+    simp only [existsWitnessAxiom, axiomHolds, classHolds, objectHolds]
+    intro _ _
+    exact ⟨y, (i.withAnonymous assign).topObjectExt _ _, hy⟩
+  · exact hsat ax (List.mem_cons_of_mem _ hmem)
+
+/-- Fast-path soundness for non-entailment: if the witness assertion for a query's negation
+    `existsWitnessAxiom e` has a model, the query is not entailed. -/
+theorem not_entailsWithRules_of_witnessAssertion {dm : DatatypeMap}
+    (bSem : BuiltinSemantics dm) (names : List IRI) (o : Ontology) (rules : List SWRLRule)
+    {qAx : Axiom} {e : ClassExpr} (hneg : negateQueryAxiom qAx = some (existsWitnessAxiom e))
+    (r a : IRI) (h : SatisfiableWithRules dm bSem names (witnessAssertion r a e :: o) rules) :
+    ¬ EntailsWithRules dm bSem names o rules [qAx] :=
+  (counterexample_satWithRules_iff bSem names o rules hneg).mp
+    (satWithRules_existsWitness_of_witnessAssertion bSem names o rules r a e h)
+
+#print axioms not_entailsWithRules_of_witnessAssertion
+
 end Sabrina.OWL2.SWRL
