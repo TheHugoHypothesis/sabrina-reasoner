@@ -515,10 +515,14 @@ def entailsBySWRLFast? (closure : ResolvedOFNClosure) (qAx : Axiom)
     | .ok (some true, w) => witness? := w
     | _ => none
   -- Upper bound: when the consistency model also satisfies `extra`, `extra` is consistent with
-  -- the ontology and rules without a search (`SWRL.FastWitness.satisfies`). The model satisfies
-  -- either the query or its negation, so each query needs at most one search.
+  -- the ontology and rules without a search (`SWRL.FastWitness.satisfies`). Otherwise, for an
+  -- assertion, the model with that one fact flipped is checked (`satisfiesPatched`). The model
+  -- satisfies either the query or its negation, so each query needs at most one search, and
+  -- none when the flipped model also checks.
   let sat := fun (extra : List Axiom) =>
-    let byModel := Observability.timed "query.model_check" (fun _ => witness?.any (·.satisfies extra))
+    let byModel := Observability.timed "query.model_check"
+      (fun _ => witness?.any fun w =>
+        w.satisfies extra || match extra with | [ax] => w.satisfiesPatched ax | _ => false)
       (fun r => [("satisfied", .bool r)])
     if byModel then some true else decide extra
   -- A negation `existsWitnessAxiom e` (subclass, equivalence and disjointness queries) uses

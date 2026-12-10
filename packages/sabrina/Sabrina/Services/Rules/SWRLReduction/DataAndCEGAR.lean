@@ -937,6 +937,21 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
   return (Classification.fastConsistencyCheck (baseOnt ++ fullAxs), none)
 
 
+/-- The conditions the CEGAR loop puts on a normalized problem before trusting a model of it:
+    no `owl:real` or built-in data properties, and simple roles. Simplicity is checked from the
+    cached closure when the RBox is unchanged, since it depends only on the RBox; then only roles
+    not checked before are checked. -/
+def FastWitness.problemOk (w : FastWitness) (p : Problem) : Bool :=
+  let hasRealOrBuiltIn :=
+    p.allDataAtoms.any (fun | .datatype t | .restriction t _ => t == owlReal | _ => false) ||
+    p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty)
+  let simple :=
+    if p.rules == w.roleRules && p.chains == w.chains then
+      (p.simpleRoles.filter (!w.simpleRoles.contains ·)).all fun r =>
+        (Sabrina.RoleChains.SimpleRoles.firstComposite w.closed w.chains r).isNone
+    else p.checkSimple
+  !hasRealOrBuiltIn && simple
+
 /-- Whether the witness model also satisfies `extra`: the same checks the CEGAR loop used to
     accept it (`checkModel` on the normalized ontology, now with `extra`, simple roles, no
     `owl:real` or built-in data properties; every ground rule instance is satisfied by `rulesOk`). A `true`
@@ -946,19 +961,92 @@ def FastWitness.satisfies (w : FastWitness) (extra : List Axiom) : Bool :=
   (extra.flatMap axiomNamedInds).all (w.namedInds.contains ·) &&
   match Normalize.normalizeWithDefs (w.ontology ++ extra) with
   | some (_, p) =>
-    let hasRealOrBuiltIn :=
-      p.allDataAtoms.any (fun | .datatype t | .restriction t _ => t == owlReal | _ => false) ||
-      p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty)
-    -- `checkSimple` from the cached closure when the RBox is unchanged: simplicity of a role
-    -- depends only on the RBox, so only roles not checked before are checked.
-    let simple :=
-      if p.rules == w.roleRules && p.chains == w.chains then
-        (p.simpleRoles.filter (!w.simpleRoles.contains ·)).all fun r =>
-          (Sabrina.RoleChains.SimpleRoles.firstComposite w.closed w.chains r).isNone
-      else p.checkSimple
     -- The rules need no new check: `model`, `namedInds` and `lazyRules` are unchanged (`rulesOk`).
-    !hasRealOrBuiltIn && simple && checkModel p w.model
+    w.problemOk p && checkModel p w.model
   | none => false
+
+private def objPropIRI : ObjectProperty → IRI
+  | .named r | .inverse r => r
+
+/-- Whether `s` occurs as a class or property name anywhere in `c`. -/
+private def classExprMentions (s : IRI) : ClassExpr → Bool
+  | .named c => c == s
+  | .complement c => classExprMentions s c
+  | .intersection a b | .union a b => classExprMentions s a || classExprMentions s b
+  | .oneOf _ => false
+  | .objectSome r c | .objectAll r c | .objectMin _ r c | .objectMax _ r c | .objectExact _ r c =>
+    objPropIRI r == s || classExprMentions s c
+  | .objectValue r _ | .objectSelf r => objPropIRI r == s
+  | .dataSome p _ | .dataAll p _ | .dataValue p _ | .dataMin _ p _ | .dataMax _ p _
+  | .dataExact _ p _ => p == s
+
+private def atomMentions (s : IRI) : SWRLAtom → Bool
+  | .classAtom c _ => classExprMentions s c
+  | .objectPropertyAtom r _ _ => objPropIRI r == s
+  | .dataPropertyAtom p _ _ => p == s
+  | .dataRangeAtom .. | .sameIndividualAtom .. | .differentIndividualsAtom .. | .builtinAtom .. => false
+
+private def ruleMentions (s : IRI) (r : SWRLRule) : Bool :=
+  r.body.any (atomMentions s) || r.head.any (atomMentions s)
+
+private def modelWithGraph (m : SROIQDModel) (atoms : List (String × m.graph.World))
+    (edges : List (String × m.graph.World × m.graph.World)) : SROIQDModel :=
+  { graph := { additionalWorlds := m.graph.additionalWorlds, atoms, edges }
+    nominals := m.nominals, anons := m.anons, dataEdges := m.dataEdges }
+
+/-- The edges an object fact `r(a, b)` forces through the role hierarchy `closed`: one per
+    super-role of `r` (for an addition) or sub-role (for a removal), oriented by inverses. -/
+private def hierarchyEdges (m : SROIQDModel) (closed : Sabrina.ALC.RoleTheory) (up : Bool)
+    (r : ObjectProperty) (a b : IRI) : List (String × m.graph.World × m.graph.World) :=
+  let base : Sabrina.ALC.OrientedRole := match r with
+    | .named n => (n, false)
+    | .inverse n => (n, true)
+  let related := base :: closed.filterMap fun (x, y) =>
+    if up then (if x == base then some y else none) else (if y == base then some x else none)
+  related.filterMap fun (n, inv) =>
+    if n == topObjectProperty || n == bottomObjectProperty then none
+    else some (if inv then (n, m.nomVal b, m.nomVal a) else (n, m.nomVal a, m.nomVal b))
+
+/-- The model with one class atom added (for an assertion) or removed (for a negative
+    assertion), or one object fact between named individuals added with the edges of its
+    super-roles or removed with those of its sub-roles; and the names that changed. -/
+private def patchModel (m : SROIQDModel) (closed : Sabrina.ALC.RoleTheory) :
+    Axiom → Option (SROIQDModel × List IRI)
+  | .classAssertion (.named c) (.named a) =>
+    if c == thing || c == nothing then none
+    else some (modelWithGraph m ((c, m.nomVal a) :: m.graph.atoms) m.graph.edges, [c])
+  | .classAssertion (.complement (.named c)) (.named a) =>
+    if c == thing || c == nothing then none
+    else some (modelWithGraph m (m.graph.atoms.filter (· != (c, m.nomVal a))) m.graph.edges, [c])
+  | .objectAssertion r (.named a) (.named b) =>
+    if objPropIRI r == topObjectProperty || objPropIRI r == bottomObjectProperty then none
+    else
+      let es := hierarchyEdges m closed true r a b
+      some (modelWithGraph m m.graph.atoms (es ++ m.graph.edges), es.map (·.1))
+  | .negativeObjectAssertion r (.named a) (.named b) =>
+    if objPropIRI r == topObjectProperty || objPropIRI r == bottomObjectProperty then none
+    else
+      let es := hierarchyEdges m closed false r a b
+      some (modelWithGraph m m.graph.atoms (m.graph.edges.filter (!es.contains ·)), es.map (·.1))
+  | _ => none
+
+/-- Whether a one-fact change of the witness model satisfies `ontology ++ [ax]`, for a class
+    or object property assertion (or its negation) `ax` between named individuals: the changed
+    model passes `checkModel` on the normalized ontology with `ax`, and every ground instance of
+    the rules that mention a changed name holds in it. Instances of the other rules evaluate
+    as in the original model, where `rulesOk` showed them all satisfied. A `true` answer shows
+    `ontology ++ [ax]` satisfiable with the rules, on the same basis as `satisfies`. -/
+def FastWitness.satisfiesPatched (w : FastWitness) (ax : Axiom) : Bool :=
+  (axiomNamedInds ax).all (w.namedInds.contains ·) &&
+  match patchModel w.model w.closed ax with
+  | none => false
+  | some (m', changed) =>
+    match Normalize.normalizeWithDefs (w.ontology ++ [ax]) with
+    | none => false
+    | some (_, p) =>
+      w.problemOk p && checkModel p m' &&
+        findViolatedGroundRules m' w.namedInds
+          (w.lazyRules.filter fun r => changed.any (ruleMentions · r)) == some []
 
 /-- `decideWithSWRLFastWitness?` without the model. -/
 def decideWithSWRLFast? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
