@@ -2027,6 +2027,31 @@ theorem normalizeWithDefs_entails_classAssertion_iff_models {dm : DatatypeMap}
     rw [List.mem_singleton.mp hax]
     exact hall _ (normalizeWithDefs_satisfies_fwd_with lower h _ hs)
 
+theorem addAxiom_root {p p' : Problem} {ax : Axiom} (h : addAxiom p ax = some p') :
+    p'.root = p.root := by
+  cases ax <;> simp only [addAxiom] at h <;> (try split at h) <;> (try split at h) <;>
+    (try simp only [Option.some.injEq] at h) <;> (try subst h) <;> (try rfl) <;> simp_all
+
+private theorem foldlM_addAxiom_root : ∀ (o : Ontology) (p p' : Problem),
+    o.foldlM addAxiom p = some p' → p'.root = p.root
+  | [], p, p', h => by simp only [List.foldlM, pure] at h; cases h; rfl
+  | ax :: rest, p, p', h => by
+    simp only [List.foldlM] at h
+    obtain ⟨q, hq, hrest⟩ := Option.bind_eq_some_iff.mp h
+    rw [foldlM_addAxiom_root rest q p' hrest, addAxiom_root hq]
+
+/-- Normalization leaves the root concept at `⊤`. -/
+theorem normalize_root {o : Ontology} {p : Problem} (h : normalize o = some p) : p.root = .top :=
+  foldlM_addAxiom_root o {} p h
+
+theorem normalizeWithDefs_root {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+    (h : normalizeWithDefs o = some (defs, p)) : p.root = .top := by
+  unfold normalizeWithDefs at h
+  obtain ⟨⟨defs', o'⟩, _, h2⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨p', hnorm, heq⟩ := Option.map_eq_some_iff.mp h2
+  cases heq
+  exact normalize_root hnorm
+
 /-- Direct reduction of an unfolded OWL 2 DL query axiom into `SROIQD.Inclusion`s. -/
 def rawQueryToInclusions : Axiom → Option (List Inclusion)
   | .subClassOf a b => some [⟨normClassExpr a, normClassExpr b⟩]

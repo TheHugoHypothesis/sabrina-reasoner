@@ -60,7 +60,7 @@ theorem realizeOntologyReal_sound_complete {o : Ontology} {namedClasses namedInd
     (`owl:topDataProperty`/`owl:bottomDataProperty`) appear, or when `owl:real`
     appears outside the wider-admissible fragment where `p.Sat ↔ p.SatWith realDatatypeMap`
     holds (`encodeWiderData_symbolic_real_iff`). -/
-private def needsExactDataSolverFirst (p : SROIQD.Problem) : Bool :=
+def needsExactDataSolverFirst (p : SROIQD.Problem) : Bool :=
   p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty) ||
   (p.allDataAtoms.any (fun
     | .datatype t | .restriction t _ => t == owlReal
@@ -68,12 +68,12 @@ private def needsExactDataSolverFirst (p : SROIQD.Problem) : Bool :=
    !(p.allDataLiterals.all (fun l => (Datatypes.decodeLiteral l).isSome) &&
      SROIQD.Termination.WiderData.widerAtomsAdmissible (.oneOf p.allDataLiterals :: p.allDataAtoms)))
 
-private def checkTableauRolesOk (p : SROIQD.Problem) : Bool :=
+def checkTableauRolesOk (p : SROIQD.Problem) : Bool :=
   let closed := Sabrina.ALC.roleClosure p.rules
   p.simpleRoles.all (fun r => (RoleChains.SimpleRoles.firstComposite closed p.chains r).isNone) &&
   RoleChains.checkInferredRank p.rules p.chains
 
-private def tryTableauSat (p : SROIQD.Problem) : Option Bool :=
+def tryTableauSat (p : SROIQD.Problem) : Option Bool :=
   if !needsExactDataSolverFirst p && checkTableauRolesOk p then
     let limits := SROIQD.Limits.forProblem p
     match SROIQD.propose p limits with
