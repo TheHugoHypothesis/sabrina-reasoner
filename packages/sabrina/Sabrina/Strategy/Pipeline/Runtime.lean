@@ -5,6 +5,7 @@ import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Procedures.Classification.CoupledClassifier
 import Sabrina.Calculi.Saturation.Horn
 import Sabrina.Frontend.Preprocess.Locality
+import Sabrina.Strategy.Pipeline.ClosureCheck
 
 /-! Parallel runtime classification and realization using checked SROIQ(D) models and locality modules. -/
 
@@ -20,7 +21,7 @@ open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
-private def canHarvestStandardModel (p : Problem) : Bool :=
+def canHarvestStandardModel (p : Problem) : Bool :=
   !p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty) &&
   !p.allDataAtoms.any (fun
     | .datatype t | .restriction t _ => t == owlReal
@@ -814,22 +815,34 @@ structure PositiveABoxClosure where
   types : Std.HashMap IRI (Std.HashSet IRI) := {}
   edges : Std.HashSet (IRI × IRI × IRI) := {}
   data : Std.HashMap (IRI × IRI) (List Datatypes.Value) := {}
+  /-- Why each fact was added, for `checkClosureLog`. -/
+  log : Array PStep := #[]
 
+/-- Ends of the role paths from `x`, each with the individuals passed through. -/
 private def walkABoxChainTargets (outAdj inAdj : Std.HashMap (IRI × IRI) (List IRI))
-    (x : IRI) : List Sabrina.ALC.OrientedRole → List IRI
-  | [] => [x]
+    (x : IRI) : List Sabrina.ALC.OrientedRole → List (IRI × List IRI)
+  | [] => [(x, [])]
   | r :: rs =>
     (if r.2 then inAdj.getD (r.1, x) [] else outAdj.getD (r.1, x) []).flatMap fun y =>
-      walkABoxChainTargets outAdj inAdj y rs
+      (walkABoxChainTargets outAdj inAdj y rs).map fun yp => (yp.1, y :: yp.2)
+
+/-- How a pending concept fact is justified once it is logged. -/
+private inductive PendJ where
+  | direct (j : MemJ)
+  | topLeaf (k idx : Nat)
+  | allTop (k idx : Nat) (src : IRI)
+
+/-- Log a pending fact about `a`; returns the log, the next concept-fact index, and its index. -/
+private def logPend (log : Array PStep) (n : Nat) (a : IRI) : PendJ → Array PStep × Nat × Nat
+  | .direct j => (log.push (.mem j), n + 1, n)
+  | .topLeaf k idx => ((log.push (.mem (.top k a))).push (.mem (.leaf n idx)), n + 2, n + 1)
+  | .allTop k idx src =>
+    (((log.push (.mem (.top k src))).push (.mem (.leaf n idx))).push (.mem (.allE (n + 1) a)), n + 3, n + 2)
 
 private def hasPosConclusion : Concept → Bool
   | .lit _ true | .all .. | .self _ true | .dataValue _ _ true => true
   | .conj a b => hasPosConclusion a || hasPosConclusion b
   | _ => false
-
-private def collectPosLeaves : Concept → List Concept
-  | .conj a b => collectPosLeaves a ++ collectPosLeaves b
-  | c => [c]
 
 private partial def posHoldsABox
     (types : Std.HashMap IRI (Std.HashSet IRI))
@@ -873,7 +886,7 @@ def computePositiveABoxClosure (p : Problem) (superMap : Std.HashMap IRI (List I
     (inds : List IRI) : PositiveABoxClosure := Id.run do
   let mut types : Std.HashMap IRI (Std.HashSet IRI) := {}
   let mut classInds : Std.HashMap IRI (List IRI) := {}
-  let mut allOnInd : Std.HashMap (Sabrina.ALC.OrientedRole × IRI) (List Concept) := {}
+  let mut allOnInd : Std.HashMap (Sabrina.ALC.OrientedRole × IRI) (List (Concept × Nat)) := {}
   let mut edgeSet : Std.HashSet (IRI × IRI × IRI) := {}
   let mut outAdj : Std.HashMap (IRI × IRI) (List IRI) := {}
   let mut inAdj : Std.HashMap (IRI × IRI) (List IRI) := {}
@@ -883,28 +896,36 @@ def computePositiveABoxClosure (p : Problem) (superMap : Std.HashMap IRI (List I
   let mut dataMap : Std.HashMap (IRI × IRI) (List Datatypes.Value) := {}
   let mut dataSources : Std.HashMap IRI (List IRI) := {}
   let mut dataSourceSet : Std.HashSet (IRI × IRI) := {}
-  let mut pending : Array (IRI × Concept) := #[]
+  let mut pending : Array (IRI × Concept × PendJ) := #[]
+  let mut log : Array PStep := #[]
+  let mut memCount : Nat := 0
   let mut edgesChanged := false
   let mut dataChanged := false
   let mut factsChanged := false
   -- Pre-index positive-conclusion GCIs by LHS anchor
-  let mut topAllByRole : Std.HashMap Sabrina.ALC.OrientedRole (List Concept) := {}
-  let mut topOtherGCIs : Array Concept := #[]
-  let mut classGCIs : Std.HashMap IRI (List Inclusion) := {}
-  let mut roleGCIs : Std.HashMap Sabrina.ALC.OrientedRole (List Inclusion) := {}
-  let mut nomGCIs : Std.HashMap IRI (List Inclusion) := {}
-  let mut dataGCIs : Std.HashMap IRI (List Inclusion) := {}
-  let mut unanchoredGCIs : Array Inclusion := #[]
+  let mut topAllByRole : Std.HashMap Sabrina.ALC.OrientedRole (List (Concept × Nat × Nat)) := {}
+  let mut topOtherGCIs : Array (Concept × Nat × Nat) := #[]
+  let mut classGCIs : Std.HashMap IRI (List (Nat × Inclusion)) := {}
+  let mut roleGCIs : Std.HashMap Sabrina.ALC.OrientedRole (List (Nat × Inclusion)) := {}
+  let mut nomGCIs : Std.HashMap IRI (List (Nat × Inclusion)) := {}
+  let mut dataGCIs : Std.HashMap IRI (List (Nat × Inclusion)) := {}
+  let mut unanchoredGCIs : Array (Nat × Inclusion) := #[]
+  let mut k := 0
   for q in p.tbox do
+    let kq := k
+    k := k + 1
     if !hasPosConclusion q.sup then continue
     if q.sub == .top then
+      let mut li := 0
       for leaf in collectPosLeaves q.sup do
+        let idx := li
+        li := li + 1
         match leaf with
         | .all r body =>
           if hasPosConclusion body then
-            topAllByRole := topAllByRole.insert r (body :: topAllByRole.getD r [])
+            topAllByRole := topAllByRole.insert r ((body, kq, idx) :: topAllByRole.getD r [])
         | c =>
-          if hasPosConclusion c then topOtherGCIs := topOtherGCIs.push c
+          if hasPosConclusion c then topOtherGCIs := topOtherGCIs.push (c, kq, idx)
     else
       let leaves := collectPosLeaves q.sub
       let mut anchored := false
@@ -912,7 +933,7 @@ def computePositiveABoxClosure (p : Problem) (superMap : Std.HashMap IRI (List I
         if !anchored then
           match l with
           | .lit cls true =>
-            classGCIs := classGCIs.insert cls (q :: classGCIs.getD cls [])
+            classGCIs := classGCIs.insert cls ((kq, q) :: classGCIs.getD cls [])
             anchored := true
           | _ => pure ()
       if !anchored then
@@ -920,24 +941,26 @@ def computePositiveABoxClosure (p : Problem) (superMap : Std.HashMap IRI (List I
           if !anchored then
             match l with
             | .some r _ | .min 1 r _ =>
-              roleGCIs := roleGCIs.insert r (q :: roleGCIs.getD r [])
+              roleGCIs := roleGCIs.insert r ((kq, q) :: roleGCIs.getD r [])
               anchored := true
             | .nom (.named j) true =>
-              nomGCIs := nomGCIs.insert j (q :: nomGCIs.getD j [])
+              nomGCIs := nomGCIs.insert j ((kq, q) :: nomGCIs.getD j [])
               anchored := true
             | .dataSome dp _ | .dataMin 1 dp _ | .dataValue dp _ true =>
-              dataGCIs := dataGCIs.insert dp (q :: dataGCIs.getD dp [])
+              dataGCIs := dataGCIs.insert dp ((kq, q) :: dataGCIs.getD dp [])
               anchored := true
             | _ => pure ()
       if !anchored then
-        unanchoredGCIs := unanchoredGCIs.push q
+        unanchoredGCIs := unanchoredGCIs.push (kq, q)
   -- Seed initial facts from p
+  k := 0
   for (ia, c) in p.classAssertions do
     if let .named a := ia then
-      pending := pending.push (a, c)
-  for c in topOtherGCIs do
+      pending := pending.push (a, c, .direct (.assert k))
+    k := k + 1
+  for (c, kq, idx) in topOtherGCIs do
     for a in inds do
-      pending := pending.push (a, c)
+      pending := pending.push (a, c, .topLeaf kq idx)
   let addEdge (es : Std.HashSet (IRI × IRI × IRI))
       (oa ia : Std.HashMap (IRI × IRI) (List IRI))
       (br : Std.HashMap IRI (List (IRI × IRI)))
@@ -957,25 +980,36 @@ def computePositiveABoxClosure (p : Problem) (superMap : Std.HashMap IRI (List I
        ia.insert (r, b) (a :: ia.getD (r, b) []),
        br.insert r ((a, b) :: br.getD r []),
        rs2, rss2, true)
+  k := 0
   for (r, ia, ib) in p.objAssertions do
     if let (.named a, .named b) := (ia, ib) then
       let (es', oa', ia', br', rs', rss', ch) := addEdge edgeSet outAdj inAdj byRole roleSources roleSourceSet r a b
       edgeSet := es'; outAdj := oa'; inAdj := ia'; byRole := br'; roleSources := rs'; roleSourceSet := rss'
-      if ch then edgesChanged := true
+      if ch then
+        edgesChanged := true
+        log := log.push (.edge (.assert k))
+    k := k + 1
+  k := 0
   for r in p.chars.reflexive do
     for a in inds do
       let (es', oa', ia', br', rs', rss', ch) := addEdge edgeSet outAdj inAdj byRole roleSources roleSourceSet r a a
       edgeSet := es'; outAdj := oa'; inAdj := ia'; byRole := br'; roleSources := rs'; roleSourceSet := rss'
-      if ch then edgesChanged := true
+      if ch then
+        edgesChanged := true
+        log := log.push (.edge (.refl k a))
+    k := k + 1
+  k := 0
   for (dp, ia, lit) in p.dataAssertions do
     if let (.named a, some v) := (ia, Datatypes.decodeLiteral lit) then
       let cur := dataMap.getD (dp, a) []
       if !cur.contains v then
         dataMap := dataMap.insert (dp, a) (v :: cur)
+        log := log.push (.data (.assert k))
         dataChanged := true
         if !dataSourceSet.contains (dp, a) then
           dataSourceSet := dataSourceSet.insert (dp, a)
           dataSources := dataSources.insert dp (a :: dataSources.getD dp [])
+    k := k + 1
   -- Close edges and fire topAllGCIs / allOnInd on newly added edges
   for _iter in [:24] do
     -- 1. Close edges under rules and chains
@@ -986,39 +1020,45 @@ def computePositiveABoxClosure (p : Problem) (superMap : Std.HashMap IRI (List I
       while eLoop && eIter < 16 do
         eLoop := false
         eIter := eIter + 1
-        let mut newEdges : Array (IRI × IRI × IRI) := #[]
+        let mut newEdges : Array (IRI × IRI × IRI × EdgeJ) := #[]
+        let mut kr := 0
         for (r, t) in p.rules do
           for (u, v) in byRole.getD r.1 [] do
             let (x, y) := if r.2 then (v, u) else (u, v)
             let (rn, a, b) := if t.2 then (t.1, y, x) else (t.1, x, y)
-            if !edgeSet.contains (rn, a, b) then newEdges := newEdges.push (rn, a, b)
+            if !edgeSet.contains (rn, a, b) then newEdges := newEdges.push (rn, a, b, .rule kr u v)
+          kr := kr + 1
+        let mut kc := 0
         for c in p.chains do
           match c.body with
           | [] =>
             for a in inds do
-              if !edgeSet.contains (c.head, a, a) then newEdges := newEdges.push (c.head, a, a)
+              if !edgeSet.contains (c.head, a, a) then newEdges := newEdges.push (c.head, a, a, .chainNil kc a)
           | r0 :: rs =>
             for (u, v) in byRole.getD r0.1 [] do
               let (x, mid) := if r0.2 then (v, u) else (u, v)
-              for y in walkABoxChainTargets outAdj inAdj mid rs do
-                if !edgeSet.contains (c.head, x, y) then newEdges := newEdges.push (c.head, x, y)
-        for (rn, a, b) in newEdges do
+              for (y, path) in walkABoxChainTargets outAdj inAdj mid rs do
+                if !edgeSet.contains (c.head, x, y) then
+                  newEdges := newEdges.push (c.head, x, y, .chain kc u v path)
+          kc := kc + 1
+        for (rn, a, b, ej) in newEdges do
           let (es', oa', ia', br', rs', rss', ch) := addEdge edgeSet outAdj inAdj byRole roleSources roleSourceSet rn a b
           edgeSet := es'; outAdj := oa'; inAdj := ia'; byRole := br'; roleSources := rs'; roleSourceSet := rss'
           if ch then
+            log := log.push (.edge ej)
             eLoop := true
             factsChanged := true
       -- Fire topAllByRole and allOnInd across edges
       for (r, bodies) in topAllByRole do
         for (u, v) in byRole.getD r.1 [] do
-          let target := if r.2 then u else v
-          for body in bodies do
-            pending := pending.push (target, body)
+          let (src, target) := if r.2 then (v, u) else (u, v)
+          for (body, kq, idx) in bodies do
+            pending := pending.push (target, body, .allTop kq idx src)
       for ((r, a), bodies) in allOnInd do
         let nbs := if r.2 then inAdj.getD (r.1, a) [] else outAdj.getD (r.1, a) []
         for b in nbs do
-          for body in bodies do
-            pending := pending.push (b, body)
+          for (body, jAll) in bodies do
+            pending := pending.push (b, body, .direct (.allE jAll b))
     -- 2. Close data under p.subData
     if dataChanged then
       dataChanged := false
@@ -1027,17 +1067,20 @@ def computePositiveABoxClosure (p : Problem) (superMap : Std.HashMap IRI (List I
       while dLoop && dIter < p.subData.length + 2 do
         dLoop := false
         dIter := dIter + 1
-        let mut addD : Array (IRI × IRI × Datatypes.Value) := #[]
+        let mut addD : Array (IRI × IRI × Datatypes.Value × Nat) := #[]
+        let mut ks := 0
         for (r, t) in p.subData do
           for a in dataSources.getD r [] do
             let curT := dataMap.getD (t, a) []
             for v in dataMap.getD (r, a) [] do
               if !curT.contains v then
-                addD := addD.push (t, a, v)
-        for (t, a, v) in addD do
+                addD := addD.push (t, a, v, ks)
+          ks := ks + 1
+        for (t, a, v, kd) in addD do
           let curT := dataMap.getD (t, a) []
           if !curT.contains v then
             dataMap := dataMap.insert (t, a) (v :: curT)
+            log := log.push (.data (.sub kd a v))
             if !dataSourceSet.contains (t, a) then
               dataSourceSet := dataSourceSet.insert (t, a)
               dataSources := dataSources.insert t (a :: dataSources.getD t [])
@@ -1046,97 +1089,128 @@ def computePositiveABoxClosure (p : Problem) (superMap : Std.HashMap IRI (List I
     -- 3. Drain pending positive conclusions
     let mut pIdx := 0
     while h : pIdx < pending.size do
-      let (a, c) := pending[pIdx]
+      let (a, c, pj) := pending[pIdx]
       pIdx := pIdx + 1
+      -- the pending fact and its conjuncts are logged only when one of them adds something
+      let mut parent : Option Nat := none
+      let isConj := match c with
+        | .conj .. => true
+        | _ => false
+      let mut li := 0
       for leaf in collectPosLeaves c do
+        let idx := li
+        li := li + 1
+        let needs : Bool := match leaf with
+          | .lit cls true => !(types.getD a {}).contains cls
+          | .all r body => hasPosConclusion body && !(allOnInd.getD (r, a) []).any (·.1 == body)
+          | .self r true => !edgeSet.contains (r.1, a, a)
+          | .dataValue dp l true =>
+            match Datatypes.decodeLiteral l with
+            | some v => !(dataMap.getD (dp, a) []).contains v
+            | none => false
+          | _ => false
+        if !needs then continue
+        let pj0 ← match parent with
+          | some j => pure j
+          | none => do
+            let (log', n', j) := logPend log memCount a pj
+            log := log'; memCount := n'
+            parent := some j
+            pure j
+        let jLeaf ← if isConj then do
+            log := log.push (.mem (.leaf pj0 idx))
+            memCount := memCount + 1
+            pure (memCount - 1)
+          else pure pj0
         match leaf with
         | .lit cls true =>
           let mut ta := types.getD a {}
-          if !ta.contains cls then
-            ta := ta.insert cls
-            classInds := classInds.insert cls (a :: classInds.getD cls [])
-            factsChanged := true
-            for sup in superMap.getD cls [] do
-              if !ta.contains sup then
-                ta := ta.insert sup
-                classInds := classInds.insert sup (a :: classInds.getD sup [])
-            types := types.insert a ta
+          ta := ta.insert cls
+          classInds := classInds.insert cls (a :: classInds.getD cls [])
+          factsChanged := true
+          for sup in superMap.getD cls [] do
+            if !ta.contains sup then
+              ta := ta.insert sup
+              classInds := classInds.insert sup (a :: classInds.getD sup [])
+              log := log.push (.mem (.super a cls sup))
+              memCount := memCount + 1
+          types := types.insert a ta
         | .all r body =>
-          let curBodies := allOnInd.getD (r, a) []
-          if hasPosConclusion body && !curBodies.contains body then
-            allOnInd := allOnInd.insert (r, a) (body :: curBodies)
-            let nbs := if r.2 then inAdj.getD (r.1, a) [] else outAdj.getD (r.1, a) []
-            for b in nbs do
-              pending := pending.push (b, body)
+          allOnInd := allOnInd.insert (r, a) ((body, jLeaf) :: allOnInd.getD (r, a) [])
+          let nbs := if r.2 then inAdj.getD (r.1, a) [] else outAdj.getD (r.1, a) []
+          for b in nbs do
+            pending := pending.push (b, body, .direct (.allE jLeaf b))
         | .self r true =>
           let (es', oa', ia', br', rs', rss', ch) := addEdge edgeSet outAdj inAdj byRole roleSources roleSourceSet r.1 a a
           edgeSet := es'; outAdj := oa'; inAdj := ia'; byRole := br'; roleSources := rs'; roleSourceSet := rss'
-          if ch then edgesChanged := true; factsChanged := true
+          if ch then
+            log := log.push (.edge (.self jLeaf))
+            edgesChanged := true; factsChanged := true
         | .dataValue dp l true =>
           if let some v := Datatypes.decodeLiteral l then
             let cur := dataMap.getD (dp, a) []
-            if !cur.contains v then
-              dataMap := dataMap.insert (dp, a) (v :: cur)
-              if !dataSourceSet.contains (dp, a) then
-                dataSourceSet := dataSourceSet.insert (dp, a)
-                dataSources := dataSources.insert dp (a :: dataSources.getD dp [])
-              dataChanged := true; factsChanged := true
+            dataMap := dataMap.insert (dp, a) (v :: cur)
+            log := log.push (.data (.value jLeaf))
+            if !dataSourceSet.contains (dp, a) then
+              dataSourceSet := dataSourceSet.insert (dp, a)
+              dataSources := dataSources.insert dp (a :: dataSources.getD dp [])
+            dataChanged := true; factsChanged := true
         | _ => pure ()
     pending := #[]
     if edgesChanged || dataChanged then continue
     -- 4. Fire anchored positive-LHS GCIs
     let mut firedGCI := false
     for (cls, cands) in classInds do
-      for q in classGCIs.getD cls [] do
+      for (kq, q) in classGCIs.getD cls [] do
         for a in cands do
           if posHoldsABox types outAdj inAdj edgeSet dataMap a q.sub then
             let already := match q.sup with
               | .lit supC true => (types.getD a {}).contains supC
               | _ => false
             if !already then
-              pending := pending.push (a, q.sup)
+              pending := pending.push (a, q.sup, .direct (.gci kq a))
               firedGCI := true
     for (r, cands) in roleSources do
-      for q in roleGCIs.getD r [] do
+      for (kq, q) in roleGCIs.getD r [] do
         for a in cands do
           if posHoldsABox types outAdj inAdj edgeSet dataMap a q.sub then
             let already := match q.sup with
               | .lit supC true => (types.getD a {}).contains supC
               | _ => false
             if !already then
-              pending := pending.push (a, q.sup)
+              pending := pending.push (a, q.sup, .direct (.gci kq a))
               firedGCI := true
     for (j, qs) in nomGCIs do
-      for q in qs do
+      for (kq, q) in qs do
         if posHoldsABox types outAdj inAdj edgeSet dataMap j q.sub then
           let already := match q.sup with
             | .lit supC true => (types.getD j {}).contains supC
             | _ => false
           if !already then
-            pending := pending.push (j, q.sup)
+            pending := pending.push (j, q.sup, .direct (.gci kq j))
             firedGCI := true
     for (dp, cands) in dataSources do
-      for q in dataGCIs.getD dp [] do
+      for (kq, q) in dataGCIs.getD dp [] do
         for a in cands do
           if posHoldsABox types outAdj inAdj edgeSet dataMap a q.sub then
             let already := match q.sup with
               | .lit supC true => (types.getD a {}).contains supC
               | _ => false
             if !already then
-              pending := pending.push (a, q.sup)
+              pending := pending.push (a, q.sup, .direct (.gci kq a))
               firedGCI := true
-    for q in unanchoredGCIs do
+    for (kq, q) in unanchoredGCIs do
       for a in inds do
         if posHoldsABox types outAdj inAdj edgeSet dataMap a q.sub then
           let already := match q.sup with
             | .lit supC true => (types.getD a {}).contains supC
             | _ => false
           if !already then
-            pending := pending.push (a, q.sup)
+            pending := pending.push (a, q.sup, .direct (.gci kq a))
             firedGCI := true
     if !firedGCI && !factsChanged then break
     factsChanged := false
-  return { types := types, edges := edgeSet, data := dataMap }
+  return { types := types, edges := edgeSet, data := dataMap, log := log }
 
 /-- Pre-indexed ABox ego-neighborhood extractor (`o_ego ⊆ o`):
     any entailment proved on `o_ego` transfers to `o` by monotonicity of OWL 2 Direct Semantics. -/
@@ -1160,36 +1234,35 @@ private def isPureABoxAxiom : Axiom → Option (List IRI)
     else none
   | _ => none
 
-def ABoxEgoIndex.build (o : Ontology) : ABoxEgoIndex := Id.run do
-  let mut tbox : Array Axiom := #[]
-  let mut abox : Array (Axiom × List IRI) := #[]
-  let mut byInd : Std.HashMap IRI (List Nat) := {}
-  let mut adj : Std.HashMap IRI (List IRI) := {}
-  for ax in o do
-    match isPureABoxAxiom ax with
-    | none => tbox := tbox.push ax
-    | some inds =>
-      let idx := abox.size
-      abox := abox.push (ax, inds)
-      for a in inds do
-        byInd := byInd.insert a (idx :: byInd.getD a [])
-      match ax with
+/-- Index one axiom: TBox axioms are kept whole, ABox axioms by individual and adjacency. -/
+def egoBuildStep (acc : Array Axiom × Array (Axiom × List IRI) × Std.HashMap IRI (List Nat) ×
+      Std.HashMap IRI (List IRI)) (ax : Axiom) :
+    Array Axiom × Array (Axiom × List IRI) × Std.HashMap IRI (List Nat) × Std.HashMap IRI (List IRI) :=
+  match isPureABoxAxiom ax with
+  | none => (acc.1.push ax, acc.2.1, acc.2.2.1, acc.2.2.2)
+  | some inds =>
+    let idx := acc.2.1.size
+    let byInd := inds.foldl (fun m a => m.insert a (idx :: m.getD a [])) acc.2.2.1
+    let adj := match ax with
       | .objectAssertion _ (.named a) (.named b)
       | .negativeObjectAssertion _ (.named a) (.named b) =>
         if a != b then
-          adj := adj.insert a (b :: adj.getD a [])
-          adj := adj.insert b (a :: adj.getD b [])
+          let adj := acc.2.2.2.insert a (b :: acc.2.2.2.getD a [])
+          adj.insert b (a :: adj.getD b [])
+        else acc.2.2.2
       | .sameIndividuals _ =>
-        for a in inds do
-          for b in inds do
-            if a != b then adj := adj.insert a (b :: adj.getD a [])
-      | _ => pure ()
-  return { tboxAxioms := tbox.toList, aboxAxioms := abox, aboxByInd := byInd, indAdj := adj }
+        inds.foldl (fun adj a => inds.foldl (fun adj b =>
+          if a != b then adj.insert a (b :: adj.getD a []) else adj) adj) acc.2.2.2
+      | _ => acc.2.2.2
+    (acc.1, acc.2.1.push (ax, inds), byInd, adj)
 
-/-- Extract a sound subset `o_ego ⊆ o` keeping the full TBox/RBox plus ABox assertions
-    within a bounded 2-hop ego-neighborhood of `seedInds` (skipping expansion through
-    high-degree hubs with > 16 neighbors so the subset stays small). -/
-def ABoxEgoIndex.egoOntology (eidx : ABoxEgoIndex) (seedInds : List IRI) : Ontology := Id.run do
+def ABoxEgoIndex.build (o : Ontology) : ABoxEgoIndex :=
+  let r := o.foldl egoBuildStep (#[], #[], {}, {})
+  { tboxAxioms := r.1.toList, aboxAxioms := r.2.1, aboxByInd := r.2.2.1, indAdj := r.2.2.2 }
+
+/-- Individuals within a bounded 2-hop neighborhood of `seedInds` (skipping expansion through
+    high-degree hubs). -/
+def ABoxEgoIndex.neighborhood (eidx : ABoxEgoIndex) (seedInds : List IRI) : Std.HashSet IRI := Id.run do
   let mut ego : Std.HashSet IRI := {}
   let mut hop1 : Array IRI := #[]
   for s in seedInds do
@@ -1210,21 +1283,220 @@ def ABoxEgoIndex.egoOntology (eidx : ABoxEgoIndex) (seedInds : List IRI) : Ontol
       for v in nbs do
         if !ego.contains v then
           ego := ego.insert v
-  let mut seenAx : Std.HashSet Nat := {}
-  let mut localAbox : Array Axiom := #[]
-  for a in ego do
-    for idx in eidx.aboxByInd.getD a [] do
-      if !seenAx.contains idx then
-        seenAx := seenAx.insert idx
-        if let some (ax, inds) := eidx.aboxAxioms[idx]? then
-          if inds.all (ego.contains ·) then
-            localAbox := localAbox.push ax
-  return eidx.tboxAxioms ++ localAbox.toList
+  return ego
+
+/-- ABox axioms whose individuals all lie in `ego`, each once. -/
+def ABoxEgoIndex.localAbox (eidx : ABoxEgoIndex) (ego : Std.HashSet IRI) : Array Axiom :=
+  (ego.fold (fun (acc : Std.HashSet Nat × Array Axiom) a =>
+    (eidx.aboxByInd.getD a []).foldl (fun (acc : Std.HashSet Nat × Array Axiom) idx =>
+      if !acc.1.contains idx then
+        let seen := acc.1.insert idx
+        match eidx.aboxAxioms[idx]? with
+        | some (ax, inds) => if inds.all (ego.contains ·) then (seen, acc.2.push ax) else (seen, acc.2)
+        | none => (seen, acc.2)
+      else acc) acc) ({}, #[])).2
+
+/-- Extract a sound subset `o_ego ⊆ o` keeping the full TBox/RBox plus ABox assertions
+    within a bounded 2-hop ego-neighborhood of `seedInds` (skipping expansion through
+    high-degree hubs with > 16 neighbors so the subset stays small). -/
+def ABoxEgoIndex.egoOntology (eidx : ABoxEgoIndex) (seedInds : List IRI) : Ontology :=
+  eidx.tboxAxioms ++ (eidx.localAbox (eidx.neighborhood seedInds)).toList
 
 /-- Fast hash-indexed direct-type computation (`O(|types|²)` with `O(1)` lookup). -/
 def computeDirectTypesFast (types : List IRI) (subSet : Std.HashSet (IRI × IRI)) : List IRI :=
   let strictSub (a b : IRI) : Bool := subSet.contains (a, b) && !subSet.contains (b, a)
   types.filter fun c => !types.any fun moreSpec => strictSub moreSpec c
+
+/-- Known superclasses of each class, from the hierarchy's subsumption pairs. -/
+def hierSuperMap (hier : ClassHierarchy) : Std.HashMap IRI (List IRI) :=
+  hier.subsumptions.foldl (fun m ab => m.insert ab.1 (ab.2 :: m.getD ab.1 [])) {}
+
+/-- Told types: each asserted named type with its known superclasses. -/
+def toldTypesByInd (o : Ontology) (superMap : Std.HashMap IRI (List IRI)) :
+    Std.HashMap IRI (Std.HashSet IRI) :=
+  o.foldl (fun m ax => match ax with
+    | .classAssertion (.named c) (.named ind) =>
+      m.insert ind ((superMap.getD c []).foldl (fun s sup => s.insert sup) ((m.getD ind {}).insert c))
+    | _ => m) {}
+
+/-- The types of the positive ABox closure whose derivations check. -/
+def checkedClosureTypes (p : Problem) (superMap : Std.HashMap IRI (List IRI)) (inds : List IRI) :
+    Std.HashMap IRI (Std.HashSet IRI) :=
+  (checkClosureLog p superMap (computePositiveABoxClosure p superMap inds).log).types
+
+/-- Types known without a tableau call: the checked positive ABox closure when the standard model
+    harvest applies, the told types otherwise. -/
+def realizeEntailedTypes (o : Ontology) (p? : Option Problem) (superMap : Std.HashMap IRI (List IRI))
+    (namedInds : List IRI) : Std.HashMap IRI (Std.HashSet IRI) :=
+  match p? with
+  | some p =>
+    if canHarvestStandardModel p then checkedClosureTypes p superMap namedInds
+    else toldTypesByInd o superMap
+  | none => toldTypesByInd o superMap
+
+/-- The output classes true at each world of `m`. -/
+def worldAtomsOf (m : SROIQDModel) (nset : Std.HashSet IRI) : Array (List IRI) :=
+  m.graph.atoms.foldl (fun arr cw => if nset.contains cw.1 then arr.modify cw.2.val (cw.1 :: ·) else arr)
+    (Array.replicate (m.graph.additionalWorlds + 1) [])
+
+/-- Candidates at a world not already known: distinct, not `owl:Thing`, not in `ent`. -/
+def residualCands (ent : Std.HashSet IRI) (atoms : List IRI) : Array IRI :=
+  (atoms.foldl (fun (acc : Std.HashSet IRI × Array IRI) c =>
+    if c != thing && !ent.contains c && !acc.1.contains c then (acc.1.insert c, acc.2.push c)
+    else acc) ({}, #[])).2
+
+/-- Residual candidates per individual, with their total count. -/
+def initialResiduals {m : SROIQDModel} (entailedByInd : Std.HashMap IRI (Std.HashSet IRI))
+    (midx : ModelIndex m) (wa : Array (List IRI)) (namedInds : List IRI) :
+    Std.HashMap IRI (List IRI) × Nat :=
+  namedInds.foldl (fun acc ind =>
+    let cands := residualCands (entailedByInd.getD ind {}) wa[(midx.indVal (.named ind)).val]!
+    if !cands.isEmpty then (acc.1.insert ind cands.toList, acc.2 + cands.size) else acc) ({}, 0)
+
+/-- Drop each residual candidate false at the individual in `mNeg`; report whether any was. -/
+def pruneResiduals (mNeg : SROIQDModel) (namedInds : List IRI)
+    (resMap : Std.HashMap IRI (List IRI)) : Std.HashMap IRI (List IRI) × Bool :=
+  let negIdx := ModelIndex.build mNeg
+  namedInds.foldl (fun acc ind =>
+    let cur := acc.1.getD ind []
+    if !cur.isEmpty then
+      let wn := negIdx.indVal (.named ind)
+      let kept := cur.filter fun c => negIdx.atomSet.contains (c, wn)
+      if kept.length < cur.length then (acc.1.insert ind kept, true) else acc
+    else acc) (resMap, false)
+
+/-- `pruneResiduals` over several models. -/
+def pruneByModels (models : List SROIQDModel) (namedInds : List IRI)
+    (resMap : Std.HashMap IRI (List IRI)) : Std.HashMap IRI (List IRI) × Bool :=
+  models.foldl (fun acc mNeg =>
+    let r := pruneResiduals mNeg namedInds acc.1
+    (r.1, acc.2 || r.2)) (resMap, false)
+
+/-- One soft hint `¬C(ind)` per individual, for its first residual candidate. -/
+def residualHints (namedInds : List IRI) (resMap : Std.HashMap IRI (List IRI)) :
+    List (IRI × Concept) :=
+  namedInds.filterMap fun ind => match resMap.getD ind [] with
+    | c :: _ => some (ind, .lit c false)
+    | [] => none
+
+/-- Checked models of `p` that try to falsify the hints. -/
+def negativeModels (p : Problem) (numWorkers : Nat) (hints : List (IRI × Concept)) :
+    List SROIQDModel :=
+  match proposeSoftIndividualModel p hints with
+  | some ⟨mNeg, _⟩ => [mNeg]
+  | none =>
+    -- If full batch clashed beyond retry budget, split into chunks so isolated clashes don't block other individuals
+    (mapIndependent numWorkers (fun ch =>
+      (proposeSoftIndividualModel p ch).map Subtype.val) (groupListChunks 48 hints)).filterMap id
+
+/-- Up to `rounds` rounds of soft countermodel pruning. -/
+def residualRounds (p : Problem) (numWorkers : Nat) (namedInds : List IRI) :
+    Nat → Std.HashMap IRI (List IRI) → Std.HashMap IRI (List IRI)
+  | 0, r => r
+  | k + 1, r =>
+    let hints := residualHints namedInds r
+    if hints.isEmpty then r
+    else
+      let ms := negativeModels p numWorkers hints
+      if ms.isEmpty then r
+      else
+        let pr := pruneByModels ms namedInds r
+        if !pr.2 then pr.1 else residualRounds p numWorkers namedInds k pr.1
+
+/-- Multi-round soft negative countermodel refutation for residual candidates. -/
+def residualsFor {m : SROIQDModel} (p : Problem) (numWorkers : Nat)
+    (entailedByInd : Std.HashMap IRI (Std.HashSet IRI)) (midx : ModelIndex m)
+    (wa : Array (List IRI)) (namedInds : List IRI) : Std.HashMap IRI (List IRI) :=
+  let init := initialResiduals entailedByInd midx wa namedInds
+  if init.2 ≥ 16 && canHarvestStandardModel p && checkTableauRolesOkFast p && p.root == .top then
+    residualRounds p numWorkers namedInds 4 init.1
+  else init.1
+
+/-- Record `c` as a type of the individual, with its known output superclasses. -/
+def addInstance (nset : Std.HashSet IRI) (superMap : Std.HashMap IRI (List IRI)) (c : IRI)
+    (st : Std.HashSet IRI × Array IRI × Std.HashSet IRI) : Std.HashSet IRI × Array IRI × Std.HashSet IRI :=
+  (superMap.getD c []).foldl (fun (st : Std.HashSet IRI × Array IRI × Std.HashSet IRI) sup =>
+    if nset.contains sup then
+      let ent := st.2.2.insert sup
+      if !st.1.contains sup then (st.1.insert sup, st.2.1.push sup, ent) else (st.1, st.2.1, ent)
+    else st) (st.1, st.2.1.push c, st.2.2.insert c)
+
+/-- Settle one model candidate: `(seen, types, entailed)`. -/
+def realizeCandStep (o : Ontology) (idx : LocalityIndex) (egoIdx? : Option ABoxEgoIndex)
+    (nset : Std.HashSet IRI) (superMap : Std.HashMap IRI (List IRI)) (ind : IRI)
+    (st : Std.HashSet IRI × Array IRI × Std.HashSet IRI) (c : IRI) :
+    Option (Std.HashSet IRI × Array IRI × Std.HashSet IRI) :=
+  if st.1.contains c then some st
+  else
+    let st1 := (st.1.insert c, st.2.1, st.2.2)
+    if c == thing || st.2.2.contains c then some (st1.1, st1.2.1.push c, st1.2.2)
+    else
+      let seed := axiomSig (.classAssertion (.named c) (.named ind))
+      let provedLocal := match egoIdx? with
+        | some eidx =>
+          let egoMod := (extractBotModuleFast (eidx.egoOntology [ind]) seed).1
+          decidesInstance fastConsistencyCheck egoMod c ind == some true
+        | none => false
+      let isInst? := if provedLocal then some true
+        else decidesInstance fastConsistencyCheck (extractBotModuleWithIndex idx o seed).1 c ind
+      isInst?.map fun isInst => if isInst then addInstance nset superMap c st1 else st1
+
+/-- Types of one individual when a model is available. -/
+def realizeIndModel {m : SROIQDModel} (o : Ontology) (idx : LocalityIndex)
+    (egoIdx? : Option ABoxEgoIndex) (nset : Std.HashSet IRI) (superMap : Std.HashMap IRI (List IRI))
+    (subSet : Std.HashSet (IRI × IRI)) (entailedByInd : Std.HashMap IRI (Std.HashSet IRI))
+    (midx : ModelIndex m) (wa : Array (List IRI)) (residual? : Option (Std.HashMap IRI (List IRI)))
+    (ind : IRI) : Option IndividualTypes :=
+  let entailed := (entailedByInd.getD ind {}).fold
+    (fun s c => if nset.contains c then s.insert c else s) ({} : Std.HashSet IRI)
+  let cands := match residual? with
+    | some res => res.getD ind []
+    | none => wa[(midx.indVal (.named ind)).val]!
+  let init := entailed.fold (fun (acc : Std.HashSet IRI × Array IRI) c =>
+    if !acc.1.contains c then (acc.1.insert c, acc.2.push c) else acc) ({}, #[])
+  (cands.foldlM (realizeCandStep o idx egoIdx? nset superMap ind) (init.1, init.2, entailed)).map
+    fun st =>
+      let typeList := st.2.1.toList
+      { individual := ind, allTypes := typeList, directTypes := computeDirectTypesFast typeList subSet }
+
+/-- Settle one output class without a model: `(types, entailed)`. -/
+def realizePlainStep (o : Ontology) (idx : LocalityIndex) (nset : Std.HashSet IRI)
+    (superMap : Std.HashMap IRI (List IRI)) (ind : IRI) (st : Array IRI × Std.HashSet IRI) (c : IRI) :
+    Option (Array IRI × Std.HashSet IRI) :=
+  if c == thing || st.2.contains c then some (st.1.push c, st.2)
+  else
+    let seed := axiomSig (.classAssertion (.named c) (.named ind))
+    (decidesInstance fastConsistencyCheck (extractBotModuleWithIndex idx o seed).1 c ind).map
+      fun isInst =>
+        if isInst then
+          (st.1.push c, (superMap.getD c []).foldl
+            (fun e sup => if nset.contains sup then e.insert sup else e) (st.2.insert c))
+        else st
+
+/-- Types of one individual without a model: every output class is settled. -/
+def realizeIndPlain (o : Ontology) (idx : LocalityIndex) (namedClasses : List IRI)
+    (nset : Std.HashSet IRI) (superMap : Std.HashMap IRI (List IRI)) (subSet : Std.HashSet (IRI × IRI))
+    (entailedByInd : Std.HashMap IRI (Std.HashSet IRI)) (ind : IRI) : Option IndividualTypes :=
+  let entailed := (entailedByInd.getD ind {}).fold
+    (fun s c => if nset.contains c then s.insert c else s) ({} : Std.HashSet IRI)
+  (namedClasses.foldlM (realizePlainStep o idx nset superMap ind) (#[], entailed)).map fun st =>
+    let typeList := st.1.toList
+    { individual := ind, allTypes := typeList, directTypes := computeDirectTypesFast typeList subSet }
+
+/-- The per-individual realizer: from the model's candidates when there is a model, otherwise over
+    every output class. Model indexes and residuals are built once, before the individuals. -/
+def realizeIndFn (o : Ontology) (idx : LocalityIndex) (egoIdx? : Option ABoxEgoIndex)
+    (namedClasses : List IRI) (nset : Std.HashSet IRI) (superMap : Std.HashMap IRI (List IRI))
+    (subSet : Std.HashSet (IRI × IRI)) (entailedByInd : Std.HashMap IRI (Std.HashSet IRI))
+    (m? : Option SROIQDModel) (p? : Option Problem) (numWorkers : Nat) (namedInds : List IRI) :
+    IRI → Option IndividualTypes :=
+  match m? with
+  | some m =>
+    let midx := ModelIndex.build m
+    let wa := worldAtomsOf m nset
+    let residual? := p?.map fun p => residualsFor p numWorkers entailedByInd midx wa namedInds
+    realizeIndModel o idx egoIdx? nset superMap subSet entailedByInd midx wa residual?
+  | none => realizeIndPlain o idx namedClasses nset superMap subSet entailedByInd
 
 /-- Realize an ABox using the hierarchy and an optional kernel-verified full model `m?`:
     1. Deterministic positive ABox closure (`computePositiveABoxClosure`) derives all
@@ -1246,11 +1518,7 @@ def realizeFromHierarchyWithModelRuntime (o : Ontology) (decls : List Functional
   else
     let idx := LocalityIndex.build o
     let subSet := Classifiers.setOfPairs hier.subsumptions
-    let superMap : Std.HashMap IRI (List IRI) := Id.run do
-      let mut m : Std.HashMap IRI (List IRI) := {}
-      for (a, b) in hier.subsumptions do
-        m := m.insert a (b :: m.getD a [])
-      return m
+    let superMap := hierSuperMap hier
     let namedClassSet : Std.HashSet IRI := namedClasses.foldl (fun s c => s.insert c) {}
     let m? := match verifiedModel? with
       | some m => some m
@@ -1258,149 +1526,11 @@ def realizeFromHierarchyWithModelRuntime (o : Ontology) (decls : List Functional
     let p? := match verifiedProblem? with
       | some p => some p
       | none => if m?.isSome then (normalizeWithDefs o).map Prod.snd else none
-    let entailedByInd : Std.HashMap IRI (Std.HashSet IRI) :=
-      match p? with
-      | some p =>
-        if canHarvestStandardModel p then
-          (computePositiveABoxClosure p superMap namedInds).types
-        else Id.run do
-          let mut m : Std.HashMap IRI (Std.HashSet IRI) := {}
-          for ax in o do
-            if let .classAssertion (.named c) (.named ind) := ax then
-              let mut s := (m.getD ind {}).insert c
-              for sup in superMap.getD c [] do s := s.insert sup
-              m := m.insert ind s
-          return m
-      | none => Id.run do
-        let mut m : Std.HashMap IRI (Std.HashSet IRI) := {}
-        for ax in o do
-          if let .classAssertion (.named c) (.named ind) := ax then
-            let mut s := (m.getD ind {}).insert c
-            for sup in superMap.getD c [] do s := s.insert sup
-            m := m.insert ind s
-        return m
-    let midx? : Option (Sigma fun m => ModelIndex m × Array (List IRI)) :=
-      m?.map fun m =>
-        let midx := ModelIndex.build m
-        let worldAtoms : Array (List IRI) := Id.run do
-          let mut arr : Array (List IRI) := Array.replicate (m.graph.additionalWorlds + 1) []
-          for (c, w) in m.graph.atoms do
-            if namedClassSet.contains c then
-              arr := arr.modify w.val (c :: ·)
-          return arr
-        ⟨m, midx, worldAtoms⟩
-    -- Multi-round soft negative countermodel refutation for residual candidates
-    let residualByInd : Std.HashMap IRI (List IRI) :=
-      match midx?, p? with
-      | some ⟨_, midx, worldAtoms⟩, some p => Id.run do
-        let mut resMap : Std.HashMap IRI (List IRI) := {}
-        let mut totalRes := 0
-        for ind in namedInds do
-          let ent := entailedByInd.getD ind {}
-          let w := midx.indVal (.named ind)
-          let mut seen : Std.HashSet IRI := {}
-          let mut cands : Array IRI := #[]
-          for c in worldAtoms[w.val]! do
-            if c != thing && !ent.contains c && !seen.contains c then
-              seen := seen.insert c
-              cands := cands.push c
-          if !cands.isEmpty then
-            resMap := resMap.insert ind cands.toList
-            totalRes := totalRes + cands.size
-        if totalRes ≥ 16 && canHarvestStandardModel p && checkTableauRolesOkFast p && p.root == .top then
-          for _round in [:4] do
-            let mut hints : Array (IRI × Concept) := #[]
-            for ind in namedInds do
-              match resMap.getD ind [] with
-              | c :: _ => hints := hints.push (ind, .lit c false)
-              | [] => pure ()
-            if hints.isEmpty then break
-            let negModels : List SROIQDModel :=
-              match proposeSoftIndividualModel p hints.toList with
-              | some ⟨mNeg, _⟩ => [mNeg]
-              | none =>
-                -- If full batch clashed beyond retry budget, split into chunks so isolated clashes don't block other individuals
-                let chunks := groupListChunks 48 hints.toList
-                (mapIndependent numWorkers (fun ch =>
-                  (proposeSoftIndividualModel p ch).map Subtype.val) chunks).filterMap id
-            if negModels.isEmpty then break
-            let mut prunedAny := false
-            for mNeg in negModels do
-              let negIdx := ModelIndex.build mNeg
-              for ind in namedInds do
-                let cur := resMap.getD ind []
-                if !cur.isEmpty then
-                  let wn := negIdx.indVal (.named ind)
-                  let kept := cur.filter fun c => negIdx.atomSet.contains (c, wn)
-                  if kept.length < cur.length then
-                    prunedAny := true
-                    resMap := resMap.insert ind kept
-            if !prunedAny then break
-        return resMap
-      | _, _ => {}
+    let entailedByInd := realizeEntailedTypes o p? superMap namedInds
     let useEgo := namedInds.length ≥ 32
     let egoIdx? : Option ABoxEgoIndex := if useEgo then some (ABoxEgoIndex.build o) else none
-    let realizeInd (ind : IRI) : Option IndividualTypes := do
-      let mut entailed : Std.HashSet IRI := {}
-      for c in entailedByInd.getD ind {} do
-        if namedClassSet.contains c then
-          entailed := entailed.insert c
-      match midx? with
-      | some ⟨_, midx, worldAtoms⟩ =>
-        let candsToCheck := match p? with
-          | some _ => residualByInd.getD ind []
-          | none => worldAtoms[(midx.indVal (.named ind)).val]!
-        let mut seenCand : Std.HashSet IRI := {}
-        let mut types : Array IRI := #[]
-        for c in entailed do
-          if !seenCand.contains c then
-            seenCand := seenCand.insert c
-            types := types.push c
-        for c in candsToCheck do
-          if !seenCand.contains c then
-            seenCand := seenCand.insert c
-            if c == thing || entailed.contains c then
-              types := types.push c
-            else
-              let seed := axiomSig (.classAssertion (.named c) (.named ind))
-              let provedLocal := match egoIdx? with
-                | some eidx =>
-                  let egoMod := (extractBotModuleFast (eidx.egoOntology [ind]) seed).1
-                  decidesInstance fastConsistencyCheck egoMod c ind == some true
-                | none => false
-              let isInst ←
-                if provedLocal then pure true
-                else
-                  let mod := (extractBotModuleWithIndex idx o seed).1
-                  decidesInstance fastConsistencyCheck mod c ind
-              if isInst then
-                types := types.push c
-                entailed := entailed.insert c
-                for sup in superMap.getD c [] do
-                  if namedClassSet.contains sup then
-                    entailed := entailed.insert sup
-                    if !seenCand.contains sup then
-                      seenCand := seenCand.insert sup
-                      types := types.push sup
-        let typeList := types.toList
-        return { individual := ind, allTypes := typeList, directTypes := computeDirectTypesFast typeList subSet }
-      | none =>
-        let mut types : Array IRI := #[]
-        for c in namedClasses do
-          if c == thing || entailed.contains c then
-            types := types.push c
-          else
-            let seed := axiomSig (.classAssertion (.named c) (.named ind))
-            let mod := (extractBotModuleWithIndex idx o seed).1
-            let isInst ← decidesInstance fastConsistencyCheck mod c ind
-            if isInst then
-              types := types.push c
-              entailed := entailed.insert c
-              for sup in superMap.getD c [] do
-                if namedClassSet.contains sup then
-                  entailed := entailed.insert sup
-        let typeList := types.toList
-        return { individual := ind, allTypes := typeList, directTypes := computeDirectTypesFast typeList subSet }
+    let realizeInd := realizeIndFn o idx egoIdx? namedClasses namedClassSet superMap subSet
+      entailedByInd m? p? numWorkers namedInds
     let entries := if numWorkers ≤ 1 then namedInds.mapM realizeInd
       else (mapIndependent numWorkers realizeInd namedInds).mapM id
     entries.map fun entries =>
@@ -1411,11 +1541,36 @@ def realizeFromHierarchyRuntime (o : Ontology) (decls : List FunctionalSyntax.En
     (hier : ClassHierarchy) (numWorkers : Nat := 8) : Option RealizationResult :=
   realizeFromHierarchyWithModelRuntime o decls hier numWorkers none
 
+theorem negativeModels_workers_eq (p : Problem) (w : Nat) (hints : List (IRI × Concept)) :
+    negativeModels p w hints = negativeModels p 1 hints := by
+  simp only [negativeModels, mapIndependent_eq]
+
+theorem residualRounds_workers_eq (p : Problem) (w : Nat) (inds : List IRI) :
+    ∀ (k : Nat) (r : Std.HashMap IRI (List IRI)),
+      residualRounds p w inds k r = residualRounds p 1 inds k r := by
+  intro k
+  induction k with
+  | zero => intro r; rfl
+  | succ k ih => intro r; simp only [residualRounds, negativeModels_workers_eq p w, ih]
+
+theorem residualsFor_workers_eq {m : SROIQDModel} (p : Problem) (w : Nat)
+    (e : Std.HashMap IRI (Std.HashSet IRI)) (midx : ModelIndex m) (wa : Array (List IRI))
+    (inds : List IRI) : residualsFor p w e midx wa inds = residualsFor p 1 e midx wa inds := by
+  simp only [residualsFor, residualRounds_workers_eq p w]
+
+theorem realizeIndFn_workers_eq (o : Ontology) (idx : LocalityIndex) (egoIdx? : Option ABoxEgoIndex)
+    (namedClasses : List IRI) (nset : Std.HashSet IRI) (superMap : Std.HashMap IRI (List IRI))
+    (subSet : Std.HashSet (IRI × IRI)) (entailedByInd : Std.HashMap IRI (Std.HashSet IRI))
+    (m? : Option SROIQDModel) (p? : Option Problem) (w : Nat) (namedInds : List IRI) :
+    realizeIndFn o idx egoIdx? namedClasses nset superMap subSet entailedByInd m? p? w namedInds =
+      realizeIndFn o idx egoIdx? namedClasses nset superMap subSet entailedByInd m? p? 1 namedInds := by
+  simp only [realizeIndFn, residualsFor_workers_eq _ w]
+
 theorem realizeFromHierarchyRuntime_workers_eq (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl) (hier : ClassHierarchy) (workers : Nat) :
     realizeFromHierarchyRuntime o decls hier workers = realizeFromHierarchyRuntime o decls hier 1 := by
   simp only [realizeFromHierarchyRuntime, realizeFromHierarchyWithModelRuntime,
-    mapIndependent_eq, List.mapM_map, Function.id_comp, ite_self]
+    mapIndependent_eq, List.mapM_map, Function.id_comp, ite_self, realizeIndFn_workers_eq _ _ _ _ _ _ _ _ _ _ workers]
 
 /-- Fast hybrid runtime ABox realizer backed by `classifyOntologyFastRuntime`
     and cached locality indexing. -/

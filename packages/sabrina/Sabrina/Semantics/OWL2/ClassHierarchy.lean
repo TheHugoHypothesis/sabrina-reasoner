@@ -21,14 +21,33 @@ open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
 /-! ### 1. Named Class & Named Individual Extraction -/
 
-private def dedupIRIs (xs : List IRI) : List IRI := Id.run do
-  let mut seen : Std.HashSet IRI := {}
-  let mut out : Array IRI := #[]
-  for x in xs do
-    if !seen.contains x then
-      seen := seen.insert x
-      out := out.push x
-  return out.toList
+private def dedupIRIs (xs : List IRI) : List IRI :=
+  (xs.foldl (fun (acc : Std.HashSet IRI × Array IRI) x =>
+    if !acc.1.contains x then (acc.1.insert x, acc.2.push x) else acc) ({}, #[])).2.toList
+
+private theorem mem_dedupIRIs {xs : List IRI} {x : IRI} (h : x ∈ dedupIRIs xs) : x ∈ xs := by
+  unfold dedupIRIs at h
+  have key : ∀ (L : List IRI) (acc : Std.HashSet IRI × Array IRI),
+      x ∈ (L.foldl (fun (acc : Std.HashSet IRI × Array IRI) x =>
+        if !acc.1.contains x then (acc.1.insert x, acc.2.push x) else acc) acc).2.toList →
+      x ∈ acc.2.toList ∨ x ∈ L := by
+    intro L
+    induction L with
+    | nil => intro acc h; exact .inl h
+    | cons y rest ih =>
+      intro acc h
+      rcases ih _ h with h | h
+      · dsimp only at h
+        split at h
+        · rw [Array.toList_push, List.mem_append, List.mem_singleton] at h
+          rcases h with h | rfl
+          · exact .inl h
+          · exact .inr (List.mem_cons_self ..)
+        · exact .inl h
+      · exact .inr (List.mem_cons_of_mem _ h)
+  rcases key xs _ h with h | h
+  · simp at h
+  · exact h
 
 /-- Collect all non-built-in named classes appearing in `o` or explicit `decls`. -/
 def collectNamedClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := []) : List IRI :=
@@ -36,6 +55,22 @@ def collectNamedClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl
   let fromDecls := decls.filterMap fun d =>
     if d.kind == .cls && d.iri != thing && d.iri != nothing then some d.iri else none
   dedupIRIs (fromOnt ++ fromDecls)
+
+/-- The named classes are never `owl:Thing` or `owl:Nothing`. -/
+theorem ne_of_mem_collectNamedClasses {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
+    {c : IRI} (h : c ∈ collectNamedClasses o decls) : c ≠ thing ∧ c ≠ nothing := by
+  unfold collectNamedClasses at h
+  rcases List.mem_append.mp (mem_dedupIRIs h) with h | h
+  · simp only [List.mem_filter, Bool.and_eq_true, bne_iff_ne, ne_eq] at h
+    exact h.2
+  · obtain ⟨d, _, hd⟩ := List.mem_filterMap.mp h
+    split at hd
+    · rename_i hc
+      simp only [Option.some.injEq] at hd
+      subst hd
+      simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq] at hc
+      exact ⟨hc.1.2, hc.2⟩
+    · cases hd
 
 private def indNamedIRIs : Individual → List IRI
   | .named i => [i]

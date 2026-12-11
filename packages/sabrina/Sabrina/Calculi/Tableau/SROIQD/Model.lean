@@ -1021,7 +1021,7 @@ def ModelIndex.indVal {m : SROIQDModel} (idx : ModelIndex m) : Individual → m.
   | .named a => idx.nomMap.getD a ⟨0, Nat.zero_lt_succ _⟩
   | .anonymous doc lid => idx.anonMap.getD (doc, lid) ⟨0, Nat.zero_lt_succ _⟩
 
-private theorem ModelIndex.indVal_eq (m : SROIQDModel) (ind : Individual) :
+theorem ModelIndex.indVal_eq (m : SROIQDModel) (ind : Individual) :
     (ModelIndex.build m).indVal ind = m.indVal ind := by
   cases ind with
   | named a =>
@@ -1031,7 +1031,7 @@ private theorem ModelIndex.indVal_eq (m : SROIQDModel) (ind : Individual) :
     simp only [ModelIndex.indVal, ModelIndex.build, SROIQDModel.indVal, SROIQDModel.anonVal,
       Std.HashMap.getD_eq_getD_getElem?, lookupMap_getElem?_eq]
 
-private theorem ModelIndex.atomSet_eq (m : SROIQDModel) (p : String) (x : m.graph.World) :
+theorem ModelIndex.atomSet_eq (m : SROIQDModel) (p : String) (x : m.graph.World) :
     (ModelIndex.build m).atomSet.containsAt x p = m.graph.atom p x := by
   rw [ModelIndex.build, PackedIndex.contains_ofList, Graph.atom]
   apply Bool.eq_iff_iff.mpr
