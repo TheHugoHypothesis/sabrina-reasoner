@@ -198,7 +198,7 @@ def allVarAssignments (namedInds : List IRI) : List IRI → List (List (IRI × I
     let tail := allVarAssignments namedInds rest
     namedInds.flatMap fun a => tail.map fun env => (v, a) :: env
 
-private theorem allVarAssignments_mem_bound {namedInds vars : List IRI}
+theorem allVarAssignments_mem_bound {namedInds vars : List IRI}
     {env : List (IRI × IRI)} (h : env ∈ allVarAssignments namedInds vars) :
     ∀ v ∈ vars, ∃ a ∈ namedInds, env.lookup v = some a := by
   induction vars generalizing env with
@@ -216,7 +216,7 @@ private theorem allVarAssignments_mem_bound {namedInds vars : List IRI}
         obtain ⟨b, hb, hlk⟩ := ih henv' w hw'
         exact ⟨b, hb, by simp [List.lookup, hne, hlk]⟩
 
-private theorem allVarAssignments_complete {dm : DatatypeMap} (i : Interpretation dm)
+theorem allVarAssignments_complete {dm : DatatypeMap} (i : Interpretation dm)
     {namedInds vars : List IRI} (hnd : vars.Nodup)
     (σI : IRI → i.Object)
     (hBound : ∀ v ∈ vars, ∃ a ∈ namedInds, σI v = i.individuals (.named a)) :

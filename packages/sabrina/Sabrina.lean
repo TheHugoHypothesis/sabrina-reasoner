@@ -42,6 +42,7 @@ import Sabrina.Strategy.Pipeline.FastRuntimeSound
 import Sabrina.Strategy.Pipeline.ClosureCheck
 import Sabrina.Strategy.Pipeline.RealizeSound
 import Sabrina.Services.ABox.MaterializeSound
+import Sabrina.Services.Rules.SWRLReduction.ConcreteSound
 import Sabrina.Semantics.Rules.SWRL
 import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.Rules.Profile

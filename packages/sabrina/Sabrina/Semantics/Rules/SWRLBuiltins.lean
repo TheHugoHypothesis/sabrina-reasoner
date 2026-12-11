@@ -1099,7 +1099,7 @@ theorem builtinToDataRange_notEqual_iff {dm : DatatypeMap} (bSem : BuiltinSemant
       dataHolds i (σD v) (.complement (.oneOf [l])) := by
   simp [atomHolds, evalDArg, dataHolds, hNeq, eq_comm]
 
-private theorem realLexical_of_decode {l : Literal} {b : Value}
+theorem realLexical_of_decode {l : Literal} {b : Value}
     (h : decodeLiteral l = some b) :
     realDatatypeMap.lexicalValue l = some (.inl b) := by
   simp [realDatatypeMap, h]
@@ -1881,6 +1881,216 @@ theorem stdBuiltinSem_output (f : j.Data → k.Data) (hinj : ∀ x y, f x = f y 
     exact ⟨x, h.symm⟩
 
 end TransferBack
+
+section Engine
+
+/-! ### The concrete evaluator against the official semantics
+
+`propagateBuiltinsAux` evaluates built-ins on decoded literal values. On non-temporal built-ins
+and values of some datatype these lemmas tie it to `realBuiltinSem`. -/
+
+variable (j : Interpretation realDatatypeMap)
+
+/-- On values of some datatype, `realBuiltinSem` is `evalBuiltinRel`. -/
+theorem realBuiltinSem_values_iff (b : IRI) (vs : List Value)
+    (ht : ∀ v ∈ vs, ∃ t, valueSpace t v) :
+    realBuiltinSem j b (vs.map fun v => j.embedValue (.inl v)) ↔ evalBuiltinRel b vs = true := by
+  have inj : ∀ {a c : Value}, j.embedValue (.inl a) = j.embedValue (.inl c) ↔ a = c :=
+    fun {a c} => ⟨fun h => Sum.inl.inj (j.embedValue_injective h), fun h => h ▸ rfl⟩
+  unfold realBuiltinSem
+  by_cases he : (b == swrlb "equal") = true
+  · rw [ite_eq_left he, beq_iff_eq.mp he]
+    rcases vs with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩ <;> simp [evalBuiltinRel, inj]
+  rw [ite_eq_right he]
+  by_cases hn : (b == swrlb "notEqual") = true
+  · rw [ite_eq_left hn, beq_iff_eq.mp hn]
+    have hne : swrlb "notEqual" ≠ swrlb "equal" := by decide
+    rcases vs with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩ <;> simp [evalBuiltinRel, inj, hne]
+  rw [ite_eq_right hn]
+  split
+  · rename_i ord hord
+    rcases vs with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩
+    · rcases builtinOrder?_cases hord with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ <;>
+        simp [evalBuiltinRel]
+    · rcases builtinOrder?_cases hord with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ <;>
+        simp [evalBuiltinRel]
+    · simp only [List.map, evalBuiltinRel_order hord]
+      constructor
+      · rintro ⟨v, bnd, hv, hb, hr⟩
+        cases v with
+        | inr _ => exact absurd hv (fun h => by cases j.embedValue_injective h)
+        | inl v =>
+          cases bnd with
+          | inr _ => exact absurd hb (fun h => by cases j.embedValue_injective h)
+          | inl bnd =>
+            cases Sum.inl.inj (j.embedValue_injective hv)
+            cases Sum.inl.inj (j.embedValue_injective hb)
+            exact stdOrdered_of_realOrdered hr
+      · intro h
+        exact ⟨.inl x, .inl y, rfl, rfl, realOrdered_of_stdOrdered (ht y (by simp))
+          (ht x (by simp)) h⟩
+    · rcases builtinOrder?_cases hord with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ <;>
+        simp [evalBuiltinRel]
+  by_cases hm : (b == swrlb "matches") = true
+  · rw [ite_eq_left hm, beq_iff_eq.mp hm]
+    rcases vs with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩
+    · simp [evalBuiltinRel]
+    · simp [evalBuiltinRel]
+    · simp only [List.map, stringFacetRelation]
+      constructor
+      · rintro ⟨bnd, v, hb, hv, hr⟩
+        cases v with
+        | inr _ => exact absurd hv (fun h => by cases j.embedValue_injective h)
+        | inl v =>
+          cases bnd with
+          | inr _ => exact absurd hb (fun h => by cases j.embedValue_injective h)
+          | inl bnd =>
+            cases Sum.inl.inj (j.embedValue_injective hv)
+            cases Sum.inl.inj (j.embedValue_injective hb)
+            exact (realFacet_pattern_iff _ _).mp hr
+      · intro h; exact ⟨.inl y, .inl x, rfl, rfl, (realFacet_pattern_iff _ _).mpr h⟩
+    · simp [evalBuiltinRel]
+  rw [ite_eq_right hm]
+  by_cases hl : (b == swrlb "stringLength") = true
+  · rw [ite_eq_left hl, beq_iff_eq.mp hl]
+    rcases vs with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩
+    · simp [evalBuiltinRel]
+    · simp [evalBuiltinRel, evalBuiltinOutput?, swrlb]
+    · simp only [List.map, stringFacetRelation]
+      constructor
+      · rintro ⟨bnd, v, hb, hv, hr⟩
+        cases v with
+        | inr _ => exact absurd hv (fun h => by cases j.embedValue_injective h)
+        | inl v =>
+          cases bnd with
+          | inr _ => exact absurd hb (fun h => by cases j.embedValue_injective h)
+          | inl bnd =>
+            cases Sum.inl.inj (j.embedValue_injective hv)
+            cases Sum.inl.inj (j.embedValue_injective hb)
+            exact (realFacet_length_iff _ _).mp hr
+      · intro h; exact ⟨.inl x, .inl y, rfl, rfl, (realFacet_length_iff _ _).mpr h⟩
+    · simp [evalBuiltinRel, evalBuiltinOutput?, swrlb]
+  rw [ite_eq_right hl]
+  constructor
+  · rintro ⟨ws, hws, hev⟩
+    have : ws = vs := (List.map_inj_right fun a c h => Sum.inl.inj (j.embedValue_injective h)).mp
+      (by simpa using hws.symm)
+    exact this ▸ hev
+  · intro h; exact ⟨vs, rfl, h⟩
+
+/-- A functional built-in that holds in `j` on values of some datatype outputs a value, the one
+    `evalBuiltinOutput?` computes. -/
+theorem realBuiltinSem_functional_output {b : IRI} (hb : isFunctionalBuiltin b = true)
+    (z : j.Data) (ins : List Value) (ht : ∀ v ∈ ins, ∃ t, valueSpace t v)
+    (h : realBuiltinSem j b (z :: ins.map fun v => j.embedValue (.inl v))) :
+    ∃ out, evalBuiltinOutput? b ins = some out ∧ z = j.embedValue (.inl out) := by
+  have hp := isPredicateBuiltin_of_functional hb
+  have hp' := hp
+  simp only [isPredicateBuiltin, Bool.or_eq_false_iff] at hp'
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, h12⟩ := hp'
+  have hrel : ∃ w, z = j.embedValue (.inl w) ∧ evalBuiltinRel b (w :: ins) = true := by
+    unfold realBuiltinSem at h
+    rw [ite_eq_right (by simp [h1]), ite_eq_right (by simp [h2]), builtinOrder?_of_functional hb] at h
+    simp only at h
+    rw [ite_eq_right (by simp [h12])] at h
+    by_cases hl : (b == swrlb "stringLength") = true
+    · rw [ite_eq_left hl] at h
+      rw [beq_iff_eq.mp hl]
+      rcases ins with _ | ⟨x, _ | ⟨y, ys⟩⟩ <;> simp only [List.map] at h
+      obtain ⟨bnd, v, hbnd, hv, hr⟩ := h
+      cases bnd with
+      | inr c =>
+        exfalso
+        have : xsd "string" ≠ owlReal := by decide
+        cases v with
+        | inl v => cases v <;> simp_all [realFacetSpace]
+        | inr _ => simp_all [realFacetSpace]
+      | inl b' =>
+        cases v with
+        | inr _ => exact absurd hv (fun h => by cases j.embedValue_injective h)
+        | inl v =>
+          cases Sum.inl.inj (j.embedValue_injective hv)
+          exact ⟨b', hbnd.symm, (realFacet_length_iff _ _).mp hr⟩
+    · rw [ite_eq_right hl] at h
+      obtain ⟨vs, hvs, hev⟩ := h
+      cases vs with
+      | nil => cases hvs
+      | cons v0 vs =>
+        obtain ⟨rfl, hrest⟩ := List.cons.inj hvs
+        have : vs = ins := (List.map_inj_right fun a c h => Sum.inl.inj (j.embedValue_injective h)).mp
+          (by simpa using hrest.symm)
+        subst this
+        exact ⟨v0, rfl, hev⟩
+  obtain ⟨w, rfl, hrel⟩ := hrel
+  exact ⟨w, (evalBuiltinRel_output_iff hp).mp hrel, rfl⟩
+
+end Engine
+
+private theorem owl_beq (x y : Value) : (BuiltinValue.owl x == BuiltinValue.owl y) = (x == y) := by
+  by_cases hxy : x = y
+  · subst hxy; simp
+  · have h1 : (BuiltinValue.owl x == BuiltinValue.owl y) = false := by simp [hxy]
+    rw [h1]; symm
+    cases hb : (x == y)
+    · rfl
+    · exact absurd (LawfulBEq.eq_of_beq hb) hxy
+
+/-- The concrete evaluator agrees with `evalBuiltinRel` on non-temporal built-ins over values. -/
+theorem evalConcreteBuiltinRel_owl {b : IRI} (hb : isTemporalBuiltin b = false) (vs : List Value) :
+    evalConcreteBuiltinRel b (vs.map .owl) = evalBuiltinRel b vs := by
+  have hm : (vs.map BuiltinValue.owl).mapM (fun | .owl v => some v | _ => none) = some vs := by
+    induction vs with
+    | nil => rfl
+    | cons v vs ih => simp [List.mapM_cons, ih]
+  unfold evalConcreteBuiltinRel
+  by_cases he : (b == swrlb "equal") = true
+  · rw [ite_eq_left he, beq_iff_eq.mp he]
+    rcases vs with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩ <;> simp [evalBuiltinRel]
+    exact owl_beq x y
+  rw [ite_eq_right he]
+  by_cases hn : (b == swrlb "notEqual") = true
+  · rw [ite_eq_left hn, beq_iff_eq.mp hn]
+    have hne : swrlb "notEqual" ≠ swrlb "equal" := by decide
+    rcases vs with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩ <;> simp [evalBuiltinRel, hne]
+    simp only [bne, owl_beq x y]
+  rw [ite_eq_right hn, hb]
+  simp only [Bool.false_eq_true, ↓reduceIte, hm]
+
+/-- The same for outputs. -/
+theorem evalConcreteBuiltinOutput_owl {b : IRI} (hb : isTemporalBuiltin b = false) (vs : List Value) :
+    evalConcreteBuiltinOutput? b (vs.map .owl) = (evalBuiltinOutput? b vs).map .owl := by
+  have hm : (vs.map BuiltinValue.owl).mapM (fun | .owl v => some v | _ => none) = some vs := by
+    induction vs with
+    | nil => rfl
+    | cons v vs ih => simp [List.mapM_cons, ih]
+  simp [evalConcreteBuiltinOutput?, hb, hm]
+
+private theorem parseDuration_ne_owl (str : String) (v : Value) :
+    parseDuration str ≠ some (.owl v) := by
+  intro h
+  unfold parseDuration at h
+  repeat' (first
+    | (obtain ⟨_, h⟩ := h)
+    | (simp only [bind, Option.bind_eq_some_iff, Prod.exists] at h)
+    | split at h)
+  all_goals simp_all
+
+/-- A literal the concrete evaluator decodes to an OWL value has that value. -/
+theorem decodeBuiltinLiteral_owl {l : Literal} {v : Value}
+    (h : decodeBuiltinLiteral? l = some (.owl v)) : decodeLiteral l = some v := by
+  unfold decodeBuiltinLiteral? at h
+  split at h
+  · cases hp : parseDate l.lexical <;> simp [hp] at h
+  split at h
+  · cases hp : parseTime l.lexical <;> simp [hp] at h
+  split at h
+  · split at h <;> cases h
+  split at h
+  · split at h <;> cases h
+  split at h
+  · exact absurd h (parseDuration_ne_owl _ _)
+  · cases hd : decodeLiteral l <;> simp_all
+
 
 #print axioms builtinToDataRange_real_iff
 #print axioms evalBuiltinRel_of_output

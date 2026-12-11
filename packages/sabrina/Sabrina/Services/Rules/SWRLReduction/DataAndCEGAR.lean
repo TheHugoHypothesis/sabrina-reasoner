@@ -339,7 +339,7 @@ theorem rollupLocalDataVars_real_holds_iff (namedInds : List IRI)
     | none => rfl
     | some _ => exact rollupOneDataVar_real_holds_iff h
 
-private def evalDataRangeOnLit (dr : DataRange) (l : Literal) : Option Bool :=
+def evalDataRangeOnLit (dr : DataRange) (l : Literal) : Option Bool :=
   match decodeLiteral l with
   | none => none
   | some v => some (go dr v)
@@ -359,81 +359,94 @@ where
       | some bv => checkFacet t f.name bv v
       | none => false
 
-private def evalDArgWithEnv (envD : List (IRI × Literal)) : DArg → Option BuiltinValue
+def evalDArgWithEnv (envD : List (IRI × Literal)) : DArg → Option BuiltinValue
   | .lit l => decodeBuiltinLiteral? l
   | .var v => (envD.lookup v).bind decodeBuiltinLiteral?
+
+/-- What propagation does with one body atom. -/
+inductive PropOut where
+  /-- A built-in or data range is false: the instance is refuted. -/
+  | refuted
+  /-- The atom stays in the body. -/
+  | keep
+  /-- The atom is true and leaves the body, possibly binding an output variable. -/
+  | drop (bind : Option (IRI × Literal))
+
+/-- Evaluate one body atom under the partial data-variable binding `curEnv`. -/
+def propAtom (curEnv : List (IRI × Literal)) : SWRLAtom → Except String PropOut
+  | .builtinAtom b args =>
+    if !isSupportedConcreteBuiltin b then .ok .keep
+    else
+      match args.mapM (evalDArgWithEnv curEnv) with
+      | some vals =>
+        -- All arguments are bound: evaluate the built-in predicate directly
+        if requireConcreteBuiltinOutput b && (evalConcreteBuiltinOutput? b vals.tail).isNone then
+          .error s!"SWRL built-in '{b}' is outside the supported exact concrete-value fragment"
+        else if evalConcreteBuiltinRel b vals then .ok (.drop none)
+        else .ok .refuted
+      | none =>
+        -- Check if functional built-in with unbound output `args[0]` and all inputs bound
+        match args with
+        | .var outVar :: inArgs =>
+          if isConcreteFunctionalBuiltin b && (curEnv.lookup outVar).isNone then
+            match inArgs.mapM (evalDArgWithEnv curEnv) with
+            | some inVals =>
+              match evalConcreteBuiltinOutput? b inVals with
+              | some outVal =>
+                match builtinValueToLiteral? outVal with
+                | some outLit =>
+                  if decodeBuiltinLiteral? outLit == some outVal then .ok (.drop (some (outVar, outLit)))
+                  else .ok .keep
+                | none => .ok .keep
+              | none =>
+                if requireConcreteBuiltinOutput b then
+                  .error s!"SWRL built-in '{b}' is outside the supported exact concrete-value fragment"
+                else .ok .refuted
+            | none => .ok .keep
+          else .ok .keep
+        | _ => .ok .keep
+  | .dataRangeAtom dr arg =>
+    match arg.subst curEnv with
+    | .lit l =>
+      match evalDataRangeOnLit dr l with
+      | some true => .ok (.drop none)
+      | some false => .ok .refuted
+      | none => .ok .keep
+    | .var _ => .ok .keep
+  | _ => .ok .keep
+
+/-- One propagation pass over a body: the new binding, whether an atom left the body, and the
+    kept atoms (reversed); `none` if an atom is refuted. -/
+def propPass : List (IRI × Literal) → Bool → List SWRLAtom → List SWRLAtom →
+    Except String (Option (List (IRI × Literal) × Bool × List SWRLAtom))
+  | env, changed, kept, [] => .ok (some (env, changed, kept))
+  | env, changed, kept, a :: as => do
+    match ← propAtom env a with
+    | .refuted => return none
+    | .keep => propPass env changed (a :: kept) as
+    | .drop none => propPass env true kept as
+    | .drop (some bnd) => propPass (bnd :: env) true kept as
 
 /-- Propagate functional `swrlb:*` built-ins and check ground predicate built-ins
     under a partial data-variable binding `envD`.
     Returns `some (envD', remainingBody)` if consistent, or `none` if a built-in is refuted. -/
-private def propagateBuiltinsAux :
+def propagateBuiltinsAux :
     Nat → List (IRI × Literal) → List SWRLAtom →
       Except String (Option (List (IRI × Literal) × List SWRLAtom))
   | 0, envD, body => .ok (some (envD, body))
   | fuel + 1, envD, body => do
-    let mut curEnv := envD
-    let mut changed := false
-    let mut kept : List SWRLAtom := []
-    for a in body do
-      match a with
-      | .builtinAtom b args =>
-        if !isSupportedConcreteBuiltin b then
-          kept := a :: kept
-        else
-          match args.mapM (evalDArgWithEnv curEnv) with
-          | some vals =>
-            -- All arguments are bound: evaluate the built-in predicate directly
-            if requireConcreteBuiltinOutput b && (evalConcreteBuiltinOutput? b vals.tail).isNone then
-              throw s!"SWRL built-in '{b}' is outside the supported exact concrete-value fragment"
-            if evalConcreteBuiltinRel b vals then
-              changed := true
-            else
-              return none
-          | none =>
-            -- Check if functional built-in with unbound output `args[0]` and all inputs bound
-            match args with
-            | .var outVar :: inArgs =>
-              if isConcreteFunctionalBuiltin b && (curEnv.lookup outVar).isNone then
-                match inArgs.mapM (evalDArgWithEnv curEnv) with
-                | some inVals =>
-                  match evalConcreteBuiltinOutput? b inVals with
-                  | some outVal =>
-                    match builtinValueToLiteral? outVal with
-                    | some outLit =>
-                      if decodeBuiltinLiteral? outLit == some outVal then
-                        curEnv := (outVar, outLit) :: curEnv
-                        changed := true
-                      else
-                        kept := a :: kept
-                    | none => kept := a :: kept
-                  | none =>
-                    if requireConcreteBuiltinOutput b then
-                      throw s!"SWRL built-in '{b}' is outside the supported exact concrete-value fragment"
-                    return none
-                | none => kept := a :: kept
-              else
-                kept := a :: kept
-            | _ => kept := a :: kept
-      | .dataRangeAtom dr arg =>
-        match arg.subst curEnv with
-        | .lit l =>
-          match evalDataRangeOnLit dr l with
-          | some true => changed := true
-          | some false => return none
-          | none => kept := a :: kept
-        | .var _ => kept := a :: kept
-      | _ => kept := a :: kept
-    if changed then
-      propagateBuiltinsAux fuel curEnv kept.reverse
-    else
-      return some (curEnv, kept.reverse)
+    match ← propPass envD false [] body with
+    | none => return none
+    | some (env, changed, kept) =>
+      if changed then propagateBuiltinsAux fuel env kept.reverse
+      else return some (env, kept.reverse)
 
 /-- Literal candidates are tracked by property. Ground rule bodies still test
     each concrete assertion, so an alias or a potential rule head only adds
     candidates and never asserts a new fact on its own. -/
-private abbrev DataCandidates := List (IRI × Literal)
+abbrev DataCandidates := List (IRI × Literal)
 
-private def dataCandidateSeed (o : Ontology) : DataCandidates :=
+def dataCandidateSeed (o : Ontology) : DataCandidates :=
   o.flatMap fun a =>
     (Profile.axiomSig a).data.flatMap fun p => (axiomLiterals a).map (p, ·)
 
@@ -449,58 +462,76 @@ def sourceProperties (r : SWRLRule) (dv : IRI) : List IRI :=
       if v == dv && p != topDataProperty then some p else none
     | _ => none).eraseDups
 
-private def headDataCandidates (r : SWRLRule) : DataCandidates :=
+def headDataCandidates (r : SWRLRule) : DataCandidates :=
   r.head.filterMap fun
     | .dataPropertyAtom p _ (.lit l) => some (p, l)
     | _ => none
 
-private def expandDataCandidates (sub : List (IRI × IRI)) (facts : DataCandidates) :
+def expandDataCandidates (sub : List (IRI × IRI)) (facts : DataCandidates) :
     DataCandidates :=
   (facts.flatMap fun (p, l) => (p, l) ::
     (sub.filterMap fun (q, r) => if q == p then some (r, l) else none)).eraseDups
 
-/-- Ground only body-variable bindings with a finite concrete data-property
-    source. The source signatures are tested before enumerating individuals. -/
-private def groundConcreteRule (facts : DataCandidates) (namedInds : List IRI)
-    (r : SWRLRule) (emitAxioms : Bool := true) :
-    Except String (List Axiom × DataCandidates) := do
-  for a in r.body do
-    if let .builtinAtom b _ := a then
-      if !isSupportedConcreteBuiltin b then throw s!"unsupported SWRL built-in '{b}'"
-  let mut envsD : List (List (IRI × Literal)) := [[]]
-  for dv in r.bodyNonBuiltinDVars do
-    let p :: ps := sourceProperties r dv | throw s!"SWRL data variable '{dv}' needs a finite concrete data-property source"
-    let lits := (facts.filterMap fun (q, l) =>
+/-- The candidate literals of data variable `dv`: values of its first source property that
+    every other source property also has. -/
+def candidateLits (facts : DataCandidates) (r : SWRLRule) (dv : IRI) :
+    Except String (List Literal) :=
+  match sourceProperties r dv with
+  | [] => .error s!"SWRL data variable '{dv}' needs a finite concrete data-property source"
+  | p :: ps =>
+    .ok (facts.filterMap fun (q, l) =>
       if p == q && ps.all (fun prop => facts.any fun (target, other) =>
         prop == target && decodeLiteral l == decodeLiteral other) then some l else none).eraseDups
-    if lits.isEmpty then return ([], [])
-    envsD := lits.flatMap fun l => envsD.map fun env => (dv, l) :: env
-  let mut outAxs := []
-  let mut outFacts := []
+
+/-- All bindings of the data variables `dvs` to candidates; `none` if one has no candidate. -/
+def dataEnvs (facts : DataCandidates) (r : SWRLRule) :
+    List (List (IRI × Literal)) → List IRI → Except String (Option (List (List (IRI × Literal))))
+  | envs, [] => .ok (some envs)
+  | envs, dv :: dvs => do
+    let lits ← candidateLits facts r dv
+    if lits.isEmpty then return none
+    dataEnvs facts r (lits.flatMap fun l => envs.map fun env => (dv, l) :: env) dvs
+
+/-- Ground one instance: propagate its built-ins, check it is data-variable free, and encode it.
+    Returns its axioms and the property/literal pairs of its head. -/
+def groundConcreteInstance (emitAxioms : Bool) (rI : SWRLRule) (envD : List (IRI × Literal)) :
+    Except String (List Axiom × DataCandidates) := do
+  match ← propagateBuiltinsAux (rI.body.length + 2) envD rI.body with
+  | none => return ([], [])
+  | some (env, remBody) =>
+    let gr : SWRLRule := ⟨remBody.map (SWRLAtom.subst [] env), rI.head.map (SWRLAtom.subst [] env)⟩
+    if !gr.dVars.isEmpty || gr.hasBuiltins then
+      throw "SWRL rule contains data variables or functional built-ins not bound by concrete data values"
+    if (gr.body ++ gr.head).any (fun
+      | .dataPropertyAtom _ _ (.lit l) => (decodeLiteral l).isNone
+      | _ => false) then
+      throw "SWRL data property uses a value outside the supported OWL 2 datatype map"
+    let axs ← if emitAxioms then
+        match encodeSingleIndGroundRule gr <|> encodeGroundRule gr with
+        | some axs => pure axs
+        | none => throw "failed to encode grounded SWRL rule into OWL 2 DL"
+      else pure []
+    return (axs, headDataCandidates gr)
+
+/-- Ground only body-variable bindings with a finite concrete data-property
+    source. The source signatures are tested before enumerating individuals. -/
+def groundConcreteRule (facts : DataCandidates) (namedInds : List IRI)
+    (r : SWRLRule) (emitAxioms : Bool := true) :
+    Except String (List Axiom × DataCandidates) := do
+  if let some b := r.body.findSome? (fun
+      | .builtinAtom b _ => if !isSupportedConcreteBuiltin b then some b else none
+      | _ => none) then
+    throw s!"unsupported SWRL built-in '{b}'"
+  let some envsD ← dataEnvs facts r [[]] r.bodyNonBuiltinDVars | return ([], [])
   let vars := r.iVars
   if namedInds.isEmpty && !vars.isEmpty then return ([], [])
   -- Individual bindings affect encoding, but neither built-in evaluation
   -- nor the property/literal pairs collected from the head.
   let assignments := if emitAxioms then allVarAssignments namedInds vars else [[]]
-  for envI in assignments do
-    let rI := r.subst (envI.map fun (v, x) => (v, Individual.named x)) []
-    for envD in envsD do
-      match ← propagateBuiltinsAux (rI.body.length + 2) envD rI.body with
-      | none => pure ()
-      | some (env, remBody) =>
-        let gr : SWRLRule := ⟨remBody.map (SWRLAtom.subst [] env), rI.head.map (SWRLAtom.subst [] env)⟩
-        if !gr.dVars.isEmpty || gr.hasBuiltins then
-          throw "SWRL rule contains data variables or functional built-ins not bound by concrete data values"
-        if (gr.body ++ gr.head).any (fun
-          | .dataPropertyAtom _ _ (.lit l) => (decodeLiteral l).isNone
-          | _ => false) then
-          throw "SWRL data property uses a value outside the supported OWL 2 datatype map"
-        if emitAxioms then
-          let some axs := encodeSingleIndGroundRule gr <|> encodeGroundRule gr
-            | throw "failed to encode grounded SWRL rule into OWL 2 DL"
-          outAxs := outAxs ++ axs
-        outFacts := outFacts ++ headDataCandidates gr
-  return (outAxs.eraseDups, outFacts.eraseDups)
+  let outs ← (assignments.flatMap fun envI => envsD.map fun envD => (envI, envD)).mapM
+    fun (envI, envD) =>
+      groundConcreteInstance emitAxioms (r.subst (envI.map fun (v, x) => (v, Individual.named x)) []) envD
+  return ((outs.flatMap (·.1)).eraseDups, (outs.flatMap (·.2)).eraseDups)
 
 def groundRuleWithDataBuiltins (o : Ontology) (namedInds : List IRI) (r : SWRLRule) :
     Except String (List Axiom) := do
@@ -509,12 +540,12 @@ def groundRuleWithDataBuiltins (o : Ontology) (namedInds : List IRI) (r : SWRLRu
 
 def needsConcreteGrounding (r : SWRLRule) : Bool := r.hasDVars || r.hasBuiltins
 
-private abbrev ConcreteRuleInput := SWRLRule × SWRLRule × List IRI
+abbrev ConcreteRuleInput := SWRLRule × SWRLRule × List IRI
 
 /-- Select rules for a cheap candidate-only preflight. Edges overapproximate
     how data values can move through rule heads and OWL data property inclusions.
     A cycle selects the preflight; it does not establish divergence. -/
-private def hasGeneratedValueFeedback (sub : List (IRI × IRI))
+def hasGeneratedValueFeedback (sub : List (IRI × IRI))
     (inputs : List ConcreteRuleInput) : Bool := Id.run do
   let mut flows := sub
   let mut generated := []
@@ -533,32 +564,38 @@ private def hasGeneratedValueFeedback (sub : List (IRI × IRI))
   return generated.any fun (source, target) =>
     source == target || reachable.contains (target, source)
 
-private def groundConcreteRounds (sub : List (IRI × IRI)) (namedInds : List IRI)
-    (inputs : List ConcreteRuleInput) (seed : DataCandidates) (emitAxioms : Bool) :
-    Except String (List (Axiom × SWRLRule)) := do
-  let needed := (inputs.flatMap fun (_, _, props) => props).eraseDups
-  let keep := fun (p, _) => needed.contains p
-  let mut facts := (expandDataCandidates sub seed).filter keep
-  let mut pending := inputs
-  let mut lowered := []
-  for _ in [:inputs.length + 64] do
-    let mut newFacts := []
-    for (original, r, _) in pending do
+/-- The grounding rounds: ground the pending rules on the current candidates, add the new
+    candidates their heads produce, and stop when none is new. -/
+def groundRoundsAux (sub : List (IRI × IRI)) (namedInds : List IRI)
+    (inputs : List ConcreteRuleInput) (keep : IRI × Literal → Bool) (emitAxioms : Bool) :
+    Nat → DataCandidates → List ConcreteRuleInput → List (Axiom × SWRLRule) →
+      Except String (List (Axiom × SWRLRule))
+  | 0, _, _, _ =>
+    throw "SWRL concrete-value grounding did not reach a finite fixpoint within the configured round bound"
+  | n + 1, facts, pending, lowered => do
+    let res ← pending.mapM fun (original, r, _) => do
       let (axs, outputs) ← groundConcreteRule facts namedInds r emitAxioms
-      lowered := lowered ++ axs.map (·, original)
-      newFacts := newFacts ++ outputs
-    let delta := (expandDataCandidates sub newFacts).filter fun fact =>
+      pure (axs.map (·, original), outputs)
+    let lowered := lowered ++ res.flatMap (·.1)
+    let delta := (expandDataCandidates sub (res.flatMap (·.2))).filter fun fact =>
       keep fact && !facts.contains fact
     if delta.isEmpty then return lowered.eraseDups
     -- Continued growth beyond this budget can also occur in a finite chain.
     if facts.length > 32 then
       throw "SWRL concrete-value grounding exceeded its candidate growth budget before reaching a fixpoint"
-    facts := facts ++ delta
     let changed := (delta.map Prod.fst).eraseDups
-    pending := inputs.filter fun (_, _, props) => props.any changed.contains
-  throw "SWRL concrete-value grounding did not reach a finite fixpoint within the configured round bound"
+    groundRoundsAux sub namedInds inputs keep emitAxioms n (facts ++ delta)
+      (inputs.filter fun (_, _, props) => props.any changed.contains) lowered
 
-private def groundConcreteRules (o : Ontology) (namedInds : List IRI)
+def groundConcreteRounds (sub : List (IRI × IRI)) (namedInds : List IRI)
+    (inputs : List ConcreteRuleInput) (seed : DataCandidates) (emitAxioms : Bool) :
+    Except String (List (Axiom × SWRLRule)) :=
+  let needed := (inputs.flatMap fun (_, _, props) => props).eraseDups
+  let keep := fun ((p, _) : IRI × Literal) => needed.contains p
+  groundRoundsAux sub namedInds inputs keep emitAxioms (inputs.length + 64)
+    ((expandDataCandidates sub seed).filter keep) inputs []
+
+def groundConcreteRules (o : Ontology) (namedInds : List IRI)
     (rules : List (SWRLRule × SWRLRule)) (seedHeads : DataCandidates) :
     Except String (List (Axiom × SWRLRule)) := do
   if rules.isEmpty then return []
@@ -637,10 +674,22 @@ def concreteDataClosed (o : Ontology) (rules : List SWRLRule) : Bool :=
 def SWRLRule.hasTemporalBuiltin (r : SWRLRule) : Bool :=
   (r.body ++ r.head).any fun | .builtinAtom b _ => isTemporalBuiltin b | _ => false
 
+/-- A body atom of a concrete rule the proofs cover: a built-in that is not temporal and whose
+    literals decode to OWL values, or an atom propagation keeps. Data range atoms are excluded. -/
+def SWRLAtom.concreteOK : SWRLAtom → Bool
+  | .builtinAtom b args => !isTemporalBuiltin b && args.all fun
+    | .lit l => match decodeBuiltinLiteral? l with | some (.owl _) => true | _ => false
+    | .var _ => true
+  | .dataRangeAtom _ _ => false
+  | _ => true
+
 /-- Concrete grounding gives exact answers: the data sources are closed
-    (`concreteDataClosed`) and no rule uses a temporal built-in. -/
+    (`concreteDataClosed`), no rule uses a temporal built-in, and the body atoms of the rules
+    that are grounded concretely are covered (`SWRLAtom.concreteOK`). -/
 def concreteGroundingExact (o : Ontology) (rules : List SWRLRule) : Bool :=
-  concreteDataClosed o rules && !rules.any SWRLRule.hasTemporalBuiltin
+  concreteDataClosed o rules && !rules.any SWRLRule.hasTemporalBuiltin &&
+    ((rules.map rollupLocalDataVars).filter needsConcreteGrounding).all
+      (·.body.all SWRLAtom.concreteOK)
 
 /-- Lower the rule set together so functional outputs can become candidate
     inputs of later rules. Uses Motik–Sattler–Studer auxiliary-guard encoding
