@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExactQueryDecision
+import Sabrina.Semantics.OWL2.RealTransfer
 
 /-! Extended exact four-way query entailment (`ENTAILED`, `REFUTED`,
     `SENTENCE_INDEPENDENT`, `INCONSISTENT_ONTOLOGY`) covering the full OWL 2 DL
@@ -576,6 +577,54 @@ def negateQueryBranches (o : Ontology) (qAx : Axiom) : Option (List Ontology) :=
       some ((unorderedPairs inds).map fun (a, b) => [.sameIndividuals [a, b]])
     else none
   | _ => none
+
+private theorem chainAssertions_realFree (d : String) :
+    ∀ (k : Nat) (rs : List ObjectProperty), ∀ a ∈ chainAssertions d k rs, a.realFree = true
+  | _, [] => by simp [chainAssertions]
+  | k, r :: rs => by
+    intro a ha
+    simp only [chainAssertions, List.mem_cons] at ha
+    rcases ha with rfl | ha
+    · rfl
+    · exact chainAssertions_realFree d (k + 1) rs a ha
+
+private theorem chainAssertions_all_realFree (d : String) (k : Nat) (rs : List ObjectProperty) :
+    (chainAssertions d k rs).all Axiom.realFree = true :=
+  List.all_eq_true.mpr (chainAssertions_realFree d k rs)
+
+private theorem literalDatatype_ne_owlReal : ¬ literalDatatype = owlReal := by decide
+
+private theorem unite_realFree : ∀ {cs : List ClassExpr}, (∀ c ∈ cs, c.realFree = true) →
+    (ClassExpr.unite cs).realFree = true
+  | [], _ => rfl
+  | c :: cs, h => by
+    simp only [ClassExpr.unite, List.foldr_cons, ClassExpr.realFree, Bool.and_eq_true]
+    exact ⟨h c (List.mem_cons_self ..), unite_realFree fun d hd => h d (List.mem_cons_of_mem _ hd)⟩
+
+/-- Negating a real-free query axiom gives real-free branches. -/
+theorem negateQueryBranches_realFree {o : Ontology} {q : Axiom} {bs : List Ontology}
+    (hq : q.realFree = true) (h : negateQueryBranches o q = some bs) :
+    ∀ br ∈ bs, ∀ a ∈ br, a.realFree = true := by
+  suffices hall : ∀ br ∈ bs, br.all Axiom.realFree = true by
+    intro br hbr a ha; exact List.all_eq_true.mp (hall br hbr) a ha
+  unfold negateQueryBranches at h
+  split at h <;> (try split at h) <;> (try split at h) <;>
+    simp only [Option.some.injEq, reduceCtorEq] at h <;> subst h <;>
+    simp [Axiom.realFree, ClassExpr.realFree, DataRange.realFree, existsWitnessAxiom,
+      chainAssertions_all_realFree, Prod.forall, mem_orderedPairs_iff,
+      literalDatatype_ne_owlReal] at hq ⊢ <;>
+    (try (refine ⟨unite_realFree hq, ?_⟩)) <;>
+    (try exact literalDatatype_ne_owlReal) <;>
+    (try (intro x hx; rcases hx with hx | rfl
+          · exact chainAssertions_realFree _ _ _ x hx
+          · rfl)) <;>
+    (try (intro br x y hx hy hbr; subst hbr
+          simp_all [Axiom.realFree, ClassExpr.realFree]; done)) <;>
+    (try (intro br x y hxy hbr; subst hbr; have hm := mem_unorderedPairs_iff hxy
+          simp_all [Axiom.realFree, ClassExpr.realFree]; done)) <;>
+    (try (intro x y hxy; have hm := mem_unorderedPairs_iff hxy; simp_all; done)) <;>
+    (try simp_all)
+
 
 private theorem classAnonDocs_empty_of_noAnon {c : ClassExpr} (h : hasNoAnonIndsClassExpr c = true) :
     classAnonDocs c = [] := by

@@ -102,8 +102,9 @@ private def anyBranchSat (solve : Ontology → Option Bool) (o : Ontology) :
     | none => none
 
 private theorem anyBranchSat_iff {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
-    (o : Ontology) (branches : List Ontology) {res : Bool}
+    (o : Ontology) (branches : List Ontology)
+    (hsolve : ∀ br ∈ branches, ∀ {b}, solve (br ++ o) = some b → (b = true ↔ Satisfiable dm (br ++ o)))
+    {res : Bool}
     (h : anyBranchSat solve o branches = some res) :
     res = true ↔ ∃ b ∈ branches, Satisfiable dm (b ++ o) := by
   induction branches generalizing res with
@@ -119,12 +120,12 @@ private theorem anyBranchSat_iff {dm : DatatypeMap} {solve : Ontology → Option
       | true =>
         simp only [hhd, Option.some.injEq] at h
         subst h
-        exact ⟨fun _ => ⟨hd, List.mem_cons_self .., (hsolve hhd).mp rfl⟩, fun _ => rfl⟩
+        exact ⟨fun _ => ⟨hd, List.mem_cons_self .., (hsolve hd (List.mem_cons_self ..) hhd).mp rfl⟩, fun _ => rfl⟩
       | false =>
         simp only [hhd] at h
-        have htl := ih h
+        have htl := ih (fun br hbr => hsolve br (List.mem_cons_of_mem _ hbr)) h
         have hnot : ¬ Satisfiable dm (hd ++ o) := fun hs =>
-          Bool.noConfusion ((hsolve hhd).mpr hs)
+          Bool.noConfusion ((hsolve hd (List.mem_cons_self ..) hhd).mpr hs)
         constructor
         · intro hr
           obtain ⟨b, hb, hsat⟩ := htl.mp hr
@@ -140,15 +141,18 @@ def decidesAxiomEntails (solve : Ontology → Option Bool) (o : Ontology) (ax : 
   (negateQueryBranches o ax).bind fun branches =>
     (anyBranchSat solve o branches).map (!·)
 
-theorem decidesAxiomEntails_iff {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
-    {o : Ontology} {ax : Axiom} {res : Bool}
+/-- `decidesAxiomEntails_iff` needing the solver to be sound only on the negation branches. -/
+theorem decidesAxiomEntails_iff_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    {o : Ontology} {ax : Axiom}
+    (hsolve : ∀ {bs}, negateQueryBranches o ax = some bs → ∀ br ∈ bs, ∀ {b},
+      solve (br ++ o) = some b → (b = true ↔ Satisfiable dm (br ++ o)))
+    {res : Bool}
     (h : decidesAxiomEntails solve o ax = some res) :
     res = true ↔ Entails dm o [ax] := by
   simp only [decidesAxiomEntails, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
   obtain ⟨branches, hneg, b, hb, rfl⟩ := h
   have hcnt := counterexample_branches_sat_iff (dm := dm) o hneg
-  have hbs := anyBranchSat_iff hsolve o branches hb
+  have hbs := anyBranchSat_iff o branches (hsolve hneg) hb
   cases b with
   | false =>
     simp only [Bool.not_false, true_iff]
@@ -157,6 +161,13 @@ theorem decidesAxiomEntails_iff {dm : DatatypeMap} {solve : Ontology → Option 
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, false_iff]
     exact hcnt.mp (hbs.mp rfl)
+
+theorem decidesAxiomEntails_iff {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {ax : Axiom} {res : Bool}
+    (h : decidesAxiomEntails solve o ax = some res) :
+    res = true ↔ Entails dm o [ax] :=
+  decidesAxiomEntails_iff_on (fun _ _ _ _ hb => hsolve hb) h
 
 private def filterEntailedAxioms (solve : Ontology → Option Bool) (o : Ontology) :
     List Axiom → Option (List Axiom)

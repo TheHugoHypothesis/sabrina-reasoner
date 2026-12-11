@@ -130,22 +130,30 @@ decreasing_by
 private theorem binaryShrink_sound {P : Ontology → Prop}
     (hmono : ∀ {o1 o2}, (∀ a ∈ o1, a ∈ o2) → P o1 → P o2)
     {pred : Ontology → Option Bool}
-    (hpred : ∀ {o b}, pred o = some b → (b = true ↔ P o))
+    {U : Ontology} (hpred : ∀ {o b}, (∀ a ∈ o, a ∈ U) → pred o = some b → (b = true ↔ P o))
     (bg cand res : Ontology)
+    (hU : ∀ a ∈ bg ++ cand, a ∈ U)
     (hhold : P (bg ++ cand))
     (h : binaryShrink pred bg cand = some res) :
     (∀ a ∈ res, a ∈ cand) ∧ P (bg ++ res) := by
+  have inU : ∀ {a}, a ∈ bg ∨ a ∈ cand → a ∈ U := fun h => hU _ (List.mem_append.mpr h)
+  have hTake : ∀ {a}, a ∈ cand.take (cand.length / 2) → a ∈ cand := List.mem_of_mem_take
+  have hDrop : ∀ {a}, a ∈ cand.drop (cand.length / 2) → a ∈ cand := List.mem_of_mem_drop
   unfold binaryShrink at h
   split at h
   · simp only [Option.some.injEq] at h; subst h
     exact ⟨fun _ ha => ha, hhold⟩
   · rename_i hgt
     obtain ⟨kr, hkr, hrest⟩ := Option.bind_eq_some_iff.mp h
+    have hUr : ∀ a ∈ bg ++ cand.drop (cand.length / 2), a ∈ U := fun a ha =>
+      (List.mem_append.mp ha).elim (fun h => inU (Or.inl h)) (fun h => inU (Or.inr (hDrop h)))
+    have hUl : ∀ a ∈ bg ++ cand.take (cand.length / 2), a ∈ U := fun a ha =>
+      (List.mem_append.mp ha).elim (fun h => inU (Or.inl h)) (fun h => inU (Or.inr (hTake h)))
     cases kr with
     | true =>
       simp only [↓reduceIte] at hrest
-      have hPr : P (bg ++ cand.drop (cand.length / 2)) := (hpred hkr).mp rfl
-      have ⟨hsub, hP⟩ := binaryShrink_sound hmono hpred bg (cand.drop (cand.length / 2)) res hPr hrest
+      have hPr : P (bg ++ cand.drop (cand.length / 2)) := (hpred hUr hkr).mp rfl
+      have ⟨hsub, hP⟩ := binaryShrink_sound hmono hpred bg (cand.drop (cand.length / 2)) res hUr hPr hrest
       exact ⟨fun a ha => List.mem_of_mem_drop (hsub a ha), hP⟩
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte, Option.bind_eq_some_iff] at hrest
@@ -153,8 +161,8 @@ private theorem binaryShrink_sound {P : Ontology → Prop}
       cases kl with
       | true =>
         simp only [↓reduceIte] at hrest2
-        have hPl : P (bg ++ cand.take (cand.length / 2)) := (hpred hkl).mp rfl
-        have ⟨hsub, hP⟩ := binaryShrink_sound hmono hpred bg (cand.take (cand.length / 2)) res hPl hrest2
+        have hPl : P (bg ++ cand.take (cand.length / 2)) := (hpred hUl hkl).mp rfl
+        have ⟨hsub, hP⟩ := binaryShrink_sound hmono hpred bg (cand.take (cand.length / 2)) res hUl hPl hrest2
         exact ⟨fun a ha => List.mem_of_mem_take (hsub a ha), hP⟩
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hrest2
@@ -166,8 +174,10 @@ private theorem binaryShrink_sound {P : Ontology → Prop}
           · rcases mem_take_or_drop (n := cand.length / 2) hc with ht | hd
             · exact List.mem_append_right _ ht
             · exact List.mem_append_left _ (List.mem_append_right _ hd)
+        have hU1 : ∀ a ∈ (bg ++ cand.drop (cand.length / 2)) ++ cand.take (cand.length / 2), a ∈ U :=
+          fun a ha => (List.mem_append.mp ha).elim (hUr a) (fun h => inU (Or.inr (hTake h)))
         have ⟨hsubL, hPL⟩ := binaryShrink_sound hmono hpred
-          (bg ++ cand.drop (cand.length / 2)) (cand.take (cand.length / 2)) left' hP1 hleft
+          (bg ++ cand.drop (cand.length / 2)) (cand.take (cand.length / 2)) left' hU1 hP1 hleft
         have hP2 : P ((bg ++ left') ++ cand.drop (cand.length / 2)) := by
           refine hmono (fun a ha => ?_) hPL
           rcases List.mem_append.mp ha with hbr | hl
@@ -175,8 +185,14 @@ private theorem binaryShrink_sound {P : Ontology → Prop}
             · exact List.mem_append_left _ (List.mem_append_left _ hb)
             · exact List.mem_append_right _ hd
           · exact List.mem_append_left _ (List.mem_append_right _ hl)
+        have hU2 : ∀ a ∈ (bg ++ left') ++ cand.drop (cand.length / 2), a ∈ U := fun a ha => by
+          rcases List.mem_append.mp ha with hbl | hd
+          · rcases List.mem_append.mp hbl with hb | hl
+            · exact inU (Or.inl hb)
+            · exact inU (Or.inr (hTake (hsubL a hl)))
+          · exact inU (Or.inr (hDrop hd))
         have ⟨hsubR, hPR⟩ := binaryShrink_sound hmono hpred
-          (bg ++ left') (cand.drop (cand.length / 2)) right' hP2 hright
+          (bg ++ left') (cand.drop (cand.length / 2)) right' hU2 hP2 hright
         refine ⟨fun a ha => ?_, ?_⟩
         · rcases List.mem_append.mp ha with hl | hr
           · exact List.mem_of_mem_take (hsubL a hl)
@@ -206,9 +222,10 @@ private def minimizeLinear (pred : Ontology → Option Bool) :
 private theorem minimizeLinear_sound {P : Ontology → Prop}
     (hmono : ∀ {o1 o2}, (∀ a ∈ o1, a ∈ o2) → P o1 → P o2)
     {pred : Ontology → Option Bool}
-    (hpred : ∀ {o b}, pred o = some b → (b = true ↔ P o)) :
+    {U : Ontology} (hpred : ∀ {o b}, (∀ a ∈ o, a ∈ U) → pred o = some b → (b = true ↔ P o)) :
     ∀ (rem kept res : Ontology),
       (kept ++ rem).Nodup →
+      (∀ a ∈ kept ++ rem, a ∈ U) →
       P (kept ++ rem) →
       (∀ k ∈ kept, ¬ P ((kept ++ rem).filter (· != k))) →
       minimizeLinear pred kept rem = some res →
@@ -216,7 +233,7 @@ private theorem minimizeLinear_sound {P : Ontology → Prop}
   intro rem
   induction rem with
   | nil =>
-    intro kept res _ hP hmin h
+    intro kept res _ _ hP hmin h
     simp only [minimizeLinear, Option.some.injEq] at h; subst h
     simp only [List.append_nil] at hP hmin ⊢
     refine ⟨fun a ha => List.mem_reverse.mp ha,
@@ -227,7 +244,15 @@ private theorem minimizeLinear_sound {P : Ontology → Prop}
       simp only [List.mem_filter, List.mem_reverse] at hx ⊢
       exact hx) hPa)
   | cons a rest ih =>
-    intro kept res hnd hP hmin h
+    intro kept res hnd hU hP hmin h
+    have hUkr : ∀ x ∈ kept ++ rest, x ∈ U := fun x hx =>
+      hU x ((List.mem_append.mp hx).elim (fun hk => List.mem_append_left _ hk)
+        (fun hr => List.mem_append_right _ (List.mem_cons_of_mem _ hr)))
+    have hUakr : ∀ x ∈ (a :: kept) ++ rest, x ∈ U := fun x hx => by
+      simp only [List.cons_append, List.mem_cons] at hx
+      rcases hx with rfl | hx
+      · exact hU _ (List.mem_append_right _ (List.mem_cons_self ..))
+      · exact hUkr x hx
     simp only [minimizeLinear, Option.bind_eq_some_iff] at h
     obtain ⟨stillHolds, hcheck, hrec⟩ := h
     have hndDisj : a ∉ kept ∧ a ∉ rest ∧ (kept ++ rest).Nodup := by
@@ -238,19 +263,19 @@ private theorem minimizeLinear_sound {P : Ontology → Prop}
     cases stillHolds with
     | true =>
       simp only [↓reduceIte] at hrec
-      have hP' : P (kept ++ rest) := (hpred hcheck).mp rfl
+      have hP' : P (kept ++ rest) := (hpred hUkr hcheck).mp rfl
       have hmin' : ∀ k ∈ kept, ¬ P ((kept ++ rest).filter (· != k)) := fun k hk hPk =>
         hmin k hk (hmono (fun x hx => by
           simp only [List.mem_filter, List.mem_append, List.mem_cons] at hx ⊢
           exact ⟨hx.1.elim Or.inl (fun hr => Or.inr (Or.inr hr)), hx.2⟩) hPk)
-      obtain ⟨hsub, hPres, hMres⟩ := ih kept res hndDisj.2.2 hP' hmin' hrec
+      obtain ⟨hsub, hPres, hMres⟩ := ih kept res hndDisj.2.2 hUkr hP' hmin' hrec
       refine ⟨fun x hx => ?_, hPres, hMres⟩
       rcases List.mem_append.mp (hsub x hx) with hk | hr
       · exact List.mem_append_left _ hk
       · exact List.mem_append_right _ (List.mem_cons_of_mem _ hr)
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at hrec
-      have hNotP : ¬ P (kept ++ rest) := fun hp => Bool.noConfusion ((hpred hcheck).mpr hp)
+      have hNotP : ¬ P (kept ++ rest) := fun hp => Bool.noConfusion ((hpred hUkr hcheck).mpr hp)
       have hnd' : ((a :: kept) ++ rest).Nodup := by
         simp only [List.cons_append, List.nodup_cons]
         exact ⟨fun h => (List.mem_append.mp h).elim hndDisj.1 hndDisj.2.1, hndDisj.2.2⟩
@@ -278,7 +303,7 @@ private theorem minimizeLinear_sound {P : Ontology → Prop}
           · exact ⟨Or.inr (Or.inl rfl), hne⟩
           · exact ⟨Or.inl hxk, hne⟩
           · exact ⟨Or.inr (Or.inr hxr), hne⟩
-      obtain ⟨hsub, hPres, hMres⟩ := ih (a :: kept) res hnd' hP' hmin' hrec
+      obtain ⟨hsub, hPres, hMres⟩ := ih (a :: kept) res hnd' hUakr hP' hmin' hrec
       refine ⟨fun x hx => ?_, hPres, hMres⟩
       simp only [List.mem_append, List.mem_cons] at hsub ⊢
       rcases hsub x hx with (rfl | hxk) | hxr
@@ -296,20 +321,21 @@ private def findOneMinimal (pred : Ontology → Option Bool) (cand : Ontology) :
 private theorem findOneMinimal_sound {P : Ontology → Prop}
     (hmono : ∀ {o1 o2}, (∀ a ∈ o1, a ∈ o2) → P o1 → P o2)
     {pred : Ontology → Option Bool}
-    (hpred : ∀ {o b}, pred o = some b → (b = true ↔ P o))
-    {cand res : Ontology} (hP : P cand)
+    {U : Ontology} (hpred : ∀ {o b}, (∀ a ∈ o, a ∈ U) → pred o = some b → (b = true ↔ P o))
+    {cand res : Ontology} (hUc : ∀ a ∈ cand, a ∈ U) (hP : P cand)
     (h : findOneMinimal pred cand = some res) :
     (∀ a ∈ res, a ∈ cand) ∧ P res ∧ (∀ a ∈ res, ¬ P (res.filter (· != a))) := by
   unfold findOneMinimal at h
   obtain ⟨shrunk, hshr, hmin⟩ := Option.bind_eq_some_iff.mp h
   have hPclean : P ([] ++ dedupAxioms cand) :=
     hmono (fun a ha => dedupAxioms_mem_iff.mpr ha) hP
-  obtain ⟨hsub1, hP1⟩ := binaryShrink_sound hmono hpred [] (dedupAxioms cand) shrunk hPclean hshr
+  obtain ⟨hsub1, hP1⟩ := binaryShrink_sound hmono hpred [] (dedupAxioms cand) shrunk
+    (fun a ha => hUc a (dedupAxioms_mem_iff.mp (by simpa using ha))) hPclean hshr
   have hP2 : P ([] ++ dedupAxioms shrunk) :=
     hmono (fun a ha => dedupAxioms_mem_iff.mpr ha) hP1
   have hnd2 : ([] ++ dedupAxioms shrunk).Nodup := dedupAxioms_nodup shrunk
   obtain ⟨hsub2, hPres, hMres⟩ := minimizeLinear_sound hmono hpred (dedupAxioms shrunk) [] res
-    hnd2 hP2 (fun _ hk => by cases hk) hmin
+    hnd2 (fun a ha => hUc a (dedupAxioms_mem_iff.mp (hsub1 a (dedupAxioms_mem_iff.mp (by simpa using ha))))) hP2 (fun _ hk => by cases hk) hmin
   refine ⟨fun a ha => ?_, hPres, hMres⟩
   have h1 : a ∈ dedupAxioms shrunk := by simpa using hsub2 a ha
   exact dedupAxioms_mem_iff.mp (hsub1 a (dedupAxioms_mem_iff.mp h1))
@@ -352,8 +378,8 @@ private def hstLoop (pred : Ontology → Option Bool) (base : Ontology) (maxJust
 private theorem hstLoop_sound {P : Ontology → Prop}
     (hmono : ∀ {o1 o2}, (∀ a ∈ o1, a ∈ o2) → P o1 → P o2)
     {pred : Ontology → Option Bool}
-    (hpred : ∀ {o b}, pred o = some b → (b = true ↔ P o))
-    (base : Ontology) (maxJusts : Nat) :
+    {U : Ontology} (hpred : ∀ {o b}, (∀ a ∈ o, a ∈ U) → pred o = some b → (b = true ↔ P o))
+    (base : Ontology) (hbase : ∀ a ∈ base, a ∈ U) (maxJusts : Nat) :
     ∀ (fuel : Nat) (queue closedHits found res : List Ontology),
       (∀ J ∈ found, (∀ a ∈ J, a ∈ base) ∧ P J ∧ (∀ a ∈ J, ¬ P (J.filter (· != a)))) →
       hstLoop pred base maxJusts fuel queue closedHits found = some res →
@@ -400,8 +426,10 @@ private theorem hstLoop_sound {P : Ontology → Prop}
             | true =>
               simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.bind_eq_some_iff] at hrest
               obtain ⟨j, hj, hrec⟩ := hrest
-              have hPsub : P (base.filter fun a => !hit.contains a) := (hpred hchk).mp rfl
-              obtain ⟨hsubJ, hPJ, hminJ⟩ := findOneMinimal_sound hmono hpred hPsub hj
+              have hUsub : ∀ a ∈ base.filter (fun a => !hit.contains a), a ∈ U :=
+                fun a ha => hbase a (List.mem_filter.mp ha).1
+              have hPsub : P (base.filter fun a => !hit.contains a) := (hpred hUsub hchk).mp rfl
+              obtain ⟨hsubJ, hPJ, hminJ⟩ := findOneMinimal_sound hmono hpred hUsub hPsub hj
               have hJBase : ∀ a ∈ j, a ∈ base := fun a ha => (List.mem_filter.mp (hsubJ a ha)).1
               have hinv' : ∀ J ∈ (if found.any (sameAxiomSet j) then found else j :: found),
                   (∀ a ∈ J, a ∈ base) ∧ P J ∧ (∀ a ∈ J, ¬ P (J.filter (· != a))) := by
@@ -463,8 +491,8 @@ private def evalHSTNode (pred : Ontology → Option Bool) (base : Ontology) (hit
 private theorem evalHSTNode_sound {P : Ontology → Prop}
     (hmono : ∀ {o1 o2}, (∀ a ∈ o1, a ∈ o2) → P o1 → P o2)
     {pred : Ontology → Option Bool}
-    (hpred : ∀ {o b}, pred o = some b → (b = true ↔ P o))
-    {base hit j : Ontology}
+    {U : Ontology} (hpred : ∀ {o b}, (∀ a ∈ o, a ∈ U) → pred o = some b → (b = true ↔ P o))
+    {base hit j : Ontology} (hbase : ∀ a ∈ base, a ∈ U)
     (h : evalHSTNode pred base hit = some (some j)) :
     (∀ a ∈ j, a ∈ base) ∧ P j ∧ (∀ a ∈ j, ¬ P (j.filter (· != a))) := by
   unfold evalHSTNode at h
@@ -476,8 +504,10 @@ private theorem evalHSTNode_sound {P : Ontology → Prop}
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_eq_some_iff] at hrest
     obtain ⟨j', hj', hEq⟩ := hrest
     cases hEq
-    have hPsub : P (base.filter fun a => !hit.contains a) := (hpred hchk).mp rfl
-    obtain ⟨hsubJ, hPJ, hminJ⟩ := findOneMinimal_sound hmono hpred hPsub hj'
+    have hUsub : ∀ a ∈ base.filter (fun a => !hit.contains a), a ∈ U :=
+      fun a ha => hbase a (List.mem_filter.mp ha).1
+    have hPsub : P (base.filter fun a => !hit.contains a) := (hpred hUsub hchk).mp rfl
+    obtain ⟨hsubJ, hPJ, hminJ⟩ := findOneMinimal_sound hmono hpred hUsub hPsub hj'
     exact ⟨fun a ha => (List.mem_filter.mp (hsubJ a ha)).1, hPJ, hminJ⟩
 
 /-- Pop up to `batchCap` genuinely open hitting sets from the BFS frontier,
@@ -523,8 +553,8 @@ private def applyHSTBatch (maxJusts : Nat) :
 private theorem applyHSTBatch_sound {P : Ontology → Prop}
     (hmono : ∀ {o1 o2}, (∀ a ∈ o1, a ∈ o2) → P o1 → P o2)
     {pred : Ontology → Option Bool}
-    (hpred : ∀ {o b}, pred o = some b → (b = true ↔ P o))
-    (base : Ontology) (maxJusts : Nat)
+    {U : Ontology} (hpred : ∀ {o b}, (∀ a ∈ o, a ∈ U) → pred o = some b → (b = true ↔ P o))
+    (base : Ontology) (hbase : ∀ a ∈ base, a ∈ U) (maxJusts : Nat)
     (batch : List Ontology)
     (queue closedHits found queue' closedHits' found' : List Ontology)
     (hinv : ∀ J ∈ found, (∀ a ∈ J, a ∈ base) ∧ P J ∧ (∀ a ∈ J, ¬ P (J.filter (· != a))))
@@ -551,7 +581,7 @@ private theorem applyHSTBatch_sound {P : Ontology → Prop}
         · simp only [Option.some.injEq, Prod.mk.injEq] at h
           obtain ⟨_, _, rfl⟩ := h
           exact hinv
-        · have hjSpec := evalHSTNode_sound hmono hpred heval
+        · have hjSpec := evalHSTNode_sound hmono hpred hbase heval
           have hinv' : ∀ J ∈ (if found.any (sameAxiomSet j) then found else j :: found),
               (∀ a ∈ J, a ∈ base) ∧ P J ∧ (∀ a ∈ J, ¬ P (J.filter (· != a))) := by
             intro J hJm
@@ -616,8 +646,8 @@ private theorem hstLoopPar_workers_eq (pred : Ontology → Option Bool) (base : 
 private theorem hstLoopPar_sound {P : Ontology → Prop}
     (hmono : ∀ {o1 o2}, (∀ a ∈ o1, a ∈ o2) → P o1 → P o2)
     {pred : Ontology → Option Bool}
-    (hpred : ∀ {o b}, pred o = some b → (b = true ↔ P o))
-    (base : Ontology) (maxJusts workers batchWidth : Nat) :
+    {U : Ontology} (hpred : ∀ {o b}, (∀ a ∈ o, a ∈ U) → pred o = some b → (b = true ↔ P o))
+    (base : Ontology) (hbase : ∀ a ∈ base, a ∈ U) (maxJusts workers batchWidth : Nat) :
     ∀ (fuel : Nat) (queue closedHits found res : List Ontology),
       (∀ J ∈ found, (∀ a ∈ J, a ∈ base) ∧ P J ∧ (∀ a ∈ J, ¬ P (J.filter (· != a)))) →
       hstLoopPar pred base maxJusts workers batchWidth fuel queue closedHits found = some res →
@@ -646,7 +676,7 @@ private theorem hstLoopPar_sound {P : Ontology → Prop}
           · exact ih _ closedHits found res hinv h
         · rw [mapIndependent_eq] at h
           obtain ⟨⟨q', cl', f'⟩, hbatch, hrec⟩ := Option.bind_eq_some_iff.mp h
-          have hinv' := applyHSTBatch_sound hmono hpred base maxJusts _ _ closedHits found q' cl' f' hinv hbatch
+          have hinv' := applyHSTBatch_sound hmono hpred base hbase maxJusts _ _ closedHits found q' cl' f' hinv hbatch
           exact ih q' cl' f' res hinv' hrec
 
 /-! ### 4. Public Certified Justification APIs (Inconsistency & Entailment) -/
@@ -678,6 +708,20 @@ private theorem unsatPred_iff {dm : DatatypeMap} {solve : Ontology → Option Bo
     simp only [Bool.not_true, Bool.false_eq_true, false_iff, Classical.not_not]
     exact (hsolve hsat).mp rfl
 
+private theorem unsatPred_iff_on {dm : DatatypeMap} {solve : Ontology → Option Bool} {o : Ontology}
+    (hsolve : ∀ {b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {b : Bool} (h : unsatPred solve o = some b) :
+    b = true ↔ ¬ Satisfiable dm o := by
+  simp only [unsatPred, Option.map_eq_some_iff] at h
+  obtain ⟨sat, hsat, rfl⟩ := h
+  cases sat with
+  | false =>
+    simp only [Bool.not_false, true_iff]
+    exact fun hs => Bool.noConfusion ((hsolve hsat).mpr hs)
+  | true =>
+    simp only [Bool.not_true, Bool.false_eq_true, false_iff, Classical.not_not]
+    exact (hsolve hsat).mp rfl
+
 /-- Find one certified minimal justification for inconsistency of `o`.
     Pre-filters `o` with `ModuleExtraction.extractBotModuleFast o Sig.empty`. -/
 def findOneUnsatJustificationWith (solve : Ontology → Option Bool) (o : Ontology) :
@@ -690,9 +734,9 @@ def findOneUnsatJustificationWith (solve : Ontology → Option Bool) (o : Ontolo
       (findOneMinimal (unsatPred solve) mod).map fun J =>
         { inconsistent := true, justifications := [J] }
 
-theorem findOneUnsatJustificationWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+theorem findOneUnsatJustificationWith_sound_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
     {o : Ontology} {res : UnsatExplanation}
+    (hsolve : ∀ {x : Ontology} {b}, (∀ a ∈ x, a ∈ o) → solve x = some b → (b = true ↔ Satisfiable dm x))
     (h : findOneUnsatJustificationWith solve o = some res) :
     (res.inconsistent = false → Satisfiable dm o) ∧
     (res.inconsistent = true →
@@ -710,20 +754,31 @@ theorem findOneUnsatJustificationWith_sound {dm : DatatypeMap} {solve : Ontology
   | false =>
     simp only [Bool.not_false, ↓reduceIte, Option.some.injEq] at hrest; subst hrest
     have hSatMod : Satisfiable dm (extractBotModuleFast o Sig.empty).1 :=
-      Classical.byContradiction fun hnu => Bool.noConfusion ((unsatPred_iff hsolve hchk).mpr hnu)
+      Classical.byContradiction fun hnu => Bool.noConfusion ((unsatPred_iff_on (hsolve hModSub) hchk).mpr hnu)
     exact ⟨fun _ => hModSat.mpr hSatMod, fun hc => by cases hc⟩
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_eq_some_iff] at hrest
     obtain ⟨J, hJ, rfl⟩ := hrest
     have hUnsatMod : ¬ Satisfiable dm (extractBotModuleFast o Sig.empty).1 :=
-      (unsatPred_iff hsolve hchk).mp rfl
+      (unsatPred_iff_on (hsolve hModSub) hchk).mp rfl
     obtain ⟨hsubJ, hUJ, hminJ⟩ := findOneMinimal_sound (P := fun x => ¬ Satisfiable dm x)
-      (fun hsub => unsat_mono hsub) (unsatPred_iff hsolve) hUnsatMod hJ
+      (fun hsub => unsat_mono hsub) (fun hx h => unsatPred_iff_on (hsolve fun a ha => hModSub a (hx a ha)) h) (fun _ ha => ha) hUnsatMod hJ
     refine ⟨(fun hc => by cases hc), fun _ => ⟨fun hs => hUnsatMod (hModSat.mp hs), by simp, ?_⟩⟩
     intro J' hJm
     rw [List.mem_singleton.mp hJm]
     exact ⟨fun a ha => hModSub a (hsubJ a ha), hUJ,
       fun a ha => Classical.byContradiction (hminJ a ha)⟩
+
+theorem findOneUnsatJustificationWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {res : UnsatExplanation}
+    (h : findOneUnsatJustificationWith solve o = some res) :
+    (res.inconsistent = false → Satisfiable dm o) ∧
+    (res.inconsistent = true →
+      ¬ Satisfiable dm o ∧
+      res.justifications ≠ [] ∧
+      ∀ J ∈ res.justifications, IsMinimalUnsatJustification dm o J) :=
+  findOneUnsatJustificationWith_sound_on (fun _ h => hsolve h) h
 
 /-- Find up to `maxJusts` distinct certified minimal justifications for inconsistency of `o`. -/
 def findAllUnsatJustificationsWith (solve : Ontology → Option Bool) (o : Ontology)
@@ -736,9 +791,9 @@ def findAllUnsatJustificationsWith (solve : Ontology → Option Bool) (o : Ontol
       (hstLoop (unsatPred solve) (dedupAxioms mod) maxJusts hstFuel [[]] [] []).map fun justs =>
         { inconsistent := true, justifications := justs }
 
-theorem findAllUnsatJustificationsWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+theorem findAllUnsatJustificationsWith_sound_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
     {o : Ontology} {maxJusts hstFuel : Nat} {res : UnsatExplanation}
+    (hsolve : ∀ {x : Ontology} {b}, (∀ a ∈ x, a ∈ o) → solve x = some b → (b = true ↔ Satisfiable dm x))
     (h : findAllUnsatJustificationsWith solve o maxJusts hstFuel = some res) :
     (res.inconsistent = false → Satisfiable dm o) ∧
     (res.inconsistent = true →
@@ -755,21 +810,31 @@ theorem findAllUnsatJustificationsWith_sound {dm : DatatypeMap} {solve : Ontolog
   | false =>
     simp only [Bool.not_false, ↓reduceIte, Option.some.injEq] at hrest; subst hrest
     have hSatMod : Satisfiable dm (extractBotModuleFast o Sig.empty).1 :=
-      Classical.byContradiction fun hnu => Bool.noConfusion ((unsatPred_iff hsolve hchk).mpr hnu)
+      Classical.byContradiction fun hnu => Bool.noConfusion ((unsatPred_iff_on (hsolve hModSub) hchk).mpr hnu)
     exact ⟨fun _ => hModSat.mpr hSatMod, fun hc => by cases hc⟩
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_eq_some_iff] at hrest
     obtain ⟨justs, hjusts, rfl⟩ := hrest
     have hUnsatMod : ¬ Satisfiable dm (extractBotModuleFast o Sig.empty).1 :=
-      (unsatPred_iff hsolve hchk).mp rfl
+      (unsatPred_iff_on (hsolve hModSub) hchk).mp rfl
     have hall := hstLoop_sound (P := fun x => ¬ Satisfiable dm x)
-      (fun hsub => unsat_mono hsub) (unsatPred_iff hsolve)
-      (dedupAxioms (extractBotModuleFast o Sig.empty).1) maxJusts hstFuel [[]] [] [] justs
+      (fun hsub => unsat_mono hsub) (fun hx h => unsatPred_iff_on (hsolve fun a ha => hModSub a (dedupAxioms_mem_iff.mp (hx a ha))) h)
+      (dedupAxioms (extractBotModuleFast o Sig.empty).1) (fun _ ha => ha) maxJusts hstFuel [[]] [] [] justs
       (fun _ hm => by cases hm) hjusts
     refine ⟨(fun hc => by cases hc), fun _ => ⟨fun hs => hUnsatMod (hModSat.mp hs), fun J hJ => ?_⟩⟩
     obtain ⟨hsubJ, hUJ, hminJ⟩ := hall J hJ
     exact ⟨fun a ha => hModSub a (dedupAxioms_mem_iff.mp (hsubJ a ha)), hUJ,
       fun a ha => Classical.byContradiction (hminJ a ha)⟩
+
+theorem findAllUnsatJustificationsWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {maxJusts hstFuel : Nat} {res : UnsatExplanation}
+    (h : findAllUnsatJustificationsWith solve o maxJusts hstFuel = some res) :
+    (res.inconsistent = false → Satisfiable dm o) ∧
+    (res.inconsistent = true →
+      ¬ Satisfiable dm o ∧
+      ∀ J ∈ res.justifications, IsMinimalUnsatJustification dm o J) :=
+  findAllUnsatJustificationsWith_sound_on (fun _ h => hsolve h) h
 
 /-- Find one certified minimal justification for `o ⊨ qAx`.
     Pre-filters `o` with `ModuleExtraction.extractBotModuleFast o (axiomSig qAx)`. -/
@@ -783,9 +848,10 @@ def findOneJustificationWith (solve : Ontology → Option Bool) (o : Ontology) (
       (findOneMinimal (fun sub => decidesAxiomEntails solve sub qAx) mod).map fun J =>
         { entailed := true, justifications := [J] }
 
-theorem findOneJustificationWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+theorem findOneJustificationWith_sound_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
     {o : Ontology} {qAx : Axiom} {res : EntailmentExplanation}
+    (hent : ∀ {x : Ontology} {b}, (∀ a ∈ x, a ∈ o) → decidesAxiomEntails solve x qAx = some b →
+      (b = true ↔ Entails dm x [qAx]))
     (h : findOneJustificationWith solve o qAx = some res) :
     (res.entailed = false → ¬ Entails dm o [qAx]) ∧
     (res.entailed = true →
@@ -804,19 +870,30 @@ theorem findOneJustificationWith_sound {dm : DatatypeMap} {solve : Ontology → 
   | false =>
     simp only [Bool.not_false, ↓reduceIte, Option.some.injEq] at hrest; subst hrest
     have hNotMod : ¬ Entails dm (extractBotModuleFast o (axiomSig qAx)).1 [qAx] :=
-      fun he => Bool.noConfusion ((decidesAxiomEntails_iff hsolve hchk).mpr he)
+      fun he => Bool.noConfusion ((hent hModSub hchk).mpr he)
     exact ⟨fun _ he => hNotMod (hModEnt.mp he), fun hc => by cases hc⟩
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_eq_some_iff] at hrest
     obtain ⟨J, hJ, rfl⟩ := hrest
     have hEntMod : Entails dm (extractBotModuleFast o (axiomSig qAx)).1 [qAx] :=
-      (decidesAxiomEntails_iff hsolve hchk).mp rfl
+      (hent hModSub hchk).mp rfl
     obtain ⟨hsubJ, hEJ, hminJ⟩ := findOneMinimal_sound (P := fun x => Entails dm x [qAx])
-      (fun hsub => entails_mono hsub) (fun {x b} hx => decidesAxiomEntails_iff hsolve hx) hEntMod hJ
+      (fun hsub => entails_mono hsub) (fun hx h => hent (fun a ha => hModSub a (hx a ha)) h) (fun _ ha => ha) hEntMod hJ
     refine ⟨(fun hc => by cases hc), fun _ => ⟨hModEnt.mpr hEntMod, by simp, ?_⟩⟩
     intro J' hJm
     rw [List.mem_singleton.mp hJm]
     exact ⟨fun a ha => hModSub a (hsubJ a ha), hEJ, hminJ⟩
+
+theorem findOneJustificationWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {qAx : Axiom} {res : EntailmentExplanation}
+    (h : findOneJustificationWith solve o qAx = some res) :
+    (res.entailed = false → ¬ Entails dm o [qAx]) ∧
+    (res.entailed = true →
+      Entails dm o [qAx] ∧
+      res.justifications ≠ [] ∧
+      ∀ J ∈ res.justifications, IsMinimalJustification dm o qAx J) :=
+  findOneJustificationWith_sound_on (fun _ h => decidesAxiomEntails_iff hsolve h) h
 
 /-- Find up to `maxJusts` distinct certified minimal justifications for `o ⊨ qAx`. -/
 def findAllJustificationsWith (solve : Ontology → Option Bool) (o : Ontology) (qAx : Axiom)
@@ -830,9 +907,10 @@ def findAllJustificationsWith (solve : Ontology → Option Bool) (o : Ontology) 
         maxJusts hstFuel [[]] [] []).map fun justs =>
         { entailed := true, justifications := justs }
 
-theorem findAllJustificationsWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+theorem findAllJustificationsWith_sound_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
     {o : Ontology} {qAx : Axiom} {maxJusts hstFuel : Nat} {res : EntailmentExplanation}
+    (hent : ∀ {x : Ontology} {b}, (∀ a ∈ x, a ∈ o) → decidesAxiomEntails solve x qAx = some b →
+      (b = true ↔ Entails dm x [qAx]))
     (h : findAllJustificationsWith solve o qAx maxJusts hstFuel = some res) :
     (res.entailed = false → ¬ Entails dm o [qAx]) ∧
     (res.entailed = true →
@@ -850,20 +928,30 @@ theorem findAllJustificationsWith_sound {dm : DatatypeMap} {solve : Ontology →
   | false =>
     simp only [Bool.not_false, ↓reduceIte, Option.some.injEq] at hrest; subst hrest
     have hNotMod : ¬ Entails dm (extractBotModuleFast o (axiomSig qAx)).1 [qAx] :=
-      fun he => Bool.noConfusion ((decidesAxiomEntails_iff hsolve hchk).mpr he)
+      fun he => Bool.noConfusion ((hent hModSub hchk).mpr he)
     exact ⟨fun _ he => hNotMod (hModEnt.mp he), fun hc => by cases hc⟩
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_eq_some_iff] at hrest
     obtain ⟨justs, hjusts, rfl⟩ := hrest
     have hEntMod : Entails dm (extractBotModuleFast o (axiomSig qAx)).1 [qAx] :=
-      (decidesAxiomEntails_iff hsolve hchk).mp rfl
+      (hent hModSub hchk).mp rfl
     have hall := hstLoop_sound (P := fun x => Entails dm x [qAx])
-      (fun hsub => entails_mono hsub) (fun {x b} hx => decidesAxiomEntails_iff hsolve hx)
-      (dedupAxioms (extractBotModuleFast o (axiomSig qAx)).1) maxJusts hstFuel [[]] [] [] justs
+      (fun hsub => entails_mono hsub) (fun hx h => hent (fun a ha => hModSub a (dedupAxioms_mem_iff.mp (hx a ha))) h)
+      (dedupAxioms (extractBotModuleFast o (axiomSig qAx)).1) (fun _ ha => ha) maxJusts hstFuel [[]] [] [] justs
       (fun _ hm => by cases hm) hjusts
     refine ⟨(fun hc => by cases hc), fun _ => ⟨hModEnt.mpr hEntMod, fun J hJ => ?_⟩⟩
     obtain ⟨hsubJ, hEJ, hminJ⟩ := hall J hJ
     exact ⟨fun a ha => hModSub a (dedupAxioms_mem_iff.mp (hsubJ a ha)), hEJ, hminJ⟩
+
+theorem findAllJustificationsWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {qAx : Axiom} {maxJusts hstFuel : Nat} {res : EntailmentExplanation}
+    (h : findAllJustificationsWith solve o qAx maxJusts hstFuel = some res) :
+    (res.entailed = false → ¬ Entails dm o [qAx]) ∧
+    (res.entailed = true →
+      Entails dm o [qAx] ∧
+      ∀ J ∈ res.justifications, IsMinimalJustification dm o qAx J) :=
+  findAllJustificationsWith_sound_on (fun _ h => decidesAxiomEntails_iff hsolve h) h
 
 /-! ### 5. Dedekind-Cut `realDatatypeMap` Instantiations & Fast Hybrid Runtime -/
 
@@ -944,9 +1032,9 @@ theorem findAllUnsatJustificationsParWith_workers_eq (solve : Ontology → Optio
       simp only [Option.bind_some, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       rw [hstLoopPar_workers_eq]
 
-theorem findAllUnsatJustificationsParWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+theorem findAllUnsatJustificationsParWith_sound_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
     {o : Ontology} {maxJusts numWorkers hstFuel : Nat} {res : UnsatExplanation}
+    (hsolve : ∀ {x : Ontology} {b}, (∀ a ∈ x, a ∈ o) → solve x = some b → (b = true ↔ Satisfiable dm x))
     (h : findAllUnsatJustificationsParWith solve o maxJusts numWorkers hstFuel = some res) :
     (res.inconsistent = false → Satisfiable dm o) ∧
     (res.inconsistent = true →
@@ -963,21 +1051,31 @@ theorem findAllUnsatJustificationsParWith_sound {dm : DatatypeMap} {solve : Onto
   | false =>
     simp only [Bool.not_false, ↓reduceIte, Option.some.injEq] at hrest; subst hrest
     have hSatMod : Satisfiable dm (extractBotModuleFast o Sig.empty).1 :=
-      Classical.byContradiction fun hnu => Bool.noConfusion ((unsatPred_iff hsolve hchk).mpr hnu)
+      Classical.byContradiction fun hnu => Bool.noConfusion ((unsatPred_iff_on (hsolve hModSub) hchk).mpr hnu)
     exact ⟨fun _ => hModSat.mpr hSatMod, fun hc => by cases hc⟩
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_eq_some_iff] at hrest
     obtain ⟨justs, hjusts, rfl⟩ := hrest
     have hUnsatMod : ¬ Satisfiable dm (extractBotModuleFast o Sig.empty).1 :=
-      (unsatPred_iff hsolve hchk).mp rfl
+      (unsatPred_iff_on (hsolve hModSub) hchk).mp rfl
     have hall := hstLoopPar_sound (P := fun x => ¬ Satisfiable dm x)
-      (fun hsub => unsat_mono hsub) (unsatPred_iff hsolve)
-      (dedupAxioms (extractBotModuleFast o Sig.empty).1) maxJusts numWorkers 8 hstFuel [[]] [] [] justs
+      (fun hsub => unsat_mono hsub) (fun hx h => unsatPred_iff_on (hsolve fun a ha => hModSub a (dedupAxioms_mem_iff.mp (hx a ha))) h)
+      (dedupAxioms (extractBotModuleFast o Sig.empty).1) (fun _ ha => ha) maxJusts numWorkers 8 hstFuel [[]] [] [] justs
       (fun _ hm => by cases hm) hjusts
     refine ⟨(fun hc => by cases hc), fun _ => ⟨fun hs => hUnsatMod (hModSat.mp hs), fun J hJ => ?_⟩⟩
     obtain ⟨hsubJ, hUJ, hminJ⟩ := hall J hJ
     exact ⟨fun a ha => hModSub a (dedupAxioms_mem_iff.mp (hsubJ a ha)), hUJ,
       fun a ha => Classical.byContradiction (hminJ a ha)⟩
+
+theorem findAllUnsatJustificationsParWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {maxJusts numWorkers hstFuel : Nat} {res : UnsatExplanation}
+    (h : findAllUnsatJustificationsParWith solve o maxJusts numWorkers hstFuel = some res) :
+    (res.inconsistent = false → Satisfiable dm o) ∧
+    (res.inconsistent = true →
+      ¬ Satisfiable dm o ∧
+      ∀ J ∈ res.justifications, IsMinimalUnsatJustification dm o J) :=
+  findAllUnsatJustificationsParWith_sound_on (fun _ h => hsolve h) h
 
 /-- Parallel Reiter HST enumeration for entailment justifications (`Task.spawn`),
     with kernel-verified soundness and worker-count invariance. -/
@@ -1008,9 +1106,10 @@ theorem findAllJustificationsParWith_workers_eq (solve : Ontology → Option Boo
       simp only [Option.bind_some, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       rw [hstLoopPar_workers_eq]
 
-theorem findAllJustificationsParWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+theorem findAllJustificationsParWith_sound_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
     {o : Ontology} {qAx : Axiom} {maxJusts numWorkers hstFuel : Nat} {res : EntailmentExplanation}
+    (hent : ∀ {x : Ontology} {b}, (∀ a ∈ x, a ∈ o) → decidesAxiomEntails solve x qAx = some b →
+      (b = true ↔ Entails dm x [qAx]))
     (h : findAllJustificationsParWith solve o qAx maxJusts numWorkers hstFuel = some res) :
     (res.entailed = false → ¬ Entails dm o [qAx]) ∧
     (res.entailed = true →
@@ -1028,20 +1127,30 @@ theorem findAllJustificationsParWith_sound {dm : DatatypeMap} {solve : Ontology 
   | false =>
     simp only [Bool.not_false, ↓reduceIte, Option.some.injEq] at hrest; subst hrest
     have hNotMod : ¬ Entails dm (extractBotModuleFast o (axiomSig qAx)).1 [qAx] :=
-      fun he => Bool.noConfusion ((decidesAxiomEntails_iff hsolve hchk).mpr he)
+      fun he => Bool.noConfusion ((hent hModSub hchk).mpr he)
     exact ⟨fun _ he => hNotMod (hModEnt.mp he), fun hc => by cases hc⟩
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_eq_some_iff] at hrest
     obtain ⟨justs, hjusts, rfl⟩ := hrest
     have hEntMod : Entails dm (extractBotModuleFast o (axiomSig qAx)).1 [qAx] :=
-      (decidesAxiomEntails_iff hsolve hchk).mp rfl
+      (hent hModSub hchk).mp rfl
     have hall := hstLoopPar_sound (P := fun x => Entails dm x [qAx])
-      (fun hsub => entails_mono hsub) (fun {x b} hx => decidesAxiomEntails_iff hsolve hx)
-      (dedupAxioms (extractBotModuleFast o (axiomSig qAx)).1) maxJusts numWorkers 8 hstFuel [[]] [] [] justs
+      (fun hsub => entails_mono hsub) (fun hx h => hent (fun a ha => hModSub a (dedupAxioms_mem_iff.mp (hx a ha))) h)
+      (dedupAxioms (extractBotModuleFast o (axiomSig qAx)).1) (fun _ ha => ha) maxJusts numWorkers 8 hstFuel [[]] [] [] justs
       (fun _ hm => by cases hm) hjusts
     refine ⟨(fun hc => by cases hc), fun _ => ⟨hModEnt.mpr hEntMod, fun J hJ => ?_⟩⟩
     obtain ⟨hsubJ, hEJ, hminJ⟩ := hall J hJ
     exact ⟨fun a ha => hModSub a (dedupAxioms_mem_iff.mp (hsubJ a ha)), hEJ, hminJ⟩
+
+theorem findAllJustificationsParWith_sound {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {qAx : Axiom} {maxJusts numWorkers hstFuel : Nat} {res : EntailmentExplanation}
+    (h : findAllJustificationsParWith solve o qAx maxJusts numWorkers hstFuel = some res) :
+    (res.entailed = false → ¬ Entails dm o [qAx]) ∧
+    (res.entailed = true →
+      Entails dm o [qAx] ∧
+      ∀ J ∈ res.justifications, IsMinimalJustification dm o qAx J) :=
+  findAllJustificationsParWith_sound_on (fun _ h => decidesAxiomEntails_iff hsolve h) h
 
 def findAllUnsatJustificationsParReal (o : Ontology) (maxJusts : Nat := 5)
     (numWorkers : Nat := 8) (hstFuel : Nat := 128) : Option UnsatExplanation :=
