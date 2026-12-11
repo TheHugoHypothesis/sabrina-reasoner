@@ -422,73 +422,83 @@ def tryDecideSubObjPropViaTBox (tctx : TBoxFastCtx) (r s : IRI) : Option Bool :=
       else none
     | none => none
 
+/-- Add a told edge `a → b` between distinct named classes of `namedClassSet`. -/
+def addToldEdge (namedClassSet : Std.HashSet IRI) (m : Std.HashMap IRI (Array IRI)) (a b : IRI) :
+    Std.HashMap IRI (Array IRI) :=
+  if namedClassSet.contains a && namedClassSet.contains b && a != b then
+    m.alter a fun old => some ((old.getD #[]).push b)
+  else m
+
+/-- Add told edges from `a` to the named conjuncts of a superclass expression. -/
+def addToldConj (namedClassSet : Std.HashSet IRI) (m : Std.HashMap IRI (Array IRI)) (a : IRI) :
+    ClassExpr → Std.HashMap IRI (Array IRI)
+  | .named b => addToldEdge namedClassSet m a b
+  | .intersection x y => addToldConj namedClassSet (addToldConj namedClassSet m a x) a y
+  | _ => m
+
+/-- Told edges of one axiom (`SubClassOf` with a named subclass, `EquivalentClasses`). -/
+def addToldAxiom (namedClassSet : Std.HashSet IRI) (m : Std.HashMap IRI (Array IRI)) :
+    Axiom → Std.HashMap IRI (Array IRI)
+  | .subClassOf (.named a) sup => addToldConj namedClassSet m a sup
+  | .equivalentClasses cs =>
+    cs.foldl (fun d c₁ => match c₁ with
+      | .named a => cs.foldl (fun d c₂ => addToldConj namedClassSet d a c₂) d
+      | _ => d) m
+  | _ => m
+
+/-- Reachability over told edges by depth-first search. `fuel` bounds the number of expanded
+    nodes; every node is pushed once, so `namedClassSet.size + 2` expands all of them. -/
+def toldClosure (direct : Std.HashMap IRI (Array IRI)) :
+    Nat → List IRI → Std.HashSet IRI → Std.HashSet IRI
+  | 0, _, vis => vis
+  | _ + 1, [], vis => vis
+  | fuel + 1, cur :: rest, vis =>
+    let step := (direct.getD cur #[]).foldl (fun (acc : Std.HashSet IRI × List IRI) nxt =>
+      if acc.1.contains nxt then acc else (acc.1.insert nxt, nxt :: acc.2)) (vis, rest)
+    toldClosure direct fuel step.2 step.1
+
 /-- Collect syntactic told subsumers (direct `SubClassOf`/`EquivalentClasses` between named
     classes and intersections) and close reflexively and transitively over `namedClasses`. -/
-private def collectToldSups (o : Ontology) (namedClasses : List IRI)
-    (namedClassSet : Std.HashSet IRI) : Std.HashMap IRI (Std.HashSet IRI) := Id.run do
-  let mut direct : Std.HashMap IRI (Array IRI) := {}
-  let addEdge (m : Std.HashMap IRI (Array IRI)) (a b : IRI) : Std.HashMap IRI (Array IRI) :=
-    if namedClassSet.contains a && namedClassSet.contains b && a != b then
-      m.alter a fun old => some ((old.getD #[]).push b)
-    else m
-  let rec addConj (m : Std.HashMap IRI (Array IRI)) (a : IRI) : ClassExpr → Std.HashMap IRI (Array IRI)
-    | .named b => addEdge m a b
-    | .intersection x y => addConj (addConj m a x) a y
-    | _ => m
-  for ax in o do
-    match ax with
-    | .subClassOf (.named a) sup => direct := addConj direct a sup
-    | .equivalentClasses cs =>
-      for c₁ in cs do
-        if let .named a := c₁ then
-          for c₂ in cs do
-            direct := addConj direct a c₂
-    | _ => pure ()
-  let mut closed : Std.HashMap IRI (Std.HashSet IRI) := {}
-  for a in namedClasses do
-    let mut vis : Std.HashSet IRI := ({} : Std.HashSet IRI).insert a
-    if namedClassSet.contains thing then vis := vis.insert thing
-    let mut stack : Array IRI := #[a]
-    let mut h := 0
-    while h < stack.size do
-      let cur := stack[h]!
-      h := h + 1
-      for nxt in direct.getD cur #[] do
-        if !vis.contains nxt then
-          vis := vis.insert nxt
-          stack := stack.push nxt
-    closed := closed.insert a vis
-  return closed
+def collectToldSups (o : Ontology) (namedClasses : List IRI)
+    (namedClassSet : Std.HashSet IRI) : Std.HashMap IRI (Std.HashSet IRI) :=
+  let direct := o.foldl (addToldAxiom namedClassSet) {}
+  namedClasses.foldl (fun closed a =>
+    let vis0 := ({} : Std.HashSet IRI).insert a
+    let vis1 := if namedClassSet.contains thing then vis0.insert thing else vis0
+    closed.insert a (toldClosure direct (namedClassSet.size + 2) [a] vis1)) {}
+
+/-- Named classes of `namedClassSet` that are atoms at each world of `m`. -/
+def harvestByWorld (m : SROIQDModel) (namedClassSet : Std.HashSet IRI) : Array (Array IRI) :=
+  m.graph.atoms.foldl (fun bw cw =>
+    if namedClassSet.contains cw.1 && cw.2.val < bw.size then bw.modify cw.2.val (·.push cw.1)
+    else bw) (Array.replicate (m.graph.additionalWorlds + 1) #[])
+
+/-- The classes of one world, with `owl:Thing` when it is a named class. -/
+def harvestWorldSet (namedClassSet : Std.HashSet IRI) (cls : Array IRI) : Std.HashSet IRI :=
+  let wSet0 : Std.HashSet IRI := cls.foldl (fun s c => s.insert c) {}
+  if namedClassSet.contains thing then wSet0.insert thing else wSet0
+
+/-- Fold one world into the satisfiable classes and the possible subsumers of each class. -/
+def harvestWorld (namedClassSet : Std.HashSet IRI)
+    (acc : Std.HashSet IRI × Std.HashMap IRI (Std.HashSet IRI)) (cls : Array IRI) :
+    Std.HashSet IRI × Std.HashMap IRI (Std.HashSet IRI) :=
+  if cls.isEmpty then acc
+  else
+    let wSet := harvestWorldSet namedClassSet cls
+    cls.foldl (fun (acc : Std.HashSet IRI × Std.HashMap IRI (Std.HashSet IRI)) a =>
+      (acc.1.insert a, match acc.2[a]? with
+        | none => acc.2.insert a wSet
+        | some prev => acc.2.insert a (prev.filter wSet.contains))) acc
 
 /-- Extract per-class satisfiability witnesses and upper-bound possible subsumers from a
     verified `SROIQDModel`: if world `w` satisfies `a`, then `a` is satisfiable and every
     subsumer of `a` must also hold at `w`. -/
-private def harvestInitModelInfo (m : SROIQDModel) (namedClassSet : Std.HashSet IRI) :
-    Std.HashSet IRI × Std.HashMap IRI (Std.HashSet IRI) := Id.run do
-  let mut byWorld : Array (Array IRI) := Array.replicate (m.graph.additionalWorlds + 1) #[]
-  for (c, w) in m.graph.atoms do
-    if namedClassSet.contains c && w.val < byWorld.size then
-      byWorld := byWorld.modify w.val (·.push c)
-  let mut satSet : Std.HashSet IRI := {}
-  let mut poss : Std.HashMap IRI (Std.HashSet IRI) := {}
-  for w in [0:byWorld.size] do
-    let cls := byWorld[w]!
-    if cls.isEmpty then continue
-    let mut wSet : Std.HashSet IRI := {}
-    for c in cls do wSet := wSet.insert c
-    if namedClassSet.contains thing then wSet := wSet.insert thing
-    for a in cls do
-      satSet := satSet.insert a
-      poss := match poss[a]? with
-        | none => poss.insert a wSet
-        | some prev =>
-          let inter := prev.fold (init := ({} : Std.HashSet IRI)) fun acc b =>
-            if wSet.contains b then acc.insert b else acc
-          poss.insert a inter
-  return (satSet, poss)
+def harvestInitModelInfo (m : SROIQDModel) (namedClassSet : Std.HashSet IRI) :
+    Std.HashSet IRI × Std.HashMap IRI (Std.HashSet IRI) :=
+  (harvestByWorld m namedClassSet).foldl (harvestWorld namedClassSet) ({}, {})
 
 /-- Try to propose a verified model of `mod ∪ {∃U.a}` to prune non-subsumers of `a` in O(1). -/
-private def proposeClassModel (mod : Ontology) (a : IRI) : Option SROIQDModel :=
+def proposeClassModel (mod : Ontology) (a : IRI) : Option SROIQDModel :=
   match normalizeWithDefs mod with
   | none => none
   | some (defs, p) =>
@@ -503,6 +513,142 @@ private def proposeClassModel (mod : Ontology) (a : IRI) : Option SROIQDModel :=
       else none
     | _ => none
 
+/-- Add the saturation subsumers of a class that are named classes. -/
+def addSatSups (namedClassSet : Std.HashSet IRI) (s : Std.HashSet IRI) (xs : Array IRI) :
+    Std.HashSet IRI :=
+  xs.foldl (fun s b => if namedClassSet.contains b then s.insert b else s) s
+
+/-- Candidate subsumers of `a` left for the tableau: named, not yet known, not `owl:Nothing`, in
+    the module signature, and not refuted by the initial model. -/
+def fallbackCands (namedClasses : List IRI) (entailed : Std.HashSet IRI) (sigA : Sig)
+    (possA? : Option (Std.HashSet IRI)) : Array IRI :=
+  (namedClasses.filter fun b =>
+    !entailed.contains b && b != nothing && sigA.hasCls b &&
+      match possA? with
+      | some ps => ps.contains b || b == thing
+      | none => true).toArray
+
+/-- With two or more candidates, drop those refuted by one model of `a`'s module. -/
+def pruneCandsByModel (namedClassSet : Std.HashSet IRI) (modA : Ontology) (a : IRI)
+    (cands : Array IRI) : Array IRI :=
+  if cands.size ≥ 2 then
+    match proposeClassModel modA a with
+    | some mA =>
+      match (harvestInitModelInfo mA namedClassSet).2[a]? with
+      | some ps => cands.filter fun b => ps.contains b || b == thing
+      | none => cands
+    | none => cands
+  else cands
+
+/-- Decide the remaining candidates; an entailed candidate brings its told subsumers. -/
+def checkCands (modA : Ontology) (a : IRI) (toldSups : Std.HashMap IRI (Std.HashSet IRI)) :
+    Std.HashSet IRI → List IRI → Option (Std.HashSet IRI)
+  | ent, [] => some ent
+  | ent, b :: bs =>
+    if ent.contains b then checkCands modA a toldSups ent bs
+    else (decidesSubsumption fastConsistencyCheck modA a b).bind fun e =>
+      checkCands modA a toldSups
+        (if e then (toldSups.getD b {}).fold (fun s x => s.insert x) (ent.insert b) else ent) bs
+
+/-- One class of the fallback: `(a, unsatisfiable, named subsumers)`. -/
+def fallbackRow (o : Ontology) (idx : LocalityIndex) (namedClasses : List IRI)
+    (namedClassSet : Std.HashSet IRI) (toldSups : Std.HashMap IRI (Std.HashSet IRI))
+    (initSat : Std.HashSet IRI) (initPoss : Std.HashMap IRI (Std.HashSet IRI))
+    (satUnsat satNonCrit : Std.HashSet IRI) (satSups : Std.HashMap IRI (Array IRI)) (a : IRI) :
+    Option (IRI × Bool × Std.HashSet IRI) :=
+  if a == nothing || satUnsat.contains a then some (a, true, {})
+  else if satNonCrit.contains a then
+    some (a, false, addSatSups namedClassSet (toldSups.getD a (({} : Std.HashSet IRI).insert a))
+      (satSups.getD a #[]))
+  else
+    let ms := extractBotModuleWithIndex idx o (exprSig (.named a))
+    (if initSat.contains a then some false
+     else decidesSubsumption fastConsistencyCheck ms.1 a nothing).bind fun isUnsat =>
+      if isUnsat then some (a, true, {})
+      else
+        let entailed := addSatSups namedClassSet (toldSups.getD a (({} : Std.HashSet IRI).insert a))
+          (satSups.getD a #[])
+        let cands := pruneCandsByModel namedClassSet ms.1 a
+          (fallbackCands namedClasses entailed ms.2 initPoss[a]?)
+        (checkCands ms.1 a toldSups entailed cands.toList).map fun ent => (a, false, ent)
+
+/-- Equivalence groups and direct parents of the satisfiable classes, from the known subsumers. -/
+def fallbackGroups (satClasses : List IRI) (unsatSet : Std.HashSet IRI)
+    (knownSups : Std.HashMap IRI (Std.HashSet IRI)) : List (List IRI) × List (IRI × List IRI) :=
+  Id.run do
+    let mut seenEq : Std.HashSet IRI := {}
+    let mut eqGroups : Array (List IRI) := #[]
+    for c in satClasses do
+      if !seenEq.contains c then
+        let ksC := knownSups.getD c {}
+        let grp := ksC.toList.filter fun d =>
+          !unsatSet.contains d && (knownSups.getD d {}).contains c
+        let grp' := if grp.contains c then grp else c :: grp
+        for d in grp' do seenEq := seenEq.insert d
+        eqGroups := eqGroups.push grp'
+    let mut dpArr : Array (IRI × List IRI) := #[]
+    for c in satClasses do
+      let ksC := knownSups.getD c {}
+      let strictSups := ksC.toList.filter fun p =>
+        p != c && !unsatSet.contains p && !(knownSups.getD p {}).contains c
+      let direct := strictSups.filter fun p =>
+        !strictSups.any fun mid =>
+          mid != p && (knownSups.getD mid {}).contains p && !(knownSups.getD p {}).contains mid
+      let parents := if direct.isEmpty then [thing] else direct
+      dpArr := dpArr.push (c, parents)
+    return (eqGroups.toList, dpArr.toList)
+
+/-- Classes found unsatisfiable by the rows. -/
+def fallbackUnsatSet (rows : List (IRI × Bool × Std.HashSet IRI)) : Std.HashSet IRI :=
+  rows.foldl (fun s r => if r.2.1 then s.insert r.1 else s) {}
+
+/-- Named subsumers of the satisfiable classes, from the rows. -/
+def fallbackKnownSups (rows : List (IRI × Bool × Std.HashSet IRI)) :
+    Std.HashMap IRI (Std.HashSet IRI) :=
+  rows.foldl (fun m r => if r.2.1 then m else m.insert r.1 r.2.2) {}
+
+/-- Assemble the hierarchy from the per-class rows. -/
+def fallbackAssemble (namedClasses : List IRI) (rows : List (IRI × Bool × Std.HashSet IRI)) :
+    ClassHierarchy :=
+  let unsatSet := fallbackUnsatSet rows
+  let knownSups := fallbackKnownSups rows
+  let satClasses := namedClasses.filter fun c => c != nothing && !unsatSet.contains c
+  let groups := fallbackGroups satClasses unsatSet knownSups
+  { consistent := true
+    classes := namedClasses
+    unsatisfiable := namedClasses.filter fun c => c == nothing || unsatSet.contains c
+    subsumptions := namedClasses.flatMap fun a =>
+      if a == nothing || unsatSet.contains a then namedClasses.map (a, ·)
+      else (knownSups.getD a {}).toList.map (a, ·)
+    equivalences := groups.1
+    directParents := groups.2 }
+
+/-- Satisfiable classes and possible subsumers read off the initial model, if any. -/
+def fallbackInitInfo (namedClassSet : Std.HashSet IRI) :
+    Option SROIQDModel → Std.HashSet IRI × Std.HashMap IRI (Std.HashSet IRI)
+  | some m => harvestInitModelInfo m namedClassSet
+  | none => ({}, {})
+
+/-- Classes the saturation seed found unsatisfiable. -/
+def fallbackSatUnsat : Option SatSeedResult → Std.HashSet IRI
+  | some sat => sat.clashed.foldl (fun s c => s.insert c) {}
+  | none => {}
+
+/-- Classes the certified saturation seed classified completely. -/
+def fallbackSatNonCrit : Option SatSeedResult → Std.HashSet IRI
+  | some sat => if sat.certified then sat.nonCritical else {}
+  | none => {}
+
+/-- Subsumers known from the saturation seed. -/
+def fallbackSatSups : Option SatSeedResult → Std.HashMap IRI (Array IRI)
+  | some sat => sat.knownSups
+  | none => {}
+
+/-- A certified seed with non-critical classes proves consistency. -/
+def fallbackSatCertConsistent : Option SatSeedResult → Bool
+  | some sat => sat.certified && !sat.nonCritical.isEmpty
+  | none => false
+
 /-- Exact per-class tableau fallback classifier:
     1. Checks consistency on the empty-signature ⊥-locality module (skipped when `initModel?`
        or certified saturation already proved consistency).
@@ -510,15 +656,12 @@ private def proposeClassModel (mod : Ontology) (a : IRI) : Option SROIQDModel :=
        each class `a` extracts its ⊥-locality module `modA`, settles satisfiability, prunes
        impossible subsumers via `ValidBotModule.not_entails_sub_of_absent` plus optional
        verified model harvesting, and checks remaining candidates with `decidesSubsumption`. -/
-private def classifyTableauFallback (o : Ontology) (namedClasses : List IRI)
+def classifyTableauFallback (o : Ontology) (namedClasses : List IRI)
     (numWorkers : Nat) (initModel? : Option SROIQDModel := none)
     (sat? : Option SatSeedResult := none) : Option ClassHierarchy :=
   let idx := LocalityIndex.build o
-  let satCertConsistent : Bool := match sat? with
-    | some sat => sat.certified && !sat.nonCritical.isEmpty
-    | none => false
   let consistent? : Option Bool :=
-    if initModel?.isSome || satCertConsistent then some true
+    if initModel?.isSome || fallbackSatCertConsistent sat? then some true
     else fastConsistencyCheck (extractBotModuleWithIndex idx o Sig.empty).1
   consistent?.bind fun consistent =>
     if !consistent then
@@ -533,97 +676,11 @@ private def classifyTableauFallback (o : Ontology) (namedClasses : List IRI)
     else
       let namedClassSet : Std.HashSet IRI := namedClasses.foldl (fun s c => s.insert c) {}
       let toldSups := collectToldSups o namedClasses namedClassSet
-      let (initSat, initPoss) := match initModel? with
-        | some m => harvestInitModelInfo m namedClassSet
-        | none => ({}, {})
-      let (satUnsat, satNonCrit, satSups) :
-          Std.HashSet IRI × Std.HashSet IRI × Std.HashMap IRI (Array IRI) :=
-        match sat? with
-        | some sat =>
-          let uSet := sat.clashed.foldl (fun s c => s.insert c) {}
-          let ncSet := if sat.certified then sat.nonCritical else {}
-          (uSet, ncSet, sat.knownSups)
-        | none => ({}, {}, {})
-      let solveClass (a : IRI) : Option (IRI × Bool × Std.HashSet IRI) := do
-        if a == nothing || satUnsat.contains a then
-          return (a, true, {})
-        if satNonCrit.contains a then
-          let mut sups := toldSups.getD a (({} : Std.HashSet IRI).insert a)
-          for b in satSups.getD a #[] do
-            if namedClassSet.contains b then sups := sups.insert b
-          return (a, false, sups)
-        let (modA, sigA) := extractBotModuleWithIndex idx o (exprSig (.named a))
-        let isUnsat ←
-          if initSat.contains a then some false
-          else decidesSubsumption fastConsistencyCheck modA a nothing
-        if isUnsat then
-          return (a, true, {})
-        let mut entailed := toldSups.getD a (({} : Std.HashSet IRI).insert a)
-        for b in satSups.getD a #[] do
-          if namedClassSet.contains b then entailed := entailed.insert b
-        let possA? := initPoss[a]?
-        let mut cands : Array IRI := #[]
-        for b in namedClasses do
-          if !entailed.contains b && b != nothing && sigA.hasCls b then
-            let keep := match possA? with
-              | some ps => ps.contains b
-              | none => true
-            if keep then cands := cands.push b
-        if cands.size ≥ 2 then
-          if let some mA := proposeClassModel modA a then
-            let (_, modPoss) := harvestInitModelInfo mA namedClassSet
-            if let some ps := modPoss[a]? then
-              cands := cands.filter ps.contains
-        for b in cands do
-          if !entailed.contains b then
-            let ent ← decidesSubsumption fastConsistencyCheck modA a b
-            if ent then
-              entailed := entailed.insert b
-              for sup in toldSups.getD b {} do entailed := entailed.insert sup
-        return (a, false, entailed)
+      let initInfo := fallbackInitInfo namedClassSet initModel?
+      let solveClass := fallbackRow o idx namedClasses namedClassSet toldSups initInfo.1 initInfo.2
+        (fallbackSatUnsat sat?) (fallbackSatNonCrit sat?) (fallbackSatSups sat?)
       let results := mapIndependent numWorkers solveClass namedClasses
-      (results.mapM id).map fun rows => Id.run do
-        let mut unsatSet : Std.HashSet IRI := {}
-        let mut knownSups : Std.HashMap IRI (Std.HashSet IRI) := {}
-        for (a, isUnsat, sups) in rows do
-          if isUnsat then unsatSet := unsatSet.insert a
-          else knownSups := knownSups.insert a sups
-        let unsat := namedClasses.filter fun c => c == nothing || unsatSet.contains c
-        let satClasses := namedClasses.filter fun c => c != nothing && !unsatSet.contains c
-        let mut subsArr : Array (IRI × IRI) := #[]
-        for a in namedClasses do
-          if a == nothing || unsatSet.contains a then
-            for b in namedClasses do subsArr := subsArr.push (a, b)
-          else
-            for b in knownSups.getD a {} do subsArr := subsArr.push (a, b)
-        let mut seenEq : Std.HashSet IRI := {}
-        let mut eqGroups : Array (List IRI) := #[]
-        for c in satClasses do
-          if !seenEq.contains c then
-            let ksC := knownSups.getD c {}
-            let grp := ksC.toList.filter fun d =>
-              !unsatSet.contains d && (knownSups.getD d {}).contains c
-            let grp' := if grp.contains c then grp else c :: grp
-            for d in grp' do seenEq := seenEq.insert d
-            eqGroups := eqGroups.push grp'
-        let mut dpArr : Array (IRI × List IRI) := #[]
-        for c in satClasses do
-          let ksC := knownSups.getD c {}
-          let strictSups := ksC.toList.filter fun p =>
-            p != c && !unsatSet.contains p && !(knownSups.getD p {}).contains c
-          let direct := strictSups.filter fun p =>
-            !strictSups.any fun mid =>
-              mid != p && (knownSups.getD mid {}).contains p && !(knownSups.getD p {}).contains mid
-          let parents := if direct.isEmpty then [thing] else direct
-          dpArr := dpArr.push (c, parents)
-        return {
-          consistent := true
-          classes := namedClasses
-          unsatisfiable := unsat
-          subsumptions := subsArr.toList
-          equivalences := eqGroups.toList
-          directParents := dpArr.toList
-        }
+      (results.mapM id).map fun rows => fallbackAssemble namedClasses rows
 
 private theorem classifyTableauFallback_workers_eq (o : Ontology) (namedClasses : List IRI)
     (workers : Nat) (initModel? : Option SROIQDModel) (sat? : Option SatSeedResult) :
@@ -631,7 +688,7 @@ private theorem classifyTableauFallback_workers_eq (o : Ontology) (namedClasses 
       classifyTableauFallback o namedClasses 1 initModel? sat? := by
   simp only [classifyTableauFallback, mapIndependent_eq]
 
-private def collectOutputClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+def collectOutputClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (auxiliaryClass? : Option IRI) : List IRI :=
   let classes := collectNamedClasses o decls
   match auxiliaryClass? with

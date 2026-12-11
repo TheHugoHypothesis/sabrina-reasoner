@@ -37,6 +37,7 @@ import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Strategy.Pipeline
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Explain.RuntimeSound
+import Sabrina.Strategy.Pipeline.FallbackSound
 import Sabrina.Semantics.Rules.SWRL
 import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.Rules.Profile
