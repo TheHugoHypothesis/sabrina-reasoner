@@ -2169,7 +2169,7 @@ private theorem rawQueryToInclusions_holds_iff (i : Interpretation datatypeMap)
     simp [axiomHolds, SROIQD.holds]
   | _ => simp [rawQueryToInclusions] at h
 
-private theorem unfoldAxiom_fwd_iff {i : Interpretation datatypeMap} {defs : DatatypeDefs}
+private theorem unfoldAxiom_fwd_iff {i : Interpretation dm} {defs : DatatypeDefs}
     (hdefs : DefsHold i defs) {ax ax' : Axiom} (h : unfoldAxiom defs ax = some (some ax')) :
     axiomHolds i ax' ↔ axiomHolds i ax := by
   refine ⟨fun hax' => ?_, unfoldAxiom_fwd hdefs h⟩
@@ -2228,9 +2228,9 @@ private theorem unfoldAxiom_fwd_iff {i : Interpretation datatypeMap} {defs : Dat
     exact (unfoldClassExpr_fwd hdefs hc _).mp hax'
   | _ => simp [unfoldAxiom] at h; subst h; exact hax'
 
-private theorem unfoldAxiom_bwd_iff (i : Interpretation datatypeMap) {defs : DatatypeDefs}
+private theorem unfoldAxiom_bwd_iff (i : Interpretation dm) {defs : DatatypeDefs}
     (hlit : defs.lookup literalDatatype = none)
-    (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none)
+    (hbi : ∀ t, dm.builtin t → defs.lookup t = none)
     {ax ax' : Axiom} (h : unfoldAxiom defs ax = some (some ax')) :
     axiomHolds (withExpandedDefs i defs hlit hbi) ax ↔ axiomHolds i ax' := by
   refine ⟨fun hax => ?_, unfoldAxiom_bwd i hlit hbi h⟩
@@ -2374,7 +2374,7 @@ private theorem normalizeWithDefs_props {o : Ontology} {defs : DatatypeDefs} {p 
           exact unfoldAxiom_bwd i hlit' hbi' hufAx
             (hsat' ax' (List.mem_filterMap.mpr ⟨some ax', hopt, rfl⟩))
 
-private theorem dataHolds_withAnonymous_eq (i : Interpretation datatypeMap)
+private theorem dataHolds_withAnonymous_eq (i : Interpretation dm)
     (assign : String → String → i.Object) (y : i.Data) (r : DataRange) :
     dataHolds (i.withAnonymous assign) y r = dataHolds i y r := by
   induction r with
@@ -2382,6 +2382,103 @@ private theorem dataHolds_withAnonymous_eq (i : Interpretation datatypeMap)
   | complement a ih => exact congrArg Not ih
   | intersection a b iha ihb => exact propext (and_congr (iff_of_eq iha) (iff_of_eq ihb))
   | union a b iha ihb => exact propext (or_congr (iff_of_eq iha) (iff_of_eq ihb))
+
+/-- Unfold the axioms of a query with an ontology's datatype definitions. `none` when an axiom
+    does not unfold or is itself a datatype definition. -/
+def unfoldQuery (defs : DatatypeDefs) (q : Ontology) : Option Ontology :=
+  q.mapM fun ax => match unfoldAxiom defs ax with
+    | some (some ax') => some ax'
+    | _ => none
+
+private theorem unfoldQuery_mem {defs : DatatypeDefs} {q q' : Ontology}
+    (h : unfoldQuery defs q = some q') :
+    (∀ ax ∈ q, ∃ ax' ∈ q', unfoldAxiom defs ax = some (some ax')) ∧
+    (∀ ax' ∈ q', ∃ ax ∈ q, unfoldAxiom defs ax = some (some ax')) := by
+  obtain ⟨hf, hb⟩ := mapM_unfold_mem h
+  have key : ∀ ax ax', (match unfoldAxiom defs ax with
+      | some (some ax') => some ax'
+      | _ => none) = some ax' → unfoldAxiom defs ax = some (some ax') := by
+    intro ax ax' he
+    split at he
+    · rename_i a hu; cases he; exact hu
+    · cases he
+  exact ⟨fun ax hax => let ⟨ax', hm, he⟩ := hf ax hax; ⟨ax', hm, key _ _ he⟩,
+    fun ax' hax' => let ⟨ax, hm, he⟩ := hb ax' hax'; ⟨ax, hm, key _ _ he⟩⟩
+
+private theorem unfoldOntology_fwd {o o' : Ontology} {defs : DatatypeDefs}
+    (h : unfoldOntology o = some (defs, o')) :
+    defs.lookup literalDatatype = none ∧ (∀ t, datatypeMap.builtin t → defs.lookup t = none) ∧
+      ∀ (i : Interpretation dm), satisfies i o → DefsHold i defs ∧ satisfies i o' := by
+  unfold unfoldOntology at h
+  obtain ⟨defs', hcd, h2⟩ := Option.bind_eq_some_iff.mp h
+  cases hacyc : defsAcyclic defs' with
+  | false => simp [hacyc] at h2
+  | true =>
+    simp only [hacyc, ↓reduceIte] at h2
+    obtain ⟨axs, hmap, heq⟩ := Option.map_eq_some_iff.mp h2
+    cases heq
+    obtain ⟨hmem, -, hlit, hbi⟩ := collectDefs_props hcd
+    obtain ⟨-, hb⟩ := mapM_unfold_mem hmap
+    refine ⟨hlit, hbi, fun i hsat => ⟨fun d body hl => hsat _ (hmem d body hl), fun ax' hax' => ?_⟩⟩
+    obtain ⟨opt, hopt, hval⟩ := List.mem_filterMap.mp hax'
+    cases opt with
+    | none => cases hval
+    | some a' =>
+      cases hval
+      obtain ⟨ax, hax, huf⟩ := hb (some ax') hopt
+      exact unfoldAxiom_fwd (fun d body hl => hsat _ (hmem d body hl)) huf (hsat ax hax)
+
+private theorem withExpandedDefs_withAnonymous (i : Interpretation dm) {defs : DatatypeDefs}
+    (hlit : defs.lookup literalDatatype = none) (hbi : ∀ t, dm.builtin t → defs.lookup t = none)
+    (a : String → String → i.Object) :
+    (withExpandedDefs i defs hlit hbi).withAnonymous a =
+      withExpandedDefs (i.withAnonymous a) defs hlit hbi := by
+  have hd : (fun t y => match defs.lookup t with
+      | some body => dataHolds i y (expandRange defs defs.length body)
+      | none => i.datatypes t y) =
+    (fun t y => match defs.lookup t with
+      | some body => dataHolds (i.withAnonymous a) y (expandRange defs defs.length body)
+      | none => (i.withAnonymous a).datatypes t y) := by
+    funext t y
+    split
+    · exact (dataHolds_withAnonymous_eq i a y _).symm
+    · rfl
+  simp only [Interpretation.withAnonymous, withExpandedDefs]
+  congr 1
+
+/-- Entailment is preserved by unfolding the datatype definitions of the ontology and, with the
+    same definitions, of the query. For any datatype map whose built-ins are built-ins of
+    `datatypeMap`. -/
+theorem unfoldOntology_entails_iff_with
+    (builtin : ∀ t, dm.builtin t → datatypeMap.builtin t) {o o' q q' : Ontology}
+    {defs : DatatypeDefs} (h : unfoldOntology o = some (defs, o'))
+    (hq : unfoldQuery defs q = some q') :
+    Entails dm o q ↔ Entails dm o' q' := by
+  obtain ⟨hlit, hbi₀, hfwd⟩ := unfoldOntology_fwd (dm := dm) h
+  have hbi : ∀ t, dm.builtin t → defs.lookup t = none := fun t ht => hbi₀ t (builtin t ht)
+  obtain ⟨hqf, hqb⟩ := unfoldQuery_mem hq
+  constructor
+  · rintro hE i ⟨a, hsat'⟩
+    let k := withExpandedDefs i defs hlit hbi
+    obtain ⟨_, _, hsatO⟩ := unfoldOntology_satisfies_bwd builtin h (i.withAnonymous a) hsat'
+    obtain ⟨b, hsatQ⟩ := hE k ⟨a, by rw [withExpandedDefs_withAnonymous]; exact hsatO⟩
+    refine ⟨b, fun ax' hax' => ?_⟩
+    obtain ⟨ax, hax, huf⟩ := hqb ax' hax'
+    have hk := hsatQ ax hax
+    rw [withExpandedDefs_withAnonymous] at hk
+    exact (unfoldAxiom_bwd_iff (i.withAnonymous b) hlit hbi huf).mp hk
+  · rintro hE i ⟨a, hsat⟩
+    obtain ⟨hdefs, hsat'⟩ := hfwd (i.withAnonymous a) hsat
+    obtain ⟨b, hsatQ'⟩ := hE i ⟨a, hsat'⟩
+    have hdefsB : DefsHold (i.withAnonymous b) defs := fun d body hl y => by
+      have h1 := hdefs d body hl y
+      have e1 := dataHolds_withAnonymous_eq i a y body
+      have e2 := dataHolds_withAnonymous_eq i b y body
+      change i.datatypes d y ↔ _ at h1 ⊢
+      rw [e2]; rw [e1] at h1; exact h1
+    refine ⟨b, fun ax hax => ?_⟩
+    obtain ⟨ax', hax', huf⟩ := hqf ax hax
+    exact (unfoldAxiom_fwd_iff hdefsB huf).mp (hsatQ' ax' hax')
 
 /-- The witness ontology `⊤ ⊑ ∃ owl:topObjectProperty.e` with `base` is satisfiable iff some
     model of the normalized base has an element in a query inclusion's left side and not in its

@@ -21,7 +21,8 @@ Lean 4.36.0, the last Konclude-solvable base-corpus failures closed, selectable 
   - Proof: models of either map convert to models of the other with the same objects. Fresh data elements (irrational cuts, or irrational witnesses) are added only to `owl:real`, and no data property takes them as values (`DataSim`).
   - Also: `normalizeWithDefs_satisfiable_iff_models` and `normalizeWithDefs_entails_subClass_iff_models` relate a normalized problem's models to the source ontology for any datatype map.
   - Runtime: every `sabrina-query` response after parsing, and the session's `load_tbox` and status responses, carry `real_semantics_certified`. `sabrina-dev realfree` lists the axioms that fail the check.
-  - Cost of the check: 0–1 ms on FPSO-BS, `ore_ont_10425` and `qudt-owl`; 9 ms on 344k axioms. 1416 of the 1425 corpus files under 5 MB pass, FPSO-BS among them. The alternative condition, `encodeWiderData` succeeding, took 11–208 ms and fails on `qudt-owl` (literals of user-defined datatypes).
+  - Cost of the check: 0–1 ms on FPSO-BS, `ore_ont_10425` and `qudt-owl`; 9 ms on 344k axioms. 1419 of the 1428 benchmark files under 5 MB pass, FPSO-BS among them (recount over all of `benchmarks/`; first reported as 1416 of 1425 on a different file set). The alternative condition, `encodeWiderData` succeeding, took 11–208 ms and fails on `qudt-owl` (literals of user-defined datatypes).
+- Datatype definitions under the official semantics (ROADMAP A1(a)): without rules, an ontology that is real-free after unfolding its datatype definitions is covered (`Ontology.realFreeUnfolded`, `Ontology.queryRealFree`; `satisfiable_real_iff'`, `entails_real_iff'`, `HierarchyCorrect.toReal'`). New `unfoldOntology_entails_iff_with`: entailment is preserved by unfolding, under any datatype map; `unfoldAxiom_fwd_iff` / `unfoldAxiom_bwd_iff` are now generic. The classifier corollaries, `fastConsistencyCheck_sound` and the runtime classifier/realizer theorems take the wider condition. Benchmark files under 5 MB with the flag: 1419 → 1420 of 1428 (`ore_ont_15682`); the check costs ≤ 4 ms per file and runs only when `realFree` fails. `sabrina-dev realfree` also reports `real_free_unfolded`.
 - `fastConsistencyCheck` soundness (ROADMAP A2): on real-free inputs every answer decides satisfiability under `realDatatypeMap` (`fastConsistencyCheck_sound`; `_datatypeMap` variant). One theorem per branch:
   - tableau (`tableauBranch_sound`, `685b27c`);
   - EL++ under any datatype map (`elBranch_sound`, from `ELModel.toInterpretationWith`, `decideELConsistency_sound_with` (`0539f62`) and `normalizeEL_sat_iff`);
@@ -44,11 +45,12 @@ Lean 4.36.0, the last Konclude-solvable base-corpus failures closed, selectable 
 
 - All Konclude-solvable failures on the 392-ontology base corpus (`ore_ont_14607`, `ore_ont_10425`, `ore_ont_15063`, `ore_ont_3077`, `qudt-owl`) (`f8f2737`): 389/392 verified. Extended ORE sample: 681/692 (292/300 unseen).
 - 12 ORE regressions, with size-free guards (`cff7d3c`).
+- Responses from the grounding and exact-query helpers of `sabrina-query` (`decision_basis` `universal-grounding`, `ranked-role-bounds`, `sroiqd-real-query`, `sroiqd-exact-query`) lacked the profile fields, `real_semantics_certified` among them; they now carry them.
 - Lean 4.36's `grind` produced an ill-typed proof term in `Termination/Unraveling.lean` (the kernel rejected it); replaced by an explicit case split.
 
 ### Known gaps (see ROADMAP *Verification status*)
 
-- No end-to-end theorem for `classifyOntologyFastRuntime`. `fastConsistencyCheck` is proved on real-free inputs only, and its consumers (explanations, materialization, SWRL fallbacks) do not yet state theorems from it. `normalizeEL` is proved for satisfiability, not yet for the subsumptions parallel EL reads. On inputs that are not real-free, `datatypeMap` answers do not carry over (the response says `real_semantics_certified: false`). The SWRL fast check is proved only from the CEGAR ontology onward.
+- No end-to-end theorem for `classifyOntologyFastRuntime`. `fastConsistencyCheck` is proved on inputs that are real-free after unfolding datatype definitions only, and its consumers (explanations, materialization, SWRL fallbacks) do not yet state theorems from it. `normalizeEL` is proved for satisfiability, not yet for the subsumptions parallel EL reads. On other inputs (`owl:real` atoms, rules with built-ins or data variables, datatype definitions with rules), `datatypeMap` answers do not carry over (the response says `real_semantics_certified: false`). The SWRL fast check is proved only from the CEGAR ontology onward.
 
 ## v1.4.0 (2026-12-06)
 

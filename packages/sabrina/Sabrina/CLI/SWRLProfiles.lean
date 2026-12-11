@@ -6,6 +6,7 @@ import Sabrina.Services.Rules.SWRLTabExpand
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Strategy.Pipeline.RealSemantics
 import Sabrina.Semantics.Rules.RealTransfer
+import Sabrina.Frontend.Preprocess.RealUnfold
 import Sabrina.Frontend.IO.FunctionalSyntax
 
 /-!
@@ -81,19 +82,27 @@ private def swrltabContext (closure : FunctionalSyntax.ResolvedOFNClosure) (numW
     with rules, `SWRL.satisfiableWithRules_real_iff` / `SWRL.entailsWithRules_real_iff` carry
     their answers over when the ontology is real-free (`Ontology.realFree`: no `owl:real` atom,
     `owl:topDataProperty` only as a superproperty, no datatype definition) and the rules are
-    real-free DL-safe rules (`SWRL.rulesRealFree`: no built-in, no data variable). -/
+    real-free DL-safe rules (`SWRL.rulesRealFree`: no built-in, no data variable). Without rules,
+    datatype definitions are allowed when the ontology is real-free once they are unfolded
+    (`Ontology.realFreeUnfolded`; `satisfiable_real_iff'`, `entails_real_iff'`). -/
 def realSemanticsKey : String := "real_semantics_certified"
 
 /-- The runtime check behind `realSemanticsKey`, run once per loaded document. -/
 def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure) :
     String × Json :=
-  (realSemanticsKey, toJson (closure.ontology.realFree &&
-    (closure.rules.isEmpty || (profile == .dlSafe && SWRL.rulesRealFree closure.rules))))
+  (realSemanticsKey, toJson (if closure.rules.isEmpty then closure.ontology.realFreeUnfolded
+    else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealFree closure.rules))
 
-/-- An entailment query is covered only when the query axiom is real-free as well. -/
-def withQueryRealSemantics (fields : List (String × Json)) (q : Axiom) : List (String × Json) :=
+/-- An entailment query is covered only when the query axiom is real-free as well, after
+    unfolding it with the ontology's datatype definitions when there are no rules
+    (`Ontology.queryRealFree`). -/
+def withQueryRealSemantics (fields : List (String × Json))
+    (closure : FunctionalSyntax.ResolvedOFNClosure) (q : Axiom) : List (String × Json) :=
   fields.map fun (k, v) =>
-    if k == realSemanticsKey then (k, toJson (v == toJson true && q.realFree)) else (k, v)
+    if k == realSemanticsKey then
+      (k, toJson (v == toJson true &&
+        if closure.rules.isEmpty then closure.ontology.queryRealFree [q] else q.realFree))
+    else (k, v)
 
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
     response fields. -/

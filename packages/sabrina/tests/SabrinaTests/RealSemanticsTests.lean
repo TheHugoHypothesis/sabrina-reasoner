@@ -1,6 +1,7 @@
 import Sabrina.Semantics.OWL2.RealTransfer
 import Sabrina.Semantics.Rules.RealTransfer
 import Sabrina.Calculi.Saturation.ELNormalizeSound
+import Sabrina.Frontend.Preprocess.RealUnfold
 
 /-! # The runtime condition for the official semantics
 
@@ -43,6 +44,22 @@ private def lit : Literal := ⟨"1", xsdInteger⟩
 -- The bridge itself.
 example (o : Ontology) (h : o.realFree = true) :
     Satisfiable datatypeMap o ↔ Satisfiable realDatatypeMap o := satisfiable_real_iff h
+
+-- Datatype definitions are covered once unfolded (`Ontology.realFreeUnfolded`): the body of the
+-- definition decides, and a query naming the defined datatype is unfolded with it.
+private def D : IRI := "http://example.org/D"
+private def withDef (body : DataRange) : Ontology :=
+  [.datatypeDefinition D body, .subClassOf A (.dataSome p (.datatype D))]
+#guard !Ontology.realFree (withDef (.union (.datatype xsdInteger) (.oneOf [lit])))
+#guard Ontology.realFreeUnfolded (withDef (.union (.datatype xsdInteger) (.oneOf [lit])))
+#guard !Ontology.realFreeUnfolded (withDef (.datatype owlReal))
+#guard !Ontology.realFreeUnfolded (withDef (.complement (.restriction owlReal [])))
+#guard Ontology.queryRealFree (withDef (.datatype xsdInteger)) [.subClassOf A (.dataSome p (.datatype D))]
+#guard !Ontology.queryRealFree (withDef (.datatype xsdInteger)) [.subClassOf A (.dataSome p (.datatype owlReal))]
+-- A query cannot add definitions of its own.
+#guard !Ontology.queryRealFree (withDef (.datatype xsdInteger)) [.datatypeDefinition D (.datatype xsdInteger)]
+-- Cyclic definitions do not unfold, so they stay uncovered.
+#guard !Ontology.realFreeUnfolded [.datatypeDefinition D (.datatype D)]
 
 -- `normalizeEL` accepts EL inputs after its freshness check (`normalizeEL_sat_iff` relies on it):
 -- nested conjunctions and existentials, equivalences, disjointness, domains and long chains.

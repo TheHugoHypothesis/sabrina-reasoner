@@ -3,12 +3,13 @@ import Sabrina.Procedures.Classification.CoupledClassifier
 import Sabrina.Procedures.Classification.ExactClassifier
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Semantics.OWL2.RealHierarchy
+import Sabrina.Frontend.Preprocess.RealUnfold
 
 /-! # The classifiers under the official semantics
 
-Each classifier below is proved exact under `datatypeMap`. On a real-free ontology
-(`Ontology.realFree`, checked by the runtime) its hierarchy is exact under `realDatatypeMap`,
-the OWL 2 datatype map. -/
+Each classifier below is proved exact under `datatypeMap`. On an ontology that is real-free
+once its datatype definitions are unfolded (`Ontology.realFreeUnfolded`, checked by the runtime)
+its hierarchy is exact under `realDatatypeMap`, the OWL 2 datatype map. -/
 
 namespace Sabrina.OWL2.Classifiers
 
@@ -16,24 +17,24 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Classification
 
 theorem classifyCoupled_real {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
-    {params : SatGraph.Coupled.CoupledParams} {h : ClassHierarchy} (ho : o.realFree = true)
+    {params : SatGraph.Coupled.CoupledParams} {h : ClassHierarchy} (ho : o.realFreeUnfolded = true)
     (hcls : classifyCoupled o namedClasses numWorkers params = some h) :
     HierarchyCorrect Datatypes.realDatatypeMap o namedClasses h :=
-  HierarchyCorrect.toReal ho (classifyCoupled_sound_complete hcls)
+  HierarchyCorrect.toReal' ho (classifyCoupled_sound_complete hcls)
 
 theorem classifyEnhancedStd_real {o : Ontology} {namedClasses : List IRI} {h : ClassHierarchy}
-    (ho : o.realFree = true) (hcls : classifyEnhancedStd o namedClasses = some h) :
+    (ho : o.realFreeUnfolded = true) (hcls : classifyEnhancedStd o namedClasses = some h) :
     HierarchyCorrect Datatypes.realDatatypeMap o namedClasses h :=
-  HierarchyCorrect.toReal ho (classifyEnhancedStd_sound_complete hcls)
+  HierarchyCorrect.toReal' ho (classifyEnhancedStd_sound_complete hcls)
 
 theorem classifyExact_real {o : Ontology} {named : List IRI} {numWorkers : Nat}
-    {h : ClassHierarchy} (ho : o.realFree = true) (hcls : classifyExact o named numWorkers = some h) :
+    {h : ClassHierarchy} (ho : o.realFreeUnfolded = true) (hcls : classifyExact o named numWorkers = some h) :
     HierarchyCorrect Datatypes.realDatatypeMap o named h :=
-  HierarchyCorrect.toReal ho (classifyExact_sound_complete hcls)
+  HierarchyCorrect.toReal' ho (classifyExact_sound_complete hcls)
 
 theorem classifyPureSaturation_real {o : Ontology} {namedClasses : List IRI} {h : ClassHierarchy}
-    (ho : o.realFree = true) (hcls : classifyPureSaturation o namedClasses = some h) :
+    (ho : o.realFreeUnfolded = true) (hcls : classifyPureSaturation o namedClasses = some h) :
     HierarchyCorrect Datatypes.realDatatypeMap o namedClasses h :=
-  HierarchyCorrect.toReal ho (classifyPureSaturation_sound_complete hcls)
+  HierarchyCorrect.toReal' ho (classifyPureSaturation_sound_complete hcls)
 
 end Sabrina.OWL2.Classifiers

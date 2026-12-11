@@ -796,8 +796,11 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   let qAx ← match parseQueryAxiom prefixes queryText with
     | .ok a => pure a
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"OFN query parse error: {err}") :: baseContext))
-  let profileFields := withQueryRealSemantics profileFields qAx
+  let profileFields := withQueryRealSemantics profileFields closure qAx
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
+  -- Helpers below build their own responses; add the profile fields to them.
+  let withProfile := fun (r : UInt32 × Json) =>
+    (r.1, profileFields.foldl (fun j (kv : String × Json) => j.setObjVal! kv.1 kv.2) r.2)
   if strictOwl2DL then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms rawOnt qAx <|>
           StrictTyping.diagnoseRuleTyping closure.declarations closure.annotationAxioms rawOnt closure.rules then
@@ -862,7 +865,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
            ("profile", encodeProfile qp "sroiqd-tableau") :: context))
       | some dp =>
         if let some err := checkRoleRestrictions dp.2 then
-          if let some verdict := tryGrounding () then return verdict
+          if let some verdict := tryGrounding () then return withProfile verdict
           if !strictOwl2DL then if let some r := primary [] qp then return r
           return (2, response "UNSUPPORTED" false
             (("reason", toJson err) :: ("profile", encodeProfile qp "sroiqd-tableau") :: context))
@@ -871,7 +874,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   if qp.moduleFragment == .el then
     if let some elAxs := normalizeEL qp.extractedModule then
       if let some err := checkELRoleRegularity elAxs then
-        if let some verdict := tryGrounding () then return verdict
+        if let some verdict := tryGrounding () then return withProfile verdict
         if !strictOwl2DL then if let some r := primary [] qp then return r
         return (2, response "UNSUPPORTED" false
           (("reason", toJson err) :: ("profile", encodeProfile qp "el-polynomial") :: context))
@@ -924,11 +927,11 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     | none => []
   if allowExact && (hasBuiltInDataProp || !widerAdmissibleForReal) then
     if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
-      return res
+      return withProfile res
   match incs with
   | [q] =>
     if let some err := checkRoleRestrictions (inclusionProblem p q) then
-      if let some verdict := tryGrounding () then return verdict
+      if let some verdict := tryGrounding () then return withProfile verdict
       if !strictOwl2DL then if let some r := primary [] qp then return r
       return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
     if allowExact && (exactBasis?.isNone || qp.moduleAxiomCount > enginesFirstAxioms) then
@@ -940,7 +943,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     let some ev := pair | do
       if allowExact then
         if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
-          return res
+          return withProfile res
       if allowExact && (exactBasis?.isSome && qp.moduleAxiomCount ≤ enginesFirstAxioms) then
         if let some r := primary ctx qp then return r
       return (2, response "UNKNOWN" false
@@ -966,7 +969,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     let (some ev1, some ev2) := (pair1, pair2) | do
       if allowExact then
         if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
-          return res
+          return withProfile res
       if allowExact && (exactBasis?.isSome && qp.moduleAxiomCount ≤ enginesFirstAxioms) then
         if let some r := primary ctx qp then return r
       return (2, response "UNKNOWN" false
@@ -1456,7 +1459,7 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
       | .ok a => pure a
       | .error err =>
         return (2, response "UNSUPPORTED" false [("reason", toJson s!"OFN query parse error: {err}"), ("query", toJson qText), ("scope", scope)])
-    let profileFields := withQueryRealSemantics profileFields qAx
+    let profileFields := withQueryRealSemantics profileFields closure qAx
     let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
     if strict then
       if let some err := StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms closure.ontology qAx <|>
