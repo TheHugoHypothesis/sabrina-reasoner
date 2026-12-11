@@ -535,8 +535,9 @@ theorem normAxiom_bwd (a : Axiom) (st st' : NormState) :
   all_goals intro h; simp [normAxiom] at h
 
 /-- What `normalizeEL o = some axs` says about the fold that produced `axs`. -/
-theorem normalizeEL_spec {o : Ontology} {axs : List ELAxiom} (h : normalizeEL o = some axs) :
-    ∃ st, o.foldlM (fun acc a => normAxiom a acc) {} = some st ∧ auxNamesFresh o st = true ∧
+theorem normalizeEL_spec {o : Ontology} {extra : List IRI} {axs : List ELAxiom}
+    (h : normalizeEL o extra = some axs) :
+    ∃ st, o.foldlM (fun acc a => normAxiom a acc) {} = some st ∧ auxNamesFresh o st extra = true ∧
       axs = st.axs.reverse := by
   unfold normalizeEL at h
   split at h
@@ -553,7 +554,8 @@ theorem allHold_of_satisfies {i : Interpretation d} {axs : List ELAxiom}
   fun _ hea => h _ (List.mem_map_of_mem (List.mem_reverse.mpr hea))
 
 /-- A model of the normalized axioms is a model of the input. -/
-theorem normalizeEL_sat_bwd {o : Ontology} {axs : List ELAxiom} (h : normalizeEL o = some axs) :
+theorem normalizeEL_sat_bwd {o : Ontology} {extra : List IRI} {axs : List ELAxiom}
+    (h : normalizeEL o extra = some axs) :
     Satisfiable d (elOntology axs) → Satisfiable d o := by
   obtain ⟨st, hfold, _, rfl⟩ := normalizeEL_spec h
   obtain ⟨_, _, hs⟩ := foldlM_bwd (fun acc a => normAxiom a acc)
@@ -1361,15 +1363,17 @@ theorem freshKeys_spec : ∀ (seen : Std.HashSet IRI) (ks : List IRI), freshKeys
         simp only [Std.HashSet.contains_insert, Bool.or_eq_false_iff] at this
         exact this.2
 
-theorem fresh_of_auxNamesFresh {o : Ontology} {st : NormState} (h : auxNamesFresh o st = true) :
+theorem fresh_of_auxNamesFresh {o : Ontology} {st : NormState} {extra : List IRI}
+    (h : auxNamesFresh o st extra = true) :
     ∃ _ : Fresh st.clsDefs st.roleDefs,
       (∀ a ∈ o, ∀ m ∈ axiomELClassNames a, m ∉ st.clsDefs.map Prod.fst) ∧
-      (∀ a ∈ o, ∀ r ∈ axiomELRoleNames a, r ∉ st.roleDefs.map Prod.fst) := by
+      (∀ a ∈ o, ∀ r ∈ axiomELRoleNames a, r ∉ st.roleDefs.map Prod.fst) ∧
+      (∀ m ∈ extra, m ∉ st.clsDefs.map Prod.fst) := by
   simp only [auxNamesFresh, Bool.and_eq_true] at h
   obtain ⟨hc, hr⟩ := h
   obtain ⟨hcnd, hcf⟩ := freshKeys_spec _ _ hc
   obtain ⟨hrnd, hrf⟩ := freshKeys_spec _ _ hr
-  have notc : ∀ m, (m ∈ thing :: nothing :: o.flatMap axiomELClassNames) →
+  have notc : ∀ m, (m ∈ thing :: nothing :: (o.flatMap axiomELClassNames ++ extra)) →
       m ∉ st.clsDefs.map Prod.fst := fun m hm hk => by
     have := hcf m hk
     rw [insertAll_contains _ _ m (.inl hm)] at this
@@ -1381,14 +1385,16 @@ theorem fresh_of_auxNamesFresh {o : Ontology} {st : NormState} (h : auxNamesFres
     cases this
   exact ⟨⟨hcnd, hrnd, notc _ (.head _), notc _ (.tail _ (.head _)), notr _ (.head _),
       notr _ (.tail _ (.head _))⟩,
-    fun a ha m hm => notc m (.tail _ (.tail _ (List.mem_flatMap.mpr ⟨a, ha, hm⟩))),
-    fun a ha r hr => notr r (.tail _ (.tail _ (List.mem_flatMap.mpr ⟨a, ha, hr⟩)))⟩
+    fun a ha m hm => notc m (.tail _ (.tail _ (List.mem_append_left _ (List.mem_flatMap.mpr ⟨a, ha, hm⟩)))),
+    fun a ha r hr => notr r (.tail _ (.tail _ (List.mem_flatMap.mpr ⟨a, ha, hr⟩))),
+    fun m hm => notc m (.tail _ (.tail _ (List.mem_append_right _ hm)))⟩
 
 /-- A model of the input gives a model of the normalized axioms. -/
-theorem normalizeEL_sat_fwd {o : Ontology} {axs : List ELAxiom} (h : normalizeEL o = some axs) :
+theorem normalizeEL_sat_fwd {o : Ontology} {extra : List IRI} {axs : List ELAxiom}
+    (h : normalizeEL o extra = some axs) :
     Satisfiable d o → Satisfiable d (elOntology axs) := by
   obtain ⟨st, hfold, hfresh, rfl⟩ := normalizeEL_spec h
-  obtain ⟨hF, hcls, hrole⟩ := fresh_of_auxNamesFresh hfresh
+  obtain ⟨hF, hcls, hrole, -⟩ := fresh_of_auxNamesFresh hfresh
   rintro ⟨i, assign, hsat⟩
   have hall := foldlM_fwd (fun acc a => normAxiom a acc) (fun a => a ∈ o)
     (fun s => AllHold (auxInterp (i.withAnonymous assign) hF) s.axs)
@@ -1404,8 +1410,57 @@ theorem normalizeEL_sat_fwd {o : Ontology} {axs : List ELAxiom} (h : normalizeEL
   exact hall ea (List.mem_reverse.mp hea)
 
 /-- `normalizeEL` preserves satisfiability under every datatype map. -/
-theorem normalizeEL_sat_iff {o : Ontology} {axs : List ELAxiom} (h : normalizeEL o = some axs) :
+theorem normalizeEL_sat_iff {o : Ontology} {extra : List IRI} {axs : List ELAxiom}
+    (h : normalizeEL o extra = some axs) :
     Satisfiable d (elOntology axs) ↔ Satisfiable d o :=
   ⟨normalizeEL_sat_bwd h, normalizeEL_sat_fwd h⟩
+
+/-- Subsumptions between classes the caller listed carry over through `normalizeEL`, under every
+    datatype map: no auxiliary class is one of them. -/
+theorem normalizeEL_entails_sub_iff {o : Ontology} {extra : List IRI} {axs : List ELAxiom}
+    (h : normalizeEL o extra = some axs) {a b : IRI} (ha : a ∈ extra) (hb : b ∈ extra ∨ b = nothing) :
+    Entails d (elOntology axs) [.subClassOf (.named a) (.named b)] ↔
+      Entails d o [.subClassOf (.named a) (.named b)] := by
+  obtain ⟨st, hfold, hfresh, rfl⟩ := normalizeEL_spec h
+  obtain ⟨hF, hcls, hrole, hextra⟩ := fresh_of_auxNamesFresh hfresh
+  have hbK : b ∉ st.clsDefs.map Prod.fst := by
+    rcases hb with hb | rfl
+    · exact hextra b hb
+    · exact hF.nothing
+  constructor
+  · rintro he i ⟨assign, hsat⟩
+    let J := i.withAnonymous assign
+    have hall := foldlM_fwd (fun acc a => normAxiom a acc) (fun a => a ∈ o)
+      (fun s => AllHold (auxInterp J hF) s.axs)
+      (fun s => s.clsDefs <:+ st.clsDefs ∧ s.roleDefs <:+ st.roleDefs)
+      (fun _ _ hg h => ⟨hg.cls.trans h.1, hg.roles.trans h.2⟩)
+      (fun a s s' h hc => let ⟨c, g, _⟩ := normAxiom_bwd (d := d) a s s' h hc; ⟨c, g⟩)
+      (fun a s s' h hc hp ha hall => normAxiom_fwd J hF a s s' h hc hp.1 hp.2
+        (hcls a ha) (hrole a ha) (hsat a ha) hall)
+      o {} st hfold cacheAx_empty ⟨List.suffix_refl _, List.suffix_refl _⟩ (fun _ ha => ha)
+      (fun _ h => by cases h)
+    have hm : models (auxInterp J hF) (elOntology st.axs.reverse) :=
+      satisfies_models fun ax hax => by
+        obtain ⟨ea, hea, rfl⟩ := List.mem_map.mp hax
+        exact hall ea (List.mem_reverse.mp hea)
+    obtain ⟨assign2, hq⟩ := he _ hm
+    refine ⟨assign, fun q hq' => ?_⟩
+    rw [List.mem_singleton.mp hq']
+    intro x hx
+    have h1 := (aux_classes_input J hF (hextra a ha) x).mpr hx
+    have h2 := hq _ (List.mem_singleton_self _) x h1
+    exact (aux_classes_input J hF hbK x).mp h2
+  · rintro he j ⟨assign, hsat⟩
+    obtain ⟨_, _, hs⟩ := foldlM_bwd (fun acc a => normAxiom a acc)
+      (fun a st => ∀ i : Interpretation d, AllHold i st.axs → axiomHolds i a)
+      (fun _ _ _ hg h i hi => h i (hi.mono hg.axs))
+      (fun a st st' h hc => normAxiom_bwd a st st' h hc) o {} st hfold cacheAx_empty
+    have hso : satisfies (j.withAnonymous assign) o :=
+      fun a ha => hs a ha _ (allHold_of_satisfies hsat)
+    obtain ⟨assign2, hq⟩ := he _ (satisfies_models hso)
+    refine ⟨assign, fun q hq' => ?_⟩
+    rw [List.mem_singleton.mp hq']
+    intro x hx
+    exact hq _ (List.mem_singleton_self _) x hx
 
 end Sabrina.OWL2.EL

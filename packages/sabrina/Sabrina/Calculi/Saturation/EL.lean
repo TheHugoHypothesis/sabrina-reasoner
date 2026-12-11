@@ -665,20 +665,23 @@ def freshKeys (seen : Std.HashSet IRI) : List IRI → Bool
 /-- Auxiliary class names are pairwise distinct and are neither input class names nor
     `owl:Thing`/`owl:Nothing`; the same for auxiliary roles against input roles and the
     top/bottom roles. Linear time; it holds by construction (reserved prefixes), and the
-    soundness proof of `normalizeEL` relies on it. -/
-def auxNamesFresh (o : Ontology) (st : NormState) : Bool :=
-  freshKeys (insertAll {} (thing :: nothing :: o.flatMap axiomELClassNames)) (st.clsDefs.map Prod.fst) &&
+    soundness proof of `normalizeEL` relies on it. Auxiliary class names are also checked
+    against `extra`, the classes a caller will ask about. -/
+def auxNamesFresh (o : Ontology) (st : NormState) (extra : List IRI := []) : Bool :=
+  freshKeys (insertAll {} (thing :: nothing :: (o.flatMap axiomELClassNames ++ extra)))
+    (st.clsDefs.map Prod.fst) &&
   freshKeys (insertAll {} (topObjectProperty :: bottomObjectProperty :: o.flatMap axiomELRoleNames))
     (st.roleDefs.map Prod.fst)
 
 /-- Normalize an EL++ `Ontology` (provided no input symbol starts with the
     reserved internal auxiliary prefixes). Returns the normalized `ELAxiom` list.
-    Runs in linear `O(|o|)` time without quadratic signature deduplication. -/
-def normalizeEL (o : Ontology) : Option (List ELAxiom) := do
+    Runs in linear `O(|o|)` time without quadratic signature deduplication.
+    `extra` lists classes the caller will ask about; no auxiliary class may be one of them. -/
+def normalizeEL (o : Ontology) (extra : List IRI := []) : Option (List ELAxiom) := do
   if o.any axiomHasReservedELPrefix then
     none
   let st ← o.foldlM (fun acc a => normAxiom a acc) {}
-  if auxNamesFresh o st then some st.axs.reverse else none
+  if auxNamesFresh o st extra then some st.axs.reverse else none
 
 /-! ### Fast polynomial EL++ completion engine (O(1) HashSet/HashMap) -/
 

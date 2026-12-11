@@ -483,6 +483,28 @@ structure SatSeedResult where
   knownSups : Std.HashMap IRI (Array IRI) := {}
   criticalCount : Nat := 0
 
+/-- Accumulator of the saturation seed scan: clashed classes, non-critical classes,
+    known subsumers and the number of critical classes. -/
+abbrev SatScan := Array IRI × Std.HashSet IRI × Std.HashMap IRI (Array IRI) × Nat
+
+/-- One class of the saturation seed scan. -/
+private def satScanStep {p : Problem} (core : CoreTBox p) (res : Result) (sig : Std.HashSet IRI)
+    (certOk : Bool) (acc : SatScan) (a : IRI) : SatScan :=
+  match classStatusAt core res a with
+  | some (idx, _, isClash, isCrit) =>
+    if isClash then (acc.1.push a, acc.2.1, acc.2.2.1, acc.2.2.2)
+    else
+      let ks := acc.2.2.1.insert a (subsumers core res sig idx)
+      if certOk && !isCrit then (acc.1, acc.2.1.insert a, ks, acc.2.2.2)
+      else (acc.1, acc.2.1, ks, acc.2.2.2 + 1)
+  | none => (acc.1, acc.2.1, acc.2.2.1, acc.2.2.2 + 1)
+
+/-- Whether saturation clashed the node of class `a`. -/
+private def satClashed {p : Problem} (core : CoreTBox p) (res : Result) (a : IRI) : Bool :=
+  match classStatusAt core res a with
+  | some (_, _, clashed, _) => clashed
+  | none => false
+
 /-- Run global saturation once and extract either a pure certified hierarchy or
     sound/exact seeds for hybrid classification (`KPState`). -/
 def analyzeSaturation (o : Ontology) (namedClasses : List IRI) : Option SatSeedResult :=
@@ -512,48 +534,25 @@ def analyzeSaturation (o : Ontology) (namedClasses : List IRI) : Option SatSeedR
         else
           let certOk := certifyCoreProblem core && certifySatClosedStrict core res.state res.critical
           let sig := buildSignatureSet namedClasses
-          let (clashedArr, nonCritSet, kSups, critCount) := Id.run do
-            let mut clashedArr : Array IRI := #[]
-            let mut nonCritSet : Std.HashSet IRI := {}
-            let mut kSups : Std.HashMap IRI (Array IRI) := {}
-            let mut critCount : Nat := 0
-            for a in namedClasses do
-              match classStatusAt core res a with
-              | some (idx, _, isClash, isCrit) =>
-                if isClash then
-                  clashedArr := clashedArr.push a
-                else
-                  let subs := subsumers core res sig idx
-                  kSups := kSups.insert a subs
-                  if certOk && !isCrit then
-                    nonCritSet := nonCritSet.insert a
-                  else
-                    critCount := critCount + 1
-              | none =>
-                critCount := critCount + 1
-            return (clashedArr, nonCritSet, kSups, critCount)
-          if certOk && critCount == 0 && hasActiveNode res then
-            let isUnsat := fun a =>
-              match classStatusAt core res a with
-              | some (_, _, clashed, _) => clashed
-              | none => false
-            let subsOf := fun a => kSups.getD a #[]
+          let scan := namedClasses.foldl (satScanStep core res sig certOk) (#[], {}, {}, 0)
+          if certOk && scan.2.2.2 == 0 && hasActiveNode res then
             some {
-              pureHierarchy? := some (buildHierarchyFromSat namedClasses isUnsat subsOf)
+              pureHierarchy? := some (buildHierarchyFromSat namedClasses (satClashed core res)
+                (fun a => scan.2.2.1.getD a #[]))
               certified := true
-              clashed := clashedArr
-              nonCritical := nonCritSet
-              knownSups := kSups
+              clashed := scan.1
+              nonCritical := scan.2.1
+              knownSups := scan.2.2.1
               criticalCount := 0
             }
           else
             some {
               pureHierarchy? := none
               certified := certOk
-              clashed := clashedArr
-              nonCritical := nonCritSet
-              knownSups := kSups
-              criticalCount := critCount
+              clashed := scan.1
+              nonCritical := scan.2.1
+              knownSups := scan.2.2.1
+              criticalCount := scan.2.2.2
             }
 
 /-- Fast kernel-verified base-ontology inconsistency check via global saturation.
@@ -592,5 +591,401 @@ theorem isOntologyInconsistentBySat_unsat {o : Ontology}
       rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, problem_sat_iff_models]
       rintro ⟨i, hm⟩
       exact runWithABox_inconsistent_unsat core [] (haboxEq ▸ h) i hm
+
+/-! ### Saturation seeds -/
+
+private theorem classStatusAt_eq {p : Problem} {core : CoreTBox p} {res : Result} {a : IRI}
+    {idx v : Nat} {cl cr : Bool} (h : classStatusAt core res a = some (idx, v, cl, cr)) :
+    core.table.lookup (.lit a true) = some idx ∧ res.state.nodeOf[idx]? = some v ∧
+      v < res.state.rep.size ∧ cl = res.state.clashed.getD v false ∧
+      cr = res.critical.getD v false := by
+  unfold classStatusAt at h
+  cases hlk : core.table.lookup (.lit a true) with
+  | none => simp [hlk] at h
+  | some idx' =>
+    simp only [hlk] at h
+    cases hno : res.state.nodeOf[idx']? with
+    | none => simp [hno] at h
+    | some v' =>
+      simp only [hno] at h
+      split at h
+      · rename_i hvlt
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+        exact ⟨rfl, hno, hvlt, rfl, rfl⟩
+      · cases h
+
+/-- What the scan has established about the classes seen so far (`S`). -/
+private def SatScanInv {p : Problem} (core : CoreTBox p) (res : Result) (sig : Std.HashSet IRI)
+    (certOk : Bool) (S : IRI → Prop) (acc : SatScan) : Prop :=
+  (∀ x ∈ acc.1, S x ∧ ∃ idx v cr, classStatusAt core res x = some (idx, v, true, cr)) ∧
+  (∀ x ∈ acc.2.1, S x ∧ certOk = true ∧ ∃ idx v, classStatusAt core res x = some (idx, v, false, false) ∧
+      acc.2.2.1[x]? = some (subsumers core res sig idx)) ∧
+  (∀ x ks, acc.2.2.1[x]? = some ks → S x ∧
+      ∃ idx v cr, classStatusAt core res x = some (idx, v, false, cr) ∧ ks = subsumers core res sig idx) ∧
+  (acc.2.2.2 = 0 → ∀ x, S x →
+      (∃ idx v cr, classStatusAt core res x = some (idx, v, true, cr)) ∨ x ∈ acc.2.1)
+
+private theorem satScanInv_step {p : Problem} {core : CoreTBox p} {res : Result}
+    {sig : Std.HashSet IRI} {certOk : Bool} {S : IRI → Prop} {acc : SatScan} {a : IRI}
+    (hI : SatScanInv core res sig certOk S acc) :
+    SatScanInv core res sig certOk (fun x => S x ∨ x = a) (satScanStep core res sig certOk acc a) := by
+  obtain ⟨h1, h2, h3, h4⟩ := hI
+  unfold satScanStep
+  cases hst : classStatusAt core res a with
+  | none =>
+    refine ⟨fun x hx => ?_, fun x hx => ?_, fun x ks hx => ?_, fun hc => ?_⟩
+    · obtain ⟨hS, hr⟩ := h1 x hx; exact ⟨.inl hS, hr⟩
+    · obtain ⟨hS, hr⟩ := h2 x hx; exact ⟨.inl hS, hr⟩
+    · obtain ⟨hS, hr⟩ := h3 x ks hx; exact ⟨.inl hS, hr⟩
+    · simp at hc
+  | some t =>
+    obtain ⟨idx, v, cl, cr⟩ := t
+    cases cl with
+    | true =>
+      simp only [↓reduceIte]
+      refine ⟨fun x hx => ?_, fun x hx => ?_, fun x ks hx => ?_, fun hc x hx => ?_⟩
+      · rcases Array.mem_push.mp hx with hx | rfl
+        · obtain ⟨hS, hr⟩ := h1 x hx; exact ⟨.inl hS, hr⟩
+        · exact ⟨.inr rfl, idx, v, cr, hst⟩
+      · obtain ⟨hS, hr⟩ := h2 x hx; exact ⟨.inl hS, hr⟩
+      · obtain ⟨hS, hr⟩ := h3 x ks hx; exact ⟨.inl hS, hr⟩
+      · rcases hx with hx | rfl
+        · exact h4 hc x hx
+        · exact .inl ⟨idx, v, cr, hst⟩
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hks : ∀ x ks, (acc.2.2.1.insert a (subsumers core res sig idx))[x]? = some ks →
+          (S x ∨ x = a) ∧ ∃ idx v cr, classStatusAt core res x = some (idx, v, false, cr) ∧
+            ks = subsumers core res sig idx := by
+        intro x ks hx
+        rw [Std.HashMap.getElem?_insert] at hx
+        by_cases hxa : a = x
+        · subst hxa
+          simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hx
+          exact ⟨.inr rfl, idx, v, cr, hst, hx.symm⟩
+        · simp only [beq_iff_eq, hxa, ↓reduceIte] at hx
+          obtain ⟨hS, hr⟩ := h3 x ks hx; exact ⟨.inl hS, hr⟩
+      have hnc : ∀ x ∈ acc.2.1, (S x ∨ x = a) ∧ certOk = true ∧ ∃ j w,
+          classStatusAt core res x = some (j, w, false, false) ∧
+            (acc.2.2.1.insert a (subsumers core res sig idx))[x]? = some (subsumers core res sig j) := by
+        intro x hx
+        obtain ⟨hS, hc, idx', v', hst', hk⟩ := h2 x hx
+        refine ⟨.inl hS, hc, idx', v', hst', ?_⟩
+        rw [Std.HashMap.getElem?_insert]
+        by_cases hxa : a = x
+        · subst hxa
+          rw [hst] at hst'
+          simp only [Option.some.injEq, Prod.mk.injEq] at hst'
+          obtain ⟨rfl, -⟩ := hst'
+          simp
+        · simp only [beq_iff_eq, hxa, ↓reduceIte]; exact hk
+      by_cases hco : (certOk && !cr) = true
+      · simp only [hco, ↓reduceIte]
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hco
+        obtain ⟨hcOk, hcr⟩ := hco
+        subst hcr
+        refine ⟨fun x hx => ?_, fun x hx => ?_, hks, fun hc x hx => ?_⟩
+        · obtain ⟨hS, hr⟩ := h1 x hx; exact ⟨.inl hS, hr⟩
+        · rcases Std.HashSet.mem_insert.mp hx with hx | hx
+          · have hxa : a = x := beq_iff_eq.mp hx
+            subst hxa
+            exact ⟨.inr rfl, hcOk, idx, v, hst, by simp⟩
+          · exact hnc x hx
+        · rcases hx with hx | rfl
+          · rcases h4 hc x hx with h | h
+            · exact .inl h
+            · exact .inr (Std.HashSet.mem_insert.mpr (.inr h))
+          · exact .inr (Std.HashSet.mem_insert.mpr (.inl (beq_self_eq_true _)))
+      · rw [ite_eq_right hco]
+        refine ⟨fun x hx => ?_, hnc, hks, fun hc => ?_⟩
+        · obtain ⟨hS, hr⟩ := h1 x hx; exact ⟨.inl hS, hr⟩
+        · simp at hc
+
+private theorem satScanInv_foldl {p : Problem} {core : CoreTBox p} {res : Result}
+    {sig : Std.HashSet IRI} {certOk : Bool} (L : List IRI) :
+    ∀ (S : IRI → Prop) (acc : SatScan), SatScanInv core res sig certOk S acc →
+      SatScanInv core res sig certOk (fun x => S x ∨ x ∈ L)
+        (L.foldl (satScanStep core res sig certOk) acc) := by
+  induction L with
+  | nil =>
+    intro S acc hI
+    have hS : (fun x => S x ∨ x ∈ ([] : List IRI)) = S := by funext x; simp
+    rw [hS]; exact hI
+  | cons a rest ih =>
+    intro S acc hI
+    have h := ih _ _ (satScanInv_step (a := a) hI)
+    have hS : (fun x => (S x ∨ x = a) ∨ x ∈ rest) = (fun x => S x ∨ x ∈ a :: rest) := by
+      funext x; apply propext; simp only [List.mem_cons]
+      constructor
+      · rintro ((h | h) | h)
+        · exact .inl h
+        · exact .inr (.inl h)
+        · exact .inr (.inr h)
+      · rintro (h | h | h)
+        · exact .inl (.inl h)
+        · exact .inl (.inr h)
+        · exact .inr h
+    rw [hS] at h
+    exact h
+
+private theorem satScan_spec {p : Problem} (core : CoreTBox p) (res : Result)
+    (sig : Std.HashSet IRI) (certOk : Bool) (L : List IRI) :
+    SatScanInv core res sig certOk (fun x => x ∈ L)
+      (L.foldl (satScanStep core res sig certOk) (#[], {}, {}, 0)) := by
+  have h0 : SatScanInv core res sig certOk (fun _ => False) ((#[], {}, {}, 0) : SatScan) := by
+    refine ⟨fun x hx => by simp at hx, fun x hx => by simp at hx, fun x ks hx => by simp at hx,
+      fun _ x hx => hx.elim⟩
+  have h := satScanInv_foldl L _ _ h0
+  have hS : (fun x => False ∨ x ∈ L) = (fun x => x ∈ L) := by funext x; simp
+  rw [hS] at h
+  exact h
+
+
+/-- What `analyzeSaturation` establishes about its seeds: clashed classes are unsatisfiable,
+    known subsumers are entailed named classes, and once certified each non-critical class is
+    satisfiable with exactly its known subsumers among `namedClasses`. -/
+def SatSeedSound (o : Ontology) (namedClasses : List IRI) (s : SatSeedResult) : Prop :=
+  (∀ a ∈ s.clashed, Entails datatypeMap o [.subClassOf (.named a) (.named nothing)]) ∧
+  (∀ a, ∀ b ∈ s.knownSups.getD a #[],
+    b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)]) ∧
+  (s.certified = true →
+    (∀ a ∈ s.nonCritical, a ∈ namedClasses ∧
+      ¬ Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] ∧
+      ∀ b ∈ namedClasses,
+        (Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔ b ∈ s.knownSups.getD a #[])) ∧
+    (s.nonCritical.isEmpty = false → Satisfiable datatypeMap o))
+
+/-- `analyzeSaturation` is sound: its seeds satisfy `SatSeedSound`, and its pure hierarchy,
+    when it has one, is exact under `datatypeMap`. -/
+theorem analyzeSaturation_sound {o : Ontology} {namedClasses : List IRI} {s : SatSeedResult}
+    (hs : analyzeSaturation o namedClasses = some s) :
+    SatSeedSound o namedClasses s ∧
+    ∀ h, s.pureHierarchy? = some h →
+      (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+      (h.consistent = true →
+        Satisfiable datatypeMap o ∧
+        (∀ c, c ∈ h.unsatisfiable ↔
+          c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+        (∀ a b, (a, b) ∈ h.subsumptions ↔
+          a ∈ namedClasses ∧ b ∈ namedClasses ∧
+            Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+  unfold analyzeSaturation at hs
+  cases hallCore : namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) with
+  | false => simp [hallCore] at hs
+  | true =>
+  simp only [hallCore, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hs
+  have hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false := by
+    intro c hc
+    have h1 := List.all_eq_true.mp hallCore c hc
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
+    exact h1
+  cases hnorm : normalizeWithDefs (absorbOntology o) with
+  | none => simp [hnorm] at hs
+  | some dp =>
+  rcases dp with ⟨defs, p⟩
+  simp only [hnorm] at hs
+  cases hreal : problemUsesOwlReal p with
+  | true => simp [hreal] at hs
+  | false =>
+  simp only [hreal, Bool.false_eq_true, ↓reduceIte] at hs
+  generalize hcoreDef : CoreTBox.build p
+      (.top :: namedClasses.map (fun a => .lit a true) ++ (aboxSeeds p).concepts) = core at hs
+  generalize hresDef : runWithABox core namedClasses (aboxSeeds p) = runOut at hs
+  rcases runOut with ⟨namedArr, res, aboxStatus⟩
+  have hresEq : (runWithABox core namedClasses (aboxSeeds p)).2.1 = res := by rw [hresDef]
+  have haboxEq : (runWithABox core namedClasses (aboxSeeds p)).2.2 = aboxStatus := by
+    rw [hresDef]
+  dsimp only at hs
+  cases hinc : aboxStatus.inconsistent with
+  | true =>
+    simp only [hinc, ↓reduceIte, Option.some.injEq] at hs
+    subst hs
+    refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb,
+      fun _ => ⟨fun a ha => by simp at ha, fun he => by simp at he⟩⟩, fun h hh => ?_⟩
+    simp only [Option.some.injEq] at hh
+    subst hh
+    refine ⟨fun _ => ?_, fun hc => by cases hc⟩
+    rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, problem_sat_iff_models]
+    rintro ⟨i, hm⟩
+    exact runWithABox_inconsistent_unsat core namedClasses (haboxEq ▸ hinc) i hm
+  | false =>
+  simp only [hinc, Bool.false_eq_true, ↓reduceIte] at hs
+  generalize hcertDef : (certifyCoreProblem core &&
+    certifySatClosedStrict core res.state res.critical) = certOk at hs
+  generalize hscanDef : namedClasses.foldl
+    (satScanStep core res (buildSignatureSet namedClasses) certOk) (#[], {}, {}, 0) = scan at hs
+  have hspec := hscanDef ▸ satScan_spec core res (buildSignatureSet namedClasses) certOk namedClasses
+  obtain ⟨i1, i2, i3, i4⟩ := hspec
+  -- Semantic facts about the saturation run.
+  have S1 : ∀ a idx v cr, a ∈ namedClasses → classStatusAt core res a = some (idx, v, true, cr) →
+      Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] := by
+    intro a idx v cr ha hst
+    obtain ⟨haCore, haPre⟩ := hclsCore a ha
+    obtain ⟨hlk, hno, -, hcl, -⟩ := classStatusAt_eq hst
+    rw [← absorbOntology_entails_unsat_iff haPre, normalizeWithDefs_entails_unsat_iff hnorm haCore]
+    intro i hm x hx
+    exact runWithABox_clashed_unsat core i hm namedClasses hlk (hresEq ▸ hno)
+      (hresEq ▸ hcl.symm) x hx
+  have S2 : ∀ a idx v cr b, a ∈ namedClasses →
+      classStatusAt core res a = some (idx, v, false, cr) →
+      b ∈ subsumers core res (buildSignatureSet namedClasses) idx →
+      b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)] := by
+    intro a idx v cr b ha hst hb
+    obtain ⟨haCore, haPre⟩ := hclsCore a ha
+    obtain ⟨hlk, -, -, -, -⟩ := classStatusAt_eq hst
+    have hb' := Array.mem_toList_iff.mpr hb
+    have hbMem : b ∈ namedClasses := (mem_buildSignatureSet namedClasses b).mp
+      (subsumers_mem_signature core res _ idx hb')
+    obtain ⟨hbCore, hbPre⟩ := hclsCore b hbMem
+    refine ⟨hbMem, ?_⟩
+    rw [← absorbOntology_entails_subClass_iff haPre hbPre,
+      normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
+    intro i hm x hx
+    exact runWithABox_subsumers_sound core i hm namedClasses _ hlk (hresEq ▸ hb') x hx
+  have S3 : certOk = true → ∀ a idx v, a ∈ namedClasses →
+      classStatusAt core res a = some (idx, v, false, false) →
+      (¬ Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] ∧
+        ∀ b ∈ namedClasses, (Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+          b ∈ subsumers core res (buildSignatureSet namedClasses) idx)) ∧
+      Satisfiable datatypeMap o := by
+    intro hc a idx v ha hst
+    rw [← hcertDef, Bool.and_eq_true] at hc
+    obtain ⟨hcertCore, hcertClosed⟩ := hc
+    have hcertClosed' : certifySatClosedStrict core
+        (runWithABox core namedClasses (aboxSeeds p)).2.1.state
+        (runWithABox core namedClasses (aboxSeeds p)).2.1.critical = true := by
+      rw [hresEq]; exact hcertClosed
+    obtain ⟨haCore, haPre⟩ := hclsCore a ha
+    obtain ⟨hlk, hno, hvlt, hcl, hcr⟩ := classStatusAt_eq hst
+    have hact : ActiveNode (runWithABox core namedClasses (aboxSeeds p)).2.1.state
+        (runWithABox core namedClasses (aboxSeeds p)).2.1.critical v := by
+      rw [hresEq]; exact ⟨hvlt, hcr.symm, hcl.symm⟩
+    refine ⟨⟨?_, fun b hb => ?_⟩, ?_⟩
+    · rw [← absorbOntology_entails_unsat_iff haPre, normalizeWithDefs_entails_unsat_iff hnorm haCore]
+      intro hun
+      obtain ⟨i, hm, x, hx⟩ := certified_runWithABox_noncritical_sat core namedClasses hcertCore
+        hcertClosed' hlk (hresEq ▸ hno) hact
+      exact hun i hm x hx
+    · obtain ⟨hbCore, hbPre⟩ := hclsCore b hb
+      rw [← absorbOntology_entails_subClass_iff haPre hbPre,
+        normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore, ← Array.mem_toList_iff]
+      have hiff := certified_runWithABox_noncritical_subsumers_iff core namedClasses
+        (buildSignatureSet namedClasses) hcertCore hcertClosed' hlk (hresEq ▸ hno) hact hbCore
+        ((mem_buildSignatureSet namedClasses b).mpr hb)
+      rw [hresEq] at hiff
+      exact hiff.symm
+    · rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, problem_sat_iff_models]
+      exact certified_runWithABox_sat_of_active core namedClasses hcertCore hcertClosed' hact
+  -- The seeds.
+  have hK : ∀ a, ∀ b ∈ scan.2.2.1.getD a #[],
+      b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)] := by
+    intro a b hb
+    rw [Std.HashMap.getD_eq_getD_getElem?] at hb
+    cases hk : scan.2.2.1[a]? with
+    | none => rw [hk] at hb; simp at hb
+    | some ks =>
+      rw [hk, Option.getD_some] at hb
+      obtain ⟨ha, idx, v, cr, hst, rfl⟩ := i3 a ks hk
+      exact S2 a idx v cr b ha hst hb
+  have hNC : certOk = true → ∀ a ∈ scan.2.1, a ∈ namedClasses ∧
+      ¬ Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] ∧
+      ∀ b ∈ namedClasses,
+        (Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔ b ∈ scan.2.2.1.getD a #[]) := by
+    intro hc a ha
+    obtain ⟨haM, -, idx, v, hst, hget⟩ := i2 a ha
+    obtain ⟨⟨hn, hiff⟩, -⟩ := S3 hc a idx v haM hst
+    refine ⟨haM, hn, fun b hb => ?_⟩
+    rw [Std.HashMap.getD_eq_getD_getElem?, hget, Option.getD_some]
+    exact hiff b hb
+  have hNE : certOk = true → scan.2.1.isEmpty = false → Satisfiable datatypeMap o := by
+    intro hc hne
+    obtain ⟨a, ha⟩ := Std.HashSet.isEmpty_eq_false_iff_exists_mem.mp hne
+    obtain ⟨haM, -, idx, v, hst, -⟩ := i2 a ha
+    exact (S3 hc a idx v haM hst).2
+  have hCl : ∀ a ∈ scan.1, Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] := by
+    intro a ha
+    obtain ⟨haM, idx, v, cr, hst⟩ := i1 a ha
+    exact S1 a idx v cr haM hst
+  by_cases hpure : (certOk && scan.2.2.2 == 0 && hasActiveNode res) = true
+  · rw [ite_eq_left hpure] at hs
+    simp only [Option.some.injEq] at hs
+    subst hs
+    simp only [Bool.and_eq_true, beq_iff_eq] at hpure
+    obtain ⟨⟨hc, hcnt⟩, hactAny⟩ := hpure
+    refine ⟨⟨hCl, hK, fun _ => ⟨hNC hc, hNE hc⟩⟩, fun h hh => ?_⟩
+    simp only [Option.some.injEq] at hh
+    subst hh
+    have hall := i4 hcnt
+    have hUn : ∀ a ∈ namedClasses, satClashed core res a = true →
+        Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] := by
+      intro a ha hu
+      unfold satClashed at hu
+      cases hst : classStatusAt core res a with
+      | none => rw [hst] at hu; cases hu
+      | some t =>
+        obtain ⟨idx, v, cl, cr⟩ := t
+        rw [hst] at hu
+        subst hu
+        exact S1 a idx v cr ha hst
+    have hsatO : Satisfiable datatypeMap o := by
+      rw [← hcertDef, Bool.and_eq_true] at hc
+      obtain ⟨hcertCore, hcertClosed⟩ := hc
+      have hcertClosed' : certifySatClosedStrict core
+          (runWithABox core namedClasses (aboxSeeds p)).2.1.state
+          (runWithABox core namedClasses (aboxSeeds p)).2.1.critical = true := by
+        rw [hresEq]; exact hcertClosed
+      rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, problem_sat_iff_models]
+      unfold hasActiveNode at hactAny
+      obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
+      have hvLt : v < res.state.rep.size := List.mem_range.mp hvRange
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hvAct
+      have hact : ActiveNode (runWithABox core namedClasses (aboxSeeds p)).2.1.state
+          (runWithABox core namedClasses (aboxSeeds p)).2.1.critical v := by
+        rw [hresEq]; exact ⟨hvLt, hvAct.2, hvAct.1⟩
+      exact certified_runWithABox_sat_of_active core namedClasses hcertCore hcertClosed' hact
+    refine ⟨fun hc' => Bool.noConfusion hc', fun _ => ⟨hsatO, fun c => ?_, fun a b => ?_⟩⟩
+    · simp only [buildHierarchyFromSat, List.mem_filter]
+      constructor
+      · rintro ⟨hcM, hu⟩
+        exact ⟨hcM, hUn c hcM hu⟩
+      · rintro ⟨hcM, hent⟩
+        refine ⟨hcM, ?_⟩
+        rcases hall c hcM with ⟨idx, v, cr, hst⟩ | hnc
+        · simp [satClashed, hst]
+        · exact absurd hent (hNC hc c hnc).2.1
+    · simp only [buildHierarchyFromSat, List.mem_flatMap]
+      constructor
+      · rintro ⟨a', ha', hab⟩
+        by_cases hu : satClashed core res a' = true
+        · simp only [hu, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
+          obtain ⟨b', hb', rfl, rfl⟩ := hab
+          refine ⟨ha', hb', ?_⟩
+          have hunsatA := hUn a' ha' hu
+          intro i hi
+          obtain ⟨assign, hsat⟩ := hunsatA i hi
+          refine ⟨assign, fun ax hax => ?_⟩
+          rw [List.mem_singleton.mp hax]
+          intro x hx
+          have hbot := hsat _ (List.mem_singleton_self _) x hx
+          exact False.elim ((i.withAnonymous assign).nothingExt x hbot)
+        · simp only [hu, Bool.false_eq_true, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
+          obtain ⟨b', hb', rfl, rfl⟩ := hab
+          obtain ⟨hbM, hent⟩ := hK a' b' (Array.mem_toList_iff.mp hb')
+          exact ⟨ha', hbM, hent⟩
+      · rintro ⟨haM, hbM, hent⟩
+        refine ⟨a, haM, ?_⟩
+        rcases hall a haM with ⟨idx, v, cr, hst⟩ | hnc
+        · have hu : satClashed core res a = true := by simp [satClashed, hst]
+          simp only [hu, ↓reduceIte, List.mem_map]
+          exact ⟨b, hbM, rfl⟩
+        · obtain ⟨-, -, idx, v, hst, -⟩ := i2 a hnc
+          have hu : satClashed core res a = false := by simp [satClashed, hst]
+          simp only [hu, Bool.false_eq_true, ↓reduceIte, List.mem_map, Prod.mk.injEq]
+          exact ⟨b, Array.mem_toList_iff.mpr (((hNC hc a hnc).2.2 b hbM).mp hent), trivial, rfl⟩
+  · rw [ite_eq_right hpure] at hs
+    simp only [Option.some.injEq] at hs
+    subst hs
+    exact ⟨⟨hCl, hK, fun hc => ⟨hNC hc, hNE hc⟩⟩, fun h hh => by cases hh⟩
 
 end Sabrina.OWL2.Classifiers

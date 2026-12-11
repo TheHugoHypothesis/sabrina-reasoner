@@ -1698,33 +1698,75 @@ private theorem ctxHolds_singleton_of_getElem? {dm : DatatypeMap} {t : CBTable}
   simp only [CBTable.exprOf, heq, Option.getD_some, classHolds]
   exact hx
 
-/-- Kernel soundness theorem for `runHornCB`: every returned `(a, b)` in `subs` is
-    semantically entailed by `o` under arbitrary `DatatypeMap`. -/
-theorem runHornCB_subs_sound {dm : DatatypeMap} {o : Ontology}
-    {numWorkers maxContexts maxCtxSize maxLinks : Nat} {a b : IRI}
-    (hmem : (a, b) ∈ (runHornCB o numWorkers maxContexts maxCtxSize maxLinks).subs) :
+/-- Every named subsumption read off a checked certificate is entailed, for every datatype map. -/
+theorem extractNamedSubs_sound {dm : DatatypeMap} {o : Ontology} {cert : CBCert} {numWorkers : Nat}
+    (hcheck : checkCBSound (extractHornSHIQ o) cert numWorkers = true) {a b : IRI}
+    (hmem : (a, b) ∈ extractNamedSubs (extractHornSHIQ o) cert) :
     Entails dm o [.subClassOf (.named a) (.named b)] := by
-  dsimp only [runHornCB] at hmem
-  split at hmem
-  · rename_i hcheck
-    simp only [extractNamedSubs, List.mem_filterMap] at hmem
-    obtain ⟨sf, hsfMem, hsfEq⟩ := hmem
-    intro i ⟨assign, hsat⟩
-    let j := i.withAnonymous assign
-    have ⟨hwf, hax, _⟩ := extractHornSHIQ_sound (i := j) hsat
-    have ⟨_, hSubHolds, _⟩ := checkCBSound_holds hwf hax hcheck
-    obtain ⟨idx, hidxLt, hidxEq⟩ := List.getElem_of_mem hsfMem
-    let cert := saturateHornSHI (extractHornSHIQ o)
-      (max maxContexts ((extractHornSHIQ o).namedClassIds.size + 4096)) maxCtxSize
-      (max maxLinks ((extractHornSHIQ o).namedClassIds.size * 8))
-    have hidxLt' : idx < cert.subFacts.size := by
-      simpa using hidxLt
-    have hsfGet : cert.subFacts[idx]? = some sf := by
-      rw [Array.getElem?_eq_getElem hidxLt']; exact congrArg some hidxEq
-    have hsfH := hSubHolds idx sf hsfGet
-    cases hctx : (saturateHornSHI (extractHornSHIQ o)
-        (max maxContexts ((extractHornSHIQ o).namedClassIds.size + 4096)) maxCtxSize
-        (max maxLinks ((extractHornSHIQ o).namedClassIds.size * 8))).contexts[sf.h]? with
+  simp only [extractNamedSubs, List.mem_filterMap] at hmem
+  obtain ⟨sf, hsfMem, hsfEq⟩ := hmem
+  intro i ⟨assign, hsat⟩
+  let j := i.withAnonymous assign
+  have ⟨hwf, hax, _⟩ := extractHornSHIQ_sound (i := j) hsat
+  have ⟨_, hSubHolds, _⟩ := checkCBSound_holds hwf hax hcheck
+  obtain ⟨idx, hidxLt, hidxEq⟩ := List.getElem_of_mem hsfMem
+  have hidxLt' : idx < cert.subFacts.size := by simpa using hidxLt
+  have hsfGet : cert.subFacts[idx]? = some sf := by
+    rw [Array.getElem?_eq_getElem hidxLt']; exact congrArg some hidxEq
+  have hsfH := hSubHolds idx sf hsfGet
+  cases hctx : cert.contexts[sf.h]? with
+  | none => simp [hctx] at hsfEq
+  | some ctx =>
+    simp only [hctx] at hsfEq
+    split at hsfEq
+    · rename_i hsz
+      have hsz' : ctx.size = 1 := beq_iff_eq.mp hsz
+      cases h0 : (ctx[0]? : Option Nat) with
+      | none => simp [h0] at hsfEq
+      | some idA =>
+        simp only [h0] at hsfEq
+        cases hca : (extractHornSHIQ o).table.classes[idA]? with
+        | none => simp [hca] at hsfEq
+        | some ea =>
+          cases hcb : (extractHornSHIQ o).table.classes[sf.c]? with
+          | none => simp [hca, hcb] at hsfEq
+          | some eb =>
+            simp only [hca, hcb] at hsfEq
+            cases ea with
+            | named a' =>
+              cases eb with
+              | named b' =>
+                cases hsfEq
+                refine ⟨assign, fun q hq => ?_⟩
+                simp only [List.mem_singleton] at hq; subst hq
+                intro x hx
+                have hctxX := ctxHolds_singleton_of_getElem? hsz' h0 hca hx
+                have hres := hsfH ctx hctx x hctxX
+                simpa [CBTable.exprOf, hcb, classHolds] using hres
+              | _ => cases hsfEq
+            | _ => cases hsfEq
+    · cases hsfEq
+
+/-- Every named class read off a checked certificate as unsatisfiable is, for every datatype map. -/
+theorem extractNamedUnsats_sound {dm : DatatypeMap} {o : Ontology} {cert : CBCert} {numWorkers : Nat}
+    (hcheck : checkCBSound (extractHornSHIQ o) cert numWorkers = true) {a : IRI}
+    (hmem : a ∈ extractNamedUnsats (extractHornSHIQ o) cert) :
+    Entails dm o [.subClassOf (.named a) (.named nothing)] := by
+  simp only [extractNamedUnsats, List.mem_filterMap] at hmem
+  obtain ⟨sf, hsfMem, hsfEq⟩ := hmem
+  intro i ⟨assign, hsat⟩
+  let j := i.withAnonymous assign
+  have ⟨hwf, hax, _⟩ := extractHornSHIQ_sound (i := j) hsat
+  have ⟨_, hSubHolds, _⟩ := checkCBSound_holds hwf hax hcheck
+  obtain ⟨idx, hidxLt, hidxEq⟩ := List.getElem_of_mem hsfMem
+  have hidxLt' : idx < cert.subFacts.size := by simpa using hidxLt
+  have hsfGet : cert.subFacts[idx]? = some sf := by
+    rw [Array.getElem?_eq_getElem hidxLt']; exact congrArg some hidxEq
+  have hsfH := hSubHolds idx sf hsfGet
+  split at hsfEq
+  · rename_i hc1
+    have hc1' : sf.c = 1 := beq_iff_eq.mp hc1
+    cases hctx : cert.contexts[sf.h]? with
     | none => simp [hctx] at hsfEq
     | some ctx =>
       simp only [hctx] at hsfEq
@@ -1738,24 +1780,31 @@ theorem runHornCB_subs_sound {dm : DatatypeMap} {o : Ontology}
           cases hca : (extractHornSHIQ o).table.classes[idA]? with
           | none => simp [hca] at hsfEq
           | some ea =>
-            cases hcb : (extractHornSHIQ o).table.classes[sf.c]? with
-            | none => simp [hca, hcb] at hsfEq
-            | some eb =>
-              simp only [hca, hcb] at hsfEq
-              cases ea with
-              | named a' =>
-                cases eb with
-                | named b' =>
-                  cases hsfEq
-                  refine ⟨assign, fun q hq => ?_⟩
-                  simp only [List.mem_singleton] at hq; subst hq
-                  intro x hx
-                  have hctxX := ctxHolds_singleton_of_getElem? hsz' h0 hca hx
-                  have hres := hsfH ctx hctx x hctxX
-                  simpa [CBTable.exprOf, hcb, classHolds] using hres
-                | _ => cases hsfEq
-              | _ => cases hsfEq
+            simp only [hca] at hsfEq
+            cases ea with
+            | named a' =>
+              cases hsfEq
+              refine ⟨assign, fun q hq => ?_⟩
+              simp only [List.mem_singleton] at hq; subst hq
+              intro x hx
+              have hctxX := ctxHolds_singleton_of_getElem? hsz' h0 hca hx
+              have hres := hsfH ctx hctx x hctxX
+              rw [hc1', CBTable.exprOf_one hwf] at hres
+              exact hres
+            | _ => cases hsfEq
       · cases hsfEq
+  · cases hsfEq
+
+/-- Kernel soundness theorem for `runHornCB`: every returned `(a, b)` in `subs` is
+    semantically entailed by `o` under arbitrary `DatatypeMap`. -/
+theorem runHornCB_subs_sound {dm : DatatypeMap} {o : Ontology}
+    {numWorkers maxContexts maxCtxSize maxLinks : Nat} {a b : IRI}
+    (hmem : (a, b) ∈ (runHornCB o numWorkers maxContexts maxCtxSize maxLinks).subs) :
+    Entails dm o [.subClassOf (.named a) (.named b)] := by
+  dsimp only [runHornCB] at hmem
+  split at hmem
+  · rename_i hcheck
+    exact extractNamedSubs_sound hcheck hmem
   · simp at hmem
 
 /-- Kernel soundness theorem for `runHornCB`: every returned `a` in `unsats` is
@@ -1767,54 +1816,7 @@ theorem runHornCB_unsats_sound {dm : DatatypeMap} {o : Ontology}
   dsimp only [runHornCB] at hmem
   split at hmem
   · rename_i hcheck
-    simp only [extractNamedUnsats, List.mem_filterMap] at hmem
-    obtain ⟨sf, hsfMem, hsfEq⟩ := hmem
-    intro i ⟨assign, hsat⟩
-    let j := i.withAnonymous assign
-    have ⟨hwf, hax, _⟩ := extractHornSHIQ_sound (i := j) hsat
-    have ⟨_, hSubHolds, _⟩ := checkCBSound_holds hwf hax hcheck
-    obtain ⟨idx, hidxLt, hidxEq⟩ := List.getElem_of_mem hsfMem
-    let cert := saturateHornSHI (extractHornSHIQ o)
-      (max maxContexts ((extractHornSHIQ o).namedClassIds.size + 4096)) maxCtxSize
-      (max maxLinks ((extractHornSHIQ o).namedClassIds.size * 8))
-    have hidxLt' : idx < cert.subFacts.size := by
-      simpa using hidxLt
-    have hsfGet : cert.subFacts[idx]? = some sf := by
-      rw [Array.getElem?_eq_getElem hidxLt']; exact congrArg some hidxEq
-    have hsfH := hSubHolds idx sf hsfGet
-    split at hsfEq
-    · rename_i hc1
-      have hc1' : sf.c = 1 := beq_iff_eq.mp hc1
-      cases hctx : (saturateHornSHI (extractHornSHIQ o)
-        (max maxContexts ((extractHornSHIQ o).namedClassIds.size + 4096)) maxCtxSize
-        (max maxLinks ((extractHornSHIQ o).namedClassIds.size * 8))).contexts[sf.h]? with
-      | none => simp [hctx] at hsfEq
-      | some ctx =>
-        simp only [hctx] at hsfEq
-        split at hsfEq
-        · rename_i hsz
-          have hsz' : ctx.size = 1 := beq_iff_eq.mp hsz
-          cases h0 : (ctx[0]? : Option Nat) with
-          | none => simp [h0] at hsfEq
-          | some idA =>
-            simp only [h0] at hsfEq
-            cases hca : (extractHornSHIQ o).table.classes[idA]? with
-            | none => simp [hca] at hsfEq
-            | some ea =>
-              simp only [hca] at hsfEq
-              cases ea with
-              | named a' =>
-                cases hsfEq
-                refine ⟨assign, fun q hq => ?_⟩
-                simp only [List.mem_singleton] at hq; subst hq
-                intro x hx
-                have hctxX := ctxHolds_singleton_of_getElem? hsz' h0 hca hx
-                have hres := hsfH ctx hctx x hctxX
-                rw [hc1', CBTable.exprOf_one hwf] at hres
-                exact hres
-              | _ => cases hsfEq
-        · cases hsfEq
-    · cases hsfEq
+    exact extractNamedUnsats_sound hcheck hmem
   · simp at hmem
 
 /-- Worker-count invariance of `runHornCB`: `checkCBSound` is independent of `numWorkers`. -/

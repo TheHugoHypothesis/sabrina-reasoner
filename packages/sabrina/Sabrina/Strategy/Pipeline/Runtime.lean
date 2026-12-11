@@ -695,6 +695,23 @@ def collectOutputClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDec
   | none => classes
   | some aux => classes.filter (· != aux)
 
+/-- The model the tableau fallback starts from: the caller's, or a verified proposal on small
+    ontologies. -/
+def fallbackSeedModel (o : Ontology) (initModel? : Option SROIQDModel) (maxAxioms : Nat) :
+    Option SROIQDModel :=
+  match initModel? with
+  | some m => some m
+  | none => if o.length > maxAxioms then none else (proposeVerifiedModel o).map Prod.fst
+
+/-- The pipeline's last step: the exact per-class tableau, seeded by `fallbackSeedModel`. -/
+def pipelineFallback (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
+    (initModel? : Option SROIQDModel) (strategy : Strategy) (sat? : Option SatSeedResult) :
+    Option ClassHierarchy :=
+  Observability.timed "pipeline.tableau"
+    (fun _ => classifyTableauFallback o namedClasses numWorkers
+      (fallbackSeedModel o initModel? strategy.modelSeedMaxAxioms) sat?)
+    (fun r => [("answered", .bool r.isSome)])
+
 /-- Fast hybrid runtime TBox classifier reusing an optional already-verified full model `initModel?`.
     `auxiliaryClass?` restricts the output signature. Its axioms still participate in reasoning.
     1. Pure $\mathcal{EL}^{++}$ ontologies: parallel integer-interned single-model
@@ -714,17 +731,9 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     Option ClassHierarchy :=
   let namedClasses := outputClasses?.getD (collectOutputClasses o decls auxiliaryClass?)
   let fp := profileOntology o
-  let fallback := fun (sat? : Option SatSeedResult) =>
-    let m0? := match initModel? with
-      | some m => some m
-      | none =>
-        if o.length > strategy.modelSeedMaxAxioms then none
-        else (proposeVerifiedModel o).map Prod.fst
-    Observability.timed "pipeline.tableau"
-      (fun _ => classifyTableauFallback o namedClasses numWorkers m0? sat?)
-      (fun r => [("answered", .bool r.isSome)])
+  let fallback := pipelineFallback o namedClasses numWorkers initModel? strategy
   if fp.leastFragment == .el && strategy.useParallelEL then
-    match normalizeEL o with
+    match normalizeEL o namedClasses with
     | some elAxs =>
       if checkELRegular elAxs then
         match Observability.timed "pipeline.parallel_el"
@@ -792,7 +801,7 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     (auxiliaryClass? : Option IRI := none) (strategy : Strategy := {}) :
     classifyOntologyFastRuntime o decls workers auxiliaryClass? false strategy =
       classifyOntologyFastRuntime o decls 1 auxiliaryClass? false strategy := by
-  simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime,
+  simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime, pipelineFallback,
     Observability.timed_eq, classifyCoupledTraced_eq,
     Bool.and_eq_true, beq_iff_eq, h, false_and, ↓reduceIte,
     classifyCoupled_workers_eq,
