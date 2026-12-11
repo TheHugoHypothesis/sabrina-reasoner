@@ -44,7 +44,7 @@ theorem ne_of_hashCode_ne {a b : PathRegex} (h : a.hashCode ≠ b.hashCode) : a 
 /-- Pointer equality first, then cached hashes, then the structural comparison; swapped
     in for compiled code only (`@[csimp]`), as for `Concept.decEqFast`. -/
 def decEqFast : DecidableEq PathRegex := fun a b =>
-  withPtrEqDecEq a b fun _ =>
+  withPtrEqDecEq withPtrEq (fun _ _ _ _ => rfl) a b fun _ =>
     if h : a.hashCode = b.hashCode then instDecidableEqPathRegex a b
     else isFalse (ne_of_hashCode_ne h)
 

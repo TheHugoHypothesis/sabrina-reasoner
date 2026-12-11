@@ -6,7 +6,7 @@ For work on exact classification performance, use the [expressive classification
 
 ## Run the suite
 
-From the repository root, with Lean 4.35.0, Python 3, Java 17 or later, Maven, Bash, and curl:
+From the repository root, with Lean 4.36.0, Python 3, Java 17 or later, Maven, Bash, and curl:
 
 ```sh
 lake build

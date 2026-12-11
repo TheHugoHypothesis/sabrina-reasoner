@@ -20,7 +20,7 @@ The formalization also characterizes which role hierarchies the compiler can ran
 
 ## Build and verify
 
-Use Lean 4.35.0 through the pinned [toolchain](lean-toolchain). The audit scripts need Python 3.
+Use Lean 4.36.0 through the pinned [toolchain](lean-toolchain). The audit scripts need Python 3.
 
 ```sh
 lake build

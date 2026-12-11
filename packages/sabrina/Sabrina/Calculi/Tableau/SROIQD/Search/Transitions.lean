@@ -344,9 +344,10 @@ def buildBranchIndexWith (s : Branch) (edgeIdx? : Option (EdgeIndex s.edges) := 
 def buildBranchIndex (s : Branch) : BranchIndex s := buildBranchIndexWith s none
 
 /-- List equality that usually stops at pointer equality: unchanged branch fields are
-    shared between a branch and its child. -/
-@[inline] private def sameList {α : Type} [DecidableEq α] (a b : List α) : Bool :=
-  @decide (a = b) (withPtrEqDecEq a b fun _ => inferInstance)
+    shared between a branch and its child. A macro rather than a polymorphic function, so that
+    `withPtrEq` is used at the concrete element type, which the compiler checks holds no types. -/
+local macro "sameList% " a:term:max b:term:max : term =>
+  `(@decide ($a = $b) (withPtrEqDecEq withPtrEq (fun _ _ _ _ => rfl) $a $b fun _ => inferInstance))
 
 /-- Index a child branch from its parent's index after a label-only step: only the added
     labels are indexed. The other branch fields must be unchanged (checked, usually by
@@ -356,11 +357,11 @@ def extendBranchIndex {s : Branch} (old : BranchIndex s) (b : Branch)
     (hEdges : b.edges = s.edges) (hl : s.labels <:+ b.labels) : BranchIndex b :=
   let labels := old.labels.extendSuffix hl
   let eidx : EdgeIndex b.edges := hEdges ▸ old.eidx
-  match withPtrEqDecEq b.dataEdges s.dataEdges (fun _ => inferInstance) with
+  match withPtrEqDecEq withPtrEq (fun _ _ _ _ => rfl) b.dataEdges s.dataEdges (fun _ => inferInstance) with
   | isTrue hdEq =>
-    if sameList b.negEdges s.negEdges && sameList b.unequal s.unequal && sameList b.noms s.noms &&
-        sameList b.anons s.anons && sameList b.negDataEdges s.negDataEdges &&
-        sameList b.dataConstraints s.dataConstraints then Id.run do
+    if sameList% b.negEdges s.negEdges && sameList% b.unequal s.unequal && sameList% b.noms s.noms &&
+        sameList% b.anons s.anons && sameList% b.negDataEdges s.negDataEdges &&
+        sameList% b.dataConstraints s.dataConstraints then Id.run do
       let added := b.labels.take (b.labels.length - s.labels.length)
       let mut nodeSet := old.nodeSet
       let mut newNodes : Array Nat := #[]
@@ -391,7 +392,7 @@ def extendBranchIndex {s : Branch} (old : BranchIndex s) (b : Branch)
             dataTouchNodes := dataTouchNodes.insert dp (x :: dataTouchNodes.getD dp [])
           | .dataMax _ _ _ => dataCardLabels := (x, c) :: dataCardLabels
           | _ => pure ()
-      let expandedSet := if sameList b.expanded s.expanded then old.expandedSet
+      let expandedSet := if sameList% b.expanded s.expanded then old.expandedSet
         else b.expanded.foldl (fun acc q => acc.insert q) {}
       return {
         nodes := if newNodes.isEmpty then old.nodes else old.nodes ++ newNodes.toList

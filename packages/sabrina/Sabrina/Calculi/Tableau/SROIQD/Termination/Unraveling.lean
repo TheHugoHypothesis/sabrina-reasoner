@@ -714,7 +714,7 @@ theorem infiniteChainBlocked_saturated :
     intro x _ n r c hl y _
     have hc : c = .top := by
       simp [chain_labels,nextLabel,onePrev,noPrev] at hl
-      grind
+      rcases hl with ⟨_, _, h⟩ | ⟨_, _, _, h⟩ <;> exact h
     subst c
     exact .inl (by simp [chain_labels])
   case maxBound =>

@@ -81,7 +81,7 @@ theorem Concept.ne_of_hashCode_ne {a b : Concept} (h : a.hashCode ≠ b.hashCode
     `decide` and `rfl` keep reducing the derived one. This definition is compiled before
     the `csimp` lemma, so its fallback still calls the structural comparison. -/
 def Concept.decEqFast : DecidableEq Concept := fun a b =>
-  withPtrEqDecEq a b fun _ =>
+  withPtrEqDecEq withPtrEq (fun _ _ _ _ => rfl) a b fun _ =>
     if h : a.hashCode = b.hashCode then instDecidableEqConcept a b
     else isFalse (Concept.ne_of_hashCode_ne h)
 
