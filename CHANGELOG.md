@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased (since v1.4.0)
+
+Lean 4.36.0, the last Konclude-solvable base-corpus failures closed, selectable DL and SWRL profiles, fast DL-safe SWRL entailment for agent workloads with a cached and patched verified model, and proofs for the SWRL ground-rule check. An audit also found that the runtime pipeline has no end-to-end theorem; ROADMAP *Verification status* lists every gap.
+
+### Added
+
+- Selectable semantics (`2d37f07`): `--dl-profile` (`owl2-dl`, `owl2-dl-strict`; `--strict-owl2dl` is an alias) and `--swrl-profile` (`dl-safe`, `bounded-successor`, `swrltab`), echoed in every response. `Semantics/Rules/SWRLTab` gives a stratified semantics for `abox:hasClass`, `tbox:isSubClassOf` and `tbox:isOWLClass`; `Services/Rules/SWRLTabExpand.expandRule_iff` proves the expansion into DL-safe rules exact given a correct subsumption table. Built-ins without semantics in the selected profile are rejected by name.
+- SQWRL queries are dropped before reasoning and counted in `ignored_sqwrl_queries` (`4dd7377`); `ore_ont_3726`, `ore_ont_7278` and `ore_ont_15753` now classify.
+- Session and query fast paths for rule ontologies:
+  - `runQuery` decides the entailment reduction with the fast SWRL check before the classification pipeline (`entailsBySWRLFast?`, `a96d4da`); asserted-fact queries on FPSO-BS went from >200 s to 3–6 s.
+  - `sabrina-session` caches the prepared closure and the consistency verdict (`a96d4da`): on FPSO-BS load 0.8 s, first consistency 1.8 s then 0 s.
+  - The fast check returns its verified CEGAR model (`SWRL.FastWitness`, `76d01f2`), cached by the session and reused by one-shot queries. `FastWitness.satisfies` re-runs `checkModel` with the query or its negation (61 ms on FPSO-BS) to decide one side without search (`5c20b24`); `satisfiesPatched` flips the query's fact (closed under the role hierarchy) and re-checks only the rules mentioning a changed name (`de428b1`). Session queries: `INDEPENDENT` 0.2 s when the flip checks, `REFUTED` 0.9 s, `ENTAILED` 0.5–1.2 s.
+  - Class-level queries use a witness assertion (`not_entailsWithRules_of_witnessAssertion`); refuted and independent ones take ~5 s.
+  - Named subsumptions are decided by restricted classification, with the engines first on large data ontologies (`0a9fa8b`); rule-ontology consistency falls back to rule-aware classification when the fast check cannot decide (`4c523cf`); queries, consistency and rule services use the complete engines, and bounded-successor applies in every command (`64840ed`).
+- Lenient OWL 2 DL: role-restriction violations are decided by the certified engines; `owl2-dl-strict` rejects them (`4004d5d`).
+- Proofs (`cfcc97f`): `findViolatedGroundRules_sound` (no violated ground instance ⇒ every DL-safe rule holds in the model, for any built-in semantics), `satisfiableWithRules_of_checkModel`, `FastWitness.satisfies_sound`, `FastWitness.satisfiesPatched_sound` (rules mentioning no changed name evaluate identically in the patched model), `checkModel_models`, `unfoldOntology_satisfies_bwd` and `normalizeWithDefs_satisfies_bwd`; all added to the headline axiom audit.
+- Kernel-verified inert head-object-property rule elimination (`dropInertHeadObjPropRules`) and custom/uninterpreted datatype sandwich (`CustomDatatypeSandwich.lean`) (`f8f2737`).
+- `scripts/regression_gate.py`: 15 structural canaries with wall-time and RSS budgets (`cff7d3c`).
+
+### Changed
+
+- Lean 4.35.0 → 4.36.0 (`b92a98d`). `withPtrEqDecEq` takes `withPtrEq` explicitly; the polymorphic `sameList` in `Search/Transitions.lean` became a call-site macro, since 4.36 refuses `withPtrEq` at a type variable. Classification and query times are unchanged within noise.
+- `findViolatedGroundRules` rewritten as small recursive functions (`groundBodyStatus`, `groundHeadStatus`, `checkGroundRule`, `scanInstances`, `scanRules`) with identical results and batching; the 90-query FPSO-BS replay matches every verdict.
+- Performance (`09f737e`–`2f2235f`): role-chain saturation and path facts, coupled certification, SAT search and UNSAT proving on large role-chain ontologies; `SharedModel` and `SatState` hot loops without array/HashSet cloning, bit-packed `visFlat`, flattened Step 6b/9 local-witness sets with dead-end fast paths; ParallelEL normalization dedup (`ore_ont_14607` OOM → 1.87 s); O(N) wider-data encoding and HashSet-indexed DataCSP (`ore_ont_10425` 60 s → 4.2 s); critical-ABox label queue fixes (`ore_ont_3077` 60 s → 21.7 s).
+- Coupled classifier: Priority 4 `unsupTBox` closure and a fast ABox refutation probe guarded to isolated ABoxes (`c4c1133`, `44b4ac7`), proving `ore_ont_1123` inconsistent in ~11 s (Konclude times out); `hubSatNodes` restricted to slice-hub ontologies (`553bfe3`).
+
+### Fixed
+
+- All Konclude-solvable failures on the 392-ontology base corpus (`ore_ont_14607`, `ore_ont_10425`, `ore_ont_15063`, `ore_ont_3077`, `qudt-owl`) (`f8f2737`): 389/392 verified. Extended ORE sample: 681/692 (292/300 unseen).
+- 12 ORE regressions, with size-free guards (`cff7d3c`).
+- Lean 4.36's `grind` produced an ill-typed proof term in `Termination/Unraveling.lean` (the kernel rejected it); replaced by an explicit case split.
+
+### Known gaps (see ROADMAP *Verification status*)
+
+- No end-to-end theorem for `classifyOntologyFastRuntime` / `realizeOntologyRuntime`; `normalizeEL` and `fastConsistencyCheck` are unproved; engines are proved under two semantics (`datatypeMap`, `realDatatypeMap`) without a checked bridge; the SWRL fast check is proved only from the CEGAR ontology onward.
+
 ## v1.4.0 (2026-12-06)
 
 Layered modular architecture, complete retirement of the legacy v1 pair pipeline, major coupled-classifier gap closure across ORE 2015, and contention-free parallel scaling with 8-way parallel saturation/context certification. Every answer remains proved or checked in Lean 4 with zero `sorry` and strictly standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
