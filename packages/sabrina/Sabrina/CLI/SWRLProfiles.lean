@@ -8,6 +8,7 @@ import Sabrina.Strategy.Pipeline.RealSemantics
 import Sabrina.Semantics.Rules.RealTransfer
 import Sabrina.Frontend.Preprocess.RealUnfold
 import Sabrina.Frontend.IO.FunctionalSyntax
+import Sabrina.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
 
 /-!
 # Applying the selected profiles in the CLI
@@ -96,15 +97,39 @@ def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
   (realSemanticsKey, toJson (if closure.rules.isEmpty then closure.ontology.realFreeUnfolded
     else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealSafeBuiltins closure.rules))
 
-/-- An entailment query is covered only when the query axiom is real-free as well, after
-    unfolding it with the ontology's datatype definitions when there are no rules
-    (`Ontology.queryRealFree`). -/
+/-- A rule-free ontology whose normalized problem has a wider data encoding
+    (`Ontology.realWider`): consistency, named subsumptions and named class assertions agree
+    under both datatype maps even with `owl:real` atoms (`WiderData.satisfiable_real_iff_wider`,
+    `entails_subClass_real_iff_wider`, `entails_classAssertion_real_iff_wider`). -/
+def widerRealCertified (closure : FunctionalSyntax.ResolvedOFNClosure) : Bool :=
+  closure.rules.isEmpty && closure.ontology.realWider
+
+/-- Upgrade `realSemanticsKey` for consistency, classification and realization answers, which
+    the wider transfer covers. Runs the encoding only when the real-free check failed. -/
+def withWiderRealSemantics (fields : List (String × Json))
+    (closure : FunctionalSyntax.ResolvedOFNClosure) : List (String × Json) :=
+  fields.map fun (k, v) =>
+    if k == realSemanticsKey && v != toJson true && widerRealCertified closure then
+      (k, toJson true)
+    else (k, v)
+
+/-- Query axioms the wider transfer covers: named subsumptions and named class assertions. -/
+def isNamedQuery : Axiom → Bool
+  | .subClassOf (.named _) (.named _) => true
+  | .classAssertion (.named _) (.named _) => true
+  | _ => false
+
+/-- An entailment query is covered when the query axiom is real-free as well, after unfolding
+    it with the ontology's datatype definitions when there are no rules
+    (`Ontology.queryRealFree`), or when it is a named query on a `widerRealCertified`
+    ontology. -/
 def withQueryRealSemantics (fields : List (String × Json))
     (closure : FunctionalSyntax.ResolvedOFNClosure) (q : Axiom) : List (String × Json) :=
   fields.map fun (k, v) =>
     if k == realSemanticsKey then
-      (k, toJson (v == toJson true &&
-        if closure.rules.isEmpty then closure.ontology.queryRealFree [q] else q.realFree))
+      (k, toJson ((v == toJson true &&
+        if closure.rules.isEmpty then closure.ontology.queryRealFree [q] else q.realFree) ||
+        (isNamedQuery q && widerRealCertified closure)))
     else (k, v)
 
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra

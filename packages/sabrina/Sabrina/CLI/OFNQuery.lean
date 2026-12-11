@@ -37,7 +37,7 @@ import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 
 namespace Sabrina.CLI.OFNQuery
 
-open Sabrina.CLI (response dropSQWRLQueries responseSQWRL profileScopeFields requestProfiles prepareSWRLProfile withQueryRealSemantics)
+open Sabrina.CLI (response dropSQWRLQueries responseSQWRL profileScopeFields requestProfiles prepareSWRLProfile withQueryRealSemantics withWiderRealSemantics)
 
 open Lean Sabrina.OWL2 Sabrina.OWL2.FunctionalSyntax Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes Sabrina.OWL2.Profile Sabrina.OWL2.EL
@@ -609,6 +609,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
   let (closure, profileFields) ← match prepareSWRLProfile opts.swrlProfile closure 8 with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false (("reason", toJson err) :: baseContext))
+  let profileFields := withWiderRealSemantics profileFields closure
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   let ont := closure.ontology
   if strictOwl2DL then
@@ -1081,6 +1082,7 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
   let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure numWorkers with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+  let profileFields := withWiderRealSemantics profileFields closure
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strict then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
@@ -1181,6 +1183,7 @@ def runRealize (j : Json) (cliStrict : Bool := false)
   let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure 8 with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+  let profileFields := withWiderRealSemantics profileFields closure
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strict then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then

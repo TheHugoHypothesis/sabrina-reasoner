@@ -541,8 +541,10 @@ private def realFreeMode (path : String) (catalog : Option String) : IO UInt32 :
   let o := closure.ontology
   let (rf, ms) ← timedIO fun _ => o.realFree
   let (rfu, msu) ← timedIO fun _ => o.realFreeUnfolded
+  let (rw, msw) ← timedIO fun _ => if rfu then false else o.realWider
   let bad := o.filter (fun a => !a.realFree)
-  line "realfree" [("axioms", toJson o.length), ("swrl_rules", toJson closure.rules.length),
+  line "realfree" [("real_wider", toJson rw), ("wider_ms", toJson msw),
+    ("wider_certified", toJson (Sabrina.CLI.widerRealCertified closure)),("axioms", toJson o.length), ("swrl_rules", toJson closure.rules.length),
     ("rules_real_free", toJson (Sabrina.OWL2.SWRL.rulesRealFree closure.rules)),
     ("rules_real_safe", toJson (Sabrina.OWL2.SWRL.rulesRealSafe closure.rules)),
     ("rules_real_safe_builtins", toJson (Sabrina.OWL2.SWRL.rulesRealSafeBuiltins closure.rules)),

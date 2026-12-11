@@ -2,6 +2,7 @@ import Sabrina.Semantics.OWL2.RealTransfer
 import Sabrina.Semantics.Rules.RealTransfer
 import Sabrina.Calculi.Saturation.ELNormalizeSound
 import Sabrina.Frontend.Preprocess.RealUnfold
+import Sabrina.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
 
 /-! # The runtime condition for the official semantics
 
@@ -114,5 +115,14 @@ private def s : ObjectProperty := .named "http://example.org/s"
   .subClassOf (.objectSome r (.intersection A B)) (.objectSome r (.intersection A B))]).isSome
 -- Inputs using the reserved auxiliary prefix are rejected.
 #guard (EL.normalizeEL [.subClassOf (.named (EL.elAuxPrefix ++ "0")) A]).isNone
+
+-- `owl:real` atoms: the wider encoding of the normalized problem decides `Ontology.realWider`.
+#guard Ontology.realWider [.subClassOf A (.dataSome p (.datatype owlReal))]
+#guard Ontology.realWider [.subClassOf A (.dataSome p (.restriction owlReal
+  [⟨xsd "minExclusive", ⟨"0", xsdInteger⟩⟩, ⟨xsd "maxExclusive", ⟨"1", xsdInteger⟩⟩])),
+  .subClassOf (.dataSome p (.datatype owlReal)) B]
+-- An ill-typed literal has no value, so the encoding fails.
+#guard !Ontology.realWider [.subClassOf A (.dataSome p (.datatype owlReal)),
+  .dataAssertion p (.named "http://example.org/a") ⟨"abc", xsdInteger⟩]
 
 end SabrinaTests.RealSemanticsTests
