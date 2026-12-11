@@ -631,6 +631,17 @@ def concreteDataClosed (o : Ontology) (rules : List SWRLRule) : Bool :=
   P.isEmpty || (!o.any (axiomDataOpen P) &&
     rules.all fun r => !r.body.any (atomDataOpen P false) && !r.head.any (atomDataOpen P true))
 
+/-- The rule uses a temporal built-in (`swrlb:addDayTimeDurationToDate`, …). The engine evaluates
+    these on `xsd:date`, `xsd:time` and duration literals, which are outside the OWL 2 datatype
+    map, and the official built-in semantics `realBuiltinSem` does not define them. -/
+def SWRLRule.hasTemporalBuiltin (r : SWRLRule) : Bool :=
+  (r.body ++ r.head).any fun | .builtinAtom b _ => isTemporalBuiltin b | _ => false
+
+/-- Concrete grounding gives exact answers: the data sources are closed
+    (`concreteDataClosed`) and no rule uses a temporal built-in. -/
+def concreteGroundingExact (o : Ontology) (rules : List SWRLRule) : Bool :=
+  concreteDataClosed o rules && !rules.any SWRLRule.hasTemporalBuiltin
+
 /-- Lower the rule set together so functional outputs can become candidate
     inputs of later rules. Uses Motik–Sattler–Studer auxiliary-guard encoding
     (`groundAllRulesWithGuard`) when `namedInds.length > 8` to avoid repeated

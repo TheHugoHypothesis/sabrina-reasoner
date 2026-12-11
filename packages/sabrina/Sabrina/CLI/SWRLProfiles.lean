@@ -97,19 +97,20 @@ def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
     String × Json :=
   (realSemanticsKey, toJson (if closure.rules.isEmpty then closure.ontology.realFreeUnfolded
     else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealSafeBuiltins closure.rules &&
-      SWRL.concreteDataClosed closure.ontology closure.rules))
+      SWRL.concreteGroundingExact closure.ontology closure.rules))
 
 /-- Response key: rules with data variables are grounded only on candidate literals, which is
-    complete only when `SWRL.concreteDataClosed` holds. When it fails, answers are still
-    returned but `lean_verified` is false. -/
-def dataClosedKey : String := "swrl_data_sources_closed"
+    complete only when `SWRL.concreteDataClosed` holds, and temporal built-ins have no official
+    semantics (`SWRL.concreteGroundingExact`). When it fails, answers are still returned but
+    `lean_verified` is false. -/
+def dataClosedKey : String := "swrl_grounding_exact"
 
 /-- Fields that withdraw verification when concrete grounding may be incomplete. Placed after
     the envelope, so its `lean_verified` overrides the envelope's (`Json.mkObj` keeps the last). -/
 def dataClosedFields (closure : FunctionalSyntax.ResolvedOFNClosure) (extra : List Axiom := []) :
     List (String × Json) :=
   if closure.rules.isEmpty then []
-  else if SWRL.concreteDataClosed closure.ontology closure.rules &&
+  else if SWRL.concreteGroundingExact closure.ontology closure.rules &&
       !extra.any (SWRL.queryDataOpen (SWRL.concreteSourceProps closure.ontology closure.rules)) then
     [(dataClosedKey, toJson true)]
   else [(dataClosedKey, toJson false), ("lean_verified", toJson false)]

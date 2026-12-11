@@ -732,7 +732,7 @@ private def constructorClock (h m s : BuiltinValue) : Option String := do
     let secondText ← secondsText seconds
     return padNumber 2 hour.toNat ++ ":" ++ padNumber 2 minute.toNat ++ ":" ++ secondText
 
-private def isTemporalBuiltin (b : IRI) : Bool :=
+def isTemporalBuiltin (b : IRI) : Bool :=
   (["dateTime", "date", "time", "yearMonthDuration", "dayTimeDuration",
     "addYearMonthDurations", "subtractYearMonthDurations", "multiplyYearMonthDurations",
     "divideYearMonthDurations", "addDayTimeDurations", "subtractDayTimeDurations",
