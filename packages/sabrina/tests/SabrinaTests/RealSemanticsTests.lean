@@ -1,5 +1,6 @@
 import Sabrina.Semantics.OWL2.RealTransfer
 import Sabrina.Semantics.Rules.RealTransfer
+import Sabrina.Calculi.Saturation.ELNormalizeSound
 
 /-! # The runtime condition for the official semantics
 
@@ -42,5 +43,20 @@ private def lit : Literal := ⟨"1", xsdInteger⟩
 -- The bridge itself.
 example (o : Ontology) (h : o.realFree = true) :
     Satisfiable datatypeMap o ↔ Satisfiable realDatatypeMap o := satisfiable_real_iff h
+
+-- `normalizeEL` accepts EL inputs after its freshness check (`normalizeEL_sat_iff` relies on it):
+-- nested conjunctions and existentials, equivalences, disjointness, domains and long chains.
+private def C : ClassExpr := .named "http://example.org/C"
+private def r : ObjectProperty := .named "http://example.org/r"
+private def s : ObjectProperty := .named "http://example.org/s"
+#guard (EL.normalizeEL [.subClassOf (.intersection A (.objectSome r (.intersection B C))) C,
+  .equivalentClasses [A, .objectSome s (.objectSome r B), .intersection B C],
+  .disjointClasses [A, B, .objectSome r C], .objectPropertyDomain r (.intersection A B),
+  .subObjectPropertyChain [r, s, r, s] s, .transitiveObjectProperty r]).isSome
+-- Reusing a conjunction hits the cache; the result is still accepted.
+#guard (EL.normalizeEL [.subClassOf (.intersection A B) C, .subClassOf C (.intersection A B),
+  .subClassOf (.objectSome r (.intersection A B)) (.objectSome r (.intersection A B))]).isSome
+-- Inputs using the reserved auxiliary prefix are rejected.
+#guard (EL.normalizeEL [.subClassOf (.named (EL.elAuxPrefix ++ "0")) A]).isNone
 
 end SabrinaTests.RealSemanticsTests

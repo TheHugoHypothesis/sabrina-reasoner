@@ -21,6 +21,8 @@ namespace Sabrina.OWL2.Classification
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.SROIQD
+open Sabrina.OWL2.SROIQD.Termination.WiderData (decideRealOntology? decideRealOntology_iff)
+open Sabrina.OWL2.SROIQD.Termination.ExactQuery (existsWitnessAxiom)
 
 /-! ## 1. The tableau branch -/
 
@@ -95,5 +97,106 @@ theorem counterBranch_sound {base : Ontology} {defs : Normalize.DatatypeDefs} {p
       (.subClassOf (.named thing) (.objectSome (.named topObjectProperty) e) :: base) := by
   rw [tryTableauSat_sound h, counterProblem_sat_iff, Normalize.normalizeWithDefs_witness_sat_iff hn hq]
   simp only [List.mem_singleton, exists_eq_left]
+
+/-! ## 4. Assembly -/
+
+theorem fastConsistencyCheckPlain_sound {o : Ontology} (ho : o.realFree = true) {b : Bool}
+    (h : fastConsistencyCheck.fastConsistencyCheckPlain o = some b) :
+    b = true ↔ Satisfiable realDatatypeMap o := by
+  unfold fastConsistencyCheck.fastConsistencyCheckPlain at h
+  dsimp only at h
+  split at h
+  · split at h
+    · rename_i elAxs hn
+      split at h
+      · rename_i m hd
+        cases h
+        exact elBranch_sound realDatatypeMap hn hd
+      · rename_i pf hd
+        cases h
+        exact elBranch_sound realDatatypeMap hn hd
+      · exact decideRealOntology_iff h
+    · exact decideRealOntology_iff h
+  · split at h
+    · rename_i defs p hn
+      split at h
+      · rename_i b' hb
+        cases h
+        rw [tableauBranch_sound hn hb, satisfiable_real_iff ho]
+      · exact decideRealOntology_iff h
+    · exact decideRealOntology_iff h
+
+/-- **`fastConsistencyCheck` is sound and complete for the OWL 2 semantics on real-free inputs**:
+    every answer it gives decides satisfiability under `realDatatypeMap`. -/
+theorem fastConsistencyCheck_sound {o : Ontology} (ho : o.realFree = true) {b : Bool}
+    (h : fastConsistencyCheck o = some b) : b = true ↔ Satisfiable realDatatypeMap o := by
+  unfold fastConsistencyCheck at h
+  split at h
+  · rename_i t top e base
+    split at h
+    · rename_i hcond
+      simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+      obtain ⟨rfl, rfl⟩ := hcond
+      dsimp only at h
+      split at h
+      · rename_i b' hfast
+        cases h
+        split at hfast
+        · rename_i defs p hn
+          split at hfast
+          · rename_i q hq
+            rw [counterBranch_sound hn hq hfast, satisfiable_real_iff ho]
+          · cases hfast
+        · cases hfast
+      · exact decideRealOntology_iff h
+    · exact fastConsistencyCheckPlain_sound ho h
+  · exact fastConsistencyCheckPlain_sound ho h
+
+/-- The same answers decide satisfiability under `datatypeMap`. -/
+theorem fastConsistencyCheck_sound_datatypeMap {o : Ontology} (ho : o.realFree = true) {b : Bool}
+    (h : fastConsistencyCheck o = some b) : b = true ↔ Satisfiable datatypeMap o :=
+  (fastConsistencyCheck_sound ho h).trans (satisfiable_real_iff ho).symm
+
+/-- On a real-free ontology, `fastConsistencyCheck` is exact on every ontology the classifier
+    and the realizer query: the added witness and counter-assertion axioms are real-free. -/
+theorem fastConsistencyCheck_solvesQueriesOf {o : Ontology} (ho : o.realFree = true) :
+    SolvesQueriesOf realDatatypeMap fastConsistencyCheck o := by
+  have hcons : ∀ ax : Axiom, ax.realFree = true → Ontology.realFree (ax :: o) = true :=
+    fun ax hax => by
+      simp only [Ontology.realFree, List.all_cons, Bool.and_eq_true] at ho ⊢
+      exact ⟨hax, ho⟩
+  exact ⟨fastConsistencyCheck_sound ho,
+    fun a b _ h => fastConsistencyCheck_sound
+      (hcons (existsWitnessAxiom (.intersection (.named a) (.complement (.named b)))) rfl) h,
+    fun c ind _ h => fastConsistencyCheck_sound
+      (hcons (.classAssertion (.complement (.named c)) (.named ind)) rfl) h⟩
+
+/-- **The runtime classifier is sound and complete for the OWL 2 semantics on real-free inputs.** -/
+theorem classifyOntologyRuntime_sound_complete {o : Ontology} (ho : o.realFree = true)
+    {decls : List FunctionalSyntax.EntityDecl} {h : ClassHierarchy}
+    (hcls : classifyOntologyRuntime o decls = some h) :
+    (h.consistent = false → ¬ Satisfiable realDatatypeMap o) ∧
+    (h.consistent = true →
+      Satisfiable realDatatypeMap o ∧
+      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ collectNamedClasses o decls ∧
+        Entails realDatatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ collectNamedClasses o decls ∧
+        b ∈ collectNamedClasses o decls ∧
+        Entails realDatatypeMap o [.subClassOf (.named a) (.named b)])) :=
+  classifyOntologyWith_sound_complete_on (fastConsistencyCheck_solvesQueriesOf ho) hcls
+
+/-- **The runtime realizer is sound and complete for the OWL 2 semantics on real-free inputs.** -/
+theorem realizeOntologyRuntime_sound_complete {o : Ontology} (ho : o.realFree = true)
+    {decls : List FunctionalSyntax.EntityDecl} {r : RealizationResult}
+    (hreal : realizeOntologyRuntime o decls = some r) :
+    (r.consistent = false → ¬ Satisfiable realDatatypeMap o) ∧
+    (r.consistent = true →
+      Satisfiable realDatatypeMap o ∧
+      ∀ e ∈ r.entries,
+        e.individual ∈ collectNamedIndividuals o decls ∧
+        (∀ c, c ∈ e.allTypes ↔ c ∈ collectNamedClasses o decls ∧
+          Entails realDatatypeMap o [.classAssertion (.named c) (.named e.individual)]) ∧
+        (∀ c ∈ e.directTypes, c ∈ e.allTypes)) :=
+  realizeOntologyWith_sound_complete_on (fastConsistencyCheck_solvesQueriesOf ho) hreal
 
 end Sabrina.OWL2.Classification

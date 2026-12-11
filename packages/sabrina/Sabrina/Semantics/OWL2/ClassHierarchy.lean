@@ -88,10 +88,13 @@ structure ClassHierarchy where
 def decidesSubsumption (solve : Ontology → Option Bool) (o : Ontology) (a b : IRI) : Option Bool :=
   (solve (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) :: o)).map (!·)
 
-theorem decidesSubsumption_iff {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
-    {o : Ontology} {a b : IRI} {res : Bool}
-    (h : decidesSubsumption solve o a b = some res) :
+/-- `decidesSubsumption_iff` needing the solver to be sound only on the witness ontology. -/
+theorem decidesSubsumption_iff_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    {o : Ontology} {a b : IRI}
+    (hsolve : ∀ {s}, solve (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) :: o) =
+      some s → (s = true ↔
+        Satisfiable dm (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) :: o)))
+    {res : Bool} (h : decidesSubsumption solve o a b = some res) :
     res = true ↔ Entails dm o [.subClassOf (.named a) (.named b)] := by
   simp only [decidesSubsumption, Option.map_eq_some_iff] at h
   obtain ⟨sat, hsat, rfl⟩ := h
@@ -107,14 +110,23 @@ theorem decidesSubsumption_iff {dm : DatatypeMap} {solve : Ontology → Option B
     simp only [Bool.not_true, Bool.false_eq_true, false_iff]
     exact hcnt.mp ((hsolve hsat).mp rfl)
 
+theorem decidesSubsumption_iff {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {a b : IRI} {res : Bool}
+    (h : decidesSubsumption solve o a b = some res) :
+    res = true ↔ Entails dm o [.subClassOf (.named a) (.named b)] :=
+  decidesSubsumption_iff_on hsolve h
+
 /-- Check `o ⊨ ClassAssertion(c, ind)` via any sound & complete consistency solver. -/
 def decidesInstance (solve : Ontology → Option Bool) (o : Ontology) (c ind : IRI) : Option Bool :=
   (solve (.classAssertion (.complement (.named c)) (.named ind) :: o)).map (!·)
 
-theorem decidesInstance_iff {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
-    {o : Ontology} {c ind : IRI} {res : Bool}
-    (h : decidesInstance solve o c ind = some res) :
+/-- `decidesInstance_iff` needing the solver to be sound only on the counter-assertion ontology. -/
+theorem decidesInstance_iff_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    {o : Ontology} {c ind : IRI}
+    (hsolve : ∀ {s}, solve (.classAssertion (.complement (.named c)) (.named ind) :: o) = some s →
+      (s = true ↔ Satisfiable dm (.classAssertion (.complement (.named c)) (.named ind) :: o)))
+    {res : Bool} (h : decidesInstance solve o c ind = some res) :
     res = true ↔ Entails dm o [.classAssertion (.named c) (.named ind)] := by
   simp only [decidesInstance, Option.map_eq_some_iff] at h
   obtain ⟨sat, hsat, rfl⟩ := h
@@ -129,6 +141,28 @@ theorem decidesInstance_iff {dm : DatatypeMap} {solve : Ontology → Option Bool
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, false_iff]
     exact hcnt.mp ((hsolve hsat).mp rfl)
+
+theorem decidesInstance_iff {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {c ind : IRI} {res : Bool}
+    (h : decidesInstance solve o c ind = some res) :
+    res = true ↔ Entails dm o [.classAssertion (.named c) (.named ind)] :=
+  decidesInstance_iff_on hsolve h
+
+/-- `solve` is sound and complete on `o` and on every ontology the classifier and the realizer
+    pass it for `o`: the subsumption witnesses and the instance counter-assertions. -/
+def SolvesQueriesOf (dm : DatatypeMap) (solve : Ontology → Option Bool) (o : Ontology) : Prop :=
+  (∀ {s}, solve o = some s → (s = true ↔ Satisfiable dm o)) ∧
+  (∀ a b : IRI, ∀ {s},
+    solve (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) :: o) = some s →
+    (s = true ↔ Satisfiable dm (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) :: o))) ∧
+  (∀ c ind : IRI, ∀ {s}, solve (.classAssertion (.complement (.named c)) (.named ind) :: o) = some s →
+    (s = true ↔ Satisfiable dm (.classAssertion (.complement (.named c)) (.named ind) :: o)))
+
+theorem SolvesQueriesOf.of_all {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o)) (o : Ontology) :
+    SolvesQueriesOf dm solve o :=
+  ⟨hsolve, fun _ _ _ h => hsolve h, fun _ _ _ h => hsolve h⟩
 
 private def filterMOption {α : Type} (p : α → Option Bool) : List α → Option (List α)
   | [] => some []
@@ -217,10 +251,10 @@ def classifyOntologyWith (solve : Ontology → Option Bool) (o : Ontology)
             directParents := computeDirectParents satClasses subs
           }
 
-/-- Kernel-checked soundness and completeness theorem for `classifyOntologyWith`. -/
-theorem classifyOntologyWith_sound_complete {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
-    {o : Ontology} {namedClasses : List IRI} {h : ClassHierarchy}
+/-- Soundness and completeness of `classifyOntologyWith` from a solver that is exact on the
+    ontologies it is called on. -/
+theorem classifyOntologyWith_sound_complete_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    {o : Ontology} (hS : SolvesQueriesOf dm solve o) {namedClasses : List IRI} {h : ClassHierarchy}
     (hcls : classifyOntologyWith solve o namedClasses = some h) :
     (h.consistent = false → ¬ Satisfiable dm o) ∧
     (h.consistent = true →
@@ -234,18 +268,31 @@ theorem classifyOntologyWith_sound_complete {dm : DatatypeMap} {solve : Ontology
   | false =>
     simp only [Bool.not_false, ↓reduceIte, Option.some.injEq] at hrest
     subst hrest
-    exact ⟨fun _ hsat => Bool.noConfusion ((hsolve hcons).mpr hsat), fun hc => by cases hc⟩
+    exact ⟨fun _ hsat => Bool.noConfusion ((hS.1 hcons).mpr hsat), fun hc => by cases hc⟩
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.bind_eq_some_iff,
       Option.map_eq_some_iff] at hrest
     obtain ⟨unsat, hunsat, subs, hsubs, rfl⟩ := hrest
-    refine ⟨(fun hc => by cases hc), fun _ => ⟨(hsolve hcons).mp rfl, ?_, ?_⟩⟩
-    · exact filterMOption_mem_iff (fun h => decidesSubsumption_iff hsolve h) hunsat
+    refine ⟨(fun hc => by cases hc), fun _ => ⟨(hS.1 hcons).mp rfl, ?_, ?_⟩⟩
+    · exact filterMOption_mem_iff (fun h => decidesSubsumption_iff_on (hS.2.1 _ _) h) hunsat
     · intro a b
       have hm := filterMOption_mem_iff (P := fun p : IRI × IRI =>
           Entails dm o [.subClassOf (.named p.1) (.named p.2)])
-        (fun {p b} hp => decidesSubsumption_iff hsolve hp) hsubs (a, b)
+        (fun {p b} hp => decidesSubsumption_iff_on (hS.2.1 _ _) hp) hsubs (a, b)
       simpa [mem_orderedPairs_iff, and_assoc] using hm
+
+/-- Kernel-checked soundness and completeness theorem for `classifyOntologyWith`. -/
+theorem classifyOntologyWith_sound_complete {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {namedClasses : List IRI} {h : ClassHierarchy}
+    (hcls : classifyOntologyWith solve o namedClasses = some h) :
+    (h.consistent = false → ¬ Satisfiable dm o) ∧
+    (h.consistent = true →
+      Satisfiable dm o ∧
+      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ Entails dm o [.subClassOf (.named c) (.named nothing)]) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔
+        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails dm o [.subClassOf (.named a) (.named b)])) :=
+  classifyOntologyWith_sound_complete_on (SolvesQueriesOf.of_all hsolve o) hcls
 
 /-! ### 3. ABox Realization -/
 
@@ -304,10 +351,11 @@ def realizeOntologyWith (solve : Ontology → Option Bool) (o : Ontology)
             directTypes := computeDirectTypes ts hier.subsumptions }) namedInds).map fun entries =>
         { consistent := true, individuals := namedInds, entries := entries }
 
-/-- Kernel-checked soundness and completeness theorem for `realizeOntologyWith`. -/
-theorem realizeOntologyWith_sound_complete {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
-    {o : Ontology} {namedClasses namedInds : List IRI} {r : RealizationResult}
+/-- Soundness and completeness of `realizeOntologyWith` from a solver that is exact on the
+    ontologies it is called on. -/
+theorem realizeOntologyWith_sound_complete_on {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    {o : Ontology} (hS : SolvesQueriesOf dm solve o) {namedClasses namedInds : List IRI}
+    {r : RealizationResult}
     (hreal : realizeOntologyWith solve o namedClasses namedInds = some r) :
     (r.consistent = false → ¬ Satisfiable dm o) ∧
     (r.consistent = true →
@@ -318,7 +366,7 @@ theorem realizeOntologyWith_sound_complete {dm : DatatypeMap} {solve : Ontology 
         (∀ c ∈ e.directTypes, c ∈ e.allTypes)) := by
   simp only [realizeOntologyWith, Option.bind_eq_some_iff] at hreal
   obtain ⟨hier, hcls, hrest⟩ := hreal
-  have ⟨hunsatCls, hsatCls⟩ := classifyOntologyWith_sound_complete hsolve hcls
+  have ⟨hunsatCls, hsatCls⟩ := classifyOntologyWith_sound_complete_on hS hcls
   cases hcon : hier.consistent with
   | false =>
     rw [hcon] at hrest
@@ -333,7 +381,22 @@ theorem realizeOntologyWith_sound_complete {dm : DatatypeMap} {solve : Ontology 
     obtain ⟨ind, hind, hfe⟩ := (mapMOption_mem hentries).1 e he
     simp only [Option.map_eq_some_iff] at hfe
     obtain ⟨ts, hts, rfl⟩ := hfe
-    refine ⟨hind, filterMOption_mem_iff (fun h => decidesInstance_iff hsolve h) hts, fun c hc => ?_⟩
+    refine ⟨hind, filterMOption_mem_iff (fun h => decidesInstance_iff_on (hS.2.2 _ _) h) hts,
+      fun c hc => ?_⟩
     exact (List.mem_filter.mp hc).1
+
+/-- Kernel-checked soundness and completeness theorem for `realizeOntologyWith`. -/
+theorem realizeOntologyWith_sound_complete {dm : DatatypeMap} {solve : Ontology → Option Bool}
+    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
+    {o : Ontology} {namedClasses namedInds : List IRI} {r : RealizationResult}
+    (hreal : realizeOntologyWith solve o namedClasses namedInds = some r) :
+    (r.consistent = false → ¬ Satisfiable dm o) ∧
+    (r.consistent = true →
+      Satisfiable dm o ∧
+      ∀ e ∈ r.entries,
+        e.individual ∈ namedInds ∧
+        (∀ c, c ∈ e.allTypes ↔ c ∈ namedClasses ∧ Entails dm o [.classAssertion (.named c) (.named e.individual)]) ∧
+        (∀ c ∈ e.directTypes, c ∈ e.allTypes)) :=
+  realizeOntologyWith_sound_complete_on (SolvesQueriesOf.of_all hsolve o) hreal
 
 end Sabrina.OWL2.Classification
