@@ -1,5 +1,6 @@
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Semantics.OWL2.RealTransfer
+import Sabrina.Calculi.Saturation.ELNormalizeSound
 
 /-! # Soundness of `fastConsistencyCheck`
 
@@ -55,6 +56,19 @@ theorem tableauBranch_sound {o : Ontology} {defs : Normalize.DatatypeDefs} {p : 
   (tryTableauSat_sound h).trans ((sat_iff_models_of_root_top (Normalize.normalizeWithDefs_root hn)).trans
     (Normalize.normalizeWithDefs_satisfiable_iff_models (fun _ h => h)
       (fun d => (DataRanges.lowerSmallRanges d).2) hn).symm)
+
+/-! ## 2. The EL++ branch -/
+
+/-- The EL++ engine on `normalizeEL o` decides satisfiability of `o` under any datatype map. -/
+theorem elBranch_sound (dm : DatatypeMap) {o : Ontology} {axs : List EL.ELAxiom}
+    {r : EL.ELModel ⊕ EL.ELProof}
+    (hn : EL.normalizeEL o = some axs) (h : EL.decideELConsistency axs = some r) :
+    (r.isLeft = true ↔ Satisfiable dm o) := by
+  rw [← EL.normalizeEL_sat_iff hn]
+  obtain ⟨hsat, hunsat⟩ := EL.decideELConsistency_sound_with dm (axs := axs)
+  cases r with
+  | inl m => exact ⟨fun _ => hsat m h, fun _ => rfl⟩
+  | inr pf => exact ⟨fun h' => (by cases h'), fun hs => absurd hs (hunsat pf h)⟩
 
 /-! ## 3. The counter-problem branch -/
 

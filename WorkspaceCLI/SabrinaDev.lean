@@ -21,6 +21,7 @@ sabrina-dev pair <file> <A IRI> <B IRI>            SAT search and refutation pro
 sabrina-dev concepts <file> <id>...                print interned concepts by id
 sabrina-dev paths <file> [--sat]                   role-chain automaton and path-fact diagnostics
 sabrina-dev realfree <file> [catalog]              axioms that keep answers from carrying over to owl:real semantics
+sabrina-dev elnorm <file>                          EL++ normalization of the EL axioms: fold vs. freshness-check time
 ```
 
 `critabox` reads optional environment variables: `SABRINA_DEV_INDS="a;b"` (individuals' nodes and
@@ -46,6 +47,7 @@ private def usage : String :=
   "  sabrina-dev stages <file> [sabrina-query flags]\n" ++
   "  sabrina-dev materialize <file> [sabrina-query flags]\n" ++
   "  sabrina-dev saturation <file> [-o <tsv>]\n" ++
+  "  sabrina-dev elnorm <file>\n" ++
   "  sabrina-dev critical <file> [--limit <n>]\n" ++
   "  sabrina-dev class <file> <class IRI> [--steps <n>]\n" ++
   "  sabrina-dev certify <file>\n" ++
@@ -543,8 +545,23 @@ private def realFreeMode (path : String) (catalog : Option String) : IO UInt32 :
     ("first", toJson ((bad.take 10).map fun a => (reprStr a).take 300))]
   return 0
 
+private def elNormMode (path : String) : IO UInt32 := do
+  let text ← IO.FS.readFile path
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast text [] false with
+    | .ok c => pure c
+    | .error e => IO.eprintln s!"parse error: {e}"; return 2
+  let o := closure.ontology.filter fun a => (EL.normAxiom a {}).isSome
+  let (st?, msFold) ← timedIO fun _ => o.foldlM (fun acc a => EL.normAxiom a acc) {}
+  let some st := st? | do line "elnorm" [("axioms", toJson o.length), ("fold", toJson false)]; return 1
+  let (fresh, msFresh) ← timedIO fun _ => EL.auxNamesFresh o st
+  line "elnorm" [("axioms", toJson o.length), ("el_axioms", toJson st.axs.length),
+    ("aux_classes", toJson st.clsDefs.length), ("aux_roles", toJson st.roleDefs.length),
+    ("fold_ms", toJson msFold), ("fresh_ms", toJson msFresh), ("fresh", toJson fresh)]
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["elnorm", file] => elNormMode file
   | ["realfree", file] => realFreeMode file none
   | ["realfree", file, cat] => realFreeMode file (some cat)
   | "concepts" :: file :: ids => conceptsMode file (ids.filterMap String.toNat?)

@@ -442,15 +442,18 @@ theorem checkELModel_counter_sub {axs : List ELAxiom} {m : ELModel} {a b u : IRI
 def elAuxPrefix : String := "urn:sabrina:el-aux:"
 def elRoleAuxPrefix : String := "urn:sabrina:el-role-aux:"
 
-private structure NormState where
+/-- Normalizer state. `clsDefs` maps each auxiliary class to the input subexpression it
+    abbreviates and `roleDefs` each auxiliary role to the input roles it composes; the soundness
+    proof (`ELNormalizeSound.lean`) interprets auxiliary names through them. -/
+structure NormState where
   nextId : Nat := 0
   axs : List ELAxiom := []
   clsDefs : List (IRI × ClassExpr) := []
-  roleDefs : List (IRI × IRI × IRI) := []
+  roleDefs : List (IRI × List IRI) := []
   interCache : Std.HashMap (IRI × IRI) IRI := {}
   someCache : Std.HashMap (IRI × IRI) IRI := {}
 
-private def normExpr (c : ClassExpr) (st : NormState) : Option (IRI × NormState) :=
+def normExpr (c : ClassExpr) (st : NormState) : Option (IRI × NormState) :=
   match c with
   | .named iri => some (iri, st)
   | .intersection a b => do
@@ -464,7 +467,7 @@ private def normExpr (c : ClassExpr) (st : NormState) : Option (IRI × NormState
       some (aux, { st2 with
         nextId := st2.nextId + 1
         axs := newAxs ++ st2.axs
-        clsDefs := (aux, .intersection (.named na) (.named nb)) :: st2.clsDefs
+        clsDefs := (aux, .intersection a b) :: st2.clsDefs
         interCache := st2.interCache.insert (na, nb) aux })
   | .objectSome (.named r) fill =>
     if r == topObjectProperty || r == bottomObjectProperty then none
@@ -478,14 +481,14 @@ private def normExpr (c : ClassExpr) (st : NormState) : Option (IRI × NormState
         some (aux, { st1 with
           nextId := st1.nextId + 1
           axs := newAxs ++ st1.axs
-          clsDefs := (aux, .objectSome (.named r) (.named nf)) :: st1.clsDefs
+          clsDefs := (aux, .objectSome (.named r) fill) :: st1.clsDefs
           someCache := st1.someCache.insert (r, nf) aux })
   | _ => none
 
 /-- Normalize `SubClassOf c1 c2` directly into primitive `ELAxiom`s whenever the top-level
     shape is already primitive (`A ⊑ ∃r.B`, `∃r.B ⊑ C`, `A ⊓ B ⊑ C`, `A ⊑ B ⊓ C`),
     avoiding unnecessary bidirectional auxiliary definitions that cause quadratic `existL` blowup. -/
-private def normSubClassOf (c1 c2 : ClassExpr) (st : NormState) : Option NormState :=
+def normSubClassOf (c1 c2 : ClassExpr) (st : NormState) : Option NormState :=
   match c1, c2 with
   | _, .intersection a b => do
     let (n1, st1) ← normExpr c1 st
@@ -513,7 +516,8 @@ private def normSubClassOf (c1 c2 : ClassExpr) (st : NormState) : Option NormSta
     let (n2, st2) ← normExpr c2 st1
     some { st2 with axs := .sub1 n1 n2 :: st2.axs }
 
-private def normChain (rs : List IRI) (sup : IRI) (st : NormState) : Option NormState :=
+/-- `pre` lists the input roles that the head of `rs` composes. -/
+def normChain (pre : List IRI) (rs : List IRI) (sup : IRI) (st : NormState) : Option NormState :=
   match rs with
   | [r1, r2] => some { st with axs := .roleChain r1 r2 sup :: st.axs }
   | r1 :: r2 :: r3 :: rest =>
@@ -521,23 +525,23 @@ private def normChain (rs : List IRI) (sup : IRI) (st : NormState) : Option Norm
     let st1 := { st with
       nextId := st.nextId + 1
       axs := .roleChain r1 r2 aux :: st.axs
-      roleDefs := (aux, r1, r2) :: st.roleDefs }
-    normChain (aux :: r3 :: rest) sup st1
+      roleDefs := (aux, pre ++ [r2]) :: st.roleDefs }
+    normChain (pre ++ [r2]) (aux :: r3 :: rest) sup st1
   | _ => none
 termination_by rs.length
 
-private def checkNamedObjProp : ObjectProperty → Option IRI
+def checkNamedObjProp : ObjectProperty → Option IRI
   | .named r => if r == topObjectProperty || r == bottomObjectProperty then none else some r
   | .inverse _ => none
 
-private def normPairs {α : Type} (f : α → α → NormState → Option NormState) :
+def normPairs {α : Type} (f : α → α → NormState → Option NormState) :
     List α → NormState → Option NormState
   | [], st => some st
   | x :: xs, st => do
     let st1 ← xs.foldlM (fun acc y => f x y acc) st
     normPairs f xs st1
 
-private def normAxiom (a : Axiom) (st : NormState) : Option NormState :=
+def normAxiom (a : Axiom) (st : NormState) : Option NormState :=
   match a with
   | .subClassOf c1 c2 => normSubClassOf c1 c2 st
   | .equivalentClasses cs =>
@@ -571,7 +575,9 @@ private def normAxiom (a : Axiom) (st : NormState) : Option NormState :=
   | .subObjectPropertyChain rs s => do
     let rns ← rs.mapM checkNamedObjProp
     let sn ← checkNamedObjProp s
-    normChain rns sn st
+    match rns with
+    | r1 :: _ => normChain [r1] rns sn st
+    | [] => none
   | .objectPropertyDomain r c => do
     let rn ← checkNamedObjProp r
     let (nc, st1) ← normExpr c st
@@ -614,6 +620,57 @@ private def axiomHasReservedELPrefix : Axiom → Bool
     (objPropIRI r).startsWith elRoleAuxPrefix
   | _ => false
 
+/-! #### Names of the input, and the freshness check on auxiliary names -/
+
+def elClassNames : ClassExpr → List IRI
+  | .named c => [c]
+  | .intersection a b => elClassNames a ++ elClassNames b
+  | .objectSome (.named _) c => elClassNames c
+  | _ => []
+
+def elRoleNames : ClassExpr → List IRI
+  | .intersection a b => elRoleNames a ++ elRoleNames b
+  | .objectSome (.named r) c => r :: elRoleNames c
+  | _ => []
+
+def objPropNames : ObjectProperty → List IRI
+  | .named r => [r]
+  | .inverse r => [r]
+
+/-- Class names of the axioms `normAxiom` accepts, with `owl:Thing` and `owl:Nothing`. -/
+def axiomELClassNames : Axiom → List IRI
+  | .subClassOf a b => elClassNames a ++ elClassNames b
+  | .equivalentClasses cs | .disjointClasses cs => cs.flatMap elClassNames
+  | .objectPropertyDomain _ c => elClassNames c
+  | _ => []
+
+def axiomELRoleNames : Axiom → List IRI
+  | .subClassOf a b => elRoleNames a ++ elRoleNames b
+  | .equivalentClasses cs | .disjointClasses cs => cs.flatMap elRoleNames
+  | .objectPropertyDomain r c => objPropNames r ++ elRoleNames c
+  | .subObjectProperty r s => objPropNames r ++ objPropNames s
+  | .equivalentObjectProperties rs => rs.flatMap objPropNames
+  | .transitiveObjectProperty r | .reflexiveObjectProperty r => objPropNames r
+  | .subObjectPropertyChain rs s => rs.flatMap objPropNames ++ objPropNames s
+  | _ => []
+
+def insertAll (seen : Std.HashSet IRI) (xs : List IRI) : Std.HashSet IRI :=
+  xs.foldl (fun acc x => acc.insert x) seen
+
+/-- `true` when `ks` has no duplicate and no element in `seen`. -/
+def freshKeys (seen : Std.HashSet IRI) : List IRI → Bool
+  | [] => true
+  | k :: ks => !seen.contains k && freshKeys (seen.insert k) ks
+
+/-- Auxiliary class names are pairwise distinct and are neither input class names nor
+    `owl:Thing`/`owl:Nothing`; the same for auxiliary roles against input roles and the
+    top/bottom roles. Linear time; it holds by construction (reserved prefixes), and the
+    soundness proof of `normalizeEL` relies on it. -/
+def auxNamesFresh (o : Ontology) (st : NormState) : Bool :=
+  freshKeys (insertAll {} (thing :: nothing :: o.flatMap axiomELClassNames)) (st.clsDefs.map Prod.fst) &&
+  freshKeys (insertAll {} (topObjectProperty :: bottomObjectProperty :: o.flatMap axiomELRoleNames))
+    (st.roleDefs.map Prod.fst)
+
 /-- Normalize an EL++ `Ontology` (provided no input symbol starts with the
     reserved internal auxiliary prefixes). Returns the normalized `ELAxiom` list.
     Runs in linear `O(|o|)` time without quadratic signature deduplication. -/
@@ -621,7 +678,7 @@ def normalizeEL (o : Ontology) : Option (List ELAxiom) := do
   if o.any axiomHasReservedELPrefix then
     none
   let st ← o.foldlM (fun acc a => normAxiom a acc) {}
-  some st.axs.reverse
+  if auxNamesFresh o st then some st.axs.reverse else none
 
 /-! ### Fast polynomial EL++ completion engine (O(1) HashSet/HashMap) -/
 
