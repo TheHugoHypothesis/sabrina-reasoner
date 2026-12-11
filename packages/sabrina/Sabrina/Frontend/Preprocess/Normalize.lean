@@ -2383,6 +2383,60 @@ private theorem dataHolds_withAnonymous_eq (i : Interpretation datatypeMap)
   | intersection a b iha ihb => exact propext (and_congr (iff_of_eq iha) (iff_of_eq ihb))
   | union a b iha ihb => exact propext (or_congr (iff_of_eq iha) (iff_of_eq ihb))
 
+/-- The witness ontology `⊤ ⊑ ∃ owl:topObjectProperty.e` with `base` is satisfiable iff some
+    model of the normalized base has an element in a query inclusion's left side and not in its
+    right side, where the inclusions come from `e ⊑ ⊥`. Anonymous individuals are allowed: the
+    same interpretation is used throughout. -/
+theorem normalizeWithDefs_witness_sat_iff {base : Ontology} {defs : DatatypeDefs} {p : Problem}
+    {e : ClassExpr} {qs : List Inclusion}
+    (hnorm : normalizeWithDefs base = some (defs, p))
+    (hq : queryToInclusions defs (.subClassOf e (.named nothing)) = some qs) :
+    Satisfiable datatypeMap
+        (.subClassOf (.named thing) (.objectSome (.named topObjectProperty) e) :: base) ↔
+      ∃ i : Interpretation datatypeMap, p.Models i ∧
+        ∃ q ∈ qs, ∃ x, SROIQD.holds i x q.sub ∧ ¬ SROIQD.holds i x q.sup := by
+  obtain ⟨o', _, _, hfwd, hlit, hbi, hbwd⟩ := normalizeWithDefs_props hnorm
+  unfold queryToInclusions at hq
+  obtain ⟨opt, hufQ, hraw⟩ := Option.bind_eq_some_iff.mp hq
+  cases opt with
+  | none => cases hraw
+  | some qAx' =>
+    have hqHolds : ∀ i : Interpretation datatypeMap,
+        axiomHolds i qAx' ↔ ∀ q ∈ qs, ∀ x, SROIQD.holds i x q.sub → SROIQD.holds i x q.sup :=
+      fun i => rawQueryToInclusions_holds_iff i hraw
+    have hW : ∀ i : Interpretation datatypeMap,
+        axiomHolds i (.subClassOf (.named thing) (.objectSome (.named topObjectProperty) e)) ↔
+          ¬ axiomHolds i (.subClassOf e (.named nothing)) := by
+      intro i
+      simp only [axiomHolds, classHolds, objectHolds, i.topObjectExt, true_and]
+      constructor
+      · intro h hall
+        obtain ⟨x⟩ := i.objectNonempty
+        obtain ⟨y, hy⟩ := h x (i.thingExt x)
+        exact i.nothingExt y (hall y hy)
+      · intro h _ _
+        exact Classical.byContradiction fun hn => h fun y hy => (hn ⟨y, hy⟩).elim
+    constructor
+    · rintro ⟨i, assign, hsat⟩
+      let j := i.withAnonymous assign
+      have hsatO : satisfies j base := fun ax hax => hsat ax (List.mem_cons_of_mem _ hax)
+      have hWj := hsat _ (List.mem_cons_self ..)
+      obtain ⟨hdefs, hm⟩ := hfwd j hsatO
+      have hnq : ¬ axiomHolds j qAx' := fun h =>
+        (hW j).mp hWj ((unfoldAxiom_fwd_iff hdefs hufQ).mp h)
+      rw [hqHolds] at hnq
+      refine ⟨j, hm, Classical.byContradiction fun hno => hnq fun q hqm x hs =>
+        Classical.byContradiction fun hns => hno ⟨q, hqm, x, hs, hns⟩⟩
+    · rintro ⟨i, hm, q, hqm, x, hs, hns⟩
+      have hnq' : ¬ axiomHolds i qAx' := fun h => hns ((hqHolds i).mp h q hqm x hs)
+      have hnq : ¬ axiomHolds (withExpandedDefs i defs hlit hbi) (.subClassOf e (.named nothing)) :=
+        fun h => hnq' ((unfoldAxiom_bwd_iff i hlit hbi hufQ).mp h)
+      have hsatO := hbwd i hlit hbi hm
+      refine ⟨withExpandedDefs i defs hlit hbi, satisfies_models fun ax hax => ?_⟩
+      rcases List.mem_cons.mp hax with rfl | hax'
+      · exact (hW _).mpr hnq
+      · exact hsatO ax hax'
+
 theorem query_entails_iff_inclusions {o : Ontology} {defs : DatatypeDefs} {p : Problem}
     {qAx : Axiom} {qs : List Inclusion}
     (hnorm : normalizeWithDefs o = some (defs, p))

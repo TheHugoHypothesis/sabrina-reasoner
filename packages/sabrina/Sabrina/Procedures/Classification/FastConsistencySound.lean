@@ -56,4 +56,30 @@ theorem tableauBranch_sound {o : Ontology} {defs : Normalize.DatatypeDefs} {p : 
     (Normalize.normalizeWithDefs_satisfiable_iff_models (fun _ h => h)
       (fun d => (DataRanges.lowerSmallRanges d).2) hn).symm)
 
+/-! ## 3. The counter-problem branch -/
+
+/-- `Problem.Models` does not read the root concept. -/
+theorem models_withRoot {dm : DatatypeMap} (i : Interpretation dm) (p : Problem) (r : Concept) :
+    Problem.Models i { p with root := r } ↔ Problem.Models i p :=
+  ⟨fun h => by cases h; constructor <;> assumption,
+   fun h => by cases h; constructor <;> assumption⟩
+
+theorem counterProblem_sat_iff (p : Problem) (q : Inclusion) :
+    (counterProblem p q).Sat ↔
+      ∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, holds i x q.sub ∧ ¬ holds i x q.sup := by
+  unfold Problem.Sat counterProblem
+  simp only [holds, holds_dual, models_withRoot]
+
+/-- The tableau on `counterProblem p q`, where `p` normalizes `base` and `q` is the single
+    inclusion of `e ⊑ ⊥`, decides `datatypeMap` satisfiability of `existsWitnessAxiom e :: base`. -/
+theorem counterBranch_sound {base : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem}
+    {e : ClassExpr} {q : Inclusion} {b : Bool}
+    (hn : Normalize.normalizeWithDefs base = some (defs, p))
+    (hq : Normalize.queryToInclusions defs (.subClassOf e (.named nothing)) = some [q])
+    (h : tryTableauSat (counterProblem p q) = some b) :
+    b = true ↔ Satisfiable datatypeMap
+      (.subClassOf (.named thing) (.objectSome (.named topObjectProperty) e) :: base) := by
+  rw [tryTableauSat_sound h, counterProblem_sat_iff, Normalize.normalizeWithDefs_witness_sat_iff hn hq]
+  simp only [List.mem_singleton, exists_eq_left]
+
 end Sabrina.OWL2.Classification
