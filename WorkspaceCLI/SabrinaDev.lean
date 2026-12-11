@@ -20,6 +20,7 @@ sabrina-dev critabox <file>                        critical-ABox model candidate
 sabrina-dev pair <file> <A IRI> <B IRI>            SAT search and refutation prover on A ⊓ ¬B at growing budgets
 sabrina-dev concepts <file> <id>...                print interned concepts by id
 sabrina-dev paths <file> [--sat]                   role-chain automaton and path-fact diagnostics
+sabrina-dev realfree <file> [catalog]              axioms that keep answers from carrying over to owl:real semantics
 ```
 
 `critabox` reads optional environment variables: `SABRINA_DEV_INDS="a;b"` (individuals' nodes and
@@ -521,8 +522,31 @@ private def conceptsMode (path : String) (ids : List Nat) : IO UInt32 := do
     line "concept" [("id", toJson j), ("concept", toJson shown)]
   return 0
 
+/-- Which axioms fail `Ontology.realFree`, the runtime check under which `datatypeMap` answers
+    are answers under `realDatatypeMap`. -/
+private def realFreeMode (path : String) (catalog : Option String) : IO UInt32 := do
+  let text ← IO.FS.readFile path
+  let lib ← match catalog with
+    | none => pure []
+    | some c => match ← Sabrina.CLI.ImportCatalog.loadOasisCatalog (System.FilePath.mk c) with
+      | .ok l => pure l
+      | .error e => IO.eprintln e; return 2
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast text lib false with
+    | .ok c => pure c
+    | .error e => IO.eprintln s!"parse error: {e}"; return 2
+  let o := closure.ontology
+  let (rf, ms) ← timedIO fun _ => o.realFree
+  let bad := o.filter (fun a => !a.realFree)
+  line "realfree" [("axioms", toJson o.length), ("swrl_rules", toJson closure.rules.length),
+    ("rules_real_free", toJson (Sabrina.OWL2.SWRL.rulesRealFree closure.rules)),
+    ("real_free", toJson rf), ("ms", toJson ms), ("failing", toJson bad.length),
+    ("first", toJson ((bad.take 10).map fun a => (reprStr a).take 300))]
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["realfree", file] => realFreeMode file none
+  | ["realfree", file, cat] => realFreeMode file (some cat)
   | "concepts" :: file :: ids => conceptsMode file (ids.filterMap String.toNat?)
   | ["paths", file] => pathsMode file false
   | ["paths", file, "--sat"] => pathsMode file true

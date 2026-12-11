@@ -4,6 +4,8 @@ import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.OWL2.ClassHierarchy
 import Sabrina.Services.Rules.SWRLTabExpand
 import Sabrina.Strategy.Pipeline.Runtime
+import Sabrina.Strategy.Pipeline.RealSemantics
+import Sabrina.Semantics.Rules.RealTransfer
 import Sabrina.Frontend.IO.FunctionalSyntax
 
 /-!
@@ -74,12 +76,31 @@ private def swrltabContext (closure : FunctionalSyntax.ResolvedOFNClosure) (numW
   -- An inconsistent base entails every subsumption; `a ⊑ a` always holds.
   return { classes, subsumes := fun a b => !h.consistent || a == b || subs.contains (a, b) }
 
+/-- Response key: the answer is exact under `realDatatypeMap`, the OWL 2 datatype map.
+    The engines are proved under `datatypeMap`; `satisfiable_real_iff`, `entails_real_iff` and,
+    with rules, `SWRL.satisfiableWithRules_real_iff` / `SWRL.entailsWithRules_real_iff` carry
+    their answers over when the ontology is real-free (`Ontology.realFree`: no `owl:real` atom,
+    `owl:topDataProperty` only as a superproperty, no datatype definition) and the rules are
+    real-free DL-safe rules (`SWRL.rulesRealFree`: no built-in, no data variable). -/
+def realSemanticsKey : String := "real_semantics_certified"
+
+/-- The runtime check behind `realSemanticsKey`, run once per loaded document. -/
+def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure) :
+    String × Json :=
+  (realSemanticsKey, toJson (closure.ontology.realFree &&
+    (closure.rules.isEmpty || (profile == .dlSafe && SWRL.rulesRealFree closure.rules))))
+
+/-- An entailment query is covered only when the query axiom is real-free as well. -/
+def withQueryRealSemantics (fields : List (String × Json)) (q : Axiom) : List (String × Json) :=
+  fields.map fun (k, v) =>
+    if k == realSemanticsKey then (k, toJson (v == toJson true && q.realFree)) else (k, v)
+
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
     response fields. -/
 def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure)
     (numWorkers : Nat) :
     Except String (FunctionalSyntax.ResolvedOFNClosure × List (String × Json)) := do
-  if closure.rules.isEmpty then return (closure, [])
+  if closure.rules.isEmpty then return (closure, [realSemanticsField profile closure])
   let mut closure := closure
   let mut extra : List (String × Json) := []
   if profile == .swrltab && closure.rules.any SWRL.SWRLTab.hasMetaBuiltin then
@@ -92,6 +113,6 @@ def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
     closure := { closure with rules := expanded }
   if let some err := closure.rules.findSome? fun r => (ruleBuiltins r).findSome? (builtinRejection profile) then
     throw err
-  return (closure, extra)
+  return (closure, realSemanticsField profile closure :: extra)
 
 end Sabrina.CLI

@@ -37,7 +37,7 @@ import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 
 namespace Sabrina.CLI.OFNQuery
 
-open Sabrina.CLI (response dropSQWRLQueries responseSQWRL profileScopeFields requestProfiles prepareSWRLProfile)
+open Sabrina.CLI (response dropSQWRLQueries responseSQWRL profileScopeFields requestProfiles prepareSWRLProfile withQueryRealSemantics)
 
 open Lean Sabrina.OWL2 Sabrina.OWL2.FunctionalSyntax Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes Sabrina.OWL2.Profile Sabrina.OWL2.EL
@@ -796,6 +796,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   let qAx ← match parseQueryAxiom prefixes queryText with
     | .ok a => pure a
     | .error err => return (2, response "UNSUPPORTED" false (("reason", toJson s!"OFN query parse error: {err}") :: baseContext))
+  let profileFields := withQueryRealSemantics profileFields qAx
+  let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strictOwl2DL then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms rawOnt qAx <|>
           StrictTyping.diagnoseRuleTyping closure.declarations closure.annotationAxioms rawOnt closure.rules then
@@ -1454,6 +1456,8 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
       | .ok a => pure a
       | .error err =>
         return (2, response "UNSUPPORTED" false [("reason", toJson s!"OFN query parse error: {err}"), ("query", toJson qText), ("scope", scope)])
+    let profileFields := withQueryRealSemantics profileFields qAx
+    let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
     if strict then
       if let some err := StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms closure.ontology qAx <|>
           StrictTyping.diagnoseRuleTyping closure.declarations closure.annotationAxioms closure.ontology closure.rules then

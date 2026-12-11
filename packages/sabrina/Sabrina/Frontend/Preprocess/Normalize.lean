@@ -1914,17 +1914,118 @@ theorem normalizeWithDefs_sat_iff {o : Ontology} {defs : DatatypeDefs} {p : Prob
 
 /-- A model `i` of the normalized problem gives a model of the source ontology that differs
     from `i` only on the defined datatypes. -/
-theorem normalizeWithDefs_satisfies_bwd {o : Ontology} {defs : DatatypeDefs} {p : Problem}
-    (h : normalizeWithDefs o = some (defs, p)) (i : Interpretation datatypeMap) (hi : p.Models i) :
+theorem normalizeWithDefs_satisfies_bwd_with {dm : DatatypeMap}
+    (builtin : ∀ t, dm.builtin t → datatypeMap.builtin t)
+    (lower : ∀ (d : DataRange) (i : Interpretation dm) (y : i.Data),
+      dataHolds i y (lowerSmallRanges d).1 ↔ dataHolds i y d)
+    {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+    (h : normalizeWithDefs o = some (defs, p)) (i : Interpretation dm) (hi : p.Models i) :
     ∃ (hlit : defs.lookup literalDatatype = none)
-      (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none),
+      (hbi : ∀ t, dm.builtin t → defs.lookup t = none),
       satisfies (withExpandedDefs i defs hlit hbi) o := by
   unfold normalizeWithDefs at h
   obtain ⟨⟨defs', o'⟩, huf, h2⟩ := Option.bind_eq_some_iff.mp h
   obtain ⟨p', hnorm, heq⟩ := Option.map_eq_some_iff.mp h2
   cases heq
-  exact unfoldOntology_satisfies_bwd (fun _ ht => ht) huf i
-    ((normalize_satisfies_iff i o' hnorm).mpr hi)
+  exact unfoldOntology_satisfies_bwd builtin huf i
+    ((normalize_satisfies_iff_with lower i o' hnorm).mpr hi)
+
+theorem normalizeWithDefs_satisfies_bwd {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+    (h : normalizeWithDefs o = some (defs, p)) (i : Interpretation datatypeMap) (hi : p.Models i) :
+    ∃ (hlit : defs.lookup literalDatatype = none)
+      (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none),
+      satisfies (withExpandedDefs i defs hlit hbi) o :=
+  normalizeWithDefs_satisfies_bwd_with (fun _ ht => ht) (fun d => (lowerSmallRanges d).2) h i hi
+
+/-- Every model of the source ontology is a model of its normalized problem, under the same
+    interpretation. -/
+theorem normalizeWithDefs_satisfies_fwd_with {dm : DatatypeMap}
+    (lower : ∀ (d : DataRange) (i : Interpretation dm) (y : i.Data),
+      dataHolds i y (lowerSmallRanges d).1 ↔ dataHolds i y d)
+    {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+    (h : normalizeWithDefs o = some (defs, p)) (i : Interpretation dm) (hs : satisfies i o) :
+    p.Models i := by
+  unfold normalizeWithDefs at h
+  obtain ⟨⟨defs', o'⟩, huf, h2⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨p', hnp, heq⟩ := Option.map_eq_some_iff.mp h2
+  cases heq
+  unfold unfoldOntology at huf
+  obtain ⟨defs'', hcd, h3⟩ := Option.bind_eq_some_iff.mp huf
+  cases hacyc : defsAcyclic defs'' with
+  | false => simp [hacyc] at h3
+  | true =>
+    simp only [hacyc, ↓reduceIte] at h3
+    obtain ⟨axs, hmap, heq2⟩ := Option.map_eq_some_iff.mp h3
+    cases heq2
+    obtain ⟨hmem, _, _, _⟩ := collectDefs_props hcd
+    obtain ⟨_, hb⟩ := mapM_unfold_mem hmap
+    have hdefs : DefsHold i defs := fun d body hl => hs _ (hmem d body hl)
+    have hsat' : satisfies i (axs.filterMap id) := by
+      intro ax' hax'
+      obtain ⟨opt, hopt, hval⟩ := List.mem_filterMap.mp hax'
+      cases opt with
+      | none => cases hval
+      | some a' =>
+        cases hval
+        obtain ⟨ax, hax, hufAx⟩ := hb (some ax') hopt
+        exact unfoldAxiom_fwd hdefs hufAx (hs ax hax)
+    exact (normalize_satisfies_iff_with lower i _ hnp).mp hsat'
+
+/-- Satisfiability of the source ontology is the existence of a model of the normalized
+    problem, for any datatype map. -/
+theorem normalizeWithDefs_satisfiable_iff_models {dm : DatatypeMap}
+    (builtin : ∀ t, dm.builtin t → datatypeMap.builtin t)
+    (lower : ∀ (d : DataRange) (i : Interpretation dm) (y : i.Data),
+      dataHolds i y (lowerSmallRanges d).1 ↔ dataHolds i y d)
+    {o : Ontology} {defs : DatatypeDefs} {p : Problem} (h : normalizeWithDefs o = some (defs, p)) :
+    Satisfiable dm o ↔ ∃ i : Interpretation dm, p.Models i := by
+  constructor
+  · rintro ⟨i, assign, hs⟩
+    exact ⟨_, normalizeWithDefs_satisfies_fwd_with lower h _ hs⟩
+  · rintro ⟨i, hm⟩
+    obtain ⟨hlit, hbi, hs⟩ := normalizeWithDefs_satisfies_bwd_with builtin lower h i hm
+    exact ⟨_, satisfies_models hs⟩
+
+/-- A named subsumption is entailed by the source ontology iff it holds in every model of the
+    normalized problem, for any datatype map. -/
+theorem normalizeWithDefs_entails_subClass_iff_models {dm : DatatypeMap}
+    (builtin : ∀ t, dm.builtin t → datatypeMap.builtin t)
+    (lower : ∀ (d : DataRange) (i : Interpretation dm) (y : i.Data),
+      dataHolds i y (lowerSmallRanges d).1 ↔ dataHolds i y d)
+    {o : Ontology} {defs : DatatypeDefs} {p : Problem} (h : normalizeWithDefs o = some (defs, p))
+    (a b : IRI) :
+    Entails dm o [.subClassOf (.named a) (.named b)] ↔
+      ∀ i : Interpretation dm, p.Models i → ∀ x, i.classes a x → i.classes b x := by
+  constructor
+  · intro hent i hm x hx
+    obtain ⟨hlit, hbi, hs⟩ := normalizeWithDefs_satisfies_bwd_with builtin lower h i hm
+    obtain ⟨_, hq⟩ := hent _ (satisfies_models hs)
+    exact hq _ (List.mem_singleton_self _) x hx
+  · intro hall i ⟨assign, hs⟩
+    refine ⟨assign, fun ax hax => ?_⟩
+    rw [List.mem_singleton.mp hax]
+    intro x hx
+    exact hall _ (normalizeWithDefs_satisfies_fwd_with lower h _ hs) x hx
+
+/-- A named class assertion is entailed by the source ontology iff it holds in every model of
+    the normalized problem, for any datatype map. -/
+theorem normalizeWithDefs_entails_classAssertion_iff_models {dm : DatatypeMap}
+    (builtin : ∀ t, dm.builtin t → datatypeMap.builtin t)
+    (lower : ∀ (d : DataRange) (i : Interpretation dm) (y : i.Data),
+      dataHolds i y (lowerSmallRanges d).1 ↔ dataHolds i y d)
+    {o : Ontology} {defs : DatatypeDefs} {p : Problem} (h : normalizeWithDefs o = some (defs, p))
+    (c a : IRI) :
+    Entails dm o [.classAssertion (.named c) (.named a)] ↔
+      ∀ i : Interpretation dm, p.Models i → i.classes c (i.individuals (.named a)) := by
+  constructor
+  · intro hent i hm
+    obtain ⟨hlit, hbi, hs⟩ := normalizeWithDefs_satisfies_bwd_with builtin lower h i hm
+    obtain ⟨_, hq⟩ := hent _ (satisfies_models hs)
+    exact hq _ (List.mem_singleton_self _)
+  · intro hall i ⟨assign, hs⟩
+    refine ⟨assign, fun ax hax => ?_⟩
+    rw [List.mem_singleton.mp hax]
+    exact hall _ (normalizeWithDefs_satisfies_fwd_with lower h _ hs)
 
 /-- Direct reduction of an unfolded OWL 2 DL query axiom into `SROIQD.Inclusion`s. -/
 def rawQueryToInclusions : Axiom → Option (List Inclusion)

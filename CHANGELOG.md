@@ -2,7 +2,7 @@
 
 ## Unreleased (since v1.4.0)
 
-Lean 4.36.0, the last Konclude-solvable base-corpus failures closed, selectable DL and SWRL profiles, fast DL-safe SWRL entailment for agent workloads with a cached and patched verified model, and proofs for the SWRL ground-rule check. An audit also found that the runtime pipeline has no end-to-end theorem; ROADMAP *Verification status* lists every gap.
+Lean 4.36.0, the last Konclude-solvable base-corpus failures closed, selectable DL and SWRL profiles, fast DL-safe SWRL entailment for agent workloads with a cached and patched verified model, proofs for the SWRL ground-rule check, and `realDatatypeMap` (OWL 2 with `owl:real`) as the official semantics, with a proved, runtime-checked bridge from the `datatypeMap` engines. An audit also found that the runtime pipeline has no end-to-end theorem; ROADMAP *Verification status* lists every gap.
 
 ### Added
 
@@ -16,6 +16,12 @@ Lean 4.36.0, the last Konclude-solvable base-corpus failures closed, selectable 
   - Named subsumptions are decided by restricted classification, with the engines first on large data ontologies (`0a9fa8b`); rule-ontology consistency falls back to rule-aware classification when the fast check cannot decide (`4c523cf`); queries, consistency and rule services use the complete engines, and bounded-successor applies in every command (`64840ed`).
 - Lenient OWL 2 DL: role-restriction violations are decided by the certified engines; `owl2-dl-strict` rejects them (`4004d5d`).
 - Proofs (`cfcc97f`): `findViolatedGroundRules_sound` (no violated ground instance ⇒ every DL-safe rule holds in the model, for any built-in semantics), `satisfiableWithRules_of_checkModel`, `FastWitness.satisfies_sound`, `FastWitness.satisfiesPatched_sound` (rules mentioning no changed name evaluate identically in the patched model), `checkModel_models`, `unfoldOntology_satisfies_bwd` and `normalizeWithDefs_satisfies_bwd`; all added to the headline axiom audit.
+- Official semantics (ROADMAP A1): `realDatatypeMap`, the OWL 2 datatype map with every real number in `owl:real`. On a *real-free* input, every `datatypeMap` answer is exact under it. Real-free means no `owl:real` atom, `owl:topDataProperty` only as a superproperty, no datatype definition, and only DL-safe rules without built-ins or data variables (`Ontology.realFree`, `SWRL.rulesRealFree`).
+  - Theorems: `satisfiable_real_iff` and `entails_real_iff` (`Semantics/OWL2/RealTransfer.lean`); `SWRL.satisfiableWithRules_real_iff` and `SWRL.entailsWithRules_real_iff`, for any built-in semantics on either side; `HierarchyCorrect.toReal`, with `classifyCoupled_real`, `classifyEnhancedStd_real`, `classifyExact_real` and `classifyPureSaturation_real`.
+  - Proof: models of either map convert to models of the other with the same objects. Fresh data elements (irrational cuts, or irrational witnesses) are added only to `owl:real`, and no data property takes them as values (`DataSim`).
+  - Also: `normalizeWithDefs_satisfiable_iff_models` and `normalizeWithDefs_entails_subClass_iff_models` relate a normalized problem's models to the source ontology for any datatype map.
+  - Runtime: every `sabrina-query` response after parsing, and the session's `load_tbox` and status responses, carry `real_semantics_certified`. `sabrina-dev realfree` lists the axioms that fail the check.
+  - Cost of the check: 0–1 ms on FPSO-BS, `ore_ont_10425` and `qudt-owl`; 9 ms on 344k axioms. 1416 of the 1425 corpus files under 5 MB pass, FPSO-BS among them. The alternative condition, `encodeWiderData` succeeding, took 11–208 ms and fails on `qudt-owl` (literals of user-defined datatypes).
 - Kernel-verified inert head-object-property rule elimination (`dropInertHeadObjPropRules`) and custom/uninterpreted datatype sandwich (`CustomDatatypeSandwich.lean`) (`f8f2737`).
 - `scripts/regression_gate.py`: 15 structural canaries with wall-time and RSS budgets (`cff7d3c`).
 
@@ -34,7 +40,7 @@ Lean 4.36.0, the last Konclude-solvable base-corpus failures closed, selectable 
 
 ### Known gaps (see ROADMAP *Verification status*)
 
-- No end-to-end theorem for `classifyOntologyFastRuntime` / `realizeOntologyRuntime`; `normalizeEL` and `fastConsistencyCheck` are unproved; engines are proved under two semantics (`datatypeMap`, `realDatatypeMap`) without a checked bridge; the SWRL fast check is proved only from the CEGAR ontology onward.
+- No end-to-end theorem for `classifyOntologyFastRuntime` / `realizeOntologyRuntime`; `normalizeEL` and `fastConsistencyCheck` are unproved. On inputs that are not real-free, `datatypeMap` answers do not carry over (the response says `real_semantics_certified: false`). The SWRL fast check is proved only from the CEGAR ontology onward.
 
 ## v1.4.0 (2026-12-06)
 

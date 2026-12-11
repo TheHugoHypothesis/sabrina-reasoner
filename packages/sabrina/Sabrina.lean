@@ -45,6 +45,9 @@ import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLTabExpand
 import Sabrina.Frontend.Preprocess.Interned
 import Sabrina.Semantics.OWL2.ClassHierarchy
+import Sabrina.Semantics.OWL2.RealTransfer
+import Sabrina.Semantics.OWL2.RealHierarchy
+import Sabrina.Semantics.Rules.RealTransfer
 import Sabrina.Semantics.OWL2.QueryEntailment
 import Sabrina.Semantics.Data.Datatypes.XMLLiteral
 import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
