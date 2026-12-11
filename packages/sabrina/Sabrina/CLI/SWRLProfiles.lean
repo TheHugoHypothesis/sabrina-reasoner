@@ -82,16 +82,17 @@ private def swrltabContext (closure : FunctionalSyntax.ResolvedOFNClosure) (numW
     with rules, `SWRL.satisfiableWithRules_real_iff` / `SWRL.entailsWithRules_real_iff` carry
     their answers over when the ontology is real-free (`Ontology.realFree`: no `owl:real` atom,
     `owl:topDataProperty` only as a superproperty, no datatype definition) and the rules are
-    real-free DL-safe rules (`SWRL.rulesRealFree`: no built-in, no data variable). Without rules,
-    datatype definitions are allowed when the ontology is real-free once they are unfolded
-    (`Ontology.realFreeUnfolded`; `satisfiable_real_iff'`, `entails_real_iff'`). -/
+    real-safe DL-safe rules (`SWRL.rulesRealSafe`: no built-in, every data variable bound by a
+    body data property atom). Without rules, datatype definitions are allowed when the ontology
+    is real-free once they are unfolded (`Ontology.realFreeUnfolded`; `satisfiable_real_iff'`,
+    `entails_real_iff'`). -/
 def realSemanticsKey : String := "real_semantics_certified"
 
 /-- The runtime check behind `realSemanticsKey`, run once per loaded document. -/
 def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure) :
     String × Json :=
   (realSemanticsKey, toJson (if closure.rules.isEmpty then closure.ontology.realFreeUnfolded
-    else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealFree closure.rules))
+    else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealSafe closure.rules))
 
 /-- An entailment query is covered only when the query axiom is real-free as well, after
     unfolding it with the ontology's datatype definitions when there are no rules

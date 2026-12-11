@@ -214,6 +214,8 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.Classification.HierarchyCorrect.toReal",
     "Sabrina.OWL2.SWRL.satisfiableWithRules_real_iff",
     "Sabrina.OWL2.SWRL.entailsWithRules_real_iff",
+    "Sabrina.OWL2.SWRL.satisfiesDLSafeRule_sim",
+    "Sabrina.OWL2.SWRL.rulesRealSafe_of_realFree",
     "Sabrina.OWL2.Classifiers.classifyCoupled_real",
     "Sabrina.OWL2.Classifiers.classifyEnhancedStd_real",
     "Sabrina.OWL2.Classifiers.classifyExact_real",

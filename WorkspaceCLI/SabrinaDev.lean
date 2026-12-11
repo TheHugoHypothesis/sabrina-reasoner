@@ -542,6 +542,7 @@ private def realFreeMode (path : String) (catalog : Option String) : IO UInt32 :
   let bad := o.filter (fun a => !a.realFree)
   line "realfree" [("axioms", toJson o.length), ("swrl_rules", toJson closure.rules.length),
     ("rules_real_free", toJson (Sabrina.OWL2.SWRL.rulesRealFree closure.rules)),
+    ("rules_real_safe", toJson (Sabrina.OWL2.SWRL.rulesRealSafe closure.rules)),
     ("real_free", toJson rf), ("ms", toJson ms), ("real_free_unfolded", toJson rfu),
     ("unfolded_ms", toJson msu), ("failing", toJson bad.length),
     ("first", toJson ((bad.take 10).map fun a => (reprStr a).take 300))]

@@ -38,6 +38,21 @@ private def lit : Literal := ⟨"1", xsdInteger⟩
   [.classAtom B (.var "y")]⟩]
 #guard rulesRealFree [⟨[.dataPropertyAtom p (.var "x") (.lit lit)], [.classAtom B (.var "x")]⟩]
 #guard !rulesRealFree [⟨[.dataPropertyAtom p (.var "x") (.var "v")], [.classAtom B (.var "x")]⟩]
+-- Data-safe rules: every data variable bound by a body data property atom.
+private def q' : IRI := "http://example.org/q"
+#guard rulesRealSafe [⟨[.dataPropertyAtom p (.var "x") (.var "v")], [.classAtom B (.var "x")]⟩]
+#guard rulesRealSafe [⟨[.dataPropertyAtom p (.var "x") (.var "v"),
+    .dataRangeAtom (.datatype xsdInteger) (.var "v")], [.dataPropertyAtom q' (.var "x") (.var "v")]⟩]
+-- Unbound: only in the head, or only in a data range atom.
+#guard !rulesRealSafe [⟨[.classAtom A (.var "x")], [.dataPropertyAtom q' (.var "x") (.var "v")]⟩]
+#guard !rulesRealSafe [⟨[.classAtom A (.var "x"), .dataRangeAtom (.datatype xsdInteger) (.var "v")],
+    [.classAtom B (.var "x")]⟩]
+-- Bound only through `owl:topDataProperty`, or with an `owl:real` range.
+#guard !rulesRealSafe [⟨[.dataPropertyAtom topDataProperty (.var "x") (.var "v")], [.classAtom B (.var "x")]⟩]
+#guard !rulesRealSafe [⟨[.dataPropertyAtom p (.var "x") (.var "v"),
+    .dataRangeAtom (.datatype owlReal) (.var "v")], [.classAtom B (.var "x")]⟩]
+#guard !rulesRealSafe [⟨[.builtinAtom "http://www.w3.org/2003/11/swrlb#greaterThan" [.lit lit, .lit lit]],
+    [.classAtom B (.var "x")]⟩]
 #guard !rulesRealFree [⟨[.builtinAtom "http://www.w3.org/2003/11/swrlb#greaterThan" [.lit lit, .lit lit]],
   [.classAtom B (.ind (.named "a"))]⟩]
 
