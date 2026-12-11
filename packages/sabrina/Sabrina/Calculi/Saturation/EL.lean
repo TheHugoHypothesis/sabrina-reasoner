@@ -376,6 +376,56 @@ theorem checkELModel_sound {axs : List ELAxiom} {m : ELModel}
     simp only [ELModel.checkAxiom, List.all_eq_true] at hchk
     intro x; exact hchk x.val x.property
 
+/-- The same finite model under any datatype map: data are `Option d.Value`, and only
+    `owl:topDataProperty` relates objects to data. EL axioms read only objects, classes and
+    object properties, which are those of `toInterpretation`. -/
+def ELModel.toInterpretationWith (d : DatatypeMap) (m : ELModel) (hne : m.nodes ≠ []) :
+    Interpretation d where
+  Object := { u : IRI // u ∈ m.nodes }
+  objectNonempty := match h : m.nodes with
+    | [] => absurd h hne
+    | x :: _ => ⟨⟨x, List.mem_cons_self ..⟩⟩
+  Data := Option d.Value
+  dataNonempty := ⟨none⟩
+  embedValue := some
+  embedValue_injective := fun h => Option.some.inj h
+  classes c x := m.hasCls c x.val = true
+  objectProperties r x y := m.hasEdge r x.val y.val = true
+  dataProperties p _ _ := p = topDataProperty
+  individuals _ := match h : m.nodes with
+    | [] => absurd h hne
+    | x :: _ => ⟨x, List.mem_cons_self ..⟩
+  datatypes r y :=
+    if r = literalDatatype then True else ∃ v, d.valueSpace r v ∧ some v = y
+  literalValue l := d.lexicalValue l
+  lexicalAgreement l v h := h
+  named _ := True
+  namedIndividual _ := trivial
+  thingExt := fun x => by simp [ELModel.hasCls]
+  nothingExt := fun x => by simp [ELModel.hasCls, thing, nothing]
+  topObjectExt := fun x y => by simp [ELModel.hasEdge]
+  bottomObjectExt := fun x y => by simp [ELModel.hasEdge, topObjectProperty, bottomObjectProperty]
+  topDataExt := fun _ _ => rfl
+  bottomDataExt := fun _ _ h => by simp [topDataProperty, bottomDataProperty] at h
+  literalDatatypeExt := fun _ => by simp
+  datatypeAgreement := fun r hr y => by
+    have hne' : r ≠ literalDatatype := fun he => d.literal_not_builtin (he ▸ hr)
+    simp only [hne', ↓reduceIte]
+
+theorem ELModel.toInterpretationWith_axiomHolds (d : DatatypeMap) (m : ELModel) (hne : m.nodes ≠ [])
+    (ea : ELAxiom) :
+    axiomHolds (m.toInterpretationWith d hne) ea.toAxiom = axiomHolds (m.toInterpretation hne) ea.toAxiom := by
+  cases ea <;> rfl
+
+theorem checkELModel_sound_with (d : DatatypeMap) {axs : List ELAxiom} {m : ELModel}
+    (hcheck : checkELModel axs m = true) :
+    ∃ hne : m.nodes ≠ [], satisfies (m.toInterpretationWith d hne) (elOntology axs) := by
+  obtain ⟨hne, hsat⟩ := checkELModel_sound hcheck
+  refine ⟨hne, fun ax hax => ?_⟩
+  obtain ⟨ea, hea, rfl⟩ := List.mem_map.mp hax
+  rw [ELModel.toInterpretationWith_axiomHolds]
+  exact hsat _ (List.mem_map_of_mem hea)
+
 theorem checkELModel_counter_sub {axs : List ELAxiom} {m : ELModel} {a b u : IRI}
     (hcheck : checkELModel axs m = true)
     (hu : u ∈ m.nodes) (ha : m.hasCls a u = true) (hb : m.hasCls b u = false) :
@@ -834,6 +884,31 @@ theorem decideELConsistency_sound {axs : List ELAxiom} :
         simp only [Option.some.injEq, Sum.inl.injEq] at hm; subst hm
         obtain ⟨hne, hsat⟩ := checkELModel_sound hchk
         exact ⟨ELModel.toInterpretation _ hne, satisfies_models hsat⟩
+      · simp at hm
+  · intro pf hpf
+    unfold decideELConsistency at hpf; dsimp only at hpf
+    split at hpf
+    · split at hpf
+      · rename_i hchk
+        simp only [Option.some.injEq, Sum.inr.injEq] at hpf; subst hpf
+        exact checkELProof_inconsistent hchk
+      · simp at hpf
+    · split at hpf <;> simp at hpf
+
+/-- `decideELConsistency` under any datatype map: EL axioms carry no data. -/
+theorem decideELConsistency_sound_with (d : DatatypeMap) {axs : List ELAxiom} :
+    (∀ m, decideELConsistency axs = some (.inl m) → Satisfiable d (elOntology axs)) ∧
+    (∀ pf, decideELConsistency axs = some (.inr pf) → ¬ Satisfiable d (elOntology axs)) := by
+  constructor
+  · intro m hm
+    unfold decideELConsistency at hm; dsimp only at hm
+    split at hm
+    · split at hm <;> simp at hm
+    · split at hm
+      · rename_i hchk
+        simp only [Option.some.injEq, Sum.inl.injEq] at hm; subst hm
+        obtain ⟨hne, hsat⟩ := checkELModel_sound_with d hchk
+        exact ⟨_, satisfies_models hsat⟩
       · simp at hm
   · intro pf hpf
     unfold decideELConsistency at hpf; dsimp only at hpf

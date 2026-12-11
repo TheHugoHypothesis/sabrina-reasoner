@@ -52,3 +52,4 @@ import Sabrina.Semantics.OWL2.QueryEntailment
 import Sabrina.Semantics.Data.Datatypes.XMLLiteral
 import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
+import Sabrina.Procedures.Classification.FastConsistencySound
