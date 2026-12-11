@@ -161,7 +161,8 @@ private def activeOntForServices (st : SessionState) (extraInds : List IRI := []
 
 private def profileFields (st : SessionState) : List (String × Json) :=
   Sabrina.CLI.profileScopeFields st.strict st.swrlProfile ++
-    [Sabrina.CLI.realSemanticsField st.swrlProfile (activeClosure st)]
+    [Sabrina.CLI.realSemanticsField st.swrlProfile (activeClosure st)] ++
+    Sabrina.CLI.dataClosedFields (activeClosure st)
 
 private def renderSessionJust (prov : List (Axiom × SWRL.SWRLRule)) (guardCls? : Option IRI)
     (J : Ontology) : List String :=

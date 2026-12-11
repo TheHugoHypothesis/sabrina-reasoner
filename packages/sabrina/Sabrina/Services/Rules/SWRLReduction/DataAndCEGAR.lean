@@ -437,13 +437,13 @@ private def dataCandidateSeed (o : Ontology) : DataCandidates :=
   o.flatMap fun a =>
     (Profile.axiomSig a).data.flatMap fun p => (axiomLiterals a).map (p, ·)
 
-private def dataPropertyClosure (o : Ontology) : List (IRI × IRI) :=
+def dataPropertyClosure (o : Ontology) : List (IRI × IRI) :=
   Sabrina.ALCH.closeIndexed (o.flatMap fun
     | .subDataProperty p q => [(p, q)]
     | .equivalentDataProperties ps => ps.flatMap fun p => ps.map (p, ·)
     | _ => [])
 
-private def sourceProperties (r : SWRLRule) (dv : IRI) : List IRI :=
+def sourceProperties (r : SWRLRule) (dv : IRI) : List IRI :=
   (r.body.filterMap fun
     | .dataPropertyAtom p _ (.var v) =>
       if v == dv && p != topDataProperty then some p else none
@@ -507,7 +507,7 @@ def groundRuleWithDataBuiltins (o : Ontology) (namedInds : List IRI) (r : SWRLRu
   let facts := expandDataCandidates (dataPropertyClosure o) (dataCandidateSeed o)
   return (← groundConcreteRule facts namedInds r).1
 
-private def needsConcreteGrounding (r : SWRLRule) : Bool := r.hasDVars || r.hasBuiltins
+def needsConcreteGrounding (r : SWRLRule) : Bool := r.hasDVars || r.hasBuiltins
 
 private abbrev ConcreteRuleInput := SWRLRule × SWRLRule × List IRI
 
@@ -569,6 +569,67 @@ private def groundConcreteRules (o : Ontology) (namedInds : List IRI)
   if hasGeneratedValueFeedback sub inputs then
     let _ ← groundConcreteRounds sub namedInds inputs seed false
   groundConcreteRounds sub namedInds inputs seed true
+
+/-! ### Closed data sources
+
+Concrete grounding binds a rule's data variables only to candidate literals. That is complete
+when the properties the variables read from (`concreteSourceProps`) never get a value that is not
+asserted: such a value comes only from a data restriction that forces one (`DataSomeValuesFrom`,
+`DataMinCardinality` or `DataExactCardinality` where it holds, `DataAllValuesFrom` or
+`DataMaxCardinality` where it fails) or is lost by keys. `concreteDataClosed` checks this. -/
+
+/-- The data properties concrete rules read from, closed downward under data property inclusion. -/
+def concreteSourceProps (o : Ontology) (rules : List SWRLRule) : List IRI :=
+  let concrete := (rules.map rollupLocalDataVars).filter needsConcreteGrounding
+  let srcs := (concrete.flatMap fun r => r.bodyNonBuiltinDVars.flatMap (sourceProperties r)).eraseDups
+  if srcs.isEmpty then []
+  else (srcs ++ (dataPropertyClosure o).filterMap fun (p, q) =>
+    if srcs.contains q then some p else none).eraseDups
+
+/-- `c` at polarity `pos` can force a value of a property in `P` that is not asserted. -/
+def dataOpenIn (P : List IRI) : Bool → ClassExpr → Bool
+  | pos, .complement c => dataOpenIn P (!pos) c
+  | pos, .intersection a b | pos, .union a b => dataOpenIn P pos a || dataOpenIn P pos b
+  | pos, .objectSome _ c | pos, .objectAll _ c | pos, .objectMin _ _ c => dataOpenIn P pos c
+  | pos, .objectMax _ _ c => dataOpenIn P (!pos) c
+  | _, .objectExact _ _ c => dataOpenIn P true c || dataOpenIn P false c
+  | pos, .dataSome p _ | pos, .dataMin _ p _ => pos && P.contains p
+  | pos, .dataAll p _ | pos, .dataMax _ p _ => !pos && P.contains p
+  | _, .dataExact _ p _ => P.contains p
+  | _, _ => false
+
+/-- `c` can force such a value at either polarity. -/
+def dataOpenBoth (P : List IRI) (c : ClassExpr) : Bool := dataOpenIn P true c || dataOpenIn P false c
+
+/-- The axiom can force a value of a property in `P` that is not asserted. -/
+def axiomDataOpen (P : List IRI) : Axiom → Bool
+  | .subClassOf a b => dataOpenIn P false a || dataOpenIn P true b
+  | .equivalentClasses cs => cs.any (dataOpenBoth P)
+  | .disjointClasses cs => cs.any (dataOpenIn P false)
+  | .disjointUnion _ cs => cs.any (dataOpenBoth P)
+  | .objectPropertyDomain _ c | .objectPropertyRange _ c | .dataPropertyDomain _ c
+  | .classAssertion c _ => dataOpenIn P true c
+  | .hasKey c _ dps => dps.any P.contains || dataOpenBoth P c
+  | _ => false
+
+/-- A query axiom can force such a value when asserted or negated (entailment checks add the
+    negation). -/
+def queryDataOpen (P : List IRI) : Axiom → Bool
+  | .classAssertion c _ => dataOpenBoth P c
+  | .subClassOf a b => dataOpenBoth P a || dataOpenBoth P b
+  | a => axiomDataOpen P a
+
+/-- The rule atom can force such a value: class atoms in heads, at either polarity in bodies. -/
+def atomDataOpen (P : List IRI) (head : Bool) : SWRLAtom → Bool
+  | .classAtom c _ => dataOpenIn P head c
+  | _ => false
+
+/-- Concrete grounding is complete for `o` and `rules`: no axiom and no rule can give a source
+    property of a data variable a value that is not asserted. -/
+def concreteDataClosed (o : Ontology) (rules : List SWRLRule) : Bool :=
+  let P := concreteSourceProps o rules
+  P.isEmpty || (!o.any (axiomDataOpen P) &&
+    rules.all fun r => !r.body.any (atomDataOpen P false) && !r.head.any (atomDataOpen P true))
 
 /-- Lower the rule set together so functional outputs can become candidate
     inputs of later rules. Uses Motik–Sattler–Studer auxiliary-guard encoding

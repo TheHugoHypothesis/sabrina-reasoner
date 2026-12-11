@@ -51,6 +51,7 @@ Lean 4.36.0, the last Konclude-solvable base-corpus failures closed, selectable 
 
 ### Fixed
 
+- Concrete SWRL grounding (rules with data variables and built-ins) tries only candidate literals, which misses values forced by data restrictions: an inconsistent ontology could be reported consistent and verified. Answers now carry `swrl_data_sources_closed`. When `SWRL.concreteDataClosed` fails, `lean_verified` and `real_semantics_certified` are false. `ore_ont_714` and `ore_ont_15993` are no longer certified. New W3C gate cases `SWRL-001` and `SWRL-002`.
 - All Konclude-solvable failures on the 392-ontology base corpus (`ore_ont_14607`, `ore_ont_10425`, `ore_ont_15063`, `ore_ont_3077`, `qudt-owl`) (`f8f2737`): 389/392 verified. Extended ORE sample: 681/692 (292/300 unseen).
 - 12 ORE regressions, with size-free guards (`cff7d3c`).
 - Responses from the grounding and exact-query helpers of `sabrina-query` (`decision_basis` `universal-grounding`, `ranked-role-bounds`, `sroiqd-real-query`, `sroiqd-exact-query`) lacked the profile fields, `real_semantics_certified` among them; they now carry them.

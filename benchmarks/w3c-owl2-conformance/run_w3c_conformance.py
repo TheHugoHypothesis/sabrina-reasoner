@@ -759,6 +759,52 @@ _:dangling rdf:first :A .
             "expect_verified": False,
         },
         {
+            # Inconsistent: a has some age >= 30 and some height <= 10, so the rule makes a Big.
+            # Concrete SWRL grounding sees only asserted literals and may miss it, so the
+            # response must not claim verification (`SWRL.concreteDataClosed` fails).
+            "id": "SWRL-001-UnassertedDataSourceNotVerified",
+            "payload": [
+                "sabrina-ofn-query-v1",
+                "swrl1",
+                """Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(:=<http://example.org/swrl1#>)
+Ontology(<http://example.org/swrl1>
+  Declaration(Class(:Big))
+  Declaration(DataProperty(:age))
+  Declaration(DataProperty(:height))
+  Declaration(NamedIndividual(:a))
+  ClassAssertion(DataSomeValuesFrom(:age DatatypeRestriction(xsd:integer xsd:minInclusive "30"^^xsd:integer)) :a)
+  ClassAssertion(DataSomeValuesFrom(:height DatatypeRestriction(xsd:integer xsd:maxInclusive "10"^^xsd:integer)) :a)
+  ClassAssertion(ObjectComplementOf(:Big) :a)
+  DLSafeRule(Body(DataPropertyAtom(:age Variable(<urn:swrl#x>) Variable(<urn:swrl#v>)) DataPropertyAtom(:height Variable(<urn:swrl#x>) Variable(<urn:swrl#h>)) BuiltInAtom(<http://www.w3.org/2003/11/swrlb#greaterThan> Variable(<urn:swrl#v>) Variable(<urn:swrl#h>))) Head(ClassAtom(:Big Variable(<urn:swrl#x>))))
+)""",
+            ],
+            "expect_verdict": None,
+            "expect_verified": False,
+        },
+        {
+            # The same rule with the values asserted: grounding is complete and the answer verified.
+            "id": "SWRL-002-AssertedDataSourceVerified",
+            "payload": [
+                "sabrina-ofn-query-v1",
+                "swrl2",
+                """Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(:=<http://example.org/swrl2#>)
+Ontology(<http://example.org/swrl2>
+  Declaration(Class(:Big))
+  Declaration(DataProperty(:age))
+  Declaration(DataProperty(:height))
+  Declaration(NamedIndividual(:a))
+  DataPropertyAssertion(:age :a "30"^^xsd:integer)
+  DataPropertyAssertion(:height :a "10"^^xsd:integer)
+  ClassAssertion(ObjectComplementOf(:Big) :a)
+  DLSafeRule(Body(DataPropertyAtom(:age Variable(<urn:swrl#x>) Variable(<urn:swrl#v>)) DataPropertyAtom(:height Variable(<urn:swrl#x>) Variable(<urn:swrl#h>)) BuiltInAtom(<http://www.w3.org/2003/11/swrlb#greaterThan> Variable(<urn:swrl#v>) Variable(<urn:swrl#h>))) Head(ClassAtom(:Big Variable(<urn:swrl#x>))))
+)""",
+            ],
+            "expect_verdict": "INCONSISTENT_ONTOLOGY",
+            "expect_verified": True,
+        },
+        {
             "id": "NonDL-008-AnonIndividualCycleRejected",
             "payload": [
                 "sabrina-ofn-query-v1",
@@ -888,7 +934,7 @@ def main() -> int:
         verified = bool(res.get("lean_verified", False))
         ok = (
             res.get("format") == "sabrina-result-v1"
-            and verdict == case["expect_verdict"]
+            and (case["expect_verdict"] is None or verdict == case["expect_verdict"])
             and verified == case["expect_verified"]
         )
         if ok:

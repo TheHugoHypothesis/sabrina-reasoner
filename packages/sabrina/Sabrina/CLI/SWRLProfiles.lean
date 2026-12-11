@@ -3,6 +3,7 @@ import Sabrina.Semantics.Rules.Profile
 import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.OWL2.ClassHierarchy
 import Sabrina.Services.Rules.SWRLTabExpand
+import Sabrina.Services.Rules.SWRLReduction.DataAndCEGAR
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Strategy.Pipeline.RealSemantics
 import Sabrina.Semantics.Rules.RealTransfer
@@ -95,7 +96,23 @@ def realSemanticsKey : String := "real_semantics_certified"
 def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure) :
     String × Json :=
   (realSemanticsKey, toJson (if closure.rules.isEmpty then closure.ontology.realFreeUnfolded
-    else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealSafeBuiltins closure.rules))
+    else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealSafeBuiltins closure.rules &&
+      SWRL.concreteDataClosed closure.ontology closure.rules))
+
+/-- Response key: rules with data variables are grounded only on candidate literals, which is
+    complete only when `SWRL.concreteDataClosed` holds. When it fails, answers are still
+    returned but `lean_verified` is false. -/
+def dataClosedKey : String := "swrl_data_sources_closed"
+
+/-- Fields that withdraw verification when concrete grounding may be incomplete. Placed after
+    the envelope, so its `lean_verified` overrides the envelope's (`Json.mkObj` keeps the last). -/
+def dataClosedFields (closure : FunctionalSyntax.ResolvedOFNClosure) (extra : List Axiom := []) :
+    List (String × Json) :=
+  if closure.rules.isEmpty then []
+  else if SWRL.concreteDataClosed closure.ontology closure.rules &&
+      !extra.any (SWRL.queryDataOpen (SWRL.concreteSourceProps closure.ontology closure.rules)) then
+    [(dataClosedKey, toJson true)]
+  else [(dataClosedKey, toJson false), ("lean_verified", toJson false)]
 
 /-- A rule-free ontology whose normalized problem has a wider data encoding
     (`Ontology.realWider`): consistency, named subsumptions and named class assertions agree
@@ -122,15 +139,18 @@ def isNamedQuery : Axiom → Bool
 /-- An entailment query is covered when the query axiom is real-free as well, after unfolding
     it with the ontology's datatype definitions when there are no rules
     (`Ontology.queryRealFree`), or when it is a named query on a `widerRealCertified`
-    ontology. -/
+    ontology. With rules, the query (asserted or negated) must also keep the data sources
+    closed (`dataClosedFields`). -/
 def withQueryRealSemantics (fields : List (String × Json))
     (closure : FunctionalSyntax.ResolvedOFNClosure) (q : Axiom) : List (String × Json) :=
-  fields.map fun (k, v) =>
+  let closedQ := dataClosedFields closure [q]
+  let closedOk := !closedQ.contains (dataClosedKey, toJson false)
+  (fields.map fun (k, v) =>
     if k == realSemanticsKey then
-      (k, toJson ((v == toJson true &&
+      (k, toJson ((v == toJson true && closedOk &&
         if closure.rules.isEmpty then closure.ontology.queryRealFree [q] else q.realFree) ||
         (isNamedQuery q && widerRealCertified closure)))
-    else (k, v)
+    else (k, v)) ++ closedQ
 
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
     response fields. -/
@@ -150,6 +170,6 @@ def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
     closure := { closure with rules := expanded }
   if let some err := closure.rules.findSome? fun r => (ruleBuiltins r).findSome? (builtinRejection profile) then
     throw err
-  return (closure, realSemanticsField profile closure :: extra)
+  return (closure, realSemanticsField profile closure :: extra ++ dataClosedFields closure)
 
 end Sabrina.CLI
