@@ -1798,9 +1798,11 @@ def checkModel (p : Problem) (m : SROIQDModel) : Bool :=
   checkModelBody p m &&
   m.graph.worlds.any (fun x => eval? m x p.root == some true)
 
-theorem checkModel_sound {p : Problem} {m : SROIQDModel} (h : checkModel p m = true) : p.Sat := by
+/-- A model accepted by `checkModel` is a model of the problem under its own interpretation. -/
+theorem checkModel_models {p : Problem} {m : SROIQDModel} (h : checkModel p m = true) :
+    p.Models m.toInterpretation := by
   unfold checkModel at h
-  obtain ⟨hbody, hroot⟩ := Bool.and_eq_true_iff.mp h
+  obtain ⟨hbody, _⟩ := Bool.and_eq_true_iff.mp h
   unfold checkModelBody at hbody
   dsimp only at hbody
   split at hbody
@@ -1843,9 +1845,7 @@ theorem checkModel_sound {p : Problem} {m : SROIQDModel} (h : checkModel p m = t
       hca⟩, hoa⟩, hnoa⟩, hsame⟩, hdiff⟩, hda⟩, hnda⟩
     rcases hord with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hordR, hordC⟩, hordRef⟩, hordIrr⟩, hordAsym⟩, hordDisj⟩, hordSubD⟩, hordDisjD⟩, hordKeys⟩,
       hordOA⟩, hordNOA⟩, hordFD⟩, hordDR⟩, hordDA⟩, hordNDA⟩
-    obtain ⟨x0, _, hx0⟩ := List.any_eq_true.mp hroot
-    have hx0' : holds m.toInterpretation x0 p.root := (eval?_sound m x0 p.root (beq_iff_eq.mp hx0)).mp rfl
-    refine ⟨m.toInterpretation, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, x0, hx0'⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · -- tbox
       intro q hq x hx
       exact checkGCIFast_sound m q (List.all_eq_true.mp htbox q hq) x hx
@@ -2083,6 +2083,14 @@ theorem checkModel_sound {p : Problem} {m : SROIQDModel} (h : checkModel p m = t
         cases hv'
         have hm := List.contains_iff_mem.mpr ((ModelIndex.mem_dataVals_iff m ral.1 (m.indVal ral.2.1) v).mpr hedge)
         rw [h1] at hm; cases hm
+
+theorem checkModel_sound {p : Problem} {m : SROIQDModel} (h : checkModel p m = true) : p.Sat := by
+  have hm := checkModel_models h
+  unfold checkModel at h
+  have hroot := (Bool.and_eq_true_iff.mp h).2
+  obtain ⟨x0, _, hx0⟩ := List.any_eq_true.mp hroot
+  exact ⟨m.toInterpretation, hm, x0,
+    (eval?_sound m x0 p.root (beq_iff_eq.mp hx0)).mp rfl⟩
 
 /-- Hash-indexed extraction of all `(c, d)` pairs (`c ∈ srcClasses`, `d ∈ dstClasses`,
     non-built-in) separated at some world of `m` (`c` holds and `d` does not). -/

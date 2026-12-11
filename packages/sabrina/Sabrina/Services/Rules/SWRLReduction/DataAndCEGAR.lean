@@ -739,35 +739,78 @@ private def filteredVarAssignments (m : SROIQDModel) (namedInds : List IRI)
       let rest := filteredVarAssignments m namedInds body vs
       cands.flatMap fun a => rest.map fun env => (v, a) :: env
 
+/-- Outcome of checking one ground rule instance in a finite model. -/
+inductive GroundCheck where
+  | ok
+  | violated
+  | unknown
+  deriving DecidableEq
+
+/-- The body of a ground instance: `some false` if an atom is false, otherwise `none` if an atom
+    cannot be evaluated, otherwise `some true`. -/
+private def groundBodyStatus (m : SROIQDModel) : List SWRLAtom → Option Bool
+  | [] => some true
+  | b :: bs =>
+    match evalGroundAtomInModel m b with
+    | some false => some false
+    | some true => groundBodyStatus m bs
+    | none => if groundBodyStatus m bs == some false then some false else none
+
+/-- The head of a ground instance whose body holds: the first atom that is not true decides. -/
+private def groundHeadStatus (m : SROIQDModel) : List SWRLAtom → GroundCheck
+  | [] => .ok
+  | h :: hs =>
+    match evalGroundAtomInModel m h with
+    | some true => groundHeadStatus m hs
+    | some false => .violated
+    | none => .unknown
+
+/-- Check one ground rule instance in `m`. -/
+private def checkGroundRule (m : SROIQDModel) (gr : SWRLRule) : GroundCheck :=
+  match groundBodyStatus m gr.body with
+  | some false => .ok
+  | none => .unknown
+  | some true => groundHeadStatus m gr.head
+
+/-- The ground instance of `r` for an assignment of its variables to named individuals. -/
+private def groundInstance (r : SWRLRule) (env : List (IRI × IRI)) : SWRLRule :=
+  r.subst (env.map fun (v, a) => (v, Individual.named a)) []
+
+private inductive ScanResult where
+  | abort
+  | full (acc : List SWRLRule)
+  | cont (acc : List SWRLRule)
+
+/-- Check the instances of `r` for `envs`, collecting violated ones (newest first) in `acc`. -/
+private def scanInstances (m : SROIQDModel) (maxBatch : Nat) (r : SWRLRule) :
+    List (List (IRI × IRI)) → List SWRLRule → ScanResult
+  | [], acc => .cont acc
+  | env :: envs, acc =>
+    let gr := groundInstance r env
+    match checkGroundRule m gr with
+    | .ok => scanInstances m maxBatch r envs acc
+    | .unknown => .abort
+    | .violated =>
+      if (gr :: acc).length ≥ maxBatch then .full (gr :: acc)
+      else scanInstances m maxBatch r envs (gr :: acc)
+
+private def scanRules (m : SROIQDModel) (namedInds : List IRI) (maxBatch : Nat) :
+    List SWRLRule → List SWRLRule → Option (List SWRLRule)
+  | [], acc => some acc.reverse
+  | r :: rs, acc =>
+    match scanInstances m maxBatch r (filteredVarAssignments m namedInds r.body r.iVars) acc with
+    | .abort => none
+    | .full acc => some acc.reverse
+    | .cont acc => scanRules m namedInds maxBatch rs acc
+
 /-- Find violated ground instances of multi-variable SWRL rules in a verified finite model `m`
     (batched up to `maxBatch` per CEGAR round).
     Returns `some []` if all groundings are verified satisfied in `m`,
-    `some grs` (non-empty) if violated ground instances are found, or `none` if uncertain. -/
+    `some grs` (non-empty) if violated ground instances are found, or `none` if uncertain.
+    `some []` is proved sound by `findViolatedGroundRules_sound`. -/
 def findViolatedGroundRules (m : SROIQDModel) (namedInds : List IRI)
-    (rules : List SWRLRule) (maxBatch : Nat := 64) : Option (List SWRLRule) := Id.run do
-  let mut violated : List SWRLRule := []
-  for r in rules do
-    let envs := filteredVarAssignments m namedInds r.body r.iVars
-    for env in envs do
-      let gr := r.subst (env.map fun (v, a) => (v, Individual.named a)) []
-      let mut bodyAllTrue := true
-      let mut bodyUncertain := false
-      for b in gr.body do
-        match evalGroundAtomInModel m b with
-        | some false => bodyAllTrue := false; break
-        | some true => pure ()
-        | none => bodyUncertain := true
-      if !bodyAllTrue then continue
-      if bodyUncertain then return none
-      for h in gr.head do
-        match evalGroundAtomInModel m h with
-        | some true => pure ()
-        | some false =>
-          violated := gr :: violated
-          if violated.length ≥ maxBatch then return some violated.reverse
-          break
-        | none => return none
-  return some violated.reverse
+    (rules : List SWRLRule) (maxBatch : Nat := 64) : Option (List SWRLRule) :=
+  scanRules m namedInds maxBatch rules []
 
 /-- Replace occurrences of a specific named individual `ind` with a fresh variable `v` in an `IArg`. -/
 private def abstractIndIArg (ind v : IRI) : IArg → IArg
@@ -1719,6 +1762,924 @@ def proposeAndVerifyModelForCEGAR (ont : Ontology) (namedInds : List IRI)
               if newAxs.isEmpty then .unknown else .violated newAxs
             | none => .unknown
 
+/-! ### 9. Soundness of the ground rule check
+
+`findViolatedGroundRules m namedInds rules = some []` means every DL-safe rule in `rules` holds
+in the interpretation of `m` (`findViolatedGroundRules_sound`). With `checkModel` on the
+normalized ontology this gives satisfiability with the rules
+(`satisfiableWithRules_of_checkModel`), which backs the verdicts of `FastWitness.satisfies`
+and `FastWitness.satisfiesPatched`. The interpretation is `m.toInterpretation` with the defined
+datatypes of the ontology reinterpreted (`Normalize.withExpandedDefs`), so that it also models
+the ontology before datatype unfolding. -/
+
+/-- The interpretation of a finite model, with the defined datatypes `defs` expanded. -/
+private abbrev modelInterp (m : SROIQDModel) (defs : Normalize.DatatypeDefs)
+    (hlit : defs.lookup literalDatatype = none)
+    (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none) : Interpretation datatypeMap :=
+  Normalize.withExpandedDefs m.toInterpretation defs hlit hbi
+
+private theorem mem_dataValues_iff' (m : SROIQDModel) (dp : IRI) (x : m.graph.World) (v : Value) :
+    v ∈ m.dataValues dp x ↔ m.hasDataEdge dp x v = true := by
+  simp only [SROIQDModel.dataValues, SROIQDModel.hasDataEdge, List.mem_eraseDups,
+    List.mem_filterMap, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
+  constructor
+  · rintro ⟨⟨r, w, val⟩, hmem, hif⟩
+    split at hif
+    · rename_i hcond
+      cases hif
+      exact ⟨(r, w, val), hmem, hcond, rfl⟩
+    · cases hif
+  · rintro ⟨⟨r, w, val⟩, hmem, ⟨rfl, rfl⟩, rfl⟩
+    exact ⟨(r, w, val), hmem, by simp⟩
+
+section GroundCheckSoundness
+
+variable (m : SROIQDModel) (defs : Normalize.DatatypeDefs)
+  (hlit : defs.lookup literalDatatype = none)
+  (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none)
+
+private theorem evalClassExprInModel_sound :
+    ∀ (c : ClassExpr) (w : m.graph.World) (b : Bool), evalClassExprInModel m w c = some b →
+      (b = true ↔ classHolds (modelInterp m defs hlit hbi) w c)
+  | .named c, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    by_cases h1 : c = thing
+    · subst h1; simp at h; subst h; simp [classHolds]
+    · by_cases h2 : c = nothing
+      · subst h2; simp [h1] at h; subst h; simp [classHolds, h1]
+      · have h1' : (c == thing) = false := by simpa using h1
+        have h2' : (c == nothing) = false := by simpa using h2
+        simp only [h1', h2', Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h; simp [classHolds, h1, h2]
+  | .complement c, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    obtain ⟨b', hb', rfl⟩ := Option.map_eq_some_iff.mp h
+    have ih := evalClassExprInModel_sound c w b' hb'
+    simp only [classHolds, ← ih]; cases b' <;> simp
+  | .intersection c d, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    cases hc : evalClassExprInModel m w c with
+    | none => simp [hc] at h
+    | some bc =>
+      cases hd : evalClassExprInModel m w d with
+      | none => simp [hc, hd] at h
+      | some bd =>
+        simp [hc, hd] at h; subst h
+        simp only [classHolds, ← evalClassExprInModel_sound c w bc hc,
+          ← evalClassExprInModel_sound d w bd hd, Bool.and_eq_true]
+  | .union c d, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    cases hc : evalClassExprInModel m w c with
+    | none => simp [hc] at h
+    | some bc =>
+      cases hd : evalClassExprInModel m w d with
+      | none => simp [hc, hd] at h
+      | some bd =>
+        simp [hc, hd] at h; subst h
+        simp only [classHolds, ← evalClassExprInModel_sound c w bc hc,
+          ← evalClassExprInModel_sound d w bd hd, Bool.or_eq_true]
+  | .oneOf inds, w, b, h => by
+    simp only [evalClassExprInModel, Option.some.injEq] at h
+    subst h; simp [classHolds, List.any_eq_true]
+  | .objectValue (.named r) ind, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    by_cases h1 : r = topObjectProperty
+    · subst h1; simp at h; subst h; simp [classHolds, objectHolds]
+    · by_cases h2 : r = bottomObjectProperty
+      · subst h2; simp [h1] at h; subst h; simp [classHolds, h1, objectHolds]
+      · have h1' : (r == topObjectProperty) = false := by simpa using h1
+        have h2' : (r == bottomObjectProperty) = false := by simpa using h2
+        simp only [h1', h2', Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h; simp [classHolds, objectHolds, h1, h2]
+  | .objectValue (.inverse r) ind, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    by_cases h1 : r = topObjectProperty
+    · subst h1; simp at h; subst h; simp [classHolds, objectHolds]
+    · by_cases h2 : r = bottomObjectProperty
+      · subst h2; simp [h1] at h; subst h; simp [classHolds, h1, objectHolds]
+      · have h1' : (r == topObjectProperty) = false := by simpa using h1
+        have h2' : (r == bottomObjectProperty) = false := by simpa using h2
+        simp only [h1', h2', Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h; simp [classHolds, objectHolds, h1, h2]
+  | .objectSelf (.named r), w, b, h => by
+    simp only [evalClassExprInModel] at h
+    by_cases h1 : r = topObjectProperty
+    · subst h1; simp at h; subst h; simp [classHolds, objectHolds]
+    · by_cases h2 : r = bottomObjectProperty
+      · subst h2; simp [h1] at h; subst h; simp [classHolds, h1, objectHolds]
+      · have h1' : (r == topObjectProperty) = false := by simpa using h1
+        have h2' : (r == bottomObjectProperty) = false := by simpa using h2
+        simp only [h1', h2', Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h; simp [classHolds, objectHolds, h1, h2]
+  | .objectSelf (.inverse r), w, b, h => by
+    simp only [evalClassExprInModel] at h
+    by_cases h1 : r = topObjectProperty
+    · subst h1; simp at h; subst h; simp [classHolds, objectHolds]
+    · by_cases h2 : r = bottomObjectProperty
+      · subst h2; simp [h1] at h; subst h; simp [classHolds, h1, objectHolds]
+      · have h1' : (r == topObjectProperty) = false := by simpa using h1
+        have h2' : (r == bottomObjectProperty) = false := by simpa using h2
+        simp only [h1', h2', Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h; simp [classHolds, objectHolds, h1, h2]
+  | .dataValue dp l, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    by_cases h1 : dp = topDataProperty
+    · subst h1; simp at h; subst h; simp [classHolds]
+    · by_cases h2 : dp = bottomDataProperty
+      · subst h2; simp [h1] at h; subst h; simp [classHolds, h1]
+      · have h1' : (dp == topDataProperty) = false := by simpa using h1
+        have h2' : (dp == bottomDataProperty) = false := by simpa using h2
+        simp only [h1', h2', Bool.false_eq_true, ↓reduceIte] at h
+        obtain ⟨v, hv, rfl⟩ := Option.map_eq_some_iff.mp h
+        simp [classHolds, h1, h2, hv]
+  | .dataSome dp dr, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    by_cases h0 : (dp == topDataProperty || dp == bottomDataProperty) = true
+    · simp [h0] at h
+    · simp only [h0, Bool.false_eq_true, ↓reduceIte] at h
+      obtain ⟨comp, _, rfl⟩ := Option.map_eq_some_iff.mp h
+      have ⟨h1, h2⟩ : dp ≠ topDataProperty ∧ dp ≠ bottomDataProperty := by
+        simpa [Bool.or_eq_true, beq_iff_eq, not_or] using h0
+      simp only [classHolds, List.any_eq_true, mem_dataValues_iff', h1, h2, ↓reduceIte]
+      constructor
+      · rintro ⟨v, hedge, hcomp⟩
+        exact ⟨some v, ⟨v, rfl, hedge⟩, (comp.holds_iff (modelInterp m defs hlit hbi) v).mp hcomp⟩
+      · rintro ⟨y, ⟨v, rfl, hedge⟩, hdata⟩
+        exact ⟨v, hedge, (comp.holds_iff (modelInterp m defs hlit hbi) v).mpr hdata⟩
+  | .objectSome .., _, _, h | .objectAll .., _, _, h | .objectMin .., _, _, h
+  | .objectMax .., _, _, h | .objectExact .., _, _, h | .dataAll .., _, _, h
+  | .dataMin .., _, _, h | .dataMax .., _, _, h | .dataExact .., _, _, h => by
+    simp [evalClassExprInModel] at h
+
+private theorem evalGroundAtomInModel_sound (bSem : BuiltinSemantics datatypeMap)
+    (σI : IRI → (modelInterp m defs hlit hbi).Object) (σD : IRI → (modelInterp m defs hlit hbi).Data) :
+    ∀ (a : SWRLAtom) (b : Bool), evalGroundAtomInModel m a = some b →
+      (b = true ↔ atomHolds bSem (modelInterp m defs hlit hbi) σI σD a)
+  | .classAtom c (.ind x), b, h => by
+    simp only [evalGroundAtomInModel] at h
+    exact evalClassExprInModel_sound m defs hlit hbi c _ b h
+  | .objectPropertyAtom (.named r) (.ind x) (.ind y), b, h => by
+    simp only [evalGroundAtomInModel] at h
+    by_cases h1 : r = topObjectProperty
+    · subst h1; simp at h; subst h; simp [atomHolds, objectHolds]
+    · by_cases h2 : r = bottomObjectProperty
+      · subst h2; simp [h1] at h; subst h; simp [atomHolds, objectHolds, h1]
+      · have h1' : (r == topObjectProperty) = false := by simpa using h1
+        have h2' : (r == bottomObjectProperty) = false := by simpa using h2
+        simp only [h1', h2', Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h; simp [atomHolds, objectHolds, evalIArg, h1, h2]
+  | .objectPropertyAtom (.inverse r) (.ind x) (.ind y), b, h => by
+    simp only [evalGroundAtomInModel] at h
+    by_cases h1 : r = topObjectProperty
+    · subst h1; simp at h; subst h; simp [atomHolds, objectHolds]
+    · by_cases h2 : r = bottomObjectProperty
+      · subst h2; simp [h1] at h; subst h; simp [atomHolds, objectHolds, h1]
+      · have h1' : (r == topObjectProperty) = false := by simpa using h1
+        have h2' : (r == bottomObjectProperty) = false := by simpa using h2
+        simp only [h1', h2', Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h; simp [atomHolds, objectHolds, evalIArg, h1, h2]
+  | .dataPropertyAtom p (.ind x) (.lit l), b, h => by
+    simp only [evalGroundAtomInModel] at h
+    by_cases h1 : p = topDataProperty
+    · subst h1; simp at h; subst h; simp [atomHolds]
+    · by_cases h2 : p = bottomDataProperty
+      · subst h2; simp [h1] at h; subst h; simp [atomHolds, h1]
+      · have h1' : (p == topDataProperty) = false := by simpa using h1
+        have h2' : (p == bottomDataProperty) = false := by simpa using h2
+        simp only [h1', h2', Bool.false_eq_true, ↓reduceIte] at h
+        obtain ⟨v, hv, rfl⟩ := Option.map_eq_some_iff.mp h
+        simp [atomHolds, evalIArg, evalDArg, h1, h2, hv]
+  | .sameIndividualAtom (.ind x) (.ind y), b, h => by
+    simp only [evalGroundAtomInModel, Option.some.injEq] at h
+    subst h; simp [atomHolds, evalIArg]
+  | .differentIndividualsAtom (.ind x) (.ind y), b, h => by
+    simp only [evalGroundAtomInModel, Option.some.injEq] at h
+    subst h; simp [atomHolds, evalIArg]
+  | .classAtom _ (.var _), _, h | .dataRangeAtom .., _, h
+  | .objectPropertyAtom (.named _) (.var _) _, _, h
+  | .objectPropertyAtom (.named _) (.ind _) (.var _), _, h
+  | .objectPropertyAtom (.inverse _) (.var _) _, _, h
+  | .objectPropertyAtom (.inverse _) (.ind _) (.var _), _, h
+  | .dataPropertyAtom _ (.var _) _, _, h | .dataPropertyAtom _ (.ind _) (.var _), _, h
+  | .sameIndividualAtom (.var _) _, _, h | .sameIndividualAtom (.ind _) (.var _), _, h
+  | .differentIndividualsAtom (.var _) _, _, h
+  | .differentIndividualsAtom (.ind _) (.var _), _, h | .builtinAtom .., _, h => by
+    simp [evalGroundAtomInModel] at h
+
+/-- An edge of an ordinary role leaves `x` in the graph. -/
+private theorem hasOut_of_edge {p : IRI} {x y : m.graph.World}
+    (h : (modelInterp m defs hlit hbi).objectProperties p x y) :
+    (p == topObjectProperty || (p != bottomObjectProperty &&
+      m.graph.edges.any fun (ep, src, _) => ep == p && src == x)) = true := by
+  by_cases h1 : p = topObjectProperty
+  · simp [h1]
+  · by_cases h2 : p = bottomObjectProperty
+    · subst h2; simp [h1] at h
+    · simp only [h1, h2, ↓reduceIte] at h
+      have hm : (p, x, y) ∈ m.graph.edges := List.contains_iff_mem.mp h
+      simp only [Bool.or_eq_true, beq_iff_eq, h1, false_or, Bool.and_eq_true, bne_iff_ne, ne_eq,
+        h2, not_false_eq_true, true_and, List.any_eq_true]
+      exact ⟨(p, x, y), hm, by simp⟩
+
+private theorem hasIn_of_edge {p : IRI} {x y : m.graph.World}
+    (h : (modelInterp m defs hlit hbi).objectProperties p x y) :
+    (p == topObjectProperty || (p != bottomObjectProperty &&
+      m.graph.edges.any fun (ep, _, dst) => ep == p && dst == y)) = true := by
+  by_cases h1 : p = topObjectProperty
+  · simp [h1]
+  · by_cases h2 : p = bottomObjectProperty
+    · subst h2; simp [h1] at h
+    · simp only [h1, h2, ↓reduceIte] at h
+      have hm : (p, x, y) ∈ m.graph.edges := List.contains_iff_mem.mp h
+      simp only [Bool.or_eq_true, beq_iff_eq, h1, false_or, Bool.and_eq_true, bne_iff_ne, ne_eq,
+        h2, not_false_eq_true, true_and, List.any_eq_true]
+      exact ⟨(p, x, y), hm, by simp⟩
+
+private theorem direct_of_edge {p : IRI} {x y : m.graph.World}
+    (h : (modelInterp m defs hlit hbi).objectProperties p x y) :
+    (p == topObjectProperty || (p != bottomObjectProperty && m.graph.edge p x y)) = true := by
+  by_cases h1 : p = topObjectProperty
+  · simp [h1]
+  · by_cases h2 : p = bottomObjectProperty
+    · subst h2; simp [h1] at h
+    · simp only [h1, h2, ↓reduceIte] at h
+      simp [h1, h2, h]
+
+/-- The candidate filter drops no individual that a satisfying assignment of the body uses. -/
+private theorem mem_candidateIndsForVar (bSem : BuiltinSemantics datatypeMap)
+    {namedInds : List IRI} {body : List SWRLAtom} {v a : IRI}
+    (σI : IRI → (modelInterp m defs hlit hbi).Object) (σD : IRI → (modelInterp m defs hlit hbi).Data)
+    (ha : a ∈ namedInds) (hσ : σI v = m.nomVal a)
+    (hbody : ∀ x ∈ body, atomHolds bSem (modelInterp m defs hlit hbi) σI σD x) :
+    a ∈ candidateIndsForVar m namedInds body v := by
+  unfold candidateIndsForVar
+  refine List.mem_filter.mpr ⟨ha, List.all_eq_true.mpr fun atom hat => ?_⟩
+  have hh := hbody atom hat
+  have hw : m.indVal (.named a) = m.nomVal a := rfl
+  rcases atom with ⟨c, x⟩ | ⟨_, _⟩ | ⟨r, x, y⟩ | ⟨_, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | ⟨_, _⟩
+  · cases x with
+    | ind _ => rfl
+    | var u =>
+      simp only
+      by_cases hu : u = v
+      · subst hu
+        simp only [beq_self_eq_true, ↓reduceIte, bne_iff_ne, ne_eq, hw]
+        intro hf
+        have := (evalClassExprInModel_sound m defs hlit hbi c _ false hf).mpr
+        simp only [atomHolds, evalIArg, hσ] at hh
+        exact absurd (this hh) (by simp)
+      · simp [hu]
+  · rfl
+  · cases r with
+    | named p =>
+      cases x with
+      | var u1 =>
+        cases y with
+        | var u2 =>
+          simp only [atomHolds, evalIArg, objectHolds] at hh
+          simp only [Bool.and_eq_true]
+          constructor
+          · by_cases hu : u1 = v
+            · subst hu; simp only [beq_self_eq_true, ↓reduceIte, hw]
+              rw [hσ] at hh; exact hasOut_of_edge m defs hlit hbi hh
+            · simp [hu]
+          · by_cases hu : u2 = v
+            · subst hu; simp only [beq_self_eq_true, ↓reduceIte, hw]
+              rw [hσ] at hh; exact hasIn_of_edge m defs hlit hbi hh
+            · simp [hu]
+        | ind b =>
+          simp only [atomHolds, evalIArg, objectHolds] at hh
+          by_cases hu : u1 = v
+          · subst hu; simp only [beq_self_eq_true, ↓reduceIte, hw]
+            rw [hσ] at hh; exact direct_of_edge m defs hlit hbi hh
+          · simp [hu]
+      | ind b =>
+        cases y with
+        | var u =>
+          simp only [atomHolds, evalIArg, objectHolds] at hh
+          by_cases hu : u = v
+          · subst hu; simp only [beq_self_eq_true, ↓reduceIte, hw]
+            rw [hσ] at hh; exact direct_of_edge m defs hlit hbi hh
+          · simp [hu]
+        | ind _ => rfl
+    | inverse p =>
+      cases x with
+      | var u1 =>
+        cases y with
+        | var u2 =>
+          simp only [atomHolds, evalIArg, objectHolds] at hh
+          simp only [Bool.and_eq_true]
+          constructor
+          · by_cases hu : u1 = v
+            · subst hu; simp only [beq_self_eq_true, ↓reduceIte, hw]
+              rw [hσ] at hh; exact hasIn_of_edge m defs hlit hbi hh
+            · simp [hu]
+          · by_cases hu : u2 = v
+            · subst hu; simp only [beq_self_eq_true, ↓reduceIte, hw]
+              rw [hσ] at hh; exact hasOut_of_edge m defs hlit hbi hh
+            · simp [hu]
+        | ind b =>
+          simp only [atomHolds, evalIArg, objectHolds] at hh
+          by_cases hu : u1 = v
+          · subst hu; simp only [beq_self_eq_true, ↓reduceIte, hw]
+            rw [hσ] at hh; exact direct_of_edge m defs hlit hbi hh
+          · simp [hu]
+      | ind b =>
+        cases y with
+        | var u =>
+          simp only [atomHolds, evalIArg, objectHolds] at hh
+          by_cases hu : u = v
+          · subst hu; simp only [beq_self_eq_true, ↓reduceIte, hw]
+            rw [hσ] at hh; exact direct_of_edge m defs hlit hbi hh
+          · simp [hu]
+        | ind _ => rfl
+  all_goals rfl
+
+private theorem mem_filteredVarAssignments {namedInds : List IRI} {body : List SWRLAtom}
+    (f : IRI → IRI) : ∀ (vars : List IRI),
+    (∀ v ∈ vars, f v ∈ candidateIndsForVar m namedInds body v) →
+    vars.map (fun v => (v, f v)) ∈ filteredVarAssignments m namedInds body vars
+  | [], _ => by simp [filteredVarAssignments]
+  | v :: vs, h => by
+    have hv := h v (List.mem_cons_self ..)
+    have hrest := mem_filteredVarAssignments f vs (fun u hu => h u (List.mem_cons_of_mem _ hu))
+    have hne : (candidateIndsForVar m namedInds body v).isEmpty = false := by
+      cases hc : candidateIndsForVar m namedInds body v with
+      | nil => rw [hc] at hv; cases hv
+      | cons => rfl
+    simp only [filteredVarAssignments, hne, Bool.false_eq_true, ↓reduceIte, List.map_cons]
+    exact List.mem_flatMap.mpr ⟨f v, hv, List.mem_map.mpr ⟨_, hrest, rfl⟩⟩
+
+private theorem lookup_map_pairs (f : IRI → IRI) (v : IRI) : ∀ vars : List IRI,
+    ((vars.map fun u => (u, f u)).map fun (u, a) => (u, Individual.named a)).lookup v =
+      if v ∈ vars then some (.named (f v)) else none
+  | [] => by simp
+  | u :: us => by
+    by_cases h : v = u
+    · subst h; simp
+    · have hb : (v == u) = false := by simpa using h
+      have ih := lookup_map_pairs f v us
+      simp only [List.map_map] at ih
+      simp only [List.map_cons, List.map_map, List.mem_cons, h, false_or]
+      unfold List.lookup
+      simp only [hb]
+      exact ih
+
+private theorem groundBodyStatus_false :
+    ∀ body, groundBodyStatus m body = some false → ∃ b ∈ body, evalGroundAtomInModel m b = some false
+  | [], h => by simp [groundBodyStatus] at h
+  | b :: bs, h => by
+    simp only [groundBodyStatus] at h
+    cases he : evalGroundAtomInModel m b with
+    | none =>
+      simp only [he] at h
+      by_cases hr : groundBodyStatus m bs = some false
+      · obtain ⟨x, hx, hxf⟩ := groundBodyStatus_false bs hr
+        exact ⟨x, List.mem_cons_of_mem _ hx, hxf⟩
+      · simp [hr] at h
+    | some bb =>
+      cases bb with
+      | false => exact ⟨b, List.mem_cons_self .., he⟩
+      | true =>
+        simp only [he] at h
+        obtain ⟨x, hx, hxf⟩ := groundBodyStatus_false bs h
+        exact ⟨x, List.mem_cons_of_mem _ hx, hxf⟩
+
+private theorem groundHeadStatus_ok :
+    ∀ head, groundHeadStatus m head = .ok → ∀ h ∈ head, evalGroundAtomInModel m h = some true
+  | [], _, h, hh => by cases hh
+  | x :: xs, hs, h, hh => by
+    simp only [groundHeadStatus] at hs
+    cases he : evalGroundAtomInModel m x with
+    | none => simp [he] at hs
+    | some bb =>
+      cases bb with
+      | false => simp [he] at hs
+      | true =>
+        simp only [he] at hs
+        rcases List.mem_cons.mp hh with rfl | hm
+        · exact he
+        · exact groundHeadStatus_ok xs hs h hm
+
+private theorem scanInstances_full_ne {maxBatch : Nat} {r : SWRLRule} :
+    ∀ envs acc acc', scanInstances m maxBatch r envs acc = .full acc' → acc' ≠ []
+  | [], _, _, h => by simp [scanInstances] at h
+  | env :: envs, acc, acc', h => by
+    simp only [scanInstances] at h
+    cases hc : checkGroundRule m (groundInstance r env) with
+    | ok => simp only [hc] at h; exact scanInstances_full_ne envs acc acc' h
+    | unknown => simp [hc] at h
+    | violated =>
+      simp only [hc] at h
+      split at h
+      · cases h; simp
+      · exact scanInstances_full_ne envs _ acc' h
+
+private theorem scanInstances_cont_nil {maxBatch : Nat} {r : SWRLRule} :
+    ∀ envs acc, scanInstances m maxBatch r envs acc = .cont [] →
+      acc = [] ∧ ∀ env ∈ envs, checkGroundRule m (groundInstance r env) = .ok
+  | [], acc, h => by simp [scanInstances] at h; exact ⟨h, by simp⟩
+  | env :: envs, acc, h => by
+    simp only [scanInstances] at h
+    cases hc : checkGroundRule m (groundInstance r env) with
+    | ok =>
+      simp only [hc] at h
+      obtain ⟨hacc, hall⟩ := scanInstances_cont_nil envs acc h
+      refine ⟨hacc, fun e he => ?_⟩
+      rcases List.mem_cons.mp he with rfl | hm
+      · exact hc
+      · exact hall e hm
+    | unknown => simp [hc] at h
+    | violated =>
+      simp only [hc] at h
+      split at h
+      · cases h
+      · exact absurd (scanInstances_cont_nil envs _ h).1 (by simp)
+
+private theorem scanRules_nil {namedInds : List IRI} {maxBatch : Nat} :
+    ∀ rules acc, scanRules m namedInds maxBatch rules acc = some [] →
+      acc = [] ∧ ∀ r ∈ rules, ∀ env ∈ filteredVarAssignments m namedInds r.body r.iVars,
+        checkGroundRule m (groundInstance r env) = .ok
+  | [], acc, h => by
+    simp only [scanRules, Option.some.injEq, List.reverse_eq_nil_iff] at h
+    exact ⟨h, by simp⟩
+  | r :: rs, acc, h => by
+    simp only [scanRules] at h
+    split at h
+    · cases h
+    · rename_i acc' hs
+      simp only [Option.some.injEq, List.reverse_eq_nil_iff] at h
+      exact absurd h (scanInstances_full_ne m _ _ _ hs)
+    · rename_i acc' hs
+      obtain ⟨hacc', hrest⟩ := scanRules_nil rs acc' h
+      subst hacc'
+      obtain ⟨hacc, hr⟩ := scanInstances_cont_nil m _ _ hs
+      refine ⟨hacc, fun r' hr' => ?_⟩
+      rcases List.mem_cons.mp hr' with rfl | hm
+      · exact hr
+      · exact hrest r' hm
+
+/-- A rule all of whose candidate ground instances check `ok` holds in the model. -/
+private theorem satisfiesDLSafeRule_of_groundOk (bSem : BuiltinSemantics datatypeMap)
+    {namedInds : List IRI} {r : SWRLRule}
+    (hok : ∀ env ∈ filteredVarAssignments m namedInds r.body r.iVars,
+      checkGroundRule m (groundInstance r env) = .ok) :
+    satisfiesDLSafeRule bSem namedInds (modelInterp m defs hlit hbi) r := by
+  classical
+  intro σI σD hbound hbody a ha
+  let f : IRI → IRI := fun v => if hv : v ∈ r.iVars then Classical.choose (hbound v hv) else ""
+  have hf : ∀ v ∈ r.iVars, f v ∈ namedInds ∧ σI v = m.nomVal (f v) := by
+    intro v hv
+    have hs := Classical.choose_spec (hbound v hv)
+    simp only [f, hv, dite_true]
+    exact hs
+  have hcand : ∀ v ∈ r.iVars, f v ∈ candidateIndsForVar m namedInds r.body v := fun v hv =>
+    mem_candidateIndsForVar m defs hlit hbi bSem σI σD (hf v hv).1 (hf v hv).2 hbody
+  have hck := hok _ (mem_filteredVarAssignments m f r.iVars hcand)
+  let envI := (r.iVars.map fun u => (u, f u)).map fun (u, a) => (u, Individual.named a)
+  have hσ : applyEnvI (modelInterp m defs hlit hbi) envI σI = σI := by
+    funext v
+    by_cases hv : v ∈ r.iVars
+    · simp only [applyEnvI, envI, lookup_map_pairs, hv, ↓reduceIte]
+      exact ((hf v hv).2).symm
+    · simp only [applyEnvI, envI, lookup_map_pairs, hv, ↓reduceIte]
+  have hD : applyEnvD (modelInterp m defs hlit hbi) [] σD = σD := by funext v; rfl
+  have hsubst : ∀ x, atomHolds bSem (modelInterp m defs hlit hbi) σI σD (x.subst envI []) ↔
+      atomHolds bSem (modelInterp m defs hlit hbi) σI σD x := by
+    intro x; rw [atomHolds_subst_iff, hσ, hD]
+  unfold checkGroundRule at hck
+  cases hb : groundBodyStatus m (groundInstance r (r.iVars.map fun u => (u, f u))).body with
+  | none => simp [hb] at hck
+  | some bb =>
+    cases bb with
+    | false =>
+      obtain ⟨b, hbm, hbf⟩ := groundBodyStatus_false m _ hb
+      simp only [groundInstance, SWRLRule.subst] at hbm
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hbm
+      have := (evalGroundAtomInModel_sound m defs hlit hbi bSem σI σD _ false hbf).mpr
+        ((hsubst x).mpr (hbody x hx))
+      cases this
+    | true =>
+      simp only [hb] at hck
+      have hh := groundHeadStatus_ok m _ hck
+      have hmem : a.subst envI [] ∈ (groundInstance r (r.iVars.map fun u => (u, f u))).head := by
+        simp only [groundInstance, SWRLRule.subst]; exact List.mem_map_of_mem ha
+      exact (hsubst a).mp
+        ((evalGroundAtomInModel_sound m defs hlit hbi bSem σI σD _ true (hh _ hmem)).mp rfl)
+
+end GroundCheckSoundness
+
+/-- Soundness of the ground rule check: when `findViolatedGroundRules` finds no violated
+    instance, every rule holds in the model's interpretation (for any reinterpretation of
+    defined datatypes and any built-in semantics; the check never evaluates built-ins). -/
+theorem findViolatedGroundRules_sound (bSem : BuiltinSemantics datatypeMap) {m : SROIQDModel}
+    {namedInds : List IRI} {rules : List SWRLRule} {maxBatch : Nat}
+    (h : findViolatedGroundRules m namedInds rules maxBatch = some [])
+    (defs : Normalize.DatatypeDefs) (hlit : defs.lookup literalDatatype = none)
+    (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none) :
+    ∀ r ∈ rules, satisfiesDLSafeRule bSem namedInds
+      (Normalize.withExpandedDefs m.toInterpretation defs hlit hbi) r := fun r hr =>
+  satisfiesDLSafeRule_of_groundOk m defs hlit hbi bSem ((scanRules_nil m rules [] h).2 r hr)
+
+/-- A model accepted by `checkModel` for the normalized ontology, in which every rule holds
+    (after reinterpreting defined datatypes), shows the ontology satisfiable with the rules. -/
+theorem satisfiableWithRules_of_checkModel_of_rules (bSem : BuiltinSemantics datatypeMap)
+    {o : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem} {m : SROIQDModel}
+    {namedInds : List IRI} {rules : List SWRLRule}
+    (hn : Normalize.normalizeWithDefs o = some (defs, p)) (hc : checkModel p m = true)
+    (hr : ∀ (hlit : defs.lookup literalDatatype = none)
+      (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none),
+      ∀ r ∈ rules, satisfiesDLSafeRule bSem namedInds
+        (Normalize.withExpandedDefs m.toInterpretation defs hlit hbi) r) :
+    SatisfiableWithRules datatypeMap bSem namedInds o rules := by
+  obtain ⟨hlit, hbi, hsat⟩ := Normalize.normalizeWithDefs_satisfies_bwd hn _ (checkModel_models hc)
+  let j := Normalize.withExpandedDefs m.toInterpretation defs hlit hbi
+  refine ⟨j, fun d l => j.individuals (.anonymous d l), ?_, ?_⟩
+  · rw [withAnonymous_self]; exact hsat
+  · rw [withAnonymous_self]; exact hr hlit hbi
+
+/-- End-to-end soundness of a satisfiable verdict of the CEGAR loop: a model that passes
+    `checkModel` on the normalized ontology and has no violated ground rule instance shows the
+    ontology satisfiable with the rules. -/
+theorem satisfiableWithRules_of_checkModel (bSem : BuiltinSemantics datatypeMap)
+    {o : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem} {m : SROIQDModel}
+    {namedInds : List IRI} {rules : List SWRLRule} {maxBatch : Nat}
+    (hn : Normalize.normalizeWithDefs o = some (defs, p)) (hc : checkModel p m = true)
+    (hr : findViolatedGroundRules m namedInds rules maxBatch = some []) :
+    SatisfiableWithRules datatypeMap bSem namedInds o rules :=
+  satisfiableWithRules_of_checkModel_of_rules bSem hn hc fun hlit hbi =>
+    findViolatedGroundRules_sound bSem hr defs hlit hbi
+
+/-- `FastWitness.satisfies` is sound: a `true` answer shows `ontology ++ extra` satisfiable with
+    the witness's rules. -/
+theorem FastWitness.satisfies_sound (bSem : BuiltinSemantics datatypeMap) (w : FastWitness)
+    {extra : List Axiom} (h : w.satisfies extra = true) :
+    SatisfiableWithRules datatypeMap bSem w.namedInds (w.ontology ++ extra) w.lazyRules := by
+  unfold FastWitness.satisfies at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨_, h2⟩ := h
+  split at h2
+  · rename_i defs p hn
+    simp only [Bool.and_eq_true] at h2
+    exact satisfiableWithRules_of_checkModel bSem hn h2.2 w.rulesOk
+  · cases h2
+
+
+/-! ### 10. Soundness of the patched witness
+
+`patchModel` changes only atoms and edges of the names it reports as changed. A rule that
+mentions none of them evaluates the same in the patched model as in the witness model, so the
+witness's `rulesOk` covers it; `satisfiesPatched` re-checks the others. -/
+
+section PatchSoundness
+
+private theorem mem_iff_of_filter_eq {β : Type} {l l' : List β} {key : β → String} {s : String}
+    (hf : l.filter (fun e => key e == s) = l'.filter (fun e => key e == s)) {e : β}
+    (hk : key e = s) : e ∈ l ↔ e ∈ l' := by
+  have h : ∀ k : List β, e ∈ k ↔ e ∈ k.filter (fun e => key e == s) := fun k => by
+    simp [List.mem_filter, hk]
+  rw [h l, h l', hf]
+
+private theorem contains_filter_fst {α : Type} [BEq α] (s : String) (x : α) :
+    ∀ k : List (String × α), k.contains (s, x) = (k.filter (fun e => e.1 == s)).contains (s, x)
+  | [] => rfl
+  | (k0, y) :: rest => by
+    have ih := contains_filter_fst s x rest
+    by_cases hk : k0 = s
+    · subst hk
+      simp only [List.filter_cons, beq_self_eq_true, ↓reduceIte, List.contains_cons, ih]
+    · have hne : (k0 == s) = false := by simpa using hk
+      have hb : ((s, x) == (k0, y)) = false := by
+        show (s == k0 && x == y) = false
+        have : (s == k0) = false := by
+          cases h : s == k0
+          · rfl
+          · exact absurd (beq_iff_eq.mp h).symm hk
+        simp [this]
+      simp only [List.filter_cons, hne, Bool.false_eq_true, ↓reduceIte, List.contains_cons, hb,
+        Bool.false_or, ih]
+
+private theorem contains_eq_of_filter_eq {α : Type} [BEq α] {l l' : List (String × α)} {s : String}
+    (hf : l.filter (fun e => e.1 == s) = l'.filter (fun e => e.1 == s)) (x : α) :
+    l.contains (s, x) = l'.contains (s, x) := by
+  rw [contains_filter_fst s x l, contains_filter_fst s x l', hf]
+
+private theorem any_eq_of_filter_eq {β : Type} {l l' : List β} {key : β → String} {s : String}
+    (hf : l.filter (fun e => key e == s) = l'.filter (fun e => key e == s)) {g : β → Bool}
+    (hg : ∀ e, g e = true → key e = s) : l.any g = l'.any g := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.any_eq_true]
+  constructor
+  · rintro ⟨e, he, hge⟩; exact ⟨e, (mem_iff_of_filter_eq hf (hg e hge)).mp he, hge⟩
+  · rintro ⟨e, he, hge⟩; exact ⟨e, (mem_iff_of_filter_eq hf (hg e hge)).mpr he, hge⟩
+
+variable {m : SROIQDModel} {atoms : List (String × m.graph.World)}
+  {edges : List (String × m.graph.World × m.graph.World)} {changed : List IRI}
+  (hA : ∀ s, s ∉ changed → atoms.filter (fun e => e.1 == s) = m.graph.atoms.filter (fun e => e.1 == s))
+  (hE : ∀ s, s ∉ changed → edges.filter (fun e => e.1 == s) = m.graph.edges.filter (fun e => e.1 == s))
+
+private theorem indVal_patched (i : Individual) :
+    (modelWithGraph m atoms edges).indVal i = m.indVal i := rfl
+
+include hA in
+private theorem atom_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.World) :
+    (modelWithGraph m atoms edges).graph.atom s x = m.graph.atom s x :=
+  contains_eq_of_filter_eq (hA s hs) x
+
+include hE in
+private theorem edge_patched {s : IRI} (hs : s ∉ changed) (x y : m.graph.World) :
+    (modelWithGraph m atoms edges).graph.edge s x y = m.graph.edge s x y :=
+  contains_eq_of_filter_eq (hE s hs) (x, y)
+
+include hE in
+private theorem out_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.World) :
+    ((modelWithGraph m atoms edges).graph.edges.any fun (ep, src, _) => ep == s && src == x) =
+      (m.graph.edges.any fun (ep, src, _) => ep == s && src == x) := by
+  simp only [modelWithGraph]
+  exact any_eq_of_filter_eq (key := fun e => e.1) (hE s hs) fun e he => by
+    simp only [Bool.and_eq_true, beq_iff_eq] at he; exact he.1
+
+include hE in
+private theorem in_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.World) :
+    ((modelWithGraph m atoms edges).graph.edges.any fun (ep, _, dst) => ep == s && dst == x) =
+      (m.graph.edges.any fun (ep, _, dst) => ep == s && dst == x) := by
+  simp only [modelWithGraph]
+  exact any_eq_of_filter_eq (key := fun e => e.1) (hE s hs) fun e he => by
+    simp only [Bool.and_eq_true, beq_iff_eq] at he; exact he.1
+
+private theorem not_mem_of_mentions {changed : List IRI} {s : IRI} {b : Bool}
+    (h : ∀ t ∈ changed, (s == t && b) = false) (hb : b = true) : s ∉ changed := by
+  intro hs; have := h s hs; simp [hb] at this
+
+private theorem notMem_named {changed : List IRI} {c : IRI}
+    (h : ∀ t ∈ changed, classExprMentions t (.named c) = false) : c ∉ changed := by
+  intro hc; have := h c hc; simp [classExprMentions] at this
+
+private theorem notMem_role {changed : List IRI} {r : ObjectProperty} {f : IRI → Bool}
+    (h : ∀ t ∈ changed, (objPropIRI r == t || f t) = false) : objPropIRI r ∉ changed := by
+  intro hc; have := h _ hc; simp at this
+
+include hA hE in
+private theorem evalClassExprInModel_patched :
+    ∀ (c : ClassExpr) (w : m.graph.World), (∀ t ∈ changed, classExprMentions t c = false) →
+      evalClassExprInModel (modelWithGraph m atoms edges) w c = evalClassExprInModel m w c
+  | .named c, w, h => by
+    simp only [evalClassExprInModel, atom_patched hA (notMem_named h)]
+  | .complement c, w, h => by
+    simp only [evalClassExprInModel]
+    rw [evalClassExprInModel_patched c w (fun t ht => by simpa [classExprMentions] using h t ht)]
+  | .intersection c d, w, h => by
+    have hc : ∀ t ∈ changed, classExprMentions t c = false := fun t ht => by
+      have := h t ht; simp only [classExprMentions, Bool.or_eq_false_iff] at this; exact this.1
+    have hd : ∀ t ∈ changed, classExprMentions t d = false := fun t ht => by
+      have := h t ht; simp only [classExprMentions, Bool.or_eq_false_iff] at this; exact this.2
+    simp only [evalClassExprInModel]
+    rw [evalClassExprInModel_patched c w hc, evalClassExprInModel_patched d w hd]
+  | .union c d, w, h => by
+    have hc : ∀ t ∈ changed, classExprMentions t c = false := fun t ht => by
+      have := h t ht; simp only [classExprMentions, Bool.or_eq_false_iff] at this; exact this.1
+    have hd : ∀ t ∈ changed, classExprMentions t d = false := fun t ht => by
+      have := h t ht; simp only [classExprMentions, Bool.or_eq_false_iff] at this; exact this.2
+    simp only [evalClassExprInModel]
+    rw [evalClassExprInModel_patched c w hc, evalClassExprInModel_patched d w hd]
+  | .oneOf _, _, _ => rfl
+  | .objectValue (.named r) ind, w, h => by
+    have hr : r ∉ changed := by
+      intro hm; have := h r hm; simp [classExprMentions, objPropIRI] at this
+    simp only [evalClassExprInModel, indVal_patched, edge_patched hE hr]
+  | .objectValue (.inverse r) ind, w, h => by
+    have hr : r ∉ changed := by
+      intro hm; have := h r hm; simp [classExprMentions, objPropIRI] at this
+    simp only [evalClassExprInModel, indVal_patched, edge_patched hE hr]
+  | .objectSelf (.named r), w, h => by
+    have hr : r ∉ changed := by
+      intro hm; have := h r hm; simp [classExprMentions, objPropIRI] at this
+    simp only [evalClassExprInModel, edge_patched hE hr]
+  | .objectSelf (.inverse r), w, h => by
+    have hr : r ∉ changed := by
+      intro hm; have := h r hm; simp [classExprMentions, objPropIRI] at this
+    simp only [evalClassExprInModel, edge_patched hE hr]
+  | .dataValue _ _, _, _ => rfl
+  | .dataSome _ _, _, _ => rfl
+  | .objectSome .., _, _ | .objectAll .., _, _ | .objectMin .., _, _
+  | .objectMax .., _, _ | .objectExact .., _, _ | .dataAll .., _, _
+  | .dataMin .., _, _ | .dataMax .., _, _ | .dataExact .., _, _ => rfl
+
+include hA hE in
+private theorem evalGroundAtomInModel_patched :
+    ∀ (a : SWRLAtom), (∀ t ∈ changed, atomMentions t a = false) →
+      evalGroundAtomInModel (modelWithGraph m atoms edges) a = evalGroundAtomInModel m a
+  | .classAtom c (.ind x), h => by
+    simp only [evalGroundAtomInModel]
+    exact evalClassExprInModel_patched hA hE c _ (fun t ht => by simpa [atomMentions] using h t ht)
+  | .objectPropertyAtom (.named r) (.ind x) (.ind y), h => by
+    have hr : r ∉ changed := by
+      intro hm; have := h r hm; simp [atomMentions, objPropIRI] at this
+    simp only [evalGroundAtomInModel, indVal_patched, edge_patched hE hr]
+  | .objectPropertyAtom (.inverse r) (.ind x) (.ind y), h => by
+    have hr : r ∉ changed := by
+      intro hm; have := h r hm; simp [atomMentions, objPropIRI] at this
+    simp only [evalGroundAtomInModel, indVal_patched, edge_patched hE hr]
+  | .dataPropertyAtom _ (.ind _) (.lit _), _ => rfl
+  | .sameIndividualAtom (.ind _) (.ind _), _ => rfl
+  | .differentIndividualsAtom (.ind _) (.ind _), _ => rfl
+  | .classAtom _ (.var _), _ | .dataRangeAtom .., _
+  | .objectPropertyAtom (.named _) (.var _) _, _
+  | .objectPropertyAtom (.named _) (.ind _) (.var _), _
+  | .objectPropertyAtom (.inverse _) (.var _) _, _
+  | .objectPropertyAtom (.inverse _) (.ind _) (.var _), _
+  | .dataPropertyAtom _ (.var _) _, _ | .dataPropertyAtom _ (.ind _) (.var _), _
+  | .sameIndividualAtom (.var _) _, _ | .sameIndividualAtom (.ind _) (.var _), _
+  | .differentIndividualsAtom (.var _) _, _
+  | .differentIndividualsAtom (.ind _) (.var _), _ | .builtinAtom .., _ => rfl
+
+private theorem list_all_congr {β : Type} {P Q : β → Bool} :
+    ∀ (l : List β), (∀ x ∈ l, P x = Q x) → l.all P = l.all Q
+  | [], _ => rfl
+  | x :: xs, h => by
+    simp only [List.all_cons, h x (List.mem_cons_self ..),
+      list_all_congr xs (fun y hy => h y (List.mem_cons_of_mem _ hy))]
+
+include hA hE in
+private theorem candidateIndsForVar_patched {namedInds : List IRI} {body : List SWRLAtom} {v : IRI}
+    (hb : ∀ t ∈ changed, ∀ a ∈ body, atomMentions t a = false) :
+    candidateIndsForVar (modelWithGraph m atoms edges) namedInds body v =
+      candidateIndsForVar m namedInds body v := by
+  unfold candidateIndsForVar
+  apply List.filter_congr
+  intro a _
+  apply list_all_congr
+  intro atom hat
+  have hm : ∀ t ∈ changed, atomMentions t atom = false := fun t ht => hb t ht atom hat
+  have hrole : ∀ (r : ObjectProperty) x y, atom = .objectPropertyAtom r x y → objPropIRI r ∉ changed :=
+    fun r x y he hc => by have := hm _ hc; subst he; simp [atomMentions] at this
+  rcases atom with ⟨c, x⟩ | ⟨_, _⟩ | ⟨r, x, y⟩ | ⟨_, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | ⟨_, _⟩
+  · cases x with
+    | ind _ => rfl
+    | var u =>
+      simp only [indVal_patched,
+        evalClassExprInModel_patched hA hE c _ (fun t ht => by simpa [atomMentions] using hm t ht)]
+  · rfl
+  · have hr := hrole r x y rfl
+    cases r with
+    | named p =>
+      simp only [objPropIRI] at hr
+      cases x <;> cases y <;> simp only [indVal_patched, out_patched hE hr, in_patched hE hr, edge_patched hE hr]
+    | inverse p =>
+      simp only [objPropIRI] at hr
+      cases x <;> cases y <;> simp only [indVal_patched, out_patched hE hr, in_patched hE hr, edge_patched hE hr]
+  all_goals rfl
+
+include hA hE in
+private theorem filteredVarAssignments_patched {namedInds : List IRI} {body : List SWRLAtom}
+    (hb : ∀ t ∈ changed, ∀ a ∈ body, atomMentions t a = false) : ∀ vars : List IRI,
+    filteredVarAssignments (modelWithGraph m atoms edges) namedInds body vars =
+      filteredVarAssignments m namedInds body vars
+  | [] => rfl
+  | v :: vs => by
+    simp only [filteredVarAssignments, candidateIndsForVar_patched hA hE hb,
+      filteredVarAssignments_patched hb vs]
+
+include hA hE in
+private theorem groundBodyStatus_patched :
+    ∀ (body : List SWRLAtom), (∀ t ∈ changed, ∀ a ∈ body, atomMentions t a = false) →
+      groundBodyStatus (modelWithGraph m atoms edges) body = groundBodyStatus m body
+  | [], _ => rfl
+  | b :: bs, h => by
+    have hrest := groundBodyStatus_patched bs (fun t ht a ha => h t ht a (List.mem_cons_of_mem _ ha))
+    simp only [groundBodyStatus, hrest,
+      evalGroundAtomInModel_patched hA hE b (fun t ht => h t ht b (List.mem_cons_self ..))]
+
+include hA hE in
+private theorem groundHeadStatus_patched :
+    ∀ (head : List SWRLAtom), (∀ t ∈ changed, ∀ a ∈ head, atomMentions t a = false) →
+      groundHeadStatus (modelWithGraph m atoms edges) head = groundHeadStatus m head
+  | [], _ => rfl
+  | b :: bs, h => by
+    have hrest := groundHeadStatus_patched bs (fun t ht a ha => h t ht a (List.mem_cons_of_mem _ ha))
+    simp only [groundHeadStatus, hrest,
+      evalGroundAtomInModel_patched hA hE b (fun t ht => h t ht b (List.mem_cons_self ..))]
+
+end PatchSoundness
+
+private theorem atomMentions_subst (s : IRI) (envI : List (IRI × Individual))
+    (envD : List (IRI × Literal)) (a : SWRLAtom) :
+    atomMentions s (a.subst envI envD) = atomMentions s a := by
+  cases a <;> rfl
+
+private theorem ruleMentions_false {s : IRI} {r : SWRLRule} (h : ruleMentions s r = false) :
+    (∀ a ∈ r.body, atomMentions s a = false) ∧ (∀ a ∈ r.head, atomMentions s a = false) := by
+  simp only [ruleMentions, Bool.or_eq_false_iff, List.any_eq_false] at h
+  exact ⟨fun a ha => by simpa using h.1 a ha, fun a ha => by simpa using h.2 a ha⟩
+
+/-- The model `patchModel` returns differs from the witness model only on the changed names. -/
+private theorem patchModel_shape {m : SROIQDModel} {closed : Sabrina.ALC.RoleTheory} {ax : Axiom}
+    {m' : SROIQDModel} {changed : List IRI} (h : patchModel m closed ax = some (m', changed)) :
+    ∃ (atoms : List (String × m.graph.World)) (edges : List (String × m.graph.World × m.graph.World)),
+      m' = modelWithGraph m atoms edges ∧
+      (∀ s, s ∉ changed → atoms.filter (fun e => e.1 == s) = m.graph.atoms.filter (fun e => e.1 == s)) ∧
+      (∀ s, s ∉ changed → edges.filter (fun e => e.1 == s) = m.graph.edges.filter (fun e => e.1 == s)) := by
+  unfold patchModel at h
+  split at h
+  · rename_i c a
+    split at h
+    · cases h
+    · cases h
+      refine ⟨_, _, rfl, fun s hs => ?_, fun _ _ => rfl⟩
+      have hne : (c == s) = false := by
+        cases hcs : c == s
+        · rfl
+        · exact absurd (List.mem_singleton.mpr (beq_iff_eq.mp hcs).symm) hs
+      simp only [List.filter_cons, hne, Bool.false_eq_true, ↓reduceIte]
+  · rename_i c a
+    split at h
+    · cases h
+    · cases h
+      refine ⟨_, _, rfl, fun s hs => ?_, fun _ _ => rfl⟩
+      rw [List.filter_filter]
+      apply List.filter_congr
+      intro e _
+      by_cases he : e.1 = s
+      · have hne : e ≠ (c, m.nomVal a) := fun heq => hs (by rw [← he, heq]; exact List.mem_singleton_self _)
+        simp [he, hne]
+      · simp [he]
+  · rename_i r a b
+    split at h
+    · cases h
+    · cases h
+      refine ⟨_, _, rfl, fun _ _ => rfl, fun s hs => ?_⟩
+      rw [List.filter_append]
+      have hnil : (hierarchyEdges m closed true r a b).filter (fun e => e.1 == s) = [] := by
+        apply List.filter_eq_nil_iff.mpr
+        intro e he hes
+        exact hs (List.mem_map.mpr ⟨e, he, by simpa using hes⟩)
+      rw [hnil, List.nil_append]
+  · rename_i r a b
+    split at h
+    · cases h
+    · cases h
+      refine ⟨_, _, rfl, fun _ _ => rfl, fun s hs => ?_⟩
+      rw [List.filter_filter]
+      apply List.filter_congr
+      intro e _
+      by_cases he : e.1 = s
+      · have hnotin : e ∉ hierarchyEdges m closed false r a b := fun hm =>
+          hs (List.mem_map.mpr ⟨e, hm, he⟩)
+        simp [he, hnotin]
+      · simp [he]
+  · cases h
+
+/-- `FastWitness.satisfiesPatched` is sound: a `true` answer shows `ontology ++ [ax]` satisfiable
+    with the witness's rules. The rules that mention no changed name are covered by `rulesOk`
+    through the patched model, which evaluates them as the witness model does. -/
+theorem FastWitness.satisfiesPatched_sound (bSem : BuiltinSemantics datatypeMap) (w : FastWitness)
+    {ax : Axiom} (h : w.satisfiesPatched ax = true) :
+    SatisfiableWithRules datatypeMap bSem w.namedInds (w.ontology ++ [ax]) w.lazyRules := by
+  unfold FastWitness.satisfiesPatched at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨_, h2⟩ := h
+  split at h2
+  · cases h2
+  · rename_i m' changed hpatch
+    split at h2
+    · cases h2
+    · rename_i defs p hn
+      simp only [Bool.and_eq_true, beq_iff_eq] at h2
+      obtain ⟨⟨_, hcheck⟩, hfv⟩ := h2
+      obtain ⟨atoms, edges, rfl, hA, hE⟩ := patchModel_shape hpatch
+      refine satisfiableWithRules_of_checkModel_of_rules bSem hn hcheck fun hlit hbi r hr => ?_
+      by_cases hm : changed.any (ruleMentions · r) = true
+      · exact findViolatedGroundRules_sound bSem hfv defs hlit hbi r (List.mem_filter.mpr ⟨hr, hm⟩)
+      · have hnm : ∀ t ∈ changed, ruleMentions t r = false := fun t ht => by
+          cases hc : ruleMentions t r
+          · rfl
+          · exact absurd (List.any_eq_true.mpr ⟨t, ht, hc⟩) hm
+        have hbody : ∀ t ∈ changed, ∀ a ∈ r.body, atomMentions t a = false :=
+          fun t ht => (ruleMentions_false (hnm t ht)).1
+        have hhead : ∀ t ∈ changed, ∀ a ∈ r.head, atomMentions t a = false :=
+          fun t ht => (ruleMentions_false (hnm t ht)).2
+        apply satisfiesDLSafeRule_of_groundOk (modelWithGraph w.model atoms edges) defs hlit hbi bSem
+        intro env henv
+        rw [filteredVarAssignments_patched hA hE hbody] at henv
+        have hok := (scanRules_nil w.model w.lazyRules [] w.rulesOk).2 r hr env henv
+        have hgb : ∀ t ∈ changed, ∀ a ∈ (groundInstance r env).body, atomMentions t a = false := by
+          intro t ht a ha
+          simp only [groundInstance, SWRLRule.subst] at ha
+          obtain ⟨a₀, ha₀, rfl⟩ := List.mem_map.mp ha
+          rw [atomMentions_subst]; exact hbody t ht a₀ ha₀
+        have hgh : ∀ t ∈ changed, ∀ a ∈ (groundInstance r env).head, atomMentions t a = false := by
+          intro t ht a ha
+          simp only [groundInstance, SWRLRule.subst] at ha
+          obtain ⟨a₀, ha₀, rfl⟩ := List.mem_map.mp ha
+          rw [atomMentions_subst]; exact hhead t ht a₀ ha₀
+        unfold checkGroundRule at hok ⊢
+        rw [groundBodyStatus_patched hA hE _ hgb, groundHeadStatus_patched hA hE _ hgh]
+        exact hok
+
+#print axioms findViolatedGroundRules_sound
+#print axioms satisfiableWithRules_of_checkModel
+#print axioms FastWitness.satisfies_sound
+#print axioms FastWitness.satisfiesPatched_sound
 #print axioms unsatisfiable_withRules_of_base
 #print axioms entailsWithRules_of_ground_instances
 #print axioms encodeGroundAtom_holds_iff

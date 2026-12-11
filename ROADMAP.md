@@ -34,7 +34,7 @@ the total time. Consistency alone takes ~4 s. Every call is a fresh `sabrina-que
 re-parses the closure, lowers the rules and runs up to three whole-ontology consistency checks;
 nothing is reused. The goal is millisecond answers for the common cases.
 
-Done (2026-12-08/09, uncommitted):
+Done (2026-12-08/10):
 
 - **Fast entailment with SWRL rules.** `runQuery` decides the entailment reduction with
   `SWRL.decideWithSWRLFast?`, the check consistency requests use, before the classification
@@ -55,10 +55,20 @@ Done (2026-12-08/09, uncommitted):
   `satisfiesPatched` flips the query's fact in the model (a class atom, or an object edge with
   the edges of its super- or sub-roles), re-runs `checkModel`, and re-checks only the rules that
   mention a changed name; when it passes, `INDEPENDENT` needs no search at all. The SAT side rests
-  on the same basis as the fast check's own satisfiable verdict (`checkModel_sound` plus the
-  rule-instance check). On FPSO-BS session queries: `INDEPENDENT` 0.2 s when the flip checks,
+  on the same basis as the fast check's own satisfiable verdict (`checkModel` plus the
+  rule-instance check, both proved; see below). On FPSO-BS session queries: `INDEPENDENT` 0.2 s when the flip checks,
   `REFUTED` 0.9 s, `ENTAILED` 0.5–1.2 s; a replay of 90 queries from the CQ run (30 per
   verdict) matched every verdict, ~1 s average.
+- **Proved rule-instance check** (2026-12-10). `findViolatedGroundRules_sound`: when the check
+  finds no violated ground instance, every DL-safe rule holds in the model's interpretation (for
+  any built-in semantics). With `checkModel_models` and `normalizeWithDefs_satisfies_bwd` this
+  gives `satisfiableWithRules_of_checkModel` for the CEGAR loop's models, and
+  `FastWitness.satisfies_sound` / `FastWitness.satisfiesPatched_sound` for the cached and patched
+  models (a rule that mentions no changed name evaluates the same after the patch). The check was
+  rewritten as small recursive functions with the same results; the 90-query FPSO-BS replay
+  matched every verdict. Still unproved: the step from the CEGAR ontology and rules back to the
+  input (the static rule encodings and the `fastConsistencyCheck` fallbacks in
+  `decideWithSWRLFastWitness?`).
 - **Witness assertion for class-level queries.** The negation of `SubClassOf` /
   `EquivalentClasses` / `DisjointClasses` is `⊤ ⊑ ∃owl:topObjectProperty.(…)`, which the fast check
   handles poorly. A model of `ClassAssertion(ObjectSomeValuesFrom(r e) a)` also models that

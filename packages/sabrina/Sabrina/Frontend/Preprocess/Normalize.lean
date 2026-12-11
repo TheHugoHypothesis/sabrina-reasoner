@@ -1347,7 +1347,7 @@ private theorem collectDefs_props {o : Ontology} {defs : DatatypeDefs}
              fun d b hm => hrev d b ((List.mem_cons.mp hm).resolve_left (by intro e; cases e)),
              hlit, hbi⟩
 
-private abbrev withExpandedDefs (i : Interpretation dm) (defs : DatatypeDefs)
+abbrev withExpandedDefs (i : Interpretation dm) (defs : DatatypeDefs)
     (hlit : defs.lookup literalDatatype = none)
     (hbi : ∀ t, dm.builtin t → defs.lookup t = none) : Interpretation dm :=
   { i with
@@ -1858,6 +1858,51 @@ theorem normalizeWithDefs_sat_iff_with {dm : DatatypeMap}
   cases heq
   exact (unfoldOntology_sat_iff_with builtin huf).trans (normalize_sat_iff_with lower hnorm)
 
+/-- A model `j` of the unfolded ontology becomes a model of the original one by reinterpreting
+    only the defined datatypes (`withExpandedDefs`); classes, properties and individuals keep
+    their interpretation. -/
+theorem unfoldOntology_satisfies_bwd {dm : DatatypeMap}
+    (builtin : ∀ t, dm.builtin t → datatypeMap.builtin t) {o o' : Ontology} {defs : DatatypeDefs}
+    (h : unfoldOntology o = some (defs, o')) (j : Interpretation dm) (hsat : satisfies j o') :
+    ∃ (hlit : defs.lookup literalDatatype = none) (hbi : ∀ t, dm.builtin t → defs.lookup t = none),
+      satisfies (withExpandedDefs j defs hlit hbi) o := by
+  unfold unfoldOntology at h
+  obtain ⟨defs', hcd, h2⟩ := Option.bind_eq_some_iff.mp h
+  cases hacyc : defsAcyclic defs' with
+  | false => simp [hacyc] at h2
+  | true =>
+    simp only [hacyc, ↓reduceIte] at h2
+    obtain ⟨axs, hmap, heq⟩ := Option.map_eq_some_iff.mp h2
+    cases heq
+    obtain ⟨hmem, hrev, hlit, hbi₀⟩ := collectDefs_props hcd
+    have hbi : ∀ t, dm.builtin t → defs.lookup t = none := fun t ht => hbi₀ t (builtin t ht)
+    obtain ⟨hf, hb⟩ := mapM_unfold_mem hmap
+    let j' := withExpandedDefs j defs hlit hbi
+    refine ⟨hlit, hbi, fun ax hax => ?_⟩
+    cases ax with
+    | datatypeDefinition d body =>
+      have hlu := hrev d body hax
+      have hno : hasDefinedDatatype defs (expandRange defs defs.length body) = false := by
+        have hall := List.all_eq_true.mp hacyc (d, body) (mem_of_lookup_defs hlu)
+        simpa using hall
+      have hstep : expandRange defs (defs.length + 1) body = expandRange defs defs.length body :=
+        expandRange_succ_eq hno
+      have hno1 : hasDefinedDatatype defs (expandRange defs (defs.length + 1) body) = false :=
+        hstep ▸ hno
+      intro y
+      change (match defs.lookup d with
+        | some b => dataHolds j y (expandRange defs defs.length b)
+        | none => j.datatypes d y) ↔ dataHolds j' y body
+      rw [hlu, withExpandedDefs_dataHolds j hlit hbi body y hno1, hstep]
+    | _ =>
+      obtain ⟨opt, hopt, huf⟩ := hf _ hax
+      cases opt with
+      | none =>
+        obtain ⟨d, b, hEq⟩ := unfoldAxiom_eq_none huf
+        cases hEq
+      | some ax' =>
+        exact unfoldAxiom_bwd j hlit hbi huf (hsat ax' (List.mem_filterMap.mpr ⟨some ax', hopt, rfl⟩))
+
 theorem unfoldOntology_sat_iff {o o' : Ontology} {defs : DatatypeDefs}
     (h : unfoldOntology o = some (defs, o')) :
     Satisfiable datatypeMap o ↔ Satisfiable datatypeMap o' :=
@@ -1866,6 +1911,20 @@ theorem normalizeWithDefs_sat_iff {o : Ontology} {defs : DatatypeDefs} {p : Prob
     (h : normalizeWithDefs o = some (defs, p)) :
     Satisfiable datatypeMap o ↔ Satisfiable datatypeMap p.toOntology :=
   normalizeWithDefs_sat_iff_with (fun _ ht => ht) (fun d => (lowerSmallRanges d).2) h
+
+/-- A model `i` of the normalized problem gives a model of the source ontology that differs
+    from `i` only on the defined datatypes. -/
+theorem normalizeWithDefs_satisfies_bwd {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+    (h : normalizeWithDefs o = some (defs, p)) (i : Interpretation datatypeMap) (hi : p.Models i) :
+    ∃ (hlit : defs.lookup literalDatatype = none)
+      (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none),
+      satisfies (withExpandedDefs i defs hlit hbi) o := by
+  unfold normalizeWithDefs at h
+  obtain ⟨⟨defs', o'⟩, huf, h2⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨p', hnorm, heq⟩ := Option.map_eq_some_iff.mp h2
+  cases heq
+  exact unfoldOntology_satisfies_bwd (fun _ ht => ht) huf i
+    ((normalize_satisfies_iff i o' hnorm).mpr hi)
 
 /-- Direct reduction of an unfolded OWL 2 DL query axiom into `SROIQD.Inclusion`s. -/
 def rawQueryToInclusions : Axiom → Option (List Inclusion)
