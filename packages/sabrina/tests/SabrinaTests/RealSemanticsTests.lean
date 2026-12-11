@@ -53,6 +53,30 @@ private def q' : IRI := "http://example.org/q"
     .dataRangeAtom (.datatype owlReal) (.var "v")], [.classAtom B (.var "x")]⟩]
 #guard !rulesRealSafe [⟨[.builtinAtom "http://www.w3.org/2003/11/swrlb#greaterThan" [.lit lit, .lit lit]],
     [.classAtom B (.var "x")]⟩]
+-- With built-ins (`rulesRealSafeBuiltins`): comparisons on bound variables, outputs of
+-- functional built-ins, and `swrlb:equal` bind; built-ins stay out of heads.
+private def gt : IRI := "http://www.w3.org/2003/11/swrlb#greaterThan"
+private def add : IRI := "http://www.w3.org/2003/11/swrlb#add"
+private def eqB : IRI := "http://www.w3.org/2003/11/swrlb#equal"
+#guard rulesRealSafeBuiltins [⟨[.dataPropertyAtom p (.var "x") (.var "v"),
+    .builtinAtom gt [.var "v", .lit lit]], [.classAtom B (.var "x")]⟩]
+#guard rulesRealSafeBuiltins [⟨[.dataPropertyAtom p (.var "x") (.var "v"),
+    .builtinAtom add [.var "w", .var "v", .lit lit]], [.dataPropertyAtom q' (.var "x") (.var "w")]⟩]
+-- Chains: `w` from `v`, then `u` from `w`, listed in either order.
+#guard rulesRealSafeBuiltins [⟨[.builtinAtom add [.var "u", .var "w", .lit lit],
+    .builtinAtom add [.var "w", .var "v", .lit lit], .dataPropertyAtom p (.var "x") (.var "v")],
+    [.dataPropertyAtom q' (.var "x") (.var "u")]⟩]
+#guard rulesRealSafeBuiltins [⟨[.dataPropertyAtom p (.var "x") (.var "v"),
+    .builtinAtom eqB [.var "w", .var "v"]], [.dataPropertyAtom q' (.var "x") (.var "w")]⟩]
+-- A comparison does not bind; inputs must be bound; no built-in in a head.
+#guard !rulesRealSafeBuiltins [⟨[.classAtom A (.var "x"), .builtinAtom gt [.var "v", .lit lit]],
+    [.classAtom B (.var "x")]⟩]
+#guard !rulesRealSafeBuiltins [⟨[.classAtom A (.var "x"), .builtinAtom add [.var "w", .var "v", .lit lit]],
+    [.dataPropertyAtom q' (.var "x") (.var "w")]⟩]
+#guard !rulesRealSafeBuiltins [⟨[.dataPropertyAtom p (.var "x") (.var "v")],
+    [.builtinAtom gt [.var "v", .lit lit]]⟩]
+-- Without built-ins the two conditions agree.
+#guard rulesRealSafe [⟨[.dataPropertyAtom p (.var "x") (.var "v")], [.classAtom B (.var "x")]⟩]
 #guard !rulesRealFree [⟨[.builtinAtom "http://www.w3.org/2003/11/swrlb#greaterThan" [.lit lit, .lit lit]],
   [.classAtom B (.ind (.named "a"))]⟩]
 

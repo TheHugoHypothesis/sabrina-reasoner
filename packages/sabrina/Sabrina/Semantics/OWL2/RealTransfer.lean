@@ -641,32 +641,52 @@ section OfReal
 
 variable (j : Interpretation realDatatypeMap)
 
-private def Value.anchor : Value → Rat
-  | .irrational q => q
-  | _ => 0
+/-- A value of some datatype other than an irrational witness. The other values (witnesses,
+    and values outside every value space, such as out-of-range floats) get fresh data in
+    `Interpretation.ofReal`, so that no built-in sees them there. -/
+def Datatypes.Value.proper (v : Value) : Prop :=
+  v.isIrrationalWitness = false ∧ ∃ t, valueSpace t v
 
-private def ofRealEmbed (v : Value) : j.Data ⊕ Rat :=
-  if v.isIrrationalWitness = true then .inr (Value.anchor v) else .inl (j.embedValue (.inl v))
+theorem Datatypes.Value.proper_of_valueSpace {t : IRI} {v : Value} (ht : t ≠ owlReal) (hv : valueSpace t v) :
+    v.proper :=
+  ⟨notWitness_of_valueSpace ht hv, t, hv⟩
 
-private theorem ofRealEmbed_of_not {v : Value} (h : v.isIrrationalWitness = false) :
+theorem valueSpace_of_facetSpace {t f : IRI} {b v : Value} (h : facetSpace t f b v) :
+    valueSpace t v := by
+  cases b <;> cases v <;> simp only [facetSpace] at h
+  all_goals first
+    | exact h.1
+    | exact h.2.1
+    | exact h.2.2.1
+
+open Classical in
+private noncomputable def ofRealEmbed (v : Value) : j.Data ⊕ Value :=
+  if v.proper then .inl (j.embedValue (.inl v)) else .inr v
+
+private theorem ofRealEmbed_of_proper {v : Value} (h : v.proper) :
     ofRealEmbed j v = .inl (j.embedValue (.inl v)) := by
   simp [ofRealEmbed, h]
+
+private theorem proper_of_ofRealEmbed {v : Value} {y : j.Data} (h : ofRealEmbed j v = .inl y) :
+    v.proper := by
+  by_cases hp : v.proper
+  · exact hp
+  · simp [ofRealEmbed, hp] at h
 
 open Classical in
 noncomputable def Interpretation.ofReal : Interpretation datatypeMap where
   Object := j.Object
   objectNonempty := j.objectNonempty
-  Data := j.Data ⊕ Rat
+  Data := j.Data ⊕ Value
   dataNonempty := j.dataNonempty.elim fun y => ⟨.inl y⟩
   embedValue := ofRealEmbed j
   embedValue_injective := by
     intro v w h
-    cases hv : v.isIrrationalWitness <;> cases hw : w.isIrrationalWitness <;>
-      simp only [ofRealEmbed, hv, hw, Bool.false_eq_true, ↓reduceIte, Sum.inl.injEq,
-        Sum.inr.injEq, reduceCtorEq] at h
-    · exact Sum.inl.inj (j.embedValue_injective h)
-    · cases v <;> cases w <;> simp_all [Value.isIrrationalWitness, Value.anchor]
-      all_goals (subst_vars; rfl)
+    by_cases hv : Datatypes.Value.proper v <;> by_cases hw : Datatypes.Value.proper w <;>
+      simp only [ofRealEmbed, hv, hw, ↓reduceIte, Sum.inl.injEq, reduceCtorEq] at h
+    all_goals first
+      | exact Sum.inl.inj (j.embedValue_injective h)
+      | exact Sum.inr.inj h
   classes := j.classes
   objectProperties := j.objectProperties
   dataProperties r x
@@ -681,7 +701,7 @@ noncomputable def Interpretation.ofReal : Interpretation datatypeMap where
   literalValue l := .inl (j.literalValue l)
   lexicalAgreement l v h := by
     rw [dm_lex] at h
-    rw [ofRealEmbed_of_not j (decodeLiteral_not_witness h)]
+    rw [ofRealEmbed_of_proper j ⟨decodeLiteral_not_witness h, _, (datatypeMap.lexical_typed l v h).2⟩]
     exact congrArg Sum.inl (j.lexicalAgreement l (.inl v) (by rw [rdm_lex, h]; rfl))
   named := j.named
   namedIndividual := j.namedIndividual
@@ -701,6 +721,16 @@ noncomputable def Interpretation.ofReal : Interpretation datatypeMap where
   datatypeAgreement r hr y := by
     have hb : supportedDatatype r = true := hr
     simp only [hb, ↓reduceIte]; rfl
+
+theorem Interpretation.ofReal_embedValue_of_proper {v : Value} (h : v.proper) :
+    j.ofReal.embedValue v = .inl (j.embedValue (.inl v)) :=
+  ofRealEmbed_of_proper j h
+
+open Classical in
+theorem Interpretation.ofReal_embedValue_of_not_proper {v : Value} (h : ¬ v.proper) :
+    j.ofReal.embedValue v = .inr v := by
+  show ofRealEmbed j v = _
+  simp [ofRealEmbed, h]
 
 noncomputable def Interpretation.ofRealSim : DataSim j j.ofReal where
   fo := id
@@ -729,13 +759,13 @@ noncomputable def Interpretation.ofRealSim : DataSim j j.ofReal where
       rw [j.datatypeAgreement t hb y]
       constructor
       · rintro ⟨v, hv, he⟩
-        rw [ofRealEmbed_of_not j (notWitness_of_valueSpace ht hv)] at he
+        rw [ofRealEmbed_of_proper j (Value.proper_of_valueSpace ht hv)] at he
         exact ⟨.inl v, ⟨notWitness_of_valueSpace ht hv, hv⟩, Sum.inl.inj he⟩
       · rintro ⟨rv, hv, he⟩
         cases rv with
         | inl v =>
           refine ⟨v, hv.2, ?_⟩
-          rw [ofRealEmbed_of_not j hv.1, he]
+          rw [ofRealEmbed_of_proper j ⟨hv.1, t, hv.2⟩, he]
         | inr c => exact absurd hv ht
     · simp only [hb, Bool.false_eq_true, ↓reduceIte]
   facets t f ht y := by
@@ -746,7 +776,7 @@ noncomputable def Interpretation.ofRealSim : DataSim j j.ofReal where
       rw [dm_lex] at hb
       refine ⟨.inl b, .inl w, by rw [rdm_lex, hb]; rfl, ⟨hnw, hfs⟩, ?_⟩
       have he' : ofRealEmbed j w = Sum.inl y := he
-      rw [ofRealEmbed_of_not j hnw] at he'
+      rw [ofRealEmbed_of_proper j ⟨hnw, t, valueSpace_of_facetSpace hfs⟩] at he'
       exact Sum.inl.inj he'
     · rintro ⟨rb, rv, hb, hfs, he⟩
       rw [rdm_lex] at hb
@@ -755,7 +785,7 @@ noncomputable def Interpretation.ofRealSim : DataSim j j.ofReal where
       | inl w =>
         refine ⟨b, w, hb', hfs.2, ?_⟩
         show ofRealEmbed j w = Sum.inl y
-        rw [ofRealEmbed_of_not j hfs.1, he]
+        rw [ofRealEmbed_of_proper j ⟨hfs.1, t, valueSpace_of_facetSpace hfs.2⟩, he]
       | inr c => exact absurd (realFacetSpace_inr hfs) ht
 
 end OfReal

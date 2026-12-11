@@ -536,6 +536,8 @@ private def realFreeMode (path : String) (catalog : Option String) : IO UInt32 :
   let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast text lib false with
     | .ok c => pure c
     | .error e => IO.eprintln s!"parse error: {e}"; return 2
+  -- As at runtime: SQWRL queries are not rules.
+  let (closure, nSQWRL) := Sabrina.CLI.dropSQWRLQueries closure
   let o := closure.ontology
   let (rf, ms) ← timedIO fun _ => o.realFree
   let (rfu, msu) ← timedIO fun _ => o.realFreeUnfolded
@@ -543,6 +545,9 @@ private def realFreeMode (path : String) (catalog : Option String) : IO UInt32 :
   line "realfree" [("axioms", toJson o.length), ("swrl_rules", toJson closure.rules.length),
     ("rules_real_free", toJson (Sabrina.OWL2.SWRL.rulesRealFree closure.rules)),
     ("rules_real_safe", toJson (Sabrina.OWL2.SWRL.rulesRealSafe closure.rules)),
+    ("rules_real_safe_builtins", toJson (Sabrina.OWL2.SWRL.rulesRealSafeBuiltins closure.rules)),
+    ("sqwrl_queries", toJson nSQWRL),
+    ("certified", (Sabrina.CLI.realSemanticsField .dlSafe closure).2),
     ("real_free", toJson rf), ("ms", toJson ms), ("real_free_unfolded", toJson rfu),
     ("unfolded_ms", toJson msu), ("failing", toJson bad.length),
     ("first", toJson ((bad.take 10).map fun a => (reprStr a).take 300))]
