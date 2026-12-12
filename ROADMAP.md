@@ -34,7 +34,7 @@ These are missing proofs, not known bugs. In each case a verified answer is exac
 
 1. **Materialization with `owl:real` atoms.** The checked ABox closure (`ClosureCheck.CSound`) is proved for `datatypeMap` models only; generalizing it means reworking its data-value lemmas.
 2. **Complex queries on `owl:real` ontologies** answered by the EL, bounded-tableau or grounding routes.
-3. **Rules beyond the certified fragment:** `owl:real` atoms or datatype definitions together with rules, unbound data variables, built-ins in heads, temporal built-ins, and concrete grounding when an axiom can force an unasserted value (`SWRL.concreteDataClosed`).
+3. **Rules beyond the certified fragment:** `owl:real` atoms or datatype definitions together with rules, unbound data variables, built-ins in heads, temporal built-ins, and concrete grounding when an axiom can force an unasserted value (`SWRL.concreteDataClosed`). The exact tableau is sound and complete under the Direct Semantics on whatever it receives; the gap is in the reduction before it. DL-safe object variables range over the finitely many named individuals, so grounding them is exact (`groundAllRules_sat_iff`, `decideRealWithSWRL_iff`), but data variables range over every data value, and concrete grounding tries only the literals the input mentions. When `SWRL.concreteGroundingExact` fails, a value forced by a restriction (`DataSomeValuesFrom(age [>= 30])` with no asserted age) is never tried, so the grounded ontology handed to the tableau can differ from the input (W3C `SWRL-001`); the answer is returned with `lean_verified: false` and `swrl_grounding_exact: false`. Corpus: `ore_ont_714`, `ore_ont_15993`.
 4. **Unrestricted `--classify` on rule ontologies** (restricted classification is proved).
 
 ## Next steps
@@ -57,8 +57,9 @@ On FPSO-BS (FPEO + IOF + BFO + UO + O3PO, SROIQ(D), 7,578 TBox axioms, 4 SWRL ru
 
 ### C. Verification
 
-1. The open gaps above, in order of value: complex-query routes (2), then materialization (1).
-2. **Certified saturation.** Make the global saturation emit its derivation for a Kernel checker, so it can change without re-proving soundness.
+1. **Symbolic data variables in rules** (closes most of gap 3, and the only place an unverified answer can differ from the official semantics). Instead of enumerating candidate literals, encode each body-only data comparison (`swrlb:greaterThan(?a, 30)`, …) as a data-range constraint on the data property that binds the variable, and let the tableau's datatype solver choose the values, as the bounded-successor fragment does for objects. Prove it equisatisfiable under `realDatatypeMap` and `realBuiltinSem`. Value-generating built-ins in heads stay outside (undecidable in general).
+2. The other open gaps, in order of value: complex-query routes (2), then materialization (1).
+3. **Certified saturation.** Make the global saturation emit its derivation for a Kernel checker, so it can change without re-proving soundness.
 
 ### D. Later
 
