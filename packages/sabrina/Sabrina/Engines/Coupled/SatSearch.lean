@@ -2071,7 +2071,9 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
   -- Start at `budget / 64` per variant and escalate ×4 per level up to `budget` (`levels + 1`,
   -- 4 levels total: `budget/64`, `budget/16`, `budget/4`, `budget`). Total work across all 4
   -- variants stays well below the old single-variant 3-level schedule (`21 * budget`).
-  let mut bud := max (max 1000 (budget / 64)) (roots.size * 4)
+  -- Many roots need a larger first level: below ~24 steps per root every variant ends
+  -- `incomplete` (FPSO-BS: 519 roots, 4 wasted variants at 3125).
+  let mut bud := min budget (max (max 1000 (budget / 64)) (roots.size * 24))
   let levels := levels + 1
   let mut lvl := 0
   let variants : Array (Bool × Bool) := #[(true, false), (true, true), (false, false), (false, true)]

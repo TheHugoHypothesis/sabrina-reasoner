@@ -608,11 +608,10 @@ private def coupledCertifyABoxGraft (core : CoreTBox p) (ix : CoreTBox.Index) (r
 
 /-- Fast critical-ABox base attempt: parallel critical-nominal shared local model seeds. -/
 private def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
-    (numWorkers : Nat) (params : CoupledParams) : Option (State × Array Bool × LocalCertCtx) :=
+    (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
+    Option (State × Array Bool × LocalCertCtx) :=
   if res.state.labels.size == res.state.rep.size &&
      res.state.labelList.size == res.state.rep.size then
-    let ctx0 := buildLocalCertCtx core ix res.state res.critical
-    let sctx0 := coupledSearchCtxP params core ix res.state res.critical ctx0
     let cands := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
       mapParallel numWorkers (fun seed =>
         (buildSharedLocalModel core sctx0 seed true).bind (fun g => coupledCertifyABoxGraft core ix res g (some ctx0)))
@@ -623,11 +622,10 @@ private def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res 
 
 /-- Fallback critical-ABox base attempt: tableau critical-ABox model (`buildCritABoxModel`). -/
 private def coupledCritABoxFallback (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
-    (params : CoupledParams) : Option (State × Array Bool × LocalCertCtx) :=
+    (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
+    Option (State × Array Bool × LocalCertCtx) :=
   if res.state.labels.size == res.state.rep.size &&
      res.state.labelList.size == res.state.rep.size then
-    let ctx0 := buildLocalCertCtx core ix res.state res.critical
-    let sctx0 := coupledSearchCtxP params core ix res.state res.critical ctx0
     (buildCritABoxModel core sctx0 params.critABoxBudget).bind fun g =>
       Observability.timed "coupled.crit_abox.graft" (fun _ => coupledCertifyABoxGraft core ix res g (some ctx0))
         (fun r => [("ok", .bool r.isSome)])
@@ -668,10 +666,13 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
   match probe.bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf) with
   | some h => some h
   | none =>
-    match coupledCritABoxSeeds core ix res numWorkers params with
+    -- One certification and search context for both base attempts.
+    let ctx0 := buildLocalCertCtx core ix res.state res.critical
+    let sctx0 := coupledSearchCtxP params core ix res.state res.critical ctx0
+    match coupledCritABoxSeeds core ix res numWorkers params ctx0 sctx0 with
     | some (st1, crit1, ctx1) => solveFromBase st1 crit1 ctx1
     | none =>
-      match coupledCritABoxFallback core ix res params with
+      match coupledCritABoxFallback core ix res params ctx0 sctx0 with
       | some (st1, crit1, ctx1) => solveFromBase st1 crit1 ctx1
       | none =>
         (coupledTryABoxRefute core ix res abox params).bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf)
@@ -1833,10 +1834,10 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
       rw [hchk] at hEq; simp only [↓reduceIte, Option.some.injEq] at hEq
       subst hEq
       exact ⟨hchk, fun v hv => graftStateWithNodeOf_labelList_lt res.state res.critical g hllS hv⟩
-  have hseedsSpec : ∀ tup, coupledCritABoxSeeds core core.index res numWorkers params = some tup →
+  have hseedsSpec : ∀ ctx0 sctx0 tup, coupledCritABoxSeeds core core.index res numWorkers params ctx0 sctx0 = some tup →
       certLocalCertCtx core core.index tup.1 tup.2.1 tup.2.2 = true ∧
       ∀ v < res.state.rep.size, tup.1.labelList.getD v #[] = res.state.labelList.getD v #[] := by
-    intro tup hEq
+    intro ctx0 sctx0 tup hEq
     unfold coupledCritABoxSeeds at hEq
     simp only [mapParallel_eq, Observability.timed] at hEq
     cases hsz : (res.state.labels.size == res.state.rep.size &&
@@ -1851,10 +1852,10 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
       obtain ⟨seed, _, rfl⟩ := List.mem_map.mp hmem
       obtain ⟨g, _, hg⟩ := Option.bind_eq_some_iff.mp hid
       exact hgraft g _ _ hllS hg
-  have hfallSpec : ∀ tup, coupledCritABoxFallback core core.index res params = some tup →
+  have hfallSpec : ∀ ctx0 sctx0 tup, coupledCritABoxFallback core core.index res params ctx0 sctx0 = some tup →
       certLocalCertCtx core core.index tup.1 tup.2.1 tup.2.2 = true ∧
       ∀ v < res.state.rep.size, tup.1.labelList.getD v #[] = res.state.labelList.getD v #[] := by
-    intro tup hEq
+    intro ctx0 sctx0 tup hEq
     unfold coupledCritABoxFallback at hEq
     simp only [Observability.timed] at hEq
     cases hsz : (res.state.labels.size == res.state.rep.size &&
@@ -1901,20 +1902,22 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
     obtain ⟨⟨iri, jInd, pf⟩, _, hmk⟩ := Option.bind_eq_some_iff.mp hpr
     exact hmkIncon iri jInd pf hmk
   next =>
-    cases hs : coupledCritABoxSeeds core core.index res numWorkers params with
+    cases hs : coupledCritABoxSeeds core core.index res numWorkers params
+        (buildLocalCertCtx core core.index res.state res.critical) (coupledSearchCtxP params core core.index res.state res.critical (buildLocalCertCtx core core.index res.state res.critical)) with
     | some tup =>
       rcases tup with ⟨st1, crit1, ctx1⟩
       rw [hs] at hres; dsimp only [Observability.timed] at hres
-      obtain ⟨hctx1, hll1⟩ := hseedsSpec (st1, crit1, ctx1) hs
+      obtain ⟨hctx1, hll1⟩ := hseedsSpec _ _ (st1, crit1, ctx1) hs
       exact coupledSolveWithBase_spec core namedClasses numWorkers _ st1 crit1 ctx1
         hmodels hunsatEq hsubEq hclsCore hcertCore hctx1 hll1 hres
     | none =>
       rw [hs] at hres; dsimp only at hres
-      cases hf : coupledCritABoxFallback core core.index res params with
+      cases hf : coupledCritABoxFallback core core.index res params
+          (buildLocalCertCtx core core.index res.state res.critical) (coupledSearchCtxP params core core.index res.state res.critical (buildLocalCertCtx core core.index res.state res.critical)) with
       | some tup =>
         rcases tup with ⟨st1, crit1, ctx1⟩
         rw [hf] at hres; dsimp only [Observability.timed] at hres
-        obtain ⟨hctx1, hll1⟩ := hfallSpec (st1, crit1, ctx1) hf
+        obtain ⟨hctx1, hll1⟩ := hfallSpec _ _ (st1, crit1, ctx1) hf
         exact coupledSolveWithBase_spec core namedClasses numWorkers _ st1 crit1 ctx1
           hmodels hunsatEq hsubEq hclsCore hcertCore hctx1 hll1 hres
       | none =>
