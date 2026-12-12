@@ -45,6 +45,7 @@ import Sabrina.Services.ABox.MaterializeSound
 import Sabrina.Services.Rules.SWRLReduction.ConcreteSound
 import Sabrina.Services.Rules.SWRLReduction.ConcreteComplete
 import Sabrina.Services.Rules.SWRLReduction.FastCheckSound
+import Sabrina.Services.Rules.SWRLReduction.FastQuery
 import Sabrina.Semantics.Rules.SWRL
 import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.Rules.Profile
