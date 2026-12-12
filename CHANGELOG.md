@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `sabrina-session` answers (`query`, `check_consistency`, `classify`, `realize`, `explain`) now carry `real_semantics_certified` and `swrl_grounding_exact`, chosen per answer as the one-shot CLI chooses them for the active ontology. Before, only `load_tbox` reported them, and when concrete grounding was not exact (`ore_ont_714`) session answers still said `lean_verified: true`; they now say `false`, as the CLI does.
+
 ## v1.4.4 (2026-12-12)
 
 ### Fixed

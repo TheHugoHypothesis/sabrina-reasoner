@@ -164,6 +164,31 @@ private def profileFields (st : SessionState) : List (String × Json) :=
     [Sabrina.CLI.realSemanticsField st.swrlProfile (activeClosure st)] ++
     Sabrina.CLI.dataClosedFields (activeClosure st)
 
+/-- The semantics fields of one answer on the active ontology, chosen as the one-shot CLI
+    chooses them: consistency, classification and realization as `runConsistency` and
+    `runClassifyDocumentCore`; queries by the query axiom (`withQueryRealSemantics`); and
+    explanations by the explanation theorems (`withExactRealSemantics`). -/
+private def answerSemantics (st : SessionState) (cmd : String)
+    (obj : Std.TreeMap.Raw String Json compare) : List (String × Json) :=
+  let c := activeClosure st
+  let base := [Sabrina.CLI.realSemanticsField st.swrlProfile c] ++ Sabrina.CLI.dataClosedFields c
+  let q? : Option Axiom := match obj.get? "ofn" with
+    | some (.str t) => (parseQueryAxiom st.prefixes t).toOption
+    | _ => none
+  match cmd, q? with
+  | "query", some q => Sabrina.CLI.withQueryRealSemantics base c q
+  | "query", none => []
+  | "explain", some q => Sabrina.CLI.withExactRealSemantics (Sabrina.CLI.withQueryRealSemantics base c q) c
+  | "explain", none => Sabrina.CLI.withExactRealSemantics base c
+  | _, _ => Sabrina.CLI.withWiderRealSemantics base c
+
+/-- Add the answer's semantics fields to a response that carries a verdict. They come last, so
+    `dataClosedFields` can withdraw `lean_verified` as in the one-shot CLI. -/
+private def withAnswerSemantics (st : SessionState) (cmd : String)
+    (obj : Std.TreeMap.Raw String Json compare) (resp : Json) : Json :=
+  if (resp.getObjValAs? String "verdict").toOption.isNone then resp
+  else resp.mergeObj (Json.mkObj (answerSemantics st cmd obj))
+
 private def renderSessionJust (prov : List (Axiom × SWRL.SWRLRule)) (guardCls? : Option IRI)
     (J : Ontology) : List String :=
   if prov.isEmpty then J.map renderAxiom
@@ -828,21 +853,21 @@ def run (_args : List String) : IO UInt32 := do
     | "query" =>
       let (st', resp) := handleQueryCached st obj
       st := st'
-      stdout.putStrLn resp.compress
+      stdout.putStrLn (withAnswerSemantics st "query" obj resp).compress
       stdout.flush
     | "check_consistency" =>
       let (st', resp) := handleCheckConsistencyCached st obj
       st := st'
-      stdout.putStrLn resp.compress
+      stdout.putStrLn (withAnswerSemantics st "check_consistency" obj resp).compress
       stdout.flush
     | "classify" =>
-      stdout.putStrLn (handleClassify st).compress
+      stdout.putStrLn (withAnswerSemantics st "classify" obj (handleClassify st)).compress
       stdout.flush
     | "realize" =>
-      stdout.putStrLn (handleRealize st).compress
+      stdout.putStrLn (withAnswerSemantics st "realize" obj (handleRealize st)).compress
       stdout.flush
     | "explain" =>
-      stdout.putStrLn (handleExplain st obj).compress
+      stdout.putStrLn (withAnswerSemantics st "explain" obj (handleExplain st obj)).compress
       stdout.flush
     | "status" =>
       stdout.putStrLn (handleStatus st).compress
