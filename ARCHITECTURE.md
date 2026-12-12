@@ -1,6 +1,6 @@
 # SABRINA architecture
 
-SABRINA is an OWL 2 DL reasoner written in Lean 4. It never returns an unchecked answer. Every answer either comes from code with a correctness proof, or is a certificate that a proved checker accepted. All proofs build without `sorry` and use only `propext`, `Classical.choice` and `Quot.sound` (checked by `scripts/verify_axioms.py`).
+SABRINA is an OWL 2 DL reasoner written in Lean 4. Every answer it marks `lean_verified` either comes from code with a correctness proof, or is a certificate that a proved checker accepted. When a check the proofs need fails, the answer is still returned, marked `lean_verified: false`: a proof check never costs an input its answer. All proofs build without `sorry` and use only `propext`, `Classical.choice` and `Quot.sound` (checked by `scripts/verify_axioms.py`).
 
 The design rule: **search where you like, but trust only checkers.** Engines may use any heuristic, budget or parallel schedule. Correctness theorems only ever depend on a checker returning `true`. So engines and strategies can change freely without re-proving anything, as long as they keep producing certificates.
 
@@ -26,6 +26,15 @@ Sources live under `packages/sabrina/Sabrina/`. A module may import modules of i
 
 - **Calculi** (layer 2) are proved: their answers are correct by theorem, whatever input they get. The Kernel builds on them: its checkers are stated over saturation states, and refutation trees close data clashes with the proved datatype-constraint solver. Changing a calculus means re-proving it. Turning the global saturation into a certified engine (emitting derivations for a Kernel checker) is a later ROADMAP step.
 - **Engines** (layer 4) are certified: they may use any heuristic, budget or parallel schedule, and nothing they compute is trusted until a Kernel checker accepts it. They sit above the Kernel, so no checker can depend on them.
+
+## Official semantics
+
+The specification is OWL 2 Direct Semantics with the OWL 2 datatype map (`realDatatypeMap`, every real number in `owl:real`) and `realBuiltinSem` for SWRL built-ins. The engines decide the semantics under `datatypeMap`, which differs only on irrational values of `owl:real`. Two kinds of theorem connect them:
+
+- **Transfer lemmas** (`Semantics/OWL2/RealTransfer`, `RealHierarchy`; `WiderData` for `owl:real` atoms): where an input passes a cheap syntactic check (real-free, real-free after unfolding datatype definitions, real-safe rules) or its wider data encoding succeeds, the two maps agree on consistency, named subsumptions and named class assertions (`RealAgree`).
+- **End-to-end service theorems** (`Strategy/Pipeline/*Sound`, `Services/*/…Sound`, `Procedures/Classification/FastConsistencySound`): each runtime service is exact under `realDatatypeMap` given that agreement, or on every input where the engine is exact by itself (`fastConsistencyCheck_exact`, explanations, the exact query engines).
+
+The CLI runs the checks once per document and reports the result as `real_semantics_certified`, set from the theorem of the service, or the query route, that answered. ROADMAP.md tabulates the coverage.
 
 ## Naming
 
@@ -146,7 +155,8 @@ The certified `classifyCoupled` stays exactly as proved. The pipeline runs `clas
    - `python3 scripts/verify_axioms.py`
    - `python3 scripts/check_layers.py`
    - `python3 scripts/check_trust.py`
-   - `python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py` (42/42)
+   - `python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py` (44/44)
+   - `python3 scripts/regression_gate.py` (15 structural canaries with time and memory budgets)
 
 ## Module path changes (v1.3.0 → current)
 

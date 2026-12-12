@@ -6,7 +6,7 @@
 
 **A kernel-verified SROIQ(D) OWL 2 DL and DL-Safe SWRL reasoner in Lean 4.**
 
-SABRINA's decision procedure is proved sound and complete in Lean for the inputs it admits, under the OWL 2 Direct Semantics. There is no `sorry`, the only axioms are `propext`, `Classical.choice` and `Quot.sound` (checked over 179 headline theorems), and the W3C OWL 2 DL conformance gate passes 42/42. The search engines are untrusted: every answer is either computed by proved code or checked by a proved certificate checker before it is reported.
+SABRINA's decision procedure is proved sound and complete in Lean for the inputs it admits, under the OWL 2 Direct Semantics. There is no `sorry`, the only axioms are `propext`, `Classical.choice` and `Quot.sound` (checked over 283 headline theorems), and the W3C OWL 2 DL conformance gate passes 44/44. The search engines are untrusted: an answer marked `lean_verified` is either computed by proved code or checked by a proved certificate checker, and `real_semantics_certified` says an end-to-end theorem states it under the official OWL 2 datatype map, `owl:real` included. [ROADMAP.md](ROADMAP.md) lists which services and inputs carry each guarantee.
 
 ## What it covers
 
