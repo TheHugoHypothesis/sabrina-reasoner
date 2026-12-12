@@ -1398,7 +1398,7 @@ def extendObjProp {dm : DatatypeMap} (i : Interpretation dm) (s : IRI)
   literalDatatypeExt := i.literalDatatypeExt
   datatypeAgreement := i.datatypeAgreement
 
-private theorem objectHolds_extendObjProp_of_ne {dm : DatatypeMap} (i : Interpretation dm)
+theorem objectHolds_extendObjProp_of_ne {dm : DatatypeMap} (i : Interpretation dm)
     {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
     (extra : i.Object → i.Object → Prop) {r : ObjectProperty}
     (hr : objPropMentions s r = false) (x y : i.Object) :
@@ -1411,7 +1411,7 @@ private theorem objectHolds_extendObjProp_of_ne {dm : DatatypeMap} (i : Interpre
     have hne : p ≠ s := fun h => by subst h; simp [objPropMentions] at hr
     simp [objectHolds, extendObjProp, hne]
 
-private theorem dataHolds_extendObjProp {dm : DatatypeMap} (i : Interpretation dm)
+theorem dataHolds_extendObjProp {dm : DatatypeMap} (i : Interpretation dm)
     {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
     (extra : i.Object → i.Object → Prop) (x : i.Data) (dr : DataRange) :
     dataHolds (extendObjProp i s hsTop hsBot extra) x dr ↔ dataHolds i x dr := by
@@ -1421,7 +1421,7 @@ private theorem dataHolds_extendObjProp {dm : DatatypeMap} (i : Interpretation d
   | intersection _ _ iha ihb => exact and_congr iha ihb
   | union _ _ iha ihb => exact or_congr iha ihb
 
-private theorem classHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (i : Interpretation dm)
+theorem classHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (i : Interpretation dm)
     {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
     (extra : i.Object → i.Object → Prop) :
     ∀ (c : ClassExpr), classExprHasObjProp s c = false → ∀ x,
@@ -1519,7 +1519,7 @@ private theorem pairwise_iff_of_mem {α : Type} {P Q : α → α → Prop} :
     · exact imp_congr Iff.rfl (h a (List.mem_cons_self ..) b (List.mem_cons_of_mem _ hb))
     · simp [hb]
 
-private theorem axiomHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (i : Interpretation dm)
+theorem axiomHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (i : Interpretation dm)
     {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
     (extra : i.Object → i.Object → Prop) {ax : Axiom}
     (h : axiomHasObjProp s ax = false) :
@@ -1636,7 +1636,7 @@ private theorem axiomHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (i :
   | sameIndividuals _ | differentIndividuals _ | dataAssertion _ _ _ | negativeDataAssertion _ _ _ =>
     exact Iff.rfl
 
-private theorem atomHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+theorem atomHolds_extendObjProp_of_not_mentions {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
       bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)
     (i : Interpretation dm) {s : IRI} (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
@@ -1792,6 +1792,29 @@ theorem isInertHeadObjPropRule_extend {dm : DatatypeMap} (bSem : BuiltinSemantic
                 have hbNo : atomHasObjProp s ba = false := Bool.eq_false_iff.mpr (hnoR.1 ba hba)
                 exact (atomHolds_extendObjProp_of_not_mentions bSem hbSem i hsTop hsBot extra σI σD hbNo).mp (hbody ba hba)
       | _ => rw [hhead] at hinert; simp at hinert
+
+/-- A rule that does not mention `s` holds after extending `s` exactly when it held before. -/
+theorem satisfiesDLSafeRule_extendObjProp_of_not_mentions {dm : DatatypeMap}
+    (bSem : BuiltinSemantics dm)
+    (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
+      bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)
+    {namedInds : List IRI} (i : Interpretation dm) {s : IRI} (hsTop : s ≠ topObjectProperty)
+    (hsBot : s ≠ bottomObjectProperty) (extra : i.Object → i.Object → Prop) {r : SWRLRule}
+    (hr : ruleHasObjProp s r = false) :
+    satisfiesDLSafeRule bSem namedInds (extendObjProp i s hsTop hsBot extra) r ↔
+      satisfiesDLSafeRule bSem namedInds i r := by
+  simp only [ruleHasObjProp, Bool.or_eq_false_iff, List.any_eq_false] at hr
+  have hat := fun σI σD {a : SWRLAtom} (h : atomHasObjProp s a = false) =>
+    atomHolds_extendObjProp_of_not_mentions bSem hbSem i hsTop hsBot extra σI σD h
+  constructor
+  · intro h σI σD hsafe hbody ha haMem
+    have haNo : atomHasObjProp s ha = false := Bool.eq_false_iff.mpr (hr.2 ha haMem)
+    refine (hat σI σD haNo).mp (h σI σD hsafe (fun ba hba => ?_) ha haMem)
+    exact (hat σI σD (Bool.eq_false_iff.mpr (hr.1 ba hba))).mpr (hbody ba hba)
+  · intro h σI σD hsafe hbody ha haMem
+    have haNo : atomHasObjProp s ha = false := Bool.eq_false_iff.mpr (hr.2 ha haMem)
+    refine (hat σI σD haNo).mpr (h σI σD hsafe (fun ba hba => ?_) ha haMem)
+    exact (hat σI σD (Bool.eq_false_iff.mpr (hr.1 ba hba))).mp (hbody ba hba)
 
 theorem dropInertHeadObjPropRules_models_extend {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,

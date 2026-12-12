@@ -336,6 +336,31 @@ def classifyWithRules (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
   (classifyWithRulesV o decls rules numWorkers profilePairs strategy swrlProfile out?).map
     fun (h, e, _) => (h, e)
 
+/-! ## A lower bound for entailment -/
+
+/-- ABox assertions. -/
+def isAssertionAxiom : Axiom → Bool
+  | .classAssertion .. | .objectAssertion .. | .negativeObjectAssertion .. | .dataAssertion ..
+  | .negativeDataAssertion .. | .sameIndividuals _ | .differentIndividuals _ => true
+  | _ => false
+
+/-- The ontology without its ABox assertions. -/
+def tboxOf (o : Ontology) : Ontology := o.filter fun ax => !isAssertionAxiom ax
+
+/-- A named subsumption entailed by the TBox alone (its ⊥-module for the query, classified for
+    the two classes). Rules and assertions only remove models, so it is entailed with them too
+    (`tboxEntails_sound`). Cheap where the consistency check with the negated query is slow: on
+    an ontology with a large ABox and rules, refuting the witness explores the whole ABox. -/
+def tboxEntails (o : Ontology) (qAx : Axiom) : Bool :=
+  match qAx with
+  | .subClassOf (.named a) (.named b) =>
+    let m := (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1
+    m.realFree &&
+      match Classifiers.classifyOntologyFastRuntime m [] 8 none false {} (some [a, b]) with
+      | some h => h.consistent && h.subsumptions.contains (a, b)
+      | none => false
+  | _ => false
+
 /-! ## Rule-aware entailment -/
 
 /-- The query's individuals as declarations. -/

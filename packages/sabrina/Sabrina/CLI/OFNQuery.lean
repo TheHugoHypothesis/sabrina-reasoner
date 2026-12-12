@@ -331,13 +331,14 @@ def consistentBySWRLFast? (closure : ResolvedOFNClosure) : Option Bool :=
 
 /-- Rule-aware entailment by consistency through the fast DL-safe check that consistency
     requests use (`SWRL.entailsFast?`, exact under the official semantics on certified inputs by
-    `SWRL.entailsFast_sound`). `none` when any check is undecided, so the caller falls back to
-    the classification engines. -/
+    `SWRL.entailsFast_sound`). Named subsumptions the TBox alone entails are answered first
+    (`SWRL.tboxEntails`, `SWRL.tboxEntails_sound`). `none` when any check is undecided, so the
+    caller falls back to the classification engines. -/
 def entailsBySWRLFast? (closure : ResolvedOFNClosure) (qAx : Axiom)
     (knownConsistent : Bool := false) (witness? : Option SWRL.FastWitness := none) :
     Option InclusionVerdict :=
   SWRL.entailsFast? closure.ontology closure.rules (declaredNamedInds closure.declarations) qAx
-    knownConsistent witness?
+    knownConsistent witness? (lowerBound := SWRL.tboxEntails closure.ontology)
 
 /-- Lowering for realize, materialize and explain. Guarded eager grounding first; the
     bounded-successor reduction under that profile, or when grounding fails on successor rules.

@@ -861,12 +861,6 @@ theorem isInert_mono {o extra : Ontology} {rules : List SWRLRule} {r : SWRLRule}
         · exact h1
   · cases h
 
-theorem realBuiltinSem_extendObjProp (i : Interpretation realDatatypeMap) (s : IRI)
-    (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
-    (extra : i.Object → i.Object → Prop) (b : IRI) (xs : List i.Data) :
-    realBuiltinSem (extendObjProp i s hsTop hsBot extra) b xs ↔ realBuiltinSem i b xs :=
-  realBuiltinSem_objects_irrel i _ _ _ b xs
-
 /-- Dropping the inert rules keeps consistency with extra axioms that mention no other object
     property. -/
 theorem dropInert_satR_extra {N : List IRI} {o : Ontology} {rules : List SWRLRule}
@@ -1833,5 +1827,45 @@ theorem entailsWithRulesClassify_sound {o : Ontology} {decls : List FunctionalSy
   · exact general h
 
 end Query
+
+
+/-! ## 9. A lower bound for entailment -/
+
+section LowerBound
+
+theorem entails_of_subset {dm : DatatypeMap} {o o' q : Ontology} (hsub : ∀ ax ∈ o', ax ∈ o)
+    (h : Entails dm o' q) : Entails dm o q := fun i ⟨assign, hs⟩ =>
+  h i ⟨assign, fun ax hax => hs ax (hsub ax hax)⟩
+
+theorem entailsWithRules_of_entails {dm : DatatypeMap} {bSem : BuiltinSemantics dm}
+    {N : List IRI} {o q : Ontology} {rules : List SWRLRule} (h : Entails dm o q) :
+    EntailsWithRules dm bSem N o rules q := fun i ⟨assign, hs, _⟩ => h i ⟨assign, hs⟩
+
+/-- **The TBox lower bound is sound**: a query it accepts is entailed by the ontology with any
+    rules, under the official semantics. -/
+theorem tboxEntails_sound {o : Ontology} {qAx : Axiom} (h : tboxEntails o qAx = true)
+    (N : List IRI) (rules : List SWRLRule) :
+    EntailsWithRules realDatatypeMap realBuiltinSem N o rules [qAx] := by
+  unfold tboxEntails at h
+  split at h
+  · rename_i a b
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨hrf, hcl⟩ := h
+    split at hcl
+    · rename_i hier hc
+      simp only [Bool.and_eq_true, List.contains_iff_mem] at hcl
+      have hcor := Classifiers.classifyOntologyFastRuntime_correct hrf hc
+      simp only [Option.getD_some] at hcor
+      obtain ⟨-, -, hsub⟩ := hcor.2 hcl.1
+      have hm := ((hsub a b).mp hcl.2).2.2
+      have ht := (Profile.extractBotModule_entails_iff (d := realDatatypeMap) (tboxOf o)
+        [.subClassOf (.named a) (.named b)] _ (fun q hq => by
+          rw [List.mem_singleton.mp hq]; exact Profile.Sig.Subset.refl _)).mpr hm
+      exact entailsWithRules_of_entails
+        (entails_of_subset (fun ax hax => (List.mem_filter.mp hax).1) ht)
+    · cases hcl
+  · cases h
+
+end LowerBound
 
 end Sabrina.OWL2.SWRL

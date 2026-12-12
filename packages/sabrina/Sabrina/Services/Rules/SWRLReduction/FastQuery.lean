@@ -66,17 +66,29 @@ def fastSat (o : Ontology) (rules : List SWRLRule) (decls names : List IRI) (cer
 def fastQueryVerdict (sat : List Axiom → Option Bool) (qAx : Axiom) : Option InclusionVerdict :=
   (sat [qAx]).map fun b => if b then .independent else .refuted
 
+/-- The role of the witness assertion for class-level queries. -/
+def queryWitnessRole : IRI := "urn:sabrina:query-witness"
+
+/-- The witness role is fresh: neither the ontology, the rules nor the witnessed class mention
+    it, and it is neither universal nor empty. -/
+def witnessRoleFresh (r : IRI) (o : Ontology) (rules : List SWRLRule) (e : ClassExpr) : Bool :=
+  r != topObjectProperty && r != bottomObjectProperty && !o.any (axiomHasObjProp r) &&
+    !rules.any (ruleHasObjProp r) && !classExprHasObjProp r e
+
 /-- Entailment, refutation or independence of `qAx` on a consistent ontology. A negation
     `existsWitnessAxiom e` (subclass, equivalence and disjointness queries) uses
     `owl:topObjectProperty`, which the fast check handles poorly. A model of the witness
     assertion on a named individual is also a model of the negation
-    (`not_entailsWithRules_of_witnessAssertion`), so it shows non-entailment; when it has no model
-    nothing is concluded and the full pipeline decides. Otherwise the negation is decided. -/
+    (`not_entailsWithRules_of_witnessAssertion`), so it shows non-entailment. When it has no model
+    and the witness role is fresh, the negation has none either
+    (`entailsWithRules_of_witnessAssertion_unsat`), so the query is entailed; otherwise nothing
+    is concluded and the full pipeline decides. Other negations are decided directly. -/
 def fastEntailsConsistent (o : Ontology) (rules : List SWRLRule) (decls names : List IRI)
     (cert : Bool) (P : List IRI) (w? : Option FastWitness) (qAx negAx : Axiom) :
     Option InclusionVerdict :=
   let sat := fastSat o rules decls names cert P w?
-  let general : Option InclusionVerdict :=
+  -- A thunk: the negated query is not needed on the witness branch.
+  let general := fun (_ : Unit) =>
     match sat [negAx] with
     | some false => some .entailed
     | some true => fastQueryVerdict sat qAx
@@ -87,11 +99,15 @@ def fastEntailsConsistent (o : Ontology) (rules : List SWRLRule) (decls names : 
       match names.head? with
       | none => none
       | some a =>
-        match fastDecide o rules decls names cert [witnessAssertion "urn:sabrina:query-witness" a e] with
+        match fastDecide o rules decls names cert [witnessAssertion queryWitnessRole a e] with
         | some true => fastQueryVerdict sat qAx
-        | _ => none
-    else general
-  | _ => general
+        | some false =>
+          -- With a fresh role the witness assertion is equisatisfiable with the negation
+          -- (`entailsWithRules_of_witnessAssertion_unsat`).
+          if witnessRoleFresh queryWitnessRole o rules e then some .entailed else none
+        | none => none
+    else general ()
+  | _ => general ()
 
 /-- Rule-aware entailment by consistency through the fast DL-safe check that consistency
     requests use (`decideWithSWRLFast?`): consistency, then the negated query, then the query.
@@ -104,8 +120,8 @@ def fastEntailsConsistent (o : Ontology) (rules : List SWRLRule) (decls names : 
     pipeline decides small ABoxes quickly, so the fast reduction is for large ABoxes, where the
     check instantiates rules lazily (CEGAR). -/
 def entailsFast? (o : Ontology) (rules : List SWRLRule) (declInds : List IRI) (qAx : Axiom)
-    (knownConsistent : Bool := false) (witness? : Option FastWitness := none) :
-    Option InclusionVerdict :=
+    (knownConsistent : Bool := false) (witness? : Option FastWitness := none)
+    (lowerBound : Axiom → Bool := fun _ => false) : Option InclusionVerdict :=
   match Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx with
   | none => none
   | some negAx =>
@@ -118,7 +134,9 @@ def entailsFast? (o : Ontology) (rules : List SWRLRule) (declInds : List IRI) (q
       else decideWithSWRLFastWitness? o names rules
     match start with
     | .ok (some false, _) => some .inconsistent
-    | .ok (some true, w?) => fastEntailsConsistent o rules decls names cert P w? qAx negAx
+    | .ok (some true, w?) =>
+      if lowerBound qAx then some .entailed
+      else fastEntailsConsistent o rules decls names cert P w? qAx negAx
     | _ => none
 
 /-! ## Proofs -/
@@ -371,6 +389,70 @@ theorem fastWitness_sound {o : Ontology} {namedInds : List IRI} {rules : List SW
 
 end Witness
 
+/-! ### The converse of the witness assertion -/
+
+section Converse
+
+open Sabrina.OWL2.SROIQD.Termination.ExactQuery
+
+theorem realBuiltinSem_extendObjProp (i : Interpretation realDatatypeMap) (s : IRI)
+    (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
+    (extra : i.Object → i.Object → Prop) (b : IRI) (xs : List i.Data) :
+    realBuiltinSem (extendObjProp i s hsTop hsBot extra) b xs ↔ realBuiltinSem i b xs :=
+  realBuiltinSem_objects_irrel i _ _ _ b xs
+
+/-- **The converse of `satWithRules_existsWitness_of_witnessAssertion`** for a fresh role: when
+    some object is in `e` in a model of `o` with the rules, interpreting `r` as an edge from `a`
+    to that object gives a model of the witness assertion. -/
+theorem satWithRules_witnessAssertion_of_existsWitness {dm : DatatypeMap}
+    (bSem : BuiltinSemantics dm)
+    (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
+      bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)
+    {names : List IRI} {o : Ontology} {rules : List SWRLRule} {r a : IRI} {e : ClassExpr}
+    (hfresh : witnessRoleFresh r o rules e = true)
+    (h : SatisfiableWithRules dm bSem names (existsWitnessAxiom e :: o) rules) :
+    SatisfiableWithRules dm bSem names (witnessAssertion r a e :: o) rules := by
+  simp only [witnessRoleFresh, Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true',
+    List.any_eq_false] at hfresh
+  obtain ⟨⟨⟨⟨hT, hB⟩, ho⟩, hr⟩, he⟩ := hfresh
+  obtain ⟨i, assign, hs, hrules⟩ := h
+  let j := i.withAnonymous assign
+  have hw := hs _ (List.mem_cons_self ..)
+  simp only [existsWitnessAxiom, axiomHolds, classHolds, objectHolds] at hw
+  obtain ⟨y, -, hy⟩ := hw (j.individuals (.named a)) (j.thingExt _)
+  let j' := extendObjProp j r hT hB fun x z => x = j.individuals (.named a) ∧ z = y
+  have hax : ∀ ax ∈ o, axiomHolds j' ax := fun ax hm =>
+    (axiomHolds_extendObjProp_of_not_mentions j hT hB _
+      (Bool.eq_false_iff.mpr (ho ax hm))).mpr (hs ax (List.mem_cons_of_mem _ hm))
+  refine ⟨j', fun d l => j'.individuals (.anonymous d l), ?_, ?_⟩
+  all_goals rw [Interpretation.withAnonymous_self']
+  · intro ax hm
+    rcases List.mem_cons.mp hm with rfl | hm
+    · simp only [witnessAssertion, axiomHolds, classHolds, objectHolds]
+      refine ⟨y, ?_, (classHolds_extendObjProp_of_not_mentions j hT hB _ e he y).mpr hy⟩
+      simp [j', extendObjProp]
+    · exact hax ax hm
+  · intro rl hm
+    exact (satisfiesDLSafeRule_extendObjProp_of_not_mentions bSem hbSem j hT hB _
+      (Bool.eq_false_iff.mpr (hr rl hm))).mpr (hrules rl hm)
+
+/-- **Entailment from the witness assertion**: with a fresh witness role, a query whose negation
+    is `existsWitnessAxiom e` is entailed when the witness assertion has no model. -/
+theorem entailsWithRules_of_witnessAssertion_unsat {dm : DatatypeMap}
+    (bSem : BuiltinSemantics dm)
+    (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
+      bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)
+    {names : List IRI} {o : Ontology} {rules : List SWRLRule} {qAx : Axiom} {e : ClassExpr}
+    {r a : IRI} (hneg : negateQueryAxiom qAx = some (existsWitnessAxiom e))
+    (hfresh : witnessRoleFresh r o rules e = true)
+    (h : ¬ SatisfiableWithRules dm bSem names (witnessAssertion r a e :: o) rules) :
+    EntailsWithRules dm bSem names o rules [qAx] :=
+  Classical.byContradiction fun hn =>
+    h (satWithRules_witnessAssertion_of_existsWitness bSem hbSem hfresh
+      ((counterexample_satWithRules_iff bSem names o rules hneg).mpr hn))
+
+end Converse
+
 section Decide
 
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
@@ -566,6 +648,17 @@ theorem fastEntailsConsistent_sound {o : Ontology} {rules : List SWRLRule} {decl
           have hwa := (fastDecide_sound hr hd).mp rfl
           exact fastQueryVerdict_sound (fun b hb' => hsat [qAx] b hb') hcons
             (.inl (not_entailsWithRules_of_witnessAssertion realBuiltinSem _ o rules hneg _ a hwa)) h
+        · rename_i hd
+          split at h
+          · rename_i hfresh
+            cases h
+            have hnw : ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem
+                (collectNamedIndividuals o rules decls)
+                (witnessAssertion queryWitnessRole a e :: o) rules := fun hs =>
+              absurd ((fastDecide_sound hr hd).mpr hs) (by simp)
+            exact ⟨hcons, entailsWithRules_of_witnessAssertion_unsat realBuiltinSem
+              realBuiltinSem_extendObjProp hneg hfresh hnw⟩
+          · cases h
         · cases h
     · exact general h
   · exact general h
@@ -584,7 +677,10 @@ theorem entailsFast_sound {o : Ontology} {rules : List SWRLRule} {declInds : Lis
       (collectNamedIndividuals o rules (declInds ++ axiomNamedInds qAx)) o rules)
     (hw : ∀ w, witness? = some w →
       decideWithSWRLFastWitness? o w.namedInds rules = .ok (some true, some w))
-    (h : entailsFast? o rules declInds qAx knownConsistent witness? = some v) :
+    {lowerBound : Axiom → Bool}
+    (hlb : lowerBound qAx = true → EntailsWithRules realDatatypeMap realBuiltinSem
+      (collectNamedIndividuals o rules (declInds ++ axiomNamedInds qAx)) o rules [qAx])
+    (h : entailsFast? o rules declInds qAx knownConsistent witness? lowerBound = some v) :
     FastVerdictSpec (collectNamedIndividuals o rules (declInds ++ axiomNamedInds qAx))
       o rules qAx v := by
   unfold entailsFast? at h
@@ -604,6 +700,15 @@ theorem entailsFast_sound {o : Ontology} {rules : List SWRLRule} {declInds : Lis
     · cases hstart
     · exact fun hs => absurd ((decideWithSWRLFastWitness_sound ho hr hx hstart).mpr hs) (by simp)
   · rename_i w? hstart
+    split at h
+    · rename_i hlbq
+      cases h
+      have hcons : SatisfiableWithRules realDatatypeMap realBuiltinSem
+          (collectNamedIndividuals o rules (declInds ++ axiomNamedInds qAx)) o rules := by
+        split at hstart
+        · rename_i hkc; exact hk hkc
+        · exact (decideWithSWRLFastWitness_sound ho hr hx hstart).mp rfl
+      exact ⟨hcons, hlb hlbq⟩
     split at hstart
     · rename_i hkc
       simp only [Except.ok.injEq, Prod.mk.injEq] at hstart
