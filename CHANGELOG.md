@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.2 (2026-12-12)
+
+### Changed
+
+- Executables are about 5× smaller: `sabrina-query` 145 MB → 28 MB (100 MB → 22 MB stripped, as released). Lake's generated `main` calls `lean_initialize`, which references `initialize_Lean` and so links all of `libLean`, although the executables import only `Lean.Data.Json` (leanprover/lean4#5274). The root lakefile aliases it to the runtime-only initializer (`-Wl,--defsym=lean_initialize=lean_initialize_runtime_module`); every imported module is still initialized by its own init chain. Outputs are byte-identical to the previous build on the 56-case classify/materialize A/B, the 33-query suite and a session script; W3C 44/44, regression gate 15/15.
+
 ## v1.4.1 (2026-12-12)
 
 Lean 4.36.0, the last Konclude-solvable base-corpus failures closed, selectable DL and SWRL profiles, and fast DL-safe SWRL entailment for agent workloads with a cached and patched verified model. `realDatatypeMap` (OWL 2 with `owl:real`) is now the official semantics, and the runtime services have end-to-end theorems under it: consistency checking and explanations on every input; classification, consistency, realization and named queries wherever the two datatype maps agree; materialization on real-free inputs; and the SWRL fast check, query answering and restricted classification on certified rule inputs. Of the 1428 benchmark files under 5 MB, 1425 are fully certified. ROADMAP *Open gaps in the guarantee* lists what is left.
