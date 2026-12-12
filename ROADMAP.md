@@ -2,7 +2,7 @@
 
 SABRINA is a Lean 4 OWL 2 DL and DL-safe SWRL reasoner. Every module builds with zero `sorry` and only `propext`, `Classical.choice` and `Quot.sound` (`scripts/verify_axioms.py`). [ARCHITECTURE.md](ARCHITECTURE.md) describes the layers and the trust boundary; [CHANGELOG.md](CHANGELOG.md) records what landed and when.
 
-## Where it stands (v1.4.4)
+## Where it stands (v1.4.5)
 
 **Pipeline.** Classification (`classifyOntologyFastRuntime`) tries, in order: parallel EL++ completion; global saturation coupled with a certified per-class tableau (Steigmiller & Glimm, JAIR 54, 2015); saturation alone, then consequence-based Horn-SHIQ; and the exact per-class SROIQ(D) tableau on ⊥-modules as the complete fallback. Materialization is one certified call of the coupled classifier when there are no rules. DL-safe SWRL is handled by grounding, lazy CEGAR and a proved bounded-successor fragment. Queries and sessions on rule ontologies use a fast CEGAR check whose verified model is cached and patched.
 
