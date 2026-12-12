@@ -2,7 +2,7 @@ import Lake
 open Lake DSL
 
 package sabrinaWorkspace where
-  version := v!"1.4.0"
+  version := v!"1.4.1"
 
 require sabrina from "packages/sabrina"
 
