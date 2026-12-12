@@ -118,18 +118,11 @@ def dataClosedFields (closure : FunctionalSyntax.ResolvedOFNClosure) (extra : Li
 /-- A rule-free ontology whose normalized problem has a wider data encoding
     (`Ontology.realWider`): consistency, named subsumptions and named class assertions agree
     under both datatype maps even with `owl:real` atoms (`WiderData.satisfiable_real_iff_wider`,
-    `entails_subClass_real_iff_wider`, `entails_classAssertion_real_iff_wider`). -/
+    `entails_subClass_real_iff_wider`, `entails_classAssertion_real_iff_wider`). Not used for
+    `realSemanticsKey` yet: the pipeline theorems that would carry these transfers to
+    classification, realization and materialization still assume a real-free ontology. -/
 def widerRealCertified (closure : FunctionalSyntax.ResolvedOFNClosure) : Bool :=
   closure.rules.isEmpty && closure.ontology.realWider
-
-/-- Upgrade `realSemanticsKey` for consistency, classification and realization answers, which
-    the wider transfer covers. Runs the encoding only when the real-free check failed. -/
-def withWiderRealSemantics (fields : List (String × Json))
-    (closure : FunctionalSyntax.ResolvedOFNClosure) : List (String × Json) :=
-  fields.map fun (k, v) =>
-    if k == realSemanticsKey && v != toJson true && widerRealCertified closure then
-      (k, toJson true)
-    else (k, v)
 
 /-- Mark answers of engines exact under the official semantics on every rule-free input
     (explanations: `Justification.explainInconsistencyRuntime_sound`,
@@ -139,16 +132,9 @@ def withExactRealSemantics (fields : List (String × Json))
   if !closure.rules.isEmpty then fields else
   fields.map fun (k, v) => if k == realSemanticsKey then (k, toJson true) else (k, v)
 
-/-- Query axioms the wider transfer covers: named subsumptions and named class assertions. -/
-def isNamedQuery : Axiom → Bool
-  | .subClassOf (.named _) (.named _) => true
-  | .classAssertion (.named _) (.named _) => true
-  | _ => false
-
 /-- An entailment query is covered when the query axiom is real-free as well, after unfolding
     it with the ontology's datatype definitions when there are no rules
-    (`Ontology.queryRealFree`), or when it is a named query on a `widerRealCertified`
-    ontology. With rules, the query (asserted or negated) must also keep the data sources
+    (`Ontology.queryRealFree`). With rules, the query (asserted or negated) must also keep the data sources
     closed (`dataClosedFields`). -/
 def withQueryRealSemantics (fields : List (String × Json))
     (closure : FunctionalSyntax.ResolvedOFNClosure) (q : Axiom) : List (String × Json) :=
@@ -157,8 +143,7 @@ def withQueryRealSemantics (fields : List (String × Json))
   (fields.map fun (k, v) =>
     if k == realSemanticsKey then
       (k, toJson ((v == toJson true && closedOk &&
-        if closure.rules.isEmpty then closure.ontology.queryRealFree [q] else q.realFree) ||
-        (isNamedQuery q && widerRealCertified closure)))
+        if closure.rules.isEmpty then closure.ontology.queryRealFree [q] else q.realFree)))
     else (k, v)) ++ closedQ
 
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
