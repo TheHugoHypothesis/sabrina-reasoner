@@ -2,9 +2,17 @@ import Lake
 open Lake DSL
 
 package sabrinaWorkspace where
-  version := v!"1.4.1"
+  version := v!"1.4.2"
 
 require sabrina from "packages/sabrina"
+
+/-- The executables import only `Lean.Data.Json` from `Lean`, but the generated `main` calls
+    `lean_initialize`, which references `initialize_Lean` and so links all of `libLean`
+    (leanprover/lean4#5274): ~145 MB per binary. Aliasing it to the runtime-only initializer
+    links just what is used (~28 MB). Every imported module, `Lean.Data.Json` included, is
+    still initialized by the module's own init chain. -/
+def smallExeLinkArgs : Array String :=
+  #["-Wl,--defsym=lean_initialize=lean_initialize_runtime_module"]
 
 @[default_target]
 lean_lib Verification where
@@ -13,14 +21,18 @@ lean_lib Verification where
 @[default_target]
 lean_exe "sabrina-query" where
   root := `WorkspaceCLI.SabrinaQuery
+  moreLinkArgs := smallExeLinkArgs
 
 @[default_target]
 lean_exe "sabrina-session" where
   root := `WorkspaceCLI.SabrinaSession
+  moreLinkArgs := smallExeLinkArgs
 
 lean_exe "sabrina-diff-rdfxml" where
   root := `WorkspaceCLI.DiffRDFXML
+  moreLinkArgs := smallExeLinkArgs
 
 @[default_target]
 lean_exe "sabrina-dev" where
   root := `WorkspaceCLI.SabrinaDev
+  moreLinkArgs := smallExeLinkArgs
