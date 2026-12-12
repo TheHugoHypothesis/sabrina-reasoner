@@ -39,7 +39,7 @@ import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 
 namespace Sabrina.CLI.OFNQuery
 
-open Sabrina.CLI (response dropSQWRLQueries responseSQWRL profileScopeFields requestProfiles prepareSWRLProfile withQueryRealSemantics withWiderRealSemantics)
+open Sabrina.CLI (response dropSQWRLQueries responseSQWRL profileScopeFields requestProfiles prepareSWRLProfile withQueryRealSemantics withWiderRealSemantics withExactRealSemantics)
 
 open Lean Sabrina.OWL2 Sabrina.OWL2.FunctionalSyntax Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes Sabrina.OWL2.Profile Sabrina.OWL2.EL
@@ -1226,6 +1226,7 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
   let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure 8 with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+  let profileFields := withExactRealSemantics profileFields closure
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   -- After the bounded reduction, justifications are searched over the original axioms and
   -- rules against complete rule-aware decisions (`shrinkJustification`).
@@ -1271,7 +1272,7 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
       | .ok a => pure a
       | .error err =>
         return (2, response "UNSUPPORTED" false [("reason", toJson s!"OFN query parse error: {err}"), ("query", toJson qText), ("scope", scope)])
-    let profileFields := withQueryRealSemantics profileFields closure qAx
+    let profileFields := withExactRealSemantics (withQueryRealSemantics profileFields closure qAx) closure
     let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
     if strict then
       if let some err := StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms closure.ontology qAx <|>

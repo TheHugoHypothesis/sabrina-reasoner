@@ -2169,6 +2169,93 @@ private theorem rawQueryToInclusions_holds_iff (i : Interpretation datatypeMap)
     simp [axiomHolds, SROIQD.holds]
   | _ => simp [rawQueryToInclusions] at h
 
+private theorem rawQueryToInclusions_holds_iff_with {dm : DatatypeMap}
+    (lower : ∀ (d : DataRange) (i : Interpretation dm) (y : i.Data),
+      dataHolds i y (lowerSmallRanges d).1 ↔ dataHolds i y d) (i : Interpretation dm)
+    {ax : Axiom} {qs : List Inclusion} (h : rawQueryToInclusions ax = some qs) :
+    axiomHolds i ax ↔ ∀ q ∈ qs, ∀ x, SROIQD.holds i x q.sub → SROIQD.holds i x q.sup := by
+  cases ax with
+  | subClassOf a b =>
+    simp only [rawQueryToInclusions, Option.some.injEq] at h; subst h
+    simp only [axiomHolds, List.mem_singleton, forall_eq, normClassExpr_iff_with lower]
+  | equivalentClasses cs =>
+    rcases cs with _ | ⟨a, _ | ⟨b, _ | _⟩⟩ <;> simp [rawQueryToInclusions] at h
+    subst h
+    simp only [axiomHolds, List.mem_cons, List.not_mem_nil, or_false, normClassExpr_iff_with lower]
+    constructor
+    · intro heq q hq x hx
+      rcases hq with rfl | rfl
+      · exact (heq a (Or.inl rfl) b (Or.inr rfl) x).mp hx
+      · exact (heq b (Or.inr rfl) a (Or.inl rfl) x).mp hx
+    · intro hinc c1 hc1 c2 hc2 x
+      have hab := hinc ⟨normClassExpr a, normClassExpr b⟩ (Or.inl rfl) x
+      have hba := hinc ⟨normClassExpr b, normClassExpr a⟩ (Or.inr rfl) x
+      rcases hc1 with rfl | rfl <;> rcases hc2 with rfl | rfl
+      · exact Iff.rfl
+      · exact ⟨hab, hba⟩
+      · exact ⟨hba, hab⟩
+      · exact Iff.rfl
+  | disjointClasses cs =>
+    rcases cs with _ | ⟨a, _ | ⟨b, _ | _⟩⟩ <;> simp [rawQueryToInclusions] at h
+    subst h
+    simp [axiomHolds, normClassExpr_iff_with lower, SROIQD.holds]
+  | classAssertion c ind =>
+    cases ind with
+    | anonymous _ _ => simp [rawQueryToInclusions] at h
+    | named a =>
+      simp only [rawQueryToInclusions, Option.some.injEq] at h; subst h
+      simp only [axiomHolds, List.mem_singleton, forall_eq, normClassExpr_iff_with lower, SROIQD.holds]
+  | objectAssertion r ind1 ind2 =>
+    cases ind1 with | anonymous _ _ => simp [rawQueryToInclusions] at h | named a =>
+    cases ind2 with | anonymous _ _ => simp [rawQueryToInclusions] at h | named b =>
+    simp only [rawQueryToInclusions, Option.some.injEq] at h; subst h
+    simp only [axiomHolds, List.mem_singleton, forall_eq, Concept.hasValue, SROIQD.holds, oriented_iff]
+    exact ⟨fun hr => ⟨i.individuals (.named b), hr, rfl⟩,
+           fun ⟨_, hy, heq⟩ => heq ▸ hy⟩
+  | negativeObjectAssertion r ind1 ind2 =>
+    cases ind1 with | anonymous _ _ => simp [rawQueryToInclusions] at h | named a =>
+    cases ind2 with | anonymous _ _ => simp [rawQueryToInclusions] at h | named b =>
+    simp only [rawQueryToInclusions, Option.some.injEq] at h; subst h
+    simp only [axiomHolds, List.mem_singleton, forall_eq, Concept.hasValue, Concept.dual,
+      SROIQD.holds, oriented_iff]
+    exact ⟨fun hnr y hy heq => hnr (heq ▸ hy),
+           fun h hnr => h _ hnr rfl⟩
+  | dataAssertion dp ind l =>
+    cases ind with
+    | anonymous _ _ => simp [rawQueryToInclusions] at h
+    | named a =>
+      simp only [rawQueryToInclusions, Option.some.injEq] at h; subst h
+      simp only [axiomHolds, List.mem_singleton, forall_eq, SROIQD.holds]
+  | negativeDataAssertion dp ind l =>
+    cases ind with
+    | anonymous _ _ => simp [rawQueryToInclusions] at h
+    | named a =>
+      simp only [rawQueryToInclusions, Option.some.injEq] at h; subst h
+      simp only [axiomHolds, List.mem_singleton, forall_eq, SROIQD.holds]
+  | sameIndividuals inds =>
+    rcases inds with _ | ⟨ind1, _ | ⟨ind2, _ | _⟩⟩ <;> simp [rawQueryToInclusions] at h
+    cases ind1 with | anonymous _ _ => simp at h | named a =>
+    cases ind2 with | anonymous _ _ => simp at h | named b =>
+    simp only [Option.some.injEq] at h; subst h
+    simp only [axiomHolds, List.mem_cons, List.not_mem_nil, or_false,
+      forall_eq, SROIQD.holds]
+    constructor
+    · intro hs
+      exact hs (.named a) (Or.inl rfl) (.named b) (Or.inr rfl)
+    · intro hab u hu v hv
+      rcases hu with rfl | rfl <;> rcases hv with rfl | rfl
+      · rfl
+      · exact hab
+      · exact hab.symm
+      · rfl
+  | differentIndividuals inds =>
+    rcases inds with _ | ⟨ind1, _ | ⟨ind2, _ | _⟩⟩ <;> simp [rawQueryToInclusions] at h
+    cases ind1 with | anonymous _ _ => simp at h | named a =>
+    cases ind2 with | anonymous _ _ => simp at h | named b =>
+    simp only [Option.some.injEq] at h; subst h
+    simp [axiomHolds, SROIQD.holds]
+  | _ => simp [rawQueryToInclusions] at h
+
 private theorem unfoldAxiom_fwd_iff {i : Interpretation dm} {defs : DatatypeDefs}
     (hdefs : DefsHold i defs) {ax ax' : Axiom} (h : unfoldAxiom defs ax = some (some ax')) :
     axiomHolds i ax' ↔ axiomHolds i ax := by
@@ -2529,6 +2616,69 @@ theorem normalizeWithDefs_witness_sat_iff {base : Ontology} {defs : DatatypeDefs
       have hnq : ¬ axiomHolds (withExpandedDefs i defs hlit hbi) (.subClassOf e (.named nothing)) :=
         fun h => hnq' ((unfoldAxiom_bwd_iff i hlit hbi hufQ).mp h)
       have hsatO := hbwd i hlit hbi hm
+      refine ⟨withExpandedDefs i defs hlit hbi, satisfies_models fun ax hax => ?_⟩
+      rcases List.mem_cons.mp hax with rfl | hax'
+      · exact (hW _).mpr hnq
+      · exact hsatO ax hax'
+
+/-- `normalizeWithDefs_witness_sat_iff` under any datatype map the normalization is exact for
+    (`realDatatypeMap` among them). -/
+theorem normalizeWithDefs_witness_sat_iff_with {dm : DatatypeMap}
+    (builtin : ∀ t, dm.builtin t → datatypeMap.builtin t)
+    (lower : ∀ (d : DataRange) (i : Interpretation dm) (y : i.Data),
+      dataHolds i y (lowerSmallRanges d).1 ↔ dataHolds i y d)
+    {base : Ontology} {defs : DatatypeDefs} {p : Problem}
+    {e : ClassExpr} {qs : List Inclusion}
+    (hnorm : normalizeWithDefs base = some (defs, p))
+    (hq : queryToInclusions defs (.subClassOf e (.named nothing)) = some qs) :
+    Satisfiable dm
+        (.subClassOf (.named thing) (.objectSome (.named topObjectProperty) e) :: base) ↔
+      ∃ i : Interpretation dm, p.Models i ∧
+        ∃ q ∈ qs, ∃ x, SROIQD.holds i x q.sub ∧ ¬ SROIQD.holds i x q.sup := by
+  have huf : ∃ o', unfoldOntology base = some (defs, o') := by
+    unfold normalizeWithDefs at hnorm
+    obtain ⟨⟨defs', o'⟩, huf, h2⟩ := Option.bind_eq_some_iff.mp hnorm
+    obtain ⟨p', -, heq⟩ := Option.map_eq_some_iff.mp h2
+    cases heq
+    exact ⟨o', huf⟩
+  obtain ⟨o', huf⟩ := huf
+  unfold queryToInclusions at hq
+  obtain ⟨opt, hufQ, hraw⟩ := Option.bind_eq_some_iff.mp hq
+  cases opt with
+  | none => cases hraw
+  | some qAx' =>
+    have hqHolds : ∀ i : Interpretation dm,
+        axiomHolds i qAx' ↔ ∀ q ∈ qs, ∀ x, SROIQD.holds i x q.sub → SROIQD.holds i x q.sup :=
+      fun i => rawQueryToInclusions_holds_iff_with lower i hraw
+    have hW : ∀ i : Interpretation dm,
+        axiomHolds i (.subClassOf (.named thing) (.objectSome (.named topObjectProperty) e)) ↔
+          ¬ axiomHolds i (.subClassOf e (.named nothing)) := by
+      intro i
+      simp only [axiomHolds, classHolds, objectHolds, i.topObjectExt, true_and]
+      constructor
+      · intro h hall
+        obtain ⟨x⟩ := i.objectNonempty
+        obtain ⟨y, hy⟩ := h x (i.thingExt x)
+        exact i.nothingExt y (hall y hy)
+      · intro h _ _
+        exact Classical.byContradiction fun hn => h fun y hy => (hn ⟨y, hy⟩).elim
+    constructor
+    · rintro ⟨i, assign, hsat⟩
+      let j := i.withAnonymous assign
+      have hsatO : satisfies j base := fun ax hax => hsat ax (List.mem_cons_of_mem _ hax)
+      have hWj := hsat _ (List.mem_cons_self ..)
+      have hdefs := ((unfoldOntology_fwd (dm := dm) huf).2.2 j hsatO).1
+      have hm := normalizeWithDefs_satisfies_fwd_with lower hnorm j hsatO
+      have hnq : ¬ axiomHolds j qAx' := fun h =>
+        (hW j).mp hWj ((unfoldAxiom_fwd_iff hdefs hufQ).mp h)
+      rw [hqHolds] at hnq
+      refine ⟨j, hm, Classical.byContradiction fun hno => hnq fun q hqm x hs =>
+        Classical.byContradiction fun hns => hno ⟨q, hqm, x, hs, hns⟩⟩
+    · rintro ⟨i, hm, q, hqm, x, hs, hns⟩
+      obtain ⟨hlit, hbi, hsatO⟩ := normalizeWithDefs_satisfies_bwd_with builtin lower hnorm i hm
+      have hnq' : ¬ axiomHolds i qAx' := fun h => hns ((hqHolds i).mp h q hqm x hs)
+      have hnq : ¬ axiomHolds (withExpandedDefs i defs hlit hbi) (.subClassOf e (.named nothing)) :=
+        fun h => hnq' ((unfoldAxiom_bwd_iff i hlit hbi hufQ).mp h)
       refine ⟨withExpandedDefs i defs hlit hbi, satisfies_models fun ax hax => ?_⟩
       rcases List.mem_cons.mp hax with rfl | hax'
       · exact (hW _).mpr hnq

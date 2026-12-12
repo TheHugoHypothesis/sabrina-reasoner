@@ -131,6 +131,14 @@ def withWiderRealSemantics (fields : List (String × Json))
       (k, toJson true)
     else (k, v)
 
+/-- Mark answers of engines exact under the official semantics on every rule-free input
+    (explanations: `Justification.explainInconsistencyRuntime_sound`,
+    `explainEntailmentRuntime_sound`, through `fastConsistencyCheck_exact`). -/
+def withExactRealSemantics (fields : List (String × Json))
+    (closure : FunctionalSyntax.ResolvedOFNClosure) : List (String × Json) :=
+  if !closure.rules.isEmpty then fields else
+  fields.map fun (k, v) => if k == realSemanticsKey then (k, toJson true) else (k, v)
+
 /-- Query axioms the wider transfer covers: named subsumptions and named class assertions. -/
 def isNamedQuery : Axiom → Bool
   | .subClassOf (.named _) (.named _) => true

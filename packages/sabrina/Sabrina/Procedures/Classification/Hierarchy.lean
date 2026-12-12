@@ -60,11 +60,13 @@ theorem realizeOntologyReal_sound_complete {o : Ontology} {namedClasses namedInd
     (`owl:topDataProperty`/`owl:bottomDataProperty`) appear, or when `owl:real`
     appears outside the wider-admissible fragment where `p.Sat ↔ p.SatWith realDatatypeMap`
     holds (`encodeWiderData_symbolic_real_iff`). -/
+def isRealAtom : DataRange → Bool
+  | .datatype t | .restriction t _ => t == owlReal
+  | _ => false
+
 def needsExactDataSolverFirst (p : SROIQD.Problem) : Bool :=
   p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty) ||
-  (p.allDataAtoms.any (fun
-    | .datatype t | .restriction t _ => t == owlReal
-    | _ => false) &&
+  (p.allDataAtoms.any isRealAtom &&
    !(p.allDataLiterals.all (fun l => (Datatypes.decodeLiteral l).isSome) &&
      SROIQD.Termination.WiderData.widerAtomsAdmissible (.oneOf p.allDataLiterals :: p.allDataAtoms)))
 
