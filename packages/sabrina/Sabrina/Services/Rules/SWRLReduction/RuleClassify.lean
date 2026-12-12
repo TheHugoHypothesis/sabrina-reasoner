@@ -1,0 +1,379 @@
+import Sabrina.Services.Rules.SWRLReduction.FastQuery
+import Sabrina.Services.Rules.SWRLBoundedAdmission
+import Sabrina.Strategy.Pipeline.Runtime
+import Sabrina.Semantics.Rules.Profile
+
+/-!
+# Rule-aware classification
+
+`classifyWithRules` classifies an ontology with DL-safe rules: the inconsistent-base shortcut,
+the bounded-successor reduction, lazy CEGAR classification (`classifyRulesCEGAR`) and guarded
+eager grounding. The CLI's `classifyResolvedWithRules`, `decideResolvedWithRules` and
+`entailsResolvedWithRules` call it.
+
+For restricted classification (`out? = some NC`: named-subsumption queries and consistency) of
+inputs with `real_semantics_certified` (`classifyCert`), the runtime additionally checks what
+the proofs need: the guard class is fresh, and the rules the CEGAR loop keeps meet the same
+conditions as the input. A lowering that is not real-free (built-in comparisons roll up into
+`owl:real` restrictions) goes to the exact `owl:real` tableau (`classifyByRealDecide`) instead of
+the classification pipeline. `entailsWithRulesClassify` answers entailment queries from these
+consistency checks. Proofs: `RuleClassifySound`.
+-/
+
+namespace Sabrina.OWL2.SWRL
+
+open Sabrina.ALC (InclusionVerdict)
+
+open Sabrina.OWL2
+open Sabrina.OWL2.Classification (ClassHierarchy)
+open Sabrina.OWL2.SROIQD
+
+/-- The declared named individuals. -/
+def declaredInds (decls : List FunctionalSyntax.EntityDecl) : List IRI :=
+  decls.filterMap fun d => if d.kind == .namedIndividual then some d.iri else none
+
+/-- The certified condition for rule-aware classification: a real-free ontology, real-safe
+    rules, and exact concrete grounding. -/
+def classifyCert (o : Ontology) (rules : List SWRLRule) : Bool :=
+  fastCert o rules && concreteGroundingExact o rules
+
+/-- A guard class the proofs can use: not `owl:Thing` or `owl:Nothing`, and absent from the
+    ontology, the rules and `forbidden`. -/
+def guardFresh (g : IRI) (o : Ontology) (rules : List SWRLRule) (forbidden : List IRI) : Bool :=
+  g != thing && g != nothing && !ontologyHasClass g o && !rulesHaveClass g rules &&
+    !forbidden.contains g
+
+/-- The axiom stating `a ⋢ b`: some object is in `a` and not in `b`. -/
+abbrev subWitness (a b : IRI) : Axiom :=
+  Termination.ExactQuery.existsWitnessAxiom (.intersection (.named a) (.complement (.named b)))
+
+/-- Classification of `L` over `NC` by the exact `owl:real` tableau (`decideRealOntology?`): one
+    consistency check, then one check per class and per pair. Used for certified inputs whose
+    lowering is not real-free; `none` when the tableau does not decide. -/
+def classifyByRealDecide (L : Ontology) (NC : List IRI) : Option ClassHierarchy := do
+  let cons ← Termination.WiderData.decideRealOntology? L
+  if !cons then
+    return { consistent := false, classes := NC, unsatisfiable := NC, subsumptions := [],
+             equivalences := [], directParents := [] }
+  let entailed := fun (a b : IRI) =>
+    (Termination.WiderData.decideRealOntology? (subWitness a b :: L)).map (!·)
+  let unsat ← NC.mapM fun c => (entailed c nothing).map (c, ·)
+  let subs ← (NC.flatMap fun a => NC.map (a, ·)).mapM fun (a, b) => (entailed a b).map ((a, b), ·)
+  return { consistent := true, classes := NC,
+           unsatisfiable := unsat.filterMap fun (c, e) => if e then some c else none,
+           subsumptions := subs.filterMap fun (p, e) => if e then some p else none,
+           equivalences := [], directParents := [] }
+
+/-! ## Lazy CEGAR classification -/
+
+/-- An individual name outside `names`, for the CEGAR probes. -/
+def freshWitnessInd (names : List IRI) : IRI :=
+  let rec go : Nat → Nat → IRI
+    | 0, k => s!"urn:sabrina:cegar:witness#{k}"
+    | fuel + 1, k =>
+      let c := s!"urn:sabrina:cegar:witness#{k}"
+      if names.contains c then go fuel (k + 1) else c
+  go (names.length + 1) names.length
+
+/-- Outcome of verifying a hierarchy against the lazy rules: every claim is witnessed by the
+    collected models, a probe found violated rule instances, or a probe was undecided. -/
+inductive CegarVerify where
+  | ok (models : Array SROIQDModel)
+  | violated (axs : List Axiom)
+  | failed
+
+/-- A class other than `owl:Thing` and `owl:Nothing`: model atoms witness only these. -/
+def plainClass (c : IRI) : Bool := c != thing && c != nothing
+
+/-- Witness `a ⋢ b` for every `b` of `bs` that is not a known subsumer, by a collected model or a
+    probe with `a ⊓ ¬b` asserted of the fresh individual. -/
+def cegarVerifyPairs (curOnt : Ontology) (names : List IRI) (lazy : List SWRLRule) (fresh : IRI)
+    (subSet : Std.HashSet (IRI × IRI)) (a : IRI) :
+    Array SROIQDModel → List IRI → CegarVerify
+  | ms, [] => .ok ms
+  | ms, b :: bs =>
+    if a == b || subSet.contains (a, b) ||
+        (plainClass a && plainClass b && ms.any (fun m => modelWitnessesNonSub m a b)) then
+      cegarVerifyPairs curOnt names lazy fresh subSet a ms bs
+    else
+      match proposeAndVerifyModelForCEGAR (curOnt ++
+          [.classAssertion (.intersection (.named a) (.complement (.named b))) (.named fresh)])
+          names lazy with
+      | .verifiedModel m => cegarVerifyPairs curOnt names lazy fresh subSet a (ms.push m) bs
+      | .violated axs => .violated axs
+      | _ => .failed
+
+/-- Witness that `a` is satisfiable, by a collected model or a probe with `a` asserted of the
+    fresh individual. -/
+def cegarWitnessClass (curOnt : Ontology) (names : List IRI) (lazy : List SWRLRule) (fresh : IRI)
+    (ms : Array SROIQDModel) (a : IRI) : CegarVerify :=
+  if plainClass a && ms.any (fun m => modelWitnessesClassSat m a) then .ok ms
+  else
+    match proposeAndVerifyModelForCEGAR (curOnt ++ [.classAssertion (.named a) (.named fresh)])
+        names lazy with
+    | .verifiedModel m => .ok (ms.push m)
+    | .violated axs => .violated axs
+    | _ => .failed
+
+/-- Witness every satisfiable class of `as` and its non-subsumers among `cls`. -/
+def cegarVerifyClasses (curOnt : Ontology) (names : List IRI) (lazy : List SWRLRule)
+    (fresh : IRI) (subSet : Std.HashSet (IRI × IRI)) (cls : List IRI) :
+    Array SROIQDModel → List IRI → CegarVerify
+  | ms, [] => .ok ms
+  | ms, a :: as =>
+    match cegarWitnessClass curOnt names lazy fresh ms a with
+    | .ok ms' =>
+      match cegarVerifyPairs curOnt names lazy fresh subSet a ms' cls with
+      | .ok ms'' => cegarVerifyClasses curOnt names lazy fresh subSet cls ms'' as
+      | r => r
+    | r => r
+
+/-- The hierarchy of an inconsistent ontology over the classes of `h`. -/
+def inconsistentHierarchy (h : ClassHierarchy) : ClassHierarchy :=
+  { consistent := false, classes := h.classes, unsatisfiable := h.classes, subsumptions := [],
+    equivalences := [], directParents := [] }
+
+/-- One CEGAR round per step: classify `baseOnt ++ active`, then verify the consistency model,
+    every satisfiable class and every non-subsumption against the lazy rules; violated rule
+    instances are added to `active` and the round repeats. -/
+def cegarClassifyLoop (baseOnt : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (names : List IRI) (lazy : List SWRLRule) (guard? : Option IRI) (fresh : IRI)
+    (numWorkers : Nat) (profilePairs : Bool) (strategy : Strategy) (out? : Option (List IRI))
+    (cert : Bool) : Nat → List Axiom → Option (ClassHierarchy × Option IRI)
+  | 0, _ => none
+  | n + 1, active =>
+    let curOnt := baseOnt ++ active
+    if cert && !curOnt.realFree then none else
+    match Classifiers.classifyOntologyFastRuntime curOnt decls numWorkers guard? profilePairs
+        strategy out? with
+    | none => none
+    | some h =>
+      if !h.consistent then some (h, guard?) else
+      match proposeAndVerifyModelForCEGAR curOnt names lazy with
+      | .verifiedModel m0 =>
+        let unsatSet : Std.HashSet IRI := h.unsatisfiable.foldl (fun s c => s.insert c) {}
+        let subSet : Std.HashSet (IRI × IRI) := h.subsumptions.foldl (fun s p => s.insert p) {}
+        let cls := out?.getD h.classes
+        let satClasses := cls.filter fun c => !unsatSet.contains c
+        match cegarVerifyClasses curOnt names lazy fresh subSet cls #[m0] satClasses with
+        | .ok _ => some (h, guard?)
+        | .violated axs =>
+          cegarClassifyLoop baseOnt decls names lazy guard? fresh numWorkers profilePairs strategy
+            out? cert n (active ++ axs)
+        | .failed => none
+      | .violated axs =>
+        cegarClassifyLoop baseOnt decls names lazy guard? fresh numWorkers profilePairs strategy
+          out? cert n (active ++ axs)
+      | .refuted => some (inconsistentHierarchy h, guard?)
+      | .unknown => none
+
+/-- Lazy CEGAR classification for OWL 2 DL + multi-variable DL-safe SWRL rules whose
+    eager grounding exceeds the static budget:
+    1. Partition rules into compact eager axioms + `lazyRules`.
+    2. Repeatedly classify `baseOnt ++ activeAxs` using the exact OWL 2 classifier.
+    3. If inconsistent, return immediately.
+    4. If consistent, verify base consistency, each satisfiable class, and each non-subsumption
+       pair via finite `SROIQDModel` witnesses checked against `lazyRules` on `namedInds`.
+       Whenever any witness violates a rule grounding, instantiate only those violated
+       groundings (`encodeGroundRuleSmart`) into `activeAxs` and repeat. -/
+def classifyRulesCEGAR (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
+    (maxRounds : Nat := 32) (eagerBudget : Nat := 512) (strategy : Strategy := {})
+    (out? : Option (List IRI) := none) : Option (ClassHierarchy × Option IRI) :=
+  let names := collectNamedIndividuals o rules (declaredInds decls)
+  match partitionSWRLRulesForCEGAR o names rules (out?.getD []) eagerBudget with
+  | .error _ => none
+  | .ok (guard?, guardAxs, eagerAxs, lazy) =>
+    let cert := out?.isSome && classifyCert o rules
+    let active := dropInertHeadObjPropRules o rules
+    let gateOk := !cert || ((guard?.all fun g => guardFresh g o rules (out?.getD [])) &&
+      concreteGroundingExact o active && rulesRealSafeBuiltins lazy)
+    if !gateOk then none else
+    let baseOnt := o ++ guardAxs ++ eagerAxs
+    if lazy.isEmpty then
+      if cert && !baseOnt.realFree then none else
+      (Classifiers.classifyOntologyFastRuntime baseOnt decls numWorkers guard? profilePairs strategy
+        out?).map (·, guard?)
+    else
+      cegarClassifyLoop baseOnt decls names lazy guard? (freshWitnessInd names) numWorkers
+        profilePairs strategy out? cert maxRounds []
+
+/-! ## Rule-aware classification -/
+
+/-- Guarded eager grounding of the rules: the ontology with the guard assertions and the lowered
+    rules, the rule provenance, and the guard class. -/
+def lowerRulesGuarded (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (extraInds : List IRI := []) (extraForbidden : List IRI := []) :
+    Except String (Ontology × List (Axiom × SWRLRule) × Option IRI) := do
+  if rules.isEmpty then
+    return (o, [], none)
+  let inds := collectNamedIndividuals o rules (declaredInds decls ++ extraInds)
+  let (guardCls?, guardAxs, prov) ←
+    lowerSWRLRulesGuardedWithProvenance o inds rules extraForbidden
+  return (o ++ guardAxs ++ prov.map Prod.fst, prov, guardCls?)
+
+/-- On a certified input (`cert`), a lowering with `owl:real` atoms goes to the exact `owl:real`
+    tableau; otherwise `run` classifies it. -/
+def classifyLowered (cert : Bool) (NC : List IRI) (L : Ontology)
+    (run : Unit → Option ClassHierarchy) : Option ClassHierarchy :=
+  if cert && !L.realFree then classifyByRealDecide L NC else run ()
+
+/-- Drop the singleton equivalence groups a guard class leaves behind. -/
+def trimAux (h : ClassHierarchy) (g : Option IRI) : ClassHierarchy :=
+  if g.isSome then { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
+  else h
+
+/-- The hierarchy of an inconsistent ontology over `cls`. -/
+def inconsistentOver (cls : List IRI) : ClassHierarchy :=
+  { consistent := false, classes := cls, unsatisfiable := cls, subsumptions := [],
+    equivalences := [], directParents := [] }
+
+/-- Guarded eager grounding, then the classifier; lazy CEGAR when the grounding fails. -/
+def classifyEager (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (numWorkers : Nat) (profilePairs : Bool) (strategy : Strategy)
+    (out? : Option (List IRI)) (cert : Bool) (cegar : Unit → Option (ClassHierarchy × String)) :
+    Except String (ClassHierarchy × String) :=
+  let lowered : Except String (Ontology × List (Axiom × SWRLRule) × Option IRI) :=
+    match lowerRulesGuarded o decls rules (extraForbidden := out?.getD []) with
+    | .ok (ont, prov, g?) =>
+      if !cert || g?.all (fun g => guardFresh g o rules (out?.getD [])) then .ok (ont, prov, g?)
+      else .error "the guard class of the lowering is not fresh"
+    | .error e => .error e
+  match lowered with
+  | .ok (ont, _, guardCls?) =>
+    match classifyLowered cert (out?.getD []) ont fun _ =>
+        Classifiers.classifyOntologyFastRuntime ont decls numWorkers guardCls? profilePairs strategy
+          out? with
+    | some h => .ok (trimAux h guardCls?, "hybrid-fast")
+    | none => .error "ontology outside exact classification fragment"
+  | .error err =>
+    -- Eager grounding exceeded its budget: try lazy CEGAR classification before failing.
+    if !rules.isEmpty then
+      match cegar () with
+      | some r => .ok r
+      | none => .error err
+    else .error err
+
+/-- Rule-aware classification shared by `--classify` and `sabrina-session`. Applies, in order:
+    the inconsistent-base shortcut (`unsatisfiable_withRules_of_base`), the bounded-successor
+    reduction (always under `bounded-successor`, for successor rules under `dl-safe`), lazy CEGAR
+    for high-arity rules on larger ABoxes, guarded eager grounding, and lazy CEGAR again when
+    eager grounding fails. `rules` must already have the SWRL profile applied
+    (`prepareSWRLProfile`). `out?` restricts the classified signature; `some []` decides
+    consistency only. Returns the hierarchy and the engine name. On restricted classification
+    of a certified input (`classifyCert`) every branch is exact (`classifyWithRules_correct`). -/
+def classifyWithRules (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
+    (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe)
+    (out? : Option (List IRI) := none) : Except String (ClassHierarchy × String) :=
+  -- The checks the proofs need apply to restricted classification (queries and consistency).
+  let cert := out?.isSome && classifyCert o rules
+  let cegar := fun (_ : Unit) =>
+    (classifyRulesCEGAR o decls rules numWorkers profilePairs (strategy := strategy)
+      (out? := out?)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")
+  let eager := fun (_ : Unit) =>
+    classifyEager o decls rules numWorkers profilePairs strategy out? cert cegar
+  if rules.isEmpty then eager () else
+  match diagnoseDLSafeRules rules with
+  | some err => .error err
+  | none =>
+  -- By monotonicity, DL-safe rules cannot restore consistency of an inconsistent base.
+  if Classifiers.isOntologyInconsistentBySat o then
+    .ok (inconsistentOver (Classification.collectNamedClasses o decls), "base-saturation-fast")
+  else
+  let names := collectNamedIndividuals o rules (declaredInds decls)
+  -- `dl-safe` uses the bounded-successor reduction automatically for successor rules;
+  -- `bounded-successor` uses nothing else and rejects inputs outside its fragment.
+  let boundedInput := if swrlProfile == .boundedSuccessor || rules.any (fun r =>
+      (ValueBounds.successorAtoms r).any Option.isSome) then
+    ValueBounds.lowerBounded o rules names
+    else none
+  match boundedInput with
+  | some (_, lowered) =>
+    match classifyLowered cert (out?.getD []) lowered fun _ =>
+        Classifiers.classifyLoweredRulesRuntime lowered decls numWorkers profilePairs out? with
+    | some h => .ok (h, "hybrid-fast")
+    | none => .error "ontology outside exact classification fragment"
+  | none =>
+  if swrlProfile == .boundedSuccessor then
+    let why := match ValueBounds.admitInput o rules names with
+      | .error e => e
+      | .ok _ => "its literal table could not be encoded"
+    .error s!"outside the bounded-successor SWRL profile: {why}"
+  else
+  -- Prefer lazy CEGAR upfront when multi-variable rules would explode on a larger ABox.
+  let hasHighArity := names.length > 12 && rules.any fun r =>
+    r.dVars.isEmpty && r.iVars.length ≥ 3
+  match (if hasHighArity then cegar () else none) with
+  | some r => .ok r
+  | none => eager ()
+
+/-! ## Rule-aware entailment -/
+
+/-- The query's individuals as declarations. -/
+def queryDecls (qAx : Axiom) : List FunctionalSyntax.EntityDecl :=
+  (axiomNamedInds qAx).map fun a => ({ kind := .namedIndividual, iri := a } : FunctionalSyntax.EntityDecl)
+
+/-- Rule-aware consistency of `extra ++ o`: classification with an empty output signature. -/
+def decideWithRulesClassify (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (numWorkers : Nat) (strategy : Strategy) (swrlProfile : SWRLProfile)
+    (extra : List Axiom) : Except String (Bool × String) :=
+  (classifyWithRules (extra ++ o) decls rules numWorkers false strategy swrlProfile (some [])).map
+    fun (h, engine) => (h.consistent, engine)
+
+/-- When the verdicts of `entailsWithRulesClassify` are exact (`entailsWithRulesClassify_sound`):
+    every consistency it may check is of a certified input. -/
+def queryClassifyCert (o : Ontology) (rules : List SWRLRule) (qAx : Axiom) : Bool :=
+  match Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx with
+  | none => false
+  | some negAx => [[], [negAx], [qAx]].all fun extra => classifyCert (extra ++ o) rules
+
+/-- The verdict of `qAx` from the consistency of the ontology with the negated query and with the
+    query. -/
+def verdictByConsistency (decide : List Axiom → Except String (Bool × String)) (qAx negAx : Axiom) :
+    Except String (InclusionVerdict × String) :=
+  match decide [] with
+  | .error e => .error e
+  | .ok (false, e0) => .ok (.inconsistent, e0)
+  | .ok (true, _) =>
+    match decide [negAx] with
+    | .error e => .error e
+    | .ok (false, e1) => .ok (.entailed, e1)
+    | .ok (true, _) =>
+      match decide [qAx] with
+      | .error e => .error e
+      | .ok (withQuery, e2) => .ok (if withQuery then .independent else .refuted, e2)
+
+/-- Rule-aware entailment by consistency (`counterexample_satWithRules_iff`): the query is
+    entailed exactly when the ontology with its negation has no model. The query's individuals
+    are declared, so all checks use the same named-individual set. A subsumption between named
+    classes is first decided by a classification restricted to the two classes, which the
+    per-class engines do far faster than consistency with an `A ⊓ ¬B` witness added. Exact on
+    certified inputs (`queryClassifyCert`, `entailsWithRulesClassify_sound`). -/
+def entailsWithRulesClassify (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (qAx : Axiom) (numWorkers : Nat := 8) (strategy : Strategy := {})
+    (swrlProfile : SWRLProfile := .dlSafe) : Except String (InclusionVerdict × String) :=
+  match Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx with
+  | none => .error "query axiom form is outside the supported exact query language"
+  | some negAx =>
+    let decls' := decls ++ queryDecls qAx
+    let decide := decideWithRulesClassify o decls' rules numWorkers strategy swrlProfile
+    -- A thunk: the negated query is the slow check, needed only off the named branch.
+    let general := fun (_ : Unit) => verdictByConsistency decide qAx negAx
+    match qAx with
+    | .subClassOf (.named a) (.named b) =>
+      if plainClass a && plainClass b then
+        match classifyWithRules o decls' rules numWorkers false strategy swrlProfile
+            (some [a, b].eraseDups) with
+        | .ok (h, e) =>
+          if !h.consistent then .ok (.inconsistent, e)
+          else if a == b || h.subsumptions.contains (a, b) then .ok (.entailed, e)
+          else
+            match decide [qAx] with
+            | .error err => .error err
+            | .ok (withQuery, e2) => .ok (if withQuery then .independent else .refuted, e2)
+        | .error _ => general ()
+      else general ()
+    | _ => general ()
+
+end Sabrina.OWL2.SWRL

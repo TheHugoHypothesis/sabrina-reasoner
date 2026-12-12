@@ -1304,10 +1304,10 @@ def modelWitnessesNonSub (m : SROIQDModel) (a b : IRI) : Bool :=
 
 /-! ### 8a. Elimination of Inert Head-Object-Property DL-Safe Rules -/
 
-private def objPropMentions (s : IRI) : ObjectProperty → Bool
+def objPropMentions (s : IRI) : ObjectProperty → Bool
   | .named r | .inverse r => r == s
 
-private def classExprHasObjProp (s : IRI) : ClassExpr → Bool
+def classExprHasObjProp (s : IRI) : ClassExpr → Bool
   | .named _ | .oneOf _ | .dataSome .. | .dataAll .. | .dataValue ..
   | .dataMin .. | .dataMax .. | .dataExact .. => false
   | .complement c => classExprHasObjProp s c
@@ -1316,7 +1316,7 @@ private def classExprHasObjProp (s : IRI) : ClassExpr → Bool
     objPropMentions s r || classExprHasObjProp s c
   | .objectValue r _ | .objectSelf r => objPropMentions s r
 
-private def axiomHasObjProp (s : IRI) : Axiom → Bool
+def axiomHasObjProp (s : IRI) : Axiom → Bool
   | .subClassOf a b => classExprHasObjProp s a || classExprHasObjProp s b
   | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs => cs.any (classExprHasObjProp s)
   | .subObjectProperty a b | .inverseObjectProperties a b => objPropMentions s a || objPropMentions s b
@@ -1333,15 +1333,15 @@ private def axiomHasObjProp (s : IRI) : Axiom → Bool
   | .dataPropertyRange .. | .functionalDataProperty .. | .datatypeDefinition ..
   | .sameIndividuals .. | .differentIndividuals .. | .dataAssertion .. | .negativeDataAssertion .. => false
 
-private def atomHasObjProp (s : IRI) : SWRLAtom → Bool
+def atomHasObjProp (s : IRI) : SWRLAtom → Bool
   | .classAtom c _ => classExprHasObjProp s c
   | .objectPropertyAtom r _ _ => objPropMentions s r
   | _ => false
 
-private def ruleHasObjProp (s : IRI) (r : SWRLRule) : Bool :=
+def ruleHasObjProp (s : IRI) (r : SWRLRule) : Bool :=
   r.body.any (atomHasObjProp s) || r.head.any (atomHasObjProp s)
 
-private def bodyImpliesClass (o : Ontology) (body : List SWRLAtom) (v : IRI) (c : ClassExpr) : Bool :=
+def bodyImpliesClass (o : Ontology) (body : List SWRLAtom) (v : IRI) (c : ClassExpr) : Bool :=
   body.any fun
     | .classAtom c' (.var v') => v' == v && c' == c
     | .objectPropertyAtom p a1 a2 =>
@@ -1371,7 +1371,7 @@ def isInertHeadObjPropRule (o : Ontology) (rules : List SWRLRule) (r : SWRLRule)
       | _ => false
   | _ => false
 
-private def extendObjProp {dm : DatatypeMap} (i : Interpretation dm) (s : IRI)
+def extendObjProp {dm : DatatypeMap} (i : Interpretation dm) (s : IRI)
     (hsTop : s ≠ topObjectProperty) (hsBot : s ≠ bottomObjectProperty)
     (extra : i.Object → i.Object → Prop) : Interpretation dm where
   Object := i.Object
@@ -1834,7 +1834,7 @@ theorem dropInertHeadObjPropRules_models_extend {dm : DatatypeMap} (bSem : Built
     | false => rfl
     | true => exact absurd (List.mem_filter.mpr ⟨hr, hi⟩) hnot
 
-private theorem withAnonymous_self {dm : DatatypeMap} (i : Interpretation dm) :
+theorem Interpretation.withAnonymous_self' {dm : DatatypeMap} (i : Interpretation dm) :
     i.withAnonymous (fun d l => i.individuals (.anonymous d l)) = i := by
   cases i
   simp only [Interpretation.withAnonymous]
@@ -1853,8 +1853,8 @@ theorem dropInertHeadObjPropRules_entails_subClass_iff {dm : DatatypeMap} (bSem 
     obtain ⟨i', hCls, hsatO', hsatAll'⟩ :=
       dropInertHeadObjPropRules_models_extend bSem hbSem (i.withAnonymous assign) hsatO hsatKeep
     have hax := h i' ⟨fun d l => i'.individuals (.anonymous d l),
-      by rw [withAnonymous_self]; exact hsatO',
-      by rw [withAnonymous_self]; exact hsatAll'⟩
+      by rw [Interpretation.withAnonymous_self']; exact hsatO',
+      by rw [Interpretation.withAnonymous_self']; exact hsatAll'⟩
     obtain ⟨assign', hax'⟩ := hax
     have hsub := hax' (.subClassOf (.named a) (.named b)) (List.mem_singleton_self _)
     refine ⟨assign, fun ax hmem => ?_⟩
@@ -1862,6 +1862,20 @@ theorem dropInertHeadObjPropRules_entails_subClass_iff {dm : DatatypeMap} (bSem 
     exact (hCls a b).mp hsub
   · intro h i ⟨assign, hsatO, hsatAll⟩
     exact h i ⟨assign, hsatO, fun r hr => hsatAll r (List.mem_filter.mp hr).1⟩
+
+/-- Split rules into eagerly encoded axioms and lazy rules: a rule whose individual roll-up keeps
+    two or more variables on a larger ABox, or whose encoding exceeds `eagerBudget`, stays lazy. -/
+def splitEagerLazy (namedInds : List IRI) (guardExpr : ClassExpr) (eagerBudget : Nat) :
+    List SWRLRule → List Axiom × List SWRLRule
+  | [] => ([], [])
+  | r :: rs =>
+    let (e, l) := splitEagerLazy namedInds guardExpr eagerBudget rs
+    if (rollupLocalIndVarsWithGuard guardExpr r).iVars.length ≥ 2 && namedInds.length > 8 then
+      (e, r :: l)
+    else
+      match encodeDLSafeRuleWithGuard namedInds guardExpr r eagerBudget with
+      | some axs => (axs ++ e, l)
+      | none => (e, r :: l)
 
 /-- Partition DL-safe SWRL rules into eagerly lowered axioms (rules that encode compactly
     within `eagerBudget`) and remaining `lazyRules` to be instantiated on demand via CEGAR. -/
@@ -1884,16 +1898,7 @@ def partitionSWRLRulesForCEGAR (o : Ontology) (namedInds : List IRI)
     match guardCls? with
     | some g => dlSafeGuardAssertions g namedInds
     | none => []
-  let mut eagerAxs : List Axiom := []
-  let mut lazyRules : List SWRLRule := []
-  for (_, r) in static do
-    let rInd := rollupLocalIndVarsWithGuard guardExpr r
-    if rInd.iVars.length ≥ 2 && namedInds.length > 8 then
-      lazyRules := lazyRules ++ [r]
-    else
-      match encodeDLSafeRuleWithGuard namedInds guardExpr r eagerBudget with
-      | some axs => eagerAxs := eagerAxs ++ axs
-      | none => lazyRules := lazyRules ++ [r]
+  let (eagerAxs, lazyRules) := splitEagerLazy namedInds guardExpr eagerBudget (static.map Prod.snd)
   let more ← groundConcreteRules o namedInds concrete (static.flatMap fun (_, r) => headDataCandidates r)
   return (guardCls?, guardAxs, eagerAxs ++ more.map Prod.fst, lazyRules)
 
@@ -2464,8 +2469,8 @@ theorem satisfiableWithRules_of_checkModel_of_rules (bSem : BuiltinSemantics dat
   obtain ⟨hlit, hbi, hsat⟩ := Normalize.normalizeWithDefs_satisfies_bwd hn _ (checkModel_models hc)
   let j := Normalize.withExpandedDefs m.toInterpretation defs hlit hbi
   refine ⟨j, fun d l => j.individuals (.anonymous d l), ?_, ?_⟩
-  · rw [withAnonymous_self]; exact hsat
-  · rw [withAnonymous_self]; exact hr hlit hbi
+  · rw [Interpretation.withAnonymous_self']; exact hsat
+  · rw [Interpretation.withAnonymous_self']; exact hr hlit hbi
 
 /-- End-to-end soundness of a satisfiable verdict of the CEGAR loop: a model that passes
     `checkModel` on the normalized ontology and has no violated ground rule instance shows the

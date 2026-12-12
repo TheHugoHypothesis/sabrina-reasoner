@@ -944,7 +944,7 @@ Ontology(<http://example.org/cegar/subsumption>
 #guard
   match parseDocument cegarSubsumptionDoc with
   | .ok doc =>
-    match OFNQuery.classifyWithSWRLCEGAR doc.ontology doc.declarations doc.rules 2 false with
+    match Sabrina.OWL2.SWRL.classifyRulesCEGAR doc.ontology doc.declarations doc.rules 2 false with
     | some (h, _) =>
       h.consistent &&
       h.subsumptions.contains ("http://example.org/cegar#Anchor", "http://example.org/cegar#Target") &&

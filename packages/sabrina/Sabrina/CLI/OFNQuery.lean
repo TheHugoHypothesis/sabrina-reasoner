@@ -18,6 +18,7 @@ import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
+import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Services.Rules.SWRLBoundedAdmission
 import Sabrina.Calculi.Tableau.SROIQD.Termination.SourceImportConformance
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExactQueryDecision
@@ -257,7 +258,7 @@ private def usesReal (p : Problem) : Bool :=
     | _ => false
 
 def declaredNamedInds (decls : List EntityDecl) : List IRI :=
-  decls.filterMap fun d => if d.kind == .namedIndividual then some d.iri else none
+  SWRL.declaredInds decls
 
 def lowerClosureSWRL (closure : ResolvedOFNClosure) (extraInds : List IRI := [])
     (extraForbidden : List IRI := []) :
@@ -281,158 +282,15 @@ def renderJustificationWithRules (prov : List (Axiom × SWRL.SWRLRule))
     else
       some (match prov.lookup ax with | some r => renderSWRLRule r | none => renderAxiom ax)).eraseDups
 
-/-- Lazy CEGAR classification for OWL 2 DL + multi-variable DL-safe SWRL rules whose
-    eager grounding exceeds the static budget:
-    1. Partition rules into compact eager axioms + `lazyRules`.
-    2. Repeatedly classify `baseOnt ++ activeAxs` using the exact OWL 2 classifier.
-    3. If inconsistent, return immediately (kernel-sound by `SWRL.entailsWithRules_of_ground_instances`).
-    4. If consistent, verify base consistency, each satisfiable class, and each non-subsumption
-       pair via finite `SROIQDModel` witnesses checked against `lazyRules` on `namedInds`.
-       Whenever any witness violates a rule grounding, instantiate only those violated
-       groundings (`encodeGroundRuleSmart`) into `activeAxs` and repeat. -/
-def classifyWithSWRLCEGAR (ontology : Ontology) (declarations : List FunctionalSyntax.EntityDecl)
-    (rules : List SWRL.SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
-    (maxRounds : Nat := 32) (eagerBudget : Nat := 512) (strategy : Strategy := {})
-    (outputClasses? : Option (List IRI) := none) :
-    Option (Classification.ClassHierarchy × Option IRI) := Id.run do
-  let namedInds := SWRL.collectNamedIndividuals ontology rules
-    (declaredNamedInds declarations)
-  let (guardCls?, guardAxs, eagerAxs, lazyRules) ←
-    match SWRL.partitionSWRLRulesForCEGAR ontology namedInds rules [] eagerBudget with
-    | .ok r => pure r
-    | .error _ => return none
-  let baseOnt := ontology ++ guardAxs ++ eagerAxs
-  if lazyRules.isEmpty then
-    match Classifiers.classifyOntologyFastRuntime baseOnt declarations numWorkers guardCls? profilePairs strategy outputClasses? with
-    | some h => return some (h, guardCls?)
-    | none => return none
-  -- Fresh witness individual outside `namedInds` (so DL-safe rules do not bind to it)
-  let mut witnessIdx := namedInds.length
-  let mut freshInd := s!"urn:sabrina:cegar:witness#{witnessIdx}"
-  while namedInds.contains freshInd do
-    witnessIdx := witnessIdx + 1
-    freshInd := s!"urn:sabrina:cegar:witness#{witnessIdx}"
-  let mut activeAxs : List Axiom := []
-  for _ in List.range maxRounds do
-    let curOnt := baseOnt ++ activeAxs
-    let some h := Classifiers.classifyOntologyFastRuntime curOnt declarations numWorkers guardCls? profilePairs strategy outputClasses?
-      | return none
-    if !h.consistent then
-      return some (h, guardCls?)
-    -- Step 1: verify base consistency model against `lazyRules`
-    let mut verifiedModels : Array SROIQD.SROIQDModel := #[]
-    let mut violatedAxs : List Axiom := []
-    match SWRL.proposeAndVerifyModelForCEGAR curOnt namedInds lazyRules with
-    | .verifiedModel m0 => verifiedModels := verifiedModels.push m0
-    | .violated newAxs => violatedAxs := newAxs
-    | .refuted =>
-      let incHier : Classification.ClassHierarchy := {
-        consistent := false
-        classes := h.classes
-        unsatisfiable := h.classes
-        subsumptions := []
-        equivalences := []
-        directParents := []
-      }
-      return some (incHier, guardCls?)
-    | .unknown => return none
-    if !violatedAxs.isEmpty then
-      activeAxs := activeAxs ++ violatedAxs
-      continue
-    -- Step 2: verify every satisfiable class and non-subsumption pair against `lazyRules`
-    let unsatSet : Std.HashSet IRI := h.unsatisfiable.foldl (fun s c => s.insert c) {}
-    let subSet : Std.HashSet (IRI × IRI) := h.subsumptions.foldl (fun s p => s.insert p) {}
-    let satClasses := h.classes.filter fun c => !unsatSet.contains c
-    let mut failed := false
-    for a in satClasses do
-      if !violatedAxs.isEmpty || failed then break
-      -- Ensure at least one verified model satisfies `a`
-      if !verifiedModels.any (fun m => SWRL.modelWitnessesClassSat m a) then
-        let probeOnt := curOnt ++ [.classAssertion (.named a) (.named freshInd)]
-        match SWRL.proposeAndVerifyModelForCEGAR probeOnt namedInds lazyRules with
-        | .verifiedModel mA => verifiedModels := verifiedModels.push mA
-        | .violated newAxs => violatedAxs := newAxs
-        | .refuted | .unknown => failed := true
-      if !violatedAxs.isEmpty || failed then break
-      -- Ensure every non-subsumer `b` of `a` is witnessed by a verified model
-      for b in h.classes do
-        if !violatedAxs.isEmpty || failed then break
-        if a == b || subSet.contains (a, b) then continue
-        if verifiedModels.any (fun m => SWRL.modelWitnessesNonSub m a b) then continue
-        let probeOnt := curOnt ++
-          [.classAssertion (.intersection (.named a) (.complement (.named b))) (.named freshInd)]
-        match SWRL.proposeAndVerifyModelForCEGAR probeOnt namedInds lazyRules with
-        | .verifiedModel mAB => verifiedModels := verifiedModels.push mAB
-        | .violated newAxs => violatedAxs := newAxs
-        | .refuted | .unknown => failed := true
-    if failed then return none
-    if !violatedAxs.isEmpty then
-      activeAxs := activeAxs ++ violatedAxs
-      continue
-    return some (h, guardCls?)
-  return none
-
-/-- Rule-aware classification shared by `--classify` and `sabrina-session`. Applies, in order:
-    the inconsistent-base shortcut (`SWRL.unsatisfiable_withRules_of_base`), the
-    bounded-successor reduction (always under `bounded-successor`, for successor rules under
-    `dl-safe`), lazy CEGAR for high-arity rules on larger ABoxes, guarded eager grounding,
-    and lazy CEGAR again when eager grounding fails. `closure` must already have its SWRL
-    profile applied (`prepareSWRLProfile`). Returns the hierarchy and the engine name. -/
+/-- Rule-aware classification shared by `--classify` and `sabrina-session`
+    (`SWRL.classifyWithRules`). `closure` must already have its SWRL profile applied
+    (`prepareSWRLProfile`). Returns the hierarchy and the engine name. -/
 def classifyResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat := 8)
     (profilePairs : Bool := false) (strategy : Strategy := {})
     (swrlProfile : SWRLProfile := .dlSafe) (outputClasses? : Option (List IRI) := none) :
-    Except String (Classification.ClassHierarchy × String) := Id.run do
-  -- `outputClasses?` restricts the classified signature; `some []` decides consistency only.
-  let trimAux := fun (h : Classification.ClassHierarchy) (g : Option IRI) =>
-    if g.isSome then { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
-    else h
-  let cegar := fun (_ : Unit) =>
-    (classifyWithSWRLCEGAR closure.ontology closure.declarations closure.rules numWorkers profilePairs
-      (strategy := strategy) (outputClasses? := outputClasses?)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")
-  if !closure.rules.isEmpty then
-    if let some err := SWRL.diagnoseDLSafeRules closure.rules then return .error err
-    -- By monotonicity, DL-safe rules cannot restore consistency of an inconsistent base.
-    if Classifiers.isOntologyInconsistentBySat closure.ontology then
-      let namedClasses := Classification.collectNamedClasses closure.ontology closure.declarations
-      return .ok ({
-        consistent := false
-        classes := namedClasses
-        unsatisfiable := namedClasses
-        subsumptions := []
-        equivalences := []
-        directParents := [] }, "base-saturation-fast")
-    let names := SWRL.collectNamedIndividuals closure.ontology closure.rules
-      (declaredNamedInds closure.declarations)
-    -- `dl-safe` uses the bounded-successor reduction automatically for successor rules;
-    -- `bounded-successor` uses nothing else and rejects inputs outside its fragment.
-    let boundedInput := if swrlProfile == .boundedSuccessor || closure.rules.any (fun r =>
-        (SWRL.ValueBounds.successorAtoms r).any Option.isSome) then
-      SWRL.ValueBounds.lowerBounded closure.ontology closure.rules names
-      else none
-    if let some (_, lowered) := boundedInput then
-      match Classifiers.classifyLoweredRulesRuntime lowered closure.declarations numWorkers profilePairs outputClasses? with
-      | some h => return .ok (h, "hybrid-fast")
-      | none => return .error "ontology outside exact classification fragment"
-    if swrlProfile == .boundedSuccessor then
-      let why := match SWRL.ValueBounds.admitInput closure.ontology closure.rules names with
-        | .error e => e
-        | .ok _ => "its literal table could not be encoded"
-      return .error s!"outside the bounded-successor SWRL profile: {why}"
-    -- Prefer lazy CEGAR upfront when multi-variable rules would explode on a larger ABox.
-    let hasHighArity := names.length > 12 && closure.rules.any fun r =>
-      r.dVars.isEmpty && r.iVars.length ≥ 3
-    if hasHighArity then
-      if let some r := cegar () then return .ok r
-  match lowerClosureSWRL closure with
-  | .ok (ont, _, guardCls?) =>
-    match Classifiers.classifyOntologyFastRuntime ont closure.declarations numWorkers guardCls? profilePairs strategy outputClasses? with
-    | some h => return .ok (trimAux h guardCls?, "hybrid-fast")
-    | none => return .error "ontology outside exact classification fragment"
-  | .error err =>
-    -- Eager grounding exceeded its budget: try lazy CEGAR classification before failing.
-    if !closure.rules.isEmpty then
-      if let some r := cegar () then return .ok r
-    return .error err
+    Except String (Classification.ClassHierarchy × String) :=
+  SWRL.classifyWithRules closure.ontology closure.declarations closure.rules numWorkers
+    profilePairs strategy swrlProfile outputClasses?
 
 /-- Rule-aware consistency: `classifyResolvedWithRules` with an empty output signature.
     Decides `SatisfiableWithRules` for rule-bearing closures and `Satisfiable` otherwise. -/
@@ -442,37 +300,13 @@ def decideResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat := 
   (classifyResolvedWithRules closure numWorkers false strategy swrlProfile (outputClasses? := some [])).map
     fun (h, engine) => (h.consistent, engine)
 
-/-- Rule-aware entailment by consistency (`SWRL.counterexample_satWithRules_iff`, and
-    `counterexample_sat_iff` without rules): the query is entailed exactly when the
-    ontology with its negation has no model. The query's individuals are declared, so
-    all three checks use the same named-individual set. -/
+/-- Rule-aware entailment by consistency (`SWRL.entailsWithRulesClassify`; exact under the
+    official semantics on certified inputs by `SWRL.entailsWithRulesClassify_sound`). -/
 def entailsResolvedWithRules (closure : ResolvedOFNClosure) (qAx : Axiom) (numWorkers : Nat := 8)
     (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe) :
-    Except String (InclusionVerdict × String) := do
-  let some negAx := Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx
-    | throw "query axiom form is outside the supported exact query language"
-  let qDecls := (SWRL.axiomNamedInds qAx).map fun a => ({ kind := .namedIndividual, iri := a } : EntityDecl)
-  let base := { closure with declarations := closure.declarations ++ qDecls }
-  let decide := fun (extra : List Axiom) =>
-    decideResolvedWithRules { base with ontology := extra ++ base.ontology } numWorkers strategy swrlProfile
-  -- A subsumption between named classes: a classification restricted to the two classes decides
-  -- consistency and entailment together (`classifyOntologyWith_sound_complete`), which the
-  -- per-class engines do far faster than consistency with an `A ⊓ ¬B` witness added.
-  let named := fun (c : IRI) => c != thing && c != nothing
-  if let .subClassOf (.named a) (.named b) := qAx then
-    if named a && named b then
-      if let .ok (h, e) := classifyResolvedWithRules base numWorkers false strategy swrlProfile
-          (outputClasses? := some [a, b].eraseDups) then
-        if !h.consistent then return (.inconsistent, e)
-        if a == b || h.subsumptions.contains (a, b) then return (.entailed, e)
-        let (withQuery, e2) ← decide [qAx]
-        return (if withQuery then .independent else .refuted, e2)
-  let (consistent, e0) ← decide []
-  if !consistent then return (.inconsistent, e0)
-  let (counterexample, e1) ← decide [negAx]
-  if !counterexample then return (.entailed, e1)
-  let (withQuery, e2) ← decide [qAx]
-  return (if withQuery then .independent else .refuted, e2)
+    Except String (InclusionVerdict × String) :=
+  SWRL.entailsWithRulesClassify closure.ontology closure.declarations closure.rules qAx numWorkers
+    strategy swrlProfile
 
 /-- Consistency of the closure by the fast DL-safe check (`SWRL.decideWithSWRLFastWitness?`);
     `none` when it is undecided. A satisfiable verdict from the CEGAR loop comes with its model. -/
@@ -778,13 +612,20 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     if Classifiers.isOntologyInconsistentBySat rawOnt then
       return (0, response "INCONSISTENT_ONTOLOGY" true
         (("decision_basis", toJson "base-saturation-inconsistent-v1") :: context))
+  -- With rules, the verdicts below are proved exact when every consistency check they make is of
+  -- a certified input (`SWRL.entailsWithRulesClassify_sound`).
+  let ruleCert : List (String × Json) :=
+    if hasRules && !SWRL.queryClassifyCert closure.ontology closure.rules qAx then
+      [("lean_verified", toJson false)]
+    else []
   -- Complete fallback: entailment by rule-aware consistency (bounded-successor reduction,
   -- guarded grounding, lazy CEGAR; the classification engines without rules).
   let fallback := fun (why : String) (ctx : List (String × Json)) =>
     match entailsResolvedWithRules closure qAx 8 {} opts.swrlProfile with
     | .ok (v, engine) =>
       ((0 : UInt32), response (verdictName v) true
-        (("decision_basis", toJson "consistency-reduction-v1") :: ("engine", toJson engine) :: ctx))
+        (("decision_basis", toJson "consistency-reduction-v1") :: ("engine", toJson engine) ::
+          ctx ++ ruleCert))
     | .error err =>
       let first := if why.isEmpty then [] else [("first_attempt", toJson why)]
       (2, response "UNSUPPORTED" false (("reason", toJson err) :: first ++ ctx))
@@ -797,7 +638,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     | .ok (v, engine) =>
       some ((0 : UInt32), response (verdictName v) true
         (("decision_basis", toJson "consistency-reduction-v1") :: ("engine", toJson engine) ::
-          ("profile", encodeProfile qp "classification-pipeline") :: context))
+          ("profile", encodeProfile qp "classification-pipeline") :: context ++ ruleCert))
     | .error _ => none
   if hasRules && opts.swrlProfile == .boundedSuccessor then
     return fallback "" context

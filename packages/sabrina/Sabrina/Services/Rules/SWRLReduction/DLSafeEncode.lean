@@ -1149,7 +1149,7 @@ def freshGuardClass (o : Ontology) (rules : List SWRLRule) (extra : List IRI := 
       else go fuel (k + 1)
   go (o.length + rules.length + extra.length + 4) 0
 
-private def withClassExt {dm : DatatypeMap} (i : Interpretation dm) (g : IRI)
+def withClassExt {dm : DatatypeMap} (i : Interpretation dm) (g : IRI)
     (hNeThing : g ≠ thing) (hNeNothing : g ≠ nothing) (ext : i.Object → Prop) : Interpretation dm :=
   { i with
     classes := fun c x => if c == g then ext x else i.classes c x
@@ -1184,7 +1184,7 @@ private theorem dataHolds_withClassExt {dm : DatatypeMap} (i : Interpretation dm
   | oneOf _ => intro _; exact Iff.rfl
   | restriction _ _ => intro _; exact Iff.rfl
 
-private theorem classHolds_withClassExt_of_unused {dm : DatatypeMap} (i : Interpretation dm)
+theorem classHolds_withClassExt_of_unused {dm : DatatypeMap} (i : Interpretation dm)
     {g : IRI} (hT : g ≠ thing) (hN : g ≠ nothing) (ext : i.Object → Prop)
     (c : ClassExpr) (hUnused : classExprHasClass g c = false) :
     ∀ x, classHolds (withClassExt i g hT hN ext) x c ↔ classHolds i x c := by
@@ -1238,7 +1238,7 @@ private theorem classHolds_withClassExt_of_unused {dm : DatatypeMap} (i : Interp
     exact Iff.rfl
   | objectValue _ _ | objectSelf _ | dataValue _ _ => intro _; rfl
 
-private theorem axiomHolds_withClassExt_of_unused {dm : DatatypeMap} (i : Interpretation dm)
+theorem axiomHolds_withClassExt_of_unused {dm : DatatypeMap} (i : Interpretation dm)
     {g : IRI} (hT : g ≠ thing) (hN : g ≠ nothing) (ext : i.Object → Prop)
     (ax : Axiom) (hUnused : axiomHasClass g ax = false) :
     axiomHolds (withClassExt i g hT hN ext) ax ↔ axiomHolds i ax := by
@@ -1329,7 +1329,7 @@ private theorem axiomHolds_withClassExt_of_unused {dm : DatatypeMap} (i : Interp
   | negativeObjectAssertion _ _ _ | dataAssertion _ _ _ | negativeDataAssertion _ _ _ =>
     exact Iff.rfl
 
-private theorem atomHolds_withClassExt_of_unused {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+theorem atomHolds_withClassExt_of_unused {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     (i : Interpretation dm) {g : IRI} (hT : g ≠ thing) (hN : g ≠ nothing) (ext : i.Object → Prop)
     (hBSem : ∀ b vs, bSem (withClassExt i g hT hN ext) b vs ↔ bSem i b vs)
     (σI : IRI → i.Object) (σD : IRI → i.Data)
@@ -1477,7 +1477,7 @@ theorem groundAllRulesWithGuard_entails_iff {dm : DatatypeMap} (bSem : BuiltinSe
       exact encodeRuleSmartAuxWithGuard_sound bSem hCov (r.iVars.length + 1) defaultSWRLGroundingBudget hEnc fun ax hax =>
         hsat ax (List.mem_append_right _ (List.mem_flatten.mpr ⟨rAxs, hrAxsMem, hax⟩))
 
-private theorem realBuiltinSem_withClassExt (i : Interpretation realDatatypeMap)
+theorem realBuiltinSem_withClassExt (i : Interpretation realDatatypeMap)
     (g : IRI) (hT : g ≠ thing) (hN : g ≠ nothing) (ext : i.Object → Prop)
     (b : IRI) (vs : List i.Data) :
     realBuiltinSem (withClassExt i g hT hN ext) b vs ↔ realBuiltinSem i b vs :=
