@@ -179,12 +179,12 @@ def cegarClassifyLoop (baseOnt : Ontology) (decls : List FunctionalSyntax.Entity
 def classifyRulesCEGAR (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (rules : List SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
     (maxRounds : Nat := 32) (eagerBudget : Nat := 512) (strategy : Strategy := {})
-    (out? : Option (List IRI) := none) : Option (ClassHierarchy × Option IRI) :=
+    (out? : Option (List IRI) := none) (cert : Bool := false) :
+    Option (ClassHierarchy × Option IRI) :=
   let names := collectNamedIndividuals o rules (declaredInds decls)
   match partitionSWRLRulesForCEGAR o names rules (out?.getD []) eagerBudget with
   | .error _ => none
   | .ok (guard?, guardAxs, eagerAxs, lazy) =>
-    let cert := out?.isSome && classifyCert o rules
     let active := dropInertHeadObjPropRules o rules
     let gateOk := !cert || ((guard?.all fun g => guardFresh g o rules (out?.getD [])) &&
       concreteGroundingExact o active && rulesRealSafeBuiltins lazy)
@@ -254,23 +254,21 @@ def classifyEager (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
       | none => .error err
     else .error err
 
-/-- Rule-aware classification shared by `--classify` and `sabrina-session`. Applies, in order:
+/-- Rule-aware classification, with the checks the proofs need when `cert`. Applies, in order:
     the inconsistent-base shortcut (`unsatisfiable_withRules_of_base`), the bounded-successor
     reduction (always under `bounded-successor`, for successor rules under `dl-safe`), lazy CEGAR
     for high-arity rules on larger ABoxes, guarded eager grounding, and lazy CEGAR again when
     eager grounding fails. `rules` must already have the SWRL profile applied
     (`prepareSWRLProfile`). `out?` restricts the classified signature; `some []` decides
     consistency only. Returns the hierarchy and the engine name. On restricted classification
-    of a certified input (`classifyCert`) every branch is exact (`classifyWithRules_correct`). -/
-def classifyWithRules (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    of a certified input (`classifyCert`) every branch is exact (`classifyWithRulesAt_correct`). -/
+def classifyWithRulesAt (cert : Bool) (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (rules : List SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
     (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe)
     (out? : Option (List IRI) := none) : Except String (ClassHierarchy × String) :=
-  -- The checks the proofs need apply to restricted classification (queries and consistency).
-  let cert := out?.isSome && classifyCert o rules
   let cegar := fun (_ : Unit) =>
     (classifyRulesCEGAR o decls rules numWorkers profilePairs (strategy := strategy)
-      (out? := out?)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")
+      (out? := out?) (cert := cert)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")
   let eager := fun (_ : Unit) =>
     classifyEager o decls rules numWorkers profilePairs strategy out? cert cegar
   if rules.isEmpty then eager () else
@@ -308,51 +306,77 @@ def classifyWithRules (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
   | some r => .ok r
   | none => eager ()
 
+/-- Rule-aware classification with its verification status. Restricted classification
+    (`out? = some NC`: queries and consistency) of a certified input (`classifyCert`) runs with
+    the checks the proofs need; its answers are `verified` (`classifyWithRulesV_correct`). When a
+    check fails, the same classification runs without them and the answer is not `verified`,
+    so no input loses its answer. -/
+def classifyWithRulesV (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
+    (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe)
+    (out? : Option (List IRI) := none) : Except String (ClassHierarchy × String × Bool) :=
+  let plain := fun (_ : Unit) =>
+    (classifyWithRulesAt false o decls rules numWorkers profilePairs strategy swrlProfile
+      out?).map fun (h, e) => (h, e, false)
+  if out?.isSome && classifyCert o rules then
+    match classifyWithRulesAt true o decls rules numWorkers profilePairs strategy swrlProfile
+        out? with
+    | .ok (h, e) => .ok (h, e, true)
+    | .error _ => plain ()
+  else plain ()
+
+/-- Rule-aware classification shared by `--classify` and `sabrina-session`
+    (`classifyWithRulesV` without the verification status). `rules` must already have the SWRL
+    profile applied (`prepareSWRLProfile`). `out?` restricts the classified signature; `some []`
+    decides consistency only. Returns the hierarchy and the engine name. -/
+def classifyWithRules (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
+    (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe)
+    (out? : Option (List IRI) := none) : Except String (ClassHierarchy × String) :=
+  (classifyWithRulesV o decls rules numWorkers profilePairs strategy swrlProfile out?).map
+    fun (h, e, _) => (h, e)
+
 /-! ## Rule-aware entailment -/
 
 /-- The query's individuals as declarations. -/
 def queryDecls (qAx : Axiom) : List FunctionalSyntax.EntityDecl :=
   (axiomNamedInds qAx).map fun a => ({ kind := .namedIndividual, iri := a } : FunctionalSyntax.EntityDecl)
 
-/-- Rule-aware consistency of `extra ++ o`: classification with an empty output signature. -/
+/-- Rule-aware consistency of `extra ++ o`: classification with an empty output signature.
+    Returns the verdict, the engine and whether it is verified. -/
 def decideWithRulesClassify (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (rules : List SWRLRule) (numWorkers : Nat) (strategy : Strategy) (swrlProfile : SWRLProfile)
-    (extra : List Axiom) : Except String (Bool × String) :=
-  (classifyWithRules (extra ++ o) decls rules numWorkers false strategy swrlProfile (some [])).map
-    fun (h, engine) => (h.consistent, engine)
-
-/-- When the verdicts of `entailsWithRulesClassify` are exact (`entailsWithRulesClassify_sound`):
-    every consistency it may check is of a certified input. -/
-def queryClassifyCert (o : Ontology) (rules : List SWRLRule) (qAx : Axiom) : Bool :=
-  match Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx with
-  | none => false
-  | some negAx => [[], [negAx], [qAx]].all fun extra => classifyCert (extra ++ o) rules
+    (extra : List Axiom) : Except String (Bool × String × Bool) :=
+  (classifyWithRulesV (extra ++ o) decls rules numWorkers false strategy swrlProfile
+    (some [])).map fun (h, engine, v) => (h.consistent, engine, v)
 
 /-- The verdict of `qAx` from the consistency of the ontology with the negated query and with the
-    query. -/
-def verdictByConsistency (decide : List Axiom → Except String (Bool × String)) (qAx negAx : Axiom) :
-    Except String (InclusionVerdict × String) :=
+    query; verified when every check it used is. -/
+def verdictByConsistency (decide : List Axiom → Except String (Bool × String × Bool))
+    (qAx negAx : Axiom) : Except String (InclusionVerdict × String × Bool) :=
   match decide [] with
   | .error e => .error e
-  | .ok (false, e0) => .ok (.inconsistent, e0)
-  | .ok (true, _) =>
+  | .ok (false, e0, v0) => .ok (.inconsistent, e0, v0)
+  | .ok (true, _, v0) =>
     match decide [negAx] with
     | .error e => .error e
-    | .ok (false, e1) => .ok (.entailed, e1)
-    | .ok (true, _) =>
+    | .ok (false, e1, v1) => .ok (.entailed, e1, v0 && v1)
+    | .ok (true, _, v1) =>
       match decide [qAx] with
       | .error e => .error e
-      | .ok (withQuery, e2) => .ok (if withQuery then .independent else .refuted, e2)
+      | .ok (withQuery, e2, v2) =>
+        .ok (if withQuery then .independent else .refuted, e2, v0 && v1 && v2)
 
 /-- Rule-aware entailment by consistency (`counterexample_satWithRules_iff`): the query is
     entailed exactly when the ontology with its negation has no model. The query's individuals
     are declared, so all checks use the same named-individual set. A subsumption between named
     classes is first decided by a classification restricted to the two classes, which the
-    per-class engines do far faster than consistency with an `A ⊓ ¬B` witness added. Exact on
-    certified inputs (`queryClassifyCert`, `entailsWithRulesClassify_sound`). -/
+    per-class engines do far faster than consistency with an `A ⊓ ¬B` witness added. Returns the
+    verdict, the engine and whether it is verified (exact under the official semantics,
+    `entailsWithRulesClassify_sound`). -/
 def entailsWithRulesClassify (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (rules : List SWRLRule) (qAx : Axiom) (numWorkers : Nat := 8) (strategy : Strategy := {})
-    (swrlProfile : SWRLProfile := .dlSafe) : Except String (InclusionVerdict × String) :=
+    (swrlProfile : SWRLProfile := .dlSafe) : Except String (InclusionVerdict × String × Bool) :=
   match Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx with
   | none => .error "query axiom form is outside the supported exact query language"
   | some negAx =>
@@ -363,15 +387,16 @@ def entailsWithRulesClassify (o : Ontology) (decls : List FunctionalSyntax.Entit
     match qAx with
     | .subClassOf (.named a) (.named b) =>
       if plainClass a && plainClass b then
-        match classifyWithRules o decls' rules numWorkers false strategy swrlProfile
+        match classifyWithRulesV o decls' rules numWorkers false strategy swrlProfile
             (some [a, b].eraseDups) with
-        | .ok (h, e) =>
-          if !h.consistent then .ok (.inconsistent, e)
-          else if a == b || h.subsumptions.contains (a, b) then .ok (.entailed, e)
+        | .ok (h, e, v) =>
+          if !h.consistent then .ok (.inconsistent, e, v)
+          else if a == b || h.subsumptions.contains (a, b) then .ok (.entailed, e, v)
           else
             match decide [qAx] with
             | .error err => .error err
-            | .ok (withQuery, e2) => .ok (if withQuery then .independent else .refuted, e2)
+            | .ok (withQuery, e2, v2) =>
+              .ok (if withQuery then .independent else .refuted, e2, v && v2)
         | .error _ => general ()
       else general ()
     | _ => general ()

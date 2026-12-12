@@ -300,13 +300,20 @@ def decideResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat := 
   (classifyResolvedWithRules closure numWorkers false strategy swrlProfile (outputClasses? := some [])).map
     fun (h, engine) => (h.consistent, engine)
 
-/-- Rule-aware entailment by consistency (`SWRL.entailsWithRulesClassify`; exact under the
-    official semantics on certified inputs by `SWRL.entailsWithRulesClassify_sound`). -/
+/-- Rule-aware entailment by consistency (`SWRL.entailsWithRulesClassify`). Returns the verdict,
+    the engine and whether the verdict is verified (exact under the official semantics by
+    `SWRL.entailsWithRulesClassify_sound`). -/
+def entailsResolvedWithRulesV (closure : ResolvedOFNClosure) (qAx : Axiom) (numWorkers : Nat := 8)
+    (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe) :
+    Except String (InclusionVerdict × String × Bool) :=
+  SWRL.entailsWithRulesClassify closure.ontology closure.declarations closure.rules qAx numWorkers
+    strategy swrlProfile
+
+/-- `entailsResolvedWithRulesV` without the verification status. -/
 def entailsResolvedWithRules (closure : ResolvedOFNClosure) (qAx : Axiom) (numWorkers : Nat := 8)
     (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe) :
     Except String (InclusionVerdict × String) :=
-  SWRL.entailsWithRulesClassify closure.ontology closure.declarations closure.rules qAx numWorkers
-    strategy swrlProfile
+  (entailsResolvedWithRulesV closure qAx numWorkers strategy swrlProfile).map fun (v, e, _) => (v, e)
 
 /-- Consistency of the closure by the fast DL-safe check (`SWRL.decideWithSWRLFastWitness?`);
     `none` when it is undecided. A satisfiable verdict from the CEGAR loop comes with its model. -/
@@ -418,10 +425,12 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     let inds := SWRL.collectNamedIndividuals ont closure.rules (declaredNamedInds closure.declarations)
     -- When the fast check cannot decide, rule-aware classification decides consistency.
     let classifyFallback := fun (why : String) =>
-      match decideResolvedWithRules closure 8 {} opts.swrlProfile with
-      | .ok (sat, engine) =>
+      match SWRL.decideWithRulesClassify ont closure.declarations closure.rules 8 {}
+          opts.swrlProfile [] with
+      | .ok (sat, engine, verified) =>
         ((0 : UInt32), response (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY") true
-          (("decision_basis", toJson "rule-aware-classification-v1") :: ("engine", toJson engine) :: swrlCtx))
+          (("decision_basis", toJson "rule-aware-classification-v1") :: ("engine", toJson engine) ::
+            swrlCtx ++ (if verified then [] else [("lean_verified", toJson false)])))
       | .error err =>
         (2, response "UNSUPPORTED" false
           (("reason", toJson err) :: ("first_attempt", toJson s!"fast SWRL check: {why}") :: swrlCtx))
@@ -612,20 +621,18 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     if Classifiers.isOntologyInconsistentBySat rawOnt then
       return (0, response "INCONSISTENT_ONTOLOGY" true
         (("decision_basis", toJson "base-saturation-inconsistent-v1") :: context))
-  -- With rules, the verdicts below are proved exact when every consistency check they make is of
-  -- a certified input (`SWRL.entailsWithRulesClassify_sound`).
-  let ruleCert : List (String × Json) :=
-    if hasRules && !SWRL.queryClassifyCert closure.ontology closure.rules qAx then
-      [("lean_verified", toJson false)]
-    else []
+  -- With rules, a verdict below is proved exact when it is verified
+  -- (`SWRL.entailsWithRulesClassify_sound`).
+  let ruleCert := fun (verified : Bool) =>
+    if hasRules && !verified then [("lean_verified", toJson false)] else []
   -- Complete fallback: entailment by rule-aware consistency (bounded-successor reduction,
   -- guarded grounding, lazy CEGAR; the classification engines without rules).
   let fallback := fun (why : String) (ctx : List (String × Json)) =>
-    match entailsResolvedWithRules closure qAx 8 {} opts.swrlProfile with
-    | .ok (v, engine) =>
+    match entailsResolvedWithRulesV closure qAx 8 {} opts.swrlProfile with
+    | .ok (v, engine, verified) =>
       ((0 : UInt32), response (verdictName v) true
         (("decision_basis", toJson "consistency-reduction-v1") :: ("engine", toJson engine) ::
-          ctx ++ ruleCert))
+          ctx ++ ruleCert verified))
     | .error err =>
       let first := if why.isEmpty then [] else [("first_attempt", toJson why)]
       (2, response "UNSUPPORTED" false (("reason", toJson err) :: first ++ ctx))
@@ -634,11 +641,11 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   -- entailment (`Profile.extractBotModule_entails_iff`); rules need the whole ontology.
   let primary := fun (_ : List (String × Json)) (qp : QueryProfile) =>
     let target := if hasRules then closure else { closure with ontology := qp.extractedModule }
-    match entailsResolvedWithRules target qAx 8 {} opts.swrlProfile with
-    | .ok (v, engine) =>
+    match entailsResolvedWithRulesV target qAx 8 {} opts.swrlProfile with
+    | .ok (v, engine, verified) =>
       some ((0 : UInt32), response (verdictName v) true
         (("decision_basis", toJson "consistency-reduction-v1") :: ("engine", toJson engine) ::
-          ("profile", encodeProfile qp "classification-pipeline") :: context ++ ruleCert))
+          ("profile", encodeProfile qp "classification-pipeline") :: context ++ ruleCert verified))
     | .error _ => none
   if hasRules && opts.swrlProfile == .boundedSuccessor then
     return fallback "" context

@@ -4,9 +4,12 @@ import Sabrina.Strategy.Pipeline.FastRuntimeSound
 /-!
 # Rule-aware classification is exact under the official semantics
 
-On inputs with `real_semantics_certified` (`classifyCert`), every hierarchy `classifyWithRules`
-returns for an output signature `NC` is exact for the ontology with its DL-safe rules under
-`realDatatypeMap` and `realBuiltinSem` (`classifyWithRules_correct`, `HierarchyCorrectR`).
+On inputs with `real_semantics_certified` (`classifyCert`), every hierarchy the checked
+classifier (`classifyWithRulesAt true`) returns for an output signature `NC` is exact for the
+ontology with its DL-safe rules under `realDatatypeMap` and `realBuiltinSem`
+(`classifyWithRulesAt_correct`, `HierarchyCorrectR`); so is every answer `classifyWithRulesV`
+reports verified (`classifyWithRulesV_correct`), and every verified verdict of
+`entailsWithRulesClassify` (`entailsWithRulesClassify_sound`).
 -/
 
 namespace Sabrina.OWL2.SWRL
@@ -1363,12 +1366,11 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
 theorem classifyRulesCEGAR_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {rules : List SWRLRule} {NC : List IRI} {w : Nat} {pp : Bool} {rounds budget : Nat}
     {strategy : Strategy} {h : ClassHierarchy} {g : Option IRI}
-    (hcert : classifyCert o rules = true)
-    (hcl : classifyRulesCEGAR o decls rules w pp rounds budget strategy (some NC) = some (h, g)) :
+    (hcl : classifyRulesCEGAR o decls rules w pp rounds budget strategy (some NC) true =
+      some (h, g)) :
     HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules NC h := by
   unfold classifyRulesCEGAR at hcl
-  simp only [Option.getD_some, Option.isSome_some, hcert, Bool.true_and, Bool.not_true,
-    Bool.false_or] at hcl
+  simp only [Option.getD_some, Bool.not_true, Bool.false_or] at hcl
   split at hcl
   · cases hcl
   rename_i guard? guardAxs eagerAxs lazy hpart
@@ -1391,7 +1393,7 @@ theorem classifyRulesCEGAR_correct {o : Ontology} {decls : List FunctionalSyntax
     split at hcl
     · cases hcl
     rename_i hrf
-    simp only [Bool.not_eq_true', Bool.not_eq_false] at hrf
+    simp only [Bool.true_and, Bool.not_eq_true', Bool.not_eq_false] at hrf
     obtain ⟨h', hcl', hh⟩ := Option.map_eq_some_iff.mp hcl
     simp only [Prod.mk.injEq] at hh
     obtain ⟨rfl, -⟩ := hh
@@ -1570,20 +1572,21 @@ theorem classifyEager_correct {o : Ontology} {decls : List FunctionalSyntax.Enti
     classification (`out? = some NC`) of a certified input: the consistency verdict, the
     unsatisfiable classes of `NC` and the subsumptions between them all agree with
     `SatisfiableWithRules` / `EntailsWithRules` under `realDatatypeMap` and `realBuiltinSem`. -/
-theorem classifyWithRules_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
+theorem classifyWithRulesAt_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {rules : List SWRLRule} {w : Nat} {pp : Bool} {strategy : Strategy} {prof : SWRLProfile}
     {NC : List IRI} {h : ClassHierarchy} {eng : String}
     (hcert : classifyCert o rules = true)
-    (hcl : classifyWithRules o decls rules w pp strategy prof (some NC) = .ok (h, eng)) :
+    (hcl : classifyWithRulesAt true o decls rules w pp strategy prof (some NC) = .ok (h, eng)) :
     HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules NC h := by
   have hcg : ∀ r, ((classifyRulesCEGAR o decls rules w pp (strategy := strategy)
-      (out? := some NC)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")) = some r →
+      (out? := some NC) (cert := true)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")) =
+        some r →
       HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules NC r.1 := by
     intro r hr
     obtain ⟨⟨h', g'⟩, hc, rfl⟩ := Option.map_eq_some_iff.mp hr
-    exact hierarchyCorrectR_trimAux _ (classifyRulesCEGAR_correct hcert hc)
-  unfold classifyWithRules at hcl
-  simp only [Option.isSome_some, hcert, Bool.and_self, Option.getD_some] at hcl
+    exact hierarchyCorrectR_trimAux _ (classifyRulesCEGAR_correct hc)
+  unfold classifyWithRulesAt at hcl
+  simp only [Option.getD_some] at hcl
   split at hcl
   · exact classifyEager_correct hcert hcg hcl
   split at hcl
@@ -1618,6 +1621,34 @@ theorem classifyWithRules_correct {o : Ontology} {decls : List FunctionalSyntax.
     · cases hr
   · exact classifyEager_correct hcert hcg hcl
 
+/-- **Rule-aware classification is exact under the official semantics** whenever it reports its
+    answer verified: restricted classification (`out? = some NC`) of a certified input. The
+    consistency verdict, the unsatisfiable classes of `NC` and the subsumptions between them all
+    agree with `SatisfiableWithRules` / `EntailsWithRules` under `realDatatypeMap` and
+    `realBuiltinSem`. -/
+theorem classifyWithRulesV_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
+    {rules : List SWRLRule} {w : Nat} {pp : Bool} {strategy : Strategy} {prof : SWRLProfile}
+    {NC : List IRI} {h : ClassHierarchy} {eng : String}
+    (hcl : classifyWithRulesV o decls rules w pp strategy prof (some NC) = .ok (h, eng, true)) :
+    HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules NC h := by
+  have plain : ∀ (x : Except String (ClassHierarchy × String)),
+      (x.map fun (h, e) => (h, e, false)) ≠ .ok (h, eng, true) := by
+    intro x hx
+    cases x with
+    | error _ => cases hx
+    | ok r => simp [Except.map] at hx
+  unfold classifyWithRulesV at hcl
+  split at hcl
+  · rename_i hc
+    simp only [Option.isSome_some, Bool.true_and] at hc
+    split at hcl
+    · rename_i h0 e0 hat
+      simp only [Except.ok.injEq, Prod.mk.injEq] at hcl
+      obtain ⟨rfl, -⟩ := hcl
+      exact classifyWithRulesAt_correct hc hat
+    · exact absurd hcl (plain _)
+  · exact absurd hcl (plain _)
+
 end Top
 
 
@@ -1643,27 +1674,27 @@ theorem declaredInds_query (decls : List FunctionalSyntax.EntityDecl) (qAx : Axi
     simp only [List.filterMap_cons, Function.comp_apply, beq_self_eq_true, ↓reduceIte]
     exact congrArg _ ih
 
-/-- The consistency checks of the query: exact over the declared and query individuals. -/
+/-- The consistency checks of the query: exact over the declared and query individuals when
+    verified. -/
 theorem decideWithRulesClassify_sound {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {rules : List SWRLRule} {w : Nat} {strategy : Strategy} {prof : SWRLProfile} {qAx : Axiom}
     {extra : List Axiom} {b : Bool} {e : String}
-    (hcert : classifyCert (extra ++ o) rules = true)
     (hx : ∀ a ∈ extra, ∀ x ∈ axiomNamedInds a, x ∈ axiomNamedInds qAx)
     (h : decideWithRulesClassify o (decls ++ queryDecls qAx) rules w strategy prof extra =
-      .ok (b, e)) :
+      .ok (b, e, true)) :
     b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem
       (collectNamedIndividuals o rules (declaredInds decls ++ axiomNamedInds qAx)) (extra ++ o)
       rules := by
   unfold decideWithRulesClassify at h
-  cases hc : classifyWithRules (extra ++ o) (decls ++ queryDecls qAx) rules w false strategy prof
+  cases hc : classifyWithRulesV (extra ++ o) (decls ++ queryDecls qAx) rules w false strategy prof
       (some []) with
   | error err => rw [hc] at h; cases h
   | ok r =>
     rw [hc] at h
-    obtain ⟨h0, e0⟩ := r
+    obtain ⟨h0, e0, v0⟩ := r
     simp only [Except.map, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, -⟩ := h
-    have hcr := classifyWithRules_correct hcert hc
+    obtain ⟨rfl, -, rfl⟩ := h
+    have hcr := classifyWithRulesV_correct hc
     rw [declaredInds_query] at hcr
     have hN : ∀ x, x ∈ collectNamedIndividuals (extra ++ o) rules
         (declaredInds decls ++ axiomNamedInds qAx) ↔
@@ -1678,107 +1709,100 @@ theorem decideWithRulesClassify_sound {o : Ontology} {decls : List FunctionalSyn
       exact (hcr.2 hcons).1
 
 theorem verdictByConsistency_sound {N : List IRI} {o : Ontology} {rules : List SWRLRule}
-    {qAx negAx : Axiom} {decide : List Axiom → Except String (Bool × String)}
+    {qAx negAx : Axiom} {decide : List Axiom → Except String (Bool × String × Bool)}
     {v : InclusionVerdict} {e : String} (hneg : negateQueryAxiom qAx = some negAx)
-    (hd : ∀ extra ∈ [[], [negAx], [qAx]], ∀ b e, decide extra = .ok (b, e) →
+    (hd : ∀ extra ∈ [[], [negAx], [qAx]], ∀ b e, decide extra = .ok (b, e, true) →
       (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules))
-    (h : verdictByConsistency decide qAx negAx = .ok (v, e)) : FastVerdictSpec N o rules qAx v := by
+    (h : verdictByConsistency decide qAx negAx = .ok (v, e, true)) :
+    FastVerdictSpec N o rules qAx v := by
   have hcex := counterexample_satWithRules_iff realBuiltinSem N o rules hneg
   unfold verdictByConsistency at h
-  rcases hd0 : decide [] with err | ⟨b0, e0⟩
+  rcases hd0 : decide [] with err | ⟨b0, e0, v0⟩
   · rw [hd0] at h; cases h
   rw [hd0] at h
-  have h0 := hd [] (by simp) b0 e0 hd0
   cases b0
   · simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, -⟩ := h
-    exact fun hs => absurd (h0.mpr hs) (by simp)
-  have hs0 := h0.mp rfl
+    obtain ⟨rfl, -, rfl⟩ := h
+    exact fun hs => absurd ((hd [] (by simp) false e0 hd0).mpr hs) (by simp)
   dsimp only at h
-  rcases hd1 : decide [negAx] with err | ⟨b1, e1⟩
+  rcases hd1 : decide [negAx] with err | ⟨b1, e1, v1⟩
   · rw [hd1] at h; cases h
   rw [hd1] at h
-  have h1 := hd [negAx] (by simp) b1 e1 hd1
   cases b1
-  · simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, -⟩ := h
-    exact ⟨hs0, Classical.byContradiction fun hn => absurd (h1.mpr (hcex.mpr hn)) (by simp)⟩
-  have hn := hcex.mp (h1.mp rfl)
+  · simp only [Except.ok.injEq, Prod.mk.injEq, Bool.and_eq_true] at h
+    obtain ⟨rfl, -, rfl, rfl⟩ := h
+    have hs0 := (hd [] (by simp) true e0 hd0).mp rfl
+    exact ⟨hs0, Classical.byContradiction fun hn =>
+      absurd ((hd [negAx] (by simp) false e1 hd1).mpr (hcex.mpr hn)) (by simp)⟩
   dsimp only at h
-  rcases hd2 : decide [qAx] with err | ⟨wq, e2⟩
+  rcases hd2 : decide [qAx] with err | ⟨wq, e2, v2⟩
   · rw [hd2] at h; cases h
   rw [hd2] at h
-  simp only [Except.ok.injEq, Prod.mk.injEq] at h
-  obtain ⟨rfl, -⟩ := h
+  simp only [Except.ok.injEq, Prod.mk.injEq, Bool.and_eq_true] at h
+  obtain ⟨rfl, -, ⟨rfl, rfl⟩, rfl⟩ := h
+  have hs0 := (hd [] (by simp) true e0 hd0).mp rfl
+  have hn := hcex.mp ((hd [negAx] (by simp) true e1 hd1).mp rfl)
   have hq := hd [qAx] (by simp) wq e2 hd2
   cases wq
   · exact ⟨hs0, fun hs => absurd (hq.mpr hs) (by simp)⟩
   · exact ⟨hq.mp rfl, hn⟩
 
-/-- **Rule-aware entailment queries are exact under the official semantics** on certified inputs
-    (`queryClassifyCert`): every verdict states what `FastVerdictSpec` says, over the declared
+/-- **Rule-aware entailment queries are exact under the official semantics** whenever the answer
+    is reported verified: every verdict states what `FastVerdictSpec` says, over the declared
     individuals and the query's. -/
 theorem entailsWithRulesClassify_sound {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {rules : List SWRLRule} {qAx : Axiom} {w : Nat} {strategy : Strategy} {prof : SWRLProfile}
     {v : InclusionVerdict} {e : String}
-    (hcert : queryClassifyCert o rules qAx = true)
-    (h : entailsWithRulesClassify o decls rules qAx w strategy prof = .ok (v, e)) :
+    (h : entailsWithRulesClassify o decls rules qAx w strategy prof = .ok (v, e, true)) :
     FastVerdictSpec (collectNamedIndividuals o rules (declaredInds decls ++ axiomNamedInds qAx))
       o rules qAx v := by
   unfold entailsWithRulesClassify at h
-  unfold queryClassifyCert at hcert
   split at h
   · cases h
   rename_i negAx hneg
-  rw [hneg] at hcert
-  have hc0 := List.all_eq_true.mp hcert [] (by simp)
-  have hcn := List.all_eq_true.mp hcert [negAx] (by simp)
-  have hcq := List.all_eq_true.mp hcert [qAx] (by simp)
   have hd : ∀ extra ∈ [[], [negAx], [qAx]], ∀ b e,
-      decideWithRulesClassify o (decls ++ queryDecls qAx) rules w strategy prof extra = .ok (b, e) →
+      decideWithRulesClassify o (decls ++ queryDecls qAx) rules w strategy prof extra =
+        .ok (b, e, true) →
       (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem
         (collectNamedIndividuals o rules (declaredInds decls ++ axiomNamedInds qAx)) (extra ++ o)
         rules) := by
     intro extra hm b e he
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
     rcases hm with rfl | rfl | rfl
-    · exact decideWithRulesClassify_sound (by simpa using hc0) (fun _ h => nomatch h) he
-    · exact decideWithRulesClassify_sound (by simpa using hcn)
+    · exact decideWithRulesClassify_sound (fun _ h => nomatch h) he
+    · exact decideWithRulesClassify_sound
         (fun a ha => by rw [List.mem_singleton.mp ha]; exact negate_inds hneg) he
-    · exact decideWithRulesClassify_sound (by simpa using hcq)
+    · exact decideWithRulesClassify_sound
         (fun a ha => by rw [List.mem_singleton.mp ha]; exact fun _ h => h) he
   have general := fun (h : verdictByConsistency (decideWithRulesClassify o
-      (decls ++ queryDecls qAx) rules w strategy prof) qAx negAx = .ok (v, e)) =>
+      (decls ++ queryDecls qAx) rules w strategy prof) qAx negAx = .ok (v, e, true)) =>
     verdictByConsistency_sound hneg hd h
   dsimp only at h
   split at h
   · rename_i a b
     split at h
     · split at h
-      · rename_i h0 e0 hcl
-        have hcr := classifyWithRules_correct hc0 hcl
-        rw [declaredInds_query] at hcr
-        have hs : SatisfiableWithRules realDatatypeMap realBuiltinSem
-            (collectNamedIndividuals o rules (declaredInds decls ++ axiomNamedInds (.subClassOf (.named a) (.named b)))) o rules →
-            h0.consistent = true := fun hs => by
-          cases hc' : h0.consistent
-          · exact absurd hs (hcr.1 hc')
-          · rfl
+      · rename_i h0 e0 v0 hcl
+        have hcr0 := fun (hv : v0 = true) => by
+          subst hv
+          have := classifyWithRulesV_correct hcl
+          rw [declaredInds_query] at this
+          exact this
         split at h
         · rename_i hf
           simp only [Except.ok.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, -⟩ := h
+          obtain ⟨rfl, -, rfl⟩ := h
           simp only [Bool.not_eq_true'] at hf
-          exact hcr.1 hf
+          exact (hcr0 rfl).1 hf
         rename_i hcons
         simp only [Bool.not_eq_true', Bool.not_eq_false] at hcons
-        obtain ⟨hsat, -, hsub⟩ := hcr.2 hcons
         have hmem : a ∈ [a, b].eraseDups ∧ b ∈ [a, b].eraseDups := by
           simp [List.mem_eraseDups]
         split at h
         · rename_i hab
           simp only [Except.ok.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, -⟩ := h
+          obtain ⟨rfl, -, rfl⟩ := h
+          obtain ⟨hsat, -, hsub⟩ := (hcr0 rfl).2 hcons
           refine ⟨hsat, ?_⟩
           simp only [Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem] at hab
           rcases hab with rfl | hab
@@ -1789,16 +1813,18 @@ theorem entailsWithRulesClassify_sound {o : Ontology} {decls : List FunctionalSy
           · exact ((hsub a b).mp hab).2.2
         · rename_i hab
           simp only [Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem, not_or] at hab
-          have hne : ¬ EntailsWithRules realDatatypeMap realBuiltinSem
-              (collectNamedIndividuals o rules (declaredInds decls ++ axiomNamedInds (.subClassOf (.named a) (.named b)))) o rules
-              [.subClassOf (.named a) (.named b)] := fun he =>
-            hab.2 ((hsub a b).mpr ⟨hmem.1, hmem.2, he⟩)
           split at h
           · cases h
-          · rename_i wq e2 h2
-            simp only [Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, -⟩ := h
-            have hq := hd [(.subClassOf (.named a) (.named b))] (by simp) wq e2 h2
+          · rename_i wq e2 v2 h2
+            simp only [Except.ok.injEq, Prod.mk.injEq, Bool.and_eq_true] at h
+            obtain ⟨rfl, -, rfl, rfl⟩ := h
+            obtain ⟨hsat, -, hsub⟩ := (hcr0 rfl).2 hcons
+            have hne : ¬ EntailsWithRules realDatatypeMap realBuiltinSem
+                (collectNamedIndividuals o rules
+                  (declaredInds decls ++ axiomNamedInds (.subClassOf (.named a) (.named b)))) o
+                rules [.subClassOf (.named a) (.named b)] := fun he =>
+              hab.2 ((hsub a b).mpr ⟨hmem.1, hmem.2, he⟩)
+            have hq := hd [.subClassOf (.named a) (.named b)] (by simp) wq e2 h2
             cases wq
             · exact ⟨hsat, fun hs => absurd (hq.mpr hs) (by simp)⟩
             · exact ⟨hq.mp rfl, hne⟩
