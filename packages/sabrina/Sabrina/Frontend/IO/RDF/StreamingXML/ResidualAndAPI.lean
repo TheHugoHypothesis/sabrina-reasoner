@@ -447,7 +447,15 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
       if t.predicate == rdfType && t.object == .iri owlOntology then
         let st ← get
         if st.ontologyHeaderTerm.isSome && st.ontologyHeaderTerm != some t.subject then
-          throw "multiple owl:Ontology headers in a single RDF graph"
+          -- A further header: merged as in `mapRDFGraph` (imports kept, annotations dropped).
+          rMarkConsumed i
+          for (j, obj) in ← rFindActiveBySP t.subject owlImports do
+            let .iri impIRI := obj | throw "owl:imports must be an IRI"
+            rMarkConsumed j
+            modify fun s => { s with imports := s.imports.push impIRI }
+          for (j, t') in ← rFindActiveByS t.subject do
+            if t'.predicate != rdfType then rMarkConsumed j
+          continue
         rMarkConsumed i
         modify fun s => { s with
           ontologyHeaderTerm := some t.subject

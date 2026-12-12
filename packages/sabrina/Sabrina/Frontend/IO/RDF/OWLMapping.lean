@@ -524,9 +524,21 @@ private def passHeaderAndReification : MapM Unit := do
   for (i, t) in act2 do
     if t.predicate == rdfType && t.object == .iri owlOntology then
       headers := (i, t.subject) :: headers
-  if headers.length > 1 then
-    throw "multiple owl:Ontology headers in a single RDF graph"
-  if let [(iHdr, hdrTerm)] := headers then
+  -- Several headers in one graph (e.g. an owlready2 world, which always holds
+  -- `http://anonymous`) are merged as the OWL API does: the first header in document order
+  -- names the ontology and gives its version IRI; the imports of every header are kept, and
+  -- the annotations of the others are dropped like the first's (Pass 2).
+  let ordered := headers.reverse
+  for (iHdr, hdrTerm) in ordered.drop 1 do
+    markConsumed iHdr
+    for (i, obj) in ← findActiveBySP hdrTerm owlImports do
+      let .iri impIRI := obj | throw "owl:imports must be an IRI"
+      markConsumed i
+      modify fun st => { st with imports := impIRI :: st.imports }
+    for (i, t) in ← findActiveByS hdrTerm do
+      if t.predicate != rdfType then
+        markConsumed i
+  if let (iHdr, hdrTerm) :: _ := ordered then
     markConsumed iHdr
     modify fun st => { st with ontologyHeaderTerm := some hdrTerm }
     if let .iri ontIRI := hdrTerm then

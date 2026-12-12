@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- RDF input with several `owl:Ontology` headers in one graph (every owlready2 world holds `http://anonymous`) was rejected. Headers are now merged as the OWL API does: the first in document order names the ontology, every header's imports are kept, and their annotations are dropped. Streaming RDF/XML falls back to the graph mapper for such documents.
+
 ## v1.4.2 (2026-12-12)
 
 ### Changed

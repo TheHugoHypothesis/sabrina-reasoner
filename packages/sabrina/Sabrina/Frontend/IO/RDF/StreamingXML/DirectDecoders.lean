@@ -818,8 +818,8 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
   let s := st0.src
   let len := st0.len
   let hc := st0.headerCount + 1
-  if hc > 1 then throw "multiple owl:Ontology headers in a single RDF graph"
-  if st0.sawNonHeaderNode then
+  -- Several headers: the graph mapper merges them (`mapRDFGraph`), so fall back to it.
+  if hc > 1 || st0.sawNonHeaderNode then
     modify fun st => { st with needsFallback := true }
   let hdrTerm : RDFTerm ← match na.about?, na.id?, na.nodeId? with
     | some a, none, none => pure (.iri (resolveIRIFast scope.base a))
