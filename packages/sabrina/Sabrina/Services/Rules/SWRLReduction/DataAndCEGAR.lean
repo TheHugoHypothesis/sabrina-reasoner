@@ -1,4 +1,5 @@
 import Sabrina.Services.Rules.SWRLReduction.DLSafeEncode
+import Sabrina.Semantics.Rules.RealTransfer
 
 namespace Sabrina.OWL2.SWRL
 
@@ -776,7 +777,7 @@ theorem decideRealWithSWRL_iff {o : Ontology} {namedInds : List IRI} {rules : Li
   exact (decideRealOntology_iff hDec).trans (groundAllRules_sat_iff realBuiltinSem hG)
 
 /-- Evaluate an OWL 2 `ClassExpr` at world `w` in a finite `SROIQDModel`. -/
-private def evalClassExprInModel (m : SROIQDModel) (w : m.graph.World) : ClassExpr → Option Bool
+def evalClassExprInModel (m : SROIQDModel) (w : m.graph.World) : ClassExpr → Option Bool
   | .named c =>
     if c == thing then some true
     else if c == nothing then some false
@@ -835,7 +836,7 @@ private def evalGroundAtomInModel (m : SROIQDModel) : SWRLAtom → Option Bool
 
 /-- Narrow candidate individuals for variable `v` using unary `ClassAtom` and
     `ObjectPropertyAtom` edge incidence in `m`, avoiding $O(|I|^k)$ Cartesian enumeration. -/
-private def candidateIndsForVar (m : SROIQDModel) (namedInds : List IRI)
+def candidateIndsForVar (m : SROIQDModel) (namedInds : List IRI)
     (body : List SWRLAtom) (v : IRI) : List IRI :=
   let hasOut (p : IRI) (w : m.graph.World) : Bool :=
     p == topObjectProperty || (p != bottomObjectProperty &&
@@ -871,7 +872,7 @@ private def candidateIndsForVar (m : SROIQDModel) (namedInds : List IRI)
         else true
       | _ => true
 
-private def filteredVarAssignments (m : SROIQDModel) (namedInds : List IRI)
+def filteredVarAssignments (m : SROIQDModel) (namedInds : List IRI)
     (body : List SWRLAtom) : List IRI → List (List (IRI × IRI))
   | [] => [[]]
   | v :: vs =>
@@ -915,16 +916,16 @@ private def checkGroundRule (m : SROIQDModel) (gr : SWRLRule) : GroundCheck :=
   | some true => groundHeadStatus m gr.head
 
 /-- The ground instance of `r` for an assignment of its variables to named individuals. -/
-private def groundInstance (r : SWRLRule) (env : List (IRI × IRI)) : SWRLRule :=
+def groundInstance (r : SWRLRule) (env : List (IRI × IRI)) : SWRLRule :=
   r.subst (env.map fun (v, a) => (v, Individual.named a)) []
 
-private inductive ScanResult where
+inductive ScanResult where
   | abort
   | full (acc : List SWRLRule)
   | cont (acc : List SWRLRule)
 
 /-- Check the instances of `r` for `envs`, collecting violated ones (newest first) in `acc`. -/
-private def scanInstances (m : SROIQDModel) (maxBatch : Nat) (r : SWRLRule) :
+def scanInstances (m : SROIQDModel) (maxBatch : Nat) (r : SWRLRule) :
     List (List (IRI × IRI)) → List SWRLRule → ScanResult
   | [], acc => .cont acc
   | env :: envs, acc =>
@@ -936,7 +937,7 @@ private def scanInstances (m : SROIQDModel) (maxBatch : Nat) (r : SWRLRule) :
       if (gr :: acc).length ≥ maxBatch then .full (gr :: acc)
       else scanInstances m maxBatch r envs (gr :: acc)
 
-private def scanRules (m : SROIQDModel) (namedInds : List IRI) (maxBatch : Nat) :
+def scanRules (m : SROIQDModel) (namedInds : List IRI) (maxBatch : Nat) :
     List SWRLRule → List SWRLRule → Option (List SWRLRule)
   | [], acc => some acc.reverse
   | r :: rs, acc =>
@@ -955,11 +956,11 @@ def findViolatedGroundRules (m : SROIQDModel) (namedInds : List IRI)
   scanRules m namedInds maxBatch rules []
 
 /-- Replace occurrences of a specific named individual `ind` with a fresh variable `v` in an `IArg`. -/
-private def abstractIndIArg (ind v : IRI) : IArg → IArg
+def abstractIndIArg (ind v : IRI) : IArg → IArg
   | .ind (.named x) => if x == ind then .var v else .ind (.named x)
   | a => a
 
-private def abstractIndAtom (ind v : IRI) : SWRLAtom → SWRLAtom
+def abstractIndAtom (ind v : IRI) : SWRLAtom → SWRLAtom
   | .classAtom c a => .classAtom c (abstractIndIArg ind v a)
   | .objectPropertyAtom r a1 a2 => .objectPropertyAtom r (abstractIndIArg ind v a1) (abstractIndIArg ind v a2)
   | .dataPropertyAtom p a1 a2 => .dataPropertyAtom p (abstractIndIArg ind v a1) a2
@@ -971,7 +972,7 @@ private def abstractIndAtom (ind v : IRI) : SWRLAtom → SWRLAtom
     single-anchor axiom by rolling up all non-anchor body individuals via singleton
     nominal guards `{a}` (keeping head individuals concrete) before applying
     `encodeSingleIndGroundRule`, falling back to `encodeGroundRule` if disconnected. -/
-private def encodeSingleHeadGroundRuleSmart (gr : SWRLRule) : Option (List Axiom) :=
+def encodeSingleHeadGroundRuleSmart (gr : SWRLRule) : Option (List Axiom) :=
   match encodeSingleIndGroundRule gr with
   | some axs => some axs
   | none =>
@@ -996,7 +997,7 @@ private def encodeSingleHeadGroundRuleSmart (gr : SWRLRule) : Option (List Axiom
 
 /-- Fold a connected ground SWRL rule into `topObjectProperty`-free single-anchor axioms
     by splitting multi-atom heads and rolling up non-anchor body individuals. -/
-private def encodeGroundRuleSmart (gr : SWRLRule) : Option (List Axiom) :=
+def encodeGroundRuleSmart (gr : SWRLRule) : Option (List Axiom) :=
   if gr.head.length ≤ 1 then
     encodeSingleHeadGroundRuleSmart gr
   else
@@ -1018,6 +1019,84 @@ structure FastWitness where
   closed : Sabrina.ALC.RoleTheory
   simpleRoles : List Sabrina.ALC.OrientedRole
 
+/-- Encode the static rules: each is lowered directly (unary encoding of its roll-up, or the
+    DL-safe encoding when small), or kept for lazy instantiation. Returns the axioms and the
+    lazy rules. -/
+def staticPass (namedInds : List IRI) :
+    List SWRLRule → List Axiom → List SWRLRule → Except String (List Axiom × List SWRLRule)
+  | [], axs, lazy => .ok (axs, lazy)
+  | r :: rs, axs, lazy =>
+    if namedInds.length > 8 && !r.iVars.isEmpty then
+      -- Use verified lazy CEGAR on larger ABoxes to avoid large `oneOf(N)` GCI branching
+      staticPass namedInds rs axs (lazy ++ [r])
+    else
+      let rInd := rollupLocalIndVars namedInds r
+      match encodeUnaryRule namedInds rInd with
+      | some a => staticPass namedInds rs (axs ++ a) lazy
+      | none =>
+        let estSize := namedInds.length ^ rInd.iVars.length
+        if rInd.iVars.isEmpty || estSize ≤ 64 then
+          match encodeDLSafeRule namedInds rInd with
+          | some a => staticPass namedInds rs (axs ++ a) lazy
+          | none => throw "failed to encode DL-safe SWRL rule"
+        else staticPass namedInds rs axs (lazy ++ [rInd])
+
+/-- `owl:real` atoms or built-in data properties in a normalized problem: the CEGAR loop then
+    stops, since its finite models are `datatypeMap` models. -/
+def problemHasRealOrBuiltIn (p : Problem) : Bool :=
+  p.allDataAtoms.any (fun | .datatype t | .restriction t _ => t == owlReal | _ => false) ||
+  p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty)
+
+/-- The lazy CEGAR loop: decide `baseOnt ++ activeAxs` with the tableau; on a model, check the
+    lazy rules' ground instances in it and add the encodings of the violated ones. `none` means
+    the loop stopped without an answer (out of rounds, no evidence, or nothing to add).
+    `realGate` is checked on `activeAxs` each round: when the input is certified for the official
+    semantics, the loop answers only while its ontology stays real-free. -/
+def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRLRule)
+    (realGate : Ontology → Bool) : Nat → List Axiom → Option (Option Bool × Option FastWitness)
+  | 0, _ => none
+  | n + 1, activeAxs =>
+    let curOnt := baseOnt ++ activeAxs
+    if !realGate activeAxs then none else
+    match Normalize.normalizeWithDefs curOnt with
+    | some (_, p) =>
+      -- Only trust finite `datatypeMap` countermodels when `owl:real` / built-in data props aren't in play
+      if problemHasRealOrBuiltIn p then none else
+      let limits := SROIQD.Limits.forProblem p
+      match SROIQD.propose p limits with
+      | some ev =>
+        if p.checkSimple && SROIQD.checkEvidence p limits.worlds ev then
+          match ev with
+          | .model m =>
+            match hRules : findViolatedGroundRules m namedInds lazyRules with
+            | some [] => -- Verified model satisfies all SWRL rules!
+              let w : FastWitness := {
+                ontology := curOnt
+                model := m
+                namedInds := namedInds
+                lazyRules := lazyRules
+                rulesOk := hRules
+                roleRules := p.rules
+                chains := p.chains
+                closed := Sabrina.ALC.roleClosure p.rules
+                simpleRoles := p.simpleRoles }
+              some (some true, some w)
+            | some grs =>
+              let added := grs.filterMap encodeGroundRuleSmart
+              if added.isEmpty then none
+              else cegarLoop baseOnt namedInds lazyRules realGate n (activeAxs ++ added.flatten)
+            | none => none
+          -- Sound UNSAT: every axiom in `activeAxs` is a proved consequence of `lazyRules`
+          | .refutation _ => some (some false, none)
+        else none
+      | none => none
+    | none => none
+
+/-- `fastConsistencyCheck`, except that when `cert` holds an ontology that is not real-free goes
+    to the exact `decideRealOntology?`: the fast check decides `datatypeMap`. -/
+def consistencyForCert (cert : Bool) (x : Ontology) : Option Bool :=
+  if cert && !x.realFree then decideRealOntology? x else Classification.fastConsistencyCheck x
+
 /-- Fast verified CEGAR consistency solver for OWL 2 DL + DL-Safe SWRL rules:
     - Small rules (≤ 8 named individuals and compact unary/rolled-up form) are lowered directly.
     - Larger ABoxes (`namedInds.length > 8`) or multi-variable rules are instantiated lazily via
@@ -1025,101 +1104,49 @@ structure FastWitness where
       exact smart encoding + `fastConsistencyCheck` if limits are reached (preserving soundness,
       completeness, and termination).
     A satisfiable verdict reached by the CEGAR loop also returns its verified model
-    (`FastWitness`), which later checks can reuse. -/
+    (`FastWitness`), which later checks can reuse.
+    `cert` is the runtime condition for answers under the official semantics (real-free input,
+    real-safe rules); under it, every `datatypeMap` step is run only on real-free ontologies. -/
 def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
     Except String (Option Bool × Option FastWitness) := do
   if rules.isEmpty then
     return (Classification.fastConsistencyCheck o, none)
   if let some err := diagnoseDLSafeRules rules then
     throw err
+  let cert := o.realFree && rulesRealSafeBuiltins rules
   let rolled := rules.map fun r => (r, rollupLocalDataVars r)
   let (concrete, static) := rolled.partition (fun (_, r) => needsConcreteGrounding r)
   let grounded ← groundConcreteRules o namedInds concrete (static.flatMap fun (_, r) => headDataCandidates r)
-  let mut staticAxs := grounded.map Prod.fst
-  let mut lazyRules : List SWRLRule := []
-  for (_, r) in static do
-    if namedInds.length > 8 && !r.iVars.isEmpty then
-      -- Use verified lazy CEGAR on larger ABoxes to avoid large `oneOf(N)` GCI branching
-      lazyRules := lazyRules ++ [r]
-    else
-      let rInd := rollupLocalIndVars namedInds r
-      match encodeUnaryRule namedInds rInd with
-      | some axs => staticAxs := staticAxs ++ axs
-      | none =>
-        let estSize := namedInds.length ^ rInd.iVars.length
-        if rInd.iVars.isEmpty || estSize ≤ 64 then
-          match encodeDLSafeRule namedInds rInd with
-          | some axs => staticAxs := staticAxs ++ axs
-          | none => throw "failed to encode DL-safe SWRL rule"
-        else
-          lazyRules := lazyRules ++ [rInd]
+  let (staticAxs, lazyRules) ← staticPass namedInds (static.map Prod.snd) (grounded.map Prod.fst) []
   let baseOnt := o ++ staticAxs
   if lazyRules.isEmpty then
-    return (Classification.fastConsistencyCheck baseOnt, none)
+    return (consistencyForCert cert baseOnt, none)
   -- Verified lazy CEGAR loop for larger ABoxes / multi-variable rules
-  let mut activeAxs : List Axiom := []
-  let maxRounds := 32
-  for _ in List.range maxRounds do
-    let curOnt := baseOnt ++ activeAxs
-    match Normalize.normalizeWithDefs curOnt with
-    | some (_, p) =>
-      -- Only trust finite `datatypeMap` countermodels when `owl:real` / built-in data props aren't in play
-      let hasRealOrBuiltIn :=
-        p.allDataAtoms.any (fun | .datatype t | .restriction t _ => t == owlReal | _ => false) ||
-        p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty)
-      if hasRealOrBuiltIn then break
-      let limits := SROIQD.Limits.forProblem p
-      match SROIQD.propose p limits with
-      | some ev =>
-        if p.checkSimple && SROIQD.checkEvidence p limits.worlds ev then
-          if !ev.isModel then
-            -- Sound UNSAT: every axiom in `activeAxs` is a proved consequence of `lazyRules`
-            return (some false, none)
-          else
-            match ev with
-            | .model m =>
-              match hRules : findViolatedGroundRules m namedInds lazyRules with
-              | some [] => -- Verified model satisfies all SWRL rules!
-                let w : FastWitness := {
-                  ontology := curOnt
-                  model := m
-                  namedInds := namedInds
-                  lazyRules := lazyRules
-                  rulesOk := hRules
-                  roleRules := p.rules
-                  chains := p.chains
-                  closed := Sabrina.ALC.roleClosure p.rules
-                  simpleRoles := p.simpleRoles }
-                return (some true, some w)
-              | some grs =>
-                let mut addedAny := false
-                for gr in grs do
-                  match encodeGroundRuleSmart gr with
-                  | some gAxs =>
-                    activeAxs := activeAxs ++ gAxs
-                    addedAny := true
-                  | none => pure ()
-                if !addedAny then break
-              | none => break
-            | .refutation _ => return (some false, none)
-        else break
-      | none => break
-    | none => break
+  let cegar :=
+    if !cert || (baseOnt.realFree && rulesRealSafeBuiltins lazyRules) then
+      cegarLoop baseOnt namedInds lazyRules
+        (fun active => !cert || active.realFree) 32 []
+    else none
+  if let some res := cegar then return res
   -- Fallback: guarded nominal-anchored exact encoding + fast/exact decision
   -- (guarantees completeness & termination without `ObjectOneOf(namedInds)` blowup)
   let useAuxGuard := namedInds.length > 8
-  let guardCls? := if useAuxGuard then some (freshGuardClass baseOnt lazyRules) else none
+  let guardCls? :=
+    if useAuxGuard then
+      let g := freshGuardClass baseOnt lazyRules
+      if g != thing && g != nothing && !ontologyHasClass g baseOnt && !rulesHaveClass g lazyRules then
+        some g
+      else none
+    else none
   let guardExpr : ClassExpr := match guardCls? with
     | some g => .named g
     | none => .oneOf (namedInds.map Individual.named)
-  let mut fullAxs : List Axiom := match guardCls? with
+  let guardAxs : List Axiom := match guardCls? with
     | some g => dlSafeGuardAssertions g namedInds
     | none => []
-  for r in lazyRules do
-    match encodeDLSafeRuleWithGuard namedInds guardExpr r with
-    | some axs => fullAxs := fullAxs ++ axs
-    | none => throw "failed to encode DL-safe SWRL rule"
-  return (Classification.fastConsistencyCheck (baseOnt ++ fullAxs), none)
+  match groundAllRulesWithGuard namedInds guardExpr lazyRules with
+  | some ruleAxs => return (consistencyForCert cert (baseOnt ++ (guardAxs ++ ruleAxs)), none)
+  | none => throw "failed to encode DL-safe SWRL rule"
 
 
 /-- The conditions the CEGAR loop puts on a normalized problem before trusting a model of it:
@@ -2338,7 +2365,7 @@ private theorem scanInstances_cont_nil {maxBatch : Nat} {r : SWRLRule} :
       · cases h
       · exact absurd (scanInstances_cont_nil envs _ h).1 (by simp)
 
-private theorem scanRules_nil {namedInds : List IRI} {maxBatch : Nat} :
+theorem scanRules_nil {namedInds : List IRI} {maxBatch : Nat} :
     ∀ rules acc, scanRules m namedInds maxBatch rules acc = some [] →
       acc = [] ∧ ∀ r ∈ rules, ∀ env ∈ filteredVarAssignments m namedInds r.body r.iVars,
         checkGroundRule m (groundInstance r env) = .ok
@@ -2362,7 +2389,7 @@ private theorem scanRules_nil {namedInds : List IRI} {maxBatch : Nat} :
       · exact hrest r' hm
 
 /-- A rule all of whose candidate ground instances check `ok` holds in the model. -/
-private theorem satisfiesDLSafeRule_of_groundOk (bSem : BuiltinSemantics datatypeMap)
+theorem satisfiesDLSafeRule_of_groundOk (bSem : BuiltinSemantics datatypeMap)
     {namedInds : List IRI} {r : SWRLRule}
     (hok : ∀ env ∈ filteredVarAssignments m namedInds r.body r.iVars,
       checkGroundRule m (groundInstance r env) = .ok) :

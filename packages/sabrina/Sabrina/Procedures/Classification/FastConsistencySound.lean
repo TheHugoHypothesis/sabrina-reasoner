@@ -1,3 +1,4 @@
+import Sabrina.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Semantics.OWL2.RealTransfer
 import Sabrina.Calculi.Saturation.ELNormalizeSound
@@ -103,7 +104,11 @@ theorem counterBranch_sound {base : Ontology} {defs : Normalize.DatatypeDefs} {p
 
 /-! ## 4. Assembly -/
 
-theorem fastConsistencyCheckPlain_sound {o : Ontology} (ho : o.realFreeUnfolded = true) {b : Bool}
+/-- Every answer of `fastConsistencyCheckPlain` decides satisfiability under the official
+    semantics, given that `datatypeMap` and `realDatatypeMap` agree on `o`. The tableau decides
+    `datatypeMap`; the EL branch and `decideRealOntology?` need no hypothesis. -/
+theorem fastConsistencyCheckPlain_sound_of {o : Ontology}
+    (hx : Satisfiable datatypeMap o ↔ Satisfiable realDatatypeMap o) {b : Bool}
     (h : fastConsistencyCheck.fastConsistencyCheckPlain o = some b) :
     b = true ↔ Satisfiable realDatatypeMap o := by
   unfold fastConsistencyCheck.fastConsistencyCheckPlain at h
@@ -125,14 +130,18 @@ theorem fastConsistencyCheckPlain_sound {o : Ontology} (ho : o.realFreeUnfolded 
       split at h
       · rename_i b' hb
         cases h
-        rw [tableauBranch_sound hn hb, satisfiable_real_iff' ho]
+        exact (tableauBranch_sound hn hb).trans hx
       · exact decideRealOntology_iff h
     · exact decideRealOntology_iff h
 
-/-- **`fastConsistencyCheck` is sound and complete for the OWL 2 semantics** on inputs that are
-    real-free after unfolding their datatype definitions:
-    every answer it gives decides satisfiability under `realDatatypeMap`. -/
-theorem fastConsistencyCheck_sound {o : Ontology} (ho : o.realFreeUnfolded = true) {b : Bool}
+/-- **`fastConsistencyCheck` is sound and complete for the OWL 2 semantics** whenever
+    `datatypeMap` and `realDatatypeMap` agree on the satisfiability of `o`. The hypothesis is
+    discharged by `realFreeUnfolded` (`fastConsistencyCheck_sound`) or by a successful wider-data
+    encoding (`fastConsistencyCheck_sound_wider`). It is a hypothesis, not a runtime check:
+    checking it per call costs too much (the wider encoding on `ore_ont_9240` took its
+    classification from 6 s to over 120 s). -/
+theorem fastConsistencyCheck_sound_of {o : Ontology}
+    (hx : Satisfiable datatypeMap o ↔ Satisfiable realDatatypeMap o) {b : Bool}
     (h : fastConsistencyCheck o = some b) : b = true ↔ Satisfiable realDatatypeMap o := by
   unfold fastConsistencyCheck at h
   split at h
@@ -149,12 +158,29 @@ theorem fastConsistencyCheck_sound {o : Ontology} (ho : o.realFreeUnfolded = tru
         · rename_i defs p hn
           split at hfast
           · rename_i q hq
-            rw [counterBranch_sound hn hq hfast, satisfiable_real_iff' ho]
+            exact (counterBranch_sound hn hq hfast).trans hx
           · cases hfast
         · cases hfast
       · exact decideRealOntology_iff h
-    · exact fastConsistencyCheckPlain_sound ho h
-  · exact fastConsistencyCheckPlain_sound ho h
+    · exact fastConsistencyCheckPlain_sound_of hx h
+  · exact fastConsistencyCheckPlain_sound_of hx h
+
+theorem fastConsistencyCheckPlain_sound {o : Ontology} (ho : o.realFreeUnfolded = true) {b : Bool}
+    (h : fastConsistencyCheck.fastConsistencyCheckPlain o = some b) :
+    b = true ↔ Satisfiable realDatatypeMap o :=
+  fastConsistencyCheckPlain_sound_of (satisfiable_real_iff' ho) h
+
+/-- **`fastConsistencyCheck` is sound and complete for the OWL 2 semantics** on inputs that are
+    real-free after unfolding their datatype definitions. -/
+theorem fastConsistencyCheck_sound {o : Ontology} (ho : o.realFreeUnfolded = true) {b : Bool}
+    (h : fastConsistencyCheck o = some b) : b = true ↔ Satisfiable realDatatypeMap o :=
+  fastConsistencyCheck_sound_of (satisfiable_real_iff' ho) h
+
+/-- The same on inputs with `owl:real` atoms whose normalized problem has a wider data encoding
+    (`Ontology.realWider`). -/
+theorem fastConsistencyCheck_sound_wider {o : Ontology} (ho : o.realWider = true) {b : Bool}
+    (h : fastConsistencyCheck o = some b) : b = true ↔ Satisfiable realDatatypeMap o :=
+  fastConsistencyCheck_sound_of (SROIQD.Termination.WiderData.satisfiable_real_iff_wider ho) h
 
 /-- The same answers decide satisfiability under `datatypeMap`. -/
 theorem fastConsistencyCheck_sound_datatypeMap {o : Ontology} (ho : o.realFreeUnfolded = true) {b : Bool}
