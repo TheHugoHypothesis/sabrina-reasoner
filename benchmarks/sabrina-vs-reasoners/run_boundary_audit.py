@@ -7,7 +7,8 @@ Tests T1, T1b, T2, T3, T3b, T4, T5 against:
   - JFact 5.0.3 (FaCT++)
   - HermiT 1.4.5.519
   - Openllet 2.6.5 (Pellet)
-  - SABRINA (Lean 4 kernel-verified CLI + exact admission check)
+  - Konclude (when `KONCLUDE_BIN` is set or `Konclude` is on PATH)
+  - SABRINA, default profile (certified engines) and `owl2-dl-strict` (W3C admission check)
 """
 
 from __future__ import annotations
@@ -253,21 +254,52 @@ def ensure_harness() -> str:
     return f"{classes_dir}:{cp_file.read_text(encoding='utf-8').strip()}"
 
 
-def run_sabrina(bin_path: Path, case: Dict[str, Any]) -> Dict[str, Any]:
+def run_sabrina(bin_path: Path, case: Dict[str, Any], profile: str) -> Dict[str, Any]:
+    """Run one case under a `--dl-profile`. `owl2-dl` decides with certified engines (a
+    refutation is sound whether or not the role hierarchy is regular); `owl2-dl-strict`
+    rejects inputs outside W3C OWL 2 DL."""
     payload = ["sabrina-ofn-query-v1", case["id"], case["ofn"], Q]
     t0 = time.perf_counter()
     try:
-        p = subprocess.run([str(bin_path)], input=json.dumps(payload),
-                           text=True, capture_output=True, timeout=6)
-        dt = (time.perf_counter() - t0) * 1000.0
-        res = json.loads(p.stdout)
-        return {
-            "verdict": res.get("verdict"),
-            "lean_verified": bool(res.get("lean_verified", False)),
-            "cold_ms": round(dt, 2),
-        }
+        p = subprocess.run([str(bin_path), "--dl-profile", profile], input=json.dumps(payload),
+                           text=True, capture_output=True, timeout=60)
     except subprocess.TimeoutExpired:
-        return {"verdict": "REJECTED_NON_REGULAR_OR_TIMEOUT", "lean_verified": False, "cold_ms": None}
+        return {"verdict": "TIMEOUT", "lean_verified": False, "cold_ms": None}
+    dt = (time.perf_counter() - t0) * 1000.0
+    res = json.loads(p.stdout)
+    verdict = res.get("verdict")
+    if verdict == "UNSUPPORTED" and "not regular" in (res.get("reason") or ""):
+        verdict = "REJECTED_NON_REGULAR"
+    return {
+        "verdict": verdict,
+        "lean_verified": bool(res.get("lean_verified", False)),
+        "cold_ms": round(dt, 2),
+    }
+
+
+def find_konclude() -> Path | None:
+    """Konclude, from `KONCLUDE_BIN` or `PATH`; the audit skips it when absent."""
+    import os
+    import shutil
+    env = os.environ.get("KONCLUDE_BIN")
+    if env and Path(env).is_file():
+        return Path(env)
+    found = shutil.which("Konclude")
+    return Path(found) if found else None
+
+
+def run_konclude(bin_path: Path, ofn_path: Path) -> str:
+    try:
+        p = subprocess.run([str(bin_path), "consistency", "-i", str(ofn_path)],
+                           text=True, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+    out = p.stdout + p.stderr
+    if "is inconsistent" in out:
+        return "INCONSISTENT"
+    if "is consistent" in out:
+        return "CONSISTENT"
+    return "ERROR"
 
 
 def main() -> None:
@@ -277,6 +309,7 @@ def main() -> None:
 
     cp = ensure_harness()
     sabrina_bin = Path(find_sabrina_binary("sabrina-query"))
+    konclude_bin = find_konclude()
     rows = []
 
     with tempfile.TemporaryDirectory() as td:
@@ -286,7 +319,9 @@ def main() -> None:
             jp = subprocess.run(["java", "-cp", cp, "BoundaryAudit", str(ofn_path)],
                                 text=True, capture_output=True, check=True)
             jres = json.loads(jp.stdout.strip().splitlines()[-1])
-            sres = run_sabrina(sabrina_bin, c)
+            sres = run_sabrina(sabrina_bin, c, "owl2-dl")
+            sstrict = run_sabrina(sabrina_bin, c, "owl2-dl-strict")
+            kres = run_konclude(konclude_bin, ofn_path) if konclude_bin else None
             row = {
                 "id": c["id"],
                 "label": c["label"],
@@ -299,12 +334,15 @@ def main() -> None:
                 "hermit": jres["hermit"],
                 "openllet": jres["openllet"],
                 "openllet_dropped_axioms": "Ignoring transitivity and/or complex subproperty axioms" in jp.stderr,
+                "konclude": kres,
                 "sabrina": sres,
+                "sabrina_strict": sstrict,
             }
             rows.append(row)
             print(f"{c['id']:4s} | OWL2DL={str(row['owlapi_in_profile']):5s} | JFact={row['jfact'][:18]:18s} | "
                   f"HermiT={row['hermit'][:18]:18s} | Openllet={row['openllet']:12s}(drop={row['openllet_dropped_axioms']}) | "
-                  f"SABRINA={sres['verdict']} ({sres['cold_ms']} ms)")
+                  f"Konclude={kres or 'n/a'} | SABRINA={sres['verdict']} ({sres['cold_ms']} ms) | "
+                  f"strict={sstrict['verdict']} ({sstrict['cold_ms']} ms)")
 
     out_path = Path(args.out).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
