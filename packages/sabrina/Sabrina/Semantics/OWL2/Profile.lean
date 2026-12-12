@@ -228,7 +228,7 @@ private theorem foldl_union_mem_subset {α : Type} (f : α → Sig) {xs : List �
     · exact Sig.Subset.trans (Sig.subset_union_right acc (f x)) (foldl_union_subset_acc f tail _)
     · exact ih htail _
 
-private theorem exprListSig_mem {cs : List ClassExpr} {c : ClassExpr} (hc : c ∈ cs) :
+theorem exprListSig_mem {cs : List ClassExpr} {c : ClassExpr} (hc : c ∈ cs) :
     (exprSig c).Subset (exprListSig cs) :=
   foldl_union_mem_subset exprSig hc Sig.empty
 

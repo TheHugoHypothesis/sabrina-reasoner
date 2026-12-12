@@ -661,12 +661,33 @@ def atomDataOpen (P : List IRI) (head : Bool) : SWRLAtom → Bool
   | .classAtom c _ => dataOpenIn P head c
   | _ => false
 
+/-- `c` mentions `DataHasValue(p l)` for some `p` in `P`. -/
+def dataValueOn (P : List IRI) : ClassExpr → Bool
+  | .complement c => dataValueOn P c
+  | .intersection a b | .union a b => dataValueOn P a || dataValueOn P b
+  | .objectSome _ c | .objectAll _ c | .objectMin _ _ c
+  | .objectMax _ _ c | .objectExact _ _ c => dataValueOn P c
+  | .dataValue p _ => P.contains p
+  | _ => false
+
+/-- A rule atom whose literals the candidates may miss: a class atom with `DataHasValue` on `P`, or
+    a head data property atom on `P` whose literal does not decode. -/
+def atomValueOpen (P : List IRI) : SWRLAtom → Bool
+  | .classAtom c _ => dataValueOn P c
+  | .dataPropertyAtom p _ (.lit l) => P.contains p && (decodeLiteral l).isNone
+  | _ => false
+
 /-- Concrete grounding is complete for `o` and `rules`: no axiom and no rule can give a source
-    property of a data variable a value that is not asserted. -/
+    property of a data variable a value that is not asserted, `owl:topDataProperty` is not a
+    source, and the literals that seed the candidates of a source decode. -/
 def concreteDataClosed (o : Ontology) (rules : List SWRLRule) : Bool :=
   let P := concreteSourceProps o rules
-  P.isEmpty || (!o.any (axiomDataOpen P) &&
-    rules.all fun r => !r.body.any (atomDataOpen P false) && !r.head.any (atomDataOpen P true))
+  P.isEmpty || (!P.contains topDataProperty && !o.any (axiomDataOpen P) &&
+    o.all (fun a => !(Profile.axiomSig a).data.any P.contains ||
+      (axiomLiterals a).all fun l => (decodeLiteral l).isSome) &&
+    (rules.map rollupLocalDataVars).all fun r =>
+      !r.body.any (atomDataOpen P false) && !r.head.any (atomDataOpen P true) &&
+        !(r.body ++ r.head).any (atomValueOpen P))
 
 /-- The rule uses a temporal built-in (`swrlb:addDayTimeDurationToDate`, …). The engine evaluates
     these on `xsd:date`, `xsd:time` and duration literals, which are outside the OWL 2 datatype

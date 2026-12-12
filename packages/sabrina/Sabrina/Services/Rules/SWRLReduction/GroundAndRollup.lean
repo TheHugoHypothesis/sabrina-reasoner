@@ -288,7 +288,7 @@ theorem iVars_mem_of_body {r : SWRLRule} {a : SWRLAtom} (ha : a ∈ r.body)
   List.mem_eraseDups.mpr (List.mem_append_left _
     (List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨a, ha, hv⟩)))
 
-private theorem iVars_mem_of_head {r : SWRLRule} {a : SWRLAtom} (ha : a ∈ r.head)
+theorem iVars_mem_of_head {r : SWRLRule} {a : SWRLAtom} (ha : a ∈ r.head)
     {v : IRI} (hv : v ∈ a.iVars) : v ∈ r.iVars :=
   List.mem_eraseDups.mpr (List.mem_append_right _
     (List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨a, ha, hv⟩)))
