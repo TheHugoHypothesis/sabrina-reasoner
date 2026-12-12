@@ -431,7 +431,7 @@ theorem materializeExtraRuntime_sound {o : Ontology} (ho : o.realFree = true)
     intro x hx
     obtain ⟨⟨m, p⟩, hv, rfl⟩ := Option.map_eq_some_iff.mp hx
     exact hvm m p hv
-  have hs := supersSound_of_hierarchy ho hh hcon
+  have hs := supersSound_of_hierarchy (RealAgree.of_realFree ho) hh hcon
   have hcl : CloOK o (extraClosure opts vm? hier inds) := by
     intro cl hcl
     unfold extraClosure at hcl
@@ -495,7 +495,7 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
     obtain ⟨⟨m', q⟩, hq, he⟩ := Option.map_eq_some_iff.mp hp
     cases he
     exact hvm m' _ hq
-  have hh := classifyOntologyFastWithModelRuntime_correct ho hm0 hcls
+  have hh := classifyOntologyFastWithModelRuntime_correct (RealAgree.of_realFree ho) hm0 hcls
   simp only [Option.getD_none] at hh
   cases hcon : hier.consistent with
   | false =>
@@ -510,7 +510,7 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
     simp only [pure, Option.some.injEq] at h
     subst h
     obtain ⟨hSat, hUnsat, hSub⟩ := hh.2 hcon
-    have hR := realizeFromHierarchyWithModelRuntime_correct ho hh hm0 hp0 hreal
+    have hR := realizeFromHierarchyWithModelRuntime_correct (RealAgree.of_realFree ho) hh hm0 hp0 hreal
     have hrc : real.consistent = true := by
       cases hr : real.consistent
       · exact absurd hSat (hR.1 hr)

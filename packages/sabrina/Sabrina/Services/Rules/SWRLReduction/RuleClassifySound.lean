@@ -1275,7 +1275,7 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
     split at hl
     · cases hl
     rename_i h0 hcl
-    have hc := Classifiers.classifyOntologyFastRuntime_correct hrf hcl
+    have hc := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hcl
     simp only [Option.getD_some] at hc
     split at hl
     · -- inconsistent
@@ -1391,7 +1391,7 @@ theorem classifyRulesCEGAR_correct {o : Ontology} {decls : List FunctionalSyntax
     obtain ⟨h', hcl', hh⟩ := Option.map_eq_some_iff.mp hcl
     simp only [Prod.mk.injEq] at hh
     obtain ⟨rfl, -⟩ := hh
-    have hc := Classifiers.classifyOntologyFastRuntime_correct hrf hcl'
+    have hc := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hcl'
     simp only [Option.getD_some] at hc
     have hact : ActOK (collectNamedIndividuals o rules (declaredInds decls)) [] [] :=
       fun _ _ _ h => nomatch h
@@ -1548,7 +1548,7 @@ theorem classifyEager_correct {o : Ontology} {decls : List FunctionalSyntax.Enti
           refine hierarchyCorrectR_trimAux _ (eager_correct (classifyCert_exact hcert) hlow'
             (fun g hg => by rw [hg] at hfresh; simpa using hfresh) ?_)
           refine classifyLowered_correct (fun hrf hrun => ?_) hcl0
-          have := Classifiers.classifyOntologyFastRuntime_correct hrf hrun
+          have := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hrun
           simpa using this
         · cases hcl
       · cases hlow
@@ -1854,7 +1854,7 @@ theorem tboxEntails_sound {o : Ontology} {qAx : Axiom} (h : tboxEntails o qAx = 
     split at hcl
     · rename_i hier hc
       simp only [Bool.and_eq_true, List.contains_iff_mem] at hcl
-      have hcor := Classifiers.classifyOntologyFastRuntime_correct hrf hc
+      have hcor := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hc
       simp only [Option.getD_some] at hcor
       obtain ⟨-, -, hsub⟩ := hcor.2 hcl.1
       have hm := ((hsub a b).mp hcl.2).2.2

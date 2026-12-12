@@ -176,6 +176,12 @@ theorem sat_real_iff_of_guard {p : Problem} (h : needsExactDataSolverFirst p = f
 
 end Agree
 
+/-- With a wider data encoding, the two maps agree on what the pipeline asks. -/
+theorem RealAgree.of_wider {o : Ontology} (h : o.realWider = true) : RealAgree o :=
+  ⟨SROIQD.Termination.WiderData.satisfiable_real_iff_wider h,
+    SROIQD.Termination.WiderData.entails_subClass_real_iff_wider h,
+    SROIQD.Termination.WiderData.entails_classAssertion_real_iff_wider h⟩
+
 /-! ## 1. The tableau branch -/
 
 theorem tryTableauSat_sound {p : Problem} {b : Bool} (h : tryTableauSat p = some b) :

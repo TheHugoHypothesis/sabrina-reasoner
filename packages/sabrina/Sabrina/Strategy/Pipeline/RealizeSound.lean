@@ -78,6 +78,27 @@ theorem fast_decides_inst {o x : Ontology} (ho : o.realFree = true) (hx : ∀ ax
   left
   exact ⟨rfl, List.all_eq_true.mpr fun ax hax => List.all_eq_true.mp ho ax (hx ax hax)⟩
 
+/-- An instance check accepted on a part of the ontology is entailed by the ontology, when the
+    two datatype maps agree on it: `fastConsistencyCheck` is exact under `realDatatypeMap`
+    (`fastConsistencyCheck_exact`), entailment is monotone, and `RealAgree.inst` returns to
+    `datatypeMap`. -/
+theorem inst_of_fast_sub {o x : Ontology} (hA : RealAgree o) (hx : ∀ ax ∈ x, ax ∈ o)
+    {c a : IRI} (h : decidesInstance fastConsistencyCheck x c a = some true) : Inst o c a := by
+  have hx' := (decidesInstance_iff_on (dm := realDatatypeMap)
+    (fun hs => fastConsistencyCheck_exact hs) h).mp rfl
+  exact (hA.inst c a).mpr fun i ⟨assign, hs⟩ => hx' i ⟨assign, fun ax hax => hs ax (hx ax hax)⟩
+
+/-- On the module of the instance query, the check decides the instance for the whole
+    ontology when the two datatype maps agree on it. -/
+theorem fast_decides_inst_mod {o : Ontology} (hA : RealAgree o) (idx : LocalityIndex) {c a : IRI}
+    {e : Bool} (h : decidesInstance fastConsistencyCheck (extractBotModuleWithIndex idx o
+      (axiomSig (.classAssertion (.named c) (.named a)))).1 c a = some e) :
+    e = true ↔ Inst o c a := by
+  rw [decidesInstance_iff_on (dm := realDatatypeMap) (fun hs => fastConsistencyCheck_exact hs) h,
+    ← (extractBotModuleWithIndex_valid idx o _).entails_iff (d := realDatatypeMap)
+      (fun q hq => by rw [List.mem_singleton.mp hq]; exact Sig.Subset.refl _)]
+  exact (hA.inst c a).symm
+
 /-- The module of the instance query decides it for the whole ontology. -/
 theorem module_inst_iff (idx : LocalityIndex) (o : Ontology) (c a : IRI) :
     Inst (extractBotModuleWithIndex idx o (axiomSig (.classAssertion (.named c) (.named a)))).1 c a ↔
@@ -117,11 +138,11 @@ def SupersSound (o : Ontology) (superMap : Std.HashMap IRI (List IRI)) : Prop :=
   ∀ a b, b ∈ superMap.getD a [] → Ent o a b
 
 theorem supersSound_of_hierarchy {o : Ontology} {NC : List IRI} {hier : ClassHierarchy}
-    (ho : o.realFree = true) (hh : HierarchyCorrect realDatatypeMap o NC hier)
+    (hA : RealAgree o) (hh : HierarchyCorrect realDatatypeMap o NC hier)
     (hc : hier.consistent = true) : SupersSound o (hierSuperMap hier) := by
   intro a b hb
   have := ((hh.2 hc).2.2 a b).mp (mem_hierSuperMap hb)
-  exact (entails_real_iff ho rfl).mpr this.2.2
+  exact (hA.sub a b).mpr this.2.2
 
 theorem toldTypesByInd_sound {o : Ontology} {superMap : Std.HashMap IRI (List IRI)}
     (hs : SupersSound o superMap) : TypesSound o (toldTypesByInd o superMap) := by
@@ -720,7 +741,7 @@ def EgoOK (o : Ontology) : Option ABoxEgoIndex → Prop
   | some eidx => EgoSound o eidx
   | none => True
 
-theorem realizeCandStep_inv {o : Ontology} (ho : o.realFree = true) {idx : LocalityIndex}
+theorem realizeCandStep_inv {o : Ontology} (hA : RealAgree o) {idx : LocalityIndex}
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?) {nset : Std.HashSet IRI}
     (hNC : ∀ c ∈ nset, c ≠ thing ∧ c ≠ nothing) {superMap : Std.HashMap IRI (List IRI)}
     (hs : SupersSound o superMap) {ind c : IRI} (hc : c ∈ nset)
@@ -757,8 +778,7 @@ theorem realizeCandStep_inv {o : Ontology} (ho : o.realFree = true) {idx : Local
       have hmod : ∀ e, decidesInstance fastConsistencyCheck (extractBotModuleWithIndex idx o
           (axiomSig (.classAssertion (.named c) (.named ind)))).1 c ind = some e →
           (e = true ↔ Inst o c ind) := fun e he =>
-        (fast_decides_inst ho (extractBotModuleWithIndex_valid idx o _).subset he).trans
-          (module_inst_iff idx o c ind)
+        fast_decides_inst_mod hA idx he
       have hdec : isInst = true ↔ Inst o c ind := by
         revert hisInst
         cases egoIdx? with
@@ -774,8 +794,7 @@ theorem realizeCandStep_inv {o : Ontology} (ho : o.realFree = true) {idx : Local
             have hego : ∀ ax ∈ eidx.egoOntology [ind], ax ∈ o := egoOntology_sub he [ind]
             have hmodsub := (extractBotModuleFast_valid (eidx.egoOntology [ind])
               (axiomSig (.classAssertion (.named c) (.named ind)))).subset
-            have := (fast_decides_inst ho (fun ax hax => hego ax (hmodsub ax hax)) hloc).mp rfl
-            exact inst_mono (fun ax hax => hego ax (hmodsub ax hax)) this
+            exact inst_of_fast_sub hA (fun ax hax => hego ax (hmodsub ax hax)) hloc
           · exact hmod _ hisInst
       cases hb : isInst
       · simp only [Bool.false_eq_true, ↓reduceIte]
@@ -794,7 +813,7 @@ theorem realizeCandStep_inv {o : Ontology} (ho : o.realFree = true) {idx : Local
             · exact hst.2.2 x hx hxi⟩ hc hci
         exact ⟨h1, hst1.trans h2, h2.1 c hseen1⟩
 
-theorem realizeCands_inv {o : Ontology} (ho : o.realFree = true) {idx : LocalityIndex}
+theorem realizeCands_inv {o : Ontology} (hA : RealAgree o) {idx : LocalityIndex}
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?) {nset : Std.HashSet IRI}
     (hNC : ∀ c ∈ nset, c ≠ thing ∧ c ≠ nothing) {superMap : Std.HashMap IRI (List IRI)}
     (hs : SupersSound o superMap) {ind : IRI} :
@@ -812,7 +831,7 @@ theorem realizeCands_inv {o : Ontology} (ho : o.realFree = true) {idx : Locality
     intro hL st st' hst h
     simp only [List.foldlM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨st1, h1, h2⟩ := h
-    obtain ⟨i1, g1, s1⟩ := realizeCandStep_inv ho he hNC hs (hL c (List.mem_cons_self ..)) hst h1
+    obtain ⟨i1, g1, s1⟩ := realizeCandStep_inv hA he hNC hs (hL c (List.mem_cons_self ..)) hst h1
     obtain ⟨i2, g2, s2⟩ := ih (fun x hx => hL x (List.mem_cons_of_mem _ hx)) st1 st' i1 h2
     refine ⟨i2, g1.trans g2, fun x hx => ?_⟩
     rcases List.mem_cons.mp hx with rfl | hx
@@ -821,7 +840,7 @@ theorem realizeCands_inv {o : Ontology} (ho : o.realFree = true) {idx : Locality
 
 /-- With a model, the types of an individual are exact when every type that is not already known
     is a candidate. -/
-theorem realizeIndModel_correct {o : Ontology} (ho : o.realFree = true) {idx : LocalityIndex}
+theorem realizeIndModel_correct {o : Ontology} (hA : RealAgree o) {idx : LocalityIndex}
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?) {nset : Std.HashSet IRI}
     (hNC : ∀ c ∈ nset, c ≠ thing ∧ c ≠ nothing) {superMap : Std.HashMap IRI (List IRI)}
     (hs : SupersSound o superMap) {subSet : Std.HashSet (IRI × IRI)}
@@ -852,7 +871,7 @@ theorem realizeIndModel_correct {o : Ontology} (ho : o.realFree = true) {idx : L
     have hinv0 : StInv o nset ind (init.1, init.2, E) :=
       ⟨fun x hx => hEsound x ((hI (x := x)).2.mp hx), hEsound,
         fun x hx _ => (hI (x := x)).2.mpr ((hI (x := x)).1.mp hx)⟩
-    obtain ⟨hinv, hgrow, hseen⟩ := realizeCands_inv ho he hNC hs cands hc1 _ st hinv0 hst
+    obtain ⟨hinv, hgrow, hseen⟩ := realizeCands_inv hA he hNC hs cands hc1 _ st hinv0 hst
     intro c
     rw [Array.mem_toList_iff]
     refine ⟨fun hc => hinv.1 c hc, fun ⟨hc, hci⟩ => ?_⟩
@@ -865,7 +884,7 @@ theorem realizeIndModel_correct {o : Ontology} (ho : o.realFree = true) {idx : L
   | none => exact finish _ _ _ hE (fun x => mem_initTypes) hcands.1 hcands.2 hst
   | some res => exact finish _ _ _ hE (fun x => mem_initTypes) hcands.1 hcands.2 hst
 
-theorem realizePlain_inv {o : Ontology} (ho : o.realFree = true) {idx : LocalityIndex}
+theorem realizePlain_inv {o : Ontology} (hA : RealAgree o) {idx : LocalityIndex}
     {nset : Std.HashSet IRI} (hNC : ∀ c ∈ nset, c ≠ thing ∧ c ≠ nothing)
     {superMap : Std.HashMap IRI (List IRI)} (hs : SupersSound o superMap) {ind : IRI} :
     ∀ (L : List IRI), (∀ c ∈ L, c ∈ nset) → ∀ (st st' : Array IRI × Std.HashSet IRI),
@@ -901,8 +920,7 @@ theorem realizePlain_inv {o : Ontology} (ho : o.realFree = true) {idx : Locality
         · exact h1 x hx
         · exact ⟨hc, hcI⟩
       · obtain ⟨isInst, hisInst, rfl⟩ := Option.map_eq_some_iff.mp hs1
-        have hdec := (fast_decides_inst ho (extractBotModuleWithIndex_valid idx o _).subset hisInst).trans
-          (module_inst_iff idx o c ind)
+        have hdec := fast_decides_inst_mod hA idx hisInst
         cases hb : isInst
         · simp only [Bool.false_eq_true, ↓reduceIte]
           exact ⟨h1, h2, fun _ h => h, fun hci => absurd (hdec.mpr hci) (by simp [hb])⟩
@@ -946,7 +964,7 @@ theorem realizePlain_inv {o : Ontology} (ho : o.realFree = true) {idx : Locality
     · exact g2 _ (l1 hxi)
     · exact l2 x hx hxi
 
-theorem realizeIndPlain_correct {o : Ontology} (ho : o.realFree = true) {idx : LocalityIndex}
+theorem realizeIndPlain_correct {o : Ontology} (hA : RealAgree o) {idx : LocalityIndex}
     {NC : List IRI} {nset : Std.HashSet IRI} (hN : ∀ c, c ∈ nset ↔ c ∈ NC)
     (hNC : ∀ c ∈ nset, c ≠ thing ∧ c ≠ nothing) {superMap : Std.HashMap IRI (List IRI)}
     (hs : SupersSound o superMap) {subSet : Std.HashSet (IRI × IRI)}
@@ -956,7 +974,7 @@ theorem realizeIndPlain_correct {o : Ontology} (ho : o.realFree = true) {idx : L
   unfold realizeIndPlain at h
   obtain ⟨st, hst, rfl⟩ := Option.map_eq_some_iff.mp h
   refine ⟨rfl, ?_⟩
-  obtain ⟨r1, -, r3⟩ := realizePlain_inv ho hNC hs NC (fun c hc => (hN c).mpr hc) _ st
+  obtain ⟨r1, -, r3⟩ := realizePlain_inv hA hNC hs NC (fun c hc => (hN c).mpr hc) _ st
     (fun x hx => by simp at hx)
     (fun x hx => ⟨(mem_filterSet.mp hx).2, hent ind x (mem_filterSet.mp hx).1⟩) hst
   intro c
@@ -995,7 +1013,7 @@ theorem realizeEntailedTypes_sound {o : Ontology} {p? : Option Problem}
       obtain ⟨defs, hn⟩ := hp p hp'
       exact checkedClosureTypes_sound hn hs inds
 
-theorem realizeIndFn_correct {o : Ontology} (ho : o.realFree = true) {idx : LocalityIndex}
+theorem realizeIndFn_correct {o : Ontology} (hA : RealAgree o) {idx : LocalityIndex}
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?) {NC : List IRI} {nset : Std.HashSet IRI}
     (hN : ∀ c, c ∈ nset ↔ c ∈ NC) (hNC : ∀ c ∈ nset, c ≠ thing ∧ c ≠ nothing)
     {superMap : Std.HashMap IRI (List IRI)} (hs : SupersSound o superMap)
@@ -1009,11 +1027,11 @@ theorem realizeIndFn_correct {o : Ontology} (ho : o.realFree = true) {idx : Loca
   cases hm' : m? with
   | none =>
     rw [hm'] at h
-    exact realizeIndPlain_correct ho hN hNC hs hent h
+    exact realizeIndPlain_correct hA hN hNC hs hent h
   | some m =>
     rw [hm'] at h
     have hmo := hm m hm'
-    refine realizeIndModel_correct ho he hNC hs hent ?_ h
+    refine realizeIndModel_correct hA he hNC hs hent ?_ h
     dsimp only
     cases hpp : p? with
     | none =>
@@ -1062,7 +1080,7 @@ theorem mem_collectOutputClasses {o : Ontology} {decls : List FunctionalSyntax.E
 theorem realizeFromHierarchyWithModelRuntime_correct {o : Ontology}
     {decls : List FunctionalSyntax.EntityDecl} {hier : ClassHierarchy} {w : Nat}
     {vm? : Option SROIQDModel} {aux : Option IRI} {vp? : Option Problem} {NC : List IRI}
-    {r : RealizationResult} (ho : o.realFree = true)
+    {r : RealizationResult} (hA : RealAgree o)
     (hh : HierarchyCorrect realDatatypeMap o NC hier)
     (hm : ∀ m, vm? = some m → ModelOf o m)
     (hp : ∀ p, vp? = some p → ∃ defs, normalizeWithDefs o = some (defs, p))
@@ -1101,7 +1119,7 @@ theorem realizeFromHierarchyWithModelRuntime_correct {o : Ontology}
       have := (hN c).mp hc
       rw [← hNC] at this
       exact ne_of_mem_collectNamedClasses (mem_collectOutputClasses this)
-    have hs := supersSound_of_hierarchy ho hh hcon
+    have hs := supersSound_of_hierarchy hA hh hcon
     have hmo : ∀ m, (match vm? with
         | some m => some m
         | none => (proposeVerifiedModel o).map Prod.fst) = some m → ModelOf o m := by
@@ -1157,11 +1175,11 @@ theorem realizeFromHierarchyWithModelRuntime_correct {o : Ontology}
     intro e hmem
     obtain ⟨ind, hind, M, P, hM, hP, hf⟩ := hrow e hmem
     have hent := realizeEntailedTypes_sound hP hs inds
-    obtain ⟨hei, hty⟩ := realizeIndFn_correct ho he hN hNne hs hent hM hP hind hf
+    obtain ⟨hei, hty⟩ := realizeIndFn_correct hA he hN hNne hs hent hM hP hind hf
     have hdir := realizeIndFn_direct hf
     subst hei
     refine ⟨hind, fun c => ?_, hdir⟩
-    rw [hty, hN, ← entails_classAssertion_real_iff ho, ← hNC]
+    rw [hty, hN, ← hA.inst, ← hNC]
     rfl
 
 end Sabrina.OWL2.Classifiers

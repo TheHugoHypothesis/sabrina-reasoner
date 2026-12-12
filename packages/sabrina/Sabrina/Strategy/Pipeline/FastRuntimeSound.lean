@@ -86,12 +86,13 @@ theorem hierarchyCorrect_of_normalizeEL {dm : DatatypeMap} {o : Ontology} {NC : 
     · rintro ⟨ha, hb, he⟩; exact ⟨ha, hb, (normalizeEL_entails_sub_iff hn ha (.inl hb)).mp he⟩
     · rintro ⟨ha, hb, he⟩; exact ⟨ha, hb, (normalizeEL_entails_sub_iff hn ha (.inl hb)).mpr he⟩
 
-/-- **The fast classification pipeline is sound and complete for the OWL 2 semantics** on a
-    real-free ontology, given that the caller's model, if any, is a model of the ontology. -/
+/-- **The fast classification pipeline is sound and complete for the OWL 2 semantics** on an
+    ontology where the two datatype maps agree on named queries (`RealAgree`: real-free, real-free
+    after unfolding, or with a wider data encoding), given that the caller's model, if any, is a model of the ontology. -/
 theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
     {decls : List FunctionalSyntax.EntityDecl} {w : Nat} {initModel? : Option SROIQDModel}
     {aux : Option IRI} {pp : Bool} {strategy : Strategy} {out? : Option (List IRI)}
-    {hier : ClassHierarchy} (ho : o.realFree = true)
+    {hier : ClassHierarchy} (hA : RealAgree o)
     (hm : ∀ m, initModel? = some m → ModelOf o m)
     (h : classifyOntologyFastWithModelRuntime o decls w initModel? aux pp strategy out? = some hier) :
     HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls aux)) hier := by
@@ -103,7 +104,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
     intro sat? hier hs h
     unfold pipelineFallback at h
     simp only [Observability.timed_eq] at h
-    exact classifyTableauFallback_correct ho (fallbackSeedModel_modelOf hm) hs h
+    exact classifyTableauFallback_correct hA (fallbackSeedModel_modelOf hm) hs h
   have hnone : ∀ s, (none : Option SatSeedResult) = some s → SatSeedValid o NC s :=
     fun _ h => by cases h
   simp only [Observability.timed_eq, classifyCoupledTraced_eq] at h
@@ -129,7 +130,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
       · rename_i hc
         cases h
         split at hc
-        · exact classifyCoupled_real (realFreeUnfolded_of_realFree' ho) hc
+        · exact HierarchyCorrect.toRealAgree hA (classifyCoupled_sound_complete hc)
         · cases hc
       · have hsat : ∀ s, (if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
             SatSeedSound o NC s := by
@@ -142,7 +143,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
           cases h
           obtain ⟨s, hs, hps⟩ := Option.bind_eq_some_iff.mp hp
           split at hs
-          · exact HierarchyCorrect.toReal ho ((analyzeSaturation_sound hs).2 _ hps)
+          · exact HierarchyCorrect.toRealAgree hA ((analyzeSaturation_sound hs).2 _ hps)
           · cases hs
         · have hval : ∀ s, (if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
               SatSeedValid o NC s := fun s hs => satSeedValid_of_sound (hsat s hs)
@@ -175,24 +176,24 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
           exact key _ hval h
     · exact hfb none hier hnone h
 
-/-- **`classifyOntologyFastRuntime` is sound and complete for the OWL 2 semantics** on a
-    real-free ontology. -/
+/-- **`classifyOntologyFastRuntime` is sound and complete for the OWL 2 semantics** where
+    `RealAgree` holds. -/
 theorem classifyOntologyFastRuntime_correct {o : Ontology}
     {decls : List FunctionalSyntax.EntityDecl} {w : Nat} {aux : Option IRI} {pp : Bool}
     {strategy : Strategy} {out? : Option (List IRI)} {hier : ClassHierarchy}
-    (ho : o.realFree = true)
+    (hA : RealAgree o)
     (h : classifyOntologyFastRuntime o decls w aux pp strategy out? = some hier) :
     HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls aux)) hier :=
-  classifyOntologyFastWithModelRuntime_correct ho (fun _ h => by cases h) h
+  classifyOntologyFastWithModelRuntime_correct hA (fun _ h => by cases h) h
 
-/-- **`consistencyFastRuntime` decides consistency under the OWL 2 semantics** on a real-free
-    ontology. -/
+/-- **`consistencyFastRuntime` decides consistency under the OWL 2 semantics** where
+    `RealAgree` holds. -/
 theorem consistencyFastRuntime_correct {o : Ontology} {w : Nat} {strategy : Strategy} {b : Bool}
-    (ho : o.realFree = true) (h : consistencyFastRuntime o w strategy = some b) :
+    (hA : RealAgree o) (h : consistencyFastRuntime o w strategy = some b) :
     (b = true ↔ Satisfiable realDatatypeMap o) := by
   unfold consistencyFastRuntime at h
   obtain ⟨hier, hh, rfl⟩ := Option.map_eq_some_iff.mp h
-  obtain ⟨hinc, hcons⟩ := classifyOntologyFastWithModelRuntime_correct ho (fun _ h => by cases h) hh
+  obtain ⟨hinc, hcons⟩ := classifyOntologyFastWithModelRuntime_correct hA (fun _ h => by cases h) hh
   cases hc : hier.consistent with
   | true => exact ⟨fun _ => (hcons hc).1, fun _ => rfl⟩
   | false => exact ⟨fun h => Bool.noConfusion h, fun hs => absurd hs (hinc hc)⟩

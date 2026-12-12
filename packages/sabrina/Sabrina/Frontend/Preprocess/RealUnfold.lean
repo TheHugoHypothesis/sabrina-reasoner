@@ -167,6 +167,10 @@ theorem entails_classAssertion_real_iff' {o : Ontology} (ho : o.realFreeUnfolded
       Entails realDatatypeMap o [.classAssertion (.named c) (.named a)] :=
   entails_real_iff' (queryRealFree_classAssertion_named ho c a)
 
+theorem RealAgree.of_unfolded {o : Ontology} (ho : o.realFreeUnfolded = true) : RealAgree o :=
+  ⟨satisfiable_real_iff' ho, fun _ _ => entails_real_iff' (queryRealFree_subClassOf_named ho _ _),
+    entails_classAssertion_real_iff' ho⟩
+
 end Classification
 
 end Sabrina.OWL2

@@ -730,6 +730,22 @@ theorem module_ent_iff {idx : LocalityIndex} {o : Ontology} {a b : IRI}
   exact hv.entails_iff_of_signature fun q hq => by
     rw [List.mem_singleton.mp hq]; exact axiomSig_sub_subset hv.seedSub hb
 
+/-- The oracle on `a`'s module decides `o ⊨ a ⊑ b` when the two datatype maps agree on `o`:
+    `fastConsistencyCheck` is exact under `realDatatypeMap` on every input
+    (`fastConsistencyCheck_exact`), the module keeps the entailment under any map, and the
+    agreement brings it back to `datatypeMap`. -/
+theorem fast_decides_mod {idx : LocalityIndex} {o : Ontology} (hA : RealAgree o) {a b : IRI}
+    (hb : b = thing ∨ b = nothing ∨
+      (extractBotModuleWithIndex idx o (exprSig (.named a))).2.hasCls b = true) {e : Bool}
+    (h : decidesSubsumption fastConsistencyCheck
+      (extractBotModuleWithIndex idx o (exprSig (.named a))).1 a b = some e) :
+    e = true ↔ Ent o a b := by
+  have hv := extractBotModuleWithIndex_valid idx o (exprSig (.named a))
+  rw [decidesSubsumption_iff_on (dm := realDatatypeMap) (fun hs => fastConsistencyCheck_exact hs) h,
+    ← hv.entails_iff_of_signature (d := realDatatypeMap) (fun q hq => by
+      rw [List.mem_singleton.mp hq]; exact axiomSig_sub_subset hv.seedSub hb)]
+  exact (hA.sub a b).symm
+
 /-! ## 8. One class -/
 
 theorem fast_decides_sub {o x : Ontology} (ho : o.realFree = true) (hx : ∀ ax ∈ x, ax ∈ o)
@@ -860,7 +876,7 @@ def RowOk (o : Ontology) (NC : List IRI) (a : IRI) (r : IRI × Bool × Std.HashS
   r.1 = a ∧ (r.2.1 = true ↔ Ent o a nothing) ∧
     (r.2.1 = false → ∀ b, b ∈ r.2.2 ↔ b ∈ NC ∧ Ent o a b)
 
-theorem fallbackRow_spec {o : Ontology} (ho : o.realFree = true) (idx : LocalityIndex)
+theorem fallbackRow_spec {o : Ontology} (hA : RealAgree o) (idx : LocalityIndex)
     {NC : List IRI} {nset : Std.HashSet IRI} (hnset : ∀ x, x ∈ nset ↔ x ∈ NC)
     {T : Std.HashMap IRI (Std.HashSet IRI)} (hT : ToldSound o nset T)
     (hTc : ∀ a ∈ NC, ∃ s, T[a]? = some s ∧ a ∈ s ∧ (thing ∈ nset → thing ∈ s))
@@ -930,7 +946,7 @@ theorem fallbackRow_spec {o : Ontology} (ho : o.realFree = true) (idx : Locality
         cases hu'
         exact ⟨fun hf => absurd hf Bool.false_ne_true,
           fun he => absurd he (hIS a (Std.HashSet.contains_iff_mem.mp hs) haN)⟩
-      · exact (fast_decides_sub ho hsubM hu').trans (module_ent_iff (Or.inr (Or.inl rfl))).symm
+      · exact fast_decides_mod hA (Or.inr (Or.inl rfl)) hu'
     split at h
     · rename_i hun
       cases h
@@ -948,8 +964,7 @@ theorem fallbackRow_spec {o : Ontology} (ho : o.realFree = true) (idx : Locality
       exact ⟨h1, h4⟩
     obtain ⟨hR1, _, hR3⟩ := checkCands_spec hT cands.toList
       (fun b hb => (hnset b).mpr (hcandsP b hb).1)
-      (fun b hb e he => (fast_decides_sub ho hsubM he).trans
-        (module_ent_iff (Or.inr (Or.inr (hcandsP b hb).2))).symm)
+      (fun b hb e he => fast_decides_mod hA (Or.inr (Or.inr (hcandsP b hb).2)) he)
       E0 R hE0 hR
     refine ⟨rfl, ⟨fun hf => absurd hf Bool.false_ne_true, fun he => absurd he hsatA⟩, fun _ b => ?_⟩
     constructor
@@ -960,8 +975,7 @@ theorem fallbackRow_spec {o : Ontology} (ho : o.realFree = true) (idx : Locality
       by_cases hbE : b ∈ E0
       · exact (checkCands_spec hT cands.toList
           (fun b hb => (hnset b).mpr (hcandsP b hb).1)
-          (fun b hb e he => (fast_decides_sub ho hsubM he).trans
-            (module_ent_iff (Or.inr (Or.inr (hcandsP b hb).2))).symm)
+          (fun b hb e he => fast_decides_mod hA (Or.inr (Or.inr (hcandsP b hb).2)) he)
           E0 R hE0 hR).2.1 b hbE
       have hbN : b ≠ nothing := fun e => hsatA (e ▸ hab)
       have hbT : b ≠ thing := by intro e; subst e; exact hbE (hE0t hb)
@@ -1164,7 +1178,7 @@ def SatSeedValid (o : Ontology) (namedClasses : List IRI) (sat : SatSeedResult) 
 
 theorem classifyTableauFallback_correct_datatypeMap {o : Ontology} {NC : List IRI} {w : Nat}
     {initModel? : Option SROIQDModel} {sat? : Option SatSeedResult} {hier : ClassHierarchy}
-    (ho : o.realFree = true) (hm : ∀ m, initModel? = some m → ModelOf o m)
+    (hA : RealAgree o) (hm : ∀ m, initModel? = some m → ModelOf o m)
     (hs : ∀ s, sat? = some s → SatSeedValid o NC s)
     (h : classifyTableauFallback o NC w initModel? sat? = some hier) :
     HierarchyCorrect datatypeMap o NC hier := by
@@ -1189,8 +1203,8 @@ theorem classifyTableauFallback_correct_datatypeMap {o : Ontology} {NC : List IR
           exact ((hs sat hS).2.2 h1.1).2 h1.2
     · rw [ite_eq_right hor] at hc
       have hv := extractBotModuleWithIndex_valid (LocalityIndex.build o) o Sig.empty
-      exact (fastConsistencyCheck_sound_datatypeMap
-        (realFreeUnfolded_of_realFree (realFree_of_subset ho hv.subset)) hc).trans hv.sat_iff.symm
+      exact (fastConsistencyCheck_exact hc).trans
+        ((hv.sat_iff (d := realDatatypeMap)).symm.trans hA.sat.symm)
   cases c with
   | false =>
     simp only [Bool.not_false, ↓reduceIte, Option.some.injEq] at h
@@ -1207,7 +1221,7 @@ theorem classifyTableauFallback_correct_datatypeMap {o : Ontology} {NC : List IR
         (fallbackInitInfo nset initModel?).2 (fallbackSatUnsat sat?) (fallbackSatNonCrit sat?)
         (fallbackSatSups sat?) a = some r → RowOk o NC a r := by
       intro a ha r hr
-      refine fallbackRow_spec ho _ hnset
+      refine fallbackRow_spec hA _ hnset
         (collectToldSups_sound o NC nset fun a ha => (hnset a).mpr ha)
         (fun a ha => collectToldSups_complete o NC nset ha) ?_ ?_ ?_ ?_ ?_ ha hr
       · intro x hx hxN
@@ -1265,18 +1279,18 @@ theorem classifyTableauFallback_correct_datatypeMap {o : Ontology} {NC : List IR
     seed as `sat?` (either may be absent). -/
 theorem classifyTableauFallback_correct {o : Ontology} {NC : List IRI} {w : Nat}
     {initModel? : Option SROIQDModel} {sat? : Option SatSeedResult} {hier : ClassHierarchy}
-    (ho : o.realFree = true) (hm : ∀ m, initModel? = some m → ModelOf o m)
+    (hA : RealAgree o) (hm : ∀ m, initModel? = some m → ModelOf o m)
     (hs : ∀ s, sat? = some s → SatSeedValid o NC s)
     (h : classifyTableauFallback o NC w initModel? sat? = some hier) :
     HierarchyCorrect realDatatypeMap o NC hier :=
-  (classifyTableauFallback_correct_datatypeMap ho hm hs h).toReal ho
+  (classifyTableauFallback_correct_datatypeMap hA hm hs h).toRealAgree hA
 
 /-- Without an initial model or a seed, the fallback needs no hypothesis. -/
 theorem classifyTableauFallback_correct_plain {o : Ontology} {NC : List IRI} {w : Nat}
     {hier : ClassHierarchy} (ho : o.realFree = true)
     (h : classifyTableauFallback o NC w none none = some hier) :
     HierarchyCorrect realDatatypeMap o NC hier :=
-  classifyTableauFallback_correct ho (fun _ h => by cases h) (fun _ h => by cases h) h
+  classifyTableauFallback_correct (RealAgree.of_realFree ho) (fun _ h => by cases h) (fun _ h => by cases h) h
 
 /-- **The lowered-rules classifier is sound and complete for the OWL 2 semantics** on a
     real-free ontology: it is the fallback with neither a model nor a seed. -/
