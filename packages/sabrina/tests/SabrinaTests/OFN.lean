@@ -476,23 +476,34 @@ private def advAnonQueryOFN : String := "ClassAssertion(ex:Employee _:anonQuery)
     | _, _ => false
   | .error _ => false
 
-private def unrankedOFNResponse (extra : String) : UInt32 × Lean.Json :=
-  Sabrina.CLI.OFNQuery.run (Lean.Json.arr #[
-    Lean.toJson "sabrina-ofn-query-v1", Lean.toJson "unranked-role-chain",
-    Lean.toJson (r#"Prefix(:=<http://example.org/>)
+private def unrankedOFN (extra : String) : String :=
+  r#"Prefix(:=<http://example.org/>)
 Ontology(
   SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r) ObjectInverseOf(:r)) :r)
   ObjectPropertyAssertion(:r :b :a)
   ObjectPropertyAssertion(:r :b :b)
   DifferentIndividuals(:a :b)
-"# ++ extra ++ ")")])
+"# ++ extra ++ ")"
 
+private def unrankedOFNResponse (extra : String) : UInt32 × Lean.Json :=
+  Sabrina.CLI.OFNQuery.run (Lean.Json.arr #[
+    Lean.toJson "sabrina-ofn-query-v1", Lean.toJson "unranked-role-chain",
+    Lean.toJson (unrankedOFN extra)])
+
+/-- The CLI answers with a certified verdict (the classification engines go first), and the
+    named grounding decider, tried as the CLI's fallback in this order, gives the same verdict.
+    When no grounding decider applies, `basis` is the CLI's own decision basis. -/
 private def unrankedOFNReports (extra verdict : String) (basis := "universal-grounding-v1") : Bool :=
   let (code, body) := unrankedOFNResponse extra
+  let grounded :=
+    (Termination.SourceImport.decideUniversalSourceClosure? (unrankedOFN extra) []).map (("universal-grounding-v1", ·)) <|>
+    (Termination.SourceImport.decideObjectSourceClosure? (unrankedOFN extra) []).map (("ranked-role-bounds-v1", ·))
   code == 0 &&
     (body.getObjValAs? String "verdict").toOption == some verdict &&
     (body.getObjValAs? Bool "lean_verified").toOption == some true &&
-    (body.getObjValAs? String "decision_basis").toOption == some basis
+    match grounded with
+    | some (b, (_, sat)) => b == basis && (if sat = true then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY") == verdict
+    | none => (body.getObjValAs? String "decision_basis").toOption == some basis
 
 #guard unrankedOFNReports "" "SATISFIABLE"
 #guard unrankedOFNReports
@@ -689,20 +700,37 @@ private def subclassPrefix : String := "Prefix(:=<http://example.org/>)\n"
 private def converseHierarchy : String :=
   "SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r) ObjectInverseOf(:r)) :r)\n"
 
+private def subclassOFN (extra : String) : String :=
+  subclassPrefix ++ "Ontology(\n" ++ converseHierarchy ++ extra ++ "\n)"
+
 private def subclassResponse (extra query : String) (imports : List (String × String) := []) :
     UInt32 × Lean.Json :=
-  let ofn := subclassPrefix ++ "Ontology(\n" ++ converseHierarchy ++ extra ++ "\n)"
   Sabrina.CLI.OFNQuery.run (Lean.Json.arr #[
-    Lean.toJson "sabrina-ofn-query-v1", Lean.toJson "unranked-subclass", Lean.toJson ofn, Lean.toJson query,
+    Lean.toJson "sabrina-ofn-query-v1", Lean.toJson "unranked-subclass", Lean.toJson (subclassOFN extra),
+    Lean.toJson query,
     Lean.Json.mkObj (imports.map fun (key, source) => (key, Lean.toJson source))])
 
+private def inclusionName : Sabrina.ALC.InclusionVerdict → String
+  | .entailed => "ENTAILED"
+  | .refuted => "REFUTED"
+  | .independent => "SENTENCE_INDEPENDENT"
+  | .inconsistent => "INCONSISTENT_ONTOLOGY"
+
+/-- As `unrankedOFNReports`, for subclass queries. -/
 private def subclassReports (extra query verdict : String) (imports : List (String × String) := [])
     (basis := "universal-grounding-v1") : Bool :=
   let (code, body) := subclassResponse extra query imports
+  let grounded :=
+    (Termination.SourceImport.decideUniversalSourceSubclass? (subclassOFN extra) query imports).map
+      (("universal-grounding-v1", ·)) <|>
+    (Termination.SourceImport.decideObjectSourceSubclass? (subclassOFN extra) query imports).map
+      (("ranked-role-bounds-v1", ·))
   code == 0 &&
     (body.getObjValAs? String "verdict").toOption == some verdict &&
     (body.getObjValAs? Bool "lean_verified").toOption == some true &&
-    (body.getObjValAs? String "decision_basis").toOption == some basis
+    match grounded with
+    | some (b, (_, _, v)) => b == basis && inclusionName v == verdict
+    | none => (body.getObjValAs? String "decision_basis").toOption == some basis
 
 #guard subclassReports "SubClassOf(:C :E) SubClassOf(:E :D)" "SubClassOf(:C :D)" "ENTAILED"
 #guard subclassReports "" "SubClassOf(:C :D)" "SENTENCE_INDEPENDENT"

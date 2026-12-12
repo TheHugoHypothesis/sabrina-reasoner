@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Non-regular role hierarchies no longer hang. In the `owl2-dl-strict` profile, the regularity check fell back to an exhaustive rank search when its quick rank failed, which never finished on `counterexamples/T4`/`T5`; a strict cycle through a chain body (polynomial, `Ranked.not_strictCycle`) now refutes regularity first, and T2–T5 are rejected in milliseconds. In the default profile, consistency and query requests whose roles break the OWL 2 DL restrictions tried the exponential universal-grounding decider before the certified engines and hung on T2–T4; the engines now go first, with grounding as the fallback, and T2–T5 are refuted (`INCONSISTENT_ONTOLOGY`, certified) in about 20 ms.
+
+### Changed
+
+- `counterexamples/README.md` and `run_boundary_audit.py`: SABRINA is reported in both profiles, Konclude is included, and timeouts are no longer labelled as rejections.
+
 ## v1.4.5 (2026-12-12)
 
 ### Fixed

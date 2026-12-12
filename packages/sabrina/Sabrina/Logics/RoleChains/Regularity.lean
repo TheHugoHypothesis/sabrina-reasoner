@@ -258,12 +258,125 @@ private theorem rankTable_ranked {rules chains rank} (h : Ranked rank rules chai
     · exact Or.inr (Or.inr (Or.inr ⟨rs, eq, fun r hr =>
         lower (eq.symm ▸ List.mem_append_left _ hr) (lowerRest r hr)⟩))
 
+/-! ### Strict cycles: a fast, sound refutation
+
+Each chain's rank constraints are fixed by its shape (`lowerRoles`), so the constraints form a
+graph with `≤` edges (simple inclusions) and `<` edges (chain bodies). A cycle through a `<`
+edge rules out every rank. The check below finds such cycles in polynomial time, so
+non-regular hierarchies are rejected without the exhaustive search. -/
+
+/-- `rank r.1 < rank c.head` for every role `lowerRoles c` lists, whenever a rank exists. -/
+private theorem Ranked.lowerRoles_lt {rank rules chains} (h : Ranked rank rules chains)
+    {c : Chain} (hc : c ∈ chains) {r : OrientedRole} (hr : r ∈ lowerRoles c) :
+    rank r.1 < rank c.head := by
+  obtain ⟨hlen, hshape⟩ := h.2 c hc
+  unfold lowerRoles at hr
+  split at hr
+  · simp at hr
+  · rename_i hne
+    have hne : c.body ≠ [(c.head, false), (c.head, false)] := fun he => hne (by simp [he])
+    split at hr
+    · rename_i hhd
+      have hhd : c.body.head? = some (c.head, false) := by simpa using hhd
+      have hmem : r ∈ c.body := List.mem_of_mem_drop hr
+      rcases hshape with heq | hall | ⟨rest, heq, hlow⟩ | ⟨rest, heq, hlow⟩
+      · exact absurd heq hne
+      · exact hall r hmem
+      · rw [heq] at hr; exact hlow r (by simpa using hr)
+      · -- `c.body = rest ++ [head]` and it starts with `head`, so `head ∈ rest`: no rank.
+        cases rest with
+        | nil => rw [heq] at hlen; simp at hlen
+        | cons x xs =>
+          rw [heq] at hhd
+          simp only [List.cons_append, List.head?_cons, Option.some.injEq] at hhd
+          exact absurd (hlow x List.mem_cons_self) (by rw [hhd]; exact Nat.lt_irrefl _)
+    · rename_i hhd
+      split at hr
+      · rename_i hlast
+        have hlast : c.body.getLast? = some (c.head, false) := by simpa using hlast
+        have hmem : r ∈ c.body := List.dropLast_subset _ hr
+        rcases hshape with heq | hall | ⟨rest, heq, hlow⟩ | ⟨rest, heq, hlow⟩
+        · exact absurd heq hne
+        · exact hall r hmem
+        · exact absurd (by simp [heq]) hhd
+        · rw [heq] at hr; exact hlow r (by simpa using hr)
+      · rename_i hlast
+        rcases hshape with heq | hall | ⟨rest, heq, hlow⟩ | ⟨rest, heq, hlow⟩
+        · exact absurd heq hne
+        · exact hall r hr
+        · exact absurd (by simp [heq]) hhd
+        · exact absurd (by simp [heq]) hlast
+
+/-- `≤` edges from simple inclusions and `<` edges from chain bodies. -/
+private def strictEdges (chains : List Chain) : List (String × String) :=
+  chains.flatMap fun c => (lowerRoles c).map fun r => (r.1, c.head)
+
+private def rankEdges (rules : RoleTheory) (chains : List Chain) : List (String × String) :=
+  rules.map (fun (r, s) => (r.1, s.1)) ++ strictEdges chains
+
+private def reachStep (E : List (String × String)) (S : List String) : List String :=
+  (S ++ (E.filter fun e => S.contains e.1).map (·.2)).eraseDups
+
+/-- Roles reachable from `S` along `E` (iterated `fuel` times, stopping at a fixpoint). -/
+private def reach (E : List (String × String)) : Nat → List String → List String
+  | 0, S => S
+  | n + 1, S =>
+    let S' := reachStep E S
+    if S'.length == S.length then S else reach E n S'
+
+/-- Some `<` edge `a < b` has `b` reaching `a` back along the edges. -/
+def strictCycle (rules : RoleTheory) (chains : List Chain) : Bool :=
+  let E := rankEdges rules chains
+  let fuel := (roleNames rules chains).length + 1
+  (strictEdges chains).any fun (a, b) => (reach E fuel [b]).contains a
+
+private theorem reach_le {rank : Rank} {E : List (String × String)} {b : String}
+    (hE : ∀ e ∈ E, rank e.1 ≤ rank e.2) :
+    ∀ (n : Nat) (S : List String), (∀ x ∈ S, rank b ≤ rank x) →
+      ∀ x ∈ reach E n S, rank b ≤ rank x := by
+  intro n
+  induction n with
+  | zero => intro S hS x hx; exact hS x hx
+  | succ n ih =>
+    intro S hS
+    have hstep : ∀ x ∈ reachStep E S, rank b ≤ rank x := by
+      intro x hx
+      simp only [reachStep, List.mem_eraseDups, List.mem_append, List.mem_map,
+        List.mem_filter] at hx
+      rcases hx with hx | ⟨e, ⟨he, hsrc⟩, rfl⟩
+      · exact hS x hx
+      · exact Nat.le_trans (hS e.1 (List.contains_iff_mem.mp hsrc)) (hE e he)
+    simp only [reach]
+    split
+    · exact hS
+    · exact ih _ hstep
+
+theorem Ranked.not_strictCycle {rank rules chains} (h : Ranked rank rules chains) :
+    strictCycle rules chains = false := by
+  have hstrict : ∀ e ∈ strictEdges chains, rank e.1 < rank e.2 := by
+    intro e he
+    simp only [strictEdges, List.mem_flatMap, List.mem_map] at he
+    obtain ⟨c, hc, r, hr, rfl⟩ := he
+    exact h.lowerRoles_lt hc hr
+  have hE : ∀ e ∈ rankEdges rules chains, rank e.1 ≤ rank e.2 := by
+    intro e he
+    simp only [rankEdges, List.mem_append, List.mem_map] at he
+    rcases he with ⟨⟨r, s⟩, hrs, rfl⟩ | he
+    · exact h.1 r s hrs
+    · exact Nat.le_of_lt (hstrict e he)
+  simp only [strictCycle, List.any_eq_false]
+  intro e he hreach
+  have hle := reach_le (b := e.2) hE _ [e.2] (by simp) e.1 (List.contains_iff_mem.mp hreach)
+  exact Nat.lt_irrefl _ (Nat.lt_of_le_of_lt hle (hstrict e he))
+
 /-- Complete search for a rank in the implemented regular chain fragment.
-Use the inexpensive relaxation first. The finite fallback is exhaustive. -/
+Use the inexpensive relaxation first, then the strict-cycle refutation; the finite
+fallback is exhaustive. -/
 def findRank (rules : RoleTheory) (chains : List Chain) : Option Rank :=
   let ranks := inferRankMap rules chains
   let rank := fun r => ranks.getD r 0
   if checkRegular rank rules chains then some rank
+  else if strictCycle rules chains then none
   else
     let names := roleNames rules chains
     ((rankTables names.length names).find? fun table =>
@@ -276,23 +389,27 @@ theorem findRank_sound {rules chains rank} (h : findRank rules chains = some ran
   · next he =>
     cases h
     exact checkRegular_sound he
-  · obtain ⟨table, ht, rfl⟩ := Option.map_eq_some_iff.mp h
-    have hc : checkRegular (tableRank table) rules chains = true :=
-      List.find?_some (p := fun t => checkRegular (tableRank t) rules chains) ht
-    exact checkRegular_sound hc
+  · split at h
+    · cases h
+    · obtain ⟨table, ht, rfl⟩ := Option.map_eq_some_iff.mp h
+      have hc : checkRegular (tableRank table) rules chains = true :=
+        List.find?_some (p := fun t => checkRegular (tableRank t) rules chains) ht
+      exact checkRegular_sound hc
 
 theorem findRank_complete {rules chains rank} (h : Ranked rank rules chains) :
     (findRank rules chains).isSome = true := by
   simp only [findRank]
   split
   · rfl
-  · simp only [Option.isSome_map]
-    apply List.find?_isSome.mpr
-    let names := roleNames rules chains
-    let small := compressRank names rank
-    refine ⟨names.map (fun n => (n, small n)), ?_, ?_⟩
-    · exact map_mem_rankTables names.length small names (fun _ _ => List.countP_le_length)
-    · exact checkRegular_iff.mpr (rankTable_ranked (compressRank_ranked h))
+  · split
+    · rename_i hcyc; rw [h.not_strictCycle] at hcyc; cases hcyc
+    · simp only [Option.isSome_map]
+      apply List.find?_isSome.mpr
+      let names := roleNames rules chains
+      let small := compressRank names rank
+      refine ⟨names.map (fun n => (n, small n)), ?_, ?_⟩
+      · exact map_mem_rankTables names.length small names (fun _ _ => List.countP_le_length)
+      · exact checkRegular_iff.mpr (rankTable_ranked (compressRank_ranked h))
 
 theorem findRank_iff {rules chains} :
     (findRank rules chains).isSome = true ↔ ∃ rank, Ranked rank rules chains := by

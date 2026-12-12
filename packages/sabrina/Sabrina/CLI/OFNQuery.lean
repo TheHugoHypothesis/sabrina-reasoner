@@ -461,8 +461,8 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
         (fun r => [("el", .bool r.isSome)]) then
       if let some err := checkELRoleRegularity elAxs then
         if !strictOwl2DL then
-          if let some verdict := tryObjectConsistency ofnText lib qp context then return verdict
           if let some r := byClassification () then return r
+          if let some verdict := tryObjectConsistency ofnText lib qp context then return verdict
         return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ("profile", encodeProfile qp "el-polynomial") :: context))
       if let some res := Observability.timed "consistency.el" (fun _ => decideELConsistency elAxs)
           (fun r => [("answered", .bool r.isSome)]) then
@@ -502,8 +502,8 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
   if let some err := Observability.timed "consistency.role_check" (fun _ => checkRoleRestrictions p)
       (fun r => [("ok", .bool r.isNone)]) then
     if !strictOwl2DL then
-      if let some verdict := tryObjectConsistency ofnText lib qp context then return verdict
       if let some r := byClassification () then return r
+      if let some verdict := tryObjectConsistency ofnText lib qp context then return verdict
     return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
   -- Without custom limits, the classification engines (the ones `--classify` uses) decide
   -- consistency; the bounded search below runs only when they cannot or limits were given.
@@ -681,8 +681,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
            ("profile", encodeProfile qp "sroiqd-tableau") :: context))
       | some dp =>
         if let some err := checkRoleRestrictions dp.2 then
-          if let some verdict := tryGrounding () then return withProfile verdict
           if !strictOwl2DL then if let some r := primary [] qp then return r
+          if let some verdict := tryGrounding () then return withProfile verdict
           return (2, response "UNSUPPORTED" false
             (("reason", toJson err) :: ("profile", encodeProfile qp "sroiqd-tableau") :: context))
         pure (some dp)
@@ -690,8 +690,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   if qp.moduleFragment == .el then
     if let some elAxs := normalizeEL qp.extractedModule then
       if let some err := checkELRoleRegularity elAxs then
-        if let some verdict := tryGrounding () then return withProfile verdict
         if !strictOwl2DL then if let some r := primary [] qp then return r
+        if let some verdict := tryGrounding () then return withProfile verdict
         return (2, response "UNSUPPORTED" false
           (("reason", toJson err) :: ("profile", encodeProfile qp "el-polynomial") :: context))
       if let some (verdict, cert) := tryELQuery elAxs qAx then
