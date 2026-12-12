@@ -606,6 +606,12 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   -- Helpers below build their own responses; add the profile fields to them.
   let withProfile := fun (r : UInt32 × Json) =>
     (r.1, profileFields.foldl (fun j (kv : String × Json) => j.setObjVal! kv.1 kv.2) r.2)
+  -- Routes exact under the official semantics on every rule-free input: the `decideReal*`
+  -- engines, and extended queries through `fastConsistencyCheck`
+  -- (`Classification.classifyExtendedQuery_fast_exact`).
+  let exactFields := withExactRealSemantics profileFields closure
+  let withExact := fun (r : UInt32 × Json) =>
+    (r.1, exactFields.foldl (fun j (kv : String × Json) => j.setObjVal! kv.1 kv.2) r.2)
   if strictOwl2DL then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms rawOnt qAx <|>
           StrictTyping.diagnoseRuleTyping closure.declarations closure.annotationAxioms rawOnt closure.rules then
@@ -705,7 +711,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     if allowExact then
       if let some verdict := SROIQD.Termination.ExtendedQuery.classifyExtendedQueryWith
           Classification.fastConsistencyCheck ont qAx then
-        return (0, response (verdictName verdict) true
+        return withExact (0, response (verdictName verdict) true
           (("decision_basis", toJson "sroiqd-extended-query-v1") ::
            ("profile", encodeProfile qp "sroiqd-extended-query") :: context))
     return (2, response "UNSUPPORTED" false
@@ -737,7 +743,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     | none => []
   if allowExact && (hasBuiltInDataProp || !widerAdmissibleForReal) then
     if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
-      return withProfile res
+      return withExact res
   match incs with
   | [q] =>
     if let some err := checkRoleRestrictions (inclusionProblem p q) then
@@ -753,7 +759,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     let some ev := pair | do
       if allowExact then
         if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
-          return withProfile res
+          return withExact res
       if allowExact && (exactBasis?.isSome && qp.moduleAxiomCount ≤ enginesFirstAxioms) then
         if let some r := primary ctx qp then return r
       return (2, response "UNKNOWN" false
@@ -779,7 +785,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     let (some ev1, some ev2) := (pair1, pair2) | do
       if allowExact then
         if let some res := tryExactQuery ofnText queryText lib ont qAx qp context (exactBasis?.getD "sroiqd-exact-query") hasRules then
-          return withProfile res
+          return withExact res
       if allowExact && (exactBasis?.isSome && qp.moduleAxiomCount ≤ enginesFirstAxioms) then
         if let some r := primary ctx qp then return r
       return (2, response "UNKNOWN" false

@@ -237,6 +237,7 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.Classification.sat_real_iff_of_guard",
     "Sabrina.OWL2.Classification.fastConsistencyCheck_exact",
     "Sabrina.OWL2.Classification.RealAgree.of_wider",
+    "Sabrina.OWL2.Classification.classifyExtendedQuery_fast_exact",
     "Sabrina.OWL2.Classifiers.fast_decides_mod",
     "Sabrina.OWL2.Classifiers.fast_decides_inst_mod",
     "Sabrina.OWL2.Justification.decidesAxiomEntails_fast",

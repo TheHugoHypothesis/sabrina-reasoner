@@ -390,6 +390,13 @@ theorem fastConsistencyCheck_solves (o : Ontology) :
     SolvesQueriesOf realDatatypeMap fastConsistencyCheck o :=
   SolvesQueriesOf.of_all fastConsistencyCheck_exact o
 
+/-- **Extended queries through `fastConsistencyCheck` are exact under the official semantics**
+    on every input: each verdict states what holds under `realDatatypeMap`. -/
+theorem classifyExtendedQuery_fast_exact {o : Ontology} {qAx : Axiom} {v : ALC.InclusionVerdict}
+    (h : SROIQD.Termination.ExtendedQuery.classifyExtendedQueryWith fastConsistencyCheck o qAx = some v) :
+    SROIQD.Termination.ExactQuery.queryVerdictClaimWith realDatatypeMap o qAx v :=
+  SROIQD.Termination.ExtendedQuery.classifyExtendedQueryWith_sound fastConsistencyCheck_exact h
+
 /-- `fastConsistencyCheck_exact` with an agreement hypothesis, which it no longer needs. -/
 theorem fastConsistencyCheck_sound_of {o : Ontology}
     (_hx : Satisfiable datatypeMap o ↔ Satisfiable realDatatypeMap o) {b : Bool}
