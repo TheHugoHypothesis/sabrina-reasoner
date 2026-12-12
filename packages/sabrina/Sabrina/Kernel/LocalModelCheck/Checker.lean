@@ -826,14 +826,24 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           let disjOk := ctx.disjIds.all fun ab =>
             !(sup.contains ab.1 && sup.contains ab.2) &&
             !(sup.contains (ix.inverse.getD ab.1 ab.1) && sup.contains (ix.inverse.getD ab.2 ab.2))
-          let nomCharOk := !(localTargetHasNom c ctx g e.target || (uHasNom && match e.target with | .satNode _ => true | .localNode _ => false)) || (
+          let nomGuard := localTargetHasNom c ctx g e.target ||
+            (uHasNom && match e.target with | .satNode _ => true | .localNode _ => false)
+          let nomCharOk := !nomGuard || (
             ctx.asymIds.all (fun ρ => !sup.contains ρ && !sup.contains (ix.inverse.getD ρ ρ)) &&
             ctx.disjIds.all (fun ab =>
               !sup.contains ab.1 && !sup.contains ab.2 &&
-              !sup.contains (ix.inverse.getD ab.1 ab.1) && !sup.contains (ix.inverse.getD ab.2 ab.2)) &&
+              !sup.contains (ix.inverse.getD ab.1 ab.1) && !sup.contains (ix.inverse.getD ab.2 ab.2)))
+          -- Irreflexive and `Self` roles only constrain an edge whose two ends are the same
+          -- nominal element: a source without a nominal, or two local nodes with different
+          -- canonical nominals, is fine (`SatClosed.nomEdgeNoChar`, first clause).
+          let distinctEnds := !uHasNom || match e.target with
+            | .localNode u' => resolveTarget st.rep.size (localCanon c st crit g u) !=
+                resolveTarget st.rep.size (localCanon c st crit g u')
+            | .satNode _ => false
+          let selfCharOk := !nomGuard || distinctEnds || (
             ctx.irrefIds.all (fun ρ => !sup.contains ρ && !sup.contains (ix.inverse.getD ρ ρ)) &&
             ctx.selfRoleIds.all (fun ρ => !sup.contains ρ && !sup.contains (ix.inverse.getD ρ ρ)))
-          asymOk && disjOk && nomCharOk) &&
+          asymOk && disjOk && nomCharOk && selfCharOk) &&
         edges.all (fun e₁ => edges.all fun e₂ =>
           e₁.group != e₂.group || e₁ == e₂ || (
             let s1 := ix.superRoles.getD e₁.role #[]

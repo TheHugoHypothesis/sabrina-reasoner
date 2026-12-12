@@ -1612,7 +1612,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         have hch := List.all_eq_true.mp hchAsy r hr; rw [hlk] at hch
         have hlo := (hnodeU u hu).1.1.1.2
         simp only [Bool.and_eq_true] at hlo
-        have he1 := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (array_all_sound hlo.1.2 e₀ he₀)).1
+        have he1 := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (array_all_sound hlo.1.2 e₀ he₀)).1).1
         have h3 := array_all_sound he1.1 ρ (mem_of_contains_array hch)
         simp only [toWitnessEdge] at h1 h2
         rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr h1),
@@ -1628,7 +1628,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         have hch := List.all_eq_true.mp hchDisj rs hrs; rw [hlka, hlkb] at hch
         have hlo := (hnodeU u hu).1.1.1.2
         simp only [Bool.and_eq_true] at hlo
-        have he1 := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (array_all_sound hlo.1.2 e₀ he₀)).1
+        have he1 := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (array_all_sound hlo.1.2 e₀ he₀)).1).1
         have h3 := Bool.and_eq_true_iff.mp (array_all_sound he1.2 (a, b) (mem_of_contains_array hch))
         simp only [toWitnessEdge]
         constructor
@@ -1709,17 +1709,22 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
             b ∉ (c.index.superRoles.getD e₀.role #[]).toList ∧
             c.index.inverse.getD a a ∉ (c.index.superRoles.getD e₀.role #[]).toList ∧
             c.index.inverse.getD b b ∉ (c.index.superRoles.getD e₀.role #[]).toList) ∧
+          (hasPosNom c (graftState st g) (n + u) →
+            canonNom c (graftState st g) (graftCrit crit g) (n + u) =
+              canonNom c (graftState st g) (graftCrit crit g) (resolveTarget n e₀.target) →
           (∀ r ∈ p.chars.irreflexive, ∀ ρ, c.table.lookupRole (r, false) = some ρ →
             ρ ∉ (c.index.superRoles.getD e₀.role #[]).toList ∧
             c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e₀.role #[]).toList) ∧
           (∀ r pos, (∃ k, k < c.table.concepts.size ∧ c.concept k = .self r pos) →
             ∀ ρ, c.table.lookupRole r = some ρ →
             ρ ∉ (c.index.superRoles.getD e₀.role #[]).toList ∧
-            c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e₀.role #[]).toList) := by
+            c.index.inverse.getD ρ ρ ∉ (c.index.superRoles.getD e₀.role #[]).toList)) := by
         intro u hu e₀ he₀ hcond
         have hlo := (hnodeU u hu).1.1.1.2
         simp only [Bool.and_eq_true] at hlo
-        have hnc := (Bool.and_eq_true_iff.mp (array_all_sound hlo.1.2 e₀ he₀)).2
+        have hedge := Bool.and_eq_true_iff.mp (array_all_sound hlo.1.2 e₀ he₀)
+        have hsc := hedge.2
+        have hnc := (Bool.and_eq_true_iff.mp hedge.1).2
         have hflag : ((match e₀.target with
             | .localNode u' => hasPosNomList c (g.labelList.getD u' #[])
             | .satNode v' => ctx.stHasNom.getD v' false) ||
@@ -1733,8 +1738,31 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         have hnc := (Bool.or_eq_true_iff.mp hnc).resolve_left (by
           cases ht : e₀.target <;> simp only [ht] at hflag ⊢ <;> (rw [hflag]; simp))
         simp only [Bool.and_eq_true] at hnc
-        obtain ⟨⟨⟨hncA, hncD⟩, hncI⟩, hncS⟩ := hnc
-        refine ⟨?_, ?_, ?_, ?_⟩
+        obtain ⟨hncA, hncD⟩ := hnc
+        refine ⟨?_, ?_, fun hnomU hcanE => ?_⟩
+        rotate_left 2
+        have huB : hasPosNomList c (g.labelList.getD u #[]) = true :=
+          (hasPosNomList_iff c (hlocSync u hu).1).mpr ((hasPosNom_graft_ge c hcl.labelsSize hglabS hu).mp hnomU)
+        have hsc := (Bool.or_eq_true_iff.mp hsc).resolve_left (by
+          rw [Bool.or_eq_true, not_or]
+          refine ⟨?_, ?_⟩
+          · cases ht : e₀.target <;> simp only [ht] at hflag ⊢ <;> (rw [hflag]; simp)
+          · rw [huB]
+            cases ht : e₀.target with
+            | satNode _ => simp
+            | localNode u' =>
+              have hu' := hlocEdgeTgt u hu e₀ he₀; rw [ht] at hu'
+              rw [ht] at hcanE; simp only [resolveTarget] at hcanE
+              dsimp only
+              rw [resolveTarget_localCanon c hcl.clashedSize hcl.critSize hcl.labelListSize hgllS hcl.nodeOfWf hu,
+                  resolveTarget_localCanon c hcl.clashedSize hcl.critSize hcl.labelListSize hgllS hcl.nodeOfWf hu'.1]
+              have hcanE' : canonNom c (graftState st g) (graftCrit crit g) (st.rep.size + u) =
+                  canonNom c (graftState st g) (graftCrit crit g) (st.rep.size + u') := hcanE
+              simp [hcanE'])
+        simp only [Bool.and_eq_true] at hsc
+        obtain ⟨hncI, hncS⟩ := hsc
+        refine ⟨?_, ?_⟩
+        rotate_left 2
         · intro r hr ρ hlk
           have hch := List.all_eq_true.mp hchAsy r hr; rw [hlk] at hch
           have hc := Bool.and_eq_true_iff.mp (array_all_sound hncA ρ (mem_of_contains_array hch))
@@ -1767,7 +1795,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         · obtain ⟨u, hu, rfl⟩ : ∃ u < m, v = n + u := ⟨v - n, by omega, by omega⟩
           rw [hout_ge u hu, Array.toList_map, List.mem_map] at he
           obtain ⟨e₀, he₀, rfl⟩ := he
-          exact hlocNoChar u hu e₀ he₀ (.inl hnomT)
+          have h := hlocNoChar u hu e₀ he₀ (.inl hnomT)
+          exact ⟨h.1, h.2.1, (h.2.2 hnomV hcanEq).1, (h.2.2 hnomV hcanEq).2⟩
       · intro v hv e₁ he₁ e₂ he₂ hnom₁ hnom₂ hcanEq
         rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, hvNd⟩ | ⟨hge, hlt⟩
         · rw [hout_lt v hvlt] at he₁ he₂

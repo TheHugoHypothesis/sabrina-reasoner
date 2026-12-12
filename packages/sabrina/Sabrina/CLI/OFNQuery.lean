@@ -1080,7 +1080,10 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     | some r => some r
     | none => Observability.timed "materialize.runtime"
         (fun _ => Materialize.materializeOntologyRuntime ont closure.declarations opts numWorkers
-          (auxiliaryClass? := guardCls?) (strategy := strategy))
+          (auxiliaryClass? := guardCls?)
+          -- The coupled engine already ran above when `coupledRes?` was tried; don't repeat it.
+          (strategy := if guardCls?.isNone && strategy.useCoupled then
+            { strategy with useCoupled := false } else strategy))
         (fun r => [("answered", .bool r.isSome)])
   match res? with
   | none =>

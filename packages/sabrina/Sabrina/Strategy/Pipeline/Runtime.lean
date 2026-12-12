@@ -772,7 +772,15 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
             | some h => some h
             | none => fallback sat?
           else fallback sat?
-    else fallback none
+    else
+      -- With a verified model (realization, materialization) the coupled classifier still
+      -- answers first: on large ABoxes the per-class tableau is far slower.
+      match (if strategy.useCoupled then
+          Observability.timed "pipeline.coupled" (fun _ => classifyCoupledTraced o namedClasses numWorkers strategy.coupled)
+            (fun r => [("answered", .bool r.isSome)])
+        else none) with
+      | some h => some h
+      | none => fallback none
 
 def classifyOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
     (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false)

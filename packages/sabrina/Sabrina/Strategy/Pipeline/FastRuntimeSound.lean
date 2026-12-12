@@ -174,7 +174,13 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
               · exact hfb _ hier hv h
             exact finish _ h
           exact key _ hval h
-    · exact hfb none hier hnone h
+    · split at h
+      · rename_i hc
+        cases h
+        split at hc
+        · exact HierarchyCorrect.toRealAgree hA (classifyCoupled_sound_complete hc)
+        · cases hc
+      · exact hfb none hier hnone h
 
 /-- **`classifyOntologyFastRuntime` is sound and complete for the OWL 2 semantics** where
     `RealAgree` holds. -/

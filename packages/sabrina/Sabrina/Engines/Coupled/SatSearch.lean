@@ -2166,7 +2166,8 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
     -- (preferred: per-class queries run against this model) or allow identifications, each
     -- rule-first or node-first. If any `distinctNoms` variant clashes, skip all `distinctNoms`
     -- variants for the rest of the search (growing `roots` only adds constraints).
-    let (res, dead', distDead') := Observability.timed "coupled.crit_abox.round" (fun _ => Id.run do
+    let (res, dead', distDead', why) := Observability.timed "coupled.crit_abox.round" (fun _ => Id.run do
+      let mut why : Array String := #[]
       let mut allowClashed := true
       let mut d := dead
       let mut dd := distDead
@@ -2183,17 +2184,23 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
             sAllow? := some sa
             sStart := sa
         if sStart.clashed then
+          why := why.push s!"v{vi}:seed"
           d := d.set! vi true
           if dist then dd := true
           continue
         match (searchSatAux c { sctx with distinctNoms := dist, nodeFirst := nf } {} true bud sStart 2).1 with
-        | SatSearchRes.sat g => return (SatSearchRes.sat g, d, dd)
+        | SatSearchRes.sat g => return (SatSearchRes.sat g, d, dd, why)
         | SatSearchRes.clashed =>
+          why := why.push s!"v{vi}:search"
           d := d.set! vi true
           if dist then dd := true
-        | SatSearchRes.incomplete => if !dist then allowClashed := false
-      return (if allowClashed then SatSearchRes.clashed else SatSearchRes.incomplete, d, dd))
+        | SatSearchRes.incomplete =>
+          why := why.push s!"v{vi}:incomplete"
+          if !dist then allowClashed := false
+      return (if allowClashed then SatSearchRes.clashed else SatSearchRes.incomplete, d, dd, why))
       (fun r => [("roots", .nat roots.size), ("budget", .nat bud), ("level", .nat lvl),
+                 ("variants", .str (String.intercalate "," r.2.2.2.toList)),
+                 ("dist_start_clashed", .bool sDist.clashed),
                  ("result", .str (match r.1 with | .sat _ => "sat" | .clashed => "clashed" | .incomplete => "incomplete"))])
     dead := dead'
     distDead := distDead'

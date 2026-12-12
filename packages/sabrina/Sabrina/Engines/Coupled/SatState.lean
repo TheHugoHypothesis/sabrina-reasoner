@@ -383,7 +383,8 @@ def checkSatGraft (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
   return some backNeed
 
 /-- Check if a single edge `(role, target)` has any role-characteristic clash on `u`. -/
-def edgeHasCharClash (sctx : CoupledSearchCtx) (role : Nat) (tgtHasNom : Bool) : Bool := Id.run do
+def edgeHasCharClash (sctx : CoupledSearchCtx) (role : Nat) (tgtHasNom : Bool)
+    (selfSafe : Bool := false) : Bool := Id.run do
   if sctx.ctx.hasNonSimpleChar then return true
   let sup := sctx.ix.superRoles.getD role #[]
   for ρ in sctx.ctx.asymIds do
@@ -398,11 +399,21 @@ def edgeHasCharClash (sctx : CoupledSearchCtx) (role : Nat) (tgtHasNom : Bool) :
       if sup.contains a || sup.contains b ||
          sup.contains (sctx.ix.inverse.getD a a) || sup.contains (sctx.ix.inverse.getD b b) then
         return true
-    for ρ in sctx.ctx.irrefIds do
-      if sup.contains ρ || sup.contains (sctx.ix.inverse.getD ρ ρ) then return true
-    for ρ in sctx.ctx.selfRoleIds do
-      if sup.contains ρ || sup.contains (sctx.ix.inverse.getD ρ ρ) then return true
+    -- Irreflexive and `Self` roles only matter when both ends are the same nominal element
+    -- (`selfSafe`: the source has no nominal, or the ends are distinct local nodes with no
+    -- shared nominal); the certifier checks the canonical nominals exactly.
+    if !selfSafe then
+      for ρ in sctx.ctx.irrefIds do
+        if sup.contains ρ || sup.contains (sctx.ix.inverse.getD ρ ρ) then return true
+      for ρ in sctx.ctx.selfRoleIds do
+        if sup.contains ρ || sup.contains (sctx.ix.inverse.getD ρ ρ) then return true
   return false
+
+/-- Untrusted: the two local nodes are distinct nominal elements as far as the search knows
+    (different nodes, no shared positive nominal), or the source carries no nominal. -/
+def SatState.endsDistinct (s : SatState) (u u' : Nat) : Bool :=
+  !s.hasNom.getD u false ||
+    (u != u' && (s.nodeNoms.getD u #[]).all fun j => !(s.nodeNoms.getD u' #[]).contains j)
 
 /-- Untrusted: does a node with lower bound `low` satisfy the data antecedent `a`? Extends
     `dataImplies` to a literal lying in the antecedent's range (`dir = 10` gives `∃dir.[0,56]`).
@@ -521,7 +532,10 @@ def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
   let tgtHasNom := match tgt with
     | .localNode u' => s.hasNom.getD u' false
     | .satNode v => sctx.ctx.stHasNom.getD v false
-  if edgeHasCharClash sctx role tgtHasNom then
+  let selfSafe := match tgt with
+    | .localNode u' => s.endsDistinct u u'
+    | .satNode _ => !s.hasNom.getD u false
+  if edgeHasCharClash sctx role tgtHasNom selfSafe then
     return { s with clashed := true }
   if tgtHasNom && count > 1 then
     return { s with clashed := true }
@@ -993,7 +1007,7 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
   | .atom (.nom _ true) =>
     -- Check incoming edges to `u`: nominal targets require `count ≤ 1` and no nominal char clash!
     for (rIn, pSrc) in st.inn[u]! do
-      if edgeHasCharClash sctx rIn true then
+      if edgeHasCharClash sctx rIn true (st.endsDistinct pSrc u) then
         return { st with clashed := true }
       if pSrc < st.out.size then
         for e in st.out[pSrc]! do
