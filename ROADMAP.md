@@ -2,7 +2,7 @@
 
 SABRINA is a Lean 4 OWL 2 DL and DL-safe SWRL reasoner. Every module builds with zero `sorry` and only `propext`, `Classical.choice` and `Quot.sound` (`scripts/verify_axioms.py`). [ARCHITECTURE.md](ARCHITECTURE.md) describes the layers and the trust boundary; [CHANGELOG.md](CHANGELOG.md) records what landed and when.
 
-## Where it stands (v1.4.1)
+## Where it stands (v1.4.4)
 
 **Pipeline.** Classification (`classifyOntologyFastRuntime`) tries, in order: parallel EL++ completion; global saturation coupled with a certified per-class tableau (Steigmiller & Glimm, JAIR 54, 2015); saturation alone, then consequence-based Horn-SHIQ; and the exact per-class SROIQ(D) tableau on ⊥-modules as the complete fallback. Materialization is one certified call of the coupled classifier when there are no rules. DL-safe SWRL is handled by grounding, lazy CEGAR and a proved bounded-successor fragment. Queries and sessions on rule ontologies use a fast CEGAR check whose verified model is cached and patched.
 
@@ -48,6 +48,7 @@ On FPSO-BS (FPEO + IOF + BFO + UO + O3PO, SROIQ(D), 7,578 TBox axioms, 4 SWRL ru
 3. **DRed beyond EL++.** Incremental retraction (`IncrementalABox.lean`) runs only for EL++ without rules. Extend it to OWL 2 RL-style rules plus DL-safe SWRL, one soundness theorem per rule, giving certified `ENTAILED` / `INCONSISTENT` lower bounds.
 4. **Broader patching.** Add told superclasses when flipping a class assertion, flip data assertions, and reuse earlier models.
 5. **Small ABoxes.** With ≤ 8 named individuals the fast check's `ObjectOneOf` encoding stalls on inconsistent consistency requests.
+6. **Large ABoxes in classification, realization and materialization.** FPSO-BS (734 individuals) now classifies in 14 s, realizes in 21 s and materializes in 22 s, against 0.8 s for Konclude. Most of it is the critical-ABox phase: parallel seeds that find no model (2.5 s), three search rounds that each restart from scratch as roots grow (reuse the previous round), and grafting and certifying the model (3 s). Realization adds a second pass over the individuals after classification.
 
 ### B. Classification speed
 

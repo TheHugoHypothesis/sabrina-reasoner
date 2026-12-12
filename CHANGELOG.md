@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.4.4 (2026-12-12)
+
+### Fixed
+
+- Classification, realization and materialization of ABox-heavy ontologies no longer stall. On the FPSO-BS ABox (FPEO + IOF + BFO + UO + O3PO, 7,578 axioms, 734 individuals, 4 SWRL rules), none finished in 60 s; now classify takes 14 s, realize 21 s and materialize 22 s, all certified, and the hierarchy and individual types match Konclude exactly. Two causes:
+  - Every irreflexive or `Self` role edge into a named individual was rejected by the coupled search and its local-model checker, so the critical-ABox model clashed and classification fell back to the per-class tableau. Such an edge only matters when both ends are the same nominal element (`SatClosed.nomEdgeNoChar`); the checker now accepts it when the ends are local nodes with different canonical nominals, or the source has none, with `checkLocalModel_sound` re-proved.
+  - Realization and materialization, which start from a verified model, skipped the coupled classifier and went straight to the per-class tableau. They now try it first (`classifyOntologyFastWithModelRuntime_correct` updated); the materializer doesn't run it twice.
+
+### Changed
+
+- The critical-ABox model search starts at about 24 search steps per root instead of a fixed `budget/64`, and the seed and fallback attempts share one certification context (FPSO-BS classify 19.8 s → 13.9 s, realize 30.7 s → 21 s, materialize 28 s → 22 s).
+
 ## v1.4.3 (2026-12-12)
 
 ### Fixed
