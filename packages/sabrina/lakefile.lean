@@ -2,7 +2,7 @@ import Lake
 open Lake DSL
 
 package sabrina where
-  version := v!"1.4.5"
+  version := v!"1.4.6"
 
 @[default_target]
 lean_lib Sabrina where
