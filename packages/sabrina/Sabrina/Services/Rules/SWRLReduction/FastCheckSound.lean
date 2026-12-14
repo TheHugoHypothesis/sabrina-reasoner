@@ -324,36 +324,140 @@ theorem scanInstances_mem {m : SROIQDModel} {maxBatch : Nat} {r : SWRLRule} :
           · exact .inl h1
         · exact .inr ⟨e, List.mem_cons_of_mem _ he, rfl⟩
 
+/-- A ground rule produced by scanning `r` at individual assignment `env`: either a direct
+    object-only ground instance, or a concrete data-variable ground instance whose verified-true
+    body built-ins and `isSROIQD` data-range atoms were stripped. -/
+def IsViolatedFrom (m : SROIQDModel) (r : SWRLRule) (env : List (IRI × IRI)) (gr : SWRLRule) : Prop :=
+  gr = groundInstance r env ∨
+  ∃ envD grs, DataModelCheck.dataBodyStatus m (evalGroundAtomInModel m) envD (groundInstance r env).body = some true ∧
+    DataModelCheck.buildViolatedDataRules (groundInstance r env) envD = some grs ∧ gr ∈ grs
+
+private theorem scanDataEnvs_mem {m : SROIQDModel} {maxBatch : Nat} {r : SWRLRule}
+    {env : List (IRI × IRI)} :
+    ∀ (envsD : List (List (IRI × Value))) (acc out : List SWRLRule),
+      (scanDataEnvs m maxBatch (groundInstance r env) envsD acc = .full out ∨
+       scanDataEnvs m maxBatch (groundInstance r env) envsD acc = .cont out) →
+      ∀ gr ∈ out, gr ∈ acc ∨ IsViolatedFrom m r env gr
+  | [], acc, out, h, gr, hg => by
+    rcases h with h | h
+    · simp [scanDataEnvs] at h
+    · simp only [scanDataEnvs, ScanResult.cont.injEq] at h
+      subst h; exact .inl hg
+  | envD :: rest, acc, out, h, gr, hg => by
+    simp only [scanDataEnvs] at h
+    cases hc : DataModelCheck.checkDataRule m (evalGroundAtomInModel m) (groundInstance r env) envD with
+    | ok =>
+      simp only [hc] at h
+      exact scanDataEnvs_mem rest acc out h gr hg
+    | unknown => simp [hc] at h
+    | violated =>
+      simp only [hc] at h
+      have hbody : DataModelCheck.dataBodyStatus m (evalGroundAtomInModel m) envD (groundInstance r env).body = some true := by
+        unfold DataModelCheck.checkDataRule at hc
+        cases hb : DataModelCheck.dataBodyStatus m (evalGroundAtomInModel m) envD (groundInstance r env).body with
+        | none => simp [hb] at hc
+        | some b =>
+          cases b with
+          | false => simp [hb] at hc
+          | true => rfl
+      cases hb : DataModelCheck.buildViolatedDataRules (groundInstance r env) envD with
+      | none => simp [hb] at h
+      | some grs0 =>
+        simp only [hb] at h
+        split at h
+        · rcases h with h | h
+          · cases h
+            rcases List.mem_append.mp hg with h1 | h1
+            · exact .inr (.inr ⟨envD, grs0, hbody, hb, h1⟩)
+            · exact .inl h1
+          · cases h
+        · rcases scanDataEnvs_mem rest (grs0 ++ acc) out h gr hg with h1 | h1
+          · rcases List.mem_append.mp h1 with h2 | h2
+            · exact .inr (.inr ⟨envD, grs0, hbody, hb, h2⟩)
+            · exact .inl h2
+          · exact .inr h1
+
+private theorem scanDataInstances_mem {m : SROIQDModel} {maxBatch : Nat} {r : SWRLRule} :
+    ∀ (envs : List (List (IRI × IRI))) (acc out : List SWRLRule),
+      (scanDataInstances m maxBatch r envs acc = .full out ∨
+       scanDataInstances m maxBatch r envs acc = .cont out) →
+      ∀ gr ∈ out, gr ∈ acc ∨ ∃ env ∈ envs, IsViolatedFrom m r env gr
+  | [], acc, out, h, gr, hg => by
+    rcases h with h | h
+    · simp [scanDataInstances] at h
+    · simp only [scanDataInstances, ScanResult.cont.injEq] at h
+      subst h; exact .inl hg
+  | env :: envs, acc, out, h, gr, hg => by
+    simp only [scanDataInstances] at h
+    cases he : DataModelCheck.enumDataEnvs m (groundInstance r env).body (groundInstance r env).dVars with
+    | none => simp [he] at h
+    | some envsD =>
+      simp only [he] at h
+      cases hs : scanDataEnvs m maxBatch (groundInstance r env) envsD acc with
+      | abort => simp [hs] at h
+      | full a =>
+        simp only [hs] at h
+        rcases h with h | h
+        · cases h
+          rcases scanDataEnvs_mem envsD acc out (.inl hs) gr hg with h1 | h1
+          · exact .inl h1
+          · exact .inr ⟨env, List.mem_cons_self .., h1⟩
+        · cases h
+      | cont a =>
+        simp only [hs] at h
+        rcases scanDataInstances_mem envs a out h gr hg with h1 | ⟨e, he', hv⟩
+        · rcases scanDataEnvs_mem envsD acc a (.inr hs) gr h1 with h2 | h2
+          · exact .inl h2
+          · exact .inr ⟨env, List.mem_cons_self .., h2⟩
+        · exact .inr ⟨e, List.mem_cons_of_mem _ he', hv⟩
+
 theorem scanRules_mem {m : SROIQDModel} {namedInds : List IRI} {maxBatch : Nat} :
     ∀ (rules acc out : List SWRLRule), scanRules m namedInds maxBatch rules acc = some out →
       ∀ gr ∈ out, gr ∈ acc ∨ ∃ r ∈ rules,
-        ∃ env ∈ filteredVarAssignments m namedInds r.body r.iVars, gr = groundInstance r env
+        ∃ env ∈ filteredVarAssignments m namedInds r.body r.iVars, IsViolatedFrom m r env gr
   | [], acc, out, h, gr, hg => by
     simp only [scanRules, Option.some.injEq] at h
     subst h
     exact .inl (List.mem_reverse.mp hg)
   | r :: rs, acc, out, h, gr, hg => by
     simp only [scanRules] at h
-    split at h
-    · cases h
-    · rename_i acc' hs
-      simp only [Option.some.injEq] at h
-      subst h
-      rcases scanInstances_mem _ acc acc' (.inl hs) gr (List.mem_reverse.mp hg) with h1 | ⟨e, he, rfl⟩
-      · exact .inl h1
-      · exact .inr ⟨r, List.mem_cons_self .., e, he, rfl⟩
-    · rename_i acc' hs
-      rcases scanRules_mem rs acc' out h gr hg with h1 | ⟨r', hr', e, he, rfl⟩
-      · rcases scanInstances_mem _ acc acc' (.inr hs) gr h1 with h2 | ⟨e, he, rfl⟩
-        · exact .inl h2
-        · exact .inr ⟨r, List.mem_cons_self .., e, he, rfl⟩
-      · exact .inr ⟨r', List.mem_cons_of_mem _ hr', e, he, rfl⟩
+    by_cases hd : (r.hasDVars || r.hasBuiltins) = true
+    · simp only [hd, ↓reduceIte] at h
+      split at h
+      · cases h
+      · rename_i acc' hs
+        simp only [Option.some.injEq] at h
+        subst h
+        rcases scanDataInstances_mem _ acc acc' (.inl hs) gr (List.mem_reverse.mp hg) with h1 | ⟨e, he, hv⟩
+        · exact .inl h1
+        · exact .inr ⟨r, List.mem_cons_self .., e, he, hv⟩
+      · rename_i acc' hs
+        rcases scanRules_mem rs acc' out h gr hg with h1 | ⟨r', hr', e, he, hv⟩
+        · rcases scanDataInstances_mem _ acc acc' (.inr hs) gr h1 with h2 | ⟨e, he, hv⟩
+          · exact .inl h2
+          · exact .inr ⟨r, List.mem_cons_self .., e, he, hv⟩
+        · exact .inr ⟨r', List.mem_cons_of_mem _ hr', e, he, hv⟩
+    · simp only [hd, Bool.false_eq_true, ↓reduceIte] at h
+      split at h
+      · cases h
+      · rename_i acc' hs
+        simp only [Option.some.injEq] at h
+        subst h
+        rcases scanInstances_mem _ acc acc' (.inl hs) gr (List.mem_reverse.mp hg) with h1 | ⟨e, he, rfl⟩
+        · exact .inl h1
+        · exact .inr ⟨r, List.mem_cons_self .., e, he, .inl rfl⟩
+      · rename_i acc' hs
+        rcases scanRules_mem rs acc' out h gr hg with h1 | ⟨r', hr', e, he, hv⟩
+        · rcases scanInstances_mem _ acc acc' (.inr hs) gr h1 with h2 | ⟨e, he, rfl⟩
+          · exact .inl h2
+          · exact .inr ⟨r, List.mem_cons_self .., e, he, .inl rfl⟩
+        · exact .inr ⟨r', List.mem_cons_of_mem _ hr', e, he, hv⟩
 
 theorem mem_findViolatedGroundRules {m : SROIQDModel} {namedInds : List IRI}
     {rules grs : List SWRLRule} {maxBatch : Nat}
     (h : findViolatedGroundRules m namedInds rules maxBatch = some grs) {gr : SWRLRule}
     (hg : gr ∈ grs) : ∃ r ∈ rules,
-      ∃ env ∈ filteredVarAssignments m namedInds r.body r.iVars, gr = groundInstance r env := by
+      ∃ env ∈ filteredVarAssignments m namedInds r.body r.iVars, IsViolatedFrom m r env gr := by
   rcases scanRules_mem rules [] grs h gr hg with h1 | h1
   · cases h1
   · exact h1
@@ -415,21 +519,28 @@ theorem groundInstance_gHolds {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     GHolds bSem i (groundInstance r env) :=
   fun σI σD => satisfiesDLSafeRule_ground_instance bSem hr env [] hb σI σD
 
-/-- **The CEGAR loop adds only consequences**: in every interpretation where the lazy rules
-    hold, the encoding of each violated ground instance holds. -/
-theorem encodeViolated_sound {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
-    {i : Interpretation dm} {m : SROIQDModel} {namedInds : List IRI} {rules grs : List SWRLRule}
-    {maxBatch : Nat} (h : findViolatedGroundRules m namedInds rules maxBatch = some grs)
-    (hr : ∀ r ∈ rules, satisfiesDLSafeRule bSem namedInds i r) :
+/-- **The CEGAR loop adds only consequences**: in every `realDatatypeMap` interpretation where
+    the lazy rules hold, the encoding of each violated ground instance holds. -/
+theorem encodeViolated_sound
+    {i : Interpretation realDatatypeMap} {m : SROIQDModel} {namedInds : List IRI}
+    {rules grs : List SWRLRule} {maxBatch : Nat}
+    (h : findViolatedGroundRules m namedInds rules maxBatch = some grs)
+    (hr : ∀ r ∈ rules, satisfiesDLSafeRule realBuiltinSem namedInds i r) :
     satisfies i (grs.filterMap encodeGroundRuleSmart).flatten := by
   intro ax hax
   obtain ⟨axs, haxs, hax'⟩ := List.mem_flatten.mp hax
   obtain ⟨gr, hgr, he⟩ := List.mem_filterMap.mp haxs
-  obtain ⟨r, hrm, env, henv, rfl⟩ := mem_findViolatedGroundRules h hgr
+  obtain ⟨r, hrm, env, henv, hv⟩ := mem_findViolatedGroundRules h hgr
   have hb := filteredVarAssignments_bound henv
-  exact encodeGroundRuleSmart_sound bSem i
-    (groundInstance_iVars fun v hv => let ⟨a, _, ha⟩ := hb v hv; ⟨a, ha⟩)
-    (groundInstance_gHolds bSem (hr r hrm) hb) he ax hax'
+  have hi1 : (groundInstance r env).iVars = [] :=
+    groundInstance_iVars fun v hv => let ⟨a, _, ha⟩ := hb v hv; ⟨a, ha⟩
+  have hg1 : GHolds realBuiltinSem i (groundInstance r env) :=
+    groundInstance_gHolds realBuiltinSem (hr r hrm) hb
+  rcases hv with rfl | ⟨envD, grs0, hbody, hbuild, hmem⟩
+  · exact encodeGroundRuleSmart_sound realBuiltinSem i hi1 hg1 he ax hax'
+  · exact encodeGroundRuleSmart_sound realBuiltinSem i
+      (DataModelCheck.buildViolatedDataRules_iVars hi1 hbuild hmem)
+      (DataModelCheck.buildViolatedDataRules_sound hbody hbuild hmem i hg1) he ax hax'
 
 end Instances
 
@@ -492,7 +603,7 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
               simp only [Option.some.injEq, Prod.mk.injEq] at h
               obtain ⟨rfl, -⟩ := h
               simp only [true_iff]
-              have hsat := satisfiableWithRules_of_checkModel stdBuiltinSem hn hchk.2 hRules
+              have hsat := satisfiableWithRules_of_checkModel hn hchk.2 hRules
               obtain ⟨i, assign, hs, hr⟩ :=
                 (satisfiableWithRules_real_iff_builtins namedInds hcur hlazy).mp hsat
               exact ⟨i, assign, fun ax hax => hs ax (List.mem_append_left _ hax), hr⟩
@@ -504,7 +615,7 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
                 intro ax hax
                 rcases List.mem_append.mp hax with hax | hax
                 · exact hinv j hj hr ax hax
-                · exact encodeViolated_sound realBuiltinSem hRules hr ax hax
+                · exact encodeViolated_sound hRules hr ax hax
             · cases h
           · rename_i depth
             simp only [Option.some.injEq, Prod.mk.injEq] at h
@@ -520,8 +631,38 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
             rcases List.mem_append.mp hax with hax | hax
             · exact hs ax hax
             · exact hinv _ hs hr ax hax
+        · split at h
+          · rename_i hfc
+            simp only [Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, -⟩ := h
+            simp only [Bool.false_eq_true, false_iff]
+            have hunsat : ¬ Satisfiable realDatatypeMap (baseOnt ++ active) := by
+              have := Classification.fastConsistencyCheck_sound
+                (by simp [Ontology.realFreeUnfolded, hcur]) (beq_iff_eq.mp hfc)
+              simpa using this
+            rintro ⟨i, assign, hs, hr⟩
+            apply hunsat
+            refine ⟨i.withAnonymous assign, satisfies_models fun ax hax => ?_⟩
+            rcases List.mem_append.mp hax with hax | hax
+            · exact hs ax hax
+            · exact hinv _ hs hr ax hax
+          · cases h
+      · split at h
+        · rename_i hfc
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, -⟩ := h
+          simp only [Bool.false_eq_true, false_iff]
+          have hunsat : ¬ Satisfiable realDatatypeMap (baseOnt ++ active) := by
+            have := Classification.fastConsistencyCheck_sound
+              (by simp [Ontology.realFreeUnfolded, hcur]) (beq_iff_eq.mp hfc)
+            simpa using this
+          rintro ⟨i, assign, hs, hr⟩
+          apply hunsat
+          refine ⟨i.withAnonymous assign, satisfies_models fun ax hax => ?_⟩
+          rcases List.mem_append.mp hax with hax | hax
+          · exact hs ax hax
+          · exact hinv _ hs hr ax hax
         · cases h
-      · cases h
     · cases h
 
 end Cegar
@@ -695,6 +836,107 @@ theorem consistencyForCert_sound {x : Ontology} {b : Bool}
     exact Classification.fastConsistencyCheck_sound
       (by simp [Ontology.realFreeUnfolded, this]) h
 
+/-- The rewriting for `decideWithSWRLDataCegar?`: local data-variable roll-up, partition, and
+    static pass on object-only rules (keeping data-variable rules in `lazyAll`). No
+    `concreteGroundingExact` hypothesis is needed. -/
+theorem dataCegar_chain {o : Ontology} {namedInds : List IRI} {rules : List SWRLRule}
+    {staticAxs : List Axiom} {lazyObj : List SWRLRule}
+    (hs : staticPass namedInds
+      (((rules.map fun r => (r, rollupLocalDataVars r)).partition
+        (fun x => needsConcreteGrounding x.snd)).snd.map Prod.snd) [] [] =
+      .ok (staticAxs, lazyObj)) :
+    SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds o rules ↔
+      SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds (o ++ staticAxs)
+        (lazyObj ++ ((rules.map fun r => (r, rollupLocalDataVars r)).partition
+          (fun x => needsConcreteGrounding x.snd)).fst.map Prod.snd) := by
+  let rolled := rules.map fun r => (r, rollupLocalDataVars r)
+  let part := rolled.partition (fun x => needsConcreteGrounding x.snd)
+  have h1 : SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds o rules ↔
+      SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds o (rolled.map Prod.snd) := by
+    have hmap : rolled.map Prod.snd = rules.map rollupLocalDataVars := by
+      simp [rolled, List.map_map]
+    rw [hmap]
+    have := satisfiableWithRules_congr realBuiltinSem (namedInds := namedInds) (o := o)
+      (a := []) (b := []) (R := rules) (S := rules.map rollupLocalDataVars) fun i => by
+        simp only [List.forall_mem_map]
+        exact and_congr Iff.rfl (forall_congr' fun r => imp_congr_right fun _ =>
+          (rollupLocalDataVars_real_holds_iff namedInds i r).symm)
+    simpa using this
+  refine h1.trans ?_
+  have := satisfiableWithRules_congr realBuiltinSem (namedInds := namedInds) (o := o)
+    (a := []) (b := staticAxs) (R := rolled.map Prod.snd)
+    (S := lazyObj ++ part.1.map Prod.snd) fun i => by
+      have hst := staticPass_iff realBuiltinSem (namedInds := namedInds) i hs
+      unfold StaticHolds at hst
+      have hpart : (∀ r ∈ rolled.map Prod.snd, satisfiesDLSafeRule realBuiltinSem namedInds i r) ↔
+          (∀ r ∈ part.2.map Prod.snd, satisfiesDLSafeRule realBuiltinSem namedInds i r) ∧
+          (∀ r ∈ part.1.map Prod.snd, satisfiesDLSafeRule realBuiltinSem namedInds i r) := by
+        simp only [List.forall_mem_map, part, List.partition_eq_filter_filter, List.mem_filter]
+        constructor
+        · intro h
+          exact ⟨fun x hx => h x hx.1, fun x hx => h x hx.1⟩
+        · intro ⟨h2, h1'⟩ x hx
+          by_cases hn : needsConcreteGrounding x.2 = true
+          · exact h1' x ⟨hx, hn⟩
+          · exact h2 x ⟨hx, by simpa using hn⟩
+      constructor
+      · intro ⟨_, hR⟩
+        obtain ⟨hS, hC⟩ := hpart.mp hR
+        obtain ⟨hA, hL⟩ := hst.mpr ⟨⟨(fun _ h => nomatch h), (fun _ h => nomatch h)⟩, hS⟩
+        exact ⟨hA, fun r hr => by
+          rcases List.mem_append.mp hr with hr | hr
+          · exact hL r hr
+          · exact hC r hr⟩
+      · intro ⟨hA, hLC⟩
+        have hL : ∀ r ∈ lazyObj, satisfiesDLSafeRule realBuiltinSem namedInds i r :=
+          fun r hr => hLC r (List.mem_append_left _ hr)
+        have hC : ∀ r ∈ part.1.map Prod.snd, satisfiesDLSafeRule realBuiltinSem namedInds i r :=
+          fun r hr => hLC r (List.mem_append_right _ hr)
+        have hS := (hst.mp ⟨hA, hL⟩).2
+        exact ⟨(fun _ h => nomatch h), hpart.mpr ⟨hS, hC⟩⟩
+  simpa only [List.append_nil] using this
+
+/-- **Data-aware CEGAR is sound and complete for the official OWL 2 + SWRL semantics** on any
+    real-free ontology with real-safe rules — **without** requiring `concreteGroundingExact`. -/
+theorem decideWithSWRLDataCegar_sound {o : Ontology} {namedInds : List IRI}
+    {rules : List SWRLRule} {b : Bool} {w : Option FastWitness}
+    (ho : o.realFree = true) (hr : rulesRealSafeBuiltins rules = true)
+    (h : decideWithSWRLDataCegar? o namedInds rules = .ok (some b, w)) :
+    b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds o rules := by
+  unfold decideWithSWRLDataCegar? at h
+  split at h
+  · rename_i hemp
+    simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    rw [List.isEmpty_iff.mp hemp, satisfiableWithRules_nil_iff]
+    exact Classification.fastConsistencyCheck_sound
+      (by simp [Ontology.realFreeUnfolded, ho]) h.1
+  · simp only [bind, Except.bind, pure, Except.pure, ho, hr, Bool.and_self, Bool.not_true,
+      Bool.false_or] at h
+    split at h
+    · simp [throw, throwThe, MonadExceptOf.throw] at h
+    · split at h
+      · cases h
+      · rename_i sl hs
+        obtain ⟨staticAxs, lazyObj⟩ := sl
+        have hchain := dataCegar_chain (o := o) hs
+        rw [hchain]
+        dsimp only at h
+        split at h
+        · rename_i hlz
+          simp only [Except.ok.injEq, Prod.mk.injEq] at h
+          rw [List.isEmpty_iff.mp hlz, satisfiableWithRules_nil_iff]
+          exact consistencyForCert_sound h.1
+        · split at h
+          · rename_i hc
+            simp only [Bool.and_eq_true] at hc
+            split at h
+            · rename_i res hcg
+              simp only [Except.ok.injEq] at h
+              subst h
+              exact cegarLoop_sound (fun _ h => h) hc.1 hc.2 32 [] (fun _ _ _ _ h => nomatch h) hcg
+            · simp at h
+          · simp at h
+
 /-- **The fast SWRL check is sound and complete for the OWL 2 semantics** on inputs the runtime
     certifies (`real_semantics_certified`): a real-free ontology, real-safe DL-safe rules, and
     exact concrete grounding. Every answer of `decideWithSWRLFastWitness?` decides
@@ -713,8 +955,8 @@ theorem decideWithSWRLFastWitness_sound {o : Ontology} {namedInds : List IRI}
     rw [List.isEmpty_iff.mp hemp, satisfiableWithRules_nil_iff]
     exact Classification.fastConsistencyCheck_sound
       (by simp [Ontology.realFreeUnfolded, ho]) hb
-  · simp only [bind, Except.bind, pure, Except.pure, ho, hr, Bool.and_self, Bool.not_true,
-      Bool.false_or] at h
+  · simp only [bind, Except.bind, pure, Except.pure, ho, hr, hx, Bool.and_self, Bool.not_true,
+      Bool.false_and, Bool.false_or, Bool.false_eq_true, ↓reduceIte] at h
     split at h
     · simp [throw, throwThe, MonadExceptOf.throw] at h
     · split at h

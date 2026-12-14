@@ -545,7 +545,9 @@ def valueToLiteral? : Value → Option Literal
     if q.den == 1 then some ⟨toString q.num, xsd "integer"⟩
     else some ⟨s!"{q.num}/{q.den}", owlRational⟩
   | .plainLiteral s "" => some ⟨s, xsd "string"⟩
+  | .plainLiteral s lang => some ⟨s!"{s}@{lang}", rdf "PlainLiteral"⟩
   | .anyURI s => some ⟨s, xsd "anyURI"⟩
+  | .xmlLiteral s => some ⟨s, rdf "XMLLiteral"⟩
   | _ => none
 
 /-! ### Concrete temporal values for SWRL built-in chains -/
@@ -1647,7 +1649,7 @@ theorem evalBuiltinOutput_typed {b : IRI} {ins : List Value} {v : Value}
   · exact ⟨rfl, xsd "boolean", (valueSpace_boolean_iff _).mpr ⟨x, rfl⟩⟩
   · exact ⟨rfl, xsd "string", (valueSpace_string_iff _).mpr ⟨s, rfl⟩⟩
 
-private theorem evalBuiltinRel_output_iff {b : IRI} {ins : List Value} {out : Value}
+theorem evalBuiltinRel_output_iff {b : IRI} {ins : List Value} {out : Value}
     (hp : isPredicateBuiltin b = false) :
     evalBuiltinRel b (out :: ins) = true ↔ evalBuiltinOutput? b ins = some out := by
   simp only [isPredicateBuiltin, Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hp
@@ -1897,6 +1899,37 @@ section Engine
 
 `propagateBuiltinsAux` evaluates built-ins on decoded literal values. On non-temporal built-ins
 and values of some datatype these lemmas tie it to `realBuiltinSem`. -/
+
+/-- On embedded values, `stdBuiltinSem` is `evalBuiltinRel`. -/
+theorem stdBuiltinSem_values_iff (i : Interpretation datatypeMap) (b : IRI) (vs : List Value) :
+    stdBuiltinSem i b (vs.map i.embedValue) ↔ evalBuiltinRel b vs = true := by
+  have inj : ∀ {a c : Value}, i.embedValue a = i.embedValue c ↔ a = c :=
+    fun {a c} => ⟨fun h => i.embedValue_injective h, fun h => h ▸ rfl⟩
+  unfold stdBuiltinSem
+  by_cases he : (b == swrlb "equal") = true
+  · rw [ite_eq_left he, beq_iff_eq.mp he]
+    rcases vs with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩ <;> simp [List.map, evalBuiltinRel, inj]
+  rw [ite_eq_right he]
+  by_cases hn : (b == swrlb "notEqual") = true
+  · rw [ite_eq_left hn, beq_iff_eq.mp hn]
+    have hne : swrlb "notEqual" ≠ swrlb "equal" := by decide
+    rcases vs with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩ <;> simp [List.map, evalBuiltinRel, inj, hne]
+  rw [ite_eq_right hn]
+  constructor
+  · rintro ⟨ws, hmap, hrel⟩
+    have hEq : vs = ws := by
+      clear hrel
+      induction vs generalizing ws with
+      | nil => cases ws <;> simp [List.map] at hmap ⊢
+      | cons v vs ih =>
+        cases ws with
+        | nil => simp [List.map] at hmap
+        | cons w ws =>
+          simp only [List.map, List.cons.injEq] at hmap
+          rw [i.embedValue_injective hmap.1, ih ws hmap.2]
+    rw [hEq]; exact hrel
+  · intro hrel
+    exact ⟨vs, rfl, hrel⟩
 
 variable (j : Interpretation realDatatypeMap)
 

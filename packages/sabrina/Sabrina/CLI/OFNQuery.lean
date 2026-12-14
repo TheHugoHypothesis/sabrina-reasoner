@@ -437,6 +437,14 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
           (("reason", toJson err) :: ("first_attempt", toJson s!"fast SWRL check: {why}") :: swrlCtx))
     -- `bounded-successor` is decided only by its reduction, which runs inside classification.
     if opts.swrlProfile == .boundedSuccessor then return classifyFallback "not used under bounded-successor"
+    if !SWRL.concreteGroundingExact ont closure.rules &&
+        SWRL.rulesRealSafeBuiltins closure.rules &&
+        !closure.rules.any SWRL.SWRLRule.hasTemporalBuiltin then
+      if let .ok (some sat, _) := SWRL.decideWithSWRLDataCegar? ont inds closure.rules then
+        let verdict := if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY"
+        let exactProf := withDataCegarExact profileFields closure
+        return (0, responseSQWRL nSQWRL verdict true
+          ((("decision_basis", toJson "sroiqd-swrl-data-cegar-v1") :: swrlCtx) ++ exactProf))
     match SWRL.decideWithSWRLFast? ont inds closure.rules with
     | .error err => return classifyFallback err
     | .ok (some sat) =>
@@ -656,6 +664,18 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     | .error _ => none
   if hasRules && opts.swrlProfile == .boundedSuccessor then
     return fallback "" context
+  -- Rules without limits: when concrete grounding is not exact on open data sources, try
+  -- pure data-aware CEGAR first (`entailsFastDataCegar_sound`, no `concreteGroundingExact` needed).
+  if hasRules && allowExact &&
+      !SWRL.concreteGroundingExact rawOnt closure.rules &&
+      SWRL.rulesRealSafeBuiltins closure.rules &&
+      !closure.rules.any SWRL.SWRLRule.hasTemporalBuiltin then
+    if let some v := Observability.timed "query.swrl_data_cegar"
+        (fun _ => SWRL.entailsFastDataCegar? rawOnt closure.rules (declaredNamedInds closure.declarations) qAx)
+        (fun r => [("decided", .bool r.isSome)]) then
+      let exactProf := withDataCegarExact profileFields closure qAx.realFree
+      return (0, responseSQWRL nSQWRL (verdictName v) true
+        ((("decision_basis", toJson "sroiqd-swrl-data-cegar-v1") :: context) ++ exactProf))
   -- Rules without limits: the fast DL-safe check decides each consistency of the reduction
   -- exactly as for consistency requests; the full pipeline runs only when it is undecided.
   if hasRules && allowExact then

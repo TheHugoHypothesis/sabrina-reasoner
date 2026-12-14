@@ -707,9 +707,9 @@ theorem mem_violated_fold {grs : List SWRLRule} :
 
 /-- Axioms a probe adds for violated instances hold wherever the lazy rules do. -/
 theorem probe_violated {P : Ontology} {N : List IRI} {lazy : List SWRLRule} {axs : List Axiom}
-    (h : proposeAndVerifyModelForCEGAR P N lazy = .violated axs) {dm : DatatypeMap}
-    (bSem : BuiltinSemantics dm) (j : Interpretation dm)
-    (hr : ∀ r ∈ lazy, satisfiesDLSafeRule bSem N j r) : satisfies j axs := by
+    (h : proposeAndVerifyModelForCEGAR P N lazy = .violated axs)
+    (j : Interpretation realDatatypeMap)
+    (hr : ∀ r ∈ lazy, satisfiesDLSafeRule realBuiltinSem N j r) : satisfies j axs := by
   unfold proposeAndVerifyModelForCEGAR at h
   split at h
   · cases h
@@ -734,7 +734,7 @@ theorem probe_violated {P : Ontology} {N : List IRI} {lazy : List SWRLRule} {axs
         intro ax hax
         rcases mem_violated_fold hax with h | h
         · cases h
-        · exact encodeViolated_sound bSem hRules hr ax h
+        · exact encodeViolated_sound hRules hr ax h
     · cases h
 
 /-- A refuting probe refutes its ontology. -/
@@ -807,7 +807,7 @@ theorem probe_verified {P : Ontology} {N : List IRI} {lazy : List SWRLRule} {m :
     have hcm : checkModel p m' = true := hchk.2
     obtain ⟨hlit, hbi, hsat⟩ := Normalize.normalizeWithDefs_satisfies_bwd hn _ (checkModel_models hcm)
     refine ⟨Normalize.withExpandedDefs m'.toInterpretation defs hlit hbi, hsat,
-      findViolatedGroundRules_sound stdBuiltinSem hRules defs hlit hbi, ?_, ?_⟩
+      findViolatedGroundRules_sound hRules defs hlit hbi, ?_, ?_⟩
     · intro c hT hN hw
       simp only [modelWitnessesClassSat, List.any_eq_true] at hw
       obtain ⟨x, -, hx⟩ := hw
@@ -1071,7 +1071,7 @@ theorem cegarVerifyPairs_violated {curOnt : Ontology} {N : List IRI} {lazy : Lis
       · exact cegarVerifyPairs_violated _ _ _ h
       · rename_i axs' hp
         cases h
-        exact fun j hr => probe_violated hp realBuiltinSem j hr
+        exact fun j hr => probe_violated hp j hr
       · cases h
 
 theorem plainClass_spec {c : IRI} (h : plainClass c = true) : c ≠ thing ∧ c ≠ nothing := by
@@ -1152,7 +1152,7 @@ theorem cegarWitnessClass_violated {curOnt : Ontology} {N : List IRI} {lazy : Li
     · cases h
     · rename_i axs' hp
       cases h
-      exact fun j hr => probe_violated hp realBuiltinSem j hr
+      exact fun j hr => probe_violated hp j hr
     · cases h
 
 theorem cegarVerifyClasses_violated {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
@@ -1347,7 +1347,7 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
       · cases hl
     · rename_i axs hp
       exact cegarLoop_correct ctx n _ h g
-        (actOK_append hact fun j hr => probe_violated hp realBuiltinSem j hr) hl
+        (actOK_append hact fun j hr => probe_violated hp j hr) hl
     · -- refuted
       rename_i hp
       simp only [Option.some.injEq, Prod.mk.injEq] at hl

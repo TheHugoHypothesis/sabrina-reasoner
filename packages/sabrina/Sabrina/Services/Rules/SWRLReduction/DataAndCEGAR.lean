@@ -1,4 +1,5 @@
 import Sabrina.Services.Rules.SWRLReduction.DLSafeEncode
+import Sabrina.Services.Rules.SWRLReduction.DataModelCheck
 import Sabrina.Semantics.Rules.RealTransfer
 
 namespace Sabrina.OWL2.SWRL
@@ -814,7 +815,7 @@ def evalClassExprInModel (m : SROIQDModel) (w : m.graph.World) : ClassExpr → O
   | _ => none
 
 /-- Evaluate whether a ground SWRL atom holds in a finite `SROIQDModel`. -/
-private def evalGroundAtomInModel (m : SROIQDModel) : SWRLAtom → Option Bool
+def evalGroundAtomInModel (m : SROIQDModel) : SWRLAtom → Option Bool
   | .classAtom c (.ind x) => evalClassExprInModel m (m.indVal x) c
   | .objectPropertyAtom (.named r) (.ind x) (.ind y) =>
     if r == topObjectProperty then some true
@@ -937,11 +938,49 @@ def scanInstances (m : SROIQDModel) (maxBatch : Nat) (r : SWRLRule) :
       if (gr :: acc).length ≥ maxBatch then .full (gr :: acc)
       else scanInstances m maxBatch r envs (gr :: acc)
 
+/-- Check the data assignments of a data-variable/built-in rule instance `r1` (no individual
+    variables) in `m`, collecting violated concrete ground rules (newest first) in `acc`. -/
+def scanDataEnvs (m : SROIQDModel) (maxBatch : Nat) (r1 : SWRLRule) :
+    List (List (IRI × Value)) → List SWRLRule → ScanResult
+  | [], acc => .cont acc
+  | envD :: envsD, acc =>
+    match DataModelCheck.checkDataRule m (evalGroundAtomInModel m) r1 envD with
+    | .ok => scanDataEnvs m maxBatch r1 envsD acc
+    | .unknown => .abort
+    | .violated =>
+      match DataModelCheck.buildViolatedDataRules r1 envD with
+      | none => .abort
+      | some grs =>
+        let acc' := grs ++ acc
+        if acc'.length ≥ maxBatch then .full acc'
+        else scanDataEnvs m maxBatch r1 envsD acc'
+
+/-- Check the instances of a rule `r` with data variables or built-ins for individual
+    assignments `envsI`, enumerating model data values per instance. -/
+def scanDataInstances (m : SROIQDModel) (maxBatch : Nat) (r : SWRLRule) :
+    List (List (IRI × IRI)) → List SWRLRule → ScanResult
+  | [], acc => .cont acc
+  | env :: envs, acc =>
+    let r1 := groundInstance r env
+    match DataModelCheck.enumDataEnvs m r1.body r1.dVars with
+    | none => .abort
+    | some envsD =>
+      match scanDataEnvs m maxBatch r1 envsD acc with
+      | .abort => .abort
+      | .full acc' => .full acc'
+      | .cont acc' => scanDataInstances m maxBatch r envs acc'
+
 def scanRules (m : SROIQDModel) (namedInds : List IRI) (maxBatch : Nat) :
     List SWRLRule → List SWRLRule → Option (List SWRLRule)
   | [], acc => some acc.reverse
   | r :: rs, acc =>
-    match scanInstances m maxBatch r (filteredVarAssignments m namedInds r.body r.iVars) acc with
+    let envsI := filteredVarAssignments m namedInds r.body r.iVars
+    let res :=
+      if r.hasDVars || r.hasBuiltins then
+        scanDataInstances m maxBatch r envsI acc
+      else
+        scanInstances m maxBatch r envsI acc
+    match res with
     | .abort => none
     | .full acc => some acc.reverse
     | .cont acc => scanRules m namedInds maxBatch rs acc
@@ -1062,6 +1101,9 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
     | some (_, p) =>
       -- Only trust finite `datatypeMap` countermodels when `owl:real` / built-in data props aren't in play
       if problemHasRealOrBuiltIn p then none else
+      let fallbackUnsat : Option (Option Bool × Option FastWitness) :=
+        if Classification.fastConsistencyCheck curOnt == some false then some (some false, none)
+        else none
       let limits := SROIQD.Limits.forProblem p
       match SROIQD.propose p limits with
       | some ev =>
@@ -1088,8 +1130,8 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
             | none => none
           -- Sound UNSAT: every axiom in `activeAxs` is a proved consequence of `lazyRules`
           | .refutation _ => some (some false, none)
-        else none
-      | none => none
+        else fallbackUnsat
+      | none => fallbackUnsat
     | none => none
 
 /-- `fastConsistencyCheck`, except that when `cert` holds an ontology that is not real-free goes
@@ -1107,6 +1149,28 @@ def consistencyForCert (cert : Bool) (x : Ontology) : Option Bool :=
     (`FastWitness`), which later checks can reuse.
     `cert` is the runtime condition for answers under the official semantics (real-free input,
     real-safe rules); under it, every `datatypeMap` step is run only on real-free ontologies. -/
+-- Pure data-aware CEGAR consistency check for open-data-source SWRL rules: runs `cegarLoop`
+-- directly on rolled-up rules without incomplete concrete grounding.
+def decideWithSWRLDataCegar? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
+    Except String (Option Bool × Option FastWitness) := do
+  if rules.isEmpty then
+    return (Classification.fastConsistencyCheck o, none)
+  if let some err := diagnoseDLSafeRules rules then
+    throw err
+  let cert := o.realFree && rulesRealSafeBuiltins rules
+  let rolled := rules.map fun r => (r, rollupLocalDataVars r)
+  let (concrete, static) := rolled.partition (fun (_, r) => needsConcreteGrounding r)
+  let (staticAxs, lazyObj) ← staticPass namedInds (static.map Prod.snd) [] []
+  let lazyAll := lazyObj ++ concrete.map Prod.snd
+  let baseOnt := o ++ staticAxs
+  if lazyAll.isEmpty then
+    return (consistencyForCert cert baseOnt, none)
+  if !cert || (baseOnt.realFree && rulesRealSafeBuiltins lazyAll) then
+    if let some res := cegarLoop baseOnt namedInds lazyAll
+        (fun active => !cert || active.realFree) 32 [] then
+      return res
+  return (none, none)
+
 def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
     Except String (Option Bool × Option FastWitness) := do
   if rules.isEmpty then
@@ -1116,6 +1180,12 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
   let cert := o.realFree && rulesRealSafeBuiltins rules
   let rolled := rules.map fun r => (r, rollupLocalDataVars r)
   let (concrete, static) := rolled.partition (fun (_, r) => needsConcreteGrounding r)
+  -- C.1 Tier 1: when concrete grounding is not exact on open data sources, try exact
+  -- data-aware CEGAR first before falling back to incomplete concrete grounding.
+  if !concreteGroundingExact o rules && !concrete.isEmpty && rulesRealSafeBuiltins rules &&
+      !rules.any SWRLRule.hasTemporalBuiltin then
+    if let .ok (some b, w) := decideWithSWRLDataCegar? o namedInds rules then
+      return (some b, w)
   let grounded ← groundConcreteRules o namedInds concrete (static.flatMap fun (_, r) => headDataCandidates r)
   let (staticAxs, lazyRules) ← staticPass namedInds (static.map Prod.snd) (grounded.map Prod.fst) []
   let baseOnt := o ++ staticAxs
@@ -1258,7 +1328,7 @@ def FastWitness.satisfiesPatched (w : FastWitness) (ax : Axiom) : Bool :=
     | some (_, p) =>
       w.problemOk p && checkModel p m' &&
         findViolatedGroundRules m' w.namedInds
-          (w.lazyRules.filter fun r => changed.any (ruleMentions · r)) == some []
+          (w.lazyRules.filter fun r => changed.any (ruleMentions · r) || r.hasDVars || r.hasBuiltins) == some []
 
 /-- `decideWithSWRLFastWitness?` without the model. -/
 def decideWithSWRLFast? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
@@ -2393,28 +2463,144 @@ private theorem scanInstances_cont_nil {maxBatch : Nat} {r : SWRLRule} :
       · cases h
       · exact absurd (scanInstances_cont_nil envs _ h).1 (by simp)
 
+theorem scanDataEnvs_full_ne {maxBatch : Nat} {r1 : SWRLRule} :
+    ∀ envsD acc acc', scanDataEnvs m maxBatch r1 envsD acc = .full acc' → acc' ≠ []
+  | [], _, _, h => by simp [scanDataEnvs] at h
+  | envD :: rest, acc, acc', h => by
+    simp only [scanDataEnvs] at h
+    cases hc : DataModelCheck.checkDataRule m (evalGroundAtomInModel m) r1 envD with
+    | ok => simp only [hc] at h; exact scanDataEnvs_full_ne rest acc acc' h
+    | unknown => simp [hc] at h
+    | violated =>
+      simp only [hc] at h
+      cases hb : DataModelCheck.buildViolatedDataRules r1 envD with
+      | none => simp [hb] at h
+      | some grs =>
+        simp only [hb] at h
+        split at h
+        · cases h
+          intro hnil
+          exact DataModelCheck.buildViolatedDataRules_ne_nil hb (List.append_eq_nil_iff.mp hnil).1
+        · exact scanDataEnvs_full_ne rest (grs ++ acc) acc' h
+
+theorem scanDataEnvs_cont_nil {maxBatch : Nat} {r1 : SWRLRule} :
+    ∀ envsD acc, scanDataEnvs m maxBatch r1 envsD acc = .cont [] →
+      acc = [] ∧ ∀ envD ∈ envsD,
+        DataModelCheck.checkDataRule m (evalGroundAtomInModel m) r1 envD = .ok
+  | [], acc, h => by simp only [scanDataEnvs, ScanResult.cont.injEq] at h; exact ⟨h, by simp⟩
+  | envD :: rest, acc, h => by
+    simp only [scanDataEnvs] at h
+    cases hc : DataModelCheck.checkDataRule m (evalGroundAtomInModel m) r1 envD with
+    | ok =>
+      simp only [hc] at h
+      obtain ⟨hacc, hall⟩ := scanDataEnvs_cont_nil rest acc h
+      refine ⟨hacc, fun e he => ?_⟩
+      rcases List.mem_cons.mp he with rfl | hm
+      · exact hc
+      · exact hall e hm
+    | unknown => simp [hc] at h
+    | violated =>
+      simp only [hc] at h
+      cases hb : DataModelCheck.buildViolatedDataRules r1 envD with
+      | none => simp [hb] at h
+      | some grs =>
+        simp only [hb] at h
+        split at h
+        · cases h
+        · exact absurd (List.append_eq_nil_iff.mp (scanDataEnvs_cont_nil rest _ h).1).1
+            (DataModelCheck.buildViolatedDataRules_ne_nil hb)
+
+theorem scanDataInstances_full_ne {maxBatch : Nat} {r : SWRLRule} :
+    ∀ envs acc acc', scanDataInstances m maxBatch r envs acc = .full acc' → acc' ≠ []
+  | [], _, _, h => by simp [scanDataInstances] at h
+  | env :: envs, acc, acc', h => by
+    simp only [scanDataInstances] at h
+    cases he : DataModelCheck.enumDataEnvs m (groundInstance r env).body (groundInstance r env).dVars with
+    | none => simp [he] at h
+    | some envsD =>
+      simp only [he] at h
+      cases hs : scanDataEnvs m maxBatch (groundInstance r env) envsD acc with
+      | abort => simp [hs] at h
+      | full a =>
+        simp only [hs, ScanResult.full.injEq] at h
+        subst h
+        exact scanDataEnvs_full_ne m envsD acc a hs
+      | cont a =>
+        simp only [hs] at h
+        exact scanDataInstances_full_ne envs a acc' h
+
+theorem scanDataInstances_cont_nil {maxBatch : Nat} {r : SWRLRule} :
+    ∀ envs acc, scanDataInstances m maxBatch r envs acc = .cont [] →
+      acc = [] ∧ ∀ env ∈ envs,
+        ∃ envsD, DataModelCheck.enumDataEnvs m (groundInstance r env).body (groundInstance r env).dVars = some envsD ∧
+          ∀ envD ∈ envsD,
+            DataModelCheck.checkDataRule m (evalGroundAtomInModel m) (groundInstance r env) envD = .ok
+  | [], acc, h => by simp only [scanDataInstances, ScanResult.cont.injEq] at h; exact ⟨h, by simp⟩
+  | env :: envs, acc, h => by
+    simp only [scanDataInstances] at h
+    cases he : DataModelCheck.enumDataEnvs m (groundInstance r env).body (groundInstance r env).dVars with
+    | none => simp [he] at h
+    | some envsD =>
+      simp only [he] at h
+      cases hs : scanDataEnvs m maxBatch (groundInstance r env) envsD acc with
+      | abort => simp [hs] at h
+      | full _ => simp [hs] at h
+      | cont a =>
+        simp only [hs] at h
+        obtain ⟨ha, hrest⟩ := scanDataInstances_cont_nil envs a h
+        subst ha
+        obtain ⟨hacc, hcur⟩ := scanDataEnvs_cont_nil m envsD acc hs
+        refine ⟨hacc, fun e he' => ?_⟩
+        rcases List.mem_cons.mp he' with rfl | hm
+        · exact ⟨envsD, he, hcur⟩
+        · exact hrest e hm
+
+def ruleCheckedOk (m : SROIQDModel) (namedInds : List IRI) (r : SWRLRule) : Prop :=
+  ∀ env ∈ filteredVarAssignments m namedInds r.body r.iVars,
+    if r.hasDVars || r.hasBuiltins then
+      ∃ envsD, DataModelCheck.enumDataEnvs m (groundInstance r env).body (groundInstance r env).dVars = some envsD ∧
+        ∀ envD ∈ envsD,
+          DataModelCheck.checkDataRule m (evalGroundAtomInModel m) (groundInstance r env) envD = .ok
+    else
+      checkGroundRule m (groundInstance r env) = .ok
+
 theorem scanRules_nil {namedInds : List IRI} {maxBatch : Nat} :
     ∀ rules acc, scanRules m namedInds maxBatch rules acc = some [] →
-      acc = [] ∧ ∀ r ∈ rules, ∀ env ∈ filteredVarAssignments m namedInds r.body r.iVars,
-        checkGroundRule m (groundInstance r env) = .ok
+      acc = [] ∧ ∀ r ∈ rules, ruleCheckedOk m namedInds r
   | [], acc, h => by
     simp only [scanRules, Option.some.injEq, List.reverse_eq_nil_iff] at h
     exact ⟨h, by simp⟩
   | r :: rs, acc, h => by
     simp only [scanRules] at h
-    split at h
-    · cases h
-    · rename_i acc' hs
-      simp only [Option.some.injEq, List.reverse_eq_nil_iff] at h
-      exact absurd h (scanInstances_full_ne m _ _ _ hs)
-    · rename_i acc' hs
-      obtain ⟨hacc', hrest⟩ := scanRules_nil rs acc' h
-      subst hacc'
-      obtain ⟨hacc, hr⟩ := scanInstances_cont_nil m _ _ hs
-      refine ⟨hacc, fun r' hr' => ?_⟩
-      rcases List.mem_cons.mp hr' with rfl | hm
-      · exact hr
-      · exact hrest r' hm
+    by_cases hd : (r.hasDVars || r.hasBuiltins) = true
+    · simp only [hd, ↓reduceIte] at h
+      split at h
+      · cases h
+      · rename_i acc' hs
+        simp only [Option.some.injEq, List.reverse_eq_nil_iff] at h
+        exact absurd h (scanDataInstances_full_ne m _ _ _ hs)
+      · rename_i acc' hs
+        obtain ⟨hacc', hrest⟩ := scanRules_nil rs acc' h
+        subst hacc'
+        obtain ⟨hacc, hr⟩ := scanDataInstances_cont_nil m _ _ hs
+        refine ⟨hacc, fun r' hr' => ?_⟩
+        rcases List.mem_cons.mp hr' with rfl | hm
+        · intro env henv; simp only [hd, ↓reduceIte]; exact hr env henv
+        · exact hrest r' hm
+    · simp only [hd, ↓reduceIte] at h
+      split at h
+      · cases h
+      · rename_i acc' hs
+        simp only [Option.some.injEq, List.reverse_eq_nil_iff] at h
+        exact absurd h (scanInstances_full_ne m _ _ _ hs)
+      · rename_i acc' hs
+        obtain ⟨hacc', hrest⟩ := scanRules_nil rs acc' h
+        subst hacc'
+        obtain ⟨hacc, hr⟩ := scanInstances_cont_nil m _ _ hs
+        refine ⟨hacc, fun r' hr' => ?_⟩
+        rcases List.mem_cons.mp hr' with rfl | hm
+        · intro env henv; simp only [hd, ↓reduceIte]; exact hr env henv
+        · exact hrest r' hm
 
 /-- A rule all of whose candidate ground instances check `ok` holds in the model. -/
 theorem satisfiesDLSafeRule_of_groundOk (bSem : BuiltinSemantics datatypeMap)
@@ -2464,19 +2650,66 @@ theorem satisfiesDLSafeRule_of_groundOk (bSem : BuiltinSemantics datatypeMap)
       exact (hsubst a).mp
         ((evalGroundAtomInModel_sound m defs hlit hbi bSem σI σD _ true (hh _ hmem)).mp rfl)
 
+/-- A rule all of whose candidate ground (and data) instances check `ok` holds in `m` under
+    `stdBuiltinSem`. -/
+theorem satisfiesDLSafeRule_of_ruleCheckedOk {namedInds : List IRI} {r : SWRLRule}
+    (hok : ruleCheckedOk m namedInds r) :
+    satisfiesDLSafeRule stdBuiltinSem namedInds (modelInterp m defs hlit hbi) r := by
+  by_cases hd : (r.hasDVars || r.hasBuiltins) = true
+  · classical
+    intro σI σD hbound hbody a ha
+    let f : IRI → IRI := fun v => if hv : v ∈ r.iVars then Classical.choose (hbound v hv) else ""
+    have hf : ∀ v ∈ r.iVars, f v ∈ namedInds ∧ σI v = m.nomVal (f v) := by
+      intro v hv
+      have hs := Classical.choose_spec (hbound v hv)
+      simp only [f, hv, dite_true]
+      exact hs
+    have hcand : ∀ v ∈ r.iVars, f v ∈ candidateIndsForVar m namedInds r.body v := fun v hv =>
+      mem_candidateIndsForVar m defs hlit hbi stdBuiltinSem σI σD (hf v hv).1 (hf v hv).2 hbody
+    have hck := hok _ (mem_filteredVarAssignments m f r.iVars hcand)
+    simp only [hd, ↓reduceIte] at hck
+    obtain ⟨envsD, henum, hallOk⟩ := hck
+    let envI := (r.iVars.map fun u => (u, f u)).map fun (u, a) => (u, Individual.named a)
+    have hσ : applyEnvI (modelInterp m defs hlit hbi) envI σI = σI := by
+      funext v
+      by_cases hv : v ∈ r.iVars
+      · simp only [applyEnvI, envI, lookup_map_pairs, hv, ↓reduceIte]
+        exact ((hf v hv).2).symm
+      · simp only [applyEnvI, envI, lookup_map_pairs, hv, ↓reduceIte]
+    have hD : applyEnvD (modelInterp m defs hlit hbi) [] σD = σD := by funext v; rfl
+    have hsubst : ∀ x, atomHolds stdBuiltinSem (modelInterp m defs hlit hbi) σI σD (x.subst envI []) ↔
+        atomHolds stdBuiltinSem (modelInterp m defs hlit hbi) σI σD x := by
+      intro x; rw [atomHolds_subst_iff, hσ, hD]
+    have hbody1 : ∀ b ∈ (groundInstance r (r.iVars.map fun u => (u, f u))).body,
+        atomHolds stdBuiltinSem (modelInterp m defs hlit hbi) σI σD b := by
+      intro b hb
+      simp only [groundInstance, SWRLRule.subst] at hb
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hb
+      exact (hsubst x).mpr (hbody x hx)
+    have hhead1 := DataModelCheck.dataRule_ok_sound
+      (fun a res σI' σD' he => evalGroundAtomInModel_sound m defs hlit hbi stdBuiltinSem σI' σD' a res he)
+      henum hallOk σI σD hbody1
+    have hmem : a.subst envI [] ∈ (groundInstance r (r.iVars.map fun u => (u, f u))).head := by
+      simp only [groundInstance, SWRLRule.subst]; exact List.mem_map_of_mem ha
+    exact (hsubst a).mp (hhead1 _ hmem)
+  · apply satisfiesDLSafeRule_of_groundOk m defs hlit hbi stdBuiltinSem
+    intro env henv
+    have hck := hok env henv
+    simpa [hd] using hck
+
 end GroundCheckSoundness
 
-/-- Soundness of the ground rule check: when `findViolatedGroundRules` finds no violated
-    instance, every rule holds in the model's interpretation (for any reinterpretation of
-    defined datatypes and any built-in semantics; the check never evaluates built-ins). -/
-theorem findViolatedGroundRules_sound (bSem : BuiltinSemantics datatypeMap) {m : SROIQDModel}
+/-- Soundness of the ground (and data-variable) rule check: when `findViolatedGroundRules`
+    finds no violated instance, every rule holds in the model's interpretation under
+    `stdBuiltinSem`. -/
+theorem findViolatedGroundRules_sound {m : SROIQDModel}
     {namedInds : List IRI} {rules : List SWRLRule} {maxBatch : Nat}
     (h : findViolatedGroundRules m namedInds rules maxBatch = some [])
     (defs : Normalize.DatatypeDefs) (hlit : defs.lookup literalDatatype = none)
     (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none) :
-    ∀ r ∈ rules, satisfiesDLSafeRule bSem namedInds
+    ∀ r ∈ rules, satisfiesDLSafeRule stdBuiltinSem namedInds
       (Normalize.withExpandedDefs m.toInterpretation defs hlit hbi) r := fun r hr =>
-  satisfiesDLSafeRule_of_groundOk m defs hlit hbi bSem ((scanRules_nil m rules [] h).2 r hr)
+  satisfiesDLSafeRule_of_ruleCheckedOk m defs hlit hbi ((scanRules_nil m rules [] h).2 r hr)
 
 /-- A model accepted by `checkModel` for the normalized ontology, in which every rule holds
     (after reinterpreting defined datatypes), shows the ontology satisfiable with the rules. -/
@@ -2497,28 +2730,28 @@ theorem satisfiableWithRules_of_checkModel_of_rules (bSem : BuiltinSemantics dat
 
 /-- End-to-end soundness of a satisfiable verdict of the CEGAR loop: a model that passes
     `checkModel` on the normalized ontology and has no violated ground rule instance shows the
-    ontology satisfiable with the rules. -/
-theorem satisfiableWithRules_of_checkModel (bSem : BuiltinSemantics datatypeMap)
+    ontology satisfiable with the rules under `stdBuiltinSem`. -/
+theorem satisfiableWithRules_of_checkModel
     {o : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem} {m : SROIQDModel}
     {namedInds : List IRI} {rules : List SWRLRule} {maxBatch : Nat}
     (hn : Normalize.normalizeWithDefs o = some (defs, p)) (hc : checkModel p m = true)
     (hr : findViolatedGroundRules m namedInds rules maxBatch = some []) :
-    SatisfiableWithRules datatypeMap bSem namedInds o rules :=
-  satisfiableWithRules_of_checkModel_of_rules bSem hn hc fun hlit hbi =>
-    findViolatedGroundRules_sound bSem hr defs hlit hbi
+    SatisfiableWithRules datatypeMap stdBuiltinSem namedInds o rules :=
+  satisfiableWithRules_of_checkModel_of_rules stdBuiltinSem hn hc fun hlit hbi =>
+    findViolatedGroundRules_sound hr defs hlit hbi
 
 /-- `FastWitness.satisfies` is sound: a `true` answer shows `ontology ++ extra` satisfiable with
-    the witness's rules. -/
-theorem FastWitness.satisfies_sound (bSem : BuiltinSemantics datatypeMap) (w : FastWitness)
+    the witness's rules under `stdBuiltinSem`. -/
+theorem FastWitness.satisfies_sound (w : FastWitness)
     {extra : List Axiom} (h : w.satisfies extra = true) :
-    SatisfiableWithRules datatypeMap bSem w.namedInds (w.ontology ++ extra) w.lazyRules := by
+    SatisfiableWithRules datatypeMap stdBuiltinSem w.namedInds (w.ontology ++ extra) w.lazyRules := by
   unfold FastWitness.satisfies at h
   simp only [Bool.and_eq_true] at h
   obtain ⟨_, h2⟩ := h
   split at h2
   · rename_i defs p hn
     simp only [Bool.and_eq_true] at h2
-    exact satisfiableWithRules_of_checkModel bSem hn h2.2 w.rulesOk
+    exact satisfiableWithRules_of_checkModel hn h2.2 w.rulesOk
   · cases h2
 
 
@@ -2829,9 +3062,9 @@ private theorem patchModel_shape {m : SROIQDModel} {closed : Sabrina.ALC.RoleThe
 /-- `FastWitness.satisfiesPatched` is sound: a `true` answer shows `ontology ++ [ax]` satisfiable
     with the witness's rules. The rules that mention no changed name are covered by `rulesOk`
     through the patched model, which evaluates them as the witness model does. -/
-theorem FastWitness.satisfiesPatched_sound (bSem : BuiltinSemantics datatypeMap) (w : FastWitness)
+theorem FastWitness.satisfiesPatched_sound (w : FastWitness)
     {ax : Axiom} (h : w.satisfiesPatched ax = true) :
-    SatisfiableWithRules datatypeMap bSem w.namedInds (w.ontology ++ [ax]) w.lazyRules := by
+    SatisfiableWithRules datatypeMap stdBuiltinSem w.namedInds (w.ontology ++ [ax]) w.lazyRules := by
   unfold FastWitness.satisfiesPatched at h
   simp only [Bool.and_eq_true] at h
   obtain ⟨_, h2⟩ := h
@@ -2844,21 +3077,26 @@ theorem FastWitness.satisfiesPatched_sound (bSem : BuiltinSemantics datatypeMap)
       simp only [Bool.and_eq_true, beq_iff_eq] at h2
       obtain ⟨⟨_, hcheck⟩, hfv⟩ := h2
       obtain ⟨atoms, edges, rfl, hA, hE⟩ := patchModel_shape hpatch
-      refine satisfiableWithRules_of_checkModel_of_rules bSem hn hcheck fun hlit hbi r hr => ?_
-      by_cases hm : changed.any (ruleMentions · r) = true
-      · exact findViolatedGroundRules_sound bSem hfv defs hlit hbi r (List.mem_filter.mpr ⟨hr, hm⟩)
-      · have hnm : ∀ t ∈ changed, ruleMentions t r = false := fun t ht => by
+      refine satisfiableWithRules_of_checkModel_of_rules stdBuiltinSem hn hcheck fun hlit hbi r hr => ?_
+      by_cases hm : (changed.any (ruleMentions · r) || r.hasDVars || r.hasBuiltins) = true
+      · exact findViolatedGroundRules_sound hfv defs hlit hbi r (List.mem_filter.mpr ⟨hr, hm⟩)
+      · simp only [Bool.or_eq_true, not_or] at hm
+        obtain ⟨⟨hmc, hnd⟩, hnb⟩ := hm
+        have hnm : ∀ t ∈ changed, ruleMentions t r = false := fun t ht => by
           cases hc : ruleMentions t r
           · rfl
-          · exact absurd (List.any_eq_true.mpr ⟨t, ht, hc⟩) hm
+          · exact absurd (List.any_eq_true.mpr ⟨t, ht, hc⟩) hmc
         have hbody : ∀ t ∈ changed, ∀ a ∈ r.body, atomMentions t a = false :=
           fun t ht => (ruleMentions_false (hnm t ht)).1
         have hhead : ∀ t ∈ changed, ∀ a ∈ r.head, atomMentions t a = false :=
           fun t ht => (ruleMentions_false (hnm t ht)).2
-        apply satisfiesDLSafeRule_of_groundOk (modelWithGraph w.model atoms edges) defs hlit hbi bSem
+        apply satisfiesDLSafeRule_of_groundOk (modelWithGraph w.model atoms edges) defs hlit hbi stdBuiltinSem
         intro env henv
         rw [filteredVarAssignments_patched hA hE hbody] at henv
         have hok := (scanRules_nil w.model w.lazyRules [] w.rulesOk).2 r hr env henv
+        have hndb : (r.hasDVars || r.hasBuiltins) = false := by
+          cases h1 : r.hasDVars <;> cases h2 : r.hasBuiltins <;> simp_all
+        simp only [hndb, Bool.false_eq_true, ↓reduceIte] at hok
         have hgb : ∀ t ∈ changed, ∀ a ∈ (groundInstance r env).body, atomMentions t a = false := by
           intro t ht a ha
           simp only [groundInstance, SWRLRule.subst] at ha

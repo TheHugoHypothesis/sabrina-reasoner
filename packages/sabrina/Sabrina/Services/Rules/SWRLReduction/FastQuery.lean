@@ -139,6 +139,30 @@ def entailsFast? (o : Ontology) (rules : List SWRLRule) (declInds : List IRI) (q
       else fastEntailsConsistent o rules decls names cert P w? qAx negAx
     | _ => none
 
+/-- Exact rule-aware entailment via pure data-aware CEGAR (`decideWithSWRLDataCegar?`),
+    covering open data sources (both small and large ABoxes) without requiring
+    `concreteGroundingExact`. Proved exact under `realDatatypeMap`/`realBuiltinSem` by
+    `entailsFastDataCegar_sound`. -/
+def entailsFastDataCegar? (o : Ontology) (rules : List SWRLRule) (declInds : List IRI)
+    (qAx : Axiom) : Option InclusionVerdict :=
+  match Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx with
+  | none => none
+  | some negAx =>
+    if o.realFree && qAx.realFree && !negAx.realFree then none else
+    let names := collectNamedIndividuals o rules (declInds ++ axiomNamedInds qAx)
+    match decideWithSWRLDataCegar? o names rules with
+    | .ok (some false, _) => some .inconsistent
+    | .ok (some true, _) =>
+      match decideWithSWRLDataCegar? (negAx :: o) names rules with
+      | .ok (some false, _) => some .entailed
+      | .ok (some true, _) =>
+        match decideWithSWRLDataCegar? (qAx :: o) names rules with
+        | .ok (some false, _) => some .refuted
+        | .ok (some true, _) => some .independent
+        | _ => none
+      | _ => none
+    | _ => none
+
 /-! ## Proofs -/
 
 section Ext
@@ -295,8 +319,8 @@ theorem cegarLoop_witness {baseOnt : Ontology} {namedInds : List IRI} {lazyRules
               · exact cegarLoop_witness n _ h
             · cases h
           · simp at h
-        · cases h
-      · cases h
+        · split at h <;> simp at h
+      · split at h <;> simp at h
     · cases h
 
 /-- **The consistency model answers for the ontology**: when the fast check finds the ontology
@@ -314,8 +338,8 @@ theorem fastWitness_sound {o : Ontology} {namedInds : List IRI} {rules : List SW
   unfold decideWithSWRLFastWitness? at h
   split at h
   · simp [pure, Except.pure] at h
-  · simp only [bind, Except.bind, pure, Except.pure, ho, hr, Bool.and_self, Bool.not_true,
-      Bool.false_or] at h
+  · simp only [bind, Except.bind, pure, Except.pure, ho, hr, hx, Bool.and_self, Bool.not_true,
+      Bool.false_and, Bool.false_or, Bool.false_eq_true, ↓reduceIte] at h
     split at h
     · simp [throw, throwThe, MonadExceptOf.throw] at h
     · split at h
@@ -542,9 +566,9 @@ theorem fastSat_sound {o : Ontology} {rules : List SWRLRule} {decls : List IRI}
       obtain ⟨hn, hsound⟩ := fastWitness_sound ho hr hx (hW w hw)
       refine hsound extra hgate ?_
       rcases hany with hs | hp
-      · exact FastWitness.satisfies_sound stdBuiltinSem w hs
+      · exact FastWitness.satisfies_sound w hs
       · split at hp
-        · exact FastWitness.satisfiesPatched_sound stdBuiltinSem w hp
+        · exact FastWitness.satisfiesPatched_sound w hp
         · cases hp
   · simp only [hbm, Bool.false_eq_true, ↓reduceIte] at h
     exact fastDecide_sound hr h
@@ -730,6 +754,81 @@ theorem entailsFast_sound {o : Ontology} {rules : List SWRLRule} {declInds : Lis
       subst hw'
       exact hstart
   · cases h
+
+/-- **Data-aware CEGAR entailment is sound and complete for the official OWL 2 + SWRL semantics**
+    on any real-free ontology, real-free query, and real-safe rules — **without** requiring
+    `concreteGroundingExact`. -/
+theorem entailsFastDataCegar_sound {o : Ontology} {rules : List SWRLRule} {declInds : List IRI}
+    {qAx : Axiom} {v : InclusionVerdict}
+    (ho : o.realFree = true) (hr : rulesRealSafeBuiltins rules = true) (hq : qAx.realFree = true)
+    (h : entailsFastDataCegar? o rules declInds qAx = some v) :
+    FastVerdictSpec (collectNamedIndividuals o rules (declInds ++ axiomNamedInds qAx))
+      o rules qAx v := by
+  unfold entailsFastDataCegar? at h
+  cases hneg : Sabrina.OWL2.SROIQD.Termination.ExactQuery.negateQueryAxiom qAx with
+  | none => simp [hneg] at h
+  | some negAx =>
+    simp only [hneg, ho, hq, Bool.true_and] at h
+    split at h
+    · cases h
+    rename_i hnegNotFalse
+    have hnegRF : negAx.realFree = true := by simpa using hnegNotFalse
+    have hnegOntRF : Ontology.realFree (negAx :: o) = true := by
+      simp only [Ontology.realFree, List.all_cons, Bool.and_eq_true]; exact ⟨hnegRF, ho⟩
+    have hqOntRF : Ontology.realFree (qAx :: o) = true := by
+      simp only [Ontology.realFree, List.all_cons, Bool.and_eq_true]; exact ⟨hq, ho⟩
+    generalize collectNamedIndividuals o rules (declInds ++ axiomNamedInds qAx) = names at h ⊢
+    have hcex := counterexample_satWithRules_iff realBuiltinSem names o rules hneg
+    cases h0 : decideWithSWRLDataCegar? o names rules with
+    | error _ => simp [h0] at h
+    | ok r0 =>
+      rcases r0 with ⟨b0, w0⟩
+      cases b0 with
+      | none => simp [h0] at h
+      | some c0 =>
+        cases c0 with
+        | false =>
+          simp only [h0, Option.some.injEq] at h
+          subst h
+          exact fun hs => absurd ((decideWithSWRLDataCegar_sound ho hr h0).mpr hs) (by simp)
+        | true =>
+          simp only [h0] at h
+          have hcons : SatisfiableWithRules realDatatypeMap realBuiltinSem names o rules :=
+            (decideWithSWRLDataCegar_sound ho hr h0).mp rfl
+          cases h1 : decideWithSWRLDataCegar? (negAx :: o) names rules with
+          | error _ => simp [h1] at h
+          | ok r1 =>
+            rcases r1 with ⟨b1, w1⟩
+            cases b1 with
+            | none => simp [h1] at h
+            | some c1 =>
+              cases c1 with
+              | false =>
+                simp only [h1, Option.some.injEq] at h
+                subst h
+                refine ⟨hcons, Classical.byContradiction fun hne => ?_⟩
+                exact absurd ((decideWithSWRLDataCegar_sound hnegOntRF hr h1).mpr (hcex.mpr hne)) (by simp)
+              | true =>
+                simp only [h1] at h
+                have hne : ¬ EntailsWithRules realDatatypeMap realBuiltinSem names o rules [qAx] :=
+                  hcex.mp ((decideWithSWRLDataCegar_sound hnegOntRF hr h1).mp rfl)
+                cases h2 : decideWithSWRLDataCegar? (qAx :: o) names rules with
+                | error _ => simp [h2] at h
+                | ok r2 =>
+                  rcases r2 with ⟨b2, w2⟩
+                  cases b2 with
+                  | none => simp [h2] at h
+                  | some c2 =>
+                    cases c2 with
+                    | false =>
+                      simp only [h2, Option.some.injEq] at h
+                      subst h
+                      exact ⟨hcons, fun hs =>
+                        absurd ((decideWithSWRLDataCegar_sound hqOntRF hr h2).mpr hs) (by simp)⟩
+                    | true =>
+                      simp only [h2, Option.some.injEq] at h
+                      subst h
+                      exact ⟨(decideWithSWRLDataCegar_sound hqOntRF hr h2).mp rfl, hne⟩
 
 end Main
 

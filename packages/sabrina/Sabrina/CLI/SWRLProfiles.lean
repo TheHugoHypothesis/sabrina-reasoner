@@ -170,6 +170,18 @@ def withQueryRealSemantics (fields : List (String × Json))
       (k, toJson ok)
     else (k, v)) ++ closedQ
 
+/-- Upgrade `swrl_grounding_exact`, `lean_verified`, and (when real-free + real-safe)
+    `real_semantics_certified` for an answer decided by `decideWithSWRLDataCegar?` or
+    `entailsFastDataCegar?` (`decideWithSWRLDataCegar_sound`, `entailsFastDataCegar_sound`). -/
+def withDataCegarExact (fields : List (String × Json))
+    (closure : FunctionalSyntax.ResolvedOFNClosure) (extraRealFree : Bool := true) :
+    List (String × Json) :=
+  let realOk := closure.ontology.realFree && extraRealFree &&
+    SWRL.rulesRealSafeBuiltins closure.rules
+  let base := fields.filter fun (k, _) =>
+    k != dataClosedKey && k != "lean_verified" && k != realSemanticsKey
+  (dataClosedKey, toJson true) :: (realSemanticsKey, toJson realOk) :: base
+
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
     response fields. -/
 def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure)
