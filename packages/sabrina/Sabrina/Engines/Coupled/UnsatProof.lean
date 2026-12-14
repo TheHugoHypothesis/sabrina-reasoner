@@ -448,15 +448,18 @@ private partial def PState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) 
   -- 6. Role chains (fire 2-step / k-step chains only when new edges were added)
   if !c.chains.isEmpty && ps.branch.edges.size > ps.chainsCheckedEdges then
     let mut chainsByPair : Std.HashMap (Nat × Nat) (Array (Nat × Nat)) := {}
+    let mut chainFirst : Std.HashSet Nat := {}
     for ci in [0:c.chains.size] do
       let ch := c.chains[ci]!
       if ch.body.size == 2 then
         let key := (ch.body[0]!, ch.body[1]!)
+        chainFirst := chainFirst.insert ch.body[0]!
         chainsByPair := chainsByPair.alter key fun o => some ((o.getD #[]).push (ch.head, ci))
     let mut firedChain := false
     if !chainsByPair.isEmpty then
       for u in ps.activeNodes do
         for (e0, mid) in ps.outEdges.getD u #[] do
+          if !chainFirst.contains e0 then continue
           for (e1, w) in ps.outEdges.getD mid #[] do
             if let some heads := chainsByPair[(e0, e1)]? then
               for (head, ci) in heads do
@@ -497,7 +500,8 @@ private def PState.stateHash (ps : PState) : UInt64 := Id.run do
 /-- Exact proof-producing tableau search for UNSAT (`IntRefute`) with global call budget
     and failed-state memoization (`failed` hashes). -/
 private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
-    (budget : Nat) (ps0 : PState) (failed : Std.HashSet UInt64 := {}) :
+    (budget : Nat) (ps0 : PState) (failed : Std.HashSet UInt64 := {})
+    (maxAnonNodes : Nat := 128) (useChainPrio : Bool := false) :
     Option IntRefute × Nat × Std.HashSet UInt64 := Id.run do
   if budget == 0 then return (none, 0, failed)
   let mut rem := budget - 1
@@ -543,11 +547,11 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
           let lClash := immClashes u l
           let rClash := immClashes u r
           if lClash || rClash then
-            let (pfL?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u l) failed
+            let (pfL?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u l) failed maxAnonNodes useChainPrio
             let some pfL := pfL? | return failOut rem1 f1
             if checkIntRefute c sctx.ix sctx.st ps.branch pfL then
               return (some (wrapPSteps steps pfL), rem1, f1)
-            let (pfR?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u r) f1
+            let (pfR?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u r) f1 maxAnonNodes useChainPrio
             let some pfR := pfR? | return failOut rem2 f2
             if checkIntRefute c sctx.ix sctx.st ps.branch pfR then
               return (some (wrapPSteps steps pfR), rem2, f2)
@@ -555,9 +559,9 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
 
   -- Priority 1: `.max cnt sRole d` qualifier choice, `.max`-relevant existentials, & merge
   let expandExist := fun (u j ρ f cnt : Nat) (rem : Nat) (f0 : Std.HashSet UInt64) => Id.run do
-    -- At most 128 anonymous nodes; nodes introduced for individuals (`nomNodes`) do not count,
+    -- At most `maxAnonNodes` anonymous nodes; nodes introduced for individuals (`nomNodes`) do not count,
     -- or a large ABox would leave no room for any existential.
-    if ps.branch.nextNode + cnt > 128 + ps.nomNodes.size then return failOut rem f0
+    if ps.branch.nextNode + cnt > maxAnonNodes + ps.nomNodes.size then return failOut rem f0
     let base := ps.branch.nextNode
     let b' := ps.branch.addMinWitnesses u ρ f cnt
     let mut ps' : PState := { ps with
@@ -623,7 +627,7 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                   steps' := steps'.push (.existIntro w u rE fu ku)
                   if let some cl := ps'.clash then
                     return (some (wrapPSteps steps' cl), rem, f0)
-    let (pf?, rem1, f1) := proveUnsatAux c sctx rem ps' f0
+    let (pf?, rem1, f1) := proveUnsatAux c sctx rem ps' f0 maxAnonNodes useChainPrio
     match pf? with
     | some pf => return (some (wrapPSteps steps' pf), rem1, f1)
     | none => return failOut rem1 f1
@@ -654,9 +658,9 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
               | some nd => ps.branch.hasLabel w nd | none => false
             if !hasD && !hasNegD then
               if let some nd := sctx.dualOf.getD d none then
-                let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx w d) failed
+                let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx w d) failed maxAnonNodes useChainPrio
                 let some pfPos := pfPos? | return failOut rem1 f1
-                let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx w nd) f1
+                let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx w nd) f1 maxAnonNodes useChainPrio
                 let some pfNeg := pfNeg? | return failOut rem2 f2
                 return (some (wrapPSteps steps (.choose w d nd pfPos pfNeg)), rem2, f2)
           -- 1b. If `cnt + 1` qualified neighbors exist, apply `maxMerge`
@@ -676,7 +680,7 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                 let wb := ws[bIdx]!
                 if !ps.branch.negs.contains (wa, wb) && !ps.branch.negs.contains (wb, wa) then
                   let psM := ps.applyMerge wa wb
-                  let (pfM?, remM, fM) := proveUnsatAux c sctx rem psM failed
+                  let (pfM?, remM, fM) := proveUnsatAux c sctx rem psM failed maxAnonNodes useChainPrio
                   rem := remM
                   failed := fM
                   let some pfM := pfM? | return failOut rem failed
@@ -717,11 +721,11 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                   if !ps.branch.hasLabel u k then
                     if let some nk := sctx.dualOf.getD k none then
                       if !ps.branch.hasLabel u nk then
-                        let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                        let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed maxAnonNodes useChainPrio
                         let some pfPos := pfPos? | return failOut rem1 f1
                         if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
                           return (some (wrapPSteps steps pfPos), rem1, f1)
-                        let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                        let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1 maxAnonNodes useChainPrio
                         let some pfNeg := pfNeg? | return failOut rem2 f2
                         if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
                           return (some (wrapPSteps steps pfNeg), rem2, f2)
@@ -782,11 +786,11 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                         pick? := some (k, nk); break
                     | none => pure ()
               if let some (k, nk) := pick? then
-                let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed maxAnonNodes useChainPrio
                 let some pfPos := pfPos? | return failOut rem1 f1
                 if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
                   return (some (wrapPSteps steps pfPos), rem1, f1)
-                let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1 maxAnonNodes useChainPrio
                 let some pfNeg := pfNeg? | return failOut rem2 f2
                 if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
                   return (some (wrapPSteps steps pfNeg), rem2, f2)
@@ -812,13 +816,14 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                   if missCnt == 1 then
                     let k := missK
                     if let some nk := sctx.dualOf.getD k none then
+                      let nkIsAll := useChainPrio && match t.nodes.getD nk .top with | .all .. => true | _ => false
                       if !ps.branch.hasLabel u nk &&
-                          (sctx.unsupAllByNegFiller.contains nk || sctx.tboxAllByNegFiller.contains nk) then
-                        let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                          (nkIsAll || sctx.unsupAllByNegFiller.contains nk || sctx.tboxAllByNegFiller.contains nk) then
+                        let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed maxAnonNodes useChainPrio
                         let some pfPos := pfPos? | return failOut rem1 f1
                         if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
                           return (some (wrapPSteps steps pfPos), rem1, f1)
-                        let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                        let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1 maxAnonNodes useChainPrio
                         let some pfNeg := pfNeg? | return failOut rem2 f2
                         if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
                           return (some (wrapPSteps steps pfNeg), rem2, f2)
@@ -839,11 +844,11 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                       if let some nl := sctx.dualOf.getD lhs none then
                         if !ps.branch.hasLabel u nl &&
                             (sctx.isNegRhs.getD nl false || uDisjArgs.contains lhs) then
-                          let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u lhs) failed
+                          let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u lhs) failed maxAnonNodes useChainPrio
                           let some pfPos := pfPos? | return failOut rem1 f1
                           if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
                             return (some (wrapPSteps steps pfPos), rem1, f1)
-                          let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nl) f1
+                          let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nl) f1 maxAnonNodes useChainPrio
                           let some pfNeg := pfNeg? | return failOut rem2 f2
                           if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
                             return (some (wrapPSteps steps pfNeg), rem2, f2)
@@ -866,35 +871,80 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
       let lIsDisj := match t.nodes.getD l .top with | .disj .. => true | _ => false
       let rIsDisj := match t.nodes.getD r .top with | .disj .. => true | _ => false
       if lIsDisj && !rIsDisj then
-        let (pfR?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u r) failed
+        let (pfR?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u r) failed maxAnonNodes useChainPrio
         let some pfR := pfR? | return failOut rem1 f1
         if checkIntRefute c sctx.ix sctx.st ps.branch pfR then
           return (some (wrapPSteps steps pfR), rem1, f1)
-        let (pfL?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u l) f1
+        let (pfL?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u l) f1 maxAnonNodes useChainPrio
         let some pfL := pfL? | return failOut rem2 f2
         if checkIntRefute c sctx.ix sctx.st ps.branch pfL then
           return (some (wrapPSteps steps pfL), rem2, f2)
         return (some (wrapPSteps steps (.disjElim u j pfL pfR)), rem2, f2)
       else
-        let (pfL?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u l) failed
+        let (pfL?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u l) failed maxAnonNodes useChainPrio
         let some pfL := pfL? | return failOut rem1 f1
         -- Dependency-directed backjump: if `pfL` already checks on `ps.branch`, skip `r`!
         if checkIntRefute c sctx.ix sctx.st ps.branch pfL then
           return (some (wrapPSteps steps pfL), rem1, f1)
-        let (pfR?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u r) f1
+        let (pfR?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u r) f1 maxAnonNodes useChainPrio
         let some pfR := pfR? | return failOut rem2 f2
         if checkIntRefute c sctx.ix sctx.st ps.branch pfR then
           return (some (wrapPSteps steps pfR), rem2, f2)
         return (some (wrapPSteps steps (.disjElim u j pfL pfR)), rem2, f2)
 
     -- Priority 3: Unexpanded `.some ρ f` / `.min cnt ρ f`
-    -- Prefer existentials constrained by an `.all` on `u` (direct clash triggers) before unconstrained ones.
-    let nodeCap := 128 + ps.nomNodes.size
+    -- Prefer existentials constrained by an `.all` or role-absorbed `AllByNegFiller` on `u` (Tier 1),
+    -- then existentials whose role participates in a role chain leading to any active `.all` on the
+    -- branch (Tier 2), before unconstrained existentials (Tier 3).
+    let nodeCap := maxAnonNodes + ps.nomNodes.size
+    let mut chainExist? : Option (Nat × Nat × Nat × Nat × Nat) := none
     let mut fallbackExist? : Option (Nat × Nat × Nat × Nat × Nat) := none
     if ps.branch.nextNode < nodeCap then
+      let chainRelRoles : Std.HashSet Nat := if !useChainPrio || c.chains.isEmpty then {} else Id.run do
+        let mut rel : Std.HashSet Nat := {}
+        for u0 in ps.activeNodes do
+          for j0 in ps.labelLists.getD u0 #[] do
+            if let .all ρ' _ := t.nodes.getD j0 .top then
+              rel := rel.insert ρ'
+            if sctx.isNegRhs.getD j0 false then
+              let arrT := sctx.tboxAllByNegFiller.getD j0 #[]
+              if arrT.size ≤ 64 then
+                for (_, ρ') in arrT do
+                  rel := rel.insert (sctx.ix.inverse.getD ρ' ρ')
+              let arrU := sctx.unsupAllByNegFiller.getD j0 #[]
+              if arrU.size ≤ 64 then
+                for (_, ρ', _) in arrU do
+                  rel := rel.insert (sctx.ix.inverse.getD ρ' ρ')
+        if rel.isEmpty then return {}
+        let mut changed := true
+        while changed do
+          changed := false
+          for ch in c.chains do
+            if (sctx.ix.superRoles.getD ch.head #[]).any rel.contains then
+              for rb in ch.body do
+                if !rel.contains rb then
+                  rel := rel.insert rb
+                  changed := true
+        return rel
       for u in grp do
-        let allRolesU : Array Nat := (ps.labelLists.getD u #[]).filterMap fun j =>
-          match t.nodes.getD j .top with | .all ρ' _ => some ρ' | _ => none
+        let allRolesU : Array Nat := if !useChainPrio then
+            (ps.labelLists.getD u #[]).filterMap fun j =>
+              match t.nodes.getD j .top with | .all ρ' _ => some ρ' | _ => none
+          else Id.run do
+            let mut rs : Array Nat := #[]
+            for j in ps.labelLists.getD u #[] do
+              if let .all ρ' _ := t.nodes.getD j .top then
+                rs := rs.push ρ'
+              if sctx.isNegRhs.getD j false then
+                let arrT := sctx.tboxAllByNegFiller.getD j #[]
+                if arrT.size ≤ 64 then
+                  for (_, ρ') in arrT do
+                    rs := rs.push (sctx.ix.inverse.getD ρ' ρ')
+                let arrU := sctx.unsupAllByNegFiller.getD j #[]
+                if arrU.size ≤ 64 then
+                  for (_, ρ', _) in arrU do
+                    rs := rs.push (sctx.ix.inverse.getD ρ' ρ')
+            return rs
         for j in ps.labelLists.getD u #[] do
           if ps.expanded.contains (u, j) then continue
           let needCnt? : Option (Nat × Nat × Nat) := match t.nodes.getD j .top with
@@ -912,10 +962,15 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
             | _ => none
           if let some (ρ, f, cnt) := needCnt? then
             if ps.branch.nextNode + cnt ≤ nodeCap then
-              if !allRolesU.isEmpty && (sctx.ix.superRoles.getD ρ #[]).any allRolesU.contains then
+              let sups := sctx.ix.superRoles.getD ρ #[]
+              if !allRolesU.isEmpty && sups.any allRolesU.contains then
                 return expandExist u j ρ f cnt rem failed
+              if chainExist?.isNone && !chainRelRoles.isEmpty && sups.any chainRelRoles.contains then
+                chainExist? := some (u, j, ρ, f, cnt)
               if fallbackExist?.isNone then
                 fallbackExist? := some (u, j, ρ, f, cnt)
+    if let some (u, j, ρ, f, cnt) := chainExist? then
+      return expandExist u j ρ f cnt rem failed
     if let some (u, j, ρ, f, cnt) := fallbackExist? then
       return expandExist u j ρ f cnt rem failed
 
@@ -948,11 +1003,11 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                 if !ps.branch.hasLabel u k && !isUnsup then
                   if let some nk := sctx.dualOf.getD k none then
                     if !ps.branch.hasLabel u nk then
-                      let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                      let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed maxAnonNodes useChainPrio
                       let some pfPos := pfPos? | return failOut rem1 f1
                       if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
                         return (some (wrapPSteps steps pfPos), rem1, f1)
-                      let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                      let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1 maxAnonNodes useChainPrio
                       let some pfNeg := pfNeg? | return failOut rem2 f2
                       if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
                         return (some (wrapPSteps steps pfNeg), rem2, f2)
@@ -977,11 +1032,11 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                   let k := missK
                   if let some nk := sctx.dualOf.getD k none then
                     if !ps.branch.hasLabel u nk then
-                      let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                      let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed maxAnonNodes useChainPrio
                       let some pfPos := pfPos? | return failOut rem1 f1
                       if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
                         return (some (wrapPSteps steps pfPos), rem1, f1)
-                      let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                      let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1 maxAnonNodes useChainPrio
                       let some pfNeg := pfNeg? | return failOut rem2 f2
                       if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
                         return (some (wrapPSteps steps pfNeg), rem2, f2)
@@ -1007,11 +1062,11 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
               let k := missK
               if let some nk := sctx.dualOf.getD k none then
                 if !ps.branch.hasLabel u nk then
-                  let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed
+                  let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed maxAnonNodes useChainPrio
                   let some pfPos := pfPos? | return failOut rem1 f1
                   if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
                     return (some (wrapPSteps steps pfPos), rem1, f1)
-                  let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1
+                  let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1 maxAnonNodes useChainPrio
                   let some pfNeg := pfNeg? | return failOut rem2 f2
                   if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
                     return (some (wrapPSteps steps pfNeg), rem2, f2)
@@ -1038,10 +1093,22 @@ where
 def proveUnsatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
     (budget : Nat := 1500) : Option IntRefute :=
   let ps0 := PState.init premises
-  match (proveUnsatAux c sctx budget ps0).1 with
+  let (pf?, rem, _) := proveUnsatAux c sctx budget ps0
+  match pf? with
   | some pf =>
-    if checkIntRefuteRoot c sctx.ix sctx.st premises pf then some pf else none
-  | none => none
+    if checkIntRefuteRoot c sctx.ix sctx.st premises pf then some pf
+    else Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str "check_rejected"), ("rem", .nat rem)]) fun _ => none
+  | none =>
+    if rem > 0 && !c.chains.isEmpty then
+      let (pf2?, rem2, _) := proveUnsatAux c sctx budget ps0 {} 384 true
+      match pf2? with
+      | some pf2 =>
+        if checkIntRefuteRoot c sctx.ix sctx.st premises pf2 then some pf2
+        else Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str "check_rejected2"), ("rem", .nat rem2)]) fun _ => none
+      | none =>
+        Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str (if rem2 == 0 then "budget2" else "exhausted2")), ("rem", .nat rem2)]) fun _ => none
+    else
+      Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str (if rem == 0 then "budget" else "exhausted")), ("rem", .nat rem)]) fun _ => none
 
 
 end Sabrina.OWL2.SatGraph.Coupled

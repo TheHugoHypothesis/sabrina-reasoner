@@ -441,13 +441,14 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
       match searchSatCoupled c sctxSat #[idxA, idxNotB] cache params.satBudget params.satLevels with
       | .sat g' =>
         models := models.push g'
-      | _ =>
+      | rSat =>
         match proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] params.unsatBudget with
         | some pf =>
           extraSubs := extraSubs.push (b, idxNotB, pf)
           knownSet := knownSet.insert b
         | none =>
-          return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "pair"), ("a", .str a), ("b", .str b)]) fun _ => none
+          let sr := match rSat with | .clashed => "clashed" | .incomplete => "incomplete" | .sat _ => "sat"
+          return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "pair"), ("a", .str a), ("b", .str b), ("sat_res", .str sr)]) fun _ => none
     return some (.critSat idxA satSubs baseRefs sharedRefs models extraSubs)
 
 /-- Lightweight summary of a verified `CoupledClassCert`, allowing the large `LocalGraph` /
@@ -475,6 +476,19 @@ private def coupledSolveAndVerify (core : CoreTBox p) (ix : CoreTBox.Index) (res
       }
     else none
   | none => none
+
+/-- Try verifying class `a` against the stacked state `(stSat, critSat, ctxSat)` first; if that
+    fails (e.g. a shared model baked an unentailed label into a node), retry against the clean
+    base `(stBase, critBase, ctxBase)`. -/
+private def coupledSolveAndVerifyWithFallback (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
+    (sharedModels : Array LocalGraph)
+    (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
+    (sig : Std.HashSet IRI) (solveSat solveBase : IRI → Option CoupledClassCert)
+    (a : IRI) : Option VerifiedClassOut :=
+  match coupledSolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig solveSat a with
+  | some out => some out
+  | none => coupledSolveAndVerify core ix res stBase critBase sharedModels stBase critBase ctxBase sig solveBase a
 
 private def buildCertMap (certsList : List (IRI × Option VerifiedClassOut)) :
     Std.HashMap IRI VerifiedClassOut :=
@@ -615,8 +629,9 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
           (fun c => [("warm_nodes", .nat warmNodes), ("cached", .nat c.byNode.size)])
         Observability.timed "coupled.per_class.stack_par"
           (fun _ => (mapParallel numWorkers
-            (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stSat critSat ctxSat sig
-              (solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxSat sctxUnsat cache sig) a))
+            (fun a => (a, coupledSolveAndVerifyWithFallback core ix res stBase critBase ctxBase sharedModels stSat critSat ctxSat sig
+              (solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxSat sctxUnsat cache sig)
+              (solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat {} sig) a))
             namedClasses params.tasksPerWorker : List (IRI × Option VerifiedClassOut)))
           (fun cs => [("classes", .nat cs.length), ("failed", .nat (cs.countP (fun p => p.2.isNone)))])
     if okSat then
@@ -1833,21 +1848,14 @@ private theorem coupledBuildPartialSeed_spec {SatP : Prop} {UnsatP : IRI → Pro
       have ha : a ∈ r.2.1 := Std.HashSet.mem_toList.mp (htl ▸ List.mem_cons_self ..)
       exact (hnc a ha).2.1
 
-private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
+private theorem coupledSolveAndVerify_spec
     {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     (sharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
-    (solveFn : IRI → Option CoupledClassCert) {numWorkers : Nat} {s : SatSeedResult}
+    (solveFn : IRI → Option CoupledClassCert)
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
-    (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
-    (hunsatEq : ∀ c ∈ namedClasses,
-      UnsatP c ↔
-        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x)
-    (hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
-      SubP a b ↔
-        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
     (hctx : certLocalCertCtx core core.index stBase critBase ctxBase = true)
@@ -1855,33 +1863,104 @@ private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP
       stBase.labelList.getD v #[] = res.state.labelList.getD v #[])
     (hsharedOk : ∀ g ∈ sharedModels.toList,
       checkLocalModel core core.index stBase critBase ctxBase g false = true)
-    (hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true)
+    (hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true) :
+    ∀ a ∈ namedClasses, ∀ out,
+      coupledSolveAndVerify core core.index res stBase critBase sharedModels stSat critSat ctxSat
+        (coupledBuildSigSet namedClasses) solveFn a = some out →
+      (out.isUnsat = true ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
+      (out.isUnsat = false →
+        (∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x) ∧
+        ∀ b, b ∈ out.allSubs.toList ↔
+          b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
+      (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i) := by
+  intro a haMem out hvfa
+  dsimp only [coupledSolveAndVerify] at hvfa
+  cases hsol : solveFn a with
+  | none => rw [hsol] at hvfa; cases hvfa
+  | some cert =>
+    rw [hsol] at hvfa; dsimp only at hvfa
+    cases hvc : verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat
+        (coupledBuildSigSet namedClasses) a cert with
+    | false => rw [hvc] at hvfa; simp at hvfa
+    | true =>
+      rw [hvc] at hvfa; simp only [↓reduceIte, Option.some.injEq] at hvfa
+      subst hvfa
+      have hsp := verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+        hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc
+      refine ⟨hsp.1, hsp.2, fun hcs => ?_⟩
+      cases cert with
+      | critSat _ _ _ _ _ _ =>
+        obtain ⟨i, hm, _, _⟩ := (hsp.2 rfl).1
+        exact ⟨i, hm⟩
+      | clashedSat | nonCritSat _ _ | critUnsat _ _ => cases hcs
+
+private theorem coupledSolveAndVerifyWithFallback_spec
+    {p : Problem}
+    (core : CoreTBox p) (namedClasses : List IRI) (res : Result)
+    (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
+    (sharedModels : Array LocalGraph)
+    (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
+    (solveSat solveBase : IRI → Option CoupledClassCert)
+    (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
+    (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
+    (hcertCore : certifyCoreProblem core = true)
+    (hctx : certLocalCertCtx core core.index stBase critBase ctxBase = true)
+    (hllLt : ∀ v < res.state.rep.size,
+      stBase.labelList.getD v #[] = res.state.labelList.getD v #[])
+    (hsharedOk : ∀ g ∈ sharedModels.toList,
+      checkLocalModel core core.index stBase critBase ctxBase g false = true)
+    (hctxSat : certLocalCertCtx core core.index stSat critSat ctxSat = true) :
+    ∀ a ∈ namedClasses, ∀ out,
+      coupledSolveAndVerifyWithFallback core core.index res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+        (coupledBuildSigSet namedClasses) solveSat solveBase a = some out →
+      (out.isUnsat = true ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
+      (out.isUnsat = false →
+        (∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x) ∧
+        ∀ b, b ∈ out.allSubs.toList ↔
+          b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
+      (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i) := by
+  intro a haMem out hvfa
+  unfold coupledSolveAndVerifyWithFallback at hvfa
+  cases h1 : coupledSolveAndVerify core core.index res stBase critBase sharedModels stSat critSat ctxSat
+      (coupledBuildSigSet namedClasses) solveSat a with
+  | some out1 =>
+    rw [h1] at hvfa; simp only [Option.some.injEq] at hvfa; subst hvfa
+    exact coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+      solveSat hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat a haMem out1 h1
+  | none =>
+    rw [h1] at hvfa
+    exact coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase
+      solveBase hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx a haMem out hvfa
+
+private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
+    {p : Problem}
+    (core : CoreTBox p) (namedClasses : List IRI)
+    (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
+    (vf : IRI → Option VerifiedClassOut) {numWorkers : Nat} {s : SatSeedResult}
+    (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
+    (hunsatEq : ∀ c ∈ namedClasses,
+      UnsatP c ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes c x)
+    (hsubEq : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
+      SubP a b ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x)
+    (hcertCore : certifyCoreProblem core = true)
+    (hctx : certLocalCertCtx core core.index stBase critBase ctxBase = true)
+    (hvfSpec : ∀ a ∈ namedClasses, ∀ out, vf a = some out →
+      (out.isUnsat = true ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
+      (out.isUnsat = false →
+        (∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x) ∧
+        ∀ b, b ∈ out.allSubs.toList ↔
+          b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
+      (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i))
     (hfin : coupledFinalize core stBase critBase namedClasses
-      (namedClasses.map fun a => (a, coupledSolveAndVerify core core.index
-        res stBase critBase sharedModels stSat critSat ctxSat
-        (coupledBuildSigSet namedClasses) solveFn a)) numWorkers = some s) :
+      (namedClasses.map fun a => (a, vf a)) numWorkers = some s) :
     SatSeedSpec SatP UnsatP SubP namedClasses s := by
-  let sig := coupledBuildSigSet namedClasses
-  let vf := coupledSolveAndVerify core core.index res stBase critBase sharedModels stSat critSat ctxSat sig solveFn
   unfold coupledFinalize at hfin
   dsimp only at hfin
-  have hvfSpec : ∀ a ∈ namedClasses, ∀ out, vf a = some out →
-      ∃ cert, verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert = true ∧
-        out.isUnsat = cert.isUnsat ∧
-        out.isCritSat = (match cert with | .critSat .. => true | _ => false) ∧
-        out.allSubs = cert.allSubs := by
-    intro a _ out hvfa
-    dsimp only [vf, coupledSolveAndVerify] at hvfa
-    cases hsol : solveFn a with
-    | none => rw [hsol] at hvfa; cases hvfa
-    | some cert =>
-      rw [hsol] at hvfa; dsimp only at hvfa
-      cases hvc : verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert with
-      | false => rw [hvc] at hvfa; simp at hvfa
-      | true =>
-        rw [hvc] at hvfa; simp only [↓reduceIte, Option.some.injEq] at hvfa
-        subst hvfa
-        exact ⟨cert, hvc, rfl, rfl, rfl⟩
   cases hboth : (((namedClasses.map fun a => (a, vf a)).all fun ac => ac.2.isSome) &&
       (coupledHasRootNodeState core stBase critBase ||
         (namedClasses.map fun a => (a, vf a)).any fun ac =>
@@ -1898,16 +1977,14 @@ private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP
     intro ac hac
     obtain ⟨a, haMem, rfl⟩ := List.mem_map.mp hac
     refine ⟨haMem, fun out hvfa => ?_⟩
-    obtain ⟨cert, hvc, huEq, _, hsEq⟩ := hvfSpec a haMem out hvfa
-    have hsp := verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-      hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc
+    obtain ⟨huns, hsat, _⟩ := hvfSpec a haMem out hvfa
     refine ⟨fun hu => ?_, fun hu => ?_⟩
     · rw [hunsatEq a haMem]
-      exact hsp.1.mp (huEq ▸ hu)
-    · obtain ⟨⟨i, hm, x, hx⟩, hsubs⟩ := hsp.2 (huEq ▸ hu)
+      exact huns.mp hu
+    · obtain ⟨⟨i, hm, x, hx⟩, hsubs⟩ := hsat hu
       refine ⟨hmodels.mpr ⟨i, hm⟩, fun hU => ?_, fun b => ?_⟩
       · exact (hunsatEq a haMem).mp hU i hm x hx
-      · rw [hsEq, hsubs b]
+      · rw [hsubs b]
         exact ⟨fun ⟨hbM, hent⟩ => ⟨hbM, (hsubEq a haMem b hbM).mpr hent⟩,
                fun ⟨hbM, hent⟩ => ⟨hbM, (hsubEq a haMem b hbM).mp hent⟩⟩
   | true =>
@@ -1920,22 +1997,20 @@ private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP
     subst hfin
     obtain ⟨hallSome, hcons⟩ := Bool.and_eq_true_iff.mp hboth
     have hallOk : ∀ a ∈ namedClasses, ∃ out, vf a = some out ∧
-        ∃ cert, verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert = true ∧
-          out.isUnsat = cert.isUnsat ∧
-          out.isCritSat = (match cert with | .critSat .. => true | _ => false) ∧
-          out.allSubs = cert.allSubs := by
+        ((out.isUnsat = true ↔
+          ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
+         (out.isUnsat = false →
+          (∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x) ∧
+          ∀ b, b ∈ out.allSubs.toList ↔
+            b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
+         (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i)) := by
       intro a ha
       have hsome := List.all_eq_true.mp hallSome (a, vf a) (List.mem_map_of_mem ha)
       cases hvfa : vf a with
       | none => rw [hvfa] at hsome; cases hsome
       | some out => exact ⟨out, rfl, hvfSpec a ha out hvfa⟩
     apply satSeedSpec_of_pure
-    have hmapSpec := certMap_lookup_of_allOk namedClasses vf
-      (fun a out => ∃ cert, verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert = true ∧
-        out.isUnsat = cert.isUnsat ∧
-        out.isCritSat = (match cert with | .critSat .. => true | _ => false) ∧
-        out.allSubs = cert.allSubs) hallOk
-    dsimp only [vf, sig] at hmapSpec
+    have hmapSpec := certMap_lookup_of_allOk namedClasses vf _ hallOk
     have hsatO : SatP := by
       rw [hmodels]
       rcases Bool.or_eq_true_iff.mp hcons with hactAny | hcritAny
@@ -1951,77 +2026,62 @@ private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP
         exact ⟨_, hm⟩
       · obtain ⟨ac, hacMem, hacSat⟩ := List.any_eq_true.mp hcritAny
         obtain ⟨a, haMem, rfl⟩ := List.mem_map.mp hacMem
-        obtain ⟨out, hvfa, cert, hvc, _, hcs, _⟩ := hallOk a haMem
+        obtain ⟨out, hvfa, _, _, hcs⟩ := hallOk a haMem
         rw [hvfa] at hacSat
         dsimp only at hacSat
-        rw [hcs] at hacSat
-        cases cert with
-        | critSat idxA satSubs baseRefs sharedRefs models extraSubs =>
-          obtain ⟨i, hm, _, _⟩ := (verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 rfl |>.1
-          exact ⟨i, hm⟩
-        | _ => cases hacSat
+        exact hcs hacSat
     refine ⟨fun hc => Bool.noConfusion hc, fun _ => ⟨hsatO, ?_, ?_⟩⟩
     · intro c
       simp only [buildHierarchy, List.mem_filter]
       constructor
       · rintro ⟨hcMem, hcl⟩
-        obtain ⟨out, hget, cert, hvc, huEq, _, _⟩ := hmapSpec c hcMem
+        obtain ⟨out, hget, huns, _, _⟩ := hmapSpec c hcMem
         rw [hget] at hcl
         dsimp only at hcl
-        rw [huEq] at hcl
         refine ⟨hcMem, ?_⟩
         rw [hunsatEq c hcMem]
-        exact (verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-          hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mp hcl
+        exact huns.mp hcl
       · rintro ⟨hcMem, hent⟩
-        obtain ⟨out, hget, cert, hvc, huEq, _, _⟩ := hmapSpec c hcMem
+        obtain ⟨out, hget, huns, _, _⟩ := hmapSpec c hcMem
         rw [hunsatEq c hcMem] at hent
         refine ⟨hcMem, ?_⟩
         rw [hget]
         dsimp only
-        rw [huEq]
-        exact (verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-          hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mpr hent
+        exact huns.mpr hent
     · intro a b
       simp only [buildHierarchy, List.mem_flatMap]
       constructor
       · rintro ⟨a', ha'Mem, hab⟩
-        obtain ⟨out, hget, cert, hvc, huEq, _, hsEq⟩ := hmapSpec a' ha'Mem
+        obtain ⟨out, hget, huns, hsat, _⟩ := hmapSpec a' ha'Mem
         rw [hget] at hab
         dsimp only at hab
-        simp only [huEq, hsEq] at hab
-        by_cases hu : cert.isUnsat = true
+        by_cases hu : out.isUnsat = true
         · simp only [hu, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
           obtain ⟨b', hb'Mem, haEq, hbEq⟩ := hab
           subst haEq hbEq
           refine ⟨ha'Mem, hb'Mem, ?_⟩
           rw [hsubEq a' ha'Mem b' hb'Mem]
           intro i hm x hx
-          exact False.elim ((verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).1.mp hu i hm x hx)
-        · have huF : cert.isUnsat = false := Bool.eq_false_iff.mpr hu
+          exact False.elim (huns.mp hu i hm x hx)
+        · have huF : out.isUnsat = false := Bool.eq_false_iff.mpr hu
           simp only [huF, Bool.false_eq_true, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
           obtain ⟨b', hb'Sub, haEq, hbEq⟩ := hab
           subst haEq hbEq
-          obtain ⟨hbMem, hentP⟩ := ((verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).2 huF).2 b' |>.mp hb'Sub
+          obtain ⟨hbMem, hentP⟩ := (hsat huF).2 b' |>.mp hb'Sub
           refine ⟨ha'Mem, hbMem, ?_⟩
           rw [hsubEq a' ha'Mem b' hbMem]
           exact hentP
       · rintro ⟨haMem, hbMem, hent⟩
-        obtain ⟨out, hget, cert, hvc, huEq, _, hsEq⟩ := hmapSpec a haMem
+        obtain ⟨out, hget, _, hsat, _⟩ := hmapSpec a haMem
         refine ⟨a, haMem, ?_⟩
         rw [hget]
         dsimp only
-        simp only [huEq, hsEq]
-        by_cases hu : cert.isUnsat = true
+        by_cases hu : out.isUnsat = true
         · simp only [hu, ↓reduceIte, List.mem_map]; exact ⟨b, hbMem, rfl⟩
-        · have huF : cert.isUnsat = false := Bool.eq_false_iff.mpr hu
+        · have huF : out.isUnsat = false := Bool.eq_false_iff.mpr hu
           simp only [huF, Bool.false_eq_true, ↓reduceIte, List.mem_map]
           rw [hsubEq a haMem b hbMem] at hent
-          exact ⟨b, ((verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
+          exact ⟨b, (hsat huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
 
 private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
     {p : Problem}
@@ -2111,16 +2171,22 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
     cases hcs : certLocalCertCtx core core.index stSat critSat ctxSat with
     | true =>
       simp only [hcs, ↓reduceIte] at hsolve
-      exact coupledFinalize_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat _
-        hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hctx hllLt hsharedOk hcs hsolve
+      exact coupledFinalize_spec core namedClasses stBase critBase ctxBase _
+        hmodels hunsatEq hsubEq hcertCore hctx
+        (coupledSolveAndVerifyWithFallback_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat _ _
+          hfacts hclsCore hcertCore hctx hllLt hsharedOk hcs) hsolve
     | false =>
       simp only [hcs, Bool.false_eq_true, ↓reduceIte] at hsolve
-      exact coupledFinalize_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase _
-        hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hctx hllLt hsharedOk hctx hsolve
+      exact coupledFinalize_spec core namedClasses stBase critBase ctxBase _
+        hmodels hunsatEq hsubEq hcertCore hctx
+        (coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase _
+          hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx) hsolve
   | none =>
     simp only [hstack] at hsolve
-    exact coupledFinalize_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase _
-      hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hctx hllLt hsharedOk hctx hsolve
+    exact coupledFinalize_spec core namedClasses stBase critBase ctxBase _
+      hmodels hunsatEq hsubEq hcertCore hctx
+      (coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase _
+        hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx) hsolve
 
 private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
     {p : Problem}
