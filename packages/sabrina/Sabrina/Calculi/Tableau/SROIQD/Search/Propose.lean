@@ -211,6 +211,54 @@ private def resolveBatchClash {p : Problem} (st : StaticIndex p) (s child : Bran
       | none => return none
   if resolvedAny then return some cur else return none
 
+private theorem dataHolds_foldl_intersection {i : Interpretation datatypeMap} {y : i.Data} :
+    ∀ (cs : List DataRange) (acc : DataRange),
+      (∀ e ∈ cs, dataHolds i y e) → dataHolds i y acc →
+      dataHolds i y (cs.foldl DataRange.intersection acc)
+  | [], _, _, hacc => hacc
+  | e :: tail, acc, hall, hacc =>
+    dataHolds_foldl_intersection tail (.intersection acc e)
+      (fun e' he' => hall e' (List.mem_cons_of_mem _ he')) ⟨hacc, hall e (List.mem_cons_self ..)⟩
+
+/-- A data-range clash at node `x`, explained by node labels: `∃dp.d` together with the
+    node's `∀dp.e` labels and the `DataPropertyRange` axioms on `dp` leave no value. The
+    explanation lets backjumping skip choices on other nodes after a data clash. -/
+private def dataSomeClash (p : Problem) (s : Branch) (x : Nat) (dp : IRI) (d : DataRange) :
+    Option (NodeClash p) :=
+  let alls : List DataRange := (s.labels.filterMap fun (y, c) => match c with
+    | .dataAll r e => if y == x && r == dp then some e else none
+    | _ => none).eraseDups
+  let rngs : List DataRange := p.dataRanges.filterMap fun (r, e) => if r == dp then some e else none
+  let comb := (alls ++ rngs).foldl DataRange.intersection d
+  match compileSolvedRange comb with
+  | none => none
+  | some sr =>
+    if hemp : sr.isEmpty = true then
+      some ⟨x, .dataSome dp d :: alls.map (.dataAll dp ·), fun i hm z hp => by
+        obtain ⟨y, hy, hd⟩ : ∃ y, i.dataProperties dp z y ∧ dataHolds i y d :=
+          hp (.dataSome dp d) (List.mem_cons_self ..)
+        apply sr.isEmpty_sound hemp i y
+        refine dataHolds_foldl_intersection _ d (fun e he => ?_) hd
+        rcases List.mem_append.mp he with ha | hr
+        · have hall : ∀ y, i.dataProperties dp z y → dataHolds i y e :=
+            hp (.dataAll dp e) (List.mem_cons_of_mem _ (List.mem_map_of_mem ha))
+          exact hall y hy
+        · obtain ⟨⟨r, e'⟩, hmem, hif⟩ := List.mem_filterMap.mp hr
+          by_cases hrd : r = dp
+          · subst hrd
+            simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hif
+            subst hif
+            exact hm.dataRanges (r, e') hmem z y hy
+          · simp [hrd] at hif⟩
+    else none
+
+/-- Explain a leaf closed by a data clash through one node's labels (see `dataSomeClash`). -/
+private def dataLeafClash (p : Problem) (s : Branch) : Option (NodeClash p) :=
+  s.labels.findSome? fun (x, c) =>
+    match c with
+    | .dataSome dp d => dataSomeClash p s x dp d
+    | _ => none
+
 /-- Explain closures when the conflict contains labels newly introduced at the head of
     the child branch (including batched `addMany` transitions). More involved transitions
     keep their ordinary refutation without a reusable dependency set. -/
@@ -221,10 +269,10 @@ private def probeClash {p : Problem} (st : StaticIndex p) (s : Branch) (children
     if x == clash.node && !s.known x c && clash.premises.contains c then some c else none
   match children, clashes with
   | [], [] =>
-    s.labels.findSome? fun (x, c) =>
+    (s.labels.findSome? fun (x, c) =>
       if c == .bottom then some (.bottom p x)
       else if s.known x c.dual then some (.dual p x c)
-      else none
+      else none) <|> dataLeafClash p s
   | [child], [some clash] =>
     resolveBatchClash st s child clash
   | [left, right], [some a, some b] =>
@@ -1094,6 +1142,19 @@ def proposeSoftIndividualModel (p : Problem) (indHints : List (IRI × Concept)) 
   if soft.isEmpty then none
   else tryCanonicalModel p (buildStaticIndex p) s soft
 
+/-- A TBox inclusion that the branch's extracted model violates at a node where the branch has
+    not decided it. Extraction can trigger an absorbed inclusion the branch never applied, for
+    instance by choosing data values that satisfy a lazily absorbed definition. -/
+private def modelViolatedGCI (p : Problem) (s : Branch) : Option (Nat × Inclusion) := Id.run do
+  let m := toModel p s
+  let nodes := (buildBranchIndex s).nodes
+  for q in p.tbox do
+    for w in m.graph.worlds do
+      if eval? m w q.sub == some true && eval? m w q.sup != some true then
+        if let some n := nodes[w.val]? then
+          if !(s.known n q.sup || s.known n q.sub.dual) then return some (n, q)
+  return none
+
 private def tryBranchModel (p : Problem) (s : Branch) : Option SROIQDModel :=
   let m := toModel p s
   if checkModel p m then some m
@@ -1222,7 +1283,14 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
     | .done _ =>
       if searchModels then
         if let some m := tryBranchModel p s then return (.model m, fuel)
-      let some t := undecidedGCIFallback p s (buildBranchIndex s).nodes | return (.unknown, fuel)
+      -- Repair the inclusion the extracted model violates, if the branch left it undecided.
+      let guided : Option (Transition p s) :=
+        if searchModels then (modelViolatedGCI p s).bind fun (x, q) => gciSplitAt p s x q else none
+      -- Otherwise, a complete branch without a model because a data range is outside the range
+      -- solver: skip GCI splitting on this branch (do not zero global fuel so sibling branches
+      -- without the unsolved data constraint can still yield a model).
+      if guided.isNone && searchModels && hasUnsolvedDataLabel s then return (.unknown, fuel)
+      let some t := guided <|> undecidedGCIFallback p s (buildBranchIndex s).nodes | return (.unknown, fuel)
       let (result, remaining) := probeBranches s t.branches
         (fun b _ f => probeLoop p st maxNodes searchModels depth b f none none none none) fuel
       match result with

@@ -499,6 +499,19 @@ def undecidedGCIFallback (p : Problem) (s : Branch) (nodes : List Nat) :
           · exact Or.inr (hm.tbox q hq (env x) ha)
           · exact Or.inl ((holds_dual i (env x) q.sub).mpr ha)))
 
+/-- Case split on one TBox inclusion `q₀` at node `x` when the branch has not decided it there:
+    every model satisfies `¬sub ⊔ sup` at every object. Used to repair the inclusion that a
+    branch's extracted model violates. -/
+def gciSplitAt (p : Problem) (s : Branch) (x : Nat) (q₀ : Inclusion) : Option (Transition p s) :=
+  p.tbox.attach.findSome? fun ⟨q, hq⟩ =>
+    if q == q₀ && !(s.known x q.sup || s.known x q.sub.dual) then
+      some (select x q.sub.dual q.sup (fun i env hm _ => by
+        classical
+        rcases Classical.em (holds i (env x) q.sub) with ha | ha
+        · exact Or.inr (hm.tbox q hq (env x) ha)
+        · exact Or.inl ((holds_dual i (env x) q.sub).mpr ha)))
+    else none
+
 private def qualifiers (p : Problem) (s : Branch) (idx : BranchIndex s) :
     Option (LabelStep p s) :=
   s.labels.findSome? fun (x, c) =>
@@ -1245,6 +1258,14 @@ def completeDataEdges {n : Nat} (p : Problem) (s : Branch)
           edges := (dp, wx, v) :: edges
           added := added + 1
   return closeSubDataEdges p.subData edges
+
+/-- Some data existential of the branch has a combined range that `compileSolvedRange` cannot
+    represent, so value proposal may miss every witness and the range solver cannot prove it
+    empty either. Search uses this to hand the problem to the exact data procedure. -/
+def hasUnsolvedDataLabel (s : Branch) : Bool :=
+  s.labels.any fun (x, c) => match c with
+    | .dataSome dp d | .dataMin _ dp d => (compileSolvedRange (combineDataRange s x dp d)).isNone
+    | _ => false
 
 def toModel (p : Problem) (s : Branch) : SROIQDModel :=
   let nodes := (buildBranchIndex s).nodes

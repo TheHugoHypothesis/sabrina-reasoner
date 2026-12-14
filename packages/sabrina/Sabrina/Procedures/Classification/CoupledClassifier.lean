@@ -453,31 +453,49 @@ private def buildCertMap (certsList : List (IRI × Option VerifiedClassOut)) :
     | some out => m.insert ac.1 out
     | none => m
 
-/-- Check that every class has a verified certificate, check consistency, and build the
-    deterministic `ClassHierarchy` from `certsList`. -/
+/-- Extract a certified partial `SatSeedResult` from all classes in `certsList` that passed
+    `verifyClassCert`, so callers can hand already-settled classes to `classifyTableauFallback`. -/
+private def coupledBuildPartialSeed (certsList : List (IRI × Option VerifiedClassOut)) :
+    SatSeedResult :=
+  let (clashed, nonCrit, knownSups, critCount) :=
+    certsList.foldl (init := (#[], {}, {}, 0)) fun (cl, nc, ks, cc) ac =>
+      match ac.2 with
+      | some out =>
+        if out.isUnsat then (cl.push ac.1, nc, ks, cc)
+        else (cl, nc.insert ac.1, ks.insert ac.1 out.allSubs, cc)
+      | none => (cl, nc, ks, cc + 1)
+  { pureHierarchy? := none
+    certified := true
+    clashed := clashed
+    nonCritical := nonCrit
+    knownSups := knownSups
+    criticalCount := critCount }
+
+/-- Check whether every class has a verified certificate and consistency holds; if so return a
+    full `pureHierarchy?`, otherwise return a certified partial `SatSeedResult` preserving every
+    class that passed `verifyClassCert`. -/
 private def coupledFinalize (c : CoreTBox p) (stBase : State) (critBase : Array Bool) (namedClasses : List IRI)
-    (certsList : List (IRI × Option VerifiedClassOut)) (numWorkers : Nat := 8) : Option ClassHierarchy :=
+    (certsList : List (IRI × Option VerifiedClassOut)) (numWorkers : Nat := 8) : Option SatSeedResult :=
   let allOk := certsList.all fun ac => ac.2.isSome
-  if !allOk then none
+  let consistentOk :=
+    coupledHasRootNodeState c stBase critBase ||
+    certsList.any fun ac =>
+      match ac.2 with
+      | some out => out.isCritSat
+      | none => false
+  if allOk && consistentOk then
+    let certMap := buildCertMap certsList
+    let isUnsat := fun a =>
+      match certMap[a]? with
+      | some out => out.isUnsat
+      | none => false
+    let subsOf := fun a =>
+      match certMap[a]? with
+      | some out => out.allSubs
+      | none => #[]
+    some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
   else
-    let consistentOk :=
-      coupledHasRootNodeState c stBase critBase ||
-      certsList.any fun ac =>
-        match ac.2 with
-        | some out => out.isCritSat
-        | none => false
-    if !consistentOk then none
-    else
-      let certMap := buildCertMap certsList
-      let isUnsat := fun a =>
-        match certMap[a]? with
-        | some out => out.isUnsat
-        | none => false
-      let subsOf := fun a =>
-        match certMap[a]? with
-        | some out => out.allSubs
-        | none => #[]
-      some (buildHierarchy namedClasses isUnsat subsOf numWorkers)
+    some (coupledBuildPartialSeed certsList)
 
 /-- Build & check 2 complementary shared multi-root completion graphs in parallel. Two
     complementary disjunct seeds already refute all disjuncts of any union. Needs no
@@ -506,7 +524,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
     (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI) (sig : Std.HashSet IRI)
     (sharedWithCtx : CoupledSearchCtx × List (Option LocalGraph))
     (ctxOrig? : Option LocalCertCtx := none) :
-    Option ClassHierarchy :=
+    Option SatSeedResult :=
   let sctxBase := sharedWithCtx.1
   let sharedRaw := sharedWithCtx.2
   let sctxUnsat := match ctxOrig? with
@@ -534,7 +552,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
           some (st1, crit1, buildLocalCertCtx core ix st1 crit1 (some ctxBase))
         else none
       | none => none
-  let baseRun : Unit → Option ClassHierarchy := fun _ =>
+  let baseRun : Unit → Option SatSeedResult := fun _ =>
     let cache := Observability.timed "coupled.per_class.warm"
       (fun _ => warmCoupledCache core sctxBase warmNodes
         (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0)))
@@ -573,7 +591,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
     if okSat then
       Observability.timed "coupled.per_class.finalize"
         (fun _ => coupledFinalize core stBase critBase namedClasses certsList numWorkers)
-        (fun r => [("ok", .bool r.isSome)])
+        (fun r => [("ok", .bool (r.bind (·.pureHierarchy?)).isSome)])
     else baseRun ()
   | none => baseRun ()
 
@@ -636,20 +654,20 @@ private def coupledCritABoxFallback (core : CoreTBox p) (ix : CoreTBox.Index) (r
     then `buildCritABoxModel`, and finally the full ABox refutation sweep. -/
 private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (abox : ABoxSeeds) (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI)
-    (sig : Std.HashSet IRI) : Option ClassHierarchy :=
-  let mkInconsistent (iri : IRI) (jInd : Nat) (pf : IntRefute) : Option ClassHierarchy :=
+    (sig : Std.HashSet IRI) : Option SatSeedResult :=
+  let mkInconsistent (iri : IRI) (jInd : Nat) (pf : IntRefute) : Option SatSeedResult :=
     if core.table.lookup (.nom (.named iri) true) == some jInd &&
        checkIntRefuteRoot core ix res.state #[jInd] pf then
-      some {
+      some { pureHierarchy? := some {
         consistent := false
         classes := namedClasses
         unsatisfiable := namedClasses
         subsumptions := []
         equivalences := []
         directParents := []
-      }
+      } }
     else none
-  let solveFromBase (st1 : State) (crit1 : Array Bool) (ctx1 : LocalCertCtx) : Option ClassHierarchy :=
+  let solveFromBase (st1 : State) (crit1 : Array Bool) (ctx1 : LocalCertCtx) : Option SatSeedResult :=
     let params1 := if namedClasses.length ≤ 256 && st1.rep.size > 1000 then
       { params with sharedSeeds := [] } else params
     let shared := Observability.timed "coupled.crit_abox.shared"
@@ -657,7 +675,8 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
       (fun rs => [("built", .nat (rs.2.filterMap id).length)])
     Observability.timed "coupled.crit_abox.per_class"
       (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params1 namedClasses sig shared)
-      (fun r => [("answered", .bool r.isSome)])
+      (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                 ("seeded", .bool r.isSome)])
   let probe := Observability.timed "coupled.crit_abox.refute_probe" (fun _ =>
     coupledTryABoxRefute core ix res abox
       { params with aboxRefuteTries := min 1 params.aboxRefuteTries,
@@ -686,9 +705,10 @@ def coupledNormalizeData (p : Problem) : Problem :=
     | some q => q
     | none => p
 
-/-- Run the coupled classifier on a normalized `SROIQD.Problem`. -/
+/-- Run the coupled classifier on a normalized `SROIQD.Problem`, returning either a complete
+    `pureHierarchy?` or a certified partial `SatSeedResult` of all settled classes. -/
 private def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) : Option ClassHierarchy :=
+    (params : CoupledParams) : Option SatSeedResult :=
   let p := coupledNormalizeData p0
   let abox := aboxSeeds p
   let core := CoreTBox.build p (coupledCoreSeeds p namedClasses abox)
@@ -696,14 +716,14 @@ private def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (num
   let (_, res, aboxStatus, log) := runWithABoxLogged core namedClasses abox auto?
   let chk := SatCheck.checkSatLog core auto? log
   if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core chk abox then
-    some {
+    some { pureHierarchy? := some {
       consistent := false
       classes := namedClasses
       unsatisfiable := namedClasses
       subsumptions := []
       equivalences := []
       directParents := []
-    }
+    } }
   else if !SatCheck.checkSatStateMatches res.state chk then
     none
   else if !certifyCoreProblem core then
@@ -727,7 +747,7 @@ private def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (num
           match coupledClassStatusAt core res a with
           | some (idx, _, _, _) => subsumers core res sig idx
           | none => #[]
-        some (buildHierarchy namedClasses isUnsat subsOf numWorkers)
+        some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
       else
         coupledResolveCritABox core ix res abox numWorkers params namedClasses sig
     else
@@ -759,7 +779,7 @@ private theorem par2IfSeq_eq {α γ : Type} (seqFirst : Bool) (f : Unit → Bool
   cases seqFirst <;> rfl
 
 private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) : Option ClassHierarchy :=
+    (params : CoupledParams) : Option SatSeedResult :=
   let p := coupledNormalizeData p0
   let abox := aboxSeeds p
   let core := Observability.timed "coupled.core_build"
@@ -775,14 +795,14 @@ private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI
   let chk := Observability.timed "coupled.sat_check"
     (fun _ => SatCheck.checkSatLog core auto? log)
   if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core chk abox then
-    some {
+    some { pureHierarchy? := some {
       consistent := false
       classes := namedClasses
       unsatisfiable := namedClasses
       subsumptions := []
       equivalences := []
       directParents := []
-    }
+    } }
   else if !(Observability.timed "coupled.sat_match" fun _ => SatCheck.checkSatStateMatches res.state chk) then
     none
   else if !(Observability.timed "coupled.certify_core" fun _ => certifyCoreProblem core) then
@@ -808,11 +828,12 @@ private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI
           match coupledClassStatusAt core res a with
           | some (idx, _, _, _) => subsumers core res sig idx
           | none => #[]
-        some (buildHierarchy namedClasses isUnsat subsOf numWorkers)
+        some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
       else
         Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
-          (fun r => [("answered", .bool r.isSome)])
+          (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                     ("seeded", .bool r.isSome)])
     else
       let ctx := Observability.timed "coupled.build_ctx" fun _ => buildLocalCertCtx core ix res.state res.critical
       let hasCritABox := !abox.individuals.isEmpty && abox.individuals.any fun ind =>
@@ -832,10 +853,12 @@ private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI
         (fun sharedRaw => Observability.timed "coupled.per_class"
           (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
             sig sharedRaw (some ctx))
-          (fun r => [("answered", .bool r.isSome), ("classes", .nat namedClasses.length)]))
+          (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                     ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)]))
         (fun _ => Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
-          (fun r => [("answered", .bool r.isSome)]))
+          (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                     ("seeded", .bool r.isSome)]))
 
 private theorem classifyCoupledProblemTraced_eq (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams) :
@@ -845,15 +868,10 @@ private theorem classifyCoupledProblemTraced_eq (p0 : Problem) (namedClasses : L
   simp -zeta only [Observability.timed_eq, Observability.emit_eq, par2IfSeq_eq]
   rfl
 
-/-- Certified parallel saturation-coupled classifier (`classifyCoupled`):
-    - Returns `some h` with kernel-checked soundness & completeness (`classifyCoupled_sound_complete`)
-      when every class in `namedClasses` is settled via saturation, certified local models or refutation trees.
-    - Handles critical ABox individuals by stacking a certified ABox local model (or certifying
-      ABox inconsistency via `checkIntRefuteRoot`).
-    - Handles non-builtin custom datatypes/literals via the soundness-preserving weak/strong sandwich.
-    - Returns `none` cleanly if any class or consistency check cannot be certified (caller falls back). -/
-def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) : Option ClassHierarchy :=
+/-- Certified parallel saturation-coupled classifier returning either a complete `pureHierarchy?`
+    or a certified partial `SatSeedResult` preserving every class that passed `verifyClassCert`. -/
+def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+    (params : CoupledParams := {}) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
   else
     let absorbed := absorbOntology o
@@ -863,29 +881,27 @@ def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat :
       if problemUsesOwlReal p0 then none
       else if problemHasCustomData p0 then
         let (hWeak?, hStrong?) := par2
-          (fun _ => classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params)
-          (fun _ => classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params)
+          (fun _ => (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
+          (fun _ => (classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
         match hWeak? with
         | none => none
         | some hWeak =>
-          if !hWeak.consistent then some hWeak
+          if !hWeak.consistent then some { pureHierarchy? := some hWeak }
           else match hStrong? with
             | some hStrong =>
               if hStrong.consistent &&
                  hWeak.unsatisfiable == hStrong.unsatisfiable &&
                  hWeak.subsumptions == hStrong.subsumptions then
-                some hWeak
+                some { pureHierarchy? := some hWeak }
               else none
             | none => none
       else
         classifyCoupledProblem p0 namedClasses numWorkers params
 
-/-- `classifyCoupled` with structured trace events (`Observability`) at every stage: absorb, normalize,
-    core build, saturation, core and closure certification, critical-ABox resolution, context
-    certification, shared models and the per-class phase. Definitionally equal to `classifyCoupled`
-    (`classifyCoupledTraced_eq`), so every theorem about `classifyCoupled` holds for it. -/
-def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) : Option ClassHierarchy :=
+/-- `classifyCoupledOrSeed` with structured trace events (`Observability`) at every stage.
+    Definitionally equal to `classifyCoupledOrSeed` (`classifyCoupledOrSeedTraced_eq`). -/
+def classifyCoupledOrSeedTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+    (params : CoupledParams := {}) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
   else
     let absorbed := Observability.timed "coupled.absorb" fun _ => absorbOntology o
@@ -896,40 +912,73 @@ def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers :
       else if problemHasCustomData p0 then
         let (hWeak?, hStrong?) := par2
           (fun _ => Observability.timed "coupled.custom_weak"
-            (fun _ => classifyCoupledProblemTraced (weakenCustomData p0) namedClasses numWorkers params)
+            (fun _ => (classifyCoupledProblemTraced (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
             (fun r => [("answered", .bool r.isSome)]))
           (fun _ => Observability.timed "coupled.custom_strong"
-            (fun _ => classifyCoupledProblemTraced (strengthenCustomData p0) namedClasses numWorkers params)
+            (fun _ => (classifyCoupledProblemTraced (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
             (fun r => [("answered", .bool r.isSome)]))
         match hWeak? with
         | none => none
         | some hWeak =>
-          if !hWeak.consistent then some hWeak
+          if !hWeak.consistent then some { pureHierarchy? := some hWeak }
           else match hStrong? with
             | some hStrong =>
               if hStrong.consistent &&
                  hWeak.unsatisfiable == hStrong.unsatisfiable &&
                  hWeak.subsumptions == hStrong.subsumptions then
-                some hWeak
+                some { pureHierarchy? := some hWeak }
               else none
             | none => none
       else
         classifyCoupledProblemTraced p0 namedClasses numWorkers params
 
+theorem classifyCoupledOrSeedTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
+    (params : CoupledParams) :
+    classifyCoupledOrSeedTraced o namedClasses numWorkers params =
+      classifyCoupledOrSeed o namedClasses numWorkers params := by
+  unfold classifyCoupledOrSeedTraced classifyCoupledOrSeed
+  simp -zeta only [Observability.timed_eq, classifyCoupledProblemTraced_eq]
+
+/-- Certified parallel saturation-coupled classifier (`classifyCoupled`):
+    - Returns `some h` with kernel-checked soundness & completeness (`classifyCoupled_sound_complete`)
+      when every class in `namedClasses` is settled via saturation, certified local models or refutation trees.
+    - Handles critical ABox individuals by stacking a certified ABox local model (or certifying
+      ABox inconsistency via `checkIntRefuteRoot`).
+    - Handles non-builtin custom datatypes/literals via the soundness-preserving weak/strong sandwich.
+    - Returns `none` cleanly if any class or consistency check cannot be certified (caller falls back). -/
+def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+    (params : CoupledParams := {}) : Option ClassHierarchy :=
+  (classifyCoupledOrSeed o namedClasses numWorkers params).bind (·.pureHierarchy?)
+
+/-- `classifyCoupled` with structured trace events (`Observability`) at every stage: absorb, normalize,
+    core build, saturation, core and closure certification, critical-ABox resolution, context
+    certification, shared models and the per-class phase. Definitionally equal to `classifyCoupled`
+    (`classifyCoupledTraced_eq`), so every theorem about `classifyCoupled` holds for it. -/
+def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+    (params : CoupledParams := {}) : Option ClassHierarchy :=
+  (classifyCoupledOrSeedTraced o namedClasses numWorkers params).bind (·.pureHierarchy?)
+
 theorem classifyCoupledTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams) :
     classifyCoupledTraced o namedClasses numWorkers params = classifyCoupled o namedClasses numWorkers params := by
   unfold classifyCoupledTraced classifyCoupled
-  simp -zeta only [Observability.timed_eq, classifyCoupledProblemTraced_eq]
+  rw [classifyCoupledOrSeedTraced_eq]
 
-/-! ### 3. Worker-Count Invariance (`classifyCoupled_workers_eq`) -/
+/-! ### 3. Worker-Count Invariance (`classifyCoupledOrSeed_workers_eq`, `classifyCoupled_workers_eq`) -/
+
+/-- `classifyCoupledOrSeed` produces the exact same result regardless of `numWorkers`. -/
+theorem classifyCoupledOrSeed_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
+    (params : CoupledParams := {}) :
+    classifyCoupledOrSeed o namedClasses numWorkers params = classifyCoupledOrSeed o namedClasses 1 params := by
+  unfold classifyCoupledOrSeed classifyCoupledProblem coupledResolveCritABox coupledCritABoxSeeds coupledCritABoxFallback coupledSolveWithBase coupledSharedRaw coupledFinalize buildHierarchy
+  simp only [mapParallel_eq, par2_eq]
 
 /-- `classifyCoupled` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupled_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams := {}) :
     classifyCoupled o namedClasses numWorkers params = classifyCoupled o namedClasses 1 params := by
-  unfold classifyCoupled classifyCoupledProblem coupledResolveCritABox coupledCritABoxSeeds coupledCritABoxFallback coupledSolveWithBase coupledSharedRaw coupledFinalize buildHierarchy
-  simp only [mapParallel_eq, par2_eq]
+  unfold classifyCoupled
+  rw [classifyCoupledOrSeed_workers_eq o namedClasses numWorkers params]
 
 /-! ### 4. End-to-End Soundness & Completeness (`classifyCoupled_sound_complete`) -/
 
@@ -1539,13 +1588,159 @@ private theorem coupledNormalizeData_entails_subClass_iff (p : Problem) (a b : I
     | none => exact Iff.rfl
     | some q => exact encodeWiderData_entails_subClass_iff h a b
 
+private def SatSeedSpec (SatP : Prop) (UnsatP : IRI → Prop) (SubP : IRI → IRI → Prop)
+    (namedClasses : List IRI) (s : SatSeedResult) : Prop :=
+  ((∀ a ∈ s.clashed, a ∈ namedClasses ∧ UnsatP a) ∧
+   (∀ a, ∀ b ∈ s.knownSups.getD a #[], a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b) ∧
+   (s.certified = true →
+     (∀ a ∈ s.nonCritical, a ∈ namedClasses ∧ ¬ UnsatP a ∧
+       ∀ b ∈ namedClasses, SubP a b ↔ b ∈ s.knownSups.getD a #[]) ∧
+     (s.nonCritical.isEmpty = false → SatP))) ∧
+  ∀ h, s.pureHierarchy? = some h →
+    (h.consistent = false → ¬ SatP) ∧
+    (h.consistent = true →
+      SatP ∧
+      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b))
+
+private theorem satSeedSpec_of_pure {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
+    {namedClasses : List IRI} {h : ClassHierarchy}
+    (hp : (h.consistent = false → ¬ SatP) ∧
+      (h.consistent = true →
+        SatP ∧
+        (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
+        (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b))) :
+    SatSeedSpec SatP UnsatP SubP namedClasses { pureHierarchy? := some h } := by
+  refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩, ?_⟩
+  intro h' hh'
+  injection hh' with hEq
+  subst hEq
+  exact hp
+
+private theorem coupledBuildPartialSeed_spec {SatP : Prop} {UnsatP : IRI → Prop}
+    {SubP : IRI → IRI → Prop} (namedClasses : List IRI)
+    (certsList : List (IRI × Option VerifiedClassOut))
+    (hEntry : ∀ ac ∈ certsList, ac.1 ∈ namedClasses ∧
+      ∀ out, ac.2 = some out →
+        (out.isUnsat = true → UnsatP ac.1) ∧
+        (out.isUnsat = false → SatP ∧ ¬ UnsatP ac.1 ∧
+          ∀ b, b ∈ out.allSubs.toList ↔ b ∈ namedClasses ∧ SubP ac.1 b)) :
+    SatSeedSpec SatP UnsatP SubP namedClasses (coupledBuildPartialSeed certsList) := by
+  have hstep : ∀ (xs : List (IRI × Option VerifiedClassOut))
+      (cl : Array IRI) (nc : Std.HashSet IRI) (ks : Std.HashMap IRI (Array IRI)) (cc : Nat),
+      (∀ a ∈ cl, a ∈ namedClasses ∧ UnsatP a) →
+      (∀ a, ∀ b ∈ ks.getD a #[], a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b) →
+      (∀ a ∈ nc, a ∈ namedClasses ∧ SatP ∧ ¬ UnsatP a ∧
+        ∀ b ∈ namedClasses, SubP a b ↔ b ∈ ks.getD a #[]) →
+      (∀ ac ∈ xs, ac.1 ∈ namedClasses ∧
+        ∀ out, ac.2 = some out →
+          (out.isUnsat = true → UnsatP ac.1) ∧
+          (out.isUnsat = false → SatP ∧ ¬ UnsatP ac.1 ∧
+            ∀ b, b ∈ out.allSubs.toList ↔ b ∈ namedClasses ∧ SubP ac.1 b)) →
+      let r := xs.foldl (init := (cl, nc, ks, cc)) fun (cl, nc, ks, cc) ac =>
+        match ac.2 with
+        | some out =>
+          if out.isUnsat then (cl.push ac.1, nc, ks, cc)
+          else (cl, nc.insert ac.1, ks.insert ac.1 out.allSubs, cc)
+        | none => (cl, nc, ks, cc + 1)
+      (∀ a ∈ r.1, a ∈ namedClasses ∧ UnsatP a) ∧
+      (∀ a, ∀ b ∈ r.2.2.1.getD a #[], a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b) ∧
+      (∀ a ∈ r.2.1, a ∈ namedClasses ∧ SatP ∧ ¬ UnsatP a ∧
+        ∀ b ∈ namedClasses, SubP a b ↔ b ∈ r.2.2.1.getD a #[]) := by
+    intro xs
+    induction xs with
+    | nil =>
+      intro cl nc ks cc hcl hks hnc _
+      exact ⟨hcl, hks, hnc⟩
+    | cons ac rest ih =>
+      intro cl nc ks cc hcl hks hnc hxs
+      have hac := hxs ac (List.mem_cons_self ..)
+      have hrest : ∀ x ∈ rest, _ := fun x hx => hxs x (List.mem_cons_of_mem _ hx)
+      simp only [List.foldl_cons]
+      cases h2 : ac.2 with
+      | none => exact ih cl nc ks (cc + 1) hcl hks hnc hrest
+      | some out =>
+        obtain ⟨huns, hsat⟩ := hac.2 out h2
+        cases hu : out.isUnsat with
+        | true =>
+          simp only [hu, ↓reduceIte]
+          refine ih (cl.push ac.1) nc ks cc ?_ hks hnc hrest
+          intro a ha
+          rw [Array.mem_push] at ha
+          rcases ha with ha0 | rfl
+          · exact hcl a ha0
+          · exact ⟨hac.1, huns hu⟩
+        | false =>
+          simp only [hu, Bool.false_eq_true, ↓reduceIte]
+          obtain ⟨hSatP, hnotU, hsubs⟩ := hsat hu
+          have hks' : ∀ a, ∀ b ∈ (ks.insert ac.1 out.allSubs).getD a #[],
+              a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b := by
+            intro a b hb
+            rw [Std.HashMap.getD_eq_getD_getElem?, Std.HashMap.getElem?_insert] at hb
+            by_cases heq : (ac.1 == a) = true
+            · rw [heq, ite_eq_left rfl, Option.getD_some] at hb
+              have haEq := beq_iff_eq.mp heq
+              subst haEq
+              have hbL : b ∈ out.allSubs.toList := Array.mem_def.mp hb
+              exact ⟨hac.1, (hsubs b).mp hbL⟩
+            · rw [ite_eq_right heq, ← Std.HashMap.getD_eq_getD_getElem?] at hb
+              exact hks a b hb
+          have hnc' : ∀ a ∈ nc.insert ac.1, a ∈ namedClasses ∧ SatP ∧ ¬ UnsatP a ∧
+              ∀ b ∈ namedClasses, SubP a b ↔ b ∈ (ks.insert ac.1 out.allSubs).getD a #[] := by
+            intro a ha
+            rw [Std.HashSet.mem_insert, beq_iff_eq] at ha
+            by_cases heq : (ac.1 == a) = true
+            · have haEq := beq_iff_eq.mp heq
+              subst haEq
+              refine ⟨hac.1, hSatP, hnotU, fun b hb => ?_⟩
+              rw [Std.HashMap.getD_eq_getD_getElem?, Std.HashMap.getElem?_insert,
+                  heq, ite_eq_left rfl, Option.getD_some]
+              exact ⟨fun hs => Array.mem_def.mpr ((hsubs b).mpr ⟨hb, hs⟩),
+                     fun hm => ((hsubs b).mp (Array.mem_def.mp hm)).2⟩
+            · have haNe : ac.1 ≠ a := fun h => heq (beq_iff_eq.mpr h)
+              have ha0 : a ∈ nc := by
+                rcases ha with rfl | h0
+                · exact absurd rfl haNe
+                · exact h0
+              obtain ⟨haM, hS, hU, hIff⟩ := hnc a ha0
+              refine ⟨haM, hS, hU, fun b hb => ?_⟩
+              rw [Std.HashMap.getD_eq_getD_getElem?, Std.HashMap.getElem?_insert,
+                  ite_eq_right heq, ← Std.HashMap.getD_eq_getD_getElem?]
+              exact hIff b hb
+          exact ih cl (nc.insert ac.1) (ks.insert ac.1 out.allSubs) cc hcl hks' hnc' hrest
+  let r : Array IRI × Std.HashSet IRI × Std.HashMap IRI (Array IRI) × Nat :=
+    certsList.foldl (init := (#[], {}, {}, 0)) fun (cl, nc, ks, cc) ac =>
+      match ac.2 with
+      | some out =>
+        if out.isUnsat then (cl.push ac.1, nc, ks, cc)
+        else (cl, nc.insert ac.1, ks.insert ac.1 out.allSubs, cc)
+      | none => (cl, nc, ks, cc + 1)
+  obtain ⟨hcl, hks, hnc⟩ := hstep certsList #[] {} {} 0
+    (fun a ha => by simp at ha) (fun a b hb => by simp at hb) (fun a ha => by simp at ha) hEntry
+  unfold coupledBuildPartialSeed
+  dsimp only
+  refine ⟨⟨hcl, hks, fun _ => ⟨fun a ha => ?_, fun hne => ?_⟩⟩, fun _ hh => by cases hh⟩
+  · obtain ⟨haM, _, hU, hIff⟩ := hnc a ha
+    exact ⟨haM, hU, hIff⟩
+  · have hsz : r.2.1.toList ≠ [] := by
+      intro hnil
+      have hlen : r.2.1.size = 0 := by rw [← Std.HashSet.length_toList, hnil]; rfl
+      have hne' : r.2.1.isEmpty = false := hne
+      rw [Std.HashSet.isEmpty_eq_size_eq_zero, hlen] at hne'
+      cases hne'
+    cases htl : r.2.1.toList with
+    | nil => exact absurd htl hsz
+    | cons a _ =>
+      have ha : a ∈ r.2.1 := Std.HashSet.mem_toList.mp (htl ▸ List.mem_cons_self ..)
+      exact (hnc a ha).2.1
+
 private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
     {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     (sharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
-    (solveFn : IRI → Option CoupledClassCert) {numWorkers : Nat} {h : ClassHierarchy}
+    (solveFn : IRI → Option CoupledClassCert) {numWorkers : Nat} {s : SatSeedResult}
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
     (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
     (hunsatEq : ∀ c ∈ namedClasses,
@@ -1565,25 +1760,66 @@ private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP
     (hfin : coupledFinalize core stBase critBase namedClasses
       (namedClasses.map fun a => (a, coupledSolveAndVerify core core.index
         res stBase critBase sharedModels stSat critSat ctxSat
-        (coupledBuildSigSet namedClasses) solveFn a)) numWorkers = some h) :
-    (h.consistent = false → ¬ SatP) ∧
-    (h.consistent = true →
-      SatP ∧
-      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
-      (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b)) := by
+        (coupledBuildSigSet namedClasses) solveFn a)) numWorkers = some s) :
+    SatSeedSpec SatP UnsatP SubP namedClasses s := by
   let sig := coupledBuildSigSet namedClasses
   let vf := coupledSolveAndVerify core core.index res stBase critBase sharedModels stSat critSat ctxSat sig solveFn
   unfold coupledFinalize at hfin
   dsimp only at hfin
-  cases hallSome : ((namedClasses.map fun a => (a, vf a)).all fun ac => ac.2.isSome) with
+  have hvfSpec : ∀ a ∈ namedClasses, ∀ out, vf a = some out →
+      ∃ cert, verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert = true ∧
+        out.isUnsat = cert.isUnsat ∧
+        out.isCritSat = (match cert with | .critSat .. => true | _ => false) ∧
+        out.allSubs = cert.allSubs := by
+    intro a _ out hvfa
+    dsimp only [vf, coupledSolveAndVerify] at hvfa
+    cases hsol : solveFn a with
+    | none => rw [hsol] at hvfa; cases hvfa
+    | some cert =>
+      rw [hsol] at hvfa; dsimp only at hvfa
+      cases hvc : verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert with
+      | false => rw [hvc] at hvfa; simp at hvfa
+      | true =>
+        rw [hvc] at hvfa; simp only [↓reduceIte, Option.some.injEq] at hvfa
+        subst hvfa
+        exact ⟨cert, hvc, rfl, rfl, rfl⟩
+  cases hboth : (((namedClasses.map fun a => (a, vf a)).all fun ac => ac.2.isSome) &&
+      (coupledHasRootNodeState core stBase critBase ||
+        (namedClasses.map fun a => (a, vf a)).any fun ac =>
+          match ac.2 with | some out => out.isCritSat | none => false)) with
   | false =>
-    change (if !(List.all (namedClasses.map fun a => (a, vf a)) fun ac => ac.2.isSome)
-      then none else _) = some h at hfin
-    rw [hallSome] at hfin; simp at hfin
+    change (if (((namedClasses.map fun a => (a, vf a)).all fun ac => ac.2.isSome) &&
+        (coupledHasRootNodeState core stBase critBase ||
+          (namedClasses.map fun a => (a, vf a)).any fun ac =>
+            match ac.2 with | some out => out.isCritSat | none => false))
+      then _ else some (coupledBuildPartialSeed (namedClasses.map fun a => (a, vf a)))) = some s at hfin
+    simp only [hboth, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hfin
+    subst hfin
+    refine coupledBuildPartialSeed_spec namedClasses _ ?_
+    intro ac hac
+    obtain ⟨a, haMem, rfl⟩ := List.mem_map.mp hac
+    refine ⟨haMem, fun out hvfa => ?_⟩
+    obtain ⟨cert, hvc, huEq, _, hsEq⟩ := hvfSpec a haMem out hvfa
+    have hsp := verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+      hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc
+    refine ⟨fun hu => ?_, fun hu => ?_⟩
+    · rw [hunsatEq a haMem]
+      exact hsp.1.mp (huEq ▸ hu)
+    · obtain ⟨⟨i, hm, x, hx⟩, hsubs⟩ := hsp.2 (huEq ▸ hu)
+      refine ⟨hmodels.mpr ⟨i, hm⟩, fun hU => ?_, fun b => ?_⟩
+      · exact (hunsatEq a haMem).mp hU i hm x hx
+      · rw [hsEq, hsubs b]
+        exact ⟨fun ⟨hbM, hent⟩ => ⟨hbM, (hsubEq a haMem b hbM).mpr hent⟩,
+               fun ⟨hbM, hent⟩ => ⟨hbM, (hsubEq a haMem b hbM).mp hent⟩⟩
   | true =>
-    change (if !(List.all (namedClasses.map fun a => (a, vf a)) fun ac => ac.2.isSome)
-      then none else _) = some h at hfin
-    rw [hallSome, Bool.not_true, ite_eq_right (by decide)] at hfin
+    change (if (((namedClasses.map fun a => (a, vf a)).all fun ac => ac.2.isSome) &&
+        (coupledHasRootNodeState core stBase critBase ||
+          (namedClasses.map fun a => (a, vf a)).any fun ac =>
+            match ac.2 with | some out => out.isCritSat | none => false))
+      then _ else _) = some s at hfin
+    simp only [hboth, ↓reduceIte, Option.some.injEq] at hfin
+    subst hfin
+    obtain ⟨hallSome, hcons⟩ := Bool.and_eq_true_iff.mp hboth
     have hallOk : ∀ a ∈ namedClasses, ∃ out, vf a = some out ∧
         ∃ cert, verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert = true ∧
           out.isUnsat = cert.isUnsat ∧
@@ -1591,131 +1827,108 @@ private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP
           out.allSubs = cert.allSubs := by
       intro a ha
       have hsome := List.all_eq_true.mp hallSome (a, vf a) (List.mem_map_of_mem ha)
-      dsimp only [vf, coupledSolveAndVerify] at hsome ⊢
-      cases hsol : solveFn a with
-      | none => simp [hsol] at hsome
-      | some cert =>
-        simp only [hsol] at hsome ⊢
-        cases hvc : verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert with
-        | false => simp [hvc] at hsome
-        | true =>
-          simp only [↓reduceIte]
-          exact ⟨_, rfl, cert, hvc, rfl, rfl, rfl⟩
-    cases hcons : (coupledHasRootNodeState core stBase critBase ||
-        (namedClasses.map fun a => (a, vf a)).any fun ac =>
-          match ac.2 with | some out => out.isCritSat | none => false) with
-    | false =>
-      change (if !(coupledHasRootNodeState core stBase critBase ||
-        List.any (namedClasses.map fun a => (a, vf a)) fun ac =>
-          match ac.2 with | some out => out.isCritSat | none => false)
-        then none else _) = some h at hfin
-      rw [hcons] at hfin; simp at hfin
-    | true =>
-      change (if !(coupledHasRootNodeState core stBase critBase ||
-        List.any (namedClasses.map fun a => (a, vf a)) fun ac =>
-          match ac.2 with | some out => out.isCritSat | none => false)
-        then none else _) = some h at hfin
-      rw [hcons, Bool.not_true, ite_eq_right (by decide)] at hfin
-      injection hfin with hfinEq
-      subst hfinEq
-      have hmapSpec := certMap_lookup_of_allOk namedClasses vf
-        (fun a out => ∃ cert, verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert = true ∧
-          out.isUnsat = cert.isUnsat ∧
-          out.isCritSat = (match cert with | .critSat .. => true | _ => false) ∧
-          out.allSubs = cert.allSubs) hallOk
-      dsimp only [vf, sig] at hmapSpec
-      have hsatO : SatP := by
-        rw [hmodels]
-        rcases Bool.or_eq_true_iff.mp hcons with hactAny | hcritAny
-        · unfold coupledHasRootNodeState at hactAny
-          obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
-          have hvLt : v < stBase.rep.size := List.mem_range.mp hvRange
-          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hvAct
-          obtain ⟨⟨hvCl, hvCr⟩, hvRoot⟩ := hvAct
-          have hcoreP := certifyCoreProblem_sound core hcertCore
-          have hclB := certLocalCertCtx_satClosed core hcoreP hctx
-          obtain ⟨hm, _, _⟩ := unravel_root_sat_and_complete core hclB hcoreP ⟨hvLt, hvCr, hvCl⟩
-            (certLocalCertCtx_rootSomeOk core hcoreP hctx _ ⟨hvLt, hvCr, hvCl⟩ hvRoot)
-          exact ⟨_, hm⟩
-        · obtain ⟨ac, hacMem, hacSat⟩ := List.any_eq_true.mp hcritAny
-          obtain ⟨a, haMem, rfl⟩ := List.mem_map.mp hacMem
-          obtain ⟨out, hvfa, cert, hvc, _, hcs, _⟩ := hallOk a haMem
-          rw [hvfa] at hacSat
-          dsimp only at hacSat
-          rw [hcs] at hacSat
-          cases cert with
-          | critSat idxA satSubs sharedRefs models extraSubs =>
-            obtain ⟨i, hm, _, _⟩ := (verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-              hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 rfl |>.1
-            exact ⟨i, hm⟩
-          | _ => cases hacSat
-      refine ⟨fun hc => Bool.noConfusion hc, fun _ => ⟨hsatO, ?_, ?_⟩⟩
-      · intro c
-        simp only [buildHierarchy, List.mem_filter]
-        constructor
-        · rintro ⟨hcMem, hcl⟩
-          obtain ⟨out, hget, cert, hvc, huEq, _, _⟩ := hmapSpec c hcMem
-          rw [hget] at hcl
-          dsimp only at hcl
-          rw [huEq] at hcl
-          refine ⟨hcMem, ?_⟩
-          rw [hunsatEq c hcMem]
-          exact (verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mp hcl
-        · rintro ⟨hcMem, hent⟩
-          obtain ⟨out, hget, cert, hvc, huEq, _, _⟩ := hmapSpec c hcMem
-          rw [hunsatEq c hcMem] at hent
-          refine ⟨hcMem, ?_⟩
-          rw [hget]
-          dsimp only
-          rw [huEq]
-          exact (verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mpr hent
-      · intro a b
-        simp only [buildHierarchy, List.mem_flatMap]
-        constructor
-        · rintro ⟨a', ha'Mem, hab⟩
-          obtain ⟨out, hget, cert, hvc, huEq, _, hsEq⟩ := hmapSpec a' ha'Mem
-          rw [hget] at hab
-          dsimp only at hab
-          simp only [huEq, hsEq] at hab
-          by_cases hu : cert.isUnsat = true
-          · simp only [hu, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
-            obtain ⟨b', hb'Mem, haEq, hbEq⟩ := hab
-            subst haEq hbEq
-            refine ⟨ha'Mem, hb'Mem, ?_⟩
-            rw [hsubEq a' ha'Mem b' hb'Mem]
-            intro i hm x hx
-            exact False.elim ((verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-              hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).1.mp hu i hm x hx)
-          · have huF : cert.isUnsat = false := Bool.eq_false_iff.mpr hu
-            simp only [huF, Bool.false_eq_true, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
-            obtain ⟨b', hb'Sub, haEq, hbEq⟩ := hab
-            subst haEq hbEq
-            obtain ⟨hbMem, hentP⟩ := ((verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-              hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).2 huF).2 b' |>.mp hb'Sub
-            refine ⟨ha'Mem, hbMem, ?_⟩
-            rw [hsubEq a' ha'Mem b' hbMem]
-            exact hentP
-        · rintro ⟨haMem, hbMem, hent⟩
-          obtain ⟨out, hget, cert, hvc, huEq, _, hsEq⟩ := hmapSpec a haMem
-          refine ⟨a, haMem, ?_⟩
-          rw [hget]
-          dsimp only
-          simp only [huEq, hsEq]
-          by_cases hu : cert.isUnsat = true
-          · simp only [hu, ↓reduceIte, List.mem_map]; exact ⟨b, hbMem, rfl⟩
-          · have huF : cert.isUnsat = false := Bool.eq_false_iff.mpr hu
-            simp only [huF, Bool.false_eq_true, ↓reduceIte, List.mem_map]
-            rw [hsubEq a haMem b hbMem] at hent
-            exact ⟨b, ((verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
-              hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
+      cases hvfa : vf a with
+      | none => rw [hvfa] at hsome; cases hsome
+      | some out => exact ⟨out, rfl, hvfSpec a ha out hvfa⟩
+    apply satSeedSpec_of_pure
+    have hmapSpec := certMap_lookup_of_allOk namedClasses vf
+      (fun a out => ∃ cert, verifyClassCert core core.index res stBase critBase sharedModels stSat critSat ctxSat sig a cert = true ∧
+        out.isUnsat = cert.isUnsat ∧
+        out.isCritSat = (match cert with | .critSat .. => true | _ => false) ∧
+        out.allSubs = cert.allSubs) hallOk
+    dsimp only [vf, sig] at hmapSpec
+    have hsatO : SatP := by
+      rw [hmodels]
+      rcases Bool.or_eq_true_iff.mp hcons with hactAny | hcritAny
+      · unfold coupledHasRootNodeState at hactAny
+        obtain ⟨v, hvRange, hvAct⟩ := List.any_eq_true.mp hactAny
+        have hvLt : v < stBase.rep.size := List.mem_range.mp hvRange
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hvAct
+        obtain ⟨⟨hvCl, hvCr⟩, hvRoot⟩ := hvAct
+        have hcoreP := certifyCoreProblem_sound core hcertCore
+        have hclB := certLocalCertCtx_satClosed core hcoreP hctx
+        obtain ⟨hm, _, _⟩ := unravel_root_sat_and_complete core hclB hcoreP ⟨hvLt, hvCr, hvCl⟩
+          (certLocalCertCtx_rootSomeOk core hcoreP hctx _ ⟨hvLt, hvCr, hvCl⟩ hvRoot)
+        exact ⟨_, hm⟩
+      · obtain ⟨ac, hacMem, hacSat⟩ := List.any_eq_true.mp hcritAny
+        obtain ⟨a, haMem, rfl⟩ := List.mem_map.mp hacMem
+        obtain ⟨out, hvfa, cert, hvc, _, hcs, _⟩ := hallOk a haMem
+        rw [hvfa] at hacSat
+        dsimp only at hacSat
+        rw [hcs] at hacSat
+        cases cert with
+        | critSat idxA satSubs sharedRefs models extraSubs =>
+          obtain ⟨i, hm, _, _⟩ := (verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 rfl |>.1
+          exact ⟨i, hm⟩
+        | _ => cases hacSat
+    refine ⟨fun hc => Bool.noConfusion hc, fun _ => ⟨hsatO, ?_, ?_⟩⟩
+    · intro c
+      simp only [buildHierarchy, List.mem_filter]
+      constructor
+      · rintro ⟨hcMem, hcl⟩
+        obtain ⟨out, hget, cert, hvc, huEq, _, _⟩ := hmapSpec c hcMem
+        rw [hget] at hcl
+        dsimp only at hcl
+        rw [huEq] at hcl
+        refine ⟨hcMem, ?_⟩
+        rw [hunsatEq c hcMem]
+        exact (verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+          hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mp hcl
+      · rintro ⟨hcMem, hent⟩
+        obtain ⟨out, hget, cert, hvc, huEq, _, _⟩ := hmapSpec c hcMem
+        rw [hunsatEq c hcMem] at hent
+        refine ⟨hcMem, ?_⟩
+        rw [hget]
+        dsimp only
+        rw [huEq]
+        exact (verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+          hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat hcMem hvc).1.mpr hent
+    · intro a b
+      simp only [buildHierarchy, List.mem_flatMap]
+      constructor
+      · rintro ⟨a', ha'Mem, hab⟩
+        obtain ⟨out, hget, cert, hvc, huEq, _, hsEq⟩ := hmapSpec a' ha'Mem
+        rw [hget] at hab
+        dsimp only at hab
+        simp only [huEq, hsEq] at hab
+        by_cases hu : cert.isUnsat = true
+        · simp only [hu, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
+          obtain ⟨b', hb'Mem, haEq, hbEq⟩ := hab
+          subst haEq hbEq
+          refine ⟨ha'Mem, hb'Mem, ?_⟩
+          rw [hsubEq a' ha'Mem b' hb'Mem]
+          intro i hm x hx
+          exact False.elim ((verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).1.mp hu i hm x hx)
+        · have huF : cert.isUnsat = false := Bool.eq_false_iff.mpr hu
+          simp only [huF, Bool.false_eq_true, ↓reduceIte, List.mem_map, Prod.mk.injEq] at hab
+          obtain ⟨b', hb'Sub, haEq, hbEq⟩ := hab
+          subst haEq hbEq
+          obtain ⟨hbMem, hentP⟩ := ((verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat ha'Mem hvc).2 huF).2 b' |>.mp hb'Sub
+          refine ⟨ha'Mem, hbMem, ?_⟩
+          rw [hsubEq a' ha'Mem b' hbMem]
+          exact hentP
+      · rintro ⟨haMem, hbMem, hent⟩
+        obtain ⟨out, hget, cert, hvc, huEq, _, hsEq⟩ := hmapSpec a haMem
+        refine ⟨a, haMem, ?_⟩
+        rw [hget]
+        dsimp only
+        simp only [huEq, hsEq]
+        by_cases hu : cert.isUnsat = true
+        · simp only [hu, ↓reduceIte, List.mem_map]; exact ⟨b, hbMem, rfl⟩
+        · have huF : cert.isUnsat = false := Bool.eq_false_iff.mpr hu
+          simp only [huF, Bool.false_eq_true, ↓reduceIte, List.mem_map]
+          rw [hsubEq a haMem b hbMem] at hent
+          exact ⟨b, ((verifyClassCert_spec core namedClasses res stBase critBase ctxBase sharedModels stSat critSat ctxSat
+            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctxSat haMem hvc).2 huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
 
 private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
     {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result) (numWorkers : Nat) (params : CoupledParams)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
-    {ctxOrig? : Option LocalCertCtx} {h : ClassHierarchy}
+    {ctxOrig? : Option LocalCertCtx} {s : SatSeedResult}
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
     (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
     (hunsatEq : ∀ c ∈ namedClasses,
@@ -1732,12 +1945,8 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
     (hsolve : coupledSolveWithBase core core.index res
       stBase critBase ctxBase numWorkers params namedClasses (coupledBuildSigSet namedClasses)
       (coupledSharedRaw core core.index res
-        stBase critBase ctxBase numWorkers params) ctxOrig? = some h) :
-    (h.consistent = false → ¬ SatP) ∧
-    (h.consistent = true →
-      SatP ∧
-      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
-      (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b)) := by
+        stBase critBase ctxBase numWorkers params) ctxOrig? = some s) :
+    SatSeedSpec SatP UnsatP SubP namedClasses s := by
   unfold coupledSolveWithBase coupledSharedRaw at hsolve
   simp only [mapParallel_eq, par2_eq, Observability.timed] at hsolve
   let res0 := res
@@ -1817,7 +2026,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
 private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
     {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result) (numWorkers : Nat) (params : CoupledParams)
-    {h : ClassHierarchy}
+    {s : SatSeedResult}
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
     (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
     (hunsatEq : ∀ c ∈ namedClasses,
@@ -1829,12 +2038,8 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
     (hres : coupledResolveCritABox core core.index res
-      (aboxSeeds p) numWorkers params namedClasses (coupledBuildSigSet namedClasses) = some h) :
-    (h.consistent = false → ¬ SatP) ∧
-    (h.consistent = true →
-      SatP ∧
-      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
-      (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b)) := by
+      (aboxSeeds p) numWorkers params namedClasses (coupledBuildSigSet namedClasses) = some s) :
+    SatSeedSpec SatP UnsatP SubP namedClasses s := by
   unfold coupledResolveCritABox at hres
   have hgraft : ∀ g baseCtx? tup, res.state.labelList.size = res.state.rep.size →
       coupledCertifyABoxGraft core core.index res g baseCtx? = some tup →
@@ -1890,20 +2095,16 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
   have hmkIncon : ∀ iri jInd pf,
       (if core.table.lookup (.nom (.named iri) true) == some jInd &&
           checkIntRefuteRoot core core.index res.state #[jInd] pf then
-        some {
+        some { pureHierarchy? := some {
           consistent := false
           classes := namedClasses
           unsatisfiable := namedClasses
           subsumptions := []
           equivalences := []
           directParents := []
-        }
-      else none) = some h →
-      (h.consistent = false → ¬ SatP) ∧
-      (h.consistent = true →
-        SatP ∧
-        (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ UnsatP c) ∧
-        (∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ namedClasses ∧ b ∈ namedClasses ∧ SubP a b)) := by
+        } }
+      else none) = some s →
+      SatSeedSpec SatP UnsatP SubP namedClasses s := by
     intro iri jInd pf hEq
     cases hchk : (core.table.lookup (.nom (.named iri) true) == some jInd &&
         checkIntRefuteRoot core core.index res.state #[jInd] pf) with
@@ -1912,6 +2113,7 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
       rw [hchk] at hEq; simp only [↓reduceIte, Option.some.injEq] at hEq
       subst hEq
       simp only [Bool.and_eq_true, beq_iff_eq] at hchk
+      apply satSeedSpec_of_pure
       refine ⟨fun _ => ?_, fun hc => by cases hc⟩
       rw [hmodels]
       exact coupledCheckIntRefute_ind_unsat core res.state hfacts hchk.1 hchk.2
@@ -1945,19 +2147,16 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
         obtain ⟨⟨iri, jInd, pf⟩, _, hmk⟩ := Option.bind_eq_some_iff.mp hres
         exact hmkIncon iri jInd pf hmk
 
-/-- End-to-end kernel soundness and completeness of `classifyCoupled` under `datatypeMap`. -/
+/-- End-to-end kernel soundness and completeness of `classifyCoupledProblem` under `datatypeMap`. -/
 private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClasses : List IRI}
-    {numWorkers : Nat} {params : CoupledParams} {h : ClassHierarchy}
+    {numWorkers : Nat} {params : CoupledParams} {s : SatSeedResult}
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
-    (hcls : classifyCoupledProblem p0 namedClasses numWorkers params = some h) :
-    (h.consistent = false → ¬ ∃ i : Interpretation datatypeMap, p0.Models i) ∧
-    (h.consistent = true →
-      (∃ i : Interpretation datatypeMap, p0.Models i) ∧
-      (∀ c, c ∈ h.unsatisfiable ↔
-        c ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, ¬ i.classes c x) ∧
-      (∀ a b, (a, b) ∈ h.subsumptions ↔
-        a ∈ namedClasses ∧ b ∈ namedClasses ∧
-          ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x)) := by
+    (hcls : classifyCoupledProblem p0 namedClasses numWorkers params = some s) :
+    SatSeedSpec
+      (∃ i : Interpretation datatypeMap, p0.Models i)
+      (fun c => ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, ¬ i.classes c x)
+      (fun a b => ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x)
+      namedClasses s := by
   unfold classifyCoupledProblem at hcls
   dsimp only at hcls
   have hmodels : (∃ i : Interpretation datatypeMap, p0.Models i) ↔
@@ -1985,6 +2184,7 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
     simp only [hinc, ↓reduceIte, Option.some.injEq] at hcls
     subst hcls
     obtain ⟨_, hincChk⟩ := Bool.and_eq_true_iff.mp hinc
+    apply satSeedSpec_of_pure
     refine ⟨fun _ => ?_, fun hc => by cases hc⟩
     rw [hmodels]
     rintro ⟨i, hm⟩
@@ -2080,6 +2280,7 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
                         obtain ⟨i, hm, x, hx⟩ :=
                           certified_noncritical_sat core res hcertCore hcertClosed hlk hno hact
                         exact False.elim (hunsat i hm x hx)
+                  apply satSeedSpec_of_pure
                   refine ⟨fun hc => Bool.noConfusion hc, fun _ => ⟨hsatO, ?_, ?_⟩⟩
                   · intro c
                     simp only [buildHierarchy, List.mem_filter]
@@ -2153,16 +2354,19 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
                     res.state res.critical ctx
                     hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hctx (fun _ _ => rfl) hcls
 
-theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
-    {params : CoupledParams} {h : ClassHierarchy} (hcls : classifyCoupled o namedClasses numWorkers params = some h) :
-    (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
-    (h.consistent = true →
-      Satisfiable datatypeMap o ∧
-      (∀ c, c ∈ h.unsatisfiable ↔
-        c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
-      (∀ a b, (a, b) ∈ h.subsumptions ↔
-        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
-  unfold classifyCoupled at hcls
+theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
+    {params : CoupledParams} {s : SatSeedResult}
+    (hcls : classifyCoupledOrSeed o namedClasses numWorkers params = some s) :
+    SatSeedSound o namedClasses s ∧
+    ∀ h, s.pureHierarchy? = some h →
+      (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+      (h.consistent = true →
+        Satisfiable datatypeMap o ∧
+        (∀ c, c ∈ h.unsatisfiable ↔
+          c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+        (∀ a b, (a, b) ∈ h.subsumptions ↔
+          a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+  unfold classifyCoupledOrSeed at hcls
   cases hallCore : namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) with
   | false => simp [hallCore] at hcls
   | true =>
@@ -2200,34 +2404,49 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
         cases hcust : problemHasCustomData p0 with
         | false =>
           simp only [hcust, Bool.false_eq_true, ↓reduceIte] at hcls
-          obtain ⟨hinc, hcon⟩ := classifyCoupledProblem_sound_complete hclsCore hcls
-          refine ⟨fun hf => mt hmodels0.mp (hinc hf), fun ht => ?_⟩
-          obtain ⟨hsat, huns, hsub⟩ := hcon ht
-          exact ⟨hmodels0.mpr hsat,
-            fun c => (huns c).trans ⟨fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mpr hu⟩,
-                                     fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mp hu⟩⟩,
-            fun a b => (hsub a b).trans ⟨fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mpr hs⟩,
-                                         fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mp hs⟩⟩⟩
+          obtain ⟨⟨hcl, hks, hcert⟩, hpure⟩ := classifyCoupledProblem_sound_complete hclsCore hcls
+          refine ⟨⟨fun a ha => (hunsatEq0 a (hcl a ha).1).mpr (hcl a ha).2,
+                   fun a b hb => ⟨(hks a b hb).2.1, (hsubEq0 a (hks a b hb).1 b (hks a b hb).2.1).mpr (hks a b hb).2.2⟩,
+                   fun hc => ?_⟩,
+                  fun h hh => ?_⟩
+          · obtain ⟨hnc, hne⟩ := hcert hc
+            refine ⟨fun a ha => ?_, fun hne' => hmodels0.mpr (hne hne')⟩
+            obtain ⟨haM, hnotU, hiff⟩ := hnc a ha
+            exact ⟨haM, fun hU => hnotU ((hunsatEq0 a haM).mp hU), fun b hbM =>
+              (hsubEq0 a haM b hbM).trans (hiff b hbM)⟩
+          · obtain ⟨hinc, hcon⟩ := hpure h hh
+            refine ⟨fun hf => mt hmodels0.mp (hinc hf), fun ht => ?_⟩
+            obtain ⟨hsat, huns, hsub⟩ := hcon ht
+            exact ⟨hmodels0.mpr hsat,
+              fun c => (huns c).trans ⟨fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mpr hu⟩,
+                                       fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mp hu⟩⟩,
+              fun a b => (hsub a b).trans ⟨fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mpr hs⟩,
+                                           fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mp hs⟩⟩⟩
         | true =>
           simp only [hcust, ↓reduceIte, par2_eq] at hcls
-          cases hW : classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params with
+          cases hW : (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
           | none => rw [hW] at hcls; simp at hcls
           | some hWeak =>
             rw [hW] at hcls; dsimp only at hcls
-            obtain ⟨hWinc, hWcon⟩ := classifyCoupledProblem_sound_complete hclsCore hW
+            obtain ⟨sW, hsW, hpW⟩ := Option.bind_eq_some_iff.mp hW
+            obtain ⟨hWinc, hWcon⟩ := (classifyCoupledProblem_sound_complete hclsCore hsW).2 hWeak hpW
             cases hWc : hWeak.consistent with
             | false =>
               simp only [hWc, Bool.not_false, ↓reduceIte, Option.some.injEq] at hcls
               subst hcls
+              refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩,
+                      fun h hh => ?_⟩
+              injection hh with hEq; subst hEq
               refine ⟨fun _ hsat => ?_, fun hc => by rw [hWc] at hc; cases hc⟩
               obtain ⟨i, hm⟩ := hmodels0.mp hsat
               exact hWinc hWc ⟨i, weakenCustomData_models hm⟩
             | true =>
               simp only [hWc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-              cases hS : classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params with
+              cases hS : (classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
               | none => rw [hS] at hcls; simp at hcls
               | some hStrong =>
                 rw [hS] at hcls; dsimp only at hcls
+                obtain ⟨sS, hsS, hpS⟩ := Option.bind_eq_some_iff.mp hS
                 cases hMatch : (hStrong.consistent &&
                     (hWeak.unsatisfiable == hStrong.unsatisfiable) &&
                     (hWeak.subsumptions == hStrong.subsumptions)) with
@@ -2238,7 +2457,10 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
                   simp only [Bool.and_eq_true, beq_iff_eq] at hMatch
                   obtain ⟨⟨hSc, hUnsEq⟩, hSubEq⟩ := hMatch
                   obtain ⟨_, hWuns, hWsub⟩ := hWcon hWc
-                  obtain ⟨hSsat, hSuns, hSsub⟩ := (classifyCoupledProblem_sound_complete hclsCore hS).2 hSc
+                  obtain ⟨hSsat, hSuns, hSsub⟩ := ((classifyCoupledProblem_sound_complete hclsCore hsS).2 hStrong hpS).2 hSc
+                  refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩,
+                          fun h hh => ?_⟩
+                  injection hh with hEq; subst hEq
                   refine ⟨fun hf => (by rw [hWc] at hf; cases hf), fun _ => ?_⟩
                   refine ⟨?_, ?_, ?_⟩
                   · obtain ⟨i', hm'⟩ := hSsat
@@ -2264,5 +2486,18 @@ theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} 
                       rw [hSubEq]
                       exact (hSsub a b).mpr ⟨haN, hbN, fun i' hm' x =>
                         hp0 (strengthenInterp i') (strengthenCustomData_models hcust hm') x⟩
+
+theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
+    {params : CoupledParams} {h : ClassHierarchy} (hcls : classifyCoupled o namedClasses numWorkers params = some h) :
+    (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+    (h.consistent = true →
+      Satisfiable datatypeMap o ∧
+      (∀ c, c ∈ h.unsatisfiable ↔
+        c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+      (∀ a b, (a, b) ∈ h.subsumptions ↔
+        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+  unfold classifyCoupled at hcls
+  obtain ⟨s, hs, hp⟩ := Option.bind_eq_some_iff.mp hcls
+  exact (classifyCoupledOrSeed_sound hs).2 h hp
 
 end Sabrina.OWL2.Classifiers

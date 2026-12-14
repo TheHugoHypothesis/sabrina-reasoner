@@ -56,7 +56,8 @@ theorem fallbackSeedModel_modelOf {o : Ontology} {initModel? : Option SROIQDMode
     dsimp only at h
     split at h
     · cases h
-    · obtain ⟨⟨m', q⟩, hp, he⟩ := Option.map_eq_some_iff.mp h
+    · simp only [Observability.timed_eq] at h
+      obtain ⟨⟨m', q⟩, hp, he⟩ := Option.map_eq_some_iff.mp h
       cases he
       exact proposeVerifiedModel_modelOf hp
 
@@ -107,7 +108,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
     exact classifyTableauFallback_correct hA (fallbackSeedModel_modelOf hm) hs h
   have hnone : ∀ s, (none : Option SatSeedResult) = some s → SatSeedValid o NC s :=
     fun _ h => by cases h
-  simp only [Observability.timed_eq, classifyCoupledTraced_eq] at h
+  simp only [Observability.timed_eq, classifyCoupledOrSeedTraced_eq] at h
   split at h
   · split at h
     · rename_i elAxs hn
@@ -125,28 +126,55 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
           · exact hfb none hier hnone h
       · exact hfb none hier hnone h
     · exact hfb none hier hnone h
-  · split at h
+  · have hcSound : ∀ s, (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled else none) = some s →
+        SatSeedSound o NC s ∧
+        ∀ h, s.pureHierarchy? = some h →
+          (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+          (h.consistent = true →
+            Satisfiable datatypeMap o ∧
+            (∀ c, c ∈ h.unsatisfiable ↔
+              c ∈ NC ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+            (∀ a b, (a, b) ∈ h.subsumptions ↔
+              a ∈ NC ∧ b ∈ NC ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+      intro s hs
+      split at hs
+      · exact classifyCoupledOrSeed_sound hs
+      · cases hs
+    split at h
     · split at h
       · rename_i hc
         cases h
-        split at hc
-        · exact HierarchyCorrect.toRealAgree hA (classifyCoupled_sound_complete hc)
-        · cases hc
-      · have hsat : ∀ s, (if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
-            SatSeedSound o NC s := by
+        obtain ⟨s, hs, hp⟩ := Option.bind_eq_some_iff.mp hc
+        exact HierarchyCorrect.toRealAgree hA ((hcSound s hs).2 _ hp)
+      · have hsat : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled else none) with
+            | some seed => some seed
+            | none => if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
+            SatSeedSound o NC s ∧
+            ∀ h, s.pureHierarchy? = some h →
+              (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+              (h.consistent = true →
+                Satisfiable datatypeMap o ∧
+                (∀ c, c ∈ h.unsatisfiable ↔
+                  c ∈ NC ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+                (∀ a b, (a, b) ∈ h.subsumptions ↔
+                  a ∈ NC ∧ b ∈ NC ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
           intro s hs
           split at hs
-          · exact (analyzeSaturation_sound hs).1
-          · cases hs
+          · rename_i seed hcs
+            injection hs with hEq; subst hEq
+            exact hcSound seed hcs
+          · split at hs
+            · exact analyzeSaturation_sound hs
+            · cases hs
         split at h
         · rename_i hp
           cases h
           obtain ⟨s, hs, hps⟩ := Option.bind_eq_some_iff.mp hp
-          split at hs
-          · exact HierarchyCorrect.toRealAgree hA ((analyzeSaturation_sound hs).2 _ hps)
-          · cases hs
-        · have hval : ∀ s, (if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
-              SatSeedValid o NC s := fun s hs => satSeedValid_of_sound (hsat s hs)
+          exact HierarchyCorrect.toRealAgree hA ((hsat s hs).2 _ hps)
+        · have hval : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled else none) with
+              | some seed => some seed
+              | none => if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
+              SatSeedValid o NC s := fun s hs => satSeedValid_of_sound (hsat s hs).1
           have key : ∀ sat? : Option SatSeedResult, (∀ s, sat? = some s → SatSeedValid o NC s) →
               (if (strategy.useHorn && match sat? with
                   | some sat => !(sat.certified &&
@@ -177,10 +205,9 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
     · split at h
       · rename_i hc
         cases h
-        split at hc
-        · exact HierarchyCorrect.toRealAgree hA (classifyCoupled_sound_complete hc)
-        · cases hc
-      · exact hfb none hier hnone h
+        obtain ⟨s, hs, hp⟩ := Option.bind_eq_some_iff.mp hc
+        exact HierarchyCorrect.toRealAgree hA ((hcSound s hs).2 _ hp)
+      · exact hfb _ hier (fun s hs => satSeedValid_of_sound (hcSound s hs).1) h
 
 /-- **`classifyOntologyFastRuntime` is sound and complete for the OWL 2 semantics** where
     `RealAgree` holds. -/

@@ -547,7 +547,10 @@ def checkCands (modA : Ontology) (a : IRI) (toldSups : Std.HashMap IRI (Std.Hash
   | ent, [] => some ent
   | ent, b :: bs =>
     if ent.contains b then checkCands modA a toldSups ent bs
-    else (decidesSubsumption fastConsistencyCheck modA a b).bind fun e =>
+    else (Observability.timed "tableau.pair"
+        (fun _ => decidesSubsumption fastConsistencyCheck modA a b)
+        (fun r => [("a", .str a), ("b", .str b), ("result", .str (toString r)),
+                   ("module", .nat modA.length)])).bind fun e =>
       checkCands modA a toldSups
         (if e then (toldSups.getD b {}).fold (fun s x => s.insert x) (ent.insert b) else ent) bs
 
@@ -663,7 +666,9 @@ def classifyTableauFallback (o : Ontology) (namedClasses : List IRI)
   let idx := LocalityIndex.build o
   let consistent? : Option Bool :=
     if initModel?.isSome || fallbackSatCertConsistent sat? then some true
-    else fastConsistencyCheck (extractBotModuleWithIndex idx o Sig.empty).1
+    else Observability.timed "tableau.consistency"
+      (fun _ => fastConsistencyCheck (extractBotModuleWithIndex idx o Sig.empty).1)
+      (fun r => [("result", .str (toString r))])
   consistent?.bind fun consistent =>
     if !consistent then
       some {
@@ -678,8 +683,11 @@ def classifyTableauFallback (o : Ontology) (namedClasses : List IRI)
       let namedClassSet : Std.HashSet IRI := namedClasses.foldl (fun s c => s.insert c) {}
       let toldSups := collectToldSups o namedClasses namedClassSet
       let initInfo := fallbackInitInfo namedClassSet initModel?
-      let solveClass := fallbackRow o idx namedClasses namedClassSet toldSups initInfo.1 initInfo.2
-        (fallbackSatUnsat sat?) (fallbackSatNonCrit sat?) (fallbackSatSups sat?)
+      let solveClass := fun a => Observability.timed "tableau.class"
+        (fun _ => fallbackRow o idx namedClasses namedClassSet toldSups initInfo.1 initInfo.2
+          (fallbackSatUnsat sat?) (fallbackSatNonCrit sat?) (fallbackSatSups sat?) a)
+        (fun r => [("a", .str a), ("decided", .bool r.isSome),
+                   ("sups", .nat ((r.map (·.2.2.size)).getD 0))])
       let results := mapIndependent numWorkers solveClass namedClasses
       (results.mapM id).map fun rows => fallbackAssemble namedClasses rows
 
@@ -702,7 +710,10 @@ def fallbackSeedModel (o : Ontology) (initModel? : Option SROIQDModel) (maxAxiom
     Option SROIQDModel :=
   match initModel? with
   | some m => some m
-  | none => if o.length > maxAxioms then none else (proposeVerifiedModel o).map Prod.fst
+  | none =>
+    if o.length > maxAxioms then none
+    else Observability.timed "pipeline.model_seed" (fun _ => (proposeVerifiedModel o).map Prod.fst)
+      (fun r => [("found", .bool r.isSome)])
 
 /-- The pipeline's last step: the exact per-class tableau, seeded by `fallbackSeedModel`. -/
 def pipelineFallback (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
@@ -749,16 +760,21 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     | none => fallback none
   else
     if initModel?.isNone then
-      match (if strategy.useCoupled then
-          Observability.timed "pipeline.coupled" (fun _ => classifyCoupledTraced o namedClasses numWorkers strategy.coupled)
-            (fun r => [("answered", .bool r.isSome)])
-        else none) with
+      let coupled? := if strategy.useCoupled then
+          Observability.timed "pipeline.coupled" (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled)
+            (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                       ("seeded", .bool r.isSome)])
+        else none
+      match coupled?.bind (·.pureHierarchy?) with
       | some h => some h
       | none =>
-        let sat? := if strategy.useSaturation then
-            Observability.timed "pipeline.saturation" (fun _ => analyzeSaturation o namedClasses)
-              (fun r => [("pure", .bool (r.bind (·.pureHierarchy?)).isSome)])
-          else none
+        let sat? := match coupled? with
+          | some seed => some seed
+          | none =>
+            if strategy.useSaturation then
+              Observability.timed "pipeline.saturation" (fun _ => analyzeSaturation o namedClasses)
+                (fun r => [("pure", .bool (r.bind (·.pureHierarchy?)).isSome)])
+            else none
         match sat?.bind (·.pureHierarchy?) with
         | some h => some h
         | none =>
@@ -775,12 +791,14 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     else
       -- With a verified model (realization, materialization) the coupled classifier still
       -- answers first: on large ABoxes the per-class tableau is far slower.
-      match (if strategy.useCoupled then
-          Observability.timed "pipeline.coupled" (fun _ => classifyCoupledTraced o namedClasses numWorkers strategy.coupled)
-            (fun r => [("answered", .bool r.isSome)])
-        else none) with
+      let coupled? := if strategy.useCoupled then
+          Observability.timed "pipeline.coupled" (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled)
+            (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                       ("seeded", .bool r.isSome)])
+        else none
+      match coupled?.bind (·.pureHierarchy?) with
       | some h => some h
-      | none => fallback none
+      | none => fallback coupled?
 
 def classifyOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
     (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false)
@@ -811,9 +829,9 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     classifyOntologyFastRuntime o decls workers auxiliaryClass? false strategy =
       classifyOntologyFastRuntime o decls 1 auxiliaryClass? false strategy := by
   simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime, pipelineFallback,
-    Observability.timed_eq, classifyCoupledTraced_eq,
+    Observability.timed_eq, classifyCoupledOrSeedTraced_eq,
     Bool.and_eq_true, beq_iff_eq, h, false_and, ↓reduceIte,
-    classifyCoupled_workers_eq,
+    classifyCoupledOrSeed_workers_eq,
     HornCB.classifyHornCB_workers_eq,
     classifyTableauFallback_workers_eq]
 

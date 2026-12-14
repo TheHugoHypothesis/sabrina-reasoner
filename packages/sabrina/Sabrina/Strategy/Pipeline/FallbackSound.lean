@@ -771,7 +771,7 @@ theorem checkCands_spec {o modA : Ontology} {a : IRI} {nset : Std.HashSet IRI}
     intro hL hdec E R hE h
     have hL' := fun x hx => hL x (List.mem_cons_of_mem _ hx)
     have hdec' := fun x hx => hdec x (List.mem_cons_of_mem _ hx)
-    simp only [checkCands] at h
+    simp only [checkCands, Observability.timed_eq] at h
     split at h
     · rename_i hb
       obtain ⟨h1, h2, h3⟩ := ih hL' hdec' E R hE h
@@ -1185,7 +1185,7 @@ theorem classifyTableauFallback_correct_datatypeMap {o : Ontology} {NC : List IR
   have hnset : ∀ x, x ∈ NC.foldl (fun s c => s.insert c) ({} : Std.HashSet IRI) ↔ x ∈ NC := by
     intro x; rw [mem_foldl_insert]; simp
   unfold classifyTableauFallback at h
-  simp only [mapIndependent_eq, Option.bind_eq_some_iff] at h
+  simp only [mapIndependent_eq, Observability.timed_eq, Option.bind_eq_some_iff] at h
   obtain ⟨c, hc, h⟩ := h
   have hcons : c = true ↔ Satisfiable datatypeMap o := by
     by_cases hor : (initModel?.isSome || fallbackSatCertConsistent sat?) = true
