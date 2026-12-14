@@ -12,6 +12,7 @@ import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Calculi.Saturation.EL
 import Sabrina.Services.ABox.IncrementalABox
 import Sabrina.Services.ABox.IncrementalRL
+import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Services.Explain.Justification
@@ -734,7 +735,14 @@ private def handleRealize (st : SessionState) : Json :=
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "realize"), ("lean_verified", toJson false), ("error", toJson err)]
     | .ok (ont, _, guardCls?, _, _) =>
-      match Classifiers.realizeOntologyFastRuntime ont st.declarations (auxiliaryClass? := guardCls?) with
+      let absReal? :=
+        if st.rules.isEmpty then
+          ABoxAbstraction.realizeWithAbstractionRuntime ont st.declarations st.workers guardCls? st.strategy
+        else none
+      let real? := match absReal? with
+        | some r => some r
+        | none => Classifiers.realizeOntologyFastRuntime ont st.declarations st.workers (auxiliaryClass? := guardCls?)
+      match real? with
       | some r =>
         Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "realize"),

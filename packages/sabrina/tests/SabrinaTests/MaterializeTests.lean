@@ -1,4 +1,5 @@
 import Sabrina.Services.ABox.Materialize
+import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Frontend.IO.RDF.TurtleParser
 import Sabrina.Frontend.IO.RDF.XMLParser
 
@@ -148,5 +149,103 @@ private def allOpts : MaterializeOptions := {
   match materializeOntologyRuntime badOnt with
   | some res => !res.consistent && res.inferredAxioms.isEmpty
   | none => false
+
+/-! ### ABox Abstraction & Lazy Refinement Tests -/
+
+-- 6. Equivalent individuals collapse to a single summary node with exact realization & materialization
+#guard
+  let absOnt : Ontology := [
+    .subClassOf (.named (ex ++ "Dog")) (.named (ex ++ "Mammal")),
+    .subClassOf (.named (ex ++ "Mammal")) (.named (ex ++ "Animal")),
+    .objectPropertyDomain (.named (ex ++ "owns")) (.named (ex ++ "Owner")),
+    .subObjectProperty (.named (ex ++ "owns")) (.named (ex ++ "has")),
+    .classAssertion (.named (ex ++ "Dog")) (.named (ex ++ "d1")),
+    .classAssertion (.named (ex ++ "Dog")) (.named (ex ++ "d2")),
+    .classAssertion (.named (ex ++ "Dog")) (.named (ex ++ "d3")),
+    .classAssertion (.named (ex ++ "Dog")) (.named (ex ++ "d4")),
+    .objectAssertion (.named (ex ++ "owns")) (.named (ex ++ "p1")) (.named (ex ++ "d1")),
+    .objectAssertion (.named (ex ++ "owns")) (.named (ex ++ "p2")) (.named (ex ++ "d2")),
+    .objectAssertion (.named (ex ++ "owns")) (.named (ex ++ "p3")) (.named (ex ++ "d3")),
+    .objectAssertion (.named (ex ++ "owns")) (.named (ex ++ "p4")) (.named (ex ++ "d4"))
+  ]
+  let part := ABoxAbstraction.buildInitialSummary absOnt [] []
+  let compressed := part.namedInds.length == 8 && part.summaryInds.length == 2
+  let realOK := match ABoxAbstraction.realizeWithAbstractionRuntime absOnt [] 1 none {} 0 6 with
+    | some r =>
+      r.consistent && r.entries.length == 8 &&
+      (r.entries.all fun e =>
+        if e.individual.endsWith "d1" || e.individual.endsWith "d2" ||
+           e.individual.endsWith "d3" || e.individual.endsWith "d4" then
+          e.allTypes.contains (ex ++ "Animal") && e.allTypes.contains (ex ++ "Mammal")
+        else
+          e.allTypes.contains (ex ++ "Owner"))
+    | none => false
+  let matOK := match ABoxAbstraction.materializeWithAbstractionRuntime absOnt [] allOpts 1 none {} 0 6 with
+    | some m =>
+      m.consistent &&
+      m.inferredAxioms.contains (.classAssertion (.named (ex ++ "Animal")) (.named (ex ++ "d4"))) &&
+      m.inferredAxioms.contains (.classAssertion (.named (ex ++ "Owner")) (.named (ex ++ "p3"))) &&
+      m.inferredAxioms.contains (.objectAssertion (.named (ex ++ "has")) (.named (ex ++ "p2")) (.named (ex ++ "d2")))
+    | none => false
+  compressed && realOK && matOK
+
+-- 7. Spurious clash on merged individuals (functional property + disjoint classes) triggers lazy refinement
+#guard
+  let clashOnt : Ontology := [
+    .functionalObjectProperty (.named (ex ++ "f")),
+    .disjointClasses [.named (ex ++ "Cat"), .named (ex ++ "Dog")],
+    .subClassOf (.named (ex ++ "Dog")) (.named (ex ++ "Animal")),
+    .subClassOf (.named (ex ++ "Cat")) (.named (ex ++ "Animal")),
+    -- p1..p4 all have identical initial signature (asserted P, outgoing f),
+    -- so they merge into 1 summary node, causing a spurious clash on f(p_rep, d1) + f(p_rep, c1)!
+    .classAssertion (.named (ex ++ "P")) (.named (ex ++ "p1")),
+    .classAssertion (.named (ex ++ "P")) (.named (ex ++ "p2")),
+    .classAssertion (.named (ex ++ "P")) (.named (ex ++ "p3")),
+    .classAssertion (.named (ex ++ "P")) (.named (ex ++ "p4")),
+    .classAssertion (.named (ex ++ "Dog")) (.named (ex ++ "d1")),
+    .classAssertion (.named (ex ++ "Dog")) (.named (ex ++ "d2")),
+    .classAssertion (.named (ex ++ "Cat")) (.named (ex ++ "c1")),
+    .classAssertion (.named (ex ++ "Cat")) (.named (ex ++ "c2")),
+    .objectAssertion (.named (ex ++ "f")) (.named (ex ++ "p1")) (.named (ex ++ "d1")),
+    .objectAssertion (.named (ex ++ "f")) (.named (ex ++ "p2")) (.named (ex ++ "d2")),
+    .objectAssertion (.named (ex ++ "f")) (.named (ex ++ "p3")) (.named (ex ++ "c1")),
+    .objectAssertion (.named (ex ++ "f")) (.named (ex ++ "p4")) (.named (ex ++ "c2"))
+  ]
+  match ABoxAbstraction.realizeWithAbstractionRuntime clashOnt [] 1 none {} 0 6 with
+  | some r =>
+    r.consistent && r.entries.length == 8 &&
+    (r.entries.any fun e => e.individual == ex ++ "d1" && e.allTypes.contains (ex ++ "Animal")) &&
+    (r.entries.any fun e => e.individual == ex ++ "c1" && e.allTypes.contains (ex ++ "Animal"))
+  | none => false
+
+-- 8. Genuine inconsistency is never masked as consistent (returns `none` for fallback)
+#guard
+  let genuineBad : Ontology := [
+    .disjointClasses [.named (ex ++ "A"), .named (ex ++ "B")],
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "x1")),
+    .classAssertion (.named (ex ++ "B")) (.named (ex ++ "x1")),
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "x2")),
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "x3")),
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "x4"))
+  ]
+  (ABoxAbstraction.realizeWithAbstractionRuntime genuineBad [] 1 none {} 0 6).isNone
+
+-- 9. SWRL rule constants are pinned by `buildInitialSummary` and pass `checkSummaryValid`
+#guard
+  let swrlRule : SWRL.SWRLRule := {
+    body := [.classAtom (.named (ex ++ "A")) (.var "x"),
+             .objectPropertyAtom (.named (ex ++ "r")) (.var "x") (.ind (.named (ex ++ "constInd")))]
+    head := [.classAtom (.named (ex ++ "B")) (.var "x")]
+  }
+  let ont : Ontology := [
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "i1")),
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "i2")),
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "i3")),
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "constInd"))
+  ]
+  let part := ABoxAbstraction.buildInitialSummary ont [] [swrlRule]
+  ABoxAbstraction.checkSummaryValid part.apply ont [swrlRule] &&
+  part.apply (ex ++ "constInd") == ex ++ "constInd" &&
+  part.summaryInds.length == 2
 
 end SabrinaTests.MaterializeTests

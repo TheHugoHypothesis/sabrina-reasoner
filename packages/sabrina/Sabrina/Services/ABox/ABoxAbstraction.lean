@@ -453,6 +453,55 @@ private def cardinalityIncidentReps (o : Ontology) (part : SummaryPartition) :
     | _ => pure ()
   return reps
 
+/-- Fast 10 ms pre-refinement loop using `DifferentIndividuals` self-collisions and
+    `IncrementalRL` clash proofs to resolve RL-detectable spurious clashes *before* invoking
+    the full SROIQ(D) classifier on `o_S`. -/
+def preRefineRL (o : Ontology) (rules : List SWRLRule) (maxRounds : Nat)
+    (part : SummaryPartition) : SummaryPartition :=
+  go maxRounds part
+where
+  go : Nat → SummaryPartition → SummaryPartition
+    | 0, p => p
+    | n + 1, p =>
+      let oS := abstractOntologyDedup p.apply o
+      let implicated : Std.HashSet IRI := Id.run do
+        let mut imp : Std.HashSet IRI := {}
+        for ax in oS do
+          match ax with
+          | .differentIndividuals inds =>
+            let mut seen : Std.HashSet IRI := {}
+            for ind in inds do
+              match ind with
+              | .named a =>
+                if seen.contains a then imp := imp.insert a
+                else seen := seen.insert a
+              | .anonymous _ _ => pure ()
+          | _ => pure ()
+        if imp.isEmpty then
+          let compiled := compileRL oS rules
+          let mut st := RLDRedState.init compiled
+          let mut idx := 0
+          for ax in oS do
+            if let some f := RLFact.ofAxiom? ax then
+              let (st', _) := st.assertFact idx f
+              st := st'
+              idx := idx + 1
+              if st.clashProof.isSome then break
+          if let some pf := st.checkClash then
+            for a in rlProofInds pf do
+              imp := imp.insert a
+        return imp
+      if implicated.isEmpty then p
+      else
+        let mergedImpl : Std.HashSet IRI := Id.run do
+          let mut m : Std.HashSet IRI := {}
+          for rep in implicated do
+            if (p.membersOf.getD rep []).length > 1 then
+              m := m.insert rep
+          return m
+        if mergedImpl.isEmpty then p
+        else go n (applySplits o p mergedImpl)
+
 /-- One clash-guided lazy refinement step on an inconsistent summary `o_S`:
     1. Checks for `DifferentIndividuals` self-collisions and fast `IncrementalRL` clash proofs
        on `o_S` to isolate the exact summary representatives involved in the clash.
@@ -1018,15 +1067,19 @@ def realizeFromSummary (o : Ontology) (decls : List EntityDecl)
 def refineAndSolveSummary (o : Ontology) (decls : List EntityDecl)
     (namedClasses : List IRI) (numWorkers : Nat := 8)
     (auxiliaryClass? : Option IRI := none) (strategy : Strategy := {})
-    (maxRounds : Nat := 6) (part0 : SummaryPartition) :
+    (maxRounds : Nat := 6) (part0 : SummaryPartition) (enforceRatio : Bool := true) :
     Option (SummaryPartition × Ontology × List EntityDecl × ClassHierarchy × RealizationResult) :=
-  go maxRounds part0
+  let partPre := Observability.timed "abox_abs.pre_refine_rl"
+    (fun _ => preRefineRL o [] maxRounds part0)
+    (fun p => [("summary_inds", .nat p.summaryInds.length)])
+  go maxRounds partPre
 where
   go : Nat → SummaryPartition →
       Option (SummaryPartition × Ontology × List EntityDecl × ClassHierarchy × RealizationResult)
     | 0, _ => none
     | n + 1, part =>
-      if !checkSummaryValid part.apply o [] then none
+      if enforceRatio && part.summaryInds.length * 2 > part.namedInds.length then none
+      else if !checkSummaryValid part.apply o [] then none
       else
         let oS := abstractOntologyDedup part.apply o
         let declsS := abstractDeclarations part decls
@@ -1063,10 +1116,10 @@ def realizeWithAbstractionRuntime (o : Ontology) (decls : List EntityDecl := [])
     (fun _ => buildInitialSummary o decls [])
     (fun p => [("named_inds", .nat p.namedInds.length), ("summary_inds", .nat p.summaryInds.length)])
   if part0.namedInds.length < minInds then none
-  if part0.summaryInds.length * 4 > part0.namedInds.length * 3 then none
+  if part0.summaryInds.length * 2 > part0.namedInds.length then none
   let namedClasses := collectOutputClasses o decls auxiliaryClass?
   let (part, oS, declsS, hierS, realS) ←
-    refineAndSolveSummary o decls namedClasses numWorkers auxiliaryClass? strategy maxRounds part0
+    refineAndSolveSummary o decls namedClasses numWorkers auxiliaryClass? strategy maxRounds part0 (minInds > 0)
   let tbox := tboxOf o
   let tboxHier ← Observability.timed "abox_abs.tbox_classify"
     (fun _ => classifyOntologyFastWithModelRuntime tbox decls numWorkers none auxiliaryClass?
@@ -1276,36 +1329,71 @@ private def hasEqualityGeneratingAxiom (o : Ontology) : Bool :=
     | .hasKey .. => true
     | _ => !(axiomPinnedInds ax).isEmpty
 
-private def expandObjCands (_o : Ontology) (part : SummaryPartition)
+private def hasTBoxNominal (o : Ontology) : Bool :=
+  o.any fun ax => !(axiomPinnedInds ax).isEmpty
+
+private def buildUndirectedAdj (o : Ontology) : Std.HashMap IRI (List IRI) := Id.run do
+  let mut adj : Std.HashMap IRI (List IRI) := {}
+  for ax in o do
+    match ax with
+    | .objectAssertion _ (.named a) (.named b) =>
+      adj := adj.insert a (b :: adj.getD a [])
+      adj := adj.insert b (a :: adj.getD b [])
+    | _ => pure ()
+  return adj
+
+private def expandObjCands (o : Ontology) (part : SummaryPartition)
     (propSet indSet : Std.HashSet IRI) (toldEdges : Std.HashSet (IRI × IRI × IRI))
     (assertedByKey : Std.HashMap String (List Axiom))
-    (matS : Materialize.MaterializeResult) : Array Axiom × Bool := Id.run do
+    (summaryAxs : List Axiom) : Array Axiom × Bool := Id.run do
+  let nom := hasTBoxNominal o
+  let adj? : Option (Std.HashMap IRI (List IRI)) :=
+    if nom then none else some (buildUndirectedAdj o)
   let mut resCands : Array Axiom := #[]
   let mut overflow := false
-  for ax in (matS.inferredAxioms ++ matS.assertedAxioms) do
+  for ax in summaryAxs do
     if overflow then break
     match ax with
     | .objectAssertion (.named r) (.named sa) (.named sb) =>
       if propSet.contains r then
         let as := part.membersOf.getD sa [sa]
         let bs := part.membersOf.getD sb [sb]
-        if resCands.size + as.length * bs.length > 8192 then
-          overflow := true
+        if as.length * bs.length ≤ 512 || nom then
+          if resCands.size + as.length * bs.length > 8192 then
+            overflow := true
+          else
+            for a in as do
+              for b in bs do
+                if indSet.contains a && indSet.contains b && !toldEdges.contains (r, a, b) then
+                  let cand := Axiom.objectAssertion (.named r) (.named a) (.named b)
+                  if !(assertedByKey.getD (renderAxiom cand) []).contains cand then
+                    resCands := resCands.push cand
         else
+          -- Large bucket pair without TBox nominals: only check pairs within 2-hop ABox neighborhood
+          let adj := adj?.getD {}
+          let bSet : Std.HashSet IRI := bs.foldl (fun s b => s.insert b) {}
           for a in as do
-            for b in bs do
-              if indSet.contains a && indSet.contains b && !toldEdges.contains (r, a, b) then
-                let cand := Axiom.objectAssertion (.named r) (.named a) (.named b)
-                if !(assertedByKey.getD (renderAxiom cand) []).contains cand then
-                  resCands := resCands.push cand
+            if overflow then break
+            if indSet.contains a then
+              let mut near : Std.HashSet IRI := ({} : Std.HashSet IRI).insert a
+              for n1 in adj.getD a [] do
+                near := near.insert n1
+                for n2 in adj.getD n1 [] do
+                  near := near.insert n2
+              for b in near.toList do
+                if bSet.contains b && indSet.contains b && !toldEdges.contains (r, a, b) then
+                  let cand := Axiom.objectAssertion (.named r) (.named a) (.named b)
+                  if !(assertedByKey.getD (renderAxiom cand) []).contains cand then
+                    resCands := resCands.push cand
+                    if resCands.size > 8192 then overflow := true
     | _ => pure ()
   return (resCands, overflow)
 
 private def expandDataCands (part : SummaryPartition) (indSet : Std.HashSet IRI)
     (assertedByKey : Std.HashMap String (List Axiom))
-    (matS : Materialize.MaterializeResult) : List (IRI × IRI × Literal) := Id.run do
+    (summaryAxs : List Axiom) : List (IRI × IRI × Literal) := Id.run do
   let mut out : Array (IRI × IRI × Literal) := #[]
-  for ax in (matS.inferredAxioms ++ matS.assertedAxioms) do
+  for ax in summaryAxs do
     match ax with
     | .dataAssertion dp (.named sa) lit =>
       for a in part.membersOf.getD sa [sa] do
@@ -1317,10 +1405,10 @@ private def expandDataCands (part : SummaryPartition) (indSet : Std.HashSet IRI)
   return out.toList
 
 private def expandSameCands (o : Ontology) (part : SummaryPartition)
-    (indSet : Std.HashSet IRI) (matS : Materialize.MaterializeResult) : Array Axiom × Bool := Id.run do
+    (indSet : Std.HashSet IRI) (summaryAxs : List Axiom) : Array Axiom × Bool := Id.run do
   let mut cands : Array Axiom := #[]
   let mut overflow := false
-  for ax in (matS.inferredAxioms ++ matS.assertedAxioms) do
+  for ax in summaryAxs do
     if overflow then break
     match ax with
     | .sameIndividuals [.named sa, .named sb] =>
@@ -1336,26 +1424,61 @@ private def expandSameCands (o : Ontology) (part : SummaryPartition)
                 cands := cands.push (.sameIndividuals [.named a, .named b])
     | _ => pure ()
   if !overflow && hasEqualityGeneratingAxiom o then
-    for rep in part.summaryInds do
-      if overflow then break
-      let members := (part.membersOf.getD rep [rep]).toArray
-      if members.size ≥ 2 then
-        if cands.size + members.size * members.size > 4096 then
-          overflow := true
-        else
-          for h1 : i in [:members.size] do
-            for h2 : j in [i + 1:members.size] do
-              cands := cands.push (.sameIndividuals [.named members[i], .named members[j]])
+    -- Collect pairs that share a functional predecessor or inverse-functional successor
+    let mut funcObj : Std.HashSet IRI := {}
+    let mut invFuncObj : Std.HashSet IRI := {}
+    let mut hasKeyOrNom := hasTBoxNominal o
+    for ax in o do
+      match ax with
+      | .functionalObjectProperty (.named r) => funcObj := funcObj.insert r
+      | .functionalObjectProperty (.inverse r) => invFuncObj := invFuncObj.insert r
+      | .inverseFunctionalObjectProperty (.named r) => invFuncObj := invFuncObj.insert r
+      | .inverseFunctionalObjectProperty (.inverse r) => funcObj := funcObj.insert r
+      | .hasKey .. => hasKeyOrNom := true
+      | _ => pure ()
+    if hasKeyOrNom then
+      for rep in part.summaryInds do
+        if overflow then break
+        let members := (part.membersOf.getD rep [rep]).toArray
+        if members.size ≥ 2 then
+          if cands.size + members.size * members.size > 4096 then
+            overflow := true
+          else
+            for h1 : i in [:members.size] do
+              for h2 : j in [i + 1:members.size] do
+                cands := cands.push (.sameIndividuals [.named members[i], .named members[j]])
+    else
+      -- Group targets by (funcProp, src) and sources by (invFuncProp, dst)
+      let mut byFunc : Std.HashMap (IRI × IRI) (List IRI) := {}
+      let mut byInvFunc : Std.HashMap (IRI × IRI) (List IRI) := {}
+      for ax in o do
+        match ax with
+        | .objectAssertion (.named r) (.named a) (.named b) =>
+          if funcObj.contains r then byFunc := byFunc.insert (r, a) (b :: byFunc.getD (r, a) [])
+          if invFuncObj.contains r then byInvFunc := byInvFunc.insert (r, b) (a :: byInvFunc.getD (r, b) [])
+        | .objectAssertion (.inverse r) (.named a) (.named b) =>
+          if invFuncObj.contains r then byInvFunc := byInvFunc.insert (r, a) (b :: byInvFunc.getD (r, a) [])
+          if funcObj.contains r then byFunc := byFunc.insert (r, b) (a :: byFunc.getD (r, b) [])
+        | _ => pure ()
+      for (_, grp) in byFunc.toList ++ byInvFunc.toList do
+        if overflow then break
+        let arr := grp.toArray
+        if arr.size ≥ 2 then
+          for h1 : i in [:arr.size] do
+            for h2 : j in [i + 1:arr.size] do
+              if arr[i] != arr[j] && indSet.contains arr[i] && indSet.contains arr[j] then
+                cands := cands.push (.sameIndividuals [.named arr[i], .named arr[j]])
+                if cands.size > 4096 then overflow := true
   return (cands, overflow)
 
 /-- **Materialization Sandwich**: materializes `o` using a pre-solved consistent summary
     `(part, oS, declsS, exactHier, exactReal)` and (when extra ABox parts are requested)
-    a summary materialization `matS?`. Every emitted inferred axiom is either from `exactHier`,
-    `exactReal`, the kernel-checked positive ABox closure `checkClosureLog` on `o`, or
-    confirmed by `checkBatchRuntime` on `o`. -/
+    the summary's extra+asserted axioms `summaryAxs?`. Every emitted inferred axiom is either
+    from `exactHier`, `exactReal`, the kernel-checked positive ABox closure `checkClosureLog`
+    on `o`, or confirmed by `checkBatchRuntime` on `o`. -/
 def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
     (part : SummaryPartition) (exactHier : ClassHierarchy) (exactReal : RealizationResult)
-    (matS? : Option Materialize.MaterializeResult)
+    (summaryAxs? : Option (List Axiom))
     (opts : Materialize.MaterializeOptions := {}) (numWorkers : Nat := 8)
     (idx? : Option LocalityIndex := none) (egoIdx? : Option ABoxEgoIndex := none) :
     Option Materialize.MaterializeResult := do
@@ -1363,7 +1486,7 @@ def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
   let needExtra := opts.includeSubObjectProperties || opts.includeObjectPropertyAssertions ||
     opts.includeSameIndividuals || opts.includeDataPropertyAssertions
   let extraInferred ← if !needExtra then some [] else do
-    let matS ← matS?
+    let summaryAxs ← summaryAxs?
     let idx := idx?.getD (LocalityIndex.build o)
     let inds := exactReal.individuals
     let egoIdx? := match egoIdx? with
@@ -1378,11 +1501,11 @@ def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
       o.foldl (fun m a => let k := renderAxiom a; m.insert k (a :: m.getD k [])) {}
     let isAsserted (ax : Axiom) : Bool :=
       (assertedByKey.getD (renderAxiom ax) []).contains ax
-    -- 1. SubObjectProperties: upper bound from `matS` + asserted in `oS`, checked on `o`
+    -- 1. SubObjectProperties: upper bound from `summaryAxs`, checked on `o`
     let subPart ← Materialize.optPart opts.includeSubObjectProperties fun _ =>
       let props := Materialize.collectNamedObjectProperties o decls
       let propSet : Std.HashSet IRI := props.foldl (fun s r => s.insert r) {}
-      let cands := (matS.inferredAxioms ++ matS.assertedAxioms).filterMap fun ax =>
+      let cands := summaryAxs.filterMap fun ax =>
         match ax with
         | .subObjectProperty (.named r) (.named s) =>
           if r != s && propSet.contains r && propSet.contains s && !isAsserted ax
@@ -1390,7 +1513,7 @@ def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
         | _ => none
       Materialize.checkBatchRuntime o idx none egoIdx? numWorkers
         (dedupAxiomsByKey (cands.filter fun ax => (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty))
-    -- 2. ObjectPropertyAssertions: L_obj from `checkClosureLog`, residuals from `matS` expanded
+    -- 2. ObjectPropertyAssertions: L_obj from `checkClosureLog`, residuals from `summaryAxs` expanded
     let objPart ← Materialize.optPart opts.includeObjectPropertyAssertions fun _ =>
       let props := Materialize.collectNamedObjectProperties o decls
       let propSet : Std.HashSet IRI := props.foldl (fun s r => s.insert r) {}
@@ -1403,19 +1526,19 @@ def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
           let ax := Axiom.objectAssertion (.named r) (.named a) (.named b)
           if !isAsserted ax then some ax else none
         else none
-      let (resCands, overflow) := expandObjCands o part propSet indSet toldEdges assertedByKey matS
+      let (resCands, overflow) := expandObjCands o part propSet indSet toldEdges assertedByKey summaryAxs
       if overflow then none
       else
         (Materialize.checkBatchRuntime o idx none egoIdx? numWorkers
           (dedupAxiomsByKey (resCands.toList.filter fun ax =>
             (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty))).map (told ++ ·)
-    -- 3. DataPropertyAssertions: L_data from `checkClosureLog`, residuals from `matS` expanded
+    -- 3. DataPropertyAssertions: L_data from `checkClosureLog`, residuals from `summaryAxs` expanded
     let dataPart ← Materialize.optPart opts.includeDataPropertyAssertions fun _ =>
       let indSet : Std.HashSet IRI := inds.foldl (fun s a => s.insert a) {}
       let toldData : Std.HashMap (IRI × IRI) (List Datatypes.Value) := match closure? with
         | some cl => cl.data
         | none => {}
-      let allDataCands := expandDataCands part indSet assertedByKey matS
+      let allDataCands := expandDataCands part indSet assertedByKey summaryAxs
       let told : List Axiom := allDataCands.filterMap fun c =>
         if Materialize.toldDataHas toldData c then
           some (Axiom.dataAssertion c.1 (.named c.2.1) c.2.2)
@@ -1427,10 +1550,10 @@ def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
       (Materialize.checkBatchRuntime o idx none egoIdx? numWorkers
         (dedupAxiomsByKey (resCands.filter fun ax =>
           (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty))).map (told ++ ·)
-    -- 4. SameIndividual: cross-bucket pairs from `matS` (plus within-bucket only if equality axioms exist)
+    -- 4. SameIndividual: cross-bucket pairs from `summaryAxs` (plus within-bucket only if equality axioms exist)
     let samePart ← Materialize.optPart opts.includeSameIndividuals fun _ =>
       let indSet : Std.HashSet IRI := inds.foldl (fun s a => s.insert a) {}
-      let (cands, overflow) := expandSameCands o part indSet matS
+      let (cands, overflow) := expandSameCands o part indSet summaryAxs
       if overflow then none
       else
         Materialize.checkBatchRuntime o idx none egoIdx? numWorkers
@@ -1461,10 +1584,10 @@ def materializeWithAbstractionRuntime (o : Ontology) (decls : List EntityDecl :=
     (fun _ => buildInitialSummary o decls [])
     (fun p => [("named_inds", .nat p.namedInds.length), ("summary_inds", .nat p.summaryInds.length)])
   if part0.namedInds.length < minInds then none
-  if part0.summaryInds.length * 4 > part0.namedInds.length * 3 then none
+  if part0.summaryInds.length * 2 > part0.namedInds.length then none
   let namedClasses := collectOutputClasses o decls auxiliaryClass?
   let (part, oS, declsS, hierS, realS) ←
-    refineAndSolveSummary o decls namedClasses numWorkers auxiliaryClass? strategy maxRounds part0
+    refineAndSolveSummary o decls namedClasses numWorkers auxiliaryClass? strategy maxRounds part0 (minInds > 0)
   let tbox := tboxOf o
   let tboxHier ← Observability.timed "abox_abs.tbox_classify"
     (fun _ => classifyOntologyFastWithModelRuntime tbox decls numWorkers none auxiliaryClass?
@@ -1480,20 +1603,14 @@ def materializeWithAbstractionRuntime (o : Ontology) (decls : List EntityDecl :=
     numWorkers auxiliaryClass? (some idx) egoIdx?
   let needExtra := opts.includeSubObjectProperties || opts.includeObjectPropertyAssertions ||
     opts.includeSameIndividuals || opts.includeDataPropertyAssertions
-  let matS? ← if !needExtra then some none else
-    let optsS : Materialize.MaterializeOptions := {
-      includeAsserted := false
-      includeAllSubClass := false
-      includeAllTypes := false
-      includeSubObjectProperties := opts.includeSubObjectProperties
-      includeObjectPropertyAssertions := opts.includeObjectPropertyAssertions
-      includeDataPropertyAssertions := opts.includeDataPropertyAssertions
-      includeSameIndividuals := opts.includeSameIndividuals
-    }
+  let summaryAxs? ← if !needExtra then some none else
+    let propsS := if opts.includeSubObjectProperties || opts.includeObjectPropertyAssertions then
+      Materialize.collectNamedObjectProperties oS declsS else []
+    let vmS? := Classifiers.proposeVerifiedModel oS
     (Observability.timed "abox_abs.summary_extra"
-      (fun _ => Materialize.materializeOntologyRuntime oS declsS optsS numWorkers auxiliaryClass? strategy)
-      (fun r => [("answered", .bool r.isSome)])).map some
-  materializeFromSummary o decls part exactHier exactReal matS? opts numWorkers (some idx) egoIdx?
+      (fun _ => Materialize.materializeExtraRuntime oS declsS propsS realS.individuals hierS opts vmS? numWorkers)
+      (fun r => [("answered", .bool r.isSome)])).map fun extraS => some (extraS ++ oS)
+  materializeFromSummary o decls part exactHier exactReal summaryAxs? opts numWorkers (some idx) egoIdx?
 
 /-! ## 7. End-to-End Correctness & Soundness Theorems (`realDatatypeMap`) -/
 
@@ -1526,9 +1643,9 @@ private theorem mem_of_contains_foldl_insert {α : Type} [BEq α] [Hashable α]
 theorem refineAndSolveSummary_spec {o : Ontology} {decls : List EntityDecl}
     {namedClasses : List IRI} {w : Nat} {aux : Option IRI} {strategy : Strategy}
     {maxRounds : Nat} {part0 part : SummaryPartition} {oS : Ontology} {declsS : List EntityDecl}
-    {hierS : ClassHierarchy} {realS : RealizationResult}
+    {hierS : ClassHierarchy} {realS : RealizationResult} {enforceRatio : Bool}
     (ho : o.realFree = true)
-    (h : refineAndSolveSummary o decls namedClasses w aux strategy maxRounds part0 =
+    (h : refineAndSolveSummary o decls namedClasses w aux strategy maxRounds part0 enforceRatio =
       some (part, oS, declsS, hierS, realS)) :
     SummaryValid part.apply o ∧
     oS = abstractOntologyDedup part.apply o ∧
@@ -1539,50 +1656,54 @@ theorem refineAndSolveSummary_spec {o : Ontology} {decls : List EntityDecl}
       ∀ c, c ∈ e.allTypes ↔ c ∈ collectOutputClasses oS declsS aux ∧
         Entails realDatatypeMap oS [.classAssertion (.named c) (.named e.individual)]) := by
   unfold refineAndSolveSummary at h
-  induction maxRounds generalizing part0 with
+  simp only [Observability.timed_eq] at h
+  generalize preRefineRL o [] maxRounds part0 = pInit at h
+  induction maxRounds generalizing pInit with
   | zero => simp [refineAndSolveSummary.go] at h
   | succ n ih =>
     unfold refineAndSolveSummary.go at h
     simp only [Observability.timed_eq] at h
-    cases hval : checkSummaryValid part0.apply o [] with
-    | false => simp [hval] at h
-    | true =>
-      simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-      cases hcls : classifyOntologyFastWithModelRuntime (abstractOntologyDedup part0.apply o)
-          (abstractDeclarations part0 decls) w none aux false strategy (some namedClasses) with
-      | none => simp [hcls] at h
-      | some hS =>
-        simp only [hcls] at h
-        cases hconS : hS.consistent with
-        | false =>
-          simp only [hconS, Bool.not_false, ↓reduceIte] at h
-          cases href : refineSummary o [] part0 with
-          | refined part' => simp only [href] at h; exact ih h
-          | genuineInconsistent => simp [href] at h
-          | exhausted => simp [href] at h
-        | true =>
-          simp only [hconS, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-          cases hreal : realizeFromHierarchyWithModelRuntime (abstractOntologyDedup part0.apply o)
-              (abstractDeclarations part0 decls) hS w none aux none with
-          | none => simp [hreal] at h
-          | some rS =>
-            simp only [hreal] at h
-            cases hconRS : rS.consistent with
-            | false => simp [hconRS] at h
-            | true =>
-              simp only [hconRS, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
-              obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
-              have hoS : (abstractOntologyDedup part0.apply o).realFree = true :=
-                abstractOntologyDedup_realFree ho
-              have hAS : RealAgree (abstractOntologyDedup part0.apply o) := RealAgree.of_realFree hoS
-              have hhS := classifyOntologyFastWithModelRuntime_correct hAS
-                (fun _ hm => by cases hm) hcls
-              simp only [Option.getD_some] at hhS
-              have hrS := realizeFromHierarchyWithModelRuntime_correct hAS hhS
-                (fun _ hm => by cases hm) (fun _ hp => by cases hp) hreal
-              refine ⟨checkSummaryValid_sound hval, rfl, hhS, hconS, hconRS, ?_⟩
-              intro e heMem c
-              exact ((hrS.2 hconRS).2 e heMem).2.1 c
+    split at h
+    · cases h
+    · cases hval : checkSummaryValid pInit.apply o [] with
+      | false => simp [hval] at h
+      | true =>
+        simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+        cases hcls : classifyOntologyFastWithModelRuntime (abstractOntologyDedup pInit.apply o)
+            (abstractDeclarations pInit decls) w none aux false strategy (some namedClasses) with
+        | none => simp [hcls] at h
+        | some hS =>
+          simp only [hcls] at h
+          cases hconS : hS.consistent with
+          | false =>
+            simp only [hconS, Bool.not_false, ↓reduceIte] at h
+            cases href : refineSummary o [] pInit with
+            | refined part' => simp only [href] at h; exact ih part' h
+            | genuineInconsistent => simp [href] at h
+            | exhausted => simp [href] at h
+          | true =>
+            simp only [hconS, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+            cases hreal : realizeFromHierarchyWithModelRuntime (abstractOntologyDedup pInit.apply o)
+                (abstractDeclarations pInit decls) hS w none aux none with
+            | none => simp [hreal] at h
+            | some rS =>
+              simp only [hreal] at h
+              cases hconRS : rS.consistent with
+              | false => simp [hconRS] at h
+              | true =>
+                simp only [hconRS, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+                obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
+                have hoS : (abstractOntologyDedup pInit.apply o).realFree = true :=
+                  abstractOntologyDedup_realFree ho
+                have hAS : RealAgree (abstractOntologyDedup pInit.apply o) := RealAgree.of_realFree hoS
+                have hhS := classifyOntologyFastWithModelRuntime_correct hAS
+                  (fun _ hm => by cases hm) hcls
+                simp only [Option.getD_some] at hhS
+                have hrS := realizeFromHierarchyWithModelRuntime_correct hAS hhS
+                  (fun _ hm => by cases hm) (fun _ hp => by cases hp) hreal
+                refine ⟨checkSummaryValid_sound hval, rfl, hhS, hconS, hconRS, ?_⟩
+                intro e heMem c
+                exact ((hrS.2 hconRS).2 e heMem).2.1 c
 
 /-- **End-to-End Correctness of `realizeWithAbstractionRuntime`** under the official
     `realDatatypeMap` semantics (zero `sorry`, standard Lean axioms only). -/
@@ -1602,8 +1723,8 @@ theorem realizeWithAbstractionRuntime_correct {o : Ontology} {decls : List Entit
   simp only [Observability.timed_eq, bind] at h
   by_cases h1 : (buildInitialSummary o decls []).namedInds.length < minInds
   · simp [h1] at h
-  · by_cases h2 : (buildInitialSummary o decls []).summaryInds.length * 4 >
-        (buildInitialSummary o decls []).namedInds.length * 3
+  · by_cases h2 : (buildInitialSummary o decls []).summaryInds.length * 2 >
+        (buildInitialSummary o decls []).namedInds.length
     · simp [h1, h2] at h
     · simp only [h1, h2, ↓reduceIte, Option.bind_eq_some_iff] at h
       obtain ⟨⟨part, oS, declsS, hierS, realS⟩, href, tboxHier, htbox, exactHier, hcls, hreal⟩ := h
@@ -1622,7 +1743,7 @@ theorem realizeWithAbstractionRuntime_correct {o : Ontology} {decls : List Entit
     is semantically entailed by `o` and mentions no anonymous individual. -/
 theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
     {part : SummaryPartition} {exactHier : ClassHierarchy} {exactReal : RealizationResult}
-    {matS? : Option Materialize.MaterializeResult} {opts : Materialize.MaterializeOptions}
+    {summaryAxs? : Option (List Axiom)} {opts : Materialize.MaterializeOptions}
     {w : Nat} {aux : Option IRI} {idx? : Option LocalityIndex} {egoIdx? : Option ABoxEgoIndex}
     {res : Materialize.MaterializeResult}
     (heIn : Classifiers.EgoOK o egoIdx?)
@@ -1632,7 +1753,7 @@ theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
         (∀ c, c ∈ e.allTypes ↔ c ∈ collectOutputClasses o decls aux ∧
           Entails realDatatypeMap o [.classAssertion (.named c) (.named e.individual)]) ∧
         (∀ c ∈ e.directTypes, c ∈ e.allTypes))
-    (h : materializeFromSummary o decls part exactHier exactReal matS? opts w idx? egoIdx? = some res) :
+    (h : materializeFromSummary o decls part exactHier exactReal summaryAxs? opts w idx? egoIdx? = some res) :
     res.consistent = true ∧
     Satisfiable realDatatypeMap o ∧
     ∀ ax ∈ res.inferredAxioms, Materialize.Inferred o ax := by
@@ -1846,8 +1967,8 @@ theorem materializeWithAbstractionRuntime_sound {o : Ontology} {decls : List Ent
   simp only [Observability.timed_eq, bind] at h
   by_cases h1 : (buildInitialSummary o decls []).namedInds.length < minInds
   · simp [h1] at h
-  · by_cases h2 : (buildInitialSummary o decls []).summaryInds.length * 4 >
-        (buildInitialSummary o decls []).namedInds.length * 3
+  · by_cases h2 : (buildInitialSummary o decls []).summaryInds.length * 2 >
+        (buildInitialSummary o decls []).namedInds.length
     · simp [h1, h2] at h
     · simp only [h1, h2, ↓reduceIte, Option.bind_some, Option.bind_eq_some_iff] at h
       obtain ⟨⟨part, oS, declsS, hierS, realS⟩, href, tboxHier, htbox, exactHier, hcls,

@@ -15,6 +15,7 @@ import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.CoupledMaterialize
+import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
@@ -1003,6 +1004,116 @@ def runClassify (j : Json) (cliStrict : Bool := false)
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err)])
   return runClassifyDocument id docText lib strict 8 false false strategy swrlProfile
 
+/-- Summary refinement loop for DL-safe SWRL ontologies: abstracts `(closure.ontology, closure.rules)`
+    *before* rule lowering (`lowerClosureForServices`) so rule-grounding nominals are only introduced
+    for the small summary ABox, certified by `pullbackInd_satisfiesDLSafeRule_iff`. -/
+private def refineAndSolveSWRLSummary (closure : ResolvedOFNClosure)
+    (swrlProfile : SWRLProfile) (namedClasses : List IRI)
+    (numWorkers : Nat := 8) (strategy : Strategy := {})
+    (minInds : Nat := 64) (maxRounds : Nat := 6) :
+    Option (ABoxAbstraction.SummaryPartition × Ontology × List EntityDecl × Option IRI ×
+      Classification.ClassHierarchy × Classification.RealizationResult) :=
+  let part0 := Observability.timed "abox_abs.build"
+    (fun _ => ABoxAbstraction.buildInitialSummary closure.ontology closure.declarations closure.rules)
+    (fun p => [("named_inds", .nat p.namedInds.length), ("summary_inds", .nat p.summaryInds.length)])
+  if part0.namedInds.length < minInds || part0.summaryInds.length * 2 > part0.namedInds.length then
+    none
+  else
+    let partPre := Observability.timed "abox_abs.pre_refine_rl"
+      (fun _ => ABoxAbstraction.preRefineRL closure.ontology closure.rules maxRounds part0)
+      (fun p => [("summary_inds", .nat p.summaryInds.length)])
+    go maxRounds partPre
+where
+  go : Nat → ABoxAbstraction.SummaryPartition →
+      Option (ABoxAbstraction.SummaryPartition × Ontology × List EntityDecl × Option IRI ×
+        Classification.ClassHierarchy × Classification.RealizationResult)
+    | 0, _ => none
+    | n + 1, part =>
+      if part.summaryInds.length * 2 > part.namedInds.length then none
+      else if !ABoxAbstraction.checkSummaryValid part.apply closure.ontology closure.rules then none
+      else
+        let oS := ABoxAbstraction.abstractOntologyDedup part.apply closure.ontology
+        let declsS := ABoxAbstraction.abstractDeclarations part closure.declarations
+        let closureS : ResolvedOFNClosure :=
+          { closure with ontology := oS, declarations := declsS }
+        match lowerClosureForServices closureS swrlProfile with
+        | .error _ => none
+        | .ok (ontS, _, guardClsS?, _) =>
+          match Observability.timed "abox_abs.summary_classify"
+              (fun _ => Classifiers.classifyOntologyFastWithModelRuntime ontS declsS numWorkers
+                none guardClsS? (strategy := strategy) (outputClasses? := some namedClasses))
+              (fun h => [("summary_inds", .nat part.summaryInds.length),
+                         ("consistent", .bool (h.map (·.consistent) |>.getD false))]) with
+          | none => none
+          | some hierS =>
+            if !hierS.consistent then
+              match Observability.timed "abox_abs.refine"
+                  (fun _ => ABoxAbstraction.refineSummary closure.ontology closure.rules part)
+                  (fun r => [("refined", .bool (match r with | .refined _ => true | _ => false))]) with
+              | .refined part' => go n part'
+              | .genuineInconsistent | .exhausted => none
+            else
+              match Observability.timed "abox_abs.summary_realize"
+                  (fun _ => Classifiers.realizeFromHierarchyWithModelRuntime ontS declsS hierS
+                    numWorkers none guardClsS? none)
+                  (fun r => [("answered", .bool r.isSome)]) with
+              | none => none
+              | some realS =>
+                if realS.consistent then some (part, ontS, declsS, guardClsS?, hierS, realS)
+                else none
+
+private def realizeSWRLWithAbstraction (closure : ResolvedOFNClosure)
+    (ont : Ontology) (guardCls? : Option IRI) (swrlProfile : SWRLProfile)
+    (numWorkers : Nat := 8) (strategy : Strategy := {}) :
+    Option Classification.RealizationResult := do
+  let namedClasses := Classifiers.collectOutputClasses ont closure.declarations guardCls?
+  let (part, ontS, declsS, guardClsS?, hierS, realS) ←
+    refineAndSolveSWRLSummary closure swrlProfile namedClasses numWorkers strategy
+  let tbox := ABoxAbstraction.tboxOf closure.ontology
+  let tboxHier ← Observability.timed "abox_abs.tbox_classify"
+    (fun _ => Classifiers.classifyOntologyFastWithModelRuntime tbox closure.declarations numWorkers
+      none guardCls? (strategy := strategy) (outputClasses? := some namedClasses))
+    (fun r => [("answered", .bool r.isSome)])
+  let idx := ModuleExtraction.LocalityIndex.build ont
+  let exactHier ← ABoxAbstraction.classifyFromSummary ont namedClasses hierS tboxHier idx numWorkers
+  let realSClasses : Std.HashSet IRI :=
+    (Classifiers.collectOutputClasses ontS declsS guardClsS?).foldl (fun s c => s.insert c) {}
+  ABoxAbstraction.realizeFromSummary ont closure.declarations part exactHier realS realSClasses
+    numWorkers guardCls? (some idx)
+
+private def materializeSWRLWithAbstraction (closure : ResolvedOFNClosure)
+    (ont : Ontology) (guardCls? : Option IRI) (swrlProfile : SWRLProfile)
+    (opts : Materialize.MaterializeOptions) (numWorkers : Nat := 8) (strategy : Strategy := {}) :
+    Option Materialize.MaterializeResult := do
+  let namedClasses := Classifiers.collectOutputClasses ont closure.declarations guardCls?
+  let (part, ontS, declsS, guardClsS?, hierS, realS) ←
+    refineAndSolveSWRLSummary closure swrlProfile namedClasses numWorkers strategy
+  let tbox := ABoxAbstraction.tboxOf closure.ontology
+  let tboxHier ← Observability.timed "abox_abs.tbox_classify"
+    (fun _ => Classifiers.classifyOntologyFastWithModelRuntime tbox closure.declarations numWorkers
+      none guardCls? (strategy := strategy) (outputClasses? := some namedClasses))
+    (fun r => [("answered", .bool r.isSome)])
+  let idx := ModuleExtraction.LocalityIndex.build ont
+  let exactHier ← ABoxAbstraction.classifyFromSummary ont namedClasses hierS tboxHier idx numWorkers
+  let realSClasses : Std.HashSet IRI :=
+    (Classifiers.collectOutputClasses ontS declsS guardClsS?).foldl (fun s c => s.insert c) {}
+  let inds := Classification.collectNamedIndividuals ont closure.declarations
+  let egoIdx? : Option Classifiers.ABoxEgoIndex :=
+    if inds.length ≥ 32 then some (Classifiers.ABoxEgoIndex.build ont) else none
+  let exactReal ← ABoxAbstraction.realizeFromSummary ont closure.declarations part exactHier realS
+    realSClasses numWorkers guardCls? (some idx) egoIdx?
+  let needExtra := opts.includeSubObjectProperties || opts.includeObjectPropertyAssertions ||
+    opts.includeSameIndividuals || opts.includeDataPropertyAssertions
+  let summaryAxs? ← if !needExtra then some none else
+    let propsS := if opts.includeSubObjectProperties || opts.includeObjectPropertyAssertions then
+      Materialize.collectNamedObjectProperties ontS declsS else []
+    let vmS? := Classifiers.proposeVerifiedModel ontS
+    (Observability.timed "abox_abs.summary_extra"
+      (fun _ => Materialize.materializeExtraRuntime ontS declsS propsS realS.individuals hierS opts vmS? numWorkers)
+      (fun r => [("answered", .bool r.isSome)])).map fun extraS => some (extraS ++ ontS)
+  ABoxAbstraction.materializeFromSummary ont closure.declarations part exactHier exactReal summaryAxs?
+    opts numWorkers (some idx) egoIdx?
+
 /-- Certified ABox realization CLI handler (`sabrina-realize-v1`). -/
 def runRealize (j : Json) (cliStrict : Bool := false)
     (extraLib : List (IRI × String) := []) (cliSWRL : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
@@ -1047,7 +1158,15 @@ def runRealize (j : Json) (cliStrict : Bool := false)
   let (ont, _, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
-  match Classifiers.realizeOntologyFastRuntime ont closure.declarations (auxiliaryClass? := guardCls?) with
+  let absReal? :=
+    if closure.rules.isEmpty then
+      ABoxAbstraction.realizeWithAbstractionRuntime ont closure.declarations 8 guardCls?
+    else
+      realizeSWRLWithAbstraction closure ont guardCls? swrlProfile 8
+  let real? := match absReal? with
+    | some r => some r
+    | none => Classifiers.realizeOntologyFastRuntime ont closure.declarations (auxiliaryClass? := guardCls?)
+  match real? with
   | some real =>
     let verdict := if real.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY"
     let base := [("realization", encodeRealization real), ("scope", scope)]
@@ -1096,24 +1215,32 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   let (ont, _, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
-  -- Without SWRL rules (and when real-free after unfolding), the certified coupled materializer
-  -- (`CoupledMaterialize`, proved sound and complete under `datatypeMap`) answers first; inputs
-  -- with `owl:real` or outside its fragment fall back to `materializeOntologyRuntime` (proved
-  -- under `RealAgree o`, covering `o.realWider = true`).
-  let coupledRes? := if guardCls?.isNone && strategy.useCoupled && closure.ontology.realFreeUnfolded then
+  let absMat? :=
+    if closure.rules.isEmpty then
+      Observability.timed "materialize.abox_abs"
+        (fun _ => ABoxAbstraction.materializeWithAbstractionRuntime ont closure.declarations opts
+          numWorkers guardCls? strategy)
+        (fun r => [("answered", .bool r.isSome)])
+    else
+      Observability.timed "materialize.abox_abs_swrl"
+        (fun _ => materializeSWRLWithAbstraction closure ont guardCls? swrlProfile opts numWorkers strategy)
+        (fun r => [("answered", .bool r.isSome)])
+  let coupledRes? := if absMat?.isNone && guardCls?.isNone && strategy.useCoupled && closure.ontology.realFreeUnfolded then
       Observability.timed "materialize.coupled"
         (fun _ => (CoupledMaterialize.coupledMaterializeWith ont closure.declarations opts numWorkers strategy.coupled).map (·.2))
         (fun r => [("answered", .bool r.isSome)])
     else none
-  let res? := match coupledRes? with
+  let res? := match absMat? with
     | some r => some r
-    | none => Observability.timed "materialize.runtime"
-        (fun _ => Materialize.materializeOntologyRuntime ont closure.declarations opts numWorkers
-          (auxiliaryClass? := guardCls?)
-          -- The coupled engine already ran above when `coupledRes?` was tried; don't repeat it.
-          (strategy := if guardCls?.isNone && strategy.useCoupled then
-            { strategy with useCoupled := false } else strategy))
-        (fun r => [("answered", .bool r.isSome)])
+    | none => match coupledRes? with
+      | some r => some r
+      | none => Observability.timed "materialize.runtime"
+          (fun _ => Materialize.materializeOntologyRuntime ont closure.declarations opts numWorkers
+            (auxiliaryClass? := guardCls?)
+            -- The coupled engine already ran above when `coupledRes?` was tried; don't repeat it.
+            (strategy := if guardCls?.isNone && strategy.useCoupled then
+              { strategy with useCoupled := false } else strategy))
+          (fun r => [("answered", .bool r.isSome)])
   match res? with
   | none =>
     return (2, response "UNSUPPORTED" false [
