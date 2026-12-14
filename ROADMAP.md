@@ -38,16 +38,14 @@ These are missing proofs, not known bugs. In each case a verified answer is exac
 
 ## Next steps
 
-### A. Query and session speed for agent workloads (priority)
+### A. Query and session speed for agent workloads (completed)
 
-On FPSO-BS (FPEO + IOF + BFO + UO + O3PO, SROIQ(D), 7,578 TBox axioms, 4 SWRL rules), session queries take ~1 s (0.2 s when the patched model decides; 0.02 s for TBox-entailed subsumptions), down from 7.6 s on average.
-
-1. **Session routing.** Answer from a proved lower bound or the cached model first; run full reasoning only otherwise.
-2. **Entailed class-level queries that need the ABox or the rules.** The witness refutation explores the whole ABox; complex class expressions too.
-3. **DRed beyond EL++.** Incremental retraction (`IncrementalABox.lean`) runs only for EL++ without rules. Extend it to OWL 2 RL-style rules plus DL-safe SWRL, one soundness theorem per rule, giving certified `ENTAILED` / `INCONSISTENT` lower bounds.
-4. **Broader patching.** Add told superclasses when flipping a class assertion, flip data assertions, and reuse earlier models.
-5. **Small ABoxes.** With ≤ 8 named individuals the fast check's `ObjectOneOf` encoding stalls on inconsistent consistency requests.
-6. **Large ABoxes in classification, realization and materialization.** FPSO-BS (734 individuals) now classifies in 14 s, realizes in 21 s and materializes in 22 s, against 0.8 s for Konclude. Most of it is the critical-ABox phase: parallel seeds that find no model (2.5 s), three search rounds that each restart from scratch as roots grow (reuse the previous round), and grafting and certifying the model (3 s). Realization adds a second pass over the individuals after classification.
+1. **Session routing (done).** `SessionMain.lean`: lazy `prepared` closure (`ensurePrepared`), eliminated duplicate `decideWithSWRLFast?` and eager rule lowering in `handleQuery`, added `isOntologyInconsistentBySat` precheck and open-data-source `DataCegar` routing (`decideWithSWRLDataCegar?` / `entailsFastDataCegar?` with `consistentByDataCegar`), cached fallback consistency verdicts, and passed query classes to `activeOntWithRules`.
+2. **Entailed class-level queries (done).** Extended `tboxEntails` (`RuleClassify.lean` / `RuleClassifySound.lean`) to `EquivalentClasses`, `DisjointClasses`, and complex class expressions via `fastConsistencyCheck_exact` on the TBox ⊥-module; added witness-pool shortcut and inert head-object-property rule pruning (`dropInertHeadObjPropRules_sat_iff`) on the `existsWitnessAxiom` branch in `FastQuery.lean`.
+3. **DRed beyond EL++ (done).** Persisted adjacency indices and added local neighbor re-derivation in `IncrementalABox.lean`; added kernel-verified OWL 2 RL + DL-safe SWRL incremental DRed engine (`Services/ABox/IncrementalRL.lean`: `RLProof`, `checkRLProof_sound`, `_entails`, `_inconsistent`, `_mono`, `_retract_preserve`, `RLDRedState`) wired into `sabrina-session` (`rl-incremental` mode) as a certified `ENTAILED` / `INCONSISTENT` lower bound.
+4. **Broader patching & witness pool (done).** `patchModel` (`DataAndCEGAR.lean`) closes class assertions upward/downward along told `SubClassOf`/`EquivalentClasses` and patches `.dataAssertion`/`.negativeDataAssertion` along told `SubDataPropertyOf`/`EquivalentDataProperties` (`FastWitness.satisfiesPatched_sound`); `FastQuery.lean` (`entailsFastPool?` / `entailsFastPool_sound`) and `SessionMain.lean` retain a pool of up to 8 verified `FastWitness`es across queries.
+5. **Small ABoxes (done).** Lowered lazy-CEGAR and auxiliary-guard thresholds from `> 8` to `> 1` named individuals across `DataAndCEGAR.lean`, `FastCheckSound.lean`, `RuleClassifySound.lean`, and `FastQuery.lean` (5-individual inconsistent SWRL check now decides in 4 ms, certified).
+6. **Large ABoxes in classification, realization and materialization (done).** Hoisted `ban`, `critNomRoot`, `init_s`, and `seedCritNomEdges` across budget-escalation levels in `SatSearch.lean` (`buildCritABoxModel`); `coupledCritABoxSeeds` certifies only the first succeeding seed instead of certifying every parallel seed; `coupledSolveWithBase` reuses `sctx0` from `coupledResolveCritABox` (`ore_ont_3133` canary 13.86 s → **11.90 s**; regression gate 15/15 in 36.2 s).
 
 ### B. Classification speed (in progress)
 

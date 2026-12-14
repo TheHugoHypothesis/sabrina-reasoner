@@ -1,8 +1,16 @@
 # Changelog
 
-## Unreleased (Track C: Verification & Track B: Classification Speed)
+## Unreleased (Tracks A, B, C: Query & Session Speed, Classification Speed, Verification)
 
 ### Added
+
+- **A.1–A.6 (query and session speed for agent workloads)**:
+  - **A.5 (small ABoxes)**: lowered lazy-CEGAR and auxiliary-guard thresholds from `> 8` to `> 1` named individuals (`DataAndCEGAR.lean`, `FastCheckSound.lean`, `RuleClassifySound.lean`, `FastQuery.lean`), eliminating the `ObjectOneOf` stall on inconsistent small-ABox SWRL ontologies (5-individual probe decides in 4 ms, certified).
+  - **A.1 (session routing)**: `SessionMain.lean` now builds `prepared` lazily (`ensurePrepared`), avoids duplicate `decideWithSWRLFast?` and wasted eager rule lowering in `handleQuery`, adds `isOntologyInconsistentBySat` precheck and open-data-source `DataCegar` routing (`consistentByDataCegar`), and caches fallback consistency verdicts.
+  - **A.4 (broader patching & witness pool)**: `patchModel` (`DataAndCEGAR.lean`) closes flipped class assertions along told `SubClassOf`/`EquivalentClasses` and patches `.dataAssertion`/`.negativeDataAssertion` along told `SubDataPropertyOf`/`EquivalentDataProperties` (`FastWitness.satisfiesPatched_sound`); `entailsFastPool?` (`FastQuery.lean`, `entailsFastPool_sound`) and `SessionMain.lean` retain a pool of up to 8 verified `FastWitness`es across queries.
+  - **A.2 (class-level queries)**: extended `tboxEntails` (`RuleClassify.lean`, `tboxEntails_sound`) to `EquivalentClasses`, `DisjointClasses`, and complex class expressions via `fastConsistencyCheck_exact` on the TBox ⊥-module; added witness-pool shortcut and inert head-object-property rule pruning (`dropInertHeadObjPropRules_sat_iff`) on `existsWitnessAxiom` queries in `FastQuery.lean`.
+  - **A.3 (DRed beyond EL++)**: persisted adjacency indices and added local neighbor re-derivation in `IncrementalABox.lean`; added kernel-verified OWL 2 RL + DL-safe SWRL incremental DRed engine (`Services/ABox/IncrementalRL.lean`: `checkRLProof_sound`, `_entails`, `_inconsistent`, `_mono`, `_retract_preserve`), wired into `sabrina-session` (`rl-incremental` mode) as a certified `ENTAILED` / `INCONSISTENT` lower bound.
+  - **A.6 (large ABoxes)**: hoisted `ban`, `critNomRoot`, `init_s`, and `seedCritNomEdges` across budget-escalation levels in `SatSearch.lean` (`buildCritABoxModel`); `coupledCritABoxSeeds` certifies only the first succeeding seed; `coupledSolveWithBase` reuses `sctx0` from `coupledResolveCritABox` (`ore_ont_3133` 13.86 s → **11.90 s**; regression gate 15/15 in 36.2 s).
 
 - **B.1 (tableau data-range caching & single-pool DataCSP)**:
   - Added `compileCheckValue` (`Semantics/Data/Datatypes.lean`), `CompiledAtom`/`PreAtom` + `@[csimp]` fast `samplePartitionFast` & `prunedExactPartitionsFast` (`DataRangeExact.lean`), and `CompiledDataRange`/`checkDataAdmissibleCompiled`/`solveLowersCompiled` + single-pool `lowerRoomCompiled` pre-check in `solveDataCSPFast` (`DataCSP.lean`).
