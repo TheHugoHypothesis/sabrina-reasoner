@@ -632,6 +632,118 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
     | some pf => return (some (wrapPSteps steps' pf), rem1, f1)
     | none => return failOut rem1 f1
 
+  -- Priority 0.5 (all nodes, root-first): immediately-violated `.max` merges, violated-`.max`
+  -- disjunctions, and `minEdgeHit` on `unsupEntries` before per-node branching can stall on node 0.
+  if !ps.nomNodes.isEmpty then
+    -- 0.5a: `maxMerge` on any node that already has `cnt + 1` qualified neighbors
+    for u in order do
+      for j in ps.labelLists.getD u #[] do
+        if let .max cnt sRole d := t.nodes.getD j .top then
+          let mut qualW : Array Nat := #[]
+          let mut qualR : Array Nat := #[]
+          let mut seenW : Std.HashSet Nat := {}
+          for (rE, w) in ps.outEdges.getD u #[] do
+            if (sctx.ix.superRoles.getD rE #[]).contains sRole && !seenW.contains w && ps.branch.hasLabel w d then
+              seenW := seenW.insert w
+              qualW := qualW.push w
+              qualR := qualR.push rE
+          if qualW.size ≥ cnt + 1 then
+            let ws := qualW.extract 0 (cnt + 1)
+            let rs := qualR.extract 0 (cnt + 1)
+            let mut brs : List (Nat × Nat × IntRefute) := []
+            for aIdx in [0:ws.size] do
+              for bIdx in [aIdx+1:ws.size] do
+                let wa := ws[aIdx]!
+                let wb := ws[bIdx]!
+                if !ps.branch.negs.contains (wa, wb) && !ps.branch.negs.contains (wb, wa) then
+                  let psM := ps.applyMerge wa wb
+                  let (pfM?, remM, fM) := proveUnsatAux c sctx rem psM failed maxAnonNodes useChainPrio
+                  rem := remM
+                  failed := fM
+                  let some pfM := pfM? | return failOut rem failed
+                  brs := (wa, wb, pfM) :: brs
+            return (some (wrapPSteps steps (.maxMerge u j ws rs brs)), rem, failed)
+    -- 0.5a2: if any node `u` has `.max cnt sRole _` and at least `cnt + 1` distinct nominal
+    -- `.some`/edge targets on `sRole`, expand an unexpanded nominal `.some` on `sRole` immediately
+    -- (e.g. `ChateauDYchemSauterne` with `≤1 hasColor`, `∃hasColor.{White}`, `∃hasColor.{Red}`).
+    for u in order do
+      for j in ps.labelLists.getD u #[] do
+        if let .max cnt sRole _ := t.nodes.getD j .top then
+          let mut nomFills : Array Nat := #[]
+          let mut unexp? : Option (Nat × Nat × Nat) := none
+          for (rE, w) in ps.outEdges.getD u #[] do
+            if (sctx.ix.superRoles.getD rE #[]).contains sRole then
+              for kw in ps.labelLists.getD w #[] do
+                if let .nom _ true := c.concept kw then
+                  if !nomFills.contains kw then nomFills := nomFills.push kw
+          for j2 in ps.labelLists.getD u #[] do
+            let rf? : Option (Nat × Nat) := match t.nodes.getD j2 .top with
+              | .some ρ f => some (ρ, f)
+              | .min 1 ρ f => some (ρ, f)
+              | _ => none
+            if let some (ρ, f) := rf? then
+              if (sctx.ix.superRoles.getD ρ #[]).contains sRole then
+                if let .nom _ true := c.concept f then
+                  if !nomFills.contains f then nomFills := nomFills.push f
+                  if unexp?.isNone && !ps.expanded.contains (u, j2) then
+                    let sat := (ps.outEdges.getD u #[]).any fun (rE, w) =>
+                      (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w f
+                    if !sat then unexp? := some (j2, ρ, f)
+          if nomFills.size ≥ cnt + 1 then
+            if let some (j2, ρ, f) := unexp? then
+              return expandExist u j2 ρ f 1 rem failed
+    -- 0.5b: open disjunction containing an already-violated `.max` disjunct
+    let maxViolatedPre := fun (u k : Nat) =>
+      match t.nodes.getD k .top with
+      | .max cnt sRole d =>
+        let dIsTop := match c.concept d with | .top => true | _ => false
+        let qualCnt := (ps.outEdges.getD u #[]).foldl (init := 0) fun acc (rE, w) =>
+          if (sctx.ix.superRoles.getD rE #[]).contains sRole && (dIsTop || ps.branch.hasLabel w d) then acc + 1 else acc
+        qualCnt ≥ cnt + 1
+      | _ => false
+    for u in order do
+      for j in ps.labelLists.getD u #[] do
+        if let .disj l r := t.nodes.getD j .top then
+          if !ps.branch.hasLabel u l && !ps.branch.hasLabel u r &&
+              (maxViolatedPre u l || maxViolatedPre u r) then
+            let (pfL?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u l) failed maxAnonNodes useChainPrio
+            let some pfL := pfL? | return failOut rem1 f1
+            if checkIntRefute c sctx.ix sctx.st ps.branch pfL then
+              return (some (wrapPSteps steps pfL), rem1, f1)
+            let (pfR?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u r) f1 maxAnonNodes useChainPrio
+            let some pfR := pfR? | return failOut rem2 f2
+            if checkIntRefute c sctx.ix sctx.st ps.branch pfR then
+              return (some (wrapPSteps steps pfR), rem2, f2)
+            return (some (wrapPSteps steps (.disjElim u j pfL pfR)), rem2, f2)
+    -- 0.5c: `unsupEntries` rule where all supported conjuncts are present and a missing `.min cnt ρ f`
+    -- (`cnt ≥ 2`) already has `≥ cnt` qualifying edges on `u` (e.g. `Wine ⊓ ≥2 madeFromGrape ⊑ Meritage`)
+    if !sctx.unsupEntries.isEmpty then
+      for u in order do
+        for (_, rhs, leaves) in sctx.unsupEntries do
+          if !ps.branch.hasLabel u rhs && leaves.all (fun (k, isU) => isU || ps.branch.hasLabel u k) then
+            for (k, isU) in leaves do
+              if isU && !ps.branch.hasLabel u k then
+                let hit := match t.nodes.getD k .top with
+                  | .min cnt ρ f =>
+                    cnt ≥ 2 &&
+                    let fIsTop := match c.concept f with | .top => true | _ => false
+                    let qualCnt := (ps.outEdges.getD u #[]).foldl (init := 0) fun acc (rE, w) =>
+                      if (sctx.ix.superRoles.getD rE #[]).contains ρ && (fIsTop || ps.branch.hasLabel w f) then acc + 1 else acc
+                    qualCnt ≥ cnt
+                  | _ => false
+                if hit then
+                  if let some nk := sctx.dualOf.getD k none then
+                    if !ps.branch.hasLabel u nk then
+                      let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed maxAnonNodes useChainPrio
+                      let some pfPos := pfPos? | return failOut rem1 f1
+                      if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                        return (some (wrapPSteps steps pfPos), rem1, f1)
+                      let (pfNeg?, rem2, f2) := proveUnsatAux c sctx rem1 (ps.addLabelLocal c sctx u nk) f1 maxAnonNodes useChainPrio
+                      let some pfNeg := pfNeg? | return failOut rem2 f2
+                      if checkIntRefute c sctx.ix sctx.st ps.branch pfNeg then
+                        return (some (wrapPSteps steps pfNeg), rem2, f2)
+                      return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
+
   -- When the branch has ABox individuals (`!ps.nomNodes.isEmpty`), expand every priority on one
   -- node before the next in `order` (root first) so unrelated individuals do not crowd out node 0;
   -- otherwise run priority-first across all active nodes.
@@ -854,19 +966,28 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                             return (some (wrapPSteps steps pfNeg), rem2, f2)
                           return (some (wrapPSteps steps (.choose u lhs nl pfPos pfNeg)), rem2, f2)
 
-    -- Priority 2: Open disjunctions (pick smallest leaf-count disjunction first, and branch
-    -- on atomic/smaller disjunct before nested disjunctions so SAT branches prune early!)
-    let mut bestDisj? : Option (Nat × Nat × Nat × Nat × Nat) := none  -- (leafCount, u, j, l, r)
+    -- Priority 2: Open disjunctions (pick violated-`.max` disjunctions first [weight 1], then
+    -- smallest leaf-count disjunction, branching on atomic/smaller disjunct before nested ones).
+    let maxViolated := fun (u k : Nat) =>
+      match t.nodes.getD k .top with
+      | .max cnt sRole d =>
+        let dIsTop := match c.concept d with | .top => true | _ => false
+        let qualCnt := (ps.outEdges.getD u #[]).foldl (init := 0) fun acc (rE, w) =>
+          if (sctx.ix.superRoles.getD rE #[]).contains sRole && (dIsTop || ps.branch.hasLabel w d) then acc + 1 else acc
+        qualCnt ≥ cnt + 1
+      | _ => false
+    let mut bestDisj? : Option (Nat × Nat × Nat × Nat × Nat) := none  -- (weight, u, j, l, r)
     for u in grp do
       for j in ps.labelLists.getD u #[] do
         if let .disj l r := t.nodes.getD j .top then
           if !ps.branch.hasLabel u l && !ps.branch.hasLabel u r then
-            let sz := disjLeafWeight t 4 l + disjLeafWeight t 4 r
+            let sz := if maxViolated u l || maxViolated u r then 1
+              else disjLeafWeight t 4 l + disjLeafWeight t 4 r
             match bestDisj? with
             | none => bestDisj? := some (sz, u, j, l, r)
             | some (bSz, _, _, _, _) => if sz < bSz then bestDisj? := some (sz, u, j, l, r)
-            if sz == 2 then break
-      if let some (2, _, _, _, _) := bestDisj? then break
+            if sz == 1 then break
+      if let some (1, _, _, _, _) := bestDisj? then break
     if let some (_, u, j, l, r) := bestDisj? then
       let lIsDisj := match t.nodes.getD l .top with | .disj .. => true | _ => false
       let rIsDisj := match t.nodes.getD r .top with | .disj .. => true | _ => false
