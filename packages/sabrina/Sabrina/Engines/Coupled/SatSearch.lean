@@ -1346,6 +1346,48 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                   let s1p := s1.propagate c sctx (!deferChains)
                   if !s1p.clashed then
                     return searchSatAux c sctx cache allowGraft rem s1p repairFuel
+            -- Strategy A-oneOf: If `f` (or a told disjunct of `f`) is an `ObjectOneOf` nominal
+            -- disjunction, graft a `count := 1` edge directly onto an active `.satNode` of one of
+            -- its nominal leaves not yet targeted by `u` on `ρ`, instead of allocating local nodes
+            -- that would re-expand the nominal's ABox neighborhood.
+            if cnt ≥ 2 && sctx.hasNomInDisj && !sctx.negObjByRole.isEmpty && sctx.critNomRoot.isEmpty && sctx.st.rep.size ≤ 2000 then
+              let disjRoot? : Option Nat :=
+                match t.nodes.getD f .top with
+                | .disj .. => some f
+                | _ => (sctx.tboxByLhs.getD f #[]).findSome? fun (rhs, _) =>
+                    match t.nodes.getD rhs .top with
+                    | .disj .. => some rhs
+                    | _ => none
+              if let some dRoot := disjRoot? then
+                let nomCand? : Option (Nat × Array Nat) := Id.run do
+                  let mut stk : Array Nat := #[dRoot]
+                  let mut steps := 0
+                  while !stk.isEmpty && steps < 256 do
+                    steps := steps + 1
+                    let cur := stk.back!
+                    stk := stk.pop
+                    match t.nodes.getD cur .top with
+                    | .disj l r =>
+                      stk := stk.push r
+                      stk := stk.push l
+                    | .atom (.nom _ true) =>
+                      if let some v := sctx.st.nodeOf[cur]? then
+                        if sctx.satActive.getD v false && satGraftSafeForMax v &&
+                            !edges.any (fun e => e.target == .satNode v &&
+                              (sctx.ix.superRoles.getD e.role #[]).contains ρ) then
+                          let vLab := sctx.st.labels.getD v {}
+                          if vLab.contains f then
+                            if let some backNeed := checkSatGraft c sctx s u ρ f 1 v then
+                              return some (v, backNeed)
+                    | _ => pure ()
+                  return none
+                if let some (v, backNeed) := nomCand? then
+                  let mut s1 := s.addEdge c sctx u ρ f 1 (.satNode v)
+                  for g' in backNeed do
+                    s1 := s1.addLabel c sctx u g'
+                  let s1p := s1.propagate c sctx (!deferChains)
+                  if !s1p.clashed then
+                    return searchSatAux c sctx cache allowGraft rem s1p repairFuel
             -- Strategy A-hub: Graft onto a stacked hub `.satNode` (full hub or safe slice)
             if sctx.reuseMode ≥ 2 && fromSome && cnt == 1 && !hasRelMax && !sctx.hubSatNodes.isEmpty then
               for vHub in sctx.hubSatNodes do
@@ -1511,6 +1553,40 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
           let mut s2 := { s1 with seedToNode := s1.seedToNode.insert seedArr uNew }
           for k in seedArr do
             s2 := s2.addLabel c sctx uNew k
+          -- If `f` (or its seed/saturation closure) contains a disjunction in an ontology with
+          -- `ObjectOneOf` (`hasNomInDisj`), a multi-count edge (`count ≥ 2`) will clash as soon
+          -- as the witness picks a nominal. Start directly with `count := 1` to avoid burning the
+          -- budget trying every nominal on a doomed multi-count witness.
+          let mayHitNom : Bool := cnt ≥ 2 && sctx.hasNomInDisj && cnt ≤ 8 &&
+            (s2.hasNom.getD uNew false ||
+             let dRoot? : Option Nat :=
+               match t.nodes.getD f .top with
+               | .disj .. => some f
+               | _ => (sctx.tboxByLhs.getD f #[]).findSome? fun (rhs, _) =>
+                   match t.nodes.getD rhs .top with
+                   | .disj .. => some rhs
+                   | _ => none
+             match dRoot? with
+             | none => false
+             | some dRoot => Id.run do
+               let mut stk : Array Nat := #[dRoot]
+               let mut steps := 0
+               while !stk.isEmpty && steps < 64 do
+                 steps := steps + 1
+                 let cur := stk.back!
+                 stk := stk.pop
+                 match t.nodes.getD cur .top with
+                 | .disj l r => stk := stk.push r; stk := stk.push l
+                 | .atom (.nom _ true) => return true
+                 | _ => pure ()
+               return false)
+          if mayHitNom then
+            let (uSplit, s1b) := s.allocNode c sctx f
+            let mut s2b := s1b
+            for k in seedArr do
+              s2b := s2b.addLabel c sctx uSplit k
+            s2b := s2b.addEdge c sctx u ρ f 1 (.localNode uSplit)
+            return searchSatAux c sctx cache allowGraft rem s2b repairFuel
           -- Try single edge with `count := cnt` first; if `cnt ≥ 2` and it clashes (e.g. target
           -- acquires a nominal via `∀ ρ . {a, b, ...}`), split by adding a `count := 1` witness!
           let (rFull, remFull) := searchSatAux c sctx cache allowGraft rem (s2.addEdge c sctx u ρ f cnt (.localNode uNew)) repairFuel
@@ -1939,6 +2015,34 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
   let g := s.toLocalGraphWithOverrides c sctx
   if checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx g then
     return (.sat g, rem)
+  else if repairFuel > 0 && !g.nomOverrides.isEmpty && g.rep.size ≤ 256 && g.rep.size * 4 < sctx.st.rep.size then
+    -- Re-import the override-cloned graph into `SatState` so any `.all` / `existByRole` / chain
+    -- obligations triggered across the newly cloned nominal neighbors are propagated and closed.
+    let sRep := Id.run do
+      let mut st := SatState.empty
+      for u in [0:g.rep.size] do
+        let (_, st1) := st.allocNode c sctx (g.rep.getD u 0)
+        st := st1
+      for u in [0:g.rep.size] do
+        for k in g.labelList.getD u #[] do
+          st := st.addLabel c sctx u k
+          if st.clashed then return st
+        for ρ in g.loops.getD u {} do
+          st := st.addLoop sctx u ρ
+          if st.clashed then return st
+      for u in [0:g.rep.size] do
+        for e in g.out.getD u #[] do
+          st := st.addEdge c sctx u e.role e.filler e.count e.target (some e.group)
+          if st.clashed then return st
+      return st.propagate c sctx true
+    if sRep.clashed then return (.incomplete, rem)
+    let sctxRep := { sctx with maxLocalNodes := max sctx.maxLocalNodes (g.rep.size + 64) }
+    let (rRep, remRep) := searchSatAux c sctxRep cache allowGraft (min rem 64) sRep 0
+    match rRep with
+    | .sat g' => return (.sat g', remRep)
+    | _ => return (.incomplete, remRep)
+  else if !g.nomOverrides.isEmpty && !sctx.negObjByRole.isEmpty && sctx.st.rep.size ≤ 2000 && g.rep.size * 4 ≥ sctx.st.rep.size then
+    return (.clashed, 0)
   else
     return (.incomplete, rem)
 where
@@ -2054,7 +2158,8 @@ def searchSatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Arra
     `R` for the next round. The result overrides `R` and deactivates `D \ R`. Untrusted: the caller
     grafts it with `graftStateWithNodeOf` and certifies it with `certLocalCertCtx`. -/
 def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat := 200000)
-    (levels : Nat := 2) : Option LocalGraph := Id.run do
+    (levels : Nat := 2) (extraPremises : Array Nat := #[]) (seedRoots : Array Nat := #[]) :
+    Option LocalGraph := Id.run do
   let t := c.table
   let n := sctx0.st.rep.size
   let isNomNode (r : Nat) : Bool :=
@@ -2065,6 +2170,9 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
   let mut inR : Std.HashSet Nat := {}
   for r in [0:n] do
     if sctx0.crit.getD r false && !sctx0.st.clashed.getD r false && isNomNode r then
+      roots := roots.push r; inR := inR.insert r
+  for r in seedRoots do
+    if r < n && !inR.contains r && !sctx0.st.clashed.getD r false && isNomNode r then
       roots := roots.push r; inR := inR.insert r
   if roots.isEmpty then return none
   let mut maxNodes := roots.size + 4096
@@ -2159,6 +2267,11 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
             for k in sctx.st.labelList.getD r #[] do
               if !opn.contains k then tr := tr.insert k
             s := { s with transferred := s.transferred.set! u tr }
+      if !extraPremises.isEmpty then
+        let (uE, s1) := s.allocNode c sctx extraPremises[0]!
+        s := s1
+        for k in extraPremises do
+          s := s.addLabel c sctx uE k
       return s) (fun s => [("roots", .nat roots.size), ("qsize", .nat s.labelQueue.size)])
     if s.clashed then return none
     let sDist := Observability.timed "coupled.crit_abox.seed_dist"
@@ -2170,7 +2283,7 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
     -- (preferred: per-class queries run against this model) or allow identifications, each
     -- rule-first or node-first. If any `distinctNoms` variant clashes, skip all `distinctNoms`
     -- variants for the rest of the search (growing `roots` only adds constraints).
-    let (res, dead', distDead', why) := Observability.timed "coupled.crit_abox.round" (fun _ => Id.run do
+    let (res, dead', distDead', _why) := Observability.timed "coupled.crit_abox.round" (fun _ => Id.run do
       let mut why : Array String := #[]
       let mut allowClashed := true
       let mut d := dead

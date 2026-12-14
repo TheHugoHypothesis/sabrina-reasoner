@@ -412,16 +412,26 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     if !isUnsupArr.getD lhs false && (dualOf.getD lhs none).isSome then
       if let .all ρ g := t.nodes.getD rhs .top then
         if let .lit gIri true := t.nodes.getD g .top then
-          if gIri.startsWith "urn:sabrina:absorb:" then
+          if gIri.startsWith "urn:sabrina:absorb" then
             if let some ng := dualOf.getD g none then
               tboxAllByNegFiller := mapPushArr tboxAllByNegFiller ng (lhs, ρ)
+  for (r, fks) in ctx.existByRole do
+    if r < t.roles.size then
+      let invR := ix.inverse.getD r r
+      for (f, k) in fks do
+        if (dualOf.getD f none).isSome then
+          if let .lit kIri true := t.nodes.getD k .top then
+            if kIri.startsWith "urn:sabrina:absorb" then
+              if let some nk := dualOf.getD k none then
+                tboxAllByNegFiller := mapPushArr tboxAllByNegFiller nk (f, invR)
   let mut tboxConjByNegRhs : Std.HashMap Nat (Array (Nat × Array Nat)) := {}
   for (rhs, lhss) in tboxByRhs do
     if let some nr := dualOf.getD rhs none then
       for lhs in lhss do
         if !isUnsupArr.getD lhs false then
           let lvs := collectLeavesAux (t.nodes.size + 1) lhs
-          if lvs.size ≥ 2 then
+          let isSomeLhs := match t.nodes.getD lhs .top with | .some .. => true | _ => false
+          if lvs.size ≥ 2 || isSomeLhs then
             tboxConjByNegRhs := mapPushArr tboxConjByNegRhs nr (rhs, lvs)
   let isNegRhs : Array Bool := (Array.range csz).map fun k =>
     unsupByNegRhs.contains k || unsupAllByNegFiller.contains k || tboxAllByNegFiller.contains k || tboxConjByNegRhs.contains k

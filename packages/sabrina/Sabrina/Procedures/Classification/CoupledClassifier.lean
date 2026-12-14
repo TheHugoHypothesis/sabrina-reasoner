@@ -399,7 +399,8 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
               models := models.push g
               pure (g.labelList.getD 0 #[])
             | _ =>
-              match proveUnsatCoupled c sctxUnsat #[idxA] params.unsatBudget with
+              let effUnsatBud := if c.table.nodes.size > 10000 then min params.unsatBudget 250 else params.unsatBudget
+              match proveUnsatCoupled c sctxUnsat #[idxA] effUnsatBud with
               | some pf => return some (.critUnsat idxA pf)
               | none =>
                 return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a)]) fun _ => none
@@ -442,7 +443,8 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
       | .sat g' =>
         models := models.push g'
       | rSat =>
-        match proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] params.unsatBudget with
+        let effUnsatBud := if c.table.nodes.size > 10000 then min params.unsatBudget 250 else params.unsatBudget
+        match proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud with
         | some pf =>
           extraSubs := extraSubs.push (b, idxNotB, pf)
           knownSet := knownSet.insert b
@@ -561,6 +563,97 @@ private def coupledSharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Re
         | none => none) params.sharedSeeds params.tasksPerWorker
   (sctxBase, raw)
 
+/-- Graft an ABox local model onto `(res.state, res.critical)` and certify the whole state. -/
+private def coupledCertifyABoxGraft (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (g : LocalGraph) (baseCtx? : Option LocalCertCtx := none) : Option (State × Array Bool × LocalCertCtx) :=
+  let (st1, crit1) := graftStateWithNodeOf res.state res.critical g
+  let ctx1 := buildLocalCertCtx core ix st1 crit1 baseCtx?
+  if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1) else none
+
+/-- Untrusted helper: given a class `a` that failed `solveOneClassCoupled`, identify the first
+    failing premise list (`#[idxA]` or `#[idxA, idxNotB]`) to seed an alternate grafted ABox base. -/
+private def findAltBasePremises (c : CoreTBox p) (params : CoupledParams) (res : Result)
+    (stBase : State) (_critBase : Array Bool) (baseIdx : Std.HashMap Nat (Array Nat))
+    (sharedModels : Array LocalGraph) (sharedIdx : Array (Std.HashMap Nat (Array Nat)))
+    (sctxSat sctxUnsat : CoupledSearchCtx) (sig : Std.HashSet IRI) (a : IRI) : Array Nat := Id.run do
+  let some idxA := c.table.lookup (.lit a true) | return #[]
+  let satSubs := subsumers c res sig idxA
+  let baseRefs : Array Nat := baseIdx.getD idxA #[]
+  let mut sharedRefs : Array (Nat × Nat) := #[]
+  for mi in [0:sharedModels.size] do
+    if let some us := (sharedIdx[mi]!)[idxA]? then
+      for u in us do
+        if u < sharedModels[mi]!.rep.size && (sharedModels[mi]!.labels.getD u {}).contains idxA then
+          sharedRefs := sharedRefs.push (mi, u)
+  let ll0 : Array Nat ← match baseRefs[0]? with
+    | some v => pure (stBase.labelList.getD v #[])
+    | none =>
+      match sharedRefs[0]? with
+      | some (mi, u) => pure (sharedModels[mi]!.labelList.getD u #[])
+      | none =>
+        match searchSatCoupled c sctxSat #[idxA] {} params.satBudget params.satLevels with
+        | .sat g => pure (g.labelList.getD 0 #[])
+        | _ => return #[idxA]
+  let knownSet : Std.HashSet IRI := satSubs.foldl (fun s b => s.insert b) {}
+  let mut seen : Std.HashSet IRI := {}
+  for j in ll0 do
+    if let .lit b true := c.table.nodes.getD j .top then
+      if sig.contains b && !knownSet.contains b && !seen.contains b then
+        seen := seen.insert b
+        let refutedByBase := baseRefs.any fun v => !(stBase.labels.getD v {}).contains j
+        let refutedByShared := sharedRefs.any fun (mi, u) =>
+          !(sharedModels[mi]!.labels.getD u {}).contains j
+        if !refutedByBase && !refutedByShared then
+          if let some idxNotB := c.table.lookup (.lit b false) then
+            match searchSatCoupled c sctxSat #[idxA, idxNotB] {} params.satBudget params.satLevels with
+            | .sat _ => pure ()
+            | _ =>
+              let effUnsatBud := if c.table.nodes.size > 10000 then min params.unsatBudget 250 else params.unsatBudget
+              if (proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud).isNone then
+                return #[idxA, idxNotB]
+  return #[idxA]
+
+/-- When an initial grafted ABox base baked an unentailed disjunction choice into a critical
+    nominal, build one alternate grafted ABox base seeded with the first failed class's premises,
+    certify it once, and re-solve only the failed classes against it. -/
+private def coupledRetryAltBases (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
+    (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat) :
+    Nat → List (IRI × Option VerifiedClassOut) → List (IRI × Option VerifiedClassOut)
+  | 0, certsList => certsList
+  | fuel + 1, certsList =>
+    if res.state.labelList.size != res.state.rep.size then certsList
+    else match certsList.find? (fun ac => ac.2.isNone) with
+    | none => certsList
+    | some (a0, _) =>
+      let prems := failPrems a0
+      if prems.isEmpty then certsList
+      else
+        let seedRoots : Array Nat := Id.run do
+          let mut out : Array Nat := #[]
+          for r in [0:res.state.rep.size] do
+            if critBase.getD r false && !res.critical.getD r false then out := out.push r
+          return out
+        let graftLvls := if sctxUnsat.hasNomInDisj then 2 else 1
+        match buildCritABoxModel core sctxUnsat (min params.critABoxBudget 60000) graftLvls prems seedRoots with
+        | none => certsList
+        | some g2 =>
+          match Observability.timed "coupled.alt_base.graft"
+              (fun _ => coupledCertifyABoxGraft core ix res g2 (some ctxBase))
+              (fun r => [("ok", .bool r.isSome)]) with
+          | none => certsList
+          | some (st2, crit2, ctx2) =>
+            let sctx2 := coupledSearchCtxP params core ix st2 crit2 ctx2
+              (some res.state.rep.size) (some res.state.nodeOf)
+            let baseIdx2 := buildBaseModelIndex core ix res st2 crit2
+            let vf2 := coupledSolveAndVerify core ix res st2 crit2 #[] st2 crit2 ctx2 sig
+              (solveOneClassCoupled core params res st2 crit2 baseIdx2 #[] #[] sctx2 sctxUnsat {} sig)
+            let updated := certsList.map fun ac =>
+              match ac.2 with
+              | some out => (ac.1, some out)
+              | none => (ac.1, vf2 ac.1)
+            coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems fuel updated
+
 /-- Run the shared-model and parallel per-class tableau search against a certified base
     saturation state `(stBase, critBase, ctxBase)`, with `sharedWithCtx = coupledSharedRaw …`. -/
 private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
@@ -603,13 +696,19 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
         (fun v => sharedIdx.any (·.contains (stBase.rep.getD v 0)))
         (fun f xs => mapParallel numWorkers f xs 1))
       (fun c => [("warm_nodes", .nat warmNodes), ("cached", .nat c.byNode.size)])
-    let certsList : List (IRI × Option VerifiedClassOut) :=
+    let certsList0 : List (IRI × Option VerifiedClassOut) :=
       Observability.timed "coupled.per_class.par" (fun _ =>
         mapParallel numWorkers
           (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stBase critBase ctxBase sig
             (solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat cache sig) a))
           namedClasses params.tasksPerWorker)
         (fun cs => [("classes", .nat cs.length), ("failed", .nat (cs.countP (fun p => p.2.isNone)))])
+    let certsList := match ctxOrig? with
+      | some _ => certsList0
+      | none =>
+        coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig
+          (findAltBasePremises core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat sig)
+          2 certsList0
     coupledFinalize core stBase critBase namedClasses certsList numWorkers
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
@@ -661,13 +760,6 @@ private def coupledTryABoxRefute (core : CoreTBox p) (ix : CoreTBox.Index) (res 
             if checkIntRefuteRoot core ix res.state #[jInd] pf then
               return some (iri, jInd, pf)
   return none
-
-/-- Graft an ABox local model onto `(res.state, res.critical)` and certify the whole state. -/
-private def coupledCertifyABoxGraft (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
-    (g : LocalGraph) (baseCtx? : Option LocalCertCtx := none) : Option (State × Array Bool × LocalCertCtx) :=
-  let (st1, crit1) := graftStateWithNodeOf res.state res.critical g
-  let ctx1 := buildLocalCertCtx core ix st1 crit1 baseCtx?
-  if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1) else none
 
 /-- Fast critical-ABox base attempt: parallel critical-nominal shared local model seeds.
     Skipped only on extreme label graphs (`> 10M` labels), where `buildSharedLocalModel`
@@ -2085,6 +2177,108 @@ private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP
           rw [hsubEq a haMem b hbMem] at hent
           exact ⟨b, (hsat huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
 
+private theorem coupledRetryAltBases_spec {p : Problem}
+    (core : CoreTBox p) (namedClasses : List IRI) (res : Result)
+    (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
+    (params : CoupledParams) (failPrems : IRI → Array Nat)
+    (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
+    (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
+    (hcertCore : certifyCoreProblem core = true) :
+    ∀ (fuel : Nat) (vf : IRI → Option VerifiedClassOut),
+      (∀ a ∈ namedClasses, ∀ out, vf a = some out →
+        (out.isUnsat = true ↔
+          ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
+        (out.isUnsat = false →
+          (∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x) ∧
+          ∀ b, b ∈ out.allSubs.toList ↔
+            b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
+        (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i)) →
+      ∃ vf' : IRI → Option VerifiedClassOut,
+        coupledRetryAltBases core core.index res critBase ctxBase sctxUnsat params
+          (coupledBuildSigSet namedClasses) failPrems fuel (namedClasses.map fun a => (a, vf a)) =
+          namedClasses.map (fun a => (a, vf' a)) ∧
+        (∀ a ∈ namedClasses, ∀ out, vf' a = some out →
+          (out.isUnsat = true ↔
+            ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
+          (out.isUnsat = false →
+            (∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x) ∧
+            ∀ b, b ∈ out.allSubs.toList ↔
+              b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
+          (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i)) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro vf hvf; exact ⟨vf, rfl, hvf⟩
+  | succ n ih =>
+    intro vf hvf
+    unfold coupledRetryAltBases
+    simp only [Observability.timed]
+    by_cases hllS : (res.state.labelList.size != res.state.rep.size) = true
+    · simp only [hllS, ↓reduceIte]; exact ⟨vf, rfl, hvf⟩
+    · have hllEq : res.state.labelList.size = res.state.rep.size := by
+        simpa [bne_iff_ne] using hllS
+      simp only [hllS, Bool.false_eq_true, ↓reduceIte]
+      cases hfind : (namedClasses.map fun a => (a, vf a)).find? (fun ac => ac.2.isNone) with
+      | none => exact ⟨vf, rfl, hvf⟩
+      | some ac0 =>
+        rcases ac0 with ⟨a0, _⟩
+        by_cases hemp : (failPrems a0).isEmpty = true
+        · simp only [hemp, ↓reduceIte]; exact ⟨vf, rfl, hvf⟩
+        · simp only [hemp, Bool.false_eq_true, ↓reduceIte]
+          cases hbm : buildCritABoxModel core sctxUnsat (min params.critABoxBudget 60000)
+              (if sctxUnsat.hasNomInDisj then 2 else 1) (failPrems a0) _ with
+          | none => exact ⟨vf, rfl, hvf⟩
+          | some g2 =>
+            dsimp only
+            cases hcg : coupledCertifyABoxGraft core core.index res g2 (some ctxBase) with
+            | none => exact ⟨vf, rfl, hvf⟩
+            | some tup =>
+              rcases tup with ⟨st2, crit2, ctx2⟩
+              dsimp only
+              have hcgSpec : certLocalCertCtx core core.index st2 crit2 ctx2 = true ∧
+                  ∀ v < res.state.rep.size, st2.labelList.getD v #[] = res.state.labelList.getD v #[] := by
+                unfold coupledCertifyABoxGraft at hcg
+                dsimp only at hcg
+                cases hchk : certLocalCertCtx core core.index
+                    (graftStateWithNodeOf res.state res.critical g2).1
+                    (graftStateWithNodeOf res.state res.critical g2).2
+                    (buildLocalCertCtx core core.index
+                      (graftStateWithNodeOf res.state res.critical g2).1
+                      (graftStateWithNodeOf res.state res.critical g2).2 (some ctxBase)) with
+                | false => rw [hchk] at hcg; simp at hcg
+                | true =>
+                  rw [hchk] at hcg; simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hcg
+                  obtain ⟨rfl, rfl, rfl⟩ := hcg
+                  exact ⟨hchk, fun v hv => graftStateWithNodeOf_labelList_lt res.state res.critical g2 hllEq hv⟩
+              let sctx2 := coupledSearchCtxP params core core.index st2 crit2 ctx2
+                (some res.state.rep.size) (some res.state.nodeOf)
+              let baseIdx2 := buildBaseModelIndex core core.index res st2 crit2
+              let solve2 := solveOneClassCoupled core params res st2 crit2 baseIdx2 #[] #[] sctx2 sctxUnsat {}
+                (coupledBuildSigSet namedClasses)
+              let vf2 := coupledSolveAndVerify core core.index res st2 crit2 #[] st2 crit2 ctx2
+                (coupledBuildSigSet namedClasses) solve2
+              have hvf2Spec := coupledSolveAndVerify_spec core namedClasses res st2 crit2 ctx2 #[] st2 crit2 ctx2 solve2
+                hfacts hclsCore hcertCore hcgSpec.1 hcgSpec.2 (fun _ h => by simp at h) hcgSpec.1
+              let vfMerged : IRI → Option VerifiedClassOut := fun a =>
+                match vf a with | some out => some out | none => vf2 a
+              have hmapEq : (namedClasses.map fun a => (a, vf a)).map
+                  (fun ac => match ac.2 with | some out => (ac.1, some out) | none => (ac.1, vf2 ac.1)) =
+                  namedClasses.map (fun a => (a, vfMerged a)) := by
+                rw [List.map_map]
+                apply List.map_congr_left
+                intro a _; dsimp [vfMerged]; cases vf a <;> rfl
+              rw [hmapEq]
+              apply ih vfMerged
+              intro a haMem out hm
+              dsimp only [vfMerged] at hm
+              cases h1 : vf a with
+              | some out1 =>
+                rw [h1] at hm; simp only [Option.some.injEq] at hm; subst hm
+                exact hvf a haMem out1 h1
+              | none =>
+                rw [h1] at hm
+                exact hvf2Spec a haMem out hm
+
 private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
     {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result) (numWorkers : Nat) (params : CoupledParams)
@@ -2179,16 +2373,70 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
           hfacts hclsCore hcertCore hctx hllLt hsharedOk hcs) hsolve
     | false =>
       simp only [hcs, Bool.false_eq_true, ↓reduceIte] at hsolve
+      cases ctxOrig? with
+      | some _ =>
+        exact coupledFinalize_spec core namedClasses stBase critBase ctxBase _
+          hmodels hunsatEq hsubEq hcertCore hctx
+          (coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase _
+            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx) hsolve
+      | none =>
+        dsimp only at hsolve
+        let sctxU := coupledSearchCtxP params core core.index res.state res.critical
+          (buildLocalCertCtx core core.index res.state res.critical (some ctxBase))
+        let solve0 := solveOneClassCoupled core params res stBase critBase
+          (buildBaseModelIndex core core.index res stBase critBase) sharedModels
+          (buildSharedModelIndex core sharedModels) sctxBase0 sctxU
+          (warmCoupledCache core sctxBase0
+            (min params.warmCacheNodes (8 * namedClasses.countP fun a =>
+              match coupledClassStatusAtBase core core.index res stBase critBase a with
+              | some (_, _, clashed, crit) => !clashed && crit
+              | none => true))
+            (fun v => (buildSharedModelIndex core sharedModels).any (·.contains (stBase.rep.getD v 0))))
+          (coupledBuildSigSet namedClasses)
+        obtain ⟨vf', hEq, hvf'⟩ := coupledRetryAltBases_spec core namedClasses res critBase ctxBase sctxU params
+          (findAltBasePremises core params res stBase critBase (buildBaseModelIndex core core.index res stBase critBase)
+            sharedModels (buildSharedModelIndex core sharedModels) sctxBase0 sctxU (coupledBuildSigSet namedClasses))
+          hfacts hclsCore hcertCore 2
+          (coupledSolveAndVerify core core.index res stBase critBase sharedModels stBase critBase ctxBase
+            (coupledBuildSigSet namedClasses) solve0)
+          (coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase solve0
+            hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx)
+        rw [hEq] at hsolve
+        exact coupledFinalize_spec core namedClasses stBase critBase ctxBase vf'
+          hmodels hunsatEq hsubEq hcertCore hctx hvf' hsolve
+  | none =>
+    simp only [hstack] at hsolve
+    cases ctxOrig? with
+    | some _ =>
       exact coupledFinalize_spec core namedClasses stBase critBase ctxBase _
         hmodels hunsatEq hsubEq hcertCore hctx
         (coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase _
           hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx) hsolve
-  | none =>
-    simp only [hstack] at hsolve
-    exact coupledFinalize_spec core namedClasses stBase critBase ctxBase _
-      hmodels hunsatEq hsubEq hcertCore hctx
-      (coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase _
-        hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx) hsolve
+    | none =>
+      dsimp only at hsolve
+      let sctxU := coupledSearchCtxP params core core.index res.state res.critical
+        (buildLocalCertCtx core core.index res.state res.critical (some ctxBase))
+      let solve0 := solveOneClassCoupled core params res stBase critBase
+        (buildBaseModelIndex core core.index res stBase critBase) sharedModels
+        (buildSharedModelIndex core sharedModels) sctxBase0 sctxU
+        (warmCoupledCache core sctxBase0
+          (min params.warmCacheNodes (8 * namedClasses.countP fun a =>
+            match coupledClassStatusAtBase core core.index res stBase critBase a with
+            | some (_, _, clashed, crit) => !clashed && crit
+            | none => true))
+          (fun v => (buildSharedModelIndex core sharedModels).any (·.contains (stBase.rep.getD v 0))))
+        (coupledBuildSigSet namedClasses)
+      obtain ⟨vf', hEq, hvf'⟩ := coupledRetryAltBases_spec core namedClasses res critBase ctxBase sctxU params
+        (findAltBasePremises core params res stBase critBase (buildBaseModelIndex core core.index res stBase critBase)
+          sharedModels (buildSharedModelIndex core sharedModels) sctxBase0 sctxU (coupledBuildSigSet namedClasses))
+        hfacts hclsCore hcertCore 2
+        (coupledSolveAndVerify core core.index res stBase critBase sharedModels stBase critBase ctxBase
+          (coupledBuildSigSet namedClasses) solve0)
+        (coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels stBase critBase ctxBase solve0
+          hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx)
+      rw [hEq] at hsolve
+      exact coupledFinalize_spec core namedClasses stBase critBase ctxBase vf'
+        hmodels hunsatEq hsubEq hcertCore hctx hvf' hsolve
 
 private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
     {p : Problem}
