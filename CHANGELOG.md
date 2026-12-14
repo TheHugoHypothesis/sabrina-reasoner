@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased (Track C: Verification)
+## Unreleased (Track C: Verification & Track B: Classification Speed)
 
 ### Added
 
+- **B.1 (tableau data-range caching & single-pool DataCSP)**:
+  - Added `compileCheckValue` (`Semantics/Data/Datatypes.lean`), `CompiledAtom`/`PreAtom` + `@[csimp]` fast `samplePartitionFast` & `prunedExactPartitionsFast` (`DataRangeExact.lean`), and `CompiledDataRange`/`checkDataAdmissibleCompiled`/`solveLowersCompiled` + single-pool `lowerRoomCompiled` pre-check in `solveDataCSPFast` (`DataCSP.lean`).
+  - 2–3× speedups on data-heavy benchmarks (`ore_ont_6333`, `15682`, `13859`, `10425`, `11126`, `16632`) with zero regressions.
+- **B.2 (coupled handoff, critical-ABox, and saturation speedups)**:
+  - Certified partial coupled-result handoff (`classifyCoupledOrSeed` + `classifyCoupledOrSeed_sound` in `CoupledClassifier.lean`, wired into `Runtime.lean`/`FastRuntimeSound.lean`), so partial coupled runs pass all certified classes as a `SatSeedResult` to `classifyTableauFallback` instead of discarding them.
+  - Rebased `wip/classification-timeouts` search fixes onto Lean 4.36 (`dataSomeClash` backjumping, per-branch `hasUnsolvedDataLabel` GCI-split skip, `modelViolatedGCI` + `gciSplitAt`, and tableau trace points). `ore_ont_16708` now classifies in **0.31 s** (down from >60 s timeout).
+  - Generalized `SatClosed.aboxNegObj` (`Spec.lean`, `ModelTheorem.lean`, `CertifySatClosed.lean`) from `p.chains = []` to per-role `¬ AffectedRole p (rab.1, false)` and added `negObjByRole` checking to `SatState.lean`, plus `baseRefs` active base-node witness harvesting in `CoupledClassifier.lean` (`ore_ont_9540` ABox graft now certifies in 85 ms, settling 47/50 classes).
+  - Precomputed `LogTables.toldWithIdx` (`Engines/Saturation/Graph.lean`), detached `st.labels` in `SatCheck.addLabel` for in-place `HashSet` mutation (`Kernel/SatCheck.lean`), skipped `certifySatClosedStrict` when `hasCritABox` is true, reused a single `ctx0`/`sctx0` in `coupledResolveCritABox`, and gated `sharedSeeds`/`critABoxSeeds` on extreme label graphs (`ore_ont_3133` 12.89 s, regression gate 15/15 in 38.9 s).
 - **C.2 (`owl:real` complex queries & materialization)**:
   - `entails_real_iff_of_branches_wider` (`ExtendedQueryDecision.lean`) + branch-level `realWider` check in `withQueryRealSemantics` certify complex queries answered by engine routes on `owl:real` ontologies.
   - `ClosureCheck.lean` lifted to `realDatatypeMap`; `materializeOntologyRuntime_sound` restated under `RealAgree o`; CLI materialization now certifies `real_semantics_certified: true` via `withWiderRealSemantics`.

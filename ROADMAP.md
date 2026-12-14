@@ -49,11 +49,14 @@ On FPSO-BS (FPEO + IOF + BFO + UO + O3PO, SROIQ(D), 7,578 TBox axioms, 4 SWRL ru
 5. **Small ABoxes.** With ≤ 8 named individuals the fast check's `ObjectOneOf` encoding stalls on inconsistent consistency requests.
 6. **Large ABoxes in classification, realization and materialization.** FPSO-BS (734 individuals) now classifies in 14 s, realizes in 21 s and materializes in 22 s, against 0.8 s for Konclude. Most of it is the critical-ABox phase: parallel seeds that find no model (2.5 s), three search rounds that each restart from scratch as roots grow (reuse the previous round), and grafting and certifying the model (3 s). Realization adds a second pass over the individuals after classification.
 
-### B. Classification speed
+### B. Classification speed (in progress)
 
-1. **Tableau data-range caching.** Slow-path profiles are dominated by re-decoding literals and facets (`intFacetBounds`, `decodeLiteral`, `findDatatype`); cache them per branch or problem.
-2. **The 6 extended-sample timeouts Konclude solves** (`ore_ont_7668`, `16708`, `9540`, `9577`, `16853`, `14012`; branch `wip/classification-timeouts`, needs a rebase onto Lean 4.36) and `ore_ont_3726` (`UNSUPPORTED`).
-3. **`pato`, `uberon-ext`, `go-plus`** (Konclude also times out): shared-model coverage on hub collisions and tens of thousands of chain-critical nodes.
+1. **Tableau data-range caching (done).** Precompiled `compileCheckValue` (`Datatypes.lean`), `CompiledAtom`/`PreAtom` + `@[csimp]` fast `samplePartitionFast` & `prunedExactPartitionsFast` (`DataRangeExact.lean`), `CompiledDataRange`, `checkDataAdmissibleCompiled`, `solveLowersCompiled`, and single-pool `lowerRoomCompiled` pre-check in `solveDataCSPFast` (`DataCSP.lean`). Cut `ore_ont_6333`, `15682`, `13859`, and the `10425`/`11126`/`16632` watchlist by 2–3× with zero regressions.
+2. **Extended-sample timeouts (partial; `ore_ont_16708` and `ore_ont_3726` solved):**
+   - **Done:** Certified partial coupled-result handoff (`classifyCoupledOrSeed` + `classifyCoupledOrSeed_sound` in `CoupledClassifier.lean`, wired into `Runtime.lean`/`FastRuntimeSound.lean`), rebased `wip/classification-timeouts` search fixes (`dataSomeClash`, `hasUnsolvedDataLabel` per-branch skip, `modelViolatedGCI` + `gciSplitAt`, tableau trace points), per-role simple-role `aboxNegObj` certification (`Spec.lean`/`ModelTheorem.lean`/`CertifySatClosed.lean`) + `negObjByRole` in `SatState.lean`, `baseRefs` active base-node witness harvesting in `CoupledClassifier.lean`, `UnsatProof.lean` node-cap/existential-ordering improvements, `LogTables.toldWithIdx` in `Engines/Saturation/Graph.lean`, in-place `SatCheck.addLabel`, and critical-ABox fast paths (skipping `certifySatClosedStrict` when `hasCritABox`, single `ctx0`/`sctx0`, skipping `sharedSeeds` on >5M-label graphs and `critABoxSeeds` on >10M-label graphs).
+   - `ore_ont_16708` now classifies in **0.31 s** (was >60 s timeout); `ore_ont_3726` already classifies cleanly (178 classes, `ignored_sqwrl_queries: 4`).
+   - **Remaining (5 extended-sample timeouts):** `ore_ont_7668` (2 classes left after coupled handoff: `Semillon`/`SauvignonBlanc` merged in ABox model), `ore_ont_9540` (ABox graft now passes in 85 ms; 3/50 classes left: `Parallelogram`, `Rhombus`, `Image_type ⊑ Image_with_uji_office_door`), `ore_ont_14012` (6,687/6,688 classes certify in 11 s; 1 pair `UBERON_0005087 ⊑ UBERON_0004121` clashes in SAT but needs chain-aware UNSAT proof), `ore_ont_9577` (reaches `per_class` in 25 s; 6 classes fail), `ore_ont_16853` (13M-label ABox model construction).
+3. **`pato`, `uberon-ext`, `go-plus`** (Konclude also times out): saturation `PathConsequences` explosion on thousands of role-absorbed chain-affected universals (`univ_aff`: 3.2k–11k+) and shared-model coverage on hub collisions.
 
 ### C. Verification (completed)
 
@@ -71,5 +74,5 @@ On FPSO-BS (FPEO + IOF + BFO + UO + O3PO, SROIQ(D), 7,578 TBox axioms, 4 SWRL ru
 ## Known issues
 
 - 3 base-corpus timeouts at 60 s (`pato`, `uberon-ext`, `go-plus`; Konclude also times out).
-- Extended sample: 6 timeouts (Konclude solves all) and 2 `UNSUPPORTED` (`ore_ont_3726`, Konclude solves; `ore_ont_10860`, a SWRLTab built-in under `dl-safe`, Konclude also fails).
+- Extended sample: 5 remaining timeouts (`ore_ont_7668`, `9540`, `9577`, `16853`, `14012`; `ore_ont_16708` now classifies in 0.31 s and `ore_ont_3726` classifies cleanly) and 1 `UNSUPPORTED` (`ore_ont_10860`, a SWRLTab built-in under `dl-safe`, Konclude also fails).
 - Lean 4.36's `grind` emitted an ill-typed proof term in `Termination/Unraveling.lean` (the kernel rejected it); replaced by an explicit case split. Not yet reported upstream.
