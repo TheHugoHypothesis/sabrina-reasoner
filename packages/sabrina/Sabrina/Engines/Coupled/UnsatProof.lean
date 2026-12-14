@@ -383,6 +383,8 @@ private partial def PState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) 
           let w? : Option Nat := match ps.nomNodes[jo]? with
             | some w => if ps.branch.hasLabel w jo then some w else none
             | none => none
+          if w?.isNone && c.table.nodes.size > 10000 && ps.nomNodes.size ≥ 16 then
+            continue
           let w ← match w? with
             | some w => pure w
             | none =>
@@ -511,7 +513,7 @@ private def PState.stateHash (ps : PState) : UInt64 := Id.run do
 private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
     (budget : Nat) (ps0 : PState) (failed : Std.HashSet UInt64 := {})
     (maxAnonNodes : Nat := 128) (useChainPrio : Bool := false)
-    (unitFuel : Nat := if c.table.nodes.size ≤ 4096 then 2048 else 256) :
+    (unitFuel : Nat := if c.table.nodes.size ≤ 4096 then 2048 else if sctx.objAssByNom.isEmpty then 256 else 0) :
     Option IntRefute × Nat × Std.HashSet UInt64 := Id.run do
   if budget == 0 then return (none, 0, failed)
   let mut rem := budget - 1
@@ -897,7 +899,7 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
     -- on `u` (directly via `¬rhs` or via saturation subsumption of a negated label on `u`), and
     -- a missing `.min cnt ρ f` (`cnt ≥ 2`) already has `≥ cnt` qualifying edges on `u`
     -- (e.g. `Wine ⊓ ≥2 madeFromGrape ⊑ Meritage`, or `Object_2_Shape` with `¬Quadrilateral`).
-    if !sctx.unsupEntries.isEmpty then
+    if !sctx.unsupEntries.isEmpty && (c.table.nodes.size ≤ 10000 || sctx.objAssByNom.isEmpty) then
       for u in order do
         for (_, rhs, leaves) in sctx.unsupEntries do
           if !ps.branch.hasLabel u rhs && leaves.all (fun (k, isU) => isU || ps.branch.hasLabel u k) then
@@ -1115,7 +1117,7 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
     -- with a negated label in `u` via saturation subsumption or an `.all` neighbor)!
     -- First try rules where all supported conjuncts of `lhs` are already in `u`;
     -- otherwise allow chaining on a missing supported conjunct `k` whose dual is interned.
-    if !sctx.unsupEntries.isEmpty then
+    if !sctx.unsupEntries.isEmpty && (c.table.nodes.size ≤ 10000 || sctx.objAssByNom.isEmpty) then
       for u in grp do
         for (_, rhs, leaves) in sctx.unsupEntries do
           if !ps.branch.hasLabel u rhs then
@@ -1181,7 +1183,7 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
     -- directly unlocks a role-absorbed `unsupAllByNegFiller` / `tboxAllByNegFiller` rule).
     if !sctx.unsupAllByNegFiller.isEmpty || !sctx.tboxAllByNegFiller.isEmpty then
       for u in grp do
-        if !sctx.tboxConjByNegRhs.isEmpty then
+        if !sctx.tboxConjByNegRhs.isEmpty && (c.table.nodes.size ≤ 10000 || sctx.objAssByNom.isEmpty) then
           for j in ps.labelLists.getD u #[] do
             if sctx.isNegRhs.getD j false then
               for (rhs, leaves) in sctx.tboxConjByNegRhs.getD j #[] do
@@ -1365,7 +1367,7 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
 
     -- Priority 3.4: Broad `unsupTBox` backward-chaining (only after disjunctions and existentials
     -- have been expanded, so it never hijacks proofs that close via Priorities 2–3).
-    if !sctx.unsupEntries.isEmpty then
+    if !sctx.unsupEntries.isEmpty && (c.table.nodes.size ≤ 10000 || sctx.objAssByNom.isEmpty) then
       for u in grp do
         for (_, rhs, leaves) in sctx.unsupEntries do
           if !ps.branch.hasLabel u rhs then
@@ -1404,7 +1406,7 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
 
     -- Priority 3.5: Contrapositive backward-chaining on positive TBox conjunctions (`A ⊓ B ⊑ C`
     -- when `¬C` is present at `u` and all leaves of `lhs` except one `k` are already in `u`).
-    if !sctx.tboxConjByNegRhs.isEmpty then
+    if !sctx.tboxConjByNegRhs.isEmpty && (c.table.nodes.size ≤ 10000 || sctx.objAssByNom.isEmpty) then
       for u in grp do
         for j in ps.labelLists.getD u #[] do
           if sctx.isNegRhs.getD j false then
@@ -1434,7 +1436,7 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
     -- Priority 4: Unit `unsupTBox` closure when all other rules are exhausted and a rule has
     -- all leaves except one (`missCnt == 1`) already present at `u`, `rhs` not yet present, and
     -- no leaf already refuted.
-    if !sctx.unsupEntries.isEmpty then
+    if !sctx.unsupEntries.isEmpty && (c.table.nodes.size ≤ 10000 || sctx.objAssByNom.isEmpty) then
       for u in grp do
         for (_, rhs, leaves) in sctx.unsupEntries do
           if !ps.branch.hasLabel u rhs &&

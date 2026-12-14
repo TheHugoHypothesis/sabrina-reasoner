@@ -1746,6 +1746,8 @@ def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : CoupledSearchCtx
   let mut cloneNodes : Array Nat := #[]
   let mut dh : Nat := 0
   while dh < deactQ.size do
+    if sctx.st.rep.size > 4096 && deactQ.size > 512 then
+      return { rep := #[], labels := #[], labelList := #[], out := #[], loops := #[] }
     let cur := deactQ[dh]!
     dh := dh + 1
     let handlePred (p : Nat) (nomOverrides : Array (Nat × Nat)) (overriddenR : Std.HashSet Nat)
@@ -1794,6 +1796,14 @@ def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : CoupledSearchCtx
       if p != cur && sctx.satActive.getD p false then
         (nomOverrides, overriddenR, ovMap, nomDeact, deactSeen, deactQ, rep, labels, labelList, out, loops, cloneNodes) :=
           handlePred p nomOverrides overriddenR ovMap nomDeact deactSeen deactQ rep labels labelList out loops cloneNodes
+    -- Any `stPredSet` successor of a deactivated/overridden node relies on its saturation
+    -- predecessor for witnessing (`predOk` forbids losing predecessors or receiving local edges);
+    -- deactivate it too so `deactClone` clones it cleanly into the local graph.
+    if !sctx.ctx.stPredSet.isEmpty then
+      for e in sctx.st.out.getD cur #[] do
+        if e.target != cur && sctx.ctx.stPredSet.contains e.target then
+          (nomOverrides, overriddenR, ovMap, nomDeact, deactSeen, deactQ, rep, labels, labelList, out, loops, cloneNodes) :=
+            handlePred e.target nomOverrides overriddenR ovMap nomDeact deactSeen deactQ rep labels labelList out loops cloneNodes
   -- Clone any `nomDeact` target reached by a local/cloned node so no `.satNode` edge points to a deactivated node.
   let mut deactClone : Std.HashMap Nat Nat := {}
   let mut scanIdx : Nat := 0

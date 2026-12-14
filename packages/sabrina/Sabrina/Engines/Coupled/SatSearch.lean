@@ -2013,6 +2013,8 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
     return (.sat (dedupNomEdges c sctx s.toLocalGraph), rem)
   -- All obligations satisfied: certify with `checkLocalModel` (attaching any needed `nomOverrides`)!
   let g := s.toLocalGraphWithOverrides c sctx
+  if g.rep.isEmpty then
+    return (.incomplete, 0)
   if checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx g then
     return (.sat g, rem)
   else if repairFuel > 0 && !g.nomOverrides.isEmpty && g.rep.size ≤ 256 && g.rep.size * 4 < sctx.st.rep.size then
@@ -2040,9 +2042,13 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
     let (rRep, remRep) := searchSatAux c sctxRep cache allowGraft (min rem 64) sRep 0
     match rRep with
     | .sat g' => return (.sat g', remRep)
-    | _ => return (.incomplete, remRep)
+    | _ =>
+      if g.nomOverrides.size ≥ 32 && sctx.st.rep.size > 4096 then return (.incomplete, 0)
+      else return (.incomplete, remRep)
   else if !g.nomOverrides.isEmpty && !sctx.negObjByRole.isEmpty && sctx.st.rep.size ≤ 2000 && g.rep.size * 4 ≥ sctx.st.rep.size then
     return (.clashed, 0)
+  else if !g.nomOverrides.isEmpty && g.nomOverrides.size ≥ 32 && sctx.st.rep.size > 4096 then
+    return (.incomplete, 0)
   else
     return (.incomplete, rem)
 where
@@ -2158,7 +2164,8 @@ def searchSatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Arra
     `R` for the next round. The result overrides `R` and deactivates `D \ R`. Untrusted: the caller
     grafts it with `graftStateWithNodeOf` and certifies it with `certLocalCertCtx`. -/
 def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat := 200000)
-    (levels : Nat := 2) (extraPremises : Array Nat := #[]) (seedRoots : Array Nat := #[]) :
+    (levels : Nat := 2) (extraPremises : Array Nat := #[]) (seedRoots : Array Nat := #[])
+    (extraRoots : Array (Array Nat) := #[]) :
     Option LocalGraph := Id.run do
   let t := c.table
   let n := sctx0.st.rep.size
@@ -2272,6 +2279,12 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
         s := s1
         for k in extraPremises do
           s := s.addLabel c sctx uE k
+      for ep in extraRoots do
+        if !ep.isEmpty then
+          let (uE, s1) := s.allocNode c sctx ep[0]!
+          s := s1
+          for k in ep do
+            s := s.addLabel c sctx uE k
       return s) (fun s => [("roots", .nat roots.size), ("qsize", .nat s.labelQueue.size)])
     if s.clashed then return none
     let sDist := Observability.timed "coupled.crit_abox.seed_dist"

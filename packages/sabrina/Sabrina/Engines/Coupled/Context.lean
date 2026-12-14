@@ -430,7 +430,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
       for lhs in lhss do
         if !isUnsupArr.getD lhs false then
           let lvs := collectLeavesAux (t.nodes.size + 1) lhs
-          let isSomeLhs := match t.nodes.getD lhs .top with | .some .. => true | _ => false
+          let isSomeLhs := t.nodes.size ≤ 4096 && match t.nodes.getD lhs .top with | .some .. => true | _ => false
           if lvs.size ≥ 2 || isSomeLhs then
             tboxConjByNegRhs := mapPushArr tboxConjByNegRhs nr (rhs, lvs)
   let isNegRhs : Array Bool := (Array.range csz).map fun k =>

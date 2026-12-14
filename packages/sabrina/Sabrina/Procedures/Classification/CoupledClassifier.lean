@@ -394,16 +394,19 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
             models := models.push gC
             pure (gC.labelList.getD 0 #[])
           | none =>
-            match searchSatCoupled c sctxSat #[idxA] cache params.satBudget params.satLevels with
+            let effSatBud := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satBudget 400 else params.satBudget
+            let effSatLvls := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satLevels 1 else params.satLevels
+            match searchSatCoupled c sctxSat #[idxA] cache effSatBud effSatLvls with
             | .sat g =>
               models := models.push g
               pure (g.labelList.getD 0 #[])
-            | _ =>
-              let effUnsatBud := if c.table.nodes.size > 10000 then min params.unsatBudget 250 else params.unsatBudget
+            | rSat =>
+              let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
               match proveUnsatCoupled c sctxUnsat #[idxA] effUnsatBud with
               | some pf => return some (.critUnsat idxA pf)
               | none =>
-                return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a)]) fun _ => none
+                let satTag := match rSat with | .clashed => "clashed" | .incomplete => "incomplete" | .sat _ => "sat"
+                return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a), ("sat_res", .str satTag)]) fun _ => none
     -- Harvest leftover candidates from `ll0` that are NOT already refuted by `baseRefs`/`sharedRefs`!
     let mut knownSet : Std.HashSet IRI := satSubs.foldl (fun s b => s.insert b) {}
     let mut remaining : Array (IRI × Nat) := #[]
@@ -419,8 +422,10 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
             remaining := remaining.push (b, j)
     -- If `ll0` came from `baseRefs`/`sharedRefs` and left open candidates on a large `unsupTBox` ontology,
     -- one fresh per-class model `searchSatCoupled #[idxA]` usually refutes all remaining candidates at once.
+    let effSatBud := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satBudget 400 else params.satBudget
+    let effSatLvls := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satLevels 1 else params.satLevels
     if models.isEmpty && !remaining.isEmpty && sctxSat.ctx.unsupTBox.size > 32 then
-      if let .sat g := searchSatCoupled c sctxSat #[idxA] cache params.satBudget params.satLevels then
+      if let .sat g := searchSatCoupled c sctxSat #[idxA] cache effSatBud effSatLvls then
         models := models.push g
     -- Phase 2a: one joint search `A ⊓ ¬B₁ ⊓ … ⊓ ¬Bₖ` usually refutes every leftover candidate
     -- at once (non-subsumptions dominate); otherwise fall back to the per-candidate loop.
@@ -428,7 +433,7 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
     if open_.size ≥ 2 then
       let negs := open_.filterMap fun bj => c.table.lookup (.lit bj.1 false)
       if negs.size == open_.size then
-        if let .sat g := searchSatCoupled c sctxSat (#[idxA] ++ negs) cache params.satBudget params.satLevels then
+        if let .sat g := searchSatCoupled c sctxSat (#[idxA] ++ negs) cache effSatBud effSatLvls then
           models := models.push g
     -- Phase 2: Resolve leftover candidates (usually 0!)
     let mut extraSubs : Array (IRI × Nat × IntRefute) := #[]
@@ -439,11 +444,11 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
       if models.any (fun g => !(g.labels.getD 0 {}).contains idxB) then
         continue
       let some idxNotB := c.table.lookup (.lit b false) | return none
-      match searchSatCoupled c sctxSat #[idxA, idxNotB] cache params.satBudget params.satLevels with
+      match searchSatCoupled c sctxSat #[idxA, idxNotB] cache effSatBud effSatLvls with
       | .sat g' =>
         models := models.push g'
       | rSat =>
-        let effUnsatBud := if c.table.nodes.size > 10000 then min params.unsatBudget 250 else params.unsatBudget
+        let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
         match proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud with
         | some pf =>
           extraSubs := extraSubs.push (b, idxNotB, pf)
@@ -608,13 +613,44 @@ private def findAltBasePremises (c : CoreTBox p) (params : CoupledParams) (res :
             match searchSatCoupled c sctxSat #[idxA, idxNotB] {} params.satBudget params.satLevels with
             | .sat _ => pure ()
             | _ =>
-              let effUnsatBud := if c.table.nodes.size > 10000 then min params.unsatBudget 250 else params.unsatBudget
+              let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
               if (proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud).isNone then
                 return #[idxA, idxNotB]
   return #[idxA]
 
+/-- Untrusted helper: build a batched alternate critical-ABox model covering `a0` and up to 8
+    other failed classes, falling back to `a0` alone if the batched search clashes. -/
+private def buildAltBaseGraph (core : CoreTBox p) (res : Result) (critBase : Array Bool)
+    (sctxUnsat : CoupledSearchCtx) (params : CoupledParams) (sig : Std.HashSet IRI)
+    (a0 : IRI) (prems : Array Nat) (certsList : List (IRI × Option VerifiedClassOut)) :
+    Option LocalGraph :=
+  let seedRoots : Array Nat := Id.run do
+    let mut out : Array Nat := #[]
+    for r in [0:res.state.rep.size] do
+      if critBase.getD r false && !res.critical.getD r false then out := out.push r
+    return out
+  let graftLvls := if sctxUnsat.hasNomInDisj then 2 else 1
+  let failedIris := certsList.filterMap fun ac => if ac.2.isNone then some ac.1 else none
+  let extraRoots : Array (Array Nat) := Id.run do
+    let mut out : Array (Array Nat) := #[]
+    let mut covered : Std.HashSet IRI := {}
+    for a in failedIris do
+      if out.size ≥ 8 then break
+      if covered.contains a then continue
+      if let some idxA := core.table.lookup (.lit a true) then
+        if a != a0 then
+          out := out.push #[idxA]
+        for sup in subsumers core res sig idxA do
+          covered := covered.insert sup
+    return out
+  match buildCritABoxModel core sctxUnsat (min params.critABoxBudget 60000) graftLvls prems seedRoots extraRoots with
+  | some g => some g
+  | none =>
+    if extraRoots.isEmpty then none
+    else buildCritABoxModel core sctxUnsat (min params.critABoxBudget 60000) graftLvls prems seedRoots
+
 /-- When an initial grafted ABox base baked an unentailed disjunction choice into a critical
-    nominal, build one alternate grafted ABox base seeded with the first failed class's premises,
+    nominal, build one alternate grafted ABox base seeded with the failed classes' premises,
     certify it once, and re-solve only the failed classes against it. -/
 private def coupledRetryAltBases (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
@@ -629,13 +665,7 @@ private def coupledRetryAltBases (core : CoreTBox p) (ix : CoreTBox.Index) (res 
       let prems := failPrems a0
       if prems.isEmpty then certsList
       else
-        let seedRoots : Array Nat := Id.run do
-          let mut out : Array Nat := #[]
-          for r in [0:res.state.rep.size] do
-            if critBase.getD r false && !res.critical.getD r false then out := out.push r
-          return out
-        let graftLvls := if sctxUnsat.hasNomInDisj then 2 else 1
-        match buildCritABoxModel core sctxUnsat (min params.critABoxBudget 60000) graftLvls prems seedRoots with
+        match buildAltBaseGraph core res critBase sctxUnsat params sig a0 prems certsList with
         | none => certsList
         | some g2 =>
           match Observability.timed "coupled.alt_base.graft"
@@ -2225,8 +2255,8 @@ private theorem coupledRetryAltBases_spec {p : Problem}
         by_cases hemp : (failPrems a0).isEmpty = true
         · simp only [hemp, ↓reduceIte]; exact ⟨vf, rfl, hvf⟩
         · simp only [hemp, Bool.false_eq_true, ↓reduceIte]
-          cases hbm : buildCritABoxModel core sctxUnsat (min params.critABoxBudget 60000)
-              (if sctxUnsat.hasNomInDisj then 2 else 1) (failPrems a0) _ with
+          cases hbm : buildAltBaseGraph core res critBase sctxUnsat params
+              (coupledBuildSigSet namedClasses) a0 (failPrems a0) (namedClasses.map fun a => (a, vf a)) with
           | none => exact ⟨vf, rfl, hvf⟩
           | some g2 =>
             dsimp only
