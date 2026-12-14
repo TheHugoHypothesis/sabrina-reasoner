@@ -442,6 +442,11 @@ structure IncrementalState where
   derivedRel : Std.HashMap (IRI × IRI × IRI) ABoxProof := {}  -- (r, a, b) ↦ proof of edge r a b
   negObjs : Std.HashMap (IRI × IRI × IRI) Nat := {}           -- (r, a, b) ↦ assertion id
   clashProof : Option ABoxProof := none
+  -- Persistent adjacency indices (avoid O(|derived|) rebuild on every propagateDelta)
+  incomingRel : Std.HashMap IRI (List (IRI × IRI)) := {}      -- b ↦ [(r, a)]
+  outgoingByR : Std.HashMap (IRI × IRI) (List IRI) := {}      -- (r, a) ↦ [b]
+  incomingByR : Std.HashMap (IRI × IRI) (List IRI) := {}      -- (r, b) ↦ [a]
+  clsByInd : Std.HashMap IRI (List IRI) := {}                 -- a ↦ [cl]
 
 def IncrementalState.init (compiled : CompiledEL) : IncrementalState :=
   { compiled }
@@ -456,21 +461,13 @@ private def propagateDelta (st : IncrementalState)
   let mut derivedCls := st.derivedCls
   let mut derivedRel := st.derivedRel
   let mut clashProof := st.clashProof
+  let mut incomingRel := st.incomingRel
+  let mut outgoingByR := st.outgoingByR
+  let mut incomingByR := st.incomingByR
+  let mut clsByInd := st.clsByInd
   let mut clsQueue := initCls
   let mut relQueue := initRel
   let mut newCount : Nat := 0
-
-  -- Build lightweight local adjacency over current derivedRel & derivedCls for fast joins
-  let mut incomingRel : Std.HashMap IRI (List (IRI × IRI)) := {}
-  let mut outgoingByR : Std.HashMap (IRI × IRI) (List IRI) := {}
-  let mut incomingByR : Std.HashMap (IRI × IRI) (List IRI) := {}
-  let mut clsByInd : Std.HashMap IRI (List IRI) := {}
-  for ((r, a, b), _) in derivedRel.toList do
-    incomingRel := incomingRel.insert b ((r, a) :: incomingRel.getD b [])
-    outgoingByR := outgoingByR.insert (r, a) (b :: outgoingByR.getD (r, a) [])
-    incomingByR := incomingByR.insert (r, b) (a :: incomingByR.getD (r, b) [])
-  for ((a, cl), _) in derivedCls.toList do
-    clsByInd := clsByInd.insert a (cl :: clsByInd.getD a [])
 
   let mut ci : Nat := 0
   let mut ri : Nat := 0
@@ -565,7 +562,7 @@ private def propagateDelta (st : IncrementalState)
               incomingByR := incomingByR.insert (s, b) (src :: incomingByR.getD (s, b) [])
               relQueue := relQueue.push (s, src, b)
               newCount := newCount + 1
-  return ({ st with derivedCls, derivedRel, clashProof }, newCount)
+  return ({ st with derivedCls, derivedRel, clashProof, incomingRel, outgoingByR, incomingByR, clsByInd }, newCount)
 
 private def registerIndividual (st : IncrementalState) (a : IRI)
     (clsQ : Array (IRI × IRI)) (relQ : Array (IRI × IRI × IRI)) :
@@ -574,16 +571,24 @@ private def registerIndividual (st : IncrementalState) (a : IRI)
   let mut individuals := st.individuals.insert a
   let mut derivedCls := st.derivedCls
   let mut derivedRel := st.derivedRel
+  let mut incomingRel := st.incomingRel
+  let mut outgoingByR := st.outgoingByR
+  let mut incomingByR := st.incomingByR
+  let mut clsByInd := st.clsByInd
   let mut cq := clsQ
   let mut rq := relQ
   if !derivedCls.contains (a, thing) then
     derivedCls := derivedCls.insert (a, thing) (.topInst a)
+    clsByInd := clsByInd.insert a (thing :: clsByInd.getD a [])
     cq := cq.push (a, thing)
   for r in st.compiled.reflRoles do
     if !derivedRel.contains (r, a, a) then
       derivedRel := derivedRel.insert (r, a, a) (.roleReflStep r a)
+      incomingRel := incomingRel.insert a ((r, a) :: incomingRel.getD a [])
+      outgoingByR := outgoingByR.insert (r, a) (a :: outgoingByR.getD (r, a) [])
+      incomingByR := incomingByR.insert (r, a) (a :: incomingByR.getD (r, a) [])
       rq := rq.push (r, a, a)
-  return ({ st with individuals, derivedCls, derivedRel }, cq, rq)
+  return ({ st with individuals, derivedCls, derivedRel, incomingRel, outgoingByR, incomingByR, clsByInd }, cq, rq)
 
 /-- Incrementally assert a tagged ground ABox fact without re-compiling the TBox.
     Returns `(newState, newlyDerivedCount)`. -/
@@ -597,14 +602,20 @@ def IncrementalState.assertFact (st : IncrementalState) (id : Nat) (f : ABoxFact
     let (s1, c1, r1) := registerIndividual st' a cq rq
     st' := s1; cq := c1; rq := r1
     if !st'.derivedCls.contains (a, c) then
-      st' := { st' with derivedCls := st'.derivedCls.insert (a, c) (.givenCls id c a) }
+      st' := { st' with
+        derivedCls := st'.derivedCls.insert (a, c) (.givenCls id c a)
+        clsByInd := st'.clsByInd.insert a (c :: st'.clsByInd.getD a []) }
       cq := cq.push (a, c)
   | .obj r a b =>
     let (s1, c1, r1) := registerIndividual st' a cq rq
     let (s2, c2, r2) := registerIndividual s1 b c1 r1
     st' := s2; cq := c2; rq := r2
     if !st'.derivedRel.contains (r, a, b) then
-      st' := { st' with derivedRel := st'.derivedRel.insert (r, a, b) (.givenObj id r a b) }
+      st' := { st' with
+        derivedRel := st'.derivedRel.insert (r, a, b) (.givenObj id r a b)
+        incomingRel := st'.incomingRel.insert b ((r, a) :: st'.incomingRel.getD b [])
+        outgoingByR := st'.outgoingByR.insert (r, a) (b :: st'.outgoingByR.getD (r, a) [])
+        incomingByR := st'.incomingByR.insert (r, b) (a :: st'.incomingByR.getD (r, b) []) }
       rq := rq.push (r, a, b)
   | .negObj r a b =>
     let (s1, c1, r1) := registerIndividual st' a cq rq
@@ -618,26 +629,39 @@ def IncrementalState.assertFact (st : IncrementalState) (id : Nat) (f : ABoxFact
 /-- Incrementally retract assertion `targetId` using Delete-and-Rederive (DRed):
     1. **Delete**: remove ONLY derived facts whose `ABoxProof` uses `targetId`
        (all unaffected derivations remain formally valid by `checkABoxProof_retract_preserve`).
-    2. **Rederive**: seed from surviving active facts & surviving neighbors to
-       re-derive any invalidated fact that still has an alternative support path.
+    2. **Rederive**: seed locally from surviving facts on affected individuals and remaining
+       base assertions to re-derive any invalidated fact that still has an alternative support path.
     Returns `(newState, invalidatedCount, rederivedCount)`. -/
 def IncrementalState.retractId (st : IncrementalState) (targetId : Nat) :
     IncrementalState × Nat × Nat := Id.run do
   let remaining := st.activeFacts.filter fun tf => tf.1 != targetId
   -- 1. Delete phase: keep all proofs with `!(pf.usesId targetId)`
   let mut keptCls : Std.HashMap (IRI × IRI) ABoxProof := {}
+  let mut clsByInd : Std.HashMap IRI (List IRI) := {}
+  let mut affectedInds : Std.HashSet IRI := {}
   let mut invalidated : Nat := 0
   for (k, pf) in st.derivedCls.toList do
     if pf.usesId targetId then
       invalidated := invalidated + 1
+      affectedInds := affectedInds.insert k.1
     else
       keptCls := keptCls.insert k pf
+      clsByInd := clsByInd.insert k.1 (k.2 :: clsByInd.getD k.1 [])
   let mut keptRel : Std.HashMap (IRI × IRI × IRI) ABoxProof := {}
+  let mut incomingRel : Std.HashMap IRI (List (IRI × IRI)) := {}
+  let mut outgoingByR : Std.HashMap (IRI × IRI) (List IRI) := {}
+  let mut incomingByR : Std.HashMap (IRI × IRI) (List IRI) := {}
   for (k, pf) in st.derivedRel.toList do
     if pf.usesId targetId then
       invalidated := invalidated + 1
+      affectedInds := affectedInds.insert k.2.1
+      affectedInds := affectedInds.insert k.2.2
     else
       keptRel := keptRel.insert k pf
+      let (r, a, b) := k
+      incomingRel := incomingRel.insert b ((r, a) :: incomingRel.getD b [])
+      outgoingByR := outgoingByR.insert (r, a) (b :: outgoingByR.getD (r, a) [])
+      incomingByR := incomingByR.insert (r, b) (a :: incomingByR.getD (r, b) [])
   let mut keptNeg : Std.HashMap (IRI × IRI × IRI) Nat := {}
   for (fid, f) in remaining do
     if let .negObj r a b := f then
@@ -645,7 +669,20 @@ def IncrementalState.retractId (st : IncrementalState) (targetId : Nat) :
   let keptClash := match st.clashProof with
     | some pf => if pf.usesId targetId then none else some pf
     | none => none
-  -- 2. Rederive phase: re-seed from remaining base assertions & surviving facts
+  -- Fast path: if nothing was invalidated, only check if clash needs refresh
+  if invalidated == 0 then
+    let mut finalClash := keptClash
+    if finalClash.isNone && st.clashProof.isSome then
+      for ((a, c), pf) in keptCls.toList do
+        if c == nothing then finalClash := some (.botClash a pf)
+      for ((r, a, b), nid) in keptNeg.toList do
+        if let some pEdge := keptRel.get? (r, a, b) then
+          finalClash := some (.negObjClash nid r a b pEdge)
+    return ({ st with
+      activeFacts := remaining
+      negObjs := keptNeg
+      clashProof := finalClash }, 0, 0)
+  -- 2. Rederive phase: re-seed locally from affected individuals and remaining base assertions
   let mut cq : Array (IRI × IRI) := #[]
   let mut rq : Array (IRI × IRI × IRI) := #[]
   let mut derivedCls := keptCls
@@ -656,18 +693,26 @@ def IncrementalState.retractId (st : IncrementalState) (targetId : Nat) :
     | .cls c a =>
       if !derivedCls.contains (a, c) then
         derivedCls := derivedCls.insert (a, c) (.givenCls fid c a)
-      cq := cq.push (a, c)
+        clsByInd := clsByInd.insert a (c :: clsByInd.getD a [])
+        cq := cq.push (a, c)
     | .obj r a b =>
       if !derivedRel.contains (r, a, b) then
         derivedRel := derivedRel.insert (r, a, b) (.givenObj fid r a b)
-      rq := rq.push (r, a, b)
+        incomingRel := incomingRel.insert b ((r, a) :: incomingRel.getD b [])
+        outgoingByR := outgoingByR.insert (r, a) (b :: outgoingByR.getD (r, a) [])
+        incomingByR := incomingByR.insert (r, b) (a :: incomingByR.getD (r, b) [])
+        rq := rq.push (r, a, b)
     | .negObj r a b =>
       if let some pEdge := derivedRel.get? (r, a, b) then
         if clashProof.isNone then
           clashProof := some (.negObjClash fid r a b pEdge)
-  -- Also enqueue surviving derived facts so multi-hop alternatives re-trigger
-  for (k, _) in keptCls.toList do cq := cq.push k
-  for (k, _) in keptRel.toList do rq := rq.push k
+  -- Enqueue surviving derived facts touching affected individuals so local alternatives re-trigger
+  for a in affectedInds.toList do
+    for cl in clsByInd.getD a [] do
+      cq := cq.push (a, cl)
+  for ((r, a, b), _) in keptRel.toList do
+    if affectedInds.contains a || affectedInds.contains b then
+      rq := rq.push (r, a, b)
   let stMid : IncrementalState := {
     st with
     activeFacts := remaining
@@ -675,6 +720,10 @@ def IncrementalState.retractId (st : IncrementalState) (targetId : Nat) :
     derivedRel := derivedRel
     negObjs := keptNeg
     clashProof := clashProof
+    incomingRel := incomingRel
+    outgoingByR := outgoingByR
+    incomingByR := incomingByR
+    clsByInd := clsByInd
   }
   let (stFinal, rederived) := propagateDelta stMid cq rq
   -- Also check if any surviving bot/negObj clash exists after rederivation

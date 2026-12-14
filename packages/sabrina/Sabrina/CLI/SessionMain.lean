@@ -11,6 +11,7 @@ import Sabrina.Semantics.OWL2.Profile
 import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Calculi.Saturation.EL
 import Sabrina.Services.ABox.IncrementalABox
+import Sabrina.Services.ABox.IncrementalRL
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Services.Explain.Justification
@@ -58,6 +59,7 @@ private structure SessionState where
   baseIndex : Option ModuleExtraction.LocalityIndex := none
   fullFragment : Fragment := .el
   elState : Option IncrementalState := none
+  rlState : Option IncrementalRL.RLDRedState := none
   -- Active ABox assertions stored by caller string ID → (numeric Tag, Axiom)
   nextTag : Nat := 1
   aboxByName : List (String × Nat × Axiom) := []
@@ -204,6 +206,11 @@ private def answerSemantics (st : SessionState) (cmd : String)
 private def withAnswerSemantics (st : SessionState) (cmd : String)
     (obj : Std.TreeMap.Raw String Json compare) (resp : Json) : Json :=
   if (resp.getObjValAs? String "verdict").toOption.isNone then resp
+  else if (resp.getObjValAs? String "mode").toOption == some "rl-incremental" then
+    let extra : List (String × Json) :=
+      if st.rules.isEmpty then [("real_semantics_certified", toJson true)]
+      else [("real_semantics_certified", toJson true), ("swrl_grounding_exact", toJson true)]
+    resp.mergeObj (Json.mkObj extra)
   else
     let isDataCegar := (resp.getObjValAs? String "mode").toOption == some "sroiqd-swrl-data-cegar"
     resp.mergeObj (Json.mkObj (answerSemantics st cmd obj isDataCegar))
@@ -350,6 +357,15 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     | some (_, p) =>
       if let some err := checkRoleRestrictions p then
         return ({}, Json.mkObj [("ok", toJson false), ("error", toJson err)])
+  -- Build incremental OWL 2 RL + SWRL DRed state for non-EL++ / rule sessions
+  let mut rlState : Option IncrementalRL.RLDRedState := none
+  if elState.isNone then
+    let mut rl := IncrementalRL.RLDRedState.init (IncrementalRL.compileRL ont closure.rules)
+    for ax in ont do
+      if let some rf := IncrementalRL.RLFact.ofAxiom? ax then
+        let (rl', _) := rl.assertFact 0 rf
+        rl := rl'
+    rlState := some rl
   let st : SessionState := refreshCaches {
     loaded := true
     tboxId := id
@@ -360,6 +376,7 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     baseIndex := some (ModuleExtraction.LocalityIndex.build ont)
     fullFragment := frag
     elState := elState
+    rlState := rlState
     nextTag := 1
     aboxByName := []
     sroiqdOnlyCount := 0
@@ -404,6 +421,12 @@ private def handleAssert (st : SessionState) (obj : Std.TreeMap.Raw String Json 
     st' := { st' with elState := some inc' }
   | _, _ =>
     st' := { st' with sroiqdOnlyCount := st'.sroiqdOnlyCount + 1 }
+    if let some rl := st'.rlState then
+      if let some rf := IncrementalRL.RLFact.ofAxiom? ax then
+        let (rl', d) := rl.assertFact tag rf
+        deltaDerived := d
+        if rl'.clashProof.isSome then consistentOpt := some false
+        st' := { st' with rlState := some rl' }
   st' := refreshCaches st'
   let res := Json.mkObj [
     ("ok", toJson true),
@@ -436,6 +459,13 @@ private def handleRetract (st : SessionState) (obj : Std.TreeMap.Raw String Json
     st' := { st' with elState := some inc' }
   | _, _ =>
     st' := { st' with sroiqdOnlyCount := st'.sroiqdOnlyCount - 1 }
+    if let some rl := st'.rlState then
+      if (IncrementalRL.RLFact.ofAxiom? ax).isSome then
+        let (rl', inv, red) := rl.retractId tag
+        invalidated := inv
+        rederived := red
+        if rl'.clashProof.isSome then consistentOpt := some false
+        st' := { st' with rlState := some rl' }
   st' := refreshCaches st'
   let res := Json.mkObj [
     ("ok", toJson true),
@@ -466,6 +496,12 @@ private def handleCheckConsistency (st : SessionState) (obj : Std.TreeMap.Raw St
             ("ok", toJson true), ("cmd", toJson "check_consistency"),
             ("verdict", toJson "INCONSISTENT_ONTOLOGY"), ("lean_verified", toJson true),
             ("mode", toJson "el-incremental"), ("certificate", encodeABoxProof pf)])
+  if let some rl := st.rlState then
+    if rl.checkClash.isSome then
+      return ({ st with consistent := some false }, Json.mkObj [
+        ("ok", toJson true), ("cmd", toJson "check_consistency"),
+        ("verdict", toJson "INCONSISTENT_ONTOLOGY"), ("lean_verified", toJson true),
+        ("mode", toJson "rl-incremental")])
   -- Cached SROIQ(D) path: extract ⊥-local module (provably equisatisfiable via ModuleExtraction.extractBotModuleWithIndex_sat_iff)
   if !st.rules.isEmpty then
     let classifyFallback := fun (s : SessionState) => consistencyByClassification s
@@ -591,6 +627,20 @@ private def handleQuery (st : SessionState) (obj : Std.TreeMap.Raw String Json c
               ("verdict", toJson "ENTAILED"), ("lean_verified", toJson true),
               ("mode", toJson "el-incremental"), ("certificate", encodeABoxProof pf)]
       | _ => pure ()
+  -- Fast lower-bound path: live OWL 2 RL + SWRL incremental DRed state
+  if let some rl := st.rlState then
+    if rl.checkClash.isSome then
+      return Json.mkObj [
+        ("ok", toJson true), ("cmd", toJson "query"), ("query", toJson qText),
+        ("verdict", toJson "INCONSISTENT_ONTOLOGY"), ("lean_verified", toJson true),
+        ("mode", toJson "rl-incremental")]
+    else if st.consistent == some true then
+      if let some rf := IncrementalRL.RLFact.ofAxiom? qAx then
+        if (rl.queryFact rf).isSome then
+          return Json.mkObj [
+            ("ok", toJson true), ("cmd", toJson "query"), ("query", toJson qText),
+            ("verdict", toJson "ENTAILED"), ("lean_verified", toJson true),
+            ("mode", toJson "rl-incremental")]
   -- General cached SROIQ(D) path over ⊥-local module of (baseOnt ++ activeABox ++ loweredRules)
   let unsupported := fun (err : String) =>
     Json.mkObj [("ok", toJson false), ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)]
@@ -813,6 +863,22 @@ private def ensureConsistent (st : SessionState) : SessionState × Option Bool �
     `sabrina-query` decides rule ontologies; the general path runs when it is undecided. -/
 private def handleQueryCached (st : SessionState) (obj : Std.TreeMap.Raw String Json compare) :
     SessionState × Json := Id.run do
+  -- Fast certified lower bound from RL + SWRL incremental DRed state
+  if let some rl := st.rlState then
+    if let some (.str qText) := obj.get? "ofn" then
+      if let .ok qAx := parseQueryAxiom st.prefixes qText then
+        if rl.checkClash.isSome then
+          return ({ st with consistent := some false }, Json.mkObj [
+            ("ok", toJson true), ("cmd", toJson "query"), ("query", toJson qText),
+            ("verdict", toJson "INCONSISTENT_ONTOLOGY"), ("lean_verified", toJson true),
+            ("mode", toJson "rl-incremental")])
+        else if st.consistent == some true then
+          if let some rf := IncrementalRL.RLFact.ofAxiom? qAx then
+            if (rl.queryFact rf).isSome then
+              return (st, Json.mkObj [
+                ("ok", toJson true), ("cmd", toJson "query"), ("query", toJson qText),
+                ("verdict", toJson "ENTAILED"), ("lean_verified", toJson true),
+                ("mode", toJson "rl-incremental")])
   if !fastPathApplies st obj then return (st, handleQuery st obj)
   let some (.str qText) := obj.get? "ofn" | return (st, handleQuery st obj)
   let .ok qAx := parseQueryAxiom st.prefixes qText | return (st, handleQuery st obj)
@@ -842,6 +908,13 @@ private def handleQueryCached (st : SessionState) (obj : Std.TreeMap.Raw String 
   match cons? with
   | some false => return (st, fast .inconsistent)
   | some true =>
+    if let some rl := st.rlState then
+      if let some rf := IncrementalRL.RLFact.ofAxiom? qAx then
+        if (rl.queryFact rf).isSome then
+          return (st, Json.mkObj [
+            ("ok", toJson true), ("cmd", toJson "query"), ("query", toJson qText),
+            ("verdict", toJson "ENTAILED"), ("lean_verified", toJson true),
+            ("mode", toJson "rl-incremental")])
     let (v?, newWs) := OFNQuery.entailsBySWRLFastPool? c qAx (knownConsistent := true) (witnesses := st.witnesses)
     let st' := if newWs.isEmpty then st else { st with witnesses := (newWs ++ st.witnesses).take 8 }
     if let some v := v? then
@@ -852,7 +925,21 @@ private def handleQueryCached (st : SessionState) (obj : Std.TreeMap.Raw String 
 /-- `check_consistency` answered from the cache when the fast check has decided it. -/
 private def handleCheckConsistencyCached (st : SessionState)
     (obj : Std.TreeMap.Raw String Json compare) : SessionState × Json :=
-  if !fastPathApplies st obj then handleCheckConsistency st obj else
+  if let some rl := st.rlState then
+    if rl.checkClash.isSome then
+      ({ st with consistent := some false }, Json.mkObj [
+        ("ok", toJson true), ("cmd", toJson "check_consistency"),
+        ("verdict", toJson "INCONSISTENT_ONTOLOGY"), ("lean_verified", toJson true),
+        ("mode", toJson "rl-incremental")])
+    else if !fastPathApplies st obj then handleCheckConsistency st obj else
+      match ensureConsistent st with
+      | (st', some sat, isDC) => (st', Json.mkObj [
+          ("ok", toJson true), ("cmd", toJson "check_consistency"),
+          ("verdict", toJson (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY")),
+          ("lean_verified", toJson true),
+          ("mode", toJson (if isDC then "sroiqd-swrl-data-cegar" else "sroiqd-swrl"))])
+      | (st', none, _) => handleCheckConsistency st' obj (skipFastCheck := true)
+  else if !fastPathApplies st obj then handleCheckConsistency st obj else
   match ensureConsistent st with
   | (st', some sat, isDC) => (st', Json.mkObj [
       ("ok", toJson true), ("cmd", toJson "check_consistency"),

@@ -8,6 +8,7 @@ import Sabrina.Services.Rules.SWRLBoundedAdmission
 import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Services.ABox.Materialize
+import Sabrina.Services.ABox.IncrementalRL
 import Sabrina.CLI.OFNQuery
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 
@@ -1072,5 +1073,48 @@ Prefix(swrlb:=<http://www.w3.org/2003/11/swrlb#>)
   DataPropertyAssertion(:q :a \"3\"^^xsd:integer)
   DLSafeRule(Body(DataPropertyAtom(:p Variable(:x) Variable(:v)) DataPropertyAtom(:q Variable(:x) Variable(:w)) BuiltInAtom(swrlb:greaterThan Variable(:v) Variable(:w))) Head(ClassAtom(:Hit Variable(:x))))
 )") "ClassAssertion(:Hit :a)"
+
+/-! ### A.3 Certified Incremental OWL 2 RL + SWRL DRed Engine -/
+
+#guard
+  let tbox : Ontology := [
+    .inverseObjectProperties (.named (ex "hasParent")) (.named (ex "hasChild")),
+    .transitiveObjectProperty (.named (ex "ancestor")),
+    .subObjectProperty (.named (ex "hasParent")) (.named (ex "ancestor")),
+    .functionalObjectProperty (.named (ex "hasMother")),
+    .subClassOf (.named (ex "Parent")) (.objectAll (.named (ex "hasChild")) (.named (ex "Child"))),
+    .disjointClasses [.named (ex "Child"), .named (ex "Robot")]
+  ]
+  let rule : SWRLRule := {
+    body := [
+      .objectPropertyAtom (.named (ex "ancestor")) (.var (vIRI "x")) (.var (vIRI "y")),
+      .classAtom (.named (ex "Child")) (.var (vIRI "x"))
+    ],
+    head := [.classAtom (.named (ex "Descendant")) (.var (vIRI "x"))]
+  }
+  let c := IncrementalRL.compileRL tbox [rule]
+  let st0 := IncrementalRL.RLDRedState.init c
+  let (st1, _) := st0.assertFact 1 (.obj (ex "hasParent") (ex "a") (ex "b"))
+  let (st2, _) := st1.assertFact 2 (.obj (ex "hasParent") (ex "b") (ex "c"))
+  let (st3, _) := st2.assertFact 3 (.cls (ex "Parent") (ex "b"))
+  -- Inverse: hasChild(b, a); ObjectAllValuesFrom: Child(a); Transitive: ancestor(a, c); SWRL: Descendant(a)
+  let ok1 := (st3.queryFact (.obj (ex "hasChild") (ex "b") (ex "a"))).isSome &&
+             (st3.queryFact (.cls (ex "Child") (ex "a"))).isSome &&
+             (st3.queryFact (.obj (ex "ancestor") (ex "a") (ex "c"))).isSome &&
+             (st3.queryFact (.cls (ex "Descendant") (ex "a"))).isSome &&
+             st3.checkClash.isNone
+  -- Functional merge + SameAs congruence + DisjointClasses clash
+  let (st4, _) := st3.assertFact 4 (.obj (ex "hasMother") (ex "x") (ex "a"))
+  let (st5, _) := st4.assertFact 5 (.obj (ex "hasMother") (ex "x") (ex "a2"))
+  let (st6, _) := st5.assertFact 6 (.cls (ex "Robot") (ex "a2"))
+  let ok2 := (st6.queryFact (.sameAs (ex "a") (ex "a2"))).isSome &&
+             (st6.queryFact (.cls (ex "Child") (ex "a2"))).isSome &&
+             st6.checkClash.isSome
+  -- DRed retracting fact 6 clears the clash while keeping Child(a2) and Descendant(a)
+  let (st7, _, _) := st6.retractId 6
+  let ok3 := st7.checkClash.isNone &&
+             (st7.queryFact (.cls (ex "Child") (ex "a2"))).isSome &&
+             (st7.queryFact (.cls (ex "Descendant") (ex "a"))).isSome
+  ok1 && ok2 && ok3
 
 end SabrinaTests.SWRLTests
