@@ -2154,14 +2154,16 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
         for ρ in sctx.st.loops.getD r {} do
           s := s.addLoop sctx u ρ
         if r < sctx.origNodeCount then
-          let opn := sctx.satTransferOpen.getD r {}
-          let mut tr := s.transferred[u]!
-          for k in sctx.st.labelList.getD r #[] do
-            if !opn.contains k then tr := tr.insert k
-          s := { s with transferred := s.transferred.set! u tr }
+          if let some opn := sctx.satTransferOpen.getD r none then
+            let mut tr := s.transferred[u]!
+            for k in sctx.st.labelList.getD r #[] do
+              if !opn.contains k then tr := tr.insert k
+            s := { s with transferred := s.transferred.set! u tr }
       return s
     if s.clashed then return none
-    let sDist := seedCritNomEdges { sctx with distinctNoms := true } s
+    let sDist := Observability.timed "coupled.crit_abox.seed_dist"
+      (fun _ => seedCritNomEdges { sctx with distinctNoms := true } s)
+      (fun sd => [("roots", .nat roots.size), ("clashed", .bool sd.clashed)])
     if sDist.clashed then distDead := true
     let sAllowInit? : Option SatState := if !sDist.clashed then some sDist else none
     -- Four search variants at this budget, first success wins: keep named individuals distinct

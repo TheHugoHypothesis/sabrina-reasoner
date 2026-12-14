@@ -960,15 +960,15 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
           st := st.addLabel c sctx u k
           if st.clashed then return st
         -- `L(v) ⊆ L(u)` now: every `k ∈ L(v)` outside the exceptions is transferred too.
-        let opn := sctx.satTransferOpen.getD v {}
-        let trArr2 := st.transferred
-        st := { st with transferred := #[] }
-        let trArr3 := trArr2.modify u fun tr0 => Id.run do
-          let mut tr := tr0
-          for k in sctx.st.labelList.getD v #[] do
-            if !opn.contains k then tr := tr.insert k
-          return tr
-        st := { st with transferred := trArr3 }
+        if let some opn := sctx.satTransferOpen.getD v none then
+          let trArr2 := st.transferred
+          st := { st with transferred := #[] }
+          let trArr3 := trArr2.modify u fun tr0 => Id.run do
+            let mut tr := tr0
+            for k in sctx.st.labelList.getD v #[] do
+              if !opn.contains k then tr := tr.insert k
+            return tr
+          st := { st with transferred := trArr3 }
   -- 2. Structural expansion of `j`
   match t.nodes.getD j .top with
   | .conj l r =>
@@ -1350,31 +1350,38 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
       | true, some sol =>
         -- The model takes the solution's values, so it satisfies every data antecedent the
         -- solution witnesses; label those (the certifier accepts the rest as refuted by it).
-        for k in sctx.ctx.dataAnte do
-          if !(st.labels[u]!).contains k && !dataSolRefutes (c.concept k) sol &&
-              isPosDataConcept (c.concept k) then
-            let kClashes :=
-              !st.canAddLabel c sctx u k ||
-              (sctx.ctx.toldMap.getD k #[]).any (fun rhs => !st.canAddLabel c sctx u rhs) ||
-              (match sctx.origNodeOf[k]? with
-               | some vk =>
-                 vk < sctx.origNodeCount &&
-                 (sctx.st.clashed.getD vk false ||
-                   (sctx.st.labelList.getD vk #[]).any fun rhs =>
-                     match sctx.dualOf.getD rhs none with
-                     | some nr => (st.labels[u]!).contains nr
-                     | none => false)
-               | none => false)
-            if kClashes then
-              if let some nk := sctx.dualOf.getD k none then
-                if !(st.labels[u]!).contains nk then
-                  st := st.addLabel c sctx u nk
-                  dataAdded := true
-                  if st.clashed then return st
-                  break
-            st := st.addLabel c sctx u k
-            dataAdded := true
-            if st.clashed then return st
+        let mut solProps : Std.HashSet IRI := {}
+        for e in sol do
+          if e.2.1 == 0 then solProps := solProps.insert e.1
+        let mut hitClash := false
+        for dp in solProps do
+          if hitClash then break
+          for k in sctx.dataAnteByProp.getD dp #[] do
+            if !(st.labels[u]!).contains k && !dataSolRefutes (c.concept k) sol &&
+                isPosDataConcept (c.concept k) then
+              let kClashes :=
+                !st.canAddLabel c sctx u k ||
+                (sctx.ctx.toldMap.getD k #[]).any (fun rhs => !st.canAddLabel c sctx u rhs) ||
+                (match sctx.origNodeOf[k]? with
+                 | some vk =>
+                   vk < sctx.origNodeCount &&
+                   (sctx.st.clashed.getD vk false ||
+                     (sctx.st.labelList.getD vk #[]).any fun rhs =>
+                       match sctx.dualOf.getD rhs none with
+                       | some nr => (st.labels[u]!).contains nr
+                       | none => false)
+                 | none => false)
+              if kClashes then
+                if let some nk := sctx.dualOf.getD k none then
+                  if !(st.labels[u]!).contains nk then
+                    st := st.addLabel c sctx u nk
+                    dataAdded := true
+                    if st.clashed then return st
+                    hitClash := true
+                    break
+              st := st.addLabel c sctx u k
+              dataAdded := true
+              if st.clashed then return st
       | _, _ => return { st with clashed := true }
   -- 8. Event-driven incremental chain-universal propagation via `chainPairVis` & `chainStatesAtU`
   let mut chainAdded := false

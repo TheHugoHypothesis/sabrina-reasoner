@@ -53,7 +53,10 @@ structure CoupledSearchCtx where
   objAssByNom : Std.HashMap Nat (Array (Nat × Nat × Nat)) -- ja ↦ #[(r, jb, idx)]
   objAssByTgt : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {} -- jb ↦ #[(r, ja, idx)]
   negObjByRole : Std.HashMap Nat (Array (Nat × Nat × Nat)) -- r ↦ #[(ja, jb, idx)]
-  dataAssByNom : Std.HashMap Nat (Array (Nat × Nat × Bool)) -- ja ↦ #[(jd, idx, isNeg)]
+  dataAssByNom : Std.HashMap Nat (Array (Nat × Nat × Bool))
+  /-- Positive data antecedents (`ctx.dataAnte`) indexed by data property IRI for O(1) lookup
+      during `SatState.propagate` data-CSP witness propagation. -/
+  dataAnteByProp : Std.HashMap IRI (Array Nat) := {} -- ja ↦ #[(jd, idx, isNeg)]
   satActive : Array Bool                                 -- isActiveB st crit v
   -- Precomputed per-sat-node backward-universal list `(ρ', g')` for fast graft checks
   satBackAlls : Array (Std.HashMap Nat (Array Nat))
@@ -85,7 +88,7 @@ structure CoupledSearchCtx where
       `L(origNodeOf[k])` is not contained in `L(v)`. Transferring `L(v)` into a local node already
       transfers `L(origNodeOf[k])` for every other `k ∈ L(v)`, so those need no transfer of their
       own (search only; answers are checked independently). -/
-  satTransferOpen : Array (Std.HashSet Nat) := #[]
+  satTransferOpen : Array (Option (Std.HashSet Nat)) := #[]
   /-- Critical-ABox search only (`buildCritABoxModel`): critical nominal saturation node `r` ↦ its
       local root. A local node reaching such a nominal is synchronised with the root instead of
       clashing; the resulting graph is certified as a whole by the caller. -/
@@ -105,24 +108,33 @@ private def mapPushArr {α β : Type} [BEq α] [Hashable α]
     (m : Std.HashMap α (Array β)) (k : α) (v : β) : Std.HashMap α (Array β) :=
   m.alter k fun old => some ((old.getD #[]).push v)
 
-/-- Exceptions to label-transfer closure (`CoupledSearchCtx.satTransferOpen`), computed in parallel. -/
-def buildSatTransferOpen (st : State) (nodeOf : Std.HashMap Nat Nat) (limit : Nat) :
-    Array (Std.HashSet Nat) :=
+/-- Exceptions to label-transfer closure (`CoupledSearchCtx.satTransferOpen`), computed in parallel.
+    On extreme label graphs (`totalLabels > 2M`), compute only for critical nodes (`some opn`) and
+    leave non-critical nodes `none` so `buildCoupledSearchCtx` stays sub-second. -/
+def buildSatTransferOpen (st : State) (crit : Array Bool) (nodeOf : Std.HashMap Nat Nat) (limit : Nat) :
+    Array (Option (Std.HashSet Nat)) :=
   let n := min limit st.rep.size
-  let one (v : Nat) : Std.HashSet Nat := Id.run do
-    let lv := st.labels.getD v {}
-    let mut out : Std.HashSet Nat := {}
-    for k in st.labelList.getD v #[] do
-      if let some w := nodeOf[k]? then
-        if w < n && w != v && !(st.labelList.getD w #[]).all lv.contains then
-          out := out.insert k
-    return out
-  let chunk := max 512 ((n + 127) / 128)
+  let totalLabels := (List.range n).foldl (fun acc v => acc + (st.labelList.getD v #[]).size) 0
+  let critOnly := totalLabels > 2_000_000
+  let one (v : Nat) : Option (Std.HashSet Nat) :=
+    if critOnly && !crit.getD v false then none
+    else some <| Id.run do
+      let lv := st.labels.getD v {}
+      let lvSz := lv.size
+      let mut out : Std.HashSet Nat := {}
+      for k in st.labelList.getD v #[] do
+        if let some w := nodeOf[k]? then
+          if w < n && w != v then
+            let lw := st.labelList.getD w #[]
+            if lw.size > lvSz || !lw.all lv.contains then
+              out := out.insert k
+      return out
+  let chunk := max 64 ((n + 127) / 128)
   let nChunks := (n + chunk - 1) / chunk
   let tasks := (List.range nChunks).map fun i => Task.spawn fun _ => Id.run do
     let lo := i * chunk
     let hi := min n (lo + chunk)
-    let mut out : Array (Std.HashSet Nat) := Array.mkEmpty (hi - lo)
+    let mut out : Array (Option (Std.HashSet Nat)) := Array.mkEmpty (hi - lo)
     for v in [lo:hi] do out := out.push (one v)
     return out
   tasks.foldl (fun acc t => acc ++ t.get) (Array.mkEmpty n)
@@ -406,6 +418,12 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
             tboxConjByNegRhs := mapPushArr tboxConjByNegRhs nr (rhs, lvs)
   let isNegRhs : Array Bool := (Array.range csz).map fun k =>
     unsupByNegRhs.contains k || unsupAllByNegFiller.contains k || tboxAllByNegFiller.contains k || tboxConjByNegRhs.contains k
+  let mut dataAnteByProp : Std.HashMap IRI (Array Nat) := {}
+  for k in ctx.dataAnte do
+    match c.concept k with
+    | .dataSome dp _ | .dataValue dp _ true | .dataMin (_ + 1) dp _ =>
+      dataAnteByProp := mapPushArr dataAnteByProp dp k
+    | _ => pure ()
   return {
     ix, st, crit, ctx,
     origNodeCount := origNodeCount?.getD st.rep.size,
@@ -415,14 +433,14 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     tboxByLhs, conjByR, disjByArgDir,
     irrefByRole, asymByRole, disjByRole, refArr,
     classAssByNom, sameIndByNom, diffIndByNom,
-    objAssByNom, objAssByTgt, negObjByRole, dataAssByNom,
+    objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, dataAnteByProp,
     satActive, satBackAlls, satChainInByRole, relStepsByRole,
     hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false,
     hasMultiMin := t.nodes.any fun nd => match nd with | .min n _ _ => n ≥ 2 | _ => false,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
     unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs,
     existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl,
-    satTransferOpen := buildSatTransferOpen st (origNodeOf?.getD st.nodeOf)
+    satTransferOpen := buildSatTransferOpen st crit (origNodeOf?.getD st.nodeOf)
       (origNodeCount?.getD st.rep.size)
   }
 

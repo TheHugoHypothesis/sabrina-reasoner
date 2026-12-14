@@ -728,8 +728,10 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
                  ("seeded", .bool r.isSome)])
   let ctx0 := match ctx0? with
     | some c0 => c0
-    | none => buildLocalCertCtx core ix res.state res.critical
-  let sctx0 := coupledSearchCtxP params core ix res.state res.critical ctx0
+    | none => Observability.timed "coupled.crit_abox.build_ctx"
+        (fun _ => buildLocalCertCtx core ix res.state res.critical) (fun _ => [])
+  let sctx0 := Observability.timed "coupled.crit_abox.build_sctx"
+    (fun _ => coupledSearchCtxP params core ix res.state res.critical ctx0) (fun _ => [])
   let probe := Observability.timed "coupled.crit_abox.refute_probe" (fun _ =>
     coupledTryABoxRefute core ix res abox
       { params with aboxRefuteTries := min 1 params.aboxRefuteTries,

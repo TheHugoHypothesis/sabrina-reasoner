@@ -298,12 +298,12 @@ private partial def PState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) 
           -- `L(v) ⊆ L(u)` now: every `k ∈ L(v)` outside the exceptions is transferred too
           -- (exceptions are computed over `origNodeOf`, which is `st.nodeOf` when unstacked).
           if sctx.origNodeCount == sctx.st.rep.size then
-            let opn := sctx.satTransferOpen.getD v {}
-            let mut tr := ps.transferred
-            ps := { ps with transferred := {} }
-            for k in sctx.st.labelList.getD v #[] do
-              if !opn.contains k then tr := tr.insert (u, k)
-            ps := { ps with transferred := tr }
+            if let some opn := sctx.satTransferOpen.getD v none then
+              let mut tr := ps.transferred
+              ps := { ps with transferred := {} }
+              for k in sctx.st.labelList.getD v #[] do
+                if !opn.contains k then tr := tr.insert (u, k)
+              ps := { ps with transferred := tr }
 
     -- 2. Concept structural rules
     match t.nodes.getD j .top with
@@ -539,7 +539,21 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
     (match sctx.dualOf.getD k none with | some nk => ps.branch.hasLabel u nk | none => false) ||
     (match sctx.st.nodeOf[k]? with
       | some v => v < sctx.st.rep.size && sctx.st.clashed.getD v false
-      | none => false)
+      | none => false) ||
+    (match c.concept k with
+     | .nom _ true =>
+       (sctx.diffIndByNom.getD k #[]).any (fun (jb, _) => ps.branch.hasLabel u jb) ||
+       (!sctx.negObjByRole.isEmpty && (Id.run do
+         for (rIn, src) in ps.inEdges.getD u #[] do
+           for sup in sctx.ix.superRoles.getD rIn #[] do
+             for (ja, jb, _) in sctx.negObjByRole.getD sup #[] do
+               if jb == k && ps.branch.hasLabel src ja then return true
+         for (rOut, dst) in ps.outEdges.getD u #[] do
+           for sup in sctx.ix.superRoles.getD rOut #[] do
+             for (ja, jb, _) in sctx.negObjByRole.getD sup #[] do
+               if ja == k && ps.branch.hasLabel dst jb then return true
+         return false))
+     | _ => false)
   for u in order do
     for j in ps.labelLists.getD u #[] do
       if let .disj l r := t.nodes.getD j .top then
