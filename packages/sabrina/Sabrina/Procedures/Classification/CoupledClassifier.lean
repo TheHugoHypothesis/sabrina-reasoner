@@ -690,15 +690,11 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI) (sig : Std.HashSet IRI)
     (sharedWithCtx : CoupledSearchCtx × List (Option LocalGraph))
-    (ctxOrig? : Option LocalCertCtx := none) :
+    (ctxOrig? : Option LocalCertCtx := none)
+    (sctxUnsat : CoupledSearchCtx) :
     Option SatSeedResult :=
   let sctxBase := sharedWithCtx.1
   let sharedRaw := sharedWithCtx.2
-  let sctxUnsat := match ctxOrig? with
-    | some _ => sctxBase
-    | none =>
-      let ctxUnsat := buildLocalCertCtx core ix res.state res.critical (some ctxBase)
-      coupledSearchCtxP params core ix res.state res.critical ctxUnsat
   let sharedModels : Array LocalGraph :=
     (sharedRaw.filterMap id).toArray
   let baseIdx := buildBaseModelIndex core ix res stBase critBase
@@ -801,12 +797,11 @@ private def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res 
   if res.state.labels.size == res.state.rep.size &&
      res.state.labelList.size == res.state.rep.size &&
      totalLabels ≤ 10_000_000 then
-    let cands := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
-      mapParallel numWorkers (fun seed =>
-        (buildSharedLocalModel core sctx0 seed true).bind (fun g => coupledCertifyABoxGraft core ix res g (some ctx0)))
+    let graphs := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
+      mapParallel numWorkers (fun seed => buildSharedLocalModel core sctx0 seed true)
         params.critABoxSeeds params.tasksPerWorker)
-      (fun cs => [("tried", .nat params.critABoxSeeds.length), ("found", .bool (cs.findSome? id).isSome)])
-    cands.findSome? id
+      (fun gs => [("tried", .nat params.critABoxSeeds.length), ("built", .nat (gs.countP Option.isSome))])
+    graphs.findSome? fun g? => g?.bind fun g => coupledCertifyABoxGraft core ix res g (some ctx0)
   else none
 
 /-- Fallback critical-ABox base attempt: tableau critical-ABox model (`buildCritABoxModel`). -/
@@ -837,7 +832,7 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
         directParents := []
       } }
     else none
-  let solveFromBase (st1 : State) (crit1 : Array Bool) (ctx1 : LocalCertCtx) : Option SatSeedResult :=
+  let solveFromBase (sctx0 : CoupledSearchCtx) (st1 : State) (crit1 : Array Bool) (ctx1 : LocalCertCtx) : Option SatSeedResult :=
     let totalLabels1 := st1.labelList.foldl (fun n ll => n + ll.size) 0
     let params1 := if (namedClasses.length ≤ 256 && st1.rep.size > 1000) || totalLabels1 > 5_000_000 then
       { params with sharedSeeds := [] } else params
@@ -845,7 +840,7 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
       (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params1)
       (fun rs => [("built", .nat (rs.2.filterMap id).length)])
     Observability.timed "coupled.crit_abox.per_class"
-      (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params1 namedClasses sig shared)
+      (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params1 namedClasses sig shared none sctx0)
       (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                  ("seeded", .bool r.isSome)])
   let ctx0 := match ctx0? with
@@ -863,10 +858,10 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
   | some h => some h
   | none =>
     match coupledCritABoxSeeds core ix res numWorkers params ctx0 sctx0 with
-    | some (st1, crit1, ctx1) => solveFromBase st1 crit1 ctx1
+    | some (st1, crit1, ctx1) => solveFromBase sctx0 st1 crit1 ctx1
     | none =>
       match coupledCritABoxFallback core ix res params ctx0 sctx0 with
-      | some (st1, crit1, ctx1) => solveFromBase st1 crit1 ctx1
+      | some (st1, crit1, ctx1) => solveFromBase sctx0 st1 crit1 ctx1
       | none =>
         (coupledTryABoxRefute core ix res abox params sctx0).bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf)
 
@@ -936,7 +931,7 @@ private def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (num
       let (ctxOk, sharedRaw) := par2 (fun _ => certLocalCertCtx core ix res.state res.critical ctx)
         (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
       if ctxOk then
-        coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses sig sharedRaw (some ctx)
+        coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses sig sharedRaw (some ctx) sharedRaw.1
       else
         coupledResolveCritABox core ix res abox numWorkers params namedClasses sig (some ctx)
 
@@ -1033,7 +1028,7 @@ private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI
           (fun r => [("built", .nat (r.2.filterMap id).length)]))
         (fun sharedRaw => Observability.timed "coupled.per_class"
           (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
-            sig sharedRaw (some ctx))
+            sig sharedRaw (some ctx) sharedRaw.1)
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)]))
         (fun _ => Observability.timed "coupled.crit_abox"
@@ -1147,12 +1142,83 @@ theorem classifyCoupledTraced_eq (o : Ontology) (namedClasses : List IRI) (numWo
 
 /-! ### 3. Worker-Count Invariance (`classifyCoupledOrSeed_workers_eq`, `classifyCoupled_workers_eq`) -/
 
+private theorem coupledSharedRaw_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
+    (res : Result) (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
+    (numWorkers : Nat) (params : CoupledParams) :
+    coupledSharedRaw core ix res stBase critBase ctxBase numWorkers params =
+      coupledSharedRaw core ix res stBase critBase ctxBase 1 params := by
+  unfold coupledSharedRaw
+  simp only [mapParallel_eq]
+
+private theorem coupledFinalize_workers_eq {p : Problem} (core : CoreTBox p) (stBase : State)
+    (critBase : Array Bool) (namedClasses : List IRI)
+    (certsList : List (IRI × Option VerifiedClassOut)) (numWorkers : Nat) :
+    coupledFinalize core stBase critBase namedClasses certsList numWorkers =
+      coupledFinalize core stBase critBase namedClasses certsList 1 := by
+  unfold coupledFinalize buildHierarchy
+  simp only [mapParallel_eq]
+
+private theorem coupledSolveWithBase_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
+    (res : Result) (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
+    (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI) (sig : Std.HashSet IRI)
+    (sharedWithCtx : CoupledSearchCtx × List (Option LocalGraph))
+    (ctxOrig? : Option LocalCertCtx) (sctxUnsat : CoupledSearchCtx) :
+    coupledSolveWithBase core ix res stBase critBase ctxBase numWorkers params namedClasses sig
+        sharedWithCtx ctxOrig? sctxUnsat =
+      coupledSolveWithBase core ix res stBase critBase ctxBase 1 params namedClasses sig
+        sharedWithCtx ctxOrig? sctxUnsat := by
+  unfold coupledSolveWithBase
+  simp only [mapParallel_eq, par2_eq, coupledFinalize_workers_eq]
+
+private theorem coupledCritABoxSeeds_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
+    (res : Result) (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
+    coupledCritABoxSeeds core ix res numWorkers params ctx0 sctx0 =
+      coupledCritABoxSeeds core ix res 1 params ctx0 sctx0 := by
+  unfold coupledCritABoxSeeds
+  simp only [mapParallel_eq]
+
+private theorem buildHierarchy_workers_eq (namedClasses : List IRI) (isUnsat : IRI → Bool)
+    (subsOf : IRI → Array IRI) (numWorkers : Nat) :
+    buildHierarchy namedClasses isUnsat subsOf numWorkers =
+      buildHierarchy namedClasses isUnsat subsOf 1 := by
+  unfold buildHierarchy
+  simp only [mapParallel_eq]
+
+private theorem coupledResolveCritABox_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
+    (res : Result) (abox : ABoxSeeds) (numWorkers : Nat) (params : CoupledParams)
+    (namedClasses : List IRI) (sig : Std.HashSet IRI) (ctx0? : Option LocalCertCtx) :
+    coupledResolveCritABox core ix res abox numWorkers params namedClasses sig ctx0? =
+      coupledResolveCritABox core ix res abox 1 params namedClasses sig ctx0? := by
+  unfold coupledResolveCritABox
+  simp only [Observability.timed]
+  rw [coupledCritABoxSeeds_workers_eq (numWorkers := numWorkers)]
+  split
+  · rfl
+  · split
+    · rw [coupledSharedRaw_workers_eq (numWorkers := numWorkers),
+          coupledSolveWithBase_workers_eq (numWorkers := numWorkers)]
+    · split
+      · rw [coupledSharedRaw_workers_eq (numWorkers := numWorkers),
+            coupledSolveWithBase_workers_eq (numWorkers := numWorkers)]
+      · rfl
+
+private theorem classifyCoupledProblem_workers_eq (p : Problem) (namedClasses : List IRI)
+    (numWorkers : Nat) (params : CoupledParams) :
+    classifyCoupledProblem p namedClasses numWorkers params =
+      classifyCoupledProblem p namedClasses 1 params := by
+  unfold classifyCoupledProblem
+  simp -zeta only [
+    buildHierarchy_workers_eq (numWorkers := numWorkers),
+    coupledResolveCritABox_workers_eq (numWorkers := numWorkers),
+    coupledSharedRaw_workers_eq (numWorkers := numWorkers),
+    coupledSolveWithBase_workers_eq (numWorkers := numWorkers)]
+
 /-- `classifyCoupledOrSeed` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupledOrSeed_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams := {}) :
     classifyCoupledOrSeed o namedClasses numWorkers params = classifyCoupledOrSeed o namedClasses 1 params := by
-  unfold classifyCoupledOrSeed classifyCoupledProblem coupledResolveCritABox coupledCritABoxSeeds coupledCritABoxFallback coupledSolveWithBase coupledSharedRaw coupledFinalize buildHierarchy
-  simp only [mapParallel_eq, par2_eq]
+  unfold classifyCoupledOrSeed
+  simp only [classifyCoupledProblem_workers_eq]
 
 /-- `classifyCoupled` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupled_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
@@ -2313,7 +2379,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
     {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result) (numWorkers : Nat) (params : CoupledParams)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
-    {ctxOrig? : Option LocalCertCtx} {s : SatSeedResult}
+    {ctxOrig? : Option LocalCertCtx} {sctxUnsat : CoupledSearchCtx} {s : SatSeedResult}
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
     (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
     (hunsatEq : ∀ c ∈ namedClasses,
@@ -2330,7 +2396,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
     (hsolve : coupledSolveWithBase core core.index res
       stBase critBase ctxBase numWorkers params namedClasses (coupledBuildSigSet namedClasses)
       (coupledSharedRaw core core.index res
-        stBase critBase ctxBase numWorkers params) ctxOrig? = some s) :
+        stBase critBase ctxBase numWorkers params) ctxOrig? sctxUnsat = some s) :
     SatSeedSpec SatP UnsatP SubP namedClasses s := by
   unfold coupledSolveWithBase coupledSharedRaw at hsolve
   simp only [mapParallel_eq, par2_eq, Observability.timed] at hsolve
@@ -2411,8 +2477,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
             hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx) hsolve
       | none =>
         dsimp only at hsolve
-        let sctxU := coupledSearchCtxP params core core.index res.state res.critical
-          (buildLocalCertCtx core core.index res.state res.critical (some ctxBase))
+        let sctxU := sctxUnsat
         let solve0 := solveOneClassCoupled core params res stBase critBase
           (buildBaseModelIndex core core.index res stBase critBase) sharedModels
           (buildSharedModelIndex core sharedModels) sctxBase0 sctxU
@@ -2444,8 +2509,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
           hfacts hclsCore hcertCore hctx hllLt hsharedOk hctx) hsolve
     | none =>
       dsimp only at hsolve
-      let sctxU := coupledSearchCtxP params core core.index res.state res.critical
-        (buildLocalCertCtx core core.index res.state res.critical (some ctxBase))
+      let sctxU := sctxUnsat
       let solve0 := solveOneClassCoupled core params res stBase critBase
         (buildBaseModelIndex core core.index res stBase critBase) sharedModels
         (buildSharedModelIndex core sharedModels) sctxBase0 sctxU
@@ -2519,7 +2583,6 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
       have hllS : res.state.labelList.size = res.state.rep.size :=
         beq_iff_eq.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hsz).1).2
       obtain ⟨elem, hmem, hid⟩ := List.exists_of_findSome?_eq_some hEq
-      dsimp only [id] at hid
       obtain ⟨seed, _, rfl⟩ := List.mem_map.mp hmem
       obtain ⟨g, _, hg⟩ := Option.bind_eq_some_iff.mp hid
       exact hgraft g _ _ hllS hg
