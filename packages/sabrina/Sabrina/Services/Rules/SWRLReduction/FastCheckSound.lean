@@ -595,7 +595,6 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
       · rename_i ev hprop
         split at h
         · rename_i hchk
-          simp only [Bool.and_eq_true] at hchk
           split at h
           · rename_i m
             split at h
@@ -603,7 +602,7 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
               simp only [Option.some.injEq, Prod.mk.injEq] at h
               obtain ⟨rfl, -⟩ := h
               simp only [true_iff]
-              have hsat := satisfiableWithRules_of_checkModel hn hchk.2 hRules
+              have hsat := satisfiableWithRules_of_checkModel hn hchk hRules
               obtain ⟨i, assign, hs, hr⟩ :=
                 (satisfiableWithRules_real_iff_builtins namedInds hcur hlazy).mp hsat
               exact ⟨i, assign, fun ax hax => hs ax (List.mem_append_left _ hax), hr⟩
@@ -621,7 +620,7 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
             simp only [Option.some.injEq, Prod.mk.injEq] at h
             obtain ⟨rfl, -⟩ := h
             simp only [Bool.false_eq_true, false_iff]
-            have hc := SROIQD.checkEvidence_sound hchk.2
+            have hc := SROIQD.checkEvidence_sound hchk
             simp only [SROIQD.evidenceClaim, SROIQD.Evidence.isModel, Bool.false_eq_true,
               ↓reduceIte] at hc
             rintro ⟨i, assign, hs, hr⟩

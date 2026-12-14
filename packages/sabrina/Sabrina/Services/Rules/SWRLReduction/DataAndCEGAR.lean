@@ -1107,7 +1107,7 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
       let limits := SROIQD.Limits.forProblem p
       match SROIQD.propose p limits with
       | some ev =>
-        if p.checkSimple && SROIQD.checkEvidence p limits.worlds ev then
+        if SROIQD.checkEvidence p limits.worlds ev then
           match ev with
           | .model m =>
             match hRules : findViolatedGroundRules m namedInds lazyRules with
