@@ -1180,16 +1180,6 @@ theorem certifySatClosedStrict_rootSomeOk (c : CoreTBox p) (hcore : CoreProblem 
 
 /-! #### 8.4 Combined soundness & completeness headline theorems -/
 
-private theorem statusWithPaths_state' (c : CoreTBox p) (ix : CoreTBox.Index)
-    (paths : PathConsequences) (st : State) :
-    (statusWithPaths c ix paths st).state = st := by
-  unfold statusWithPaths
-  dsimp only
-  let P (r : Result) : Prop := r.state = st
-  refine id_bind_const' (P := P) (fun _ => id_bind_const' (P := P) (fun _ =>
-    id_bind_const' (P := P) (fun _ => id_bind_const' (P := P) (fun _ => ?_))))
-  rfl
-
 private theorem nodeAt_eq_lit_of_concept (c : CoreTBox p) {st : State} {crit : Array Bool}
     (hcl : SatClosed c st crit) {v j : Nat} (hv : ActiveNode st crit v)
     (hj : j ∈ st.labels.getD v {}) {b : IRI} (hcj : c.concept j = .lit b true) :
@@ -1287,181 +1277,83 @@ private theorem subsumers_mem_of_label (c : CoreTBox p) {res : Result}
   rw [← Array.forIn_toList]
   exact hstep (res.state.labelList.getD v #[]).toList #[] (.inr hjLL)
 
-/-- Soundness for `runWithABox` subsumers (mirrors `run_subsumers_sound`). -/
-theorem runWithABox_subsumers_sound (c : CoreTBox p) (i : Interpretation datatypeMap)
-    (hm : p.Models i) (classes : List IRI) (signature : Std.HashSet IRI)
+/-- Soundness for `subsumers` given certified saturation facts `SatCheck.SatFactsSound`. -/
+theorem satFacts_subsumers_sound (c : CoreTBox p) (i : Interpretation datatypeMap)
+    (res : Result) (signature : Std.HashSet IRI)
+    (hfacts : SatCheck.SatFactsSound c res.state i)
     {a b : IRI} {idx : Nat}
     (hlook : c.table.lookup (.lit a true) = some idx)
-    (hsub : b ∈ (subsumers c (runWithABox c classes (aboxSeeds p)).2.1 signature idx).toList) :
+    (hsub : b ∈ (subsumers c res signature idx).toList) :
     ∀ x, i.classes a x → i.classes b x := by
   intro x hx
-  unfold runWithABox at hsub
-  dsimp only at hsub
-  let Pex (me : Bool × Array (Nat × Nat)) : Prop :=
-    ∀ sl ∈ me.2.toList, ∀ y, holds i y (c.concept sl.1) → holds i y (c.concept sl.2)
-  let Q (res : Array (IRI × Option Nat) × Result × ABoxStatus) : Prop :=
-    b ∈ (subsumers c res.2.1 signature idx).toList → i.classes b x
-  suffices hQ : Q (runWithABox c classes (aboxSeeds p)) from hQ hsub
-  unfold runWithABox; dsimp only
-  refine id_bind_inv Pex Q ?_ ?_
-  · apply forIn_list_inv (P := Pex) (fun _ h => by simp at h)
-    intro ac hac ⟨miss, ex⟩ hex
-    cases h1 : c.table.lookup (.nom ac.1 true) with
-    | none => simp only [Id.run_pure]; exact hex
-    | some n =>
-      cases h2 : c.table.lookup ac.2 with
-      | none => simp only [Id.run_pure]; exact hex
-      | some l =>
-        simp only [Id.run_pure]
-        intro sl hsl y hy
-        simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hsl
-        rcases hsl with h0 | rfl
-        · exact hex sl h0 y hy
-        · rw [c.concept_eq_of_getElem? (Table.lookup_spec h1)] at hy
-          rw [c.concept_eq_of_getElem? (Table.lookup_spec h2)]
-          have hyEq : y = i.individuals ac.1 := hy
-          rw [hyEq]
-          exact aboxSeeds_labels_sound i hm hac
-  · intro ⟨missing, extra⟩ hextra
-    obtain ⟨spec⟩ := pathConsequences_sound c i hm
-    have hsat := saturateWithPaths_sound c i hm spec
-      (((classes.toArray.map fun a => (a, c.table.lookup (.lit a true))).filterMap (·.2)) ++
-       (((aboxSeeds p).individuals.map fun a => c.table.lookup (.nom a true)).filterMap id))
-      extra hextra
-    generalize hstEq : saturateWithPaths c c.index (PathConsequences.build c c.index)
-        (Relevance.build c c.index)
-        (((classes.toArray.map fun a => (a, c.table.lookup (.lit a true))).filterMap (·.2)) ++
-         (((aboxSeeds p).individuals.map fun a => c.table.lookup (.nom a true)).filterMap id))
-        extra = st at hsat
-    have hresOk : Q (classes.toArray.map (fun a => (a, c.table.lookup (.lit a true))),
-        statusWithPaths c c.index (PathConsequences.build c c.index) st, {}) := by
-      intro hsub'
-      unfold subsumers at hsub'
-      rw [statusWithPaths_state'] at hsub'
-      cases hno : st.nodeOf[idx]? with
-      | none => rw [hno] at hsub'; dsimp only at hsub'; simp [Id.run_pure] at hsub'
-      | some v =>
-        rw [hno] at hsub'; dsimp only at hsub'
-        obtain ⟨sc, hs⟩ := hsat
-        obtain ⟨hvlt, hvrep, hvsc⟩ := hs.nodeOfSound idx v hno
-        have hprem : nodePremise c i st.rep sc v x := by
-          refine ⟨?_, by simp [hvsc]⟩
-          rw [hvrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)]
-          exact hx
-        let P (out : Array IRI) : Prop := ∀ cls ∈ out.toList, i.classes cls x
-        have hall : P (do
-            let __s ← forIn (st.labelList.getD v #[]) #[] fun j __s =>
-              match c.table.nodes.getD j .top with
-              | .lit a_1 true =>
-                if signature.contains a_1 = true then pure (ForInStep.yield (__s.push a_1))
-                else pure (ForInStep.yield __s)
-              | _ => pure (ForInStep.yield __s)
-            pure __s : Id _).run := by
-          apply forIn_array_inv (P := P) (fun _ h => by simp at h)
-          intro j hj out hout
-          cases hnd : c.table.nodes.getD j .top with
-          | lit cls pos =>
-            cases pos with
-            | false => simp only [Id.run_pure]; exact hout
-            | true =>
-              by_cases hsig : signature.contains cls = true
-              · simp only [hsig, ↓reduceIte, Id.run_pure]
-                intro cls' hcls'
-                simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hcls'
-                rcases hcls' with h0 | rfl
-                · exact hout cls' h0
-                · have hjH := hs.labelListSound hvlt hj x hprem
-                  have hjlt : j < c.table.nodes.size := Classical.byContradiction fun hge => by
-                    have : c.table.nodes.getD j .top = .top := by
-                      simp [Array.getD_eq_getD_getElem?, Nat.le_of_not_lt hge]
-                    rw [this] at hnd; cases hnd
-                  have hnode : c.table.nodes[j]? = some (.lit cls' true) := by
-                    have h1 := Array.getElem?_eq_getElem hjlt
-                    have h2 : c.table.nodes.getD j .top = c.table.nodes[j] := by
-                      simp [Array.getD_eq_getD_getElem?, h1]
-                    exact h1.trans (congrArg some (h2.symm.trans hnd))
-                  rw [c.concept_of_node_lit hnode] at hjH
-                  exact hjH
-              · dsimp only; rw [ite_eq_right hsig]; simp only [Id.run_pure]; exact hout
-          | _ => simp only [Id.run_pure]; exact hout
-        exact hall b hsub'
-    refine id_bind_const' (P := Q) fun _ =>
-      id_bind_const' (P := Q) fun _ => ?_
-    by_cases hne : (!p.negObjAssertions.isEmpty) = true
-    · rw [ite_eq_left hne]
-      refine id_bind_const' (P := Q) fun _ => ?_
-      split <;> exact hresOk
-    · rw [ite_eq_right hne]
-      split <;> exact hresOk
+  unfold subsumers at hsub
+  cases hno : res.state.nodeOf[idx]? with
+  | none => rw [hno] at hsub; dsimp only at hsub; simp [Id.run_pure] at hsub
+  | some v =>
+    rw [hno] at hsub; dsimp only at hsub
+    have hidxH : holds i x (c.concept idx) := by
+      rw [c.concept_eq_of_getElem? (Table.lookup_spec hlook)]; exact hx
+    let P (out : Array IRI) : Prop := ∀ cls ∈ out.toList, i.classes cls x
+    have hall : P (do
+        let __s ← forIn (res.state.labelList.getD v #[]) #[] fun j __s =>
+          match c.table.nodes.getD j .top with
+          | .lit a_1 true =>
+            if signature.contains a_1 = true then pure (ForInStep.yield (__s.push a_1))
+            else pure (ForInStep.yield __s)
+          | _ => pure (ForInStep.yield __s)
+        pure __s : Id _).run := by
+      apply forIn_array_inv (P := P) (fun _ h => by simp at h)
+      intro j hj out hout
+      cases hnd : c.table.nodes.getD j .top with
+      | lit cls pos =>
+        cases pos with
+        | false => simp only [Id.run_pure]; exact hout
+        | true =>
+          by_cases hsig : signature.contains cls = true
+          · simp only [hsig, ↓reduceIte, Id.run_pure]
+            intro cls' hcls'
+            simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hcls'
+            rcases hcls' with h0 | rfl
+            · exact hout cls' h0
+            · have hjH := hfacts.labelList idx v hno j hj x hidxH
+              have hjlt : j < c.table.nodes.size := Classical.byContradiction fun hge => by
+                have : c.table.nodes.getD j .top = .top := by
+                  simp [Array.getD_eq_getD_getElem?, Nat.le_of_not_lt hge]
+                rw [this] at hnd; cases hnd
+              have hnode : c.table.nodes[j]? = some (.lit cls' true) := by
+                have h1 := Array.getElem?_eq_getElem hjlt
+                have h2 : c.table.nodes.getD j .top = c.table.nodes[j] := by
+                  simp [Array.getD_eq_getD_getElem?, h1]
+                exact h1.trans (congrArg some (h2.symm.trans hnd))
+              rw [c.concept_of_node_lit hnode] at hjH
+              exact hjH
+          · dsimp only; rw [ite_eq_right hsig]; simp only [Id.run_pure]; exact hout
+      | _ => simp only [Id.run_pure]; exact hout
+    exact hall b hsub
 
-/-- Certified satisfiability of a non-critical, non-clashed named class in `run`. -/
-theorem certified_run_noncritical_sat (c : CoreTBox p) (classes : List IRI)
-    {a : IRI} {idx v : Nat}
-    (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosedStrict c (run c classes).2.state (run c classes).2.critical = true)
-    (hlook : c.table.lookup (.lit a true) = some idx)
-    (hno : (run c classes).2.state.nodeOf[idx]? = some v)
-    (hact : ActiveNode (run c classes).2.state (run c classes).2.critical v) :
-    ∃ (i : Interpretation datatypeMap), p.Models i ∧ ∃ x, i.classes a x := by
-  have hcore := certifyCoreProblem_sound c hcoreB
-  have hcl := certifySatClosedStrict_sound c hcore hcert
-  obtain ⟨hm, hholds, _⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosedStrict_rootSomeOk c hcore hcert _ hact)
-  have hrep : (run c classes).2.state.rep.getD v 0 = idx := (hcl.nodeOfWf idx v hno).2
-  rw [hrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)] at hholds
-  exact ⟨_, hm, _, hholds⟩
-
-/-- End-to-end soundness and completeness for non-critical classes in `run`:
-    for a certified saturated graph, a core named class `b ∈ signature` is returned by
-    `subsumers` for `a` iff `a ⊑ b` holds in every model of `p`. -/
-theorem certified_run_noncritical_subsumers_iff (c : CoreTBox p) (classes : List IRI)
+/-- End-to-end soundness and completeness for non-critical classes in any certified `Result`. -/
+theorem certified_noncritical_subsumers_iff (c : CoreTBox p) (res : Result)
     (signature : Std.HashSet IRI) {a b : IRI} {idx v : Nat}
+    (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound c res.state i)
     (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosedStrict c (run c classes).2.state (run c classes).2.critical = true)
+    (hcert : certifySatClosedStrict c res.state res.critical = true)
     (hlook : c.table.lookup (.lit a true) = some idx)
-    (hno : (run c classes).2.state.nodeOf[idx]? = some v)
-    (hact : ActiveNode (run c classes).2.state (run c classes).2.critical v)
+    (hno : res.state.nodeOf[idx]? = some v)
+    (hact : ActiveNode res.state res.critical v)
     (hcoreB_cls : isCoreClassIRI b = true)
     (hsigB : b ∈ signature) :
-    b ∈ (subsumers c (run c classes).2 signature idx).toList ↔
+    b ∈ (subsumers c res signature idx).toList ↔
       ∀ (i : Interpretation datatypeMap), p.Models i → ∀ x, i.classes a x → i.classes b x := by
   constructor
   · intro hsub i hm x hx
-    exact run_subsumers_sound c i hm classes signature hlook hsub x hx
+    exact satFacts_subsumers_sound c i res signature (hfacts i hm) hlook hsub x hx
   · intro hent
     have hcore := certifyCoreProblem_sound c hcoreB
     have hcl := certifySatClosedStrict_sound c hcore hcert
     obtain ⟨_, _, hcomp⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosedStrict_rootSomeOk c hcore hcert _ hact)
-    have hrep : (run c classes).2.state.rep.getD v 0 = idx := (hcl.nodeOfWf idx v hno).2
-    have hconc : c.concept ((run c classes).2.state.rep.getD v 0) = .lit a true := by
-      rw [hrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)]
-    obtain ⟨j, hj, hcj⟩ := hcomp b hcoreB_cls fun i hm x hx =>
-      hent i hm x (by rw [hconc] at hx; exact hx)
-    exact subsumers_mem_of_label c hcl hno hact hj hcj hsigB
-
-/-- End-to-end soundness and completeness for non-critical classes in `runWithABox`. -/
-theorem certified_runWithABox_noncritical_subsumers_iff (c : CoreTBox p) (classes : List IRI)
-    (signature : Std.HashSet IRI) {a b : IRI} {idx v : Nat}
-    (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosedStrict c (runWithABox c classes (aboxSeeds p)).2.1.state
-      (runWithABox c classes (aboxSeeds p)).2.1.critical = true)
-    (hlook : c.table.lookup (.lit a true) = some idx)
-    (hno : (runWithABox c classes (aboxSeeds p)).2.1.state.nodeOf[idx]? = some v)
-    (hact : ActiveNode (runWithABox c classes (aboxSeeds p)).2.1.state
-      (runWithABox c classes (aboxSeeds p)).2.1.critical v)
-    (hcoreB_cls : isCoreClassIRI b = true)
-    (hsigB : b ∈ signature) :
-    b ∈ (subsumers c (runWithABox c classes (aboxSeeds p)).2.1 signature idx).toList ↔
-      ∀ (i : Interpretation datatypeMap), p.Models i → ∀ x, i.classes a x → i.classes b x := by
-  constructor
-  · intro hsub i hm x hx
-    exact runWithABox_subsumers_sound c i hm classes signature hlook hsub x hx
-  · intro hent
-    have hcore := certifyCoreProblem_sound c hcoreB
-    have hcl := certifySatClosedStrict_sound c hcore hcert
-    obtain ⟨_, _, hcomp⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosedStrict_rootSomeOk c hcore hcert _ hact)
-    have hrep : (runWithABox c classes (aboxSeeds p)).2.1.state.rep.getD v 0 = idx :=
+    have hrep : res.state.rep.getD v 0 = idx :=
       (hcl.nodeOfWf idx v hno).2
-    have hconc : c.concept ((runWithABox c classes (aboxSeeds p)).2.1.state.rep.getD v 0) = .lit a true := by
+    have hconc : c.concept (res.state.rep.getD v 0) = .lit a true := by
       rw [hrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)]
     obtain ⟨j, hj, hcj⟩ := hcomp b hcoreB_cls fun i hm x hx =>
       hent i hm x (by rw [hconc] at hx; exact hx)
@@ -1503,96 +1395,42 @@ theorem subsumers_mem_signature (c : CoreTBox p) (res : Result)
       | _ => simp only [Id.run_pure]; exact hout
     exact hall b hb
 
-/-- Soundness for clashed named classes in `runWithABox`. -/
-theorem runWithABox_clashed_unsat (c : CoreTBox p) (i : Interpretation datatypeMap)
-    (hm : p.Models i) (classes : List IRI) {a : IRI} {idx v : Nat}
+/-- Soundness for clashed named classes given certified saturation facts `SatCheck.SatFactsSound`. -/
+theorem satFacts_clashed_unsat (c : CoreTBox p) (i : Interpretation datatypeMap)
+    (st : State) (hfacts : SatCheck.SatFactsSound c st i)
+    {a : IRI} {idx v : Nat}
     (hlook : c.table.lookup (.lit a true) = some idx)
-    (hno : (runWithABox c classes (aboxSeeds p)).2.1.state.nodeOf[idx]? = some v)
-    (hcl : (runWithABox c classes (aboxSeeds p)).2.1.state.clashed.getD v false = true) :
+    (hno : st.nodeOf[idx]? = some v)
+    (hvlt : v < st.rep.size)
+    (hcl : st.clashed.getD v false = true) :
     ∀ x, ¬ i.classes a x := by
   intro x hx
-  let Pex (me : Bool × Array (Nat × Nat)) : Prop :=
-    ∀ sl ∈ me.2.toList, ∀ y, holds i y (c.concept sl.1) → holds i y (c.concept sl.2)
-  let Q (res : Array (IRI × Option Nat) × Result × ABoxStatus) : Prop :=
-    res.2.1.state.nodeOf[idx]? = some v → res.2.1.state.clashed.getD v false = true → False
-  suffices hQ : Q (runWithABox c classes (aboxSeeds p)) from hQ hno hcl
-  unfold runWithABox; dsimp only
-  refine id_bind_inv Pex Q ?_ ?_
-  · apply forIn_list_inv (P := Pex) (fun _ h => by simp at h)
-    intro ac hac ⟨miss, ex⟩ hex
-    cases h1 : c.table.lookup (.nom ac.1 true) with
-    | none => simp only [Id.run_pure]; exact hex
-    | some n =>
-      cases h2 : c.table.lookup ac.2 with
-      | none => simp only [Id.run_pure]; exact hex
-      | some l =>
-        simp only [Id.run_pure]
-        intro sl hsl y hy
-        simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hsl
-        rcases hsl with h0 | rfl
-        · exact hex sl h0 y hy
-        · rw [c.concept_eq_of_getElem? (Table.lookup_spec h1)] at hy
-          rw [c.concept_eq_of_getElem? (Table.lookup_spec h2)]
-          have hyEq : y = i.individuals ac.1 := hy
-          rw [hyEq]
-          exact aboxSeeds_labels_sound i hm hac
-  · intro ⟨missing, extra⟩ hextra
-    obtain ⟨spec⟩ := pathConsequences_sound c i hm
-    have hsat := saturateWithPaths_sound c i hm spec
-      (((classes.toArray.map fun a => (a, c.table.lookup (.lit a true))).filterMap (·.2)) ++
-       (((aboxSeeds p).individuals.map fun a => c.table.lookup (.nom a true)).filterMap id))
-      extra hextra
-    generalize hstEq : saturateWithPaths c c.index (PathConsequences.build c c.index)
-        (Relevance.build c c.index)
-        (((classes.toArray.map fun a => (a, c.table.lookup (.lit a true))).filterMap (·.2)) ++
-         (((aboxSeeds p).individuals.map fun a => c.table.lookup (.nom a true)).filterMap id))
-        extra = st at hsat
-    have hresOk : Q (classes.toArray.map (fun a => (a, c.table.lookup (.lit a true))),
-        statusWithPaths c c.index (PathConsequences.build c c.index) st, {}) := by
-      intro hno' hcl'
-      rw [statusWithPaths_state'] at hno' hcl'
-      obtain ⟨sc, hs⟩ := hsat
-      obtain ⟨hvlt, hvrep, hvsc⟩ := hs.nodeOfSound idx v hno'
-      have hprem : nodePremise c i st.rep sc v x := by
-        refine ⟨?_, by simp [hvsc]⟩
-        rw [hvrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)]
-        exact hx
-      exact hs.clashedSound v hvlt hcl' x hprem
-    refine id_bind_const' (P := Q) fun _ =>
-      id_bind_const' (P := Q) fun _ => ?_
-    by_cases hne : (!p.negObjAssertions.isEmpty) = true
-    · rw [ite_eq_left hne]
-      refine id_bind_const' (P := Q) fun _ => ?_
-      split <;> exact hresOk
-    · rw [ite_eq_right hne]
-      split <;> exact hresOk
+  have hidxH : holds i x (c.concept idx) := by
+    rw [c.concept_eq_of_getElem? (Table.lookup_spec hlook)]; exact hx
+  exact hfacts.clashed idx v hno hvlt hcl x hidxH
 
-/-- Certified satisfiability of a non-critical, non-clashed named class in `runWithABox`. -/
-theorem certified_runWithABox_noncritical_sat (c : CoreTBox p) (classes : List IRI)
+/-- Certified satisfiability of a non-critical, non-clashed named class in any certified `Result`. -/
+theorem certified_noncritical_sat (c : CoreTBox p) (res : Result)
     {a : IRI} {idx v : Nat}
     (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosedStrict c (runWithABox c classes (aboxSeeds p)).2.1.state
-      (runWithABox c classes (aboxSeeds p)).2.1.critical = true)
+    (hcert : certifySatClosedStrict c res.state res.critical = true)
     (hlook : c.table.lookup (.lit a true) = some idx)
-    (hno : (runWithABox c classes (aboxSeeds p)).2.1.state.nodeOf[idx]? = some v)
-    (hact : ActiveNode (runWithABox c classes (aboxSeeds p)).2.1.state
-      (runWithABox c classes (aboxSeeds p)).2.1.critical v) :
+    (hno : res.state.nodeOf[idx]? = some v)
+    (hact : ActiveNode res.state res.critical v) :
     ∃ (i : Interpretation datatypeMap), p.Models i ∧ ∃ x, i.classes a x := by
   have hcore := certifyCoreProblem_sound c hcoreB
   have hcl := certifySatClosedStrict_sound c hcore hcert
   obtain ⟨hm, hholds, _⟩ := unravel_root_sat_and_complete c hcl hcore hact (certifySatClosedStrict_rootSomeOk c hcore hcert _ hact)
-  have hrep : (runWithABox c classes (aboxSeeds p)).2.1.state.rep.getD v 0 = idx :=
+  have hrep : res.state.rep.getD v 0 = idx :=
     (hcl.nodeOfWf idx v hno).2
   rw [hrep, c.concept_eq_of_getElem? (Table.lookup_spec hlook)] at hholds
   exact ⟨_, hm, _, hholds⟩
 
-/-- Certified ontology satisfiability from any active node in `runWithABox`. -/
-theorem certified_runWithABox_sat_of_active (c : CoreTBox p) (classes : List IRI) {v : Nat}
+/-- Certified ontology satisfiability from any active node in any certified `Result`. -/
+theorem certified_sat_of_active (c : CoreTBox p) (res : Result) {v : Nat}
     (hcoreB : certifyCoreProblem c = true)
-    (hcert : certifySatClosedStrict c (runWithABox c classes (aboxSeeds p)).2.1.state
-      (runWithABox c classes (aboxSeeds p)).2.1.critical = true)
-    (hact : ActiveNode (runWithABox c classes (aboxSeeds p)).2.1.state
-      (runWithABox c classes (aboxSeeds p)).2.1.critical v) :
+    (hcert : certifySatClosedStrict c res.state res.critical = true)
+    (hact : ActiveNode res.state res.critical v) :
     ∃ (i : Interpretation datatypeMap), p.Models i := by
   have hcore := certifyCoreProblem_sound c hcoreB
   have hcl := certifySatClosedStrict_sound c hcore hcert

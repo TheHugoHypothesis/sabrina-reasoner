@@ -446,11 +446,16 @@ private def pathsMode (path : String) (runSat : Bool) : IO UInt32 := do
       ((abox.individuals.map fun a => core.table.lookup (.nom a true)).filterMap id)
     let rel := Relevance.build core ix
     let cfg := SatConfig.build core ix
+    let lt := LogTables.build core paths.conclMeta
     let mut st0 : State := {}
-    for s in seeds do st0 := (st0.ensureWitness s #[] cfg.initial).2
+    let mut log0 : Array SatCheck.SatStep := #[]
+    for s in seeds do
+      let (_, st', log') := st0.ensureWitness lt s #[] cfg.initial log0
+      st0 := st'
+      log0 := log'
     let budget := max 20_000_000 (core.table.concepts.size * core.table.concepts.size * 16)
-    let (st1, msLoop) ← timedIO fun _ =>
-      satLoop core ix paths rel cfg budget { st := st0, qi := 0, pi := 0, forward := {}, clashDirty := true }
+    let ((st1, log1), msLoop) ← timedIO fun _ =>
+      satLoop core ix paths rel cfg lt budget { st := st0, qi := 0, pi := 0, forward := {}, clashDirty := true, log := log0 }
     let initSet : Std.HashSet Nat := cfg.initial.foldl (·.insert ·) {}
     let mut totalPF := 0
     let mut deadPF := 0
@@ -490,8 +495,8 @@ private def pathsMode (path : String) (runSat : Bool) : IO UInt32 := do
     for v in [0:st1.rep.size] do
       totalEdges := totalEdges + (st1.out.getD v #[]).size
       totalLabels := totalLabels + (st1.labelList.getD v #[]).size
-    let (st2, msWeaken) ← timedIO fun _ =>
-      allWeakenRounds core ix paths rel cfg (allWeakenCands core) budget 8 st1
+    let ((st2, _), msWeaken) ← timedIO fun _ =>
+      allWeakenRounds core ix paths rel cfg lt (allWeakenCands core) budget 8 st1 log1
     let (res, msStatus) ← timedIO fun _ => statusWithPaths core ix paths st2
     line "paths_sat" [
       ("ms_loop", toJson msLoop), ("ms_weaken", toJson msWeaken), ("ms_status", toJson msStatus),

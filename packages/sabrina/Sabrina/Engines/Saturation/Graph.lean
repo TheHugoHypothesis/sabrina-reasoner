@@ -1,5 +1,6 @@
 import Sabrina.Calculi.Saturation.State
 import Sabrina.Calculi.Saturation.RoleAuto
+import Sabrina.Kernel.SatCheck
 
 /-!
 # Global saturation graph
@@ -24,8 +25,56 @@ namespace Sabrina.OWL2.SatGraph
 
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Interned
+open Sabrina.OWL2.SatGraph.SatCheck
 
 variable {p : Problem}
+
+/-- Precomputed read-only index tables for emitting `SatCheck.SatStep` justifications in O(1). -/
+structure LogTables where
+  tboxIdx : Std.HashMap (Nat × Nat) Nat := {}
+  /-- Maps `selfConceptId` (`∃r.Self`) to `(reflIdx, roleId)` for `SatStep.reflLoop` + `selfIntro`. -/
+  reflInfo : Std.HashMap Nat (Nat × Nat) := {}
+  irreflIdx : Std.HashMap Nat Nat := {}
+  asymIdx : Std.HashMap Nat Nat := {}
+  disjIdx : Std.HashMap (Nat × Nat) Nat := {}
+  allNodeId : Std.HashMap (Nat × Nat) Nat := {}
+  funcNodeId : Std.HashMap (Nat × Nat) Nat := {}
+  topId? : Option Nat := none
+  /-- For `PathConsequences.buildFromAuto`: maps `(initQ, query)` to array of
+      `(r, seedConcept, conclLabel, isAll, toldAllId?)`. -/
+  pathConclMeta : Std.HashMap (Nat × Nat) (Array (Nat × Nat × Nat × Bool × Option Nat)) := {}
+
+def LogTables.build (c : CoreTBox p)
+    (pathConclMeta : Std.HashMap (Nat × Nat) (Array (Nat × Nat × Nat × Bool × Option Nat)) := {}) :
+    LogTables := Id.run do
+  let t := c.table
+  let mut tboxIdx : Std.HashMap (Nat × Nat) Nat := {}
+  for idx in [0:c.tbox.size] do
+    tboxIdx := tboxIdx.insert c.tbox[idx]! idx
+  let mut reflInfo : Std.HashMap Nat (Nat × Nat) := {}
+  for idx in [0:c.reflexive.size] do
+    let ρ := c.reflexive[idx]!
+    if let some rOri := t.roles[ρ]? then
+      if let some nid := t.lookup (.self rOri true) then
+        reflInfo := reflInfo.insert nid (idx, ρ)
+  let mut irreflIdx : Std.HashMap Nat Nat := {}
+  for idx in [0:c.irreflexive.size] do
+    irreflIdx := irreflIdx.insert c.irreflexive[idx]! idx
+  let mut asymIdx : Std.HashMap Nat Nat := {}
+  for idx in [0:c.asymmetric.size] do
+    asymIdx := asymIdx.insert c.asymmetric[idx]! idx
+  let mut disjIdx : Std.HashMap (Nat × Nat) Nat := {}
+  for idx in [0:c.disjoint.size] do
+    disjIdx := disjIdx.insert c.disjoint[idx]! idx
+  let mut allNodeId : Std.HashMap (Nat × Nat) Nat := {}
+  let mut funcNodeId : Std.HashMap (Nat × Nat) Nat := {}
+  for nid in [0:t.nodes.size] do
+    match t.nodes[nid]! with
+    | .all s g => allNodeId := allNodeId.insert (s, g) nid
+    | .max 1 r d => funcNodeId := funcNodeId.insert (r, d) nid
+    | _ => pure ()
+  return { tboxIdx, reflInfo, irreflIdx, asymIdx, disjIdx, allNodeId, funcNodeId
+           topId? := t.lookup .top, pathConclMeta }
 
 /-- Flatten nested unions for local unit propagation. The table size bounds descent
     because interned children precede their parent. -/
@@ -74,15 +123,30 @@ def propagateUnit (ix : DisjunctionIndex) (lab : Std.HashSet Nat) (d : Nat) :
   return some remaining
 
 @[noinline] def resolveUnits (ix : DisjunctionIndex) (lab : Std.HashSet Nat)
-    (node : Nat) (clauses : Array Nat) (st : State) : State := Id.run do
+    (node : Nat) (clauses : Array Nat) (st : State) (log : Array SatStep) :
+    State × Array SatStep := Id.run do
   let mut st := st
+  let mut log := log
   for d in clauses do
     if lab.contains d then
       match propagateUnit ix lab d with
-      | some (some a) => st := { st with queue := st.queue.push node a }
-      | some none => st := { st with clashed := st.clashed.set! node true }
+      | some (some a) =>
+        let mut duals : Array (Nat × Nat) := #[]
+        for alt in ix.alternatives.getD d #[] do
+          if alt != a then
+            if let some nd := ix.complement.getD alt none then
+              if lab.contains nd then duals := duals.push (alt, nd)
+        st := { st with queue := st.queue.push node a }
+        log := log.push (.unitProp node d a duals)
+      | some none =>
+        let mut duals : Array (Nat × Nat) := #[]
+        for alt in ix.alternatives.getD d #[] do
+          if let some nd := ix.complement.getD alt none then
+            if lab.contains nd then duals := duals.push (alt, nd)
+        st := { st with clashed := st.clashed.set! node true }
+        log := log.push (.clashUnit node d duals)
       | none => pure ()
-  return st
+  return (st, log)
 
 /-- Collect `(id, role)` for `.some r f` / `.min 1 r f` appearing in TBox antecedents. -/
 def collectAntecedentExistentials (t : Table) : Nat → List Nat → Std.HashSet Nat →
@@ -206,10 +270,10 @@ theorem scopedWitness_iff {dm : Sabrina.OWL2.DatatypeMap}
 @[noinline] def State.addDisjWatch (st : State) (vl vr v i : Nat) : State :=
   { st with disjWatch := modifyPushPair (modifyPushPair st.disjWatch vl v i) vr v i }
 
-def State.ensureWitness (st : State) (f : Nat) (scope : Array Nat)
-    (initial : Array Nat) : Nat × State := Id.run do
+def State.ensureWitness (st : State) (lt : LogTables) (f : Nat) (scope : Array Nat)
+    (initial : Array Nat) (log : Array SatStep) : Nat × State × Array SatStep := Id.run do
   let existing := if scope.isEmpty then st.nodeOf[f]? else st.scopedNodes[(f, scope)]?
-  if let some v := existing then return (v, st)
+  if let some v := existing then return (v, st, log)
   let v := st.rep.size
   let mut st := { st with
     rep := st.rep.push f, universals := st.universals.push #[], functional := st.functional.push #[], loops := st.loops.push {}
@@ -217,11 +281,19 @@ def State.ensureWitness (st : State) (f : Nat) (scope : Array Nat)
     labels := st.labels.push {}, labelList := st.labelList.push #[]
     out := st.out.push #[], inn := st.inn.push #[], clashed := st.clashed.push false
     queue := st.queue.push v f }
+  let mut log := (log.push (.newNode f scope)).push (.seedRep v)
   if scope.isEmpty then st := { st with nodeOf := st.nodeOf.insert f v }
   else st := { st with scopedNodes := st.scopedNodes.insert (f, scope) v }
-  for tp in initial do st := { st with queue := st.queue.push v tp }
-  for g in scope do st := { st with queue := st.queue.push v g }
-  return (v, st)
+  for tp in initial do
+    st := { st with queue := st.queue.push v tp }
+    if lt.topId? == some tp then
+      log := log.push (.top v tp)
+    else if let some (rIdx, ρ) := lt.reflInfo[tp]? then
+      log := (log.push (.reflLoop v rIdx ρ)).push (.selfIntro v tp ρ)
+  for idx in [0:scope.size] do
+    st := { st with queue := st.queue.push v scope[idx]! }
+    log := log.push (.seedScope v idx)
+  return (v, st, log)
 
 /-- Two qualifying successors of an at-most-one restriction coincide. -/
 theorem functionalWitness_eq {dm : Sabrina.OWL2.DatatypeMap}
@@ -309,62 +381,94 @@ def State.scopeFor (st : State) (ix : CoreTBox.Index) (rsub : RoleSubTable) (v r
 
 /-- Form equality groups from at-most-one restrictions and already known qualifier labels.
     Each merge is permanent. A representative shared by the graph alone proves no equality. -/
-def State.mergeFunctional (st : State) (ix : CoreTBox.Index) (rsub : RoleSubTable) (v : Nat) :
-    Array WitnessEdge := Id.run do
+def State.mergeFunctional (st : State) (lt : LogTables) (ix : CoreTBox.Index) (rsub : RoleSubTable)
+    (v : Nat) (log : Array SatStep) : Array WitnessEdge × Array SatStep := Id.run do
   let mut edges := st.out.getD v #[]
+  let mut log := log
   for (r, d) in st.functional.getD v #[] do
-    let groups := edges.foldl (init := ({} : Std.HashSet Nat)) fun acc edge =>
+    let mut groupRepIdx : Std.HashMap Nat Nat := {}
+    for idx in [0:edges.size] do
+      let edge := edges[idx]!
       if edge.count == 1 && rsub.sub ix edge.role r &&
-          (st.labels.getD edge.target {}).contains d then acc.insert edge.group else acc
-    if groups.size > 1 then
-      let group := groups.toArray.foldl min edges.size
+          (st.labels.getD edge.target {}).contains d then
+        if !groupRepIdx.contains edge.group then
+          groupRepIdx := groupRepIdx.insert edge.group idx
+    if groupRepIdx.size > 1 then
+      let mut minG := edges.size
+      let mut minIdx := 0
+      for (g, idx) in groupRepIdx do
+        if g < minG then
+          minG := g
+          minIdx := idx
+      if let some funcId := lt.funcNodeId[(r, d)]? then
+        for (g, idx) in groupRepIdx do
+          if g != minG then
+            log := log.push (.mergeGroups v funcId minIdx idx)
       edges := edges.map fun edge =>
-        if groups.contains edge.group then { edge with group } else edge
-  return edges
+        if groupRepIdx.contains edge.group then { edge with group := minG } else edge
+  return (edges, log)
+
+/-- Find the `allId` on `v` justifying `g ∈ scopeFor v role`. -/
+def findScopeAllId (st : State) (lt : LogTables) (ix : CoreTBox.Index) (rsub : RoleSubTable)
+    (v role g : Nat) : Option Nat := Id.run do
+  for (s, g') in st.universals.getD v #[] do
+    if g' == g && rsub.sub ix role s then
+      if let some allId := lt.allNodeId[(s, g)]? then
+        return some allId
+  return none
 
 /-- Compute scopes over entire equality groups before redirecting their edges together. -/
-def State.refineEdges (st : State) (ix : CoreTBox.Index) (rsub : RoleSubTable) (v : Nat)
-    (initial : Array Nat) : State × Array WitnessEdge := Id.run do
+def State.refineEdges (st : State) (lt : LogTables) (ix : CoreTBox.Index) (rsub : RoleSubTable) (v : Nat)
+    (initial : Array Nat) (log : Array SatStep) : State × Array WitnessEdge × Array SatStep := Id.run do
   let mut st := st
+  let mut log := log
   if (st.functional.getD v #[]).isEmpty then
     let mut edges := st.out.getD v #[]
     for i in [0:edges.size] do
       let edge := edges[i]!
       let scope := st.scopeFor ix rsub v edge.role
       if scope.all (st.labels.getD edge.target {}).contains then continue
-      let (target, next) := st.ensureWitness edge.filler scope initial
+      let (target, next, log1) := st.ensureWitness lt edge.filler scope initial log
       st := next
+      log := log1
+      let scopeJusts := scope.map fun g => (i, findScopeAllId st lt ix rsub v edge.role g)
+      log := log.push (.redirectGroup v edge.group target (i, none) scopeJusts)
       edges := edges.set! i { edge with target }
-    return (st, edges)
-  let mut edges := st.mergeFunctional ix rsub v
+    return (st, edges, log)
+  let (edges0, log0) := st.mergeFunctional lt ix rsub v log
+  let mut edges := edges0
+  log := log0
   let mut groups : Std.HashMap Nat (Array Nat) := {}
   for i in [0:edges.size] do
     groups := groups.alter edges[i]!.group (fun ids => some ((ids.getD #[]).push i))
-  for (_, members) in groups do
+  for (grp, members) in groups do
     let first := edges[members[0]!]!
     let mut seed := first.filler
+    let mut seedIdx := members[0]!
     let mut required : Std.HashSet Nat := {}
     for i in members do
       let edge := edges[i]!
-      seed := min seed edge.filler
+      if edge.filler < seed then
+        seed := edge.filler
+        seedIdx := i
       required := required.insert edge.filler
       for g in st.scopeFor ix rsub v edge.role do required := required.insert g
     if members.all (fun i => edges[i]!.target == first.target) &&
         required.toArray.all (st.labels.getD first.target {}).contains then continue
     let scope := ((required.toList.filter (· != seed)).mergeSort (· ≤ ·)).toArray
-    let (target, next) := st.ensureWitness seed scope initial
+    let (target, next, log1) := st.ensureWitness lt seed scope initial log
     st := next
+    log := log1
+    let scopeJusts : Array (Nat × Option Nat) := scope.map fun d => Id.run do
+      for i in members do
+        if edges[i]!.filler == d then return (i, none)
+      for i in members do
+        if let some allId := findScopeAllId st lt ix rsub v edges[i]!.role d then
+          return (i, some allId)
+      return (seedIdx, none)
+    log := log.push (.redirectGroup v grp target (seedIdx, none) scopeJusts)
     for i in members do edges := edges.modify i fun edge => { edge with target }
-  return (st, edges)
-
-/-- Roles that may acquire edges through a chain, including converse and super-roles. -/
-def chainRoles (c : CoreTBox p) (ix : CoreTBox.Index) : Std.HashSet Nat := Id.run do
-  let mut roles := {}
-  for chain in p.chains do
-    if let some r := c.table.lookupRole (chain.head, false) then
-      for s in (ix.superRoles.getD r #[]) ++ (ix.superRoles.getD (ix.inverse.getD r r) #[]) do
-        roles := roles.insert s
-  return roles
+  return (st, edges, log)
 
 structure PathConsequences where
   /-- Certified per-role chain automaton, when `p.chains` is non-empty and regular. -/
@@ -387,21 +491,9 @@ structure PathConsequences where
   conclByState : Array (Std.HashMap Nat (Array Nat)) := #[]
   /-- True iff state `q` has at least one incoming reverse transition in `revStepByState`. -/
   canStepBack : Array Bool := #[]
-
-/-- Reachable automaton states from `start` via bounded BFS on `auto.stepList`. -/
-def autoReachableStates (auto : RoleAuto) (start : Nat) : Array Nat := Id.run do
-  if start ≥ auto.numStates then return #[]
-  let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert start
-  let mut queue : Array Nat := #[start]
-  let mut head : Nat := 0
-  while head < queue.size do
-    let q := queue[head]!
-    head := head + 1
-    for (_, q') in auto.stepList.getD q #[] do
-      if q' < auto.numStates && !seen.contains q' then
-        seen := seen.insert q'
-        queue := queue.push q'
-  return queue
+  /-- Metadata for emitting `SatCheck` path derivations from `(initQ, query)`:
+      `(r, seedConcept, conclLabel, isAll, toldAllId?)`. -/
+  conclMeta : Std.HashMap (Nat × Nat) (Array (Nat × Nat × Nat × Bool × Option Nat)) := {}
 
 /-- Active edge roles: roles that can actually appear on `st.inn` or `st.loops` during saturation. -/
 def activeEdgeRoles (c : CoreTBox p) (ix : CoreTBox.Index) : Std.HashSet Nat := Id.run do
@@ -590,7 +682,7 @@ def PathConsequences.buildFromAuto (c : CoreTBox p) (ix : CoreTBox.Index) (auto 
   let disj := DisjunctionIndex.build t
   let equivRep : Array Nat := (Array.range t.roles.size).map (equivRoleRep ix t.roles.size)
   let toldPreds := toldOnlyAllPreds c ix
-  let mut existentials : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  let mut existentials : Std.HashMap Nat (Array (Nat × Nat × Option Nat)) := {}
   let mut invUniversals : Std.HashMap Nat (Array (Nat × Nat)) := {}
   -- 1. Antecedent-relevant existentials (and disjunction-refuting existentials) on affected roles.
   let witnessed := witnessedRestrictions c disj
@@ -604,7 +696,7 @@ def PathConsequences.buildFromAuto (c : CoreTBox p) (ix : CoreTBox.Index) (auto 
             match t.nodes[i]! with
             | .some r' f' | .min 1 r' f' =>
               if r' == r && f' == f then
-                existentials := existentials.alter rUse (fun old => some ((old.getD #[]).push (f, i)))
+                existentials := existentials.alter rUse (fun old => some ((old.getD #[]).push (f, i, none)))
             | _ => pure ()
   -- 2. Universals `∀rInv.f` whose inverse role `r` is chain-affected.
   --    When `u = ∀rInv.f` only enters labels via `ix.told[a]`, collapse it into `existentials[rUse]`
@@ -621,7 +713,7 @@ def PathConsequences.buildFromAuto (c : CoreTBox p) (ix : CoreTBox.Index) (auto 
               ps.all (fun a => decide (a < t.nodes.size) && (ix.told.getD a #[]).contains i) then
             for a in ps do
               if a < t.nodes.size && (ix.told.getD a #[]).contains i then
-                existentials := existentials.alter rUse (fun old => some ((old.getD #[]).push (a, f)))
+                existentials := existentials.alter rUse (fun old => some ((old.getD #[]).push (a, f, some i)))
           else
             invUniversals := invUniversals.alter rUse (fun old => some ((old.getD #[]).push (i, f)))
   -- 3. Populate compact active-role minimized per-role automaton transitions, seeds, and conclusions.
@@ -645,19 +737,23 @@ def PathConsequences.buildFromAuto (c : CoreTBox p) (ix : CoreTBox.Index) (auto 
     let accStates : Array Nat := (Array.range d.numStates).filterMap fun cIdx =>
       if d.nullable.getD cIdx false then some (base + cIdx) else none
     let mut seenExF : Std.HashSet Nat := {}
-    for (f, label) in exList do
+    for (f, label, toldAll?) in exList do
       if !seenExF.contains f then
         seenExF := seenExF.insert f
         for q in accStates do
           out := { out with seeds := out.seeds.modify f (·.push (q, f)) }
-      out := { out with conclusions :=
-        out.conclusions.alter (initQ, f) (fun old => some ((old.getD #[]).push label)) }
+      out := { out with
+        conclusions := out.conclusions.alter (initQ, f) (fun old => some ((old.getD #[]).push label))
+        conclMeta := out.conclMeta.alter (initQ, f) (fun old =>
+          some ((old.getD #[]).push (r, f, label, toldAll?.isSome, toldAll?))) }
     for (u, f) in unList do
       let query := t.nodes.size + u
       for q in accStates do
         out := { out with seeds := out.seeds.modify u (·.push (q, query)) }
-      out := { out with conclusions :=
-        out.conclusions.alter (initQ, query) (fun old => some ((old.getD #[]).push f)) }
+      out := { out with
+        conclusions := out.conclusions.alter (initQ, query) (fun old => some ((old.getD #[]).push f))
+        conclMeta := out.conclMeta.alter (initQ, query) (fun old =>
+          some ((old.getD #[]).push (r, u, f, true, none))) }
     nextState := base + d.numStates
   if out.seeds.all Array.isEmpty then out := { out with seeds := #[] }
   return out
@@ -766,14 +862,97 @@ def PathConsequences.finalize (p : PathConsequences) : PathConsequences := Id.ru
       return out
   return { p with seeds := dedupSeeds, revStepByState, revStepByRole, conclByState, canStepBack }
 
-def PathConsequences.build (c : CoreTBox p) (ix : CoreTBox.Index) :
-    PathConsequences :=
+def PathConsequences.buildWithAuto (c : CoreTBox p) (ix : CoreTBox.Index)
+    (auto? : Option RoleAuto) : PathConsequences :=
   if p.chains.isEmpty then {}
   else
-    let raw := match buildCertifiedRoleAuto c ix with
+    let raw := match auto? with
       | some auto => PathConsequences.buildFromAuto c ix auto
       | none => PathConsequences.buildFromChains c ix
     raw.finalize
+
+def PathConsequences.build (c : CoreTBox p) (ix : CoreTBox.Index) :
+    PathConsequences :=
+  if p.chains.isEmpty then {}
+  else PathConsequences.buildWithAuto c ix (buildCertifiedRoleAuto c ix)
+
+/-- Reconstruct a shortest `auto`-accepted witness path from `(v, auto.init[r])` to some `(w, q)`
+    with `auto.nullable[q]` and `seedConcept ∈ st.labels[w]`, emitting `SatStep`s for the path
+    and the concluding existential or universal label at `v`. -/
+def emitPathDerivation (lt : LogTables) (auto : RoleAuto) (st : State)
+    (v r seedConcept conclLabel : Nat) (isAll : Bool) (toldAllId? : Option Nat)
+    (log : Array SatStep) : Array SatStep := Id.run do
+  let q0 := auto.init.getD r 0
+  if q0 ≥ auto.numStates then return log
+  let mut visited : Std.HashSet (Nat × Nat) := ({} : Std.HashSet (Nat × Nat)).insert (v, q0)
+  let mut queue : Array (Nat × Nat) := #[(v, q0)]
+  -- parent[(u, q)] = (prevU, prevQ, isLoop, edgeIdxOrRole)
+  let mut parent : Std.HashMap (Nat × Nat) (Nat × Nat × Bool × Nat) := {}
+  let mut head : Nat := 0
+  let mut found? : Option (Nat × Nat) := none
+  while head < queue.size && found?.isNone do
+    let (u, q) := queue[head]!
+    head := head + 1
+    if auto.nullable.getD q false && (st.labels.getD u {}).contains seedConcept then
+      found? := some (u, q)
+      break
+    let stepMap := auto.step.getD q {}
+    if !stepMap.isEmpty then
+      let edges := st.out.getD u #[]
+      for eIdx in [0:edges.size] do
+        let edge := edges[eIdx]!
+        if let some q' := stepMap[edge.role]? then
+          let key := (edge.target, q')
+          if !visited.contains key then
+            visited := visited.insert key
+            parent := parent.insert key (u, q, false, eIdx)
+            queue := queue.push key
+      for role in st.loops.getD u {} do
+        if let some q' := stepMap[role]? then
+          let key := (u, q')
+          if !visited.contains key then
+            visited := visited.insert key
+            parent := parent.insert key (u, q, true, role)
+            queue := queue.push key
+  let some (w, qf) := found? | return log
+  let factConcept := toldAllId?.getD seedConcept
+  let mut log := log
+  if let some allId := toldAllId? then
+    if let some tIdx := lt.tboxIdx[(seedConcept, allId)]? then
+      log := log.push (.tbox w tIdx)
+  log := log.push (.pathNil w qf factConcept)
+  let mut cur := (w, qf)
+  let mut fuel := queue.size + 1
+  while fuel > 0 && cur != (v, q0) do
+    fuel := fuel - 1
+    match parent[cur]? with
+    | some (prevU, prevQ, isLoop, idxOrRole) =>
+      if isLoop then
+        log := log.push (.pathLoop prevU idxOrRole prevQ cur.2 factConcept)
+      else
+        log := log.push (.pathEdge prevU idxOrRole prevQ cur.2 factConcept)
+      cur := (prevU, prevQ)
+    | none => break
+  if isAll then
+    log := log.push (.pathConcludeAll v r factConcept)
+  else
+    log := log.push (.pathConclude v r factConcept conclLabel)
+  return log
+
+/-- Emit `SatStep`s for all newly concluded labels at `(u, state, query)`. -/
+def emitPathConclusions (p : PathConsequences) (lt : LogTables) (st : State)
+    (u state query : Nat) (newLbls : Array Nat) (log : Array SatStep) : Array SatStep := Id.run do
+  let some auto := p.auto? | return log
+  if newLbls.isEmpty then return log
+  let metas := lt.pathConclMeta.getD (state, query) #[]
+  if metas.isEmpty then return log
+  let mut log := log
+  let mut emitted : Std.HashSet Nat := {}
+  for (r, seedConcept, conclLabel, isAll, toldAllId?) in metas do
+    if newLbls.contains conclLabel && !emitted.contains conclLabel then
+      emitted := emitted.insert conclLabel
+      log := emitPathDerivation lt auto st u r seedConcept conclLabel isAll toldAllId? log
+  return log
 
 @[noinline] def State.addPathFact (st : State) (v q f : Nat) : State :=
   if f ≥ pathKeyStride then st else
@@ -788,69 +967,69 @@ def PathConsequences.build (c : CoreTBox p) (ix : CoreTBox.Index) :
 
 /-- Push `(u, state, f)` into `pathFacts`/`pathQueue` if `state` can step back further, or
     directly enqueue its conclusions when `state` is a dead-end (initial) automaton state. -/
-@[inline] def PathConsequences.pushPathOrConclude (p : PathConsequences) (st : State)
-    (u state f : Nat) : State :=
+@[inline] def PathConsequences.pushPathOrConclude (p : PathConsequences) (lt : LogTables) (st : State)
+    (u state f : Nat) (log : Array SatStep) : State × Array SatStep :=
   if p.canStepBack.getD state false then
-    st.addPathFact u state f
+    (st.addPathFact u state f, log)
   else
     let lbls := (p.conclByState.getD state {}).getD f #[]
-    if lbls.isEmpty then st
+    if lbls.isEmpty then (st, log)
     else
       let lab := st.labels.getD u {}
-      let wq := st.queue
-      let st0 := { st with queue := {} }
-      let wq' := lbls.foldl (init := wq) fun wq lbl =>
-        if !lab.contains lbl then wq.push u lbl else wq
-      { st0 with queue := wq' }
+      let (wq', newLbls) := lbls.foldl (init := (st.queue, #[])) fun (wq, nl) lbl =>
+        if !lab.contains lbl then (wq.push u lbl, nl.push lbl) else (wq, nl)
+      let log' := emitPathConclusions p lt st u state f newLbls log
+      ({ st with queue := wq' }, log')
 
-def PathConsequences.stepBack (p : PathConsequences) (st : State)
-    (u r q f : Nat) : State :=
+def PathConsequences.stepBack (p : PathConsequences) (lt : LogTables) (st : State)
+    (u r q f : Nat) (log : Array SatStep) : State × Array SatStep :=
   match (p.revStepByState.getD q {})[r]? with
-  | none => st
-  | some befores => befores.foldl (fun st state => p.pushPathOrConclude st u state f) st
+  | none => (st, log)
+  | some befores => befores.foldl (fun (st, log) state => p.pushPathOrConclude lt st u state f log) (st, log)
 
 /-- Replay known paths and label seeds when an edge becomes active. Every inference follows a
     forward witness path, even though the worklist walks it in reverse. -/
-def PathConsequences.replay (p : PathConsequences) (st : State) (u r v : Nat) : State :=
+def PathConsequences.replay (p : PathConsequences) (lt : LogTables) (st : State) (u r v : Nat)
+    (log : Array SatStep) : State × Array SatStep :=
   let qmap := p.revStepByRole.getD r {}
-  if qmap.isEmpty then st
+  if qmap.isEmpty then (st, log)
   else
-    let st1 := (st.pathFacts.getD v {}).fold (init := st) fun st k =>
+    let (st1, log1) := (st.pathFacts.getD v {}).fold (init := (st, log)) fun (st, log) k =>
       let q := unpackPathQ k
       match qmap[q]? with
-      | none => st
+      | none => (st, log)
       | some befores =>
         let f := unpackPathF k
-        befores.foldl (fun st state => p.pushPathOrConclude st u state f) st
-    if p.seeds.isEmpty then st1
-    else (st1.labelList.getD v #[]).foldl (init := st1) fun st lbl =>
-      (p.seeds.getD lbl #[]).foldl (init := st) fun st (q, query) =>
+        befores.foldl (fun (st, log) state => p.pushPathOrConclude lt st u state f log) (st, log)
+    if p.seeds.isEmpty then (st1, log1)
+    else (st1.labelList.getD v #[]).foldl (init := (st1, log1)) fun (st, log) lbl =>
+      (p.seeds.getD lbl #[]).foldl (init := (st, log)) fun (st, log) (q, query) =>
         match qmap[q]? with
-        | none => st
-        | some befores => befores.foldl (fun st state => p.pushPathOrConclude st u state query) st
+        | none => (st, log)
+        | some befores => befores.foldl (fun (st, log) state => p.pushPathOrConclude lt st u state query log) (st, log)
 
-def PathConsequences.advance (p : PathConsequences) (st : State)
-    (v q f : Nat) : State := Id.run do
+def PathConsequences.advance (p : PathConsequences) (lt : LogTables) (st : State)
+    (v q f : Nat) (log : Array SatStep) : State × Array SatStep := Id.run do
   let mut st := st
+  let mut log := log
   let lbls := (p.conclByState.getD q {}).getD f #[]
   if !lbls.isEmpty then
     let lab := st.labels.getD v {}
-    let wq := st.queue
-    let st0 := { st with queue := {} }
-    let wq' := lbls.foldl (init := wq) fun wq lbl =>
-      if !lab.contains lbl then wq.push v lbl else wq
-    st := { st0 with queue := wq' }
+    let (wq', newLbls) := lbls.foldl (init := (st.queue, #[])) fun (wq, nl) lbl =>
+      if !lab.contains lbl then (wq.push v lbl, nl.push lbl) else (wq, nl)
+    log := emitPathConclusions p lt st v q f newLbls log
+    st := { st with queue := wq' }
   let rmap := p.revStepByState.getD q {}
-  if rmap.isEmpty then return st
+  if rmap.isEmpty then return (st, log)
   for (r, parent) in st.inn.getD v #[] do
     if let some befores := rmap[r]? then
-      st := befores.foldl (fun st state => p.pushPathOrConclude st parent state f) st
+      (st, log) := befores.foldl (fun (st, log) state => p.pushPathOrConclude lt st parent state f log) (st, log)
   let lo := st.loops.getD v {}
   if !lo.isEmpty then
     for r in lo do
       if let some befores := rmap[r]? then
-        st := befores.foldl (fun st state => p.pushPathOrConclude st v state f) st
-  return st
+        (st, log) := befores.foldl (fun (st, log) state => p.pushPathOrConclude lt st v state f log) (st, log)
+  return (st, log)
 
 /-- Detect a prefix of an unprocessed nonlocal universal. A chain needs two edges
     before it can introduce anything beyond ordinary role inclusion. If the two-edge
@@ -884,64 +1063,92 @@ def PathConsequences.nonlocalRoots (paths : PathConsequences) (ix : CoreTBox.Ind
   return answer
 
 /-- Tail-recursive clash propagation along predecessors, nominal watchers, and disjuncts. -/
-def propagateClashes (t : Table) : Nat → List Nat → State → State
-  | 0, _, st => st
-  | _, [], st => st
-  | fuel + 1, v :: rest, st =>
+def propagateClashes (t : Table) : Nat → List Nat → State → Array SatStep → State × Array SatStep
+  | 0, _, st, log => (st, log)
+  | _, [], st, log => (st, log)
+  | fuel + 1, v :: rest, st, log =>
     let nodeAt := fun (i : Nat) => t.nodes.getD i .top
-    let predecessors := (st.inn.getD v #[]).map Prod.snd ++ st.nominalWatch.getD v #[]
-    let (st1, pending1) := predecessors.foldl (init := (st, rest)) fun (s, pend) u =>
+    let (st1, pending1, log1) := (st.inn.getD v #[]).foldl (init := (st, rest, log)) fun (s, pend, lg) (r, u) =>
       if !s.clashed.getD u false then
-        ({ s with clashed := s.clashed.set! u true }, u :: pend)
-      else (s, pend)
-    let (st2, pending2) := (st1.disjWatch.getD v #[]).foldl (init := (st1, pending1)) fun (s, pend) (u, disj) =>
-      if s.clashed.getD u false then (s, pend)
+        let lg' := match (s.out.getD u #[]).findIdx? (fun e => e.role == r && e.target == v) with
+          | some eIdx => lg.push (.clashEdge u eIdx)
+          | none => match (s.out.getD u #[]).findIdx? (fun e => e.target == v) with
+            | some eIdx => lg.push (.clashEdge u eIdx)
+            | none => lg
+        ({ s with clashed := s.clashed.set! u true }, u :: pend, lg')
+      else (s, pend, lg)
+    let (st1b, pending1b, log1b) := (st1.nominalWatch.getD v #[]).foldl (init := (st1, pending1, log1)) fun (s, pend, lg) u =>
+      if !s.clashed.getD u false then
+        ({ s with clashed := s.clashed.set! u true }, u :: pend, lg.push (.clashNom u (s.rep.getD v 0)))
+      else (s, pend, lg)
+    let (st2, pending2, log2) := (st1b.disjWatch.getD v #[]).foldl (init := (st1b, pending1b, log1b)) fun (s, pend, lg) (u, disj) =>
+      if s.clashed.getD u false then (s, pend, lg)
       else match nodeAt disj with
       | .disj l r =>
         let surviving := if s.nodeOf[l]? == some v then r else l
         if (s.nodeOf[surviving]?).any (s.clashed.getD · false) then
-          ({ s with clashed := s.clashed.set! u true }, u :: pend)
+          ({ s with clashed := s.clashed.set! u true }, u :: pend, lg.push (.clashDisj u disj))
         else if !(s.labels.getD u {}).contains surviving then
-          ({ s with queue := s.queue.push u surviving }, pend)
-        else (s, pend)
-      | _ => (s, pend)
-    propagateClashes t fuel pending2 st2
+          ({ s with queue := s.queue.push u surviving }, pend, lg.push (.disjElim u disj surviving))
+        else (s, pend, lg)
+      | _ => (s, pend, lg)
+    propagateClashes t fuel pending2 st2 log2
 
-def State.closeClashes (st : State) (t : Table) (ix : CoreTBox.Index) (rsub : RoleSubTable) : State := Id.run do
+def State.closeClashes (st : State) (lt : LogTables) (t : Table) (ix : CoreTBox.Index) (rsub : RoleSubTable)
+    (log : Array SatStep) : State × Array SatStep := Id.run do
   let nodeAt := fun (i : Nat) => t.nodes.getD i .top
   let roleSub := fun (a b : Nat) => rsub.sub ix a b
   let hasMax := t.nodes.any fun nd => match nd with | .max _ _ _ => true | _ => false
   let hasMinGt1 := t.nodes.any fun nd => match nd with | .min n _ _ => decide (n > 1) | _ => false
   let mut st := st
+  let mut log := log
   -- A forced edge in a zero bound, a single lower bound exceeding a compatible upper
   -- bound, or an at-least-2 edge forced into a nominal (Condition 5), witnesses a clash.
   if hasMinGt1 || hasMax then
     for v in [0:st.rep.size] do
+      let outV := st.out.getD v #[]
       if hasMinGt1 then
-        for edge in st.out.getD v #[] do
+        let isNom := fun (k : Nat) => match nodeAt k with | .atom (.nom _ true) => true | _ => false
+        for eIdx in [0:outV.size] do
+          let edge := outV[eIdx]!
           if decide (edge.count > 1) then
             let fillerLabs := match st.nodeOf[edge.filler]? with
               | some w => st.labelList.getD w #[]
               | none => #[]
-            let isNom := fun (k : Nat) => match nodeAt k with | .atom (.nom _ true) => true | _ => false
-            if isNom edge.filler || fillerLabs.any isNom || (st.scopeFor ix rsub v edge.role).any isNom then
+            if isNom edge.filler then
               st := { st with clashed := st.clashed.set! v true }
+              log := log.push (.clashCardNom v eIdx edge.filler none)
+            else if let some nomK := fillerLabs.find? isNom then
+              st := { st with clashed := st.clashed.set! v true }
+              log := log.push (.clashCardNom v eIdx nomK none)
+            else if let some nomK := (st.scopeFor ix rsub v edge.role).find? isNom then
+              st := { st with clashed := st.clashed.set! v true }
+              log := log.push (.clashCardNom v eIdx nomK (findScopeAllId st lt ix rsub v edge.role nomK))
       if hasMax then
         for upper in st.labelList.getD v #[] do
           let .max m r d := nodeAt upper | continue
           let lab := st.labels.getD v {}
           if m == 0 && (st.loops.getD v {}).contains r && lab.contains d then
             st := { st with clashed := st.clashed.set! v true }
-          for edge in st.out.getD v #[] do
+            log := log.push (.clashLoopMax0 v upper r)
+          for eIdx in [0:outV.size] do
+            let edge := outV[eIdx]!
             if !roleSub edge.role r then continue
-            let forced := if m == 0 then (st.labels.getD edge.target {}).contains d
-              else edge.filler == d ||
-                (st.nodeOf[edge.filler]?).any (fun w => (st.labels.getD w {}).contains d) ||
-                (st.scopeFor ix rsub v edge.role).contains d
-            if decide (edge.count > m) && forced then st := { st with clashed := st.clashed.set! v true }
-  if !st.clashed.any id then return st
+            if decide (edge.count > m) then
+              if m == 0 then
+                if (st.labels.getD edge.target {}).contains d then
+                  st := { st with clashed := st.clashed.set! v true }
+                  log := log.push (.clashCard v upper eIdx none)
+              else
+                if edge.filler == d || (st.nodeOf[edge.filler]?).any (fun w => (st.labels.getD w {}).contains d) then
+                  st := { st with clashed := st.clashed.set! v true }
+                  log := log.push (.clashCard v upper eIdx none)
+                else if (st.scopeFor ix rsub v edge.role).contains d then
+                  st := { st with clashed := st.clashed.set! v true }
+                  log := log.push (.clashCard v upper eIdx (findScopeAllId st lt ix rsub v edge.role d))
+  if !st.clashed.any id then return (st, log)
   let pending := (List.range st.rep.size).filter (st.clashed.getD · false)
-  return propagateClashes t (st.rep.size + 1) pending st
+  return propagateClashes t (st.rep.size + 1) pending st log
 
 /-! ### Data properties
 
@@ -1008,20 +1215,28 @@ def Relevance.build (c : CoreTBox p) (ix : CoreTBox.Index) : Relevance :=
 /-- Fire what adding label `i` to a node (label set `lab`, listed as `labels`) completes:
     conjunction subterms, walking the smaller of `i`'s triggers and the node's labels, and the
     inclusions whose conjunctive left-hand side is `i`. -/
-def Relevance.fire (rel : Relevance) (lab : Std.HashSet Nat) (labels : Array Nat)
-    (v i : Nat) (adds : WorkQueue) : WorkQueue := Id.run do
+def Relevance.fire (rel : Relevance) (lt : LogTables) (lab : Std.HashSet Nat) (labels : Array Nat)
+    (v i : Nat) (adds : WorkQueue) (log : Array SatStep) : WorkQueue × Array SatStep := Id.run do
   let mut adds := adds
+  let mut log := log
   let bins := rel.binary.getD i #[]
   if bins.size ≤ labels.size then
     for (other, k) in bins do
-      if lab.contains other && !lab.contains k then adds := adds.push v k
+      if lab.contains other && !lab.contains k then
+        adds := adds.push v k
+        log := log.push (.conjIntro v k)
   else
     for o in labels do
       for k in rel.pair.getD (i, o) #[] do
-        if !lab.contains k then adds := adds.push v k
+        if !lab.contains k then
+          adds := adds.push v k
+          log := log.push (.conjIntro v k)
   for j in rel.conjTold.getD i #[] do
-    if !lab.contains j then adds := adds.push v j
-  return adds
+    if !lab.contains j then
+      adds := adds.push v j
+      if let some tIdx := lt.tboxIdx[(i, j)]? then
+        log := log.push (.tbox v tIdx)
+  return (adds, log)
 
 /-- Precomputed read-only tables used by each step of the saturation worklist. -/
 structure SatConfig where
@@ -1075,30 +1290,54 @@ structure SatWork where
   pi : Nat
   forward : Std.HashSet Nat
   clashDirty : Bool
+  log : Array SatStep
 
-def addWitnessed (ix : CoreTBox.Index) (witnessed : Array (Std.HashMap Nat (Array Nat)))
-    (labV : Std.HashSet Nat) (adds : WorkQueue) (v ρ f : Nat) : WorkQueue := Id.run do
+def addWitnessedLoop (ix : CoreTBox.Index) (witnessed : Array (Std.HashMap Nat (Array Nat)))
+    (labV : Std.HashSet Nat) (adds : WorkQueue) (log : Array SatStep) (v ρ f : Nat) :
+    WorkQueue × Array SatStep := Id.run do
   let byRole := witnessed.getD f {}
-  if byRole.isEmpty then return adds
+  if byRole.isEmpty then return (adds, log)
   let mut adds := adds
+  let mut log := log
   for r in ix.superRoles.getD ρ #[] do
     for label in byRole.getD r #[] do
-      if !labV.contains label then adds := adds.push v label
-  return adds
+      if !labV.contains label then
+        adds := adds.push v label
+        log := log.push (.loopExistIntro v ρ label)
+  return (adds, log)
 
-def replayWitness (ix : CoreTBox.Index) (rsub : RoleSubTable)
+def addWitnessedEdge (ix : CoreTBox.Index) (witnessed : Array (Std.HashMap Nat (Array Nat)))
+    (labV : Std.HashSet Nat) (adds : WorkQueue) (log : Array SatStep) (v edgeIdx ρ f : Nat) :
+    WorkQueue × Array SatStep := Id.run do
+  let byRole := witnessed.getD f {}
+  if byRole.isEmpty then return (adds, log)
+  let mut adds := adds
+  let mut log := log
+  for r in ix.superRoles.getD ρ #[] do
+    for label in byRole.getD r #[] do
+      if !labV.contains label then
+        adds := adds.push v label
+        log := log.push (.existIntro v edgeIdx label)
+  return (adds, log)
+
+def replayWitness (lt : LogTables) (ix : CoreTBox.Index) (rsub : RoleSubTable)
     (witnessed : Array (Std.HashMap Nat (Array Nat)))
     (witnessedFillers : Array Bool)
-    (st : State) (adds : WorkQueue) (v ρ w : Nat) : WorkQueue := Id.run do
+    (st : State) (adds : WorkQueue) (log : Array SatStep) (v edgeIdx ρ w : Nat) :
+    WorkQueue × Array SatStep := Id.run do
   let mut adds := adds
+  let mut log := log
   let labV := st.labels.getD v {}
   for j in st.labelList.getD w #[] do
     if witnessedFillers.getD j false then
-      adds := addWitnessed ix witnessed labV adds v ρ j
+      (adds, log) := addWitnessedEdge ix witnessed labV adds log v edgeIdx ρ j
   let invρ := ix.inverse.getD ρ ρ
   for (r, g) in st.universals.getD w #[] do
-    if rsub.sub ix invρ r && !labV.contains g then adds := adds.push v g
-  return adds
+    if rsub.sub ix invρ r && !labV.contains g then
+      adds := adds.push v g
+      if let some allId := lt.allNodeId[(r, g)]? then
+        log := log.push (.allPred v edgeIdx allId)
+  return (adds, log)
 
 /-- Flat in-place accumulator threaded through `satStepTriggers`, `satStepNode`, and `satLoopGo`
     so the hot worklist loop avoids per-pop `Prod` and `SatWork` heap allocations. -/
@@ -1106,6 +1345,7 @@ structure StepAcc where
   st : State
   adds : WorkQueue
   forward : Std.HashSet Nat
+  log : Array SatStep
 
 @[noinline] def StepAcc.drainStateQueue (acc : StepAcc) : StepAcc :=
   if acc.st.queue.isEmpty then acc
@@ -1115,43 +1355,63 @@ structure StepAcc where
 
 /-- Phase 1 of processing `(v, i)`: record label `i` at `v` and fire all label-triggered rules. -/
 def satStepTriggers (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (rel : Relevance)
-    (cfg : SatConfig) (acc : StepAcc) (v i : Nat) : StepAcc := Id.run do
+    (cfg : SatConfig) (lt : LogTables) (acc : StepAcc) (v i : Nat) : StepAcc := Id.run do
   let t := c.table
   let nodeAt := fun (k : Nat) => t.nodes.getD k .top
-  let ⟨st0, adds0, fwd0⟩ := acc
-  let mut st := st0
+  let ⟨st0, adds0, fwd0, log0⟩ := acc
+  let mut st := st0.recordLabel v i
   let mut adds := adds0
   let mut forward := fwd0
-  st := if paths.seeds.isEmpty then st else
-    (paths.seeds.getD i #[]).foldl (fun st (q, query) => paths.advance st v q query) st
-  st := st.recordLabel v i
+  let mut log := log0
+  if !paths.seeds.isEmpty then
+    for (q, query) in paths.seeds.getD i #[] do
+      (st, log) := paths.advance lt st v q query log
   let lab := st.labels.getD v {}
+  let repV := st.rep.getD v 0
   for u in st.nominalWatch.getD v #[] do
-    if !(st.labels.getD u {}).contains i then adds := adds.push u i
+    if !(st.labels.getD u {}).contains i then
+      adds := adds.push u i
+      if (st.labels.getD u {}).contains repV then
+        log := log.push (.nomCopy u repV i)
+      else
+        log := log.push (.nomSymCopy v (st.rep.getD u 0) i)
   let isFiller := rel.witnessedFillers.getD i false
-  adds := if isFiller then
+  if isFiller then
     let lo := st.loops.getD v {}
-    if lo.isEmpty then adds
-    else lo.fold (fun acc ρ => addWitnessed ix cfg.witnessed lab acc v ρ i) adds
-  else adds
+    if !lo.isEmpty then
+      for ρ in lo do
+        (adds, log) := addWitnessedLoop ix cfg.witnessed lab adds log v ρ i
   let inc := st.inn.getD v #[]
-  adds := if isFiller && !inc.isEmpty then
-    inc.foldl (init := adds) fun acc (ρ, u) => addWitnessed ix cfg.witnessed (st.labels.getD u {}) acc u ρ i
-  else adds
+  if isFiller && !inc.isEmpty then
+    for (ρ, u) in inc do
+      if let some eIdx := (st.out.getD u #[]).findIdx? (fun e => e.role == ρ && e.target == v) then
+        (adds, log) := addWitnessedEdge ix cfg.witnessed (st.labels.getD u {}) adds log u eIdx ρ i
   forward := if rel.anyFunctional && !inc.isEmpty then
     inc.foldl (init := forward) fun fwd (_, u) => if !(st.functional.getD u #[]).isEmpty then fwd.insert u else fwd
   else forward
   -- ⊑ and Boolean antecedent triggers.
   for (other, j) in cfg.booleanTriggers.getD i #[] do
-    if other.all lab.contains && !lab.contains j then adds := adds.push v j
+    if other.all lab.contains && !lab.contains j then
+      adds := adds.push v j
+      match nodeAt j with
+      | .disj l r =>
+        if i == l then log := log.push (.disjIntroL v j)
+        else if i == r then log := log.push (.disjIntroR v j)
+      | _ => pure ()
   for j in ix.told.getD i #[] do
-    if !lab.contains j then adds := adds.push v j
-  adds := rel.fire lab (st.labelList.getD v #[]) v i adds
+    if !lab.contains j then
+      adds := adds.push v j
+      if let some tIdx := lt.tboxIdx[(i, j)]? then
+        log := log.push (.tbox v tIdx)
+  (adds, log) := rel.fire lt lab (st.labelList.getD v #[]) v i adds log
   -- Complementary labels force a clash.
   if let some k := cfg.disjunctions.complement.getD i none then
-    if lab.contains k then st := st.markClashed v
+    if lab.contains k then
+      st := st.markClashed v
+      log := log.push (.clashDual v i k)
   let refutes := cfg.disjunctions.refutes.getD i #[]
-  st := if refutes.isEmpty then st else resolveUnits cfg.disjunctions lab v refutes st
+  if !refutes.isEmpty then
+    (st, log) := resolveUnits cfg.disjunctions lab v refutes st log
   -- Revisit disjunctions watching this node.
   for (u, d) in st.disjWatch.getD v #[] do
     if let .disj l r := nodeAt d then
@@ -1159,20 +1419,19 @@ def satStepTriggers (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
       if let some ov := st.nodeOf[other]? then
         if (st.labels.getD ov {}).contains i && !(st.labels.getD u {}).contains i then
           adds := adds.push u i
+          log := log.push (.disjElim u d i)
   -- Data antecedents implied by a new data lower bound (indexed by super-property).
-  adds := if cfg.dataAnte.isEmpty then adds else
-    match (t.concepts[i]?).bind dataLower with
-    | none => adds
-    | some low =>
+  if !cfg.dataAnte.isEmpty then
+    if let some low := (t.concepts[i]?).bind dataLower then
       let supers := cfg.dataSupersMap[low.1]?.getD [low.1]
-      supers.foldl (init := adds) fun acc0 dp =>
-        (cfg.dataAnteByProp[dp]?.getD #[]).foldl (init := acc0) fun acc k =>
+      for dp in supers do
+        for k in cfg.dataAnteByProp[dp]?.getD #[] do
           if !lab.contains k then
-            match t.concepts[k]? with
-            | some con => if dataImpliesWith supers low con == some true then acc.push v k else acc
-            | none => acc
-          else acc
-  return { st, adds, forward }
+            if let some con := t.concepts[k]? then
+              if dataImpliesWith supers low con == some true then
+                adds := adds.push v k
+                log := log.push (.dataImp v i k)
+  return { st, adds, forward, log }
 
 /-- Whether `f` is a positive nominal node `.atom (.nom _ true)` in `t`. -/
 def isNomConcept (t : Table) (f : Nat) : Bool :=
@@ -1191,170 +1450,235 @@ def isBareNominal (t : Table) (st : State) (v : Nat) : Bool :=
     | _ => false
   else false
 
-/-- Existential / at-least witness expansion for `(v, ρ, f, count)`. -/
+/-- Existential / at-least witness expansion for `(v, srcId, ρ, f, count)`. -/
 def satStepExist (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (cfg : SatConfig)
-    (st : State) (adds : WorkQueue) (forward : Std.HashSet Nat)
-    (v ρ f count : Nat) : State × WorkQueue × Std.HashSet Nat := Id.run do
-  if count == 0 then return (st, adds, forward)
+    (lt : LogTables) (st : State) (adds : WorkQueue) (forward : Std.HashSet Nat) (log : Array SatStep)
+    (v srcId ρ f count : Nat) : State × WorkQueue × Std.HashSet Nat × Array SatStep := Id.run do
+  if count == 0 then return (st, adds, forward, log)
   let t := c.table
   let roleSub := fun (a b : Nat) => cfg.roleSub.sub ix a b
   let lab := st.labels.getD v {}
   let mut st := st
   let mut adds := adds
   let mut forward := forward
+  let mut log := log
   let outgoing := st.out.getD v #[]
   if let some index := outgoing.findIdx? (fun e => e.role == ρ && e.filler == f) then
-    st := { st with out := st.out.modify v (·.modify index (fun edge =>
-      { edge with count := max count edge.count })) }
+    let oldCount := (outgoing[index]!).count
+    if count > oldCount then
+      st := { st with out := st.out.modify v (·.modify index (fun edge =>
+        { edge with count := max count edge.count })) }
+      log := log.push (.upgradeEdgeCount v index srcId)
   else if decide (count > 1) ||
       (!((st.loops.getD v {}).contains ρ && lab.contains f) &&
        !outgoing.any (fun edge =>
          roleSub edge.role ρ && (st.labels.getD edge.target {}).contains f)) then
     let scope := st.scopeFor ix cfg.roleSub v ρ
     let nomDirect := isNomConcept t f && isBareNominal t st v
-    let (w', st1) := st.ensureWitness f (if nomDirect then #[] else scope) cfg.initial
-    let edge : WitnessEdge := { role := ρ, filler := f, target := w', count, group := outgoing.size }
+    let effScope := if nomDirect then #[] else scope
+    let (w', st1, log1) := st.ensureWitness lt f effScope cfg.initial log
+    log := log1
+    let edgeIdx := outgoing.size
+    let edge : WitnessEdge := { role := ρ, filler := f, target := w', count, group := edgeIdx }
     st := { st1 with
       out := st1.out.modify v (·.push edge)
       inn := st1.inn.modify w' (·.push (ρ, v)) }
-    st := paths.replay st v ρ w'
-    adds := replayWitness ix cfg.roleSub cfg.witnessed cfg.witnessedFillers st adds v ρ w'
+    let scopeAlls : Array Nat := effScope.map fun g =>
+      (findScopeAllId st lt ix cfg.roleSub v ρ g).getD 0
+    log := log.push (.addEdge v srcId w' scopeAlls)
+    (st, log) := paths.replay lt st v ρ w' log
+    (adds, log) := replayWitness lt ix cfg.roleSub cfg.witnessed cfg.witnessedFillers st adds log v edgeIdx ρ w'
     if nomDirect then
       let wLab := st.labels.getD w' {}
       for g in scope do
-        if !wLab.contains g then adds := adds.push w' g
+        if !wLab.contains g then
+          adds := adds.push w' g
+          if let some allId := findScopeAllId st lt ix cfg.roleSub v ρ g then
+            log := log.push (.nomAllSucc v edgeIdx allId)
   if !(st.functional.getD v #[]).isEmpty then forward := forward.insert v
-  return (st, adds, forward)
+  return (st, adds, forward, log)
 
-/-- Positive `Self` expansion for `(v, r)`. -/
+/-- Positive `Self` expansion for `(v, selfId, r)`. -/
 def satStepSelf (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (cfg : SatConfig)
-    (st : State) (adds : WorkQueue) (v : Nat) (r : Sabrina.ALC.OrientedRole) :
-    State × WorkQueue := Id.run do
+    (lt : LogTables) (st : State) (adds : WorkQueue) (log : Array SatStep) (v selfId : Nat)
+    (r : Sabrina.ALC.OrientedRole) : State × WorkQueue × Array SatStep := Id.run do
   let t := c.table
   let lab := st.labels.getD v {}
   let mut st := st
   let mut adds := adds
+  let mut log := log
   if let some role := t.lookupRole r then
     let inv := ix.inverse.getD role role
     let mut loops := st.loops.getD v {}
     for s in (ix.superRoles.getD role #[]) ++ (ix.superRoles.getD inv #[]) do
       if loops.contains s then continue
       loops := loops.insert s
-      st := paths.replay st v s v
-      for label in st.labelList.getD v #[] do adds := addWitnessed ix cfg.witnessed lab adds v s label
+      st := { st with loops := st.loops.set! v loops }
+      log := log.push (.selfLoop v selfId s)
+      (st, log) := paths.replay lt st v s v log
+      for label in st.labelList.getD v #[] do
+        (adds, log) := addWitnessedLoop ix cfg.witnessed lab adds log v s label
       for (u, g) in st.universals.getD v #[] do
-        if s == u && !lab.contains g then adds := adds.push v g
+        if s == u && !lab.contains g then
+          adds := adds.push v g
+          if let some allId := lt.allNodeId[(u, g)]? then
+            log := log.push (.allLoop v allId s)
       for (positive, label) in cfg.selfLabels.getD s #[] do
         if positive then
-          if !lab.contains label then adds := adds.push v label
-        else if lab.contains label then st := { st with clashed := st.clashed.set! v true }
-    if cfg.forbiddenLoops.any loops.contains ||
-        cfg.disjointLoops.any (fun (a, b) => loops.contains a && loops.contains b) then
-      st := { st with clashed := st.clashed.set! v true }
-    st := { st with loops := st.loops.set! v loops }
-  return (st, adds)
+          if !lab.contains label then
+            adds := adds.push v label
+            log := log.push (.selfIntro v label s)
+        else if lab.contains label then
+          st := { st with clashed := st.clashed.set! v true }
+          log := log.push (.clashLoopNegSelf v label s)
+    let mut clashedLoop := false
+    for s in loops do
+      if let some idx := lt.irreflIdx[s]? then
+        st := { st with clashed := st.clashed.set! v true }
+        log := log.push (.clashLoopIrrefl v s idx)
+        clashedLoop := true
+        break
+      else if let some idx := lt.asymIdx[s]? then
+        st := { st with clashed := st.clashed.set! v true }
+        log := log.push (.clashLoopAsym v s idx)
+        clashedLoop := true
+        break
+    if !clashedLoop then
+      for (a, b) in cfg.disjointLoops do
+        if loops.contains a && loops.contains b then
+          st := { st with clashed := st.clashed.set! v true }
+          if let some idx := lt.disjIdx[(a, b)]? then
+            log := log.push (.clashLoopDisj v a b idx)
+          break
+  return (st, adds, log)
 
 /-- Phase 2 of processing `(v, i)`: structural expansion of `nodeAt i`. -/
 def satStepNode (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (cfg : SatConfig)
-    (acc : StepAcc) (v i : Nat) : StepAcc := Id.run do
+    (lt : LogTables) (acc : StepAcc) (v i : Nat) : StepAcc := Id.run do
   let t := c.table
   let nodeAt := fun (k : Nat) => t.nodes.getD k .top
   let roleSub := fun (a b : Nat) => cfg.roleSub.sub ix a b
-  let ⟨st0, adds0, fwd0⟩ := acc
+  let ⟨st0, adds0, fwd0, log0⟩ := acc
   let lab := st0.labels.getD v {}
   let mut st := st0
   let mut adds := adds0
   let mut forward := fwd0
+  let mut log := log0
   match nodeAt i with
-  | .bottom => st := st.markClashed v
+  | .bottom =>
+    st := st.markClashed v
+    log := log.push (.clashBottom v i)
   | .conj l r =>
-    if !lab.contains l then adds := adds.push v l
-    if !lab.contains r then adds := adds.push v r
+    if !lab.contains l then
+      adds := adds.push v l
+      log := log.push (.conjElimL v i)
+    if !lab.contains r then
+      adds := adds.push v r
+      log := log.push (.conjElimR v i)
   | .disj l r =>
-    st := resolveUnits cfg.disjunctions lab v #[i] st
-    let (vl, st1) := st.ensureWitness l #[] cfg.initial
-    let (vr, st2) := st1.ensureWitness r #[] cfg.initial
+    (st, log) := resolveUnits cfg.disjunctions lab v #[i] st log
+    let (vl, st1, log1) := st.ensureWitness lt l #[] cfg.initial log
+    let (vr, st2, log2) := st1.ensureWitness lt r #[] cfg.initial log1
     st := st2.addDisjWatch vl vr v i
+    log := log2
     let ll := st.labels.getD vl {}
     for d in st.labelList.getD vr #[] do
-      if ll.contains d && !lab.contains d then adds := adds.push v d
+      if ll.contains d && !lab.contains d then
+        adds := adds.push v d
+        log := log.push (.disjElim v i d)
   | .some ρ f =>
-    (st, adds, forward) := satStepExist c ix paths cfg st adds forward v ρ f 1
+    (st, adds, forward, log) := satStepExist c ix paths cfg lt st adds forward log v i ρ f 1
   | .min n ρ f =>
-    (st, adds, forward) := satStepExist c ix paths cfg st adds forward v ρ f n
+    (st, adds, forward, log) := satStepExist c ix paths cfg lt st adds forward log v i ρ f n
   | .max 1 r d =>
     st := st.addFunctional v r d
     forward := forward.insert v
   | .all ρ' g =>
-    if (st.loops.getD v {}).contains ρ' && !lab.contains g then adds := adds.push v g
+    if (st.loops.getD v {}).contains ρ' && !lab.contains g then
+      adds := adds.push v g
+      log := log.push (.allLoop v i ρ')
     st := st.addUniversal v ρ' g
     if isBareNominal t st v then
-      for edge in st.out.getD v #[] do
+      let outV := st.out.getD v #[]
+      for eIdx in [0:outV.size] do
+        let edge := outV[eIdx]!
         if roleSub edge.role ρ' && isBareNominal t st edge.target then
           if !(st.labels.getD edge.target {}).contains g then
             adds := adds.push edge.target g
+            log := log.push (.nomAllSucc v eIdx i)
     if (st.out.getD v #[]).any (fun edge => roleSub edge.role ρ') then
       forward := forward.insert v
     for (ρ, u) in st.inn.getD v #[] do
       if roleSub (ix.inverse.getD ρ ρ) ρ' && !(st.labels.getD u {}).contains g then
         adds := adds.push u g
+        if let some eIdx := (st.out.getD u #[]).findIdx? (fun e => e.role == ρ && e.target == v) then
+          log := log.push (.allPred u eIdx i)
   | .atom (.nom _ true) =>
-    let (nominal, next) := st.ensureWitness i #[] cfg.initial
+    let (nominal, next, log1) := st.ensureWitness lt i #[] cfg.initial log
     st := next
+    log := log1
     if v != nominal then
       st := st.addNominalWatch nominal v
       for label in st.labelList.getD nominal #[] do
-        if !lab.contains label then adds := adds.push v label
+        if !lab.contains label then
+          adds := adds.push v label
+          log := log.push (.nomCopy v i label)
       if isBareNominal t st v then
         st := st.addNominalWatch v nominal
         let nLab := st.labels.getD nominal {}
         for label in st.labelList.getD v #[] do
-          if !nLab.contains label then adds := adds.push nominal label
+          if !nLab.contains label then
+            adds := adds.push nominal label
+            log := log.push (.nomSymCopy v i label)
   | .atom (.self r true) =>
-    (st, adds) := satStepSelf c ix paths cfg st adds v r
+    (st, adds, log) := satStepSelf c ix paths cfg lt st adds log v i r
   | .atom (.self r false) =>
-    if (t.lookupRole r).any (st.loops.getD v {}).contains then
-      st := st.markClashed v
+    if let some ρ := t.lookupRole r then
+      if (st.loops.getD v {}).contains ρ then
+        st := st.markClashed v
+        log := log.push (.clashLoopNegSelf v i ρ)
   | _ => pure ()
-  return { st, adds, forward }
+  return { st, adds, forward, log }
 
 /-- Process one queue item `(v, i)` in the saturation worklist. -/
 def satStepPop (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (rel : Relevance)
-    (cfg : SatConfig) (st : State) (qi pi : Nat) (forward : Std.HashSet Nat)
-    (clashDirty : Bool) : SatWork :=
+    (cfg : SatConfig) (lt : LogTables) (st : State) (qi pi : Nat) (forward : Std.HashSet Nat)
+    (clashDirty : Bool) (log : Array SatStep) : SatWork :=
   let v := st.queue.nodes[qi]!
   let i := st.queue.labels[qi]!
   let qi := qi + 1
   if (if h : v < st.labels.size then st.labels[v].contains i else false) then
-    { st, qi, pi, forward, clashDirty }
+    { st, qi, pi, forward, clashDirty, log }
   else
     let (q, st0) := st.takeQueue
-    let acc1 := satStepTriggers c ix paths rel cfg ⟨st0, q, forward⟩ v i
-    let acc2 := satStepNode c ix paths cfg acc1 v i
+    let acc1 := satStepTriggers c ix paths rel cfg lt ⟨st0, q, forward, log⟩ v i
+    let acc2 := satStepNode c ix paths cfg lt acc1 v i
     { st := acc2.st.putQueue acc2.adds
-      qi, pi, forward := acc2.forward, clashDirty := true }
+      qi, pi, forward := acc2.forward, clashDirty := true, log := acc2.log }
 
 /-- Process idle work when the main queue is caught up (path queue, clash closure, or edge refinement). -/
 def satStepIdle (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
-    (cfg : SatConfig) (st : State) (qi pi : Nat) (forward : Std.HashSet Nat)
-    (clashDirty : Bool) : SatWork := Id.run do
+    (cfg : SatConfig) (lt : LogTables) (st : State) (qi pi : Nat) (forward : Std.HashSet Nat)
+    (clashDirty : Bool) (log : Array SatStep) : SatWork := Id.run do
   let t := c.table
   let mut st := st
+  let mut log := log
   if pi < st.pathQueue.size then
     let v := st.pathQueue.nodes[pi]!
     let q := st.pathQueue.states[pi]!
     let f := st.pathQueue.queries[pi]!
-    st := paths.advance st v q f
-    return { st, qi, pi := pi + 1, forward, clashDirty }
+    (st, log) := paths.advance lt st v q f log
+    return { st, qi, pi := pi + 1, forward, clashDirty, log }
   if forward.isEmpty then
-    st := st.closeClashes t ix cfg.roleSub
-    return { st, qi, pi, forward, clashDirty := false }
+    (st, log) := st.closeClashes lt t ix cfg.roleSub log
+    return { st, qi, pi, forward, clashDirty := false, log }
   let mut innRem : Std.HashMap Nat (Std.HashSet (Nat × Nat)) := {}
   let mut innAdd : Std.HashMap Nat (Array (Nat × Nat)) := {}
   for v in forward do
     let previous := st.out.getD v #[]
-    let (next, edges) := st.refineEdges ix cfg.roleSub v cfg.initial
+    let (next, edges, log1) := st.refineEdges lt ix cfg.roleSub v cfg.initial log
     st := next
+    log := log1
     if previous == edges then continue
     st := { st with out := st.out.set! v edges }
     for i in [0:edges.size] do
@@ -1364,71 +1688,89 @@ def satStepIdle (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences
         if !edges.any (fun e => e.role == old.role && e.target == old.target) then
           innRem := innRem.alter old.target fun s => some ((s.getD {}).insert (old.role, v))
         innAdd := innAdd.alter edge.target fun a => some ((a.getD #[]).push (edge.role, v))
-        st := paths.replay st v edge.role edge.target
+        (st, log) := paths.replay lt st v edge.role edge.target log
         -- Detach the queue first: passing `st` together with its own queue would share it,
         -- and every push would copy the whole queue.
         let queue := st.queue
         st := { st with queue := {} }
-        st := { st with queue := replayWitness ix cfg.roleSub cfg.witnessed cfg.witnessedFillers st queue v edge.role edge.target }
+        let (queue', log2) := replayWitness lt ix cfg.roleSub cfg.witnessed cfg.witnessedFillers st queue log v i edge.role edge.target
+        log := log2
+        st := { st with queue := queue' }
   st := st.applyInnBatch innRem innAdd
-  return { st, qi, pi, forward := {}, clashDirty }
+  return { st, qi, pi, forward := {}, clashDirty, log }
 
 /-- One iteration of the saturation worklist (queue item, path item, clash closure, or edge refinement). -/
 def satStep (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (rel : Relevance)
-    (cfg : SatConfig) : SatWork → SatWork
-  | ⟨st, qi, pi, forward, clashDirty⟩ =>
+    (cfg : SatConfig) (lt : LogTables) : SatWork → SatWork
+  | ⟨st, qi, pi, forward, clashDirty, log⟩ =>
     if qi == st.queue.size then
-      satStepIdle c ix paths cfg st qi pi forward clashDirty
+      satStepIdle c ix paths cfg lt st qi pi forward clashDirty log
     else
-      satStepPop c ix paths rel cfg st qi pi forward clashDirty
+      satStepPop c ix paths rel cfg lt st qi pi forward clashDirty log
 
 /-- Tail-recursive fuel-bounded worklist loop keeping the active `WorkQueue` detached in `StepAcc`
     so each pop performs zero `SatWork`/`Prod` heap allocations. -/
 def satLoopGo (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (rel : Relevance)
-    (cfg : SatConfig) : Nat → StepAcc → Nat → Nat → Bool → State
-  | 0, acc, _, _, _ => { acc.st.putQueue acc.adds with saturated := false }
+    (cfg : SatConfig) (lt : LogTables) : Nat → StepAcc → Nat → Nat → Bool → State × Array SatStep
+  | 0, acc, _, _, _ => ({ acc.st.putQueue acc.adds with saturated := false }, acc.log)
   | fuel + 1, acc, qi, pi, clashDirty =>
     if qi < acc.adds.size then
       let v := acc.adds.nodes[qi]!
       let i := acc.adds.labels[qi]!
       let qi' := qi + 1
       if (if h : v < acc.st.labels.size then acc.st.labels[v].contains i else false) then
-        satLoopGo c ix paths rel cfg fuel acc qi' pi clashDirty
+        satLoopGo c ix paths rel cfg lt fuel acc qi' pi clashDirty
       else
-        let acc1 := satStepTriggers c ix paths rel cfg acc v i
-        let acc2 := satStepNode c ix paths cfg acc1 v i
+        let acc1 := satStepTriggers c ix paths rel cfg lt acc v i
+        let acc2 := satStepNode c ix paths cfg lt acc1 v i
         let acc3 := acc2.drainStateQueue
-        satLoopGo c ix paths rel cfg fuel acc3 qi' pi true
+        satLoopGo c ix paths rel cfg lt fuel acc3 qi' pi true
     else if pi < acc.st.pathQueue.size || !acc.forward.isEmpty || clashDirty then
-      let ⟨st', qi', pi', fwd', cd'⟩ :=
-        satStepIdle c ix paths cfg (acc.st.putQueue acc.adds) qi pi acc.forward clashDirty
+      let ⟨st', qi', pi', fwd', cd', log'⟩ :=
+        satStepIdle c ix paths cfg lt (acc.st.putQueue acc.adds) qi pi acc.forward clashDirty acc.log
       let (q', st0') := st'.takeQueue
-      satLoopGo c ix paths rel cfg fuel ⟨st0', q', fwd'⟩ qi' pi' cd'
+      satLoopGo c ix paths rel cfg lt fuel ⟨st0', q', fwd', log'⟩ qi' pi' cd'
     else
-      { acc.st.putQueue acc.adds with saturated := true }
+      ({ acc.st.putQueue acc.adds with saturated := true }, acc.log)
 
 /-- Tail-recursive fuel-bounded worklist loop. Marks `saturated := true` iff a fixpoint is reached. -/
 def satLoop (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (rel : Relevance)
-    (cfg : SatConfig) (fuel : Nat) (w : SatWork) : State :=
+    (cfg : SatConfig) (lt : LogTables) (fuel : Nat) (w : SatWork) : State × Array SatStep :=
   let (q, st0) := w.st.takeQueue
-  satLoopGo c ix paths rel cfg fuel ⟨st0, q, w.forward⟩ w.qi w.pi w.clashDirty
+  satLoopGo c ix paths rel cfg lt fuel ⟨st0, q, w.forward, w.log⟩ w.qi w.pi w.clashDirty
 
 /-- Post-worklist clash checks: role characteristics on edges and per-node DataCSP. -/
-def postClashPass (c : CoreTBox p) (ix : CoreTBox.Index) (cfg : SatConfig) (st : State) : State := Id.run do
+def postClashPass (c : CoreTBox p) (ix : CoreTBox.Index) (cfg : SatConfig) (lt : LogTables)
+    (st : State) (log : Array SatStep) : State × Array SatStep := Id.run do
   let t := c.table
   let asymIds := p.chars.asymmetric.filterMap fun r => t.lookupRole (r, false)
   let mut st := st
+  let mut log := log
   let mut dataClash := false
   if !asymIds.isEmpty || !cfg.disjointLoops.isEmpty then
     for v in [0:st.rep.size] do
-      for edge in st.out.getD v #[] do
+      let outV := st.out.getD v #[]
+      for eIdx in [0:outV.size] do
+        let edge := outV[eIdx]!
         let sup := ix.superRoles.getD edge.role #[]
-        if asymIds.any (fun r => sup.contains r && sup.contains (ix.inverse.getD r r)) ||
-            cfg.disjointLoops.any (fun (a, b) =>
-              (sup.contains a && sup.contains b) ||
-              (sup.contains (ix.inverse.getD a a) && sup.contains (ix.inverse.getD b b))) then
-          st := { st with clashed := st.clashed.set! v true }
-          dataClash := true
+        let mut clashedEdge := false
+        for r in asymIds do
+          if sup.contains r && sup.contains (ix.inverse.getD r r) then
+            st := { st with clashed := st.clashed.set! v true }
+            if let some idx := lt.asymIdx[r]? then
+              log := log.push (.clashEdgeAsym v eIdx idx)
+            dataClash := true
+            clashedEdge := true
+            break
+        if !clashedEdge then
+          for (a, b) in cfg.disjointLoops do
+            if (sup.contains a && sup.contains b) ||
+                (sup.contains (ix.inverse.getD a a) && sup.contains (ix.inverse.getD b b)) then
+              st := { st with clashed := st.clashed.set! v true }
+              if let some idx := lt.disjIdx[(a, b)]? then
+                log := log.push (.clashEdgeDisj v eIdx idx)
+              dataClash := true
+              break
   if t.concepts.any isDataConcept then
     for v in [0:st.rep.size] do
       let ds := nodeData t st v
@@ -1436,9 +1778,15 @@ def postClashPass (c : CoreTBox p) (ix : CoreTBox.Index) (cfg : SatConfig) (st :
       let csp := SROIQD.Termination.mkSubjectsDataCSP p [(0, ds)] []
       if csp.isSROIQD && (SROIQD.Termination.solveDataCSP csp).isNone then
         st := { st with clashed := st.clashed.set! v true }
+        let dataIds := (st.labelList.getD v #[]).filter fun k =>
+          match t.concepts[k]? with
+          | some cpt => isDataConcept cpt
+          | none => false
+        log := log.push (.clashData v dataIds)
         dataClash := true
-  if dataClash then st := st.closeClashes t ix cfg.roleSub
-  return st
+  if dataClash then
+    (st, log) := st.closeClashes lt t ix cfg.roleSub log
+  return (st, log)
 
 /-! #### `∀`-weakening
 
@@ -1511,66 +1859,73 @@ def allWeakenAdds (ix : CoreTBox.Index) (cands : Std.HashMap Nat (Array (Nat × 
           out := out.push (v, k)
   return out
 
-/-- Queue the checked `∀`-weakening consequences. -/
-def allWeakenPush (c : CoreTBox p) (ix : CoreTBox.Index)
-    (cands : Std.HashMap Nat (Array (Nat × Nat))) (st : State) : State := Id.run do
+/-- Queue the checked `∀`-weakening consequences, recording `SatStep.allWeaken`. -/
+def allWeakenPush (c : CoreTBox p) (ix : CoreTBox.Index) (lt : LogTables)
+    (cands : Std.HashMap Nat (Array (Nat × Nat))) (st : State) (log : Array SatStep) :
+    State × Array SatStep := Id.run do
   let mut q := st.queue
-  for vk in allWeakenAdds ix cands st do
-    if allWeakenOk c ix st vk.1 vk.2 then q := q.push vk.1 vk.2
-  return { st with queue := q }
+  let mut log := log
+  for (v, k) in allWeakenAdds ix cands st do
+    if allWeakenOk c ix st v k then
+      q := q.push v k
+      if let some (.all ρ g) := c.table.nodes[k]? then
+        for (ρ', z) in st.universals.getD v #[] do
+          let ok := (ix.superRoles.getD ρ #[]).contains ρ' &&
+            (z == g || match st.nodeOf[z]? with
+              | some w => (st.labels.getD w {}).contains g
+              | none => false)
+          if ok then
+            if let some srcId := lt.allNodeId[(ρ', z)]? then
+              log := log.push (.allWeaken v srcId k)
+            break
+  return ({ st with queue := q }, log)
 
 /-- Alternate `∀`-weakening and the worklist until nothing new is queued (at most `rounds`). -/
 def allWeakenRounds (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
-    (rel : Relevance) (cfg : SatConfig) (cands : Std.HashMap Nat (Array (Nat × Nat)))
-    (budget : Nat) : Nat → State → State
-  | 0, st => st
-  | n + 1, st =>
-    let st' := allWeakenPush c ix cands st
-    if st'.queue.nodes.size == st.queue.nodes.size then st
+    (rel : Relevance) (cfg : SatConfig) (lt : LogTables) (cands : Std.HashMap Nat (Array (Nat × Nat)))
+    (budget : Nat) : Nat → State → Array SatStep → State × Array SatStep
+  | 0, st, log => (st, log)
+  | n + 1, st, log =>
+    let (st', log') := allWeakenPush c ix lt cands st log
+    if st'.queue.nodes.size == st.queue.nodes.size then (st, log)
     else
-      allWeakenRounds c ix paths rel cfg cands budget n
-        (satLoop c ix paths rel cfg budget
-          { st := st', qi := st.queue.nodes.size, pi := st'.pathQueue.size, forward := {},
-            clashDirty := true })
+      let (st1, log1) := satLoop c ix paths rel cfg lt budget
+        { st := st', qi := st.queue.nodes.size, pi := st'.pathQueue.size, forward := {},
+          clashDirty := true, log := log' }
+      allWeakenRounds c ix paths rel cfg lt cands budget n st1 log1
+
+/-- Saturate the representative nodes of `seeds` (and every node they reach), returning
+    both the final `State` and the `SatCheck.SatStep` derivation log. -/
+def saturateWithPathsLogged (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
+    (rel : Relevance) (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) :
+    State × Array SatStep := Id.run do
+  let cfg := SatConfig.build c ix
+  let lt := LogTables.build c paths.conclMeta
+  let mut st : State := {}
+  let mut log : Array SatStep := #[]
+  for s in seeds do
+    let (_, st', log') := st.ensureWitness lt s #[] cfg.initial log
+    st := st'
+    log := log'
+  -- Initial labels of seed nodes (assertions on individuals).
+  for (s, l) in extra do
+    if let some v := st.nodeOf[s]? then
+      st := { st with queue := st.queue.push v l }
+      log := log.push (.abox v l)
+  let budget := max 20_000_000 (c.table.concepts.size * c.table.concepts.size * 16)
+  let (st1, log1) := satLoop c ix paths rel cfg lt budget
+    { st, qi := 0, pi := 0, forward := {}, clashDirty := true, log }
+  let (st1, log2) := allWeakenRounds c ix paths rel cfg lt (allWeakenCands c) budget 8 st1 log1
+  let (st2, log3) := postClashPass c ix cfg lt st1 log2
+  return ({ st2 with queue := {}, disjWatch := #[], pathQueue := {}, pathFacts := #[] }, log3)
 
 /-- Saturate the representative nodes of `seeds` (and every node they reach). -/
 def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences)
-    (rel : Relevance) (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) : State := Id.run do
-  let cfg := SatConfig.build c ix
-  let mut st : State := {}
-  for s in seeds do
-    st := (st.ensureWitness s #[] cfg.initial).2
-  -- Initial labels of seed nodes (assertions on individuals).
-  for (s, l) in extra do
-    if let some v := st.nodeOf[s]? then st := { st with queue := st.queue.push v l }
-  let budget := max 20_000_000 (c.table.concepts.size * c.table.concepts.size * 16)
-  let st1 := satLoop c ix paths rel cfg budget { st, qi := 0, pi := 0, forward := {}, clashDirty := true }
-  let st1 := allWeakenRounds c ix paths rel cfg (allWeakenCands c) budget 8 st1
-  let st2 := postClashPass c ix cfg st1
-  return { st2 with queue := {}, disjWatch := #[], pathQueue := {}, pathFacts := #[] }
+    (rel : Relevance) (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) : State :=
+  (saturateWithPathsLogged c ix paths rel seeds extra).1
 
 def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State :=
   saturateWithPaths c ix (PathConsequences.build c ix) (Relevance.build c ix) seeds
-
-/-- Merging candidates of `v` for `≤m s.D` (Definition 11): at-least counts and existentials
-    along sub-roles of `s` whose filler's node holds `D`. -/
-def mergeCandidates (_c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v s d : Nat) :
-    Nat := Id.run do
-  let mut groups : Std.HashMap Nat Nat := {}
-  for edge in st.out.getD v #[] do
-    if (ix.superRoles.getD edge.role #[]).contains s && (st.labels.getD edge.target {}).contains d then
-      groups := groups.alter edge.group (fun old => some (max edge.count (old.getD 0)))
-  let self := if (st.loops.getD v {}).contains s && (st.labels.getD v {}).contains d then 1 else 0
-  return groups.toArray.foldl (fun n entry => n + entry.2) self
-
-/-- An asserted sub-union discharges the enclosing union. Its own obligation is
-    checked separately, so nested unions need no synthetic labels in the graph. -/
-def labeledAlternative (t : Table) (lab : Std.HashSet Nat) : Nat → Nat → Bool
-  | 0, i => lab.contains i
-  | fuel + 1, i =>
-    lab.contains i || match t.nodes[i]? with
-    | some (.disj l r) => labeledAlternative t lab fuel l || labeledAlternative t lab fuel r
-    | _ => false
 
 /-- Tail-recursive backward propagation of a boolean node flag along `inn` (and optionally
     `nominalWatch`). Each node flips from `false` to `true` at most once. -/
@@ -1586,41 +1941,6 @@ def spreadFlag (inn : Array (Array (Nat × Nat))) (watch : Array (Array Nat))
         if !fl.getD u false then (fl.set! u true, u :: stk) else (fl, stk)
     else (flags1, stack1)
     spreadFlag inn watch useWatch fuel stack2 flags2
-
-/-- Over-approximating search: does some positive subterm of `a` (through `⊓`, `⊔`, `∃` and
-    `≥1` fillers) satisfy `pred`? Returns `true` when `fuel` runs out, so a `false` answer is
-    exact. -/
-def posSubAny (t : Table) (pred : Nat → Bool) : Nat → Nat → Bool
-  | 0, _ => true
-  | fuel + 1, a =>
-    pred a || match t.nodes.getD a .top with
-      | .conj l r | .disj l r => posSubAny t pred fuel l || posSubAny t pred fuel r
-      | .some _ f => posSubAny t pred fuel f
-      | .min 1 _ f => posSubAny t pred fuel f
-      | _ => false
-
-/-- `Self` restrictions that are unsafe over a non-simple (chain-affected) role: a negative
-    `¬∃r.Self` anywhere, or a positive `∃r.Self` occurring positively in a TBox premise (a chain
-    cycle can satisfy it without a loop). A positive `∃r.Self` that only occurs on right-hand
-    sides, such as `⊤ ⊑ ∃r.Self` from `ReflexiveObjectProperty(r)`, is satisfied by the loop the
-    saturation adds and needs no restriction. -/
-def selfCharAffected (c : CoreTBox p) (aff : Nat → Bool) : Bool :=
-  let t := c.table
-  (List.range t.concepts.size).any (fun k => match c.concept k with
-    | .self r false => (t.lookupRole r).any aff
-    | _ => false) ||
-  c.tbox.any fun e => posSubAny t (fun k => match c.concept k with
-    | .self r true => (t.lookupRole r).any aff
-    | _ => false) (t.nodes.size + 1) e.1
-
-/-- Build reverse transition index `revStepMap[q'][a] = #[q, ...]` for `auto`. -/
-def buildAutoRevStepMap (auto : RoleAuto) : Array (Std.HashMap Nat (Array Nat)) := Id.run do
-  let mut rev : Array (Std.HashMap Nat (Array Nat)) := Array.replicate auto.numStates {}
-  for q in [0:auto.numStates] do
-    for (a, q') in auto.stepList.getD q #[] do
-      if q' < auto.numStates then
-        rev := rev.modify q' fun m => m.alter a fun old => some ((old.getD #[]).push q)
-  return rev
 
 /-- Whether a conjunction antecedent `k` is refuted at `lab` (either by an absent positive
     sub-conjunct or by a sub-conjunct whose dual is present in `lab`). Mirrors `conjRefutedBool`
@@ -2364,14 +2684,16 @@ def run (c : CoreTBox p) (classes : List IRI) : Array (IRI × Option Nat) × Res
   let st := saturateWithPaths c ix paths (Relevance.build c ix) (named.filterMap (·.2))
   (named, statusWithPaths c ix paths st)
 
-/-- Saturate the named classes together with the individuals (JAIR 2015, §3: individuals are
-    nominal nodes in the same graph). -/
-def runWithABox (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds) :
-    Array (IRI × Option Nat) × Result × ABoxStatus := Id.run do
+/-- Saturate the named classes together with the individuals, returning the derivation log
+    for `SatCheck.checkSatLog`. Accepts a prebuilt `auto?` so callers can pass a certified
+    `RoleAuto` without building it twice. -/
+def runWithABoxLogged (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds)
+    (auto? : Option RoleAuto := none) :
+    Array (IRI × Option Nat) × Result × ABoxStatus × Array SatStep := Id.run do
   let t := c.table
   let ix := c.index
   let named := classes.toArray.map fun a => (a, t.lookup (.lit a true))
-  let paths := PathConsequences.build c ix
+  let paths := PathConsequences.buildWithAuto c ix auto?
   let nomIds := abox.individuals.map fun a => t.lookup (.nom a true)
   let mut missing := nomIds.any Option.isNone
   let mut extra : Array (Nat × Nat) := #[]
@@ -2380,7 +2702,7 @@ def runWithABox (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds) :
     | some n, some l => extra := extra.push (n, l)
     | _, _ => missing := true
   let seeds := named.filterMap (·.2) ++ nomIds.filterMap id
-  let st := saturateWithPaths c ix paths (Relevance.build c ix) seeds extra
+  let (st, log) := saturateWithPathsLogged c ix paths (Relevance.build c ix) seeds extra
   let res := statusWithPaths c ix paths st
   let nodeOfInd := fun (a : Sabrina.OWL2.Individual) =>
     (t.lookup (.nom a true)).bind fun i => st.nodeOf[i]?
@@ -2424,6 +2746,14 @@ def runWithABox (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds) :
       | _, _, _ => incomplete := true
   -- Role chains can derive `r(a,b)` without an edge; keep such negative assertions open.
   if !p.chains.isEmpty && !p.negObjAssertions.isEmpty then incomplete := true
-  return (named, res, { incomplete, inconsistent, criticalReasons := critReasons.toList })
+  return (named, res, { incomplete, inconsistent, criticalReasons := critReasons.toList }, log)
+
+/-- Saturate the named classes together with the individuals (JAIR 2015, §3: individuals are
+    nominal nodes in the same graph). -/
+def runWithABox (c : CoreTBox p) (classes : List IRI) (abox : ABoxSeeds) :
+    Array (IRI × Option Nat) × Result × ABoxStatus :=
+  let auto? := if p.chains.isEmpty then none else buildCertifiedRoleAuto c c.index
+  let (named, res, aboxSt, _) := runWithABoxLogged c classes abox auto?
+  (named, res, aboxSt)
 
 end Sabrina.OWL2.SatGraph

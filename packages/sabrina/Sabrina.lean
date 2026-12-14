@@ -23,7 +23,8 @@ import Sabrina.Calculi.Saturation.EL
 import Sabrina.Calculi.Saturation.ParallelEL
 import Sabrina.Calculi.Saturation.Horn
 import Sabrina.Calculi.Saturation.RoleAuto
-import Sabrina.Kernel.SaturationSoundness
+import Sabrina.Kernel.SatCheck
+import Sabrina.Engines.Saturation.Graph
 import Sabrina.Kernel.SaturationCompleteness
 import Sabrina.Kernel.LocalModelCheck
 import Sabrina.Kernel.RefutationCheck

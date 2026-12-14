@@ -1862,4 +1862,37 @@ theorem buildCertifiedRoleAuto_sound {p : Problem} (c : CoreTBox p) {auto : Role
       · rw [ite_eq_right hcert] at h
         cases h
 
+/-- Roles that may acquire edges through a chain, including converse and super-roles. -/
+def chainRoles {p : Problem} (c : CoreTBox p) (ix : CoreTBox.Index) : Std.HashSet Nat := Id.run do
+  let mut roles := {}
+  for chain in p.chains do
+    if let some r := c.table.lookupRole (chain.head, false) then
+      for s in (ix.superRoles.getD r #[]) ++ (ix.superRoles.getD (ix.inverse.getD r r) #[]) do
+        roles := roles.insert s
+  return roles
+
+/-- Reachable automaton states from `start` via bounded BFS on `auto.stepList`. -/
+def autoReachableStates (auto : RoleAuto) (start : Nat) : Array Nat := Id.run do
+  if start ≥ auto.numStates then return #[]
+  let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert start
+  let mut queue : Array Nat := #[start]
+  let mut head : Nat := 0
+  while head < queue.size do
+    let q := queue[head]!
+    head := head + 1
+    for (_, q') in auto.stepList.getD q #[] do
+      if q' < auto.numStates && !seen.contains q' then
+        seen := seen.insert q'
+        queue := queue.push q'
+  return queue
+
+/-- Build reverse transition index `revStepMap[q'][a] = #[q, ...]` for `auto`. -/
+def buildAutoRevStepMap (auto : RoleAuto) : Array (Std.HashMap Nat (Array Nat)) := Id.run do
+  let mut rev : Array (Std.HashMap Nat (Array Nat)) := Array.replicate auto.numStates {}
+  for q in [0:auto.numStates] do
+    for (a, q') in auto.stepList.getD q #[] do
+      if q' < auto.numStates then
+        rev := rev.modify q' fun m => m.alter a fun old => some ((old.getD #[]).push q)
+  return rev
+
 end Sabrina.OWL2.SatGraph

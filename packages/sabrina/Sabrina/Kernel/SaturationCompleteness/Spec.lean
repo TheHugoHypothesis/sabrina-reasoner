@@ -1,4 +1,5 @@
-import Sabrina.Kernel.SaturationSoundness
+import Sabrina.Kernel.SatHelpers
+import Sabrina.Kernel.SatCheck
 
 namespace Sabrina.OWL2.SatGraph.Verification
 

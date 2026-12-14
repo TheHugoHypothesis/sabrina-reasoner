@@ -326,4 +326,47 @@ partial def shape : Concept → String
   | .min n _ f => s!"≥{n}r.{shape f}" | .max n _ f => s!"≤{n}r.{shape f}"
   | _ => "other"
 
+/-- Merging candidates of `v` for `≤m s.D` (Definition 11): at-least counts and existentials
+    along sub-roles of `s` whose filler's node holds `D`. -/
+def mergeCandidates {p : Problem} (_c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (v s d : Nat) :
+    Nat := Id.run do
+  let mut groups : Std.HashMap Nat Nat := {}
+  for edge in st.out.getD v #[] do
+    if (ix.superRoles.getD edge.role #[]).contains s && (st.labels.getD edge.target {}).contains d then
+      groups := groups.alter edge.group (fun old => some (max edge.count (old.getD 0)))
+  let self := if (st.loops.getD v {}).contains s && (st.labels.getD v {}).contains d then 1 else 0
+  return groups.toArray.foldl (fun n entry => n + entry.2) self
+
+/-- An asserted sub-union discharges the enclosing union. Its own obligation is
+    checked separately, so nested unions need no synthetic labels in the graph. -/
+def labeledAlternative (t : Table) (lab : Std.HashSet Nat) : Nat → Nat → Bool
+  | 0, i => lab.contains i
+  | fuel + 1, i =>
+    lab.contains i || match t.nodes[i]? with
+    | some (.disj l r) => labeledAlternative t lab fuel l || labeledAlternative t lab fuel r
+    | _ => false
+
+/-- Over-approximating search: does some positive subterm of `a` (through `⊓`, `⊔`, `∃` and
+    `≥1` fillers) satisfy `pred`? Returns `true` when `fuel` runs out, so a `false` answer is
+    exact. -/
+def posSubAny (t : Table) (pred : Nat → Bool) : Nat → Nat → Bool
+  | 0, _ => true
+  | fuel + 1, a =>
+    pred a || match t.nodes.getD a .top with
+      | .conj l r | .disj l r => posSubAny t pred fuel l || posSubAny t pred fuel r
+      | .some _ f => posSubAny t pred fuel f
+      | .min 1 _ f => posSubAny t pred fuel f
+      | _ => false
+
+/-- `Self` restrictions that are unsafe over a non-simple (chain-affected) role: a negative
+    `¬∃r.Self` anywhere, or a positive `∃r.Self` occurring positively in a TBox premise. -/
+def selfCharAffected {p : Problem} (c : CoreTBox p) (aff : Nat → Bool) : Bool :=
+  let t := c.table
+  (List.range t.concepts.size).any (fun k => match c.concept k with
+    | .self r false => (t.lookupRole r).any aff
+    | _ => false) ||
+  c.tbox.any fun e => posSubAny t (fun k => match c.concept k with
+    | .self r true => (t.lookupRole r).any aff
+    | _ => false) (t.nodes.size + 1) e.1
+
 end Sabrina.OWL2.SatGraph

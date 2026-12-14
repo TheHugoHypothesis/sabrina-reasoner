@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from verify_axioms import HEADLINE_MODULES, HEADLINE_THEOREMS  # noqa: E402
 
-CERTIFIED_ENGINE_MODULES = ["Sabrina.Engines.Coupled"]
+CERTIFIED_ENGINE_MODULES = ["Sabrina.Engines.Coupled", "Sabrina.Engines.Saturation"]
 ABOVE_KERNEL_MODULES = ["Sabrina.Engines", "Sabrina.Procedures", "Sabrina.Strategy", "Sabrina.Services", "Sabrina.CLI"]
 
 

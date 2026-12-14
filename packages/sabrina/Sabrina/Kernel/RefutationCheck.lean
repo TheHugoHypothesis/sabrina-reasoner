@@ -26,93 +26,9 @@ open Sabrina.OWL2.SROIQD.Termination
 open Sabrina.OWL2.Interned
 open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
+open Sabrina.OWL2.SatGraph.SatCheck
 
-/-! ### 1. Saturation Soundness Interface -/
-
-/-- Semantic soundness of global saturation facts (`st.nodeOf`, `st.clashed`, `st.labels`)
-    for a model `i` of `p`. Proven for `runWithABox` by saturation soundness (`runWithABox_satFactsSound`). -/
-structure SatFactsSound (c : CoreTBox p) (st : State) (i : Interpretation datatypeMap) : Prop where
-  clashed : ∀ j v, st.nodeOf[j]? = some v → v < st.rep.size →
-    st.clashed.getD v false = true → ∀ x, ¬ holds i x (c.concept j)
-  labels : ∀ j v, st.nodeOf[j]? = some v → v < st.rep.size →
-    ∀ k ∈ st.labels.getD v {}, ∀ x, holds i x (c.concept j) → holds i x (c.concept k)
-
-private theorem id_bind_const' {α β : Type} {x : Id α} {f : α → Id β} {P : β → Prop}
-    (hf : ∀ a, P (f a).run) : P (x >>= f).run :=
-  hf x.run
-
-private theorem statusWithPaths_state' (c : CoreTBox p) (ix : CoreTBox.Index)
-    (paths : PathConsequences) (st : State) :
-    (statusWithPaths c ix paths st).state = st := by
-  unfold statusWithPaths
-  dsimp only
-  let P (r : Result) : Prop := r.state = st
-  refine id_bind_const' (P := P) (fun _ => id_bind_const' (P := P) (fun _ =>
-    id_bind_const' (P := P) (fun _ => id_bind_const' (P := P) (fun _ => ?_))))
-  rfl
-
-/-- Saturation-soundness bridge: the saturation state produced by `runWithABox` satisfies `SatFactsSound`
-    for every model `i` of `p`. -/
-theorem runWithABox_satFactsSound (c : CoreTBox p) (classes : List IRI)
-    (i : Interpretation datatypeMap) (hm : p.Models i) :
-    SatFactsSound c (runWithABox c classes (aboxSeeds p)).2.1.state i := by
-  let Pex (me : Bool × Array (Nat × Nat)) : Prop :=
-    ∀ sl ∈ me.2.toList, ∀ y, holds i y (c.concept sl.1) → holds i y (c.concept sl.2)
-  let Q (res : Array (IRI × Option Nat) × Result × ABoxStatus) : Prop :=
-    SatFactsSound c res.2.1.state i
-  unfold runWithABox; dsimp only
-  refine id_bind_inv Pex Q ?_ ?_
-  · apply forIn_list_inv (P := Pex) (fun _ h => by simp at h)
-    intro ac hac ⟨miss, ex⟩ hex
-    cases h1 : c.table.lookup (.nom ac.1 true) with
-    | none => simp only [Id.run_pure]; exact hex
-    | some n =>
-      cases h2 : c.table.lookup ac.2 with
-      | none => simp only [Id.run_pure]; exact hex
-      | some l =>
-        simp only [Id.run_pure]
-        intro sl hsl y hy
-        simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hsl
-        rcases hsl with h0 | rfl
-        · exact hex sl h0 y hy
-        · rw [c.concept_eq_of_getElem? (Table.lookup_spec h1)] at hy
-          rw [c.concept_eq_of_getElem? (Table.lookup_spec h2)]
-          have hyEq : y = i.individuals ac.1 := hy
-          rw [hyEq]
-          exact aboxSeeds_labels_sound i hm hac
-  · intro ⟨missing, extra⟩ hextra
-    obtain ⟨spec⟩ := pathConsequences_sound c i hm
-    have hsat := saturateWithPaths_sound c i hm spec
-      (((classes.toArray.map fun a => (a, c.table.lookup (.lit a true))).filterMap (·.2)) ++
-       (((aboxSeeds p).individuals.map fun a => c.table.lookup (.nom a true)).filterMap id))
-      extra hextra
-    generalize hstEq : saturateWithPaths c c.index (PathConsequences.build c c.index)
-        (Relevance.build c c.index)
-        (((classes.toArray.map fun a => (a, c.table.lookup (.lit a true))).filterMap (·.2)) ++
-         (((aboxSeeds p).individuals.map fun a => c.table.lookup (.nom a true)).filterMap id))
-        extra = st at hsat
-    have hresOk : Q (classes.toArray.map (fun a => (a, c.table.lookup (.lit a true))),
-        statusWithPaths c c.index (PathConsequences.build c c.index) st, {}) := by
-      dsimp only [Q]
-      rw [statusWithPaths_state']
-      obtain ⟨sc, hs⟩ := hsat
-      refine ⟨?_, ?_⟩
-      · intro j v hno hvlt hcl x hx
-        obtain ⟨_, hvrep, hvsc⟩ := hs.nodeOfSound j v hno
-        have hprem : nodePremise c i st.rep sc v x := ⟨hvrep.symm ▸ hx, by simp [hvsc]⟩
-        exact hs.clashedSound v hvlt hcl x hprem
-      · intro j v hno hvlt k hk x hx
-        obtain ⟨_, hvrep, hvsc⟩ := hs.nodeOfSound j v hno
-        have hprem : nodePremise c i st.rep sc v x := ⟨hvrep.symm ▸ hx, by simp [hvsc]⟩
-        exact hs.labelsSound v hvlt k hk x hprem
-    refine id_bind_const' (P := Q) fun _ =>
-      id_bind_const' (P := Q) fun _ => ?_
-    by_cases hne : (!p.negObjAssertions.isEmpty) = true
-    · rw [ite_eq_left hne]
-      refine id_bind_const' (P := Q) fun _ => ?_
-      split <;> exact hresOk
-    · rw [ite_eq_right hne]
-      split <;> exact hresOk
+/-! ### 1. Saturation Soundness Interface (`SatCheck.SatFactsSound`) -/
 
 /-! ### 2. Refutation Branch State & Operations -/
 
@@ -1238,8 +1154,10 @@ theorem checkIntRefuteBranch_sound (c : CoreTBox p) {i : Interpretation datatype
   | .roleInv u w ρ next, hchk => by
       unfold checkIntRefute at hchk
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hchk
-      have hrel := (holdsOriented_index_inverse c i hchk.1.2 (env w) (env u)).mpr
-        (hr.edges ρ u w (Std.HashSet.contains_iff_mem.mp hchk.1.1))
+      have hrel : holdsOriented i (c.role (c.index.inverse.getD ρ ρ)) (env w) (env u) := by
+        rw [(c.index_inverse_sound hchk.1.2).2]
+        exact (CoreTBox.holdsOriented_converse i (c.role ρ) (env w) (env u)).mpr
+          (hr.edges ρ u w (Std.HashSet.contains_iff_mem.mp hchk.1.1))
       exact checkIntRefuteBranch_sound c hm hsat (b.addEdge (c.index.inverse.getD ρ ρ) w u) env
         (addEdge_realizes hr hrel) next hchk.2
   | .roleChain nodes roles chainIdx next, hchk => by
@@ -1529,13 +1447,14 @@ theorem checkIntRefute_sound (c : CoreTBox p) {st : State} {premises : Array Nat
   exact checkIntRefuteBranch_sound c hm hsat _ _ (ofPremises_realizes hx₀) pf hchk
 
 /-- Certified class unsatisfiability from `checkIntRefuteRoot #[idxA]`. -/
-theorem checkIntRefute_unsat (c : CoreTBox p) (classes : List IRI)
+theorem checkIntRefute_unsat (c : CoreTBox p) (st : State)
     {a : IRI} {idxA : Nat} {pf : IntRefute}
+    (hsat : ∀ i : Interpretation datatypeMap, p.Models i → SatFactsSound c st i)
     (hlk : c.table.lookup (.lit a true) = some idxA)
-    (hchk : checkIntRefuteRoot c c.index (runWithABox c classes (aboxSeeds p)).2.1.state #[idxA] pf = true) :
+    (hchk : checkIntRefuteRoot c c.index st #[idxA] pf = true) :
     ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x := by
   intro i hm x hax
-  refine checkIntRefute_sound c i hm (runWithABox_satFactsSound c classes i hm) hchk x ?_
+  refine checkIntRefute_sound c i hm (hsat i hm) hchk x ?_
   intro k hk
   have hk' : k = idxA := by simpa using hk
   subst hk'
@@ -1543,17 +1462,17 @@ theorem checkIntRefute_unsat (c : CoreTBox p) (classes : List IRI)
   exact hax
 
 /-- Certified subsumption `a ⊑ b` from `checkIntRefuteRoot #[idxA, idxNotB]`. -/
-theorem checkIntRefute_entails (c : CoreTBox p) (classes : List IRI)
+theorem checkIntRefute_entails (c : CoreTBox p) (st : State)
     {a b : IRI} {idxA idxNotB : Nat} {pf : IntRefute}
+    (hsat : ∀ i : Interpretation datatypeMap, p.Models i → SatFactsSound c st i)
     (hlkA : c.table.lookup (.lit a true) = some idxA)
     (hlkNotB : c.table.lookup (.lit b false) = some idxNotB)
-    (hchk : checkIntRefuteRoot c c.index (runWithABox c classes (aboxSeeds p)).2.1.state
-      #[idxA, idxNotB] pf = true) :
+    (hchk : checkIntRefuteRoot c c.index st #[idxA, idxNotB] pf = true) :
     ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x := by
   intro i hm x hax
   apply Classical.byContradiction
   intro hnbx
-  refine checkIntRefute_sound c i hm (runWithABox_satFactsSound c classes i hm) hchk x ?_
+  refine checkIntRefute_sound c i hm (hsat i hm) hchk x ?_
   intro k hk
   have hk' : k = idxA ∨ k = idxNotB := by simpa using hk
   rcases hk' with rfl | rfl
@@ -1561,11 +1480,12 @@ theorem checkIntRefute_entails (c : CoreTBox p) (classes : List IRI)
   · rw [c.concept_eq_of_getElem? (Table.lookup_spec hlkNotB)]; exact hnbx
 
 /-- Certified ontology inconsistency from `checkIntRefuteRoot #[]`. -/
-theorem checkIntRefute_inconsistent (c : CoreTBox p) (classes : List IRI) {pf : IntRefute}
-    (hchk : checkIntRefuteRoot c c.index (runWithABox c classes (aboxSeeds p)).2.1.state #[] pf = true) :
+theorem checkIntRefute_inconsistent (c : CoreTBox p) (st : State) {pf : IntRefute}
+    (hsat : ∀ i : Interpretation datatypeMap, p.Models i → SatFactsSound c st i)
+    (hchk : checkIntRefuteRoot c c.index st #[] pf = true) :
     ∀ i : Interpretation datatypeMap, ¬ p.Models i := by
   intro i hm
-  exact checkIntRefute_sound c i hm (runWithABox_satFactsSound c classes i hm) hchk
+  exact checkIntRefute_sound c i hm (hsat i hm) hchk
     (i.individuals (.named "")) (fun _ h => by simp at h)
 
 end Sabrina.OWL2.SatGraph.Coupled

@@ -66,6 +66,12 @@ inductive SatStep where
   | allPred (v edgeIdx allId : Nat)
   /-- Nominal copy: `nomId ∈ labels[v]`, `nodeOf[nomId] = some nomV`, `j ∈ labels[nomV]`. -/
   | nomCopy (v nomId j : Nat)
+  /-- Symmetric nominal copy: bare nominal `v` (`rep[v] = {a}`, `scope[v] = []`) has `{b} ∈ labels[v]`
+      and `j ∈ labels[v]`, so `j` holds at `nodeOf[{b}]`. -/
+  | nomSymCopy (v nomId j : Nat)
+  /-- Nominal universal propagation: bare nominal `v` (`{a}`) has edge `out[v][edgeIdx]` to bare nominal
+      `w` (`{b}`) and `allId = ∀s.g ∈ labels[v]` with `s ∈ superRoles[edge.role]`, so `g` holds at `w`. -/
+  | nomAllSucc (v edgeIdx allId : Nat)
   /-- Data lower-bound implication: `lowId ∈ labels[v]`, `dataImplies p low ante = some true`. -/
   | dataImp (v lowId anteId : Nat)
   /-- Universal weakening: `∀ρ'.z ∈ labels[v]`, `ρ' ∈ superRoles[ρ]`, `z = g` or `g` at `nodeOf[z]`. -/
@@ -73,6 +79,8 @@ inductive SatStep where
   /-- Witness edge from `srcId ∈ labels[v]` (`∃r.f` or `≥n r.f`, `n ≥ 1`) to `w` with
       `rep[w] = f` and each `scope[w][k]` justified by `scopeAlls[k] ∈ labels[v]`. -/
   | addEdge (v srcId w : Nat) (scopeAlls : Array Nat)
+  /-- Upgrade `out[v][edgeIdx].count` from `srcId = ≥n r.f ∈ labels[v]`. -/
+  | upgradeEdgeCount (v edgeIdx srcId : Nat)
   /-- Functional merge of the groups of `out[v][eIdx1]` and `out[v][eIdx2]` via `funcId ∈ labels[v]`. -/
   | mergeGroups (v funcId eIdx1 eIdx2 : Nat)
   /-- Redirect all edges in group `g` at `v` to `w`. Each justification `(eIdx, allId?)` shows
@@ -84,6 +92,7 @@ inductive SatStep where
   | pathEdge (v edgeIdx q q' f : Nat)
   | pathLoop (v r q q' f : Nat)
   | pathConclude (v r f e : Nat)
+  | pathConcludeAll (v r allId : Nat)
   /-- Clash rules (`clashed[v] = true`). -/
   | clashBottom (v j : Nat)
   | clashDual (v j1 j2 : Nat)
@@ -95,9 +104,11 @@ inductive SatStep where
   | clashLoopAsym (v r asymIdx : Nat)
   | clashLoopDisj (v r1 r2 disjIdx : Nat)
   | clashLoopMax0 (v maxId r : Nat)
+  | clashLoopNegSelf (v negSelfId r : Nat)
   | clashEdgeAsym (v edgeIdx asymIdx : Nat)
   | clashEdgeDisj (v edgeIdx disjIdx : Nat)
-  | clashCard (v maxId edgeIdx : Nat)
+  | clashCard (v maxId edgeIdx : Nat) (allId? : Option Nat := none)
+  | clashCardNom (v edgeIdx nomId : Nat) (allId? : Option Nat := none)
   | clashData (v : Nat) (dataIds : Array Nat)
   deriving Inhabited
 
@@ -130,6 +141,8 @@ structure SatFactsSound {p : Problem} (c : CoreTBox p) (st : State)
     st.clashed.getD v false = true → ∀ x, ¬ holds i x (c.concept j)
   labels : ∀ j v, st.nodeOf[j]? = some v → v < st.rep.size →
     ∀ k ∈ st.labels.getD v {}, ∀ x, holds i x (c.concept j) → holds i x (c.concept k)
+  labelList : ∀ j v, st.nodeOf[j]? = some v →
+    ∀ k ∈ (st.labelList.getD v #[]).toList, ∀ x, holds i x (c.concept j) → holds i x (c.concept k)
 
 section Checker
 
@@ -318,7 +331,9 @@ def checkSatStep (c : CoreTBox p) (ix : CoreTBox.Index)
       | some (.atom (.self r true)) =>
         match t.lookupRole r with
         | some ρ =>
-          if (ix.superRoles.getD ρ #[]).contains r' then
+          let invρ := ix.inverse.getD ρ ρ
+          if (ix.superRoles.getD ρ #[]).contains r' ||
+              (ρ < t.roles.size && (ix.superRoles.getD invρ #[]).contains r') then
             { st with loops := st.loops.modify v (·.insert r') }
           else st
         | none => st
@@ -369,6 +384,25 @@ def checkSatStep (c : CoreTBox p) (ix : CoreTBox.Index)
         if (st.labels.getD nomV {}).contains j then addLabel st v j else st
       | _, _ => st
     else st
+  | .nomSymCopy v nomId j =>
+    if v < st.rep.size && (st.scope.getD v #[]).isEmpty &&
+        (st.labels.getD v {}).contains nomId && (st.labels.getD v {}).contains j then
+      match t.nodes[st.rep.getD v 0]?, t.nodes[nomId]?, st.nodeOf[nomId]? with
+      | some (.atom (.nom _ true)), some (.atom (.nom _ true)), some nomV =>
+        addLabel st nomV j
+      | _, _, _ => st
+    else st
+  | .nomAllSucc v edgeIdx allId =>
+    if v < st.rep.size && (st.scope.getD v #[]).isEmpty && (st.labels.getD v {}).contains allId then
+      match t.nodes[st.rep.getD v 0]?, (st.out.getD v #[])[edgeIdx]?, t.nodes[allId]? with
+      | some (.atom (.nom _ true)), some edge, some (.all s g) =>
+        if (st.scope.getD edge.target #[]).isEmpty && (ix.superRoles.getD edge.role #[]).contains s then
+          match t.nodes[st.rep.getD edge.target 0]? with
+          | some (.atom (.nom _ true)) => addLabel st edge.target g
+          | _ => st
+        else st
+      | _, _, _ => st
+    else st
   | .dataImp v lowId anteId =>
     if v < st.rep.size && (st.labels.getD v {}).contains lowId then
       match dataLower (c.concept lowId) with
@@ -416,6 +450,15 @@ def checkSatStep (c : CoreTBox p) (ix : CoreTBox.Index)
           else st
         | none => st
       else st
+    else st
+  | .upgradeEdgeCount v edgeIdx srcId =>
+    if v < st.rep.size && (st.labels.getD v {}).contains srcId then
+      match (st.out.getD v #[])[edgeIdx]?, t.nodes[srcId]? with
+      | some edge, some (.min n r f) =>
+        if r == edge.role && f == edge.filler then
+          { st with out := st.out.modify v (·.modify edgeIdx fun e => { e with count := max n e.count }) }
+        else st
+      | _, _ => st
     else st
   | .mergeGroups v funcId eIdx1 eIdx2 =>
     if v < st.rep.size && (st.labels.getD v {}).contains funcId then
@@ -478,9 +521,21 @@ def checkSatStep (c : CoreTBox p) (ix : CoreTBox.Index)
           (st.pathFacts.getD v {}).contains (packPathKey (auto.init.getD r 0) f) then
         match t.nodes[e]? with
         | some (.some r' f') =>
-          if r' == r && f' == f then addLabel st v e else st
+          if (ix.superRoles.getD r #[]).contains r' && f' == f then addLabel st v e else st
         | some (.min 1 r' f') =>
-          if r' == r && f' == f then addLabel st v e else st
+          if (ix.superRoles.getD r #[]).contains r' && f' == f then addLabel st v e else st
+        | _ => st
+      else st
+    | none => st
+  | .pathConcludeAll v r allId =>
+    match auto? with
+    | some auto =>
+      if v < st.rep.size && r < t.roles.size && allId < pathKeyStride &&
+          (st.pathFacts.getD v {}).contains (packPathKey (auto.init.getD r 0) allId) then
+        match t.nodes[allId]? with
+        | some (.all rInv g) =>
+          let invR := ix.inverse.getD r r
+          if (ix.superRoles.getD invR #[]).contains rInv then addLabel st v g else st
         | _ => st
       else st
     | none => st
@@ -557,6 +612,15 @@ def checkSatStep (c : CoreTBox p) (ix : CoreTBox.Index)
         else st
       | _ => st
     else st
+  | .clashLoopNegSelf v negSelfId r =>
+    if v < st.rep.size && (st.labels.getD v {}).contains negSelfId && (st.loops.getD v {}).contains r then
+      match t.nodes[negSelfId]? with
+      | some (.atom (.self rOri false)) =>
+        match t.lookupRole rOri with
+        | some ρ => if (ix.superRoles.getD r #[]).contains ρ then setClashed st v else st
+        | none => st
+      | _ => st
+    else st
   | .clashEdgeAsym v edgeIdx asymIdx =>
     if v < st.rep.size then
       match (st.out.getD v #[])[edgeIdx]?, c.asymmetric[asymIdx]? with
@@ -572,23 +636,55 @@ def checkSatStep (c : CoreTBox p) (ix : CoreTBox.Index)
       match (st.out.getD v #[])[edgeIdx]?, c.disjoint[disjIdx]? with
       | some edge, some (a, b) =>
         let sup := ix.superRoles.getD edge.role #[]
-        if sup.contains a && sup.contains b then setClashed st v else st
+        if (sup.contains a && sup.contains b) ||
+           (a < t.roles.size && b < t.roles.size &&
+            sup.contains (ix.inverse.getD a a) && sup.contains (ix.inverse.getD b b)) then
+          setClashed st v
+        else st
       | _, _ => st
     else st
-  | .clashCard v maxId edgeIdx =>
+  | .clashCard v maxId edgeIdx allId? =>
     if v < st.rep.size && (st.labels.getD v {}).contains maxId then
       match t.nodes[maxId]?, (st.out.getD v #[])[edgeIdx]? with
       | some (.max m s d), some edge =>
+        let scopeForced := match allId? with
+          | some allId =>
+            (st.labels.getD v {}).contains allId &&
+            match t.nodes[allId]? with
+            | some (.all s' d') => (ix.superRoles.getD edge.role #[]).contains s' && d' == d
+            | _ => false
+          | none => false
         let forced :=
           isTopNode t d ||
           (m == 0 && (st.labels.getD edge.target {}).contains d) ||
           edge.filler == d ||
+          scopeForced ||
           match st.nodeOf[edge.filler]? with
           | some wf => st.clashed.getD wf false || (st.labels.getD wf {}).contains d
           | none => false
         if edge.count > m && (ix.superRoles.getD edge.role #[]).contains s && forced then
           setClashed st v
         else st
+      | _, _ => st
+    else st
+  | .clashCardNom v edgeIdx nomId allId? =>
+    if v < st.rep.size then
+      match (st.out.getD v #[])[edgeIdx]?, t.nodes[nomId]? with
+      | some edge, some (.atom (.nom _ true)) =>
+        let scopeForced := match allId? with
+          | some allId =>
+            (st.labels.getD v {}).contains allId &&
+            match t.nodes[allId]? with
+            | some (.all s' d') => (ix.superRoles.getD edge.role #[]).contains s' && d' == nomId
+            | _ => false
+          | none => false
+        let forced :=
+          edge.filler == nomId ||
+          scopeForced ||
+          match st.nodeOf[edge.filler]? with
+          | some wf => st.clashed.getD wf false || (st.labels.getD wf {}).contains nomId
+          | none => false
+        if edge.count > 1 && forced then setClashed st v else st
       | _, _ => st
     else st
   | .clashData v dataIds =>
@@ -616,7 +712,8 @@ def checkSatStateMatches (st : State) (chk : CheckedState) : Bool :=
     chk.nodeOf[j]? == some v &&
     decide (v < chk.rep.size) &&
     (!st.clashed.getD v false || chk.clashed.getD v false) &&
-    (st.labels.getD v {}).toList.all fun k => (chk.labels.getD v {}).contains k
+    (st.labels.getD v {}).toList.all (fun k => (chk.labels.getD v {}).contains k) &&
+    (st.labelList.getD v #[]).all (fun k => (chk.labels.getD v {}).contains k)
 
 /-- Check ABox inconsistency directly from a `CheckedState`:
     1. a declared individual's nominal node is clashed;
@@ -1372,7 +1469,13 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
             have hself := hs.labelsSound v hcond.1 srcId (mem_of_contains_hashSet hcond.2) x hx
             rw [c.concept_of_node_atom hnd] at hself
             have hρ : c.role ρ = r := c.role_eq_of_getElem? (Table.lookupRole_spec hlr)
-            exact c.index_superRoles_sound i hm (mem_of_contains_array hsup) x x (hρ ▸ hself)
+            simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hsup
+            rcases hsup with h1 | ⟨hρLt, h2⟩
+            · exact c.index_superRoles_sound i hm (mem_of_contains_array h1) x x (hρ ▸ hself)
+            · have hinv : holdsOriented i (c.role (c.index.inverse.getD ρ ρ)) x x := by
+                rw [(c.index_inverse_sound hρLt).2]
+                exact (CoreTBox.holdsOriented_converse i (c.role ρ) x x).mpr (hρ ▸ hself)
+              exact c.index_superRoles_sound i hm (mem_of_contains_array h2) x x hinv
           · exact hs
         · exact hs
       · exact hs
@@ -1468,6 +1571,63 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
           have hnom := hs.labelsSound v hcond.1 nomId (mem_of_contains_hashSet hcond.2) x hx
           have hpNom : chkPremise c i st nomV x := ⟨hnvRep ▸ hnom, by simp [hnvSc]⟩
           exact hs.labelsSound nomV hnvLt j (mem_of_contains_hashSet hjMem) x hpNom
+        · exact hs
+      · exact hs
+    · exact hs
+  | nomSymCopy v nomId j =>
+    unfold checkSatStep; dsimp only
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, decide_eq_true_eq, Array.isEmpty_iff] at hcond
+      obtain ⟨⟨⟨hv, hvSc⟩, hnomMem⟩, hjMem⟩ := hcond
+      split
+      · rename_i a b nomV hndV hndNom hnv
+        obtain ⟨hnvLt, hnvRep, hnvSc⟩ := hs.nodeOfSound nomId nomV hnv
+        refine addLabel_sound hs fun _ x hx => ?_
+        have hpa : chkPremise c i st v (i.individuals a) := by
+          refine ⟨?_, by simp [hvSc]⟩
+          rw [c.concept_of_node_atom hndV]; rfl
+        have hab : i.individuals a = i.individuals b := by
+          have := hs.labelsSound v hv nomId (mem_of_contains_hashSet hnomMem) (i.individuals a) hpa
+          rwa [c.concept_of_node_atom hndNom] at this
+        have hxb : x = i.individuals b := by
+          have := hx.1
+          rw [hnvRep, c.concept_of_node_atom hndNom] at this
+          exact this
+        have hxa : x = i.individuals a := hxb.trans hab.symm
+        rw [hxa]
+        exact hs.labelsSound v hv j (mem_of_contains_hashSet hjMem) (i.individuals a) hpa
+      · exact hs
+    · exact hs
+  | nomAllSucc v edgeIdx allId =>
+    unfold checkSatStep; dsimp only
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, decide_eq_true_eq, Array.isEmpty_iff] at hcond
+      obtain ⟨⟨hv, hvSc⟩, hallMem⟩ := hcond
+      split
+      · rename_i a edge s g hndV he hndAll
+        split
+        · rename_i hts
+          simp only [Bool.and_eq_true, Array.isEmpty_iff] at hts
+          split
+          · rename_i b hndW
+            have heMem : edge ∈ (st.out.getD v #[]).toList := mem_toList_of_getElem? he
+            refine addLabel_sound hs fun _ x hx => ?_
+            have hpa : chkPremise c i st v (i.individuals a) := by
+              refine ⟨?_, by simp [hvSc]⟩
+              rw [c.concept_of_node_atom hndV]; rfl
+            obtain ⟨y, hy⟩ := hs.outGroupSound v hv edge.group ⟨edge, heMem, rfl⟩ (i.individuals a) hpa
+            obtain ⟨hrel, _, hpy⟩ := hy edge heMem rfl
+            have hyb : y = i.individuals b := by
+              have := hpy.1; rwa [c.concept_of_node_atom hndW] at this
+            have hxb : x = i.individuals b := by
+              have := hx.1; rwa [c.concept_of_node_atom hndW] at this
+            have hall := hs.labelsSound v hv allId (mem_of_contains_hashSet hallMem) (i.individuals a) hpa
+            rw [c.concept_of_node_all hndAll] at hall
+            rw [hxb, ← hyb]
+            exact hall y (c.index_superRoles_sound i hm (mem_of_contains_array hts.2) (i.individuals a) y hrel)
+          · exact hs
         · exact hs
       · exact hs
     · exact hs
@@ -1633,6 +1793,118 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
                 · exact hy e h1 hge
                 · exact absurd heq huv
           · exact hs
+        · exact hs
+      · exact hs
+    · exact hs
+  | upgradeEdgeCount v edgeIdx srcId =>
+    unfold checkSatStep; dsimp only
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+      split
+      · rename_i edge n r f he hnd
+        split
+        · rename_i hrf
+          simp only [Bool.and_eq_true, beq_iff_eq] at hrf
+          obtain ⟨rfl, rfl⟩ := hrf
+          have hmemMod : ∀ u e, e ∈ ((st.out.modify v (·.modify edgeIdx fun e0 => { e0 with count := max n e0.count })).getD u #[]).toList ↔
+              (v = u ∧ u < st.out.size ∧ ∃ idx, ∃ h : idx < (st.out.getD u #[]).size,
+                e = if idx = edgeIdx then { (st.out.getD u #[])[idx]'h with count := max n ((st.out.getD u #[])[idx]'h).count }
+                    else (st.out.getD u #[])[idx]'h) ∨
+              (v ≠ u ∧ e ∈ (st.out.getD u #[]).toList) := by
+            intro u e
+            by_cases hu : u < st.out.size
+            · have hu' : u < (st.out.modify v (·.modify edgeIdx fun e0 => { e0 with count := max n e0.count })).size := by simpa using hu
+              simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hu',
+                Array.getElem?_eq_getElem hu, Option.getD_some, Array.getElem_modify]
+              by_cases hvu : v = u
+              · subst hvu
+                simp only [↓reduceIte, hu, ne_eq, not_true_eq_false, false_and, or_false, true_and]
+                constructor
+                · intro hmem
+                  obtain ⟨idx, hidx, rfl⟩ := List.getElem_of_mem hmem
+                  have hidx' : idx < st.out[v].size := by simpa using hidx
+                  refine ⟨idx, hidx', ?_⟩
+                  by_cases hi : idx = edgeIdx
+                  · subst hi; simp [Array.getElem_modify]
+                  · simp [Array.getElem_modify, hi, Ne.symm hi]
+                · rintro ⟨idx, hidx, rfl⟩
+                  have hidx' : idx < (st.out[v].modify edgeIdx fun e0 => { e0 with count := max n e0.count }).size := by
+                    simpa using hidx
+                  have : (st.out[v].modify edgeIdx fun e0 => { e0 with count := max n e0.count })[idx]'hidx' =
+                      if idx = edgeIdx then { st.out[v][idx]'hidx with count := max n (st.out[v][idx]'hidx).count }
+                      else st.out[v][idx]'hidx := by
+                    by_cases hi : idx = edgeIdx
+                    · subst hi; simp [Array.getElem_modify]
+                    · simp [Array.getElem_modify, hi, Ne.symm hi]
+                  rw [← this]
+                  exact Array.mem_toList_iff.mpr (Array.getElem_mem _)
+              · simp [hvu]
+            · simp [Array.getD_eq_getD_getElem?, hu]
+          have hszEq : ∀ u, ((st.out.modify v (·.modify edgeIdx fun e0 => { e0 with count := max n e0.count })).getD u #[]).size =
+              (st.out.getD u #[]).size := by
+            intro u
+            by_cases hu : u < st.out.size
+            · have hu' : u < (st.out.modify v (·.modify edgeIdx fun e0 => { e0 with count := max n e0.count })).size := by simpa using hu
+              simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hu',
+                Array.getElem?_eq_getElem hu, Option.getD_some, Array.getElem_modify]
+              split <;> simp
+            · simp [Array.getD_eq_getD_getElem?, hu]
+          refine ⟨hs.scopeSize, hs.labelsSize, hs.clashedSize, hs.loopsSize,
+            by simp [hs.outSize], hs.pathSize, hs.nodeOfSound, hs.labelsSound,
+            hs.clashedSound, hs.loopsSound, ?_, ?_, ?_, hs.pathSound⟩
+          · intro u hu e he'
+            rcases (hmemMod u e).mp he' with ⟨rfl, _, idx, hidx, rfl⟩ | ⟨_, h0⟩
+            · rw [hszEq v]
+              have h0 : (st.out.getD v #[])[idx]'hidx ∈ (st.out.getD v #[]).toList :=
+                Array.mem_toList_iff.mpr (Array.getElem_mem _)
+              by_cases hi : idx = edgeIdx
+              · simpa [hi] using hs.outTargetLt v hu _ h0
+              · simpa [hi] using hs.outTargetLt v hu _ h0
+            · rw [hszEq u]; exact hs.outTargetLt u hu e h0
+          · intro u hu e he' x hx
+            rcases (hmemMod u e).mp he' with ⟨rfl, _, idx, hidx, rfl⟩ | ⟨_, h0⟩
+            · have h0 : (st.out.getD v #[])[idx]'hidx ∈ (st.out.getD v #[]).toList :=
+                Array.mem_toList_iff.mpr (Array.getElem_mem _)
+              by_cases hi : idx = edgeIdx
+              · subst hi
+                simp only [↓reduceIte]
+                have hgetEq : (st.out.getD v #[])[idx]'hidx = edge := by
+                  have h1 := Array.getElem?_eq_getElem hidx; rw [he] at h1; exact Option.some.inj h1.symm
+                rw [hgetEq]
+                by_cases hle : n ≤ edge.count
+                · rw [Nat.max_eq_right hle]
+                  exact hs.outCountSound v hu edge (mem_toList_of_getElem? he) x hx
+                · rw [Nat.max_eq_left (Nat.le_of_not_le hle)]
+                  have hmin := hs.labelsSound v hu srcId (mem_of_contains_hashSet hcond.2) x hx
+                  rwa [c.concept_of_node_min hnd] at hmin
+              · simp only [hi, ↓reduceIte]; exact hs.outCountSound v hu _ h0 x hx
+            · exact hs.outCountSound u hu e h0 x hx
+          · intro u hu g ⟨e0, he0, hg0⟩ x hx
+            rcases (hmemMod u e0).mp he0 with ⟨rfl, _, idx0, hidx0, rfl⟩ | ⟨hne, h0⟩
+            · have h0 : (st.out.getD v #[])[idx0]'hidx0 ∈ (st.out.getD v #[]).toList :=
+                Array.mem_toList_iff.mpr (Array.getElem_mem _)
+              have hg0' : ((st.out.getD v #[])[idx0]'hidx0).group = g := by
+                by_cases hi0 : idx0 = edgeIdx
+                · simpa [hi0] using hg0
+                · simpa [hi0] using hg0
+              obtain ⟨y, hy⟩ := hs.outGroupSound v hu g ⟨_, h0, hg0'⟩ x hx
+              refine ⟨y, fun e he' hge => ?_⟩
+              rcases (hmemMod v e).mp he' with ⟨_, _, idx, hidx, rfl⟩ | ⟨hne, _⟩
+              · have h1 : (st.out.getD v #[])[idx]'hidx ∈ (st.out.getD v #[]).toList :=
+                  Array.mem_toList_iff.mpr (Array.getElem_mem _)
+                by_cases hi : idx = edgeIdx
+                · subst hi
+                  simp only [↓reduceIte] at hge ⊢
+                  exact hy _ h1 hge
+                · simp only [hi, ↓reduceIte] at hge ⊢
+                  exact hy _ h1 hge
+              · exact absurd rfl hne
+            · obtain ⟨y, hy⟩ := hs.outGroupSound u hu g ⟨e0, h0, hg0⟩ x hx
+              refine ⟨y, fun e he' hge => ?_⟩
+              rcases (hmemMod u e).mp he' with ⟨heq, _, _, _, _⟩ | ⟨_, h1⟩
+              · exact absurd heq hne
+              · exact hy e h1 hge
         · exact hs
       · exact hs
     · exact hs
@@ -1923,29 +2195,60 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
           split
           · rename_i hrf
             simp only [Bool.and_eq_true, beq_iff_eq] at hrf
-            obtain ⟨rfl, rfl⟩ := hrf
+            obtain ⟨hsup, rfl⟩ := hrf
             refine addLabel_sound hs fun _ x hx => ?_
             obtain ⟨y, w, haw, hpath, hfH⟩ :=
-              hs.pathSound auto rfl v hv (packPathKey (auto.init.getD r' 0) f')
+              hs.pathSound auto rfl v hv (packPathKey (auto.init.getD r 0) f')
                 (mem_of_contains_hashSet hpf) x hx
             rw [unpackPathQ_packPathKey hf] at haw; rw [unpackPathF_packPathKey hf] at hfH
             rw [c.concept_of_node_some hnd]
-            exact ⟨y, haSound r' hr w haw x y hpath, hfH⟩
+            exact ⟨y, c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y
+              (haSound r hr w haw x y hpath), hfH⟩
           · exact hs
         · rename_i r' f' hnd
           split
           · rename_i hrf
             simp only [Bool.and_eq_true, beq_iff_eq] at hrf
-            obtain ⟨rfl, rfl⟩ := hrf
+            obtain ⟨hsup, rfl⟩ := hrf
             refine addLabel_sound hs fun _ x hx => ?_
             obtain ⟨y, w, haw, hpath, hfH⟩ :=
-              hs.pathSound auto rfl v hv (packPathKey (auto.init.getD r' 0) f')
+              hs.pathSound auto rfl v hv (packPathKey (auto.init.getD r 0) f')
                 (mem_of_contains_hashSet hpf) x hx
             rw [unpackPathQ_packPathKey hf] at haw; rw [unpackPathF_packPathKey hf] at hfH
             rw [c.concept_of_node_min hnd]
             exact ⟨[y], rfl, nodup_singleton y, fun z hz => by
               rw [List.mem_singleton.mp hz]
-              exact ⟨haSound r' hr w haw x y hpath, hfH⟩⟩
+              exact ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y
+                (haSound r hr w haw x y hpath), hfH⟩⟩
+          · exact hs
+        · exact hs
+      · exact hs
+  | pathConcludeAll v r allId =>
+    unfold checkSatStep; dsimp only
+    cases auto? with
+    | none => exact hs
+    | some auto =>
+      dsimp only
+      split
+      · rename_i hcond
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+        obtain ⟨⟨⟨hv, hr⟩, hf⟩, hpf⟩ := hcond
+        have haSound := hauto auto rfl i hm
+        split
+        · rename_i rInv g hnd
+          split
+          · rename_i hsup
+            refine addLabel_sound hs fun _ x hx => ?_
+            obtain ⟨y, w, haw, hpath, hallH⟩ :=
+              hs.pathSound auto rfl v hv (packPathKey (auto.init.getD r 0) allId)
+                (mem_of_contains_hashSet hpf) x hx
+            rw [unpackPathQ_packPathKey hf] at haw; rw [unpackPathF_packPathKey hf] at hallH
+            rw [c.concept_of_node_all hnd] at hallH
+            have hrel := haSound r hr w haw x y hpath
+            have hinv : holdsOriented i (c.role (c.index.inverse.getD r r)) y x := by
+              rw [(c.index_inverse_sound hr).2]
+              exact (CoreTBox.holdsOriented_converse i (c.role r) y x).mpr hrel
+            exact hallH x (c.index_superRoles_sound i hm (mem_of_contains_array hsup) y x hinv)
           · exact hs
         · exact hs
       · exact hs
@@ -2116,6 +2419,28 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
         · exact hs
       · exact hs
     · exact hs
+  | clashLoopNegSelf v negSelfId r =>
+    unfold checkSatStep; dsimp only
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+      split
+      · rename_i rOri hnd
+        split
+        · rename_i ρ hlr
+          split
+          · rename_i hsup
+            refine setClashed_sound hs fun _ x hx => ?_
+            have hneg := hs.labelsSound v hcond.1.1 negSelfId (mem_of_contains_hashSet hcond.1.2) x hx
+            rw [c.concept_of_node_atom hnd] at hneg
+            have hrel := c.index_superRoles_sound i hm (mem_of_contains_array hsup) x x
+              (hs.loopsSound v hcond.1.1 r (mem_of_contains_hashSet hcond.2) x hx)
+            have hρ : c.role ρ = rOri := c.role_eq_of_getElem? (Table.lookupRole_spec hlr)
+            exact hneg (hρ ▸ hrel)
+          · exact hs
+        · exact hs
+      · exact hs
+    · exact hs
   | clashEdgeAsym v edgeIdx asymIdx =>
     unfold checkSatStep; dsimp only
     split
@@ -2145,18 +2470,26 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
       · rename_i edge a b he hd
         split
         · rename_i hcond
-          simp only [Bool.and_eq_true] at hcond
+          simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hcond
           have heMem : edge ∈ (st.out.getD v #[]).toList := mem_toList_of_getElem? he
           refine setClashed_sound hs fun _ x hx => ?_
           obtain ⟨y, hy⟩ := hs.outGroupSound v hv edge.group ⟨edge, heMem, rfl⟩ x hx
           obtain ⟨hrel, _, _⟩ := hy edge heMem rfl
-          have h1 := c.index_superRoles_sound i hm (mem_of_contains_array hcond.1) x y hrel
-          have h2 := c.index_superRoles_sound i hm (mem_of_contains_array hcond.2) x y hrel
-          exact (c.disjoint_iff i).mpr hm.disjoint (a, b) (mem_toList_of_getElem? hd) x y ⟨h1, h2⟩
+          rcases hcond with ⟨ha, hb⟩ | ⟨⟨⟨haLt, hbLt⟩, ha⟩, hb⟩
+          · have h1 := c.index_superRoles_sound i hm (mem_of_contains_array ha) x y hrel
+            have h2 := c.index_superRoles_sound i hm (mem_of_contains_array hb) x y hrel
+            exact (c.disjoint_iff i).mpr hm.disjoint (a, b) (mem_toList_of_getElem? hd) x y ⟨h1, h2⟩
+          · have h1 := c.index_superRoles_sound i hm (mem_of_contains_array ha) x y hrel
+            have h2 := c.index_superRoles_sound i hm (mem_of_contains_array hb) x y hrel
+            rw [(c.index_inverse_sound haLt).2] at h1
+            rw [(c.index_inverse_sound hbLt).2] at h2
+            have h1' := (CoreTBox.holdsOriented_converse i (c.role a) x y).mp h1
+            have h2' := (CoreTBox.holdsOriented_converse i (c.role b) x y).mp h2
+            exact (c.disjoint_iff i).mpr hm.disjoint (a, b) (mem_toList_of_getElem? hd) y x ⟨h1', h2'⟩
         · exact hs
       · exact hs
     · exact hs
-  | clashCard v maxId edgeIdx =>
+  | clashCard v maxId edgeIdx allId? =>
     unfold checkSatStep; dsimp only
     split
     · rename_i hcond
@@ -2167,6 +2500,13 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
             (isTopNode c.table d ||
               (m == 0 && (st.labels.getD edge.target {}).contains d) ||
               edge.filler == d ||
+              (match allId? with
+              | some allId =>
+                (st.labels.getD v {}).contains allId &&
+                match c.table.nodes[allId]? with
+                | some (.all s' d') => (c.index.superRoles.getD edge.role #[]).contains s' && d' == d
+                | _ => false
+              | none => false) ||
               match st.nodeOf[edge.filler]? with
               | some wf => st.clashed.getD wf false || (st.labels.getD wf {}).contains d
               | none => false)) = true
@@ -2178,7 +2518,7 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
           have hmax := hs.labelsSound v hcond.1 maxId (mem_of_contains_hashSet hcond.2) x hx
           rw [c.concept_of_node_max hnd] at hmax
           have hcnt := hs.outCountSound v hcond.1 edge heMem x hx
-          rcases hforced with ((htop | ⟨rfl, hdMem⟩) | hfeq) | hnode
+          rcases hforced with (((htop | ⟨rfl, hdMem⟩) | hfeq) | hscope) | hnode
           · exact hmax (atLeast_mono (Nat.succ_le_of_lt hgt) (fun y ⟨hr, _⟩ =>
               ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hr,
                by rw [isTopNode_concept htop]; trivial⟩) hcnt)
@@ -2191,6 +2531,22 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
               exact ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hrel, hdy⟩⟩
           · exact hmax (atLeast_mono (Nat.succ_le_of_lt hgt) (fun y ⟨hr, hf⟩ =>
               ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hr, hfeq ▸ hf⟩) hcnt)
+          · cases allId? with
+            | none => simp at hscope
+            | some allId =>
+              simp only [Bool.and_eq_true] at hscope
+              obtain ⟨hallMem, hndAll⟩ := hscope
+              cases hna : c.table.nodes[allId]? with
+              | none => simp [hna] at hndAll
+              | some nd =>
+                cases nd <;> simp [hna] at hndAll
+                rename_i s' d'
+                obtain ⟨hs', rfl⟩ := hndAll
+                have hall := hs.labelsSound v hcond.1 allId (mem_of_contains_hashSet hallMem) x hx
+                rw [c.concept_of_node_all hna] at hall
+                exact hmax (atLeast_mono (Nat.succ_le_of_lt hgt) (fun y ⟨hr, _⟩ =>
+                  ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hr,
+                   hall y (c.index_superRoles_sound i hm (mem_of_contains_array (by simpa using hs')) x y hr)⟩) hcnt)
           · cases hwf : st.nodeOf[edge.filler]? with
             | none => simp [hwf] at hnode
             | some wf =>
@@ -2202,6 +2558,63 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
                 rcases hnode with hcl | hdm
                 · exact False.elim (hs.clashedSound wf hwfLt hcl y hpw)
                 · exact hs.labelsSound wf hwfLt d (mem_of_contains_hashSet hdm) y hpw) hcnt)
+        · rw [ite_eq_right hcf]; exact hs
+      · exact hs
+    · exact hs
+  | clashCardNom v edgeIdx nomId allId? =>
+    unfold checkSatStep; dsimp only
+    split
+    · rename_i hv
+      split
+      · rename_i edge a he hnom
+        by_cases hcf : (decide (edge.count > 1) &&
+            (edge.filler == nomId ||
+              (match allId? with
+              | some allId =>
+                (st.labels.getD v {}).contains allId &&
+                match c.table.nodes[allId]? with
+                | some (.all s' d') => (c.index.superRoles.getD edge.role #[]).contains s' && d' == nomId
+                | _ => false
+              | none => false) ||
+              match st.nodeOf[edge.filler]? with
+              | some wf => st.clashed.getD wf false || (st.labels.getD wf {}).contains nomId
+              | none => false)) = true
+        · rw [ite_eq_left hcf]
+          simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, beq_iff_eq] at hcf
+          obtain ⟨hgt, hforced⟩ := hcf
+          have heMem : edge ∈ (st.out.getD v #[]).toList := mem_toList_of_getElem? he
+          refine setClashed_sound hs fun _ x hx => ?_
+          have hcnt := hs.outCountSound v hv edge heMem x hx
+          have hnomEq : c.concept nomId = .nom a true := c.concept_of_node_atom hnom
+          refine atLeast_two_singleton_false (a := i.individuals a) hcnt hgt (fun y ⟨hr, hf⟩ => ?_)
+          rcases hforced with (hfeq | hscope) | hnode
+          · have hy : holds i y (c.concept nomId) := hfeq ▸ hf
+            rw [hnomEq] at hy; exact hy
+          · cases allId? with
+            | none => simp at hscope
+            | some allId =>
+              simp only [Bool.and_eq_true] at hscope
+              obtain ⟨hallMem, hndAll⟩ := hscope
+              cases hna : c.table.nodes[allId]? with
+              | none => simp [hna] at hndAll
+              | some nd =>
+                cases nd <;> simp [hna] at hndAll
+                rename_i s' d'
+                obtain ⟨hs', rfl⟩ := hndAll
+                have hall := hs.labelsSound v hv allId (mem_of_contains_hashSet hallMem) x hx
+                rw [c.concept_of_node_all hna] at hall
+                have hy := hall y (c.index_superRoles_sound i hm (mem_of_contains_array (by simpa using hs')) x y hr)
+                rw [hnomEq] at hy; exact hy
+          · cases hwf : st.nodeOf[edge.filler]? with
+            | none => simp [hwf] at hnode
+            | some wf =>
+              simp only [hwf, Bool.or_eq_true] at hnode
+              obtain ⟨hwfLt, hwfRep, hwfSc⟩ := hs.nodeOfSound edge.filler wf hwf
+              have hpw : chkPremise c i st wf y := ⟨hwfRep ▸ hf, by simp [hwfSc]⟩
+              rcases hnode with hcl | hdm
+              · exact False.elim (hs.clashedSound wf hwfLt hcl y hpw)
+              · have hy := hs.labelsSound wf hwfLt nomId (mem_of_contains_hashSet hdm) y hpw
+                rw [hnomEq] at hy; exact hy
         · rw [ite_eq_right hcf]; exact hs
       · exact hs
     · exact hs
@@ -2255,27 +2668,35 @@ theorem checkSatStateMatches_sound {c : CoreTBox p} {i : Interpretation datatype
   have hall : ∀ (j v : Nat), st.nodeOf[j]? = some v →
       chk.nodeOf[j]? = some v ∧ v < chk.rep.size ∧
       (st.clashed.getD v false = true → chk.clashed.getD v false = true) ∧
-      (∀ k ∈ st.labels.getD v {}, k ∈ chk.labels.getD v {}) := by
+      (∀ k ∈ st.labels.getD v {}, k ∈ chk.labels.getD v {}) ∧
+      (∀ k ∈ (st.labelList.getD v #[]).toList, k ∈ chk.labels.getD v {}) := by
     intro j v hv
     unfold checkSatStateMatches at hmatch
     have hmem : (j, v) ∈ st.nodeOf.toList := Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hv
     have h := List.all_eq_true.mp hmatch (j, v) hmem
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true'] at h
-    refine ⟨h.1.1.1, h.1.1.2, fun hcl => ?_, fun k hk => ?_⟩
-    · rcases h.1.2 with hf | ht
+    refine ⟨h.1.1.1.1, h.1.1.1.2, fun hcl => ?_, fun k hk => ?_, fun k hk => ?_⟩
+    · rcases h.1.1.2 with hf | ht
       · rw [hcl] at hf; cases hf
       · exact ht
     · exact mem_of_contains_hashSet
-        (List.all_eq_true.mp h.2 k (Std.HashSet.mem_toList.mpr hk))
-  refine ⟨?_, ?_⟩
+        (List.all_eq_true.mp h.1.2 k (Std.HashSet.mem_toList.mpr hk))
+    · obtain ⟨idx, hidx, hget⟩ := List.getElem_of_mem hk
+      have hidx' : idx < (st.labelList.getD v #[]).size := by simpa using hidx
+      exact mem_of_contains_hashSet (hget ▸ Array.all_eq_true.mp h.2 idx hidx')
+  refine ⟨?_, ?_, ?_⟩
   · intro j v hv _ hcl x hx
-    obtain ⟨hno, hvLt, hclImp, _⟩ := hall j v hv
+    obtain ⟨hno, hvLt, hclImp, _, _⟩ := hall j v hv
     obtain ⟨_, hrep, hsc⟩ := hchk.nodeOfSound j v hno
     exact hchk.clashedSound v hvLt (hclImp hcl) x ⟨hrep ▸ hx, by simp [hsc]⟩
   · intro j v hv _ k hk x hx
-    obtain ⟨hno, hvLt, _, hlabImp⟩ := hall j v hv
+    obtain ⟨hno, hvLt, _, hlabImp, _⟩ := hall j v hv
     obtain ⟨_, hrep, hsc⟩ := hchk.nodeOfSound j v hno
     exact hchk.labelsSound v hvLt k (hlabImp k hk) x ⟨hrep ▸ hx, by simp [hsc]⟩
+  · intro j v hv k hk x hx
+    obtain ⟨hno, hvLt, _, _, hllImp⟩ := hall j v hv
+    obtain ⟨_, hrep, hsc⟩ := hchk.nodeOfSound j v hno
+    exact hchk.labelsSound v hvLt k (hllImp k hk) x ⟨hrep ▸ hx, by simp [hsc]⟩
 
 /-- If `checkABoxInconsistent c chk abox = true`, then `p` is unsatisfiable. -/
 theorem checkABoxInconsistent_sound {c : CoreTBox p} {i : Interpretation datatypeMap}
