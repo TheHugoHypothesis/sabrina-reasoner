@@ -37,6 +37,7 @@ import Sabrina.Frontend.IO.RDF.Serialize
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.CoupledMaterialize
+import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Strategy.Pipeline
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Explain.RuntimeSound
