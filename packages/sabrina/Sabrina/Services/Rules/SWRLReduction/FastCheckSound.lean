@@ -990,7 +990,7 @@ theorem decideWithSWRLFastWitness_sound {o : Ontology} {namedInds : List IRI}
               rw [hcg] at h
               dsimp only at h
               generalize hg0 : freshGuardClass (o ++ staticAxs) lazy = g0 at h
-              cases hgc : (if namedInds.length > 8 then
+              cases hgc : (if namedInds.length > 1 then
                   if (g0 != thing && g0 != nothing && !ontologyHasClass g0 (o ++ staticAxs) &&
                       !rulesHaveClass g0 lazy) = true then some g0 else none
                 else none) with

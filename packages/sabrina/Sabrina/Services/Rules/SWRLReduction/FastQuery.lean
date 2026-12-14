@@ -127,7 +127,7 @@ def entailsFast? (o : Ontology) (rules : List SWRLRule) (declInds : List IRI) (q
   | some negAx =>
     let decls := declInds ++ axiomNamedInds qAx
     let names := collectNamedIndividuals o rules decls
-    if names.length ≤ 8 then none else
+    if names.length ≤ 1 then none else
     let cert := fastCert o rules
     let P := if cert then concreteSourceProps o rules else []
     let start := if knownConsistent then .ok (some true, witness?.filter (·.namedInds == names))

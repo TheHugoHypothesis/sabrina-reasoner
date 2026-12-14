@@ -466,7 +466,7 @@ theorem lowerGuarded_ok {o : Ontology} {N : List IRI} {rules : List SWRLRule} {F
     (List.map (fun r => (r, rollupLocalDataVars r)) rules) = pr at h
   obtain ⟨concrete, static⟩ := pr
   dsimp only at h
-  generalize hg0 : (if (decide (N.length > 8) && static.any fun x => !x.snd.iVars.isEmpty) = true
+  generalize hg0 : (if (decide (N.length > 1) && static.any fun x => !x.snd.iVars.isEmpty) = true
     then some (freshGuardClass o rules F) else none) = g0 at h
   split at h
   · cases h
@@ -660,7 +660,7 @@ theorem partitionCEGAR_ok {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
     (List.map (fun r => (r, rollupLocalDataVars r)) (dropInertHeadObjPropRules o rules)) = pr at h
   obtain ⟨concrete, static⟩ := pr
   dsimp only at h
-  generalize hg0 : (if (decide (N.length > 8) && static.any fun x => !x.snd.iVars.isEmpty) = true
+  generalize hg0 : (if (decide (N.length > 1) && static.any fun x => !x.snd.iVars.isEmpty) = true
     then some (freshGuardClass o (dropInertHeadObjPropRules o rules) F) else none) = g0 at h
   split at h
   · cases h

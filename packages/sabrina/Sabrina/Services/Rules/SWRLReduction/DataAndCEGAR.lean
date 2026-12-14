@@ -725,7 +725,7 @@ def lowerSWRLRulesGuardedWithProvenance (o : Ontology) (namedInds : List IRI)
   if let some err := diagnoseDLSafeRules rules then throw err
   let rolled := rules.map fun r => (r, rollupLocalDataVars r)
   let (concrete, static) := rolled.partition (fun (_, r) => needsConcreteGrounding r)
-  let useAuxGuard := namedInds.length > 8 && static.any (fun (_, r) => !r.iVars.isEmpty)
+  let useAuxGuard := namedInds.length > 1 && static.any (fun (_, r) => !r.iVars.isEmpty)
   let guardCls? : Option IRI :=
     if useAuxGuard then some (freshGuardClass o rules extraForbidden) else none
   let guardExpr : ClassExpr :=
@@ -1065,8 +1065,8 @@ def staticPass (namedInds : List IRI) :
     List SWRLRule → List Axiom → List SWRLRule → Except String (List Axiom × List SWRLRule)
   | [], axs, lazy => .ok (axs, lazy)
   | r :: rs, axs, lazy =>
-    if namedInds.length > 8 && !r.iVars.isEmpty then
-      -- Use verified lazy CEGAR on larger ABoxes to avoid large `oneOf(N)` GCI branching
+    if namedInds.length > 1 && !r.iVars.isEmpty then
+      -- Use verified lazy CEGAR when > 1 named individual to avoid `oneOf(N)` GCI branching
       staticPass namedInds rs axs (lazy ++ [r])
     else
       let rInd := rollupLocalIndVars namedInds r
@@ -1200,7 +1200,7 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
   if let some res := cegar then return res
   -- Fallback: guarded nominal-anchored exact encoding + fast/exact decision
   -- (guarantees completeness & termination without `ObjectOneOf(namedInds)` blowup)
-  let useAuxGuard := namedInds.length > 8
+  let useAuxGuard := namedInds.length > 1
   let guardCls? :=
     if useAuxGuard then
       let g := freshGuardClass baseOnt lazyRules
@@ -1963,7 +1963,7 @@ def splitEagerLazy (namedInds : List IRI) (guardExpr : ClassExpr) (eagerBudget :
   | [] => ([], [])
   | r :: rs =>
     let (e, l) := splitEagerLazy namedInds guardExpr eagerBudget rs
-    if (rollupLocalIndVarsWithGuard guardExpr r).iVars.length ≥ 2 && namedInds.length > 8 then
+    if (rollupLocalIndVarsWithGuard guardExpr r).iVars.length ≥ 2 && namedInds.length > 1 then
       (e, r :: l)
     else
       match encodeDLSafeRuleWithGuard namedInds guardExpr r eagerBudget with
@@ -1980,7 +1980,7 @@ def partitionSWRLRulesForCEGAR (o : Ontology) (namedInds : List IRI)
   let activeRules := dropInertHeadObjPropRules o rules
   let rolled := activeRules.map fun r => (r, rollupLocalDataVars r)
   let (concrete, static) := rolled.partition (fun (_, r) => needsConcreteGrounding r)
-  let useAuxGuard := namedInds.length > 8 && static.any (fun (_, r) => !r.iVars.isEmpty)
+  let useAuxGuard := namedInds.length > 1 && static.any (fun (_, r) => !r.iVars.isEmpty)
   let guardCls? : Option IRI :=
     if useAuxGuard then some (freshGuardClass o activeRules extraForbidden) else none
   let guardExpr : ClassExpr :=
