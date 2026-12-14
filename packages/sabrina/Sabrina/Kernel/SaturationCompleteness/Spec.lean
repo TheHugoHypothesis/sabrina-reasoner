@@ -669,7 +669,7 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
       c.table.lookup (.nom ab.2 true) = some jb ∧ st.nodeOf[jb]? = some vb ∧ ActiveNode st crit vb ∧
       jb ∉ st.labels.getD va {}
   aboxNegObj : ∀ rab ∈ p.negObjAssertions,
-    p.chains = [] ∧
+    ¬ AffectedRole p (rab.1, false) ∧
     ∃ ja va jb vb ρ,
       c.table.lookup (.nom rab.2.1 true) = some ja ∧ st.nodeOf[ja]? = some va ∧ ActiveNode st crit va ∧
       c.table.lookup (.nom rab.2.2 true) = some jb ∧ st.nodeOf[jb]? = some vb ∧ ActiveNode st crit vb ∧

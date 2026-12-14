@@ -154,6 +154,35 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
               | some r0 => !(sctx.st.labels.getD r0 {}).contains j
               | none => true
           if nomMergeClash then { s with clashed := true } else
+          let negObjClash := isNom && !sctx.negObjByRole.isEmpty && (Id.run do
+            let uLab := s.labels[u]!
+            for r in s.loopsList.getD u #[] do
+              for (ja, jb, _) in sctx.negObjByRole.getD r #[] do
+                if (ja == j && (jb == j || uLab.contains jb)) || (jb == j && uLab.contains ja) then
+                  return true
+            for e in s.out.getD u #[] do
+              let tgtLab := match e.target with
+                | .localNode u' => s.labels.getD (s.findRoot u') {}
+                | .satNode v => sctx.st.labels.getD v {}
+              for r in sctx.ix.superRoles.getD e.role #[] do
+                for (ja, jb, _) in sctx.negObjByRole.getD r #[] do
+                  if ja == j && tgtLab.contains jb then return true
+              let invR := sctx.ix.inverse.getD e.role e.role
+              for r in sctx.ix.superRoles.getD invR #[] do
+                for (ja, jb, _) in sctx.negObjByRole.getD r #[] do
+                  if jb == j && tgtLab.contains ja then return true
+            for (role, pSrc0) in s.inn.getD u #[] do
+              let pSrc := s.findRoot pSrc0
+              let pLab := s.labels.getD pSrc {}
+              for r in sctx.ix.superRoles.getD role #[] do
+                for (ja, jb, _) in sctx.negObjByRole.getD r #[] do
+                  if jb == j && pLab.contains ja then return true
+              let invR := sctx.ix.inverse.getD role role
+              for r in sctx.ix.superRoles.getD invR #[] do
+                for (ja, jb, _) in sctx.negObjByRole.getD r #[] do
+                  if ja == j && pLab.contains jb then return true
+            return false)
+          if negObjClash then { s with clashed := true } else
           let isChain := sctx.chainRel.getD j false
           let isAffAllJ := sctx.isAffAllArr.getD j false
           let isChainExistJ := isChain && !(sctx.ctx.accStatesForFiller.getD j #[]).isEmpty
@@ -236,8 +265,11 @@ def SatState.addLoop (sctx : CoupledSearchCtx) (s : SatState) (u ρ : Nat) : Sat
 where
   ctx_check_loop_clash (st : SatState) (sctx : CoupledSearchCtx) (u r : Nat) : Bool :=
     if sctx.irrefByRole.contains r || sctx.asymByRole.contains r then true
-    else
-      (sctx.disjByRole.getD r #[]).any fun (other, _, _) => (st.loops[u]!).contains other
+    else if (sctx.disjByRole.getD r #[]).any fun (other, _, _) => (st.loops[u]!).contains other then true
+    else if !sctx.negObjByRole.isEmpty then
+      let uLab := st.labels[u]!
+      (sctx.negObjByRole.getD r #[]).any fun (ja, jb, _) => uLab.contains ja && uLab.contains jb
+    else false
 
 def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (repId : Nat) : Nat × SatState := Id.run do
@@ -576,6 +608,19 @@ def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
   let sup := sctx.ix.superRoles.getD role #[]
   let invR := sctx.ix.inverse.getD role role
   let invSups := sctx.ix.superRoles.getD invR #[]
+  if !sctx.negObjByRole.isEmpty then
+    let uLab := st.labels[u]!
+    let tgtLab := match tgt with
+      | .localNode u' => st.labels[u']!
+      | .satNode v => sctx.st.labels.getD v {}
+    for r in sup do
+      for (ja, jb, _) in sctx.negObjByRole.getD r #[] do
+        if uLab.contains ja && tgtLab.contains jb then
+          return { st with clashed := true }
+    for r in invSups do
+      for (ja, jb, _) in sctx.negObjByRole.getD r #[] do
+        if tgtLab.contains ja && uLab.contains jb then
+          return { st with clashed := true }
   -- 1. Forward universals from `u` to `.localNode u'`
   if let .localNode u' := tgt then
     for j in st.labelList[u]! do

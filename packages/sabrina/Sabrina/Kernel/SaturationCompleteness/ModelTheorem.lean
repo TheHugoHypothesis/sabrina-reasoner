@@ -1110,9 +1110,8 @@ theorem unravel_models (c : CoreTBox p) {st : State} {crit : Array Bool} {v₀ :
     exact hyEq ▸ hrel
   · -- negObjAssertions
     intro rab hrab hrel
-    have ⟨hnoCh, ja, va, jb, vb, ρ, hlkA, hnoA, hvaAct, hlkB, hnoB, hvbAct, hlkR, hnoAOut, hnoBOut⟩ :=
+    have ⟨hna, ja, va, jb, vb, ρ, hlkA, hnoA, hvaAct, hlkB, hnoB, hvbAct, hlkR, hnoAOut, hnoBOut⟩ :=
       hcl.aboxNegObj rab hrab
-    have hna : ¬ AffectedRole p (rab.1, false) := fun ⟨ch, hch, _⟩ => by rw [hnoCh] at hch; simp at hch
     have hclRel : ClosedRel c st crit v₀ hcl (rab.1, false)
         (unravelInd c st crit v₀ hcl hv₀ rab.2.1) (unravelInd c st crit v₀ hcl hv₀ rab.2.2) :=
       (holdsOriented_unravel_iff hcl hv₀ (r := (rab.1, false))

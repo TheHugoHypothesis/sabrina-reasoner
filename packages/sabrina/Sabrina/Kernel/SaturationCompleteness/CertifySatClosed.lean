@@ -322,7 +322,8 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
       exact ⟨r, rfl, isActive_iff.mp hpm⟩
 
 /-- Sub-checker 8: ABox consistency & assertion closure (`aboxLabels`, `aboxDiffInds`, `aboxNegObj`). -/
-private def certABox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool) : Bool :=
+private def certABox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (affSet : Std.HashSet Nat) : Bool :=
   let t := c.table
   let labelsOk := (aboxSeeds p).labels.all fun ac =>
     match t.lookup (.nom ac.1 true), t.lookup ac.2 with
@@ -340,9 +341,10 @@ private def certABox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       | _, _ => false
     | _, _ => false
   let negObjOk := p.negObjAssertions.isEmpty ||
-    (p.chains.isEmpty && p.negObjAssertions.all fun rab =>
+    (p.negObjAssertions.all fun rab =>
       match t.lookup (.nom rab.2.1 true), t.lookup (.nom rab.2.2 true), t.lookupRole (rab.1, false) with
       | some ja, some jb, some ρ =>
+        !affSet.contains ρ &&
         match st.nodeOf[ja]?, st.nodeOf[jb]? with
         | some va, some vb =>
           let invρ := ix.inverse.getD ρ ρ
@@ -363,8 +365,10 @@ private def certABox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       | _, _, _ => false)
   labelsOk && diffOk && negObjOk
 
-private theorem certABox_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
-    (h : certABox c c.index st crit = true) :
+private theorem certABox_sound (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool} {affSet : Std.HashSet Nat}
+    (haff : checkAffSetClosed c c.index affSet = true)
+    (h : certABox c c.index st crit affSet = true) :
     (∀ ac ∈ (aboxSeeds p).labels,
       ∃ j v l, c.table.lookup (.nom ac.1 true) = some j ∧ st.nodeOf[j]? = some v ∧
         ActiveNode st crit v ∧ c.table.lookup ac.2 = some l ∧ l ∈ st.labels.getD v {}) ∧
@@ -374,7 +378,7 @@ private theorem certABox_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
         c.table.lookup (.nom ab.2 true) = some jb ∧ st.nodeOf[jb]? = some vb ∧ ActiveNode st crit vb ∧
         jb ∉ st.labels.getD va {}) ∧
     (∀ rab ∈ p.negObjAssertions,
-      p.chains = [] ∧
+      ¬ AffectedRole p (rab.1, false) ∧
       ∃ ja va jb vb ρ,
         c.table.lookup (.nom rab.2.1 true) = some ja ∧ st.nodeOf[ja]? = some va ∧ ActiveNode st crit va ∧
         c.table.lookup (.nom rab.2.2 true) = some jb ∧ st.nodeOf[jb]? = some vb ∧ ActiveNode st crit vb ∧
@@ -426,11 +430,9 @@ private theorem certABox_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
             exact ⟨ja, va, jb, vb, rfl, hnoa, isActive_iff.mp h1.1.1, rfl, hnob, isActive_iff.mp h1.1.2,
               fun hmem => by rw [Std.HashSet.contains_iff_mem.mpr hmem] at h1; simp at h1⟩
   · intro rab hrab
-    rcases Bool.or_eq_true_iff.mp hneg with hemp | hrest
+    rcases Bool.or_eq_true_iff.mp hneg with hemp | hall
     · rw [List.isEmpty_iff.mp hemp] at hrab; simp at hrab
-    · obtain ⟨hch, hall⟩ := Bool.and_eq_true_iff.mp hrest
-      refine ⟨List.isEmpty_iff.mp hch, ?_⟩
-      have h1 := List.all_eq_true.mp hall rab hrab
+    · have h1 := List.all_eq_true.mp hall rab hrab
       cases hlka : c.table.lookup (.nom rab.2.1 true) with
       | none => rw [hlka] at h1; cases h1
       | some ja =>
@@ -441,6 +443,14 @@ private theorem certABox_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
           | none => rw [hlka, hlkb, hlkρ] at h1; cases h1
           | some ρ =>
             rw [hlka, hlkb, hlkρ] at h1; dsimp only at h1
+            obtain ⟨hnotAff, h1⟩ := Bool.and_eq_true_iff.mp h1
+            have hna : ¬ AffectedRole p (rab.1, false) := by
+              intro haffR
+              have hρlt : ρ < c.table.roles.size := Table.lt_of_getElem? (Table.lookupRole_spec hlkρ)
+              have hρeq : c.role ρ = (rab.1, false) := c.role_eq_of_getElem? (Table.lookupRole_spec hlkρ)
+              have hmem := mem_affSet_of_affected c hcore haff hρlt (hρeq.symm ▸ haffR)
+              rw [Std.HashSet.contains_iff_mem.mpr hmem] at hnotAff; cases hnotAff
+            refine ⟨hna, ?_⟩
             cases hnoa : st.nodeOf[ja]? with
             | none => rw [hnoa] at h1; cases h1
             | some va =>
@@ -807,7 +817,7 @@ def certifySatClosedWithVis (c : CoreTBox p) (st : State) (crit : Array Bool)
     (fun () =>
       certTBox c ix st crit posSet affSet auto? nomTbl &&
       certTBoxAnte c st crit &&
-      certABox c ix st crit)
+      certABox c ix st crit affSet)
 
 /-- Executable O(|active graph|) verifier for `SatClosed c st crit` reusing precomputed
     `posSet`, `affSet`, `auto?`, `nomTbl`, and optional `visByPair?` (verified by the caller).
@@ -833,7 +843,7 @@ def certifySatClosedWith (c : CoreTBox p) (st : State) (crit : Array Bool)
     (fun () =>
       certTBox c ix st crit posSet affSet auto? nomTbl &&
       certTBoxAnte c st crit &&
-      certABox c ix st crit)
+      certABox c ix st crit affSet)
 
 /-- Executable O(|active graph|) verifier for `SatClosed c st crit`.
     On large graphs (`st.rep.size ≥ 2048`), independent closure checks run concurrently via
@@ -874,7 +884,7 @@ def certifySatClosedParts (c : CoreTBox p) (st : State) (crit : Array Bool) : Li
    ("labelsChainMax", certLabelsChainMax c ix st crit affSet auto? nomTbl),
    ("nominals", certNominals c ix st crit), ("data", certData c st crit posSet),
    ("tbox", certTBox c ix st crit posSet affSet auto? nomTbl),
-   ("tboxAnte", certTBoxAnte c st crit), ("abox", certABox c ix st crit)]
+   ("tboxAnte", certTBoxAnte c st crit), ("abox", certABox c ix st crit affSet)]
 
 /-- Diagnostic only (no proof uses it): report why `certLabelsChainMax` fails. -/
 def certLabelsChainMaxFailures (c : CoreTBox p) (st : State) (crit : Array Bool)
@@ -1049,7 +1059,7 @@ theorem certifySatClosedWithVis_sound (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
     certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hactOut hcoo htb
   have htAnte := certTBoxAnte_sound c hllIff hta
-  obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hab
+  obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hcore haff hab
   exact {
     labelsSize := hs1, labelListSize := hs2, outSize := hs3, innSize := hs4
     loopsSize := hs5, clashedSize := hs6, critSize := hs7, nodeOfWf := hnoWf
@@ -1104,7 +1114,7 @@ theorem certifySatClosedWith_sound (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
     certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hactOut hcoo htb
   have htAnte := certTBoxAnte_sound c hllIff hta
-  obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hab
+  obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hcore haff hab
   exact {
     labelsSize := hs1, labelListSize := hs2, outSize := hs3, innSize := hs4
     loopsSize := hs5, clashedSize := hs6, critSize := hs7, nodeOfWf := hnoWf

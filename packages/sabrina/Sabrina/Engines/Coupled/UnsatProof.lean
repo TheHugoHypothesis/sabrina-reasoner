@@ -555,9 +555,9 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
 
   -- Priority 1: `.max cnt sRole d` qualifier choice, `.max`-relevant existentials, & merge
   let expandExist := fun (u j ρ f cnt : Nat) (rem : Nat) (f0 : Std.HashSet UInt64) => Id.run do
-    -- At most 48 anonymous nodes; nodes introduced for individuals (`nomNodes`) do not count,
+    -- At most 128 anonymous nodes; nodes introduced for individuals (`nomNodes`) do not count,
     -- or a large ABox would leave no room for any existential.
-    if ps.branch.nextNode + cnt > 48 + ps.nomNodes.size then return failOut rem f0
+    if ps.branch.nextNode + cnt > 128 + ps.nomNodes.size then return failOut rem f0
     let base := ps.branch.nextNode
     let b' := ps.branch.addMinWitnesses u ρ f cnt
     let mut ps' : PState := { ps with
@@ -888,24 +888,36 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
         return (some (wrapPSteps steps (.disjElim u j pfL pfR)), rem2, f2)
 
     -- Priority 3: Unexpanded `.some ρ f` / `.min cnt ρ f`
-    for u in grp do
-      for j in ps.labelLists.getD u #[] do
-        if ps.expanded.contains (u, j) then continue
-        let needCnt? : Option (Nat × Nat × Nat) := match t.nodes.getD j .top with
-          | .some ρ f =>
-            let sat := (ps.outEdges.getD u #[]).any fun (rE, w) =>
-              (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w f
-            if sat then none else some (ρ, f, 1)
-          | .min cnt ρ f =>
-            if cnt == 0 then none
-            else if cnt == 1 then
+    -- Prefer existentials constrained by an `.all` on `u` (direct clash triggers) before unconstrained ones.
+    let nodeCap := 128 + ps.nomNodes.size
+    let mut fallbackExist? : Option (Nat × Nat × Nat × Nat × Nat) := none
+    if ps.branch.nextNode < nodeCap then
+      for u in grp do
+        let allRolesU : Array Nat := (ps.labelLists.getD u #[]).filterMap fun j =>
+          match t.nodes.getD j .top with | .all ρ' _ => some ρ' | _ => none
+        for j in ps.labelLists.getD u #[] do
+          if ps.expanded.contains (u, j) then continue
+          let needCnt? : Option (Nat × Nat × Nat) := match t.nodes.getD j .top with
+            | .some ρ f =>
               let sat := (ps.outEdges.getD u #[]).any fun (rE, w) =>
                 (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w f
               if sat then none else some (ρ, f, 1)
-            else some (ρ, f, cnt)
-          | _ => none
-        if let some (ρ, f, cnt) := needCnt? then
-          return expandExist u j ρ f cnt rem failed
+            | .min cnt ρ f =>
+              if cnt == 0 then none
+              else if cnt == 1 then
+                let sat := (ps.outEdges.getD u #[]).any fun (rE, w) =>
+                  (sctx.ix.superRoles.getD rE #[]).contains ρ && ps.branch.hasLabel w f
+                if sat then none else some (ρ, f, 1)
+              else some (ρ, f, cnt)
+            | _ => none
+          if let some (ρ, f, cnt) := needCnt? then
+            if ps.branch.nextNode + cnt ≤ nodeCap then
+              if !allRolesU.isEmpty && (sctx.ix.superRoles.getD ρ #[]).any allRolesU.contains then
+                return expandExist u j ρ f cnt rem failed
+              if fallbackExist?.isNone then
+                fallbackExist? := some (u, j, ρ, f, cnt)
+    if let some (u, j, ρ, f, cnt) := fallbackExist? then
+      return expandExist u j ρ f cnt rem failed
 
     -- Priority 3.4: Broad `unsupTBox` backward-chaining (only after disjunctions and existentials
     -- have been expanded, so it never hijacks proofs that close via Priorities 2–3).
