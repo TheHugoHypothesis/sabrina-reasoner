@@ -3,6 +3,8 @@ import Sabrina.Semantics.Rules.RealTransfer
 import Sabrina.Calculi.Saturation.ELNormalizeSound
 import Sabrina.Frontend.Preprocess.RealUnfold
 import Sabrina.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
+import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
+import Sabrina.CLI.SWRLProfiles
 
 /-! # The runtime condition for the official semantics
 
@@ -124,5 +126,40 @@ private def s : ObjectProperty := .named "http://example.org/s"
 -- An ill-typed literal has no value, so the encoding fails.
 #guard !Ontology.realWider [.subClassOf A (.dataSome p (.datatype owlReal)),
   .dataAssertion p (.named "http://example.org/a") ⟨"abc", xsdInteger⟩]
+
+-- C.2 complex queries on `owl:real` ontologies: `queryWiderCertified` certifies complex
+-- queries (disjunctions, existentials, conjunction assertions) even when modules exceed
+-- `enginesFirstAxioms` (64).
+private def realProbeOnt : Ontology :=
+  [.subClassOf A (.dataSome p (.restriction owlReal [⟨xsd "minInclusive", lit⟩])),
+   .subClassOf (.dataSome p (.datatype owlReal)) B,
+   .classAssertion A (.named "http://example.org/a")]
+
+#guard Sabrina.OWL2.SROIQD.Termination.ExtendedQuery.queryWiderCertified realProbeOnt
+  (.subClassOf A (.union B (.objectSome r A)))
+#guard Sabrina.OWL2.SROIQD.Termination.ExtendedQuery.queryWiderCertified realProbeOnt
+  (.classAssertion (.intersection B C) (.named "http://example.org/a"))
+
+-- `withQueryRealSemantics` upgrades `real_semantics_certified` to `true` for complex queries
+-- on `owl:real` ontologies when `queryWiderCertified` holds.
+#guard
+  let cl : Sabrina.OWL2.FunctionalSyntax.ResolvedOFNClosure :=
+    { prefixes := [], declarations := [], annotationAxioms := [], ontology := realProbeOnt }
+  let base := [Sabrina.CLI.realSemanticsField .dlSafe cl]
+  let q1 := Axiom.subClassOf A (.union B (.objectSome r A))
+  let q2 := Axiom.classAssertion (.intersection B C) (.named "http://example.org/a")
+  let f1 := Sabrina.CLI.withQueryRealSemantics base cl q1
+  let f2 := Sabrina.CLI.withQueryRealSemantics base cl q2
+  f1.contains (Sabrina.CLI.realSemanticsKey, Lean.toJson true) &&
+  f2.contains (Sabrina.CLI.realSemanticsKey, Lean.toJson true)
+
+-- C.2 materialization on `owl:real` ontologies: `withWiderRealSemantics` certifies
+-- `realProbeOnt` (backed by `materializeOntologyRuntime_sound` under `RealAgree.of_wider`).
+#guard
+  let cl : Sabrina.OWL2.FunctionalSyntax.ResolvedOFNClosure :=
+    { prefixes := [], declarations := [], annotationAxioms := [], ontology := realProbeOnt }
+  let base := [Sabrina.CLI.realSemanticsField .dlSafe cl]
+  let upgraded := Sabrina.CLI.withWiderRealSemantics base cl
+  upgraded.contains (Sabrina.CLI.realSemanticsKey, Lean.toJson true)
 
 end SabrinaTests.RealSemanticsTests

@@ -42,19 +42,20 @@ theorem entails_of_valid {d : DatatypeMap} {o : Ontology} {ax : Axiom}
     (h : ∀ i : Interpretation d, axiomHolds i ax) : Entails d o [ax] :=
   fun i ⟨assign, _⟩ => ⟨assign, fun a ha => by rw [List.mem_singleton.mp ha]; exact h _⟩
 
-/-- An axiom true in every model of the normalized problem is entailed. -/
-theorem entails_of_pmodels {o : Ontology} {defs : DatatypeDefs} {p : Problem}
+/-- An axiom true in every `realDatatypeMap` model of the normalized problem is entailed. -/
+theorem entails_of_pmodels_real {o : Ontology} {defs : DatatypeDefs} {p : Problem}
     (hn : normalizeWithDefs o = some (defs, p)) {ax : Axiom}
-    (hall : ∀ I : Interpretation datatypeMap, p.Models I → axiomHolds I ax) :
-    Entails datatypeMap o [ax] := by
+    (hall : ∀ I : Interpretation realDatatypeMap, p.Models I → axiomHolds I ax) :
+    Entails realDatatypeMap o [ax] := by
   intro i ⟨assign, hs⟩
   refine ⟨assign, fun a ha => ?_⟩
   rw [List.mem_singleton.mp ha]
-  exact hall _ (normalizeWithDefs_satisfies_fwd_with (fun d => (DataRanges.lowerSmallRanges d).2) hn _ hs)
+  exact hall _ (normalizeWithDefs_satisfies_fwd_with
+    (fun d => SROIQD.Termination.WiderData.lowerSmallRanges_real_iff d) hn _ hs)
 
-/-- A candidate the checks may be asked about. -/
+/-- A candidate the checks may be asked about: mentions no anonymous individual. -/
 def CandOK (ax : Axiom) : Prop :=
-  axiomAnonDocs ax = [] ∧ (ax.realFree = true ∨ ∀ i : Interpretation realDatatypeMap, axiomHolds i ax)
+  axiomAnonDocs ax = []
 
 /-! ## 2. The entailment checks -/
 
@@ -85,8 +86,8 @@ theorem checkAxRuntime_eq {o : Ontology} {idx : LocalityIndex} {tctx? : Option T
     · exact checkAxGeneral_eq h
   · exact checkAxGeneral_eq h
 
-theorem egoProves_sound {o : Ontology} (ho : o.realFree = true) {egoIdx? : Option ABoxEgoIndex}
-    (he : EgoOK o egoIdx?) {ax : Axiom} (hq : ax.realFree = true) (h : egoProves egoIdx? ax = true) :
+theorem egoProves_sound {o : Ontology} {egoIdx? : Option ABoxEgoIndex}
+    (he : EgoOK o egoIdx?) {ax : Axiom} (h : egoProves egoIdx? ax = true) :
     Entails realDatatypeMap o [ax] := by
   unfold egoProves at h
   cases egoIdx? with
@@ -102,11 +103,11 @@ theorem egoProves_sound {o : Ontology} (ho : o.realFree = true) {egoIdx? : Optio
       have hsub := (extractBotModuleFast_valid (eidx.egoOntology (s0 :: ss)) (axiomSig ax)).subset
       have hx : ∀ a ∈ (extractBotModuleFast (eidx.egoOntology (s0 :: ss)) (axiomSig ax)).1, a ∈ o :=
         fun a ha => hego a (hsub a ha)
-      exact entails_mono hx ((Justification.decidesAxiomEntails_fast_sub ho hq hx h).mp rfl)
+      exact entails_mono hx ((Justification.decidesAxiomEntails_fast h).mp rfl)
 
-theorem checkAxGeneral_sound {o : Ontology} (ho : o.realFree = true) {idx : LocalityIndex}
+theorem checkAxGeneral_sound {o : Ontology} {idx : LocalityIndex}
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?) {ax ax' : Axiom}
-    (hq : ax.realFree = true) (h : checkAxGeneral o idx egoIdx? ax = some (some ax')) :
+    (h : checkAxGeneral o idx egoIdx? ax = some (some ax')) :
     Entails realDatatypeMap o [ax] := by
   unfold checkAxGeneral at h
   dsimp only at h
@@ -116,10 +117,10 @@ theorem checkAxGeneral_sound {o : Ontology} (ho : o.realFree = true) {idx : Loca
     cases e
     · cases hee
     · have hv := extractBotModuleWithIndex_valid idx o (axiomSig ax)
-      have := (Justification.decidesAxiomEntails_fast_sub ho hq hv.subset he').mp rfl
+      have := (Justification.decidesAxiomEntails_fast he').mp rfl
       exact (hv.entails_iff (fun q hq' => by
         rw [List.mem_singleton.mp hq']; exact Sig.Subset.refl _)).mpr this
-  · exact egoProves_sound ho he hq hb
+  · exact egoProves_sound he hb
 
 /-- The TBox context keeps axioms of `o`. -/
 def TctxOK (o : Ontology) (tctx? : Option TBoxFastCtx) : Prop :=
@@ -140,9 +141,9 @@ theorem tctxOK_build {o : Ontology} {p : Problem} : TctxOK o (buildTBoxFastCtx o
         subst ht
         exact (List.mem_filter.mp ha).1
 
-theorem checkAxRuntime_sound {o : Ontology} (ho : o.realFree = true) {idx : LocalityIndex}
+theorem checkAxRuntime_sound {o : Ontology} {idx : LocalityIndex}
     {tctx? : Option TBoxFastCtx} (ht : TctxOK o tctx?) {egoIdx? : Option ABoxEgoIndex}
-    (he : EgoOK o egoIdx?) {ax ax' : Axiom} (hq : ax.realFree = true)
+    (he : EgoOK o egoIdx?) {ax ax' : Axiom}
     (h : checkAxRuntime o idx tctx? egoIdx? ax = some (some ax')) :
     Entails realDatatypeMap o [ax] := by
   unfold checkAxRuntime at h
@@ -159,12 +160,12 @@ theorem checkAxRuntime_sound {o : Ontology} (ho : o.realFree = true) {idx : Loca
         have hx : ∀ a ∈ (extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt
             (axiomSig (.subObjectProperty (.named r) (.named s)))).1, a ∈ o :=
           fun a ha => ht tctx rfl a (hv.subset a ha)
-        exact entails_mono hx ((Justification.decidesAxiomEntails_fast_sub ho hq hx hT).mp rfl)
-      · exact checkAxGeneral_sound ho he hq h
-    · exact checkAxGeneral_sound ho he hq h
-  · exact checkAxGeneral_sound ho he hq h
+        exact entails_mono hx ((Justification.decidesAxiomEntails_fast hT).mp rfl)
+      · exact checkAxGeneral_sound he h
+    · exact checkAxGeneral_sound he h
+  · exact checkAxGeneral_sound he h
 
-theorem checkBatchRuntime_sound {o : Ontology} (ho : o.realFree = true) {idx : LocalityIndex}
+theorem checkBatchRuntime_sound {o : Ontology} {idx : LocalityIndex}
     {tctx? : Option TBoxFastCtx} (ht : TctxOK o tctx?) {egoIdx? : Option ABoxEgoIndex}
     (he : EgoOK o egoIdx?) {w : Nat} {cands L : List Axiom} (hc : ∀ c ∈ cands, CandOK c)
     (h : checkBatchRuntime o idx tctx? egoIdx? w cands = some L) : ∀ ax ∈ L, Inferred o ax := by
@@ -179,11 +180,7 @@ theorem checkBatchRuntime_sound {o : Ontology} (ho : o.realFree = true) {idx : L
   rw [hra'] at hxr
   have hceq := checkAxRuntime_eq hxr
   subst hceq
-  obtain ⟨hanon, hrf⟩ := hc _ hcm
-  refine ⟨?_, hanon⟩
-  rcases hrf with hrf | hval
-  · exact checkAxRuntime_sound ho ht he hrf hxr
-  · exact entails_of_valid hval
+  exact ⟨checkAxRuntime_sound ht he hxr, hc _ hcm⟩
 
 /-! ## 3. Told facts -/
 
@@ -191,17 +188,17 @@ theorem checkBatchRuntime_sound {o : Ontology} (ho : o.realFree = true) {idx : L
 def MidxOK (o : Ontology) (midx? : Option (Sigma fun m => Problem × ModelIndex m)) : Prop :=
   ∀ x, midx? = some x → ∃ defs, normalizeWithDefs o = some (defs, x.2.1)
 
-/-- The checked closure's facts hold in every model of the normalization of `o`. -/
+/-- The checked closure's facts hold in every `realDatatypeMap` model of the normalization of `o`. -/
 def CloOK (o : Ontology) (closure? : Option CState) : Prop :=
   ∀ cl, closure? = some cl → ∃ defs p, normalizeWithDefs o = some (defs, p) ∧
-    ∀ I : Interpretation datatypeMap, p.Models I → CSound I cl
+    ∀ I : Interpretation realDatatypeMap, p.Models I → CSoundReal I cl
 
-theorem holdsOriented_converse {I : Interpretation datatypeMap} (r : Sabrina.ALC.OrientedRole)
+theorem holdsOriented_converse {dm : DatatypeMap} {I : Interpretation dm} (r : Sabrina.ALC.OrientedRole)
     (x y : I.Object) : holdsOriented I (Sabrina.ALC.converse r) x y ↔ holdsOriented I r y x := by
   obtain ⟨r1, r2⟩ := r
   cases r2 <;> simp [Sabrina.ALC.converse, holdsOriented]
 
-theorem roleClosure_pmodel {p : Problem} {I : Interpretation datatypeMap} (hm : p.Models I)
+theorem roleClosure_pmodel {dm : DatatypeMap} {p : Problem} {I : Interpretation dm} (hm : p.Models I)
     {r s : Sabrina.ALC.OrientedRole} (h : (r, s) ∈ Sabrina.ALC.roleClosure p.rules) :
     ∀ x y, holdsOriented I r x y → holdsOriented I s x y := by
   refine Sabrina.ALCH.close_sound (R := fun a b => ∀ x y, holdsOriented I a x y → holdsOriented I b x y)
@@ -249,7 +246,7 @@ theorem mem_toldSub {rules : Sabrina.ALC.RoleTheory} {r1 s1 : IRI}
   · simp at h
   · exact h
 
-theorem materializeSubProps_sound {o : Ontology} (ho : o.realFree = true) {props : List IRI}
+theorem materializeSubProps_sound {o : Ontology} {props : List IRI}
     {idx : LocalityIndex} {tctx? : Option TBoxFastCtx} (ht : TctxOK o tctx?)
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?)
     {midx? : Option (Sigma fun m => Problem × ModelIndex m)} (hmi : MidxOK o midx?) {w : Nat}
@@ -271,16 +268,15 @@ theorem materializeSubProps_sound {o : Ontology} (ho : o.realFree = true) {props
       obtain ⟨m, p, mi⟩ := x
       obtain ⟨defs, hn⟩ := hmi _ hmid
       have hmem := mem_toldSub (Std.HashSet.contains_iff_mem.mp htold)
-      apply (entails_real_iff ho rfl).mp
-      apply entails_of_pmodels hn
+      apply entails_of_pmodels_real hn
       intro I hm x y hxy
       have := roleClosure_pmodel hm hmem x y (by simpa [holdsOriented, objectHolds] using hxy)
       simpa [holdsOriented, objectHolds] using this
-  · exact checkBatchRuntime_sound ho ht he (fun c hcm => by
+  · exact checkBatchRuntime_sound ht he (fun c hcm => by
       obtain ⟨rs, -, rfl⟩ := List.mem_map.mp hcm
-      exact ⟨rfl, .inl rfl⟩) hc ax hax
+      exact rfl) hc ax hax
 
-theorem materializeObjAssertions_sound {o : Ontology} (ho : o.realFree = true)
+theorem materializeObjAssertions_sound {o : Ontology}
     {props inds : List IRI} {idx : LocalityIndex} {tctx? : Option TBoxFastCtx} (ht : TctxOK o tctx?)
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?)
     {midx? : Option (Sigma fun m => Problem × ModelIndex m)} {closure? : Option CState}
@@ -292,7 +288,7 @@ theorem materializeObjAssertions_sound {o : Ontology} (ho : o.realFree = true)
       c = .objectAssertion (.named e.1) (.named e.2.1) (.named e.2.2)) → ∀ c ∈ cands, CandOK c := by
     intro cands hall c hc
     obtain ⟨e, rfl⟩ := hall c hc
-    exact ⟨rfl, .inl rfl⟩
+    exact rfl
   split at h
   · obtain ⟨checked, hc, rfl⟩ := Option.map_eq_some_iff.mp h
     intro ax hax
@@ -306,40 +302,33 @@ theorem materializeObjAssertions_sound {o : Ontology} (ho : o.realFree = true)
       | some cl =>
         intro htold
         obtain ⟨defs, p, hn, hcs⟩ := hcl cl hclo
-        apply (entails_real_iff ho rfl).mp
-        apply entails_of_pmodels hn
+        apply entails_of_pmodels_real hn
         intro I hm
         exact (hcs I hm).2.1 r a b (Std.HashSet.contains_iff_mem.mp htold)
-    · exact checkBatchRuntime_sound ho ht he (hcand _ (fun c hcm => by
+    · exact checkBatchRuntime_sound ht he (hcand _ (fun c hcm => by
         obtain ⟨e, -, rfl⟩ := List.mem_map.mp hcm
         exact ⟨e, rfl⟩)) hc ax hax
-  · exact checkBatchRuntime_sound ho ht he (hcand _ (fun c hcm => by
+  · exact checkBatchRuntime_sound ht he (hcand _ (fun c hcm => by
       obtain ⟨r, -, hr⟩ := List.mem_flatMap.mp hcm
       obtain ⟨a, -, ha⟩ := List.mem_flatMap.mp hr
       obtain ⟨b, -, rfl⟩ := List.mem_map.mp ha
       exact ⟨(r, a, b), rfl⟩)) h
 
-theorem materializeSameInds_sound {o : Ontology} (ho : o.realFree = true) {inds : List IRI}
+theorem materializeSameInds_sound {o : Ontology} {inds : List IRI}
     {idx : LocalityIndex} {tctx? : Option TBoxFastCtx} (ht : TctxOK o tctx?)
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?)
     {midx? : Option (Sigma fun m => Problem × ModelIndex m)} {w : Nat} {L : List Axiom}
     (h : materializeSameInds o inds idx tctx? egoIdx? midx? w = some L) :
     ∀ ax ∈ L, Inferred o ax := by
   unfold materializeSameInds at h
-  exact checkBatchRuntime_sound ho ht he (fun c hcm => by
+  exact checkBatchRuntime_sound ht he (fun c hcm => by
     obtain ⟨ab, -, rfl⟩ := List.mem_map.mp hcm
-    exact ⟨rfl, .inl rfl⟩) h
+    exact rfl) h
 
-/-- A data assertion is a fine candidate: real-free, or about `owl:topDataProperty` and valid. -/
-theorem candOK_data (dp a : IRI) (lit : Literal) : CandOK (.dataAssertion dp (.named a) lit) := by
-  refine ⟨rfl, ?_⟩
-  by_cases hdp : dp = topDataProperty
-  · subst hdp
-    exact .inr fun i => i.topDataExt _ _
-  · left
-    simp [Axiom.realFree, hdp]
+/-- A data assertion is a fine candidate: it mentions no anonymous individual. -/
+theorem candOK_data (dp a : IRI) (lit : Literal) : CandOK (.dataAssertion dp (.named a) lit) := rfl
 
-theorem materializeDataAssertions_sound {o : Ontology} (ho : o.realFree = true)
+theorem materializeDataAssertions_sound {o : Ontology}
     {decls : List EntityDecl} {inds : List IRI} {idx : LocalityIndex} {tctx? : Option TBoxFastCtx}
     (ht : TctxOK o tctx?) {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?)
     {midx? : Option (Sigma fun m => Problem × ModelIndex m)} {closure? : Option CState}
@@ -369,20 +358,17 @@ theorem materializeDataAssertions_sound {o : Ontology} (ho : o.realFree = true)
           split at htold
           · rename_i v hv
             obtain ⟨defs, p, hn, hcs⟩ := hcl cl hclo
-            by_cases hdp : dp = topDataProperty
-            · subst hdp; exact entails_of_valid fun i => i.topDataExt _ _
-            · apply (entails_real_iff ho (by simp [Ontology.realFree, Axiom.realFree, hdp])).mp
-              apply entails_of_pmodels hn
-              intro I hm
-              have := (hcs I hm).2.2.2.2.1 dp a v (List.contains_iff_mem.mp htold)
-              show I.dataProperties dp (I.individuals (.named a)) (I.literalValue lit)
-              rw [I.lexicalAgreement lit v hv]
-              exact this
+            apply entails_of_pmodels_real hn
+            intro I hm
+            have := ((hcs I hm).2.2.2.2.1 dp a v (List.contains_iff_mem.mp htold)).2
+            show I.dataProperties dp (I.individuals (.named a)) (I.literalValue lit)
+            rw [I.lexicalAgreement lit (.inl v) (realDatatypeMap_lexical lit v hv)]
+            exact this
           · cases htold
-      · exact checkBatchRuntime_sound ho ht he (fun c hcm => by
+      · exact checkBatchRuntime_sound ht he (fun c hcm => by
           obtain ⟨⟨dp, a, lit⟩, -, rfl⟩ := List.mem_map.mp hcm
           exact candOK_data dp a lit) hc ax hax
-    · exact checkBatchRuntime_sound ho ht he (fun c hcm => by
+    · exact checkBatchRuntime_sound ht he (fun c hcm => by
         obtain ⟨dp, -, h1⟩ := List.mem_flatMap.mp hcm
         obtain ⟨a, -, h2⟩ := List.mem_flatMap.mp h1
         obtain ⟨lit, -, rfl⟩ := List.mem_map.mp h2
@@ -408,7 +394,7 @@ theorem proposeVerifiedModel_normalize {o : Ontology} {m : SROIQDModel} {q : Pro
       · cases h
     · cases h
 
-theorem materializeExtraRuntime_sound {o : Ontology} (ho : o.realFree = true)
+theorem materializeExtraRuntime_sound {o : Ontology} (hA : RealAgree o)
     {decls : List EntityDecl} {props inds : List IRI} {hier : ClassHierarchy} {NC : List IRI}
     (hh : HierarchyCorrect realDatatypeMap o NC hier) (hcon : hier.consistent = true)
     {opts : MaterializeOptions} {vm? : Option (SROIQDModel × Problem)}
@@ -431,16 +417,17 @@ theorem materializeExtraRuntime_sound {o : Ontology} (ho : o.realFree = true)
     intro x hx
     obtain ⟨⟨m, p⟩, hv, rfl⟩ := Option.map_eq_some_iff.mp hx
     exact hvm m p hv
-  have hs := supersSound_of_hierarchy (RealAgree.of_realFree ho) hh hcon
+  have hs := supersSound_of_hierarchy hA hh hcon
   have hcl : CloOK o (extraClosure opts vm? hier inds) := by
     intro cl hcl
     unfold extraClosure at hcl
     split at hcl
     · obtain ⟨⟨m, p⟩, hv, rfl⟩ := Option.map_eq_some_iff.mp hcl
       obtain ⟨defs, hn⟩ := hvm m p hv
-      refine ⟨defs, p, hn, fun I hm => checkClosureLog_sound hm (fun x y hxy z hz => ?_) _⟩
-      exact (normalizeWithDefs_entails_subClass_iff_models (fun _ ht => ht)
-        (fun d => (DataRanges.lowerSmallRanges d).2) hn x y).mp (hs x y hxy) I hm z hz
+      refine ⟨defs, p, hn, fun I hm => checkClosureLog_sound_real hm (fun x y hxy z hz => ?_) _⟩
+      exact (normalizeWithDefs_entails_subClass_iff_models (dm := realDatatypeMap)
+        (fun _ ht => ht) (fun d => SROIQD.Termination.WiderData.lowerSmallRanges_real_iff d)
+        hn x y).mp ((hA.sub x y).mp (hs x y hxy)) I hm z hz
     · cases hcl
   simp only [bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
   obtain ⟨sub, hsub, obj, hobj, same, hsame, dat, hdat, rfl⟩ := h
@@ -453,10 +440,10 @@ theorem materializeExtraRuntime_sound {o : Ontology} (ho : o.realFree = true)
     · simp only [Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hY
       subst hY; intro ax hax; cases hax
     · exact hX Y hY
-  have h1 := hpart _ _ _ (fun L hL => materializeSubProps_sound ho ht he hmi hL) hsub
-  have h2 := hpart _ _ _ (fun L hL => materializeObjAssertions_sound ho ht he hcl hL) hobj
-  have h3 := hpart _ _ _ (fun L hL => materializeSameInds_sound ho ht he hL) hsame
-  have h4 := hpart _ _ _ (fun L hL => materializeDataAssertions_sound ho ht he hcl hL) hdat
+  have h1 := hpart _ _ _ (fun L hL => materializeSubProps_sound ht he hmi hL) hsub
+  have h2 := hpart _ _ _ (fun L hL => materializeObjAssertions_sound ht he hcl hL) hobj
+  have h3 := hpart _ _ _ (fun L hL => materializeSameInds_sound ht he hL) hsame
+  have h4 := hpart _ _ _ (fun L hL => materializeDataAssertions_sound ht he hcl hL) hdat
   intro ax hax
   simp only [List.mem_append] at hax
   rcases hax with ((hax | hax) | hax) | hax
@@ -465,13 +452,14 @@ theorem materializeExtraRuntime_sound {o : Ontology} (ho : o.realFree = true)
   · exact h3 ax hax
   · exact h4 ax hax
 
-/-- **The runtime materializer is sound for the OWL 2 semantics** on a real-free ontology: an
-    inconsistent verdict is right; otherwise the ontology is satisfiable, every inferred axiom is
-    entailed and mentions no anonymous individual, and with the asserted axioms kept the
-    materialized ontology has the same models as the input. -/
+/-- **The runtime materializer is sound for the OWL 2 semantics** whenever the two datatype maps
+    agree on `o` (`RealAgree o`, which holds for real-free ontologies, real-free after unfolding,
+    and whenever `o.realWider = true`): an inconsistent verdict is right; otherwise the ontology is
+    satisfiable, every inferred axiom is entailed and mentions no anonymous individual, and with
+    the asserted axioms kept the materialized ontology has the same models as the input. -/
 theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl}
     {opts : MaterializeOptions} {w : Nat} {aux : Option IRI} {strategy : Strategy}
-    {res : MaterializeResult} (ho : o.realFree = true)
+    {res : MaterializeResult} (hA : RealAgree o)
     (h : materializeOntologyRuntime o decls opts w aux strategy = some res) :
     (res.consistent = false → ¬ Satisfiable realDatatypeMap o) ∧
     (res.consistent = true →
@@ -495,7 +483,7 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
     obtain ⟨⟨m', q⟩, hq, he⟩ := Option.map_eq_some_iff.mp hp
     cases he
     exact hvm m' _ hq
-  have hh := classifyOntologyFastWithModelRuntime_correct (RealAgree.of_realFree ho) hm0 hcls
+  have hh := classifyOntologyFastWithModelRuntime_correct hA hm0 hcls
   simp only [Option.getD_none] at hh
   cases hcon : hier.consistent with
   | false =>
@@ -510,7 +498,7 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
     simp only [pure, Option.some.injEq] at h
     subst h
     obtain ⟨hSat, hUnsat, hSub⟩ := hh.2 hcon
-    have hR := realizeFromHierarchyWithModelRuntime_correct (RealAgree.of_realFree ho) hh hm0 hp0 hreal
+    have hR := realizeFromHierarchyWithModelRuntime_correct hA hh hm0 hp0 hreal
     have hrc : real.consistent = true := by
       cases hr : real.consistent
       · exact absurd hSat (hR.1 hr)
@@ -522,7 +510,7 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
     have hExtraSound : ∀ a ∈ extra, Inferred o a := by
       unfold optPart at hextra
       split at hextra
-      · exact materializeExtraRuntime_sound ho hh hcon hvm hextra
+      · exact materializeExtraRuntime_sound hA hh hcon hvm hextra
       · simp only [Option.some.injEq] at hextra
         subst hextra; intro a ha; cases ha
     have hInfSound : ∀ a ∈ freshAxioms o (materializedClassAxioms hier opts ++

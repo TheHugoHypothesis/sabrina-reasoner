@@ -150,18 +150,24 @@ def isNamedQuery : Axiom → Bool
 
 /-- An entailment query is covered when the query axiom is real-free as well, after unfolding
     it with the ontology's datatype definitions when there are no rules
-    (`Ontology.queryRealFree`), or when it is a named query on a `widerRealCertified`
-    ontology. With rules, the query (asserted or negated) must also keep the data sources
-    closed (`dataClosedFields`). -/
+    (`Ontology.queryRealFree`), when it is a named query on a `widerRealCertified`
+    ontology, or when all negated query branches plus `o` and `q :: o` pass the wider
+    encoding (`ExtendedQuery.queryWiderCertified`). With rules, the query (asserted or
+    negated) must also keep the data sources closed (`dataClosedFields`). -/
 def withQueryRealSemantics (fields : List (String × Json))
     (closure : FunctionalSyntax.ResolvedOFNClosure) (q : Axiom) : List (String × Json) :=
   let closedQ := dataClosedFields closure [q]
   let closedOk := !closedQ.contains (dataClosedKey, toJson false)
   (fields.map fun (k, v) =>
     if k == realSemanticsKey then
-      (k, toJson ((v == toJson true && closedOk &&
-        if closure.rules.isEmpty then closure.ontology.queryRealFree [q] else q.realFree) ||
-        (isNamedQuery q && widerRealCertified closure)))
+      let baseOk :=
+        (v == toJson true && closedOk &&
+          if closure.rules.isEmpty then closure.ontology.queryRealFree [q] else q.realFree) ||
+        (isNamedQuery q && widerRealCertified closure)
+      let ok := baseOk ||
+        (closure.rules.isEmpty &&
+          SROIQD.Termination.ExtendedQuery.queryWiderCertified closure.ontology q)
+      (k, toJson ok)
     else (k, v)) ++ closedQ
 
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra

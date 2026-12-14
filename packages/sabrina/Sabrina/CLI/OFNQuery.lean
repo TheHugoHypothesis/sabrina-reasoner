@@ -696,7 +696,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
           (("reason", toJson err) :: ("profile", encodeProfile qp "el-polynomial") :: context))
       if let some (verdict, cert) := tryELQuery elAxs qAx then
         let ctx := ("profile", encodeProfile qp "el-polynomial") :: context
-        return (0, response verdict true (("certificate", cert) :: ctx))
+        let r := (0, response verdict true (("certificate", cert) :: ctx))
+        return if hasRules then r else withExact r
   -- General SROIQ(D) path on the extracted ⊥-local module (provably conservative via Profile.extractBotModule_entails_iff)
   let ctx := ("profile", encodeProfile qp "sroiqd-tableau") :: context
   let (defs, p) ← match normalizeWithDefs qp.extractedModule with
@@ -747,8 +748,8 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   match incs with
   | [q] =>
     if let some err := checkRoleRestrictions (inclusionProblem p q) then
-      if let some verdict := tryGrounding () then return withProfile verdict
       if !strictOwl2DL then if let some r := primary [] qp then return r
+      if let some verdict := tryGrounding () then return withProfile verdict
       return (2, response "UNSUPPORTED" false (("reason", toJson err) :: ctx))
     if allowExact && (exactBasis?.isNone || qp.moduleAxiomCount > enginesFirstAxioms) then
       if let some r := primary ctx qp then return r
@@ -1053,6 +1054,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   let (closure, profileFields) ← match prepareSWRLProfile swrlProfile closure numWorkers with
     | .ok r => pure r
     | .error err => return (2, responseSQWRL nSQWRL "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
+  let profileFields := withWiderRealSemantics profileFields closure
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strict then
     if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
@@ -1069,9 +1071,11 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   let (ont, _, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
-  -- Without SWRL rules, the certified coupled materializer (`CoupledMaterialize`, proved sound and
-  -- complete) answers first; anything outside its fragment falls back to the runtime engine.
-  let coupledRes? := if guardCls?.isNone && strategy.useCoupled then
+  -- Without SWRL rules (and when real-free after unfolding), the certified coupled materializer
+  -- (`CoupledMaterialize`, proved sound and complete under `datatypeMap`) answers first; inputs
+  -- with `owl:real` or outside its fragment fall back to `materializeOntologyRuntime` (proved
+  -- under `RealAgree o`, covering `o.realWider = true`).
+  let coupledRes? := if guardCls?.isNone && strategy.useCoupled && closure.ontology.realFreeUnfolded then
       Observability.timed "materialize.coupled"
         (fun _ => (CoupledMaterialize.coupledMaterializeWith ont closure.declarations opts numWorkers strategy.coupled).map (·.2))
         (fun r => [("answered", .bool r.isSome)])

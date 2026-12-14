@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExactQueryDecision
+import Sabrina.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
 import Sabrina.Semantics.OWL2.RealTransfer
 
 /-! Extended exact four-way query entailment (`ENTAILED`, `REFUTED`,
@@ -1627,9 +1628,61 @@ theorem decideWiderExtendedQuery_sound {o : Ontology} {qAx : Axiom} {v : Inclusi
   (queryVerdictClaimWith_std_iff o qAx v).mp
     (classifyExtendedQueryWith_sound decideWithWiderDataRanges_iff h)
 
+/-! ### Wider-encoding transfer for arbitrary extended queries -/
+
+/-- If `negateQueryBranches o q = some bs` and every counterexample branch `br ++ o`
+    passes `Ontology.realWider`, entailment agrees between `datatypeMap` and
+    `realDatatypeMap`. -/
+theorem entails_real_iff_of_branches_wider {o : Ontology} {q : Axiom} {bs : List Ontology}
+    (hb : negateQueryBranches o q = some bs)
+    (hw : ∀ br ∈ bs, Ontology.realWider (br ++ o) = true) :
+    Entails datatypeMap o [q] ↔ Entails realDatatypeMap o [q] := by
+  have h1 := counterexample_branches_sat_iff (dm := datatypeMap) o hb
+  have h2 := counterexample_branches_sat_iff (dm := realDatatypeMap) o hb
+  have hsat : (∃ br ∈ bs, Satisfiable datatypeMap (br ++ o)) ↔
+      (∃ br ∈ bs, Satisfiable realDatatypeMap (br ++ o)) := by
+    constructor
+    · rintro ⟨br, hbr, hs⟩
+      exact ⟨br, hbr, (satisfiable_real_iff_wider (hw br hbr)).mp hs⟩
+    · rintro ⟨br, hbr, hs⟩
+      exact ⟨br, hbr, (satisfiable_real_iff_wider (hw br hbr)).mpr hs⟩
+  constructor
+  · intro he
+    exact Classical.byContradiction fun hne =>
+      h1.mp (hsat.mpr (h2.mpr hne)) he
+  · intro he
+    exact Classical.byContradiction fun hne =>
+      h2.mp (hsat.mp (h1.mpr hne)) he
+
+/-- Runtime check certifying that all four-way query verdicts (`ENTAILED`, `REFUTED`,
+    `SENTENCE_INDEPENDENT`, `INCONSISTENT_ONTOLOGY`) agree between `datatypeMap` and
+    `realDatatypeMap` via the wider data encoding. -/
+def queryWiderCertified (o : Ontology) (q : Axiom) : Bool :=
+  Ontology.realWider o && Ontology.realWider (q :: o) &&
+  match negateQueryBranches o q with
+  | some bs => bs.all fun br => Ontology.realWider (br ++ o)
+  | none => false
+
+theorem queryVerdictClaim_real_iff_of_wider {o : Ontology} {q : Axiom} {v : InclusionVerdict}
+    (h : queryWiderCertified o q = true) :
+    queryVerdictClaimWith datatypeMap o q v ↔ queryVerdictClaimWith realDatatypeMap o q v := by
+  unfold queryWiderCertified at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨⟨ho, hqo⟩, hbrs⟩ := h
+  have hSatO := satisfiable_real_iff_wider ho
+  have hSatQO := satisfiable_real_iff_wider hqo
+  cases hb : negateQueryBranches o q with
+  | none => simp [hb] at hbrs
+  | some bs =>
+    simp only [hb, List.all_eq_true] at hbrs
+    have hEnt := entails_real_iff_of_branches_wider hb hbrs
+    cases v <;> simp only [queryVerdictClaimWith, hSatO, hSatQO, hEnt]
+
 #print axioms counterexample_branches_sat_iff
 #print axioms classifyExtendedQueryWith_sound
 #print axioms decideRealExtendedQuery_sound
 #print axioms decideWiderExtendedQuery_sound
+#print axioms entails_real_iff_of_branches_wider
+#print axioms queryVerdictClaim_real_iff_of_wider
 
 end Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
