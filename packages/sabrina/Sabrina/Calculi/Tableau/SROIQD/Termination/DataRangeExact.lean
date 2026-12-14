@@ -453,6 +453,56 @@ def evalAtom : DataRange → Value → Bool
     | none => false
   | _, _ => false
 
+/-- Pre-compiled atomic data range: resolves `findDatatype`, `extractIntAtomBounds`, and
+    `decodeLiteralsList` once instead of on every `Value` evaluation. -/
+inductive CompiledAtom where
+  | top
+  | bottom
+  | pred (f : Value → Bool)
+  | intBounds (b : IntegerBounds)
+  | oneOf (vs : List Value)
+
+def compileAtom : DataRange → CompiledAtom
+  | .datatype t =>
+    if t == literalDatatype then .top
+    else .pred (compileCheckValue t)
+  | .restriction t fs =>
+    match extractIntAtomBounds (.restriction t fs) with
+    | some b => .intBounds b
+    | none => .bottom
+  | .oneOf ls =>
+    match decodeLiteralsList ls with
+    | some vs => .oneOf vs
+    | none => .bottom
+  | _ => .bottom
+
+def evalCompiledAtom : CompiledAtom → Value → Bool
+  | .top, _ => true
+  | .bottom, _ => false
+  | .pred f, v => f v
+  | .intBounds b, .number q => decide (q.den = 1 ∧ b.contains q.num)
+  | .intBounds _, _ => false
+  | .oneOf vs, v => vs.contains v
+
+theorem evalCompiledAtom_eq (a : DataRange) (v : Value) :
+    evalCompiledAtom (compileAtom a) v = evalAtom a v := by
+  cases a with
+  | datatype t =>
+    simp only [compileAtom, evalAtom]
+    by_cases ht : (t == literalDatatype) = true
+    · simp [ht, evalCompiledAtom]
+    · simp only [ht, Bool.false_eq_true, ↓reduceIte, evalCompiledAtom]
+      exact compileCheckValue_eq t v
+  | restriction t fs =>
+    simp only [compileAtom, evalAtom]
+    cases hb : extractIntAtomBounds (.restriction t fs) with
+    | none => cases v <;> rfl
+    | some b => cases v <;> rfl
+  | oneOf ls =>
+    simp only [compileAtom, evalAtom]
+    cases hdl : decodeLiteralsList ls <;> rfl
+  | complement _ | intersection _ _ | union _ _ => rfl
+
 theorem exactDatatype_supported {t : IRI}
     (h : isExactAtomicDataRange (.datatype t) = true) (hne : t ≠ literalDatatype) :
     supportedDatatype t = true := by
@@ -912,6 +962,24 @@ def vennCandidates (K : Nat) (pos neg : List DataRange) : List Value :=
 
 def samplePartition (K : Nat) (pos neg : List DataRange) : List Value :=
   (((vennCandidates K pos neg).eraseDups).filter (evalPartition pos neg)).take K
+
+private def samplePartitionFast (K : Nat) (pos neg : List DataRange) : List Value :=
+  let cPos := pos.map compileAtom
+  let cNeg := neg.map compileAtom
+  (((vennCandidates K pos neg).eraseDups).filter fun v =>
+    cPos.all (evalCompiledAtom · v) && cNeg.all (fun a => !evalCompiledAtom a v)).take K
+
+@[csimp] private theorem samplePartition_eq_fast :
+    samplePartition = samplePartitionFast := by
+  funext K pos neg
+  unfold samplePartition samplePartitionFast
+  congr 1
+  apply List.filter_congr
+  intro v _
+  simp only [evalPartition, List.all_map]
+  congr 1
+  · apply List.all_congr rfl; intro a; exact (evalCompiledAtom_eq a v).symm
+  · apply List.all_congr rfl; intro a; exact congrArg (!·) (evalCompiledAtom_eq a v).symm
 
 theorem samplePartition_nodup (K : Nat) (pos neg : List DataRange) :
     (samplePartition K pos neg).Nodup :=
@@ -1920,6 +1988,134 @@ def prunedExactPartitionsAux : List DataRange → List DataRange → List DataRa
 
 def prunedExactPartitions (atoms : List DataRange) : List (List DataRange × List DataRange) :=
   prunedExactPartitionsAux atoms [] []
+
+/-- Pre-decoded metadata for an atomic data range, computed once per atom in `prunedExactPartitionsFast`. -/
+private structure PreAtom where
+  raw : DataRange
+  isEmptyOneOf : Bool
+  isLiteralDt : Bool
+  family? : Option Nat
+  intBounds? : Option IntegerBounds
+  oneOfVals? : Option (List Value)
+  compiled : CompiledAtom
+
+private def precompileAtom (a : DataRange) : PreAtom :=
+  { raw := a
+    isEmptyOneOf := a == .oneOf []
+    isLiteralDt := a == .datatype literalDatatype
+    family? := exactAtomFamily? a
+    intBounds? := extractIntAtomBounds a
+    oneOfVals? := match a with | .oneOf ls => decodeLiteralsList ls | _ => none
+    compiled := compileAtom a }
+
+private def canAddPosExactPre (a : PreAtom) (pos neg : List PreAtom) : Bool :=
+  if a.isEmptyOneOf then false
+  else if pos.any (fun b =>
+    match b.family?, a.family? with
+    | some f1, some f2 => f1 != f2
+    | _, _ => false) then false
+  else if (match a.intBounds? with
+    | some ba =>
+      pos.any (fun b => match b.intBounds? with | some bb => intBoundsDisjoint ba bb | none => false) ||
+      neg.any (fun b => match b.intBounds? with | some bb => intBoundsSubset ba bb | none => false)
+    | none => false) then false
+  else if pos.any (fun b =>
+    match b.oneOfVals? with
+    | some vs => vs.all (fun v => !evalCompiledAtom a.compiled v)
+    | none => false) then false
+  else true
+
+private def canAddNegExactPre (a : PreAtom) (pos : List PreAtom) : Bool :=
+  if a.isLiteralDt then false
+  else if (match a.intBounds? with
+    | some ba =>
+      pos.any (fun b => match b.intBounds? with | some bb => intBoundsSubset bb ba | none => false)
+    | none => false) then false
+  else if pos.any (fun b =>
+    match b.oneOfVals? with
+    | some vs => vs.all (fun v => evalCompiledAtom a.compiled v)
+    | none => false) then false
+  else true
+
+private theorem canAddPosExactPre_eq (a : DataRange) (pos neg : List DataRange) :
+    canAddPosExactPre (precompileAtom a) (pos.map precompileAtom) (neg.map precompileAtom) =
+      canAddPosExact a pos neg := by
+  unfold canAddPosExactPre canAddPosExact precompileAtom
+  simp only [List.any_map]
+  have h4 : (pos.any fun x => match (match x with | .oneOf ls => decodeLiteralsList ls | _ => none) with
+      | some vs => vs.all fun v => !evalCompiledAtom (compileAtom a) v
+      | none => false) =
+      (pos.any fun
+        | .oneOf ls => match decodeLiteralsList ls with | some vs => vs.all fun v => !evalAtom a v | none => false
+        | _ => false) := by
+    apply List.any_congr rfl; intro x
+    cases x with
+    | oneOf ls =>
+      dsimp only
+      cases decodeLiteralsList ls with
+      | none => rfl
+      | some vs => apply List.all_congr rfl; intro v; exact congrArg (!·) (evalCompiledAtom_eq a v)
+    | datatype _ | restriction _ _ | complement _ | intersection _ _ | union _ _ => rfl
+  simp only [Function.comp_def, h4]
+
+private theorem canAddNegExactPre_eq (a : DataRange) (pos neg : List DataRange) :
+    canAddNegExactPre (precompileAtom a) (pos.map precompileAtom) =
+      canAddNegExact a pos neg := by
+  unfold canAddNegExactPre canAddNegExact precompileAtom
+  simp only [List.any_map]
+  have h3 : (pos.any fun x => match (match x with | .oneOf ls => decodeLiteralsList ls | _ => none) with
+      | some vs => vs.all fun v => evalCompiledAtom (compileAtom a) v
+      | none => false) =
+      (pos.any fun
+        | .oneOf ls => match decodeLiteralsList ls with | some vs => vs.all fun v => evalAtom a v | none => false
+        | _ => false) := by
+    apply List.any_congr rfl; intro x
+    cases x with
+    | oneOf ls =>
+      dsimp only
+      cases decodeLiteralsList ls with
+      | none => rfl
+      | some vs => apply List.all_congr rfl; intro v; exact evalCompiledAtom_eq a v
+    | datatype _ | restriction _ _ | complement _ | intersection _ _ | union _ _ => rfl
+  simp only [Function.comp_def, h3]
+
+private def prunedExactPartitionsAuxPre : List PreAtom → List PreAtom → List PreAtom →
+    List (List DataRange × List DataRange)
+  | [], pos, neg => [(pos.map PreAtom.raw, neg.map PreAtom.raw)]
+  | a :: rest, pos, neg =>
+    (if canAddPosExactPre a pos neg then prunedExactPartitionsAuxPre rest (a :: pos) neg else []) ++
+    (if canAddNegExactPre a pos then prunedExactPartitionsAuxPre rest pos (a :: neg) else [])
+
+private theorem map_raw_precompile (xs : List DataRange) :
+    (xs.map precompileAtom).map PreAtom.raw = xs := by
+  induction xs with
+  | nil => rfl
+  | cons x rest ih => simp [precompileAtom, ih]
+
+private theorem prunedExactPartitionsAuxPre_eq :
+    ∀ (rest pos neg : List DataRange),
+      prunedExactPartitionsAuxPre (rest.map precompileAtom) (pos.map precompileAtom) (neg.map precompileAtom) =
+        prunedExactPartitionsAux rest pos neg
+  | [], pos, neg => by
+    simp only [List.map_nil, prunedExactPartitionsAuxPre, prunedExactPartitionsAux, map_raw_precompile]
+  | a :: rest, pos, neg => by
+    simp only [List.map_cons, prunedExactPartitionsAuxPre, prunedExactPartitionsAux]
+    rw [canAddPosExactPre_eq a pos neg, canAddNegExactPre_eq a pos neg]
+    congr 1
+    · split
+      · exact prunedExactPartitionsAuxPre_eq rest (a :: pos) neg
+      · rfl
+    · split
+      · exact prunedExactPartitionsAuxPre_eq rest pos (a :: neg)
+      · rfl
+
+private def prunedExactPartitionsFast (atoms : List DataRange) : List (List DataRange × List DataRange) :=
+  prunedExactPartitionsAuxPre (atoms.map precompileAtom) [] []
+
+@[csimp] private theorem prunedExactPartitions_eq_fast :
+    prunedExactPartitions = prunedExactPartitionsFast := by
+  funext atoms
+  exact (prunedExactPartitionsAuxPre_eq atoms [] []).symm
 
 private theorem mem_ite_nil {α : Type} {c : Prop} [Decidable c] {x : α} {l : List α}
     (h : x ∈ (if c then l else [])) : c ∧ x ∈ l := by

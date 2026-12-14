@@ -182,6 +182,17 @@ def checkValue (t : IRI) (v : Value) : Bool :=
   | some datatype => decide (datatype.contains v)
   | none => false
 
+/-- Pre-resolve `findDatatype t` once and return a fast value predicate equal to `checkValue t`. -/
+def compileCheckValue (t : IRI) : Value → Bool :=
+  match findDatatype t with
+  | some datatype => fun v => decide (datatype.contains v)
+  | none => fun _ => false
+
+theorem compileCheckValue_eq (t : IRI) (v : Value) :
+    compileCheckValue t v = checkValue t v := by
+  unfold compileCheckValue checkValue
+  cases findDatatype t <;> rfl
+
 theorem checkValue_iff (t : IRI) (v : Value) :
     checkValue t v = true ↔ valueSpace t v := by
   cases ht : findDatatype t <;> simp [checkValue, valueSpace, ht]
