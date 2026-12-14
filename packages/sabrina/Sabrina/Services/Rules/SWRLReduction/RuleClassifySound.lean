@@ -1497,16 +1497,8 @@ section Top
 theorem classifyLowered_correct {L : Ontology} {NC : List IRI} {run : Unit → Option ClassHierarchy}
     {h : ClassHierarchy}
     (hrun : Classification.RealAgree L → run () = some h → HierarchyCorrect realDatatypeMap L NC h)
-    (hcl : classifyLowered true NC L run = some h) : HierarchyCorrect realDatatypeMap L NC h := by
-  unfold classifyLowered at hcl
-  split at hcl
-  · exact classifyByRealDecide_correct hcl
-  · rename_i hcond
-    by_cases hrf : L.realFree = true
-    · exact hrun (Classification.RealAgree.of_realFree hrf) hcl
-    · have hw : L.realWider = true := by
-        cases h1 : L.realFree <;> cases h2 : L.realWider <;> simp_all
-      exact hrun (Classification.RealAgree.of_wider hw) hcl
+    (hcl : classifyLowered true NC L run = some h) : HierarchyCorrect realDatatypeMap L NC h :=
+  hrun (Classification.RealAgree.universal L) hcl
 
 theorem hierarchyCorrectR_trimAux {N : List IRI} {o : Ontology} {rules : List SWRLRule}
     {NC : List IRI} {h : ClassHierarchy} (g : Option IRI) (hc : HierarchyCorrectR N o rules NC h) :

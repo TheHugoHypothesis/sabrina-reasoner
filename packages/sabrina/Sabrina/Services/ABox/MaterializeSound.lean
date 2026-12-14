@@ -535,4 +535,18 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
       · obtain ⟨hent, hno⟩ := hInfSound a hi
         exact entails_to_axiomHolds_of_noAnon hno hent hsat
 
+/-- **Unconditional materialization soundness** for every rule-free OWL 2 DL ontology under the
+    official OWL 2 semantics (`realDatatypeMap`), via `RealAgree.universal`. -/
+theorem materializeOntologyRuntime_sound_all {o : Ontology} {decls : List EntityDecl}
+    {opts : MaterializeOptions} {w : Nat} {aux : Option IRI} {strategy : Strategy}
+    {res : MaterializeResult}
+    (h : materializeOntologyRuntime o decls opts w aux strategy = some res) :
+    (res.consistent = false → ¬ Satisfiable realDatatypeMap o) ∧
+    (res.consistent = true →
+      Satisfiable realDatatypeMap o ∧
+      (∀ a ∈ res.inferredAxioms, Entails realDatatypeMap o [a] ∧ axiomAnonDocs a = []) ∧
+      (opts.includeAsserted = true →
+        ∀ i : Interpretation realDatatypeMap, models i res.materializedOntology ↔ models i o)) :=
+  materializeOntologyRuntime_sound (RealAgree.universal o) h
+
 end Sabrina.OWL2.Materialize

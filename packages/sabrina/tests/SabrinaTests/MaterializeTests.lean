@@ -293,4 +293,24 @@ private def allOpts : MaterializeOptions := {
     h.consistent && h.classes.contains (ex ++ "Person") && h.classes.contains (ex ++ "Adult")
   | _ => false
 
+-- 12. Unconditional `realDatatypeMap` transfer covers every rule-free ontology, even outside `realWider`
+example (o q : Ontology) :
+    (Satisfiable Datatypes.datatypeMap o ↔ Satisfiable Datatypes.realDatatypeMap o) ∧
+    (Entails Datatypes.datatypeMap o q ↔ Entails Datatypes.realDatatypeMap o q) ∧
+    Classification.RealAgree o :=
+  ⟨satisfiable_real_iff_all o, entails_real_iff_all o q, Classification.RealAgree.universal o⟩
+
+#guard
+  let customRealOnt : Ontology := [
+    .subClassOf (.named (ex ++ "A"))
+      (.dataSome (ex ++ "v") (.restriction Datatypes.owlReal
+        [⟨Datatypes.xsd "minInclusive", ⟨"1", Datatypes.xsd "integer"⟩⟩])),
+    .subClassOf (.named (ex ++ "A")) (.named (ex ++ "B")),
+    .dataAssertion (ex ++ "tag") (.named (ex ++ "a")) ⟨"raw", ex ++ "MyCustomType"⟩,
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "a"))
+  ]
+  -- `customRealOnt` is outside both `realFree` and `realWider`, yet `satisfiable_real_iff_all`,
+  -- `entails_real_iff_all`, `RealAgree.universal`, and `materializeOntologyRuntime_sound_all` apply unconditionally.
+  !customRealOnt.realFree && !customRealOnt.realWider
+
 end SabrinaTests.MaterializeTests

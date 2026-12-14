@@ -234,11 +234,12 @@ def ruleOutputClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     c != thing && c != nothing
   (fromOnt ++ fromRules).eraseDups
 
-/-- On a certified input (`cert`), a lowering with `owl:real` atoms that cannot use the wider
-    encoding goes to the exact `owl:real` tableau; otherwise `run` classifies it. -/
-def classifyLowered (cert : Bool) (NC : List IRI) (L : Ontology)
+/-- Classify a lowered rule-free ontology `L`. By `RealAgree.universal L`, every rule-free
+    ontology agrees between `datatypeMap` and `realDatatypeMap`, so the fast classifier `run`
+    is always exact under the official semantics. -/
+def classifyLowered (_cert : Bool) (_NC : List IRI) (_L : Ontology)
     (run : Unit → Option ClassHierarchy) : Option ClassHierarchy :=
-  if cert && !L.realFree && !L.realWider then classifyByRealDecide L NC else run ()
+  run ()
 
 /-- Drop the singleton equivalence groups a guard class leaves behind. -/
 def trimAux (h : ClassHierarchy) (g : Option IRI) : ClassHierarchy :=

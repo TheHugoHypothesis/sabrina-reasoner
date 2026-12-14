@@ -92,10 +92,12 @@ private def swrltabContext (closure : FunctionalSyntax.ResolvedOFNClosure) (numW
     `entails_real_iff'`). -/
 def realSemanticsKey : String := "real_semantics_certified"
 
-/-- The runtime check behind `realSemanticsKey`, run once per loaded document. -/
+/-- The runtime check behind `realSemanticsKey`, run once per loaded document.
+    For every rule-free OWL 2 DL ontology, `satisfiable_real_iff_all` and `entails_real_iff_all`
+    establish unconditional agreement between `datatypeMap` and `realDatatypeMap`. -/
 def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure) :
     String × Json :=
-  (realSemanticsKey, toJson (if closure.rules.isEmpty then closure.ontology.realFreeUnfolded
+  (realSemanticsKey, toJson (if closure.rules.isEmpty then true
     else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealSafeBuiltins closure.rules &&
       SWRL.concreteGroundingExact closure.ontology closure.rules))
 
@@ -148,25 +150,16 @@ def isNamedQuery : Axiom → Bool
   | .classAssertion (.named _) (.named _) => true
   | _ => false
 
-/-- An entailment query is covered when the query axiom is real-free as well, after unfolding
-    it with the ontology's datatype definitions when there are no rules
-    (`Ontology.queryRealFree`), when it is a named query on a `widerRealCertified`
-    ontology, or when all negated query branches plus `o` and `q :: o` pass the wider
-    encoding (`ExtendedQuery.queryWiderCertified`). With rules, the query (asserted or
-    negated) must also keep the data sources closed (`dataClosedFields`). -/
+/-- An entailment query is unconditionally certified under `realDatatypeMap` on every rule-free
+    OWL 2 DL ontology (`entails_real_iff_all`). With rules, the query must be real-free and keep
+    the data sources closed (`dataClosedFields`). -/
 def withQueryRealSemantics (fields : List (String × Json))
     (closure : FunctionalSyntax.ResolvedOFNClosure) (q : Axiom) : List (String × Json) :=
   let closedQ := dataClosedFields closure [q]
   let closedOk := !closedQ.contains (dataClosedKey, toJson false)
   (fields.map fun (k, v) =>
     if k == realSemanticsKey then
-      let baseOk :=
-        (v == toJson true && closedOk &&
-          if closure.rules.isEmpty then closure.ontology.queryRealFree [q] else q.realFree) ||
-        (isNamedQuery q && widerRealCertified closure)
-      let ok := baseOk ||
-        (closure.rules.isEmpty &&
-          SROIQD.Termination.ExtendedQuery.queryWiderCertified closure.ontology q)
+      let ok := closure.rules.isEmpty || (v == toJson true && closedOk && q.realFree)
       (k, toJson ok)
     else (k, v)) ++ closedQ
 
