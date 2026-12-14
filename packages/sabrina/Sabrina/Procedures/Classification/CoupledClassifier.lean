@@ -627,11 +627,10 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
   | none => baseRun ()
 
 /-- Attempt to refute a critical named individual via `proveUnsatCoupled`, producing a kernel-checkable
-    inconsistency certificate `(iri, jInd, pf)`. -/
+    inconsistency certificate `(iri, jInd, pf)`. Reuses the caller's `sctx0`. -/
 private def coupledTryABoxRefute (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
-    (abox : ABoxSeeds) (params : CoupledParams) (isolatedOnly : Bool := false) : Option (IRI × Nat × IntRefute) := Id.run do
-  let ctx0 := buildLocalCertCtx core ix res.state res.critical
-  let sctx0 := coupledSearchCtxP params core ix res.state res.critical ctx0
+    (abox : ABoxSeeds) (params : CoupledParams) (sctx0 : CoupledSearchCtx)
+    (isolatedOnly : Bool := false) : Option (IRI × Nat × IntRefute) := Id.run do
   if isolatedOnly && !sctx0.objAssByNom.isEmpty then return none
   let mut tried := 0
   for ind in abox.individuals do
@@ -655,12 +654,16 @@ private def coupledCertifyABoxGraft (core : CoreTBox p) (ix : CoreTBox.Index) (r
   let ctx1 := buildLocalCertCtx core ix st1 crit1 baseCtx?
   if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1) else none
 
-/-- Fast critical-ABox base attempt: parallel critical-nominal shared local model seeds. -/
+/-- Fast critical-ABox base attempt: parallel critical-nominal shared local model seeds.
+    Skipped only on extreme label graphs (`> 10M` labels), where `buildSharedLocalModel`
+    is much slower than `buildCritABoxModel`. -/
 private def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
     Option (State × Array Bool × LocalCertCtx) :=
+  let totalLabels := res.state.labelList.foldl (fun n ll => n + ll.size) 0
   if res.state.labels.size == res.state.rep.size &&
-     res.state.labelList.size == res.state.rep.size then
+     res.state.labelList.size == res.state.rep.size &&
+     totalLabels ≤ 10_000_000 then
     let cands := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
       mapParallel numWorkers (fun seed =>
         (buildSharedLocalModel core sctx0 seed true).bind (fun g => coupledCertifyABoxGraft core ix res g (some ctx0)))
@@ -680,12 +683,11 @@ private def coupledCritABoxFallback (core : CoreTBox p) (ix : CoreTBox.Index) (r
         (fun r => [("ok", .bool r.isSome)])
   else none
 
-/-- Try parallel critical-ABox seeds first (zero overhead on consistent ABoxes), then a fast
-    single-individual refutation probe (catches inconsistent ABoxes before `buildCritABoxModel`),
-    then `buildCritABoxModel`, and finally the full ABox refutation sweep. -/
+/-- Try a fast single-individual refutation probe, then parallel critical-ABox seeds,
+    then `buildCritABoxModel`, and finally the full ABox refutation sweep, reusing one `ctx0`/`sctx0`. -/
 private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (abox : ABoxSeeds) (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI)
-    (sig : Std.HashSet IRI) : Option SatSeedResult :=
+    (sig : Std.HashSet IRI) (ctx0? : Option LocalCertCtx := none) : Option SatSeedResult :=
   let mkInconsistent (iri : IRI) (jInd : Nat) (pf : IntRefute) : Option SatSeedResult :=
     if core.table.lookup (.nom (.named iri) true) == some jInd &&
        checkIntRefuteRoot core ix res.state #[jInd] pf then
@@ -699,7 +701,8 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
       } }
     else none
   let solveFromBase (st1 : State) (crit1 : Array Bool) (ctx1 : LocalCertCtx) : Option SatSeedResult :=
-    let params1 := if namedClasses.length ≤ 256 && st1.rep.size > 1000 then
+    let totalLabels1 := st1.labelList.foldl (fun n ll => n + ll.size) 0
+    let params1 := if (namedClasses.length ≤ 256 && st1.rep.size > 1000) || totalLabels1 > 5_000_000 then
       { params with sharedSeeds := [] } else params
     let shared := Observability.timed "coupled.crit_abox.shared"
       (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params1)
@@ -708,24 +711,25 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
       (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params1 namedClasses sig shared)
       (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                  ("seeded", .bool r.isSome)])
+  let ctx0 := match ctx0? with
+    | some c0 => c0
+    | none => buildLocalCertCtx core ix res.state res.critical
+  let sctx0 := coupledSearchCtxP params core ix res.state res.critical ctx0
   let probe := Observability.timed "coupled.crit_abox.refute_probe" (fun _ =>
     coupledTryABoxRefute core ix res abox
       { params with aboxRefuteTries := min 1 params.aboxRefuteTries,
-                    aboxRefuteBudget := min 200 params.aboxRefuteBudget } true)
+                    aboxRefuteBudget := min 200 params.aboxRefuteBudget } sctx0 true)
     (fun r => [("refuted", .bool r.isSome)])
   match probe.bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf) with
   | some h => some h
   | none =>
-    -- One certification and search context for both base attempts.
-    let ctx0 := buildLocalCertCtx core ix res.state res.critical
-    let sctx0 := coupledSearchCtxP params core ix res.state res.critical ctx0
     match coupledCritABoxSeeds core ix res numWorkers params ctx0 sctx0 with
     | some (st1, crit1, ctx1) => solveFromBase st1 crit1 ctx1
     | none =>
       match coupledCritABoxFallback core ix res params ctx0 sctx0 with
       | some (st1, crit1, ctx1) => solveFromBase st1 crit1 ctx1
       | none =>
-        (coupledTryABoxRefute core ix res abox params).bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf)
+        (coupledTryABoxRefute core ix res abox params sctx0).bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf)
 
 /-- Encode wider OWL 2 datatypes (e.g. `xsd:decimal`, `xsd:dateTime`, `xsd:float`) into
     SROIQD integer-interval ranges when `p` has non-SROIQD data ranges (in property ranges or
@@ -768,8 +772,14 @@ private def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (num
       match coupledClassStatusAt core res a with
       | some (_, _, clashed, crit) => clashed || !crit
       | none => false
+    let hasCritABox := !abox.individuals.isEmpty && abox.individuals.any fun ind =>
+      match core.table.lookup (.nom ind true) with
+      | some j => match res.state.nodeOf[j]? with
+        | some v => res.critical.getD v false
+        | none => true
+      | none => true
     if allSatDecided then
-      if certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res then
+      if !hasCritABox && certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res then
         let isUnsat := fun a =>
           match coupledClassStatusAt core res a with
           | some (_, _, clashed, _) => clashed
@@ -780,7 +790,7 @@ private def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (num
           | none => #[]
         some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
       else
-        coupledResolveCritABox core ix res abox numWorkers params namedClasses sig
+        coupledResolveCritABox core ix res abox numWorkers params namedClasses sig none
     else
       let ctx := buildLocalCertCtx core ix res.state res.critical
       -- Certify the base context on its own task while the shared models are built.
@@ -789,7 +799,7 @@ private def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (num
       if ctxOk then
         coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses sig sharedRaw (some ctx)
       else
-        coupledResolveCritABox core ix res abox numWorkers params namedClasses sig
+        coupledResolveCritABox core ix res abox numWorkers params namedClasses sig (some ctx)
 
 /-- When `seqFirst` is true, evaluate `f ()` before `g ()` (skipping `g ()` when `f () = false`);
     otherwise run `f` and `g` in parallel via `par2`. Semantically identical to `par2 f g`. -/
@@ -847,9 +857,16 @@ private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI
       match coupledClassStatusAt core res a with
       | some (_, _, clashed, crit) => clashed || !crit
       | none => false
+    let hasCritABox := !abox.individuals.isEmpty && abox.individuals.any fun ind =>
+      match core.table.lookup (.nom ind true) with
+      | some j => match res.state.nodeOf[j]? with
+        | some v => res.critical.getD v false
+        | none => true
+      | none => true
     if Observability.emit "coupled.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
         fun _ => allSatDecided then
-      if (Observability.timed "coupled.certify_closed" fun _ => certifySatClosedStrict core res.state res.critical) &&
+      if !hasCritABox &&
+          (Observability.timed "coupled.certify_closed" fun _ => certifySatClosedStrict core res.state res.critical) &&
           coupledHasActiveNode res then
         let isUnsat := fun a =>
           match coupledClassStatusAt core res a with
@@ -862,17 +879,11 @@ private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI
         some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
       else
         Observability.timed "coupled.crit_abox"
-          (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
+          (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig none)
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome)])
     else
       let ctx := Observability.timed "coupled.build_ctx" fun _ => buildLocalCertCtx core ix res.state res.critical
-      let hasCritABox := !abox.individuals.isEmpty && abox.individuals.any fun ind =>
-        match core.table.lookup (.nom ind true) with
-        | some j => match res.state.nodeOf[j]? with
-          | some v => res.critical.getD v false
-          | none => true
-        | none => true
       -- When an ABox individual is critical, check `ctxOk` before building `sharedRaw`
       -- so we do not waste time building `sharedRaw` only to discard it.
       par2IfSeq hasCritABox
@@ -887,7 +898,7 @@ private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)]))
         (fun _ => Observability.timed "coupled.crit_abox"
-          (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig)
+          (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig (some ctx))
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome)]))
 
@@ -2114,7 +2125,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
 private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop}
     {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result) (numWorkers : Nat) (params : CoupledParams)
-    {s : SatSeedResult}
+    {ctx0? : Option LocalCertCtx} {s : SatSeedResult}
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
     (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
     (hunsatEq : ∀ c ∈ namedClasses,
@@ -2126,7 +2137,7 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true)
     (hres : coupledResolveCritABox core core.index res
-      (aboxSeeds p) numWorkers params namedClasses (coupledBuildSigSet namedClasses) = some s) :
+      (aboxSeeds p) numWorkers params namedClasses (coupledBuildSigSet namedClasses) ctx0? = some s) :
     SatSeedSpec SatP UnsatP SubP namedClasses s := by
   unfold coupledResolveCritABox at hres
   have hgraft : ∀ g baseCtx? tup, res.state.labelList.size = res.state.rep.size →
@@ -2154,12 +2165,13 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
     unfold coupledCritABoxSeeds at hEq
     simp only [mapParallel_eq, Observability.timed] at hEq
     cases hsz : (res.state.labels.size == res.state.rep.size &&
-        res.state.labelList.size == res.state.rep.size) with
+        res.state.labelList.size == res.state.rep.size &&
+        decide (res.state.labelList.foldl (fun n ll => n + ll.size) 0 ≤ 10_000_000)) with
     | false => rw [hsz] at hEq; simp at hEq
     | true =>
       rw [hsz] at hEq; simp only [↓reduceIte] at hEq
       have hllS : res.state.labelList.size = res.state.rep.size :=
-        beq_iff_eq.mp (Bool.and_eq_true_iff.mp hsz).2
+        beq_iff_eq.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hsz).1).2
       obtain ⟨elem, hmem, hid⟩ := List.exists_of_findSome?_eq_some hEq
       dsimp only [id] at hid
       obtain ⟨seed, _, rfl⟩ := List.mem_map.mp hmem
@@ -2212,8 +2224,8 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
     obtain ⟨⟨iri, jInd, pf⟩, _, hmk⟩ := Option.bind_eq_some_iff.mp hpr
     exact hmkIncon iri jInd pf hmk
   next =>
-    cases hs : coupledCritABoxSeeds core core.index res numWorkers params
-        (buildLocalCertCtx core core.index res.state res.critical) (coupledSearchCtxP params core core.index res.state res.critical (buildLocalCertCtx core core.index res.state res.critical)) with
+    generalize hctx0Def : (match ctx0? with | some c0 => c0 | none => buildLocalCertCtx core core.index res.state res.critical) = ctx0 at hres
+    cases hs : coupledCritABoxSeeds core core.index res numWorkers params ctx0 (coupledSearchCtxP params core core.index res.state res.critical ctx0) with
     | some tup =>
       rcases tup with ⟨st1, crit1, ctx1⟩
       rw [hs] at hres; dsimp only [Observability.timed] at hres
@@ -2222,8 +2234,7 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
         hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hctx1 hll1 hres
     | none =>
       rw [hs] at hres; dsimp only at hres
-      cases hf : coupledCritABoxFallback core core.index res params
-          (buildLocalCertCtx core core.index res.state res.critical) (coupledSearchCtxP params core core.index res.state res.critical (buildLocalCertCtx core core.index res.state res.critical)) with
+      cases hf : coupledCritABoxFallback core core.index res params ctx0 (coupledSearchCtxP params core core.index res.state res.critical ctx0) with
       | some tup =>
         rcases tup with ⟨st1, crit1, ctx1⟩
         rw [hf] at hres; dsimp only [Observability.timed] at hres
@@ -2299,14 +2310,21 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
               | true =>
                 -- Pure saturation fast path (or critical-ABox fallback)
                 simp only [hallSat, ↓reduceIte] at hcls
-                cases hfast : (certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res) with
+                cases hfast : (!(!(aboxSeeds p).individuals.isEmpty && (aboxSeeds p).individuals.any fun ind =>
+                      match core.table.lookup (.nom ind true) with
+                      | some j => match res.state.nodeOf[j]? with
+                        | some v => res.critical.getD v false
+                        | none => true
+                      | none => true) &&
+                    certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res) with
                 | false =>
                   simp only [hfast, Bool.false_eq_true, ↓reduceIte] at hcls
                   exact coupledResolveCritABox_spec core namedClasses res numWorkers params hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hcls
                 | true =>
                   simp only [hfast, ↓reduceIte, Option.some.injEq] at hcls
                   subst hcls
-                  obtain ⟨hcertClosed, hactAny⟩ := Bool.and_eq_true_iff.mp hfast
+                  obtain ⟨hfast1, hactAny⟩ := Bool.and_eq_true_iff.mp hfast
+                  obtain ⟨_, hcertClosed⟩ := Bool.and_eq_true_iff.mp hfast1
                   have hsatO : ∃ i : Interpretation datatypeMap, p0.Models i := by
                     rw [hmodels]
                     unfold coupledHasActiveNode coupledHasActiveNodeState at hactAny

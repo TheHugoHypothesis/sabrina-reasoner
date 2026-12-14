@@ -446,7 +446,7 @@ private def pathsMode (path : String) (runSat : Bool) : IO UInt32 := do
       ((abox.individuals.map fun a => core.table.lookup (.nom a true)).filterMap id)
     let rel := Relevance.build core ix
     let cfg := SatConfig.build core ix
-    let lt := LogTables.build core paths.conclMeta
+    let lt := LogTables.build core ix paths.conclMeta
     let mut st0 : State := {}
     let mut log0 : Array SatCheck.SatStep := #[]
     for s in seeds do

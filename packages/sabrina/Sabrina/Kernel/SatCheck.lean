@@ -199,9 +199,13 @@ def checkGroupPremise (c : CoreTBox p) (ix : CoreTBox.Index) (st : CheckedState)
 @[inline] def isBottomNode (t : Table) (j : Nat) : Bool :=
   match t.nodes[j]? with | some .bottom => true | _ => false
 
-/-- Insert label `j` into node `v` (if `v < st.rep.size`). -/
+/-- Insert label `j` into node `v` (if `v < st.rep.size`), detaching `labels` for in-place update. -/
 @[inline] def addLabel (st : CheckedState) (v j : Nat) : CheckedState :=
-  if v < st.rep.size then { st with labels := st.labels.modify v (·.insert j) } else st
+  if v < st.rep.size then
+    let labs := st.labels
+    let st0 := { st with labels := #[] }
+    { st0 with labels := labs.modify v (·.insert j) }
+  else st
 
 /-- Mark node `v` clashed (if `v < st.rep.size`). -/
 @[inline] def setClashed (st : CheckedState) (v : Nat) : CheckedState :=
@@ -261,8 +265,9 @@ def checkSatStep (c : CoreTBox p) (ix : CoreTBox.Index)
     if v < st.rep.size then
       match t.nodes[conj]? with
       | some (.conj l r) =>
-        let lab := st.labels.getD v {}
-        if lab.contains l && lab.contains r then addLabel st v conj else st
+        if (st.labels.getD v {}).contains l && (st.labels.getD v {}).contains r then
+          addLabel st v conj
+        else st
       | _ => st
     else st
   | .disjIntroL v disj =>

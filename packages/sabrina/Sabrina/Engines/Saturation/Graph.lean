@@ -40,17 +40,21 @@ structure LogTables where
   allNodeId : Std.HashMap (Nat × Nat) Nat := {}
   funcNodeId : Std.HashMap (Nat × Nat) Nat := {}
   topId? : Option Nat := none
+  /-- Precomputed `i ↦ #[(j, tboxIdx)]` for `ix.told`, avoiding per-step HashMap lookups. -/
+  toldWithIdx : Array (Array (Nat × Nat)) := #[]
   /-- For `PathConsequences.buildFromAuto`: maps `(initQ, query)` to array of
       `(r, seedConcept, conclLabel, isAll, toldAllId?)`. -/
   pathConclMeta : Std.HashMap (Nat × Nat) (Array (Nat × Nat × Nat × Bool × Option Nat)) := {}
 
-def LogTables.build (c : CoreTBox p)
+def LogTables.build (c : CoreTBox p) (ix : CoreTBox.Index)
     (pathConclMeta : Std.HashMap (Nat × Nat) (Array (Nat × Nat × Nat × Bool × Option Nat)) := {}) :
     LogTables := Id.run do
   let t := c.table
   let mut tboxIdx : Std.HashMap (Nat × Nat) Nat := {}
   for idx in [0:c.tbox.size] do
     tboxIdx := tboxIdx.insert c.tbox[idx]! idx
+  let toldWithIdx : Array (Array (Nat × Nat)) := ix.told.mapIdx fun i js =>
+    js.map fun j => (j, tboxIdx.getD (i, j) c.tbox.size)
   let mut reflInfo : Std.HashMap Nat (Nat × Nat) := {}
   for idx in [0:c.reflexive.size] do
     let ρ := c.reflexive[idx]!
@@ -74,7 +78,7 @@ def LogTables.build (c : CoreTBox p)
     | .max 1 r d => funcNodeId := funcNodeId.insert (r, d) nid
     | _ => pure ()
   return { tboxIdx, reflInfo, irreflIdx, asymIdx, disjIdx, allNodeId, funcNodeId
-           topId? := t.lookup .top, pathConclMeta }
+           topId? := t.lookup .top, toldWithIdx, pathConclMeta }
 
 /-- Flatten nested unions for local unit propagation. The table size bounds descent
     because interned children precede their parent. -/
@@ -1398,10 +1402,10 @@ def satStepTriggers (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
         if i == l then log := log.push (.disjIntroL v j)
         else if i == r then log := log.push (.disjIntroR v j)
       | _ => pure ()
-  for j in ix.told.getD i #[] do
+  for (j, tIdx) in lt.toldWithIdx.getD i #[] do
     if !lab.contains j then
       adds := adds.push v j
-      if let some tIdx := lt.tboxIdx[(i, j)]? then
+      if tIdx < c.tbox.size then
         log := log.push (.tbox v tIdx)
   (adds, log) := rel.fire lt lab (st.labelList.getD v #[]) v i adds log
   -- Complementary labels force a clash.
@@ -1900,7 +1904,7 @@ def saturateWithPathsLogged (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Path
     (rel : Relevance) (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) :
     State × Array SatStep := Id.run do
   let cfg := SatConfig.build c ix
-  let lt := LogTables.build c paths.conclMeta
+  let lt := LogTables.build c ix paths.conclMeta
   let mut st : State := {}
   let mut log : Array SatStep := #[]
   for s in seeds do
