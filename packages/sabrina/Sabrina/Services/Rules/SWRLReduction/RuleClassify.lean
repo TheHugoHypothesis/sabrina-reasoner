@@ -212,11 +212,33 @@ def lowerRulesGuarded (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     lowerSWRLRulesGuardedWithProvenance o inds rules extraForbidden
   return (o ++ guardAxs ++ prov.map Prod.fst, prov, guardCls?)
 
-/-- On a certified input (`cert`), a lowering with `owl:real` atoms goes to the exact `owl:real`
-    tableau; otherwise `run` classifies it. -/
+/-- Named classes appearing in a class expression (for SWRL rule output signatures). -/
+private def swrlClassExprIRIs : ClassExpr → List IRI
+  | .named c => [c]
+  | .complement c => swrlClassExprIRIs c
+  | .intersection a b | .union a b => swrlClassExprIRIs a ++ swrlClassExprIRIs b
+  | .objectSome _ c | .objectAll _ c | .objectMin _ _ c | .objectMax _ _ c
+  | .objectExact _ _ c => swrlClassExprIRIs c
+  | _ => []
+
+private def swrlAtomNamedClasses : SWRLAtom → List IRI
+  | .classAtom c _ => swrlClassExprIRIs c
+  | _ => []
+
+/-- Output class signature for unrestricted rule-aware classification: all named classes
+    appearing in `o`, `decls`, or `rules` (excluding `owl:Thing` and `owl:Nothing`). -/
+def ruleOutputClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) : List IRI :=
+  let fromOnt := Classifiers.collectOutputClasses o decls none
+  let fromRules := (rules.flatMap fun r => (r.body ++ r.head).flatMap swrlAtomNamedClasses).filter fun c =>
+    c != thing && c != nothing
+  (fromOnt ++ fromRules).eraseDups
+
+/-- On a certified input (`cert`), a lowering with `owl:real` atoms that cannot use the wider
+    encoding goes to the exact `owl:real` tableau; otherwise `run` classifies it. -/
 def classifyLowered (cert : Bool) (NC : List IRI) (L : Ontology)
     (run : Unit → Option ClassHierarchy) : Option ClassHierarchy :=
-  if cert && !L.realFree then classifyByRealDecide L NC else run ()
+  if cert && !L.realFree && !L.realWider then classifyByRealDecide L NC else run ()
 
 /-- Drop the singleton equivalence groups a guard class leaves behind. -/
 def trimAux (h : ClassHierarchy) (g : Option IRI) : ClassHierarchy :=
@@ -306,11 +328,13 @@ def classifyWithRulesAt (cert : Bool) (o : Ontology) (decls : List FunctionalSyn
   | some r => .ok r
   | none => eager ()
 
-/-- Rule-aware classification with its verification status. Restricted classification
-    (`out? = some NC`: queries and consistency) of a certified input (`classifyCert`) runs with
-    the checks the proofs need; its answers are `verified` (`classifyWithRulesV_correct`). When a
-    check fails, the same classification runs without them and the answer is not `verified`,
-    so no input loses its answer. -/
+/-- Rule-aware classification with its verification status. Both restricted classification
+    (`out? = some NC`: queries and consistency) and unrestricted classification (`out? = none`:
+    `--classify` over `ruleOutputClasses o decls rules`) of a certified input (`classifyCert`)
+    run with the checks the proofs need; their answers are `verified`
+    (`classifyWithRulesV_correct`, `classifyWithRulesV_unrestricted_correct`). When a check fails,
+    the same classification runs without them and the answer is not `verified`, so no input
+    loses its answer. -/
 def classifyWithRulesV (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (rules : List SWRLRule) (numWorkers : Nat := 8) (profilePairs : Bool := false)
     (strategy : Strategy := {}) (swrlProfile : SWRLProfile := .dlSafe)
@@ -318,9 +342,10 @@ def classifyWithRulesV (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
   let plain := fun (_ : Unit) =>
     (classifyWithRulesAt false o decls rules numWorkers profilePairs strategy swrlProfile
       out?).map fun (h, e) => (h, e, false)
-  if out?.isSome && classifyCert o rules then
+  let targetNC := out?.getD (ruleOutputClasses o decls rules)
+  if classifyCert o rules then
     match classifyWithRulesAt true o decls rules numWorkers profilePairs strategy swrlProfile
-        out? with
+        (some targetNC) with
     | .ok (h, e) => .ok (h, e, true)
     | .error _ => plain ()
   else plain ()

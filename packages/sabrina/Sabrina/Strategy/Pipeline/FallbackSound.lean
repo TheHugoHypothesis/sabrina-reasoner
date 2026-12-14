@@ -1294,10 +1294,17 @@ theorem classifyTableauFallback_correct_plain {o : Ontology} {NC : List IRI} {w 
 
 /-- **The lowered-rules classifier is sound and complete for the OWL 2 semantics** on a
     real-free ontology: it is the fallback with neither a model nor a seed. -/
+theorem classifyLoweredRulesRuntime_correct_agree {o : Ontology}
+    {decls : List FunctionalSyntax.EntityDecl} {w : Nat} {pp : Bool} {out? : Option (List IRI)}
+    {hier : ClassHierarchy} (hA : RealAgree o)
+    (h : classifyLoweredRulesRuntime o decls w pp out? = some hier) :
+    HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls none)) hier :=
+  classifyTableauFallback_correct hA (fun _ hm => by cases hm) (fun _ hs => by cases hs) h
+
 theorem classifyLoweredRulesRuntime_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {w : Nat} {pp : Bool} {out? : Option (List IRI)} {hier : ClassHierarchy}
     (ho : o.realFree = true) (h : classifyLoweredRulesRuntime o decls w pp out? = some hier) :
     HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls none)) hier :=
-  classifyTableauFallback_correct_plain ho h
+  classifyLoweredRulesRuntime_correct_agree (RealAgree.of_realFree ho) h
 
 end Sabrina.OWL2.Classifiers

@@ -1,5 +1,7 @@
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.ABoxAbstraction
+import Sabrina.Services.Rules.SWRLReduction.RuleClassify
+import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.Frontend.IO.RDF.TurtleParser
 import Sabrina.Frontend.IO.RDF.XMLParser
 
@@ -247,5 +249,48 @@ private def allOpts : MaterializeOptions := {
   ABoxAbstraction.checkSummaryValid part.apply ont [swrlRule] &&
   part.apply (ex ++ "constInd") == ex ++ "constInd" &&
   part.summaryInds.length == 2
+
+/-! ### Real-Semantics Transfer & Unrestricted SWRL Classification Tests -/
+
+-- 10. `Ontology.realWider` and `queryWiderCertified` cover `owl:real` + `owl:topDataProperty` + `owl:bottomDataProperty`
+#guard
+  let topRealOnt : Ontology := [
+    .subClassOf (.named (ex ++ "A"))
+      (.dataSome topDataProperty (.restriction Datatypes.owlReal
+        [⟨Datatypes.xsd "minInclusive", ⟨"1", Datatypes.xsd "integer"⟩⟩])),
+    .subClassOf (.dataSome topDataProperty (.datatype Datatypes.owlReal)) (.named (ex ++ "B")),
+    .subClassOf (.dataSome bottomDataProperty (.datatype Datatypes.owlReal)) (.named (ex ++ "C")),
+    .classAssertion (.named (ex ++ "A")) (.named (ex ++ "a"))
+  ]
+  let q := Axiom.subClassOf (.named (ex ++ "A"))
+    (.union (.named (ex ++ "B")) (.objectSome (.named (ex ++ "r")) (.named (ex ++ "A"))))
+  topRealOnt.realWider &&
+  SROIQD.Termination.ExtendedQuery.queryWiderCertified topRealOnt q
+
+-- 11. Unrestricted SWRL `--classify` (`classifyWithRulesV ... none`) returns `verified = true`
+--     both for pure real-free rules and for `swrlb:greaterThan` rules whose lowering uses `owl:real`
+#guard
+  let ont : Ontology := [
+    .subClassOf (.named (ex ++ "Person"))
+      (.dataSome (ex ++ "age") (.restriction (Datatypes.xsd "integer")
+        [⟨Datatypes.xsd "minInclusive", ⟨"30", Datatypes.xsd "integer"⟩⟩])),
+    .classAssertion (.named (ex ++ "Person")) (.named (ex ++ "bob"))
+  ]
+  let decls : List EntityDecl := [
+    ⟨.cls, ex ++ "Person"⟩, ⟨.cls, ex ++ "Adult"⟩,
+    ⟨.dataProperty, ex ++ "age"⟩, ⟨.namedIndividual, ex ++ "bob"⟩
+  ]
+  let rule : SWRL.SWRLRule := {
+    body := [
+      .classAtom (.named (ex ++ "Person")) (.var "x"),
+      .dataPropertyAtom (ex ++ "age") (.var "x") (.var "a"),
+      .builtinAtom (SWRL.swrlb "greaterThan") [.var "a", .lit ⟨"18", Datatypes.xsd "integer"⟩]
+    ]
+    head := [.classAtom (.named (ex ++ "Adult")) (.var "x")]
+  }
+  match SWRL.classifyWithRulesV ont decls [rule] 1 false {} .dlSafe none with
+  | .ok (h, _, true) =>
+    h.consistent && h.classes.contains (ex ++ "Person") && h.classes.contains (ex ++ "Adult")
+  | _ => false
 
 end SabrinaTests.MaterializeTests

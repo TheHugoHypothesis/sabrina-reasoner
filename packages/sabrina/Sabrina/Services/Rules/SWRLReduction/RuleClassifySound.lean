@@ -1496,14 +1496,17 @@ section Top
 
 theorem classifyLowered_correct {L : Ontology} {NC : List IRI} {run : Unit → Option ClassHierarchy}
     {h : ClassHierarchy}
-    (hrun : L.realFree = true → run () = some h → HierarchyCorrect realDatatypeMap L NC h)
+    (hrun : Classification.RealAgree L → run () = some h → HierarchyCorrect realDatatypeMap L NC h)
     (hcl : classifyLowered true NC L run = some h) : HierarchyCorrect realDatatypeMap L NC h := by
   unfold classifyLowered at hcl
   split at hcl
   · exact classifyByRealDecide_correct hcl
-  · rename_i hrf
-    simp only [Bool.true_and, Bool.not_eq_true', Bool.not_eq_false] at hrf
-    exact hrun hrf hcl
+  · rename_i hcond
+    by_cases hrf : L.realFree = true
+    · exact hrun (Classification.RealAgree.of_realFree hrf) hcl
+    · have hw : L.realWider = true := by
+        cases h1 : L.realFree <;> cases h2 : L.realWider <;> simp_all
+      exact hrun (Classification.RealAgree.of_wider hw) hcl
 
 theorem hierarchyCorrectR_trimAux {N : List IRI} {o : Ontology} {rules : List SWRLRule}
     {NC : List IRI} {h : ClassHierarchy} (g : Option IRI) (hc : HierarchyCorrectR N o rules NC h) :
@@ -1547,8 +1550,8 @@ theorem classifyEager_correct {o : Ontology} {decls : List FunctionalSyntax.Enti
           obtain ⟨rfl, -⟩ := hcl
           refine hierarchyCorrectR_trimAux _ (eager_correct (classifyCert_exact hcert) hlow'
             (fun g hg => by rw [hg] at hfresh; simpa using hfresh) ?_)
-          refine classifyLowered_correct (fun hrf hrun => ?_) hcl0
-          have := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hrun
+          refine classifyLowered_correct (fun hA hrun => ?_) hcl0
+          have := Classifiers.classifyOntologyFastRuntime_correct hA hrun
           simpa using this
         · cases hcl
       · cases hlow
@@ -1600,8 +1603,8 @@ theorem classifyWithRulesAt_correct {o : Ontology} {decls : List FunctionalSynta
         split at hb
         · exact hb
         · cases hb
-      refine bounded_correct hb' (classifyLowered_correct (fun hrf hrun => ?_) hcl0)
-      have := Classifiers.classifyLoweredRulesRuntime_correct hrf hrun
+      refine bounded_correct hb' (classifyLowered_correct (fun hA hrun => ?_) hcl0)
+      have := Classifiers.classifyLoweredRulesRuntime_correct_agree hA hrun
       simpa using this
     · cases hcl
   split at hcl
@@ -1632,9 +1635,39 @@ theorem classifyWithRulesV_correct {o : Ontology} {decls : List FunctionalSyntax
     | error _ => cases hx
     | ok r => simp [Except.map] at hx
   unfold classifyWithRulesV at hcl
+  simp only [Option.getD_some] at hcl
   split at hcl
   · rename_i hc
-    simp only [Option.isSome_some, Bool.true_and] at hc
+    split at hcl
+    · rename_i h0 e0 hat
+      simp only [Except.ok.injEq, Prod.mk.injEq] at hcl
+      obtain ⟨rfl, -⟩ := hcl
+      exact classifyWithRulesAt_correct hc hat
+    · exact absurd hcl (plain _)
+  · exact absurd hcl (plain _)
+
+/-- **Unrestricted rule-aware classification (`--classify`, `out? = none`) is exact under the
+    official semantics** whenever `classifyWithRulesV` reports its answer verified: the
+    consistency verdict, unsatisfiable classes, and subsumptions over `ruleOutputClasses o decls rules`
+    all agree with `SatisfiableWithRules` / `EntailsWithRules` under `realDatatypeMap` and
+    `realBuiltinSem`. -/
+theorem classifyWithRulesV_unrestricted_correct {o : Ontology}
+    {decls : List FunctionalSyntax.EntityDecl} {rules : List SWRLRule}
+    {w : Nat} {pp : Bool} {strategy : Strategy} {prof : SWRLProfile}
+    {h : ClassHierarchy} {eng : String}
+    (hcl : classifyWithRulesV o decls rules w pp strategy prof none = .ok (h, eng, true)) :
+    HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules
+      (ruleOutputClasses o decls rules) h := by
+  have plain : ∀ (x : Except String (ClassHierarchy × String)),
+      (x.map fun (h, e) => (h, e, false)) ≠ .ok (h, eng, true) := by
+    intro x hx
+    cases x with
+    | error _ => cases hx
+    | ok r => simp [Except.map] at hx
+  unfold classifyWithRulesV at hcl
+  simp only [Option.getD_none] at hcl
+  split at hcl
+  · rename_i hc
     split at hcl
     · rename_i h0 e0 hat
       simp only [Except.ok.injEq, Prod.mk.injEq] at hcl

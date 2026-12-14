@@ -283,6 +283,16 @@ def renderJustificationWithRules (prov : List (Axiom × SWRL.SWRLRule))
     else
       some (match prov.lookup ax with | some r => renderSWRLRule r | none => renderAxiom ax)).eraseDups
 
+/-- Rule-aware classification with verification status (`SWRL.classifyWithRulesV`).
+    Exact under `realDatatypeMap` and `realBuiltinSem` whenever `verified = true`
+    (`SWRL.classifyWithRulesV_correct` and `SWRL.classifyWithRulesV_unrestricted_correct`). -/
+def classifyResolvedWithRulesV (closure : ResolvedOFNClosure) (numWorkers : Nat := 8)
+    (profilePairs : Bool := false) (strategy : Strategy := {})
+    (swrlProfile : SWRLProfile := .dlSafe) (outputClasses? : Option (List IRI) := none) :
+    Except String (Classification.ClassHierarchy × String × Bool) :=
+  SWRL.classifyWithRulesV closure.ontology closure.declarations closure.rules numWorkers
+    profilePairs strategy swrlProfile outputClasses?
+
 /-- Rule-aware classification shared by `--classify` and `sabrina-session`
     (`SWRL.classifyWithRules`). `closure` must already have its SWRL profile applied
     (`prepareSWRLProfile`). Returns the hierarchy and the engine name. -/
@@ -664,9 +674,18 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     let target := if hasRules then closure else { closure with ontology := qp.extractedModule }
     match entailsResolvedWithRulesV target qAx 8 {} opts.swrlProfile with
     | .ok (v, engine, verified) =>
-      some ((0 : UInt32), response (verdictName v) true
-        (("decision_basis", toJson "consistency-reduction-v1") :: ("engine", toJson engine) ::
-          ("profile", encodeProfile qp "classification-pipeline") :: context ++ ruleCert verified))
+      -- On rule-free queries, if the ⊥-module itself passes `queryWiderCertified` (which now
+      -- covers `owl:real`, `owl:topDataProperty`, and `owl:bottomDataProperty`), upgrade
+      -- `real_semantics_certified` via `extractBotModule_entails_iff` + `queryVerdictClaim_real_iff_of_wider`.
+      let modCert := !hasRules &&
+        SROIQD.Termination.ExtendedQuery.queryWiderCertified qp.extractedModule qAx
+      let baseFields := ("decision_basis", toJson "consistency-reduction-v1") :: ("engine", toJson engine) ::
+        ("profile", encodeProfile qp "classification-pipeline") :: context ++ ruleCert verified
+      let respJson := if modCert then
+          responseSQWRL nSQWRL (verdictName v) true (baseFields ++ exactFields)
+        else
+          response (verdictName v) true baseFields
+      some ((0 : UInt32), respJson)
     | .error _ => none
   if hasRules && opts.swrlProfile == .boundedSuccessor then
     return fallback "" context
@@ -950,8 +969,32 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
     let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
     ((0 : UInt32), response verdict true fields)
   if !closure.rules.isEmpty then
-    match classifyResolvedWithRules closure numWorkers profilePairs strategy swrlProfile with
-    | .ok (hier, engine) => return encode hier engine
+    match classifyResolvedWithRulesV closure numWorkers profilePairs strategy swrlProfile with
+    | .ok (hier, engine, verified) =>
+      let (rc, json) := encode hier engine
+      if verified then return (rc, json)
+      else
+        -- If certified classification fell back to the unchecked path, withdraw `real_semantics_certified`.
+        let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
+        let base :=
+          if summaryOnly then
+            let summary := Json.mkObj [
+              ("consistent", toJson hier.consistent),
+              ("engine", toJson engine),
+              ("workers", toJson numWorkers),
+              ("class_count", toJson hier.classes.length),
+              ("unsatisfiable_count", toJson hier.unsatisfiable.length),
+              ("subsumption_count", toJson hier.subsumptions.length),
+              ("equivalence_count", toJson hier.equivalences.length),
+              ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
+            [("classification_summary", summary), ("scope", scope)]
+          else
+            [("classification", encodeClassHierarchy hier), ("scope", scope)]
+        let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
+        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
+        let downgraded := profileFields.map fun (k, v) =>
+          if k == CLI.realSemanticsKey then (k, toJson false) else (k, v)
+        return (0, responseSQWRL nSQWRL verdict true (fields ++ downgraded))
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
   let ont := closure.ontology
   if summaryOnly && strategy.useParallelEL then
