@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.4.8 (2026-12-14)
+
+### Added
+
+- **Unconditional `owl:real` semantics transfer for all rule-free OWL 2 DL (`Semantics/OWL2/RealTransferFull.lean`):** proved `satisfiable_real_iff_all` and `entails_real_iff_all` (plus `RealAgree.universal`, `HierarchyCorrect.toReal_all`, and `materializeOntologyRuntime_sound_all`) via forward signature-preserving irrational embedding and backward countable downward Löwenheim–Skolem transfer. Closes all rule-free `real_semantics_certified` proof gaps (including `owl:real` mixed with custom datatypes, `xsd:pattern`, `rdf:langRange`, `owl:topDataProperty`, `DatatypeDefinition`, `HasKey`, and anonymous individuals) with zero runtime overhead.
+- **ABox abstraction & lazy clash-guided refinement (`Semantics/OWL2/ABoxAbstraction.lean`, `Services/ABox/ABoxAbstraction.lean`, `ABoxAbstractionSound.lean`):** homomorphic pullback semantics and SWRL transfer theorems, signature-based summary partitioning with proven-coverage dedup, RL pre-refinement (`preRefineRL`), 2-hop clash expansion, and certified summary-vs-concrete sandwiches for classification, realization, and materialization (large-ABox `SROIQ(D)` materialization: 402 inds in 0.025 s, 2,002 inds in 0.155 s, 8,002 inds in 2.48 s).
+- **Unrestricted certified SWRL `--classify` (`RuleClassify.lean`, `RuleClassifySound.lean`):** proved `classifyWithRulesV_unrestricted_correct` over `ruleOutputClasses` under `realDatatypeMap` and `realBuiltinSem`, wired into `CLI/OFNQuery.lean` (`classifyResolvedWithRulesV`).
+
+### Changed
+
+- **`realWider` and `classifyLowered`:** upgraded `Ontology.realWider` to lower `owl:topDataProperty` / `owl:bottomDataProperty` before `encodeWiderData`, simplified `classifyLowered` via `RealAgree.universal` so lowered SWRL ontologies never fall back to `O(|NC|²)` `classifyByRealDecide`, and simplified rule-free `realSemanticsField` / `withQueryRealSemantics` in `CLI/SWRLProfiles.lean`.
+
 ## v1.4.7 (2026-12-14)
 
 ### Added
