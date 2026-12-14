@@ -72,8 +72,8 @@ private structure SessionState where
   prepared : Option ResolvedOFNClosure := none
   consistent : Option Bool := none
   consistentByDataCegar : Bool := false
-  -- The model behind a satisfiable `consistent` verdict, when the fast check's CEGAR loop found one.
-  witness : Option SWRL.FastWitness := none
+  -- Pool of earlier verified CEGAR models for the active state (capped at 8).
+  witnesses : List SWRL.FastWitness := []
 
 private def toABoxFact? : Axiom → Option ABoxFact
   | .classAssertion (.named c) (.named a) => some (.cls c a)
@@ -141,7 +141,7 @@ private def preparedClosure (st : SessionState) : Except String ResolvedOFNClosu
 /-- Invalidate derived caches after the active ontology changed; `prepared` is rebuilt lazily on
     the next reasoning request so batched `assert`/`retract` sequences pay zero rebuild cost. -/
 private def refreshCaches (st : SessionState) : SessionState :=
-  { st with prepared := none, consistent := none, consistentByDataCegar := false, witness := none }
+  { st with prepared := none, consistent := none, consistentByDataCegar := false, witnesses := [] }
 
 /-- Ensure `st.prepared` is populated, caching the result in `SessionState`. -/
 private def ensurePrepared (st : SessionState) : SessionState × Except String ResolvedOFNClosure :=
@@ -793,7 +793,7 @@ private def ensureConsistent (st : SessionState) : SessionState × Option Bool �
     | .error _ => (st, none, false)
     | .ok c =>
       if Classifiers.isOntologyInconsistentBySat c.ontology then
-        ({ st with consistent := some false, consistentByDataCegar := false, witness := none }, some false, false)
+        ({ st with consistent := some false, consistentByDataCegar := false, witnesses := [] }, some false, false)
       else if !SWRL.concreteGroundingExact c.ontology c.rules &&
           SWRL.rulesRealSafeBuiltins c.rules &&
           !c.rules.any SWRL.SWRLRule.hasTemporalBuiltin then
@@ -801,13 +801,13 @@ private def ensureConsistent (st : SessionState) : SessionState × Option Bool �
           if d.kind == .namedIndividual then some d.iri else none
         let inds := SWRL.collectNamedIndividuals c.ontology c.rules declInds
         match SWRL.decideWithSWRLDataCegar? c.ontology inds c.rules with
-        | .ok (some sat, _) => ({ st with consistent := some sat, consistentByDataCegar := true, witness := none }, some sat, true)
+        | .ok (some sat, _) => ({ st with consistent := some sat, consistentByDataCegar := true, witnesses := [] }, some sat, true)
         | _ =>
           let (r, w) := OFNQuery.consistentBySWRLFastWitness? c
-          ({ st with consistent := r, consistentByDataCegar := false, witness := w }, r, false)
+          ({ st with consistent := r, consistentByDataCegar := false, witnesses := w.toList }, r, false)
       else
         let (r, w) := OFNQuery.consistentBySWRLFastWitness? c
-        ({ st with consistent := r, consistentByDataCegar := false, witness := w }, r, false)
+        ({ st with consistent := r, consistentByDataCegar := false, witnesses := w.toList }, r, false)
 
 /-- `query` with the fast DL-safe reduction on the cached prepared closure and consistency, as
     `sabrina-query` decides rule ontologies; the general path runs when it is undecided. -/
@@ -842,9 +842,11 @@ private def handleQueryCached (st : SessionState) (obj : Std.TreeMap.Raw String 
   match cons? with
   | some false => return (st, fast .inconsistent)
   | some true =>
-    if let some v := OFNQuery.entailsBySWRLFast? c qAx (knownConsistent := true) (witness? := st.witness) then
-      return (st, fast v)
-    return (st, handleQuery st obj)
+    let (v?, newWs) := OFNQuery.entailsBySWRLFastPool? c qAx (knownConsistent := true) (witnesses := st.witnesses)
+    let st' := if newWs.isEmpty then st else { st with witnesses := (newWs ++ st.witnesses).take 8 }
+    if let some v := v? then
+      return (st', fast v)
+    return (st', handleQuery st' obj)
   | none => return (st, handleQuery st obj)
 
 /-- `check_consistency` answered from the cache when the fast check has decided it. -/
@@ -875,7 +877,8 @@ private def handleStatus (st : SessionState) : Json :=
     ("derived_rel_count", toJson dRel),
     ("swrl_rules", toJson st.rules.length),
     ("consistency_cached", match st.consistent with | some b => toJson b | none => Json.null),
-    ("model_cached", toJson st.witness.isSome),
+    ("model_cached", toJson !st.witnesses.isEmpty),
+    ("witness_pool_size", toJson st.witnesses.length),
     ("workers", toJson st.workers)] |>.mergeObj (Json.mkObj (profileFields st))
 
 def run (_args : List String) : IO UInt32 := do

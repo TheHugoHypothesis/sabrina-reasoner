@@ -1272,9 +1272,74 @@ private def ruleMentions (s : IRI) (r : SWRLRule) : Bool :=
   r.body.any (atomMentions s) || r.head.any (atomMentions s)
 
 private def modelWithGraph (m : SROIQDModel) (atoms : List (String × m.graph.World))
-    (edges : List (String × m.graph.World × m.graph.World)) : SROIQDModel :=
+    (edges : List (String × m.graph.World × m.graph.World))
+    (dataEdges : List (String × m.graph.World × Value) := m.dataEdges) : SROIQDModel :=
   { graph := { additionalWorlds := m.graph.additionalWorlds, atoms, edges }
-    nominals := m.nominals, anons := m.anons, dataEdges := m.dataEdges }
+    nominals := m.nominals, anons := m.anons, dataEdges }
+
+/-- Reflexive-transitive closure of told named `SubClassOf` / `EquivalentClasses` in `o`:
+    when `up = true`, returns `c` and all told superclasses of `c`; when `up = false`,
+    returns `c` and all told subclasses of `c` (excluding `owl:Thing` and `owl:Nothing`). -/
+private def toldClassClosure (o : Ontology) (up : Bool) (c : IRI) : List IRI := Id.run do
+  let mut adj : Std.HashMap IRI (Array IRI) := {}
+  let addEdge (adj : Std.HashMap IRI (Array IRI)) (u v : IRI) : Std.HashMap IRI (Array IRI) :=
+    if u == thing || u == nothing || v == thing || v == nothing then adj
+    else adj.alter u fun prev => some ((prev.getD #[]).push v)
+  for ax in o do
+    match ax with
+    | .subClassOf (.named a) (.named b) =>
+      adj := if up then addEdge adj a b else addEdge adj b a
+    | .equivalentClasses cs =>
+      let named := cs.filterMap fun | .named x => some x | _ => none
+      match named with
+      | a :: rest =>
+        for b in rest do
+          adj := addEdge (addEdge adj a b) b a
+      | [] => pure ()
+    | _ => pure ()
+  let mut visited : Std.HashSet IRI := ({} : Std.HashSet IRI).insert c
+  let mut queue : Array IRI := #[c]
+  let mut head : Nat := 0
+  while head < queue.size do
+    let cur := queue[head]!
+    head := head + 1
+    for nxt in adj.getD cur #[] do
+      if !visited.contains nxt then
+        visited := visited.insert nxt
+        queue := queue.push nxt
+  return queue.toList
+
+/-- Reflexive-transitive closure of told `SubDataPropertyOf` / `EquivalentDataProperties` in `o`:
+    when `up = true`, returns `dp` and all told super-properties; when `up = false`,
+    returns `dp` and all told sub-properties (excluding `topDataProperty` / `bottomDataProperty`). -/
+private def toldDataPropClosure (o : Ontology) (up : Bool) (dp : IRI) : List IRI := Id.run do
+  let mut adj : Std.HashMap IRI (Array IRI) := {}
+  let addEdge (adj : Std.HashMap IRI (Array IRI)) (u v : IRI) : Std.HashMap IRI (Array IRI) :=
+    if u == topDataProperty || u == bottomDataProperty ||
+       v == topDataProperty || v == bottomDataProperty then adj
+    else adj.alter u fun prev => some ((prev.getD #[]).push v)
+  for ax in o do
+    match ax with
+    | .subDataProperty a b =>
+      adj := if up then addEdge adj a b else addEdge adj b a
+    | .equivalentDataProperties dps =>
+      match dps with
+      | a :: rest =>
+        for b in rest do
+          adj := addEdge (addEdge adj a b) b a
+      | [] => pure ()
+    | _ => pure ()
+  let mut visited : Std.HashSet IRI := ({} : Std.HashSet IRI).insert dp
+  let mut queue : Array IRI := #[dp]
+  let mut head : Nat := 0
+  while head < queue.size do
+    let cur := queue[head]!
+    head := head + 1
+    for nxt in adj.getD cur #[] do
+      if !visited.contains nxt then
+        visited := visited.insert nxt
+        queue := queue.push nxt
+  return queue.toList
 
 /-- The edges an object fact `r(a, b)` forces through the role hierarchy `closed`: one per
     super-role of `r` (for an addition) or sub-role (for a removal), oriented by inverses. -/
@@ -1289,38 +1354,60 @@ private def hierarchyEdges (m : SROIQDModel) (closed : Sabrina.ALC.RoleTheory) (
     if n == topObjectProperty || n == bottomObjectProperty then none
     else some (if inv then (n, m.nomVal b, m.nomVal a) else (n, m.nomVal a, m.nomVal b))
 
-/-- The model with one class atom added (for an assertion) or removed (for a negative
-    assertion), or one object fact between named individuals added with the edges of its
-    super-roles or removed with those of its sub-roles; and the names that changed. -/
-private def patchModel (m : SROIQDModel) (closed : Sabrina.ALC.RoleTheory) :
+/-- The model with one class assertion added with its told superclasses (or removed with its told
+    subclasses), one object fact added/removed with its role-hierarchy closure, or one data
+    assertion added/removed with its data-property hierarchy closure; and the names that changed. -/
+private def patchModel (o : Ontology) (m : SROIQDModel) (closed : Sabrina.ALC.RoleTheory) :
     Axiom → Option (SROIQDModel × List IRI)
   | .classAssertion (.named c) (.named a) =>
     if c == thing || c == nothing then none
-    else some (modelWithGraph m ((c, m.nomVal a) :: m.graph.atoms) m.graph.edges, [c])
+    else
+      let cs := toldClassClosure o true c
+      let added := cs.map fun d => (d, m.nomVal a)
+      some (modelWithGraph m (added ++ m.graph.atoms) m.graph.edges m.dataEdges, cs)
   | .classAssertion (.complement (.named c)) (.named a) =>
     if c == thing || c == nothing then none
-    else some (modelWithGraph m (m.graph.atoms.filter (· != (c, m.nomVal a))) m.graph.edges, [c])
+    else
+      let cs := toldClassClosure o false c
+      let removed := cs.map fun d => (d, m.nomVal a)
+      some (modelWithGraph m (m.graph.atoms.filter (!removed.contains ·)) m.graph.edges m.dataEdges, cs)
   | .objectAssertion r (.named a) (.named b) =>
     if objPropIRI r == topObjectProperty || objPropIRI r == bottomObjectProperty then none
     else
       let es := hierarchyEdges m closed true r a b
-      some (modelWithGraph m m.graph.atoms (es ++ m.graph.edges), es.map (·.1))
+      some (modelWithGraph m m.graph.atoms (es ++ m.graph.edges) m.dataEdges, es.map (·.1))
   | .negativeObjectAssertion r (.named a) (.named b) =>
     if objPropIRI r == topObjectProperty || objPropIRI r == bottomObjectProperty then none
     else
       let es := hierarchyEdges m closed false r a b
-      some (modelWithGraph m m.graph.atoms (m.graph.edges.filter (!es.contains ·)), es.map (·.1))
+      some (modelWithGraph m m.graph.atoms (m.graph.edges.filter (!es.contains ·)) m.dataEdges, es.map (·.1))
+  | .dataAssertion dp (.named a) lit =>
+    if dp == topDataProperty || dp == bottomDataProperty then none
+    else match decodeLiteral lit with
+      | none => none
+      | some v =>
+        let ps := toldDataPropClosure o true dp
+        let added := ps.map fun p => (p, m.nomVal a, v)
+        some (modelWithGraph m m.graph.atoms m.graph.edges (added ++ m.dataEdges), ps)
+  | .negativeDataAssertion dp (.named a) lit =>
+    if dp == topDataProperty || dp == bottomDataProperty then none
+    else match decodeLiteral lit with
+      | none => none
+      | some v =>
+        let ps := toldDataPropClosure o false dp
+        let removed := ps.map fun p => (p, m.nomVal a, v)
+        some (modelWithGraph m m.graph.atoms m.graph.edges (m.dataEdges.filter (!removed.contains ·)), ps)
   | _ => none
 
-/-- Whether a one-fact change of the witness model satisfies `ontology ++ [ax]`, for a class
-    or object property assertion (or its negation) `ax` between named individuals: the changed
-    model passes `checkModel` on the normalized ontology with `ax`, and every ground instance of
-    the rules that mention a changed name holds in it. Instances of the other rules evaluate
-    as in the original model, where `rulesOk` showed them all satisfied. A `true` answer shows
-    `ontology ++ [ax]` satisfiable with the rules, on the same basis as `satisfies`. -/
+/-- Whether a one-fact change of the witness model satisfies `ontology ++ [ax]`, for a class,
+    object property, or data property assertion (or its negation) `ax` on named individuals: the
+    changed model passes `checkModel` on the normalized ontology with `ax`, and every ground
+    instance of the rules that mention a changed name holds in it. Instances of the other rules
+    evaluate as in the original model, where `rulesOk` showed them all satisfied. A `true` answer
+    shows `ontology ++ [ax]` satisfiable with the rules, on the same basis as `satisfies`. -/
 def FastWitness.satisfiesPatched (w : FastWitness) (ax : Axiom) : Bool :=
   (axiomNamedInds ax).all (w.namedInds.contains ·) &&
-  match patchModel w.model w.closed ax with
+  match patchModel w.ontology w.model w.closed ax with
   | none => false
   | some (m', changed) =>
     match Normalize.normalizeWithDefs (w.ontology ++ [ax]) with
@@ -2803,27 +2890,43 @@ private theorem any_eq_of_filter_eq {β : Type} {l l' : List β} {key : β → S
   · rintro ⟨e, he, hge⟩; exact ⟨e, (mem_iff_of_filter_eq hf (hg e hge)).mp he, hge⟩
   · rintro ⟨e, he, hge⟩; exact ⟨e, (mem_iff_of_filter_eq hf (hg e hge)).mpr he, hge⟩
 
+private theorem filterMap_eq_of_filter_eq {β γ : Type} {l l' : List β} {key : β → String} {s : String}
+    (hf : l.filter (fun e => key e == s) = l'.filter (fun e => key e == s)) {f : β → Option γ}
+    (hnone : ∀ e, key e ≠ s → f e = none) : l.filterMap f = l'.filterMap f := by
+  have h1 : ∀ xs : List β, xs.filterMap f = (xs.filter (fun e => key e == s)).filterMap f := by
+    intro xs
+    induction xs with
+    | nil => rfl
+    | cons x xs ih =>
+      by_cases hk : key x = s
+      · simp only [List.filter_cons, List.filterMap_cons, hk, beq_self_eq_true, ↓reduceIte, ih]
+      · have hbe : (key x == s) = false := by simpa using hk
+        simp only [List.filter_cons, List.filterMap_cons, hbe, Bool.false_eq_true, ↓reduceIte, hnone x hk, ih]
+  rw [h1 l, h1 l', hf]
+
 variable {m : SROIQDModel} {atoms : List (String × m.graph.World)}
-  {edges : List (String × m.graph.World × m.graph.World)} {changed : List IRI}
+  {edges : List (String × m.graph.World × m.graph.World)}
+  {dataEdges : List (String × m.graph.World × Value)} {changed : List IRI}
   (hA : ∀ s, s ∉ changed → atoms.filter (fun e => e.1 == s) = m.graph.atoms.filter (fun e => e.1 == s))
   (hE : ∀ s, s ∉ changed → edges.filter (fun e => e.1 == s) = m.graph.edges.filter (fun e => e.1 == s))
+  (hD : ∀ s, s ∉ changed → dataEdges.filter (fun e => e.1 == s) = m.dataEdges.filter (fun e => e.1 == s))
 
 private theorem indVal_patched (i : Individual) :
-    (modelWithGraph m atoms edges).indVal i = m.indVal i := rfl
+    (modelWithGraph m atoms edges dataEdges).indVal i = m.indVal i := rfl
 
 include hA in
 private theorem atom_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.World) :
-    (modelWithGraph m atoms edges).graph.atom s x = m.graph.atom s x :=
+    (modelWithGraph m atoms edges dataEdges).graph.atom s x = m.graph.atom s x :=
   contains_eq_of_filter_eq (hA s hs) x
 
 include hE in
 private theorem edge_patched {s : IRI} (hs : s ∉ changed) (x y : m.graph.World) :
-    (modelWithGraph m atoms edges).graph.edge s x y = m.graph.edge s x y :=
+    (modelWithGraph m atoms edges dataEdges).graph.edge s x y = m.graph.edge s x y :=
   contains_eq_of_filter_eq (hE s hs) (x, y)
 
 include hE in
 private theorem out_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.World) :
-    ((modelWithGraph m atoms edges).graph.edges.any fun (ep, src, _) => ep == s && src == x) =
+    ((modelWithGraph m atoms edges dataEdges).graph.edges.any fun (ep, src, _) => ep == s && src == x) =
       (m.graph.edges.any fun (ep, src, _) => ep == s && src == x) := by
   simp only [modelWithGraph]
   exact any_eq_of_filter_eq (key := fun e => e.1) (hE s hs) fun e he => by
@@ -2831,11 +2934,27 @@ private theorem out_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.World) :
 
 include hE in
 private theorem in_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.World) :
-    ((modelWithGraph m atoms edges).graph.edges.any fun (ep, _, dst) => ep == s && dst == x) =
+    ((modelWithGraph m atoms edges dataEdges).graph.edges.any fun (ep, _, dst) => ep == s && dst == x) =
       (m.graph.edges.any fun (ep, _, dst) => ep == s && dst == x) := by
   simp only [modelWithGraph]
   exact any_eq_of_filter_eq (key := fun e => e.1) (hE s hs) fun e he => by
     simp only [Bool.and_eq_true, beq_iff_eq] at he; exact he.1
+
+include hD in
+private theorem hasDataEdge_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.World) (v : Value) :
+    (modelWithGraph m atoms edges dataEdges).hasDataEdge s x v = m.hasDataEdge s x v := by
+  simp only [SROIQDModel.hasDataEdge, modelWithGraph]
+  exact any_eq_of_filter_eq (key := fun e => e.1) (hD s hs) fun e he => by
+    simp only [Bool.and_eq_true, beq_iff_eq] at he; exact he.1.1
+
+include hD in
+private theorem dataValues_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.World) :
+    (modelWithGraph m atoms edges dataEdges).dataValues s x = m.dataValues s x := by
+  simp only [SROIQDModel.dataValues, modelWithGraph]
+  congr 1
+  exact filterMap_eq_of_filter_eq (key := fun e => e.1) (hD s hs) fun e hne => by
+    have hbe : (e.1 == s) = false := by simpa using hne
+    simp [hbe]
 
 private theorem not_mem_of_mentions {changed : List IRI} {s : IRI} {b : Bool}
     (h : ∀ t ∈ changed, (s == t && b) = false) (hb : b = true) : s ∉ changed := by
@@ -2849,10 +2968,10 @@ private theorem notMem_role {changed : List IRI} {r : ObjectProperty} {f : IRI �
     (h : ∀ t ∈ changed, (objPropIRI r == t || f t) = false) : objPropIRI r ∉ changed := by
   intro hc; have := h _ hc; simp at this
 
-include hA hE in
+include hA hE hD in
 private theorem evalClassExprInModel_patched :
     ∀ (c : ClassExpr) (w : m.graph.World), (∀ t ∈ changed, classExprMentions t c = false) →
-      evalClassExprInModel (modelWithGraph m atoms edges) w c = evalClassExprInModel m w c
+      evalClassExprInModel (modelWithGraph m atoms edges dataEdges) w c = evalClassExprInModel m w c
   | .named c, w, h => by
     simp only [evalClassExprInModel, atom_patched hA (notMem_named h)]
   | .complement c, w, h => by
@@ -2889,19 +3008,25 @@ private theorem evalClassExprInModel_patched :
     have hr : r ∉ changed := by
       intro hm; have := h r hm; simp [classExprMentions, objPropIRI] at this
     simp only [evalClassExprInModel, edge_patched hE hr]
-  | .dataValue _ _, _, _ => rfl
-  | .dataSome _ _, _, _ => rfl
+  | .dataValue dp l, w, h => by
+    have hdp : dp ∉ changed := by
+      intro hm; have := h dp hm; simp [classExprMentions] at this
+    simp only [evalClassExprInModel, hasDataEdge_patched hD hdp]
+  | .dataSome dp dr, w, h => by
+    have hdp : dp ∉ changed := by
+      intro hm; have := h dp hm; simp [classExprMentions] at this
+    simp only [evalClassExprInModel, dataValues_patched hD hdp]
   | .objectSome .., _, _ | .objectAll .., _, _ | .objectMin .., _, _
   | .objectMax .., _, _ | .objectExact .., _, _ | .dataAll .., _, _
   | .dataMin .., _, _ | .dataMax .., _, _ | .dataExact .., _, _ => rfl
 
-include hA hE in
+include hA hE hD in
 private theorem evalGroundAtomInModel_patched :
     ∀ (a : SWRLAtom), (∀ t ∈ changed, atomMentions t a = false) →
-      evalGroundAtomInModel (modelWithGraph m atoms edges) a = evalGroundAtomInModel m a
+      evalGroundAtomInModel (modelWithGraph m atoms edges dataEdges) a = evalGroundAtomInModel m a
   | .classAtom c (.ind x), h => by
     simp only [evalGroundAtomInModel]
-    exact evalClassExprInModel_patched hA hE c _ (fun t ht => by simpa [atomMentions] using h t ht)
+    exact evalClassExprInModel_patched hA hE hD c _ (fun t ht => by simpa [atomMentions] using h t ht)
   | .objectPropertyAtom (.named r) (.ind x) (.ind y), h => by
     have hr : r ∉ changed := by
       intro hm; have := h r hm; simp [atomMentions, objPropIRI] at this
@@ -2910,7 +3035,10 @@ private theorem evalGroundAtomInModel_patched :
     have hr : r ∉ changed := by
       intro hm; have := h r hm; simp [atomMentions, objPropIRI] at this
     simp only [evalGroundAtomInModel, indVal_patched, edge_patched hE hr]
-  | .dataPropertyAtom _ (.ind _) (.lit _), _ => rfl
+  | .dataPropertyAtom dp (.ind x) (.lit l), h => by
+    have hdp : dp ∉ changed := by
+      intro hm; have := h dp hm; simp [atomMentions] at this
+    simp only [evalGroundAtomInModel, indVal_patched, hasDataEdge_patched hD hdp]
   | .sameIndividualAtom (.ind _) (.ind _), _ => rfl
   | .differentIndividualsAtom (.ind _) (.ind _), _ => rfl
   | .classAtom _ (.var _), _ | .dataRangeAtom .., _
@@ -2930,10 +3058,10 @@ private theorem list_all_congr {β : Type} {P Q : β → Bool} :
     simp only [List.all_cons, h x (List.mem_cons_self ..),
       list_all_congr xs (fun y hy => h y (List.mem_cons_of_mem _ hy))]
 
-include hA hE in
+include hA hE hD in
 private theorem candidateIndsForVar_patched {namedInds : List IRI} {body : List SWRLAtom} {v : IRI}
     (hb : ∀ t ∈ changed, ∀ a ∈ body, atomMentions t a = false) :
-    candidateIndsForVar (modelWithGraph m atoms edges) namedInds body v =
+    candidateIndsForVar (modelWithGraph m atoms edges dataEdges) namedInds body v =
       candidateIndsForVar m namedInds body v := by
   unfold candidateIndsForVar
   apply List.filter_congr
@@ -2948,7 +3076,7 @@ private theorem candidateIndsForVar_patched {namedInds : List IRI} {body : List 
     | ind _ => rfl
     | var u =>
       simp only [indVal_patched,
-        evalClassExprInModel_patched hA hE c _ (fun t ht => by simpa [atomMentions] using hm t ht)]
+        evalClassExprInModel_patched hA hE hD c _ (fun t ht => by simpa [atomMentions] using hm t ht)]
   · rfl
   · have hr := hrole r x y rfl
     cases r with
@@ -2960,35 +3088,35 @@ private theorem candidateIndsForVar_patched {namedInds : List IRI} {body : List 
       cases x <;> cases y <;> simp only [indVal_patched, out_patched hE hr, in_patched hE hr, edge_patched hE hr]
   all_goals rfl
 
-include hA hE in
+include hA hE hD in
 private theorem filteredVarAssignments_patched {namedInds : List IRI} {body : List SWRLAtom}
     (hb : ∀ t ∈ changed, ∀ a ∈ body, atomMentions t a = false) : ∀ vars : List IRI,
-    filteredVarAssignments (modelWithGraph m atoms edges) namedInds body vars =
+    filteredVarAssignments (modelWithGraph m atoms edges dataEdges) namedInds body vars =
       filteredVarAssignments m namedInds body vars
   | [] => rfl
   | v :: vs => by
-    simp only [filteredVarAssignments, candidateIndsForVar_patched hA hE hb,
+    simp only [filteredVarAssignments, candidateIndsForVar_patched hA hE hD hb,
       filteredVarAssignments_patched hb vs]
 
-include hA hE in
+include hA hE hD in
 private theorem groundBodyStatus_patched :
     ∀ (body : List SWRLAtom), (∀ t ∈ changed, ∀ a ∈ body, atomMentions t a = false) →
-      groundBodyStatus (modelWithGraph m atoms edges) body = groundBodyStatus m body
+      groundBodyStatus (modelWithGraph m atoms edges dataEdges) body = groundBodyStatus m body
   | [], _ => rfl
   | b :: bs, h => by
     have hrest := groundBodyStatus_patched bs (fun t ht a ha => h t ht a (List.mem_cons_of_mem _ ha))
     simp only [groundBodyStatus, hrest,
-      evalGroundAtomInModel_patched hA hE b (fun t ht => h t ht b (List.mem_cons_self ..))]
+      evalGroundAtomInModel_patched hA hE hD b (fun t ht => h t ht b (List.mem_cons_self ..))]
 
-include hA hE in
+include hA hE hD in
 private theorem groundHeadStatus_patched :
     ∀ (head : List SWRLAtom), (∀ t ∈ changed, ∀ a ∈ head, atomMentions t a = false) →
-      groundHeadStatus (modelWithGraph m atoms edges) head = groundHeadStatus m head
+      groundHeadStatus (modelWithGraph m atoms edges dataEdges) head = groundHeadStatus m head
   | [], _ => rfl
   | b :: bs, h => by
     have hrest := groundHeadStatus_patched bs (fun t ht a ha => h t ht a (List.mem_cons_of_mem _ ha))
     simp only [groundHeadStatus, hrest,
-      evalGroundAtomInModel_patched hA hE b (fun t ht => h t ht b (List.mem_cons_self ..))]
+      evalGroundAtomInModel_patched hA hE hD b (fun t ht => h t ht b (List.mem_cons_self ..))]
 
 end PatchSoundness
 
@@ -3003,41 +3131,48 @@ private theorem ruleMentions_false {s : IRI} {r : SWRLRule} (h : ruleMentions s 
   exact ⟨fun a ha => by simpa using h.1 a ha, fun a ha => by simpa using h.2 a ha⟩
 
 /-- The model `patchModel` returns differs from the witness model only on the changed names. -/
-private theorem patchModel_shape {m : SROIQDModel} {closed : Sabrina.ALC.RoleTheory} {ax : Axiom}
-    {m' : SROIQDModel} {changed : List IRI} (h : patchModel m closed ax = some (m', changed)) :
-    ∃ (atoms : List (String × m.graph.World)) (edges : List (String × m.graph.World × m.graph.World)),
-      m' = modelWithGraph m atoms edges ∧
+private theorem patchModel_shape {o : Ontology} {m : SROIQDModel} {closed : Sabrina.ALC.RoleTheory}
+    {ax : Axiom} {m' : SROIQDModel} {changed : List IRI}
+    (h : patchModel o m closed ax = some (m', changed)) :
+    ∃ (atoms : List (String × m.graph.World)) (edges : List (String × m.graph.World × m.graph.World))
+      (dataEdges : List (String × m.graph.World × Value)),
+      m' = modelWithGraph m atoms edges dataEdges ∧
       (∀ s, s ∉ changed → atoms.filter (fun e => e.1 == s) = m.graph.atoms.filter (fun e => e.1 == s)) ∧
-      (∀ s, s ∉ changed → edges.filter (fun e => e.1 == s) = m.graph.edges.filter (fun e => e.1 == s)) := by
+      (∀ s, s ∉ changed → edges.filter (fun e => e.1 == s) = m.graph.edges.filter (fun e => e.1 == s)) ∧
+      (∀ s, s ∉ changed → dataEdges.filter (fun e => e.1 == s) = m.dataEdges.filter (fun e => e.1 == s)) := by
   unfold patchModel at h
   split at h
   · rename_i c a
     split at h
     · cases h
     · cases h
-      refine ⟨_, _, rfl, fun s hs => ?_, fun _ _ => rfl⟩
-      have hne : (c == s) = false := by
-        cases hcs : c == s
-        · rfl
-        · exact absurd (List.mem_singleton.mpr (beq_iff_eq.mp hcs).symm) hs
-      simp only [List.filter_cons, hne, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨_, _, _, rfl, fun s hs => ?_, fun _ _ => rfl, fun _ _ => rfl⟩
+      rw [List.filter_append]
+      have hnil : ((toldClassClosure o true c).map fun d => (d, m.nomVal a)).filter (fun e => e.1 == s) = [] := by
+        apply List.filter_eq_nil_iff.mpr
+        intro e he hes
+        obtain ⟨d, hd, rfl⟩ := List.mem_map.mp he
+        exact hs (by simpa using (beq_iff_eq.mp hes) ▸ hd)
+      rw [hnil, List.nil_append]
   · rename_i c a
     split at h
     · cases h
     · cases h
-      refine ⟨_, _, rfl, fun s hs => ?_, fun _ _ => rfl⟩
+      refine ⟨_, _, _, rfl, fun s hs => ?_, fun _ _ => rfl, fun _ _ => rfl⟩
       rw [List.filter_filter]
       apply List.filter_congr
       intro e _
       by_cases he : e.1 = s
-      · have hne : e ≠ (c, m.nomVal a) := fun heq => hs (by rw [← he, heq]; exact List.mem_singleton_self _)
-        simp [he, hne]
+      · have hnotin : e ∉ (toldClassClosure o false c).map fun d => (d, m.nomVal a) := by
+          intro hm; obtain ⟨d, hd, hde⟩ := List.mem_map.mp hm
+          exact hs (by rw [← he, ← hde]; exact hd)
+        simp [he, hnotin]
       · simp [he]
   · rename_i r a b
     split at h
     · cases h
     · cases h
-      refine ⟨_, _, rfl, fun _ _ => rfl, fun s hs => ?_⟩
+      refine ⟨_, _, _, rfl, fun _ _ => rfl, fun s hs => ?_, fun _ _ => rfl⟩
       rw [List.filter_append]
       have hnil : (hierarchyEdges m closed true r a b).filter (fun e => e.1 == s) = [] := by
         apply List.filter_eq_nil_iff.mpr
@@ -3048,7 +3183,7 @@ private theorem patchModel_shape {m : SROIQDModel} {closed : Sabrina.ALC.RoleThe
     split at h
     · cases h
     · cases h
-      refine ⟨_, _, rfl, fun _ _ => rfl, fun s hs => ?_⟩
+      refine ⟨_, _, _, rfl, fun _ _ => rfl, fun s hs => ?_, fun _ _ => rfl⟩
       rw [List.filter_filter]
       apply List.filter_congr
       intro e _
@@ -3057,6 +3192,38 @@ private theorem patchModel_shape {m : SROIQDModel} {closed : Sabrina.ALC.RoleThe
           hs (List.mem_map.mpr ⟨e, hm, he⟩)
         simp [he, hnotin]
       · simp [he]
+  · rename_i dp a lit
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i v _
+        cases h
+        refine ⟨_, _, _, rfl, fun _ _ => rfl, fun _ _ => rfl, fun s hs => ?_⟩
+        rw [List.filter_append]
+        have hnil : ((toldDataPropClosure o true dp).map fun p => (p, m.nomVal a, v)).filter (fun e => e.1 == s) = [] := by
+          apply List.filter_eq_nil_iff.mpr
+          intro e he hes
+          obtain ⟨p, hp, rfl⟩ := List.mem_map.mp he
+          exact hs (by simpa using (beq_iff_eq.mp hes) ▸ hp)
+        rw [hnil, List.nil_append]
+  · rename_i dp a lit
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i v _
+        cases h
+        refine ⟨_, _, _, rfl, fun _ _ => rfl, fun _ _ => rfl, fun s hs => ?_⟩
+        rw [List.filter_filter]
+        apply List.filter_congr
+        intro e _
+        by_cases he : e.1 = s
+        · have hnotin : e ∉ (toldDataPropClosure o false dp).map fun p => (p, m.nomVal a, v) := by
+            intro hm; obtain ⟨p, hp, hpe⟩ := List.mem_map.mp hm
+            exact hs (by rw [← he, ← hpe]; exact hp)
+          simp [he, hnotin]
+        · simp [he]
   · cases h
 
 /-- `FastWitness.satisfiesPatched` is sound: a `true` answer shows `ontology ++ [ax]` satisfiable
@@ -3076,7 +3243,7 @@ theorem FastWitness.satisfiesPatched_sound (w : FastWitness)
     · rename_i defs p hn
       simp only [Bool.and_eq_true, beq_iff_eq] at h2
       obtain ⟨⟨_, hcheck⟩, hfv⟩ := h2
-      obtain ⟨atoms, edges, rfl, hA, hE⟩ := patchModel_shape hpatch
+      obtain ⟨atoms, edges, dataEdges, rfl, hA, hE, hD⟩ := patchModel_shape hpatch
       refine satisfiableWithRules_of_checkModel_of_rules stdBuiltinSem hn hcheck fun hlit hbi r hr => ?_
       by_cases hm : (changed.any (ruleMentions · r) || r.hasDVars || r.hasBuiltins) = true
       · exact findViolatedGroundRules_sound hfv defs hlit hbi r (List.mem_filter.mpr ⟨hr, hm⟩)
@@ -3090,9 +3257,9 @@ theorem FastWitness.satisfiesPatched_sound (w : FastWitness)
           fun t ht => (ruleMentions_false (hnm t ht)).1
         have hhead : ∀ t ∈ changed, ∀ a ∈ r.head, atomMentions t a = false :=
           fun t ht => (ruleMentions_false (hnm t ht)).2
-        apply satisfiesDLSafeRule_of_groundOk (modelWithGraph w.model atoms edges) defs hlit hbi stdBuiltinSem
+        apply satisfiesDLSafeRule_of_groundOk (modelWithGraph w.model atoms edges dataEdges) defs hlit hbi stdBuiltinSem
         intro env henv
-        rw [filteredVarAssignments_patched hA hE hbody] at henv
+        rw [filteredVarAssignments_patched hA hE hD hbody] at henv
         have hok := (scanRules_nil w.model w.lazyRules [] w.rulesOk).2 r hr env henv
         have hndb : (r.hasDVars || r.hasBuiltins) = false := by
           cases h1 : r.hasDVars <;> cases h2 : r.hasBuiltins <;> simp_all
@@ -3108,7 +3275,7 @@ theorem FastWitness.satisfiesPatched_sound (w : FastWitness)
           obtain ⟨a₀, ha₀, rfl⟩ := List.mem_map.mp ha
           rw [atomMentions_subst]; exact hhead t ht a₀ ha₀
         unfold checkGroundRule at hok ⊢
-        rw [groundBodyStatus_patched hA hE _ hgb, groundHeadStatus_patched hA hE _ hgh]
+        rw [groundBodyStatus_patched hA hE hD _ hgb, groundHeadStatus_patched hA hE hD _ hgh]
         exact hok
 
 #print axioms findViolatedGroundRules_sound
