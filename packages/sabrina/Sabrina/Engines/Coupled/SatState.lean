@@ -447,18 +447,23 @@ def SatState.endsDistinct (s : SatState) (u u' : Nat) : Bool :=
   !s.hasNom.getD u false ||
     (u != u' && (s.nodeNoms.getD u #[]).all fun j => !(s.nodeNoms.getD u' #[]).contains j)
 
-/-- Untrusted: does a node with lower bound `low` satisfy the data antecedent `a`? Extends
-    `dataImplies` to a literal lying in the antecedent's range (`dir = 10` gives `∃dir.[0,56]`).
+/-- Untrusted: does a node with lower bound `low` and precomputed super-properties `supers`
+    satisfy the data antecedent `a`? Extends `dataImpliesWith` to a literal lying in the
+    antecedent's range (`dir = 10` gives `∃dir.[0,56]`).
     A label added this way is re-checked with the node's data CSP by the certifier. -/
-def dataForces (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Bool :=
-  dataImplies p low a == some true ||
+def dataForcesWith (supers : List IRI) (low : IRI × DataRange × Nat) (a : Concept) : Bool :=
+  dataImpliesWith supers low a == some true ||
   match low, a with
-  | (q, .oneOf [l], count), .dataSome dp d =>
-    decide (count ≥ 1) && (dataSupers p q).contains dp && d.isSROIQD &&
+  | (_, .oneOf [l], count), .dataSome dp d =>
+    decide (count ≥ 1) && supers.contains dp && d.isSROIQD &&
       match decodeLiteral l with
       | some v => Termination.evalDataRange d v
       | none => false
   | _, _ => false
+
+/-- Untrusted: does a node with lower bound `low` satisfy the data antecedent `a`? -/
+def dataForces (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Bool :=
+  dataForcesWith (dataSupers p low.1) low a
 
 /-- Reusing `uOld` as an `r`-witness of `u` adds the parent `u` to `uOld`. An existential of
     `uOld` under an at-most on a super-role that is currently met only by its parents
@@ -1091,9 +1096,11 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
   | _ => pure ()
   -- 2a. Re-check existing disjunctions on `u` when a new label could refute a disjunct (unit propagation).
   if st.hasDisj.getD u false then
-    let recheckDisj := match t.nodes.getD j .top with
-      | .atom _ => true
-      | _ => (sctx.dualOf.getD j none).isSome
+    let recheckDisj :=
+      (match sctx.dualOf.getD j none with
+       | some nj => sctx.inAnyDisj.getD nj false
+       | none => false) ||
+      (sctx.hasNomInDisj && match t.nodes.getD j .top with | .atom (.nom _ true) => true | _ => false)
     if recheckDisj then
       for jd in st.oblList[u]! do
         if let .disj _ _ := t.nodes.getD jd .top then
@@ -1161,11 +1168,13 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
   -- 6. Positive data antecedent triggers & DataCSP clash check
   if sctx.isDataId.getD j false then
     if let some low := sctx.dataLowerArr.getD j none then
-      for k in sctx.ctx.dataAnte do
-        if !(st.labels[u]!).contains k then
-          if dataForces p low (c.concept k) then
-            st := st.addLabel c sctx u k
-            if st.clashed then return st
+      let supers := sctx.dataSupersMap.getD low.1 [low.1]
+      for dp' in supers do
+        for k in sctx.dataAnteByProp.getD dp' #[] do
+          if !(st.labels[u]!).contains k then
+            if dataForcesWith supers low (c.concept k) then
+              st := st.addLabel c sctx u k
+              if st.clashed then return st
   return st
 
 /-- Tail-recursive queue drain for `SatState.propagate` (zero closure allocation per popped label). -/

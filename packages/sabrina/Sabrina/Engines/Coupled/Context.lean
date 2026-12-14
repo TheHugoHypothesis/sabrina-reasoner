@@ -55,8 +55,10 @@ structure CoupledSearchCtx where
   negObjByRole : Std.HashMap Nat (Array (Nat × Nat × Nat)) -- r ↦ #[(ja, jb, idx)]
   dataAssByNom : Std.HashMap Nat (Array (Nat × Nat × Bool))
   /-- Positive data antecedents (`ctx.dataAnte`) indexed by data property IRI for O(1) lookup
-      during `SatState.propagate` data-CSP witness propagation. -/
-  dataAnteByProp : Std.HashMap IRI (Array Nat) := {} -- ja ↦ #[(jd, idx, isNeg)]
+      during `SatState.propagate` data-antecedent and data-CSP witness propagation. -/
+  dataAnteByProp : Std.HashMap IRI (Array Nat) := {}
+  /-- Precomputed reflexive-transitive super-properties for data properties in `p.subData`. -/
+  dataSupersMap : Std.HashMap IRI (List IRI) := {}
   satActive : Array Bool                                 -- isActiveB st crit v
   -- Precomputed per-sat-node backward-universal list `(ρ', g')` for fast graft checks
   satBackAlls : Array (Std.HashMap Nat (Array Nat))
@@ -84,6 +86,11 @@ structure CoupledSearchCtx where
   chainEdgeRole : Array Bool := #[]
   -- `j` is a search obligation: `.disj`, `.max`, `.some` or `.min`.
   isObl : Array Bool := #[]
+  /-- Whether concept `k` appears as a leaf/subterm of any `.disj` in `ctx.posSet` (so adding
+      its dual can refute a disjunct during unit propagation in `SatState.propagateOneLabel`). -/
+  inAnyDisj : Array Bool := #[]
+  /-- Whether any positive nominal appears as a subterm of any `.disj` in `ctx.posSet`. -/
+  hasNomInDisj : Bool := false
   /-- For each saturation node `v < origNodeCount`, the labels `k ∈ L(v)` whose own node's label
       `L(origNodeOf[k])` is not contained in `L(v)`. Transferring `L(v)` into a local node already
       transfers `L(origNodeOf[k])` for every other `k ∈ L(v)`, so those need no transfer of their
@@ -418,12 +425,29 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
             tboxConjByNegRhs := mapPushArr tboxConjByNegRhs nr (rhs, lvs)
   let isNegRhs : Array Bool := (Array.range csz).map fun k =>
     unsupByNegRhs.contains k || unsupAllByNegFiller.contains k || tboxAllByNegFiller.contains k || tboxConjByNegRhs.contains k
-  let mut dataAnteByProp : Std.HashMap IRI (Array Nat) := {}
-  for k in ctx.dataAnte do
-    match c.concept k with
-    | .dataSome dp _ | .dataValue dp _ true | .dataMin (_ + 1) dp _ =>
-      dataAnteByProp := mapPushArr dataAnteByProp dp k
-    | _ => pure ()
+  let dataAnteByProp : Std.HashMap IRI (Array Nat) := buildDataAnteByProp t ctx.dataAnte
+  let dataSupersMap : Std.HashMap IRI (List IRI) := buildDataSupersMap p
+  let (inAnyDisj, hasNomInDisj) : Array Bool × Bool := Id.run do
+    let mut arr := Array.replicate csz false
+    let mut nomInD := false
+    let mut stack : Array Nat := #[]
+    for k in ctx.posSet do
+      if k < t.nodes.size then
+        if let .disj l r := t.nodes.getD k .top then
+          stack := stack.push l
+          stack := stack.push r
+    while !stack.isEmpty do
+      let cur := stack.back!
+      stack := stack.pop
+      if cur < arr.size && !arr[cur]! then
+        arr := arr.set! cur true
+        match t.nodes.getD cur .top with
+        | .disj l r | .conj l r =>
+          stack := stack.push l
+          stack := stack.push r
+        | .atom (.nom _ true) => nomInD := true
+        | _ => pure ()
+    return (arr, nomInD)
   return {
     ix, st, crit, ctx,
     origNodeCount := origNodeCount?.getD st.rep.size,
@@ -433,13 +457,14 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     tboxByLhs, conjByR, disjByArgDir,
     irrefByRole, asymByRole, disjByRole, refArr,
     classAssByNom, sameIndByNom, diffIndByNom,
-    objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, dataAnteByProp,
+    objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, dataAnteByProp, dataSupersMap,
     satActive, satBackAlls, satChainInByRole, relStepsByRole,
     hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false,
     hasMultiMin := t.nodes.any fun nd => match nd with | .min n _ _ => n ≥ 2 | _ => false,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
     unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs,
     existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl,
+    inAnyDisj, hasNomInDisj,
     satTransferOpen := buildSatTransferOpen st crit (origNodeOf?.getD st.nodeOf)
       (origNodeCount?.getD st.rep.size)
   }

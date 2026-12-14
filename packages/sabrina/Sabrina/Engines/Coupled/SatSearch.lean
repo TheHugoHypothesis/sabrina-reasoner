@@ -2144,7 +2144,7 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
     for i in [0:roots.size] do
       critNomRoot := critNomRoot.insert roots[i]! i
     let sctx := { sctx0 with critNomRoot, graftBan := ban, maxLocalNodes := max maxNodes (roots.size + 4096) }
-    let s := Id.run do
+    let s := Observability.timed "coupled.crit_abox.init_s" (fun _ => Id.run do
       let mut s := SatState.empty
       for r in roots do
         let (u, s1) := s.allocNode c sctx (sctx.st.rep.getD r 0)
@@ -2159,7 +2159,7 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
             for k in sctx.st.labelList.getD r #[] do
               if !opn.contains k then tr := tr.insert k
             s := { s with transferred := s.transferred.set! u tr }
-      return s
+      return s) (fun s => [("roots", .nat roots.size), ("qsize", .nat s.labelQueue.size)])
     if s.clashed then return none
     let sDist := Observability.timed "coupled.crit_abox.seed_dist"
       (fun _ => seedCritNomEdges { sctx with distinctNoms := true } s)
