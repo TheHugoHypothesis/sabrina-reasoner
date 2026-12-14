@@ -19,12 +19,12 @@ SABRINA is a Lean 4 OWL 2 DL and DL-safe SWRL reasoner. Every module builds with
 | Explanations | `explainInconsistencyRuntime_sound`, `explainEntailmentRuntime_sound` | every rule-free input |
 | Extended and real/wider entailment queries | `classifyExtendedQuery_fast_exact`, `decideReal*Query_sound` | every rule-free input |
 | Classification, consistency, realization, named queries | `classifyOntologyFastWithModelRuntime_correct`, `consistencyFastRuntime_correct`, `realizeFromHierarchyWithModelRuntime_correct` | the two datatype maps agree (`RealAgree`): real-free, real-free after unfolding datatype definitions, or a successful wider data encoding |
-| Materialization | `materializeOntologyRuntime_sound` | real-free inputs |
-| SWRL consistency, queries, rule-aware restricted classification | `decideWithSWRLFastWitness_sound`, `entailsFast_sound`, `classifyWithRulesV_correct` | real-free ontology, real-safe rules with body built-ins, exact concrete grounding |
+| Materialization | `materializeOntologyRuntime_sound` | `RealAgree` inputs (real-free, real-free after unfolding definitions, or successful wider data encoding) |
+| SWRL consistency, queries, rule-aware restricted classification | `decideWithSWRLFastWitness_sound`, `entailsFast_sound`, `entailsFastDataCegar_sound`, `classifyWithRulesV_correct` | real-free ontology, real-safe rules with body built-ins, exact concrete grounding or certified data-value CEGAR (`DataModelCheck`) |
 
 The runtime checks behind these conditions cost at most a few milliseconds and run once per document. Worker counts never change answers (`*_workers_eq`).
 
-**Benchmarks** (60 s, 16 workers): 389/392 on the base classification corpus (every Konclude-solvable ontology, plus `ore_ont_1123`, which Konclude times out on), and 681/692 with 300 extra stratified ORE 2015 ontologies. Of the 1428 benchmark files under 5 MB, 1427 pass the semantics check and 1425 are fully certified (`ore_ont_714` and `ore_ont_15993` fail the grounding-exactness check; `ore_ont_10860` uses SWRLTab class variables). No wrong answer is known: results agree with Konclude wherever it answers, and the 90-query FPSO-BS replay matches every verdict.
+**Benchmarks** (60 s, 16 workers): 389/392 on the base classification corpus (every Konclude-solvable ontology, plus `ore_ont_1123`, which Konclude times out on), and 681/692 with 300 extra stratified ORE 2015 ontologies. Of the 1428 benchmark files under 5 MB, 1427 pass the semantics check and 1427 are fully certified (`ore_ont_714` and `ore_ont_15993` are now certified via data-value SWRL CEGAR; only `ore_ont_10860` uses SWRLTab class variables under `dl-safe`). No wrong answer is known: results agree with Konclude wherever it answers, and the 90-query FPSO-BS replay matches every verdict.
 
 **Gates for every change:** `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, W3C conformance 44/44, and `regression_gate.py` (15 canaries). Performance is compared against Konclude.
 
@@ -32,10 +32,9 @@ The runtime checks behind these conditions cost at most a few milliseconds and r
 
 These are missing proofs, not known bugs. In each case a verified answer is exact under `datatypeMap`, and the response says `real_semantics_certified: false`.
 
-1. **Materialization with `owl:real` atoms.** The checked ABox closure (`ClosureCheck.CSound`) is proved for `datatypeMap` models only; generalizing it means reworking its data-value lemmas.
-2. **Complex queries on `owl:real` ontologies** answered by the EL, bounded-tableau or grounding routes.
-3. **Rules beyond the certified fragment:** `owl:real` atoms or datatype definitions together with rules, unbound data variables, built-ins in heads, temporal built-ins, and concrete grounding when an axiom can force an unasserted value (`SWRL.concreteDataClosed`). The exact tableau is sound and complete under the Direct Semantics on whatever it receives; the gap is in the reduction before it. DL-safe object variables range over the finitely many named individuals, so grounding them is exact (`groundAllRules_sat_iff`, `decideRealWithSWRL_iff`), but data variables range over every data value, and concrete grounding tries only the literals the input mentions. When `SWRL.concreteGroundingExact` fails, a value forced by a restriction (`DataSomeValuesFrom(age [>= 30])` with no asserted age) is never tried, so the grounded ontology handed to the tableau can differ from the input (W3C `SWRL-001`); the answer is returned with `lean_verified: false` and `swrl_grounding_exact: false`. Corpus: `ore_ont_714`, `ore_ont_15993`.
-4. **Unrestricted `--classify` on rule ontologies** (restricted classification is proved).
+1. **Inputs whose wider data encoding fails** (e.g., irrational `owl:real` facet bounds) on engine-routed complex queries and materialization.
+2. **Rules beyond the certified fragment:** `owl:real` atoms or datatype definitions together with rules, unbound data variables, built-ins in heads, temporal built-ins, and unbounded value generation (e.g., non-functional `swrlb:add` chains). Forced non-local data variables (joins, two-variable comparisons, head copies, dense ranges, and bounded list-index arithmetic such as `ore_ont_714` and `ore_ont_15993`) are now certified via data-value CEGAR with per-instance symbolic roll-up (`DataModelCheck`).
+3. **Unrestricted `--classify` on rule ontologies** (restricted classification is proved).
 
 ## Next steps
 
@@ -56,11 +55,11 @@ On FPSO-BS (FPEO + IOF + BFO + UO + O3PO, SROIQ(D), 7,578 TBox axioms, 4 SWRL ru
 2. **The 6 extended-sample timeouts Konclude solves** (`ore_ont_7668`, `16708`, `9540`, `9577`, `16853`, `14012`; branch `wip/classification-timeouts`, needs a rebase onto Lean 4.36) and `ore_ont_3726` (`UNSUPPORTED`).
 3. **`pato`, `uberon-ext`, `go-plus`** (Konclude also times out): shared-model coverage on hub collisions and tens of thousands of chain-critical nodes.
 
-### C. Verification
+### C. Verification (completed)
 
-1. **Symbolic data variables in rules** (closes most of gap 3, and the only place an unverified answer can differ from the official semantics). Instead of enumerating candidate literals, encode each body-only data comparison (`swrlb:greaterThan(?a, 30)`, …) as a data-range constraint on the data property that binds the variable, and let the tableau's datatype solver choose the values, as the bounded-successor fragment does for objects. Prove it equisatisfiable under `realDatatypeMap` and `realBuiltinSem`. Value-generating built-ins in heads stay outside (undecidable in general).
-2. The other open gaps, in order of value: complex-query routes (2), then materialization (1).
-3. **Certified saturation.** Make the global saturation emit its derivation for a Kernel checker, so it can change without re-proving soundness.
+1. **Symbolic data variables in rules (done).** Data-value model checking (`Services/Rules/SWRLReduction/DataModelCheck.lean`) + per-instance symbolic roll-up in CEGAR (`decideWithSWRLDataCegar?`, `entailsFastDataCegar?`). All non-local data-variable probes (joins, two-variable comparisons, head copies, arithmetic, dense ranges) and corpus files `ore_ont_714` / `ore_ont_15993` are now certified (`lean_verified: true`, `real_semantics_certified: true`, `swrl_grounding_exact: true`).
+2. **`owl:real` complex queries and materialization (done).** Complex queries certified via `entails_real_iff_of_branches_wider` in `ExtendedQueryDecision.lean` + `withQueryRealSemantics`; `ClosureCheck.lean` lifted to `realDatatypeMap` and `materializeOntologyRuntime_sound` restated under `RealAgree o`.
+3. **Certified saturation (done).** Global saturation moved to untrusted Layer 4 (`Engines/Saturation/Graph.lean`) emitting `SatCheck.SatStep` derivation logs checked by `Kernel/SatCheck.lean` (`checkSatLog_sound`, `checkSatStateMatches_sound`, `checkABoxInconsistent_sound`). ~7,700 lines of `Kernel/SaturationSoundness/*` proofs retired; `check_trust.py` enforces `Sabrina.Engines.Saturation` in `CERTIFIED_ENGINE_MODULES`.
 
 ### D. Later
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased (Track C: Verification)
+
+### Added
+
+- **C.2 (`owl:real` complex queries & materialization)**:
+  - `entails_real_iff_of_branches_wider` (`ExtendedQueryDecision.lean`) + branch-level `realWider` check in `withQueryRealSemantics` certify complex queries answered by engine routes on `owl:real` ontologies.
+  - `ClosureCheck.lean` lifted to `realDatatypeMap`; `materializeOntologyRuntime_sound` restated under `RealAgree o`; CLI materialization now certifies `real_semantics_certified: true` via `withWiderRealSemantics`.
+  - Swapped the remaining `| [q] =>` branch in `CLI/OFNQuery.lean` to try certified engines before universal grounding on non-regular role hierarchies.
+- **C.1 (symbolic data variables in SWRL rules)**:
+  - New `Services/Rules/SWRLReduction/DataModelCheck.lean`: exact data-value model check over finite `SROIQDModel.dataValues` + per-instance symbolic roll-up (`tryRollupAllVars`, `buildViolatedDataRules`) generalizing forced data variables into unary data restrictions (handling dense ranges).
+  - Integrated into `DataAndCEGAR.lean` (`decideWithSWRLDataCegar?`), `FastQuery.lean` (`entailsFastDataCegar?`), and `CLI/OFNQuery.lean`; dropped unused `p.checkSimple` guard in `cegarLoop`.
+  - All 5 C.1 probes (ROADMAP example, head copy, join, two-variable comparison, arithmetic), dense-range variants, and corpus files `ore_ont_714` and `ore_ont_15993` are now certified (`lean_verified: true`, `real_semantics_certified: true`, `swrl_grounding_exact: true`).
+- **C.3 (certified saturation)**:
+  - Extracted shared types/helpers into `Calculi/Saturation/State.lean`, implemented the derivation-log kernel checker `Kernel/SatHelpers.lean` + `Kernel/SatCheck.lean` (`checkSatLog_sound`, `checkSatStateMatches_sound`, `checkABoxInconsistent_sound`).
+  - Moved global saturation to untrusted Layer 4 (`Engines/Saturation/Graph.lean`) emitting `Array SatCheck.SatStep` (`runWithABoxLogged`), migrated `SaturationCompleteness`, `RefutationCheck`, `SaturationClassifier`, and `CoupledClassifier`, and retired ~7,700 lines of implementation-coupled `Kernel/SaturationSoundness/*` proofs.
+  - Added `Sabrina.Engines.Saturation` to `CERTIFIED_ENGINE_MODULES` in `scripts/check_trust.py` (0 violations); regression gate 15/15 in 40.1 s (+10.5% total overhead, well within +30%).
+
 ## v1.4.6 (2026-12-12)
 
 ### Fixed
