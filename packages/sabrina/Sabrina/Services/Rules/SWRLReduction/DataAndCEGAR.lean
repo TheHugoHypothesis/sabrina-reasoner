@@ -2022,6 +2022,24 @@ theorem Interpretation.withAnonymous_self' {dm : DatatypeMap} (i : Interpretatio
   funext ind
   cases ind <;> rfl
 
+/-- Dropping inert head-object-property rules preserves satisfiability under any datatype map
+    and built-in semantics invariant under `extendObjProp`. -/
+theorem dropInertHeadObjPropRules_sat_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
+    (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
+      bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)
+    {namedInds : List IRI} {o : Ontology} {rules : List SWRLRule} :
+    SatisfiableWithRules dm bSem namedInds o rules ↔
+    SatisfiableWithRules dm bSem namedInds o (dropInertHeadObjPropRules o rules) := by
+  constructor
+  · rintro ⟨i, assign, hsatO, hsatAll⟩
+    exact ⟨i, assign, hsatO, fun r hr => hsatAll r (List.mem_filter.mp hr).1⟩
+  · rintro ⟨i, assign, hsatO, hsatKeep⟩
+    obtain ⟨i', _, hsatO', hsatAll'⟩ :=
+      dropInertHeadObjPropRules_models_extend bSem hbSem (i.withAnonymous assign) hsatO hsatKeep
+    exact ⟨i', fun d l => i'.individuals (.anonymous d l),
+      by rw [Interpretation.withAnonymous_self']; exact hsatO',
+      by rw [Interpretation.withAnonymous_self']; exact hsatAll'⟩
+
 theorem dropInertHeadObjPropRules_entails_subClass_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
     (hbSem : ∀ (i : Interpretation dm) s hsTop hsBot extra b xs,
       bSem (extendObjProp i s hsTop hsBot extra) b xs ↔ bSem i b xs)

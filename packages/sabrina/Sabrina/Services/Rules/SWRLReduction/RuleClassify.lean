@@ -347,18 +347,40 @@ def isAssertionAxiom : Axiom → Bool
 /-- The ontology without its ABox assertions. -/
 def tboxOf (o : Ontology) : Ontology := o.filter fun ax => !isAssertionAxiom ax
 
-/-- A named subsumption entailed by the TBox alone (its ⊥-module for the query, classified for
-    the two classes). Rules and assertions only remove models, so it is entailed with them too
-    (`tboxEntails_sound`). Cheap where the consistency check with the negated query is slow: on
-    an ontology with a large ABox and rules, refuting the witness explores the whole ABox. -/
+/-- Consistency-based TBox entailment on a small ⊥-module: if `negAx :: m` is found
+    inconsistent by `fastConsistencyCheck`, then `m` entails `qAx` under `realDatatypeMap`. -/
+def tboxEntailsByConsistency (m : Ontology) (qAx : Axiom) : Bool :=
+  if m.length ≤ 256 then
+    match Termination.ExactQuery.negateQueryAxiom qAx with
+    | some negAx => Classification.fastConsistencyCheck (negAx :: m) == some false
+    | none => false
+  else false
+
+/-- A class-level query entailed by the TBox alone (its ⊥-module for the query, via fast
+    classification for named subsumptions/equivalences or `fastConsistencyCheck` for
+    disjointness and complex class expressions). Rules and assertions only remove models, so
+    it is entailed with them too (`tboxEntails_sound`). Cheap where the consistency check
+    with the negated query is slow: on an ontology with a large ABox and rules, refuting the
+    witness explores the whole ABox. -/
 def tboxEntails (o : Ontology) (qAx : Axiom) : Bool :=
   match qAx with
   | .subClassOf (.named a) (.named b) =>
     let m := (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1
-    m.realFree &&
+    if m.realFree then
       match Classifiers.classifyOntologyFastRuntime m [] 8 none false {} (some [a, b]) with
       | some h => h.consistent && h.subsumptions.contains (a, b)
-      | none => false
+      | none => tboxEntailsByConsistency m qAx
+    else tboxEntailsByConsistency m qAx
+  | .equivalentClasses [.named a, .named b] =>
+    let m := (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1
+    if m.realFree then
+      match Classifiers.classifyOntologyFastRuntime m [] 8 none false {} (some [a, b]) with
+      | some h => h.consistent && h.subsumptions.contains (a, b) && h.subsumptions.contains (b, a)
+      | none => tboxEntailsByConsistency m qAx
+    else tboxEntailsByConsistency m qAx
+  | .subClassOf .. | .equivalentClasses .. | .disjointClasses .. =>
+    let m := (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1
+    tboxEntailsByConsistency m qAx
   | _ => false
 
 /-! ## Rule-aware entailment -/

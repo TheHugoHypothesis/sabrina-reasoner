@@ -117,16 +117,21 @@ def fastEntailsConsistentPool (o : Ontology) (rules : List SWRLRule) (decls name
   match negAx with
   | .subClassOf (.named t) (.objectSome (.named u) e) =>
     if t == thing && u == topObjectProperty then
-      match names.head? with
-      | none => (none, [])
-      | some a =>
-        match fastDecide o rules decls names cert [witnessAssertion queryWitnessRole a e] with
-        | some true => fastQueryVerdictWithWitness satW qAx
-        | some false =>
-          -- With a fresh role the witness assertion is equisatisfiable with the negation
-          -- (`entailsWithRules_of_witnessAssertion_unsat`).
-          (if witnessRoleFresh queryWitnessRole o rules e then some .entailed else none, [])
+      if fastByModel cert P ws [negAx] then
+        fastQueryVerdictWithWitness satW qAx
+      else
+        match names.head? with
         | none => (none, [])
+        | some a =>
+          let wAx := witnessAssertion queryWitnessRole a e
+          let rules' := dropInertHeadObjPropRules (wAx :: o) rules
+          match fastDecide o rules' decls names cert [wAx] with
+          | some true => fastQueryVerdictWithWitness satW qAx
+          | some false =>
+            -- With a fresh role the witness assertion is equisatisfiable with the negation
+            -- (`entailsWithRules_of_witnessAssertion_unsat`).
+            (if witnessRoleFresh queryWitnessRole o rules e then some .entailed else none, [])
+          | none => (none, [])
     else general ()
   | _ => general ()
 
@@ -564,14 +569,12 @@ theorem witnessValid_of_fastWitness {o : Ontology} {names : List IRI} {rules : L
 /-- One consistency check by the fast check decides `extra ++ o` with the rules under the
     official semantics, over the query's named individuals, and any returned model is a valid
     witness for `o`. -/
-theorem fastDecideWithWitness_sound {o : Ontology} {rules : List SWRLRule} {decls : List IRI}
+theorem fastDecideWithWitness_sound {o : Ontology} {rules : List SWRLRule} {decls names : List IRI}
     {extra : List Axiom} {b : Bool} {w? : Option FastWitness}
     (hr : rulesRealSafeBuiltins rules = true)
-    (h : fastDecideWithWitness o rules decls (collectNamedIndividuals o rules decls) true extra = (some b, w?)) :
-    (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem
-      (collectNamedIndividuals o rules decls) (extra ++ o) rules) ∧
-    (∀ w, w? = some w → b = true →
-      WitnessValid o rules (collectNamedIndividuals o rules decls) w) := by
+    (h : fastDecideWithWitness o rules decls names true extra = (some b, w?)) :
+    (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem names (extra ++ o) rules) ∧
+    (∀ w, w? = some w → b = true → WitnessValid o rules names w) := by
   unfold fastDecideWithWitness at h
   split at h
   · cases h
@@ -601,13 +604,12 @@ theorem fastDecideWithWitness_sound {o : Ontology} {rules : List SWRLRule} {decl
     · rw [← hwEq] at hw; cases hw
   · cases h
 
-theorem fastDecide_sound {o : Ontology} {rules : List SWRLRule} {decls : List IRI}
+theorem fastDecide_sound {o : Ontology} {rules : List SWRLRule} {decls names : List IRI}
     {extra : List Axiom} {b : Bool} (hr : rulesRealSafeBuiltins rules = true)
-    (h : fastDecide o rules decls (collectNamedIndividuals o rules decls) true extra = some b) :
-    b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem
-      (collectNamedIndividuals o rules decls) (extra ++ o) rules := by
+    (h : fastDecide o rules decls names true extra = some b) :
+    b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem names (extra ++ o) rules := by
   unfold fastDecide at h
-  cases hdw : fastDecideWithWitness o rules decls (collectNamedIndividuals o rules decls) true extra with
+  cases hdw : fastDecideWithWitness o rules decls names true extra with
   | mk r w? =>
     rw [hdw] at h
     dsimp only at h
@@ -771,28 +773,51 @@ theorem fastEntailsConsistent_sound {o : Ontology} {rules : List SWRLRule} {decl
       simp only [Bool.and_eq_true, beq_iff_eq] at hc
       obtain ⟨rfl, rfl⟩ := hc
       split at h
-      · cases h
-      · rename_i a ha
-        split at h
-        · rename_i hd
-          have hwa := (fastDecide_sound hr hd).mp rfl
-          unfold fastQueryVerdictWithWitness at h
-          dsimp only at h
-          exact fastQueryVerdict_sound (fun b hb' => hsat [qAx] b hb') hcons
-            (.inl (not_entailsWithRules_of_witnessAssertion realBuiltinSem _ o rules hneg _ a hwa)) h
-        · rename_i hd
-          dsimp only at h
-          split at h
-          · rename_i hfresh
-            cases h
-            have hnw : ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem
-                (collectNamedIndividuals o rules decls)
-                (witnessAssertion queryWitnessRole a e :: o) rules := fun hs =>
-              absurd ((fastDecide_sound hr hd).mpr hs) (by simp)
-            exact ⟨hcons, entailsWithRules_of_witnessAssertion_unsat realBuiltinSem
-              realBuiltinSem_extendObjProp hneg hfresh hnw⟩
-          · cases h
+      · rename_i hbm
+        let nAx := Axiom.subClassOf (.named thing) (.objectSome (.named topObjectProperty) e)
+        have hsatNeg : SatisfiableWithRules realDatatypeMap realBuiltinSem
+            (collectNamedIndividuals o rules decls) ([nAx] ++ o) rules := by
+          have hs := hsat [nAx] true (by
+            unfold fastSat fastSatWithWitness
+            change (if fastByModel true (concreteSourceProps o rules) ws [nAx] = true
+              then (some true, none) else _).1 = some true
+            simp [nAx, hbm])
+          exact hs.mp rfl
+        unfold fastQueryVerdictWithWitness at h
+        dsimp only at h
+        exact fastQueryVerdict_sound (fun b hb' => hsat [qAx] b hb') hcons
+          (.inl (hcex.mp hsatNeg)) h
+      · split at h
         · cases h
+        · rename_i a ha
+          have hr' : rulesRealSafeBuiltins
+              (dropInertHeadObjPropRules (witnessAssertion queryWitnessRole a e :: o) rules) = true := by
+            simp only [rulesRealSafeBuiltins, List.all_eq_true] at hr ⊢
+            intro r hrm
+            exact hr r (List.mem_filter.mp hrm).1
+          have hdropIff := dropInertHeadObjPropRules_sat_iff realBuiltinSem realBuiltinSem_extendObjProp
+            (namedInds := collectNamedIndividuals o rules decls)
+            (o := witnessAssertion queryWitnessRole a e :: o) (rules := rules)
+          split at h
+          · rename_i hd
+            have hwa := hdropIff.mpr ((fastDecide_sound hr' hd).mp rfl)
+            unfold fastQueryVerdictWithWitness at h
+            dsimp only at h
+            exact fastQueryVerdict_sound (fun b hb' => hsat [qAx] b hb') hcons
+              (.inl (not_entailsWithRules_of_witnessAssertion realBuiltinSem _ o rules hneg _ a hwa)) h
+          · rename_i hd
+            dsimp only at h
+            split at h
+            · rename_i hfresh
+              cases h
+              have hnw : ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem
+                  (collectNamedIndividuals o rules decls)
+                  (witnessAssertion queryWitnessRole a e :: o) rules := fun hs =>
+                absurd ((fastDecide_sound hr' hd).mpr (hdropIff.mp hs)) (by simp)
+              exact ⟨hcons, entailsWithRules_of_witnessAssertion_unsat realBuiltinSem
+                realBuiltinSem_extendObjProp hneg hfresh hnw⟩
+            · cases h
+          · cases h
     · exact general h
   · exact general h
 

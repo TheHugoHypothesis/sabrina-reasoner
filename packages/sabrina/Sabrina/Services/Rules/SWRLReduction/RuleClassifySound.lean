@@ -1841,6 +1841,31 @@ theorem entailsWithRules_of_entails {dm : DatatypeMap} {bSem : BuiltinSemantics 
     {N : List IRI} {o q : Ontology} {rules : List SWRLRule} (h : Entails dm o q) :
     EntailsWithRules dm bSem N o rules q := fun i ⟨assign, hs, _⟩ => h i ⟨assign, hs⟩
 
+theorem tboxEntailsByConsistency_sound {o : Ontology} {qAx : Axiom}
+    (h : tboxEntailsByConsistency (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1 qAx = true)
+    (N : List IRI) (rules : List SWRLRule) :
+    EntailsWithRules realDatatypeMap realBuiltinSem N o rules [qAx] := by
+  unfold tboxEntailsByConsistency at h
+  split at h
+  · split at h
+    · rename_i negAx hneg
+      have hfc : Classification.fastConsistencyCheck
+          (negAx :: (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1) = some false :=
+        beq_iff_eq.mp h
+      have hunsat : ¬ Satisfiable realDatatypeMap
+          (negAx :: (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1) := fun hs =>
+        absurd ((Classification.fastConsistencyCheck_exact hfc).mpr hs) (by simp)
+      have hm : Entails realDatatypeMap
+          (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1 [qAx] :=
+        Classical.byContradiction fun hne => hunsat ((counterexample_sat_iff _ hneg).mpr hne)
+      have ht := (Profile.extractBotModule_entails_iff (d := realDatatypeMap) (tboxOf o)
+        [qAx] _ (fun q hq => by
+          rw [List.mem_singleton.mp hq]; exact Profile.Sig.Subset.refl _)).mpr hm
+      exact entailsWithRules_of_entails
+        (entails_of_subset (fun ax hax => (List.mem_filter.mp hax).1) ht)
+    · cases h
+  · cases h
+
 /-- **The TBox lower bound is sound**: a query it accepts is entailed by the ontology with any
     rules, under the official semantics. -/
 theorem tboxEntails_sound {o : Ontology} {qAx : Axiom} (h : tboxEntails o qAx = true)
@@ -1849,21 +1874,63 @@ theorem tboxEntails_sound {o : Ontology} {qAx : Axiom} (h : tboxEntails o qAx = 
   unfold tboxEntails at h
   split at h
   · rename_i a b
-    simp only [Bool.and_eq_true] at h
-    obtain ⟨hrf, hcl⟩ := h
-    split at hcl
-    · rename_i hier hc
-      simp only [Bool.and_eq_true, List.contains_iff_mem] at hcl
-      have hcor := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hc
-      simp only [Option.getD_some] at hcor
-      obtain ⟨-, -, hsub⟩ := hcor.2 hcl.1
-      have hm := ((hsub a b).mp hcl.2).2.2
-      have ht := (Profile.extractBotModule_entails_iff (d := realDatatypeMap) (tboxOf o)
-        [.subClassOf (.named a) (.named b)] _ (fun q hq => by
-          rw [List.mem_singleton.mp hq]; exact Profile.Sig.Subset.refl _)).mpr hm
-      exact entailsWithRules_of_entails
-        (entails_of_subset (fun ax hax => (List.mem_filter.mp hax).1) ht)
-    · cases hcl
+    dsimp only at h
+    split at h
+    · rename_i hrf
+      split at h
+      · rename_i hier hc
+        simp only [Bool.and_eq_true, List.contains_iff_mem] at h
+        have hcor := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hc
+        simp only [Option.getD_some] at hcor
+        obtain ⟨-, -, hsub⟩ := hcor.2 h.1
+        have hm := ((hsub a b).mp h.2).2.2
+        have ht := (Profile.extractBotModule_entails_iff (d := realDatatypeMap) (tboxOf o)
+          [.subClassOf (.named a) (.named b)] _ (fun q hq => by
+            rw [List.mem_singleton.mp hq]; exact Profile.Sig.Subset.refl _)).mpr hm
+        exact entailsWithRules_of_entails
+          (entails_of_subset (fun ax hax => (List.mem_filter.mp hax).1) ht)
+      · exact tboxEntailsByConsistency_sound h N rules
+    · exact tboxEntailsByConsistency_sound h N rules
+  · rename_i a b
+    dsimp only at h
+    split at h
+    · rename_i hrf
+      split at h
+      · rename_i hier hc
+        simp only [Bool.and_eq_true, List.contains_iff_mem] at h
+        have hcor := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hc
+        simp only [Option.getD_some] at hcor
+        obtain ⟨-, -, hsub⟩ := hcor.2 h.1.1
+        have hab := ((hsub a b).mp h.1.2).2.2
+        have hba := ((hsub b a).mp h.2).2.2
+        have hm : Entails realDatatypeMap
+            (Profile.extractBotModule (tboxOf o)
+              (Profile.axiomSig (.equivalentClasses [.named a, .named b]))).1
+            [.equivalentClasses [.named a, .named b]] := by
+          intro i hmod
+          obtain ⟨assign, hs1⟩ := hab i hmod
+          obtain ⟨_, hs2⟩ := hba i hmod
+          refine ⟨assign, fun ax hax => ?_⟩
+          rw [List.mem_singleton.mp hax]
+          have h1 := hs1 _ (List.mem_singleton_self _)
+          have h2 := hs2 _ (List.mem_singleton_self _)
+          intro c1 hc1 c2 hc2 x
+          simp only [List.mem_cons, List.not_mem_nil, or_false] at hc1 hc2
+          rcases hc1 with rfl | rfl <;> rcases hc2 with rfl | rfl
+          · exact Iff.rfl
+          · exact ⟨h1 x, h2 x⟩
+          · exact ⟨h2 x, h1 x⟩
+          · exact Iff.rfl
+        have ht := (Profile.extractBotModule_entails_iff (d := realDatatypeMap) (tboxOf o)
+          [.equivalentClasses [.named a, .named b]] _ (fun q hq => by
+            rw [List.mem_singleton.mp hq]; exact Profile.Sig.Subset.refl _)).mpr hm
+        exact entailsWithRules_of_entails
+          (entails_of_subset (fun ax hax => (List.mem_filter.mp hax).1) ht)
+      · exact tboxEntailsByConsistency_sound h N rules
+    · exact tboxEntailsByConsistency_sound h N rules
+  · exact tboxEntailsByConsistency_sound h N rules
+  · exact tboxEntailsByConsistency_sound h N rules
+  · exact tboxEntailsByConsistency_sound h N rules
   · cases h
 
 end LowerBound
