@@ -1970,7 +1970,7 @@ theorem materializeWithAbstractionRuntime_sound {o : Ontology} {decls : List Ent
   · by_cases h2 : (buildInitialSummary o decls []).summaryInds.length * 2 >
         (buildInitialSummary o decls []).namedInds.length
     · simp [h1, h2] at h
-    · simp only [h1, h2, ↓reduceIte, Option.bind_some, Option.bind_eq_some_iff] at h
+    · simp only [h1, h2, ↓reduceIte, Option.bind_eq_some_iff] at h
       obtain ⟨⟨part, oS, declsS, hierS, realS⟩, href, tboxHier, htbox, exactHier, hcls,
           exactReal, hreal, hrest⟩ := h
       obtain ⟨matS?, -, hmat⟩ : ∃ matS?, True ∧
@@ -1998,5 +1998,131 @@ theorem materializeWithAbstractionRuntime_sound {o : Ontology} {decls : List Ent
         (fun ax hax => mem_abstractOntologyDedup hax) hH (fun _ => hRS)
         (fun c hc => mem_of_contains_foldl_insert hc) hreal
       exact materializeFromSummary_sound hEgo hH (fun _ e he => ⟨(hR.2.2 e he).2.1, (hR.2.2 e he).2.2⟩) hmat
+
+/-! ## 8. Certified Abstracted TBox Classification (`classifyWithAbstractionRuntime`) -/
+
+/-- Iterative clash-guided summary refinement for classification only (skips realization). -/
+def refineAndClassifySummary (o : Ontology) (decls : List EntityDecl)
+    (namedClasses : List IRI) (numWorkers : Nat := 8)
+    (auxiliaryClass? : Option IRI := none) (strategy : Strategy := {})
+    (maxRounds : Nat := 6) (part0 : SummaryPartition) (enforceRatio : Bool := true) :
+    Option (SummaryPartition × Ontology × ClassHierarchy) :=
+  let partPre := Observability.timed "abox_abs.pre_refine_rl"
+    (fun _ => preRefineRL o [] maxRounds part0)
+    (fun p => [("summary_inds", .nat p.summaryInds.length)])
+  go maxRounds partPre
+where
+  go : Nat → SummaryPartition → Option (SummaryPartition × Ontology × ClassHierarchy)
+    | 0, _ => none
+    | n + 1, part =>
+      if enforceRatio && part.summaryInds.length * 2 > part.namedInds.length then none
+      else if !checkSummaryValid part.apply o [] then none
+      else
+        let oS := abstractOntologyDedup part.apply o
+        let declsS := abstractDeclarations part decls
+        match Observability.timed "abox_abs.summary_classify"
+            (fun _ => classifyOntologyFastWithModelRuntime oS declsS numWorkers none auxiliaryClass?
+              (strategy := strategy) (outputClasses? := some namedClasses))
+            (fun h => [("summary_inds", .nat part.summaryInds.length),
+                       ("consistent", .bool (h.map (·.consistent) |>.getD false))]) with
+        | none => none
+        | some hierS =>
+          if !hierS.consistent then
+            match Observability.timed "abox_abs.refine"
+                (fun _ => refineSummary o [] part)
+                (fun r => [("refined", .bool (match r with | .refined _ => true | _ => false))]) with
+            | .refined part' => go n part'
+            | .genuineInconsistent | .exhausted => none
+          else
+            some (part, oS, hierS)
+
+private theorem refineAndClassifySummary_go_spec {o : Ontology} {decls : List EntityDecl}
+    {namedClasses : List IRI} {w : Nat} {aux : Option IRI} {strategy : Strategy}
+    {enforceRatio : Bool} {n : Nat} {part0 : SummaryPartition}
+    {part : SummaryPartition} {oS : Ontology} {hierS : ClassHierarchy}
+    (h : refineAndClassifySummary.go o decls namedClasses w aux strategy enforceRatio n part0 =
+         some (part, oS, hierS)) :
+    SummaryValid part.apply o ∧
+    oS = abstractOntologyDedup part.apply o ∧
+    HierarchyCorrect realDatatypeMap oS namedClasses hierS ∧
+    hierS.consistent = true := by
+  induction n generalizing part0 with
+  | zero => simp [refineAndClassifySummary.go] at h
+  | succ k ih =>
+    unfold refineAndClassifySummary.go at h
+    simp only [Observability.timed_eq] at h
+    split at h; · cases h
+    split at h; · cases h
+    rename_i _ hval
+    have hv : SummaryValid part0.apply o :=
+      checkSummaryValid_sound (Bool.of_not_eq_false (by simpa using hval))
+    split at h; · cases h
+    rename_i hS hclsS
+    have hhS : HierarchyCorrect realDatatypeMap (abstractOntologyDedup part0.apply o) namedClasses hS := by
+      have hc := classifyOntologyFastWithModelRuntime_correct (RealAgree.universal _)
+        (fun _ hm => by cases hm) hclsS
+      simpa using hc
+    split at h
+    · split at h
+      · exact ih h
+      · cases h
+      · cases h
+    · rename_i hcon
+      cases h
+      exact ⟨hv, rfl, hhS, Bool.of_not_eq_false (by simpa using hcon)⟩
+
+/-- **Abstracted Runtime Classification**: collapses large ABoxes to a verified summary
+    partition, classifies both `o_S` (upper bound) and `tboxOf o` (lower bound), and
+    returns an exact `ClassHierarchy` under `realDatatypeMap` (or `none` to fall back). -/
+def classifyWithAbstractionRuntime (o : Ontology) (decls : List EntityDecl := [])
+    (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none)
+    (strategy : Strategy := {}) (minInds : Nat := 2000) (maxRounds : Nat := 6) :
+    Option ClassHierarchy := do
+  let part0 := Observability.timed "abox_abs.build"
+    (fun _ => buildInitialSummary o decls [])
+    (fun p => [("named_inds", .nat p.namedInds.length), ("summary_inds", .nat p.summaryInds.length)])
+  if part0.namedInds.length < minInds then none
+  if part0.summaryInds.length * 2 > part0.namedInds.length then none
+  let namedClasses := collectOutputClasses o decls auxiliaryClass?
+  let (_, _, hierS) ← refineAndClassifySummary o decls namedClasses numWorkers auxiliaryClass?
+    strategy maxRounds part0
+  let tboxHier ← Observability.timed "abox_abs.tbox_classify"
+    (fun _ => classifyOntologyFastWithModelRuntime (tboxOf o) decls numWorkers none auxiliaryClass?
+      (strategy := strategy) (outputClasses? := some namedClasses))
+    (fun h => [("answered", .bool h.isSome)])
+  let covered := hierS.consistent && tboxHier.consistent &&
+    (let lbU : Std.HashSet IRI := tboxHier.unsatisfiable.foldl (fun s c => s.insert c) {}
+     let lbS := Classifiers.setOfPairs tboxHier.subsumptions
+     hierS.unsatisfiable.all lbU.contains && hierS.subsumptions.all lbS.contains)
+  let idx : LocalityIndex :=
+    if covered then { axioms := #[], clsIdx := {}, objIdx := {}, dataIdx := {}, alwaysNonLocal := #[] }
+    else LocalityIndex.build o
+  Observability.timed "abox_abs.classify_sandwich"
+    (fun _ => classifyFromSummary o namedClasses hierS tboxHier idx numWorkers)
+    (fun h => [("answered", .bool h.isSome)])
+
+/-- **End-to-End Soundness & Completeness of `classifyWithAbstractionRuntime`** under the
+    official `realDatatypeMap` semantics (unconditional on all rule-free OWL 2 DL ontologies). -/
+theorem classifyWithAbstractionRuntime_correct {o : Ontology} {decls : List EntityDecl}
+    {w : Nat} {aux : Option IRI} {strategy : Strategy} {minInds maxRounds : Nat}
+    {hier : ClassHierarchy}
+    (h : classifyWithAbstractionRuntime o decls w aux strategy minInds maxRounds = some hier) :
+    HierarchyCorrect realDatatypeMap o (collectOutputClasses o decls aux) hier := by
+  unfold classifyWithAbstractionRuntime at h
+  simp only [Observability.timed_eq, bind] at h
+  by_cases h1 : (buildInitialSummary o decls []).namedInds.length < minInds
+  · simp [h1] at h
+  · by_cases h2 : (buildInitialSummary o decls []).summaryInds.length * 2 >
+        (buildInitialSummary o decls []).namedInds.length
+    · simp [h1, h2] at h
+    · simp only [h1, h2, ↓reduceIte, Option.bind_eq_some_iff] at h
+      obtain ⟨⟨part, oS, hierS⟩, href, tboxHier, htbox, hcls⟩ := h
+      unfold refineAndClassifySummary at href
+      simp only [Observability.timed_eq] at href
+      obtain ⟨hv, rfl, hhS, -⟩ := refineAndClassifySummary_go_spec href
+      have hhT := classifyOntologyFastWithModelRuntime_correct (RealAgree.universal _)
+        (fun _ hm => by cases hm) htbox
+      simp only [Option.getD_some] at hhT
+      exact classifyFromSummary_correct hv (fun ax hax => mem_abstractOntologyDedup hax) hhS hhT hcls
 
 end Sabrina.OWL2.ABoxAbstraction

@@ -1014,6 +1014,9 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       let base := [("classification_summary", summary), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (0, response verdict true fields)
+  if strategy.useCoupled && ont.length ≥ 500000 then
+    if let some h := ABoxAbstraction.classifyWithAbstractionRuntime ont closure.declarations numWorkers none strategy 100000 6 then
+      return encode h "abox-abstraction"
   match Classifiers.classifyOntologyFastRuntime ont closure.declarations numWorkers none profilePairs strategy with
   | some h => return encode h "hybrid-fast"
   | none =>

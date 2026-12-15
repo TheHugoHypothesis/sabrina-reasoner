@@ -1,4 +1,5 @@
 import Sabrina.Strategy.Pipeline.EL
+import Sabrina.Strategy.Pipeline.ELABox
 import Sabrina.Strategy.Config
 import Sabrina.Observability.Trace
 import Sabrina.Procedures.Classification.SaturationClassifier
@@ -759,6 +760,12 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       else fallback none
     | none => fallback none
   else
+    let elABox? := if strategy.useParallelEL && (profileOntology (ELABox.splitSimpleABox o).1).leastFragment == .el then
+        ELABox.classifyELWithSimpleABox o namedClasses numWorkers
+      else none
+    match elABox? with
+    | some h => some h
+    | none =>
     if initModel?.isNone then
       let coupled? := if strategy.useCoupled then
           Observability.timed "pipeline.coupled" (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled)
@@ -824,13 +831,14 @@ def classifyLoweredRulesRuntime (o : Ontology) (decls : List FunctionalSyntax.En
 
 theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl)
-    (h : (profileOntology o).leastFragment ≠ .el) (workers : Nat)
+    (h : (profileOntology o).leastFragment ≠ .el)
+    (hT : (profileOntology (ELABox.splitSimpleABox o).1).leastFragment ≠ .el) (workers : Nat)
     (auxiliaryClass? : Option IRI := none) (strategy : Strategy := {}) :
     classifyOntologyFastRuntime o decls workers auxiliaryClass? false strategy =
       classifyOntologyFastRuntime o decls 1 auxiliaryClass? false strategy := by
   simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime, pipelineFallback,
     Observability.timed_eq, classifyCoupledOrSeedTraced_eq,
-    Bool.and_eq_true, beq_iff_eq, h, false_and, ↓reduceIte,
+    Bool.and_eq_true, beq_iff_eq, h, hT, false_and, and_false, ↓reduceIte,
     classifyCoupledOrSeed_workers_eq,
     HornCB.classifyHornCB_workers_eq,
     classifyTableauFallback_workers_eq]

@@ -126,7 +126,13 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
           · exact hfb none hier hnone h
       · exact hfb none hier hnone h
     · exact hfb none hier hnone h
-  · have hcSound : ∀ s, (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled else none) = some s →
+  · split at h
+    · rename_i hElABox
+      split at hElABox
+      · cases h
+        exact ELABox.classifyELWithSimpleABox_sound_complete (dm := realDatatypeMap) hElABox
+      · cases hElABox
+    have hcSound : ∀ s, (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled else none) = some s →
         SatSeedSound o NC s ∧
         ∀ h, s.pureHierarchy? = some h →
           (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
