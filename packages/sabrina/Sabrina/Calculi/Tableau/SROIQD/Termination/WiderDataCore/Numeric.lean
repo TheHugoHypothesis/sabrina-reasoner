@@ -179,7 +179,7 @@ def isNonEmptyRatBounds (b : RatBounds) : Bool :=
     else lo.val == hi.val && lo.inclusive && hi.inclusive
   | _, _ => true
 
-private theorem isNonEmptyRatBounds_of_contains {b : RatBounds} {q : Rat}
+theorem isNonEmptyRatBounds_of_contains {b : RatBounds} {q : Rat}
     (h : b.contains q) : isNonEmptyRatBounds b = true := by
   rcases b with ⟨lo, hi⟩
   cases lo with
@@ -485,25 +485,25 @@ private theorem mkRat_lt_rat_iff {n : Int} {d : Nat} (hd : 0 < d) (q : Rat) :
   have h := mkRat_lt_iff (n₁ := n) (n₂ := q.num) (d₁ := d) (d₂ := q.den) hd q.den_pos
   simpa [Rat.mkRat_self] using h
 
-private theorem gcd_ten_pow_add_one (m : Int) (p k : Nat) :
-    (10 ^ (p + k + 1)).gcd (m * ((10 ^ (k + 1) : Nat) : Int) + 1).natAbs = 1 := by
-  have h10 : (10 : Nat).Coprime (m * ((10 ^ (k + 1) : Nat) : Int) + 1).natAbs := by
-    have hmod : (m * ((10 ^ (k + 1) : Nat) : Int) + 1) % 10 = 1 := by
-      have hpow : ((10 ^ (k + 1) : Nat) : Int) = ((10 ^ k : Nat) : Int) * 10 := by
-        exact_mod_cast Nat.pow_succ 10 k
+private theorem gcd_ten_pow_add_mod1 (m : Int) (p s k : Nat) :
+    (10 ^ (p + s + 1)).gcd (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)).natAbs = 1 := by
+  have h10 : (10 : Nat).Coprime (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)).natAbs := by
+    have hmod : (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)) % 10 = 1 := by
+      have hpow : ((10 ^ (s + 1) : Nat) : Int) = ((10 ^ s : Nat) : Int) * 10 := by
+        exact_mod_cast Nat.pow_succ 10 s
       rw [hpow, ← Int.mul_assoc, Int.add_emod, Int.mul_emod_left]
-      decide
-    have h2 : ¬ (2 ∣ (m * ((10 ^ (k + 1) : Nat) : Int) + 1).natAbs) := by
+      omega
+    have h2 : ¬ (2 ∣ (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)).natAbs) := by
       intro hd
       obtain ⟨t, ht⟩ := nat_dvd_natAbs_to_int hd
       omega
-    have h5 : ¬ (5 ∣ (m * ((10 ^ (k + 1) : Nat) : Int) + 1).natAbs) := by
+    have h5 : ¬ (5 ∣ (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)).natAbs) := by
       intro hd
       obtain ⟨t, ht⟩ := nat_dvd_natAbs_to_int hd
       omega
-    let g := (10 : Nat).gcd (m * ((10 ^ (k + 1) : Nat) : Int) + 1).natAbs
+    let g := (10 : Nat).gcd (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)).natAbs
     have hdvd10 : g ∣ 10 := Nat.gcd_dvd_left ..
-    have hdvdN : g ∣ (m * ((10 ^ (k + 1) : Nat) : Int) + 1).natAbs := Nat.gcd_dvd_right ..
+    have hdvdN : g ∣ (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)).natAbs := Nat.gcd_dvd_right ..
     have hgpos : 0 < g := Nat.gcd_pos_of_pos_left _ (by decide)
     show g = 1
     have hgle : g ≤ 10 := Nat.le_of_dvd (by decide) hdvd10
@@ -515,67 +515,69 @@ private theorem gcd_ten_pow_add_one (m : Int) (p k : Nat) :
     · exact (h2 (h2e ▸ hdvdN)).elim
     · exact (h5 (h5e ▸ hdvdN)).elim
     · exact (h2 (Nat.dvd_trans (by decide : 2 ∣ 10) (h10e ▸ hdvdN))).elim
-  exact (Nat.Coprime.pow_left (p + k + 1) h10).gcd_eq_one
+  exact (Nat.Coprime.pow_left (p + s + 1) h10).gcd_eq_one
 
-private def properDecStep (m : Int) (p k : Nat) : Rat :=
-  mkRat (m * ((10 ^ (k + 1) : Nat) : Int) + 1) (10 ^ (p + k + 1))
+private def properDecStep (m : Int) (p s k : Nat) : Rat :=
+  mkRat (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)) (10 ^ (p + s + 1))
 
-private theorem properDecStep_den (m : Int) (p k : Nat) :
-    (properDecStep m p k).den = 10 ^ (p + k + 1) := by
+private theorem properDecStep_den (m : Int) (p s k : Nat) :
+    (properDecStep m p s k).den = 10 ^ (p + s + 1) := by
   unfold properDecStep
   rw [Rat.den_mkRat, ite_eq_right (Nat.ne_of_gt (ten_pow_pos _)),
-    gcd_ten_pow_add_one, Nat.div_one]
+    gcd_ten_pow_add_mod1, Nat.div_one]
 
-private theorem properDecStep_isProperDec (m : Int) (p k : Nat) :
-    DecimalValue (properDecStep m p k) ∧ (properDecStep m p k).den ≠ 1 := by
-  refine ⟨⟨m * ((10 ^ (k + 1) : Nat) : Int) + 1, p + k + 1, rfl⟩, ?_⟩
+private theorem properDecStep_isProperDec (m : Int) (p s k : Nat) :
+    DecimalValue (properDecStep m p s k) ∧ (properDecStep m p s k).den ≠ 1 := by
+  refine ⟨⟨m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int), p + s + 1, rfl⟩, ?_⟩
   rw [properDecStep_den]
-  have h10 : 10 ≤ 10 ^ (p + k + 1) := by
+  have h10 : 10 ≤ 10 ^ (p + s + 1) := by
     calc 10 = 10 ^ 1 := by decide
-      _ ≤ 10 ^ (p + k + 1) := Nat.pow_le_pow_right (by decide) (by omega)
+      _ ≤ 10 ^ (p + s + 1) := Nat.pow_le_pow_right (by decide) (by omega)
   omega
 
-private theorem properDecStep_inj (m : Int) (p : Nat) {k₁ k₂ : Nat}
-    (h : properDecStep m p k₁ = properDecStep m p k₂) : k₁ = k₂ := by
-  have hd := congrArg Rat.den h
-  rw [properDecStep_den, properDecStep_den] at hd
-  have hpow : p + k₁ + 1 = p + k₂ + 1 :=
-    (Nat.pow_right_inj (by decide : 1 < 10)).mp hd
-  omega
+private theorem properDecStep_strictMono (m : Int) (p s : Nat) {k₁ k₂ : Nat} (hlt : k₁ < k₂) :
+    properDecStep m p s k₁ < properDecStep m p s k₂ := by
+  unfold properDecStep
+  have hd : 0 < (10 : Nat) ^ (p + s + 1) := ten_pow_pos _
+  rw [mkRat_lt_iff hd hd]
+  have hdz : (0 : Int) < ((10 ^ (p + s + 1) : Nat) : Int) := by omega
+  exact Int.mul_lt_mul_of_pos_right (by omega) hdz
 
-private theorem properDecStep_between (m : Int) (p k : Nat) :
-    mkRat m (10 ^ p) < properDecStep m p k ∧ properDecStep m p k < mkRat (m + 1) (10 ^ p) := by
+private theorem properDecStep_inj (m : Int) (p s : Nat) {k₁ k₂ : Nat}
+    (h : properDecStep m p s k₁ = properDecStep m p s k₂) : k₁ = k₂ := by
+  rcases Nat.lt_trichotomy k₁ k₂ with hlt | heq | hgt
+  · exact (Rat.lt_irrefl (h ▸ properDecStep_strictMono m p s hlt)).elim
+  · exact heq
+  · exact (Rat.lt_irrefl (h ▸ properDecStep_strictMono m p s hgt)).elim
+
+private theorem properDecStep_between (m : Int) (p s k : Nat) (hk : 10 * k + 1 < 10 ^ (s + 1)) :
+    mkRat m (10 ^ p) < properDecStep m p s k ∧ properDecStep m p s k < mkRat (m + 1) (10 ^ p) := by
   unfold properDecStep
   have hp : 0 < (10 : Nat) ^ p := ten_pow_pos p
-  have hpk : 0 < (10 : Nat) ^ (p + k + 1) := ten_pow_pos (p + k + 1)
-  have hmul : (10 : Nat) ^ (p + k + 1) = 10 ^ p * 10 ^ (k + 1) := by
+  have hpk : 0 < (10 : Nat) ^ (p + s + 1) := ten_pow_pos (p + s + 1)
+  have hmul : (10 : Nat) ^ (p + s + 1) = 10 ^ p * 10 ^ (s + 1) := by
     rw [Nat.add_assoc, Nat.pow_add]
-  have hkpos : (1 : Int) < ((10 ^ (k + 1) : Nat) : Int) := by
-    have : 10 ≤ 10 ^ (k + 1) := by
-      calc 10 = 10 ^ 1 := by decide
-        _ ≤ 10 ^ (k + 1) := Nat.pow_le_pow_right (by decide) (by omega)
-    omega
   have hpz : (0 : Int) < ((10 ^ p : Nat) : Int) := by omega
-  have hm : ((10 ^ (p + k + 1) : Nat) : Int) = ((10 ^ p : Nat) : Int) * ((10 ^ (k + 1) : Nat) : Int) := by
+  have hm : ((10 ^ (p + s + 1) : Nat) : Int) = ((10 ^ p : Nat) : Int) * ((10 ^ (s + 1) : Nat) : Int) := by
     exact_mod_cast hmul
   constructor
   · rw [mkRat_lt_iff hp hpk, hm]
-    calc m * (((10 ^ p : Nat) : Int) * ((10 ^ (k + 1) : Nat) : Int))
-        = (m * ((10 ^ (k + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) := by
+    calc m * (((10 ^ p : Nat) : Int) * ((10 ^ (s + 1) : Nat) : Int))
+        = (m * ((10 ^ (s + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) := by
           rw [Int.mul_left_comm, Int.mul_comm ((10 ^ p : Nat) : Int)]
-      _ < (m * ((10 ^ (k + 1) : Nat) : Int) + 1) * ((10 ^ p : Nat) : Int) :=
+      _ < (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)) * ((10 ^ p : Nat) : Int) :=
           Int.mul_lt_mul_of_pos_right (by omega) hpz
   · rw [mkRat_lt_iff hpk hp, hm]
-    calc (m * ((10 ^ (k + 1) : Nat) : Int) + 1) * ((10 ^ p : Nat) : Int)
-        < (m * ((10 ^ (k + 1) : Nat) : Int) + ((10 ^ (k + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) :=
+    calc (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 * k + 1 : Nat) : Int)) * ((10 ^ p : Nat) : Int)
+        < (m * ((10 ^ (s + 1) : Nat) : Int) + ((10 ^ (s + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) :=
           Int.mul_lt_mul_of_pos_right (by omega) hpz
-      _ = ((m + 1) * ((10 ^ (k + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) := by
+      _ = ((m + 1) * ((10 ^ (s + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) := by
           rw [Int.add_mul m 1, Int.one_mul]
-      _ = (m + 1) * (((10 ^ p : Nat) : Int) * ((10 ^ (k + 1) : Nat) : Int)) := by
-          rw [Int.mul_assoc, Int.mul_comm ((10 ^ (k + 1) : Nat) : Int)]
+      _ = (m + 1) * (((10 ^ p : Nat) : Int) * ((10 ^ (s + 1) : Nat) : Int)) := by
+          rw [Int.mul_assoc, Int.mul_comm ((10 ^ (s + 1) : Nat) : Int)]
 
-private def nonDecRatStep (m : Int) (p k : Nat) : Rat :=
-  mkRat (m * ((3 ^ (k + 1) : Nat) : Int) + 1) (10 ^ p * 3 ^ (k + 1))
+private def nonDecRatStep (m : Int) (p K k : Nat) : Rat :=
+  mkRat (m * ((3 * (K + 1) : Nat) : Int) + ((3 * k + 1 : Nat) : Int)) (10 ^ p * (3 * (K + 1)))
 
 private theorem dvd_of_three_dvd_mul {a b : Nat} (h : 3 ∣ a * b) (hb : ¬ 3 ∣ b) : 3 ∣ a := by
   have ha : a % 3 = 0 ∨ a % 3 = 1 ∨ a % 3 = 2 := by omega
@@ -591,37 +593,37 @@ private theorem dvd_of_three_dvd_mul {a b : Nat} (h : 3 ∣ a * b) (hb : ¬ 3 �
     · rw [h2, hb1] at hmod; cases hmod
     · rw [h2, hb2] at hmod; cases hmod
 
-private theorem nonDecRatStep_not_decimal (m : Int) (p k : Nat) :
-    ¬ DecimalValue (nonDecRatStep m p k) := by
+private theorem nonDecRatStep_not_decimal (m : Int) (p K k : Nat) :
+    ¬ DecimalValue (nonDecRatStep m p K k) := by
   intro hdec
   rcases hdec with ⟨c, j, heq⟩
-  have hj : (nonDecRatStep m p k).den ∣ 10 ^ j := by
+  have hj : (nonDecRatStep m p K k).den ∣ 10 ^ j := by
     rw [heq, Rat.den_mkRat, ite_eq_right (Nat.ne_of_gt (ten_pow_pos j))]
     exact ⟨_, (Nat.div_mul_cancel (Nat.gcd_dvd_left _ _)).symm⟩
-  have h3not : ¬ (3 ∣ (m * ((3 ^ (k + 1) : Nat) : Int) + 1).natAbs) := by
+  have h3not : ¬ (3 ∣ (m * ((3 * (K + 1) : Nat) : Int) + ((3 * k + 1 : Nat) : Int)).natAbs) := by
     intro hd
-    have h3i := nat_dvd_natAbs_to_int hd
-    have hpow : ((3 ^ (k + 1) : Nat) : Int) = ((3 ^ k : Nat) : Int) * 3 := by
-      exact_mod_cast Nat.pow_succ 3 k
-    rw [hpow, ← Int.mul_assoc] at h3i
-    obtain ⟨t, ht⟩ := h3i
+    obtain ⟨t, ht⟩ := nat_dvd_natAbs_to_int hd
+    have hmul : ((3 * (K + 1) : Nat) : Int) = 3 * ((K + 1 : Nat) : Int) := by exact_mod_cast rfl
+    have hadd : ((3 * k + 1 : Nat) : Int) = 3 * (k : Int) + 1 := by exact_mod_cast rfl
+    rw [hmul, hadd, ← Int.mul_assoc, Int.mul_comm m 3, Int.mul_assoc] at ht
     omega
-  have hcop3g : ¬ (3 ∣ (10 ^ p * 3 ^ (k + 1)).gcd (m * ((3 ^ (k + 1) : Nat) : Int) + 1).natAbs) :=
+  have hcop3g : ¬ (3 ∣ (10 ^ p * (3 * (K + 1))).gcd (m * ((3 * (K + 1) : Nat) : Int) + ((3 * k + 1 : Nat) : Int)).natAbs) :=
     fun hd => h3not (Nat.dvd_trans hd (Nat.gcd_dvd_right ..))
-  have h3inD : 3 ∣ 10 ^ p * 3 ^ (k + 1) := by
-    refine ⟨10 ^ p * 3 ^ k, ?_⟩
-    rw [Nat.pow_succ, Nat.mul_comm 3, Nat.mul_assoc]
-  have hdenEq : (nonDecRatStep m p k).den =
-      (10 ^ p * 3 ^ (k + 1)) / (10 ^ p * 3 ^ (k + 1)).gcd (m * ((3 ^ (k + 1) : Nat) : Int) + 1).natAbs := by
+  have h3inD : 3 ∣ 10 ^ p * (3 * (K + 1)) :=
+    ⟨10 ^ p * (K + 1), by rw [Nat.mul_left_comm]⟩
+  have hdpos : 0 < 10 ^ p * (3 * (K + 1)) := Nat.mul_pos (ten_pow_pos p) (by omega)
+  have hdenEq : (nonDecRatStep m p K k).den =
+      (10 ^ p * (3 * (K + 1))) / (10 ^ p * (3 * (K + 1))).gcd
+        (m * ((3 * (K + 1) : Nat) : Int) + ((3 * k + 1 : Nat) : Int)).natAbs := by
     unfold nonDecRatStep
-    rw [Rat.den_mkRat, ite_eq_right (Nat.ne_of_gt (Nat.mul_pos (ten_pow_pos p) (three_pow_pos (k + 1))))]
-  have h3den : 3 ∣ (nonDecRatStep m p k).den := by
+    rw [Rat.den_mkRat, ite_eq_right (Nat.ne_of_gt hdpos)]
+  have h3den : 3 ∣ (nonDecRatStep m p K k).den := by
     rw [hdenEq]
-    have hmul := Nat.div_mul_cancel (Nat.gcd_dvd_left (10 ^ p * 3 ^ (k + 1))
-      (m * ((3 ^ (k + 1) : Nat) : Int) + 1).natAbs)
-    have h3prod : 3 ∣ ((10 ^ p * 3 ^ (k + 1)) /
-        (10 ^ p * 3 ^ (k + 1)).gcd (m * ((3 ^ (k + 1) : Nat) : Int) + 1).natAbs) *
-        (10 ^ p * 3 ^ (k + 1)).gcd (m * ((3 ^ (k + 1) : Nat) : Int) + 1).natAbs := by
+    have hmul := Nat.div_mul_cancel (Nat.gcd_dvd_left (10 ^ p * (3 * (K + 1)))
+      (m * ((3 * (K + 1) : Nat) : Int) + ((3 * k + 1 : Nat) : Int)).natAbs)
+    have h3prod : 3 ∣ ((10 ^ p * (3 * (K + 1))) /
+        (10 ^ p * (3 * (K + 1))).gcd (m * ((3 * (K + 1) : Nat) : Int) + ((3 * k + 1 : Nat) : Int)).natAbs) *
+        (10 ^ p * (3 * (K + 1))).gcd (m * ((3 * (K + 1) : Nat) : Int) + ((3 * k + 1 : Nat) : Int)).natAbs := by
       rwa [hmul]
     exact dvd_of_three_dvd_mul h3prod hcop3g
   have h3pow10 : 3 ∣ 10 ^ j := Nat.dvd_trans h3den hj
@@ -631,70 +633,44 @@ private theorem nonDecRatStep_not_decimal (m : Int) (p k : Nat) :
     rwa [hcop.gcd_eq_one] at hg
   omega
 
-private theorem nonDecRatStep_strictAnti (m : Int) (p : Nat) {k₁ k₂ : Nat} (hlt : k₁ < k₂) :
-    nonDecRatStep m p k₂ < nonDecRatStep m p k₁ := by
+private theorem nonDecRatStep_strictMono (m : Int) (p K : Nat) {k₁ k₂ : Nat} (hlt : k₁ < k₂) :
+    nonDecRatStep m p K k₁ < nonDecRatStep m p K k₂ := by
   unfold nonDecRatStep
-  have hd₁ : 0 < 10 ^ p * 3 ^ (k₁ + 1) := Nat.mul_pos (ten_pow_pos p) (three_pow_pos _)
-  have hd₂ : 0 < 10 ^ p * 3 ^ (k₂ + 1) := Nat.mul_pos (ten_pow_pos p) (three_pow_pos _)
-  rw [mkRat_lt_iff hd₂ hd₁]
-  have hpow : (3 : Nat) ^ (k₁ + 1) < 3 ^ (k₂ + 1) :=
-    Nat.pow_lt_pow_right (by decide : 1 < 3) (by omega)
-  have hpowI : ((3 ^ (k₁ + 1) : Nat) : Int) < ((3 ^ (k₂ + 1) : Nat) : Int) := by omega
-  have hpz : (0 : Int) < ((10 ^ p : Nat) : Int) := by have := ten_pow_pos p; omega
-  have hprod1 : ((10 ^ p * 3 ^ (k₁ + 1) : Nat) : Int) = ((10 ^ p : Nat) : Int) * ((3 ^ (k₁ + 1) : Nat) : Int) := by
-    exact_mod_cast rfl
-  have hprod2 : ((10 ^ p * 3 ^ (k₂ + 1) : Nat) : Int) = ((10 ^ p : Nat) : Int) * ((3 ^ (k₂ + 1) : Nat) : Int) := by
-    exact_mod_cast rfl
-  rw [hprod1, hprod2]
-  have hA : (m * ((3 ^ (k₂ + 1) : Nat) : Int)) * (((10 ^ p : Nat) : Int) * ((3 ^ (k₁ + 1) : Nat) : Int)) =
-      (m * ((3 ^ (k₁ + 1) : Nat) : Int)) * (((10 ^ p : Nat) : Int) * ((3 ^ (k₂ + 1) : Nat) : Int)) := by
-    have h1 : ((3 ^ (k₂ + 1) : Nat) : Int) * (((10 ^ p : Nat) : Int) * ((3 ^ (k₁ + 1) : Nat) : Int)) =
-        ((3 ^ (k₁ + 1) : Nat) : Int) * (((10 ^ p : Nat) : Int) * ((3 ^ (k₂ + 1) : Nat) : Int)) := by
-      rw [Int.mul_left_comm ((3 ^ (k₂ + 1) : Nat) : Int),
-        Int.mul_comm ((3 ^ (k₂ + 1) : Nat) : Int) ((3 ^ (k₁ + 1) : Nat) : Int),
-        ← Int.mul_left_comm]
-    rw [Int.mul_assoc m, h1, ← Int.mul_assoc m]
-  have hB : ((10 ^ p : Nat) : Int) * ((3 ^ (k₁ + 1) : Nat) : Int) <
-      ((10 ^ p : Nat) : Int) * ((3 ^ (k₂ + 1) : Nat) : Int) :=
-    Int.mul_lt_mul_of_pos_left hpowI hpz
-  rw [Int.add_mul, Int.add_mul, Int.one_mul, Int.one_mul, hA]
-  omega
+  have hd : 0 < 10 ^ p * (3 * (K + 1)) := Nat.mul_pos (ten_pow_pos p) (by omega)
+  rw [mkRat_lt_iff hd hd]
+  have hdz : (0 : Int) < ((10 ^ p * (3 * (K + 1)) : Nat) : Int) := by omega
+  exact Int.mul_lt_mul_of_pos_right (by omega) hdz
 
-private theorem nonDecRatStep_inj (m : Int) (p : Nat) {k₁ k₂ : Nat}
-    (h : nonDecRatStep m p k₁ = nonDecRatStep m p k₂) : k₁ = k₂ := by
+private theorem nonDecRatStep_inj (m : Int) (p K : Nat) {k₁ k₂ : Nat}
+    (h : nonDecRatStep m p K k₁ = nonDecRatStep m p K k₂) : k₁ = k₂ := by
   rcases Nat.lt_trichotomy k₁ k₂ with hlt | heq | hgt
-  · exact (Rat.lt_irrefl (h ▸ nonDecRatStep_strictAnti m p hlt)).elim
+  · exact (Rat.lt_irrefl (h ▸ nonDecRatStep_strictMono m p K hlt)).elim
   · exact heq
-  · exact (Rat.lt_irrefl (h ▸ nonDecRatStep_strictAnti m p hgt)).elim
+  · exact (Rat.lt_irrefl (h ▸ nonDecRatStep_strictMono m p K hgt)).elim
 
-private theorem nonDecRatStep_between (m : Int) (p k : Nat) :
-    mkRat m (10 ^ p) < nonDecRatStep m p k ∧ nonDecRatStep m p k < mkRat (m + 1) (10 ^ p) := by
+private theorem nonDecRatStep_between (m : Int) (p K k : Nat) (hk : k < K) :
+    mkRat m (10 ^ p) < nonDecRatStep m p K k ∧ nonDecRatStep m p K k < mkRat (m + 1) (10 ^ p) := by
   unfold nonDecRatStep
   have hp : 0 < (10 : Nat) ^ p := ten_pow_pos p
-  have hpk : 0 < 10 ^ p * 3 ^ (k + 1) := Nat.mul_pos hp (three_pow_pos _)
-  have hkpos : (1 : Int) < ((3 ^ (k + 1) : Nat) : Int) := by
-    have : 3 ≤ 3 ^ (k + 1) := by
-      calc 3 = 3 ^ 1 := by decide
-        _ ≤ 3 ^ (k + 1) := Nat.pow_le_pow_right (by decide) (by omega)
-    omega
+  have hpk : 0 < 10 ^ p * (3 * (K + 1)) := Nat.mul_pos hp (by omega)
   have hpz : (0 : Int) < ((10 ^ p : Nat) : Int) := by omega
-  have hm : ((10 ^ p * 3 ^ (k + 1) : Nat) : Int) = ((10 ^ p : Nat) : Int) * ((3 ^ (k + 1) : Nat) : Int) := by
+  have hm : ((10 ^ p * (3 * (K + 1)) : Nat) : Int) = ((10 ^ p : Nat) : Int) * ((3 * (K + 1) : Nat) : Int) := by
     exact_mod_cast rfl
   constructor
   · rw [mkRat_lt_iff hp hpk, hm]
-    calc m * (((10 ^ p : Nat) : Int) * ((3 ^ (k + 1) : Nat) : Int))
-        = (m * ((3 ^ (k + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) := by
+    calc m * (((10 ^ p : Nat) : Int) * ((3 * (K + 1) : Nat) : Int))
+        = (m * ((3 * (K + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) := by
           rw [Int.mul_left_comm, Int.mul_comm ((10 ^ p : Nat) : Int)]
-      _ < (m * ((3 ^ (k + 1) : Nat) : Int) + 1) * ((10 ^ p : Nat) : Int) :=
+      _ < (m * ((3 * (K + 1) : Nat) : Int) + ((3 * k + 1 : Nat) : Int)) * ((10 ^ p : Nat) : Int) :=
           Int.mul_lt_mul_of_pos_right (by omega) hpz
   · rw [mkRat_lt_iff hpk hp, hm]
-    calc (m * ((3 ^ (k + 1) : Nat) : Int) + 1) * ((10 ^ p : Nat) : Int)
-        < (m * ((3 ^ (k + 1) : Nat) : Int) + ((3 ^ (k + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) :=
+    calc (m * ((3 * (K + 1) : Nat) : Int) + ((3 * k + 1 : Nat) : Int)) * ((10 ^ p : Nat) : Int)
+        < (m * ((3 * (K + 1) : Nat) : Int) + ((3 * (K + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) :=
           Int.mul_lt_mul_of_pos_right (by omega) hpz
-      _ = ((m + 1) * ((3 ^ (k + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) := by
+      _ = ((m + 1) * ((3 * (K + 1) : Nat) : Int)) * ((10 ^ p : Nat) : Int) := by
           rw [Int.add_mul m 1, Int.one_mul]
-      _ = (m + 1) * (((10 ^ p : Nat) : Int) * ((3 ^ (k + 1) : Nat) : Int)) := by
-          rw [Int.mul_assoc, Int.mul_comm ((3 ^ (k + 1) : Nat) : Int)]
+      _ = (m + 1) * (((10 ^ p : Nat) : Int) * ((3 * (K + 1) : Nat) : Int)) := by
+          rw [Int.mul_assoc, Int.mul_comm ((3 * (K + 1) : Nat) : Int)]
 
 private def openBracket (lo hi : Rat) : Int × Nat :=
   let d := hi - lo
@@ -768,14 +744,15 @@ private theorem openBracket_spec {lo hi : Rat} (hlt : lo < hi) :
   exact ⟨h1, h2⟩
 
 def sampleProperDecBounds (K : Nat) (b : RatBounds) : List Rat :=
+  let s := pow10Above (10 * K + 1)
   match b.lower, b.upper with
-  | none, none => (List.range K).map fun k => properDecStep 0 0 k
-  | some ⟨lo, _⟩, none => (List.range K).map fun k => properDecStep (lo.floor + 1) 0 k
-  | none, some ⟨hi, _⟩ => (List.range K).map fun k => properDecStep (hi.ceil - 2) 0 k
+  | none, none => (List.range K).map fun k => properDecStep 0 0 s k
+  | some ⟨lo, _⟩, none => (List.range K).map fun k => properDecStep (lo.floor + 1) 0 s k
+  | none, some ⟨hi, _⟩ => (List.range K).map fun k => properDecStep (hi.ceil - 2) 0 s k
   | some ⟨lo, loInc⟩, some ⟨hi, hiInc⟩ =>
     if lo < hi then
       let (m, p) := openBracket lo hi
-      (List.range K).map fun k => properDecStep m p k
+      (List.range K).map fun k => properDecStep m p s k
     else if lo == hi && loInc && hiInc && checkDecimalValue lo && lo.den != 1 then
       [lo]
     else []
@@ -784,15 +761,23 @@ theorem sampleProperDecBounds_nodup (K : Nat) (b : RatBounds) :
     (sampleProperDecBounds K b).Nodup := by
   rcases b with ⟨lo, hi⟩
   cases lo <;> cases hi <;> simp only [sampleProperDecBounds]
-  · exact nodup_map_inj (properDecStep_inj 0 0) List.nodup_range
-  · rename_i hi; exact nodup_map_inj (properDecStep_inj (hi.val.ceil - 2) 0) List.nodup_range
-  · rename_i lo; exact nodup_map_inj (properDecStep_inj (lo.val.floor + 1) 0) List.nodup_range
+  · exact nodup_map_inj (properDecStep_inj 0 0 _) List.nodup_range
+  · rename_i hi; exact nodup_map_inj (properDecStep_inj (hi.val.ceil - 2) 0 _) List.nodup_range
+  · rename_i lo; exact nodup_map_inj (properDecStep_inj (lo.val.floor + 1) 0 _) List.nodup_range
   · rename_i lo hi
     split
-    · exact nodup_map_inj (properDecStep_inj _ _) List.nodup_range
+    · exact nodup_map_inj (properDecStep_inj _ _ _) List.nodup_range
     · split
       · exact List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩
       · exact List.nodup_nil
+
+private theorem properDecStep_bound_of_mem_range {K k : Nat} (hk : k ∈ List.range K) :
+    10 * k + 1 < 10 ^ (pow10Above (10 * K + 1) + 1) := by
+  have hlt : k < K := List.mem_range.mp hk
+  have hp1 : 10 * K + 1 < 10 ^ pow10Above (10 * K + 1) := pow10Above_gt (10 * K + 1)
+  have hp2 : 10 ^ pow10Above (10 * K + 1) ≤ 10 ^ (pow10Above (10 * K + 1) + 1) :=
+    Nat.pow_le_pow_right (by decide) (by omega)
+  omega
 
 theorem sampleProperDecBounds_sound (K : Nat) (b : RatBounds) {q : Rat}
     (hq : q ∈ sampleProperDecBounds K b) :
@@ -800,40 +785,43 @@ theorem sampleProperDecBounds_sound (K : Nat) (b : RatBounds) {q : Rat}
   rcases b with ⟨lo, hi⟩
   cases lo <;> cases hi <;> simp only [sampleProperDecBounds] at hq
   · obtain ⟨k, _, rfl⟩ := List.mem_map.mp hq
-    exact ⟨⟨trivial, trivial⟩, properDecStep_isProperDec 0 0 k⟩
+    exact ⟨⟨trivial, trivial⟩, properDecStep_isProperDec 0 0 _ k⟩
   · rename_i hi
-    obtain ⟨k, _, rfl⟩ := List.mem_map.mp hq
-    have hlt := (properDecStep_between (hi.val.ceil - 2) 0 k).2
+    obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hq
+    have hlt := (properDecStep_between (hi.val.ceil - 2) 0 _ k (properDecStep_bound_of_mem_range hk)).2
     have htop : mkRat (hi.val.ceil - 2 + 1) (10 ^ 0) < hi.val := by
       have : mkRat (hi.val.ceil - 2 + 1) (10 ^ 0) = Rat.ofInt (hi.val.ceil - 1) := by
         apply Rat.ext <;> simp [Rat.num_mkRat, Rat.den_mkRat]; omega
       rw [this]
       exact Rat.lt_ceil_iff.mp (by omega)
-    have hqlt : properDecStep (hi.val.ceil - 2) 0 k < hi.val := rat_lt_trans hlt htop
-    refine ⟨⟨trivial, ?_⟩, properDecStep_isProperDec _ 0 k⟩
+    have hqlt : properDecStep (hi.val.ceil - 2) 0 (pow10Above (10 * K + 1)) k < hi.val := rat_lt_trans hlt htop
+    refine ⟨⟨trivial, ?_⟩, properDecStep_isProperDec _ 0 _ k⟩
     cases hi.inclusive <;> simp [RatEndpoint.holdsUpper, hqlt, Rat.le_of_lt hqlt]
   · rename_i lo
-    obtain ⟨k, _, rfl⟩ := List.mem_map.mp hq
-    have hgt := (properDecStep_between (lo.val.floor + 1) 0 k).1
+    obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hq
+    have hgt := (properDecStep_between (lo.val.floor + 1) 0 _ k (properDecStep_bound_of_mem_range hk)).1
     have hbot : lo.val < mkRat (lo.val.floor + 1) (10 ^ 0) := by
       have : mkRat (lo.val.floor + 1) (10 ^ 0) = Rat.ofInt (lo.val.floor + 1) := by
         apply Rat.ext <;> simp [Rat.num_mkRat, Rat.den_mkRat]
       rw [this]
       exact Rat.lt_floor_add_one lo.val
-    have hqgt : lo.val < properDecStep (lo.val.floor + 1) 0 k := rat_lt_trans hbot hgt
-    refine ⟨⟨?_, trivial⟩, properDecStep_isProperDec _ 0 k⟩
+    have hqgt : lo.val < properDecStep (lo.val.floor + 1) 0 (pow10Above (10 * K + 1)) k := rat_lt_trans hbot hgt
+    refine ⟨⟨?_, trivial⟩, properDecStep_isProperDec _ 0 _ k⟩
     cases lo.inclusive <;> simp [RatEndpoint.holdsLower, hqgt, Rat.le_of_lt hqgt]
   · rename_i lo hi
     split at hq
     · rename_i hlt
-      obtain ⟨k, _, rfl⟩ := List.mem_map.mp hq
+      obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hq
       have hbr := openBracket_spec hlt
-      have hbt := properDecStep_between (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 k
-      have hlo : lo.val < properDecStep (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 k :=
+      have hbt := properDecStep_between (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 _ k
+        (properDecStep_bound_of_mem_range hk)
+      have hlo : lo.val < properDecStep (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2
+          (pow10Above (10 * K + 1)) k :=
         rat_lt_trans hbr.1 hbt.1
-      have hhi : properDecStep (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 k < hi.val :=
+      have hhi : properDecStep (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2
+          (pow10Above (10 * K + 1)) k < hi.val :=
         rat_lt_trans hbt.2 hbr.2
-      refine ⟨⟨?_, ?_⟩, properDecStep_isProperDec _ _ k⟩
+      refine ⟨⟨?_, ?_⟩, properDecStep_isProperDec _ _ _ k⟩
       · cases lo.inclusive <;> simp [RatEndpoint.holdsLower, hlo, Rat.le_of_lt hlo]
       · cases hi.inclusive <;> simp [RatEndpoint.holdsUpper, hhi, Rat.le_of_lt hhi]
     · split at hq
@@ -897,13 +885,13 @@ theorem sampleProperDecBounds_complete_of_lt (K : Nat) (b : RatBounds)
 
 def sampleNonDecRatBounds (K : Nat) (b : RatBounds) : List Rat :=
   match b.lower, b.upper with
-  | none, none => (List.range K).map fun k => nonDecRatStep 0 0 k
-  | some ⟨lo, _⟩, none => (List.range K).map fun k => nonDecRatStep (lo.floor + 1) 0 k
-  | none, some ⟨hi, _⟩ => (List.range K).map fun k => nonDecRatStep (hi.ceil - 2) 0 k
+  | none, none => (List.range K).map fun k => nonDecRatStep 0 0 K k
+  | some ⟨lo, _⟩, none => (List.range K).map fun k => nonDecRatStep (lo.floor + 1) 0 K k
+  | none, some ⟨hi, _⟩ => (List.range K).map fun k => nonDecRatStep (hi.ceil - 2) 0 K k
   | some ⟨lo, loInc⟩, some ⟨hi, hiInc⟩ =>
     if lo < hi then
       let (m, p) := openBracket lo hi
-      (List.range K).map fun k => nonDecRatStep m p k
+      (List.range K).map fun k => nonDecRatStep m p K k
     else if lo == hi && loInc && hiInc && !checkDecimalValue lo then
       [lo]
     else []
@@ -912,12 +900,12 @@ theorem sampleNonDecRatBounds_nodup (K : Nat) (b : RatBounds) :
     (sampleNonDecRatBounds K b).Nodup := by
   rcases b with ⟨lo, hi⟩
   cases lo <;> cases hi <;> simp only [sampleNonDecRatBounds]
-  · exact nodup_map_inj (nonDecRatStep_inj 0 0) List.nodup_range
-  · rename_i hi; exact nodup_map_inj (nonDecRatStep_inj (hi.val.ceil - 2) 0) List.nodup_range
-  · rename_i lo; exact nodup_map_inj (nonDecRatStep_inj (lo.val.floor + 1) 0) List.nodup_range
+  · exact nodup_map_inj (nonDecRatStep_inj 0 0 K) List.nodup_range
+  · rename_i hi; exact nodup_map_inj (nonDecRatStep_inj (hi.val.ceil - 2) 0 K) List.nodup_range
+  · rename_i lo; exact nodup_map_inj (nonDecRatStep_inj (lo.val.floor + 1) 0 K) List.nodup_range
   · rename_i lo hi
     split
-    · exact nodup_map_inj (nonDecRatStep_inj _ _) List.nodup_range
+    · exact nodup_map_inj (nonDecRatStep_inj _ _ K) List.nodup_range
     · split
       · exact List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩
       · exact List.nodup_nil
@@ -928,40 +916,41 @@ theorem sampleNonDecRatBounds_sound (K : Nat) (b : RatBounds) {q : Rat}
   rcases b with ⟨lo, hi⟩
   cases lo <;> cases hi <;> simp only [sampleNonDecRatBounds] at hq
   · obtain ⟨k, _, rfl⟩ := List.mem_map.mp hq
-    exact ⟨⟨trivial, trivial⟩, nonDecRatStep_not_decimal 0 0 k⟩
+    exact ⟨⟨trivial, trivial⟩, nonDecRatStep_not_decimal 0 0 K k⟩
   · rename_i hi
-    obtain ⟨k, _, rfl⟩ := List.mem_map.mp hq
-    have hlt := (nonDecRatStep_between (hi.val.ceil - 2) 0 k).2
+    obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hq
+    have hlt := (nonDecRatStep_between (hi.val.ceil - 2) 0 K k (List.mem_range.mp hk)).2
     have htop : mkRat (hi.val.ceil - 2 + 1) (10 ^ 0) < hi.val := by
       have : mkRat (hi.val.ceil - 2 + 1) (10 ^ 0) = Rat.ofInt (hi.val.ceil - 1) := by
         apply Rat.ext <;> simp [Rat.num_mkRat, Rat.den_mkRat]; omega
       rw [this]
       exact Rat.lt_ceil_iff.mp (by omega)
-    have hqlt : nonDecRatStep (hi.val.ceil - 2) 0 k < hi.val := rat_lt_trans hlt htop
-    refine ⟨⟨trivial, ?_⟩, nonDecRatStep_not_decimal _ 0 k⟩
+    have hqlt : nonDecRatStep (hi.val.ceil - 2) 0 K k < hi.val := rat_lt_trans hlt htop
+    refine ⟨⟨trivial, ?_⟩, nonDecRatStep_not_decimal _ 0 K k⟩
     cases hi.inclusive <;> simp [RatEndpoint.holdsUpper, hqlt, Rat.le_of_lt hqlt]
   · rename_i lo
-    obtain ⟨k, _, rfl⟩ := List.mem_map.mp hq
-    have hgt := (nonDecRatStep_between (lo.val.floor + 1) 0 k).1
+    obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hq
+    have hgt := (nonDecRatStep_between (lo.val.floor + 1) 0 K k (List.mem_range.mp hk)).1
     have hbot : lo.val < mkRat (lo.val.floor + 1) (10 ^ 0) := by
       have : mkRat (lo.val.floor + 1) (10 ^ 0) = Rat.ofInt (lo.val.floor + 1) := by
         apply Rat.ext <;> simp [Rat.num_mkRat, Rat.den_mkRat]
       rw [this]
       exact Rat.lt_floor_add_one lo.val
-    have hqgt : lo.val < nonDecRatStep (lo.val.floor + 1) 0 k := rat_lt_trans hbot hgt
-    refine ⟨⟨?_, trivial⟩, nonDecRatStep_not_decimal _ 0 k⟩
+    have hqgt : lo.val < nonDecRatStep (lo.val.floor + 1) 0 K k := rat_lt_trans hbot hgt
+    refine ⟨⟨?_, trivial⟩, nonDecRatStep_not_decimal _ 0 K k⟩
     cases lo.inclusive <;> simp [RatEndpoint.holdsLower, hqgt, Rat.le_of_lt hqgt]
   · rename_i lo hi
     split at hq
     · rename_i hlt
-      obtain ⟨k, _, rfl⟩ := List.mem_map.mp hq
+      obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hq
       have hbr := openBracket_spec hlt
-      have hbt := nonDecRatStep_between (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 k
-      have hlo : lo.val < nonDecRatStep (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 k :=
+      have hbt := nonDecRatStep_between (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 K k
+        (List.mem_range.mp hk)
+      have hlo : lo.val < nonDecRatStep (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 K k :=
         rat_lt_trans hbr.1 hbt.1
-      have hhi : nonDecRatStep (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 k < hi.val :=
+      have hhi : nonDecRatStep (openBracket lo.val hi.val).1 (openBracket lo.val hi.val).2 K k < hi.val :=
         rat_lt_trans hbt.2 hbr.2
-      refine ⟨⟨?_, ?_⟩, nonDecRatStep_not_decimal _ _ k⟩
+      refine ⟨⟨?_, ?_⟩, nonDecRatStep_not_decimal _ _ K k⟩
       · cases lo.inclusive <;> simp [RatEndpoint.holdsLower, hlo, Rat.le_of_lt hlo]
       · cases hi.inclusive <;> simp [RatEndpoint.holdsUpper, hhi, Rat.le_of_lt hhi]
     · split at hq

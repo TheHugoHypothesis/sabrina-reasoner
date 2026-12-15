@@ -490,6 +490,101 @@ theorem orderedDateCandidates_cover {K : Nat} {pos neg : List DataRange}
     have hq := sampleProperDecSet_complete_of_lt K rs hlen hex hvalid.1 hd
     exact hsub (List.mem_append_right _ (List.mem_map_of_mem hq))
 
+def isFloatAtom (format : FloatFormat) : DataRange → Bool
+  | .datatype t => t == floatName format
+  | .restriction t _ => t == floatName format
+  | _ => false
+
+def floatSpecialValues (format : FloatFormat) : List Value :=
+  [.negZero, .posZero, .negInf, .posInf, .nan].map (packFloat format)
+
+/-- Decide whether a `xsd:float` or `xsd:double`-constrained partial Venn cell `(pos, neg)`
+    is empty, pruning contradictory ordered float/double interval combinations early. -/
+def floatPartitionEmpty (format : FloatFormat) (pos neg : List DataRange) : Bool :=
+  pos.any (isFloatAtom format) &&
+  (floatSpecialValues format).all (fun v => !evalWiderPartition pos neg v) &&
+  (axisCell (floatAxis format) pos neg).all fun b => !isNonEmptyRatBounds b
+
+theorem isFloatAtom_ne_literal {format : FloatFormat} {a : DataRange}
+    (h : isFloatAtom format a = true) : a ≠ .datatype literalDatatype := by
+  intro he; subst he
+  cases format
+  · have hf : isFloatAtom .binary32 (.datatype literalDatatype) = false := by decide
+    rw [hf] at h; cases h
+  · have hf : isFloatAtom .binary64 (.datatype literalDatatype) = false := by decide
+    rw [hf] at h; cases h
+
+theorem floatPartitionEmpty_sound_of_float {format : FloatFormat} {pos neg : List DataRange}
+    (hspec : (floatSpecialValues format).all (fun v => !evalWiderPartition pos neg v) = true)
+    (hnoPt : (axisCell (floatAxis format) pos neg).all (fun b => !isNonEmptyRatBounds b) = true)
+    {f : FloatVal} (hfC : format.contains f) :
+    evalWiderPartition pos neg (packFloat format f) = false := by
+  simp only [List.all_eq_true, Bool.not_eq_true'] at hspec hnoPt
+  cases hev : evalWiderPartition pos neg (packFloat format f) with
+  | false => rfl
+  | true =>
+    exfalso
+    cases f with
+    | finite q =>
+      obtain ⟨b, hbMem, hbCon⟩ := (axisCell_iff _ pos neg q _ (floatAxis_iff format q hfC)).mpr hev
+      have hne := isNonEmptyRatBounds_of_contains hbCon
+      rw [hnoPt b hbMem] at hne; cases hne
+    | negZero =>
+      have h := hspec (packFloat format .negZero) (by simp [floatSpecialValues])
+      rw [hev] at h; cases h
+    | posZero =>
+      have h := hspec (packFloat format .posZero) (by simp [floatSpecialValues])
+      rw [hev] at h; cases h
+    | negInf =>
+      have h := hspec (packFloat format .negInf) (by simp [floatSpecialValues])
+      rw [hev] at h; cases h
+    | posInf =>
+      have h := hspec (packFloat format .posInf) (by simp [floatSpecialValues])
+      rw [hev] at h; cases h
+    | nan =>
+      have h := hspec (packFloat format .nan) (by simp [floatSpecialValues])
+      rw [hev] at h; cases h
+
+theorem isFloatAtom_checkValue_binary32 {a : DataRange} {v : Value}
+    (hf : isFloatAtom .binary32 a = true) (hev : evalWiderAtom a v = true) :
+    checkValue (xsd "float") v = true := by
+  cases a with
+  | datatype t =>
+    simp only [isFloatAtom, floatName, beq_iff_eq] at hf; subst hf
+    have hne : xsd "float" ≠ literalDatatype := by decide
+    simpa [evalWiderAtom, hne] using hev
+  | restriction t fs =>
+    simp only [isFloatAtom, floatName, beq_iff_eq] at hf; subst hf
+    exact (Bool.and_eq_true_iff.mp hev).1
+  | _ => simp [isFloatAtom] at hf
+
+theorem isFloatAtom_checkValue_binary64 {a : DataRange} {v : Value}
+    (hf : isFloatAtom .binary64 a = true) (hev : evalWiderAtom a v = true) :
+    checkValue (xsd "double") v = true := by
+  cases a with
+  | datatype t =>
+    simp only [isFloatAtom, floatName, beq_iff_eq] at hf; subst hf
+    have hne : xsd "double" ≠ literalDatatype := by decide
+    simpa [evalWiderAtom, hne] using hev
+  | restriction t fs =>
+    simp only [isFloatAtom, floatName, beq_iff_eq] at hf; subst hf
+    exact (Bool.and_eq_true_iff.mp hev).1
+  | _ => simp [isFloatAtom] at hf
+
+theorem floatPartitionEmpty_sound_binary32 {pos neg : List DataRange}
+    (hspec : (floatSpecialValues .binary32).all (fun v => !evalWiderPartition pos neg v) = true)
+    (hnoPt : (axisCell (floatAxis .binary32) pos neg).all (fun b => !isNonEmptyRatBounds b) = true)
+    {f : FloatVal} (hfC : FloatFormat.binary32.contains f) :
+    evalWiderPartition pos neg (.float f) = false :=
+  floatPartitionEmpty_sound_of_float (format := .binary32) hspec hnoPt hfC
+
+theorem floatPartitionEmpty_sound_binary64 {pos neg : List DataRange}
+    (hspec : (floatSpecialValues .binary64).all (fun v => !evalWiderPartition pos neg v) = true)
+    (hnoPt : (axisCell (floatAxis .binary64) pos neg).all (fun b => !isNonEmptyRatBounds b) = true)
+    {f : FloatVal} (hfC : FloatFormat.binary64.contains f) :
+    evalWiderPartition pos neg (.double f) = false :=
+  floatPartitionEmpty_sound_of_float (format := .binary64) hspec hnoPt hfC
+
 #print axioms orderedFloatCandidates_cover
 #print axioms orderedDateCandidates_cover
 

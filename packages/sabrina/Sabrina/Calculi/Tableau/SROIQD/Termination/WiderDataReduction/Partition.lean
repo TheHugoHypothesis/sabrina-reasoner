@@ -634,7 +634,7 @@ def intBoundsHasPoint (b : IntegerBounds) : Bool :=
 /-- Decide whether an integer-constrained partial Venn cell `(pos, neg)` has an empty
     integer interval set (`foldSubtractBounds`). Avoids $2^N$ blowup across ordered
     integer restrictions (e.g. `≤ 3, > 3, ≤ 8, > 8, ...`). -/
-def intPartitionEmpty (pos neg : List DataRange) : Bool :=
+def intPartitionEmptyCore (pos neg : List DataRange) : Bool :=
   pos.any isIntNumAtom &&
   let posBounds := pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds
   let base : IntegerBounds := posBounds.foldr IntegerBounds.intersect {}
@@ -647,13 +647,13 @@ private theorem isIntNumAtom_ne_literal {a : DataRange} (h : isIntNumAtom a = tr
   have hf : isIntNumAtom (.datatype literalDatatype) = false := by decide
   rw [hf] at h; cases h
 
-theorem intPartitionEmpty_sound {pos neg : List DataRange}
+theorem intPartitionEmptyCore_sound {pos neg : List DataRange}
     (hp : ∀ a ∈ pos, isWiderExactAtom a = true)
     (hn : ∀ a ∈ neg, isWiderExactAtom a = true)
-    (hemp : intPartitionEmpty pos neg = true) :
+    (hemp : intPartitionEmptyCore pos neg = true) :
     (∃ a ∈ pos, a ≠ .datatype literalDatatype) ∧
     ∀ v : Value, evalWiderPartition pos neg v = false := by
-  unfold intPartitionEmpty at hemp
+  unfold intPartitionEmptyCore at hemp
   simp only [Bool.and_eq_true, List.any_eq_true, List.all_eq_true, Bool.not_eq_true'] at hemp
   obtain ⟨⟨a₀, ha₀, ha₀Int⟩, hnoPt⟩ := hemp
   refine ⟨⟨a₀, ha₀, isIntNumAtom_ne_literal ha₀Int⟩, fun v => ?_⟩
@@ -757,6 +757,195 @@ theorem intPartitionEmpty_sound {pos neg : List DataRange}
           simp only [IntegerBounds.contains, Option.elim_some] at hbCon
           exact decide_eq_true (Int.le_trans hbCon.1 hbCon.2)
         rw [hnoPt b hbMem] at hpt; cases hpt
+
+def isDecNumAtom (a : DataRange) : Bool :=
+  match extractNumAtom a with
+  | some (.dec, _) => true
+  | _ => false
+
+private theorem isDecNumAtom_ne_literal {a : DataRange} (h : isDecNumAtom a = true) :
+    a ≠ .datatype literalDatatype := by
+  intro he; subst he
+  have hf : isDecNumAtom (.datatype literalDatatype) = false := by decide
+  rw [hf] at h; cases h
+
+/-- Decide whether a decimal-constrained partial Venn cell `(pos, neg)` has an empty
+    rational interval set (`foldSubtractRatBounds`). Avoids $2^N$ blowup across ordered
+    `xsd:decimal` restrictions. -/
+def decPartitionEmpty (pos neg : List DataRange) : Bool :=
+  pos.any isDecNumAtom &&
+  let posBounds := pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b
+  let base : RatBounds := posBounds.foldr RatBounds.intersect {}
+  let negBounds := neg.filterMap fun a =>
+    match extractNumAtom a with
+    | some (.dec, b) | some (.rat, b) => some b
+    | _ => none
+  (foldSubtractRatBounds [base] negBounds).all fun b => !isNonEmptyRatBounds b
+
+theorem decPartitionEmpty_sound {pos neg : List DataRange}
+    (hp : ∀ a ∈ pos, isWiderExactAtom a = true)
+    (hn : ∀ a ∈ neg, isWiderExactAtom a = true)
+    (hemp : decPartitionEmpty pos neg = true) :
+    (∃ a ∈ pos, a ≠ .datatype literalDatatype) ∧
+    ∀ v : Value, evalWiderPartition pos neg v = false := by
+  unfold decPartitionEmpty at hemp
+  simp only [Bool.and_eq_true, List.any_eq_true, List.all_eq_true, Bool.not_eq_true'] at hemp
+  obtain ⟨⟨a₀, ha₀, ha₀Dec⟩, hnoPt⟩ := hemp
+  refine ⟨⟨a₀, ha₀, isDecNumAtom_ne_literal ha₀Dec⟩, fun v => ?_⟩
+  cases hev : evalWiderPartition pos neg v with
+  | false => rfl
+  | true =>
+    exfalso
+    obtain ⟨hposEv, hnegEv⟩ := Bool.and_eq_true_iff.mp hev
+    have hposA : ∀ a ∈ pos, evalWiderAtom a v = true := List.all_eq_true.mp hposEv
+    have hnegA : ∀ a ∈ neg, evalWiderAtom a v = false := fun a ha => by
+      simpa [Bool.not_eq_true'] using List.all_eq_true.mp hnegEv a ha
+    cases hex₀ : extractNumAtom a₀ with
+    | none => simp [isDecNumAtom, hex₀] at ha₀Dec
+    | some kb₀ =>
+      rcases kb₀ with ⟨k₀, b₀⟩
+      cases k₀ with
+      | int | rat => simp [isDecNumAtom, hex₀] at ha₀Dec
+      | dec =>
+        have hnotIrr : ∀ q, v ≠ .irrational q := by
+          intro q hq; subst hq
+          have ha₀E := hposA a₀ ha₀
+          have hnbNotReal : ∀ t, numericBase t = some (.dec, b₀) → t ≠ owlReal := by
+            intro t ht hr; subst hr; simp [numericBase, owlReal, owlRational, xsd] at ht
+          cases a₀ with
+          | datatype t =>
+            simp only [extractNumAtom] at hex₀
+            have hneLit : t ≠ literalDatatype := fun h => isDecNumAtom_ne_literal ha₀Dec (congrArg DataRange.datatype h)
+            simp only [evalWiderAtom, beq_false_of_ne hneLit] at ha₀E
+            have hvs := (checkValue_iff t (.irrational q)).mp ha₀E
+            have hr := ((valueSpace_irrational_iff t q).mp hvs).1
+            exact hnbNotReal t hex₀ hr
+          | restriction t fs =>
+            simp only [extractNumAtom, Option.bind_eq_bind] at hex₀
+            cases hnb : numericBase t with
+            | none => simp [hnb] at hex₀
+            | some kb' =>
+              cases hfb : foldRatFacetBounds kb'.2 fs with
+              | none => simp [hnb, hfb] at hex₀
+              | some b'' =>
+                simp [hnb, hfb] at hex₀
+                obtain ⟨hk', _⟩ := hex₀
+                have hcv := (Bool.and_eq_true_iff.mp ha₀E).1
+                have hvs := (checkValue_iff t (.irrational q)).mp hcv
+                have hr := ((valueSpace_irrational_iff t q).mp hvs).1
+                subst hr; simp [numericBase, owlReal, owlRational, xsd] at hnb
+                cases hnb; cases hk'
+          | _ => simp [extractNumAtom] at hex₀
+        have hi₀ := (extractNumAtom_iff hex₀ observationInterpretation v hnotIrr).mp
+          ((evalWiderAtom_iff (hp a₀ ha₀) observationInterpretation v).mp (hposA a₀ ha₀))
+        obtain ⟨q, rfl, hqDec, _⟩ := hi₀
+        have hposB : ∀ b ∈ (pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b),
+            b.contains q := by
+          intro b hb
+          obtain ⟨a, ha, hab⟩ := List.mem_filterMap.mp hb
+          cases hex : extractNumAtom a with
+          | none => rw [hex] at hab; simp at hab
+          | some kb =>
+            rw [hex] at hab; simp only [Option.map_some, Option.some.injEq] at hab; subst hab
+            have hi := (extractNumAtom_iff hex observationInterpretation (.number q) hnotIrr).mp
+              ((evalWiderAtom_iff (hp a ha) observationInterpretation (.number q)).mp (hposA a ha))
+            obtain ⟨q', hqq', _, hbc⟩ := hi
+            cases Value.number.inj hqq'
+            exact hbc
+        have hnegB : ∀ b ∈ (neg.filterMap fun a =>
+            match extractNumAtom a with
+            | some (.dec, b) | some (.rat, b) => some b
+            | _ => none), ¬ b.contains q := by
+          intro b hb hcon
+          obtain ⟨a, ha, hab⟩ := List.mem_filterMap.mp hb
+          cases hex : extractNumAtom a with
+          | none => rw [hex] at hab; simp at hab
+          | some kb =>
+            rcases kb with ⟨k, kb⟩
+            cases k with
+            | int => rw [hex] at hab; simp at hab
+            | dec =>
+              rw [hex] at hab; simp only [Option.some.injEq] at hab; subst hab
+              have hdh := (extractNumAtom_iff hex observationInterpretation (.number q) hnotIrr).mpr
+                ⟨q, rfl, hqDec, hcon⟩
+              have hevA := (evalWiderAtom_iff (hn a ha) observationInterpretation (.number q)).mpr hdh
+              rw [hnegA a ha] at hevA; cases hevA
+            | rat =>
+              rw [hex] at hab; simp only [Option.some.injEq] at hab; subst hab
+              have hdh := (extractNumAtom_iff hex observationInterpretation (.number q) hnotIrr).mpr
+                ⟨q, rfl, trivial, hcon⟩
+              have hevA := (evalWiderAtom_iff (hn a ha) observationInterpretation (.number q)).mpr hdh
+              rw [hnegA a ha] at hevA; cases hevA
+        have hbase : ((pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b).foldr
+            RatBounds.intersect {}).contains q :=
+          (foldr_intersect_rat_iff _ _).mpr hposB
+        have hexB : ∃ b ∈ foldSubtractRatBounds
+            [((pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b).foldr
+              RatBounds.intersect {})]
+            (neg.filterMap fun a =>
+              match extractNumAtom a with
+              | some (.dec, b) | some (.rat, b) => some b
+              | _ => none),
+            b.contains q :=
+          (mem_foldSubtractRatBounds_iff _ _ _).mpr ⟨⟨_, List.mem_singleton_self _, hbase⟩, hnegB⟩
+        obtain ⟨b, hbMem, hbCon⟩ := hexB
+        have hpt := isNonEmptyRatBounds_of_contains hbCon
+        rw [hnoPt b hbMem] at hpt; cases hpt
+
+private theorem floatPartitionEmpty_sound {format : FloatFormat} {pos neg : List DataRange}
+    (hemp : floatPartitionEmpty format pos neg = true) :
+    (∃ a ∈ pos, a ≠ .datatype literalDatatype) ∧
+    ∀ v : Value, evalWiderPartition pos neg v = false := by
+  unfold floatPartitionEmpty at hemp
+  simp only [Bool.and_eq_true, List.any_eq_true] at hemp
+  obtain ⟨⟨⟨a₀, ha₀, ha₀F⟩, hspec⟩, hnoPt⟩ := hemp
+  refine ⟨⟨a₀, ha₀, isFloatAtom_ne_literal ha₀F⟩, fun v => ?_⟩
+  cases hev : evalWiderPartition pos neg v with
+  | false => rfl
+  | true =>
+    exfalso
+    have hposA := List.all_eq_true.mp (Bool.and_eq_true_iff.mp hev).1 a₀ ha₀
+    cases format with
+    | binary32 =>
+      have hchk := isFloatAtom_checkValue_binary32 ha₀F hposA
+      have hfam := checkValue_family (t := xsd "float") (f := .float) (by decide) hchk
+      cases v with
+      | float f =>
+        have hc := ((valueSpace_float_iff (xsd "float") f).mp ((checkValue_iff _ _).mp hchk)).2
+        have hfl := floatPartitionEmpty_sound_binary32 hspec hnoPt hc
+        rw [hev] at hfl; cases hfl
+      | _ => simp [valueFamily] at hfam
+    | binary64 =>
+      have hchk := isFloatAtom_checkValue_binary64 ha₀F hposA
+      have hfam := checkValue_family (t := xsd "double") (f := .double) (by decide) hchk
+      cases v with
+      | double f =>
+        have hc := ((valueSpace_double_iff (xsd "double") f).mp ((checkValue_iff _ _).mp hchk)).2
+        have hfl := floatPartitionEmpty_sound_binary64 hspec hnoPt hc
+        rw [hev] at hfl; cases hfl
+      | _ => simp [valueFamily] at hfam
+
+/-- Decide whether an ordered-interval partial Venn cell `(pos, neg)` is empty across
+    integer, decimal, float, or double restrictions. -/
+def intPartitionEmpty (pos neg : List DataRange) : Bool :=
+  intPartitionEmptyCore pos neg ||
+  decPartitionEmpty pos neg ||
+  floatPartitionEmpty .binary32 pos neg ||
+  floatPartitionEmpty .binary64 pos neg
+
+theorem intPartitionEmpty_sound {pos neg : List DataRange}
+    (hp : ∀ a ∈ pos, isWiderExactAtom a = true)
+    (hn : ∀ a ∈ neg, isWiderExactAtom a = true)
+    (hemp : intPartitionEmpty pos neg = true) :
+    (∃ a ∈ pos, a ≠ .datatype literalDatatype) ∧
+    ∀ v : Value, evalWiderPartition pos neg v = false := by
+  unfold intPartitionEmpty at hemp
+  simp only [Bool.or_eq_true] at hemp
+  rcases hemp with ((hi | hd) | hf) | hdbl
+  · exact intPartitionEmptyCore_sound hp hn hi
+  · exact decPartitionEmpty_sound hp hn hd
+  · exact floatPartitionEmpty_sound hf
+  · exact floatPartitionEmpty_sound hdbl
 
 /-- Decide whether placing `a` into `pos` is consistent with existing `(pos, neg)`
     under disjoint datatype families, subtype chains, integer intervals, and finite `oneOf` sets. -/
