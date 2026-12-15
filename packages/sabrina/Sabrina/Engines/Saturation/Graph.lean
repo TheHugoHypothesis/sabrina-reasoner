@@ -980,10 +980,11 @@ def emitPathConclusions (p : PathConsequences) (lt : LogTables) (st : State)
     if lbls.isEmpty then (st, log)
     else
       let lab := st.labels.getD u {}
-      let (wq', newLbls) := lbls.foldl (init := (st.queue, #[])) fun (wq, nl) lbl =>
+      let (wq, st0) := st.takeQueue
+      let (wq', newLbls) := lbls.foldl (init := (wq, #[])) fun (wq, nl) lbl =>
         if !lab.contains lbl then (wq.push u lbl, nl.push lbl) else (wq, nl)
-      let log' := emitPathConclusions p lt st u state f newLbls log
-      ({ st with queue := wq' }, log')
+      let log' := emitPathConclusions p lt st0 u state f newLbls log
+      ({ st0 with queue := wq' }, log')
 
 def PathConsequences.stepBack (p : PathConsequences) (lt : LogTables) (st : State)
     (u r q f : Nat) (log : Array SatStep) : State × Array SatStep :=
@@ -1019,10 +1020,11 @@ def PathConsequences.advance (p : PathConsequences) (lt : LogTables) (st : State
   let lbls := (p.conclByState.getD q {}).getD f #[]
   if !lbls.isEmpty then
     let lab := st.labels.getD v {}
-    let (wq', newLbls) := lbls.foldl (init := (st.queue, #[])) fun (wq, nl) lbl =>
+    let (wq, st0) := st.takeQueue
+    let (wq', newLbls) := lbls.foldl (init := (wq, #[])) fun (wq, nl) lbl =>
       if !lab.contains lbl then (wq.push v lbl, nl.push lbl) else (wq, nl)
-    log := emitPathConclusions p lt st v q f newLbls log
-    st := { st with queue := wq' }
+    log := emitPathConclusions p lt st0 v q f newLbls log
+    st := { st0 with queue := wq' }
   let rmap := p.revStepByState.getD q {}
   if rmap.isEmpty then return (st, log)
   for (r, parent) in st.inn.getD v #[] do
