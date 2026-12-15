@@ -674,25 +674,89 @@ def classifyFromSummary (o : Ontology) (namedClasses : List IRI)
       if tboxHier.consistent then tboxHier.unsatisfiable.foldl (fun s c => s.insert c) {} else {}
     let lbSub : Std.HashSet (IRI × IRI) :=
       if tboxHier.consistent then Classifiers.setOfPairs tboxHier.subsumptions else {}
-    match filterMByCheck numWorkers (fun c =>
-        if lbUnsat.contains c then some true else checkSubOnMod o idx c nothing) hierS.unsatisfiable with
-    | none => none
-    | some exactUnsat =>
-      match filterMByCheck numWorkers (fun p =>
-          if lbSub.contains p then some true else checkSubOnMod o idx p.1 p.2) hierS.subsumptions with
+    if tboxHier.consistent && hierS.unsatisfiable.all lbUnsat.contains &&
+        hierS.subsumptions.all lbSub.contains then
+      some tboxHier
+    else
+      match filterMByCheck numWorkers (fun c =>
+          if lbUnsat.contains c then some true else checkSubOnMod o idx c nothing) hierS.unsatisfiable with
       | none => none
-      | some exactSubs =>
-        let subSet := Classifiers.setOfPairs exactSubs
-        let equivs := computeEquivClassesFast namedClasses subSet
-        let direct := computeDirectParentsFast namedClasses subSet
-        some {
-          consistent := true
-          classes := namedClasses
-          unsatisfiable := exactUnsat
-          subsumptions := exactSubs
-          equivalences := equivs
-          directParents := direct
-        }
+      | some exactUnsat =>
+        match filterMByCheck numWorkers (fun p =>
+            if lbSub.contains p then some true else checkSubOnMod o idx p.1 p.2) hierS.subsumptions with
+        | none => none
+        | some exactSubs =>
+          let subSet := Classifiers.setOfPairs exactSubs
+          let equivs := computeEquivClassesFast namedClasses subSet
+          let direct := computeDirectParentsFast namedClasses subSet
+          some {
+            consistent := true
+            classes := namedClasses
+            unsatisfiable := exactUnsat
+            subsumptions := exactSubs
+            equivalences := equivs
+            directParents := direct
+          }
+
+private theorem mem_of_foldl_hashSet {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
+    {x : α} (l : List α) (s : Std.HashSet α)
+    (h : (l.foldl (fun (s : Std.HashSet α) a => s.insert a) s).contains x = true) :
+    s.contains x = true ∨ x ∈ l := by
+  induction l generalizing s with
+  | nil => exact .inl h
+  | cons y rest ih =>
+    rcases ih _ h with h1 | h2
+    · simp only [Std.HashSet.contains_insert, Bool.or_eq_true, beq_iff_eq] at h1
+      rcases h1 with rfl | hprev
+      · exact .inr (List.mem_cons_self ..)
+      · exact .inl hprev
+    · exact .inr (List.mem_cons_of_mem _ h2)
+
+/-- Fast-path correctness: when `hierS` is consistent and every unsatisfiable class and
+    subsumption of the summary ontology `oS` is already entailed by `tboxOf o`, then
+    `tboxHier` is already the exact `ClassHierarchy` of `o`. -/
+theorem hierarchyCorrect_of_covered {f : IRI → IRI} {o oS : Ontology} {namedClasses : List IRI}
+    {hierS tboxHier : ClassHierarchy}
+    (hv : SummaryValid f o)
+    (hcov : ∀ ax ∈ o, abstractAxiom f ax ∈ oS)
+    (hS : HierarchyCorrect realDatatypeMap oS namedClasses hierS)
+    (hT : HierarchyCorrect realDatatypeMap (tboxOf o) namedClasses tboxHier)
+    (hconS : hierS.consistent = true)
+    (hconT : tboxHier.consistent = true)
+    (hU : hierS.unsatisfiable.all
+      (tboxHier.unsatisfiable.foldl (fun (s : Std.HashSet IRI) c => s.insert c) {}).contains = true)
+    (hSub : hierS.subsumptions.all
+      (Classifiers.setOfPairs tboxHier.subsumptions).contains = true) :
+    HierarchyCorrect realDatatypeMap o namedClasses tboxHier := by
+  obtain ⟨hsatS, hunsatS, hsubS⟩ := hS.2 hconS
+  obtain ⟨_, hunsatT, hsubT⟩ := hT.2 hconT
+  have hsatO : Satisfiable realDatatypeMap o := satisfiable_of_abstract hv hcov hsatS
+  refine ⟨fun hf => by rw [hconT] at hf; exact Bool.noConfusion hf, fun _ => ⟨hsatO, ?_, ?_⟩⟩
+  · intro c
+    constructor
+    · intro hc
+      have ⟨hcNC, hentT⟩ := (hunsatT c).mp hc
+      exact ⟨hcNC, Materialize.entails_mono (fun _ hax => tboxOf_sub o hax) hentT⟩
+    · rintro ⟨hcNC, hent⟩
+      have hcS : c ∈ hierS.unsatisfiable :=
+        (hunsatS c).mpr ⟨hcNC, entails_subClassOf_abstract hv hcov hent⟩
+      have hct := List.all_eq_true.mp hU c hcS
+      rcases mem_of_foldl_hashSet tboxHier.unsatisfiable {} hct with hempty | hmem
+      · simp at hempty
+      · exact hmem
+  · intro a b
+    constructor
+    · intro hab
+      have ⟨haNC, hbNC, hentT⟩ := (hsubT a b).mp hab
+      exact ⟨haNC, hbNC, Materialize.entails_mono (fun _ hax => tboxOf_sub o hax) hentT⟩
+    · rintro ⟨haNC, hbNC, hent⟩
+      have habS : (a, b) ∈ hierS.subsumptions :=
+        (hsubS a b).mpr ⟨haNC, hbNC, entails_subClassOf_abstract hv hcov hent⟩
+      have hct := List.all_eq_true.mp hSub (a, b) habS
+      unfold Classifiers.setOfPairs at hct
+      rcases mem_of_foldl_hashSet tboxHier.subsumptions {} hct with hempty | hmem
+      · simp at hempty
+      · exact hmem
 
 /-- Soundness and completeness of the classification sandwich under `realDatatypeMap`. -/
 theorem classifyFromSummary_correct {f : IRI → IRI} {o oS : Ontology} {namedClasses : List IRI}
@@ -708,113 +772,83 @@ theorem classifyFromSummary_correct {f : IRI → IRI} {o oS : Ontology} {namedCl
   | false => simp [hconS] at h
   | true =>
     simp only [hconS, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨hsatS, hunsatS, hsubS⟩ := hS.2 hconS
+    have hsatO : Satisfiable realDatatypeMap o := satisfiable_of_abstract hv hcov hsatS
+    have hsatT : Satisfiable realDatatypeMap (tboxOf o) := by
+      obtain ⟨i, assign, hmod⟩ := hsatO
+      exact ⟨i, assign, fun ax hax => hmod ax (tboxOf_sub o hax)⟩
+    have hconT : tboxHier.consistent = true := by
+      cases hc : tboxHier.consistent with
+      | true => rfl
+      | false => exact False.elim (hT.1 hc hsatT)
+    simp only [hconT, Bool.true_and, ↓reduceIte] at h
     split at h
-    · cases h
-    · rename_i exactUnsat hu
-      split at h
+    · rename_i hcovAll
+      cases h
+      simp only [Bool.and_eq_true] at hcovAll
+      exact hierarchyCorrect_of_covered hv hcov hS hT hconS hconT hcovAll.1 hcovAll.2
+    · split at h
       · cases h
-      · rename_i exactSubs hs
-        cases h
-        obtain ⟨hsatS, hunsatS, hsubS⟩ := hS.2 hconS
-        have hsatO : Satisfiable realDatatypeMap o := satisfiable_of_abstract hv hcov hsatS
-        have hsatT : Satisfiable realDatatypeMap (tboxOf o) := by
-          obtain ⟨i, assign, hmod⟩ := hsatO
-          exact ⟨i, assign, fun ax hax => hmod ax (tboxOf_sub o hax)⟩
-        have hconT : tboxHier.consistent = true := by
-          cases hc : tboxHier.consistent with
-          | true => rfl
-          | false => exact False.elim (hT.1 hc hsatT)
-        obtain ⟨_, hunsatT, hsubT⟩ := hT.2 hconT
-        have hlbUnsat : ∀ c, (tboxHier.unsatisfiable.foldl (fun (s : Std.HashSet IRI) c => s.insert c) {}).contains c = true →
-            Entails realDatatypeMap o [.subClassOf (.named c) (.named nothing)] := by
-          intro c hc
-          have hmem : c ∈ tboxHier.unsatisfiable := by
-            have aux : ∀ (l : List IRI) (s : Std.HashSet IRI),
-                (l.foldl (fun s x => s.insert x) s).contains c = true →
-                s.contains c = true ∨ c ∈ l := by
-              intro l
-              induction l with
-              | nil => intro s hs'; exact .inl hs'
-              | cons x rest ih =>
-                intro s hs'
-                rcases ih _ hs' with h1 | h2
-                · simp only [Std.HashSet.contains_insert, Bool.or_eq_true, beq_iff_eq] at h1
-                  rcases h1 with rfl | hprev
-                  · exact .inr (List.mem_cons_self ..)
-                  · exact .inl hprev
-                · exact .inr (List.mem_cons_of_mem _ h2)
-            rcases aux tboxHier.unsatisfiable {} hc with hempty | hmem
+      · rename_i exactUnsat hu
+        split at h
+        · cases h
+        · rename_i exactSubs hs
+          cases h
+          obtain ⟨_, hunsatT, hsubT⟩ := hT.2 hconT
+          have hlbUnsat : ∀ c, (tboxHier.unsatisfiable.foldl (fun (s : Std.HashSet IRI) c => s.insert c) {}).contains c = true →
+              Entails realDatatypeMap o [.subClassOf (.named c) (.named nothing)] := by
+            intro c hc
+            rcases mem_of_foldl_hashSet tboxHier.unsatisfiable {} hc with hempty | hmem
             · simp at hempty
-            · exact hmem
-          exact Materialize.entails_mono (fun _ hax => tboxOf_sub o hax) ((hunsatT c).mp hmem).2
-        have hlbSub : ∀ a b, (Classifiers.setOfPairs tboxHier.subsumptions).contains (a, b) = true →
-            Entails realDatatypeMap o [.subClassOf (.named a) (.named b)] := by
-          intro a b hab
-          have hmem : (a, b) ∈ tboxHier.subsumptions := by
+            · exact Materialize.entails_mono (fun _ hax => tboxOf_sub o hax) ((hunsatT c).mp hmem).2
+          have hlbSub : ∀ a b, (Classifiers.setOfPairs tboxHier.subsumptions).contains (a, b) = true →
+              Entails realDatatypeMap o [.subClassOf (.named a) (.named b)] := by
+            intro a b hab
             unfold Classifiers.setOfPairs at hab
-            have aux : ∀ (l : List (IRI × IRI)) (s : Std.HashSet (IRI × IRI)),
-                (l.foldl (fun s x => s.insert x) s).contains (a, b) = true →
-                s.contains (a, b) = true ∨ (a, b) ∈ l := by
-              intro l
-              induction l with
-              | nil => intro s hs'; exact .inl hs'
-              | cons x rest ih =>
-                intro s hs'
-                rcases ih _ hs' with h1 | h2
-                · simp only [Std.HashSet.contains_insert, Bool.or_eq_true, beq_iff_eq] at h1
-                  rcases h1 with rfl | hprev
-                  · exact .inr (List.mem_cons_self ..)
-                  · exact .inl hprev
-                · exact .inr (List.mem_cons_of_mem _ h2)
-            rcases aux tboxHier.subsumptions {} hab with hempty | hmem
+            rcases mem_of_foldl_hashSet tboxHier.subsumptions {} hab with hempty | hmem
             · simp at hempty
-            · exact hmem
-          exact Materialize.entails_mono (fun _ hax => tboxOf_sub o hax) ((hsubT a b).mp hmem).2.2
-        refine ⟨fun hf => Bool.noConfusion hf, fun _ => ⟨hsatO, ?_, ?_⟩⟩
-        · intro c
-          rw [mem_filterMByCheck_iff hu]
-          constructor
-          · rintro ⟨hcS, hchk⟩
-            have hcNC := ((hunsatS c).mp hcS).1
-            refine ⟨hcNC, ?_⟩
-            simp only [hconT, ↓reduceIte] at hchk
-            split at hchk
-            · rename_i hlb; exact hlbUnsat c hlb
-            · exact (checkSubOnMod_iff hchk).mp rfl
-          · rintro ⟨hcNC, hent⟩
-            have hcS : c ∈ hierS.unsatisfiable :=
-              (hunsatS c).mpr ⟨hcNC, entails_subClassOf_abstract hv hcov hent⟩
-            refine ⟨hcS, ?_⟩
-            simp only [hconT, ↓reduceIte]
-            split
-            · rfl
-            · rename_i hnotlb
-              obtain ⟨b, hb⟩ := filterMByCheck_isSome hu hcS
-              simp only [hconT, ↓reduceIte, hnotlb, Bool.false_eq_true] at hb
-              have hbt : b = true := (checkSubOnMod_iff hb).mpr hent
-              rw [hb, hbt]
-        · intro a b
-          rw [mem_filterMByCheck_iff hs]
-          constructor
-          · rintro ⟨habS, hchk⟩
-            have hNC := ((hsubS a b).mp habS)
-            refine ⟨hNC.1, hNC.2.1, ?_⟩
-            simp only [hconT, ↓reduceIte] at hchk
-            split at hchk
-            · rename_i hlb; exact hlbSub a b hlb
-            · exact (checkSubOnMod_iff hchk).mp rfl
-          · rintro ⟨haNC, hbNC, hent⟩
-            have habS : (a, b) ∈ hierS.subsumptions :=
-              (hsubS a b).mpr ⟨haNC, hbNC, entails_subClassOf_abstract hv hcov hent⟩
-            refine ⟨habS, ?_⟩
-            simp only [hconT, ↓reduceIte]
-            split
-            · rfl
-            · rename_i hnotlb
-              obtain ⟨e, he⟩ := filterMByCheck_isSome hs habS
-              simp only [hconT, ↓reduceIte, hnotlb, Bool.false_eq_true] at he
-              have het : e = true := (checkSubOnMod_iff he).mpr hent
-              rw [he, het]
+            · exact Materialize.entails_mono (fun _ hax => tboxOf_sub o hax) ((hsubT a b).mp hmem).2.2
+          refine ⟨fun hf => Bool.noConfusion hf, fun _ => ⟨hsatO, ?_, ?_⟩⟩
+          · intro c
+            rw [mem_filterMByCheck_iff hu]
+            constructor
+            · rintro ⟨hcS, hchk⟩
+              have hcNC := ((hunsatS c).mp hcS).1
+              refine ⟨hcNC, ?_⟩
+              split at hchk
+              · rename_i hlb; exact hlbUnsat c hlb
+              · exact (checkSubOnMod_iff hchk).mp rfl
+            · rintro ⟨hcNC, hent⟩
+              have hcS : c ∈ hierS.unsatisfiable :=
+                (hunsatS c).mpr ⟨hcNC, entails_subClassOf_abstract hv hcov hent⟩
+              refine ⟨hcS, ?_⟩
+              split
+              · rfl
+              · rename_i hnotlb
+                obtain ⟨b, hb⟩ := filterMByCheck_isSome hu hcS
+                simp only [hnotlb, Bool.false_eq_true, ↓reduceIte] at hb
+                have hbt : b = true := (checkSubOnMod_iff hb).mpr hent
+                rw [hb, hbt]
+          · intro a b
+            rw [mem_filterMByCheck_iff hs]
+            constructor
+            · rintro ⟨habS, hchk⟩
+              have hNC := ((hsubS a b).mp habS)
+              refine ⟨hNC.1, hNC.2.1, ?_⟩
+              split at hchk
+              · rename_i hlb; exact hlbSub a b hlb
+              · exact (checkSubOnMod_iff hchk).mp rfl
+            · rintro ⟨haNC, hbNC, hent⟩
+              have habS : (a, b) ∈ hierS.subsumptions :=
+                (hsubS a b).mpr ⟨haNC, hbNC, entails_subClassOf_abstract hv hcov hent⟩
+              refine ⟨habS, ?_⟩
+              split
+              · rfl
+              · rename_i hnotlb
+                obtain ⟨e, he⟩ := filterMByCheck_isSome hs habS
+                simp only [hnotlb, Bool.false_eq_true, ↓reduceIte] at he
+                have het : e = true := (checkSubOnMod_iff he).mpr hent
+                rw [he, het]
 
 /-! ## 5. Realization Sandwich (`L(a) ⊆ trueTypes(o, a) ⊆ U(a) = real_S(f(a))`) -/
 
@@ -2094,12 +2128,13 @@ def classifyWithAbstractionRuntime (o : Ontology) (decls : List EntityDecl := []
     (let lbU : Std.HashSet IRI := tboxHier.unsatisfiable.foldl (fun s c => s.insert c) {}
      let lbS := Classifiers.setOfPairs tboxHier.subsumptions
      hierS.unsatisfiable.all lbU.contains && hierS.subsumptions.all lbS.contains)
-  let idx : LocalityIndex :=
-    if covered then { axioms := #[], clsIdx := {}, objIdx := {}, dataIdx := {}, alwaysNonLocal := #[] }
-    else LocalityIndex.build o
-  Observability.timed "abox_abs.classify_sandwich"
-    (fun _ => classifyFromSummary o namedClasses hierS tboxHier idx numWorkers)
-    (fun h => [("answered", .bool h.isSome)])
+  if covered then
+    some tboxHier
+  else
+    let idx : LocalityIndex := LocalityIndex.build o
+    Observability.timed "abox_abs.classify_sandwich"
+      (fun _ => classifyFromSummary o namedClasses hierS tboxHier idx numWorkers)
+      (fun h => [("answered", .bool h.isSome)])
 
 /-- **End-to-End Soundness & Completeness of `classifyWithAbstractionRuntime`** under the
     official `realDatatypeMap` semantics (unconditional on all rule-free OWL 2 DL ontologies). -/
@@ -2123,6 +2158,14 @@ theorem classifyWithAbstractionRuntime_correct {o : Ontology} {decls : List Enti
       have hhT := classifyOntologyFastWithModelRuntime_correct (RealAgree.universal _)
         (fun _ hm => by cases hm) htbox
       simp only [Option.getD_some] at hhT
-      exact classifyFromSummary_correct hv (fun ax hax => mem_abstractOntologyDedup hax) hhS hhT hcls
+      split at hcls
+      · rename_i hcovAll
+        cases hcls
+        simp only [Bool.and_eq_true] at hcovAll
+        obtain ⟨⟨hconS, hconT⟩, hU, hSub⟩ := hcovAll
+        exact hierarchyCorrect_of_covered hv (fun ax hax => mem_abstractOntologyDedup hax)
+          hhS hhT hconS hconT hU hSub
+      · exact classifyFromSummary_correct hv (fun ax hax => mem_abstractOntologyDedup hax)
+          hhS hhT hcls
 
 end Sabrina.OWL2.ABoxAbstraction
