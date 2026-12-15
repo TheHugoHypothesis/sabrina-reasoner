@@ -1,4 +1,5 @@
 import Sabrina.Frontend.IO.RDF.Graph
+import Sabrina.Semantics.Data.Datatypes.Extended
 
 /-! Native Lean 4 W3C RDF/XML 1.1 parser (`parseRDFXML`).
 
@@ -517,7 +518,10 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
     emit subj predIRI head
   | some "Literal" =>
     let xmlStr := "".intercalate (children.map serializeXMLNode)
-    emit subj predIRI (.literal xmlStr rdfXMLLiteral none)
+    -- The value is the exclusive canonical form of the content (RDF/XML §7.2.17).
+    let inScope := ctx.nsMap ++ (match ctx.defaultNS with | some d => [("", d)] | none => [])
+    let lex := (Datatypes.canonicalizeXMLLiteralIn inScope xmlStr).getD xmlStr
+    emit subj predIRI (.literal lex rdfXMLLiteral none)
   | some other =>
     throw s!"unsupported rdf:parseType='{other}'"
   | none =>

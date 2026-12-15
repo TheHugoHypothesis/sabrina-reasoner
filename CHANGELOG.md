@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- **Full W3C OWL 2 test suite runner (`benchmarks/w3c-owl2-conformance/run_w3c_suite.py`, `w3c_suite.py`):** all 350 approved DL / Direct-Semantics runs (169 consistency, 97 inconsistency, 75 positive and 9 negative entailment), in every premise syntax, scored as in OWL 2 Conformance §2.2. Result: **343 / 350 pass, 0 wrong**, 340 `lean_verified`; 7 engine timeouts (`description-logic-040/208/209/501/502/905`, `one=two`). See the benchmark README.
+- **Conclusion-ontology entailment (`Semantics/OWL2/ConclusionEntailment.lean`, `CLI/OFNQuery.lean`):** `--query` accepts a whole ontology document as the conclusion. Its axioms are split into groups sharing anonymous individuals, with `entails_iff_groups` proving that entailment of the conclusion is entailment of every group; tree-shaped groups are rolled up into one class assertion (answer then not `lean_verified`).
+
+### Fixed
+
+- **Silently dropped RDF triples:** OWL 1 `owl:intersectionOf` / `unionOf` / `complementOf` / `oneOf` on a named class was not mapped (now `EquivalentClasses`, OWL 2 Mapping to RDF §3.2.5 backward compatibility), and 29 W3C runs were answered wrongly yet `lean_verified`. In lenient mode, any triple the mapping does not consume now sets `unmapped_triples` and `lean_verified: false`.
+- **`rdf:parseType="Literal"` values** are the exclusive canonical form of the content with in-scope namespaces (`canonicalizeXMLLiteralIn`), so equal XML literals compare equal (`miscellaneous-202/203/204`).
+- **Ontology header:** an `owl:Ontology` node used only as the object of `owl:priorVersion`, `owl:backwardCompatibleWith`, `owl:incompatibleWith` or `owl:imports` no longer names the document, which had broken import resolution (`miscellaneous-001`).
+
 ### Changed
 
 - **Repository cleanup:** removed the bundled BFO/GO fixtures, the 2025 six-track harness (`run_eval.py`, `run_track5_obo.py`, `run_track6_exact_owl2dl.py`, Java `java-harness`, `workloads/`, `snapshots/`, `EXPRESSIVE.md`) and the static `results/` snapshots. The repository no longer carries third-party ontologies; `run_ore_bench.py` and `regression_gate.py` take external corpora via `ORE_CORPUS_DIR` / `SABRINA_CORPUS_DIR` (`--corpus-dir`) and `KONCLUDE_BIN_DIR`. Kept: W3C conformance gate, boundary audit + counterexamples, synthetic scaling suites.

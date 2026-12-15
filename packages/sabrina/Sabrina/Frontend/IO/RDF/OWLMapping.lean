@@ -458,6 +458,18 @@ private def consumeClassExpr (fuel : Nat) (term : RDFTerm) : MapM ClassExpr := d
         return ← cacheAndReturn (.oneOf inds)
       throw s!"unrecognized blank-node class expression {repr term}"
 
+/-- The class a boolean or enumeration triple on a *named* class defines
+    (`:C owl:intersectionOf ( … )`, as in the OWL 1 RDF syntax and the approved W3C OWL 2 DL
+    test cases; the OWL API reads it the same way). -/
+private def consumeNamedClassBody (fuel : Nat) (pred : IRI) (obj : RDFTerm) : MapM ClassExpr := do
+  if pred == owlComplementOf then return .complement (← consumeClassExpr fuel obj)
+  let items ← consumeRDFList obj
+  if pred == owlIntersectionOf then return ClassExpr.intersect (← items.mapM (consumeClassExpr fuel))
+  if pred == owlUnionOf then return ClassExpr.unite (← items.mapM (consumeClassExpr fuel))
+  let docId := (← get).docId
+  return .oneOf (← items.mapM fun x =>
+    match termToIndividual docId x with | .ok a => pure a | .error e => throw e)
+
 /-! ### 3. Multi-Pass W3C OWL 2 RDF-to-Structural Mapper (Tables 3–18) -/
 
 private def addAxiom (ax : Axiom) : MapM Unit :=
@@ -520,10 +532,17 @@ private def passHeaderAndReification : MapM Unit := do
         markConsumed j
   -- Ontology headers
   let act2 ← activeIndices
+  -- Ontologies named as the object of `owl:priorVersion` and the like are references, not
+  -- headers: their typing triple is metadata.
+  let referenced : List RDFTerm := act2.filterMap fun (_, t) =>
+    if ontologyReferencePredicates.contains t.predicate then some t.object else none
   let mut headers : List (Nat × RDFTerm) := []
   for (i, t) in act2 do
     if t.predicate == rdfType && t.object == .iri owlOntology then
-      headers := (i, t.subject) :: headers
+      if referenced.contains t.subject && (← findActiveByS t.subject).all (·.2.predicate == rdfType) then
+        markConsumed i
+      else
+        headers := (i, t.subject) :: headers
   -- Several headers in one graph (e.g. an owlready2 world, which always holds
   -- `http://anonymous`) are merged as the OWL API does: the first header in document order
   -- names the ontology and gives its version IRI; the imports of every header are kept, and
@@ -923,6 +942,13 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
             addAxiom (.objectPropertyRange (.named p) (← consumeClassExpr fuel t.object))
       | _ =>
         addAxiom (.objectPropertyRange (← consumeObjPropExpr t.subject) (← consumeClassExpr fuel t.object))
+    else if t.predicate == owlIntersectionOf || t.predicate == owlUnionOf ||
+        t.predicate == owlComplementOf || t.predicate == owlOneOf then
+      -- A boolean or enumeration on a named class defines it (OWL 1 RDF syntax).
+      if let .iri c := t.subject then
+        if !(isDatatypeIRI st c && !isClassIRI st c) then
+          markConsumed i
+          addAxiom (.equivalentClasses [.named c, ← consumeNamedClassBody fuel t.predicate t.object])
     else if t.predicate == owlHasKey then
       markConsumed i
       let dom ← consumeClassExpr fuel t.subject
@@ -1090,6 +1116,7 @@ def mapRDFGraph (docId : String) (g : RDFGraph) (strictUnconsumed : Bool := true
     annotationAxioms := st.annotationAxioms.reverse
     ontology := st.axioms.reverse
     rules := st.rules.reverse
+    unmappedTriples := st.consumed.foldl (fun n c => if c then n else n + 1) 0
   }
 
 /-! ### 4. Auto-Detecting Multi-Syntax Document & Import-Closure Parser -/
@@ -1278,8 +1305,10 @@ def resolveImportClosureAuto (rootText : String) (library : List (IRI × String)
   let mut allAnnots : Array AnnotationAxiom := #[]
   let mut allAxioms : Array Axiom := #[]
   let mut allRules : Array SWRL.SWRLRule := #[]
+  let mut unmapped := 0
   for raw in reachableOrd do
     let doc ← raw.finalize strictRDF closureDecls
+    unmapped := unmapped + doc.unmappedTriples
     if rootDoc?.isNone then rootDoc? := some doc
     allDecls := allDecls ++ doc.declarations.toArray
     allAnnots := allAnnots ++ doc.annotationAxioms.toArray
@@ -1294,6 +1323,7 @@ def resolveImportClosureAuto (rootText : String) (library : List (IRI × String)
     ontologyIRI := rootDoc.ontologyIRI
     versionIRI := rootDoc.versionIRI
     rules := allRules.toList
+    unmappedTriples := unmapped
   }
 
 /-! ### 5. Forward Structural-to-RDF Mapping (W3C Table 1) & Correspondence Proofs -/

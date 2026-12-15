@@ -27,6 +27,7 @@ import Sabrina.Calculi.Tableau.SROIQD.Termination.ExactQueryDecision
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
+import Sabrina.Semantics.OWL2.ConclusionEntailment
 
 /-! CLI JSON wire interface (`sabrina-ofn-query-v1`) accepting W3C OWL 2
     Functional-Style Syntax (`.ofn`) documents, optional multi-document
@@ -849,6 +850,99 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     return (0, response verdict true (("certificate", cert) :: ctx))
   | _ => return (2, response "UNSUPPORTED" false (("reason", toJson "unsupported query reduction arity") :: ctx))
 
+
+/-- A query given as a whole ontology document (a W3C entailment test's conclusion) rather
+    than one axiom. -/
+private def isDocumentQuery (t : String) : Bool :=
+  let s := t.trimAsciiStart.toString
+  s.startsWith "<" || s.startsWith "@" || s.startsWith "PREFIX" || s.startsWith "BASE" ||
+    (s.splitOn "Ontology(").length > 1 || (s.splitOn "Ontology (").length > 1
+
+private def strField (j : Json) (k : String) : String :=
+  (j.getObjValAs? String k).toOption.getD ""
+
+private def boolField (j : Json) (k : String) : Bool :=
+  (j.getObjValAs? Bool k).toOption.getD false
+
+/-- Entailment of a conclusion ontology (OWL 2 Direct Semantics §2.5). The logical axioms of
+    the conclusion are split into groups that share no anonymous individual; the split is
+    accepted by `ConclusionEntailment.splitChecked`, and `entails_iff_groups` makes the
+    conclusion entailed exactly when every group is. A group of one axiom is that axiom; a
+    larger group (assertions about a tree of anonymous individuals) is rolled up into one
+    existential class assertion, which no theorem covers yet, so its answer is unverified.
+    Each group is decided as a single-axiom query by `runQuery`. -/
+private def runConclusionQuery (id ofnText conclText : String) (lib : List (IRI × String))
+    (opts : QueryOptions) : UInt32 × Json := Id.run do
+  let scope := Json.mkObj ([("semantics", toJson "owl2-ofn-sroiqd"), ("id", toJson id)] ++
+    profileScopeFields opts.strictOwl2DL opts.swrlProfile)
+  let basis := ("decision_basis", toJson "conclusion-ontology-v1")
+  let concl ← match RDF.StreamingXML.resolveImportClosureAutoFast conclText lib false with
+    | .ok r => pure r
+    | .error err => return (2, response "UNSUPPORTED" false
+        [("reason", toJson s!"conclusion parse/import error: {err}"), basis, ("scope", scope)])
+  if !concl.rules.isEmpty then
+    return (2, response "UNSUPPORTED" false
+      [("reason", toJson "conclusion contains SWRL rules"), basis, ("scope", scope)])
+  let q := concl.ontology.eraseDups
+  let gs := ConclusionEntailment.groupByAnonymous q
+  if !ConclusionEntailment.splitChecked q gs then
+    return (2, response "UNSUPPORTED" false
+      [("reason", toJson "conclusion split failed checking"), basis, ("scope", scope)])
+  -- A conclusion without logical axioms is entailed by every consistent premise.
+  if gs.isEmpty then
+    let (code, r) := runConsistency id ofnText lib opts
+    let v := strField r "verdict"
+    let r := r.setObjVal! "conclusion_axioms" (toJson (0 : Nat)) |>.setObjVal! "decision_basis" (toJson "conclusion-ontology-v1")
+    return if v == "SATISFIABLE" then (code, r.setObjVal! "verdict" (toJson "ENTAILED")) else (code, r)
+  let mut groups : Array Json := #[]
+  let mut answers : Array (String × Bool × Json) := #[]
+  for g in gs do
+    let (qAx?, rolled) := match g with
+      | [ax] => (some ax, false)
+      | _ => (ConclusionEntailment.rollUpGroup? g, true)
+    match qAx? with
+    | none =>
+      groups := groups.push (Json.mkObj [("axioms", toJson (g.map renderAxiom)),
+        ("verdict", toJson "UNSUPPORTED"),
+        ("reason", toJson "anonymous individuals of the conclusion do not form a tree of assertions")])
+      answers := answers.push ("UNSUPPORTED", false, Json.null)
+    | some ax =>
+      let text := renderAxiom ax
+      let (_, r) := runQuery id ofnText text lib opts
+      let v := strField r "verdict"
+      let verified := boolField r "lean_verified" && !rolled
+      groups := groups.push (Json.mkObj ([("query", toJson text), ("verdict", toJson v),
+        ("lean_verified", toJson verified)] ++
+        (if rolled then [("rolled_up", toJson true)] else []) ++
+        (match r.getObjVal? "reason" with | .ok why => [("reason", why)] | .error _ => [])))
+      answers := answers.push (v, verified, r)
+  let fields := [basis, ("conclusion_axioms", toJson q.length),
+    ("conclusion_groups", Json.arr groups), ("scope", scope)]
+  let find := fun (v : String) => answers.toList.find? fun (w, _, _) => w == v
+  -- An inconsistent premise entails every conclusion.
+  if let some (_, verified, r) := find "INCONSISTENT_ONTOLOGY" then
+    return (0, response "INCONSISTENT_ONTOLOGY" verified
+      (fields ++ (match r.getObjVal? "decision_basis" with | .ok b => [("group_decision_basis", b)] | .error _ => [])))
+  -- One group inconsistent with the premise: the conclusion is too (`not_satisfiable_of_subset`).
+  if let some (_, verified, _) := find "REFUTED" then
+    return (0, response "REFUTED" verified fields)
+  -- One group not entailed: neither is the conclusion (`not_entails_of_subset`). With more than
+  -- one group the conclusion may still be inconsistent with the premise, so the verdict only
+  -- says that it is not entailed.
+  if let some (_, verified, _) := find "SENTENCE_INDEPENDENT" then
+    let v := if gs.length == 1 then "SENTENCE_INDEPENDENT" else "NOT_ENTAILED"
+    return (0, response v verified fields)
+  if answers.all (fun (w, _, _) => w == "ENTAILED") then
+    return (0, response "ENTAILED" (answers.all (fun (_, ok, _) => ok))
+      (("theorem", toJson "ConclusionEntailment.entails_iff_groups") :: fields))
+  return (2, response "UNSUPPORTED" false
+    (("reason", toJson "some groups of the conclusion were not decided") :: fields))
+
+private def runQueryAny (id ofnText queryText : String) (lib : List (IRI × String))
+    (opts : QueryOptions) : UInt32 × Json :=
+  if isDocumentQuery queryText then runConclusionQuery id ofnText queryText lib opts
+  else runQuery id ofnText queryText lib opts
+
 def run (j : Json) (cliStrict : Bool := false)
     (extraLib : List (IRI × String) := []) (cliSWRL : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
   let .ok fields := j.getArr? | return (2, response "UNSUPPORTED" false
@@ -857,7 +951,7 @@ def run (j : Json) (cliStrict : Bool := false)
   | [.str _, .str id, .str ofnText] =>
     return runConsistency id ofnText extraLib { strictOwl2DL := cliStrict, swrlProfile := cliSWRL }
   | [.str _, .str id, .str ofnText, .str queryText] =>
-    return runQuery id ofnText queryText extraLib { strictOwl2DL := cliStrict, swrlProfile := cliSWRL }
+    return runQueryAny id ofnText queryText extraLib { strictOwl2DL := cliStrict, swrlProfile := cliSWRL }
   | [.str _, .str id, .str ofnText, obj@(.obj _)] =>
     if isOptionsObj obj then
       match parseOptionsObj obj cliStrict cliSWRL with
@@ -875,15 +969,15 @@ def run (j : Json) (cliStrict : Bool := false)
   | [.str _, .str id, .str ofnText, .str queryText, obj@(.obj _)] =>
     if isOptionsObj obj then
       match parseOptionsObj obj cliStrict cliSWRL with
-      | .ok opts => return runQuery id ofnText queryText extraLib opts
+      | .ok opts => return runQueryAny id ofnText queryText extraLib opts
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid options: {err}")])
     else
       match parseImportsObj obj with
-      | .ok lib => return runQuery id ofnText queryText (lib ++ extraLib) { strictOwl2DL := cliStrict, swrlProfile := cliSWRL }
+      | .ok lib => return runQueryAny id ofnText queryText (lib ++ extraLib) { strictOwl2DL := cliStrict, swrlProfile := cliSWRL }
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid imports map: {err}")])
   | [.str _, .str id, .str ofnText, .str queryText, impJson@(.obj _), optJson@(.obj _)] =>
     match parseImportsObj impJson, parseOptionsObj optJson cliStrict cliSWRL with
-    | .ok lib, .ok opts => return runQuery id ofnText queryText (lib ++ extraLib) opts
+    | .ok lib, .ok opts => return runQueryAny id ofnText queryText (lib ++ extraLib) opts
     | .error err, _ => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid imports map: {err}")])
     | _, .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"invalid options: {err}")])
   | _ => return (2, response "UNSUPPORTED" false

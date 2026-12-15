@@ -180,7 +180,12 @@ def withDataCegarExact (fields : List (String × Json))
 def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure)
     (numWorkers : Nat) :
     Except String (FunctionalSyntax.ResolvedOFNClosure × List (String × Json)) := do
-  if closure.rules.isEmpty then return (closure, [realSemanticsField profile closure])
+  -- RDF triples the lenient mapping left out: the reasoner sees only part of the document, so
+  -- no answer is claimed verified for the document (these fields come last and override
+  -- `lean_verified`).
+  let unmapped : List (String × Json) := if closure.unmappedTriples == 0 then [] else
+    [("unmapped_triples", toJson closure.unmappedTriples), ("lean_verified", toJson false)]
+  if closure.rules.isEmpty then return (closure, realSemanticsField profile closure :: unmapped)
   let mut closure := closure
   let mut extra : List (String × Json) := []
   if profile == .swrltab && closure.rules.any SWRL.SWRLTab.hasMetaBuiltin then
@@ -193,6 +198,6 @@ def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
     closure := { closure with rules := expanded }
   if let some err := closure.rules.findSome? fun r => (ruleBuiltins r).findSome? (builtinRejection profile) then
     throw err
-  return (closure, realSemanticsField profile closure :: extra ++ dataClosedFields closure)
+  return (closure, realSemanticsField profile closure :: extra ++ dataClosedFields closure ++ unmapped)
 
 end Sabrina.CLI

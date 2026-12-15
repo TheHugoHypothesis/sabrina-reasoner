@@ -65,6 +65,11 @@ def xsdBoolean            : IRI := xsdNS ++ "boolean"
 
 def owlOntology                  : IRI := owlNS ++ "Ontology"
 def owlImports                   : IRI := owlNS ++ "imports"
+/-- Predicates whose object names another ontology (OWL 2 Structural Specification §3.5):
+    an `owl:Ontology` node used only as such an object is a reference, not a header. -/
+def ontologyReferencePredicates  : List IRI :=
+  [owlNS ++ "imports", owlNS ++ "priorVersion", owlNS ++ "backwardCompatibleWith",
+   owlNS ++ "incompatibleWith"]
 def owlVersionIRI                : IRI := owlNS ++ "versionIRI"
 def owlClass                     : IRI := owlNS ++ "Class"
 def owlObjectProperty            : IRI := owlNS ++ "ObjectProperty"

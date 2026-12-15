@@ -745,6 +745,9 @@ structure ParsedDocument where
   annotationAxioms : List AnnotationAxiom := []
   ontology : Ontology
   rules : List SWRL.SWRLRule := []
+  /-- RDF triples the lenient RDF mapping could not map (0 for Functional-Style Syntax).
+      The ontology then holds only part of what the document says. -/
+  unmappedTriples : Nat := 0
   deriving Repr
 
 /-- Parse a W3C OWL 2 Functional-Style Syntax document (`Prefix(...) Ontology(...)`)
@@ -808,6 +811,8 @@ structure ResolvedOFNClosure where
   ontologyIRI : Option IRI := none
   versionIRI : Option IRI := none
   rules : List SWRL.SWRLRule := []
+  /-- RDF triples of the closure left out by the lenient RDF mapping. -/
+  unmappedTriples : Nat := 0
   deriving Repr
 
 /-- Resolve the transitive `Import(...)` closure of `rootOFN` against a library

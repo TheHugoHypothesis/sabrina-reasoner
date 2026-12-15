@@ -359,7 +359,10 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
       emitResidual subj predIRI head
     | some "Literal" =>
       let xmlStr ← if selfClose then pure "" else captureRawXMLChildren ts te
-      emitResidual subj predIRI (.literal xmlStr rdfXMLLiteral none)
+      -- The value is the exclusive canonical form of the content (RDF/XML §7.2.17).
+      let inScope := scope.nsMap.toList ++ (match scope.defaultNS with | some d => [("", d)] | none => [])
+      let lex := (Datatypes.canonicalizeXMLLiteralIn inScope xmlStr).getD xmlStr
+      emitResidual subj predIRI (.literal lex rdfXMLLiteral none)
     | some other =>
       throw s!"unsupported rdf:parseType='{other}'"
     | none =>

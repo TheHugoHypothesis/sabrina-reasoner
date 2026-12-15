@@ -2020,6 +2020,20 @@ def canonicalizeXMLLiteral (raw : String) : Option String :=
     if canonicalizeXMLPass canon == some canon then some canon else none
   | none => none
 
+/-- The lexical form of an RDF/XML `rdf:parseType="Literal"` value: the exclusive
+canonicalization of the property element's content (RDF 1.1 XML Syntax §7.2.17).
+`inScope` holds the namespace bindings in scope at that element (`""` for the default
+namespace); none of them is rendered yet, so the outermost elements of the content declare
+the namespaces they use. The result is checked to be a canonical fixed point. -/
+def canonicalizeXMLLiteralIn (inScope : List (String × String)) (raw : String) : Option String :=
+  let cs := raw.toList
+  let pass :=
+    if cs.all isSimpleCanonTextChar then some raw
+    else canonXMLLoop (cs.length + 1) [] (inScope ++ initXMLNsEnv) initXMLNsEnv [] cs
+  match pass with
+  | some canon => if canonicalizeXMLPass canon == some canon then some canon else none
+  | none => none
+
 /-- Test whether the canonicalizer accepts balanced XML content. -/
 def checkWellFormedXMLLiteral (s : String) : Bool :=
   (canonicalizeXMLLiteral s).isSome

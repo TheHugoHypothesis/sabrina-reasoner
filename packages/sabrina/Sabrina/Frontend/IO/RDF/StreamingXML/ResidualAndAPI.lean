@@ -446,6 +446,12 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
       let t := (← get).triples[i]!
       if t.predicate == rdfType && t.object == .iri owlOntology then
         let st ← get
+        -- A referenced ontology (`owl:priorVersion` …) with no triples of its own is metadata.
+        let refd := st.triples.any fun t' =>
+          ontologyReferencePredicates.contains t'.predicate && t'.object == t.subject
+        if refd && (← rFindActiveByS t.subject).all (·.2.predicate == rdfType) then
+          rMarkConsumed i
+          continue
         if st.ontologyHeaderTerm.isSome && st.ontologyHeaderTerm != some t.subject then
           -- A further header: merged as in `mapRDFGraph` (imports kept, annotations dropped).
           rMarkConsumed i
@@ -669,6 +675,25 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
             else
               rAddAxiom (.objectPropertyRange (.named p) (← rConsumeClassExpr fuel t.object))
         | _ => rAddAxiom (.objectPropertyRange (← rConsumeObjProp t.subject) (← rConsumeClassExpr fuel t.object))
+      else if t.predicate == owlIntersectionOf || t.predicate == owlUnionOf ||
+          t.predicate == owlComplementOf || t.predicate == owlOneOf then
+        -- A boolean or enumeration on a named class defines it (OWL 1 RDF syntax), as in
+        -- `OWLMapping.consumeNamedClassBody`.
+        if let .iri c := t.subject then
+          if !(rIsDatatype (← get) c && !rIsClass (← get) c) then
+            rMarkConsumed i
+            let body ← if t.predicate == owlComplementOf then
+                pure (ClassExpr.complement (← rConsumeClassExpr fuel t.object))
+              else do
+                let items ← rConsumeRDFList t.object
+                if t.predicate == owlIntersectionOf then
+                  pure (ClassExpr.intersect (← items.mapM (rConsumeClassExpr fuel)))
+                else if t.predicate == owlUnionOf then
+                  pure (ClassExpr.unite (← items.mapM (rConsumeClassExpr fuel)))
+                else
+                  pure (ClassExpr.oneOf (← items.mapM fun x =>
+                    match rTermToInd docId x with | .ok a => pure a | .error e => throw e))
+            rAddAxiom (.equivalentClasses [.named c, body])
       else if t.predicate == owlHasKey then
         rMarkConsumed i
         let dom ← rConsumeClassExpr fuel t.subject
@@ -825,11 +850,15 @@ private def streamRDFXMLDoc (docId : String) (input : String) (keepAnnotations :
   let mut decls := declarations
   let mut ds := declSets
   if !residualTriples.isEmpty then
+    let referenced : Std.HashSet RDFTerm := residualTriples.foldl (init := {}) fun acc t =>
+      if ontologyReferencePredicates.contains t.predicate then acc.insert t.object else acc
     for t in residualTriples do
       if t.predicate == rdfType then
         if t.object == .iri owlOntology then
-          hdrTerm := some t.subject
-          if let .iri i := t.subject then ontIRI := some i
+          -- A referenced ontology (`owl:priorVersion` …) does not name this document.
+          if !referenced.contains t.subject || hdrTerm.isNone then
+            hdrTerm := some t.subject
+            if let .iri i := t.subject then ontIRI := some i
         else if let .iri i := t.subject then
           let dk? : Option EntityKind :=
             if t.object == .iri owlClass then some .cls
@@ -927,6 +956,7 @@ private def finalizeStreamedDoc (doc : StreamedRDFDoc) (strictRDF : Bool)
     annotationAxioms := res.annotationAxioms.toList
     ontology := res.axioms.toList
     rules := res.rules.toList
+    unmappedTriples := res.consumed.foldl (fun n c => if c then n else n + 1) 0
   }
 
 /-- Stream-parse a single W3C RDF/XML document directly to `ParsedDocument`. -/
@@ -1044,6 +1074,7 @@ def resolveImportClosureAutoFast (rootText : String) (library : List (IRI × Str
       ontologyIRI := doc.ontologyIRI
       versionIRI := doc.versionIRI
       rules := doc.rules
+      unmappedTriples := doc.unmappedTriples
     }
   let mut parsedLib : List (IRI × FastRawDoc) := []
   let mut idx := 1
@@ -1091,8 +1122,10 @@ def resolveImportClosureAutoFast (rootText : String) (library : List (IRI × Str
   let mut allAnnots : Array AnnotationAxiom := #[]
   let mut allAxioms : Array Axiom := #[]
   let mut allRules : Array SWRL.SWRLRule := #[]
+  let mut unmapped := 0
   for raw in reachableOrd do
     let doc ← raw.finalize strictRDF closureDecls
+    unmapped := unmapped + doc.unmappedTriples
     if rootDoc?.isNone then rootDoc? := some doc
     allDecls := allDecls ++ doc.declarations.toArray
     allAnnots := allAnnots ++ doc.annotationAxioms.toArray
@@ -1107,6 +1140,7 @@ def resolveImportClosureAutoFast (rootText : String) (library : List (IRI × Str
     ontologyIRI := rootDoc.ontologyIRI
     versionIRI := rootDoc.versionIRI
     rules := allRules.toList
+    unmappedTriples := unmapped
   }
 
 
