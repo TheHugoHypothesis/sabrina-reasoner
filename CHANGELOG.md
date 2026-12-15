@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.4.9 (2026-12-15)
+
+### Added
+
+- **Certified EL-Core ⊥-locality modular classification (`Strategy/Pipeline/ELCoreModular.lean`):** formally proved `validBotModule_of_el_split`, `elLocal_unsat_iff`, `elLocal_sub_iff`, and `resModule_sub_iff` over arbitrary `DatatypeMap`. Large mostly-EL++ ontologies (≥ 50k axioms, ≥ 25k classes) classify their EL++ core in parallel (`ParallelEL`) and only the residual non-EL ⊥-module with the full classifier, solving all 5 83k-class `ore_ont_4208`-family ontologies in 10.9–20.4 s at 1.1–1.3 GiB RSS (previously >60 s / 25–26 GiB OOM).
+- **Certified positive-monotone object-property erasure (`univObjProp_erasure_exact` in `ELCoreModular.lean`):** proves over arbitrary `DatatypeMap` that `Symmetric` / `Transitive` / `Reflexive` / `InverseObjectProperties` axioms on non-bottom object properties occurring only in positive positions can be erased without changing consistency or named class subsumptions. Solves `ore_ont_7246` (70k classes, 13.2 s), `ore_ont_7507` (78k classes, 15.0 s), and `ore_ont_345` (90k classes, 16.7 s).
+- **Certified EL++ simple-ABox separation and large-ABox classification sandwich (`Strategy/Pipeline/ELABox.lean`, `Services/ABox/ABoxAbstraction.lean`, `CLI/OFNQuery.lean`):** signature-deduped `classifyCompactELWithSimpleABox` returning `CompactELHierarchy` directly, `SubClassOf(C₁, ObjectComplementOf(C₂))` normalization in `EL.lean` + `ELNormalizeSound.lean`, and `covered = true` short-circuit in `ABoxAbstraction.lean` (`hierarchyCorrect_of_covered`).
+
+### Changed
+
+- **Wider-datatype interval pruning and $O(\log K)$-bit rational witnesses (`WiderDataCore/Numeric.lean`, `WiderOrderCells.lean`, `WiderDataReduction/Partition.lean`):** added proved `decPartitionEmpty_sound` (`xsd:decimal`) and `floatPartitionEmpty_sound` (`xsd:float`, `xsd:double`) to `intPartitionEmpty`, eliminating $2^N$ Venn-partition blowup on ordered decimal/float facet restrictions; replaced exponential $10^{k+1}$ / $3^{k+1}$ denominators in `properDecStep` / `nonDecRatStep` with $O(K)$-sized denominators (`ore_ont_11305` solved in 1.67 s).
+- **Saturation & ParallelEL performance:** detached `st.queue` via `st.takeQueue` before folding path conclusions in `Engines/Saturation/Graph.lean` (eliminating a 33% shared-array copy hotspot, >15× saturation speedup on large path-heavy ontologies); replaced $O(|S|^2)$ `directParents` scan in `ParallelEL.lean` with $O(\sum |S[\text{mid}]|)$ dominated-`HashSet` pruning (`ore_ont_3524` 12.7 s); retried clashed UNSAT pairs past the 64-step cap and sequenced large custom-data passes in `CoupledClassifier.lean`.
+
+### Benchmarks
+
+- **Full ORE 2015 corpus (1,920 ontologies) + 17 modern OBO releases (60 s, 16 workers):** **1,854 / 1,920 (96.56%)** ORE 2015 decided (**1,852** Lean-verified; **1,868 / 1,937** overall), up +21 from the initial full-corpus baseline (1,833), reducing the only-Konclude gap from 76 to **55**.
+
 ## v1.4.8 (2026-12-14)
 
 ### Added

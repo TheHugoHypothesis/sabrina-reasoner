@@ -79,7 +79,7 @@ Throughout:
 
 ## Evaluation
 
-On the 392-ontology benchmark (375 ORE 2015 ontologies and 17 current releases such as `chebi-lite`, `go-basic`, `mondo-base` and `uberon-base`; 16 workers, 60 s timeout), SABRINA answers 373, all of them Lean-verified. The median time is 0.08 s, and 327 of the 373 finish in under a second. [ROADMAP.md](ROADMAP.md) lists the inputs that still time out and the plan for them.
+On the full **1,937-ontology** classification benchmark (all **1,920 ORE 2015** ontologies plus **17 modern OBO releases** such as `chebi-lite`, `go-basic`, `mondo-base`, and `uberon-base`; 16 workers, 60 s timeout), SABRINA decides **1,868 / 1,937** (**1,854 / 1,920 ORE 2015 = 96.56%**), of which **1,866** are Lean-verified (with 0 consistency disagreements against Konclude 0.7.0 and HermiT 1.4.5). [ROADMAP.md](ROADMAP.md) lists the remaining timeouts and next steps.
 
 The [counterexamples](counterexamples/) are standalone OWL ontologies. T1 is an inconsistent nine-axiom ontology that OWL API accepts as OWL 2 DL; HermiT 1.4.5.519 and Openllet 2.6.5 report it as consistent. K1 is a minimal extract from `ore_ont_6333` where Konclude v0.7.0 misses `Ketone ⊑ AcylCompound`, which SABRINA proves in Lean's kernel.
 
