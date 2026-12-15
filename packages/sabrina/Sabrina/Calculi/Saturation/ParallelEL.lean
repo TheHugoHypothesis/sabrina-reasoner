@@ -1817,7 +1817,9 @@ def classifyParallelELCore (axs : List ELAxiom) (namedClasses : List IRI)
                   match idToOutIdx[bCid]? with
                   | some j => sups.push j
                   | none => sups) #[]) numWorkers
-          -- Parallel sparse direct parents (O(|S[i]|²) per class, NOT O(N²)!)
+          -- Parallel sparse direct parents: O(|S[i]|²) for small sets (≤ 64),
+          -- and O(Σ_{mid ∈ strictSups} |S[mid]|) via a dominated-set pass for large sets
+          -- (avoids 123k² = 15B blowup when a satisfiable class has 100k+ superclasses).
           let directParents : Array (Array Nat) := mapRangePar n (fun i =>
             let cid := ids[i]!
             if cert.hasSub cid 1 then #[]
@@ -1826,11 +1828,25 @@ def classifyParallelELCore (axs : List ELAxiom) (namedClasses : List IRI)
               let strictSups := sups.filter fun p =>
                 let pCid := ids[p]!
                 !cert.hasSub pCid cid
-              strictSups.filter fun p =>
-                let pCid := ids[p]!
-                !strictSups.any fun mid =>
-                  let mCid := ids[mid]!
-                  cert.hasSub mCid pCid && !cert.hasSub pCid mCid) numWorkers
+              if strictSups.size ≤ 64 then
+                strictSups.filter fun p =>
+                  let pCid := ids[p]!
+                  !strictSups.any fun mid =>
+                    let mCid := ids[mid]!
+                    cert.hasSub mCid pCid && !cert.hasSub pCid mCid
+              else
+                let dominated : Std.HashSet Nat := Id.run do
+                  let mut dom : Std.HashSet Nat := {}
+                  for mid in strictSups do
+                    let mCid := ids[mid]!
+                    match cert.subKeys[mCid]? with
+                    | none => pure ()
+                    | some mSups =>
+                      for bCid in mSups do
+                        if bCid != mCid && !dom.contains bCid && !cert.hasSub bCid mCid then
+                          dom := dom.insert bCid
+                  return dom
+                strictSups.filter fun p => !dominated.contains ids[p]!) numWorkers
           -- Sparse equivalence classes (O(Σ |S[i]|), NOT O(N²)!)
           let equivalences : Array (Array Nat) := Id.run do
             let mut seen := Array.replicate n false

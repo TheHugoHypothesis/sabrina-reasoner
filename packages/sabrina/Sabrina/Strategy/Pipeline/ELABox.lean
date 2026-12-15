@@ -247,6 +247,76 @@ def classifyELWithSimpleABox (o : Ontology) (namedClasses : List IRI) (numWorker
           else
             some (stripAuxFromHierarchy namedClasses auxClasses h)
 
+/-- Deduplicate individuals by their asserted-class signature so that ontologies with
+    hundreds of thousands of individuals sharing a handful of asserted types only add
+    one auxiliary class per distinct signature. -/
+private def dedupABoxBySignature (abox : Ontology) : List IRI × Ontology := Id.run do
+  let mut byInd : Std.HashMap IRI (Array IRI) := {}
+  for ax in abox do
+    if let .classAssertion (.named c) (.named a) := ax then
+      let cur := byInd[a]?.getD #[]
+      if !cur.contains c then
+        byInd := byInd.insert a (cur.push c)
+  let mut seenSig : Std.HashSet (Array IRI) := {}
+  let mut auxClasses : Array IRI := #[]
+  let mut auxAxs : Array Axiom := #[]
+  for (a, cs) in byInd do
+    let sig := cs.qsort (· < ·)
+    if !seenSig.contains sig then
+      seenSig := seenSig.insert sig
+      let u := elABoxAuxIRI a
+      auxClasses := auxClasses.push u
+      for c in sig do
+        auxAxs := auxAxs.push (.subClassOf (.named u) (.named c))
+  return (auxClasses.toList, auxAxs.toList)
+
+/-- Compact parallel $\mathcal{EL}^{++}$ classifier for EL++ TBoxes with a simple ABox
+    (`ClassAssertion` + `DifferentIndividuals`), returning `CompactELHierarchy` without
+    materializing flat `List (IRI × IRI)` subsumption pairs. -/
+def classifyCompactELWithSimpleABox (o : Ontology) (namedClasses : List IRI)
+    (numWorkers : Nat := 8) : Option ParallelEL.CompactELHierarchy :=
+  let (tbox, abox) := splitSimpleABox o
+  if abox.isEmpty then none
+  else if o.any axiomUsesAux || namedClasses.any (·.startsWith elABoxAuxPrefix) ||
+          thing.startsWith elABoxAuxPrefix || nothing.startsWith elABoxAuxPrefix then none
+  else
+    let (auxClasses, auxAxs) := dedupABoxBySignature abox
+    let tbox' := tbox ++ auxAxs
+    let allClasses := namedClasses ++ auxClasses
+    match normalizeEL tbox' allClasses with
+    | none => none
+    | some elAxs =>
+      if elAxs.any elAxiomUsesTopObj then none
+      else
+        match Observability.timed "pipeline.compact_el_abox"
+            (fun _ => ParallelEL.classifyParallelELCore elAxs namedClasses numWorkers)
+            (fun r => [("answered", .bool r.isSome)]) with
+        | none => none
+        | some (t, cert, h) =>
+          let diffOk := abox.all fun ax =>
+            match ax with
+            | .differentIndividuals inds => indsNodup inds
+            | _ => true
+          let auxSat := auxClasses.all fun u =>
+            match t.classId[u]? with
+            | some uid => !cert.hasSub uid 1
+            | none => true
+          if !h.consistent || !diffOk || !auxSat then
+            let clsArr := namedClasses.toArray
+            let ids := clsArr.map fun c => t.classId[c]?.getD 1
+            let unsat := Array.ofFn (n := clsArr.size) fun i => i.val
+            some {
+              consistent := false
+              classes := clsArr
+              classIds := ids
+              unsatisfiable := unsat
+              superClasses := #[]
+              equivalences := #[]
+              directParents := #[]
+            }
+          else
+            some h
+
 /-! ### Disjoint-Union Model Construction for EL++ -/
 
 private def disjointUnion {dm : DatatypeMap} (f : Option Individual → Interpretation dm)

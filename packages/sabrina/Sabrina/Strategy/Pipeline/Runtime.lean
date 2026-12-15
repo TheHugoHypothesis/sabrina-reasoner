@@ -63,16 +63,20 @@ private def checkELRegular (elAxs : List ELAxiom) : Bool := Id.run do
 def classifyOntologyCompactELRuntime (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl := []) (numWorkers : Nat := 8) :
     Option ParallelEL.CompactELHierarchy :=
-  let namedClasses := collectNamedClasses o decls
-  let fp := profileOntology o
-  if fp.leastFragment == .el then
-    match normalizeEL o with
-    | some elAxs =>
-      if checkELRegular elAxs then
-        ParallelEL.classifyParallelEL elAxs namedClasses numWorkers
-      else none
-    | none => none
-  else none
+  let namedClasses := Observability.timed "compact_el.collect"
+    (fun _ => collectNamedClasses o decls)
+    (fun cs => [("classes", .nat cs.length)])
+  match Observability.timed "compact_el.normalize"
+      (fun _ => normalizeEL o)
+      (fun r => [("axioms", .nat (match r with | some xs => xs.length | none => 0))]) with
+  | some elAxs =>
+    if Observability.timed "compact_el.regular" (fun _ => checkELRegular elAxs) (fun b => [("ok", .bool b)]) then
+      Observability.timed "compact_el.parallel_el"
+        (fun _ => ParallelEL.classifyParallelEL elAxs namedClasses numWorkers)
+        (fun r => [("answered", .bool r.isSome)])
+    else none
+  | none =>
+    ELABox.classifyCompactELWithSimpleABox o namedClasses numWorkers
 
 private def spawnChunks {α β : Type} (chunk : Nat) (f : α → β) :
     Nat → List α → List (Task (List β))

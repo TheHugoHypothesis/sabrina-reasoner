@@ -399,7 +399,22 @@ theorem normAxiom_bwd (a : Axiom) (st st' : NormState) :
   cases a
   case subClassOf c1 c2 =>
     intro h hc
-    exact normSubClassOf_bwd c1 c2 st st' h hc
+    cases c2 with
+    | complement c2' =>
+      simp only [normAxiom] at h
+      obtain ⟨⟨n1, st1⟩, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨⟨n2, st2⟩, h2, h⟩ := Option.bind_eq_some_iff.mp h
+      simp only [Option.some.injEq] at h; subst h
+      obtain ⟨hc1, hg1, hs1⟩ := normExpr_bwd (d := d) c1 st n1 st1 h1 hc
+      obtain ⟨hc2, hg2, hs2⟩ := normExpr_bwd (d := d) c2' st1 n2 st2 h2 hc1
+      refine ⟨hc2.push _, hg1.trans (hg2.trans (Grows.push _ _)), fun i hi x hx1 hx2 => ?_⟩
+      have hsub := hi _ (List.mem_cons_self ..)
+      have hi2 := hi.mono (List.subset_cons_self _ _)
+      have hn1 := (hs1 i (hi2.mono hg2.axs) x).mpr hx1
+      have hn2 := (hs2 i hi2 x).mpr hx2
+      exact i.nothingExt x ((elHolds_sub2 i n1 n2 nothing).mp hsub x hn1 hn2)
+    | _ =>
+      exact normSubClassOf_bwd c1 _ st st' h hc
   case equivalentClasses cs =>
     intro h hc
     rcases cs with _ | ⟨c0, _ | ⟨c1, rest⟩⟩
@@ -1143,14 +1158,41 @@ theorem normAxiom_fwd (a : Axiom) (st st' : NormState) :
   cases a
   case subClassOf c1 c2 =>
     intro h hc hD _ hcn hrn hJ hall
-    have hin1 : InputNames D R c1 := ⟨fun m hm => hcn m (by simp [axiomELClassNames, hm]),
-      fun r hr => hrn r (by simp [axiomELRoleNames, hr])⟩
-    have hin2 : InputNames D R c2 := ⟨fun m hm => hcn m (by simp [axiomELClassNames, hm]),
-      fun r hr => hrn r (by simp [axiomELRoleNames, hr])⟩
-    obtain ⟨hs1, hs2⟩ := normSubClassOf_shape c1 c2 st st' h
-    exact normSubClassOf_fwd J hF c1 c2 st st' h hc hD hin1.freshArgs hin2.freshArgs
-      (fun x hx => (aux_agree J hF c2 hs2 hin2 x).mpr (hJ x ((aux_agree J hF c1 hs1 hin1 x).mp hx)))
-      hall
+    by_cases hcomp : ∃ c2', c2 = .complement c2'
+    · obtain ⟨c2', rfl⟩ := hcomp
+      have hin1 : InputNames D R c1 := ⟨fun m hm => hcn m (by simp [axiomELClassNames, hm]),
+        fun r hr => hrn r (by simp [axiomELRoleNames, hr])⟩
+      have hin2 : InputNames D R c2' := ⟨fun m hm => hcn m (by simp [axiomELClassNames, elClassNames, hm]),
+        fun r hr => hrn r (by simp [axiomELRoleNames, elRoleNames, hr])⟩
+      simp only [normAxiom] at h
+      obtain ⟨⟨n1, st1⟩, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨⟨n2, st2⟩, h2, h⟩ := Option.bind_eq_some_iff.mp h
+      simp only [Option.some.injEq] at h; subst h
+      obtain ⟨hc1, hg1, hs1⟩ := normExpr_bwd (d := d) c1 st n1 st1 h1 hc
+      obtain ⟨_, hg2, hs2⟩ := normExpr_bwd (d := d) c2' st1 n2 st2 h2 hc1
+      have hs1' := normExpr_shape c1 st n1 st1 h1
+      have hs2' := normExpr_shape c2' st1 n2 st2 h2
+      have hall1 := normExpr_fwd J hF c1 st n1 st1 h1 hc (hg2.cls.trans hD) hin1.freshArgs hall
+      have hall2 := normExpr_fwd J hF c2' st1 n2 st2 h2 hc1 hD hin2.freshArgs hall1
+      intro ax hax
+      rcases List.mem_cons.mp hax with rfl | hax
+      · refine (elHolds_sub2 (auxInterp J hF) n1 n2 nothing).mpr fun x hx1 hx2 => ?_
+        have h1J := (aux_agree J hF c1 hs1' hin1 x).mp ((hs1 (auxInterp J hF) (hall2.mono hg2.axs) x).mp hx1)
+        have h2J := (aux_agree J hF c2' hs2' hin2 x).mp ((hs2 (auxInterp J hF) hall2 x).mp hx2)
+        exact absurd h2J (hJ x h1J)
+      · exact hall2 ax hax
+    · have hna : normSubClassOf c1 c2 st = some st' := by
+        cases c2 with
+        | complement c2' => exact absurd ⟨c2', rfl⟩ hcomp
+        | _ => exact h
+      have hin1 : InputNames D R c1 := ⟨fun m hm => hcn m (by simp [axiomELClassNames, hm]),
+        fun r hr => hrn r (by simp [axiomELRoleNames, hr])⟩
+      have hin2 : InputNames D R c2 := ⟨fun m hm => hcn m (by simp [axiomELClassNames, hm]),
+        fun r hr => hrn r (by simp [axiomELRoleNames, hr])⟩
+      obtain ⟨hs1, hs2⟩ := normSubClassOf_shape c1 c2 st st' hna
+      exact normSubClassOf_fwd J hF c1 c2 st st' hna hc hD hin1.freshArgs hin2.freshArgs
+        (fun x hx => (aux_agree J hF c2 hs2 hin2 x).mpr (hJ x ((aux_agree J hF c1 hs1 hin1 x).mp hx)))
+        hall
   case equivalentClasses cs =>
     intro h hc hD _ hcn hrn hJ hall
     have hin : ∀ c ∈ cs, InputNames D R c := fun c hc => inputNames_of_mem hc hcn hrn

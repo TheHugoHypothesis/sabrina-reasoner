@@ -543,6 +543,10 @@ def normPairs {α : Type} (f : α → α → NormState → Option NormState) :
 
 def normAxiom (a : Axiom) (st : NormState) : Option NormState :=
   match a with
+  | .subClassOf c1 (.complement c2) => do
+    let (n1, st1) ← normExpr c1 st
+    let (n2, st2) ← normExpr c2 st1
+    some { st2 with axs := .sub2 n1 n2 nothing :: st2.axs }
   | .subClassOf c1 c2 => normSubClassOf c1 c2 st
   | .equivalentClasses cs =>
     match cs with
@@ -624,11 +628,13 @@ private def axiomHasReservedELPrefix : Axiom → Bool
 
 def elClassNames : ClassExpr → List IRI
   | .named c => [c]
+  | .complement c => elClassNames c
   | .intersection a b => elClassNames a ++ elClassNames b
   | .objectSome (.named _) c => elClassNames c
   | _ => []
 
 def elRoleNames : ClassExpr → List IRI
+  | .complement c => elRoleNames c
   | .intersection a b => elRoleNames a ++ elRoleNames b
   | .objectSome (.named r) c => r :: elRoleNames c
   | _ => []
