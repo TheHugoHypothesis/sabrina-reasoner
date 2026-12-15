@@ -449,7 +449,16 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
         models := models.push g'
       | rSat =>
         let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
-        match proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud with
+        let pf? := match proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud with
+          | some pf => some pf
+          | none =>
+            match rSat with
+            | .clashed =>
+              if effUnsatBud < params.unsatBudget then
+                proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] (min params.unsatBudget 250)
+              else none
+            | _ => none
+        match pf? with
         | some pf =>
           extraSubs := extraSubs.push (b, idxNotB, pf)
           knownSet := knownSet.insert b
@@ -953,6 +962,43 @@ private theorem par2IfSeq_eq {α γ : Type} (seqFirst : Bool) (f : Unit → Bool
   rw [par2_eq]
   cases seqFirst <;> rfl
 
+private def combineCustomData (hWeak? hStrong? : Option ClassHierarchy) : Option SatSeedResult :=
+  match hWeak? with
+  | none => none
+  | some hWeak =>
+    if !hWeak.consistent then some { pureHierarchy? := some hWeak }
+    else match hStrong? with
+      | some hStrong =>
+        if hStrong.consistent &&
+           hWeak.unsatisfiable == hStrong.unsatisfiable &&
+           hWeak.subsumptions == hStrong.subsumptions then
+          some { pureHierarchy? := some hWeak }
+        else none
+      | none => none
+
+/-- For large ontologies with custom datatypes, run `weakenCustomData` before `strengthenCustomData`
+    so an inconsistent ontology skips the second saturation and avoids doubling peak memory. -/
+private def par2CustomData (seqFirst : Bool) (f g : Unit → Option ClassHierarchy) : Option SatSeedResult :=
+  if seqFirst then
+    match f () with
+    | none => none
+    | some hWeak =>
+      if !hWeak.consistent then some { pureHierarchy? := some hWeak }
+      else combineCustomData (some hWeak) (g ())
+  else
+    let (hWeak?, hStrong?) := par2 f g
+    combineCustomData hWeak? hStrong?
+
+private theorem par2CustomData_eq (seqFirst : Bool) (f g : Unit → Option ClassHierarchy) :
+    par2CustomData seqFirst f g = combineCustomData (f ()) (g ()) := by
+  unfold par2CustomData combineCustomData
+  rw [par2_eq]
+  cases seqFirst
+  · rfl
+  · cases f () with
+    | none => rfl
+    | some h => cases hc : h.consistent <;> simp [hc]
+
 private def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams) : Option SatSeedResult :=
   let p := coupledNormalizeData p0
@@ -1056,21 +1102,10 @@ def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers :
     | some (_, p0) =>
       if problemUsesOwlReal p0 then none
       else if problemHasCustomData p0 then
-        let (hWeak?, hStrong?) := par2
+        let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000
+        par2CustomData seqFirst
           (fun _ => (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
           (fun _ => (classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
-        match hWeak? with
-        | none => none
-        | some hWeak =>
-          if !hWeak.consistent then some { pureHierarchy? := some hWeak }
-          else match hStrong? with
-            | some hStrong =>
-              if hStrong.consistent &&
-                 hWeak.unsatisfiable == hStrong.unsatisfiable &&
-                 hWeak.subsumptions == hStrong.subsumptions then
-                some { pureHierarchy? := some hWeak }
-              else none
-            | none => none
       else
         classifyCoupledProblem p0 namedClasses numWorkers params
 
@@ -1086,25 +1121,14 @@ def classifyCoupledOrSeedTraced (o : Ontology) (namedClasses : List IRI) (numWor
     | some (_, p0) =>
       if problemUsesOwlReal p0 then none
       else if problemHasCustomData p0 then
-        let (hWeak?, hStrong?) := par2
+        let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000
+        par2CustomData seqFirst
           (fun _ => Observability.timed "coupled.custom_weak"
             (fun _ => (classifyCoupledProblemTraced (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
             (fun r => [("answered", .bool r.isSome)]))
           (fun _ => Observability.timed "coupled.custom_strong"
             (fun _ => (classifyCoupledProblemTraced (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
             (fun r => [("answered", .bool r.isSome)]))
-        match hWeak? with
-        | none => none
-        | some hWeak =>
-          if !hWeak.consistent then some { pureHierarchy? := some hWeak }
-          else match hStrong? with
-            | some hStrong =>
-              if hStrong.consistent &&
-                 hWeak.unsatisfiable == hStrong.unsatisfiable &&
-                 hWeak.subsumptions == hStrong.subsumptions then
-                some { pureHierarchy? := some hWeak }
-              else none
-            | none => none
       else
         classifyCoupledProblemTraced p0 namedClasses numWorkers params
 
@@ -1113,7 +1137,7 @@ theorem classifyCoupledOrSeedTraced_eq (o : Ontology) (namedClasses : List IRI) 
     classifyCoupledOrSeedTraced o namedClasses numWorkers params =
       classifyCoupledOrSeed o namedClasses numWorkers params := by
   unfold classifyCoupledOrSeedTraced classifyCoupledOrSeed
-  simp -zeta only [Observability.timed_eq, classifyCoupledProblemTraced_eq]
+  simp only [Observability.timed_eq, par2CustomData_eq, classifyCoupledProblemTraced_eq]
 
 /-- Certified parallel saturation-coupled classifier (`classifyCoupled`):
     - Returns `some h` with kernel-checked soundness & completeness (`classifyCoupled_sound_complete`)
@@ -2938,7 +2962,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
               fun a b => (hsub a b).trans ⟨fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mpr hs⟩,
                                            fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mp hs⟩⟩⟩
         | true =>
-          simp only [hcust, ↓reduceIte, par2_eq] at hcls
+          simp only [hcust, ↓reduceIte, par2CustomData_eq, combineCustomData] at hcls
           cases hW : (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
           | none => rw [hW] at hcls; simp at hcls
           | some hWeak =>
