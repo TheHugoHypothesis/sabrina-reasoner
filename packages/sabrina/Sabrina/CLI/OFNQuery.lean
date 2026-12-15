@@ -13,6 +13,7 @@ import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Calculi.Saturation.EL
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Strategy.Pipeline.Runtime
+import Sabrina.Strategy.Pipeline.ELCoreModular
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Services.ABox.ABoxAbstraction
@@ -1014,6 +1015,26 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       let base := [("classification_summary", summary), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (0, response verdict true fields)
+    if strategy.useCoupled && ont.length ≥ 50000 then
+      let namedClasses := Classification.collectNamedClasses ont closure.declarations
+      if let some ch := ELCoreModular.classifyELCoreModularCompact ont namedClasses numWorkers
+          (fun mRes resOutCls => Classifiers.classifyOntologyFastWithModelRuntime mRes closure.declarations
+            numWorkers none none profilePairs strategy (some resOutCls)) then
+        let verdict := if ch.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
+        let subCount := ch.superClasses.foldl (fun acc arr => acc + arr.size) 0
+        let dpCount := ch.directParents.foldl (fun acc arr => acc + if arr.isEmpty then 1 else arr.size) 0
+        let summary := Json.mkObj [
+          ("consistent", toJson ch.consistent),
+          ("engine", toJson "el-core-modular"),
+          ("workers", toJson numWorkers),
+          ("class_count", toJson ch.classes.size),
+          ("unsatisfiable_count", toJson ch.unsatisfiable.size),
+          ("subsumption_count", toJson subCount),
+          ("equivalence_count", toJson ch.equivalences.size),
+          ("direct_parent_edges", toJson dpCount)]
+        let base := [("classification_summary", summary), ("scope", scope)]
+        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+        return (0, response verdict true fields)
   if strategy.useCoupled then
     let minInds? : Option Nat :=
       if ont.length ≥ 500000 then some 100000
