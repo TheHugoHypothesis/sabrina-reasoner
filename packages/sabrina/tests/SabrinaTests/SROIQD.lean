@@ -53,7 +53,7 @@ private def mixedKeyClash : Problem :=
   { mixedKeyProblem with diffInds := [(.named "urn:ex:alice", .named "urn:ex:bob")] }
 
 #guard match propose mixedKeyClash {} with
-  | some (.refutation d) => checkConsistency mixedKeyClash 16 (.refutation d)
+  | some (.refutation d sf) => checkConsistency mixedKeyClash 16 (.refutation d sf)
   | _ => false
 
 -- 3. Unified TBox + RBox + ABox + string length facet clash:
@@ -64,7 +64,7 @@ private def stringClashProblem : Problem := {
 }
 
 #guard match propose stringClashProblem {} with
-  | some (.refutation d) => checkConsistency stringClashProblem 16 (.refutation d)
+  | some (.refutation d sf) => checkConsistency stringClashProblem 16 (.refutation d sf)
   | _ => false
 
 -- 4. Unified satisfiable ontology with object edges, nominals, and data existential witness:
@@ -122,7 +122,7 @@ private def nestedCoreUnsatProblem : Problem := {
 
 #guard nestedCoreUnsatProblem.isCore
 #guard match propose nestedCoreUnsatProblem {} with
-  | some (.refutation d) => checkEvidence nestedCoreUnsatProblem 16 (.refutation d)
+  | some (.refutation d sf) => checkEvidence nestedCoreUnsatProblem 16 (.refutation d sf)
   | _ => false
 
 -- 8. Total, budget-free decision procedure over Ranked ALCHI + Regular Role Chains
@@ -178,7 +178,7 @@ private def naryConjClash : Problem := {
 #guard
   let limits := Limits.forProblem naryConjClash
   match propose naryConjClash limits with
-  | some (.refutation d) => checkEvidence naryConjClash limits.worlds (.refutation d)
+  | some (.refutation d sf) => checkEvidence naryConjClash limits.worlds (.refutation d sf)
   | _ => false
 
 private def nominalAnchoredProblem (withClash : Bool) : Problem := {
@@ -202,7 +202,7 @@ private def nominalAnchoredProblem (withClash : Bool) : Problem := {
   let p := nominalAnchoredProblem true
   let limits := Limits.forProblem p
   match propose p limits with
-  | some (.refutation d) => checkConsistency p limits.worlds (.refutation d)
+  | some (.refutation d sf) => checkConsistency p limits.worlds (.refutation d sf)
   | _ => false
 
 #guard
@@ -233,7 +233,7 @@ private def nominalEdgeAnchoredProblem (withClash : Bool) : Problem := {
   let p := nominalEdgeAnchoredProblem true
   let limits := Limits.forProblem p
   match propose p limits with
-  | some (.refutation d) => checkConsistency p limits.worlds (.refutation d)
+  | some (.refutation d sf) => checkConsistency p limits.worlds (.refutation d sf)
   | _ => false
 
 open Sabrina.OWL2.SROIQD.Termination.BlockedForest in

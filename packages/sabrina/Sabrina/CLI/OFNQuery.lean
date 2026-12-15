@@ -90,9 +90,9 @@ private def encodeEvidence (limits : Limits) : Evidence → Json
     let withData := if m.dataEdges.isEmpty then withAnons
       else withAnons ++ [("data_edges", toJson (m.dataEdges.map fun (dp, x, v) => #[toJson dp, toJson x.val, encodeValue v]))]
     Json.mkObj withData
-  | .refutation depth =>
+  | .refutation depth succFirst =>
     Json.mkObj [("kind", toJson "refutation"), ("basis", toJson "sroiqd-tableau-v1"),
-      ("depth", toJson depth), ("world_limit", toJson limits.worlds)]
+      ("depth", toJson depth), ("successors_first", toJson succFirst), ("world_limit", toJson limits.worlds)]
 
 private def verdictName : InclusionVerdict → String
   | .entailed => "ENTAILED"
@@ -536,7 +536,9 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
   -- Data features with a dedicated exact reduction keep it first, so its basis is reported.
   if allowExact && (exactBasis?.isNone || qp.fullAxiomCount > enginesFirstAxioms) then
     if let some r := byClassification () then return r
-  let some ev := propose p limits | do
+  let (ev?, visits) := Observability.timed "consistency.propose" (fun _ => proposeWithVisits p limits)
+    (fun r => [("visits", .nat r.2), ("answered", .bool r.1.isSome)])
+  let some ev := ev? | do
     if allowExact then
       let exactSat :=
         (SROIQD.Termination.SourceImport.decideRealSourceClosure? ofnText lib).map Prod.snd <|>
@@ -552,13 +554,14 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     return (2, response "UNKNOWN" false
       (("reason", toJson "SROIQ(D) search could not certify consistency within interactive limits") ::
        ("limits", encodeLimits limits) :: ctx))
-  if !checkConsistency p limits.worlds ev then
+  if !Observability.timed "consistency.check" (fun _ => checkConsistency p limits.worlds ev) (fun _ => []) then
     return (1, response "REJECTED" false (("reason", toJson "SROIQ(D) evidence failed checking") :: ctx))
   let verdict := if ev.isModel then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY"
   let basisFields := match exactBasis? with
     | some basis => [("decision_basis", toJson (basis ++ "-v1"))]
     | none => []
-  return (0, response verdict true (basisFields ++ ("certificate", encodeEvidence limits ev) :: ctx))
+  return (0, response verdict true (basisFields ++ ("certificate", encodeEvidence limits ev) ::
+    ("tableau_visits", toJson visits) :: ctx))
 
 private def tryELQuery (elAxs : List ELAxiom) (qAx : Axiom) : Option (String × Json) :=
   match qAx with

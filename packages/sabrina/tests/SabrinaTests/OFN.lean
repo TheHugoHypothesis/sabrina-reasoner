@@ -31,7 +31,7 @@ private def checkOFNUnsat (ofn : String) (lib : List (IRI × String) := []) : Bo
     match normalizeWithDefs ont with
     | some (_, p) =>
       match propose p {} with
-      | some (.refutation d) => checkConsistency p 16 (.refutation d)
+      | some (.refutation d sf) => checkConsistency p 16 (.refutation d sf)
       | _ => false
     | none => false
   | .error _ => false

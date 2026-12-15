@@ -286,11 +286,12 @@ private def encodeSROIQDEvidence (limits : Limits) : Evidence → Json
       ("worlds", toJson (m.graph.additionalWorlds + 1)),
       ("atoms", toJson (m.graph.atoms.map fun (p, x) => #[toJson p, toJson x.val])),
       ("edges", toJson (m.graph.edges.map fun (r, x, y) => #[toJson r, toJson x.val, toJson y.val]))]
-  | .refutation depth =>
+  | .refutation depth succFirst =>
     Json.mkObj [
       ("kind", toJson "refutation"),
       ("basis", toJson "sroiqd-tableau-v1"),
       ("depth", toJson depth),
+      ("successors_first", toJson succFirst),
       ("world_limit", toJson limits.worlds)]
 
 private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : SessionState × Json := Id.run do

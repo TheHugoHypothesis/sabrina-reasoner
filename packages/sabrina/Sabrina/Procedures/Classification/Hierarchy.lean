@@ -1,3 +1,4 @@
+import Sabrina.Observability.Trace
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.Semantics.OWL2.StrictTyping
 import Sabrina.Semantics.OWL2.ClassHierarchy
@@ -123,9 +124,11 @@ where
     else
       match Normalize.normalizeWithDefs ont with
       | some (_, p) =>
-        match tryTableauSat p with
+        match Observability.timed "consistency.tableau" (fun _ => tryTableauSat p)
+            (fun r => [("result", .str (toString r))]) with
         | some b => some b
-        | none => decideRealOntology? ont
+        | none => Observability.timed "consistency.exact" (fun _ => decideRealOntology? ont)
+            (fun r => [("result", .str (toString r))])
       | none => decideRealOntology? ont
 
 def classifyOntologyRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := []) :

@@ -491,11 +491,13 @@ def eval? (m : SROIQDModel) (x : m.graph.World) : Concept → Option Bool
   | .disj a b => do return (← eval? m x a) || (← eval? m x b)
   | .some r c =>
     if isOrdinaryObjProp r.1 then
-      (m.graph.worlds.mapM fun y => (eval? m y c).map fun b => evalOriented m.graph r x y && b).map (·.any id)
+      -- `c` is evaluated only at `r`-successors, so nested restrictions cost the edges they
+      -- follow rather than `|worlds|` per level.
+      (m.graph.worlds.mapM fun y => if evalOriented m.graph r x y then eval? m y c else some false).map (·.any id)
     else none
   | .all r c =>
     if isOrdinaryObjProp r.1 then
-      (m.graph.worlds.mapM fun y => (eval? m y c).map fun b => !evalOriented m.graph r x y || b).map (·.all id)
+      (m.graph.worlds.mapM fun y => if evalOriented m.graph r x y then eval? m y c else some true).map (·.all id)
     else none
   | .min n r c =>
     if isOrdinaryObjProp r.1 then
@@ -644,7 +646,8 @@ theorem eval?_sound (m : SROIQDModel) (x : m.graph.World) (c : Concept) {b : Boo
     simp only [eval?] at h
     split at h
     · rename_i hord
-      cases hm : m.graph.worlds.mapM (fun y => (eval? m y c).map fun b => evalOriented m.graph r x y && b) with
+      cases hm : m.graph.worlds.mapM
+          (fun y => if evalOriented m.graph r x y then eval? m y c else some false) with
       | none => simp [hm] at h
       | some vals =>
         simp only [hm, Option.map_some, Option.some.injEq] at h
@@ -654,27 +657,23 @@ theorem eval?_sound (m : SROIQDModel) (x : m.graph.World) (c : Concept) {b : Boo
         constructor
         · rintro ⟨v, hv, rfl⟩
           obtain ⟨y, hy⟩ := hback true hv
-          cases he : eval? m y c with
-          | none => simp [he] at hy
-          | some by' =>
-            simp only [he, Option.map_some, Option.some.injEq, Bool.and_eq_true] at hy
-            exact ⟨y, (evalOriented_iff hord).mp hy.1, (ih y he).mp hy.2⟩
+          cases hed : evalOriented m.graph r x y
+          · simp [hed] at hy
+          · simp only [hed, ↓reduceIte] at hy
+            exact ⟨y, (evalOriented_iff hord).mp hed, (ih y hy).mp rfl⟩
         · rintro ⟨y, hedge, hcy⟩
           obtain ⟨v, hv, hfy⟩ := hfor y
-          cases he : eval? m y c with
-          | none => simp [he] at hfy
-          | some by' =>
-            simp only [he, Option.map_some, Option.some.injEq] at hfy
-            have hby : by' = true := (ih y he).mpr hcy
-            have hed : evalOriented m.graph r x y = true := (evalOriented_iff hord).mpr hedge
-            rw [hed, hby] at hfy
-            exact ⟨v, hv, hfy.symm⟩
+          have hed : evalOriented m.graph r x y = true := (evalOriented_iff hord).mpr hedge
+          simp only [hed, ↓reduceIte] at hfy
+          have hvt : v = true := (ih y hfy).mpr hcy
+          exact ⟨v, hv, hvt⟩
     · cases h
   | all r c ih =>
     simp only [eval?] at h
     split at h
     · rename_i hord
-      cases hm : m.graph.worlds.mapM (fun y => (eval? m y c).map fun b => !evalOriented m.graph r x y || b) with
+      cases hm : m.graph.worlds.mapM
+          (fun y => if evalOriented m.graph r x y then eval? m y c else some true) with
       | none => simp [hm] at h
       | some vals =>
         simp only [hm, Option.map_some, Option.some.injEq] at h
@@ -686,23 +685,16 @@ theorem eval?_sound (m : SROIQDModel) (x : m.graph.World) (c : Concept) {b : Boo
           obtain ⟨v, hv, hfy⟩ := hfor y
           have hv1 := hall v hv
           subst hv1
-          cases he : eval? m y c with
-          | none => simp [he] at hfy
-          | some by' =>
-            have hed : evalOriented m.graph r x y = true := (evalOriented_iff hord).mpr hedge
-            simp only [he, Option.map_some, Option.some.injEq, hed, Bool.not_true,
-              Bool.false_or] at hfy
-            exact (ih y he).mp hfy
+          have hed : evalOriented m.graph r x y = true := (evalOriented_iff hord).mpr hedge
+          simp only [hed, ↓reduceIte] at hfy
+          exact (ih y hfy).mp rfl
         · intro hall v hv
           obtain ⟨y, hfy⟩ := hback v hv
-          cases he : eval? m y c with
-          | none => simp [he] at hfy
-          | some by' =>
-            simp only [he, Option.map_some, Option.some.injEq] at hfy
-            rw [← hfy]
-            cases hedge : evalOriented m.graph r x y
-            · simp
-            · simp [(ih y he).mpr (hall y ((evalOriented_iff hord).mp hedge))]
+          cases hedge : evalOriented m.graph r x y
+          · simp only [hedge] at hfy
+            simp at hfy; exact hfy
+          · simp only [hedge, ↓reduceIte] at hfy
+            exact (ih y hfy).mpr (hall y ((evalOriented_iff hord).mp hedge))
     · cases h
   | min n r c ih =>
     simp only [eval?] at h

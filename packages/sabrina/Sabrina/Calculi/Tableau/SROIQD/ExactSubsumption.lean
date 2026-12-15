@@ -39,7 +39,7 @@ def counterEvidence? (o : Ontology) (a b : IRI) : Option (Bool × Option SROIQDM
           if checkEvidence cnt limits.worlds ev then
             match ev with
             | .model m => some (false, some m)
-            | .refutation _ => some (true, none)
+            | .refutation _ _ => some (true, none)
           else none
         | none => none
       else none
@@ -83,7 +83,7 @@ theorem counterEvidence_iff {o : Ontology} {a b : IRI} {t : Bool} {m? : Option S
               obtain ⟨rfl, -⟩ := h
               simp only [evidenceClaim, Evidence.isModel, ↓reduceIte] at hclaim
               simp [hclaim]
-            | refutation d =>
+            | refutation d _ =>
               simp only [Option.some.injEq, Prod.mk.injEq] at h
               obtain ⟨rfl, -⟩ := h
               simp only [evidenceClaim, Evidence.isModel, Bool.false_eq_true, ↓reduceIte] at hclaim
@@ -184,7 +184,7 @@ theorem exactSub_model {o : Ontology} {a b : IRI} {t : Bool} {m : SROIQDModel}
                 obtain ⟨-, hm⟩ := hr
                 cases hm
                 exact ⟨defs, p, .conj q.sub q.sup.dual, hnorm, hchk⟩
-              | refutation _ => simp at hr
+              | refutation _ _ => simp at hr
             · cases hr
           · cases hr
         · cases hr

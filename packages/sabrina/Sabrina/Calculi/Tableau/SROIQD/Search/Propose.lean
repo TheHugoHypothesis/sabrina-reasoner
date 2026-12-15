@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Search.MergeAndNext
+import Sabrina.Observability.Trace
 
 namespace Sabrina.OWL2.SROIQD
 
@@ -30,11 +31,12 @@ def Limits.forProblem (p : Problem) (extra : Limits := {}) : Limits :=
 
 inductive Evidence where
   | model (model : SROIQDModel)
-  | refutation (depth : Nat)
+  /-- A closed search of the given depth; `succFirst` is the rule order to replay it with. -/
+  | refutation (depth : Nat) (succFirst : Bool)
 
 def Evidence.isModel : Evidence → Bool
   | .model _ => true
-  | .refutation _ => false
+  | .refutation _ _ => false
 
 def checkClosed (p : Problem) (maxNodes : Nat) : Nat → Branch → Bool
   | 0, _ => false
@@ -1142,23 +1144,132 @@ def proposeSoftIndividualModel (p : Problem) (indHints : List (IRI × Concept)) 
   if soft.isEmpty then none
   else tryCanonicalModel p (buildStaticIndex p) s soft
 
+/-- Hash indexes over a model, for the untrusted search guidance below (`fastEval`). The
+    verified check (`checkModel`, `eval?`) is unchanged and still decides every model. -/
+private structure FastModel (m : SROIQDModel) where
+  atoms : Std.HashSet (String × Nat)
+  succ : Std.HashMap (String × Nat) (List m.graph.World)
+  pred : Std.HashMap (String × Nat) (List m.graph.World)
+
+private def FastModel.build (m : SROIQDModel) : FastModel m := Id.run do
+  let mut atoms : Std.HashSet (String × Nat) := {}
+  for (a, w) in m.graph.atoms do atoms := atoms.insert (a, w.val)
+  let mut succ : Std.HashMap (String × Nat) (List m.graph.World) := {}
+  let mut pred : Std.HashMap (String × Nat) (List m.graph.World) := {}
+  for (r, x, y) in m.graph.edges do
+    succ := succ.alter (r, x.val) fun o => some (y :: o.getD [])
+    pred := pred.alter (r, y.val) fun o => some (x :: o.getD [])
+  return { atoms, succ, pred }
+
+/-- Untrusted fast evaluation (`eval? … = some true` on ordinary symbols): restrictions range
+    over successors only; self and data concepts defer to `eval?`. -/
+private def fastEval (m : SROIQDModel) (fm : FastModel m) (x : m.graph.World) : Concept → Bool
+  | .top => true
+  | .bottom => false
+  | .lit a sign => fm.atoms.contains (a, x.val) == sign
+  | .nom a sign => (x == m.indVal a) == sign
+  | .conj a b => fastEval m fm x a && fastEval m fm x b
+  | .disj a b => fastEval m fm x a || fastEval m fm x b
+  | .some r c => (nbrs r).any fun y => fastEval m fm y c
+  | .all r c => (nbrs r).all fun y => fastEval m fm y c
+  | .min n r c => decide (n ≤ ((nbrs r).eraseDups.filter fun y => fastEval m fm y c).length)
+  | .max n r c => decide (((nbrs r).eraseDups.filter fun y => fastEval m fm y c).length ≤ n)
+  | c => eval? m x c == some true
+where
+  nbrs (r : OrientedRole) : List m.graph.World :=
+    if r.2 then fm.pred.getD (r.1, x.val) [] else fm.succ.getD (r.1, x.val) []
+
 /-- A TBox inclusion that the branch's extracted model violates at a node where the branch has
     not decided it. Extraction can trigger an absorbed inclusion the branch never applied, for
     instance by choosing data values that satisfy a lazily absorbed definition. -/
 private def modelViolatedGCI (p : Problem) (s : Branch) : Option (Nat × Inclusion) := Id.run do
   let m := toModel p s
+  let fm := FastModel.build m
   let nodes := (buildBranchIndex s).nodes
   for q in p.tbox do
     for w in m.graph.worlds do
-      if eval? m w q.sub == some true && eval? m w q.sup != some true then
+      if fastEval m fm w q.sub && !fastEval m fm w q.sup then
         if let some n := nodes[w.val]? then
           if !(s.known n q.sup || s.known n q.sub.dual) then return some (n, q)
   return none
 
-private def tryBranchModel (p : Problem) (s : Branch) : Option SROIQDModel :=
+/-- Named classes a concept mentions. -/
+private def litNames : Concept → List IRI
+  | .lit a _ => [a]
+  | .conj a b | .disj a b => litNames a ++ litNames b
+  | .some _ c | .all _ c | .min _ _ c | .max _ _ c => litNames c
+  | _ => []
+
+/-- Definitions `A ≡ D` in the TBox (both `A ⊑ D` and `D ⊑ A`), in an order where every
+    defined name in `D` comes first; definitions on a cycle are left out. -/
+private def orderedDefinitions (p : Problem) : List (IRI × Concept) := Id.run do
+  let fwd : Std.HashMap IRI (List Concept) := p.tbox.foldl (fun acc q => match q.sub with
+    | .lit a true => acc.alter a fun o => some (q.sup :: o.getD [])
+    | _ => acc) {}
+  let mut defs : Std.HashMap IRI Concept := {}
+  for q in p.tbox do
+    if let .lit a true := q.sup then
+      if (fwd.getD a []).contains q.sub && !defs.contains a then defs := defs.insert a q.sub
+  let mut done : Std.HashSet IRI := {}
+  let mut out : Array (IRI × Concept) := #[]
+  let mut pending := defs.toList
+  for _ in [:defs.size + 1] do
+    let (ready, rest) := pending.partition fun (_, d) =>
+      (litNames d).all fun n => !defs.contains n || done.contains n
+    if ready.isEmpty then break
+    for (a, d) in ready do
+      out := out.push (a, d)
+      done := done.insert a
+    pending := rest
+  return out.toList
+
+/-- Untrusted model repair. Each definition `A ≡ D` sets `A` to exactly the worlds where `D`
+    holds, in dependency order (a branch decides `A` only where it met `A` or `¬A`). Then each
+    other named class `B` grows to the worlds satisfying the body of an inclusion `C ⊑ B`, to a
+    fixpoint. The result is accepted only through `checkModel`. -/
+private def repairNamedSups (p : Problem) (m : SROIQDModel) : SROIQDModel := Id.run do
+  let defs := orderedDefinitions p
+  let defined : Std.HashSet IRI := defs.foldl (fun s (a, _) => s.insert a) {}
+  let gcis := p.tbox.filterMap fun q => match q.sup with
+    | .lit a true => if q.sub == .top || defined.contains a then none else some (a, q.sub)
+    | _ => none
+  if defs.isEmpty && gcis.isEmpty then return m
+  let mut cur := m
+  if !defs.isEmpty then
+    let mut fm := FastModel.build cur
+    for (a, d) in defs do
+      let mut atoms := cur.graph.worlds.foldl (fun s w => s.erase (a, w.val)) fm.atoms
+      fm := { fm with atoms }
+      for w in cur.graph.worlds do
+        if fastEval cur fm w d then atoms := atoms.insert (a, w.val)
+      fm := { fm with atoms }
+    let kept := cur.graph.atoms.filter fun (a, _) => !defined.contains a
+    let newAtoms := defs.flatMap fun (a, _) =>
+      cur.graph.worlds.filterMap fun w => if fm.atoms.contains (a, w.val) then some (a, w) else none
+    cur := { cur with graph := { cur.graph with atoms := newAtoms ++ kept } }
+  for _ in [:gcis.length + 1] do
+    let fm := FastModel.build cur
+    let mut added : List (String × cur.graph.World) := []
+    let mut addedSet : Std.HashSet (String × Nat) := {}
+    for (a, sub) in gcis do
+      for w in cur.graph.worlds do
+        if !fm.atoms.contains (a, w.val) && !addedSet.contains (a, w.val) && fastEval cur fm w sub then
+          added := (a, w) :: added
+          addedSet := addedSet.insert (a, w.val)
+    if added.isEmpty then break
+    cur := { cur with graph := { cur.graph with atoms := added ++ cur.graph.atoms } }
+  return cur
+
+private def tryBranchModel (p : Problem) (s : Branch) (repair : Bool := false) : Option SROIQDModel :=
   let m := toModel p s
   if checkModel p m then some m
-  else (toBlockedModels p s).find? (checkModel p)
+  else
+    let repaired? :=
+      if repair then
+        let m' := repairNamedSups p m
+        if checkModel p m' then some m' else none
+      else none
+    repaired? <|> (toBlockedModels p s).find? (checkModel p)
 
 private def advanceDeltaCache {s b : Branch} (cache : DeltaCache s) (added : List (Nat × Concept))
     (hOld : ∀ xc ∈ s.labels, xc ∈ b.labels) (hAdded : ∀ xc ∈ added, xc ∈ b.labels)
@@ -1282,7 +1393,7 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
     match stepRes with
     | .done _ =>
       if searchModels then
-        if let some m := tryBranchModel p s then return (.model m, fuel)
+        if let some m := tryBranchModel p s (repair := true) then return (.model m, fuel)
       -- Repair the inclusion the extracted model violates, if the branch left it undecided.
       let guided : Option (Transition p s) :=
         if searchModels then (modelViolatedGCI p s).bind fun (x, q) => gciSplitAt p s x q else none
@@ -1343,11 +1454,13 @@ private def probeLoop (p : Problem) (st : StaticIndex p) (maxNodes : Nat) (searc
           exact refutes b hb hsat), remaining)
 
 private def probe (p : Problem) (maxNodes : Nat) (searchModels : Bool)
-    (depth : Nat) (s : Branch) (fuel : Option Nat) : ProbeVerdict p s × Option Nat :=
-  let st := buildStaticIndex p
+    (depth : Nat) (s : Branch) (fuel : Option Nat) (succFirst : Bool := false) :
+    ProbeVerdict p s × Option Nat :=
+  let st := { buildStaticIndex p with succFirst }
   if searchModels && s.noms.length + s.anons.length + 1 ≤ maxNodes &&
       (p.tbox.length > 4 || p.rules.length > 4 || s.labels.length > 4 || !s.noms.isEmpty) then
-    match tryCanonicalModel p st s with
+    match Observability.timed "tableau.canonical_model" (fun _ => tryCanonicalModel p st s)
+        (fun r => [("found", .bool r.isSome)]) with
     | some m => (.model m.val, fuel)
     | none => probeLoop p st maxNodes searchModels depth s fuel none none none none
   else
@@ -1355,10 +1468,10 @@ private def probe (p : Problem) (maxNodes : Nat) (searchModels : Bool)
 
 def checkEvidence (p : Problem) (maxNodes : Nat) : Evidence → Bool
   | .model m => checkModel p m
-  | .refutation d =>
+  | .refutation d succFirst =>
     match initial p with
     | some s =>
-      match (probe p maxNodes false d s none).1 with
+      match (probe p maxNodes false d s none succFirst).1 with
       | .closed .. => true
       | _ => checkClosed p maxNodes d s
     | none => false
@@ -1370,7 +1483,7 @@ theorem checkEvidence_sound {p : Problem} {maxNodes : Nat} {e : Evidence}
     (h : checkEvidence p maxNodes e = true) : evidenceClaim p e := by
   cases e with
   | model m => exact checkModel_sound h
-  | refutation depth =>
+  | refutation depth succFirst =>
     simp only [checkEvidence] at h
     cases hi : initial p with
     | none => simp [hi] at h
@@ -1385,12 +1498,20 @@ theorem checkEvidence_sound {p : Problem} {maxNodes : Nat} {e : Evidence}
   match initial p with
   | none => (none, 0)
   | some s =>
-    let (verdict, remaining) := probe p limits.worlds true limits.depth s (some limits.visits)
-    let visits := limits.visits - remaining.getD limits.visits
-    match verdict with
-    | .model m => (some (.model m), visits)
-    | .closed depth .. => (some (.refutation depth), visits)
-    | .unknown => (none, visits)
+    -- Successors first (dependency-directed backjumping across irrelevant splits), then the
+    -- split-first order (fewer live nodes before merges), each with the full budget.
+    let run (succFirst : Bool) : Option Evidence × Nat :=
+      let (verdict, remaining) := probe p limits.worlds true limits.depth s (some limits.visits) succFirst
+      let visits := limits.visits - remaining.getD limits.visits
+      match verdict with
+      | .model m => (some (.model m), visits)
+      | .closed depth .. => (some (.refutation depth succFirst), visits)
+      | .unknown => (none, visits)
+    match run true with
+    | (some ev, v) => (some ev, v)
+    | (none, v₁) =>
+      let (r, v₂) := run false
+      (r, v₁ + v₂)
 
 def propose (p : Problem) (limits : Limits) : Option Evidence :=
   (proposeWithVisits p limits).1

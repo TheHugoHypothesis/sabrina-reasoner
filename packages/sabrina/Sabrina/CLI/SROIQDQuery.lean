@@ -194,9 +194,9 @@ private def encodeEvidence (limits : Limits) : Evidence → Json
     let withData := if m.dataEdges.isEmpty then withNoms
       else withNoms ++ [("data_edges", toJson (m.dataEdges.map fun (dp, x, v) => #[toJson dp, toJson x.val, encodeValue v]))]
     Json.mkObj withData
-  | .refutation depth =>
+  | .refutation depth succFirst =>
     Json.mkObj [("kind", toJson "refutation"), ("basis", toJson "sroiqd-tableau-v1"),
-      ("depth", toJson depth), ("world_limit", toJson limits.worlds)]
+      ("depth", toJson depth), ("successors_first", toJson succFirst), ("world_limit", toJson limits.worlds)]
 
 private def verdictName : InclusionVerdict → String
   | .entailed => "ENTAILED"

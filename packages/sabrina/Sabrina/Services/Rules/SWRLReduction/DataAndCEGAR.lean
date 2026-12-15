@@ -1129,7 +1129,7 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
               else cegarLoop baseOnt namedInds lazyRules realGate n (activeAxs ++ added.flatten)
             | none => none
           -- Sound UNSAT: every axiom in `activeAxs` is a proved consequence of `lazyRules`
-          | .refutation _ => some (some false, none)
+          | .refutation _ _ => some (some false, none)
         else fallbackUnsat
       | none => fallbackUnsat
     | none => none
@@ -2122,7 +2122,7 @@ def proposeAndVerifyModelForCEGAR (ont : Ontology) (namedInds : List IRI)
         else if !ev.isModel then .refuted
         else
           match ev with
-          | .refutation _ => .refuted
+          | .refutation _ _ => .refuted
           | .model m =>
             match findViolatedGroundRules m namedInds lazyRules maxBatch with
             | some [] => .verifiedModel m

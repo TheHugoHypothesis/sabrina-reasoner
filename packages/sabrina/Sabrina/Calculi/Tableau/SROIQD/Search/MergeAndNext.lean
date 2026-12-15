@@ -356,13 +356,46 @@ private def deterministicGCI (p : Problem) (st : StaticIndex p) (s : Branch) (id
   if items.isEmpty then return none else return some (addManySame items)
 
 
+/-- `x` is the node of a named individual `{a}`: the nominal disjunct is already satisfied
+    (`Branch.noms`), so the disjunction need not be split. -/
+def nomSatisfied (s : Branch) (x : Nat) : Concept → Bool
+  | .nom (.named a) true => s.noms.contains (a, x)
+  | .disj a b => nomSatisfied s x a || nomSatisfied s x b
+  | _ => false
+
 private def disjAlreadyKnown {s : Branch} (idx : BranchIndex s) (x : Nat) : Concept → Bool
   | .disj a b => idx.fastKnown x (.disj a b) || disjAlreadyKnown idx x a || disjAlreadyKnown idx x b
-  | c => idx.fastKnown x c
+  | c => idx.fastKnown x c || nomSatisfied s x c
 
 private def disjAlreadyKnownSmall (s : Branch) (x : Nat) : Concept → Bool
   | .disj a b => s.known x (.disj a b) || disjAlreadyKnownSmall s x a || disjAlreadyKnownSmall s x b
-  | c => s.known x c
+  | c => s.known x c || nomSatisfied s x c
+
+/-- `c` cannot hold at node `x` because every nominal `{a}` in it names an individual bound
+    to a node recorded as unequal to `x` (`{a}` at `x` would make the two nodes equal). Used by
+    unit propagation over `ObjectOneOf` disjunctions. -/
+def nomRefuted (s : Branch) (x : Nat) : (c : Concept) →
+    Option { _u : Unit // ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
+      s.Realizes i env → ¬ holds i (env x) c }
+  | .nom (.named an) true =>
+    s.noms.attach.findSome? fun ⟨(b, y), hn⟩ =>
+      if hab : an = b then
+        s.unequal.attach.findSome? fun ⟨(u, v), hu⟩ =>
+          if h1 : u = x ∧ v = y then
+            some ⟨(), fun i env hs hx => by
+              subst hab; obtain ⟨rfl, rfl⟩ := h1
+              exact hs.unequal u v hu (hx.trans (hs.noms an v hn).symm)⟩
+          else if h2 : u = y ∧ v = x then
+            some ⟨(), fun i env hs hx => by
+              subst hab; obtain ⟨rfl, rfl⟩ := h2
+              exact hs.unequal u v hu ((hs.noms an u hn).trans hx.symm)⟩
+          else none
+      else none
+  | .disj c₁ c₂ => do
+    let ⟨_, h₁⟩ ← nomRefuted s x c₁
+    let ⟨_, h₂⟩ ← nomRefuted s x c₂
+    some ⟨(), fun i env hs h => h.elim (h₁ i env hs) (h₂ i env hs)⟩
+  | _ => none
 
 def disjunctions (p : Problem) (st : StaticIndex p) (s : Branch) (idx : BranchIndex s) :
     Option (LabelStep p s) := Id.run do
@@ -407,6 +440,18 @@ def disjunctions (p : Problem) (st : StaticIndex p) (s : Branch) (idx : BranchIn
               (hs.labels x (.disj a b) (hc ▸ h)).resolve_right
                 ((holds_dual i (env x) b).mp (hb i env hs))⟩ :: unitItems
         | none =>
+          if let some ⟨_, hnotA⟩ := nomRefuted s x a then
+            if !added.contains (x, b) then
+              added := added.insert (x, b)
+              unitItems := ⟨(x, b), fun i env _ hs =>
+                (hs.labels x (.disj a b) (hc ▸ h)).resolve_left (hnotA i env hs)⟩ :: unitItems
+            continue
+          if let some ⟨_, hnotB⟩ := nomRefuted s x b then
+            if !added.contains (x, a) then
+              added := added.insert (x, a)
+              unitItems := ⟨(x, a), fun i env _ hs =>
+                (hs.labels x (.disj a b) (hc ▸ h)).resolve_right (hnotB i env hs)⟩ :: unitItems
+            continue
           match haLit : a, hbLit : b with
           | .lit clsA true, _ =>
             if let some ⟨_, hnotA⟩ := refutesLit x clsA then
@@ -795,7 +840,8 @@ private def buildDeltaCache (s : Branch) (labels : LabelStore s.labels) (eidx : 
   for (x, c) in s.labels do
     match c with
     | .disj a b =>
-      if !disjAlreadyKnownStore labels x a && !disjAlreadyKnownStore labels x b then
+      if !disjAlreadyKnownStore labels x a && !disjAlreadyKnownStore labels x b &&
+         !nomSatisfied s x a && !nomSatisfied s x b then
         openDisjs := (x, a, b) :: openDisjs
         disjsByNode := disjsByNode.insert x ((a, b) :: disjsByNode.getD x [])
     | _ => pure ()
@@ -890,13 +936,14 @@ private def selectDelta {p : Problem} {s : Branch} (x : Nat) (a b : Concept)
     (Branch.add_edges_eq ..)
     openDisjs'
 
-private def popOpenDisj {labels : List (Nat × Concept)} (st : LabelStore labels) :
+private def popOpenDisj {labels : List (Nat × Concept)} (st : LabelStore labels) (s : Branch) :
     List (Nat × Concept × Concept) →
     Option ((Nat × Concept × Concept) × List (Nat × Concept × Concept))
   | [] => none
   | (x, a, b) :: rest =>
-    if disjAlreadyKnownStore st x a || disjAlreadyKnownStore st x b then
-      popOpenDisj st rest
+    if disjAlreadyKnownStore st x a || disjAlreadyKnownStore st x b ||
+       nomSatisfied s x a || nomSatisfied s x b then
+      popOpenDisj st s rest
     else some ((x, a, b), rest)
 
 def nextDelta (p : Problem) (st : StaticIndex p) (s : Branch) (cache : DeltaCache s) :
@@ -1008,7 +1055,8 @@ def nextDelta (p : Problem) (st : StaticIndex p) (s : Branch) (cache : DeltaCach
       | none => none
   for x in dirtyNodes do
     for (a, b) in cache.disjsByNode.getD x [] do
-      if disjAlreadyKnownStore cache.labels x a || disjAlreadyKnownStore cache.labels x b then continue
+      if disjAlreadyKnownStore cache.labels x a || disjAlreadyKnownStore cache.labels x b ||
+         nomSatisfied s x a || nomSatisfied s x b then continue
       let some ⟨hmem⟩ := cache.labels.mem? (x, .disj a b) | continue
       match cache.labels.knownProof x a.dual with
       | some ⟨ha⟩ =>
@@ -1026,6 +1074,18 @@ def nextDelta (p : Problem) (st : StaticIndex p) (s : Branch) (cache : DeltaCach
               (hs.labels x (.disj a b) hmem).resolve_right
                 ((holds_dual i (env x) b).mp (hb i env hs))⟩ :: unitItems
         | none =>
+          if let some ⟨_, hnotA⟩ := nomRefuted s x a then
+            if !unitAdded.contains (x, b) then
+              unitAdded := unitAdded.insert (x, b)
+              unitItems := ⟨(x, b), fun i env _ hs =>
+                (hs.labels x (.disj a b) hmem).resolve_left (hnotA i env hs)⟩ :: unitItems
+            continue
+          if let some ⟨_, hnotB⟩ := nomRefuted s x b then
+            if !unitAdded.contains (x, a) then
+              unitAdded := unitAdded.insert (x, a)
+              unitItems := ⟨(x, a), fun i env _ hs =>
+                (hs.labels x (.disj a b) hmem).resolve_right (hnotB i env hs)⟩ :: unitItems
+            continue
           match haLit : a, hbLit : b with
           | .lit clsA true, _ =>
             if let some ⟨_, hnotA⟩ := refutesLit x clsA then
@@ -1051,7 +1111,7 @@ def nextDelta (p : Problem) (st : StaticIndex p) (s : Branch) (cache : DeltaCach
   if !unitItems.isEmpty then
     return addManyDelta unitItems cache.openDisjs
   -- D5: pop the next unresolved disjunction and split
-  match popOpenDisj cache.labels cache.openDisjs with
+  match popOpenDisj cache.labels s cache.openDisjs with
   | some ((x, a, b), rest) =>
     if ha : a ≠ .top then
       if hb : b ≠ .top then
@@ -1095,6 +1155,11 @@ def nextWith (p : Problem) (st : StaticIndex p) (s : Branch) (maxNodes : Nat)
           match dataDomainStep p s <|> deterministicGCI p st s idx deferAbsorbed with
           | some step => .sameEdges step eidx idx idx.labels true nodeCount
           | none =>
+            -- Successors before splits: a clash below a successor then refutes the split
+            -- alternatives above it by backjumping (`ProbeBranches.jump`).
+            match (if st.succFirst then witnesses p s idx maxNodes else none) with
+            | some t => .changedEdges t nodeCount
+            | none =>
             match disjunctions p st s idx with
             | some step =>
               if step.val.branches.length == 2 then
@@ -1291,55 +1356,91 @@ def toModel (p : Problem) (s : Branch) : SROIQDModel :=
    s.anons.filterMap fun (k, n) => (index n).map (k, ·),
    completeDataEdges p s index⟩
 
-/-- Compute the label set of a node for pairwise/subset blocking. -/
-private def nodeLabels (s : Branch) (x : Nat) : List Concept :=
-  (s.labels.filterMap fun (n, c) => if n == x then some c else none).eraseDups
+/-- Per-node facts of a branch, computed once for blocking: label sets, data constraints,
+    parents (smaller-numbered predecessors), roles per ordered node pair, and fixed nodes. -/
+private structure BlockIndex where
+  labels : Std.HashMap Nat (Std.HashSet Concept)
+  dcs : Std.HashMap Nat (List (IRI × DataRange))
+  parents : Std.HashMap Nat (List Nat)
+  roles : Std.HashMap (Nat × Nat) (List IRI)
+  fixed : Std.HashSet Nat
+  /-- Nodes grouped by label-set size and hash, to find equal label sets quickly. -/
+  bySig : Std.HashMap (Nat × UInt64) (List Nat)
+
+private def labelSig (ls : Std.HashSet Concept) : Nat × UInt64 :=
+  (ls.size, ls.fold (fun h c => h + hashConcept c) 0)
+
+private def buildBlockIndex (s : Branch) (nodes : List Nat) : BlockIndex := Id.run do
+  let mut labels : Std.HashMap Nat (Std.HashSet Concept) := {}
+  for (n, c) in s.labels do
+    labels := labels.alter n fun o => some ((o.getD {}).insert c)
+  let mut dcs : Std.HashMap Nat (List (IRI × DataRange)) := {}
+  for (n, dp, d) in s.dataConstraints do
+    dcs := dcs.alter n fun o =>
+      let l := o.getD []
+      some (if l.contains (dp, d) then l else (dp, d) :: l)
+  let mut parents : Std.HashMap Nat (List Nat) := {}
+  let mut roles : Std.HashMap (Nat × Nat) (List IRI) := {}
+  for (r, x, y) in s.edges do
+    if x < y then
+      parents := parents.alter y fun o =>
+        let l := o.getD []
+        some (if l.contains x then l else x :: l)
+    roles := roles.alter (x, y) fun o =>
+      let l := o.getD []
+      some (if l.contains r then l else r :: l)
+  let mut fixed : Std.HashSet Nat := {}
+  for (_, n) in s.noms do fixed := fixed.insert n
+  for (_, n) in s.anons do fixed := fixed.insert n
+  let mut bySig : Std.HashMap (Nat × UInt64) (List Nat) := {}
+  for n in nodes do
+    let sig := labelSig (labels.getD n {})
+    bySig := bySig.alter sig fun o => some (n :: o.getD [])
+  return { labels, dcs, parents, roles, fixed, bySig }
 
 private def sameSet {α : Type} [BEq α] (xs ys : List α) : Bool :=
   xs.all (ys.contains ·) && ys.all (xs.contains ·)
 
-private def pairEdgeRoles (s : Branch) (x y : Nat) : List IRI :=
-  (s.edges.filterMap fun (r, a, b) => if a == x && b == y then some r else none).eraseDups
+private def BlockIndex.labelsOf (bi : BlockIndex) (x : Nat) : Std.HashSet Concept :=
+  bi.labels.getD x {}
 
-private def isFixedNode (s : Branch) (x : Nat) : Bool :=
-  (s.noms.any fun (_, n) => n == x) || (s.anons.any fun (_, n) => n == x)
+private def sameLabels (bi : BlockIndex) (x y : Nat) : Bool :=
+  let lx := bi.labelsOf x
+  let ly := bi.labelsOf y
+  lx.size == ly.size && lx.fold (fun ok c => ok && ly.contains c) true
 
 /-- Find a pairwise blocker `y' < y` for a non-fixed edge `(x, y)` (Horrocks-Sattler
     pairwise blocking: matching labels on `x`/`x'` and `y`/`y'`, matching forward/backward
     roles, and matching data constraints on `y`/`y'`). -/
-private def pairwiseBlocker (s : Branch) (y : Nat) : Option Nat := Id.run do
-  if isFixedNode s y then return none
-  let ly := nodeLabels s y
-  let dcy := (s.dataConstraints.filterMap fun (n, dp, d) => if n == y then some (dp, d) else none).eraseDups
-  let parents := (s.edges.filterMap fun (_, x, b) => if b == y && x < y then some x else none).eraseDups
-  for x in parents do
-    let lx := nodeLabels s x
-    let fwd := pairEdgeRoles s x y
-    let bwd := pairEdgeRoles s y x
-    for y' in s.nodes do
-      if y' >= y || isFixedNode s y' then continue
-      if !sameSet ly (nodeLabels s y') then continue
-      let dcy' := (s.dataConstraints.filterMap fun (n, dp, d) => if n == y' then some (dp, d) else none).eraseDups
-      if !sameSet dcy dcy' then continue
-      let parents' := (s.edges.filterMap fun (_, x', b') => if b' == y' && x' < y' then some x' else none).eraseDups
-      for x' in parents' do
-        if sameSet lx (nodeLabels s x') &&
-           sameSet fwd (pairEdgeRoles s x' y') &&
-           sameSet bwd (pairEdgeRoles s y' x') then
+private def pairwiseBlocker (bi : BlockIndex) (y : Nat) : Option Nat := Id.run do
+  if bi.fixed.contains y then return none
+  let dcy := bi.dcs.getD y []
+  let candidates := bi.bySig.getD (labelSig (bi.labelsOf y)) []
+  for x in bi.parents.getD y [] do
+    let fwd := bi.roles.getD (x, y) []
+    let bwd := bi.roles.getD (y, x) []
+    for y' in candidates do
+      if y' >= y || bi.fixed.contains y' then continue
+      if !sameLabels bi y y' then continue
+      if !sameSet dcy (bi.dcs.getD y' []) then continue
+      for x' in bi.parents.getD y' [] do
+        if sameLabels bi x x' &&
+           sameSet fwd (bi.roles.getD (x', y') []) &&
+           sameSet bwd (bi.roles.getD (y', x') []) then
           return some y'
   return none
 
 /-- Find an earlier node `y' < y` whose labels and data constraints are a superset
     of `y`'s (for cyclic leaf quotienting, including root `0` for inverse-functional cycles). -/
-private def subsetBlocker (s : Branch) (y : Nat) : Option Nat := Id.run do
-  if isFixedNode s y then return none
-  let ly := nodeLabels s y
-  let dcy := (s.dataConstraints.filterMap fun (n, dp, d) => if n == y then some (dp, d) else none).eraseDups
-  for y' in s.nodes do
-    if y' >= y || isFixedNode s y' then continue
-    let ly' := nodeLabels s y'
-    if ly.all (ly'.contains ·) then
-      let dcy' := (s.dataConstraints.filterMap fun (n, dp, d) => if n == y' then some (dp, d) else none).eraseDups
+private def subsetBlocker (bi : BlockIndex) (nodes : List Nat) (y : Nat) : Option Nat := Id.run do
+  if bi.fixed.contains y then return none
+  let ly := bi.labelsOf y
+  let dcy := bi.dcs.getD y []
+  for y' in nodes do
+    if y' >= y || bi.fixed.contains y' then continue
+    let ly' := bi.labelsOf y'
+    if ly'.size >= ly.size && ly.fold (fun ok c => ok && ly'.contains c) true then
+      let dcy' := bi.dcs.getD y' []
       if dcy.all (dcy'.contains ·) then return some y'
   return none
 
@@ -1410,10 +1511,12 @@ def toBlockedModels (p : Problem) (s : Branch) : List SROIQDModel :=
   let idx := buildBranchIndex s
   if idx.nodes.length > 256 then []
   else
-    let pairRedirs := idx.nodes.filterMap fun y => (pairwiseBlocker s y).map (y, ·)
+    let bi := buildBlockIndex s idx.nodes
+    let hasChild : Std.HashSet Nat := s.edges.foldl (fun acc (_, a, b) => if b > a then acc.insert a else acc) {}
+    let pairRedirs := idx.nodes.filterMap fun y => (pairwiseBlocker bi y).map (y, ·)
     let leafRedirs := idx.nodes.filterMap fun y =>
-      if s.edges.any (fun (_, a, b) => a == y && b > y) then none
-      else (subsetBlocker s y).map (y, ·)
+      if hasChild.contains y then none
+      else (subsetBlocker bi idx.nodes y).map (y, ·)
     ([buildQuotientModel p s pairRedirs, buildQuotientModel p s leafRedirs]).filterMap id
 
 

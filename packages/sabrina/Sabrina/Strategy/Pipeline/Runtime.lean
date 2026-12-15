@@ -419,8 +419,8 @@ def tryDecideSubObjPropViaTBox (tctx : TBoxFastCtx) (r s : IRI) : Option Bool :=
   else
     let limits := Limits.forProblem pCnt
     match propose pCnt limits with
-    | some (.refutation d) =>
-      if pCnt.checkSimple && checkEvidence pCnt limits.worlds (.refutation d) then some true
+    | some (.refutation d sf) =>
+      if pCnt.checkSimple && checkEvidence pCnt limits.worlds (.refutation d sf) then some true
       else none
     | some (.model comp) =>
       if pCnt.checkSimple && checkModel pCnt comp && checkNomRightOnComponent tctx.nomChecks comp then

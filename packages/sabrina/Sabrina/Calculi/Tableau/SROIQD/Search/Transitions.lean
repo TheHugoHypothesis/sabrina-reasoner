@@ -433,6 +433,8 @@ structure StaticIndex (p : Problem) where
   nomGCIs : Std.HashMap (String × String) (List { q : Inclusion // q ∈ p.tbox })
   dataGCIs : Std.HashMap IRI (List { q : Inclusion // q ∈ p.tbox })
   unanchoredGCIs : List { q : Inclusion // q ∈ p.tbox }
+  /-- Search order: create existential successors before splitting disjunctions. -/
+  succFirst : Bool := false
 
 def buildStaticIndex (p : Problem) : StaticIndex p := Id.run do
   let mut disjMap : Std.HashMap IRI (List { pr : IRI × Inclusion // pr.2 ∈ p.tbox }) := {}
