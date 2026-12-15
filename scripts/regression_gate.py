@@ -27,7 +27,10 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-CORPUS = REPO / "benchmarks/sabrina-vs-reasoners/corpora/formal-owl-corpus"
+CORPUS = Path(os.environ.get(
+    "SABRINA_CORPUS_DIR",
+    REPO / "benchmarks/sabrina-vs-reasoners/corpora/formal-owl-corpus",
+))
 BIN = REPO / ".lake/build/bin/sabrina-query"
 
 # Pinned clean baseline (v5, 388/392 verified, 0 regressions).
@@ -138,7 +141,12 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=16, help="Worker count (default: 16)")
     ap.add_argument("--wall-factor", type=float, default=1.5, help="Allowed wall-time multiplier (default: 1.5)")
     ap.add_argument("--mem-factor", type=float, default=1.5, help="Allowed peak-RSS multiplier (default: 1.5)")
+    ap.add_argument("--corpus-dir", type=Path, default=None, help="External corpus root (overrides SABRINA_CORPUS_DIR)")
     args = ap.parse_args()
+
+    global CORPUS
+    if args.corpus_dir is not None:
+        CORPUS = args.corpus_dir
 
     if not BIN.exists():
         print(f"ERROR: {BIN} not found; run `lake build sabrina-query` first.", file=sys.stderr)

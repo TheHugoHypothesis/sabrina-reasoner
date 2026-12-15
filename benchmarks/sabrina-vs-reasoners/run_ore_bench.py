@@ -10,11 +10,12 @@ corpus, runs both reasoners sequentially with a per-run timeout, and writes one 
 ontology (also streamed to stdout). A summary table follows at the end: classified count,
 verified count, and the SABRINA/Konclude time ratio (< 1 means SABRINA is faster).
 
-Konclude: the "Docker-Compiled" 0.7.0 build is used because the other build needs
-`libpcre.so.3`, which is absent on this host. Override with `KONCLUDE_BIN_DIR`.
+Konclude: set `KONCLUDE_BIN_DIR` to the directory containing the `Konclude` binary (or put
+`Konclude` on `PATH`). Set `ORE_CORPUS_DIR` to the directory of ORE 2015 `.ofn`/`.owl` files.
 """
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -22,10 +23,12 @@ import time
 from pathlib import Path
 
 ROOT = Path.cwd()
-ORE = ROOT / "benchmarks/sabrina-vs-reasoners/corpora/formal-owl-corpus/ontologies/ore2015"
-KONC = Path(os.environ.get(
-    "KONCLUDE_BIN_DIR",
-    Path.home() / ".local/opt/konclude/Konclude-v0.7.0-1138-Linux-Docker-Compiled-x64-GCC4.8.4-Static-Qt5.12.10/Binaries"))
+ORE = Path(os.environ.get(
+    "ORE_CORPUS_DIR",
+    ROOT / "benchmarks/sabrina-vs-reasoners/corpora/formal-owl-corpus/ontologies/ore2015"))
+_konc_which = shutil.which("Konclude")
+KONC = Path(os.environ["KONCLUDE_BIN_DIR"]) if "KONCLUDE_BIN_DIR" in os.environ else (
+    Path(_konc_which).resolve().parent if _konc_which else Path("."))
 SAB = ROOT / ".lake/build/bin/sabrina-query"
 
 out_path = Path(sys.argv[1])

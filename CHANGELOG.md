@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Repository cleanup:** removed the bundled BFO/GO fixtures, the 2025 six-track harness (`run_eval.py`, `run_track5_obo.py`, `run_track6_exact_owl2dl.py`, Java `java-harness`, `workloads/`, `snapshots/`, `EXPRESSIVE.md`) and the static `results/` snapshots. The repository no longer carries third-party ontologies; `run_ore_bench.py` and `regression_gate.py` take external corpora via `ORE_CORPUS_DIR` / `SABRINA_CORPUS_DIR` (`--corpus-dir`) and `KONCLUDE_BIN_DIR`. Kept: W3C conformance gate, boundary audit + counterexamples, synthetic scaling suites.
+
 ## v1.4.9 (2026-12-15)
 
 ### Added

@@ -89,7 +89,7 @@ The cross-reasoner boundary audit runs after building SABRINA and needs Java 17 
 python3 benchmarks/sabrina-vs-reasoners/run_boundary_audit.py --out /tmp/boundary_audit.json
 ```
 
-The [benchmark guide](benchmarks/sabrina-vs-reasoners/README.md) explains how to rerun all six tracks.
+The [benchmark guide](benchmarks/sabrina-vs-reasoners/README.md) explains how to reproduce the cross-reasoner audit, ORE 2015 comparisons, and synthetic scaling suites.
 
 ## Citation and license
 

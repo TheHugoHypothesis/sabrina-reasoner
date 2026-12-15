@@ -1,34 +1,42 @@
 # SABRINA benchmarks
 
-The benchmark compares SABRINA with HermiT 1.4.5.519 and ELK 0.6.0. The role hierarchy audit also runs JFact 5.0.3 and Openllet 2.6.5. Both Java harnesses use OWL API 5.1.20.
+Reproducible benchmark and audit scripts for SABRINA. No third-party ontology corpora or static result snapshots are stored in this repository; external corpora (such as ORE 2015 or OBO Foundry releases) are supplied at runtime via environment variables or flags.
 
-For work on exact classification performance, use the [expressive classification benchmark](EXPRESSIVE.md) and its pinned holdout set.
+## 1. Cross-reasoner role-hierarchy boundary audit
 
-## Run the suite
-
-From the repository root, with Lean 4.36.0, Python 3, Java 17 or later, Maven, Bash, and curl:
+Reproduces the cross-reasoner audit on the standalone [counterexamples](../../counterexamples/) against OWL API 5.1.20 (`OWL2DLProfile`), JFact 5.0.3, HermiT 1.4.5.519, Openllet 2.6.5, and optionally Konclude. Requires Lean 4.36.0, Python 3, Java 17+, and Maven:
 
 ```sh
-lake build
-./benchmarks/sabrina-vs-reasoners/run_benchmark.sh --out-dir /tmp/sabrina-eval
+lake build sabrina-query
+python3 benchmarks/sabrina-vs-reasoners/run_boundary_audit.py --out /tmp/boundary_audit.json
+KONCLUDE_BIN=/path/to/Konclude python3 benchmarks/sabrina-vs-reasoners/run_boundary_audit.py --out /tmp/boundary_audit.json
 ```
 
-The runner builds the Java harnesses and writes fresh JSON to `/tmp/sabrina-eval/raw/`. The [published results](../../results/) provide reference verdicts. Wall-clock timings depend on the machine and runtime versions.
+## 2. ORE 2015 classification vs Konclude
 
-| Track | Workload | Output |
-| --- | --- | --- |
-| 1 | BFO 2020 core and domain extensions, 30 queries | `reasoner_benchmark.json` |
-| 2 | Expressive SROIQ(D), 24 queries | `reasoner_benchmark.json` |
-| 3 | Synthetic EL++ scaling, 50 to 1,000 axioms | `reasoner_benchmark.json` |
-| 4 | Ten incremental sessions and a 50-step assertion/retraction workload | `reasoner_benchmark.json` |
-| 5 | Four OBO Foundry corpora, 40 queries | `track5_obo_realworld.json` |
-| 6 | Eighteen stress cases, including three Direct Semantics extensions | `track6_exact_owl2dl.json` |
-| Role hierarchy audit | Seven counterexamples | `boundary_reasoner_audit.json` |
+Runs a deterministic sample from an external ORE 2015 directory against SABRINA (`--classify`, 16 workers) and Konclude (`-w 16`):
 
-[run_eval.py](run_eval.py) runs Tracks 1 through 4 using the original [workloads](workloads/) and the [BFO 2020 core](../data/bfo-core.ofn). It generates the scaling and 50-step workloads deterministically. The runner and fixture sources come from the development commits `4c6687a` and `f3e015f`, respectively.
+```sh
+ORE_CORPUS_DIR=/path/to/ore2015 KONCLUDE_BIN_DIR=/path/to/konclude/Binaries \
+  python3 benchmarks/sabrina-vs-reasoners/run_ore_bench.py /tmp/ore_bench.json 60 60
+```
 
-## Track 5 inputs
+To compare a SABRINA `--saturation-report` TSV against a Konclude OWL/XML taxonomy:
 
-[track5_corpora.py](track5_corpora.py) pins Cell Ontology, Human Disease Ontology, and Uberon to dated upstream releases. It checks the SHA-256 digests of the downloaded OWL files and their Functional-Style Syntax conversions. The Track 5 runner also checks the OFN digests when run separately. All four OFN digests match the published benchmark results.
+```sh
+python3 benchmarks/sabrina-vs-reasoners/compare_saturation_report.py saturation.tsv konclude.owl
+```
 
-The [GO-basic snapshot](snapshots/go-basic.ofn.gz) contains the exact GO input used in the benchmark. It comes from the Gene Ontology Consortium’s [GO-basic download](https://current.geneontology.org/ontology/go-basic.owl), with embedded version IRI `http://purl.obolibrary.org/obo/go/releases/2026-07-26/go.owl`. The benchmark converted it to Functional-Style Syntax, retaining declarations and logical axioms and removing annotations and SWRL rules. The snapshot is distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [Gene Ontology citation policy](https://geneontology.org/docs/go-citation-policy/).
+## 3. Structural regression gate
+
+Runs 15 curated classification canaries with wall-time and peak-RSS budgets against an external corpus directory (`SABRINA_CORPUS_DIR` or `--corpus-dir`):
+
+```sh
+python3 scripts/regression_gate.py --corpus-dir /path/to/formal-owl-corpus [--fast]
+```
+
+## 4. Self-contained synthetic & conformance suites
+
+- [W3C OWL 2 DL conformance](../w3c-owl2-conformance/run_w3c_conformance.py) — CI gate (44/44).
+- [Synthetic locality & classification scaling](../fast-locality/) — `bench_fast_classification.py`, `bench_fast_el_scale.py`, `bench_fast_cb_scale.py`, `bench_snomed_scale.py`.
+- [Synthetic datatype scaling](../datatype-scaling/run_datatype_scaling.py).
