@@ -720,13 +720,24 @@ def fallbackSeedModel (o : Ontology) (initModel? : Option SROIQDModel) (maxAxiom
     else Observability.timed "pipeline.model_seed" (fun _ => (proposeVerifiedModel o).map Prod.fst)
       (fun r => [("found", .bool r.isSome)])
 
+/-- Fast checked tableau consistency check with a small probe budget, run on small consistency-only
+    queries (`namedClasses = []`) before the heavier classification engines. -/
+def tryTableauConsistency (o : Ontology) : Option Bool :=
+  if o.length > 250 then none
+  else match Normalize.normalizeWithDefs o with
+  | some (_, p) =>
+    let base := SROIQD.Limits.forProblem p
+    let probeVisits := if o.length ≤ 100 then 6000 else 500
+    Classification.tryTableauSatWithLimits p { base with visits := min base.visits probeVisits }
+  | none => none
+
 /-- The pipeline's last step: the exact per-class tableau, seeded by `fallbackSeedModel`. -/
 def pipelineFallback (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
     (initModel? : Option SROIQDModel) (strategy : Strategy) (sat? : Option SatSeedResult) :
     Option ClassHierarchy :=
   Observability.timed "pipeline.tableau"
     (fun _ => classifyTableauFallback o namedClasses numWorkers
-      (fallbackSeedModel o initModel? strategy.modelSeedMaxAxioms) sat?)
+      (if namedClasses.isEmpty then initModel? else fallbackSeedModel o initModel? strategy.modelSeedMaxAxioms) sat?)
     (fun r => [("answered", .bool r.isSome)])
 
 /-- Fast hybrid runtime TBox classifier reusing an optional already-verified full model `initModel?`.
@@ -771,6 +782,21 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
     | some h => some h
     | none =>
     if initModel?.isNone then
+      let tabCons? := if namedClasses.isEmpty then
+          Observability.timed "pipeline.tableau_consistency" (fun _ => tryTableauConsistency o)
+            (fun r => [("result", .str (toString r))])
+        else none
+      match tabCons? with
+      | some b =>
+        some {
+          consistent := b
+          classes := []
+          unsatisfiable := []
+          subsumptions := []
+          equivalences := []
+          directParents := []
+        }
+      | none =>
       let coupled? := if strategy.useCoupled then
           Observability.timed "pipeline.coupled" (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled)
             (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),

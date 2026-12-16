@@ -1101,7 +1101,7 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
     | some (_, p) =>
       -- Only trust finite `datatypeMap` countermodels when `owl:real` / built-in data props aren't in play
       if problemHasRealOrBuiltIn p then none else
-      let fallbackUnsat : Option (Option Bool × Option FastWitness) :=
+      let fallbackUnsat (_ : Unit) : Option (Option Bool × Option FastWitness) :=
         if Classification.fastConsistencyCheck curOnt == some false then some (some false, none)
         else none
       let limits := SROIQD.Limits.forProblem p
@@ -1130,8 +1130,8 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
             | none => none
           -- Sound UNSAT: every axiom in `activeAxs` is a proved consequence of `lazyRules`
           | .refutation _ _ => some (some false, none)
-        else fallbackUnsat
-      | none => fallbackUnsat
+        else fallbackUnsat ()
+      | none => fallbackUnsat ()
     | none => none
 
 /-- `fastConsistencyCheck`, except that when `cert` holds an ontology that is not real-free goes

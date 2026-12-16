@@ -536,9 +536,9 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
   -- Data features with a dedicated exact reduction keep it first, so its basis is reported.
   if allowExact && (exactBasis?.isNone || qp.fullAxiomCount > enginesFirstAxioms) then
     if let some r := byClassification () then return r
-  let (ev?, visits) := Observability.timed "consistency.propose" (fun _ => proposeWithVisits p limits)
+  let (ev?, visits) := Observability.timed "consistency.propose" (fun _ => proposeCheckedWithVisits p limits)
     (fun r => [("visits", .nat r.2), ("answered", .bool r.1.isSome)])
-  let some ev := ev? | do
+  let some ⟨ev, _⟩ := ev? | do
     if allowExact then
       let exactSat :=
         (SROIQD.Termination.SourceImport.decideRealSourceClosure? ofnText lib).map Prod.snd <|>
@@ -554,7 +554,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     return (2, response "UNKNOWN" false
       (("reason", toJson "SROIQ(D) search could not certify consistency within interactive limits") ::
        ("limits", encodeLimits limits) :: ctx))
-  if !Observability.timed "consistency.check" (fun _ => checkConsistency p limits.worlds ev) (fun _ => []) then
+  if !Observability.timed "consistency.check" (fun _ => p.checkSimple && (p.root == .top)) (fun _ => []) then
     return (1, response "REJECTED" false (("reason", toJson "SROIQ(D) evidence failed checking") :: ctx))
   let verdict := if ev.isModel then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY"
   let basisFields := match exactBasis? with

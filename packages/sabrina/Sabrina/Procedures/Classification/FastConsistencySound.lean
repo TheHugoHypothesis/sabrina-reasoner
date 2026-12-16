@@ -184,24 +184,49 @@ theorem RealAgree.of_wider {o : Ontology} (h : o.realWider = true) : RealAgree o
 
 /-! ## 1. The tableau branch -/
 
-theorem tryTableauSat_sound {p : Problem} {b : Bool} (h : tryTableauSat p = some b) :
+private theorem evidenceClaim_iff {p : Problem} {ev : SROIQD.Evidence}
+    (hc : SROIQD.evidenceClaim p ev) : ev.isModel = true ↔ p.Sat := by
+  unfold SROIQD.evidenceClaim at hc
+  cases hm : ev.isModel <;> simp only [hm, Bool.false_eq_true, ↓reduceIte] at hc ⊢
+  · exact ⟨fun h => h.elim, fun h => hc h⟩
+  · exact ⟨fun _ => hc, fun _ => trivial⟩
+
+theorem tryTableauSatWithLimits_sound {p : Problem} {limits : SROIQD.Limits} {b : Bool}
+    (h : tryTableauSatWithLimits p limits = some b) :
     b = true ↔ p.Sat := by
-  unfold tryTableauSat at h
+  unfold tryTableauSatWithLimits at h
   split at h
-  · dsimp only at h
-    split at h
-    · rename_i ev _
-      split at h
-      · rename_i hchk
-        simp only [Option.some.injEq] at h; subst h
-        simp only [Bool.and_eq_true] at hchk
-        have hc := SROIQD.checkEvidence_sound hchk.2
-        unfold SROIQD.evidenceClaim at hc
-        cases hm : ev.isModel <;> simp only [hm, Bool.false_eq_true, ↓reduceIte] at hc ⊢
-        · exact ⟨fun h => h.elim, fun h => hc h⟩
-        · exact ⟨fun _ => hc, fun _ => trivial⟩
-      · simp at h
+  · split at h
+    · rename_i ev hc _
+      simp only [Option.some.injEq] at h; subst h
+      exact evidenceClaim_iff hc
     · simp at h
+  · simp at h
+
+theorem tryTableauSat_sound {p : Problem} {b : Bool} (h : tryTableauSat p = some b) :
+    b = true ↔ p.Sat :=
+  tryTableauSatWithLimits_sound h
+
+theorem tryTableauSatRounds_sound {p : Problem} {base : SROIQD.Limits} {rounds : List Nat}
+    {b : Bool} (h : tryTableauSatRounds p base rounds = some b) :
+    b = true ↔ p.Sat := by
+  induction rounds with
+  | nil => simp [tryTableauSatRounds] at h
+  | cons mult rest ih =>
+    unfold tryTableauSatRounds at h
+    dsimp only at h
+    split at h
+    · rename_i ev hc _ _
+      simp only [Option.some.injEq] at h; subst h
+      exact evidenceClaim_iff hc
+    · simp at h
+    · exact ih h
+
+theorem tryTableauSatDeepening_sound {p : Problem} {b : Bool}
+    (h : tryTableauSatDeepening p = some b) : b = true ↔ p.Sat := by
+  unfold tryTableauSatDeepening at h
+  split at h
+  · exact tryTableauSatRounds_sound h
   · simp at h
 
 theorem sat_iff_models_of_root_top {p : Problem} (h : p.root = .top) :
@@ -216,6 +241,15 @@ theorem tableauBranch_sound {o : Ontology} {defs : Normalize.DatatypeDefs} {p : 
   (tryTableauSat_sound h).trans ((sat_iff_models_of_root_top (Normalize.normalizeWithDefs_root hn)).trans
     (Normalize.normalizeWithDefs_satisfiable_iff_models (fun _ h => h)
       (fun d => (DataRanges.lowerSmallRanges d).2) hn).symm)
+
+theorem tableauDeepeningBranch_sound {o : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem}
+    {b : Bool} (hn : Normalize.normalizeWithDefs o = some (defs, p))
+    (h : tryTableauSatDeepening p = some b) :
+    b = true ↔ Satisfiable datatypeMap o :=
+  (tryTableauSatDeepening_sound h).trans
+    ((sat_iff_models_of_root_top (Normalize.normalizeWithDefs_root hn)).trans
+      (Normalize.normalizeWithDefs_satisfiable_iff_models (fun _ h => h)
+        (fun d => (DataRanges.lowerSmallRanges d).2) hn).symm)
 
 /-! ## 2. The EL++ branch -/
 
@@ -284,7 +318,7 @@ theorem fastConsistencyCheckPlain_sound_of {o : Ontology}
       split at h
       · rename_i b' hb
         cases h
-        exact (tableauBranch_sound hn hb).trans hx
+        exact (tableauDeepeningBranch_sound hn hb).trans hx
       · exact decideRealOntology_iff h
     · exact decideRealOntology_iff h
 
@@ -292,21 +326,59 @@ theorem fastConsistencyCheckPlain_sound_of {o : Ontology}
 
 /-- The tableau answers satisfiability of a problem under the official map: it runs only when
     `needsExactDataSolverFirst` is false, which gives the agreement (`sat_real_iff_of_guard`). -/
-theorem tryTableauSat_sound_real {p : Problem} {b : Bool} (h : tryTableauSat p = some b) :
+theorem tryTableauSatWithLimits_sound_real {p : Problem} {limits : SROIQD.Limits} {b : Bool}
+    (h : tryTableauSatWithLimits p limits = some b) :
     b = true ↔ p.SatWith realDatatypeMap := by
   have hg : needsExactDataSolverFirst p = false := by
-    unfold tryTableauSat at h
+    unfold tryTableauSatWithLimits at h
     split at h
     · rename_i hc
       simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
-      exact hc.1
+      exact hc.1.1
     · cases h
-  exact (tryTableauSat_sound h).trans (sat_real_iff_of_guard hg)
+  exact (tryTableauSatWithLimits_sound h).trans (sat_real_iff_of_guard hg)
+
+theorem tryTableauSat_sound_real {p : Problem} {b : Bool} (h : tryTableauSat p = some b) :
+    b = true ↔ p.SatWith realDatatypeMap :=
+  tryTableauSatWithLimits_sound_real h
+
+theorem tableauBranchWithLimits_sound_real {o : Ontology} {defs : Normalize.DatatypeDefs}
+    {p : Problem} {limits : SROIQD.Limits} {b : Bool}
+    (hn : Normalize.normalizeWithDefs o = some (defs, p))
+    (h : tryTableauSatWithLimits p limits = some b) :
+    b = true ↔ Satisfiable realDatatypeMap o :=
+  (tryTableauSatWithLimits_sound_real h).trans
+    ((SROIQD.Termination.WiderData.satisfiable_real_iff_satWith p
+        (Normalize.normalizeWithDefs_root hn)).symm.trans
+      (Normalize.normalizeWithDefs_sat_iff_with (dm := realDatatypeMap) (fun _ ht => ht)
+        SROIQD.Termination.WiderData.lowerSmallRanges_real_iff hn).symm)
+
+theorem tryTableauSatDeepening_sound_real {p : Problem} {b : Bool}
+    (h : tryTableauSatDeepening p = some b) :
+    b = true ↔ p.SatWith realDatatypeMap := by
+  have hg : needsExactDataSolverFirst p = false := by
+    unfold tryTableauSatDeepening at h
+    split at h
+    · rename_i hc
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
+      exact hc.1.1
+    · cases h
+  exact (tryTableauSatDeepening_sound h).trans (sat_real_iff_of_guard hg)
 
 theorem tableauBranch_sound_real {o : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem}
     {b : Bool} (hn : Normalize.normalizeWithDefs o = some (defs, p)) (h : tryTableauSat p = some b) :
     b = true ↔ Satisfiable realDatatypeMap o :=
   (tryTableauSat_sound_real h).trans
+    ((SROIQD.Termination.WiderData.satisfiable_real_iff_satWith p
+        (Normalize.normalizeWithDefs_root hn)).symm.trans
+      (Normalize.normalizeWithDefs_sat_iff_with (dm := realDatatypeMap) (fun _ ht => ht)
+        SROIQD.Termination.WiderData.lowerSmallRanges_real_iff hn).symm)
+
+theorem tableauDeepeningBranch_sound_real {o : Ontology} {defs : Normalize.DatatypeDefs}
+    {p : Problem} {b : Bool} (hn : Normalize.normalizeWithDefs o = some (defs, p))
+    (h : tryTableauSatDeepening p = some b) :
+    b = true ↔ Satisfiable realDatatypeMap o :=
+  (tryTableauSatDeepening_sound_real h).trans
     ((SROIQD.Termination.WiderData.satisfiable_real_iff_satWith p
         (Normalize.normalizeWithDefs_root hn)).symm.trans
       (Normalize.normalizeWithDefs_sat_iff_with (dm := realDatatypeMap) (fun _ ht => ht)
@@ -352,7 +424,7 @@ theorem fastConsistencyCheckPlain_exact {o : Ontology} {b : Bool}
       split at h
       · rename_i b' hb
         cases h
-        exact tableauBranch_sound_real hn hb
+        exact tableauDeepeningBranch_sound_real hn hb
       · exact decideRealOntology_iff h
     · exact decideRealOntology_iff h
 

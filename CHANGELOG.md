@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Full W3C OWL 2 test suite runner (`benchmarks/w3c-owl2-conformance/run_w3c_suite.py`, `w3c_suite.py`):** all 350 approved DL / Direct-Semantics runs (169 consistency, 97 inconsistency, 75 positive and 9 negative entailment), in every premise syntax, scored as in OWL 2 Conformance §2.2. Result: **343 / 350 pass, 0 wrong**, 340 `lean_verified`; 7 engine timeouts (`description-logic-040/208/209/501/502/905`, `one=two`). See the benchmark README.
+- **Full W3C OWL 2 test suite runner (`benchmarks/w3c-owl2-conformance/run_w3c_suite.py`, `w3c_suite.py`):** all 350 approved DL / Direct-Semantics runs (169 consistency, 97 inconsistency, 75 positive and 9 negative entailment), in every premise syntax, scored as in OWL 2 Conformance §2.2. Result: **350 / 350 pass, 0 wrong, 0 timeouts** in 22 s (16 workers), 347 `lean_verified` (78/78 FSS, 327/329 RDF/XML; only the two malformed official `New-Feature-Rational-002/003` RDF/XML lists are declined, and both pass in FSS). See the benchmark README.
 - **Conclusion-ontology entailment (`Semantics/OWL2/ConclusionEntailment.lean`, `CLI/OFNQuery.lean`):** `--query` accepts a whole ontology document as the conclusion. Its axioms are split into groups sharing anonymous individuals, with `entails_iff_groups` proving that entailment of the conclusion is entailment of every group; tree-shaped groups are rolled up into one class assertion (answer then not `lean_verified`).
 
 ### Fixed
@@ -15,6 +15,11 @@
 
 ### Changed
 
+- **Checked `SROIQ(D)` tableau search & consistency pipeline (`Calculi/Tableau/SROIQD/`, `Procedures/Classification/Hierarchy.lean`, `Strategy/Pipeline/Runtime.lean`):**
+  - Successors-first rule ordering with replayable refutation certificates, nominal unit propagation (`nomRefuted`), positive-nominal semantic branching with inequality propagation into `Branch.unequal`, and binary-nominal-first disjunction ordering (solving `description-logic-501` in 44 ms / 541 visits and `-502` in 381 ms / 5,209 visits).
+  - Definition-aware untrusted model repair (`repairNamedSups`, checked via `checkModel`), fast untrusted search-guidance evaluator, and successor-only `eval?` for `∃`/`∀` with updated `eval?_sound` proof.
+  - Proof-carrying `proposeCheckedWithVisits` avoids replaying the full tableau search to certify UNSAT refutations; small consistency-only queries (`outputClasses? = some []`) run a fast bounded tableau probe (`tryTableauConsistency`) before the classification engines, with a 2-round deepening fallback in `fastConsistencyCheck`.
+  - Lazy `fallbackUnsat` thunk in `SWRLReduction/DataAndCEGAR.lean` avoids redundant eager consistency checks on each CEGAR round.
 - **Repository cleanup:** removed the bundled BFO/GO fixtures, the 2025 six-track harness (`run_eval.py`, `run_track5_obo.py`, `run_track6_exact_owl2dl.py`, Java `java-harness`, `workloads/`, `snapshots/`, `EXPRESSIVE.md`) and the static `results/` snapshots. The repository no longer carries third-party ontologies; `run_ore_bench.py` and `regression_gate.py` take external corpora via `ORE_CORPUS_DIR` / `SABRINA_CORPUS_DIR` (`--corpus-dir`) and `KONCLUDE_BIN_DIR`. Kept: W3C conformance gate, boundary audit + counterexamples, synthetic scaling suites.
 
 ## v1.4.9 (2026-12-15)

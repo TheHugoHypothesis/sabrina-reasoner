@@ -1493,6 +1493,37 @@ theorem checkEvidence_sound {p : Problem} {maxNodes : Nat} {e : Evidence}
       · exact fun hp => ‹¬ s.Sat p› (initial_sat hi hp)
       · exact fun hp => checkClosed_sound h (initial_sat hi hp)
 
+/-- Bounded evidence search that returns a kernel-checked claim directly, avoiding a second
+    search when the first run closes the tableau with a refutation. -/
+def proposeCheckedWithVisits (p : Problem) (limits : Limits) :
+    Option { e : Evidence // evidenceClaim p e } × Nat :=
+  match hi : initial p with
+  | none => (none, 0)
+  | some s =>
+    -- Successors first (dependency-directed backjumping across irrelevant splits), then the
+    -- split-first order (fewer live nodes before merges), each with the full budget.
+    let run (succFirst : Bool) : Option { e : Evidence // evidenceClaim p e } × Nat :=
+      let (verdict, remaining) := probe p limits.worlds true limits.depth s (some limits.visits) succFirst
+      let visits := limits.visits - remaining.getD limits.visits
+      match verdict with
+      | .model m =>
+        if hm : checkModel p m then
+          (some ⟨.model m, checkModel_sound hm⟩, visits)
+        else
+          (none, visits)
+      | .closed depth _ refutes =>
+        (some ⟨.refutation depth succFirst, fun hp => refutes (initial_sat hi hp)⟩, visits)
+      | .unknown => (none, visits)
+    match run true with
+    | (some ev, v) => (some ev, v)
+    | (none, v₁) =>
+      let (r, v₂) := run false
+      (r, v₁ + v₂)
+
+def proposeChecked (p : Problem) (limits : Limits) :
+    Option { e : Evidence // evidenceClaim p e } :=
+  (proposeCheckedWithVisits p limits).1
+
 /-- Bounded evidence search and the number of tableau visits consumed. -/
 @[inline] def proposeWithVisits (p : Problem) (limits : Limits) : Option Evidence × Nat :=
   match initial p with

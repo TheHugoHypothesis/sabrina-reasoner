@@ -45,5 +45,6 @@ all do. The script exits 1 if any answer is wrong. `--only <substring>` selects 
 - `New-Feature-Rational-002`, `-003` (RDF/XML only): the published RDF/XML ends the
   `owl:oneOf` list with `rdf:rest rdf:resource="…22-rdf-syntax-ns#"` instead of `rdf:nil`, a
   malformed list that is rejected. The functional-syntax premises of both cases pass.
-- Engine timeouts (`description-logic-040`, `-208`, `-209`, `-501`, `-502`, `-905`,
-  `one=two`): none finishes within 300 s.
+
+All 350 approved runs pass in at least one syntax (350/350, 0 wrong, 0 timeouts; 348/350 in
+every syntax).

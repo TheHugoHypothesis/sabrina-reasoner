@@ -187,6 +187,85 @@ private def addManySame {p : Problem} {s : Branch}
     subst hb
     exact ⟨rfl, ⟨_, rfl⟩⟩⟩
 
+private def isBinaryNominalDisj (a b : Concept) : Bool :=
+  match a, b with
+  | .nom (.named _) true, .nom (.named _) true => true
+  | _, _ => false
+
+private def isAtomicBranchConcept : Concept → Bool
+  | .nom (.named _) true => true
+  | _ => false
+
+private def findNamedNode (s : Branch) (an : IRI) : Option { y : Nat // (an, y) ∈ s.noms } :=
+  s.noms.attach.findSome? fun ⟨(nm, y), hn⟩ =>
+    if h : nm = an then some ⟨y, h ▸ hn⟩ else none
+
+private def rightSemanticBranch (s : Branch) (x : Nat) (a b : Concept) : Branch :=
+  if isAtomicBranchConcept a then
+    let r0 := (s.add x b).add x a.dual
+    match a with
+    | .nom (.named an) true =>
+      match findNamedNode s an with
+      | some ⟨y, _⟩ => { r0 with unequal := (x, y) :: r0.unequal }
+      | none => r0
+    | _ => r0
+  else
+    s.add x b
+
+private theorem rightSemanticBranch_edges (s : Branch) (x : Nat) (a b : Concept) :
+    (rightSemanticBranch s x a b).edges = s.edges := by
+  unfold rightSemanticBranch
+  split
+  · split
+    · split <;> simp [Branch.add_edges_eq]
+    · simp [Branch.add_edges_eq]
+  · exact Branch.add_edges_eq ..
+
+private theorem rightSemanticBranch_labels (s : Branch) (x : Nat) (a b : Concept) :
+    (rightSemanticBranch s x a b).labels =
+      if isAtomicBranchConcept a then ((s.add x b).add x a.dual).labels else (s.add x b).labels := by
+  unfold rightSemanticBranch
+  split
+  · split
+    · split <;> rfl
+    · rfl
+  · rfl
+
+private theorem rightSemanticBranch_realizes {s : Branch} {i : Interpretation datatypeMap}
+    {env : Nat → i.Object} {x : Nat} {a b : Concept}
+    (hs : s.Realizes i env) (hna : ¬ holds i (env x) a) (hb : holds i (env x) b) :
+    (rightSemanticBranch s x a b).Realizes i env := by
+  unfold rightSemanticBranch
+  split
+  · have hr0 : ((s.add x b).add x a.dual).Realizes i env :=
+      Branch.add_realizes (Branch.add_realizes hs hb) ((holds_dual i (env x) a).mpr hna)
+    split
+    · rename_i an _
+      split
+      · rename_i y hy _
+        refine ⟨hr0.labels, hr0.edges, hr0.negEdges, ?_, hr0.noms, hr0.anons, hr0.dataEdges,
+          hr0.negDataEdges, hr0.dataConstraints⟩
+        intro u v huv
+        rcases List.mem_cons.mp huv with heq | huv
+        · cases heq
+          intro hxy
+          exact hna (hxy.trans (hs.noms an y hy))
+        · exact hr0.unequal u v huv
+      · exact hr0
+    · exact hr0
+  · exact Branch.add_realizes hs hb
+
+private def selectSemantic {p : Problem} {s : Branch} (x : Nat) (a b : Concept)
+    (h : ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
+      p.Models i → s.Realizes i env → holds i (env x) a ∨ holds i (env x) b) : Transition p s :=
+  ⟨[s.add x a, rightSemanticBranch s x a b], fun ⟨i, hm, env, hs⟩ => by
+    classical
+    rcases Classical.em (holds i (env x) a) with ha | hna
+    · exact ⟨s.add x a, by simp, i, hm, env, Branch.add_realizes hs ha⟩
+    · have hb := (h i env hm hs).resolve_left hna
+      exact ⟨rightSemanticBranch s x a b, by simp, i, hm, env,
+        rightSemanticBranch_realizes hs hna hb⟩⟩
+
 private def selectSame {p : Problem} {s : Branch} (x : Nat) (a b : Concept)
     (h : ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
       p.Models i → s.Realizes i env → holds i (env x) a ∨ holds i (env x) b) :
@@ -198,6 +277,23 @@ private def selectSame {p : Problem} {s : Branch} (x : Nat) (a b : Concept)
     · unfold Branch.add; split <;> simp
     · exact Branch.add_edges_eq ..
     · unfold Branch.add; split <;> simp⟩
+
+private def selectSemanticSame {p : Problem} {s : Branch} (x : Nat) (a b : Concept)
+    (h : ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
+      p.Models i → s.Realizes i env → holds i (env x) a ∨ holds i (env x) b) :
+    LabelStep p s :=
+  ⟨selectSemantic x a b h, fun u hu => by
+    simp only [selectSemantic, List.mem_cons, List.not_mem_nil, or_false] at hu
+    rcases hu with rfl | rfl <;> constructor
+    · exact Branch.add_edges_eq ..
+    · unfold Branch.add; split <;> simp
+    · exact rightSemanticBranch_edges ..
+    · rw [rightSemanticBranch_labels]
+      have hsuf : ∀ (t : Branch) (c : Concept), t.labels <:+ (t.add x c).labels := by
+        intro t c; unfold Branch.add; split <;> simp
+      split
+      · exact (hsuf s b).trans (hsuf (s.add x b) a.dual)
+      · exact hsuf s b⟩
 
 private def localLabels (p : Problem) (s : Branch) (idx : BranchIndex s) :
     Option (LabelStep p s) := Id.run do
@@ -477,12 +573,15 @@ def disjunctions (p : Problem) (st : StaticIndex p) (s : Branch) (idx : BranchIn
     | _ => pure ()
   if !unitItems.isEmpty then
     return some (addManySame unitItems)
-  return s.labels.attach.findSome? fun ⟨(x, c), h⟩ =>
-    match c with
-    | .disj a b =>
-      if disjAlreadyKnown idx x a || disjAlreadyKnown idx x b then none
-      else some (selectSame x a b fun _ _ _ hs => hs.labels x (.disj a b) h)
-    | _ => none
+  let pick (onlyBinNom : Bool) : Option (LabelStep p s) :=
+    s.labels.attach.findSome? fun ⟨(x, c), h⟩ =>
+      match c with
+      | .disj a b =>
+        if disjAlreadyKnown idx x a || disjAlreadyKnown idx x b then none
+        else if onlyBinNom && !isBinaryNominalDisj a b then none
+        else some (selectSemanticSame x a b fun _ _ _ hs => hs.labels x (.disj a b) h)
+      | _ => none
+  return pick true <|> pick false
 
 private def splitClass {p : Problem} {s : Branch} (x : Nat) (a : Concept) : Transition p s :=
   select x a a.dual fun i env _ _ => by
@@ -835,17 +934,21 @@ structure DeltaCache (s : Branch) where
 
 private def buildDeltaCache (s : Branch) (labels : LabelStore s.labels) (eidx : EdgeIndex s.edges)
     (nodeCount : Nat) : DeltaCache s := Id.run do
-  let mut openDisjs : List (Nat × Concept × Concept) := []
+  let mut smallDisjs : List (Nat × Concept × Concept) := []
+  let mut largeDisjs : List (Nat × Concept × Concept) := []
   let mut disjsByNode : Std.HashMap Nat (List (Concept × Concept)) := {}
   for (x, c) in s.labels do
     match c with
     | .disj a b =>
       if !disjAlreadyKnownStore labels x a && !disjAlreadyKnownStore labels x b &&
          !nomSatisfied s x a && !nomSatisfied s x b then
-        openDisjs := (x, a, b) :: openDisjs
+        if isBinaryNominalDisj a b then
+          smallDisjs := (x, a, b) :: smallDisjs
+        else
+          largeDisjs := (x, a, b) :: largeDisjs
         disjsByNode := disjsByNode.insert x ((a, b) :: disjsByNode.getD x [])
     | _ => pure ()
-  return { labels, eidx, openDisjs := openDisjs.reverse, disjsByNode, dirtyLabels := [], nodeCount }
+  return { labels, eidx, openDisjs := smallDisjs.reverse ++ largeDisjs.reverse, disjsByNode, dirtyLabels := [], nodeCount }
 
 private def isTriggeredDelta {s : Branch} (labels : LabelStore s.labels) (eidx : EdgeIndex s.edges)
     (x : Nat) : (c : Concept) →
@@ -923,17 +1026,32 @@ private def addManyDelta {p : Problem} {s : Branch}
     rfl openDisjs'
 
 private def selectDelta {p : Problem} {s : Branch} (x : Nat) (a b : Concept)
-    (ha : a ≠ .top) (hb : b ≠ .top)
+    (ha : a ≠ .top) (hb : b ≠ .top) (had : a.dual ≠ .top)
     (h : ∀ (i : Interpretation datatypeMap) (env : Nat → i.Object),
       p.Models i → s.Realizes i env → holds i (env x) a ∨ holds i (env x) b)
     (openDisjs' : List (Nat × Concept × Concept)) : DeltaStep p s :=
-  .pushed2 (select x a b h) (s.add x a) (s.add x b) [(x, a)] [(x, b)] rfl
+  .pushed2 (selectSemantic x a b h) (s.add x a) (rightSemanticBranch s x a b)
+    [(x, a)] (if isAtomicBranchConcept a then [(x, b), (x, a.dual)] else [(x, b)]) rfl
     (fun _ hx => Branch.mem_add_of_mem hx)
     (fun _ hx => (List.mem_singleton.mp hx) ▸ Branch.mem_add_self ha)
     (Branch.add_edges_eq ..)
-    (fun _ hx => Branch.mem_add_of_mem hx)
-    (fun _ hx => (List.mem_singleton.mp hx) ▸ Branch.mem_add_self hb)
-    (Branch.add_edges_eq ..)
+    (fun _ hx => by
+      rw [rightSemanticBranch_labels]
+      split
+      · exact Branch.mem_add_of_mem (Branch.mem_add_of_mem hx)
+      · exact Branch.mem_add_of_mem hx)
+    (fun _ hx => by
+      rw [rightSemanticBranch_labels]
+      split
+      · rename_i hat
+        simp only [hat, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hx
+        rcases hx with rfl | rfl
+        · exact Branch.mem_add_of_mem (Branch.mem_add_self hb)
+        · exact Branch.mem_add_self had
+      · rename_i hat
+        simp only [hat, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hx
+        exact hx ▸ Branch.mem_add_self hb)
+    (rightSemanticBranch_edges ..)
     openDisjs'
 
 private def popOpenDisj {labels : List (Nat × Concept)} (st : LabelStore labels) (s : Branch) :
@@ -1115,8 +1233,9 @@ def nextDelta (p : Problem) (st : StaticIndex p) (s : Branch) (cache : DeltaCach
   | some ((x, a, b), rest) =>
     if ha : a ≠ .top then
       if hb : b ≠ .top then
-        if let some ⟨hmem⟩ := cache.labels.mem? (x, .disj a b) then
-          return selectDelta x a b ha hb (fun _ _ _ hs => hs.labels x (.disj a b) hmem) rest
+        if had : a.dual ≠ .top then
+          if let some ⟨hmem⟩ := cache.labels.mem? (x, .disj a b) then
+            return selectDelta x a b ha hb had (fun _ _ _ hs => hs.labels x (.disj a b) hmem) rest
     return .fallback
   | none => return .fallback
 

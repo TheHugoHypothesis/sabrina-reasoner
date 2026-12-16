@@ -76,13 +76,32 @@ def checkTableauRolesOk (p : SROIQD.Problem) : Bool :=
   p.simpleRoles.all (fun r => (RoleChains.SimpleRoles.firstComposite closed p.chains r).isNone) &&
   RoleChains.checkInferredRank p.rules p.chains
 
-def tryTableauSat (p : SROIQD.Problem) : Option Bool :=
-  if !needsExactDataSolverFirst p && checkTableauRolesOk p then
-    let limits := SROIQD.Limits.forProblem p
-    match SROIQD.propose p limits with
-    | some ev =>
-      if p.checkSimple && SROIQD.checkEvidence p limits.worlds ev then some ev.isModel else none
+def tryTableauSatWithLimits (p : SROIQD.Problem) (limits : SROIQD.Limits) : Option Bool :=
+  if !needsExactDataSolverFirst p && checkTableauRolesOk p && p.checkSimple then
+    match SROIQD.proposeChecked p limits with
+    | some ⟨ev, _⟩ => some ev.isModel
     | none => none
+  else none
+
+def tryTableauSat (p : SROIQD.Problem) : Option Bool :=
+  tryTableauSatWithLimits p (SROIQD.Limits.forProblem p)
+
+def tryTableauSatRounds (p : SROIQD.Problem) (base : SROIQD.Limits) :
+    List Nat → Option Bool
+  | [] => none
+  | mult :: rest =>
+    let lim : SROIQD.Limits :=
+      { worlds := base.worlds + if mult == 1 then 0 else 64
+        depth := base.depth * mult
+        visits := base.visits * mult }
+    match SROIQD.proposeCheckedWithVisits p lim with
+    | (some ⟨ev, _⟩, _) => some ev.isModel
+    | (none, 0) => none
+    | (none, _) => tryTableauSatRounds p base rest
+
+def tryTableauSatDeepening (p : SROIQD.Problem) : Option Bool :=
+  if !needsExactDataSolverFirst p && checkTableauRolesOk p && p.checkSimple then
+    tryTableauSatRounds p (SROIQD.Limits.forProblem p) [1, 4]
   else none
 
 /-- Fast hybrid verified consistency solver:
@@ -124,7 +143,7 @@ where
     else
       match Normalize.normalizeWithDefs ont with
       | some (_, p) =>
-        match Observability.timed "consistency.tableau" (fun _ => tryTableauSat p)
+        match Observability.timed "consistency.tableau" (fun _ => tryTableauSatDeepening p)
             (fun r => [("result", .str (toString r))]) with
         | some b => some b
         | none => Observability.timed "consistency.exact" (fun _ => decideRealOntology? ont)
