@@ -7,7 +7,7 @@ SABRINA is a Lean 4 OWL 2 DL and DL-safe SWRL reasoner. Every module builds with
 - **Pipeline:** parallel EL++ completion (including compact simple-ABox separation), certified EL-Core ⊥-locality modular classification with positive-monotone object-property erasure (`ELCoreModular.lean`), certified log-checked global saturation coupled with a per-class tableau (`classifyCoupledOrSeed`), Horn-SHIQ, and exact per-class SROIQ(D) tableau on ⊥-modules as complete fallback. Classification, realization, and materialization use certified ABox abstraction with summary nodes and clash-guided lazy refinement (`ABoxAbstraction.lean`) on large ABoxes. DL-safe SWRL uses concrete grounding, data-value CEGAR with per-instance symbolic roll-up, and a proved bounded-successor fragment. Sessions combine incremental EL++ and OWL 2 RL + SWRL DRed lower bounds with a cached witness pool and model patching.
 - **Official semantics (`realDatatypeMap` / `realBuiltinSem`):** end-to-end theorems cover **every** rule-free OWL 2 DL ontology and query unconditionally (`satisfiable_real_iff_all`, `entails_real_iff_all`, `RealAgree.universal`, `materializeOntologyRuntime_sound_all` — including `owl:real`, custom datatypes, `xsd:pattern`, `rdf:langRange`, `owl:topDataProperty`, `DatatypeDefinition`, `HasKey`, and anonymous individuals), and SWRL consistency, queries, and unrestricted `--classify` (`classifyWithRulesV_unrestricted_correct`) on real-free ontologies with real-safe rules (concrete grounding or data-value CEGAR).
 - **Benchmarks (60 s, 16 workers):** **1,854 / 1,920 (96.56%)** on the full ORE 2015 classification corpus (**1,852** Lean-verified), and **1,868 / 1,937** including 17 modern OBO releases (Konclude 0.7.0: 1,904 / 1,920 ORE; head-to-head: both 1,862, only SABRINA 6, only Konclude 55, neither 14).
-- **Gates:** `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, W3C conformance 44/44, and `regression_gate.py` (15 canaries).
+- **Gates:** `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, W3C conformance 44/44 (full approved suite: 350/350, 0 wrong, 347 Lean-verified), and `regression_gate.py` (15 canaries).
 
 ## Open gaps in the guarantee
 
@@ -17,13 +17,85 @@ All rule-free OWL 2 DL gaps are closed. Missing proofs remain only for SWRL rule
 
 ## Next steps
 
-1. **Close the remaining 55 Konclude-only ORE 2015 ontologies:**
+1. **Diagnose the 66 undecided ORE 2015 ontologies** before choosing techniques: for each, record the stage where it stalls (parse, normalize, saturation, coupled, tableau, exact), its expressivity (inverses, number restrictions, nominals, chains, datatypes, non-EL share), its failure mode (time or memory; one long test or many short ones), and Konclude's result. Group them, tag each group with the module codes below that address it, and build modules in order of how many ontologies each targets.
+2. **Close the remaining 55 Konclude-only ORE 2015 ontologies:**
    - **Small `< 5 MB` stalls & blowups (15 ontologies):** debug single-class refutation budget failures in `UnsatProof.lean` (`ore_ont_4903`, `ore_ont_934`, `ore_ont_6134`) and GCI/cardinality blowups (`ore_ont_6298`, `ore_ont_12432`, `ore_ont_12451`, `ore_ont_3080`).
    - **3 small `UNSUPPORTED` ontologies** (`ore_ont_9600`, `ore_ont_13129`, `ore_ont_12955`): diagnose exact fragment rejections.
    - **Large Horn-SHIQ / FMA / giant ontologies (~37 ontologies):** reduce saturation memory & critical-node counts on 40–584 MB ontologies and extend `ELCoreModular` to union-defined / inverse-property families (`ore_ont_14817`, `ore_ont_9835`).
-2. **Modern OBO timeouts (`pato`, `uberon-ext`, `go-plus`):** mitigate saturation `PathConsequences` blowup on thousands of role-absorbed chain-affected universals (`univ_aff`) and shared-model hub collisions (Konclude also times out on all three).
-3. **Checkpointing:** persist the saturation graph and checked evidence so large sessions can re-verify and resume without re-saturating.
-4. **General value-generating SWRL rules & binary data CSP constraints:** extend `DataCSP` with binary value constraints (`=`, `<`, `≤`, `x = y + c`) and generalize value-generation termination beyond the bounded-successor fragment.
+3. **Modern OBO timeouts (`pato`, `uberon-ext`, `go-plus`):** mitigate saturation `PathConsequences` blowup on thousands of role-absorbed chain-affected universals (`univ_aff`) and shared-model hub collisions (Konclude also times out on all three).
+4. **Checkpointing:** persist the saturation graph and checked evidence so large sessions can re-verify and resume without re-saturating.
+5. **General value-generating SWRL rules & binary data CSP constraints:** extend `DataCSP` with binary value constraints (`=`, `<`, `≤`, `x = y + c`) and generalize value-generation termination beyond the bounded-successor fragment.
+
+## Modular technique architecture
+
+Every reasoning technique becomes a separate module with a code, and a router in `Strategy/` assembles a pipeline per ontology. **Modules propose, the Kernel decides:** every module is untrusted and its output is accepted only through a proved checker, so a module that is wrong, slow or missing can cost an answer but never make one wrong.
+
+| Kind | Code | Role | Location |
+|---|---|---|---|
+| Preprocessors | `P-` | Rewrite the ontology before reasoning (absorption, splitting, normalization) | `Frontend/Preprocess/` |
+| Engines | `E-` | Decide and emit evidence (model, refutation, hierarchy certificate) | `Engines/<Name>/` |
+| Search heuristics | `H-` | Plug into the tableau search (branching order, caching, learning, blocking) | `Calculi/Tableau/SROIQD/Search/Heuristics/` |
+| Classification strategies | `C-` | Organize subsumption tests and decide which to skip | `Procedures/Classification/` |
+| Certificate formats | `K-` | An evidence format and its proved checker; the only kind that needs proofs | `Kernel/` |
+
+Each kind has one small interface, so a new module is one file. For engines:
+
+```lean
+structure EngineSpec where
+  code    : String                              -- "E-HYP"
+  applies : Features → Bool                     -- router hint
+  run     : Problem → Budget → Option Evidence  -- untrusted; checked by the matching `K-` checker
+```
+
+A preprocessor changes the problem, so each `P-` module declares how it stays sound: either its evidence is checked against the original ontology, or the rewrite is proved to preserve satisfiability.
+
+**Existing modules (codes to assign):**
+
+| Code | Module |
+|---|---|
+| `E-EL` | Parallel EL++ saturation (`ParallelEL`) |
+| `E-HORN` | Horn-SHI consequence-based saturation |
+| `E-SAT` | Saturation graph |
+| `E-CPL` | Coupled saturation + critical ABox |
+| `E-TAB` | Checked SROIQ(D) tableau (`propose`) |
+| `E-EXACT` | Exact kernel decider (last resort) |
+| `P-ABS1` | Lazy unfolding / basic absorption |
+| `P-ROLE` | Role absorption |
+| `P-MOD` | ⊥-locality modules, EL-core split |
+| `H-SF` | Successors-first rule ordering |
+| `H-NOM` | Nominal semantic branching and propagation |
+| `H-BJ` | Backjumping and clash learning |
+| `H-BLK` | Pairwise, subset and anywhere blocking |
+| `C-ET` | Enhanced traversal |
+| `C-KP0` | Possible subsumers from the first model |
+| `C-SAND` | Lower/upper-bound sandwich (ABox only) |
+| `K-MODEL` | Model checker (`checkModel`) |
+| `K-REF` | Refutation replay (`checkEvidence`) |
+| `K-ELCERT` | EL certificate (`checkCertSound`, `checkCanonicalModel`) |
+
+**Candidate modules from the literature:**
+
+| Code | Module | Targets | Source |
+|---|---|---|---|
+| `E-HYP` | Hypertableau (DL-clauses, anywhere blocking) | Hard single tests, disjunction blow-up | Motik, Shearer, Horrocks (HermiT) |
+| `E-CBX` | Consequence-based reasoning for SRIQ, nominal extension | Expressive ontologies without heavy nominals | Bate et al. (Sequoia); Tena Cucala et al. |
+| `P-ABS2` | Binary absorption | Disjunctions from general axioms | Steigmiller, Glimm, Liebig |
+| `P-ABSN` | Nominal absorption | Nominal merging (e.g. W3C `description-logic-501/502`) | Steigmiller, Glimm, Liebig |
+| `H-CACHE` | Satisfiability/unsatisfiability caching across tests | Many similar tests | Konclude |
+| `H-MERGE` | Model and pseudo-model merging | Many satisfiable tests | Konclude, FaCT++ |
+| `H-VSIDS` | Activity-based branching and restarts | SAT-like hardness | CDCL / DPLL(T) for DLs (Sebastiani, Vescovi) |
+| `C-KP` | Full known/possible-subsumer loop over every model found | Too many subsumption tests | Glimm, Horrocks, Motik, Shearer, Stoilos (2012) |
+| `C-BND` | Lower/upper-bound TBox classification | Large ontologies with a small hard part | PAGOdA (Zhou et al.); MORe, Chainsaw |
+| `K-HINT` | Hinted (LRAT-style) refutation certificates, small proofs | Checker cost as engines get faster | DRAT/LRAT, `cake_lpr`; Alrabbaa, Baader, Borgwardt, Koopmann, Kovtunova |
+| `P-PARSE` | Parallel functional-syntax parser | Parse-bound ontologies (60–70% of wall time on the largest) | — |
+
+References are to be checked against the literature before they are cited.
+
+**Benefits:** every answer records the modules that produced it (`engine`, heuristics used); toggling modules through `Strategy` presets yields the ablation table for the paper; diagnosis groups and fixes share the same codes; modules can be developed independently without touching the trusted core.
+
+**Order:** (1) diagnosis of the 66 undecided ontologies; (2) scaffolding: interfaces, router, codes for existing modules, no behaviour change; (3) new modules in order of how many undecided ontologies each targets.
+
+**Not planned:** a CUDA EL engine. Measured on the slowest EL ontologies, saturation is 1–5% of wall time (e.g. `ore_ont_15059`: 0.28 s of 23 s, parsing 16 s), and the trusted CPU checks must still read every derived fact. GPUs fit large-ABox materialization and learned search guidance (an untrusted `H-` module), not EL saturation.
 
 ## Known issues
 
