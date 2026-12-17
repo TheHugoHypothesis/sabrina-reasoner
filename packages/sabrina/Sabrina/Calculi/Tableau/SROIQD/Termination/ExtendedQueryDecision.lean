@@ -463,6 +463,236 @@ private theorem exists_chain_witness {dm : DatatypeMap} (i : Interpretation dm)
       subst hfx
       cases r <;> exact h0
 
+/-! ### Fresh data properties (counterexamples to `SubDataPropertyOf`)
+
+A data value cannot be named, so `o ⊭ SubDataPropertyOf(r s)` is witnessed with a data property
+`dF` that `o` does not mention: `dF ⊑ r`, `DisjointDataProperties(dF s)` and `u0 : ∃dF.rdfs:Literal`
+hold together with `o` exactly when some pair `(x, v)` is in `r` and not in `s`. Reinterpreting
+`dF` as `{(x, v)}` (`withDataProp`) changes no axiom of `o` (`axiomHolds_withDataProp_of_fresh`). -/
+
+/-- Data-property IRIs occurring in a class expression. -/
+def exprDataPropIRIs : ClassExpr → List IRI
+  | .complement a => exprDataPropIRIs a
+  | .intersection a b | .union a b => exprDataPropIRIs a ++ exprDataPropIRIs b
+  | .objectSome _ a | .objectAll _ a | .objectMin _ _ a | .objectMax _ _ a | .objectExact _ _ a =>
+    exprDataPropIRIs a
+  | .dataSome r _ | .dataAll r _ | .dataValue r _ | .dataMin _ r _ | .dataMax _ r _
+  | .dataExact _ r _ => [r]
+  | .named _ | .oneOf _ | .objectValue _ _ | .objectSelf _ => []
+
+/-- Data-property IRIs occurring in an axiom. -/
+def axiomDataPropIRIs : Axiom → List IRI
+  | .subClassOf a b => exprDataPropIRIs a ++ exprDataPropIRIs b
+  | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs => cs.flatMap exprDataPropIRIs
+  | .objectPropertyDomain _ c | .objectPropertyRange _ c | .classAssertion c _ => exprDataPropIRIs c
+  | .subDataProperty r s => [r, s]
+  | .equivalentDataProperties rs | .disjointDataProperties rs => rs
+  | .dataPropertyDomain r c => r :: exprDataPropIRIs c
+  | .dataPropertyRange r _ | .functionalDataProperty r => [r]
+  | .hasKey c _ ds => exprDataPropIRIs c ++ ds
+  | .dataAssertion r _ _ | .negativeDataAssertion r _ _ => [r]
+  | _ => []
+
+/-- The names a fresh data property must avoid for the query `SubDataPropertyOf(r s)` on `o`. -/
+def dataPropAvoid (o : Ontology) (r s : IRI) : List IRI :=
+  topDataProperty :: bottomDataProperty :: r :: s :: o.flatMap axiomDataPropIRIs
+
+/-- A data-property IRI longer than every name in `dataPropAvoid o r s`. -/
+def freshDataPropIRI (o : Ontology) (r s : IRI) : IRI :=
+  String.ofList (List.replicate (maxStrLen (dataPropAvoid o r s) + 1) 'q')
+
+theorem freshDataPropIRI_not_mem (o : Ontology) (r s : IRI) :
+    freshDataPropIRI o r s ∉ dataPropAvoid o r s := by
+  intro hmem
+  have hle := le_maxStrLen hmem
+  have hlen : (freshDataPropIRI o r s).length = maxStrLen (dataPropAvoid o r s) + 1 := by
+    simp [freshDataPropIRI]
+  omega
+
+theorem freshDataPropIRI_ne_top (o : Ontology) (r s : IRI) :
+    freshDataPropIRI o r s ≠ topDataProperty := fun h =>
+  freshDataPropIRI_not_mem o r s (h ▸ List.mem_cons_self ..)
+
+/-- The counterexample branch for `SubDataPropertyOf(r s)` with witness property `dF`. -/
+def subDataBranchWith (o : Ontology) (dF r s : IRI) : Ontology :=
+  [.subDataProperty dF r, .disjointDataProperties [dF, s],
+   .classAssertion (.dataSome dF (.datatype literalDatatype))
+     (.anonymous (freshAnonDoc o) (natTag 0))]
+
+/-- The counterexample branch for `SubDataPropertyOf(r s)`. -/
+def subDataBranch (o : Ontology) (r s : IRI) : Ontology :=
+  subDataBranchWith o (freshDataPropIRI o r s) r s
+
+/-- Reinterpret one non-reserved data property `X` as `R`, keeping everything else. -/
+abbrev withDataProp {D : DatatypeMap} (i : Interpretation D) (X : IRI)
+    (htop : (topDataProperty == X) = false) (hbot : (bottomDataProperty == X) = false)
+    (R : i.Object → i.Data → Prop) : Interpretation D :=
+  { i with
+    dataProperties := fun r x y => if r == X then R x y else i.dataProperties r x y
+    topDataExt := fun x y => by simp [htop, i.topDataExt x y]
+    bottomDataExt := fun x y => by simp [hbot, i.bottomDataExt x y] }
+
+section WithDataProp
+variable {D : DatatypeMap} (i : Interpretation D) (X : IRI)
+  (htop : (topDataProperty == X) = false) (hbot : (bottomDataProperty == X) = false)
+  (R : i.Object → i.Data → Prop)
+
+private theorem dp_withDataProp {r : IRI} (h : r ≠ X) (x : i.Object) (y : i.Data) :
+    (withDataProp i X htop hbot R).dataProperties r x y ↔ i.dataProperties r x y := by
+  simp [beq_eq_false_iff_ne.mpr h]
+
+private theorem dataHolds_withDataProp (y : i.Data) (t : DataRange) :
+    dataHolds (withDataProp i X htop hbot R) y t ↔ dataHolds i y t := by
+  induction t with
+  | datatype _ | oneOf _ | restriction _ _ => exact Iff.rfl
+  | complement _ ih => exact not_congr ih
+  | intersection _ _ ia ib => exact and_congr ia ib
+  | union _ _ ia ib => exact or_congr ia ib
+
+private theorem atLeast_congr' {α : Type} {n : Nat} {p q : α → Prop} (h : ∀ y, p y ↔ q y) :
+    AtLeast n p ↔ AtLeast n q :=
+  exists_congr fun _ => and_congr Iff.rfl (and_congr Iff.rfl
+    (forall_congr' fun y => imp_congr Iff.rfl (h y)))
+
+private theorem ne_of_not_mem_single {r : IRI} (h : X ∉ [r]) : r ≠ X :=
+  fun e => h (e ▸ List.mem_singleton_self r)
+
+theorem classHolds_withDataProp_of_fresh {c : ClassExpr} (h : X ∉ exprDataPropIRIs c)
+    (x : i.Object) :
+    classHolds (withDataProp i X htop hbot R) x c ↔ classHolds i x c := by
+  induction c generalizing x with
+  | named _ | oneOf _ | objectValue _ _ | objectSelf _ => exact Iff.rfl
+  | complement a ih => exact not_congr (ih h x)
+  | intersection a b iha ihb =>
+    simp only [exprDataPropIRIs, List.mem_append, not_or] at h
+    exact and_congr (iha h.1 x) (ihb h.2 x)
+  | union a b iha ihb =>
+    simp only [exprDataPropIRIs, List.mem_append, not_or] at h
+    exact or_congr (iha h.1 x) (ihb h.2 x)
+  | objectSome r a ih => exact exists_congr fun y => and_congr Iff.rfl (ih h y)
+  | objectAll r a ih => exact forall_congr' fun y => imp_congr Iff.rfl (ih h y)
+  | objectMin n r a ih => exact atLeast_congr' fun y => and_congr Iff.rfl (ih h y)
+  | objectMax n r a ih => exact not_congr (atLeast_congr' fun y => and_congr Iff.rfl (ih h y))
+  | objectExact n r a ih =>
+    exact and_congr (atLeast_congr' fun y => and_congr Iff.rfl (ih h y))
+      (not_congr (atLeast_congr' fun y => and_congr Iff.rfl (ih h y)))
+  | dataSome r t =>
+    have hr := ne_of_not_mem_single X h
+    exact exists_congr fun y => and_congr (dp_withDataProp i X htop hbot R hr x y)
+      (dataHolds_withDataProp i X htop hbot R y t)
+  | dataAll r t =>
+    have hr := ne_of_not_mem_single X h
+    exact forall_congr' fun y => imp_congr (dp_withDataProp i X htop hbot R hr x y)
+      (dataHolds_withDataProp i X htop hbot R y t)
+  | dataValue r l => exact dp_withDataProp i X htop hbot R (ne_of_not_mem_single X h) x _
+  | dataMin n r t =>
+    have hr := ne_of_not_mem_single X h
+    exact atLeast_congr' fun y => and_congr (dp_withDataProp i X htop hbot R hr x y)
+      (dataHolds_withDataProp i X htop hbot R y t)
+  | dataMax n r t =>
+    have hr := ne_of_not_mem_single X h
+    exact not_congr (atLeast_congr' fun y => and_congr (dp_withDataProp i X htop hbot R hr x y)
+      (dataHolds_withDataProp i X htop hbot R y t))
+  | dataExact n r t =>
+    have hr := ne_of_not_mem_single X h
+    have hy : ∀ y, ((withDataProp i X htop hbot R).dataProperties r x y ∧
+        dataHolds (withDataProp i X htop hbot R) y t) ↔ (i.dataProperties r x y ∧ dataHolds i y t) :=
+      fun y => and_congr (dp_withDataProp i X htop hbot R hr x y) (dataHolds_withDataProp i X htop hbot R y t)
+    exact and_congr (atLeast_congr' hy) (not_congr (atLeast_congr' hy))
+
+private theorem not_mem_flatMap {cs : List ClassExpr} (h : X ∉ cs.flatMap exprDataPropIRIs) :
+    ∀ c ∈ cs, X ∉ exprDataPropIRIs c :=
+  fun c hc hx => h (List.mem_flatMap.mpr ⟨c, hc, hx⟩)
+
+private theorem ne_of_not_mem {rs : List IRI} (h : X ∉ rs) : ∀ r ∈ rs, r ≠ X :=
+  fun r hr e => h (e ▸ hr)
+
+private theorem pairwise_classes_withDataProp {cs : List ClassExpr}
+    (h : ∀ c ∈ cs, X ∉ exprDataPropIRIs c) :
+    (cs.Pairwise fun a b => ∀ x, ¬ (classHolds (withDataProp i X htop hbot R) x a ∧
+        classHolds (withDataProp i X htop hbot R) x b)) ↔
+    (cs.Pairwise fun a b => ∀ x, ¬ (classHolds i x a ∧ classHolds i x b)) :=
+  pairwise_iff fun a ha b hb => forall_congr' fun x => not_congr (and_congr
+    (classHolds_withDataProp_of_fresh i X htop hbot R (h a ha) x)
+    (classHolds_withDataProp_of_fresh i X htop hbot R (h b hb) x))
+
+theorem axiomHolds_withDataProp_of_fresh {ax : Axiom} (h : X ∉ axiomDataPropIRIs ax) :
+    axiomHolds (withDataProp i X htop hbot R) ax ↔ axiomHolds i ax := by
+  have cls := fun {c : ClassExpr} (hc : X ∉ exprDataPropIRIs c) (x : i.Object) =>
+    classHolds_withDataProp_of_fresh i X htop hbot R hc x
+  have dp := fun {r : IRI} (hr : r ≠ X) (x : i.Object) (y : i.Data) =>
+    dp_withDataProp i X htop hbot R hr x y
+  cases ax with
+  | subClassOf a b =>
+    simp only [axiomDataPropIRIs, List.mem_append, not_or] at h
+    exact forall_congr' fun x => imp_congr (cls h.1 x) (cls h.2 x)
+  | equivalentClasses cs =>
+    have hm := not_mem_flatMap X h
+    exact forall₂_congr fun a ha => forall₂_congr fun b hb => forall_congr' fun x =>
+      iff_congr (cls (hm a ha) x) (cls (hm b hb) x)
+  | disjointClasses cs => exact pairwise_classes_withDataProp i X htop hbot R (not_mem_flatMap X h)
+  | disjointUnion hd cs =>
+    have hm := not_mem_flatMap X h
+    refine and_congr (forall_congr' fun x => iff_congr Iff.rfl ?_)
+      (pairwise_classes_withDataProp i X htop hbot R hm)
+    exact ⟨fun ⟨c, hc, hx⟩ => ⟨c, hc, (cls (hm c hc) x).mp hx⟩,
+           fun ⟨c, hc, hx⟩ => ⟨c, hc, (cls (hm c hc) x).mpr hx⟩⟩
+  | objectPropertyDomain r c =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr Iff.rfl (cls h x)
+  | objectPropertyRange r c =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr Iff.rfl (cls h y)
+  | subDataProperty r s =>
+    have hr := ne_of_not_mem X h r (List.mem_cons_self ..)
+    have hs := ne_of_not_mem X h s (List.mem_cons_of_mem _ (List.mem_singleton_self s))
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (dp hr x y) (dp hs x y)
+  | equivalentDataProperties rs =>
+    have hm := ne_of_not_mem X h
+    exact forall₂_congr fun r hr => forall₂_congr fun s hs => forall_congr' fun x =>
+      forall_congr' fun y => iff_congr (dp (hm r hr) x y) (dp (hm s hs) x y)
+  | disjointDataProperties rs =>
+    have hm := ne_of_not_mem X h
+    exact pairwise_iff fun r hr s hs => forall_congr' fun x => forall_congr' fun y =>
+      not_congr (and_congr (dp (hm r hr) x y) (dp (hm s hs) x y))
+  | dataPropertyDomain r c =>
+    simp only [axiomDataPropIRIs, List.mem_cons, not_or] at h
+    exact forall_congr' fun x => forall_congr' fun y =>
+      imp_congr (dp (Ne.symm h.1) x y) (cls h.2 x)
+  | dataPropertyRange r t =>
+    have hr := ne_of_not_mem_single X h
+    exact forall_congr' fun x => forall_congr' fun y =>
+      imp_congr (dp hr x y) (dataHolds_withDataProp i X htop hbot R y t)
+  | functionalDataProperty r =>
+    have hr := ne_of_not_mem_single X h
+    exact forall_congr' fun x => forall_congr' fun y => forall_congr' fun z =>
+      imp_congr (dp hr x y) (imp_congr (dp hr x z) Iff.rfl)
+  | datatypeDefinition dt t =>
+    exact forall_congr' fun y => iff_congr Iff.rfl (dataHolds_withDataProp i X htop hbot R y t)
+  | hasKey c os ds =>
+    simp only [axiomDataPropIRIs, List.mem_append, not_or] at h
+    have hm := ne_of_not_mem X h.2
+    exact forall_congr' fun x => forall_congr' fun y =>
+      imp_congr (cls h.1 x) (imp_congr (cls h.1 y) (imp_congr Iff.rfl (imp_congr Iff.rfl
+        (imp_congr Iff.rfl (imp_congr (forall₂_congr fun r hr => exists_congr fun z =>
+          and_congr (dp (hm r hr) x z) (dp (hm r hr) y z)) Iff.rfl)))))
+  | classAssertion c a => exact cls h _
+  | dataAssertion r a l => exact dp (ne_of_not_mem_single X h) _ _
+  | negativeDataAssertion r a l => exact not_congr (dp (ne_of_not_mem_single X h) _ _)
+  | subObjectPropertyChain rs t =>
+    have hpath : ∀ (rs : List ObjectProperty) (x y : i.Object),
+        rolePath (withDataProp i X htop hbot R) rs x y ↔ rolePath i rs x y := by
+      intro rs; induction rs with
+      | nil => intro x y; exact Iff.rfl
+      | cons r tail ih => intro x y; exact exists_congr fun z => and_congr Iff.rfl (ih z y)
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (hpath rs x y) Iff.rfl
+  | _ => exact Iff.rfl
+
+theorem models_withDataProp_of_fresh {o : Ontology} (h : ∀ ax ∈ o, X ∉ axiomDataPropIRIs ax) :
+    models (withDataProp i X htop hbot R) o ↔ models i o :=
+  exists_congr fun a => forall₂_congr fun ax hax =>
+    axiomHolds_withDataProp_of_fresh (i.withAnonymous a) X htop hbot R (h ax hax)
+
+end WithDataProp
+
 /-! ### 3. Full-Language Exact Query Negation Branches -/
 
 /-- Construct a finite list of OWL 2 DL counterexample branches for `qAx` against `o`:
@@ -498,6 +728,7 @@ def negateQueryBranches (o : Ontology) (qAx : Axiom) : Option (List Ontology) :=
   -- Object property axioms (all 13 constructors!)
   | .subObjectProperty r s =>
     some [[.objectAssertion r u0 u1, .negativeObjectAssertion s u0 u1]]
+  | .subDataProperty r s => if s == topDataProperty then some [] else some [subDataBranch o r s]
   | .subObjectPropertyChain rs s =>
     let uk := Individual.anonymous d (natTag rs.length)
     some [chainAssertions d 0 rs ++ [.negativeObjectAssertion s u0 uk]]
@@ -612,7 +843,7 @@ theorem negateQueryBranches_realFree {o : Ontology} {q : Axiom} {bs : List Ontol
   split at h <;> (try split at h) <;> (try split at h) <;>
     simp only [Option.some.injEq, reduceCtorEq] at h <;> subst h <;>
     simp [Axiom.realFree, ClassExpr.realFree, DataRange.realFree, existsWitnessAxiom,
-      chainAssertions_all_realFree, Prod.forall, mem_orderedPairs_iff,
+      chainAssertions_all_realFree, Prod.forall, mem_orderedPairs_iff, subDataBranch, subDataBranchWith, freshDataPropIRI_ne_top,
       literalDatatype_ne_owlReal] at hq ⊢ <;>
     (try (refine ⟨unite_realFree hq, ?_⟩)) <;>
     (try exact literalDatatype_ne_owlReal) <;>
@@ -758,6 +989,93 @@ private theorem u012_fresh_iff {dm : DatatypeMap} (i : Interpretation dm) (o : O
     have h21 : natTag 2 ≠ natTag 1 := fun h => by have := natTag_injective h; omega
     simpa [h10, h20, h21] using hxyz
 
+/-- `o ⊭ SubDataPropertyOf(r s)` iff the branch with a witness property `dF` that `o`
+    does not mention is satisfiable with `o`. -/
+theorem subDataWith_branches_sat_iff {dm : DatatypeMap} (o : Ontology) (dF r s : IRI)
+    (hfresh : dF ∉ dataPropAvoid o r s) :
+    (∃ b ∈ [subDataBranchWith o dF r s], Satisfiable dm (b ++ o)) ↔
+      ¬ Entails dm o [.subDataProperty r s] := by
+  classical
+  have hqa : axiomAnonDocs (.subDataProperty r s) = [] := rfl
+  have hdocs : ∀ ax ∈ subDataBranchWith o dF r s, ∀ d' ∈ axiomAnonDocs ax, d' = freshAnonDoc o := by
+    intro ax hax d' hd'
+    simp only [subDataBranchWith, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl | rfl <;>
+      simp [axiomAnonDocs, classAnonDocs, indAnonDocs] at hd' ⊢ <;> exact hd'
+  simp only [dataPropAvoid, List.mem_cons, not_or] at hfresh
+  obtain ⟨htop, hbot, hr, hs, ho⟩ := hfresh
+  constructor
+  · rintro ⟨b, hb, i, hm⟩ hent
+    rw [List.mem_singleton] at hb; subst hb
+    obtain ⟨hmo, f, hf⟩ :=
+      (models_fresh_branch_iff i o _ (freshAnonDoc o) (freshAnonDoc_not_mem o) hdocs).mp hm
+    have hsub := (models_singleton_noAnon i hqa).mp (hent i hmo)
+    simp only [subDataBranchWith, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
+      forall_eq] at hf
+    obtain ⟨h1, h2, h3⟩ := hf
+    obtain ⟨y, hy, -⟩ := h3
+    simp only [axiomHolds, List.pairwise_cons, List.mem_singleton, forall_eq,
+      List.Pairwise.nil, and_true] at h1 h2 hsub
+    exact h2.1 _ _ ⟨hy, hsub _ _ (h1 _ _ hy)⟩
+  · intro hnot
+    obtain ⟨i, hmo, hnq⟩ : ∃ i : Interpretation dm, models i o ∧ ¬ models i [.subDataProperty r s] :=
+      Classical.byContradiction fun hno => hnot fun i hmo =>
+        Classical.byContradiction fun hnq => hno ⟨i, hmo, hnq⟩
+    rw [models_singleton_noAnon i hqa] at hnq
+    obtain ⟨x, v, hrv, hsv⟩ : ∃ x v, i.dataProperties r x v ∧ ¬ i.dataProperties s x v :=
+      Classical.byContradiction fun hno => hnq fun x v hrv =>
+        Classical.byContradiction fun hsv => hno ⟨x, v, hrv, hsv⟩
+    have htop' : (topDataProperty == dF) = false :=
+      beq_eq_false_iff_ne.mpr (Ne.symm htop)
+    have hbot' : (bottomDataProperty == dF) = false :=
+      beq_eq_false_iff_ne.mpr (Ne.symm hbot)
+    let j := withDataProp i (dF) htop' hbot' (fun a b => a = x ∧ b = v)
+    have hjF : ∀ a b, j.dataProperties (dF) a b ↔ (a = x ∧ b = v) := by
+      intro a b
+      simp only [j, withDataProp, beq_self_eq_true, ite_true]
+    have hjO : ∀ t, t ≠ dF → ∀ a b,
+        j.dataProperties t a b ↔ i.dataProperties t a b := by
+      intro t ht a b
+      simp only [j, beq_eq_false_iff_ne.mpr ht, Bool.false_eq_true, ite_false]
+    have hmoj : models j o :=
+      (models_withDataProp_of_fresh i (dF) htop' hbot' _ fun ax hax hx =>
+        ho (List.mem_flatMap.mpr ⟨ax, hax, hx⟩)).mpr hmo
+    refine ⟨_, List.mem_singleton_self _, j, (models_fresh_branch_iff j o _ (freshAnonDoc o)
+      (freshAnonDoc_not_mem o) hdocs).mpr ⟨hmoj, fun _ => x, ?_⟩⟩
+    intro ax hax
+    simp only [subDataBranchWith, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl | rfl
+    · intro a b hab
+      obtain ⟨ha, hb⟩ := (hjF a b).mp hab
+      exact (hjO r (Ne.symm hr) a b).mpr (ha ▸ hb ▸ hrv)
+    · refine List.pairwise_cons.mpr ⟨?_, List.pairwise_singleton _ _⟩
+      intro t ht a b ⟨hab, hsab⟩
+      rw [List.mem_singleton] at ht; subst ht
+      obtain ⟨ha, hb⟩ := (hjF a b).mp hab
+      exact hsv (ha ▸ hb ▸ (hjO _ (Ne.symm hs) a b).mp hsab)
+    · exact ⟨v, (hjF x v).mpr ⟨rfl, rfl⟩, i.literalDatatypeExt v⟩
+
+/-- `o ⊭ SubDataPropertyOf(r s)` iff the fresh-data-property branch is satisfiable with `o`. -/
+theorem subData_branches_sat_iff {dm : DatatypeMap} (o : Ontology) (r s : IRI) :
+    (∃ b ∈ [subDataBranch o r s], Satisfiable dm (b ++ o)) ↔
+      ¬ Entails dm o [.subDataProperty r s] :=
+  subDataWith_branches_sat_iff o _ r s (freshDataPropIRI_not_mem o r s)
+
+/-- `SubDataPropertyOf` queries: the top case is entailed outright. -/
+theorem subData_query_sat_iff {dm : DatatypeMap} (o : Ontology) (r s : IRI)
+    {branches : List Ontology}
+    (h : negateQueryBranches o (.subDataProperty r s) = some branches) :
+    (∃ b ∈ branches, Satisfiable dm (b ++ o)) ↔ ¬ Entails dm o [.subDataProperty r s] := by
+  simp only [negateQueryBranches] at h
+  by_cases hs : s = topDataProperty
+  · subst hs; simp only [beq_self_eq_true, ite_true, Option.some.injEq] at h; subst h
+    simp only [List.not_mem_nil, false_and, exists_false, false_iff, Classical.not_not]
+    intro i hmo
+    have hqa : axiomAnonDocs (.subDataProperty r topDataProperty) = [] := rfl
+    exact (models_singleton_noAnon i hqa).mpr fun x y _ => i.topDataExt x y
+  · rw [ite_eq_right_of_eq_false _ _ (by simpa using hs), Option.some.injEq] at h; subst h
+    exact subData_branches_sat_iff o r s
+
 /-- Kernel-checked exact semantic characterization for all 29 supported OWL 2 DL
     query axiom forms (including property axioms, n-ary axioms, and anonymous-individual
     existential queries): `o` does NOT entail `qAx` iff at least one counterexample
@@ -767,6 +1085,9 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
     (h : negateQueryBranches o qAx = some branches) :
     (∃ b ∈ branches, Satisfiable dm (b ++ o)) ↔ ¬ Entails dm o [qAx] := by
   classical
+  by_cases hsd : ∃ r s, qAx = .subDataProperty r s
+  · obtain ⟨r, s, rfl⟩ := hsd
+    exact subData_query_sat_iff o r s h
   apply branches_sat_iff_of_models
   intro i
   cases qAx with
@@ -863,7 +1184,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
     have hno : ∀ c ∈ cs, classAnonDocs c = [] := fun c hc =>
       classAnonDocs_empty_of_noAnon (List.all_eq_true.mp hall c hc)
     have hnoU : classAnonDocs (ClassExpr.unite cs) = [] := by
-      clear hno
+      clear hno hsd
       induction cs with
       | nil => rfl
       | cons c rest ih =>
@@ -1407,7 +1728,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
     have hpairEq : (∀ a ∈ inds, ∀ b ∈ inds, i.individuals a = i.individuals b) ↔
         ∀ p ∈ unorderedPairs inds, i.individuals p.1 = i.individuals p.2 := by
       rw [← pairwise_iff_unorderedPairs (fun a b => i.individuals a = i.individuals b)]
-      clear hall hno hqa
+      clear hall hno hqa hsd
       constructor
       · intro heq
         induction inds with
@@ -1483,7 +1804,8 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
       · exact heq
       · exact heq.symm
       · rfl
-  | subDataProperty _ _ | equivalentDataProperties _ | disjointDataProperties _
+  | subDataProperty r s => exact absurd ⟨r, s, rfl⟩ hsd
+  | equivalentDataProperties _ | disjointDataProperties _
   | datatypeDefinition _ _ | hasKey _ _ _ =>
     simp [negateQueryBranches] at h
 

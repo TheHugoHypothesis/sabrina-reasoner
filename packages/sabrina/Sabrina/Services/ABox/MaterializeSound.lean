@@ -325,6 +325,116 @@ theorem materializeSameInds_sound {o : Ontology} {inds : List IRI}
     obtain ⟨ab, -, rfl⟩ := List.mem_map.mp hcm
     exact rfl) h
 
+theorem satThenFast_exact {o : Ontology} {b : Bool} (h : satThenFast o = some b) :
+    b = true ↔ Satisfiable realDatatypeMap o := by
+  unfold satThenFast at h
+  split at h
+  · rename_i hinc
+    cases h
+    simp only [Bool.false_eq_true, false_iff]
+    exact fun hs => isOntologyInconsistentBySat_unsat hinc ((satisfiable_real_iff_all o).mpr hs)
+  · exact fastConsistencyCheck_exact h
+
+theorem checkOnModule_sound {part : Ontology} {idx : LocalityIndex} {ax : Axiom}
+    (h : checkOnModule part idx ax = some true) : Entails realDatatypeMap part [ax] := by
+  unfold checkOnModule at h
+  have hv := extractBotModuleWithIndex_valid idx part (axiomSig ax)
+  exact entails_mono (fun a ha => hv.subset a ha)
+    ((decidesAxiomEntails_iff (fun hs => satThenFast_exact hs) h).mp rfl)
+
+theorem checkTiered_sound {o : Ontology} {idx : LocalityIndex} :
+    ∀ {parts : List (Ontology × LocalityIndex)}, (∀ q ∈ parts, ∀ a ∈ q.1, a ∈ o) →
+    ∀ {w : Nat} {cands L : List Axiom}, (∀ c ∈ cands, CandOK c) →
+    checkTiered o idx parts w cands = some L → ∀ ax ∈ L, Inferred o ax
+  | [], _, _, cands, L, hc, h => by
+    unfold checkTiered at h
+    rw [Classifiers.mapIndependent_eq] at h
+    obtain ⟨rows, hrows, rfl⟩ := Option.map_eq_some_iff.mp h
+    intro ax hax
+    obtain ⟨⟨ax', b⟩, hr, hra⟩ := List.mem_filterMap.mp hax
+    obtain ⟨x, hx, hxr⟩ := (mapM_some_spec _ _ hrows).1 _ hr
+    obtain ⟨c, hcm, rfl⟩ := List.mem_map.mp hx
+    obtain ⟨b', hb', hpair⟩ := Option.map_eq_some_iff.mp hxr
+    cases hpair
+    cases b
+    · cases hra
+    · cases hra
+      exact ⟨checkOnModule_sound hb', hc _ hcm⟩
+  | (part, partIdx) :: more, hparts, w, cands, L, hc, h => by
+    unfold checkTiered at h
+    obtain ⟨viaMore, hM, rfl⟩ := Option.map_eq_some_iff.mp h
+    intro ax hax
+    rcases List.mem_append.mp hax with hax | hax
+    · rw [Classifiers.mapIndependent_eq] at hax
+      obtain ⟨r, hr, hra⟩ := List.mem_filterMap.mp hax
+      obtain ⟨c, hcm, rfl⟩ := List.mem_map.mp hr
+      split at hra
+      · rename_i ax' hxr
+        cases hra
+        simp only [Prod.mk.injEq] at hxr
+        obtain ⟨rfl, hb⟩ := hxr
+        exact ⟨entails_mono (hparts _ (List.mem_cons_self ..)) (checkOnModule_sound hb), hc _ hcm⟩
+      · cases hra
+    · exact checkTiered_sound (fun q hq => hparts q (List.mem_cons_of_mem _ hq))
+        (fun c hcm => hc c (List.mem_filter.mp hcm).1) hM ax hax
+
+/-- A data property below the bottom one is below every data property. -/
+theorem entails_subData_of_bottom {d : DatatypeMap} {o : Ontology} {r s : IRI}
+    (h : Entails d o [.subDataProperty r bottomDataProperty]) :
+    Entails d o [.subDataProperty r s] := by
+  intro i hm
+  obtain ⟨assign, hs⟩ := h i hm
+  refine ⟨assign, fun ax hax => ?_⟩
+  rw [List.mem_singleton.mp hax]
+  intro x y hxy
+  exact absurd (hs _ (List.mem_singleton_self _) x y hxy)
+    ((i.withAnonymous assign).bottomDataExt x y)
+
+/-- Every inferred `SubDataPropertyOf` axiom is entailed: each one passed an exact check
+    (`counterexample_branches_sat_iff`, fresh-data-property case) on a part of `o`, or its
+    property was proved empty. -/
+theorem materializeSubDataProps_sound {o : Ontology} {decls : List EntityDecl} {w : Nat}
+    {tctx? : Option TBoxFastCtx} (ht : TctxOK o tctx?) {L : List Axiom}
+    (h : materializeSubDataProps o decls w tctx? = some L) : ∀ ax ∈ L, Inferred o ax := by
+  unfold materializeSubDataProps at h
+  simp only [Observability.timed_eq] at h
+  split at h
+  · cases h; intro ax hax; cases hax
+  obtain ⟨empties, hE, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨checked, hC, rfl⟩ := Option.map_eq_some_iff.mp h
+  have htb : ∀ q ∈ (match tctx? with
+      | some tctx => [(tctx.tboxOnt, tctx.tboxIdx)]
+      | none => []), ∀ a ∈ q.1, a ∈ o := by
+    intro q hq a ha
+    cases htc : tctx? with
+    | none => rw [htc] at hq; cases hq
+    | some tctx =>
+      rw [htc] at hq
+      rw [List.mem_singleton.mp hq] at ha
+      exact ht tctx htc a ha
+  have hsubT : ∀ a ∈ o.filter (fun
+      | .subDataProperty .. | .equivalentDataProperties .. => true
+      | _ => false), a ∈ o := fun a ha => (List.mem_filter.mp ha).1
+  intro ax hax
+  rcases List.mem_append.mp hax with hax | hax
+  · obtain ⟨e, he, hax⟩ := List.mem_flatMap.mp hax
+    have hinf := checkTiered_sound htb (fun c hc => by
+      obtain ⟨_, -, rfl⟩ := List.mem_map.mp hc; rfl) hE e he
+    split at hax
+    · split at hax
+      · rename_i heq
+        have he' := beq_iff_eq.mp heq
+        obtain ⟨s, -, rfl⟩ := List.mem_map.mp hax
+        rw [he'] at hinf
+        exact ⟨entails_subData_of_bottom hinf.1, rfl⟩
+      · cases hax
+    · cases hax
+  · refine checkTiered_sound (fun q hq => ?_) (fun c hc => ?_) hC ax hax
+    · rcases List.mem_cons.mp hq with rfl | hq
+      · exact hsubT
+      · exact htb q hq
+    · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hc; rfl
+
 /-- A data assertion is a fine candidate: it mentions no anonymous individual. -/
 theorem candOK_data (dp a : IRI) (lit : Literal) : CandOK (.dataAssertion dp (.named a) lit) := rfl
 

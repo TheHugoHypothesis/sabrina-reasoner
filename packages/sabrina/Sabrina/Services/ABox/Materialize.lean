@@ -3,6 +3,7 @@ import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.Serialize
 import Sabrina.Semantics.OWL2.StrictTyping
+import Sabrina.Observability.Trace
 
 /-! Kernel-verified OWL 2 DL ontology materialization: computes entailed
     class hierarchies (`SubClassOf`, `EquivalentClasses`, unsatisfiable
@@ -213,6 +214,10 @@ structure MaterializeOptions where
   /-- Write every entailed `SubObjectPropertyOf` between named properties, not only the direct
       ones (`--all-inferred`). -/
   includeAllSubObjectProperties : Bool := false
+  includeSubDataProperties : Bool := true
+  /-- Write every entailed `SubDataPropertyOf` between named data properties, not only the
+      direct ones (`--all-inferred`). -/
+  includeAllSubDataProperties : Bool := false
   includeDirectTypes : Bool := true
   includeAllTypes : Bool := false
   includeObjectPropertyAssertions : Bool := true
@@ -703,6 +708,346 @@ def materializeSubProps (o : Ontology) (props : List IRI) (idx : ModuleExtractio
   let toCheck := (pairs.filter fun rs => !toldSub.contains rs && !refuted rs).map mk
   (checkBatchRuntime o idx tctx? egoIdx? numWorkers toCheck).map (told ++ ·)
 
+/-- The named data properties of `o`, without the top and bottom ones. -/
+def namedDataProperties (o : Ontology) (decls : List EntityDecl) : List IRI :=
+  (dataCandidateProperties o decls).filter fun p => p != topDataProperty && p != bottomDataProperty
+
+/-- For each data property `r`, the data properties that still may contain `r`: those holding every
+    `r`-value of a fresh individual in a checked model of a module of `o` with `∃r.rdfs:Literal`
+    asserted for it. With a TBox context the module is a TBox module and the model passes
+    `checkNomRightOnComponent`, so its disjoint union with a model of the consistent `o` is a model
+    of `o`; otherwise it is a ⊥-module of `o`. A property outside the module's signature is empty
+    in the extended model. Only prunes candidates: properties without a row are kept. -/
+def dataWitnessSupers (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx) (props : List IRI) (numWorkers : Nat)
+    (roles : List IRI := props) : Std.HashMap IRI (Std.HashSet IRI) :=
+  let freshA := "urn:sabrina:subdata_a"
+  let witness (r : IRI) : Option (IRI × Std.HashSet IRI) :=
+    let seed := Profile.axiomSig (.subDataProperty r r)
+    let tryMod (mod : Ontology) (sig : Profile.Sig)
+        (nomChecks? : Option (List (SROIQD.Concept × SROIQD.Concept))) :
+        Option (IRI × Std.HashSet IRI) := do
+      let cnt := Axiom.classAssertion (.dataSome r (.datatype literalDatatype)) (.named freshA) :: mod
+      let (_, pCnt) ← Normalize.normalizeWithDefs cnt
+      match SROIQD.propose pCnt (SROIQD.Limits.forProblem pCnt) with
+      | some (.model comp) =>
+        let ok := pCnt.checkSimple && SROIQD.checkModel pCnt comp &&
+          match nomChecks? with
+          | some checks => Classifiers.checkNomRightOnComponent checks comp
+          | none => true
+        if !ok then none else
+        let midx := SROIQD.ModelIndex.build comp
+        let w := comp.nomVal freshA
+        let rvals := midx.dataByPropWorld.getD (r, w) []
+        if rvals.isEmpty then none else
+        let inSig : Std.HashSet IRI := sig.data.foldl (fun acc x => acc.insert x) {}
+        let supers := props.foldl (fun (acc : Std.HashSet IRI) s =>
+          let svals := midx.dataByPropWorld.getD (s, w) []
+          if inSig.contains s && rvals.all (svals.contains ·) then acc.insert s else acc) {}
+        return (r, supers)
+      | _ => none
+    let viaTBox := tctx?.bind fun tctx =>
+      let (modT, sigT) := ModuleExtraction.extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt seed
+      tryMod modT sigT (some tctx.nomChecks)
+    match viaTBox with
+    | some row => some row
+    | none =>
+      let (mod, sig) := ModuleExtraction.extractBotModuleWithIndex idx o seed
+      tryMod mod sig none
+  let rows := (Classifiers.mapIndependent numWorkers witness roles).filterMap id
+  rows.foldl (fun acc (r, supers) => acc.insert r supers) {}
+
+/-- Consistency for the data-property checks: the checked saturation's refutation first (it closes
+    clashes on data cardinalities the tableau searches long for), then `fastConsistencyCheck`. -/
+def satThenFast (o : Ontology) : Option Bool :=
+  if Classifiers.isOntologyInconsistentBySat o then some false else Classification.fastConsistencyCheck o
+
+/-- Whether `part ⊨ ax`, decided on the ⊥-module of `part` for `ax`; `some true` only when entailed. -/
+def checkOnModule (part : Ontology) (idx : ModuleExtraction.LocalityIndex) (ax : Axiom) : Option Bool :=
+  decidesAxiomEntails satThenFast (ModuleExtraction.extractBotModuleWithIndex idx part
+    (Profile.axiomSig ax)).1 ax
+
+/-- The candidates `o` entails, decided exactly on growing parts of `o`: each part's entailments
+    are `o`'s by monotonicity, and a candidate one part does not entail (or leaves undecided) goes
+    to the next. The parts are the given sub-ontologies (with their indexes), then `o`, which must
+    decide every candidate left. -/
+def checkTiered (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (parts : List (Ontology × ModuleExtraction.LocalityIndex)) (numWorkers : Nat)
+    (cands : List Axiom) : Option (List Axiom) :=
+  match parts with
+  | [] =>
+    ((Classifiers.mapIndependent numWorkers (fun ax => (checkOnModule o idx ax).map (ax, ·))
+      cands).mapM id).map fun rows => rows.filterMap fun (ax, b) => if b then some ax else none
+  | (part, partIdx) :: more =>
+    let rows := Classifiers.mapIndependent numWorkers (fun ax => (ax, checkOnModule part partIdx ax)) cands
+    let viaPart := rows.filterMap fun
+      | (ax, some true) => some ax
+      | _ => none
+    let done : Std.HashSet String := viaPart.foldl (fun acc ax => acc.insert (renderAxiom ax)) {}
+    let rest := cands.filter fun ax => !done.contains (renderAxiom ax)
+    (checkTiered o idx more numWorkers rest).map (viaPart ++ ·)
+
+/-- Whether a checked model refutes `o ⊨ SubDataPropertyOf(r s)`: a model of the counterexample
+    branch (a fresh `dF ⊑ r` disjoint from `s` with a value) on a module of `o`. With a TBox context
+    the module is a TBox module and the model passes `checkNomRightOnComponent` (disjoint union with
+    a model of the consistent `o`); otherwise it is a ⊥-module of `o`. Only prunes candidates. -/
+def subDataRefuted (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx) (r s : IRI) : Bool :=
+  let seed := Profile.axiomSig (.subDataProperty r s)
+  let tryMod (mod : Ontology) (nomChecks? : Option (List (SROIQD.Concept × SROIQD.Concept))) : Bool :=
+    match SROIQD.Termination.ExtendedQuery.negateQueryBranches mod (.subDataProperty r s) with
+    | some [branch] =>
+      match Normalize.normalizeWithDefs (branch ++ mod) with
+      | some (_, p) =>
+        match SROIQD.propose p (SROIQD.Limits.forProblem p) with
+        | some (.model comp) =>
+          p.checkSimple && SROIQD.checkModel p comp &&
+            match nomChecks? with
+            | some checks => Classifiers.checkNomRightOnComponent checks comp
+            | none => true
+        | _ => false
+      | none => false
+    | _ => false
+  match tctx? with
+  | some tctx =>
+    tryMod (ModuleExtraction.extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt seed).1
+      (some tctx.nomChecks) ||
+    tryMod (ModuleExtraction.extractBotModuleWithIndex idx o seed).1 none
+  | none => tryMod (ModuleExtraction.extractBotModuleWithIndex idx o seed).1 none
+
+/-- The told super-properties of each data property (reflexive-transitive, through
+    `SubDataPropertyOf` and `EquivalentDataProperties`). Only chooses candidates. -/
+def toldDataSupers (o : Ontology) (props : List IRI) : Std.HashMap IRI (Std.HashSet IRI) :=
+  let edges : Std.HashMap IRI (List IRI) := o.foldl (fun m ax => match ax with
+    | .subDataProperty r s => m.alter r fun xs => some (s :: xs.getD [])
+    | .equivalentDataProperties rs =>
+      rs.foldl (fun m r => m.alter r fun xs => some (rs ++ xs.getD [])) m
+    | _ => m) {}
+  let reach (r : IRI) : Std.HashSet IRI := Id.run do
+    let mut seen : Std.HashSet IRI := ({} : Std.HashSet IRI).insert r
+    let mut stack := [r]
+    for _ in [0:edges.size + 1] do
+      match stack with
+      | [] => break
+      | x :: rest =>
+        stack := rest
+        for y in edges.getD x [] do
+          if !seen.contains y then
+            seen := seen.insert y
+            stack := y :: stack
+    return seen
+  props.foldl (fun m r => m.insert r (reach r)) {}
+
+/-- A checked model of `o`, when the tableau finds one. -/
+def checkedModel? (o : Ontology) : Option SROIQD.SROIQDModel :=
+  match Normalize.normalizeWithDefs o with
+  | some (_, p) =>
+    match SROIQD.propose p (SROIQD.Limits.forProblem p) with
+    | some (.model m) => if p.checkSimple && SROIQD.checkModel p m then some m else none
+    | _ => none
+  | none => none
+
+/-- A checked model of `ext` with a module of `o` for `seed`: with a TBox context, of the TBox module,
+    passing `checkNomRightOnComponent` (so its disjoint union with a model of the consistent `o` is
+    a model of `o` and `ext`); otherwise of the ⊥-module of `o`. Returns the module's signature. -/
+def moduleModel? (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx) (seed : Profile.Sig) (ext : Ontology) :
+    Option (SROIQD.SROIQDModel × Profile.Sig) :=
+  match tctx? with
+  | some tctx =>
+    let (mod, sig) := ModuleExtraction.extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt seed
+    (checkedModel? (ext ++ mod)).bind fun m =>
+      if Classifiers.checkNomRightOnComponent tctx.nomChecks m then some (m, sig) else none
+  | none =>
+    let (mod, sig) := ModuleExtraction.extractBotModuleWithIndex idx o seed
+    (checkedModel? (ext ++ mod)).map (·, sig)
+
+/-- One checked model of `o` with a value of each `r` of `rs` on a fresh individual: for each `r`,
+    the properties holding all of that individual's `r`-values (the others are not super-properties
+    of `r`). `none` when there is no such model at hand. Only prunes candidates. -/
+def groupDataWitness (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx) (props rs : List IRI) :
+    Option (List (IRI × Std.HashSet IRI)) :=
+  let ext := rs.zipIdx.map fun (r, i) =>
+    Axiom.classAssertion (.dataSome r (.datatype literalDatatype)) (.named s!"urn:sabrina:subdata:w{i}")
+  (moduleModel? o idx tctx? { data := rs } ext).bind fun (m, sig) =>
+    let inSig : Std.HashSet IRI := sig.data.foldl (fun acc x => acc.insert x) {}
+    let midx := SROIQD.ModelIndex.build m
+    rs.zipIdx.mapM fun (r, i) =>
+      let w := m.nomVal s!"urn:sabrina:subdata:w{i}"
+      let rvals := midx.dataByPropWorld.getD (r, w) []
+      if rvals.isEmpty then none
+      else some (r, props.foldl (fun (acc : Std.HashSet IRI) s =>
+        if inSig.contains s && rvals.all ((midx.dataByPropWorld.getD (s, w) []).contains ·) then
+          acc.insert s else acc) {})
+
+/-- Whether one checked model of `o` refutes `SubDataPropertyOf(r s)` for every row `(r, S)` and
+    `s ∈ S`: each `r` gets a fresh `dF ⊑ r` with a value on a fresh individual, disjoint from each
+    such `s`. Only prunes candidates. -/
+def groupDataRefuted (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx) (rows : List (IRI × List IRI)) : Bool :=
+  let seed : Profile.Sig := { data := rows.flatMap fun (r, ss) => r :: ss }
+  let ext := rows.zipIdx.flatMap fun ((r, ss), i) =>
+    let dF := s!"urn:sabrina:subdata:f{i}"
+    .subDataProperty dF r ::
+    .classAssertion (.dataSome dF (.datatype literalDatatype)) (.named s!"urn:sabrina:subdata:u{i}") ::
+    ss.map fun s => .disjointDataProperties [dF, s]
+  (moduleModel? o idx tctx? seed ext).isSome
+
+/-- Consecutive pieces of at most `n` elements. -/
+def chunksOf {α : Type} (n : Nat) (xs : List α) : List (List α) :=
+  let rec go (fuel : Nat) (xs : List α) : List (List α) :=
+    match fuel, xs with
+    | _, [] => []
+    | 0, xs => [xs]
+    | fuel + 1, xs => xs.take (max n 1) :: go fuel (xs.drop (max n 1))
+  go xs.length xs
+
+/-- Split-and-retry over a list: `f` on the whole list, or on halves when it fails, up to `depth`
+    splits; the elements no successful call covers are returned with `none`. -/
+def splitRetry {α β : Type} (numWorkers : Nat) (f : List α → Option (List β)) :
+    Nat → List α → List β × List α
+  | _, [] => ([], [])
+  | 0, xs => match f xs with
+    | some ys => (ys, [])
+    | none => ([], xs)
+  | depth + 1, xs => match f xs with
+    | some ys => (ys, [])
+    | none =>
+      if xs.length ≤ 1 then ([], xs) else
+      let half := xs.length / 2
+      let parts := Classifiers.mapIndependent numWorkers (splitRetry numWorkers f depth)
+        [xs.take half, xs.drop half]
+      (parts.flatMap Prod.fst, parts.flatMap Prod.snd)
+
+/-- The pairs `(r, s)` that certified classification (`classifyCoupled`) does not refute: with a
+    fresh `dF ⊑ r` disjoint from `s` and `X ≡ ∃dF.rdfs:Literal`, `X` is satisfiable exactly when
+    `o ⊭ SubDataPropertyOf(r s)`. One classification for all pairs; `none` when it does not answer.
+    Only chooses candidates: every output axiom is still decided exactly. -/
+def coupledDataPairs (o : Ontology) (pairs : List (IRI × IRI)) (numWorkers : Nat) :
+    Option (List (IRI × IRI)) :=
+  let pre := "urn:sabrina:subdata:"
+  let ext : Ontology := pairs.zipIdx.flatMap fun ((r, s), j) =>
+    let dF := s!"{pre}p{j}"
+    [.equivalentClasses [.named s!"{pre}P{j}", .dataSome dF (.datatype literalDatatype)],
+     .subDataProperty dF r, .disjointDataProperties [dF, s]]
+  (Classifiers.classifyCoupled (ext ++ o) (pairs.zipIdx.map fun (_, j) => s!"{pre}P{j}")
+      numWorkers).map fun h =>
+    let u : Std.HashSet IRI := h.unsatisfiable.foldl (fun acc c => acc.insert c) {}
+    pairs.zipIdx.filterMap fun (rs, j) => if u.contains s!"{pre}P{j}" then some rs else none
+
+/-- The properties of `rs` whose every non-told pair certified classification refutes at once: a
+    fresh `dF ⊑ r` disjoint from each property `s` outside `told r`, and `X ≡ ∃dF.rdfs:Literal`
+    satisfiable. `none` when the classification does not answer. Only chooses candidates. -/
+def coupledDataCleared (o : Ontology) (rows : List (IRI × List IRI)) (numWorkers : Nat) :
+    Option (List IRI) :=
+  let pre := "urn:sabrina:subdata:"
+  let ext : Ontology := rows.zipIdx.flatMap fun ((r, ss), i) =>
+    let dF := s!"{pre}g{i}"
+    .equivalentClasses [.named s!"{pre}G{i}", .dataSome dF (.datatype literalDatatype)] ::
+    .subDataProperty dF r :: ss.map fun s => .disjointDataProperties [dF, s]
+  (Classifiers.classifyCoupled (ext ++ o) (rows.zipIdx.map fun (_, i) => s!"{pre}G{i}")
+      numWorkers).map fun h =>
+    let u : Std.HashSet IRI := h.unsatisfiable.foldl (fun acc c => acc.insert c) {}
+    rows.zipIdx.filterMap fun ((r, _), i) => if u.contains s!"{pre}G{i}" then none else some r
+
+/-- Sub-data-property axioms between named data properties. Every output axiom is decided
+    exactly (`decidesAxiomEntails` with the fresh-data-property counterexample, on the told
+    property axioms, then the TBox part of `o` when there is one, then `o`), or follows from a
+    property proved empty (below `owl:bottomDataProperty`). Untrusted stages only choose what to
+    decide: checked models of modules give each property the properties that may contain it
+    (`groupDataWitness`, `dataWitnessSupers`); certified classification (`coupledDataCleared`,
+    `coupledDataPairs`) or more models (`groupDataRefuted`, `subDataRefuted`) refute the rest. -/
+def materializeSubDataProps (o : Ontology) (decls : List EntityDecl) (numWorkers : Nat)
+    (tctx? : Option Classifiers.TBoxFastCtx := none) : Option (List Axiom) :=
+  let props := namedDataProperties o decls
+  if props.length < 2 then some [] else
+  let idx := ModuleExtraction.LocalityIndex.build o
+  let toldSup := toldDataSupers o props
+  -- Models of modules give each property the properties that may contain it ...
+  let groupWitness (tc : Option Classifiers.TBoxFastCtx) (rs : List IRI) :
+      List (IRI × Std.HashSet IRI) × List IRI :=
+    let parts := Classifiers.mapIndependent numWorkers
+      (splitRetry 1 (groupDataWitness o idx tc props) 3) (chunksOf 8 rs)
+    (parts.flatMap Prod.fst, parts.flatMap Prod.snd)
+  let groupRefute (tc : Option Classifiers.TBoxFastCtx) (rows : List (IRI × Std.HashSet IRI)) :
+      List IRI × List (IRI × Std.HashSet IRI) :=
+    let parts := Classifiers.mapIndependent numWorkers
+      (splitRetry 1 (fun (rs : List (IRI × Std.HashSet IRI)) =>
+        if groupDataRefuted o idx tc (rs.map fun (r, S) =>
+            (r, S.toList.filter fun s => s != r && !(toldSup.getD r {}).contains s))
+        then some (rs.map Prod.fst) else none) 3) (chunksOf 8 rows)
+    (parts.flatMap Prod.fst, parts.flatMap Prod.snd)
+  let (rows, unwitnessed) := Observability.timed "materialize.sub_data.group_witness"
+    (fun _ => groupWitness tctx? props)
+    (fun r => [("props", .nat props.length), ("rows", .nat r.1.length), ("left", .nat r.2.length)])
+  -- ... and more models refute the non-told ones of those.
+  let nonTold (r : IRI) (S : List IRI) : List IRI :=
+    S.filter fun s => s != r && !(toldSup.getD r {}).contains s
+  let cleared := Observability.timed "materialize.sub_data.group_refute"
+    (fun _ =>
+      let byCoupled := (coupledDataCleared o (rows.map fun (r, S) => (r, nonTold r S.toList))
+        numWorkers).getD []
+      let byCoupledSet : Std.HashSet IRI := byCoupled.foldl (fun acc r => acc.insert r) {}
+      byCoupled ++ (groupRefute tctx? (rows.filter fun (r, _) => !byCoupledSet.contains r)).1)
+    (fun r => [("rows", .nat rows.length), ("cleared", .nat r.length)])
+  let clearedSet : Std.HashSet IRI := cleared.foldl (fun acc r => acc.insert r) {}
+  let wit0 : Std.HashMap IRI (Std.HashSet IRI) := rows.foldl (fun acc (r, S) =>
+    acc.insert r (if clearedSet.contains r then S.filter fun s => (toldSup.getD r {}).contains s else S)) {}
+  -- The rest: certified classification clears what it can, models of modules handle the others.
+  let clearedMore := Observability.timed "materialize.sub_data.coupled_group"
+    (fun _ => if unwitnessed.isEmpty then [] else
+      (coupledDataCleared o (unwitnessed.map fun r => (r, nonTold r props)) numWorkers).getD [])
+    (fun l => [("props", .nat unwitnessed.length), ("cleared", .nat l.length)])
+  let clearedMoreSet : Std.HashSet IRI := clearedMore.foldl (fun acc r => acc.insert r) {}
+  let wit0 := clearedMore.foldl (fun acc r => acc.insert r (toldSup.getD r {})) wit0
+  let unwitnessed := unwitnessed.filter fun r => !clearedMoreSet.contains r
+  let told := o.filter fun
+    | .subDataProperty .. | .equivalentDataProperties .. => true
+    | _ => false
+  let tboxPart := match tctx? with
+    | some tctx => [(tctx.tboxOnt, tctx.tboxIdx)]
+    | none => []
+  let parts := (told, ModuleExtraction.LocalityIndex.build told) :: tboxPart
+  let emptyAx (r : IRI) : Axiom := .subDataProperty r bottomDataProperty
+  (Observability.timed "materialize.sub_data.empty"
+    (fun _ => checkTiered o idx tboxPart numWorkers (unwitnessed.map emptyAx))
+    (fun _ => [("unwitnessed", .nat unwitnessed.length)])).bind
+    fun empties =>
+  let emptySet : Std.HashSet IRI := empties.foldl (fun acc ax => match ax with
+    | .subDataProperty r _ => acc.insert r
+    | _ => acc) {}
+  -- Models of modules, one property at a time, for the non-empty rest.
+  let unwitnessed := unwitnessed.filter fun r => !emptySet.contains r
+  let witMore := Observability.timed "materialize.sub_data.witness"
+    (fun _ => if unwitnessed.isEmpty then {} else dataWitnessSupers o idx tctx? props numWorkers unwitnessed)
+    (fun w => [("props", .nat unwitnessed.length), ("rows", .nat w.size), ("tbox", .bool tctx?.isSome)])
+  let wit := witMore.fold (fun acc r S => acc.insert r S) wit0
+  let fromEmpty := empties.flatMap fun ax => match ax with
+    | .subDataProperty r _ =>
+      if ax == emptyAx r then (props.filter (· != r)).map fun s => Axiom.subDataProperty r s else []
+    | _ => []
+  let refuted (r s : IRI) : Bool := match wit[r]? with
+    | some supers => !supers.contains s
+    | none => false
+  let pairs := props.flatMap fun r => if emptySet.contains r then [] else
+    (props.filter fun s => r != s && !refuted r s).map fun s => (r, s)
+  -- A pair the told axioms entail needs no model; the others are tried for a refutation.
+  let toldIdx := ModuleExtraction.LocalityIndex.build told
+  let (toldPairs, open_) := pairs.partition fun (r, s) =>
+    checkOnModule told toldIdx (.subDataProperty r s) == some true
+  let survivors := toldPairs ++ Observability.timed "materialize.sub_data.refute"
+    (fun _ => match (if open_.isEmpty then some [] else coupledDataPairs o open_ numWorkers) with
+      | some kept => kept
+      | none => (Classifiers.mapIndependent numWorkers (fun (rs : IRI × IRI) =>
+          if subDataRefuted o idx tctx? rs.1 rs.2 then none else some rs) open_).filterMap id)
+    (fun l => [("pairs", .nat open_.length), ("left", .nat l.length)])
+  let cands := survivors.map fun (r, s) => Axiom.subDataProperty r s
+  (Observability.timed "materialize.sub_data.check"
+    (fun _ => checkTiered o idx parts numWorkers cands)
+    (fun r => [("candidates", .nat cands.length), ("empty", .nat emptySet.size),
+      ("entailed", .nat (r.map List.length |>.getD 0))])).map fun checked => fromEmpty ++ checked
+
 /-- Candidate object-property assertions: the named edges of the model, each once. -/
 def modelEdgeCandidates {m : SROIQD.SROIQDModel} (midx : SROIQD.ModelIndex m) (props inds : List IRI) :
     Array (IRI × IRI × IRI) := Id.run do
@@ -895,37 +1240,296 @@ def subPropPair : Axiom → Option (IRI × IRI)
   | .subObjectProperty (.named r) (.named s) => if r == s then none else some (r, s)
   | _ => none
 
-/-- Drop the indirect inferred `SubObjectPropertyOf` axioms, as `SubClassOf` keeps only direct
+/-- The pair of a `SubDataPropertyOf` axiom between distinct data properties. -/
+def subDataPropPair : Axiom → Option (IRI × IRI)
+  | .subDataProperty r s => if r == s then none else some (r, s)
+  | _ => none
+
+/-- The successors of each property in a list of pairs. -/
+def pairSupers (ps : List (IRI × IRI)) : Std.HashMap IRI (List IRI) :=
+  ps.foldl (fun m (r, s) => m.alter r fun xs => some (s :: xs.getD [])) {}
+
+/-- Whether the pairs are transitively closed: `r ⊑ t ⊑ s` with `r ≠ s` gives `r ⊑ s`. -/
+def pairsClosed (ps : List (IRI × IRI)) (E : Std.HashSet (IRI × IRI))
+    (supers : Std.HashMap IRI (List IRI)) : Bool :=
+  ps.all fun (r, t) => (supers.getD t []).all fun s => r == s || E.contains (r, s)
+
+/-- Drop the indirect inferred axioms of the kind `pair` reads, as `SubClassOf` keeps only direct
     parents. Entailed pairs are those of `asserted` and `inferred`; `r ⊑ s` is indirect when a
-    property `t` equivalent to neither has `r ⊑ t ⊑ s`. Pairs inside an equivalence class
-    (`r ⊑ s` and `s ⊑ r`) are kept, so equivalent properties stay stated. Only removes axioms,
-    so every remaining one is still entailed. -/
-def directSubProperties (asserted inferred : List Axiom) : List Axiom :=
-  let closure : Std.HashSet (IRI × IRI) := (asserted ++ inferred).foldl (fun acc ax =>
-    match subPropPair ax with
-    | some p => acc.insert p
-    | none => acc) {}
-  let supers : Std.HashMap IRI (List IRI) :=
-    closure.fold (fun m (r, s) => m.alter r fun xs => some (s :: xs.getD [])) {}
-  let equiv (a b : IRI) : Bool := closure.contains (a, b) && closure.contains (b, a)
+    property `t` equivalent to neither has `r ⊑ t ⊑ s`. Pairs inside an equivalence class are kept,
+    so equivalent properties stay stated. Filters only when the pairs are transitively closed, the
+    case of a complete materialization, so nothing is lost (`directBy_complete`). -/
+def directBy (pair : Axiom → Option (IRI × IRI)) (asserted inferred : List Axiom) : List Axiom :=
+  let ps := (asserted ++ inferred).filterMap pair
+  let E : Std.HashSet (IRI × IRI) := Std.HashSet.ofList ps
+  let supers := pairSupers ps
+  if !pairsClosed ps E supers then inferred else
+  let equiv (a b : IRI) : Bool := E.contains (a, b) && E.contains (b, a)
   let indirect (r s : IRI) : Bool :=
     !equiv r s && (supers.getD r []).any fun t =>
-      t != r && t != s && !equiv t r && !equiv t s && closure.contains (t, s)
-  inferred.filter fun ax => match subPropPair ax with
+      t != r && t != s && !equiv t r && !equiv t s && E.contains (t, s)
+  inferred.filter fun ax => match pair ax with
     | some (r, s) => !indirect r s
     | none => true
 
-/-- The inferred `SubObjectPropertyOf` axioms that `opts` asks for: all entailed ones under
-    `includeAllSubObjectProperties` (`--all-inferred`), otherwise the direct ones. -/
-def selectSubProperties (opts : MaterializeOptions) (asserted inferred : List Axiom) : List Axiom :=
-  if opts.includeAllSubObjectProperties then inferred else directSubProperties asserted inferred
+/-- The direct inferred `SubObjectPropertyOf` and `SubDataPropertyOf` axioms. -/
+def directSubProperties (asserted inferred : List Axiom) : List Axiom :=
+  directBy subDataPropPair asserted (directBy subPropPair asserted inferred)
 
-theorem mem_selectSubProperties {opts : MaterializeOptions} {asserted inferred : List Axiom}
-    {ax : Axiom} (h : ax ∈ selectSubProperties opts asserted inferred) : ax ∈ inferred := by
-  unfold selectSubProperties directSubProperties at h
+/-- The inferred sub-property axioms that `opts` asks for: all entailed ones of a kind under its
+    `includeAll…` option (`--all-inferred`), otherwise the direct ones. -/
+def selectSubProperties (opts : MaterializeOptions) (asserted inferred : List Axiom) : List Axiom :=
+  let obj := if opts.includeAllSubObjectProperties then inferred
+    else directBy subPropPair asserted inferred
+  if opts.includeAllSubDataProperties then obj else directBy subDataPropPair asserted obj
+
+theorem mem_directBy {pair : Axiom → Option (IRI × IRI)} {asserted inferred : List Axiom}
+    {ax : Axiom} (h : ax ∈ directBy pair asserted inferred) : ax ∈ inferred := by
+  unfold directBy at h
+  dsimp only at h
   split at h
   · exact h
   · exact (List.mem_filter.mp h).1
+
+theorem mem_selectSubProperties {opts : MaterializeOptions} {asserted inferred : List Axiom}
+    {ax : Axiom} (h : ax ∈ selectSubProperties opts asserted inferred) : ax ∈ inferred := by
+  unfold selectSubProperties at h
+  dsimp only at h
+  have hobj : ∀ {b : Axiom}, b ∈ (if opts.includeAllSubObjectProperties then inferred
+      else directBy subPropPair asserted inferred) → b ∈ inferred := by
+    intro b hb; split at hb
+    · exact hb
+    · exact mem_directBy hb
+  split at h
+  · exact hobj h
+  · exact hobj (mem_directBy h)
+
+/-! #### The direct filter loses nothing
+
+`directBy_complete`: every model of the asserted axioms and the kept ones satisfies every inferred
+axiom. A dropped `r ⊑ s` has a `t` with `r ⊑ t` and `t ⊑ s` entailed, and fewer properties lie
+strictly between `r` and `t`, and between `t` and `s`, than between `r` and `s`; induction on that
+count ends in kept or asserted axioms, and sub-properties compose. -/
+
+private theorem countP_lt_of_witness {α : Type} {p q : α → Bool} :
+    ∀ {l : List α} {t : α}, (∀ u ∈ l, p u = true → q u = true) → t ∈ l → q t = true →
+      p t = false → l.countP p < l.countP q
+  | [], _, _, ht, _, _ => absurd ht List.not_mem_nil
+  | a :: l, t, hpq, ht, hqt, hpt => by
+    have hrest : l.countP p ≤ l.countP q :=
+      List.countP_mono_left fun u hu => hpq u (List.mem_cons_of_mem _ hu)
+    rcases List.mem_cons.mp ht with rfl | ht'
+    · simp only [List.countP_cons, hqt, hpt, Bool.false_eq_true, ↓reduceIte]; omega
+    · have ih := countP_lt_of_witness (fun u hu => hpq u (List.mem_cons_of_mem _ hu)) ht' hqt hpt
+      simp only [List.countP_cons]
+      cases hpa : p a
+      · cases q a <;> simp <;> omega
+      · simp [hpq a (List.mem_cons_self ..) hpa]; omega
+
+private theorem mem_pairSupers_foldl (ps : List (IRI × IRI)) :
+    ∀ (m : Std.HashMap IRI (List IRI)) (t s : IRI),
+      s ∈ (ps.foldl (fun m (r, s) => m.alter r fun xs => some (s :: xs.getD [])) m).getD t [] ↔
+        s ∈ m.getD t [] ∨ (t, s) ∈ ps := by
+  induction ps with
+  | nil => intro m t s; simp
+  | cons p ps ih =>
+    intro m t s
+    obtain ⟨a, b⟩ := p
+    rw [List.foldl_cons, ih, Std.HashMap.getD_alter]
+    by_cases hat : a = t
+    · subst hat
+      simp only [beq_self_eq_true, ↓reduceIte, Option.getD_some, List.mem_cons,
+        ← Std.HashMap.getD_eq_getD_getElem?, Prod.mk.injEq, true_and]
+      constructor
+      · rintro ((rfl | h) | h)
+        · exact .inr (.inl rfl)
+        · exact .inl h
+        · exact .inr (.inr h)
+      · rintro (h | rfl | h)
+        · exact .inl (.inr h)
+        · exact .inl (.inl rfl)
+        · exact .inr h
+    · have hne : (a == t) = false := beq_eq_false_iff_ne.mpr hat
+      simp only [hne, Bool.false_eq_true, ↓reduceIte, List.mem_cons, Prod.mk.injEq]
+      constructor
+      · rintro (h | h)
+        · exact .inl h
+        · exact .inr (.inr h)
+      · rintro (h | ⟨rfl, -⟩ | h)
+        · exact .inl h
+        · exact absurd rfl hat
+        · exact .inr h
+
+theorem mem_pairSupers {ps : List (IRI × IRI)} {t s : IRI} :
+    s ∈ (pairSupers ps).getD t [] ↔ (t, s) ∈ ps := by
+  unfold pairSupers
+  rw [mem_pairSupers_foldl]
+  simp
+
+/-- **The direct filter loses no information.** Let `Sub r s` be what a pair axiom means in an
+    interpretation (`hsem`), transitively (`htrans`). In any interpretation where the asserted
+    axioms and the kept ones hold, every inferred axiom holds. -/
+theorem directBy_complete {d : DatatypeMap} (i : Interpretation d)
+    {pair : Axiom → Option (IRI × IRI)} (Sub : IRI → IRI → Prop)
+    (hirr : ∀ ax r s, pair ax = some (r, s) → r ≠ s)
+    (hsem : ∀ ax r s, pair ax = some (r, s) → (axiomHolds i ax ↔ Sub r s))
+    (htrans : ∀ r t s, Sub r t → Sub t s → Sub r s)
+    {asserted inferred : List Axiom}
+    (hasr : ∀ ax ∈ asserted, axiomHolds i ax)
+    (hout : ∀ ax ∈ directBy pair asserted inferred, axiomHolds i ax) :
+    ∀ ax ∈ inferred, axiomHolds i ax := by
+  unfold directBy at hout
+  dsimp only at hout
+  split at hout
+  · exact hout
+  rename_i hclosed
+  simp only [Bool.not_eq_true', Bool.not_eq_false] at hclosed
+  -- Membership in the pair set and in the successor lists.
+  generalize hps : (asserted ++ inferred).filterMap pair = ps at hout hclosed
+  have hE : ∀ a b, (Std.HashSet.ofList ps).contains (a, b) = true ↔ (a, b) ∈ ps := by
+    intro a b; rw [Std.HashSet.contains_ofList, List.contains_iff_mem]
+  have hS : ∀ t s, s ∈ (pairSupers ps).getD t [] ↔ (t, s) ∈ ps := fun t s => mem_pairSupers
+  have hps : ∀ r s, (r, s) ∈ ps ↔ ∃ ax ∈ asserted ++ inferred, pair ax = some (r, s) := by
+    intro r s; rw [← hps, List.mem_filterMap]
+  have hnrefl : ∀ t, (t, t) ∉ ps := by
+    intro t ht
+    obtain ⟨ax, -, hax⟩ := (hps t t).mp ht
+    exact hirr ax t t hax rfl
+  have hcl : ∀ r t s, (r, t) ∈ ps → (t, s) ∈ ps → r ≠ s → (r, s) ∈ ps := by
+    intro r t s hrt hts hrs
+    have h1 := List.all_eq_true.mp hclosed (r, t) hrt
+    have h2 := List.all_eq_true.mp h1 s ((hS t s).mpr hts)
+    rcases Bool.or_eq_true_iff.mp h2 with h | h
+    · exact absurd (beq_iff_eq.mp h) hrs
+    · exact (hE r s).mp h
+  let between (r s : IRI) : Nat :=
+    (ps.map Prod.fst).countP fun t =>
+      (Std.HashSet.ofList ps).contains (r, t) && (Std.HashSet.ofList ps).contains (t, s)
+  have key : ∀ n r s, between r s = n → (r, s) ∈ ps → Sub r s := by
+    intro n
+    refine Nat.strongRecOn n ?_
+    intro n ih
+    · intro r s hn hrs
+      obtain ⟨ax, hax, hpair⟩ := (hps r s).mp hrs
+      rcases List.mem_append.mp hax with hax | hax
+      · exact (hsem ax r s hpair).mp (hasr ax hax)
+      by_cases hkept : ax ∈ inferred.filter fun ax => match pair ax with
+          | some (r, s) => !(!((Std.HashSet.ofList ps).contains (r, s) &&
+                (Std.HashSet.ofList ps).contains (s, r)) &&
+              ((pairSupers ps).getD r []).any fun t =>
+                t != r && t != s &&
+                !((Std.HashSet.ofList ps).contains (t, r) && (Std.HashSet.ofList ps).contains (r, t)) &&
+                !((Std.HashSet.ofList ps).contains (t, s) && (Std.HashSet.ofList ps).contains (s, t)) &&
+                (Std.HashSet.ofList ps).contains (t, s))
+          | none => true
+      · exact (hsem ax r s hpair).mp (hout ax hkept)
+      -- Dropped: an intermediate `t`.
+      have hind := fun h => hkept (List.mem_filter.mpr ⟨hax, h⟩)
+      simp only [hpair, Bool.not_eq_true'] at hind
+      rw [imp_false, Bool.not_eq_false] at hind
+      simp only [Bool.and_eq_true, Bool.not_eq_true', List.any_eq_true,
+        bne_iff_ne, ne_eq] at hind
+      obtain ⟨-, t, htS, ⟨⟨⟨htr, hts⟩, hntr⟩, hnts⟩, hEts⟩ := hind
+      have hrt : (r, t) ∈ ps := (hS r t).mp htS
+      have hts' : (t, s) ∈ ps := (hE t s).mp hEts
+      have htmem : t ∈ ps.map Prod.fst := List.mem_map.mpr ⟨(t, s), hts', rfl⟩
+      have hEtt : (Std.HashSet.ofList ps).contains (t, t) = false := by
+        cases h : (Std.HashSet.ofList ps).contains (t, t)
+        · rfl
+        · exact absurd ((hE t t).mp h) (hnrefl t)
+      have hlt1 : between r t < n := by
+        rw [← hn]
+        refine countP_lt_of_witness (fun u _ hu => ?_) htmem ?_ ?_
+        · simp only [Bool.and_eq_true] at hu ⊢
+          refine ⟨hu.1, (hE u s).mpr (hcl u t s ((hE u t).mp hu.2) hts' fun hus => ?_)⟩
+          subst hus
+          simp [hEts, hu.2] at hnts
+        · simp [(hE r t).mpr hrt, hEts]
+        · simp [hEtt]
+      have hlt2 : between t s < n := by
+        rw [← hn]
+        refine countP_lt_of_witness (fun u _ hu => ?_) htmem ?_ ?_
+        · simp only [Bool.and_eq_true] at hu ⊢
+          refine ⟨(hE r u).mpr (hcl r t u hrt ((hE t u).mp hu.1) fun hru => ?_), hu.2⟩
+          subst hru
+          simp [hu.1, (hE r t).mpr hrt] at hntr
+        · simp [(hE r t).mpr hrt, hEts]
+        · simp [hEtt]
+      exact htrans r t s (ih _ hlt1 r t rfl hrt) (ih _ hlt2 t s rfl hts')
+  intro ax hax
+  cases hp : pair ax with
+  | none =>
+    refine hout ax (List.mem_filter.mpr ⟨hax, ?_⟩)
+    simp [hp]
+  | some rs =>
+    obtain ⟨r, s⟩ := rs
+    have hrs : (r, s) ∈ ps := (hps r s).mpr ⟨ax, List.mem_append_right _ hax, hp⟩
+    exact (hsem ax r s hp).mpr (key _ r s rfl hrs)
+
+theorem subPropPair_spec {ax : Axiom} {r s : IRI} (h : subPropPair ax = some (r, s)) :
+    ax = .subObjectProperty (.named r) (.named s) ∧ r ≠ s := by
+  unfold subPropPair at h
+  split at h
+  · split at h
+    · cases h
+    · rename_i hne; cases h; exact ⟨rfl, fun e => hne (beq_iff_eq.mpr e)⟩
+  · cases h
+
+theorem subDataPropPair_spec {ax : Axiom} {r s : IRI} (h : subDataPropPair ax = some (r, s)) :
+    ax = .subDataProperty r s ∧ r ≠ s := by
+  unfold subDataPropPair at h
+  split at h
+  · split at h
+    · cases h
+    · rename_i hne; cases h; exact ⟨rfl, fun e => hne (beq_iff_eq.mpr e)⟩
+  · cases h
+
+theorem directBy_subProp_complete {d : DatatypeMap} (i : Interpretation d)
+    {asserted inferred : List Axiom} (hasr : ∀ ax ∈ asserted, axiomHolds i ax)
+    (hout : ∀ ax ∈ directBy subPropPair asserted inferred, axiomHolds i ax) :
+    ∀ ax ∈ inferred, axiomHolds i ax :=
+  directBy_complete i (fun r s => ∀ x y, i.objectProperties r x y → i.objectProperties s x y)
+    (fun _ _ _ h => (subPropPair_spec h).2)
+    (fun _ _ _ h => by rw [(subPropPair_spec h).1]; exact Iff.rfl)
+    (fun _ _ _ h1 h2 x y hxy => h2 x y (h1 x y hxy)) hasr hout
+
+theorem directBy_subDataProp_complete {d : DatatypeMap} (i : Interpretation d)
+    {asserted inferred : List Axiom} (hasr : ∀ ax ∈ asserted, axiomHolds i ax)
+    (hout : ∀ ax ∈ directBy subDataPropPair asserted inferred, axiomHolds i ax) :
+    ∀ ax ∈ inferred, axiomHolds i ax :=
+  directBy_complete i (fun r s => ∀ x y, i.dataProperties r x y → i.dataProperties s x y)
+    (fun _ _ _ h => (subDataPropPair_spec h).2)
+    (fun _ _ _ h => by rw [(subDataPropPair_spec h).1]; exact Iff.rfl)
+    (fun _ _ _ h1 h2 x y hxy => h2 x y (h1 x y hxy)) hasr hout
+
+/-- **The sub-property selection loses no information**: in any interpretation, if the asserted
+    axioms and the written inferred ones hold, every inferred axiom holds. So the default output
+    (direct sub-properties) with the asserted axioms entails the full `--all-inferred` output. -/
+theorem selectSubProperties_complete {d : DatatypeMap} (i : Interpretation d)
+    (opts : MaterializeOptions) {asserted inferred : List Axiom}
+    (h : ∀ ax ∈ asserted ++ selectSubProperties opts asserted inferred, axiomHolds i ax) :
+    ∀ ax ∈ inferred, axiomHolds i ax := by
+  have hasr : ∀ ax ∈ asserted, axiomHolds i ax := fun ax hax => h ax (List.mem_append_left _ hax)
+  have hsel : ∀ ax ∈ selectSubProperties opts asserted inferred, axiomHolds i ax :=
+    fun ax hax => h ax (List.mem_append_right _ hax)
+  unfold selectSubProperties at hsel
+  dsimp only at hsel
+  have hobj : ∀ ax ∈ (if opts.includeAllSubObjectProperties then inferred
+      else directBy subPropPair asserted inferred), axiomHolds i ax := by
+    split at hsel
+    · exact hsel
+    · exact directBy_subDataProp_complete i hasr hsel
+  split at hobj
+  · exact hobj
+  · exact directBy_subProp_complete i hasr hobj
+
+/-- The selection at the level of entailment: asserted axioms with the written inferred ones
+    entail every inferred axiom. -/
+theorem selectSubProperties_entails {d : DatatypeMap} (opts : MaterializeOptions)
+    {asserted inferred : List Axiom} :
+    Entails d (asserted ++ selectSubProperties opts asserted inferred) inferred := by
+  intro i ⟨assign, hs⟩
+  exact ⟨assign, selectSubProperties_complete _ opts hs⟩
 
 /-- The inferred axioms not asserted in `o`, each once, in order. -/
 def freshAxioms (o : Ontology) (raw : List Axiom) : List Axiom :=

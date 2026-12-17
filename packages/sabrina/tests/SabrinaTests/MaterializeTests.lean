@@ -332,4 +332,24 @@ private def subProp (r s : String) : Axiom := .subObjectProperty (.named (ex ++ 
     subProp "b" "e", subProp "b2" "e"]
   selectSubProperties {} asserted inferred == [subProp "a" "b2", subProp "b" "c"]
 
+private def subData (r s : String) : Axiom := .subDataProperty (ex ++ r) (ex ++ s)
+
+#guard
+  -- Data properties: a ⊑ b ⊑ c ≡ d; a ⊑ c and a ⊑ d are indirect, b ⊑ d stays (c ≡ d).
+  let asserted := [subData "a" "b", subData "b" "c", .equivalentDataProperties [ex ++ "c", ex ++ "d"]]
+  let inferred := [subData "a" "c", subData "a" "d", subData "b" "d", subData "c" "d", subData "d" "c"]
+  selectSubProperties {} (asserted ++ [subData "c" "d", subData "d" "c"]) inferred ==
+    [subData "b" "d", subData "c" "d", subData "d" "c"] &&
+  selectSubProperties { includeAllSubDataProperties := true } asserted inferred == inferred
+
+#guard
+  -- Pairs that are not transitively closed (x ⊑ y ⊑ z without x ⊑ z): nothing is dropped.
+  let asserted := [subProp "a" "b", subProp "b" "c", subProp "x" "y", subProp "y" "z"]
+  selectSubProperties {} asserted [subProp "a" "c"] == [subProp "a" "c"]
+
+/-- The default output with the asserted axioms entails the full one. -/
+example (opts : MaterializeOptions) (asserted inferred : List Axiom) :
+    Entails realDatatypeMap (asserted ++ selectSubProperties opts asserted inferred) inferred :=
+  selectSubProperties_entails opts
+
 end SabrinaTests.MaterializeTests

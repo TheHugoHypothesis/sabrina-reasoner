@@ -1427,7 +1427,27 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
         let k := FunctionalSyntax.renderAxiom a
         m := m.insert k (a :: m.getD k [])
       return m
-    let freshInferred := res.inferredAxioms.filter fun ax =>
+    -- Sub-data-property axioms come from one pass over the lowered ontology, whatever engine
+    -- answered above (`materializeSubDataProps_sound`); a pair a module check leaves open goes
+    -- to the rule-aware decision.
+    let subData ← if !opts.includeSubDataProperties then pure [] else
+      match Observability.timed "materialize.sub_data_properties"
+          (fun _ =>
+            let tctx? := if (Materialize.namedDataProperties ont closure.declarations).length < 2 then none
+              else (Normalize.normalizeWithDefs ont).bind fun (_, p) => Classifiers.buildTBoxFastCtx ont p
+            Materialize.materializeSubDataProps ont closure.declarations numWorkers tctx?)
+          (fun r => [("answered", .bool r.isSome)]) with
+      | some sd => pure sd
+      | none =>
+        let props := Materialize.namedDataProperties ont closure.declarations
+        let cands := props.flatMap fun r => (props.filter (· != r)).map fun s => Axiom.subDataProperty r s
+        match cands.filterM (fun ax =>
+            (entailsResolvedWithRules closure ax numWorkers strategy swrlProfile).map
+              (fun (v, _) => v == .entailed)) with
+        | .ok sd => pure sd
+        | .error err =>
+          return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
+    let freshInferred := (res.inferredAxioms ++ subData).filter fun ax =>
       !(assertedByKey.getD (FunctionalSyntax.renderAxiom ax) []).contains ax &&
       (match guardCls? with | some g => !SWRL.axiomHasClass g ax | none => true)
     -- From the bounded reduction, data-free facts transfer (`lowerBounded_query_entails_iff`);
@@ -1439,7 +1459,8 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
             (fun (v, _) => v == .entailed)) with
       | .ok r => pure r
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
-    -- Like `SubClassOf`, only direct `SubObjectPropertyOf` unless the full closure is asked for.
+    -- Like `SubClassOf`, only direct sub-properties unless the full closure is asked for; the
+    -- asserted and written axioms entail the rest (`Materialize.selectSubProperties_entails`).
     let freshInferred := Materialize.selectSubProperties opts closure.ontology freshInferred
     let finalOnt := if opts.includeAsserted then closure.ontology ++ freshInferred else freshInferred
     let finalRules := if opts.includeAsserted then closure.rules else []
@@ -1464,6 +1485,7 @@ private def isMaterializeOptionsObj (j : Json) : Bool :=
     isOptionsObj j || obj.contains "format" || obj.contains "include_asserted" ||
     obj.contains "all_subclasses" || obj.contains "all_types" || obj.contains "all_inferred" ||
     obj.contains "include_sub_object_properties" || obj.contains "all_sub_object_properties" ||
+    obj.contains "include_sub_data_properties" || obj.contains "all_sub_data_properties" ||
     obj.contains "include_object_property_assertions" ||
     obj.contains "include_data_property_assertions" || obj.contains "include_same_individuals"
   | .error _ => false
@@ -1486,7 +1508,8 @@ private def parseMaterializeOptsObj (j : Json) (cliStrict : Bool) :
   if let some v := obj.get? "all_inferred" then
     if ← v.getBool? then
       opts := { opts with includeAllSubClass := true, includeAllTypes := true,
-                          includeAllSubObjectProperties := true }
+                          includeAllSubObjectProperties := true,
+                          includeAllSubDataProperties := true }
   if let some v := obj.get? "all_subclasses" then
     opts := { opts with includeAllSubClass := ← v.getBool? }
   if let some v := obj.get? "all_types" then
@@ -1495,6 +1518,10 @@ private def parseMaterializeOptsObj (j : Json) (cliStrict : Bool) :
     opts := { opts with includeAllSubObjectProperties := ← v.getBool? }
   if let some v := obj.get? "include_sub_object_properties" then
     opts := { opts with includeSubObjectProperties := ← v.getBool? }
+  if let some v := obj.get? "all_sub_data_properties" then
+    opts := { opts with includeAllSubDataProperties := ← v.getBool? }
+  if let some v := obj.get? "include_sub_data_properties" then
+    opts := { opts with includeSubDataProperties := ← v.getBool? }
   if let some v := obj.get? "include_object_property_assertions" then
     opts := { opts with includeObjectPropertyAssertions := ← v.getBool? }
   if let some v := obj.get? "include_data_property_assertions" then
