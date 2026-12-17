@@ -1378,6 +1378,19 @@ def selectSubProperties (opts : MaterializeOptions) (asserted inferred : List Ax
     else directBy subPropPair asserted inferred
   if opts.includeAllSubDataProperties then obj else directBy subDataPropPair asserted obj
 
+/-- Drop axioms already present in `asserted` (indexed by `renderAxiom` with exact equality check)
+    and any axiom rejected by `keep` (e.g. SWRL guard-class filter). -/
+def filterFreshInferred (asserted raw : List Axiom) (keep : Axiom → Bool := fun _ => true) : List Axiom :=
+  let assertedByKey : Std.HashMap String (List Axiom) :=
+    asserted.foldl (fun m a => let k := renderAxiom a; m.insert k (a :: m.getD k [])) {}
+  raw.filter fun ax => !(assertedByKey.getD (renderAxiom ax) []).contains ax && keep ax
+
+/-- Pure CLI post-processing for non-bounded materialization: drop already-asserted and
+    filtered-out axioms, then apply direct/all sub-property selection. -/
+def filterAndSelectMaterialized (opts : MaterializeOptions) (asserted raw subData : List Axiom)
+    (keep : Axiom → Bool := fun _ => true) : List Axiom :=
+  selectSubProperties opts asserted (filterFreshInferred asserted (raw ++ subData) keep)
+
 theorem mem_directBy {pair : Axiom → Option (IRI × IRI)} {asserted inferred : List Axiom}
     {ax : Axiom} (h : ax ∈ directBy pair asserted inferred) : ax ∈ inferred := by
   unfold directBy at h

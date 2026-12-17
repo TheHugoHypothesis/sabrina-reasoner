@@ -1421,15 +1421,9 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       let base := [("consistent", toJson false), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
-    let assertedByKey : Std.HashMap String (List Axiom) := Id.run do
-      let mut m : Std.HashMap String (List Axiom) := {}
-      for a in closure.ontology do
-        let k := FunctionalSyntax.renderAxiom a
-        m := m.insert k (a :: m.getD k [])
-      return m
     -- Sub-data-property axioms come from one pass over the lowered ontology, whatever engine
-    -- answered above (`materializeSubDataProps_sound`); a pair a module check leaves open goes
-    -- to the rule-aware decision.
+    -- answered above (`materializeSubDataProps_sound`, `materializeSubDataProps_complete`);
+    -- a pair a module check leaves open goes to the rule-aware decision.
     let subData ← if !opts.includeSubDataProperties then pure [] else
       match Observability.timed "materialize.sub_data_properties"
           (fun _ =>
@@ -1447,9 +1441,9 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
         | .ok sd => pure sd
         | .error err =>
           return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
-    let freshInferred := (res.inferredAxioms ++ subData).filter fun ax =>
-      !(assertedByKey.getD (FunctionalSyntax.renderAxiom ax) []).contains ax &&
-      (match guardCls? with | some g => !SWRL.axiomHasClass g ax | none => true)
+    let keepGuard : Axiom → Bool := fun ax =>
+      match guardCls? with | some g => !SWRL.axiomHasClass g ax | none => true
+    let freshInferred := Materialize.filterFreshInferred closure.ontology (res.inferredAxioms ++ subData) keepGuard
     -- From the bounded reduction, data-free facts transfer (`lowerBounded_query_entails_iff`);
     -- every other inferred axiom is kept only if rule-aware entailment confirms it.
     let freshInferred ← if !bounded then pure freshInferred else
