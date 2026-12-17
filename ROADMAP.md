@@ -54,7 +54,7 @@ A preprocessor changes the problem, so each `P-` module declares how it stays so
 | Code | Module |
 |---|---|
 | `E-EL` | Parallel EL++ saturation (`ParallelEL`) |
-| `E-HORN` | Horn-SHI consequence-based saturation |
+| `E-HORN` | Horn-SHIQ consequence-based saturation and canonical model |
 | `E-SAT` | Saturation graph |
 | `E-CPL` | Coupled saturation + critical ABox |
 | `E-TAB` | Checked SROIQ(D) tableau (`propose`) |
@@ -91,6 +91,16 @@ A preprocessor changes the problem, so each `P-` module declares how it stays so
 
 References are to be checked against the literature before they are cited.
 
+**Modularity candidates (`P-` modules).** SABRINA's modules are syntactic ⊥-locality modules (`Locality.lean`, `extractBotModule`) and the EL-core split (`ELCoreModular.lean`); no ⊤-locality exists yet. Assessment of the candidates:
+
+| Code | Technique | Fit and caveats | Effort | Priority |
+|---|---|---|---|---|
+| `P-HCORE` | Horn-SHIQ core split: generalize `ELCoreModular` so the Horn part goes to `E-HORN` and only the non-Horn residual to `E-CPL` (MORe-style, Armas Romero et al.) | `E-HORN` already exists, verified. The EL split theorems (`validBotModule_of_el_split`, `elLocal_unsat_iff`) are EL-specific, so the proof is a generalization, not a swap of engines. Whether the ~37 large ORE ontologies are Horn-dominated is unknown until the diagnosis. | Medium | High, if the diagnosis confirms |
+| `P-AD` | Atomic decomposition (Del Vescovo, Parsia, Sattler, Schneider) | Amortizes the repeated per-class ⊥-module extraction in the tableau fallback and exposes independent parts for parallel classification. The kernel only checks that each extracted module is ⊥-local, as today. Building the decomposition costs one module extraction per axiom, which may be too slow on the 40–584 MB ontologies; measure first. | Low–medium | Medium |
+| `P-STAR` | ⊤⊥\*-locality (STAR) modules (Sattler, Schneider, Zakharyaschev) | Modules are no larger than ⊥-modules, but they preserve entailments only over the given signature: a module for `{A}` does not keep `A`'s superclasses outside the signature, which is why classifiers use ⊥-modules. Useful for single entailment queries (`--query`) and pairwise subsumption tests, not for per-class classification. The ⊤-locality soundness proof is the dual of the ⊥ one; the alternating fixpoint adds work. | Low–medium | Medium (queries) |
+| `P-COND` | Conditioned / Datalog-based semantic locality (e.g. Armas Romero, Kaminski, Cuenca Grau, Horrocks) | Prunes axioms already settled by the EL core. Refutations and subsumptions found on a subset hold for the full ontology (monotonicity); models and non-subsumptions do not and must be checked against the full ontology. Since most answers in `pato`/`go-plus` are non-subsumptions, the gain there is unproven; the blow-up is in saturation (`PathConsequences`), not module size. | Medium | Low until profiled |
+| `P-FORGET` | Uniform interpolation / forgetting (LETHE; Koopmann, Schmidt) | Interpolants can be much larger than the input or need fixpoint operators. Only the sound direction fits: derived interface axioms strengthen the lower bound of `C-BND`, each justified by an existing certificate. | High | Research |
+
 **Benefits:** every answer records the modules that produced it (`engine`, heuristics used); toggling modules through `Strategy` presets yields the ablation table for the paper; diagnosis groups and fixes share the same codes; modules can be developed independently without touching the trusted core.
 
 **Order:** (1) diagnosis of the 66 undecided ontologies; (2) scaffolding: interfaces, router, codes for existing modules, no behaviour change; (3) new modules in order of how many undecided ontologies each targets.
@@ -99,6 +109,7 @@ References are to be checked against the literature before they are cited.
 
 ## Known issues
 
+- **Data-literal disjunctions in the tableau:** grounded DL-safe SWRL instances (`{a} ⊓ ∃p.D ⊓ q=v ⊑ C`) become disjunctions over data constraints at one node, which `E-TAB` explores branch by branch until its budget runs out, while the exact data solver answers in milliseconds (W3C gate `SWRL-001`: 19.6 s, of which two tableau runs take 6.4 s each). Candidate `H-DATA`: propagate data constraints before splitting, or route such problems to the exact solver first.
 - 3 modern OBO classification timeouts at 60 s (`pato`, `uberon-ext`, `go-plus`; Konclude also times out).
 - 4 `UNSUPPORTED` in the full ORE 2015 corpus (`ore_ont_10860`: SWRLTab class variables under `dl-safe`, Konclude also fails; `ore_ont_9600`, `ore_ont_13129`, `ore_ont_12955`: outside exact classification fragment).
 - Lean 4.36's `grind` emitted an ill-typed proof term in `Termination/Unraveling.lean` (worked around with an explicit case split; not yet reported upstream).
