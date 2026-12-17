@@ -169,6 +169,8 @@ jq '.classification.equivalences' classified.json
 
 A super-property `s` of `r` is direct when no third property `t`, equivalent to neither, has `r ⊑ t ⊑ s`; this matches what ROBOT's `reason` writes with its `SubObjectProperty` axiom generator. The same definition applies to data properties. Equivalent properties are written as sub-property axioms in both directions, and an empty data property (one below `owl:bottomDataProperty`) is below every named data property. Every `SubDataPropertyOf` written is decided exactly: `r ⊑ s` is refuted through a fresh data property below `r`, disjoint from `s`, with a value (`subData_branches_sat_iff`), and `Materialize.materializeSubDataProps_sound` proves each output entailed. Dropping indirect sub-properties loses nothing: the asserted axioms plus the default output entail the full closure (`Materialize.selectSubProperties_entails`).
 
+The response field `assertions_complete` is `true` when the object and data property assertions are proved complete: every entailed assertion between named individuals is written, a data value up to a literal with the same value (`CoupledMaterialize.coupledMaterializeWith_assertions_complete`). It is `false` when that proof did not apply (for example, outside the coupled engine), not when an assertion is known to be missing.
+
 In `sabrina-materialize-v1` JSON requests, the options object takes `"all_inferred"` (all three closures), `"all_subclasses"`, `"all_types"`, `"all_sub_object_properties"`, `"all_sub_data_properties"`, and `"include_asserted"`, `"include_sub_object_properties"`, `"include_sub_data_properties"`, `"include_object_property_assertions"`, `"include_data_property_assertions"`, `"include_same_individuals"` (booleans).
 
 ---

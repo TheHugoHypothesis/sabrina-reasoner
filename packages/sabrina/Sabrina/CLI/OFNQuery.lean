@@ -1473,6 +1473,8 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       ("asserted_axioms", toJson closure.ontology.length),
       ("inferred_axioms", toJson freshInferred.length),
       ("total_axioms", toJson finalOnt.length),
+      -- Proved complete property assertions (`CoupledMaterialize.coupledMatChecked_complete`).
+      ("assertions_complete", toJson res.assertionsComplete),
       ("scope", scope)]
     let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
     let baseWithSWRL := if bounded then ("rule_reduction", toJson "bounded-successor") :: baseWithSWRL else baseWithSWRL

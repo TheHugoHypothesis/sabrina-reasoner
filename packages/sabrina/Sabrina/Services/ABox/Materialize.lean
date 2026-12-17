@@ -230,6 +230,8 @@ structure MaterializeResult where
   assertedAxioms : Ontology
   inferredAxioms : Ontology
   materializedOntology : Ontology
+  /-- Set only when the property assertions are proved complete (`coupledMatChecked_complete`). -/
+  assertionsComplete : Bool := false
   deriving Repr
 
 private def unorderedPairs : List IRI → List (IRI × IRI)
