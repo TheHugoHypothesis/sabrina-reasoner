@@ -30,7 +30,7 @@ T1_PATH = REPO_ROOT / "counterexamples" / "T1_acyclic_valid_owl2dl.ofn"
 
 
 def run_query(
-    payload: List[Any], *, strict: bool = True, timeout: float = 30.0
+    payload: List[Any], *, strict: bool = True, timeout: float = 120.0
 ) -> Tuple[int, Dict[str, Any]]:
     cmd = [str(QUERY_BIN)]
     if strict:

@@ -1493,6 +1493,19 @@ theorem checkEvidence_sound {p : Problem} {maxNodes : Nat} {e : Evidence}
       · exact fun hp => ‹¬ s.Sat p› (initial_sat hi hp)
       · exact fun hp => checkClosed_sound h (initial_sat hi hp)
 
+/-- Whether a concept mentions an object restriction (`∃`, `∀`, `≥`, `≤`). -/
+private def hasObjRestriction : Concept → Bool
+  | .some .. | .all .. | .min .. | .max .. => true
+  | .conj a b | .disj a b => hasObjRestriction a || hasObjRestriction b
+  | _ => false
+
+/-- Only object restrictions create successors, and the two rule orders differ only in when
+    successors are created: without any, both orders run the same search. -/
+private def ordersDiffer (p : Problem) : Bool :=
+  hasObjRestriction p.root ||
+  p.tbox.any (fun q => hasObjRestriction q.sub || hasObjRestriction q.sup) ||
+  p.classAssertions.any (fun a => hasObjRestriction a.2)
+
 /-- Bounded evidence search that returns a kernel-checked claim directly, avoiding a second
     search when the first run closes the tableau with a refutation. -/
 def proposeCheckedWithVisits (p : Problem) (limits : Limits) :
@@ -1517,6 +1530,7 @@ def proposeCheckedWithVisits (p : Problem) (limits : Limits) :
     match run true with
     | (some ev, v) => (some ev, v)
     | (none, v₁) =>
+      if !ordersDiffer p then (none, v₁) else
       let (r, v₂) := run false
       (r, v₁ + v₂)
 
@@ -1541,6 +1555,7 @@ def proposeChecked (p : Problem) (limits : Limits) :
     match run true with
     | (some ev, v) => (some ev, v)
     | (none, v₁) =>
+      if !ordersDiffer p then (none, v₁) else
       let (r, v₂) := run false
       (r, v₁ + v₂)
 
