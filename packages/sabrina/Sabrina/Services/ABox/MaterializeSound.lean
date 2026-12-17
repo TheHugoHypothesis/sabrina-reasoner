@@ -182,6 +182,128 @@ theorem checkBatchRuntime_sound {o : Ontology} {idx : LocalityIndex}
   subst hceq
   exact ⟨checkAxRuntime_sound ht he hxr, hc _ hcm⟩
 
+theorem checkAxGeneral_complete {o : Ontology} {idx : LocalityIndex}
+    {egoIdx? : Option ABoxEgoIndex} {ax : Axiom} {r : Option Axiom}
+    (h : checkAxGeneral o idx egoIdx? ax = some r)
+    (hent : Entails realDatatypeMap o [ax]) : r = some ax := by
+  unfold checkAxGeneral at h
+  dsimp only at h
+  cases hb : egoProves egoIdx? ax
+  · simp only [hb, Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨e, he', hr⟩ := Option.map_eq_some_iff.mp h
+    cases e with
+    | true => simpa using hr.symm
+    | false =>
+      have hv := extractBotModuleWithIndex_valid idx o (axiomSig ax)
+      have hmod := (hv.entails_iff (fun q hq' => by
+        rw [List.mem_singleton.mp hq']; exact Sig.Subset.refl _)).mp hent
+      have htrue := (Justification.decidesAxiomEntails_fast he').mpr hmod
+      cases htrue
+  · simp only [hb, ↓reduceIte, Option.some.injEq] at h
+    exact h.symm
+
+theorem checkBatchRuntime_complete {o : Ontology} {idx : LocalityIndex}
+    {egoIdx? : Option ABoxEgoIndex} {w : Nat} {cands L : List Axiom}
+    (h : checkBatchRuntime o idx none egoIdx? w cands = some L)
+    {ax : Axiom} (hmem : ax ∈ cands) (hent : Entails realDatatypeMap o [ax]) :
+    ax ∈ L := by
+  unfold checkBatchRuntime at h
+  rw [Classifiers.mapIndependent_eq] at h
+  obtain ⟨rows, hrows, rfl⟩ := Option.map_eq_some_iff.mp h
+  have hcheck : checkAxRuntime o idx none egoIdx? ax = checkAxGeneral o idx egoIdx? ax := by
+    cases ax with
+    | subObjectProperty r s => cases r <;> cases s <;> rfl
+    | _ => rfl
+  obtain ⟨r, hrm, hr⟩ := (mapM_some_spec _ _ hrows).2 (checkAxRuntime o idx none egoIdx? ax)
+    (List.mem_map.mpr ⟨ax, hmem, rfl⟩)
+  change checkAxRuntime o idx none egoIdx? ax = some r at hr
+  rw [hcheck] at hr
+  have hreq := checkAxGeneral_complete hr hent
+  subst hreq
+  exact List.mem_filterMap.mpr ⟨some ax, hrm, rfl⟩
+
+/-- `freshAxioms` loses nothing: every axiom in `raw` is either already asserted in `o` or written. -/
+theorem mem_freshAxioms_complete {o : Ontology} {raw : List Axiom} {ax : Axiom}
+    (h : ax ∈ raw) : ax ∈ o ∨ ax ∈ Materialize.freshAxioms o raw := by
+  unfold Materialize.freshAxioms
+  have hA : ∀ k a, a ∈ (o.foldl (fun (m : Std.HashMap String (List Axiom)) x =>
+      let k := FunctionalSyntax.renderAxiom x; m.insert k (x :: m.getD k [])) {}).getD k [] →
+      a ∈ o := by
+    have aux : ∀ (L : List Axiom) (m : Std.HashMap String (List Axiom)),
+        (∀ k a, a ∈ m.getD k [] → a ∈ o) → (∀ x ∈ L, x ∈ o) →
+        ∀ k a, a ∈ (L.foldl (fun (m : Std.HashMap String (List Axiom)) x =>
+          let k := FunctionalSyntax.renderAxiom x; m.insert k (x :: m.getD k [])) m).getD k [] →
+        a ∈ o := by
+      intro L
+      induction L with
+      | nil => intro m hm _ k a ha; exact hm k a ha
+      | cons x xs ih =>
+        intro m hm hL
+        apply ih _ _ (fun y hy => hL y (List.mem_cons_of_mem _ hy))
+        intro k a ha
+        simp only [Std.HashMap.getD_insert] at ha
+        split at ha
+        · rcases List.mem_cons.mp ha with rfl | ha'
+          · exact hL a List.mem_cons_self
+          · exact hm _ a ha'
+        · exact hm k a ha
+    exact aux o {} (fun _ _ h => by simp at h) (fun _ h => h)
+  let A := o.foldl (fun (m : Std.HashMap String (List Axiom)) a =>
+    let k := FunctionalSyntax.renderAxiom a; m.insert k (a :: m.getD k [])) {}
+  have hfold : ∀ (L : List Axiom) (acc : Std.HashMap String (List Axiom) × Array Axiom),
+      (∀ k a, a ∈ acc.1.getD k [] → a ∈ acc.2.toList) →
+      ∀ a, (a ∈ acc.2.toList ∨ a ∈ L) →
+        a ∈ o ∨ a ∈ (L.foldl (fun (acc : Std.HashMap String (List Axiom) × Array Axiom) ax =>
+          let k := FunctionalSyntax.renderAxiom ax
+          if !(A.getD k []).contains ax && !(acc.1.getD k []).contains ax then
+            (acc.1.insert k (ax :: acc.1.getD k []), acc.2.push ax)
+          else acc) acc).2.toList := by
+    intro L
+    induction L with
+    | nil =>
+      intro acc _ a ha
+      rcases ha with h1 | h2
+      · exact Or.inr h1
+      · cases h2
+    | cons x xs ih =>
+      intro acc hinv a ha
+      let step :=
+        let k := FunctionalSyntax.renderAxiom x
+        if !(A.getD k []).contains x && !(acc.1.getD k []).contains x then
+          (acc.1.insert k (x :: acc.1.getD k []), acc.2.push x)
+        else acc
+      have hinv' : ∀ k b, b ∈ step.1.getD k [] → b ∈ step.2.toList := by
+        intro k b hb
+        dsimp only [step] at hb ⊢
+        split at hb
+        · rename_i hc; simp only [hc, ↓reduceIte, Std.HashMap.getD_insert] at hb ⊢
+          simp only [Array.toList_push, List.mem_append, List.mem_singleton]
+          split at hb
+          · rcases List.mem_cons.mp hb with rfl | hb'
+            · exact Or.inr rfl
+            · exact Or.inl (hinv _ b hb')
+          · exact Or.inl (hinv k b hb)
+        · rename_i hc; simp only [hc] at hb ⊢; exact hinv k b hb
+      have hsub : ∀ b, b ∈ acc.2.toList → b ∈ step.2.toList := by
+        intro b hb; dsimp only [step]; split
+        · simp [hb]
+        · exact hb
+      rcases ha with hacc | hxs
+      · exact ih step hinv' a (Or.inl (hsub a hacc))
+      · rcases List.mem_cons.mp hxs with rfl | htail
+        · by_cases hInA : (A.getD (FunctionalSyntax.renderAxiom a) []).contains a = true
+          · exact Or.inl (hA _ _ (List.contains_iff_mem.mp hInA))
+          · by_cases hInAcc : (acc.1.getD (FunctionalSyntax.renderAxiom a) []).contains a = true
+            · exact ih step hinv' a (Or.inl (hsub a (hinv _ a (List.contains_iff_mem.mp hInAcc))))
+            · have haStep : a ∈ step.2.toList := by
+                dsimp only [step]
+                have h1 : a ∉ A.getD (FunctionalSyntax.renderAxiom a) [] := fun hm => hInA (List.contains_iff_mem.mpr hm)
+                have h2 : a ∉ acc.1.getD (FunctionalSyntax.renderAxiom a) [] := fun hm => hInAcc (List.contains_iff_mem.mpr hm)
+                simp [h1, h2]
+              exact ih step hinv' a (Or.inl haStep)
+        · exact ih step hinv' a (Or.inr htail)
+  exact hfold raw ({}, #[]) (fun _ _ h => by simp at h) ax (Or.inr h)
+
 /-! ## 3. Told facts -/
 
 /-- The model's problem is the normalization of `o`. -/

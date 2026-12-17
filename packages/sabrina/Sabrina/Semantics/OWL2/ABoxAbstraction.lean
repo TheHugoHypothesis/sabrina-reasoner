@@ -613,6 +613,289 @@ theorem entails_subClassOf_abstract {dm : DatatypeMap} {f : IRI → IRI} {o o_S 
     Entails dm o_S [.subClassOf (.named c) (.named d)] :=
   entails_abstract_of_entails hv (fun _ h => by simp [axiomPinnedInds, classExprNamedInds] at h) hcov hent
 
+/-- Specialization: named `SubObjectPropertyOf r s` upper bound from `o_S`. -/
+theorem entails_subObjProp_abstract {dm : DatatypeMap} {f : IRI → IRI} {o o_S : Ontology}
+    {r s : IRI} (hv : SummaryValid f o)
+    (hcov : ∀ ax ∈ o, abstractAxiom f ax ∈ o_S)
+    (hent : Entails dm o [.subObjectProperty (.named r) (.named s)]) :
+    Entails dm o_S [.subObjectProperty (.named r) (.named s)] :=
+  entails_abstract_of_entails hv (fun _ h => by simp [axiomPinnedInds] at h) hcov hent
+
+/-- Data-property assertion entailment transfers across literals with the same decoded value. -/
+theorem entails_dataAssertion_of_same_value {dm : DatatypeMap} {o : Ontology}
+    {dp a : IRI} {v l : Literal} {x : dm.Value}
+    (hv : dm.lexicalValue v = some x) (hl : dm.lexicalValue l = some x)
+    (hent : Entails dm o [.dataAssertion dp (.named a) v]) :
+    Entails dm o [.dataAssertion dp (.named a) l] := by
+  intro i hmod
+  obtain ⟨assign, hs⟩ := hent i hmod
+  refine ⟨assign, fun ax hax => ?_⟩
+  rw [List.mem_singleton.mp hax]
+  have h0 := hs _ (List.mem_singleton_self _)
+  show (i.withAnonymous assign).dataProperties dp ((i.withAnonymous assign).individuals (.named a))
+    ((i.withAnonymous assign).literalValue l)
+  have heq : (i.withAnonymous assign).literalValue l = (i.withAnonymous assign).literalValue v :=
+    (literal_value_eq_iff (i.withAnonymous assign) hl hv).mpr rfl
+  rw [heq]
+  exact h0
+
+/-! ### 5. Bisimulation / Duplicate-Individual Lemma (`no_sameInd_of_noEquality`) -/
+
+/-- Class expression with no nominals or object cardinality restrictions (invariant under
+    duplicating the object domain `i.Object × Bool`). -/
+def noEqualityClassExpr : ClassExpr → Bool
+  | .named _ | .objectSelf _ | .dataSome _ _ | .dataAll _ _ | .dataValue _ _
+  | .dataMin _ _ _ | .dataMax _ _ _ | .dataExact _ _ _ => true
+  | .complement c | .objectSome _ c | .objectAll _ c => noEqualityClassExpr c
+  | .intersection a b | .union a b => noEqualityClassExpr a && noEqualityClassExpr b
+  | .oneOf _ | .objectValue _ _ | .objectMin _ _ _ | .objectMax _ _ _ | .objectExact _ _ _ => false
+
+/-- Axiom with no equality-generating constructs (preserved by duplicating the object domain). -/
+def noEqualityAxiom : Axiom → Bool
+  | .subClassOf a b => noEqualityClassExpr a && noEqualityClassExpr b
+  | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs =>
+    cs.all noEqualityClassExpr
+  | .objectPropertyDomain _ c | .objectPropertyRange _ c | .dataPropertyDomain _ c
+  | .classAssertion c _ => noEqualityClassExpr c
+  | .sameIndividuals _ | .functionalObjectProperty _ | .inverseFunctionalObjectProperty _
+  | .hasKey .. => false
+  | _ => true
+
+/-- Ontology with no equality-generating constructs. -/
+def noEqualityOntology (o : Ontology) : Bool :=
+  o.all noEqualityAxiom
+
+/-- Duplicate the object domain into two bisimilar copies, separating named individual `a`
+    (placed in copy `false`) from all other individuals (placed in copy `true`). -/
+def _root_.Sabrina.OWL2.Interpretation.dupInd {dm : DatatypeMap} (i : Interpretation dm) (a : IRI) :
+    Interpretation dm where
+  Object := i.Object × Bool
+  objectNonempty := let ⟨x⟩ := i.objectNonempty; ⟨(x, true)⟩
+  Data := i.Data
+  dataNonempty := i.dataNonempty
+  embedValue := i.embedValue
+  embedValue_injective := i.embedValue_injective
+  classes := fun c x => i.classes c x.1
+  objectProperties := fun r x y => i.objectProperties r x.1 y.1
+  dataProperties := fun dp x d => i.dataProperties dp x.1 d
+  individuals := fun
+    | .named b => (i.individuals (.named b), b != a)
+    | .anonymous doc id => (i.individuals (.anonymous doc id), true)
+  datatypes := i.datatypes
+  literalValue := i.literalValue
+  lexicalAgreement := i.lexicalAgreement
+  named := fun x => i.named x.1
+  namedIndividual := fun b => i.namedIndividual b
+  thingExt := fun x => i.thingExt x.1
+  nothingExt := fun x => i.nothingExt x.1
+  topObjectExt := fun x y => i.topObjectExt x.1 y.1
+  bottomObjectExt := fun x y => i.bottomObjectExt x.1 y.1
+  topDataExt := fun x y => i.topDataExt x.1 y
+  bottomDataExt := fun x y => i.bottomDataExt x.1 y
+  literalDatatypeExt := i.literalDatatypeExt
+  datatypeAgreement := i.datatypeAgreement
+
+private theorem dataHolds_dupInd {dm : DatatypeMap} (i : Interpretation dm) (a : IRI)
+    (y : i.Data) (r : DataRange) :
+    dataHolds (i.dupInd a) y r ↔ dataHolds i y r := by
+  induction r with
+  | datatype _ | oneOf _ | restriction _ _ => exact Iff.rfl
+  | complement _ ih => exact not_congr ih
+  | intersection _ _ iha ihb => exact and_congr iha ihb
+  | union _ _ iha ihb => exact or_congr iha ihb
+
+private theorem objectHolds_dupInd {dm : DatatypeMap} (i : Interpretation dm) (a : IRI)
+    (r : ObjectProperty) (x y : (i.dupInd a).Object) :
+    objectHolds (i.dupInd a) r x y ↔ objectHolds i r x.1 y.1 := by
+  cases r <;> exact Iff.rfl
+
+private theorem rolePath_dupInd {dm : DatatypeMap} (i : Interpretation dm) (a : IRI)
+    (rs : List ObjectProperty) {x y : i.Object × Bool}
+    (h : rolePath (i.dupInd a) rs x y) : rolePath i rs x.1 y.1 := by
+  induction rs generalizing x with
+  | nil => exact congrArg Prod.fst h
+  | cons r tail ih =>
+    obtain ⟨z, hxz, hzy⟩ := h
+    exact ⟨z.1, (objectHolds_dupInd i a r x z).mp hxz, ih hzy⟩
+
+theorem classHolds_dupInd {dm : DatatypeMap} (i : Interpretation dm) (a : IRI)
+    {c : ClassExpr} (hc : noEqualityClassExpr c = true) (x : i.Object × Bool) :
+    classHolds (i.dupInd a) x c ↔ classHolds i x.1 c := by
+  induction c generalizing x with
+  | named _ | objectSelf _ | dataValue _ _ => exact Iff.rfl
+  | complement c ih => exact not_congr (ih hc x)
+  | intersection c1 c2 ih1 ih2 =>
+    simp only [noEqualityClassExpr, Bool.and_eq_true] at hc
+    exact and_congr (ih1 hc.1 x) (ih2 hc.2 x)
+  | union c1 c2 ih1 ih2 =>
+    simp only [noEqualityClassExpr, Bool.and_eq_true] at hc
+    exact or_congr (ih1 hc.1 x) (ih2 hc.2 x)
+  | objectSome r c ih =>
+    constructor
+    · rintro ⟨y, hxy, hy⟩
+      exact ⟨y.1, (objectHolds_dupInd i a r x y).mp hxy, (ih hc y).mp hy⟩
+    · rintro ⟨y, hxy, hy⟩
+      exact ⟨(y, true), (objectHolds_dupInd i a r x (y, true)).mpr hxy, (ih hc (y, true)).mpr hy⟩
+  | objectAll r c ih =>
+    constructor
+    · intro h y hxy
+      exact (ih hc (y, true)).mp (h (y, true) ((objectHolds_dupInd i a r x (y, true)).mpr hxy))
+    · intro h y hxy
+      exact (ih hc y).mpr (h y.1 ((objectHolds_dupInd i a r x y).mp hxy))
+  | dataSome dp d =>
+    exact exists_congr fun y => and_congr Iff.rfl (dataHolds_dupInd i a y d)
+  | dataAll dp d =>
+    exact forall_congr' fun y => imp_congr Iff.rfl (dataHolds_dupInd i a y d)
+  | dataMin n dp d =>
+    have hd := fun y => dataHolds_dupInd i a y d
+    exact ⟨fun ⟨xs, hl, hn, hp⟩ => ⟨xs, hl, hn, fun y hy => ⟨(hp y hy).1, (hd y).mp (hp y hy).2⟩⟩,
+           fun ⟨xs, hl, hn, hp⟩ => ⟨xs, hl, hn, fun y hy => ⟨(hp y hy).1, (hd y).mpr (hp y hy).2⟩⟩⟩
+  | dataMax n dp d =>
+    have hd := fun y => dataHolds_dupInd i a y d
+    exact not_congr
+      ⟨fun ⟨xs, hl, hn, hp⟩ => ⟨xs, hl, hn, fun y hy => ⟨(hp y hy).1, (hd y).mp (hp y hy).2⟩⟩,
+       fun ⟨xs, hl, hn, hp⟩ => ⟨xs, hl, hn, fun y hy => ⟨(hp y hy).1, (hd y).mpr (hp y hy).2⟩⟩⟩
+  | dataExact n dp d =>
+    have hd := fun y => dataHolds_dupInd i a y d
+    have hAt : ∀ k, AtLeast k (fun y => (i.dupInd a).dataProperties dp x y ∧
+            dataHolds (i.dupInd a) y d) ↔
+        AtLeast k (fun y => i.dataProperties dp x.1 y ∧ dataHolds i y d) := fun k =>
+      ⟨fun ⟨xs, hl, hn, hp⟩ => ⟨xs, hl, hn, fun y hy => ⟨(hp y hy).1, (hd y).mp (hp y hy).2⟩⟩,
+       fun ⟨xs, hl, hn, hp⟩ => ⟨xs, hl, hn, fun y hy => ⟨(hp y hy).1, (hd y).mpr (hp y hy).2⟩⟩⟩
+    exact and_congr (hAt n) (not_congr (hAt (n + 1)))
+  | oneOf _ | objectValue _ _ | objectMin _ _ _ | objectMax _ _ _ | objectExact _ _ _ =>
+    simp [noEqualityClassExpr] at hc
+
+private theorem pairwise_disjoint_dupInd {dm : DatatypeMap} (i : Interpretation dm) (a : IRI)
+    {cs : List ClassExpr} (hc : cs.all noEqualityClassExpr = true)
+    (hp : cs.Pairwise fun c1 c2 => ∀ x, ¬ (classHolds i x c1 ∧ classHolds i x c2)) :
+    cs.Pairwise fun c1 c2 => ∀ x, ¬ (classHolds (i.dupInd a) x c1 ∧ classHolds (i.dupInd a) x c2) := by
+  induction cs with
+  | nil => exact .nil
+  | cons c rest ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at hc
+    rw [List.pairwise_cons] at hp ⊢
+    refine ⟨fun d hd x ⟨h1, h2⟩ => hp.1 d hd x.1 ⟨(classHolds_dupInd i a hc.1 x).mp h1,
+      (classHolds_dupInd i a (List.all_eq_true.mp hc.2 d hd) x).mp h2⟩, ih hc.2 hp.2⟩
+
+private theorem ind_fst_dupInd {dm : DatatypeMap} (i : Interpretation dm) (a : IRI)
+    (ind : Individual) : ((i.dupInd a).individuals ind).1 = i.individuals ind := by
+  cases ind <;> rfl
+
+theorem axiomHolds_dupInd {dm : DatatypeMap} (i : Interpretation dm) (a : IRI)
+    {ax : Axiom} (hno : noEqualityAxiom ax = true) (h : axiomHolds i ax) :
+    axiomHolds (i.dupInd a) ax := by
+  cases ax with
+  | subClassOf c1 c2 =>
+    simp only [noEqualityAxiom, Bool.and_eq_true] at hno
+    intro x hx
+    exact (classHolds_dupInd i a hno.2 x).mpr (h x.1 ((classHolds_dupInd i a hno.1 x).mp hx))
+  | equivalentClasses cs =>
+    intro c1 hc1 c2 hc2 x
+    rw [classHolds_dupInd i a (List.all_eq_true.mp hno c1 hc1) x,
+        classHolds_dupInd i a (List.all_eq_true.mp hno c2 hc2) x]
+    exact h c1 hc1 c2 hc2 x.1
+  | disjointClasses cs => exact pairwise_disjoint_dupInd i a hno h
+  | disjointUnion head cs =>
+    refine ⟨fun x => ?_, pairwise_disjoint_dupInd i a hno h.2⟩
+    constructor
+    · intro hx
+      obtain ⟨c, hc, hxc⟩ := (h.1 x.1).mp hx
+      exact ⟨c, hc, (classHolds_dupInd i a (List.all_eq_true.mp hno c hc) x).mpr hxc⟩
+    · rintro ⟨c, hc, hxc⟩
+      exact (h.1 x.1).mpr ⟨c, hc, (classHolds_dupInd i a (List.all_eq_true.mp hno c hc) x).mp hxc⟩
+  | subObjectProperty r s =>
+    intro x y hxy
+    exact (objectHolds_dupInd i a s x y).mpr (h x.1 y.1 ((objectHolds_dupInd i a r x y).mp hxy))
+  | subObjectPropertyChain rs s =>
+    intro x y hxy
+    exact (objectHolds_dupInd i a s x y).mpr (h x.1 y.1 (rolePath_dupInd i a rs hxy))
+  | equivalentObjectProperties rs =>
+    intro r hr s hs x y
+    rw [objectHolds_dupInd, objectHolds_dupInd]
+    exact h r hr s hs x.1 y.1
+  | disjointObjectProperties rs =>
+    refine List.Pairwise.imp (fun {r s} hrs x y ⟨h1, h2⟩ =>
+      hrs x.1 y.1 ⟨(objectHolds_dupInd i a r x y).mp h1, (objectHolds_dupInd i a s x y).mp h2⟩) h
+  | inverseObjectProperties r s =>
+    intro x y
+    rw [objectHolds_dupInd, objectHolds_dupInd]
+    exact h x.1 y.1
+  | objectPropertyDomain r c =>
+    intro x y hxy
+    exact (classHolds_dupInd i a hno x).mpr (h x.1 y.1 ((objectHolds_dupInd i a r x y).mp hxy))
+  | objectPropertyRange r c =>
+    intro x y hxy
+    exact (classHolds_dupInd i a hno y).mpr (h x.1 y.1 ((objectHolds_dupInd i a r x y).mp hxy))
+  | reflexiveObjectProperty r =>
+    intro x; exact (objectHolds_dupInd i a r x x).mpr (h x.1)
+  | irreflexiveObjectProperty r =>
+    intro x hx; exact h x.1 ((objectHolds_dupInd i a r x x).mp hx)
+  | symmetricObjectProperty r =>
+    intro x y hxy; exact (objectHolds_dupInd i a r y x).mpr (h x.1 y.1 ((objectHolds_dupInd i a r x y).mp hxy))
+  | asymmetricObjectProperty r =>
+    intro x y hxy hyx
+    exact h x.1 y.1 ((objectHolds_dupInd i a r x y).mp hxy) ((objectHolds_dupInd i a r y x).mp hyx)
+  | transitiveObjectProperty r =>
+    intro x y z hxy hyz
+    exact (objectHolds_dupInd i a r x z).mpr
+      (h x.1 y.1 z.1 ((objectHolds_dupInd i a r x y).mp hxy) ((objectHolds_dupInd i a r y z).mp hyz))
+  | subDataProperty r s => intro x y hxy; exact h x.1 y hxy
+  | equivalentDataProperties rs => intro r hr s hs x y; exact h r hr s hs x.1 y
+  | disjointDataProperties rs =>
+    exact List.Pairwise.imp (fun {r s} hrs (x : i.Object × Bool) y => hrs x.1 y) h
+  | dataPropertyDomain r c =>
+    intro x y hxy; exact (classHolds_dupInd i a hno x).mpr (h x.1 y hxy)
+  | dataPropertyRange r t =>
+    intro x y hxy; exact (dataHolds_dupInd i a y t).mpr (h x.1 y hxy)
+  | functionalDataProperty r => intro x y z h1 h2; exact h x.1 y z h1 h2
+  | datatypeDefinition r t =>
+    intro y; exact (h y).trans (dataHolds_dupInd i a y t).symm
+  | differentIndividuals as =>
+    refine List.Pairwise.imp (fun {u v} huv heq => huv ?_) h
+    have hf := congrArg Prod.fst heq
+    rwa [ind_fst_dupInd, ind_fst_dupInd] at hf
+  | classAssertion c ind =>
+    have := (classHolds_dupInd i a hno ((i.dupInd a).individuals ind)).mpr
+    rw [ind_fst_dupInd] at this
+    exact this h
+  | objectAssertion r u v =>
+    show objectHolds (i.dupInd a) r ((i.dupInd a).individuals u) ((i.dupInd a).individuals v)
+    rw [objectHolds_dupInd, ind_fst_dupInd, ind_fst_dupInd]
+    exact h
+  | negativeObjectAssertion r u v =>
+    show ¬ objectHolds (i.dupInd a) r ((i.dupInd a).individuals u) ((i.dupInd a).individuals v)
+    rw [objectHolds_dupInd, ind_fst_dupInd, ind_fst_dupInd]
+    exact h
+  | dataAssertion r u l =>
+    show i.dataProperties r (((i.dupInd a).individuals u).1) (i.literalValue l)
+    rw [ind_fst_dupInd]; exact h
+  | negativeDataAssertion r u l =>
+    show ¬ i.dataProperties r (((i.dupInd a).individuals u).1) (i.literalValue l)
+    rw [ind_fst_dupInd]; exact h
+  | sameIndividuals _ | functionalObjectProperty _ | inverseFunctionalObjectProperty _
+  | hasKey _ _ _ => simp [noEqualityAxiom] at hno
+
+/-- **No-Equality Completeness Theorem**: if a satisfiable ontology has no equality-generating
+    constructs (`noEqualityOntology o = true`), it entails no `SameIndividual(a, b)` for `a ≠ b`. -/
+theorem no_sameInd_of_noEquality {dm : DatatypeMap} {o : Ontology} {a b : IRI}
+    (hsat : Satisfiable dm o) (hno : noEqualityOntology o = true) (hne : a ≠ b) :
+    ¬ Entails dm o [.sameIndividuals [.named a, .named b]] := by
+  intro hent
+  obtain ⟨i, assign, hsatI⟩ := hsat
+  let j := (i.withAnonymous assign).dupInd a
+  have hjMod : models j o := by
+    refine ⟨fun doc id => (assign doc id, true), fun ax hax => ?_⟩
+    have hEq : j.withAnonymous (fun doc id => (assign doc id, true)) = j := by
+      cases i; rfl
+    rw [hEq]
+    exact axiomHolds_dupInd (i.withAnonymous assign) a (List.all_eq_true.mp hno ax hax) (hsatI ax hax)
+  obtain ⟨assign', hsame⟩ := hent j hjMod
+  have h1 := hsame _ (List.mem_singleton_self _) (.named a) (by simp) (.named b) (by simp)
+  have hsnd := congrArg Prod.snd h1
+  have hba : (b != a) = true := bne_iff_ne.mpr hne.symm
+  simp [j, Interpretation.withAnonymous, Interpretation.dupInd, hba] at hsnd
+
 /-- Abstracting an axiom preserves `Axiom.realFree`. -/
 theorem abstractAxiom_realFree (f : IRI → IRI) (ax : Axiom) :
     (abstractAxiom f ax).realFree = ax.realFree := by

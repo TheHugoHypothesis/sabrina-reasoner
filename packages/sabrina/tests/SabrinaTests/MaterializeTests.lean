@@ -184,7 +184,7 @@ private def allOpts : MaterializeOptions := {
     | none => false
   let matOK := match ABoxAbstraction.materializeWithAbstractionRuntime absOnt [] allOpts 1 none {} 0 6 with
     | some m =>
-      m.consistent &&
+      m.consistent && m.assertionsComplete &&
       m.inferredAxioms.contains (.classAssertion (.named (ex ++ "Animal")) (.named (ex ++ "d4"))) &&
       m.inferredAxioms.contains (.classAssertion (.named (ex ++ "Owner")) (.named (ex ++ "p3"))) &&
       m.inferredAxioms.contains (.objectAssertion (.named (ex ++ "has")) (.named (ex ++ "p2")) (.named (ex ++ "d2")))
@@ -351,5 +351,26 @@ private def subData (r s : String) : Axiom := .subDataProperty (ex ++ r) (ex ++ 
 example (opts : MaterializeOptions) (asserted inferred : List Axiom) :
     Entails realDatatypeMap (asserted ++ selectSubProperties opts asserted inferred) inferred :=
   selectSubProperties_entails opts
+
+-- 13. `coupledMaterializeWith` certifies completeness checks (`assertionsComplete = true`) when a
+--     class requires `DataExactCardinality(1, dp)` and `dataCands` is empty (the `ore_ont_15030` pattern),
+--     as well as when `DataMinCardinality(3, dp, xsd:integer)` clashes with non-empty `dataCands`.
+#guard
+  let ontEmpty : Ontology := [
+    .subClassOf (.named (ex ++ "Step")) (.dataExact 1 (ex ++ "desc") (.datatype literalDatatype)),
+    .subClassOf (.named (ex ++ "Item")) (.oneOf [.named (ex ++ "i1"), .named (ex ++ "i2")])
+  ]
+  let ontNonEmpty : Ontology := [
+    .subClassOf (.named (ex ++ "Triple")) (.dataMin 3 (ex ++ "score") (.datatype (Datatypes.xsd "integer"))),
+    .dataAssertion (ex ++ "score") (.named (ex ++ "a")) ⟨"1", Datatypes.xsd "integer"⟩,
+    .dataAssertion (ex ++ "score") (.named (ex ++ "b")) ⟨"2", Datatypes.xsd "integer"⟩
+  ]
+  let ok1 := match CoupledMaterialize.coupledMaterializeWith ontEmpty [] allOpts 1 with
+    | some (_, r) => r.consistent && r.assertionsComplete
+    | none => false
+  let ok2 := match CoupledMaterialize.coupledMaterializeWith ontNonEmpty [] allOpts 1 with
+    | some (_, r) => r.consistent && r.assertionsComplete
+    | none => false
+  ok1 && ok2
 
 end SabrinaTests.MaterializeTests

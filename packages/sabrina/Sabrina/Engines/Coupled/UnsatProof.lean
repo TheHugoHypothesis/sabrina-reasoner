@@ -1463,6 +1463,36 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
                     return (some (wrapPSteps steps pfNeg), rem2, f2)
                   return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem2, f2)
 
+    -- Priority 4.5: CSP-implied positive data antecedents (`k ∈ dataAnteByProp`):
+    -- When `u`'s data concepts `js` together with `¬k` (`nk`) are CSP-unsatisfiable,
+    -- `nk` closes immediately with `.clashData u (js.push nk)`, so `.choose u k nk`
+    -- adds `k` deterministically with zero branching overhead.
+    if !sctx.dataAnteByProp.isEmpty then
+      for u in grp do
+        let mut js : Array Nat := #[]
+        let mut dps : Std.HashSet IRI := {}
+        for j in ps.labelLists.getD u #[] do
+          if sctx.isDataId.getD j false then
+            js := js.push j
+            if let some (dp, _, _) := sctx.dataLowerArr.getD j none then
+              for dp' in sctx.dataSupersMap.getD dp [dp] do
+                dps := dps.insert dp'
+        if !js.isEmpty && !dps.isEmpty then
+          let ds := js.toList.map c.concept
+          for dp' in dps.toList do
+            for k in sctx.dataAnteByProp.getD dp' #[] do
+              if !ps.branch.hasLabel u k && isPosDataConcept (c.concept k) then
+                if let some nk := sctx.dualOf.getD k none then
+                  if !ps.branch.hasLabel u nk then
+                    let cspNeg := mkSubjectsDataCSP p [(0, c.concept nk :: ds)] []
+                    if cspNeg.isSROIQD && (solveDataCSP cspNeg).isNone then
+                      let (pfPos?, rem1, f1) := proveUnsatAux c sctx rem (ps.addLabelLocal c sctx u k) failed maxAnonNodes useChainPrio
+                      let some pfPos := pfPos? | return failOut rem1 f1
+                      if checkIntRefute c sctx.ix sctx.st ps.branch pfPos then
+                        return (some (wrapPSteps steps pfPos), rem1, f1)
+                      let pfNeg : IntRefute := .clashData u (js.push nk)
+                      return (some (wrapPSteps steps (.choose u k nk pfPos pfNeg)), rem1, f1)
+
   return failOut rem failed
 where
   disjLeafWeight (t : Table) : Nat → Nat → Nat

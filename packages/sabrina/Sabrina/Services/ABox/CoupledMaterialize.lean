@@ -87,6 +87,17 @@ theorem exprUsesClass_uniteNE (X : IRI) :
     · obtain ⟨d, hd, h⟩ := exprUsesClass_uniteNE X (c' :: cs) h
       exact ⟨d, List.mem_cons_of_mem _ hd, h⟩
 
+/-- Data range outside `ls`: `rdfs:Literal` when `ls` is empty, `¬{ls}` otherwise. -/
+def dataOutRange (ls : List Literal) : DataRange :=
+  if ls.isEmpty then .datatype literalDatatype else .complement (.oneOf ls)
+
+theorem dataHolds_dataOutRange {D : DatatypeMap} (J : Interpretation D) (y : J.Data) (ls : List Literal) :
+    dataHolds J y (dataOutRange ls) ↔ ¬ ∃ l ∈ ls, J.literalValue l = y := by
+  unfold dataOutRange
+  cases ls with
+  | nil => simp [dataHolds, J.literalDatatypeExt]
+  | cons l ls => simp [dataHolds]
+
 /-- The class expression a fresh name is interpreted as. -/
 def Def.sem : Def → ClassExpr
   | .ind a => .oneOf [.named a]
@@ -94,7 +105,7 @@ def Def.sem : Def → ClassExpr
   | .objVal r _ b => .objectSome (.named r) (.oneOf [.named b])
   | .dataVal dp l => .dataValue dp l
   | .objOut rs _ b => uniteNE (rs.map fun r => .objectSome (.named r) (.oneOf [.named b]))
-  | .dataOut dp ls => .dataSome dp (.complement (.oneOf ls))
+  | .dataOut dp ls => .dataSome dp (dataOutRange ls)
 
 /-- The axiom introducing the fresh name `nm k`. -/
 def Def.ax (k : Nat) : Def → Axiom
@@ -104,7 +115,7 @@ def Def.ax (k : Nat) : Def → Axiom
   | .dataVal dp l => .subClassOf (.dataValue dp l) (.named (nm k))
   | .objOut rs kb _ =>
     .subClassOf (uniteNE (rs.map fun r => .objectSome (.named r) (.named (nm kb)))) (.named (nm k))
-  | .dataOut dp ls => .subClassOf (.dataSome dp (.complement (.oneOf ls))) (.named (nm k))
+  | .dataOut dp ls => .subClassOf (.dataSome dp (dataOutRange ls)) (.named (nm k))
 
 def defAxioms : List Def → Nat → List Axiom
   | [], _ => []
@@ -510,7 +521,7 @@ theorem satisfies_ext (hF : Fresh o ds) {j : Interpretation D} (hj : satisfies j
           ⟨y, (objectHolds_withDefs j _ _ x y).mp hxy, hy'⟩⟩
     | dataOut dp ls =>
       intro x hx
-      exact (hX x).mpr hx
+      exact (hX x).mpr ((classHolds_withDefs j (defP ds) (c := .dataSome dp (dataOutRange ls)) (fun _ h => by cases h) x).mp hx)
   · exact (axiomHolds_withDefs j _ (axFree_of_prefix (hF.ont ax ho))).mpr (hj ax ho)
 
 theorem sat_ext_iff (hF : Fresh o ds) :
@@ -563,7 +574,7 @@ theorem dataOut_imp {J : Interpretation D} (hJ : satisfies J (defAxioms ds 1 ++ 
     {i : Nat} {dp : IRI} {ls : List Literal} (hi : ds[i]? = some (.dataOut dp ls)) (x : J.Object)
     (y : J.Data) (hxy : J.dataProperties dp x y) (hy : ¬ ∃ l ∈ ls, J.literalValue l = y) :
     J.classes (nm (1 + i)) x :=
-  defHolds hJ hi x ⟨y, hxy, hy⟩
+  defHolds hJ hi x ⟨y, hxy, (dataHolds_dataOutRange J y ls).mpr hy⟩
 
 /-- An entailed edge to `b` along one of `rs` puts the individual in the check class. -/
 theorem entails_objOut_of (hF : Fresh o ds) {i k : Nat} {a r b : IRI} {rs : List IRI} {kb : Nat}
@@ -1865,6 +1876,29 @@ def covQ (raw : List Axiom) : Std.HashSet (IRI × IRI) := Std.HashSet.ofList (ra
 def wantSub (opts : MaterializeOptions) : Bool := opts.includeDirectSubClass || opts.includeAllSubClass
 def wantTypes (opts : MaterializeOptions) : Bool := opts.includeDirectTypes || opts.includeAllTypes
 
+def subMissingFrom (subs : List (IRI × IRI)) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
+  if wantSub opts then
+    let S := Std.HashSet.ofList subs
+    let W := covW raw
+    let Wsup := covWsup raw
+    let U := covU raw
+    let rm := rankMap subs
+    subs.filterMap fun p =>
+      if subOk S W Wsup U (fun c => rm.getD c 0) p.1 p.2 then none
+      else some (.subClassOf (.named p.1) (.named p.2))
+  else []
+
+def typeMissingFrom (subs types : List (IRI × IRI)) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
+  if wantTypes opts then
+    let S := Std.HashSet.ofList subs
+    let T := covT raw
+    let Tsup := covTsup raw
+    let useS := wantSub opts
+    types.filterMap fun p =>
+      if typeOk useS S T Tsup p.1 p.2 then none
+      else some (.classAssertion (.named p.2) (.named p.1))
+  else []
+
 def subMissing (m : CoupledMatOut) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
   if wantSub opts then
     let S := covS m
@@ -2418,6 +2452,84 @@ theorem rawComplete_same {m : CoupledMatOut} {opts : MaterializeOptions}
       simp only [hw, ↓reduceIte, List.mem_append]
       exact Or.inr (List.mem_filterMap.mpr ⟨(a, b), hab, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩)
     exact hrep _ hmem _ (by simp) _ (by simp)
+
+theorem mem_subMissingFrom {subs : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
+    (h : ax ∈ subMissingFrom subs opts raw) :
+    ∃ a b, (a, b) ∈ subs ∧ ax = .subClassOf (.named a) (.named b) := by
+  unfold subMissingFrom at h
+  split at h
+  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
+    split at he
+    · cases he
+    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
+  · cases h
+
+theorem mem_typeMissingFrom {subs types : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
+    (h : ax ∈ typeMissingFrom subs types opts raw) :
+    ∃ a c, (a, c) ∈ types ∧ ax = .classAssertion (.named c) (.named a) := by
+  unfold typeMissingFrom at h
+  split at h
+  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
+    split at he
+    · cases he
+    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
+  · cases h
+
+theorem subMissingFrom_complete {subs : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom}
+    (hraw : ∀ ax ∈ raw, axiomHolds i ax) (hrep : ∀ ax ∈ subMissingFrom subs opts raw, axiomHolds i ax)
+    (hw : wantSub opts = true) :
+    ∀ a b, (a, b) ∈ subs → ∀ x, i.classes a x → i.classes b x := by
+  suffices H : ∀ n a b, (rankMap subs).getD a 0 = n → (a, b) ∈ subs → ∀ x, i.classes a x → i.classes b x from
+    fun a b => H _ a b rfl
+  intro n
+  refine Nat.strongRecOn n ?_
+  intro n ih a b hn hab x hx
+  by_cases hok : subOk (Std.HashSet.ofList subs) (covW raw) (covWsup raw)
+      (covU raw) (fun c => (rankMap subs).getD c 0) a b = true
+  · unfold subOk at hok
+    simp only [Bool.or_eq_true, beq_iff_eq, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hok
+    rcases hok with (((rfl | rfl) | hW) | hU) | ⟨t, ht, hS, hlt⟩
+    · exact hx
+    · exact i.thingExt x
+    · simp only [covW, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_flatMap] at hW
+      obtain ⟨ax, hax, hp⟩ := hW
+      exact subPairsOf_holds (hraw ax hax) hp x hx
+    · simp only [covU, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_filterMap] at hU
+      obtain ⟨ax, hax, hu⟩ := hU
+      exact absurd hx (unsatOf_holds (hraw ax hax) hu x)
+    · have hat := Materialize.mem_pairSupers.mp ht
+      obtain ⟨ax, hax, hp⟩ := List.mem_flatMap.mp hat
+      simp only [Std.HashSet.contains_ofList, List.contains_iff_mem] at hS
+      exact ih _ (hn ▸ hlt) t b rfl hS x (subPairsOf_holds (hraw ax hax) hp x hx)
+  · have hmem : Axiom.subClassOf (.named a) (.named b) ∈ subMissingFrom subs opts raw := by
+      unfold subMissingFrom
+      simp only [hw, ↓reduceIte]
+      exact List.mem_filterMap.mpr ⟨(a, b), hab, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩
+    exact hrep _ hmem x hx
+
+theorem typeMissingFrom_complete {subs types : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom}
+    (hraw : ∀ ax ∈ raw, axiomHolds i ax)
+    (hsub : ∀ ax ∈ subMissingFrom subs opts raw, axiomHolds i ax)
+    (htype : ∀ ax ∈ typeMissingFrom subs types opts raw, axiomHolds i ax)
+    (hw : wantTypes opts = true) :
+    ∀ a c, (a, c) ∈ types → i.classes c (i.individuals (.named a)) := by
+  intro a c hac
+  by_cases hok : typeOk (wantSub opts) (Std.HashSet.ofList subs) (covT raw) (covTsup raw) a c = true
+  · unfold typeOk at hok
+    simp only [Bool.or_eq_true, beq_iff_eq, List.any_eq_true, Bool.and_eq_true] at hok
+    rcases hok with (rfl | hT) | ⟨hws, d, hd, hS⟩
+    · exact i.thingExt _
+    · simp only [covT, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_filterMap] at hT
+      obtain ⟨ax, hax, ht⟩ := hT
+      exact typePairOf_holds (hraw ax hax) ht
+    · obtain ⟨ax, hax, ht⟩ := List.mem_filterMap.mp (Materialize.mem_pairSupers.mp hd)
+      simp only [Std.HashSet.contains_ofList, List.contains_iff_mem] at hS
+      exact subMissingFrom_complete hraw hsub hws d c hS _ (typePairOf_holds (hraw ax hax) ht)
+  · have hmem : Axiom.classAssertion (.named c) (.named a) ∈ typeMissingFrom subs types opts raw := by
+      unfold typeMissingFrom
+      simp only [hw, ↓reduceIte]
+      exact List.mem_filterMap.mpr ⟨(a, c), hac, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩
+    exact htype _ hmem
 
 end Coverage
 
