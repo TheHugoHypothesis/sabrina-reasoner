@@ -714,6 +714,20 @@ def materializeSubProps (o : Ontology) (props : List IRI) (idx : ModuleExtractio
 def namedDataProperties (o : Ontology) (decls : List EntityDecl) : List IRI :=
   (dataCandidateProperties o decls).filter fun p => p != topDataProperty && p != bottomDataProperty
 
+/-- A named class bounded by an enumeration (`C ≡ {a₁,…}` or `C ⊑ {a₁,…}`, `C ≠ owl:Thing`).
+    In a disjoint union `I ⊕ I_⊥(m)` with all named individuals in `I`, such an axiom holds
+    whenever `C` is empty in `I_⊥(m)` (verified by `duNomBoundsOk`). -/
+def duNomBoundedClass : Axiom → Option IRI
+  | .equivalentClasses [.named c, .oneOf _]
+  | .equivalentClasses [.oneOf _, .named c]
+  | .subClassOf (.named c) (.oneOf _) => if c != thing then some c else none
+  | _ => none
+
+/-- Fast check that every enumeration-bounded class of `o` is empty in `restrictToSig m.toInterpretation sig`. -/
+def duNomBoundsOk (o : Ontology) (sig : Profile.Sig) (m : SROIQD.SROIQDModel) : Bool :=
+  (o.filterMap duNomBoundedClass).all fun c =>
+    !sig.hasCls c || m.graph.atoms.all fun (a, _) => a != c
+
 /-- For each data property `r`, the data properties that still may contain `r`: those holding every
     `r`-value of a fresh individual in a checked model of a module of `o` with `∃r.rdfs:Literal`
     asserted for it. With a TBox context the module is a TBox module and the model passes
@@ -735,7 +749,7 @@ def dataWitnessSupers (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
       | some (.model comp) =>
         let ok := pCnt.checkSimple && SROIQD.checkModel pCnt comp &&
           match nomChecks? with
-          | some checks => Classifiers.checkNomRightOnComponent checks comp
+          | some checks => Classifiers.checkNomRightOnComponent checks comp && duNomBoundsOk o sig comp
           | none => true
         if !ok then none else
         let midx := SROIQD.ModelIndex.build comp
@@ -785,8 +799,9 @@ def checkTiered (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     let viaPart := rows.filterMap fun
       | (ax, some true) => some ax
       | _ => none
-    let done : Std.HashSet String := viaPart.foldl (fun acc ax => acc.insert (renderAxiom ax)) {}
-    let rest := cands.filter fun ax => !done.contains (renderAxiom ax)
+    let done : Std.HashMap String (List Axiom) :=
+      viaPart.foldl (fun acc ax => let k := renderAxiom ax; acc.insert k (ax :: acc.getD k [])) {}
+    let rest := cands.filter fun ax => !(done.getD (renderAxiom ax) []).contains ax
     (checkTiered o idx more numWorkers rest).map (viaPart ++ ·)
 
 /-- Whether a checked model refutes `o ⊨ SubDataPropertyOf(r s)`: a model of the counterexample
@@ -796,7 +811,8 @@ def checkTiered (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
 def subDataRefuted (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     (tctx? : Option Classifiers.TBoxFastCtx) (r s : IRI) : Bool :=
   let seed := Profile.axiomSig (.subDataProperty r s)
-  let tryMod (mod : Ontology) (nomChecks? : Option (List (SROIQD.Concept × SROIQD.Concept))) : Bool :=
+  let tryMod (mod : Ontology) (sig : Profile.Sig)
+      (nomChecks? : Option (List (SROIQD.Concept × SROIQD.Concept))) : Bool :=
     match SROIQD.Termination.ExtendedQuery.negateQueryBranches mod (.subDataProperty r s) with
     | some [branch] =>
       match Normalize.normalizeWithDefs (branch ++ mod) with
@@ -805,17 +821,19 @@ def subDataRefuted (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
         | some (.model comp) =>
           p.checkSimple && SROIQD.checkModel p comp &&
             match nomChecks? with
-            | some checks => Classifiers.checkNomRightOnComponent checks comp
+            | some checks => Classifiers.checkNomRightOnComponent checks comp && duNomBoundsOk o sig comp
             | none => true
         | _ => false
       | none => false
     | _ => false
   match tctx? with
   | some tctx =>
-    tryMod (ModuleExtraction.extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt seed).1
-      (some tctx.nomChecks) ||
-    tryMod (ModuleExtraction.extractBotModuleWithIndex idx o seed).1 none
-  | none => tryMod (ModuleExtraction.extractBotModuleWithIndex idx o seed).1 none
+    let (modT, sigT) := ModuleExtraction.extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt seed
+    let (mod, sig) := ModuleExtraction.extractBotModuleWithIndex idx o seed
+    tryMod modT sigT (some tctx.nomChecks) || tryMod mod sig none
+  | none =>
+    let (mod, sig) := ModuleExtraction.extractBotModuleWithIndex idx o seed
+    tryMod mod sig none
 
 /-- The told super-properties of each data property (reflexive-transitive, through
     `SubDataPropertyOf` and `EquivalentDataProperties`). Only chooses candidates. -/
@@ -859,7 +877,8 @@ def moduleModel? (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
   | some tctx =>
     let (mod, sig) := ModuleExtraction.extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt seed
     (checkedModel? (ext ++ mod)).bind fun m =>
-      if Classifiers.checkNomRightOnComponent tctx.nomChecks m then some (m, sig) else none
+      if Classifiers.checkNomRightOnComponent tctx.nomChecks m && duNomBoundsOk o sig m
+      then some (m, sig) else none
   | none =>
     let (mod, sig) := ModuleExtraction.extractBotModuleWithIndex idx o seed
     (checkedModel? (ext ++ mod)).map (·, sig)
@@ -934,9 +953,10 @@ def coupledDataPairs (o : Ontology) (pairs : List (IRI × IRI)) (numWorkers : Na
     [.equivalentClasses [.named s!"{pre}P{j}", .dataSome dF (.datatype literalDatatype)],
      .subDataProperty dF r, .disjointDataProperties [dF, s]]
   (Classifiers.classifyCoupled (ext ++ o) (pairs.zipIdx.map fun (_, j) => s!"{pre}P{j}")
-      numWorkers).map fun h =>
+      numWorkers).bind fun h =>
+    if !h.consistent then none else
     let u : Std.HashSet IRI := h.unsatisfiable.foldl (fun acc c => acc.insert c) {}
-    pairs.zipIdx.filterMap fun (rs, j) => if u.contains s!"{pre}P{j}" then some rs else none
+    some (pairs.zipIdx.filterMap fun (rs, j) => if u.contains s!"{pre}P{j}" then some rs else none)
 
 /-- The properties of `rs` whose every non-told pair certified classification refutes at once: a
     fresh `dF ⊑ r` disjoint from each property `s` outside `told r`, and `X ≡ ∃dF.rdfs:Literal`
@@ -949,9 +969,81 @@ def coupledDataCleared (o : Ontology) (rows : List (IRI × List IRI)) (numWorker
     .equivalentClasses [.named s!"{pre}G{i}", .dataSome dF (.datatype literalDatatype)] ::
     .subDataProperty dF r :: ss.map fun s => .disjointDataProperties [dF, s]
   (Classifiers.classifyCoupled (ext ++ o) (rows.zipIdx.map fun (_, i) => s!"{pre}G{i}")
-      numWorkers).map fun h =>
+      numWorkers).bind fun h =>
+    if !h.consistent then none else
     let u : Std.HashSet IRI := h.unsatisfiable.foldl (fun acc c => acc.insert c) {}
-    rows.zipIdx.filterMap fun ((r, _), i) => if u.contains s!"{pre}G{i}" then none else some r
+    some (rows.zipIdx.filterMap fun ((r, _), i) => if u.contains s!"{pre}G{i}" then none else some r)
+
+/-- Syntactic check that a data range uses only supported datatypes and valid literals,
+    so its denotation on embedded values agrees across all interpretations. -/
+def duSafeDataRange : DataRange → Bool
+  | .datatype dt => dt == literalDatatype || Datatypes.supportedDatatype dt
+  | .complement r => duSafeDataRange r
+  | .intersection a b | .union a b => duSafeDataRange a && duSafeDataRange b
+  | .oneOf ls => ls.all fun l => (Datatypes.decodeLiteral l).isSome
+  | .restriction dt fs =>
+    (dt == literalDatatype || Datatypes.supportedDatatype dt) &&
+    fs.all fun f => (Datatypes.decodeLiteral f.bound).isSome
+
+/-- Syntactic check that a class expression mentions no nominals, `owl:topObjectProperty`,
+    `owl:topDataProperty`, custom datatypes, or ill-formed literals, so it is preserved by
+    disjoint union of interpretations. -/
+def duSafeClassExpr : ClassExpr → Bool
+  | .named _ => true
+  | .complement c => duSafeClassExpr c
+  | .intersection a b | .union a b => duSafeClassExpr a && duSafeClassExpr b
+  | .oneOf _ | .objectValue _ _ => false
+  | .objectSome r c | .objectAll r c | .objectMin _ r c | .objectMax _ r c | .objectExact _ r c =>
+    (match r with | .named n | .inverse n => n != topObjectProperty) && duSafeClassExpr c
+  | .objectSelf r => match r with | .named n | .inverse n => n != topObjectProperty
+  | .dataSome dp d | .dataAll dp d | .dataMin _ dp d | .dataMax _ dp d | .dataExact _ dp d =>
+    dp != topDataProperty && duSafeDataRange d
+  | .dataValue dp l => dp != topDataProperty && (Datatypes.decodeLiteral l).isSome
+
+/-- Syntactic check that an axiom is preserved by disjoint union `I_base ⊕ I_comp` (with all
+    named individuals living in `I_base`): ABox axioms need only `I_base`, while TBox axioms
+    must be free of nominals, `HasKey`, `owl:topObjectProperty`, `owl:topDataProperty`,
+    and custom datatype definitions. -/
+def duSafeAxiomCore : Axiom → Bool
+  | .classAssertion c _ => duSafeClassExpr c
+  | .objectAssertion r _ _ | .negativeObjectAssertion r _ _ =>
+    match r with | .named n | .inverse n => n != topObjectProperty
+  | .dataAssertion dp _ _ | .negativeDataAssertion dp _ _ => dp != topDataProperty
+  | .sameIndividuals _ | .differentIndividuals _ => true
+  | .subClassOf a b => duSafeClassExpr a && duSafeClassExpr b
+  | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs => cs.all duSafeClassExpr
+  | .subObjectProperty r s =>
+    (match r with | .named n | .inverse n => n != topObjectProperty) &&
+    (match s with | .named n | .inverse n => n != topObjectProperty)
+  | .subObjectPropertyChain rs s =>
+    rs.all (fun r => match r with | .named n | .inverse n => n != topObjectProperty) &&
+    (match s with | .named n | .inverse n => n != topObjectProperty)
+  | .equivalentObjectProperties rs | .disjointObjectProperties rs =>
+    rs.all (fun r => match r with | .named n | .inverse n => n != topObjectProperty)
+  | .inverseObjectProperties r s =>
+    (match r with | .named n | .inverse n => n != topObjectProperty) &&
+    (match s with | .named n | .inverse n => n != topObjectProperty)
+  | .objectPropertyDomain r c | .objectPropertyRange r c =>
+    (match r with | .named n | .inverse n => n != topObjectProperty) && duSafeClassExpr c
+  | .functionalObjectProperty r | .inverseFunctionalObjectProperty r
+  | .reflexiveObjectProperty r | .irreflexiveObjectProperty r
+  | .symmetricObjectProperty r | .asymmetricObjectProperty r
+  | .transitiveObjectProperty r =>
+    match r with | .named n | .inverse n => n != topObjectProperty
+  | .subDataProperty r s => r != topDataProperty && s != topDataProperty
+  | .equivalentDataProperties rs | .disjointDataProperties rs => rs.all (· != topDataProperty)
+  | .dataPropertyDomain dp c => dp != topDataProperty && duSafeClassExpr c
+  | .dataPropertyRange dp d => dp != topDataProperty && duSafeDataRange d
+  | .functionalDataProperty dp => dp != topDataProperty
+  | .datatypeDefinition _ _ => false
+  | .hasKey .. => false
+
+def duSafeAxiom (ax : Axiom) : Bool :=
+  (duNomBoundedClass ax).isSome || duSafeAxiomCore ax
+
+/-- Ontology whose TBox models compose with any model of `o` by disjoint union. -/
+def disjointUnionSafe (o : Ontology) : Bool :=
+  o.all duSafeAxiom
 
 /-- Sub-data-property axioms between named data properties. Every output axiom is decided
     exactly (`decidesAxiomEntails` with the fresh-data-property counterexample, on the told
@@ -965,6 +1057,7 @@ def materializeSubDataProps (o : Ontology) (decls : List EntityDecl) (numWorkers
   let props := namedDataProperties o decls
   if props.length < 2 then some [] else
   let idx := ModuleExtraction.LocalityIndex.build o
+  let effTctx? := if disjointUnionSafe o then tctx? else none
   let toldSup := toldDataSupers o props
   -- Models of modules give each property the properties that may contain it ...
   let groupWitness (tc : Option Classifiers.TBoxFastCtx) (rs : List IRI) :
@@ -981,7 +1074,7 @@ def materializeSubDataProps (o : Ontology) (decls : List EntityDecl) (numWorkers
         then some (rs.map Prod.fst) else none) 3) (chunksOf 8 rows)
     (parts.flatMap Prod.fst, parts.flatMap Prod.snd)
   let (rows, unwitnessed) := Observability.timed "materialize.sub_data.group_witness"
-    (fun _ => groupWitness tctx? props)
+    (fun _ => groupWitness effTctx? props)
     (fun r => [("props", .nat props.length), ("rows", .nat r.1.length), ("left", .nat r.2.length)])
   -- ... and more models refute the non-told ones of those.
   let nonTold (r : IRI) (S : List IRI) : List IRI :=
@@ -991,7 +1084,7 @@ def materializeSubDataProps (o : Ontology) (decls : List EntityDecl) (numWorkers
       let byCoupled := (coupledDataCleared o (rows.map fun (r, S) => (r, nonTold r S.toList))
         numWorkers).getD []
       let byCoupledSet : Std.HashSet IRI := byCoupled.foldl (fun acc r => acc.insert r) {}
-      byCoupled ++ (groupRefute tctx? (rows.filter fun (r, _) => !byCoupledSet.contains r)).1)
+      byCoupled ++ (groupRefute effTctx? (rows.filter fun (r, _) => !byCoupledSet.contains r)).1)
     (fun r => [("rows", .nat rows.length), ("cleared", .nat r.length)])
   let clearedSet : Std.HashSet IRI := cleared.foldl (fun acc r => acc.insert r) {}
   let wit0 : Std.HashMap IRI (Std.HashSet IRI) := rows.foldl (fun acc (r, S) =>
@@ -1022,8 +1115,8 @@ def materializeSubDataProps (o : Ontology) (decls : List EntityDecl) (numWorkers
   -- Models of modules, one property at a time, for the non-empty rest.
   let unwitnessed := unwitnessed.filter fun r => !emptySet.contains r
   let witMore := Observability.timed "materialize.sub_data.witness"
-    (fun _ => if unwitnessed.isEmpty then {} else dataWitnessSupers o idx tctx? props numWorkers unwitnessed)
-    (fun w => [("props", .nat unwitnessed.length), ("rows", .nat w.size), ("tbox", .bool tctx?.isSome)])
+    (fun _ => if unwitnessed.isEmpty then {} else dataWitnessSupers o idx effTctx? props numWorkers unwitnessed)
+    (fun w => [("props", .nat unwitnessed.length), ("rows", .nat w.size), ("tbox", .bool effTctx?.isSome)])
   let wit := witMore.fold (fun acc r S => acc.insert r S) wit0
   let fromEmpty := empties.flatMap fun ax => match ax with
     | .subDataProperty r _ =>
@@ -1042,7 +1135,7 @@ def materializeSubDataProps (o : Ontology) (decls : List EntityDecl) (numWorkers
     (fun _ => match (if open_.isEmpty then some [] else coupledDataPairs o open_ numWorkers) with
       | some kept => kept
       | none => (Classifiers.mapIndependent numWorkers (fun (rs : IRI × IRI) =>
-          if subDataRefuted o idx tctx? rs.1 rs.2 then none else some rs) open_).filterMap id)
+          if subDataRefuted o idx effTctx? rs.1 rs.2 then none else some rs) open_).filterMap id)
     (fun l => [("pairs", .nat open_.length), ("left", .nat l.length)])
   let cands := survivors.map fun (r, s) => Axiom.subDataProperty r s
   (Observability.timed "materialize.sub_data.check"

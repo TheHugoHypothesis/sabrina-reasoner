@@ -378,20 +378,20 @@ structure TBoxFastCtx where
   tboxIdx : LocalityIndex
   nomChecks : List (Concept × Concept)
 
-private def exprHasIndiv : ClassExpr → Bool
+def exprHasIndiv : ClassExpr → Bool
   | .oneOf _ | .objectValue _ _ => true
   | .complement c | .objectSome _ c | .objectAll _ c | .objectMin _ _ c | .objectMax _ _ c | .objectExact _ _ c => exprHasIndiv c
   | .intersection a b | .union a b => exprHasIndiv a || exprHasIndiv b
   | _ => false
 
-private def isNomOrKeyAxiomFast : Axiom → Bool
+def isNomOrKeyAxiomFast : Axiom → Bool
   | .subClassOf a b => exprHasIndiv a || exprHasIndiv b
   | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs => cs.any exprHasIndiv
   | .objectPropertyDomain _ c | .objectPropertyRange _ c | .dataPropertyDomain _ c => exprHasIndiv c
   | .hasKey .. => true
   | _ => false
 
-private def isABoxAxiomFast : Axiom → Bool
+def isABoxAxiomFast : Axiom → Bool
   | .classAssertion .. | .objectAssertion .. | .negativeObjectAssertion ..
   | .dataAssertion .. | .negativeDataAssertion .. | .sameIndividuals .. | .differentIndividuals .. => true
   | _ => false
