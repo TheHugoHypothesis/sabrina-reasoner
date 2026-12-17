@@ -726,6 +726,355 @@ theorem entails_dataAssert_iff (hF : Fresh o ds) {i k : Nat} {a dp : IRI} {l : L
 
 end Reductions
 
+/-! ### 5b. Fresh super-properties
+
+A fresh object property `rnm k` (prefix `urn:sabrina:coupledmat-role:`) is a super-property of
+each property of group `k` (`roleAxioms`). Reading it as the union of its group (`withRoles`) leaves
+every axiom without such a name unchanged, so the role axioms are a conservative extension
+(`entails_roleExt_iff`, `sat_roleExt_iff`). -/
+
+def rpre : String := "urn:sabrina:coupledmat-role:"
+
+def rnm (k : Nat) : IRI := rpre ++ Nat.repr k
+
+theorem rnm_inj {j k : Nat} (h : rnm j = rnm k) : j = k :=
+  Nat.repr_injective ((String.append_right_inj rpre).mp h)
+
+theorem rnm_startsWith (k : Nat) : (rnm k).startsWith rpre = true := by
+  simp [rnm]
+
+def opName : ObjectProperty → IRI
+  | .named r => r
+  | .inverse r => r
+
+/-- Object-property names occurring in a class expression. -/
+def exprRoleNames : ClassExpr → List IRI
+  | .complement a => exprRoleNames a
+  | .intersection a b | .union a b => exprRoleNames a ++ exprRoleNames b
+  | .objectSome r a | .objectAll r a | .objectMin _ r a | .objectMax _ r a | .objectExact _ r a =>
+    opName r :: exprRoleNames a
+  | .objectValue r _ | .objectSelf r => [opName r]
+  | _ => []
+
+/-- Object-property names occurring in an axiom. -/
+def axiomRoleNames : Axiom → List IRI
+  | .subClassOf a b => exprRoleNames a ++ exprRoleNames b
+  | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs => cs.flatMap exprRoleNames
+  | .subObjectProperty r s | .inverseObjectProperties r s => [opName r, opName s]
+  | .subObjectPropertyChain rs s => opName s :: rs.map opName
+  | .equivalentObjectProperties rs | .disjointObjectProperties rs => rs.map opName
+  | .objectPropertyDomain r c | .objectPropertyRange r c => opName r :: exprRoleNames c
+  | .functionalObjectProperty r | .inverseFunctionalObjectProperty r | .reflexiveObjectProperty r
+  | .irreflexiveObjectProperty r | .symmetricObjectProperty r | .asymmetricObjectProperty r
+  | .transitiveObjectProperty r => [opName r]
+  | .dataPropertyDomain _ c | .classAssertion c _ => exprRoleNames c
+  | .hasKey c os _ => exprRoleNames c ++ os.map opName
+  | .objectAssertion r _ _ | .negativeObjectAssertion r _ _ => [opName r]
+  | _ => []
+
+/-- Reinterpret every name `n` with `P n = some rs` as the union of `rs`. -/
+abbrev withRoles {D : DatatypeMap} (i : Interpretation D) (P : IRI → Option (List IRI))
+    (htop : P topObjectProperty = none) (hbot : P bottomObjectProperty = none) : Interpretation D :=
+  { i with
+    objectProperties := fun r x y => match P r with
+      | some rs => ∃ s ∈ rs, i.objectProperties s x y
+      | none => i.objectProperties r x y
+    topObjectExt := fun x y => by simp only [htop]; exact i.topObjectExt x y
+    bottomObjectExt := fun x y => by simp only [hbot]; exact i.bottomObjectExt x y }
+
+section WithRoles
+variable {D : DatatypeMap} (i : Interpretation D) (P : IRI → Option (List IRI))
+  (htop : P topObjectProperty = none) (hbot : P bottomObjectProperty = none)
+
+theorem objectHolds_withRoles {r : ObjectProperty} (h : P (opName r) = none) (x y : i.Object) :
+    objectHolds (withRoles i P htop hbot) r x y ↔ objectHolds i r x y := by
+  cases r with
+  | named n => simp only [opName] at h; simp only [objectHolds, h]
+  | inverse n => simp only [opName] at h; simp only [objectHolds, h]
+
+theorem dataHolds_withRoles (y : i.Data) (t : DataRange) :
+    dataHolds (withRoles i P htop hbot) y t ↔ dataHolds i y t := by
+  induction t with
+  | datatype _ | oneOf _ | restriction _ _ => exact Iff.rfl
+  | complement _ ih => exact not_congr ih
+  | intersection _ _ ia ib => exact and_congr ia ib
+  | union _ _ ia ib => exact or_congr ia ib
+
+private theorem atLeast_congrR {α : Type} {n : Nat} {p q : α → Prop} (h : ∀ y, p y ↔ q y) :
+    AtLeast n p ↔ AtLeast n q :=
+  exists_congr fun _ => and_congr Iff.rfl (and_congr Iff.rfl
+    (forall_congr' fun y => imp_congr Iff.rfl (h y)))
+
+theorem classHolds_withRoles {c : ClassExpr} (h : ∀ n ∈ exprRoleNames c, P n = none) (x : i.Object) :
+    classHolds (withRoles i P htop hbot) x c ↔ classHolds i x c := by
+  induction c generalizing x with
+  | named _ | oneOf _ | dataValue _ _ => exact Iff.rfl
+  | dataSome r t => exact exists_congr fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
+  | dataAll r t => exact forall_congr' fun y => imp_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
+  | dataMin n r t => exact atLeast_congrR fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
+  | dataMax n r t =>
+    exact not_congr (atLeast_congrR fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t))
+  | dataExact n r t =>
+    have hy : ∀ y, ((withRoles i P htop hbot).dataProperties r x y ∧ dataHolds (withRoles i P htop hbot) y t) ↔
+        (i.dataProperties r x y ∧ dataHolds i y t) :=
+      fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
+    exact and_congr (atLeast_congrR hy) (not_congr (atLeast_congrR hy))
+  | complement a ih => exact not_congr (ih h x)
+  | intersection a b iha ihb =>
+    exact and_congr (iha (fun n hn => h n (List.mem_append_left _ hn)) x)
+      (ihb (fun n hn => h n (List.mem_append_right _ hn)) x)
+  | union a b iha ihb =>
+    exact or_congr (iha (fun n hn => h n (List.mem_append_left _ hn)) x)
+      (ihb (fun n hn => h n (List.mem_append_right _ hn)) x)
+  | objectSome r a ih =>
+    have hr := h _ (List.mem_cons_self ..)
+    have ha := fun n hn => h n (List.mem_cons_of_mem _ hn)
+    exact exists_congr fun y => and_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y)
+  | objectAll r a ih =>
+    have hr := h _ (List.mem_cons_self ..)
+    have ha := fun n hn => h n (List.mem_cons_of_mem _ hn)
+    exact forall_congr' fun y => imp_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y)
+  | objectValue r a =>
+    exact objectHolds_withRoles i P htop hbot (h _ (List.mem_singleton_self _)) x _
+  | objectSelf r =>
+    exact objectHolds_withRoles i P htop hbot (h _ (List.mem_singleton_self _)) x x
+  | objectMin n r a ih =>
+    have hr := h _ (List.mem_cons_self ..)
+    have ha := fun n hn => h n (List.mem_cons_of_mem _ hn)
+    exact atLeast_congrR fun y => and_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y)
+  | objectMax n r a ih =>
+    have hr := h _ (List.mem_cons_self ..)
+    have ha := fun n hn => h n (List.mem_cons_of_mem _ hn)
+    exact not_congr (atLeast_congrR fun y => and_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y))
+  | objectExact n r a ih =>
+    have hr := h _ (List.mem_cons_self ..)
+    have ha := fun n hn => h n (List.mem_cons_of_mem _ hn)
+    have hy := fun y => and_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y)
+    exact and_congr (atLeast_congrR hy) (not_congr (atLeast_congrR hy))
+
+private theorem pairwise_iffR {α : Type} {Q R : α → α → Prop} :
+    ∀ {xs : List α}, (∀ a ∈ xs, ∀ b ∈ xs, Q a b ↔ R a b) → (xs.Pairwise Q ↔ xs.Pairwise R)
+  | [], _ => by simp
+  | x :: xs, h => by
+    simp only [List.pairwise_cons]
+    refine and_congr ?_ (pairwise_iffR (fun a ha b hb => h a (List.mem_cons_of_mem _ ha) b (List.mem_cons_of_mem _ hb)))
+    exact ⟨fun hx y hy => (h x (List.mem_cons_self ..) y (List.mem_cons_of_mem _ hy)).mp (hx y hy),
+           fun hx y hy => (h x (List.mem_cons_self ..) y (List.mem_cons_of_mem _ hy)).mpr (hx y hy)⟩
+
+theorem axiomHolds_withRoles {ax : Axiom} (h : ∀ n ∈ axiomRoleNames ax, P n = none) :
+    axiomHolds (withRoles i P htop hbot) ax ↔ axiomHolds i ax := by
+  have cls := fun {c : ClassExpr} (hc : ∀ n ∈ exprRoleNames c, P n = none) (x : i.Object) =>
+    classHolds_withRoles i P htop hbot hc x
+  have ob := fun {r : ObjectProperty} (hr : P (opName r) = none) (x y : i.Object) =>
+    objectHolds_withRoles i P htop hbot hr x y
+  have flat : ∀ {cs : List ClassExpr}, (∀ n ∈ cs.flatMap exprRoleNames, P n = none) →
+      ∀ c ∈ cs, ∀ n ∈ exprRoleNames c, P n = none :=
+    fun hcs c hc n hn => hcs n (List.mem_flatMap.mpr ⟨c, hc, hn⟩)
+  have maps : ∀ {rs : List ObjectProperty}, (∀ n ∈ rs.map opName, P n = none) →
+      ∀ r ∈ rs, P (opName r) = none := fun hrs r hr => hrs _ (List.mem_map_of_mem hr)
+  have hpath : ∀ (rs : List ObjectProperty), (∀ r ∈ rs, P (opName r) = none) → ∀ (x y : i.Object),
+      rolePath (withRoles i P htop hbot) rs x y ↔ rolePath i rs x y := by
+    intro rs; induction rs with
+    | nil => intro _ x y; exact Iff.rfl
+    | cons r tail ih =>
+      intro hrs x y
+      exact exists_congr fun z => and_congr (ob (hrs r (List.mem_cons_self ..)) x z)
+        (ih (fun r' hr' => hrs r' (List.mem_cons_of_mem _ hr')) z y)
+  cases ax with
+  | subClassOf a b =>
+    exact forall_congr' fun x => imp_congr (cls (fun n hn => h n (List.mem_append_left _ hn)) x)
+      (cls (fun n hn => h n (List.mem_append_right _ hn)) x)
+  | equivalentClasses cs =>
+    have hm := flat h
+    exact forall₂_congr fun a ha => forall₂_congr fun b hb => forall_congr' fun x =>
+      iff_congr (cls (hm a ha) x) (cls (hm b hb) x)
+  | disjointClasses cs =>
+    have hm := flat h
+    exact pairwise_iffR fun a ha b hb => forall_congr' fun x => not_congr (and_congr
+      (cls (hm a ha) x) (cls (hm b hb) x))
+  | disjointUnion hd cs =>
+    have hm := flat h
+    refine and_congr (forall_congr' fun x => iff_congr Iff.rfl ?_)
+      (pairwise_iffR fun a ha b hb => forall_congr' fun x => not_congr (and_congr
+        (cls (hm a ha) x) (cls (hm b hb) x)))
+    exact ⟨fun ⟨c, hc, hx⟩ => ⟨c, hc, (cls (hm c hc) x).mp hx⟩,
+           fun ⟨c, hc, hx⟩ => ⟨c, hc, (cls (hm c hc) x).mpr hx⟩⟩
+  | subObjectProperty r s =>
+    have hr := h _ (List.mem_cons_self ..)
+    have hs := h _ (List.mem_cons_of_mem _ (List.mem_singleton_self _))
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ob hr x y) (ob hs x y)
+  | subObjectPropertyChain rs s =>
+    have hs := h _ (List.mem_cons_self ..)
+    have hrs := maps (fun n hn => h n (List.mem_cons_of_mem _ hn))
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (hpath rs hrs x y) (ob hs x y)
+  | equivalentObjectProperties rs =>
+    have hm := maps h
+    exact forall₂_congr fun r hr => forall₂_congr fun s hs => forall_congr' fun x =>
+      forall_congr' fun y => iff_congr (ob (hm r hr) x y) (ob (hm s hs) x y)
+  | disjointObjectProperties rs =>
+    have hm := maps h
+    exact pairwise_iffR fun r hr s hs => forall_congr' fun x => forall_congr' fun y =>
+      not_congr (and_congr (ob (hm r hr) x y) (ob (hm s hs) x y))
+  | inverseObjectProperties r s =>
+    have hr := h _ (List.mem_cons_self ..)
+    have hs := h _ (List.mem_cons_of_mem _ (List.mem_singleton_self _))
+    exact forall_congr' fun x => forall_congr' fun y => iff_congr (ob hr x y) (ob hs y x)
+  | objectPropertyDomain r c =>
+    have hr := h _ (List.mem_cons_self ..)
+    have hc := fun n hn => h n (List.mem_cons_of_mem _ hn)
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ob hr x y) (cls hc x)
+  | objectPropertyRange r c =>
+    have hr := h _ (List.mem_cons_self ..)
+    have hc := fun n hn => h n (List.mem_cons_of_mem _ hn)
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ob hr x y) (cls hc y)
+  | functionalObjectProperty r =>
+    have hr := h _ (List.mem_singleton_self _)
+    exact forall_congr' fun x => forall_congr' fun y => forall_congr' fun z =>
+      imp_congr (ob hr x y) (imp_congr (ob hr x z) Iff.rfl)
+  | inverseFunctionalObjectProperty r =>
+    have hr := h _ (List.mem_singleton_self _)
+    exact forall_congr' fun x => forall_congr' fun y => forall_congr' fun z =>
+      imp_congr (ob hr y x) (imp_congr (ob hr z x) Iff.rfl)
+  | reflexiveObjectProperty r =>
+    exact forall_congr' fun x => ob (h _ (List.mem_singleton_self _)) x x
+  | irreflexiveObjectProperty r =>
+    exact forall_congr' fun x => not_congr (ob (h _ (List.mem_singleton_self _)) x x)
+  | symmetricObjectProperty r =>
+    have hr := h _ (List.mem_singleton_self _)
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ob hr x y) (ob hr y x)
+  | asymmetricObjectProperty r =>
+    have hr := h _ (List.mem_singleton_self _)
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (ob hr x y) (not_congr (ob hr y x))
+  | transitiveObjectProperty r =>
+    have hr := h _ (List.mem_singleton_self _)
+    exact forall_congr' fun x => forall_congr' fun y => forall_congr' fun z =>
+      imp_congr (ob hr x y) (imp_congr (ob hr y z) (ob hr x z))
+  | dataPropertyDomain r c =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr Iff.rfl (cls h x)
+  | hasKey c os ds =>
+    have hc := fun n hn => h n (List.mem_append_left _ hn)
+    have hm := maps (fun n hn => h n (List.mem_append_right _ hn))
+    exact forall_congr' fun x => forall_congr' fun y =>
+      imp_congr (cls hc x) (imp_congr (cls hc y) (imp_congr Iff.rfl (imp_congr Iff.rfl
+        (imp_congr (forall₂_congr fun r hr => exists_congr fun z =>
+          and_congr Iff.rfl (and_congr (ob (hm r hr) x z) (ob (hm r hr) y z))) Iff.rfl))))
+  | classAssertion c a => exact cls h _
+  | objectAssertion r a b => exact ob (h _ (List.mem_singleton_self _)) _ _
+  | negativeObjectAssertion r a b => exact not_congr (ob (h _ (List.mem_singleton_self _)) _ _)
+  | dataPropertyRange r t =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
+  | datatypeDefinition dt t =>
+    exact forall_congr' fun y => iff_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
+  | _ => exact Iff.rfl
+
+end WithRoles
+
+/-- Each property of group `k` is a sub-property of `rnm k`. -/
+def roleAxioms (groups : List (List IRI)) : List Axiom :=
+  groups.zipIdx.flatMap fun (rs, k) => rs.map fun r => .subObjectProperty (.named r) (.named (rnm k))
+
+/-- The group a fresh name stands for. -/
+def groupP (groups : List (List IRI)) (n : IRI) : Option (List IRI) :=
+  (groups.zipIdx.find? fun p => rnm p.2 == n).map (·.1)
+
+theorem groupP_none {groups : List (List IRI)} {n : IRI} (h : n.startsWith rpre = false) :
+    groupP groups n = none := by
+  unfold groupP
+  rw [Option.map_eq_none_iff, List.find?_eq_none]
+  intro p _ hp
+  rw [← beq_iff_eq.mp hp, rnm_startsWith] at h
+  cases h
+
+theorem groupP_rnm {groups : List (List IRI)} {rs : List IRI} {k : Nat} (h : groups[k]? = some rs) :
+    groupP groups (rnm k) = some rs := by
+  unfold groupP
+  have hmem : (rs, k) ∈ groups.zipIdx := List.mem_zipIdx_iff_getElem?.mpr h
+  cases hf : groups.zipIdx.find? (fun p => rnm p.2 == rnm k) with
+  | none =>
+    rw [List.find?_eq_none] at hf
+    exact absurd (by simp) (hf _ hmem)
+  | some p =>
+    have hp := List.find?_some hf
+    have hpm := List.mem_of_find?_eq_some hf
+    have hk : p.2 = k := rnm_inj (beq_iff_eq.mp hp)
+    obtain ⟨a, j⟩ := p
+    simp only at hk; subst hk
+    have := List.mem_zipIdx_iff_getElem?.mp hpm
+    rw [h] at this
+    cases this
+    rfl
+
+/-- Guards: no fresh role name in `o` or the groups, and none among the reserved properties. -/
+def roleGuards (o : Ontology) (groups : List (List IRI)) : Bool :=
+  o.all (fun ax => (axiomRoleNames ax).all fun n => !n.startsWith rpre) &&
+  groups.all (fun rs => rs.all fun r => !r.startsWith rpre) &&
+  !topObjectProperty.startsWith rpre && !bottomObjectProperty.startsWith rpre
+
+section RoleExt
+variable {D : DatatypeMap} {o : Ontology} {groups : List (List IRI)}
+
+theorem satisfies_roleExt (hg : roleGuards o groups = true) {i : Interpretation D} (hs : satisfies i o) :
+    ∃ j : Interpretation D, satisfies j (roleAxioms groups ++ o) ∧
+      ∀ ax, (∀ n ∈ axiomRoleNames ax, n.startsWith rpre = false) → (axiomHolds j ax ↔ axiomHolds i ax) := by
+  simp only [roleGuards, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hg
+  obtain ⟨⟨⟨ho, hgr⟩, ht⟩, hb⟩ := hg
+  let j := withRoles i (groupP groups) (groupP_none ht) (groupP_none hb)
+  have agree : ∀ ax, (∀ n ∈ axiomRoleNames ax, n.startsWith rpre = false) →
+      (axiomHolds j ax ↔ axiomHolds i ax) := fun ax hax =>
+    axiomHolds_withRoles i _ _ _ fun n hn => groupP_none (hax n hn)
+  refine ⟨j, fun ax hax => ?_, agree⟩
+  rcases List.mem_append.mp hax with hr | ho'
+  · obtain ⟨⟨rs, k⟩, hk, hax⟩ := List.mem_flatMap.mp hr
+    obtain ⟨r, hr', rfl⟩ := List.mem_map.mp hax
+    have hrs := List.mem_zipIdx_iff_getElem?.mp hk
+    have hrfree : groupP groups r = none := groupP_none (hgr rs (List.mem_of_getElem? hrs) r hr')
+    intro x y hxy
+    show (match groupP groups (rnm k) with
+      | some rs => ∃ s ∈ rs, i.objectProperties s x y
+      | none => i.objectProperties (rnm k) x y)
+    rw [groupP_rnm hrs]
+    have hxy' : i.objectProperties r x y := by
+      have := hxy; simp only [objectHolds, j, hrfree] at this; exact this
+    exact ⟨r, hr', hxy'⟩
+  · exact (agree ax fun n hn => ho ax ho' n hn).mpr (hs ax ho')
+
+theorem entails_roleExt_iff (hg : roleGuards o groups = true) {q : Axiom} (hq : axiomAnonDocs q = [])
+    (hqf : ∀ n ∈ axiomRoleNames q, n.startsWith rpre = false) :
+    Entails D (roleAxioms groups ++ o) [q] ↔ Entails D o [q] := by
+  constructor
+  · intro h
+    refine entails_of_holds fun J hJ => ?_
+    obtain ⟨j, hj, agree⟩ := satisfies_roleExt hg hJ
+    exact (agree q hqf).mp (holds_of_entails hq h hj)
+  · intro h
+    exact entails_of_holds fun J hJ => holds_of_entails hq h fun a ha => hJ a (List.mem_append_right _ ha)
+
+theorem sat_roleExt_iff (hg : roleGuards o groups = true) :
+    Satisfiable D (roleAxioms groups ++ o) ↔ Satisfiable D o := by
+  constructor
+  · rintro ⟨i, assign, hs⟩
+    exact ⟨i, assign, fun a ha => hs a (List.mem_append_right _ ha)⟩
+  · rintro ⟨i, assign, hs⟩
+    obtain ⟨j, hj, _⟩ := satisfies_roleExt hg hs
+    exact ⟨_, satisfies_models hj⟩
+
+/-- An entailed edge along a member of group `k` is an entailed edge along `rnm k`. -/
+theorem entails_rnm_of {rs : List IRI} {k : Nat} (hk : groups[k]? = some rs) {r a b : IRI} (hr : r ∈ rs)
+    (h : Entails D o [.objectAssertion (.named r) (.named a) (.named b)]) :
+    Entails D (roleAxioms groups ++ o) [.objectAssertion (.named (rnm k)) (.named a) (.named b)] := by
+  refine entails_of_holds fun J hJ => ?_
+  have hra := holds_of_entails (by simp [axiomAnonDocs, indAnonDocs]) h fun a ha => hJ a (List.mem_append_right _ ha)
+  have hax : Axiom.subObjectProperty (.named r) (.named (rnm k)) ∈ roleAxioms groups ++ o :=
+    List.mem_append_left _ (List.mem_flatMap.mpr ⟨(rs, k), List.mem_zipIdx_iff_getElem?.mpr hk,
+      List.mem_map_of_mem hr⟩)
+  exact hJ _ hax _ _ hra
+
+theorem entails_append_of {q : Axiom} (h : Entails D o [q]) (hq : axiomAnonDocs q = []) :
+    Entails D (roleAxioms groups ++ o) [q] :=
+  entails_of_holds fun J hJ => holds_of_entails hq h fun a ha => hJ a (List.mem_append_right _ ha)
+
+end RoleExt
+
 
 /-! ### 6. The materializer core (`coupledMatCore`) -/
 
@@ -1572,10 +1921,97 @@ def assertedIndex (o : Ontology) : Std.HashMap String (List Axiom) :=
 
 /-! ### 9. Completeness checks around the candidates -/
 
-/-- For each individual `b`, the properties `r` with `(r, b)` not a candidate. -/
-def objOuts (inds props : List IRI) (objCands : List (IRI × IRI)) : List (List IRI × IRI) :=
+/-- Groups of the aligned power-of-two blocks (size ≥ 2) of `props`, keyed by `(start, size)`. -/
+def roleGroupsKeyed (props : List IRI) : List ((Nat × Nat) × List IRI) :=
+  let arr := props.toArray
+  let n := arr.size
+  (List.range (Nat.log2 n)).flatMap fun e =>
+    let sz := 2 ^ (e + 1)
+    (List.range (n / sz)).map fun j => ((j * sz, sz), (arr.extract (j * sz) (j * sz + sz)).toList)
+
+/-- The properties a check name stands for: a group for `rnm k`, itself otherwise. -/
+def members (groups : List (List IRI)) (nameIdx : Std.HashMap IRI Nat) (u : IRI) : List IRI :=
+  match nameIdx[u]? with
+  | some k => if rnm k == u then (groups[k]?).getD [] else [u]
+  | none => [u]
+
+theorem mem_members {groups : List (List IRI)} {nameIdx : Std.HashMap IRI Nat} {u r : IRI}
+    (h : r ∈ members groups nameIdx u) :
+    u = r ∨ ∃ k rs, u = rnm k ∧ groups[k]? = some rs ∧ r ∈ rs := by
+  unfold members at h
+  split at h
+  · rename_i k _
+    split at h
+    · rename_i hk
+      cases hg : groups[k]? with
+      | none => rw [hg] at h; cases h
+      | some rs =>
+        rw [hg] at h
+        exact Or.inr ⟨k, rs, (beq_iff_eq.mp hk).symm, hg, h⟩
+    · exact Or.inl (List.mem_singleton.mp h).symm
+  · exact Or.inl (List.mem_singleton.mp h).symm
+
+/-- Untrusted: aligned blocks covering the runs of non-candidate positions for `b`. -/
+def coverFor (arr : Array IRI) (keyIdx : Std.HashMap (Nat × Nat) Nat) (nonCand : Nat → Bool) : List IRI :=
+  Id.run do
+    let n := arr.size
+    let mut out : Array IRI := #[]
+    let mut j := 0
+    while j < n do
+      if nonCand j then
+        let mut e := j
+        while e < n && nonCand e do e := e + 1
+        let mut s := j
+        while s < e do
+          let mut sz := 1
+          while s % (2 * sz) == 0 && s + 2 * sz ≤ e do sz := 2 * sz
+          if sz == 1 then out := out.push arr[s]!
+          else match keyIdx[(s, sz)]? with
+            | some k => out := out.push (rnm k)
+            | none => for t in [s:s + sz] do out := out.push arr[t]!
+          s := s + sz
+        j := e
+      else j := j + 1
+    return out.toList
+
+/-- The check names for `b`: an untrusted `cover`, then every non-candidate property it misses. -/
+def outFor (props : List IRI) (groups : List (List IRI)) (nameIdx : Std.HashMap IRI Nat)
+    (cover : List IRI) (cs : Std.HashSet (IRI × IRI)) (b : IRI) : List IRI :=
+  let covSet := Std.HashSet.ofList (cover.flatMap (members groups nameIdx))
+  cover ++ props.filter fun r => !cs.contains (r, b) && !covSet.contains r
+
+theorem outFor_cover {props : List IRI} {groups : List (List IRI)} {nameIdx : Std.HashMap IRI Nat}
+    {cover : List IRI} {cs : Std.HashSet (IRI × IRI)} {r b : IRI} (hr : r ∈ props)
+    (hn : cs.contains (r, b) = false) :
+    ∃ u ∈ outFor props groups nameIdx cover cs b,
+      u = r ∨ ∃ k rs, u = rnm k ∧ groups[k]? = some rs ∧ r ∈ rs := by
+  unfold outFor
+  by_cases hc : (Std.HashSet.ofList (cover.flatMap (members groups nameIdx))).contains r = true
+  · simp only [Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_flatMap] at hc
+    obtain ⟨u, hu, hm⟩ := hc
+    exact ⟨u, List.mem_append_left _ hu, mem_members hm⟩
+  · simp only [Bool.not_eq_true] at hc
+    exact ⟨r, List.mem_append_right _ (List.mem_filter.mpr ⟨hr, by simp [hc, hn]⟩), Or.inl rfl⟩
+
+/-- For each individual `b`, the check names covering the properties `r` with `(r, b)` not a
+    candidate: fresh super-properties of aligned blocks, then any property they miss. -/
+def objOutsU (inds props : List IRI) (groupsKeyed : List ((Nat × Nat) × List IRI))
+    (objCands : List (IRI × IRI)) : List (List IRI × IRI) :=
+  let groups := groupsKeyed.map (·.2)
+  let arr := props.toArray
+  let keyIdx : Std.HashMap (Nat × Nat) Nat :=
+    groupsKeyed.zipIdx.foldl (fun m p => m.insert p.1.1 p.2) {}
+  let nameIdx : Std.HashMap IRI Nat := (List.range groups.length).foldl (fun m k => m.insert (rnm k) k) {}
   let cs := Std.HashSet.ofList objCands
-  inds.map fun b => (props.filter fun r => !cs.contains (r, b), b)
+  inds.map fun b =>
+    (outFor props groups nameIdx (coverFor arr keyIdx (fun j => !cs.contains (arr[j]!, b))) cs b, b)
+
+theorem objOutsU_cover {inds props : List IRI} {gk : List ((Nat × Nat) × List IRI)}
+    {objCands : List (IRI × IRI)} {r b : IRI}
+    (hb : b ∈ inds) (hr : r ∈ props) (hn : (r, b) ∉ objCands) :
+    ∃ rs, (rs, b) ∈ objOutsU inds props gk objCands ∧ ∃ u ∈ rs,
+      u = r ∨ ∃ k rs', u = rnm k ∧ (gk.map (·.2))[k]? = some rs' ∧ r ∈ rs' :=
+  ⟨_, List.mem_map.mpr ⟨b, hb, rfl⟩, outFor_cover hr (by simpa using hn)⟩
 
 /-- For each data property, its well-formed candidate values. -/
 def dataOuts (dataProps : List IRI) (dataCands : List (IRI × Literal)) : List (IRI × List Literal) :=
@@ -1585,32 +2021,39 @@ def dataOuts (dataProps : List IRI) (dataCands : List (IRI × Literal)) : List (
 /-- Largest total size of the object completeness check (disjuncts) that is attempted. -/
 def objCheckBudget : Nat := 100000
 
-/-- `coupledMatCore` with the completeness checks, and whether they passed. When the object check
-    finds an edge outside the candidates, a second run takes every property for the individuals it
-    names as candidates. When the classifier cannot certify the checks, `coupledMatCore` runs without
-    them and the flag is `false`. -/
+def candsGuard (cands : List (IRI × IRI)) : Bool := cands.all fun rb => !rb.1.startsWith rpre
+
+/-- `coupledMatCore` with the completeness checks, and whether they passed. The checks run on `o`
+    plus fresh super-properties of aligned blocks of the properties (`roleAxioms`), a conservative
+    extension. When the object check finds an edge outside the candidates, a second run takes every
+    property for the individuals it names as candidates. When the checks cannot run or be certified,
+    `coupledMatCore` runs on `o` without them and the flag is `false`. -/
 def coupledMatChecked (o : Ontology) (classes inds props allProps dataProps : List IRI)
     (objCands : List (IRI × IRI)) (dataCands : List (IRI × Literal)) (numWorkers : Nat := 8)
     (params : SatGraph.Coupled.CoupledParams := {}) : Option (CoupledMatOut × Bool) :=
+  let gk := roleGroupsKeyed allProps
+  let groups := gk.map (·.2)
+  let o' := roleAxioms groups ++ o
   let run (cands : List (IRI × IRI)) :=
-    coupledMatCore o classes inds props cands dataCands numWorkers params
-      (objOuts inds allProps cands) (dataOuts dataProps dataCands)
+    if candsGuard cands then
+      coupledMatCore o' classes inds props cands dataCands numWorkers params
+        (objOutsU inds allProps gk cands) (dataOuts dataProps dataCands)
+    else none
+  -- A thunk: `let` is strict, and this classification only runs when the checks do not.
+  let plain (_ : Unit) := (coupledMatCore o classes inds props objCands dataCands numWorkers params).map (·, false)
   let done (m : CoupledMatOut) : Option (CoupledMatOut × Bool) :=
     some (m, m.objOpen.isEmpty && m.dataOpen.isEmpty)
-  -- The object check is a union per individual over its non-candidate properties: past this size it
-  -- would dominate the classification, so it is left out and completeness is not claimed.
-  if (objOuts inds allProps objCands).foldl (fun n rb => n + rb.1.length) 0 > objCheckBudget then
-    (coupledMatCore o classes inds props objCands dataCands numWorkers params [] (dataOuts dataProps dataCands)).map
-      (·, false)
+  if !(roleGuards o groups && props.all (fun r => !r.startsWith rpre)) ||
+      (objOutsU inds allProps gk objCands).foldl (fun n rb => n + rb.1.length) 0 > objCheckBudget then plain ()
   else
   match run objCands with
-  | none => (coupledMatCore o classes inds props objCands dataCands numWorkers params).map (·, false)
+  | none => plain ()
   | some m =>
     if m.consistent && !m.objOpen.isEmpty then
       let open_ := (m.objOpen.map (·.2)).eraseDups
       match run (objCands ++ open_.flatMap fun b => allProps.map (·, b)) with
       | some m' => done m'
-      | none => some (m, false)
+      | none => plain ()
     else done m
 
 /-- The named classes `coupledMaterializeWith` classifies. -/
@@ -1978,43 +2421,151 @@ theorem rawComplete_same {m : CoupledMatOut} {opts : MaterializeOptions}
 
 end Coverage
 
+/-- What `coupledMatCore_sound_complete` gives about an output, for the ontology `o`. -/
+def CoreOK (o : Ontology) (classes inds props : List IRI) (objCands : List (IRI × IRI))
+    (dataCands : List (IRI × Literal)) (m : CoupledMatOut) : Prop :=
+  (m.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+  (m.consistent = true →
+    Satisfiable datatypeMap o ∧
+    (∀ a b, (a, b) ∈ m.subsumptions ↔
+      a ∈ classes ∧ b ∈ classes ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)]) ∧
+    (∀ c, c ∈ m.unsatisfiable ↔
+      c ∈ classes ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+    (∀ a c, (a, c) ∈ m.types ↔
+      a ∈ inds ∧ c ∈ classes ∧ Entails datatypeMap o [.classAssertion (.named c) (.named a)]) ∧
+    (∀ a b, (a, b) ∈ m.sameAs ↔
+      a ∈ inds ∧ b ∈ inds ∧ a ≠ b ∧ Entails datatypeMap o [.sameIndividuals [.named a, .named b]]) ∧
+    (∀ r s, (r, s) ∈ m.subProps ↔
+      r ∈ props ∧ s ∈ props ∧ r ≠ s ∧ Entails datatypeMap o [.subObjectProperty (.named r) (.named s)]) ∧
+    (∀ r a b, (r, a, b) ∈ m.objAsserts ↔
+      (r, b) ∈ objCands ∧ a ∈ inds ∧ b ∈ inds ∧
+      Entails datatypeMap o [.objectAssertion (.named r) (.named a) (.named b)]) ∧
+    (∀ dp a l, (dp, a, l) ∈ m.dataAsserts ↔
+      (dp, l) ∈ dataCands ∧ a ∈ inds ∧ Entails datatypeMap o [.dataAssertion dp (.named a) l]))
+
+theorem coreOK_of_core {o : Ontology} {classes inds props : List IRI} {objCands : List (IRI × IRI)}
+    {dataCands : List (IRI × Literal)} {w : Nat} {params : SatGraph.Coupled.CoupledParams}
+    {outs : List (List IRI × IRI)} {dOuts : List (IRI × List Literal)} {m : CoupledMatOut}
+    (h : coupledMatCore o classes inds props objCands dataCands w params outs dOuts = some m) :
+    CoreOK o classes inds props objCands dataCands m := by
+  obtain ⟨h1, h2⟩ := coupledMatCore_sound_complete h
+  refine ⟨h1, fun hc => ?_⟩
+  obtain ⟨a, b, c, d, e, f, g, hh, _, _⟩ := h2 hc
+  exact ⟨a, b, c, d, e, f, g, hh⟩
+
+/-- `CoreOK` carries over from `o` plus fresh super-properties to `o`. -/
+theorem coreOK_roleExt {o : Ontology} {groups : List (List IRI)} {classes inds props : List IRI}
+    {objCands : List (IRI × IRI)} {dataCands : List (IRI × Literal)} {m : CoupledMatOut}
+    (hg : roleGuards o groups = true) (hp : ∀ r ∈ props, r.startsWith rpre = false)
+    (hc : ∀ rb ∈ objCands, rb.1.startsWith rpre = false)
+    (h : CoreOK (roleAxioms groups ++ o) classes inds props objCands dataCands m) :
+    CoreOK o classes inds props objCands dataCands m := by
+  have E := fun {q : Axiom} (hq : axiomAnonDocs q = []) (hf : ∀ n ∈ axiomRoleNames q, n.startsWith rpre = false) =>
+    entails_roleExt_iff (D := datatypeMap) (o := o) hg hq hf
+  have nil : ∀ n ∈ ([] : List IRI), n.startsWith rpre = false := fun _ h => by cases h
+  obtain ⟨h1, h2⟩ := h
+  refine ⟨fun hcf hs => h1 hcf ((sat_roleExt_iff hg).mpr hs), fun hct => ?_⟩
+  obtain ⟨hs, hsub, hun, hty, hsa, hsp, hob, hda⟩ := h2 hct
+  refine ⟨(sat_roleExt_iff hg).mp hs, fun a b => ?_, fun c => ?_, fun a c => ?_, fun a b => ?_,
+    fun r s => ?_, fun r a b => ?_, fun dp a l => ?_⟩
+  · rw [hsub, E (by simp [axiomAnonDocs, classAnonDocs]) (by simpa [axiomRoleNames, exprRoleNames] using nil)]
+  · rw [hun, E (by simp [axiomAnonDocs, classAnonDocs]) (by simpa [axiomRoleNames, exprRoleNames] using nil)]
+  · rw [hty, E (by simp [axiomAnonDocs, classAnonDocs, indAnonDocs])
+      (by simpa [axiomRoleNames, exprRoleNames] using nil)]
+  · rw [hsa, E (by simp [axiomAnonDocs, indAnonDocs]) (by simpa [axiomRoleNames] using nil)]
+  · rw [hsp]
+    constructor
+    · rintro ⟨hr, hs', hne, he⟩
+      refine ⟨hr, hs', hne, (E (by simp [axiomAnonDocs]) ?_).mp he⟩
+      intro n hn
+      simp only [axiomRoleNames, opName, List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl
+      · exact hp _ hr
+      · exact hp _ hs'
+    · rintro ⟨hr, hs', hne, he⟩
+      refine ⟨hr, hs', hne, (E (by simp [axiomAnonDocs]) ?_).mpr he⟩
+      intro n hn
+      simp only [axiomRoleNames, opName, List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl
+      · exact hp _ hr
+      · exact hp _ hs'
+  · rw [hob]
+    constructor
+    · rintro ⟨hrb, ha, hb, he⟩
+      refine ⟨hrb, ha, hb, (E (by simp [axiomAnonDocs, indAnonDocs]) ?_).mp he⟩
+      intro n hn
+      simp only [axiomRoleNames, opName, List.mem_singleton] at hn
+      subst hn; exact hc _ hrb
+    · rintro ⟨hrb, ha, hb, he⟩
+      refine ⟨hrb, ha, hb, (E (by simp [axiomAnonDocs, indAnonDocs]) ?_).mpr he⟩
+      intro n hn
+      simp only [axiomRoleNames, opName, List.mem_singleton] at hn
+      subst hn; exact hc _ hrb
+  · rw [hda, E (by simp [axiomAnonDocs, indAnonDocs]) (by simpa [axiomRoleNames] using nil)]
+
 theorem coupledMatChecked_core {o : Ontology} {classes inds props allProps dataProps : List IRI}
     {objCands : List (IRI × IRI)} {dataCands : List (IRI × Literal)} {w : Nat}
     {params : SatGraph.Coupled.CoupledParams} {m : CoupledMatOut} {c : Bool}
     (h : coupledMatChecked o classes inds props allProps dataProps objCands dataCands w params = some (m, c)) :
-    ∃ cands outs dOuts, (∀ x ∈ objCands, x ∈ cands) ∧
-      coupledMatCore o classes inds props cands dataCands w params outs dOuts = some m ∧
-      (c = true → outs = objOuts inds allProps cands ∧ dOuts = dataOuts dataProps dataCands ∧
-        m.objOpen = [] ∧ m.dataOpen = []) := by
+    ∃ cands, (∀ x ∈ objCands, x ∈ cands) ∧ CoreOK o classes inds props cands dataCands m ∧
+      (c = true → m.objOpen = [] ∧ m.dataOpen = [] ∧ roleGuards o (roleGroupsKeyed allProps |>.map (·.2)) = true ∧
+        coupledMatCore (roleAxioms (roleGroupsKeyed allProps |>.map (·.2)) ++ o) classes inds props cands
+          dataCands w params (objOutsU inds allProps (roleGroupsKeyed allProps) cands)
+          (dataOuts dataProps dataCands) = some m) := by
   unfold coupledMatChecked at h
   dsimp only at h
-  split at h
-  · obtain ⟨m0, h0, he⟩ := Option.map_eq_some_iff.mp h
+  have plainOK : ∀ {m' : CoupledMatOut} {c' : Bool},
+      (coupledMatCore o classes inds props objCands dataCands w params).map (·, false) = some (m', c') →
+      ∃ cands, (∀ x ∈ objCands, x ∈ cands) ∧ CoreOK o classes inds props cands dataCands m' ∧
+        (c' = true → False) := by
+    intro m' c' hp
+    obtain ⟨m0, h0, he⟩ := Option.map_eq_some_iff.mp hp
     cases he
-    exact ⟨_, _, _, fun _ hx => hx, h0, fun h => by cases h⟩
+    exact ⟨_, fun _ hx => hx, coreOK_of_core h0, fun h => by cases h⟩
   split at h
-  · obtain ⟨m0, h0, he⟩ := Option.map_eq_some_iff.mp h
-    cases he
-    exact ⟨_, [], [], fun _ hx => hx, h0, fun h => by cases h⟩
+  · obtain ⟨cands, hc, hok, hf⟩ := plainOK h
+    exact ⟨cands, hc, hok, fun ht => (hf ht).elim⟩
+  rename_i hguard
+  simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_false_iff, not_or, Bool.not_eq_false,
+    Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hguard
+  obtain ⟨⟨hg, hp⟩, _⟩ := hguard
+  have hp' : ∀ r ∈ props, r.startsWith rpre = false := hp
+  have runOK : ∀ {cands : List (IRI × IRI)} {m' : CoupledMatOut},
+      (if candsGuard cands then
+        coupledMatCore (roleAxioms (roleGroupsKeyed allProps |>.map (·.2)) ++ o) classes inds props cands
+          dataCands w params (objOutsU inds allProps (roleGroupsKeyed allProps) cands)
+          (dataOuts dataProps dataCands) else none) = some m' →
+      CoreOK o classes inds props cands dataCands m' ∧
+        coupledMatCore (roleAxioms (roleGroupsKeyed allProps |>.map (·.2)) ++ o) classes inds props cands
+          dataCands w params (objOutsU inds allProps (roleGroupsKeyed allProps) cands)
+          (dataOuts dataProps dataCands) = some m' := by
+    intro cands m' hr
+    split at hr
+    · rename_i hcg
+      have hc : ∀ rb ∈ cands, rb.1.startsWith rpre = false := fun rb hrb => by
+        simp only [candsGuard, List.all_eq_true, Bool.not_eq_true'] at hcg
+        exact hcg rb hrb
+      exact ⟨coreOK_roleExt hg hp' hc (coreOK_of_core hr), hr⟩
+    · cases hr
+  split at h
+  · obtain ⟨cands, hc, hok, hf⟩ := plainOK h
+    exact ⟨cands, hc, hok, fun ht => (hf ht).elim⟩
   rename_i m0 h0
   split at h
   · split at h
     · rename_i m1 h1
       cases h
-      refine ⟨_, _, _, fun x hx => List.mem_append_left _ hx, h1, fun hc => ⟨rfl, rfl, ?_⟩⟩
+      obtain ⟨hok, hcore⟩ := runOK h1
+      refine ⟨_, fun x hx => List.mem_append_left _ hx, hok, fun hc => ?_⟩
       simp only [Bool.and_eq_true, List.isEmpty_iff] at hc
-      exact hc
-    · cases h
-      exact ⟨_, _, _, fun _ hx => hx, h0, fun h => by cases h⟩
+      exact ⟨hc.1, hc.2, hg, hcore⟩
+    · obtain ⟨cands, hc, hok, hf⟩ := plainOK h
+      exact ⟨cands, hc, hok, fun ht => (hf ht).elim⟩
   · cases h
-    refine ⟨_, _, _, fun _ hx => hx, h0, fun hc => ⟨rfl, rfl, ?_⟩⟩
+    obtain ⟨hok, hcore⟩ := runOK h0
+    refine ⟨_, fun _ hx => hx, hok, fun hc => ?_⟩
     simp only [Bool.and_eq_true, List.isEmpty_iff] at hc
-    exact hc
-
-theorem objOuts_cover {inds props : List IRI} {objCands : List (IRI × IRI)} {r b : IRI}
-    (hb : b ∈ inds) (hr : r ∈ props) (hn : (r, b) ∉ objCands) :
-    ∃ rs, (rs, b) ∈ objOuts inds props objCands ∧ r ∈ rs :=
-  ⟨_, List.mem_map.mpr ⟨b, hb, rfl⟩, List.mem_filter.mpr ⟨hr, by simpa using hn⟩⟩
+    exact ⟨hc.1, hc.2, hg, hcore⟩
 
 theorem mem_dataOuts_self {dataProps : List IRI} {dataCands : List (IRI × Literal)} {dp : IRI}
     (hdp : dp ∈ dataProps) :
@@ -2047,16 +2598,23 @@ theorem coupledMatChecked_complete {o : Ontology} {classes inds props allProps d
     (∀ dp a v x, dp ∈ dataProps → a ∈ inds → datatypeMap.lexicalValue v = some x →
       Entails datatypeMap o [.dataAssertion dp (.named a) v] →
       ∃ l, datatypeMap.lexicalValue l = some x ∧ (dp, a, l) ∈ m.dataAsserts) := by
-  obtain ⟨cands, outs, dOuts, _, hcore, hchk⟩ := coupledMatChecked_core h
-  obtain ⟨rfl, rfl, hoo, hdo⟩ := hchk rfl
-  obtain ⟨_, _, _, _, _, _, hobj, hdata, hoOpen, hdOpen⟩ := (coupledMatCore_sound_complete hcore).2 hc
+  obtain ⟨cands, _, hok, hchk⟩ := coupledMatChecked_core h
+  obtain ⟨hoo, hdo, hg, hcore⟩ := hchk rfl
+  obtain ⟨_, _, _, _, _, _, _, _, hoOpen, hdOpen⟩ := (coupledMatCore_sound_complete hcore).2 hc
+  obtain ⟨_, _, _, _, _, _, hobj, hdata⟩ := hok.2 hc
   refine ⟨fun r a b hr ha hb he => ?_, fun dp a v x hdp ha hv he => ?_⟩
   · by_cases hrb : (r, b) ∈ cands
     · exact (hobj r a b).mpr ⟨hrb, ha, hb, he⟩
-    · obtain ⟨rs, hrs, hr'⟩ := objOuts_cover hb hr hrb
-      have := hoOpen rs b r a hrs hr' ha hb he
+    · obtain ⟨rs, hrs, u, hu, hcov⟩ := objOutsU_cover (gk := roleGroupsKeyed allProps) hb hr hrb
+      have he' : Entails datatypeMap (roleAxioms (roleGroupsKeyed allProps |>.map (·.2)) ++ o)
+          [.objectAssertion (.named u) (.named a) (.named b)] := by
+        rcases hcov with rfl | ⟨k, rs', rfl, hk, hr'⟩
+        · exact entails_append_of he (by simp [axiomAnonDocs, indAnonDocs])
+        · exact entails_rnm_of hk hr' he
+      have := hoOpen rs b u a hrs hu ha hb he'
       rw [hoo] at this; cases this
-  · rcases hdOpen dp _ a v (mem_dataOuts_self hdp) ha he with hin | ⟨J, _, l, hl, hJ⟩
+  · rcases hdOpen dp _ a v (mem_dataOuts_self hdp) ha
+      (entails_append_of he (by simp [axiomAnonDocs, indAnonDocs])) with hin | ⟨J, _, l, hl, hJ⟩
     · rw [hdo] at hin; cases hin
     · obtain ⟨⟨dp', l'⟩, hmem, rfl⟩ := List.mem_map.mp hl
       obtain ⟨hcand, hok⟩ := List.mem_filter.mp hmem
@@ -2081,24 +2639,22 @@ theorem coupledMaterializeWith_spec {o : Ontology} {decls : List FunctionalSynta
       (opts.includeAsserted = true →
         ∀ i : Interpretation datatypeMap, models i res.materializedOntology ↔ models i o) ∧
       (∀ ax ∈ rawComplete m opts, ax ∈ o ∨ ax ∈ res.inferredAxioms)) ∧
-    ∃ classes inds props objCands dataCands outs dOuts,
-      coupledMatCore o classes inds props objCands dataCands numWorkers params outs dOuts = some m ∧
-      m.consistent = res.consistent := by
+    ∃ classes inds props objCands dataCands,
+      CoreOK o classes inds props objCands dataCands m ∧ m.consistent = res.consistent := by
   unfold coupledMaterializeWith at hm
   dsimp only at hm
   split at hm
   · cases hm
   rename_i m' c hchk
-  obtain ⟨_, _, _, _, hcore, _⟩ := coupledMatChecked_core hchk
-  have hspec := coupledMatCore_sound_complete hcore
+  obtain ⟨_, _, hspec, _⟩ := coupledMatChecked_core hchk
   split at hm
   case isFalse hcons =>
     cases hm
-    refine ⟨fun _ => hspec.1 (by simpa using hcons), fun h => (by cases h), _, _, _, _, _, _, _, hcore, ?_⟩
+    refine ⟨fun _ => hspec.1 (by simpa using hcons), fun h => (by cases h), _, _, _, _, _, hspec, ?_⟩
     simpa using hcons
   case isTrue hcons =>
     cases hm
-    obtain ⟨hsat, hsubs, hunsat, htypes, hsame, hsubp, hobj, hdata, _, _⟩ := hspec.2 hcons
+    obtain ⟨hsat, hsubs, hunsat, htypes, hsame, hsubp, hobj, hdata⟩ := hspec.2 hcons
     have hraw : ∀ ax ∈ rawComplete m opts, Entails datatypeMap o [ax] ∧ axiomAnonDocs ax = [] := by
       intro ax hax
       rcases List.mem_append.mp hax with hax | hax
@@ -2123,7 +2679,7 @@ theorem coupledMaterializeWith_spec {o : Ontology} {decls : List FunctionalSynta
         !((assertedIndex o).getD (FunctionalSyntax.renderAxiom ax) []).contains ax),
         Entails datatypeMap o [a] ∧ axiomAnonDocs a = [] := fun a ha =>
       hraw a (List.mem_filter.mp (mem_dedupBy ha)).1
-    refine ⟨fun h => (by cases h), fun _ => ⟨hsat, hinf, ?_, ?_⟩, _, _, _, _, _, _, _, hcore, by simpa using hcons⟩
+    refine ⟨fun h => (by cases h), fun _ => ⟨hsat, hinf, ?_, ?_⟩, _, _, _, _, _, hspec, by simpa using hcons⟩
     · intro hasr i
       simp only [hasr, ↓reduceIte]
       constructor
@@ -2214,12 +2770,12 @@ theorem coupledMaterializeWith_complete {o : Ontology} {decls : List FunctionalS
   split at hm
   · cases hm
   rename_i m' c hchk
-  obtain ⟨_, _, _, _, hcore, _⟩ := coupledMatChecked_core hchk
+  obtain ⟨_, _, hcoreOK, _⟩ := coupledMatChecked_core hchk
   split at hm
   case isFalse => cases hm; cases hcons
   case isTrue hc =>
     cases hm
-    obtain ⟨_, hsubs, _, htypes, hsame, hsubp, _⟩ := (coupledMatCore_sound_complete hcore).2 hc
+    obtain ⟨_, hsubs, _, htypes, hsame, hsubp, _⟩ := hcoreOK.2 hc
     refine ⟨fun hw a b ha hb he => ?_, fun hw a c ha hc' he => ?_, fun hw a b ha hb hne he => ?_,
       fun hw r s hr hs hne he => ?_⟩
     · exact entails_of_holds fun J hJ =>
