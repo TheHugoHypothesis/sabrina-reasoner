@@ -17,6 +17,7 @@ import Sabrina.Strategy.Pipeline.ELCoreModular
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Services.ABox.ABoxAbstraction
+import Sabrina.Services.ABox.MaterializeComplete
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
@@ -1433,14 +1434,21 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
           (fun r => [("answered", .bool r.isSome)]) with
       | some sd => pure sd
       | none =>
-        let props := Materialize.namedDataProperties ont closure.declarations
-        let cands := props.flatMap fun r => (props.filter (· != r)).map fun s => Axiom.subDataProperty r s
-        match cands.filterM (fun ax =>
-            (entailsResolvedWithRules closure ax numWorkers strategy swrlProfile).map
-              (fun (v, _) => v == .entailed)) with
-        | .ok sd => pure sd
-        | .error err =>
-          return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
+        -- Rule-free: every pair by a verified decision (`Materialize.subDataFallback_spec`).
+        if closure.rules.isEmpty then
+          match Materialize.subDataFallback ont closure.declarations numWorkers strategy with
+          | some sd => pure sd
+          | none => return (2, response "UNSUPPORTED" false
+              [("reason", toJson "sub-data-property pair without a verified decision"), ("scope", scope)], none)
+        else
+          let props := Materialize.namedDataProperties ont closure.declarations
+          let cands := props.flatMap fun r => (props.filter (· != r)).map fun s => Axiom.subDataProperty r s
+          match cands.filterM (fun ax =>
+              (entailsResolvedWithRules closure ax numWorkers strategy swrlProfile).map
+                (fun (v, _) => v == .entailed)) with
+          | .ok sd => pure sd
+          | .error err =>
+            return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
     let keepGuard : Axiom → Bool := fun ax =>
       match guardCls? with | some g => !SWRL.axiomHasClass g ax | none => true
     let freshInferred := Materialize.filterFreshInferred closure.ontology (res.inferredAxioms ++ subData) keepGuard

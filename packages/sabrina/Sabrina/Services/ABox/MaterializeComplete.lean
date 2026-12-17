@@ -3,6 +3,7 @@ import Sabrina.Services.ABox.MaterializeSound
 import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Services.ABox.SubDataComplete
+import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
 
 /-!
 # End-to-End Materialization Completeness (`MaterializeComplete`)
@@ -33,6 +34,7 @@ open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.Profile
 open Sabrina.OWL2.Classifiers
 open Sabrina.OWL2.Classification
+open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
 /-! ## 1. Specification `MaterializeComplete` -/
 
@@ -277,14 +279,185 @@ private theorem mem_of_filterAndSelect_nonSubProp {opts : MaterializeOptions}
     · exact List.mem_append_left _ ho
     · exact List.mem_append_right _ (selectSubProperties_preserves_nonSubProp hf' hnoObj hnoData)
 
-/-! ## 3. Rule-Free Materialization Pipeline & Top-Level Theorem -/
+/-! ## 3. Sub-Data-Property Step with Per-Pair Fallback -/
+
+theorem mem_filterM_option {α : Type} {p : α → Option Bool} {xs ys : List α}
+    (h : xs.filterM p = some ys) {x : α} : x ∈ ys ↔ x ∈ xs ∧ p x = some true := by
+  have aux : ∀ (xs acc res : List α), List.filterAuxM p xs acc = some res →
+      (x ∈ res ↔ x ∈ acc ∨ (x ∈ xs ∧ p x = some true)) := by
+    intro xs
+    induction xs with
+    | nil =>
+      intro acc res h
+      simp only [List.filterAuxM, pure, Option.some.injEq] at h
+      subst h; simp
+    | cons y ys ih =>
+      intro acc res h
+      simp only [List.filterAuxM, bind, Option.bind] at h
+      cases hy : p y with
+      | none => rw [hy] at h; cases h
+      | some b =>
+        rw [hy] at h
+        rw [ih _ _ h]
+        cases b <;> by_cases hxy : x = y <;> simp_all
+  unfold List.filterM at h
+  simp only [bind, Option.bind] at h
+  cases haux : List.filterAuxM p xs [] with
+  | none => rw [haux] at h; cases h
+  | some rev =>
+    rw [haux] at h
+    simp only [pure, Option.some.injEq] at h
+    subst h
+    rw [List.mem_reverse, aux xs [] rev haux]
+    simp
+
+/-- One verified rule-free entailment decision: `some b` only when `entailsWithRulesClassify`
+    (with no rules) returns a verified verdict. -/
+def verifiedEntails? (o : Ontology) (decls : List EntityDecl) (w : Nat) (strategy : Strategy)
+    (ax : Axiom) : Option Bool :=
+  match SWRL.entailsWithRulesClassify o decls [] ax w strategy .dlSafe with
+  | .ok (v, _, true) => some (v == .entailed)
+  | _ => none
+
+theorem verifiedEntails?_exact {o : Ontology} {decls : List EntityDecl} {w : Nat} {strategy : Strategy}
+    {ax : Axiom} {b : Bool} (hsat : Satisfiable realDatatypeMap o) (hax : axiomAnonDocs ax = [])
+    (h : verifiedEntails? o decls w strategy ax = some b) :
+    b = true ↔ Entails realDatatypeMap o [ax] := by
+  unfold verifiedEntails? at h
+  split at h
+  case h_2 => cases h
+  rename_i v e heq
+  cases h
+  have hs := SWRL.entailsWithRulesClassify_sound heq
+  cases v with
+  | entailed =>
+    simp only [SWRL.FastVerdictSpec] at hs
+    exact ⟨fun _ => (SWRL.entailsWithRules_nil_iff _ _ _ _).mp hs.2, fun _ => rfl⟩
+  | inconsistent =>
+    simp only [SWRL.FastVerdictSpec] at hs
+    exact (hs ((SWRL.satisfiableWithRules_nil_iff _ _ _).mpr hsat)).elim
+  | refuted =>
+    simp only [SWRL.FastVerdictSpec] at hs
+    refine ⟨fun hf => (by cases hf), fun hent => (hs.2 ((SWRL.satisfiableWithRules_nil_iff _ _ _).mpr ?_)).elim⟩
+    obtain ⟨i, assign, hsi⟩ := hsat
+    obtain ⟨assign', hs'⟩ := hent i ⟨assign, hsi⟩
+    refine ⟨i, assign, fun a ha => ?_⟩
+    rcases List.mem_cons.mp ha with rfl | ha
+    · exact (axiomHolds_withAnonymous_agree i (a1 := assign) (a2 := assign')
+        (fun d hd => by simp [hax] at hd)).mpr (hs' a (List.mem_singleton.mpr rfl))
+    · exact hsi a ha
+  | independent =>
+    simp only [SWRL.FastVerdictSpec] at hs
+    exact ⟨fun hf => (by cases hf), fun hent => (hs.2 ((SWRL.entailsWithRules_nil_iff _ _ _ _).mpr hent)).elim⟩
+
+/-- Every candidate sub-data-property pair decided one by one (`verifiedEntails?`); `none` when a
+    pair is not decided with a verified verdict. -/
+def subDataFallback (o : Ontology) (decls : List EntityDecl) (w : Nat) (strategy : Strategy) :
+    Option (List Axiom) :=
+  let props := namedDataProperties o decls
+  let cands := props.flatMap fun r => (props.filter (· != r)).map fun s => Axiom.subDataProperty r s
+  cands.filterM (verifiedEntails? o decls w strategy)
+
+theorem subDataFallback_spec {o : Ontology} {decls : List EntityDecl} {w : Nat} {strategy : Strategy}
+    {sd : List Axiom} (hsat : Satisfiable realDatatypeMap o)
+    (h : subDataFallback o decls w strategy = some sd) :
+    (∀ ax ∈ sd, Entails realDatatypeMap o [ax]) ∧
+    (∀ r s, r ∈ namedDataProperties o decls → s ∈ namedDataProperties o decls → r ≠ s →
+      Entails realDatatypeMap o [.subDataProperty r s] → Axiom.subDataProperty r s ∈ sd) := by
+  unfold subDataFallback at h
+  dsimp only at h
+  have hanon : ∀ ax ∈ (namedDataProperties o decls).flatMap fun r =>
+      ((namedDataProperties o decls).filter (· != r)).map fun s => Axiom.subDataProperty r s,
+      axiomAnonDocs ax = [] := by
+    intro ax hax
+    obtain ⟨r, _, hax⟩ := List.mem_flatMap.mp hax
+    obtain ⟨s, _, rfl⟩ := List.mem_map.mp hax
+    simp [axiomAnonDocs]
+  refine ⟨fun ax hax => ?_, fun r s hr hs hne hent => ?_⟩
+  · obtain ⟨hc, hp⟩ := (mem_filterM_option h).mp hax
+    exact (verifiedEntails?_exact hsat (hanon ax hc) hp).mp rfl
+  · have hc : Axiom.subDataProperty r s ∈ (namedDataProperties o decls).flatMap fun r =>
+        ((namedDataProperties o decls).filter (· != r)).map fun s => Axiom.subDataProperty r s :=
+      List.mem_flatMap.mpr ⟨r, hr, List.mem_map.mpr ⟨s, List.mem_filter.mpr ⟨hs, by simpa using Ne.symm hne⟩, rfl⟩⟩
+    refine (mem_filterM_option h).mpr ⟨hc, ?_⟩
+    cases hp : verifiedEntails? o decls w strategy (.subDataProperty r s) with
+    | some b =>
+      rw [(verifiedEntails?_exact hsat (hanon _ hc) hp).mpr hent]
+    | none =>
+      -- `filterM` succeeded, so every candidate was decided.
+      exfalso
+      have : ∀ (xs acc : List Axiom), Axiom.subDataProperty r s ∈ xs →
+          List.filterAuxM (verifiedEntails? o decls w strategy) xs acc = none := by
+        intro xs
+        induction xs with
+        | nil => intro _ h; cases h
+        | cons y ys ih =>
+          intro acc hm
+          simp only [List.filterAuxM, bind, Option.bind]
+          rcases List.mem_cons.mp hm with rfl | hm
+          · rw [hp]
+          · cases verifiedEntails? o decls w strategy y with
+            | none => rfl
+            | some _ => exact ih _ hm
+      unfold List.filterM at h
+      simp only [bind, Option.bind] at h
+      rw [this _ [] hc] at h
+      cases h
+
+/-- The sub-data-property step of `--materialize`: `materializeSubDataProps`, or, when it declines,
+    every candidate pair decided by `verifiedEntails?`. -/
+def subDataStep (o : Ontology) (decls : List EntityDecl) (opts : MaterializeOptions) (numWorkers : Nat)
+    (strategy : Strategy) : Option (List Axiom) :=
+  if !opts.includeSubDataProperties then some [] else
+    let tctx? := if (namedDataProperties o decls).length < 2 then none
+      else (normalizeWithDefs o).bind fun (_, p) => buildTBoxFastCtx o p
+    match materializeSubDataProps o decls numWorkers tctx? with
+    | some sd => some sd
+    | none => subDataFallback o decls numWorkers strategy
+
+theorem subDataStep_spec {o : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions} {w : Nat}
+    {strategy : Strategy} {sd : List Axiom} (hsat : Satisfiable realDatatypeMap o)
+    (h : subDataStep o decls opts w strategy = some sd) :
+    (∀ ax ∈ sd, Entails realDatatypeMap o [ax]) ∧
+    (opts.includeSubDataProperties = true →
+      ∀ r s, r ∈ namedDataProperties o decls → s ∈ namedDataProperties o decls → r ≠ s →
+        Entails realDatatypeMap o [.subDataProperty r s] → Axiom.subDataProperty r s ∈ sd) := by
+  unfold subDataStep at h
+  by_cases hinc : opts.includeSubDataProperties = true
+  · simp only [hinc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+    refine And.imp_right (fun hc _ => hc) ?_
+    let tctx? := if (namedDataProperties o decls).length < 2 then none
+      else (normalizeWithDefs o).bind fun (_, p) => buildTBoxFastCtx o p
+    have hTctxCovers : TctxCovers o tctx? := by
+      dsimp only [tctx?]
+      split
+      · exact tctxCovers_none o
+      · cases normalizeWithDefs o with
+        | none => simp only [Option.bind_none]; exact tctxCovers_none o
+        | some dp => simp only [Option.bind_some]; exact tctxCovers_build
+    change (match materializeSubDataProps o decls w tctx? with
+      | some sd => some sd | none => subDataFallback o decls w strategy) = some sd at h
+    cases hm : materializeSubDataProps o decls w tctx? with
+    | some L =>
+      rw [hm] at h; cases h
+      have hTctxOK : TctxOK o tctx? := fun t ht a ha => ((hTctxCovers t ht).1 a ha).1
+      exact ⟨fun ax hax => (materializeSubDataProps_sound hTctxOK hm ax hax).1,
+        materializeSubDataProps_complete hTctxCovers hsat hm⟩
+    | none =>
+      rw [hm] at h
+      exact subDataFallback_spec hsat h
+  · simp only [Bool.eq_false_iff.mpr hinc, Bool.not_false, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    exact ⟨fun _ h => (by cases h), fun h => (hinc h).elim⟩
+
+/-! ## 4. Rule-Free Materialization Pipeline & Top-Level Theorem -/
 
 /-- The exact rule-free materialization pipeline executed by the CLI (`runMaterializeDocument`
     when `closure.rules.isEmpty`):
     1. Try certified ABox abstraction (`ABoxAbstraction.materializeWithAbstractionRuntime`).
     2. Otherwise try coupled materialization (`CoupledMaterialize.coupledMaterializeWith`).
     3. Otherwise fall back to `materializeOntologyRuntime` (which sets `assertionsComplete := false`).
-    4. If consistent and `opts.includeSubDataProperties`, run `materializeSubDataProps`.
+    4. If consistent, run `subDataStep` (`materializeSubDataProps`, else the per-pair fallback).
     5. Apply `filterAndSelectMaterialized` (fresh-axiom filter + direct/all sub-property selection). -/
 def materializeRuleFreePipeline (o : Ontology) (decls : List EntityDecl := [])
     (opts : MaterializeOptions := {}) (numWorkers : Nat := 8) (strategy : Strategy := {}) :
@@ -311,11 +484,7 @@ def materializeRuleFreePipeline (o : Ontology) (decls : List EntityDecl := [])
         assertionsComplete := false
       }
     else
-      let subData? := if !opts.includeSubDataProperties then some [] else
-        let tctx? := if (namedDataProperties o decls).length < 2 then none
-          else (normalizeWithDefs o).bind fun (_, p) => buildTBoxFastCtx o p
-        materializeSubDataProps o decls numWorkers tctx?
-      subData?.map fun subData =>
+      (subDataStep o decls opts numWorkers strategy).map fun subData =>
         let out := filterAndSelectMaterialized opts o res.inferredAxioms subData
         {
           consistent := true
@@ -425,7 +594,6 @@ private theorem coupledMaterializeWith_real_assertions_complete {o : Ontology}
       and sub-data-properties). -/
 theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List EntityDecl}
     {opts : MaterializeOptions} {w : Nat} {strategy : Strategy} {res : MaterializeResult}
-    (ho : o.realFree = true)
     (h : materializeRuleFreePipeline o decls opts w strategy = some res) :
     (res.consistent = false → ¬ Satisfiable realDatatypeMap o) ∧
     (res.consistent = true →
@@ -456,7 +624,7 @@ theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List 
       | some r =>
         simp only [engRes?, habs] at heng
         cases heng
-        have hs := ABoxAbstraction.materializeWithAbstractionRuntime_sound ho habs
+        have hs := ABoxAbstraction.materializeWithAbstractionRuntime_sound habs
         exact ⟨(fun hf => by rw [hs.1] at hf; cases hf),
                fun _ => ⟨hs.2.1, fun ax hax => (hs.2.2 ax hax).1⟩⟩
       | none =>
@@ -484,37 +652,18 @@ theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List 
       exact ⟨fun _ => hBaseSound.1 hcons, fun hf => by cases hf⟩
     | true =>
       simp only [hcons, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-      let tctx? := if (namedDataProperties o decls).length < 2 then none
-        else (normalizeWithDefs o).bind fun (_, p) => buildTBoxFastCtx o p
-      cases hsd : (if !opts.includeSubDataProperties then some [] else
-          materializeSubDataProps o decls w tctx?) with
+      cases hsd : subDataStep o decls opts w strategy with
       | none =>
-        change ((if !opts.includeSubDataProperties then some [] else
-            materializeSubDataProps o decls w tctx?).map _) = some res at h
+        change (subDataStep o decls opts w strategy).map _ = some res at h
         rw [hsd] at h; cases h
       | some subData =>
-        change ((if !opts.includeSubDataProperties then some [] else
-            materializeSubDataProps o decls w tctx?).map _) = some res at h
+        change (subDataStep o decls opts w strategy).map _ = some res at h
         rw [hsd] at h
         simp only [Option.map_some, Option.some.injEq] at h
         subst h
         refine ⟨(fun hf => by cases hf), fun _ => ?_⟩
         obtain ⟨hsatReal, hBaseEnt⟩ := hBaseSound.2 hcons
-        have hTctxCovers : TctxCovers o tctx? := by
-          dsimp only [tctx?]
-          split
-          · exact tctxCovers_none o
-          · cases hn : normalizeWithDefs o with
-            | none => simp only [Option.bind_none]; exact tctxCovers_none o
-            | some dp => simp only [Option.bind_some]; exact tctxCovers_build
-        have hSubSound : ∀ ax ∈ subData, Entails realDatatypeMap o [ax] := by
-          intro ax hax
-          by_cases hinc : opts.includeSubDataProperties = true
-          · simp only [hinc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hsd
-            have hTctxOK : TctxOK o tctx? := fun t ht a ha => ((hTctxCovers t ht).1 a ha).1
-            exact (materializeSubDataProps_sound hTctxOK hsd ax hax).1
-          · simp only [Bool.eq_false_iff.mpr hinc, Bool.not_false, ↓reduceIte, Option.some.injEq] at hsd
-            subst hsd; cases hax
+        obtain ⟨hSubSound, hSubComp⟩ := subDataStep_spec hsatReal hsd
         have hOutSound : ∀ ax ∈ filterAndSelectMaterialized opts o base.inferredAxioms subData,
             Entails realDatatypeMap o [ax] := by
           intro ax hax
@@ -532,8 +681,7 @@ theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List 
               (opts.includeAllSubDataProperties = true →
                 Axiom.subDataProperty r s ∈ o ++ filterAndSelectMaterialized opts o base.inferredAxioms subData) := by
           intro hinc r s hr hs hne hent
-          simp only [hinc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hsd
-          have hmemSD := materializeSubDataProps_complete hTctxCovers hsatReal hsd r s hr hs hne hent
+          have hmemSD := hSubComp hinc r s hr hs hne hent
           constructor
           · have hfs := filterAndSelectMaterialized_entails (dm := realDatatypeMap) (opts := opts)
               (asserted := o) (raw := base.inferredAxioms) (subData := subData)
@@ -554,7 +702,7 @@ theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List 
         | some r =>
           simp only [engRes?, habs] at heng
           cases heng
-          have hc := ABoxAbstraction.materializeWithAbstractionRuntime_complete ho habs
+          have hc := ABoxAbstraction.materializeWithAbstractionRuntime_complete habs
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_, hSubDataComp⟩
           · intro hopt a b ha hb hent
             exact entails_of_filterAndSelect (hc.2.2.1 hopt a b

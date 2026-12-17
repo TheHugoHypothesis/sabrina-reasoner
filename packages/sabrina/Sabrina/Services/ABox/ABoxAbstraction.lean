@@ -1652,14 +1652,13 @@ private theorem mem_of_contains_foldl_insert {α : Type} [BEq α] [Hashable α]
   · simp at hempty
   · exact hmem
 
-/-- Specification of `refineAndSolveSummary`: when it succeeds on a real-free ontology,
+/-- Specification of `refineAndSolveSummary`: when it succeeds,
     the returned summary partition is valid, `oS = abstractOntologyDedup part.apply o`,
     and both `hierS` and `realS` are consistent and exact under `realDatatypeMap`. -/
 theorem refineAndSolveSummary_spec {o : Ontology} {decls : List EntityDecl}
     {namedClasses : List IRI} {w : Nat} {aux : Option IRI} {strategy : Strategy}
     {maxRounds : Nat} {part0 part : SummaryPartition} {oS : Ontology} {declsS : List EntityDecl}
     {hierS : ClassHierarchy} {realS : RealizationResult} {enforceRatio : Bool}
-    (ho : o.realFree = true)
     (h : refineAndSolveSummary o decls namedClasses w aux strategy maxRounds part0 enforceRatio =
       some (part, oS, declsS, hierS, realS)) :
     SummaryValid part.apply o ∧
@@ -1708,9 +1707,7 @@ theorem refineAndSolveSummary_spec {o : Ontology} {decls : List EntityDecl}
               | true =>
                 simp only [hconRS, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
                 obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
-                have hoS : (abstractOntologyDedup pInit.apply o).realFree = true :=
-                  abstractOntologyDedup_realFree ho
-                have hAS : RealAgree (abstractOntologyDedup pInit.apply o) := RealAgree.of_realFree hoS
+                have hAS : RealAgree (abstractOntologyDedup pInit.apply o) := RealAgree.universal _
                 have hhS := classifyOntologyFastWithModelRuntime_correct hAS
                   (fun _ hm => by cases hm) hcls
                 simp only [Option.getD_some] at hhS
@@ -1725,7 +1722,6 @@ theorem refineAndSolveSummary_spec {o : Ontology} {decls : List EntityDecl}
 theorem realizeWithAbstractionRuntime_correct {o : Ontology} {decls : List EntityDecl}
     {w : Nat} {aux : Option IRI} {strategy : Strategy} {minInds maxRounds : Nat}
     {res : RealizationResult}
-    (ho : o.realFree = true)
     (h : realizeWithAbstractionRuntime o decls w aux strategy minInds maxRounds = some res) :
     res.consistent = true ∧
     Satisfiable realDatatypeMap o ∧
@@ -1743,9 +1739,9 @@ theorem realizeWithAbstractionRuntime_correct {o : Ontology} {decls : List Entit
     · simp [h1, h2] at h
     · simp only [h1, h2, ↓reduceIte, Option.bind_eq_some_iff] at h
       obtain ⟨⟨part, oS, declsS, hierS, realS⟩, href, tboxHier, htbox, exactHier, hcls, hreal⟩ := h
-      obtain ⟨hv, rfl, hhS, -, -, hRS⟩ := refineAndSolveSummary_spec ho href
-      have hA : RealAgree o := RealAgree.of_realFree ho
-      have hAT : RealAgree (tboxOf o) := RealAgree.of_realFree (tboxOf_realFree ho)
+      obtain ⟨hv, rfl, hhS, -, -, hRS⟩ := refineAndSolveSummary_spec href
+      have hA : RealAgree o := RealAgree.universal o
+      have hAT : RealAgree (tboxOf o) := RealAgree.universal (tboxOf o)
       have hhT := classifyOntologyFastWithModelRuntime_correct hAT
         (fun _ hm => by cases hm) htbox
       simp only [Option.getD_some] at hhT
@@ -1985,7 +1981,6 @@ theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
 theorem materializeWithAbstractionRuntime_sound {o : Ontology} {decls : List EntityDecl}
     {opts : Materialize.MaterializeOptions} {w : Nat} {aux : Option IRI} {strategy : Strategy}
     {minInds maxRounds : Nat} {res : Materialize.MaterializeResult}
-    (ho : o.realFree = true)
     (h : materializeWithAbstractionRuntime o decls opts w aux strategy minInds maxRounds = some res) :
     res.consistent = true ∧
     Satisfiable realDatatypeMap o ∧
@@ -2000,9 +1995,9 @@ theorem materializeWithAbstractionRuntime_sound {o : Ontology} {decls : List Ent
     · simp only [h1, h2, ↓reduceIte, Option.bind_eq_some_iff] at h
       obtain ⟨⟨part, oS, declsS, hierS, realS⟩, href, tboxHier, htbox, exactHier, hcls,
           exactReal, hreal, matS?, _, hmat⟩ := h
-      obtain ⟨hv, rfl, hhS, -, -, hRS⟩ := refineAndSolveSummary_spec ho href
-      have hA : RealAgree o := RealAgree.of_realFree ho
-      have hAT : RealAgree (tboxOf o) := RealAgree.of_realFree (tboxOf_realFree ho)
+      obtain ⟨hv, rfl, hhS, -, -, hRS⟩ := refineAndSolveSummary_spec href
+      have hA : RealAgree o := RealAgree.universal o
+      have hAT : RealAgree (tboxOf o) := RealAgree.universal (tboxOf o)
       have hhT := classifyOntologyFastWithModelRuntime_correct hAT
         (fun _ hm => by cases hm) htbox
       simp only [Option.getD_some] at hhT
@@ -2328,7 +2323,6 @@ private theorem checkPartitionAndSig_sound {o : Ontology} {decls : List EntityDe
 theorem materializeWithAbstractionRuntime_complete {o : Ontology} {decls : List EntityDecl}
     {opts : Materialize.MaterializeOptions} {w : Nat} {aux : Option IRI} {strategy : Strategy}
     {minInds maxRounds : Nat} {res : Materialize.MaterializeResult}
-    (ho : o.realFree = true)
     (h : materializeWithAbstractionRuntime o decls opts w aux strategy minInds maxRounds = some res) :
     res.consistent = true ∧
     res.assertionsComplete = true ∧
@@ -2373,11 +2367,11 @@ theorem materializeWithAbstractionRuntime_complete {o : Ontology} {decls : List 
     · simp only [h1, h2, ↓reduceIte, Option.bind_eq_some_iff] at h
       obtain ⟨⟨part, oS, declsS, hierS, realS⟩, href, tboxHier, htbox, exactHier, hcls,
           exactReal, hreal, matS?, hsumExtra, hmat⟩ := h
-      obtain ⟨hv, rfl, hhS, -, -, hRS⟩ := refineAndSolveSummary_spec ho href
+      obtain ⟨hv, rfl, hhS, -, -, hRS⟩ := refineAndSolveSummary_spec href
       have hcov : ∀ ax ∈ o, abstractAxiom part.apply ax ∈ abstractOntologyDedup part.apply o :=
         fun ax hax => mem_abstractOntologyDedup hax
-      have hA : RealAgree o := RealAgree.of_realFree ho
-      have hAT : RealAgree (tboxOf o) := RealAgree.of_realFree (tboxOf_realFree ho)
+      have hA : RealAgree o := RealAgree.universal o
+      have hAT : RealAgree (tboxOf o) := RealAgree.universal (tboxOf o)
       have hhT := classifyOntologyFastWithModelRuntime_correct hAT (fun _ hm => by cases hm) htbox
       simp only [Option.getD_some] at hhT
       have hH := classifyFromSummary_correct hv hcov hhS hhT hcls
