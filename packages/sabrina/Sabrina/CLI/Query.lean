@@ -138,7 +138,8 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       budgets := budgets ++ [spec]
       rest := tail
     | "--all-inferred" :: tail =>
-      cfg := { cfg with matOpts := { cfg.matOpts with includeAllSubClass := true, includeAllTypes := true } }
+      cfg := { cfg with matOpts := { cfg.matOpts with includeAllSubClass := true, includeAllTypes := true,
+                                                        includeAllSubObjectProperties := true } }
       rest := tail
     | flag :: _ =>
       return .error s!"unknown or incomplete CLI flag: {flag} (supported: --dl-profile <owl2-dl|owl2-dl-strict>, --strict-owl2dl, --swrl-profile <dl-safe|bounded-successor|swrltab>, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only, --strategy <preset>, --budget <key=value,...>, --trace)"

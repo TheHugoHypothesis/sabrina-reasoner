@@ -1439,6 +1439,8 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
             (fun (v, _) => v == .entailed)) with
       | .ok r => pure r
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)
+    -- Like `SubClassOf`, only direct `SubObjectPropertyOf` unless the full closure is asked for.
+    let freshInferred := Materialize.selectSubProperties opts closure.ontology freshInferred
     let finalOnt := if opts.includeAsserted then closure.ontology ++ freshInferred else freshInferred
     let finalRules := if opts.includeAsserted then closure.rules else []
     let rendered := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt closure.declarations
@@ -1461,7 +1463,7 @@ private def isMaterializeOptionsObj (j : Json) : Bool :=
   | .ok obj =>
     isOptionsObj j || obj.contains "format" || obj.contains "include_asserted" ||
     obj.contains "all_subclasses" || obj.contains "all_types" || obj.contains "all_inferred" ||
-    obj.contains "include_sub_object_properties" ||
+    obj.contains "include_sub_object_properties" || obj.contains "all_sub_object_properties" ||
     obj.contains "include_object_property_assertions" ||
     obj.contains "include_data_property_assertions" || obj.contains "include_same_individuals"
   | .error _ => false
@@ -1483,11 +1485,14 @@ private def parseMaterializeOptsObj (j : Json) (cliStrict : Bool) :
     opts := { opts with includeAsserted := ← v.getBool? }
   if let some v := obj.get? "all_inferred" then
     if ← v.getBool? then
-      opts := { opts with includeAllSubClass := true, includeAllTypes := true }
+      opts := { opts with includeAllSubClass := true, includeAllTypes := true,
+                          includeAllSubObjectProperties := true }
   if let some v := obj.get? "all_subclasses" then
     opts := { opts with includeAllSubClass := ← v.getBool? }
   if let some v := obj.get? "all_types" then
     opts := { opts with includeAllTypes := ← v.getBool? }
+  if let some v := obj.get? "all_sub_object_properties" then
+    opts := { opts with includeAllSubObjectProperties := ← v.getBool? }
   if let some v := obj.get? "include_sub_object_properties" then
     opts := { opts with includeSubObjectProperties := ← v.getBool? }
   if let some v := obj.get? "include_object_property_assertions" then

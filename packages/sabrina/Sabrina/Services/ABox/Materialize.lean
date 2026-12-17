@@ -210,6 +210,9 @@ structure MaterializeOptions where
   includeEquivalentClasses : Bool := true
   includeUnsatisfiable : Bool := true
   includeSubObjectProperties : Bool := true
+  /-- Write every entailed `SubObjectPropertyOf` between named properties, not only the direct
+      ones (`--all-inferred`). -/
+  includeAllSubObjectProperties : Bool := false
   includeDirectTypes : Bool := true
   includeAllTypes : Bool := false
   includeObjectPropertyAssertions : Bool := true
@@ -886,6 +889,43 @@ def materializeExtraRuntime (o : Ontology) (decls : List EntityDecl) (props inds
   let dat ← optPart opts.includeDataPropertyAssertions fun _ =>
     materializeDataAssertions o decls inds idx tctx? egoIdx? midx? closure? numWorkers
   return sub ++ obj ++ same ++ dat
+
+/-- The named pair of a `SubObjectPropertyOf` axiom between distinct named properties. -/
+def subPropPair : Axiom → Option (IRI × IRI)
+  | .subObjectProperty (.named r) (.named s) => if r == s then none else some (r, s)
+  | _ => none
+
+/-- Drop the indirect inferred `SubObjectPropertyOf` axioms, as `SubClassOf` keeps only direct
+    parents. Entailed pairs are those of `asserted` and `inferred`; `r ⊑ s` is indirect when a
+    property `t` equivalent to neither has `r ⊑ t ⊑ s`. Pairs inside an equivalence class
+    (`r ⊑ s` and `s ⊑ r`) are kept, so equivalent properties stay stated. Only removes axioms,
+    so every remaining one is still entailed. -/
+def directSubProperties (asserted inferred : List Axiom) : List Axiom :=
+  let closure : Std.HashSet (IRI × IRI) := (asserted ++ inferred).foldl (fun acc ax =>
+    match subPropPair ax with
+    | some p => acc.insert p
+    | none => acc) {}
+  let supers : Std.HashMap IRI (List IRI) :=
+    closure.fold (fun m (r, s) => m.alter r fun xs => some (s :: xs.getD [])) {}
+  let equiv (a b : IRI) : Bool := closure.contains (a, b) && closure.contains (b, a)
+  let indirect (r s : IRI) : Bool :=
+    !equiv r s && (supers.getD r []).any fun t =>
+      t != r && t != s && !equiv t r && !equiv t s && closure.contains (t, s)
+  inferred.filter fun ax => match subPropPair ax with
+    | some (r, s) => !indirect r s
+    | none => true
+
+/-- The inferred `SubObjectPropertyOf` axioms that `opts` asks for: all entailed ones under
+    `includeAllSubObjectProperties` (`--all-inferred`), otherwise the direct ones. -/
+def selectSubProperties (opts : MaterializeOptions) (asserted inferred : List Axiom) : List Axiom :=
+  if opts.includeAllSubObjectProperties then inferred else directSubProperties asserted inferred
+
+theorem mem_selectSubProperties {opts : MaterializeOptions} {asserted inferred : List Axiom}
+    {ax : Axiom} (h : ax ∈ selectSubProperties opts asserted inferred) : ax ∈ inferred := by
+  unfold selectSubProperties directSubProperties at h
+  split at h
+  · exact h
+  · exact (List.mem_filter.mp h).1
 
 /-- The inferred axioms not asserted in `o`, each once, in order. -/
 def freshAxioms (o : Ontology) (raw : List Axiom) : List Axiom :=

@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- **`--materialize` wrote indirect `SubObjectPropertyOf` axioms by default** ([#1](https://github.com/TheHugoHypothesis/sabrina-reasoner/issues/1)): the object-property hierarchy now follows the class hierarchy, with only direct super-properties by default and the full closure under `--all-inferred` (JSON option `all_sub_object_properties`). Only already-verified axioms are dropped (`Materialize.selectSubProperties`). `CLI_USAGE.md` lists what is written in each mode, including that inferred `SubDataPropertyOf` axioms are not materialized.
 - **Silently dropped RDF triples:** OWL 1 `owl:intersectionOf` / `unionOf` / `complementOf` / `oneOf` on a named class was not mapped (now `EquivalentClasses`, OWL 2 Mapping to RDF §3.2.5 backward compatibility), and 29 W3C runs were answered wrongly yet `lean_verified`. In lenient mode, any triple the mapping does not consume now sets `unmapped_triples` and `lean_verified: false`.
 - **`rdf:parseType="Literal"` values** are the exclusive canonical form of the content with in-scope namespaces (`canonicalizeXMLLiteralIn`), so equal XML literals compare equal (`miscellaneous-202/203/204`).
 - **Ontology header:** an `owl:Ontology` node used only as the object of `owl:priorVersion`, `owl:backwardCompatibleWith`, `owl:incompatibleWith` or `owl:imports` no longer names the document, which had broken import resolution (`miscellaneous-001`).

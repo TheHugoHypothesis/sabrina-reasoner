@@ -313,4 +313,23 @@ example (o q : Ontology) :
   -- `entails_real_iff_all`, `RealAgree.universal`, and `materializeOntologyRuntime_sound_all` apply unconditionally.
   !customRealOnt.realFree && !customRealOnt.realWider
 
+-- Issue #1: like `SubClassOf`, only direct `SubObjectPropertyOf` axioms are written unless the
+-- full closure is asked for (`--all-inferred`). Equivalent properties keep their pairs.
+private def subProp (r s : String) : Axiom := .subObjectProperty (.named (ex ++ r)) (.named (ex ++ s))
+
+#guard
+  let asserted := [subProp "p" "q", subProp "q" "r"]
+  let inferred := [subProp "p" "r", .subClassOf (.named (ex ++ "A")) (.named (ex ++ "C"))]
+  selectSubProperties {} asserted inferred == [.subClassOf (.named (ex ++ "A")) (.named (ex ++ "C"))] &&
+  selectSubProperties { includeAllSubObjectProperties := true } asserted inferred == inferred
+
+#guard
+  -- a ⊑ b ≡ b2 ⊑ c ⊑ e and a ⊑ d ⊑ e: the direct pairs are a ⊑ b, a ⊑ b2, b ⊑ c, b2 ⊑ c, a ⊑ d,
+  -- d ⊑ e, c ⊑ e and the equivalence pairs; a ⊑ c, a ⊑ e, b ⊑ e are indirect.
+  let asserted := [subProp "a" "b", subProp "b" "b2", subProp "b2" "b", subProp "b2" "c",
+    subProp "a" "d", subProp "d" "e", subProp "c" "e"]
+  let inferred := [subProp "a" "b2", subProp "b" "c", subProp "a" "c", subProp "a" "e",
+    subProp "b" "e", subProp "b2" "e"]
+  selectSubProperties {} asserted inferred == [subProp "a" "b2", subProp "b" "c"]
+
 end SabrinaTests.MaterializeTests

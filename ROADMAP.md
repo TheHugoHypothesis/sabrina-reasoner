@@ -110,6 +110,7 @@ References are to be checked against the literature before they are cited.
 ## Known issues
 
 - **Data-literal disjunctions in the tableau:** grounded DL-safe SWRL instances (`{a} ⊓ ∃p.D ⊓ q=v ⊑ C`) become disjunctions over data constraints at one node, which `E-TAB` explores branch by branch until its budget runs out, while the exact data solver answers in milliseconds (W3C gate `SWRL-001`: 19.6 s, of which two tableau runs take 6.4 s each). Candidate `H-DATA`: propagate data constraints before splitting, or route such problems to the exact solver first.
+- **No inferred `SubDataPropertyOf` in `--materialize`:** the entailment-by-consistency reduction (`negateQueryBranches`) has no case for data-property inclusion, because refuting `d1 ⊑ d2` needs a value in `d1` but not in `d2`, which no class expression states. Needs a proved negation through a fresh data value or a direct data-role hierarchy decision (told closure plus a model check).
 - 3 modern OBO classification timeouts at 60 s (`pato`, `uberon-ext`, `go-plus`; Konclude also times out).
 - 4 `UNSUPPORTED` in the full ORE 2015 corpus (`ore_ont_10860`: SWRLTab class variables under `dl-safe`, Konclude also fails; `ore_ont_9600`, `ore_ont_13129`, `ore_ont_12955`: outside exact classification fragment).
 - Lean 4.36's `grind` emitted an ill-typed proof term in `Termination/Unraveling.lean` (worked around with an explicit case split; not yet reported upstream).

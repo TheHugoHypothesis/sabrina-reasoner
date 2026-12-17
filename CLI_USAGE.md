@@ -50,7 +50,7 @@ SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrin
 | `-o <file>` / `--output <file>` | With `--materialize`: write rendered ontology to `<file>` and print JSON metadata to `stdout`. Omit to print the rendered ontology directly to `stdout`. |
 | `--format <ofn\|ttl\|rdfxml>` | With `--materialize`: force output serialization format (otherwise inferred from `-o` extension or input file). |
 | `--inferred-only` | With `--materialize`: omit asserted axioms and output only inferred axioms. |
-| `--all-inferred` | With `--materialize`: include full transitive `SubClassOf` and `ClassAssertion` closure instead of direct parents/types only. |
+| `--all-inferred` | With `--materialize`: include the full transitive `SubClassOf`, `SubObjectPropertyOf` and `ClassAssertion` closure instead of direct parents, direct super-properties and direct types only. |
 | `--types-only` | With `--materialize`: omit object and data property assertions (class assertions, sameAs and sub-properties only; comparable to realization in other reasoners). |
 | `--strategy <preset>` | With `--classify` / `--materialize`: which engines may run. `default` (all), `horn-only`, `saturation-only`, `coupled-only`, `tableau-only`. The exact tableau always stays as the complete final fallback, so every preset gives the same answer; only speed differs. A non-default strategy is echoed as `"strategy"` in the JSON response. |
 | `--trace` | Print structured stage events as JSON lines on `stderr` (`{"trace":"coupled.saturate","ms":391,...}`): read, parse, each engine attempt, every stage of the coupled classifier, materialization, rendering. Does not change the answer or `stdout`. For deeper diagnostics see `sabrina-dev` (`stages`, `materialize`, `saturation`, `critical`, `class`, `realfree`). |
@@ -149,12 +149,27 @@ jq '.classification.equivalences' classified.json
 # Inferred axioms only (great for diffing what the reasoner added):
 "$SABRINA" --materialize my_ontology.ttl --inferred-only --format ttl -o inferred_only.ttl
 
-# Full transitive SubClassOf and ClassAssertion closure:
+# Full transitive SubClassOf, SubObjectPropertyOf and ClassAssertion closure:
 "$SABRINA" --materialize my_ontology.ttl --all-inferred -o full_closure.owl
 
 # With an import catalog, printing directly to stdout:
 "$SABRINA" --catalog catalog-v001.xml --materialize main.ttl --inferred-only --format ofn
 ```
+
+#### What is written
+
+| Inferred axioms | Default | `--all-inferred` |
+|---|---|---|
+| `SubClassOf` between named classes | direct superclasses | all entailed |
+| `EquivalentClasses`, unsatisfiable classes (`SubClassOf(C owl:Nothing)`) | yes | yes |
+| `SubObjectPropertyOf` between named object properties | direct super-properties | all entailed |
+| `ClassAssertion` | direct types | all entailed types |
+| `ObjectPropertyAssertion`, `DataPropertyAssertion` (omitted by `--types-only`), `SameIndividual` | all entailed | all entailed |
+| `SubDataPropertyOf` | asserted only | asserted only |
+
+A super-property `s` of `r` is direct when no third property `t`, equivalent to neither, has `r ⊑ t ⊑ s`; this matches what ROBOT's `reason` writes with its `SubObjectProperty` axiom generator. Equivalent object properties are written as `SubObjectPropertyOf` in both directions. Inferred `SubDataPropertyOf` axioms are not materialized yet: the data-property hierarchy is not among the entailments SABRINA decides with a certificate.
+
+In `sabrina-materialize-v1` JSON requests, the options object takes `"all_inferred"` (all three closures), `"all_subclasses"`, `"all_types"`, `"all_sub_object_properties"`, and `"include_asserted"`, `"include_sub_object_properties"`, `"include_object_property_assertions"`, `"include_data_property_assertions"`, `"include_same_individuals"` (booleans).
 
 ---
 
