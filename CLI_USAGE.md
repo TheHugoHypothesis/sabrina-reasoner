@@ -4,18 +4,31 @@ Practical reference for running **SABRINA** from the command line on OWL 2 DL on
 
 ---
 
-## 1. Binaries & Quick Setup
+## 1. Building & Binaries
 
-Both binaries are native Linux executables that run **directly on your host** (no container needed to execute them):
-
-- **One-shot CLI:** `sabrina-reasoner/.lake/build/bin/sabrina-query`
-- **Incremental session server:** `sabrina-reasoner/.lake/build/bin/sabrina-session`
-
-For convenience in your terminal session, set short variables or aliases:
+Build from the repository root with Lean's `lake` (the toolchain is pinned in `lean-toolchain`):
 
 ```bash
-SABRINA="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrina-reasoner/.lake/build/bin/sabrina-query"
-SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrina-reasoner/.lake/build/bin/sabrina-session"
+cd sabrina-reasoner
+lake build                        # sabrina-query, sabrina-session, sabrina-dev
+lake build sabrina-diff-rdfxml    # optional parser self-check
+```
+
+The executables are native binaries in `.lake/build/bin/` and run directly on the host. Linux is the supported platform; prebuilt Windows and macOS builds are planned (`ROADMAP.md`).
+
+| Binary | Purpose |
+|---|---|
+| `sabrina-query` | One-shot CLI: classify, materialize, explain, saturation report, and JSON requests on `stdin` (§3, §4). |
+| `sabrina-session` | Incremental session server over JSON lines (Pattern 7). |
+| `sabrina-dev` | Developer diagnostics; produces no answers (Pattern 8). |
+| `sabrina-diff-rdfxml` | Checks that the fast RDF/XML parser agrees with the reference parser on given files. |
+
+Set short variables for the examples below (paths relative to the repository root; quote them if your path has spaces):
+
+```bash
+SABRINA="$PWD/.lake/build/bin/sabrina-query"
+SABRINA_SESSION="$PWD/.lake/build/bin/sabrina-session"
+SABRINA_DEV="$PWD/.lake/build/bin/sabrina-dev"
 ```
 
 ---
@@ -42,7 +55,7 @@ SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrin
 | Flag | Description |
 |---|---|
 | `--classify <file>` | Classify the ontology (consistency, unsatisfiable classes, full subsumption hierarchy, equivalences, direct parents). |
-| `--saturation-report <file>` | Run the experimental V2 TBox saturation and print diagnostic counts and timings as JSON. With `-o`, also write a TSV of source classes, statuses, and proposed subsumers. |
+| `--saturation-report <file>` | Run the saturation graph (the engine behind `--strategy saturation-only`) on every named class and print diagnostic counts and timings as JSON (`sabrina-saturation-report-v1`). With `-o`, also write a TSV of source classes, statuses, and proposed subsumers. A diagnostic, not an answer. |
 | `--summary-only` | With `--classify`: print only counts & verdict instead of the full class/subsumption arrays. |
 | `--workers <n>` | Parallel worker threads (default: `8`; e.g., `--workers 16` on an 8-core / 16-thread CPU). |
 | `--profile-pairs` | With `--classify`: emit per-pair residual candidate & settlement diagnostics on `stderr`. |
@@ -63,7 +76,7 @@ SABRINA_SESSION="/home/elliot/Desktop/God Ex Machina/00 Workbook/BFO Lean/sabrin
 | `--dl-profile <owl2-dl\|owl2-dl-strict>` | How the OWL part is read (§3.1). Default `owl2-dl`. |
 | `--strict-owl2dl` | Alias for `--dl-profile owl2-dl-strict`: enforce strict W3C OWL 2 DL syntax, declarations, and global restrictions. |
 | `--swrl-profile <dl-safe\|bounded-successor\|swrltab>` | How SWRL rules are read (§3.1). Default `dl-safe`. |
-| *(no file flag; reads `stdin`)* | Accept a JSON array request (`sabrina-ofn-query-v1`, `sabrina-classify-v1`, `sabrina-realize-v1`, `sabrina-materialize-v1`, `sabrina-explain-v1`). Classify and materialize requests accept a `"strategy"` object in their options object, e.g. `{"strategy": {"preset": "horn-only", "coupled": {"sat": 6000}, "engines": {"saturation": true}}}`; field names are those of the echoed `"strategy"` response object. |
+| *(no file flag; reads `stdin`)* | Accept a JSON array request (`sabrina-ofn-query-v1`, `sabrina-classify-v1`, `sabrina-realize-v1`, `sabrina-materialize-v1`, `sabrina-explain-v1`, and the low-level `sabrina-sroiqd-query-v1` and `sabrina-data-consistency-v1`, see Pattern 5b). Classify and materialize requests accept a `"strategy"` object in their options object, e.g. `{"strategy": {"preset": "horn-only", "coupled": {"sat": 6000}, "engines": {"saturation": true}}}`; field names are those of the echoed `"strategy"` response object. |
 
 ### 3.1 DL and SWRL profiles
 
@@ -83,7 +96,7 @@ Under `dl-safe` and `bounded-successor`, a SWRLTab built-in is rejected by name 
 
 ## 4. Common Usage Patterns
 
-### Inspect V2 saturation
+### Inspect the saturation graph
 
 ```bash
 "$SABRINA" --saturation-report input.ofn -o saturation.tsv
@@ -169,7 +182,9 @@ jq '.classification.equivalences' classified.json
 
 A super-property `s` of `r` is direct when no third property `t`, equivalent to neither, has `r ⊑ t ⊑ s`; this matches what ROBOT's `reason` writes with its `SubObjectProperty` axiom generator. The same definition applies to data properties. Equivalent properties are written as sub-property axioms in both directions, and an empty data property (one below `owl:bottomDataProperty`) is below every named data property. Every `SubDataPropertyOf` written is decided exactly: `r ⊑ s` is refuted through a fresh data property below `r`, disjoint from `s`, with a value (`subData_branches_sat_iff`), and `Materialize.materializeSubDataProps_sound` proves each output entailed. Dropping indirect sub-properties loses nothing: the asserted axioms plus the default output entail the full closure (`Materialize.selectSubProperties_entails`).
 
-The response field `assertions_complete` is `true` when the object and data property assertions are proved complete: every entailed assertion between named individuals is written, a data value up to a literal with the same value (`CoupledMaterialize.coupledMaterializeWith_assertions_complete`). It is `false` when that proof did not apply (for example, outside the coupled engine), not when an assertion is known to be missing.
+**What is proved about the output.** Every written axiom is entailed. On every consistent run without rules, the asserted axioms plus the output also entail every entailed `SubClassOf`, `ClassAssertion` (over the named classes and individuals), `SubObjectPropertyOf`, `SubDataPropertyOf` and `SameIndividual` axiom, whichever engine answered (`Materialize.materializeRuleFreePipeline_sound_complete`); under `--all-inferred` the sub-data-properties are written in full. With DL-safe rules, the same holds under the rules (`Materialize.materializeDLSafeSWRL_sound_complete`) on every run of the proved pipeline: it needs exact concrete grounding, and declines when a sub-data-property pair read by a data rule cannot be decided; an earlier route then answers. `ROADMAP.md` lists the remaining gaps.
+
+The response field `assertions_complete` is `true` when the object and data property assertions are also proved complete: every entailed assertion between named individuals is written, a data value up to a literal with the same value. The coupled and ABox-abstraction engines set it when their checks pass. It is `false` when that proof did not apply (for example, on the runtime fallback engine), not when an assertion is known to be missing.
 
 In `sabrina-materialize-v1` JSON requests, the options object takes `"all_inferred"` (all three closures), `"all_subclasses"`, `"all_types"`, `"all_sub_object_properties"`, `"all_sub_data_properties"`, and `"include_asserted"`, `"include_sub_object_properties"`, `"include_sub_data_properties"`, `"include_object_property_assertions"`, `"include_data_property_assertions"`, `"include_same_individuals"` (booleans).
 
@@ -274,6 +289,17 @@ print(p.stdout)
 
 ---
 
+### Pattern 5b: Low-level requests
+
+Two request formats bypass the OWL front end and take structured JSON directly:
+
+- `sabrina-sroiqd-query-v1`: the unified SROIQ(D) engine, for consistency and class-inclusion entailment over object, nominal, ABox and datatype constructs.
+- `sabrina-data-consistency-v1`: data-only ontologies (data properties, datatypes, literals and facets). Without a certificate it solves and returns a checked one; with a `certificate` field it only checks it (`REJECTED_CERTIFICATE` if the check fails).
+
+They are used by the tests and benchmarks; most users want `sabrina-ofn-query-v1`.
+
+---
+
 ### Pattern 6: ABox Realization (`sabrina-realize-v1`)
 
 Computes direct and inferred class types for every named individual in an ontology:
@@ -331,6 +357,27 @@ Modes: `el-incremental` when the TBox is EL++, has no rules, and every assertion
 
 ---
 
+### Pattern 8: Developer diagnostics (`sabrina-dev`)
+
+Nothing here produces answers. Each mode drives the normal pipeline with tracing on, or runs one untrusted search to show why it does or does not finish.
+
+| Command | Shows |
+|---|---|
+| `sabrina-dev stages <file> [sabrina-query flags]` | Stage timings of a classification (JSON lines on `stderr`). |
+| `sabrina-dev materialize <file> [flags]` | The same for `--materialize` (output discarded unless `-o`). |
+| `sabrina-dev saturation <file> [-o <tsv>]` | Global saturation report (critical classes, timings). |
+| `sabrina-dev critical <file> [--limit n]` | Named classes the saturation leaves critical. |
+| `sabrina-dev class <file> <class IRI> [--steps n]` | Coupled search for one class at growing budgets. |
+| `sabrina-dev certify <file>` | Which closure checks reject the base saturation. |
+| `sabrina-dev critabox <file>` | Critical-ABox model candidates and why their grafts fail (`SABRINA_DEV_INDS`, `SABRINA_DEV_PAIRS`, `SABRINA_DEV_CLASSES` refine it). |
+| `sabrina-dev pair <file> <A IRI> <B IRI>` | SAT search and refutation prover on `A ⊓ ¬B` at growing budgets. |
+| `sabrina-dev concepts <file> <id>...` | Interned concepts by id. |
+| `sabrina-dev paths <file> [--sat]` | Role-chain automaton and path-fact diagnostics. |
+| `sabrina-dev realfree <file> [catalog]` | Axioms that keep answers from carrying over to `owl:real` semantics. |
+| `sabrina-dev elnorm <file>` | EL++ normalization of the EL axioms: fold vs. freshness-check time. |
+
+---
+
 ## 5. Verdicts & Exit Codes
 
 Every `sabrina-query` response includes `"verdict"` and `"lean_verified"` (session responses use `"ok"` plus a `"verdict"` on verdict-bearing commands):
@@ -348,7 +395,7 @@ Every `sabrina-query` response includes `"verdict"` and `"lean_verified"` (sessi
 | `EXPLAINED` | Minimal justification(s) computed for inconsistency or entailment. |
 | `NOT_ENTAILED` | With `--explain --query`: the queried axiom is not entailed. |
 | `UNKNOWN` | Undecided: a SROIQ(D) search with user-given limits (`max_worlds` / `max_steps`) in `sabrina-ofn-query-v1` or `sabrina-session` ran out. Not a certified answer. |
-| `REJECTED` | An engine produced evidence that the Kernel checker refused; nothing is reported as true. Please report it. |
+| `REJECTED` | An engine produced evidence that the Kernel checker refused; nothing is reported as true. Please report it. (`REJECTED_CERTIFICATE` in `sabrina-data-consistency-v1`: a supplied certificate failed.) |
 | `UNSUPPORTED` | Parse error, invalid flag or profile, strict-profile violation, a built-in without semantics in the chosen SWRL profile, or input outside the admitted fragment (check `"reason"`). |
 
 `"real_semantics_certified"` says which datatype semantics a verified answer holds under. When it is `true`, the answer is exact under the OWL 2 datatype map, including the real numbers in `owl:real` (`realDatatypeMap`), with the SWRL built-ins `realBuiltinSem`. This holds when the ontology names no `owl:real` atom, uses `owl:topDataProperty` only as a superproperty, has only DL-safe rules whose built-ins occur in bodies and whose data variables are each bound, either as the value of a body data property atom (other than `owl:topDataProperty`) or as the output (first argument) of a functional built-in such as `swrlb:add`, or of `swrlb:equal`, whose other arguments are bound. The query (in entailment requests) satisfies the same conditions. Datatype definitions are allowed when there are no rules: they are unfolded first, and the unfolded ontology and query must satisfy the conditions (acyclic definitions of non-built-in datatypes). The check is a linear pass over the axioms (≤ 9 ms on 344k axioms). Without rules, `owl:real` atoms are also allowed for consistency, classification, realization and entailment queries of the form `SubClassOf(:A :B)` or `ClassAssertion(:A :a)`, when the wider data encoding of the normalized ontology succeeds (it runs only when the check above fails; ≤ 1 ms on `ore_ont_9240`). Explanations (`--explain`) of rule-free ontologies are certified on every input, `owl:real` included, and so are rule-free entailment queries answered by the exact query engines (`decision_basis` `sroiqd-extended-query-v1`, or the exact real/wider query solver). Materialization and the session keep the check above. When it is `false`, a verified answer is exact under `datatypeMap`, which differs from OWL 2 only on irrational values of `owl:real`. `sabrina-dev realfree <file> [catalog]` lists the axioms that fail the check. `sabrina-session` reports the flag on `load_tbox` and in the status response.
