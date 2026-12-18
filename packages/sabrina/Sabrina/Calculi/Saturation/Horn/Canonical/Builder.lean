@@ -55,52 +55,6 @@ def mkCBModel (nc : Array (Std.HashSet IRI)) (edges : Array (IRI × Nat × Nat))
   return { numNodes := n, nodeClasses := nc, outAdj := oa, inAdj := ia,
            clsNodes := clsNodes, roleOutNodes := roleOut, roleInNodes := roleIn }
 
-/-- Insert `v` into a strictly ascending array, keeping it strictly ascending. -/
-def insertSortedNat (xs : Array Nat) (v : Nat) : Array Nat := Id.run do
-  let mut lo := 0
-  let mut hi := xs.size
-  for _ in [0:64] do
-    if lo < hi then
-      let mid := (lo + hi) / 2
-      if xs[mid]! < v then lo := mid + 1 else hi := mid
-  if lo < xs.size && xs[lo]! == v then return xs
-  return (xs.extract 0 lo).push v ++ xs.extract lo xs.size
-
-/-- Extend `base` by the node classes `nc` (whose first `base.numNodes` entries are `base`'s,
-    plus any changes at nodes in `recheck`) and the edges `edges[start:]`, rebuilding only the
-    entries those edges and classes touch. Untouched entries stay shared with `base`, so
-    `checkCBExtension` recognises them as unchanged at pointer speed, and building costs time
-    in proportion to the change. Untrusted: the model checker decides. -/
-def extendCBModel (base : CBCanonicalModel) (nc : Array (Std.HashSet IRI))
-    (edges : Array (IRI × Nat × Nat)) (start : Nat) (recheck : List Nat := []) :
-    CBCanonicalModel := Id.run do
-  let n := nc.size
-  let n0 := base.numNodes
-  if n < n0 || base.outAdj.size != n0 || base.inAdj.size != n0 then return mkCBModel nc edges
-  let mut oa := base.outAdj
-  let mut ia := base.inAdj
-  for _ in [n0:n] do
-    oa := oa.push {}
-    ia := ia.push {}
-  let mut roleOut := base.roleOutNodes
-  let mut roleIn := base.roleInNodes
-  for i in [start:edges.size] do
-    let (r, u, v) := edges[i]!
-    if u < n && v < n then
-      oa := oa.modify u fun mp => mp.alter r (fun o => some (insertSortedNat (o.getD #[]) v))
-      ia := ia.modify v fun mp => mp.alter r (fun o => some (insertSortedNat (o.getD #[]) u))
-      roleOut := roleOut.alter r (fun o => some (insertSortedNat (o.getD #[]) u))
-      roleIn := roleIn.alter r (fun o => some (insertSortedNat (o.getD #[]) v))
-  let mut clsNodes := base.clsNodes
-  for u in recheck ++ List.range' n0 (n - n0) do
-    if u < n then
-      let old := if u < n0 then base.nodeClasses.getD u {} else {}
-      for c in nc[u]! do
-        if !old.contains c then
-          clsNodes := clsNodes.alter c (fun o => some (insertSortedNat (o.getD #[]) u))
-  return { numNodes := n, nodeClasses := nc, outAdj := oa, inAdj := ia, clsNodes := clsNodes,
-           roleOutNodes := roleOut, roleInNodes := roleIn }
-
 /-- All edges of a model as `(role, source, target)`. -/
 def CBCanonicalModel.edgeList (m : CBCanonicalModel) : Array (IRI × Nat × Nat) := Id.run do
   let mut out : Array (IRI × Nat × Nat) := #[]
