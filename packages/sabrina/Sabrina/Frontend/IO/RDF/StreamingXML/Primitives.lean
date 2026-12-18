@@ -127,8 +127,10 @@ def detectSyntaxFast (input : String) : InputSyntax := Id.run do
 
 private structure BaseInfo where
   raw : IRI
+  /-- The base without its fragment: what the empty reference and `#frag` resolve against. -/
   noFrag : String
-  schemeAuth : String
+  /-- The base's scheme, authority and merged directory path, dot segments removed: a single
+      path segment `seg` resolves to `dir ++ seg` (RFC 3986 §5.2.2–5.2.4). -/
   dir : String
 
 private def hasSchemeFast (s : String) : Bool := Id.run do
@@ -146,56 +148,35 @@ private def hasSchemeFast (s : String) : Bool := Id.run do
     i := i + 1
   return false
 
-private def makeBaseInfo (base : IRI) : BaseInfo := Id.run do
-  let len := base.utf8ByteSize
-  -- Find '#'
-  let mut hashPos := len
+private def makeBaseInfo (base : IRI) : BaseInfo :=
+  let b := IRIRef.parse base
+  { raw := base
+    noFrag := { b with fragment := none }.toString
+    dir := { b with path := removeDotSegments (mergePaths b ""), query := none,
+                    fragment := none }.toString }
+
+/-- A single path segment other than `.` and `..`: no `/`, `?` or `#`. -/
+private def isPlainSegment (s : String) : Bool := Id.run do
+  let len := s.utf8ByteSize
+  if s == "." || s == ".." then return false
   let mut i := 0
   while i < len do
-    if byteAt base i == 0x23 then hashPos := i; break
+    let b := byteAt s i
+    if b == 0x2F || b == 0x3F || b == 0x23 then return false
     i := i + 1
-  let noFrag := if hashPos == len then base else rawExtract base 0 hashPos
-  -- Find '?' before '#'
-  let mut qPos := hashPos
-  i := 0
-  while i < hashPos do
-    if byteAt base i == 0x3F then qPos := i; break
-    i := i + 1
-  -- Last '/' in [0, qPos)
-  let mut lastSlash : Option Nat := none
-  i := 0
-  while i < qPos do
-    if byteAt base i == 0x2F then lastSlash := some i
-    i := i + 1
-  let dir := match lastSlash with
-    | some idx => rawExtract base 0 (idx + 1)
-    | none => rawExtract base 0 qPos
-  -- Find "://"
-  let mut schemeAuth := ""
-  i := 0
-  while i + 2 < len do
-    if byteAt base i == 0x3A && byteAt base (i + 1) == 0x2F && byteAt base (i + 2) == 0x2F then
-      let mut j := i + 3
-      while j < len && byteAt base j != 0x2F do
-        j := j + 1
-      schemeAuth := rawExtract base 0 j
-      break
-    i := i + 1
-  return { raw := base, noFrag, schemeAuth, dir }
+  return true
 
+/-- `resolveIRI` (RFC 3986 §5.2), with byte-level shortcuts for the common references:
+    absolute IRIs, `#frag`, the empty reference and a single path segment. -/
 @[inline] def resolveIRIFast (base? : Option BaseInfo) (ref : String) : IRI :=
   if hasSchemeFast ref then ref
   else match base? with
   | none => ref
   | some b =>
-    let len := ref.utf8ByteSize
-    if len == 0 then b.noFrag
-    else
-      let b0 := byteAt ref 0
-      if b0 == 0x23 then b.noFrag ++ ref -- '#'
-      else if b0 == 0x2F then -- '/'
-        if b.schemeAuth.isEmpty then ref else b.schemeAuth ++ ref
-      else b.dir ++ ref
+    if ref.utf8ByteSize == 0 then b.noFrag
+    else if byteAt ref 0 == 0x23 then b.noFrag ++ ref -- '#'
+    else if isPlainSegment ref then b.dir ++ ref
+    else resolveIRI (some b.raw) ref
 
 /-! ### 4. Fast Byte-Level XML Entity Unescaping -/
 

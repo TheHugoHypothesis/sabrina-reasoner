@@ -182,39 +182,95 @@ private def hasScheme (s : String) : Bool :=
       | ch :: tl => (ch.isAlphanum || ch == '+' || ch == '-' || ch == '.') && go tl
     go rest
 
-private def stripFragment (s : String) : String :=
-  match s.splitOn "#" with
-  | h :: _ => h
-  | [] => s
+/-- The five components of an IRI reference (RFC 3986 §3, Appendix B): scheme, authority,
+    path, query and fragment, each absent or present (possibly empty). -/
+structure IRIRef where
+  scheme : Option String
+  authority : Option String
+  path : String
+  query : Option String
+  fragment : Option String
 
-private def baseDir (base : String) : String :=
-  let noFrag := stripFragment base
-  let noQuery := match noFrag.splitOn "?" with | h :: _ => h | [] => noFrag
-  let rev := noQuery.toList.reverse
-  match rev.dropWhile (· != '/') with
-  | [] => noQuery
-  | kept => String.ofList kept.reverse
+/-- Split an IRI reference into its components, as the regular expression of RFC 3986
+    Appendix B does. -/
+def IRIRef.parse (s : String) : IRIRef :=
+  let cs := s.toList
+  let (pre, afterPre) := cs.span (fun c => c != ':' && c != '/' && c != '?' && c != '#')
+  let validScheme := match pre with
+    | c :: tl => c.isAlpha && tl.all (fun ch => ch.isAlphanum || ch == '+' || ch == '-' || ch == '.')
+    | [] => false
+  let (scheme, rest) := match afterPre with
+    | ':' :: tl => if validScheme then (some (String.ofList pre), tl) else (none, cs)
+    | _ => (none, cs)
+  let (authority, rest) := match rest with
+    | '/' :: '/' :: tl =>
+      let (a, r) := tl.span (fun c => c != '/' && c != '?' && c != '#')
+      (some (String.ofList a), r)
+    | _ => (none, rest)
+  let (path, rest) := rest.span (fun c => c != '?' && c != '#')
+  let (query, rest) := match rest with
+    | '?' :: tl =>
+      let (q, r) := tl.span (· != '#')
+      (some (String.ofList q), r)
+    | _ => (none, rest)
+  let fragment := match rest with
+    | '#' :: tl => some (String.ofList tl)
+    | _ => none
+  { scheme, authority, path := String.ofList path, query, fragment }
 
-private def schemeAuthority (base : String) : String :=
-  match base.splitOn "://" with
-  | sch :: rest :: _ =>
-    let auth := match rest.splitOn "/" with | a :: _ => a | [] => rest
-    s!"{sch}://{auth}"
-  | _ => ""
+/-- Recompose an IRI from its components (RFC 3986 §5.3). -/
+def IRIRef.toString (r : IRIRef) : String :=
+  (r.scheme.map (· ++ ":")).getD "" ++ (r.authority.map ("//" ++ ·)).getD "" ++ r.path ++
+    (r.query.map ("?" ++ ·)).getD "" ++ (r.fragment.map ("#" ++ ·)).getD ""
 
-/-- Resolve a possibly relative IRI reference against an optional base IRI per RFC 3986. -/
+/-- Remove `.` and `..` segments from a path (RFC 3986 §5.2.4), working on segments: a path is
+    the `/`-separated list of its segments, and the result keeps a leading `/` and, when the
+    last segment was `.` or `..`, a trailing one. -/
+def removeDotSegments (path : String) : String :=
+  if path.isEmpty then path else
+  let segs := path.splitOn "/"
+  let absolute := path.startsWith "/"
+  let segs := if absolute then segs.drop 1 else segs
+  let last := segs.getLastD ""
+  let trailing := last == "." || last == ".."
+  let out := segs.foldl (fun (acc : Array String) seg =>
+    if seg == "." then acc
+    else if seg == ".." then acc.pop
+    else acc.push seg) #[]
+  let body := "/".intercalate out.toList
+  let body := if trailing && !out.isEmpty then body ++ "/" else body
+  if absolute then "/" ++ body else body
+
+/-- Merge a relative-path reference with the base path (RFC 3986 §5.2.3). -/
+def mergePaths (base : IRIRef) (ref : String) : String :=
+  if base.authority.isSome && base.path.isEmpty then "/" ++ ref
+  else
+    let rev := base.path.toList.reverse
+    match rev.dropWhile (· != '/') with
+    | [] => ref
+    | kept => String.ofList kept.reverse ++ ref
+
+/-- Resolve a relative IRI reference against an optional base IRI, as RFC 3986 §5.2.2 does
+    ("strict" parser: a reference with a scheme is taken as it is written). Without a base a
+    relative reference is kept unchanged. -/
 def resolveIRI (base? : Option IRI) (ref : String) : IRI :=
   if hasScheme ref then ref
   else match base? with
   | none => ref
-  | some base =>
-    if ref.isEmpty then stripFragment base
-    else if ref.startsWith "#" then stripFragment base ++ ref
-    else if ref.startsWith "/" then
-      let sa := schemeAuthority base
-      if sa.isEmpty then ref else sa ++ ref
-    else
-      baseDir base ++ ref
+  | some baseStr =>
+    let b := IRIRef.parse baseStr
+    let r := IRIRef.parse ref
+    let t : IRIRef :=
+      if r.authority.isSome then
+        { r with scheme := b.scheme, path := removeDotSegments r.path }
+      else if r.path.isEmpty then
+        { b with query := if r.query.isSome then r.query else b.query, fragment := r.fragment }
+      else if r.path.startsWith "/" then
+        { b with path := removeDotSegments r.path, query := r.query, fragment := r.fragment }
+      else
+        { b with path := removeDotSegments (mergePaths b r.path), query := r.query,
+                 fragment := r.fragment }
+    t.toString
 
 /-! ### Verified RDF List Encoding & Decoding -/
 

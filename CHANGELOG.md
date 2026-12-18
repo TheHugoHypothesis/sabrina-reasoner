@@ -19,10 +19,13 @@
 - `sabrina-dev parse` prints a document's canonical parsed ontology, with either reader. `sabrina-dev graph` prints its RDF graph as N-Triples. `sabrina-dev render` writes a document with the `--materialize` writers.
 - `parseTurtle` and `parseRDFXML` take an optional base IRI. A document without `@base` or `xml:base` resolves relative IRIs against it.
 
+### Fixed
+
+- **Relative IRI resolution now follows RFC 3986 §5.2** in the Turtle reader and both RDF/XML readers. Before, `.` and `..` segments were kept, `//host/x` was read as a path, `?q` was resolved against the directory, and a base with an empty path (`http://example.org`) dropped the `/`. Documents with such relative IRIs named different entities than they denote. Found by the parser conformance gates; seven W3C RDF tests now pass.
+
 ### Known issues
 
 - The gates found wrong parses:
-  - relative IRI resolution does not follow RFC 3986;
   - the RDF/XML reader does not number `rdf:li`;
   - it does not reify `rdf:ID` statements.
 

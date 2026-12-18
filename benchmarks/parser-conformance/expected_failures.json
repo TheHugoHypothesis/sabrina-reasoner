@@ -1,10 +1,6 @@
 {
   "_comment": "Known parser conformance failures, each with its class (wrong-parse, readers-disagree, accepts-invalid, wrong-rejection, wrong-output, suite-error) and reason. rdf_tests.py and owl_cross_syntax.py fail on any failure not listed here and on any listed entry that passes. roundtrip.py leaves the listed features out of its generated documents and probes each on its own; it fails when a probe no longer fails.",
   "rdf-turtle": {
-    "IRI-resolution-01": "wrong-parse: relative IRI resolution does not follow RFC 3986 §5.2 (dot segments kept, network-path references and bases with an empty path resolved wrongly)",
-    "IRI-resolution-02": "wrong-parse: relative IRI resolution does not follow RFC 3986 §5.2 (dot segments kept, network-path references and bases with an empty path resolved wrongly)",
-    "IRI-resolution-07": "wrong-parse: relative IRI resolution does not follow RFC 3986 §5.2 (dot segments kept, network-path references and bases with an empty path resolved wrongly)",
-    "IRI-resolution-08": "wrong-parse: relative IRI resolution does not follow RFC 3986 §5.2 (dot segments kept, network-path references and bases with an empty path resolved wrongly)",
     "labeled_blank_node_with_PN_CHARS_BASE_character_boundaries": "wrong-rejection: blank-node labels with non-ASCII PN_CHARS or an inner '.' rejected",
     "labeled_blank_node_with_non_leading_extras": "wrong-rejection: blank-node labels with non-ASCII PN_CHARS or an inner '.' rejected",
     "percent_escaped_localName": "wrong-rejection: %-escapes in local names (PLX) rejected",
@@ -98,10 +94,7 @@
     "rdfms-syntax-incomplete-error003": "accepts-invalid: rdf:nodeID values that are not XML NCNames accepted",
     "rdfms-syntax-incomplete-test004": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
     "xml-canon-test002": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "xmlbase-test004": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "xmlbase-test007": "wrong-parse: relative IRI resolution does not follow RFC 3986 §5.2 (dot segments kept, network-path references and bases with an empty path resolved wrongly)",
-    "xmlbase-test010": "wrong-parse: relative IRI resolution does not follow RFC 3986 §5.2 (dot segments kept, network-path references and bases with an empty path resolved wrongly)",
-    "xmlbase-test011": "wrong-parse: relative IRI resolution does not follow RFC 3986 §5.2 (dot segments kept, network-path references and bases with an empty path resolved wrongly)"
+    "xmlbase-test004": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)"
   },
   "owl-xsyntax": {
     "FS2RDF-domain-range-expression-ar/premise": "suite-error: the OFN document declares the properties as data properties but uses them in object property axioms (not OWL 2 DL); the RDF/XML document types the axioms from the declarations",
