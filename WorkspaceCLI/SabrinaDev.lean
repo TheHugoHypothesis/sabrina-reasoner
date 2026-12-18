@@ -24,6 +24,7 @@ sabrina-dev realfree <file> [catalog]              axioms that keep answers from
 sabrina-dev elnorm <file>                          EL++ normalization of the EL axioms: fold vs. freshness-check time
 sabrina-dev parse <file> [options]                 the parsed document in a canonical sorted form (parser tests)
 sabrina-dev graph <file> [options]                 the RDF graph of a Turtle or RDF/XML document as N-Triples
+sabrina-dev render <file> --to ofn|ttl|rdfxml|nt   read with the CLI's reader, write with the --materialize writer
 ```
 
 `parse` and `graph` take `--format auto|ofn|rdfxml|turtle` (default `auto`) and `--base <IRI>`
@@ -614,6 +615,12 @@ private def rdfGraphOf (fmt : String) (base : Option String) (txt : String) :
     Except String RDF.RDFGraph :=
   if fmt == "turtle" then RDF.Turtle.parseTurtle txt base else RDF.XML.parseRDFXML txt base
 
+/-- One line per item: `\`, line feed and carriage return (only possible inside literals) are
+    written `\\`, `\n` and `\r`. -/
+private def oneLine (s : String) : String :=
+  s.foldl (fun acc c => acc ++ match c with
+    | '\\' => "\\\\" | '\n' => "\\n" | '\r' => "\\r" | c => c.toString) ""
+
 /-- One line per item, sorted: the header, then declarations, axioms, rules and (optionally)
     annotation axioms, all in Functional-Style Syntax, and the count of unmapped triples. -/
 private def canonicalLines (ontIRI verIRI : Option IRI) (imports : List IRI)
@@ -625,7 +632,7 @@ private def canonicalLines (ontIRI verIRI : Option IRI) (imports : List IRI)
     axs.map (fun a => "axiom " ++ FunctionalSyntax.renderAxiom a) ++
     rules.map (fun r => "rule " ++ FunctionalSyntax.renderSWRLRule r) ++
     annots.map (fun a => "annotation " ++ FunctionalSyntax.renderAnnotationAxiom a)
-  hdr ++ (body.toArray.qsort (· < ·)).toList ++ [s!"unmapped {unmapped}"]
+  hdr ++ ((body.map oneLine).toArray.qsort (· < ·)).toList ++ [s!"unmapped {unmapped}"]
 
 private def parseMode (file : String) (rest : List String) : IO UInt32 := do
   let opts ← match parseOpts rest with
@@ -692,10 +699,59 @@ private def graphMode (file : String) (rest : List String) : IO UInt32 := do
       IO.println s!"{ntTerm bn t.subject} {ntIRI t.predicate} {ntTerm bn t.object} ."
     return 0
 
+/-- An internal `"text@lang"^^rdf:PlainLiteral` as the RDF literal it denotes (OWL 2 RDF mapping
+    §2.1: `"text"@lang`, or `"text"` for an empty tag), as the Turtle and RDF/XML writers write it. -/
+private def plainLiteralTerm : RDF.RDFTerm → RDF.RDFTerm
+  | .literal lex dt none =>
+    if dt != RDF.rdfPlainLiteral then .literal lex dt none else
+    let parts := lex.splitOn "@"
+    if parts.length < 2 then .literal lex RDF.xsdString none else
+    let tag := parts.getLast!
+    let txt := "@".intercalate parts.dropLast
+    if tag.isEmpty then .literal txt RDF.xsdString none else .literal txt dt (some tag)
+  | t => t
+
+/-- `render FILE --to ofn|ttl|rdfxml|nt`: read with the CLI's reader and write with the writer
+    `--materialize --format` uses (`Materialize.renderMaterialized`), for round-trip tests;
+    `nt` prints the RDF graph those writers serialize. -/
+private def renderMode (file : String) (rest : List String) : IO UInt32 := do
+  let (fmt, rest) ← match rest with
+    | "--to" :: "ofn" :: r => pure (some Materialize.OutputFormat.ofn, r)
+    | "--to" :: "ttl" :: r => pure (some Materialize.OutputFormat.ttl, r)
+    | "--to" :: "rdfxml" :: r => pure (some Materialize.OutputFormat.rdfxml, r)
+    | "--to" :: "nt" :: r => pure (none, r)
+    | _ => IO.eprintln "render: --to ofn|ttl|rdfxml|nt is required first"; return 2
+  let opts ← match parseOpts rest with
+    | .ok o => pure o
+    | .error e => IO.eprintln e; return 2
+  let txt ← IO.FS.readFile file
+  match RDF.StreamingXML.resolveImportClosureAutoFast txt [] false opts.annotations with
+  | .error e => IO.println s!"ERROR {e}"; return 1
+  | .ok c =>
+    let annots := if opts.annotations then c.annotationAxioms else []
+    match fmt with
+    | some f =>
+      IO.print (Materialize.renderMaterialized f c.declarations annots c.ontology c.prefixes
+        c.ontologyIRI c.versionIRI c.rules)
+    | none =>
+      -- The graph the Turtle and RDF/XML writers are given, as N-Triples.
+      let g := RDF.OWLMapping.encodeOntologyRDF c.declarations c.ontology c.ontologyIRI
+        c.versionIRI [] c.rules
+      let triples := (g.triples ++ annots.map Materialize.annotationAxiomTriple).map fun t =>
+        { t with object := plainLiteralTerm t.object }
+      let bn := triples.foldl (fun (m : Std.HashMap String Nat) t =>
+        [t.subject, t.object].foldl (fun m x => match x with
+          | .bnode id => if m.contains id then m else m.insert id m.size
+          | _ => m) m) {}
+      for t in triples do
+        IO.println s!"{ntTerm bn t.subject} {ntIRI t.predicate} {ntTerm bn t.object} ."
+    return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | "parse" :: file :: rest => parseMode file rest
   | "graph" :: file :: rest => graphMode file rest
+  | "render" :: file :: rest => renderMode file rest
   | ["elnorm", file] => elNormMode file
   | ["realfree", file] => realFreeMode file none
   | ["realfree", file, cat] => realFreeMode file (some cat)

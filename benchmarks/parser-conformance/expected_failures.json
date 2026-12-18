@@ -1,5 +1,5 @@
 {
-  "_comment": "Known parser conformance failures, each with its class (wrong-parse, readers-disagree, accepts-invalid, wrong-rejection, suite-error) and reason. rdf_tests.py and owl_cross_syntax.py fail on any failure not listed here and on any listed entry that passes.",
+  "_comment": "Known parser conformance failures, each with its class (wrong-parse, readers-disagree, accepts-invalid, wrong-rejection, wrong-output, suite-error) and reason. rdf_tests.py and owl_cross_syntax.py fail on any failure not listed here and on any listed entry that passes. roundtrip.py leaves the listed features out of its generated documents and probes each on its own; it fails when a probe no longer fails.",
   "rdf-turtle": {
     "IRI-resolution-01": "wrong-parse: relative IRI resolution does not follow RFC 3986 §5.2 (dot segments kept, network-path references and bases with an empty path resolved wrongly)",
     "IRI-resolution-02": "wrong-parse: relative IRI resolution does not follow RFC 3986 §5.2 (dot segments kept, network-path references and bases with an empty path resolved wrongly)",
@@ -119,5 +119,17 @@
   },
   "owl-rdflib": {
     "FS2RDF-literals-ar/premise": "accepts-invalid: an rdf:datatype property element with child elements, and rdf:RDF as a nested node element, accepted (see the rdf-rdfxml accepts-invalid entries)"
+  },
+  "roundtrip-features": {
+    "anon-punct": "wrong-output: the Turtle and RDF/XML writers rewrite blank-node labels to [A-Za-z0-9_] (sanitizeBNodeId), so _:a-b and _:a_b become one node and two anonymous individuals merge",
+    "iri-trailing-dot": "wrong-output: the Turtle writer abbreviates an IRI whose local name ends in '.' (:C.), which Turtle reads as the end of the statement; the file is unreadable",
+    "predicate-no-ncname": "wrong-output: the RDF/XML writer cannot split a predicate IRI with no NCName suffix and appends 'prop' (splitPredicateIRI): …/r/3 is written as …/r/3prop; non-ASCII local names count as non-NCName (Char.isAlpha is ASCII-only)",
+    "iri-percent": "wrong-rejection and wrong-output: the Turtle reader rejects %-escapes in prefixed local names (PLX), which rdflib writes; the RDF/XML writer writes predicates containing % with the 'prop' suffix (as predicate-no-ncname)",
+    "literal-quote": "wrong-output: the OFN writer (renderLiteral) does not escape \" and \\ in lexical forms; the output is unreadable or loses a backslash",
+    "literal-cr": "wrong-output: the RDF/XML writer writes a carriage return raw, which XML end-of-line handling turns into a line feed, so other readers get a different literal (SABRINA's own reader skips that normalization)",
+    "literal-control": "wrong-output: the RDF/XML writer writes control characters raw, which XML 1.0 forbids; other tools reject the file",
+    "nary-equiv": "wrong-output: the RDF encoder (encodeAxiomEnc) writes nothing for EquivalentClasses, EquivalentObjectProperties, EquivalentDataProperties and SameIndividual with three or more members; they are lost in Turtle and RDF/XML output",
+    "inverse-in-inverse-axiom": "wrong-parse: InverseObjectProperties(ObjectInverseOf(s) r) is written, as the mapping specifies, as two owl:inverseOf triples on one blank node (_:x owl:inverseOf s . _:x owl:inverseOf r); the RDF mapping must read one as the inverse expression and the other as the axiom, but reads neither, drops the axiom and counts both triples as unmapped",
+    "space-before-paren": "wrong-rejection: format detection (detectSyntax) recognizes Functional-Style Syntax only by 'Prefix(' or 'Ontology(' without whitespace; other valid documents are read as Turtle and rejected"
   }
 }

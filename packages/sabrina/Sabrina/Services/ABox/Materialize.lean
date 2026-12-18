@@ -1862,7 +1862,8 @@ private def encodeAnnotValue : AnnotationValue → RDFTerm
   | .anonymous _ loc => .bnode loc
   | .literal l => .literal l.lexical l.datatype none
 
-private def annotationAxiomTriple : AnnotationAxiom → RDFTriple
+/-- The RDF triple an annotation axiom is written as. -/
+def annotationAxiomTriple : AnnotationAxiom → RDFTriple
   | .assertion p s v => ⟨encodeAnnotSubject s, p, encodeAnnotValue v⟩
   | .subProperty sub sup => ⟨.iri sub, rdfsSubPropertyOf, .iri sup⟩
   | .domain p dom => ⟨.iri p, rdfsDomain, .iri dom⟩

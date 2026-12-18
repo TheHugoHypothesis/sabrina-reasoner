@@ -10,7 +10,13 @@
   - SABRINA's RDF graph against rdflib's.
 
   Known failures are listed with a reason in `expected_failures.json`. Results and findings are in ROADMAP, under "Parser assurance".
-- `sabrina-dev parse` prints a document's canonical parsed ontology, with either reader. `sabrina-dev graph` prints its RDF graph as N-Triples.
+- **Round-trip and metamorphic parser tests** (`roundtrip.py` in benchmarks/parser-conformance), phase 3 of the parser assurance plan. A generator independent of SABRINA writes random ontologies over every OWL 2 constructor, with the parse SABRINA must give. 20 properties are checked per document:
+  - both OFN readers give the expected axioms, also after changes of prefixes, whitespace, comments, order and blank-node labels;
+  - the OFN, Turtle and RDF/XML writers' output reads back as the same ontology, and rdflib reads it as the same graph;
+  - rdflib's serializations, and RDF/XML written with every abbreviation of the syntax, read the same with every reader.
+
+  Failures are shrunk to a minimal document. Known bugs are listed as generator features in `expected_failures.json` and probed on their own.
+- `sabrina-dev parse` prints a document's canonical parsed ontology, with either reader. `sabrina-dev graph` prints its RDF graph as N-Triples. `sabrina-dev render` writes a document with the `--materialize` writers.
 - `parseTurtle` and `parseRDFXML` take an optional base IRI. A document without `@base` or `xml:base` resolves relative IRIs against it.
 
 ### Known issues
@@ -21,6 +27,16 @@
   - it does not reify `rdf:ID` statements.
 
   The streaming reader refuses an `owl:imports` whose object is a nested node element. See ROADMAP, "Known issues".
+- The round-trip tests found:
+  - the RDF mapping drops `InverseObjectProperties` whose first argument is an `ObjectInverseOf`;
+  - format detection reads a Functional-Style document that starts `Ontology (` (with a space) as Turtle.
+- The writers behind `--materialize` do not always write the ontology they are given:
+  - OFN literals do not escape `"` and `\`;
+  - Turtle and RDF/XML omit equivalences and `SameIndividual` with three or more members;
+  - Turtle abbreviates local names ending in `.`;
+  - RDF/XML renames predicates without an NCName suffix (`…/r/3` becomes `…/r/3prop`);
+  - blank-node labels that differ only in punctuation are merged;
+  - RDF/XML writes carriage returns and control characters in literals raw.
 
 ### Changed
 

@@ -2,9 +2,10 @@
 
 Checks of SABRINA's readers on the official test documents. They compare parsed documents
 (RDF graphs and canonical ontologies), not reasoning verdicts, so a parser bug that leaves a
-verdict unchanged is still caught. This is phase 2 of the parser assurance plan in ROADMAP.md.
+verdict unchanged is still caught. These are phases 2 (official documents) and 3 (generated
+documents) of the parser assurance plan in ROADMAP.md.
 
-Both scripts call `sabrina-dev` (`lake build sabrina-dev`) and need `rdflib` (`pip install rdflib`).
+The scripts call `sabrina-dev` (`lake build sabrina-dev`) and need `rdflib` (`pip install rdflib`).
 
 | Script | Documents | Check |
 | --- | --- | --- |
@@ -29,6 +30,49 @@ python3 benchmarks/parser-conformance/owl_cross_syntax.py    # about 10 s
 Both print `ERROR message` and exit 1 on a rejected document, and run with
 `LEAN_ABORT_ON_PANIC=1` under the scripts, so a Lean `panic!` counts as a crash.
 
+## Round trips and metamorphic tests
+
+`roundtrip.py` generates random ontologies and checks properties of SABRINA's readers and
+writers on each. The generator (`ofn_gen.py`) shares no code with SABRINA: it builds an
+ontology as a syntax tree, writes it as Functional-Style Syntax and computes the canonical lines
+`sabrina-dev parse` must print. It covers every axiom, class-expression and data-range
+constructor, nested expressions, anonymous individuals, built-in datatypes with edge-case
+lexical forms, punning, annotations and DL-safe SWRL rules.
+
+```
+python3 benchmarks/parser-conformance/roundtrip.py              # 200 documents, seed 1, about 2 min
+python3 benchmarks/parser-conformance/roundtrip.py --count 1000 --seed 7 --out /some/dir
+```
+
+| Property | Check |
+| --- | --- |
+| `parse-fast`, `parse-reference` | the generated OFN parses, with both readers, to exactly the expected canonical lines |
+| `ofn-noise`, `ofn-noise-reference` | a variant with other prefixes, whitespace, comments, axiom order, axiom annotations and anonymous-individual labels parses to the same axioms |
+| `ofn-shuffle` | a variant with the operands of n-ary constructors reordered parses to the same normal form |
+| `rt-ofn` | SABRINA's OFN writer (`sabrina-dev render --to ofn`, the `--materialize` writer) gives a document that parses back to the same ontology |
+| `rt-nt`, `rt-ttl`, `rt-rdfxml-fast`, `rt-rdfxml-reference` | the RDF encoding (N-Triples, and the Turtle and RDF/XML writers) reads back through the RDF-to-OWL mapping as the same ontology, up to the RDF mapping's normal forms (n-ary axioms as pairs, `owl:Thing` units) |
+| `writer-ttl`, `writer-rdfxml` | rdflib reads SABRINA's Turtle and RDF/XML as the same graph as its N-Triples |
+| `reader-turtle`, `reader-turtle-base`, `reader-xml`, `reader-xml-base`, `reader-pretty-xml`, `reader-xml-reference` | rdflib's own serializations of that graph (abbreviated Turtle, `@base` and `xml:base` with relative IRIs, typed node elements, collections) read as the same ontology as SABRINA's |
+| `reader-xml-abbrev`, `reader-xml-abbrev-reference` | the same graph written by `rdfxml_abbrev.py` with the RDF/XML abbreviations at random (typed nodes, property attributes, `parseType="Resource"` and `"Collection"`, nested and `rdf:nodeID` blank nodes, `xml:base`) reads the same with both RDF/XML readers |
+
+A serialization rdflib cannot write faithfully (it reparses to a different graph, or rdflib
+raises) is counted as unchecked rather than failed: rdflib's Turtle writer rewrites some lexical
+forms (`"+7"^^xsd:integer` as `7`) and its pretty-xml writer drops triples on list nodes.
+
+`canon.py` compares canonical lines: exactly for OFN, and for RDF round trips up to the normal
+forms of the mapping, with anonymous individuals renamed by their neighbourhood, so that labels
+chosen by a reader do not matter.
+
+Each failure is shrunk (delta debugging over axioms, then simpler expressions) and the minimal
+document written to `--out`. Generator features that trigger a known bug are listed under
+`roundtrip-features` in `expected_failures.json`; the default run leaves them out, then
+generates `--probe-count` documents for each with the feature forced, and fails if a probe no
+longer fails, so the entry is removed once the bug is fixed. `--features` chooses features by
+hand (`all`, a comma list, or `""` for none).
+
+`sabrina-dev render FILE --to ofn|ttl|rdfxml|nt` reads a document with the CLI's reader and
+writes it with the `--materialize` writers (`nt`: the RDF encoding as N-Triples).
+
 ## Known failures
 
 `expected_failures.json` lists every known failure with its class and reason; a script fails on
@@ -39,6 +83,7 @@ fixed. Classes, most serious first:
 - `readers-disagree`: SABRINA's two RDF/XML readers give different results.
 - `accepts-invalid`: a document the specification rejects is read anyway.
 - `wrong-rejection`: a valid document refused.
+- `wrong-output`: a document SABRINA writes does not denote the ontology it was given.
 - `suite-error`: the test documents themselves differ or are malformed; SABRINA is right.
 
 The current entries are summarized in ROADMAP.md under Parser assurance.
