@@ -1,5 +1,6 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.Services.Rules.SWRLReduction.FastCheckSound
+import Sabrina.Semantics.Rules.DataRelabel
 
 /-!
 # Sub-data-property entailment with DL-safe rules
@@ -239,9 +240,10 @@ theorem subDataRuleBranch_sat_iff {o : Ontology} {rules : List SWRLRule} {N : Li
       refine (satisfiesDLSafeRule_withAnonymous (hna rl hrl) j asg).mpr ?_
       exact (satisfiesDLSafeRule_withDataProp i' dF htop' hbot' _ (hfr rl hrl)).mpr (hro rl hrl)
 
-/-- Decide `SubDataPropertyOf(r s)` for `o` with the rules: `some true` when entailed,
-    `some false` when not, `none` when the data-value CEGAR check does not decide. -/
-def subDataRuleCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
+/-- Decide `SubDataPropertyOf(r s)` for `o` with the rules on the open-value branch: `some true`
+    when entailed, `some false` when not, `none` when the data-value CEGAR check does not
+    decide. -/
+def subDataRuleCegarCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
     Option Bool :=
   let o' := subDataRuleBranch (freshAnonDoc o) (freshSubDataRuleProp o rules r s) r s ++ o
   if !(Ontology.realFree o' && rulesRealSafeBuiltins rules && rules.all ruleNoAnon) then none else
@@ -249,10 +251,10 @@ def subDataRuleCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s 
   | .ok (some b, _) => some !b
   | _ => none
 
-theorem subDataRuleCheck_sound {o : Ontology} {rules : List SWRLRule} {N : List IRI} {r s : IRI}
-    {b : Bool} (h : subDataRuleCheck o rules N r s = some b) :
+theorem subDataRuleCegarCheck_sound {o : Ontology} {rules : List SWRLRule} {N : List IRI}
+    {r s : IRI} {b : Bool} (h : subDataRuleCegarCheck o rules N r s = some b) :
     (b = true ↔ EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s]) := by
-  unfold subDataRuleCheck at h
+  unfold subDataRuleCegarCheck at h
   dsimp only at h
   split at h
   · cases h
@@ -276,5 +278,263 @@ theorem subDataRuleCheck_sound {o : Ontology} {rules : List SWRLRule} {N : List 
         have := hdec.mpr (hiff.mpr hn)
         cases this
   · cases h
+
+/-! ## Representative values
+
+When a rule copies the value into its head, the CEGAR check on the open-value branch need not
+converge: each counter-model offers a new value. Every data element of a model agrees, on the
+data ranges that `o`, the branch and the rules test (`relabelAtoms`), with one of finitely many
+literals; swapping the two moves the witness value onto the literal and keeps the model
+(`modelsWithRules_swap`). So the open branch is satisfiable iff the branch with the witness
+fixed to one representative literal is (`subDataRuleBranch_sat_iff_reps`), and with the value
+fixed CEGAR grounds the rules once.
+
+The representatives are untrusted candidates. Each one's cell over the atoms, and the claim that
+the cells cover every data element, are proved by `decideRealOntology?` (`repCover_sound`). -/
+
+/-- `R` is empty in every interpretation, by the real-semantics decision. -/
+def dataRangeEmpty (R : DataRange) : Bool :=
+  SROIQD.Termination.WiderData.decideRealOntology? [.classAssertion (.dataSome topDataProperty R) (.named "urn:sabrina:probe")]
+    == some false
+
+theorem dataRangeEmpty_sound {R : DataRange} (h : dataRangeEmpty R = true)
+    (i : Interpretation realDatatypeMap) (y : i.Data) : ¬ dataHolds i y R := by
+  intro hy
+  have hd : SROIQD.Termination.WiderData.decideRealOntology? [.classAssertion (.dataSome topDataProperty R)
+      (.named "urn:sabrina:probe")] = some false := by
+    simpa [dataRangeEmpty] using h
+  have hns : ¬ Satisfiable realDatatypeMap [.classAssertion (.dataSome topDataProperty R)
+      (.named "urn:sabrina:probe")] := fun hs =>
+    Bool.false_ne_true ((SROIQD.Termination.WiderData.decideRealOntology_iff hd).mpr hs)
+  refine hns ⟨i, fun _ _ => Classical.choice i.objectNonempty, fun ax hax => ?_⟩
+  rw [List.mem_singleton.mp hax]
+  exact ⟨y, i.topDataExt _ y, (dataHolds_withAnonymous' i _ y R).mpr hy⟩
+
+/-- The cell of a membership vector: each atom or its complement. -/
+def cellRange (ps : List (DataRange × Bool)) : DataRange :=
+  DataRange.intersect (ps.map fun p => if p.2 then p.1 else .complement p.1)
+
+theorem cellRange_agree {d : DatatypeMap} (i : Interpretation d) {ps : List (DataRange × Bool)}
+    {y z : i.Data} (hy : dataHolds i y (cellRange ps)) (hz : dataHolds i z (cellRange ps)) :
+    ∀ p ∈ ps, dataHolds i y p.1 ↔ dataHolds i z p.1 := by
+  intro p hp
+  have hy' := (dataHolds_intersect i y _).mp hy _ (List.mem_map_of_mem hp)
+  have hz' := (dataHolds_intersect i z _).mp hz _ (List.mem_map_of_mem hp)
+  cases hb : p.2 <;> simp only [hb] at hy' hz' <;> simp [dataHolds] at hy' hz' <;> simp [hy', hz']
+
+/-- The membership vector of the literal `c` over `U`, as far as it is provable. -/
+def litBits (U : List DataRange) (c : Literal) : List (DataRange × Bool) :=
+  U.map fun u => (u, dataRangeEmpty (.intersection (.oneOf [c]) (.complement u)))
+
+/-- One literal per membership vector. -/
+def repDedup (U : List DataRange) (cands : List Literal) : List Literal :=
+  (cands.foldl (fun acc c =>
+    let bs := (litBits U c).map Prod.snd
+    if acc.any (fun p => p.2 == bs) then acc else acc ++ [(c, bs)]) []).map Prod.fst
+
+/-- Each representative lies in its cell, and the cells cover every data element. -/
+def repCheck (U : List DataRange) (reps : List Literal) : Bool :=
+  reps.all (fun c => dataRangeEmpty (.intersection (.oneOf [c]) (.complement (cellRange (litBits U c)))))
+    && dataRangeEmpty (DataRange.intersect (reps.map fun c => .complement (cellRange (litBits U c))))
+
+/-- The representatives of `cands` over `U`, when `repCheck` proves them. -/
+def repCover? (U : List DataRange) (cands : List Literal) : Option (List Literal) :=
+  if repCheck U (repDedup U cands) then some (repDedup U cands) else none
+
+theorem repCover_sound {U : List DataRange} {cands reps : List Literal}
+    (h : repCover? U cands = some reps) (i : Interpretation realDatatypeMap) (y : i.Data) :
+    ∃ c ∈ reps, ∀ t ∈ U, dataHolds i y t ↔ dataHolds i (i.literalValue c) t := by
+  unfold repCover? at h
+  split at h
+  · rename_i hc
+    obtain rfl := Option.some.inj h
+    generalize repDedup U cands = reps at hc
+    simp only [repCheck, Bool.and_eq_true, List.all_eq_true] at hc
+    obtain ⟨hin, hcov⟩ := hc
+    have hy := dataRangeEmpty_sound hcov i y
+    obtain ⟨c, hcm, hyc⟩ : ∃ c ∈ reps, dataHolds i y (cellRange (litBits U c)) :=
+      Classical.byContradiction fun hn => hy ((dataHolds_intersect i y _).mpr fun R hR => by
+        obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hR
+        exact fun hcell => hn ⟨c, hc, hcell⟩)
+    have hcc : dataHolds i (i.literalValue c) (cellRange (litBits U c)) :=
+      Classical.byContradiction fun hn => dataRangeEmpty_sound (hin c hcm) i (i.literalValue c)
+        ⟨⟨c, List.mem_singleton_self c, rfl⟩, hn⟩
+    exact ⟨c, hcm, fun t ht => cellRange_agree i hyc hcc (t, _) (List.mem_map_of_mem (f := fun u =>
+      (u, dataRangeEmpty (.intersection (.oneOf [c]) (.complement u)))) ht)⟩
+  · cases h
+
+/-- Candidate representatives: the literals of the atoms, neighbours of their numeric literals,
+    and one literal of each common datatype. Untrusted: `repCover?` checks them. -/
+def repCandidates (U : List DataRange) : List Literal :=
+  let rec lits : DataRange → List Literal
+    | .oneOf ls => ls
+    | .restriction _ fs => fs.map Facet.bound
+    | .complement r => lits r
+    | .intersection a b | .union a b => lits a ++ lits b
+    | .datatype _ => []
+  let base := U.flatMap lits
+  let near := base.flatMap fun l => match decodeLiteral l with
+    | some (.number q) =>
+      [q - 1, q + 1, q - 1/2, q + 1/2, q - 1/1000, q + 1/1000].filterMap fun q' =>
+        valueToLiteral? (.number q')
+    | _ => []
+  let generic : List Literal :=
+    [⟨"a", xsd "string"⟩, ⟨"true", xsd "boolean"⟩, ⟨"false", xsd "boolean"⟩,
+     ⟨"0", xsd "integer"⟩, ⟨"1/2", owlRational⟩, ⟨"urn:sabrina:a", xsd "anyURI"⟩,
+     ⟨"00", xsd "hexBinary"⟩, ⟨"0.5", xsd "double"⟩, ⟨"0.5", xsd "float"⟩,
+     ⟨"2000-01-01T00:00:00Z", xsd "dateTime"⟩]
+  (base ++ near ++ generic).eraseDups
+
+/-- The branch with the witness value fixed to the literal `c`. -/
+def subDataRuleBranchAt (d dF r s : IRI) (c : Literal) : List Axiom :=
+  [.subDataProperty dF r, .disjointDataProperties [dF, s],
+   .classAssertion (.dataSome dF (.oneOf [c])) (.anonymous d "0")]
+
+theorem branch_sat_of_branchAt {N : List IRI} {o : Ontology} {rules : List SWRLRule}
+    {d dF r s : IRI} {c : Literal}
+    (h : SatisfiableWithRules realDatatypeMap realBuiltinSem N (subDataRuleBranchAt d dF r s c ++ o)
+      rules) :
+    SatisfiableWithRules realDatatypeMap realBuiltinSem N (subDataRuleBranch d dF r s ++ o) rules := by
+  obtain ⟨i, assign, hs, hr⟩ := h
+  refine ⟨i, assign, fun ax hax => ?_, hr⟩
+  rcases List.mem_append.mp hax with hb | ho
+  · simp only [subDataRuleBranch, List.mem_cons, List.not_mem_nil, or_false] at hb
+    rcases hb with rfl | rfl | rfl
+    · exact hs _ (by simp [subDataRuleBranchAt])
+    · exact hs _ (by simp [subDataRuleBranchAt])
+    · obtain ⟨y, hy, -⟩ := hs _ (by simp [subDataRuleBranchAt] : Axiom.classAssertion
+        (.dataSome dF (.oneOf [c])) (.anonymous d "0") ∈ subDataRuleBranchAt d dF r s c ++ o)
+      exact ⟨y, hy, (i.withAnonymous assign).literalDatatypeExt y⟩
+  · exact hs ax (List.mem_append_right _ ho)
+
+/-- **The open branch is satisfiable iff a representative branch is.** -/
+theorem branchAt_sat_of_branch {N : List IRI} {o : Ontology} {rules : List SWRLRule}
+    {d dF r s : IRI} {reps : List Literal}
+    (hsafe : ∀ rl ∈ rules, rl.relabelSafe = true)
+    (hcov : ∀ (i : Interpretation realDatatypeMap) (y : i.Data), ∃ c ∈ reps,
+      ∀ t ∈ relabelAtoms (subDataRuleBranch d dF r s ++ o) rules,
+        dataHolds i y t ↔ dataHolds i (i.literalValue c) t)
+    (h : SatisfiableWithRules realDatatypeMap realBuiltinSem N (subDataRuleBranch d dF r s ++ o)
+      rules) :
+    ∃ c ∈ reps, SatisfiableWithRules realDatatypeMap realBuiltinSem N
+      (subDataRuleBranchAt d dF r s c ++ o) rules := by
+  obtain ⟨i, assign, hs, hr⟩ := h
+  obtain ⟨y, hy, -⟩ := hs (.classAssertion (.dataSome dF (.datatype literalDatatype))
+    (.anonymous d "0")) (by simp [subDataRuleBranch])
+  obtain ⟨c, hc, hU⟩ := hcov i y
+  obtain ⟨⟨hs', hr'⟩, hdp⟩ := modelsWithRules_swap N hsafe i y (i.literalValue c) hU assign ⟨hs, hr⟩
+  refine ⟨c, hc, i.relabelData (swapData y (i.literalValue c)), assign, fun ax hax => ?_, hr'⟩
+  rcases List.mem_append.mp hax with hb | ho
+  · simp only [subDataRuleBranchAt, List.mem_cons, List.not_mem_nil, or_false] at hb
+    rcases hb with rfl | rfl | rfl
+    · exact hs' _ (by simp [subDataRuleBranch])
+    · exact hs' _ (by simp [subDataRuleBranch])
+    · exact ⟨i.literalValue c, (hdp dF _).mpr hy, c, List.mem_singleton_self c, rfl⟩
+  · exact hs' ax (List.mem_append_right _ ho)
+
+/-- Decide the branch with witness value `c` by the data-value CEGAR check. -/
+def branchAtDecide (o : Ontology) (rules : List SWRLRule) (N : List IRI) (d dF r s : IRI)
+    (c : Literal) : Option Bool :=
+  let oc := subDataRuleBranchAt d dF r s c ++ o
+  if Ontology.realFree oc then
+    match decideWithSWRLDataCegar? oc N rules with
+    | .ok (some b, _) => some b
+    | _ => none
+  else none
+
+theorem branchAtDecide_sound {o : Ontology} {rules : List SWRLRule} {N : List IRI}
+    {d dF r s : IRI} {c : Literal} {b : Bool} (hr : rulesRealSafeBuiltins rules = true)
+    (h : branchAtDecide o rules N d dF r s c = some b) :
+    (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N
+      (subDataRuleBranchAt d dF r s c ++ o) rules) := by
+  unfold branchAtDecide at h
+  dsimp only at h
+  split at h
+  · rename_i hf
+    split at h
+    · rename_i b0 w hd
+      obtain rfl := Option.some.inj h
+      exact decideWithSWRLDataCegar_sound hf hr hd
+    · cases h
+  · cases h
+
+/-- The rule base admits the representative check. -/
+def repRulesOk (rules : List SWRLRule) : Bool :=
+  rulesRealSafeBuiltins rules && rules.all ruleNoAnon && rules.all SWRLRule.relabelSafe
+
+/-- Decide the pair on the representative branches: `some false` when one is satisfiable,
+    `some true` when all are unsatisfiable, `none` otherwise. -/
+def subDataRuleRepCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
+    Option Bool :=
+  if !repRulesOk rules then none else
+  let d := freshAnonDoc o
+  let dF := freshSubDataRuleProp o rules r s
+  match repCover? (relabelAtoms (subDataRuleBranch d dF r s ++ o) rules)
+      (repCandidates (relabelAtoms (subDataRuleBranch d dF r s ++ o) rules)) with
+  | none => none
+  | some reps =>
+    let res := reps.map (branchAtDecide o rules N d dF r s)
+    if res.any (· == some true) then some false
+    else if res.all (· == some false) then some true
+    else none
+
+theorem subDataRuleRepCheck_sound {o : Ontology} {rules : List SWRLRule} {N : List IRI}
+    {r s : IRI} {b : Bool} (h : subDataRuleRepCheck o rules N r s = some b) :
+    (b = true ↔ EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s]) := by
+  unfold subDataRuleRepCheck at h
+  split at h
+  · cases h
+  rename_i hok
+  have hok' : repRulesOk rules = true := by simpa using hok
+  simp only [repRulesOk, Bool.and_eq_true, List.all_eq_true] at hok'
+  obtain ⟨⟨hrs, hna⟩, hsafe⟩ := hok'
+  dsimp only at h
+  generalize hd : freshAnonDoc o = d at h
+  generalize hdF : freshSubDataRuleProp o rules r s = dF at h
+  split at h
+  · cases h
+  rename_i reps hrep
+  obtain ⟨hf, hfr⟩ := freshSubDataRuleProp_spec o rules r s
+  rw [hdF] at hf hfr
+  have hdm := freshAnonDoc_not_mem o
+  rw [hd] at hdm
+  have hiff := subDataRuleBranch_sat_iff (N := N) hf hfr hdm hna
+  have hcov := fun i y => repCover_sound hrep i y
+  split at h
+  · rename_i hany
+    obtain rfl := Option.some.inj h
+    simp only [Bool.false_eq_true, false_iff]
+    obtain ⟨x, hx, hxe⟩ := List.any_eq_true.mp hany
+    obtain ⟨c, -, rfl⟩ := List.mem_map.mp hx
+    have hsat := (branchAtDecide_sound hrs (beq_iff_eq.mp hxe)).mp rfl
+    exact hiff.mp (branch_sat_of_branchAt hsat)
+  · split at h
+    · rename_i hall
+      obtain rfl := Option.some.inj h
+      simp only [true_iff]
+      refine Classical.byContradiction fun hn => ?_
+      obtain ⟨c, hc, hsat⟩ := branchAt_sat_of_branch hsafe hcov (hiff.mpr hn)
+      have hfalse := List.all_eq_true.mp hall _ (List.mem_map_of_mem hc)
+      have := (branchAtDecide_sound hrs (beq_iff_eq.mp hfalse)).mpr hsat
+      cases this
+    · cases h
+
+/-- Decide `SubDataPropertyOf(r s)` for `o` with the rules: the open-value branch first, then
+    the representative branches. -/
+def subDataRuleCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
+    Option Bool :=
+  match subDataRuleCegarCheck o rules N r s with
+  | some b => some b
+  | none => subDataRuleRepCheck o rules N r s
+
+theorem subDataRuleCheck_sound {o : Ontology} {rules : List SWRLRule} {N : List IRI} {r s : IRI}
+    {b : Bool} (h : subDataRuleCheck o rules N r s = some b) :
+    (b = true ↔ EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s]) := by
+  unfold subDataRuleCheck at h
+  split at h
+  · rename_i b0 h0
+    obtain rfl := Option.some.inj h
+    exact subDataRuleCegarCheck_sound h0
+  · exact subDataRuleRepCheck_sound h
 
 end Sabrina.OWL2.SWRL
