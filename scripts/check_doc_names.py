@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -42,18 +43,24 @@ ALLOW = {
 }
 
 SPAN = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+DATA_NAME = re.compile(r"^ore_ont_\d+$")  # benchmark ontologies, not code
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*[?!]?$")
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_']*")
 
 
+def tracked() -> list[str]:
+    """Files under version control, so a local run checks what CI checks."""
+    try:
+        out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        return [l for l in out.splitlines() if l]
+    except (OSError, subprocess.CalledProcessError):
+        return [p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*")
+                if p.is_file() and not any(part in SKIP_DIRS for part in p.relative_to(ROOT).parts)]
+
+
 def source_files() -> list[Path]:
-    out = []
-    for p in ROOT.rglob("*"):
-        if any(part in SKIP_DIRS for part in p.relative_to(ROOT).parts):
-            continue
-        if p.is_file() and (p.suffix in CODE_SUFFIXES or p.name in {"lakefile.lean", "lean-toolchain"}):
-            out.append(p)
-    return out
+    return [ROOT / f for f in tracked()
+            if Path(f).suffix in CODE_SUFFIXES or Path(f).name in {"lakefile.lean", "lean-toolchain"}]
 
 
 def code_words(files: list[Path]) -> set[str]:
@@ -67,13 +74,10 @@ def code_words(files: list[Path]) -> set[str]:
 
 
 def all_paths() -> list[str]:
-    out = []
-    for p in ROOT.rglob("*"):
-        rel = p.relative_to(ROOT)
-        if any(part in SKIP_DIRS for part in rel.parts):
-            continue
-        out.append(rel.as_posix())
-    return out
+    """Tracked files and their directories."""
+    files = tracked()
+    dirs = {"/".join(f.split("/")[:i]) for f in files for i in range(1, f.count("/") + 1)}
+    return files + sorted(dirs)
 
 
 def spans(text: str) -> list[tuple[int, str]]:
@@ -100,9 +104,7 @@ def path_exists(s: str, paths: list[str]) -> bool:
     if s.startswith(".lake/"):
         return True  # build output
     for cand in (s, s + ".lean"):
-        if any((ROOT / base / cand).exists() for base in PATH_BASES):
-            return True
-        if any(p == cand or p.endswith("/" + cand) for p in paths):
+        if any(p == cand or p == base + cand or p.endswith("/" + cand) for p in paths for base in PATH_BASES):
             return True
     return False
 
@@ -128,7 +130,7 @@ def main() -> int:
         if not f.exists():
             continue
         for line, s in spans(f.read_text(encoding="utf-8")):
-            if s in ALLOW:
+            if s in ALLOW or DATA_NAME.match(s):
                 continue
             if is_path(s):
                 checked += 1
