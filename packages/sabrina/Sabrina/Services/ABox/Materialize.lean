@@ -819,6 +819,9 @@ def chunksOf {α : Type} (n : Nat) (xs : List α) : List (List α) :=
     | fuel + 1, xs => xs.take (max n 1) :: go fuel (xs.drop (max n 1))
   go xs.length xs
 
+/-- Chunk size for `n` items over `w` workers: spread them out, at most 8 per chunk. -/
+def spreadChunk (n w : Nat) : Nat := min 8 (max 1 ((n + w - 1) / max w 1))
+
 /-- Split-and-retry over a list: `f` on the whole list, or on halves when it fails, up to `depth`
     splits; the elements no successful call covers are returned with `none`. -/
 def splitRetry {α β : Type} (numWorkers : Nat) (f : List α → Option (List β)) :
@@ -1036,12 +1039,12 @@ def materializeSubDataProps (o : Ontology) (decls : List EntityDecl) (numWorkers
   let groupWitness (tc : Option Classifiers.TBoxFastCtx) (rs : List IRI) :
       List (IRI × Std.HashSet IRI) × List IRI :=
     let parts := Classifiers.mapIndependent numWorkers
-      (splitRetry 1 (groupDataWitness o idx tc props) 3) (chunksOf 8 rs)
+      (splitRetry numWorkers (groupDataWitness o idx tc props) 3) (chunksOf (spreadChunk rs.length numWorkers) rs)
     (parts.flatMap Prod.fst, parts.flatMap Prod.snd)
   let groupRefute (tc : Option Classifiers.TBoxFastCtx) (rows : List (IRI × Std.HashSet IRI)) :
       List IRI × List (IRI × Std.HashSet IRI) :=
     let parts := Classifiers.mapIndependent numWorkers
-      (splitRetry 1 (fun (rs : List (IRI × Std.HashSet IRI)) =>
+      (splitRetry numWorkers (fun (rs : List (IRI × Std.HashSet IRI)) =>
         if groupDataRefuted o idx tc (rs.map fun (r, S) =>
             (r, S.toList.filter fun s => s != r && !(toldSup.getD r {}).contains s))
         then some (rs.map Prod.fst) else none) 3) (chunksOf 8 rows)

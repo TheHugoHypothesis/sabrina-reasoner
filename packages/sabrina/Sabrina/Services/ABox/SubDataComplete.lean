@@ -2274,11 +2274,11 @@ theorem materializeSubDataProps_complete {o : Ontology} {decls : List EntityDecl
   let toldSup := toldDataSupers o props
   let nonTold : IRI → List IRI → List IRI := fun r S => S.filter fun s => s != r && !(toldSup.getD r {}).contains s
   let groupWitness (tc : Option TBoxFastCtx) (rs : List IRI) : List (IRI × Std.HashSet IRI) × List IRI :=
-    let parts := Classifiers.mapIndependent w (splitRetry 1 (groupDataWitness o idx tc props) 3) (chunksOf 8 rs)
+    let parts := Classifiers.mapIndependent w (splitRetry w (groupDataWitness o idx tc props) 3) (chunksOf (spreadChunk rs.length w) rs)
     (parts.flatMap Prod.fst, parts.flatMap Prod.snd)
   let groupRefute (tc : Option TBoxFastCtx) (rows : List (IRI × Std.HashSet IRI)) : List IRI × List (IRI × Std.HashSet IRI) :=
     let parts := Classifiers.mapIndependent w
-      (splitRetry 1 (fun (rs : List (IRI × Std.HashSet IRI)) =>
+      (splitRetry w (fun (rs : List (IRI × Std.HashSet IRI)) =>
         if groupDataRefuted o idx tc (rs.map fun (r, S) =>
             (r, S.toList.filter fun s => s != r && !(toldSup.getD r {}).contains s))
         then some (rs.map Prod.fst) else none) 3) (chunksOf 8 rows)
@@ -2290,12 +2290,12 @@ theorem materializeSubDataProps_complete {o : Ontology} {decls : List EntityDecl
   have hRowsOK : ∀ r0 S0, (r0, S0) ∈ rows → ∀ s0 ∈ props, S0.contains s0 = false →
       ¬ Entails datatypeMap o [.subDataProperty r0 s0] := by
     intro r0 S0 hmem
-    have hmem' : (r0, S0) ∈ (Classifiers.mapIndependent w (splitRetry 1 (groupDataWitness o idx effTctx? props) 3)
-        (chunksOf 8 props)).flatMap Prod.fst := hmem
+    have hmem' : (r0, S0) ∈ (Classifiers.mapIndependent w (splitRetry w (groupDataWitness o idx effTctx? props) 3)
+        (chunksOf (spreadChunk props.length w) props)).flatMap Prod.fst := hmem
     rw [Classifiers.mapIndependent_eq] at hmem'
     obtain ⟨p, hp, hmemP⟩ := List.mem_flatMap.mp hmem'
     obtain ⟨ch, hch, rfl⟩ := List.mem_map.mp hp
-    have hchSub : ∀ a ∈ ch, a ∈ props := chunksOf_sub 8 props ch hch
+    have hchSub : ∀ a ∈ ch, a ∈ props := chunksOf_sub _ props ch hch
     exact splitRetry_fst_mem
       (P := fun (sub : List IRI) (row : IRI × Std.HashSet IRI) =>
         (∀ a ∈ sub, a ∈ props) → ∀ s0 ∈ props, row.2.contains s0 = false → ¬ Entails datatypeMap o [.subDataProperty row.1 s0])
@@ -2334,7 +2334,7 @@ theorem materializeSubDataProps_complete {o : Ontology} {decls : List EntityDecl
           obtain ⟨rfl, rfl⟩ := h1Eq
           exact ⟨S1, h1Mem, hssOK⟩
       · have hG1' : r0 ∈ (Classifiers.mapIndependent w
-            (splitRetry 1 (fun (rs : List (IRI × Std.HashSet IRI)) =>
+            (splitRetry w (fun (rs : List (IRI × Std.HashSet IRI)) =>
               if groupDataRefuted o idx effTctx? (rs.map fun (r, S) =>
                   (r, S.toList.filter fun s => s != r && !(toldSup.getD r {}).contains s))
               then some (rs.map Prod.fst) else none) 3)
@@ -2353,8 +2353,8 @@ theorem materializeSubDataProps_complete {o : Ontology} {decls : List EntityDecl
               obtain ⟨⟨r1, S1⟩, h1Mem, rfl⟩ := List.mem_map.mp hy
               have h1Rows : (r1, S1) ∈ rows := hsub _ h1Mem
               have h1Prop : r1 ∈ props := by
-                have hm : (r1, S1) ∈ (Classifiers.mapIndependent w (splitRetry 1 (groupDataWitness o idx effTctx? props) 3)
-                    (chunksOf 8 props)).flatMap Prod.fst := h1Rows
+                have hm : (r1, S1) ∈ (Classifiers.mapIndependent w (splitRetry w (groupDataWitness o idx effTctx? props) 3)
+                    (chunksOf (spreadChunk props.length w) props)).flatMap Prod.fst := h1Rows
                 rw [Classifiers.mapIndependent_eq] at hm
                 obtain ⟨p', hp', hm'⟩ := List.mem_flatMap.mp hm
                 obtain ⟨ch', hch', rfl⟩ := List.mem_map.mp hp'
@@ -2368,13 +2368,13 @@ theorem materializeSubDataProps_complete {o : Ontology} {decls : List EntityDecl
                     rw [← hit]
                     exact hsub' r' (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hzip)))
                   (fun _ _ _ h12 hp h2 => hp (fun a ha => h2 a (h12 a ha))) 3 ch' (r1, S1) hm'
-                  (chunksOf_sub 8 props ch' hch')
+                  (chunksOf_sub _ props ch' hch')
               have hr1Ord := hpropsOrd r1 h1Prop
               refine ⟨S1, h1Rows, fun t ht => ?_⟩
               have htProp : t ∈ props := by
                 have htS1 : t ∈ S1.toList := (List.mem_filter.mp ht).1
-                have hm : (r1, S1) ∈ (Classifiers.mapIndependent w (splitRetry 1 (groupDataWitness o idx effTctx? props) 3)
-                    (chunksOf 8 props)).flatMap Prod.fst := h1Rows
+                have hm : (r1, S1) ∈ (Classifiers.mapIndependent w (splitRetry w (groupDataWitness o idx effTctx? props) 3)
+                    (chunksOf (spreadChunk props.length w) props)).flatMap Prod.fst := h1Rows
                 rw [Classifiers.mapIndependent_eq] at hm
                 obtain ⟨p', hp', hm'⟩ := List.mem_flatMap.mp hm
                 obtain ⟨ch', hch', rfl⟩ := List.mem_map.mp hp'
@@ -2517,12 +2517,12 @@ theorem materializeSubDataProps_complete {o : Ontology} {decls : List EntityDecl
     exact aux clearedMore wit0a hWit0aOK (fun _ h => h)
   have hUnwit0Sub : ∀ u ∈ unwit0, u ∈ props := by
     intro u hu
-    have hu' : u ∈ (Classifiers.mapIndependent w (splitRetry 1 (groupDataWitness o idx effTctx? props) 3)
-        (chunksOf 8 props)).flatMap Prod.snd := hu
+    have hu' : u ∈ (Classifiers.mapIndependent w (splitRetry w (groupDataWitness o idx effTctx? props) 3)
+        (chunksOf (spreadChunk props.length w) props)).flatMap Prod.snd := hu
     rw [Classifiers.mapIndependent_eq] at hu'
     obtain ⟨p, hp, hmemP⟩ := List.mem_flatMap.mp hu'
     obtain ⟨ch, hch, rfl⟩ := List.mem_map.mp hp
-    have hsr : ∀ depth (xs : List IRI) x, x ∈ (splitRetry 1 (groupDataWitness o idx effTctx? props) depth xs).2 → x ∈ xs := by
+    have hsr : ∀ depth (xs : List IRI) x, x ∈ (splitRetry w (groupDataWitness o idx effTctx? props) depth xs).2 → x ∈ xs := by
       intro depth
       induction depth with
       | zero =>
@@ -2550,7 +2550,7 @@ theorem materializeSubDataProps_complete {o : Ontology} {decls : List EntityDecl
           rcases hsub with rfl | rfl
           · exact List.mem_of_mem_take hxs
           · exact List.mem_of_mem_drop hxs
-    exact chunksOf_sub 8 props ch hch u (hsr 3 ch u hmemP)
+    exact chunksOf_sub _ props ch hch u (hsr 3 ch u hmemP)
   have hWitMoreOK : ∀ r0 S0, witMore[r0]? = some S0 → ∀ s0 ∈ props, s0 ≠ r0 → S0.contains s0 = false →
       ¬ Entails datatypeMap o [.subDataProperty r0 s0] := by
     intro r0 S0 hget s0 hs0 _ hnot
