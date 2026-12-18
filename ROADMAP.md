@@ -29,6 +29,8 @@ All rule-free OWL 2 DL decision gaps are closed. Missing proofs remain for SWRL 
    - **Still open:** when the CEGAR check proves consistency but grounding is inexact, the lowering's classification and realization (missing subsumptions and types) and its not-entailed verdicts stay unproved, flagged `lean_verified: false`. Under `swrltab` (meta built-ins) and with temporal built-ins there is no official semantics to check against, so the lowering's answer is still returned, flagged.
    - **Real fix:** ground data variables on representative values instead of candidate literals. The constants of the ontology and the rules split each datatype into regions (here: below 5, 5, between, 7, above 7); within a region, values can be swapped without any axiom or built-in telling them apart (the value swap proved for sub-data pairs in gap 1). One representative per region, with enough copies for the anonymous values a model needs, makes the grounding exact, and the proved routes then decide. The region reasoning is the same that two-data-variable built-ins need ("Next steps", item 5), so the two should be done together.
 
+4. **The parsers are trusted and unchecked (open).** Every theorem is stated over the parsed `Ontology`, so a parser that reads a document as a different ontology changes the question without any proof noticing. The OFN, RDF/XML (reference and streaming) and Turtle readers and the RDF-to-OWL mapping are about 7,800 lines, mostly `partial def`, so nothing can be proved about them as written. Plan: "Parser assurance" below.
+
 ## Next steps
 
 1. **Diagnose the 66 undecided ORE 2015 ontologies** before choosing techniques: for each, record the stage where it stalls (parse, normalize, saturation, coupled, tableau, exact), its expressivity (inverses, number restrictions, nominals, chains, datatypes, non-EL share), its failure mode (time or memory; one long test or many short ones), and Konclude's result. Group them, tag each group with the module codes below that address it, and build modules in order of how many ontologies each targets.
@@ -40,6 +42,7 @@ All rule-free OWL 2 DL decision gaps are closed. Missing proofs remain for SWRL 
 4. **Checkpointing:** persist the saturation graph and checked evidence so large sessions can re-verify and resume without re-saturating.
 5. **General value-generating SWRL rules & binary data CSP constraints:** extend `DataCSP` with binary value constraints (`=`, `<`, `≤`, `x = y + c`) and generalize value-generation termination beyond the bounded-successor fragment.
 6. **Compiled builds for Windows and macOS** (done: all four platforms build and pass the W3C gate in CI): `.github/workflows/build-binaries.yml` builds `sabrina-query`, `sabrina-session` and `sabrina-dev` on Linux x86_64, macOS arm64 (`macos-15`), macOS x86_64 (`macos-15-intel`) and Windows x86_64 (`windows-latest`), builds `SabrinaTests` and runs the W3C gate against the binaries on each; `release.yml` publishes all of them with one `checksums.txt`. All platforms link the small binaries (~30 MB instead of ~145 MB): `WorkspaceCLI/lean_init_shim.c` defines `lean_initialize` as the runtime-only initializer, a plain object that needs no linker-specific option (it replaced the GNU-only `--defsym` alias). Upstream, leanprover/lean4#5274 is still open, so a Lean upgrade alone would not fix the size. Remaining: run the regression gate per platform (it needs the benchmark corpus and POSIX timing), add a Linux arm64 build (`ubuntu-24.04-arm`), and decide whether CI on pull requests should build all platforms or only the release.
+7. **Parser assurance:** conformance gates, round-trip and metamorphic tests, and fuzzing for the parsers in the trusted base ("Parser assurance" below; about four weeks for phases 1–5).
 
 ## Modular technique architecture
 
@@ -162,6 +165,40 @@ Proved today: for every rule-free ontology, sub-object-properties and sub-data-p
 6. **Other rule profiles.** `swrltab` and `bounded-successor` never reach the proved pipeline, so nothing is proved for them. Missing: a lowering-transfer theorem for each profile (the analogue of `LoweringTransfer.lean`), or the per-pair check on the ontology with the rules, which does not depend on the lowering.
 
 Related, outside sub-properties: the runtime fallback engine (`materializeOntologyRuntime`) still reports `assertions_complete: false`, so property assertions are not proved complete when it answers (gap 2.3 above).
+
+## Parser assurance (planned)
+
+**Why.** ARCHITECTURE lists the parsers in the trusted computing base. What checks them today: `decodeOntology_encodeOntology` (the S-expression codec, not the text syntax), `parseRDFList_encodeRDFListWith`, kernel-checked RDF round trips on two fixed ontologies (`owl2_rdf_mapping_roundtrip_correspondence`, `owl2_rdf_swrl_roundtrip`), the 44-case W3C gate and the nightly 350-run suite (which compare verdicts, not parsed ontologies), and `sabrina-diff-rdfxml`, which compares the streaming RDF/XML decoder with the reference one on given files. A parser bug that keeps the verdict, or appears only on inputs no test has, goes unseen.
+
+**What counts as a failure**, most serious first:
+1. **Wrong parse:** a document accepted as an ontology other than the one it denotes (a dropped, added or altered axiom, a wrong IRI resolution, a literal read with the wrong value or datatype). This breaks the guarantee silently.
+2. **Panic:** Lean's `panic!` prints a message and continues with a default value, which is a wrong parse in disguise. The harness sets `LEAN_ABORT_ON_PANIC=1`, so a panic becomes a crash.
+3. **Crash or hang:** stack overflow on deep nesting in the `partial def` recursions, out-of-memory, non-termination, or time superlinear in the input size.
+4. **Wrong rejection:** a valid document refused. SABRINA answers `UNSUPPORTED`, which is honest but loses answers; lowest priority.
+
+**Phase 1: a parse-only harness (about 2 days).** A `sabrina-dev parse` subcommand reads a document (format detected or forced: `ofn`, `rdfxml`, `turtle`), runs the reader the CLI uses (`resolveImportClosureAutoFast`) and, for RDF/XML, the reference reader too, and prints a canonical form: sorted `renderAxiom` lines, declarations, rules, prefixes, ontology and version IRI, `unmapped_triples`. A `--graph` mode prints the RDF graph as sorted N-Triples, blank nodes canonicalized. Everything below compares these outputs, so they must not depend on the reasoner.
+
+**Phase 2: conformance corpora as gates (about 3 days).** Before random inputs, the official ones:
+- **W3C RDF 1.1 test suites** (Turtle and RDF/XML, from the w3c/rdf-tests repository): positive and negative syntax tests and evaluation tests with expected N-Triples. Each positive test's graph (`--graph`) must equal the expected one up to blank-node renaming; each negative test must be rejected. Downloaded and pinned by SHA-256, like `w3c_suite.py`.
+- **Cross-syntax agreement on the W3C OWL 2 test cases:** most of the 489 cases give the same ontology in Functional-Style Syntax and RDF/XML (some also in OWL/XML and Manchester Syntax, which SABRINA does not read). The two parses must give the same canonical ontology. This compares ontologies, not verdicts, and covers every case, not only the 350 DL runs.
+- **Streaming against reference RDF/XML** on every RDF/XML file of both suites (`sabrina-diff-rdfxml`, now as a gate).
+- **An independent RDF reader:** `rdflib` (Python) parses the same Turtle and RDF/XML, and its triples must equal SABRINA's graph. This is the only check that does not share code or authors with SABRINA.
+Known failures go into an expected-failures list with a reason, so the gates start green and every new failure is a regression.
+
+**Phase 3: property-based round trips and metamorphic tests (about 1 week).** A generator (Python, independent of the Lean renderer) writes random well-formed ontologies as OFN text together with the expected axiom list: every axiom and class-expression constructor, nested expressions to a chosen depth, anonymous individuals, every built-in datatype with edge-case lexical forms (`"01"^^xsd:integer`, `"-0.0"^^xsd:double`, `"INF"`, language tags, escapes, non-ASCII), punning, annotations, SWRL rules. Properties:
+- `parse(gen)` equals the expected axioms;
+- `parse(render(parse(x))) = parse(x)` for OFN (`renderAxiom`), Turtle (`renderTurtle`) and RDF/XML (`renderRDFXML`, `encodeOntologyRDF`), and the OWL-to-RDF-to-OWL round trip through `mapRDFGraph`;
+- `rdflib` accepts every Turtle and RDF/XML document SABRINA writes, with the same triples (this also tests `--materialize --format ttl|rdfxml` output);
+- metamorphic: added whitespace and comments, renamed prefixes, reordered axioms, renamed blank nodes, relative instead of absolute IRIs under `xml:base` / `@base`, and equivalent RDF/XML abbreviations (`rdf:parseType="Collection"`, typed node elements, property attributes) leave the canonical ontology unchanged.
+Failures are shrunk by delta debugging to a minimal document.
+
+**Phase 4: mutation fuzzing for crashes and hangs (about 1 week).** Seeds: the conformance corpora, the regression fixtures and small ORE files. Mutations at byte, token and tree level: deletions, duplications, swaps, unbalanced parentheses and tags, deep nesting (10⁴–10⁶ levels), very long IRIs and literals, invalid UTF-8, BOMs, CRLF, entities and CDATA in RDF/XML, huge numbers. Each run is a separate process with a time and memory limit and `LEAN_ABORT_ON_PANIC=1`. Findings: a signal, a panic, a timeout, or time that grows faster than the input (checked by doubling the input). Coverage guidance is a later option: Lean compiles to C, so the harness could be built with AFL++ or libFuzzer instrumentation; first measure whether black-box mutation still finds new failures.
+
+**Phase 5: CI (about 1 day).** Phases 1–2 and a fixed-seed run of phases 3–4 (a few minutes) in CI; longer random-seed runs in `nightly.yml`, with failures uploaded as artifacts. Every minimized failure becomes a regression fixture in a new parser directory under packages/sabrina/tests/data with its expected canonical output.
+
+**Phase 6: proofs, where they pay (later).** Fuzzing finds bugs but proves nothing. Two steps would move parts of the parser out of the trusted base: (a) a proved printer-parser round trip for OFN, `parseAxiom (renderAxiom a) = some a` for every axiom, which needs the OFN reader rewritten without `partial def` (fuel or well-founded recursion on the input length); it shows the reader inverts the printer, not that it reads every valid document correctly; (b) a grammar for the OFN subset SABRINA accepts, with the reader proved sound against it. The RDF side stays tested, not proved: the mapping is large and its specification is a table of triple patterns.
+
+**Done when:** phases 1–5 run in CI and nightly, the expected-failures lists are empty or each entry is explained in CLI_USAGE, and a week of nightly fuzzing finds nothing new. ARCHITECTURE's row for the parsers then names these checks.
 
 ## Known issues
 
