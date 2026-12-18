@@ -160,9 +160,6 @@ private theorem realized_survives_rounds {rules : RoleTheory} {tbox : TBox} {roo
     · simpa only [pruneRoundsWith, h, ite_true] using hpool x
     · simpa only [pruneRoundsWith, h, ite_false] using ih _ (realized_survives hm hpool)
 
-abbrev pruneRounds (cs : List Concept) : Nat → List Row → List Row :=
-  pruneRoundsWith cs (admitsEdge cs)
-
 /-- A refutation certificate is a bound on the number of rounds needed to
 eliminate every row that contains the query. Checking it replays the elimination. -/
 def checkRefutationUnder (rules : RoleTheory) (tbox : TBox) (root : Concept) (rounds : Nat) : Bool :=

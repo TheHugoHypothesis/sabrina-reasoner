@@ -237,10 +237,6 @@ theorem array_all_iff' {α : Type} {xs : Array α} {p : α → Bool} :
     xs.all p = true ↔ ∀ x ∈ xs.toList, p x = true := by
   rw [← Array.all_toList, List.all_eq_true]
 
-private theorem array_any_iff' {α : Type} {xs : Array α} {p : α → Bool} :
-    xs.any p = true ↔ ∃ x ∈ xs.toList, p x = true := by
-  rw [← Array.any_toList, List.any_eq_true]
-
 private theorem mem_toList_of_getD {m : Std.HashMap IRI (Array Nat)} {r : IRI} {y : Nat}
     (hy : (m.getD r #[]).contains y = true) :
     ∃ ys, (r, ys) ∈ m.toList ∧ y ∈ ys.toList := by

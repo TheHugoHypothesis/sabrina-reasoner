@@ -535,11 +535,6 @@ def groundConcreteRule (facts : DataCandidates) (namedInds : List IRI)
       groundConcreteInstance emitAxioms (r.subst (envI.map fun (v, x) => (v, Individual.named x)) []) envD
   return ((outs.flatMap (·.1)).eraseDups, (outs.flatMap (·.2)).eraseDups)
 
-def groundRuleWithDataBuiltins (o : Ontology) (namedInds : List IRI) (r : SWRLRule) :
-    Except String (List Axiom) := do
-  let facts := expandDataCandidates (dataPropertyClosure o) (dataCandidateSeed o)
-  return (← groundConcreteRule facts namedInds r).1
-
 def needsConcreteGrounding (r : SWRLRule) : Bool := r.hasDVars || r.hasBuiltins
 
 abbrev ConcreteRuleInput := SWRLRule × SWRLRule × List IRI
@@ -2974,17 +2969,9 @@ private theorem dataValues_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.W
     have hbe : (e.1 == s) = false := by simpa using hne
     simp [hbe]
 
-private theorem not_mem_of_mentions {changed : List IRI} {s : IRI} {b : Bool}
-    (h : ∀ t ∈ changed, (s == t && b) = false) (hb : b = true) : s ∉ changed := by
-  intro hs; have := h s hs; simp [hb] at this
-
 private theorem notMem_named {changed : List IRI} {c : IRI}
     (h : ∀ t ∈ changed, classExprMentions t (.named c) = false) : c ∉ changed := by
   intro hc; have := h c hc; simp [classExprMentions] at this
-
-private theorem notMem_role {changed : List IRI} {r : ObjectProperty} {f : IRI → Bool}
-    (h : ∀ t ∈ changed, (objPropIRI r == t || f t) = false) : objPropIRI r ∉ changed := by
-  intro hc; have := h _ hc; simp at this
 
 include hA hE hD in
 private theorem evalClassExprInModel_patched :

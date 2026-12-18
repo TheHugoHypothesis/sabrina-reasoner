@@ -152,7 +152,7 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
     | .error err => return .error err
   return .ok { cfg with strategy }
 
-/-- Diagnostic for the v2 saturation (untrusted, not used for answers): saturate every named
+/-- Diagnostic for the saturation graph (untrusted, not used for answers): saturate every named
     class of the normalized ontology and report how many are neither critical nor clashed.
     With `-o`, write `class<TAB>status<TAB>subsumers` lines for comparison with a reference
     classification. -/

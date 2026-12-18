@@ -74,17 +74,6 @@ private theorem foldl_add_shift {α : Type} (f : α → Nat) (xs : List α) (ini
     simp only [List.foldl_cons, Nat.zero_add]
     rw [ih (init + f a), ih (f a), Nat.add_assoc]
 
-private theorem length_flatMap_le_foldl {α β : Type} (g : α → List β) (f : α → Nat)
-    (hbound : ∀ x, (g x).length ≤ f x) (xs : List α) :
-    (xs.flatMap g).length ≤ xs.foldl (fun acc x => acc + f x) 0 := by
-  induction xs with
-  | nil => simp
-  | cons a rest ih =>
-    simp only [List.flatMap_cons, List.length_append, List.foldl_cons, Nat.zero_add]
-    rw [foldl_add_shift f rest (f a)]
-    have ha := hbound a
-    omega
-
 private theorem mergeCandidates_map_spec (c : CoreTBox p) (st : State) (v s d : Nat) :
     let groups : Std.HashMap Nat Nat := (st.out.getD v #[]).foldl (init := {}) fun groups edge =>
       if (c.index.superRoles.getD edge.role #[]).contains s && (st.labels.getD edge.target {}).contains d then

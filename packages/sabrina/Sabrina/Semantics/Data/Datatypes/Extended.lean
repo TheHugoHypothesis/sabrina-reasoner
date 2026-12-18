@@ -1556,13 +1556,6 @@ private def sampleRegexMany (limit : Nat) : Regex → List (List Char)
         | [] => []
       (rep1 ++ rep2).take (max 1 limit)
 
-/-- Synthesize up to `limit` distinct candidate strings matching `pat`. -/
-def samplePatternMany (limit : Nat) (pat : String) : List String :=
-  match parseCompleteRegex pat with
-  | some re =>
-    (((sampleRegexMany (limit + 4) re).map String.ofList).eraseDups).filter (matchesPattern pat)
-  | _ => []
-
 /-! ## Normative `rdf:XMLLiteral`: XML 1.0 + Namespaces in XML 1.0 + Exclusive XML Canonicalization (Exc-C14N) -/
 
 /-- W3C XML 1.0 Fifth Edition Production [2] `Char`. -/

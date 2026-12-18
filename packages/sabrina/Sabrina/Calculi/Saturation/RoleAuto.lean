@@ -1453,15 +1453,6 @@ private def nfaTagSem {p : Problem} (c : CoreTBox p) {dm : DatatypeMap} (i : Int
         baseTagSem c i r (tags.getD dst .start) y z
   | tag => baseTagSem c i r tag x z
 
-private theorem nfaTagSem_of_nonSplice {p : Problem} (c : CoreTBox p) {dm : DatatypeMap}
-    (i : Interpretation dm) (auto : RoleAuto) (r : Nat) (tags : Array NfaTag) (u : Nat)
-    (hns : isNonSpliceTag (tags.getD u .start) = true) (x z : i.Object) :
-    nfaTagSem c i auto r tags u x z ↔ baseTagSem c i r (tags.getD u .start) x z := by
-  unfold nfaTagSem
-  cases ht : tags.getD u .start with
-  | splice _ _ _ => rw [ht] at hns; cases hns
-  | _ => exact Iff.rfl
-
 private theorem checkSimpleRole_sound {p : Problem} (c : CoreTBox p) {dm : DatatypeMap}
     (i : Interpretation dm) (hm : p.Models i) {auto : RoleAuto} (hwf : AutoWf c auto)
     {r : Nat} (hr : r < c.table.roles.size) (h : checkSimpleRole c.index auto r = true) :

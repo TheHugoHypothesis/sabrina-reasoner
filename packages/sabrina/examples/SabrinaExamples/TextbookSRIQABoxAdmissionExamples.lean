@@ -1,5 +1,5 @@
-import Sabrina.Calculi.Tableau.SROIQD.Termination.HierarchyExamples
-import Sabrina.Calculi.Tableau.SROIQD.Termination.TextbookSRIQABoxExamples
+import SabrinaExamples.HierarchyExamples
+import SabrinaExamples.TextbookSRIQABoxExamples
 
 namespace Sabrina.OWL2.SROIQD.TextbookSRIQ
 

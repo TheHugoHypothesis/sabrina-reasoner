@@ -228,10 +228,6 @@ def encodeRDFListWith (mkId : Nat → String) : Nat → List RDFTerm → RDFTerm
     let ts := ⟨node, rdfFirst, x⟩ :: ⟨node, rdfRest, tailHead⟩ :: tailTriples
     (node, ts, nextIdx)
 
-/-- Encode a list of RDF terms using readable blank-node identifiers `pfx ++ toString idx`. -/
-def encodeRDFListAux (pfx : String) : Nat → List RDFTerm → RDFTerm × List RDFTriple × Nat :=
-  encodeRDFListWith (fun i => s!"{pfx}{i}")
-
 /-- Lookup the unique object for `(subject, predicate)` in a triple list. -/
 def findObject (ts : List RDFTriple) (subj : RDFTerm) (pred : IRI) : Option RDFTerm :=
   (ts.find? fun t => t.subject == subj && t.predicate == pred).map (·.object)

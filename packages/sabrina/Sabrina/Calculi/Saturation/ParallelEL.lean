@@ -996,32 +996,6 @@ private theorem list_foldl_and_all {γ : Type} (xs : List γ) (p : γ → Bool) 
   | cons x xs ih =>
     cases init <;> simp [List.foldl_cons, ih]
 
-/-- Allocation-free `Std.HashMap` universal predicate check via `Std.HashMap.fold`. -/
-@[inline] private def hashMapAll {α β : Type} [BEq α] [Hashable α]
-    (m : Std.HashMap α β) (p : α → β → Bool) : Bool :=
-  m.fold (fun ok k v => ok && p k v) true
-
-private theorem hashMapAll_eq_true_iff {α β : Type} [BEq α] [Hashable α] [LawfulBEq α] [LawfulHashable α]
-    (m : Std.HashMap α β) (p : α → β → Bool) :
-    hashMapAll m p = true ↔ ∀ k v, m[k]? = some v → p k v = true := by
-  unfold hashMapAll
-  rw [Std.HashMap.fold_eq_foldl_toList, list_foldl_and_all]
-  simp only [Bool.true_and, List.all_eq_true]
-  constructor
-  · intro h k v hget
-    exact h (k, v) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hget)
-  · intro h kv hmem
-    exact h kv.1 kv.2 (Std.HashMap.mem_toList_iff_getElem?_eq_some.mp hmem)
-
-private theorem hashMapAll_key_of_contains {α β : Type} [BEq α] [Hashable α] [LawfulBEq α] [LawfulHashable α]
-    {m : Std.HashMap α β} {q : α → Bool}
-    (hall : hashMapAll m (fun k _ => q k) = true) {k : α} (hc : m.contains k = true) :
-    q k = true := by
-  have his : m[k]?.isSome = true := by
-    rwa [← Std.HashMap.contains_eq_isSome_getElem?]
-  obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp his
-  exact (hashMapAll_eq_true_iff m (fun k _ => q k)).mp hall k v hv
-
 /-- Parallel $O(|S| + |R|)$ soundness verifier for the entire saturated state. -/
 def checkCertSound (intAxs : Array IntELAxiom) (cert : ELCertState)
     (numWorkers : Nat := 8) : Bool :=

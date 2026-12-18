@@ -307,19 +307,6 @@ theorem functionalWitness_eq {dm : Sabrina.OWL2.DatatypeMap}
     (hb : holdsOriented i r x b ∧ holds i b d) : a = b := by
   exact (Sabrina.OWL2.atMostOne_iff _).mp bound a b ha hb
 
-def State.replaceEdges (st : State) (v : Nat) (edges : Array WitnessEdge) : State := Id.run do
-  let previous := st.out.getD v #[]
-  let mut st := { st with out := st.out.set! v edges }
-  for i in [0:edges.size] do
-    let old := previous[i]!
-    let edge := edges[i]!
-    if old.target == edge.target then continue
-    if !edges.any (fun e => e.role == old.role && e.target == old.target) then
-      st := { st with inn := st.inn.modify old.target (·.filter (· != (old.role, v))) }
-    st := { st with inn := st.inn.modify edge.target fun inc =>
-      if inc.contains (edge.role, v) then inc else inc.push (edge.role, v) }
-  return st
-
 /-- Apply batched incoming-edge removals and additions to `st.inn` in one pass per affected target. -/
 def State.applyInnBatch (st : State)
     (innRem : Std.HashMap Nat (Std.HashSet (Nat × Nat)))
@@ -985,12 +972,6 @@ def emitPathConclusions (p : PathConsequences) (lt : LogTables) (st : State)
         if !lab.contains lbl then (wq.push u lbl, nl.push lbl) else (wq, nl)
       let log' := emitPathConclusions p lt st0 u state f newLbls log
       ({ st0 with queue := wq' }, log')
-
-def PathConsequences.stepBack (p : PathConsequences) (lt : LogTables) (st : State)
-    (u r q f : Nat) (log : Array SatStep) : State × Array SatStep :=
-  match (p.revStepByState.getD q {})[r]? with
-  | none => (st, log)
-  | some befores => befores.foldl (fun (st, log) state => p.pushPathOrConclude lt st u state f log) (st, log)
 
 /-- Replay known paths and label seeds when an edge becomes active. Every inference follows a
     forward witness path, even though the worklist walks it in reverse. -/

@@ -667,12 +667,6 @@ private theorem ofRealEmbed_of_proper {v : Value} (h : v.proper) :
     ofRealEmbed j v = .inl (j.embedValue (.inl v)) := by
   simp [ofRealEmbed, h]
 
-private theorem proper_of_ofRealEmbed {v : Value} {y : j.Data} (h : ofRealEmbed j v = .inl y) :
-    v.proper := by
-  by_cases hp : v.proper
-  · exact hp
-  · simp [ofRealEmbed, hp] at h
-
 open Classical in
 noncomputable def Interpretation.ofReal : Interpretation datatypeMap where
   Object := j.Object

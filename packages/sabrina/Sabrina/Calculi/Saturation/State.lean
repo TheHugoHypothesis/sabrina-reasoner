@@ -196,14 +196,6 @@ def dataImpliesWith (supers : List IRI) (low : IRI × DataRange × Nat) (a : Con
 def dataImplies (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Option Bool :=
   dataImpliesWith (dataSupers p low.1) low a
 
-/-- Data antecedents with negative polarity (or zero min) hold at nodes without data, so the
-    graph cannot add them; their presence voids completeness. -/
-def negativeDataAntecedent (c : CoreTBox p) (ix : CoreTBox.Index) : Bool :=
-  (dataAntecedents c ix).any fun k => match c.table.concepts[k]? with
-    | some (.dataAll ..) | some (.dataMax ..) | some (.dataValue _ _ false)
-    | some (.dataMin 0 ..) => true
-    | _ => false
-
 /-- Data restrictions of a node, as concepts. -/
 def isDataConcept : Concept → Bool
   | .dataSome .. | .dataAll .. | .dataValue .. | .dataMin .. | .dataMax .. => true
@@ -232,11 +224,6 @@ def isUnsupportedAntecedent (t : Table) : Nat → Nat → Bool
     | some (.atom (.dataSome ..)) | some (.atom (.dataValue _ _ true)) => false
     | some (.atom (.dataMin (_ + 1) _ _)) => false
     | _ => true
-
-/-- Whether any TBox inclusion has an antecedent outside the unravelling's positive fragment. -/
-def unsupportedAntecedent (c : CoreTBox p) : Bool :=
-  let t := c.table
-  c.tbox.any fun (sub, _) => isUnsupportedAntecedent t (t.nodes.size + 1) sub
 
 /-- What the ABox adds to the saturation: the individuals as nominal concepts, and the
     labels assertions put on it (`C(a)` gives `C`; `r(a,b)` gives `∃r.{b}`, equivalent because

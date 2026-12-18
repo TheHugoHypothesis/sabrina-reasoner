@@ -109,16 +109,6 @@ where
     | .dataAssertion .. | .negativeDataAssertion .. | .sameIndividuals .. | .differentIndividuals .. => true
     | _ => false
 
-private theorem duSafeClassExpr_noIndiv : ∀ {c : ClassExpr}, duSafeClassExpr c = true →
-    (match c with | .oneOf _ | .objectValue _ _ => true | _ => false) = false
-  | .oneOf _, h => by simp [duSafeClassExpr] at h
-  | .objectValue _ _, h => by simp [duSafeClassExpr] at h
-  | .named _, _ | .complement _, _ | .intersection _ _, _ | .union _ _, _
-  | .objectSome _ _, _ | .objectAll _ _, _ | .objectSelf _, _
-  | .objectMin _ _ _, _ | .objectMax _ _ _, _ | .objectExact _ _ _, _
-  | .dataSome _ _, _ | .dataAll _ _, _ | .dataValue _ _, _
-  | .dataMin _ _ _, _ | .dataMax _ _ _, _ | .dataExact _ _ _, _ => rfl
-
 /-- Helper: `buildTBoxFastCtx` satisfies `TctxCovers` (every non-ABox `duSafeAxiom` of `o`
     passes `!isABoxAxiomFast && !isNomOrKeyAxiomFast`). -/
 theorem tctxCovers_none (o : Ontology) : TctxCovers o none := by

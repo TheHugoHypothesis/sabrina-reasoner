@@ -1,5 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WeakRegularity
-import Sabrina.Calculi.Tableau.SROIQD.Termination.HierarchyExamples
+import SabrinaExamples.HierarchyExamples
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ChainAliases
 
 namespace Sabrina.OWL2.RoleHierarchy.Stefanoni

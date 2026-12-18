@@ -340,10 +340,6 @@ def consistentBySWRLFastWitness? (closure : ResolvedOFNClosure) :
   | .ok r => r
   | .error _ => (none, none)
 
-/-- `consistentBySWRLFastWitness?` without the model. -/
-def consistentBySWRLFast? (closure : ResolvedOFNClosure) : Option Bool :=
-  (consistentBySWRLFastWitness? closure).1
-
 /-- Rule-aware entailment by consistency through the fast DL-safe check that consistency
     requests use (`SWRL.entailsFast?`, exact under the official semantics on certified inputs by
     `SWRL.entailsFast_sound`). Named subsumptions the TBox alone entails are answered first

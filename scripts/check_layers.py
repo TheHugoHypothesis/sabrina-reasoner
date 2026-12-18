@@ -5,7 +5,8 @@ Layers (a module may import its own layer or lower ones, never a higher one):
   0 Observability   1 Logics, Semantics, Frontend   2 Calculi   3 Kernel
   4 Engines         5 Procedures   6 Strategy   7 Services   8 CLI
 
-Additional rule: Observability imports nothing from Sabrina.
+Additional rules: Observability imports nothing from Sabrina; no Sabrina module imports
+SabrinaExamples (packages/sabrina/examples).
 There is no allow-list: every upward import is an error.
 
 Usage: check_layers.py
@@ -58,6 +59,9 @@ def main() -> int:
             errors.append(f"{m}: module outside every layer (add it under a layer folder)")
             continue
         for i in imps:
+            if i == "SabrinaExamples" or i.startswith("SabrinaExamples."):
+                errors.append(f"{m} -> {i}: library code must not import examples")
+                continue
             if not i.startswith("Sabrina.") or i not in mods:
                 continue
             li = layer(i)

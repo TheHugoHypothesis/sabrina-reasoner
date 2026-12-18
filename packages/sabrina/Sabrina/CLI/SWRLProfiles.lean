@@ -144,12 +144,6 @@ def withExactRealSemantics (fields : List (String × Json))
   if !closure.rules.isEmpty then fields else
   fields.map fun (k, v) => if k == realSemanticsKey then (k, toJson true) else (k, v)
 
-/-- Query axioms the wider transfer covers: named subsumptions and named class assertions. -/
-def isNamedQuery : Axiom → Bool
-  | .subClassOf (.named _) (.named _) => true
-  | .classAssertion (.named _) (.named _) => true
-  | _ => false
-
 /-- An entailment query is unconditionally certified under `realDatatypeMap` on every rule-free
     OWL 2 DL ontology (`entails_real_iff_all`). With rules, the query must be real-free and keep
     the data sources closed (`dataClosedFields`). -/

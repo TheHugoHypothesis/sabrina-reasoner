@@ -1330,10 +1330,6 @@ def directBy (pair : Axiom → Option (IRI × IRI)) (asserted inferred : List Ax
     | some (r, s) => !indirect r s
     | none => true
 
-/-- The direct inferred `SubObjectPropertyOf` and `SubDataPropertyOf` axioms. -/
-def directSubProperties (asserted inferred : List Axiom) : List Axiom :=
-  directBy subDataPropPair asserted (directBy subPropPair asserted inferred)
-
 /-- The inferred sub-property axioms that `opts` asks for: all entailed ones of a kind under its
     `includeAll…` option (`--all-inferred`), otherwise the direct ones. -/
 def selectSubProperties (opts : MaterializeOptions) (asserted inferred : List Axiom) : List Axiom :=

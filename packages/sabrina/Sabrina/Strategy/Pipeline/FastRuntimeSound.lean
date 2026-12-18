@@ -20,10 +20,6 @@ open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.EL
 
-private theorem realFreeUnfolded_of_realFree' {o : Ontology} (ho : o.realFree = true) :
-    o.realFreeUnfolded = true := by
-  simp [Ontology.realFreeUnfolded, ho]
-
 /-- The model `proposeVerifiedModel` returns passed `checkModel`, so it is a model. -/
 theorem proposeVerifiedModel_modelOf {o : Ontology} {m : SROIQDModel} {q : Problem}
     (h : proposeVerifiedModel o = some (m, q)) : ModelOf o m := by

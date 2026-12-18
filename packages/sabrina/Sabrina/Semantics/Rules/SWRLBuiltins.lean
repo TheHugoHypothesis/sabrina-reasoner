@@ -952,11 +952,6 @@ private theorem realOrdered_facet {dt : IRI} {bound : Value}
           valueSpace_real_iff, valueSpace_float_iff, valueSpace_double_iff, valueSpace_dateTime_iff]
     | inr v => simp [realOrdered, realFacetSpace]
 
-/-- Exact built-in comparison on the real datatype map, including cut values. -/
-def realValueLt (a b : RealValue) : Prop := realOrdered .maxExclusive b a
-
-def realValueLe (a b : RealValue) : Prop := realOrdered .maxInclusive b a
-
 /-- Standard built-in semantics for `datatypeMap`. -/
 def stdBuiltinSem : BuiltinSemantics datatypeMap :=
   fun i b xs =>

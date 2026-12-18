@@ -207,12 +207,6 @@ private theorem forall_iff_not_sat {dm : DatatypeMap} (p : Problem) (C : Concept
   · intro hn i hm x
     exact Classical.byContradiction fun hq => hn ⟨i, models_root_iff.mpr hm, x, (hC i x).mpr hq⟩
 
-private theorem dataFree_subClass (a b : IRI) :
-    (Concept.conj (.lit a true) (.lit b false)).dataFree := ⟨rfl, rfl, rfl⟩
-
-private theorem dataFree_classAssertion (c a : IRI) :
-    (Concept.conj (.nom (.named a) true) (.lit c false)).dataFree := ⟨rfl, rfl, rfl⟩
-
 private theorem subClass_problem_iff {dm : DatatypeMap} (p : Problem) (a b : IRI) :
     (∀ i : Interpretation dm, p.Models i → ∀ x, i.classes a x → i.classes b x) ↔
       ¬ ({ p with root := .conj (.lit a true) (.lit b false) } : Problem).SatWith dm :=

@@ -161,29 +161,6 @@ theorem mergeCandidates_graft_lt (c : CoreTBox p) {st : State} {g : LocalGraph}
       exact ih _ (fun e' he' => hlt e' (List.mem_cons_of_mem _ he'))
   rw [houtEq, hloEq, hlabEq, hfold _ {} houtLt]
 
-private theorem mem_foldl_insert_iff {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
-    (l : List α) (init : Std.HashSet α) (x : α) :
-    x ∈ l.foldl (fun s y => s.insert y) init ↔ x ∈ init ∨ x ∈ l := by
-  induction l generalizing init with
-  | nil => simp
-  | cons a rest ih =>
-    simp only [List.foldl_cons, ih, Std.HashSet.mem_insert, beq_iff_eq, List.mem_cons]
-    constructor
-    · rintro ((heq | h0) | hr)
-      · exact .inr (.inl heq.symm)
-      · exact .inl h0
-      · exact .inr (.inr hr)
-    · rintro (h0 | (heq | hr))
-      · exact .inl (.inr h0)
-      · exact .inl (.inl heq.symm)
-      · exact .inr hr
-
-private theorem mem_array_foldl_insert_iff {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
-    (a : Array α) (x : α) :
-    x ∈ a.foldl (fun s y => s.insert y) ({} : Std.HashSet α) ↔ x ∈ a.toList := by
-  rw [← Array.foldl_toList, mem_foldl_insert_iff]
-  simp
-
 theorem node_all_role_lt (c : CoreTBox p) {j ρ' g' : Nat}
     (hj : j < c.table.concepts.size) (hnd : c.table.nodes.getD j .top = .all ρ' g') :
     ρ' < c.table.roles.size := by
@@ -245,23 +222,6 @@ theorem node_exist_role_lt (c : CoreTBox p) {k r f : Nat}
       rw [hcj] at hok
       obtain ⟨_, _, _, hrrGet, _, _⟩ := hok
       exact Table.lt_of_getElem? hrrGet
-
-private theorem node_atom_concept_eq (c : CoreTBox p) {j : Nat} {cpt : Concept}
-    (hj : j < c.table.concepts.size) (hnd : c.table.nodes.getD j .top = .atom cpt) :
-    c.concept j = cpt := by
-  have hjN : j < c.table.nodes.size := c.wf.size ▸ hj
-  have hok := c.wf.nodes j hjN
-  have h1 := Array.getElem?_eq_getElem hjN
-  have h2 : c.table.nodes.getD j .top = c.table.nodes[j] := by simp [Array.getD_eq_getD_getElem?, h1]
-  have hget : c.table.nodes[j]? = some (.atom cpt) := h1.trans (congrArg some (h2.symm.trans hnd))
-  unfold Table.NodeOK at hok
-  rw [hget] at hok
-  cases hcj : c.table.concepts[j]? with
-  | none => rw [hcj] at hok; exact absurd hok id
-  | some c0 =>
-    rw [hcj] at hok
-    have hEq := c.concept_eq_of_getElem? hcj
-    exact hEq.trans hok
 
 private theorem resolveTarget_localCanonStep (c : CoreTBox p) {st : State} {crit : Array Bool}
     {g : LocalGraph}

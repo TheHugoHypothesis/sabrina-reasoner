@@ -22,6 +22,8 @@ Sources live under `packages/sabrina/Sabrina/`. A module may import modules of i
 | 7 | `Services/` | yes (thin reductions) | User-level tasks expressed as reductions to procedures: materialization (`ABox/`: `CoupledMaterialize`, `Materialize`, `IncrementalABox`), SWRL reductions (`Rules/`), explanations (`Explain/`). |
 | 8 | `CLI/` | no | Command line, sessions, JSON responses. |
 
+Outside the layers, in their own libraries: `packages/sabrina/tests/` (`SabrinaTests`, unit tests) and `packages/sabrina/examples/` (`SabrinaExamples`, worked examples of the decision procedures: proofs and `#guard` checks on concrete ontologies). Both may import any layer; nothing in `Sabrina` imports them. `Verification.lean` builds both.
+
 ### Calculi vs engines
 
 - **Calculi** (layer 2) are proved: their answers are correct by theorem, whatever input they get. The Kernel builds on them: its checkers are stated over saturation states, and refutation trees close data clashes with the proved datatype-constraint solver. Changing a calculus means re-proving it. Turning the global saturation into a certified engine (emitting derivations for a Kernel checker) is a later ROADMAP step.
@@ -46,6 +48,7 @@ Enforced by `scripts/check_layers.py` (run it next to `verify_axioms.py`; also i
 
 1. A module imports only its own layer or lower layers. Every upward import is an error; there is no allow-list.
 2. Observability imports nothing from SABRINA.
+3. No `Sabrina` module imports `SabrinaExamples`.
 
 In particular the Kernel never imports an engine, a procedure, the strategy, a service or the CLI.
 

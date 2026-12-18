@@ -22,95 +22,10 @@ def dedupSortNat (xs : Array Nat) : Array Nat := Id.run do
       prev := v
   return out
 
-/-- Build a model from node classes and edges `(role, source, target)`, with the sorted,
-    deduplicated adjacency and the indexes `checkAdjConsistent` expects. -/
-def mkCBModel (nc : Array (Std.HashSet IRI)) (edges : Array (IRI × Nat × Nat)) : CBCanonicalModel := Id.run do
-  let n := nc.size
-  let mut oa : Array (Std.HashMap IRI (Array Nat)) := Array.replicate n {}
-  let mut ia : Array (Std.HashMap IRI (Array Nat)) := Array.replicate n {}
-  for (r, u, v) in edges do
-    if u < n && v < n then
-      oa := oa.modify u fun mp => mp.alter r (fun o => some ((o.getD #[]).push v))
-      ia := ia.modify v fun mp => mp.alter r (fun o => some ((o.getD #[]).push u))
-  let mut clsNodes : Std.HashMap IRI (Array Nat) := {}
-  let mut roleOut : Std.HashMap IRI (Array Nat) := {}
-  let mut roleIn : Std.HashMap IRI (Array Nat) := {}
-  for u in [0:n] do
-    for c in nc[u]! do
-      clsNodes := clsNodes.alter c (fun o => some ((o.getD #[]).push u))
-    let mut om : Std.HashMap IRI (Array Nat) := {}
-    for (r, ys) in (oa[u]!).toList do
-      let ds := dedupSortNat ys
-      if !ds.isEmpty then
-        om := om.insert r ds
-        roleOut := roleOut.alter r (fun o => some ((o.getD #[]).push u))
-    oa := oa.set! u om
-    let mut im : Std.HashMap IRI (Array Nat) := {}
-    for (r, ys) in (ia[u]!).toList do
-      let ds := dedupSortNat ys
-      if !ds.isEmpty then
-        im := im.insert r ds
-        roleIn := roleIn.alter r (fun o => some ((o.getD #[]).push u))
-    ia := ia.set! u im
-  return { numNodes := n, nodeClasses := nc, outAdj := oa, inAdj := ia,
-           clsNodes := clsNodes, roleOutNodes := roleOut, roleInNodes := roleIn }
-
-/-- All edges of a model as `(role, source, target)`. -/
-def CBCanonicalModel.edgeList (m : CBCanonicalModel) : Array (IRI × Nat × Nat) := Id.run do
-  let mut out : Array (IRI × Nat × Nat) := #[]
-  for u in [0:m.numNodes] do
-    for (r, ys) in (m.outAdj.getD u {}).toList do
-      for v in ys do out := out.push (r, u, v)
-  return out
-
 /-- Map key for the copy of the witness of `y` kept for oriented role `r` (see
     `buildCBCanonicalModel`'s `split`). The separators never occur in an IRI. -/
 def roleWitnessKey (y : IRI) (r : IRI × Bool) : IRI :=
   y ++ "\u0000" ++ r.1 ++ (if r.2 then "\u0000-" else "\u0000+")
-
-/-- The witness reused for `∃r.y`: the copy kept for `r` when there is one. -/
-def witnessFor (wmap : Std.HashMap IRI Nat) (y : IRI) (r : IRI × Bool) : Option Nat :=
-  match wmap[roleWitnessKey y r]? with
-  | some w => some w
-  | none => wmap[y]?
-
-/-- Oriented roles whose witnesses must not be shared: those whose converse is a sub-role of
-    a role used by an existential or at-least restriction in a left-hand side. A shared
-    witness reached along such a role `r` gets a back-edge `r⁻` that can fire a definition
-    there, and one witness reached along two such roles closes into a cycle. -/
-def backSensitiveRoles (o : Ontology) : Std.HashSet (IRI × Bool) := Id.run do
-  let ori : ObjectProperty → IRI × Bool := fun
-    | .named q => (q, false)
-    | .inverse q => (q, true)
-  let conv := fun (r : IRI × Bool) => (r.1, !r.2)
-  let rec go (acc : Std.HashSet (IRI × Bool)) : ClassExpr → Std.HashSet (IRI × Bool)
-    | .objectSome r f | .objectMin _ r f | .objectExact _ r f => go (acc.insert (ori r)) f
-    | .intersection a b | .union a b => go (go acc a) b
-    | _ => acc
-  let mut lhs : Std.HashSet (IRI × Bool) := {}
-  let mut subE : Array ((IRI × Bool) × (IRI × Bool)) := #[]
-  for ax in o do
-    match ax with
-    | .subClassOf l _ => lhs := go lhs l
-    | .equivalentClasses cs => for c in cs do lhs := go lhs c
-    | .subObjectProperty r s => subE := subE.push (ori r, ori s)
-    | .equivalentObjectProperties rs =>
-      for r in rs do for s in rs do subE := subE.push (ori r, ori s)
-    | .inverseObjectProperties r s =>
-      subE := subE.push (ori r, conv (ori s)) |>.push (ori s, conv (ori r))
-    | .symmetricObjectProperty r => subE := subE.push (ori r, conv (ori r))
-    | _ => pure ()
-  -- Close both orientations: `r ⊑ s` gives `r⁻ ⊑ s⁻`.
-  subE := subE ++ subE.map fun (a, b) => (conv a, conv b)
-  let mut down := lhs
-  let mut changed := true
-  while changed do
-    changed := false
-    for (a, b) in subE do
-      if down.contains b && !down.contains a then
-        down := down.insert a
-        changed := true
-  return down.fold (init := {}) fun acc t => acc.insert (conv t)
 
 /-- Construct a `CBCanonicalModel` from `(o, norm, cert)` using live contexts as domain nodes
     and maximal derived role links closed under the RBox of `o`. -/

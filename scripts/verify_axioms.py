@@ -58,7 +58,7 @@ HEADLINE_MODULES = [
     "Sabrina.Calculi.Tableau.SROIQD.Termination.ObjectHierarchyBoundary",
     "Sabrina.Calculi.Tableau.SROIQD.Termination.RegularObjectDecision",
     "Sabrina.Calculi.Tableau.SROIQD.Termination.RegularOWL2DLDecision",
-    "Sabrina.Calculi.Tableau.SROIQD.Termination.RegularOWL2DLExamples",
+    "SabrinaExamples.RegularOWL2DLExamples",
     "Sabrina.Semantics.Rules.SWRL",
     "Sabrina.Semantics.Rules.SWRLBuiltins",
     "Sabrina.Services.Rules.SWRLReduction",

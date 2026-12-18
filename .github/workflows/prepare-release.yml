@@ -1,0 +1,69 @@
+name: Prepare release
+
+# Run from the Actions tab with the new version. It sets the version in both lakefiles,
+# CITATION.cff (with date-released) and the package README, turns CHANGELOG's
+# `## Unreleased` into `## vX.Y.Z (date)`, commits "Release vX.Y.Z" on main, tags it, and
+# then runs the release build on that tag.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New version, MAJOR.MINOR.PATCH (e.g. 1.5.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Validate version
+        id: tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          v="${VERSION#v}"
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::not a MAJOR.MINOR.PATCH version: $VERSION"; exit 1
+          fi
+          git fetch --tags --quiet
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "::error::tag v$v already exists"; exit 1
+          fi
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+
+      - name: Bump version in lakefiles, CITATION.cff, package README and CHANGELOG
+        run: python3 scripts/bump_version.py "${{ steps.tag.outputs.tag }}" --changelog
+
+      - name: Commit, tag and push
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Release $TAG"
+          git tag "$TAG"
+          git push origin main "$TAG"
+
+  # A tag pushed with the workflow token does not start other workflows, so the release
+  # build is called directly.
+  release:
+    needs: bump
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.bump.outputs.tag }}
+    permissions:
+      contents: write

@@ -722,9 +722,6 @@ theorem checkArrMemSorted_sound {α : Type} [BEq α] [LawfulBEq α] {lt : α →
 @[inline] def ltPair2 (a b : Nat × Nat) : Bool :=
   a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)
 
-@[inline] def ltPair3 (a b : Nat × Nat × Nat) : Bool :=
-  a.1 < b.1 || (a.1 == b.1 && (a.2.1 < b.2.1 || (a.2.1 == b.2.1 && a.2.2 < b.2.2)))
-
 /-- One-time executable certificate verifying that `ctx` accurately reflects `(c, st, crit)`
     and that `(st, crit)` is `SatClosed` (reusing `ctx`'s precomputed `posSet`, `affSet`, `auto?`,
     nominal-collapse table, and chain-all visibility map without rebuilding them). -/

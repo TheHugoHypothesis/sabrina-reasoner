@@ -503,40 +503,6 @@ private def conjRefutedBool (c : CoreTBox p) (st : State) (v : Nat) : Nat → Na
       | _ => false
     else false
 
-private theorem conjRefutedBool_sound (c : CoreTBox p) {st : State} {v fuel k : Nat}
-    (h : conjRefutedBool c st v fuel k = true) : ConjRefuted c st v k := by
-  induction fuel generalizing k with
-  | zero => cases h
-  | succ fuel ih =>
-    unfold conjRefutedBool at h
-    by_cases h1 : (decide (k < c.table.concepts.size) &&
-        !isUnsupportedAntecedent c.table (k + 1) k &&
-        !(st.labels.getD v {}).contains k) = true
-    · simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h1
-      exact .posAbsent h1.1.1 h1.1.2 (fun hm => by rw [Std.HashSet.contains_iff_mem.mpr hm] at h1; cases h1.2)
-    · rw [ite_eq_right h1] at h
-      by_cases hdual : (match c.table.lookup (c.concept k).dual with
-          | some nk => (st.labels.getD v {}).contains nk
-          | none => false) = true
-      · cases hlk : c.table.lookup (c.concept k).dual with
-        | none => rw [hlk] at hdual; cases hdual
-        | some nk =>
-          rw [hlk] at hdual
-          have hsp := Table.lookup_spec hlk
-          exact .dualPresent (Table.lt_of_getElem? hsp) (c.concept_eq_of_getElem? hsp)
-            (Std.HashSet.contains_iff_mem.mp hdual)
-      · rw [ite_eq_right hdual] at h
-        by_cases hkN : k < c.table.nodes.size
-        · rw [ite_eq_left hkN] at h
-          cases hnd : c.table.nodes.getD k .top with
-          | conj l r =>
-            rw [hnd] at h; dsimp only at h
-            rcases Bool.or_eq_true_iff.mp h with hl | hr
-            · exact .conjL hkN hnd (ih hl)
-            · exact .conjR hkN hnd (ih hr)
-          | _ => rw [hnd] at h; cases h
-        · rw [ite_eq_right hkN] at h; cases h
-
 /-- `conjRefutedBool` with per-concept unsupported flags and dual ids precomputed. -/
 private def conjRefutedBoolFast (c : CoreTBox p) (unsupArr : Array Bool)
     (dualArr : Array (Option Nat)) (lab : Std.HashSet Nat) : Nat → Nat → Bool

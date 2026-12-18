@@ -694,20 +694,6 @@ structure EntailmentExplanation where
 private def unsatPred (solve : Ontology → Option Bool) (o : Ontology) : Option Bool :=
   (solve o).map (!·)
 
-private theorem unsatPred_iff {dm : DatatypeMap} {solve : Ontology → Option Bool}
-    (hsolve : ∀ {o b}, solve o = some b → (b = true ↔ Satisfiable dm o))
-    {o : Ontology} {b : Bool} (h : unsatPred solve o = some b) :
-    b = true ↔ ¬ Satisfiable dm o := by
-  simp only [unsatPred, Option.map_eq_some_iff] at h
-  obtain ⟨sat, hsat, rfl⟩ := h
-  cases sat with
-  | false =>
-    simp only [Bool.not_false, true_iff]
-    exact fun hs => Bool.noConfusion ((hsolve hsat).mpr hs)
-  | true =>
-    simp only [Bool.not_true, Bool.false_eq_true, false_iff, Classical.not_not]
-    exact (hsolve hsat).mp rfl
-
 private theorem unsatPred_iff_on {dm : DatatypeMap} {solve : Ontology → Option Bool} {o : Ontology}
     (hsolve : ∀ {b}, solve o = some b → (b = true ↔ Satisfiable dm o))
     {b : Bool} (h : unsatPred solve o = some b) :

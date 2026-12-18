@@ -492,11 +492,6 @@ def expandMaxQual {p : Problem} {rank : Rank} {x : b.Node} (y : b.Node) {n : Nat
   · exact .inl h
   · exact .inr ((holds_dual i (env y) c).mpr h)
 
-def expandAll {p : Problem} {rank : Rank} {x y : b.Node} {r : OrientedRole} {c : Concept}
-    (hl : .all r c ∈ b.labels x) (hedge : b.Edge r x y) : BlockedTransition rank p b :=
-  labelStep y c (fun hw => clos_operands (hw.labels x hl) (by simp [operands]))
-    (fun _ _ _ hr => hr.labels _ _ hl _ (hr.edges _ _ _ hedge))
-
 def startGuard {p : Problem} {rank : Rank} (hi : p.SRIQInput rank) {x : b.Node}
     {r : OrientedRole} {c : Concept} (hl : .all r c ∈ b.labels x) : BlockedTransition rank p b :=
   guardStep x ⟨roleLanguage rank p r,c⟩ (fun hw => initial_guard_mem (hw.labels x hl))

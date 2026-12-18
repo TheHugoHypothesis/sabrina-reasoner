@@ -284,44 +284,6 @@ private def flattenConjExpr : ClassExpr → List ClassExpr
   | .named c => if c == thing then [] else [.named c]
   | e => [e]
 
-/-- Append a private copy of the subtree below `root` to depth `depth`. Each copy keeps
-    its original's classes. Edges from a copy at the depth limit go to the original
-    shared nodes. Returns the extended model and the index of the copied root. The
-    result is untrusted like every repair input. -/
-def addPrivateTree (m0 : CBCanonicalModel) (root depth : Nat)
-    (labelsOf : Nat → Option (Std.HashSet IRI) := fun _ => none) :
-    CBCanonicalModel × Nat := Id.run do
-  let copyLabels (u : Nat) : Std.HashSet IRI := (labelsOf u).getD m0.nodeClasses[u]!
-  let mut nc := m0.nodeClasses
-  let mut oa := m0.outAdj
-  let mut ia := m0.inAdj
-  let addEdge := fun (p : IRI) (u v : Nat)
-      (oa ia : Array (Std.HashMap IRI (Array Nat))) =>
-    (oa.modify u fun mp => mp.alter p (fun o => some ((o.getD #[]).push v)),
-     ia.modify v fun mp => mp.alter p (fun o => some ((o.getD #[]).push u)))
-  let newRoot := nc.size
-  nc := nc.push (copyLabels root)
-  oa := oa.push {}
-  ia := ia.push {}
-  -- (copy, original, remaining depth)
-  let mut queue : Array (Nat × Nat × Nat) := #[(newRoot, root, depth)]
-  let mut head := 0
-  while head < queue.size && nc.size < m0.numNodes + 4096 do
-    let (copy, orig, d) := queue[head]!
-    head := head + 1
-    for (p, ys) in (m0.outAdj[orig]!).toList do
-      for y in ys do
-        if d > 0 && y != orig then
-          let fresh := nc.size
-          nc := nc.push (copyLabels y)
-          oa := oa.push {}
-          ia := ia.push {}
-          (oa, ia) := addEdge p copy fresh oa ia
-          queue := queue.push (fresh, y, d - 1)
-        else
-          (oa, ia) := addEdge p copy (if y == orig then copy else y) oa ia
-  return ({ m0 with numNodes := nc.size, nodeClasses := nc, outAdj := oa, inAdj := ia }, newRoot)
-
 /-- Untrusted post-pass repair on a `CBCanonicalModel` for nearly-Horn ontologies with
     multi-way positive unions (`owl:unionOf`), qualified cardinality restrictions
     (`ObjectMinCardinality n` / `ObjectExactCardinality n`), and complex `EquivalentClasses`

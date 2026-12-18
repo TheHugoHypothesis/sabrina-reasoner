@@ -43,9 +43,6 @@ def isProperIrr (q : Rat) : Prop := DecimalValue q ∧ q.den ≠ 1
 private theorem rat_lt_trans {a b c : Rat} (hab : a < b) (hbc : b < c) : a < c :=
   Rat.not_le.mp (fun h => Rat.not_le.mpr hab (Rat.le_trans (Rat.le_of_lt hbc) h))
 
-private theorem rat_lt_le_trans {a b c : Rat} (hab : a < b) (hbc : b ≤ c) : a < c :=
-  Rat.not_le.mp (fun h => Rat.not_le.mpr hab (Rat.le_trans hbc h))
-
 private theorem rat_le_lt_trans {a b c : Rat} (hab : a ≤ b) (hbc : b < c) : a < c :=
   Rat.not_le.mp (fun h => Rat.not_le.mpr hbc (Rat.le_trans h hab))
 

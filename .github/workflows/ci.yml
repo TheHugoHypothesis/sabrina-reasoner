@@ -25,6 +25,9 @@ jobs:
       - name: Build test library (SabrinaTests)
         run: lake build SabrinaTests
 
+      - name: Version files agree (lakefiles, CITATION.cff, package README)
+        run: python3 scripts/bump_version.py "$(grep -oP 'version := v!"\K[^"]+' packages/sabrina/lakefile.lean)" --check
+
       - name: Axiom audit (standard axioms only, zero sorry)
         run: python3 scripts/verify_axioms.py
 

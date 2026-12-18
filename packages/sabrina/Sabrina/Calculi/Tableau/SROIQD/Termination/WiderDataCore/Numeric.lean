@@ -384,9 +384,6 @@ theorem intBoundsToRatBounds_iff (b : IntegerBounds) (z : Int) :
 private theorem ten_pow_pos (p : Nat) : 0 < (10 : Nat) ^ p :=
   Nat.pow_pos (by decide)
 
-private theorem three_pow_pos (p : Nat) : 0 < (3 : Nat) ^ p :=
-  Nat.pow_pos (by decide)
-
 private def pow10Above (n : Nat) : Nat :=
   let rec go : Nat → Nat → Nat → Nat
     | 0, p, _ => p

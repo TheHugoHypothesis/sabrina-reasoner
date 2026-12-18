@@ -1119,16 +1119,6 @@ private def tryCanonicalModel (p : Problem) (st : StaticIndex p) (s : Branch)
       if !addedAny then return none
   return none
 
-/-- Try a checked model of `p` with a separate seed world for each requested concept.
-    The seeds guide model construction. Callers can harvest the classes and
-    counterexamples actually present in the checked model. -/
-def proposeSeededCanonicalModel (p : Problem) (concepts : List Concept) :
-    Option {m : SROIQDModel // checkModel p m = true} := do
-  let s ← initial p
-  let firstSeed := 1 + s.noms.length + s.anons.length
-  let seeds := (concepts.zipIdx firstSeed).map fun (c, x) => (x, c)
-  tryCanonicalModel p (buildStaticIndex p) { s with labels := s.labels ++ seeds }
-
 /-- Try a checked model of `p` guided by soft per-individual concept hints (such as
     `¬C` assertions during ABox realization). Hints that clash are automatically skipped
     or dropped on restart; any returned model is strictly verified by `checkModel p m`. -/

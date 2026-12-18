@@ -228,10 +228,6 @@ def SWRLRule.subst (envI : List (IRI × Individual)) (envD : List (IRI × Litera
 abbrev BuiltinSemantics (dm : DatatypeMap) :=
   (i : Interpretation dm) → IRI → List i.Data → Prop
 
-/-- Trivial empty built-in semantics (for built-in-free rules). -/
-def noBuiltinSem (dm : DatatypeMap) : BuiltinSemantics dm :=
-  fun _ _ _ => False
-
 def evalIArg {dm : DatatypeMap} (i : Interpretation dm) (σI : IRI → i.Object) :
     IArg → i.Object
   | .var v => σI v
@@ -466,9 +462,6 @@ def diagnoseDLSafeRule (r : SWRLRule) : Option String :=
       match r.headDVars.find? (fun v => !bDVars.contains v) with
       | some v => some s!"SWRL rule is not DL-safe: head data variable '{v}' does not appear in body"
       | none => none
-
-def checkDLSafeRule (r : SWRLRule) : Bool :=
-  (diagnoseDLSafeRule r).isNone
 
 def diagnoseDLSafeRules (rules : List SWRLRule) : Option String :=
   rules.findSome? diagnoseDLSafeRule

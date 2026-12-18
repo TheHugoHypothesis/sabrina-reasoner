@@ -20,12 +20,6 @@ private theorem digitVal_natDigitChar {d : Nat} (hd : d < 10) :
   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => decide
   | _ + 10 => omega
 
-private theorem isIdentChar_natDigitChar (d : Nat) :
-    isIdentChar (natDigitChar d) = true := by
-  match d with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 => decide
-  | _ + 9 => simp only [natDigitChar]; decide
-
 def natToChars (n : Nat) : List Char :=
   if n < 10 then [natDigitChar n]
   else natToChars (n / 10) ++ [natDigitChar (n % 10)]
@@ -33,31 +27,6 @@ termination_by n
 
 private theorem natToChars_ne_nil (n : Nat) : natToChars n ≠ [] := by
   unfold natToChars; split <;> simp
-
-private theorem natToChars_all_ident (n : Nat) :
-    ∀ c ∈ natToChars n, isIdentChar c = true := by
-  induction n using Nat.strongRecOn with
-  | ind n ih =>
-    unfold natToChars
-    split
-    · intro c hc; simp only [List.mem_singleton] at hc; subst hc; exact isIdentChar_natDigitChar n
-    · intro c hc
-      rcases List.mem_append.mp hc with h1 | h2
-      · exact ih (n / 10) (Nat.div_lt_self (by omega) (by decide)) c h1
-      · simp only [List.mem_singleton] at h2; subst h2; exact isIdentChar_natDigitChar (n % 10)
-
-private theorem natToChars_head_digit (n : Nat) :
-    ∃ c rest, natToChars n = c :: rest ∧ '0' ≤ c ∧ c ≤ '9' := by
-  induction n using Nat.strongRecOn with
-  | ind n ih =>
-    unfold natToChars
-    split
-    · refine ⟨natDigitChar n, [], rfl, ?_⟩
-      match n with
-      | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => decide
-      | _ + 10 => omega
-    · obtain ⟨c, rest, hEq, hlo, hhi⟩ := ih (n / 10) (Nat.div_lt_self (by omega) (by decide))
-      exact ⟨c, rest ++ [natDigitChar (n % 10)], by rw [hEq, List.cons_append], hlo, hhi⟩
 
 private theorem parseNatLoop_append (acc : Nat) (cs : List Char) (c : Char) :
     parseNatLoop acc (cs ++ [c]) =
@@ -113,7 +82,6 @@ def printSrcTokens (ts : List SrcToken) : String :=
 
 def CleanIRI (s : IRI) : Prop := ∀ c ∈ s.toList, c ≠ '>'
 def CleanLexical (s : String) : Prop := ∀ c ∈ s.toList, c ≠ '"' ∧ c ≠ '\\'
-def CleanLocalId (s : String) : Prop := ∀ c ∈ s.toList, isIdentChar c = true
 
 def CleanIdent (s : String) : Prop :=
   ∃ c rest, s.toList = c :: rest ∧

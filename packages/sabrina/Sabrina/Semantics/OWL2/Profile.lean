@@ -207,9 +207,6 @@ def axiomSig : Axiom → Sig
   | .dataAssertion p _ _ => Sig.empty.addData p
   | .negativeDataAssertion p _ _ => Sig.empty.addData p
 
-def ontologySig (o : Ontology) : Sig :=
-  o.foldl (fun acc a => acc.union (axiomSig a)) Sig.empty
-
 private theorem foldl_union_subset_acc {α : Type} (f : α → Sig) (xs : List α) (acc : Sig) :
     acc.Subset (xs.foldl (fun s x => s.union (f x)) acc) := by
   induction xs generalizing acc with

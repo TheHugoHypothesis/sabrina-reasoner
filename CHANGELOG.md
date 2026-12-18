@@ -35,6 +35,12 @@
 ### Removed
 
 - `Kernel/IncrementalCheck.lean` and `Calculi/Saturation/Horn/NegRefute.lean`: no module has imported them since the completion-graph cache and the v1 pair pipeline were retired. `extendCBModel` and `insertSortedNat` in `Horn/Canonical/Builder.lean` went with them (their only user was the incremental check). `Verification.lean` drops eight imports already reached through `Sabrina`.
+- 29 definitions and 24 lemmas that nothing used, among them `consistentBySWRLFast?`, `checkComponentBatches`, `proposeSeededCanonicalModel`, `addPrivateTree`, `groundRuleWithDataBuiltins`, `directSubProperties`, the `negativeDataAntecedent`/`unsupportedAntecedent` gates left from the removed `noNegDataAnte` check, the old Horn witness-sharing helpers (`witnessFor`, `backSensitiveRoles`, `mkCBModel`) and the saturation-graph helpers `State.replaceEdges` and `PathConsequences.stepBack`.
+
+### Changed (layout and release)
+
+- The eleven `*Examples` modules moved out of `Calculi/Tableau/SROIQD/Termination/` into their own library, `SabrinaExamples` (`packages/sabrina/examples/`). `check_layers.py` rejects any `Sabrina` module that imports it. `Verification.lean` still builds them.
+- Releases: `scripts/bump_version.py` sets the version in both lakefiles, `CITATION.cff` (with `date-released`) and the package README; the new **Prepare release** workflow bumps, updates CHANGELOG, commits, tags and calls the release build. `release.yml` checks the version files against the tag and bumps them on `main` after a hand-pushed tag. CI checks the version files agree. The root lakefile (was 1.4.8) and `CITATION.cff` (was 1.2.3) now say 1.4.9.
 
 ## v1.4.9 (2026-12-15)
 

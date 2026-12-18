@@ -511,18 +511,6 @@ theorem absorbList_sat_iff {D : DatatypeMap} :
         · rw [axiomUsesClass_of_prefix (absorbName_startsWith k) (hctx a ha)] at hu; cases hu
       exact (absorbStep_sat_iff h hax hfresh).trans tail
 
-/-- Absorption preserves satisfiability. -/
-private theorem absorbDefinitions_sat_iff {D : DatatypeMap} (o : Ontology) :
-    Satisfiable D (absorbDefinitions o) ↔ Satisfiable D o := by
-  unfold absorbDefinitions
-  split
-  · rename_i hall
-    have hL : ∀ ax ∈ o, axiomUsesPrefix absorbPrefix ax = false := fun ax hax => by
-      have := List.all_eq_true.mp hall ax hax
-      simpa using this
-    simpa using absorbList_sat_iff (D := D) 0 o [] hL (by simp)
-  · exact Iff.rfl
-
 /-- Absorbing an ontology preserves satisfiability under any added prefix-free axioms, such
     as the witness axiom of a subsumption query. -/
 private theorem absorbDefinitions_append_sat_iff {D : DatatypeMap} (o q : Ontology)
