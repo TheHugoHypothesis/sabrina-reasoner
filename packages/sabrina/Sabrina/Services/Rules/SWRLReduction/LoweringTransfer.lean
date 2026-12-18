@@ -12,7 +12,11 @@ lifts them to single axioms under `realDatatypeMap` and `realBuiltinSem`:
 * `lowered_entails_sound`: an axiom without the guard class that `L` entails is entailed by `o`
   with the rules (also with extra axioms added to both sides, `lowered_entails_sound_ext`);
 * `lowered_entails_complete`: a query axiom with a negation (`negateQueryAxiom`) that leaves the
-  concrete grounding's source properties alone, entailed by `o` with the rules, is entailed by `L`.
+  concrete grounding's source properties alone, entailed by `o` with the rules, is entailed by `L`;
+* `lowered_entails_subObject_complete` / `lowered_entails_subData_complete`: the same for property
+  inclusions, which have no negation axiom. They use the model of `lowering_complete_model`: a
+  model of `L` with its data edges restricted on the source properties, so a counterexample pair
+  carries over unless its sub-property is a source property.
 -/
 
 namespace Sabrina.OWL2.SWRL
@@ -186,5 +190,59 @@ theorem lowered_entails_complete {o : Ontology} {N : List IRI} {rules0 : List SW
       · rw [List.mem_singleton.mp ha]; exact hn)
     (fun _ h => nomatch h)
   exact (counterexample_satWithRules_iff realBuiltinSem N o rules0 hneg).mp hsat h
+
+/-- The model of `o` with the rules that `lowering_complete_model` gives from a model of the
+    lowering. -/
+theorem lowered_restrict_model {o : Ontology} {N : List IRI} {rules0 : List SWRLRule}
+    {guard? : Option IRI} {guardAxs encAxs : List Axiom}
+    {more : List (Axiom × SWRLRule)}
+    (hL : LoweringOK o N rules0 guard? guardAxs encAxs [] more)
+    (hx : concreteGroundingExact o rules0 = true)
+    (j : Interpretation realDatatypeMap) (hj : satisfies j (loweredOnt o guardAxs encAxs more)) :
+    ∃ (keep : IRI → j.Data → Prop) (htop : ∀ y, keep topDataProperty y),
+      (∀ p, (concreteSourceProps o rules0).contains p = false → ∀ y, keep p y) ∧
+      modelsWithRules realBuiltinSem N (restrictData j keep htop) o rules0 := by
+  obtain ⟨keep, htop, hP, hsat, hr⟩ := lowering_complete_model (extra := []) hL hx
+    (fun _ h => nomatch h) j (by simpa using hj) (fun _ h => nomatch h)
+  refine ⟨keep, htop, hP, fun d l => (restrictData j keep htop).individuals (.anonymous d l), ?_, ?_⟩
+  · rw [Interpretation.withAnonymous_self']; simpa using hsat
+  · rw [Interpretation.withAnonymous_self']; exact hr
+
+/-- **Completeness transfer for sub-object-properties**: one entailed by `o` with the rules is
+    entailed by the lowering. -/
+theorem lowered_entails_subObject_complete {o : Ontology} {N : List IRI} {rules0 : List SWRLRule}
+    {guard? : Option IRI} {guardAxs encAxs : List Axiom}
+    {more : List (Axiom × SWRLRule)} {r s : IRI}
+    (hL : LoweringOK o N rules0 guard? guardAxs encAxs [] more)
+    (hx : concreteGroundingExact o rules0 = true)
+    (h : EntailsWithRules realDatatypeMap realBuiltinSem N o rules0
+      [.subObjectProperty (.named r) (.named s)]) :
+    Entails realDatatypeMap (loweredOnt o guardAxs encAxs more)
+      [.subObjectProperty (.named r) (.named s)] := by
+  intro J ⟨assign, hJ⟩
+  refine ⟨assign, fun a ha => ?_⟩
+  rw [List.mem_singleton.mp ha]
+  intro x y hxy
+  obtain ⟨keep, htop, -, hm⟩ := lowered_restrict_model hL hx _ hJ
+  obtain ⟨a3, hq⟩ := h _ hm
+  exact hq _ (List.mem_singleton_self _) x y hxy
+
+/-- **Completeness transfer for sub-data-properties**: one entailed by `o` with the rules is
+    entailed by the lowering, when the concrete grounding does not read from the sub-property. -/
+theorem lowered_entails_subData_complete {o : Ontology} {N : List IRI} {rules0 : List SWRLRule}
+    {guard? : Option IRI} {guardAxs encAxs : List Axiom}
+    {more : List (Axiom × SWRLRule)} {r s : IRI}
+    (hL : LoweringOK o N rules0 guard? guardAxs encAxs [] more)
+    (hx : concreteGroundingExact o rules0 = true)
+    (hr : (concreteSourceProps o rules0).contains r = false)
+    (h : EntailsWithRules realDatatypeMap realBuiltinSem N o rules0 [.subDataProperty r s]) :
+    Entails realDatatypeMap (loweredOnt o guardAxs encAxs more) [.subDataProperty r s] := by
+  intro J ⟨assign, hJ⟩
+  refine ⟨assign, fun a ha => ?_⟩
+  rw [List.mem_singleton.mp ha]
+  intro x y hxy
+  obtain ⟨keep, htop, hP, hm⟩ := lowered_restrict_model hL hx _ hJ
+  obtain ⟨a3, hq⟩ := h _ hm
+  exact (hq _ (List.mem_singleton_self _) x y ⟨hxy, hP r hr y⟩).1
 
 end Sabrina.OWL2.SWRL

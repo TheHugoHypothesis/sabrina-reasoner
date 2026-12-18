@@ -200,10 +200,10 @@ def entailsFastDataCegar? (o : Ontology) (rules : List SWRLRule) (declInds : Lis
 
 section Ext
 
-/-- **Concrete grounding stays complete with extra axioms** that leave the source properties
-    alone: a model of the grounded ontology, `extra` and the other rules gives a model of the
-    ontology, `extra` and the rolled-up rules. -/
-theorem concreteGrounding_complete_ext {o : Ontology} {namedInds : List IRI}
+/-- **Concrete grounding stays complete with extra axioms**, as a model: a model `I` of the
+    grounded ontology, `extra` and the other rules, with its data edges restricted on the source
+    properties only, is a model of the ontology, `extra` and the rolled-up rules. -/
+theorem concreteGrounding_complete_model {o : Ontology} {namedInds : List IRI}
     {rules : List SWRLRule} {concrete static : List (SWRLRule × SWRLRule)}
     {out : List (Axiom × SWRLRule)} {extra : List Axiom}
     (hexact : concreteGroundingExact o rules = true)
@@ -214,10 +214,14 @@ theorem concreteGrounding_complete_ext {o : Ontology} {namedInds : List IRI}
     (hext : ∀ a ∈ extra, axiomDataOpen (concreteSourceProps o rules) a = false ∧
       (∀ q ∈ axiomDataValues a, (concreteSourceProps o rules).contains q.1 = false) ∧
       ∀ e ∈ axiomDataEdges a, (concreteSourceProps o rules).contains e.2 = false)
-    (hsat0 : SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds
-      (o ++ out.map Prod.fst ++ extra) (static.map Prod.snd)) :
-    SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds (o ++ extra)
-      (rules.map rollupLocalDataVars) := by
+    (I : Interpretation realDatatypeMap)
+    (hsat : satisfies I (o ++ out.map Prod.fst ++ extra))
+    (hstatic : ∀ r ∈ static.map Prod.snd, satisfiesDLSafeRule realBuiltinSem namedInds I r) :
+    ∃ (keep : IRI → I.Data → Prop) (htop : ∀ y, keep topDataProperty y),
+      (∀ p, (concreteSourceProps o rules).contains p = false → ∀ y, keep p y) ∧
+      satisfies (restrictData I keep htop) (o ++ extra) ∧
+      ∀ r ∈ rules.map rollupLocalDataVars,
+        satisfiesDLSafeRule realBuiltinSem namedInds (restrictData I keep htop) r := by
   classical
   unfold concreteGroundingExact at hexact
   simp only [Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at hexact
@@ -255,8 +259,6 @@ theorem concreteGrounding_complete_ext {o : Ontology} {namedInds : List IRI}
         hn⟩
   have hok : ∀ pr ∈ concrete, ∀ a ∈ pr.2.body, AtomOK a := fun pr hpr a ha =>
     atomOK_of_concreteOK (hokB _ (hmemc pr hpr) a ha)
-  obtain ⟨I0, assign, hsat, hstatic⟩ := hsat0
-  let I := I0.withAnonymous assign
   let P := concreteSourceProps o rules
   have hseed : ∀ g ∈ dataCandidateSeed o ++ static.flatMap (fun (_, r) => headDataCandidates r),
       P.contains g.1 = true → (decodeLiteral g.2).isSome = true := by
@@ -284,9 +286,8 @@ theorem concreteGrounding_complete_ext {o : Ontology} {namedInds : List IRI}
     (fun pr hpr => facts.body _ (List.mem_filter.mp (hmemc pr hpr)).1)
     (fun pr hpr => facts.head _ (List.mem_filter.mp (hmemc pr hpr)).1)
     (fun x hx => hsat _ (List.mem_append_left _ (List.mem_append_right _ (List.mem_map_of_mem hx))))
-  refine ⟨restrictData I0 keep htop, assign, ?_, ?_⟩
-  · show satisfies (restrictData I keep htop) (o ++ extra)
-    intro a ha
+  refine ⟨keep, htop, hPkeep, ?_, ?_⟩
+  · intro a ha
     rcases List.mem_append.mp ha with ha | ha
     · refine restrict_axiomHolds I keep htop P hPkeep a (facts.axioms a ha) (fun q hq hP hb => ?_)
         (fun r s hrs y hk => hmono r s (mem_dataPropertyClosure_of_edge ha hrs) y hk)
@@ -299,9 +300,7 @@ theorem concreteGrounding_complete_ext {o : Ontology} {namedInds : List IRI}
         (fun q hq hP _ => by rw [h2 q hq] at hP; cases hP)
         (fun r s hrs y _ => hPkeep s (h3 _ hrs) y)
         (hsat a (List.mem_append_right _ ha))
-  · show ∀ r ∈ rules.map rollupLocalDataVars,
-      satisfiesDLSafeRule realBuiltinSem namedInds (restrictData I keep htop) r
-    intro r hr
+  · intro r hr
     rcases hsplit r hr with ⟨pr, hpr, rfl⟩ | ⟨pr, hpr, rfl⟩
     · exact hconc pr hpr
     · intro σI σD hbound hbody a ha
@@ -313,6 +312,29 @@ theorem concreteGrounding_complete_ext {o : Ontology} {namedInds : List IRI}
       subst hax
       obtain ⟨l, rfl, hpl⟩ := head_dataProperty_lit (hmems pr hpr).2 ha
       exact hseedK (p, l) (List.mem_append_right _ (List.mem_flatMap.mpr ⟨pr, hpr, hpl⟩))
+
+/-- **Concrete grounding stays complete with extra axioms** that leave the source properties
+    alone: a model of the grounded ontology, `extra` and the other rules gives a model of the
+    ontology, `extra` and the rolled-up rules. -/
+theorem concreteGrounding_complete_ext {o : Ontology} {namedInds : List IRI}
+    {rules : List SWRLRule} {concrete static : List (SWRLRule × SWRLRule)}
+    {out : List (Axiom × SWRLRule)} {extra : List Axiom}
+    (hexact : concreteGroundingExact o rules = true)
+    (hpart : (rules.map fun r => (r, rollupLocalDataVars r)).partition
+      (fun (_, r) => needsConcreteGrounding r) = (concrete, static))
+    (h : groundConcreteRules o namedInds concrete
+      (static.flatMap fun (_, r) => headDataCandidates r) = .ok out)
+    (hext : ∀ a ∈ extra, axiomDataOpen (concreteSourceProps o rules) a = false ∧
+      (∀ q ∈ axiomDataValues a, (concreteSourceProps o rules).contains q.1 = false) ∧
+      ∀ e ∈ axiomDataEdges a, (concreteSourceProps o rules).contains e.2 = false)
+    (hsat0 : SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds
+      (o ++ out.map Prod.fst ++ extra) (static.map Prod.snd)) :
+    SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds (o ++ extra)
+      (rules.map rollupLocalDataVars) := by
+  obtain ⟨I0, assign, hsat, hstatic⟩ := hsat0
+  obtain ⟨keep, htop, -, hs, hr⟩ :=
+    concreteGrounding_complete_model hexact hpart h hext (I0.withAnonymous assign) hsat hstatic
+  exact ⟨restrictData I0 keep htop, assign, hs, hr⟩
 
 end Ext
 

@@ -13,9 +13,10 @@ class), and writes the inferred axioms without the guard class.
 * the consistency verdict is exact for the ontology with its rules;
 * every written axiom is entailed by the ontology with its rules;
 * the ontology and the written axioms, with the rules, entail every entailed `SubClassOf` and
-  `ClassAssertion` over the materialized classes and every `SameIndividual` (`SWRLCoreComplete`);
-* when `assertionsComplete = true`, every entailed object property assertion is written, and so is
-  every data property assertion on a property the concrete grounding does not read from
+  `ClassAssertion` over the materialized classes, every `SameIndividual`, every
+  `SubObjectPropertyOf`, and every `SubDataPropertyOf` whose sub-property the concrete grounding
+  does not read from (`SWRLCoreComplete`);
+* when `assertionsComplete = true`, every entailed property assertion is written
   (`SWRLAssertionsComplete`).
 
 It holds when concrete grounding is exact (`concreteGroundingExact`), which the pipeline checks; the
@@ -86,6 +87,10 @@ def EngineSpec (L : Ontology) (decls : List EntityDecl) (opts : MaterializeOptio
       b ∈ Classification.collectNamedIndividuals L decls → a ≠ b →
       Entails realDatatypeMap L [.sameIndividuals [.named a, .named b]] →
       Entails realDatatypeMap (L ++ res.inferredAxioms) [.sameIndividuals [.named a, .named b]]) ∧
+    (opts.includeSubObjectProperties = true → ∀ r s,
+      r ∈ collectNamedObjectProperties L decls → s ∈ collectNamedObjectProperties L decls → r ≠ s →
+      Entails realDatatypeMap L [.subObjectProperty (.named r) (.named s)] →
+      Entails realDatatypeMap (L ++ res.inferredAxioms) [.subObjectProperty (.named r) (.named s)]) ∧
     (res.assertionsComplete = true →
       (opts.includeObjectPropertyAssertions = true → ∀ r a b,
         r ∈ collectNamedObjectProperties L decls →
@@ -108,7 +113,7 @@ theorem engineSpec_runtime {L : Ontology} {decls : List EntityDecl} {opts : Mate
   have hs := materializeOntologyRuntime_sound_all h
   refine ⟨hs.1, fun hcons => ?_⟩
   have hc := materializeOntologyRuntime_core_complete h hcons
-  refine ⟨(hs.2 hcons).1, (hs.2 hcons).2.1, ?_, ?_, hc.2.2.2, fun hAC => ?_⟩
+  refine ⟨(hs.2 hcons).1, (hs.2 hcons).2.1, ?_, ?_, hc.2.2.2, hc.2.2.1, fun hAC => ?_⟩
   · intro hopt a b ha hb hent
     exact hc.1 hopt a b (engineClass_out ha) (engineClass_out hb) hent
   · intro hopt a c ha hc' hent
@@ -122,7 +127,8 @@ theorem engineSpec_abstraction {L : Ontology} {decls : List EntityDecl} {opts : 
     EngineSpec L decls opts aux? res := by
   have hs := ABoxAbstraction.materializeWithAbstractionRuntime_sound h
   have hc := ABoxAbstraction.materializeWithAbstractionRuntime_complete h
-  refine ⟨fun hf => (by rw [hs.1] at hf; cases hf), fun _ => ⟨hs.2.1, hs.2.2, ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨fun hf => (by rw [hs.1] at hf; cases hf), fun _ =>
+    ⟨hs.2.1, hs.2.2, ?_, ?_, ?_, hc.2.2.2.2.1, ?_⟩⟩
   · intro hopt a b ha hb hent
     exact hc.2.2.1 hopt a b (engineClass_out ha) (engineClass_out hb) hent
   · intro hopt a c ha hc' hent
@@ -141,7 +147,7 @@ theorem engineSpec_coupled {L : Ontology} {decls : List EntityDecl} {opts : Mate
   obtain ⟨hsat, hsnd, -, -⟩ := hs.2.1 hcons
   refine ⟨(satisfiable_real_iff_all L).mp hsat,
     fun ax hax => ⟨(entails_real_iff_all L [ax]).mp (hsnd ax hax).1, (hsnd ax hax).2⟩,
-    ?_, ?_, ?_, fun hAC => coupledMaterializeWith_real_assertions_complete hcm hAC⟩
+    ?_, ?_, ?_, ?_, fun hAC => coupledMaterializeWith_real_assertions_complete hcm hAC⟩
   · intro hopt a b ha hb hent
     exact (entails_real_iff_all _ _).mp (hcc.1 hopt a b ha.1 hb.1 ((entails_real_iff_all L _).mpr hent))
   · intro hopt a c ha hc' hent
@@ -149,6 +155,9 @@ theorem engineSpec_coupled {L : Ontology} {decls : List EntityDecl} {opts : Mate
   · intro hopt a b ha hb hne hent
     exact (entails_real_iff_all _ _).mp
       (hcc.2.2.1 hopt a b ha hb hne ((entails_real_iff_all L _).mpr hent))
+  · intro hopt r s hr hs hne hent
+    exact (entails_real_iff_all _ _).mp
+      (hcc.2.2.2 hopt r s hr hs hne ((entails_real_iff_all L _).mpr hent))
 
 theorem swrlEngine_spec {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
     {w : Nat} {strategy : Strategy} {aux? : Option IRI} {res : MaterializeResult}
@@ -257,6 +266,22 @@ structure SWRLCoreComplete (N : List IRI) (opts : MaterializeOptions) (o : Ontol
         [.sameIndividuals [.named a, .named b]] →
       EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
         [.sameIndividuals [.named a, .named b]]
+  subObjectProperties :
+    opts.includeSubObjectProperties = true →
+    ∀ r s, r ∈ collectNamedObjectProperties o decls → s ∈ collectNamedObjectProperties o decls →
+      r ≠ s →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        [.subObjectProperty (.named r) (.named s)] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
+        [.subObjectProperty (.named r) (.named s)]
+  /-- Over sub-properties the concrete grounding does not read from. -/
+  subDataProperties :
+    opts.includeSubDataProperties = true →
+    ∀ r s, r ∈ namedDataProperties o decls → s ∈ namedDataProperties o decls → r ≠ s →
+      (SWRL.concreteSourceProps o rules).contains r = false →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules [.subDataProperty r s] ∧
+        (opts.includeAllSubDataProperties = true → Axiom.subDataProperty r s ∈ o ++ out)
 
 /-- Completeness of the property assertions under the rules: each entailed one is written. -/
 structure SWRLAssertionsComplete (N : List IRI) (opts : MaterializeOptions) (o : Ontology)
@@ -381,9 +406,10 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
     subst h
     exact ⟨fun _ hs => hE.1 hcons ((SWRL.lowered_sat_iff hL hx).mpr hs), fun hc => by cases hc⟩
   simp only [hcons, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-  obtain ⟨hsatL, hinf, hsub, htyp, hsame, hasr⟩ := hE.2 hcons
+  obtain ⟨hsatL, hinf, hsub, htyp, hsame, hsubObj, hasr⟩ := hE.2 hcons
   obtain ⟨subData, hsd, rfl⟩ := Option.map_eq_some_iff.mp h
   have hsdS := (subDataStep_spec hsatL hsd).1
+  have hsdC := (subDataStep_spec hsatL hsd).2
   generalize hLd : SWRL.loweredOnt o guardAxs encAxs more = L' at *
   have hoL : ∀ a ∈ o, a ∈ L' := fun a ha => by
     rw [← hLd]; simp [SWRL.loweredOnt, ha]
@@ -446,7 +472,8 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
       Entails realDatatypeMap L' [q] := fun q nq hn hq he => by
     rw [← hLd]; exact SWRL.lowered_entails_complete hL hx hn hq he
   refine ⟨fun hf => (by cases hf), fun _ =>
-    ⟨(SWRL.lowered_sat_iff hL hx).mp (hLd ▸ hsatL), fun ax hax => ?_, ⟨?_, ?_, ?_⟩, fun hAC => ⟨?_, ?_⟩⟩⟩
+    ⟨(SWRL.lowered_sat_iff hL hx).mp (hLd ▸ hsatL), fun ax hax => ?_, ⟨?_, ?_, ?_, ?_, ?_⟩,
+      fun hAC => ⟨?_, ?_⟩⟩⟩
   · obtain ⟨hr, hk⟩ := hOutMem ax hax
     have hk' := swrlKeep_spec hk
     exact SWRL.lowered_entails_sound hL hx hk'.1 hk'.2 (hLd ▸ hRawEnt ax hr)
@@ -471,6 +498,27 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
     have hL1 := hIn _ _ rfl (dataQuiet_single rfl rfl rfl) hent
     exact hLift _ (fun g _ => by simp [SWRL.axiomHasClass])
       (by simp [axiomAnonDocs, indAnonDocs]) (hsame hopt a b (hinds a ha) (hinds b hb) hne hL1)
+  · intro hopt r s hr hs hne hent
+    have hL1 : Entails realDatatypeMap L' [.subObjectProperty (.named r) (.named s)] := by
+      rw [← hLd]; exact SWRL.lowered_entails_subObject_complete hL hx hent
+    exact hLift _ (fun g _ => by simp [SWRL.axiomHasClass]) (by simp [axiomAnonDocs])
+      (hsubObj hopt r s (hprops r hr) (hprops s hs) hne hL1)
+  · intro hopt r s hr hs hne hP hent
+    have hL1 : Entails realDatatypeMap L' [.subDataProperty r s] := by
+      rw [← hLd]; exact SWRL.lowered_entails_subData_complete hL hx hP hent
+    have hm := hsdC hopt r s (hdps r hr) (hdps s hs) hne hL1
+    have hk : swrlKeep g? (.subDataProperty r s) = true := by
+      simp [swrlKeep, SWRL.axiomHasClass, axiomAnonDocs]
+    have hr' : Axiom.subDataProperty r s ∈ raw := by
+      rw [← hraw]; exact List.mem_append_left _ (List.mem_append_right _ hm)
+    refine ⟨hLift _ (fun g _ => by simp [SWRL.axiomHasClass]) (by simp [axiomAnonDocs])
+      (fun J ⟨assign, hJ⟩ => hL1 J ⟨assign, fun a ha => hJ a (List.mem_append_left _ ha)⟩),
+      fun hall => ?_⟩
+    rcases List.mem_append.mp (filterFreshInferred_mem_or_asserted (asserted := o) hr' hk)
+      with ho | hf
+    · exact List.mem_append_left _ ho
+    · exact List.mem_append_right _ (by
+        rw [← hout]; exact selectSubProperties_preserves_allSubData hall hf)
   · intro hopt r a b hr ha hb hent
     have hL1 := hIn _ _ rfl (dataQuiet_single rfl rfl rfl) hent
     exact hMemLift _ rfl (by simp [swrlKeep, SWRL.axiomHasClass, axiomAnonDocs, indAnonDocs]) rfl rfl

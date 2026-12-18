@@ -416,6 +416,56 @@ theorem lowering_complete {o : Ontology} {N : List IRI} {rules0 : List SWRLRule}
   refine satWithRules_append_comm ⟨i, assign, hs1, fun r hr => ?_⟩
   exact (rollupLocalDataVars_real_holds_iff N _ r).mp (hr1 _ (List.mem_map_of_mem hr))
 
+/-- **Completeness of a guarded lowering**, as a model: a model `j` of the lowered axioms, the
+    guard assertions and `extra` in which the lazy rules hold, with its data edges restricted on
+    the concrete grounding's source properties only, is a model of `o ++ extra` and the rules. -/
+theorem lowering_complete_model {o : Ontology} {N : List IRI} {rules0 : List SWRLRule}
+    {guard? : Option IRI} {guardAxs encAxs : List Axiom} {lazy : List SWRLRule}
+    {more : List (Axiom × SWRLRule)} {extra : List Axiom}
+    (hL : LoweringOK o N rules0 guard? guardAxs encAxs lazy more)
+    (hx : concreteGroundingExact o rules0 = true)
+    (hq : DataQuiet (concreteSourceProps o rules0) extra)
+    (j : Interpretation realDatatypeMap)
+    (hs : satisfies j (o ++ guardAxs ++ encAxs ++ more.map Prod.fst ++ extra))
+    (hl : ∀ r ∈ lazy, satisfiesDLSafeRule realBuiltinSem N j r) :
+    ∃ (keep : IRI → j.Data → Prop) (htop : ∀ y, keep topDataProperty y),
+      (∀ p, (concreteSourceProps o rules0).contains p = false → ∀ y, keep p y) ∧
+      satisfies (restrictData j keep htop) (o ++ extra) ∧
+      ∀ r ∈ rules0, satisfiesDLSafeRule realBuiltinSem N (restrictData j keep htop) r := by
+  obtain ⟨concrete, static, hpart, hground, -, henc, -⟩ := hL.part
+  have mem : ∀ {ax}, ax ∈ o ∨ ax ∈ guardAxs ∨ ax ∈ encAxs ∨ ax ∈ more.map Prod.fst ∨ ax ∈ extra →
+      axiomHolds j ax := fun {ax} h => hs ax (by
+    simp only [List.mem_append]
+    rcases h with h | h | h | h | h
+    · exact .inl (.inl (.inl (.inl h)))
+    · exact .inl (.inl (.inl (.inr h)))
+    · exact .inl (.inl (.inr h))
+    · exact .inl (.inr h)
+    · exact .inr h)
+  have hcov : GuardCovers N j (guardExprOf N guard?) := by
+    have hguard := hL.guard
+    cases hgd : guard? with
+    | none => exact (guardExact_oneOf N j).covers
+    | some g =>
+      rw [hgd] at hguard
+      obtain ⟨hga, -⟩ := hguard
+      intro a ha
+      have := mem (ax := .classAssertion (.named g) (.named a)) (.inr (.inl (by
+        rw [hga]; exact List.mem_map_of_mem (f := fun a => Axiom.classAssertion (.named g) (.named a)) ha)))
+      exact this
+  have hstatic := encodedOrLazy_rules realBuiltinSem henc hcov
+    (fun ax hax => mem (.inr (.inr (.inl hax)))) hl
+  obtain ⟨keep, htop, hP, hsat, hr⟩ := concreteGrounding_complete_model hx hpart hground hq j
+    (fun ax hax => by
+      simp only [List.mem_append] at hax
+      rcases hax with (hax | hax) | hax
+      · exact mem (.inl hax)
+      · exact mem (.inr (.inr (.inr (.inl hax))))
+      · exact mem (.inr (.inr (.inr (.inr hax)))))
+    hstatic
+  exact ⟨keep, htop, hP, hsat, fun r hr0 =>
+    (rollupLocalDataVars_real_holds_iff N _ r).mp (hr _ (List.mem_map_of_mem hr0))⟩
+
 end Lowering
 
 /-! ## 4. Eager guarded grounding -/
