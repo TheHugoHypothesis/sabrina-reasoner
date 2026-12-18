@@ -36,7 +36,7 @@ private def dedupList {α : Type} [BEq α] : List α → List α
   | [] => []
   | x :: xs => if xs.contains x then dedupList xs else x :: dedupList xs
 
-private theorem dedupList_mem {α : Type} [BEq α] [LawfulBEq α] {x : α} {xs : List α} :
+theorem dedupList_mem {α : Type} [BEq α] [LawfulBEq α] {x : α} {xs : List α} :
     x ∈ dedupList xs → x ∈ xs := by
   induction xs with
   | nil => intro h; cases h
@@ -551,89 +551,6 @@ theorem materializeReal_entailed {o : Ontology} {decls : List EntityDecl}
         ∀ i : Interpretation realDatatypeMap, models i res.materializedOntology ↔ models i o)) :=
   materializeWith_entailed decideRealOntology_iff hm
 
-/-- Every recorded row lists the superproperties still possible at one edge of a
-    previously unpopulated role. The edge comes from a checked model of `p` (or a
-    checked TBox module component passing `checkNomRightOnComponent`). -/
-def roleWitnessSuperproperties (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
-    (tctx? : Option Classifiers.TBoxFastCtx)
-    (p : SROIQD.Problem) (baseModel : SROIQD.SROIQDModel)
-    (base : SROIQD.ModelIndex baseModel) (props : List IRI) (numWorkers : Nat) :
-    Std.HashMap IRI (Std.HashSet IRI) :=
-  let missing := (props.filter fun r => (base.edgesByRole.getD r []).isEmpty).toArray
-  let batchSize := 16
-  let batches := List.range ((missing.size + batchSize - 1) / batchSize)
-  let harvestFromModel (m : SROIQD.SROIQDModel) (roles : List IRI) : List (IRI × Std.HashSet IRI) :=
-    let midx := SROIQD.ModelIndex.build m
-    roles.filterMap fun r => do
-      let (src, dst) ← (midx.edgesByRole.getD r []).head?
-      let supers := props.foldl (fun (acc : Std.HashSet IRI) s =>
-        if midx.edgeSet.contains (s, src, dst) then acc.insert s else acc) {}
-      return (r, supers)
-  -- Phase 1: fast batched witness seeding (16 roles per model)
-  let phase1 : Std.HashMap IRI (Std.HashSet IRI) :=
-    if p.classAssertions.length ≥ 64 then
-      let core := Classifiers.counterWithoutIndividuals p
-      let comps := (Classifiers.mapIndependent numWorkers (fun i =>
-        let roles := (missing.extract (i * batchSize) ((i + 1) * batchSize)).toList
-        let seeds := roles.map fun r => SROIQD.Concept.some (r, false) .top
-        (SROIQD.proposeSeededCanonicalModel core seeds).map Subtype.val) batches).filterMap id
-      let verified := Classifiers.checkComponentBatches p baseModel comps numWorkers
-      let missingList := missing.toList
-      let rows := Classifiers.mapIndependent numWorkers (fun m =>
-        harvestFromModel m missingList) verified
-      rows.foldl (fun acc batch => batch.foldl (fun acc (r, supers) =>
-        match acc[r]? with
-        | some prev => acc.insert r (prev.filter fun s => supers.contains s)
-        | none => acc.insert r supers) acc) {}
-    else
-      let rows := Classifiers.mapIndependent numWorkers (fun i =>
-        let roles := (missing.extract (i * batchSize) ((i + 1) * batchSize)).toList
-        let seeds := roles.map fun r => SROIQD.Concept.some (r, false) .top
-        match SROIQD.proposeSeededCanonicalModel p seeds with
-        | none => []
-        | some model => harvestFromModel model.val roles) batches
-      rows.foldl (fun acc batch => batch.foldl (fun acc (r, supers) => acc.insert r supers) acc) {}
-  -- Phase 2: per-role ⊥-local witness for any still-uncovered role so one failed batch
-  -- never causes O(|props|) redundant SubObjectPropertyOf queries
-  let stillMissing := missing.toList.filter fun r => !phase1.contains r
-  if stillMissing.isEmpty then phase1
-  else
-    let singleRoleWitness (r : IRI) : Option (IRI × Std.HashSet IRI) :=
-      let freshA := "urn:sabrina:rolewit_a"
-      let freshB := "urn:sabrina:rolewit_b"
-      let ax := Axiom.subObjectProperty (.named r) (.named r)
-      let tryMod (mod : Ontology) (sigObjs : Option (List IRI)) (nomChecks? : Option (List (SROIQD.Concept × SROIQD.Concept))) :
-          Option (IRI × Std.HashSet IRI) := do
-        let cntOnt := Axiom.objectAssertion (.named r) (.named freshA) (.named freshB) :: mod
-        let (_, pCnt) ← Normalize.normalizeWithDefs cntOnt
-        let limits := SROIQD.Limits.forProblem pCnt
-        match SROIQD.propose pCnt limits with
-        | some (.model comp) =>
-          let ok := pCnt.checkSimple && SROIQD.checkModel pCnt comp &&
-            match nomChecks? with
-            | some checks => Classifiers.checkNomRightOnComponent checks comp
-            | none => true
-          if !ok then none
-          else
-            let midx := SROIQD.ModelIndex.build comp
-            let (src, dst) ← (midx.edgesByRole.getD r []).head?
-            let sigSet? := sigObjs.map fun xs => xs.foldl (fun (s : Std.HashSet IRI) x => s.insert x) {}
-            let supers := props.foldl (fun (acc : Std.HashSet IRI) s =>
-              let inSig := match sigSet? with | some ss => ss.contains s | none => true
-              if inSig && midx.edgeSet.contains (s, src, dst) then acc.insert s else acc) {}
-            return (r, supers)
-        | _ => none
-      let viaTBox := tctx?.bind fun tctx =>
-        let (modT, sigT) := ModuleExtraction.extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt (Profile.axiomSig ax)
-        tryMod modT (some sigT.obj) (some tctx.nomChecks)
-      match viaTBox with
-      | some res => some res
-      | none =>
-        let (modFull, sigFull) := ModuleExtraction.extractBotModuleWithIndex idx o (Profile.axiomSig ax)
-        tryMod modFull (some sigFull.obj) none
-    let extraRows := (Classifiers.mapIndependent numWorkers singleRoleWitness stillMissing).filterMap id
-    extraRows.foldl (fun acc (r, supers) => acc.insert r supers) phase1
-
 /-- Individuals an extra-entailment query is about, for the local ego module. -/
 def axSeedInds : Axiom → List IRI
   | .objectAssertion _ (.named a) (.named b) => [a, b]
@@ -686,29 +603,6 @@ def checkBatchRuntime (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
 /-- The superclass map of a hierarchy, for the positive closure. -/
 def hierSupersForClosure (hier : ClassHierarchy) : Std.HashMap IRI (List IRI) :=
   Classifiers.hierSuperMap hier
-
-/-- Sub-property assertions: told ones from the role hierarchy, the rest checked. -/
-def materializeSubProps (o : Ontology) (props : List IRI) (idx : ModuleExtraction.LocalityIndex)
-    (tctx? : Option Classifiers.TBoxFastCtx) (egoIdx? : Option Classifiers.ABoxEgoIndex)
-    (midx? : Option (Sigma fun m => SROIQD.Problem × SROIQD.ModelIndex m)) (numWorkers : Nat) :
-    Option (List Axiom) :=
-  let toldSub : Std.HashSet (IRI × IRI) := match midx? with
-    | some ⟨_, p, _⟩ => (Sabrina.ALC.roleClosure p.rules).foldl (fun acc (r, s) =>
-        if !r.2 && !s.2 && r.1 != s.1 then acc.insert (r.1, s.1) else acc) {}
-    | none => {}
-  let witnessSupers := match midx? with
-    | some ⟨m, p, midx⟩ => roleWitnessSuperproperties o idx tctx? p m midx props numWorkers
-    | none => {}
-  let pairs := props.flatMap fun r => (props.filter fun s => r != s).map fun s => (r, s)
-  let refuted (rs : IRI × IRI) : Bool := match witnessSupers[rs.1]?, midx? with
-    | some supers, _ => !supers.contains rs.2
-    | none, some ⟨_, _, midx⟩ =>
-      (midx.edgesByRole.getD rs.1 []).any fun (u, v) => !midx.edgeSet.contains (rs.2, u, v)
-    | none, none => false
-  let mk (rs : IRI × IRI) : Axiom := .subObjectProperty (.named rs.1) (.named rs.2)
-  let told := (pairs.filter fun rs => toldSub.contains rs).map mk
-  let toCheck := (pairs.filter fun rs => !toldSub.contains rs && !refuted rs).map mk
-  (checkBatchRuntime o idx tctx? egoIdx? numWorkers toCheck).map (told ++ ·)
 
 /-- The named data properties of `o`, without the top and bottom ones. -/
 def namedDataProperties (o : Ontology) (decls : List EntityDecl) : List IRI :=
@@ -1045,6 +939,84 @@ def duSafeAxiom (ax : Axiom) : Bool :=
 def disjointUnionSafe (o : Ontology) : Bool :=
   o.all duSafeAxiom
 
+/-- One checked model of `o` with an `r`-edge between fresh individuals for each `r` of `rs`: for each
+    `r`, the properties holding that edge (the others are not super-properties of `r`). `none` when
+    there is no such model at hand. Only prunes candidates. -/
+def groupRoleWitness (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx) (props rs : List IRI) :
+    Option (List (IRI × Std.HashSet IRI)) :=
+  let ext := rs.zipIdx.map fun (r, i) =>
+    Axiom.objectAssertion (.named r) (.named s!"urn:sabrina:subobj:a{i}") (.named s!"urn:sabrina:subobj:b{i}")
+  (moduleModel? o idx tctx? { obj := rs } ext).bind fun (m, sig) =>
+    let inSig : Std.HashSet IRI := Std.HashSet.ofList sig.obj
+    let midx := SROIQD.ModelIndex.build m
+    rs.zipIdx.mapM fun (r, i) =>
+      let w := m.nomVal s!"urn:sabrina:subobj:a{i}"
+      let v := m.nomVal s!"urn:sabrina:subobj:b{i}"
+      if midx.edgeSet.containsAt (w, v) r then
+        some (r, props.foldl (fun (acc : Std.HashSet IRI) s =>
+          if inSig.contains s && midx.edgeSet.containsAt (w, v) s then acc.insert s else acc) {})
+      else none
+
+/-- Told sub-properties: the role closure of the verified model's problem. -/
+def toldSubOf (midx? : Option (Sigma fun m => SROIQD.Problem × SROIQD.ModelIndex m)) :
+    Std.HashSet (IRI × IRI) :=
+  match midx? with
+  | some ⟨_, p, _⟩ => (Sabrina.ALC.roleClosure p.rules).foldl (fun acc (r, s) =>
+      if !r.2 && !s.2 && r.1 != s.1 then acc.insert (r.1, s.1) else acc) {}
+  | none => {}
+
+/-- `groupRoleWitness` on the TBox module, then on the ⊥-module of `o`. -/
+def roleWitnessTry (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx) (props rs : List IRI) :
+    Option (List (IRI × Std.HashSet IRI)) :=
+  match groupRoleWitness o idx tctx? props rs with
+  | some rows => some rows
+  | none => if tctx?.isSome then groupRoleWitness o idx none props rs else none
+
+/-- For each property without an edge in the verified model, the properties that may contain it,
+    from checked models of modules with an edge on fresh individuals: the TBox module first, then
+    the ⊥-module of `o` (nominals can block the disjoint union). -/
+def subPropWitnessSupers (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx) (props missing : List IRI) (numWorkers : Nat) :
+    Std.HashMap IRI (Std.HashSet IRI) :=
+  let effTctx? := if disjointUnionSafe o then tctx? else none
+  let parts := Classifiers.mapIndependent numWorkers
+    (splitRetry 1 (roleWitnessTry o idx effTctx? props) 3) (chunksOf 8 missing)
+  (parts.flatMap Prod.fst).foldl (fun m rS => m.insert rS.1 rS.2) {}
+
+/-- The properties without an edge in the verified model. -/
+def subPropMissing (midx? : Option (Sigma fun m => SROIQD.Problem × SROIQD.ModelIndex m))
+    (props : List IRI) : List IRI :=
+  match midx? with
+  | some ⟨_, _, midx⟩ => props.filter fun r => (midx.edgesByRole.getD r []).isEmpty
+  | none => props
+
+/-- Whether a witness model or the verified model refutes `SubObjectPropertyOf(r s)`. -/
+def subPropRefuted (witnessSupers : Std.HashMap IRI (Std.HashSet IRI))
+    (midx? : Option (Sigma fun m => SROIQD.Problem × SROIQD.ModelIndex m)) (rs : IRI × IRI) : Bool :=
+  match witnessSupers[rs.1]?, midx? with
+  | some supers, _ => !supers.contains rs.2
+  | none, some ⟨_, _, midx⟩ =>
+    (midx.edgesByRole.getD rs.1 []).any fun (u, v) => !midx.edgeSet.containsAt (u, v) rs.2
+  | none, none => false
+
+/-- Sub-property assertions between named object properties: told ones from the role hierarchy,
+    the rest decided exactly (`checkBatchRuntime`). Untrusted stages only choose what to decide: an
+    edge of the verified model of `o`, or a checked model of a module with an edge on fresh
+    individuals (`groupRoleWitness`), refutes the pairs it does not hold. -/
+def materializeSubProps (o : Ontology) (props : List IRI) (idx : ModuleExtraction.LocalityIndex)
+    (tctx? : Option Classifiers.TBoxFastCtx) (egoIdx? : Option Classifiers.ABoxEgoIndex)
+    (midx? : Option (Sigma fun m => SROIQD.Problem × SROIQD.ModelIndex m)) (numWorkers : Nat) :
+    Option (List Axiom) :=
+  let toldSub := toldSubOf midx?
+  let witnessSupers := subPropWitnessSupers o idx tctx? props (subPropMissing midx? props) numWorkers
+  let pairs := props.flatMap fun r => (props.filter fun s => r != s).map fun s => (r, s)
+  let mk (rs : IRI × IRI) : Axiom := .subObjectProperty (.named rs.1) (.named rs.2)
+  let told := (pairs.filter fun rs => toldSub.contains rs).map mk
+  let toCheck := (pairs.filter fun rs => !toldSub.contains rs && !subPropRefuted witnessSupers midx? rs).map mk
+  (checkBatchRuntime o idx none egoIdx? numWorkers toCheck).map (told ++ ·)
+
 /-- Sub-data-property axioms between named data properties. Every output axiom is decided
     exactly (`decidesAxiomEntails` with the fresh-data-property counterexample, on the told
     property axioms, then the TBox part of `o` when there is one, then `o`), or follows from a
@@ -1186,34 +1158,25 @@ def materializeObjAssertions (o : Ontology) (props inds : List IRI)
     checkBatchRuntime o idx tctx? egoIdx? numWorkers
       (props.flatMap fun r => inds.flatMap fun a => inds.map fun b => mk (r, a, b))
 
-/-- Same-individual assertions among individuals sharing a world of the model. -/
+/-- The pairs `(a, b)` of individuals with `a` before `b` in `inds` and the same `world`. -/
+def sameIndPairs (inds : List IRI) (world : IRI → Nat) : List (IRI × IRI) :=
+  let xs := inds.zipIdx
+  let byWorld : Std.HashMap Nat (List (IRI × Nat)) :=
+    xs.foldl (fun m ai => m.insert (world ai.1) (ai :: m.getD (world ai.1) [])) {}
+  xs.flatMap fun ai =>
+    ((byWorld.getD (world ai.1) []).filter fun bj => ai.2 < bj.2).map fun bj => (ai.1, bj.1)
+
+/-- Same-individual assertions: pairs the verified model puts in one world (every pair without
+    one), each decided exactly. -/
 def materializeSameInds (o : Ontology) (inds : List IRI) (idx : ModuleExtraction.LocalityIndex)
-    (tctx? : Option Classifiers.TBoxFastCtx) (egoIdx? : Option Classifiers.ABoxEgoIndex)
+    (_tctx? : Option Classifiers.TBoxFastCtx) (egoIdx? : Option Classifiers.ABoxEgoIndex)
     (midx? : Option (Sigma fun m => SROIQD.Problem × SROIQD.ModelIndex m)) (numWorkers : Nat) :
     Option (List Axiom) :=
-  let pairs : Array (IRI × IRI) := match midx? with
-    | some ⟨_, _, midx⟩ => Id.run do
-      let mut byWorld : Std.HashMap Nat (List IRI) := {}
-      for a in inds do
-        let w := (midx.indVal (.named a)).val
-        byWorld := byWorld.insert w (a :: byWorld.getD w [])
-      let mut pairs : Array (IRI × IRI) := #[]
-      for (_, grp) in byWorld do
-        let arr := grp.reverse.toArray
-        if arr.size ≥ 2 then
-          for h : i in [:arr.size] do
-            for h' : j in [i + 1:arr.size] do
-              pairs := pairs.push (arr[i], arr[j])
-      return pairs
-    | none => Id.run do
-      let individuals := inds.toArray
-      let mut pairs : Array (IRI × IRI) := #[]
-      for h : i in [:individuals.size] do
-        for h' : j in [i + 1:individuals.size] do
-          pairs := pairs.push (individuals[i], individuals[j])
-      return pairs
-  checkBatchRuntime o idx tctx? egoIdx? numWorkers
-    (pairs.toList.map fun ab => .sameIndividuals [.named ab.1, .named ab.2])
+  let world : IRI → Nat := match midx? with
+    | some ⟨_, _, midx⟩ => fun a => (midx.indVal (.named a)).val
+    | none => fun _ => 0
+  checkBatchRuntime o idx none egoIdx? numWorkers
+    ((sameIndPairs inds world).map fun ab => .sameIndividuals [.named ab.1, .named ab.2])
 
 /-- Candidate data assertions read off the model. -/
 def modelDataCandidates {m : SROIQD.SROIQDModel} (midx : SROIQD.ModelIndex m) (o : Ontology)
@@ -1639,6 +1602,100 @@ theorem selectSubProperties_entails {d : DatatypeMap} (opts : MaterializeOptions
   intro i ⟨assign, hs⟩
   exact ⟨assign, selectSubProperties_complete _ opts hs⟩
 
+end Sabrina.OWL2.Materialize
+
+/-! Coverage check and repair of the untrusted direct filters, shared by every materialization
+    engine (proofs in `CoupledMaterialize.lean`). -/
+namespace Sabrina.OWL2.CoupledMaterialize
+
+open Sabrina.OWL2
+open Sabrina.OWL2.Materialize
+
+/-- Class pairs an axiom states directly. -/
+def subPairsOf : Axiom → List (IRI × IRI)
+  | .subClassOf (.named a) (.named b) => [(a, b)]
+  | .equivalentClasses cs =>
+    let ns := cs.filterMap fun | .named c => some c | _ => none
+    ns.flatMap fun x => ns.map (x, ·)
+  | _ => []
+
+def unsatOf : Axiom → Option IRI
+  | .subClassOf (.named c) (.named b) => if b == nothing then some c else none
+  | _ => none
+
+def typePairOf : Axiom → Option (IRI × IRI)
+  | .classAssertion (.named c) (.named a) => some (a, c)
+  | _ => none
+
+def samePairOf : Axiom → Option (IRI × IRI)
+  | .sameIndividuals [.named a, .named b] => some (a, b)
+  | _ => none
+
+/-- Number of entries per first component: a rank that the check makes decrease. -/
+def rankMap (ps : List (IRI × IRI)) : Std.HashMap IRI Nat :=
+  ps.foldl (fun m p => m.alter p.1 fun n => some (n.getD 0 + 1)) {}
+
+/-- `a ⊑ b` follows from the written pairs `W`, the written unsatisfiable classes `U`, and the
+    pairs of `S` (each covered in turn) through a written super-class of smaller rank. -/
+def subOk (S W : Std.HashSet (IRI × IRI)) (Wsup : Std.HashMap IRI (List IRI)) (U : Std.HashSet IRI)
+    (rank : IRI → Nat) (a b : IRI) : Bool :=
+  a == b || b == thing || W.contains (a, b) || U.contains a ||
+    (Wsup.getD a []).any fun t => S.contains (t, b) && decide (rank t < rank a)
+
+def typeOk (useS : Bool) (S T : Std.HashSet (IRI × IRI)) (Tsup : Std.HashMap IRI (List IRI)) (a c : IRI) :
+    Bool :=
+  c == thing || T.contains (a, c) || (useS && (Tsup.getD a []).any fun d => S.contains (d, c))
+
+def sameOk (Q : Std.HashSet (IRI × IRI)) (a b : IRI) : Bool :=
+  a == b || Q.contains (a, b) || Q.contains (b, a)
+
+def covW (raw : List Axiom) : Std.HashSet (IRI × IRI) := Std.HashSet.ofList (raw.flatMap subPairsOf)
+def covWsup (raw : List Axiom) : Std.HashMap IRI (List IRI) := Materialize.pairSupers (raw.flatMap subPairsOf)
+def covU (raw : List Axiom) : Std.HashSet IRI := Std.HashSet.ofList (raw.filterMap unsatOf)
+def covT (raw : List Axiom) : Std.HashSet (IRI × IRI) := Std.HashSet.ofList (raw.filterMap typePairOf)
+def covTsup (raw : List Axiom) : Std.HashMap IRI (List IRI) := Materialize.pairSupers (raw.filterMap typePairOf)
+def covQ (raw : List Axiom) : Std.HashSet (IRI × IRI) := Std.HashSet.ofList (raw.filterMap samePairOf)
+
+def wantSub (opts : MaterializeOptions) : Bool := opts.includeDirectSubClass || opts.includeAllSubClass
+def wantTypes (opts : MaterializeOptions) : Bool := opts.includeDirectTypes || opts.includeAllTypes
+
+def subMissingFrom (subs : List (IRI × IRI)) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
+  if wantSub opts then
+    let S := Std.HashSet.ofList subs
+    let W := covW raw
+    let Wsup := covWsup raw
+    let U := covU raw
+    let rm := rankMap subs
+    subs.filterMap fun p =>
+      if subOk S W Wsup U (fun c => rm.getD c 0) p.1 p.2 then none
+      else some (.subClassOf (.named p.1) (.named p.2))
+  else []
+
+def typeMissingFrom (subs types : List (IRI × IRI)) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
+  if wantTypes opts then
+    let S := Std.HashSet.ofList subs
+    let T := covT raw
+    let Tsup := covTsup raw
+    let useS := wantSub opts
+    types.filterMap fun p =>
+      if typeOk useS S T Tsup p.1 p.2 then none
+      else some (.classAssertion (.named p.2) (.named p.1))
+  else []
+
+end Sabrina.OWL2.CoupledMaterialize
+
+namespace Sabrina.OWL2.Materialize
+
+open Sabrina.OWL2
+open Sabrina.OWL2.Datatypes
+open Sabrina.OWL2.FunctionalSyntax
+open Sabrina.OWL2.Classification
+open Sabrina.OWL2.RDF
+open Sabrina.OWL2.RDF.OWLMapping
+open Sabrina.OWL2.RDF.Serialize
+open Sabrina.OWL2.SROIQD.Termination.WiderData
+open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
+
 /-- The inferred axioms not asserted in `o`, each once, in order. -/
 def freshAxioms (o : Ontology) (raw : List Axiom) : List Axiom :=
   let assertedByKey : Std.HashMap String (List Axiom) :=
@@ -1701,8 +1758,12 @@ def materializeOntologyRuntime (o : Ontology) (decls : List EntityDecl := [])
     let props := if opts.includeSubObjectProperties || opts.includeObjectPropertyAssertions then
       collectNamedObjectProperties o decls else []
     materializeExtraRuntime o decls props real.individuals hier opts verifiedModel? numWorkers
-  let rawInferred :=
-    materializedClassAxioms hier opts ++ materializedTypeAxioms real opts ++ extraInferred
+  let clsTyp := materializedClassAxioms hier opts ++ materializedTypeAxioms real opts
+  -- The direct filters are untrusted: write any pair of the exact closure they would lose.
+  let allTypes := real.entries.flatMap fun e => e.allTypes.map fun c => (e.individual, c)
+  let subRep := CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp
+  let typRep := CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp
+  let rawInferred := clsTyp ++ subRep ++ typRep ++ extraInferred
   let freshInferred := freshAxioms o rawInferred
   return {
     consistent := true

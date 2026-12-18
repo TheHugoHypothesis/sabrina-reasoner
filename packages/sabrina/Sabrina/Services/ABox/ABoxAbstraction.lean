@@ -1715,7 +1715,7 @@ theorem refineAndSolveSummary_spec {o : Ontology} {decls : List EntityDecl}
                   (fun _ hm => by cases hm) (fun _ hp => by cases hp) hreal
                 refine ⟨checkSummaryValid_sound hval, rfl, hhS, hconS, hconRS, ?_⟩
                 intro e heMem c
-                exact ((hrS.2 hconRS).2 e heMem).2.1 c
+                exact ((hrS.2 hconRS).2.1 e heMem).2.1 c
 
 /-- **End-to-End Correctness of `realizeWithAbstractionRuntime`** under the official
     `realDatatypeMap` semantics (zero `sorry`, standard Lean axioms only). -/

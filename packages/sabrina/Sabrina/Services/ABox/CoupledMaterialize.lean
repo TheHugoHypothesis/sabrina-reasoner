@@ -1826,78 +1826,10 @@ closure follows from the written axioms (a written pair, an equivalence, an unsa
 written pair to a class of smaller `rank` that covers the rest), and writes the pairs that do not.
 So the output entails the whole closure (`rawComplete_covers`), whatever the filters drop. -/
 
-/-- Class pairs an axiom states directly. -/
-def subPairsOf : Axiom → List (IRI × IRI)
-  | .subClassOf (.named a) (.named b) => [(a, b)]
-  | .equivalentClasses cs =>
-    let ns := cs.filterMap fun | .named c => some c | _ => none
-    ns.flatMap fun x => ns.map (x, ·)
-  | _ => []
+-- `subPairsOf` … `typeMissingFrom` are defined in `Materialize.lean` (same namespace).
 
-def unsatOf : Axiom → Option IRI
-  | .subClassOf (.named c) (.named b) => if b == nothing then some c else none
-  | _ => none
-
-def typePairOf : Axiom → Option (IRI × IRI)
-  | .classAssertion (.named c) (.named a) => some (a, c)
-  | _ => none
-
-def samePairOf : Axiom → Option (IRI × IRI)
-  | .sameIndividuals [.named a, .named b] => some (a, b)
-  | _ => none
-
-/-- Number of entries per first component: a rank that the check makes decrease. -/
-def rankMap (ps : List (IRI × IRI)) : Std.HashMap IRI Nat :=
-  ps.foldl (fun m p => m.alter p.1 fun n => some (n.getD 0 + 1)) {}
-
-/-- `a ⊑ b` follows from the written pairs `W`, the written unsatisfiable classes `U`, and the
-    pairs of `S` (each covered in turn) through a written super-class of smaller rank. -/
-def subOk (S W : Std.HashSet (IRI × IRI)) (Wsup : Std.HashMap IRI (List IRI)) (U : Std.HashSet IRI)
-    (rank : IRI → Nat) (a b : IRI) : Bool :=
-  a == b || b == thing || W.contains (a, b) || U.contains a ||
-    (Wsup.getD a []).any fun t => S.contains (t, b) && decide (rank t < rank a)
-
-def typeOk (useS : Bool) (S T : Std.HashSet (IRI × IRI)) (Tsup : Std.HashMap IRI (List IRI)) (a c : IRI) :
-    Bool :=
-  c == thing || T.contains (a, c) || (useS && (Tsup.getD a []).any fun d => S.contains (d, c))
-
-def sameOk (Q : Std.HashSet (IRI × IRI)) (a b : IRI) : Bool :=
-  a == b || Q.contains (a, b) || Q.contains (b, a)
-
-def covW (raw : List Axiom) : Std.HashSet (IRI × IRI) := Std.HashSet.ofList (raw.flatMap subPairsOf)
-def covWsup (raw : List Axiom) : Std.HashMap IRI (List IRI) := Materialize.pairSupers (raw.flatMap subPairsOf)
-def covU (raw : List Axiom) : Std.HashSet IRI := Std.HashSet.ofList (raw.filterMap unsatOf)
 def covS (m : CoupledMatOut) : Std.HashSet (IRI × IRI) := Std.HashSet.ofList m.subsumptions
 def covRank (m : CoupledMatOut) (c : IRI) : Nat := (rankMap m.subsumptions).getD c 0
-def covT (raw : List Axiom) : Std.HashSet (IRI × IRI) := Std.HashSet.ofList (raw.filterMap typePairOf)
-def covTsup (raw : List Axiom) : Std.HashMap IRI (List IRI) := Materialize.pairSupers (raw.filterMap typePairOf)
-def covQ (raw : List Axiom) : Std.HashSet (IRI × IRI) := Std.HashSet.ofList (raw.filterMap samePairOf)
-
-def wantSub (opts : MaterializeOptions) : Bool := opts.includeDirectSubClass || opts.includeAllSubClass
-def wantTypes (opts : MaterializeOptions) : Bool := opts.includeDirectTypes || opts.includeAllTypes
-
-def subMissingFrom (subs : List (IRI × IRI)) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
-  if wantSub opts then
-    let S := Std.HashSet.ofList subs
-    let W := covW raw
-    let Wsup := covWsup raw
-    let U := covU raw
-    let rm := rankMap subs
-    subs.filterMap fun p =>
-      if subOk S W Wsup U (fun c => rm.getD c 0) p.1 p.2 then none
-      else some (.subClassOf (.named p.1) (.named p.2))
-  else []
-
-def typeMissingFrom (subs types : List (IRI × IRI)) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
-  if wantTypes opts then
-    let S := Std.HashSet.ofList subs
-    let T := covT raw
-    let Tsup := covTsup raw
-    let useS := wantSub opts
-    types.filterMap fun p =>
-      if typeOk useS S T Tsup p.1 p.2 then none
-      else some (.classAssertion (.named p.2) (.named p.1))
-  else []
 
 def subMissing (m : CoupledMatOut) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
   if wantSub opts then
@@ -2452,28 +2384,6 @@ theorem rawComplete_same {m : CoupledMatOut} {opts : MaterializeOptions}
       simp only [hw, ↓reduceIte, List.mem_append]
       exact Or.inr (List.mem_filterMap.mpr ⟨(a, b), hab, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩)
     exact hrep _ hmem _ (by simp) _ (by simp)
-
-theorem mem_subMissingFrom {subs : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
-    (h : ax ∈ subMissingFrom subs opts raw) :
-    ∃ a b, (a, b) ∈ subs ∧ ax = .subClassOf (.named a) (.named b) := by
-  unfold subMissingFrom at h
-  split at h
-  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
-    split at he
-    · cases he
-    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
-  · cases h
-
-theorem mem_typeMissingFrom {subs types : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
-    (h : ax ∈ typeMissingFrom subs types opts raw) :
-    ∃ a c, (a, c) ∈ types ∧ ax = .classAssertion (.named c) (.named a) := by
-  unfold typeMissingFrom at h
-  split at h
-  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
-    split at he
-    · cases he
-    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
-  · cases h
 
 theorem subMissingFrom_complete {subs : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom}
     (hraw : ∀ ax ∈ raw, axiomHolds i ax) (hrep : ∀ ax ∈ subMissingFrom subs opts raw, axiomHolds i ax)

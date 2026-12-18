@@ -18,6 +18,7 @@ import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Services.ABox.MaterializeComplete
+import Sabrina.Services.ABox.SWRLMaterialize
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
@@ -1384,6 +1385,34 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       let base := [("consistent", toJson false), ("swrl_rules", toJson closure.rules.length), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
+  -- DL-safe rules: the proved pipeline over the guarded lowering
+  -- (`Materialize.materializeDLSafeSWRL_sound_complete`); the route below when it declines.
+  if !closure.rules.isEmpty && swrlProfile == .dlSafe then
+    if let some res := Observability.timed "materialize.swrl_proved"
+        (fun _ => Materialize.materializeDLSafeSWRLPipeline closure.ontology closure.declarations
+          closure.rules opts numWorkers strategy)
+        (fun r => [("answered", .bool r.isSome)]) then
+      if !res.consistent then
+        let base := [("consistent", toJson false), ("swrl_rules", toJson closure.rules.length),
+          ("scope", scope)]
+        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+        return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
+      let finalOnt := if opts.includeAsserted then closure.ontology ++ res.inferredAxioms else res.inferredAxioms
+      let finalRules := if opts.includeAsserted then closure.rules else []
+      let rendered := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt
+        closure.declarations closure.annotationAxioms finalOnt closure.prefixes
+        closure.ontologyIRI closure.versionIRI finalRules) (fun t => [("bytes", .nat t.utf8ByteSize)])
+      let base := [
+        ("consistent", toJson true),
+        ("output_format", toJson fmt.name),
+        ("asserted_axioms", toJson closure.ontology.length),
+        ("inferred_axioms", toJson res.inferredAxioms.length),
+        ("total_axioms", toJson finalOnt.length),
+        ("assertions_complete", toJson res.assertionsComplete),
+        ("swrl_rules", toJson closure.rules.length),
+        ("scope", scope)]
+      let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+      return (0, withStrategy strategy (response "MATERIALIZED" true fields), some rendered)
   let (ont, _, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)], none)

@@ -1139,22 +1139,22 @@ theorem checkedModel?_satisfies {o : Ontology} {m : SROIQDModel} (h : checkedMod
         · cases h
       | refutation _ => simp [hp] at h
 
-/-- Key refutation lemma for `moduleModel?`: if `m` has an `r`-edge `(r, w, v)` (with `r ∈ seed.data`,
-    `r ≠ topDataProperty`) and either `s ∉ σ.data` or `¬ m.hasDataEdge s w v` (with `s ≠ topDataProperty`),
-    then `o` does NOT entail `SubDataPropertyOf(r, s)`. -/
-theorem moduleModel?_not_entails_of_edge {o : Ontology} {idx : LocalityIndex}
+/-- A checked module model gives a model of `o` (the module model itself, or its disjoint union with
+    a model of `o`) that agrees with it on every edge between its worlds. -/
+theorem moduleModel?_model {o : Ontology} {idx : LocalityIndex}
     {tctx? : Option TBoxFastCtx} {seed : Sig} {ext : Ontology} {m : SROIQDModel} {sig : Sig}
-    {r s : IRI} {w : m.graph.World} {v : Value}
     (hsat : Satisfiable datatypeMap o)
     (ht : TctxCovers o tctx?)
     (hdu : tctx?.isSome = true → disjointUnionSafe o = true)
-    (hmod : moduleModel? o idx tctx? seed ext = some (m, sig))
-    (hrSeed : seed.hasData r = true)
-    (hrTop : r ≠ topDataProperty) (hrBot : r ≠ bottomDataProperty)
-    (hsTop : s ≠ topDataProperty)
-    (hrEdge : m.hasDataEdge r w v = true)
-    (hsNo : sig.hasData s = false ∨ m.hasDataEdge s w v = false) :
-    ¬ Entails datatypeMap o [.subDataProperty r s] := by
+    (hmod : moduleModel? o idx tctx? seed ext = some (m, sig)) :
+    ∃ (J : Interpretation datatypeMap) (e : m.graph.World → J.Object), models J o ∧
+      (∀ r, seed.hasObj r = true → sig.hasObj r = true) ∧
+      (∀ r, seed.hasData r = true → sig.hasData r = true) ∧
+      (∀ r w v, r ≠ topObjectProperty →
+        (J.objectProperties r (e w) (e v) ↔ (restrictToSig m.toInterpretation sig).objectProperties r w v)) ∧
+      (∀ dp w (v : Value), dp ≠ topDataProperty →
+        (J.dataProperties dp (e w) (J.embedValue v) ↔
+          (restrictToSig m.toInterpretation sig).dataProperties dp w (some v))) := by
   unfold moduleModel? at hmod
   cases htc : tctx? with
   | none =>
@@ -1166,28 +1166,8 @@ theorem moduleModel?_not_entails_of_edge {o : Ontology} {idx : LocalityIndex}
     have hsatM : satisfies (withExpandedDefs m.toInterpretation defs hlit hbi)
         (extractBotModuleWithIndex idx o seed).1 := fun a ha => hsatExt a (List.mem_append_right _ ha)
     have hmodO := hv.models_ext (satisfies_models hsatM)
-    intro hent
-    obtain ⟨assign, hq⟩ := hent _ hmodO
-    have hsub := hq _ (List.mem_singleton_self _) w (some v)
-    have hσr : (extractBotModuleWithIndex idx o seed).2.hasData r = true := hv.seedSub.2.2 r hrSeed
-    have hrx : ((restrictToSig (withExpandedDefs m.toInterpretation defs hlit hbi)
-        (extractBotModuleWithIndex idx o seed).2).withAnonymous assign).dataProperties r w (some v) := by
-      show (restrictToSig m.toInterpretation (extractBotModuleWithIndex idx o seed).2).dataProperties r w (some v)
-      simp [restrictToSig, SROIQDModel.toInterpretation, hrTop, hrBot, hσr, hrEdge]
-    have hsx := hsub hrx
-    change (restrictToSig m.toInterpretation (extractBotModuleWithIndex idx o seed).2).dataProperties s w (some v) at hsx
-    simp only [restrictToSig, SROIQDModel.toInterpretation, hsTop, ↓reduceIte] at hsx
-    by_cases hσs : (extractBotModuleWithIndex idx o seed).2.hasData s = true
-    · simp only [hσs, ↓reduceIte] at hsx
-      by_cases hsBot : s = bottomDataProperty
-      · simp [hsBot] at hsx
-      · simp only [hsBot, ↓reduceIte] at hsx
-        obtain ⟨v', hv', hsE⟩ := hsx
-        cases Option.some.inj hv'
-        rcases hsNo with h1 | h2
-        · rw [h1] at hσs; cases hσs
-        · rw [h2] at hsE; cases hsE
-    · simp [hσs] at hsx
+    exact ⟨_, id, hmodO, fun r h => hv.seedSub.2.1 r h, fun r h => hv.seedSub.2.2 r h,
+      fun _ _ _ _ => Iff.rfl, fun _ _ _ _ => Iff.rfl⟩
   | some tctx =>
     simp only [htc] at hmod
     obtain ⟨m', hchk, hnom⟩ := Option.bind_eq_some_iff.mp hmod
@@ -1207,7 +1187,6 @@ theorem moduleModel?_not_entails_of_edge {o : Ontology} {idx : LocalityIndex}
       obtain ⟨I0, assignI, hsatI0⟩ := hsat
       let I := I0.withAnonymous assignI
       let σ := (extractBotModuleWithIndex tctx.tboxIdx tctx.tboxOnt seed).2
-      have hσr : σ.hasData r = true := hv.seedSub.2.2 r hrSeed
       have hsatT' : ∀ ax ∈ tctx.tboxOnt, !TctxCovers.isABoxAx ax = true →
           axiomHolds (restrictToSig m.toInterpretation σ) ax := by
         intro ax hax hnonA
@@ -1398,26 +1377,59 @@ theorem moduleModel?_not_entails_of_edge {o : Ontology} {idx : LocalityIndex}
             exact hs
           exact axiomHolds_duInterp I m σ hcore (hsatI0 ax hax)
             (fun hnonA => hsatT' ax ((ht tctx htc).2 hsafe ax hax hnonA hnb) hnonA)
-      intro hent
-      obtain ⟨assign', hq⟩ := hent (duInterp I m σ) hduMod
-      have hsub := hq _ (List.mem_singleton_self _) (.inr w) (I.embedValue v)
-      have hrx : ((duInterp I m σ).withAnonymous assign').dataProperties r (.inr w) (I.embedValue v) := by
-        show (duInterp I m σ).dataProperties r (.inr w) (I.embedValue v)
-        simp [duInterp, hrTop, hrBot, hσr]
-        exact ⟨v, rfl, hrEdge⟩
-      have hsx := hsub hrx
-      show False
-      change (duInterp I m σ).dataProperties s (.inr w) (I.embedValue v) at hsx
-      simp only [duInterp, hsTop, ↓reduceIte] at hsx
-      by_cases hsBot : s = bottomDataProperty
-      · simp [hsBot] at hsx
-      · simp only [hsBot, ↓reduceIte] at hsx
-        obtain ⟨hσs, v', hv', hsE⟩ := hsx
-        rw [I.embedValue_injective hv'] at hsE
-        rcases hsNo with h1 | h2
-        · rw [h1] at hσs; cases hσs
-        · rw [h2] at hsE; cases hsE
+      refine ⟨duInterp I m σ, Sum.inr, hduMod, fun r h => hv.seedSub.2.1 r h, fun r h => hv.seedSub.2.2 r h,
+        fun _ _ _ _ => Iff.rfl, fun dp w v hdp => ?_⟩
+      have hinj : ∀ v', I.embedValue v' = I.embedValue v ↔ v' = v :=
+        fun v' => ⟨fun h => I.embedValue_injective h, fun h => h ▸ rfl⟩
+      simp only [duInterp, restrictToSig, SROIQDModel.toInterpretation, if_neg hdp]
+      by_cases hb : dp = bottomDataProperty
+      · simp only [if_pos hb]
+      · simp only [if_neg hb]
+        change (σ.hasData dp = true ∧ ∃ v_1, I.embedValue v_1 = I.embedValue v ∧ m.hasDataEdge dp w v_1 = true) ↔
+          if σ.hasData dp = true then ∃ v_1, some v = some v_1 ∧ m.hasDataEdge dp w v_1 = true else False
+        by_cases hs : σ.hasData dp = true
+        · rw [if_pos hs]
+          constructor
+          · rintro ⟨_, v', hv', he⟩
+            exact ⟨v', by rw [(hinj v').mp hv'], he⟩
+          · rintro ⟨v', hv', he⟩
+            exact ⟨hs, v', (hinj v').mpr (Option.some.inj hv').symm, he⟩
+        · rw [if_neg hs]
+          exact ⟨fun h => hs h.1, False.elim⟩
     · cases hnom
+
+/-- Key refutation lemma for `moduleModel?`: if `m` has an `r`-edge `(r, w, v)` (with `r ∈ seed.data`,
+    `r ≠ topDataProperty`) and either `s ∉ σ.data` or `¬ m.hasDataEdge s w v` (with `s ≠ topDataProperty`),
+    then `o` does NOT entail `SubDataPropertyOf(r, s)`. -/
+theorem moduleModel?_not_entails_of_edge {o : Ontology} {idx : LocalityIndex}
+    {tctx? : Option TBoxFastCtx} {seed : Sig} {ext : Ontology} {m : SROIQDModel} {sig : Sig}
+    {r s : IRI} {w : m.graph.World} {v : Value}
+    (hsat : Satisfiable datatypeMap o)
+    (ht : TctxCovers o tctx?)
+    (hdu : tctx?.isSome = true → disjointUnionSafe o = true)
+    (hmod : moduleModel? o idx tctx? seed ext = some (m, sig))
+    (hrSeed : seed.hasData r = true)
+    (hrTop : r ≠ topDataProperty) (hrBot : r ≠ bottomDataProperty)
+    (hsTop : s ≠ topDataProperty)
+    (hrEdge : m.hasDataEdge r w v = true)
+    (hsNo : sig.hasData s = false ∨ m.hasDataEdge s w v = false) :
+    ¬ Entails datatypeMap o [.subDataProperty r s] := by
+  obtain ⟨J, e, hJ, _, hσd, _, hdat⟩ := moduleModel?_model hsat ht hdu hmod
+  intro hent
+  obtain ⟨assign, hq⟩ := hent J hJ
+  have hsub := hq _ (List.mem_singleton_self _) (e w) (J.embedValue v)
+  have hrx : (J.withAnonymous assign).dataProperties r (e w) (J.embedValue v) :=
+    (hdat r w v hrTop).mpr (by simp [restrictToSig, SROIQDModel.toInterpretation, hrTop, hrBot, hσd r hrSeed, hrEdge])
+  have hsx := (hdat s w v hsTop).mp (hsub hrx)
+  simp only [restrictToSig, SROIQDModel.toInterpretation, hsTop, ↓reduceIte] at hsx
+  by_cases hsBot : s = bottomDataProperty
+  · simp [hsBot] at hsx
+  · by_cases hσs : sig.hasData s = true
+    · simp only [hsBot, hσs, ↓reduceIte, Option.some.injEq, exists_eq_left'] at hsx
+      rcases hsNo with h1 | h2
+      · rw [h1] at hσs; cases hσs
+      · rw [h2] at hsx; cases hsx
+    · simp [hsBot, hσs] at hsx
 
 /-! ## 3. Completeness of Every Pruning Primitive -/
 
@@ -2170,7 +2182,7 @@ theorem subDataRefuted_complete {o : Ontology} {idx : LocalityIndex}
     · exact htry none (fun h => by cases h) (tctxCovers_none o) h2
 
 /-- Any item emitted by `splitRetry` came from a successful call `f sub = some ys` on a sublist `sub ⊆ xs`. -/
-private theorem splitRetry_fst_mem {α β : Type} {w : Nat} {f : List α → Option (List β)}
+theorem splitRetry_fst_mem {α β : Type} {w : Nat} {f : List α → Option (List β)}
     (P : List α → β → Prop)
     (hf : ∀ sub ys, f sub = some ys → ∀ y ∈ ys, P sub y)
     (hmono : ∀ sub1 sub2 y, (∀ a ∈ sub1, a ∈ sub2) → P sub1 y → P sub2 y) :
@@ -2198,7 +2210,7 @@ private theorem splitRetry_fst_mem {α β : Type} {w : Nat} {f : List α → Opt
         · exact hmono _ _ y (fun a ha => List.mem_of_mem_take ha) hPsub
         · exact hmono _ _ y (fun a ha => List.mem_of_mem_drop ha) hPsub
 
-private theorem chunksOf_sub {α : Type} (n : Nat) (xs : List α) :
+theorem chunksOf_sub {α : Type} (n : Nat) (xs : List α) :
     ∀ c ∈ chunksOf n xs, ∀ a ∈ c, a ∈ xs := by
   have aux : ∀ fuel (ys : List α) c, c ∈ chunksOf.go n fuel ys → ∀ a ∈ c, a ∈ ys := by
     intro fuel

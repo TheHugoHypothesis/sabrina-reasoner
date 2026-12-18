@@ -1,0 +1,484 @@
+import Sabrina.Services.ABox.MaterializeComplete
+import Sabrina.Services.Rules.SWRLReduction.LoweringTransfer
+
+/-!
+# Materialization with DL-safe SWRL rules
+
+`materializeDLSafeSWRLPipeline` lowers the rules to OWL axioms with a fresh guard class
+(`SWRL.lowerRulesGuarded`), materializes the lowering with the rule-free engines (ABox abstraction,
+then the coupled engine without a guard, then the runtime engine, all with the guard as auxiliary
+class), and writes the inferred axioms without the guard class.
+
+`materializeDLSafeSWRL_sound_complete` proves, under `realDatatypeMap` and `realBuiltinSem`:
+* the consistency verdict is exact for the ontology with its rules;
+* every written axiom is entailed by the ontology with its rules;
+* the ontology and the written axioms, with the rules, entail every entailed `SubClassOf` and
+  `ClassAssertion` over the materialized classes and every `SameIndividual` (`SWRLCoreComplete`);
+* when `assertionsComplete = true`, every entailed object property assertion is written, and so is
+  every data property assertion on a property the concrete grounding does not read from
+  (`SWRLAssertionsComplete`).
+
+It holds when concrete grounding is exact (`concreteGroundingExact`), which the pipeline checks; the
+pipeline also checks that the guard is fresh and that the lowering keeps the original signature,
+and answers `none` otherwise.
+-/
+
+namespace Sabrina.OWL2.Materialize
+
+open Sabrina.OWL2
+open Sabrina.OWL2.Datatypes
+open Sabrina.OWL2.FunctionalSyntax
+open Sabrina.OWL2.Classifiers
+open Sabrina.OWL2.Classification
+open Sabrina.OWL2.SWRL
+open Sabrina.OWL2.SROIQD.Termination.ExactQuery
+open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
+
+/-! ## 1. The rule-free engines on the lowering -/
+
+/-- The rule-free engines in the CLI's order, with `aux?` as auxiliary class. -/
+def swrlEngine (L : Ontology) (decls : List EntityDecl) (opts : MaterializeOptions) (w : Nat)
+    (strategy : Strategy) (aux? : Option IRI) : Option MaterializeResult :=
+  let absMat? := ABoxAbstraction.materializeWithAbstractionRuntime L decls opts w aux? strategy
+  let coupledRes? :=
+    if absMat?.isNone && aux?.isNone && strategy.useCoupled && L.realFreeUnfolded then
+      (CoupledMaterialize.coupledMaterializeWith L decls opts w strategy.coupled).map (·.2)
+    else none
+  match absMat? with
+  | some r => some r
+  | none => match coupledRes? with
+    | some r => some r
+    | none =>
+      materializeOntologyRuntime L decls opts w (auxiliaryClass? := aux?)
+        (strategy := if aux?.isNone && strategy.useCoupled then { strategy with useCoupled := false }
+          else strategy)
+
+/-- A class the engines on `L` cover: a materialized class of `L` other than the guard. -/
+def EngineClass (L : Ontology) (decls : List EntityDecl) (aux? : Option IRI) (c : IRI) : Prop :=
+  c ∈ CoupledMaterialize.matClasses L decls ∧ ∀ g, aux? = some g → c ≠ g
+
+theorem engineClass_out {L : Ontology} {decls : List EntityDecl} {aux? : Option IRI} {c : IRI}
+    (h : EngineClass L decls aux? c) : c ∈ collectOutputClasses L decls aux? := by
+  have hc := matClasses_sub_collectOutputClasses L decls c h.1
+  unfold collectOutputClasses at hc ⊢
+  cases haux : aux? with
+  | none => exact hc
+  | some g =>
+    exact List.mem_filter.mpr ⟨hc, by simpa using h.2 g haux⟩
+
+/-- What the engines give on `L`. -/
+def EngineSpec (L : Ontology) (decls : List EntityDecl) (opts : MaterializeOptions)
+    (aux? : Option IRI) (res : MaterializeResult) : Prop :=
+  (res.consistent = false → ¬ Satisfiable realDatatypeMap L) ∧
+  (res.consistent = true →
+    Satisfiable realDatatypeMap L ∧
+    (∀ ax ∈ res.inferredAxioms, Inferred L ax) ∧
+    (CoupledMaterialize.wantSub opts = true → ∀ a b, EngineClass L decls aux? a →
+      EngineClass L decls aux? b →
+      Entails realDatatypeMap L [.subClassOf (.named a) (.named b)] →
+      Entails realDatatypeMap (L ++ res.inferredAxioms) [.subClassOf (.named a) (.named b)]) ∧
+    (CoupledMaterialize.wantTypes opts = true → ∀ a c,
+      a ∈ Classification.collectNamedIndividuals L decls → EngineClass L decls aux? c →
+      Entails realDatatypeMap L [.classAssertion (.named c) (.named a)] →
+      Entails realDatatypeMap (L ++ res.inferredAxioms) [.classAssertion (.named c) (.named a)]) ∧
+    (opts.includeSameIndividuals = true → ∀ a b,
+      a ∈ Classification.collectNamedIndividuals L decls →
+      b ∈ Classification.collectNamedIndividuals L decls → a ≠ b →
+      Entails realDatatypeMap L [.sameIndividuals [.named a, .named b]] →
+      Entails realDatatypeMap (L ++ res.inferredAxioms) [.sameIndividuals [.named a, .named b]]) ∧
+    (res.assertionsComplete = true →
+      (opts.includeObjectPropertyAssertions = true → ∀ r a b,
+        r ∈ collectNamedObjectProperties L decls →
+        a ∈ Classification.collectNamedIndividuals L decls →
+        b ∈ Classification.collectNamedIndividuals L decls →
+        Entails realDatatypeMap L [.objectAssertion (.named r) (.named a) (.named b)] →
+        Axiom.objectAssertion (.named r) (.named a) (.named b) ∈ L ++ res.inferredAxioms) ∧
+      (opts.includeDataPropertyAssertions = true → ∀ dp a v x,
+        dp ∈ namedDataProperties L decls →
+        a ∈ Classification.collectNamedIndividuals L decls →
+        realDatatypeMap.lexicalValue v = some x →
+        Entails realDatatypeMap L [.dataAssertion dp (.named a) v] →
+        ∃ l, realDatatypeMap.lexicalValue l = some x ∧
+          Axiom.dataAssertion dp (.named a) l ∈ L ++ res.inferredAxioms)))
+
+theorem engineSpec_runtime {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
+    {w : Nat} {aux? : Option IRI} {st : Strategy} {res : MaterializeResult}
+    (h : materializeOntologyRuntime L decls opts w aux? st = some res) :
+    EngineSpec L decls opts aux? res := by
+  have hs := materializeOntologyRuntime_sound_all h
+  refine ⟨hs.1, fun hcons => ?_⟩
+  have hc := materializeOntologyRuntime_core_complete h hcons
+  refine ⟨(hs.2 hcons).1, (hs.2 hcons).2.1, ?_, ?_, hc.2.2.2, fun hAC => ?_⟩
+  · intro hopt a b ha hb hent
+    exact hc.1 hopt a b (engineClass_out ha) (engineClass_out hb) hent
+  · intro hopt a c ha hc' hent
+    exact hc.2.1 hopt a c ha (engineClass_out hc') hent
+  · rw [materializeOntologyRuntime_assertionsComplete_false h] at hAC
+    cases hAC
+
+theorem engineSpec_abstraction {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
+    {w : Nat} {aux? : Option IRI} {strategy : Strategy} {res : MaterializeResult}
+    (h : ABoxAbstraction.materializeWithAbstractionRuntime L decls opts w aux? strategy = some res) :
+    EngineSpec L decls opts aux? res := by
+  have hs := ABoxAbstraction.materializeWithAbstractionRuntime_sound h
+  have hc := ABoxAbstraction.materializeWithAbstractionRuntime_complete h
+  refine ⟨fun hf => (by rw [hs.1] at hf; cases hf), fun _ => ⟨hs.2.1, hs.2.2, ?_, ?_, ?_, ?_⟩⟩
+  · intro hopt a b ha hb hent
+    exact hc.2.2.1 hopt a b (engineClass_out ha) (engineClass_out hb) hent
+  · intro hopt a c ha hc' hent
+    exact hc.2.2.2.1 hopt a c ha (engineClass_out hc') hent
+  · exact hc.2.2.2.2.2.1
+  · exact fun _ => ⟨hc.2.2.2.2.2.2.1, hc.2.2.2.2.2.2.2⟩
+
+theorem engineSpec_coupled {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
+    {w : Nat} {params : SatGraph.Coupled.CoupledParams} {m : CoupledMaterialize.CoupledMatOut}
+    {res : MaterializeResult}
+    (hcm : CoupledMaterialize.coupledMaterializeWith L decls opts w params = some (m, res)) :
+    EngineSpec L decls opts none res := by
+  have hs := CoupledMaterialize.coupledMaterializeWith_spec hcm
+  refine ⟨fun hf hsat => hs.1 hf ((satisfiable_real_iff_all L).mpr hsat), fun hcons => ?_⟩
+  have hcc := CoupledMaterialize.coupledMaterializeWith_complete hcm hcons
+  obtain ⟨hsat, hsnd, -, -⟩ := hs.2.1 hcons
+  refine ⟨(satisfiable_real_iff_all L).mp hsat,
+    fun ax hax => ⟨(entails_real_iff_all L [ax]).mp (hsnd ax hax).1, (hsnd ax hax).2⟩,
+    ?_, ?_, ?_, fun hAC => coupledMaterializeWith_real_assertions_complete hcm hAC⟩
+  · intro hopt a b ha hb hent
+    exact (entails_real_iff_all _ _).mp (hcc.1 hopt a b ha.1 hb.1 ((entails_real_iff_all L _).mpr hent))
+  · intro hopt a c ha hc' hent
+    exact (entails_real_iff_all _ _).mp (hcc.2.1 hopt a c ha hc'.1 ((entails_real_iff_all L _).mpr hent))
+  · intro hopt a b ha hb hne hent
+    exact (entails_real_iff_all _ _).mp
+      (hcc.2.2.1 hopt a b ha hb hne ((entails_real_iff_all L _).mpr hent))
+
+theorem swrlEngine_spec {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
+    {w : Nat} {strategy : Strategy} {aux? : Option IRI} {res : MaterializeResult}
+    (h : swrlEngine L decls opts w strategy aux? = some res) :
+    EngineSpec L decls opts aux? res := by
+  unfold swrlEngine at h
+  dsimp only at h
+  cases habs : ABoxAbstraction.materializeWithAbstractionRuntime L decls opts w aux? strategy with
+  | some r =>
+    rw [habs] at h
+    cases h
+    exact engineSpec_abstraction habs
+  | none =>
+    rw [habs] at h
+    simp only [Option.isNone_none, Bool.true_and] at h
+    by_cases hcp : (aux?.isNone && strategy.useCoupled && L.realFreeUnfolded) = true
+    · simp only [hcp, ↓reduceIte] at h
+      have hauxN : aux? = none := by
+        simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hcp
+        exact hcp.1.1
+      cases hcm : CoupledMaterialize.coupledMaterializeWith L decls opts w strategy.coupled with
+      | some mr =>
+        rw [hcm] at h
+        obtain ⟨m, r⟩ := mr
+        simp only [Option.map_some] at h
+        cases h
+        rw [hauxN]
+        exact engineSpec_coupled hcm
+      | none =>
+        rw [hcm] at h
+        exact engineSpec_runtime h
+    · simp only [hcp, Bool.false_eq_true, ↓reduceIte] at h
+      exact engineSpec_runtime h
+
+/-! ## 2. The pipeline -/
+
+/-- Named property assertions: the ground facts of the lowering the output keeps. -/
+def isNamedFact : Axiom → Bool
+  | .objectAssertion (.named _) (.named _) (.named _) => true
+  | .dataAssertion _ (.named _) _ => true
+  | _ => false
+
+/-- Written axioms: without the guard class and without anonymous individuals. -/
+def swrlKeep (guard? : Option IRI) (ax : Axiom) : Bool :=
+  guard?.all (fun g => !SWRL.axiomHasClass g ax) && (axiomAnonDocs ax).isEmpty
+
+/-- The lowering keeps the classes, individuals and properties of `o`, and the guard is none of
+    its classes. -/
+def swrlSigCovered (o L : Ontology) (decls : List EntityDecl) (guard? : Option IRI) : Bool :=
+  let cs : Std.HashSet IRI := Std.HashSet.ofList (CoupledMaterialize.matClasses L decls)
+  let is : Std.HashSet IRI := Std.HashSet.ofList (Classification.collectNamedIndividuals L decls)
+  let ps : Std.HashSet IRI := Std.HashSet.ofList (collectNamedObjectProperties L decls)
+  let ds : Std.HashSet IRI := Std.HashSet.ofList (namedDataProperties L decls)
+  (CoupledMaterialize.matClasses o decls).all (fun c => cs.contains c && guard?.all (· != c)) &&
+  (Classification.collectNamedIndividuals o decls).all is.contains &&
+  (collectNamedObjectProperties o decls).all ps.contains &&
+  (namedDataProperties o decls).all ds.contains
+
+/-- Materialization of `o` with DL-safe `rules`, through the guarded lowering. -/
+def materializeDLSafeSWRLPipeline (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
+    (opts : MaterializeOptions := {}) (w : Nat := 8) (strategy : Strategy := {}) :
+    Option MaterializeResult :=
+  if rules.isEmpty then none else
+  match SWRL.lowerRulesGuarded o decls rules with
+  | .error _ => none
+  | .ok (L, _, guard?) =>
+    if !(SWRL.concreteGroundingExact o rules && guard?.all (fun g => SWRL.guardFresh g o rules []) &&
+        swrlSigCovered o L decls guard?) then none
+    else
+      (swrlEngine L decls opts w strategy guard?).bind fun res =>
+        if !res.consistent then
+          some { consistent := false, assertedAxioms := o, inferredAxioms := [],
+                 materializedOntology := if opts.includeAsserted then o else [],
+                 assertionsComplete := false }
+        else
+          (subDataStep L decls opts w strategy).map fun subData =>
+            let out := selectSubProperties opts o (filterFreshInferred o
+              (res.inferredAxioms ++ subData ++ L.filter isNamedFact) (swrlKeep guard?))
+            { consistent := true, assertedAxioms := o, inferredAxioms := out,
+              materializedOntology := if opts.includeAsserted then o ++ out else out,
+              assertionsComplete := res.assertionsComplete }
+
+/-! ## 3. Specification -/
+
+/-- Completeness of the class-level categories under the rules. -/
+structure SWRLCoreComplete (N : List IRI) (opts : MaterializeOptions) (o : Ontology)
+    (decls : List EntityDecl) (rules : List SWRLRule) (out : List Axiom) : Prop where
+  subClasses :
+    CoupledMaterialize.wantSub opts = true →
+    ∀ a b, a ∈ CoupledMaterialize.matClasses o decls → b ∈ CoupledMaterialize.matClasses o decls →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subClassOf (.named a) (.named b)] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
+        [.subClassOf (.named a) (.named b)]
+  classAssertions :
+    CoupledMaterialize.wantTypes opts = true →
+    ∀ a c, a ∈ Classification.collectNamedIndividuals o decls →
+      c ∈ CoupledMaterialize.matClasses o decls →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.classAssertion (.named c) (.named a)] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
+        [.classAssertion (.named c) (.named a)]
+  sameIndividuals :
+    opts.includeSameIndividuals = true →
+    ∀ a b, a ∈ Classification.collectNamedIndividuals o decls →
+      b ∈ Classification.collectNamedIndividuals o decls → a ≠ b →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        [.sameIndividuals [.named a, .named b]] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
+        [.sameIndividuals [.named a, .named b]]
+
+/-- Completeness of the property assertions under the rules: each entailed one is written. -/
+structure SWRLAssertionsComplete (N : List IRI) (opts : MaterializeOptions) (o : Ontology)
+    (decls : List EntityDecl) (rules : List SWRLRule) (out : List Axiom) : Prop where
+  objectPropertyAssertions :
+    opts.includeObjectPropertyAssertions = true →
+    ∀ r a b, r ∈ collectNamedObjectProperties o decls →
+      a ∈ Classification.collectNamedIndividuals o decls →
+      b ∈ Classification.collectNamedIndividuals o decls →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        [.objectAssertion (.named r) (.named a) (.named b)] →
+      Axiom.objectAssertion (.named r) (.named a) (.named b) ∈ o ++ out
+  dataPropertyAssertions :
+    opts.includeDataPropertyAssertions = true →
+    ∀ dp a v x, dp ∈ namedDataProperties o decls →
+      a ∈ Classification.collectNamedIndividuals o decls →
+      realDatatypeMap.lexicalValue v = some x →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.dataAssertion dp (.named a) v] →
+      ∃ l, realDatatypeMap.lexicalValue l = some x ∧ Axiom.dataAssertion dp (.named a) l ∈ o ++ out
+
+/-! ## 4. Proof -/
+
+theorem lowerRulesGuarded_ok {o : Ontology} {decls : List EntityDecl} {rules : List SWRLRule}
+    {L : Ontology} {prov : List (Axiom × SWRLRule)} {g? : Option IRI}
+    (hne : rules.isEmpty = false)
+    (h : SWRL.lowerRulesGuarded o decls rules = .ok (L, prov, g?))
+    (hfresh : ∀ g, g? = some g → SWRL.guardFresh g o rules [] = true) :
+    ∃ guardAxs encAxs more, L = SWRL.loweredOnt o guardAxs encAxs more ∧
+      SWRL.LoweringOK o (SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)) rules g?
+        guardAxs encAxs [] more := by
+  unfold SWRL.lowerRulesGuarded at h
+  simp only [hne, Bool.false_eq_true, ↓reduceIte, List.append_nil, bind, Except.bind, pure,
+    Except.pure] at h
+  split at h
+  · cases h
+  rename_i res hres
+  obtain ⟨g', guardAxs, prov'⟩ := res
+  simp only [Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl, rfl⟩ := h
+  obtain ⟨encAxs, more, hprov, hL⟩ := SWRL.lowerGuarded_ok hres hfresh
+  exact ⟨guardAxs, encAxs, more, by simp [SWRL.loweredOnt, hprov], hL⟩
+
+theorem swrlKeep_spec {g? : Option IRI} {ax : Axiom} (h : swrlKeep g? ax = true) :
+    SWRL.GuardFree g? ax ∧ axiomAnonDocs ax = [] := by
+  unfold swrlKeep at h
+  simp only [Bool.and_eq_true, List.isEmpty_iff] at h
+  refine ⟨fun g hg => ?_, h.2⟩
+  subst hg
+  simpa using h.1
+
+theorem mem_filterFreshInferred_keep {asserted raw : List Axiom} {keep : Axiom → Bool} {ax : Axiom}
+    (h : ax ∈ filterFreshInferred asserted raw keep) : ax ∈ raw ∧ keep ax = true := by
+  unfold filterFreshInferred at h
+  obtain ⟨hm, hk⟩ := List.mem_filter.mp h
+  simp only [Bool.and_eq_true] at hk
+  exact ⟨hm, hk.2⟩
+
+theorem swrlSigCovered_spec {o L : Ontology} {decls : List EntityDecl} {g? : Option IRI}
+    (h : swrlSigCovered o L decls g? = true) :
+    (∀ c ∈ CoupledMaterialize.matClasses o decls, EngineClass L decls g? c) ∧
+    (∀ a ∈ Classification.collectNamedIndividuals o decls,
+      a ∈ Classification.collectNamedIndividuals L decls) ∧
+    (∀ r ∈ collectNamedObjectProperties o decls, r ∈ collectNamedObjectProperties L decls) ∧
+    (∀ d ∈ namedDataProperties o decls, d ∈ namedDataProperties L decls) := by
+  unfold swrlSigCovered at h
+  simp only [Bool.and_eq_true, List.all_eq_true, Std.HashSet.contains_ofList,
+    List.contains_iff_mem] at h
+  obtain ⟨⟨⟨hc, hi⟩, hp⟩, hd⟩ := h
+  refine ⟨fun c hcm => ⟨(hc c hcm).1, fun g hg => ?_⟩, hi, hp, hd⟩
+  have := (hc c hcm).2
+  subst hg
+  simp only [Option.all_some, bne_iff_ne, ne_eq] at this
+  exact fun he => this he.symm
+
+theorem dataQuiet_single {P : List IRI} {ax : Axiom} (h1 : SWRL.axiomDataOpen P ax = false)
+    (h2 : SWRL.axiomDataValues ax = []) (h3 : SWRL.axiomDataEdges ax = []) : SWRL.DataQuiet P [ax] := by
+  intro a ha
+  rw [List.mem_singleton.mp ha]
+  exact ⟨h1, by simp [h2], by simp [h3]⟩
+
+/-- **Soundness and completeness of materialization with DL-safe SWRL rules** under
+    `realDatatypeMap` and `realBuiltinSem`, over the individuals the rules range over. -/
+theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List EntityDecl}
+    {rules : List SWRLRule} {opts : MaterializeOptions} {w : Nat} {strategy : Strategy}
+    {res : MaterializeResult}
+    (h : materializeDLSafeSWRLPipeline o decls rules opts w strategy = some res) :
+    let N := SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)
+    (res.consistent = false → ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules) ∧
+    (res.consistent = true →
+      SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules ∧
+      (∀ ax ∈ res.inferredAxioms, EntailsWithRules realDatatypeMap realBuiltinSem N o rules [ax]) ∧
+      SWRLCoreComplete N opts o decls rules res.inferredAxioms ∧
+      (res.assertionsComplete = true → SWRLAssertionsComplete N opts o decls rules res.inferredAxioms)) := by
+  intro N
+  unfold materializeDLSafeSWRLPipeline at h
+  cases hemp : rules.isEmpty
+  case true => simp [hemp] at h
+  simp only [hemp, Bool.false_eq_true, ↓reduceIte] at h
+  cases hlow : SWRL.lowerRulesGuarded o decls rules with
+  | error e => rw [hlow] at h; cases h
+  | ok v =>
+  obtain ⟨L, prov, g?⟩ := v
+  rw [hlow] at h
+  dsimp only at h
+  by_cases hck : (SWRL.concreteGroundingExact o rules &&
+      g?.all (fun g => SWRL.guardFresh g o rules []) && swrlSigCovered o L decls g?) = true
+  case neg =>
+    simp only [Bool.not_eq_true] at hck
+    simp [hck] at h
+  simp only [hck, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+  simp only [Bool.and_eq_true] at hck
+  obtain ⟨⟨hx, hfr⟩, hsig⟩ := hck
+  have hfresh : ∀ g, g? = some g → SWRL.guardFresh g o rules [] = true := fun g hg => by
+    subst hg; simpa using hfr
+  obtain ⟨guardAxs, encAxs, more, rfl, hL⟩ := lowerRulesGuarded_ok hemp hlow hfresh
+  obtain ⟨res0, heng, h⟩ := Option.bind_eq_some_iff.mp h
+  have hE := swrlEngine_spec heng
+  obtain ⟨hcls, hinds, hprops, hdps⟩ := swrlSigCovered_spec hsig
+  cases hcons : res0.consistent
+  case false =>
+    simp only [hcons, Bool.not_false, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    exact ⟨fun _ hs => hE.1 hcons ((SWRL.lowered_sat_iff hL hx).mpr hs), fun hc => by cases hc⟩
+  simp only [hcons, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+  obtain ⟨hsatL, hinf, hsub, htyp, hsame, hasr⟩ := hE.2 hcons
+  obtain ⟨subData, hsd, rfl⟩ := Option.map_eq_some_iff.mp h
+  have hsdS := (subDataStep_spec hsatL hsd).1
+  generalize hLd : SWRL.loweredOnt o guardAxs encAxs more = L' at *
+  have hoL : ∀ a ∈ o, a ∈ L' := fun a ha => by
+    rw [← hLd]; simp [SWRL.loweredOnt, ha]
+  generalize hraw : res0.inferredAxioms ++ subData ++ L'.filter isNamedFact = raw
+  have hRawEnt : ∀ ax ∈ raw, Entails realDatatypeMap L' [ax] := by
+    intro ax hax
+    rw [← hraw] at hax
+    rcases List.mem_append.mp hax with hax | hax
+    · rcases List.mem_append.mp hax with h1 | h2
+      · exact (hinf ax h1).1
+      · exact hsdS ax h2
+    · exact entails_of_mem (List.mem_filter.mp hax).1
+  generalize hout : selectSubProperties opts o (filterFreshInferred o raw (swrlKeep g?)) = out
+  have hOutMem : ∀ ax ∈ out, ax ∈ raw ∧ swrlKeep g? ax = true := fun ax hax => by
+    rw [← hout] at hax
+    exact mem_filterFreshInferred_keep (mem_selectSubProperties hax)
+  dsimp only
+  -- written axioms are entailed by the lowering with them
+  have hLift : ∀ q, SWRL.GuardFree g? q → axiomAnonDocs q = [] →
+      Entails realDatatypeMap (L' ++ res0.inferredAxioms) [q] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules [q] := by
+    intro q hg hno hq
+    refine SWRL.lowered_entails_sound_ext hL hx
+      (fun e he => swrlKeep_spec (hOutMem e he).2) hg hno ?_
+    rw [hLd]
+    intro J ⟨assign, hJ⟩
+    apply hq J
+    refine ⟨assign, fun a ha => ?_⟩
+    rcases List.mem_append.mp ha with hl | hi
+    · exact hJ a (List.mem_append_left _ hl)
+    · by_cases hk : swrlKeep g? a = true
+      · have hr : a ∈ raw := by
+          rw [← hraw]; exact List.mem_append_left _ (List.mem_append_left _ hi)
+        rcases List.mem_append.mp (filterFreshInferred_mem_or_asserted (asserted := o) hr hk)
+          with ho | hf
+        · exact hJ a (List.mem_append_left _ (hoL a ho))
+        · refine selectSubProperties_complete (J.withAnonymous assign) opts (asserted := o)
+            (fun b hb => ?_) a hf
+          rcases List.mem_append.mp hb with ho | hs
+          · exact hJ b (List.mem_append_left _ (hoL b ho))
+          · exact hJ b (List.mem_append_right _ (by rw [← hout]; exact hs))
+      · exact entails_to_axiomHolds_of_noAnon (hinf a hi).2 (hinf a hi).1
+          (fun b hb => hJ b (List.mem_append_left _ hb))
+  have hMemLift : ∀ q, isNamedFact q = true → swrlKeep g? q = true → subPropPair q = none →
+      subDataPropPair q = none → q ∈ L' ++ res0.inferredAxioms → q ∈ o ++ out := by
+    intro q hf hk h1 h2 hq
+    have hr : q ∈ raw := by
+      rw [← hraw]
+      rcases List.mem_append.mp hq with hl | hi
+      · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hl, hf⟩)
+      · exact List.mem_append_left _ (List.mem_append_left _ hi)
+    rcases List.mem_append.mp (filterFreshInferred_mem_or_asserted (asserted := o) hr hk)
+      with ho | hfr
+    · exact List.mem_append_left _ ho
+    · exact List.mem_append_right _ (by
+        rw [← hout]; exact selectSubProperties_preserves_nonSubProp hfr h1 h2)
+  have hIn : ∀ q nq, negateQueryAxiom q = some nq →
+      SWRL.DataQuiet (SWRL.concreteSourceProps o rules) [nq] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules [q] →
+      Entails realDatatypeMap L' [q] := fun q nq hn hq he => by
+    rw [← hLd]; exact SWRL.lowered_entails_complete hL hx hn hq he
+  refine ⟨fun hf => (by cases hf), fun _ =>
+    ⟨(SWRL.lowered_sat_iff hL hx).mp (hLd ▸ hsatL), fun ax hax => ?_, ⟨?_, ?_, ?_⟩, fun hAC => ⟨?_, ?_⟩⟩⟩
+  · obtain ⟨hr, hk⟩ := hOutMem ax hax
+    have hk' := swrlKeep_spec hk
+    exact SWRL.lowered_entails_sound hL hx hk'.1 hk'.2 (hLd ▸ hRawEnt ax hr)
+  · intro hopt a b ha hb hent
+    have hL1 := hIn _ _ (SWRL.negate_named_sub a b) (SWRL.subWitness_quiet _ a b) hent
+    refine hLift _ (fun g hg => ?_) (by simp [axiomAnonDocs, classAnonDocs])
+      (hsub hopt a b (hcls a ha) (hcls b hb) hL1)
+    have h1 := (hcls a ha).2 g hg
+    have h2 := (hcls b hb).2 g hg
+    simp [SWRL.axiomHasClass, SWRL.classExprHasClass, h1, h2]
+  · intro hopt a c ha hc hent
+    have hn : negateQueryAxiom (.classAssertion (.named c) (.named a)) =
+        some (.classAssertion (.complement (.named c)) (.named a)) := by
+      simp [negateQueryAxiom, hasNoAnonIndsClassExpr]
+    have hL1 := hIn _ _ hn (dataQuiet_single (by simp [SWRL.axiomDataOpen, SWRL.dataOpenIn])
+      (by simp [SWRL.axiomDataValues, SWRL.classDataValues]) rfl) hent
+    refine hLift _ (fun g hg => ?_) (by simp [axiomAnonDocs, classAnonDocs, indAnonDocs])
+      (htyp hopt a c (hinds a ha) (hcls c hc) hL1)
+    have h1 := (hcls c hc).2 g hg
+    simp [SWRL.axiomHasClass, SWRL.classExprHasClass, h1]
+  · intro hopt a b ha hb hne hent
+    have hL1 := hIn _ _ rfl (dataQuiet_single rfl rfl rfl) hent
+    exact hLift _ (fun g _ => by simp [SWRL.axiomHasClass])
+      (by simp [axiomAnonDocs, indAnonDocs]) (hsame hopt a b (hinds a ha) (hinds b hb) hne hL1)
+  · intro hopt r a b hr ha hb hent
+    have hL1 := hIn _ _ rfl (dataQuiet_single rfl rfl rfl) hent
+    exact hMemLift _ rfl (by simp [swrlKeep, SWRL.axiomHasClass, axiomAnonDocs, indAnonDocs]) rfl rfl
+      ((hasr hAC).1 hopt r a b (hprops r hr) (hinds a ha) (hinds b hb) hL1)
+  · intro hopt dp a v x hdp ha hlex hent
+    have hL1 := hIn _ _ rfl (dataQuiet_single rfl rfl rfl) hent
+    obtain ⟨l, hl, hm⟩ := (hasr hAC).2 hopt dp a v x (hdps dp hdp) (hinds a ha) hlex hL1
+    exact ⟨l, hl, hMemLift _ rfl (by simp [swrlKeep, SWRL.axiomHasClass, axiomAnonDocs, indAnonDocs])
+      rfl rfl hm⟩
+
+end Sabrina.OWL2.Materialize

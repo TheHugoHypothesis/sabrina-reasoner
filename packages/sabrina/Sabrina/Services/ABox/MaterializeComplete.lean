@@ -3,6 +3,7 @@ import Sabrina.Services.ABox.MaterializeSound
 import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Services.ABox.SubDataComplete
+import Sabrina.Services.ABox.RuntimeComplete
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
 
 /-!
@@ -21,6 +22,8 @@ rule-free `MATERIALIZED` pipeline (`ABoxAbstraction` → `CoupledMaterialize` �
 fallback + `materializeSubDataProps` + `filterAndSelectMaterialized`):
 - Whenever `res.consistent = false`, `o` is unsatisfiable under `realDatatypeMap`.
 - Whenever `res.consistent = true`, `o` is satisfiable and every emitted axiom is entailed by `o`.
+- Whenever `res.consistent = true`, `MaterializeCoreComplete` holds (sub-classes, types,
+  sub-object-properties, same individuals, sub-data-properties), whichever engine ran.
 - Whenever `res.consistent = true` and `res.assertionsComplete = true`, `MaterializeComplete` holds
   across all seven materialized axiom categories under `realDatatypeMap`.
 -/
@@ -79,6 +82,39 @@ structure MaterializeComplete (opts : MaterializeOptions) (o : Ontology) (decls 
       realDatatypeMap.lexicalValue v = some x →
       Entails realDatatypeMap o [.dataAssertion dp (.named a) v] →
       ∃ l, realDatatypeMap.lexicalValue l = some x ∧ Axiom.dataAssertion dp (.named a) l ∈ o ++ out
+  subDataProperties :
+    opts.includeSubDataProperties = true →
+    ∀ r s, r ∈ namedDataProperties o decls → s ∈ namedDataProperties o decls → r ≠ s →
+      Entails realDatatypeMap o [.subDataProperty r s] →
+      Entails realDatatypeMap (o ++ out) [.subDataProperty r s] ∧
+        (opts.includeAllSubDataProperties = true → Axiom.subDataProperty r s ∈ o ++ out)
+
+/-- The categories every engine of the rule-free pipeline writes completely, the runtime fallback
+    included: sub-classes, types, sub-object-properties, same individuals and sub-data-properties.
+    Property assertions are complete only when `assertionsComplete = true` (`MaterializeComplete`). -/
+structure MaterializeCoreComplete (opts : MaterializeOptions) (o : Ontology) (decls : List EntityDecl)
+    (out : List Axiom) : Prop where
+  subClasses :
+    CoupledMaterialize.wantSub opts = true →
+    ∀ a b, a ∈ CoupledMaterialize.matClasses o decls → b ∈ CoupledMaterialize.matClasses o decls →
+      Entails realDatatypeMap o [.subClassOf (.named a) (.named b)] →
+      Entails realDatatypeMap (o ++ out) [.subClassOf (.named a) (.named b)]
+  classAssertions :
+    CoupledMaterialize.wantTypes opts = true →
+    ∀ a c, a ∈ Classification.collectNamedIndividuals o decls → c ∈ CoupledMaterialize.matClasses o decls →
+      Entails realDatatypeMap o [.classAssertion (.named c) (.named a)] →
+      Entails realDatatypeMap (o ++ out) [.classAssertion (.named c) (.named a)]
+  subObjectProperties :
+    opts.includeSubObjectProperties = true →
+    ∀ r s, r ∈ collectNamedObjectProperties o decls → s ∈ collectNamedObjectProperties o decls → r ≠ s →
+      Entails realDatatypeMap o [.subObjectProperty (.named r) (.named s)] →
+      Entails realDatatypeMap (o ++ out) [.subObjectProperty (.named r) (.named s)]
+  sameIndividuals :
+    opts.includeSameIndividuals = true →
+    ∀ a b, a ∈ Classification.collectNamedIndividuals o decls →
+      b ∈ Classification.collectNamedIndividuals o decls → a ≠ b →
+      Entails realDatatypeMap o [.sameIndividuals [.named a, .named b]] →
+      Entails realDatatypeMap (o ++ out) [.sameIndividuals [.named a, .named b]]
   subDataProperties :
     opts.includeSubDataProperties = true →
     ∀ r s, r ∈ namedDataProperties o decls → s ∈ namedDataProperties o decls → r ≠ s →
@@ -253,7 +289,7 @@ theorem filterAndSelectMaterialized_entails {dm : DatatypeMap} {opts : Materiali
   exact h2 I hI1
 
 /-- Helper: `Entails` transitivity for singleton queries via `filterAndSelectMaterialized`. -/
-private theorem entails_of_filterAndSelect {dm : DatatypeMap} {opts : MaterializeOptions}
+theorem entails_of_filterAndSelect {dm : DatatypeMap} {opts : MaterializeOptions}
     {o raw subData : List Axiom} {ax : Axiom}
     (h : Entails dm (o ++ raw) [ax]) :
     Entails dm (o ++ filterAndSelectMaterialized opts o raw subData) [ax] := by
@@ -494,7 +530,7 @@ def materializeRuleFreePipeline (o : Ontology) (decls : List EntityDecl := [])
           assertionsComplete := res.assertionsComplete
         }
 
-private theorem materializeOntologyRuntime_assertionsComplete_false {o : Ontology}
+theorem materializeOntologyRuntime_assertionsComplete_false {o : Ontology}
     {decls : List EntityDecl} {opts : MaterializeOptions} {w : Nat} {aux : Option IRI}
     {strategy : Strategy} {res : MaterializeResult}
     (h : materializeOntologyRuntime o decls opts w aux strategy = some res) :
@@ -516,14 +552,14 @@ private theorem materializeOntologyRuntime_assertionsComplete_false {o : Ontolog
         simp only [pure, Option.some.injEq] at h'
         subst h'; rfl
 
-private theorem matClasses_sub_collectOutputClasses (o : Ontology) (decls : List EntityDecl) :
+theorem matClasses_sub_collectOutputClasses (o : Ontology) (decls : List EntityDecl) :
     ∀ c ∈ CoupledMaterialize.matClasses o decls, c ∈ Classifiers.collectOutputClasses o decls none := by
   intro c hc
   have hm := (List.mem_filter.mp hc).1
   unfold Classifiers.collectOutputClasses
   simp [hm]
 
-private theorem coupledMaterializeWith_real_assertions_complete {o : Ontology}
+theorem coupledMaterializeWith_real_assertions_complete {o : Ontology}
     {decls : List EntityDecl} {opts : MaterializeOptions} {w : Nat}
     {params : SatGraph.Coupled.CoupledParams} {m : CoupledMaterialize.CoupledMatOut}
     {res : MaterializeResult}
@@ -586,8 +622,8 @@ private theorem coupledMaterializeWith_real_assertions_complete {o : Ontology}
 /-- **Top-Level Soundness & Completeness of the Rule-Free `MATERIALIZED` Pipeline** under
     `realDatatypeMap`:
     - If `res.consistent = false`, `o` is unsatisfiable under `realDatatypeMap`.
-    - If `res.consistent = true`, `o` is satisfiable under `realDatatypeMap` and every written
-      inferred axiom is entailed by `o`.
+    - If `res.consistent = true`, `o` is satisfiable under `realDatatypeMap`, every written
+      inferred axiom is entailed by `o`, and `MaterializeCoreComplete` holds on every engine.
     - If `res.consistent = true` and `res.assertionsComplete = true`, `MaterializeComplete` holds
       across all seven materialized axiom categories (classes, types, sub-object-properties,
       same-individuals, object property assertions, data property assertions up to value equality,
@@ -599,6 +635,7 @@ theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List 
     (res.consistent = true →
       Satisfiable realDatatypeMap o ∧
       (∀ ax ∈ res.inferredAxioms, Entails realDatatypeMap o [ax]) ∧
+      MaterializeCoreComplete opts o decls res.inferredAxioms ∧
       (res.assertionsComplete = true → MaterializeComplete opts o decls res.inferredAxioms)) := by
   unfold materializeRuleFreePipeline at h
   let absMat? := ABoxAbstraction.materializeWithAbstractionRuntime o decls opts w none strategy
@@ -671,8 +708,7 @@ theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List 
           rcases List.mem_append.mp hm with h1 | h2
           · exact hBaseEnt ax h1
           · exact hSubSound ax h2
-        refine ⟨hsatReal, hOutSound, fun hAC => ?_⟩
-        -- Extract 6-category completeness of `base` from `hAC : base.assertionsComplete = true`.
+        refine ⟨hsatReal, hOutSound, ?_⟩
         have hSubDataComp : opts.includeSubDataProperties = true →
             ∀ r s, r ∈ namedDataProperties o decls → s ∈ namedDataProperties o decls → r ≠ s →
               Entails realDatatypeMap o [.subDataProperty r s] →
@@ -698,23 +734,70 @@ theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List 
             rcases List.mem_append.mp hf with ho' | hf'
             · exact List.mem_append_left _ ho'
             · exact List.mem_append_right _ (selectSubProperties_preserves_allSubData hall hf')
+        have hCore : MaterializeCoreComplete opts o decls
+            (filterAndSelectMaterialized opts o base.inferredAxioms subData) := by
+          cases habs : absMat? with
+          | some r =>
+            simp only [engRes?, habs] at heng
+            cases heng
+            have hc := ABoxAbstraction.materializeWithAbstractionRuntime_complete habs
+            refine ⟨?_, ?_, ?_, ?_, hSubDataComp⟩
+            · intro hopt a b ha hb hent
+              exact entails_of_filterAndSelect (hc.2.2.1 hopt a b
+                (matClasses_sub_collectOutputClasses o decls a ha)
+                (matClasses_sub_collectOutputClasses o decls b hb) hent)
+            · intro hopt a c ha hc' hent
+              exact entails_of_filterAndSelect (hc.2.2.2.1 hopt a c ha
+                (matClasses_sub_collectOutputClasses o decls c hc') hent)
+            · intro hopt r0 s0 hr0 hs0 hne0 hent
+              exact entails_of_filterAndSelect (hc.2.2.2.2.1 hopt r0 s0 hr0 hs0 hne0 hent)
+            · intro hopt a b ha hb hne0 hent
+              exact entails_of_filterAndSelect (hc.2.2.2.2.2.1 hopt a b ha hb hne0 hent)
+          | none =>
+            cases hcpl : coupledRes? with
+            | some r =>
+              simp only [engRes?, habs, hcpl] at heng
+              cases heng
+              simp only [coupledRes?, habs, Option.isNone_none, Bool.true_and] at hcpl
+              split at hcpl
+              · obtain ⟨⟨m, r'⟩, hm, rfl⟩ := Option.map_eq_some_iff.mp hcpl
+                have hcc := CoupledMaterialize.coupledMaterializeWith_complete hm hcons
+                refine ⟨?_, ?_, ?_, ?_, hSubDataComp⟩
+                · intro hopt a b ha hb hent
+                  have hd := hcc.1 hopt a b ha hb ((entails_real_iff_all o _).mpr hent)
+                  exact entails_of_filterAndSelect ((entails_real_iff_all _ _).mp hd)
+                · intro hopt a c ha hc' hent
+                  have hd := hcc.2.1 hopt a c ha hc' ((entails_real_iff_all o _).mpr hent)
+                  exact entails_of_filterAndSelect ((entails_real_iff_all _ _).mp hd)
+                · intro hopt r0 s0 hr0 hs0 hne0 hent
+                  have hd := hcc.2.2.2 hopt r0 s0 hr0 hs0 hne0 ((entails_real_iff_all o _).mpr hent)
+                  exact entails_of_filterAndSelect ((entails_real_iff_all _ _).mp hd)
+                · intro hopt a b ha hb hne0 hent
+                  have hd := hcc.2.2.1 hopt a b ha hb hne0 ((entails_real_iff_all o _).mpr hent)
+                  exact entails_of_filterAndSelect ((entails_real_iff_all _ _).mp hd)
+              · cases hcpl
+            | none =>
+              simp only [engRes?, habs, hcpl] at heng
+              have hc := materializeOntologyRuntime_core_complete heng hcons
+              refine ⟨?_, ?_, ?_, ?_, hSubDataComp⟩
+              · intro hopt a b ha hb hent
+                exact entails_of_filterAndSelect (hc.1 hopt a b
+                  (matClasses_sub_collectOutputClasses o decls a ha)
+                  (matClasses_sub_collectOutputClasses o decls b hb) hent)
+              · intro hopt a c ha hc' hent
+                exact entails_of_filterAndSelect (hc.2.1 hopt a c ha
+                  (matClasses_sub_collectOutputClasses o decls c hc') hent)
+              · intro hopt r0 s0 hr0 hs0 hne0 hent
+                exact entails_of_filterAndSelect (hc.2.2.1 hopt r0 s0 hr0 hs0 hne0 hent)
+              · intro hopt a b ha hb hne0 hent
+                exact entails_of_filterAndSelect (hc.2.2.2 hopt a b ha hb hne0 hent)
+        refine ⟨hCore, fun hAC => ?_⟩
         cases habs : absMat? with
         | some r =>
           simp only [engRes?, habs] at heng
           cases heng
           have hc := ABoxAbstraction.materializeWithAbstractionRuntime_complete habs
-          refine ⟨?_, ?_, ?_, ?_, ?_, ?_, hSubDataComp⟩
-          · intro hopt a b ha hb hent
-            exact entails_of_filterAndSelect (hc.2.2.1 hopt a b
-              (matClasses_sub_collectOutputClasses o decls a ha)
-              (matClasses_sub_collectOutputClasses o decls b hb) hent)
-          · intro hopt a c ha hc' hent
-            exact entails_of_filterAndSelect (hc.2.2.2.1 hopt a c ha
-              (matClasses_sub_collectOutputClasses o decls c hc') hent)
-          · intro hopt r0 s0 hr0 hs0 hne0 hent
-            exact entails_of_filterAndSelect (hc.2.2.2.2.1 hopt r0 s0 hr0 hs0 hne0 hent)
-          · intro hopt a b ha hb hne0 hent
-            exact entails_of_filterAndSelect (hc.2.2.2.2.2.1 hopt a b ha hb hne0 hent)
+          refine ⟨hCore.1, hCore.2, hCore.3, hCore.4, ?_, ?_, hSubDataComp⟩
           · intro hopt r0 a b hr0 ha hb hent
             exact mem_of_filterAndSelect_nonSubProp (hc.2.2.2.2.2.2.1 hopt r0 a b hr0 ha hb hent) rfl rfl
           · intro hopt dp a v x hdp ha hlex hent
@@ -728,21 +811,8 @@ theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List 
             simp only [coupledRes?, habs, Option.isNone_none, Bool.true_and] at hcpl
             split at hcpl
             · obtain ⟨⟨m, r'⟩, hm, rfl⟩ := Option.map_eq_some_iff.mp hcpl
-              have hcc := CoupledMaterialize.coupledMaterializeWith_complete hm hcons
               have hac := coupledMaterializeWith_real_assertions_complete hm hAC
-              refine ⟨?_, ?_, ?_, ?_, ?_, ?_, hSubDataComp⟩
-              · intro hopt a b ha hb hent
-                have hd := hcc.1 hopt a b ha hb ((entails_real_iff_all o _).mpr hent)
-                exact entails_of_filterAndSelect ((entails_real_iff_all _ _).mp hd)
-              · intro hopt a c ha hc' hent
-                have hd := hcc.2.1 hopt a c ha hc' ((entails_real_iff_all o _).mpr hent)
-                exact entails_of_filterAndSelect ((entails_real_iff_all _ _).mp hd)
-              · intro hopt r0 s0 hr0 hs0 hne0 hent
-                have hd := hcc.2.2.2 hopt r0 s0 hr0 hs0 hne0 ((entails_real_iff_all o _).mpr hent)
-                exact entails_of_filterAndSelect ((entails_real_iff_all _ _).mp hd)
-              · intro hopt a b ha hb hne0 hent
-                have hd := hcc.2.2.1 hopt a b ha hb hne0 ((entails_real_iff_all o _).mpr hent)
-                exact entails_of_filterAndSelect ((entails_real_iff_all _ _).mp hd)
+              refine ⟨hCore.1, hCore.2, hCore.3, hCore.4, ?_, ?_, hSubDataComp⟩
               · intro hopt r0 a b hr0 ha hb hent
                 exact mem_of_filterAndSelect_nonSubProp (hac.1 hopt r0 a b hr0 ha hb hent) rfl rfl
               · intro hopt dp a v x hdp ha hlex hent

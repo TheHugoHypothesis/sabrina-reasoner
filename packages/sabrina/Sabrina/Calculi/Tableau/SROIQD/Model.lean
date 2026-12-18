@@ -1035,7 +1035,7 @@ theorem ModelIndex.atomSet_eq (m : SROIQDModel) (p : String) (x : m.graph.World)
   · intro h
     exact ⟨(p, x), h, rfl⟩
 
-private theorem ModelIndex.edgeSet_eq (m : SROIQDModel) (r : String) (x y : m.graph.World) :
+theorem ModelIndex.edgeSet_eq (m : SROIQDModel) (r : String) (x y : m.graph.World) :
     (ModelIndex.build m).edgeSet.containsAt (x, y) r = m.graph.edge r x y := by
   rw [ModelIndex.build, PackedIndex.contains_ofList, Graph.edge]
   apply Bool.eq_iff_iff.mpr
@@ -1073,7 +1073,7 @@ private theorem ModelIndex.mem_neighbors_iff (m : SROIQDModel) (r : OrientedRole
     · rintro ⟨⟨r', x', y'⟩, hm, ⟨rfl, rfl⟩, rfl⟩; exact hm
     · intro hm; exact ⟨(r, y, x), hm, ⟨rfl, rfl⟩, rfl⟩
 
-private theorem ModelIndex.mem_edgesByRole_iff (m : SROIQDModel) (r : String) (x y : m.graph.World) :
+theorem ModelIndex.mem_edgesByRole_iff (m : SROIQDModel) (r : String) (x y : m.graph.World) :
     (x, y) ∈ (ModelIndex.build m).edgesByRole.getD r [] ↔ m.graph.edge r x y = true := by
   simp only [ModelIndex.build, mem_groupList_iff, List.mem_map, Prod.mk.injEq, Graph.edge, List.contains_iff_mem]
   constructor

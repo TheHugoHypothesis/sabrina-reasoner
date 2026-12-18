@@ -369,7 +369,7 @@ theorem mem_toldSub {rules : Sabrina.ALC.RoleTheory} {r1 s1 : IRI}
   · exact h
 
 theorem materializeSubProps_sound {o : Ontology} {props : List IRI}
-    {idx : LocalityIndex} {tctx? : Option TBoxFastCtx} (ht : TctxOK o tctx?)
+    {idx : LocalityIndex} {tctx? : Option TBoxFastCtx} (_ht : TctxOK o tctx?)
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?)
     {midx? : Option (Sigma fun m => Problem × ModelIndex m)} (hmi : MidxOK o midx?) {w : Nat}
     {L : List Axiom} (h : materializeSubProps o props idx tctx? egoIdx? midx? w = some L) :
@@ -384,17 +384,18 @@ theorem materializeSubProps_sound {o : Ontology} {props : List IRI}
     refine ⟨?_, rfl⟩
     revert htold
     cases hmid : midx? with
-    | none => intro htold; simp at htold
+    | none => intro htold; simp [toldSubOf] at htold
     | some x =>
       intro htold
       obtain ⟨m, p, mi⟩ := x
+      simp only [toldSubOf] at htold
       obtain ⟨defs, hn⟩ := hmi _ hmid
       have hmem := mem_toldSub (Std.HashSet.contains_iff_mem.mp htold)
       apply entails_of_pmodels_real hn
       intro I hm x y hxy
       have := roleClosure_pmodel hm hmem x y (by simpa [holdsOriented, objectHolds] using hxy)
       simpa [holdsOriented, objectHolds] using this
-  · exact checkBatchRuntime_sound ht he (fun c hcm => by
+  · exact checkBatchRuntime_sound (tctx? := none) (fun _ h => by cases h) he (fun c hcm => by
       obtain ⟨rs, -, rfl⟩ := List.mem_map.mp hcm
       exact rfl) hc ax hax
 
@@ -437,13 +438,13 @@ theorem materializeObjAssertions_sound {o : Ontology}
       exact ⟨(r, a, b), rfl⟩)) h
 
 theorem materializeSameInds_sound {o : Ontology} {inds : List IRI}
-    {idx : LocalityIndex} {tctx? : Option TBoxFastCtx} (ht : TctxOK o tctx?)
+    {idx : LocalityIndex} {tctx? : Option TBoxFastCtx} (_ht : TctxOK o tctx?)
     {egoIdx? : Option ABoxEgoIndex} (he : EgoOK o egoIdx?)
     {midx? : Option (Sigma fun m => Problem × ModelIndex m)} {w : Nat} {L : List Axiom}
     (h : materializeSameInds o inds idx tctx? egoIdx? midx? w = some L) :
     ∀ ax ∈ L, Inferred o ax := by
   unfold materializeSameInds at h
-  exact checkBatchRuntime_sound ht he (fun c hcm => by
+  exact checkBatchRuntime_sound (tctx? := none) (fun _ h => by cases h) he (fun c hcm => by
     obtain ⟨ab, -, rfl⟩ := List.mem_map.mp hcm
     exact rfl) h
 
@@ -684,6 +685,50 @@ theorem materializeExtraRuntime_sound {o : Ontology} (hA : RealAgree o)
   · exact h3 ax hax
   · exact h4 ax hax
 
+end Sabrina.OWL2.Materialize
+
+namespace Sabrina.OWL2.CoupledMaterialize
+
+open Sabrina.OWL2
+open Sabrina.OWL2.Materialize
+
+theorem mem_subMissingFrom {subs : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
+    (h : ax ∈ subMissingFrom subs opts raw) :
+    ∃ a b, (a, b) ∈ subs ∧ ax = .subClassOf (.named a) (.named b) := by
+  unfold subMissingFrom at h
+  split at h
+  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
+    split at he
+    · cases he
+    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
+  · cases h
+
+theorem mem_typeMissingFrom {subs types : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
+    (h : ax ∈ typeMissingFrom subs types opts raw) :
+    ∃ a c, (a, c) ∈ types ∧ ax = .classAssertion (.named c) (.named a) := by
+  unfold typeMissingFrom at h
+  split at h
+  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
+    split at he
+    · cases he
+    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
+  · cases h
+
+end Sabrina.OWL2.CoupledMaterialize
+
+namespace Sabrina.OWL2.Materialize
+
+open Sabrina.OWL2
+open Sabrina.OWL2.Datatypes
+open Sabrina.OWL2.Classification
+open Sabrina.OWL2.Classifiers
+open Sabrina.OWL2.SROIQD
+open Sabrina.OWL2.Normalize
+open Sabrina.OWL2.ModuleExtraction
+open Sabrina.OWL2.Profile
+open Sabrina.OWL2.FunctionalSyntax
+open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
+
 /-- **The runtime materializer is sound for the OWL 2 semantics** whenever the two datatype maps
     agree on `o` (`RealAgree o`, which holds for real-free ontologies, real-free after unfolding,
     and whenever `o.realWider = true`): an inconsistent verdict is right; otherwise the ontology is
@@ -735,7 +780,7 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
       cases hr : real.consistent
       · exact absurd hSat (hR.1 hr)
       · rfl
-    obtain ⟨-, hEnt⟩ := hR.2 hrc
+    obtain ⟨-, hEnt, -⟩ := hR.2 hrc
     have hClsSound := materializedClassAxioms_sound opts hUnsat hSub
     have hTypSound := materializedTypeAxioms_sound opts (fun e he =>
       let h := hEnt e he; ⟨h.2.1, h.2.2⟩)
@@ -746,15 +791,28 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
       · simp only [Option.some.injEq] at hextra
         subst hextra; intro a ha; cases ha
     have hInfSound : ∀ a ∈ freshAxioms o (materializedClassAxioms hier opts ++
-        materializedTypeAxioms real opts ++ extra),
+        materializedTypeAxioms real opts ++
+        CoupledMaterialize.subMissingFrom hier.subsumptions opts
+          (materializedClassAxioms hier opts ++ materializedTypeAxioms real opts) ++
+        CoupledMaterialize.typeMissingFrom hier.subsumptions
+          (real.entries.flatMap fun e => e.allTypes.map fun c => (e.individual, c)) opts
+          (materializedClassAxioms hier opts ++ materializedTypeAxioms real opts) ++ extra),
         Entails realDatatypeMap o [a] ∧ axiomAnonDocs a = [] := by
       intro a ha
       have hmem := mem_freshAxioms ha
       simp only [List.mem_append] at hmem
-      rcases hmem with (h1 | h2) | h3
+      rcases hmem with (((h1 | h2) | h3) | h4) | h5
       · exact hClsSound a h1
       · exact hTypSound a h2
-      · exact hExtraSound a h3
+      · obtain ⟨x, y, hxy, rfl⟩ := CoupledMaterialize.mem_subMissingFrom h3
+        exact ⟨((hSub x y).mp hxy).2.2, by simp [axiomAnonDocs, classAnonDocs]⟩
+      · obtain ⟨x, c, hxc, rfl⟩ := CoupledMaterialize.mem_typeMissingFrom h4
+        obtain ⟨e, he, hce⟩ := List.mem_flatMap.mp hxc
+        obtain ⟨c', hc', hpe⟩ := List.mem_map.mp hce
+        simp only [Prod.mk.injEq] at hpe
+        obtain ⟨rfl, rfl⟩ := hpe
+        exact ⟨(((hEnt e he).2.1 c').mp hc').2, by simp [axiomAnonDocs, classAnonDocs, indAnonDocs]⟩
+      · exact hExtraSound a h5
     refine ⟨fun hc => absurd hc (by simp), fun _ => ⟨hSat, hInfSound, fun hinc i => ?_⟩⟩
     simp only [hinc, ↓reduceIte]
     constructor

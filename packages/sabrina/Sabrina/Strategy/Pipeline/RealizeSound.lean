@@ -1088,11 +1088,12 @@ theorem realizeFromHierarchyWithModelRuntime_correct {o : Ontology}
     (r.consistent = false → ¬ Satisfiable realDatatypeMap o) ∧
     (r.consistent = true →
       Satisfiable realDatatypeMap o ∧
-      ∀ e ∈ r.entries,
+      (∀ e ∈ r.entries,
         e.individual ∈ collectNamedIndividuals o decls ∧
         (∀ c, c ∈ e.allTypes ↔ c ∈ collectOutputClasses o decls aux ∧
           Entails realDatatypeMap o [.classAssertion (.named c) (.named e.individual)]) ∧
-        (∀ c ∈ e.directTypes, c ∈ e.allTypes)) := by
+        (∀ c ∈ e.directTypes, c ∈ e.allTypes)) ∧
+      ∀ a ∈ collectNamedIndividuals o decls, ∃ e ∈ r.entries, e.individual = a) := by
   unfold realizeFromHierarchyWithModelRuntime at h
   dsimp only at h
   cases hcon : hier.consistent with
@@ -1172,15 +1173,25 @@ theorem realizeFromHierarchyWithModelRuntime_correct {o : Ontology}
         obtain ⟨x, hx, hxe⟩ := (mapM_some_spec _ _ hentries).1 e hmem
         obtain ⟨ind, hind, rfl⟩ := List.mem_map.mp hx
         exact ⟨ind, hind, _, _, hmo, hpo, hxe⟩
-    intro e hmem
-    obtain ⟨ind, hind, M, P, hM, hP, hf⟩ := hrow e hmem
-    have hent := realizeEntailedTypes_sound hP hs inds
-    obtain ⟨hei, hty⟩ := realizeIndFn_correct hA he hN hNne hs hent hM hP hind hf
-    have hdir := realizeIndFn_direct hf
-    subst hei
-    refine ⟨hind, fun c => ?_, hdir⟩
-    rw [hty, hN, ← hA.inst, ← hNC]
-    rfl
+    refine ⟨fun e hmem => ?_, fun a ha => ?_⟩
+    · obtain ⟨ind, hind, M, P, hM, hP, hf⟩ := hrow e hmem
+      have hent := realizeEntailedTypes_sound hP hs inds
+      obtain ⟨hei, hty⟩ := realizeIndFn_correct hA he hN hNne hs hent hM hP hind hf
+      have hdir := realizeIndFn_direct hf
+      subst hei
+      refine ⟨hind, fun c => ?_, hdir⟩
+      rw [hty, hN, ← hA.inst, ← hNC]
+      rfl
+    · split at hentries
+      · obtain ⟨e, hmem, hf⟩ := (mapM_some_spec _ _ hentries).2 a ha
+        obtain ⟨hei, -⟩ := realizeIndFn_correct hA he hN hNne hs (realizeEntailedTypes_sound hpo hs inds)
+          hmo hpo ha hf
+        exact ⟨e, hmem, hei⟩
+      · rw [mapIndependent_eq] at hentries
+        obtain ⟨e, hmem, hf⟩ := (mapM_some_spec _ _ hentries).2 _ (List.mem_map.mpr ⟨a, ha, rfl⟩)
+        obtain ⟨hei, -⟩ := realizeIndFn_correct hA he hN hNne hs (realizeEntailedTypes_sound hpo hs inds)
+          hmo hpo ha hf
+        exact ⟨e, hmem, hei⟩
 
 end Sabrina.OWL2.Classifiers
 
