@@ -2329,21 +2329,21 @@ theorem materializeWithAbstractionRuntime_complete {o : Ontology} {decls : List 
     (CoupledMaterialize.wantSub opts = true → ∀ a b,
       a ∈ collectOutputClasses o decls aux → b ∈ collectOutputClasses o decls aux →
       Entails realDatatypeMap o [.subClassOf (.named a) (.named b)] →
-      Entails realDatatypeMap (o ++ res.inferredAxioms) [.subClassOf (.named a) (.named b)]) ∧
+      Entails realDatatypeMap (hierarchyFacts (o ++ res.inferredAxioms)) [.subClassOf (.named a) (.named b)]) ∧
     (CoupledMaterialize.wantTypes opts = true → ∀ a c,
       a ∈ Classification.collectNamedIndividuals o decls → c ∈ collectOutputClasses o decls aux →
       Entails realDatatypeMap o [.classAssertion (.named c) (.named a)] →
-      Entails realDatatypeMap (o ++ res.inferredAxioms) [.classAssertion (.named c) (.named a)]) ∧
+      Entails realDatatypeMap (hierarchyFacts (o ++ res.inferredAxioms)) [.classAssertion (.named c) (.named a)]) ∧
     (opts.includeSubObjectProperties = true → ∀ r s,
       r ∈ Materialize.collectNamedObjectProperties o decls →
       s ∈ Materialize.collectNamedObjectProperties o decls → r ≠ s →
       Entails realDatatypeMap o [.subObjectProperty (.named r) (.named s)] →
-      Entails realDatatypeMap (o ++ res.inferredAxioms) [.subObjectProperty (.named r) (.named s)]) ∧
+      Entails realDatatypeMap (hierarchyFacts (o ++ res.inferredAxioms)) [.subObjectProperty (.named r) (.named s)]) ∧
     (opts.includeSameIndividuals = true → ∀ a b,
       a ∈ Classification.collectNamedIndividuals o decls →
       b ∈ Classification.collectNamedIndividuals o decls → a ≠ b →
       Entails realDatatypeMap o [.sameIndividuals [.named a, .named b]] →
-      Entails realDatatypeMap (o ++ res.inferredAxioms) [.sameIndividuals [.named a, .named b]]) ∧
+      Entails realDatatypeMap (hierarchyFacts (o ++ res.inferredAxioms)) [.sameIndividuals [.named a, .named b]]) ∧
     (opts.includeObjectPropertyAssertions = true → ∀ r a b,
       r ∈ Materialize.collectNamedObjectProperties o decls →
       a ∈ Classification.collectNamedIndividuals o decls →
@@ -2429,13 +2429,13 @@ theorem materializeWithAbstractionRuntime_complete {o : Ontology} {decls : List 
               · exact List.mem_append_right _ hF
           obtain ⟨extra, hresDef, hMemOut⟩ := hResEq
           have hAllClsTyp : ∀ (J : Interpretation realDatatypeMap),
-              satisfies J (o ++ res.inferredAxioms) →
-              (∀ ax ∈ clsTyp, axiomHolds J ax) ∧
-              (∀ ax ∈ subRep, axiomHolds J ax) ∧
-              (∀ ax ∈ typRep, axiomHolds J ax) := fun J hJ =>
-            ⟨fun ax hax => hJ ax (hMemOut ax (by simp [hax])),
-             fun ax hax => hJ ax (hMemOut ax (by simp [hax])),
-             fun ax hax => hJ ax (hMemOut ax (by simp [hax]))⟩
+              satisfies J (hierarchyFacts (o ++ res.inferredAxioms)) →
+              (∀ ax ∈ clsTyp, ax.isHierarchyFact = true → axiomHolds J ax) ∧
+              (∀ ax ∈ subRep, ax.isHierarchyFact = true → axiomHolds J ax) ∧
+              (∀ ax ∈ typRep, ax.isHierarchyFact = true → axiomHolds J ax) := fun J hJ =>
+            ⟨fun ax hax hf => holds_of_hierarchyFacts hJ (hMemOut ax (by simp [hax])) hf,
+             fun ax hax hf => holds_of_hierarchyFacts hJ (hMemOut ax (by simp [hax])) hf,
+             fun ax hax hf => holds_of_hierarchyFacts hJ (hMemOut ax (by simp [hax])) hf⟩
           -- Helper to unpack the extra-axioms branch when any extra option is enabled.
           let egoOpt : Option ABoxEgoIndex :=
             match (if (Classification.collectNamedIndividuals o decls).length ≥ 32
@@ -2560,7 +2560,7 @@ theorem materializeWithAbstractionRuntime_complete {o : Ontology} {decls : List 
             intro J ⟨assign, hJ⟩
             refine ⟨assign, fun ax hax => ?_⟩
             rw [List.mem_singleton.mp hax]
-            have hJ' : satisfies (J.withAnonymous assign) (o ++ res.inferredAxioms) := hJ
+            have hJ' : satisfies (J.withAnonymous assign) (hierarchyFacts (o ++ res.inferredAxioms)) := hJ
             obtain ⟨h1, h2, _⟩ := hAllClsTyp (J.withAnonymous assign) hJ'
             exact CoupledMaterialize.subMissingFrom_complete h1 h2 hw a b hab
           -- 2. ClassAssertion completeness
@@ -2572,7 +2572,7 @@ theorem materializeWithAbstractionRuntime_complete {o : Ontology} {decls : List 
             intro J ⟨assign, hJ⟩
             refine ⟨assign, fun ax hax => ?_⟩
             rw [List.mem_singleton.mp hax]
-            have hJ' : satisfies (J.withAnonymous assign) (o ++ res.inferredAxioms) := hJ
+            have hJ' : satisfies (J.withAnonymous assign) (hierarchyFacts (o ++ res.inferredAxioms)) := hJ
             obtain ⟨h1, h2, h3⟩ := hAllClsTyp (J.withAnonymous assign) hJ'
             exact CoupledMaterialize.typeMissingFrom_complete h1 h2 h3 hw a c hac
           -- 3. SubObjectPropertyOf completeness
@@ -2627,7 +2627,7 @@ theorem materializeWithAbstractionRuntime_complete {o : Ontology} {decls : List 
                 have hinSubP := Materialize.checkBatchRuntime_complete hsubP hCand hent
                 exact hExtraMem _ (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ hinSubP)))
             intro J ⟨assign, hJ⟩
-            exact ⟨assign, fun ax hax => by rw [List.mem_singleton.mp hax]; exact hJ _ haxMem⟩
+            exact ⟨assign, fun ax hax => by rw [List.mem_singleton.mp hax]; exact holds_of_hierarchyFacts hJ haxMem rfl⟩
           -- 4. SameIndividual completeness
           · intro hw a b ha hb hne hent
             obtain ⟨mS, resS, _, _, _, samP, hps, hcm, hconsS, _, hExtraMem, _, _, _, hsamP⟩ :=
@@ -2694,7 +2694,7 @@ theorem materializeWithAbstractionRuntime_complete {o : Ontology} {decls : List 
                 have hInSamP := Materialize.checkBatchRuntime_complete hsamP hCandFilt hent
                 have hMem := hExtraMem _ (List.mem_append_left _ (List.mem_append_right _ hInSamP))
                 intro J ⟨assign, hJ⟩
-                exact ⟨assign, fun ax hax => by rw [List.mem_singleton.mp hax]; exact hJ _ hMem⟩
+                exact ⟨assign, fun ax hax => by rw [List.mem_singleton.mp hax]; exact holds_of_hierarchyFacts hJ hMem rfl⟩
           -- 5. ObjectPropertyAssertion completeness
           · intro hw r a b hr ha hb hent
             obtain ⟨mS, resS, _, objP, _, _, hps, hcm, hconsS, hAC, hExtraMem, _, hobjP, _, _⟩ :=

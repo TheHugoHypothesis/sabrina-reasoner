@@ -13,7 +13,8 @@ class), and writes the inferred axioms without the guard class.
 `materializeDLSafeSWRL_sound_complete` proves, under `realDatatypeMap` and `realBuiltinSem`:
 * the consistency verdict is exact for the ontology with its rules;
 * every written axiom is entailed by the ontology with its rules;
-* the ontology and the written axioms, with the rules, entail every entailed `SubClassOf` and
+* the hierarchy facts of the ontology and the written axioms, without the rules, entail every
+  entailed `SubClassOf` and
   `ClassAssertion` over the materialized classes, every `SameIndividual`, every
   `SubObjectPropertyOf` and every `SubDataPropertyOf` (`SWRLCoreComplete`); a sub-data-property
   pair whose sub-property a rule with data variables reads from is decided on `o` with the rules
@@ -79,20 +80,20 @@ def EngineSpec (L : Ontology) (decls : List EntityDecl) (opts : MaterializeOptio
     (CoupledMaterialize.wantSub opts = true → ∀ a b, EngineClass L decls aux? a →
       EngineClass L decls aux? b →
       Entails realDatatypeMap L [.subClassOf (.named a) (.named b)] →
-      Entails realDatatypeMap (L ++ res.inferredAxioms) [.subClassOf (.named a) (.named b)]) ∧
+      Entails realDatatypeMap (hierarchyFacts (L ++ res.inferredAxioms)) [.subClassOf (.named a) (.named b)]) ∧
     (CoupledMaterialize.wantTypes opts = true → ∀ a c,
       a ∈ Classification.collectNamedIndividuals L decls → EngineClass L decls aux? c →
       Entails realDatatypeMap L [.classAssertion (.named c) (.named a)] →
-      Entails realDatatypeMap (L ++ res.inferredAxioms) [.classAssertion (.named c) (.named a)]) ∧
+      Entails realDatatypeMap (hierarchyFacts (L ++ res.inferredAxioms)) [.classAssertion (.named c) (.named a)]) ∧
     (opts.includeSameIndividuals = true → ∀ a b,
       a ∈ Classification.collectNamedIndividuals L decls →
       b ∈ Classification.collectNamedIndividuals L decls → a ≠ b →
       Entails realDatatypeMap L [.sameIndividuals [.named a, .named b]] →
-      Entails realDatatypeMap (L ++ res.inferredAxioms) [.sameIndividuals [.named a, .named b]]) ∧
+      Entails realDatatypeMap (hierarchyFacts (L ++ res.inferredAxioms)) [.sameIndividuals [.named a, .named b]]) ∧
     (opts.includeSubObjectProperties = true → ∀ r s,
       r ∈ collectNamedObjectProperties L decls → s ∈ collectNamedObjectProperties L decls → r ≠ s →
       Entails realDatatypeMap L [.subObjectProperty (.named r) (.named s)] →
-      Entails realDatatypeMap (L ++ res.inferredAxioms) [.subObjectProperty (.named r) (.named s)]) ∧
+      Entails realDatatypeMap (hierarchyFacts (L ++ res.inferredAxioms)) [.subObjectProperty (.named r) (.named s)]) ∧
     (res.assertionsComplete = true →
       (opts.includeObjectPropertyAssertions = true → ∀ r a b,
         r ∈ collectNamedObjectProperties L decls →
@@ -145,21 +146,19 @@ theorem engineSpec_coupled {L : Ontology} {decls : List EntityDecl} {opts : Mate
     EngineSpec L decls opts none res := by
   have hs := CoupledMaterialize.coupledMaterializeWith_spec hcm
   refine ⟨fun hf hsat => hs.1 hf ((satisfiable_real_iff_all L).mpr hsat), fun hcons => ?_⟩
-  have hcc := CoupledMaterialize.coupledMaterializeWith_complete hcm hcons
+  have hcc := CoupledMaterialize.coupledMaterializeWith_complete (D := realDatatypeMap) hcm hcons
   obtain ⟨hsat, hsnd, -, -⟩ := hs.2.1 hcons
   refine ⟨(satisfiable_real_iff_all L).mp hsat,
     fun ax hax => ⟨(entails_real_iff_all L [ax]).mp (hsnd ax hax).1, (hsnd ax hax).2⟩,
     ?_, ?_, ?_, ?_, fun hAC => coupledMaterializeWith_real_assertions_complete hcm hAC⟩
   · intro hopt a b ha hb hent
-    exact (entails_real_iff_all _ _).mp (hcc.1 hopt a b ha.1 hb.1 ((entails_real_iff_all L _).mpr hent))
+    exact hcc.1 hopt a b ha.1 hb.1 ((entails_real_iff_all L _).mpr hent)
   · intro hopt a c ha hc' hent
-    exact (entails_real_iff_all _ _).mp (hcc.2.1 hopt a c ha hc'.1 ((entails_real_iff_all L _).mpr hent))
+    exact hcc.2.1 hopt a c ha hc'.1 ((entails_real_iff_all L _).mpr hent)
   · intro hopt a b ha hb hne hent
-    exact (entails_real_iff_all _ _).mp
-      (hcc.2.2.1 hopt a b ha hb hne ((entails_real_iff_all L _).mpr hent))
+    exact hcc.2.2.1 hopt a b ha hb hne ((entails_real_iff_all L _).mpr hent)
   · intro hopt r s hr hs hne hent
-    exact (entails_real_iff_all _ _).mp
-      (hcc.2.2.2 hopt r s hr hs hne ((entails_real_iff_all L _).mpr hent))
+    exact hcc.2.2.2 hopt r s hr hs hne ((entails_real_iff_all L _).mpr hent)
 
 theorem swrlEngine_spec {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
     {w : Nat} {strategy : Strategy} {aux? : Option IRI} {res : MaterializeResult}
@@ -196,11 +195,23 @@ theorem swrlEngine_spec {L : Ontology} {decls : List EntityDecl} {opts : Materia
 
 /-! ## 2. The pipeline -/
 
-/-- Named property assertions: the ground facts of the lowering the output keeps. -/
+/-- The ground facts of the lowering the output keeps: named property assertions and the
+    hierarchy facts (`Axiom.isHierarchyFact`), so that the written hierarchy facts include every
+    lowered one without the guard. -/
 def isNamedFact : Axiom → Bool
   | .objectAssertion (.named _) (.named _) (.named _) => true
   | .dataAssertion _ (.named _) _ => true
+  | ax => ax.isHierarchyFact
+
+/-- `ClassAssertion(g a)` for a named individual `a`. -/
+def isGuardAssertion (g : IRI) : Axiom → Bool
+  | .classAssertion (.named c) (.named _) => c == g
   | _ => false
+
+/-- The only hierarchy facts of `xs` that mention the guard are its assertions. -/
+def guardFactsOk (guard? : Option IRI) (xs : List Axiom) : Bool :=
+  guard?.all fun g => xs.all fun a =>
+    !a.isHierarchyFact || !SWRL.axiomHasClass g a || isGuardAssertion g a
 
 /-- Written axioms: without the guard class and without anonymous individuals. -/
 def swrlKeep (guard? : Option IRI) (ax : Axiom) : Bool :=
@@ -253,6 +264,7 @@ def materializeDLSafeSWRLPipeline (o : Ontology) (decls : List EntityDecl) (rule
           some { consistent := false, assertedAxioms := o, inferredAxioms := [],
                  materializedOntology := if opts.includeAsserted then o else [],
                  assertionsComplete := false }
+        else if !guardFactsOk guard? (L ++ res.inferredAxioms) then none
         else
           (subDataStep L decls opts w strategy).bind fun subData =>
             let out := selectSubProperties opts o (filterFreshInferred o
@@ -285,14 +297,14 @@ structure SWRLCoreComplete (N : List IRI) (opts : MaterializeOptions) (o : Ontol
     CoupledMaterialize.wantSub opts = true →
     ∀ a b, a ∈ CoupledMaterialize.matClasses o decls → b ∈ CoupledMaterialize.matClasses o decls →
       EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subClassOf (.named a) (.named b)] →
-      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
+      Entails realDatatypeMap (hierarchyFacts (o ++ out))
         [.subClassOf (.named a) (.named b)]
   classAssertions :
     CoupledMaterialize.wantTypes opts = true →
     ∀ a c, a ∈ Classification.collectNamedIndividuals o decls →
       c ∈ CoupledMaterialize.matClasses o decls →
       EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.classAssertion (.named c) (.named a)] →
-      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
+      Entails realDatatypeMap (hierarchyFacts (o ++ out))
         [.classAssertion (.named c) (.named a)]
   sameIndividuals :
     opts.includeSameIndividuals = true →
@@ -300,7 +312,7 @@ structure SWRLCoreComplete (N : List IRI) (opts : MaterializeOptions) (o : Ontol
       b ∈ Classification.collectNamedIndividuals o decls → a ≠ b →
       EntailsWithRules realDatatypeMap realBuiltinSem N o rules
         [.sameIndividuals [.named a, .named b]] →
-      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
+      Entails realDatatypeMap (hierarchyFacts (o ++ out))
         [.sameIndividuals [.named a, .named b]]
   subObjectProperties :
     opts.includeSubObjectProperties = true →
@@ -308,13 +320,13 @@ structure SWRLCoreComplete (N : List IRI) (opts : MaterializeOptions) (o : Ontol
       r ≠ s →
       EntailsWithRules realDatatypeMap realBuiltinSem N o rules
         [.subObjectProperty (.named r) (.named s)] →
-      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
+      Entails realDatatypeMap (hierarchyFacts (o ++ out))
         [.subObjectProperty (.named r) (.named s)]
   subDataProperties :
     opts.includeSubDataProperties = true →
     ∀ r s, r ∈ namedDataProperties o decls → s ∈ namedDataProperties o decls → r ≠ s →
       EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s] →
-      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules [.subDataProperty r s] ∧
+      Entails realDatatypeMap (hierarchyFacts (o ++ out)) [.subDataProperty r s] ∧
         (opts.includeAllSubDataProperties = true → Axiom.subDataProperty r s ∈ o ++ out)
 
 /-- Completeness of the property assertions under the rules: each entailed one is written. -/
@@ -435,6 +447,43 @@ theorem swrlSubDataExtra_spec {o : Ontology} {decls : List EntityDecl} {rules : 
     subst hbt
     exact List.mem_flatten.mpr ⟨_, hrow, by simp⟩
 
+theorem anonDocs_of_hierarchyFact {ax : Axiom} (h : ax.isHierarchyFact = true) :
+    axiomAnonDocs ax = [] := by
+  unfold Axiom.isHierarchyFact at h
+  split at h
+  all_goals first
+    | rfl
+    | (simp [axiomAnonDocs]; done)
+    | (cases h; done)
+    | (simp only [List.all_eq_true] at h
+       simp only [axiomAnonDocs, List.flatMap_eq_nil_iff]
+       intro c hc
+       have := h c hc
+       cases c <;> first | rfl | cases this)
+
+theorem isNamedFact_of_hierarchyFact {ax : Axiom} (h : ax.isHierarchyFact = true) :
+    isNamedFact ax = true := by
+  unfold isNamedFact
+  split
+  · rfl
+  · rfl
+  · exact h
+
+theorem guardFactsOk_spec {g : IRI} {xs : List Axiom} (h : guardFactsOk (some g) xs = true)
+    {a : Axiom} (ha : a ∈ xs) (hf : a.isHierarchyFact = true) (hg : SWRL.axiomHasClass g a = true) :
+    ∃ b, a = .classAssertion (.named g) (.named b) := by
+  simp only [guardFactsOk, Option.all_some, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+  rcases h a ha with (h1 | h1) | h1
+  · rw [hf] at h1; cases h1
+  · rw [hg] at h1; cases h1
+  · unfold isGuardAssertion at h1
+    split at h1
+    · rename_i c b
+      simp only [beq_iff_eq] at h1
+      subst h1
+      exact ⟨b, rfl⟩
+    · cases h1
+
 /-- **Soundness and completeness of materialization with DL-safe SWRL rules** under
     `realDatatypeMap` and `realBuiltinSem`, over the individuals the rules range over. -/
 theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List EntityDecl}
@@ -479,6 +528,11 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
     subst h
     exact ⟨fun _ hs => hE.1 hcons ((SWRL.lowered_sat_iff hL hx).mpr hs), fun hc => by cases hc⟩
   simp only [hcons, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+  cases hgf : guardFactsOk g? (SWRL.loweredOnt o guardAxs encAxs more ++ res0.inferredAxioms)
+  case false =>
+    simp only [hgf, Bool.not_false, ↓reduceIte] at h
+    cases h
+  simp only [hgf, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
   obtain ⟨hsatL, hinf, hsub, htyp, hsame, hsubObj, hasr⟩ := hE.2 hcons
   obtain ⟨subData, hsd, h⟩ := Option.bind_eq_some_iff.mp h
   obtain ⟨extra, hext, rfl⟩ := Option.map_eq_some_iff.mp h
@@ -502,44 +556,73 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
     rw [← hout] at hax
     exact mem_filterFreshInferred_keep (mem_selectSubProperties hax)
   dsimp only
-  have hMono : ∀ q, EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules [q] →
-      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ (out ++ extra)) rules [q] := by
-    intro q hq i ⟨assign, hs, hr⟩
-    exact hq i ⟨assign, fun a ha => hs a (by
+  have hMono : ∀ q, Entails realDatatypeMap (hierarchyFacts (o ++ out)) [q] →
+      Entails realDatatypeMap (hierarchyFacts (o ++ (out ++ extra))) [q] :=
+    fun q => entails_hierarchyFacts_mono fun a ha _ => by
       rcases List.mem_append.mp ha with h1 | h1
       · exact List.mem_append_left _ h1
-      · exact List.mem_append_right _ (List.mem_append_left _ h1)), hr⟩
+      · exact List.mem_append_right _ (List.mem_append_left _ h1)
   have hMemMono : ∀ q, q ∈ o ++ out → q ∈ o ++ (out ++ extra) := by
     intro q hq
     rcases List.mem_append.mp hq with h1 | h1
     · exact List.mem_append_left _ h1
     · exact List.mem_append_right _ (List.mem_append_left _ h1)
-  -- written axioms are entailed by the lowering with them
-  have hLift : ∀ q, SWRL.GuardFree g? q → axiomAnonDocs q = [] →
-      Entails realDatatypeMap (L' ++ res0.inferredAxioms) [q] →
-      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules [q] := by
-    intro q hg hno hq
-    refine SWRL.lowered_entails_sound_ext hL hx
-      (fun e he => swrlKeep_spec (hOutMem e he).2) hg hno ?_
-    rw [hLd]
-    intro J ⟨assign, hJ⟩
-    apply hq J
-    refine ⟨assign, fun a ha => ?_⟩
+  -- Every guard-free hierarchy fact of `raw` holds where the written hierarchy facts hold.
+  have hFree : ∀ (J : Interpretation realDatatypeMap), satisfies J (hierarchyFacts (o ++ out)) →
+      ∀ a ∈ raw, a.isHierarchyFact = true → SWRL.GuardFree g? a → axiomHolds J a := by
+    intro J hJ a hr hf hga
+    have hk : swrlKeep g? a = true := by
+      unfold swrlKeep
+      simp only [anonDocs_of_hierarchyFact hf, List.isEmpty_nil, Bool.and_true]
+      cases hgd : g? with
+      | none => rfl
+      | some g => simp [hga g hgd]
+    rcases List.mem_append.mp (filterFreshInferred_mem_or_asserted (asserted := o) hr hk)
+      with ho | hfr
+    · exact holds_of_hierarchyFacts hJ (List.mem_append_left _ ho) hf
+    · refine selectSubProperties_complete_hf J opts (asserted := o)
+        (fun b hb hbf => holds_of_hierarchyFacts hJ ?_ hbf) a hfr hf
+      rcases List.mem_append.mp hb with ho | hs
+      · exact List.mem_append_left _ ho
+      · exact List.mem_append_right _ (by rw [← hout]; exact hs)
+  have hRawOf : ∀ a ∈ L' ++ res0.inferredAxioms, a.isHierarchyFact = true → a ∈ raw := by
+    intro a ha hf
+    rw [← hraw]
     rcases List.mem_append.mp ha with hl | hi
-    · exact hJ a (List.mem_append_left _ hl)
-    · by_cases hk : swrlKeep g? a = true
-      · have hr : a ∈ raw := by
-          rw [← hraw]; exact List.mem_append_left _ (List.mem_append_left _ hi)
-        rcases List.mem_append.mp (filterFreshInferred_mem_or_asserted (asserted := o) hr hk)
-          with ho | hf
-        · exact hJ a (List.mem_append_left _ (hoL a ho))
-        · refine selectSubProperties_complete (J.withAnonymous assign) opts (asserted := o)
-            (fun b hb => ?_) a hf
-          rcases List.mem_append.mp hb with ho | hs
-          · exact hJ b (List.mem_append_left _ (hoL b ho))
-          · exact hJ b (List.mem_append_right _ (by rw [← hout]; exact hs))
-      · exact entails_to_axiomHolds_of_noAnon (hinf a hi).2 (hinf a hi).1
-          (fun b hb => hJ b (List.mem_append_left _ hb))
+    · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hl, isNamedFact_of_hierarchyFact hf⟩)
+    · exact List.mem_append_left _ (List.mem_append_left _ hi)
+  -- The engines' hierarchy facts without the guard, with the guard read as `owl:Thing`.
+  have hLift : ∀ q, SWRL.GuardFree g? q → axiomAnonDocs q = [] →
+      Entails realDatatypeMap (hierarchyFacts (L' ++ res0.inferredAxioms)) [q] →
+      Entails realDatatypeMap (hierarchyFacts (o ++ out)) [q] := by
+    intro q hg hno hq
+    refine entails_hierarchyFacts_of_holds fun J hJ => ?_
+    cases hgd : g? with
+    | none =>
+      have hs : satisfies J (hierarchyFacts (L' ++ res0.inferredAxioms)) := fun a ha => by
+        obtain ⟨hm, hf⟩ := mem_hierarchyFacts.mp ha
+        exact hFree J hJ a (hRawOf a hm hf) hf (fun g hg => by rw [hgd] at hg; cases hg)
+      have := entails_to_axiomHolds_of_noAnon (assign := fun d l => J.individuals (.anonymous d l))
+        hno hq (by rw [SWRL.Interpretation.withAnonymous_self']; exact hs)
+      rwa [SWRL.Interpretation.withAnonymous_self'] at this
+    | some g =>
+      have hguard := hL.guard
+      rw [hgd] at hguard
+      obtain ⟨-, hT, hN, -, -⟩ := hguard
+      let J1 := SWRL.withClassExt J g hT hN (fun _ => True)
+      have hs : satisfies J1 (hierarchyFacts (L' ++ res0.inferredAxioms)) := fun a ha => by
+        obtain ⟨hm, hf⟩ := mem_hierarchyFacts.mp ha
+        cases hga : SWRL.axiomHasClass g a
+        · exact (SWRL.axiomHolds_withClassExt_of_unused J hT hN _ a hga).mpr
+            (hFree J hJ a (hRawOf a hm hf) hf (fun g' hg' => by
+              rw [hgd] at hg'; cases hg'; exact hga))
+        · rw [hgd] at hgf
+          obtain ⟨b, rfl⟩ := guardFactsOk_spec hgf hm hf hga
+          simp [J1, SWRL.withClassExt, axiomHolds, classHolds]
+      have := entails_to_axiomHolds_of_noAnon (assign := fun d l => J1.individuals (.anonymous d l))
+        hno hq (by rw [SWRL.Interpretation.withAnonymous_self']; exact hs)
+      rw [SWRL.Interpretation.withAnonymous_self'] at this
+      exact (SWRL.axiomHolds_withClassExt_of_unused J hT hN _ q (hg g hgd)).mp this
   have hMemLift : ∀ q, isNamedFact q = true → swrlKeep g? q = true → subPropPair q = none →
       subDataPropPair q = none → q ∈ L' ++ res0.inferredAxioms → q ∈ o ++ out := by
     intro q hf hk h1 h2 hq
@@ -599,8 +682,8 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
     · have hL1 : Entails realDatatypeMap L' [.subDataProperty r s] := hsdS _ hm
       have hr' : Axiom.subDataProperty r s ∈ raw := by
         rw [← hraw]; exact List.mem_append_left _ (List.mem_append_right _ hm)
-      refine ⟨hMono _ (hLift _ (fun g _ => by simp [SWRL.axiomHasClass]) (by simp [axiomAnonDocs])
-        (fun J ⟨assign, hJ⟩ => hL1 J ⟨assign, fun a ha => hJ a (List.mem_append_left _ ha)⟩)),
+      refine ⟨hMono _ (entails_hierarchyFacts_of_holds fun J hJ =>
+          hFree J hJ _ hr' rfl (fun g _ => by simp [SWRL.axiomHasClass])),
         fun hall => hMemMono _ ?_⟩
       rcases List.mem_append.mp (filterFreshInferred_mem_or_asserted (asserted := o) hr' hk)
         with ho | hf
@@ -615,9 +698,7 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
       · have he := hExt.2 hopt r s hr hs hne hP hm hent
         have hmem : Axiom.subDataProperty r s ∈ o ++ (out ++ extra) :=
           List.mem_append_right _ (List.mem_append_right _ he)
-        refine ⟨fun i ⟨assign, hsI, _⟩ => ⟨assign, fun a ha => ?_⟩, fun _ => hmem⟩
-        rw [List.mem_singleton.mp ha]
-        exact hsI _ hmem
+        exact ⟨entails_hierarchyFacts_of_mem hmem rfl, fun _ => hmem⟩
   · intro hopt r a b hr ha hb hent
     have hL1 := hIn _ _ rfl (dataQuiet_single rfl rfl rfl) hent
     exact hMemMono _ <| hMemLift _ rfl

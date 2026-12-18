@@ -167,8 +167,8 @@ The end-to-end theorems, one per service:
 | Coupled classification | `classifyCoupled` | `classifyCoupled_sound_complete` (for every `CoupledParams`), `classifyCoupled_workers_eq` | `Procedures/Classification/CoupledClassifier.lean` |
 | Realization | `realizeFromHierarchyWithModelRuntime` | `realizeFromHierarchyWithModelRuntime_correct` | `Strategy/Pipeline/RealizeSound.lean` |
 | Query entailment | `decideRealExtendedQuery` | `decideRealExtendedQuery_sound` | `Calculi/Tableau/SROIQD/Termination/ExtendedQueryDecision.lean` |
-| Materialization, no rules | `materializeRuleFreePipeline` | `materializeRuleFreePipeline_sound_complete`: every written axiom is entailed; `MaterializeCoreComplete`; `MaterializeComplete` when `assertionsComplete` | `Services/ABox/MaterializeComplete.lean` |
-| Materialization, DL-safe SWRL | `materializeDLSafeSWRLPipeline` | `materializeDLSafeSWRL_sound_complete` | `Services/ABox/SWRLMaterialize.lean` |
+| Materialization, no rules | `materializeRuleFreePipeline` | `materializeRuleFreePipeline_sound_complete`: every written axiom is entailed; `MaterializeCoreComplete` (every entailed hierarchy axiom follows from the hierarchy facts of input and output, `Semantics/OWL2/HierarchyFacts.lean`); `MaterializeComplete` when `assertionsComplete` | `Services/ABox/MaterializeComplete.lean` |
+| Materialization, DL-safe SWRL | `materializeDLSafeSWRLPipeline` | `materializeDLSafeSWRL_sound_complete` (`SWRLCoreComplete`, over hierarchy facts) | `Services/ABox/SWRLMaterialize.lean` |
 | SWRL reasoning | `lowerRulesGuarded`, `decideWithSWRLDataCegar` | `lowered_sat_iff`, `cegarLoop_sound`, `classifyWithRulesAt_correct`, … | `Services/Rules/SWRLReduction/` |
 | SWRLTab | `expandRule` | `expandRule_iff`, given a correct subsumption table | `Services/Rules/SWRLTabExpand.lean` |
 | Explanations | `explainEntailmentRuntime`, `explainInconsistencyRuntime` | `explainEntailmentRuntime_sound`, `explainInconsistencyRuntime_sound` | `Services/Explain/` |

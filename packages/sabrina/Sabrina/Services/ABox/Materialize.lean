@@ -3,6 +3,7 @@ import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.Serialize
 import Sabrina.Semantics.OWL2.StrictTyping
+import Sabrina.Semantics.OWL2.HierarchyFacts
 import Sabrina.Observability.Trace
 
 /-! Kernel-verified OWL 2 DL ontology materialization: computes entailed
@@ -1436,15 +1437,16 @@ theorem mem_pairSupers {ps : List (IRI × IRI)} {t s : IRI} :
 /-- **The direct filter loses no information.** Let `Sub r s` be what a pair axiom means in an
     interpretation (`hsem`), transitively (`htrans`). In any interpretation where the asserted
     axioms and the kept ones hold, every inferred axiom holds. -/
-theorem directBy_complete {d : DatatypeMap} (i : Interpretation d)
-    {pair : Axiom → Option (IRI × IRI)} (Sub : IRI → IRI → Prop)
+theorem directBy_complete_on {d : DatatypeMap} (i : Interpretation d)
+    {pair : Axiom → Option (IRI × IRI)} (Sub : IRI → IRI → Prop) (P : Axiom → Prop)
+    (hP : ∀ ax r s, pair ax = some (r, s) → P ax)
     (hirr : ∀ ax r s, pair ax = some (r, s) → r ≠ s)
     (hsem : ∀ ax r s, pair ax = some (r, s) → (axiomHolds i ax ↔ Sub r s))
     (htrans : ∀ r t s, Sub r t → Sub t s → Sub r s)
     {asserted inferred : List Axiom}
-    (hasr : ∀ ax ∈ asserted, axiomHolds i ax)
-    (hout : ∀ ax ∈ directBy pair asserted inferred, axiomHolds i ax) :
-    ∀ ax ∈ inferred, axiomHolds i ax := by
+    (hasr : ∀ ax ∈ asserted, P ax → axiomHolds i ax)
+    (hout : ∀ ax ∈ directBy pair asserted inferred, P ax → axiomHolds i ax) :
+    ∀ ax ∈ inferred, P ax → axiomHolds i ax := by
   unfold directBy at hout
   dsimp only at hout
   split at hout
@@ -1479,7 +1481,7 @@ theorem directBy_complete {d : DatatypeMap} (i : Interpretation d)
     · intro r s hn hrs
       obtain ⟨ax, hax, hpair⟩ := (hps r s).mp hrs
       rcases List.mem_append.mp hax with hax | hax
-      · exact (hsem ax r s hpair).mp (hasr ax hax)
+      · exact (hsem ax r s hpair).mp (hasr ax hax (hP ax r s hpair))
       by_cases hkept : ax ∈ inferred.filter fun ax => match pair ax with
           | some (r, s) => !(!((Std.HashSet.ofList ps).contains (r, s) &&
                 (Std.HashSet.ofList ps).contains (s, r)) &&
@@ -1489,7 +1491,7 @@ theorem directBy_complete {d : DatatypeMap} (i : Interpretation d)
                 !((Std.HashSet.ofList ps).contains (t, s) && (Std.HashSet.ofList ps).contains (s, t)) &&
                 (Std.HashSet.ofList ps).contains (t, s))
           | none => true
-      · exact (hsem ax r s hpair).mp (hout ax hkept)
+      · exact (hsem ax r s hpair).mp (hout ax hkept (hP ax r s hpair))
       -- Dropped: an intermediate `t`.
       have hind := fun h => hkept (List.mem_filter.mpr ⟨hax, h⟩)
       simp only [hpair, Bool.not_eq_true'] at hind
@@ -1523,15 +1525,28 @@ theorem directBy_complete {d : DatatypeMap} (i : Interpretation d)
         · simp [(hE r t).mpr hrt, hEts]
         · simp [hEtt]
       exact htrans r t s (ih _ hlt1 r t rfl hrt) (ih _ hlt2 t s rfl hts')
-  intro ax hax
+  intro ax hax hPax
   cases hp : pair ax with
   | none =>
-    refine hout ax (List.mem_filter.mpr ⟨hax, ?_⟩)
+    refine hout ax (List.mem_filter.mpr ⟨hax, ?_⟩) hPax
     simp [hp]
   | some rs =>
     obtain ⟨r, s⟩ := rs
     have hrs : (r, s) ∈ ps := (hps r s).mpr ⟨ax, List.mem_append_right _ hax, hp⟩
     exact (hsem ax r s hp).mpr (key _ r s rfl hrs)
+
+/-- `directBy_complete_on` for every axiom. -/
+theorem directBy_complete {d : DatatypeMap} (i : Interpretation d)
+    {pair : Axiom → Option (IRI × IRI)} (Sub : IRI → IRI → Prop)
+    (hirr : ∀ ax r s, pair ax = some (r, s) → r ≠ s)
+    (hsem : ∀ ax r s, pair ax = some (r, s) → (axiomHolds i ax ↔ Sub r s))
+    (htrans : ∀ r t s, Sub r t → Sub t s → Sub r s)
+    {asserted inferred : List Axiom}
+    (hasr : ∀ ax ∈ asserted, axiomHolds i ax)
+    (hout : ∀ ax ∈ directBy pair asserted inferred, axiomHolds i ax) :
+    ∀ ax ∈ inferred, axiomHolds i ax := fun ax hax =>
+  directBy_complete_on i Sub (fun _ => True) (fun _ _ _ _ => trivial) hirr hsem htrans
+    (fun ax h _ => hasr ax h) (fun ax h _ => hout ax h) ax hax trivial
 
 theorem subPropPair_spec {ax : Axiom} {r s : IRI} (h : subPropPair ax = some (r, s)) :
     ax = .subObjectProperty (.named r) (.named s) ∧ r ≠ s := by
@@ -1598,6 +1613,45 @@ theorem selectSubProperties_entails {d : DatatypeMap} (opts : MaterializeOptions
   intro i ⟨assign, hs⟩
   exact ⟨assign, selectSubProperties_complete _ opts hs⟩
 
+/-- `selectSubProperties_complete` for hierarchy facts: the asserted and written hierarchy facts
+    give every inferred hierarchy fact. -/
+theorem selectSubProperties_complete_hf {d : DatatypeMap} (i : Interpretation d)
+    (opts : MaterializeOptions) {asserted inferred : List Axiom}
+    (h : ∀ ax ∈ asserted ++ selectSubProperties opts asserted inferred,
+      ax.isHierarchyFact = true → axiomHolds i ax) :
+    ∀ ax ∈ inferred, ax.isHierarchyFact = true → axiomHolds i ax := by
+  have hasr : ∀ ax ∈ asserted, ax.isHierarchyFact = true → axiomHolds i ax :=
+    fun ax hax => h ax (List.mem_append_left _ hax)
+  have hsel : ∀ ax ∈ selectSubProperties opts asserted inferred,
+      ax.isHierarchyFact = true → axiomHolds i ax :=
+    fun ax hax => h ax (List.mem_append_right _ hax)
+  have objOn := fun {asr inf : List Axiom} (ha : ∀ ax ∈ asr, ax.isHierarchyFact = true → axiomHolds i ax)
+      (ho : ∀ ax ∈ directBy subPropPair asr inf, ax.isHierarchyFact = true → axiomHolds i ax) =>
+    directBy_complete_on i (fun r s => ∀ x y, i.objectProperties r x y → i.objectProperties s x y)
+      (fun ax => ax.isHierarchyFact = true)
+      (fun _ _ _ hp => by rw [(subPropPair_spec hp).1]; rfl)
+      (fun _ _ _ hp => (subPropPair_spec hp).2)
+      (fun _ _ _ hp => by rw [(subPropPair_spec hp).1]; exact Iff.rfl)
+      (fun _ _ _ h1 h2 x y hxy => h2 x y (h1 x y hxy)) ha ho
+  have dataOn := fun {asr inf : List Axiom} (ha : ∀ ax ∈ asr, ax.isHierarchyFact = true → axiomHolds i ax)
+      (ho : ∀ ax ∈ directBy subDataPropPair asr inf, ax.isHierarchyFact = true → axiomHolds i ax) =>
+    directBy_complete_on i (fun r s => ∀ x y, i.dataProperties r x y → i.dataProperties s x y)
+      (fun ax => ax.isHierarchyFact = true)
+      (fun _ _ _ hp => by rw [(subDataPropPair_spec hp).1]; rfl)
+      (fun _ _ _ hp => (subDataPropPair_spec hp).2)
+      (fun _ _ _ hp => by rw [(subDataPropPair_spec hp).1]; exact Iff.rfl)
+      (fun _ _ _ h1 h2 x y hxy => h2 x y (h1 x y hxy)) ha ho
+  unfold selectSubProperties at hsel
+  dsimp only at hsel
+  have hobj : ∀ ax ∈ (if opts.includeAllSubObjectProperties then inferred
+      else directBy subPropPair asserted inferred), ax.isHierarchyFact = true → axiomHolds i ax := by
+    split at hsel
+    · exact hsel
+    · exact dataOn hasr hsel
+  split at hobj
+  · exact hobj
+  · exact objOn hasr hobj
+
 end Sabrina.OWL2.Materialize
 
 /-! Coverage check and repair of the untrusted direct filters, shared by every materialization
@@ -1611,8 +1665,10 @@ open Sabrina.OWL2.Materialize
 def subPairsOf : Axiom → List (IRI × IRI)
   | .subClassOf (.named a) (.named b) => [(a, b)]
   | .equivalentClasses cs =>
-    let ns := cs.filterMap fun | .named c => some c | _ => none
-    ns.flatMap fun x => ns.map (x, ·)
+    if cs.all ClassExpr.isNamed then
+      let ns := cs.filterMap fun | .named c => some c | _ => none
+      ns.flatMap fun x => ns.map (x, ·)
+    else []
   | _ => []
 
 def unsatOf : Axiom → Option IRI

@@ -2269,14 +2269,48 @@ theorem subPairsOf_holds {ax : Axiom} (h : axiomHolds i ax) {a b : IRI} (hp : (a
     obtain ⟨rfl, rfl⟩ := hp
     exact h
   · rename_i cs
-    simp only [List.mem_flatMap, List.mem_map, List.mem_filterMap, Prod.mk.injEq] at hp
-    obtain ⟨x0, ⟨ca, hca, hxa⟩, y0, ⟨cb, hcb, hyb⟩, rfl, rfl⟩ := hp
-    have hna : ca = .named x0 := by cases ca <;> simp_all
-    have hnb : cb = .named y0 := by cases cb <;> simp_all
-    subst hna hnb
-    intro x hx
-    exact (h _ hca _ hcb x).mp hx
+    split at hp
+    · simp only [List.mem_flatMap, List.mem_map, List.mem_filterMap, Prod.mk.injEq] at hp
+      obtain ⟨x0, ⟨ca, hca, hxa⟩, y0, ⟨cb, hcb, hyb⟩, rfl, rfl⟩ := hp
+      have hna : ca = .named x0 := by cases ca <;> simp_all
+      have hnb : cb = .named y0 := by cases cb <;> simp_all
+      subst hna hnb
+      intro x hx
+      exact (h _ hca _ hcb x).mp hx
+    · simp at hp
   · simp at hp
+
+/-- The axioms the coverage checks read pairs from are hierarchy facts. -/
+theorem subPairsOf_fact {ax : Axiom} {p : IRI × IRI} (hp : p ∈ subPairsOf ax) :
+    ax.isHierarchyFact = true := by
+  unfold subPairsOf at hp
+  split at hp
+  · rfl
+  · rename_i cs
+    split at hp
+    · rename_i hall; simpa [Axiom.isHierarchyFact] using hall
+    · simp at hp
+  · simp at hp
+
+theorem unsatOf_fact {ax : Axiom} {c : IRI} (h : unsatOf ax = some c) : ax.isHierarchyFact = true := by
+  unfold unsatOf at h
+  split at h
+  · rfl
+  · cases h
+
+theorem typePairOf_fact {ax : Axiom} {p : IRI × IRI} (h : typePairOf ax = some p) :
+    ax.isHierarchyFact = true := by
+  unfold typePairOf at h
+  split at h
+  · rfl
+  · cases h
+
+theorem samePairOf_fact {ax : Axiom} {p : IRI × IRI} (h : samePairOf ax = some p) :
+    ax.isHierarchyFact = true := by
+  unfold samePairOf at h
+  split at h
+  · rfl
+  · cases h
 
 theorem unsatOf_holds {ax : Axiom} (h : axiomHolds i ax) {c : IRI} (hu : unsatOf ax = some c) :
     ∀ x, ¬ i.classes c x := by
@@ -2307,10 +2341,10 @@ theorem samePairOf_holds {ax : Axiom} (h : axiomHolds i ax) {a b : IRI} (ht : sa
 
 /-- Every pair of the core's closure holds in a model of the written axioms. -/
 theorem rawComplete_sub {m : CoupledMatOut} {opts : MaterializeOptions}
-    (hall : ∀ ax ∈ rawComplete m opts, axiomHolds i ax) (hw : wantSub opts = true) :
+    (hall : ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds i ax) (hw : wantSub opts = true) :
     ∀ a b, (a, b) ∈ m.subsumptions → ∀ x, i.classes a x → i.classes b x := by
-  have hraw : ∀ ax ∈ rawInferred m opts, axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
-  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), axiomHolds i ax :=
+  have hraw : ∀ ax ∈ rawInferred m opts, ax.isHierarchyFact = true → axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
+  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), ax.isHierarchyFact = true → axiomHolds i ax :=
     fun ax h => hall ax (List.mem_append_right _ h)
   suffices H : ∀ n a b, covRank m a = n → (a, b) ∈ m.subsumptions → ∀ x, i.classes a x → i.classes b x from
     fun a b => H _ a b rfl
@@ -2326,25 +2360,25 @@ theorem rawComplete_sub {m : CoupledMatOut} {opts : MaterializeOptions}
     · exact i.thingExt x
     · simp only [covW, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_flatMap] at hW
       obtain ⟨ax, hax, hp⟩ := hW
-      exact subPairsOf_holds (hraw ax hax) hp x hx
+      exact subPairsOf_holds (hraw ax hax (subPairsOf_fact hp)) hp x hx
     · simp only [covU, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_filterMap] at hU
       obtain ⟨ax, hax, hu⟩ := hU
-      exact absurd hx (unsatOf_holds (hraw ax hax) hu x)
+      exact absurd hx (unsatOf_holds (hraw ax hax (unsatOf_fact hu)) hu x)
     · have hat := Materialize.mem_pairSupers.mp ht
       obtain ⟨ax, hax, hp⟩ := List.mem_flatMap.mp hat
       simp only [covS, Std.HashSet.contains_ofList, List.contains_iff_mem] at hS
-      exact ih _ (hn ▸ hlt) t b rfl hS x (subPairsOf_holds (hraw ax hax) hp x hx)
+      exact ih _ (hn ▸ hlt) t b rfl hS x (subPairsOf_holds (hraw ax hax (subPairsOf_fact hp)) hp x hx)
   · have hmem : Axiom.subClassOf (.named a) (.named b) ∈ repairs m opts (rawInferred m opts) := by
       unfold repairs subMissing
       simp only [hw, ↓reduceIte, List.mem_append]
       exact Or.inl (Or.inl (List.mem_filterMap.mpr ⟨(a, b), hab, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩))
-    exact hrep _ hmem x hx
+    exact hrep _ hmem rfl x hx
 
 theorem rawComplete_types {m : CoupledMatOut} {opts : MaterializeOptions}
-    (hall : ∀ ax ∈ rawComplete m opts, axiomHolds i ax) (hw : wantTypes opts = true) :
+    (hall : ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds i ax) (hw : wantTypes opts = true) :
     ∀ a c, (a, c) ∈ m.types → i.classes c (i.individuals (.named a)) := by
-  have hraw : ∀ ax ∈ rawInferred m opts, axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
-  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), axiomHolds i ax :=
+  have hraw : ∀ ax ∈ rawInferred m opts, ax.isHierarchyFact = true → axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
+  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), ax.isHierarchyFact = true → axiomHolds i ax :=
     fun ax h => hall ax (List.mem_append_right _ h)
   intro a c hac
   by_cases hok : typeOk (wantSub opts) (covS m) (covT (rawInferred m opts)) (covTsup (rawInferred m opts)) a c = true
@@ -2354,21 +2388,21 @@ theorem rawComplete_types {m : CoupledMatOut} {opts : MaterializeOptions}
     · exact i.thingExt _
     · simp only [covT, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_filterMap] at hT
       obtain ⟨ax, hax, ht⟩ := hT
-      exact typePairOf_holds (hraw ax hax) ht
+      exact typePairOf_holds (hraw ax hax (typePairOf_fact ht)) ht
     · obtain ⟨ax, hax, ht⟩ := List.mem_filterMap.mp (Materialize.mem_pairSupers.mp hd)
       simp only [covS, Std.HashSet.contains_ofList, List.contains_iff_mem] at hS
-      exact rawComplete_sub hall hws d c hS _ (typePairOf_holds (hraw ax hax) ht)
+      exact rawComplete_sub hall hws d c hS _ (typePairOf_holds (hraw ax hax (typePairOf_fact ht)) ht)
   · have hmem : Axiom.classAssertion (.named c) (.named a) ∈ repairs m opts (rawInferred m opts) := by
       unfold repairs typeMissing
       simp only [hw, ↓reduceIte, List.mem_append]
       exact Or.inl (Or.inr (List.mem_filterMap.mpr ⟨(a, c), hac, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩))
-    exact hrep _ hmem
+    exact hrep _ hmem rfl
 
 theorem rawComplete_same {m : CoupledMatOut} {opts : MaterializeOptions}
-    (hall : ∀ ax ∈ rawComplete m opts, axiomHolds i ax) (hw : opts.includeSameIndividuals = true) :
+    (hall : ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds i ax) (hw : opts.includeSameIndividuals = true) :
     ∀ a b, (a, b) ∈ m.sameAs → i.individuals (.named a) = i.individuals (.named b) := by
-  have hraw : ∀ ax ∈ rawInferred m opts, axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
-  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), axiomHolds i ax :=
+  have hraw : ∀ ax ∈ rawInferred m opts, ax.isHierarchyFact = true → axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
+  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), ax.isHierarchyFact = true → axiomHolds i ax :=
     fun ax h => hall ax (List.mem_append_right _ h)
   intro a b hab
   by_cases hok : sameOk (covQ (rawInferred m opts)) a b = true
@@ -2377,16 +2411,16 @@ theorem rawComplete_same {m : CoupledMatOut} {opts : MaterializeOptions}
       List.mem_filterMap] at hok
     rcases hok with (rfl | ⟨ax, hax, ht⟩) | ⟨ax, hax, ht⟩
     · rfl
-    · exact samePairOf_holds (hraw ax hax) ht
-    · exact (samePairOf_holds (hraw ax hax) ht).symm
+    · exact samePairOf_holds (hraw ax hax (samePairOf_fact ht)) ht
+    · exact (samePairOf_holds (hraw ax hax (samePairOf_fact ht)) ht).symm
   · have hmem : Axiom.sameIndividuals [.named a, .named b] ∈ repairs m opts (rawInferred m opts) := by
       unfold repairs sameMissing
       simp only [hw, ↓reduceIte, List.mem_append]
       exact Or.inr (List.mem_filterMap.mpr ⟨(a, b), hab, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩)
-    exact hrep _ hmem _ (by simp) _ (by simp)
+    exact hrep _ hmem rfl _ (by simp) _ (by simp)
 
 theorem subMissingFrom_complete {subs : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom}
-    (hraw : ∀ ax ∈ raw, axiomHolds i ax) (hrep : ∀ ax ∈ subMissingFrom subs opts raw, axiomHolds i ax)
+    (hraw : ∀ ax ∈ raw, ax.isHierarchyFact = true → axiomHolds i ax) (hrep : ∀ ax ∈ subMissingFrom subs opts raw, ax.isHierarchyFact = true → axiomHolds i ax)
     (hw : wantSub opts = true) :
     ∀ a b, (a, b) ∈ subs → ∀ x, i.classes a x → i.classes b x := by
   suffices H : ∀ n a b, (rankMap subs).getD a 0 = n → (a, b) ∈ subs → ∀ x, i.classes a x → i.classes b x from
@@ -2403,24 +2437,24 @@ theorem subMissingFrom_complete {subs : List (IRI × IRI)} {opts : MaterializeOp
     · exact i.thingExt x
     · simp only [covW, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_flatMap] at hW
       obtain ⟨ax, hax, hp⟩ := hW
-      exact subPairsOf_holds (hraw ax hax) hp x hx
+      exact subPairsOf_holds (hraw ax hax (subPairsOf_fact hp)) hp x hx
     · simp only [covU, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_filterMap] at hU
       obtain ⟨ax, hax, hu⟩ := hU
-      exact absurd hx (unsatOf_holds (hraw ax hax) hu x)
+      exact absurd hx (unsatOf_holds (hraw ax hax (unsatOf_fact hu)) hu x)
     · have hat := Materialize.mem_pairSupers.mp ht
       obtain ⟨ax, hax, hp⟩ := List.mem_flatMap.mp hat
       simp only [Std.HashSet.contains_ofList, List.contains_iff_mem] at hS
-      exact ih _ (hn ▸ hlt) t b rfl hS x (subPairsOf_holds (hraw ax hax) hp x hx)
+      exact ih _ (hn ▸ hlt) t b rfl hS x (subPairsOf_holds (hraw ax hax (subPairsOf_fact hp)) hp x hx)
   · have hmem : Axiom.subClassOf (.named a) (.named b) ∈ subMissingFrom subs opts raw := by
       unfold subMissingFrom
       simp only [hw, ↓reduceIte]
       exact List.mem_filterMap.mpr ⟨(a, b), hab, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩
-    exact hrep _ hmem x hx
+    exact hrep _ hmem rfl x hx
 
 theorem typeMissingFrom_complete {subs types : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom}
-    (hraw : ∀ ax ∈ raw, axiomHolds i ax)
-    (hsub : ∀ ax ∈ subMissingFrom subs opts raw, axiomHolds i ax)
-    (htype : ∀ ax ∈ typeMissingFrom subs types opts raw, axiomHolds i ax)
+    (hraw : ∀ ax ∈ raw, ax.isHierarchyFact = true → axiomHolds i ax)
+    (hsub : ∀ ax ∈ subMissingFrom subs opts raw, ax.isHierarchyFact = true → axiomHolds i ax)
+    (htype : ∀ ax ∈ typeMissingFrom subs types opts raw, ax.isHierarchyFact = true → axiomHolds i ax)
     (hw : wantTypes opts = true) :
     ∀ a c, (a, c) ∈ types → i.classes c (i.individuals (.named a)) := by
   intro a c hac
@@ -2431,15 +2465,15 @@ theorem typeMissingFrom_complete {subs types : List (IRI × IRI)} {opts : Materi
     · exact i.thingExt _
     · simp only [covT, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_filterMap] at hT
       obtain ⟨ax, hax, ht⟩ := hT
-      exact typePairOf_holds (hraw ax hax) ht
+      exact typePairOf_holds (hraw ax hax (typePairOf_fact ht)) ht
     · obtain ⟨ax, hax, ht⟩ := List.mem_filterMap.mp (Materialize.mem_pairSupers.mp hd)
       simp only [Std.HashSet.contains_ofList, List.contains_iff_mem] at hS
-      exact subMissingFrom_complete hraw hsub hws d c hS _ (typePairOf_holds (hraw ax hax) ht)
+      exact subMissingFrom_complete hraw hsub hws d c hS _ (typePairOf_holds (hraw ax hax (typePairOf_fact ht)) ht)
   · have hmem : Axiom.classAssertion (.named c) (.named a) ∈ typeMissingFrom subs types opts raw := by
       unfold typeMissingFrom
       simp only [hw, ↓reduceIte]
       exact List.mem_filterMap.mpr ⟨(a, c), hac, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩
-    exact htype _ hmem
+    exact htype _ hmem rfl
 
 end Coverage
 
@@ -2757,36 +2791,37 @@ theorem coupledMaterializeWith_assertions_complete {o : Ontology} {decls : List 
       fun hd dp a v x hdp ha hv he => hdata dp a v x (by simpa [hd] using hdp) ha hv he⟩
 
 /-- **The written hierarchy, types and same-individuals are complete.** On a consistent answer, the
-    asserted axioms plus the written ones entail every entailed `SubClassOf` between classified named
+    hierarchy facts of the input and the written axioms entail, in any datatype map `D`, every
+    entailed `SubClassOf` between classified named
     classes, every entailed `ClassAssertion` of a named individual to such a class and every entailed
     `SameIndividual` between named individuals, for each category requested: direct by default, so
     the dropped indirect axioms follow from the written ones (`rawComplete_sub`). -/
 theorem coupledMaterializeWith_complete {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {opts : MaterializeOptions} {numWorkers : Nat} {params : SatGraph.Coupled.CoupledParams}
-    {m : CoupledMatOut} {res : MaterializeResult}
+    {m : CoupledMatOut} {res : MaterializeResult} {D : DatatypeMap}
     (hm : coupledMaterializeWith o decls opts numWorkers params = some (m, res))
     (hcons : res.consistent = true) :
     (wantSub opts = true → ∀ a b, a ∈ matClasses o decls → b ∈ matClasses o decls →
       Entails datatypeMap o [.subClassOf (.named a) (.named b)] →
-      Entails datatypeMap (o ++ res.inferredAxioms) [.subClassOf (.named a) (.named b)]) ∧
+      Entails D (hierarchyFacts (o ++ res.inferredAxioms)) [.subClassOf (.named a) (.named b)]) ∧
     (wantTypes opts = true → ∀ a c, a ∈ Classification.collectNamedIndividuals o decls → c ∈ matClasses o decls →
       Entails datatypeMap o [.classAssertion (.named c) (.named a)] →
-      Entails datatypeMap (o ++ res.inferredAxioms) [.classAssertion (.named c) (.named a)]) ∧
+      Entails D (hierarchyFacts (o ++ res.inferredAxioms)) [.classAssertion (.named c) (.named a)]) ∧
     (opts.includeSameIndividuals = true → ∀ a b, a ∈ Classification.collectNamedIndividuals o decls →
       b ∈ Classification.collectNamedIndividuals o decls → a ≠ b →
       Entails datatypeMap o [.sameIndividuals [.named a, .named b]] →
-      Entails datatypeMap (o ++ res.inferredAxioms) [.sameIndividuals [.named a, .named b]]) ∧
+      Entails D (hierarchyFacts (o ++ res.inferredAxioms)) [.sameIndividuals [.named a, .named b]]) ∧
     (opts.includeSubObjectProperties = true → ∀ r s, r ∈ Materialize.collectNamedObjectProperties o decls →
       s ∈ Materialize.collectNamedObjectProperties o decls → r ≠ s →
       Entails datatypeMap o [.subObjectProperty (.named r) (.named s)] →
-      Entails datatypeMap (o ++ res.inferredAxioms) [.subObjectProperty (.named r) (.named s)]) := by
+      Entails D (hierarchyFacts (o ++ res.inferredAxioms)) [.subObjectProperty (.named r) (.named s)]) := by
   have hspec := coupledMaterializeWith_spec hm
   obtain ⟨_, _, _, hwritten⟩ := hspec.2.1 hcons
-  have hall : ∀ J : Interpretation datatypeMap, satisfies J (o ++ res.inferredAxioms) →
-      ∀ ax ∈ rawComplete m opts, axiomHolds J ax := fun J hJ ax hax => by
+  have hall : ∀ J : Interpretation D, satisfies J (hierarchyFacts (o ++ res.inferredAxioms)) →
+      ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds J ax := fun J hJ ax hax hf => by
     rcases hwritten ax hax with h | h
-    · exact hJ ax (List.mem_append_left _ h)
-    · exact hJ ax (List.mem_append_right _ h)
+    · exact holds_of_hierarchyFacts hJ (List.mem_append_left _ h) hf
+    · exact holds_of_hierarchyFacts hJ (List.mem_append_right _ h) hf
   unfold coupledMaterializeWith at hm
   dsimp only at hm
   split at hm
@@ -2800,11 +2835,11 @@ theorem coupledMaterializeWith_complete {o : Ontology} {decls : List FunctionalS
     obtain ⟨_, hsubs, _, htypes, hsame, hsubp, _⟩ := hcoreOK.2 hc
     refine ⟨fun hw a b ha hb he => ?_, fun hw a c ha hc' he => ?_, fun hw a b ha hb hne he => ?_,
       fun hw r s hr hs hne he => ?_⟩
-    · exact entails_of_holds fun J hJ =>
+    · exact entails_hierarchyFacts_of_holds fun J hJ =>
         rawComplete_sub (hall J hJ) hw a b ((hsubs a b).mpr ⟨ha, hb, he⟩)
-    · exact entails_of_holds fun J hJ =>
+    · exact entails_hierarchyFacts_of_holds fun J hJ =>
         rawComplete_types (hall J hJ) hw a c ((htypes a c).mpr ⟨ha, hc', he⟩)
-    · refine entails_of_holds fun J hJ => ?_
+    · refine entails_hierarchyFacts_of_holds fun J hJ => ?_
       have heq := rawComplete_same (hall J hJ) hw a b ((hsame a b).mpr ⟨ha, hb, hne, he⟩)
       intro u hu v hv
       simp only [List.mem_cons, List.not_mem_nil, or_false] at hu hv
@@ -2819,7 +2854,7 @@ theorem coupledMaterializeWith_complete {o : Ontology} {decls : List FunctionalS
         unfold rawInferred
         simp only [hw, ↓reduceIte, List.mem_append]
         exact Or.inl (Or.inl (Or.inl (Or.inr (List.mem_map.mpr ⟨(r, s), hin, rfl⟩))))
-      exact entails_of_holds fun J hJ => hall J hJ _ hraw
+      exact entails_hierarchyFacts_of_holds fun J hJ => hall J hJ _ hraw rfl
 
 end OutputProof
 

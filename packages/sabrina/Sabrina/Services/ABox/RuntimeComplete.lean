@@ -419,19 +419,19 @@ theorem materializeOntologyRuntime_core_complete {o : Ontology} {decls : List En
     (CoupledMaterialize.wantSub opts = true → ∀ a b,
       a ∈ collectOutputClasses o decls aux → b ∈ collectOutputClasses o decls aux →
       Entails realDatatypeMap o [.subClassOf (.named a) (.named b)] →
-      Entails realDatatypeMap (o ++ res.inferredAxioms) [.subClassOf (.named a) (.named b)]) ∧
+      Entails realDatatypeMap (hierarchyFacts (o ++ res.inferredAxioms)) [.subClassOf (.named a) (.named b)]) ∧
     (CoupledMaterialize.wantTypes opts = true → ∀ a c,
       a ∈ collectNamedIndividuals o decls → c ∈ collectOutputClasses o decls aux →
       Entails realDatatypeMap o [.classAssertion (.named c) (.named a)] →
-      Entails realDatatypeMap (o ++ res.inferredAxioms) [.classAssertion (.named c) (.named a)]) ∧
+      Entails realDatatypeMap (hierarchyFacts (o ++ res.inferredAxioms)) [.classAssertion (.named c) (.named a)]) ∧
     (opts.includeSubObjectProperties = true → ∀ r s,
       r ∈ collectNamedObjectProperties o decls → s ∈ collectNamedObjectProperties o decls → r ≠ s →
       Entails realDatatypeMap o [.subObjectProperty (.named r) (.named s)] →
-      Entails realDatatypeMap (o ++ res.inferredAxioms) [.subObjectProperty (.named r) (.named s)]) ∧
+      Entails realDatatypeMap (hierarchyFacts (o ++ res.inferredAxioms)) [.subObjectProperty (.named r) (.named s)]) ∧
     (opts.includeSameIndividuals = true → ∀ a b,
       a ∈ collectNamedIndividuals o decls → b ∈ collectNamedIndividuals o decls → a ≠ b →
       Entails realDatatypeMap o [.sameIndividuals [.named a, .named b]] →
-      Entails realDatatypeMap (o ++ res.inferredAxioms) [.sameIndividuals [.named a, .named b]]) := by
+      Entails realDatatypeMap (hierarchyFacts (o ++ res.inferredAxioms)) [.sameIndividuals [.named a, .named b]]) := by
   have hA := RealAgree.universal o
   unfold materializeOntologyRuntime at h
   simp only [bind, Option.bind_eq_some_iff] at h
@@ -481,23 +481,26 @@ theorem materializeOntologyRuntime_core_complete {o : Ontology} {decls : List En
     · exact List.mem_append_left _ h1
     · exact List.mem_append_right _ h2
   have hHold : ∀ (J : Interpretation realDatatypeMap) (assign : _),
-      satisfies (J.withAnonymous assign) (o ++ freshAxioms o (clsTyp ++
+      satisfies (J.withAnonymous assign) (hierarchyFacts (o ++ freshAxioms o (clsTyp ++
         CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp ++
-        CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp ++ extra)) →
-      (∀ ax ∈ clsTyp, axiomHolds (J.withAnonymous assign) ax) ∧
+        CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp ++ extra))) →
+      (∀ ax ∈ clsTyp, ax.isHierarchyFact = true → axiomHolds (J.withAnonymous assign) ax) ∧
       (∀ ax ∈ CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp,
-        axiomHolds (J.withAnonymous assign) ax) ∧
+        ax.isHierarchyFact = true → axiomHolds (J.withAnonymous assign) ax) ∧
       (∀ ax ∈ CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp,
-        axiomHolds (J.withAnonymous assign) ax) := by
+        ax.isHierarchyFact = true → axiomHolds (J.withAnonymous assign) ax) := by
     intro J assign hJ
-    refine ⟨fun ax hax => hJ _ (hw ax ?_), fun ax hax => hJ _ (hw ax ?_), fun ax hax => hJ _ (hw ax ?_)⟩
+    refine ⟨fun ax hax hf => holds_of_hierarchyFacts hJ (hw ax ?_) hf,
+      fun ax hax hf => holds_of_hierarchyFacts hJ (hw ax ?_) hf,
+      fun ax hax hf => holds_of_hierarchyFacts hJ (hw ax ?_) hf⟩
     · simp [hax]
     · simp [hax]
     · simp [hax]
-  have hExtraMem : ∀ ax ∈ extra, Entails realDatatypeMap (o ++ freshAxioms o (clsTyp ++
+  have hExtraMem : ∀ ax ∈ extra, ax.isHierarchyFact = true →
+      Entails realDatatypeMap (hierarchyFacts (o ++ freshAxioms o (clsTyp ++
       CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp ++
-      CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp ++ extra)) [ax] :=
-    fun ax hax => entails_of_mem (hw ax (List.mem_append_right _ hax))
+      CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp ++ extra))) [ax] :=
+    fun ax hax hf => entails_hierarchyFacts_of_mem (hw ax (List.mem_append_right _ hax)) hf
   -- the extra passes
   have hsatD : Satisfiable datatypeMap o := (satisfiable_real_iff_all o).mpr hSat
   have hExtra : ∀ (b : Bool) (hb : b = true), (opts.includeSubObjectProperties ||
@@ -560,13 +563,13 @@ theorem materializeOntologyRuntime_core_complete {o : Ontology} {decls : List En
   · intro hi r s hr hs hne hent
     obtain ⟨sub, same, hsub, hS, -⟩ := hExtra true rfl (by simp [hi])
     exact hExtraMem _ (hsub (List.mem_append_left _ (materializeSubProps_complete hsatD hTc hMi
-      (fun p hp => collectNamedObjectProperties_ne hp) (hS hi) r s hr hs hne hent)))
+      (fun p hp => collectNamedObjectProperties_ne hp) (hS hi) r s hr hs hne hent))) rfl
   · intro hi a b ha hb hne hent
     obtain ⟨sub, same, hsub, -, hQ⟩ := hExtra true rfl (by simp [hi])
     rw [← hInds] at ha hb
     rcases materializeSameInds_complete hMi (hQ hi) a b ha hb hne hent with hm | hm
-    · exact hExtraMem _ (hsub (List.mem_append_right _ hm))
-    · have := hExtraMem _ (hsub (List.mem_append_right _ hm))
+    · exact hExtraMem _ (hsub (List.mem_append_right _ hm)) rfl
+    · have := hExtraMem _ (hsub (List.mem_append_right _ hm)) rfl
       exact entails_same_symm this
 
 end Sabrina.OWL2.Materialize

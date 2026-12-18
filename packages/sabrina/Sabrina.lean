@@ -19,6 +19,7 @@ import Sabrina.Procedures.Validation.StrictOWL2DL
 import Sabrina.Semantics.OWL2.StrictTyping
 import Sabrina.Semantics.OWL2.Profile
 import Sabrina.Semantics.OWL2.ABoxAbstraction
+import Sabrina.Semantics.OWL2.HierarchyFacts
 import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Calculi.Saturation.EL
 import Sabrina.Calculi.Saturation.ParallelEL
