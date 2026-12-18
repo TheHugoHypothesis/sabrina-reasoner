@@ -263,6 +263,19 @@ def materializeDLSafeSWRLPipeline (o : Ontology) (decls : List EntityDecl) (rule
                 materializedOntology := if opts.includeAsserted then o ++ out' else out',
                 assertionsComplete := res.assertionsComplete }
 
+/-- Why `materializeDLSafeSWRLPipeline` declined, for the response's `completeness_unproved`
+    field. Diagnostic only: no theorem depends on it. It repeats the pipeline's cheap guards; when
+    they all pass, the decline came from an engine or from a sub-property pair left undecided. -/
+def swrlPipelineDeclineReason (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule) :
+    String :=
+  match SWRL.lowerRulesGuarded o decls rules with
+  | .error e => s!"the rule lowering failed: {e}"
+  | .ok (L, _, guard?) =>
+    if !SWRL.concreteGroundingExact o rules then "the concrete grounding of the rules is not exact"
+    else if !guard?.all (fun g => SWRL.guardFresh g o rules []) then "the guard class is not fresh"
+    else if !swrlSigCovered o L decls guard? then "the rule lowering does not keep the signature"
+    else "a sub-property pair or an engine step was left undecided"
+
 /-! ## 3. Specification -/
 
 /-- Completeness of the class-level categories under the rules. -/

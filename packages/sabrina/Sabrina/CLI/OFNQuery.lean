@@ -1405,6 +1405,8 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
         ("inferred_axioms", toJson res.inferredAxioms.length),
         ("total_axioms", toJson finalOnt.length),
         ("assertions_complete", toJson res.assertionsComplete),
+        -- `Materialize.materializeDLSafeSWRL_sound_complete` (`SWRLCoreComplete`).
+        ("core_complete", toJson true),
         ("swrl_rules", toJson closure.rules.length),
         ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
@@ -1501,8 +1503,17 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       ("inferred_axioms", toJson freshInferred.length),
       ("total_axioms", toJson finalOnt.length),
       -- Proved complete property assertions (`CoupledMaterialize.coupledMatChecked_complete`).
-      ("assertions_complete", toJson res.assertionsComplete),
+      -- With rules this route has no completeness theorem: the engines ran on the lowering.
+      ("assertions_complete", toJson (res.assertionsComplete && closure.rules.isEmpty)),
+      -- Without rules: `Materialize.materializeRuleFreePipeline_sound_complete`. With rules the
+      -- proved pipeline declined (or the profile has none), so completeness is unproved.
+      ("core_complete", toJson closure.rules.isEmpty),
       ("scope", scope)]
+    let base := if closure.rules.isEmpty then base else
+      let why := if swrlProfile == .dlSafe then
+          Materialize.swrlPipelineDeclineReason closure.ontology closure.declarations closure.rules
+        else s!"the {swrlProfile.name} rule profile has no completeness proof"
+      ("completeness_unproved", toJson why) :: base
     let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
     let baseWithSWRL := if bounded then ("rule_reduction", toJson "bounded-successor") :: baseWithSWRL else baseWithSWRL
     let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
