@@ -555,12 +555,13 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
 
 end
 
-/-- Parse a W3C RDF/XML document into an `RDFGraph`. -/
-def parseRDFXML (input : String) : Except String RDFGraph := do
+/-- Parse a W3C RDF/XML document into an `RDFGraph`. `base` is the IRI relative IRIs resolve
+    against where no `xml:base` applies (the document's own location, RFC 3986 §5.1.3). -/
+def parseRDFXML (input : String) (base : Option IRI := none) : Except String RDFGraph := do
   let root ← parseXMLDocument input
   let .elem tag attrs children := root | throw "RDF/XML root must be an XML element"
   let ((), st) ← (do
-    let baseCtx : RdfXmlCtx := {}
+    let baseCtx : RdfXmlCtx := { baseIRI := base }
     let ctx ← updateCtx baseCtx attrs
     let tagIRI ← match expandQName ctx false tag with
       | .ok i => pure i

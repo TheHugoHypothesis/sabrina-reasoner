@@ -403,12 +403,13 @@ private def parseStatement : TtlP Unit := do
     parsePredicateObjectList subj
     expectTok .dot
 
-/-- Parse a W3C Turtle 1.1 document into an `RDFGraph`. -/
-def parseTurtle (input : String) : Except String RDFGraph := do
+/-- Parse a W3C Turtle 1.1 document into an `RDFGraph`. `base` is the IRI relative IRIs resolve
+    against until an `@base` directive (the document's own location, RFC 3986 §5.1.3). -/
+def parseTurtle (input : String) (base : Option IRI := none) : Except String RDFGraph := do
   let toks ← tokenizeTurtle input
   let ((), st) ← (do
     while (← peek).isSome do
-      parseStatement).run { tokens := toks }
+      parseStatement).run { tokens := toks, baseIRI := base }
   return {
     triples := st.triples.reverse
     prefixes := st.prefixes.reverse

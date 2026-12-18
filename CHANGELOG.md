@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- **Parser conformance gates** (benchmarks/parser-conformance), phase 2 of the parser assurance plan. They run the W3C RDF 1.1 Turtle and RDF/XML test suites against their expected graphs, and check the W3C OWL 2 test documents three ways:
+  - FSS against RDF/XML;
+  - the streaming against the reference RDF/XML reader;
+  - SABRINA's RDF graph against rdflib's.
+
+  Known failures are listed with a reason in `expected_failures.json`. Results and findings are in ROADMAP, under "Parser assurance".
+- `sabrina-dev parse` prints a document's canonical parsed ontology, with either reader. `sabrina-dev graph` prints its RDF graph as N-Triples.
+- `parseTurtle` and `parseRDFXML` take an optional base IRI. A document without `@base` or `xml:base` resolves relative IRIs against it.
+
+### Known issues
+
+- The gates found wrong parses:
+  - relative IRI resolution does not follow RFC 3986;
+  - the RDF/XML reader does not number `rdf:li`;
+  - it does not reify `rdf:ID` statements.
+
+  The streaming reader refuses an `owl:imports` whose object is a nested node element. See ROADMAP, "Known issues".
+
 ### Changed
 
 - **CI and releases:**

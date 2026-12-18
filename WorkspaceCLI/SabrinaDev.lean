@@ -22,7 +22,16 @@ sabrina-dev concepts <file> <id>...                print interned concepts by id
 sabrina-dev paths <file> [--sat]                   role-chain automaton and path-fact diagnostics
 sabrina-dev realfree <file> [catalog]              axioms that keep answers from carrying over to owl:real semantics
 sabrina-dev elnorm <file>                          EL++ normalization of the EL axioms: fold vs. freshness-check time
+sabrina-dev parse <file> [options]                 the parsed document in a canonical sorted form (parser tests)
+sabrina-dev graph <file> [options]                 the RDF graph of a Turtle or RDF/XML document as N-Triples
 ```
+
+`parse` and `graph` take `--format auto|ofn|rdfxml|turtle` (default `auto`) and `--base <IRI>`
+(the IRI relative IRIs resolve against, for RDF). `parse` also takes `--reader fast|reference`:
+`fast` (default) is the reader the CLI uses (`resolveImportClosureAutoFast`, lenient, with the
+streaming RDF/XML decoder); `reference` is `parseDocument` for OFN and the reference RDF reader
+plus `mapRDFGraph` for RDF; `--annotations` adds annotation axioms. Neither touches a reasoner.
+An input the reader rejects prints `ERROR <message>` and exits with 1.
 
 `critabox` reads optional environment variables: `SABRINA_DEV_INDS="a;b"` (individuals' nodes and
 nominal labels in the grafted model), `SABRINA_DEV_PAIRS="A|B;C|D"` (pair queries on the grafted
@@ -54,7 +63,9 @@ private def usage : String :=
   "  sabrina-dev critabox <file>\n" ++
   "  sabrina-dev pair <file> <A IRI> <B IRI>\n" ++
   "  sabrina-dev concepts <file> <id>...\n" ++
-  "  sabrina-dev paths <file> [--sat]"
+  "  sabrina-dev paths <file> [--sat]\n" ++
+  "  sabrina-dev parse <file> [--reader fast|reference] [--format auto|ofn|rdfxml|turtle] [--base <IRI>] [--annotations]\n" ++
+  "  sabrina-dev graph <file> [--format auto|rdfxml|turtle] [--base <IRI>]"
 
 /-- Print one diagnostic event as a JSON line on stdout. -/
 private def line (name : String) (fields : List (String × Json)) : IO Unit := do
@@ -574,8 +585,117 @@ private def elNormMode (path : String) : IO UInt32 := do
     ("fold_ms", toJson msFold), ("fresh_ms", toJson msFresh), ("fresh", toJson fresh)]
   return 0
 
+/-! ### Parser harness (ROADMAP "Parser assurance") -/
+
+private structure ParseOpts where
+  reader : String := "fast"
+  format : String := "auto"
+  base : Option String := none
+  annotations : Bool := false
+
+private def parseOpts : List String → Except String ParseOpts
+  | [] => .ok {}
+  | "--reader" :: r :: rest => do
+    unless r == "fast" || r == "reference" do throw s!"unknown reader {r}"
+    return { (← parseOpts rest) with reader := r }
+  | "--format" :: f :: rest => do
+    unless ["auto", "ofn", "rdfxml", "turtle"].contains f do throw s!"unknown format {f}"
+    return { (← parseOpts rest) with format := f }
+  | "--base" :: b :: rest => return { (← parseOpts rest) with base := some b }
+  | "--annotations" :: rest => return { (← parseOpts rest) with annotations := true }
+  | a :: _ => .error s!"unknown option {a}"
+
+private def formatOf (opts : ParseOpts) (txt : String) : String :=
+  if opts.format != "auto" then opts.format else
+  match RDF.OWLMapping.detectSyntax txt with
+  | .fss => "ofn" | .rdfxml => "rdfxml" | .turtle => "turtle"
+
+private def rdfGraphOf (fmt : String) (base : Option String) (txt : String) :
+    Except String RDF.RDFGraph :=
+  if fmt == "turtle" then RDF.Turtle.parseTurtle txt base else RDF.XML.parseRDFXML txt base
+
+/-- One line per item, sorted: the header, then declarations, axioms, rules and (optionally)
+    annotation axioms, all in Functional-Style Syntax, and the count of unmapped triples. -/
+private def canonicalLines (ontIRI verIRI : Option IRI) (imports : List IRI)
+    (decls : List FunctionalSyntax.EntityDecl) (axs : Ontology) (rules : List SWRL.SWRLRule)
+    (annots : List FunctionalSyntax.AnnotationAxiom) (unmapped : Nat) : List String :=
+  let hdr := (ontIRI.toList.map (s!"ontology <{·}>")) ++ (verIRI.toList.map (s!"version <{·}>")) ++
+    imports.map (s!"import <{·}>")
+  let body := decls.map (fun d => "decl " ++ FunctionalSyntax.renderEntityDecl d) ++
+    axs.map (fun a => "axiom " ++ FunctionalSyntax.renderAxiom a) ++
+    rules.map (fun r => "rule " ++ FunctionalSyntax.renderSWRLRule r) ++
+    annots.map (fun a => "annotation " ++ FunctionalSyntax.renderAnnotationAxiom a)
+  hdr ++ (body.toArray.qsort (· < ·)).toList ++ [s!"unmapped {unmapped}"]
+
+private def parseMode (file : String) (rest : List String) : IO UInt32 := do
+  let opts ← match parseOpts rest with
+    | .ok o => pure o
+    | .error e => IO.eprintln e; return 2
+  let txt ← IO.FS.readFile file
+  let fmt := formatOf opts txt
+  let res : Except String (List String) :=
+    if opts.reader == "fast" then
+      (RDF.StreamingXML.resolveImportClosureAutoFast txt [] false opts.annotations).map fun c =>
+        canonicalLines c.ontologyIRI c.versionIRI [] c.declarations c.ontology c.rules
+          (if opts.annotations then c.annotationAxioms else []) c.unmappedTriples
+    else
+      let doc? : Except String FunctionalSyntax.ParsedDocument :=
+        if fmt == "ofn" then FunctionalSyntax.parseDocument txt
+        else (rdfGraphOf fmt opts.base txt).bind (RDF.OWLMapping.mapRDFGraph "doc:0" · false)
+      doc?.map fun d =>
+        canonicalLines d.ontologyIRI d.versionIRI d.imports d.declarations d.ontology d.rules
+          (if opts.annotations then d.annotationAxioms else []) d.unmappedTriples
+  match res with
+  | .ok ls => IO.println ("\n".intercalate ls); return 0
+  | .error e => IO.println s!"ERROR {e}"; return 1
+
+/-- N-Triples escaping (RDF 1.1 N-Triples §2.4 and §8): `\` `"` and line breaks in literals;
+    in IRIs, characters N-Triples forbids become `\uXXXX`. -/
+private def ntLiteral (s : String) : String :=
+  s.foldl (fun acc c => acc ++ match c with
+    | '\\' => "\\\\" | '"' => "\\\"" | '\n' => "\\n" | '\r' => "\\r"
+    | c => c.toString) ""
+
+private def hex4 (n : Nat) : String :=
+  let h := (String.ofList (Nat.toDigits 16 n)).toUpper
+  "".pushn '0' (4 - h.length) ++ h
+
+private def ntIRI (s : String) : String :=
+  "<" ++ s.foldl (fun acc c =>
+    acc ++ if c.toNat ≤ 0x20 || "<>\"{}|^`\\".contains c then "\\u" ++ hex4 c.toNat else c.toString) "" ++ ">"
+
+private def ntTerm (bn : Std.HashMap String Nat) : RDF.RDFTerm → String
+  | .iri i => ntIRI i
+  | .bnode id => s!"_:b{bn.getD id 0}"
+  | .literal lex dt lang =>
+    let q := "\"" ++ ntLiteral lex ++ "\""
+    match lang with
+    | some l => q ++ "@" ++ l
+    | none => if dt == RDF.xsdString then q else q ++ "^^" ++ ntIRI dt
+
+private def graphMode (file : String) (rest : List String) : IO UInt32 := do
+  let opts ← match parseOpts rest with
+    | .ok o => pure o
+    | .error e => IO.eprintln e; return 2
+  let txt ← IO.FS.readFile file
+  let fmt := formatOf opts txt
+  if fmt == "ofn" then IO.eprintln "graph: an RDF document (Turtle or RDF/XML) is required"; return 2
+  match rdfGraphOf fmt opts.base txt with
+  | .error e => IO.println s!"ERROR {e}"; return 1
+  | .ok g =>
+    -- Blank nodes are renumbered in order of first use, so labels never clash with N-Triples syntax.
+    let bn := g.triples.foldl (fun (m : Std.HashMap String Nat) t =>
+      [t.subject, t.object].foldl (fun m x => match x with
+        | .bnode id => if m.contains id then m else m.insert id m.size
+        | _ => m) m) {}
+    for t in g.triples do
+      IO.println s!"{ntTerm bn t.subject} {ntIRI t.predicate} {ntTerm bn t.object} ."
+    return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
+  | "parse" :: file :: rest => parseMode file rest
+  | "graph" :: file :: rest => graphMode file rest
   | ["elnorm", file] => elNormMode file
   | ["realfree", file] => realFreeMode file none
   | ["realfree", file, cat] => realFreeMode file (some cat)

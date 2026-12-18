@@ -29,7 +29,7 @@ All rule-free OWL 2 DL decision gaps are closed. Missing proofs remain for SWRL 
    - **Still open:** when the CEGAR check proves consistency but grounding is inexact, the lowering's classification and realization (missing subsumptions and types) and its not-entailed verdicts stay unproved, flagged `lean_verified: false`. Under `swrltab` (meta built-ins) and with temporal built-ins there is no official semantics to check against, so the lowering's answer is still returned, flagged.
    - **Real fix:** ground data variables on representative values instead of candidate literals. The constants of the ontology and the rules split each datatype into regions (here: below 5, 5, between, 7, above 7); within a region, values can be swapped without any axiom or built-in telling them apart (the value swap proved for sub-data pairs in gap 1). One representative per region, with enough copies for the anonymous values a model needs, makes the grounding exact, and the proved routes then decide. The region reasoning is the same that two-data-variable built-ins need ("Next steps", item 5), so the two should be done together.
 
-4. **The parsers are trusted and unchecked (open).** Every theorem is stated over the parsed `Ontology`, so a parser that reads a document as a different ontology changes the question without any proof noticing. The OFN, RDF/XML (reference and streaming) and Turtle readers and the RDF-to-OWL mapping are about 7,800 lines, mostly `partial def`, so nothing can be proved about them as written. Plan: "Parser assurance" below.
+4. **The parsers are trusted, and tested only on the official corpora (open).** Every theorem is stated over the parsed `Ontology`, so a parser that reads a document as a different ontology changes the question without any proof noticing. The OFN, RDF/XML (reference and streaming) and Turtle readers and the RDF-to-OWL mapping are about 7,800 lines, mostly `partial def`, so nothing can be proved about them as written. The conformance gates (phase 2 of "Parser assurance" below) found three kinds of wrong parse: relative IRI resolution, `rdf:li`, and `rdf:ID` on property elements (Known issues).
 
 ## Next steps
 
@@ -42,7 +42,7 @@ All rule-free OWL 2 DL decision gaps are closed. Missing proofs remain for SWRL 
 4. **Checkpointing:** persist the saturation graph and checked evidence so large sessions can re-verify and resume without re-saturating.
 5. **General value-generating SWRL rules & binary data CSP constraints:** extend `DataCSP` with binary value constraints (`=`, `<`, `≤`, `x = y + c`) and generalize value-generation termination beyond the bounded-successor fragment.
 6. **Compiled builds for Windows and macOS** (done: all four platforms build and pass the W3C gate in CI): `.github/workflows/build-binaries.yml` builds `sabrina-query`, `sabrina-session` and `sabrina-dev` on Linux x86_64, macOS arm64 (`macos-15`), macOS x86_64 (`macos-15-intel`) and Windows x86_64 (`windows-latest`), builds `SabrinaTests` and runs the W3C gate against the binaries on each; `release.yml` publishes all of them with one `checksums.txt`. All platforms link the small binaries (~30 MB instead of ~145 MB): `WorkspaceCLI/lean_init_shim.c` defines `lean_initialize` as the runtime-only initializer, a plain object that needs no linker-specific option (it replaced the GNU-only `--defsym` alias). Upstream, leanprover/lean4#5274 is still open, so a Lean upgrade alone would not fix the size. Remaining: run the regression gate per platform (it needs the benchmark corpus and POSIX timing), add a Linux arm64 build (`ubuntu-24.04-arm`), and decide whether CI on pull requests should build all platforms or only the release.
-7. **Parser assurance:** conformance gates, round-trip and metamorphic tests, and fuzzing for the parsers in the trusted base ("Parser assurance" below; about four weeks for phases 1–5).
+7. **Parser assurance:** phases 1–2 done (a parse-only harness and conformance gates). Next: fix the wrong parses the gates found, then round-trip and metamorphic tests, fuzzing and CI ("Parser assurance" below; about three weeks for phases 3–5).
 
 ## Modular technique architecture
 
@@ -166,7 +166,7 @@ Proved today: for every rule-free ontology, sub-object-properties and sub-data-p
 
 Related, outside sub-properties: the runtime fallback engine (`materializeOntologyRuntime`) still reports `assertions_complete: false`, so property assertions are not proved complete when it answers (gap 2.3 above).
 
-## Parser assurance (planned)
+## Parser assurance (phases 1–2 done)
 
 **Why.** ARCHITECTURE lists the parsers in the trusted computing base. What checks them today: `decodeOntology_encodeOntology` (the S-expression codec, not the text syntax), `parseRDFList_encodeRDFListWith`, kernel-checked RDF round trips on two fixed ontologies (`owl2_rdf_mapping_roundtrip_correspondence`, `owl2_rdf_swrl_roundtrip`), the 44-case W3C gate and the nightly 350-run suite (which compare verdicts, not parsed ontologies), and `sabrina-diff-rdfxml`, which compares the streaming RDF/XML decoder with the reference one on given files. A parser bug that keeps the verdict, or appears only on inputs no test has, goes unseen.
 
@@ -185,6 +185,25 @@ Related, outside sub-properties: the runtime fallback engine (`materializeOntolo
 - **An independent RDF reader:** `rdflib` (Python) parses the same Turtle and RDF/XML, and its triples must equal SABRINA's graph. This is the only check that does not share code or authors with SABRINA.
 Known failures go into an expected-failures list with a reason, so the gates start green and every new failure is a regression.
 
+**Phases 1–2: done.** `sabrina-dev parse` and `sabrina-dev graph`, and the scripts in benchmarks/parser-conformance (`rdf_tests.py`, `owl_cross_syntax.py`, `expected_failures.json`; about 10 s together). No crash, hang or panic on any document. Results:
+
+| Check | Agree | Known failures |
+| --- | --- | --- |
+| RDF 1.1 Turtle suite | 278 / 313 | 4 wrong parses (IRI resolution); 21 invalid documents accepted; 10 valid ones rejected |
+| RDF 1.1 RDF/XML suite | 102 / 166 | 27 wrong parses (`rdf:li`, `rdf:ID` reification, IRI resolution); 37 invalid documents accepted |
+| RDF/XML suite, streaming vs reference reader | 166 / 166 | — |
+| OWL 2 test cases, FSS vs RDF/XML | 69 / 77 | 8, all errors in the test documents (checked one by one) |
+| OWL 2 test cases, streaming vs reference reader | 671 / 673 | 2: the streaming reader refuses `owl:imports` with a nested node element; the readers disagree on the ontology IRI in one case |
+| OWL 2 test cases, SABRINA vs rdflib graph | 631 / 632 | 1 invalid document accepted (41 not compared: rdflib itself returns a relative IRI) |
+
+What the findings are, by severity:
+- **Wrong parses.** (1) Relative IRI resolution (`resolveIRI`, `resolveIRIFast`) does not follow RFC 3986 §5.2: it keeps `.` and `..` segments, treats a network-path reference (//host/x) as a path, resolves `?q` against the directory, and resolves `relfile` against `http://example.org` (empty path) as `http://relfile`. This affects RDF/XML through both readers and Turtle. (2) `rdf:li` is not numbered `rdf:_1`, `rdf:_2`, …. (3) `rdf:ID` on a property element does not add the four reification triples. (2) and (3) rarely occur in OWL ontologies; (1) can rename entities in any document with a relative IRI of those shapes.
+- **Readers disagree.** The streaming reader refuses `<owl:imports><owl:Ontology rdf:about=""/></owl:imports>` (`WebOnt-imports-012`), which the reference reader reads.
+- **Invalid documents accepted** (58): mostly checks the RDF/XML reader omits (RDF syntax names such as `rdf:ID` or `rdf:li` used as element names, `rdf:ID`/`rdf:nodeID` values that are not NCNames, conflicting attributes), and in Turtle surrogate `\u` escapes (read as U+0000), literals as subjects, malformed language tags and numbers. Lenient, and none changes the reading of a valid document.
+- **Valid documents rejected** (10, Turtle only): repeated `;`, `%`-escapes in local names, non-ASCII blank-node labels, `123.E+1`.
+
+The next step is to fix the wrong parses and the import refusal (the expected-failures entries then disappear), before phase 3.
+
 **Phase 3: property-based round trips and metamorphic tests (about 1 week).** A generator (Python, independent of the Lean renderer) writes random well-formed ontologies as OFN text together with the expected axiom list: every axiom and class-expression constructor, nested expressions to a chosen depth, anonymous individuals, every built-in datatype with edge-case lexical forms (`"01"^^xsd:integer`, `"-0.0"^^xsd:double`, `"INF"`, language tags, escapes, non-ASCII), punning, annotations, SWRL rules. Properties:
 - `parse(gen)` equals the expected axioms;
 - `parse(render(parse(x))) = parse(x)` for OFN (`renderAxiom`), Turtle (`renderTurtle`) and RDF/XML (`renderRDFXML`, `encodeOntologyRDF`), and the OWL-to-RDF-to-OWL round trip through `mapRDFGraph`;
@@ -201,6 +220,8 @@ Failures are shrunk by delta debugging to a minimal document.
 **Done when:** phases 1–5 run in CI and nightly, the expected-failures lists are empty or each entry is explained in CLI_USAGE, and a week of nightly fuzzing finds nothing new. ARCHITECTURE's row for the parsers then names these checks.
 
 ## Known issues
+
+- **Parser wrong parses (open):** relative IRI resolution does not follow RFC 3986 (dot segments, network-path and query-only references, bases with an empty path), and the RDF/XML reader neither numbers `rdf:li` nor reifies `rdf:ID` statements. Found by the parser conformance gates; details under "Parser assurance".
 
 - **Unproved answers under inexact concrete grounding (open):** with DL-safe rules whose data variables range over values the ontology never names, the lowering can miss rule instances. Where consistency is undecided the answer is now `UNKNOWN`; where it is proved, missing subsumptions, missing types and not-entailed verdicts are still unproved (`lean_verified: false`). Fix: representative-value grounding ("Open gaps in the guarantee", item 3).
 - **Data-literal disjunctions in the tableau:** grounded DL-safe SWRL instances (`{a} ⊓ ∃p.D ⊓ q=v ⊑ C`) become disjunctions over data constraints at one node, which `E-TAB` explores branch by branch until its budget runs out, while the exact data solver answers in milliseconds (W3C gate `SWRL-001`: 19.6 s, of which two tableau runs take 6.4 s each). Candidate `H-DATA`: propagate data constraints before splitting, or route such problems to the exact solver first.
