@@ -1,0 +1,84 @@
+name: Build binaries
+
+# Builds and tests the executables on every release platform and uploads them as workflow
+# artifacts named `sabrina-<target>`. release.yml calls it for a tag; run it by hand from the
+# Actions tab to check the platforms before a release.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to build"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to build"
+        required: false
+        default: main
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: macos-15
+            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x86_64
+          - os: windows-latest
+            target: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Build workspace
+        uses: leanprover/lean-action@v1
+        with:
+          auto-config: "false"
+          build: "true"
+          test: "false"
+          lint: "false"
+          use-mathlib-cache: "false"
+
+      - name: Build test library
+        run: lake build SabrinaTests
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: W3C OWL 2 DL conformance gate (exercises the built binaries)
+        run: python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
+
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          exe=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then exe=".exe"; fi
+          mkdir -p dist
+          for b in sabrina-query sabrina-session sabrina-dev; do
+            cp ".lake/build/bin/$b$exe" "dist/$b-$TARGET$exe"
+          done
+          case "$RUNNER_OS" in
+            Linux) strip --strip-all dist/* ;;
+            macOS) strip -x dist/* ;;
+          esac
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sabrina-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error

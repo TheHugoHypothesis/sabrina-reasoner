@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-QUERY_BIN = REPO_ROOT / ".lake" / "build" / "bin" / "sabrina-query"
-SESSION_BIN = REPO_ROOT / ".lake" / "build" / "bin" / "sabrina-session"
+EXE = ".exe" if sys.platform == "win32" else ""
+QUERY_BIN = REPO_ROOT / ".lake" / "build" / "bin" / f"sabrina-query{EXE}"
+SESSION_BIN = REPO_ROOT / ".lake" / "build" / "bin" / f"sabrina-session{EXE}"
 T1_PATH = REPO_ROOT / "counterexamples" / "T1_acyclic_valid_owl2dl.ofn"
 
 

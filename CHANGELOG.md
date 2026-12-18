@@ -40,6 +40,7 @@
 ### Changed (layout and release)
 
 - The eleven `*Examples` modules moved out of `Calculi/Tableau/SROIQD/Termination/` into their own library, `SabrinaExamples` (`packages/sabrina/examples/`). `check_layers.py` rejects any `Sabrina` module that imports it. `Verification.lean` still builds them.
+- Releases ship macOS arm64, macOS x86_64 and Windows x86_64 binaries next to Linux x86_64. `build-binaries.yml` builds and tests every platform (test library and W3C gate against the binaries) and uploads them; `release.yml` publishes all of them with one checksums file. The `lean_initialize` link alias stays Linux-only (`--defsym` is a GNU ld / lld option). The W3C gate and `sabrina-dev` handle `.exe` names and `NUL`.
 - Releases: `scripts/bump_version.py` sets the version in both lakefiles, `CITATION.cff` (with `date-released`) and the package README; the new **Prepare release** workflow bumps, updates CHANGELOG, commits, tags and calls the release build. `release.yml` checks the version files against the tag and bumps them on `main` after a hand-pushed tag. CI checks the version files agree. The root lakefile (was 1.4.8) and `CITATION.cff` (was 1.2.3) now say 1.4.9.
 
 ## v1.4.9 (2026-12-15)

@@ -1,9 +1,10 @@
 name: Release
 
-# Builds and publishes a release for a tag. Started by pushing a `v*` tag, or called by
-# prepare-release.yml (the recommended route: it bumps the version files first). When a
-# tag is pushed by hand and the version files disagree with it, the release still goes out
-# and the sync-version job then bumps them on main.
+# Builds and publishes a release for a tag: Linux x86_64, macOS arm64 and x86_64, and
+# Windows x86_64 binaries (build-binaries.yml), with one checksums file. Started by pushing
+# a `v*` tag, or called by prepare-release.yml (the recommended route: it bumps the version
+# files first). When a tag is pushed by hand and the version files disagree with it, the
+# release still goes out and the sync-version job then bumps them on main.
 
 on:
   push:
@@ -20,19 +21,17 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  release:
+  version:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
-      version_ok: ${{ steps.version.outputs.ok }}
+      ok: ${{ steps.check.outputs.ok }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
 
       - name: Check version files against the tag
-        id: version
+        id: check
         run: |
           if python3 scripts/bump_version.py "$TAG" --check; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
@@ -41,30 +40,27 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build full workspace
-        uses: leanprover/lean-action@v1
+  build:
+    uses: ./.github/workflows/build-binaries.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          auto-config: "false"
-          build: "true"
-          test: "false"
-          lint: "false"
-          use-mathlib-cache: "false"
-
-      - name: Build test library
-        run: lake build SabrinaTests
-
-      - name: Strip binaries for release
-        run: |
-          mkdir -p dist
-          cp .lake/build/bin/sabrina-query dist/sabrina-query-linux-x86_64
-          cp .lake/build/bin/sabrina-session dist/sabrina-session-linux-x86_64
-          cp .lake/build/bin/sabrina-dev dist/sabrina-dev-linux-x86_64
-          strip --strip-all dist/sabrina-query-linux-x86_64 dist/sabrina-session-linux-x86_64 dist/sabrina-dev-linux-x86_64
+          pattern: sabrina-*
+          path: dist
+          merge-multiple: true
 
       - name: Generate checksums
         run: |
           cd dist
-          sha256sum sabrina-query-linux-x86_64 sabrina-session-linux-x86_64 sabrina-dev-linux-x86_64 > checksums.txt
+          sha256sum sabrina-* > checksums.txt
           cat checksums.txt
 
       - name: Create GitHub release
@@ -72,16 +68,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
             --generate-notes \
-            dist/sabrina-query-linux-x86_64 \
-            dist/sabrina-session-linux-x86_64 \
-            dist/sabrina-dev-linux-x86_64 \
-            dist/checksums.txt
+            dist/*
 
   sync-version:
-    needs: release
-    if: needs.release.outputs.version_ok == 'false'
+    needs: [version, publish]
+    if: needs.version.outputs.ok == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: write

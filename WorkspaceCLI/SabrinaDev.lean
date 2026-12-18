@@ -589,7 +589,7 @@ def main (args : List String) : IO UInt32 := do
   | "stages" :: file :: rest =>
     Sabrina.CLI.Query.run (["--trace", "--classify", file, "--summary-only"] ++ rest)
   | "materialize" :: file :: rest =>
-    let rest := if rest.contains "-o" then rest else rest ++ ["-o", "/dev/null"]
+    let rest := if rest.contains "-o" then rest else rest ++ ["-o", if System.Platform.isWindows then "NUL" else "/dev/null"]
     Sabrina.CLI.Query.run (["--trace", "--materialize", file] ++ rest)
   | "saturation" :: file :: rest =>
     Sabrina.CLI.Query.run (["--trace", "--saturation-report", file] ++ rest)

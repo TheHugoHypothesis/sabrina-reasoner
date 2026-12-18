@@ -14,7 +14,7 @@ lake build                        # sabrina-query, sabrina-session, sabrina-dev
 lake build sabrina-diff-rdfxml    # optional parser self-check
 ```
 
-The executables are native binaries in `.lake/build/bin/` and run directly on the host. Linux is the supported platform; prebuilt Windows and macOS builds are planned (`ROADMAP.md`).
+The executables are native binaries in `.lake/build/bin/` and run directly on the host. Each GitHub release ships prebuilt binaries for Linux x86_64, macOS arm64, macOS x86_64 and Windows x86_64 (`sabrina-query-<platform>`, with `.exe` on Windows) and a `checksums.txt`. Linux is the most tested platform; the others pass the W3C gate in the release build.
 
 | Binary | Purpose |
 |---|---|
