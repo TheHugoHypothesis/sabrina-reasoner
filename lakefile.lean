@@ -1,5 +1,5 @@
 import Lake
-open Lake DSL
+open System Lake DSL
 
 package sabrinaWorkspace where
   version := v!"1.4.9"
@@ -7,14 +7,14 @@ package sabrinaWorkspace where
 require sabrina from "packages/sabrina"
 
 /-- The executables import only `Lean.Data.Json` from `Lean`, but the generated `main` calls
-    `lean_initialize`, which references `initialize_Lean` and so links all of `libLean`
-    (leanprover/lean4#5274): ~145 MB per binary. Aliasing it to the runtime-only initializer
-    links just what is used (~28 MB). Every imported module, `Lean.Data.Json` included, is
-    still initialized by the module's own init chain. `--defsym` is a GNU ld / lld option, so
-    the alias is applied on Linux only; macOS and Windows binaries link `libLean` in full. -/
-def smallExeLinkArgs : Array String :=
-  if System.Platform.isWindows || System.Platform.isOSX then #[]
-  else #["-Wl,--defsym=lean_initialize=lean_initialize_runtime_module"]
+    `lean_initialize`, which initializes the whole `Lean` package and so links all of `libLean`
+    (leanprover/lean4#5274): ~145 MB per binary. `WorkspaceCLI/lean_init_shim.c` defines
+    `lean_initialize` as the runtime-only initializer, so the linker never fetches libLean's
+    definition and links just what is used (~30 MB). It is a plain object file, so it works
+    with every linker (GNU ld, ld64, lld in MinGW mode). -/
+target leanInitShim pkg : FilePath := do
+  let src ← inputTextFile <| pkg.dir / "WorkspaceCLI" / "lean_init_shim.c"
+  buildLeanO (pkg.buildDir / "c" / "lean_init_shim.o") src
 
 @[default_target]
 lean_lib Verification where
@@ -23,18 +23,18 @@ lean_lib Verification where
 @[default_target]
 lean_exe "sabrina-query" where
   root := `WorkspaceCLI.SabrinaQuery
-  moreLinkArgs := smallExeLinkArgs
+  moreLinkObjs := #[leanInitShim]
 
 @[default_target]
 lean_exe "sabrina-session" where
   root := `WorkspaceCLI.SabrinaSession
-  moreLinkArgs := smallExeLinkArgs
+  moreLinkObjs := #[leanInitShim]
 
 lean_exe "sabrina-diff-rdfxml" where
   root := `WorkspaceCLI.DiffRDFXML
-  moreLinkArgs := smallExeLinkArgs
+  moreLinkObjs := #[leanInitShim]
 
 @[default_target]
 lean_exe "sabrina-dev" where
   root := `WorkspaceCLI.SabrinaDev
-  moreLinkArgs := smallExeLinkArgs
+  moreLinkObjs := #[leanInitShim]
