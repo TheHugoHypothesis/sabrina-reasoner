@@ -28,10 +28,11 @@ lake build SabrinaTests
 python3 scripts/verify_axioms.py
 python3 scripts/check_layers.py
 python3 scripts/check_trust.py
+python3 scripts/check_doc_names.py
 python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
 ```
 
-`lake build` checks [Verification.lean](Verification.lean) and builds `sabrina-query`, `sabrina-session` and `sabrina-dev`. `verify_axioms.py` lists the axioms behind every headline theorem, `check_layers.py` rejects upward imports, and `check_trust.py` fails if a correctness proof relies on anything an untrusted engine computes. CI runs all six gates on every push to `main` and on every pull request. It also checks that the version in both lakefiles, `CITATION.cff` and the package README agree.
+`lake build` checks [Verification.lean](Verification.lean) and builds `sabrina-query`, `sabrina-session` and `sabrina-dev`. `verify_axioms.py` lists the axioms behind every headline theorem, `check_layers.py` rejects upward imports, and `check_trust.py` fails if a correctness proof relies on anything an untrusted engine computes. `check_doc_names.py` checks that the code names and paths the documentation quotes still exist. CI runs all seven on every push to `main` and on every pull request. It also checks that the version in both lakefiles, `CITATION.cff` and the package README agree. The full W3C OWL 2 test suite (350 runs) runs nightly.
 
 To release, run the **Prepare release** workflow from the Actions tab with the new version. It sets the version in those files (`scripts/bump_version.py`), turns CHANGELOG's `Unreleased` section into the new version's, commits and tags `vX.Y.Z` on `main`, and builds and publishes the release with binaries for Linux x86_64, macOS arm64 and x86_64, and Windows x86_64 (`.github/workflows/build-binaries.yml`, which also runs the W3C gate on each platform and can be run by hand before a release). Pushing a `v*` tag by hand also publishes a release; if the version files disagree with the tag, the workflow bumps them on `main` afterwards.
 

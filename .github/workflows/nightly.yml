@@ -1,0 +1,48 @@
+name: Nightly
+
+# The full W3C OWL 2 test suite: all 350 approved DL / Direct-Semantics runs, in Functional-Style
+# Syntax and RDF/XML (CI gates on 44 of them). Fails on any wrong answer; declined runs and
+# timeouts are reported, not failed. Per-run results are kept as an artifact.
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  w3c-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build workspace
+        uses: leanprover/lean-action@v1
+        with:
+          auto-config: "false"
+          build: "true"
+          test: "false"
+          lint: "false"
+          use-mathlib-cache: "false"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Full W3C OWL 2 test suite
+        run: |
+          python3 benchmarks/w3c-owl2-conformance/run_w3c_suite.py \
+            --jobs "$(nproc)" --out w3c-suite-results.json
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: w3c-suite-results
+          path: w3c-suite-results.json
+          if-no-files-found: ignore

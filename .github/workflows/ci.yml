@@ -7,9 +7,18 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# A new push to the same branch or pull request cancels the run it supersedes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -36,6 +45,9 @@ jobs:
 
       - name: Trust check (no proof reasons about certified engines)
         run: python3 scripts/check_trust.py
+
+      - name: Documentation names exist in the code
+        run: python3 scripts/check_doc_names.py
 
       - name: W3C OWL 2 DL conformance gate
         run: python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py

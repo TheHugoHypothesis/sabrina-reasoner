@@ -20,9 +20,14 @@ on:
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
+# Read-only by default; only the jobs that publish or push get more.
+permissions:
+  contents: read
+
 jobs:
   version:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       ok: ${{ steps.check.outputs.ok }}
     steps:
@@ -48,8 +53,11 @@ jobs:
   publish:
     needs: [version, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
+      id-token: write       # build provenance
+      attestations: write
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -62,6 +70,13 @@ jobs:
           cd dist
           sha256sum sabrina-* > checksums.txt
           cat checksums.txt
+
+      # Signed SLSA provenance: `gh attestation verify <file> --repo <owner>/<repo>` checks that a
+      # binary was built by this workflow from the tagged commit.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/sabrina-*
 
       - name: Create GitHub release
         env:
@@ -77,6 +92,7 @@ jobs:
     needs: [version, publish]
     if: needs.version.outputs.ok == 'false'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:

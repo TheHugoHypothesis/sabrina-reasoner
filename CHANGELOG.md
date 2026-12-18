@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- **CI and releases:**
+  - Workflows run with read-only tokens by default; only the jobs that publish or push get write access.
+  - A new push cancels the CI run it supersedes, and every job has a time limit.
+  - Release binaries carry signed build provenance (`actions/attest-build-provenance`), checked with `gh attestation verify`.
+  - Dependabot proposes updates to the GitHub Actions weekly.
+  - A nightly workflow runs the full W3C OWL 2 test suite (350 runs).
+  - `scripts/check_doc_names.py`, run in CI, checks that the code names and paths quoted in README, ROADMAP, ARCHITECTURE and CLI_USAGE still exist.
+
 ## v1.4.10 (2026-12-18)
 
 ### Added

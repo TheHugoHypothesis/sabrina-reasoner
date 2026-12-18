@@ -18,9 +18,13 @@ on:
         required: false
         default: main
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: build (${{ matrix.target }})
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:

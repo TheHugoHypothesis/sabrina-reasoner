@@ -9,7 +9,7 @@ SABRINA is a Lean 4 OWL 2 DL and DL-safe SWRL reasoner. Every module builds with
 - **Materialization:** every written axiom is proved entailed. Sub-classes, types, same individuals, sub-object-properties and sub-data-properties are proved complete over the hierarchy facts of the input and the output (non-vacuous: `completeness_not_vacuous`) on every consistent rule-free run, and with DL-safe rules on the proved pipeline (exact grounding, `materializeDLSafeSWRL_sound_complete`) and on the certified CEGAR route (any grounding, `materializeCertified_sound_complete`). Property assertions are proved complete when the response says `assertions_complete: true`.
 - **Platforms:** release binaries for Linux x86_64, macOS arm64 and x86_64, and Windows x86_64, each tested in CI with the W3C gate.
 - **Benchmarks (60 s, 16 workers):** **1,854 / 1,920 (96.56%)** on the full ORE 2015 classification corpus (**1,852** Lean-verified), and **1,868 / 1,937** including 17 modern OBO releases (Konclude 0.7.0: 1,904 / 1,920 ORE; head-to-head: both 1,862, only SABRINA 6, only Konclude 55, neither 14).
-- **Gates:** `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, W3C conformance 44/44 (full approved suite: 350/350, 0 wrong, 347 Lean-verified), and `regression_gate.py` (15 canaries).
+- **Gates:** `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, `check_doc_names.py`, W3C conformance 44/44 (full approved suite: 350/350, 0 wrong, 347 Lean-verified), and `regression_gate.py` (15 canaries).
 
 ## Open gaps in the guarantee
 

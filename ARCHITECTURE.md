@@ -39,8 +39,9 @@ What is **not** trusted: everything under `Engines/`, every choice the `Strategy
 | `scripts/check_trust.py` | From every headline theorem and every Kernel theorem, it follows the statements of all constants reached and the proofs of all theorems reached. It fails if it reaches a theorem declared in a certified-engine module (`Engines/Coupled`), including the equation lemmas Lean generates when a proof unfolds an engine definition. A second pass checks that the full closure of every Kernel theorem, definitions included, contains nothing from `Engines/`, Procedures, Strategy, Services or CLI. Limitation: unfolding by `rfl` or `decide` leaves no constant behind and would escape this check. |
 | `scripts/regression_gate.py`, `benchmarks/w3c-owl2-conformance/run_w3c_conformance.py` | End-to-end answers on a fixed corpus and the W3C OWL 2 DL tests. |
 | `scripts/bump_version.py --check` | The version numbers in both lakefiles, `CITATION.cff` and the package README agree. |
+| `scripts/check_doc_names.py` | Every code name and path quoted in README, ROADMAP, ARCHITECTURE and CLI_USAGE still exists in the code (a word check: it catches renamed and deleted names, not wrong descriptions). |
 
-CI (`.github/workflows/ci.yml`) runs all of them, plus `lake build` and `lake build SabrinaTests`, on every push to `main` and every pull request.
+CI (`.github/workflows/ci.yml`) runs all of them except `regression_gate.py`, which needs the external benchmark corpus and runs locally, plus `lake build` and `lake build SabrinaTests`, on every push to `main` and every pull request. A new push cancels the run it supersedes. `nightly.yml` runs the full W3C OWL 2 test suite (350 runs) every night and fails on any wrong answer.
 
 ## The specification
 
