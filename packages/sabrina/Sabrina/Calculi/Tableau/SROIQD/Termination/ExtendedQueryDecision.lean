@@ -537,11 +537,11 @@ variable {D : DatatypeMap} (i : Interpretation D) (X : IRI)
   (htop : (topDataProperty == X) = false) (hbot : (bottomDataProperty == X) = false)
   (R : i.Object → i.Data → Prop)
 
-private theorem dp_withDataProp {r : IRI} (h : r ≠ X) (x : i.Object) (y : i.Data) :
+theorem dp_withDataProp {r : IRI} (h : r ≠ X) (x : i.Object) (y : i.Data) :
     (withDataProp i X htop hbot R).dataProperties r x y ↔ i.dataProperties r x y := by
   simp [beq_eq_false_iff_ne.mpr h]
 
-private theorem dataHolds_withDataProp (y : i.Data) (t : DataRange) :
+theorem dataHolds_withDataProp (y : i.Data) (t : DataRange) :
     dataHolds (withDataProp i X htop hbot R) y t ↔ dataHolds i y t := by
   induction t with
   | datatype _ | oneOf _ | restriction _ _ => exact Iff.rfl

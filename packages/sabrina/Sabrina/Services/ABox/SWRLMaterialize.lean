@@ -1,5 +1,6 @@
 import Sabrina.Services.ABox.MaterializeComplete
 import Sabrina.Services.Rules.SWRLReduction.LoweringTransfer
+import Sabrina.Services.Rules.SWRLReduction.SubDataRules
 
 /-!
 # Materialization with DL-safe SWRL rules
@@ -14,8 +15,9 @@ class), and writes the inferred axioms without the guard class.
 * every written axiom is entailed by the ontology with its rules;
 * the ontology and the written axioms, with the rules, entail every entailed `SubClassOf` and
   `ClassAssertion` over the materialized classes, every `SameIndividual`, every
-  `SubObjectPropertyOf`, and every `SubDataPropertyOf` whose sub-property the concrete grounding
-  does not read from (`SWRLCoreComplete`);
+  `SubObjectPropertyOf` and every `SubDataPropertyOf` (`SWRLCoreComplete`); a sub-data-property
+  pair whose sub-property a rule with data variables reads from is decided on `o` with the rules
+  (`SWRL.subDataRuleCheck`), since the lowering can miss it;
 * when `assertionsComplete = true`, every entailed property assertion is written
   (`SWRLAssertionsComplete`).
 
@@ -216,6 +218,25 @@ def swrlSigCovered (o L : Ontology) (decls : List EntityDecl) (guard? : Option I
   (collectNamedObjectProperties o decls).all ps.contains &&
   (namedDataProperties o decls).all ds.contains
 
+/-- Sub-data-property pairs the lowering can miss: the sub-property is read by a rule with data
+    variables (`concreteSourceProps`), and the lowering's pass did not find the pair. -/
+def swrlSubDataCands (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
+    (opts : MaterializeOptions) (subData : List Axiom) : List (IRI × IRI) :=
+  if !opts.includeSubDataProperties then [] else
+  let P := SWRL.concreteSourceProps o rules
+  let dps := namedDataProperties o decls
+  (dps.filter P.contains).flatMap fun r =>
+    (dps.filter fun s => s != r && !subData.contains (.subDataProperty r s)).map (r, ·)
+
+/-- The entailed pairs among `swrlSubDataCands`, each decided by `SWRL.subDataRuleCheck` on `o`
+    with the rules; `none` when one is undecided. -/
+def swrlSubDataExtra (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
+    (opts : MaterializeOptions) (subData : List Axiom) : Option (List Axiom) :=
+  let N := SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)
+  ((swrlSubDataCands o decls rules opts subData).mapM fun (r, s) =>
+    (SWRL.subDataRuleCheck o rules N r s).map fun (b : Bool) =>
+      cond b [Axiom.subDataProperty r s] []).map List.flatten
+
 /-- Materialization of `o` with DL-safe `rules`, through the guarded lowering. -/
 def materializeDLSafeSWRLPipeline (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
     (opts : MaterializeOptions := {}) (w : Nat := 8) (strategy : Strategy := {}) :
@@ -233,12 +254,14 @@ def materializeDLSafeSWRLPipeline (o : Ontology) (decls : List EntityDecl) (rule
                  materializedOntology := if opts.includeAsserted then o else [],
                  assertionsComplete := false }
         else
-          (subDataStep L decls opts w strategy).map fun subData =>
+          (subDataStep L decls opts w strategy).bind fun subData =>
             let out := selectSubProperties opts o (filterFreshInferred o
               (res.inferredAxioms ++ subData ++ L.filter isNamedFact) (swrlKeep guard?))
-            { consistent := true, assertedAxioms := o, inferredAxioms := out,
-              materializedOntology := if opts.includeAsserted then o ++ out else out,
-              assertionsComplete := res.assertionsComplete }
+            (swrlSubDataExtra o decls rules opts subData).map fun extra =>
+              let out' := out ++ extra
+              { consistent := true, assertedAxioms := o, inferredAxioms := out',
+                materializedOntology := if opts.includeAsserted then o ++ out' else out',
+                assertionsComplete := res.assertionsComplete }
 
 /-! ## 3. Specification -/
 
@@ -274,11 +297,9 @@ structure SWRLCoreComplete (N : List IRI) (opts : MaterializeOptions) (o : Ontol
         [.subObjectProperty (.named r) (.named s)] →
       EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules
         [.subObjectProperty (.named r) (.named s)]
-  /-- Over sub-properties the concrete grounding does not read from. -/
   subDataProperties :
     opts.includeSubDataProperties = true →
     ∀ r s, r ∈ namedDataProperties o decls → s ∈ namedDataProperties o decls → r ≠ s →
-      (SWRL.concreteSourceProps o rules).contains r = false →
       EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s] →
       EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules [.subDataProperty r s] ∧
         (opts.includeAllSubDataProperties = true → Axiom.subDataProperty r s ∈ o ++ out)
@@ -362,6 +383,45 @@ theorem dataQuiet_single {P : List IRI} {ax : Axiom} (h1 : SWRL.axiomDataOpen P 
   rw [List.mem_singleton.mp ha]
   exact ⟨h1, by simp [h2], by simp [h3]⟩
 
+theorem swrlSubDataExtra_spec {o : Ontology} {decls : List EntityDecl} {rules : List SWRLRule}
+    {opts : MaterializeOptions} {subData extra : List Axiom}
+    (h : swrlSubDataExtra o decls rules opts subData = some extra) :
+    let N := SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)
+    (∀ ax ∈ extra, EntailsWithRules realDatatypeMap realBuiltinSem N o rules [ax]) ∧
+    (opts.includeSubDataProperties = true →
+      ∀ r s, r ∈ namedDataProperties o decls → s ∈ namedDataProperties o decls → r ≠ s →
+        (SWRL.concreteSourceProps o rules).contains r = true →
+        Axiom.subDataProperty r s ∉ subData →
+        EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s] →
+        Axiom.subDataProperty r s ∈ extra) := by
+  intro N
+  unfold swrlSubDataExtra at h
+  obtain ⟨rows, hrows, rfl⟩ := Option.map_eq_some_iff.mp h
+  have hsp := Classifiers.mapM_some_spec _ rows hrows
+  constructor
+  · intro ax hax
+    obtain ⟨row, hrow, hax'⟩ := List.mem_flatten.mp hax
+    obtain ⟨⟨r, s⟩, -, hf⟩ := hsp.1 row hrow
+    obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp hf
+    cases b with
+    | false => simp at hax'
+    | true =>
+      simp only [cond_true, List.mem_singleton] at hax'
+      subst hax'
+      exact (SWRL.subDataRuleCheck_sound hb).mp rfl
+  · intro hinc r s hr hs hne hP hnot hent
+    have hc : (r, s) ∈ swrlSubDataCands o decls rules opts subData := by
+      unfold swrlSubDataCands
+      simp only [hinc, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.mem_flatMap,
+        List.mem_filter, List.mem_map]
+      refine ⟨r, ⟨hr, hP⟩, s, ⟨hs, ?_⟩, rfl⟩
+      simp [hnot, Ne.symm hne]
+    obtain ⟨row, hrow, hf⟩ := hsp.2 _ hc
+    obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp hf
+    have hbt := (SWRL.subDataRuleCheck_sound hb).mpr hent
+    subst hbt
+    exact List.mem_flatten.mpr ⟨_, hrow, by simp⟩
+
 /-- **Soundness and completeness of materialization with DL-safe SWRL rules** under
     `realDatatypeMap` and `realBuiltinSem`, over the individuals the rules range over. -/
 theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List EntityDecl}
@@ -407,7 +467,9 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
     exact ⟨fun _ hs => hE.1 hcons ((SWRL.lowered_sat_iff hL hx).mpr hs), fun hc => by cases hc⟩
   simp only [hcons, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
   obtain ⟨hsatL, hinf, hsub, htyp, hsame, hsubObj, hasr⟩ := hE.2 hcons
-  obtain ⟨subData, hsd, rfl⟩ := Option.map_eq_some_iff.mp h
+  obtain ⟨subData, hsd, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨extra, hext, rfl⟩ := Option.map_eq_some_iff.mp h
+  have hExt := swrlSubDataExtra_spec hext
   have hsdS := (subDataStep_spec hsatL hsd).1
   have hsdC := (subDataStep_spec hsatL hsd).2
   generalize hLd : SWRL.loweredOnt o guardAxs encAxs more = L' at *
@@ -427,6 +489,18 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
     rw [← hout] at hax
     exact mem_filterFreshInferred_keep (mem_selectSubProperties hax)
   dsimp only
+  have hMono : ∀ q, EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ out) rules [q] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N (o ++ (out ++ extra)) rules [q] := by
+    intro q hq i ⟨assign, hs, hr⟩
+    exact hq i ⟨assign, fun a ha => hs a (by
+      rcases List.mem_append.mp ha with h1 | h1
+      · exact List.mem_append_left _ h1
+      · exact List.mem_append_right _ (List.mem_append_left _ h1)), hr⟩
+  have hMemMono : ∀ q, q ∈ o ++ out → q ∈ o ++ (out ++ extra) := by
+    intro q hq
+    rcases List.mem_append.mp hq with h1 | h1
+    · exact List.mem_append_left _ h1
+    · exact List.mem_append_right _ (List.mem_append_left _ h1)
   -- written axioms are entailed by the lowering with them
   have hLift : ∀ q, SWRL.GuardFree g? q → axiomAnonDocs q = [] →
       Entails realDatatypeMap (L' ++ res0.inferredAxioms) [q] →
@@ -474,13 +548,15 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
   refine ⟨fun hf => (by cases hf), fun _ =>
     ⟨(SWRL.lowered_sat_iff hL hx).mp (hLd ▸ hsatL), fun ax hax => ?_, ⟨?_, ?_, ?_, ?_, ?_⟩,
       fun hAC => ⟨?_, ?_⟩⟩⟩
-  · obtain ⟨hr, hk⟩ := hOutMem ax hax
-    have hk' := swrlKeep_spec hk
-    exact SWRL.lowered_entails_sound hL hx hk'.1 hk'.2 (hLd ▸ hRawEnt ax hr)
+  · rcases List.mem_append.mp hax with hax | hax
+    · obtain ⟨hr, hk⟩ := hOutMem ax hax
+      have hk' := swrlKeep_spec hk
+      exact SWRL.lowered_entails_sound hL hx hk'.1 hk'.2 (hLd ▸ hRawEnt ax hr)
+    · exact hExt.1 ax hax
   · intro hopt a b ha hb hent
     have hL1 := hIn _ _ (SWRL.negate_named_sub a b) (SWRL.subWitness_quiet _ a b) hent
-    refine hLift _ (fun g hg => ?_) (by simp [axiomAnonDocs, classAnonDocs])
-      (hsub hopt a b (hcls a ha) (hcls b hb) hL1)
+    refine hMono _ (hLift _ (fun g hg => ?_) (by simp [axiomAnonDocs, classAnonDocs])
+      (hsub hopt a b (hcls a ha) (hcls b hb) hL1))
     have h1 := (hcls a ha).2 g hg
     have h2 := (hcls b hb).2 g hg
     simp [SWRL.axiomHasClass, SWRL.classExprHasClass, h1, h2]
@@ -490,43 +566,54 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
       simp [negateQueryAxiom, hasNoAnonIndsClassExpr]
     have hL1 := hIn _ _ hn (dataQuiet_single (by simp [SWRL.axiomDataOpen, SWRL.dataOpenIn])
       (by simp [SWRL.axiomDataValues, SWRL.classDataValues]) rfl) hent
-    refine hLift _ (fun g hg => ?_) (by simp [axiomAnonDocs, classAnonDocs, indAnonDocs])
-      (htyp hopt a c (hinds a ha) (hcls c hc) hL1)
+    refine hMono _ (hLift _ (fun g hg => ?_) (by simp [axiomAnonDocs, classAnonDocs, indAnonDocs])
+      (htyp hopt a c (hinds a ha) (hcls c hc) hL1))
     have h1 := (hcls c hc).2 g hg
     simp [SWRL.axiomHasClass, SWRL.classExprHasClass, h1]
   · intro hopt a b ha hb hne hent
     have hL1 := hIn _ _ rfl (dataQuiet_single rfl rfl rfl) hent
-    exact hLift _ (fun g _ => by simp [SWRL.axiomHasClass])
-      (by simp [axiomAnonDocs, indAnonDocs]) (hsame hopt a b (hinds a ha) (hinds b hb) hne hL1)
+    exact hMono _ (hLift _ (fun g _ => by simp [SWRL.axiomHasClass])
+      (by simp [axiomAnonDocs, indAnonDocs]) (hsame hopt a b (hinds a ha) (hinds b hb) hne hL1))
   · intro hopt r s hr hs hne hent
     have hL1 : Entails realDatatypeMap L' [.subObjectProperty (.named r) (.named s)] := by
       rw [← hLd]; exact SWRL.lowered_entails_subObject_complete hL hx hent
-    exact hLift _ (fun g _ => by simp [SWRL.axiomHasClass]) (by simp [axiomAnonDocs])
-      (hsubObj hopt r s (hprops r hr) (hprops s hs) hne hL1)
-  · intro hopt r s hr hs hne hP hent
-    have hL1 : Entails realDatatypeMap L' [.subDataProperty r s] := by
-      rw [← hLd]; exact SWRL.lowered_entails_subData_complete hL hx hP hent
-    have hm := hsdC hopt r s (hdps r hr) (hdps s hs) hne hL1
+    exact hMono _ (hLift _ (fun g _ => by simp [SWRL.axiomHasClass]) (by simp [axiomAnonDocs])
+      (hsubObj hopt r s (hprops r hr) (hprops s hs) hne hL1))
+  · intro hopt r s hr hs hne hent
     have hk : swrlKeep g? (.subDataProperty r s) = true := by
       simp [swrlKeep, SWRL.axiomHasClass, axiomAnonDocs]
-    have hr' : Axiom.subDataProperty r s ∈ raw := by
-      rw [← hraw]; exact List.mem_append_left _ (List.mem_append_right _ hm)
-    refine ⟨hLift _ (fun g _ => by simp [SWRL.axiomHasClass]) (by simp [axiomAnonDocs])
-      (fun J ⟨assign, hJ⟩ => hL1 J ⟨assign, fun a ha => hJ a (List.mem_append_left _ ha)⟩),
-      fun hall => ?_⟩
-    rcases List.mem_append.mp (filterFreshInferred_mem_or_asserted (asserted := o) hr' hk)
-      with ho | hf
-    · exact List.mem_append_left _ ho
-    · exact List.mem_append_right _ (by
-        rw [← hout]; exact selectSubProperties_preserves_allSubData hall hf)
+    by_cases hm : Axiom.subDataProperty r s ∈ subData
+    · have hL1 : Entails realDatatypeMap L' [.subDataProperty r s] := hsdS _ hm
+      have hr' : Axiom.subDataProperty r s ∈ raw := by
+        rw [← hraw]; exact List.mem_append_left _ (List.mem_append_right _ hm)
+      refine ⟨hMono _ (hLift _ (fun g _ => by simp [SWRL.axiomHasClass]) (by simp [axiomAnonDocs])
+        (fun J ⟨assign, hJ⟩ => hL1 J ⟨assign, fun a ha => hJ a (List.mem_append_left _ ha)⟩)),
+        fun hall => hMemMono _ ?_⟩
+      rcases List.mem_append.mp (filterFreshInferred_mem_or_asserted (asserted := o) hr' hk)
+        with ho | hf
+      · exact List.mem_append_left _ ho
+      · exact List.mem_append_right _ (by
+          rw [← hout]; exact selectSubProperties_preserves_allSubData hall hf)
+    · cases hP : (SWRL.concreteSourceProps o rules).contains r
+      · exfalso
+        have hL1 : Entails realDatatypeMap L' [.subDataProperty r s] := by
+          rw [← hLd]; exact SWRL.lowered_entails_subData_complete hL hx hP hent
+        exact hm (hsdC hopt r s (hdps r hr) (hdps s hs) hne hL1)
+      · have he := hExt.2 hopt r s hr hs hne hP hm hent
+        have hmem : Axiom.subDataProperty r s ∈ o ++ (out ++ extra) :=
+          List.mem_append_right _ (List.mem_append_right _ he)
+        refine ⟨fun i ⟨assign, hsI, _⟩ => ⟨assign, fun a ha => ?_⟩, fun _ => hmem⟩
+        rw [List.mem_singleton.mp ha]
+        exact hsI _ hmem
   · intro hopt r a b hr ha hb hent
     have hL1 := hIn _ _ rfl (dataQuiet_single rfl rfl rfl) hent
-    exact hMemLift _ rfl (by simp [swrlKeep, SWRL.axiomHasClass, axiomAnonDocs, indAnonDocs]) rfl rfl
+    exact hMemMono _ <| hMemLift _ rfl
+      (by simp [swrlKeep, SWRL.axiomHasClass, axiomAnonDocs, indAnonDocs]) rfl rfl
       ((hasr hAC).1 hopt r a b (hprops r hr) (hinds a ha) (hinds b hb) hL1)
   · intro hopt dp a v x hdp ha hlex hent
     have hL1 := hIn _ _ rfl (dataQuiet_single rfl rfl rfl) hent
     obtain ⟨l, hl, hm⟩ := (hasr hAC).2 hopt dp a v x (hdps dp hdp) (hinds a ha) hlex hL1
-    exact ⟨l, hl, hMemLift _ rfl (by simp [swrlKeep, SWRL.axiomHasClass, axiomAnonDocs, indAnonDocs])
-      rfl rfl hm⟩
+    exact ⟨l, hl, hMemMono _ (hMemLift _ rfl
+      (by simp [swrlKeep, SWRL.axiomHasClass, axiomAnonDocs, indAnonDocs]) rfl rfl hm)⟩
 
 end Sabrina.OWL2.Materialize

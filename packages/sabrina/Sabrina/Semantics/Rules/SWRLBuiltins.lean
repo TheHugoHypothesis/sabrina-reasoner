@@ -1041,6 +1041,22 @@ theorem realBuiltinSem_objects_irrel (i : Interpretation realDatatypeMap)
   unfold realBuiltinSem stringFacetRelation
   rcases vs with _ | ⟨x, _ | ⟨y, _ | _⟩⟩ <;> simp
 
+/-- Built-ins read only data values: interpreting anonymous individuals changes none. -/
+theorem realBuiltinSem_withAnonymous_irrel (i : Interpretation realDatatypeMap)
+    (a : String → String → i.Object) (b : IRI) (vs : List i.Data) :
+    realBuiltinSem (i.withAnonymous a) b vs ↔ realBuiltinSem i b vs := by
+  unfold realBuiltinSem stringFacetRelation
+  rcases vs with _ | ⟨x, _ | ⟨y, _ | _⟩⟩ <;> simp [Interpretation.withAnonymous]
+
+/-- Built-ins read only data values: changing the data properties changes none. -/
+theorem realBuiltinSem_dataProps_irrel (i : Interpretation realDatatypeMap)
+    (props : IRI → i.Object → i.Data → Prop) (hT : ∀ x y, props topDataProperty x y)
+    (hB : ∀ x y, ¬ props bottomDataProperty x y) (b : IRI) (vs : List i.Data) :
+    realBuiltinSem { i with dataProperties := props, topDataExt := hT, bottomDataExt := hB }
+      b vs ↔ realBuiltinSem i b vs := by
+  unfold realBuiltinSem stringFacetRelation
+  rcases vs with _ | ⟨x, _ | ⟨y, _ | _⟩⟩ <;> simp
+
 private def comparisonArgs : List DArg → Option (IRI × Literal × Bool)
   | [.var v, .lit l] => some (v, l, false)
   | [.lit l, .var v] => some (v, l, true)
