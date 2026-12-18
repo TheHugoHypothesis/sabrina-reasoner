@@ -19,6 +19,7 @@ import Sabrina.Services.ABox.CoupledMaterialize
 import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Services.ABox.MaterializeComplete
 import Sabrina.Services.ABox.SWRLMaterialize
+import Sabrina.Services.ABox.MaterializeCertify
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
@@ -1445,6 +1446,30 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
         ("assertions_complete", toJson res.assertionsComplete),
         -- `Materialize.materializeDLSafeSWRL_sound_complete` (`SWRLCoreComplete`).
         ("core_complete", toJson true),
+        ("swrl_rules", toJson closure.rules.length),
+        ("scope", scope)]
+      let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+      return (0, withStrategy strategy (response "MATERIALIZED" true fields), some rendered)
+    -- Any concrete grounding: the certified CEGAR materialization
+    -- (`MaterializeCertify.materializeCertified_sound_complete`).
+    if let some res := Observability.timed "materialize.swrl_certified"
+        (fun _ => MaterializeCertify.materializeCertified closure.ontology closure.declarations
+          closure.rules opts numWorkers strategy)
+        (fun r => [("answered", .bool r.isSome)]) then
+      let finalOnt := if opts.includeAsserted then closure.ontology ++ res.inferredAxioms else res.inferredAxioms
+      let finalRules := if opts.includeAsserted then closure.rules else []
+      let rendered := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt
+        closure.declarations closure.annotationAxioms finalOnt closure.prefixes
+        closure.ontologyIRI closure.versionIRI finalRules) (fun t => [("bytes", .nat t.utf8ByteSize)])
+      let base := [
+        ("consistent", toJson true),
+        ("output_format", toJson fmt.name),
+        ("asserted_axioms", toJson closure.ontology.length),
+        ("inferred_axioms", toJson res.inferredAxioms.length),
+        ("total_axioms", toJson finalOnt.length),
+        ("assertions_complete", toJson false),
+        ("core_complete", toJson true),
+        ("rule_reduction", toJson "certified-cegar"),
         ("swrl_rules", toJson closure.rules.length),
         ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
