@@ -266,20 +266,41 @@ private def usesReal (p : Problem) : Bool :=
 def declaredNamedInds (decls : List EntityDecl) : List IRI :=
   SWRL.declaredInds decls
 
+/-- Consistency where the rules' concrete grounding is inexact. `none`: grounding is exact, or
+    the profile is `bounded-successor` or a rule has a temporal built-in (no official semantics),
+    so the lowering's verdict stands. Otherwise the data-value CEGAR check's answer
+    (`decideWithSWRLDataCegar_sound`): `some (some b)` decided, `some none` undecided. The lowering
+    grounds data variables only on candidate literals, so its inconsistent verdicts hold but a
+    consistent one is unproved. -/
+def inexactConsistency (closure : ResolvedOFNClosure) (swrlProfile : SWRLProfile) :
+    Option (Option Bool) :=
+  if closure.rules.isEmpty || swrlProfile == .boundedSuccessor ||
+      SWRL.concreteGroundingExact closure.ontology closure.rules ||
+      closure.rules.any SWRL.SWRLRule.hasTemporalBuiltin then none
+  else if !SWRL.rulesRealSafeBuiltins closure.rules then some none
+  else some (Observability.timed "consistency.swrl_data_cegar"
+    (fun _ => match SWRL.decideWithSWRLDataCegar? closure.ontology
+        (SWRL.collectNamedIndividuals closure.ontology closure.rules
+          (declaredNamedInds closure.declarations)) closure.rules with
+      | .ok (some b, _) => some b
+      | _ => none)
+    (fun r => [("decided", .bool r.isSome)]))
+
+/-- Whether a consistent verdict of the lowering must give way to `UNKNOWN`: DL-safe rules,
+    inexact grounding, and the data-value CEGAR check left consistency undecided. -/
+def consistencyUnproved (swrlProfile : SWRLProfile) (ic : Option (Option Bool)) : Bool :=
+  swrlProfile == .dlSafe && ic == some none
+
+/-- The reason given with `UNKNOWN` when `consistencyUnproved` holds. -/
+def consistencyUnprovedReason : String :=
+  "the concrete grounding of the rules is not exact and the data-value check did not decide consistency"
+
 /-- Whether the data-value CEGAR check proves the closure inconsistent, where concrete grounding
     is inexact. The services decide over a lowering that grounds data variables only on candidate
     literals; it can miss rule instances, so its consistent verdicts are unproved there, while
     `decideWithSWRLDataCegar_sound` makes this answer exact. -/
 def cegarRefutesInexact (closure : ResolvedOFNClosure) (swrlProfile : SWRLProfile) : Bool :=
-  !closure.rules.isEmpty && swrlProfile != .boundedSuccessor &&
-  !SWRL.concreteGroundingExact closure.ontology closure.rules &&
-  SWRL.rulesRealSafeBuiltins closure.rules &&
-  !closure.rules.any SWRL.SWRLRule.hasTemporalBuiltin &&
-  match SWRL.decideWithSWRLDataCegar? closure.ontology
-      (SWRL.collectNamedIndividuals closure.ontology closure.rules
-        (declaredNamedInds closure.declarations)) closure.rules with
-  | .ok (some false, _) => true
-  | _ => false
+  inexactConsistency closure swrlProfile == some (some false)
 
 def lowerClosureSWRL (closure : ResolvedOFNClosure) (extraInds : List IRI := [])
     (extraForbidden : List IRI := []) :
@@ -722,10 +743,18 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
         ((("decision_basis", toJson "sroiqd-swrl-data-cegar-v1") :: context) ++ exactProf))
     -- Undecided: the routes below ground data variables on candidate literals and can miss an
     -- inconsistency, so rule it out with the exact consistency check first.
-    if cegarRefutesInexact closure opts.swrlProfile then
+    let ic := inexactConsistency closure opts.swrlProfile
+    if ic == some (some false) then
       return (0, responseSQWRL nSQWRL "INCONSISTENT_ONTOLOGY" true
         ((("decision_basis", toJson "sroiqd-swrl-data-cegar-v1") :: context) ++
           withDataCegarExact profileFields closure qAx.realFree))
+    -- Consistency undecided: only the lowering's positive verdicts hold (fewer rule instances
+    -- only weaken the ontology); a negative one becomes `UNKNOWN`.
+    if consistencyUnproved opts.swrlProfile ic then
+      let r := fallback "" context
+      let v := (r.2.getObjValAs? String "verdict").toOption.getD ""
+      if v == "ENTAILED" || v == "INCONSISTENT_ONTOLOGY" then return r
+      return (2, response "UNKNOWN" false (("reason", toJson consistencyUnprovedReason) :: context))
   -- Rules without limits: the fast DL-safe check decides each consistency of the reduction
   -- exactly as for consistency requests; the full pipeline runs only when it is undecided.
   if hasRules && allowExact then
@@ -1095,10 +1124,16 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       -- consistent verdict is unproved; the data-value CEGAR check decides consistency exactly
       -- (`decideWithSWRLDataCegar_sound`). An inconsistent verdict needs no check: fewer rule
       -- instances only weaken the ontology.
-      if hier.consistent && cegarRefutesInexact closure swrlProfile then
-        let cls := Classification.collectNamedClasses closure.ontology closure.declarations
-        return encodeWith (withDataCegarExact profileFields closure) (SWRL.inconsistentOver cls)
-          "swrl-data-cegar"
+      if hier.consistent then
+        let ic := inexactConsistency closure swrlProfile
+        if ic == some (some false) then
+          let cls := Classification.collectNamedClasses closure.ontology closure.declarations
+          return encodeWith (withDataCegarExact profileFields closure) (SWRL.inconsistentOver cls)
+            "swrl-data-cegar"
+        if consistencyUnproved swrlProfile ic then
+          return (2, response "UNKNOWN" false
+            [("reason", toJson consistencyUnprovedReason), ("swrl_rules", toJson closure.rules.length),
+              ("scope", scope)])
       let (rc, json) := encode hier engine
       if verified then return (rc, json)
       else
@@ -1369,7 +1404,12 @@ def runRealize (j : Json) (cliStrict : Bool := false)
     | none => Classifiers.realizeOntologyFastRuntime ont closure.declarations (auxiliaryClass? := guardCls?)
   match real? with
   | some real =>
-    if real.consistent && cegarRefutesInexact closure swrlProfile then
+    let ic := if real.consistent then inexactConsistency closure swrlProfile else none
+    if consistencyUnproved swrlProfile ic then
+      return (2, response "UNKNOWN" false
+        [("reason", toJson consistencyUnprovedReason), ("swrl_rules", toJson closure.rules.length),
+          ("scope", scope)])
+    if ic == some (some false) then
       let real : Classification.RealizationResult := { consistent := false, individuals := [], entries := [] }
       let base := [("realization", encodeRealization real), ("swrl_rules", toJson closure.rules.length),
         ("scope", scope)]
@@ -1512,7 +1552,12 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       let base := [("consistent", toJson false), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
-    if cegarRefutesInexact closure swrlProfile then
+    let ic := inexactConsistency closure swrlProfile
+    if consistencyUnproved swrlProfile ic then
+      return (2, response "UNKNOWN" false
+        [("reason", toJson consistencyUnprovedReason), ("swrl_rules", toJson closure.rules.length),
+          ("scope", scope)], none)
+    if ic == some (some false) then
       let base := [("consistent", toJson false), ("swrl_rules", toJson closure.rules.length),
         ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
@@ -1727,7 +1772,12 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
       return (2, response "UNSUPPORTED" false [("reason", toJson "ontology outside exact justification fragment"), ("scope", scope)])
     | some res =>
       -- The lowering found no inconsistency, but the exact check does: shrink against it.
-      if !res.inconsistent && cegarRefutesInexact closure swrlProfile then
+      let ic := if res.inconsistent then none else inexactConsistency closure swrlProfile
+      if consistencyUnproved swrlProfile ic then
+        return (2, response "UNKNOWN" false
+          [("reason", toJson consistencyUnprovedReason), ("swrl_rules", toJson closure.rules.length),
+            ("scope", scope)])
+      if ic == some (some false) then
         let refuted := fun (c : ResolvedOFNClosure) =>
           match SWRL.decideWithSWRLDataCegar? c.ontology
               (SWRL.collectNamedIndividuals c.ontology c.rules (declaredNamedInds c.declarations))
@@ -1790,6 +1840,10 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
         match entailsQ closure with
         | .ok e => pure e
         | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("query", toJson qText), ("scope", scope)])
+      -- Not entailed by the lowering, with consistency undecided: the ontology may be inconsistent.
+      if !entailed && consistencyUnproved swrlProfile (inexactConsistency closure swrlProfile) then
+        return (2, response "UNKNOWN" false [("reason", toJson consistencyUnprovedReason),
+          ("query", toJson qText), ("scope", scope)])
       let verdict := if entailed then "EXPLAINED" else "NOT_ENTAILED"
       let (count, justs) ← if !bounded then
           pure (res.justifications.length, encodeJustifications res.justifications prov guardCls?)

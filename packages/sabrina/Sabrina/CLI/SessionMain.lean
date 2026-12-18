@@ -214,6 +214,18 @@ private def withAnswerSemantics (st : SessionState) (cmd : String)
     resp.mergeObj (Json.mkObj extra)
   else
     let isDataCegar := (resp.getObjValAs? String "mode").toOption == some "sroiqd-swrl-data-cegar"
+    let verdict := (resp.getObjValAs? String "verdict").toOption.getD ""
+    -- A verdict that needs a consistent ontology, from the lowering, while consistency is
+    -- undecided under inexact grounding (`OFNQuery.consistencyUnproved`): no answer.
+    if !isDataCegar &&
+        ["SATISFIABLE", "REFUTED", "SENTENCE_INDEPENDENT", "NOT_ENTAILED"].contains verdict &&
+        OFNQuery.consistencyUnproved st.swrlProfile
+          (OFNQuery.inexactConsistency (activeClosure st) st.swrlProfile) then
+      Json.mkObj ([("ok", toJson true), ("cmd", toJson cmd), ("verdict", toJson "UNKNOWN"),
+        ("reason", toJson OFNQuery.consistencyUnprovedReason)] ++
+        (match obj.get? "ofn" with | some q => [("query", q)] | none => []) ++
+        answerSemantics st cmd obj false ++ [("lean_verified", toJson false)])
+    else
     resp.mergeObj (Json.mkObj (answerSemantics st cmd obj isDataCegar))
 
 private def renderSessionJust (prov : List (Axiom × SWRL.SWRLRule)) (guardCls? : Option IRI)
@@ -713,7 +725,12 @@ private def handleClassify (st : SessionState) : Json :=
     | .ok c =>
       match OFNQuery.classifyResolvedWithRules c st.workers false st.strategy st.swrlProfile with
       | .ok (h, engine) =>
-        let refuted := h.consistent && OFNQuery.cegarRefutesInexact c st.swrlProfile
+        let ic := if h.consistent then OFNQuery.inexactConsistency c st.swrlProfile else none
+        if OFNQuery.consistencyUnproved st.swrlProfile ic then
+        Json.mkObj [("ok", toJson true), ("cmd", toJson "classify"), ("verdict", toJson "UNKNOWN"),
+          ("lean_verified", toJson false), ("reason", toJson OFNQuery.consistencyUnprovedReason)]
+        else
+        let refuted := ic == some (some false)
         let (h, engine) := if refuted then
             (SWRL.inconsistentOver (Classification.collectNamedClasses c.ontology c.declarations),
               "swrl-data-cegar")
@@ -741,7 +758,8 @@ private def handleRealize (st : SessionState) : Json :=
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "realize"), ("lean_verified", toJson false), ("error", toJson err)]
     | .ok (ont, _, guardCls?, _, c) =>
-      if OFNQuery.cegarRefutesInexact c st.swrlProfile then
+      let ic := OFNQuery.inexactConsistency c st.swrlProfile
+      if ic == some (some false) then
         Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "realize"),
           ("verdict", toJson "INCONSISTENT_ONTOLOGY"), ("lean_verified", toJson true),
@@ -757,6 +775,10 @@ private def handleRealize (st : SessionState) : Json :=
         | none => Classifiers.realizeOntologyFastRuntime ont st.declarations st.workers (auxiliaryClass? := guardCls?)
       match real? with
       | some r =>
+        if r.consistent && OFNQuery.consistencyUnproved st.swrlProfile ic then
+        Json.mkObj [("ok", toJson true), ("cmd", toJson "realize"), ("verdict", toJson "UNKNOWN"),
+          ("lean_verified", toJson false), ("reason", toJson OFNQuery.consistencyUnprovedReason)]
+        else
         Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "realize"),
           ("verdict", toJson (if r.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY")),
@@ -792,7 +814,11 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
     match Justification.explainInconsistencyRuntime ont maxJ with
     | some res =>
       -- The lowering found no inconsistency, but the exact check does: shrink against it.
-      if !res.inconsistent && OFNQuery.cegarRefutesInexact c st.swrlProfile then
+      let ic := if res.inconsistent then none else OFNQuery.inexactConsistency c st.swrlProfile
+      if OFNQuery.consistencyUnproved st.swrlProfile ic then
+        return Json.mkObj [("ok", toJson true), ("cmd", toJson "explain"), ("verdict", toJson "UNKNOWN"),
+          ("lean_verified", toJson false), ("reason", toJson OFNQuery.consistencyUnprovedReason)]
+      if ic == some (some false) then
         let refuted := fun (c' : ResolvedOFNClosure) =>
           match SWRL.decideWithSWRLDataCegar? c'.ontology
               (SWRL.collectNamedIndividuals c'.ontology c'.rules (SWRL.declaredInds c'.declarations))

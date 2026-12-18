@@ -396,7 +396,7 @@ Every `sabrina-query` response includes `"verdict"` and `"lean_verified"` (sessi
 | `INCONSISTENT_ONTOLOGY` | The ontology has no model (unsatisfiable). |
 | `EXPLAINED` | Minimal justification(s) computed for inconsistency or entailment. |
 | `NOT_ENTAILED` | With `--explain --query`: the queried axiom is not entailed. |
-| `UNKNOWN` | Undecided: a SROIQ(D) search with user-given limits (`max_worlds` / `max_steps`) in `sabrina-ofn-query-v1` or `sabrina-session` ran out. Not a certified answer. |
+| `UNKNOWN` | Undecided: a SROIQ(D) search with user-given limits (`max_worlds` / `max_steps`) in `sabrina-ofn-query-v1` or `sabrina-session` ran out; or, with `dl-safe` rules whose concrete grounding is not exact, the data-value check did not decide consistency, so no answer that needs a consistent ontology is given (`reason` says so; entailed and inconsistent verdicts are still returned). Not a certified answer. |
 | `REJECTED` | An engine produced evidence that the Kernel checker refused; nothing is reported as true. Please report it. (`REJECTED_CERTIFICATE` in `sabrina-data-consistency-v1`: a supplied certificate failed.) |
 | `UNSUPPORTED` | Parse error, invalid flag or profile, strict-profile violation, a built-in without semantics in the chosen SWRL profile, or input outside the admitted fragment (check `"reason"`). |
 
