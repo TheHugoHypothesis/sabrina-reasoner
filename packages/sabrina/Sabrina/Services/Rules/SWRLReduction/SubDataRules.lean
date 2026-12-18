@@ -8,8 +8,9 @@ import Sabrina.Semantics.Rules.DataRelabel
 A data value cannot be named, so `o` with the rules does not entail `SubDataPropertyOf(r s)`
 exactly when, for a data property `dF` that neither `o` nor the rules mention, the branch
 `dF ⊑ r`, `DisjointDataProperties(dF s)`, `_:u : ∃dF.rdfs:Literal` has a model with `o` and the
-rules (`subDataRuleBranch_sat_iff`), for an anonymous `_:u` of a document `o` does not use and rules
-without anonymous individuals (`ruleNoAnon`). An anonymous individual is not named, so the
+rules (`subDataRuleBranch_sat_iff`), for an anonymous `_:u` of a document that neither `o` nor the
+rules use (`freshRuleAnonDoc`); a rule depends only on the anonymous individuals it names
+(`satisfiesDLSafeRule_withAnonymous_agree`). An anonymous individual is not named, so the
 individuals the rules range over do not change. `subDataRuleCheck` decides the branch with the data-value CEGAR check
 (`decideWithSWRLDataCegar_sound`), which is exact without concrete grounding.
 -/
@@ -99,6 +100,96 @@ theorem satisfiesDLSafeRule_withAnonymous {N : List IRI} {rl : SWRLRule} (h : ru
 
 end WithAnonymous
 
+/-! ### Rules naming anonymous individuals -/
+
+def iargAnonDocs : IArg → List String
+  | .ind a => indAnonDocs a
+  | .var _ => []
+
+/-- The documents of the anonymous individuals an atom names. -/
+def atomAnonDocs : SWRLAtom → List String
+  | .classAtom c a => classAnonDocs c ++ iargAnonDocs a
+  | .objectPropertyAtom _ a b | .sameIndividualAtom a b | .differentIndividualsAtom a b =>
+    iargAnonDocs a ++ iargAnonDocs b
+  | .dataPropertyAtom _ a _ => iargAnonDocs a
+  | _ => []
+
+def ruleAnonDocs (rl : SWRLRule) : List String := (rl.body ++ rl.head).flatMap atomAnonDocs
+
+theorem evalIArg_withAnonymous_agree {dm : DatatypeMap} (i : Interpretation dm)
+    {a1 a2 : String → String → i.Object} (σI : IRI → i.Object) {x : IArg}
+    (hag : ∀ d ∈ iargAnonDocs x, ∀ loc, a1 d loc = a2 d loc) :
+    evalIArg (i.withAnonymous a1) σI x = evalIArg (i.withAnonymous a2) σI x := by
+  cases x with
+  | var => rfl
+  | ind a => cases a with
+    | named => rfl
+    | anonymous d l => exact hag d (by simp [iargAnonDocs, indAnonDocs]) l
+
+/-- An atom depends only on the anonymous individuals it names. -/
+theorem atomHolds_withAnonymous_agree (i : Interpretation realDatatypeMap)
+    {a1 a2 : String → String → i.Object} (σI : IRI → i.Object) (σD : IRI → i.Data)
+    {a : SWRLAtom} (hag : ∀ d ∈ atomAnonDocs a, ∀ loc, a1 d loc = a2 d loc) :
+    atomHolds realBuiltinSem (i.withAnonymous a1) σI σD a ↔
+      atomHolds realBuiltinSem (i.withAnonymous a2) σI σD a := by
+  have l : ∀ {u v : List String}, (∀ d ∈ u ++ v, ∀ loc, a1 d loc = a2 d loc) →
+      (∀ d ∈ u, ∀ loc, a1 d loc = a2 d loc) ∧ (∀ d ∈ v, ∀ loc, a1 d loc = a2 d loc) :=
+    fun h => ⟨fun d hd => h d (List.mem_append_left _ hd), fun d hd => h d (List.mem_append_right _ hd)⟩
+  cases a with
+  | classAtom c x =>
+    simp only [atomHolds, evalIArg_withAnonymous_agree i σI (l hag).2]
+    exact classHolds_withAnonymous_agree i _ (l hag).1
+  | dataRangeAtom d x =>
+    exact (RealTransferFull.dataHolds_withAnonymous i a1 _ d).trans
+      (RealTransferFull.dataHolds_withAnonymous i a2 _ d).symm
+  | objectPropertyAtom r x y =>
+    simp only [atomHolds, evalIArg_withAnonymous_agree i σI (l hag).1,
+      evalIArg_withAnonymous_agree i σI (l hag).2]
+    cases r <;> exact Iff.rfl
+  | dataPropertyAtom p x y =>
+    simp only [atomHolds, evalIArg_withAnonymous_agree i σI hag]; exact Iff.rfl
+  | sameIndividualAtom x y =>
+    simp only [atomHolds, evalIArg_withAnonymous_agree i σI (l hag).1,
+      evalIArg_withAnonymous_agree i σI (l hag).2]; exact Iff.rfl
+  | differentIndividualsAtom x y =>
+    simp only [atomHolds, evalIArg_withAnonymous_agree i σI (l hag).1,
+      evalIArg_withAnonymous_agree i σI (l hag).2]; exact Iff.rfl
+  | builtinAtom b args =>
+    exact (realBuiltinSem_withAnonymous_irrel i a1 b _).trans
+      (realBuiltinSem_withAnonymous_irrel i a2 b _).symm
+
+/-- **A rule depends only on the anonymous individuals it names.** -/
+theorem satisfiesDLSafeRule_withAnonymous_agree {N : List IRI} {rl : SWRLRule}
+    (i : Interpretation realDatatypeMap) {a1 a2 : String → String → i.Object}
+    (hag : ∀ d ∈ ruleAnonDocs rl, ∀ loc, a1 d loc = a2 d loc) :
+    satisfiesDLSafeRule realBuiltinSem N (i.withAnonymous a1) rl ↔
+      satisfiesDLSafeRule realBuiltinSem N (i.withAnonymous a2) rl := by
+  have hat : ∀ a ∈ rl.body ++ rl.head, ∀ d ∈ atomAnonDocs a, ∀ loc, a1 d loc = a2 d loc :=
+    fun a ha d hd => hag d (List.mem_flatMap.mpr ⟨a, ha, hd⟩)
+  unfold satisfiesDLSafeRule
+  exact forall_congr' fun σI => forall_congr' fun σD => imp_congr Iff.rfl
+    (imp_congr (forall₂_congr fun a ha =>
+        atomHolds_withAnonymous_agree i σI σD (hat a (List.mem_append_left _ ha)))
+      (forall₂_congr fun a ha =>
+        atomHolds_withAnonymous_agree i σI σD (hat a (List.mem_append_right _ ha))))
+
+/-- An anonymous document that neither `o` nor the rules use. -/
+def freshRuleAnonDoc (o : Ontology) (rules : List SWRLRule) : String :=
+  freshAnonDoc (o ++ (rules.flatMap ruleAnonDocs).map fun d =>
+    .classAssertion (.named thing) (.anonymous d ""))
+
+theorem freshRuleAnonDoc_spec (o : Ontology) (rules : List SWRLRule) :
+    freshRuleAnonDoc o rules ∉ ontAnonDocs o ∧
+      ∀ rl ∈ rules, freshRuleAnonDoc o rules ∉ ruleAnonDocs rl := by
+  have h := freshAnonDoc_not_mem (o ++ (rules.flatMap ruleAnonDocs).map fun d =>
+    Axiom.classAssertion (.named thing) (.anonymous d ""))
+  unfold freshRuleAnonDoc
+  generalize freshAnonDoc _ = d at h ⊢
+  simp only [ontAnonDocs, List.flatMap_append, List.mem_append, not_or] at h
+  refine ⟨h.1, fun rl hrl hd => h.2 ?_⟩
+  simp only [List.mem_flatMap, List.mem_map]
+  exact ⟨_, ⟨d, ⟨rl, hrl, hd⟩, rfl⟩, by simp [axiomAnonDocs, classAnonDocs, indAnonDocs]⟩
+
 section WithDataProp
 
 variable (i : Interpretation realDatatypeMap) (X : IRI)
@@ -165,7 +256,7 @@ theorem freshSubDataRuleProp_spec (o : Ontology) (rules : List SWRLRule) (r s : 
     witness property has a model with `o` and the rules.** -/
 theorem subDataRuleBranch_sat_iff {o : Ontology} {rules : List SWRLRule} {N : List IRI}
     {d r s dF : IRI} (hf : dF ∉ dataPropAvoid o r s) (hfr : ∀ rl ∈ rules, dF ∉ ruleDataPropIRIs rl)
-    (hd : d ∉ ontAnonDocs o) (hna : ∀ rl ∈ rules, ruleNoAnon rl = true) :
+    (hd : d ∉ ontAnonDocs o) (hdr : ∀ rl ∈ rules, d ∉ ruleAnonDocs rl) :
     SatisfiableWithRules realDatatypeMap realBuiltinSem N (subDataRuleBranch d dF r s ++ o) rules ↔
       ¬ EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s] := by
   classical
@@ -237,7 +328,13 @@ theorem subDataRuleBranch_sat_iff {o : Ontology} {rules : List SWRLRule} {N : Li
         exact (axiomHolds_withDataProp_of_fresh i' dF htop' hbot' _ fun hx =>
           ho (List.mem_flatMap.mpr ⟨ax, hob, hx⟩)).mpr (hso ax hob)
     · intro rl hrl
-      refine (satisfiesDLSafeRule_withAnonymous (hna rl hrl) j asg).mpr ?_
+      have hag : ∀ d' ∈ ruleAnonDocs rl, ∀ loc,
+          asg d' loc = (fun d' l => j.individuals (.anonymous d' l)) d' loc := by
+        intro d' hd' loc
+        have hne : d' ≠ d := fun he => hdr rl hrl (he ▸ hd')
+        simp only [asg, hne, ↓reduceIte]
+      refine (satisfiesDLSafeRule_withAnonymous_agree j hag).mpr ?_
+      rw [Interpretation.withAnonymous_self']
       exact (satisfiesDLSafeRule_withDataProp i' dF htop' hbot' _ (hfr rl hrl)).mpr (hro rl hrl)
 
 /-- Decide `SubDataPropertyOf(r s)` for `o` with the rules on the open-value branch: `some true`
@@ -245,8 +342,8 @@ theorem subDataRuleBranch_sat_iff {o : Ontology} {rules : List SWRLRule} {N : Li
     decide. -/
 def subDataRuleCegarCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
     Option Bool :=
-  let o' := subDataRuleBranch (freshAnonDoc o) (freshSubDataRuleProp o rules r s) r s ++ o
-  if !(Ontology.realFree o' && rulesRealSafeBuiltins rules && rules.all ruleNoAnon) then none else
+  let o' := subDataRuleBranch (freshRuleAnonDoc o rules) (freshSubDataRuleProp o rules r s) r s ++ o
+  if !(Ontology.realFree o' && rulesRealSafeBuiltins rules) then none else
   match decideWithSWRLDataCegar? o' N rules with
   | .ok (some b, _) => some !b
   | _ => none
@@ -264,10 +361,10 @@ theorem subDataRuleCegarCheck_sound {o : Ontology} {rules : List SWRLRule} {N : 
   · rename_i b0 w hd
     simp only [Option.some.injEq] at h
     subst h
-    have hdec := decideWithSWRLDataCegar_sound hok.1.1 hok.1.2 hd
+    have hdec := decideWithSWRLDataCegar_sound hok.1 hok.2 hd
     obtain ⟨hf, hfr⟩ := freshSubDataRuleProp_spec o rules r s
-    have hiff := subDataRuleBranch_sat_iff (N := N) hf hfr (freshAnonDoc_not_mem o)
-      hok.2
+    have hiff := subDataRuleBranch_sat_iff (N := N) hf hfr (freshRuleAnonDoc_spec o rules).1
+      (freshRuleAnonDoc_spec o rules).2
     cases b0 with
     | true =>
       simp only [Bool.not_true, Bool.false_eq_true, false_iff]
@@ -460,14 +557,14 @@ theorem branchAtDecide_sound {o : Ontology} {rules : List SWRLRule} {N : List IR
 
 /-- The rule base admits the representative check. -/
 def repRulesOk (rules : List SWRLRule) : Bool :=
-  rulesRealSafeBuiltins rules && rules.all ruleNoAnon && rules.all SWRLRule.relabelSafe
+  rulesRealSafeBuiltins rules && rules.all SWRLRule.relabelSafe
 
 /-- Decide the pair on the representative branches: `some false` when one is satisfiable,
     `some true` when all are unsatisfiable, `none` otherwise. -/
 def subDataRuleRepCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
     Option Bool :=
   if !repRulesOk rules then none else
-  let d := freshAnonDoc o
+  let d := freshRuleAnonDoc o rules
   let dF := freshSubDataRuleProp o rules r s
   match repCover? (relabelAtoms (subDataRuleBranch d dF r s ++ o) rules)
       (repCandidates (relabelAtoms (subDataRuleBranch d dF r s ++ o) rules)) with
@@ -487,18 +584,18 @@ theorem subDataRuleRepCheck_sound {o : Ontology} {rules : List SWRLRule} {N : Li
   rename_i hok
   have hok' : repRulesOk rules = true := by simpa using hok
   simp only [repRulesOk, Bool.and_eq_true, List.all_eq_true] at hok'
-  obtain ⟨⟨hrs, hna⟩, hsafe⟩ := hok'
+  obtain ⟨hrs, hsafe⟩ := hok'
   dsimp only at h
-  generalize hd : freshAnonDoc o = d at h
+  generalize hd : freshRuleAnonDoc o rules = d at h
   generalize hdF : freshSubDataRuleProp o rules r s = dF at h
   split at h
   · cases h
   rename_i reps hrep
   obtain ⟨hf, hfr⟩ := freshSubDataRuleProp_spec o rules r s
   rw [hdF] at hf hfr
-  have hdm := freshAnonDoc_not_mem o
+  have hdm := freshRuleAnonDoc_spec o rules
   rw [hd] at hdm
-  have hiff := subDataRuleBranch_sat_iff (N := N) hf hfr hdm hna
+  have hiff := subDataRuleBranch_sat_iff (N := N) hf hfr hdm.1 hdm.2
   have hcov := fun i y => repCover_sound hrep i y
   split at h
   · rename_i hany

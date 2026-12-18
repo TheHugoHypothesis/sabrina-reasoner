@@ -107,7 +107,7 @@ private theorem ind_withAnonymous_agree {dm : DatatypeMap} (i : Interpretation d
   | anonymous d loc =>
     exact hag d (List.mem_cons_self ..) loc
 
-private theorem classHolds_withAnonymous_agree {dm : DatatypeMap} (i : Interpretation dm)
+theorem classHolds_withAnonymous_agree {dm : DatatypeMap} (i : Interpretation dm)
     {a1 a2 : String → String → i.Object} (x : i.Object) {c : ClassExpr}
     (hag : ∀ d ∈ classAnonDocs c, ∀ loc, a1 d loc = a2 d loc) :
     classHolds (i.withAnonymous a1) x c ↔ classHolds (i.withAnonymous a2) x c := by
