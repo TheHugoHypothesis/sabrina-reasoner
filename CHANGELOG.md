@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.4.10 (2026-12-18)
+
 ### Added
 
 - **Certified CEGAR materialization for DL-safe rules with any concrete grounding** (`Services/ABox/MaterializeCertify.lean`). When the proved rule pipeline declines (inexact grounding, a grounding over budget), `--materialize` keeps every rule lazy: the rule-free pipeline runs on the ontology plus the ground instances of violated rules, and every candidate of `SWRLCoreComplete` is then either reached by a checked chain of hierarchy facts of the input and the output, or refuted by a verified model of the ontology in which the rules hold (from a pool of models with proved hash indexes, grown by probes). Unreached sub-data-property pairs no model refutes are decided by `subDataRuleCheck`. `materializeCertified_sound_complete` proves the consistency verdict, soundness and `SWRLCoreComplete`. The response carries `"rule_reduction": "certified-cegar"` and `core_complete: true`. On ORE, `ore_ont_714` (0.3 s), `ore_ont_15993` (0.4 s), `ore_ont_8250` (16 s) and `ore_ont_7345` (95 s) now materialize with proved completeness; before, they gave UNSUPPORTED or timed out.
@@ -32,6 +34,7 @@
 
 ### Changed
 
+- **Faster sub-data-property witnesses in `--materialize`:** `groupDataWitness` chunks are sized to the workers (at most 8 properties each, `spreadChunk`) and split retries run in parallel; `ore_ont_8417` went from 19.6 s to 10.7 s with identical output.
 - **Checked `SROIQ(D)` tableau search & consistency pipeline (`Calculi/Tableau/SROIQD/`, `Procedures/Classification/Hierarchy.lean`, `Strategy/Pipeline/Runtime.lean`):**
   - Successors-first rule ordering with replayable refutation certificates, nominal unit propagation (`nomRefuted`), positive-nominal semantic branching with inequality propagation into `Branch.unequal`, and binary-nominal-first disjunction ordering (solving `description-logic-501` in 44 ms / 541 visits and `-502` in 381 ms / 5,209 visits).
   - Definition-aware untrusted model repair (`repairNamedSups`, checked via `checkModel`), fast untrusted search-guidance evaluator, and successor-only `eval?` for `∃`/`∀` with updated `eval?_sound` proof.
