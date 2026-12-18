@@ -265,6 +265,21 @@ private def usesReal (p : Problem) : Bool :=
 def declaredNamedInds (decls : List EntityDecl) : List IRI :=
   SWRL.declaredInds decls
 
+/-- Whether the data-value CEGAR check proves the closure inconsistent, where concrete grounding
+    is inexact. The services decide over a lowering that grounds data variables only on candidate
+    literals; it can miss rule instances, so its consistent verdicts are unproved there, while
+    `decideWithSWRLDataCegar_sound` makes this answer exact. -/
+def cegarRefutesInexact (closure : ResolvedOFNClosure) (swrlProfile : SWRLProfile) : Bool :=
+  !closure.rules.isEmpty && swrlProfile != .boundedSuccessor &&
+  !SWRL.concreteGroundingExact closure.ontology closure.rules &&
+  SWRL.rulesRealSafeBuiltins closure.rules &&
+  !closure.rules.any SWRL.SWRLRule.hasTemporalBuiltin &&
+  match SWRL.decideWithSWRLDataCegar? closure.ontology
+      (SWRL.collectNamedIndividuals closure.ontology closure.rules
+        (declaredNamedInds closure.declarations)) closure.rules with
+  | .ok (some false, _) => true
+  | _ => false
+
 def lowerClosureSWRL (closure : ResolvedOFNClosure) (extraInds : List IRI := [])
     (extraForbidden : List IRI := []) :
     Except String (Ontology × List (Axiom × SWRL.SWRLRule) × Option IRI) := do
@@ -704,6 +719,12 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       let exactProf := withDataCegarExact profileFields closure qAx.realFree
       return (0, responseSQWRL nSQWRL (verdictName v) true
         ((("decision_basis", toJson "sroiqd-swrl-data-cegar-v1") :: context) ++ exactProf))
+    -- Undecided: the routes below ground data variables on candidate literals and can miss an
+    -- inconsistency, so rule it out with the exact consistency check first.
+    if cegarRefutesInexact closure opts.swrlProfile then
+      return (0, responseSQWRL nSQWRL "INCONSISTENT_ONTOLOGY" true
+        ((("decision_basis", toJson "sroiqd-swrl-data-cegar-v1") :: context) ++
+          withDataCegarExact profileFields closure qAx.realFree))
   -- Rules without limits: the fast DL-safe check decides each consistency of the reduction
   -- exactly as for consistency requests; the full pipeline runs only when it is undecided.
   if hasRules && allowExact then
@@ -1046,7 +1067,8 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)])
-  let encode := fun (hier : Classification.ClassHierarchy) (engine : String) =>
+  let encodeWith := fun (prof : List (String × Json)) (hier : Classification.ClassHierarchy)
+      (engine : String) =>
     let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
     let base := if summaryOnly then
         let summary := Json.mkObj [
@@ -1063,10 +1085,19 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
         [("classification", encodeClassHierarchy hier), ("scope", scope)]
     let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
     let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-    ((0 : UInt32), response verdict true fields)
+    ((0 : UInt32), responseSQWRL nSQWRL verdict true (fields ++ prof))
+  let encode := encodeWith profileFields
   if !closure.rules.isEmpty then
     match classifyResolvedWithRulesV closure numWorkers profilePairs strategy swrlProfile with
     | .ok (hier, engine, verified) =>
+      -- Grounding the data variables only on candidate literals can miss rule instances, so a
+      -- consistent verdict is unproved; the data-value CEGAR check decides consistency exactly
+      -- (`decideWithSWRLDataCegar_sound`). An inconsistent verdict needs no check: fewer rule
+      -- instances only weaken the ontology.
+      if hier.consistent && cegarRefutesInexact closure swrlProfile then
+        let cls := Classification.collectNamedClasses closure.ontology closure.declarations
+        return encodeWith (withDataCegarExact profileFields closure) (SWRL.inconsistentOver cls)
+          "swrl-data-cegar"
       let (rc, json) := encode hier engine
       if verified then return (rc, json)
       else
@@ -1337,6 +1368,13 @@ def runRealize (j : Json) (cliStrict : Bool := false)
     | none => Classifiers.realizeOntologyFastRuntime ont closure.declarations (auxiliaryClass? := guardCls?)
   match real? with
   | some real =>
+    if real.consistent && cegarRefutesInexact closure swrlProfile then
+      let real : Classification.RealizationResult := { consistent := false, individuals := [], entries := [] }
+      let base := [("realization", encodeRealization real), ("swrl_rules", toJson closure.rules.length),
+        ("scope", scope)]
+      let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+      return (0, responseSQWRL nSQWRL "INCONSISTENT_ONTOLOGY" true
+        (fields ++ withDataCegarExact profileFields closure))
     let verdict := if real.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY"
     let base := [("realization", encodeRealization real), ("scope", scope)]
     let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
@@ -1449,6 +1487,12 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       let base := [("consistent", toJson false), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
+    if cegarRefutesInexact closure swrlProfile then
+      let base := [("consistent", toJson false), ("swrl_rules", toJson closure.rules.length),
+        ("scope", scope)]
+      let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+      return (1, responseSQWRL nSQWRL "INCONSISTENT_ONTOLOGY" true
+        (fields ++ withDataCegarExact profileFields closure), none)
     -- Sub-data-property axioms come from one pass over the lowered ontology, whatever engine
     -- answered above (`materializeSubDataProps_sound`, `materializeSubDataProps_complete`);
     -- a pair a module check leaves open goes to the rule-aware decision.
@@ -1657,6 +1701,24 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
     | none =>
       return (2, response "UNSUPPORTED" false [("reason", toJson "ontology outside exact justification fragment"), ("scope", scope)])
     | some res =>
+      -- The lowering found no inconsistency, but the exact check does: shrink against it.
+      if !res.inconsistent && cegarRefutesInexact closure swrlProfile then
+        let refuted := fun (c : ResolvedOFNClosure) =>
+          match SWRL.decideWithSWRLDataCegar? c.ontology
+              (SWRL.collectNamedIndividuals c.ontology c.rules (declaredNamedInds c.declarations))
+              c.rules with
+          | .ok (some false, _) => Except.ok true
+          | .ok _ => .ok false
+          | .error e => .error e
+        match shrunk closure.ontology refuted with
+        | .ok j =>
+          let base := [("kind", toJson "inconsistency"), ("inconsistent", toJson true),
+            ("justification_count", toJson 1), ("justifications", j),
+            ("swrl_rules", toJson closure.rules.length), ("scope", scope)]
+          let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+          return (0, responseSQWRL nSQWRL "EXPLAINED" true
+            (fields ++ withDataCegarExact profileFields closure))
+        | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
       let verdict := if res.inconsistent then "EXPLAINED" else "SATISFIABLE"
       let (count, justs) ← if !(bounded && res.inconsistent) then
           pure (res.justifications.length, encodeJustifications res.justifications prov guardCls?)
