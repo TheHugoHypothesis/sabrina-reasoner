@@ -38,7 +38,7 @@ def optLinkArgs : Array String :=
     if isRelease && !System.Platform.isOSX then #["-flto=thin", "-O3", "-Wl,--icf=safe"] else #[]
 
 package sabrinaWorkspace where
-  version := v!"1.4.11"
+  version := v!"1.4.12"
   moreLeancArgs := optLeancArgs
 
 require sabrina from "packages/sabrina" with sabrinaOpts
