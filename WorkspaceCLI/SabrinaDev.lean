@@ -731,8 +731,10 @@ private def renderMode (file : String) (rest : List String) : IO UInt32 := do
     let annots := if opts.annotations then c.annotationAxioms else []
     match fmt with
     | some f =>
-      IO.print (Materialize.renderMaterialized f c.declarations annots c.ontology c.prefixes
-        c.ontologyIRI c.versionIRI c.rules)
+      match Materialize.renderMaterialized f c.declarations annots c.ontology c.prefixes
+          c.ontologyIRI c.versionIRI c.rules with
+      | .ok out => IO.print out
+      | .error e => IO.println s!"ERROR {e}"; return 1
     | none =>
       -- The graph the Turtle and RDF/XML writers are given, as N-Triples.
       let g := RDF.OWLMapping.encodeOntologyRDF c.declarations c.ontology c.ontologyIRI

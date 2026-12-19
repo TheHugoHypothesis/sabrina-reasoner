@@ -90,13 +90,6 @@
     "FS2RDF-literals-ar/premise": "accepts-invalid: an rdf:datatype property element with child elements, and rdf:RDF as a nested node element, accepted (see the rdf-rdfxml accepts-invalid entries)"
   },
   "roundtrip-features": {
-    "anon-punct": "wrong-output: the Turtle and RDF/XML writers rewrite blank-node labels to [A-Za-z0-9_] (sanitizeBNodeId), so _:a-b and _:a_b become one node and two anonymous individuals merge",
-    "iri-trailing-dot": "wrong-output: the Turtle writer abbreviates an IRI whose local name ends in '.' (:C.), which Turtle reads as the end of the statement; the file is unreadable",
-    "predicate-no-ncname": "wrong-output: the RDF/XML writer cannot split a predicate IRI with no NCName suffix and appends 'prop' (splitPredicateIRI): …/r/3 is written as …/r/3prop; non-ASCII local names count as non-NCName (Char.isAlpha is ASCII-only)",
-    "iri-percent": "wrong-rejection and wrong-output: the Turtle reader rejects %-escapes in prefixed local names (PLX), which rdflib writes; the RDF/XML writer writes predicates containing % with the 'prop' suffix (as predicate-no-ncname)",
-    "literal-quote": "wrong-output: the OFN writer (renderLiteral) does not escape \" and \\ in lexical forms; the output is unreadable or loses a backslash",
-    "literal-cr": "wrong-output: the RDF/XML writer writes a carriage return raw, which XML end-of-line handling turns into a line feed, so other readers get a different literal (SABRINA's own reader skips that normalization)",
-    "literal-control": "wrong-output: the RDF/XML writer writes control characters raw, which XML 1.0 forbids; other tools reject the file",
-    "nary-equiv": "wrong-output: the RDF encoder (encodeAxiomEnc) writes nothing for EquivalentClasses, EquivalentObjectProperties, EquivalentDataProperties and SameIndividual with three or more members; they are lost in Turtle and RDF/XML output"
+    "iri-percent": "wrong-rejection: the Turtle reader rejects %-escapes in prefixed local names (PLX), which rdflib writes"
   }
 }

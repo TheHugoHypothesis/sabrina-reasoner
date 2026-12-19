@@ -913,9 +913,14 @@ def renderObjectProperty : ObjectProperty → String
   | .named iri => renderIRI iri
   | .inverse iri => s!"ObjectInverseOf({renderIRI iri})"
 
+/-- A quoted string of Functional-Style Syntax: `"` and `\` escaped with `\` (OWL 2 Structural
+    Specification §2.3); the reader removes them. -/
+def quoteOFN (s : String) : String :=
+  "\"" ++ s.foldl (fun acc c => if c == '"' || c == '\\' then acc.push '\\' |>.push c else acc.push c) "" ++ "\""
+
 /-- Render a `Literal` in W3C Functional-Style Syntax. -/
 def renderLiteral (l : Literal) : String :=
-  s!"\"{l.lexical}\"^^{renderIRI l.datatype}"
+  s!"{quoteOFN l.lexical}^^{renderIRI l.datatype}"
 
 /-- Render a `Facet` constraint in W3C Functional-Style Syntax. -/
 def renderFacet (f : Facet) : String :=

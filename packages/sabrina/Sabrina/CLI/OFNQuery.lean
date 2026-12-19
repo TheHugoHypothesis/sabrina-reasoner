@@ -1474,9 +1474,14 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
         return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
       let finalOnt := if opts.includeAsserted then closure.ontology ++ res.inferredAxioms else res.inferredAxioms
       let finalRules := if opts.includeAsserted then closure.rules else []
-      let rendered := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt
+      let rendered? := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt
         closure.declarations closure.annotationAxioms finalOnt closure.prefixes
-        closure.ontologyIRI closure.versionIRI finalRules) (fun t => [("bytes", .nat t.utf8ByteSize)])
+        closure.ontologyIRI closure.versionIRI finalRules)
+        (fun t => [("bytes", .nat (match t with | .ok r => r.utf8ByteSize | .error _ => 0))])
+      -- RDF/XML cannot express some IRIs and literals (`Serialize.rdfxmlUnwritable`).
+      let rendered ← match rendered? with
+        | .ok r => pure r
+        | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e), ("scope", scope)], none)
       let base := [
         ("consistent", toJson true),
         ("output_format", toJson fmt.name),
@@ -1498,9 +1503,14 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
         (fun r => [("answered", .bool r.isSome)]) then
       let finalOnt := if opts.includeAsserted then closure.ontology ++ res.inferredAxioms else res.inferredAxioms
       let finalRules := if opts.includeAsserted then closure.rules else []
-      let rendered := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt
+      let rendered? := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt
         closure.declarations closure.annotationAxioms finalOnt closure.prefixes
-        closure.ontologyIRI closure.versionIRI finalRules) (fun t => [("bytes", .nat t.utf8ByteSize)])
+        closure.ontologyIRI closure.versionIRI finalRules)
+        (fun t => [("bytes", .nat (match t with | .ok r => r.utf8ByteSize | .error _ => 0))])
+      -- RDF/XML cannot express some IRIs and literals (`Serialize.rdfxmlUnwritable`).
+      let rendered ← match rendered? with
+        | .ok r => pure r
+        | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e), ("scope", scope)], none)
       let base := [
         ("consistent", toJson true),
         ("output_format", toJson fmt.name),
@@ -1607,9 +1617,14 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     let freshInferred := Materialize.selectSubProperties opts closure.ontology freshInferred
     let finalOnt := if opts.includeAsserted then closure.ontology ++ freshInferred else freshInferred
     let finalRules := if opts.includeAsserted then closure.rules else []
-    let rendered := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt closure.declarations
+    let rendered? := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt closure.declarations
       closure.annotationAxioms finalOnt closure.prefixes
-      closure.ontologyIRI closure.versionIRI finalRules) (fun t => [("bytes", .nat t.utf8ByteSize)])
+      closure.ontologyIRI closure.versionIRI finalRules)
+      (fun t => [("bytes", .nat (match t with | .ok r => r.utf8ByteSize | .error _ => 0))])
+    -- RDF/XML cannot express some IRIs and literals (`Serialize.rdfxmlUnwritable`).
+    let rendered ← match rendered? with
+      | .ok r => pure r
+      | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e), ("scope", scope)], none)
     let base := [
       ("consistent", toJson true),
       ("output_format", toJson fmt.name),

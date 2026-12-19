@@ -378,7 +378,9 @@ def c_iri(i): return f"<{i}>"
 
 
 def one_line(s: str) -> str:
-    """`sabrina-dev parse` writes `\\`, line feed and carriage return in literals escaped."""
+    """A lexical form as `sabrina-dev parse` prints it: quoted as Functional-Style Syntax does
+    (`"` and `\\` escaped), then `\\`, line feed and carriage return escaped to keep one line."""
+    s = s.replace("\\", "\\\\").replace('"', '\\"')
     return s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
 
 

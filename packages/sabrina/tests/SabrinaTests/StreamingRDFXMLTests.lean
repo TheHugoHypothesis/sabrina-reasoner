@@ -341,13 +341,13 @@ private def duplicateHeaderXML : String := "<?xml version=\"1.0\"?>
 /-! ### 6. SWRL Rules in RDF/XML Parity -/
 
 private def swrlXML : String :=
-  Sabrina.OWL2.RDF.Serialize.renderRDFXML
+  (Sabrina.OWL2.RDF.Serialize.renderRDFXML
     (encodeOntologyRDF
       [⟨.cls, "http://example.org/s#A"⟩, ⟨.cls, "http://example.org/s#B"⟩, ⟨.objectProperty, "http://example.org/s#r"⟩]
       [.subClassOf (.named "http://example.org/s#A") (.named "http://example.org/s#B")]
       (some "http://example.org/s") none []
       [{ body := [.classAtom (.named "http://example.org/s#A") (.var "urn:swrl:var#x")],
-         head := [.classAtom (.named "http://example.org/s#B") (.var "urn:swrl:var#x")] }])
+         head := [.classAtom (.named "http://example.org/s#B") (.var "urn:swrl:var#x")] }])).toOption.getD ""
 
 #guard checkDocParity swrlXML true
 #guard checkDocParity swrlXML false

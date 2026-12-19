@@ -50,7 +50,7 @@ from rdflib.compare import isomorphic
 rdflib.NORMALIZE_LITERALS = False
 logging.getLogger("rdflib").setLevel(logging.CRITICAL)
 warnings.filterwarnings("ignore", module="rdflib")
-UNCHECKED = "unchecked"  # a variant rdflib itself cannot write losslessly
+UNCHECKED = "unchecked"  # a graph the syntax cannot express, or a variant rdflib cannot write losslessly
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -133,6 +133,8 @@ def check(doc: G.Doc, seed: str, only: Optional[Set[str]] = None) -> Dict[str, s
                         fails[prop] = r
                 except Bad as e:
                     fails[prop] = str(e)
+                except Refused:
+                    fails[prop] = UNCHECKED
 
         t0 = put("doc.ofn", G.write_ofn(doc, rng, declare_prefixes=True))
         base: Dict[str, List[str]] = {}
@@ -157,10 +159,24 @@ def check(doc: G.Doc, seed: str, only: Optional[Set[str]] = None) -> Dict[str, s
         run("ofn-shuffle", lambda: same(parse(t2, "fast"), exp, canon.normal))
 
         # Writers. Reference: the expected axioms (so a reader bug above is not blamed twice).
+        class Refused(Exception):
+            pass
+
         def rendered(fmt: str) -> Path:
             key = "out." + fmt
             if not (d / key).exists():
-                put(key, dev(["render", str(t0), "--to", fmt, "--annotations"]))
+                try:
+                    put(key, dev(["render", str(t0), "--to", fmt, "--annotations"]))
+                except Bad as e:
+                    if fmt == "rdfxml" and "RDF/XML cannot write" in str(e):
+                        # A graph RDF/XML cannot express: the refusal must be right.
+                        try:
+                            nt = rdf_graph(rendered("nt").read_bytes().decode("utf-8"), "nt")
+                            rdfxml_abbrev.serialize(nt, random.Random(0))
+                        except rdfxml_abbrev.Unwritable:
+                            raise Refused()
+                        raise Bad(f"RDF/XML writer refused a graph RDF/XML can express: {e}")
+                    raise
             return d / key
         run("rt-ofn", lambda: same(parse(rendered("ofn"), "fast"), exp, canon.strict))
         run("rt-nt", lambda: same(parse(rendered("nt"), "fast", "turtle"), exp, canon.normal))
@@ -338,7 +354,7 @@ def main() -> int:
             failing.append((s, doc, fails))
     for p in PROPERTIES + (["harness"] if per["harness"] else []):
         n = args.count - unchecked[p]
-        extra = f"  ({unchecked[p]} unchecked: rdflib cannot write them losslessly)" if unchecked[p] else ""
+        extra = f"  ({unchecked[p]} unchecked: not writable in that syntax, by SABRINA (RDF/XML limits) or by rdflib)" if unchecked[p] else ""
         print(f"  {p:22} {n - per[p]:5} / {n}{extra}")
     bad = len(failing)
 

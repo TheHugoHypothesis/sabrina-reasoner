@@ -207,8 +207,8 @@ _:rule1 a swrl:Imp ;
   match parseDocumentAuto turtleSWRLDoc true with
   | .ok doc =>
     doc.rules.length == 1 &&
-    let xmlText := renderMaterialized .rdfxml doc.declarations doc.annotationAxioms
-      doc.ontology doc.prefixes doc.ontologyIRI doc.versionIRI doc.rules
+    let xmlText := (renderMaterialized .rdfxml doc.declarations doc.annotationAxioms
+      doc.ontology doc.prefixes doc.ontologyIRI doc.versionIRI doc.rules).toOption.getD ""
     match parseDocumentAuto xmlText true with
     | .ok docXml => docXml.rules == doc.rules
     | .error _ => false

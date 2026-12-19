@@ -1871,21 +1871,22 @@ def annotationAxiomTriple : AnnotationAxiom → RDFTriple
 
 /-- Render a materialized ontology (with declarations, annotations, prefixes,
     optional ontology/version IRIs, and optional DL-Safe SWRL rules) into
-    `.ofn`, `.ttl`, or `.owl` (RDF/XML). -/
+    `.ofn`, `.ttl`, or `.owl` (RDF/XML). An error says why RDF/XML cannot express the result
+    (`Serialize.rdfxmlUnwritable`); the other formats express every ontology. -/
 def renderMaterialized (fmt : OutputFormat) (decls : List EntityDecl)
     (annots : List AnnotationAxiom) (ont : Ontology) (prefixes : PrefixMap := [])
     (ontIRI : Option IRI := none) (verIRI : Option IRI := none)
-    (rules : List SWRL.SWRLRule := []) : String :=
+    (rules : List SWRL.SWRLRule := []) : Except String String :=
   match fmt with
   | .ofn =>
-    renderDocumentOFN decls annots ont prefixes ontIRI verIRI [] rules
+    .ok (renderDocumentOFN decls annots ont prefixes ontIRI verIRI [] rules)
   | .ttl =>
     let baseGraph := encodeOntologyRDF decls ont ontIRI verIRI [] rules
     let fullGraph : RDFGraph := {
       triples := baseGraph.triples ++ annots.map annotationAxiomTriple
       prefixes := prefixes
     }
-    renderTurtle fullGraph
+    .ok (renderTurtle fullGraph)
   | .rdfxml =>
     let baseGraph := encodeOntologyRDF decls ont ontIRI verIRI [] rules
     let fullGraph : RDFGraph := {

@@ -27,18 +27,17 @@
 - **Format detection** accepts whitespace between `Prefix` or `Ontology` and the parenthesis. A Functional-Style document starting `Ontology (` was read as Turtle and rejected.
 - **The streaming RDF/XML reader** reads an `owl:imports` or `owl:versionIRI` whose object is a nested node element, as the reference reader does; it refused the document.
 
-### Known issues
-
-- The writers behind `--materialize` do not always write the ontology they are given:
-  - OFN literals do not escape `"` and `\`;
-  - Turtle and RDF/XML omit equivalences and `SameIndividual` with three or more members;
-  - Turtle abbreviates local names ending in `.`;
-  - RDF/XML renames predicates without an NCName suffix (`…/r/3` becomes `…/r/3prop`);
-  - blank-node labels that differ only in punctuation are merged;
-  - RDF/XML writes carriage returns and control characters in literals raw.
+- **The writers behind `--materialize`** write the ontology they are given. Found by the round-trip tests:
+  - OFN literals escape `"` and `\` (the output was unreadable or lost a backslash);
+  - Turtle and RDF/XML write equivalences and `SameIndividual` with three or more members (they were omitted);
+  - Turtle writes a local name ending in `.` as a full IRI (the file was unreadable);
+  - RDF/XML splits a predicate at its longest XML name, Unicode included (`…/r/x3` was written `…/r/x3prop` when the name was not plain ASCII);
+  - blank-node labels that differed only in punctuation are no longer merged;
+  - RDF/XML writes a carriage return in a literal as `&#13;` (other readers saw a line feed).
 
 ### Changed
 
+- `--materialize --format rdfxml` answers `UNSUPPORTED`, with the reason, when RDF/XML cannot express the result: a property IRI with no XML name at its end (`…/r/3`), or a literal with a character XML 1.0 forbids. It used to write a different IRI or an invalid file. Turtle and Functional-Style Syntax express every ontology. `renderRDFXML` and `renderMaterialized` return `Except String String`.
 - **CI and releases:**
   - Workflows run with read-only tokens by default; only the jobs that publish or push get write access.
   - A new push cancels the CI run it supersedes, and every job has a time limit.

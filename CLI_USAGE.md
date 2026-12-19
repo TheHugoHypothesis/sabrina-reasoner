@@ -61,7 +61,7 @@ SABRINA_DEV="$PWD/.lake/build/bin/sabrina-dev"
 | `--profile-pairs` | With `--classify`: emit per-pair residual candidate & settlement diagnostics on `stderr`. |
 | `--materialize <file>` | Compute and export an ontology containing inferred axioms. |
 | `-o <file>` / `--output <file>` | With `--materialize`: write rendered ontology to `<file>` and print JSON metadata to `stdout`. Omit to print the rendered ontology directly to `stdout`. |
-| `--format <ofn\|ttl\|rdfxml>` | With `--materialize`: force output serialization format (otherwise inferred from `-o` extension or input file). |
+| `--format <ofn\|ttl\|rdfxml>` | With `--materialize`: force output serialization format (otherwise inferred from `-o` extension or input file). RDF/XML cannot express a property IRI with no XML name at its end (such as …/r/3) or a literal with a character XML 1.0 forbids; the answer is then `UNSUPPORTED` with the reason, and Turtle or OFN must be used. |
 | `--inferred-only` | With `--materialize`: omit asserted axioms and output only inferred axioms. |
 | `--all-inferred` | With `--materialize`: include the full transitive `SubClassOf`, `SubObjectPropertyOf`, `SubDataPropertyOf` and `ClassAssertion` closure instead of direct parents, direct super-properties and direct types only. |
 | `--types-only` | With `--materialize`: omit object and data property assertions (class assertions, sameAs and sub-properties only; comparable to realization in other reasoners). |

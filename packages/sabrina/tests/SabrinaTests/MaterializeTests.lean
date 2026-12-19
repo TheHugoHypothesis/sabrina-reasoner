@@ -89,8 +89,8 @@ private def allOpts : MaterializeOptions := {
 #guard
   match materializeOntologyRuntime sampleOnt sampleDecls allOpts with
   | some res =>
-    let txt := renderMaterialized .ofn sampleDecls sampleAnnots res.materializedOntology
-      [("ex", ex)] (some "http://example.org/ont") (some "http://example.org/ont/v1")
+    let txt := (renderMaterialized .ofn sampleDecls sampleAnnots res.materializedOntology
+      [("ex", ex)] (some "http://example.org/ont") (some "http://example.org/ont/v1")).toOption.getD ""
     match parseDocument txt with
     | .ok doc =>
       doc.ontologyIRI == some "http://example.org/ont" &&
@@ -107,8 +107,8 @@ private def allOpts : MaterializeOptions := {
 #guard
   match materializeOntologyRuntime sampleOnt sampleDecls allOpts with
   | some res =>
-    let ttl := renderMaterialized .ttl sampleDecls sampleAnnots res.materializedOntology
-      [("ex", ex)] (some "http://example.org/ont") (some "http://example.org/ont/v1")
+    let ttl := (renderMaterialized .ttl sampleDecls sampleAnnots res.materializedOntology
+      [("ex", ex)] (some "http://example.org/ont") (some "http://example.org/ont/v1")).toOption.getD ""
     match Turtle.parseTurtle ttl with
     | .ok g =>
       match mapRDFGraph "d0" g true with
@@ -126,8 +126,8 @@ private def allOpts : MaterializeOptions := {
 #guard
   match materializeOntologyRuntime sampleOnt sampleDecls allOpts with
   | some res =>
-    let xml := renderMaterialized .rdfxml sampleDecls sampleAnnots res.materializedOntology
-      [("ex", ex)] (some "http://example.org/ont") (some "http://example.org/ont/v1")
+    let xml := (renderMaterialized .rdfxml sampleDecls sampleAnnots res.materializedOntology
+      [("ex", ex)] (some "http://example.org/ont") (some "http://example.org/ont/v1")).toOption.getD ""
     match XML.parseRDFXML xml with
     | .ok g =>
       match mapRDFGraph "d0" g true with

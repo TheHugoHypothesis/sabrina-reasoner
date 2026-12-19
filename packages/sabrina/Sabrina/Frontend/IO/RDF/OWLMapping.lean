@@ -1381,6 +1381,10 @@ private def freshEnc : EncM RDFTerm := do
 private def emitEnc (s : RDFTerm) (p : IRI) (o : RDFTerm) : EncM Unit :=
   modify fun st => { st with triples := ⟨s, p, o⟩ :: st.triples }
 
+/-- `t₁ p t₂ . … tₙ₋₁ p tₙ`: an n-ary equivalence as a chain of pairs. -/
+private def emitChainEnc (ts : List RDFTerm) (p : IRI) : EncM Unit :=
+  (ts.zip ts.tail).forM fun (a, b) => emitEnc a p b
+
 private def encodeListEnc (items : List RDFTerm) : EncM RDFTerm := do
   match items with
   | [] => return .iri rdfNil
@@ -1595,7 +1599,9 @@ private def encodeAxiomEnc : Axiom → EncM Unit
     emitEnc (← encodeClassExprEnc a) rdfsSubClassOf (← encodeClassExprEnc b)
   | .equivalentClasses [a, b] => do
     emitEnc (← encodeClassExprEnc a) owlEquivalentClass (← encodeClassExprEnc b)
-  | .equivalentClasses _ => pure ()
+  | .equivalentClasses cs => do
+    -- n ≥ 3 members: a chain of pairs, each member encoded once (OWL 2 RDF mapping, Table 1).
+    emitChainEnc (← cs.mapM encodeClassExprEnc) owlEquivalentClass
   | .disjointClasses [a, b] => do
     emitEnc (← encodeClassExprEnc a) owlDisjointWith (← encodeClassExprEnc b)
   | .disjointClasses cs => do
@@ -1613,7 +1619,8 @@ private def encodeAxiomEnc : Axiom → EncM Unit
     emitEnc (← encodeObjPropEnc s) owlPropertyChainAxiom (← encodeListEnc ts)
   | .equivalentObjectProperties [r, s] => do
     emitEnc (← encodeObjPropEnc r) owlEquivalentProperty (← encodeObjPropEnc s)
-  | .equivalentObjectProperties _ => pure ()
+  | .equivalentObjectProperties rs => do
+    emitChainEnc (← rs.mapM encodeObjPropEnc) owlEquivalentProperty
   | .disjointObjectProperties [r, s] => do
     emitEnc (← encodeObjPropEnc r) owlPropertyDisjointWith (← encodeObjPropEnc s)
   | .disjointObjectProperties rs => do
@@ -1643,7 +1650,7 @@ private def encodeAxiomEnc : Axiom → EncM Unit
     emitEnc (← encodeObjPropEnc r) rdfType (.iri owlTransitiveProperty)
   | .subDataProperty r s => emitEnc (.iri r) rdfsSubPropertyOf (.iri s)
   | .equivalentDataProperties [r, s] => emitEnc (.iri r) owlEquivalentProperty (.iri s)
-  | .equivalentDataProperties _ => pure ()
+  | .equivalentDataProperties rs => emitChainEnc (rs.map .iri) owlEquivalentProperty
   | .disjointDataProperties [r, s] => emitEnc (.iri r) owlPropertyDisjointWith (.iri s)
   | .disjointDataProperties ds => do
     let b ← freshEnc
@@ -1662,7 +1669,7 @@ private def encodeAxiomEnc : Axiom → EncM Unit
     let tds := ds.map .iri
     emitEnc tc owlHasKey (← encodeListEnc (tos ++ tds))
   | .sameIndividuals [a, b] => emitEnc (encodeIndEnc a) owlSameAs (encodeIndEnc b)
-  | .sameIndividuals _ => pure ()
+  | .sameIndividuals as => emitChainEnc (as.map encodeIndEnc) owlSameAs
   | .differentIndividuals [a, b] => emitEnc (encodeIndEnc a) owlDifferentFrom (encodeIndEnc b)
   | .differentIndividuals inds => do
     let b ← freshEnc

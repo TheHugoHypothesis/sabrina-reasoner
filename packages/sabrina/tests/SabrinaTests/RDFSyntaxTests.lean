@@ -1,6 +1,7 @@
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.CLI.OFNQuery
+import Sabrina.Frontend.IO.RDF.Serialize
 
 /-! Regression tests for the RDF syntaxes:
     - Native W3C RDF/XML parser & OWL 2 RDF-to-Structural mapping
@@ -303,5 +304,44 @@ private def triplesOf (doc : String) : List RDFTriple :=
 #guard detectSyntax "Ontology (<http://e/o>)" == .fss
 #guard detectSyntax "# comment\nPrefix\n  (:=<http://e/>)" == .fss
 #guard detectSyntax "Prefix ex: <http://e/>\nex:a ex:p ex:b ." == .turtle
+
+/-! ### 6. Writers: what they write denotes what they were given -/
+
+-- OFN escapes `"` and `\` in literals, and the reader reads them back.
+#guard
+  let l : Literal := ⟨"say \"hi\" \\ bye", xsdString⟩
+  let ax := Axiom.dataAssertion "http://e/p" (.named "http://e/a") l
+  match FunctionalSyntax.parseDocument s!"Ontology({FunctionalSyntax.renderAxiom ax})" with
+  | .ok d => d.ontology == [ax]
+  | .error _ => false
+
+-- Three-member equivalences are written as a chain of pairs (OWL 2 RDF mapping, Table 1).
+#guard
+  let g := encodeOntologyRDF [] [.equivalentClasses [.named "http://e/A", .named "http://e/B", .named "http://e/C"],
+    .sameIndividuals [.named "http://e/a", .named "http://e/b", .named "http://e/c"]] none none [] []
+  (g.triples.filter (·.predicate == owlEquivalentClass)).length == 2 &&
+  (g.triples.filter (·.predicate == owlSameAs)).length == 2
+
+-- Turtle: a local name ending in `.` is written as a full IRI; blank-node labels stay distinct.
+#guard
+  let g : RDFGraph := { prefixes := [("e", "http://e/")], triples := [
+    ⟨.iri "http://e/C.", rdfType, .iri (owlNS ++ "Class")⟩,
+    ⟨.bnode "a-b", rdfType, .iri "http://e/K"⟩, ⟨.bnode "a_b", rdfType, .iri "http://e/K"⟩] }
+  let ttl := Serialize.renderTurtle g
+  match Turtle.parseTurtle ttl with
+  | .ok g' => g'.triples.length == 3 && g'.triples.any (·.subject == .iri "http://e/C.") &&
+      ((g'.triples.map (·.subject)).eraseDups.length == 3)
+  | .error _ => false
+
+-- RDF/XML refuses a predicate with no XML name at its end, and a literal XML 1.0 cannot hold;
+-- it writes a carriage return as a character reference.
+#guard (Serialize.renderRDFXML { triples := [⟨.iri "http://e/a", "http://e/r/3", .iri "http://e/b"⟩] }).toOption.isNone
+#guard (Serialize.renderRDFXML { triples := [⟨.iri "http://e/a", "http://e/p", .literal "x\u0001" xsdString none⟩] }).toOption.isNone
+#guard
+  match Serialize.renderRDFXML { triples := [⟨.iri "http://e/a", "http://e/p", .literal "x\ry" xsdString none⟩] } with
+  | .ok xml => match XML.parseRDFXML xml with
+    | .ok g => g.triples.any (·.object == .literal "x\ry" xsdString none)
+    | .error _ => false
+  | .error _ => false
 
 end SabrinaTests.MilestoneD

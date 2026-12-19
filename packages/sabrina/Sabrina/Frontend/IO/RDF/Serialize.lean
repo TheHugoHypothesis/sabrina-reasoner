@@ -30,17 +30,56 @@ private def isXMLNameStart (c : Char) : Bool :=
 private def isXMLNameChar (c : Char) : Bool :=
   c.isAlphanum || c == '_' || c == '-' || c == '.'
 
+/-- An ASCII NCName: what the Turtle writer abbreviates as a local name. -/
 private def isValidNCName (s : String) : Bool :=
   match s.toList with
   | [] => false
   | c :: rest => isXMLNameStart c && rest.all isXMLNameChar
 
+/-- XML 1.0 `NameStartChar` without `:` (XML 1.0 Fifth Edition §2.3). -/
+private def isXMLNameStartU (c : Char) : Bool :=
+  let n := c.toNat
+  c.isAlpha || c == '_' || (0xC0 ≤ n && n ≤ 0xD6) || (0xD8 ≤ n && n ≤ 0xF6) ||
+  (0xF8 ≤ n && n ≤ 0x2FF) || (0x370 ≤ n && n ≤ 0x37D) || (0x37F ≤ n && n ≤ 0x1FFF) ||
+  (0x200C ≤ n && n ≤ 0x200D) || (0x2070 ≤ n && n ≤ 0x218F) || (0x2C00 ≤ n && n ≤ 0x2FEF) ||
+  (0x3001 ≤ n && n ≤ 0xD7FF) || (0xF900 ≤ n && n ≤ 0xFDCF) || (0xFDF0 ≤ n && n ≤ 0xFFFD) ||
+  (0x10000 ≤ n && n ≤ 0xEFFFF)
+
+/-- XML 1.0 `NameChar` without `:`. -/
+private def isXMLNameCharU (c : Char) : Bool :=
+  let n := c.toNat
+  isXMLNameStartU c || c.isDigit || c == '-' || c == '.' || n == 0xB7 ||
+  (0x300 ≤ n && n ≤ 0x36F) || (0x203F ≤ n && n ≤ 0x2040)
+
+/-- An NCName (Namespaces in XML 1.0): what an RDF/XML property element's local name must be. -/
+private def isNCNameU (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: rest => isXMLNameStartU c && rest.all isXMLNameCharU
+
+/-- A local name the Turtle writer may abbreviate: an ASCII NCName that does not end in `.`
+    (a final `.` would end the statement, Turtle 1.1 `PN_LOCAL`). -/
+private def isTurtleLocal (s : String) : Bool :=
+  isValidNCName s && !s.endsWith "."
+
+private def hexOf (n : Nat) : String :=
+  String.ofList (Nat.toDigits 16 n)
+
+/-- A blank-node label valid in Turtle (`BLANK_NODE_LABEL`) and as an RDF/XML `rdf:nodeID`
+    (an NCName), injectively: a label of ASCII letters and digits starting with a letter is
+    kept; any other becomes `u_` followed by its characters with `_` written `__` and every
+    character other than an ASCII letter or digit written `_hex_`. Kept labels contain no `_`,
+    so the two kinds never collide. -/
 private def sanitizeBNodeId (id : String) : String :=
-  let cleaned := String.ofList (id.toList.map fun c =>
-    if c.isAlphanum || c == '_' then c else '_')
-  match cleaned.toList with
-  | [] => "b0"
-  | c :: _ => if c.isAlpha || c == '_' then cleaned else "b_" ++ cleaned
+  let plain := match id.toList with
+    | c :: rest => c.isAlpha && rest.all Char.isAlphanum
+    | [] => false
+  if plain then id
+  else
+    "u_" ++ id.foldl (fun acc c =>
+      if c.isAlphanum then acc.push c
+      else if c == '_' then acc ++ "__"
+      else acc ++ "_" ++ hexOf c.toNat ++ "_") ""
 
 /-- Split an `rdf:PlainLiteral` lexical value `"text@lang"` at the last `'@'`. -/
 private def splitPlainLiteral (lex : String) : String × String :=
@@ -69,7 +108,7 @@ private def renderTurtleIRI (prefixes : List (String × IRI)) (iri : IRI) : Stri
   let matched := prefixes.findSome? fun (pfx, ns) =>
     if !ns.isEmpty && iri.startsWith ns then
       let loc := String.ofList (iri.toList.drop ns.length)
-      if isValidNCName loc then some s!"{pfx}:{loc}" else none
+      if isTurtleLocal loc then some s!"{pfx}:{loc}" else none
     else none
   match matched with
   | some qname => qname
@@ -130,12 +169,21 @@ def renderTurtle (g : RDFGraph) : String := Id.run do
 
 /-! ### 3. W3C RDF/XML 1.1 Serializer -/
 
+/-- A character XML 1.0 cannot contain at all, not even as a character reference
+    (XML 1.0 §2.2 `Char`). -/
+private def xmlForbidden (c : Char) : Bool :=
+  let n := c.toNat
+  (n < 0x20 && n != 0x9 && n != 0xA && n != 0xD) || n == 0xFFFE || n == 0xFFFF
+
+/-- Character data: `&`, `<`, `>` escaped, and a carriage return written `&#13;` (a raw one
+    would become a line feed by XML end-of-line handling, §2.11). -/
 private def xmlEscapeText (s : String) : String :=
   s.foldl (fun acc c =>
     match c with
     | '&' => acc ++ "&amp;"
     | '<' => acc ++ "&lt;"
     | '>' => acc ++ "&gt;"
+    | '\r' => acc ++ "&#13;"
     | _ => acc.push c) ""
 
 private def xmlEscapeAttr (s : String) : String :=
@@ -146,40 +194,22 @@ private def xmlEscapeAttr (s : String) : String :=
     | '>' => acc ++ "&gt;"
     | '"' => acc ++ "&quot;"
     | '\'' => acc ++ "&apos;"
+    | '\r' => acc ++ "&#13;"
+    | '\n' => acc ++ "&#10;"
+    | '\t' => acc ++ "&#9;"
     | _ => acc.push c) ""
 
-/-- Split a predicate IRI into `(namespace, localNCName)` for RDF/XML QName emission. -/
-private def splitPredicateIRI (iri : IRI) : String × String :=
+/-- Split a predicate IRI into `(namespace, local name)` for an RDF/XML property element: the
+    local name is the longest NCName suffix. `none` when the IRI has no NCName suffix, so that
+    no property element can name it (RDF 1.1 XML Syntax §2.5). -/
+private def splitPredicateIRI (iri : IRI) : Option (String × String) :=
   let cs := iri.toList
-  let rec findSplit (sep : Char) (i : Nat) (best : Option Nat) : List Char → Option Nat
-    | [] => best
-    | c :: rest =>
-      let best' := if c == sep then some (i + 1) else best
-      findSplit sep (i + 1) best' rest
-  let tryAt (idx? : Option Nat) : Option (String × String) :=
-    idx?.bind fun idx =>
-      let ns := String.ofList (cs.take idx)
-      let loc := String.ofList (cs.drop idx)
-      if !ns.isEmpty && isValidNCName loc then some (ns, loc) else none
-  match tryAt (findSplit '#' 0 none cs) with
-  | some p => p
-  | none =>
-    match tryAt (findSplit '/' 0 none cs) with
-    | some p => p
-    | none =>
-      match tryAt (findSplit ':' 0 none cs) with
-      | some p => p
-      | none =>
-        -- Fallback: scan backwards for the longest trailing NCName suffix
-        let rec scan (idx : Nat) (rest : List Char) : String × String :=
-          match rest with
-          | [] => (iri, "prop")
-          | _ :: tl =>
-            let cand := String.ofList rest
-            if idx > 0 && isValidNCName cand then
-              (String.ofList (cs.take idx), cand)
-            else scan (idx + 1) tl
-        scan 0 cs
+  let rec scan (idx : Nat) : List Char → Option (String × String)
+    | [] => none
+    | rest@(_ :: tl) =>
+      if idx > 0 && isNCNameU (String.ofList rest) then some (String.ofList (cs.take idx), String.ofList rest)
+      else scan (idx + 1) tl
+  scan 0 cs
 
 private def subjectKey : RDFTerm → String
   | .iri i => "I:" ++ i
@@ -191,8 +221,27 @@ private def xmlSubjectTag : RDFTerm → String
   | .bnode id => s!"  <rdf:Description rdf:nodeID=\"{sanitizeBNodeId id}\">"
   | .literal .. => "  <rdf:Description>"
 
-/-- Render an `RDFGraph` as a valid W3C RDF/XML 1.1 document. -/
-def renderRDFXML (g : RDFGraph) : String := Id.run do
+/-- Why the graph cannot be written in RDF/XML, if it cannot: a predicate with no NCName
+    suffix, or a literal with a character XML 1.0 forbids. -/
+def rdfxmlUnwritable (g : RDFGraph) : Option String :=
+  g.triples.findSome? fun t =>
+    if (splitPredicateIRI t.predicate).isNone then
+      some s!"RDF/XML cannot write the predicate <{t.predicate}>: its IRI does not end in an XML name"
+    else match t.object with
+      | .literal lex _ _ =>
+        if lex.any xmlForbidden then
+          some s!"RDF/XML cannot write the literal \"{lex.take 40}\": it contains a character XML 1.0 forbids"
+        else none
+      | _ => none
+
+/-- Render an `RDFGraph` as a W3C RDF/XML 1.1 document, or say why RDF/XML cannot express it
+    (`rdfxmlUnwritable`); Turtle can express every graph. -/
+def renderRDFXML (g : RDFGraph) : Except String String :=
+  match rdfxmlUnwritable g with
+  | some why => .error s!"{why}; write Turtle or Functional-Style Syntax instead"
+  | none => .ok (renderRDFXMLUnchecked g)
+where
+  renderRDFXMLUnchecked (g : RDFGraph) : String := Id.run do
   let mut nsToPfx : Std.HashMap String String := {}
   let mut usedPrefixes : Std.HashSet String := {}
   let mut pfxList : Array (String × String) := #[]
@@ -224,7 +273,7 @@ def renderRDFXML (g : RDFGraph) : String := Id.run do
     let predicateId ← match predicateIds[t.predicate]? with
       | some id => pure id
       | none =>
-        let (ns, loc) := splitPredicateIRI t.predicate
+        let (ns, loc) := (splitPredicateIRI t.predicate).getD (t.predicate, "")
         let pfx ← match nsToPfx[ns]? with
           | some pfx => pure pfx
           | none =>
