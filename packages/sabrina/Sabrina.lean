@@ -36,6 +36,7 @@ import Sabrina.Procedures.Classification.CoupledClassifier
 import Sabrina.Services.ABox.IncrementalABox
 import Sabrina.Services.ABox.IncrementalRL
 import Sabrina.Frontend.IO.RDF.Serialize
+import Sabrina.Frontend.IO.RDF.TurtleParserFast
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.CoupledMaterialize
