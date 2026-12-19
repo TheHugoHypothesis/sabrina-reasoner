@@ -2,7 +2,7 @@
 
 SABRINA is a Lean 4 OWL 2 DL and DL-safe SWRL reasoner. Every module builds with zero `sorry` and only `propext`, `Classical.choice` and `Quot.sound` (`scripts/verify_axioms.py`). [ARCHITECTURE.md](ARCHITECTURE.md) describes the layers and the trust boundary; [CHANGELOG.md](CHANGELOG.md) records what has landed. This file lists only what remains.
 
-## Current state (v1.4.10)
+## Current state (v1.4.11)
 
 - **Pipeline:** parallel EL++ completion (including compact simple-ABox separation), certified EL-Core ⊥-locality modular classification with positive-monotone object-property erasure (`ELCoreModular.lean`), certified log-checked global saturation coupled with a per-class tableau (`classifyCoupledOrSeed`), Horn-SHIQ, and exact per-class SROIQ(D) tableau on ⊥-modules as complete fallback. Classification, realization, and materialization use certified ABox abstraction with summary nodes and clash-guided lazy refinement (`ABoxAbstraction.lean`) on large ABoxes. DL-safe SWRL uses concrete grounding, data-value CEGAR with per-instance symbolic roll-up, and a proved bounded-successor fragment. Sessions combine incremental EL++ and OWL 2 RL + SWRL DRed lower bounds with a cached witness pool and model patching.
 - **Official semantics (`realDatatypeMap` / `realBuiltinSem`):** end-to-end theorems cover **every** rule-free OWL 2 DL ontology and query unconditionally (`satisfiable_real_iff_all`, `entails_real_iff_all`, `RealAgree.universal`, `materializeOntologyRuntime_sound_all` — including `owl:real`, custom datatypes, `xsd:pattern`, `rdf:langRange`, `owl:topDataProperty`, `DatatypeDefinition`, `HasKey`, and anonymous individuals), and SWRL consistency, queries, and unrestricted `--classify` (`classifyWithRulesV_unrestricted_correct`) on real-free ontologies with real-safe rules (concrete grounding or data-value CEGAR).
@@ -31,16 +31,24 @@ All rule-free OWL 2 DL decision gaps are closed. What is not proved:
 
 ## Next steps
 
-1. **Diagnose the 66 undecided ORE 2015 ontologies** before choosing techniques: for each, record the stage where it stalls (parse, normalize, saturation, coupled, tableau, exact), its expressivity (inverses, number restrictions, nominals, chains, datatypes, non-EL share), its failure mode (time or memory; one long test or many short ones), and Konclude's result. Group them, tag each group with the module codes below that address it, and build modules in order of how many ontologies each targets.
-2. **Close the remaining 55 Konclude-only ORE 2015 ontologies:**
-   - **Small `< 5 MB` stalls & blowups (15 ontologies):** debug single-class refutation budget failures in `UnsatProof.lean` (`ore_ont_4903`, `ore_ont_934`, `ore_ont_6134`) and GCI/cardinality blowups (`ore_ont_6298`, `ore_ont_12432`, `ore_ont_12451`, `ore_ont_3080`).
-   - **3 small `UNSUPPORTED` ontologies** (`ore_ont_9600`, `ore_ont_13129`, `ore_ont_12955`): diagnose exact fragment rejections.
-   - **Large Horn-SHIQ / FMA / giant ontologies (~37 ontologies):** reduce saturation memory & critical-node counts on 40–584 MB ontologies and extend `ELCoreModular` to union-defined / inverse-property families (`ore_ont_14817`, `ore_ont_9835`).
-3. **Modern OBO timeouts (`pato`, `uberon-ext`, `go-plus`):** mitigate saturation `PathConsequences` blowup on thousands of role-absorbed chain-affected universals (`univ_aff`) and shared-model hub collisions (Konclude also times out on all three).
-4. **Checkpointing:** persist the saturation graph and checked evidence so large sessions can re-verify and resume without re-saturating.
-5. **General value-generating SWRL rules & binary data CSP constraints:** extend `DataCSP` with binary value constraints (`=`, `<`, `≤`, `x = y + c`) and generalize value-generation termination beyond the bounded-successor fragment.
-6. **Platforms:** run the regression gate per platform (it needs the benchmark corpus and POSIX timing), add a Linux arm64 build (`ubuntu-24.04-arm`) to `.github/workflows/build-binaries.yml`, and decide whether CI on pull requests should build all platforms or only the release.
-7. **Parser assurance:** see below.
+1. **Close the 69 undecided ontologies** (the 66 undecided ORE 2015 ontologies and `pato`, `uberon-ext`, `go-plus`). Each was rerun alone at 60 s with 16 workers and a 16 GB memory cap, with tracing on: 50 time out, 15 run out of memory, 4 are refused. Konclude decides 55 of them (median 4.3 s); the other 14, including the three OBO releases, defeat it too. Groups, by the stage that takes the time (the stage after the last trace marker), with the modules that address them:
+
+   | Group | Count (Konclude) | Ontologies (`ore_ont_` omitted) | Modules |
+   |---|---|---|---|
+   | **Out of memory** in the coupled engine: critical-ABox seeds (8, seven ALCHOIF+chain+transitive), core model build (4), per-class phase (3) | 15 (15) | crit-ABox: 8480 (7 MB, 16 GB in 10 s), 16315, 3087, 15846, 7557, 1199, 10568, 12451; core: 1270, 16286, 1886, 7646; per-class: 11270, 12128, 13242 | `E-CPL` |
+   | **Saturation too slow** (`coupled.saturate`, then `sat_check` and `certify_ctx`). Three ELHIF+transitive ontologies are Horn yet saturate for 23 s where Konclude takes 5 s | 12 (8) | `uberon-ext`, 7361, 9724, 14572, 9663, 4669, 10621, 7192, 4796, 3794, 9835, 15687 | `E-SAT` (`PathConsequences` on role-absorbed chain-affected universals), `P-HCORE` / `E-HORN` for the Horn ones |
+   | **Shared models fail**, then the per-class fallback runs out of time; mostly ALCHIQ+chain+transitive, 4–25 MB | 12 (11) | `pato`, 14817, 11629, 9855, 1028, 15074, 11695, 7914, 6627, 9791, 13229, 5162 | `H-MERGE`, `H-CACHE`, `C-KP` |
+   | **Critical ABox too slow** (seeds, rounds, per-class tests) | 8 (4) | 1066, 15695, 2574, 14551, 5548, 11553, 11196, 10838 | `E-CPL` |
+   | **Small ontologies stuck in the tableau** (all < 2 MB except two; nominals, number restrictions, datatypes) | 11 (10) | `tableau.class`: 778, 934, 6298, 4903, 6134, 3080; canonical model: 8250, 2738, 2874; per-class: 11647, 12432 | `E-HYP`, `P-ABS2`, `P-ABSN`, `H-NOM` |
+   | **Core build or normalization too slow** | 6 (3) | `go-plus`, 10949, 3215, 1194, 5753, 20 | `E-CPL` (profile first) |
+   | **Refused:** a SWRLTab built-in (`10860`), outside the exact classification fragment because of datatypes (`12955`, `9600`, `13129`) | 4 (3) | 10860, 12955, 9600, 13129 | exact fragment |
+   | **Parsing dominates** | 1 (1) | 10926 (584 MB, parse 17 s); parse also takes 16 s in 7192 and 10 s in 7646 | `P-PARSE` |
+
+   **Order:** (a) memory and speed of the critical ABox and the core build in `E-CPL`: 29 ontologies across the first, fourth and sixth groups, starting with `ore_ont_8480`; (b) saturation, and routing the Horn ontologies to `E-HORN`: 12; (c) shared models: 12; (d) the small tableau cases: 11; (e) `P-PARSE`, which also speeds up every large OFN ontology already decided (see Parser speed below); (f) the 4 refusals.
+2. **Checkpointing:** persist the saturation graph and checked evidence so large sessions can re-verify and resume without re-saturating.
+3. **General value-generating SWRL rules & binary data CSP constraints:** extend `DataCSP` with binary value constraints (`=`, `<`, `≤`, `x = y + c`) and generalize value-generation termination beyond the bounded-successor fragment.
+4. **Platforms:** run the regression gate per platform (it needs the benchmark corpus and POSIX timing), add a Linux arm64 build (`ubuntu-24.04-arm`) to `.github/workflows/build-binaries.yml`, and decide whether CI on pull requests should build all platforms or only the release.
+5. **Parser assurance and speed:** see below.
 
 ## Parser assurance
 
@@ -49,6 +57,27 @@ The readers (OFN, RDF/XML reference and streaming, Turtle) and the RDF-to-OWL ma
 1. **A week of nightly runs that find nothing new.** Each finding, once fixed, becomes a fixture in packages/sabrina/tests/data/parser.
 2. **Coverage-guided fuzzing (optional).** Lean compiles to C, so the harness could be built with AFL++ or libFuzzer instrumentation; black-box mutation found nothing new after the first 5 000 mutants.
 3. **Proofs, where they pay (later).** Fuzzing finds bugs but proves nothing. Two steps would move parts of the parser out of the trusted base: (a) a proved printer-parser round trip for OFN, `parseAxiom (renderAxiom a) = some a` for every axiom, which needs the OFN reader rewritten without `partial def` (fuel or well-founded recursion on the input length); it shows the reader inverts the printer, not that it reads every valid document correctly; (b) a grammar for the OFN subset SABRINA accepts, with the reader proved sound against it. The RDF side stays tested, not proved: the mapping is large and its specification is a table of triple patterns.
+
+## Parser speed (`P-PARSE`)
+
+On large OFN ontologies the OFN reader takes most of the time and memory. `ore_ont_15125` (33 MB, EL) spends 0.96 s of 1.38 s parsing and peaks at 1.09 GB; the large ORE files peak at 26–33 times their size (`ore_ont_15059`: 577 MB, 15.4 GB, an EL classification). The causes, in `Frontend/IO/FunctionalSyntax.lean`:
+
+- `tokenize` converts the whole input with `input.toList.toArray` (about 32 bytes per character) and builds every token character by character in a `List Char`;
+- the whole document is tokenized into a `List Token` before parsing starts;
+- equal IRIs are not shared: these files write full `<http://…>` IRIs (`ore_ont_15059` has about 4 million `SubClassOf(A ObjectSomeValuesFrom(r B))` axioms), and the prefix cache covers only prefixed names;
+- parsing is sequential, although the axioms are independent once the `Prefix(...)` declarations are read;
+- `sabrina-dev parse --reader fast` and `--reader reference` run the same OFN code, so OFN has no second reader to compare against;
+- the Turtle tokenizer has the same design; the streaming RDF/XML reader already works on bytes;
+- the strict-typing check after parsing walks the whole ontology and has no trace marker.
+
+Stages:
+
+1. **Byte-level OFN reader.** Tokens are read on demand from a byte position, as in the streaming RDF/XML reader: no character lists and no token list; each token is one slice of the input and keywords are matched without building strings. Each `<IRI>` goes through a table, so each distinct IRI is stored once. The parser functions keep their shape (they only use `peek` and `nextTok`). The current reader stays as the reference, so fixtures, round trips and fuzzing compare two OFN readers. Target: peak memory a few times the file size; measure on `ore_ont_15125` and `ore_ont_15059` before going on.
+2. **Parallel axiom parsing.** A byte scan finds the start of each top-level axiom (outside strings and IRIs); chunks are parsed in parallel and joined in order. Target for `ore_ont_15059`: parsing from about 16 s to about 1 s.
+3. **The same for the Turtle tokenizer.**
+4. **A trace marker for the strict-typing check**, then fix it if it matters.
+
+Later and separate: numeric IRI ids throughout the reasoner, which removes full-length string hashing everywhere but touches every engine.
 
 ## Modular technique architecture
 
@@ -111,7 +140,7 @@ A preprocessor changes the problem, so each `P-` module declares how it stays so
 | `C-KP` | Full known/possible-subsumer loop over every model found | Too many subsumption tests | Glimm, Horrocks, Motik, Shearer, Stoilos (2012) |
 | `C-BND` | Lower/upper-bound TBox classification | Large ontologies with a small hard part | PAGOdA (Zhou et al.); MORe, Chainsaw |
 | `K-HINT` | Hinted (LRAT-style) refutation certificates, small proofs | Checker cost as engines get faster | DRAT/LRAT, `cake_lpr`; Alrabbaa, Baader, Borgwardt, Koopmann, Kovtunova |
-| `P-PARSE` | Parallel functional-syntax parser | Parse-bound ontologies (60–70% of wall time on the largest) | — |
+| `P-PARSE` | Byte-level, IRI-sharing, parallel functional-syntax parser (see Parser speed) | Parse-bound ontologies (60–70% of wall time and 26–33× the file size in memory on the largest) | — |
 
 References are to be checked against the literature before they are cited.
 
@@ -119,7 +148,7 @@ References are to be checked against the literature before they are cited.
 
 | Code | Technique | Fit and caveats | Effort | Priority |
 |---|---|---|---|---|
-| `P-HCORE` | Horn-SHIQ core split: generalize `ELCoreModular` so the Horn part goes to `E-HORN` and only the non-Horn residual to `E-CPL` (MORe-style, Armas Romero et al.) | `E-HORN` already exists, verified. The EL split theorems (`validBotModule_of_el_split`, `elLocal_unsat_iff`) are EL-specific, so the proof is a generalization, not a swap of engines. Whether the ~37 large ORE ontologies are Horn-dominated is unknown until the diagnosis. | Medium | High, if the diagnosis confirms |
+| `P-HCORE` | Horn-SHIQ core split: generalize `ELCoreModular` so the Horn part goes to `E-HORN` and only the non-Horn residual to `E-CPL` (MORe-style, Armas Romero et al.) | `E-HORN` already exists, verified. The EL split theorems (`validBotModule_of_el_split`, `elLocal_unsat_iff`) are EL-specific, so the proof is a generalization, not a swap of engines. The diagnosis found few Horn ontologies among the undecided ones (three ELHIF+transitive in the saturation group, three more elsewhere); most are ALCHIQ or ALCHOIF with chains. | Medium | Medium |
 | `P-AD` | Atomic decomposition (Del Vescovo, Parsia, Sattler, Schneider) | Amortizes the repeated per-class ⊥-module extraction in the tableau fallback and exposes independent parts for parallel classification. The kernel only checks that each extracted module is ⊥-local, as today. Building the decomposition costs one module extraction per axiom, which may be too slow on the 40–584 MB ontologies; measure first. | Low–medium | Medium |
 | `P-STAR` | ⊤⊥\*-locality (STAR) modules (Sattler, Schneider, Zakharyaschev) | Modules are no larger than ⊥-modules, but they preserve entailments only over the given signature: a module for `{A}` does not keep `A`'s superclasses outside the signature, which is why classifiers use ⊥-modules. Useful for single entailment queries (`--query`) and pairwise subsumption tests, not for per-class classification. The ⊤-locality soundness proof is the dual of the ⊥ one; the alternating fixpoint adds work. | Low–medium | Medium (queries) |
 | `P-COND` | Conditioned / Datalog-based semantic locality (e.g. Armas Romero, Kaminski, Cuenca Grau, Horrocks) | Prunes axioms already settled by the EL core. Refutations and subsumptions found on a subset hold for the full ontology (monotonicity); models and non-subsumptions do not and must be checked against the full ontology. Since most answers in `pato`/`go-plus` are non-subsumptions, the gain there is unproven; the blow-up is in saturation (`PathConsequences`), not module size. | Medium | Low until profiled |
@@ -127,7 +156,7 @@ References are to be checked against the literature before they are cited.
 
 **Benefits:** every answer records the modules that produced it (`engine`, heuristics used); toggling modules through `Strategy` presets yields the ablation table for the paper; diagnosis groups and fixes share the same codes; modules can be developed independently without touching the trusted core.
 
-**Order:** (1) diagnosis of the 66 undecided ontologies; (2) scaffolding: interfaces, router, codes for existing modules, no behaviour change; (3) new modules in order of how many undecided ontologies each targets.
+**Order:** (1) scaffolding: interfaces, router, codes for existing modules, no behaviour change; (2) new modules in the order given by the diagnosis (Next steps, item 1).
 
 **Not planned:** a CUDA EL engine. Measured on the slowest EL ontologies, saturation is 1–5% of wall time (e.g. `ore_ont_15059`: 0.28 s of 23 s, parsing 16 s), and the trusted CPU checks must still read every derived fact. GPUs fit large-ABox materialization and learned search guidance (an untrusted `H-` module), not EL saturation.
 
