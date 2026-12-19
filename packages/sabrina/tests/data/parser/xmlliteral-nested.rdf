@@ -1,0 +1,2 @@
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:ex="http://e/"><rdf:Description rdf:about="http://e/a"><ex:p rdf:parseType="Literal"><x:a xmlns:x="http://x/" b="1"><x:c>t &amp; u</x:c><x:d/></x:a></ex:p></rdf:Description></rdf:RDF>

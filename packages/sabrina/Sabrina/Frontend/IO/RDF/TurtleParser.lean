@@ -51,6 +51,25 @@ private def parseHex (cs : List Char) : Option Nat :=
     else if 'A' ≤ c && c ≤ 'F' then some (acc * 16 + (c.toNat - 'A'.toNat + 10))
     else none) 0
 
+/-- A `\u`/`\U` escape must name a Unicode scalar value: no surrogate, nothing past U+10FFFF
+    (Turtle 1.1 UCHAR, which denotes a character). -/
+private def isScalarValue (cp : Nat) : Bool :=
+  cp ≤ 0x10FFFF && !(0xD800 ≤ cp && cp ≤ 0xDFFF)
+
+/-- Characters IRIREF excludes, written raw or as `\u` escapes (Turtle 1.1 rule 18). -/
+private def isIRIForbidden (c : Char) : Bool :=
+  c.toNat ≤ 0x20 || c == '<' || c == '>' || c == '"' || c == '{' || c == '}' || c == '|' ||
+  c == '^' || c == '`' || c == '\\'
+
+/-- LANGTAG: `[a-zA-Z]+ ('-' [a-zA-Z0-9]+)*` (Turtle 1.1 rule 144s). -/
+private def isLangTag (w : String) : Bool :=
+  let alpha (c : Char) : Bool := c.isAlpha && c.toNat < 0x80
+  let alnum (c : Char) : Bool := c.isAlphanum && c.toNat < 0x80
+  match (w.splitOn "-").map String.toList with
+  | first :: rest =>
+    !first.isEmpty && first.all alpha && rest.all (fun (seg : List Char) => !seg.isEmpty && seg.all alnum)
+  | [] => false
+
 private def isNameChar (c : Char) : Bool :=
   c.isAlphanum || c == '_' || c == '-' || c == ':' || c == '.' || c.toNat ≥ 0x80
 
@@ -84,8 +103,8 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
       let word := String.ofList buf.reverse
       if word == "prefix" then toks := .atPrefix :: toks
       else if word == "base" then toks := .atBase :: toks
-      else if !word.isEmpty then toks := .langTag word :: toks
-      else return .error "empty '@' directive or language tag in Turtle"
+      else if isLangTag word then toks := .langTag word :: toks
+      else return .error s!"malformed language tag '@{word}' in Turtle"
     else if c == '<' then
       i := i + 1
       let mut buf : List Char := []
@@ -96,16 +115,22 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
           if esc == 'u' && i + 5 < n then
             let hex := [cs[i+2]!, cs[i+3]!, cs[i+4]!, cs[i+5]!]
             match parseHex hex with
-            | some cp => buf := Char.ofNat cp :: buf; i := i + 6
+            | some cp =>
+              if !isScalarValue cp || isIRIForbidden (Char.ofNat cp) then
+                return .error s!"\\u escape to a character not allowed in a Turtle IRI (U+{cp})"
+              buf := Char.ofNat cp :: buf; i := i + 6
             | none => return .error "invalid \\u escape in Turtle IRI"
           else if esc == 'U' && i + 9 < n then
             let hex := [cs[i+2]!, cs[i+3]!, cs[i+4]!, cs[i+5]!, cs[i+6]!, cs[i+7]!, cs[i+8]!, cs[i+9]!]
             match parseHex hex with
-            | some cp => buf := Char.ofNat cp :: buf; i := i + 10
+            | some cp =>
+              if !isScalarValue cp || isIRIForbidden (Char.ofNat cp) then
+                return .error s!"\\U escape to a character not allowed in a Turtle IRI (U+{cp})"
+              buf := Char.ofNat cp :: buf; i := i + 10
             | none => return .error "invalid \\U escape in Turtle IRI"
           else return .error s!"invalid escape '\\{esc}' in Turtle IRI"
-        else if ch.isWhitespace || ch == '<' then
-          return .error s!"invalid character '{ch}' in Turtle <IRI>"
+        else if isIRIForbidden ch then
+          return .error s!"invalid character '{ch}' (U+{ch.toNat}) in Turtle <IRI>"
         else
           buf := ch :: buf; i := i + 1
       if i >= n then return .error "unterminated <IRI> in Turtle"
@@ -136,13 +161,17 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
           | 'u' =>
             if i + 5 < n then
               match parseHex [cs[i+2]!, cs[i+3]!, cs[i+4]!, cs[i+5]!] with
-              | some cp => buf := Char.ofNat cp :: buf; i := i + 6
+              | some cp =>
+                if !isScalarValue cp then return .error s!"\\u escape to a surrogate code point (U+{cp}) in Turtle string"
+                buf := Char.ofNat cp :: buf; i := i + 6
               | none => return .error "invalid \\u escape in Turtle string"
             else return .error "truncated \\u escape in Turtle string"
           | 'U' =>
             if i + 9 < n then
               match parseHex [cs[i+2]!, cs[i+3]!, cs[i+4]!, cs[i+5]!, cs[i+6]!, cs[i+7]!, cs[i+8]!, cs[i+9]!] with
-              | some cp => buf := Char.ofNat cp :: buf; i := i + 10
+              | some cp =>
+                if !isScalarValue cp then return .error s!"\\U escape to a code point that is not a Unicode scalar value (U+{cp}) in Turtle string"
+                buf := Char.ofNat cp :: buf; i := i + 10
               | none => return .error "invalid \\U escape in Turtle string"
             else return .error "truncated \\U escape in Turtle string"
           | _ => return .error s!"unknown escape '\\{esc}' in Turtle string"
@@ -161,6 +190,7 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
           isDouble := true
           buf := cs[i]! :: buf; i := i + 1
           if i < n && (cs[i]! == '+' || cs[i]! == '-') then buf := cs[i]! :: buf; i := i + 1
+          if !(i < n && cs[i]!.isDigit) then return .error "exponent without digits in Turtle number"
           while i < n && cs[i]!.isDigit do buf := cs[i]! :: buf; i := i + 1
         toks := .numLit (String.ofList buf.reverse) (if isDouble then xsdDouble else xsdDecimal) :: toks
       else
@@ -184,6 +214,7 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
         hasExp := true
         buf := cs[i]! :: buf; i := i + 1
         if i < n && (cs[i]! == '+' || cs[i]! == '-') then buf := cs[i]! :: buf; i := i + 1
+        if !(i < n && cs[i]!.isDigit) then return .error "exponent without digits in Turtle number"
         while i < n && cs[i]!.isDigit do buf := cs[i]! :: buf; i := i + 1
       let dt := if hasExp then xsdDouble else if hasDot then xsdDecimal else xsdInteger
       toks := .numLit (String.ofList buf.reverse) dt :: toks
@@ -201,15 +232,31 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
       toks := .bnode (String.ofList buf.reverse) :: toks
     else if isNameChar c || c == '\\' then
       let mut buf : List Char := []
+      -- Whether the first ':' was read, and how many characters of the local name follow it.
+      let mut seenColon := false
+      let mut localLen := 0
       while i < n do
         let ch := cs[i]!
         if ch == '\\' && i + 1 < n && isPnLocalEsc cs[i + 1]! then
-          buf := cs[i + 1]! :: buf; i := i + 2
+          buf := cs[i + 1]! :: buf; i := i + 2; localLen := localLen + 1
         else if ch == '%' && buf.contains ':' && i + 2 < n &&
             (parseHex [cs[i + 1]!]).isSome && (parseHex [cs[i + 2]!]).isSome then
           -- PLX `%hh` in a local name is kept as written (Turtle 1.1 §6.3).
-          buf := cs[i + 2]! :: cs[i + 1]! :: '%' :: buf; i := i + 3
+          buf := cs[i + 2]! :: cs[i + 1]! :: '%' :: buf; i := i + 3; localLen := localLen + 1
         else if isNameChar ch then
+          if ch == ':' && !seenColon then
+            -- PN_PREFIX: starts with a letter (PN_CHARS_BASE) and does not end in '.'.
+            match buf.getLast?, buf.head? with
+            | some first, some last =>
+              if !(first.isAlpha || first.toNat ≥ 0x80) || last == '.' then
+                return .error s!"invalid prefix name '{String.ofList buf.reverse}:' in Turtle"
+            | _, _ => pure ()
+            seenColon := true
+          else if seenColon then
+            -- PN_LOCAL does not start with '-' (only with PN_CHARS_U, ':', a digit or PLX).
+            if localLen == 0 && ch == '-' then
+              return .error s!"local name cannot start with '-' in Turtle: '{String.ofList buf.reverse}-…'"
+            localLen := localLen + 1
           buf := ch :: buf; i := i + 1
         else break
       -- A trailing '.' on a prefixed name is a statement terminator per Turtle 1.1
@@ -370,6 +417,12 @@ private def parsePrefixName : TtlP String := do
     else throw s!"expected prefix label ending with ':', got '{s}'"
   | t => throw s!"expected prefix label, got {repr t}"
 
+/-- A subject: an IRI, a blank node or a collection, never a literal (Turtle 1.1 rule 10). -/
+private def parseSubject : TtlP RDFTerm := do
+  match ← parseObject with
+  | .literal lex _ _ => throw s!"a literal cannot be a subject in Turtle: \"{lex}\""
+  | t => return t
+
 private def parseStatement : TtlP Unit := do
   match ← peek with
   | some .atPrefix =>
@@ -402,7 +455,7 @@ private def parseStatement : TtlP Unit := do
         | t => throw s!"expected <IRI> in BASE, got {repr t}"
       modify fun st => { st with baseIRI := some iri }
     else
-      let subj ← parseObject
+      let subj ← parseSubject
       parsePredicateObjectList subj
       expectTok .dot
   | some .lbrack =>
@@ -415,7 +468,7 @@ private def parseStatement : TtlP Unit := do
       parsePredicateObjectList b
     expectTok .dot
   | _ =>
-    let subj ← parseObject
+    let subj ← parseSubject
     parsePredicateObjectList subj
     expectTok .dot
 

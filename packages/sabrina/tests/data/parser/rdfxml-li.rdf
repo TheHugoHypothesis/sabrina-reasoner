@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:ex="http://e/">
+<rdf:Bag rdf:about="http://e/bag"><rdf:li rdf:resource="http://e/x"/><rdf:li rdf:resource="http://e/y"/>
+<rdf:li><rdf:Bag rdf:about="http://e/inner"><rdf:li rdf:resource="http://e/z"/></rdf:Bag></rdf:li></rdf:Bag>
+</rdf:RDF>

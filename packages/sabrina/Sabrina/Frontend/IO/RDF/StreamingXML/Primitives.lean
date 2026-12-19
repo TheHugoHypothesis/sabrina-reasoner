@@ -464,6 +464,9 @@ structure StreamState where
   entities : Std.HashMap String String := {}
   /-- Characters of declared-entity text still allowed (`entityExpansionBudget`). -/
   entityBudget : Nat := 0
+  /-- The IRIs `rdf:ID` has named, with where in the source: each may be named once (RDF/XML
+      §7.2.21). The position lets a decoder that backtracks read the same element again. -/
+  usedIDs : Std.HashMap IRI Nat := {}
   prefixes : Array (String × String) := #[]
   rootBase : Option IRI := none
   -- Cached raw-qname -> (IRI, VocabTag) for current xmlns scope
@@ -540,13 +543,13 @@ def DeclSets.insertDecl (ds : DeclSets) (kind : EntityKind) (iri : IRI)
 
 def addDecl (kind : EntityKind) (iri : IRI) : StreamM Unit :=
   modify fun st =>
-    let { src, len, pos, docId, keepAnnotations, entities, entityBudget, prefixes, rootBase, elemCache,
+    let { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache,
           headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
           declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
           nextBNode, needsFallback, liNext } := st
     let needsFb := needsFallback || (kind == .dataProperty && usedAsObjProp.contains iri)
     let (declSets, declarations) := declSets.insertDecl kind iri declarations
-    { src, len, pos, docId, keepAnnotations, entities, entityBudget, prefixes, rootBase, elemCache,
+    { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache,
       headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
       declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
       nextBNode, needsFallback := needsFb, liNext }
@@ -848,6 +851,21 @@ def resolveElemTag (scope : NsScope) (ns ne : Nat) : StreamM (IRI × VocabTag) :
     modify fun st => { st with elemCache := st.elemCache.insert raw entry }
     return entry
 
+/-- `resolveElemTag` for a node element: refuses the names RDF/XML reserves (`rdfXMLNodeElementOk`). -/
+def resolveNodeTag (scope : NsScope) (ns ne : Nat) : StreamM (IRI × VocabTag) := do
+  let r ← resolveElemTag scope ns ne
+  if r.1.startsWith rdfNS && !rdfXMLNodeElementOk r.1 then
+    throw s!"<{rawExtract (← get).src ns ne}> cannot be a node element in RDF/XML"
+  return r
+
+/-- `resolveElemTag` for a property element: refuses the names RDF/XML reserves
+    (`rdfXMLPropertyElementOk`). -/
+def resolvePropTag (scope : NsScope) (ns ne : Nat) : StreamM (IRI × VocabTag) := do
+  let r ← resolveElemTag scope ns ne
+  if r.1.startsWith rdfNS && !rdfXMLPropertyElementOk r.1 then
+    throw s!"<{rawExtract (← get).src ns ne}> cannot be a property element in RDF/XML"
+  return r
+
 private def expandAttrIRI (scope : NsScope) (ns ne : Nat) : StreamM IRI := do
   let st ← get
   match expandQNameUncached scope true st.src ns ne with
@@ -878,6 +896,18 @@ private def isRDFSyntaxIRI (iri : IRI) : Bool :=
   iri == rdfNS ++ "about" || iri == rdfNS ++ "ID" || iri == rdfNS ++ "nodeID" ||
   iri == rdfNS ++ "resource" || iri == rdfNS ++ "parseType" || iri == rdfNS ++ "datatype"
 
+/-- An `rdf:ID` value (the attribute `a`): an NCName, naming its IRI once in the document. -/
+private def claimID (scope : NsScope) (a : RawAttr) (id : String) : StreamM Unit := do
+  if !Datatypes.isXMLNCName id then throw s!"rdf:ID value '{id}' is not an XML NCName"
+  let iri := resolveIRIFast scope.base ("#" ++ id)
+  let st ← get
+  match st.usedIDs[iri]? with
+  | some at_ => if at_ != a.valStart then throw s!"rdf:ID '{id}' names <{iri}> a second time"
+  | none => set { st with usedIDs := st.usedIDs.insert iri a.valStart }
+
+private def checkNodeIDValue (nid : String) : StreamM Unit :=
+  if Datatypes.isXMLNCName nid then pure () else throw s!"rdf:nodeID value '{nid}' is not an XML NCName"
+
 def classifyNodeAttrs (scope : NsScope) (attrs : Array RawAttr) : StreamM NodeAttrs := do
   let st ← get
   let s := st.src
@@ -885,12 +915,18 @@ def classifyNodeAttrs (scope : NsScope) (attrs : Array RawAttr) : StreamM NodeAt
   for a in attrs do
     if isControlAttrRange s a.nameStart a.nameEnd then continue
     let iri ← expandAttrIRI scope a.nameStart a.nameEnd
+    if rdfXMLAttrForbidden iri then
+      throw s!"attribute {rawExtract s a.nameStart a.nameEnd} is not allowed in RDF/XML"
     if iri == rdfNS ++ "about" then
       res := { res with about? := some (← decodeAttrVal a) }
     else if iri == rdfNS ++ "ID" then
-      res := { res with id? := some (← decodeAttrVal a) }
+      let v ← decodeAttrVal a
+      claimID scope a v
+      res := { res with id? := some v }
     else if iri == rdfNS ++ "nodeID" then
-      res := { res with nodeId? := some (← decodeAttrVal a) }
+      let v ← decodeAttrVal a
+      checkNodeIDValue v
+      res := { res with nodeId? := some v }
     else if !isRDFSyntaxIRI iri then
       res := { res with extraProps := res.extraProps.push (iri, ← decodeAttrVal a) }
   return res
@@ -902,18 +938,28 @@ def classifyPropAttrs (scope : NsScope) (attrs : Array RawAttr) : StreamM PropAt
   for a in attrs do
     if isControlAttrRange s a.nameStart a.nameEnd then continue
     let iri ← expandAttrIRI scope a.nameStart a.nameEnd
+    if rdfXMLAttrForbidden iri then
+      throw s!"attribute {rawExtract s a.nameStart a.nameEnd} is not allowed in RDF/XML"
     if iri == rdfNS ++ "ID" then
-      res := { res with id? := some (← decodeAttrVal a) }
+      let v ← decodeAttrVal a
+      claimID scope a v
+      res := { res with id? := some v }
     else if iri == rdfNS ++ "resource" then
       res := { res with resource? := some (← decodeAttrVal a) }
     else if iri == rdfNS ++ "nodeID" then
-      res := { res with nodeId? := some (← decodeAttrVal a) }
+      let v ← decodeAttrVal a
+      checkNodeIDValue v
+      res := { res with nodeId? := some v }
     else if iri == rdfNS ++ "parseType" then
       res := { res with parseType? := some (← decodeAttrVal a) }
     else if iri == rdfNS ++ "datatype" then
       res := { res with datatype? := some (← decodeAttrVal a) }
     else if !isRDFSyntaxIRI iri then
       res := { res with extraProps := res.extraProps.push (iri, ← decodeAttrVal a) }
+  -- A parseType property element takes only rdf:ID (RDF/XML §7.2.17–§7.2.20).
+  if res.parseType?.isSome && (res.resource?.isSome || res.nodeId?.isSome || res.datatype?.isSome ||
+      !res.extraProps.isEmpty) then
+    throw "a property element with rdf:parseType takes only rdf:ID"
   return res
 
 def emitPropAttrList (scope : NsScope) (subj : RDFTerm) (props : Array (IRI × String)) :

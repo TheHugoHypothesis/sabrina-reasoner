@@ -1,0 +1,9 @@
+axiom ClassAssertion(<http://www.w3.org/1999/02/22-rdf-syntax-ns#Statement> <http://e/doc#s1>)
+axiom ObjectPropertyAssertion(<http://e/p> <http://e/a> <http://e/b>)
+unmapped 3
+--- graph
+<http://e/a> <http://e/p> <http://e/b> .
+<http://e/doc#s1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#object> <http://e/b> .
+<http://e/doc#s1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#predicate> <http://e/p> .
+<http://e/doc#s1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#subject> <http://e/a> .
+<http://e/doc#s1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/1999/02/22-rdf-syntax-ns#Statement> .

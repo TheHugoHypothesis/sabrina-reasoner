@@ -1,0 +1,8 @@
+axiom ObjectPropertyAssertion(<http://e/p> <http://a/b/g> <http://a/b/c/y>)
+axiom ObjectPropertyAssertion(<http://e/p> <http://a/g> <http://a/b/c/g?y#s>)
+axiom ObjectPropertyAssertion(<http://e/p> <http://g/h> <http://a/b/c/>)
+unmapped 0
+--- graph
+<http://a/b/g> <http://e/p> <http://a/b/c/y> .
+<http://a/g> <http://e/p> <http://a/b/c/g?y#s> .
+<http://g/h> <http://e/p> <http://a/b/c/> .

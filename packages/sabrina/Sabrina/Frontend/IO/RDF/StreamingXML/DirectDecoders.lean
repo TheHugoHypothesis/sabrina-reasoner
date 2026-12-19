@@ -265,7 +265,7 @@ private partial def parseNodeToResidual (parentScope : NsScope) : StreamM RDFTer
   let (rawAttrs, selfClose) ← scanAttrs
   let (scope, savedCache) ← updateScope parentScope rawAttrs
   let res ← (do
-    let (tagIRI, _) ← resolveElemTag scope ts te
+    let (tagIRI, _) ← resolveNodeTag scope ts te
     let na ← classifyNodeAttrs scope rawAttrs
     let subj : RDFTerm ← match na.about?, na.id?, na.nodeId? with
       | some a, none, none => pure (.iri (resolveIRIFast scope.base a))
@@ -309,7 +309,7 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
   let (rawAttrs, selfClose) ← scanAttrs
   let (scope, savedCache) ← updateScope parentScope rawAttrs
   (do
-    let (tagIRI, _) ← resolveElemTag scope ts te
+    let (tagIRI, _) ← resolvePropTag scope ts te
     let predIRI ← numberLi tagIRI
     let pa ← classifyPropAttrs scope rawAttrs
     let stmtId? := pa.id?.map fun i => RDFTerm.iri (resolveIRIFast scope.base ("#" ++ i))
@@ -482,7 +482,7 @@ private partial def tryParseInlineObjPropNode (parentScope : NsScope) :
   let (rawAttrs, selfClose) ← scanAttrs
   let (scope, savedCache) ← updateScope parentScope rawAttrs
   let out ← (do
-    let (_, tagKind) ← resolveElemTag scope ts te
+    let (_, tagKind) ← resolveNodeTag scope ts te
     let na ← classifyNodeAttrs scope rawAttrs
     if !na.extraProps.isEmpty || na.nodeId?.isSome then return .fallback
     let subjIRI? : Option IRI ← match na.about?, na.id? with
@@ -511,7 +511,7 @@ private partial def tryParseInlineObjPropNode (parentScope : NsScope) :
         let (pts, pte) ← scanNameRange
         let (pRawAttrs, pSelfClose) ← scanAttrs
         let (pScope, pSaved) ← updateScope scope pRawAttrs
-        let (_, pKind) ← resolveElemTag pScope pts pte
+        let (_, pKind) ← resolvePropTag pScope pts pte
         let pa ← classifyPropAttrs pScope pRawAttrs
         restoreCache pSaved
         if pKind == .owlInverseOf && invTarget.isNone && pa.parseType?.isNone &&
@@ -569,7 +569,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
   let (rawAttrs, selfClose) ← scanAttrs
   let (scope, savedCache) ← updateScope parentScope rawAttrs
   let out ← (do
-    let (_, tagKind) ← resolveElemTag scope ts te
+    let (_, tagKind) ← resolveNodeTag scope ts te
     let na ← classifyNodeAttrs scope rawAttrs
     if !na.extraProps.isEmpty || na.nodeId?.isSome then return .fallback
     let subjIRI? : Option IRI ← match na.about?, na.id? with
@@ -607,7 +607,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
           let (pts, pte) ← scanNameRange
           let (pRawAttrs, pSelfClose) ← scanAttrs
           let (pScope, pSaved) ← updateScope scope pRawAttrs
-          let (_, pKind) ← resolveElemTag pScope pts pte
+          let (_, pKind) ← resolvePropTag pScope pts pte
           let pa ← classifyPropAttrs pScope pRawAttrs
           match pKind with
           | .owlOnProperty =>
@@ -740,7 +740,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
         let (pts, pte) ← scanNameRange
         let (pRawAttrs, pSelfClose) ← scanAttrs
         let (pScope, pSaved) ← updateScope scope pRawAttrs
-        let (_, pKind) ← resolveElemTag pScope pts pte
+        let (_, pKind) ← resolvePropTag pScope pts pte
         let pa ← classifyPropAttrs pScope pRawAttrs
         let innerRes : InlineRes ClassExpr ← match pKind with
           | .owlComplementOf =>
@@ -780,7 +780,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
                 let (its, ite) ← scanNameRange
                 let (iRawAttrs, iSelfClose) ← scanAttrs
                 let (iScope, iSaved) ← updateScope pScope iRawAttrs
-                let (_, iKind) ← resolveElemTag iScope its ite
+                let (_, iKind) ← resolveNodeTag iScope its ite
                 let ina ← classifyNodeAttrs iScope iRawAttrs
                 restoreCache iSaved
                 if !ina.extraProps.isEmpty || ina.nodeId?.isSome then ok := false; break
@@ -865,7 +865,7 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
     let (pts, pte) ← scanNameRange
     let (pRawAttrs, pSelfClose) ← scanAttrs
     let (pScope, pSaved) ← updateScope scope pRawAttrs
-    let (_, pKind) ← resolveElemTag pScope pts pte
+    let (_, pKind) ← resolvePropTag pScope pts pte
     let pa ← classifyPropAttrs pScope pRawAttrs
     match pKind with
     | .owlVersionIRI =>
@@ -942,7 +942,7 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
     let (pts, pte) ← scanNameRange
     let (pRawAttrs, pSelfClose) ← scanAttrs
     let (pScope, pSaved) ← updateScope scope pRawAttrs
-    let (predIRI, pKind) ← resolveElemTag pScope pts pte
+    let (predIRI, pKind) ← resolvePropTag pScope pts pte
     -- Fast path 1: Known annotation property (covers ~55% of all OBO elements!)
     let (isAnn, keepAnn, docId) ← do
       let stNow ← get
@@ -1134,7 +1134,7 @@ private def tryStreamAllDisjointClasses (scope : NsScope) (ts te : Nat) (selfClo
     let (pts, pte) ← scanNameRange
     let (pRawAttrs, pSelfClose) ← scanAttrs
     let (pScope, pSaved) ← updateScope scope pRawAttrs
-    let (_, pKind) ← resolveElemTag pScope pts pte
+    let (_, pKind) ← resolvePropTag pScope pts pte
     let pa ← classifyPropAttrs pScope pRawAttrs
     if pKind == .owlMembers && members?.isNone && pa.parseType? == some "Collection" &&
        pa.simple && !pSelfClose then
@@ -1180,7 +1180,7 @@ private def tryStreamTopLevelRestriction (scope : NsScope) (ts te : Nat) (selfCl
     let (pts, pte) ← scanNameRange
     let (pRawAttrs, pSelfClose) ← scanAttrs
     let (pScope, pSaved) ← updateScope scope pRawAttrs
-    let (_, pKind) ← resolveElemTag pScope pts pte
+    let (_, pKind) ← resolvePropTag pScope pts pte
     let pa ← classifyPropAttrs pScope pRawAttrs
     match pKind with
     | .owlOnProperty =>
@@ -1242,7 +1242,7 @@ def streamTopLevelNode (parentScope : NsScope) : StreamM Unit := do
   let (ts, te) ← scanNameRange
   let (rawAttrs, selfClose) ← scanAttrs
   let (scope, savedCache) ← updateScope parentScope rawAttrs
-  let (_, tagKind) ← resolveElemTag scope ts te
+  let (_, tagKind) ← resolveNodeTag scope ts te
   let na ← classifyNodeAttrs scope rawAttrs
   -- Case 1: Anonymous owl:Axiom / owl:Annotation -> raw byte fast skip!
   if (tagKind == .owlAxiom || tagKind == .owlAnnotation) &&

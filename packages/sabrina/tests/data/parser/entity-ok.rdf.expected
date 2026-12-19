@@ -1,0 +1,6 @@
+axiom DataPropertyAssertion(<http://e/p> <http://e/a> "x & é http://e/"^^<http://www.w3.org/2001/XMLSchema#string>)
+decl Declaration(Class(<http://e/A>))
+unmapped 0
+--- graph
+<http://e/A> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .
+<http://e/a> <http://e/p> "x & é http://e/" .

@@ -1,0 +1,6 @@
+decl Declaration(Class(<http://a/b/c/d#frag>))
+decl Declaration(Class(<http://a/b/x/y>))
+unmapped 0
+--- graph
+<http://a/b/c/d#frag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .
+<http://a/b/x/y> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .

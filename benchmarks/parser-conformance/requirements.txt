@@ -1,0 +1,2 @@
+# The parser conformance scripts compare SABRINA with rdflib; pinned so results do not move with it.
+rdflib==7.6.0

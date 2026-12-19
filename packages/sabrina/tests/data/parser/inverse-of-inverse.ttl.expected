@@ -1,0 +1,9 @@
+axiom InverseObjectProperties(ObjectInverseOf(<http://e/s>) <http://e/r>)
+decl Declaration(ObjectProperty(<http://e/r>))
+decl Declaration(ObjectProperty(<http://e/s>))
+unmapped 0
+--- graph
+<http://e/r> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .
+<http://e/s> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .
+_:b0 <http://www.w3.org/2002/07/owl#inverseOf> <http://e/r> .
+_:b0 <http://www.w3.org/2002/07/owl#inverseOf> <http://e/s> .

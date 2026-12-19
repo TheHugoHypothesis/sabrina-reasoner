@@ -1,0 +1,8 @@
+ontology <http://e/o>
+version <http://e/o/v1>
+decl Declaration(Class(<http://e/A>))
+unmapped 0
+--- graph
+<http://e/A> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .
+<http://e/o> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Ontology> .
+<http://e/o> <http://www.w3.org/2002/07/owl#versionIRI> <http://e/o/v1> .

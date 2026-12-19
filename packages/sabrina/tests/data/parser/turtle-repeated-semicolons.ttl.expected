@@ -1,0 +1,10 @@
+axiom ObjectPropertyAssertion(<http://e/p> <http://e/a> <http://e/b>)
+axiom ObjectPropertyAssertion(<http://e/q> <http://e/a> <http://e/c>)
+decl Declaration(ObjectProperty(<http://e/p>))
+decl Declaration(ObjectProperty(<http://e/q>))
+unmapped 0
+--- graph
+<http://e/a> <http://e/p> <http://e/b> .
+<http://e/a> <http://e/q> <http://e/c> .
+<http://e/p> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .
+<http://e/q> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .

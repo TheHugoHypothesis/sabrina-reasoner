@@ -1,0 +1,5 @@
+ontology <http://e/o>
+axiom DataPropertyAssertion(<http://e/p> <http://e/a> "say \\"hi\\" \\\\ bye"^^<http://www.w3.org/2001/XMLSchema#string>)
+decl Declaration(DataProperty(<http://e/p>))
+decl Declaration(NamedIndividual(<http://e/a>))
+unmapped 0

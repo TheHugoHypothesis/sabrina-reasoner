@@ -105,6 +105,24 @@ Findings go to `--out`, each with its input, the command and the error. Known on
 under `fuzz` in `expected_failures.json` by signature; the run fails on a new one, and on a
 listed scaling finding that no longer occurs.
 
+## Regression fixtures
+
+`fixtures.py` reads every document in packages/sabrina/tests/data/parser with both readers and
+compares the canonical parse, and for Turtle and RDF/XML the RDF graph (`sabrina-dev graph`),
+with `NAME.<ext>.expected`; an expected file starting with `ERROR` requires a rejection. Each
+fixture records a bug that was fixed; a minimized failure from `roundtrip.py` or `fuzz.py`
+joins them once fixed (`--update` writes the expected files; check them by hand). It also
+builds every scaling family of `fuzz.py` at about 4 MB and requires both readers to parse it
+within 30 s.
+
+## In CI
+
+`ci.yml` runs, after the build, `fixtures.py`, `rdf_tests.py`, `owl_cross_syntax.py`,
+`roundtrip.py --count 200 --seed 1` and `fuzz.py --only mutation --iterations 2000 --seed 1`
+(about 3 minutes on a GitHub runner). `nightly.yml` runs 500 round-trip documents, 8 000
+mutants and the scaling check with the run's id as seed, and uploads what they find.
+Dependencies: `pip install -r benchmarks/parser-conformance/requirements.txt`.
+
 ## Known failures
 
 `expected_failures.json` lists every known failure with its class and reason; a script fails on
@@ -118,4 +136,15 @@ fixed. Classes, most serious first:
 - `wrong-output`: a document SABRINA writes does not denote the ontology it was given.
 - `suite-error`: the test documents themselves differ or are malformed; SABRINA is right.
 
-The current entries are summarized in ROADMAP.md under Parser assurance.
+Current results:
+
+| Check | Agree | Known failures |
+| --- | --- | --- |
+| RDF 1.1 Turtle suite | 313 / 313 | — |
+| RDF 1.1 RDF/XML suite | 166 / 166 | — |
+| RDF/XML suite, streaming vs reference reader | 166 / 166 | — |
+| OWL 2 test cases, FSS vs RDF/XML | 69 / 77 | 8, all errors in the test documents (checked one by one) |
+| OWL 2 test cases, streaming vs reference reader | 671 / 673 | 2: the readers disagree on the ontology IRI when the only `owl:Ontology` node is the object of `owl:backwardCompatibleWith`; one premise imports its own location, which the test does not supply |
+| OWL 2 test cases, SABRINA vs rdflib graph | 632 / 632 | — (41 not compared: rdflib itself returns a relative IRI) |
+
+The bugs these checks found, and their fixes, are in CHANGELOG.md.

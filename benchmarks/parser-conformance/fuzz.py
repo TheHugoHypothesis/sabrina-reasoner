@@ -551,7 +551,10 @@ def scale_family(fam, reader: str, tmp: Path, args, baseline: float) -> Scale:
                 s.problem = f"time x{t2 / t1:.1f} when n doubles ({n1}: {t1:.2f} s, {n2}: {t2:.2f} s)"
                 s.input = data
                 return s
-        if t >= args.scale_target_secs:
+        # Stop at the target only once a doubling has been compared above the noise floor: a
+        # quadratic family could otherwise jump from just under the floor to over the target.
+        checked = len(s.points) >= 2 and s.points[-2][2] >= args.scale_min_secs
+        if t >= args.scale_target_secs and (checked or t >= args.scale_timeout / 8):
             return s
         n *= 2
     return s
@@ -684,6 +687,15 @@ def main() -> int:
             with cf.ThreadPoolExecutor(args.scale_jobs) as ex:
                 scaled = list(ex.map(lambda fr: scale_family(fr[0], fr[1], tmp, args, baseline),
                                      [(f, r) for f in fams for r in READERS]))
+            # Timing is noisy on shared machines: a growth finding counts only if it repeats,
+            # measured alone. A crash or a limit needs no second run.
+            by_name = {f[0]: f for f in fams}
+            for k, s in enumerate(scaled):
+                if s.problem and s.problem.startswith("time x"):
+                    again = scale_family(by_name[s.family], s.reader, tmp, args, baseline)
+                    if not again.problem:
+                        print(f"  (not repeated: {s.fmt} {s.family} {s.reader}: {s.problem})")
+                    scaled[k] = again
             print(f"scaling: {len(fams)} families x {len(READERS)} readers in {time.monotonic() - t1:.0f} s")
             for s in scaled:
                 last = s.points[-1] if s.points else None

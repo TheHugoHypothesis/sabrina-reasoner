@@ -390,6 +390,13 @@ private def wideUnionTtl : String :=
   | .ok d => d.declarations.length == 5000 && d.declarations.any (·.iri == "http://e/4999/A")
   | .error _ => false
 
+-- 5 000 `xmlns:` declarations on the root, each used once (reference RDF/XML reader).
+#guard match XML.parseRDFXML ("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"" ++
+    "".intercalate ((List.range 5000).map fun i => s!" xmlns:n{i}=\"http://e/{i}/\"") ++ ">" ++
+    "".intercalate ((List.range 5000).map fun i => s!"<n{i}:C rdf:about=\"http://e/a\"/>") ++ "</rdf:RDF>") with
+  | .ok g => g.triples.length == 5000 && g.triples.any (·.object == .iri "http://e/4999/C")
+  | .error _ => false
+
 -- Entity expansion ("billion laughs"): refused past `entityExpansionBudget` by both readers;
 -- below it, entities still expand.
 private def entityDoc (depth : Nat) : String :=
@@ -403,5 +410,34 @@ private def entityDoc (depth : Nat) : String :=
   | .ok g => g.triples.any (·.object == .literal (String.join (List.replicate 1000 "lolololololololololo")) xsdString none)
   | .error _ => false
 #guard (StreamingXML.parseDocumentAutoFast (entityDoc 3) false).toOption.isSome
+
+/-! ### 9. Invalid documents both readers refuse (W3C RDF negative syntax tests) -/
+
+private def ttlBad (doc : String) : Bool :=
+  (Turtle.parseTurtle ("@prefix : <http://e/> .\n" ++ doc)).toOption.isNone
+#guard ttlBad ":a :p \"\\ud800\" ."          -- a surrogate escape
+#guard ttlBad "<http://e/a b> :p :o ."       -- a space in an IRI
+#guard ttlBad "<http://e/\\u003C> :p :o ."   -- an escaped '<' in an IRI
+#guard ttlBad "\"lit\" :p :o ."              -- a literal subject
+#guard ttlBad ":a :p \"x\"@1 ."              -- a malformed language tag
+#guard ttlBad ":a :p :-o ."                  -- a local name starting with '-'
+#guard ttlBad "@prefix bad.: <http://e/x#> . bad.:a :p :o ."  -- a prefix ending in '.'
+#guard ttlBad ":a :p 123e ."                 -- an exponent without digits
+#guard !ttlBad ":a :p :\\-o , \"x\"@en-GB-1 , 1e5 , <http://e/%7B> ."  -- their valid neighbours
+
+private def xmlDoc (body : String) : String :=
+  "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://e/\" xml:base=\"http://e/d\">" ++ body ++ "</rdf:RDF>"
+private def xmlBad (body : String) : Bool :=
+  (XML.parseRDFXML (xmlDoc body)).toOption.isNone &&
+  (StreamingXML.parseDocumentAutoFast (xmlDoc body) false).toOption.isNone
+#guard xmlBad "<rdf:li/>"                                            -- rdf:li as a node element
+#guard xmlBad "<rdf:Description rdf:about=\"http://e/a\"><rdf:Description/></rdf:Description>"  -- as a property
+#guard xmlBad "<rdf:Description rdf:aboutEach=\"#x\"/>"              -- a removed attribute
+#guard xmlBad "<ex:C rdf:li=\"1\"/>"                                 -- rdf:li as an attribute
+#guard xmlBad "<rdf:Description rdf:ID=\"333\"/>"                    -- rdf:ID not an NCName
+#guard xmlBad "<rdf:Description rdf:nodeID=\"_:b\"/>"                -- rdf:nodeID not an NCName
+#guard xmlBad "<rdf:Description rdf:ID=\"x\"/><rdf:Description rdf:ID=\"x\"/>"  -- one rdf:ID twice
+#guard xmlBad "<rdf:Description rdf:about=\"http://e/a\"><ex:p rdf:parseType=\"Literal\" rdf:resource=\"http://e/b\"/></rdf:Description>"
+#guard !xmlBad "<rdf:Description rdf:ID=\"x\"/><rdf:Description rdf:about=\"#x\"><ex:p rdf:ID=\"s\" rdf:resource=\"#x\"/></rdf:Description>"
 
 end SabrinaTests.MilestoneD

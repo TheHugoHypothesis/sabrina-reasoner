@@ -1,0 +1,8 @@
+axiom DataPropertyAssertion(<http://e/d> <http://e/a> "123.E+1"^^<http://www.w3.org/2001/XMLSchema#double>)
+axiom DataPropertyAssertion(<http://e/d> <http://e/a> "4"^^<http://www.w3.org/2001/XMLSchema#integer>)
+decl Declaration(DataProperty(<http://e/d>))
+unmapped 0
+--- graph
+<http://e/a> <http://e/d> "123.E+1"^^<http://www.w3.org/2001/XMLSchema#double> .
+<http://e/a> <http://e/d> "4"^^<http://www.w3.org/2001/XMLSchema#integer> .
+<http://e/d> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .

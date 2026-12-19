@@ -3,6 +3,9 @@ name: Nightly
 # The full W3C OWL 2 test suite: all 350 approved DL / Direct-Semantics runs, in Functional-Style
 # Syntax and RDF/XML (CI gates on 44 of them). Fails on any wrong answer; declined runs and
 # timeouts are reported, not failed. Per-run results are kept as an artifact.
+# Parser assurance with a new seed every night: round trips, mutation fuzzing and the scaling
+# check (CI runs fixed seeds). Findings, with minimized inputs, are kept as an artifact; once
+# fixed, each becomes a fixture in packages/sabrina/tests/data/parser.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -45,4 +48,44 @@ jobs:
         with:
           name: w3c-suite-results
           path: w3c-suite-results.json
+          if-no-files-found: ignore
+
+  parser-fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build workspace
+        uses: leanprover/lean-action@v1
+        with:
+          auto-config: "false"
+          build: "true"
+          test: "false"
+          lint: "false"
+          use-mathlib-cache: "false"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Parser test dependencies
+        run: python3 -m pip install -r benchmarks/parser-conformance/requirements.txt
+
+      - name: Parser round trips (seed of this run)
+        run: |
+          python3 benchmarks/parser-conformance/roundtrip.py \
+            --count 500 --seed "${{ github.run_id }}" --out parser-findings/roundtrip
+
+      - name: Parser fuzzing and scaling (seed of this run)
+        if: always()
+        run: |
+          python3 benchmarks/parser-conformance/fuzz.py \
+            --iterations 8000 --seed "${{ github.run_id }}" --jobs "$(nproc)" --out parser-findings/fuzz
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: parser-findings
+          path: parser-findings
           if-no-files-found: ignore

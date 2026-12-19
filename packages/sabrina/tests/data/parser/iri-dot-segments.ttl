@@ -1,0 +1,4 @@
+@base <http://a/b/c/d;p?q> .
+<../g> <http://e/p> <./x/../y> .
+<../../../g> <http://e/p> <g?y#s> .
+<//g/h> <http://e/p> <.> .

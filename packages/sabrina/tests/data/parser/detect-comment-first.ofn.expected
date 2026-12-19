@@ -1,0 +1,3 @@
+ontology <http://e/o>
+decl Declaration(Class(<http://e/A>))
+unmapped 0

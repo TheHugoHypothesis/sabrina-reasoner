@@ -1,4 +1,5 @@
 import Sabrina.Frontend.IO.RDF.Graph
+import Std.Data.HashMap
 import Sabrina.Semantics.Data.Datatypes.Extended
 
 /-! Native Lean 4 W3C RDF/XML 1.1 parser (`parseRDFXML`).
@@ -318,20 +319,27 @@ private def parseXMLDocument (input : String) : Except String XMLNode := do
 
 /-! ### RDF/XML Tree-to-Triples Interpreter -/
 
+private def defaultNamespaces : PrefixMap := [
+  ("rdf", rdfNS),
+  ("rdfs", rdfsNS),
+  ("owl", owlNS),
+  ("xsd", xsdNS),
+  ("xml", "http://www.w3.org/XML/1998/namespace")
+]
+
 private structure RdfXmlCtx where
-  nsMap : PrefixMap := [
-    ("rdf", rdfNS),
-    ("rdfs", rdfsNS),
-    ("owl", owlNS),
-    ("xsd", xsdNS),
-    ("xml", "http://www.w3.org/XML/1998/namespace")
-  ]
+  nsMap : PrefixMap := defaultNamespaces
+  /-- `nsMap` for lookup in constant time: a document may declare thousands of namespaces. -/
+  nsIndex : Std.HashMap String IRI := Std.HashMap.ofList defaultNamespaces
   defaultNS : Option IRI := none
   baseIRI : Option IRI := none
   lang : Option String := none
 
 private structure EmitState where
   triples : List RDFTriple := []
+  /-- The IRIs `rdf:ID` has named so far: each may be named once (RDF/XML §7.2.21, the
+      "same rdf:ID twice" error). -/
+  usedIDs : Std.HashSet IRI := {}
   nextBNode : Nat := 0
   prefixes : PrefixMap := []
   rootBase : Option IRI := none
@@ -348,6 +356,7 @@ private def emit (s : RDFTerm) (p : IRI) (o : RDFTerm) : EmitM Unit :=
 
 private def updateCtx (ctx : RdfXmlCtx) (attrs : List XMLAttr) : EmitM RdfXmlCtx := do
   let mut nsMap := ctx.nsMap
+  let mut nsIndex := ctx.nsIndex
   let mut defaultNS := ctx.defaultNS
   let mut baseIRI := ctx.baseIRI
   let mut lang := ctx.lang
@@ -358,6 +367,7 @@ private def updateCtx (ctx : RdfXmlCtx) (attrs : List XMLAttr) : EmitM RdfXmlCtx
     else if a.name.startsWith "xmlns:" then
       let pfx := String.ofList (a.name.toList.drop 6)
       nsMap := (pfx, a.value) :: nsMap
+      nsIndex := nsIndex.insert pfx a.value
       modify fun st => { st with prefixes := (pfx, a.value) :: st.prefixes }
     else if a.name == "xml:base" then
       let resolved := resolveIRI baseIRI a.value
@@ -367,7 +377,7 @@ private def updateCtx (ctx : RdfXmlCtx) (attrs : List XMLAttr) : EmitM RdfXmlCtx
         set { st with rootBase := some resolved }
     else if a.name == "xml:lang" then
       lang := if a.value.isEmpty then none else some a.value
-  return { nsMap, defaultNS, baseIRI, lang }
+  return { nsMap, nsIndex, defaultNS, baseIRI, lang }
 
 private def expandQName (ctx : RdfXmlCtx) (isAttr : Bool) (qname : String) : Except String IRI :=
   match qname.splitOn ":" with
@@ -383,8 +393,8 @@ private def expandQName (ctx : RdfXmlCtx) (isAttr : Bool) (qname : String) : Exc
       | some ns => .ok (ns ++ localName)
       | none => .error s!"unprefixed XML element <{qname}> without default xmlns"
   | [pfx, localName] =>
-    match ctx.nsMap.find? (fun (k, _) => k == pfx) with
-    | some (_, ns) => .ok (ns ++ localName)
+    match ctx.nsIndex.get? pfx with
+    | some ns => .ok (ns ++ localName)
     | none => .error s!"undeclared XML namespace prefix '{pfx}' in '{qname}'"
   | _ => .error s!"malformed XML qualified name '{qname}'"
 
@@ -449,6 +459,26 @@ private def makeLiteralTerm (lex : String) (dt? : Option IRI) (lang? : Option St
     | some l => .literal lex rdfLangString (some l)
     | none => .literal lex xsdString none
 
+/-- An `rdf:ID` value: an NCName, not named before in the document; returns its IRI. -/
+private def claimID (ctx : RdfXmlCtx) (id : String) : EmitM IRI := do
+  if !Datatypes.isXMLNCName id then throw s!"rdf:ID value '{id}' is not an XML NCName"
+  let iri := resolveIRI ctx.baseIRI ("#" ++ id)
+  let st ← get
+  if st.usedIDs.contains iri then throw s!"rdf:ID '{id}' names <{iri}> a second time"
+  set { st with usedIDs := st.usedIDs.insert iri }
+  return iri
+
+/-- Attributes RDF/XML does not allow on any element: `rdf:li`, `rdf:Description` and the
+    removed `rdf:aboutEach`, `rdf:aboutEachPrefix` and `rdf:bagID`. -/
+private def checkAttrs (ctx : RdfXmlCtx) (tag : String) (attrs : List XMLAttr) : Except String Unit := do
+  for a in attrs do
+    if isControlAttr a.name then continue
+    if let .ok iri := expandQName ctx true a.name then
+      if rdfXMLAttrForbidden iri then throw s!"attribute {a.name} is not allowed on <{tag}> in RDF/XML"
+
+private def checkNodeID (nid : String) : Except String Unit :=
+  if Datatypes.isXMLNCName nid then .ok () else .error s!"rdf:nodeID value '{nid}' is not an XML NCName"
+
 mutual
 
 private partial def parsePropertyAttrs (ctx : RdfXmlCtx) (subj : RDFTerm) (attrs : List XMLAttr) : EmitM Unit := do
@@ -469,13 +499,20 @@ private partial def parseNodeElement (parentCtx : RdfXmlCtx) (node : XMLNode) : 
   let tagIRI ← match expandQName ctx false tag with
     | .ok i => pure i
     | .error e => throw e
+  if !rdfXMLNodeElementOk tagIRI then throw s!"<{tag}> cannot be a node element in RDF/XML"
+  match checkAttrs ctx tag attrs with
+  | .ok () => pure ()
+  | .error e => throw e
   let about? := findExpandedAttr ctx attrs (rdfNS ++ "about")
   let id? := findExpandedAttr ctx attrs (rdfNS ++ "ID")
   let nodeId? := findExpandedAttr ctx attrs (rdfNS ++ "nodeID")
   let subj : RDFTerm ← match about?, id?, nodeId? with
     | some a, none, none => pure (.iri (resolveIRI ctx.baseIRI a))
-    | none, some i, none => pure (.iri (resolveIRI ctx.baseIRI ("#" ++ i)))
-    | none, none, some nid => pure (.bnode nid)
+    | none, some i, none => pure (.iri (← claimID ctx i))
+    | none, none, some nid =>
+      match checkNodeID nid with
+      | .ok () => pure (.bnode nid)
+      | .error e => throw e
     | none, none, none => freshBNode
     | _, _, _ => throw s!"RDF/XML node element <{tag}> has conflicting rdf:about / rdf:ID / rdf:nodeID attributes"
   if tagIRI != rdfNS ++ "Description" then
@@ -502,11 +539,16 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
   let tagIRI ← match expandQName ctx false tag with
     | .ok i => pure i
     | .error e => throw e
+  if !rdfXMLPropertyElementOk tagIRI then throw s!"<{tag}> cannot be a property element in RDF/XML"
+  match checkAttrs ctx tag attrs with
+  | .ok () => pure ()
+  | .error e => throw e
   let isLi := tagIRI == rdfNS ++ "li"
   let predIRI := if isLi then rdfNS ++ s!"_{li}" else tagIRI
   -- `rdf:ID` on a property element names the statement, which is reified (RDF/XML §7.2.21).
-  let stmtId? := (findExpandedAttr ctx attrs (rdfNS ++ "ID")).map fun i =>
-    RDFTerm.iri (resolveIRI ctx.baseIRI ("#" ++ i))
+  let stmtId? ← match findExpandedAttr ctx attrs (rdfNS ++ "ID") with
+    | some i => pure (some (RDFTerm.iri (← claimID ctx i)))
+    | none => pure none
   let emit (s : RDFTerm) (p : IRI) (o : RDFTerm) : EmitM Unit := do
     emit s p o
     if let some r := stmtId? then
@@ -529,6 +571,14 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
     if isControlAttr a.name then continue
     if let .ok i := expandQName ctx true a.name then
       if !isRDFSyntaxAttr i then hasExtraPropAttrs := true
+  if let some nid := nodeId? then
+    match checkNodeID nid with
+    | .ok () => pure ()
+    | .error e => throw e
+  -- A parseType property element takes no rdf:resource, rdf:nodeID, rdf:datatype or property
+  -- attributes (RDF/XML §7.2.17–§7.2.20: only rdf:ID).
+  if parseType?.isSome && (resource?.isSome || nodeId?.isSome || datatype?.isSome || hasExtraPropAttrs) then
+    throw s!"property element <{tag}> with rdf:parseType takes only rdf:ID"
   match parseType? with
   | some "Resource" =>
     let b ← freshBNode

@@ -1,0 +1,10 @@
+axiom ClassAssertion(<http://www.w3.org/1999/02/22-rdf-syntax-ns#Bag> <http://e/bag>)
+axiom ClassAssertion(<http://www.w3.org/1999/02/22-rdf-syntax-ns#Bag> <http://e/inner>)
+unmapped 4
+--- graph
+<http://e/bag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#_1> <http://e/x> .
+<http://e/bag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#_2> <http://e/y> .
+<http://e/bag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#_3> <http://e/inner> .
+<http://e/bag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/1999/02/22-rdf-syntax-ns#Bag> .
+<http://e/inner> <http://www.w3.org/1999/02/22-rdf-syntax-ns#_1> <http://e/z> .
+<http://e/inner> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/1999/02/22-rdf-syntax-ns#Bag> .

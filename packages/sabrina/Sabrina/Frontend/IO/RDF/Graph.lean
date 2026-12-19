@@ -412,6 +412,30 @@ theorem parseRDFList_encodeRDFListWith (mkId : Nat → String)
 
 #print axioms parseRDFList_encodeRDFListWith
 
+/-! ### RDF/XML names that are not properties or classes (RDF/XML 1.1 §7.2.2–§7.2.5)
+
+Shared by both RDF/XML readers, so that they refuse the same documents. -/
+
+/-- coreSyntaxTerms. -/
+def rdfXMLCoreSyntaxTerms : List IRI :=
+  ["RDF", "ID", "about", "parseType", "resource", "nodeID", "datatype"].map (rdfNS ++ ·)
+
+/-- oldTerms: removed from RDF (`rdf:aboutEach`, `rdf:aboutEachPrefix`, `rdf:bagID`). -/
+def rdfXMLOldTerms : List IRI := ["aboutEach", "aboutEachPrefix", "bagID"].map (rdfNS ++ ·)
+
+/-- nodeElementURIs: anything but the core syntax terms, `rdf:li` and the old terms. -/
+def rdfXMLNodeElementOk (iri : IRI) : Bool :=
+  !(rdfXMLCoreSyntaxTerms.contains iri || iri == rdfNS ++ "li" || rdfXMLOldTerms.contains iri)
+
+/-- propertyElementURIs: anything but the core syntax terms, `rdf:Description` and the old terms. -/
+def rdfXMLPropertyElementOk (iri : IRI) : Bool :=
+  !(rdfXMLCoreSyntaxTerms.contains iri || iri == rdfNS ++ "Description" || rdfXMLOldTerms.contains iri)
+
+/-- An attribute that is neither a syntax attribute nor allowed as a property attribute:
+    `rdf:Description`, `rdf:li` and the old terms (propertyAttributeURIs). -/
+def rdfXMLAttrForbidden (iri : IRI) : Bool :=
+  iri == rdfNS ++ "Description" || iri == rdfNS ++ "li" || rdfXMLOldTerms.contains iri
+
 /-- How many characters of declared-entity text an RDF/XML document may expand to: ten times
     its size, and at least 10 MB. Nested `<!ENTITY>` definitions can expand a 1 KB document to
     gigabytes ("billion laughs"); no real ontology comes near this bound, so a document that

@@ -9,7 +9,7 @@
   - the streaming against the reference RDF/XML reader;
   - SABRINA's RDF graph against rdflib's.
 
-  Known failures are listed with a reason in `expected_failures.json`. Results and findings are in ROADMAP, under "Parser assurance".
+  Known failures are listed with a reason in `expected_failures.json`. Results are in benchmarks/parser-conformance/README.md.
 - **Round-trip and metamorphic parser tests** (`roundtrip.py` in benchmarks/parser-conformance), phase 3 of the parser assurance plan. A generator independent of SABRINA writes random ontologies over every OWL 2 constructor, with the parse SABRINA must give. 20 properties are checked per document:
   - both OFN readers give the expected axioms, also after changes of prefixes, whitespace, comments, order and blank-node labels;
   - the OFN, Turtle and RDF/XML writers' output reads back as the same ontology, and rdflib reads it as the same graph;
@@ -19,16 +19,21 @@
 - `sabrina-dev parse` prints a document's canonical parsed ontology, with either reader. `sabrina-dev graph` prints its RDF graph as N-Triples. `sabrina-dev render` writes a document with the `--materialize` writers.
 - `parseTurtle` and `parseRDFXML` take an optional base IRI. A document without `@base` or `xml:base` resolves relative IRIs against it.
 
+- **Parser checks in CI and nightly** (phase 5 of the parser assurance plan). Every push runs the W3C RDF suites, the OWL cross-syntax checks, 200 round-trip documents, 2 000 fuzzing mutants and `fixtures.py`, with fixed seeds. `fixtures.py` holds regression fixtures in packages/sabrina/tests/data/parser, one per bug fixed, plus stress inputs of about 4 MB per scaling family. The nightly workflow repeats the round trips, fuzzing and scaling with a new seed and uploads findings. `rdflib` is pinned in benchmarks/parser-conformance/requirements.txt.
 - **Parser fuzzing** (`fuzz.py` in benchmarks/parser-conformance), phase 4 of the parser assurance plan: mutation fuzzing of both readers for crashes, panics, hangs and memory blow-ups, and a scaling check that parses 47 families of valid documents at doubling sizes to find time that grows faster than the input.
 
 ### Fixed
 
-- **Parse time quadratic in the input**, found by the fuzzer, in 24 of 94 family-reader pairs; all now scale linearly:
+- **Invalid RDF accepted:** both W3C RDF 1.1 syntax suites now pass in full (Turtle 313/313, RDF/XML 166/166). The 58 invalid documents the readers accepted are refused:
+  - RDF/XML, in both readers: reserved names used as node elements, property elements or attributes (`rdf:li` as a node, `rdf:Description` as a property, `rdf:ID` as an element, the removed `rdf:aboutEach`, `rdf:aboutEachPrefix` and `rdf:bagID`, a nested `rdf:RDF`); `rdf:ID` and `rdf:nodeID` values that are not NCNames; the same `rdf:ID` twice; `rdf:parseType` together with `rdf:resource` and other attributes;
+  - Turtle: `\u` escapes to surrogate code points (read as U+0000 before); spaces, `{`, `}`, `|`, `^`, `` ` `` and `"` in IRIs, raw or escaped; literals as subjects; malformed language tags; local names starting with `-`; prefixes ending in `.`; exponents without digits.
+- **Parse time quadratic in the input**, found by the fuzzer, in 25 of 94 family-reader pairs; all now scale linearly:
   - deep nesting and wide `ObjectUnionOf` / `ObjectIntersectionOf` in OFN, through the Functional-Style renderer (also used by `--materialize`): 10⁶ nested levels took over 120 s, now about 1 s;
   - documents declaring thousands of prefixes, in the OFN and Turtle readers;
   - many triples on one subject, in the reference RDF mapping;
   - long `rdf:List`s (`owl:unionOf`, `rdf:parseType="Collection"`), in both mappers;
-  - nested elements in `rdf:parseType="Literal"`, in both RDF/XML readers.
+  - nested elements in `rdf:parseType="Literal"`, in both RDF/XML readers;
+  - thousands of `xmlns:` declarations, in the reference RDF/XML reader.
 - **Relative IRI resolution now follows RFC 3986 §5.2** in the Turtle reader and both RDF/XML readers. Before, `.` and `..` segments were kept, `//host/x` was read as a path, `?q` was resolved against the directory, and a base with an empty path (`http://example.org`) dropped the `/`. Documents with such relative IRIs named different entities than they denote. Found by the parser conformance gates; seven W3C RDF tests now pass.
 - **RDF/XML containers and reification:** both RDF/XML readers number `rdf:li` as `rdf:_1`, `rdf:_2`, … per node element, and reify a statement whose property element has `rdf:ID` (the four `rdf:Statement` triples). 24 more W3C RDF/XML tests pass.
 - **`InverseObjectProperties(ObjectInverseOf(s) r)`** is read back from RDF. It is written as two `owl:inverseOf` triples on one blank node; the mapping dropped both.
@@ -46,6 +51,7 @@
 
 ### Changed
 
+- The Turtle and RDF/XML readers refuse documents the specifications reject, which they used to read (see Fixed): an ontology file with, for example, spaces in a Turtle IRI or one `rdf:ID` on two elements now fails to load with a parse error naming the problem.
 - Both RDF/XML readers refuse a document whose declared entities expand to more than ten times its size and more than 10 MB ("billion laughs"): such a 1 KB document used to expand to gigabytes. The limit counts only `<!ENTITY>` substitutions, not character references or `&amp;` and the other predefined entities.
 - `--materialize --format rdfxml` answers `UNSUPPORTED`, with the reason, when RDF/XML cannot express the result: a property IRI with no XML name at its end (`…/r/3`), or a literal with a character XML 1.0 forbids. It used to write a different IRI or an invalid file. Turtle and Functional-Style Syntax express every ontology. `renderRDFXML` and `renderMaterialized` return `Except String String`.
 - **CI and releases:**

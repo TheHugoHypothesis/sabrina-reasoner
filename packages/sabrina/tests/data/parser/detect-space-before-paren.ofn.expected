@@ -1,0 +1,4 @@
+ontology <http://e/o>
+axiom SubClassOf(<http://e/A> <http://www.w3.org/2002/07/owl#Thing>)
+decl Declaration(Class(<http://e/A>))
+unmapped 0

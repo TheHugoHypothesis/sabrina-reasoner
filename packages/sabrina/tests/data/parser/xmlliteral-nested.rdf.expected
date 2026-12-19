@@ -1,0 +1,4 @@
+axiom DataPropertyAssertion(<http://e/p> <http://e/a> "<x:a xmlns:x=\\"http://x/\\" b=\\"1\\"><x:c>t &amp; u</x:c><x:d></x:d></x:a>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral>)
+unmapped 0
+--- graph
+<http://e/a> <http://e/p> "<x:a xmlns:x=\"http://x/\" b=\"1\"><x:c>t &amp; u</x:c><x:d></x:d></x:a>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral> .
