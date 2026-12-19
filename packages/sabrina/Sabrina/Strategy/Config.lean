@@ -27,8 +27,8 @@ structure Strategy where
       materializer for `--materialize`. -/
   useCoupled : Bool := true
   /-- P-ABS2 binary absorption preprocessor (`BinaryAbsorption.binaryAbsorb`) after role absorption
-      in the coupled pipeline. -/
-  useBinaryAbsorption : Bool := true
+      in the coupled pipeline. Off by default (`Coupled` already indexes binary `.conj` natively). -/
+  useBinaryAbsorption : Bool := false
   /-- Classification read directly off the certified saturation when it decides every class. -/
   useSaturation : Bool := true
   /-- Horn-$\mathcal{SHIQ}$ consequence-based classifier (HornCB). -/

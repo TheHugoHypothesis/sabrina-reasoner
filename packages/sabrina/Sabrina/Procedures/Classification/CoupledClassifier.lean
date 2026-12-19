@@ -1095,7 +1095,7 @@ private theorem classifyCoupledProblemTraced_eq (p0 : Problem) (namedClasses : L
 /-- Certified parallel saturation-coupled classifier returning either a complete `pureHierarchy?`
     or a certified partial `SatSeedResult` preserving every class that passed `verifyClassCert`. -/
 def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := true) : Option SatSeedResult :=
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
   else
     let absorbed := absorbOntology o
@@ -1117,7 +1117,7 @@ def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers :
 /-- `classifyCoupledOrSeed` with structured trace events (`Observability`) at every stage.
     Definitionally equal to `classifyCoupledOrSeed` (`classifyCoupledOrSeedTraced_eq`). -/
 def classifyCoupledOrSeedTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := true) : Option SatSeedResult :=
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
   else
     let absorbed := Observability.timed "coupled.absorb" fun _ => absorbOntology o
@@ -1141,7 +1141,7 @@ def classifyCoupledOrSeedTraced (o : Ontology) (namedClasses : List IRI) (numWor
         classifyCoupledProblemTraced p0 namedClasses numWorkers params
 
 theorem classifyCoupledOrSeedTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) (useBinaryAbsorption : Bool := true) :
+    (params : CoupledParams) (useBinaryAbsorption : Bool := false) :
     classifyCoupledOrSeedTraced o namedClasses numWorkers params useBinaryAbsorption =
       classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption := by
   unfold classifyCoupledOrSeedTraced classifyCoupledOrSeed
@@ -1155,7 +1155,7 @@ theorem classifyCoupledOrSeedTraced_eq (o : Ontology) (namedClasses : List IRI) 
     - Handles non-builtin custom datatypes/literals via the soundness-preserving weak/strong sandwich.
     - Returns `none` cleanly if any class or consistency check cannot be certified (caller falls back). -/
 def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := true) : Option ClassHierarchy :=
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) : Option ClassHierarchy :=
   (classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption).bind (·.pureHierarchy?)
 
 /-- `classifyCoupled` with structured trace events (`Observability`) at every stage: absorb, normalize,
@@ -1163,11 +1163,11 @@ def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat :
     certification, shared models and the per-class phase. Definitionally equal to `classifyCoupled`
     (`classifyCoupledTraced_eq`), so every theorem about `classifyCoupled` holds for it. -/
 def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := true) : Option ClassHierarchy :=
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) : Option ClassHierarchy :=
   (classifyCoupledOrSeedTraced o namedClasses numWorkers params useBinaryAbsorption).bind (·.pureHierarchy?)
 
 theorem classifyCoupledTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) (useBinaryAbsorption : Bool := true) :
+    (params : CoupledParams) (useBinaryAbsorption : Bool := false) :
     classifyCoupledTraced o namedClasses numWorkers params useBinaryAbsorption =
       classifyCoupled o namedClasses numWorkers params useBinaryAbsorption := by
   unfold classifyCoupledTraced classifyCoupled
@@ -1248,7 +1248,7 @@ private theorem classifyCoupledProblem_workers_eq (p : Problem) (namedClasses : 
 
 /-- `classifyCoupledOrSeed` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupledOrSeed_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := true) :
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) :
     classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption =
       classifyCoupledOrSeed o namedClasses 1 params useBinaryAbsorption := by
   unfold classifyCoupledOrSeed
@@ -1256,7 +1256,7 @@ theorem classifyCoupledOrSeed_workers_eq (o : Ontology) (namedClasses : List IRI
 
 /-- `classifyCoupled` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupled_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := true) :
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) :
     classifyCoupled o namedClasses numWorkers params useBinaryAbsorption =
       classifyCoupled o namedClasses 1 params useBinaryAbsorption := by
   unfold classifyCoupled
