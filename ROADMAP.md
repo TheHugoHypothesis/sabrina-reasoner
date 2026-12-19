@@ -2,14 +2,14 @@
 
 SABRINA is a Lean 4 OWL 2 DL and DL-safe SWRL reasoner. Every module builds with zero `sorry` and only `propext`, `Classical.choice` and `Quot.sound` (`scripts/verify_axioms.py`). [ARCHITECTURE.md](ARCHITECTURE.md) describes the layers and the trust boundary; [CHANGELOG.md](CHANGELOG.md) records what has landed. This file lists only what remains.
 
-## Current state (v1.4.11)
+## Current state (main, after v1.4.11)
 
 - **Pipeline:** parallel EL++ completion (including compact simple-ABox separation), certified EL-Core ⊥-locality modular classification with positive-monotone object-property erasure (`ELCoreModular.lean`), certified log-checked global saturation coupled with a per-class tableau (`classifyCoupledOrSeed`), Horn-SHIQ, and exact per-class SROIQ(D) tableau on ⊥-modules as complete fallback. Classification, realization, and materialization use certified ABox abstraction with summary nodes and clash-guided lazy refinement (`ABoxAbstraction.lean`) on large ABoxes. DL-safe SWRL uses concrete grounding, data-value CEGAR with per-instance symbolic roll-up, and a proved bounded-successor fragment. Sessions combine incremental EL++ and OWL 2 RL + SWRL DRed lower bounds with a cached witness pool and model patching.
 - **Official semantics (`realDatatypeMap` / `realBuiltinSem`):** end-to-end theorems cover **every** rule-free OWL 2 DL ontology and query unconditionally (`satisfiable_real_iff_all`, `entails_real_iff_all`, `RealAgree.universal`, `materializeOntologyRuntime_sound_all` — including `owl:real`, custom datatypes, `xsd:pattern`, `rdf:langRange`, `owl:topDataProperty`, `DatatypeDefinition`, `HasKey`, and anonymous individuals), and SWRL consistency, queries, and unrestricted `--classify` (`classifyWithRulesV_unrestricted_correct`) on real-free ontologies with real-safe rules (concrete grounding or data-value CEGAR).
 - **Materialization:** every written axiom is proved entailed. Sub-classes, types, same individuals, sub-object-properties and sub-data-properties are proved complete over the hierarchy facts of the input and the output (non-vacuous: `completeness_not_vacuous`) on every consistent rule-free run, and with DL-safe rules on the proved pipeline (exact grounding, `materializeDLSafeSWRL_sound_complete`) and on the certified CEGAR route (any grounding, `materializeCertified_sound_complete`). Property assertions are proved complete when the response says `assertions_complete: true`.
 - **Platforms:** release binaries for Linux x86_64, macOS arm64 and x86_64, and Windows x86_64, each tested in CI with the W3C gate.
-- **Benchmarks (60 s, 16 workers):** **1,854 / 1,920 (96.56%)** on the full ORE 2015 classification corpus (**1,852** Lean-verified), and **1,868 / 1,937** including 17 modern OBO releases (Konclude 0.7.0: 1,904 / 1,920 ORE; head-to-head: both 1,862, only SABRINA 6, only Konclude 55, neither 14).
-- **Parsers:** the W3C RDF 1.1 Turtle (313/313) and RDF/XML (166/166) syntax suites pass in full; the OWL 2 test cases agree across syntaxes and readers except for 10 errors in the test documents; round-trip, metamorphic and fuzzing checks run in CI and nightly (benchmarks/parser-conformance/README.md).
+- **Benchmarks (60 s, 16 workers, measured on v1.4.11):** **1,854 / 1,920 (96.56%)** on the full ORE 2015 classification corpus (**1,852** Lean-verified), and **1,868 / 1,937** including 17 modern OBO releases (Konclude 0.7.0: 1,904 / 1,920 ORE; head-to-head: both 1,862, only SABRINA 6, only Konclude 55, neither 14). On main, `ore_ont_8480` (20 s) and `ore_ont_16315` (50 s) are also classified, identical to Konclude, in single runs; the corpus has not been rerun since.
+- **Parsers:** byte-level OFN (parallel above 1 MiB) and Turtle readers with shared IRIs, and a streaming RDF/XML reader, each with a reference reader for differential tests. The W3C RDF 1.1 Turtle (313/313) and RDF/XML (166/166) syntax suites pass in full; the OWL 2 test cases agree across syntaxes and readers except for 10 errors in the test documents; round-trip, metamorphic and fuzzing checks run in CI and nightly (benchmarks/parser-conformance/README.md). No undecided ontology is bound by parsing: the largest, `ore_ont_10926` (584 MB), is read in 1.1 s and parsed in 1.5 s.
 - **Gates:** `lake build`, `lake build SabrinaTests`, `verify_axioms.py`, `check_layers.py`, `check_trust.py`, `check_doc_names.py`, W3C conformance 44/44 (full approved suite: 350/350, 0 wrong, 347 Lean-verified), and `regression_gate.py` (15 canaries).
 
 ## Open gaps in the guarantee
@@ -31,24 +31,24 @@ All rule-free OWL 2 DL decision gaps are closed. What is not proved:
 
 ## Next steps
 
-1. **Close the 67 undecided ontologies** (64 of the 66 undecided ORE 2015 ontologies, since `ore_ont_8480` and `ore_ont_16315` are now classified, and `pato`, `uberon-ext`, `go-plus`). The 69 were rerun alone at 60 s with 16 workers and a 16 GB memory cap, with tracing on: 50 time out, 15 run out of memory, 4 are refused. Konclude decides 55 of them (median 4.3 s); the other 14, including the three OBO releases, defeat it too. Groups, by the stage that takes the time (the stage after the last trace marker), with the modules that address them:
+1. **Close the 67 undecided ontologies** (64 ORE 2015 ontologies and `pato`, `uberon-ext`, `go-plus`), run alone at 60 s with 16 workers and a 16 GB memory cap, with tracing on. Konclude decides 53 of them (median 4.3 s); the other 14, including the three OBO releases, defeat it too. Groups, by the stage that takes the time (the stage after the last trace marker), with the modules that address them:
 
    | Group | Count (Konclude) | Ontologies (`ore_ont_` omitted) | Modules |
    |---|---|---|---|
-   | **Out of memory** in the coupled engine: critical-ABox search (8, seven ALCHOIF+chain+transitive), core model build (4), per-class phase (3). The critical-ABox search no longer keeps a state copy per step or copies whole per-node arrays (chunked arrays): 8480 is classified in 20 s and 16315 (43 497 individuals) in 50 s. 3087, 7557, 1199 and 10568 (74 000–98 000 individuals) are classified, identical to Konclude, but take 95–146 s with 6–11 GB; 15846 (110 673) still times out at 150 s. In these the time is now spread over the search round (15–60 s, run again when the roots grow), the graft (8–12 s, mostly the kernel certificate check) and the initial propagation (`seed_dist`, 7–10 s, also run again): building the second round from the first instead of from scratch is the next step | 13 (13) | crit-ABox: 3087, 15846, 7557, 1199, 10568, 12451 (SWRL, still out of memory); core: 1270, 16286, 1886, 7646; per-class: 11270, 12128, 13242 | `E-CPL` |
-   | **Saturation too slow** (`coupled.saturate`, then `sat_check` and `certify_ctx`). Three ELHIF+transitive ontologies are Horn yet saturate for 23 s where Konclude takes 5 s | 12 (8) | `uberon-ext`, 7361, 9724, 14572, 9663, 4669, 10621, 7192, 4796, 3794, 9835, 15687 | `E-SAT` (`PathConsequences` on role-absorbed chain-affected universals), `P-HCORE` / `E-HORN` for the Horn ones |
+   | **Large critical ABoxes and memory** in the coupled engine: critical-ABox search (6), core model build (4), per-class phase (3). 3087, 7557, 1199 and 10568 (74 000–98 000 individuals) are classified, identical to Konclude, but take 95–146 s with 6–11 GB; 15846 (110 673 individuals) takes over 150 s; 12451 (SWRL) runs out of memory. The time is spread over the search round (15–60 s, run again from scratch when the roots grow), the graft (8–12 s, mostly the kernel certificate check) and the initial propagation (`seed_dist`, 7–10 s, also run again): the next step is to build the second round from the first | 13 (13) | crit-ABox: 3087, 15846, 7557, 1199, 10568, 12451 (SWRL, still out of memory); core: 1270, 16286, 1886, 7646; per-class: 11270, 12128, 13242 | `E-CPL` |
+   | **Saturation too slow** (`coupled.saturate`, then `sat_check` and `certify_ctx`). Three ELHIF+transitive ontologies are Horn yet saturate for 23 s where Konclude takes 5 s. 10926 and 7192 (584 and 552 MB) stop in `certify_ctx` | 13 (9) | `uberon-ext`, 7361, 9724, 14572, 9663, 4669, 10621, 7192, 10926, 4796, 3794, 9835, 15687 | `E-SAT` (`PathConsequences` on role-absorbed chain-affected universals), `P-HCORE` / `E-HORN` for the Horn ones |
    | **Shared models fail**, then the per-class fallback runs out of time; mostly ALCHIQ+chain+transitive, 4–25 MB | 12 (11) | `pato`, 14817, 11629, 9855, 1028, 15074, 11695, 7914, 6627, 9791, 13229, 5162 | `H-MERGE`, `H-CACHE`, `C-KP` |
    | **Critical ABox too slow** (seeds, rounds, per-class tests) | 8 (4) | 1066, 15695, 2574, 14551, 5548, 11553, 11196, 10838 | `E-CPL` |
    | **Small ontologies stuck in the tableau** (all < 2 MB except two; nominals, number restrictions, datatypes) | 11 (10) | `tableau.class`: 778, 934, 6298, 4903, 6134, 3080; canonical model: 8250, 2738, 2874; per-class: 11647, 12432 | `E-HYP`, `P-ABS2`, `P-ABSN`, `H-NOM` |
    | **Core build or normalization too slow** | 6 (3) | `go-plus`, 10949, 3215, 1194, 5753, 20 | `E-CPL` (profile first) |
    | **Refused:** a SWRLTab built-in (`10860`), outside the exact classification fragment because of datatypes (`12955`, `9600`, `13129`) | 4 (3) | 10860, 12955, 9600, 13129 | exact fragment |
-   | **Parsing dominates** | 1 (1) | 10926 (584 MB, parse 17 s); parse also takes 16 s in 7192 and 10 s in 7646 | `P-PARSE` |
-
-   **Order:** (a) memory and speed of the critical ABox and the core build in `E-CPL`: 28 ontologies across the first, fourth and sixth groups, starting with the five larger critical ABoxes; (b) saturation, and routing the Horn ontologies to `E-HORN`: 12; (c) shared models: 12; (d) the small tableau cases: 11; (e) `P-PARSE`, which also speeds up every large OFN ontology already decided (see Parser speed below); (f) the 4 refusals.
+   
+   **Order:** (a) memory and speed of the critical ABox and the core build in `E-CPL`: 27 ontologies across the first, fourth and sixth groups, starting with the five larger critical ABoxes; (b) saturation, and routing the Horn ontologies to `E-HORN`: 13; (c) shared models: 12; (d) the small tableau cases: 11; (e) the 4 refusals.
 2. **Checkpointing:** persist the saturation graph and checked evidence so large sessions can re-verify and resume without re-saturating.
 3. **General value-generating SWRL rules & binary data CSP constraints:** extend `DataCSP` with binary value constraints (`=`, `<`, `≤`, `x = y + c`) and generalize value-generation termination beyond the bounded-successor fragment.
 4. **Platforms:** run the regression gate per platform (it needs the benchmark corpus and POSIX timing), add a Linux arm64 build (`ubuntu-24.04-arm`) to `.github/workflows/build-binaries.yml`, and decide whether CI on pull requests should build all platforms or only the release.
-5. **Parser assurance and speed:** see below.
+5. **Rerun the benchmark corpus** on main (ORE 2015 and the OBO releases, 60 s, 16 workers) to replace the v1.4.11 figures, then release.
+6. **Parser assurance and speed:** see below.
 
 ## Parser assurance
 
@@ -58,24 +58,12 @@ The readers (OFN, RDF/XML reference and streaming, Turtle) and the RDF-to-OWL ma
 2. **Coverage-guided fuzzing (optional).** Lean compiles to C, so the harness could be built with AFL++ or libFuzzer instrumentation; black-box mutation found nothing new after the first 5 000 mutants.
 3. **Proofs, where they pay (later).** Fuzzing finds bugs but proves nothing. Two steps would move parts of the parser out of the trusted base: (a) a proved printer-parser round trip for OFN, `parseAxiom (renderAxiom a) = some a` for every axiom, which needs the OFN reader rewritten without `partial def` (fuel or well-founded recursion on the input length); it shows the reader inverts the printer, not that it reads every valid document correctly; (b) a grammar for the OFN subset SABRINA accepts, with the reader proved sound against it. The RDF side stays tested, not proved: the mapping is large and its specification is a table of triple patterns.
 
-## Parser speed (`P-PARSE`)
+## Parser speed
 
-On large OFN ontologies the OFN reader takes most of the time and memory. `ore_ont_15125` (33 MB, EL) spends 0.96 s of 1.38 s parsing and peaks at 1.09 GB; the large ORE files peak at 26–33 times their size (`ore_ont_15059`: 577 MB, 15.4 GB, an EL classification). The causes, in `Frontend/IO/FunctionalSyntax.lean`:
+No ontology in the corpus is bound by parsing (largest: `ore_ont_10926`, 584 MB, read 1.1 s and parsed 1.5 s with 16 workers). Remaining, by expected gain:
 
-- `tokenize` converts the whole input with `input.toList.toArray` (about 32 bytes per character) and builds every token character by character in a `List Char`;
-- the whole document is tokenized into a `List Token` before parsing starts;
-- equal IRIs are not shared: these files write full `<http://…>` IRIs (`ore_ont_15059` has about 4 million `SubClassOf(A ObjectSomeValuesFrom(r B))` axioms), and the prefix cache covers only prefixed names;
-- parsing is sequential, although the axioms are independent once the `Prefix(...)` declarations are read;
-- the Turtle tokenizer has the same design; the streaming RDF/XML reader already works on bytes.
-
-Stages:
-
-1. **Byte-level OFN reader (done).** `Frontend/IO/FunctionalSyntaxFast.lean` reads tokens on demand from UTF-8 byte offsets with zero-copy slice tokens, keyword matching without string allocation, and an IRI interning table shared across `<IRI>`s and expanded prefixed names; `Frontend/IO/FunctionalSyntax.lean` stays as `--reader reference`. Measured with `--workers 16`: `ore_ont_15125` (33 MB) parse 0.96 s → 0.32 s, wall 1.39 s → 0.53 s, peak RSS 1.09 GB → 136 MB (4.2× file size); `ore_ont_1012` (146 MB) parse 4.23 s → 1.52 s, wall 26.12 s → 21.26 s, peak RSS 4.74 GB → 3.29 GB; `ore_ont_15059` (577 MB) parse ~16 s → 5.84 s, wall ~23 s → 10.28 s, peak RSS 15.4 GB → 1.60 GB (2.8× file size, passes under a 10 GB cap).
-2. **Parallel axiom parsing (done).** An allocation-free byte scan (`scanChunkBoundaries`) finds top-level item boundaries (outside strings, `<IRI>`s, comments, and `PN_LOCAL_ESC` escapes); chunks (>= 1 MiB body) are parsed in parallel via `Task.spawn` (up to `min numWorkers 16`, with borrowed input `String`) and joined in order. Measured with `--workers 16`: `ore_ont_15125` parse 0.32 s → 0.08 s (wall 0.29 s, peak RSS 179 MB); `ore_ont_1012` parse 1.52 s → 0.40 s (10.5× vs baseline); `ore_ont_15059` parse 5.84 s → 1.49–1.61 s (wall 6.44 s, peak RSS 1.71 GB, 3.0× file size).
-3. **Byte-level Turtle reader (done).** `Frontend/IO/RDF/TurtleParserFast.lean` replaces the character-array / token-list tokenizer on the fast path (`ResidualAndAPI.lean`) with on-demand byte scanning, slice tokens, and IRI interning; `Frontend/IO/RDF/TurtleParser.lean` stays as `--reader reference`. Exact `RDFGraph` parity on 317/317 W3C Turtle test files; on `ore_ont_15125` rendered as Turtle (51 MB), parse+map 3.04 s → 1.71 s and peak RSS 1.67 GB → 259 MB (6.5× less).
-4. **Strict-typing trace marker and O(n) check (done).** Added the `strict_typing` trace marker across the CLI and replaced the quadratic `List.contains` scans in `Semantics/OWL2/StrictTyping.lean` with `Std.HashSet.ofList` (`listsDisjointFast`, proved equivalent to `TypingValid` via `Std.HashSet.contains_ofList`). With `--strict-owl2dl --workers 16`: `ore_ont_15125` `strict_typing` 4.32 s → 0.14 s (31.5× faster, wall 4.63 s → 0.45 s); `ore_ont_15059` (577 MB) completes `strict_typing` in 2.85 s (wall 9.09 s, peak RSS 1.71 GB under 10 GB cap).
-
-Later and separate: numeric IRI ids throughout the reasoner, which removes full-length string hashing everywhere but touches every engine.
+1. **Numeric IRI ids throughout the reasoner.** Every engine hashes and compares full IRI strings; ids assigned at parse time remove that cost everywhere, but touch every engine.
+2. **Parallel Turtle and RDF/XML reading.** Only the OFN reader splits a document across workers; large RDF inputs (`go-basic.owl`, 118 MB: about 3 s) are read on one thread.
 
 ## Modular technique architecture
 
@@ -113,6 +101,7 @@ A preprocessor changes the problem, so each `P-` module declares how it stays so
 | `P-ABS1` | Lazy unfolding / basic absorption |
 | `P-ROLE` | Role absorption |
 | `P-MOD` | ⊥-locality modules, EL-core split |
+| `P-PARSE` | Byte-level, IRI-sharing OFN (parallel) and Turtle readers |
 | `H-SF` | Successors-first rule ordering |
 | `H-NOM` | Nominal semantic branching and propagation |
 | `H-BJ` | Backjumping and clash learning |
@@ -138,7 +127,6 @@ A preprocessor changes the problem, so each `P-` module declares how it stays so
 | `C-KP` | Full known/possible-subsumer loop over every model found | Too many subsumption tests | Glimm, Horrocks, Motik, Shearer, Stoilos (2012) |
 | `C-BND` | Lower/upper-bound TBox classification | Large ontologies with a small hard part | PAGOdA (Zhou et al.); MORe, Chainsaw |
 | `K-HINT` | Hinted (LRAT-style) refutation certificates, small proofs | Checker cost as engines get faster | DRAT/LRAT, `cake_lpr`; Alrabbaa, Baader, Borgwardt, Koopmann, Kovtunova |
-| `P-PARSE` | Byte-level, IRI-sharing, parallel functional-syntax parser (see Parser speed) | Parse-bound ontologies (60–70% of wall time and 26–33× the file size in memory on the largest) | — |
 
 References are to be checked against the literature before they are cited.
 
@@ -182,6 +170,8 @@ The module architecture above makes SABRINA modular inside one code base. The ai
 - **Long `xml:base` used many times in RDF/XML:** both RDF/XML readers build a new copy of an IRI resolved against `xml:base` at each use, so a long base used many times costs memory in proportion to the product (2000 uses of a 100 000-character base: 1.4 GB), and these resolutions are not counted against the IRI-expansion limit. Namespace expansion is shared per scope in both readers, and the Turtle and OFN readers share every expansion. Fix: a resolution cache per base (the streaming reader resolves IRIs at 39 places). In every reader, time stays proportional to the expanded size, since each use of an IRI is hashed in full.
 - **RDF/XML entity expansion:** a document whose declared entities expand to more than ten times its size and more than 10 MB is refused, as a likely entity-expansion attack.
 - **IRI expansion:** a document whose prefixed names, XML qualified names and Turtle relative IRIs expand to more than ten times its size and more than 10 MB is refused (`iriExpansionBudget`), in every reader. Each expansion counts once per prefix or namespace scope.
+- **Unresolved imports are fatal:** an `owl:imports` that no `--catalog` or `--import-dir` resolves ends the run with `missing imported ontology` (the corpus's QUDT source file); there is no option to reason without the missing ontology, as the OWL API and Konclude offer.
+- **The `sio` canary is skipped:** `sio.owl` is not in the benchmark corpus, so `regression_gate.py` runs 14 of its 15 canaries and reports the 15th as `SKIP`.
 - **RDF/XML output limits:** `--materialize --format rdfxml` answers `UNSUPPORTED` (with the reason) when a property IRI has no XML name at its end (…/r/3) or a literal holds a character XML 1.0 forbids; Turtle and Functional-Style Syntax express every ontology.
 - **Unproved answers under inexact concrete grounding:** see "Open gaps in the guarantee", item 3.
 - **Data-literal disjunctions in the tableau:** grounded DL-safe SWRL instances (`{a} ⊓ ∃p.D ⊓ q=v ⊑ C`) become disjunctions over data constraints at one node, which `E-TAB` explores branch by branch until its budget runs out, while the exact data solver answers in milliseconds (W3C gate `SWRL-001`: 19.6 s, of which two tableau runs take 6.4 s each). Candidate `H-DATA`: propagate data constraints before splitting, or route such problems to the exact solver first.
