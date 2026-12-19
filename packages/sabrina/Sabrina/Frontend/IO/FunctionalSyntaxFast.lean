@@ -260,6 +260,8 @@ private structure ParseState where
   prefixIndex : Std.HashMap String IRI := {}
   expanded : Std.HashMap String IRI := {}
   iriPool : Std.HashMap String IRI := {}
+  /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
+  iriBudget : Nat := iriExpansionBudget 0
   docId : String := "doc:0"
 
 private abbrev Parser (α : Type) := ReaderT String (ReaderT Nat (StateT ParseState (Except String))) α
@@ -316,9 +318,9 @@ private abbrev Parser (α : Type) := ReaderT String (ReaderT Nat (StateT ParseSt
   match st.iriPool.get? raw with
   | some interned => .ok (interned, st)
   | none =>
-    let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId } := st
+    let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, docId } := st
     let iriPool := iriPool.insert raw raw
-    .ok (raw, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId })
+    .ok (raw, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, docId })
 
 private def splitPrefixFast (s : String) : Option (String × String) := Id.run do
   let n := s.utf8ByteSize
@@ -339,13 +341,16 @@ private def expandIRITok (tok : TokSlice) : Parser IRI := fun src _ st =>
       match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
       | some base =>
         let raw := base ++ loc
-        let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId } := st
+        let k := raw.utf8ByteSize
+        if k > st.iriBudget then .error iriExpansionError else
+        let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, docId } := st
+        let iriBudget := iriBudget - k
         let (iri, iriPool) :=
           match iriPool.get? raw with
           | some interned => (interned, iriPool)
           | none => (raw, iriPool.insert raw raw)
         let expanded := expanded.insert s iri
-        .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId })
+        .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, docId })
       | none => .error s!"undeclared prefix '{pfx}:' in '{s}'"
     | none => .error s!"expected <IRI> or prefixed name, got '{s}'"
 
@@ -1098,9 +1103,9 @@ private partial def parseItem : Parser ParsedItem := fun src len st => do
     throw s!"expected axiom keyword, got {tokRepr src tok}"
 
 private def addPrefix (pfx : String) (iri : IRI) : Parser Unit := fun _ _ st =>
-  let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, docId } := st
+  let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, iriBudget, docId } := st
   let prefixIndex := prefixIndex.insert pfx iri
-  .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {}, iriPool, docId })
+  .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {}, iriPool, iriBudget, docId })
 
 private def parsePrefixDecls : Parser Unit := fun src len st => do
   let mut st := st
@@ -1172,6 +1177,8 @@ private structure ChunkResult where
   annots : Array AnnotationAxiom
   axioms : Array Axiom
   rules : Array SWRL.SWRLRule
+  /-- `iriBudget` at the end of the chunk. -/
+  iriLeft : Nat
 
 /-- Allocation-free tail-recursive scan from `bodyStart` to the matching closing `)` of
     `Ontology(...)` (depth 0), skipping `<IRI>`s, string literals (with `\` escapes),
@@ -1243,14 +1250,15 @@ where
 
 /-- Parse all top-level items (`Import` or `parseItem`) within byte slice `[lo, hi)`. -/
 private def parseBodyChunk (input : String) (docId : String) (prefixes : PrefixMap)
-    (prefixIndex : Std.HashMap String IRI) (lo hi : Nat) : Except String ChunkResult := do
+    (prefixIndex : Std.HashMap String IRI) (iriBudget : Nat) (lo hi : Nat) : Except String ChunkResult := do
   let initState : ParseState := {
     pos := lo
     prefixes := prefixes
     prefixIndex := prefixIndex
+    iriBudget := iriBudget
     docId := docId
   }
-  let (res, _) ← (do
+  let (res, st) ← (do
     let mut imps : Array IRI := #[]
     let mut decls : Array EntityDecl := #[]
     let mut annots : Array AnnotationAxiom := #[]
@@ -1270,9 +1278,9 @@ private def parseBodyChunk (input : String) (docId : String) (prefixes : PrefixM
         | .annot a => annots := annots.push a
         | .rule r => rules := rules.push r
         | .ontAnnot => pure ()
-    return ({ imps, decls, annots, axioms, rules } : ChunkResult)
+    return ({ imps, decls, annots, axioms, rules, iriLeft := 0 } : ChunkResult)
   ) input hi initState
-  return res
+  return { res with iriLeft := st.iriBudget }
 
 private def concatChunksToList {α : Type} (chunks : Array ChunkResult)
     (proj : ChunkResult → Array α) : List α :=
@@ -1289,6 +1297,7 @@ def parseDocumentWithId (docId : String) (input : String) (numWorkers : Nat := 4
   let initState : ParseState := {
     docId := docId
     prefixIndex := Std.HashMap.ofList defaultPrefixes
+    iriBudget := iriExpansionBudget len
   }
   let ((ontIRI, verIRI), stHdr) ← (do
     parsePrefixDecls
@@ -1321,11 +1330,15 @@ def parseDocumentWithId (docId : String) (input : String) (numWorkers : Nat := 4
           ranges := ranges.push (cur, bodyEnd)
         if ranges.size >= 2 then
           let tasks := ranges.map fun (lo, hi) =>
-            Task.spawn fun () => parseBodyChunk input docId prefixes prefixIndex lo hi
+            Task.spawn fun () => parseBodyChunk input docId prefixes prefixIndex stHdr.iriBudget lo hi
           let mut chunkResults : Array ChunkResult := Array.mkEmpty tasks.size
+          -- Each chunk may use the whole budget; together they may not either.
+          let mut iriUsed := 0
           for t in tasks do
             let r ← t.get
+            iriUsed := iriUsed + (stHdr.iriBudget - r.iriLeft)
             chunkResults := chunkResults.push r
+          if iriUsed > stHdr.iriBudget then throw iriExpansionError
           match scanNext input len (bodyEnd + 1) with
           | .error e => throw e
           | .ok (some _) => throw "trailing tokens after Ontology(...)"

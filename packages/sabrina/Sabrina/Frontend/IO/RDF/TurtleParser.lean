@@ -278,6 +278,8 @@ private structure TurtleState where
       string: a long prefix or base used n times would otherwise cost n copies of it (a 10 MB
       document could need tens of GB). Cleared by `@prefix` and `@base`. -/
   expanded : Std.HashMap String IRI := {}
+  /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
+  iriBudget : Nat := iriExpansionBudget 0
   baseIRI : Option IRI := none
   triples : List RDFTriple := []
   nextBNode : Nat := 0
@@ -306,10 +308,18 @@ private def freshBNode : TtlP RDFTerm := do
 private def emit (s : RDFTerm) (p : IRI) (o : RDFTerm) : TtlP Unit :=
   modify fun st => { st with triples := ⟨s, p, o⟩ :: st.triples }
 
+/-- Spend `iriExpansionBudget` on one expansion. -/
+private def chargeExpansion (iri : IRI) : TtlP Unit := do
+  let k := iri.utf8ByteSize
+  let st ← get
+  if k > st.iriBudget then throw iriExpansionError
+  set { st with iriBudget := st.iriBudget - k }
+
 private def expandPName (s : String) : TtlP IRI := do
   let st ← get
   if let some iri := st.expanded.get? s then return iri
   let iri ← expandPNameRaw st s
+  chargeExpansion iri
   modify fun st => { st with expanded := st.expanded.insert s iri }
   return iri
 where
@@ -330,6 +340,7 @@ private def resolveRef (s : String) : TtlP IRI := do
   let key := "<" ++ s
   if let some iri := st.expanded.get? key then return iri
   let iri := resolveIRI st.baseIRI s
+  chargeExpansion iri
   modify fun st => { st with expanded := st.expanded.insert key iri }
   return iri
 
@@ -498,7 +509,7 @@ def parseTurtle (input : String) (base : Option IRI := none) : Except String RDF
   let toks ← tokenizeTurtle input
   let ((), st) ← (do
     while (← peek).isSome do
-      parseStatement).run { tokens := toks, baseIRI := base }
+      parseStatement).run { tokens := toks, baseIRI := base, iriBudget := iriExpansionBudget input.utf8ByteSize }
   return {
     triples := st.triples.reverse
     prefixes := st.prefixes.reverse

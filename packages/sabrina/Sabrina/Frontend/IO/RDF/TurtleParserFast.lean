@@ -517,6 +517,8 @@ private structure TurtleState where
   prefixIndex : Std.HashMap String IRI := {}
   expanded : Std.HashMap String IRI := {}
   iriPool : Std.HashMap String IRI := {}
+  /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
+  iriBudget : Nat := iriExpansionBudget 0
   baseIRI : Option IRI := none
   triples : Array RDFTriple := #[]
   nextBNode : Nat := 0
@@ -553,9 +555,9 @@ private abbrev TtlP (α : Type) := ReaderT String (ReaderT Nat (StateT TurtleSta
   .ok (.bnode s!"ttl_b{n}", { st with nextBNode := n + 1 })
 
 @[inline] private def emit (s : RDFTerm) (p : IRI) (o : RDFTerm) : TtlP Unit := fun _ _ st =>
-  let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, baseIRI, triples, nextBNode } := st
+  let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, baseIRI, triples, nextBNode } := st
   let triples := triples.push ⟨s, p, o⟩
-  .ok ((), { pos, peeked, prefixes, prefixIndex, expanded, iriPool, baseIRI, triples, nextBNode })
+  .ok ((), { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, baseIRI, triples, nextBNode })
 
 private def splitFirstColon (s : String) : Option (String × String) := Id.run do
   let n := s.utf8ByteSize
@@ -576,13 +578,16 @@ private def expandPNameTok (tok : TTokSlice) : TtlP IRI := fun src _ st =>
       match st.prefixIndex.get? pfx with
       | some ns =>
         let raw := ns ++ loc
-        let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, baseIRI, triples, nextBNode } := st
+        let k := raw.utf8ByteSize
+        if k > st.iriBudget then .error iriExpansionError else
+        let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, baseIRI, triples, nextBNode } := st
+        let iriBudget := iriBudget - k
         let (iri, iriPool) :=
           match iriPool.get? raw with
           | some interned => (interned, iriPool)
           | none => (raw, iriPool.insert raw raw)
         let expanded := expanded.insert s iri
-        .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, baseIRI, triples, nextBNode })
+        .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, baseIRI, triples, nextBNode })
       | none => .error s!"undeclared Turtle prefix '{pfx}:' in '{s}'"
     | none => .error s!"expected prefixed name containing ':', got '{s}'"
 
@@ -593,22 +598,25 @@ private def resolveIRITok (tok : TTokSlice) : TtlP IRI := fun src _ st =>
     match st.iriPool.get? rawRef with
     | some interned => .ok (interned, st)
     | none =>
-      let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, baseIRI, triples, nextBNode } := st
+      let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, baseIRI, triples, nextBNode } := st
       let iriPool := iriPool.insert rawRef rawRef
-      .ok (rawRef, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, baseIRI, triples, nextBNode })
+      .ok (rawRef, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, baseIRI, triples, nextBNode })
   | some _ =>
     let key := "<" ++ rawRef
     match st.expanded.get? key with
     | some iri => .ok (iri, st)
     | none =>
       let resolved := resolveIRI st.baseIRI rawRef
-      let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, baseIRI, triples, nextBNode } := st
+      let k := resolved.utf8ByteSize
+      if k > st.iriBudget then .error iriExpansionError else
+      let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, baseIRI, triples, nextBNode } := st
+      let iriBudget := iriBudget - k
       let (iri, iriPool) :=
         match iriPool.get? resolved with
         | some interned => (interned, iriPool)
         | none => (resolved, iriPool.insert resolved resolved)
       let expanded := expanded.insert key iri
-      .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, baseIRI, triples, nextBNode })
+      .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, baseIRI, triples, nextBNode })
 
 @[inline] private def parseIRI : TtlP IRI := fun src len st =>
   match nextTok src len st with
@@ -789,9 +797,9 @@ private def parseSubject : TtlP RDFTerm := fun src len st => do
   | _ => return (t, st)
 
 private def setPrefix (pfx : String) (iri : IRI) : TtlP Unit := fun _ _ st =>
-  let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, baseIRI, triples, nextBNode } := st
+  let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, iriBudget, baseIRI, triples, nextBNode } := st
   let prefixIndex := prefixIndex.insert pfx iri
-  .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {}, iriPool, baseIRI, triples, nextBNode })
+  .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {}, iriPool, iriBudget, baseIRI, triples, nextBNode })
 
 private def setBase (iri : IRI) : TtlP Unit := fun _ _ st =>
   .ok ((), { st with baseIRI := some iri, expanded := {} })
@@ -873,7 +881,7 @@ def parseTurtle (input : String) (base : Option IRI := none) : Except String RDF
   let startPos :=
     if len >= 3 && byteAt input 0 == 0xEF && byteAt input 1 == 0xBB && byteAt input 2 == 0xBF then 3
     else 0
-  let initState : TurtleState := { pos := startPos, baseIRI := base }
+  let initState : TurtleState := { pos := startPos, baseIRI := base, iriBudget := iriExpansionBudget len }
   let ((), st) ← (fun src len st => do
     let mut st := st
     while true do

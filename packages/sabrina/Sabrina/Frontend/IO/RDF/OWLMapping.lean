@@ -153,6 +153,15 @@ private def isClassIRI (st : MapState) (iri : IRI) : Bool :=
     | some ix => ix.classes.contains iri
     | none => st.classes.contains iri
 
+-- The same lookups against the current state. A loop that keeps `let st ← get` while it marks
+-- triples consumed or caches blank nodes holds a second reference to the state, so each of those
+-- writes copies `consumed` or the cache it touches: quadratic in the triples.
+private def isObjPropM (iri : IRI) : MapM Bool := return isObjPropIRI (← get) iri
+private def isDataPropM (iri : IRI) : MapM Bool := return isDataPropIRI (← get) iri
+private def isAnnotPropM (iri : IRI) : MapM Bool := return isAnnotPropIRI (← get) iri
+private def isDatatypeM (iri : IRI) : MapM Bool := return isDatatypeIRI (← get) iri
+private def isClassM (iri : IRI) : MapM Bool := return isClassIRI (← get) iri
+
 private def termToIndividual (docId : String) : RDFTerm → Except String Individual
   | .iri i => .ok (.named i)
   | .bnode b => .ok (.anonymous docId b)
@@ -361,14 +370,13 @@ private def consumeClassExpr (fuel : Nat) (term : RDFTerm) : MapM ClassExpr := d
       if let [(iOnProp, propTerm)] := onProps then
         if let some iRestr ← hasType term owlRestriction then markConsumed iRestr
         markConsumed iOnProp
-        let st ← get
-        let isDataProp : Bool := match propTerm with
-          | .iri p => isDataPropIRI st p
-          | _ => false
-        let isObjProp : Bool := match propTerm with
-          | .iri p => isObjPropIRI st p
-          | .bnode _ => true
-          | _ => false
+        let isDataProp ← match propTerm with
+          | .iri p => isDataPropM p
+          | _ => pure false
+        let isObjProp ← match propTerm with
+          | .iri p => isObjPropM p
+          | .bnode _ => pure true
+          | _ => pure false
         -- 1. owl:someValuesFrom
         if let [(i, filler)] := ← findActiveBySP term owlSomeValuesFrom then
           markConsumed i
@@ -726,9 +734,8 @@ private def passSWRLRules (fuel : Nat) : MapM Unit := do
     | [(ib, bodyHead)], [(ih, headHead)] =>
       markConsumed ib; markConsumed ih
       -- Consume optional rule-level annotations (rdfs:label, rdfs:comment, swrla:*, etc.)
-      let st ← get
       for (ia, ta) in ← findActiveByS impNode do
-        if isAnnotPropIRI st ta.predicate || ta.predicate.startsWith swrlaNS ||
+        if (← isAnnotPropM ta.predicate) || ta.predicate.startsWith swrlaNS ||
             isKnownMetadataVocab ta.predicate then
           markConsumed ia
       let bodyTerms ← consumeRDFList bodyHead
@@ -807,14 +814,13 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
   let act ← activeIndices
   for (i, t) in act do
     if ← isConsumed i then continue
-    let st ← get
     -- Role characteristic rdf:type axioms
     if t.predicate == rdfType then
       if t.object == .iri owlFunctionalProperty then
         markConsumed i
         match t.subject with
         | .iri p =>
-          if isDataPropIRI st p then addAxiom (.functionalDataProperty p)
+          if (← isDataPropM p) then addAxiom (.functionalDataProperty p)
           else addAxiom (.functionalObjectProperty (.named p))
         | _ => addAxiom (.functionalObjectProperty (← consumeObjPropExpr t.subject))
         continue
@@ -840,7 +846,7 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
       markConsumed i
       match t.subject with
       | .iri dtIRI =>
-        if isDatatypeIRI st dtIRI && !isClassIRI st dtIRI then
+        if (← isDatatypeM dtIRI) && !(← isClassM dtIRI) then
           let dr ← consumeDataRange fuel t.object
           addAxiom (.datatypeDefinition dtIRI dr)
         else
@@ -872,9 +878,9 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
       markConsumed i
       match t.subject, t.object with
       | .iri p, .iri q =>
-        if isAnnotPropIRI st p || isAnnotPropIRI st q then
+        if (← isAnnotPropM p) || (← isAnnotPropM q) then
           addAnnot (.subProperty p q)
-        else if isDataPropIRI st p || isDataPropIRI st q then
+        else if (← isDataPropM p) || (← isDataPropM q) then
           addAxiom (.subDataProperty p q)
         else
           addAxiom (.subObjectProperty (.named p) (.named q))
@@ -886,7 +892,7 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
       markConsumed i
       match t.subject, t.object with
       | .iri p, .iri q =>
-        if isDataPropIRI st p || isDataPropIRI st q then
+        if (← isDataPropM p) || (← isDataPropM q) then
           addAxiom (.equivalentDataProperties [p, q])
         else
           addAxiom (.equivalentObjectProperties [.named p, .named q])
@@ -898,7 +904,7 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
       markConsumed i
       match t.subject, t.object with
       | .iri p, .iri q =>
-        if isDataPropIRI st p || isDataPropIRI st q then
+        if (← isDataPropM p) || (← isDataPropM q) then
           addAxiom (.disjointDataProperties [p, q])
         else
           addAxiom (.disjointObjectProperties [.named p, .named q])
@@ -936,10 +942,10 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
       markConsumed i
       match t.subject with
       | .iri p =>
-        if isAnnotPropIRI st p then
+        if (← isAnnotPropM p) then
           let .iri dom := t.object | throw "AnnotationPropertyDomain requires an IRI"
           addAnnot (.domain p dom)
-        else if isDataPropIRI st p then
+        else if (← isDataPropM p) then
           addAxiom (.dataPropertyDomain p (← consumeClassExpr fuel t.object))
         else
           addAxiom (.objectPropertyDomain (.named p) (← consumeClassExpr fuel t.object))
@@ -949,14 +955,14 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
       markConsumed i
       match t.subject with
       | .iri p =>
-        if isAnnotPropIRI st p then
+        if (← isAnnotPropM p) then
           let .iri rng := t.object | throw "AnnotationPropertyRange requires an IRI"
           addAnnot (.range p rng)
-        else if isDataPropIRI st p then
+        else if (← isDataPropM p) then
           addAxiom (.dataPropertyRange p (← consumeDataRange fuel t.object))
         else
           let objIsData ← looksLikeDataRange t.object
-          if !isObjPropIRI st p && objIsData then
+          if !(← isObjPropM p) && objIsData then
             addAxiom (.dataPropertyRange p (← consumeDataRange fuel t.object))
           else
             addAxiom (.objectPropertyRange (.named p) (← consumeClassExpr fuel t.object))
@@ -966,7 +972,7 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
         t.predicate == owlComplementOf || t.predicate == owlOneOf then
       -- A boolean or enumeration on a named class defines it (OWL 1 RDF syntax).
       if let .iri c := t.subject then
-        if !(isDatatypeIRI st c && !isClassIRI st c) then
+        if !((← isDatatypeM c) && !(← isClassM c)) then
           markConsumed i
           addAxiom (.equivalentClasses [.named c, ← consumeNamedClassBody fuel t.predicate t.object])
     else if t.predicate == owlHasKey then
@@ -978,7 +984,7 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
       for item in items do
         match item with
         | .iri p =>
-          if isDataPropIRI st p then ds := p :: ds
+          if (← isDataPropM p) then ds := p :: ds
           else os := .named p :: os
         | _ => os := (← consumeObjPropExpr item) :: os
       addAxiom (.hasKey dom os.reverse ds.reverse)
@@ -993,7 +999,6 @@ private def passAssertions (fuel : Nat) : MapM Unit := do
   let act ← activeIndices
   for (i, t) in act do
     if ← isConsumed i then continue
-    let st ← get
     if t.predicate == owlSameAs then
       markConsumed i
       let a ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
@@ -1014,12 +1019,12 @@ private def passAssertions (fuel : Nat) : MapM Unit := do
       let ind ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
       let c ← consumeClassExpr fuel t.object
       addAxiom (.classAssertion c ind)
-    else if isAnnotPropIRI st t.predicate then
+    else if (← isAnnotPropM t.predicate) then
       markConsumed i
       let subj ← match termToAnnotationSubject docId t.subject with | .ok x => pure x | .error e => throw e
       let val ← match termToAnnotationValue docId t.object with | .ok x => pure x | .error e => throw e
       addAnnot (.assertion t.predicate subj val)
-    else if isDataPropIRI st t.predicate then
+    else if (← isDataPropM t.predicate) then
       markConsumed i
       let ind ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
       match t.object with
@@ -1033,7 +1038,7 @@ private def passAssertions (fuel : Nat) : MapM Unit := do
         -- read as an object property assertion on the same IRI (sound punning: separate maps).
         let oInd ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
         addAxiom (.objectAssertion (.named t.predicate) ind oInd)
-    else if isObjPropIRI st t.predicate then
+    else if (← isObjPropM t.predicate) then
       markConsumed i
       let sInd ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
       match t.object with
@@ -1398,9 +1403,18 @@ private def encodeListEnc (items : List RDFTerm) : EncM RDFTerm := do
     emitEnc cell rdfRest rest
     return cell
 
+/-- Anonymous individuals keep their labels, except those starting with `enc`, which become
+    `encu` + label: fresh nodes are `enc_N` (`freshEnc`), and this keeps the two apart (a document
+    with an anonymous individual `_:enc_1` was written as one node with the first fresh node).
+    Injective: kept labels do not start with `enc`, renamed ones start with `encu`. -/
+def encodeAnonLabel (loc : String) : String :=
+  match loc.toList with
+  | 'e' :: 'n' :: 'c' :: _ => "encu" ++ loc
+  | _ => loc
+
 private def encodeIndEnc : Individual → RDFTerm
   | .named i => .iri i
-  | .anonymous _ loc => .bnode loc
+  | .anonymous _ loc => .bnode (encodeAnonLabel loc)
 
 private def encodeLitEnc (l : Literal) : RDFTerm :=
   .literal l.lexical l.datatype none
@@ -1831,6 +1845,26 @@ theorem owl2_rdf_data_and_assertions_roundtrip :
        .negativeObjectAssertion (.named "ex:r") (.named "ex:a") (.named "ex:b"),
        .classAssertion (.named "ex:A") (.named "ex:a"),
        .dataAssertion "ex:p" (.named "ex:a") ⟨"42", xsdNS ++ "integer"⟩] = true := by
+  decide
+
+/-- An anonymous individual labelled like a fresh node (`enc_1`, the facet cell of the data range
+    below) stays a node of its own: written as `encuenc_1`, it reads back as the same assertion and
+    the data range is intact. Labelled as is, its triple landed on the facet cell, and the reader
+    rejected the graph (nightly round trip, seed 50470605201). -/
+private def checkAnonFreshLabelRoundtrip : Bool :=
+  let rng : Axiom := .dataPropertyRange "ex:p"
+    (.restriction (xsdNS ++ "integer") [⟨xsdNS ++ "minInclusive", ⟨"0", xsdNS ++ "integer"⟩⟩])
+  let ont : Ontology := [rng, .objectAssertion (.named "ex:r") (.anonymous "d" "enc_1") (.named "ex:a")]
+  let g := encodeOntologyRDF [⟨.objectProperty, "ex:r"⟩, ⟨.dataProperty, "ex:p"⟩,
+    ⟨.namedIndividual, "ex:a"⟩] ont
+  match mapRDFGraph "d" g true with
+  | .ok doc =>
+    doc.ontology.length == 2 && doc.ontology.contains rng &&
+    doc.ontology.contains (.objectAssertion (.named "ex:r") (.anonymous "d" "encuenc_1") (.named "ex:a"))
+  | .error _ => false
+
+set_option maxHeartbeats 800000 in
+theorem owl2_rdf_anon_fresh_label_roundtrip : checkAnonFreshLabelRoundtrip = true := by
   decide
 
 /-- Kernel-checked normative round-trip correspondence for the W3C OWL 2 RDF mapping:

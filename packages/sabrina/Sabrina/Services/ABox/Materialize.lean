@@ -1853,13 +1853,15 @@ def OutputFormat.fromPath (path : String) : OutputFormat :=
   else if low.endsWith ".owl" || low.endsWith ".rdf" || low.endsWith ".xml" then .rdfxml
   else .ofn
 
+-- Anonymous labels as `encodeOntologyRDF` writes them, so an annotated anonymous individual
+-- stays one node and never meets a fresh one.
 private def encodeAnnotSubject : AnnotationSubject → RDFTerm
   | .iri v => .iri v
-  | .anonymous _ loc => .bnode loc
+  | .anonymous _ loc => .bnode (OWLMapping.encodeAnonLabel loc)
 
 private def encodeAnnotValue : AnnotationValue → RDFTerm
   | .iri v => .iri v
-  | .anonymous _ loc => .bnode loc
+  | .anonymous _ loc => .bnode (OWLMapping.encodeAnonLabel loc)
   | .literal l => .literal l.lexical l.datatype none
 
 /-- The RDF triple an annotation axiom is written as. -/

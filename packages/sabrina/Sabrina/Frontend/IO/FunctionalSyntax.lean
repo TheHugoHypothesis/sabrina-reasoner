@@ -106,6 +106,18 @@ private def defaultPrefixes : PrefixMap := [
   ("xsd", "http://www.w3.org/2001/XMLSchema#")
 ]
 
+/-- How many bytes of expanded names a document may produce, counting each expansion a reader
+    computes (a prefixed name, an XML qualified name or a relative IRI written out in full, once
+    per prefix or namespace scope): ten times its size, and at least 10 MB. A long prefix used
+    by many distinct names expands a small document to gigabytes (a 2 MB RDF/XML document with a
+    1 MB namespace and 100,000 attributes needs 100 GB); real ontologies stay far below the
+    bound, so a document that passes it is refused, like `entityExpansionBudget`. -/
+def iriExpansionBudget (docSize : Nat) : Nat := max (10 * docSize) 10000000
+
+/-- The error for a document that exceeds `iriExpansionBudget`. -/
+def iriExpansionError : String :=
+  "IRI expansion exceeds the limit (10 times the document, at least 10 MB): refusing a likely expansion attack (a long prefix, namespace or base used by many names)"
+
 private structure ParseState where
   tokens : List Token
   prefixes : PrefixMap := defaultPrefixes
@@ -115,6 +127,8 @@ private structure ParseState where
   /-- Prefixed names already expanded, so that every use of one shares a single string (a long
       prefix used n times would otherwise cost n copies of it). Cleared by `Prefix(...)`. -/
   expanded : Std.HashMap String IRI := {}
+  /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
+  iriBudget : Nat := iriExpansionBudget 0
   docId : String := "doc:0"
 
 private abbrev Parser (α : Type) := StateT ParseState (Except String) α
@@ -153,7 +167,9 @@ private def expandIRI (s : String) : Parser IRI := do
     match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
     | some base =>
       let iri := base ++ loc
-      set { st with expanded := st.expanded.insert s iri }
+      let k := iri.utf8ByteSize
+      if k > st.iriBudget then throw iriExpansionError
+      set { st with expanded := st.expanded.insert s iri, iriBudget := st.iriBudget - k }
       return iri
     | none => throw s!"undeclared prefix '{pfx}:' in '{s}'"
   | none => throw s!"expected <IRI> or prefixed name, got '{s}'"
@@ -794,7 +810,7 @@ def parseDocumentWithId (docId : String) (input : String) : Except String Parsed
           | .ontAnnot => pure ()
       expectRParen
       return (ontIRI, verIRI, imps.reverse, decls.reverse, annots.reverse, axioms.reverse, rules.reverse)
-    | t => throw s!"expected 'Ontology', got {repr t}").run { tokens := toks, docId := docId, prefixIndex := Std.HashMap.ofList defaultPrefixes }
+    | t => throw s!"expected 'Ontology', got {repr t}").run { tokens := toks, docId := docId, prefixIndex := Std.HashMap.ofList defaultPrefixes, iriBudget := iriExpansionBudget input.utf8ByteSize }
   if !st.tokens.isEmpty then
     throw "trailing tokens after Ontology(...)"
   return {

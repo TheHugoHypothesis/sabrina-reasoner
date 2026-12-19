@@ -835,6 +835,7 @@ private def streamRDFXMLDoc (docId : String) (input : String) (keepAnnotations :
     docId := docId
     keepAnnotations := keepAnnotations
     entityBudget := entityExpansionBudget len
+    iriBudget := iriExpansionBudget len
   }
   let action : StreamM Unit := do
     skipProlog
@@ -854,7 +855,7 @@ private def streamRDFXMLDoc (docId : String) (input : String) (keepAnnotations :
           streamTopLevelNode rootScope
     else
       -- Single non-rdf:RDF root element
-      modify fun s => { s with pos := rootStart, elemCache := {} }
+      modify fun s => { s with pos := rootStart, elemCache := {}, attrCache := {} }
       streamTopLevelNode defaultNsScope
     skipProlog
   let ((), st) ← action.run initSt

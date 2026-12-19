@@ -201,6 +201,7 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.ModuleExtraction.ValidBotModule.entails_iff_of_signature",
     "Sabrina.OWL2.ModuleExtraction.ValidBotModule.not_entails_sub_of_absent",
     "Sabrina.OWL2.RDF.OWLMapping.owl2_rdf_swrl_roundtrip",
+    "Sabrina.OWL2.RDF.OWLMapping.owl2_rdf_anon_fresh_label_roundtrip",
     "Sabrina.OWL2.SWRL.modelsWithRules_nil_iff",
     "Sabrina.OWL2.SWRL.atomHolds_subst_iff",
     "Sabrina.OWL2.SWRL.atomHolds_ground_irrel",

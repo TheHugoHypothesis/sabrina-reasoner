@@ -471,6 +471,11 @@ structure StreamState where
   rootBase : Option IRI := none
   -- Cached raw-qname -> (IRI, VocabTag) for current xmlns scope
   elemCache : Std.HashMap String (IRI × VocabTag) := {}
+  /-- Raw attribute name -> IRI for the current xmlns scope, so that every use of an attribute
+      name shares one string (a long namespace used n times would otherwise cost n copies). -/
+  attrCache : Std.HashMap String IRI := {}
+  /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
+  iriBudget : Nat := iriExpansionBudget 0
   -- Header & declarations
   headerCount : Nat := 0
   sawNonHeaderNode : Bool := false
@@ -543,13 +548,13 @@ def DeclSets.insertDecl (ds : DeclSets) (kind : EntityKind) (iri : IRI)
 
 def addDecl (kind : EntityKind) (iri : IRI) : StreamM Unit :=
   modify fun st =>
-    let { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache,
+    let { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, iriBudget,
           headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
           declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
           nextBNode, needsFallback, liNext } := st
     let needsFb := needsFallback || (kind == .dataProperty && usedAsObjProp.contains iri)
     let (declSets, declarations) := declSets.insertDecl kind iri declarations
-    { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache,
+    { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, iriBudget,
       headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
       declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
       nextBNode, needsFallback := needsFb, liNext }
@@ -758,7 +763,7 @@ def scanCDATA : StreamM String := do
   else false
 
 def updateScope (parent : NsScope) (attrs : Array RawAttr) :
-    StreamM (NsScope × Option (Std.HashMap String (IRI × VocabTag))) := do
+    StreamM (NsScope × Option (Std.HashMap String (IRI × VocabTag) × Std.HashMap String IRI)) := do
   let st0 ← get
   let s := st0.src
   -- Fast path: check if ANY attribute starts with "xml"
@@ -800,15 +805,23 @@ def updateScope (parent : NsScope) (attrs : Array RawAttr) :
       lang := if val.isEmpty then none else some val
   let savedCache ← if nsChanged then do
       let st ← get
-      let old := st.elemCache
-      set { st with elemCache := {} }
+      let old := (st.elemCache, st.attrCache)
+      set { st with elemCache := {}, attrCache := {} }
       pure (some old)
     else pure none
   return ({ nsMap, defaultNS, base, lang }, savedCache)
 
-@[inline] def restoreCache (saved? : Option (Std.HashMap String (IRI × VocabTag))) : StreamM Unit := do
-  if let some old := saved? then
-    modify fun st => { st with elemCache := old }
+@[inline] def restoreCache (saved? : Option (Std.HashMap String (IRI × VocabTag) × Std.HashMap String IRI)) :
+    StreamM Unit := do
+  if let some (oldElem, oldAttr) := saved? then
+    modify fun st => { st with elemCache := oldElem, attrCache := oldAttr }
+
+/-- Spend `iriExpansionBudget` on one expansion. -/
+@[inline] def chargeExpansion (iri : IRI) : StreamM Unit := do
+  let k := iri.utf8ByteSize
+  let st ← get
+  if k > st.iriBudget then throw iriExpansionError
+  set { st with iriBudget := st.iriBudget - k }
 
 private def expandQNameUncached (scope : NsScope) (isAttr : Bool) (s : String) (ns ne : Nat) :
     Except String IRI := do
@@ -847,6 +860,7 @@ def resolveElemTag (scope : NsScope) (ns ne : Nat) : StreamM (IRI × VocabTag) :
   match expandQNameUncached scope false st.src ns ne with
   | .error e => throw e
   | .ok iri =>
+    chargeExpansion iri
     let entry := (iri, classifyIRI iri)
     modify fun st => { st with elemCache := st.elemCache.insert raw entry }
     return entry
@@ -868,8 +882,14 @@ def resolvePropTag (scope : NsScope) (ns ne : Nat) : StreamM (IRI × VocabTag) :
 
 private def expandAttrIRI (scope : NsScope) (ns ne : Nat) : StreamM IRI := do
   let st ← get
+  let raw := rawExtract st.src ns ne
+  if let some hit := st.attrCache[raw]? then
+    return hit
   match expandQNameUncached scope true st.src ns ne with
-  | .ok iri => return iri
+  | .ok iri =>
+    chargeExpansion iri
+    modify fun st => { st with attrCache := st.attrCache.insert raw iri }
+    return iri
   | .error e => throw e
 
 /-! ### 8. Parsed Attribute Classification -/

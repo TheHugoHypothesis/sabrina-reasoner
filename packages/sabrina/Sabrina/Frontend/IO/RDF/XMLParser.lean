@@ -334,6 +334,9 @@ private structure RdfXmlCtx where
   defaultNS : Option IRI := none
   baseIRI : Option IRI := none
   lang : Option String := none
+  /-- Which namespace scope this is: a new number for each element that declares a namespace,
+      so that `expandQNameM` caches a name once per scope. -/
+  nsGen : Nat := 0
 
 private structure EmitState where
   triples : List RDFTriple := []
@@ -343,6 +346,12 @@ private structure EmitState where
   nextBNode : Nat := 0
   prefixes : PrefixMap := []
   rootBase : Option IRI := none
+  /-- Names already expanded, by namespace scope (`RdfXmlCtx.nsGen`): every use of a name in a
+      scope shares one string (a long namespace used n times would otherwise cost n copies). -/
+  qnCache : Std.HashMap (Nat × Bool × String) IRI := {}
+  nextNsGen : Nat := 1
+  /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
+  iriBudget : Nat := iriExpansionBudget 0
 
 private abbrev EmitM (α : Type) := StateT EmitState (Except String) α
 
@@ -360,7 +369,13 @@ private def updateCtx (ctx : RdfXmlCtx) (attrs : List XMLAttr) : EmitM RdfXmlCtx
   let mut defaultNS := ctx.defaultNS
   let mut baseIRI := ctx.baseIRI
   let mut lang := ctx.lang
+  let mut nsGen := ctx.nsGen
   for a in attrs do
+    if a.name == "xmlns" || a.name.startsWith "xmlns:" then
+      if nsGen == ctx.nsGen then
+        let st ← get
+        nsGen := st.nextNsGen
+        set { st with nextNsGen := st.nextNsGen + 1 }
     if a.name == "xmlns" then
       defaultNS := if a.value.isEmpty then none else some a.value
       modify fun st => { st with prefixes := ("", a.value) :: st.prefixes }
@@ -377,7 +392,7 @@ private def updateCtx (ctx : RdfXmlCtx) (attrs : List XMLAttr) : EmitM RdfXmlCtx
         set { st with rootBase := some resolved }
     else if a.name == "xml:lang" then
       lang := if a.value.isEmpty then none else some a.value
-  return { nsMap, nsIndex, defaultNS, baseIRI, lang }
+  return { nsMap, nsIndex, defaultNS, baseIRI, lang, nsGen }
 
 private def expandQName (ctx : RdfXmlCtx) (isAttr : Bool) (qname : String) : Except String IRI :=
   match qname.splitOn ":" with
@@ -398,15 +413,28 @@ private def expandQName (ctx : RdfXmlCtx) (isAttr : Bool) (qname : String) : Exc
     | none => .error s!"undeclared XML namespace prefix '{pfx}' in '{qname}'"
   | _ => .error s!"malformed XML qualified name '{qname}'"
 
+/-- `expandQName`, cached per namespace scope and charged to `iriExpansionBudget`. -/
+private def expandQNameM (ctx : RdfXmlCtx) (isAttr : Bool) (qname : String) : EmitM (Except String IRI) := do
+  let key := (ctx.nsGen, isAttr, qname)
+  let st ← get
+  if let some iri := st.qnCache[key]? then return .ok iri
+  match expandQName ctx isAttr qname with
+  | .ok iri =>
+    let k := iri.utf8ByteSize
+    if k > st.iriBudget then throw iriExpansionError
+    set { st with qnCache := st.qnCache.insert key iri, iriBudget := st.iriBudget - k }
+    return .ok iri
+  | .error e => return .error e
+
 private def isControlAttr (name : String) : Bool :=
   name == "xmlns" || name.startsWith "xmlns:" || name.startsWith "xml:"
 
-private def findExpandedAttr (ctx : RdfXmlCtx) (attrs : List XMLAttr) (target : IRI) : Option String :=
-  attrs.findSome? fun a =>
-    if isControlAttr a.name then none
-    else match expandQName ctx true a.name with
-      | .ok iri => if iri == target then some a.value else none
-      | .error _ => none
+private def findExpandedAttr (ctx : RdfXmlCtx) (attrs : List XMLAttr) (target : IRI) : EmitM (Option String) := do
+  for a in attrs do
+    if isControlAttr a.name then continue
+    if let .ok iri ← expandQNameM ctx true a.name then
+      if iri == target then return some a.value
+  return none
 
 private def isRDFSyntaxAttr (iri : IRI) : Bool :=
   iri == rdfNS ++ "about" || iri == rdfNS ++ "ID" || iri == rdfNS ++ "nodeID" ||
@@ -470,10 +498,10 @@ private def claimID (ctx : RdfXmlCtx) (id : String) : EmitM IRI := do
 
 /-- Attributes RDF/XML does not allow on any element: `rdf:li`, `rdf:Description` and the
     removed `rdf:aboutEach`, `rdf:aboutEachPrefix` and `rdf:bagID`. -/
-private def checkAttrs (ctx : RdfXmlCtx) (tag : String) (attrs : List XMLAttr) : Except String Unit := do
+private def checkAttrs (ctx : RdfXmlCtx) (tag : String) (attrs : List XMLAttr) : EmitM Unit := do
   for a in attrs do
     if isControlAttr a.name then continue
-    if let .ok iri := expandQName ctx true a.name then
+    if let .ok iri ← expandQNameM ctx true a.name then
       if rdfXMLAttrForbidden iri then throw s!"attribute {a.name} is not allowed on <{tag}> in RDF/XML"
 
 private def checkNodeID (nid : String) : Except String Unit :=
@@ -484,7 +512,7 @@ mutual
 private partial def parsePropertyAttrs (ctx : RdfXmlCtx) (subj : RDFTerm) (attrs : List XMLAttr) : EmitM Unit := do
   for a in attrs do
     if isControlAttr a.name then continue
-    let iri ← match expandQName ctx true a.name with
+    let iri ← match ← expandQNameM ctx true a.name with
       | .ok i => pure i
       | .error e => throw e
     if isRDFSyntaxAttr iri then continue
@@ -496,16 +524,14 @@ private partial def parsePropertyAttrs (ctx : RdfXmlCtx) (subj : RDFTerm) (attrs
 private partial def parseNodeElement (parentCtx : RdfXmlCtx) (node : XMLNode) : EmitM RDFTerm := do
   let .elem tag attrs children := node | throw "expected XML element for RDF node"
   let ctx ← updateCtx parentCtx attrs
-  let tagIRI ← match expandQName ctx false tag with
+  let tagIRI ← match ← expandQNameM ctx false tag with
     | .ok i => pure i
     | .error e => throw e
   if !rdfXMLNodeElementOk tagIRI then throw s!"<{tag}> cannot be a node element in RDF/XML"
-  match checkAttrs ctx tag attrs with
-  | .ok () => pure ()
-  | .error e => throw e
-  let about? := findExpandedAttr ctx attrs (rdfNS ++ "about")
-  let id? := findExpandedAttr ctx attrs (rdfNS ++ "ID")
-  let nodeId? := findExpandedAttr ctx attrs (rdfNS ++ "nodeID")
+  checkAttrs ctx tag attrs
+  let about? ← findExpandedAttr ctx attrs (rdfNS ++ "about")
+  let id? ← findExpandedAttr ctx attrs (rdfNS ++ "ID")
+  let nodeId? ← findExpandedAttr ctx attrs (rdfNS ++ "nodeID")
   let subj : RDFTerm ← match about?, id?, nodeId? with
     | some a, none, none => pure (.iri (resolveIRI ctx.baseIRI a))
     | none, some i, none => pure (.iri (← claimID ctx i))
@@ -536,17 +562,15 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
     (li : Nat) : EmitM Bool := do
   let .elem tag attrs children := node | throw "expected XML element for RDF property"
   let ctx ← updateCtx parentCtx attrs
-  let tagIRI ← match expandQName ctx false tag with
+  let tagIRI ← match ← expandQNameM ctx false tag with
     | .ok i => pure i
     | .error e => throw e
   if !rdfXMLPropertyElementOk tagIRI then throw s!"<{tag}> cannot be a property element in RDF/XML"
-  match checkAttrs ctx tag attrs with
-  | .ok () => pure ()
-  | .error e => throw e
+  checkAttrs ctx tag attrs
   let isLi := tagIRI == rdfNS ++ "li"
   let predIRI := if isLi then rdfNS ++ s!"_{li}" else tagIRI
   -- `rdf:ID` on a property element names the statement, which is reified (RDF/XML §7.2.21).
-  let stmtId? ← match findExpandedAttr ctx attrs (rdfNS ++ "ID") with
+  let stmtId? ← match ← findExpandedAttr ctx attrs (rdfNS ++ "ID") with
     | some i => pure (some (RDFTerm.iri (← claimID ctx i)))
     | none => pure none
   let emit (s : RDFTerm) (p : IRI) (o : RDFTerm) : EmitM Unit := do
@@ -557,10 +581,10 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
         emit r (rdfNS ++ "subject") s
         emit r (rdfNS ++ "predicate") (.iri p)
         emit r (rdfNS ++ "object") o
-  let resource? := findExpandedAttr ctx attrs (rdfNS ++ "resource")
-  let nodeId? := findExpandedAttr ctx attrs (rdfNS ++ "nodeID")
-  let parseType? := findExpandedAttr ctx attrs (rdfNS ++ "parseType")
-  let datatype? := findExpandedAttr ctx attrs (rdfNS ++ "datatype")
+  let resource? ← findExpandedAttr ctx attrs (rdfNS ++ "resource")
+  let nodeId? ← findExpandedAttr ctx attrs (rdfNS ++ "nodeID")
+  let parseType? ← findExpandedAttr ctx attrs (rdfNS ++ "parseType")
+  let datatype? ← findExpandedAttr ctx attrs (rdfNS ++ "datatype")
   let elemChildren := children.filter fun
     | .elem _ _ _ => true
     | .text _ => false
@@ -569,7 +593,7 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
   let mut hasExtraPropAttrs := false
   for a in attrs do
     if isControlAttr a.name then continue
-    if let .ok i := expandQName ctx true a.name then
+    if let .ok i ← expandQNameM ctx true a.name then
       if !isRDFSyntaxAttr i then hasExtraPropAttrs := true
   if let some nid := nodeId? then
     match checkNodeID nid with
@@ -648,7 +672,7 @@ def parseRDFXML (input : String) (base : Option IRI := none) : Except String RDF
   let ((), st) ← (do
     let baseCtx : RdfXmlCtx := { baseIRI := base }
     let ctx ← updateCtx baseCtx attrs
-    let tagIRI ← match expandQName ctx false tag with
+    let tagIRI ← match ← expandQNameM ctx false tag with
       | .ok i => pure i
       | .error e => throw e
     if tagIRI == rdfNS ++ "RDF" then
@@ -656,7 +680,7 @@ def parseRDFXML (input : String) (base : Option IRI := none) : Except String RDF
         if isWhitespaceText ch then continue
         let _ ← parseNodeElement ctx ch
     else
-      let _ ← parseNodeElement baseCtx root).run {}
+      let _ ← parseNodeElement baseCtx root).run { iriBudget := iriExpansionBudget input.utf8ByteSize }
   return {
     triples := st.triples.reverse
     prefixes := st.prefixes.reverse

@@ -259,7 +259,10 @@ def normal(lines: List[str]) -> List[str]:
             groups.setdefault(find(par, m), []).append(m)
         for ms in groups.values():
             out.append(f"axiom {name}({' '.join(sorted(ms))})")
-    return sorted(set(_canon_anon(out)))
+    # Duplicates go before blank nodes are coloured: an axiom and its normal form may both be in
+    # the input (`r(a, _:x)` and `ObjectInverseOf(r)(_:x, a)` are one RDF triple), and a
+    # duplicate would change `_:x`'s colour.
+    return sorted(set(_canon_anon(sorted(set(out)))))
 
 
 def diff(a: List[str], b: List[str], n: int = 4) -> str:
