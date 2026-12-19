@@ -86,6 +86,9 @@ structure CoupledSearchCtx where
   chainEdgeRole : Array Bool := #[]
   -- `j` is a search obligation: `.disj`, `.max`, `.some` or `.min`.
   isObl : Array Bool := #[]
+  /-- `k` can change a neighbour's `.max` decision when added to a node: a `.max` qualifier, the
+      dual of one, or a nominal. Other labels leave the neighbours' `.max` bit alone. -/
+  maxNbrRel : Array Bool := #[]
   /-- Whether concept `k` appears as a leaf/subterm of any `.disj` in `ctx.posSet` (so adding
       its dual can refute a disjunct during unit propagation in `SatState.propagateOneLabel`). -/
   inAnyDisj : Array Bool := #[]
@@ -329,6 +332,16 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     match t.nodes.getD k .top with
     | .disj .. | .max .. | .some .. | .min .. => true
     | _ => false
+  let maxNbrRel : Array Bool := Id.run do
+    let mut a := Array.replicate csz false
+    for k in [0:csz] do
+      match t.nodes.getD k .top with
+      | .max _ _ d =>
+        a := a.setIfInBounds d true
+        if let some nd := dualOf.getD d none then a := a.setIfInBounds nd true
+      | .atom (.nom ..) => a := a.setIfInBounds k true
+      | _ => pure ()
+    return a
   let chainRel : Array Bool := (Array.range csz).map fun k =>
     isAffAllArr.getD k false || !(ctx.accStatesForFiller.getD k #[]).isEmpty
   let chainEdgeRole : Array Bool := match ctx.auto? with
@@ -473,7 +486,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     hasMultiMin := t.nodes.any fun nd => match nd with | .min n _ _ => n ≥ 2 | _ => false,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
     unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs,
-    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl,
+    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl, maxNbrRel,
     inAnyDisj, hasNomInDisj,
     satTransferOpen := buildSatTransferOpen st crit (origNodeOf?.getD st.nodeOf)
       (origNodeCount?.getD st.rep.size)

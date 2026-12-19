@@ -232,7 +232,7 @@ def SatState.canAddLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatStat
               | some r0 => !(sctx.st.labels.getD r0 {}).contains j
               | none => true)
 
-def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
+def SatState.addLabelSlow (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     (u j : Nat) : SatState :=
   let u := s.findRoot u
   if s.clashed || u ≥ s.rep.size then s
@@ -308,14 +308,16 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
               | _ => newChainAlls
           let uHasChain := hasChainEdge.getD u false
           let nd0 := if u < nodeDirty.size then nodeDirty.set! u 31 else nodeDirty
-          let nd1 := (inn[u]!).foldl (init := nd0) fun arr (_, pSrc) =>
+          -- Neighbours get the `.max` bit only for labels that can change a `.max` decision.
+          let nbr := sctx.maxNbrRel.getD j true
+          let nd1 := if !nbr then nd0 else (inn[u]!).foldl (init := nd0) fun arr (_, pSrc) =>
             if pSrc < arr.size && (mergedInto.getD pSrc none).isNone then arr.set! pSrc (arr[pSrc]! ||| 4) else arr
-          let nd2 := (out[u]!).foldl (init := nd1) fun arr e =>
+          let nd2 := if !nbr then nd1 else (out[u]!).foldl (init := nd1) fun arr e =>
             match e.target with
             | .localNode u' => if u' < arr.size && (mergedInto.getD u' none).isNone then arr.set! u' (arr[u']! ||| 4) else arr
             | .satNode _ => arr
-          -- While bounds are tracked: `u` gets every bit, its neighbours bit 4.
-          let db := if dirtyB.size != 10 then dirtyB else
+          -- While bounds are tracked: `u` gets every bit, its neighbours the `.max` bit.
+          let db := if dirtyB.size != 10 then dirtyB else if !nbr then markDirty dirtyB u 31 else
             let lo := (inn[u]!).foldl (init := u) fun a (_, pSrc) => min a pSrc
             let lo := (out[u]!).foldl (init := lo) fun a e =>
               match e.target with | .localNode u' => min a u' | .satNode _ => a
@@ -346,6 +348,14 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
             seedToNode, mergedInto,
             hasDisj := if isDisjJ && u < hasDisj.size then hasDisj.set! u true else hasDisj,
             hasChainEdge, clashed, disjParity }
+
+/-- Add label `j` to (the root of) node `u`. Inlined fast path: an unmerged node that already has
+`j` is returned unchanged, as `addLabelSlow` would. Propagation re-adds labels already present far
+more often than new ones (initial labels come from saturation, closed under the TBox). -/
+@[inline] def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
+    (u j : Nat) : SatState :=
+  if (s.mergedInto.getD u none).isNone && u < s.labels.size && (s.labels[u]!).contains j then s
+  else s.addLabelSlow c sctx u j
 
 def SatState.addLoop (sctx : CoupledSearchCtx) (s : SatState) (u ρ : Nat) : SatState := Id.run do
   let u := s.findRoot u
@@ -420,6 +430,7 @@ def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
       st := st.addLabel c sctx u k
   st := st.addLabel c sctx u repId
   return (u, st)
+
 
 /-- Check if a chain-affected universal `∀ρ'.g'` on `u` is already satisfied across an edge
     `u --role--> .satNode v` in `ctx.visByPair`. -/
@@ -746,15 +757,16 @@ def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
           return { st with clashed := true }
   -- 1. Forward universals from `u` to `.localNode u'`
   if let .localNode u' := tgt then
+    -- (`u` and `u'` are roots here; most universals are already present on the other end.)
     for j in st.labelList[u]! do
       if let .all ρ' g' := t.nodes.getD j .top then
-        if sup.contains ρ' then
+        if sup.contains ρ' && !(st.labels[u']!).contains g' then
           st := st.addLabel c sctx u' g'
           if st.clashed then return st
     -- Backward universals from `u'` to `u`
     for j in st.labelList[u']! do
       if let .all ρ' g' := t.nodes.getD j .top then
-        if invSups.contains ρ' then
+        if invSups.contains ρ' && !(st.labels[u]!).contains g' then
           st := st.addLabel c sctx u g'
           if st.clashed then return st
     -- Incoming `tboxExist` (non-affected) onto `u'` from `u`'s labels

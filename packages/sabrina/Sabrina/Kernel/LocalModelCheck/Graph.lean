@@ -61,11 +61,30 @@ def isPosNomConcept (c : CoreTBox p) (j : Nat) : Bool :=
   (match c.table.nodes.getD j .top with | .atom (.nom _ true) => true | _ => false) ||
   (match c.table.concepts[j]? with | some (.nom _ true) => true | _ => false)
 
-/-- Redirect `st.nodeOf` entries targeting overridden saturation nodes `r` to `st.rep.size + u`. -/
+/-- `overrideLookup ov` as a hash map, built in one pass (`overrideIndex_getElem?`): the earliest
+pair for a node wins, as in `overrideLookup`. -/
+def overrideIndex (ov : Array (Nat × Nat)) : Std.HashMap Nat Nat :=
+  ov.foldr (fun p m => m.insert p.1 p.2) {}
+
+theorem overrideIndex_getElem? (ov : Array (Nat × Nat)) (r : Nat) :
+    (overrideIndex ov)[r]? = overrideLookup ov r := by
+  rcases ov with ⟨l⟩
+  simp only [overrideIndex, overrideLookup, List.foldr_toArray', List.findSome?_toArray]
+  induction l with
+  | nil => simp
+  | cons p l ih =>
+    rw [List.foldr_cons, Std.HashMap.getElem?_insert, List.findSome?_cons]
+    by_cases h : p.1 = r
+    · simp [h]
+    · simp [h, ih]
+
+/-- Redirect `st.nodeOf` entries targeting overridden saturation nodes `r` to `st.rep.size + u`.
+Looks overrides up in `overrideIndex`: one pass over `nomOverrides`, not one per entry. -/
 def graftNodeOf (st : State) (g : LocalGraph) : Std.HashMap Nat Nat :=
   let n := st.rep.size
+  let ix := overrideIndex g.nomOverrides
   st.nodeOf.map fun _ v =>
-    match overrideLookup g.nomOverrides v with
+    match ix[v]? with
     | some u => n + u
     | none => v
 
@@ -374,7 +393,7 @@ theorem graftNodeOf_getElem? (st : State) (g : LocalGraph) (k : Nat) :
         match overrideLookup g.nomOverrides v with
         | some u => st.rep.size + u
         | none => v := by
-  simp [graftNodeOf, Std.HashMap.getElem?_map]
+  simp [graftNodeOf, Std.HashMap.getElem?_map, overrideIndex_getElem?]
 
 theorem activeNode_graft_iff {st : State} {crit : Array Bool} {g : LocalGraph}
     (hcs : st.clashed.size = st.rep.size) (hcr : crit.size = st.rep.size) {w : Nat} :

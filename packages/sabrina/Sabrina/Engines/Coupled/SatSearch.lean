@@ -2370,7 +2370,8 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
       if s.clashed then return none
       sDist := Observability.timed "coupled.crit_abox.seed_dist"
         (fun _ => seedCritNomEdges { sctx with distinctNoms := true } s)
-        (fun sd => [("roots", .nat roots.size), ("clashed", .bool sd.clashed)])
+        (fun sd => [("roots", .nat roots.size), ("clashed", .bool sd.clashed), ("qsize", .nat sd.labelQueue.size),
+                    ("nodes", .nat sd.rep.size)])
       if sDist.clashed then distDead := true
       sAllowInit? := if !sDist.clashed then some sDist else none
       rootsDirty := false
