@@ -26,6 +26,9 @@ structure Strategy where
   /-- Global saturation plus the coupled tableau search for critical classes (`classifyCoupled`), and the coupled
       materializer for `--materialize`. -/
   useCoupled : Bool := true
+  /-- P-ABS2 binary absorption preprocessor (`BinaryAbsorption.binaryAbsorb`) after role absorption
+      in the coupled pipeline. -/
+  useBinaryAbsorption : Bool := true
   /-- Classification read directly off the certified saturation when it decides every class. -/
   useSaturation : Bool := true
   /-- Horn-$\mathcal{SHIQ}$ consequence-based classifier (HornCB). -/
@@ -109,6 +112,7 @@ def json (s : Strategy) : Json :=
       ("parallel_el", toJson s.useParallelEL), ("coupled", toJson s.useCoupled),
       ("saturation", toJson s.useSaturation), ("horn", toJson s.useHorn),
       ("tableau", toJson true)]),
+    ("binary_absorption", toJson s.useBinaryAbsorption),
     ("horn_critical_ratio", toJson s.hornCriticalRatio),
     ("model_seed_max_axioms", toJson s.modelSeedMaxAxioms),
     ("coupled", Json.mkObj [
@@ -142,6 +146,7 @@ def ofJson (j : Lean.Json) : Except String Strategy := do
     useCoupled := (getBool? eng "coupled").getD base.useCoupled
     useSaturation := (getBool? eng "saturation").getD base.useSaturation
     useHorn := (getBool? eng "horn").getD base.useHorn
+    useBinaryAbsorption := (getBool? j "binary_absorption").getD base.useBinaryAbsorption
     hornCriticalRatio := (getNat? j "horn_critical_ratio").getD base.hornCriticalRatio
     modelSeedMaxAxioms := (getNat? j "model_seed_max_axioms").getD base.modelSeedMaxAxioms
     coupled := {
