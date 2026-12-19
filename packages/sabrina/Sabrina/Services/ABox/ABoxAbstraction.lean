@@ -182,7 +182,8 @@ def collectNamedIndividuals (o : Ontology) (decls : List EntityDecl := []) : Lis
   return out.toList
 
 private def sortDedupStrings (xs : List String) : List String :=
-  let sorted := xs.toArray.qsort (· < ·) |>.toList
+  -- `mergeSort`: `qsort` is quadratic when many keys are equal.
+  let sorted := xs.toArray.mergeSort (fun a b => !(b < a)) |>.toList
   sorted.foldr (fun s acc => match acc with | h :: _ => if h == s then acc else s :: acc | [] => [s]) []
 
 /-- Build a `SummaryPartition` from explicit member groups. Each non-empty group elects its
@@ -557,8 +558,9 @@ def refineSummary (o : Ontology) (rules : List SWRLRule) (part : SummaryPartitio
   let merged := part.summaryInds.filter fun r => (part.membersOf.getD r []).length > 1
   if merged.isEmpty then
     return .genuineInconsistent
-  let sorted := merged.toArray.qsort (fun a b =>
-    (part.membersOf.getD a []).length > (part.membersOf.getD b []).length)
+  -- `mergeSort`: `qsort` is quadratic when many keys are equal.
+  let sorted := merged.toArray.mergeSort (fun a b =>
+    (part.membersOf.getD a []).length ≥ (part.membersOf.getD b []).length)
   let mut topK : Std.HashSet IRI := {}
   for i in [:Nat.min 8 sorted.size] do
     topK := topK.insert sorted[i]!

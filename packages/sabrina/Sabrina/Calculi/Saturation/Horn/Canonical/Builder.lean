@@ -11,7 +11,8 @@ open Sabrina.OWL2.ParallelEL
 
 def dedupSortNat (xs : Array Nat) : Array Nat := Id.run do
   if xs.size ≤ 1 then return xs
-  let sorted := xs.qsort (· < ·)
+  -- `mergeSort`: `qsort` is quadratic when many keys are equal.
+  let sorted := xs.mergeSort (· ≤ ·)
   let mut out : Array Nat := Array.mkEmpty sorted.size
   let mut prev : Nat := sorted[0]!
   out := out.push prev

@@ -371,8 +371,9 @@ def repairCBCanonicalModel (o : Ontology)
   if disjObls.isEmpty && cardObls.isEmpty && eqDefs.isEmpty then return (m0, wmap)
 
   -- Specific fillers first so subclass `exact n` obligations populate before superclass `exact n`
-  cardObls := cardObls.qsort fun a b =>
-    (supMap.getD a.2.2.2.1 #[]).size > (supMap.getD b.2.2.2.1 #[]).size
+  -- `mergeSort`: `qsort` is quadratic when many keys are equal.
+  cardObls := cardObls.mergeSort fun a b =>
+    (supMap.getD a.2.2.2.1 #[]).size ≥ (supMap.getD b.2.2.2.1 #[]).size
 
   let mut nodeClasses := m0.nodeClasses
   let mut outAdj := m0.outAdj
@@ -635,7 +636,7 @@ def repairCBCanonicalModel (o : Ontology)
               let mut buckets : Array (Array Nat) := Array.replicate n #[]
               let mut bucketCls : Array (Std.HashSet IRI) := Array.replicate n {}
               let mut okMerge := true
-              let hitsSorted := hits.qsort fun x y => (nodeClasses[x]!).size > (nodeClasses[y]!).size
+              let hitsSorted := hits.mergeSort fun x y => (nodeClasses[x]!).size ≥ (nodeClasses[y]!).size
               for y in hitsSorted do
                 let yCls := nodeClasses[y]!
                 let mut placed := false
@@ -784,7 +785,7 @@ def repairCBCanonicalModel (o : Ontology)
               for x in supMap.getD d #[] do
                 if !nc.contains x then s := s.insert x
               return s
-            let sortedCands := (compatCands.qsort fun a b => a.1 < b.1).filter fun (_, d) =>
+            let sortedCands := (compatCands.mergeSort fun a b => a.1 ≤ b.1).filter fun (_, d) =>
               avoid.isEmpty || !hitsForbid forbid u (withSups d)
             let bestD? : Option IRI :=
               if preferAlt && sortedCands.size ≥ 2 then some sortedCands[1]!.2

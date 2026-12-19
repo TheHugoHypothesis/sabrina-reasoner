@@ -274,6 +274,10 @@ private structure TurtleState where
   prefixes : PrefixMap := []
   /-- `prefixes` for lookup in constant time (a document may declare thousands). -/
   prefixIndex : Std.HashMap String IRI := {}
+  /-- Prefixed names and relative IRIs already expanded, so that every use of one shares a single
+      string: a long prefix or base used n times would otherwise cost n copies of it (a 10 MB
+      document could need tens of GB). Cleared by `@prefix` and `@base`. -/
+  expanded : Std.HashMap String IRI := {}
   baseIRI : Option IRI := none
   triples : List RDFTriple := []
   nextBNode : Nat := 0
@@ -304,6 +308,12 @@ private def emit (s : RDFTerm) (p : IRI) (o : RDFTerm) : TtlP Unit :=
 
 private def expandPName (s : String) : TtlP IRI := do
   let st ← get
+  if let some iri := st.expanded.get? s then return iri
+  let iri ← expandPNameRaw st s
+  modify fun st => { st with expanded := st.expanded.insert s iri }
+  return iri
+where
+  expandPNameRaw (st : TurtleState) (s : String) : TtlP IRI := do
   match s.splitOn ":" with
   | pfx :: rest =>
     if rest.isEmpty then throw s!"expected prefixed name containing ':', got '{s}'"
@@ -313,9 +323,19 @@ private def expandPName (s : String) : TtlP IRI := do
     | none => throw s!"undeclared Turtle prefix '{pfx}:' in '{s}'"
   | [] => throw "empty prefixed name in Turtle"
 
+/-- `resolveIRI` against the base, shared like `expandPName` (keyed with a leading `<`, which no
+    prefixed name has). -/
+private def resolveRef (s : String) : TtlP IRI := do
+  let st ← get
+  let key := "<" ++ s
+  if let some iri := st.expanded.get? key then return iri
+  let iri := resolveIRI st.baseIRI s
+  modify fun st => { st with expanded := st.expanded.insert key iri }
+  return iri
+
 private def parseIRI : TtlP IRI := do
   match ← nextTok with
-  | .iri s => return resolveIRI (← get).baseIRI s
+  | .iri s => resolveRef s
   | .ident s => expandPName s
   | t => throw s!"expected IRI or prefixed name in Turtle, got {repr t}"
 
@@ -432,14 +452,14 @@ private def parseStatement : TtlP Unit := do
       | .iri s => pure (resolveIRI (← get).baseIRI s)
       | t => throw s!"expected <IRI> in @prefix, got {repr t}"
     expectTok .dot
-    modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri }
+    modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri, expanded := {} }
   | some .atBase =>
     let _ ← nextTok
     let iri ← match ← nextTok with
       | .iri s => pure (resolveIRI (← get).baseIRI s)
       | t => throw s!"expected <IRI> in @base, got {repr t}"
     expectTok .dot
-    modify fun st => { st with baseIRI := some iri }
+    modify fun st => { st with baseIRI := some iri, expanded := {} }
   | some (.ident w) =>
     if isCiEq w "PREFIX" then
       let _ ← nextTok
@@ -447,13 +467,13 @@ private def parseStatement : TtlP Unit := do
       let iri ← match ← nextTok with
         | .iri s => pure (resolveIRI (← get).baseIRI s)
         | t => throw s!"expected <IRI> in PREFIX, got {repr t}"
-      modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri }
+      modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri, expanded := {} }
     else if isCiEq w "BASE" then
       let _ ← nextTok
       let iri ← match ← nextTok with
         | .iri s => pure (resolveIRI (← get).baseIRI s)
         | t => throw s!"expected <IRI> in BASE, got {repr t}"
-      modify fun st => { st with baseIRI := some iri }
+      modify fun st => { st with baseIRI := some iri, expanded := {} }
     else
       let subj ← parseSubject
       parsePredicateObjectList subj

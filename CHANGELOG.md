@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Optimized release builds:** `lake build -R -K release=true` compiles with profile-guided optimization (`pgo/sabrina.profdata`, written by `scripts/pgo_profile.py`) and, on Linux and Windows, ThinLTO with identical code folding. On the regression canaries outside the training set, classification is 12% faster (−10% on `mondo-base`, −4% on `ore_ont_3133`), with identical answers; binaries are about 8% larger. The release workflow builds with it. Flags tried and left out: `-Os` (−6% size, 1–2% slower), `-march=x86-64-v3` and non-PIC code (no measurable gain).
 - **Parser conformance gates** (benchmarks/parser-conformance), phase 2 of the parser assurance plan. They run the W3C RDF 1.1 Turtle and RDF/XML test suites against their expected graphs, and check the W3C OWL 2 test documents three ways:
   - FSS against RDF/XML;
   - the streaming against the reference RDF/XML reader;
@@ -24,6 +25,8 @@
 
 ### Fixed
 
+- **A long prefix used many times** (found by fuzzing in CI): the Turtle and OFN readers built a new copy of a prefixed name's IRI at every use, so a 600 KB Turtle document with a 100 000-character prefix needed over 12 GB. Each distinct name (and, in Turtle, each relative IRI) is now expanded once and shared. The reasoner had the same cost after parsing: `aboxSeeds` keyed individuals by `reprStr`, quoting the whole IRI for every assertion (1000 assertions with a 100 KB IRI: 8 s and 700 MB, now 0.25 s and 27 MB). The parser fixtures now also check that every fixture parses within 256 MiB.
+- **Sorting with many equal keys was quadratic:** Lean's `Array.qsort` puts every key equal to the pivot on one side. The sorts whose inputs can have many equal keys (ABox summary groups, `dedupSortNat`, three in the Horn canonical model, `sabrina-dev parse`) use `Array.mergeSort`; 100 000 repeated assertions took over 60 s, now 27 s, the time to hash each copy of the 300 KB IRIs. `sabrina-dev parse` lists a repeated axiom once.
 - **Invalid RDF accepted:** both W3C RDF 1.1 syntax suites now pass in full (Turtle 313/313, RDF/XML 166/166). The 58 invalid documents the readers accepted are refused:
   - RDF/XML, in both readers: reserved names used as node elements, property elements or attributes (`rdf:li` as a node, `rdf:Description` as a property, `rdf:ID` as an element, the removed `rdf:aboutEach`, `rdf:aboutEachPrefix` and `rdf:bagID`, a nested `rdf:RDF`); `rdf:ID` and `rdf:nodeID` values that are not NCNames; the same `rdf:ID` twice; `rdf:parseType` together with `rdf:resource` and other attributes;
   - Turtle: `\u` escapes to surrogate code points (read as U+0000 before); spaces, `{`, `}`, `|`, `^`, `` ` `` and `"` in IRIs, raw or escaped; literals as subjects; malformed language tags; local names starting with `-`; prefixes ending in `.`; exponents without digits.

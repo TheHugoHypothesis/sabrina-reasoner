@@ -236,12 +236,12 @@ structure ABoxSeeds where
 def aboxSeeds (p : Problem) : ABoxSeeds := Id.run do
   let nom := fun (a : Sabrina.OWL2.Individual) => Concept.nom a true
   let mut inds : Array Sabrina.OWL2.Individual := #[]
-  let mut seen : Std.HashSet String := {}
-  let key := fun (a : Sabrina.OWL2.Individual) => reprStr a
+  -- Keyed by the individual itself: a `reprStr` key re-quoted the whole IRI for every assertion.
+  let mut seen : Std.HashSet Sabrina.OWL2.Individual := {}
   let mut labels : List (Sabrina.OWL2.Individual × Concept) := []
-  let addInd := fun (inds : Array Sabrina.OWL2.Individual) (seen : Std.HashSet String)
+  let addInd := fun (inds : Array Sabrina.OWL2.Individual) (seen : Std.HashSet Sabrina.OWL2.Individual)
       (a : Sabrina.OWL2.Individual) =>
-    if seen.contains (key a) then (inds, seen) else (inds.push a, seen.insert (key a))
+    if seen.contains a then (inds, seen) else (inds.push a, seen.insert a)
   for (a, c) in p.classAssertions do
     (inds, seen) := addInd inds seen a
     labels := (a, c) :: labels

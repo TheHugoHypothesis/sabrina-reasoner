@@ -36,6 +36,8 @@ python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
 
 To release, run the **Prepare release** workflow from the Actions tab with the new version. It sets the version in those files (`scripts/bump_version.py`), turns CHANGELOG's `Unreleased` section into the new version's, commits and tags `vX.Y.Z` on `main`, and builds and publishes the release with binaries for Linux x86_64, macOS arm64 and x86_64, and Windows x86_64 (`.github/workflows/build-binaries.yml`, which also runs the W3C gate on each platform and can be run by hand before a release). Pushing a `v*` tag by hand also publishes a release; if the version files disagree with the tag, the workflow bumps them on `main` afterwards.
 
+**Release builds.** The release binaries are built with `lake build -R -K release=true`: profile-guided optimization from [pgo/sabrina.profdata](pgo/sabrina.profdata), and ThinLTO with identical code folding on Linux and Windows. They classify about 12% faster than the default build and are about 8% larger. A ThinLTO link takes about 20 s per executable, so the default build skips both; `lake build -R` returns to it. Before a release, `python3 scripts/pgo_profile.py` rewrites the profile on Linux. It needs a system clang with `libclang_rt.profile.a` and `llvm-profdata` of the toolchain's LLVM version, and the benchmark corpus. It trains on ORE 2015 and OBO ontologies outside the regression gate, the W3C gate and the parser checks.
+
 ## Quick start
 
 ```sh

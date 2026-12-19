@@ -152,6 +152,7 @@ The module architecture above makes SABRINA modular inside one code base. The ai
 
 ## Known issues
 
+- **Long IRIs used many times in RDF/XML:** both RDF/XML readers build a new copy of an IRI resolved against `xml:base`, or expanded from a namespace, at each use, so a long base or namespace used many times costs memory in proportion to the product (2000 uses of a 100 000-character base: 1.4 GB). The Turtle and OFN readers share each expansion. Fix: the same cache in both RDF/XML readers (the streaming reader resolves IRIs at 39 places). In every reader, time stays proportional to the expanded size, since each use of an IRI is hashed in full.
 - **RDF/XML entity expansion:** a document whose declared entities expand to more than ten times its size and more than 10 MB is refused, as a likely entity-expansion attack.
 - **RDF/XML output limits:** `--materialize --format rdfxml` answers `UNSUPPORTED` (with the reason) when a property IRI has no XML name at its end (…/r/3) or a literal holds a character XML 1.0 forbids; Turtle and Functional-Style Syntax express every ontology.
 - **Unproved answers under inexact concrete grounding:** see "Open gaps in the guarantee", item 3.

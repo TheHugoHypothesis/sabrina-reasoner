@@ -112,6 +112,9 @@ private structure ParseState where
   /-- The prefixes, for lookup in constant time (a document may declare thousands); a prefix
       missing here is looked up in `prefixes`. -/
   prefixIndex : Std.HashMap String IRI := {}
+  /-- Prefixed names already expanded, so that every use of one shares a single string (a long
+      prefix used n times would otherwise cost n copies of it). Cleared by `Prefix(...)`. -/
+  expanded : Std.HashMap String IRI := {}
   docId : String := "doc:0"
 
 private abbrev Parser (α : Type) := StateT ParseState (Except String) α
@@ -144,10 +147,14 @@ private def splitPrefix (s : String) : Option (String × String) :=
 
 private def expandIRI (s : String) : Parser IRI := do
   let st ← get
+  if let some iri := st.expanded.get? s then return iri
   match splitPrefix s with
   | some (pfx, loc) =>
     match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
-    | some base => return base ++ loc
+    | some base =>
+      let iri := base ++ loc
+      set { st with expanded := st.expanded.insert s iri }
+      return iri
     | none => throw s!"undeclared prefix '{pfx}:' in '{s}'"
   | none => throw s!"expected <IRI> or prefixed name, got '{s}'"
 
@@ -725,7 +732,7 @@ private def parsePrefixDecls : Parser Unit := do
         else pure s
       | t => throw s!"expected <IRI> in Prefix declaration, got {repr t}"
     expectRParen
-    modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri }
+    modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri, expanded := {} }
 
 private def parseOptionalHeaderIRI : Parser (Option IRI) := do
   match ← peek with

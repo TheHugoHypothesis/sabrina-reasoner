@@ -618,6 +618,7 @@ private def rdfGraphOf (fmt : String) (base : Option String) (txt : String) :
 /-- One line per item: `\`, line feed and carriage return (only possible inside literals) are
     written `\\`, `\n` and `\r`. -/
 private def oneLine (s : String) : String :=
+  if !s.any (fun c => c == '\\' || c == '\n' || c == '\r') then s else
   s.foldl (fun acc c => acc ++ match c with
     | '\\' => "\\\\" | '\n' => "\\n" | '\r' => "\\r" | c => c.toString) ""
 
@@ -628,11 +629,19 @@ private def canonicalLines (ontIRI verIRI : Option IRI) (imports : List IRI)
     (annots : List FunctionalSyntax.AnnotationAxiom) (unmapped : Nat) : List String :=
   let hdr := (ontIRI.toList.map (s!"ontology <{·}>")) ++ (verIRI.toList.map (s!"version <{·}>")) ++
     imports.map (s!"import <{·}>")
-  let body := decls.map (fun d => "decl " ++ FunctionalSyntax.renderEntityDecl d) ++
-    axs.map (fun a => "axiom " ++ FunctionalSyntax.renderAxiom a) ++
-    rules.map (fun r => "rule " ++ FunctionalSyntax.renderSWRLRule r) ++
-    annots.map (fun a => "annotation " ++ FunctionalSyntax.renderAnnotationAxiom a)
-  hdr ++ ((body.map oneLine).toArray.qsort (· < ·)).toList ++ [s!"unmapped {unmapped}"]
+  -- An ontology is a set: a repeated item is listed once, so a document repeating one long axiom
+  -- costs one line, not one per copy. Each item is rendered inside the fold, so the copies are
+  -- never all held at once.
+  let add (st : Std.HashSet String × Array String) (item : String) :=
+    let l := oneLine item
+    if st.1.contains l then st else (st.1.insert l, st.2.push l)
+  let st : Std.HashSet String × Array String := ({}, #[])
+  let st := decls.foldl (fun st d => add st ("decl " ++ FunctionalSyntax.renderEntityDecl d)) st
+  let st := axs.foldl (fun st a => add st ("axiom " ++ FunctionalSyntax.renderAxiom a)) st
+  let st := rules.foldl (fun st r => add st ("rule " ++ FunctionalSyntax.renderSWRLRule r)) st
+  let st := annots.foldl (fun st a => add st ("annotation " ++ FunctionalSyntax.renderAnnotationAxiom a)) st
+  let lines := st.2
+  hdr ++ (lines.mergeSort (fun a b => !(b < a))).toList ++ [s!"unmapped {unmapped}"]
 
 private def parseMode (file : String) (rest : List String) : IO UInt32 := do
   let opts ← match parseOpts rest with

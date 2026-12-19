@@ -8,6 +8,9 @@ and for Turtle and RDF/XML, after a `--- graph` line, the RDF graph as N-Triples
 reject the document. Each fixture records a bug found by the parser assurance phases; a
 minimized failure from `roundtrip.py` or `fuzz.py` is added here once fixed.
 
+Every fixture must also parse within `--mem-mib` of resident memory with both readers: a
+document that uses a long prefix many times needed a copy of the prefix per use.
+
 Stress fixtures: every scaling family of `fuzz.py`, built at about `--stress-bytes`, must parse
 with both readers within `--stress-timeout` seconds. All parse in about a second; the quadratic
 cases fixed in phase 4 took minutes to hours at these sizes.
@@ -55,9 +58,14 @@ def parse_out(path: Path, fmt: str, reader: str, timeout: float) -> Tuple[str, O
     return "\n".join(l for l in out.splitlines() if not l.startswith("import ")) + "\n", None
 
 
-def expected_of(path: Path, timeout: float) -> Tuple[str, List[str]]:
+def expected_of(path: Path, timeout: float, mem_mib: float = 256) -> Tuple[str, List[str]]:
+    import fuzz
     fmt = FMT[path.suffix]
     problems = []
+    for reader in ("fast", "reference"):
+        r = fuzz.run_parse(path, fmt, reader, timeout, mem_mib)
+        if r.kind == "memory":
+            problems.append(f"{reader} reader: over {mem_mib:.0f} MiB of memory")
     fast, p1 = parse_out(path, fmt, "fast", timeout)
     ref, p2 = parse_out(path, fmt, "reference", timeout)
     problems += [p for p in (p1, p2) if p]
@@ -81,9 +89,9 @@ def diff(want: str, got: str, n: int = 4) -> str:
     return f"  expected only: {sorted(a - b)[:n]}\n  got only: {sorted(b - a)[:n]}"
 
 
-def check(path: Path, timeout: float, update: bool) -> Optional[str]:
+def check(path: Path, timeout: float, update: bool, mem_mib: float) -> Optional[str]:
     exp_path = path.with_name(path.name + ".expected")
-    got, problems = expected_of(path, timeout)
+    got, problems = expected_of(path, timeout, mem_mib)
     if update:
         if problems:
             return "not updated: " + "; ".join(problems)
@@ -122,6 +130,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--update", action="store_true", help="write the expected files from the current output")
     ap.add_argument("--timeout", type=float, default=60.0)
+    ap.add_argument("--mem-mib", type=float, default=256, help="resident memory limit per parse")
     ap.add_argument("--no-stress", action="store_true")
     ap.add_argument("--stress-bytes", type=int, default=4 << 20)
     ap.add_argument("--stress-timeout", type=float, default=30.0)
@@ -132,7 +141,7 @@ def main() -> int:
     files = sorted(p for p in DATA.iterdir() if p.suffix in FMT)
     bad = 0
     with cf.ThreadPoolExecutor(args.jobs) as ex:
-        results = list(ex.map(lambda p: check(p, args.timeout, args.update), files))
+        results = list(ex.map(lambda p: check(p, args.timeout, args.update, args.mem_mib), files))
     for p, r in zip(files, results):
         if r:
             bad += 1

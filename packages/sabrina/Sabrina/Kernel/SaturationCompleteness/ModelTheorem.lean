@@ -889,15 +889,15 @@ private theorem aboxSeeds_labels_complete (p : Problem) :
   show Q (aboxSeeds p)
   unfold aboxSeeds
   dsimp only
-  let P1 (s : Array Individual × Std.HashSet String × List (Individual × Concept)) : Prop :=
+  let P1 (s : Array Individual × Std.HashSet Individual × List (Individual × Concept)) : Prop :=
     ∀ ac ∈ p.classAssertions, ac ∈ s.2.2
-  let P2 (s : Array Individual × Std.HashSet String × List (Individual × Concept)) : Prop :=
+  let P2 (s : Array Individual × Std.HashSet Individual × List (Individual × Concept)) : Prop :=
     P1 s ∧ ∀ rab ∈ p.objAssertions, (rab.2.1, .some (rab.1, false) (.nom rab.2.2 true)) ∈ s.2.2
-  let P4 (s : Array Individual × Std.HashSet String × List (Individual × Concept)) : Prop :=
+  let P4 (s : Array Individual × Std.HashSet Individual × List (Individual × Concept)) : Prop :=
     P2 s ∧ ∀ ab ∈ p.sameInds, (ab.1, .nom ab.2 true) ∈ s.2.2
-  let P6 (s : Array Individual × Std.HashSet String × List (Individual × Concept)) : Prop :=
+  let P6 (s : Array Individual × Std.HashSet Individual × List (Individual × Concept)) : Prop :=
     P4 s ∧ ∀ dal ∈ p.dataAssertions, (dal.2.1, .dataValue dal.1 dal.2.2 true) ∈ s.2.2
-  let P7 (s : Array Individual × Std.HashSet String × List (Individual × Concept)) : Prop :=
+  let P7 (s : Array Individual × Std.HashSet Individual × List (Individual × Concept)) : Prop :=
     P6 s ∧ ∀ dal ∈ p.negDataAssertions, (dal.2.1, .dataValue dal.1 dal.2.2 false) ∈ s.2.2
   refine id_bind_inv P1 Q ?_ ?_
   · exact forIn_list_collect_goal (get := fun s => s.2.2) (g := fun ac => ac) (P := P1) _ _ _

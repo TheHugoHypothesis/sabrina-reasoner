@@ -1,8 +1,23 @@
 import Lake
 open Lake DSL
 
+/-- C compiler flags for optimized builds; the workspace lakefile sets the options (`-K release=true`
+    there). `release`: ThinLTO (not on macOS, whose linker does not take LTO objects from Lean's
+    clang) and profile-guided optimization from `pgo_profile`. `pgo_generate`: an instrumented
+    build, for scripts/pgo_profile.py. -/
+def optLeancArgs : Array String :=
+  if (get_config? pgo_generate).isSome then #["-fprofile-generate"]
+  else if get_config? release == some "true" then
+    (if System.Platform.isOSX then #[] else #["-flto=thin"]) ++
+    match get_config? pgo_profile with
+    | some p => #[s!"-fprofile-use={p}", "-Wno-profile-instr-unprofiled",
+        "-Wno-profile-instr-out-of-date", "-Wno-backend-plugin"]
+    | none => #[]
+  else #[]
+
 package sabrina where
   version := v!"1.4.10"
+  moreLeancArgs := optLeancArgs
 
 @[default_target]
 lean_lib Sabrina where
