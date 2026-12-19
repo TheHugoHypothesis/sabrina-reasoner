@@ -27,6 +27,7 @@
 - **Format detection** accepts whitespace between `Prefix` or `Ontology` and the parenthesis. A Functional-Style document starting `Ontology (` was read as Turtle and rejected.
 - **The streaming RDF/XML reader** reads an `owl:imports` or `owl:versionIRI` whose object is a nested node element, as the reference reader does; it refused the document.
 
+- **Turtle reader:** reads four valid forms it rejected: repeated `;` in a predicate-object list, `%`-escapes in local names (kept as written, as Turtle specifies), non-ASCII characters in blank-node labels, and doubles such as `123.E+1`. Ten more W3C Turtle tests pass; every valid document of the Turtle and RDF/XML suites is now read correctly.
 - **The writers behind `--materialize`** write the ontology they are given. Found by the round-trip tests:
   - OFN literals escape `"` and `\` (the output was unreadable or lost a backslash);
   - Turtle and RDF/XML write equivalences and `SameIndividual` with three or more members (they were omitted);

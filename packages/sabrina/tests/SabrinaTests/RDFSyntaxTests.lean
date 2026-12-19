@@ -344,4 +344,19 @@ private def triplesOf (doc : String) : List RDFTriple :=
     | .error _ => false
   | .error _ => false
 
+/-! ### 7. Turtle: valid documents the reader used to reject -/
+
+private def ttlTriples (doc : String) : Option (List RDFTriple) :=
+  (Turtle.parseTurtle ("@prefix e: <http://e/> .\n" ++ doc)).toOption.map (·.triples)
+
+-- Repeated `;` in a predicate-object list (Turtle 1.1 grammar rule 7).
+#guard (ttlTriples "e:a e:p e:b ;; e:q e:c ;;; .").map (·.length) == some 2
+-- PLX: `%hh` in a local name is kept as written.
+#guard (ttlTriples "e:a%20b e:p e:c .").map (·.map (·.subject)) == some [.iri "http://e/a%20b"]
+-- Non-ASCII characters in blank-node labels.
+#guard (ttlTriples "_:é·x e:p e:c .").map (·.map (·.subject)) == some [.bnode "é·x"]
+-- `123.E+1` is a DOUBLE; `123.` before a new statement is still an integer and a dot.
+#guard (ttlTriples "e:a e:p 123.E+1 .").map (·.map (·.object)) == some [.literal "123.E+1" xsdDouble none]
+#guard (ttlTriples "e:a e:p 123.\ne:b e:p 4 .").map (·.length) == some 2
+
 end SabrinaTests.MilestoneD

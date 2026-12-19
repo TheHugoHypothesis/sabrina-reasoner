@@ -170,7 +170,12 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
       let mut hasDot := false
       let mut hasExp := false
       while i < n && cs[i]!.isDigit do buf := cs[i]! :: buf; i := i + 1
-      if i < n && cs[i]! == '.' && i + 1 < n && cs[i + 1]!.isDigit then
+      -- `[0-9]+ '.' [0-9]*` before an exponent: `123.E+1` is a DOUBLE (Turtle 1.1 rule 21).
+      let expAt (j : Nat) : Bool :=
+        j < n && (cs[j]! == 'e' || cs[j]! == 'E') &&
+        ((j + 1 < n && cs[j + 1]!.isDigit) ||
+         (j + 2 < n && (cs[j + 1]! == '+' || cs[j + 1]! == '-') && cs[j + 2]!.isDigit))
+      if i < n && cs[i]! == '.' && i + 1 < n && (cs[i + 1]!.isDigit || expAt (i + 1)) then
         hasDot := true
         buf := '.' :: buf; i := i + 1
         while i < n && cs[i]!.isDigit do buf := cs[i]! :: buf; i := i + 1
@@ -184,7 +189,9 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
     else if c == '_' && i + 1 < n && cs[i + 1]! == ':' then
       i := i + 2
       let mut buf : List Char := []
-      while i < n && (cs[i]!.isAlphanum || cs[i]! == '_' || cs[i]! == '-' || cs[i]! == '.') do
+      -- PN_CHARS_U, digits, `-`, `.` and the non-ASCII PN_CHARS (Turtle 1.1 BLANK_NODE_LABEL).
+      while i < n && (cs[i]!.isAlphanum || cs[i]! == '_' || cs[i]! == '-' || cs[i]! == '.' ||
+          cs[i]!.toNat ≥ 0x80) do
         buf := cs[i]! :: buf; i := i + 1
       -- Strip trailing '.' if it terminates a statement
       while buf.head? == some '.' do
@@ -197,6 +204,10 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
         let ch := cs[i]!
         if ch == '\\' && i + 1 < n && isPnLocalEsc cs[i + 1]! then
           buf := cs[i + 1]! :: buf; i := i + 2
+        else if ch == '%' && buf.contains ':' && i + 2 < n &&
+            (parseHex [cs[i + 1]!]).isSome && (parseHex [cs[i + 2]!]).isSome then
+          -- PLX `%hh` in a local name is kept as written (Turtle 1.1 §6.3).
+          buf := cs[i + 2]! :: cs[i + 1]! :: '%' :: buf; i := i + 3
         else if isNameChar ch then
           buf := ch :: buf; i := i + 1
         else break
@@ -334,7 +345,9 @@ private partial def parsePredicateObjectList (subj : RDFTerm) : TtlP Unit := do
   let pred ← parseVerb
   parseObjectList subj pred
   while (← peek) == some .semi do
-    let _ ← nextTok
+    -- `(';' (verb objectList)?)*`: repeated `;` are allowed (Turtle 1.1 grammar rule 7).
+    while (← peek) == some .semi do
+      let _ ← nextTok
     match ← peek with
     | some .dot | some .rbrack | none => break
     | _ =>

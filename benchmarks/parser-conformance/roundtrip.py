@@ -379,7 +379,9 @@ def main() -> int:
             print(f"  minimized document: {path}")
             print("    " + "\n    ".join(l for l in text.strip().splitlines() if l)[:1200])
 
-    if args.probe_count and args.features is None:
+    if args.probe_count and args.features is None and not known:
+        print("no known failures: every generator feature is in the run")
+    if args.probe_count and args.features is None and known:
         print("known failures (each feature forced on its own):")
         for feat, reason in sorted(known.items()):
             seeds = [f"{seed}:probe:{feat}:{i}" for i in range(args.probe_count)]

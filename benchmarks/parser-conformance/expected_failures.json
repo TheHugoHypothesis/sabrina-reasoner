@@ -1,11 +1,6 @@
 {
   "_comment": "Known parser conformance failures, each with its class (wrong-parse, readers-disagree, accepts-invalid, wrong-rejection, wrong-output, suite-error) and reason. rdf_tests.py and owl_cross_syntax.py fail on any failure not listed here and on any listed entry that passes. roundtrip.py leaves the listed features out of its generated documents and probes each on its own; it fails when a probe no longer fails.",
   "rdf-turtle": {
-    "labeled_blank_node_with_PN_CHARS_BASE_character_boundaries": "wrong-rejection: blank-node labels with non-ASCII PN_CHARS or an inner '.' rejected",
-    "labeled_blank_node_with_non_leading_extras": "wrong-rejection: blank-node labels with non-ASCII PN_CHARS or an inner '.' rejected",
-    "percent_escaped_localName": "wrong-rejection: %-escapes in local names (PLX) rejected",
-    "repeated_semis_at_end": "wrong-rejection: repeated ';' in a predicate-object list rejected",
-    "repeated_semis_not_at_end": "wrong-rejection: repeated ';' in a predicate-object list rejected",
     "turtle-syntax-bad-kw-04": "accepts-invalid: 'true' in subject position accepted",
     "turtle-syntax-bad-lang-01": "accepts-invalid: malformed language tag accepted",
     "turtle-syntax-bad-ln-dash-start": "accepts-invalid: local name starting with '-' accepted",
@@ -26,12 +21,7 @@
     "turtle-syntax-bad-uri-escape-01": "accepts-invalid: IRIs containing characters forbidden in IRIREF (by \\u escape, or '{' '}') accepted",
     "turtle-syntax-bad-uri-escape-02": "accepts-invalid: IRIs containing characters forbidden in IRIREF (by \\u escape, or '{' '}') accepted",
     "turtle-syntax-bad-uri-escape-03": "accepts-invalid: IRIs containing characters forbidden in IRIREF (by \\u escape, or '{' '}') accepted",
-    "turtle-syntax-bad-uri-escape-04": "accepts-invalid: IRIs containing characters forbidden in IRIREF (by \\u escape, or '{' '}') accepted",
-    "turtle-syntax-number-11": "wrong-rejection: '123.E+1' (no digits between '.' and the exponent) rejected",
-    "turtle-syntax-prefix-04": "wrong-rejection: %-escapes in local names (PLX) rejected",
-    "turtle-syntax-prefix-09": "wrong-rejection: %-escapes in local names (PLX) rejected",
-    "turtle-syntax-struct-04": "wrong-rejection: repeated ';' in a predicate-object list rejected",
-    "turtle-syntax-struct-05": "wrong-rejection: repeated ';' in a predicate-object list rejected"
+    "turtle-syntax-bad-uri-escape-04": "accepts-invalid: IRIs containing characters forbidden in IRIREF (by \\u escape, or '{' '}') accepted"
   },
   "rdf-rdfxml": {
     "rdf-containers-syntax-vs-schema-error001": "accepts-invalid: rdf:li as an attribute or a node element accepted",
@@ -89,7 +79,5 @@
   "owl-rdflib": {
     "FS2RDF-literals-ar/premise": "accepts-invalid: an rdf:datatype property element with child elements, and rdf:RDF as a nested node element, accepted (see the rdf-rdfxml accepts-invalid entries)"
   },
-  "roundtrip-features": {
-    "iri-percent": "wrong-rejection: the Turtle reader rejects %-escapes in prefixed local names (PLX), which rdflib writes"
-  }
+  "roundtrip-features": {}
 }
