@@ -337,6 +337,9 @@ private structure RdfXmlCtx where
   /-- Which namespace scope this is: a new number for each element that declares a namespace,
       so that `expandQNameM` caches a name once per scope. -/
   nsGen : Nat := 0
+  /-- Which `xml:base` scope this is: a new number for each element that sets `xml:base`,
+      so that `resolveIRIM` caches a relative reference once per base scope. -/
+  baseGen : Nat := 0
 
 private structure EmitState where
   triples : List RDFTriple := []
@@ -350,6 +353,10 @@ private structure EmitState where
       scope shares one string (a long namespace used n times would otherwise cost n copies). -/
   qnCache : Std.HashMap (Nat × Bool × String) IRI := {}
   nextNsGen : Nat := 1
+  /-- Relative references already resolved, by `xml:base` scope (`RdfXmlCtx.baseGen`): every use
+      of a reference against a long base shares one string. -/
+  baseResCache : Std.HashMap (Nat × String) IRI := {}
+  nextBaseGen : Nat := 1
   /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
   iriBudget : Nat := iriExpansionBudget 0
 
@@ -370,6 +377,7 @@ private def updateCtx (ctx : RdfXmlCtx) (attrs : List XMLAttr) : EmitM RdfXmlCtx
   let mut baseIRI := ctx.baseIRI
   let mut lang := ctx.lang
   let mut nsGen := ctx.nsGen
+  let mut baseGen := ctx.baseGen
   for a in attrs do
     if a.name == "xmlns" || a.name.startsWith "xmlns:" then
       if nsGen == ctx.nsGen then
@@ -388,11 +396,13 @@ private def updateCtx (ctx : RdfXmlCtx) (attrs : List XMLAttr) : EmitM RdfXmlCtx
       let resolved := resolveIRI baseIRI a.value
       baseIRI := some resolved
       let st ← get
-      if st.rootBase.isNone then
-        set { st with rootBase := some resolved }
+      baseGen := st.nextBaseGen
+      set { st with
+        nextBaseGen := st.nextBaseGen + 1
+        rootBase := if st.rootBase.isNone then some resolved else st.rootBase }
     else if a.name == "xml:lang" then
       lang := if a.value.isEmpty then none else some a.value
-  return { nsMap, nsIndex, defaultNS, baseIRI, lang, nsGen }
+  return { nsMap, nsIndex, defaultNS, baseIRI, lang, nsGen, baseGen }
 
 private def expandQName (ctx : RdfXmlCtx) (isAttr : Bool) (qname : String) : Except String IRI :=
   match qname.splitOn ":" with
@@ -425,6 +435,33 @@ private def expandQNameM (ctx : RdfXmlCtx) (isAttr : Bool) (qname : String) : Em
     set { st with qnCache := st.qnCache.insert key iri, iriBudget := st.iriBudget - k }
     return .ok iri
   | .error e => return .error e
+
+private def refHasScheme (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: rest =>
+    c.isAlpha &&
+    let rec go : List Char → Bool
+      | [] => false
+      | ':' :: _ => true
+      | ch :: tl => (ch.isAlphanum || ch == '+' || ch == '-' || ch == '.') && go tl
+    go rest
+
+/-- `resolveIRI` against `ctx.baseIRI`, cached per `xml:base` scope and charged to
+    `iriExpansionBudget`. -/
+private def resolveIRIM (ctx : RdfXmlCtx) (ref : String) : EmitM IRI := do
+  if refHasScheme ref then return ref
+  match ctx.baseIRI with
+  | none => return ref
+  | some _ =>
+    let key := (ctx.baseGen, ref)
+    let st ← get
+    if let some hit := st.baseResCache[key]? then return hit
+    let iri := resolveIRI ctx.baseIRI ref
+    let k := iri.utf8ByteSize
+    if k > st.iriBudget then throw iriExpansionError
+    set { st with baseResCache := st.baseResCache.insert key iri, iriBudget := st.iriBudget - k }
+    return iri
 
 private def isControlAttr (name : String) : Bool :=
   name == "xmlns" || name.startsWith "xmlns:" || name.startsWith "xml:"
@@ -490,7 +527,7 @@ private def makeLiteralTerm (lex : String) (dt? : Option IRI) (lang? : Option St
 /-- An `rdf:ID` value: an NCName, not named before in the document; returns its IRI. -/
 private def claimID (ctx : RdfXmlCtx) (id : String) : EmitM IRI := do
   if !Datatypes.isXMLNCName id then throw s!"rdf:ID value '{id}' is not an XML NCName"
-  let iri := resolveIRI ctx.baseIRI ("#" ++ id)
+  let iri ← resolveIRIM ctx ("#" ++ id)
   let st ← get
   if st.usedIDs.contains iri then throw s!"rdf:ID '{id}' names <{iri}> a second time"
   set { st with usedIDs := st.usedIDs.insert iri }
@@ -517,7 +554,8 @@ private partial def parsePropertyAttrs (ctx : RdfXmlCtx) (subj : RDFTerm) (attrs
       | .error e => throw e
     if isRDFSyntaxAttr iri then continue
     if iri == rdfType then
-      emit subj rdfType (.iri (resolveIRI ctx.baseIRI a.value))
+      let resolved ← resolveIRIM ctx a.value
+      emit subj rdfType (.iri resolved)
     else
       emit subj iri (makeLiteralTerm a.value none ctx.lang)
 
@@ -533,7 +571,7 @@ private partial def parseNodeElement (parentCtx : RdfXmlCtx) (node : XMLNode) : 
   let id? ← findExpandedAttr ctx attrs (rdfNS ++ "ID")
   let nodeId? ← findExpandedAttr ctx attrs (rdfNS ++ "nodeID")
   let subj : RDFTerm ← match about?, id?, nodeId? with
-    | some a, none, none => pure (.iri (resolveIRI ctx.baseIRI a))
+    | some a, none, none => pure (.iri (← resolveIRIM ctx a))
     | none, some i, none => pure (.iri (← claimID ctx i))
     | none, none, some nid =>
       match checkNodeID nid with
@@ -635,7 +673,7 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
   | none =>
     match resource?, nodeId? with
     | some r, none =>
-      let obj := RDFTerm.iri (resolveIRI ctx.baseIRI r)
+      let obj := RDFTerm.iri (← resolveIRIM ctx r)
       emit subj predIRI obj
       if hasExtraPropAttrs then parsePropertyAttrs ctx obj attrs
     | none, some nid =>
@@ -658,7 +696,7 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
         let lex ← match collectText children with
           | .ok s => pure s
           | .error e => throw e
-        let dtOpt := datatype?.map (resolveIRI ctx.baseIRI)
+        let dtOpt ← datatype?.mapM (resolveIRIM ctx)
         emit subj predIRI (makeLiteralTerm lex dtOpt ctx.lang)
   return isLi
 

@@ -268,8 +268,8 @@ private partial def parseNodeToResidual (parentScope : NsScope) : StreamM RDFTer
     let (tagIRI, _) ← resolveNodeTag scope ts te
     let na ← classifyNodeAttrs scope rawAttrs
     let subj : RDFTerm ← match na.about?, na.id?, na.nodeId? with
-      | some a, none, none => pure (.iri (resolveIRIFast scope.base a))
-      | none, some i, none => pure (.iri (resolveIRIFast scope.base ("#" ++ i)))
+      | some a, none, none => pure (.iri ((← resolveIRIFastM scope a)))
+      | none, some i, none => pure (.iri ((← resolveIRIFastM scope ("#" ++ i))))
       | none, none, some nid => pure (.bnode nid)
       | none, none, none => freshBNode
       | _, _, _ => throw s!"RDF/XML node element <{rawExtract s ts te}> has conflicting rdf:about / rdf:ID / rdf:nodeID attributes"
@@ -312,7 +312,7 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
     let (tagIRI, _) ← resolvePropTag scope ts te
     let predIRI ← numberLi tagIRI
     let pa ← classifyPropAttrs scope rawAttrs
-    let stmtId? := pa.id?.map fun i => RDFTerm.iri (resolveIRIFast scope.base ("#" ++ i))
+    let stmtId? ← pa.id?.mapM (fun i => do return RDFTerm.iri (← resolveIRIFastM scope ("#" ++ i)))
     -- The triple of this property element, reified when it has `rdf:ID` (RDF/XML §7.2.21).
     let emitStmt (o : RDFTerm) : StreamM Unit := do
       emitResidual subj predIRI o
@@ -378,7 +378,7 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
     | none =>
       match pa.resource?, pa.nodeId? with
       | some r, none =>
-        let obj := RDFTerm.iri (resolveIRIFast scope.base r)
+        let obj := RDFTerm.iri ((← resolveIRIFastM scope r))
         emitStmt obj
         if !pa.extraProps.isEmpty then emitPropAttrList scope obj pa.extraProps
         if !selfClose then
@@ -402,7 +402,7 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
             emitStmt obj
             emitPropAttrList scope obj pa.extraProps
           else
-            let dtOpt := pa.datatype?.map (resolveIRIFast scope.base)
+            let dtOpt ← pa.datatype?.mapM (resolveIRIFastM scope)
             emitStmt (makeLiteralTerm "" dtOpt scope.lang)
         else
           match ← readLeafTextOrDetectChild ts te with
@@ -412,7 +412,7 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
               emitStmt obj
               emitPropAttrList scope obj pa.extraProps
             else
-              let dtOpt := pa.datatype?.map (resolveIRIFast scope.base)
+              let dtOpt ← pa.datatype?.mapM (resolveIRIFastM scope)
               emitStmt (makeLiteralTerm lex dtOpt scope.lang)
           | .error () =>
             -- Single child node element
@@ -481,15 +481,14 @@ private partial def tryParseInlineObjPropNode (parentScope : NsScope) :
   let (ts, te) ← scanNameRange
   let (rawAttrs, selfClose) ← scanAttrs
   let (scope, savedCache) ← updateScope parentScope rawAttrs
-  let out ← (do
+  let out : InlineRes ObjectProperty ← (do
     let (_, tagKind) ← resolveNodeTag scope ts te
     let na ← classifyNodeAttrs scope rawAttrs
-    if !na.extraProps.isEmpty || na.nodeId?.isSome then return .fallback
+    if !na.extraProps.isEmpty || na.nodeId?.isSome || (na.about?.isSome && na.id?.isSome) then return .fallback
     let subjIRI? : Option IRI ← match na.about?, na.id? with
-      | some a, none => pure (some (resolveIRIFast scope.base a))
-      | none, some i => pure (some (resolveIRIFast scope.base ("#" ++ i)))
-      | none, none => pure none
-      | some _, some _ => return .fallback
+      | some a, none => some <$> resolveIRIFastM scope a
+      | none, some i => some <$> resolveIRIFastM scope ("#" ++ i)
+      | _, _ => pure none
     match subjIRI? with
     | some iri =>
       if !selfClose then
@@ -519,7 +518,7 @@ private partial def tryParseInlineObjPropNode (parentScope : NsScope) :
           if let some r := pa.resource? then
             if !pSelfClose then
               if !(← skipToNextTagOrClose pts pte) then ok := false; break
-            invTarget := some (resolveIRIFast pScope.base r)
+            invTarget := some ((← resolveIRIFastM pScope r))
           else ok := false; break
         else ok := false; break
       if ok then
@@ -538,7 +537,7 @@ private partial def tryParseClassExprPropObj (pScope : NsScope) (pts pte : Nat)
   if pa.parseType?.isSome || !pa.simple || pa.nodeId?.isSome then
     return .fallback
   if let some r := pa.resource? then
-    let iri := resolveIRIFast pScope.base r
+    let iri := (← resolveIRIFastM pScope r)
     if !pSelfClose then
       if !(← skipToNextTagOrClose pts pte) then return .fallback
     return .ok (.named iri) [] []
@@ -568,15 +567,14 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
   let (ts, te) ← scanNameRange
   let (rawAttrs, selfClose) ← scanAttrs
   let (scope, savedCache) ← updateScope parentScope rawAttrs
-  let out ← (do
+  let out : InlineRes ClassExpr ← (do
     let (_, tagKind) ← resolveNodeTag scope ts te
     let na ← classifyNodeAttrs scope rawAttrs
-    if !na.extraProps.isEmpty || na.nodeId?.isSome then return .fallback
+    if !na.extraProps.isEmpty || na.nodeId?.isSome || (na.about?.isSome && na.id?.isSome) then return .fallback
     let subjIRI? : Option IRI ← match na.about?, na.id? with
-      | some a, none => pure (some (resolveIRIFast scope.base a))
-      | none, some i => pure (some (resolveIRIFast scope.base ("#" ++ i)))
-      | none, none => pure none
-      | some _, some _ => return .fallback
+      | some a, none => some <$> resolveIRIFastM scope a
+      | none, some i => some <$> resolveIRIFastM scope ("#" ++ i)
+      | _, _ => pure none
     match subjIRI? with
     | some iri =>
       -- Named leaf reference inside Collection / subClassOf: <rdf:Description rdf:about="..."/> or <owl:Class rdf:about="..."/>
@@ -616,7 +614,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
             if let some r := pa.resource? then
               if !pSelfClose then
                 if !(← skipToNextTagOrClose pts pte) then restoreCache pSaved; ok := false; break
-              let pIRI := resolveIRIFast pScope.base r
+              let pIRI := (← resolveIRIFastM pScope r)
               onProp? := some (.named pIRI)
               onPropIRI? := some pIRI
               restoreCache pSaved
@@ -654,7 +652,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
               if !pSelfClose then
                 if !(← skipToNextTagOrClose pts pte) then restoreCache pSaved; ok := false; break
               fillerKind := 3
-              hasValInd? := some (.named (resolveIRIFast pScope.base r))
+              hasValInd? := some (.named ((← resolveIRIFastM pScope r)))
               restoreCache pSaved
             else restoreCache pSaved; ok := false; break
           | .owlHasSelf =>
@@ -784,10 +782,10 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
                 let ina ← classifyNodeAttrs iScope iRawAttrs
                 restoreCache iSaved
                 if !ina.extraProps.isEmpty || ina.nodeId?.isSome then ok := false; break
-                let iri? : Option IRI := match ina.about?, ina.id? with
-                  | some a, none => some (resolveIRIFast iScope.base a)
-                  | none, some i => some (resolveIRIFast iScope.base ("#" ++ i))
-                  | _, _ => none
+                let iri? : Option IRI ← match ina.about?, ina.id? with
+                  | some a, none => some <$> resolveIRIFastM iScope a
+                  | none, some i => some <$> resolveIRIFastM iScope ("#" ++ i)
+                  | _, _ => pure none
                 match iri? with
                 | some iri =>
                   if !iSelfClose then
@@ -835,8 +833,8 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
   if hc > 1 || st0.sawNonHeaderNode then
     modify fun st => { st with needsFallback := true }
   let hdrTerm : RDFTerm ← match na.about?, na.id?, na.nodeId? with
-    | some a, none, none => pure (.iri (resolveIRIFast scope.base a))
-    | none, some i, none => pure (.iri (resolveIRIFast scope.base ("#" ++ i)))
+    | some a, none, none => pure (.iri ((← resolveIRIFastM scope a)))
+    | none, some i, none => pure (.iri ((← resolveIRIFastM scope ("#" ++ i))))
     | none, none, some nid => pure (.bnode nid)
     | none, none, none => freshBNode
     | _, _, _ => throw s!"RDF/XML node element <{rawExtract s ts te}> has conflicting rdf:about / rdf:ID / rdf:nodeID attributes"
@@ -849,11 +847,14 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
   -- Check if property attributes have rdf:type (rare); non-rdf:type attrs on header are consumed/ignored
   for (iri, val) in na.extraProps do
     if iri == rdfType then
-      emitResidual hdrTerm rdfType (.iri (resolveIRIFast scope.base val))
+      let iri ← resolveIRIFastM scope val
+      emitResidual hdrTerm rdfType (.iri iri)
     else if iri == owlVersionIRI then
-      modify fun st => { st with versionIRI := some (resolveIRIFast scope.base val) }
+      let v ← resolveIRIFastM scope val
+      modify fun st => { st with versionIRI := some v }
     else if iri == owlImports then
-      modify fun st => { st with imports := st.imports.push (resolveIRIFast scope.base val) }
+      let v ← resolveIRIFastM scope val
+      modify fun st => { st with imports := st.imports.push v }
   if selfClose then return
   while true do
     if ← skipToNextTagOrClose ts te then break
@@ -877,7 +878,7 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
               modify fun st => { st with pos := propStart }
               parsePropToResidual scope hdrTerm
               continue
-          let vIRI := resolveIRIFast pScope.base r
+          let vIRI := (← resolveIRIFastM pScope r)
           modify fun st => { st with versionIRI := some vIRI }
           restoreCache pSaved
         else
@@ -898,7 +899,7 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
               modify fun st => { st with pos := propStart }
               parsePropToResidual scope hdrTerm
               continue
-          let impIRI := resolveIRIFast pScope.base r
+          let impIRI := (← resolveIRIFastM pScope r)
           modify fun st => { st with imports := st.imports.push impIRI }
           restoreCache pSaved
         else
@@ -963,7 +964,7 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
           | some r, none =>
             let ok ← if pSelfClose then pure true else skipToNextTagOrClose pts pte
             if ok then
-              addDirectAnnot (.assertion predIRI (.iri subjIRI) (.iri (resolveIRIFast pScope.base r)))
+              addDirectAnnot (.assertion predIRI (.iri subjIRI) (.iri ((← resolveIRIFastM pScope r))))
               restoreCache pSaved; continue
           | none, some nid =>
             let ok ← if pSelfClose then pure true else skipToNextTagOrClose pts pte
@@ -972,7 +973,7 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
               restoreCache pSaved; continue
           | none, none =>
             if pSelfClose then
-              let dtOpt := pa.datatype?.map (resolveIRIFast pScope.base)
+              let dtOpt ← pa.datatype?.mapM (resolveIRIFastM pScope)
               if let some lit := (makeLiteralTerm "" dtOpt pScope.lang).toOwlLiteral then
                 addDirectAnnot (.assertion predIRI (.iri subjIRI) (.literal lit))
                 restoreCache pSaved; continue
@@ -980,7 +981,7 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
               let savedPos := (← get).pos
               match ← readLeafTextOrDetectChild pts pte with
               | .ok lex =>
-                let dtOpt := pa.datatype?.map (resolveIRIFast pScope.base)
+                let dtOpt ← pa.datatype?.mapM (resolveIRIFastM pScope)
                 if let some lit := (makeLiteralTerm lex dtOpt pScope.lang).toOwlLiteral then
                   addDirectAnnot (.assertion predIRI (.iri subjIRI) (.literal lit))
                   restoreCache pSaved; continue
@@ -1040,14 +1041,14 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
       let pa ← classifyPropAttrs pScope pRawAttrs
       if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
-          let tyIRI := resolveIRIFast pScope.base r
+          let tyIRI := (← resolveIRIFastM pScope r)
           if tyIRI == owlClass then
             if ← (if pSelfClose then pure true else skipToNextTagOrClose pts pte) then handled := true
     | .objectProperty, .rdfType =>
       let pa ← classifyPropAttrs pScope pRawAttrs
       if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
-          let tyIRI := resolveIRIFast pScope.base r
+          let tyIRI := (← resolveIRIFastM pScope r)
           let directAx? : Option (Option Axiom) :=
             if tyIRI == owlObjectProperty then some none
             else if tyIRI == owlTransitiveProperty then some (some (.transitiveObjectProperty (.named subjIRI)))
@@ -1066,7 +1067,7 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
       if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           if ← (if pSelfClose then pure true else skipToNextTagOrClose pts pte) then
-            addDirectAxiom (.inverseObjectProperties (.named subjIRI) (.named (resolveIRIFast pScope.base r)))
+            addDirectAxiom (.inverseObjectProperties (.named subjIRI) (.named ((← resolveIRIFastM pScope r))))
             handled := true
     | .objectProperty, .owlPropertyChainAxiom =>
       let pa ← classifyPropAttrs pScope pRawAttrs
@@ -1089,7 +1090,7 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
       let pa ← classifyPropAttrs pScope pRawAttrs
       if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
-          let tyIRI := resolveIRIFast pScope.base r
+          let tyIRI := (← resolveIRIFastM pScope r)
           if tyIRI == owlNamedIndividual then
             if ← (if pSelfClose then pure true else skipToNextTagOrClose pts pte) then handled := true
           else if !isSpecialTypeIRI tyIRI then
@@ -1101,14 +1102,14 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
       if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           if ← (if pSelfClose then pure true else skipToNextTagOrClose pts pte) then
-            addDirectAxiom (.sameIndividuals [.named subjIRI, .named (resolveIRIFast pScope.base r)])
+            addDirectAxiom (.sameIndividuals [.named subjIRI, .named ((← resolveIRIFastM pScope r))])
             handled := true
     | .namedIndividual, .owlDifferentFrom =>
       let pa ← classifyPropAttrs pScope pRawAttrs
       if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           if ← (if pSelfClose then pure true else skipToNextTagOrClose pts pte) then
-            addDirectAxiom (.differentIndividuals [.named subjIRI, .named (resolveIRIFast pScope.base r)])
+            addDirectAxiom (.differentIndividuals [.named subjIRI, .named ((← resolveIRIFastM pScope r))])
             handled := true
     | _, _ => pure ()
     restoreCache pSaved
@@ -1189,7 +1190,7 @@ private def tryStreamTopLevelRestriction (scope : NsScope) (ts te : Nat) (selfCl
       if let some r := pa.resource? then
         if !pSelfClose then
           if !(← skipToNextTagOrClose pts pte) then restoreCache pSaved; ok := false; break
-        let pIRI := resolveIRIFast pScope.base r
+        let pIRI := (← resolveIRIFastM pScope r)
         onProp? := some (.named pIRI); onPropIRI? := some pIRI
         restoreCache pSaved
       else restoreCache pSaved; ok := false; break
@@ -1278,8 +1279,8 @@ def streamTopLevelNode (parentScope : NsScope) : StreamM Unit := do
     | _ => none
   if let some dk := declKind? then
     let subjIRI? : Option IRI ← match na.about?, na.id?, na.nodeId? with
-      | some a, none, none => pure (some (resolveIRIFast scope.base a))
-      | none, some i, none => pure (some (resolveIRIFast scope.base ("#" ++ i)))
+      | some a, none, none => pure (some ((← resolveIRIFastM scope a)))
+      | none, some i, none => pure (some ((← resolveIRIFastM scope ("#" ++ i))))
       | _, _, _ => pure none
     if let some subjIRI := subjIRI? then
       let stNow ← get

@@ -474,6 +474,10 @@ structure StreamState where
   /-- Raw attribute name -> IRI for the current xmlns scope, so that every use of an attribute
       name shares one string (a long namespace used n times would otherwise cost n copies). -/
   attrCache : Std.HashMap String IRI := {}
+  /-- Raw relative reference -> IRI resolved against the current `xml:base`, so that every use
+      of a reference shares one string (a long base used n times would otherwise cost n copies).
+      Cleared whenever `xml:base` changes. -/
+  baseResCache : Std.HashMap String IRI := {}
   /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
   iriBudget : Nat := iriExpansionBudget 0
   -- Header & declarations
@@ -548,13 +552,13 @@ def DeclSets.insertDecl (ds : DeclSets) (kind : EntityKind) (iri : IRI)
 
 def addDecl (kind : EntityKind) (iri : IRI) : StreamM Unit :=
   modify fun st =>
-    let { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, iriBudget,
+    let { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, baseResCache, iriBudget,
           headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
           declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
           nextBNode, needsFallback, liNext } := st
     let needsFb := needsFallback || (kind == .dataProperty && usedAsObjProp.contains iri)
     let (declSets, declarations) := declSets.insertDecl kind iri declarations
-    { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, iriBudget,
+    { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, baseResCache, iriBudget,
       headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
       declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
       nextBNode, needsFallback := needsFb, liNext }
@@ -762,8 +766,14 @@ def scanCDATA : StreamM String := do
   else if n > 4 && bytesEqLit s ns "xml:" then true
   else false
 
+/-- Saved caches at an element boundary: element QNames, attribute QNames, and `xml:base`
+    relative-reference resolutions. Any of the three may be cleared on entry when the scope
+    changes what the cache is keyed against, and restored on exit. -/
+abbrev SavedCaches :=
+  Std.HashMap String (IRI × VocabTag) × Std.HashMap String IRI × Std.HashMap String IRI
+
 def updateScope (parent : NsScope) (attrs : Array RawAttr) :
-    StreamM (NsScope × Option (Std.HashMap String (IRI × VocabTag) × Std.HashMap String IRI)) := do
+    StreamM (NsScope × Option SavedCaches) := do
   let st0 ← get
   let s := st0.src
   -- Fast path: check if ANY attribute starts with "xml"
@@ -780,6 +790,7 @@ def updateScope (parent : NsScope) (attrs : Array RawAttr) :
   let mut base := parent.base
   let mut lang := parent.lang
   let mut nsChanged := false
+  let mut baseChanged := false
   for a in attrs do
     let n := a.nameEnd - a.nameStart
     if n == 5 && rangeEqLit s a.nameStart a.nameEnd "xmlns" then
@@ -797,24 +808,27 @@ def updateScope (parent : NsScope) (attrs : Array RawAttr) :
       let val ← decodeAttrVal a
       let resolved := resolveIRIFast base val
       base := some (makeBaseInfo resolved)
+      baseChanged := true
       let st ← get
       if st.rootBase.isNone then
         set { st with rootBase := some resolved }
     else if n == 8 && rangeEqLit s a.nameStart a.nameEnd "xml:lang" then
       let val ← decodeAttrVal a
       lang := if val.isEmpty then none else some val
-  let savedCache ← if nsChanged then do
+  let savedCache ← if nsChanged || baseChanged then do
       let st ← get
-      let old := (st.elemCache, st.attrCache)
-      set { st with elemCache := {}, attrCache := {} }
+      let old := (st.elemCache, st.attrCache, st.baseResCache)
+      let newElem := if nsChanged then {} else st.elemCache
+      let newAttr := if nsChanged then {} else st.attrCache
+      let newBase := if baseChanged then {} else st.baseResCache
+      set { st with elemCache := newElem, attrCache := newAttr, baseResCache := newBase }
       pure (some old)
     else pure none
   return ({ nsMap, defaultNS, base, lang }, savedCache)
 
-@[inline] def restoreCache (saved? : Option (Std.HashMap String (IRI × VocabTag) × Std.HashMap String IRI)) :
-    StreamM Unit := do
-  if let some (oldElem, oldAttr) := saved? then
-    modify fun st => { st with elemCache := oldElem, attrCache := oldAttr }
+@[inline] def restoreCache (saved? : Option SavedCaches) : StreamM Unit := do
+  if let some (oldElem, oldAttr, oldBase) := saved? then
+    modify fun st => { st with elemCache := oldElem, attrCache := oldAttr, baseResCache := oldBase }
 
 /-- Spend `iriExpansionBudget` on one expansion. -/
 @[inline] def chargeExpansion (iri : IRI) : StreamM Unit := do
@@ -822,6 +836,23 @@ def updateScope (parent : NsScope) (attrs : Array RawAttr) :
   let st ← get
   if k > st.iriBudget then throw iriExpansionError
   set { st with iriBudget := st.iriBudget - k }
+
+/-- `resolveIRIFast` against `scope.base`, cached on the relative reference for the current
+    `xml:base` scope. A long base used many times costs one copy of the resolved IRI, not one
+    per use; the cache is cleared on entry to any scope that changes `xml:base`
+    (`updateScope`). Every computed resolution is charged against `iriExpansionBudget`. -/
+def resolveIRIFastM (scope : NsScope) (ref : String) : StreamM IRI := do
+  if hasSchemeFast ref then return ref
+  match scope.base with
+  | none => return ref
+  | some _ =>
+    let st ← get
+    if let some hit := st.baseResCache[ref]? then
+      return hit
+    let iri := resolveIRIFast scope.base ref
+    chargeExpansion iri
+    modify fun st => { st with baseResCache := st.baseResCache.insert ref iri }
+    return iri
 
 private def expandQNameUncached (scope : NsScope) (isAttr : Bool) (s : String) (ns ne : Nat) :
     Except String IRI := do
@@ -919,7 +950,7 @@ private def isRDFSyntaxIRI (iri : IRI) : Bool :=
 /-- An `rdf:ID` value (the attribute `a`): an NCName, naming its IRI once in the document. -/
 private def claimID (scope : NsScope) (a : RawAttr) (id : String) : StreamM Unit := do
   if !Datatypes.isXMLNCName id then throw s!"rdf:ID value '{id}' is not an XML NCName"
-  let iri := resolveIRIFast scope.base ("#" ++ id)
+  let iri ← resolveIRIFastM scope ("#" ++ id)
   let st ← get
   match st.usedIDs[iri]? with
   | some at_ => if at_ != a.valStart then throw s!"rdf:ID '{id}' names <{iri}> a second time"
@@ -986,7 +1017,8 @@ def emitPropAttrList (scope : NsScope) (subj : RDFTerm) (props : Array (IRI × S
     StreamM Unit := do
   for (iri, val) in props do
     if iri == rdfType then
-      emitResidual subj rdfType (.iri (resolveIRIFast scope.base val))
+      let resolved ← resolveIRIFastM scope val
+      emitResidual subj rdfType (.iri resolved)
     else
       let lit := match scope.lang with
         | some l => RDFTerm.literal val rdfLangString (some l)
