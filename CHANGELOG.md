@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.4.11 (2026-12-19)
+
 ### Added
 
 - **Optimized release builds:** `lake build -R -K release=true` compiles with profile-guided optimization (`pgo/sabrina.profdata`, written by `scripts/pgo_profile.py`) and, on Linux and Windows, ThinLTO with identical code folding. On the regression canaries outside the training set, classification is 12% faster (−10% on `mondo-base`, −4% on `ore_ont_3133`), with identical answers; binaries are about 8% larger. The release workflow builds with it. Flags tried and left out: `-Os` (−6% size, 1–2% slower), `-march=x86-64-v3` and non-PIC code (no measurable gain).
