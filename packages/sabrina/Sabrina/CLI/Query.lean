@@ -164,14 +164,16 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
       IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
       return 2
   let tRead ← IO.monoMsNow
-  let closure ← match Sabrina.OWL2.RDF.StreamingXML.resolveImportClosureAutoFast docText cfg.extraLib cfg.strictOwl2DL with
+  let closure ← match Sabrina.OWL2.RDF.StreamingXML.resolveImportClosureAutoFast docText cfg.extraLib cfg.strictOwl2DL cfg.strictOwl2DL cfg.workers with
     | .ok r => pure r
     | .error err =>
       IO.println (response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}")]).compress
       return 2
   if cfg.strictOwl2DL then
-    if let some err := Sabrina.OWL2.StrictTyping.diagnoseStrictTypedOWL2DLWithRules
-        closure.declarations closure.annotationAxioms closure.ontology closure.rules then
+    if let some err := Sabrina.Observability.timed "strict_typing"
+        (fun _ => Sabrina.OWL2.StrictTyping.diagnoseStrictTypedOWL2DLWithRules
+          closure.declarations closure.annotationAxioms closure.ontology closure.rules)
+        (fun r => [("ok", .bool r.isNone)]) then
       IO.println (response "UNSUPPORTED" false [("reason", toJson err)]).compress
       return 2
   let classes := Sabrina.OWL2.Classification.collectNamedClasses closure.ontology closure.declarations

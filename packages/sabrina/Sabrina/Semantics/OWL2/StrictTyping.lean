@@ -1,5 +1,6 @@
 import Sabrina.Semantics.OWL2.WellFormed
 import Sabrina.Semantics.Rules.SWRLBuiltins
+import Std.Data.HashSet
 
 /-! W3C OWL 2 DL §5.8.1–§5.8.2 Entity Declaration Typing, Reserved-Vocabulary,
     and Punning Validator.
@@ -200,6 +201,20 @@ def allAnnotProps (decls : List EntityDecl) (annots : List AnnotationAxiom) : Li
 def listsDisjoint (xs ys : List IRI) : Bool :=
   xs.all fun x => !ys.contains x
 
+/-- O(|xs| + |ys|) hash-set implementation of `listsDisjoint`. -/
+def listsDisjointFast (xs ys : List IRI) : Bool :=
+  if ys.isEmpty then true
+  else
+    let s := Std.HashSet.ofList ys
+    xs.all fun x => !s.contains x
+
+theorem listsDisjointFast_eq (xs ys : List IRI) :
+    listsDisjointFast xs ys = listsDisjoint xs ys := by
+  unfold listsDisjointFast listsDisjoint
+  cases ys with
+  | nil => simp
+  | cons y ys => simp [Std.HashSet.contains_ofList]
+
 /-- Propositional specification of W3C OWL 2 DL §5.8.1–§5.8.2 entity declaration
 typing and punning validity across an import closure. -/
 def TypingValid (decls : List EntityDecl) (annots : List AnnotationAxiom) (ont : Ontology) : Prop :=
@@ -216,28 +231,34 @@ def TypingValid (decls : List EntityDecl) (annots : List AnnotationAxiom) (ont :
   (∀ dp ∈ ont.flatMap axiomDataProps, isBuiltInDataProp dp = true ∨ (declaredKind decls .dataProperty).contains dp = true) ∧
   (∀ ap ∈ annots.flatMap annotAxiomProps, isBuiltInAnnotProp ap = true ∨ (declaredKind decls .annotationProperty).contains ap = true)
 
-/-- Executable validator for `TypingValid`. -/
+/-- Executable validator for `TypingValid` (O(n) via `Std.HashSet`). -/
 def checkTyping (decls : List EntityDecl) (annots : List AnnotationAxiom) (ont : Ontology) : Bool :=
   let declCls := declaredKind decls .cls
   let declDt := declaredKind decls .datatype
   let declObj := declaredKind decls .objectProperty
   let declData := declaredKind decls .dataProperty
   let declAnn := declaredKind decls .annotationProperty
+  let declClsSet := Std.HashSet.ofList declCls
+  let declDtSet := Std.HashSet.ofList declDt
+  let declObjSet := Std.HashSet.ofList declObj
+  let declDataSet := Std.HashSet.ofList declData
+  let declAnnSet := Std.HashSet.ofList declAnn
   decls.all checkValidDecl &&
-  listsDisjoint (allClasses decls ont) (allDatatypes decls annots ont) &&
-  listsDisjoint (allObjProps decls ont) (allDataProps decls ont) &&
-  listsDisjoint (allObjProps decls ont) (allAnnotProps decls annots) &&
-  listsDisjoint (allDataProps decls ont) (allAnnotProps decls annots) &&
-  (ont.flatMap axiomClasses).all (fun c => isBuiltInClass c || declCls.contains c) &&
-  (ont.flatMap axiomDatatypes).all (fun dt => isBuiltInDatatype dt || declDt.contains dt) &&
-  (ont.flatMap axiomObjProps).all (fun r => isBuiltInObjProp r || declObj.contains r) &&
-  (ont.flatMap axiomDataProps).all (fun dp => isBuiltInDataProp dp || declData.contains dp) &&
-  (annots.flatMap annotAxiomProps).all (fun ap => isBuiltInAnnotProp ap || declAnn.contains ap)
+  listsDisjointFast (allClasses decls ont) (allDatatypes decls annots ont) &&
+  listsDisjointFast (allObjProps decls ont) (allDataProps decls ont) &&
+  listsDisjointFast (allObjProps decls ont) (allAnnotProps decls annots) &&
+  listsDisjointFast (allDataProps decls ont) (allAnnotProps decls annots) &&
+  (ont.flatMap axiomClasses).all (fun c => isBuiltInClass c || declClsSet.contains c) &&
+  (ont.flatMap axiomDatatypes).all (fun dt => isBuiltInDatatype dt || declDtSet.contains dt) &&
+  (ont.flatMap axiomObjProps).all (fun r => isBuiltInObjProp r || declObjSet.contains r) &&
+  (ont.flatMap axiomDataProps).all (fun dp => isBuiltInDataProp dp || declDataSet.contains dp) &&
+  (annots.flatMap annotAxiomProps).all (fun ap => isBuiltInAnnotProp ap || declAnnSet.contains ap)
 
 theorem checkTyping_iff (decls : List EntityDecl) (annots : List AnnotationAxiom) (ont : Ontology) :
     checkTyping decls annots ont = true ↔ TypingValid decls annots ont := by
   unfold checkTyping TypingValid
-  simp only [Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, and_assoc]
+  simp only [listsDisjointFast_eq, Std.HashSet.contains_ofList, Bool.and_eq_true,
+    List.all_eq_true, Bool.or_eq_true, and_assoc]
 
 /-- Diagnostic W3C §5.8.1–§5.8.2 typing and punning checker returning a clear
 error message on violation, or `none` iff `TypingValid decls annots ont`. -/
@@ -248,25 +269,30 @@ def diagnoseTyping (decls : List EntityDecl) (annots : List AnnotationAxiom) (on
   let declObj := declaredKind decls .objectProperty
   let declData := declaredKind decls .dataProperty
   let declAnn := declaredKind decls .annotationProperty
+  let declClsSet := Std.HashSet.ofList declCls
+  let declDtSet := Std.HashSet.ofList declDt
+  let declObjSet := Std.HashSet.ofList declObj
+  let declDataSet := Std.HashSet.ofList declData
+  let declAnnSet := Std.HashSet.ofList declAnn
   if !decls.all checkValidDecl then
     some "W3C OWL 2 DL §5.8.1 violation: invalid or reserved-vocabulary entity declaration"
-  else if !listsDisjoint (allClasses decls ont) (allDatatypes decls annots ont) then
+  else if !listsDisjointFast (allClasses decls ont) (allDatatypes decls annots ont) then
     some "W3C OWL 2 DL §5.8.2 punning violation: IRI used as both Class and Datatype"
-  else if !listsDisjoint (allObjProps decls ont) (allDataProps decls ont) then
+  else if !listsDisjointFast (allObjProps decls ont) (allDataProps decls ont) then
     some "W3C OWL 2 DL §5.8.2 punning violation: IRI used as both ObjectProperty and DataProperty"
-  else if !listsDisjoint (allObjProps decls ont) (allAnnotProps decls annots) then
+  else if !listsDisjointFast (allObjProps decls ont) (allAnnotProps decls annots) then
     some "W3C OWL 2 DL §5.8.2 punning violation: IRI used as both ObjectProperty and AnnotationProperty"
-  else if !listsDisjoint (allDataProps decls ont) (allAnnotProps decls annots) then
+  else if !listsDisjointFast (allDataProps decls ont) (allAnnotProps decls annots) then
     some "W3C OWL 2 DL §5.8.2 punning violation: IRI used as both DataProperty and AnnotationProperty"
-  else if !(ont.flatMap axiomClasses).all (fun c => isBuiltInClass c || declCls.contains c) then
+  else if !(ont.flatMap axiomClasses).all (fun c => isBuiltInClass c || declClsSet.contains c) then
     some "W3C OWL 2 DL §5.8.2 violation: undeclared Class IRI"
-  else if !(ont.flatMap axiomDatatypes).all (fun dt => isBuiltInDatatype dt || declDt.contains dt) then
+  else if !(ont.flatMap axiomDatatypes).all (fun dt => isBuiltInDatatype dt || declDtSet.contains dt) then
     some "W3C OWL 2 DL §5.8.2 violation: undeclared Datatype IRI"
-  else if !(ont.flatMap axiomObjProps).all (fun r => isBuiltInObjProp r || declObj.contains r) then
+  else if !(ont.flatMap axiomObjProps).all (fun r => isBuiltInObjProp r || declObjSet.contains r) then
     some "W3C OWL 2 DL §5.8.2 violation: undeclared ObjectProperty IRI"
-  else if !(ont.flatMap axiomDataProps).all (fun dp => isBuiltInDataProp dp || declData.contains dp) then
+  else if !(ont.flatMap axiomDataProps).all (fun dp => isBuiltInDataProp dp || declDataSet.contains dp) then
     some "W3C OWL 2 DL §5.8.2 violation: undeclared DataProperty IRI"
-  else if !(annots.flatMap annotAxiomProps).all (fun ap => isBuiltInAnnotProp ap || declAnn.contains ap) then
+  else if !(annots.flatMap annotAxiomProps).all (fun ap => isBuiltInAnnotProp ap || declAnnSet.contains ap) then
     some "W3C OWL 2 DL §5.8.2 violation: undeclared AnnotationProperty IRI"
   else
     none

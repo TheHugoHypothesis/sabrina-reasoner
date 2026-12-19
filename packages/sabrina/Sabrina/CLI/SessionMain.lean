@@ -332,14 +332,16 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     | some sj => match Strategy.ofJson sj with
       | .ok s => pure s
       | .error err => return fail s!"invalid strategy: {err}"
-  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strict with
+  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strict strict workers with
     | .ok r => pure r
     | .error err => return fail s!"parse/import error: {err}"
   -- SQWRL queries are not axioms (see `Sabrina.CLI.SQWRL`).
   let (closure, nSQWRL) := Sabrina.CLI.dropSQWRLQueries closure
   if strict then
-    if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations
-        closure.annotationAxioms closure.ontology closure.rules then
+    if let some err := Sabrina.Observability.timed "strict_typing"
+        (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations
+          closure.annotationAxioms closure.ontology closure.rules)
+        (fun r => [("ok", .bool r.isNone)]) then
       return fail err
   let prefixes := closure.prefixes
   let ont := closure.ontology

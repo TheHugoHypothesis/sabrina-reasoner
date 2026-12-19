@@ -66,16 +66,14 @@ On large OFN ontologies the OFN reader takes most of the time and memory. `ore_o
 - the whole document is tokenized into a `List Token` before parsing starts;
 - equal IRIs are not shared: these files write full `<http://…>` IRIs (`ore_ont_15059` has about 4 million `SubClassOf(A ObjectSomeValuesFrom(r B))` axioms), and the prefix cache covers only prefixed names;
 - parsing is sequential, although the axioms are independent once the `Prefix(...)` declarations are read;
-- `sabrina-dev parse --reader fast` and `--reader reference` run the same OFN code, so OFN has no second reader to compare against;
-- the Turtle tokenizer has the same design; the streaming RDF/XML reader already works on bytes;
-- the strict-typing check after parsing walks the whole ontology and has no trace marker.
+- the Turtle tokenizer has the same design; the streaming RDF/XML reader already works on bytes.
 
 Stages:
 
-1. **Byte-level OFN reader.** Tokens are read on demand from a byte position, as in the streaming RDF/XML reader: no character lists and no token list; each token is one slice of the input and keywords are matched without building strings. Each `<IRI>` goes through a table, so each distinct IRI is stored once. The parser functions keep their shape (they only use `peek` and `nextTok`). The current reader stays as the reference, so fixtures, round trips and fuzzing compare two OFN readers. Target: peak memory a few times the file size; measure on `ore_ont_15125` and `ore_ont_15059` before going on.
-2. **Parallel axiom parsing.** A byte scan finds the start of each top-level axiom (outside strings and IRIs); chunks are parsed in parallel and joined in order. Target for `ore_ont_15059`: parsing from about 16 s to about 1 s.
-3. **The same for the Turtle tokenizer.**
-4. **A trace marker for the strict-typing check**, then fix it if it matters.
+1. **Byte-level OFN reader (done).** `Frontend/IO/FunctionalSyntaxFast.lean` reads tokens on demand from UTF-8 byte offsets with zero-copy slice tokens, keyword matching without string allocation, and an IRI interning table shared across `<IRI>`s and expanded prefixed names; `Frontend/IO/FunctionalSyntax.lean` stays as `--reader reference`. Measured with `--workers 16`: `ore_ont_15125` (33 MB) parse 0.96 s → 0.32 s, wall 1.39 s → 0.53 s, peak RSS 1.09 GB → 136 MB (4.2× file size); `ore_ont_1012` (146 MB) parse 4.23 s → 1.52 s, wall 26.12 s → 21.26 s, peak RSS 4.74 GB → 3.29 GB; `ore_ont_15059` (577 MB) parse ~16 s → 5.84 s, wall ~23 s → 10.28 s, peak RSS 15.4 GB → 1.60 GB (2.8× file size, passes under a 10 GB cap).
+2. **Parallel axiom parsing (done).** An allocation-free byte scan (`scanChunkBoundaries`) finds top-level item boundaries (outside strings, `<IRI>`s, comments, and `PN_LOCAL_ESC` escapes); chunks (>= 1 MiB body) are parsed in parallel via `Task.spawn` (up to `min numWorkers 16`, with borrowed input `String`) and joined in order. Measured with `--workers 16`: `ore_ont_15125` parse 0.32 s → 0.08 s (wall 0.29 s, peak RSS 179 MB); `ore_ont_1012` parse 1.52 s → 0.40 s (10.5× vs baseline); `ore_ont_15059` parse 5.84 s → 1.49–1.61 s (wall 6.44 s, peak RSS 1.71 GB, 3.0× file size).
+3. **Byte-level Turtle reader (done).** `Frontend/IO/RDF/TurtleParserFast.lean` replaces the character-array / token-list tokenizer on the fast path (`ResidualAndAPI.lean`) with on-demand byte scanning, slice tokens, and IRI interning; `Frontend/IO/RDF/TurtleParser.lean` stays as `--reader reference`. Exact `RDFGraph` parity on 317/317 W3C Turtle test files; on `ore_ont_15125` rendered as Turtle (51 MB), parse+map 3.04 s → 1.71 s and peak RSS 1.67 GB → 259 MB (6.5× less).
+4. **Strict-typing trace marker and O(n) check (done).** Added the `strict_typing` trace marker across the CLI and replaced the quadratic `List.contains` scans in `Semantics/OWL2/StrictTyping.lean` with `Std.HashSet.ofList` (`listsDisjointFast`, proved equivalent to `TypingValid` via `Std.HashSet.contains_ofList`). With `--strict-owl2dl --workers 16`: `ore_ont_15125` `strict_typing` 4.32 s → 0.14 s (31.5× faster, wall 4.63 s → 0.45 s); `ore_ont_15059` (577 MB) completes `strict_typing` in 2.85 s (wall 9.09 s, peak RSS 1.71 GB under 10 GB cap).
 
 Later and separate: numeric IRI ids throughout the reasoner, which removes full-length string hashing everywhere but touches every engine.
 

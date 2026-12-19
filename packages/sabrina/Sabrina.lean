@@ -14,6 +14,7 @@ import Sabrina.Calculi.Tableau.SROIQD.CoreCompleteness
 import Sabrina.Frontend.Preprocess.Normalize
 import Sabrina.Calculi.Tableau.DecisionProcedure
 import Sabrina.Frontend.IO.FunctionalSyntax
+import Sabrina.Frontend.IO.FunctionalSyntaxFast
 import Sabrina.Semantics.OWL2.WellFormed
 import Sabrina.Procedures.Validation.StrictOWL2DL
 import Sabrina.Semantics.OWL2.StrictTyping
@@ -35,6 +36,7 @@ import Sabrina.Procedures.Classification.CoupledClassifier
 import Sabrina.Services.ABox.IncrementalABox
 import Sabrina.Services.ABox.IncrementalRL
 import Sabrina.Frontend.IO.RDF.Serialize
+import Sabrina.Frontend.IO.RDF.TurtleParserFast
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.CoupledMaterialize
