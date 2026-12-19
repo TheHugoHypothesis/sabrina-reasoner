@@ -164,7 +164,7 @@ private def runSaturationReport (inPath : String) (cfg : CliConfig) : IO UInt32 
       IO.println (response "UNSUPPORTED" false [("reason", toJson s!"failed to read '{inPath}': {e}")]).compress
       return 2
   let tRead ← IO.monoMsNow
-  let closure ← match Sabrina.OWL2.RDF.StreamingXML.resolveImportClosureAutoFast docText cfg.extraLib cfg.strictOwl2DL with
+  let closure ← match Sabrina.OWL2.RDF.StreamingXML.resolveImportClosureAutoFast docText cfg.extraLib cfg.strictOwl2DL cfg.strictOwl2DL cfg.workers with
     | .ok r => pure r
     | .error err =>
       IO.println (response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}")]).compress

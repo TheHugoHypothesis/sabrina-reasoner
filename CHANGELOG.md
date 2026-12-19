@@ -5,6 +5,7 @@
 ### Added
 
 - **Byte-level OFN reader (`P-PARSE` stage 1):** `FunctionalSyntaxFast.lean` scans OWL 2 Functional-Style Syntax on demand from UTF-8 byte offsets without character arrays or token lists, matches keywords without string allocation, and interns every `<IRI>` and expanded prefixed name in a shared table. Wired as the fast OFN path (`parseFastRawWithId`, `sabrina-dev parse --reader fast`) while `FunctionalSyntax.lean` stays as `--reader reference`. On `ore_ont_15125` (33 MB), parse drops from 0.96 s to 0.32 s and peak RSS from 1.09 GB to 136 MB; on `ore_ont_1012` (146 MB), parse drops from 4.23 s to 1.52 s and peak RSS from 4.74 GB to 3.29 GB; on `ore_ont_15059` (577 MB), parse drops from ~16 s to 5.84 s and peak RSS from 15.4 GB to 1.60 GB (2.8× file size, fitting easily under a 10 GB cap).
+- **Parallel OFN axiom parsing (`P-PARSE` stage 2):** for documents with bodies >= 1 MiB, `FunctionalSyntaxFast.lean` runs an allocation-free byte scan (`scanChunkBoundaries`) to split top-level items outside strings, `<IRI>`s, comments, and `PN_LOCAL_ESC` escapes, parses chunks in parallel via `Task.spawn` (up to `min numWorkers 16`, with borrowed `src` to avoid atomic refcount contention), and joins them in document order. With `--workers 16`: `ore_ont_15125` parse drops to 0.08 s (wall 0.29 s, 179 MB); `ore_ont_1012` parse drops to 0.40 s (10.5× vs baseline); `ore_ont_15059` parse drops to 1.49–1.61 s (wall 6.44 s, peak RSS 1.71 GB under 10 GB cap).
 
 ### Fixed
 

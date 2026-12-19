@@ -1081,7 +1081,7 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
   let scope := Json.mkObj ([("semantics", toJson "owl2-classify-v1"), ("id", toJson id)] ++
     profileScopeFields strict swrlProfile)
   let closure ← match Observability.timed "parse"
-      (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict)
+      (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict strict numWorkers)
       (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => []) with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson s!"parse/import error: {err}"), ("scope", scope)])
@@ -1436,7 +1436,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   let scope := Json.mkObj ([("semantics", toJson "owl2-materialize-v1"), ("id", toJson id)] ++
     profileScopeFields strict swrlProfile)
   let closure ← match Observability.timed "parse"
-      (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true)
+      (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true numWorkers)
       (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => []) with
     | .ok r => pure r
     | .error err =>

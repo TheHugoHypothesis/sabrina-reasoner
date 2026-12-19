@@ -6,7 +6,7 @@ import Std.Data.HashMap
     in `FunctionalSyntax.lean` while avoiding whole-document character arrays, token lists,
     and per-occurrence IRI string copies.
 
-    Design (P-PARSE stage 1):
+    Design (P-PARSE stages 1 and 2):
     - **On-demand byte scanning (`scanNext`)**: tokens are scanned directly from UTF-8 byte
       offsets in the input `String` via `byteAt` / `rawExtract`. ASCII bytes take a fast
       byte-only path; non-ASCII bytes (`>= 0x80`) decode via `String.Pos.Raw.get` / `next`
@@ -15,10 +15,21 @@ import Std.Data.HashMap
     - **Zero-copy slice tokens (`TokSlice`)**: a token is a `(kind, start, stop, hasEsc, nextPos)`
       slice into `src` with 1-token lookahead (`peek` / `nextTok`). Keywords are matched
       against input byte ranges (`rangeEqLit`) without allocating strings.
+    - **Borrowed input and linear state (`Parser`)**: the input `String` and end offset `len`
+      are passed as read-only `ReaderT` arguments (never stored in `ParseState`), so Lean's
+      borrow inference avoids atomic refcount traffic on the shared input buffer across
+      parallel workers. `ParseState` is threaded linearly so `iriPool` and `expanded` stay
+      uniquely referenced and update in place.
     - **IRI sharing (`iriPool` and `expanded`)**: every `<IRI>` and every expanded prefixed
       name is interned through `iriPool : Std.HashMap String IRI`, so each distinct IRI string
-      is stored once. `ParseState` is threaded linearly (`fun st => ...` with field
-      destructuring) so `iriPool` and `expanded` stay uniquely referenced and update in place.
+      is stored once (per chunk in parallel mode).
+    - **Parallel top-level axiom parsing (`Task.spawn`)**: once `Prefix(...)` declarations and
+      the `Ontology(...)` header IRIs are read, documents with bodies >= 1 MiB run a fast
+      allocation-free byte scan (`scanChunkBoundaries`) that tracks strings, `<IRI>`s,
+      comments, `PN_LOCAL_ESC` escapes, and parenthesis depth to locate top-level item
+      boundaries and the closing `)`. Chunks are parsed in parallel with `Task.spawn` (up to
+      16 chunks) sharing the read-only input and prefix map, then joined in exact document
+      order. Unbalanced or small inputs fall back seamlessly to the sequential loop.
     - **Trust boundary**: this reader is part of the trusted base; `FunctionalSyntax.lean`
       remains unchanged as the `--reader reference` oracle checked against this reader by the
       parser conformance, round-trip, fuzzing, and ORE cross-check suites. -/
@@ -80,7 +91,7 @@ private inductive TokKind where
   | iri
   | str
   | ident
-  deriving BEq, Repr
+  deriving BEq, Repr, Inhabited
 
 private structure TokSlice where
   kind : TokKind
@@ -88,6 +99,7 @@ private structure TokSlice where
   stop : Nat
   hasEsc : Bool
   nextPos : Nat
+  deriving Inhabited
 
 /-- Decode a string literal slice `[tok.start, tok.stop)`, dropping `\` before each escaped
     character to match `FunctionalSyntax.tokenize`. -/
@@ -140,102 +152,94 @@ private def tokRepr (s : String) (tok : TokSlice) : String :=
   | .str => s!"str \"{decodeStr s tok}\""
   | .ident => s!"ident \"{decodeIdent s tok}\""
 
-/-- Scan the next token starting at or after byte offset `pos0`. -/
-private def scanNext (s : String) (len : Nat) (pos0 : Nat) : Except String (Option TokSlice) := Id.run do
-  let mut p := pos0
-  -- Skip whitespace and `# ... \n` comments
-  while p < len do
-    let b := byteAt s p
-    if b < 0x80 then
-      if isAsciiWS b then
-        p := p + 1
-      else if b == 0x23 then -- '#'
-        p := p + 1
-        while p < len && byteAt s p != 0x0A do
-          p := p + 1
-      else
-        break
+/-- Tail-recursive inner scanner for `<IRI>` after `<`. -/
+private partial def scanIRITail (s : String) (len start p : Nat) : Except String (Option TokSlice) :=
+  if p >= len then .error "unterminated <IRI>"
+  else
+    let bi := byteAt s p
+    if bi == 0x3E then .ok (some ⟨.iri, start, p, false, p + 1⟩)
+    else if bi < 0x80 then
+      if isAsciiWS bi || bi == 0x3C then
+        .error s!"invalid character '{Char.ofNat bi.toNat}' inside <IRI>"
+      else scanIRITail s len start (p + 1)
     else
       let ch := String.Pos.Raw.get s ⟨p⟩
-      if ch.isWhitespace then
-        p := (String.Pos.Raw.next s ⟨p⟩).byteIdx
-      else
-        break
-  if p >= len then
-    return .ok none
-  let b := byteAt s p
-  if b == 0x28 then -- '('
-    return .ok (some ⟨.lparen, p, p + 1, false, p + 1⟩)
-  if b == 0x29 then -- ')'
-    return .ok (some ⟨.rparen, p, p + 1, false, p + 1⟩)
-  if b == 0x3D then -- '='
-    return .ok (some ⟨.eq, p, p + 1, false, p + 1⟩)
-  if b == 0x40 then -- '@'
-    return .ok (some ⟨.atSign, p, p + 1, false, p + 1⟩)
-  if b == 0x5E then -- '^'
-    if p + 1 < len && byteAt s (p + 1) == 0x5E then
-      return .ok (some ⟨.caret2, p, p + 2, false, p + 2⟩)
+      if ch.isWhitespace then .error s!"invalid character '{ch}' inside <IRI>"
+      else scanIRITail s len start (String.Pos.Raw.next s ⟨p⟩).byteIdx
+
+/-- Tail-recursive inner scanner for `"..."` after `"`. -/
+private partial def scanStrTail (s : String) (len start p : Nat) (hasEsc : Bool) :
+    Except String (Option TokSlice) :=
+  if p >= len then .error "unterminated string literal"
+  else
+    let bi := byteAt s p
+    if bi == 0x22 then .ok (some ⟨.str, start, p, hasEsc, p + 1⟩)
+    else if bi == 0x5C then
+      if p + 1 < len then scanStrTail s len start (nextCharPos s (p + 1)) true
+      else scanStrTail s len start (p + 1) hasEsc
+    else scanStrTail s len start (p + 1) hasEsc
+
+/-- Tail-recursive inner scanner for an identifier after its first character. -/
+private partial def scanIdentTail (s : String) (len start p : Nat) (hasEsc : Bool) : TokSlice :=
+  if p >= len then ⟨.ident, start, p, hasEsc, p⟩
+  else
+    let bi := byteAt s p
+    if bi < 0x80 then
+      if isAsciiIdentByte bi then scanIdentTail s len start (p + 1) hasEsc
+      else if bi == 0x5C && p + 1 < len && isPnLocalEscByte (byteAt s (p + 1)) then
+        scanIdentTail s len start (p + 2) true
+      else ⟨.ident, start, p, hasEsc, p⟩
     else
-      return .error "unexpected single '^' in Functional Syntax"
-  if b == 0x3C then -- '<'
-    p := p + 1
-    let start := p
-    while p < len do
-      let bi := byteAt s p
-      if bi == 0x3E then -- '>'
-        return .ok (some ⟨.iri, start, p, false, p + 1⟩)
-      if bi < 0x80 then
-        if isAsciiWS bi || bi == 0x3C then
-          return .error s!"invalid character '{Char.ofNat bi.toNat}' inside <IRI>"
-        p := p + 1
+      let ch := String.Pos.Raw.get s ⟨p⟩
+      if isNonAsciiIdentChar ch then
+        scanIdentTail s len start (String.Pos.Raw.next s ⟨p⟩).byteIdx hasEsc
+      else ⟨.ident, start, p, hasEsc, p⟩
+
+/-- Skip whitespace and `# ... \n` comments starting at `p`. -/
+private partial def skipWSAndComments (s : String) (len p : Nat) : Nat :=
+  if p >= len then p
+  else
+    let b := byteAt s p
+    if b < 0x80 then
+      if isAsciiWS b then skipWSAndComments s len (p + 1)
+      else if b == 0x23 then skipCommentLine s len (p + 1)
+      else p
+    else
+      let ch := String.Pos.Raw.get s ⟨p⟩
+      if ch.isWhitespace then skipWSAndComments s len (String.Pos.Raw.next s ⟨p⟩).byteIdx
+      else p
+where
+  skipCommentLine (s : String) (len p : Nat) : Nat :=
+    if p >= len then p
+    else if byteAt s p == 0x0A then skipWSAndComments s len (p + 1)
+    else skipCommentLine s len (p + 1)
+
+/-- Scan the next token starting at or after byte offset `pos0`. -/
+private def scanNext (s : String) (len : Nat) (pos0 : Nat) : Except String (Option TokSlice) :=
+  let p := skipWSAndComments s len pos0
+  if p >= len then .ok none
+  else
+    let b := byteAt s p
+    if b == 0x3C then scanIRITail s len (p + 1) (p + 1)
+    else if b == 0x28 then .ok (some ⟨.lparen, p, p + 1, false, p + 1⟩)
+    else if b == 0x29 then .ok (some ⟨.rparen, p, p + 1, false, p + 1⟩)
+    else if b == 0x22 then scanStrTail s len (p + 1) (p + 1) false
+    else if b == 0x3D then .ok (some ⟨.eq, p, p + 1, false, p + 1⟩)
+    else if b == 0x40 then .ok (some ⟨.atSign, p, p + 1, false, p + 1⟩)
+    else if b == 0x5E then
+      if p + 1 < len && byteAt s (p + 1) == 0x5E then
+        .ok (some ⟨.caret2, p, p + 2, false, p + 2⟩)
       else
-        let ch := String.Pos.Raw.get s ⟨p⟩
-        if ch.isWhitespace then
-          return .error s!"invalid character '{ch}' inside <IRI>"
-        p := (String.Pos.Raw.next s ⟨p⟩).byteIdx
-    return .error "unterminated <IRI>"
-  if b == 0x22 then -- '"'
-    p := p + 1
-    let start := p
-    let mut hasEsc := false
-    while p < len do
-      let bi := byteAt s p
-      if bi == 0x5C then -- '\'
-        if p + 1 < len then
-          hasEsc := true
-          p := nextCharPos s (p + 1)
-        else
-          p := p + 1
-      else if bi == 0x22 then -- '"'
-        return .ok (some ⟨.str, start, p, hasEsc, p + 1⟩)
+        .error "unexpected single '^' in Functional Syntax"
+    else if b < 0x80 then
+      if isAsciiIdentByte b then .ok (some (scanIdentTail s len p (p + 1) false))
+      else .error s!"unexpected character '{Char.ofNat b.toNat}' in Functional Syntax"
+    else
+      let ch := String.Pos.Raw.get s ⟨p⟩
+      if isNonAsciiIdentChar ch then
+        .ok (some (scanIdentTail s len p (String.Pos.Raw.next s ⟨p⟩).byteIdx false))
       else
-        p := p + 1
-    return .error "unterminated string literal"
-  -- Identifier / keyword / prefixed name
-  let startIdent :=
-    if b < 0x80 then isAsciiIdentByte b
-    else isNonAsciiIdentChar (String.Pos.Raw.get s ⟨p⟩)
-  if startIdent then
-    let start := p
-    p := if b < 0x80 then p + 1 else (String.Pos.Raw.next s ⟨p⟩).byteIdx
-    let mut hasEsc := false
-    while p < len do
-      let bi := byteAt s p
-      if bi == 0x5C && p + 1 < len && isPnLocalEscByte (byteAt s (p + 1)) then
-        hasEsc := true
-        p := p + 2
-      else if bi < 0x80 then
-        if isAsciiIdentByte bi then p := p + 1
-        else break
-      else
-        let ch := String.Pos.Raw.get s ⟨p⟩
-        if isNonAsciiIdentChar ch then
-          p := (String.Pos.Raw.next s ⟨p⟩).byteIdx
-        else
-          break
-    return .ok (some ⟨.ident, start, p, hasEsc, p⟩)
-  let ch := if b < 0x80 then Char.ofNat b.toNat else String.Pos.Raw.get s ⟨p⟩
-  return .error s!"unexpected character '{ch}' in Functional Syntax"
+        .error s!"unexpected character '{ch}' in Functional Syntax"
 
 /-! ### 3. Parser State and Linear Primitives -/
 
@@ -250,8 +254,6 @@ private def xsdStringIRI : IRI := "http://www.w3.org/2001/XMLSchema#string"
 private def rdfPlainLiteralIRI : IRI := "http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral"
 
 private structure ParseState where
-  src : String
-  len : Nat
   pos : Nat := 0
   peeked : Option TokSlice := none
   prefixes : PrefixMap := defaultPrefixes
@@ -260,60 +262,63 @@ private structure ParseState where
   iriPool : Std.HashMap String IRI := {}
   docId : String := "doc:0"
 
-private abbrev Parser (α : Type) := StateT ParseState (Except String) α
+private abbrev Parser (α : Type) := ReaderT String (ReaderT Nat (StateT ParseState (Except String))) α
 
-@[inline] private def getSrc : Parser String := fun st => .ok (st.src, st)
+@[inline] private def getDocId : Parser String := fun _ _ st => .ok (st.docId, st)
 
-@[inline] private def getDocId : Parser String := fun st => .ok (st.docId, st)
-
-@[inline] private def peek : Parser (Option TokSlice) := fun st =>
+@[inline] private def peek : Parser (Option TokSlice) := fun src len st =>
   match st.peeked with
   | some tok => .ok (some tok, st)
   | none =>
-    match scanNext st.src st.len st.pos with
+    match scanNext src len st.pos with
     | .ok (some tok) => .ok (some tok, { st with peeked := some tok })
     | .ok none => .ok (none, st)
     | .error e => .error e
 
-@[inline] private def nextTok : Parser TokSlice := fun st =>
+@[inline] private def nextTok : Parser TokSlice := fun src len st =>
   match st.peeked with
   | some tok => .ok (tok, { st with pos := tok.nextPos, peeked := none })
   | none =>
-    match scanNext st.src st.len st.pos with
+    match scanNext src len st.pos with
     | .ok (some tok) => .ok (tok, { st with pos := tok.nextPos })
     | .ok none => .error "unexpected end of Functional Syntax input"
     | .error e => .error e
 
-@[inline] private def expectLParen : Parser Unit := do
-  let tok ← nextTok
-  if tok.kind == .lparen then return ()
-  else throw s!"expected '(', got {tokRepr (← getSrc) tok}"
+@[inline] private def expectLParen : Parser Unit := fun src len st =>
+  match nextTok src len st with
+  | .error e => .error e
+  | .ok (tok, st) =>
+    if tok.kind == .lparen then .ok ((), st)
+    else .error s!"expected '(', got {tokRepr src tok}"
 
-@[inline] private def expectRParen : Parser Unit := do
-  let tok ← nextTok
-  if tok.kind == .rparen then return ()
-  else throw s!"expected ')', got {tokRepr (← getSrc) tok}"
+@[inline] private def expectRParen : Parser Unit := fun src len st =>
+  match nextTok src len st with
+  | .error e => .error e
+  | .ok (tok, st) =>
+    if tok.kind == .rparen then .ok ((), st)
+    else .error s!"expected ')', got {tokRepr src tok}"
 
-@[inline] private def peekIsRParen : Parser Bool := do
-  match ← peek with
-  | some tok => return tok.kind == .rparen
-  | none => return false
+@[inline] private def peekIsRParen : Parser Bool := fun src len st =>
+  match peek src len st with
+  | .error e => .error e
+  | .ok (some tok, st) => .ok (tok.kind == .rparen, st)
+  | .ok (none, st) => .ok (false, st)
 
-@[inline] private def peekIsKw (kw : String) : Parser Bool := fun st =>
-  match peek st with
+@[inline] private def peekIsKw (kw : String) : Parser Bool := fun src len st =>
+  match peek src len st with
   | .error e => .error e
   | .ok (none, st) => .ok (false, st)
   | .ok (some tok, st) =>
-    .ok (tok.kind == .ident && !tok.hasEsc && rangeEqLit st.src tok.start tok.stop kw, st)
+    .ok (tok.kind == .ident && !tok.hasEsc && rangeEqLit src tok.start tok.stop kw, st)
 
-@[inline] private def internSlice (tok : TokSlice) : Parser IRI := fun st =>
-  let raw := rawExtract st.src tok.start tok.stop
+@[inline] private def internSlice (tok : TokSlice) : Parser IRI := fun src _ st =>
+  let raw := rawExtract src tok.start tok.stop
   match st.iriPool.get? raw with
   | some interned => .ok (interned, st)
   | none =>
-    let { src, len, pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId } := st
+    let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId } := st
     let iriPool := iriPool.insert raw raw
-    .ok (raw, { src, len, pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId })
+    .ok (raw, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId })
 
 private def splitPrefixFast (s : String) : Option (String × String) := Id.run do
   let n := s.utf8ByteSize
@@ -324,8 +329,8 @@ private def splitPrefixFast (s : String) : Option (String × String) := Id.run d
     i := i + 1
   return none
 
-private def expandIRITok (tok : TokSlice) : Parser IRI := fun st =>
-  let s := decodeIdent st.src tok
+private def expandIRITok (tok : TokSlice) : Parser IRI := fun src _ st =>
+  let s := decodeIdent src tok
   match st.expanded.get? s with
   | some iri => .ok (iri, st)
   | none =>
@@ -334,39 +339,46 @@ private def expandIRITok (tok : TokSlice) : Parser IRI := fun st =>
       match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
       | some base =>
         let raw := base ++ loc
-        let { src, len, pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId } := st
+        let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId } := st
         let (iri, iriPool) :=
           match iriPool.get? raw with
           | some interned => (interned, iriPool)
           | none => (raw, iriPool.insert raw raw)
         let expanded := expanded.insert s iri
-        .ok (iri, { src, len, pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId })
+        .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, docId })
       | none => .error s!"undeclared prefix '{pfx}:' in '{s}'"
     | none => .error s!"expected <IRI> or prefixed name, got '{s}'"
 
-@[inline] private def parseIRI : Parser IRI := do
-  let tok ← nextTok
-  match tok.kind with
-  | .iri => internSlice tok
-  | .ident => expandIRITok tok
-  | _ => throw s!"expected IRI, got {tokRepr (← getSrc) tok}"
+@[inline] private def parseIRI : Parser IRI := fun src len st =>
+  match nextTok src len st with
+  | .error e => .error e
+  | .ok (tok, st) =>
+    match tok.kind with
+    | .iri => internSlice tok src len st
+    | .ident => expandIRITok tok src len st
+    | _ => .error s!"expected IRI, got {tokRepr src tok}"
 
 @[inline] private def isBNodeIdent (s : String) (tok : TokSlice) : Bool :=
   tok.stop - tok.start >= 2 && byteAt s tok.start == 0x5F && byteAt s (tok.start + 1) == 0x3A
 
-private def parseIndividual : Parser Individual := do
-  let tok ← nextTok
-  match tok.kind with
-  | .iri => return .named (← internSlice tok)
-  | .ident =>
-    let s ← getSrc
-    if isBNodeIdent s tok then
-      let doc ← getDocId
-      let full := decodeIdent s tok
-      return .anonymous doc (rawExtract full 2 full.utf8ByteSize)
-    else
-      return .named (← expandIRITok tok)
-  | _ => throw s!"expected individual, got {tokRepr (← getSrc) tok}"
+private def parseIndividual : Parser Individual := fun src len st =>
+  match nextTok src len st with
+  | .error e => .error e
+  | .ok (tok, st) =>
+    match tok.kind with
+    | .iri =>
+      match internSlice tok src len st with
+      | .ok (iri, st) => .ok (.named iri, st)
+      | .error e => .error e
+    | .ident =>
+      if isBNodeIdent src tok then
+        let full := decodeIdent src tok
+        .ok (.anonymous st.docId (rawExtract full 2 full.utf8ByteSize), st)
+      else
+        match expandIRITok tok src len st with
+        | .ok (iri, st) => .ok (.named iri, st)
+        | .error e => .error e
+    | _ => .error s!"expected individual, got {tokRepr src tok}"
 
 private def parseNatRange (s : String) (start stop : Nat) : Option Nat := Id.run do
   if start >= stop then return none
@@ -381,59 +393,65 @@ private def parseNatRange (s : String) (start stop : Nat) : Option Nat := Id.run
       return none
   return some acc
 
-private def parseNat : Parser Nat := do
-  let tok ← nextTok
-  match tok.kind with
-  | .ident =>
-    let s ← getSrc
-    if !tok.hasEsc then
-      match parseNatRange s tok.start tok.stop with
-      | some n => return n
-      | none => throw s!"expected nonnegative integer, got '{rawExtract s tok.start tok.stop}'"
-    else
-      let str := decodeIdent s tok
-      match str.toNat? with
-      | some n => return n
-      | none => throw s!"expected nonnegative integer, got '{str}'"
-  | _ => throw s!"expected nonnegative integer, got {tokRepr (← getSrc) tok}"
+private def parseNat : Parser Nat := fun src len st =>
+  match nextTok src len st with
+  | .error e => .error e
+  | .ok (tok, st) =>
+    match tok.kind with
+    | .ident =>
+      if !tok.hasEsc then
+        match parseNatRange src tok.start tok.stop with
+        | some n => .ok (n, st)
+        | none => .error s!"expected nonnegative integer, got '{rawExtract src tok.start tok.stop}'"
+      else
+        let str := decodeIdent src tok
+        match str.toNat? with
+        | some n => .ok (n, st)
+        | none => .error s!"expected nonnegative integer, got '{str}'"
+    | _ => .error s!"expected nonnegative integer, got {tokRepr src tok}"
 
-private def parseLiteral : Parser Literal := do
-  let tok ← nextTok
+private def parseLiteral : Parser Literal := fun src len st => do
+  let (tok, st) ← nextTok src len st
   match tok.kind with
   | .str =>
-    let raw := decodeStr (← getSrc) tok
-    match ← peek with
+    let raw := decodeStr src tok
+    let (ptok?, st) ← peek src len st
+    match ptok? with
     | some ptok =>
       if ptok.kind == .caret2 then
-        let _ ← nextTok
-        let dt ← parseIRI
-        return ⟨raw, dt⟩
+        let (_, st) ← nextTok src len st
+        let (dt, st) ← parseIRI src len st
+        return (⟨raw, dt⟩, st)
       else if ptok.kind == .atSign then
-        let _ ← nextTok
-        let ltok ← nextTok
+        let (_, st) ← nextTok src len st
+        let (ltok, st) ← nextTok src len st
         match ltok.kind with
         | .ident =>
-          let lang := decodeIdent (← getSrc) ltok
-          return ⟨s!"{raw}@{lang}", rdfPlainLiteralIRI⟩
-        | _ => throw s!"expected language tag after '@', got {tokRepr (← getSrc) ltok}"
+          let lang := decodeIdent src ltok
+          return (⟨s!"{raw}@{lang}", rdfPlainLiteralIRI⟩, st)
+        | _ => throw s!"expected language tag after '@', got {tokRepr src ltok}"
       else
-        return ⟨raw, xsdStringIRI⟩
-    | none => return ⟨raw, xsdStringIRI⟩
-  | _ => throw s!"expected string literal, got {tokRepr (← getSrc) tok}"
+        return (⟨raw, xsdStringIRI⟩, st)
+    | none => return (⟨raw, xsdStringIRI⟩, st)
+  | _ => throw s!"expected string literal, got {tokRepr src tok}"
 
-private def parseObjProp : Parser ObjectProperty := do
-  match ← peek with
+private def parseObjProp : Parser ObjectProperty := fun src len st => do
+  let (tok?, st) ← peek src len st
+  match tok? with
   | some tok =>
     if tok.kind == .ident && !tok.hasEsc &&
-       rangeEqLit (← getSrc) tok.start tok.stop "ObjectInverseOf" then
-      let _ ← nextTok
-      expectLParen
-      let r ← parseIRI
-      expectRParen
-      return .inverse r
+       rangeEqLit src tok.start tok.stop "ObjectInverseOf" then
+      let (_, st) ← nextTok src len st
+      let (_, st) ← expectLParen src len st
+      let (r, st) ← parseIRI src len st
+      let (_, st) ← expectRParen src len st
+      return (.inverse r, st)
     else
-      return .named (← parseIRI)
-  | none => return .named (← parseIRI)
+      let (r, st) ← parseIRI src len st
+      return (.named r, st)
+  | none =>
+    let (r, st) ← parseIRI src len st
+    return (.named r, st)
 
 private partial def skipBalanced : Parser Unit := do
   expectLParen
@@ -477,190 +495,251 @@ private def foldClassUnite : List ClassExpr → ClassExpr
   | [c] => c
   | c :: cs => .union c (foldClassUnite cs)
 
-private partial def parseDataRange : Parser DataRange := do
-  match ← peek with
+private partial def parseDataRange : Parser DataRange := fun src len st => do
+  let (tok?, st) ← peek src len st
+  match tok? with
   | some tok =>
     if tok.kind == .ident && !tok.hasEsc then
-      let s ← getSrc
-      let st := tok.start
+      let s0 := tok.start
       let en := tok.stop
-      if byteAt s st == 0x44 then -- 'D'
-        if rangeEqLit s st en "DataIntersectionOf" then
-          let _ ← nextTok; expectLParen
-          let ds ← parseManyUntilRParen parseDataRange
-          return foldDataIntersect ds
-        if rangeEqLit s st en "DataUnionOf" then
-          let _ ← nextTok; expectLParen
-          let ds ← parseManyUntilRParen parseDataRange
-          return foldDataUnite ds
-        if rangeEqLit s st en "DataComplementOf" then
-          let _ ← nextTok; expectLParen
-          let d ← parseDataRange; expectRParen
-          return .complement d
-        if rangeEqLit s st en "DataOneOf" then
-          let _ ← nextTok; expectLParen
-          let ls ← parseManyUntilRParen parseLiteral
-          return .oneOf ls
-        if rangeEqLit s st en "DatatypeRestriction" then
-          let _ ← nextTok; expectLParen
-          let dt ← parseIRI
-          let fs ← parseManyUntilRParen do
+      if byteAt src s0 == 0x44 then -- 'D'
+        if rangeEqLit src s0 en "DataIntersectionOf" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (ds, st) ← parseManyUntilRParen parseDataRange src len st
+          return (foldDataIntersect ds, st)
+        if rangeEqLit src s0 en "DataUnionOf" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (ds, st) ← parseManyUntilRParen parseDataRange src len st
+          return (foldDataUnite ds, st)
+        if rangeEqLit src s0 en "DataComplementOf" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (d, st) ← parseDataRange src len st
+          let (_, st) ← expectRParen src len st
+          return (.complement d, st)
+        if rangeEqLit src s0 en "DataOneOf" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (ls, st) ← parseManyUntilRParen parseLiteral src len st
+          return (.oneOf ls, st)
+        if rangeEqLit src s0 en "DatatypeRestriction" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (dt, st) ← parseIRI src len st
+          let (fs, st) ← parseManyUntilRParen (do
             let f ← parseIRI
             let b ← parseLiteral
-            return ⟨f, b⟩
-          return .restriction dt fs
-    return .datatype (← parseIRI)
-  | none => return .datatype (← parseIRI)
+            return ⟨f, b⟩) src len st
+          return (.restriction dt fs, st)
+    let (iri, st) ← parseIRI src len st
+    return (.datatype iri, st)
+  | none =>
+    let (iri, st) ← parseIRI src len st
+    return (.datatype iri, st)
 
-private partial def parseClassExpr : Parser ClassExpr := do
-  match ← peek with
+private partial def parseClassExpr : Parser ClassExpr := fun src len st => do
+  let (tok?, st) ← peek src len st
+  match tok? with
   | some tok =>
     if tok.kind == .iri then
-      let _ ← nextTok
-      return .named (← internSlice tok)
+      let (_, st) ← nextTok src len st
+      let (iri, st) ← internSlice tok src len st
+      return (.named iri, st)
     if tok.kind == .ident && !tok.hasEsc then
-      let s ← getSrc
-      let st := tok.start
+      let s0 := tok.start
       let en := tok.stop
-      let b0 := byteAt s st
+      let b0 := byteAt src s0
       if b0 == 0x4F then -- 'O'
-        if rangeEqLit s st en "ObjectSomeValuesFrom" then
-          let _ ← nextTok; expectLParen
-          let r ← parseObjProp; let c ← parseClassExpr; expectRParen
-          return .objectSome r c
-        if rangeEqLit s st en "ObjectIntersectionOf" then
-          let _ ← nextTok; expectLParen
-          let cs ← parseManyUntilRParen parseClassExpr
-          return foldClassIntersect cs
-        if rangeEqLit s st en "ObjectAllValuesFrom" then
-          let _ ← nextTok; expectLParen
-          let r ← parseObjProp; let c ← parseClassExpr; expectRParen
-          return .objectAll r c
-        if rangeEqLit s st en "ObjectUnionOf" then
-          let _ ← nextTok; expectLParen
-          let cs ← parseManyUntilRParen parseClassExpr
-          return foldClassUnite cs
-        if rangeEqLit s st en "ObjectComplementOf" then
-          let _ ← nextTok; expectLParen
-          let c ← parseClassExpr; expectRParen
-          return .complement c
-        if rangeEqLit s st en "ObjectOneOf" then
-          let _ ← nextTok; expectLParen
-          let inds ← parseManyUntilRParen parseIndividual
-          return .oneOf inds
-        if rangeEqLit s st en "ObjectHasValue" then
-          let _ ← nextTok; expectLParen
-          let r ← parseObjProp; let a ← parseIndividual; expectRParen
-          return .objectValue r a
-        if rangeEqLit s st en "ObjectHasSelf" then
-          let _ ← nextTok; expectLParen
-          let r ← parseObjProp; expectRParen
-          return .objectSelf r
-        if rangeEqLit s st en "ObjectMinCardinality" then
-          let _ ← nextTok; expectLParen
-          let n ← parseNat; let r ← parseObjProp
-          let c ← if ← peekIsRParen then pure (.named thing) else parseClassExpr
-          expectRParen
-          return .objectMin n r c
-        if rangeEqLit s st en "ObjectMaxCardinality" then
-          let _ ← nextTok; expectLParen
-          let n ← parseNat; let r ← parseObjProp
-          let c ← if ← peekIsRParen then pure (.named thing) else parseClassExpr
-          expectRParen
-          return .objectMax n r c
-        if rangeEqLit s st en "ObjectExactCardinality" then
-          let _ ← nextTok; expectLParen
-          let n ← parseNat; let r ← parseObjProp
-          let c ← if ← peekIsRParen then pure (.named thing) else parseClassExpr
-          expectRParen
-          return .objectExact n r c
+        if rangeEqLit src s0 en "ObjectSomeValuesFrom" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (r, st) ← parseObjProp src len st
+          let (c, st) ← parseClassExpr src len st
+          let (_, st) ← expectRParen src len st
+          return (.objectSome r c, st)
+        if rangeEqLit src s0 en "ObjectIntersectionOf" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (cs, st) ← parseManyUntilRParen parseClassExpr src len st
+          return (foldClassIntersect cs, st)
+        if rangeEqLit src s0 en "ObjectAllValuesFrom" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (r, st) ← parseObjProp src len st
+          let (c, st) ← parseClassExpr src len st
+          let (_, st) ← expectRParen src len st
+          return (.objectAll r c, st)
+        if rangeEqLit src s0 en "ObjectUnionOf" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (cs, st) ← parseManyUntilRParen parseClassExpr src len st
+          return (foldClassUnite cs, st)
+        if rangeEqLit src s0 en "ObjectComplementOf" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (c, st) ← parseClassExpr src len st
+          let (_, st) ← expectRParen src len st
+          return (.complement c, st)
+        if rangeEqLit src s0 en "ObjectOneOf" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (inds, st) ← parseManyUntilRParen parseIndividual src len st
+          return (.oneOf inds, st)
+        if rangeEqLit src s0 en "ObjectHasValue" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (r, st) ← parseObjProp src len st
+          let (a, st) ← parseIndividual src len st
+          let (_, st) ← expectRParen src len st
+          return (.objectValue r a, st)
+        if rangeEqLit src s0 en "ObjectHasSelf" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (r, st) ← parseObjProp src len st
+          let (_, st) ← expectRParen src len st
+          return (.objectSelf r, st)
+        if rangeEqLit src s0 en "ObjectMinCardinality" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (n, st) ← parseNat src len st
+          let (r, st) ← parseObjProp src len st
+          let (isRP, st) ← peekIsRParen src len st
+          let (c, st) ← if isRP then pure (.named thing, st) else parseClassExpr src len st
+          let (_, st) ← expectRParen src len st
+          return (.objectMin n r c, st)
+        if rangeEqLit src s0 en "ObjectMaxCardinality" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (n, st) ← parseNat src len st
+          let (r, st) ← parseObjProp src len st
+          let (isRP, st) ← peekIsRParen src len st
+          let (c, st) ← if isRP then pure (.named thing, st) else parseClassExpr src len st
+          let (_, st) ← expectRParen src len st
+          return (.objectMax n r c, st)
+        if rangeEqLit src s0 en "ObjectExactCardinality" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (n, st) ← parseNat src len st
+          let (r, st) ← parseObjProp src len st
+          let (isRP, st) ← peekIsRParen src len st
+          let (c, st) ← if isRP then pure (.named thing, st) else parseClassExpr src len st
+          let (_, st) ← expectRParen src len st
+          return (.objectExact n r c, st)
       else if b0 == 0x44 then -- 'D'
-        if rangeEqLit s st en "DataSomeValuesFrom" then
-          let _ ← nextTok; expectLParen
-          let dp ← parseIRI; let d ← parseDataRange; expectRParen
-          return .dataSome dp d
-        if rangeEqLit s st en "DataAllValuesFrom" then
-          let _ ← nextTok; expectLParen
-          let dp ← parseIRI; let d ← parseDataRange; expectRParen
-          return .dataAll dp d
-        if rangeEqLit s st en "DataHasValue" then
-          let _ ← nextTok; expectLParen
-          let dp ← parseIRI; let l ← parseLiteral; expectRParen
-          return .dataValue dp l
-        if rangeEqLit s st en "DataMinCardinality" then
-          let _ ← nextTok; expectLParen
-          let n ← parseNat; let dp ← parseIRI
-          let d ← if ← peekIsRParen then pure (.datatype literalDatatype) else parseDataRange
-          expectRParen
-          return .dataMin n dp d
-        if rangeEqLit s st en "DataMaxCardinality" then
-          let _ ← nextTok; expectLParen
-          let n ← parseNat; let dp ← parseIRI
-          let d ← if ← peekIsRParen then pure (.datatype literalDatatype) else parseDataRange
-          expectRParen
-          return .dataMax n dp d
-        if rangeEqLit s st en "DataExactCardinality" then
-          let _ ← nextTok; expectLParen
-          let n ← parseNat; let dp ← parseIRI
-          let d ← if ← peekIsRParen then pure (.datatype literalDatatype) else parseDataRange
-          expectRParen
-          return .dataExact n dp d
-    return .named (← parseIRI)
-  | none => return .named (← parseIRI)
+        if rangeEqLit src s0 en "DataSomeValuesFrom" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (dp, st) ← parseIRI src len st
+          let (d, st) ← parseDataRange src len st
+          let (_, st) ← expectRParen src len st
+          return (.dataSome dp d, st)
+        if rangeEqLit src s0 en "DataAllValuesFrom" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (dp, st) ← parseIRI src len st
+          let (d, st) ← parseDataRange src len st
+          let (_, st) ← expectRParen src len st
+          return (.dataAll dp d, st)
+        if rangeEqLit src s0 en "DataHasValue" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (dp, st) ← parseIRI src len st
+          let (l, st) ← parseLiteral src len st
+          let (_, st) ← expectRParen src len st
+          return (.dataValue dp l, st)
+        if rangeEqLit src s0 en "DataMinCardinality" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (n, st) ← parseNat src len st
+          let (dp, st) ← parseIRI src len st
+          let (isRP, st) ← peekIsRParen src len st
+          let (d, st) ← if isRP then pure (.datatype literalDatatype, st) else parseDataRange src len st
+          let (_, st) ← expectRParen src len st
+          return (.dataMin n dp d, st)
+        if rangeEqLit src s0 en "DataMaxCardinality" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (n, st) ← parseNat src len st
+          let (dp, st) ← parseIRI src len st
+          let (isRP, st) ← peekIsRParen src len st
+          let (d, st) ← if isRP then pure (.datatype literalDatatype, st) else parseDataRange src len st
+          let (_, st) ← expectRParen src len st
+          return (.dataMax n dp d, st)
+        if rangeEqLit src s0 en "DataExactCardinality" then
+          let (_, st) ← nextTok src len st
+          let (_, st) ← expectLParen src len st
+          let (n, st) ← parseNat src len st
+          let (dp, st) ← parseIRI src len st
+          let (isRP, st) ← peekIsRParen src len st
+          let (d, st) ← if isRP then pure (.datatype literalDatatype, st) else parseDataRange src len st
+          let (_, st) ← expectRParen src len st
+          return (.dataExact n dp d, st)
+    let (iri, st) ← parseIRI src len st
+    return (.named iri, st)
+  | none =>
+    let (iri, st) ← parseIRI src len st
+    return (.named iri, st)
 
-private def parseAnnotationSubject : Parser AnnotationSubject := do
-  let tok ← nextTok
+private def parseAnnotationSubject : Parser AnnotationSubject := fun src len st => do
+  let (tok, st) ← nextTok src len st
   match tok.kind with
-  | .iri => return .iri (← internSlice tok)
+  | .iri =>
+    let (iri, st) ← internSlice tok src len st
+    return (.iri iri, st)
   | .ident =>
-    let s ← getSrc
-    if isBNodeIdent s tok then
-      let doc ← getDocId
-      let full := decodeIdent s tok
-      return .anonymous doc (rawExtract full 2 full.utf8ByteSize)
+    if isBNodeIdent src tok then
+      let full := decodeIdent src tok
+      return (.anonymous st.docId (rawExtract full 2 full.utf8ByteSize), st)
     else
-      return .iri (← expandIRITok tok)
-  | _ => throw s!"expected annotation subject (IRI or anonymous individual), got {tokRepr (← getSrc) tok}"
+      let (iri, st) ← expandIRITok tok src len st
+      return (.iri iri, st)
+  | _ => throw s!"expected annotation subject (IRI or anonymous individual), got {tokRepr src tok}"
 
-private def parseAnnotationValue : Parser AnnotationValue := do
-  match ← peek with
+private def parseAnnotationValue : Parser AnnotationValue := fun src len st => do
+  let (tok?, st) ← peek src len st
+  match tok? with
   | some tok =>
-    if tok.kind == .str then return .literal (← parseLiteral)
+    if tok.kind == .str then
+      let (l, st) ← parseLiteral src len st
+      return (.literal l, st)
   | none => pure ()
-  let tok ← nextTok
+  let (tok, st) ← nextTok src len st
   match tok.kind with
-  | .iri => return .iri (← internSlice tok)
+  | .iri =>
+    let (iri, st) ← internSlice tok src len st
+    return (.iri iri, st)
   | .ident =>
-    let s ← getSrc
-    if isBNodeIdent s tok then
-      let doc ← getDocId
-      let full := decodeIdent s tok
-      return .anonymous doc (rawExtract full 2 full.utf8ByteSize)
+    if isBNodeIdent src tok then
+      let full := decodeIdent src tok
+      return (.anonymous st.docId (rawExtract full 2 full.utf8ByteSize), st)
     else
-      return .iri (← expandIRITok tok)
-  | _ => throw s!"expected annotation value (IRI, anonymous individual, or literal), got {tokRepr (← getSrc) tok}"
+      let (iri, st) ← expandIRITok tok src len st
+      return (.iri iri, st)
+  | _ => throw s!"expected annotation value (IRI, anonymous individual, or literal), got {tokRepr src tok}"
 
-private def parseEntityDecl : Parser EntityDecl := do
-  expectLParen; skipAnnotations
-  let tok ← nextTok
-  let s ← getSrc
+private def parseEntityDecl : Parser EntityDecl := fun src len st => do
+  let (_, st) ← expectLParen src len st
+  let (_, st) ← skipAnnotations src len st
+  let (tok, st) ← nextTok src len st
   let kind ←
     if tok.kind == .ident && !tok.hasEsc then
-      let st := tok.start; let en := tok.stop
-      if rangeEqLit s st en "Class" then pure EntityKind.cls
-      else if rangeEqLit s st en "ObjectProperty" then pure EntityKind.objectProperty
-      else if rangeEqLit s st en "NamedIndividual" then pure EntityKind.namedIndividual
-      else if rangeEqLit s st en "AnnotationProperty" then pure EntityKind.annotationProperty
-      else if rangeEqLit s st en "DataProperty" then pure EntityKind.dataProperty
-      else if rangeEqLit s st en "Datatype" then pure EntityKind.datatype
-      else throw s!"expected entity declaration kind (Class, Datatype, ObjectProperty, DataProperty, AnnotationProperty, NamedIndividual), got {tokRepr s tok}"
+      let s0 := tok.start; let en := tok.stop
+      if rangeEqLit src s0 en "Class" then pure EntityKind.cls
+      else if rangeEqLit src s0 en "ObjectProperty" then pure EntityKind.objectProperty
+      else if rangeEqLit src s0 en "NamedIndividual" then pure EntityKind.namedIndividual
+      else if rangeEqLit src s0 en "AnnotationProperty" then pure EntityKind.annotationProperty
+      else if rangeEqLit src s0 en "DataProperty" then pure EntityKind.dataProperty
+      else if rangeEqLit src s0 en "Datatype" then pure EntityKind.datatype
+      else throw s!"expected entity declaration kind (Class, Datatype, ObjectProperty, DataProperty, AnnotationProperty, NamedIndividual), got {tokRepr src tok}"
     else
-      throw s!"expected entity declaration kind (Class, Datatype, ObjectProperty, DataProperty, AnnotationProperty, NamedIndividual), got {tokRepr s tok}"
-  expectLParen
-  let iri ← parseIRI
-  expectRParen
-  expectRParen
-  return ⟨kind, iri⟩
+      throw s!"expected entity declaration kind (Class, Datatype, ObjectProperty, DataProperty, AnnotationProperty, NamedIndividual), got {tokRepr src tok}"
+  let (_, st) ← expectLParen src len st
+  let (iri, st) ← parseIRI src len st
+  let (_, st) ← expectRParen src len st
+  let (_, st) ← expectRParen src len st
+  return (⟨kind, iri⟩, st)
 
 private def parseSWRLIArg : Parser SWRL.IArg := do
   if ← peekIsKw "Variable" then
@@ -680,74 +759,73 @@ private def parseSWRLDArg : Parser SWRL.DArg := do
   else
     return .lit (← parseLiteral)
 
-private def parseSWRLAtom : Parser SWRL.SWRLAtom := do
-  let tok ← nextTok
-  let s ← getSrc
+private def parseSWRLAtom : Parser SWRL.SWRLAtom := fun src len st => do
+  let (tok, st) ← nextTok src len st
   if tok.kind == .ident && !tok.hasEsc then
-    let st := tok.start; let en := tok.stop
-    if rangeEqLit s st en "ClassAtom" then
-      expectLParen
-      let c ← parseClassExpr
-      let a ← parseSWRLIArg
-      expectRParen
-      return .classAtom c a
-    if rangeEqLit s st en "DataRangeAtom" then
-      expectLParen
-      let dr ← parseDataRange
-      let a ← parseSWRLDArg
-      expectRParen
-      return .dataRangeAtom dr a
-    if rangeEqLit s st en "ObjectPropertyAtom" then
-      expectLParen
-      let r ← parseObjProp
-      let a1 ← parseSWRLIArg
-      let a2 ← parseSWRLIArg
-      expectRParen
-      return .objectPropertyAtom r a1 a2
-    if rangeEqLit s st en "DataPropertyAtom" then
-      expectLParen
-      let p ← parseIRI
-      let a1 ← parseSWRLIArg
-      let a2 ← parseSWRLDArg
-      expectRParen
-      return .dataPropertyAtom p a1 a2
-    if rangeEqLit s st en "SameIndividualAtom" then
-      expectLParen
-      let a1 ← parseSWRLIArg
-      let a2 ← parseSWRLIArg
-      expectRParen
-      return .sameIndividualAtom a1 a2
-    if rangeEqLit s st en "DifferentIndividualsAtom" then
-      expectLParen
-      let a1 ← parseSWRLIArg
-      let a2 ← parseSWRLIArg
-      expectRParen
-      return .differentIndividualsAtom a1 a2
-    if rangeEqLit s st en "BuiltInAtom" then
-      expectLParen
-      let b ← parseIRI
-      let args ← parseManyUntilRParen parseSWRLDArg
-      return .builtinAtom b args
+    let s0 := tok.start; let en := tok.stop
+    if rangeEqLit src s0 en "ClassAtom" then
+      let (_, st) ← expectLParen src len st
+      let (c, st) ← parseClassExpr src len st
+      let (a, st) ← parseSWRLIArg src len st
+      let (_, st) ← expectRParen src len st
+      return (.classAtom c a, st)
+    if rangeEqLit src s0 en "DataRangeAtom" then
+      let (_, st) ← expectLParen src len st
+      let (dr, st) ← parseDataRange src len st
+      let (a, st) ← parseSWRLDArg src len st
+      let (_, st) ← expectRParen src len st
+      return (.dataRangeAtom dr a, st)
+    if rangeEqLit src s0 en "ObjectPropertyAtom" then
+      let (_, st) ← expectLParen src len st
+      let (r, st) ← parseObjProp src len st
+      let (a1, st) ← parseSWRLIArg src len st
+      let (a2, st) ← parseSWRLIArg src len st
+      let (_, st) ← expectRParen src len st
+      return (.objectPropertyAtom r a1 a2, st)
+    if rangeEqLit src s0 en "DataPropertyAtom" then
+      let (_, st) ← expectLParen src len st
+      let (p, st) ← parseIRI src len st
+      let (a1, st) ← parseSWRLIArg src len st
+      let (a2, st) ← parseSWRLDArg src len st
+      let (_, st) ← expectRParen src len st
+      return (.dataPropertyAtom p a1 a2, st)
+    if rangeEqLit src s0 en "SameIndividualAtom" then
+      let (_, st) ← expectLParen src len st
+      let (a1, st) ← parseSWRLIArg src len st
+      let (a2, st) ← parseSWRLIArg src len st
+      let (_, st) ← expectRParen src len st
+      return (.sameIndividualAtom a1 a2, st)
+    if rangeEqLit src s0 en "DifferentIndividualsAtom" then
+      let (_, st) ← expectLParen src len st
+      let (a1, st) ← parseSWRLIArg src len st
+      let (a2, st) ← parseSWRLIArg src len st
+      let (_, st) ← expectRParen src len st
+      return (.differentIndividualsAtom a1 a2, st)
+    if rangeEqLit src s0 en "BuiltInAtom" then
+      let (_, st) ← expectLParen src len st
+      let (b, st) ← parseIRI src len st
+      let (args, st) ← parseManyUntilRParen parseSWRLDArg src len st
+      return (.builtinAtom b args, st)
   if tok.kind == .ident then
-    throw s!"unsupported SWRL atom keyword: {decodeIdent s tok}"
+    throw s!"unsupported SWRL atom keyword: {decodeIdent src tok}"
   else
-    throw s!"expected SWRL atom keyword, got {tokRepr s tok}"
+    throw s!"expected SWRL atom keyword, got {tokRepr src tok}"
 
-private def parseSWRLRule : Parser SWRL.SWRLRule := do
-  expectLParen; skipAnnotations
-  let btok ← nextTok
-  let s ← getSrc
-  if !(btok.kind == .ident && !btok.hasEsc && rangeEqLit s btok.start btok.stop "Body") then
-    throw s!"expected 'Body' in DLSafeRule, got {tokRepr s btok}"
-  expectLParen
-  let body ← parseManyUntilRParen parseSWRLAtom
-  let htok ← nextTok
-  if !(htok.kind == .ident && !htok.hasEsc && rangeEqLit s htok.start htok.stop "Head") then
-    throw s!"expected 'Head' in DLSafeRule, got {tokRepr s htok}"
-  expectLParen
-  let head ← parseManyUntilRParen parseSWRLAtom
-  expectRParen
-  return { body, head }
+private def parseSWRLRule : Parser SWRL.SWRLRule := fun src len st => do
+  let (_, st) ← expectLParen src len st
+  let (_, st) ← skipAnnotations src len st
+  let (btok, st) ← nextTok src len st
+  if !(btok.kind == .ident && !btok.hasEsc && rangeEqLit src btok.start btok.stop "Body") then
+    throw s!"expected 'Body' in DLSafeRule, got {tokRepr src btok}"
+  let (_, st) ← expectLParen src len st
+  let (body, st) ← parseManyUntilRParen parseSWRLAtom src len st
+  let (htok, st) ← nextTok src len st
+  if !(htok.kind == .ident && !htok.hasEsc && rangeEqLit src htok.start htok.stop "Head") then
+    throw s!"expected 'Head' in DLSafeRule, got {tokRepr src htok}"
+  let (_, st) ← expectLParen src len st
+  let (head, st) ← parseManyUntilRParen parseSWRLAtom src len st
+  let (_, st) ← expectRParen src len st
+  return ({ body, head }, st)
 
 private inductive ParsedItem where
   | logical (ax : Axiom)
@@ -756,215 +834,306 @@ private inductive ParsedItem where
   | rule (r : SWRL.SWRLRule)
   | ontAnnot
 
-private partial def parseItem : Parser ParsedItem := do
-  let tok ← nextTok
-  let s ← getSrc
+private partial def parseItem : Parser ParsedItem := fun src len st => do
+  let (tok, st) ← nextTok src len st
   if tok.kind == .ident && !tok.hasEsc then
-    let st := tok.start; let en := tok.stop
+    let s0 := tok.start; let en := tok.stop
     -- Hot path first: SubClassOf, Declaration, AnnotationAssertion, EquivalentClasses
-    if rangeEqLit s st en "SubClassOf" then
-      expectLParen; skipAnnotations
-      let a ← parseClassExpr; let b ← parseClassExpr; expectRParen
-      return .logical (.subClassOf a b)
-    if rangeEqLit s st en "Declaration" then
-      return .decl (← parseEntityDecl)
-    if rangeEqLit s st en "AnnotationAssertion" then
-      expectLParen; skipAnnotations
-      let prop ← parseIRI
-      let subj ← parseAnnotationSubject
-      let val ← parseAnnotationValue
-      expectRParen
-      return .annot (.assertion prop subj val)
-    if rangeEqLit s st en "EquivalentClasses" then
-      expectLParen; skipAnnotations
-      let cs ← parseManyUntilRParen parseClassExpr
-      return .logical (.equivalentClasses cs)
-    if rangeEqLit s st en "DisjointClasses" then
-      expectLParen; skipAnnotations
-      let cs ← parseManyUntilRParen parseClassExpr
-      return .logical (.disjointClasses cs)
-    if rangeEqLit s st en "ClassAssertion" then
-      expectLParen; skipAnnotations
-      let c ← parseClassExpr; let a ← parseIndividual; expectRParen
-      return .logical (.classAssertion c a)
-    if rangeEqLit s st en "ObjectPropertyAssertion" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; let a ← parseIndividual; let b ← parseIndividual; expectRParen
-      return .logical (.objectAssertion r a b)
-    if rangeEqLit s st en "DataPropertyAssertion" then
-      expectLParen; skipAnnotations
-      let dp ← parseIRI; let a ← parseIndividual; let l ← parseLiteral; expectRParen
-      return .logical (.dataAssertion dp a l)
-    if rangeEqLit s st en "Annotation" then
-      skipBalanced; return .ontAnnot
-    if rangeEqLit s st en "SubObjectPropertyOf" then
-      expectLParen; skipAnnotations
-      if ← peekIsKw "ObjectPropertyChain" then
-        let _ ← nextTok; expectLParen
-        let rs ← parseManyUntilRParen parseObjProp
-        let sup ← parseObjProp; expectRParen
-        return .logical (.subObjectPropertyChain rs sup)
+    if rangeEqLit src s0 en "SubClassOf" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (a, st) ← parseClassExpr src len st
+      let (b, st) ← parseClassExpr src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.subClassOf a b), st)
+    if rangeEqLit src s0 en "Declaration" then
+      let (d, st) ← parseEntityDecl src len st
+      return (.decl d, st)
+    if rangeEqLit src s0 en "AnnotationAssertion" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (prop, st) ← parseIRI src len st
+      let (subj, st) ← parseAnnotationSubject src len st
+      let (val, st) ← parseAnnotationValue src len st
+      let (_, st) ← expectRParen src len st
+      return (.annot (.assertion prop subj val), st)
+    if rangeEqLit src s0 en "EquivalentClasses" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (cs, st) ← parseManyUntilRParen parseClassExpr src len st
+      return (.logical (.equivalentClasses cs), st)
+    if rangeEqLit src s0 en "DisjointClasses" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (cs, st) ← parseManyUntilRParen parseClassExpr src len st
+      return (.logical (.disjointClasses cs), st)
+    if rangeEqLit src s0 en "ClassAssertion" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (c, st) ← parseClassExpr src len st
+      let (a, st) ← parseIndividual src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.classAssertion c a), st)
+    if rangeEqLit src s0 en "ObjectPropertyAssertion" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (a, st) ← parseIndividual src len st
+      let (b, st) ← parseIndividual src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.objectAssertion r a b), st)
+    if rangeEqLit src s0 en "DataPropertyAssertion" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (dp, st) ← parseIRI src len st
+      let (a, st) ← parseIndividual src len st
+      let (l, st) ← parseLiteral src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.dataAssertion dp a l), st)
+    if rangeEqLit src s0 en "Annotation" then
+      let (_, st) ← skipBalanced src len st
+      return (.ontAnnot, st)
+    if rangeEqLit src s0 en "SubObjectPropertyOf" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (isChain, st) ← peekIsKw "ObjectPropertyChain" src len st
+      if isChain then
+        let (_, st) ← nextTok src len st
+        let (_, st) ← expectLParen src len st
+        let (rs, st) ← parseManyUntilRParen parseObjProp src len st
+        let (sup, st) ← parseObjProp src len st
+        let (_, st) ← expectRParen src len st
+        return (.logical (.subObjectPropertyChain rs sup), st)
       else
-        let r ← parseObjProp; let s' ← parseObjProp; expectRParen
-        return .logical (.subObjectProperty r s')
-    if rangeEqLit s st en "ObjectPropertyDomain" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; let c ← parseClassExpr; expectRParen
-      return .logical (.objectPropertyDomain r c)
-    if rangeEqLit s st en "ObjectPropertyRange" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; let c ← parseClassExpr; expectRParen
-      return .logical (.objectPropertyRange r c)
-    if rangeEqLit s st en "SubAnnotationPropertyOf" then
-      expectLParen; skipAnnotations
-      let sub ← parseIRI; let sup ← parseIRI; expectRParen
-      return .annot (.subProperty sub sup)
-    if rangeEqLit s st en "AnnotationPropertyDomain" then
-      expectLParen; skipAnnotations
-      let prop ← parseIRI; let dom ← parseIRI; expectRParen
-      return .annot (.domain prop dom)
-    if rangeEqLit s st en "AnnotationPropertyRange" then
-      expectLParen; skipAnnotations
-      let prop ← parseIRI; let rng ← parseIRI; expectRParen
-      return .annot (.range prop rng)
-    if rangeEqLit s st en "DisjointUnion" then
-      expectLParen; skipAnnotations
-      let h ← parseIRI
-      let cs ← parseManyUntilRParen parseClassExpr
-      return .logical (.disjointUnion h cs)
-    if rangeEqLit s st en "EquivalentObjectProperties" then
-      expectLParen; skipAnnotations
-      let rs ← parseManyUntilRParen parseObjProp
-      return .logical (.equivalentObjectProperties rs)
-    if rangeEqLit s st en "DisjointObjectProperties" then
-      expectLParen; skipAnnotations
-      let rs ← parseManyUntilRParen parseObjProp
-      return .logical (.disjointObjectProperties rs)
-    if rangeEqLit s st en "InverseObjectProperties" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; let s' ← parseObjProp; expectRParen
-      return .logical (.inverseObjectProperties r s')
-    if rangeEqLit s st en "FunctionalObjectProperty" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; expectRParen
-      return .logical (.functionalObjectProperty r)
-    if rangeEqLit s st en "InverseFunctionalObjectProperty" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; expectRParen
-      return .logical (.inverseFunctionalObjectProperty r)
-    if rangeEqLit s st en "ReflexiveObjectProperty" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; expectRParen
-      return .logical (.reflexiveObjectProperty r)
-    if rangeEqLit s st en "IrreflexiveObjectProperty" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; expectRParen
-      return .logical (.irreflexiveObjectProperty r)
-    if rangeEqLit s st en "SymmetricObjectProperty" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; expectRParen
-      return .logical (.symmetricObjectProperty r)
-    if rangeEqLit s st en "AsymmetricObjectProperty" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; expectRParen
-      return .logical (.asymmetricObjectProperty r)
-    if rangeEqLit s st en "TransitiveObjectProperty" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; expectRParen
-      return .logical (.transitiveObjectProperty r)
-    if rangeEqLit s st en "SubDataPropertyOf" then
-      expectLParen; skipAnnotations
-      let r ← parseIRI; let s' ← parseIRI; expectRParen
-      return .logical (.subDataProperty r s')
-    if rangeEqLit s st en "EquivalentDataProperties" then
-      expectLParen; skipAnnotations
-      let ds ← parseManyUntilRParen parseIRI
-      return .logical (.equivalentDataProperties ds)
-    if rangeEqLit s st en "DisjointDataProperties" then
-      expectLParen; skipAnnotations
-      let ds ← parseManyUntilRParen parseIRI
-      return .logical (.disjointDataProperties ds)
-    if rangeEqLit s st en "DataPropertyDomain" then
-      expectLParen; skipAnnotations
-      let dp ← parseIRI; let c ← parseClassExpr; expectRParen
-      return .logical (.dataPropertyDomain dp c)
-    if rangeEqLit s st en "DataPropertyRange" then
-      expectLParen; skipAnnotations
-      let dp ← parseIRI; let d ← parseDataRange; expectRParen
-      return .logical (.dataPropertyRange dp d)
-    if rangeEqLit s st en "FunctionalDataProperty" then
-      expectLParen; skipAnnotations
-      let dp ← parseIRI; expectRParen
-      return .logical (.functionalDataProperty dp)
-    if rangeEqLit s st en "DatatypeDefinition" then
-      expectLParen; skipAnnotations
-      let dt ← parseIRI; let d ← parseDataRange; expectRParen
-      return .logical (.datatypeDefinition dt d)
-    if rangeEqLit s st en "HasKey" then
-      expectLParen; skipAnnotations
-      let c ← parseClassExpr
-      expectLParen
-      let os ← parseManyUntilRParen parseObjProp
-      expectLParen
-      let ds ← parseManyUntilRParen parseIRI
-      expectRParen
-      return .logical (.hasKey c os ds)
-    if rangeEqLit s st en "SameIndividual" then
-      expectLParen; skipAnnotations
-      let inds ← parseManyUntilRParen parseIndividual
-      return .logical (.sameIndividuals inds)
-    if rangeEqLit s st en "DifferentIndividuals" then
-      expectLParen; skipAnnotations
-      let inds ← parseManyUntilRParen parseIndividual
-      return .logical (.differentIndividuals inds)
-    if rangeEqLit s st en "NegativeObjectPropertyAssertion" then
-      expectLParen; skipAnnotations
-      let r ← parseObjProp; let a ← parseIndividual; let b ← parseIndividual; expectRParen
-      return .logical (.negativeObjectAssertion r a b)
-    if rangeEqLit s st en "NegativeDataPropertyAssertion" then
-      expectLParen; skipAnnotations
-      let dp ← parseIRI; let a ← parseIndividual; let l ← parseLiteral; expectRParen
-      return .logical (.negativeDataAssertion dp a l)
-    if rangeEqLit s st en "DLSafeRule" then
-      return .rule (← parseSWRLRule)
+        let (r, st) ← parseObjProp src len st
+        let (s', st) ← parseObjProp src len st
+        let (_, st) ← expectRParen src len st
+        return (.logical (.subObjectProperty r s'), st)
+    if rangeEqLit src s0 en "ObjectPropertyDomain" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (c, st) ← parseClassExpr src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.objectPropertyDomain r c), st)
+    if rangeEqLit src s0 en "ObjectPropertyRange" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (c, st) ← parseClassExpr src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.objectPropertyRange r c), st)
+    if rangeEqLit src s0 en "SubAnnotationPropertyOf" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (sub, st) ← parseIRI src len st
+      let (sup, st) ← parseIRI src len st
+      let (_, st) ← expectRParen src len st
+      return (.annot (.subProperty sub sup), st)
+    if rangeEqLit src s0 en "AnnotationPropertyDomain" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (prop, st) ← parseIRI src len st
+      let (dom, st) ← parseIRI src len st
+      let (_, st) ← expectRParen src len st
+      return (.annot (.domain prop dom), st)
+    if rangeEqLit src s0 en "AnnotationPropertyRange" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (prop, st) ← parseIRI src len st
+      let (rng, st) ← parseIRI src len st
+      let (_, st) ← expectRParen src len st
+      return (.annot (.range prop rng), st)
+    if rangeEqLit src s0 en "DisjointUnion" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (h, st) ← parseIRI src len st
+      let (cs, st) ← parseManyUntilRParen parseClassExpr src len st
+      return (.logical (.disjointUnion h cs), st)
+    if rangeEqLit src s0 en "EquivalentObjectProperties" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (rs, st) ← parseManyUntilRParen parseObjProp src len st
+      return (.logical (.equivalentObjectProperties rs), st)
+    if rangeEqLit src s0 en "DisjointObjectProperties" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (rs, st) ← parseManyUntilRParen parseObjProp src len st
+      return (.logical (.disjointObjectProperties rs), st)
+    if rangeEqLit src s0 en "InverseObjectProperties" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (s', st) ← parseObjProp src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.inverseObjectProperties r s'), st)
+    if rangeEqLit src s0 en "FunctionalObjectProperty" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.functionalObjectProperty r), st)
+    if rangeEqLit src s0 en "InverseFunctionalObjectProperty" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.inverseFunctionalObjectProperty r), st)
+    if rangeEqLit src s0 en "ReflexiveObjectProperty" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.reflexiveObjectProperty r), st)
+    if rangeEqLit src s0 en "IrreflexiveObjectProperty" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.irreflexiveObjectProperty r), st)
+    if rangeEqLit src s0 en "SymmetricObjectProperty" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.symmetricObjectProperty r), st)
+    if rangeEqLit src s0 en "AsymmetricObjectProperty" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.asymmetricObjectProperty r), st)
+    if rangeEqLit src s0 en "TransitiveObjectProperty" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.transitiveObjectProperty r), st)
+    if rangeEqLit src s0 en "SubDataPropertyOf" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseIRI src len st
+      let (s', st) ← parseIRI src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.subDataProperty r s'), st)
+    if rangeEqLit src s0 en "EquivalentDataProperties" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (ds, st) ← parseManyUntilRParen parseIRI src len st
+      return (.logical (.equivalentDataProperties ds), st)
+    if rangeEqLit src s0 en "DisjointDataProperties" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (ds, st) ← parseManyUntilRParen parseIRI src len st
+      return (.logical (.disjointDataProperties ds), st)
+    if rangeEqLit src s0 en "DataPropertyDomain" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (dp, st) ← parseIRI src len st
+      let (c, st) ← parseClassExpr src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.dataPropertyDomain dp c), st)
+    if rangeEqLit src s0 en "DataPropertyRange" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (dp, st) ← parseIRI src len st
+      let (d, st) ← parseDataRange src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.dataPropertyRange dp d), st)
+    if rangeEqLit src s0 en "FunctionalDataProperty" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (dp, st) ← parseIRI src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.functionalDataProperty dp), st)
+    if rangeEqLit src s0 en "DatatypeDefinition" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (dt, st) ← parseIRI src len st
+      let (d, st) ← parseDataRange src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.datatypeDefinition dt d), st)
+    if rangeEqLit src s0 en "HasKey" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (c, st) ← parseClassExpr src len st
+      let (_, st) ← expectLParen src len st
+      let (os, st) ← parseManyUntilRParen parseObjProp src len st
+      let (_, st) ← expectLParen src len st
+      let (ds, st) ← parseManyUntilRParen parseIRI src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.hasKey c os ds), st)
+    if rangeEqLit src s0 en "SameIndividual" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (inds, st) ← parseManyUntilRParen parseIndividual src len st
+      return (.logical (.sameIndividuals inds), st)
+    if rangeEqLit src s0 en "DifferentIndividuals" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (inds, st) ← parseManyUntilRParen parseIndividual src len st
+      return (.logical (.differentIndividuals inds), st)
+    if rangeEqLit src s0 en "NegativeObjectPropertyAssertion" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (r, st) ← parseObjProp src len st
+      let (a, st) ← parseIndividual src len st
+      let (b, st) ← parseIndividual src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.negativeObjectAssertion r a b), st)
+    if rangeEqLit src s0 en "NegativeDataPropertyAssertion" then
+      let (_, st) ← expectLParen src len st
+      let (_, st) ← skipAnnotations src len st
+      let (dp, st) ← parseIRI src len st
+      let (a, st) ← parseIndividual src len st
+      let (l, st) ← parseLiteral src len st
+      let (_, st) ← expectRParen src len st
+      return (.logical (.negativeDataAssertion dp a l), st)
+    if rangeEqLit src s0 en "DLSafeRule" then
+      let (r, st) ← parseSWRLRule src len st
+      return (.rule r, st)
   if tok.kind == .ident then
-    throw s!"unsupported Functional Syntax axiom: {decodeIdent s tok}"
+    throw s!"unsupported Functional Syntax axiom: {decodeIdent src tok}"
   else
-    throw s!"expected axiom keyword, got {tokRepr s tok}"
+    throw s!"expected axiom keyword, got {tokRepr src tok}"
 
-private def addPrefix (pfx : String) (iri : IRI) : Parser Unit := fun st =>
-  let { src, len, pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, docId } := st
+private def addPrefix (pfx : String) (iri : IRI) : Parser Unit := fun _ _ st =>
+  let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, docId } := st
   let prefixIndex := prefixIndex.insert pfx iri
-  .ok ((), { src, len, pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {}, iriPool, docId })
+  .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {}, iriPool, docId })
 
-private def parsePrefixDecls : Parser Unit := do
-  while ← peekIsKw "Prefix" do
-    let _ ← nextTok
-    expectLParen
-    let pfxTok ← nextTok
-    let s ← getSrc
+private def parsePrefixDecls : Parser Unit := fun src len st => do
+  let mut st := st
+  while true do
+    let (isPfx, st1) ← peekIsKw "Prefix" src len st
+    if !isPfx then return ((), st1)
+    let (_, st1) ← nextTok src len st1
+    let (_, st1) ← expectLParen src len st1
+    let (pfxTok, st1) ← nextTok src len st1
     let pfx ← match pfxTok.kind with
       | .ident =>
-        let str := decodeIdent s pfxTok
+        let str := decodeIdent src pfxTok
         let n := str.utf8ByteSize
         if n > 0 && byteAt str (n - 1) == 0x3A then
           pure (rawExtract str 0 (n - 1))
         else
           throw s!"expected prefix name ending with ':', got '{str}'"
-      | _ => throw s!"expected prefix name, got {tokRepr s pfxTok}"
-    let eqTok ← nextTok
+      | _ => throw s!"expected prefix name, got {tokRepr src pfxTok}"
+    let (eqTok, st1) ← nextTok src len st1
     if eqTok.kind != .eq then
-      throw s!"expected '=' in Prefix declaration, got {tokRepr s eqTok}"
-    let iriTok ← nextTok
-    let iri ← match iriTok.kind with
+      throw s!"expected '=' in Prefix declaration, got {tokRepr src eqTok}"
+    let (iriTok, st1) ← nextTok src len st1
+    let (iri, st1) ← match iriTok.kind with
       | .iri =>
         if iriTok.start == iriTok.stop then
           throw "empty <IRI> in Prefix declaration"
         else
-          internSlice iriTok
-      | _ => throw s!"expected <IRI> in Prefix declaration, got {tokRepr s iriTok}"
-    expectRParen
-    addPrefix pfx iri
+          internSlice iriTok src len st1
+      | _ => throw s!"expected <IRI> in Prefix declaration, got {tokRepr src iriTok}"
+    let (_, st1) ← expectRParen src len st1
+    let (_, st1) ← addPrefix pfx iri src len st1
+    st := st1
+  return ((), st)
 
 private def rangeHasColon (s : String) (start stop : Nat) : Bool := Id.run do
   let mut i := start
@@ -973,33 +1142,155 @@ private def rangeHasColon (s : String) (start stop : Nat) : Bool := Id.run do
     i := i + 1
   return false
 
-private def parseOptionalHeaderIRI : Parser (Option IRI) := do
-  match ← peek with
+private def parseOptionalHeaderIRI : Parser (Option IRI) := fun src len st => do
+  let (tok?, st) ← peek src len st
+  match tok? with
   | some tok =>
     if tok.kind == .iri then
-      let _ ← nextTok
-      return some (← internSlice tok)
+      let (_, st) ← nextTok src len st
+      let (iri, st) ← internSlice tok src len st
+      return (some iri, st)
     else if tok.kind == .ident then
-      if rangeHasColon (← getSrc) tok.start tok.stop then
-        let _ ← nextTok
-        return some (← expandIRITok tok)
+      if rangeHasColon src tok.start tok.stop then
+        let (_, st) ← nextTok src len st
+        let (iri, st) ← expandIRITok tok src len st
+        return (some iri, st)
       else
-        return none
+        return (none, st)
     else
-      return none
-  | none => return none
+      return (none, st)
+  | none => return (none, st)
 
-/-! ### 5. Public Entry Point -/
+/-! ### 5. Parallel Top-Level Body Parsing (Stage 2) -/
 
-/-- Byte-level drop-in replacement for `FunctionalSyntax.parseDocumentWithId`. -/
-def parseDocumentWithId (docId : String) (input : String) : Except String ParsedDocument := do
+private def parallelMinBytes : Nat := 1024 * 1024 -- 1 MiB
+private def maxParallelChunks : Nat := 16
+
+private structure ChunkResult where
+  imps : Array IRI
+  decls : Array EntityDecl
+  annots : Array AnnotationAxiom
+  axioms : Array Axiom
+  rules : Array SWRL.SWRLRule
+
+/-- Allocation-free tail-recursive scan from `bodyStart` to the matching closing `)` of
+    `Ontology(...)` (depth 0), skipping `<IRI>`s, string literals (with `\` escapes),
+    `# ... \n` comments, and `PN_LOCAL_ESC` escapes inside identifiers. Records split offsets
+    right after top-level `)` tokens (depth returning from 1 to 0) approximately every
+    `chunkBytes`. Returns `some (splits, bodyEnd)` or `none` if EOF is reached before that `)`. -/
+private partial def scanChunkBoundaries (s : String) (len bodyStart chunkBytes : Nat) :
+    Option (Array Nat × Nat) :=
+  go bodyStart 0 (bodyStart + chunkBytes) #[]
+where
+  skipIRI (p : Nat) : Nat :=
+    if p >= len then p
+    else if byteAt s p == 0x3E then p + 1
+    else skipIRI (p + 1)
+  skipStr (p : Nat) : Option Nat :=
+    if p >= len then none
+    else
+      let bi := byteAt s p
+      if bi == 0x22 then some (p + 1)
+      else if bi == 0x5C then
+        if p + 1 < len then skipStr (nextCharPos s (p + 1))
+        else none
+      else skipStr (p + 1)
+  skipComment (p : Nat) : Nat :=
+    if p >= len then p
+    else if byteAt s p == 0x0A then p + 1
+    else skipComment (p + 1)
+  skipIdent (p : Nat) : Nat :=
+    if p >= len then p
+    else
+      let bi := byteAt s p
+      if bi < 0x80 then
+        if isAsciiIdentByte bi then skipIdent (p + 1)
+        else if bi == 0x5C && p + 1 < len && isPnLocalEscByte (byteAt s (p + 1)) then
+          skipIdent (p + 2)
+        else p
+      else skipIdent (p + 1)
+  go (p depth nextTarget : Nat) (splits : Array Nat) : Option (Array Nat × Nat) :=
+    if p >= len then none
+    else
+      let b := byteAt s p
+      if b == 0x3C then -- '<'
+        let p' := skipIRI (p + 1)
+        if p' >= len && (p' == 0 || byteAt s (p' - 1) != 0x3E) then none
+        else go p' depth nextTarget splits
+      else if b == 0x28 then -- '('
+        go (p + 1) (depth + 1) nextTarget splits
+      else if b == 0x29 then -- ')'
+        if depth == 0 then some (splits, p)
+        else
+          let d' := depth - 1
+          let p' := p + 1
+          if d' == 0 && p' >= nextTarget then
+            go p' d' (p' + chunkBytes) (splits.push p')
+          else
+            go p' d' nextTarget splits
+      else if isAsciiWS b then
+        go (p + 1) depth nextTarget splits
+      else if b == 0x22 then -- '"'
+        match skipStr (p + 1) with
+        | some p' => go p' depth nextTarget splits
+        | none => none
+      else if b == 0x23 then -- '#'
+        go (skipComment (p + 1)) depth nextTarget splits
+      else if (b < 0x80 && isAsciiIdentByte b) || b >= 0x80 then
+        go (skipIdent (p + 1)) depth nextTarget splits
+      else
+        go (p + 1) depth nextTarget splits
+
+/-- Parse all top-level items (`Import` or `parseItem`) within byte slice `[lo, hi)`. -/
+private def parseBodyChunk (input : String) (docId : String) (prefixes : PrefixMap)
+    (prefixIndex : Std.HashMap String IRI) (lo hi : Nat) : Except String ChunkResult := do
   let initState : ParseState := {
-    src := input
-    len := input.utf8ByteSize
+    pos := lo
+    prefixes := prefixes
+    prefixIndex := prefixIndex
+    docId := docId
+  }
+  let (res, _) ← (do
+    let mut imps : Array IRI := #[]
+    let mut decls : Array EntityDecl := #[]
+    let mut annots : Array AnnotationAxiom := #[]
+    let mut axioms : Array Axiom := #[]
+    let mut rules : Array SWRL.SWRLRule := #[]
+    while (← peek).isSome do
+      if ← peekIsKw "Import" then
+        let _ ← nextTok
+        expectLParen
+        let target ← parseIRI
+        expectRParen
+        imps := imps.push target
+      else
+        match ← parseItem with
+        | .logical ax => axioms := axioms.push ax
+        | .decl d => decls := decls.push d
+        | .annot a => annots := annots.push a
+        | .rule r => rules := rules.push r
+        | .ontAnnot => pure ()
+    return ({ imps, decls, annots, axioms, rules } : ChunkResult)
+  ) input hi initState
+  return res
+
+private def concatChunksToList {α : Type} (chunks : Array ChunkResult)
+    (proj : ChunkResult → Array α) : List α :=
+  chunks.foldr (fun c acc => (proj c).foldr List.cons acc) []
+
+/-! ### 6. Public Entry Point -/
+
+/-- Byte-level drop-in replacement for `FunctionalSyntax.parseDocumentWithId`.
+    When `numWorkers >= 2` and the ontology body is at least 1 MiB, top-level items are
+    parsed in parallel across up to `min numWorkers 16` chunks via `Task.spawn`. -/
+def parseDocumentWithId (docId : String) (input : String) (numWorkers : Nat := 4) :
+    Except String ParsedDocument := do
+  let len := input.utf8ByteSize
+  let initState : ParseState := {
     docId := docId
     prefixIndex := Std.HashMap.ofList defaultPrefixes
   }
-  let ((ontIRI, verIRI, imps, decls, annots, ont, rules), st) ← (do
+  let ((ontIRI, verIRI), stHdr) ← (do
     parsePrefixDecls
     let hdr ← nextTok
     if !(hdr.kind == TokKind.ident && !hdr.hasEsc && rangeEqLit input hdr.start hdr.stop "Ontology") then
@@ -1007,6 +1298,50 @@ def parseDocumentWithId (docId : String) (input : String) : Except String Parsed
     expectLParen
     let ontIRI ← parseOptionalHeaderIRI
     let verIRI ← if ontIRI.isSome then parseOptionalHeaderIRI else pure none
+    return (ontIRI, verIRI)
+  ) input len initState
+  let bodyStart := stHdr.pos
+  let remaining := len - bodyStart
+  let maxChunks := min numWorkers maxParallelChunks
+  -- Parallel path for large document bodies (>= 1 MiB)
+  if maxChunks >= 2 && remaining >= parallelMinBytes then
+    let targetChunks := min maxChunks (remaining / (512 * 1024))
+    let chunkBytes := remaining / targetChunks
+    if let some (splits, bodyEnd) := scanChunkBoundaries input len bodyStart chunkBytes then
+      if !splits.isEmpty then
+        let prefixes := stHdr.prefixes
+        let prefixIndex := stHdr.prefixIndex
+        let mut ranges : Array (Nat × Nat) := Array.mkEmpty (splits.size + 1)
+        let mut cur := bodyStart
+        for sp in splits do
+          if sp > cur then
+            ranges := ranges.push (cur, sp)
+            cur := sp
+        if bodyEnd > cur then
+          ranges := ranges.push (cur, bodyEnd)
+        if ranges.size >= 2 then
+          let tasks := ranges.map fun (lo, hi) =>
+            Task.spawn fun () => parseBodyChunk input docId prefixes prefixIndex lo hi
+          let mut chunkResults : Array ChunkResult := Array.mkEmpty tasks.size
+          for t in tasks do
+            let r ← t.get
+            chunkResults := chunkResults.push r
+          match scanNext input len (bodyEnd + 1) with
+          | .error e => throw e
+          | .ok (some _) => throw "trailing tokens after Ontology(...)"
+          | .ok none =>
+            return {
+              prefixes := prefixes
+              ontologyIRI := ontIRI
+              versionIRI := verIRI
+              imports := concatChunksToList chunkResults (·.imps)
+              declarations := concatChunksToList chunkResults (·.decls)
+              annotationAxioms := concatChunksToList chunkResults (·.annots)
+              ontology := concatChunksToList chunkResults (·.axioms)
+              rules := concatChunksToList chunkResults (·.rules)
+            }
+  -- Sequential path (small documents or unbalanced bodies needing exact error reporting)
+  let ((imps, decls, annots, ont, rules), st) ← (do
     let mut imps : Array IRI := #[]
     let mut decls : Array EntityDecl := #[]
     let mut annots : Array AnnotationAxiom := #[]
@@ -1027,9 +1362,9 @@ def parseDocumentWithId (docId : String) (input : String) : Except String Parsed
         | .rule r => rules := rules.push r
         | .ontAnnot => pure ()
     expectRParen
-    return (ontIRI, verIRI, imps.toList, decls.toList, annots.toList, axioms.toList, rules.toList)
-  ).run initState
-  match scanNext st.src st.len st.pos with
+    return (imps.toList, decls.toList, annots.toList, axioms.toList, rules.toList)
+  ) input len stHdr
+  match scanNext input len st.pos with
   | .error e => throw e
   | .ok (some _) => throw "trailing tokens after Ontology(...)"
   | .ok none =>

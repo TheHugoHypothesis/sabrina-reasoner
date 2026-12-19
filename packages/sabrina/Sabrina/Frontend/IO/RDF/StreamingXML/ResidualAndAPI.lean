@@ -1033,10 +1033,10 @@ private def scanTurtleHeaderAndDecls (g : RDFGraph) :
           if let .iri imp := t.object then imps := imp :: imps
   return (ontIRI, verIRI, imps.reverse, decls.reverse)
 
-private def parseFastRawWithId (docId : String) (input : String) (keepAnnotations : Bool) :
-    Except String FastRawDoc := do
+private def parseFastRawWithId (docId : String) (input : String) (keepAnnotations : Bool)
+    (numWorkers : Nat := 4) : Except String FastRawDoc := do
   match detectSyntaxFast input with
-  | .fss => return .fss (← FunctionalSyntaxFast.parseDocumentWithId docId input)
+  | .fss => return .fss (← FunctionalSyntaxFast.parseDocumentWithId docId input numWorkers)
   | .rdfxml => return .rdfxml (← streamRDFXMLDoc docId input keepAnnotations)
   | .turtle =>
     let g ← Turtle.parseTurtle input
@@ -1076,10 +1076,10 @@ private def FastRawDoc.finalize (strictRDF : Bool) (closureDecls : List EntityDe
     caller does not inspect `annotationAxioms` (e.g. non-strict classification /
     saturation / query). -/
 def resolveImportClosureAutoFast (rootText : String) (library : List (IRI × String))
-    (strictRDF : Bool := true) (keepAnnotations : Bool := strictRDF) :
+    (strictRDF : Bool := true) (keepAnnotations : Bool := strictRDF) (numWorkers : Nat := 4) :
     Except String ResolvedOFNClosure := do
   let keepAnn := keepAnnotations || strictRDF
-  let rootRaw ← parseFastRawWithId "doc:0" rootText keepAnn
+  let rootRaw ← parseFastRawWithId "doc:0" rootText keepAnn numWorkers
   -- Fast path: single-document closure with no imports (avoids building closureDecls copy!)
   if rootRaw.imports.isEmpty then
     let doc ← rootRaw.finalize strictRDF []
@@ -1096,7 +1096,7 @@ def resolveImportClosureAutoFast (rootText : String) (library : List (IRI × Str
   let mut parsedLib : List (IRI × FastRawDoc) := []
   let mut idx := 1
   for (key, text) in library do
-    let raw ← parseFastRawWithId s!"doc:{idx}" text keepAnn
+    let raw ← parseFastRawWithId s!"doc:{idx}" text keepAnn numWorkers
     parsedLib := (key, raw) :: parsedLib
     idx := idx + 1
   parsedLib := parsedLib.reverse
