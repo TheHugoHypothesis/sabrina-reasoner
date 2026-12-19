@@ -468,7 +468,9 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   let ont := closure.ontology
   if strictOwl2DL then
-    if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms ont closure.rules then
+    if let some err := Observability.timed "strict_typing"
+        (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms ont closure.rules)
+        (fun r => [("ok", .bool r.isNone)]) then
       return (2, response "UNSUPPORTED" false
         (("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson false) :: ("reason", toJson err) :: baseContext))
   let context := if strictOwl2DL then
@@ -677,8 +679,10 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
   let withExact := fun (r : UInt32 × Json) =>
     (r.1, exactFields.foldl (fun j (kv : String × Json) => j.setObjVal! kv.1 kv.2) r.2)
   if strictOwl2DL then
-    if let some err := StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms rawOnt qAx <|>
-          StrictTyping.diagnoseRuleTyping closure.declarations closure.annotationAxioms rawOnt closure.rules then
+    if let some err := Observability.timed "strict_typing"
+        (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms rawOnt qAx <|>
+          StrictTyping.diagnoseRuleTyping closure.declarations closure.annotationAxioms rawOnt closure.rules)
+        (fun r => [("ok", .bool r.isNone)]) then
       return (2, response "UNSUPPORTED" false
         (("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson false) :: ("reason", toJson err) :: baseContext))
   let hasRules := !closure.rules.isEmpty
@@ -1093,7 +1097,9 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
   let profileFields := withWiderRealSemantics profileFields closure
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strict then
-    if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
+    if let some err := Observability.timed "strict_typing"
+        (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules)
+        (fun r => [("ok", .bool r.isNone)]) then
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)])
@@ -1374,7 +1380,9 @@ def runRealize (j : Json) (cliStrict : Bool := false)
   let profileFields := withWiderRealSemantics profileFields closure
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strict then
-    if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
+    if let some err := Observability.timed "strict_typing"
+        (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules)
+        (fun r => [("ok", .bool r.isNone)]) then
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)])
@@ -1449,7 +1457,9 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   let profileFields := withWiderRealSemantics profileFields closure
   let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
   if strict then
-    if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
+    if let some err := Observability.timed "strict_typing"
+        (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules)
+        (fun r => [("ok", .bool r.isNone)]) then
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)], none)
@@ -1775,7 +1785,9 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
   match queryText? with
   | none =>
     if strict then
-      if let some err := StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules then
+      if let some err := Observability.timed "strict_typing"
+          (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations closure.annotationAxioms closure.ontology closure.rules)
+          (fun r => [("ok", .bool r.isNone)]) then
         return (2, response "UNSUPPORTED" false [
           ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
           ("reason", toJson err), ("scope", scope)])
@@ -1835,8 +1847,10 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
     let profileFields := withExactRealSemantics (withQueryRealSemantics profileFields closure qAx) closure
     let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified (fields ++ profileFields)
     if strict then
-      if let some err := StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms closure.ontology qAx <|>
-          StrictTyping.diagnoseRuleTyping closure.declarations closure.annotationAxioms closure.ontology closure.rules then
+      if let some err := Observability.timed "strict_typing"
+          (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLQuery closure.declarations closure.annotationAxioms closure.ontology qAx <|>
+            StrictTyping.diagnoseRuleTyping closure.declarations closure.annotationAxioms closure.ontology closure.rules)
+          (fun r => [("ok", .bool r.isNone)]) then
         return (2, response "UNSUPPORTED" false [
           ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
           ("reason", toJson err), ("query", toJson qText), ("scope", scope)])
