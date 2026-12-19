@@ -1,0 +1,173 @@
+{
+  "commit": "0250c18",
+  "date": "2026-12-19",
+  "workers": 16,
+  "runs": 3,
+  "canaries": [
+    {
+      "id": "ore_ont_6485",
+      "group": "card",
+      "input": "ontologies/ore2015/ore_ont_6485.ofn",
+      "wall_s": 0.02,
+      "peak_mib": 42.65,
+      "verdict": "CLASSIFIED",
+      "class_count": 119,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 359
+    },
+    {
+      "id": "ore_ont_6333",
+      "group": "card",
+      "input": "ontologies/ore2015/ore_ont_6333.ofn",
+      "wall_s": 1.13,
+      "peak_mib": 63.47,
+      "verdict": "CLASSIFIED",
+      "class_count": 80,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 432
+    },
+    {
+      "id": "ore_ont_1958",
+      "group": "card",
+      "input": "ontologies/ore2015/ore_ont_1958.ofn",
+      "wall_s": 0.08,
+      "peak_mib": 61.46,
+      "verdict": "CLASSIFIED",
+      "class_count": 651,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 3447
+    },
+    {
+      "id": "ore_ont_13545",
+      "group": "card",
+      "input": "ontologies/ore2015/ore_ont_13545.ofn",
+      "wall_s": 0.13,
+      "peak_mib": 75.82,
+      "verdict": "CLASSIFIED",
+      "class_count": 1654,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 24152
+    },
+    {
+      "id": "ore_ont_1707",
+      "group": "card",
+      "input": "ontologies/ore2015/ore_ont_1707.ofn",
+      "wall_s": 2.62,
+      "peak_mib": 265.7,
+      "verdict": "CLASSIFIED",
+      "class_count": 1040,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 9390
+    },
+    {
+      "id": "ore_ont_4961",
+      "group": "abox",
+      "input": "ontologies/ore2015/ore_ont_4961.ofn",
+      "wall_s": 0.56,
+      "peak_mib": 122.49,
+      "verdict": "CLASSIFIED",
+      "class_count": 18,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 34
+    },
+    {
+      "id": "ore_ont_15682",
+      "group": "abox",
+      "input": "ontologies/ore2015/ore_ont_15682.ofn",
+      "wall_s": 0.5,
+      "peak_mib": 56.03,
+      "verdict": "CLASSIFIED",
+      "class_count": 177,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 702
+    },
+    {
+      "id": "ore_ont_11477",
+      "group": "abox",
+      "input": "ontologies/ore2015/ore_ont_11477.ofn",
+      "wall_s": 0.65,
+      "peak_mib": 105.26,
+      "verdict": "CLASSIFIED",
+      "class_count": 201,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 1025
+    },
+    {
+      "id": "ore_ont_13859",
+      "group": "abox",
+      "input": "ontologies/ore2015/ore_ont_13859.ofn",
+      "wall_s": 0.45,
+      "peak_mib": 93.87,
+      "verdict": "CLASSIFIED",
+      "class_count": 949,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 7213
+    },
+    {
+      "id": "cl-base",
+      "group": "obo",
+      "input": "ontologies/modern/cl-base.owl",
+      "wall_s": 0.65,
+      "peak_mib": 139.97,
+      "verdict": "CLASSIFIED",
+      "class_count": 5639,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 50796
+    },
+    {
+      "id": "hp-base",
+      "group": "obo",
+      "input": "ontologies/modern/hp-base.owl",
+      "wall_s": 1.8,
+      "peak_mib": 221.8,
+      "verdict": "CLASSIFIED",
+      "class_count": 22670,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 226126
+    },
+    {
+      "id": "sio",
+      "group": "obo",
+      "input": "sio.owl",
+      "wall_s": 0.9,
+      "peak_mib": 227.08,
+      "verdict": "CLASSIFIED",
+      "class_count": 1585,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 12073
+    },
+    {
+      "id": "uberon-base",
+      "group": "obo",
+      "input": "ontologies/modern/uberon-base.owl",
+      "wall_s": 6.26,
+      "peak_mib": 650.0,
+      "verdict": "CLASSIFIED",
+      "class_count": 17143,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 168362
+    },
+    {
+      "id": "mondo-base",
+      "group": "heavy",
+      "input": "ontologies/modern/mondo-base.owl",
+      "wall_s": 8.05,
+      "peak_mib": 891.85,
+      "verdict": "CLASSIFIED",
+      "class_count": 44390,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 433296
+    },
+    {
+      "id": "ore_ont_3133",
+      "group": "heavy",
+      "input": "ontologies/ore2015/ore_ont_3133.ofn",
+      "wall_s": 7.06,
+      "peak_mib": 816.07,
+      "verdict": "CLASSIFIED",
+      "class_count": 1012,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 2226
+    }
+  ]
+}
