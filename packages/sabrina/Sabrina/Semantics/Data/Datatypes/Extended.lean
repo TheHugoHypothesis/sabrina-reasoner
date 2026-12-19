@@ -1723,7 +1723,9 @@ private def parseXMLRawAttrsLoop :
               match rem4 with
               | q :: rem5 =>
                 if q == '"' || q == '\'' then
-                  match parseXMLAttrValLoop q (rem5.length + 1) [] rem5 with
+                  -- This loop's fuel bounds the value too (each attribute read so far took more
+                  -- than one character); `rem5.length` here made every tag cost the rest of the input.
+                  match parseXMLAttrValLoop q (fuel + 1) [] rem5 with
                   | none => none
                   | some (aval, rem6) =>
                     parseXMLRawAttrsLoop fuel ((aname, aval) :: acc) rem6
@@ -1965,7 +1967,9 @@ private def canonXMLLoop :
     match readXMLName rest with
     | none => none
     | some (tname, rem1) =>
-      match parseXMLRawAttrsLoop (rem1.length + 1) [] rem1 with
+      -- Each step of this loop consumes a character, so its fuel bounds what is left; computing
+      -- `rem1.length` instead made every start tag cost the rest of the literal.
+      match parseXMLRawAttrsLoop (fuel + 1) [] rem1 with
       | none => none
       | some (rawAttrs, selfClose, rem2) =>
         match processStartTag curNs curRend tname rawAttrs with

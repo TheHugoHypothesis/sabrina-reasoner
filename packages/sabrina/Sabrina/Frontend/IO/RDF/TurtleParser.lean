@@ -1,4 +1,5 @@
 import Sabrina.Frontend.IO.RDF.Graph
+import Std.Data.HashMap
 
 /-! Native Lean 4 W3C Turtle 1.1 parser (`parseTurtle`).
 
@@ -224,6 +225,8 @@ private def tokenizeTurtle (input : String) : Except String (List TToken) := Id.
 private structure TurtleState where
   tokens : List TToken
   prefixes : PrefixMap := []
+  /-- `prefixes` for lookup in constant time (a document may declare thousands). -/
+  prefixIndex : Std.HashMap String IRI := {}
   baseIRI : Option IRI := none
   triples : List RDFTriple := []
   nextBNode : Nat := 0
@@ -258,8 +261,8 @@ private def expandPName (s : String) : TtlP IRI := do
   | pfx :: rest =>
     if rest.isEmpty then throw s!"expected prefixed name containing ':', got '{s}'"
     let loc := ":".intercalate rest
-    match st.prefixes.find? (fun (k, _) => k == pfx) with
-    | some (_, ns) => return ns ++ loc
+    match st.prefixIndex.get? pfx with
+    | some ns => return ns ++ loc
     | none => throw s!"undeclared Turtle prefix '{pfx}:' in '{s}'"
   | [] => throw "empty prefixed name in Turtle"
 
@@ -376,7 +379,7 @@ private def parseStatement : TtlP Unit := do
       | .iri s => pure (resolveIRI (← get).baseIRI s)
       | t => throw s!"expected <IRI> in @prefix, got {repr t}"
     expectTok .dot
-    modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes }
+    modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri }
   | some .atBase =>
     let _ ← nextTok
     let iri ← match ← nextTok with
@@ -391,7 +394,7 @@ private def parseStatement : TtlP Unit := do
       let iri ← match ← nextTok with
         | .iri s => pure (resolveIRI (← get).baseIRI s)
         | t => throw s!"expected <IRI> in PREFIX, got {repr t}"
-      modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes }
+      modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri }
     else if isCiEq w "BASE" then
       let _ ← nextTok
       let iri ← match ← nextTok with

@@ -79,5 +79,6 @@
   "owl-rdflib": {
     "FS2RDF-literals-ar/premise": "accepts-invalid: an rdf:datatype property element with child elements, and rdf:RDF as a nested node element, accepted (see the rdf-rdfxml accepts-invalid entries)"
   },
-  "roundtrip-features": {}
+  "roundtrip-features": {},
+  "fuzz": {}
 }

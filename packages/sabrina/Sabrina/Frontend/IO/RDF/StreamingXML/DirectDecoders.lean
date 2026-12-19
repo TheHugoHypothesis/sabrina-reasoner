@@ -244,8 +244,8 @@ private def readLeafTextOrDetectChild (tagStart tagEnd : Nat) : StreamM (Except 
         if !isAllWSRange s tStart q then hasNonWS := true
         parts := parts.push (rawExtract s tStart q)
       else
-        let decoded ← match unescapeRange st.entities s tStart q with
-          | .ok v => pure v
+        let decoded ← match unescapeRange (← get).entities (← get).entityBudget s tStart q with
+          | .ok (v, b) => modify (fun st' => { st' with entityBudget := b }); pure v
           | .error e => throw e
         if !decoded.toList.all (·.isWhitespace) then hasNonWS := true
         parts := parts.push decoded

@@ -412,4 +412,14 @@ theorem parseRDFList_encodeRDFListWith (mkId : Nat → String)
 
 #print axioms parseRDFList_encodeRDFListWith
 
+/-- How many characters of declared-entity text an RDF/XML document may expand to: ten times
+    its size, and at least 10 MB. Nested `<!ENTITY>` definitions can expand a 1 KB document to
+    gigabytes ("billion laughs"); no real ontology comes near this bound, so a document that
+    passes it is refused, as libxml2 and Xerces refuse it. -/
+def entityExpansionBudget (docSize : Nat) : Nat := max (10 * docSize) 10000000
+
+/-- The error for a document that exceeds `entityExpansionBudget`. -/
+def entityExpansionError (name : String) : String :=
+  s!"XML entity expansion exceeds the limit (10 times the document, at least 10 MB) at '&{name};': refusing a likely entity-expansion attack"
+
 end Sabrina.OWL2.RDF

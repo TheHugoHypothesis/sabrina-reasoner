@@ -1,5 +1,6 @@
 import Sabrina.Semantics.OWL2.Syntax
 import Sabrina.Semantics.Rules.SWRL
+import Std.Data.HashMap
 
 /-! Recursive-descent parser for W3C OWL 2 Functional-Style Syntax (`.ofn`)
     producing `Sabrina.OWL2.Ontology`, standalone OWL 2 query axioms, and
@@ -108,6 +109,9 @@ private def defaultPrefixes : PrefixMap := [
 private structure ParseState where
   tokens : List Token
   prefixes : PrefixMap := defaultPrefixes
+  /-- The prefixes, for lookup in constant time (a document may declare thousands); a prefix
+      missing here is looked up in `prefixes`. -/
+  prefixIndex : Std.HashMap String IRI := {}
   docId : String := "doc:0"
 
 private abbrev Parser (α : Type) := StateT ParseState (Except String) α
@@ -142,7 +146,7 @@ private def expandIRI (s : String) : Parser IRI := do
   let st ← get
   match splitPrefix s with
   | some (pfx, loc) =>
-    match st.prefixes.lookup pfx with
+    match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
     | some base => return base ++ loc
     | none => throw s!"undeclared prefix '{pfx}:' in '{s}'"
   | none => throw s!"expected <IRI> or prefixed name, got '{s}'"
@@ -721,7 +725,7 @@ private def parsePrefixDecls : Parser Unit := do
         else pure s
       | t => throw s!"expected <IRI> in Prefix declaration, got {repr t}"
     expectRParen
-    modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes }
+    modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri }
 
 private def parseOptionalHeaderIRI : Parser (Option IRI) := do
   match ← peek with
@@ -783,7 +787,7 @@ def parseDocumentWithId (docId : String) (input : String) : Except String Parsed
           | .ontAnnot => pure ()
       expectRParen
       return (ontIRI, verIRI, imps.reverse, decls.reverse, annots.reverse, axioms.reverse, rules.reverse)
-    | t => throw s!"expected 'Ontology', got {repr t}").run { tokens := toks, docId := docId }
+    | t => throw s!"expected 'Ontology', got {repr t}").run { tokens := toks, docId := docId, prefixIndex := Std.HashMap.ofList defaultPrefixes }
   if !st.tokens.isEmpty then
     throw "trailing tokens after Ontology(...)"
   return {
@@ -955,6 +959,66 @@ def renderClassExpr : ClassExpr → String
   | .dataMin n dp d => s!"DataMinCardinality({n} {renderIRI dp} {renderDataRange d})"
   | .dataMax n dp d => s!"DataMaxCardinality({n} {renderIRI dp} {renderDataRange d})"
   | .dataExact n dp d => s!"DataExactCardinality({n} {renderIRI dp} {renderDataRange d})"
+
+/-! #### Linear-time rendering
+
+The `s!` definitions above copy a subexpression once per enclosing constructor, so rendering
+is quadratic in the nesting depth, and a binary `ObjectUnionOf` / `ObjectIntersectionOf` of n
+members is n levels deep. The versions below write into an accumulator; `@[csimp]` makes the
+compiled code use them, and the definitions above stay what proofs and readers refer to. -/
+
+private theorem toString_string (s : String) : toString s = s := rfl
+
+/-- `acc ++ renderDataRange d`, appending in place. -/
+def renderDataRangeTo (acc : String) : DataRange → String
+  | .datatype iri => acc ++ renderIRI iri
+  | .complement d => renderDataRangeTo (acc ++ "DataComplementOf(") d ++ ")"
+  | .intersection a b => renderDataRangeTo (renderDataRangeTo (acc ++ "DataIntersectionOf(") a ++ " ") b ++ ")"
+  | .union a b => renderDataRangeTo (renderDataRangeTo (acc ++ "DataUnionOf(") a ++ " ") b ++ ")"
+  | d@(.oneOf _) => acc ++ renderDataRange d
+  | d@(.restriction _ _) => acc ++ renderDataRange d
+
+theorem renderDataRangeTo_eq (acc : String) (d : DataRange) :
+    renderDataRangeTo acc d = acc ++ renderDataRange d := by
+  induction d generalizing acc <;> simp [renderDataRangeTo, renderDataRange, String.append_assoc, toString_string, *]
+
+/-- `renderDataRange`, in linear time (see `renderDataRangeTo`). -/
+def renderDataRangeFast (d : DataRange) : String := renderDataRangeTo "" d
+
+@[csimp] theorem renderDataRange_eq_fast : @renderDataRange = @renderDataRangeFast := by
+  funext d; simp [renderDataRangeFast, renderDataRangeTo_eq]
+
+/-- `acc ++ renderClassExpr c`, appending in place. -/
+def renderClassExprTo (acc : String) : ClassExpr → String
+  | .named iri => acc ++ renderIRI iri
+  | .complement c => renderClassExprTo (acc ++ "ObjectComplementOf(") c ++ ")"
+  | .intersection a b => renderClassExprTo (renderClassExprTo (acc ++ "ObjectIntersectionOf(") a ++ " ") b ++ ")"
+  | .union a b => renderClassExprTo (renderClassExprTo (acc ++ "ObjectUnionOf(") a ++ " ") b ++ ")"
+  | .objectSome r c => renderClassExprTo (acc ++ "ObjectSomeValuesFrom(" ++ renderObjectProperty r ++ " ") c ++ ")"
+  | .objectAll r c => renderClassExprTo (acc ++ "ObjectAllValuesFrom(" ++ renderObjectProperty r ++ " ") c ++ ")"
+  | .objectMin n r c => renderClassExprTo (acc ++ s!"ObjectMinCardinality({n} " ++ renderObjectProperty r ++ " ") c ++ ")"
+  | .objectMax n r c => renderClassExprTo (acc ++ s!"ObjectMaxCardinality({n} " ++ renderObjectProperty r ++ " ") c ++ ")"
+  | .objectExact n r c => renderClassExprTo (acc ++ s!"ObjectExactCardinality({n} " ++ renderObjectProperty r ++ " ") c ++ ")"
+  | .dataSome dp d => renderDataRangeTo (acc ++ "DataSomeValuesFrom(" ++ renderIRI dp ++ " ") d ++ ")"
+  | .dataAll dp d => renderDataRangeTo (acc ++ "DataAllValuesFrom(" ++ renderIRI dp ++ " ") d ++ ")"
+  | .dataMin n dp d => renderDataRangeTo (acc ++ s!"DataMinCardinality({n} " ++ renderIRI dp ++ " ") d ++ ")"
+  | .dataMax n dp d => renderDataRangeTo (acc ++ s!"DataMaxCardinality({n} " ++ renderIRI dp ++ " ") d ++ ")"
+  | .dataExact n dp d => renderDataRangeTo (acc ++ s!"DataExactCardinality({n} " ++ renderIRI dp ++ " ") d ++ ")"
+  | c@(.oneOf _) => acc ++ renderClassExpr c
+  | c@(.objectValue _ _) => acc ++ renderClassExpr c
+  | c@(.objectSelf _) => acc ++ renderClassExpr c
+  | c@(.dataValue _ _) => acc ++ renderClassExpr c
+
+theorem renderClassExprTo_eq (acc : String) (c : ClassExpr) :
+    renderClassExprTo acc c = acc ++ renderClassExpr c := by
+  induction c generalizing acc <;>
+    simp [renderClassExprTo, renderClassExpr, renderDataRangeTo_eq, String.append_assoc, toString_string, *]
+
+/-- `renderClassExpr`, in linear time (see `renderClassExprTo`). -/
+def renderClassExprFast (c : ClassExpr) : String := renderClassExprTo "" c
+
+@[csimp] theorem renderClassExpr_eq_fast : @renderClassExpr = @renderClassExprFast := by
+  funext c; simp [renderClassExprFast, renderClassExprTo_eq]
 
 /-- Render an `Axiom` in W3C Functional-Style Syntax. -/
 def renderAxiom : Axiom → String

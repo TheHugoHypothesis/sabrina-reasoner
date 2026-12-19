@@ -239,11 +239,23 @@ private def decodeEntityRange (entities : Std.HashMap String String)
   | some v => return v
   | none => throw s!"unknown XML entity '&{name};'"
 
-def unescapeRange (entities : Std.HashMap String String)
-    (s : String) (start stop : Nat) : Except String String := do
+/-- Whether `&name;` at `start..stop` names a declared entity (not a predefined one or a
+    character reference): those are the substitutions charged to the expansion budget. -/
+private def isDeclaredEntityRange (s : String) (start stop : Nat) : Bool :=
+  let n := stop - start
+  !(n >= 1 && byteAt s start == 0x23) &&
+  !((n == 3 && rangeEqLit s start stop "amp") || (n == 2 && rangeEqLit s start stop "lt") ||
+    (n == 2 && rangeEqLit s start stop "gt") || (n == 4 && rangeEqLit s start stop "quot") ||
+    (n == 4 && rangeEqLit s start stop "apos"))
+
+/-- Expand references in `s[start..stop]`; every declared entity substituted is charged to
+    `budget` (`entityExpansionBudget`), and the budget left is returned. -/
+def unescapeRange (entities : Std.HashMap String String) (budget : Nat)
+    (s : String) (start stop : Nat) : Except String (String × Nat) := do
   let mut i := start
   let mut segStart := start
   let mut out := ""
+  let mut budget := budget
   while i < stop do
     if byteAt s i == 0x26 then -- '&'
       if i > segStart then
@@ -253,17 +265,21 @@ def unescapeRange (entities : Std.HashMap String String)
         j := j + 1
       if j >= stop then throw "unterminated XML entity reference"
       let expanded ← decodeEntityRange entities s (i + 1) j
+      if isDeclaredEntityRange s (i + 1) j then
+        let k := expanded.length
+        if k > budget then throw (entityExpansionError (rawExtract s (i + 1) j))
+        budget := budget - k
       out := out ++ expanded
       i := j + 1
       segStart := i
     else
       i := i + 1
   if segStart == start then
-    return rawExtract s start stop
+    return (rawExtract s start stop, budget)
   else
     if segStart < stop then
       out := out ++ rawExtract s segStart stop
-    return out
+    return (out, budget)
 
 /-! ### 5. Interned OWL/RDF/RDFS/SWRL Vocabulary Classification -/
 
@@ -446,6 +462,8 @@ structure StreamState where
   docId : String
   keepAnnotations : Bool
   entities : Std.HashMap String String := {}
+  /-- Characters of declared-entity text still allowed (`entityExpansionBudget`). -/
+  entityBudget : Nat := 0
   prefixes : Array (String × String) := #[]
   rootBase : Option IRI := none
   -- Cached raw-qname -> (IRI, VocabTag) for current xmlns scope
@@ -522,13 +540,13 @@ def DeclSets.insertDecl (ds : DeclSets) (kind : EntityKind) (iri : IRI)
 
 def addDecl (kind : EntityKind) (iri : IRI) : StreamM Unit :=
   modify fun st =>
-    let { src, len, pos, docId, keepAnnotations, entities, prefixes, rootBase, elemCache,
+    let { src, len, pos, docId, keepAnnotations, entities, entityBudget, prefixes, rootBase, elemCache,
           headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
           declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
           nextBNode, needsFallback, liNext } := st
     let needsFb := needsFallback || (kind == .dataProperty && usedAsObjProp.contains iri)
     let (declSets, declarations) := declSets.insertDecl kind iri declarations
-    { src, len, pos, docId, keepAnnotations, entities, prefixes, rootBase, elemCache,
+    { src, len, pos, docId, keepAnnotations, entities, entityBudget, prefixes, rootBase, elemCache,
       headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
       declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
       nextBNode, needsFallback := needsFb, liNext }
@@ -609,8 +627,8 @@ private def scanQuotedRange : StreamM (Nat × Nat × Bool) := do
 private def decodeAttrVal (a : RawAttr) : StreamM String := do
   let st ← get
   if !a.hasAmp then return rawExtract st.src a.valStart a.valEnd
-  else match unescapeRange st.entities st.src a.valStart a.valEnd with
-    | .ok v => return v
+  else match unescapeRange st.entities st.entityBudget st.src a.valStart a.valEnd with
+    | .ok (v, b) => set { st with entityBudget := b }; return v
     | .error e => throw e
 
 private def parseDoctype : StreamM Unit := do
@@ -658,8 +676,8 @@ private def parseDoctype : StreamM Unit := do
             let st3 ← get
             let val ←
               if !hasAmp then pure (rawExtract s vs ve)
-              else match unescapeRange st3.entities s vs ve with
-                | .ok v => pure v
+              else match unescapeRange st3.entities st3.entityBudget s vs ve with
+                | .ok (v, b) => set { st3 with entityBudget := b }; pure v
                 | .error e => throw e
             skipWS
             let st4 ← get

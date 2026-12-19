@@ -112,11 +112,11 @@ private def rParseNonNegInt (t : RDFTerm) : Except String Nat :=
     | none => .error s!"expected non-negative integer literal, got '{lex}'"
   | _ => .error "expected non-negative integer literal for cardinality"
 
-private def rConsumeRDFListAux : Nat → RDFTerm → List RDFTerm → List RDFTerm → ResM (List RDFTerm)
-  | 0, _, _, _ => throw "rdf:List exceeded graph size"
-  | fuel + 1, cur, visited, items => do
+/-- No visited set needed: see `OWLMapping.consumeRDFListAux`. -/
+private def rConsumeRDFListAux : Nat → RDFTerm → List RDFTerm → ResM (List RDFTerm)
+  | 0, _, _ => throw "rdf:List exceeded graph size"
+  | fuel + 1, cur, items => do
     if cur == .iri rdfNil then return items.reverse
-    if visited.contains cur then throw "cyclic rdf:List in OWL 2 RDF graph"
     let firsts ← rFindActiveBySP cur rdfFirst
     let rests ← rFindActiveBySP cur rdfRest
     match firsts, rests with
@@ -124,12 +124,12 @@ private def rConsumeRDFListAux : Nat → RDFTerm → List RDFTerm → List RDFTe
       rMarkConsumed i1; rMarkConsumed i2
       if let some iTy ← rHasType cur (rdfNS ++ "List") then rMarkConsumed iTy
       if let some iTy2 ← rHasType cur swrlAtomList then rMarkConsumed iTy2
-      rConsumeRDFListAux fuel nextNode (cur :: visited) (item :: items)
-    | _, _ => throw s!"malformed rdf:List cell at {repr cur}"
+      rConsumeRDFListAux fuel nextNode (item :: items)
+    | _, _ => throw s!"malformed or cyclic rdf:List cell at {repr cur}"
 
 private def rConsumeRDFList (head : RDFTerm) : ResM (List RDFTerm) := do
   let maxSteps := (← get).triples.size + 1
-  rConsumeRDFListAux maxSteps head [] []
+  rConsumeRDFListAux maxSteps head []
 
 private def rConsumeObjProp (term : RDFTerm) : ResM ObjectProperty := do
   match term with
@@ -832,6 +832,7 @@ private def streamRDFXMLDoc (docId : String) (input : String) (keepAnnotations :
     pos := startPos
     docId := docId
     keepAnnotations := keepAnnotations
+    entityBudget := entityExpansionBudget len
   }
   let action : StreamM Unit := do
     skipProlog

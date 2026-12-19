@@ -35,6 +35,8 @@ private structure XmlState where
   chars : Array Char
   pos : Nat := 0
   entities : List (String × String) := []
+  /-- Characters of declared-entity text still allowed (`entityExpansionBudget`). -/
+  entityBudget : Nat := 0
 
 private abbrev XmlP (α : Type) := StateT XmlState (Except String) α
 
@@ -110,11 +112,15 @@ private def decodeEntity (entities : List (String × String)) (name : String) : 
       | some (_, v) => .ok v
       | none => .error s!"unknown XML entity '&{name};'"
 
-private def unescapeEntities (entities : List (String × String)) (s : String) : Except String String := do
+/-- Expand references in `s`; every declared entity substituted is charged to `budget`, and the
+    budget left is returned. -/
+private def unescapeEntities (entities : List (String × String)) (budget : Nat) (s : String) :
+    Except String (String × Nat) := do
   let cs := s.toList.toArray
   let n := cs.size
   let mut i := 0
   let mut out : List Char := []
+  let mut budget := budget
   while i < n do
     let c := cs[i]!
     if c == '&' then
@@ -124,14 +130,26 @@ private def unescapeEntities (entities : List (String × String)) (s : String) :
         nameBuf := cs[j]! :: nameBuf
         j := j + 1
       if j >= n then throw "unterminated XML entity reference"
-      let expanded ← decodeEntity entities (String.ofList nameBuf.reverse)
+      let name := String.ofList nameBuf.reverse
+      let expanded ← decodeEntity entities name
+      if entities.any (·.1 == name) && !["amp", "lt", "gt", "quot", "apos"].contains name then
+        let k := expanded.length
+        if k > budget then throw (entityExpansionError name)
+        budget := budget - k
       for ch in expanded.toList do
         out := ch :: out
       i := j + 1
     else
       out := c :: out
       i := i + 1
-  return String.ofList out.reverse
+  return (String.ofList out.reverse, budget)
+
+/-- `unescapeEntities` with the parser's entities and budget. -/
+private def unescapeP (s : String) : XmlP String := do
+  let st ← get
+  match unescapeEntities st.entities st.entityBudget s with
+  | .ok (v, b) => set { st with entityBudget := b }; return v
+  | .error e => throw e
 
 private def isXmlNameChar (c : Char) : Bool :=
   c.isAlphanum || c == ':' || c == '_' || c == '-' || c == '.' || c.toNat ≥ 0x80
@@ -200,10 +218,7 @@ private def parseDoctype : XmlP Unit := do
             let entName ← parseName
             skipWS
             let rawVal ← parseQuotedRaw
-            let ents := (← get).entities
-            let val ← match unescapeEntities ents rawVal with
-              | .ok v => pure v
-              | .error e => throw e
+            let val ← unescapeP rawVal
             skipWS
             consumeStr ">"
             modify fun st => { st with entities := (entName, val) :: st.entities }
@@ -237,10 +252,7 @@ private def parseAttrs : XmlP (List XMLAttr) := do
       consumeStr "="
       skipWS
       let rawVal ← parseQuotedRaw
-      let ents := (← get).entities
-      let val ← match unescapeEntities ents rawVal with
-        | .ok v => pure v
-        | .error e => throw e
+      let val ← unescapeP rawVal
       attrs := ⟨name, val⟩ :: attrs
   return attrs.reverse
 
@@ -290,10 +302,7 @@ private partial def parseElement : XmlP XMLNode := do
         | none | some '<' => break
         | some _ => buf := (← nextChar) :: buf
       if buf.isEmpty then throw s!"unterminated XML element <{tag}>"
-      let ents := (← get).entities
-      let txt ← match unescapeEntities ents (String.ofList buf.reverse) with
-        | .ok v => pure v
-        | .error e => throw e
+      let txt ← unescapeP (String.ofList buf.reverse)
       children := .text txt :: children
   return .elem tag attrs children.reverse
 
@@ -304,7 +313,7 @@ private def parseXMLDocument (input : String) : Except String XMLNode := do
     skipProlog
     let root ← parseElement
     skipProlog
-    return root).run { chars := cleaned.toList.toArray }
+    return root).run { chars := cleaned.toList.toArray, entityBudget := entityExpansionBudget input.length }
   return root
 
 /-! ### RDF/XML Tree-to-Triples Interpreter -/
@@ -410,12 +419,15 @@ private def xmlEscapeAttr (s : String) : String :=
     | '"' => acc ++ "&quot;"
     | _ => acc.push c) ""
 
-private partial def serializeXMLNode : XMLNode → String
-  | .text s => xmlEscapeText s
+/-- `acc` followed by the node's XML, appended in place: building each element from its
+    children's strings copied every subtree once per enclosing element (quadratic in depth). -/
+private partial def serializeXMLNodeTo (acc : String) : XMLNode → String
+  | .text s => acc ++ xmlEscapeText s
   | .elem tag attrs children =>
-    let attrStr := attrs.foldl (fun acc a => s!"{acc} {a.name}=\"{xmlEscapeAttr a.value}\"") ""
-    let inner := "".intercalate (children.map serializeXMLNode)
-    s!"<{tag}{attrStr}>{inner}</{tag}>"
+    let acc := attrs.foldl (fun acc a => acc ++ " " ++ a.name ++ "=\"" ++ xmlEscapeAttr a.value ++ "\"")
+      (acc ++ "<" ++ tag)
+    let acc := children.foldl serializeXMLNodeTo (acc ++ ">")
+    acc ++ "</" ++ tag ++ ">"
 
 private def isWhitespaceText : XMLNode → Bool
   | .text s => s.toList.all (·.isWhitespace)
@@ -539,7 +551,7 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
     let head ← buildList ordered
     emit subj predIRI head
   | some "Literal" =>
-    let xmlStr := "".intercalate (children.map serializeXMLNode)
+    let xmlStr := children.foldl serializeXMLNodeTo ""
     -- The value is the exclusive canonical form of the content (RDF/XML §7.2.17).
     let inScope := ctx.nsMap ++ (match ctx.defaultNS with | some d => [("", d)] | none => [])
     let lex := (Datatypes.canonicalizeXMLLiteralIn inScope xmlStr).getD xmlStr

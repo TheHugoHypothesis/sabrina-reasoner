@@ -187,13 +187,14 @@ private def parseNonNegInt (t : RDFTerm) : Except String Nat := do
     | none => throw s!"expected non-negative integer literal, got '{lex}'"
   | _ => throw "expected non-negative integer literal for cardinality"
 
-private def consumeRDFListAux : Nat → RDFTerm → List RDFTerm → List RDFTerm → MapM (List RDFTerm)
-  | 0, _, _, _ => throw "rdf:List exceeded graph size"
-  | fuel + 1, cur, visited, items => do
+/-- A cycle needs no visited set: a cell's `rdf:first` and `rdf:rest` triples are consumed when
+    it is read, so coming back to it finds none and fails as malformed (checking a list of the
+    cells seen, as before, made a list of n members cost n²). -/
+private def consumeRDFListAux : Nat → RDFTerm → List RDFTerm → MapM (List RDFTerm)
+  | 0, _, _ => throw "rdf:List exceeded graph size"
+  | fuel + 1, cur, items => do
     if cur == .iri rdfNil then
       return items.reverse
-    if visited.contains cur then
-      throw "cyclic rdf:List in OWL 2 RDF graph"
     let firsts ← findActiveBySP cur rdfFirst
     let rests ← findActiveBySP cur rdfRest
     match firsts, rests with
@@ -204,14 +205,14 @@ private def consumeRDFListAux : Nat → RDFTerm → List RDFTerm → List RDFTer
         markConsumed iTy
       if let some iTy2 ← hasType cur swrlAtomList then
         markConsumed iTy2
-      consumeRDFListAux fuel nextNode (cur :: visited) (item :: items)
+      consumeRDFListAux fuel nextNode (item :: items)
     | _, _ =>
-      throw s!"malformed rdf:List cell at {repr cur}"
+      throw s!"malformed or cyclic rdf:List cell at {repr cur}"
 
 /-- Consume and decode an `rdf:first`/`rdf:rest`/`rdf:nil` list starting at `head`. -/
 private def consumeRDFList (head : RDFTerm) : MapM (List RDFTerm) := do
   let maxSteps := (← get).triples.size + 1
-  consumeRDFListAux maxSteps head [] []
+  consumeRDFListAux maxSteps head []
 
 /-! ### 2. Object Property Expression, Data Range, and Class Expression Decoders -/
 
@@ -1092,8 +1093,10 @@ private def buildSubjectIndex (triples : Array RDFTriple) : Std.HashMap RDFTerm 
   let mut m : Std.HashMap RDFTerm (Array Nat) := Std.HashMap.emptyWithCapacity (triples.size / 2 + 1)
   for h : i in [0:triples.size] do
     let s := triples[i].subject
-    let arr := m.getD s #[]
-    m := m.insert s (arr.push i)
+    -- `alter`, not `getD` + `insert`: the map would still hold the array, so `push` would copy it.
+    m := m.alter s fun
+      | some arr => some (arr.push i)
+      | none => some #[i]
   return m
 
 /-- Map a parsed `RDFGraph` to a SABRINA `ParsedDocument` per W3C OWL 2 Mapping

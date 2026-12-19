@@ -19,8 +19,16 @@
 - `sabrina-dev parse` prints a document's canonical parsed ontology, with either reader. `sabrina-dev graph` prints its RDF graph as N-Triples. `sabrina-dev render` writes a document with the `--materialize` writers.
 - `parseTurtle` and `parseRDFXML` take an optional base IRI. A document without `@base` or `xml:base` resolves relative IRIs against it.
 
+- **Parser fuzzing** (`fuzz.py` in benchmarks/parser-conformance), phase 4 of the parser assurance plan: mutation fuzzing of both readers for crashes, panics, hangs and memory blow-ups, and a scaling check that parses 47 families of valid documents at doubling sizes to find time that grows faster than the input.
+
 ### Fixed
 
+- **Parse time quadratic in the input**, found by the fuzzer, in 24 of 94 family-reader pairs; all now scale linearly:
+  - deep nesting and wide `ObjectUnionOf` / `ObjectIntersectionOf` in OFN, through the Functional-Style renderer (also used by `--materialize`): 10⁶ nested levels took over 120 s, now about 1 s;
+  - documents declaring thousands of prefixes, in the OFN and Turtle readers;
+  - many triples on one subject, in the reference RDF mapping;
+  - long `rdf:List`s (`owl:unionOf`, `rdf:parseType="Collection"`), in both mappers;
+  - nested elements in `rdf:parseType="Literal"`, in both RDF/XML readers.
 - **Relative IRI resolution now follows RFC 3986 §5.2** in the Turtle reader and both RDF/XML readers. Before, `.` and `..` segments were kept, `//host/x` was read as a path, `?q` was resolved against the directory, and a base with an empty path (`http://example.org`) dropped the `/`. Documents with such relative IRIs named different entities than they denote. Found by the parser conformance gates; seven W3C RDF tests now pass.
 - **RDF/XML containers and reification:** both RDF/XML readers number `rdf:li` as `rdf:_1`, `rdf:_2`, … per node element, and reify a statement whose property element has `rdf:ID` (the four `rdf:Statement` triples). 24 more W3C RDF/XML tests pass.
 - **`InverseObjectProperties(ObjectInverseOf(s) r)`** is read back from RDF. It is written as two `owl:inverseOf` triples on one blank node; the mapping dropped both.
@@ -38,6 +46,7 @@
 
 ### Changed
 
+- Both RDF/XML readers refuse a document whose declared entities expand to more than ten times its size and more than 10 MB ("billion laughs"): such a 1 KB document used to expand to gigabytes. The limit counts only `<!ENTITY>` substitutions, not character references or `&amp;` and the other predefined entities.
 - `--materialize --format rdfxml` answers `UNSUPPORTED`, with the reason, when RDF/XML cannot express the result: a property IRI with no XML name at its end (`…/r/3`), or a literal with a character XML 1.0 forbids. It used to write a different IRI or an invalid file. Turtle and Functional-Style Syntax express every ontology. `renderRDFXML` and `renderMaterialized` return `Except String String`.
 - **CI and releases:**
   - Workflows run with read-only tokens by default; only the jobs that publish or push get write access.

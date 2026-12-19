@@ -38,7 +38,7 @@ SABRINA_DEV="$PWD/.lake/build/bin/sabrina-dev"
 - **Input syntax (auto-detected):**
   - OWL 2 Functional-Style Syntax (`.ofn`)
   - Turtle 1.1 (`.ttl`)
-  - RDF/XML 1.1 (`.owl`, `.rdf`, `.xml`)
+  - RDF/XML 1.1 (`.owl`, `.rdf`, `.xml`). Internal `<!ENTITY>` declarations are expanded up to ten times the document's size (at least 10 MB); a document that expands further is refused as a likely entity-expansion attack.
   - DL-Safe SWRL rules embedded in any of the three formats
   - SQWRL queries (rules using any `http://sqwrl.stanford.edu/` built-in, such as `sqwrl:select`) are queries, not axioms: they are left out of reasoning and counted in the `ignored_sqwrl_queries` response field
 - **Multi-file `owl:imports`:**

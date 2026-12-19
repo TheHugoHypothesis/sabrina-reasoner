@@ -42,7 +42,7 @@ All rule-free OWL 2 DL decision gaps are closed. Missing proofs remain for SWRL 
 4. **Checkpointing:** persist the saturation graph and checked evidence so large sessions can re-verify and resume without re-saturating.
 5. **General value-generating SWRL rules & binary data CSP constraints:** extend `DataCSP` with binary value constraints (`=`, `<`, `≤`, `x = y + c`) and generalize value-generation termination beyond the bounded-successor fragment.
 6. **Compiled builds for Windows and macOS** (done: all four platforms build and pass the W3C gate in CI): `.github/workflows/build-binaries.yml` builds `sabrina-query`, `sabrina-session` and `sabrina-dev` on Linux x86_64, macOS arm64 (`macos-15`), macOS x86_64 (`macos-15-intel`) and Windows x86_64 (`windows-latest`), builds `SabrinaTests` and runs the W3C gate against the binaries on each; `release.yml` publishes all of them with one `checksums.txt`. All platforms link the small binaries (~30 MB instead of ~145 MB): `WorkspaceCLI/lean_init_shim.c` defines `lean_initialize` as the runtime-only initializer, a plain object that needs no linker-specific option (it replaced the GNU-only `--defsym` alias). Upstream, leanprover/lean4#5274 is still open, so a Lean upgrade alone would not fix the size. Remaining: run the regression gate per platform (it needs the benchmark corpus and POSIX timing), add a Linux arm64 build (`ubuntu-24.04-arm`), and decide whether CI on pull requests should build all platforms or only the release.
-7. **Parser assurance:** phases 1–3 done (a parse-only harness, conformance gates, round-trip and metamorphic tests), and every wrong parse, wrong rejection and writer bug they found is fixed. Next: fuzzing and CI ("Parser assurance" below; about two weeks for phases 4–5).
+7. **Parser assurance:** phases 1–4 done (a parse-only harness, conformance gates, round-trip and metamorphic tests, fuzzing), and every wrong parse, wrong rejection, writer bug, quadratic case and memory blow-up they found is fixed. Next: CI (phase 5, about a day; "Parser assurance" below).
 
 ## Modular technique architecture
 
@@ -166,7 +166,7 @@ Proved today: for every rule-free ontology, sub-object-properties and sub-data-p
 
 Related, outside sub-properties: the runtime fallback engine (`materializeOntologyRuntime`) still reports `assertions_complete: false`, so property assertions are not proved complete when it answers (gap 2.3 above).
 
-## Parser assurance (phases 1–3 done)
+## Parser assurance (phases 1–4 done)
 
 **Why.** ARCHITECTURE lists the parsers in the trusted computing base. What checks them today: `decodeOntology_encodeOntology` (the S-expression codec, not the text syntax), `parseRDFList_encodeRDFListWith`, kernel-checked RDF round trips on two fixed ontologies (`owl2_rdf_mapping_roundtrip_correspondence`, `owl2_rdf_swrl_roundtrip`), the 44-case W3C gate and the nightly 350-run suite (which compare verdicts, not parsed ontologies), and `sabrina-diff-rdfxml`, which compares the streaming RDF/XML decoder with the reference one on given files. A parser bug that keeps the verdict, or appears only on inputs no test has, goes unseen.
 
@@ -226,7 +226,17 @@ What it found:
   6. The RDF/XML writer wrote a carriage return in a literal raw; XML end-of-line handling turned it into a line feed for every other reader. It is now written `&#13;`.
   7. The RDF/XML writer wrote control characters raw, which XML 1.0 forbids even as character references. Such a literal is now refused like case 4.
 
-**Phase 4: mutation fuzzing for crashes and hangs (about 1 week).** Seeds: the conformance corpora, the regression fixtures and small ORE files. Mutations at byte, token and tree level: deletions, duplications, swaps, unbalanced parentheses and tags, deep nesting (10⁴–10⁶ levels), very long IRIs and literals, invalid UTF-8, BOMs, CRLF, entities and CDATA in RDF/XML, huge numbers. Each run is a separate process with a time and memory limit and `LEAN_ABORT_ON_PANIC=1`. Findings: a signal, a panic, a timeout, or time that grows faster than the input (checked by doubling the input). Coverage guidance is a later option: Lean compiles to C, so the harness could be built with AFL++ or libFuzzer instrumentation; first measure whether black-box mutation still finds new failures.
+**Phase 4: done.** `fuzz.py` (benchmarks/parser-conformance/README.md): mutation fuzzing of both readers from 1342 seeds (the W3C RDF and OWL suites, generated documents in all three syntaxes, small ORE files) at byte, token and structure level, and a scaling check of 47 families of valid documents parsed at doubling sizes. Each parse is a separate process with a time limit, a memory limit and `LEAN_ABORT_ON_PANIC=1`. 20 000 parses of mutants (seeds 1 and 2) found no crash, signal or panic: a 10⁶-deep nesting, invalid UTF-8 and truncated input are rejected or read, never fatal. Findings, all fixed:
+- **Quadratic time (24 of 94 family-reader pairs).** The causes:
+  - the OFN renderer `sabrina-dev` and `--materialize` use copied every subexpression once per enclosing constructor, so deep nesting and wide `ObjectUnionOf` / `ObjectIntersectionOf` (binary, so n members are n levels deep) cost n² (10⁶ levels: over 120 s). Linear accumulator versions are now used through `@[csimp]`, with the original definitions and their proofs unchanged;
+  - both readers looked prefixes up in a list (n prefixes, n names);
+  - the reference RDF mapping built its subject index with `getD` + `insert`, copying the array for every triple of a subject;
+  - both mappers checked each `rdf:List` cell against the cells already seen; the check is not needed, since a cell's triples are consumed when it is read, so a cycle still fails;
+  - the `rdf:XMLLiteral` canonicalizer recomputed the length of the rest of the input for every tag, and the reference reader rebuilt the XML of nested elements by copying.
+  All 94 pairs now scale linearly (up to 1–33 MB inputs in about a second).
+- **Entity expansion ("billion laughs").** A 1 KB RDF/XML document with nested `<!ENTITY>` definitions expanded to gigabytes in both readers. Both now refuse a document whose declared entities expand to more than ten times its size and more than 10 MB (`entityExpansionBudget`), as libxml2 and Xerces do; character references and the predefined entities are not counted.
+
+Coverage guidance remains an option: Lean compiles to C, so the harness could be built with AFL++ or libFuzzer instrumentation; black-box mutation found nothing new after the first 5 000 mutants.
 
 **Phase 5: CI (about 1 day).** Phases 1–2 and a fixed-seed run of phases 3–4 (a few minutes) in CI; longer random-seed runs in `nightly.yml`, with failures uploaded as artifacts. Every minimized failure becomes a regression fixture in a new parser directory under packages/sabrina/tests/data with its expected canonical output.
 
@@ -236,6 +246,7 @@ What it found:
 
 ## Known issues
 
+- **RDF/XML entity expansion:** a document whose declared entities expand to more than ten times its size and more than 10 MB is refused, as a likely entity-expansion attack.
 - **RDF/XML output limits:** `--materialize --format rdfxml` answers `UNSUPPORTED` (with the reason) when a property IRI has no XML name at its end (…/r/3) or a literal holds a character XML 1.0 forbids; Turtle and Functional-Style Syntax express every ontology.
 
 - **Unproved answers under inexact concrete grounding (open):** with DL-safe rules whose data variables range over values the ontology never names, the lowering can miss rule instances. Where consistency is undecided the answer is now `UNKNOWN`; where it is proved, missing subsumptions, missing types and not-entailed verdicts are still unproved (`lean_verified: false`). Fix: representative-value grounding ("Open gaps in the guarantee", item 3).

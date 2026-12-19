@@ -359,4 +359,49 @@ private def ttlTriples (doc : String) : Option (List RDFTriple) :=
 #guard (ttlTriples "e:a e:p 123.E+1 .").map (·.map (·.object)) == some [.literal "123.E+1" xsdDouble none]
 #guard (ttlTriples "e:a e:p 123.\ne:b e:p 4 .").map (·.length) == some 2
 
+/-! ### 8. Parser fuzzing (phase 4): inputs that grew faster than linearly, and an entity bomb -/
+
+-- The linear-time renderers (`@[csimp]`) give the same text; 20 000 nested levels stay fast.
+private def deepNot : Nat → ClassExpr
+  | 0 => .named "http://e/C"
+  | n + 1 => .complement (deepNot n)
+#guard FunctionalSyntax.renderClassExprTo "x" (.union (.named "http://e/A") (.objectSome (.named "http://e/r") (.dataSome "http://e/d" (.complement (.datatype "http://e/D"))))) ==
+  "x" ++ "ObjectUnionOf(<http://e/A> ObjectSomeValuesFrom(<http://e/r> DataSomeValuesFrom(<http://e/d> DataComplementOf(<http://e/D>))))"
+#guard (FunctionalSyntax.renderClassExpr (deepNot 20000)).length == 20000 * 20 + 12
+
+-- RDF lists of 10 000 members, read by both mappers.
+private def wideUnionTtl : String :=
+  "@prefix : <http://e/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n:A owl:equivalentClass [ a owl:Class ; owl:unionOf ( " ++
+  " ".intercalate ((List.range 10000).map (s!":C{·}")) ++ " ) ] .\n" ++
+  "".intercalate ((List.range 10001).map fun i => s!":{if i == 10000 then "A" else s!"C{i}"} a owl:Class .\n")
+#guard match parseDocumentAuto wideUnionTtl true with
+  | .ok d => d.ontology.length == 1
+  | .error _ => false
+#guard match StreamingXML.parseDocumentAutoFast wideUnionTtl true with
+  | .ok d => d.ontology.length == 1
+  | .error _ => false
+
+-- A cyclic rdf:List is still refused.
+#guard (parseDocumentAuto "@prefix : <http://e/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n:A owl:unionOf _:l1 . _:l1 rdf:first :B ; rdf:rest _:l2 . _:l2 rdf:first :C ; rdf:rest _:l1 .\n" false).toOption.isNone
+
+-- 5 000 prefixes, each used once.
+#guard match FunctionalSyntax.parseDocument ("".intercalate ((List.range 5000).map fun i => s!"Prefix(p{i}:=<http://e/{i}/>)\n") ++
+    "Ontology(" ++ "".intercalate ((List.range 5000).map fun i => s!"Declaration(Class(p{i}:A))\n") ++ ")") with
+  | .ok d => d.declarations.length == 5000 && d.declarations.any (·.iri == "http://e/4999/A")
+  | .error _ => false
+
+-- Entity expansion ("billion laughs"): refused past `entityExpansionBudget` by both readers;
+-- below it, entities still expand.
+private def entityDoc (depth : Nat) : String :=
+  let ents := "<!ENTITY e0 \"lolololololololololo\">" ++ "".intercalate ((List.range depth).map fun j =>
+    s!"<!ENTITY e{j + 1} \"" ++ String.join (List.replicate 10 s!"&e{j};") ++ "\">")
+  "<?xml version=\"1.0\"?>\n<!DOCTYPE rdf:RDF [" ++ ents ++ "]>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" " ++
+  s!"xmlns:ex=\"http://e/\"><rdf:Description rdf:about=\"http://e/a\"><ex:p>&e{depth};</ex:p></rdf:Description></rdf:RDF>\n"
+#guard (XML.parseRDFXML (entityDoc 8)).toOption.isNone
+#guard (StreamingXML.parseDocumentAutoFast (entityDoc 8) false).toOption.isNone
+#guard match XML.parseRDFXML (entityDoc 3) with
+  | .ok g => g.triples.any (·.object == .literal (String.join (List.replicate 1000 "lolololololololololo")) xsdString none)
+  | .error _ => false
+#guard (StreamingXML.parseDocumentAutoFast (entityDoc 3) false).toOption.isSome
+
 end SabrinaTests.MilestoneD

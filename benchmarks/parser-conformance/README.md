@@ -73,6 +73,38 @@ hand (`all`, a comma list, or `""` for none).
 `sabrina-dev render FILE --to ofn|ttl|rdfxml|nt` reads a document with the CLI's reader and
 writes it with the `--materialize` writers (`nt`: the RDF encoding as N-Triples).
 
+## Fuzzing for crashes, hangs and blow-ups
+
+`fuzz.py` has two parts. Both parse with both readers (`sabrina-dev parse --reader fast|reference`),
+each run in its own process with `LEAN_ABORT_ON_PANIC=1`, a time limit, a resident-memory
+limit, no core dumps and an 8 GiB address-space backstop.
+
+```
+python3 benchmarks/parser-conformance/fuzz.py                       # 1000 mutants, then scaling; about 2 min
+python3 benchmarks/parser-conformance/fuzz.py --only mutation --iterations 5000 --seed 7
+python3 benchmarks/parser-conformance/fuzz.py --only scaling --family nest-list
+```
+
+- **Mutation.** Seeds: the W3C RDF Turtle and RDF/XML suites, the W3C OWL 2 test cases, the
+  round-trip generator's documents (as OFN, and as Turtle and RDF/XML by `sabrina-dev render`)
+  and, when present, the small files of the local ORE corpus. Mutations work on bytes
+  (deletion, duplication, swaps, invalid UTF-8, bit flips, truncation), on tokens (deletion,
+  duplication, swaps, keywords of the syntax) and on structure (nesting 10³–10⁶ levels deep,
+  balanced or not; IRIs, literals, names, comments and numbers of 10⁴–3·10⁶ characters; BOMs,
+  CRLF, CR; in RDF/XML entities, nested entity expansion, CDATA, processing instructions,
+  duplicate attributes and namespace redefinitions). Rejecting a mutant is fine; a signal, an
+  exit code other than 0 or 1, a panic, a timeout or the memory limit is a finding. Findings are
+  confirmed by a second run; crashes and panics are shrunk by delta debugging.
+- **Scaling.** 47 families of valid documents (many statements, deep nesting, wide lists, long
+  literals and IRIs, many prefixes, one subject with many properties, XML literals, entities,
+  ...) are parsed at doubling sizes until a parse takes about a second. A family whose time
+  grows more than `--ratio` (3) times per doubling grows faster than its input (quadratic is
+  4), and is a finding; so is a crash at some size.
+
+Findings go to `--out`, each with its input, the command and the error. Known ones are listed
+under `fuzz` in `expected_failures.json` by signature; the run fails on a new one, and on a
+listed scaling finding that no longer occurs.
+
 ## Known failures
 
 `expected_failures.json` lists every known failure with its class and reason; a script fails on
