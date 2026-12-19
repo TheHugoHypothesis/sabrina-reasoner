@@ -1113,7 +1113,11 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
           ("workers", toJson numWorkers),
           ("class_count", toJson hier.classes.length),
           ("unsatisfiable_count", toJson hier.unsatisfiable.length),
-          ("subsumption_count", toJson hier.subsumptions.length),
+          -- Subsumption count: entailed (sub, sup) pairs excluding those from unsatisfiable classes.
+          -- Matches the `CompactELHierarchy.superClasses` convention of `fast-el-parallel`.
+          ("subsumption_count", toJson (
+            let unsat := hier.unsatisfiable.foldl (fun acc c => acc.insert c) ({} : Std.HashSet IRI)
+            hier.subsumptions.foldl (fun acc (a, _) => if unsat.contains a then acc else acc + 1) 0)),
           ("equivalence_count", toJson hier.equivalences.length),
           ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
         [("classification_summary", summary), ("scope", scope)]
@@ -1153,7 +1157,11 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
               ("workers", toJson numWorkers),
               ("class_count", toJson hier.classes.length),
               ("unsatisfiable_count", toJson hier.unsatisfiable.length),
-              ("subsumption_count", toJson hier.subsumptions.length),
+              -- Subsumption count: entailed (sub, sup) pairs excluding those from unsatisfiable classes.
+          -- Matches the `CompactELHierarchy.superClasses` convention of `fast-el-parallel`.
+          ("subsumption_count", toJson (
+            let unsat := hier.unsatisfiable.foldl (fun acc c => acc.insert c) ({} : Std.HashSet IRI)
+            hier.subsumptions.foldl (fun acc (a, _) => if unsat.contains a then acc else acc + 1) 0)),
               ("equivalence_count", toJson hier.equivalences.length),
               ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
             [("classification_summary", summary), ("scope", scope)]
@@ -1183,7 +1191,9 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       let base := [("classification_summary", summary), ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (0, response verdict true fields)
-    if strategy.useCoupled && ont.length ≥ 50000 then
+    -- Very large ontologies (over 2M axioms) skip el-core-modular: `classifyParallelELCore` on the
+    -- whole TBox can stall there (ore_ont_8737: 2.5M axioms, 136k classes); hybrid-fast decides it.
+    if strategy.useCoupled && ont.length ≥ 50000 && ont.length < 2000000 then
       let namedClasses := Classification.collectNamedClasses ont closure.declarations
       if let some ch := ELCoreModular.classifyELCoreModularCompact ont namedClasses numWorkers
           (fun mRes resOutCls => Classifiers.classifyOntologyFastWithModelRuntime mRes closure.declarations
@@ -1203,16 +1213,9 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
         let base := [("classification_summary", summary), ("scope", scope)]
         let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
         return (0, response verdict true fields)
-  if strategy.useCoupled then
-    let minInds? : Option Nat :=
-      if ont.length ≥ 500000 then some 100000
-      else if ont.length ≥ 50000 &&
-          closure.declarations.foldl (fun n d => if d.kind == .cls then n + 1 else n) 0 ≤ 200 then
-        some 10000
-      else none
-    if let some minInds := minInds? then
-      if let some h := ABoxAbstraction.classifyWithAbstractionRuntime ont closure.declarations numWorkers none strategy minInds 6 then
-        return encode h "abox-abstraction"
+  if strategy.useCoupled && ont.length ≥ 500000 then
+    if let some h := ABoxAbstraction.classifyWithAbstractionRuntime ont closure.declarations numWorkers none strategy 100000 6 then
+      return encode h "abox-abstraction"
   match Classifiers.classifyOntologyFastRuntime ont closure.declarations numWorkers none profilePairs strategy with
   | some h => return encode h "hybrid-fast"
   | none =>
