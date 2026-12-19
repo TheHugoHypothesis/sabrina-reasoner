@@ -61,6 +61,11 @@ structure SatState where
   loopsList : Array (Array Nat) := #[]
   -- Per-node priority dirty bitmask (1=p05, 2=disj, 4=max, 8=exist, 16=unsup; 31=all).
   nodeDirty : Array UInt8 := #[]
+  -- Per priority bit `1 <<< i` (`i < 5`): every non-merged node carrying the bit lies in
+  -- `[dirtyB[i], dirtyB[i + 5])`, so the search's node scans visit only that range. An empty
+  -- array means untracked (the whole range). Writes widen the bounds (`markDirty`);
+  -- `advanceDirty` narrows them past clean nodes.
+  dirtyB : Array Nat := #[]
   -- Critical-ABox search: alternating disjunct parity per disjunction ID so distinct
   -- individuals do not all commit to the same side of an unconstrained disjunction.
   disjParity : Std.HashMap Nat Bool := {}
@@ -98,6 +103,65 @@ def SatState.empty : SatState := {
 }
 
 private instance : Inhabited SatState := ⟨SatState.empty⟩
+
+/-- Widen the dirty bounds of every bit in `bits` to include the nodes `[a, b)` (untracked bounds
+stay so; an empty range or a range already inside the bounds changes nothing). -/
+def markDirtyRange (d : Array Nat) (a b : Nat) (bits : UInt8) : Array Nat :=
+  if d.size != 10 || a ≥ b then d else
+  let d := if bits &&& 1 != 0 && a < d[0]! then d.set! 0 a else d
+  let d := if bits &&& 1 != 0 && b > d[5]! then d.set! 5 b else d
+  let d := if bits &&& 2 != 0 && a < d[1]! then d.set! 1 a else d
+  let d := if bits &&& 2 != 0 && b > d[6]! then d.set! 6 b else d
+  let d := if bits &&& 4 != 0 && a < d[2]! then d.set! 2 a else d
+  let d := if bits &&& 4 != 0 && b > d[7]! then d.set! 7 b else d
+  let d := if bits &&& 8 != 0 && a < d[3]! then d.set! 3 a else d
+  let d := if bits &&& 8 != 0 && b > d[8]! then d.set! 8 b else d
+  let d := if bits &&& 16 != 0 && a < d[4]! then d.set! 4 a else d
+  let d := if bits &&& 16 != 0 && b > d[9]! then d.set! 9 b else d
+  d
+
+/-- Widen the dirty bounds of every bit in `bits` to include node `u`. -/
+@[inline] def markDirty (d : Array Nat) (u : Nat) (bits : UInt8) : Array Nat :=
+  markDirtyRange d u (u + 1) bits
+
+/-- Lower bound of the nodes carrying priority bit `1 <<< i`. -/
+@[inline] def SatState.loOf (s : SatState) (i : Nat) : Nat := s.dirtyB.getD i 0
+
+/-- Upper bound (exclusive) of the nodes carrying priority bit `1 <<< i`. -/
+@[inline] def SatState.hiOf (s : SatState) (i : Nat) : Nat :=
+  s.dirtyB.getD (i + 5) (s.rep.size + s.nodeDirty.size + 1)
+
+/-- The first node in `[start, stop)` that carries priority bit `1 <<< i` and is not merged, or `stop`.
+The search's node scans jump between dirty nodes with it instead of stepping through clean ones. -/
+def SatState.nextDirty (s : SatState) (i start stop : Nat) : Nat := Id.run do
+  let b : UInt8 := (1 : UInt8) <<< i.toUInt8
+  let mut u := start
+  while u < stop do
+    if (s.mergedInto.getD u none).isNone && (s.nodeDirty.getD u 31 &&& b) != 0 then return u
+    u := u + 1
+  return stop
+
+/-- Narrow each bit's bounds past clean nodes (merged, or without the bit) at both ends. Starts
+tracking at 512 nodes, when every node has a `nodeDirty` entry: below that a full scan is cheaper
+than keeping the bounds. -/
+def SatState.advanceDirty (s : SatState) : SatState := Id.run do
+  let n := s.nodeDirty.size
+  if n < 512 || n < s.rep.size then
+    return if s.dirtyB.isEmpty then s else { s with dirtyB := #[] }
+  let clean := fun (u : Nat) (b : UInt8) =>
+    (s.mergedInto.getD u none).isSome || (s.nodeDirty[u]! &&& b) == 0
+  let old := s.dirtyB
+  let mut changed := old.size != 10
+  let mut d := if old.size == 10 then old else #[0, 0, 0, 0, 0, n, n, n, n, n]
+  for i in [0:5] do
+    let b : UInt8 := (1 : UInt8) <<< i.toUInt8
+    let mut l := min d[i]! n
+    let mut h := min d[i + 5]! n
+    while l < h && clean l b do l := l + 1
+    while h > l && clean (h - 1) b do h := h - 1
+    if l != d[i]! then d := d.set! i l; changed := true
+    if h != d[i + 5]! then d := d.set! (i + 5) h; changed := true
+  return if changed then { s with dirtyB := d } else s
 
 /-- Read-only O(1) pre-check matching `SatState.addLabel`'s immediate clash conditions,
     so batch updates can guard `s := s.addLabel ...` without breaking copy-on-write linearity. -/
@@ -194,7 +258,7 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
                 chainPairIdx, chainPairs, chainPairVis, chainStatesAtU, chainStatesIdx,
                 chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
                 chainExistLabs, chainDirty, chainExistDirty,
-                nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+                nodeDirty, dirtyB, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
                 hasChainEdge, clashed, disjParity } := s
           let newChainAlls' :=
             if !isAffAllJ || chainFullRebuild then newChainAlls
@@ -209,6 +273,15 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
             match e.target with
             | .localNode u' => if u' < arr.size && (mergedInto.getD u' none).isNone then arr.set! u' (arr[u']! ||| 4) else arr
             | .satNode _ => arr
+          -- While bounds are tracked: `u` gets every bit, its neighbours bit 4.
+          let db := if dirtyB.size != 10 then dirtyB else
+            let lo := (inn[u]!).foldl (init := u) fun a (_, pSrc) => min a pSrc
+            let lo := (out[u]!).foldl (init := lo) fun a e =>
+              match e.target with | .localNode u' => min a u' | .satNode _ => a
+            let hi := (inn[u]!).foldl (init := u + 1) fun b (_, pSrc) => max b (pSrc + 1)
+            let hi := (out[u]!).foldl (init := hi) fun b e =>
+              match e.target with | .localNode u' => max b (u' + 1) | .satNode _ => b
+            markDirtyRange (markDirty dirtyB u 31) lo hi 4
           { rep,
             labels := labels.modify u (·.insert j),
             labelList := labelList.modify u (·.push j),
@@ -226,7 +299,7 @@ def SatState.addLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
             chainExistLabs := if isChainExistJ then chainExistLabs.push (u, j) else chainExistLabs,
             chainDirty := chainDirty || isAffAllJ || (isChain && uHasChain),
             chainExistDirty := chainExistDirty || (isChainExistJ && uHasChain),
-            nodeDirty := nd2,
+            nodeDirty := nd2, dirtyB := db,
             oblList := if isOblJ then oblList.modify u (·.push j) else oblList,
             negRhsList := if isNegRhsJ then negRhsList.modify u (·.push j) else negRhsList,
             seedToNode, mergedInto,
@@ -256,7 +329,8 @@ def SatState.addLoop (sctx : CoupledSearchCtx) (s : SatState) (u ρ : Nat) : Sat
       chainDirty := st.chainDirty || isChR
       chainExistDirty := st.chainExistDirty || isChR
       hasChainEdge := hce
-      nodeDirty := nd }
+      nodeDirty := nd
+      dirtyB := markDirty st.dirtyB u 12 }
     for sup in sctx.ix.superRoles.getD r #[] do
       if !(st.loops[u]!).contains sup then todo := todo.push sup
     let invR := sctx.ix.inverse.getD r r
@@ -289,6 +363,7 @@ def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     hasNom := s.hasNom.push false
     nodeNoms := s.nodeNoms.push #[]
     nodeDirty := s.nodeDirty.push 31
+    dirtyB := markDirty s.dirtyB s.nodeDirty.size 31
     mergedInto := s.mergedInto.push none
     hasDisj := s.hasDisj.push false
     hasChainEdge := s.hasChainEdge.push false
@@ -594,6 +669,9 @@ def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
   let hce1 := match tgt with
     | .localNode u' => if isChRole && u' < hce0.size then hce0.set! u' true else hce0
     | .satNode _ => hce0
+  let dbE := match tgt with
+    | .localNode u' => markDirty (markDirty s.dirtyB u edgeDirty) u' edgeDirty
+    | .satNode _ => markDirty s.dirtyB u edgeDirty
   let mut st : SatState := { s with
     out := s.out.modify u (·.push edge)
     nextGroup := match grp? with | some _ => s.nextGroup | none => s.nextGroup.set! u (grp + 1)
@@ -606,7 +684,8 @@ def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     chainDirty := s.chainDirty || isChRole || (match tgt with | .satNode _ => true | .localNode _ => false)
     chainExistDirty := s.chainExistDirty || isChRole
     hasChainEdge := hce1
-    nodeDirty := nd1 }
+    nodeDirty := nd1
+    dirtyB := dbE }
   if let .localNode u' := tgt then
     st := { st with inn := st.inn.modify u' (·.push (role, u)) }
   let t := c.table
@@ -769,6 +848,7 @@ def tryInlineSubGraph (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
       chainFullRebuild := true
       chainExistDirty := true
       nodeDirty := st.nodeDirty.push 31
+      dirtyB := markDirty st.dirtyB st.nodeDirty.size 31
       oblList := st.oblList.push (llI.filter fun j => sctx.isObl.getD j false)
       negRhsList := st.negRhsList.push (llI.filter fun j => sctx.isNegRhs.getD j false)
       mergedInto := st.mergedInto.push none
@@ -841,7 +921,8 @@ def SatState.materializeSatTarget (c : CoreTBox p) (sctx : CoupledSearchCtx) (s 
     else
       newEdgesU := newEdgesU.push e
   let ndM := if u < st.nodeDirty.size then st.nodeDirty.set! u 31 else st.nodeDirty
-  st := { st with out := st.out.set! u newEdgesU, chainDirty := true, chainExistDirty := true, nodeDirty := ndM }
+  st := { st with out := st.out.set! u newEdgesU, chainDirty := true, chainExistDirty := true, nodeDirty := ndM,
+                  dirtyB := markDirty st.dirtyB u 31 }
   -- Propagate existing forward `.all` and incoming `tboxExist` from `u` onto `uNew`
   let t := c.table
   let uLab := st.labels[u]!
@@ -1204,7 +1285,7 @@ private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
           chainPairIdx, chainPairs, chainPairVis, chainStatesAtU, chainStatesIdx,
           chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
           chainExistLabs, chainDirty, chainExistDirty,
-          nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+          nodeDirty, dirtyB, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
           hasChainEdge, clashed, disjParity } := s
     { rep, labels, labelList, out, inn, loops, loopsList, transferred, nextGroup,
       hasNom, nomNodes, nodeNoms, labelQueue, qHead, qProcessed, chainLabs,
@@ -1214,7 +1295,7 @@ private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
       chainQueue := chainQueue.push (pid, u, q),
       newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
       chainExistLabs, chainDirty, chainExistDirty,
-      nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+      nodeDirty, dirtyB, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
       hasChainEdge, clashed, disjParity }
 
 /-- Intern `(ρ', g')` into `chainPairs` and enqueue `(pid, u, q)` if not yet visited. -/
@@ -1228,7 +1309,7 @@ private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
           chainPairIdx, chainPairs, chainPairVis, chainStatesAtU, chainStatesIdx,
           chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
           chainExistLabs, chainDirty, chainExistDirty,
-          nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+          nodeDirty, dirtyB, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
           hasChainEdge, clashed, disjParity } := s
     let pid := chainPairs.size
     let pk := u * stride + q
@@ -1241,7 +1322,7 @@ private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
       chainQueue := chainQueue.push (pid, u, q),
       newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
       chainExistLabs, chainDirty, chainExistDirty,
-      nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+      nodeDirty, dirtyB, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
       hasChainEdge, clashed, disjParity }
 
 /-- Record `(q, pid)` at node `u` so future edges/loops incident to `u` advance `pid` in O(#distinct q at u). -/
@@ -1251,7 +1332,7 @@ private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
         chainPairIdx, chainPairs, chainPairVis, chainStatesAtU, chainStatesIdx,
         chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
         chainExistLabs, chainDirty, chainExistDirty,
-        nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+        nodeDirty, dirtyB, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
         hasChainEdge, clashed, disjParity } := s
   let (csU', csIdx') := match (chainStatesIdx.getD u {})[q]? with
     | some slot =>
@@ -1268,7 +1349,7 @@ private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
     chainStatesIdx := csIdx',
     chainQueue, newChainAlls, newLocEdges, newSatEdges, newLoops, chainFullRebuild,
     chainExistLabs, chainDirty, chainExistDirty,
-    nodeDirty, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
+    nodeDirty, dirtyB, oblList, negRhsList, seedToNode, mergedInto, hasDisj,
     hasChainEdge, clashed, disjParity }
 
 /-- Advance one popped `(pid, u, q)` entry in Step 8 (factored out for zero-closure tail recursion). -/

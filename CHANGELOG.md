@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Critical-ABox search ran out of memory on large ABoxes.** The coupled engine's search (`searchSatAux`) called itself from inside its loops, so every deterministic step kept the previous search state alive: `ore_ont_8480` (7 MB, 19 086 individuals) reached 16 GB in 10 s at 3.2 MB per step. A step now returns a tail call that runs after its loops unwind (`SatStepRes.tail`). The node scans that find the next open obligation also kept stepping over every clean node; each priority now keeps bounds on its dirty nodes (`SatState.dirtyB`, from 512 nodes) and jumps between them (`SatState.nextDirty`). `ore_ont_8480` is now classified in 35 s with a 2.1 GB peak, identical to Konclude's hierarchy. Six larger ontologies of the same family (43 000–98 000 individuals) no longer run out of memory but still time out: each step still copies two per-node arrays.
+
 ## v1.4.11 (2026-12-19)
 
 ### Added

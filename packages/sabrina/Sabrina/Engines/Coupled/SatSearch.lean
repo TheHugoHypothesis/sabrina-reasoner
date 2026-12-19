@@ -40,6 +40,7 @@ private def SatState.mergeLocalNodes (c : CoreTBox p) (sctx : CoupledSearchCtx) 
     nomNodes := nomNodes'
     nodeNoms := st.nodeNoms.set! drop #[]
     nodeDirty := nd
+    dirtyB := #[]
     chainDirty := true
     chainFullRebuild := true
     chainExistDirty := true }
@@ -188,7 +189,11 @@ private def SatState.mergeEdgeGroups (c : CoreTBox p) (sctx : CoupledSearchCtx) 
   let ndG1 := match unifiedTarget with
     | .localNode uT => if uT < ndG0.size then ndG0.set! uT 31 else ndG0
     | .satNode _ => ndG0
-  st := { st with out := st.out.set! u newEdgesU, chainDirty := true, chainFullRebuild := true, chainExistDirty := true, nodeDirty := ndG1 }
+  let dbG := match unifiedTarget with
+    | .localNode uT => markDirty (markDirty st.dirtyB u 31) uT 31
+    | .satNode _ => markDirty st.dirtyB u 31
+  st := { st with out := st.out.set! u newEdgesU, chainDirty := true, chainFullRebuild := true, chainExistDirty := true, nodeDirty := ndG1,
+                  dirtyB := dbG }
   -- Rebuild `inn` for affected targets
   let mut newInn : Array (Array (Nat × Nat)) := Array.replicate st.rep.size #[]
   for x in [0:st.rep.size] do
@@ -305,13 +310,41 @@ private def specificFirst (c : CoreTBox p) (sctx : CoupledSearchCtx) (obl : Arra
       | none => false
   if obl.any generic then obl.filter (!generic ·) ++ obl.filter generic else obl
 
+/-- A result of `searchSatStep`: a `SatSearchRes`, or `tail s fuel`, a tail call of `searchSatAux` on
+`s`. The step returns it instead of recursing from inside its loops, so the loop frames holding the
+previous `SatState` unwind first: deterministic steps then run in constant stack and memory instead
+of keeping one state copy per step (`ore_ont_8480`: 3,572 nested frames, 3.2 MB each). -/
+inductive SatStepRes where
+  | sat (g : LocalGraph)
+  | clashed
+  | incomplete
+  | tail (s : SatState) (fuel : Nat)
+  deriving Inhabited
+
+instance : Coe SatSearchRes SatStepRes where
+  coe
+    | .sat g => .sat g
+    | .clashed => .clashed
+    | .incomplete => .incomplete
+
+mutual
 /-- Find the next unsatisfied obligation in `SatState` and branch/expand with a global step budget. -/
 partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatSearchRes × Nat := Id.run do
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatSearchRes × Nat :=
+  match searchSatStep c sctx cache allowGraft budget s0 repairFuel with
+  | (.tail s fuel, rem) => searchSatAux c sctx cache allowGraft rem s fuel
+  | (.sat g, rem) => (.sat g, rem)
+  | (.clashed, rem) => (.clashed, rem)
+  | (.incomplete, rem) => (.incomplete, rem)
+
+/-- One step of `searchSatAux`: a result, or a tail call to continue with. -/
+partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) :
+    SatStepRes × Nat := Id.run do
   if budget == 0 then return (.incomplete, 0)
   let mut rem := budget - 1
   let deferChains := !sctx.critNomRoot.isEmpty
-  let mut s := s0.propagate c sctx (!deferChains)
+  let mut s := (s0.propagate c sctx (!deferChains)).advanceDirty
   if s.clashed then return (.clashed, rem)
   let t := c.table
   let m := s.rep.size
@@ -322,7 +355,11 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
   if !sctx.unsupByNegRhs.isEmpty || !sctx.unsupAllByNegFiller.isEmpty ||
      !sctx.tboxAllByNegFiller.isEmpty || !sctx.tboxConjByNegRhs.isEmpty then
     let mut p05Adds : Array (Nat × Nat) := #[]
-    for u in [0:m] do
+    let mut pos1 := s.loOf 0
+    for _ in [pos1:m] do
+      let u := s.nextDirty 0 pos1 (min m (s.hiOf 0))
+      if u ≥ min m (s.hiOf 0) then break
+      pos1 := u + 1
       if (s.mergedInto.getD u none).isSome || (s.nodeDirty.getD u 31 &&& 1) == 0 then continue
       let nrs := s.negRhsList.getD u #[]
       if !nrs.isEmpty then
@@ -402,7 +439,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
       for (w, k) in p05Adds do
         s := s.addLabel c sctx w k
         if s.clashed then return (.clashed, rem)
-      return searchSatAux c sctx cache allowGraft rem s repairFuel
+      return (.tail s repairFuel, rem)
 
   -- Node order (`sctx.nodeFirst`): every priority on one node before the next, newest node
   -- first, so a conflict under one individual backtracks over that individual's choices first
@@ -415,7 +452,11 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
   -- with `RC(s) = 1` instead of retaining hundreds of `SatState` copies inside nested `forIn` frames.
   if existBeforeDisj && !sctx.nodeFirst then
     let mut needMax := false
-    for u in [0:m] do
+    let mut pos2 := s.loOf 2
+    for _ in [pos2:m] do
+      let u := s.nextDirty 2 pos2 (min m (s.hiOf 2))
+      if u ≥ min m (s.hiOf 2) then break
+      pos2 := u + 1
       if (s.mergedInto.getD u none).isSome then continue
       let dirty := s.nodeDirty.getD u 31
       if (dirty &&& 4) != 0 then
@@ -425,7 +466,11 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
           s := { s with nodeDirty := s.nodeDirty.set! u (dirty &&& 27) }
     if !needMax then
       let mut foundExist? : Option (Nat × Nat × Nat × Bool) := none
-      for u in [0:m] do
+      let mut pos3 := s.loOf 3
+      for _ in [pos3:m] do
+        let u := s.nextDirty 3 pos3 (min m (s.hiOf 3))
+        if u ≥ min m (s.hiOf 3) then break
+        pos3 := u + 1
         if foundExist?.isSome then break
         if (s.mergedInto.getD u none).isSome || (s.nodeDirty.getD u 31 &&& 8) == 0 then continue
         let lab := s.labels[u]!
@@ -493,7 +538,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                   for g' in backNeed do s1 := s1.addLabel c sctx u g'
                   let s1p := s1.propagate c sctx (!deferChains)
                   if !s1p.clashed then
-                    return searchSatAux c sctx cache allowGraft rem s1p repairFuel
+                    return (.tail s1p repairFuel, rem)
             -- Strategy A-hub: Graft onto a stacked hub `.satNode` (full hub or safe slice)
             if sctx.reuseMode ≥ 2 && fromSome && !sctx.hubSatNodes.isEmpty then
               for vHub in sctx.hubSatNodes do
@@ -518,7 +563,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                       for g' in backNeed do s1 := s1.addLabel c sctx u g'
                       let s1p := s1.propagate c sctx (!deferChains)
                       if !s1p.clashed then
-                        return searchSatAux c sctx cache allowGraft rem s1p repairFuel
+                        return (.tail s1p repairFuel, rem)
             -- Strategy B
             let mut scopedTarget? : Option (Nat × Array Nat) := none
             for k in s.labelList[u]! do
@@ -533,13 +578,13 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
               for g' in backNeed do s1 := s1.addLabel c sctx u g'
               let s1p := s1.propagate c sctx (!deferChains)
               if !s1p.clashed then
-                return searchSatAux c sctx cache allowGraft rem s1p repairFuel
+                return (.tail s1p repairFuel, rem)
             -- Strategy C
             if sctx.reuseMode ≥ 2 then
               if let some v := sctx.origNodeOf[f]? then
                 if let some subG := cache.byNode[v]? then
                   if let some sInlined := tryInlineSubGraph c sctx s u ρ f 1 subG then
-                    return searchSatAux c sctx cache allowGraft rem sInlined repairFuel
+                    return (.tail sInlined repairFuel, rem)
           -- Strategy D: Build seed set and check local reuse
           let invR := sctx.ix.inverse.getD ρ ρ
           let invSups := sctx.ix.superRoles.getD invR #[]
@@ -625,14 +670,14 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
               if !sReuse.clashed then
                 reuseNext? := some sReuse; break
           if let some sNext := reuseNext? then
-            return searchSatAux c sctx cache allowGraft rem sNext repairFuel
+            return (.tail sNext repairFuel, rem)
           -- Allocate fresh local witness node `uNew` linearly (`RC(s) = 1`) and tail-call!
           if m ≥ sctx.maxLocalNodes then return (.incomplete, rem)
           let (uNew, s1) := s.allocNode c sctx f
           let mut s2 := { s1 with seedToNode := s1.seedToNode.insert seedArr uNew }
           for k in seedArr do
             s2 := s2.addLabel c sctx uNew k
-          return searchSatAux c sctx cache allowGraft rem (s2.addEdge c sctx u ρ f 1 (.localNode uNew)) repairFuel
+          return (.tail (s2.addEdge c sctx u ρ f 1 (.localNode uNew)) repairFuel, rem)
   let groups : Array (Nat × Nat) :=
     if !sctx.nodeFirst then #[(0, m)]
     else (Array.range m).reverse.map fun u => (u, u + 1)
@@ -641,7 +686,11 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
     -- without critical nominals so deterministic existentials + chain universals propagate first,
     -- avoiding premature disjunction guesses and chronological backtracking thrashing).
     if !existBeforeDisj then
-      for u in [lo:hi] do
+      let mut pos4 := max lo (s.loOf 1)
+      for _ in [pos4:hi] do
+        let u := s.nextDirty 1 pos4 (min hi (s.hiOf 1))
+        if u ≥ min hi (s.hiOf 1) then break
+        pos4 := u + 1
         if (s.mergedInto.getD u none).isSome || (s.nodeDirty.getD u 31 &&& 2) == 0 then continue
         let lab := s.labels[u]!
         for j in s.oblList[u]! do
@@ -653,7 +702,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                 let sFlushed := s.propagate c sctx true
                 if sFlushed.clashed then return (.clashed, rem)
                 if sFlushed.qProcessed > prevQ || sFlushed.rep.size > prevM then
-                  return searchSatAux c sctx cache allowGraft rem sFlushed repairFuel
+                  return (.tail sFlushed repairFuel, rem)
                 s := sFlushed
               let lDupNom : Bool := match t.nodes.getD l .top with
                 | .atom (.nom _ true) =>
@@ -705,7 +754,11 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
           s := { s with nodeDirty := s.nodeDirty.set! u (s.nodeDirty[u]! &&& 29) }
 
     -- Priority 2: `.max cnt sRole d` qualifier deciding (`d` vs `¬d`) and merging on local nodes
-    for u in [lo:hi] do
+    let mut pos5 := max lo (s.loOf 2)
+    for _ in [pos5:hi] do
+      let u := s.nextDirty 2 pos5 (min hi (s.hiOf 2))
+      if u ≥ min hi (s.hiOf 2) then break
+      pos5 := u + 1
       if (s.mergedInto.getD u none).isSome || (s.nodeDirty.getD u 31 &&& 4) == 0 then continue
       let lab := s.labels[u]!
       let lo := s.loops[u]!
@@ -786,7 +839,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                   if e.target == .localNode pSrc then some e.group else none
                 let sRev := (s.addEdge c sctx u invRIn (s.rep.getD pSrc 0) 1 (.localNode pSrc) existingGrp?).propagate c sctx
                 if sRev.clashed then return (.clashed, rem)
-                return searchSatAux c sctx cache allowGraft rem sRev repairFuel
+                return (.tail sRev repairFuel, rem)
           -- 2c. Merge candidates overflow
           let mc := localMergeCandidates sctx.ix sctx.st s.toRawLocalGraph u sRole d
           if mc > cnt then
@@ -810,7 +863,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                 inn := match e.target with
                   | .localNode u' => s.inn.modify u' (·.push (e.role, u))
                   | .satNode _ => s.inn }
-              return searchSatAux c sctx cache allowGraft rem sSplit repairFuel
+              return (.tail sSplit repairFuel, rem)
             let mut qualGroups : Array (Nat × LocalTarget) := #[]
             let mut seenQG : Std.HashSet Nat := {}
             for e in edges do
@@ -908,7 +961,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                       inn := match e.target with
                         | .localNode u' => s.inn.modify u' (·.push (e.role, u))
                         | .satNode _ => s.inn }
-                    return searchSatAux c sctx cache allowGraft rem sSplit repairFuel
+                    return (.tail sSplit repairFuel, rem)
                   -- Try merging two qualifying groups at `u` so `mc < cnt`
                   let mut qualGroups : Array (Nat × LocalTarget) := #[]
                   for e in edges do
@@ -952,7 +1005,8 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                       { stIn with
                         out := stIn.out.set! u outU'
                         inn := stIn.inn.set! pSrc innP''
-                        nodeDirty := nd' }
+                        nodeDirty := nd'
+                        dirtyB := markDirty stIn.dirtyB u 31 }
                   for (g1, t1) in qualGroups do
                     if rem == 0 then return (.incomplete, 0)
                     let target? : Option (Nat × SatState) := match t1 with
@@ -986,14 +1040,18 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                 match sctx.dualOf.getD d none with
                 | some nd =>
                   if !pLab.contains nd then
-                    return searchSatAux c sctx cache allowGraft rem (s.addLabel c sctx pSrc nd) repairFuel
+                    return (.tail (s.addLabel c sctx pSrc nd) repairFuel, rem)
                 | none => return (.incomplete, rem)
       if u < s.nodeDirty.size then
         s := { s with nodeDirty := s.nodeDirty.set! u (s.nodeDirty[u]! &&& 27) }
 
     -- Priority 3: Unwitnessed `.some ρ f` and `.min cnt ρ f` on local nodes
     -- Commit deterministically to the best strategy per existential (no 5-way branching blowup).
-    for u in [lo:hi] do
+    let mut pos6 := max lo (s.loOf 3)
+    for _ in [pos6:hi] do
+      let u := s.nextDirty 3 pos6 (min hi (s.hiOf 3))
+      if u ≥ min hi (s.hiOf 3) then break
+      pos6 := u + 1
       if (s.mergedInto.getD u none).isSome || (s.nodeDirty.getD u 31 &&& 8) == 0 then continue
       let lab := s.labels[u]!
       let lo := s.loops[u]!
@@ -1228,7 +1286,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                 if !hadF || addedEdge then
                   sF := sF.propagate c sctx (!deferChains)
                   if sF.clashed then return (.clashed, rem)
-                  return searchSatAux c sctx cache allowGraft rem sF repairFuel
+                  return (.tail sF repairFuel, rem)
             -- Strategy F-in (forced via incoming edge): on a nominal node `u` (which cannot use
             -- predecessor witnessing), if `(rIn, pSrc)` enters `u` with `inv(rIn) ⊑ sRole` under
             -- `≤ 1 sRole.⊤`, then `pSrc` is `u`'s unique `sRole`-neighbor.
@@ -1275,7 +1333,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
               if !hadF || addedEdge then
                 sF := sF.propagate c sctx (!deferChains)
                 if sF.clashed then return (.clashed, rem)
-                return searchSatAux c sctx cache allowGraft rem sF repairFuel
+                return (.tail sF repairFuel, rem)
           -- Strategy R: under an at-most on a super-role of `ρ`, let an existing local `ρ`-successor
           -- absorb `f` instead of spawning a new witness that would overflow the at-most.
           if fromExist && hasRelMax && cnt == 1 then
@@ -1334,7 +1392,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                       if e.target == .localNode uR then some e.group else none
                     let sN := (s.addEdge c sctx u ρ f 1 (.localNode uR) existingGrp?).propagate c sctx (!deferChains)
                     if !sN.clashed then
-                      return searchSatAux c sctx cache allowGraft rem sN repairFuel
+                      return (.tail sN repairFuel, rem)
           if allowGraft then
             -- Strategy A: Canonical `.satNode v` graft via `st.nodeOf[f]`
             if let some v := sctx.st.nodeOf[f]? then
@@ -1345,7 +1403,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                     s1 := s1.addLabel c sctx u g'
                   let s1p := s1.propagate c sctx (!deferChains)
                   if !s1p.clashed then
-                    return searchSatAux c sctx cache allowGraft rem s1p repairFuel
+                    return (.tail s1p repairFuel, rem)
             -- Strategy A-oneOf: If `f` (or a told disjunct of `f`) is an `ObjectOneOf` nominal
             -- disjunction, graft a `count := 1` edge directly onto an active `.satNode` of one of
             -- its nominal leaves not yet targeted by `u` on `ρ`, instead of allocating local nodes
@@ -1387,7 +1445,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                     s1 := s1.addLabel c sctx u g'
                   let s1p := s1.propagate c sctx (!deferChains)
                   if !s1p.clashed then
-                    return searchSatAux c sctx cache allowGraft rem s1p repairFuel
+                    return (.tail s1p repairFuel, rem)
             -- Strategy A-hub: Graft onto a stacked hub `.satNode` (full hub or safe slice)
             if sctx.reuseMode ≥ 2 && fromSome && cnt == 1 && !hasRelMax && !sctx.hubSatNodes.isEmpty then
               for vHub in sctx.hubSatNodes do
@@ -1413,7 +1471,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                         s1 := s1.addLabel c sctx u g'
                       let s1p := s1.propagate c sctx (!deferChains)
                       if !s1p.clashed then
-                        return searchSatAux c sctx cache allowGraft rem s1p repairFuel
+                        return (.tail s1p repairFuel, rem)
             -- Strategy B: Scoped `.satNode v` graft via `st.out` of any saturation node whose label `u` carries
             let mut scopedTarget? : Option (Nat × Array Nat) := none
             for k in s.labelList[u]! do
@@ -1431,13 +1489,13 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                 s1 := s1.addLabel c sctx u g'
               let s1p := s1.propagate c sctx (!deferChains)
               if !s1p.clashed then
-                return searchSatAux c sctx cache allowGraft rem s1p repairFuel
+                return (.tail s1p repairFuel, rem)
             -- Strategy C: Inline a cached certified `LocalGraph` from `cache.byNode`
             if sctx.reuseMode ≥ 2 then
              if let some v := sctx.origNodeOf[f]? then
               if let some subG := cache.byNode[v]? then
                 if let some sInlined := tryInlineSubGraph c sctx s u ρ f cnt subG then
-                  return searchSatAux c sctx cache allowGraft rem sInlined repairFuel
+                  return (.tail sInlined repairFuel, rem)
           -- Strategy D: Build seed set for a local witness (check local DAG/cycle reuse first!)
           let invR := sctx.ix.inverse.getD ρ ρ
           let invSups := sctx.ix.superRoles.getD invR #[]
@@ -1474,7 +1532,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                   s.reuseKeepsPredWitness c sctx u ρ uOld then
                 let sReuse := (s.addEdge c sctx u ρ f cnt (.localNode uOld)).propagate c sctx (!deferChains)
                 if !sReuse.clashed then
-                  return searchSatAux c sctx cache allowGraft rem sReuse repairFuel
+                  return (.tail sReuse repairFuel, rem)
           else
             let injectedChains : Array (Nat × Nat) :=
               if sctx.reuseMode ≥ 2 then #[]
@@ -1540,7 +1598,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
                     sR0 := sR0.addLabel c sctx uOld k
                 let sReuse := (sR0.addEdge c sctx u ρ f cnt (.localNode uOld)).propagate c sctx (!deferChains)
                 if !sReuse.clashed then
-                  return searchSatAux c sctx cache allowGraft rem sReuse repairFuel
+                  return (.tail sReuse repairFuel, rem)
           -- Allocate fresh local witness node `uNew`
           if m ≥ sctx.maxLocalNodes then return (.incomplete, rem)
           if cnt < 2 || !sctx.hasAnyNom then
@@ -1548,7 +1606,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
             let mut s2 := { s1 with seedToNode := s1.seedToNode.insert seedArr uNew }
             for k in seedArr do
               s2 := s2.addLabel c sctx uNew k
-            return searchSatAux c sctx cache allowGraft rem (s2.addEdge c sctx u ρ f cnt (.localNode uNew)) repairFuel
+            return (.tail (s2.addEdge c sctx u ρ f cnt (.localNode uNew)) repairFuel, rem)
           let (uNew, s1) := s.allocNode c sctx f
           let mut s2 := { s1 with seedToNode := s1.seedToNode.insert seedArr uNew }
           for k in seedArr do
@@ -1586,7 +1644,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
             for k in seedArr do
               s2b := s2b.addLabel c sctx uSplit k
             s2b := s2b.addEdge c sctx u ρ f 1 (.localNode uSplit)
-            return searchSatAux c sctx cache allowGraft rem s2b repairFuel
+            return (.tail s2b repairFuel, rem)
           -- Try single edge with `count := cnt` first; if `cnt ≥ 2` and it clashes (e.g. target
           -- acquires a nominal via `∀ ρ . {a, b, ...}`), split by adding a `count := 1` witness!
           let (rFull, remFull) := searchSatAux c sctx cache allowGraft rem (s2.addEdge c sctx u ρ f cnt (.localNode uNew)) repairFuel
@@ -1599,7 +1657,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
               for k in seedArr do
                 s2b := s2b.addLabel c sctx uSplit k
               s2b := s2b.addEdge c sctx u ρ f 1 (.localNode uSplit)
-              return searchSatAux c sctx cache allowGraft remFull s2b repairFuel
+              return (.tail s2b repairFuel, remFull)
             else
               return (.clashed, remFull)
           | .incomplete => return (.incomplete, remFull)
@@ -1638,7 +1696,11 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
       let mut unitAdds : Array (Nat × Nat) := #[]
       let mut bestChoice : Option (Nat × Nat × Array Nat) := none
       let mut bestCnt : Nat := 1000000
-      for u in [lo:hi] do
+      let mut pos7 := max lo (s.loOf 1)
+      for _ in [pos7:hi] do
+        let u := s.nextDirty 1 pos7 (min hi (s.hiOf 1))
+        if u ≥ min hi (s.hiOf 1) then break
+        pos7 := u + 1
         if (s.mergedInto.getD u none).isSome || (s.nodeDirty.getD u 31 &&& 2) == 0 then continue
         let lab := s.labels[u]!
         let mut hasOpenU := false
@@ -1665,7 +1727,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
         let mut sU := s
         for (u, d) in unitAdds do
           sU := sU.addLabel c sctx u d
-        return searchSatAux c sctx cache allowGraft rem sU repairFuel
+        return (.tail sU repairFuel, rem)
       if let some (uBest, jBest, survBest) := bestChoice then
         -- Order surviving leaves: prefer `satActive` leaves, respecting cached disjunct preference
         let mut goodLeaves : Array Nat := #[]
@@ -1692,7 +1754,11 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
 
     -- Priority 4: Unsupported TBox antecedents (`ctx.unsupTBox`)
     -- Either refute an unsupported conjunct via its dual (`ConjRefuted.dualPresent`) or satisfy `rhs`.
-    for u in [lo:hi] do
+    let mut pos8 := max lo (s.loOf 4)
+    for _ in [pos8:hi] do
+      let u := s.nextDirty 4 pos8 (min hi (s.hiOf 4))
+      if u ≥ min hi (s.hiOf 4) then break
+      pos8 := u + 1
       if (s.mergedInto.getD u none).isSome || (s.nodeDirty.getD u 31 &&& 16) == 0 then continue
       -- Fast batch pass when `unsupTBox` is large (avoids O(U^2) single-rule recursion and pools
       -- non-functional `.some ρ f` refutations onto one local `ρ`-successor). Falls back to normal
@@ -2000,7 +2066,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
     let sFlushed := s.propagate c sctx true
     if sFlushed.clashed then return (.clashed, rem)
     if sFlushed.qProcessed > prevQ || sFlushed.rep.size > prevM then
-      return searchSatAux c sctx cache allowGraft rem sFlushed repairFuel
+      return (.tail sFlushed repairFuel, rem)
     s := sFlushed
 
   -- Critical-ABox search: close `∃r.f` labels along edges; if any were added, keep searching.
@@ -2009,7 +2075,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
     if added then
       let sC := sC.propagate c sctx true
       if sC.clashed then return (.clashed, rem)
-      return searchSatAux c sctx cache allowGraft rem sC repairFuel
+      return (.tail sC repairFuel, rem)
     return (.sat (dedupNomEdges c sctx s.toLocalGraph), rem)
   -- All obligations satisfied: certify with `checkLocalModel` (attaching any needed `nomOverrides`)!
   let g := s.toLocalGraphWithOverrides c sctx
@@ -2080,6 +2146,7 @@ where
             | none => #[]
           else #[]
       else #[]
+end
 
 /-- One search attempt at a fixed budget / local-node cap, returning the winning/last `reuseMode`. -/
 private def searchSatCoupledOnceMode (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
