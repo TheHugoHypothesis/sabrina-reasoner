@@ -912,6 +912,25 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
         markConsumed i
         let s ← consumeObjPropExpr t.object
         addAxiom (.inverseObjectProperties (.named r) s)
+      else
+        -- `InverseObjectProperties(ObjectInverseOf(p) s)` is written as two `owl:inverseOf`
+        -- triples on one blank node: `_:x owl:inverseOf p` (the expression) and
+        -- `_:x owl:inverseOf T(s)` (the axiom). The expression's object is an IRI; when both
+        -- are, the first triple is taken as the expression (the encoder writes it first), and
+        -- either reading means the same.
+        let invs ← findActiveBySP t.subject owlInverseOf
+        if invs.length == 2 then
+          match invs.find? (fun (_, o) => o matches .iri _) with
+          | some (ie, .iri p) =>
+            match invs.find? (fun (j, _) => j != ie) with
+            | some (ia, o) =>
+              markConsumed ie
+              markConsumed ia
+              if let some iTy ← hasType t.subject owlObjectProperty then markConsumed iTy
+              let s ← consumeObjPropExpr o
+              addAxiom (.inverseObjectProperties (.inverse p) s)
+            | none => pure ()
+          | _ => pure ()
     else if t.predicate == rdfsDomain then
       markConsumed i
       match t.subject with
@@ -1127,6 +1146,15 @@ inductive InputSyntax where
   | turtle
   deriving DecidableEq, Repr
 
+/-- `Prefix` or `Ontology`, optional whitespace, then `(`: the start of a Functional-Style
+    document (`Prefix ex: <…>` without the parenthesis is Turtle). -/
+private def startsFSS (t : String) : Bool :=
+  let rest? := if t.startsWith "Prefix" then some (t.drop 6)
+    else if t.startsWith "Ontology" then some (t.drop 8) else none
+  match rest? with
+  | some r => r.trimAsciiStart.startsWith "("
+  | none => false
+
 private def stripLeadingWSAndComments (input : String) : String :=
   let s := if input.startsWith "\uFEFF" then String.ofList (input.toList.drop 1) else input
   s.trimAsciiStart.toString
@@ -1138,7 +1166,7 @@ def detectSyntax (input : String) : InputSyntax :=
   if s.startsWith "<?xml" || s.startsWith "<!DOCTYPE" ||
      s.startsWith "<rdf:RDF" || s.startsWith "<RDF" then
     .rdfxml
-  else if s.startsWith "Prefix(" || s.startsWith "Ontology(" then
+  else if startsFSS s then
     .fss
   else if s.startsWith "@prefix" || s.startsWith "@base" ||
           s.startsWith "PREFIX" || s.startsWith "prefix" ||
@@ -1156,10 +1184,11 @@ def detectSyntax (input : String) : InputSyntax :=
   else if s.startsWith "#" then
     -- Scan first non-comment line
     let lines := s.splitOn "\n"
-    match lines.find? (fun l => let t := l.trimAsciiStart.toString; !t.isEmpty && !t.startsWith "#") with
+    let rest := lines.dropWhile (fun l => let t := l.trimAsciiStart.toString; t.isEmpty || t.startsWith "#")
+    match rest.head? with
     | some line =>
       let t := line.trimAsciiStart.toString
-      if t.startsWith "Prefix(" || t.startsWith "Ontology(" then .fss
+      if startsFSS ("\n".intercalate rest).trimAsciiStart.toString then .fss
       else if t.startsWith "<?xml" || t.startsWith "<rdf:RDF" then .rdfxml
       else .turtle
     | none => .fss

@@ -36,29 +36,11 @@
   "rdf-rdfxml": {
     "rdf-containers-syntax-vs-schema-error001": "accepts-invalid: rdf:li as an attribute or a node element accepted",
     "rdf-containers-syntax-vs-schema-error002": "accepts-invalid: rdf:li as an attribute or a node element accepted",
-    "rdf-containers-syntax-vs-schema-test001": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdf-containers-syntax-vs-schema-test002": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdf-containers-syntax-vs-schema-test003": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdf-containers-syntax-vs-schema-test004": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ..., and rdf:ID on property elements does not reify the statement",
-    "rdf-containers-syntax-vs-schema-test007": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdf-containers-syntax-vs-schema-test008": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdf-ns-prefix-confusion-test0011": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdf-ns-prefix-confusion-test0012": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdf-ns-prefix-confusion-test0013": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdf-ns-prefix-confusion-test0014": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
     "rdfms-abouteach-error001": "accepts-invalid: rdf:aboutEach (removed from RDF) accepted",
     "rdfms-abouteach-error002": "accepts-invalid: rdf:aboutEach (removed from RDF) accepted",
     "rdfms-difference-between-ID-and-about-error1": "accepts-invalid: the same rdf:ID on two elements accepted",
     "rdfms-empty-property-elements-error001": "accepts-invalid: rdf:parseType=\"Literal\" together with rdf:resource accepted",
     "rdfms-empty-property-elements-error002": "accepts-invalid: rdf:parseType=\"Literal\" together with rdf:resource accepted",
-    "rdfms-empty-property-elements-test005": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "rdfms-empty-property-elements-test006": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "rdfms-empty-property-elements-test011": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "rdfms-empty-property-elements-test012": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "rdfms-identity-anon-resources-test004": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdfms-not-id-and-resource-attr-test001": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "rdfms-not-id-and-resource-attr-test004": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "rdfms-not-id-and-resource-attr-test005": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
     "rdfms-rdf-id-error001": "accepts-invalid: rdf:ID or rdf:bagID values that are not XML NCNames accepted",
     "rdfms-rdf-id-error002": "accepts-invalid: rdf:ID or rdf:bagID values that are not XML NCNames accepted",
     "rdfms-rdf-id-error003": "accepts-invalid: rdf:ID or rdf:bagID values that are not XML NCNames accepted",
@@ -86,15 +68,9 @@
     "rdfms-rdf-names-use-error-018": "accepts-invalid: RDF syntax names (rdf:Description, rdf:RDF, rdf:ID, ...) accepted as property elements",
     "rdfms-rdf-names-use-error-019": "accepts-invalid: RDF syntax names (rdf:Description, rdf:RDF, rdf:ID, ...) accepted as property elements",
     "rdfms-rdf-names-use-error-020": "accepts-invalid: RDF syntax names (rdf:Description, rdf:RDF, rdf:ID, ...) accepted as property elements",
-    "rdfms-rdf-names-use-test-031": "wrong-parse: rdf:li not numbered as rdf:_1, rdf:_2, ...",
-    "rdfms-reification-required-test002": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "rdfms-seq-representation-test002": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
     "rdfms-syntax-incomplete-error001": "accepts-invalid: rdf:nodeID values that are not XML NCNames accepted",
     "rdfms-syntax-incomplete-error002": "accepts-invalid: rdf:nodeID values that are not XML NCNames accepted",
-    "rdfms-syntax-incomplete-error003": "accepts-invalid: rdf:nodeID values that are not XML NCNames accepted",
-    "rdfms-syntax-incomplete-test004": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "xml-canon-test002": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)",
-    "xmlbase-test004": "wrong-parse: rdf:ID on a property element does not reify the statement (the four rdf:Statement triples are missing)"
+    "rdfms-syntax-incomplete-error003": "accepts-invalid: rdf:nodeID values that are not XML NCNames accepted"
   },
   "owl-xsyntax": {
     "FS2RDF-domain-range-expression-ar/premise": "suite-error: the OFN document declares the properties as data properties but uses them in object property axioms (not OWL 2 DL); the RDF/XML document types the axioms from the declarations",
@@ -108,7 +84,7 @@
   },
   "owl-stream": {
     "WebOnt-backwardCompatibleWith-002/premise": "readers-disagree: when the only owl:Ontology node is the object of owl:backwardCompatibleWith, the streaming reader takes it as the ontology IRI and the reference reader does not; the axioms agree",
-    "WebOnt-imports-012/premise": "wrong-rejection: the streaming reader refuses owl:imports whose object is a nested node element (<owl:imports><owl:Ontology rdf:about=\"\"/></owl:imports>); the reference reader reads it"
+    "WebOnt-imports-012/premise": "suite-error: the premise imports its own location (…/imports/consistent012, its xml:base), which the test does not supply; the CLI's reader resolves imports and reports it missing, the reference reader only records the import. (The nested <owl:Ontology rdf:about=\"\"/> object of owl:imports, which the streaming reader used to refuse, is now read.)"
   },
   "owl-rdflib": {
     "FS2RDF-literals-ar/premise": "accepts-invalid: an rdf:datatype property element with child elements, and rdf:RDF as a nested node element, accepted (see the rdf-rdfxml accepts-invalid entries)"
@@ -121,8 +97,6 @@
     "literal-quote": "wrong-output: the OFN writer (renderLiteral) does not escape \" and \\ in lexical forms; the output is unreadable or loses a backslash",
     "literal-cr": "wrong-output: the RDF/XML writer writes a carriage return raw, which XML end-of-line handling turns into a line feed, so other readers get a different literal (SABRINA's own reader skips that normalization)",
     "literal-control": "wrong-output: the RDF/XML writer writes control characters raw, which XML 1.0 forbids; other tools reject the file",
-    "nary-equiv": "wrong-output: the RDF encoder (encodeAxiomEnc) writes nothing for EquivalentClasses, EquivalentObjectProperties, EquivalentDataProperties and SameIndividual with three or more members; they are lost in Turtle and RDF/XML output",
-    "inverse-in-inverse-axiom": "wrong-parse: InverseObjectProperties(ObjectInverseOf(s) r) is written, as the mapping specifies, as two owl:inverseOf triples on one blank node (_:x owl:inverseOf s . _:x owl:inverseOf r); the RDF mapping must read one as the inverse expression and the other as the axiom, but reads neither, drops the axiom and counts both triples as unmapped",
-    "space-before-paren": "wrong-rejection: format detection (detectSyntax) recognizes Functional-Style Syntax only by 'Prefix(' or 'Ontology(' without whitespace; other valid documents are read as Turtle and rejected"
+    "nary-equiv": "wrong-output: the RDF encoder (encodeAxiomEnc) writes nothing for EquivalentClasses, EquivalentObjectProperties, EquivalentDataProperties and SameIndividual with three or more members; they are lost in Turtle and RDF/XML output"
   }
 }

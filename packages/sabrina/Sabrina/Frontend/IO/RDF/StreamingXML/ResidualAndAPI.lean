@@ -647,6 +647,21 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
         if let .iri r := t.subject then
           rMarkConsumed i
           rAddAxiom (.inverseObjectProperties (.named r) (← rConsumeObjProp t.object))
+        else
+          -- Two `owl:inverseOf` triples on one blank node: an inverse expression and the
+          -- axiom it is the first argument of (as in `OWLMapping.mapRDFGraph`).
+          let invs ← rFindActiveBySP t.subject owlInverseOf
+          if invs.length == 2 then
+            match invs.find? (fun (_, o) => o matches .iri _) with
+            | some (ie, .iri p) =>
+              match invs.find? (fun (j, _) => j != ie) with
+              | some (ia, o) =>
+                rMarkConsumed ie
+                rMarkConsumed ia
+                if let some iTy ← rHasType t.subject owlObjectProperty then rMarkConsumed iTy
+                rAddAxiom (.inverseObjectProperties (.inverse p) (← rConsumeObjProp o))
+              | none => pure ()
+            | _ => pure ()
       else if t.predicate == rdfsDomain then
         rMarkConsumed i
         match t.subject with

@@ -168,6 +168,13 @@ def _axiom(x) -> List[str]:
     if name == "ObjectPropertyAssertion" and kids[0][0] == "ObjectInverseOf":
         return [show((name, [kids[0][1][0], kids[2], kids[1]]))]
     if name == "InverseObjectProperties":
+        # {ObjectInverseOf(a), b} and {ObjectInverseOf(b), a} both say a = b; RDF cannot tell
+        # them apart (two owl:inverseOf triples on one blank node), so pick one.
+        inv = [k for k in kids if k[0] == "ObjectInverseOf" and k[1][0][0] == "iri"]
+        named = [k for k in kids if k[0] == "iri"]
+        if len(inv) == 1 and len(named) == 1:
+            a, b = sorted([inv[0][1][0], named[0]], key=show)
+            kids = [("ObjectInverseOf", [a]), b]
         return [show((name, sorted(kids, key=show)))]
     if name == "DisjointUnion":
         return [show((name, [kids[0]] + sorted(kids[1:], key=show)))]

@@ -22,17 +22,13 @@
 ### Fixed
 
 - **Relative IRI resolution now follows RFC 3986 §5.2** in the Turtle reader and both RDF/XML readers. Before, `.` and `..` segments were kept, `//host/x` was read as a path, `?q` was resolved against the directory, and a base with an empty path (`http://example.org`) dropped the `/`. Documents with such relative IRIs named different entities than they denote. Found by the parser conformance gates; seven W3C RDF tests now pass.
+- **RDF/XML containers and reification:** both RDF/XML readers number `rdf:li` as `rdf:_1`, `rdf:_2`, … per node element, and reify a statement whose property element has `rdf:ID` (the four `rdf:Statement` triples). 24 more W3C RDF/XML tests pass.
+- **`InverseObjectProperties(ObjectInverseOf(s) r)`** is read back from RDF. It is written as two `owl:inverseOf` triples on one blank node; the mapping dropped both.
+- **Format detection** accepts whitespace between `Prefix` or `Ontology` and the parenthesis. A Functional-Style document starting `Ontology (` was read as Turtle and rejected.
+- **The streaming RDF/XML reader** reads an `owl:imports` or `owl:versionIRI` whose object is a nested node element, as the reference reader does; it refused the document.
 
 ### Known issues
 
-- The gates found wrong parses:
-  - the RDF/XML reader does not number `rdf:li`;
-  - it does not reify `rdf:ID` statements.
-
-  The streaming reader refuses an `owl:imports` whose object is a nested node element. See ROADMAP, "Known issues".
-- The round-trip tests found:
-  - the RDF mapping drops `InverseObjectProperties` whose first argument is an `ObjectInverseOf`;
-  - format detection reads a Functional-Style document that starts `Ontology (` (with a space) as Turtle.
 - The writers behind `--materialize` do not always write the ontology they are given:
   - OFN literals do not escape `"` and `\`;
   - Turtle and RDF/XML omit equivalences and `SameIndividual` with three or more members;

@@ -309,13 +309,23 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
   let (rawAttrs, selfClose) ← scanAttrs
   let (scope, savedCache) ← updateScope parentScope rawAttrs
   (do
-    let (predIRI, _) ← resolveElemTag scope ts te
+    let (tagIRI, _) ← resolveElemTag scope ts te
+    let predIRI ← numberLi tagIRI
     let pa ← classifyPropAttrs scope rawAttrs
+    let stmtId? := pa.id?.map fun i => RDFTerm.iri (resolveIRIFast scope.base ("#" ++ i))
+    -- The triple of this property element, reified when it has `rdf:ID` (RDF/XML §7.2.21).
+    let emitStmt (o : RDFTerm) : StreamM Unit := do
+      emitResidual subj predIRI o
+      if let some r := stmtId? then
+        emitResidual r rdfType (.iri (rdfNS ++ "Statement"))
+        emitResidual r (rdfNS ++ "subject") subj
+        emitResidual r (rdfNS ++ "predicate") (.iri predIRI)
+        emitResidual r (rdfNS ++ "object") o
     -- Fast skip for known annotation properties when !keepAnnotations and subject != header
     let stNow ← get
     let isKnownAnnot := !stNow.keepAnnotations && isAnnotPropNow stNow predIRI &&
       stNow.ontologyHeaderTerm != some subj &&
-      pa.parseType?.isNone && pa.extraProps.isEmpty
+      pa.parseType?.isNone && pa.simple
     if isKnownAnnot then
       if selfClose then return ()
       if let some pNext := tryFastSkipLeafBody s len ts te stNow.pos then
@@ -324,8 +334,8 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
     match pa.parseType? with
     | some "Resource" =>
       let b ← freshBNode
-      emitResidual subj predIRI b
-      if !selfClose then
+      emitStmt b
+      if !selfClose then withLiScope do
         while true do
           skipWS
           let st ← get
@@ -345,7 +355,7 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
           else if bytesEqLit s st.pos "<!--" then skipComment
           else if bytesEqLit s st.pos "<?" then skipPI
           else
-            let item ← parseNodeToResidual scope
+            let item ← withLiScope (parseNodeToResidual scope)
             items := items.push item
       -- Build rdf:first / rdf:rest / rdf:nil chain
       let mut head : RDFTerm := .iri rdfNil
@@ -356,20 +366,20 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
         emitResidual cell rdfFirst items[idx]!
         emitResidual cell rdfRest head
         head := cell
-      emitResidual subj predIRI head
+      emitStmt head
     | some "Literal" =>
       let xmlStr ← if selfClose then pure "" else captureRawXMLChildren ts te
       -- The value is the exclusive canonical form of the content (RDF/XML §7.2.17).
       let inScope := scope.nsMap.toList ++ (match scope.defaultNS with | some d => [("", d)] | none => [])
       let lex := (Datatypes.canonicalizeXMLLiteralIn inScope xmlStr).getD xmlStr
-      emitResidual subj predIRI (.literal lex rdfXMLLiteral none)
+      emitStmt (.literal lex rdfXMLLiteral none)
     | some other =>
       throw s!"unsupported rdf:parseType='{other}'"
     | none =>
       match pa.resource?, pa.nodeId? with
       | some r, none =>
         let obj := RDFTerm.iri (resolveIRIFast scope.base r)
-        emitResidual subj predIRI obj
+        emitStmt obj
         if !pa.extraProps.isEmpty then emitPropAttrList scope obj pa.extraProps
         if !selfClose then
           match ← readLeafTextOrDetectChild ts te with
@@ -377,7 +387,7 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
           | .error () => throw s!"unexpected child element inside rdf:resource property <{rawExtract s ts te}>"
       | none, some nid =>
         let obj := RDFTerm.bnode nid
-        emitResidual subj predIRI obj
+        emitStmt obj
         if !pa.extraProps.isEmpty then emitPropAttrList scope obj pa.extraProps
         if !selfClose then
           match ← readLeafTextOrDetectChild ts te with
@@ -389,25 +399,25 @@ private partial def parsePropToResidual (parentScope : NsScope) (subj : RDFTerm)
         if selfClose then
           if !pa.extraProps.isEmpty then
             let obj ← freshBNode
-            emitResidual subj predIRI obj
+            emitStmt obj
             emitPropAttrList scope obj pa.extraProps
           else
             let dtOpt := pa.datatype?.map (resolveIRIFast scope.base)
-            emitResidual subj predIRI (makeLiteralTerm "" dtOpt scope.lang)
+            emitStmt (makeLiteralTerm "" dtOpt scope.lang)
         else
           match ← readLeafTextOrDetectChild ts te with
           | .ok lex =>
             if !pa.extraProps.isEmpty && lex.toList.all (·.isWhitespace) then
               let obj ← freshBNode
-              emitResidual subj predIRI obj
+              emitStmt obj
               emitPropAttrList scope obj pa.extraProps
             else
               let dtOpt := pa.datatype?.map (resolveIRIFast scope.base)
-              emitResidual subj predIRI (makeLiteralTerm lex dtOpt scope.lang)
+              emitStmt (makeLiteralTerm lex dtOpt scope.lang)
           | .error () =>
             -- Single child node element
-            let obj ← parseNodeToResidual scope
-            emitResidual subj predIRI obj
+            let obj ← withLiScope (parseNodeToResidual scope)
+            emitStmt obj
             -- Skip trailing whitespace/comments and close tag
             while true do
               skipWS
@@ -505,7 +515,7 @@ private partial def tryParseInlineObjPropNode (parentScope : NsScope) :
         let pa ← classifyPropAttrs pScope pRawAttrs
         restoreCache pSaved
         if pKind == .owlInverseOf && invTarget.isNone && pa.parseType?.isNone &&
-           pa.extraProps.isEmpty && pa.nodeId?.isNone then
+           pa.simple && pa.nodeId?.isNone then
           if let some r := pa.resource? then
             if !pSelfClose then
               if !(← skipToNextTagOrClose pts pte) then ok := false; break
@@ -525,7 +535,7 @@ mutual
     already-parsed opening tag `(pts, pte)`, `pScope`, `pa`, `pSelfClose`). -/
 private partial def tryParseClassExprPropObj (pScope : NsScope) (pts pte : Nat)
     (pa : PropAttrs) (pSelfClose : Bool) : StreamM (InlineRes ClassExpr) := do
-  if pa.parseType?.isSome || !pa.extraProps.isEmpty || pa.nodeId?.isSome then
+  if pa.parseType?.isSome || !pa.simple || pa.nodeId?.isSome then
     return .fallback
   if let some r := pa.resource? then
     let iri := resolveIRIFast pScope.base r
@@ -601,7 +611,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
           let pa ← classifyPropAttrs pScope pRawAttrs
           match pKind with
           | .owlOnProperty =>
-            if onProp?.isSome || pa.parseType?.isSome || !pa.extraProps.isEmpty || pa.nodeId?.isSome then
+            if onProp?.isSome || pa.parseType?.isSome || !pa.simple || pa.nodeId?.isSome then
               restoreCache pSaved; ok := false; break
             if let some r := pa.resource? then
               if !pSelfClose then
@@ -638,7 +648,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
               restoreCache pSaved
             | .fallback => restoreCache pSaved; ok := false; break
           | .owlHasValue =>
-            if fillerKind != 0 || pa.parseType?.isSome || !pa.extraProps.isEmpty || pa.nodeId?.isSome then
+            if fillerKind != 0 || pa.parseType?.isSome || !pa.simple || pa.nodeId?.isSome then
               restoreCache pSaved; ok := false; break
             if let some r := pa.resource? then
               if !pSelfClose then
@@ -648,7 +658,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
               restoreCache pSaved
             else restoreCache pSaved; ok := false; break
           | .owlHasSelf =>
-            if fillerKind != 0 || pa.parseType?.isSome || !pa.extraProps.isEmpty ||
+            if fillerKind != 0 || pa.parseType?.isSome || !pa.simple ||
                pa.resource?.isSome || pa.nodeId?.isSome || pSelfClose then
               restoreCache pSaved; ok := false; break
             match ← readLeafTextOrDetectChild pts pte with
@@ -656,7 +666,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
             | _ => restoreCache pSaved; ok := false; break
           | .owlMinQualifiedCardinality | .owlMaxQualifiedCardinality | .owlQualifiedCardinality
           | .owlMinCardinality | .owlMaxCardinality | .owlCardinality =>
-            if fillerKind != 0 || pa.parseType?.isSome || !pa.extraProps.isEmpty ||
+            if fillerKind != 0 || pa.parseType?.isSome || !pa.simple ||
                pa.resource?.isSome || pa.nodeId?.isSome || pSelfClose then
               restoreCache pSaved; ok := false; break
             match ← readLeafTextOrDetectChild pts pte with
@@ -738,7 +748,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
             | .ok c ds ups => pure (.ok (.complement c) ds ups)
             | .fallback => pure .fallback
           | .owlIntersectionOf | .owlUnionOf =>
-            if pa.parseType? == some "Collection" && pa.extraProps.isEmpty && !pSelfClose then
+            if pa.parseType? == some "Collection" && pa.simple && !pSelfClose then
               let mut items : Array ClassExpr := #[]
               let mut decls : List (EntityKind × IRI) := []
               let mut usedUps : List IRI := []
@@ -758,7 +768,7 @@ private partial def tryParseInlineClassExprNode (parentScope : NsScope) :
               else pure .fallback
             else pure .fallback
           | .owlOneOf =>
-            if pa.parseType? == some "Collection" && pa.extraProps.isEmpty && !pSelfClose then
+            if pa.parseType? == some "Collection" && pa.simple && !pSelfClose then
               let mut inds : Array Individual := #[]
               let mut decls : List (EntityKind × IRI) := []
               let mut ok := true
@@ -859,7 +869,7 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
     let pa ← classifyPropAttrs pScope pRawAttrs
     match pKind with
     | .owlVersionIRI =>
-      if pa.parseType?.isNone && pa.extraProps.isEmpty && pa.nodeId?.isNone then
+      if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           if !pSelfClose then
             if !(← skipToNextTagOrClose pts pte) then
@@ -871,14 +881,16 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
           modify fun st => { st with versionIRI := some vIRI }
           restoreCache pSaved
         else
+          -- A nested node element as the object: the residual mapper reads it.
           restoreCache pSaved
-          throw "owl:versionIRI must be an IRI"
+          modify fun st => { st with pos := propStart }
+          parsePropToResidual scope hdrTerm
       else
         restoreCache pSaved
         modify fun st => { st with pos := propStart }
         parsePropToResidual scope hdrTerm
     | .owlImports =>
-      if pa.parseType?.isNone && pa.extraProps.isEmpty && pa.nodeId?.isNone then
+      if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           if !pSelfClose then
             if !(← skipToNextTagOrClose pts pte) then
@@ -890,8 +902,10 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
           modify fun st => { st with imports := st.imports.push impIRI }
           restoreCache pSaved
         else
+          -- A nested node element as the object: the residual mapper reads it.
           restoreCache pSaved
-          throw "owl:imports must be an IRI"
+          modify fun st => { st with pos := propStart }
+          parsePropToResidual scope hdrTerm
       else
         restoreCache pSaved
         modify fun st => { st with pos := propStart }
@@ -903,7 +917,7 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
     | _ =>
       -- Ontology-header annotation (W3C Table 4): consumed & discarded
       restoreCache pSaved
-      if pa.parseType?.isNone && pa.extraProps.isEmpty then
+      if pa.parseType?.isNone && pa.simple then
         if pSelfClose then continue
         let stAfter ← get
         if let some pNext := tryFastSkipLeafBody s len pts pte stAfter.pos then
@@ -935,7 +949,7 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
       pure (isAnnotPropNow stNow predIRI, stNow.keepAnnotations, stNow.docId)
     if isAnn then
       let pa ← classifyPropAttrs pScope pRawAttrs
-      if pa.parseType?.isNone && pa.extraProps.isEmpty then
+      if pa.parseType?.isNone && pa.simple then
         if !keepAnn then
           if pSelfClose then
             restoreCache pSaved; continue
@@ -1007,7 +1021,7 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
       | .fallback => pure ()
     | .cls, .owlDisjointUnionOf =>
       let pa ← classifyPropAttrs pScope pRawAttrs
-      if pa.parseType? == some "Collection" && pa.extraProps.isEmpty && !pSelfClose then
+      if pa.parseType? == some "Collection" && pa.simple && !pSelfClose then
         let mut items : Array ClassExpr := #[]
         let mut decls : List (EntityKind × IRI) := []
         let mut usedUps : List IRI := []
@@ -1024,14 +1038,14 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
           handled := true
     | .cls, .rdfType =>
       let pa ← classifyPropAttrs pScope pRawAttrs
-      if pa.parseType?.isNone && pa.extraProps.isEmpty && pa.nodeId?.isNone then
+      if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           let tyIRI := resolveIRIFast pScope.base r
           if tyIRI == owlClass then
             if ← (if pSelfClose then pure true else skipToNextTagOrClose pts pte) then handled := true
     | .objectProperty, .rdfType =>
       let pa ← classifyPropAttrs pScope pRawAttrs
-      if pa.parseType?.isNone && pa.extraProps.isEmpty && pa.nodeId?.isNone then
+      if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           let tyIRI := resolveIRIFast pScope.base r
           let directAx? : Option (Option Axiom) :=
@@ -1049,14 +1063,14 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
               handled := true
     | .objectProperty, .owlInverseOf =>
       let pa ← classifyPropAttrs pScope pRawAttrs
-      if pa.parseType?.isNone && pa.extraProps.isEmpty && pa.nodeId?.isNone then
+      if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           if ← (if pSelfClose then pure true else skipToNextTagOrClose pts pte) then
             addDirectAxiom (.inverseObjectProperties (.named subjIRI) (.named (resolveIRIFast pScope.base r)))
             handled := true
     | .objectProperty, .owlPropertyChainAxiom =>
       let pa ← classifyPropAttrs pScope pRawAttrs
-      if pa.parseType? == some "Collection" && pa.extraProps.isEmpty && !pSelfClose then
+      if pa.parseType? == some "Collection" && pa.simple && !pSelfClose then
         let mut chain : Array ObjectProperty := #[]
         let mut decls : List (EntityKind × IRI) := []
         let mut usedUps : List IRI := []
@@ -1073,7 +1087,7 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
           handled := true
     | .namedIndividual, .rdfType =>
       let pa ← classifyPropAttrs pScope pRawAttrs
-      if pa.parseType?.isNone && pa.extraProps.isEmpty && pa.nodeId?.isNone then
+      if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           let tyIRI := resolveIRIFast pScope.base r
           if tyIRI == owlNamedIndividual then
@@ -1084,14 +1098,14 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
               handled := true
     | .namedIndividual, .owlSameAs =>
       let pa ← classifyPropAttrs pScope pRawAttrs
-      if pa.parseType?.isNone && pa.extraProps.isEmpty && pa.nodeId?.isNone then
+      if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           if ← (if pSelfClose then pure true else skipToNextTagOrClose pts pte) then
             addDirectAxiom (.sameIndividuals [.named subjIRI, .named (resolveIRIFast pScope.base r)])
             handled := true
     | .namedIndividual, .owlDifferentFrom =>
       let pa ← classifyPropAttrs pScope pRawAttrs
-      if pa.parseType?.isNone && pa.extraProps.isEmpty && pa.nodeId?.isNone then
+      if pa.parseType?.isNone && pa.simple && pa.nodeId?.isNone then
         if let some r := pa.resource? then
           if ← (if pSelfClose then pure true else skipToNextTagOrClose pts pte) then
             addDirectAxiom (.differentIndividuals [.named subjIRI, .named (resolveIRIFast pScope.base r)])
@@ -1123,7 +1137,7 @@ private def tryStreamAllDisjointClasses (scope : NsScope) (ts te : Nat) (selfClo
     let (_, pKind) ← resolveElemTag pScope pts pte
     let pa ← classifyPropAttrs pScope pRawAttrs
     if pKind == .owlMembers && members?.isNone && pa.parseType? == some "Collection" &&
-       pa.extraProps.isEmpty && !pSelfClose then
+       pa.simple && !pSelfClose then
       let mut items : Array ClassExpr := #[]
       while true do
         if ← skipToNextTagOrClose pts pte then break
@@ -1170,7 +1184,7 @@ private def tryStreamTopLevelRestriction (scope : NsScope) (ts te : Nat) (selfCl
     let pa ← classifyPropAttrs pScope pRawAttrs
     match pKind with
     | .owlOnProperty =>
-      if onProp?.isSome || pa.parseType?.isSome || !pa.extraProps.isEmpty || pa.nodeId?.isSome then
+      if onProp?.isSome || pa.parseType?.isSome || !pa.simple || pa.nodeId?.isSome then
         restoreCache pSaved; ok := false; break
       if let some r := pa.resource? then
         if !pSelfClose then
@@ -1244,11 +1258,11 @@ def streamTopLevelNode (parentScope : NsScope) : StreamM Unit := do
     -- Fallback to residual triples if nested depth >= 2
     restoreCache savedCache
     modify fun st => { st with pos := nodeStart }
-    let _ ← parseNodeToResidual parentScope
+    let _ ← withLiScope (parseNodeToResidual parentScope)
     return
   -- Case 2: owl:Ontology header
   if tagKind == .owlOntology then
-    streamOntologyHeader scope ts te na selfClose
+    withLiScope (streamOntologyHeader scope ts te na selfClose)
     restoreCache savedCache
     return
   -- Non-header node
@@ -1274,7 +1288,7 @@ def streamTopLevelNode (parentScope : NsScope) : StreamM Unit := do
         if !na.extraProps.isEmpty then
           emitPropAttrList scope (.iri subjIRI) na.extraProps
         if !selfClose then
-          streamNamedEntityChildren scope ts te dk subjIRI
+          withLiScope (streamNamedEntityChildren scope ts te dk subjIRI)
         restoreCache savedCache
         return
   -- Case 4: Top-level anonymous owl:AllDisjointClasses
@@ -1284,7 +1298,7 @@ def streamTopLevelNode (parentScope : NsScope) : StreamM Unit := do
     restoreCache savedCache
     if ok then return
     modify fun st => { st with pos := nodeStart }
-    let _ ← parseNodeToResidual parentScope
+    let _ ← withLiScope (parseNodeToResidual parentScope)
     return
   -- Case 5: Top-level anonymous owl:Restriction GCI/disjointness
   if tagKind == .owlRestriction &&
@@ -1293,7 +1307,7 @@ def streamTopLevelNode (parentScope : NsScope) : StreamM Unit := do
     restoreCache savedCache
     if ok then return
     modify fun st => { st with pos := nodeStart }
-    let _ ← parseNodeToResidual parentScope
+    let _ ← withLiScope (parseNodeToResidual parentScope)
     return
   -- Case 6: Non-anonymous owl:Axiom / owl:Annotation could invalidate earlier direct axioms on same IRI
   if (tagKind == .owlAxiom || tagKind == .owlAnnotation) &&
@@ -1302,7 +1316,7 @@ def streamTopLevelNode (parentScope : NsScope) : StreamM Unit := do
   -- Case 7: General node (rdf:Description, rdf:nodeID blank nodes, SWRL, AllDifferent, etc.)
   restoreCache savedCache
   modify fun st => { st with pos := nodeStart }
-  let _ ← parseNodeToResidual parentScope
+  let _ ← withLiScope (parseNodeToResidual parentScope)
 
 
 end Sabrina.OWL2.RDF.StreamingXML

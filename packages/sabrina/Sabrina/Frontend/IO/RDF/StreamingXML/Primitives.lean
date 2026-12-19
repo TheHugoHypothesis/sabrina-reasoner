@@ -82,6 +82,18 @@ def isAllWSRange (s : String) (start stop : Nat) : Bool := Id.run do
 
 /-! ### 2. Zero-Copy Syntax Auto-Detection -/
 
+/-- `Prefix` or `Ontology` at `pos`, then optional whitespace and `(`: the start of a
+    Functional-Style document. (Turtle's `PREFIX` is case-insensitive, so `Prefix ex: <…>` is
+    Turtle; the parenthesis tells them apart.) -/
+private def fssStartAt (input : String) (len pos : Nat) : Bool :=
+  let after :=
+    if bytesEqLit input pos "Prefix" then some (pos + 6)
+    else if bytesEqLit input pos "Ontology" then some (pos + 8)
+    else none
+  match after with
+  | some p => let q := skipWSAt input len p; q < len && byteAt input q == 0x28
+  | none => false
+
 /-- Zero-copy equivalent of `OWLMapping.detectSyntax`. -/
 def detectSyntaxFast (input : String) : InputSyntax := Id.run do
   let len := input.utf8ByteSize
@@ -93,7 +105,7 @@ def detectSyntaxFast (input : String) : InputSyntax := Id.run do
   if bytesEqLit input pos "<?xml" || bytesEqLit input pos "<!DOCTYPE" ||
      bytesEqLit input pos "<rdf:RDF" || bytesEqLit input pos "<RDF" then
     return .rdfxml
-  if bytesEqLit input pos "Prefix(" || bytesEqLit input pos "Ontology(" then
+  if fssStartAt input len pos then
     return .fss
   if bytesEqLit input pos "@prefix" || bytesEqLit input pos "@base" ||
      bytesEqLit input pos "PREFIX" || bytesEqLit input pos "prefix" ||
@@ -117,7 +129,7 @@ def detectSyntaxFast (input : String) : InputSyntax := Id.run do
           pos := pos + 1
         if pos < len then pos := pos + 1
       else
-        if bytesEqLit input pos "Prefix(" || bytesEqLit input pos "Ontology(" then return .fss
+        if fssStartAt input len pos then return .fss
         else if bytesEqLit input pos "<?xml" || bytesEqLit input pos "<rdf:RDF" then return .rdfxml
         else return .turtle
     return .fss
@@ -457,6 +469,8 @@ structure StreamState where
   nextBNode : Nat := 0
   -- Bail-out flag for rare adversarial cases (out-of-order header, illegal punning)
   needsFallback : Bool := false
+  -- The number the next `rdf:li` property element of the current node element gets
+  liNext : Nat := 1
 
 abbrev StreamM (α : Type) := StateT StreamState (Except String) α
 
@@ -464,6 +478,22 @@ abbrev StreamM (α : Type) := StateT StreamState (Except String) α
   let st ← get
   set { st with nextBNode := st.nextBNode + 1 }
   return .bnode s!"rdfxml_b{st.nextBNode}"
+
+/-- Run the parser of one node element: its `rdf:li` elements are numbered from 1
+    (RDF/XML §7.2.11), and the enclosing element's count resumes afterwards. -/
+@[inline] def withLiScope (act : StreamM α) : StreamM α := do
+  let saved := (← get).liNext
+  modify fun st => { st with liNext := 1 }
+  let r ← act
+  modify fun st => { st with liNext := saved }
+  return r
+
+/-- The predicate of a property element: `rdf:li` becomes the next `rdf:_n`. -/
+def numberLi (predIRI : IRI) : StreamM IRI := do
+  if predIRI != rdfNS ++ "li" then return predIRI
+  let n := (← get).liNext
+  modify fun st => { st with liNext := n + 1 }
+  return rdfNS ++ s!"_{n}"
 
 @[inline] def emitResidual (s : RDFTerm) (p : IRI) (o : RDFTerm) : StreamM Unit :=
   modify fun st => { st with residualTriples := st.residualTriples.push ⟨s, p, o⟩ }
@@ -495,13 +525,13 @@ def addDecl (kind : EntityKind) (iri : IRI) : StreamM Unit :=
     let { src, len, pos, docId, keepAnnotations, entities, prefixes, rootBase, elemCache,
           headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
           declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
-          nextBNode, needsFallback } := st
+          nextBNode, needsFallback, liNext } := st
     let needsFb := needsFallback || (kind == .dataProperty && usedAsObjProp.contains iri)
     let (declSets, declarations) := declSets.insertDecl kind iri declarations
     { src, len, pos, docId, keepAnnotations, entities, prefixes, rootBase, elemCache,
       headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
       declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
-      nextBNode, needsFallback := needsFb }
+      nextBNode, needsFallback := needsFb, liNext }
 
 @[inline] def isAnnotPropNow (st : StreamState) (iri : IRI) : Bool :=
   isBuiltInAnnotProp iri || st.declSets.annotProps.contains iri
@@ -815,11 +845,16 @@ structure NodeAttrs where
   extraProps : Array (IRI × String) := #[]
 
 structure PropAttrs where
+  /-- `rdf:ID`: the statement is reified (RDF/XML §7.2.21). -/
+  id? : Option String := none
   resource? : Option String := none
   nodeId? : Option String := none
   parseType? : Option String := none
   datatype? : Option String := none
   extraProps : Array (IRI × String) := #[]
+
+/-- No property attributes and no `rdf:ID`: what the direct decoders require. -/
+@[inline] def PropAttrs.simple (pa : PropAttrs) : Bool := pa.extraProps.isEmpty && pa.id?.isNone
 
 private def isRDFSyntaxIRI (iri : IRI) : Bool :=
   iri == rdfNS ++ "about" || iri == rdfNS ++ "ID" || iri == rdfNS ++ "nodeID" ||
@@ -849,7 +884,9 @@ def classifyPropAttrs (scope : NsScope) (attrs : Array RawAttr) : StreamM PropAt
   for a in attrs do
     if isControlAttrRange s a.nameStart a.nameEnd then continue
     let iri ← expandAttrIRI scope a.nameStart a.nameEnd
-    if iri == rdfNS ++ "resource" then
+    if iri == rdfNS ++ "ID" then
+      res := { res with id? := some (← decodeAttrVal a) }
+    else if iri == rdfNS ++ "resource" then
       res := { res with resource? := some (← decodeAttrVal a) }
     else if iri == rdfNS ++ "nodeID" then
       res := { res with nodeId? := some (← decodeAttrVal a) }

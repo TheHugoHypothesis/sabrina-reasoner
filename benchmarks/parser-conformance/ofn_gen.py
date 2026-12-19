@@ -286,7 +286,13 @@ class Gen:
             return (t, r.choice(self.classes), [ce() for _ in range(r.randint(2, 3))])
         if k == "InverseObjectProperties":
             if self.on("inverse-in-inverse-axiom", 0.5):
-                return (t, ("p:inv", r.choice(self.ops)), self.ope())
+                # Not ObjectInverseOf(p) with p itself: a tautology RDF cannot write (the two
+                # owl:inverseOf triples coincide).
+                p1 = r.choice(self.ops)
+                p2 = self.ope()
+                if p2 == ("p:named", p1):
+                    p2 = ("p:inv", p1)
+                return (t, ("p:inv", p1), p2)
             return (t, ("p:named", r.choice(self.ops)), ("p:named", r.choice(self.ops)))
         if k == "SubObjectPropertyOf":
             return (t, self.ope(), self.ope())

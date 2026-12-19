@@ -469,17 +469,40 @@ private partial def parseNodeElement (parentCtx : RdfXmlCtx) (node : XMLNode) : 
   if tagIRI != rdfNS ++ "Description" then
     emit subj rdfType (.iri tagIRI)
   parsePropertyAttrs ctx subj attrs
-  for ch in children do
-    if isWhitespaceText ch then continue
-    parsePropertyElement ctx subj ch
+  parsePropertyElements ctx subj children
   return subj
 
-private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm) (node : XMLNode) : EmitM Unit := do
+/-- The property elements of one node, in order. `rdf:li` elements become `rdf:_1`, `rdf:_2`, …,
+    counted per node (RDF/XML §7.2.11, §7.4). -/
+private partial def parsePropertyElements (ctx : RdfXmlCtx) (subj : RDFTerm) (children : List XMLNode) :
+    EmitM Unit := do
+  let mut li := 1
+  for ch in children do
+    if isWhitespaceText ch then continue
+    if (← parsePropertyElement ctx subj ch li) then li := li + 1
+
+/-- Parse one property element of `subj`; `li` is the number an `rdf:li` element gets. Returns
+    whether the element was an `rdf:li`. -/
+private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm) (node : XMLNode)
+    (li : Nat) : EmitM Bool := do
   let .elem tag attrs children := node | throw "expected XML element for RDF property"
   let ctx ← updateCtx parentCtx attrs
-  let predIRI ← match expandQName ctx false tag with
+  let tagIRI ← match expandQName ctx false tag with
     | .ok i => pure i
     | .error e => throw e
+  let isLi := tagIRI == rdfNS ++ "li"
+  let predIRI := if isLi then rdfNS ++ s!"_{li}" else tagIRI
+  -- `rdf:ID` on a property element names the statement, which is reified (RDF/XML §7.2.21).
+  let stmtId? := (findExpandedAttr ctx attrs (rdfNS ++ "ID")).map fun i =>
+    RDFTerm.iri (resolveIRI ctx.baseIRI ("#" ++ i))
+  let emit (s : RDFTerm) (p : IRI) (o : RDFTerm) : EmitM Unit := do
+    emit s p o
+    if let some r := stmtId? then
+      if s == subj && p == predIRI then
+        emit r rdfType (.iri (rdfNS ++ "Statement"))
+        emit r (rdfNS ++ "subject") s
+        emit r (rdfNS ++ "predicate") (.iri p)
+        emit r (rdfNS ++ "object") o
   let resource? := findExpandedAttr ctx attrs (rdfNS ++ "resource")
   let nodeId? := findExpandedAttr ctx attrs (rdfNS ++ "nodeID")
   let parseType? := findExpandedAttr ctx attrs (rdfNS ++ "parseType")
@@ -498,8 +521,7 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
   | some "Resource" =>
     let b ← freshBNode
     emit subj predIRI b
-    for ch in nonWsChildren do
-      parsePropertyElement ctx b ch
+    parsePropertyElements ctx b nonWsChildren
   | some "Collection" =>
     let mut items : List RDFTerm := []
     for ch in elemChildren do
@@ -552,6 +574,7 @@ private partial def parsePropertyElement (parentCtx : RdfXmlCtx) (subj : RDFTerm
           | .error e => throw e
         let dtOpt := datatype?.map (resolveIRI ctx.baseIRI)
         emit subj predIRI (makeLiteralTerm lex dtOpt ctx.lang)
+  return isLi
 
 end
 

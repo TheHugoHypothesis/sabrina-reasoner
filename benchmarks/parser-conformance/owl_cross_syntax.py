@@ -183,7 +183,10 @@ def check_stream(rdf: Path) -> Optional[str]:
         return f"one reader rejected: fast {o1.strip()[:120] if c1 else 'ok'}; reference {o2.strip()[:120] if c2 else 'ok'}"
     if c1 == 1:
         return None
-    a, b = lines(o1, ("",)), lines(o2, ("",))
+    # The fast reader resolves the import closure (`resolveImportClosureAutoFast`), whose result
+    # lists no imports, so only the reference reader prints `import` lines.
+    a = lines(o1, ("",))
+    b = Counter({k: v for k, v in lines(o2, ("",)).items() if not k.startswith("import ")})
     if a == b:
         return None
     return "fast vs reference: " + diff(a, b)

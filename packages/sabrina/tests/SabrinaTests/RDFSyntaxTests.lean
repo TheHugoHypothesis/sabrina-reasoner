@@ -259,4 +259,49 @@ private def rfc3986Examples : List (String × String) := [
 -- The base path is empty: the reference is joined with `/` (RFC 3986 §5.2.3).
 #guard resolveIRI (some "http://example.org") "relfile" == "http://example.org/relfile"
 
+/-! ### 5. RDF/XML containers and reification; inverse axioms; format detection -/
+
+private def rdfHead : String :=
+  "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:e=\"http://e/\">"
+
+private def triplesOf (doc : String) : List RDFTriple :=
+  match XML.parseRDFXML doc with
+  | .ok g => g.triples
+  | .error _ => []
+
+-- `rdf:li` is numbered per node element, restarting in a nested node (RDF/XML §7.2.11).
+#guard
+  let ts := triplesOf (rdfHead ++ "<rdf:Seq rdf:about=\"http://e/s\"><rdf:li rdf:resource=\"http://e/a\"/>" ++
+    "<rdf:li><rdf:Bag rdf:about=\"http://e/b\"><rdf:li rdf:resource=\"http://e/c\"/></rdf:Bag></rdf:li>" ++
+    "</rdf:Seq></rdf:RDF>")
+  ts.any (fun t => t.subject == .iri "http://e/s" && t.predicate == rdfNS ++ "_1" && t.object == .iri "http://e/a") &&
+  ts.any (fun t => t.subject == .iri "http://e/s" && t.predicate == rdfNS ++ "_2" && t.object == .iri "http://e/b") &&
+  ts.any (fun t => t.subject == .iri "http://e/b" && t.predicate == rdfNS ++ "_1" && t.object == .iri "http://e/c")
+
+-- `rdf:ID` on a property element reifies the statement (RDF/XML §7.2.21).
+#guard
+  let ts := triplesOf (rdfHead.replace ">" " xml:base=\"http://e/doc\">" ++
+    "<rdf:Description rdf:about=\"http://e/x\"><e:p rdf:ID=\"st\" rdf:resource=\"http://e/y\"/></rdf:Description></rdf:RDF>")
+  let r := RDFTerm.iri "http://e/doc#st"
+  ts.length == 5 &&
+  ts.any (fun t => t.subject == r && t.predicate == rdfType && t.object == .iri (rdfNS ++ "Statement")) &&
+  ts.any (fun t => t.subject == r && t.predicate == rdfNS ++ "subject" && t.object == .iri "http://e/x") &&
+  ts.any (fun t => t.subject == r && t.predicate == rdfNS ++ "predicate" && t.object == .iri "http://e/p") &&
+  ts.any (fun t => t.subject == r && t.predicate == rdfNS ++ "object" && t.object == .iri "http://e/y")
+
+-- `InverseObjectProperties(ObjectInverseOf(s) r)`: two `owl:inverseOf` triples on one blank node.
+#guard
+  let g : RDFGraph := { triples := [
+    ⟨.bnode "x", owlInverseOf, .iri "http://e/s"⟩, ⟨.bnode "x", owlInverseOf, .iri "http://e/r"⟩] }
+  match mapRDFGraph "doc:0" g false with
+  | .ok d => d.ontology == [.inverseObjectProperties (.inverse "http://e/s") (.named "http://e/r")] &&
+      d.unmappedTriples == 0
+  | .error _ => false
+
+-- Functional-Style Syntax may have whitespace before the parenthesis; Turtle's `PREFIX` is
+-- case-insensitive.
+#guard detectSyntax "Ontology (<http://e/o>)" == .fss
+#guard detectSyntax "# comment\nPrefix\n  (:=<http://e/>)" == .fss
+#guard detectSyntax "Prefix ex: <http://e/>\nex:a ex:p ex:b ." == .turtle
+
 end SabrinaTests.MilestoneD
