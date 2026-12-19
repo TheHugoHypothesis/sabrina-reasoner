@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Byte-level OFN reader (`P-PARSE` stage 1):** `FunctionalSyntaxFast.lean` scans OWL 2 Functional-Style Syntax on demand from UTF-8 byte offsets without character arrays or token lists, matches keywords without string allocation, and interns every `<IRI>` and expanded prefixed name in a shared table. Wired as the fast OFN path (`parseFastRawWithId`, `sabrina-dev parse --reader fast`) while `FunctionalSyntax.lean` stays as `--reader reference`. On `ore_ont_15125` (33 MB), parse drops from 0.96 s to 0.32 s and peak RSS from 1.09 GB to 136 MB; on `ore_ont_1012` (146 MB), parse drops from 4.23 s to 1.52 s and peak RSS from 4.74 GB to 3.29 GB; on `ore_ont_15059` (577 MB), parse drops from ~16 s to 5.84 s and peak RSS from 15.4 GB to 1.60 GB (2.8× file size, fitting easily under a 10 GB cap).
+
 ### Fixed
 
 - **Critical-ABox search ran out of memory on large ABoxes.** The coupled engine's search (`searchSatAux`) called itself from inside its loops, so every deterministic step kept the previous search state alive: `ore_ont_8480` (7 MB, 19 086 individuals) reached 16 GB in 10 s at 3.2 MB per step. A step now returns a tail call that runs after its loops unwind (`SatStepRes.tail`). The node scans that find the next open obligation also kept stepping over every clean node; each priority now keeps bounds on its dirty nodes (`SatState.dirtyB`, from 512 nodes) and jumps between them (`SatState.nextDirty`). `ore_ont_8480` is now classified in 35 s with a 2.1 GB peak, identical to Konclude's hierarchy. Six larger ontologies of the same family (43 000–98 000 individuals) no longer run out of memory but still time out: each step still copies two per-node arrays.

@@ -1,4 +1,5 @@
 import Sabrina.Frontend.IO.RDF.StreamingXML.DirectDecoders
+import Sabrina.Frontend.IO.FunctionalSyntaxFast
 
 namespace Sabrina.OWL2.RDF.StreamingXML
 
@@ -987,7 +988,7 @@ def parseDocumentAutoFastWithId (docId : String) (input : String)
     (strictRDF : Bool := true) (keepAnnotations : Bool := true) :
     Except String ParsedDocument := do
   match detectSyntaxFast input with
-  | .fss => parseDocumentWithId docId input
+  | .fss => FunctionalSyntaxFast.parseDocumentWithId docId input
   | .rdfxml => parseRDFXMLStreaming docId input strictRDF keepAnnotations
   | .turtle =>
     let g ← Turtle.parseTurtle input
@@ -1035,7 +1036,7 @@ private def scanTurtleHeaderAndDecls (g : RDFGraph) :
 private def parseFastRawWithId (docId : String) (input : String) (keepAnnotations : Bool) :
     Except String FastRawDoc := do
   match detectSyntaxFast input with
-  | .fss => return .fss (← parseDocumentWithId docId input)
+  | .fss => return .fss (← FunctionalSyntaxFast.parseDocumentWithId docId input)
   | .rdfxml => return .rdfxml (← streamRDFXMLDoc docId input keepAnnotations)
   | .turtle =>
     let g ← Turtle.parseTurtle input

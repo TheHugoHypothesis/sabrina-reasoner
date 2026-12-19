@@ -14,6 +14,7 @@ import Sabrina.Calculi.Tableau.SROIQD.CoreCompleteness
 import Sabrina.Frontend.Preprocess.Normalize
 import Sabrina.Calculi.Tableau.DecisionProcedure
 import Sabrina.Frontend.IO.FunctionalSyntax
+import Sabrina.Frontend.IO.FunctionalSyntaxFast
 import Sabrina.Semantics.OWL2.WellFormed
 import Sabrina.Procedures.Validation.StrictOWL2DL
 import Sabrina.Semantics.OWL2.StrictTyping

@@ -66,14 +66,13 @@ On large OFN ontologies the OFN reader takes most of the time and memory. `ore_o
 - the whole document is tokenized into a `List Token` before parsing starts;
 - equal IRIs are not shared: these files write full `<http://…>` IRIs (`ore_ont_15059` has about 4 million `SubClassOf(A ObjectSomeValuesFrom(r B))` axioms), and the prefix cache covers only prefixed names;
 - parsing is sequential, although the axioms are independent once the `Prefix(...)` declarations are read;
-- `sabrina-dev parse --reader fast` and `--reader reference` run the same OFN code, so OFN has no second reader to compare against;
 - the Turtle tokenizer has the same design; the streaming RDF/XML reader already works on bytes;
 - the strict-typing check after parsing walks the whole ontology and has no trace marker.
 
 Stages:
 
-1. **Byte-level OFN reader.** Tokens are read on demand from a byte position, as in the streaming RDF/XML reader: no character lists and no token list; each token is one slice of the input and keywords are matched without building strings. Each `<IRI>` goes through a table, so each distinct IRI is stored once. The parser functions keep their shape (they only use `peek` and `nextTok`). The current reader stays as the reference, so fixtures, round trips and fuzzing compare two OFN readers. Target: peak memory a few times the file size; measure on `ore_ont_15125` and `ore_ont_15059` before going on.
-2. **Parallel axiom parsing.** A byte scan finds the start of each top-level axiom (outside strings and IRIs); chunks are parsed in parallel and joined in order. Target for `ore_ont_15059`: parsing from about 16 s to about 1 s.
+1. **Byte-level OFN reader (done).** `Frontend/IO/FunctionalSyntaxFast.lean` reads tokens on demand from UTF-8 byte offsets with zero-copy slice tokens, keyword matching without string allocation, and an IRI interning table shared across `<IRI>`s and expanded prefixed names; `Frontend/IO/FunctionalSyntax.lean` stays as `--reader reference`. Measured with `--workers 16`: `ore_ont_15125` (33 MB) parse 0.96 s → 0.32 s, wall 1.39 s → 0.53 s, peak RSS 1.09 GB → 136 MB (4.2× file size); `ore_ont_1012` (146 MB) parse 4.23 s → 1.52 s, wall 26.12 s → 21.26 s, peak RSS 4.74 GB → 3.29 GB; `ore_ont_15059` (577 MB) parse ~16 s → 5.84 s, wall ~23 s → 10.28 s, peak RSS 15.4 GB → 1.60 GB (2.8× file size, passes under a 10 GB cap).
+2. **Parallel axiom parsing.** A byte scan finds the start of each top-level axiom (outside strings and IRIs); chunks are parsed in parallel and joined in order. Target for `ore_ont_15059`: parsing from 5.8 s to about 1 s.
 3. **The same for the Turtle tokenizer.**
 4. **A trace marker for the strict-typing check**, then fix it if it matters.
 
