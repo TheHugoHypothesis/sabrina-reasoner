@@ -39,7 +39,7 @@ private def SatState.mergeLocalNodes (c : CoreTBox p) (sctx : CoupledSearchCtx) 
     hasNom := st.hasNom.set! drop false
     nomNodes := nomNodes'
     nodeNoms := st.nodeNoms.set! drop #[]
-    nodeDirty := nd
+    nodeDirty := DirtyArray.ofArray nd
     dirtyB := #[]
     chainDirty := true
     chainFullRebuild := true
@@ -72,7 +72,7 @@ private def SatState.mergeLocalNodes (c : CoreTBox p) (sctx : CoupledSearchCtx) 
               newInn := newInn.modify xr (·.push (e.role, u))
         | .satNode _ => kept := kept.push e
       keptOut := keptOut.push kept
-  st := { st with out := keptOut, inn := newInn, chainDirty := true, chainFullRebuild := true, chainExistDirty := true }
+  st := { st with out := ChunkArray.ofArray keptOut, inn := ChunkArray.ofArray newInn, chainDirty := true, chainFullRebuild := true, chainExistDirty := true }
   -- Re-add outgoing edges of `drop` onto `keep`, reusing an existing group to the same target.
   for e in dropOut do
     let tgt' := match e.target with
@@ -201,7 +201,7 @@ private def SatState.mergeEdgeGroups (c : CoreTBox p) (sctx : CoupledSearchCtx) 
       if let .localNode tgtU := e.target then
         if tgtU < newInn.size then
           newInn := newInn.modify tgtU (·.push (e.role, x))
-  st := { st with inn := newInn }
+  st := { st with inn := ChunkArray.ofArray newInn }
   -- Propagate `u`'s `.all` and `inv(e.role)` `existByRole` onto `unifiedTarget` if local
   if let .localNode uTgt := unifiedTarget then
     let t := c.table
@@ -344,7 +344,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
   if budget == 0 then return (.incomplete, 0)
   let mut rem := budget - 1
   let deferChains := !sctx.critNomRoot.isEmpty
-  let mut s := (s0.propagate c sctx (!deferChains)).advanceDirty
+  let mut s := (s0.propagate c sctx (!deferChains)).capChainLogs.advanceDirty
   if s.clashed then return (.clashed, rem)
   let t := c.table
   let m := s.rep.size
@@ -678,10 +678,14 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
           for k in seedArr do
             s2 := s2.addLabel c sctx uNew k
           return (.tail (s2.addEdge c sctx u ρ f 1 (.localNode uNew)) repairFuel, rem)
-  let groups : Array (Nat × Nat) :=
-    if !sctx.nodeFirst then #[(0, m)]
-    else (Array.range m).reverse.map fun u => (u, u + 1)
-  for (lo, hi) in groups do
+  -- In node order each group is one node, newest first. A node without a dirty bit does nothing in
+  -- any priority, so only dirty nodes are visited, found live (`prevDirtyAny`).
+  let mut gHi := m
+  for _ in [0:(if sctx.nodeFirst then m else 1)] do
+    let lo := if sctx.nodeFirst then s.prevDirtyAny gHi else 0
+    if sctx.nodeFirst && lo ≥ gHi then break
+    let hi := if sctx.nodeFirst then lo + 1 else m
+    gHi := lo
     -- Priority 1: Open disjunctions on any local node (deferred after Priority 3 on chain graphs
     -- without critical nominals so deterministic existentials + chain universals propagate first,
     -- avoiding premature disjunction guesses and chronological backtracking thrashing).
@@ -841,7 +845,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                 if sRev.clashed then return (.clashed, rem)
                 return (.tail sRev repairFuel, rem)
           -- 2c. Merge candidates overflow
-          let mc := localMergeCandidates sctx.ix sctx.st s.toRawLocalGraph u sRole d
+          let mc := s.mergeCandidates sctx.ix sctx.st u sRole d
           if mc > cnt then
             -- If a qualifying edge has `count ≥ 2` and there are multiple qualifying groups (or `cnt ≥ 2`),
             -- split one unit off it into a fresh group so distinct-group `.min` witnesses can merge cleanly!
@@ -2254,8 +2258,10 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
   -- 4 levels total: `budget/64`, `budget/16`, `budget/4`, `budget`). Total work across all 4
   -- variants stays well below the old single-variant 3-level schedule (`21 * budget`).
   -- Many roots need a larger first level: below ~24 steps per root every variant ends
-  -- `incomplete` (FPSO-BS: 519 roots, 4 wasted variants at 3125).
-  let mut bud := min budget (max (max 1000 (budget / 64)) (roots.size * 24))
+  -- `incomplete` (FPSO-BS: 519 roots, 4 wasted variants at 3125). The per-root floor is not
+  -- capped by `budget`: `ore_ont_16315` (43 497 roots) needs about 5 steps per root, more than
+  -- `budget`, and spent all four variants at the cap first.
+  let mut bud := max (min budget (max 1000 (budget / 64))) (roots.size * 24)
   let levels := levels + 1
   let mut lvl := 0
   let variants : Array (Bool × Bool) := #[(true, false), (true, true), (false, false), (false, true)]

@@ -1,4 +1,5 @@
 import Sabrina.Engines.Coupled.Context
+import Sabrina.Engines.Coupled.ChunkArray
 
 namespace Sabrina.OWL2.SatGraph.Coupled
 
@@ -16,11 +17,11 @@ structure SatState where
   rep : Array Nat
   labels : Array (Std.HashSet Nat)
   labelList : Array (Array Nat)
-  out : Array (Array LocalEdge)
-  inn : Array (Array (Nat × Nat))       -- local incoming edges `(role, srcLocalNode)`
+  out : ChunkArray (Array LocalEdge)
+  inn : ChunkArray (Array (Nat × Nat))       -- local incoming edges `(role, srcLocalNode)`
   loops : Array (Std.HashSet Nat)
   transferred : Array (Std.HashSet Nat) -- labels `j` already transferred from `st.nodeOf[j]`
-  nextGroup : Array Nat
+  nextGroup : ChunkArray Nat
   hasNom : Array Bool
   labelQueue : Array (Nat × Nat)        -- `(u, j)` pending deterministic expansion
   qHead : Nat
@@ -60,7 +61,7 @@ structure SatState where
   -- Flat per-node loop list mirroring `loops[u]` (avoids allocating `HashSet.toArray` every Step 8).
   loopsList : Array (Array Nat) := #[]
   -- Per-node priority dirty bitmask (1=p05, 2=disj, 4=max, 8=exist, 16=unsup; 31=all).
-  nodeDirty : Array UInt8 := #[]
+  nodeDirty : DirtyArray := {}
   -- Per priority bit `1 <<< i` (`i < 5`): every non-merged node carrying the bit lies in
   -- `[dirtyB[i], dirtyB[i + 5])`, so the search's node scans visit only that range. An empty
   -- array means untracked (the whole range). Writes widen the bounds (`markDirty`);
@@ -74,7 +75,7 @@ structure SatState where
   -- True iff `oblList[u]` contains at least one `.disj` (avoids scanning `oblList` in Step 2a).
   hasDisj : Array Bool := #[]
   -- True iff node `u` has an incident edge or loop on a `chainEdgeRole`.
-  hasChainEdge : Array Bool := #[]
+  hasChainEdge : ChunkArray Bool := {}
 
 def SatState.findRoot (s : SatState) (u : Nat) : Nat := Id.run do
   let mut cur := u
@@ -97,8 +98,8 @@ def satHasPosNomArr (c : CoreTBox p) (ll : Array Nat) : Bool :=
     | _ => false
 
 def SatState.empty : SatState := {
-  rep := #[], labels := #[], labelList := #[], out := #[], inn := #[],
-  loops := #[], transferred := #[], nextGroup := #[], hasNom := #[],
+  rep := #[], labels := #[], labelList := #[], out := {}, inn := {},
+  loops := #[], transferred := #[], nextGroup := {}, hasNom := #[],
   labelQueue := #[], qHead := 0, seedToNode := {}, clashed := false
 }
 
@@ -131,15 +132,58 @@ def markDirtyRange (d : Array Nat) (a b : Nat) (bits : UInt8) : Array Nat :=
 @[inline] def SatState.hiOf (s : SatState) (i : Nat) : Nat :=
   s.dirtyB.getD (i + 5) (s.rep.size + s.nodeDirty.size + 1)
 
+/-- `localMergeCandidates` on the state's local graph, without building it: the number of distinct
+`s`-successors of `u` carrying `d` (edge groups plus a self loop). Guides the search only. -/
+def SatState.mergeCandidates (s : SatState) (ix : CoreTBox.Index) (st : State) (u sRole d : Nat) :
+    Nat := Id.run do
+  let mut groups : Std.HashMap Nat Nat := {}
+  for edge in s.out.getD u #[] do
+    let tLab := match edge.target with
+      | .localNode u' => s.labels.getD u' {}
+      | .satNode v => st.labels.getD v {}
+    if (ix.superRoles.getD edge.role #[]).contains sRole && tLab.contains d then
+      groups := groups.alter edge.group (fun old => some (max edge.count (old.getD 0)))
+  let self := if (s.loops.getD u {}).contains sRole && (s.labels.getD u {}).contains d then 1 else 0
+  return groups.toArray.foldl (fun acc entry => acc + entry.2) self
+
+/-- Replace long incremental chain logs by a full chain rebuild. While chain passes are deferred
+(the critical-ABox search) the logs are never drained, and every edge pushed onto a log shared with
+the previous search state copied the whole log. A full rebuild recomputes what the logs would feed,
+as after a merge. -/
+def SatState.capChainLogs (s : SatState) : SatState :=
+  if s.chainFullRebuild ||
+      s.newLocEdges.size + s.newSatEdges.size + s.newLoops.size + s.newChainAlls.size ≤ 1024 then s
+  else { s with chainFullRebuild := true, chainDirty := true, chainExistDirty := true,
+                newChainAlls := #[], newLocEdges := #[], newSatEdges := #[], newLoops := #[] }
+
 /-- The first node in `[start, stop)` that carries priority bit `1 <<< i` and is not merged, or `stop`.
 The search's node scans jump between dirty nodes with it instead of stepping through clean ones. -/
 def SatState.nextDirty (s : SatState) (i start stop : Nat) : Nat := Id.run do
   let b : UInt8 := (1 : UInt8) <<< i.toUInt8
   let mut u := start
   while u < stop do
+    if !s.nodeDirty.chunkHas (u >>> 6) i then
+      u := ((u >>> 6) + 1) <<< 6
+      continue
     if (s.mergedInto.getD u none).isNone && (s.nodeDirty.getD u 31 &&& b) != 0 then return u
     u := u + 1
   return stop
+
+/-- The last node in `[lo, stop)` that carries bit `k` (`k = 5`: any bit) and is not merged, or
+`stop` if none. -/
+def SatState.prevDirty (s : SatState) (k lo stop : Nat) : Nat := Id.run do
+  let b : UInt8 := if k == 5 then 31 else (1 : UInt8) <<< k.toUInt8
+  let mut u := stop
+  while u > lo do
+    if !s.nodeDirty.chunkHas ((u - 1) >>> 6) k then
+      u := max lo (((u - 1) >>> 6) <<< 6)
+      continue
+    u := u - 1
+    if (s.mergedInto.getD u none).isNone && (s.nodeDirty.getD u 31 &&& b) != 0 then return u
+  return stop
+
+/-- The last node below `stop` that carries any priority bit and is not merged, or `stop` if none. -/
+@[inline] def SatState.prevDirtyAny (s : SatState) (stop : Nat) : Nat := s.prevDirty 5 0 stop
 
 /-- Narrow each bit's bounds past clean nodes (merged, or without the bit) at both ends. Starts
 tracking at 512 nodes, when every node has a `nodeDirty` entry: below that a full scan is cheaper
@@ -148,17 +192,14 @@ def SatState.advanceDirty (s : SatState) : SatState := Id.run do
   let n := s.nodeDirty.size
   if n < 512 || n < s.rep.size then
     return if s.dirtyB.isEmpty then s else { s with dirtyB := #[] }
-  let clean := fun (u : Nat) (b : UInt8) =>
-    (s.mergedInto.getD u none).isSome || (s.nodeDirty[u]! &&& b) == 0
+  let s := if s.nodeDirty.counted then s else { s with nodeDirty := s.nodeDirty.withCounts }
   let old := s.dirtyB
   let mut changed := old.size != 10
   let mut d := if old.size == 10 then old else #[0, 0, 0, 0, 0, n, n, n, n, n]
   for i in [0:5] do
-    let b : UInt8 := (1 : UInt8) <<< i.toUInt8
-    let mut l := min d[i]! n
-    let mut h := min d[i + 5]! n
-    while l < h && clean l b do l := l + 1
-    while h > l && clean (h - 1) b do h := h - 1
+    let h0 := min d[i + 5]! n
+    let l := s.nextDirty i (min d[i]! n) h0
+    let h := if l ≥ h0 then l else s.prevDirty i l h0 + 1
     if l != d[i]! then d := d.set! i l; changed := true
     if h != d[i + 5]! then d := d.set! (i + 5) h; changed := true
   return if changed then { s with dirtyB := d } else s
@@ -561,9 +602,7 @@ def SatState.reuseKeepsPredWitness (c : CoreTBox p) (sctx : CoupledSearchCtx) (s
           | none => false
         if uRefutesD then true
         else
-          let gRaw : LocalGraph :=
-            { rep := s.rep, labels := s.labels, labelList := s.labelList, out := s.out, loops := s.loops }
-          let mc := localMergeCandidates sctx.ix sctx.st gRaw uOld sRole d
+          let mc := s.mergeCandidates sctx.ix sctx.st uOld sRole d
           if mc ≥ m then false
           else if m == 1 then
             (s.oblList[uOld]!).all fun jj =>
@@ -1692,7 +1731,7 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
   return st
 
 def SatState.toRawLocalGraph (s : SatState) : LocalGraph :=
-  { rep := s.rep, labels := s.labels, labelList := s.labelList, out := s.out, loops := s.loops }
+  { rep := s.rep, labels := s.labels, labelList := s.labelList, out := s.out.toArray, loops := s.loops }
 
 def SatState.toLocalGraph (s : SatState) : LocalGraph :=
   if s.mergedInto.all (·.isNone) then s.toRawLocalGraph
