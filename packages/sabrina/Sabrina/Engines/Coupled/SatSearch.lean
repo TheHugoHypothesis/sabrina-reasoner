@@ -2268,7 +2268,8 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
   let mut dead : Array Bool := Array.replicate variants.size false
   let mut distDead : Bool := false
   let seedCritNomEdges := fun (sctxV : CoupledSearchCtx) (s0 : SatState) => Id.run do
-    let mut s := s0.propagate c sctxV
+    -- Critical-ABox search defers chain passes until after search (`searchSatStep`).
+    let mut s := s0.propagate c sctxV false
     if s.clashed then return s
     let m := s.rep.size
     let mut changed := true
@@ -2293,7 +2294,7 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
                     changed := true
                     if s.clashed then return s
       for u in [0:m] do
-        if !s.hasNom.getD u false then continue
+        if !s.hasNom.getD u false || s.inn[u]!.isEmpty then continue
         for j in s.oblList[u]! do
           if let .max cnt sRole _ := t.nodes.getD j .top then
             if cnt ≥ 1 then
@@ -2309,22 +2310,70 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
                   changed := true
                   if s.clashed then return s
       if changed then
-        s := s.propagate c sctxV
+        s := s.propagate c sctxV false
     return s
+  let initRootNode := fun (sctxV : CoupledSearchCtx) (s0 : SatState) (r : Nat) => Id.run do
+    let (u, s1) := s0.allocNode c sctxV (sctxV.st.rep.getD r 0)
+    let mut s2 := s1
+    for k in sctxV.st.labelList.getD r #[] do
+      s2 := s2.addLabel c sctxV u k
+    for ρ in sctxV.st.loops.getD r {} do
+      s2 := s2.addLoop sctxV u ρ
+    if r < sctxV.origNodeCount then
+      if let some opn := sctxV.satTransferOpen.getD r none then
+        let mut tr := s2.transferred[u]!
+        for k in sctxV.st.labelList.getD r #[] do
+          if !opn.contains k then tr := tr.insert k
+        s2 := { s2 with transferred := s2.transferred.set! u tr }
+    return (u, s2)
+  let buildFreshInitState := fun (sctxV : CoupledSearchCtx) (rs : Array Nat) => Id.run do
+    let mut s0 := SatState.empty
+    let mut rLoc : Array Nat := Array.mkEmpty rs.size
+    for r in rs do
+      let (u, s1) := initRootNode sctxV s0 r
+      rLoc := rLoc.push u
+      s0 := s1
+    if !extraPremises.isEmpty then
+      let (uE, s1) := s0.allocNode c sctxV extraPremises[0]!
+      s0 := s1
+      for k in extraPremises do
+        s0 := s0.addLabel c sctxV uE k
+    for ep in extraRoots do
+      if !ep.isEmpty then
+        let (uE, s1) := s0.allocNode c sctxV ep[0]!
+        s0 := s1
+        for k in ep do
+          s0 := s0.addLabel c sctxV uE k
+    return (s0, rLoc)
+  let stateHitsNewBan := fun (st : SatState) (newBan : Array Nat) => Id.run do
+    if newBan.isEmpty then return false
+    let mut nb : Std.HashSet Nat := {}
+    for v in newBan do
+      nb := nb.insert v
+    for u in [0:st.rep.size] do
+      for e in st.out[u]! do
+        if let .satNode v := e.target then
+          if nb.contains v then return true
+    return false
   let mut rootsDirty : Bool := true
+  let mut prevRootCount : Nat := 0
   let mut ban : Std.HashSet Nat := {}
   let mut critNomRoot : Std.HashMap Nat Nat := {}
+  let mut rootLocal : Array Nat := #[]
   let mut sctx : CoupledSearchCtx := sctx0
-  let mut s : SatState := SatState.empty
   let mut sDist : SatState := SatState.empty
+  let mut sDistValid : Bool := false
   let mut sAllowInit? : Option SatState := none
   while true do
     if rootsDirty then
-      -- `D`: backward closure of the active roots; nominal nodes reached become roots.
-      ban := {}
+      -- Incremental `D`: backward closure from only the newly added roots; reached nominal nodes
+      -- join `roots` and are closed in the same queue.
+      let mut newBan : Array Nat := #[]
       let mut q : Array Nat := #[]
-      for r in roots do
-        if sctx0.satActive.getD r false then ban := ban.insert r; q := q.push r
+      for i in [prevRootCount:roots.size] do
+        let r := roots[i]!
+        if sctx0.satActive.getD r false && !ban.contains r then
+          ban := ban.insert r; newBan := newBan.push r; q := q.push r
       let mut h := 0
       while h < q.size do
         let cur := q[h]!
@@ -2333,47 +2382,70 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
         let preds := (sctx0.st.inn.getD cur #[]).map (·.2)
         for v in users ++ preds do
           if v != cur && sctx0.satActive.getD v false && !ban.contains v then
-            ban := ban.insert v; q := q.push v
+            ban := ban.insert v; newBan := newBan.push v; q := q.push v
             if isNomNode v && !inR.contains v then
               roots := roots.push v; inR := inR.insert v
-      critNomRoot := {}
-      for i in [0:roots.size] do
-        critNomRoot := critNomRoot.insert roots[i]! i
-      sctx := { sctx0 with critNomRoot, graftBan := ban, maxLocalNodes := max maxNodes (roots.size + 4096) }
-      s := Observability.timed "coupled.crit_abox.init_s" (fun _ => Id.run do
-        let mut s0 := SatState.empty
-        for r in roots do
-          let (u, s1) := s0.allocNode c sctx (sctx.st.rep.getD r 0)
-          s0 := s1
-          for k in sctx.st.labelList.getD r #[] do
-            s0 := s0.addLabel c sctx u k
-          for ρ in sctx.st.loops.getD r {} do
-            s0 := s0.addLoop sctx u ρ
-          if r < sctx.origNodeCount then
-            if let some opn := sctx.satTransferOpen.getD r none then
-              let mut tr := s0.transferred[u]!
-              for k in sctx.st.labelList.getD r #[] do
-                if !opn.contains k then tr := tr.insert k
-              s0 := { s0 with transferred := s0.transferred.set! u tr }
-        if !extraPremises.isEmpty then
-          let (uE, s1) := s0.allocNode c sctx extraPremises[0]!
-          s0 := s1
-          for k in extraPremises do
-            s0 := s0.addLabel c sctx uE k
-        for ep in extraRoots do
-          if !ep.isEmpty then
-            let (uE, s1) := s0.allocNode c sctx ep[0]!
-            s0 := s1
-            for k in ep do
-              s0 := s0.addLabel c sctx uE k
-        return s0) (fun s0 => [("roots", .nat roots.size), ("qsize", .nat s0.labelQueue.size)])
-      if s.clashed then return none
-      sDist := Observability.timed "coupled.crit_abox.seed_dist"
-        (fun _ => seedCritNomEdges { sctx with distinctNoms := true } s)
-        (fun sd => [("roots", .nat roots.size), ("clashed", .bool sd.clashed), ("qsize", .nat sd.labelQueue.size),
-                    ("nodes", .nat sd.rep.size)])
-      if sDist.clashed then distDead := true
-      sAllowInit? := if !sDist.clashed then some sDist else none
+      let canExtend := prevRootCount > 0 && sDistValid && !sDist.clashed && !stateHitsNewBan sDist newBan
+      if canExtend then
+        -- Reuse `sDist` with RC = 1 so new root allocations and propagation mutate in place.
+        let mut sBase := sDist
+        sDist := SatState.empty
+        sAllowInit? := none
+        let baseNodes := sBase.rep.size
+        let addedRoots := roots.size - prevRootCount
+        for i in [prevRootCount:roots.size] do
+          let r := roots[i]!
+          let u := baseNodes + (i - prevRootCount)
+          critNomRoot := critNomRoot.insert r u
+        sctx := { sctx0 with critNomRoot, graftBan := ban, maxLocalNodes := max maxNodes (roots.size + 4096) }
+        let (sBase', rLoc) := Observability.timed "coupled.crit_abox.init_s" (fun _ => Id.run do
+          let mut st := sBase
+          let mut rLoc := rootLocal
+          for i in [prevRootCount:roots.size] do
+            let (u, st1) := initRootNode sctx st roots[i]!
+            rLoc := rLoc.push u
+            st := st1
+          return (st, rLoc)) (fun sr => [("roots", .nat roots.size), ("added_roots", .nat addedRoots),
+                                          ("incremental", .bool true), ("qsize", .nat sr.1.labelQueue.size)])
+        sBase := sBase'
+        rootLocal := rLoc
+        if sBase.clashed then return none
+        sDist := Observability.timed "coupled.crit_abox.seed_dist"
+          (fun _ => seedCritNomEdges { sctx with distinctNoms := true } sBase)
+          (fun sd => [("roots", .nat roots.size), ("incremental", .bool true),
+                      ("clashed", .bool sd.clashed), ("qsize", .nat sd.labelQueue.size),
+                      ("nodes", .nat sd.rep.size)])
+        sDistValid := !sDist.clashed
+        if sDist.clashed then distDead := true
+        sAllowInit? := if !sDist.clashed then some sDist else none
+      else
+        critNomRoot := {}
+        for i in [0:roots.size] do
+          critNomRoot := critNomRoot.insert roots[i]! i
+        sctx := { sctx0 with critNomRoot, graftBan := ban, maxLocalNodes := max maxNodes (roots.size + 4096) }
+        sDist := SatState.empty
+        sAllowInit? := none
+        let (sFresh, rLoc) := Observability.timed "coupled.crit_abox.init_s" (fun _ =>
+          buildFreshInitState sctx roots)
+          (fun sr => [("roots", .nat roots.size), ("added_roots", .nat (roots.size - prevRootCount)),
+                      ("incremental", .bool false), ("qsize", .nat sr.1.labelQueue.size)])
+        rootLocal := rLoc
+        -- Rebuild `critNomRoot` from actual allocated indices in case anything shifted.
+        critNomRoot := {}
+        for i in [0:roots.size] do
+          critNomRoot := critNomRoot.insert roots[i]! rootLocal[i]!
+        sctx := { sctx with critNomRoot }
+        if sFresh.clashed then return none
+        -- Move `sFresh` with RC = 1 into `seedCritNomEdges` (no CoW copy of the root state).
+        sDist := Observability.timed "coupled.crit_abox.seed_dist"
+          (fun _ => seedCritNomEdges { sctx with distinctNoms := true } sFresh)
+          (fun sd => [("roots", .nat roots.size), ("incremental", .bool false),
+                      ("clashed", .bool sd.clashed), ("qsize", .nat sd.labelQueue.size),
+                      ("nodes", .nat sd.rep.size)])
+        sDistValid := !sDist.clashed
+        if sDist.clashed then distDead := true
+        sAllowInit? := if !sDist.clashed then some sDist else none
+      prevRootCount := roots.size
       rootsDirty := false
     else
       sctx := { sctx with maxLocalNodes := max maxNodes (roots.size + 4096) }
@@ -2381,7 +2453,7 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
     -- (preferred: per-class queries run against this model) or allow identifications, each
     -- rule-first or node-first. If any `distinctNoms` variant clashes, skip all `distinctNoms`
     -- variants for the rest of the search (growing `roots` only adds constraints).
-    let (res, dead', distDead', _why) := Observability.timed "coupled.crit_abox.round" (fun _ => Id.run do
+    let (res, dead', distDead', sAllowInit', _why) := Observability.timed "coupled.crit_abox.round" (fun _ => Id.run do
       let mut why : Array String := #[]
       let mut allowClashed := true
       let mut d := dead
@@ -2395,7 +2467,9 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
           match sAllow? with
           | some sa => sStart := sa
           | none =>
-            let sa := seedCritNomEdges { sctx with distinctNoms := false } s
+            let (sFresh, _) := buildFreshInitState sctx roots
+            let sa := if sFresh.clashed then sFresh
+              else seedCritNomEdges { sctx with distinctNoms := false } sFresh
             sAllow? := some sa
             sStart := sa
         if sStart.clashed then
@@ -2404,7 +2478,7 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
           if dist then dd := true
           continue
         match (searchSatAux c { sctx with distinctNoms := dist, nodeFirst := nf } {} true bud sStart 2).1 with
-        | SatSearchRes.sat g => return (SatSearchRes.sat g, d, dd, why)
+        | SatSearchRes.sat g => return (SatSearchRes.sat g, d, dd, sAllow?, why)
         | SatSearchRes.clashed =>
           why := why.push s!"v{vi}:search"
           d := d.set! vi true
@@ -2412,13 +2486,14 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
         | SatSearchRes.incomplete =>
           why := why.push s!"v{vi}:incomplete"
           if !dist then allowClashed := false
-      return (if allowClashed then SatSearchRes.clashed else SatSearchRes.incomplete, d, dd, why))
+      return (if allowClashed then SatSearchRes.clashed else SatSearchRes.incomplete, d, dd, sAllow?, why))
       (fun r => [("roots", .nat roots.size), ("budget", .nat bud), ("level", .nat lvl),
-                 ("variants", .str (String.intercalate "," r.2.2.2.toList)),
+                 ("variants", .str (String.intercalate "," r.2.2.2.2.toList)),
                  ("dist_start_clashed", .bool sDist.clashed),
                  ("result", .str (match r.1 with | .sat _ => "sat" | .clashed => "clashed" | .incomplete => "incomplete"))])
     dead := dead'
     distDead := distDead'
+    sAllowInit? := sAllowInit'
     match res with
     | .clashed => return none
     | .incomplete =>
@@ -2455,9 +2530,10 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
         let mut nomOverrides : Array (Nat × Nat) := #[]
         for i in [0:roots.size] do
           let repJ := sctx0.st.rep.getD roots[i]! 0
-          let uLoc := nomToLocal.getD repJ i
+          let uFallback := rootLocal.getD i i
+          let uLoc := nomToLocal.getD repJ uFallback
           if rep.getD uLoc 0 == repJ then
-            if sctx0.satActive.getD roots[i]! false || uLoc != i || g.rep.size < roots.size then
+            if sctx0.satActive.getD roots[i]! false || uLoc != uFallback || g.rep.size < roots.size then
               nomOverrides := nomOverrides.push (roots[i]!, uLoc)
           else
             -- `roots[i]` was merged into `uLoc` (which carries another nominal as its `rep`):
