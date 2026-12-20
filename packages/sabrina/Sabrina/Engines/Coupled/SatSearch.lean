@@ -316,6 +316,7 @@ previous `SatState` unwind first: deterministic steps then run in constant stack
 of keeping one state copy per step (`ore_ont_8480`: 3,572 nested frames, 3.2 MB each). -/
 inductive SatStepRes where
   | sat (g : LocalGraph)
+  | satCrit (s : SatState)
   | clashed
   | incomplete
   | tail (s : SatState) (fuel : Nat)
@@ -327,13 +328,55 @@ instance : Coe SatSearchRes SatStepRes where
     | .clashed => .clashed
     | .incomplete => .incomplete
 
+/-- Result of a critical-ABox search: keeps the live `SatState` so a follow-up round can
+    warm-start from it without converting through `LocalGraph` or restarting from `sDist`. -/
+inductive SatRawRes where
+  | sat (g : LocalGraph)
+  | satCrit (s : SatState)
+  | clashed
+  | incomplete
+  deriving Inhabited
+
+instance : Coe SatRawRes SatStepRes where
+  coe
+    | .sat g => .sat g
+    | .satCrit s => .satCrit s
+    | .clashed => .clashed
+    | .incomplete => .incomplete
+
+inductive SatCritRes where
+  | sat (s : SatState)
+  | clashed
+  | incomplete
+  deriving Inhabited
+
 mutual
+/-- Internal loop returning the raw result so critical-ABox `.satCrit s` propagates out of
+    every recursive branching call without converting through `LocalGraph`. -/
+partial def searchSatAuxRaw (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatRawRes × Nat :=
+  match searchSatStep c sctx cache allowGraft budget s0 repairFuel with
+  | (.tail s fuel, rem) => searchSatAuxRaw c sctx cache allowGraft rem s fuel
+  | (.sat g, rem) => (.sat g, rem)
+  | (.satCrit s, rem) => (.satCrit s, rem)
+  | (.clashed, rem) => (.clashed, rem)
+  | (.incomplete, rem) => (.incomplete, rem)
+
 /-- Find the next unsatisfied obligation in `SatState` and branch/expand with a global step budget. -/
 partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
     (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatSearchRes × Nat :=
-  match searchSatStep c sctx cache allowGraft budget s0 repairFuel with
-  | (.tail s fuel, rem) => searchSatAux c sctx cache allowGraft rem s fuel
+  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel with
   | (.sat g, rem) => (.sat g, rem)
+  | (.satCrit s, rem) => (.sat (dedupNomEdges c sctx s.toLocalGraph), rem)
+  | (.clashed, rem) => (.clashed, rem)
+  | (.incomplete, rem) => (.incomplete, rem)
+
+/-- Variant of `searchSatAux` for `buildCritABoxModel` that returns the live `SatState`. -/
+partial def searchSatAuxCrit (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatCritRes × Nat :=
+  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel with
+  | (.satCrit s, rem) => (.sat s, rem)
+  | (.sat _, rem) => (.incomplete, rem)
   | (.clashed, rem) => (.clashed, rem)
   | (.incomplete, rem) => (.incomplete, rem)
 
@@ -743,14 +786,16 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                   !lGood && rGood
               let sNext := if useAlt then { s with disjParity := s.disjParity.insert j (!altFlip) } else s
               let (first, second) := if prefRight then (r, l) else (l, r)
-              let (r1, rem1) := searchSatAux c sctx cache allowGraft rem (sNext.addLabel c sctx u first) repairFuel
+              let (r1, rem1) := searchSatAuxRaw c sctx cache allowGraft rem (sNext.addLabel c sctx u first) repairFuel
               match r1 with
               | .sat g => return (.sat g, rem1)
+              | .satCrit sc => return (.satCrit sc, rem1)
               | _ =>
                 if rem1 == 0 then return (.incomplete, 0)
-                let (r2, rem2) := searchSatAux c sctx cache allowGraft rem1 (sNext.addLabel c sctx u second) repairFuel
+                let (r2, rem2) := searchSatAuxRaw c sctx cache allowGraft rem1 (sNext.addLabel c sctx u second) repairFuel
                 match r2 with
                 | .sat g => return (.sat g, rem2)
+                | .satCrit sc => return (.satCrit sc, rem2)
                 | .clashed =>
                   if let .clashed := r1 then return (.clashed, rem2) else return (r1, rem2)
                 | .incomplete => return (.incomplete, rem2)
@@ -775,14 +820,16 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
               | some nd => lab.contains nd | none => false
             if !dec then
               if let some nd := sctx.dualOf.getD d none then
-                let (r1, rem1) := searchSatAux c sctx cache allowGraft rem (s.addLabel c sctx u nd) repairFuel
+                let (r1, rem1) := searchSatAuxRaw c sctx cache allowGraft rem (s.addLabel c sctx u nd) repairFuel
                 match r1 with
                 | .sat g => return (.sat g, rem1)
+                | .satCrit sc => return (.satCrit sc, rem1)
                 | _ =>
                   if rem1 == 0 then return (.incomplete, 0)
-                  let (r2, rem2) := searchSatAux c sctx cache allowGraft rem1 (s.addLabel c sctx u d) repairFuel
+                  let (r2, rem2) := searchSatAuxRaw c sctx cache allowGraft rem1 (s.addLabel c sctx u d) repairFuel
                   match r2 with
                   | .sat g => return (.sat g, rem2)
+                  | .satCrit sc => return (.satCrit sc, rem2)
                   | .clashed =>
                     if let .clashed := r1 then return (.clashed, rem2) else return (r1, rem2)
                   | .incomplete => return (.incomplete, rem2)
@@ -797,14 +844,16 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                   | some nd => tLab.contains nd | none => false
                 if !dec then
                   if let some nd := sctx.dualOf.getD d none then
-                    let (r1, rem1) := searchSatAux c sctx cache allowGraft rem (s.addLabel c sctx u' nd) repairFuel
+                    let (r1, rem1) := searchSatAuxRaw c sctx cache allowGraft rem (s.addLabel c sctx u' nd) repairFuel
                     match r1 with
                     | .sat g => return (.sat g, rem1)
+                    | .satCrit sc => return (.satCrit sc, rem1)
                     | _ =>
                       if rem1 == 0 then return (.incomplete, 0)
-                      let (r2, rem2) := searchSatAux c sctx cache allowGraft rem1 (s.addLabel c sctx u' d) repairFuel
+                      let (r2, rem2) := searchSatAuxRaw c sctx cache allowGraft rem1 (s.addLabel c sctx u' d) repairFuel
                       match r2 with
                       | .sat g => return (.sat g, rem2)
+                      | .satCrit sc => return (.satCrit sc, rem2)
                       | .clashed =>
                         if let .clashed := r1 then return (.clashed, rem2) else return (r1, rem2)
                       | .incomplete => return (.incomplete, rem2)
@@ -817,14 +866,16 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                   -- Materialize `.satNode v` in-place so we can decide `¬d` vs `d`!
                   match s.materializeSatTarget c sctx u e.group v, sctx.dualOf.getD d none with
                   | some (uNew, sMat), some nd =>
-                    let (r1, rem1) := searchSatAux c sctx cache allowGraft rem (sMat.addLabel c sctx uNew nd) repairFuel
+                    let (r1, rem1) := searchSatAuxRaw c sctx cache allowGraft rem (sMat.addLabel c sctx uNew nd) repairFuel
                     match r1 with
                     | .sat g => return (.sat g, rem1)
+                    | .satCrit sc => return (.satCrit sc, rem1)
                     | _ =>
                       if rem1 == 0 then return (.incomplete, 0)
-                      let (r2, rem2) := searchSatAux c sctx cache allowGraft rem1 (sMat.addLabel c sctx uNew d) repairFuel
+                      let (r2, rem2) := searchSatAuxRaw c sctx cache allowGraft rem1 (sMat.addLabel c sctx uNew d) repairFuel
                       match r2 with
                       | .sat g => return (.sat g, rem2)
+                      | .satCrit sc => return (.satCrit sc, rem2)
                       | .clashed =>
                         if let .clashed := r1 then return (.clashed, rem2) else return (r1, rem2)
                       | .incomplete => return (.incomplete, rem2)
@@ -920,10 +971,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
               let nextRepair := if pIdx < normalCount then repairFuel else repairFuel - 1
               if rem == 0 then return (.incomplete, 0)
               if let some sMerged := s.mergeEdgeGroups c sctx u g1 g2 then
-                let (rM, remM) := searchSatAux c sctx cache allowGraft rem sMerged nextRepair
+                let (rM, remM) := searchSatAuxRaw c sctx cache allowGraft rem sMerged nextRepair
                 rem := remM
                 match rM with
                 | .sat g => return (.sat g, rem)
+                | .satCrit sc => return (.satCrit sc, rem)
                 | .clashed => pure ()
                 | .incomplete => allClashed := false
             return (if allClashed then .clashed else .incomplete, rem)
@@ -987,10 +1039,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                         let nextRepair := if brkLvl == 0 then repairFuel else repairFuel - 1
                         if rem == 0 then return (.incomplete, 0)
                         if let some sMerged := s.mergeEdgeGroups c sctx u g1 g2 then
-                          let (rM, remM) := searchSatAux c sctx cache allowGraft rem sMerged nextRepair
+                          let (rM, remM) := searchSatAuxRaw c sctx cache allowGraft rem sMerged nextRepair
                           rem := remM
                           match rM with
                           | .sat g => return (.sat g, rem)
+                          | .satCrit sc => return (.satCrit sc, rem)
                           | .clashed => pure ()
                           | .incomplete => allClashed := false
                   -- Also try identifying one qualifying outgoing witness with the parent `pSrc`
@@ -1025,19 +1078,21 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                         if !sM0.clashed then
                           let sM := (dropGroupOnNonNom sM0 g1).propagate c sctx (!deferChains)
                           if !sM.clashed then
-                            let (rM, remM) := searchSatAux c sctx cache allowGraft rem sM repairFuel
+                            let (rM, remM) := searchSatAuxRaw c sctx cache allowGraft rem sM repairFuel
                             rem := remM
                             match rM with
                             | .sat g => return (.sat g, rem)
+                            | .satCrit sc => return (.satCrit sc, rem)
                             | .clashed => pure ()
                             | .incomplete => allClashed := false
                       else if !s1.hasNom.getD u false && !s1.hasNom.getD pSrc false then
                         let sM := (dropGroupOnNonNom s1 g1).propagate c sctx (!deferChains)
                         if !sM.clashed then
-                          let (rM, remM) := searchSatAux c sctx cache allowGraft rem sM repairFuel
+                          let (rM, remM) := searchSatAuxRaw c sctx cache allowGraft rem sM repairFuel
                           rem := remM
                           match rM with
                           | .sat g => return (.sat g, rem)
+                          | .satCrit sc => return (.satCrit sc, rem)
                           | .clashed => pure ()
                           | .incomplete => allClashed := false
                   return (if allClashed then .clashed else .incomplete, rem)
@@ -1222,10 +1277,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
               sP := sP.addLabel c sctx pSrc f
             let sPp := sP.propagate c sctx (!deferChains)
             if !sPp.clashed then
-              let (rP, remP) := searchSatAux c sctx cache allowGraft rem sPp repairFuel
+              let (rP, remP) := searchSatAuxRaw c sctx cache allowGraft rem sPp repairFuel
               rem := remP
               match rP with
               | .sat g => return (.sat g, rem)
+              | .satCrit sc => return (.satCrit sc, rem)
               | .clashed | .incomplete => pure ()
               if rem == 0 then return (.incomplete, 0)
           -- Strategy F (forced): `u` carries `≤ 1 sRole.⊤` with `ρ ⊑ sRole` and already has a local
@@ -1348,9 +1404,10 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                   let sR := (s.addLabel c sctx u' f).propagate c sctx (!deferChains)
                   if !sR.clashed then
                     if rem == 0 then return (.incomplete, 0)
-                    let (rR, remR) := searchSatAux c sctx cache allowGraft rem sR repairFuel
+                    let (rR, remR) := searchSatAuxRaw c sctx cache allowGraft rem sR repairFuel
                     rem := remR
                     if let .sat g := rR then return (.sat g, rem)
+                    if let .satCrit sc := rR then return (.satCrit sc, rem)
           -- Strategy R-pool (high-fanout non-functional existentials without nominals):
           -- reuse a self-edge `u --ρ--> u` when `u` already carries `f`, or absorb `f` into an
           -- existing non-nominal local `ρ`-successor so a node with hundreds of `∃ ρ . f` obligations
@@ -1362,10 +1419,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
               let sSelf := (s.addEdge c sctx u ρ (sctx.topId.getD f) 1 (.localNode u)).propagate c sctx (!deferChains)
               if !sSelf.clashed then
                 if rem == 0 then return (.incomplete, 0)
-                let (rS, remS) := searchSatAux c sctx cache allowGraft rem sSelf repairFuel
+                let (rS, remS) := searchSatAuxRaw c sctx cache allowGraft rem sSelf repairFuel
                 rem := remS
                 match rS with
                 | .sat g => return (.sat g, rem)
+                | .satCrit sc => return (.satCrit sc, rem)
                 | .incomplete => return (.incomplete, rem)
                 | .clashed => if rem == 0 then return (.incomplete, 0)
             for e in edges do
@@ -1375,10 +1433,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                   let sR := (s.addLabel c sctx u' f).propagate c sctx (!deferChains)
                   if !sR.clashed then
                     if rem == 0 then return (.incomplete, 0)
-                    let (rR, remR) := searchSatAux c sctx cache allowGraft rem sR repairFuel
+                    let (rR, remR) := searchSatAuxRaw c sctx cache allowGraft rem sR repairFuel
                     rem := remR
                     match rR with
                     | .sat g => return (.sat g, rem)
+                    | .satCrit sc => return (.satCrit sc, rem)
                     | .incomplete => return (.incomplete, rem)
                     | .clashed => if rem == 0 then return (.incomplete, 0)
                     break
@@ -1651,9 +1710,10 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
             return (.tail s2b repairFuel, rem)
           -- Try single edge with `count := cnt` first; if `cnt ≥ 2` and it clashes (e.g. target
           -- acquires a nominal via `∀ ρ . {a, b, ...}`), split by adding a `count := 1` witness!
-          let (rFull, remFull) := searchSatAux c sctx cache allowGraft rem (s2.addEdge c sctx u ρ f cnt (.localNode uNew)) repairFuel
+          let (rFull, remFull) := searchSatAuxRaw c sctx cache allowGraft rem (s2.addEdge c sctx u ρ f cnt (.localNode uNew)) repairFuel
           match rFull with
           | .sat g => return (.sat g, remFull)
+          | .satCrit sc => return (.satCrit sc, remFull)
           | .clashed =>
             if cnt ≥ 2 && remFull > 0 && sctx.hasAnyNom then
               let (uSplit, s1b) := s.allocNode c sctx f
@@ -1747,10 +1807,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
         for d in ordered do
           if rem == 0 then return (.incomplete, 0)
           let remBefore := rem
-          let (rD, remD) := searchSatAux c sctx cache allowGraft rem (s.addLabel c sctx uBest d) repairFuel
+          let (rD, remD) := searchSatAuxRaw c sctx cache allowGraft rem (s.addLabel c sctx uBest d) repairFuel
           rem := remD
           match rD with
           | .sat g => return (.sat g, rem)
+          | .satCrit sc => return (.satCrit sc, rem)
           | .incomplete => return (.incomplete, rem)
           | .clashed =>
             if fastCommit && remBefore - remD > 16 then return (.clashed, rem)
@@ -1920,9 +1981,10 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
         if batchOk && batchChanged && !sB.clashed then
           let sBp := sB.propagate c sctx (!deferChains)
           if !sBp.clashed then
-            let (rB, remB) := searchSatAux c sctx cache allowGraft rem sBp repairFuel
+            let (rB, remB) := searchSatAuxRaw c sctx cache allowGraft rem sBp repairFuel
             rem := remB
             if let .sat g := rB then return (.sat g, rem)
+            if let .satCrit sc := rB then return (.satCrit sc, rem)
             if rem == 0 then return (.incomplete, 0)
         if sctx.noBatchPool then return (.clashed, rem)
       let lab := s.labels[u]!
@@ -2002,10 +2064,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
             if altRhsFirst then
               if rem == 0 then return (.incomplete, 0)
               let remBefore := rem
-              let (rR, remR) := searchSatAux c sctx cache allowGraft rem (sU.addLabel c sctx u rhs) repairFuel
+              let (rR, remR) := searchSatAuxRaw c sctx cache allowGraft rem (sU.addLabel c sctx u rhs) repairFuel
               rem := remR
               match rR with
               | .sat g => return (.sat g, rem)
+              | .satCrit sc => return (.satCrit sc, rem)
               | .clashed => if fastCommit && remBefore - remR > 16 then return (.clashed, rem)
               | .incomplete =>
                 if fastCommit then return (.incomplete, rem)
@@ -2013,10 +2076,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
             for ch in nonSpawn do
               if rem == 0 then return (.incomplete, 0)
               let remBefore := rem
-              let (rC, remC) := searchSatAux c sctx cache allowGraft rem (sU.addLabel c sctx u ch) repairFuel
+              let (rC, remC) := searchSatAuxRaw c sctx cache allowGraft rem (sU.addLabel c sctx u ch) repairFuel
               rem := remC
               match rC with
               | .sat g => return (.sat g, rem)
+              | .satCrit sc => return (.satCrit sc, rem)
               | .clashed => if fastCommit && remBefore - remC > 16 then return (.clashed, rem)
               | .incomplete =>
                 if fastCommit then return (.incomplete, rem)
@@ -2028,10 +2092,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
               let sA := ((sU.addLabel c sctx u nk).addLabel c sctx u' f).propagate c sctx
               if !sA.clashed then
                 let remBefore := rem
-                let (rA, remA) := searchSatAux c sctx cache allowGraft rem sA repairFuel
+                let (rA, remA) := searchSatAuxRaw c sctx cache allowGraft rem sA repairFuel
                 rem := remA
                 match rA with
                 | .sat g => return (.sat g, rem)
+                | .satCrit sc => return (.satCrit sc, rem)
                 | .clashed => if fastCommit && remBefore - remA > 16 then return (.clashed, rem)
                 | .incomplete =>
                   if fastCommit then return (.incomplete, rem)
@@ -2051,10 +2116,11 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
             for ch in tailChoices do
               if rem == 0 then return (.incomplete, 0)
               let remBefore := rem
-              let (rC, remC) := searchSatAux c sctx cache allowGraft rem (sU.addLabel c sctx u ch) repairFuel
+              let (rC, remC) := searchSatAuxRaw c sctx cache allowGraft rem (sU.addLabel c sctx u ch) repairFuel
               rem := remC
               match rC with
               | .sat g => return (.sat g, rem)
+              | .satCrit sc => return (.satCrit sc, rem)
               | .clashed => if fastCommit && remBefore - remC > 16 then return (.clashed, rem)
               | .incomplete =>
                 if fastCommit then return (.incomplete, rem)
@@ -2080,7 +2146,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
       let sC := sC.propagate c sctx true
       if sC.clashed then return (.clashed, rem)
       return (.tail sC repairFuel, rem)
-    return (.sat (dedupNomEdges c sctx s.toLocalGraph), rem)
+    return (.satCrit s, rem)
   -- All obligations satisfied: certify with `checkLocalModel` (attaching any needed `nomOverrides`)!
   let g := s.toLocalGraphWithOverrides c sctx
   if g.rep.isEmpty then
@@ -2109,9 +2175,10 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
       return st.propagate c sctx true
     if sRep.clashed then return (.incomplete, rem)
     let sctxRep := { sctx with maxLocalNodes := max sctx.maxLocalNodes (g.rep.size + 64) }
-    let (rRep, remRep) := searchSatAux c sctxRep cache allowGraft (min rem 64) sRep 0
+    let (rRep, remRep) := searchSatAuxRaw c sctxRep cache allowGraft (min rem 64) sRep 0
     match rRep with
     | .sat g' => return (.sat g', remRep)
+    | .satCrit sc => return (.satCrit sc, remRep)
     | _ =>
       if g.nomOverrides.size ≥ 32 && sctx.st.rep.size > 4096 then return (.incomplete, 0)
       else return (.incomplete, remRep)
@@ -2357,14 +2424,68 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
     return false
   let mut rootsDirty : Bool := true
   let mut prevRootCount : Nat := 0
+  let mut sDistRootCount : Nat := 0
   let mut ban : Std.HashSet Nat := {}
+  let mut pendingSDistBan : Array Nat := #[]
   let mut critNomRoot : Std.HashMap Nat Nat := {}
   let mut rootLocal : Array Nat := #[]
   let mut sctx : CoupledSearchCtx := sctx0
   let mut sDist : SatState := SatState.empty
   let mut sDistValid : Bool := false
   let mut sAllowInit? : Option SatState := none
+  let mut prevWin? : Option (SatState × Bool × Bool × Std.HashMap Nat Nat × Array Nat) := none
+  let mut lastSDistCtx : CoupledSearchCtx := sctx0
+  let collectGrown := fun (sFin : SatState) (rs : Array Nat) (inR0 : Std.HashSet Nat) => Id.run do
+    let mut rs := rs
+    let mut inR := inR0
+    let mut grown := false
+    for u in [0:sFin.rep.size] do
+      if (sFin.mergedInto.getD u none).isSome then continue
+      let ll := sFin.labelList.getD u #[]
+      for j in ll do
+        if let .atom (.nom _ true) := t.nodes.getD j .top then
+          if let some r := sctx0.st.nodeOf[j]? then
+            if !inR.contains r && sctx0.satActive.getD r false &&
+                ll.any (fun k => !(sctx0.st.labels.getD r {}).contains k) then
+              rs := rs.push r; inR := inR.insert r; grown := true
+    return (rs, inR, grown)
+  let finalizeSat := fun (sFin : SatState) (rs : Array Nat) (rLoc : Array Nat) (banSet : Std.HashSet Nat) (inRSet : Std.HashSet Nat) (ctxFin : CoupledSearchCtx) =>
+    let g := dedupNomEdges c ctxFin sFin.toLocalGraph
+    Id.run do
+      let mut nomToLocal : Std.HashMap Nat Nat := {}
+      for u in [0:g.rep.size] do
+        for j in g.labelList.getD u #[] do
+          if let .atom (.nom _ true) := t.nodes.getD j .top then
+            if !nomToLocal.contains j then
+              nomToLocal := nomToLocal.insert j u
+      let mut rep := g.rep
+      let mut labels := g.labels
+      let mut labelList := g.labelList
+      let mut out := g.out
+      let mut loops := g.loops
+      let mut nomOverrides : Array (Nat × Nat) := #[]
+      for i in [0:rs.size] do
+        let repJ := sctx0.st.rep.getD rs[i]! 0
+        let uFallback := rLoc.getD i i
+        let uLoc := nomToLocal.getD repJ uFallback
+        if rep.getD uLoc 0 == repJ then
+          if sctx0.satActive.getD rs[i]! false || uLoc != uFallback || g.rep.size < rs.size then
+            nomOverrides := nomOverrides.push (rs[i]!, uLoc)
+        else
+          -- `rs[i]` was merged into `uLoc` (which carries another nominal as its `rep`):
+          -- emit a twin node `uTwin > uLoc` with `rep := repJ` and zero incoming edges so
+          -- `nodeOfWf` (`st.rep[nodeOf[k]] == k`) and `nomCoLe` (`nomCanon uLoc == uLoc`) hold.
+          let uTwin := rep.size
+          rep := rep.push repJ
+          labels := labels.push (labels.getD uLoc {})
+          labelList := labelList.push (labelList.getD uLoc #[])
+          out := out.push (out.getD uLoc #[])
+          loops := loops.push (loops.getD uLoc {})
+          nomOverrides := nomOverrides.push (rs[i]!, uTwin)
+      let nomDeact := banSet.toArray.filter fun v => !inRSet.contains v
+      return ({ rep, labels, labelList, out, loops, nomOverrides, nomDeact } : LocalGraph)
   while true do
+    let mut winRes? : Option (SatState × Bool × Bool × Std.HashMap Nat Nat × Array Nat) := none
     if rootsDirty then
       -- Incremental `D`: backward closure from only the newly added roots; reached nominal nodes
       -- join `roots` and are closed in the same queue.
@@ -2385,169 +2506,216 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
             ban := ban.insert v; newBan := newBan.push v; q := q.push v
             if isNomNode v && !inR.contains v then
               roots := roots.push v; inR := inR.insert v
-      let canExtend := prevRootCount > 0 && sDistValid && !sDist.clashed && !stateHitsNewBan sDist newBan
-      if canExtend then
-        -- Reuse `sDist` with RC = 1 so new root allocations and propagation mutate in place.
-        let mut sBase := sDist
-        sDist := SatState.empty
-        sAllowInit? := none
-        let baseNodes := sBase.rep.size
-        let addedRoots := roots.size - prevRootCount
-        for i in [prevRootCount:roots.size] do
-          let r := roots[i]!
-          let u := baseNodes + (i - prevRootCount)
-          critNomRoot := critNomRoot.insert r u
-        sctx := { sctx0 with critNomRoot, graftBan := ban, maxLocalNodes := max maxNodes (roots.size + 4096) }
-        let (sBase', rLoc) := Observability.timed "coupled.crit_abox.init_s" (fun _ => Id.run do
-          let mut st := sBase
-          let mut rLoc := rootLocal
-          for i in [prevRootCount:roots.size] do
-            let (u, st1) := initRootNode sctx st roots[i]!
-            rLoc := rLoc.push u
-            st := st1
-          return (st, rLoc)) (fun sr => [("roots", .nat roots.size), ("added_roots", .nat addedRoots),
-                                          ("incremental", .bool true), ("qsize", .nat sr.1.labelQueue.size)])
-        sBase := sBase'
-        rootLocal := rLoc
-        if sBase.clashed then return none
-        sDist := Observability.timed "coupled.crit_abox.seed_dist"
-          (fun _ => seedCritNomEdges { sctx with distinctNoms := true } sBase)
-          (fun sd => [("roots", .nat roots.size), ("incremental", .bool true),
-                      ("clashed", .bool sd.clashed), ("qsize", .nat sd.labelQueue.size),
-                      ("nodes", .nat sd.rep.size)])
-        sDistValid := !sDist.clashed
-        if sDist.clashed then distDead := true
-        sAllowInit? := if !sDist.clashed then some sDist else none
+      for v in newBan do
+        pendingSDistBan := pendingSDistBan.push v
+      -- Fast path: warm-start directly from the previous round's completed `SatState` if no edge
+      -- targets a newly banned saturation node. Falls back to `sDist` on any clash or incomplete.
+      let mut warmHit? : Option (SatState × Bool × Bool × Std.HashMap Nat Nat × Array Nat) := none
+      if let some (sWin, wDist, wNf, wCritNom, wRootLoc) := prevWin? then
+        prevWin? := none
+        if !stateHitsNewBan sWin newBan then
+          let addedRoots := roots.size - prevRootCount
+          let (sW, wCrit', wLoc', newAlloc, warmOk) := Observability.timed "coupled.crit_abox.warm_s" (fun _ => Id.run do
+            let mut st := sWin
+            let mut wc := wCritNom
+            let mut wl := wRootLoc
+            let mut nAlloc := 0
+            let wCtx0 : CoupledSearchCtx := { sctx0 with
+              critNomRoot := wc, graftBan := ban, distinctNoms := wDist, nodeFirst := wNf,
+              maxLocalNodes := max maxNodes (roots.size + 4096) }
+            for i in [prevRootCount:roots.size] do
+              let r := roots[i]!
+              let repJ := sctx0.st.rep.getD r 0
+              let existing? := (st.nomNodes.getD repJ #[]).find? fun u =>
+                u < st.rep.size && (st.mergedInto.getD u none).isNone
+              match existing? with
+              | some u0 =>
+                let u := st.findRoot u0
+                wc := wc.insert r u
+                wl := wl.push u
+                for k in sctx0.st.labelList.getD r #[] do
+                  st := st.addLabel c wCtx0 u k
+                  if st.clashed then return (st, wc, wl, nAlloc, false)
+                for ρ in sctx0.st.loops.getD r {} do
+                  st := st.addLoop wCtx0 u ρ
+                  if st.clashed then return (st, wc, wl, nAlloc, false)
+              | none =>
+                let (u, st1) := initRootNode wCtx0 st r
+                nAlloc := nAlloc + 1
+                wc := wc.insert r u
+                wl := wl.push u
+                st := st1
+                if st.clashed then return (st, wc, wl, nAlloc, false)
+            return (st, wc, wl, nAlloc, true))
+            (fun r => [("roots", .nat roots.size), ("added_roots", .nat addedRoots),
+                       ("new_alloc", .nat r.2.2.2.1), ("ok", .bool r.2.2.2.2),
+                       ("qsize", .nat r.1.labelQueue.size)])
+          if warmOk then
+            let wCtx : CoupledSearchCtx := { sctx0 with
+              critNomRoot := wCrit', graftBan := ban, distinctNoms := wDist, nodeFirst := wNf,
+              maxLocalNodes := max maxNodes (roots.size + 4096) }
+            let (resW, _whyW) := Observability.timed "coupled.crit_abox.warm_round" (fun _ => Id.run do
+              let sPrep := if newAlloc > 0 || sW.qHead < sW.labelQueue.size then
+                seedCritNomEdges wCtx sW
+              else sW
+              if sPrep.clashed then return (SatCritRes.clashed, "seed")
+              match (searchSatAuxCrit c wCtx {} true bud sPrep 2).1 with
+              | .sat sNew => return (SatCritRes.sat sNew, "sat")
+              | .clashed => return (SatCritRes.clashed, "search")
+              | .incomplete => return (SatCritRes.incomplete, "incomplete"))
+              (fun r => [("roots", .nat roots.size), ("budget", .nat bud), ("result", .str r.2)])
+            if let .sat sNew := resW then
+              warmHit? := some (sNew, wDist, wNf, wCrit', wLoc')
+      if let some hit := warmHit? then
+        winRes? := some hit
+        prevRootCount := roots.size
+        rootsDirty := false
       else
-        critNomRoot := {}
-        for i in [0:roots.size] do
-          critNomRoot := critNomRoot.insert roots[i]! i
-        sctx := { sctx0 with critNomRoot, graftBan := ban, maxLocalNodes := max maxNodes (roots.size + 4096) }
-        sDist := SatState.empty
-        sAllowInit? := none
-        let (sFresh, rLoc) := Observability.timed "coupled.crit_abox.init_s" (fun _ =>
-          buildFreshInitState sctx roots)
-          (fun sr => [("roots", .nat roots.size), ("added_roots", .nat (roots.size - prevRootCount)),
-                      ("incremental", .bool false), ("qsize", .nat sr.1.labelQueue.size)])
-        rootLocal := rLoc
-        -- Rebuild `critNomRoot` from actual allocated indices in case anything shifted.
-        critNomRoot := {}
-        for i in [0:roots.size] do
-          critNomRoot := critNomRoot.insert roots[i]! rootLocal[i]!
-        sctx := { sctx with critNomRoot }
-        if sFresh.clashed then return none
-        -- Move `sFresh` with RC = 1 into `seedCritNomEdges` (no CoW copy of the root state).
-        sDist := Observability.timed "coupled.crit_abox.seed_dist"
-          (fun _ => seedCritNomEdges { sctx with distinctNoms := true } sFresh)
-          (fun sd => [("roots", .nat roots.size), ("incremental", .bool false),
-                      ("clashed", .bool sd.clashed), ("qsize", .nat sd.labelQueue.size),
-                      ("nodes", .nat sd.rep.size)])
-        sDistValid := !sDist.clashed
-        if sDist.clashed then distDead := true
-        sAllowInit? := if !sDist.clashed then some sDist else none
-      prevRootCount := roots.size
-      rootsDirty := false
+        let canExtend := sDistRootCount > 0 && sDistValid && !sDist.clashed && !stateHitsNewBan sDist pendingSDistBan
+        if canExtend then
+          -- Reuse `sDist` with RC = 1 so new root allocations and propagation mutate in place.
+          let mut sBase := sDist
+          sDist := SatState.empty
+          sAllowInit? := none
+          critNomRoot := lastSDistCtx.critNomRoot
+          let baseNodes := sBase.rep.size
+          let addedRoots := roots.size - sDistRootCount
+          for i in [sDistRootCount:roots.size] do
+            let r := roots[i]!
+            let u := baseNodes + (i - sDistRootCount)
+            critNomRoot := critNomRoot.insert r u
+          sctx := { sctx0 with critNomRoot, graftBan := ban, maxLocalNodes := max maxNodes (roots.size + 4096) }
+          let (sBase', rLoc) := Observability.timed "coupled.crit_abox.init_s" (fun _ => Id.run do
+            let mut st := sBase
+            let mut rLoc := rootLocal
+            for i in [sDistRootCount:roots.size] do
+              let (u, st1) := initRootNode sctx st roots[i]!
+              rLoc := rLoc.push u
+              st := st1
+            return (st, rLoc)) (fun sr => [("roots", .nat roots.size), ("added_roots", .nat addedRoots),
+                                            ("incremental", .bool true), ("qsize", .nat sr.1.labelQueue.size)])
+          sBase := sBase'
+          rootLocal := rLoc
+          if sBase.clashed then return none
+          sDist := Observability.timed "coupled.crit_abox.seed_dist"
+            (fun _ => seedCritNomEdges { sctx with distinctNoms := true } sBase)
+            (fun sd => [("roots", .nat roots.size), ("incremental", .bool true),
+                        ("clashed", .bool sd.clashed), ("qsize", .nat sd.labelQueue.size),
+                        ("nodes", .nat sd.rep.size)])
+          sDistValid := !sDist.clashed
+          if sDist.clashed then distDead := true
+          sAllowInit? := if !sDist.clashed then some sDist else none
+        else
+          critNomRoot := {}
+          for i in [0:roots.size] do
+            critNomRoot := critNomRoot.insert roots[i]! i
+          sctx := { sctx0 with critNomRoot, graftBan := ban, maxLocalNodes := max maxNodes (roots.size + 4096) }
+          sDist := SatState.empty
+          sAllowInit? := none
+          let (sFresh, rLoc) := Observability.timed "coupled.crit_abox.init_s" (fun _ =>
+            buildFreshInitState sctx roots)
+            (fun sr => [("roots", .nat roots.size), ("added_roots", .nat (roots.size - sDistRootCount)),
+                        ("incremental", .bool false), ("qsize", .nat sr.1.labelQueue.size)])
+          rootLocal := rLoc
+          -- Rebuild `critNomRoot` from actual allocated indices in case anything shifted.
+          critNomRoot := {}
+          for i in [0:roots.size] do
+            critNomRoot := critNomRoot.insert roots[i]! rootLocal[i]!
+          sctx := { sctx with critNomRoot }
+          if sFresh.clashed then return none
+          -- Move `sFresh` with RC = 1 into `seedCritNomEdges` (no CoW copy of the root state).
+          sDist := Observability.timed "coupled.crit_abox.seed_dist"
+            (fun _ => seedCritNomEdges { sctx with distinctNoms := true } sFresh)
+            (fun sd => [("roots", .nat roots.size), ("incremental", .bool false),
+                        ("clashed", .bool sd.clashed), ("qsize", .nat sd.labelQueue.size),
+                        ("nodes", .nat sd.rep.size)])
+          sDistValid := !sDist.clashed
+          if sDist.clashed then distDead := true
+          sAllowInit? := if !sDist.clashed then some sDist else none
+        lastSDistCtx := sctx
+        sDistRootCount := roots.size
+        pendingSDistBan := #[]
+        prevRootCount := roots.size
+        rootsDirty := false
     else
       sctx := { sctx with maxLocalNodes := max maxNodes (roots.size + 4096) }
-    -- Four search variants at this budget, first success wins: keep named individuals distinct
-    -- (preferred: per-class queries run against this model) or allow identifications, each
-    -- rule-first or node-first. If any `distinctNoms` variant clashes, skip all `distinctNoms`
-    -- variants for the rest of the search (growing `roots` only adds constraints).
-    let (res, dead', distDead', sAllowInit', _why) := Observability.timed "coupled.crit_abox.round" (fun _ => Id.run do
-      let mut why : Array String := #[]
-      let mut allowClashed := true
-      let mut d := dead
-      let mut dd := distDead
-      let mut sAllow? := sAllowInit?
-      for vi in [0:variants.size] do
-        let (dist, nf) := variants[vi]!
-        if d[vi]! || (dist && dd) then continue
-        let mut sStart := sDist
-        if !dist then
-          match sAllow? with
-          | some sa => sStart := sa
-          | none =>
-            let (sFresh, _) := buildFreshInitState sctx roots
-            let sa := if sFresh.clashed then sFresh
-              else seedCritNomEdges { sctx with distinctNoms := false } sFresh
-            sAllow? := some sa
-            sStart := sa
-        if sStart.clashed then
-          why := why.push s!"v{vi}:seed"
-          d := d.set! vi true
-          if dist then dd := true
-          continue
-        match (searchSatAux c { sctx with distinctNoms := dist, nodeFirst := nf } {} true bud sStart 2).1 with
-        | SatSearchRes.sat g => return (SatSearchRes.sat g, d, dd, sAllow?, why)
-        | SatSearchRes.clashed =>
-          why := why.push s!"v{vi}:search"
-          d := d.set! vi true
-          if dist then dd := true
-        | SatSearchRes.incomplete =>
-          why := why.push s!"v{vi}:incomplete"
-          if !dist then allowClashed := false
-      return (if allowClashed then SatSearchRes.clashed else SatSearchRes.incomplete, d, dd, sAllow?, why))
-      (fun r => [("roots", .nat roots.size), ("budget", .nat bud), ("level", .nat lvl),
-                 ("variants", .str (String.intercalate "," r.2.2.2.2.toList)),
-                 ("dist_start_clashed", .bool sDist.clashed),
-                 ("result", .str (match r.1 with | .sat _ => "sat" | .clashed => "clashed" | .incomplete => "incomplete"))])
-    dead := dead'
-    distDead := distDead'
-    sAllowInit? := sAllowInit'
-    match res with
-    | .clashed => return none
-    | .incomplete =>
-      if lvl ≥ levels then return none
-      lvl := lvl + 1
-      maxNodes := maxNodes * 2
-      bud := bud * 4
-    | .sat g =>
-      -- Active nominal nodes whose local copies carry extra labels must be overridden too.
-      let mut grown := false
-      for u in [0:g.rep.size] do
-        let lab := g.labels.getD u {}
-        for j in g.labelList.getD u #[] do
-          if let .atom (.nom _ true) := t.nodes.getD j .top then
-            if let some r := sctx0.st.nodeOf[j]? then
-              if !inR.contains r && sctx0.satActive.getD r false &&
-                  lab.toArray.any (fun k => !(sctx0.st.labels.getD r {}).contains k) then
-                roots := roots.push r; inR := inR.insert r; grown := true
+    match winRes? with
+    | some (sNew, wDist, wNf, wCrit, wLoc) =>
+      let (rs', inR', grown) := collectGrown sNew roots inR
+      roots := rs'; inR := inR'
       if grown then
+        prevWin? := some (sNew, wDist, wNf, wCrit, wLoc)
         dead := Array.replicate variants.size false
         rootsDirty := true
-      if !grown then
-        let mut nomToLocal : Std.HashMap Nat Nat := {}
-        for u in [0:g.rep.size] do
-          for j in g.labelList.getD u #[] do
-            if let .atom (.nom _ true) := t.nodes.getD j .top then
-              if !nomToLocal.contains j then
-                nomToLocal := nomToLocal.insert j u
-        let mut rep := g.rep
-        let mut labels := g.labels
-        let mut labelList := g.labelList
-        let mut out := g.out
-        let mut loops := g.loops
-        let mut nomOverrides : Array (Nat × Nat) := #[]
-        for i in [0:roots.size] do
-          let repJ := sctx0.st.rep.getD roots[i]! 0
-          let uFallback := rootLocal.getD i i
-          let uLoc := nomToLocal.getD repJ uFallback
-          if rep.getD uLoc 0 == repJ then
-            if sctx0.satActive.getD roots[i]! false || uLoc != uFallback || g.rep.size < roots.size then
-              nomOverrides := nomOverrides.push (roots[i]!, uLoc)
-          else
-            -- `roots[i]` was merged into `uLoc` (which carries another nominal as its `rep`):
-            -- emit a twin node `uTwin > uLoc` with `rep := repJ` and zero incoming edges so
-            -- `nodeOfWf` (`st.rep[nodeOf[k]] == k`) and `nomCoLe` (`nomCanon uLoc == uLoc`) hold.
-            let uTwin := rep.size
-            rep := rep.push repJ
-            labels := labels.push (labels.getD uLoc {})
-            labelList := labelList.push (labelList.getD uLoc #[])
-            out := out.push (out.getD uLoc #[])
-            loops := loops.push (loops.getD uLoc {})
-            nomOverrides := nomOverrides.push (roots[i]!, uTwin)
-        let nomDeact := ban.toArray.filter fun v => !inR.contains v
-        return some { rep, labels, labelList, out, loops, nomOverrides, nomDeact }
+      else
+        let wCtx : CoupledSearchCtx := { sctx0 with
+          critNomRoot := wCrit, graftBan := ban, distinctNoms := wDist, nodeFirst := wNf,
+          maxLocalNodes := max maxNodes (roots.size + 4096) }
+        return some (finalizeSat sNew roots wLoc ban inR wCtx)
+    | none =>
+      -- Four search variants at this budget, first success wins: keep named individuals distinct
+      -- (preferred: per-class queries run against this model) or allow identifications, each
+      -- rule-first or node-first. If any `distinctNoms` variant clashes, skip all `distinctNoms`
+      -- variants for the rest of the search (growing `roots` only adds constraints).
+      let (res, winMeta?, dead', distDead', sAllowInit', _why) := Observability.timed "coupled.crit_abox.round" (fun _ => Id.run do
+        let mut why : Array String := #[]
+        let mut allowClashed := true
+        let mut d := dead
+        let mut dd := distDead
+        let mut sAllow? := sAllowInit?
+        for vi in [0:variants.size] do
+          let (dist, nf) := variants[vi]!
+          if d[vi]! || (dist && dd) then continue
+          let mut sStart := sDist
+          if !dist then
+            match sAllow? with
+            | some sa => sStart := sa
+            | none =>
+              let (sFresh, _) := buildFreshInitState sctx roots
+              let sa := if sFresh.clashed then sFresh
+                else seedCritNomEdges { sctx with distinctNoms := false } sFresh
+              sAllow? := some sa
+              sStart := sa
+          if sStart.clashed then
+            why := why.push s!"v{vi}:seed"
+            d := d.set! vi true
+            if dist then dd := true
+            continue
+          match (searchSatAuxCrit c { sctx with distinctNoms := dist, nodeFirst := nf } {} true bud sStart 2).1 with
+          | SatCritRes.sat sNew => return (SatCritRes.sat sNew, some (dist, nf), d, dd, sAllow?, why)
+          | SatCritRes.clashed =>
+            why := why.push s!"v{vi}:search"
+            d := d.set! vi true
+            if dist then dd := true
+          | SatCritRes.incomplete =>
+            why := why.push s!"v{vi}:incomplete"
+            if !dist then allowClashed := false
+        return (if allowClashed then SatCritRes.clashed else SatCritRes.incomplete, none, d, dd, sAllow?, why))
+        (fun r => [("roots", .nat roots.size), ("budget", .nat bud), ("level", .nat lvl),
+                   ("variants", .str (String.intercalate "," r.2.2.2.2.2.toList)),
+                   ("dist_start_clashed", .bool sDist.clashed),
+                   ("result", .str (match r.1 with | .sat _ => "sat" | .clashed => "clashed" | .incomplete => "incomplete"))])
+      dead := dead'
+      distDead := distDead'
+      sAllowInit? := sAllowInit'
+      match res with
+      | .clashed => return none
+      | .incomplete =>
+        if lvl ≥ levels then return none
+        lvl := lvl + 1
+        maxNodes := maxNodes * 2
+        bud := bud * 4
+      | .sat sNew =>
+        -- Active nominal nodes whose local copies carry extra labels must be overridden too.
+        let (rs', inR', grown) := collectGrown sNew roots inR
+        roots := rs'; inR := inR'
+        if grown then
+          let (wDist, wNf) := winMeta?.getD (true, false)
+          prevWin? := some (sNew, wDist, wNf, critNomRoot, rootLocal)
+          dead := Array.replicate variants.size false
+          rootsDirty := true
+        else
+          return some (finalizeSat sNew roots rootLocal ban inR sctx)
   return none
 
 
