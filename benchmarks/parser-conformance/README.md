@@ -19,9 +19,10 @@ python3 benchmarks/parser-conformance/owl_cross_syntax.py    # about 10 s
 
 `sabrina-dev` has two modes for this, also usable by hand:
 
-- `sabrina-dev parse FILE [--reader fast|reference] [--format auto|ofn|rdfxml|turtle] [--base IRI] [--annotations]`
+- `sabrina-dev parse FILE [--reader fast|reference] [--format auto|ofn|rdfxml|turtle] [--base IRI] [--annotations] [--count-only]`
   prints the canonical ontology: ontology, version and import IRIs, then sorted `decl`,
-  `axiom`, `rule` and `annotation` lines, then `unmapped N`. `fast` is the reader the CLI
+  `axiom`, `rule` and `annotation` lines, then `unmapped N` (or just counts with `--count-only`,
+  used by `fuzz.py` so rendering cannot amplify memory). `fast` is the reader the CLI
   uses; `reference` is `FunctionalSyntax.parseDocument`, or `parseTurtle` / `parseRDFXML`
   followed by `mapRDFGraph`.
 - `sabrina-dev graph FILE [--format auto|rdfxml|turtle] [--base IRI]` prints the RDF graph as

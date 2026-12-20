@@ -593,6 +593,7 @@ private structure ParseOpts where
   format : String := "auto"
   base : Option String := none
   annotations : Bool := false
+  countOnly : Bool := false
 
 private def parseOpts : List String → Except String ParseOpts
   | [] => .ok {}
@@ -604,6 +605,7 @@ private def parseOpts : List String → Except String ParseOpts
     return { (← parseOpts rest) with format := f }
   | "--base" :: b :: rest => return { (← parseOpts rest) with base := some b }
   | "--annotations" :: rest => return { (← parseOpts rest) with annotations := true }
+  | "--count-only" :: rest => return { (← parseOpts rest) with countOnly := true }
   | a :: _ => .error s!"unknown option {a}"
 
 private def formatOf (opts : ParseOpts) (txt : String) : String :=
@@ -643,23 +645,36 @@ private def canonicalLines (ontIRI verIRI : Option IRI) (imports : List IRI)
   let lines := st.2
   hdr ++ (lines.mergeSort (fun a b => !(b < a))).toList ++ [s!"unmapped {unmapped}"]
 
+private def countLines (ontIRI verIRI : Option IRI) (imports : List IRI)
+    (decls : List FunctionalSyntax.EntityDecl) (axs : Ontology) (rules : List SWRL.SWRLRule)
+    (annots : List FunctionalSyntax.AnnotationAxiom) (unmapped : Nat) : List String :=
+  [s!"ontology {if ontIRI.isSome then 1 else 0}",
+   s!"version {if verIRI.isSome then 1 else 0}",
+   s!"imports {imports.length}",
+   s!"decls {decls.length}",
+   s!"axioms {axs.length}",
+   s!"rules {rules.length}",
+   s!"annotations {annots.length}",
+   s!"unmapped {unmapped}"]
+
 private def parseMode (file : String) (rest : List String) : IO UInt32 := do
   let opts ← match parseOpts rest with
     | .ok o => pure o
     | .error e => IO.eprintln e; return 2
   let txt ← IO.FS.readFile file
   let fmt := formatOf opts txt
+  let formatOut := if opts.countOnly then countLines else canonicalLines
   let res : Except String (List String) :=
     if opts.reader == "fast" then
       (RDF.StreamingXML.resolveImportClosureAutoFast txt [] false opts.annotations).map fun c =>
-        canonicalLines c.ontologyIRI c.versionIRI [] c.declarations c.ontology c.rules
+        formatOut c.ontologyIRI c.versionIRI [] c.declarations c.ontology c.rules
           (if opts.annotations then c.annotationAxioms else []) c.unmappedTriples
     else
       let doc? : Except String FunctionalSyntax.ParsedDocument :=
         if fmt == "ofn" then FunctionalSyntax.parseDocument txt
         else (rdfGraphOf fmt opts.base txt).bind (RDF.OWLMapping.mapRDFGraph "doc:0" · false)
       doc?.map fun d =>
-        canonicalLines d.ontologyIRI d.versionIRI d.imports d.declarations d.ontology d.rules
+        formatOut d.ontologyIRI d.versionIRI d.imports d.declarations d.ontology d.rules
           (if opts.annotations then d.annotationAxioms else []) d.unmappedTriples
   match res with
   | .ok ls => IO.println ("\n".intercalate ls); return 0

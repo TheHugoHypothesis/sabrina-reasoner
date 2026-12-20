@@ -93,7 +93,7 @@ def _child_limits() -> None:
 
 
 def run_parse(path: Path, fmt: str, reader: str, timeout: float, mem_mib: float) -> Run:
-    args = [str(DEV_BIN), "parse", str(path), "--reader", reader, "--annotations"]
+    args = [str(DEV_BIN), "parse", str(path), "--reader", reader, "--annotations", "--count-only"]
     if reader == "reference":
         args += ["--format", fmt]
     env = dict(os.environ, LEAN_ABORT_ON_PANIC="1")
@@ -586,7 +586,7 @@ def save(out: Path, f: Finding) -> Path:
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", f.signature)[:80]
     p = out / f"{safe}-{h}.{EXT[f.fmt]}"
     p.write_bytes(f.data)
-    cmd = f"sabrina-dev parse {p.name} --reader {f.reader} --annotations" + (f" --format {f.fmt}" if f.reader == "reference" else "")
+    cmd = f"sabrina-dev parse {p.name} --reader {f.reader} --annotations --count-only" + (f" --format {f.fmt}" if f.reader == "reference" else "")
     p.with_suffix(p.suffix + ".txt").write_text(
         f"signature: {f.signature}\n{f.detail}\nseed: {f.seed}\nmutations: {'; '.join(f.log)}\nbytes: {len(f.data)}\ncommand: {cmd}\n")
     return p
