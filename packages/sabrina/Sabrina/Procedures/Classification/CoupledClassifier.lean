@@ -1,5 +1,6 @@
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Frontend.Preprocess.BinaryAbsorption
+import Sabrina.Frontend.Preprocess.NominalAbsorption
 import Sabrina.Procedures.Classification.HierarchyBuild
 import Sabrina.Engines.Coupled.Search
 import Sabrina.Engines.Coupled.Params
@@ -39,6 +40,7 @@ open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.RoleAbsorption
 open Sabrina.OWL2.BinaryAbsorption
+open Sabrina.OWL2.NominalAbsorption
 open Sabrina.OWL2.Interned
 open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
@@ -1134,13 +1136,15 @@ private theorem classifyCoupledProblemTraced_eq (p0 : Problem) (namedClasses : L
 /-- Certified parallel saturation-coupled classifier returning either a complete `pureHierarchy?`
     or a certified partial `SatSeedResult` preserving every class that passed `verifyClassCert`. -/
 def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) : Option SatSeedResult :=
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
   else
     let absorbed := absorbOntology o
+    let nomAbs := if useNominalAbsorption then nominalAbsorb absorbed else absorbed
     let binAbs := if useBinaryAbsorption && !namedClasses.any usesBinAbsorbPrefix then
-        binaryAbsorb absorbed
-      else absorbed
+        binaryAbsorb nomAbs
+      else nomAbs
     match normalizeWithDefs binAbs with
     | none => none
     | some (_, p0) =>
@@ -1156,13 +1160,17 @@ def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers :
 /-- `classifyCoupledOrSeed` with structured trace events (`Observability`) at every stage.
     Definitionally equal to `classifyCoupledOrSeed` (`classifyCoupledOrSeedTraced_eq`). -/
 def classifyCoupledOrSeedTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) : Option SatSeedResult :=
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
   else
     let absorbed := Observability.timed "coupled.absorb" fun _ => absorbOntology o
-    let binAbs := if useBinaryAbsorption && !namedClasses.any usesBinAbsorbPrefix then
-        Observability.timed "coupled.binary_absorb" fun _ => binaryAbsorb absorbed
+    let nomAbs := if useNominalAbsorption then
+        Observability.timed "coupled.nominal_absorb" fun _ => nominalAbsorb absorbed
       else absorbed
+    let binAbs := if useBinaryAbsorption && !namedClasses.any usesBinAbsorbPrefix then
+        Observability.timed "coupled.binary_absorb" fun _ => binaryAbsorb nomAbs
+      else nomAbs
     match Observability.timed "coupled.normalize" fun _ => normalizeWithDefs binAbs with
     | none => none
     | some (_, p0) =>
@@ -1180,9 +1188,10 @@ def classifyCoupledOrSeedTraced (o : Ontology) (namedClasses : List IRI) (numWor
         classifyCoupledProblemTraced p0 namedClasses numWorkers params
 
 theorem classifyCoupledOrSeedTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) (useBinaryAbsorption : Bool := false) :
-    classifyCoupledOrSeedTraced o namedClasses numWorkers params useBinaryAbsorption =
-      classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption := by
+    (params : CoupledParams) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) :
+    classifyCoupledOrSeedTraced o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
+      classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption := by
   unfold classifyCoupledOrSeedTraced classifyCoupledOrSeed
   simp only [Observability.timed_eq, par2CustomData_eq, classifyCoupledProblemTraced_eq]
 
@@ -1194,23 +1203,26 @@ theorem classifyCoupledOrSeedTraced_eq (o : Ontology) (namedClasses : List IRI) 
     - Handles non-builtin custom datatypes/literals via the soundness-preserving weak/strong sandwich.
     - Returns `none` cleanly if any class or consistency check cannot be certified (caller falls back). -/
 def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) : Option ClassHierarchy :=
-  (classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption).bind (·.pureHierarchy?)
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) : Option ClassHierarchy :=
+  (classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption).bind (·.pureHierarchy?)
 
 /-- `classifyCoupled` with structured trace events (`Observability`) at every stage: absorb, normalize,
     core build, saturation, core and closure certification, critical-ABox resolution, context
     certification, shared models and the per-class phase. Definitionally equal to `classifyCoupled`
     (`classifyCoupledTraced_eq`), so every theorem about `classifyCoupled` holds for it. -/
 def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) : Option ClassHierarchy :=
-  (classifyCoupledOrSeedTraced o namedClasses numWorkers params useBinaryAbsorption).bind (·.pureHierarchy?)
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) : Option ClassHierarchy :=
+  (classifyCoupledOrSeedTraced o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption).bind (·.pureHierarchy?)
 
 theorem classifyCoupledTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) (useBinaryAbsorption : Bool := false) :
-    classifyCoupledTraced o namedClasses numWorkers params useBinaryAbsorption =
-      classifyCoupled o namedClasses numWorkers params useBinaryAbsorption := by
+    (params : CoupledParams) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) :
+    classifyCoupledTraced o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
+      classifyCoupled o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption := by
   unfold classifyCoupledTraced classifyCoupled
-  rw [classifyCoupledOrSeedTraced_eq o namedClasses numWorkers params useBinaryAbsorption]
+  rw [classifyCoupledOrSeedTraced_eq o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption]
 
 /-! ### 3. Worker-Count Invariance (`classifyCoupledOrSeed_workers_eq`, `classifyCoupled_workers_eq`) -/
 
@@ -1287,19 +1299,21 @@ private theorem classifyCoupledProblem_workers_eq (p : Problem) (namedClasses : 
 
 /-- `classifyCoupledOrSeed` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupledOrSeed_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) :
-    classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption =
-      classifyCoupledOrSeed o namedClasses 1 params useBinaryAbsorption := by
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) :
+    classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
+      classifyCoupledOrSeed o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
   unfold classifyCoupledOrSeed
   simp only [classifyCoupledProblem_workers_eq]
 
 /-- `classifyCoupled` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupled_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false) :
-    classifyCoupled o namedClasses numWorkers params useBinaryAbsorption =
-      classifyCoupled o namedClasses 1 params useBinaryAbsorption := by
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) :
+    classifyCoupled o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
+      classifyCoupled o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
   unfold classifyCoupled
-  rw [classifyCoupledOrSeed_workers_eq o namedClasses numWorkers params useBinaryAbsorption]
+  rw [classifyCoupledOrSeed_workers_eq o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption]
 
 /-! ### 4. End-to-End Soundness & Completeness (`classifyCoupled_sound_complete`) -/
 
@@ -2946,8 +2960,8 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
                     hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hctx (fun _ _ => rfl) hcls
 
 theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
-    {params : CoupledParams} {useBinaryAbsorption : Bool} {s : SatSeedResult}
-    (hcls : classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption = some s) :
+    {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool} {s : SatSeedResult}
+    (hcls : classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption = some s) :
     SatSeedSound o namedClasses s ∧
     ∀ h, s.pureHierarchy? = some h →
       (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
@@ -2967,20 +2981,48 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
       have h1 := List.all_eq_true.mp hallCore c hc
       simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
       exact h1
+    have hnomSat : Satisfiable datatypeMap
+        (if useNominalAbsorption = true then nominalAbsorb (absorbOntology o) else absorbOntology o) ↔
+        Satisfiable datatypeMap (absorbOntology o) := by
+      split
+      · exact nominalAbsorb_sat_iff (absorbOntology o)
+      · exact Iff.rfl
+    have hnomUnsat : ∀ c ∈ namedClasses,
+        Entails datatypeMap
+          (if useNominalAbsorption = true then nominalAbsorb (absorbOntology o) else absorbOntology o)
+          [.subClassOf (.named c) (.named nothing)] ↔
+        Entails datatypeMap (absorbOntology o) [.subClassOf (.named c) (.named nothing)] := by
+      intro c _
+      split
+      · exact nominalAbsorb_entails_iff (absorbOntology o) _
+      · exact Iff.rfl
+    have hnomSub : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
+        Entails datatypeMap
+          (if useNominalAbsorption = true then nominalAbsorb (absorbOntology o) else absorbOntology o)
+          [.subClassOf (.named a) (.named b)] ↔
+        Entails datatypeMap (absorbOntology o) [.subClassOf (.named a) (.named b)] := by
+      intro a _ b _
+      split
+      · exact nominalAbsorb_entails_iff (absorbOntology o) _
+      · exact Iff.rfl
+    generalize (if useNominalAbsorption = true then nominalAbsorb (absorbOntology o) else absorbOntology o) = nomAbs
+      at hcls hnomSat hnomUnsat hnomSub
     have hbinSat : Satisfiable datatypeMap
         (if (useBinaryAbsorption && !namedClasses.any usesBinAbsorbPrefix) = true then
-          binaryAbsorb (absorbOntology o)
-        else absorbOntology o) ↔ Satisfiable datatypeMap (absorbOntology o) := by
+          binaryAbsorb nomAbs
+        else nomAbs) ↔ Satisfiable datatypeMap (absorbOntology o) := by
+      rw [← hnomSat]
       split
-      · exact binaryAbsorb_sat_iff (absorbOntology o)
+      · exact binaryAbsorb_sat_iff nomAbs
       · exact Iff.rfl
     have hbinUnsat : ∀ c ∈ namedClasses,
         Entails datatypeMap
           (if (useBinaryAbsorption && !namedClasses.any usesBinAbsorbPrefix) = true then
-            binaryAbsorb (absorbOntology o)
-          else absorbOntology o) [.subClassOf (.named c) (.named nothing)] ↔
+            binaryAbsorb nomAbs
+          else nomAbs) [.subClassOf (.named c) (.named nothing)] ↔
         Entails datatypeMap (absorbOntology o) [.subClassOf (.named c) (.named nothing)] := by
       intro c hc
+      rw [← hnomUnsat c hc]
       split
       · rename_i hcond
         simp only [Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false] at hcond
@@ -2989,10 +3031,11 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
     have hbinSub : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
         Entails datatypeMap
           (if (useBinaryAbsorption && !namedClasses.any usesBinAbsorbPrefix) = true then
-            binaryAbsorb (absorbOntology o)
-          else absorbOntology o) [.subClassOf (.named a) (.named b)] ↔
+            binaryAbsorb nomAbs
+          else nomAbs) [.subClassOf (.named a) (.named b)] ↔
         Entails datatypeMap (absorbOntology o) [.subClassOf (.named a) (.named b)] := by
       intro a ha b hb
+      rw [← hnomSub a ha b hb]
       split
       · rename_i hcond
         simp only [Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false] at hcond
@@ -3000,8 +3043,8 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
           (Bool.eq_false_iff.mpr (hcond.2 a ha)) (Bool.eq_false_iff.mpr (hcond.2 b hb))
       · exact Iff.rfl
     generalize (if (useBinaryAbsorption && !namedClasses.any usesBinAbsorbPrefix) = true then
-        binaryAbsorb (absorbOntology o)
-      else absorbOntology o) = binAbs at hcls hbinSat hbinUnsat hbinSub
+        binaryAbsorb nomAbs
+      else nomAbs) = binAbs at hcls hbinSat hbinUnsat hbinSub
     cases hnorm : normalizeWithDefs binAbs with
     | none => simp [hnorm] at hcls
     | some dp =>
@@ -3116,8 +3159,9 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
                         hp0 (strengthenInterp i') (strengthenCustomData_models hcust hm') x⟩
 
 theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
-    {params : CoupledParams} {useBinaryAbsorption : Bool} {h : ClassHierarchy}
-    (hcls : classifyCoupled o namedClasses numWorkers params useBinaryAbsorption = some h) :
+    {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool}
+    {h : ClassHierarchy}
+    (hcls : classifyCoupled o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption = some h) :
     (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
     (h.consistent = true →
       Satisfiable datatypeMap o ∧

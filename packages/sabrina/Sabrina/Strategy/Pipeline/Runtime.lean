@@ -668,7 +668,7 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       | none =>
       let coupled? := if strategy.useCoupled then
           Observability.timed "pipeline.coupled"
-            (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption)
+            (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
             (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                        ("seeded", .bool r.isSome)])
         else none
@@ -700,7 +700,7 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       -- answers first: on large ABoxes the per-class tableau is far slower.
       let coupled? := if strategy.useCoupled then
           Observability.timed "pipeline.coupled"
-            (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption)
+            (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
             (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                        ("seeded", .bool r.isSome)])
         else none

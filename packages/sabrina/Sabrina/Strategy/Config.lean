@@ -29,6 +29,9 @@ structure Strategy where
   /-- P-ABS2 binary absorption preprocessor (`BinaryAbsorption.binaryAbsorb`) after role absorption
       in the coupled pipeline. Off by default (`Coupled` already indexes binary `.conj` natively). -/
   useBinaryAbsorption : Bool := false
+  /-- P-ABSN nominal absorption preprocessor (`NominalAbsorption.nominalAbsorb`) after role
+      absorption in the coupled pipeline. Off by default while benchmarking. -/
+  useNominalAbsorption : Bool := false
   /-- Classification read directly off the certified saturation when it decides every class. -/
   useSaturation : Bool := true
   /-- Horn-$\mathcal{SHIQ}$ consequence-based classifier (HornCB). -/
@@ -74,11 +77,14 @@ def setBudget (s : Strategy) (key : String) (v : Nat) : Option Strategy :=
   | "tasks-per-worker" => some { s with coupled := { s.coupled with tasksPerWorker := max 1 v } }
   | "horn-critical-ratio" => some { s with hornCriticalRatio := v }
   | "model-seed-max-axioms" => some { s with modelSeedMaxAxioms := v }
+  | "binary-absorption" => some { s with useBinaryAbsorption := v != 0 }
+  | "nominal-absorption" => some { s with useNominalAbsorption := v != 0 }
   | _ => none
 
 def budgetKeys : List String :=
   ["sat", "sat-levels", "nodes", "unsat", "crit-abox", "abox-refute", "abox-refute-tries",
-   "warm-cache", "tasks-per-worker", "horn-critical-ratio", "model-seed-max-axioms"]
+   "warm-cache", "tasks-per-worker", "horn-critical-ratio", "model-seed-max-axioms",
+   "binary-absorption", "nominal-absorption"]
 
 private def parseSeeds (v : String) : Option (List Nat) :=
   (v.splitOn ":").mapM String.toNat?
@@ -113,6 +119,7 @@ def json (s : Strategy) : Json :=
       ("saturation", toJson s.useSaturation), ("horn", toJson s.useHorn),
       ("tableau", toJson true)]),
     ("binary_absorption", toJson s.useBinaryAbsorption),
+    ("nominal_absorption", toJson s.useNominalAbsorption),
     ("horn_critical_ratio", toJson s.hornCriticalRatio),
     ("model_seed_max_axioms", toJson s.modelSeedMaxAxioms),
     ("coupled", Json.mkObj [
@@ -147,6 +154,7 @@ def ofJson (j : Lean.Json) : Except String Strategy := do
     useSaturation := (getBool? eng "saturation").getD base.useSaturation
     useHorn := (getBool? eng "horn").getD base.useHorn
     useBinaryAbsorption := (getBool? j "binary_absorption").getD base.useBinaryAbsorption
+    useNominalAbsorption := (getBool? j "nominal_absorption").getD base.useNominalAbsorption
     hornCriticalRatio := (getNat? j "horn_critical_ratio").getD base.hornCriticalRatio
     modelSeedMaxAxioms := (getNat? j "model_seed_max_axioms").getD base.modelSeedMaxAxioms
     coupled := {
