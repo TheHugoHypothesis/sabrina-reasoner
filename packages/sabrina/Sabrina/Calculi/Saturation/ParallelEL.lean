@@ -608,84 +608,122 @@ def ELCertState.hasRel (cert : ELCertState) (r x y : Nat) : Bool :=
 def ELCertState.isLive (cert : ELCertState) (x : Nat) : Bool :=
   x < cert.numClasses && !cert.hasSub x 1
 
-/-- Mutable per-context state used by untrusted BSP saturation workers.
-    Uses flat arrays for small contexts (`subKeys.size ≤ 24`, `relKeys.size ≤ 16`) and
-    promotes lazily to a `Std.HashMap` only for large contexts. -/
+/-- Pack two `< 2^32` natural numbers into an unboxed `UInt64` hash key. -/
+@[inline] private def packRelKey (r y : Nat) : UInt64 :=
+  (r.toUInt64 <<< 32) ||| y.toUInt64
+
+@[inline] private def findNatGo (arr : Array Nat) (k : Nat) (i n : Nat) : Option Nat :=
+  if h : i < n then
+    if arr[i]! == k then some i else findNatGo arr k (i + 1) n
+  else none
+termination_by n - i
+
+@[inline] private def findNatArr (arr : Array Nat) (k : Nat) : Option Nat :=
+  findNatGo arr k 0 arr.size
+
+@[inline] private def findPairGo (arr : Array (Nat × Nat)) (r y : Nat) (i n : Nat) : Option Nat :=
+  if h : i < n then
+    let p := arr[i]!
+    if p.1 == r && p.2 == y then some i else findPairGo arr r y (i + 1) n
+  else none
+termination_by n - i
+
+@[inline] private def findPairArr (arr : Array (Nat × Nat)) (r y : Nat) : Option Nat :=
+  findPairGo arr r y 0 arr.size
+
+/-- Immutable per-context snapshot shared across worker threads between BSP rounds.
+    Mutable `Std.HashMap` indices live separately per worker so they stay strictly `RC = 1`
+    and are never COW-cloned across threads. -/
 private structure CtxWork where
-  subKeys : Array Nat := #[]
-  subWits : Array (Nat × FactReason) := #[]
-  subBig? : Option (Std.HashMap Nat Nat) := none
-  relKeys : Array (Nat × Nat) := #[]
-  relWits : Array (Nat × FactReason) := #[]
-  relBig? : Option (Std.HashMap (Nat × Nat) Nat) := none
+  subKeys  : Array Nat := #[]
+  subWits  : Array (Nat × FactReason) := #[]
+  relKeys  : Array (Nat × Nat) := #[]
+  relWits  : Array (Nat × FactReason) := #[]
+  botRank? : Option Nat := none
   deriving Inhabited
 
-@[inline] private def CtxWork.subPos? (cw : CtxWork) (k : Nat) : Option Nat :=
-  match cw.subBig? with
+/-- Per-worker mutable hash indices for one context (never shared across threads). -/
+private structure CtxMaps where
+  subBig? : Option (Std.HashMap Nat Nat) := none
+  relBig? : Option (Std.HashMap UInt64 Nat) := none
+  deriving Inhabited
+
+@[inline] private def subPosIn (cw : CtxWork) (cm : CtxMaps) (k : Nat) : Option Nat :=
+  match cm.subBig? with
   | some mp => mp[k]?
-  | none =>
-    Id.run do
-      for i in [0:cw.subKeys.size] do
-        if cw.subKeys[i]! == k then return some i
-      return none
+  | none => findNatArr cw.subKeys k
 
-@[inline] private def CtxWork.subContains (cw : CtxWork) (k : Nat) : Bool :=
-  (cw.subPos? k).isSome
+@[inline] private def subContainsIn (cw : CtxWork) (cm : CtxMaps) (k : Nat) : Bool :=
+  (subPosIn cw cm k).isSome
 
-@[inline] private def CtxWork.subInsert (cw : CtxWork) (k : Nat) (w : Nat × FactReason) : CtxWork :=
-  if cw.subContains k then cw
-  else
-    let pos := cw.subKeys.size
-    let subKeys := cw.subKeys.push k
-    let subWits := cw.subWits.push w
-    let subBig? := match cw.subBig? with
-      | some mp => some (mp.insert k pos)
-      | none =>
-        if subKeys.size > 24 then
-          let mp := Id.run do
-            let mut m : Std.HashMap Nat Nat := {}
-            for i in [0:subKeys.size] do
-              m := m.insert subKeys[i]! i
-            return m
-          some mp
-        else none
-    { cw with subKeys, subWits, subBig? }
+@[inline] private def fillSubMap (keys : Array Nat) (i n : Nat) (m : Std.HashMap Nat Nat) :
+    Std.HashMap Nat Nat :=
+  if h : i < n then
+    fillSubMap keys (i + 1) n (m.insert keys[i]! i)
+  else m
+termination_by n - i
 
-@[inline] private def CtxWork.relPos? (cw : CtxWork) (k : Nat × Nat) : Option Nat :=
-  match cw.relBig? with
-  | some mp => mp[k]?
-  | none =>
-    Id.run do
-      for i in [0:cw.relKeys.size] do
-        if cw.relKeys[i]! == k then return some i
-      return none
+@[inline] private def fillRelMap (keys : Array (Nat × Nat)) (i n : Nat)
+    (m : Std.HashMap UInt64 Nat) : Std.HashMap UInt64 Nat :=
+  if h : i < n then
+    let p := keys[i]!
+    fillRelMap keys (i + 1) n (m.insert (packRelKey p.1 p.2) i)
+  else m
+termination_by n - i
 
-@[inline] private def CtxWork.relContains (cw : CtxWork) (k : Nat × Nat) : Bool :=
-  (cw.relPos? k).isSome
+@[inline] private def subInsertNew (cw : CtxWork) (cm : CtxMaps) (k : Nat) (w : Nat × FactReason) :
+    CtxWork × CtxMaps :=
+  let pos := cw.subKeys.size
+  let subKeys := cw.subKeys.push k
+  let subWits := cw.subWits.push w
+  let botRank? := if k == 1 && cw.botRank?.isNone then some w.1 else cw.botRank?
+  let subBig? := match cm.subBig? with
+    | some mp => some (mp.insert k pos)
+    | none =>
+      if subKeys.size > 8 then
+        some (fillSubMap subKeys 0 subKeys.size (Std.HashMap.emptyWithCapacity 32))
+      else none
+  ({ cw with subKeys, subWits, botRank? }, { cm with subBig? })
 
-@[inline] private def CtxWork.relInsert (cw : CtxWork) (k : Nat × Nat) (w : Nat × FactReason) : CtxWork :=
-  if cw.relContains k then cw
-  else
-    let pos := cw.relKeys.size
-    let relKeys := cw.relKeys.push k
-    let relWits := cw.relWits.push w
-    let relBig? := match cw.relBig? with
-      | some mp => some (mp.insert k pos)
-      | none =>
-        if relKeys.size > 16 then
-          let mp := Id.run do
-            let mut m : Std.HashMap (Nat × Nat) Nat := {}
-            for i in [0:relKeys.size] do
-              m := m.insert relKeys[i]! i
-            return m
-          some mp
-        else none
-    { cw with relKeys, relWits, relBig? }
+@[inline] private def subTryInsert (cw : CtxWork) (cm : CtxMaps) (k : Nat) (w : Nat × FactReason) :
+    CtxWork × CtxMaps :=
+  if subContainsIn cw cm k then (cw, cm)
+  else subInsertNew cw cm k w
+
+@[inline] private def relPosIn (cw : CtxWork) (cm : CtxMaps) (_canPack : Bool) (r y : Nat) :
+    Option Nat :=
+  match cm.relBig? with
+  | some mp => mp[packRelKey r y]?
+  | none => findPairArr cw.relKeys r y
+
+@[inline] private def relContainsIn (cw : CtxWork) (cm : CtxMaps) (canPack : Bool) (r y : Nat) :
+    Bool :=
+  (relPosIn cw cm canPack r y).isSome
+
+@[inline] private def relInsertNew (cw : CtxWork) (cm : CtxMaps) (canPack : Bool)
+    (r y : Nat) (w : Nat × FactReason) : CtxWork × CtxMaps :=
+  let pos := cw.relKeys.size
+  let relKeys := cw.relKeys.push (r, y)
+  let relWits := cw.relWits.push w
+  let relBig? := match cm.relBig? with
+    | some mp => some (mp.insert (packRelKey r y) pos)
+    | none =>
+      if canPack && relKeys.size > 8 then
+        some (fillRelMap relKeys 0 relKeys.size (Std.HashMap.emptyWithCapacity 32))
+      else none
+  ({ cw with relKeys, relWits }, { cm with relBig? })
+
+@[inline] private def relTryInsert (cw : CtxWork) (cm : CtxMaps) (canPack : Bool)
+    (r y : Nat) (w : Nat × FactReason) : CtxWork × CtxMaps :=
+  if relContainsIn cw cm canPack r y then (cw, cm)
+  else relInsertNew cw cm canPack r y w
 
 /-- Drain all purely local rules (`CR1`, `CR2`, `CR3`, `CR10`) for a single context `x`
     starting from frontier offsets `(si0, ri0)`. -/
-private def drainLocalCtx (idx : ELRuleIndex) (cw0 : CtxWork) (si0 ri0 : Nat) : CtxWork := Id.run do
+private def drainLocalCtx (idx : ELRuleIndex) (canPack : Bool) (cw0 : CtxWork) (cm0 : CtxMaps)
+    (si0 ri0 : Nat) : CtxWork × CtxMaps := Id.run do
   let mut cw := cw0
+  let mut cm := cm0
   let mut si := si0
   let mut ri := ri0
   while si < cw.subKeys.size || ri < cw.relKeys.size do
@@ -695,33 +733,35 @@ private def drainLocalCtx (idx : ELRuleIndex) (cw0 : CtxWork) (si0 ri0 : Nat) : 
       si := si + 1
       -- CR1: a ⊑ b
       for (b, axIdx) in idx.sub1ByA[a]! do
-        if !cw.subContains b then
-          cw := cw.subInsert b (rkA + 1, .cr1 a axIdx)
+        let (cw', cm') := subTryInsert cw cm b (rkA + 1, .cr1 a axIdx)
+        cw := cw'; cm := cm'
       -- CR2: a1 ⊓ a2 ⊑ b (left)
       for (a2, b, axIdx) in idx.sub2ByA1[a]! do
-        if let some pos2 := cw.subPos? a2 then
-          if !cw.subContains b then
+        if let some pos2 := subPosIn cw cm a2 then
+          if !subContainsIn cw cm b then
             let rk2 := (cw.subWits[pos2]!).1
-            cw := cw.subInsert b (max rkA rk2 + 1, .cr2 a a2 axIdx)
+            let (cw', cm') := subInsertNew cw cm b (max rkA rk2 + 1, .cr2 a a2 axIdx)
+            cw := cw'; cm := cm'
       -- CR2: a1 ⊓ a2 ⊑ b (right)
       for (a1, b, axIdx) in idx.sub2ByA2[a]! do
-        if let some pos1 := cw.subPos? a1 then
-          if !cw.subContains b then
+        if let some pos1 := subPosIn cw cm a1 then
+          if !subContainsIn cw cm b then
             let rk1 := (cw.subWits[pos1]!).1
-            cw := cw.subInsert b (max rk1 rkA + 1, .cr2 a1 a axIdx)
+            let (cw', cm') := subInsertNew cw cm b (max rk1 rkA + 1, .cr2 a1 a axIdx)
+            cw := cw'; cm := cm'
       -- CR3: a ⊑ ∃r.b
       for (r, b, axIdx) in idx.existRByA[a]! do
-        if !cw.relContains (r, b) then
-          cw := cw.relInsert (r, b) (rkA + 1, .cr3 a axIdx)
+        let (cw', cm') := relTryInsert cw cm canPack r b (rkA + 1, .cr3 a axIdx)
+        cw := cw'; cm := cm'
     while ri < cw.relKeys.size do
       let (r, y) := cw.relKeys[ri]!
       let rkR := (cw.relWits[ri]!).1
       ri := ri + 1
       -- CR10: r ⊑ s
       for (s, axIdx) in idx.roleSubByR[r]! do
-        if !cw.relContains (s, y) then
-          cw := cw.relInsert (s, y) (rkR + 1, .cr10 r axIdx)
-  return cw
+        let (cw', cm') := relTryInsert cw cm canPack s y (rkR + 1, .cr10 r axIdx)
+        cw := cw'; cm := cm'
+  return (cw, cm)
 
 /-- Untrusted multi-threaded BSP context-sharded $\mathcal{EL}^{++}$ saturation engine.
     Phase 0 saturates all `numClasses` contexts under local rules (`refl`, `top`,
@@ -730,10 +770,37 @@ private def drainLocalCtx (idx : ELRuleIndex) (cw0 : CtxWork) (si0 ri0 : Nat) : 
     and re-drain local rules in parallel until global fixpoint. -/
 def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState := Id.run do
   let n := idx.numClasses
+  let nr := idx.numRoles
+  let canPack := n < 4294967296 && nr < 4294967296
   let workers := if n < 256 || numWorkers ≤ 1 then 1 else numWorkers
   let chunk := (n + workers - 1) / workers
   let hasExistL := idx.hasExistL
   let hasChains := idx.chainByR1.any (!·.isEmpty)
+
+  -- Pre-index role chains by `(r1, r2)` for O(1) CR11 lookup (untrusted).
+  let useDenseChain := hasChains && nr ≤ 1024
+  let chainDense : Array (Array (Nat × Nat)) :=
+    if !useDenseChain then #[]
+    else Id.run do
+      let mut tbl : Array (Array (Nat × Nat)) := Array.replicate (nr * nr) #[]
+      for r1 in [0:nr] do
+        for (r2, s, axIdx) in idx.chainByR1[r1]! do
+          let k := r1 * nr + r2
+          tbl := tbl.modify k (·.push (s, axIdx))
+      return tbl
+  let chainMap : Std.HashMap UInt64 (Array (Nat × Nat)) :=
+    if !hasChains || useDenseChain || !canPack then {}
+    else Id.run do
+      let mut mp : Std.HashMap UInt64 (Array (Nat × Nat)) := {}
+      for r1 in [0:nr] do
+        for (r2, s, axIdx) in idx.chainByR1[r1]! do
+          let k := packRelKey r1 r2
+          mp := mp.alter k fun
+            | some arr => some (arr.push (s, axIdx))
+            | none => some #[(s, axIdx)]
+      return mp
+  let hasChainR1 : Array Bool :=
+    if !hasChains then #[] else idx.chainByR1.map (!·.isEmpty)
 
   -- Round 0: parallel local saturation for every context x ∈ [0, n)
   let initTasks := (List.range workers).map fun w =>
@@ -742,6 +809,7 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
     Task.spawn fun () => Id.run do
       let sz := hi - lo
       let mut shard := Array.mkEmpty sz
+      let mut maps := Array.mkEmpty sz
       let mut subEnds := Array.mkEmpty sz
       let mut relEnds := Array.mkEmpty sz
       let mut anyRel := false
@@ -750,29 +818,35 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
           subKeys := Array.mkEmpty 8
           subWits := Array.mkEmpty 8
         }
-        cw := cw.subInsert x (0, .refl)
-        if !cw.subContains 0 then
-          cw := cw.subInsert 0 (0, .top)
+        let mut cm : CtxMaps := {}
+        let (cw0, cm0) := subInsertNew cw cm x (0, .refl)
+        cw := cw0; cm := cm0
+        if x != 0 then
+          let (cw0, cm0) := subInsertNew cw cm 0 (0, .top)
+          cw := cw0; cm := cm0
         for (r, axIdx) in idx.reflRoles do
-          if !cw.relContains (r, x) then
-            cw := cw.relInsert (r, x) (0, .crRefl axIdx)
-        let cw1 := drainLocalCtx idx cw 0 0
+          let (cw0, cm0) := relTryInsert cw cm canPack r x (0, .crRefl axIdx)
+          cw := cw0; cm := cm0
+        let (cw1, cm1) := drainLocalCtx idx canPack cw cm 0 0
         if !cw1.relKeys.isEmpty then anyRel := true
         subEnds := subEnds.push cw1.subKeys.size
         relEnds := relEnds.push cw1.relKeys.size
         shard := shard.push cw1
-      return (shard, subEnds, relEnds, anyRel)
+        maps := maps.push cm1
+      return (shard, maps, subEnds, relEnds, anyRel)
 
   let mut shards : Array (Array CtxWork) := Array.mkEmpty workers
+  let mut workerMaps : Array (Array CtxMaps) := Array.mkEmpty workers
   let mut prevSubStart : Array (Array Nat) := Array.mkEmpty workers
   let mut prevRelStart : Array (Array Nat) := Array.mkEmpty workers
   let mut curSubEnd : Array (Array Nat) := Array.mkEmpty workers
   let mut curRelEnd : Array (Array Nat) := Array.mkEmpty workers
   let mut anyRel := false
   for t in initTasks do
-    let (shard, subEnds, relEnds, hr) := t.get
+    let (shard, maps, subEnds, relEnds, hr) := t.get
     if hr then anyRel := true
     shards := shards.push shard
+    workerMaps := workerMaps.push maps
     prevSubStart := prevSubStart.push (Array.replicate shard.size 0)
     prevRelStart := prevRelStart.push (Array.replicate shard.size 0)
     curSubEnd := curSubEnd.push subEnds
@@ -790,14 +864,19 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
     let cSub := curSubEnd
     let cRel := curRelEnd
 
-    let roundTasks := (List.range workers).map fun w =>
+    -- Move each worker's mutable `CtxMaps` uniquely into its task (RC = 1, zero COW cloning).
+    let mut roundTasks := Array.mkEmpty workers
+    for w in [0:workers] do
       let lo := min (w * chunk) n
       let hi := min ((w + 1) * chunk) n
-      Task.spawn fun () => Id.run do
+      let maps0 := workerMaps[w]!
+      workerMaps := workerMaps.set! w #[]
+      let task := Task.spawn fun () => Id.run do
         let sz := hi - lo
         let shard0 := snap[w]!
         let pRelW := pRel[w]!
         let mut shard := Array.mkEmpty sz
+        let mut maps := maps0
         let mut subEnds := Array.mkEmpty sz
         let mut relEnds := Array.mkEmpty sz
         let mut changed := false
@@ -811,78 +890,103 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
             let relCnt := cw0.relKeys.size
             let xOldRel := pRelW[ix]!
             let mut cw := cw0
+            let mut cm := maps[ix]!
+            maps := maps.set! ix {}
             let si0 := cw.subKeys.size
             let ri0 := cw.relKeys.size
-            for ei in [0:relCnt] do
+            let mut ei := 0
+            while ei < relCnt do
               let (r, y) := cw0.relKeys[ei]!
               let isNewEdge := ei ≥ xOldRel
               let wy := y / chunk
               let iy := y - wy * chunk
-              let ySnap : CtxWork := snap[wy]![iy]!
               let ySubLo := if isNewEdge then 0 else pSub[wy]![iy]!
               let ySubHi := cSub[wy]![iy]!
               let yRelLo := if isNewEdge then 0 else pRel[wy]![iy]!
               let yRelHi := cRel[wy]![iy]!
-              let rkRel := (cw0.relWits[ei]!).1
-              -- CR5: (r, x, y) + (y, ⊥) → (x, ⊥)
-              if ySubLo < ySubHi then
-                if !cw.subContains 1 then
-                  if let some posBot := ySnap.subPos? 1 then
-                    let rkBot := (ySnap.subWits[posBot]!).1
-                    cw := cw.subInsert 1 (max rkRel rkBot + 1, .cr5 r y)
-                -- CR4: (r, x, y) + (y, a) + ∃r.a ⊑ b → (x, b)
-                if hasExistL && idx.existLRoles.getD r false then
-                  for ai in [ySubLo:ySubHi] do
-                    let a := ySnap.subKeys[ai]!
-                    let bs := idx.existLByA[a]!
-                    if !bs.isEmpty then
-                      let rkA := (ySnap.subWits[ai]!).1
-                      for (r', b, axIdx) in bs do
-                        if r' == r && !cw.subContains b then
-                          cw := cw.subInsert b (max rkRel rkA + 1, .cr4 r y a axIdx)
-              -- CR11: (r1, x, y) + (r2, y, z) + r1 ∘ r2 ⊑ s → (s, x, z)
-              if hasChains && yRelLo < yRelHi then
-                let chains := idx.chainByR1[r]!
-                if !chains.isEmpty then
-                  for yi in [yRelLo:yRelHi] do
+              let hasSubDelta := ySubLo < ySubHi
+              let hasRelDelta := yRelLo < yRelHi
+              if hasSubDelta || hasRelDelta then
+                let ySnap : CtxWork := snap[wy]![iy]!
+                let rkRel := (cw0.relWits[ei]!).1
+                if hasSubDelta then
+                  -- CR5: (r, x, y) + (y, ⊥) → (x, ⊥)
+                  if cw.botRank?.isNone then
+                    if let some rkBot := ySnap.botRank? then
+                      let (cw', cm') := subTryInsert cw cm 1 (max rkRel rkBot + 1, .cr5 r y)
+                      cw := cw'; cm := cm'
+                  -- CR4: (r, x, y) + (y, a) + ∃r.a ⊑ b → (x, b)
+                  if hasExistL && idx.existLRoles.getD r false then
+                    let mut ai := ySubLo
+                    while ai < ySubHi do
+                      let a := ySnap.subKeys[ai]!
+                      let bs := idx.existLByA[a]!
+                      if !bs.isEmpty then
+                        let rkA := (ySnap.subWits[ai]!).1
+                        for (r', b, axIdx) in bs do
+                          if r' == r then
+                            let (cw', cm') := subTryInsert cw cm b (max rkRel rkA + 1, .cr4 r y a axIdx)
+                            cw := cw'; cm := cm'
+                      ai := ai + 1
+                -- CR11: (r1, x, y) + (r2, y, z) + r1 ∘ r2 ⊑ s → (s, x, z)
+                if hasRelDelta && hasChains && hasChainR1.getD r false then
+                  let rBase := r * nr
+                  let mut yi := yRelLo
+                  while yi < yRelHi do
                     let (r2, z) := ySnap.relKeys[yi]!
-                    let rk2 := (ySnap.relWits[yi]!).1
-                    for (r2', s, axIdx) in chains do
-                      if r2' == r2 then
-                        if !cw.relContains (s, z) then
-                          cw := cw.relInsert (s, z) (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
+                    let hits : Array (Nat × Nat) :=
+                      if useDenseChain then chainDense[rBase + r2]!
+                      else if canPack then (chainMap[packRelKey r r2]?).getD #[]
+                      else #[]
+                    if !hits.isEmpty then
+                      let rk2 := (ySnap.relWits[yi]!).1
+                      for (s, axIdx) in hits do
+                        let (cw', cm') := relTryInsert cw cm canPack s z (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
+                        cw := cw'; cm := cm'
+                    else if !useDenseChain && !canPack then
+                      let rk2 := (ySnap.relWits[yi]!).1
+                      for (r2', s, axIdx) in idx.chainByR1[r]! do
+                        if r2' == r2 then
+                          let (cw', cm') := relTryInsert cw cm canPack s z (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
+                          cw := cw'; cm := cm'
+                    yi := yi + 1
+              ei := ei + 1
             if cw.subKeys.size > si0 || cw.relKeys.size > ri0 then
               changed := true
-              let cw1 := drainLocalCtx idx cw si0 ri0
+              let (cw1, cm1) := drainLocalCtx idx canPack cw cm si0 ri0
               subEnds := subEnds.push cw1.subKeys.size
               relEnds := relEnds.push cw1.relKeys.size
               shard := shard.push cw1
+              maps := maps.set! ix cm1
             else
               subEnds := subEnds.push cw0.subKeys.size
               relEnds := relEnds.push cw0.relKeys.size
               shard := shard.push cw0
-        return (shard, subEnds, relEnds, changed)
+              maps := maps.set! ix cm
+        return (shard, maps, subEnds, relEnds, changed)
+      roundTasks := roundTasks.push task
 
     let mut nextShards := Array.mkEmpty workers
+    let mut nextMaps := Array.mkEmpty workers
     let mut nextSubEnds := Array.mkEmpty workers
     let mut nextRelEnds := Array.mkEmpty workers
     let mut anyChanged := false
-    let mut w := 0
-    for t in roundTasks do
-      let (shard, subEnds, relEnds, ch) := t.get
+    for w in [0:workers] do
+      let (shard, maps, subEnds, relEnds, ch) := (roundTasks[w]!).get
       if ch then
         anyChanged := true
         nextShards := nextShards.push shard
       else
         nextShards := nextShards.push (shards[w]!)
+      nextMaps := nextMaps.push maps
       nextSubEnds := nextSubEnds.push subEnds
       nextRelEnds := nextRelEnds.push relEnds
-      w := w + 1
     prevSubStart := curSubEnd
     prevRelStart := curRelEnd
     curSubEnd := nextSubEnds
     curRelEnd := nextRelEnds
     shards := nextShards
+    workerMaps := nextMaps
     keepGoing := anyChanged
 
   -- Sort each context's key/witness arrays in parallel for binary-search queries
