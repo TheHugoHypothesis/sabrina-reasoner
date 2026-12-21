@@ -1561,15 +1561,81 @@ theorem checkCertSound_inconsistent {dm : DatatypeMap}
 
 /-! ### 6. Parallel Single Global Canonical Model Completeness Checker & Proof -/
 
+/-- Verify that every `.sub2 a1 a2 b` rule for a hub class `a1` is present in `hubs.a1Map`.
+    Because this checks the actual `packRelKey a1 a2` lookup, soundness requires no injectivity
+    proof for `packRelKey`. -/
+private def checkSub2Hubs1 (idx : ELRuleIndex) (hubs : Sub2Hubs) (nw : Nat) : Bool :=
+  allRangePar idx.sub2ByA1.size (fun a1 =>
+    if !hubs.isHub1.getD a1 false then true
+    else
+      ((idx.sub2ByA1[a1]?).getD #[]).all fun (a2, b, _) =>
+        match hubs.a1Map[packRelKey a1 a2]? with
+        | some arr => arr.any fun (b', _) => b' == b
+        | none => false) nw
+
+private def checkSub2Entry (idx : ELRuleIndex) (hubs : Sub2Hubs) (sks : Array Nat) (a : Nat) : Bool :=
+  let s2a1 := (idx.sub2ByA1[a]?).getD #[]
+  if hubs.hasAny1 && hubs.isHub1.getD a false && sks.size < s2a1.size then
+    sks.all fun a2 =>
+      match hubs.a1Map[packRelKey a a2]? with
+      | none => true
+      | some hits => hits.all fun (b, _) => (arrBinSearchNat sks b).isSome
+  else
+    s2a1.all fun (a2, b, _) =>
+      !(arrBinSearchNat sks a2).isSome || (arrBinSearchNat sks b).isSome
+
+private theorem array_all_mem_of_getElem?_eq_some {α : Type} {arr : Array α} {p : α → Bool}
+    {pos : Nat} {x : α} (hall : arr.all p = true) (hget : arr[pos]? = some x) :
+    p x = true := by
+  have hlt : pos < arr.size := Classical.byContradiction fun hge => by
+    rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hget
+    cases hget
+  rw [Array.getElem?_eq_getElem hlt] at hget
+  cases hget
+  exact (Array.all_iff_forall.mp hall) pos hlt ⟨Nat.zero_le _, hlt⟩
+
+private theorem checkSub2Entry_sound {idx : ELRuleIndex} {hubs : Sub2Hubs} {sks : Array Nat}
+    {a1 a2 b axIdx nw axPos : Nat}
+    (hhubs : checkSub2Hubs1 idx hubs nw = true)
+    (h1 : a1 < idx.sub2ByA1.size)
+    (hmem : ((idx.sub2ByA1[a1]?).getD #[])[axPos]? = some (a2, b, axIdx))
+    (hsks2 : (arrBinSearchNat sks a2).isSome = true)
+    (hchk : checkSub2Entry idx hubs sks a1 = true) :
+    (arrBinSearchNat sks b).isSome = true := by
+  unfold checkSub2Entry at hchk
+  dsimp only at hchk
+  split at hchk
+  · rename_i hcond
+    simp only [Bool.and_eq_true] at hcond
+    unfold checkSub2Hubs1 at hhubs
+    have hh1 := (allRangePar_iff _ _ nw).mp hhubs a1 h1
+    simp only [hcond.1.2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hh1
+    have hpair := array_all_mem_of_getElem?_eq_some hh1 hmem
+    obtain ⟨posA2, hbinA2⟩ := Option.isSome_iff_exists.mp hsks2
+    have hrow := array_all_mem_of_getElem?_eq_some hchk (arrBinSearchNat_sound hbinA2)
+    cases hmp : hubs.a1Map[packRelKey a1 a2]? with
+    | none => rw [hmp] at hpair; cases hpair
+    | some hits =>
+      rw [hmp] at hpair hrow
+      obtain ⟨i, hi, hb'⟩ := Array.any_eq_true.mp hpair
+      have hres := array_all_mem_of_getElem?_eq_some hrow (Array.getElem?_eq_getElem hi)
+      have heq : (hits[i]).1 = b := beq_iff_eq.mp hb'
+      simpa [heq] using hres
+  · have hres := array_all_mem_of_getElem?_eq_some hchk hmem
+    simp only [hsks2, Bool.not_true, Bool.false_or] at hres
+    exact hres
+
 /-- Parallel $O(|\mathcal{O}| + |S| + |R|)$ checker verifying that the SINGLE global
     canonical model over all live classes satisfies every axiom in `intAxs` and makes
     every live class `u` an instance of itself (`hasSub u u = true`). -/
 def checkCanonicalModel (t : InternTable) (idx : ELRuleIndex) (cert : ELCertState)
     (numWorkers : Nat := 8) : Bool :=
+  let hubs := buildSub2Hubs idx (idx.numClasses < 4294967296 && idx.numRoles < 4294967296)
   (cert.numClasses == t.classes.size) &&
   (cert.subKeys.size == t.classes.size) &&
   (cert.relKeys.size == t.classes.size) &&
   cert.isLive 0 &&
+  checkSub2Hubs1 idx hubs numWorkers &&
   allRangePar t.classes.size (fun u =>
     if !cert.isLive u then true
     else
@@ -1579,8 +1645,7 @@ def checkCanonicalModel (t : InternTable) (idx : ELRuleIndex) (cert : ELCertStat
        | some sks =>
          sks.all fun a =>
            ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => (arrBinSearchNat sks b).isSome) &&
-           ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) =>
-             !(arrBinSearchNat sks a2).isSome || (arrBinSearchNat sks b).isSome) &&
+           checkSub2Entry idx hubs sks a &&
            ((idx.existRByA[a]?).getD #[]).all (fun (r, b, _) => cert.isLive b && cert.hasRel r u b && cert.hasSub b b)
        | none => false) &&
       (match cert.relKeys[u]? with
@@ -1698,16 +1763,6 @@ private theorem canonical_roleHolds_iff {dm : DatatypeMap} {t : InternTable}
     have := hv.roleName_inj hlt (by omega : 1 < t.roles.size) (he.trans hr1.symm); omega
   simp only [hneT, hneB, ↓reduceIte, hv.roleInv rid hlt]
 
-private theorem array_all_mem_of_getElem?_eq_some {α : Type} {arr : Array α} {p : α → Bool}
-    {pos : Nat} {x : α} (hall : arr.all p = true) (hget : arr[pos]? = some x) :
-    p x = true := by
-  have hlt : pos < arr.size := Classical.byContradiction fun hge => by
-    rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hget
-    cases hget
-  rw [Array.getElem?_eq_getElem hlt] at hget
-  cases hget
-  exact (Array.all_iff_forall.mp hall) pos hlt ⟨Nat.zero_le _, hlt⟩
-
 theorem checkCanonicalModel_sound {dm : DatatypeMap}
     {t : InternTable} {origAxs : Array ELAxiom} {intAxs : Array IntELAxiom}
     {idx : ELRuleIndex} {cert : ELCertState} {nw : Nat}
@@ -1718,8 +1773,9 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
       satisfies (canonicalInterpretation dm t cert hlive0) (elOntology origAxs.toList) ∧
       (∀ u, cert.isLive u = true → cert.hasSub u u = true ∧ cert.hasSub u 0 = true) := by
   unfold checkCanonicalModel at hmod
+  dsimp only at hmod
   simp only [Bool.and_eq_true, beq_iff_eq] at hmod
-  obtain ⟨⟨⟨⟨hnc, hsubSz⟩, hrelSz⟩, hlive0⟩, hallU⟩ := hmod
+  obtain ⟨⟨⟨⟨⟨hnc, hsubSz⟩, hrelSz⟩, hlive0⟩, hhubs⟩, hallU⟩ := hmod
   simp only [allRangePar_iff] at hallU
   unfold checkRuleIndex at hidx
   simp only [Bool.and_eq_true, beq_iff_eq] at hidx
@@ -1733,8 +1789,9 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
        | some sks =>
          sks.all (fun a =>
            ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => (arrBinSearchNat sks b).isSome) &&
-           ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) =>
-             !(arrBinSearchNat sks a2).isSome || (arrBinSearchNat sks b).isSome) &&
+           checkSub2Entry idx
+             (buildSub2Hubs idx (idx.numClasses < 4294967296 && idx.numRoles < 4294967296))
+             sks a &&
            ((idx.existRByA[a]?).getD #[]).all (fun (r, b, _) => cert.isLive b && cert.hasRel r u b && cert.hasSub b b))
        | none => false) = true ∧
       (match cert.relKeys[u]? with
@@ -1815,11 +1872,11 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
     | none => rw [hbk] at hidxAx; cases hidxAx
     | some bk =>
       rw [hbk, Option.bind_some] at hidxAx
-      rw [hbk, Option.getD_some] at hkeyA1
-      have hres := array_all_mem_of_getElem?_eq_some hkeyA1.1.2 hidxAx
+      have hltA1 : a1 < idx.sub2ByA1.size := Classical.byContradiction fun hge => by
+        rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hbk; cases hbk
       simp only [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] at hu2 ⊢
-      simp only [hu2, Bool.not_true, Bool.false_or] at hres
-      exact hres
+      exact checkSub2Entry_sound hhubs hltA1 (by rw [hbk, Option.getD_some]; exact hidxAx) hu2
+        hkeyA1.1.2
   | existR a r b =>
     simp only [IntELAxiom.inBounds, Bool.and_eq_true, decide_eq_true_eq] at hbnd
     simp only [beq_iff_eq] at hidxAx
@@ -1951,6 +2008,7 @@ theorem checkCanonicalModel_counter_sub {dm : DatatypeMap}
   obtain ⟨haa, ha0⟩ := hself a hliveA
   have haLt : a < t.classes.size := by
     unfold checkCanonicalModel at hmod
+    dsimp only at hmod
     simp only [Bool.and_eq_true, beq_iff_eq] at hmod
     simp only [ELCertState.isLive, Bool.and_eq_true, decide_eq_true_eq] at hliveA
     omega
@@ -2221,8 +2279,9 @@ theorem classifyParallelELCore_sound_complete {dm : DatatypeMap}
               simp only [allRangePar_iff] at hok
               have hncEq : cert0.numClasses = t0.classes.size := by
                 unfold checkCanonicalModel at hcm
+                dsimp only at hcm
                 simp only [Bool.and_eq_true, beq_iff_eq] at hcm
-                exact hcm.1.1.1.1
+                exact hcm.1.1.1.1.1
               have hmemInfo : ∀ c ∈ namedClasses,
                   ∃ ic, ic < t0.classes.size ∧ t0.clsName ic = c ∧ t0.classId[c]? = some ic := by
                 intro c hc
