@@ -837,9 +837,11 @@ private def coupledTryABoxRefute (core : CoreTBox p) (ix : CoreTBox.Index) (res 
   return none
 
 /-- Fast critical-ABox base attempt: parallel critical-nominal shared local model seeds.
-    Skipped when the critical ABox is large (`critCount > 512`, matching `sabrina-dev critabox`)
-    or on extreme label graphs (`> 10M` labels), where unseeded `buildSharedLocalModel` fails to
-    cover the critical nominals and `buildCritABoxModel` handles them directly. -/
+    Skipped when the critical ABox is very large (`critCount > 4096`, e.g. `8480`/`3087` with
+    19k–74k critical nodes) or on extreme label graphs (`> 10M` labels), where unseeded
+    `buildSharedLocalModel` fails to cover the critical nominals and `buildCritABoxModel`
+    handles them directly. Medium critical ABoxes (`6132`/`9899`, ~1.9k critical nodes) still
+    succeed quickly via seed grafting. -/
 private def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
     Option (State × Array Bool × LocalCertCtx) :=
@@ -847,7 +849,7 @@ private def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res 
   let totalLabels := res.state.labelList.foldl (fun n ll => n + ll.size) 0
   if res.state.labels.size == res.state.rep.size &&
      res.state.labelList.size == res.state.rep.size &&
-     critCount ≤ 512 &&
+     critCount ≤ 4096 &&
      totalLabels ≤ 10_000_000 then
     let graphs := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
       mapParallel numWorkers (fun seed => buildSharedLocalModel core sctx0 seed true)
@@ -2667,7 +2669,7 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
     simp only [mapParallel_eq, Observability.timed] at hEq
     cases hsz : (res.state.labels.size == res.state.rep.size &&
         res.state.labelList.size == res.state.rep.size &&
-        decide (res.critical.foldl (fun n b => if b then n + 1 else n) 0 ≤ 512) &&
+        decide (res.critical.foldl (fun n b => if b then n + 1 else n) 0 ≤ 4096) &&
         decide (res.state.labelList.foldl (fun n ll => n + ll.size) 0 ≤ 10_000_000)) with
     | false => rw [hsz] at hEq; simp at hEq
     | true =>
