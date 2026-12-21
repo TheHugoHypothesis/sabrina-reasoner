@@ -1147,7 +1147,8 @@ def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers :
       else nomAbs
     match normalizeWithDefs binAbs with
     | none => none
-    | some (_, p0) =>
+    | some (_, pRaw) =>
+      let p0 := tightenOwlRealRanges pRaw
       if problemUsesOwlReal p0 then none
       else if problemHasCustomData p0 then
         let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000
@@ -1173,7 +1174,8 @@ def classifyCoupledOrSeedTraced (o : Ontology) (namedClasses : List IRI) (numWor
       else nomAbs
     match Observability.timed "coupled.normalize" fun _ => normalizeWithDefs binAbs with
     | none => none
-    | some (_, p0) =>
+    | some (_, pRaw) =>
+      let p0 := tightenOwlRealRanges pRaw
       if problemUsesOwlReal p0 then none
       else if problemHasCustomData p0 then
         let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000
@@ -3048,8 +3050,11 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
     cases hnorm : normalizeWithDefs binAbs with
     | none => simp [hnorm] at hcls
     | some dp =>
-      rcases dp with ⟨defs, p0⟩
+      rcases dp with ⟨defs, pRaw⟩
       simp only [hnorm] at hcls
+      generalize hp0 : tightenOwlRealRanges pRaw = p0 at hcls
+      have htight : ∀ i : Interpretation datatypeMap, pRaw.Models i ↔ p0.Models i :=
+        fun i => hp0 ▸ tightenOwlRealRanges_models_iff pRaw
       cases hreal : problemUsesOwlReal p0 with
       | true => simp [hreal] at hcls
       | false =>
@@ -3057,6 +3062,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
         have hmodels0 : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p0.Models i := by
           rw [← absorbOntology_sat_iff o, ← hbinSat,
               normalizeWithDefs_sat_iff hnorm, coupled_problem_sat_iff_models]
+          exact exists_congr htight
         have hunsatEq0 : ∀ c ∈ namedClasses,
             Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
               ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, ¬ i.classes c x := by
@@ -3064,6 +3070,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
           obtain ⟨hcCore, hcPre⟩ := hclsCore c hc
           rw [← absorbOntology_entails_unsat_iff hcPre, ← hbinUnsat c hc,
               coupled_normalizeWithDefs_entails_unsat_iff hnorm hcCore]
+          exact forall_congr' fun i => imp_congr (htight i) Iff.rfl
         have hsubEq0 : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
             Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
               ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x := by
@@ -3072,6 +3079,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
           obtain ⟨hbCore, hbPre⟩ := hclsCore b hb
           rw [← absorbOntology_entails_subClass_iff haPre hbPre, ← hbinSub a ha b hb,
               coupled_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
+          exact forall_congr' fun i => imp_congr (htight i) Iff.rfl
         cases hcust : problemHasCustomData p0 with
         | false =>
           simp only [hcust, Bool.false_eq_true, ↓reduceIte] at hcls
@@ -3135,7 +3143,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
                   refine ⟨fun hf => (by rw [hWc] at hf; cases hf), fun _ => ?_⟩
                   refine ⟨?_, ?_, ?_⟩
                   · obtain ⟨i', hm'⟩ := hSsat
-                    exact hmodels0.mpr ⟨strengthenInterp i', strengthenCustomData_models hcust hm'⟩
+                    exact hmodels0.mpr ⟨strengthenInterp p0 i', strengthenCustomData_models hcust hm'⟩
                   · intro c
                     constructor
                     · intro hcMem
@@ -3145,7 +3153,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
                       have hp0 := (hunsatEq0 c hcN).mp hent
                       rw [hUnsEq]
                       exact (hSuns c).mpr ⟨hcN, fun i' hm' x =>
-                        hp0 (strengthenInterp i') (strengthenCustomData_models hcust hm') x⟩
+                        hp0 (strengthenInterp p0 i') (strengthenCustomData_models hcust hm') x⟩
                   · intro a b
                     constructor
                     · intro habMem
@@ -3156,7 +3164,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
                       have hp0 := (hsubEq0 a haN b hbN).mp hent
                       rw [hSubEq]
                       exact (hSsub a b).mpr ⟨haN, hbN, fun i' hm' x =>
-                        hp0 (strengthenInterp i') (strengthenCustomData_models hcust hm') x⟩
+                        hp0 (strengthenInterp p0 i') (strengthenCustomData_models hcust hm') x⟩
 
 theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
     {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool}
