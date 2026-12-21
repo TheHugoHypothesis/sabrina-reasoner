@@ -4,6 +4,7 @@ import Sabrina.Frontend.Preprocess.NominalAbsorption
 import Sabrina.Procedures.Classification.HierarchyBuild
 import Sabrina.Engines.Coupled.Search
 import Sabrina.Engines.Coupled.Params
+import Sabrina.Engines.Hypertableau
 import Sabrina.Observability.Trace
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
 import Sabrina.Procedures.Classification.CustomDatatypeSandwich
@@ -363,7 +364,8 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
     (stBase : State) (critBase : Array Bool) (baseIdx : Std.HashMap Nat (Array Nat))
     (sharedModels : Array LocalGraph) (sharedIdx : Array (Std.HashMap Nat (Array Nat)))
     (sctxSat sctxUnsat : CoupledSearchCtx)
-    (cache : CoupledSubGraphCache) (sig : Std.HashSet IRI) (a : IRI) : Option CoupledClassCert := Id.run do
+    (cache : CoupledSubGraphCache) (sig : Std.HashSet IRI) (a : IRI)
+    (hyp? : Option Hypertableau.HypFallback := none) : Option CoupledClassCert := Id.run do
   match coupledClassStatusAtBase c sctxSat.ix res stBase critBase a with
   | some (_, _, true, _) =>
     return some .clashedSat
@@ -401,17 +403,47 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
           | none =>
             let effSatBud := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satBudget 400 else params.satBudget
             let effSatLvls := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satLevels 1 else params.satLevels
-            match searchSatCoupled c sctxSat #[idxA] cache effSatBud effSatLvls with
+            let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
+            -- Stage 1: fast level-0 coupled probe (solves >99% of ORE without touching E-HYP).
+            let probeSatBud := if hyp?.isSome then min effSatBud 400 else effSatBud
+            let probeSatLvls := if hyp?.isSome then 0 else effSatLvls
+            match searchSatCoupled c sctxSat #[idxA] cache probeSatBud probeSatLvls with
             | .sat g =>
               models := models.push g
               pure (g.labelList.getD 0 #[])
-            | rSat =>
-              let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
-              match proveUnsatCoupled c sctxUnsat #[idxA] effUnsatBud with
+            | rSat0 =>
+              -- Stage 2: fast refutation probe before invoking E-HYP.
+              let probeUnsatBud := if hyp?.isSome then min effUnsatBud 96 else effUnsatBud
+              match proveUnsatCoupled c sctxUnsat #[idxA] probeUnsatBud with
               | some pf => return some (.critUnsat idxA pf)
               | none =>
-                let satTag := match rSat with | .clashed => "clashed" | .incomplete => "incomplete" | .sat _ => "sat"
-                return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a), ("sat_res", .str satTag)]) fun _ => none
+                -- Stage 3: modular E-HYP hypertableau (BCP-first, backjumping, anywhere blocking).
+                match hyp?.bind (fun hf => hf.trySatOrRefute c sctxSat.ix sctxSat.st sctxSat.crit sctxSat.ctx res.state #[idxA]) with
+                | some (.inl gHyp) =>
+                  models := models.push gHyp
+                  pure (gHyp.labelList.getD 0 #[])
+                | some (.inr pfHyp) =>
+                  return some (.critUnsat idxA pfHyp)
+                | none =>
+                  -- Stage 4: full escalating coupled SAT/UNSAT fallback if E-HYP did not decide.
+                  let rSat ←
+                    if hyp?.isSome && (probeSatBud < effSatBud || probeSatLvls < effSatLvls) then
+                      pure (searchSatCoupled c sctxSat #[idxA] cache effSatBud effSatLvls)
+                    else pure rSat0
+                  match rSat with
+                  | .sat g =>
+                    models := models.push g
+                    pure (g.labelList.getD 0 #[])
+                  | rSat1 =>
+                    let pfFull? :=
+                      if hyp?.isSome && probeUnsatBud < effUnsatBud then
+                        proveUnsatCoupled c sctxUnsat #[idxA] effUnsatBud
+                      else none
+                    match pfFull? with
+                    | some pf => return some (.critUnsat idxA pf)
+                    | none =>
+                      let satTag := match rSat1 with | .clashed => "clashed" | .incomplete => "incomplete" | .sat _ => "sat"
+                      return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a), ("sat_res", .str satTag)]) fun _ => none
     -- Harvest leftover candidates from `ll0` that are NOT already refuted by `baseRefs`/`sharedRefs`!
     let mut knownSet : Std.HashSet IRI := satSubs.foldl (fun s b => s.insert b) {}
     let mut remaining : Array (IRI × Nat) := #[]
@@ -449,27 +481,52 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
       if models.any (fun g => !(g.labels.getD 0 {}).contains idxB) then
         continue
       let some idxNotB := c.table.lookup (.lit b false) | return none
-      match searchSatCoupled c sctxSat #[idxA, idxNotB] cache effSatBud effSatLvls with
+      let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
+      let probeSatBud := if hyp?.isSome then min effSatBud 400 else effSatBud
+      let probeSatLvls := if hyp?.isSome then 0 else effSatLvls
+      match searchSatCoupled c sctxSat #[idxA, idxNotB] cache probeSatBud probeSatLvls with
       | .sat g' =>
         models := models.push g'
-      | rSat =>
-        let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
-        let pf? := match proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud with
-          | some pf => some pf
-          | none =>
-            match rSat with
-            | .clashed =>
-              if effUnsatBud < params.unsatBudget then
-                proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] (min params.unsatBudget 250)
-              else none
-            | _ => none
-        match pf? with
+      | rSat0 =>
+        let probeUnsatBud := if hyp?.isSome then min effUnsatBud 96 else effUnsatBud
+        match proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] probeUnsatBud with
         | some pf =>
           extraSubs := extraSubs.push (b, idxNotB, pf)
           knownSet := knownSet.insert b
         | none =>
-          let sr := match rSat with | .clashed => "clashed" | .incomplete => "incomplete" | .sat _ => "sat"
-          return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "pair"), ("a", .str a), ("b", .str b), ("sat_res", .str sr)]) fun _ => none
+          -- Stage 3: modular E-HYP fallback on pair `(a, ¬b)` before heavy escalation.
+          match hyp?.bind (fun hf => hf.trySatOrRefute c sctxSat.ix sctxSat.st sctxSat.crit sctxSat.ctx res.state #[idxA, idxNotB]) with
+          | some (.inl gHyp) =>
+            models := models.push gHyp
+          | some (.inr pfHyp) =>
+            extraSubs := extraSubs.push (b, idxNotB, pfHyp)
+            knownSet := knownSet.insert b
+          | none =>
+            -- Stage 4: full escalating coupled SAT/UNSAT fallback.
+            let rSat ←
+              if hyp?.isSome && (probeSatBud < effSatBud || probeSatLvls < effSatLvls) then
+                pure (searchSatCoupled c sctxSat #[idxA, idxNotB] cache effSatBud effSatLvls)
+              else pure rSat0
+            match rSat with
+            | .sat g' =>
+              models := models.push g'
+            | rSat1 =>
+              let pfFull? :=
+                if hyp?.isSome && probeUnsatBud < effUnsatBud then
+                  proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud
+                else match rSat1 with
+                  | .clashed =>
+                    if effUnsatBud < params.unsatBudget then
+                      proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] (min params.unsatBudget 250)
+                    else none
+                  | _ => none
+              match pfFull? with
+              | some pf =>
+                extraSubs := extraSubs.push (b, idxNotB, pf)
+                knownSet := knownSet.insert b
+              | none =>
+                let sr := match rSat1 with | .clashed => "clashed" | .incomplete => "incomplete" | .sat _ => "sat"
+                return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "pair"), ("a", .str a), ("b", .str b), ("sat_res", .str sr)]) fun _ => none
     return some (.critSat idxA satSubs baseRefs sharedRefs models extraSubs)
 
 /-- Lightweight summary of a verified `CoupledClassCert`, allowing the large `LocalGraph` /
@@ -703,7 +760,8 @@ private def buildAltBaseGraph (core : CoreTBox p) (res : Result) (critBase : Arr
     certify it once, and re-solve only the failed classes against it. -/
 private def coupledRetryAltBases (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
-    (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat) :
+    (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat)
+    (hyp? : Option Hypertableau.HypFallback := none) :
     Nat → List (IRI × Option VerifiedClassOut) → List (IRI × Option VerifiedClassOut)
   | 0, certsList => certsList
   | fuel + 1, certsList =>
@@ -726,12 +784,12 @@ private def coupledRetryAltBases (core : CoreTBox p) (ix : CoreTBox.Index) (res 
               (some res.state.rep.size) (some res.state.nodeOf)
             let baseIdx2 := buildBaseModelIndex core ix res st2 crit2
             let vf2 := coupledSolveAndVerify core ix res st2 crit2 #[] st2 crit2 ctx2 sig
-              (solveOneClassCoupled core params res st2 crit2 baseIdx2 #[] #[] sctx2 sctxUnsat {} sig)
+              (fun x => solveOneClassCoupled core params res st2 crit2 baseIdx2 #[] #[] sctx2 sctxUnsat {} sig x hyp?)
             let updated := certsList.map fun ac =>
               match ac.2 with
               | some out => (ac.1, some out)
               | none => (ac.1, vf2 ac.1)
-            coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems fuel updated
+            coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? fuel updated
 
 /-- Run the shared-model and parallel per-class tableau search against a certified base
     saturation state `(stBase, critBase, ctxBase)`, with `sharedWithCtx = coupledSharedRaw …`. -/
@@ -748,6 +806,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
     (sharedRaw.filterMap id).toArray
   let baseIdx := buildBaseModelIndex core ix res stBase critBase
   let sharedIdx := buildSharedModelIndex core sharedModels
+  let hyp? := Hypertableau.HypFallback.init? core ix
   -- Warm the sub-graph cache in proportion to the classes the base leaves to the search.
   let searchClasses := namedClasses.countP fun a =>
     match coupledClassStatusAtBase core ix res stBase critBase a with
@@ -775,7 +834,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
       Observability.timed "coupled.per_class.par" (fun _ =>
         mapParallel numWorkers
           (fun a => (a, coupledSolveAndVerify core ix res stBase critBase sharedModels stBase critBase ctxBase sig
-            (solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat cache sig) a))
+            (fun x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat cache sig x hyp?) a))
           namedClasses params.tasksPerWorker)
         (fun cs => [("classes", .nat cs.length), ("failed", .nat (cs.countP (fun p => p.2.isNone)))])
     let certsList := match ctxOrig? with
@@ -783,7 +842,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
       | none =>
         coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig
           (findAltBasePremises core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat sig)
-          2 certsList0
+          hyp? 2 certsList0
     coupledFinalize core stBase critBase namedClasses certsList numWorkers
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
@@ -804,8 +863,8 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
         Observability.timed "coupled.per_class.stack_par"
           (fun _ => (mapParallel numWorkers
             (fun a => (a, coupledSolveAndVerifyWithFallback core ix res stBase critBase ctxBase sharedModels stSat critSat ctxSat sig
-              (solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxSat sctxUnsat cache sig)
-              (solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat {} sig) a))
+              (fun x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxSat sctxUnsat cache sig x hyp?)
+              (fun x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat {} sig x hyp?) a))
             namedClasses params.tasksPerWorker : List (IRI × Option VerifiedClassOut)))
           (fun cs => [("classes", .nat cs.length), ("failed", .nat (cs.countP (fun p => p.2.isNone)))])
     if okSat then
@@ -2369,6 +2428,7 @@ private theorem coupledRetryAltBases_spec {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
     (params : CoupledParams) (failPrems : IRI → Array Nat)
+    (hyp? : Option Hypertableau.HypFallback := none)
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true) :
@@ -2383,7 +2443,7 @@ private theorem coupledRetryAltBases_spec {p : Problem}
         (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i)) →
       ∃ vf' : IRI → Option VerifiedClassOut,
         coupledRetryAltBases core core.index res critBase ctxBase sctxUnsat params
-          (coupledBuildSigSet namedClasses) failPrems fuel (namedClasses.map fun a => (a, vf a)) =
+          (coupledBuildSigSet namedClasses) failPrems hyp? fuel (namedClasses.map fun a => (a, vf a)) =
           namedClasses.map (fun a => (a, vf' a)) ∧
         (∀ a ∈ namedClasses, ∀ out, vf' a = some out →
           (out.isUnsat = true ↔
@@ -2441,8 +2501,8 @@ private theorem coupledRetryAltBases_spec {p : Problem}
               let sctx2 := coupledSearchCtxP params core core.index st2 crit2 ctx2
                 (some res.state.rep.size) (some res.state.nodeOf)
               let baseIdx2 := buildBaseModelIndex core core.index res st2 crit2
-              let solve2 := solveOneClassCoupled core params res st2 crit2 baseIdx2 #[] #[] sctx2 sctxUnsat {}
-                (coupledBuildSigSet namedClasses)
+              let solve2 := fun x => solveOneClassCoupled core params res st2 crit2 baseIdx2 #[] #[] sctx2 sctxUnsat {}
+                (coupledBuildSigSet namedClasses) x hyp?
               let vf2 := coupledSolveAndVerify core core.index res st2 crit2 #[] st2 crit2 ctx2
                 (coupledBuildSigSet namedClasses) solve2
               have hvf2Spec := coupledSolveAndVerify_spec core namedClasses res st2 crit2 ctx2 #[] st2 crit2 ctx2 solve2
@@ -2571,7 +2631,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
       | none =>
         dsimp only at hsolve
         let sctxU := sctxUnsat
-        let solve0 := solveOneClassCoupled core params res stBase critBase
+        let solve0 := fun x => solveOneClassCoupled core params res stBase critBase
           (buildBaseModelIndex core core.index res stBase critBase) sharedModels
           (buildSharedModelIndex core sharedModels) sctxBase0 sctxU
           (warmCoupledCache core sctxBase0
@@ -2580,10 +2640,11 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
               | some (_, _, clashed, crit) => !clashed && crit
               | none => true))
             (fun v => (buildSharedModelIndex core sharedModels).any (·.contains (stBase.rep.getD v 0))))
-          (coupledBuildSigSet namedClasses)
+          (coupledBuildSigSet namedClasses) x (Hypertableau.HypFallback.init? core core.index)
         obtain ⟨vf', hEq, hvf'⟩ := coupledRetryAltBases_spec core namedClasses res critBase ctxBase sctxU params
           (findAltBasePremises core params res stBase critBase (buildBaseModelIndex core core.index res stBase critBase)
             sharedModels (buildSharedModelIndex core sharedModels) sctxBase0 sctxU (coupledBuildSigSet namedClasses))
+          (Hypertableau.HypFallback.init? core core.index)
           hfacts hclsCore hcertCore 2
           (coupledSolveAndVerify core core.index res stBase critBase sharedModels stBase critBase ctxBase
             (coupledBuildSigSet namedClasses) solve0)
@@ -2603,7 +2664,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
     | none =>
       dsimp only at hsolve
       let sctxU := sctxUnsat
-      let solve0 := solveOneClassCoupled core params res stBase critBase
+      let solve0 := fun x => solveOneClassCoupled core params res stBase critBase
         (buildBaseModelIndex core core.index res stBase critBase) sharedModels
         (buildSharedModelIndex core sharedModels) sctxBase0 sctxU
         (warmCoupledCache core sctxBase0
@@ -2612,10 +2673,11 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
             | some (_, _, clashed, crit) => !clashed && crit
             | none => true))
           (fun v => (buildSharedModelIndex core sharedModels).any (·.contains (stBase.rep.getD v 0))))
-        (coupledBuildSigSet namedClasses)
+        (coupledBuildSigSet namedClasses) x (Hypertableau.HypFallback.init? core core.index)
       obtain ⟨vf', hEq, hvf'⟩ := coupledRetryAltBases_spec core namedClasses res critBase ctxBase sctxU params
         (findAltBasePremises core params res stBase critBase (buildBaseModelIndex core core.index res stBase critBase)
           sharedModels (buildSharedModelIndex core sharedModels) sctxBase0 sctxU (coupledBuildSigSet namedClasses))
+        (Hypertableau.HypFallback.init? core core.index)
         hfacts hclsCore hcertCore 2
         (coupledSolveAndVerify core core.index res stBase critBase sharedModels stBase critBase ctxBase
           (coupledBuildSigSet namedClasses) solve0)

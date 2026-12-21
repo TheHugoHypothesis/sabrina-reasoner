@@ -1,0 +1,59 @@
+import Sabrina.Engines.Hypertableau.Search
+
+/-! # E-HYP: Modular Hypertableau Engine Facade
+
+    Exposes a narrow, lazy, kernel-checked fallback interface (`HypFallback`) for callers in
+    `Procedures/` and `Strategy/`:
+    - `HypFallback.init` wraps `compileClauseBase` in a `Thunk` so ontologies solved without
+      hypertableau pay **zero** compilation or memory overhead.
+    - `HypFallback.trySatOrRefute` runs `E-HYP` and validates every proposed `LocalGraph` via
+      `checkLocalModel` and every proposed `IntRefute` via `checkIntRefuteRoot` at the engine
+      boundary before returning.
+-/
+
+namespace Sabrina.OWL2.Hypertableau
+
+open Sabrina.OWL2
+open Sabrina.OWL2.SROIQD
+open Sabrina.OWL2.Interned
+open Sabrina.OWL2.SatGraph
+open Sabrina.OWL2.SatGraph.Coupled
+
+/-- Lazy handle to a compiled `ClauseBase` for per-class fallback queries. -/
+structure HypFallback where
+  cb : Thunk ClauseBase
+
+/-- Lazily prepare a `HypFallback` handle for `CoreTBox p`.
+    Returns `none` above `maxConcepts` to avoid clausifying giant TBoxes. -/
+def HypFallback.init? (c : CoreTBox p) (ix : CoreTBox.Index)
+    (maxConcepts : Nat := 20000) : Option HypFallback :=
+  if c.table.nodes.size ≤ maxConcepts then
+    some { cb := Thunk.mk fun _ => compileClauseBase c ix }
+  else none
+
+/-- Try deciding `premises` via `E-HYP`, verifying any open model against
+    `(stSat, critSat, ctxSat)` (`checkLocalModel`) and any refutation against `stOrig`
+    (`checkIntRefuteRoot`). -/
+def HypFallback.trySatOrRefute (hf : HypFallback) (c : CoreTBox p) (ix : CoreTBox.Index)
+    (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx) (stOrig : State)
+    (premises : Array Nat) (params : HypParams := { maxNodes := 256, maxVisits := 5000 }) :
+    Option (Sum LocalGraph IntRefute) :=
+  -- Use `stOrig` for saturation transfer / clash checks so any emitted `IntRefute` is valid
+  -- against `stOrig`, while `extractLocalGraph` aligns `nomOverrides` with `(stSat, critSat, ctxSat)`.
+  let p0 := premises.getD 0 0
+  let cb := hf.cb.get
+  match runHyp cb stOrig premises params (some (stSat, critSat, ctxSat)) with
+  | .openGraph g =>
+    if checkLocalModel c ix stSat critSat ctxSat g then
+      Observability.emit "coupled.hyp" (fun _ => [("res", .str "sat"), ("p0", .nat p0), ("nodes", .nat g.rep.size)]) fun _ => some (.inl g)
+    else
+      Observability.emit "coupled.hyp" (fun _ => [("res", .str "sat_rej"), ("p0", .nat p0), ("nodes", .nat g.rep.size)]) fun _ => none
+  | .closed pf _ _ =>
+    if checkIntRefuteRoot c ix stOrig premises pf then
+      Observability.emit "coupled.hyp" (fun _ => [("res", .str "unsat"), ("p0", .nat p0)]) fun _ => some (.inr pf)
+    else
+      Observability.emit "coupled.hyp" (fun _ => [("res", .str "unsat_rej"), ("p0", .nat p0)]) fun _ => none
+  | .unknown reason nodes visits =>
+    Observability.emit "coupled.hyp" (fun _ => [("res", .str "unkn"), ("p0", .nat p0), ("why", .str reason), ("nodes", .nat nodes), ("visits", .nat visits)]) fun _ => none
+
+end Sabrina.OWL2.Hypertableau
