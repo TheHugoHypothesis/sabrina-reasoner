@@ -231,6 +231,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
   let mut rootsByPair : Std.HashMap (Nat × Nat) (Array Nat) := {}
   let mut hasActiveChainAll := false
   let mut stNomUsers : Std.HashMap Nat (Array Nat) := {}
+  let mut stNomUsersSet : Std.HashMap Nat (Std.HashSet Nat) := {}
   let mut stNoActiveInn : Array Bool := Array.replicate n false
   let mut stPredSet : Std.HashSet Nat := {}
   let mut hasActive := false
@@ -259,9 +260,10 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
       | .atom (.nom _ true) =>
         if let some r := st.nodeOf[j]? then
           if r != v then
-            stNomUsers := stNomUsers.alter r fun o =>
-              let arr := o.getD #[]
-              some (if arr.contains v then arr else arr.push v)
+            let seen := stNomUsersSet.getD r {}
+            if !seen.contains v then
+              stNomUsersSet := stNomUsersSet.insert r (seen.insert v)
+              stNomUsers := stNomUsers.alter r fun o => some ((o.getD #[]).push v)
       | _ => pure ()
     if !ts.isEmpty then tightList := tightList.set! v ts
     if !cas.isEmpty then stChainAlls := stChainAlls.set! v cas
@@ -794,61 +796,66 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       let stNomCanonOk := match ctx.auto? with
         | none => true
         | some _ => checkNomCanonTable c st crit nomTbl
-      -- Per-node `st` invariants needed for graft checks (O(|active st|), run once).
-      let stNodesOk := parAllRange4 n fun v =>
-        if !isActiveB st crit v then true
-        else
-          let ll := st.labelList.getD v #[]
-          let nomSync := ctx.stHasNom.getD v false == hasPosNomList c ll
-          let isoSync := !ctx.stIsolated.getD v false ||
-            ((st.out.getD v #[]).isEmpty && (st.inn.getD v #[]).isEmpty && (st.loops.getD v {}).isEmpty)
-          let innSync := (st.inn.getD v #[]).all fun p =>
-            decide (p.2 < n) &&
-            let lu := st.labels.getD p.2 {}
-            let luAct := isActiveB st crit p.2
-            let luLL := st.labelList.getD p.2 #[]
-            (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).all fun r =>
-              ctx.affSet.contains r ||
-              let exR := ctx.existByRole.getD r #[]
-              if exR.isEmpty then true
-              else if luAct && luLL.size < exR.size then
-                luLL.all fun f => (ctx.existByRoleFiller.getD (r, f) #[]).all (st.labels.getD v {}).contains
-              else
-                exR.all fun fk => !lu.contains fk.1 || (st.labels.getD v {}).contains fk.2
-          let ovSync :=
-            (ll.all fun j => match t.nodes.getD j .top with
-              | .atom (.nom _ true) =>
-                match st.nodeOf[j]? with
-                | some r => r == v || (ctx.stNomUsers.getD r #[]).contains v
-                | none => true
-              | _ => true) &&
-            (!ctx.stNoActiveInn.getD v false ||
-              (st.inn.getD v #[]).all fun p => p.2 == v || !isActiveB st crit p.2)
-          let labelsSync := ll.all fun j =>
-            match t.nodes.getD j .top with
-            | .max m s d =>
-              mergeCandidates c ix st v s d != m || (ctx.tightList.getD v #[]).contains (s, d)
-            | .all ρ' g =>
-              if !ctx.affSet.contains ρ' then true
-              else
-                ctx.hasActiveChainAll &&
-                match ctx.auto? with
-                | none => false
-                | some auto =>
-                  let cv := ctx.stCanonArr.getD v v
-                  let q0 := auto.init.getD ρ' 0
-                  let vis := ctx.visByPair.getD (ρ', g) {}
-                  checkArrMemSorted ltPair2 ctx.stChainAlls cv (ρ', g) &&
-                  (!auto.nullable.getD q0 false || (st.labels.getD cv {}).contains g) &&
-                  ((ctx.stIsolated.getD v false && !ctx.stHasNom.getD v false) ||
-                   allStCanonGraphSteps ix st crit ctx cv fun a u' =>
-                     !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
-                     match (auto.step.getD q0 {})[a]? with
-                     | some q' => vis.contains (u', q')
-                     | none => true)
-            | _ => true
-          let predSync := rootOkB c ix st crit v || ctx.stPredSet.contains v
-          predSync && nomSync && isoSync && innSync && ovSync && labelsSync
+      let stNodesOkFn : Unit → Bool := fun _ =>
+        let stNomUsersBig : Std.HashMap Nat (Std.HashSet Nat) :=
+          ctx.stNomUsers.fold (init := {}) fun m r us =>
+            if us.size > 16 then m.insert r (arrayContainsSet us) else m
+        parAllRange4 n fun v =>
+          if !isActiveB st crit v then true
+          else
+            let ll := st.labelList.getD v #[]
+            let nomSync := ctx.stHasNom.getD v false == hasPosNomList c ll
+            let isoSync := !ctx.stIsolated.getD v false ||
+              ((st.out.getD v #[]).isEmpty && (st.inn.getD v #[]).isEmpty && (st.loops.getD v {}).isEmpty)
+            let innSync := (st.inn.getD v #[]).all fun p =>
+              decide (p.2 < n) &&
+              let lu := st.labels.getD p.2 {}
+              let luAct := isActiveB st crit p.2
+              let luLL := st.labelList.getD p.2 #[]
+              (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).all fun r =>
+                ctx.affSet.contains r ||
+                let exR := ctx.existByRole.getD r #[]
+                if exR.isEmpty then true
+                else if luAct && luLL.size < exR.size then
+                  luLL.all fun f => (ctx.existByRoleFiller.getD (r, f) #[]).all (st.labels.getD v {}).contains
+                else
+                  exR.all fun fk => !lu.contains fk.1 || (st.labels.getD v {}).contains fk.2
+            let ovSync :=
+              (ll.all fun j => match t.nodes.getD j .top with
+                | .atom (.nom _ true) =>
+                  match st.nodeOf[j]? with
+                  | some r => r == v || (match stNomUsersBig[r]? with
+                      | some rs => rs.contains v
+                      | none => (ctx.stNomUsers.getD r #[]).contains v)
+                  | none => true
+                | _ => true) &&
+              (!ctx.stNoActiveInn.getD v false ||
+                (st.inn.getD v #[]).all fun p => p.2 == v || !isActiveB st crit p.2)
+            let labelsSync := ll.all fun j =>
+              match t.nodes.getD j .top with
+              | .max m s d =>
+                mergeCandidates c ix st v s d != m || (ctx.tightList.getD v #[]).contains (s, d)
+              | .all ρ' g =>
+                if !ctx.affSet.contains ρ' then true
+                else
+                  ctx.hasActiveChainAll &&
+                  match ctx.auto? with
+                  | none => false
+                  | some auto =>
+                    let cv := ctx.stCanonArr.getD v v
+                    let q0 := auto.init.getD ρ' 0
+                    let vis := ctx.visByPair.getD (ρ', g) {}
+                    checkArrMemSorted ltPair2 ctx.stChainAlls cv (ρ', g) &&
+                    (!auto.nullable.getD q0 false || (st.labels.getD cv {}).contains g) &&
+                    ((ctx.stIsolated.getD v false && !ctx.stHasNom.getD v false) ||
+                     allStCanonGraphSteps ix st crit ctx cv fun a u' =>
+                       !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
+                       match (auto.step.getD q0 {})[a]? with
+                       | some q' => vis.contains (u', q')
+                       | none => true)
+              | _ => true
+            let predSync := rootOkB c ix st crit v || ctx.stPredSet.contains v
+            predSync && nomSync && isoSync && innSync && ovSync && labelsSync
       -- Forward-closure verification of `ctx.visByPair` (when `hasActiveChainAll = true`).
       let visOk :=
         if !ctx.hasActiveChainAll then allHashMap ctx.visByPair fun _ _ => false
@@ -910,7 +917,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
             allHashSet fs fun f =>
               (ctx.initToChainAntesF.getD (vq.2, f) #[]).all (st.labels.getD vq.1 {}).contains
           reachOk && accMapOk && initMapOk && revStepOk && witBaseOk && witStepOk && witInitOk
-      stNomCanonOk && stNodesOk && visOk && ceOk
+      parAnd2 large (fun _ => stNomCanonOk && stNodesOkFn ()) fun _ => visOk && ceOk
     parAnd2 large checkMeta checkNodesAndChains
 
 theorem certLocalCertCtx_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
@@ -920,7 +927,7 @@ theorem certLocalCertCtx_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
   unfold certLocalCertCtx at h
   simp only [parAnd2_eq, Bool.and_eq_true] at h
   obtain ⟨hsatOk, ⟨⟨⟨⟨⟨⟨⟨⟨⟨hposOk, haffOk⟩, hautoOk⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩,
-    ⟨⟨⟨hstNomCanonOk, _⟩, hvisOk⟩, _⟩⟩ := h
+    ⟨⟨hstNomCanonOk, _⟩, ⟨hvisOk, _⟩⟩⟩ := h
   have hautoCert : ∀ auto, ctx.auto? = some auto → RoleAutoCert c auto := by
     intro auto ha; rw [ha] at hautoOk; exact certifyRoleAuto_sound c auto hautoOk
   have hnomTblOk : ∀ auto, ctx.auto? = some auto →

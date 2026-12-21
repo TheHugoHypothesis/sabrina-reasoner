@@ -1202,9 +1202,13 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
       for (jb, _) in sctx.diffIndByNom.getD j #[] do
         if (st.labels[u]!).contains jb then
           return { st with clashed := true }
-      for k in sctx.st.labelList.getD r #[] do
-        st := st.addLabel c sctx u k
-        if st.clashed then return st
+      -- When `origNodeOf[j]? = some r` (`r < origNodeCount`), Step 1 (or `initRootNode`)
+      -- already ensured `sctx.st.labelList[r] ⊆ st.labels[u]`.
+      let alreadyLoaded := sctx.origNodeOf[j]? == some r && r < sctx.origNodeCount
+      if !alreadyLoaded then
+        for k in sctx.st.labelList.getD r #[] do
+          st := st.addLabel c sctx u k
+          if st.clashed then return st
       for ρ in sctx.st.loops.getD r {} do
         st := st.addLoop sctx u ρ
         if st.clashed then return st

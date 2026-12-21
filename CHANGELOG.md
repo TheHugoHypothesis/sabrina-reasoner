@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+- **Verified `P-ABS2` binary absorption preprocessor (`9488404`, `91b0bf4`):** added `Frontend/Preprocess/BinaryAbsorption.lean` wired into `CoupledClassifier.lean` behind `Strategy.useBinaryAbsorption` (default `false`; `Coupled` already indexes binary `.conj` natively).
+- **`--update-baselines` mode for `scripts/regression_gate.py` (`e8c8324`):** refreshes canary baselines and updates `scripts/regression_baselines.json`.
+- **`--count-only` option for `sabrina-dev parse` (`2f1cd4b`):** runs the full parse + `OWLMapping` pipeline and prints counts instead of rendering/deduplicating/sorting every axiom string.
+
+### Changed
+
+- **Incremental critical-ABox setup and live `SatState` warm-starting (`ee7143e`, `d06d349`):**
+  - `buildCritABoxModel` now extends `ban`, `critNomRoot`, and `sDist` incrementally when `roots` grows (only BFS-ing and allocating newly added roots, reusing `sDist` with RC=1 when no edge hits a newly banned `.satNode`), drops the duplicate unpropagated `s` copy during seeding, and tracks `rootLocal` for exact `nomOverrides` fallbacks.
+  - `seedCritNomEdges` now passes `runChainPass := false` to `propagate` (matching `searchSatStep`, which flushes chains before returning `.sat`), and skips empty-`inn` nodes in the inverse `.max` loop.
+  - Added `SatRawRes` / `SatStepRes.satCrit` / `SatCritRes` and `searchSatAuxRaw` / `searchSatAuxCrit` so intermediate critical-ABox rounds keep the live `SatState` without converting through `LocalGraph` / `dedupNomEdges`, warm-starting round 2+ directly from the previous round's completed state (falling back safely to incremental `sDist` if any edge hits `newBan`, clashes, or hits `incomplete`).
+  - `ore_ont_8480`: round 2 `init_s` + `seed_dist` + `round` dropped from ~1,880 ms (after `ee7143e`) to **14 ms** (`warm_s` 0 ms, `warm_round` 14 ms), total **11.57 s** (was 16.88 s); `ore_ont_16315`: 50.37 s → **32.49 s**; `ore_ont_3087`: `seed_dist` > 11.5 s → 5.58 s and 60 s peak RSS 21,445 MiB → **5,740 MiB**; `ore_ont_7557`: 60 s peak RSS 24,669 MiB → **5,268 MiB**. Full benchmark (`2026-12-20-ee7143e-full-1937`, non-PGO default build, 63 known timeouts carried over): **1,869/1,936 decided** (**1,856/1,920 ORE = 96.67%**, 1,854 Lean-verified), summed wall time **2,866.7 s → 2,724.7 s (−5.0%)**, SABRINA faster than Konclude on **603/1,863** (up from 560; geomean 0.72× → **0.77×**). All 54 `subsumption_count` differences match `unsatisfiable_count * class_count` from `0250c18`.
+
+### Fixed
+
+- **Long `xml:base` repeated many times in RDF/XML (`8b5decd`):** cached relative-IRI resolutions per `xml:base` scope in both RDF/XML readers (`XMLParser.lean`, `StreamingXML/Primitives.lean`, `StreamingXML/DirectDecoders.lean`) and charged them against `iriExpansionBudget`, fixing the nightly round-trip failures from `2026-12-19`.
+- **Parser fuzzing OOM on `sabrina-dev parse` output rendering (`2f1cd4b`):** nightly run `50608153585` hit 2,319 MiB SIGKILL on a 3.1 MB mutated RDF/XML input (10k distinct `ex:pN` attributes × 3 MB `rdf:about`) because `canonicalLines` materialized ~30 GB of flat Functional-Style Syntax strings for `stdout=DEVNULL`. `fuzz.py` now passes `--count-only`, dropping the reproducers to **33.5 MiB** (`fast`) and **162.1 MiB** (`reference`) in ~3.2 s.
+
 ## v1.4.12 (2026-12-19)
 
 ### Added

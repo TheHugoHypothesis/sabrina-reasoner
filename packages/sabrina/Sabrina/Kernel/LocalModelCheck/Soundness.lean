@@ -26,7 +26,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
   simp only [parAnd2_eq, Bool.and_eq_true] at hctx
   obtain ⟨_hsatOk,
     ⟨⟨⟨⟨⟨⟨⟨⟨⟨hposOk, haffOk⟩, hautoOk⟩, htopOk⟩, hnonSimpleOk⟩, htoldOk⟩, hposMapsOk⟩, hselfMapOk⟩, hunsupOk⟩, hcharsOk⟩,
-    ⟨⟨⟨hstNomCanonOk, hstNodesOk⟩, hvisOk⟩, hceOk⟩⟩ := hctx
+    ⟨⟨hstNomCanonOk, hstNodesOk⟩, ⟨hvisOk, hceOk⟩⟩⟩ := hctx
   obtain ⟨htopOk1, hdualOk⟩ := htopOk
   have htopEq : ctx.topOpt = c.table.lookup .top := beq_iff_eq.mp htopOk1
   have hdualEq : ∀ k, k < c.table.concepts.size → ctx.dualOf.getD k none = c.table.lookup (c.concept k).dual :=
@@ -249,7 +249,48 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       have h1 := array_all_sound hnomRef j hj
       rw [hnd] at h1; dsimp only at h1; rw [hno] at h1; dsimp only at h1
       rw [beq_eq_false_iff_ne.mpr hne, Bool.false_or] at h1
-      exact mem_of_contains_array h1
+      split at h1
+      · next rs hrs =>
+        have hinv : ∀ (m : Std.HashMap Nat (Std.HashSet Nat)),
+            (∀ k s, m[k]? = some s → ∀ x ∈ s, x ∈ (ctx.stNomUsers.getD k #[]).toList) →
+            ∀ k s, (ctx.stNomUsers.fold (init := m) fun m r us =>
+              if us.size > 16 then m.insert r (arrayContainsSet us) else m)[k]? = some s →
+            ∀ x ∈ s, x ∈ (ctx.stNomUsers.getD k #[]).toList := by
+          intro m hm
+          rw [Std.HashMap.fold_eq_foldl_toList]
+          have hstep : ∀ (xs : List (Nat × Array Nat)) (acc : Std.HashMap Nat (Std.HashSet Nat)),
+              (∀ p ∈ xs, p.2 = ctx.stNomUsers.getD p.1 #[]) →
+              (∀ k s, acc[k]? = some s → ∀ x ∈ s, x ∈ (ctx.stNomUsers.getD k #[]).toList) →
+              ∀ k s, (xs.foldl (fun m p => if p.2.size > 16 then m.insert p.1 (arrayContainsSet p.2) else m) acc)[k]? = some s →
+              ∀ x ∈ s, x ∈ (ctx.stNomUsers.getD k #[]).toList := by
+            intro xs
+            induction xs with
+            | nil => intro acc _ hacc; exact hacc
+            | cons p ps ih =>
+              intro acc hps hacc
+              apply ih
+              · intro q hq; exact hps q (List.mem_cons_of_mem _ hq)
+              · intro k s hk x hx
+                dsimp only at hk
+                split at hk
+                · by_cases hkp : p.1 = k
+                  · subst hkp
+                    rw [Std.HashMap.getElem?_insert_self] at hk
+                    cases hk
+                    have := mem_of_arrayContainsSet (Std.HashSet.contains_iff_mem.mpr hx)
+                    rw [hps p (List.mem_cons_self ..)] at this
+                    exact this
+                  · rw [Std.HashMap.getElem?_insert, if_neg (by simpa using hkp)] at hk
+                    exact hacc k s hk x hx
+                · exact hacc k s hk x hx
+          apply hstep
+          · intro p hp
+            have hget : ctx.stNomUsers[p.1]? = some p.2 :=
+              Std.HashMap.mem_toList_iff_getElem?_eq_some.mp hp
+            simp [Std.HashMap.getD_eq_getD_getElem?, hget]
+          · exact hm
+        exact hinv {} (by intro k s hk; simp at hk) r rs hrs v (Std.HashSet.contains_iff_mem.mp h1)
+      · exact mem_of_contains_array h1
     · intro hni
       rw [hni, Bool.not_true, Bool.false_or] at hnoInn
       intro pair hp

@@ -582,9 +582,43 @@ private def coupledSharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Re
 /-- Graft an ABox local model onto `(res.state, res.critical)` and certify the whole state. -/
 private def coupledCertifyABoxGraft (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (g : LocalGraph) (baseCtx? : Option LocalCertCtx := none) : Option (State × Array Bool × LocalCertCtx) :=
-  let (st1, crit1) := graftStateWithNodeOf res.state res.critical g
-  let ctx1 := buildLocalCertCtx core ix st1 crit1 baseCtx?
-  if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1) else none
+  let (st1, crit1) := Observability.timed "coupled.graft.state"
+    (fun _ => graftStateWithNodeOf res.state res.critical g)
+  let ctx1 := Observability.timed "coupled.graft.build_ctx"
+    (fun _ => buildLocalCertCtx core ix st1 crit1 baseCtx?)
+  if Observability.timed "coupled.graft.cert_ctx"
+      (fun _ => certLocalCertCtx core ix st1 crit1 ctx1) then
+    some (st1, crit1, ctx1)
+  else none
+
+private theorem coupledCertifyABoxGraft_eq (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (g : LocalGraph) (baseCtx? : Option LocalCertCtx) :
+    coupledCertifyABoxGraft core ix res g baseCtx? =
+      let (st1, crit1) := graftStateWithNodeOf res.state res.critical g
+      let ctx1 := buildLocalCertCtx core ix st1 crit1 baseCtx?
+      if certLocalCertCtx core ix st1 crit1 ctx1 then some (st1, crit1, ctx1) else none := by
+  unfold coupledCertifyABoxGraft
+  have h1 : Observability.timed "coupled.graft.state"
+      (fun _ => graftStateWithNodeOf res.state res.critical g) =
+      graftStateWithNodeOf res.state res.critical g := Observability.timed_eq ..
+  rw [h1]
+  have h2 : Observability.timed "coupled.graft.build_ctx"
+      (fun _ => buildLocalCertCtx core ix (graftStateWithNodeOf res.state res.critical g).1
+        (graftStateWithNodeOf res.state res.critical g).2 baseCtx?) =
+      buildLocalCertCtx core ix (graftStateWithNodeOf res.state res.critical g).1
+        (graftStateWithNodeOf res.state res.critical g).2 baseCtx? := Observability.timed_eq ..
+  dsimp only
+  rw [h2]
+  have h3 : Observability.timed "coupled.graft.cert_ctx"
+      (fun _ => certLocalCertCtx core ix (graftStateWithNodeOf res.state res.critical g).1
+        (graftStateWithNodeOf res.state res.critical g).2
+        (buildLocalCertCtx core ix (graftStateWithNodeOf res.state res.critical g).1
+          (graftStateWithNodeOf res.state res.critical g).2 baseCtx?)) =
+      certLocalCertCtx core ix (graftStateWithNodeOf res.state res.critical g).1
+        (graftStateWithNodeOf res.state res.critical g).2
+        (buildLocalCertCtx core ix (graftStateWithNodeOf res.state res.critical g).1
+          (graftStateWithNodeOf res.state res.critical g).2 baseCtx?) := Observability.timed_eq ..
+  rw [h3]
 
 /-- Untrusted helper: given a class `a` that failed `solveOneClassCoupled`, identify the first
     failing premise list (`#[idxA]` or `#[idxA, idxNotB]`) to seed an alternate grafted ABox base. -/
@@ -799,14 +833,17 @@ private def coupledTryABoxRefute (core : CoreTBox p) (ix : CoreTBox.Index) (res 
   return none
 
 /-- Fast critical-ABox base attempt: parallel critical-nominal shared local model seeds.
-    Skipped only on extreme label graphs (`> 10M` labels), where `buildSharedLocalModel`
-    is much slower than `buildCritABoxModel`. -/
+    Skipped when the critical ABox is large (`critCount > 512`, matching `sabrina-dev critabox`)
+    or on extreme label graphs (`> 10M` labels), where unseeded `buildSharedLocalModel` fails to
+    cover the critical nominals and `buildCritABoxModel` handles them directly. -/
 private def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
     Option (State × Array Bool × LocalCertCtx) :=
+  let critCount := res.critical.foldl (fun n b => if b then n + 1 else n) 0
   let totalLabels := res.state.labelList.foldl (fun n ll => n + ll.size) 0
   if res.state.labels.size == res.state.rep.size &&
      res.state.labelList.size == res.state.rep.size &&
+     critCount ≤ 512 &&
      totalLabels ≤ 10_000_000 then
     let graphs := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
       mapParallel numWorkers (fun seed => buildSharedLocalModel core sctx0 seed true)
@@ -2368,7 +2405,7 @@ private theorem coupledRetryAltBases_spec {p : Problem}
               dsimp only
               have hcgSpec : certLocalCertCtx core core.index st2 crit2 ctx2 = true ∧
                   ∀ v < res.state.rep.size, st2.labelList.getD v #[] = res.state.labelList.getD v #[] := by
-                unfold coupledCertifyABoxGraft at hcg
+                rw [coupledCertifyABoxGraft_eq] at hcg
                 dsimp only at hcg
                 cases hchk : certLocalCertCtx core core.index
                     (graftStateWithNodeOf res.state res.critical g2).1
@@ -2590,7 +2627,7 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
       certLocalCertCtx core core.index tup.1 tup.2.1 tup.2.2 = true ∧
       ∀ v < res.state.rep.size, tup.1.labelList.getD v #[] = res.state.labelList.getD v #[] := by
     intro g baseCtx? tup hllS hEq
-    unfold coupledCertifyABoxGraft at hEq
+    rw [coupledCertifyABoxGraft_eq] at hEq
     dsimp only at hEq
     cases hchk : certLocalCertCtx core core.index
         (graftStateWithNodeOf res.state res.critical g).1
@@ -2611,12 +2648,13 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
     simp only [mapParallel_eq, Observability.timed] at hEq
     cases hsz : (res.state.labels.size == res.state.rep.size &&
         res.state.labelList.size == res.state.rep.size &&
+        decide (res.critical.foldl (fun n b => if b then n + 1 else n) 0 ≤ 512) &&
         decide (res.state.labelList.foldl (fun n ll => n + ll.size) 0 ≤ 10_000_000)) with
     | false => rw [hsz] at hEq; simp at hEq
     | true =>
       rw [hsz] at hEq; simp only [↓reduceIte] at hEq
       have hllS : res.state.labelList.size = res.state.rep.size :=
-        beq_iff_eq.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hsz).1).2
+        beq_iff_eq.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hsz).1).1).2
       obtain ⟨elem, hmem, hid⟩ := List.exists_of_findSome?_eq_some hEq
       obtain ⟨seed, _, rfl⟩ := List.mem_map.mp hmem
       obtain ⟨g, _, hg⟩ := Option.bind_eq_some_iff.mp hid
