@@ -486,94 +486,128 @@ inductive FactReason where
   | crRefl (axIdx : Nat)
   deriving DecidableEq, Repr, Inhabited
 
-@[inline] private def arrBinSearchNat (arr : Array Nat) (k : Nat) : Option Nat :=
-  let rec go (lo hi fuel : Nat) : Option Nat :=
-    match fuel with
-    | 0 => none
-    | f + 1 =>
-      if lo < hi then
-        let mid := (lo + hi) / 2
-        match arr[mid]? with
-        | none => none
-        | some v =>
-          if v == k then some mid
-          else if v < k then go (mid + 1) hi f
-          else go lo mid f
-      else none
-  go 0 arr.size arr.size
+private theorem usize_mid_props {lo hi : USize} (hlo : lo.toNat < hi.toNat) :
+    let mid := lo + ((hi - lo) >>> 1)
+    lo.toNat ≤ mid.toNat ∧ mid.toNat < hi.toNat ∧ (mid + 1).toNat = mid.toNat + 1 := by
+  have hnb : 1 % System.Platform.numBits = 1 := by
+    rcases System.Platform.numBits_eq with h | h <;> simp [h]
+  have hdiff : (hi - lo).toNat = hi.toNat - lo.toNat :=
+    USize.toNat_sub_of_le hi lo (USize.le_iff_toNat_le.mpr (Nat.le_of_lt hlo))
+  have hsh : ((hi - lo) >>> 1).toNat = (hi.toNat - lo.toNat) / 2 := by
+    rw [USize.toNat_shiftRight]
+    have h1 : (1 : USize).toNat % System.Platform.numBits = 1 := by simpa using hnb
+    rw [h1, hdiff, Nat.shiftRight_eq_div_pow]
+  have hhi_lt : hi.toNat < 2 ^ System.Platform.numBits := hi.toNat_lt_size
+  have hmid : (lo + ((hi - lo) >>> 1)).toNat = lo.toNat + (hi.toNat - lo.toNat) / 2 := by
+    rw [USize.toNat_add, hsh, Nat.mod_eq_of_lt (by omega)]
+  have hstep : (lo + ((hi - lo) >>> 1) + 1).toNat = (lo + ((hi - lo) >>> 1)).toNat + 1 := by
+    have : (lo + ((hi - lo) >>> 1)).toNat + (1 : USize).toNat < 2 ^ System.Platform.numBits := by
+      simp only [USize.toNat_one]; omega
+    rw [USize.toNat_add, Nat.mod_eq_of_lt this]; simp
+  exact ⟨by omega, by omega, hstep⟩
 
-private theorem arrBinSearchNat_go_sound (arr : Array Nat) (k : Nat) :
-    ∀ fuel lo hi pos, arrBinSearchNat.go arr k lo hi fuel = some pos → arr[pos]? = some k := by
-  intro fuel
-  induction fuel with
-  | zero => intro lo hi pos h; simp [arrBinSearchNat.go] at h
-  | succ f ih =>
-    intro lo hi pos h
-    simp only [arrBinSearchNat.go] at h
+@[inline] private def arrBinSearchNatGo (arr : Array Nat) (k : Nat) (lo hi : USize)
+    (hhi : hi.toNat ≤ arr.size) : Option Nat :=
+  if hlt : lo < hi then
+    let mid := lo + ((hi - lo) >>> 1)
+    have hp := usize_mid_props (USize.lt_iff_toNat_lt.mp hlt)
+    have hmid : mid.toNat < arr.size := Nat.lt_of_lt_of_le hp.2.1 hhi
+    let v := arr.uget mid hmid
+    if v == k then some mid.toNat
+    else if v < k then
+      arrBinSearchNatGo arr k (mid + 1) hi hhi
+    else
+      arrBinSearchNatGo arr k lo mid (Nat.le_trans (Nat.le_of_lt hp.2.1) hhi)
+  else none
+termination_by hi.toNat - lo.toNat
+decreasing_by
+  · have := hp.2.2; have := hp.1; have := hp.2.1; omega
+  · have := hp.2.1; omega
+
+@[inline] private def arrBinSearchNat (arr : Array Nat) (k : Nat) : Option Nat :=
+  arrBinSearchNatGo arr k 0 arr.usize (by simpa [Array.usize] using Nat.mod_le arr.size _)
+
+private theorem arrBinSearchNatGo_sound (arr : Array Nat) (k : Nat) (lo hi : USize)
+    (hhi : hi.toNat ≤ arr.size) {pos : Nat}
+    (h : arrBinSearchNatGo arr k lo hi hhi = some pos) : arr[pos]? = some k := by
+  unfold arrBinSearchNatGo at h
+  split at h
+  · rename_i hlt
+    have hp := usize_mid_props (USize.lt_iff_toNat_lt.mp hlt)
+    dsimp only at h
     split at h
-    · cases hm : arr[(lo + hi) / 2]? with
-      | none => rw [hm] at h; cases h
-      | some v =>
-        rw [hm] at h
-        by_cases heq : (v == k) = true
-        · simp only [heq, ↓reduceIte, Option.some.injEq] at h
-          subst h
-          rwa [beq_iff_eq.mp heq] at hm
-        · simp only [heq, Bool.false_eq_true, ↓reduceIte] at h
-          split at h
-          · exact ih _ _ _ h
-          · exact ih _ _ _ h
-    · cases h
+    · rename_i heq
+      simp only [Option.some.injEq] at h
+      subst h
+      have hpos : (lo + (hi - lo) >>> 1).toNat < arr.size := Nat.lt_of_lt_of_le hp.2.1 hhi
+      rw [Array.getElem?_eq_getElem hpos]
+      simp only [Option.some.injEq]
+      simpa [Array.uget] using beq_iff_eq.mp heq
+    · split at h
+      · exact arrBinSearchNatGo_sound arr k _ hi hhi h
+      · exact arrBinSearchNatGo_sound arr k lo _ _ h
+  · cases h
+termination_by hi.toNat - lo.toNat
+decreasing_by
+  · have := hp.2.2; have := hp.1; have := hp.2.1; omega
+  · have := hp.2.1; omega
 
 private theorem arrBinSearchNat_sound {arr : Array Nat} {k pos : Nat}
     (h : arrBinSearchNat arr k = some pos) : arr[pos]? = some k :=
-  arrBinSearchNat_go_sound arr k arr.size 0 arr.size pos h
+  arrBinSearchNatGo_sound arr k 0 arr.usize (by simpa [Array.usize] using Nat.mod_le arr.size _) h
 
 @[inline] private def ltPair (a b : Nat × Nat) : Bool :=
   a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)
 
-@[inline] private def arrBinSearchPair (arr : Array (Nat × Nat)) (k : Nat × Nat) : Option Nat :=
-  let rec go (lo hi fuel : Nat) : Option Nat :=
-    match fuel with
-    | 0 => none
-    | f + 1 =>
-      if lo < hi then
-        let mid := (lo + hi) / 2
-        match arr[mid]? with
-        | none => none
-        | some v =>
-          if v == k then some mid
-          else if ltPair v k then go (mid + 1) hi f
-          else go lo mid f
-      else none
-  go 0 arr.size arr.size
+@[inline] private def arrBinSearchPairGo (arr : Array (Nat × Nat)) (k : Nat × Nat) (lo hi : USize)
+    (hhi : hi.toNat ≤ arr.size) : Option Nat :=
+  if hlt : lo < hi then
+    let mid := lo + ((hi - lo) >>> 1)
+    have hp := usize_mid_props (USize.lt_iff_toNat_lt.mp hlt)
+    have hmid : mid.toNat < arr.size := Nat.lt_of_lt_of_le hp.2.1 hhi
+    let v := arr.uget mid hmid
+    if v == k then some mid.toNat
+    else if ltPair v k then
+      arrBinSearchPairGo arr k (mid + 1) hi hhi
+    else
+      arrBinSearchPairGo arr k lo mid (Nat.le_trans (Nat.le_of_lt hp.2.1) hhi)
+  else none
+termination_by hi.toNat - lo.toNat
+decreasing_by
+  · have := hp.2.2; have := hp.1; have := hp.2.1; omega
+  · have := hp.2.1; omega
 
-private theorem arrBinSearchPair_go_sound (arr : Array (Nat × Nat)) (k : Nat × Nat) :
-    ∀ fuel lo hi pos, arrBinSearchPair.go arr k lo hi fuel = some pos → arr[pos]? = some k := by
-  intro fuel
-  induction fuel with
-  | zero => intro lo hi pos h; simp [arrBinSearchPair.go] at h
-  | succ f ih =>
-    intro lo hi pos h
-    simp only [arrBinSearchPair.go] at h
+@[inline] private def arrBinSearchPair (arr : Array (Nat × Nat)) (k : Nat × Nat) : Option Nat :=
+  arrBinSearchPairGo arr k 0 arr.usize (by simpa [Array.usize] using Nat.mod_le arr.size _)
+
+private theorem arrBinSearchPairGo_sound (arr : Array (Nat × Nat)) (k : Nat × Nat) (lo hi : USize)
+    (hhi : hi.toNat ≤ arr.size) {pos : Nat}
+    (h : arrBinSearchPairGo arr k lo hi hhi = some pos) : arr[pos]? = some k := by
+  unfold arrBinSearchPairGo at h
+  split at h
+  · rename_i hlt
+    have hp := usize_mid_props (USize.lt_iff_toNat_lt.mp hlt)
+    dsimp only at h
     split at h
-    · cases hm : arr[(lo + hi) / 2]? with
-      | none => rw [hm] at h; cases h
-      | some v =>
-        rw [hm] at h
-        by_cases heq : (v == k) = true
-        · simp only [heq, ↓reduceIte, Option.some.injEq] at h
-          subst h
-          rwa [beq_iff_eq.mp heq] at hm
-        · simp only [heq, Bool.false_eq_true, ↓reduceIte] at h
-          split at h
-          · exact ih _ _ _ h
-          · exact ih _ _ _ h
-    · cases h
+    · rename_i heq
+      simp only [Option.some.injEq] at h
+      subst h
+      have hpos : (lo + (hi - lo) >>> 1).toNat < arr.size := Nat.lt_of_lt_of_le hp.2.1 hhi
+      rw [Array.getElem?_eq_getElem hpos]
+      simp only [Option.some.injEq]
+      simpa [Array.uget] using beq_iff_eq.mp heq
+    · split at h
+      · exact arrBinSearchPairGo_sound arr k _ hi hhi h
+      · exact arrBinSearchPairGo_sound arr k lo _ _ h
+  · cases h
+termination_by hi.toNat - lo.toNat
+decreasing_by
+  · have := hp.2.2; have := hp.1; have := hp.2.1; omega
+  · have := hp.2.1; omega
 
 private theorem arrBinSearchPair_sound {arr : Array (Nat × Nat)} {k : Nat × Nat} {pos : Nat}
     (h : arrBinSearchPair arr k = some pos) : arr[pos]? = some k :=
-  arrBinSearchPair_go_sound arr k arr.size 0 arr.size pos h
+  arrBinSearchPairGo_sound arr k 0 arr.usize (by simpa [Array.usize] using Nat.mod_le arr.size _) h
 
 /-- Certified saturated completion state indexed by context `x < numClasses`.
     Uses flat sorted key arrays + parallel witness arrays to avoid per-class `HashMap`
@@ -763,6 +797,97 @@ private def drainLocalCtx (idx : ELRuleIndex) (canPack : Bool) (cw0 : CtxWork) (
         cw := cw'; cm := cm'
   return (cw, cm)
 
+@[inline] private def propCR4 (idx : ELRuleIndex) (ySnap : CtxWork) (r y rkRel : Nat)
+    (ai ySubHi : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : ai < ySubHi then
+    let a := ySnap.subKeys[ai]!
+    let bs := idx.existLByA[a]!
+    let (cw', cm') :=
+      if bs.isEmpty then (cw, cm)
+      else
+        let rkA := (ySnap.subWits[ai]!).1
+        bs.foldl (init := (cw, cm)) fun (accW, accM) (r', b, axIdx) =>
+          if r' == r then subTryInsert accW accM b (max rkRel rkA + 1, .cr4 r y a axIdx)
+          else (accW, accM)
+    propCR4 idx ySnap r y rkRel (ai + 1) ySubHi cw' cm'
+  else (cw, cm)
+termination_by ySubHi - ai
+
+@[inline] private def propCR11 (idx : ELRuleIndex) (nr : Nat)
+    (hasChains useDenseChain canPack : Bool)
+    (chainDense : Array (Array (Nat × Nat)))
+    (chainMap : Std.HashMap UInt64 (Array (Nat × Nat)))
+    (ySnap : CtxWork) (r y rkRel rBase : Nat)
+    (yi yRelHi : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : yi < yRelHi then
+    let (r2, z) := ySnap.relKeys[yi]!
+    let hits : Array (Nat × Nat) :=
+      if useDenseChain then chainDense[rBase + r2]!
+      else if canPack then (chainMap[packRelKey r r2]?).getD #[]
+      else #[]
+    let (cw', cm') :=
+      if !hits.isEmpty then
+        let rk2 := (ySnap.relWits[yi]!).1
+        hits.foldl (init := (cw, cm)) fun (accW, accM) (s, axIdx) =>
+          relTryInsert accW accM canPack s z (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
+      else if !useDenseChain && !canPack then
+        let rk2 := (ySnap.relWits[yi]!).1
+        idx.chainByR1[r]!.foldl (init := (cw, cm)) fun (accW, accM) (r2', s, axIdx) =>
+          if r2' == r2 then
+            relTryInsert accW accM canPack s z (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
+          else (accW, accM)
+      else (cw, cm)
+    propCR11 idx nr hasChains useDenseChain canPack chainDense chainMap
+      ySnap r y rkRel rBase (yi + 1) yRelHi cw' cm'
+  else (cw, cm)
+termination_by yRelHi - yi
+
+@[inline] private def propEdges (idx : ELRuleIndex) (nr chunk : Nat)
+    (hasExistL hasChains useDenseChain canPack : Bool)
+    (chainDense : Array (Array (Nat × Nat)))
+    (chainMap : Std.HashMap UInt64 (Array (Nat × Nat)))
+    (hasChainR1 : Array Bool)
+    (snap : Array (Array CtxWork))
+    (pSub cSub pRel cRel : Array (Array Nat))
+    (cw0 : CtxWork) (xOldRel : Nat)
+    (ei relCnt : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : ei < relCnt then
+    let (r, y) := cw0.relKeys[ei]!
+    let isNewEdge := ei ≥ xOldRel
+    let wy := y / chunk
+    let iy := y - wy * chunk
+    let ySubLo := if isNewEdge then 0 else pSub[wy]![iy]!
+    let ySubHi := cSub[wy]![iy]!
+    let yRelLo := if isNewEdge then 0 else pRel[wy]![iy]!
+    let yRelHi := cRel[wy]![iy]!
+    let hasSubDelta := ySubLo < ySubHi
+    let hasRelDelta := yRelLo < yRelHi
+    let (cw', cm') :=
+      if !(hasSubDelta || hasRelDelta) then (cw, cm)
+      else
+        let ySnap : CtxWork := snap[wy]![iy]!
+        let rkRel := (cw0.relWits[ei]!).1
+        let (cw1, cm1) :=
+          if !hasSubDelta then (cw, cm)
+          else
+            let (cwA, cmA) :=
+              if cw.botRank?.isNone then
+                match ySnap.botRank? with
+                | some rkBot => subTryInsert cw cm 1 (max rkRel rkBot + 1, .cr5 r y)
+                | none => (cw, cm)
+              else (cw, cm)
+            if hasExistL && idx.existLRoles.getD r false then
+              propCR4 idx ySnap r y rkRel ySubLo ySubHi cwA cmA
+            else (cwA, cmA)
+        if hasRelDelta && hasChains && hasChainR1.getD r false then
+          propCR11 idx nr hasChains useDenseChain canPack chainDense chainMap
+            ySnap r y rkRel (r * nr) yRelLo yRelHi cw1 cm1
+        else (cw1, cm1)
+    propEdges idx nr chunk hasExistL hasChains useDenseChain canPack chainDense chainMap
+      hasChainR1 snap pSub cSub pRel cRel cw0 xOldRel (ei + 1) relCnt cw' cm'
+  else (cw, cm)
+termination_by relCnt - ei
+
 /-- Untrusted multi-threaded BSP context-sharded $\mathcal{EL}^{++}$ saturation engine.
     Phase 0 saturates all `numClasses` contexts under local rules (`refl`, `top`,
     `CR1`, `CR2`, `CR3`, `CR10`, `roleRefl`) in parallel across `numWorkers` threads.
@@ -889,68 +1014,13 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
           else
             let relCnt := cw0.relKeys.size
             let xOldRel := pRelW[ix]!
-            let mut cw := cw0
-            let mut cm := maps[ix]!
+            let cw0_cm := maps[ix]!
             maps := maps.set! ix {}
-            let si0 := cw.subKeys.size
-            let ri0 := cw.relKeys.size
-            let mut ei := 0
-            while ei < relCnt do
-              let (r, y) := cw0.relKeys[ei]!
-              let isNewEdge := ei ≥ xOldRel
-              let wy := y / chunk
-              let iy := y - wy * chunk
-              let ySubLo := if isNewEdge then 0 else pSub[wy]![iy]!
-              let ySubHi := cSub[wy]![iy]!
-              let yRelLo := if isNewEdge then 0 else pRel[wy]![iy]!
-              let yRelHi := cRel[wy]![iy]!
-              let hasSubDelta := ySubLo < ySubHi
-              let hasRelDelta := yRelLo < yRelHi
-              if hasSubDelta || hasRelDelta then
-                let ySnap : CtxWork := snap[wy]![iy]!
-                let rkRel := (cw0.relWits[ei]!).1
-                if hasSubDelta then
-                  -- CR5: (r, x, y) + (y, ⊥) → (x, ⊥)
-                  if cw.botRank?.isNone then
-                    if let some rkBot := ySnap.botRank? then
-                      let (cw', cm') := subTryInsert cw cm 1 (max rkRel rkBot + 1, .cr5 r y)
-                      cw := cw'; cm := cm'
-                  -- CR4: (r, x, y) + (y, a) + ∃r.a ⊑ b → (x, b)
-                  if hasExistL && idx.existLRoles.getD r false then
-                    let mut ai := ySubLo
-                    while ai < ySubHi do
-                      let a := ySnap.subKeys[ai]!
-                      let bs := idx.existLByA[a]!
-                      if !bs.isEmpty then
-                        let rkA := (ySnap.subWits[ai]!).1
-                        for (r', b, axIdx) in bs do
-                          if r' == r then
-                            let (cw', cm') := subTryInsert cw cm b (max rkRel rkA + 1, .cr4 r y a axIdx)
-                            cw := cw'; cm := cm'
-                      ai := ai + 1
-                -- CR11: (r1, x, y) + (r2, y, z) + r1 ∘ r2 ⊑ s → (s, x, z)
-                if hasRelDelta && hasChains && hasChainR1.getD r false then
-                  let rBase := r * nr
-                  let mut yi := yRelLo
-                  while yi < yRelHi do
-                    let (r2, z) := ySnap.relKeys[yi]!
-                    let hits : Array (Nat × Nat) :=
-                      if useDenseChain then chainDense[rBase + r2]!
-                      else if canPack then (chainMap[packRelKey r r2]?).getD #[]
-                      else #[]
-                    if !hits.isEmpty then
-                      let rk2 := (ySnap.relWits[yi]!).1
-                      for (s, axIdx) in hits do
-                        let (cw', cm') := relTryInsert cw cm canPack s z (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
-                        cw := cw'; cm := cm'
-                    else if !useDenseChain && !canPack then
-                      let rk2 := (ySnap.relWits[yi]!).1
-                      for (r2', s, axIdx) in idx.chainByR1[r]! do
-                        if r2' == r2 then
-                          let (cw', cm') := relTryInsert cw cm canPack s z (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
-                          cw := cw'; cm := cm'
-                    yi := yi + 1
-              ei := ei + 1
+            let si0 := cw0.subKeys.size
+            let ri0 := cw0.relKeys.size
+            let (cw, cm) := propEdges idx nr chunk hasExistL hasChains useDenseChain canPack
+              chainDense chainMap hasChainR1 snap pSub cSub pRel cRel
+              cw0 xOldRel 0 relCnt cw0 cw0_cm
             if cw.subKeys.size > si0 || cw.relKeys.size > ri0 then
               changed := true
               let (cw1, cm1) := drainLocalCtx idx canPack cw cm si0 ri0
