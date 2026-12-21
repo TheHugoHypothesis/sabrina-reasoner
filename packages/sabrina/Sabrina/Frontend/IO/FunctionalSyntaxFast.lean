@@ -253,6 +253,137 @@ private def defaultPrefixes : PrefixMap := [
 private def xsdStringIRI : IRI := "http://www.w3.org/2001/XMLSchema#string"
 private def rdfPlainLiteralIRI : IRI := "http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral"
 
+/-- Flat open-addressed hash table mapping byte ranges `[start, stop)` of an immutable input
+    `String` directly to canonical interned `IRI`s, avoiding `rawExtract` / `utf8_strlen` /
+    `hash_str` / `malloc` on cache hits. The input `src` is passed per call so it is never
+    stored or refcount-bumped in buckets. Slot `stop == 0` denotes empty (valid token slices
+    always satisfy `start < stop`, hence `stop ≥ 1`). -/
+private structure SlicePool where
+  starts : Array UInt32 := Array.replicate 256 0
+  stops  : Array UInt32 := Array.replicate 256 0
+  /-- Upper 32 bits of FNV-1a hash (unboxed scalar `UInt32` on 64-bit Lean — zero heap alloc). -/
+  hashes : Array UInt32 := Array.replicate 256 0
+  vals   : Array IRI := Array.replicate 256 ""
+  count  : Nat := 0
+
+@[inline] private def fnvHashRangeGo (src : String) (i stop : Nat) (hstop : stop ≤ src.utf8ByteSize)
+    (h : UInt64) : UInt64 :=
+  if hlt : i < stop then
+    let b := (src.getUTF8Byte ⟨i⟩ (Nat.lt_of_lt_of_le hlt hstop)).toUInt64
+    fnvHashRangeGo src (i + 1) stop hstop ((h ^^^ b) * 1099511628211)
+  else h
+termination_by stop - i
+
+@[inline] private def hashRange (src : String) (start stop : Nat) : UInt64 :=
+  if hstop : stop ≤ src.utf8ByteSize then
+    fnvHashRangeGo src start stop hstop 14695981039346656037
+  else 14695981039346656037
+
+/-- Compare byte slices backwards so OWL IRIs with shared namespace prefixes reject on the
+    first byte checked. Uses statically bounded `String.getUTF8Byte` (zero per-byte bounds check,
+    zero `unsafe`). -/
+@[inline] private def sliceEqRevGo (src : String) (a b rem : Nat)
+    (ha : a + rem ≤ src.utf8ByteSize) (hb : b + rem ≤ src.utf8ByteSize) : Bool :=
+  match rem with
+  | 0 => true
+  | r + 1 =>
+    if src.getUTF8Byte ⟨a + r⟩ (Nat.lt_of_lt_of_le (by dsimp; omega) ha) !=
+       src.getUTF8Byte ⟨b + r⟩ (Nat.lt_of_lt_of_le (by dsimp; omega) hb) then false
+    else sliceEqRevGo src a b r (by omega) (by omega)
+
+@[inline] private def sliceEq (src : String) (s1 e1 s2 e2 : Nat) : Bool :=
+  let n := e1 - s1
+  if n != (e2 - s2) then false
+  else if h1 : s1 + n ≤ src.utf8ByteSize then
+    if h2 : s2 + n ≤ src.utf8ByteSize then
+      sliceEqRevGo src s1 s2 n h1 h2
+    else false
+  else false
+
+@[inline] private def slicePoolProbeGet (p : SlicePool) (src : String) (start stop : Nat)
+    (hTag : UInt32) (mask slot fuel : Nat) : Option IRI :=
+  match fuel with
+  | 0 => none
+  | fuel' + 1 =>
+    let stp := (p.stops[slot]!).toNat
+    if stp == 0 then none
+    else if p.hashes[slot]! == hTag && sliceEq src (p.starts[slot]!).toNat stp start stop then
+      some p.vals[slot]!
+    else slicePoolProbeGet p src start stop hTag mask ((slot + 1) &&& mask) fuel'
+
+@[inline] private def SlicePool.get? (p : SlicePool) (src : String) (start stop : Nat) :
+    Option IRI :=
+  let cap := p.stops.size
+  if cap == 0 || stop == 0 then none
+  else
+    let h := hashRange src start stop
+    let hTag := (h >>> 32).toUInt32
+    let mask := cap - 1
+    let slot := h.toNat &&& mask
+    slicePoolProbeGet p src start stop hTag mask slot cap
+
+@[inline] private def slicePoolProbeInsert (starts stops hashes : Array UInt32)
+    (vals : Array IRI) (src : String) (start stop : Nat) (hTag : UInt32) (iri : IRI)
+    (mask slot fuel : Nat) : Array UInt32 × Array UInt32 × Array UInt32 × Array IRI × Bool :=
+  match fuel with
+  | 0 => (starts, stops, hashes, vals, false)
+  | fuel' + 1 =>
+    let stp := (stops[slot]!).toNat
+    if stp == 0 then
+      (starts.set! slot start.toUInt32, stops.set! slot stop.toUInt32,
+       hashes.set! slot hTag, vals.set! slot iri, true)
+    else if hashes[slot]! == hTag && sliceEq src (starts[slot]!).toNat stp start stop then
+      (starts, stops, hashes, vals.set! slot iri, false)
+    else
+      slicePoolProbeInsert starts stops hashes vals src start stop hTag iri mask
+        ((slot + 1) &&& mask) fuel'
+
+private def slicePoolRehashGo (oldStarts oldStops oldHashes : Array UInt32)
+    (oldVals : Array IRI) (src : String) (newMask i oldCap : Nat)
+    (starts stops hashes : Array UInt32) (vals : Array IRI) :
+    Array UInt32 × Array UInt32 × Array UInt32 × Array IRI :=
+  if _ : i < oldCap then
+    let stp := (oldStops[i]!).toNat
+    if stp == 0 then
+      slicePoolRehashGo oldStarts oldStops oldHashes oldVals src newMask (i + 1) oldCap
+        starts stops hashes vals
+    else
+      let strt := (oldStarts[i]!).toNat
+      let hTag := oldHashes[i]!
+      let iri := oldVals[i]!
+      let slot := (hashRange src strt stp).toNat &&& newMask
+      let (starts', stops', hashes', vals', _) :=
+        slicePoolProbeInsert starts stops hashes vals src strt stp hTag iri newMask slot (newMask + 1)
+      slicePoolRehashGo oldStarts oldStops oldHashes oldVals src newMask (i + 1) oldCap
+        starts' stops' hashes' vals'
+  else (starts, stops, hashes, vals)
+termination_by oldCap - i
+
+private def SlicePool.insertNew (p : SlicePool) (src : String) (start stop : Nat) (iri : IRI) :
+    SlicePool :=
+  if stop == 0 || stop ≥ 4294967296 then p
+  else
+    let { starts, stops, hashes, vals, count } := p
+    let cap := stops.size
+    let (starts, stops, hashes, vals, cap) :=
+      if cap == 0 then
+        (Array.replicate 256 (0 : UInt32), Array.replicate 256 (0 : UInt32),
+         Array.replicate 256 (0 : UInt32), Array.replicate 256 "", 256)
+      else if (count + 1) * 4 ≥ cap * 3 then
+        let newCap := cap * 2
+        let (ns, ne, nh, nv) := slicePoolRehashGo starts stops hashes vals src (newCap - 1) 0 cap
+          (Array.replicate newCap 0) (Array.replicate newCap 0)
+          (Array.replicate newCap 0) (Array.replicate newCap "")
+        (ns, ne, nh, nv, newCap)
+      else (starts, stops, hashes, vals, cap)
+    let h := hashRange src start stop
+    let hTag := (h >>> 32).toUInt32
+    let mask := cap - 1
+    let slot := h.toNat &&& mask
+    let (starts, stops, hashes, vals, added) :=
+      slicePoolProbeInsert starts stops hashes vals src start stop hTag iri mask slot cap
+    { starts, stops, hashes, vals, count := if added then count + 1 else count }
+
 private structure ParseState where
   pos : Nat := 0
   peeked : Option TokSlice := none
@@ -260,6 +391,8 @@ private structure ParseState where
   prefixIndex : Std.HashMap String IRI := {}
   expanded : Std.HashMap String IRI := {}
   iriPool : Std.HashMap String IRI := {}
+  iriSlicePool : SlicePool := {}
+  expandedSlice : SlicePool := {}
   /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
   iriBudget : Nat := iriExpansionBudget 0
   docId : String := "doc:0"
@@ -313,14 +446,31 @@ private abbrev Parser (α : Type) := ReaderT String (ReaderT Nat (StateT ParseSt
   | .ok (some tok, st) =>
     .ok (tok.kind == .ident && !tok.hasEsc && rangeEqLit src tok.start tok.stop kw, st)
 
-@[inline] private def internSlice (tok : TokSlice) : Parser IRI := fun src _ st =>
-  let raw := rawExtract src tok.start tok.stop
-  match st.iriPool.get? raw with
-  | some interned => .ok (interned, st)
-  | none =>
-    let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, docId } := st
-    let iriPool := iriPool.insert raw raw
-    .ok (raw, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, docId })
+@[inline] private def internSlice (tok : TokSlice) : Parser IRI := fun src len st =>
+  if len < 4294967296 && tok.stop > 0 then
+    match st.iriSlicePool.get? src tok.start tok.stop with
+    | some interned => .ok (interned, st)
+    | none =>
+      let raw := rawExtract src tok.start tok.stop
+      let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+            expandedSlice, iriBudget, docId } := st
+      let (iri, iriPool) :=
+        match iriPool.get? raw with
+        | some interned => (interned, iriPool)
+        | none => (raw, iriPool.insert raw raw)
+      let iriSlicePool := iriSlicePool.insertNew src tok.start tok.stop iri
+      .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+                  expandedSlice, iriBudget, docId })
+  else
+    let raw := rawExtract src tok.start tok.stop
+    match st.iriPool.get? raw with
+    | some interned => .ok (interned, st)
+    | none =>
+      let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+            expandedSlice, iriBudget, docId } := st
+      let iriPool := iriPool.insert raw raw
+      .ok (raw, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+                  expandedSlice, iriBudget, docId })
 
 private def splitPrefixFast (s : String) : Option (String × String) := Id.run do
   let n := s.utf8ByteSize
@@ -331,28 +481,64 @@ private def splitPrefixFast (s : String) : Option (String × String) := Id.run d
     i := i + 1
   return none
 
-private def expandIRITok (tok : TokSlice) : Parser IRI := fun src _ st =>
-  let s := decodeIdent src tok
-  match st.expanded.get? s with
-  | some iri => .ok (iri, st)
-  | none =>
-    match splitPrefixFast s with
-    | some (pfx, loc) =>
-      match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
-      | some base =>
-        let raw := base ++ loc
-        let k := raw.utf8ByteSize
-        if k > st.iriBudget then .error iriExpansionError else
-        let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, docId } := st
-        let iriBudget := iriBudget - k
-        let (iri, iriPool) :=
-          match iriPool.get? raw with
-          | some interned => (interned, iriPool)
-          | none => (raw, iriPool.insert raw raw)
-        let expanded := expanded.insert s iri
-        .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriBudget, docId })
-      | none => .error s!"undeclared prefix '{pfx}:' in '{s}'"
-    | none => .error s!"expected <IRI> or prefixed name, got '{s}'"
+private def expandIRITok (tok : TokSlice) : Parser IRI := fun src len st =>
+  if len < 4294967296 && tok.stop > 0 then
+    match st.expandedSlice.get? src tok.start tok.stop with
+    | some iri => .ok (iri, st)
+    | none =>
+      let s := decodeIdent src tok
+      match st.expanded.get? s with
+      | some iri =>
+        let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+              expandedSlice, iriBudget, docId } := st
+        let expandedSlice := expandedSlice.insertNew src tok.start tok.stop iri
+        .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+                    expandedSlice, iriBudget, docId })
+      | none =>
+        match splitPrefixFast s with
+        | some (pfx, loc) =>
+          match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
+          | some base =>
+            let raw := base ++ loc
+            let k := raw.utf8ByteSize
+            if k > st.iriBudget then .error iriExpansionError else
+            let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+                  expandedSlice, iriBudget, docId } := st
+            let iriBudget := iriBudget - k
+            let (iri, iriPool) :=
+              match iriPool.get? raw with
+              | some interned => (interned, iriPool)
+              | none => (raw, iriPool.insert raw raw)
+            let expanded := expanded.insert s iri
+            let expandedSlice := expandedSlice.insertNew src tok.start tok.stop iri
+            .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+                        expandedSlice, iriBudget, docId })
+          | none => .error s!"undeclared prefix '{pfx}:' in '{s}'"
+        | none => .error s!"expected <IRI> or prefixed name, got '{s}'"
+  else
+    let s := decodeIdent src tok
+    match st.expanded.get? s with
+    | some iri => .ok (iri, st)
+    | none =>
+      match splitPrefixFast s with
+      | some (pfx, loc) =>
+        match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
+        | some base =>
+          let raw := base ++ loc
+          let k := raw.utf8ByteSize
+          if k > st.iriBudget then .error iriExpansionError else
+          let { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+                expandedSlice, iriBudget, docId } := st
+          let iriBudget := iriBudget - k
+          let (iri, iriPool) :=
+            match iriPool.get? raw with
+            | some interned => (interned, iriPool)
+            | none => (raw, iriPool.insert raw raw)
+          let expanded := expanded.insert s iri
+          .ok (iri, { pos, peeked, prefixes, prefixIndex, expanded, iriPool, iriSlicePool,
+                      expandedSlice, iriBudget, docId })
+        | none => .error s!"undeclared prefix '{pfx}:' in '{s}'"
+      | none => .error s!"expected <IRI> or prefixed name, got '{s}'"
 
 @[inline] private def parseIRI : Parser IRI := fun src len st =>
   match nextTok src len st with
@@ -1103,9 +1289,11 @@ private partial def parseItem : Parser ParsedItem := fun src len st => do
     throw s!"expected axiom keyword, got {tokRepr src tok}"
 
 private def addPrefix (pfx : String) (iri : IRI) : Parser Unit := fun _ _ st =>
-  let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, iriBudget, docId } := st
+  let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, iriSlicePool,
+        expandedSlice := _, iriBudget, docId } := st
   let prefixIndex := prefixIndex.insert pfx iri
-  .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {}, iriPool, iriBudget, docId })
+  .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {},
+             iriPool, iriSlicePool, expandedSlice := {}, iriBudget, docId })
 
 private def parsePrefixDecls : Parser Unit := fun src len st => do
   let mut st := st
