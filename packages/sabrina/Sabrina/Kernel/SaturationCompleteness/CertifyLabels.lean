@@ -877,7 +877,7 @@ def certNominals (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Arr
                       | _ => false))))
         | _ => true
       let countOneOk := edges.all fun e =>
-        !hasPosNomArr c st e.target || decide (e.count ≤ 1)
+        decide (e.count ≤ 1) || !hasPosNomArr c st e.target
       labelsOk && countOneOk
 
 /-- Diagnostic only (no proof uses it): active nodes and labels that make `certNominals` fail. -/
@@ -1060,7 +1060,7 @@ theorem certNominals_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
   · intro v hv e he hnom
     have h1 := array_all_sound (hvOk v hv).2 e he
     have hnomB := (hasPosNomArr_iff c (hll e.target (hactOut v hv e he))).mpr hnom
-    rw [hnomB] at h1; simp only [Bool.not_true, Bool.false_or, decide_eq_true_eq] at h1
+    rw [hnomB] at h1; simp only [Bool.not_true, Bool.or_false, decide_eq_true_eq] at h1
     exact h1
 
 /-- Sub-checker 6: `dataCSPClosed` and `dataAnteClosed`. -/

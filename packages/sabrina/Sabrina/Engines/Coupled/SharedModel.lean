@@ -70,7 +70,8 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
     (labels : Array (Std.HashSet Nat))
     (out : Array (Array LocalEdge)) (inn : Array (Array (Nat × Nat)))
     (loops : Array (Std.HashSet Nat)) (bad : Array Bool)
-    (affAlls : Array (Array (Nat × Nat))) :
+    (affAlls : Array (Array (Nat × Nat)))
+    (onlyPairs? : Option (Std.HashSet Nat) := none) :
     Array (Nat × Nat) × Array Nat × Array Nat := Id.run do
   let stride := max 1 auto.numStates
   let gStride := sctx.ctx.visNodeStrideG
@@ -138,8 +139,9 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
             nullAdds := nullAdds.push (u, g')
           let step0Empty := !useFlatStep && (auto.step.getD q0 {}).isEmpty
           if !step0Empty then
-            if !ssU.isEmpty then
-              let pKey := ρ' * gStride + g'
+            let pKey := ρ' * gStride + g'
+            let wantPair := match onlyPairs? with | none => true | some s => s.contains pKey
+            if wantPair && !ssU.isEmpty then
               for (r, v) in ssU do
                 if let some q' := stepAt q0 r then
                   let cv := sctx.ctx.stCanonArr.getD v v
@@ -151,8 +153,8 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
                         missSatList := missSatList.push v
                     else
                       uBad := true; break
-            if !uBad && !lsU.isEmpty then
-              let pgKey := ρ' * gStride + g'
+            if wantPair && !uBad && !lsU.isEmpty then
+              let pgKey := pKey
               let mut pidOpt : Option Nat := none
               for (a, u') in lsU do
                 if let some q' := stepAt q0 a then
@@ -179,51 +181,54 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
         let cv := sctx.ctx.stCanonArr.getD v v
         let a := sctx.ix.inverse.getD r r
         for (ρ', g') in sctx.ctx.stChainAlls.getD cv #[] do
-          let q0 := auto.init.getD ρ' 0
-          if let some q' := stepAt q0 a then
-            let pgKey := ρ' * gStride + g'
-            let pk := u * stride + q'
-            match pairIdx[pgKey]? with
-            | some pid =>
-              pairSeeds := pairSeeds.modify pid (·.push pk)
-            | none =>
-              let pid := touchedPairs.size
-              pairIdx := pairIdx.insert pgKey pid
-              touchedPairs := touchedPairs.push (ρ', g')
-              pairSeeds := pairSeeds.push #[pk]
-        if useFlatStep && a < numRoles then
-          for x in sctx.ctx.visByNode.getD cv #[] do
-            let q := x % qStride
-            let v1 := stepFlat[q * numRoles + a]!
-            if v1 != 0 then
-              let pgKey := x / qStride
-              let pk := u * stride + (v1 - 1)
-              match pairIdx[pgKey]? with
-              | some pid =>
-                pairSeeds := pairSeeds.modify pid (·.push pk)
-              | none =>
-                let pid := touchedPairs.size
-                let ρ' := pgKey / gStride
-                let g' := pgKey % gStride
-                pairIdx := pairIdx.insert pgKey pid
-                touchedPairs := touchedPairs.push (ρ', g')
-                pairSeeds := pairSeeds.push #[pk]
-        else
-          for x in sctx.ctx.visByNode.getD cv #[] do
-            let q := x % qStride
-            if let some q' := (auto.step.getD q {})[a]? then
-              let pgKey := x / qStride
+          let pgKey := ρ' * gStride + g'
+          if (match onlyPairs? with | none => true | some s => s.contains pgKey) then
+            let q0 := auto.init.getD ρ' 0
+            if let some q' := stepAt q0 a then
               let pk := u * stride + q'
               match pairIdx[pgKey]? with
               | some pid =>
                 pairSeeds := pairSeeds.modify pid (·.push pk)
               | none =>
                 let pid := touchedPairs.size
-                let ρ' := pgKey / gStride
-                let g' := pgKey % gStride
                 pairIdx := pairIdx.insert pgKey pid
                 touchedPairs := touchedPairs.push (ρ', g')
                 pairSeeds := pairSeeds.push #[pk]
+        if useFlatStep && a < numRoles then
+          for x in sctx.ctx.visByNode.getD cv #[] do
+            let q := x % qStride
+            let v1 := stepFlat[q * numRoles + a]!
+            if v1 != 0 then
+              let pgKey := x / qStride
+              if (match onlyPairs? with | none => true | some s => s.contains pgKey) then
+                let pk := u * stride + (v1 - 1)
+                match pairIdx[pgKey]? with
+                | some pid =>
+                  pairSeeds := pairSeeds.modify pid (·.push pk)
+                | none =>
+                  let pid := touchedPairs.size
+                  let ρ' := pgKey / gStride
+                  let g' := pgKey % gStride
+                  pairIdx := pairIdx.insert pgKey pid
+                  touchedPairs := touchedPairs.push (ρ', g')
+                  pairSeeds := pairSeeds.push #[pk]
+        else
+          for x in sctx.ctx.visByNode.getD cv #[] do
+            let q := x % qStride
+            if let some q' := (auto.step.getD q {})[a]? then
+              let pgKey := x / qStride
+              if (match onlyPairs? with | none => true | some s => s.contains pgKey) then
+                let pk := u * stride + q'
+                match pairIdx[pgKey]? with
+                | some pid =>
+                  pairSeeds := pairSeeds.modify pid (·.push pk)
+                | none =>
+                  let pid := touchedPairs.size
+                  let ρ' := pgKey / gStride
+                  let g' := pgKey % gStride
+                  pairIdx := pairIdx.insert pgKey pid
+                  touchedPairs := touchedPairs.push (ρ', g')
+                  pairSeeds := pairSeeds.push #[pk]
   if touchedPairs.isEmpty then
     return (nullAdds, missSatList, badNodes)
   let flatSize := curM * stride
@@ -879,6 +884,8 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
 
   -- Resolve open disjunctions, deterministic propagation, new existentials, `.max`, `unsupTBox`, chains
   let mut step6Dirty := true
+  let mut step6aEdgeDirty := true
+  let mut step6aNewAlls : Std.HashSet Nat := {}
   let maxRounds := 20
   for _round in [0:maxRounds] do
     let mut changed := false
@@ -944,6 +951,8 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
         if let .all ρ' g' := t.nodes.getD j .top then
           affAlls := affAlls.modify u (·.push (ρ', g'))
           step6Dirty := true
+          if !step6aEdgeDirty then
+            step6aNewAlls := step6aNewAlls.insert (ρ' * sctx.ctx.visNodeStrideG + g')
       if !(sctx.ctx.accStatesForFiller.getD j #[]).isEmpty then
         step6Dirty := true
 
@@ -1005,6 +1014,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
               break
             loops := loops.modify u (·.insert rLoop)
             step6Dirty := true
+            step6aEdgeDirty := true
             for sup in sctx.ix.superRoles.getD rLoop #[] do
               if !(loops[u]!).contains sup then todo := todo.push sup
             let invL := sctx.ix.inverse.getD rLoop rLoop
@@ -1047,9 +1057,9 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                     for k in labelList[u]! do
                       pendingAdds := pendingAdds.push (uR, k)
                     for ρ in loops[uR]! do
-                      if !(loops[u]!).contains ρ then loops := loops.modify u (·.insert ρ); step6Dirty := true
+                      if !(loops[u]!).contains ρ then loops := loops.modify u (·.insert ρ); step6Dirty := true; step6aEdgeDirty := true
                     for ρ in loops[u]! do
-                      if !(loops[uR]!).contains ρ then loops := loops.modify uR (·.insert ρ); step6Dirty := true
+                      if !(loops[uR]!).contains ρ then loops := loops.modify uR (·.insert ρ); step6Dirty := true; step6aEdgeDirty := true
                 else bad := bad.set! u true
               | none => bad := bad.set! u true
             else
@@ -1061,6 +1071,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
               if !(loops[u]!).contains ρ then
                 loops := loops.modify u (·.insert ρ)
                 step6Dirty := true
+                step6aEdgeDirty := true
         | none => bad := bad.set! u true
       | _ => pure ()
       if allowCritNoms && !bad.getD u true && hasNom.getD u false then
@@ -1209,6 +1220,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
             added := true
             changed := true
             step6Dirty := true
+            step6aEdgeDirty := true
 
       -- Try Strategy B: reuse existing `.localNode uf` from `satToLoc`
       if !added && !sctx.ctx.hasNonSimpleChar then
@@ -1284,6 +1296,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                   added := true
                   changed := true
                   step6Dirty := true
+                  step6aEdgeDirty := true
 
       -- Strategy C: deduplicate witness by sorted seed set, or allocate fresh local witness node
       if !added && !sctx.ctx.hasNonSimpleChar && !edgeHasCharClash sctx ρ false then
@@ -1363,6 +1376,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
               added := true
               changed := true
               step6Dirty := true
+              step6aEdgeDirty := true
         if !reused && rep.size < maxNodes then
           let uNew := rep.size
           rep := rep.push f
@@ -1397,6 +1411,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
           added := true
           changed := true
           step6Dirty := true
+          step6aEdgeDirty := true
 
       if !added then
         bad := bad.set! u true
@@ -1487,6 +1502,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                 out := out.set! u edgesSplit
                 changed := true
                 step6Dirty := true
+                step6aEdgeDirty := true
               let mut curMc := mc
               for _mIter in [0:4] do
                if curMc ≤ cnt then break
@@ -1525,7 +1541,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                       canMergeGroups (out[u]!) g1 g2 then
                      let newEs := (out[u]!).map fun (e : LocalEdge) => if e.group == g2 then { e with group := g1 } else e
                      out := out.set! u newEs
-                     changed := true; step6Dirty := true; merged := true; curMc := curMc - 1; break
+                     changed := true; step6Dirty := true; step6aEdgeDirty := true; merged := true; curMc := curMc - 1; break
                -- Second try merging a group `gFrom` into an existing target `tKeep` whose labels
                -- already contain all fillers of `gFrom` (zero new nodes!)
                if !merged && qualGroups.size ≥ 2 then
@@ -1568,6 +1584,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                            if e.group == g1 || e.group == g2 then { e with group := gMin, target := tKeep } else e
                          out := out.set! u newEs
                          step6Dirty := true
+                         step6aEdgeDirty := true
                          if let .localNode u1 := t1 then
                            inn := inn.modify u1 (·.filter fun p => p.2 != u)
                            for e in newEs do
@@ -1650,6 +1667,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                            newEs := newEs.push e
                        out := out.set! u newEs
                        step6Dirty := true
+                       step6aEdgeDirty := true
                        if let .localNode u1 := t1 then
                          inn := inn.modify u1 (·.filter fun p => p.2 != u)
                          for e in newEs do
@@ -1786,17 +1804,25 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
     -- 6. Chain-universal and chain-existential propagation (only when `auto?.isSome`)
     if changed || step6Dirty then
      let runStep6All := step6Dirty
+     let runStep6aEdge := step6aEdgeDirty
+     let onlyPairs? : Option (Std.HashSet Nat) :=
+       if runStep6aEdge then none
+       else if step6aNewAlls.isEmpty then some {}
+       else some step6aNewAlls
      step6Dirty := false
+     step6aEdgeDirty := false
+     step6aNewAlls := {}
      if let some auto := sctx.ctx.auto? then
       let curM := rep.size
       let mut missSatList : Array Nat := #[]
       let mut missSatV : Std.HashSet Nat := {}
-      if runStep6All then
+      if runStep6All && (runStep6aEdge || (match onlyPairs? with | some s => !s.isEmpty | none => true)) then
         let (nullAdds, missSatList0, badNodes) :=
           Observability.timed "coupled.shared.step6"
-            (fun _ => sharedStep6Run sctx auto curM maxNodes rep.size critNodes labels out inn loops bad affAlls)
-            (fun r => [("m", .nat curM), ("q", .nat auto.numStates), ("adds", .nat r.1.size),
-                       ("miss", .nat r.2.1.size), ("bad", .nat r.2.2.size)])
+            (fun _ => sharedStep6Run sctx auto curM maxNodes rep.size critNodes labels out inn loops bad affAlls onlyPairs?)
+            (fun r => [("m", .nat curM), ("q", .nat auto.numStates), ("edge", .bool runStep6aEdge),
+                       ("only", .nat (match onlyPairs? with | some s => s.size | none => 0)),
+                       ("adds", .nat r.1.size), ("miss", .nat r.2.1.size), ("bad", .nat r.2.2.size)])
         missSatList := missSatList0
         missSatV := missSatList0.foldl (fun s v => s.insert v) {}
         for uB in badNodes do bad := bad.set! uB true
@@ -2008,6 +2034,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
             out := out.set! u newEs
             changed := true
             step6Dirty := true
+            step6aEdgeDirty := true
 
     if !changed && qHead ≥ queue.size && eHead ≥ newExists.size && openDisjNodes.isEmpty then
       break

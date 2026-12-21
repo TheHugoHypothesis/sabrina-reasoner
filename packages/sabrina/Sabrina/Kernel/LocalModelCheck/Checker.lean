@@ -191,6 +191,25 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
     Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := Id.run do
   let m := g.rep.size
   let stride := max 1 auto.numStates
+  let gStride := ctx.visNodeStrideG
+  let qStride := ctx.visNodeStrideQ
+  let numRoles := ix.superRoles.size
+  let useFlatStep := numRoles > 0 && stride * numRoles ≤ 2_000_000
+  let stepFlat : Array Nat :=
+    if useFlatStep then Id.run do
+      let mut arr := Array.replicate (stride * numRoles) 0
+      for q in [0:stride] do
+        let base := q * numRoles
+        for (a, q') in auto.step.getD q {} do
+          if a < numRoles then
+            arr := arr.set! (base + a) (q' + 1)
+      return arr
+    else #[]
+  let stepAt (q r : Nat) : Option Nat :=
+    if useFlatStep && r < numRoles then
+      let v1 := stepFlat[q * numRoles + r]!
+      if v1 == 0 then none else some (v1 - 1)
+    else (auto.step.getD q {})[r]?
   let isCanonLoc (u : Nat) : Bool := locTbl.canonArr.getD u (.localNode u) == .localNode u
   -- Precompute canonical local-to-local adjacency once across all `(ρ', g')` pairs.
   let locCanonAdj : Array (Array (Nat × Nat)) := Id.run do
@@ -209,7 +228,7 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
         es := es.push (a, u)
       if !es.isEmpty then adj := adj.set! u es
     return adj
-  let mut pairIdx : Std.HashMap (Nat × Nat) Nat := {}
+  let mut pairIdx : Std.HashMap Nat Nat := {}
   let mut touchedPairs : Array (Nat × Nat) := #[]
   let mut pairSeeds : Array (Array Nat) := #[]
   for u in [0:m] do
@@ -221,19 +240,19 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
           if let .all ρ' g' := c.table.nodes.getD j .top then
             if ctx.affSet.contains ρ' then
               let q0 := auto.init.getD ρ' 0
-              let step0 := auto.step.getD q0 {}
-              if !step0.isEmpty then
+              let step0Empty := !useFlatStep && (auto.step.getD q0 {}).isEmpty
+              if !step0Empty then
+                let pgKey := ρ' * gStride + g'
                 for (a, u') in adjCu do
-                  if let some q' := step0[a]? then
-                    let pg := (ρ', g')
+                  if let some q' := stepAt q0 a then
                     let pk := u' * stride + q'
-                    match pairIdx[pg]? with
+                    match pairIdx[pgKey]? with
                     | some pid =>
                       pairSeeds := pairSeeds.modify pid (·.push pk)
                     | none =>
                       let pid := touchedPairs.size
-                      pairIdx := pairIdx.insert pg pid
-                      touchedPairs := touchedPairs.push pg
+                      pairIdx := pairIdx.insert pgKey pid
+                      touchedPairs := touchedPairs.push (ρ', g')
                       pairSeeds := pairSeeds.push #[pk]
     -- Seed 2: transitions crossing a graft/nominal-collapsed edge into a canonical `.satNode cv`.
     if isCanonLoc u then
@@ -242,30 +261,46 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
           let a := ix.inverse.getD e.role e.role
           for (ρ', g') in ctx.stChainAlls.getD cv #[] do
             let q0 := auto.init.getD ρ' 0
-            if let some q' := (auto.step.getD q0 {})[a]? then
-              let pg := (ρ', g')
+            if let some q' := stepAt q0 a then
+              let pgKey := ρ' * gStride + g'
               let pk := u * stride + q'
-              match pairIdx[pg]? with
+              match pairIdx[pgKey]? with
               | some pid =>
                 pairSeeds := pairSeeds.modify pid (·.push pk)
               | none =>
                 let pid := touchedPairs.size
-                pairIdx := pairIdx.insert pg pid
-                touchedPairs := touchedPairs.push pg
+                pairIdx := pairIdx.insert pgKey pid
+                touchedPairs := touchedPairs.push (ρ', g')
                 pairSeeds := pairSeeds.push #[pk]
-          for x in ctx.visByNode.getD cv #[] do
-            let (ρ', g', q) := unpackVisNode ctx.visNodeStrideG ctx.visNodeStrideQ x
-            if let some q' := (auto.step.getD q {})[a]? then
-              let pg := (ρ', g')
-              let pk := u * stride + q'
-              match pairIdx[pg]? with
-              | some pid =>
-                pairSeeds := pairSeeds.modify pid (·.push pk)
-              | none =>
-                let pid := touchedPairs.size
-                pairIdx := pairIdx.insert pg pid
-                touchedPairs := touchedPairs.push pg
-                pairSeeds := pairSeeds.push #[pk]
+          if useFlatStep && a < numRoles then
+            for x in ctx.visByNode.getD cv #[] do
+              let q := x % qStride
+              let v1 := stepFlat[q * numRoles + a]!
+              if v1 != 0 then
+                let pgKey := x / qStride
+                let pk := u * stride + (v1 - 1)
+                match pairIdx[pgKey]? with
+                | some pid =>
+                  pairSeeds := pairSeeds.modify pid (·.push pk)
+                | none =>
+                  let pid := touchedPairs.size
+                  pairIdx := pairIdx.insert pgKey pid
+                  touchedPairs := touchedPairs.push (pgKey / gStride, pgKey % gStride)
+                  pairSeeds := pairSeeds.push #[pk]
+          else
+            for x in ctx.visByNode.getD cv #[] do
+              let q := x % qStride
+              if let some q' := (auto.step.getD q {})[a]? then
+                let pgKey := x / qStride
+                let pk := u * stride + q'
+                match pairIdx[pgKey]? with
+                | some pid =>
+                  pairSeeds := pairSeeds.modify pid (·.push pk)
+                | none =>
+                  let pid := touchedPairs.size
+                  pairIdx := pairIdx.insert pgKey pid
+                  touchedPairs := touchedPairs.push (pgKey / gStride, pgKey % gStride)
+                  pairSeeds := pairSeeds.push #[pk]
   if touchedPairs.isEmpty then return {}
   let bfsOne := fun (seeds : Array Nat) => Id.run do
     let mut visPacked : Std.HashSet Nat := {}
@@ -279,13 +314,23 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
       head := head + 1
       let u := pk / stride
       let q := pk % stride
-      let stepQ := auto.step.getD q {}
-      if stepQ.isEmpty then continue
-      for (a, u') in locCanonAdj.getD u #[] do
-        if let some q' := stepQ[a]? then
-          let pk' := u' * stride + q'
-          if !visPacked.contains pk' then
-            visPacked := visPacked.insert pk'; queue := queue.push pk'
+      if useFlatStep then
+        let qOff := q * numRoles
+        for (a, u') in locCanonAdj.getD u #[] do
+          if a < numRoles then
+            let v1 := stepFlat[qOff + a]!
+            if v1 != 0 then
+              let pk' := u' * stride + (v1 - 1)
+              if !visPacked.contains pk' then
+                visPacked := visPacked.insert pk'; queue := queue.push pk'
+      else
+        let stepQ := auto.step.getD q {}
+        if stepQ.isEmpty then continue
+        for (a, u') in locCanonAdj.getD u #[] do
+          if let some q' := stepQ[a]? then
+            let pk' := u' * stride + q'
+            if !visPacked.contains pk' then
+              visPacked := visPacked.insert pk'; queue := queue.push pk'
     let mut vis : Std.HashSet (Nat × Nat) := {}
     for pk in queue do
       vis := vis.insert (pk / stride, pk % stride)
