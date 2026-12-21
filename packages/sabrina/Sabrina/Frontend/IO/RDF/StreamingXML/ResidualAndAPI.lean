@@ -822,8 +822,185 @@ private structure StreamedRDFDoc where
   residualTriples : Array RDFTriple
   needsFallback : Bool
 
-private def streamRDFXMLDoc (docId : String) (input : String) (keepAnnotations : Bool) :
-    Except String StreamedRDFDoc := do
+/-- Fast, exact depth-0 byte scanner over `<rdf:RDF>` children. Returns
+    `(splitPositions, bodyEnd)` where every position in `splitPositions` sits strictly
+    between top-level child elements (immediately after `/>` or `</tag>` at `depth == 0`),
+    and `bodyEnd` is the start of `</rdf:RDF>`. Returns `none` on any malformed markup. -/
+private partial def scanRDFXMLBoundaries (s : String) (bodyStart chunkBytes : Nat) :
+    Option (Array Nat × Nat) :=
+  let len := s.utf8ByteSize
+  let hlen : len ≤ s.utf8ByteSize := Nat.le_refl _
+  let bAt (p : Nat) (hp : p < len) : UInt8 :=
+    s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hp hlen)
+  let rec skipQuoted (q : UInt8) (p : Nat) : Option Nat :=
+    if hp : p < len then
+      if bAt p hp == q then some (p + 1)
+      else skipQuoted q (p + 1)
+    else none
+  let rec skipTag (p : Nat) : Option (Nat × Bool) :=
+    if hp : p < len then
+      let b := bAt p hp
+      if b == 0x3E then -- '>'
+        some (p + 1, false)
+      else if b == 0x2F then -- '/'
+        if hp1 : p + 1 < len then
+          if bAt (p + 1) hp1 == 0x3E then some (p + 2, true)
+          else skipTag (p + 1)
+        else none
+      else if b == 0x22 || b == 0x27 then
+        match skipQuoted b (p + 1) with
+        | some p' => skipTag p'
+        | none => none
+      else skipTag (p + 1)
+    else none
+  let rec skipComment (p : Nat) : Option Nat :=
+    if hp : p + 2 < len then
+      if bAt p (by omega) == 0x2D && bAt (p + 1) (by omega) == 0x2D && bAt (p + 2) hp == 0x3E then
+        some (p + 3)
+      else skipComment (p + 1)
+    else none
+  let rec skipPI (p : Nat) : Option Nat :=
+    if hp : p + 1 < len then
+      if bAt p (by omega) == 0x3F && bAt (p + 1) hp == 0x3E then
+        some (p + 2)
+      else skipPI (p + 1)
+    else none
+  let rec skipCDATA (p : Nat) : Option Nat :=
+    if hp : p + 2 < len then
+      if bAt p (by omega) == 0x5D && bAt (p + 1) (by omega) == 0x5D && bAt (p + 2) hp == 0x3E then
+        some (p + 3)
+      else skipCDATA (p + 1)
+    else none
+  let rec skipToNextLt (p : Nat) : Nat :=
+    if hp : p < len then
+      if bAt p hp == 0x3C then p else skipToNextLt (p + 1)
+    else p
+  let rec go (p depth nextTarget : Nat) (splits : Array Nat) : Option (Array Nat × Nat) :=
+    let p := skipToNextLt p
+    if _hp : p < len then
+      if hp1 : p + 1 < len then
+        let b1 := bAt (p + 1) hp1
+        if b1 == 0x2F then -- '</'
+          match skipTag (p + 2) with
+          | none => none
+          | some (p', _) =>
+            if depth == 0 then
+              some (splits, p)
+            else
+              let d' := depth - 1
+              if d' == 0 && p' >= nextTarget then
+                go p' d' (p' + chunkBytes) (splits.push p')
+              else
+                go p' d' nextTarget splits
+        else if b1 == 0x21 then -- '<!'
+          if hp3 : p + 3 < len then
+            if bAt (p + 2) (by omega) == 0x2D && bAt (p + 3) hp3 == 0x2D then
+              match skipComment (p + 4) with
+              | some p' => go p' depth nextTarget splits
+              | none => none
+            else if p + 9 <= len && bytesEqLit s p "<![CDATA[" then
+              match skipCDATA (p + 9) with
+              | some p' => go p' depth nextTarget splits
+              | none => none
+            else none
+          else none
+        else if b1 == 0x3F then -- '<?'
+          match skipPI (p + 2) with
+          | some p' => go p' depth nextTarget splits
+          | none => none
+        else
+          match skipTag (p + 1) with
+          | none => none
+          | some (p', selfClose) =>
+            let d' := if selfClose then depth else depth + 1
+            if d' == 0 && p' >= nextTarget then
+              go p' d' (p' + chunkBytes) (splits.push p')
+            else
+              go p' d' nextTarget splits
+      else none
+    else none
+  go bodyStart 0 (bodyStart + chunkBytes) #[]
+
+/-- Parse a top-level slice `[lo, hi)` of `<rdf:RDF>` children into a strictly thread-local
+    `StreamState` (private extracted `chunkSrc` and fresh declaration/cache maps so zero
+    multi-threaded refcount ping-pong happens inside `StreamM`). -/
+private def parseRDFXMLBodyChunk (input docId : String) (totalLen : Nat) (keepAnnotations : Bool)
+    (rootScope : NsScope) (seedDeclList : Array EntityDecl) (seedUsedObjList : Array IRI)
+    (chunkIdx lo hi : Nat) : Except String StreamState :=
+  let stride : Nat := 1000000000
+  let baseBNode := chunkIdx * stride
+  let bnodeLimit := (chunkIdx + 1) * stride
+  let chunkSrc := String.Pos.Raw.extract input ⟨lo⟩ ⟨hi⟩
+  let chunkLen := chunkSrc.utf8ByteSize
+  let localDecls : DeclSets := Id.run do
+    let mut ds : DeclSets := {}
+    for d in seedDeclList do
+      ds := match d.kind with
+        | .cls => { ds with classes := ds.classes.insert d.iri }
+        | .datatype => { ds with datatypes := ds.datatypes.insert d.iri }
+        | .objectProperty => { ds with objProps := ds.objProps.insert d.iri }
+        | .dataProperty => { ds with dataProps := ds.dataProps.insert d.iri }
+        | .annotationProperty => { ds with annotProps := ds.annotProps.insert d.iri }
+        | .namedIndividual => { ds with namedInds := ds.namedInds.insert d.iri }
+    return ds
+  let localUsedObj : Std.HashSet IRI := Id.run do
+    let mut uo : Std.HashSet IRI := {}
+    for r in seedUsedObjList do
+      uo := uo.insert r
+    return uo
+  -- Clone rootScope's tiny nsMap so every worker has strictly RC = 1 maps.
+  let localRootScope : NsScope := {
+    nsMap := rootScope.nsMap.fold (init := {}) fun m k v => m.insert k v
+    defaultNS := rootScope.defaultNS
+    base := rootScope.base
+    lang := rootScope.lang
+  }
+  let initSt : StreamState := {
+    src := chunkSrc
+    len := chunkLen
+    pos := 0
+    docId := docId
+    keepAnnotations := keepAnnotations
+    entityBudget := entityExpansionBudget totalLen
+    iriBudget := iriExpansionBudget totalLen
+    declSets := localDecls
+    usedAsObjProp := localUsedObj
+    nextBNode := baseBNode
+  }
+  let action : StreamM Unit := do
+    while true do
+      skipWS
+      let st ← get
+      if st.pos >= chunkLen then break
+      if byteAt chunkSrc st.pos != 0x3C then
+        throw "unexpected text between RDF/XML top-level elements"
+      if bytesEqLit chunkSrc st.pos "<!--" then
+        skipComment
+      else if bytesEqLit chunkSrc st.pos "<?" then
+        skipPI
+      else if bytesEqLit chunkSrc st.pos "</" then
+        break
+      else
+        streamTopLevelNode localRootScope
+        let st' ← get
+        if st'.nextBNode ≥ bnodeLimit then
+          throw "blank node stride exceeded"
+  match action.run initSt with
+  | .ok ((), st) => .ok st
+  | .error e => .error e
+
+private def streamRDFXMLDocSeq (rootScope : NsScope) (ts te : Nat) (initSt : StreamState) :
+    Except String StreamState := do
+  let action : StreamM Unit := do
+    while true do
+      if ← skipToNextTagOrClose ts te then break
+      streamTopLevelNode rootScope
+    skipProlog
+  let ((), st) ← action.run initSt
+  return st
+
+private def streamRDFXMLDoc (docId : String) (input : String) (keepAnnotations : Bool)
+    (numWorkers : Nat := 4) : Except String StreamedRDFDoc := do
   let len := input.utf8ByteSize
   let startPos :=
     if len >= 3 && byteAt input 0 == 0xEF && byteAt input 1 == 0xBB && byteAt input 2 == 0xBF then 3
@@ -837,7 +1014,7 @@ private def streamRDFXMLDoc (docId : String) (input : String) (keepAnnotations :
     entityBudget := entityExpansionBudget len
     iriBudget := iriExpansionBudget len
   }
-  let action : StreamM Unit := do
+  let hdrAction : StreamM (NsScope × Nat × Nat × Bool × Bool) := do
     skipProlog
     let st1 ← get
     let rootStart := st1.pos
@@ -849,16 +1026,118 @@ private def streamRDFXMLDoc (docId : String) (input : String) (keepAnnotations :
     let (rootScope, _) ← updateScope defaultNsScope rawAttrs
     let (_, rootKind) ← resolveElemTag rootScope ts te
     if rootKind == .rdfRDF then
-      if !selfClose then
-        while true do
-          if ← skipToNextTagOrClose ts te then break
-          streamTopLevelNode rootScope
+      return (rootScope, ts, te, selfClose, true)
     else
-      -- Single non-rdf:RDF root element
       modify fun s => { s with pos := rootStart, elemCache := {}, attrCache := {} }
-      streamTopLevelNode defaultNsScope
-    skipProlog
-  let ((), st) ← action.run initSt
+      return (defaultNsScope, ts, te, selfClose, false)
+  let ((rootScope, ts, te, selfClose, isRdfRoot), stHdr) ← hdrAction.run initSt
+  let st : StreamState ←
+    if !isRdfRoot then
+      let act : StreamM Unit := do
+        streamTopLevelNode defaultNsScope
+        skipProlog
+      let ((), stEnd) ← act.run stHdr
+      pure stEnd
+    else if selfClose then
+      let act : StreamM Unit := skipProlog
+      let ((), stEnd) ← act.run stHdr
+      pure stEnd
+    else if numWorkers ≤ 1 || len < 512000 || !stHdr.entities.isEmpty then
+      streamRDFXMLDocSeq rootScope ts te stHdr
+    else
+      -- Pre-parse the leading declaration preamble sequentially (typically ~10–64 KB)
+      -- so parallel chunks inherit header/property declarations and avoid residual triples.
+      let preambleEnd := min len (stHdr.pos + 65536)
+      let preAct : StreamM Bool := do
+        while true do
+          if ← skipToNextTagOrClose ts te then return true
+          let stp ← get
+          if stp.pos >= preambleEnd then return false
+          if stp.sawNonHeaderNode && bytesEqLit input stp.pos "<owl:Class " then
+            return false
+          streamTopLevelNode rootScope
+        return false
+      let (reachedEnd, stPre) ← preAct.run stHdr
+      if reachedEnd then
+        let act : StreamM Unit := skipProlog
+        let ((), stEnd) ← act.run stPre
+        pure stEnd
+      else if stPre.needsFallback || stPre.pos + 256000 ≥ len then
+        streamRDFXMLDocSeq rootScope ts te stPre
+      else
+        let workers := min numWorkers 16
+        let remain := len - stPre.pos
+        let chunkBytes := max 262144 ((remain + workers - 1) / workers)
+        match scanRDFXMLBoundaries input stPre.pos chunkBytes with
+        | none =>
+          streamRDFXMLDocSeq rootScope ts te stPre
+        | some (splits, bodyEnd) =>
+          if splits.isEmpty then
+            streamRDFXMLDocSeq rootScope ts te stPre
+          else
+            let bounds := #[stPre.pos] ++ splits ++ #[bodyEnd]
+            let nChunks := bounds.size - 1
+            let seedDeclList := stPre.declarations
+            let seedUsedObjList := stPre.usedAsObjProp.toArray
+            let tasks : Array (Task (Except String StreamState)) :=
+              (Array.range nChunks).map fun ci =>
+                let lo := bounds[ci]!
+                let hi := bounds[ci + 1]!
+                Task.spawn fun () =>
+                  parseRDFXMLBodyChunk input docId len keepAnnotations rootScope
+                    seedDeclList seedUsedObjList (ci + 1) lo hi
+            let mut merged := stPre
+            let mut ok := true
+            let mut usedIDs := stPre.usedIDs
+            let mut usedEntityBudget := entityExpansionBudget len - stPre.entityBudget
+            let mut usedIRIBudget := iriExpansionBudget len - stPre.iriBudget
+            let maxEntityBudget := entityExpansionBudget len
+            let maxIRIBudget := iriExpansionBudget len
+            for t in tasks do
+              match t.get with
+              | .error _ =>
+                ok := false
+              | .ok cst =>
+                usedEntityBudget := usedEntityBudget + (maxEntityBudget - cst.entityBudget)
+                usedIRIBudget := usedIRIBudget + (maxIRIBudget - cst.iriBudget)
+                if cst.headerCount > 0 || cst.needsFallback ||
+                   usedEntityBudget > maxEntityBudget || usedIRIBudget > maxIRIBudget then
+                  merged := { merged with needsFallback := true }
+                for (idIri, idPos) in cst.usedIDs do
+                  if usedIDs.contains idIri then
+                    ok := false
+                  else
+                    usedIDs := usedIDs.insert idIri idPos
+                if !cst.prefixes.isEmpty then
+                  merged := { merged with prefixes := merged.prefixes ++ cst.prefixes }
+                if !cst.declarations.isEmpty then
+                  let mut ds := merged.declSets
+                  let mut decls := merged.declarations
+                  for d in cst.declarations do
+                    let (ds', decls') := ds.insertDecl d.kind d.iri decls
+                    ds := ds'; decls := decls'
+                  merged := { merged with declSets := ds, declarations := decls }
+                if !cst.usedAsObjProp.isEmpty then
+                  let mut uo := merged.usedAsObjProp
+                  for r in cst.usedAsObjProp do
+                    uo := uo.insert r
+                  merged := { merged with usedAsObjProp := uo }
+                if !cst.directAxioms.isEmpty then
+                  merged := { merged with directAxioms := merged.directAxioms ++ cst.directAxioms }
+                if !cst.directAnnots.isEmpty then
+                  merged := { merged with directAnnots := merged.directAnnots ++ cst.directAnnots }
+                if !cst.residualTriples.isEmpty then
+                  merged := { merged with residualTriples := merged.residualTriples ++ cst.residualTriples }
+            if !ok then
+              -- Fall back to exact sequential parse to preserve error messages & §7.2.21 semantics.
+              streamRDFXMLDocSeq rootScope ts te stPre
+            else
+              let tailAct : StreamM Unit := do
+                set { merged with pos := bodyEnd, usedIDs := usedIDs }
+                expectCloseTag ts te
+                skipProlog
+              let ((), stEnd) ← tailAct.run merged
+              pure stEnd
   -- Also scan residualTriples for any header/decl info needed for Phase 1 AllDecl(G)
   let { prefixes, ontologyHeaderTerm, ontologyIRI, versionIRI, imports, declarations,
         declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples, needsFallback, .. } := st
@@ -1039,7 +1318,7 @@ private def parseFastRawWithId (docId : String) (input : String) (keepAnnotation
     (numWorkers : Nat := 4) : Except String FastRawDoc := do
   match detectSyntaxFast input with
   | .fss => return .fss (← FunctionalSyntaxFast.parseDocumentWithId docId input numWorkers)
-  | .rdfxml => return .rdfxml (← streamRDFXMLDoc docId input keepAnnotations)
+  | .rdfxml => return .rdfxml (← streamRDFXMLDoc docId input keepAnnotations numWorkers)
   | .turtle =>
     let g ← TurtleFast.parseTurtle input
     let (oi, vi, imps, ds) := scanTurtleHeaderAndDecls g
