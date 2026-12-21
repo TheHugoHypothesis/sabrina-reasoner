@@ -1080,7 +1080,7 @@ theorem ModelIndex.mem_edgesByRole_iff (m : SROIQDModel) (r : String) (x y : m.g
   · rintro ⟨⟨r', x', y'⟩, hm, rfl, rfl, rfl⟩; exact hm
   · intro hm; exact ⟨(r, x, y), hm, rfl, rfl, rfl⟩
 
-private theorem ModelIndex.mem_atomWorlds_iff (m : SROIQDModel) (p : String) (x : m.graph.World) :
+theorem ModelIndex.mem_atomWorlds_iff (m : SROIQDModel) (p : String) (x : m.graph.World) :
     x ∈ (ModelIndex.build m).atomWorlds.getD p [] ↔ m.graph.atom p x = true := by
   simp only [ModelIndex.build, mem_groupList_iff, Graph.atom, List.contains_iff_mem]
 

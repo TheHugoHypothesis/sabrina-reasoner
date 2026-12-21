@@ -1244,6 +1244,444 @@ theorem cegarVerifyClasses_ok {curOnt : Ontology} {N : List IRI} {lazy : List SW
     · rename_i hne
       exact absurd h (hne ms')
 
+theorem parMapCEGAR_eq {α β : Type} (numWorkers : Nat) (f : α → β) (xs : List α) :
+    parMapCEGAR numWorkers f xs = xs.map f := by
+  unfold parMapCEGAR
+  split
+  · rfl
+  · simp [List.map_map, Task.spawn]
+
+/-- Invariant for `CegarWitnessCache`: every cached class and non-subsumption pair is a sound
+    witness for `curOnt` with `lazy`. -/
+def CacheGood (curOnt : Ontology) (N : List IRI) (lazy : List SWRLRule)
+    (cache : CegarWitnessCache) : Prop :=
+  (∀ a, cache.sat.contains a = true → ProbeSat curOnt N lazy a nothing) ∧
+  (∀ a b, cache.nonSub.contains (a, b) = true → ProbeSat curOnt N lazy a b)
+
+theorem cacheGood_empty (curOnt : Ontology) (N : List IRI) (lazy : List SWRLRule) :
+    CacheGood curOnt N lazy {} :=
+  ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩
+
+theorem CegarWitnessCache.addModel_good {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
+    {cls : List IRI} {subSet : Std.HashSet (IRI × IRI)} {cache : CegarWitnessCache}
+    {m : SROIQDModel} (hc : CacheGood curOnt N lazy cache) (hm : GoodModel curOnt N lazy m) :
+    CacheGood curOnt N lazy (cache.addModel cls subSet m) := by
+  unfold CegarWitnessCache.addModel
+  dsimp only
+  constructor
+  · have hsat : ∀ (l : List IRI) (s : Std.HashSet IRI),
+        (∀ a, s.contains a = true → ProbeSat curOnt N lazy a nothing) →
+        (∀ a ∈ l, a ≠ thing ∧ a ≠ nothing) →
+        ∀ a, (l.foldl (fun s c =>
+          if s.contains c || ((SROIQD.ModelIndex.build m).atomWorlds.getD c []).isEmpty then s
+          else s.insert c) s).contains a = true → ProbeSat curOnt N lazy a nothing := by
+      intro l
+      induction l with
+      | nil => intro s hs _ a ha; exact hs a ha
+      | cons c rest ih =>
+        intro s hs hplain a ha
+        refine ih (if s.contains c || ((SROIQD.ModelIndex.build m).atomWorlds.getD c []).isEmpty then s
+          else s.insert c) ?_ (fun x hx => hplain x (List.mem_cons_of_mem c hx)) a ha
+        intro x hx
+        split at hx
+        · exact hs x hx
+        · rename_i hcond
+          rw [Std.HashSet.contains_insert] at hx
+          rcases Bool.or_eq_true _ _ |>.mp hx with heq | hx'
+          · rw [beq_iff_eq] at heq; subst heq
+            have hne := hplain c (List.mem_cons_self ..)
+            cases hws : (SROIQD.ModelIndex.build m).atomWorlds.getD c [] with
+            | nil => simp [hws] at hcond
+            | cons w ws =>
+              have hw : m.graph.atom c w = true :=
+                (SROIQD.ModelIndex.mem_atomWorlds_iff m c w).mp (by rw [hws]; simp)
+              exact hm.1 c hne.1 hne.2 (List.any_eq_true.mpr ⟨w, List.mem_finRange w, hw⟩)
+          · exact hs x hx'
+    exact hsat (cls.filter plainClass) cache.sat hc.1
+      (fun a ha => plainClass_spec (List.mem_filter.mp ha).2)
+  · have hinner : ∀ (a : IRI) (l : List IRI) (s : Std.HashSet (IRI × IRI)),
+        a ≠ thing → a ≠ nothing →
+        (∀ x y, s.contains (x, y) = true → ProbeSat curOnt N lazy x y) →
+        (∀ b ∈ l, b ≠ thing ∧ b ≠ nothing) →
+        ∀ x y, (l.foldl (fun acc' b =>
+          if a == b || subSet.contains (a, b) || acc'.contains (a, b) then acc'
+          else if ((SROIQD.ModelIndex.build m).atomWorlds.getD a []).any
+              (fun w => !(SROIQD.ModelIndex.build m).atomSet.lookup b w)
+          then acc'.insert (a, b) else acc') s).contains (x, y) = true →
+        ProbeSat curOnt N lazy x y := by
+      intro a l
+      induction l with
+      | nil => intro s _ _ hs _ x y hxy; exact hs x y hxy
+      | cons b rest ih =>
+        intro s haT haN hs hplain x y hxy
+        refine ih (if a == b || subSet.contains (a, b) || s.contains (a, b) then s
+          else if ((SROIQD.ModelIndex.build m).atomWorlds.getD a []).any
+              (fun w => !(SROIQD.ModelIndex.build m).atomSet.lookup b w)
+          then s.insert (a, b) else s) haT haN ?_ (fun z hz => hplain z (List.mem_cons_of_mem b hz)) x y hxy
+        intro u v huv
+        split at huv
+        · exact hs u v huv
+        · split at huv
+          · rename_i hany
+            rw [Std.HashSet.contains_insert] at huv
+            rcases Bool.or_eq_true _ _ |>.mp huv with heq | huv'
+            · simp only [beq_iff_eq, Prod.mk.injEq] at heq
+              obtain ⟨rfl, rfl⟩ := heq
+              have hb := hplain b (List.mem_cons_self ..)
+              obtain ⟨w, hwA, hwNotB⟩ := List.any_eq_true.mp hany
+              have hA : m.graph.atom a w = true :=
+                (SROIQD.ModelIndex.mem_atomWorlds_iff m a w).mp hwA
+              have hB : m.graph.atom b w = false := by
+                rw [← SROIQD.ModelIndex.atomSet_eq m b w, ← PackedIndex.lookup_eq_containsAt]
+                simpa using hwNotB
+              exact hm.2 a b haT haN hb.1 hb.2
+                (List.any_eq_true.mpr ⟨w, List.mem_finRange w, by simp [hA, hB]⟩)
+            · exact hs u v huv'
+          · exact hs u v huv
+    have houter : ∀ (l : List IRI) (s : Std.HashSet (IRI × IRI)),
+        (∀ x y, s.contains (x, y) = true → ProbeSat curOnt N lazy x y) →
+        (∀ a ∈ l, a ≠ thing ∧ a ≠ nothing) →
+        ∀ x y, (l.foldl (fun acc a =>
+          let ws := (SROIQD.ModelIndex.build m).atomWorlds.getD a []
+          if ws.isEmpty then acc
+          else (cls.filter plainClass).foldl (fun acc' b =>
+            if a == b || subSet.contains (a, b) || acc'.contains (a, b) then acc'
+            else
+              let hasAtom := (SROIQD.ModelIndex.build m).atomSet.lookup b
+              if ws.any (fun w => !hasAtom w) then acc'.insert (a, b) else acc') acc) s).contains
+          (x, y) = true → ProbeSat curOnt N lazy x y := by
+      intro l
+      induction l with
+      | nil => intro s hs _ x y hxy; exact hs x y hxy
+      | cons a rest ih =>
+        intro s hs hplain x y hxy
+        refine ih _ ?_ (fun z hz => hplain z (List.mem_cons_of_mem a hz)) x y hxy
+        intro u v huv
+        dsimp only at huv
+        split at huv
+        · exact hs u v huv
+        · have ha := hplain a (List.mem_cons_self ..)
+          exact hinner a (cls.filter plainClass) s ha.1 ha.2 hs
+            (fun z hz => plainClass_spec (List.mem_filter.mp hz).2) u v huv
+    exact houter (cls.filter plainClass) cache.nonSub hc.2
+      (fun a ha => plainClass_spec (List.mem_filter.mp ha).2)
+
+private theorem takeMatching_acc_subset {α : Type} (keep : α → Bool) :
+    ∀ (rem : Nat) (xs acc : List α) {batch rest : List α},
+      takeMatching keep rem xs acc = (batch, rest) → ∀ z ∈ acc, z ∈ batch
+  | 0, _, _, _, _, h, z, hz => by
+    simp only [takeMatching, Prod.mk.injEq] at h
+    rw [← h.1]; exact List.mem_reverse.mpr hz
+  | _ + 1, [], _, _, _, h, z, hz => by
+    simp only [takeMatching, Prod.mk.injEq] at h
+    rw [← h.1]; exact List.mem_reverse.mpr hz
+  | rem + 1, x :: xs, acc, _, _, h, z, hz => by
+    unfold takeMatching at h
+    split at h
+    · exact takeMatching_acc_subset keep rem xs (x :: acc) h z (List.mem_cons_of_mem x hz)
+    · exact takeMatching_acc_subset keep (rem + 1) xs acc h z hz
+
+theorem takeMatching_empty_rest {α : Type} (keep : α → Bool) :
+    ∀ (rem : Nat) (xs acc : List α) {rest : List α},
+      0 < rem → takeMatching keep rem xs acc = ([], rest) → rest = []
+  | 0, _, _, _, hr, _ => absurd hr (Nat.lt_irrefl 0)
+  | _ + 1, [], _, _, _, h => by
+    simp only [takeMatching, Prod.mk.injEq] at h; exact h.2.symm
+  | rem + 1, x :: xs, acc, rest, _, h => by
+    unfold takeMatching at h
+    split at h
+    · exfalso
+      have := takeMatching_acc_subset keep rem xs (x :: acc) h x (List.mem_cons_self ..)
+      cases this
+    · exact takeMatching_empty_rest keep (rem + 1) xs acc (Nat.succ_pos rem) h
+
+theorem takeMatching_spec {α : Type} (keep : α → Bool) :
+    ∀ (rem : Nat) (xs acc : List α) {batch rest : List α},
+      takeMatching keep rem xs acc = (batch, rest) →
+      (∀ x ∈ batch, x ∈ acc ∨ (x ∈ xs ∧ keep x = true)) ∧
+      (∀ x ∈ rest, x ∈ xs) ∧
+      (∀ x ∈ xs, x ∈ batch ∨ x ∈ rest ∨ keep x = false)
+  | 0, xs, acc, batch, rest, h => by
+    simp only [takeMatching, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨fun x hx => .inl (List.mem_reverse.mp hx), fun _ hx => hx, fun _ hx => .inr (.inl hx)⟩
+  | _ + 1, [], acc, batch, rest, h => by
+    simp only [takeMatching, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨fun x hx => .inl (List.mem_reverse.mp hx), fun _ hx => (by cases hx), fun _ hx => (by cases hx)⟩
+  | rem + 1, x :: xs, acc, batch, rest, h => by
+    unfold takeMatching at h
+    split at h
+    · rename_i hk
+      obtain ⟨hb, hr, hcov⟩ := takeMatching_spec keep rem xs (x :: acc) h
+      refine ⟨fun y hy => ?_, fun y hy => List.mem_cons_of_mem x (hr y hy), fun y hy => ?_⟩
+      · rcases hb y hy with hy' | ⟨hy', hky⟩
+        · rcases List.mem_cons.mp hy' with rfl | hy'
+          · exact .inr ⟨List.mem_cons_self .., hk⟩
+          · exact .inl hy'
+        · exact .inr ⟨List.mem_cons_of_mem x hy', hky⟩
+      · rcases List.mem_cons.mp hy with rfl | hy
+        · exact .inl (takeMatching_acc_subset keep rem xs (y :: acc) h y (List.mem_cons_self ..))
+        · rcases hcov y hy with h1 | h2 | h3
+          · exact .inl h1
+          · exact .inr (.inl h2)
+          · exact .inr (.inr h3)
+    · rename_i hk
+      simp only [Bool.not_eq_true] at hk
+      obtain ⟨hb, hr, hcov⟩ := takeMatching_spec keep (rem + 1) xs acc h
+      refine ⟨fun y hy => ?_, fun y hy => List.mem_cons_of_mem x (hr y hy), fun y hy => ?_⟩
+      · rcases hb y hy with hy' | ⟨hy', hky⟩
+        · exact .inl hy'
+        · exact .inr ⟨List.mem_cons_of_mem x hy', hky⟩
+      · rcases List.mem_cons.mp hy with rfl | hy
+        · exact .inr (.inr hk)
+        · rcases hcov y hy with h1 | h2 | h3
+          · exact .inl h1
+          · exact .inr (.inl h2)
+          · exact .inr (.inr h3)
+
+theorem mergeBatchResults_violated {cls : List IRI} {subSet : Std.HashSet (IRI × IRI)}
+    {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule} :
+    ∀ {α : Type} {f : α → Ontology} (xs : List α) (cache : CegarWitnessCache) (axs : List Axiom),
+      (∀ x ∈ xs, ∀ ax ∈ curOnt, ax ∈ f x) →
+      mergeBatchResults cls subSet cache
+        (xs.map fun x => proposeAndVerifyModelForCEGAR (f x) N lazy) = .error (some axs) →
+      ActOK N lazy axs
+  | _, _, [], _, _, _, h => by simp [mergeBatchResults] at h
+  | _, f, x :: xs, cache, axs, hsub, h => by
+    simp only [List.map_cons] at h
+    cases hp : proposeAndVerifyModelForCEGAR (f x) N lazy with
+    | verifiedModel m =>
+      rw [hp, mergeBatchResults] at h
+      exact mergeBatchResults_violated xs (cache.addModel cls subSet m) axs
+        (fun y hy => hsub y (List.mem_cons_of_mem x hy)) h
+    | violated axs' =>
+      rw [hp, mergeBatchResults] at h
+      cases h
+      exact fun j hr => probe_violated hp j hr
+    | refuted =>
+      rw [hp] at h; simp [mergeBatchResults] at h
+    | unknown =>
+      rw [hp] at h; simp [mergeBatchResults] at h
+
+theorem mergeBatchResults_ok {α : Type} {cls : List IRI} {subSet : Std.HashSet (IRI × IRI)}
+    {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule} {f : α → Ontology} :
+    ∀ (xs : List α) (cache cache' : CegarWitnessCache),
+      CacheGood curOnt N lazy cache →
+      (∀ x ∈ xs, ∀ ax ∈ curOnt, ax ∈ f x) →
+      mergeBatchResults cls subSet cache
+        (xs.map fun x => proposeAndVerifyModelForCEGAR (f x) N lazy) = .ok cache' →
+      CacheGood curOnt N lazy cache' ∧
+      ∀ x ∈ xs, ∃ m, proposeAndVerifyModelForCEGAR (f x) N lazy = .verifiedModel m
+  | [], cache, cache', hc, _, h => by
+    simp only [List.map_nil, mergeBatchResults, Except.ok.injEq] at h
+    subst h; exact ⟨hc, fun _ hx => nomatch hx⟩
+  | x :: xs, cache, cache', hc, hsub, h => by
+    simp only [List.map_cons] at h
+    cases hp : proposeAndVerifyModelForCEGAR (f x) N lazy with
+    | verifiedModel m =>
+      rw [hp, mergeBatchResults] at h
+      have hgm := goodModel_of_probe hp (hsub x (List.mem_cons_self ..))
+      obtain ⟨hc', hall⟩ := mergeBatchResults_ok xs (cache.addModel cls subSet m) cache'
+        (CegarWitnessCache.addModel_good hc hgm)
+        (fun y hy => hsub y (List.mem_cons_of_mem x hy)) h
+      exact ⟨hc', fun y hy => by
+        rcases List.mem_cons.mp hy with rfl | hy
+        · exact ⟨m, hp⟩
+        · exact hall y hy⟩
+    | violated _ => rw [hp] at h; simp [mergeBatchResults] at h
+    | refuted => rw [hp] at h; simp [mergeBatchResults] at h
+    | unknown => rw [hp] at h; simp [mergeBatchResults] at h
+
+theorem cegarVerifySatBatched_violated {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
+    {fresh : IRI} {cls : List IRI} {subSet : Std.HashSet (IRI × IRI)} {numWorkers : Nat} :
+    ∀ (fuel : Nat) (cache : CegarWitnessCache) (xs : List IRI) (probes : Nat) (axs : List Axiom),
+      cegarVerifySatBatched curOnt N lazy fresh cls subSet numWorkers fuel cache xs probes =
+        .violated axs → ActOK N lazy axs
+  | 0, _, _, _, _, h => by simp [cegarVerifySatBatched] at h
+  | _ + 1, _, [], _, _, h => by simp [cegarVerifySatBatched] at h
+  | fuel + 1, cache, x :: xs, probes, axs, h => by
+    unfold cegarVerifySatBatched at h
+    dsimp only at h
+    split at h
+    · rw [Observability.emit_eq] at h; cases h
+    · rw [parMapCEGAR_eq] at h
+      split at h
+      · exact cegarVerifySatBatched_violated fuel _ _ _ axs h
+      · rename_i hm
+        rw [Observability.emit_eq] at h; cases h
+        exact mergeBatchResults_violated _ cache axs
+          (fun _ _ ax hax => List.mem_append_left _ hax) hm
+      · rw [Observability.emit_eq] at h; cases h
+
+theorem cegarVerifySatBatched_ok {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
+    {fresh : IRI} {cls : List IRI} {subSet : Std.HashSet (IRI × IRI)} {numWorkers : Nat} :
+    ∀ (fuel : Nat) (cache cache' : CegarWitnessCache) (xs : List IRI) (probes : Nat),
+      CacheGood curOnt N lazy cache →
+      cegarVerifySatBatched curOnt N lazy fresh cls subSet numWorkers fuel cache xs probes =
+        .ok cache' →
+      CacheGood curOnt N lazy cache' ∧ ∀ a ∈ xs, ProbeSat curOnt N lazy a nothing
+  | 0, _, _, _, _, _, h => by simp [cegarVerifySatBatched] at h
+  | _ + 1, cache, cache', [], _, hc, h => by
+    simp only [cegarVerifySatBatched, CegarCacheVerify.ok.injEq] at h
+    subst h; exact ⟨hc, fun _ ha => nomatch ha⟩
+  | fuel + 1, cache, cache', x :: xs, probes, hc, h => by
+    unfold cegarVerifySatBatched at h
+    dsimp only at h
+    split at h
+    · rename_i hemp
+      rw [Observability.emit_eq] at h; cases h
+      refine ⟨hc, fun a ha => ?_⟩
+      cases htm : takeMatching (fun a => !(plainClass a && cache.sat.contains a))
+          (max 1 numWorkers) (x :: xs) [] with
+      | mk batch rest =>
+        simp only [htm] at hemp
+        have hbn : batch = [] := List.isEmpty_iff.mp hemp
+        subst hbn
+        have hrn : rest = [] := takeMatching_empty_rest _ _ _ _ (Nat.lt_of_lt_of_le (Nat.zero_lt_one) (Nat.le_max_left 1 numWorkers)) htm
+        subst hrn
+        obtain ⟨-, -, hcov⟩ := takeMatching_spec _ _ _ _ htm
+        rcases hcov a ha with h1 | h2 | h3
+        · cases h1
+        · cases h2
+        · simp only [Bool.not_eq_false', Bool.and_eq_true] at h3
+          exact hc.1 a h3.2
+    · rw [parMapCEGAR_eq] at h
+      split at h
+      · rename_i cache1 hm
+        obtain ⟨hc1, hbatch⟩ := mergeBatchResults_ok _ cache cache1 hc
+          (fun _ _ ax hax => List.mem_append_left _ hax) hm
+        obtain ⟨hc', hrest⟩ := cegarVerifySatBatched_ok fuel cache1 cache' _ _ hc1 h
+        cases htm : takeMatching (fun a => !(plainClass a && cache.sat.contains a))
+            (max 1 numWorkers) (x :: xs) [] with
+        | mk batch rest =>
+          simp only [htm] at hbatch hrest
+          obtain ⟨-, -, hcov⟩ := takeMatching_spec _ _ _ _ htm
+          refine ⟨hc', fun a ha => ?_⟩
+          rcases hcov a ha with h1 | h2 | h3
+          · obtain ⟨m, hp⟩ := hbatch a h1
+            exact probeSat_of_assertion hp fun j y hy => ⟨hy, j.nothingExt y⟩
+          · exact hrest a h2
+          · simp only [Bool.not_eq_false', Bool.and_eq_true] at h3
+            exact hc.1 a h3.2
+      · rw [Observability.emit_eq] at h; cases h
+      · rw [Observability.emit_eq] at h; cases h
+
+theorem cegarVerifyPairsBatched_violated {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
+    {fresh : IRI} {cls : List IRI} {subSet : Std.HashSet (IRI × IRI)} {numWorkers : Nat} :
+    ∀ (fuel : Nat) (cache : CegarWitnessCache) (xs : List (IRI × IRI)) (probes : Nat)
+      (axs : List Axiom),
+      cegarVerifyPairsBatched curOnt N lazy fresh cls subSet numWorkers fuel cache xs probes =
+        .violated axs → ActOK N lazy axs
+  | 0, _, _, _, _, h => by simp [cegarVerifyPairsBatched] at h
+  | _ + 1, _, [], _, _, h => by simp [cegarVerifyPairsBatched] at h
+  | fuel + 1, cache, x :: xs, probes, axs, h => by
+    unfold cegarVerifyPairsBatched at h
+    dsimp only at h
+    split at h
+    · rw [Observability.emit_eq] at h; cases h
+    · rw [parMapCEGAR_eq] at h
+      split at h
+      · exact cegarVerifyPairsBatched_violated fuel _ _ _ axs h
+      · rename_i hm
+        rw [Observability.emit_eq] at h; cases h
+        exact mergeBatchResults_violated _ cache axs
+          (fun _ _ ax hax => List.mem_append_left _ hax) hm
+      · rw [Observability.emit_eq] at h; cases h
+
+theorem cegarVerifyPairsBatched_ok {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
+    {fresh : IRI} {cls : List IRI} {subSet : Std.HashSet (IRI × IRI)} {numWorkers : Nat} :
+    ∀ (fuel : Nat) (cache cache' : CegarWitnessCache) (xs : List (IRI × IRI)) (probes : Nat),
+      CacheGood curOnt N lazy cache →
+      cegarVerifyPairsBatched curOnt N lazy fresh cls subSet numWorkers fuel cache xs probes =
+        .ok cache' →
+      CacheGood curOnt N lazy cache' ∧
+      ∀ p ∈ xs, p.1 ≠ p.2 → subSet.contains p = false → ProbeSat curOnt N lazy p.1 p.2
+  | 0, _, _, _, _, _, h => by simp [cegarVerifyPairsBatched] at h
+  | _ + 1, cache, cache', [], _, hc, h => by
+    simp only [cegarVerifyPairsBatched, CegarCacheVerify.ok.injEq] at h
+    subst h; exact ⟨hc, fun _ hp => nomatch hp⟩
+  | fuel + 1, cache, cache', x :: xs, probes, hc, h => by
+    unfold cegarVerifyPairsBatched at h
+    dsimp only at h
+    split at h
+    · rename_i hemp
+      rw [Observability.emit_eq] at h; cases h
+      refine ⟨hc, fun p hp hne hns => ?_⟩
+      cases htm : takeMatching (fun (p : IRI × IRI) =>
+          p.1 != p.2 && !subSet.contains p && !(plainClass p.1 && plainClass p.2 && cache.nonSub.contains p))
+          (max 1 numWorkers) (x :: xs) [] with
+      | mk batch rest =>
+        simp only [htm] at hemp
+        have hbn : batch = [] := List.isEmpty_iff.mp hemp
+        subst hbn
+        have hrn : rest = [] := takeMatching_empty_rest _ _ _ _ (Nat.lt_of_lt_of_le (Nat.zero_lt_one) (Nat.le_max_left 1 numWorkers)) htm
+        subst hrn
+        obtain ⟨-, -, hcov⟩ := takeMatching_spec _ _ _ _ htm
+        rcases hcov p hp with h1 | h2 | h3
+        · cases h1
+        · cases h2
+        · simp only [Bool.and_eq_false_iff, bne_eq_false_iff_eq, Bool.not_eq_false',
+            Bool.and_eq_true] at h3
+          rcases h3 with (h3 | h3) | h3
+          · exact absurd h3 hne
+          · rw [h3] at hns; cases hns
+          · exact hc.2 p.1 p.2 h3.2
+    · rw [parMapCEGAR_eq] at h
+      split at h
+      · rename_i cache1 hm
+        obtain ⟨hc1, hbatch⟩ := mergeBatchResults_ok _ cache cache1 hc
+          (fun _ _ ax hax => List.mem_append_left _ hax) hm
+        obtain ⟨hc', hrest⟩ := cegarVerifyPairsBatched_ok fuel cache1 cache' _ _ hc1 h
+        cases htm : takeMatching (fun (p : IRI × IRI) =>
+            p.1 != p.2 && !subSet.contains p && !(plainClass p.1 && plainClass p.2 && cache.nonSub.contains p))
+            (max 1 numWorkers) (x :: xs) [] with
+        | mk batch rest =>
+          simp only [htm] at hbatch hrest
+          obtain ⟨-, -, hcov⟩ := takeMatching_spec _ _ _ _ htm
+          refine ⟨hc', fun p hp hne hns => ?_⟩
+          rcases hcov p hp with h1 | h2 | h3
+          · obtain ⟨m, hp'⟩ := hbatch p h1
+            exact probeSat_of_assertion hp' fun _ _ hy => hy
+          · exact hrest p h2 hne hns
+          · simp only [Bool.and_eq_false_iff, bne_eq_false_iff_eq, Bool.not_eq_false',
+              Bool.and_eq_true] at h3
+            rcases h3 with (h3 | h3) | h3
+            · exact absurd h3 hne
+            · rw [h3] at hns; cases hns
+            · exact hc.2 p.1 p.2 h3.2
+      · rw [Observability.emit_eq] at h; cases h
+      · rw [Observability.emit_eq] at h; cases h
+
+theorem cegarVerifyClassesCached_violated {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
+    {fresh : IRI} {subSet : Std.HashSet (IRI × IRI)} {cls : List IRI} {numWorkers : Nat}
+    {cache0 : CegarWitnessCache} {satClasses : List IRI} {axs : List Axiom}
+    (h : cegarVerifyClassesCached curOnt N lazy fresh subSet cls numWorkers cache0 satClasses =
+      .violated axs) : ActOK N lazy axs := by
+  unfold cegarVerifyClassesCached at h
+  split at h
+  · exact cegarVerifyPairsBatched_violated _ _ _ _ axs h
+  · exact cegarVerifySatBatched_violated _ _ _ _ axs h
+
+theorem cegarVerifyClassesCached_ok {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
+    {fresh : IRI} {subSet : Std.HashSet (IRI × IRI)} {cls : List IRI} {numWorkers : Nat}
+    {cache0 cache' : CegarWitnessCache} {satClasses : List IRI}
+    (hc0 : CacheGood curOnt N lazy cache0)
+    (h : cegarVerifyClassesCached curOnt N lazy fresh subSet cls numWorkers cache0 satClasses =
+      .ok cache') :
+    ∀ a ∈ satClasses, ProbeSat curOnt N lazy a nothing ∧
+      ∀ b ∈ cls, a ≠ b → subSet.contains (a, b) = false → ProbeSat curOnt N lazy a b := by
+  unfold cegarVerifyClassesCached at h
+  split at h
+  · rename_i cache1 hsat
+    obtain ⟨hc1, hsatAll⟩ := cegarVerifySatBatched_ok _ cache0 cache1 satClasses 0 hc0 hsat
+    obtain ⟨-, hpairs⟩ := cegarVerifyPairsBatched_ok _ cache1 cache' _ 0 hc1 h
+    intro a ha
+    refine ⟨hsatAll a ha, fun b hb hne hns => ?_⟩
+    exact hpairs (a, b) (List.mem_flatMap.mpr ⟨a, ha, List.mem_map.mpr ⟨b, hb, rfl⟩⟩) hne hns
+  · rename_i hne
+    exact absurd h (hne cache')
+
 theorem contains_fold_of_mem {α : Type} [BEq α] [LawfulBEq α] [Hashable α] {x : α} :
     ∀ (l : List α) (s : Std.HashSet α), (x ∈ l ∨ s.contains x = true) →
       (l.foldl (fun acc v => acc.insert v) s).contains x = true
@@ -1341,14 +1779,17 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
     · rename_i m0 hm0
       split at hl
       · -- verified
-        rename_i ms hver
+        rename_i cache' hver
+        rw [Observability.timed_eq] at hver
         simp only [Option.some.injEq, Prod.mk.injEq] at hl
         obtain ⟨rfl, -⟩ := hl
         obtain ⟨hsat0, hunsat, hsub⟩ := hc.2 hcons
         have hg0 : GoodModel (baseOnt ++ active) N lazy m0 :=
           goodModel_of_probe hm0 fun _ h => h
-        have hv := cegarVerifyClasses_ok #[m0] _ ms (fun m hm => by
-          rw [Array.mem_singleton] at hm; subst hm; exact hg0) hver
+        have hc0 : CacheGood (baseOnt ++ active) N lazy
+            (CegarWitnessCache.addModel NC (h0.subsumptions.foldl (fun s p => s.insert p) {}) {} m0) :=
+          CegarWitnessCache.addModel_good (cacheGood_empty _ _ _) hg0
+        have hv := cegarVerifyClassesCached_ok hc0 hver
         -- a class outside the unsatisfiable list is witnessed
         have hwit : ∀ a ∈ NC, a ∉ h0.unsatisfiable →
             ProbeSat (baseOnt ++ active) N lazy a nothing ∧
@@ -1392,8 +1833,9 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
             · exact hn (entails_sub_of_bot b ((hunsat a).mp hau).2)
             exact notEntR_of_probe ctx ha (.inl hb) hrf ((hwit a ha hau).2 b hb hab hns) he
       · rename_i axs hver
+        rw [Observability.timed_eq] at hver
         exact cegarLoop_correct ctx n _ h g
-          (actOK_append hact (cegarVerifyClasses_violated _ _ _ hver)) hl
+          (actOK_append hact (cegarVerifyClassesCached_violated hver)) hl
       · cases hl
     · rename_i axs hp
       exact cegarLoop_correct ctx n _ h g

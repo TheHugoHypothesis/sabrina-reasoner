@@ -128,6 +128,148 @@ def cegarVerifyClasses (curOnt : Ontology) (names : List IRI) (lazy : List SWRLR
       | r => r
     | r => r
 
+/-- Pre-indexed cache of class satisfiability and non-subsumption witnesses from verified
+    `SROIQDModel`s, giving O(1) lookup instead of rescanning every collected model. -/
+structure CegarWitnessCache where
+  sat : Std.HashSet IRI := {}
+  nonSub : Std.HashSet (IRI × IRI) := {}
+
+/-- Update `cache` with all class-satisfiability and non-subsumption witnesses from `m` over the
+    plain classes in `cls`, skipping pairs already in `subSet` or `cache.nonSub`. -/
+def CegarWitnessCache.addModel (cls : List IRI) (subSet : Std.HashSet (IRI × IRI))
+    (cache : CegarWitnessCache) (m : SROIQDModel) : CegarWitnessCache :=
+  let idx := SROIQD.ModelIndex.build m
+  let plainCls := cls.filter plainClass
+  let sat := plainCls.foldl (fun s a =>
+    if s.contains a || (idx.atomWorlds.getD a []).isEmpty then s else s.insert a) cache.sat
+  let nonSub := plainCls.foldl (fun acc a =>
+    let ws := idx.atomWorlds.getD a []
+    if ws.isEmpty then acc
+    else
+      plainCls.foldl (fun acc' b =>
+        if a == b || subSet.contains (a, b) || acc'.contains (a, b) then acc'
+        else
+          let hasAtom := idx.atomSet.lookup b
+          if ws.any (fun w => !hasAtom w) then acc'.insert (a, b) else acc') acc) cache.nonSub
+  { sat, nonSub }
+
+/-- Evaluate `f` across `xs`, spawning one task per element when `numWorkers > 1`. -/
+def parMapCEGAR {α β : Type} (numWorkers : Nat) (f : α → β) (xs : List α) : List β :=
+  if numWorkers ≤ 1 || xs.length ≤ 1 then xs.map f
+  else
+    let tasks := xs.map fun x => Task.spawn (fun () => f x)
+    tasks.map Task.get
+
+/-- Tail-recursively pull up to `rem` elements matching `keep` from the front of `xs`. -/
+def takeMatching {α : Type} (keep : α → Bool) :
+    Nat → List α → List α → List α × List α
+  | 0, xs, acc => (acc.reverse, xs)
+  | _, [], acc => (acc.reverse, [])
+  | rem + 1, x :: xs, acc =>
+    if keep x then takeMatching keep rem xs (x :: acc)
+    else takeMatching keep (rem + 1) xs acc
+
+/-- Outcome of verifying a hierarchy against the lazy rules using a witness cache. -/
+inductive CegarCacheVerify where
+  | ok (cache : CegarWitnessCache)
+  | violated (axs : List Axiom)
+  | failed
+
+/-- Fold a batch of probe results into `cache`, stopping on the first violation or failure. -/
+def mergeBatchResults (cls : List IRI) (subSet : Std.HashSet (IRI × IRI)) :
+    CegarWitnessCache → List CEGARProbeResult → Except (Option (List Axiom)) CegarWitnessCache
+  | cache, [] => .ok cache
+  | cache, .verifiedModel m :: rs =>
+    mergeBatchResults cls subSet (cache.addModel cls subSet m) rs
+  | _, .violated axs :: _ => .error (some axs)
+  | _, _ :: _ => .error none
+
+/-- Probe un-witnessed satisfiable classes in parallel batches of `max 1 numWorkers`, folding each
+    verified model into `cache` so subsequent class and pair probes hit the cache in O(1). -/
+def cegarVerifySatBatched (curOnt : Ontology) (names : List IRI) (lazy : List SWRLRule)
+    (fresh : IRI) (cls : List IRI) (subSet : Std.HashSet (IRI × IRI)) (numWorkers : Nat) :
+    Nat → CegarWitnessCache → List IRI → Nat → CegarCacheVerify
+  | 0, _, _, _ => .failed
+  | _, cache, [], _ => .ok cache
+  | fuel + 1, cache, xs, probes =>
+    let keep := fun a => !(plainClass a && cache.sat.contains a)
+    let (batch, rest) := takeMatching keep (max 1 numWorkers) xs []
+    if batch.isEmpty then
+      Observability.emit "cegar.verify_sat"
+        (fun _ => [("probes", .nat probes), ("sat_cached", .nat cache.sat.size),
+         ("nonsub_cached", .nat cache.nonSub.size), ("outcome", .str "ok")])
+        (fun _ => .ok cache)
+    else
+      let results := parMapCEGAR numWorkers
+        (fun a => proposeAndVerifyModelForCEGAR
+          (curOnt ++ [.classAssertion (.named a) (.named fresh)]) names lazy)
+        batch
+      match mergeBatchResults cls subSet cache results with
+      | .ok cache' =>
+        cegarVerifySatBatched curOnt names lazy fresh cls subSet numWorkers fuel cache' rest
+          (probes + batch.length)
+      | .error (some axs) =>
+        Observability.emit "cegar.verify_sat"
+          (fun _ => [("probes", .nat (probes + batch.length)), ("sat_cached", .nat cache.sat.size),
+           ("nonsub_cached", .nat cache.nonSub.size), ("outcome", .str "violated")])
+          (fun _ => .violated axs)
+      | .error none =>
+        Observability.emit "cegar.verify_sat"
+          (fun _ => [("probes", .nat (probes + batch.length)), ("sat_cached", .nat cache.sat.size),
+           ("nonsub_cached", .nat cache.nonSub.size), ("outcome", .str "failed")])
+          (fun _ => .failed)
+
+/-- Probe un-witnessed non-subsumption pairs in parallel batches of `max 1 numWorkers`, skipping
+    pairs already witnessed in `cache.nonSub` in O(1). -/
+def cegarVerifyPairsBatched (curOnt : Ontology) (names : List IRI) (lazy : List SWRLRule)
+    (fresh : IRI) (cls : List IRI) (subSet : Std.HashSet (IRI × IRI)) (numWorkers : Nat) :
+    Nat → CegarWitnessCache → List (IRI × IRI) → Nat → CegarCacheVerify
+  | 0, _, _, _ => .failed
+  | _, cache, [], _ => .ok cache
+  | fuel + 1, cache, xs, probes =>
+    let keep := fun (p : IRI × IRI) =>
+      p.1 != p.2 && !subSet.contains p && !(plainClass p.1 && plainClass p.2 && cache.nonSub.contains p)
+    let (batch, rest) := takeMatching keep (max 1 numWorkers) xs []
+    if batch.isEmpty then
+      Observability.emit "cegar.verify_pairs"
+        (fun _ => [("probes", .nat probes), ("sat_cached", .nat cache.sat.size),
+         ("nonsub_cached", .nat cache.nonSub.size), ("outcome", .str "ok")])
+        (fun _ => .ok cache)
+    else
+      let results := parMapCEGAR numWorkers
+        (fun (p : IRI × IRI) => proposeAndVerifyModelForCEGAR
+          (curOnt ++ [.classAssertion (.intersection (.named p.1) (.complement (.named p.2)))
+            (.named fresh)])
+          names lazy)
+        batch
+      match mergeBatchResults cls subSet cache results with
+      | .ok cache' =>
+        cegarVerifyPairsBatched curOnt names lazy fresh cls subSet numWorkers fuel cache' rest
+          (probes + batch.length)
+      | .error (some axs) =>
+        Observability.emit "cegar.verify_pairs"
+          (fun _ => [("probes", .nat (probes + batch.length)), ("sat_cached", .nat cache.sat.size),
+           ("nonsub_cached", .nat cache.nonSub.size), ("outcome", .str "violated")])
+          (fun _ => .violated axs)
+      | .error none =>
+        Observability.emit "cegar.verify_pairs"
+          (fun _ => [("probes", .nat (probes + batch.length)), ("sat_cached", .nat cache.sat.size),
+           ("nonsub_cached", .nat cache.nonSub.size), ("outcome", .str "failed")])
+          (fun _ => .failed)
+
+/-- Verify every satisfiable class and non-subsumption pair in two batched parallel phases using
+    `CegarWitnessCache` so models from class probes also discharge pair probes in O(1). -/
+def cegarVerifyClassesCached (curOnt : Ontology) (names : List IRI) (lazy : List SWRLRule)
+    (fresh : IRI) (subSet : Std.HashSet (IRI × IRI)) (cls : List IRI) (numWorkers : Nat)
+    (cache0 : CegarWitnessCache) (satClasses : List IRI) : CegarCacheVerify :=
+  match cegarVerifySatBatched curOnt names lazy fresh cls subSet numWorkers
+      (satClasses.length + 1) cache0 satClasses 0 with
+  | .ok cache1 =>
+    let pairs := satClasses.flatMap fun a => cls.map (a, ·)
+    cegarVerifyPairsBatched curOnt names lazy fresh cls subSet numWorkers
+      (pairs.length + 1) cache1 pairs 0
+  | r => r
+
 /-- The hierarchy of an inconsistent ontology over the classes of `h`. -/
 def inconsistentHierarchy (h : ClassHierarchy) : ClassHierarchy :=
   { consistent := false, classes := h.classes, unsatisfiable := h.classes, subsumptions := [],
@@ -155,7 +297,10 @@ def cegarClassifyLoop (baseOnt : Ontology) (decls : List FunctionalSyntax.Entity
         let subSet : Std.HashSet (IRI × IRI) := h.subsumptions.foldl (fun s p => s.insert p) {}
         let cls := out?.getD h.classes
         let satClasses := cls.filter fun c => !unsatSet.contains c
-        match cegarVerifyClasses curOnt names lazy fresh subSet cls #[m0] satClasses with
+        let cache0 := CegarWitnessCache.addModel cls subSet {} m0
+        match Observability.timed "cegar.verify" (fun _ =>
+            cegarVerifyClassesCached curOnt names lazy fresh subSet cls numWorkers cache0
+              satClasses) with
         | .ok _ => some (h, guard?)
         | .violated axs =>
           cegarClassifyLoop baseOnt decls names lazy guard? fresh numWorkers profilePairs strategy
