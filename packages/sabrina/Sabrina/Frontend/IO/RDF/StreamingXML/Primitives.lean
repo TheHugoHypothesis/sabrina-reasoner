@@ -478,6 +478,10 @@ structure StreamState where
       of a reference shares one string (a long base used n times would otherwise cost n copies).
       Cleared whenever `xml:base` changes. -/
   baseResCache : Std.HashMap String IRI := {}
+  /-- Cached raw byte ranges `[start, end)` of confirmed simple annotation-property child tags
+      in the current `xmlns` scope (used to byte-skip discarded annotations when `!keepAnnotations`
+      with zero `Array RawAttr` or `String` allocation). Cleared whenever `nsMap` changes. -/
+  skipAnnCache : Array (Nat × Nat) := #[]
   /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
   iriBudget : Nat := iriExpansionBudget 0
   -- Header & declarations
@@ -552,13 +556,13 @@ def DeclSets.insertDecl (ds : DeclSets) (kind : EntityKind) (iri : IRI)
 
 def addDecl (kind : EntityKind) (iri : IRI) : StreamM Unit :=
   modify fun st =>
-    let { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, baseResCache, iriBudget,
+    let { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, baseResCache, skipAnnCache, iriBudget,
           headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
           declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
           nextBNode, needsFallback, liNext } := st
     let needsFb := needsFallback || (kind == .dataProperty && usedAsObjProp.contains iri)
     let (declSets, declarations) := declSets.insertDecl kind iri declarations
-    { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, baseResCache, iriBudget,
+    { src, len, pos, docId, keepAnnotations, entities, entityBudget, usedIDs, prefixes, rootBase, elemCache, attrCache, baseResCache, skipAnnCache, iriBudget,
       headerCount, sawNonHeaderNode, ontologyHeaderTerm, ontologyIRI, versionIRI, imports,
       declarations, declSets, usedAsObjProp, directAxioms, directAnnots, residualTriples,
       nextBNode, needsFallback := needsFb, liNext }
@@ -603,14 +607,32 @@ def skipPI : StreamM Unit := do
     p := p + 1
   throw "unterminated XML processing instruction"
 
+private def emptyRawAttrs : Array RawAttr := #[]
+
+@[inline] private def isXmlWSByte (b : UInt8) : Bool :=
+  b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
+
+@[inline] private def fastSkipWS (s : String) (len : Nat) (hlen : len ≤ s.utf8ByteSize) : Nat → Nat
+  | p =>
+    if hp : p < len then
+      if isXmlWSByte (s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hp hlen)) then
+        fastSkipWS s len hlen (p + 1)
+      else p
+    else p
+termination_by p => len - p
+
 def scanNameRange : StreamM (Nat × Nat) := do
   let st ← get
   let s := st.src
-  let len := st.len
+  let len := min st.len s.utf8ByteSize
+  let hlen : len ≤ s.utf8ByteSize := Nat.min_le_right _ _
   let start := st.pos
   let mut p := start
-  while p < len && isXmlNameByte (byteAt s p) do
-    p := p + 1
+  while h : p < len do
+    if isXmlNameByte (s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le h hlen)) then
+      p := p + 1
+    else
+      break
   if p == start then throw "expected XML name"
   set { st with pos := p }
   return (start, p)
@@ -618,23 +640,26 @@ def scanNameRange : StreamM (Nat × Nat) := do
 private def scanQuotedRange : StreamM (Nat × Nat × Bool) := do
   let st ← get
   let s := st.src
-  let len := st.len
-  let mut p := st.pos
-  if p >= len then throw "unexpected end of XML input"
-  let q := byteAt s p
-  if q != 0x22 && q != 0x27 then
-    throw s!"expected quoted XML string, got '{Char.ofNat q.toNat}'"
-  p := p + 1
-  let start := p
-  let mut hasAmp := false
-  while p < len do
-    let b := byteAt s p
-    if b == q then
-      set { st with pos := p + 1 }
-      return (start, p, hasAmp)
-    if b == 0x26 then hasAmp := true
-    p := p + 1
-  throw "unterminated quoted XML string"
+  let len := min st.len s.utf8ByteSize
+  let hlen : len ≤ s.utf8ByteSize := Nat.min_le_right _ _
+  let p0 := st.pos
+  if h0 : p0 < len then
+    let q := s.getUTF8Byte ⟨p0⟩ (Nat.lt_of_lt_of_le h0 hlen)
+    if q != 0x22 && q != 0x27 then
+      throw s!"expected quoted XML string, got '{Char.ofNat q.toNat}'"
+    let start := p0 + 1
+    let mut p := start
+    let mut hasAmp := false
+    while h : p < len do
+      let b := s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le h hlen)
+      if b == q then
+        set { st with pos := p + 1 }
+        return (start, p, hasAmp)
+      if b == 0x26 then hasAmp := true
+      p := p + 1
+    throw "unterminated quoted XML string"
+  else
+    throw "unexpected end of XML input"
 
 private def decodeAttrVal (a : RawAttr) : StreamM String := do
   let st ← get
@@ -719,31 +744,67 @@ def skipProlog : StreamM Unit := do
     else if bytesEqLit s st.pos "<!DOCTYPE" then parseDoctype
     else break
 
+/-- Pure single-state-update XML attribute scanner using statically bounded byte loads.
+    Returns the shared static `emptyRawAttrs` on 0-attribute tags (zero heap allocation). -/
 def scanAttrs : StreamM (Array RawAttr × Bool) := do
-  let mut attrs : Array RawAttr := #[]
+  let st ← get
+  let s := st.src
+  let len := min st.len s.utf8ByteSize
+  let hlen : len ≤ s.utf8ByteSize := Nat.min_le_right _ _
+  let mut p := st.pos
+  let mut attrs : Array RawAttr := emptyRawAttrs
   while true do
-    skipWS
-    let st ← get
-    let s := st.src
-    let len := st.len
-    if st.pos >= len then throw "unexpected end of XML tag"
-    let b := byteAt s st.pos
-    if b == 0x3E then -- '>'
-      set { st with pos := st.pos + 1 }
-      return (attrs, false)
-    else if b == 0x2F then -- '/'
-      if st.pos + 1 < len && byteAt s (st.pos + 1) == 0x3E then
-        set { st with pos := st.pos + 2 }
-        return (attrs, true)
-      else throw "expected '/>' in XML tag"
-    let (ns, ne) ← scanNameRange
-    skipWS
-    let st1 ← get
-    if st1.pos >= len || byteAt s st1.pos != 0x3D then throw "expected '=' in XML attribute"
-    set { st1 with pos := st1.pos + 1 }
-    skipWS
-    let (vs, ve, hasAmp) ← scanQuotedRange
-    attrs := attrs.push ⟨ns, ne, vs, ve, hasAmp⟩
+    p := fastSkipWS s len hlen p
+    if hp : p < len then
+      let b := s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hp hlen)
+      if b == 0x3E then -- '>'
+        set { st with pos := p + 1 }
+        return (attrs, false)
+      else if b == 0x2F then -- '/'
+        if hp1 : p + 1 < len then
+          if s.getUTF8Byte ⟨p + 1⟩ (Nat.lt_of_lt_of_le hp1 hlen) == 0x3E then
+            set { st with pos := p + 2 }
+            return (attrs, true)
+          else throw "expected '/>' in XML tag"
+        else throw "expected '/>' in XML tag"
+      -- Attribute name
+      let ns := p
+      while hn : p < len do
+        if isXmlNameByte (s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hn hlen)) then
+          p := p + 1
+        else break
+      let ne := p
+      if ne == ns then throw "expected XML name"
+      p := fastSkipWS s len hlen p
+      if heq : p < len then
+        if s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le heq hlen) != 0x3D then
+          throw "expected '=' in XML attribute"
+      else throw "expected '=' in XML attribute"
+      p := fastSkipWS s len hlen (p + 1)
+      if hq : p < len then
+        let q := s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hq hlen)
+        if q != 0x22 && q != 0x27 then
+          throw s!"expected quoted XML string, got '{Char.ofNat q.toNat}'"
+        p := p + 1
+        let vs := p
+        let mut hasAmp := false
+        let mut closed := false
+        while hv : p < len do
+          let bv := s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hv hlen)
+          if bv == q then
+            closed := true
+            break
+          if bv == 0x26 then hasAmp := true
+          p := p + 1
+        if !closed then throw "unterminated quoted XML string"
+        let ve := p
+        p := p + 1
+        if attrs.isEmpty then
+          attrs := (Array.mkEmpty 2).push ⟨ns, ne, vs, ve, hasAmp⟩
+        else
+          attrs := attrs.push ⟨ns, ne, vs, ve, hasAmp⟩
+      else throw "unexpected end of XML input"
+    else throw "unexpected end of XML tag"
   return (attrs, false)
 
 def scanCDATA : StreamM String := do
@@ -766,11 +827,11 @@ def scanCDATA : StreamM String := do
   else if n > 4 && bytesEqLit s ns "xml:" then true
   else false
 
-/-- Saved caches at an element boundary: element QNames, attribute QNames, and `xml:base`
-    relative-reference resolutions. Any of the three may be cleared on entry when the scope
-    changes what the cache is keyed against, and restored on exit. -/
+/-- Saved caches at an element boundary: element QNames, attribute QNames, `xml:base`
+    relative-reference resolutions, and confirmed annotation-tag byte ranges. -/
 abbrev SavedCaches :=
-  Std.HashMap String (IRI × VocabTag) × Std.HashMap String IRI × Std.HashMap String IRI
+  Std.HashMap String (IRI × VocabTag) × Std.HashMap String IRI ×
+  Std.HashMap String IRI × Array (Nat × Nat)
 
 def updateScope (parent : NsScope) (attrs : Array RawAttr) :
     StreamM (NsScope × Option SavedCaches) := do
@@ -817,18 +878,19 @@ def updateScope (parent : NsScope) (attrs : Array RawAttr) :
       lang := if val.isEmpty then none else some val
   let savedCache ← if nsChanged || baseChanged then do
       let st ← get
-      let old := (st.elemCache, st.attrCache, st.baseResCache)
+      let old := (st.elemCache, st.attrCache, st.baseResCache, st.skipAnnCache)
       let newElem := if nsChanged then {} else st.elemCache
       let newAttr := if nsChanged then {} else st.attrCache
       let newBase := if baseChanged then {} else st.baseResCache
-      set { st with elemCache := newElem, attrCache := newAttr, baseResCache := newBase }
+      let newAnn := if nsChanged then #[] else st.skipAnnCache
+      set { st with elemCache := newElem, attrCache := newAttr, baseResCache := newBase, skipAnnCache := newAnn }
       pure (some old)
     else pure none
   return ({ nsMap, defaultNS, base, lang }, savedCache)
 
 @[inline] def restoreCache (saved? : Option SavedCaches) : StreamM Unit := do
-  if let some (oldElem, oldAttr, oldBase) := saved? then
-    modify fun st => { st with elemCache := oldElem, attrCache := oldAttr, baseResCache := oldBase }
+  if let some (oldElem, oldAttr, oldBase, oldAnn) := saved? then
+    modify fun st => { st with elemCache := oldElem, attrCache := oldAttr, baseResCache := oldBase, skipAnnCache := oldAnn }
 
 /-- Spend `iriExpansionBudget` on one expansion. -/
 @[inline] def chargeExpansion (iri : IRI) : StreamM Unit := do

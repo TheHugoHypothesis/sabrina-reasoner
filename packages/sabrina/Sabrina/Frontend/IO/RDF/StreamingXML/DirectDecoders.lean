@@ -927,19 +927,96 @@ private def streamOntologyHeader (scope : NsScope) (ts te : Nat) (na : NodeAttrs
       modify fun st => { st with pos := propStart }
       parsePropToResidual scope hdrTerm
 
+/-- Zero-allocation byte-level skip for a known annotation-property child tag starting
+    at `tagNamePos` (right after `<`). Returns `some posAfterClose` iff all attributes
+    are simple leaf attributes (no `xmlns`, `xml:base`, `rdf:parseType`, `rdf:ID`, or
+    extra property attrs) and the body is a simple leaf (or self-closing). -/
+private def tryFastSkipSimpleAnnotAfterName (s : String) (len : Nat)
+    (ts te pos0 : Nat) : Option Nat := Id.run do
+  let mut p := pos0
+  let mut selfClose := false
+  while true do
+    p := skipWSAt s len p
+    if p >= len then return none
+    let b := byteAt s p
+    if b == 0x3E then -- '>'
+      p := p + 1; break
+    else if b == 0x2F && p + 1 < len && byteAt s (p + 1) == 0x3E then -- '/>'
+      p := p + 2; selfClose := true; break
+    let ans := p
+    while p < len && isXmlNameByte (byteAt s p) do p := p + 1
+    let ane := p
+    if ane == ans then return none
+    let okAttr :=
+      rangeEqLit s ans ane "rdf:resource" ||
+      rangeEqLit s ans ane "rdf:nodeID" ||
+      rangeEqLit s ans ane "rdf:datatype" ||
+      rangeEqLit s ans ane "xml:lang"
+    if !okAttr then return none
+    p := skipWSAt s len p
+    if p >= len || byteAt s p != 0x3D then return none
+    p := skipWSAt s len (p + 1)
+    if p >= len then return none
+    let q := byteAt s p
+    if q != 0x22 && q != 0x27 then return none
+    p := p + 1
+    let mut closed := false
+    while p < len do
+      if byteAt s p == q then
+        p := p + 1; closed := true; break
+      p := p + 1
+    if !closed then return none
+  if selfClose then return some p
+  else return tryFastSkipLeafBody s len ts te p
+
+@[inline] private def inSkipAnnCache (s : String) (cache : Array (Nat × Nat))
+    (ts te : Nat) : Bool := Id.run do
+  let n := cache.size
+  let mut i := 0
+  while i < n do
+    let (cs, ce) := cache[i]!
+    if bytesEqRange s cs ce ts te then return true
+    i := i + 1
+  return false
+
+/-- Pure zero-allocation helper to check and skip a cached annotation child tag.
+    Kept outside `StreamM` so the caller never holds `StreamState` alive across loops
+    (keeping `declarations` and `directAxioms` strictly `RC = 1`). -/
+@[inline] private def trySkipCachedAnnot (s : String) (len : Nat)
+    (cache : Array (Nat × Nat)) (propStart : Nat) : Option Nat := Id.run do
+  if cache.isEmpty then return none
+  let fts := propStart + 1
+  let mut fte := fts
+  while fte < len && isXmlNameByte (byteAt s fte) do fte := fte + 1
+  if fte > fts && inSkipAnnCache s cache fts fte then
+    return tryFastSkipSimpleAnnotAfterName s len fts fte fte
+  return none
+
 private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
     (kind : EntityKind) (subjIRI : IRI) : StreamM Unit := do
-  let st0 ← get
-  let s := st0.src
-  let len := st0.len
+  let (s, len, keepAnnGlobal) ← do
+    let st0 ← get
+    pure (st0.src, st0.len, st0.keepAnnotations)
   let subj : RDFTerm := .iri subjIRI
   while true do
     if ← skipToNextTagOrClose ts te then break
-    let st ← get
-    if byteAt s st.pos != 0x3C then
+    let propStart ← do
+      let st ← get
+      pure st.pos
+    if byteAt s propStart != 0x3C then
       throw s!"unexpected character data inside <{rawExtract s ts te}>"
-    let propStart := st.pos
-    set { st with pos := st.pos + 1 }
+    -- Fast path 0 (zero Array RawAttr / zero String alloc): if !keepAnnotations and the
+    -- raw tag byte range matches a confirmed annotation property in the current xmlns scope,
+    -- skip attributes and leaf body strictly at the byte level.
+    if !keepAnnGlobal then
+      let pNext? ← modifyGet fun st =>
+        let r := trySkipCachedAnnot s len st.skipAnnCache propStart
+        match r with
+        | some pNext => (some pNext, { st with pos := pNext })
+        | none => (none, { st with pos := propStart + 1 })
+      if pNext?.isSome then continue
+    else
+      modify fun st => { st with pos := propStart + 1 }
     let (pts, pte) ← scanNameRange
     let (pRawAttrs, pSelfClose) ← scanAttrs
     let (pScope, pSaved) ← updateScope scope pRawAttrs
@@ -949,6 +1026,11 @@ private def streamNamedEntityChildren (scope : NsScope) (ts te : Nat)
       let stNow ← get
       pure (isAnnotPropNow stNow predIRI, stNow.keepAnnotations, stNow.docId)
     if isAnn then
+      if !keepAnn && pSaved.isNone then
+        modify fun st =>
+          if st.skipAnnCache.size < 24 && !inSkipAnnCache s st.skipAnnCache pts pte then
+            { st with skipAnnCache := st.skipAnnCache.push (pts, pte) }
+          else st
       let pa ← classifyPropAttrs pScope pRawAttrs
       if pa.parseType?.isNone && pa.simple then
         if !keepAnn then
