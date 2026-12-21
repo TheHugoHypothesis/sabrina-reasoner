@@ -57,17 +57,147 @@ private def checkELRegular (elAxs : List ELAxiom) : Bool := Id.run do
     | _ => pure ()
   return RoleChains.checkInferredRank rules chains
 
+/-- Split a list into up to `numChunks` contiguous chunks of size `ceil(len / numChunks)`. -/
+private def splitOntChunks {α : Type} (xs : List α) (numChunks : Nat) : Array (List α) :=
+  let len := xs.length
+  if numChunks ≤ 1 || len == 0 then #[xs]
+  else
+    let count := min numChunks len
+    let chunk := (len + count - 1) / count
+    let rec go (rest : List α) (k : Nat) (acc : Array (List α)) : Array (List α) :=
+      match k, rest with
+      | 0, _ => acc
+      | _, [] => acc
+      | k' + 1, rs =>
+        let (front, tail) := rs.splitAt chunk
+        go tail k' (acc.push front)
+    go xs count (Array.mkEmpty count)
+
+/-- Parallel hash-partitioned named-class collector: avoids both the giant intermediate
+    `o.flatMap axiomClasses` list and the single-threaded 1M-entry `HashSet` merge. -/
+private def collectNamedClassesPar (chunks : Array (List Axiom))
+    (decls : List FunctionalSyntax.EntityDecl) (numWorkers : Nat) : List IRI :=
+  let nChunks := chunks.size
+  if numWorkers ≤ 1 || nChunks ≤ 1 then
+    collectNamedClasses (chunks.foldl (fun acc c => acc ++ c) []) decls
+  else Id.run do
+    let numBuckets : Nat :=
+      if numWorkers ≥ 16 then 16
+      else if numWorkers ≥ 8 then 8
+      else if numWorkers ≥ 4 then 4
+      else 2
+    let mask := numBuckets - 1
+    -- Phase 1: hash-bucket class IRIs in parallel per chunk (no giant flatMap list).
+    let bucketTasks : Array (Task (Array (Array IRI))) :=
+      chunks.mapIdx fun ci chunk =>
+        Task.spawn fun () => Id.run do
+          let mut localB : Array (Array IRI) := Array.replicate numBuckets #[]
+          for ax in chunk do
+            for c in StrictTyping.axiomClasses ax do
+              if c != thing && c != nothing then
+                let b := (hash c).toNat &&& mask
+                localB := localB.modify b (·.push c)
+          if ci == 0 then
+            for d in decls do
+              if d.kind == .cls && d.iri != thing && d.iri != nothing then
+                let b := (hash d.iri).toNat &&& mask
+                localB := localB.modify b (·.push d.iri)
+          return localB
+    let chunkBuckets : Array (Array (Array IRI)) := bucketTasks.map Task.get
+    -- Phase 2: deduplicate each disjoint hash bucket independently in parallel.
+    let dedupTasks : Array (Task (Array IRI)) :=
+      (Array.range numBuckets).map fun b =>
+        Task.spawn fun () => Id.run do
+          let mut seen : Std.HashSet IRI := {}
+          let mut out : Array IRI := #[]
+          for cb in chunkBuckets do
+            for c in cb[b]! do
+              if !seen.contains c then
+                seen := seen.insert c
+                out := out.push c
+          return out
+    -- Phase 3: concatenate disjoint bucket arrays into a single List IRI (zero re-hashing).
+    let mut result : List IRI := []
+    for i in [0:numBuckets] do
+      let arr := dedupTasks[numBuckets - 1 - i]!.get
+      result := arr.foldr (fun c acc => c :: acc) result
+    return result
+
+/-- Parallel $\mathcal{EL}^{++}$ normalization: checks reserved prefixes and normalizes each
+    chunk in one pass with disjoint auxiliary ID ranges, then verifies freshness without
+    materializing a 2M-entry input `HashSet`. Falls back to `normalizeEL` on tiny inputs or
+    if any chunk ever exhausts its 1e9 auxiliary ID stride. -/
+private def normalizeELPar (o : Ontology) (chunks : Array (List Axiom))
+    (numWorkers : Nat) : Option (List ELAxiom) :=
+  let nChunks := chunks.size
+  if numWorkers ≤ 1 || nChunks ≤ 1 || o.length < 4096 then
+    normalizeEL o
+  else Id.run do
+    let stride : Nat := 1000000000
+    -- Phase 1: fused reserved-prefix check + normAxiom per chunk in parallel.
+    let tasks : Array (Task (Option (NormState × Nat))) :=
+      chunks.mapIdx fun w chunk =>
+        Task.spawn fun () => Id.run do
+          let base := w * stride
+          let limit := (w + 1) * stride
+          let mut st : NormState := { nextId := base }
+          for a in chunk do
+            if axiomHasReservedELPrefix a then return none
+            match normAxiom a st with
+            | none => return none
+            | some st' =>
+              if st'.nextId ≥ limit then return none
+              st := st'
+          return some (st, limit)
+    let mut states : Array NormState := Array.mkEmpty nChunks
+    let mut anyDefs := false
+    for t in tasks do
+      match t.get with
+      | none => return none
+      | some (st, _) =>
+        if !st.clsDefs.isEmpty || !st.roleDefs.isEmpty then anyDefs := true
+        states := states.push st
+    -- Phase 2: freshness check (0 ns when no auxiliary definitions were created).
+    if anyDefs then
+      let mut defCls : Std.HashSet IRI := {}
+      let mut defRoles : Std.HashSet IRI := {}
+      for st in states do
+        for (k, _) in st.clsDefs do
+          if k == thing || k == nothing || defCls.contains k then return none
+          defCls := defCls.insert k
+        for (k, _) in st.roleDefs do
+          if k == topObjectProperty || k == bottomObjectProperty || defRoles.contains k then
+            return none
+          defRoles := defRoles.insert k
+      let chkCls := !defCls.isEmpty
+      let chkRoles := !defRoles.isEmpty
+      let chkTasks : Array (Task Bool) :=
+        chunks.map fun chunk =>
+          Task.spawn fun () => Id.run do
+            for a in chunk do
+              if chkCls && (axiomELClassNames a).any defCls.contains then return false
+              if chkRoles && (axiomELRoleNames a).any defRoles.contains then return false
+            return true
+      if chkTasks.any (fun t => !t.get) then return none
+    -- Phase 3: combine normalized axioms in chunk order.
+    let mut out : List ELAxiom := []
+    for i in [0:nChunks] do
+      let st : NormState := states.getD (nChunks - 1 - i) {}
+      out := st.axs.reverseAux out
+    return some out
+
 /-- Fast parallel compact $\mathcal{EL}^{++}$ classifier for 100k–350k class ontologies:
     returns `ParallelEL.CompactELHierarchy` without materializing flat `List (IRI × IRI)`
     subsumption pairs. -/
 def classifyOntologyCompactELRuntime (o : Ontology)
     (decls : List FunctionalSyntax.EntityDecl := []) (numWorkers : Nat := 8) :
     Option ParallelEL.CompactELHierarchy :=
+  let chunks := splitOntChunks o numWorkers
   let namedClasses := Observability.timed "compact_el.collect"
-    (fun _ => collectNamedClasses o decls)
+    (fun _ => collectNamedClassesPar chunks decls numWorkers)
     (fun cs => [("classes", .nat cs.length)])
   match Observability.timed "compact_el.normalize"
-      (fun _ => normalizeEL o)
+      (fun _ => normalizeELPar o chunks numWorkers)
       (fun r => [("axioms", .nat (match r with | some xs => xs.length | none => 0))]) with
   | some elAxs =>
     if Observability.timed "compact_el.regular" (fun _ => checkELRegular elAxs) (fun b => [("ok", .bool b)]) then

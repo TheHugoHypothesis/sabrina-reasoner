@@ -601,7 +601,7 @@ private def classExprHasReservedELPrefix : ClassExpr → Bool
   | .objectValue r _ | .objectSelf r => (objPropIRI r).startsWith elRoleAuxPrefix
   | _ => false
 
-private def axiomHasReservedELPrefix : Axiom → Bool
+def axiomHasReservedELPrefix : Axiom → Bool
   | .subClassOf a b => classExprHasReservedELPrefix a || classExprHasReservedELPrefix b
   | .equivalentClasses cs | .disjointClasses cs => cs.any classExprHasReservedELPrefix
   | .disjointUnion h cs => h.startsWith elAuxPrefix || cs.any classExprHasReservedELPrefix
