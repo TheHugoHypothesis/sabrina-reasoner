@@ -733,7 +733,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
   let n := st.rep.size
   let large := decide (n ≥ 512)
   let nomTbl : NomCanonTable := { canonArr := ctx.stCanonArr, members := ctx.stNomMembers }
-  parAnd2 large (fun _ => certifySatClosedWithVis c st crit ctx.posSet ctx.affSet ctx.auto? nomTbl ctx.visByPair) fun _ =>
+  parAnd2 large (fun _ => certifySatClosedWithVisD c st crit ctx.posSet ctx.affSet ctx.auto? nomTbl ctx.visByPair ctx.dualOf) fun _ =>
     let checkMeta : Unit → Bool := fun _ =>
       let posOk := checkPosSetClosed c ctx.posSet
       let affOk := checkAffSetClosed c ix ctx.affSet
@@ -742,6 +742,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
         | some auto => certifyRoleAuto c auto
       let topOk :=
         ctx.topOpt == t.lookup .top &&
+        ctx.dualOf.size == t.concepts.size &&
         parAllRange4 t.concepts.size fun k => ctx.dualOf.getD k none == t.lookup (c.concept k).dual
       let nonSimpleOk := ctx.hasNonSimpleChar ||
         (p.chars.irreflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
@@ -926,8 +927,19 @@ theorem certLocalCertCtx_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
     SatClosed c st crit := by
   unfold certLocalCertCtx at h
   simp only [parAnd2_eq, Bool.and_eq_true] at h
-  obtain ⟨hsatOk, ⟨⟨⟨⟨⟨⟨⟨⟨⟨hposOk, haffOk⟩, hautoOk⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩,
+  obtain ⟨hsatOk, ⟨⟨⟨⟨⟨⟨⟨⟨⟨hposOk, haffOk⟩, hautoOk⟩, htopOk⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩,
     ⟨⟨hstNomCanonOk, _⟩, ⟨hvisOk, _⟩⟩⟩ := h
+  simp only [beq_iff_eq] at htopOk
+  obtain ⟨⟨_, hdualSz⟩, hdualAll⟩ := htopOk
+  have hdualEq : ∀ k, k < c.table.concepts.size → ctx.dualOf.getD k none = c.table.lookup (c.concept k).dual :=
+    fun k hk => beq_iff_eq.mp (parAllRange4_sound hdualAll k hk)
+  have hdualOpt : ∀ k, ctx.dualOf.getD k none = c.table.lookup (c.concept k).dual ∨ ctx.dualOf.getD k none = none := by
+    intro k
+    by_cases hk : k < c.table.concepts.size
+    · exact .inl (hdualEq k hk)
+    · right
+      have hk' : ¬ k < ctx.dualOf.size := by omega
+      simp [Array.getD_eq_getD_getElem?, hk']
   have hautoCert : ∀ auto, ctx.auto? = some auto → RoleAutoCert c auto := by
     intro auto ha; rw [ha] at hautoOk; exact certifyRoleAuto_sound c auto hautoOk
   have hnomTblOk : ∀ auto, ctx.auto? = some auto →
@@ -952,7 +964,7 @@ theorem certLocalCertCtx_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
         rw [isActiveB_iff.mpr hu'Act, hcan u' hu'Act, hu'Can, beq_self_eq_true,
           Bool.and_self, Bool.not_true, Bool.false_or, hstq] at h2
         exact Std.HashSet.contains_iff_mem.mp h2
-  exact certifySatClosedWithVis_sound c hcore hposOk haffOk hautoCert hnomTblOk hvisSound hsatOk
+  exact certifySatClosedWithVisD_sound c hcore hdualEq hdualOpt hposOk haffOk hautoCert hnomTblOk hvisSound hsatOk
 
 theorem certLocalCertCtx_rootSomeOk (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool} {ctx : LocalCertCtx}

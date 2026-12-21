@@ -10,9 +10,10 @@ open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.SROIQD.Termination
 
 /-- Sub-checker 4a: basic label-expansion fields (noBottom, noComplement, conj, disj, some, min,
-    local all, self, atomValid). -/
-def certLabelsBasic (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
-    (affSet : Std.HashSet Nat) : Bool :=
+    local all, self, atomValid), reading duals from a verified `dualArr` instead of recomputing
+    and hashing `(c.concept j).dual` on every label of every active node. -/
+def certLabelsBasicD (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (affSet : Std.HashSet Nat) (dualArr : Array (Option Nat)) : Bool :=
   let t := c.table
   parAllRangeC st.rep.size fun v =>
     if !isActive st crit v then true
@@ -23,7 +24,7 @@ def certLabelsBasic (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
       let loops := st.loops.getD v {}
       (st.labelList.getD v #[]).all fun j =>
         let notBot := match c.concept j with | .bottom => false | _ => true
-        let noComp := match t.lookup (c.concept j).dual with
+        let noComp := match dualArr.getD j none with
           | some k => !lab.contains k
           | none => true
         let nodeOk := match t.nodes.getD j .top with
@@ -49,6 +50,14 @@ def certLabelsBasic (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           | .atom _ => false
           | _ => true
         notBot && noComp && nodeOk
+
+/-- Sub-checker 4a: basic label-expansion fields (noBottom, noComplement, conj, disj, some, min,
+    local all, self, atomValid). -/
+def certLabelsBasic (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (affSet : Std.HashSet Nat) : Bool :=
+  let t := c.table
+  certLabelsBasicD c ix st crit affSet
+    (Array.ofFn (n := t.concepts.size) fun i => t.lookup (c.concept i.1).dual)
 
 /-- Diagnostic only (no proof uses it): the active `(node, label, reason)` triples that make
     `certLabelsBasic` fail, at most `limit` of them. -/
@@ -154,10 +163,12 @@ theorem certLabelsChainMaxVisOk_sound (c : CoreTBox p) {st : State} {crit : Arra
       Bool.and_self, Bool.not_true, Bool.false_or, hstq] at h1
     exact Std.HashSet.contains_iff_mem.mp h1
 
-/-- Per-node checker of `certLabelsChainMax`, assuming `visByPair` satisfies `ChainAllVisSound`. -/
-def certLabelsChainMaxNodes (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+/-- Per-node checker of `certLabelsChainMax`, reading duals from a verified `dualArr` instead of
+    rebuilding and hashing `(c.concept d).dual` on every `.max` check. -/
+def certLabelsChainMaxNodesD (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (affSet : Std.HashSet Nat) (auto? : Option RoleAuto) (nomTbl : NomCanonTable)
-    (visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))) : Bool :=
+    (visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))
+    (dualArr : Array (Option Nat)) : Bool :=
   let t := c.table
   let n := st.rep.size
   let nonComp := if auto?.isSome then true else checkNonComposedChains c ix affSet
@@ -174,7 +185,7 @@ def certLabelsChainMaxNodes (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) 
     return out
   let decidedAt (w d : Nat) : Bool :=
     let lw := st.labels.getD w {}
-    lw.contains d || match t.lookup (c.concept d).dual with
+    lw.contains d || match dualArr.getD d none with
       | some nd => lw.contains nd
       | none => false
   parAllRangeC n fun v =>
@@ -215,10 +226,18 @@ def certLabelsChainMaxNodes (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) 
         tl.isEmpty || hasPosNomArr c st e.target ||
         tl.all fun (s, d) =>
           !(ix.superRoles.getD e.role #[]).contains (ix.inverse.getD s s) ||
-          (!lab.contains d && match t.lookup (c.concept d).dual with
+          (!lab.contains d && match dualArr.getD d none with
             | some nd => lab.contains nd
             | none => false)
       labelsOk && tightParentOk
+
+/-- Per-node checker of `certLabelsChainMax`, assuming `visByPair` satisfies `ChainAllVisSound`. -/
+def certLabelsChainMaxNodes (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (affSet : Std.HashSet Nat) (auto? : Option RoleAuto) (nomTbl : NomCanonTable)
+    (visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))) : Bool :=
+  let t := c.table
+  certLabelsChainMaxNodesD c ix st crit affSet auto? nomTbl visByPair
+    (Array.ofFn (n := t.concepts.size) fun i => t.lookup (c.concept i.1).dual)
 
 /-- Core of `certLabelsChainMax`, parameterized by a precomputed `visByPair` map. -/
 def certLabelsChainMaxWithVis (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
@@ -241,13 +260,15 @@ def certLabelsChainMax (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit
       | none => {}
   certLabelsChainMaxWithVis c ix st crit affSet auto? nomTbl visByPair
 
-theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
+theorem certLabelsBasicD_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool} {affSet : Std.HashSet Nat}
+    {dualArr : Array (Option Nat)}
+    (hdual : ∀ k, k < c.table.concepts.size → dualArr.getD k none = c.table.lookup (c.concept k).dual)
     (haff : checkAffSetClosed c c.index affSet = true)
     (hlb : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, j < c.table.concepts.size)
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
     (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
-    (h : certLabelsBasic c c.index st crit affSet = true) :
+    (h : certLabelsBasicD c c.index st crit affSet dualArr = true) :
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, c.concept j ≠ .bottom) ∧
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ k ∈ st.labels.getD v {},
       c.concept k ≠ (c.concept j).dual) ∧
@@ -289,7 +310,7 @@ theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
       | .self .. | .nom .. | .dataSome .. | .dataAll ..
       | .dataValue .. | .dataMin .. | .dataMax .. => True
       | _ => False) := by
-  unfold certLabelsBasic at h
+  unfold certLabelsBasicD at h
   dsimp only at h
   have hjEntry : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, _ := fun v hv j hj => by
     have h1 := parAllRangeC_sound h v hv.1
@@ -302,16 +323,17 @@ theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
   · intro v hv j hj hbot
     have h1 := (hjEntry v hv j hj).1.1
     rw [hbot] at h1; cases h1
-  · intro v hv j hj k hk hdual
+  · intro v hv j hj k hk hdualEq
     have h1 := (hjEntry v hv j hj).1.2
+    have hjlt := hlb v hv j hj
     have hklt := hlb v hv k hk
     have hlk : c.table.lookup (c.concept j).dual = some k := by
       have hlc := hcore.canon.lookupComplete k hklt
       have hck : c.table.concepts[k]'hklt = c.concept k := by
         simp [CoreTBox.concept, Array.getD_eq_getD_getElem?, hklt]
-      rw [hck, hdual] at hlc
+      rw [hck, hdualEq] at hlc
       exact hlc
-    rw [hlk] at h1; dsimp only at h1
+    rw [hdual j hjlt, hlk] at h1; dsimp only at h1
     rw [Std.HashSet.contains_iff_mem.mpr hk] at h1; cases h1
   · intro v hv j hj l r hnd
     have h1 := (hjEntry v hv j hj).2; rw [hnd] at h1; dsimp only at h1
@@ -380,10 +402,63 @@ theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
     have h1 := (hjEntry v hv j hj).2; rw [hnd] at h1
     cases c' <;> first | trivial | cases h1
 
-theorem certLabelsChainMaxNodes_sound (c : CoreTBox p) (hcore : CoreProblem c)
+theorem certLabelsBasic_sound (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool} {affSet : Std.HashSet Nat}
+    (haff : checkAffSetClosed c c.index affSet = true)
+    (hlb : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, j < c.table.concepts.size)
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
+    (h : certLabelsBasic c c.index st crit affSet = true) :
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, c.concept j ≠ .bottom) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ k ∈ st.labels.getD v {},
+      c.concept k ≠ (c.concept j).dual) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ l r,
+      c.table.nodes.getD j .top = .conj l r → l ∈ st.labels.getD v {} ∧ r ∈ st.labels.getD v {}) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ l r,
+      c.table.nodes.getD j .top = .disj l r →
+      labeledAlternative c.table (st.labels.getD v {}) c.table.nodes.size l = true ∨
+      labeledAlternative c.table (st.labels.getD v {}) c.table.nodes.size r = true) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ f,
+      c.table.nodes.getD j .top = .some ρ f →
+      (ρ ∈ st.loops.getD v {} ∧ f ∈ st.labels.getD v {}) ∨
+      (∃ e ∈ (st.out.getD v #[]).toList,
+        ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ st.labels.getD e.target {}) ∨
+      PredSome c st crit v ρ f) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ n ρ f,
+      c.table.nodes.getD j .top = .min n ρ f → n ≥ 1 →
+      MinOld c st crit v n ρ f ∨ PredMin c st crit v n ρ f) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
+      c.table.nodes.getD j .top = .all ρ' g → ρ' ∈ st.loops.getD v {} → g ∈ st.labels.getD v {}) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
+      c.table.nodes.getD j .top = .all ρ' g →
+      ∀ e ∈ (st.out.getD v #[]).toList,
+        ρ' ∈ (c.index.superRoles.getD e.role #[]).toList →
+        labeledAlternative c.table (st.labels.getD e.target {}) c.table.nodes.size g = true) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
+      c.table.nodes.getD j .top = .all ρ' g →
+      ∀ ρ u, (ρ, u) ∈ (st.inn.getD v #[]).toList →
+        ρ' ∈ (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).toList → g ∈ st.labels.getD u {}) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ r,
+      c.table.nodes.getD j .top = .atom (.self r true) →
+      ∀ ρ, c.table.lookupRole r = some ρ → ρ ∈ st.loops.getD v {}) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ r,
+      c.table.nodes.getD j .top = .atom (.self r false) →
+      ¬ AffectedRole p r ∧ ∀ ρ, c.table.lookupRole r = some ρ → ρ ∉ st.loops.getD v {}) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ c',
+      c.table.nodes.getD j .top = .atom c' →
+      match c' with
+      | .self .. | .nom .. | .dataSome .. | .dataAll ..
+      | .dataValue .. | .dataMin .. | .dataMax .. => True
+      | _ => False) :=
+  certLabelsBasicD_sound c hcore (fun k hk => by
+    simp [Array.getD_eq_getD_getElem?, hk]) haff hlb hll hactOut h
+
+theorem certLabelsChainMaxNodesD_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool} {affSet : Std.HashSet Nat} {auto? : Option RoleAuto}
     {nomTbl : NomCanonTable}
     {visMap : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))}
+    {dualArr : Array (Option Nat)}
+    (hdual : ∀ d, dualArr.getD d none = c.table.lookup (c.concept d).dual ∨ dualArr.getD d none = none)
     (haff : checkAffSetClosed c c.index affSet = true)
     (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
     (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
@@ -391,7 +466,7 @@ theorem certLabelsChainMaxNodes_sound (c : CoreTBox p) (hcore : CoreProblem c)
     (hlb : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, j < c.table.concepts.size)
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
     (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
-    (h : certLabelsChainMaxNodes c c.index st crit affSet auto? nomTbl visMap = true) :
+    (h : certLabelsChainMaxNodesD c c.index st crit affSet auto? nomTbl visMap dualArr = true) :
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
       c.table.nodes.getD j .top = .all ρ' g → AffectedRole p (c.role ρ') →
       (st.out.getD v #[] = #[] ∧ st.inn.getD v #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD v {}) ∨
@@ -426,7 +501,7 @@ theorem certLabelsChainMaxNodes_sound (c : CoreTBox p) (hcore : CoreProblem c)
         mergeCandidates c c.index st e.target s d = m →
         c.index.inverse.getD s s ∈ (c.index.superRoles.getD e.role #[]).toList →
         d ∉ st.labels.getD u {} ∧ ∃ nd ∈ st.labels.getD u {}, c.concept nd = (c.concept d).dual) := by
-  unfold certLabelsChainMaxNodes at h
+  unfold certLabelsChainMaxNodesD at h
   dsimp only at h
   have hvBoth : ∀ v, ActiveNode st crit v → _ := fun v hv => by
     have h1 := parAllRangeC_sound h v hv.1
@@ -435,18 +510,22 @@ theorem certLabelsChainMaxNodes_sound (c : CoreTBox p) (hcore : CoreProblem c)
     exact h1
   have hdecSound : ∀ {w d : Nat},
       ((st.labels.getD w {}).contains d ||
-        match c.table.lookup (c.concept d).dual with
+        match dualArr.getD d none with
         | some nd => (st.labels.getD w {}).contains nd
         | none => false) = true →
       d ∈ st.labels.getD w {} ∨ ∃ nd ∈ st.labels.getD w {}, c.concept nd = (c.concept d).dual := by
     intro w d hd
     rcases Bool.or_eq_true_iff.mp hd with h1 | h2
     · exact .inl (Std.HashSet.contains_iff_mem.mp h1)
-    · cases hlk : c.table.lookup (c.concept d).dual with
+    · cases hlk : dualArr.getD d none with
       | none => rw [hlk] at h2; cases h2
       | some nd =>
         rw [hlk] at h2; dsimp only at h2
-        exact .inr ⟨nd, Std.HashSet.contains_iff_mem.mp h2, c.concept_eq_of_getElem? (Table.lookup_spec hlk)⟩
+        have hlk' : c.table.lookup (c.concept d).dual = some nd := by
+          rcases hdual d with heq | hnone
+          · exact heq.symm.trans hlk
+          · rw [hnone] at hlk; cases hlk
+        exact .inr ⟨nd, Std.HashSet.contains_iff_mem.mp h2, c.concept_eq_of_getElem? (Table.lookup_spec hlk')⟩
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · -- allChainClosed
     intro v hv j hj ρ' g hnd haffR
@@ -632,11 +711,66 @@ theorem certLabelsChainMaxNodes_sound (c : CoreTBox p) (hcore : CoreProblem c)
     have hc := Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup)
     rw [hc] at hpair; simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true] at hpair
     refine ⟨fun hd => by rw [Std.HashSet.contains_iff_mem.mpr hd] at hpair; simp at hpair, ?_⟩
-    cases hlk : c.table.lookup (c.concept d).dual with
+    cases hlk : dualArr.getD d none with
     | none => rw [hlk] at hpair; simp at hpair
     | some nd =>
       rw [hlk] at hpair; dsimp only at hpair
-      exact ⟨nd, Std.HashSet.contains_iff_mem.mp hpair.2, c.concept_eq_of_getElem? (Table.lookup_spec hlk)⟩
+      have hlk' : c.table.lookup (c.concept d).dual = some nd := by
+        rcases hdual d with heq | hnone
+        · exact heq.symm.trans hlk
+        · rw [hnone] at hlk; cases hlk
+      exact ⟨nd, Std.HashSet.contains_iff_mem.mp hpair.2, c.concept_eq_of_getElem? (Table.lookup_spec hlk')⟩
+
+theorem certLabelsChainMaxNodes_sound (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool} {affSet : Std.HashSet Nat} {auto? : Option RoleAuto}
+    {nomTbl : NomCanonTable}
+    {visMap : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))}
+    (haff : checkAffSetClosed c c.index affSet = true)
+    (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
+    (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
+    (hvisSound : ∀ a, auto? = some a → ChainAllVisSound c st crit a visMap)
+    (hlb : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, j < c.table.concepts.size)
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
+    (h : certLabelsChainMaxNodes c c.index st crit affSet auto? nomTbl visMap = true) :
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
+      c.table.nodes.getD j .top = .all ρ' g → AffectedRole p (c.role ρ') →
+      (st.out.getD v #[] = #[] ∧ st.inn.getD v #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD v {}) ∨
+      (∃ auto, RoleAutoCert c auto ∧ AutoAllClosed c st crit auto v ρ' g) ∨
+      (¬ hasPosNom c st v ∧ NonComposedChains p ∧
+       ∀ ch ∈ p.chains, ∀ b : Bool,
+         RoleSubStar p (ch.head, b) (c.role ρ') →
+         let word := if b then RoleChains.TransitivePaths.flipWord ch.body else ch.body
+         ∀ r₁ r₂ rest, word = r₁ :: r₂ :: rest →
+           (∀ fwd₁ ρ₁ u₁, GraphStep c st v fwd₁ ρ₁ u₁ →
+              RoleSubStar p (c.role ρ₁) r₁ → ¬ hasPosNom c st u₁) ∧
+           (∀ fwd₁ ρ₁ u₁, GraphStep c st v fwd₁ ρ₁ u₁ → RoleSubStar p (c.role ρ₁) r₁ →
+            ∀ fwd₂ ρ₂ u₂, GraphStep c st u₁ fwd₂ ρ₂ u₂ → RoleSubStar p (c.role ρ₂) r₂ →
+              ch.body ≠ [(ch.head, false), (ch.head, false)] ∧
+              rest = [] ∧ fwd₁ = false ∧ fwd₂ = false ∧ g ∈ st.labels.getD u₂ {}))) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ m s d,
+      c.table.nodes.getD j .top = .max m s d → ¬ AffectedRole p (c.role s)) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ m s d,
+      c.table.nodes.getD j .top = .max m s d → mergeCandidates c c.index st v s d ≤ m) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ m s d,
+      c.table.nodes.getD j .top = .max m s d → s ∈ st.loops.getD v {} →
+      d ∈ st.labels.getD v {} ∨ ∃ nd ∈ st.labels.getD v {}, c.concept nd = (c.concept d).dual) ∧
+    (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ m s d,
+      c.table.nodes.getD j .top = .max m s d →
+      ∀ e ∈ (st.out.getD v #[]).toList, s ∈ (c.index.superRoles.getD e.role #[]).toList →
+        d ∈ st.labels.getD e.target {} ∨
+        ∃ nd ∈ st.labels.getD e.target {}, c.concept nd = (c.concept d).dual) ∧
+    (∀ u, ActiveNode st crit u → ∀ e ∈ (st.out.getD u #[]).toList,
+      ¬ hasPosNom c st e.target →
+      ∀ j ∈ st.labels.getD e.target {}, ∀ m s d,
+        c.table.nodes.getD j .top = .max m s d →
+        mergeCandidates c c.index st e.target s d = m →
+        c.index.inverse.getD s s ∈ (c.index.superRoles.getD e.role #[]).toList →
+        d ∉ st.labels.getD u {} ∧ ∃ nd ∈ st.labels.getD u {}, c.concept nd = (c.concept d).dual) :=
+  certLabelsChainMaxNodesD_sound c hcore (fun d => by
+    by_cases hd : d < c.table.concepts.size
+    · exact .inl (by simp [Array.getD_eq_getD_getElem?, hd])
+    · exact .inr (by simp [Array.getD_eq_getD_getElem?, hd])) haff hauto hnomTbl hvisSound hlb hll hactOut h
 
 theorem certLabelsChainMax_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool} {affSet : Std.HashSet Nat} {auto? : Option RoleAuto}

@@ -334,8 +334,9 @@ private def buildSharedModelIndex (c : CoreTBox p) (sharedModels : Array LocalGr
 /-- `buildCoupledSearchCtx` with the local-node cap of `params`. -/
 private def coupledSearchCtxP (params : CoupledParams) (core : CoreTBox p) (ix : CoreTBox.Index) (st : State)
     (crit : Array Bool) (ctx : LocalCertCtx) (origN : Option Nat := none)
-    (origOf : Option (Std.HashMap Nat Nat) := none) : CoupledSearchCtx :=
-  { buildCoupledSearchCtx core ix st crit ctx origN origOf with maxLocalNodes := params.maxLocalNodes }
+    (origOf : Option (Std.HashMap Nat Nat) := none)
+    (baseSctx? : Option CoupledSearchCtx := none) : CoupledSearchCtx :=
+  { buildCoupledSearchCtx core ix st crit ctx origN origOf baseSctx? with maxLocalNodes := params.maxLocalNodes }
 
 /-- Build concept-ID → active `rootOkB` base-node index for O(1) witness harvesting from
     `(stBase, critBase)` (especially grafted ABox models where closed nominals already live). -/
@@ -564,9 +565,10 @@ private def coupledFinalize (c : CoreTBox p) (stBase : State) (critBase : Array 
     certification of `ctxBase` to run, so callers may overlap it with that certification. -/
 private def coupledSharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx) (numWorkers : Nat)
-    (params : CoupledParams) : CoupledSearchCtx × List (Option LocalGraph) :=
+    (params : CoupledParams) (baseSctx? : Option CoupledSearchCtx := none) :
+    CoupledSearchCtx × List (Option LocalGraph) :=
   let sctxBase := coupledSearchCtxP params core ix stBase critBase ctxBase
-    (some res.state.rep.size) (some res.state.nodeOf)
+    (some res.state.rep.size) (some res.state.nodeOf) baseSctx?
   let raw := match buildHubSliceInputs core sctxBase with
     | some (gFull, sctxSlice, sliceSeeds) =>
       let slices := mapParallel numWorkers (buildOneHubSlice core sctxSlice) sliceSeeds.toList 1
@@ -790,7 +792,7 @@ private def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res 
       fun _ =>
         let sctxSat := Observability.timed "coupled.per_class.stack_sctx"
           (fun _ => coupledSearchCtxP params core ix stSat critSat ctxSat
-            (some res.state.rep.size) (some res.state.nodeOf))
+            (some res.state.rep.size) (some res.state.nodeOf) (some sctxBase))
           (fun _ => [])
         let cache := Observability.timed "coupled.per_class.stack_warm"
           (fun _ => warmCoupledCache core sctxSat warmNodes
@@ -885,7 +887,7 @@ private def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (re
     let params1 := if (namedClasses.length ≤ 256 && st1.rep.size > 1000) || totalLabels1 > 5_000_000 then
       { params with sharedSeeds := [] } else params
     let shared := Observability.timed "coupled.crit_abox.shared"
-      (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params1)
+      (fun _ => coupledSharedRaw core ix res st1 crit1 ctx1 numWorkers params1 (some sctx0))
       (fun rs => [("built", .nat (rs.2.filterMap id).length)])
     Observability.timed "coupled.crit_abox.per_class"
       (fun _ => coupledSolveWithBase core ix res st1 crit1 ctx1 numWorkers params1 namedClasses sig shared none sctx0)
@@ -1214,9 +1216,9 @@ theorem classifyCoupledTraced_eq (o : Ontology) (namedClasses : List IRI) (numWo
 
 private theorem coupledSharedRaw_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
     (res : Result) (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
-    (numWorkers : Nat) (params : CoupledParams) :
-    coupledSharedRaw core ix res stBase critBase ctxBase numWorkers params =
-      coupledSharedRaw core ix res stBase critBase ctxBase 1 params := by
+    (numWorkers : Nat) (params : CoupledParams) {baseSctx? : Option CoupledSearchCtx} :
+    coupledSharedRaw core ix res stBase critBase ctxBase numWorkers params baseSctx? =
+      coupledSharedRaw core ix res stBase critBase ctxBase 1 params baseSctx? := by
   unfold coupledSharedRaw
   simp only [mapParallel_eq]
 
@@ -2452,6 +2454,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result) (numWorkers : Nat) (params : CoupledParams)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
     {ctxOrig? : Option LocalCertCtx} {sctxUnsat : CoupledSearchCtx} {s : SatSeedResult}
+    {baseSctx? : Option CoupledSearchCtx}
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
     (hmodels : SatP ↔ ∃ i : Interpretation datatypeMap, p.Models i)
     (hunsatEq : ∀ c ∈ namedClasses,
@@ -2468,13 +2471,13 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
     (hsolve : coupledSolveWithBase core core.index res
       stBase critBase ctxBase numWorkers params namedClasses (coupledBuildSigSet namedClasses)
       (coupledSharedRaw core core.index res
-        stBase critBase ctxBase numWorkers params) ctxOrig? sctxUnsat = some s) :
+        stBase critBase ctxBase numWorkers params baseSctx?) ctxOrig? sctxUnsat = some s) :
     SatSeedSpec SatP UnsatP SubP namedClasses s := by
   unfold coupledSolveWithBase coupledSharedRaw at hsolve
   simp only [mapParallel_eq, par2_eq, Observability.timed] at hsolve
   let res0 := res
   let sctxBase0 := coupledSearchCtxP params core core.index stBase critBase ctxBase
-    (some res0.state.rep.size) (some res0.state.nodeOf)
+    (some res0.state.rep.size) (some res0.state.nodeOf) baseSctx?
   let sharedRaw0 : List (Option LocalGraph) :=
     match buildHubSliceInputs core sctxBase0 with
     | some (gFull, sctxSlice, sliceSeeds) =>

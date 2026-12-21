@@ -27,7 +27,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨_hsatOk,
     ⟨⟨⟨⟨⟨⟨⟨⟨⟨hposOk, haffOk⟩, hautoOk⟩, htopOk⟩, hnonSimpleOk⟩, htoldOk⟩, hposMapsOk⟩, hselfMapOk⟩, hunsupOk⟩, hcharsOk⟩,
     ⟨⟨hstNomCanonOk, hstNodesOk⟩, ⟨hvisOk, hceOk⟩⟩⟩ := hctx
-  obtain ⟨htopOk1, hdualOk⟩ := htopOk
+  obtain ⟨⟨htopOk1, _hdualSz⟩, hdualOk⟩ := htopOk
   have htopEq : ctx.topOpt = c.table.lookup .top := beq_iff_eq.mp htopOk1
   have hdualEq : ∀ k, k < c.table.concepts.size → ctx.dualOf.getD k none = c.table.lookup (c.concept k).dual :=
     fun k hk => beq_iff_eq.mp (parAllRange4_sound hdualOk k hk)

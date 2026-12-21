@@ -73,6 +73,25 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
     (affAlls : Array (Array (Nat × Nat))) :
     Array (Nat × Nat) × Array Nat × Array Nat := Id.run do
   let stride := max 1 auto.numStates
+  let gStride := sctx.ctx.visNodeStrideG
+  let qStride := sctx.ctx.visNodeStrideQ
+  let numRoles := sctx.ix.superRoles.size
+  let useFlatStep := numRoles > 0 && stride * numRoles ≤ 2_000_000
+  let stepFlat : Array Nat :=
+    if useFlatStep then Id.run do
+      let mut arr := Array.replicate (stride * numRoles) 0
+      for q in [0:stride] do
+        let base := q * numRoles
+        for (a, q') in auto.step.getD q {} do
+          if a < numRoles then
+            arr := arr.set! (base + a) (q' + 1)
+      return arr
+    else #[]
+  let stepAt (q r : Nat) : Option Nat :=
+    if useFlatStep && r < numRoles then
+      let v1 := stepFlat[q * numRoles + r]!
+      if v1 == 0 then none else some (v1 - 1)
+    else (auto.step.getD q {})[r]?
   let m0 := critNodes.size
   -- Precompute active non-bad local-to-local adjacency and `.satNode` graft edges once.
   let mut locAdj : Array (Array (Nat × Nat)) := Array.replicate curM #[]
@@ -94,7 +113,7 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
       ls := ls.push (a, u)
     if !ls.isEmpty then locAdj := locAdj.set! u ls
     if !ss.isEmpty then satAdj := satAdj.set! u ss
-  let mut pairIdx : Std.HashMap (Nat × Nat) Nat := {}
+  let mut pairIdx : Std.HashMap Nat Nat := {}
   let mut touchedPairs : Array (Nat × Nat) := #[]
   let mut pairSeeds : Array (Array Nat) := #[]
   let mut missSatV : Std.HashSet Nat := {}
@@ -117,14 +136,15 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
           let q0 := auto.init.getD ρ' 0
           if auto.nullable.getD q0 false && !labU.contains g' then
             nullAdds := nullAdds.push (u, g')
-          let step0 := auto.step.getD q0 {}
-          if !step0.isEmpty then
+          let step0Empty := !useFlatStep && (auto.step.getD q0 {}).isEmpty
+          if !step0Empty then
             if !ssU.isEmpty then
-              let stVis := sctx.ctx.visByPair.getD (ρ', g') {}
+              let pKey := ρ' * gStride + g'
               for (r, v) in ssU do
-                let cv := sctx.ctx.stCanonArr.getD v v
-                if let some q' := step0[r]? then
-                  if !stVis.contains (cv, q') then
+                if let some q' := stepAt q0 r then
+                  let cv := sctx.ctx.stCanonArr.getD v v
+                  let inSt := checkArrMemSorted (· < ·) sctx.ctx.visByNode cv (pKey * qStride + q')
+                  if !inSt then
                     if !sctx.ctx.stHasNom.getD v false && repSize + missSatList.size < maxNodes then
                       if !missSatV.contains v then
                         missSatV := missSatV.insert v
@@ -132,24 +152,24 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
                     else
                       uBad := true; break
             if !uBad && !lsU.isEmpty then
-              let pg := (ρ', g')
+              let pgKey := ρ' * gStride + g'
               let mut pidOpt : Option Nat := none
               for (a, u') in lsU do
-                if let some q' := step0[a]? then
+                if let some q' := stepAt q0 a then
                   let pk := u' * stride + q'
                   match pidOpt with
                   | some pid =>
                     pairSeeds := pairSeeds.modify pid (·.push pk)
                   | none =>
-                    match pairIdx[pg]? with
+                    match pairIdx[pgKey]? with
                     | some pid =>
                       pidOpt := some pid
                       pairSeeds := pairSeeds.modify pid (·.push pk)
                     | none =>
                       let pid := touchedPairs.size
                       pidOpt := some pid
-                      pairIdx := pairIdx.insert pg pid
-                      touchedPairs := touchedPairs.push pg
+                      pairIdx := pairIdx.insert pgKey pid
+                      touchedPairs := touchedPairs.push (ρ', g')
                       pairSeeds := pairSeeds.push #[pk]
     if uBad then
       badNodes := badNodes.push u
@@ -160,47 +180,55 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
         let a := sctx.ix.inverse.getD r r
         for (ρ', g') in sctx.ctx.stChainAlls.getD cv #[] do
           let q0 := auto.init.getD ρ' 0
-          if let some q' := (auto.step.getD q0 {})[a]? then
-            let pg := (ρ', g')
+          if let some q' := stepAt q0 a then
+            let pgKey := ρ' * gStride + g'
             let pk := u * stride + q'
-            match pairIdx[pg]? with
+            match pairIdx[pgKey]? with
             | some pid =>
               pairSeeds := pairSeeds.modify pid (·.push pk)
             | none =>
               let pid := touchedPairs.size
-              pairIdx := pairIdx.insert pg pid
-              touchedPairs := touchedPairs.push pg
+              pairIdx := pairIdx.insert pgKey pid
+              touchedPairs := touchedPairs.push (ρ', g')
               pairSeeds := pairSeeds.push #[pk]
-        for x in sctx.ctx.visByNode.getD cv #[] do
-          let (ρ', g', q) := unpackVisNode sctx.ctx.visNodeStrideG sctx.ctx.visNodeStrideQ x
-          if let some q' := (auto.step.getD q {})[a]? then
-            let pg := (ρ', g')
-            let pk := u * stride + q'
-            match pairIdx[pg]? with
-            | some pid =>
-              pairSeeds := pairSeeds.modify pid (·.push pk)
-            | none =>
-              let pid := touchedPairs.size
-              pairIdx := pairIdx.insert pg pid
-              touchedPairs := touchedPairs.push pg
-              pairSeeds := pairSeeds.push #[pk]
+        if useFlatStep && a < numRoles then
+          for x in sctx.ctx.visByNode.getD cv #[] do
+            let q := x % qStride
+            let v1 := stepFlat[q * numRoles + a]!
+            if v1 != 0 then
+              let pgKey := x / qStride
+              let pk := u * stride + (v1 - 1)
+              match pairIdx[pgKey]? with
+              | some pid =>
+                pairSeeds := pairSeeds.modify pid (·.push pk)
+              | none =>
+                let pid := touchedPairs.size
+                let ρ' := pgKey / gStride
+                let g' := pgKey % gStride
+                pairIdx := pairIdx.insert pgKey pid
+                touchedPairs := touchedPairs.push (ρ', g')
+                pairSeeds := pairSeeds.push #[pk]
+        else
+          for x in sctx.ctx.visByNode.getD cv #[] do
+            let q := x % qStride
+            if let some q' := (auto.step.getD q {})[a]? then
+              let pgKey := x / qStride
+              let pk := u * stride + q'
+              match pairIdx[pgKey]? with
+              | some pid =>
+                pairSeeds := pairSeeds.modify pid (·.push pk)
+              | none =>
+                let pid := touchedPairs.size
+                let ρ' := pgKey / gStride
+                let g' := pgKey % gStride
+                pairIdx := pairIdx.insert pgKey pid
+                touchedPairs := touchedPairs.push (ρ', g')
+                pairSeeds := pairSeeds.push #[pk]
   if touchedPairs.isEmpty then
     return (nullAdds, missSatList, badNodes)
   let flatSize := curM * stride
   let useFlat := flatSize ≤ 128_000_000
   let byteSize := (flatSize + 7) / 8
-  let numRoles := sctx.ix.superRoles.size
-  let useFlatStep := numRoles > 0 && stride * numRoles ≤ 2_000_000
-  let stepFlat : Array Nat :=
-    if useFlatStep then Id.run do
-      let mut arr := Array.replicate (stride * numRoles) 0
-      for q in [0:stride] do
-        let base := q * numRoles
-        for (a, q') in auto.step.getD q {} do
-          if a < numRoles then
-            arr := arr.set! (base + a) (q' + 1)
-      return arr
-    else #[]
   -- Parallel per-pair BFS: NEVER capture mutable `labels` in `Task.spawn` (which would mark
   -- `labels` MT and break in-place `labels.modify`). Instead pre-filter already-known labels
   -- using read-only `sctx.st.labels[critNodes[u]]`, and filter against `labels` on main thread.
@@ -219,7 +247,6 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
     for pid in [lo:hi] do
       let pg := touchedPairs[pid]!
       let g' := pg.2
-      let stVis := sctx.ctx.visByPair.getD pg {}
       let seeds := pairSeeds[pid]!
       if useFlat then
         qArr := #[]
@@ -239,24 +266,20 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
             let alreadyInSat := u < m0 && (sctx.st.labels.getD (critNodes[u]!) {}).contains g'
             if !alreadyInSat then
               adds := adds.push (u, g')
-          let stepQ := auto.step.getD q {}
-          if stepQ.isEmpty then continue
           let qOff := q * numRoles
           let mut uFailed := false
-          for (r, v) in satAdj[u]! do
-            let q'Opt : Option Nat :=
-              if useFlatStep && r < numRoles then
-                let v1 := stepFlat[qOff + r]!
-                if v1 == 0 then none else some (v1 - 1)
-              else stepQ[r]?
-            if let some q' := q'Opt then
-              let cv := sctx.ctx.stCanonArr.getD v v
-              if !stVis.contains (cv, q') then
-                if !sctx.ctx.stHasNom.getD v false then
-                  if !missSeen.contains (u, v) then
-                    missSeen := missSeen.insert (u, v); missSats := missSats.push (u, v)
-                else
-                  bads := bads.push u; uFailed := true; break
+          let ssU := satAdj[u]!
+          if !ssU.isEmpty then
+            let pgKey := pg.1 * gStride + pg.2
+            for (r, v) in ssU do
+              if let some q' := stepAt q r then
+                let cv := sctx.ctx.stCanonArr.getD v v
+                if !checkArrMemSorted (· < ·) sctx.ctx.visByNode cv (pgKey * qStride + q') then
+                  if !sctx.ctx.stHasNom.getD v false then
+                    if !missSeen.contains (u, v) then
+                      missSeen := missSeen.insert (u, v); missSats := missSats.push (u, v)
+                  else
+                    bads := bads.push u; uFailed := true; break
           if uFailed then continue
           if useFlatStep then
             for (a, u') in locAdj[u]! do
@@ -270,14 +293,16 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
                   if (b &&& mask) == 0 then
                     visFlat := visFlat.set! bIdx (b ||| mask); qArr := qArr.push pk'
           else
-            for (a, u') in locAdj[u]! do
-              if let some q' := stepQ[a]? then
-                let pk' := u' * stride + q'
-                let bIdx := pk' >>> 3
-                let mask : UInt8 := (1 : UInt8) <<< (pk' &&& 7).toUInt8
-                let b := visFlat.get! bIdx
-                if (b &&& mask) == 0 then
-                  visFlat := visFlat.set! bIdx (b ||| mask); qArr := qArr.push pk'
+            let stepQ := auto.step.getD q {}
+            if !stepQ.isEmpty then
+              for (a, u') in locAdj[u]! do
+                if let some q' := stepQ[a]? then
+                  let pk' := u' * stride + q'
+                  let bIdx := pk' >>> 3
+                  let mask : UInt8 := (1 : UInt8) <<< (pk' &&& 7).toUInt8
+                  let b := visFlat.get! bIdx
+                  if (b &&& mask) == 0 then
+                    visFlat := visFlat.set! bIdx (b ||| mask); qArr := qArr.push pk'
         for pk in qArr do
           visFlat := visFlat.set! (pk >>> 3) 0
       else
@@ -296,24 +321,20 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
             let alreadyInSat := u < m0 && (sctx.st.labels.getD (critNodes[u]!) {}).contains g'
             if !alreadyInSat then
               adds := adds.push (u, g')
-          let stepQ := auto.step.getD q {}
-          if stepQ.isEmpty then continue
           let qOff := q * numRoles
           let mut uFailed := false
-          for (r, v) in satAdj[u]! do
-            let q'Opt : Option Nat :=
-              if useFlatStep && r < numRoles then
-                let v1 := stepFlat[qOff + r]!
-                if v1 == 0 then none else some (v1 - 1)
-              else stepQ[r]?
-            if let some q' := q'Opt then
-              let cv := sctx.ctx.stCanonArr.getD v v
-              if !stVis.contains (cv, q') then
-                if !sctx.ctx.stHasNom.getD v false then
-                  if !missSeen.contains (u, v) then
-                    missSeen := missSeen.insert (u, v); missSats := missSats.push (u, v)
-                else
-                  bads := bads.push u; uFailed := true; break
+          let ssU := satAdj[u]!
+          if !ssU.isEmpty then
+            let pgKey := pg.1 * gStride + pg.2
+            for (r, v) in ssU do
+              if let some q' := stepAt q r then
+                let cv := sctx.ctx.stCanonArr.getD v v
+                if !checkArrMemSorted (· < ·) sctx.ctx.visByNode cv (pgKey * qStride + q') then
+                  if !sctx.ctx.stHasNom.getD v false then
+                    if !missSeen.contains (u, v) then
+                      missSeen := missSeen.insert (u, v); missSats := missSats.push (u, v)
+                  else
+                    bads := bads.push u; uFailed := true; break
           if uFailed then continue
           if useFlatStep then
             for (a, u') in locAdj[u]! do
@@ -324,11 +345,13 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
                   if !vis.contains pk' then
                     vis := vis.insert pk'; qArr := qArr.push pk'
           else
-            for (a, u') in locAdj[u]! do
-              if let some q' := stepQ[a]? then
-                let pk' := u' * stride + q'
-                if !vis.contains pk' then
-                  vis := vis.insert pk'; qArr := qArr.push pk'
+            let stepQ := auto.step.getD q {}
+            if !stepQ.isEmpty then
+              for (a, u') in locAdj[u]! do
+                if let some q' := stepQ[a]? then
+                  let pk' := u' * stride + q'
+                  if !vis.contains pk' then
+                    vis := vis.insert pk'; qArr := qArr.push pk'
     return (adds, missSats, bads)
   let slices : Array (Array (Nat × Nat) × Array (Nat × Nat) × Array Nat) :=
     if touchedPairs.size < 32 then #[runSlice 0 touchedPairs.size]
@@ -1770,7 +1793,10 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
       let mut missSatV : Std.HashSet Nat := {}
       if runStep6All then
         let (nullAdds, missSatList0, badNodes) :=
-          sharedStep6Run sctx auto curM maxNodes rep.size critNodes labels out inn loops bad affAlls
+          Observability.timed "coupled.shared.step6"
+            (fun _ => sharedStep6Run sctx auto curM maxNodes rep.size critNodes labels out inn loops bad affAlls)
+            (fun r => [("m", .nat curM), ("q", .nat auto.numStates), ("adds", .nat r.1.size),
+                       ("miss", .nat r.2.1.size), ("bad", .nat r.2.2.size)])
         missSatList := missSatList0
         missSatV := missSatList0.foldl (fun s v => s.insert v) {}
         for uB in badNodes do bad := bad.set! uB true

@@ -157,95 +157,267 @@ def buildSatTransferOpen (st : State) (crit : Array Bool) (nodeOf : Std.HashMap 
 def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (ctx : LocalCertCtx)
     (origNodeCount? : Option Nat := none)
-    (origNodeOf? : Option (Std.HashMap Nat Nat) := none) : CoupledSearchCtx := Id.run do
+    (origNodeOf? : Option (Std.HashMap Nat Nat) := none)
+    (baseSctx? : Option CoupledSearchCtx := none) : CoupledSearchCtx := Id.run do
   let t := c.table
   let csz := t.concepts.size
   let n := st.rep.size
-  let mut dualOf : Array (Option Nat) := Array.mkEmpty csz
-  let mut isDataId : Array Bool := Array.mkEmpty csz
-  let mut dataLowerArr : Array (Option (IRI × DataRange × Nat)) := Array.mkEmpty csz
-  for j in [0:csz] do
-    let cpt := c.concept j
-    dualOf := dualOf.push (t.lookup cpt.dual)
-    let isD := isDataConcept cpt
-    isDataId := isDataId.push isD
-    dataLowerArr := dataLowerArr.push (if isD then dataLower cpt else none)
-  let mut tboxByLhs : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  let mut tboxByRhs : Std.HashMap Nat (Array Nat) := {}
-  for idx in [0:c.tbox.size] do
-    let (lhs, rhs) := c.tbox[idx]!
-    tboxByLhs := mapPushArr tboxByLhs lhs (rhs, idx)
-    if let .conj .. := t.nodes.getD lhs .top then
-      tboxByRhs := mapPushArr tboxByRhs rhs lhs
-  let mut conjByR : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  let mut disjByArgDir : Std.HashMap Nat (Array (Nat × Bool)) := {}
-  for k in ctx.posSet do
-    if k < t.nodes.size then
-      match t.nodes.getD k .top with
-      | .conj l r => conjByR := mapPushArr conjByR r (l, k)
-      | .disj l r =>
-        disjByArgDir := mapPushArr disjByArgDir l (k, false)
-        disjByArgDir := mapPushArr disjByArgDir r (k, true)
-      | _ => pure ()
-  let mut irrefByRole : Std.HashMap Nat Nat := {}
-  for idx in [0:c.irreflexive.size] do
-    irrefByRole := irrefByRole.insert c.irreflexive[idx]! idx
-  let mut asymByRole : Std.HashMap Nat Nat := {}
-  for idx in [0:c.asymmetric.size] do
-    asymByRole := asymByRole.insert c.asymmetric[idx]! idx
-  let mut disjByRole : Std.HashMap Nat (Array (Nat × Nat × Bool)) := {}
-  for idx in [0:c.disjoint.size] do
-    let (r₁, r₂) := c.disjoint[idx]!
-    disjByRole := mapPushArr disjByRole r₁ (r₂, idx, false)
-    disjByRole := mapPushArr disjByRole r₂ (r₁, idx, true)
-  let mut refArr : Array (Nat × Nat) := Array.mkEmpty c.reflexive.size
-  for idx in [0:c.reflexive.size] do
-    refArr := refArr.push (c.reflexive[idx]!, idx)
-  let mut classAssByNom : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  for idx in [0:c.classAssertions.size] do
-    let (ja, jc) := c.classAssertions[idx]!
-    classAssByNom := mapPushArr classAssByNom ja (jc, idx)
-  let mut sameIndByNom : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  for idx in [0:c.sameInds.size] do
-    let (ja, jb) := c.sameInds[idx]!
-    sameIndByNom := mapPushArr sameIndByNom ja (jb, idx)
-  let mut diffIndByNom : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  for idx in [0:c.diffInds.size] do
-    let (ja, jb) := c.diffInds[idx]!
-    diffIndByNom := mapPushArr diffIndByNom ja (jb, idx)
-    diffIndByNom := mapPushArr diffIndByNom jb (ja, idx)
-  let mut objAssByNom : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
-  for idx in [0:c.objAssertions.size] do
-    let (r, ja, jb) := c.objAssertions[idx]!
-    objAssByNom := mapPushArr objAssByNom ja (r, jb, idx)
-  let mut objAssByTgt : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
-  for idx in [0:c.objAssertions.size] do
-    let (r, ja, jb) := c.objAssertions[idx]!
-    objAssByTgt := mapPushArr objAssByTgt jb (r, ja, idx)
-  let mut negObjByRole : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
-  for idx in [0:c.negObjAssertions.size] do
-    let (r, ja, jb) := c.negObjAssertions[idx]!
-    negObjByRole := mapPushArr negObjByRole r (ja, jb, idx)
-  let mut dataAssByNom : Std.HashMap Nat (Array (Nat × Nat × Bool)) := {}
-  for idx in [0:c.dataAssertions.size] do
-    let (ja, jd) := c.dataAssertions[idx]!
-    dataAssByNom := mapPushArr dataAssByNom ja (jd, idx, false)
-  for idx in [0:c.negDataAssertions.size] do
-    let (ja, jd) := c.negDataAssertions[idx]!
-    dataAssByNom := mapPushArr dataAssByNom ja (jd, idx, true)
-  let mut satActive : Array Bool := Array.mkEmpty n
-  let mut satBackAlls : Array (Std.HashMap Nat (Array Nat)) := Array.mkEmpty n
-  for v in [0:n] do
-    let act := !crit.getD v false && !st.clashed.getD v false
-    satActive := satActive.push act
-    if act then
-      let mut alls : Std.HashMap Nat (Array Nat) := {}
-      for j in st.labelList.getD v #[] do
-        if let .all ρ' g' := t.nodes.getD j .top then
-          alls := mapPushArr alls ρ' g'
-      satBackAlls := satBackAlls.push alls
-    else
-      satBackAlls := satBackAlls.push {}
+  let (dualOf, isDataId, dataLowerArr, tboxByLhs, tboxByRhs, conjByR, disjByArgDir,
+      irrefByRole, asymByRole, disjByRole, refArr, classAssByNom, sameIndByNom, diffIndByNom,
+      objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
+      existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel,
+      chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
+      tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs, dataAnteByProp, dataSupersMap,
+      inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin) :=
+    match baseSctx? with
+    | some bs =>
+      (bs.dualOf, bs.isDataId, bs.dataLowerArr, bs.tboxByLhs, bs.tboxByRhs, bs.conjByR, bs.disjByArgDir,
+       bs.irrefByRole, bs.asymByRole, bs.disjByRole, bs.refArr, bs.classAssByNom, bs.sameIndByNom, bs.diffIndByNom,
+       bs.objAssByNom, bs.objAssByTgt, bs.negObjByRole, bs.dataAssByNom, bs.relStepsByRole,
+       bs.existByRoleFiller, bs.hasExistFiller, bs.isUnsupArr, bs.isAffAllArr, bs.isObl, bs.maxNbrRel,
+       bs.chainRel, bs.chainEdgeRole, bs.unsupEntries, bs.unsupDuals, bs.unsupByNegRhs, bs.unsupAllByNegFiller,
+       bs.tboxAllByNegFiller, bs.tboxConjByNegRhs, bs.isNegRhs, bs.dataAnteByProp, bs.dataSupersMap,
+       bs.inAnyDisj, bs.hasNomInDisj, bs.hasAnyNom, bs.hasMultiMin)
+    | none => Id.run do
+      let mut dualOf : Array (Option Nat) := Array.mkEmpty csz
+      let mut isDataId : Array Bool := Array.mkEmpty csz
+      let mut dataLowerArr : Array (Option (IRI × DataRange × Nat)) := Array.mkEmpty csz
+      for j in [0:csz] do
+        let cpt := c.concept j
+        dualOf := dualOf.push (t.lookup cpt.dual)
+        let isD := isDataConcept cpt
+        isDataId := isDataId.push isD
+        dataLowerArr := dataLowerArr.push (if isD then dataLower cpt else none)
+      let mut tboxByLhs : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      let mut tboxByRhs : Std.HashMap Nat (Array Nat) := {}
+      for idx in [0:c.tbox.size] do
+        let (lhs, rhs) := c.tbox[idx]!
+        tboxByLhs := mapPushArr tboxByLhs lhs (rhs, idx)
+        if let .conj .. := t.nodes.getD lhs .top then
+          tboxByRhs := mapPushArr tboxByRhs rhs lhs
+      let mut conjByR : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      let mut disjByArgDir : Std.HashMap Nat (Array (Nat × Bool)) := {}
+      for k in ctx.posSet do
+        if k < t.nodes.size then
+          match t.nodes.getD k .top with
+          | .conj l r => conjByR := mapPushArr conjByR r (l, k)
+          | .disj l r =>
+            disjByArgDir := mapPushArr disjByArgDir l (k, false)
+            disjByArgDir := mapPushArr disjByArgDir r (k, true)
+          | _ => pure ()
+      let mut irrefByRole : Std.HashMap Nat Nat := {}
+      for idx in [0:c.irreflexive.size] do
+        irrefByRole := irrefByRole.insert c.irreflexive[idx]! idx
+      let mut asymByRole : Std.HashMap Nat Nat := {}
+      for idx in [0:c.asymmetric.size] do
+        asymByRole := asymByRole.insert c.asymmetric[idx]! idx
+      let mut disjByRole : Std.HashMap Nat (Array (Nat × Nat × Bool)) := {}
+      for idx in [0:c.disjoint.size] do
+        let (r₁, r₂) := c.disjoint[idx]!
+        disjByRole := mapPushArr disjByRole r₁ (r₂, idx, false)
+        disjByRole := mapPushArr disjByRole r₂ (r₁, idx, true)
+      let mut refArr : Array (Nat × Nat) := Array.mkEmpty c.reflexive.size
+      for idx in [0:c.reflexive.size] do
+        refArr := refArr.push (c.reflexive[idx]!, idx)
+      let mut classAssByNom : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      for idx in [0:c.classAssertions.size] do
+        let (ja, jc) := c.classAssertions[idx]!
+        classAssByNom := mapPushArr classAssByNom ja (jc, idx)
+      let mut sameIndByNom : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      for idx in [0:c.sameInds.size] do
+        let (ja, jb) := c.sameInds[idx]!
+        sameIndByNom := mapPushArr sameIndByNom ja (jb, idx)
+      let mut diffIndByNom : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      for idx in [0:c.diffInds.size] do
+        let (ja, jb) := c.diffInds[idx]!
+        diffIndByNom := mapPushArr diffIndByNom ja (jb, idx)
+        diffIndByNom := mapPushArr diffIndByNom jb (ja, idx)
+      let mut objAssByNom : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
+      for idx in [0:c.objAssertions.size] do
+        let (r, ja, jb) := c.objAssertions[idx]!
+        objAssByNom := mapPushArr objAssByNom ja (r, jb, idx)
+      let mut objAssByTgt : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
+      for idx in [0:c.objAssertions.size] do
+        let (r, ja, jb) := c.objAssertions[idx]!
+        objAssByTgt := mapPushArr objAssByTgt jb (r, ja, idx)
+      let mut negObjByRole : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
+      for idx in [0:c.negObjAssertions.size] do
+        let (r, ja, jb) := c.negObjAssertions[idx]!
+        negObjByRole := mapPushArr negObjByRole r (ja, jb, idx)
+      let mut dataAssByNom : Std.HashMap Nat (Array (Nat × Nat × Bool)) := {}
+      for idx in [0:c.dataAssertions.size] do
+        let (ja, jd) := c.dataAssertions[idx]!
+        dataAssByNom := mapPushArr dataAssByNom ja (jd, idx, false)
+      for idx in [0:c.negDataAssertions.size] do
+        let (ja, jd) := c.negDataAssertions[idx]!
+        dataAssByNom := mapPushArr dataAssByNom ja (jd, idx, true)
+      let relStepsByRole : Std.HashMap Nat (Array (Nat × Nat)) :=
+        match ctx.auto? with
+        | none => {}
+        | some auto => Id.run do
+          if ctx.chainExistTriples.isEmpty || ctx.relStates.isEmpty then return {}
+          let mut mp : Std.HashMap Nat (Array (Nat × Nat)) := {}
+          for q in ctx.relStates do
+            for (r, q') in auto.stepList.getD q #[] do
+              mp := mapPushArr mp r (q, q')
+          return mp
+      let mut existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
+      let mut hasExistFiller : Array Bool := Array.replicate csz false
+      for (r, fks) in ctx.existByRole do
+        for (f, k) in fks do
+          existByRoleFiller := mapPushArr existByRoleFiller (r, f) k
+          if f < hasExistFiller.size then
+            hasExistFiller := hasExistFiller.set! f true
+      let mut isUnsupArr : Array Bool := Array.mkEmpty csz
+      let mut isAffAllArr : Array Bool := Array.mkEmpty csz
+      for k in [0:csz] do
+        isUnsupArr := isUnsupArr.push (isUnsupportedAntecedent t (k + 1) k)
+        let isAff := match t.nodes.getD k .top with
+          | .all ρ' _ => ctx.affSet.contains ρ'
+          | _ => false
+        isAffAllArr := isAffAllArr.push isAff
+      let isObl : Array Bool := (Array.range csz).map fun k =>
+        match t.nodes.getD k .top with
+        | .disj .. | .max .. | .some .. | .min .. => true
+        | _ => false
+      let maxNbrRel : Array Bool := Id.run do
+        let mut a := Array.replicate csz false
+        for k in [0:csz] do
+          match t.nodes.getD k .top with
+          | .max _ _ d =>
+            a := a.setIfInBounds d true
+            if let some nd := dualOf.getD d none then a := a.setIfInBounds nd true
+          | .atom (.nom ..) => a := a.setIfInBounds k true
+          | _ => pure ()
+        return a
+      let chainRel : Array Bool := (Array.range csz).map fun k =>
+        isAffAllArr.getD k false || !(ctx.accStatesForFiller.getD k #[]).isEmpty
+      let chainEdgeRole : Array Bool := match ctx.auto? with
+        | none => Array.replicate t.roles.size false
+        | some auto => Id.run do
+          let mut arr := Array.replicate t.roles.size false
+          for mp in auto.step do
+            for (r, _) in mp do
+              if r < arr.size then arr := arr.set! r true
+              let invR := ix.inverse.getD r r
+              if invR < arr.size then arr := arr.set! invR true
+          return arr
+      let rec collectLeavesAux (fuel k : Nat) : Array Nat :=
+        match fuel with
+        | 0 => #[k]
+        | f + 1 =>
+          if k < t.nodes.size then
+            match t.nodes.getD k .top with
+            | .conj l r => collectLeavesAux f l ++ collectLeavesAux f r
+            | _ => #[k]
+          else #[k]
+      let mut unsupEntries : Array (Nat × Nat × Array (Nat × Bool)) := Array.mkEmpty ctx.unsupTBox.size
+      let mut unsupDuals : Array (Array Nat) := Array.mkEmpty ctx.unsupTBox.size
+      let mut unsupByNegRhs : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      let mut unsupAllByNegFiller : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
+      for (lhs, rhs) in ctx.unsupTBox do
+        let lvs := (collectLeavesAux (t.nodes.size + 1) lhs).map fun k => (k, isUnsupArr.getD k false)
+        unsupEntries := unsupEntries.push (lhs, rhs, lvs)
+        let mut ds : Array Nat := #[]
+        for (k, isU) in lvs do
+          if isU then
+            if let some nk := dualOf.getD k none then
+              ds := ds.push nk
+        unsupDuals := unsupDuals.push ds
+        if let some nr := dualOf.getD rhs none then
+          unsupByNegRhs := mapPushArr unsupByNegRhs nr (lhs, rhs)
+        if let .all ρ g := t.nodes.getD rhs .top then
+          if let some ng := dualOf.getD g none then
+            unsupAllByNegFiller := mapPushArr unsupAllByNegFiller ng (lhs, rhs, ρ)
+      let mut tboxAllByNegFiller : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      for (lhs, rhs) in c.tbox do
+        if !isUnsupArr.getD lhs false && (dualOf.getD lhs none).isSome then
+          if let .all ρ g := t.nodes.getD rhs .top then
+            if let .lit gIri true := t.nodes.getD g .top then
+              if gIri.startsWith "urn:sabrina:absorb" then
+                if let some ng := dualOf.getD g none then
+                  tboxAllByNegFiller := mapPushArr tboxAllByNegFiller ng (lhs, ρ)
+      for (r, fks) in ctx.existByRole do
+        if r < t.roles.size then
+          let invR := ix.inverse.getD r r
+          for (f, k) in fks do
+            if (dualOf.getD f none).isSome then
+              if let .lit kIri true := t.nodes.getD k .top then
+                if kIri.startsWith "urn:sabrina:absorb" then
+                  if let some nk := dualOf.getD k none then
+                    tboxAllByNegFiller := mapPushArr tboxAllByNegFiller nk (f, invR)
+      let mut tboxConjByNegRhs : Std.HashMap Nat (Array (Nat × Array Nat)) := {}
+      for (rhs, lhss) in tboxByRhs do
+        if let some nr := dualOf.getD rhs none then
+          for lhs in lhss do
+            if !isUnsupArr.getD lhs false then
+              let lvs := collectLeavesAux (t.nodes.size + 1) lhs
+              let isSomeLhs := t.nodes.size ≤ 4096 && match t.nodes.getD lhs .top with | .some .. => true | _ => false
+              if lvs.size ≥ 2 || isSomeLhs then
+                tboxConjByNegRhs := mapPushArr tboxConjByNegRhs nr (rhs, lvs)
+      let isNegRhs : Array Bool := (Array.range csz).map fun k =>
+        unsupByNegRhs.contains k || unsupAllByNegFiller.contains k || tboxAllByNegFiller.contains k || tboxConjByNegRhs.contains k
+      let dataAnteByProp : Std.HashMap IRI (Array Nat) := buildDataAnteByProp t ctx.dataAnte
+      let dataSupersMap : Std.HashMap IRI (List IRI) := buildDataSupersMap p
+      let (inAnyDisj, hasNomInDisj) : Array Bool × Bool := Id.run do
+        let mut arr := Array.replicate csz false
+        let mut nomInD := false
+        let mut stack : Array Nat := #[]
+        for k in ctx.posSet do
+          if k < t.nodes.size then
+            if let .disj l r := t.nodes.getD k .top then
+              stack := stack.push l
+              stack := stack.push r
+        while !stack.isEmpty do
+          let cur := stack.back!
+          stack := stack.pop
+          if cur < arr.size && !arr[cur]! then
+            arr := arr.set! cur true
+            match t.nodes.getD cur .top with
+            | .disj l r | .conj l r =>
+              stack := stack.push l
+              stack := stack.push r
+            | .atom (.nom _ true) => nomInD := true
+            | _ => pure ()
+        return (arr, nomInD)
+      let hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false
+      let hasMultiMin := t.nodes.any fun nd => match nd with | .min n _ _ => n ≥ 2 | _ => false
+      return (dualOf, isDataId, dataLowerArr, tboxByLhs, tboxByRhs, conjByR, disjByArgDir,
+        irrefByRole, asymByRole, disjByRole, refArr, classAssByNom, sameIndByNom, diffIndByNom,
+        objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
+        existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel,
+        chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
+        tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs, dataAnteByProp, dataSupersMap,
+        inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin)
+  let satActive : Array Bool := Array.ofFn (n := n) fun v =>
+    !crit.getD v.val false && !st.clashed.getD v.val false
+  let satBackAlls : Array (Std.HashMap Nat (Array Nat)) :=
+    let buildBackRange := fun (lo hi : Nat) => Id.run do
+      let mut out : Array (Std.HashMap Nat (Array Nat)) := Array.mkEmpty (hi - lo)
+      for v in [lo:hi] do
+        if satActive.getD v false then
+          let mut alls : Std.HashMap Nat (Array Nat) := {}
+          for j in st.labelList.getD v #[] do
+            if let .all ρ' g' := t.nodes.getD j .top then
+              alls := mapPushArr alls ρ' g'
+          out := out.push alls
+        else
+          out := out.push {}
+      return out
+    if n < 2048 then buildBackRange 0 n
+    else Id.run do
+      let chunks := 8
+      let sz := (n + chunks - 1) / chunks
+      let mut tasks : Array (Task (Array (Std.HashMap Nat (Array Nat)))) := #[]
+      for k in [0:chunks] do
+        let lo := k * sz
+        let hi := min n (lo + sz)
+        if lo < hi then
+          tasks := tasks.push (Task.spawn fun _ => buildBackRange lo hi)
+      let mut merged : Array (Std.HashMap Nat (Array Nat)) := Array.mkEmpty n
+      for tk in tasks do
+        for mp in tk.get do merged := merged.push mp
+      return merged
   let satChainInByRole : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) :=
     match ctx.auto? with
     | none => #[]
@@ -303,84 +475,6 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
         for tk in tasks do
           for mp in tk.get do merged := merged.push mp
         return merged
-  let relStepsByRole : Std.HashMap Nat (Array (Nat × Nat)) :=
-    match ctx.auto? with
-    | none => {}
-    | some auto => Id.run do
-      if ctx.chainExistTriples.isEmpty || ctx.relStates.isEmpty then return {}
-      let mut mp : Std.HashMap Nat (Array (Nat × Nat)) := {}
-      for q in ctx.relStates do
-        for (r, q') in auto.stepList.getD q #[] do
-          mp := mapPushArr mp r (q, q')
-      return mp
-  let mut existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
-  let mut hasExistFiller : Array Bool := Array.replicate csz false
-  for (r, fks) in ctx.existByRole do
-    for (f, k) in fks do
-      existByRoleFiller := mapPushArr existByRoleFiller (r, f) k
-      if f < hasExistFiller.size then
-        hasExistFiller := hasExistFiller.set! f true
-  let mut isUnsupArr : Array Bool := Array.mkEmpty csz
-  let mut isAffAllArr : Array Bool := Array.mkEmpty csz
-  for k in [0:csz] do
-    isUnsupArr := isUnsupArr.push (isUnsupportedAntecedent t (k + 1) k)
-    let isAff := match t.nodes.getD k .top with
-      | .all ρ' _ => ctx.affSet.contains ρ'
-      | _ => false
-    isAffAllArr := isAffAllArr.push isAff
-  let isObl : Array Bool := (Array.range csz).map fun k =>
-    match t.nodes.getD k .top with
-    | .disj .. | .max .. | .some .. | .min .. => true
-    | _ => false
-  let maxNbrRel : Array Bool := Id.run do
-    let mut a := Array.replicate csz false
-    for k in [0:csz] do
-      match t.nodes.getD k .top with
-      | .max _ _ d =>
-        a := a.setIfInBounds d true
-        if let some nd := dualOf.getD d none then a := a.setIfInBounds nd true
-      | .atom (.nom ..) => a := a.setIfInBounds k true
-      | _ => pure ()
-    return a
-  let chainRel : Array Bool := (Array.range csz).map fun k =>
-    isAffAllArr.getD k false || !(ctx.accStatesForFiller.getD k #[]).isEmpty
-  let chainEdgeRole : Array Bool := match ctx.auto? with
-    | none => Array.replicate t.roles.size false
-    | some auto => Id.run do
-      let mut arr := Array.replicate t.roles.size false
-      for mp in auto.step do
-        for (r, _) in mp do
-          if r < arr.size then arr := arr.set! r true
-          let invR := ix.inverse.getD r r
-          if invR < arr.size then arr := arr.set! invR true
-      return arr
-  let rec collectLeavesAux (fuel k : Nat) : Array Nat :=
-    match fuel with
-    | 0 => #[k]
-    | f + 1 =>
-      if k < t.nodes.size then
-        match t.nodes.getD k .top with
-        | .conj l r => collectLeavesAux f l ++ collectLeavesAux f r
-        | _ => #[k]
-      else #[k]
-  let mut unsupEntries : Array (Nat × Nat × Array (Nat × Bool)) := Array.mkEmpty ctx.unsupTBox.size
-  let mut unsupDuals : Array (Array Nat) := Array.mkEmpty ctx.unsupTBox.size
-  let mut unsupByNegRhs : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  let mut unsupAllByNegFiller : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {}
-  for (lhs, rhs) in ctx.unsupTBox do
-    let lvs := (collectLeavesAux (t.nodes.size + 1) lhs).map fun k => (k, isUnsupArr.getD k false)
-    unsupEntries := unsupEntries.push (lhs, rhs, lvs)
-    let mut ds : Array Nat := #[]
-    for (k, isU) in lvs do
-      if isU then
-        if let some nk := dualOf.getD k none then
-          ds := ds.push nk
-    unsupDuals := unsupDuals.push ds
-    if let some nr := dualOf.getD rhs none then
-      unsupByNegRhs := mapPushArr unsupByNegRhs nr (lhs, rhs)
-    if let .all ρ g := t.nodes.getD rhs .top then
-      if let some ng := dualOf.getD g none then
-        unsupAllByNegFiller := mapPushArr unsupAllByNegFiller ng (lhs, rhs, ρ)
   let origN := origNodeCount?.getD st.rep.size
   let origOf := origNodeOf?.getD st.nodeOf
   let topLab : Std.HashSet Nat := match ctx.topOpt with
@@ -420,57 +514,6 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
         if llV.size ≥ 64 && llV.any (fun k => isPoolSafeFiller.getD k false) then
           hubSatNodes := hubSatNodes.push v
   let hubSatNode? : Option Nat := hubSatNodes[0]?
-  let mut tboxAllByNegFiller : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  for (lhs, rhs) in c.tbox do
-    if !isUnsupArr.getD lhs false && (dualOf.getD lhs none).isSome then
-      if let .all ρ g := t.nodes.getD rhs .top then
-        if let .lit gIri true := t.nodes.getD g .top then
-          if gIri.startsWith "urn:sabrina:absorb" then
-            if let some ng := dualOf.getD g none then
-              tboxAllByNegFiller := mapPushArr tboxAllByNegFiller ng (lhs, ρ)
-  for (r, fks) in ctx.existByRole do
-    if r < t.roles.size then
-      let invR := ix.inverse.getD r r
-      for (f, k) in fks do
-        if (dualOf.getD f none).isSome then
-          if let .lit kIri true := t.nodes.getD k .top then
-            if kIri.startsWith "urn:sabrina:absorb" then
-              if let some nk := dualOf.getD k none then
-                tboxAllByNegFiller := mapPushArr tboxAllByNegFiller nk (f, invR)
-  let mut tboxConjByNegRhs : Std.HashMap Nat (Array (Nat × Array Nat)) := {}
-  for (rhs, lhss) in tboxByRhs do
-    if let some nr := dualOf.getD rhs none then
-      for lhs in lhss do
-        if !isUnsupArr.getD lhs false then
-          let lvs := collectLeavesAux (t.nodes.size + 1) lhs
-          let isSomeLhs := t.nodes.size ≤ 4096 && match t.nodes.getD lhs .top with | .some .. => true | _ => false
-          if lvs.size ≥ 2 || isSomeLhs then
-            tboxConjByNegRhs := mapPushArr tboxConjByNegRhs nr (rhs, lvs)
-  let isNegRhs : Array Bool := (Array.range csz).map fun k =>
-    unsupByNegRhs.contains k || unsupAllByNegFiller.contains k || tboxAllByNegFiller.contains k || tboxConjByNegRhs.contains k
-  let dataAnteByProp : Std.HashMap IRI (Array Nat) := buildDataAnteByProp t ctx.dataAnte
-  let dataSupersMap : Std.HashMap IRI (List IRI) := buildDataSupersMap p
-  let (inAnyDisj, hasNomInDisj) : Array Bool × Bool := Id.run do
-    let mut arr := Array.replicate csz false
-    let mut nomInD := false
-    let mut stack : Array Nat := #[]
-    for k in ctx.posSet do
-      if k < t.nodes.size then
-        if let .disj l r := t.nodes.getD k .top then
-          stack := stack.push l
-          stack := stack.push r
-    while !stack.isEmpty do
-      let cur := stack.back!
-      stack := stack.pop
-      if cur < arr.size && !arr[cur]! then
-        arr := arr.set! cur true
-        match t.nodes.getD cur .top with
-        | .disj l r | .conj l r =>
-          stack := stack.push l
-          stack := stack.push r
-        | .atom (.nom _ true) => nomInD := true
-        | _ => pure ()
-    return (arr, nomInD)
   return {
     ix, st, crit, ctx,
     origNodeCount := origNodeCount?.getD st.rep.size,
@@ -482,8 +525,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     classAssByNom, sameIndByNom, diffIndByNom,
     objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, dataAnteByProp, dataSupersMap,
     satActive, satBackAlls, satChainInByRole, relStepsByRole,
-    hasAnyNom := t.nodes.any fun nd => match nd with | .atom (.nom _ true) => true | _ => false,
-    hasMultiMin := t.nodes.any fun nd => match nd with | .min n _ _ => n ≥ 2 | _ => false,
+    hasAnyNom, hasMultiMin,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
     unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs,
     existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl, maxNbrRel,

@@ -618,18 +618,57 @@ private theorem conjKey_refuted (c : CoreTBox p) {st : State} {v fuel k key : Na
         | _ => rw [hnd] at h; cases h
       · rw [if_neg hkN] at h; cases h
 
-/-- Sub-checker 7b: `tboxAnteHandled` (non-positive TBox antecedents are either satisfied
-    by their RHS or refuted by a missing positive conjunct on every active node). Antecedents are
-    bucketed by their `conjKey`; a node only examines the buckets of its own labels (any other
-    keyed antecedent misses its key there) plus the keyless antecedents. -/
-private def certTBoxAnte (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
+private theorem conjRefutedBoolFastD_sound (c : CoreTBox p) {dualArr : Array (Option Nat)}
+    (hdual : ∀ k, dualArr.getD k none = c.table.lookup (c.concept k).dual ∨ dualArr.getD k none = none)
+    {st : State} {v fuel k : Nat}
+    (h : conjRefutedBoolFast c (mkUnsupArr c) dualArr (st.labels.getD v {}) fuel k = true) :
+    ConjRefuted c st v k := by
+  induction fuel generalizing k with
+  | zero => cases h
+  | succ fuel ih =>
+    unfold conjRefutedBoolFast at h
+    by_cases h1 : (decide (k < c.table.concepts.size) && !(mkUnsupArr c).getD k true &&
+        !(st.labels.getD v {}).contains k) = true
+    · simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h1
+      have h2 := h1.1.2
+      rw [mkUnsupArr_getD c h1.1.1] at h2
+      exact .posAbsent h1.1.1 h2 (fun hm => by rw [Std.HashSet.contains_iff_mem.mpr hm] at h1; cases h1.2)
+    · rw [ite_eq_right h1] at h
+      by_cases hdualB : (match dualArr.getD k none with
+          | some nk => (st.labels.getD v {}).contains nk
+          | none => false) = true
+      · cases hlk : dualArr.getD k none with
+        | none => rw [hlk] at hdualB; cases hdualB
+        | some nk =>
+          rw [hlk] at hdualB; dsimp only at hdualB
+          have hlk' : c.table.lookup (c.concept k).dual = some nk := by
+            rcases hdual k with heq | hnone
+            · exact heq.symm.trans hlk
+            · rw [hnone] at hlk; cases hlk
+          have hsp := Table.lookup_spec hlk'
+          exact .dualPresent (Table.lt_of_getElem? hsp) (c.concept_eq_of_getElem? hsp)
+            (Std.HashSet.contains_iff_mem.mp hdualB)
+      · rw [ite_eq_right hdualB] at h
+        by_cases hkN : k < c.table.nodes.size
+        · rw [ite_eq_left hkN] at h
+          cases hnd : c.table.nodes.getD k .top with
+          | conj l r =>
+            rw [hnd] at h; dsimp only at h
+            rcases Bool.or_eq_true_iff.mp h with hl | hr
+            · exact .conjL hkN hnd (ih hl)
+            · exact .conjR hkN hnd (ih hr)
+          | _ => rw [hnd] at h; cases h
+        · rw [ite_eq_right hkN] at h; cases h
+
+/-- Sub-checker 7b reusing a precomputed, verified `dualArr`. -/
+private def certTBoxAnteD (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (dualArr : Array (Option Nat)) : Bool :=
   let t := c.table
   let unsup : Array (Nat × Nat) :=
     c.tbox.filter fun e => isUnsupportedAntecedent t (t.nodes.size + 1) e.1
   if unsup.isEmpty then true
   else
     let ua := mkUnsupArr c
-    let da := mkDualArr c
     let keyOf : Array (Option Nat) := unsup.map fun e => conjKey c ua (t.nodes.size + 1) e.1
     let byKey : Std.HashMap Nat (Array Nat) :=
       (Array.range keyOf.size).foldl (fun m i => match keyOf[i]! with
@@ -649,13 +688,15 @@ private def certTBoxAnte (c : CoreTBox p) (st : State) (crit : Array Bool) : Boo
         let entryOk := fun (i : Nat) =>
           match unsup[i]? with
           | none => true
-          | some e => lab.contains e.2 || conjRefutedBoolFast c ua da lab (t.nodes.size + 1) e.1
+          | some e => lab.contains e.2 || conjRefutedBoolFast c ua dualArr lab (t.nodes.size + 1) e.1
         noKey.all entryOk &&
         (st.labelList.getD v #[]).all fun k => (byKey.getD k #[]).all entryOk
 
-private theorem certTBoxAnte_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
+private theorem certTBoxAnteD_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
+    {dualArr : Array (Option Nat)}
+    (hdual : ∀ k, dualArr.getD k none = c.table.lookup (c.concept k).dual ∨ dualArr.getD k none = none)
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
-    (h : certTBoxAnte c st crit = true) :
+    (h : certTBoxAnteD c st crit dualArr = true) :
     ∀ v, ActiveNode st crit v → ∀ e ∈ c.tbox.toList,
       isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1 = false ∨
       e.2 ∈ st.labels.getD v {} ∨
@@ -665,7 +706,7 @@ private theorem certTBoxAnte_sound (c : CoreTBox p) {st : State} {crit : Array B
   | false => exact .inl rfl
   | true =>
     refine .inr ?_
-    unfold certTBoxAnte at h
+    unfold certTBoxAnteD at h
     dsimp only at h
     have heIn : e ∈ c.tbox.filter fun e => isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1 :=
       Array.mem_filter.mpr ⟨Array.mem_toList_iff.mp he, hu⟩
@@ -696,7 +737,7 @@ private theorem certTBoxAnte_sound (c : CoreTBox p) {st : State} {crit : Array B
       try dsimp only at this
       rcases Bool.or_eq_true_iff.mp this with hs | hc
       · exact .inl (Std.HashSet.contains_iff_mem.mp hs)
-      · exact .inr (conjRefutedBoolFast_sound c hc)
+      · exact .inr (conjRefutedBoolFastD_sound c hdual hc)
     have hiK : i < keyOf.size := by rw [← hK, Array.size_map]; exact hi
     have hki := allRange_sound hidx i hiK
     have hkeyEq : keyOf[i]? = some (conjKey c (mkUnsupArr c) (c.table.nodes.size + 1) e.1) := by
@@ -717,8 +758,27 @@ private theorem certTBoxAnte_sound (c : CoreTBox p) {st : State} {crit : Array B
         try dsimp only at this
         rcases Bool.or_eq_true_iff.mp this with hs | hc
         · exact .inl (Std.HashSet.contains_iff_mem.mp hs)
-        · exact .inr (conjRefutedBoolFast_sound c hc)
+        · exact .inr (conjRefutedBoolFastD_sound c hdual hc)
       · exact .inr (conjKey_refuted c hck hkl)
+
+/-- Sub-checker 7b: `tboxAnteHandled` (non-positive TBox antecedents are either satisfied
+    by their RHS or refuted by a missing positive conjunct on every active node). Antecedents are
+    bucketed by their `conjKey`; a node only examines the buckets of its own labels (any other
+    keyed antecedent misses its key there) plus the keyless antecedents. -/
+private def certTBoxAnte (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
+  certTBoxAnteD c st crit (mkDualArr c)
+
+private theorem certTBoxAnte_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
+    (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
+    (h : certTBoxAnte c st crit = true) :
+    ∀ v, ActiveNode st crit v → ∀ e ∈ c.tbox.toList,
+      isUnsupportedAntecedent c.table (c.table.nodes.size + 1) e.1 = false ∨
+      e.2 ∈ st.labels.getD v {} ∨
+      ConjRefuted c st v e.1 :=
+  certTBoxAnteD_sound c (fun k => by
+    by_cases hk : k < c.table.concepts.size
+    · exact .inl (by simp [mkDualArr, Array.getD_eq_getD_getElem?, hk])
+    · exact .inr (by simp [mkDualArr, Array.getD_eq_getD_getElem?, hk])) hll h
 
 private def certRoleAutoOpt (c : CoreTBox p) (ix : CoreTBox.Index) : Option RoleAuto :=
   if p.chains.isEmpty then none
@@ -761,12 +821,14 @@ private theorem parAnd5_eq (large : Bool) (f1 f2 f3 f4 f5 : Unit → Bool) :
   cases large <;> simp [Task.spawn]
 
 /-- Executable O(|active graph|) verifier for `SatClosed c st crit` reusing precomputed
-    `posSet`, `affSet`, `auto?`, `nomTbl`, and an externally verified `visByPair` (skipping the
-    duplicate `certLabelsChainMaxVisOk` pass). -/
-def certifySatClosedWithVis (c : CoreTBox p) (st : State) (crit : Array Bool)
+    `posSet`, `affSet`, `auto?`, `nomTbl`, externally verified `visByPair`, and externally
+    verified `dualArr` (skipping redundant `t.lookup (c.concept _).dual` calls in
+    `certLabelsBasic`, `certLabelsChainMaxNodes`, and `certTBoxAnte`). -/
+def certifySatClosedWithVisD (c : CoreTBox p) (st : State) (crit : Array Bool)
     (posSet : Std.HashSet Nat) (affSet : Std.HashSet Nat)
     (auto? : Option RoleAuto) (nomTbl : NomCanonTable)
-    (visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))) : Bool :=
+    (visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)))
+    (dualArr : Array (Option Nat)) : Bool :=
   let ix := c.index
   parAnd5 (decide (st.rep.size ≥ 2048))
     (fun () =>
@@ -774,16 +836,25 @@ def certifySatClosedWithVis (c : CoreTBox p) (st : State) (crit : Array Bool)
       certEdges c st crit)
     (fun () =>
       certLoopsAndChars c ix st crit affSet &&
-      certLabelsBasic c ix st crit affSet)
+      certLabelsBasicD c ix st crit affSet dualArr)
     (fun () =>
-      certLabelsChainMaxNodes c ix st crit affSet auto? nomTbl visByPair)
+      certLabelsChainMaxNodesD c ix st crit affSet auto? nomTbl visByPair dualArr)
     (fun () =>
       certNominals c ix st crit &&
       certData c st crit posSet)
     (fun () =>
       certTBox c ix st crit posSet affSet auto? nomTbl &&
-      certTBoxAnte c st crit &&
+      certTBoxAnteD c st crit dualArr &&
       certABox c ix st crit affSet)
+
+/-- Executable O(|active graph|) verifier for `SatClosed c st crit` reusing precomputed
+    `posSet`, `affSet`, `auto?`, `nomTbl`, and an externally verified `visByPair` (skipping the
+    duplicate `certLabelsChainMaxVisOk` pass). -/
+def certifySatClosedWithVis (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (posSet : Std.HashSet Nat) (affSet : Std.HashSet Nat)
+    (auto? : Option RoleAuto) (nomTbl : NomCanonTable)
+    (visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))) : Bool :=
+  certifySatClosedWithVisD c st crit posSet affSet auto? nomTbl visByPair (mkDualArr c)
 
 /-- Executable O(|active graph|) verifier for `SatClosed c st crit` reusing precomputed
     `posSet`, `affSet`, `auto?`, `nomTbl`, and optional `visByPair?` (verified by the caller).
@@ -992,20 +1063,23 @@ def certTBoxFailures (c : CoreTBox p) (st : State) (crit : Array Bool) (limit : 
           if lab.contains f && !lab.contains k then out := out.push (v, k, s!"loop role {ρ}")
   return out.extract 0 limit
 
-/-- Soundness of `certifySatClosedWithVis` given verified `posSet`, `affSet`, `auto?`, `nomTbl`,
-    and `ChainAllVisSound`. -/
-theorem certifySatClosedWithVis_sound (c : CoreTBox p) (hcore : CoreProblem c)
+/-- Soundness of `certifySatClosedWithVisD` given verified `posSet`, `affSet`, `auto?`, `nomTbl`,
+    `ChainAllVisSound`, and `dualArr`. -/
+theorem certifySatClosedWithVisD_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool}
     {posSet affSet : Std.HashSet Nat} {auto? : Option RoleAuto} {nomTbl : NomCanonTable}
     {visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))}
+    {dualArr : Array (Option Nat)}
+    (hdual : ∀ k, k < c.table.concepts.size → dualArr.getD k none = c.table.lookup (c.concept k).dual)
+    (hdualOpt : ∀ k, dualArr.getD k none = c.table.lookup (c.concept k).dual ∨ dualArr.getD k none = none)
     (hpos : checkPosSetClosed c posSet = true)
     (haff : checkAffSetClosed c c.index affSet = true)
     (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
     (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
     (hvisSound : ∀ a, auto? = some a → ChainAllVisSound c st crit a visByPair)
-    (h : certifySatClosedWithVis c st crit posSet affSet auto? nomTbl visByPair = true) :
+    (h : certifySatClosedWithVisD c st crit posSet affSet auto? nomTbl visByPair dualArr = true) :
     SatClosed c st crit := by
-  unfold certifySatClosedWithVis at h
+  unfold certifySatClosedWithVisD at h
   dsimp only at h
   rw [parAnd5_eq] at h
   simp only [Bool.and_eq_true] at h
@@ -1017,14 +1091,14 @@ theorem certifySatClosedWithVis_sound (c : CoreTBox p) (hcore : CoreProblem c)
     certLoopsAndChars_sound c hcore haff hllIff houtWf hactOut hlc
   obtain ⟨hnoBot, hnoComp, hconj, hdisj, hsome, hmin, hallL, hallO, hallI,
     hselfP, hselfN, hatomV⟩ :=
-    certLabelsBasic_sound c hcore haff hlabB hllIff hactOut hlb1
+    certLabelsBasicD_sound c hcore hdual haff hlabB hllIff hactOut hlb1
   obtain ⟨hallCh, hmaxNA, hmaxB, hmaxLD, hmaxOD, hmaxTP⟩ :=
-    certLabelsChainMaxNodes_sound c hcore haff hauto hnomTbl hvisSound hlabB hllIff hactOut hlb2
+    certLabelsChainMaxNodesD_sound c hcore hdualOpt haff hauto hnomTbl hvisSound hlabB hllIff hactOut hlb2
   obtain ⟨hcoo, hcole, hnegN, hcnt1⟩ := certNominals_sound c hllIff hactOut hnm
   obtain ⟨hdCSP, hdAnte⟩ := certData_sound c hpos hdt
   obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
     certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hactOut hcoo htb
-  have htAnte := certTBoxAnte_sound c hllIff hta
+  have htAnte := certTBoxAnteD_sound c hdualOpt hllIff hta
   obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hcore haff hab
   exact {
     labelsSize := hs1, labelListSize := hs2, outSize := hs3, innSize := hs4
@@ -1048,6 +1122,27 @@ theorem certifySatClosedWithVis_sound (c : CoreTBox p) (hcore : CoreProblem c)
     tboxExist := htExist, tboxSelf := htSelf, tboxNomSeeded := htNom
     aboxLabels := haLbl, aboxDiffInds := haDiff, aboxNegObj := haNegObj
   }
+
+/-- Soundness of `certifySatClosedWithVis` given verified `posSet`, `affSet`, `auto?`, `nomTbl`,
+    and `ChainAllVisSound`. -/
+theorem certifySatClosedWithVis_sound (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool}
+    {posSet affSet : Std.HashSet Nat} {auto? : Option RoleAuto} {nomTbl : NomCanonTable}
+    {visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))}
+    (hpos : checkPosSetClosed c posSet = true)
+    (haff : checkAffSetClosed c c.index affSet = true)
+    (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
+    (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
+    (hvisSound : ∀ a, auto? = some a → ChainAllVisSound c st crit a visByPair)
+    (h : certifySatClosedWithVis c st crit posSet affSet auto? nomTbl visByPair = true) :
+    SatClosed c st crit :=
+  certifySatClosedWithVisD_sound c hcore
+    (fun k hk => by simp [mkDualArr, Array.getD_eq_getD_getElem?, hk])
+    (fun k => by
+      by_cases hk : k < c.table.concepts.size
+      · exact .inl (by simp [mkDualArr, Array.getD_eq_getD_getElem?, hk])
+      · exact .inr (by simp [mkDualArr, Array.getD_eq_getD_getElem?, hk]))
+    hpos haff hauto hnomTbl hvisSound h
 
 /-- Soundness of `certifySatClosedWith` given verified `posSet`, `affSet`, `auto?`, `nomTbl`. -/
 theorem certifySatClosedWith_sound (c : CoreTBox p) (hcore : CoreProblem c)
