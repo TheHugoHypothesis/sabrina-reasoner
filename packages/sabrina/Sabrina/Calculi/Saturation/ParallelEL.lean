@@ -795,6 +795,24 @@ private def buildSub2Hubs (idx : ELRuleIndex) (canPack : Bool) : Sub2Hubs := Id.
           | none => some #[(b, axIdx)]
   return { hasAny1, hasAny2, isHub1, isHub2, a1Map, a2Map }
 
+@[inline] private def sub2HubHitsLeft (hits : Array (Nat × Nat)) (a a2 rk : Nat)
+    (k sz : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : k < sz then
+    let (b, axIdx) := hits[k]!
+    let (cw', cm') := subTryInsert cw cm b (rk, .cr2 a a2 axIdx)
+    sub2HubHitsLeft hits a a2 rk (k + 1) sz cw' cm'
+  else (cw, cm)
+termination_by sz - k
+
+@[inline] private def sub2HubHitsRight (hits : Array (Nat × Nat)) (a1 a rk : Nat)
+    (k sz : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : k < sz then
+    let (b, axIdx) := hits[k]!
+    let (cw', cm') := subTryInsert cw cm b (rk, .cr2 a1 a axIdx)
+    sub2HubHitsRight hits a1 a rk (k + 1) sz cw' cm'
+  else (cw, cm)
+termination_by sz - k
+
 @[inline] private def applySub2HubLeft (mp : Std.HashMap UInt64 (Array (Nat × Nat)))
     (a rkA : Nat) (j n : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
   if _ : j < n then
@@ -804,8 +822,7 @@ private def buildSub2Hubs (idx : ELRuleIndex) (canPack : Bool) : Sub2Hubs := Id.
       | none => (cw, cm)
       | some hits =>
         let rk2 := (cw.subWits[j]!).1
-        hits.foldl (init := (cw, cm)) fun (accW, accM) (b, axIdx) =>
-          subTryInsert accW accM b (max rkA rk2 + 1, .cr2 a a2 axIdx)
+        sub2HubHitsLeft hits a a2 (max rkA rk2 + 1) 0 hits.size cw cm
     applySub2HubLeft mp a rkA (j + 1) n cw' cm'
   else (cw, cm)
 termination_by n - j
@@ -819,8 +836,7 @@ termination_by n - j
       | none => (cw, cm)
       | some hits =>
         let rk1 := (cw.subWits[j]!).1
-        hits.foldl (init := (cw, cm)) fun (accW, accM) (b, axIdx) =>
-          subTryInsert accW accM b (max rk1 rkA + 1, .cr2 a1 a axIdx)
+        sub2HubHitsRight hits a1 a (max rk1 rkA + 1) 0 hits.size cw cm
     applySub2HubRight mp a rkA (j + 1) n cw' cm'
   else (cw, cm)
 termination_by n - j
@@ -880,21 +896,88 @@ private def drainLocalCtx (idx : ELRuleIndex) (hubs : Sub2Hubs) (canPack : Bool)
         cw := cw'; cm := cm'
   return (cw, cm)
 
-@[inline] private def propCR4 (idx : ELRuleIndex) (ySnap : CtxWork) (r y rkRel : Nat)
+/-- Pre-indexed hub map for `existL` classes appearing in many `∃r.a ⊑ b` axioms (`CR4`). -/
+private structure ExistLHubs where
+  hasAny : Bool := false
+  isHub  : Array Bool := #[]
+  map    : Std.HashMap UInt64 (Array (Nat × Nat)) := {}
+
+private def buildExistLHubs (idx : ELRuleIndex) (canPack : Bool) : ExistLHubs := Id.run do
+  if !canPack || !idx.hasExistL then return {}
+  let n := idx.numClasses
+  let mut hasAny := false
+  let mut isHub := Array.replicate n false
+  let mut map : Std.HashMap UInt64 (Array (Nat × Nat)) := {}
+  for a in [0:n] do
+    let bs := idx.existLByA[a]!
+    if bs.size > 16 then
+      hasAny := true
+      isHub := isHub.set! a true
+      for (r, b, axIdx) in bs do
+        let k := packRelKey a r
+        map := map.alter k fun
+          | some arr => some (arr.push (b, axIdx))
+          | none => some #[(b, axIdx)]
+  return { hasAny, isHub, map }
+
+@[inline] private def propCR4Hits (bs : Array (Nat × Nat × Nat)) (r y a rk : Nat)
+    (k sz : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : k < sz then
+    let (r', b, axIdx) := bs[k]!
+    let (cw', cm') :=
+      if r' == r then subTryInsert cw cm b (rk, .cr4 r y a axIdx) else (cw, cm)
+    propCR4Hits bs r y a rk (k + 1) sz cw' cm'
+  else (cw, cm)
+termination_by sz - k
+
+@[inline] private def propCR4PairHits (hits : Array (Nat × Nat)) (r y a rk : Nat)
+    (k sz : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : k < sz then
+    let (b, axIdx) := hits[k]!
+    let (cw', cm') := subTryInsert cw cm b (rk, .cr4 r y a axIdx)
+    propCR4PairHits hits r y a rk (k + 1) sz cw' cm'
+  else (cw, cm)
+termination_by sz - k
+
+@[inline] private def propCR4 (idx : ELRuleIndex) (eHubs : ExistLHubs)
+    (ySnap : CtxWork) (r y rkRel : Nat)
     (ai ySubHi : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
   if _ : ai < ySubHi then
     let a := ySnap.subKeys[ai]!
     let bs := idx.existLByA[a]!
     let (cw', cm') :=
       if bs.isEmpty then (cw, cm)
+      else if eHubs.hasAny && eHubs.isHub.getD a false then
+        match eHubs.map[packRelKey a r]? with
+        | none => (cw, cm)
+        | some hits =>
+          let rkA := (ySnap.subWits[ai]!).1
+          propCR4PairHits hits r y a (max rkRel rkA + 1) 0 hits.size cw cm
       else
         let rkA := (ySnap.subWits[ai]!).1
-        bs.foldl (init := (cw, cm)) fun (accW, accM) (r', b, axIdx) =>
-          if r' == r then subTryInsert accW accM b (max rkRel rkA + 1, .cr4 r y a axIdx)
-          else (accW, accM)
-    propCR4 idx ySnap r y rkRel (ai + 1) ySubHi cw' cm'
+        propCR4Hits bs r y a (max rkRel rkA + 1) 0 bs.size cw cm
+    propCR4 idx eHubs ySnap r y rkRel (ai + 1) ySubHi cw' cm'
   else (cw, cm)
 termination_by ySubHi - ai
+
+@[inline] private def propCR11Hits (hits : Array (Nat × Nat)) (canPack : Bool)
+    (r r2 y z rk : Nat) (k sz : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : k < sz then
+    let (s, axIdx) := hits[k]!
+    let (cw', cm') := relTryInsert cw cm canPack s z (rk, .cr11 r r2 y axIdx)
+    propCR11Hits hits canPack r r2 y z rk (k + 1) sz cw' cm'
+  else (cw, cm)
+termination_by sz - k
+
+@[inline] private def propCR11Fallback (cs : Array (Nat × Nat × Nat)) (canPack : Bool)
+    (r r2 y z rk : Nat) (k sz : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : k < sz then
+    let (r2', s, axIdx) := cs[k]!
+    let (cw', cm') :=
+      if r2' == r2 then relTryInsert cw cm canPack s z (rk, .cr11 r r2 y axIdx) else (cw, cm)
+    propCR11Fallback cs canPack r r2 y z rk (k + 1) sz cw' cm'
+  else (cw, cm)
+termination_by sz - k
 
 @[inline] private def propCR11 (idx : ELRuleIndex) (nr : Nat)
     (hasChains useDenseChain canPack : Bool)
@@ -911,21 +994,18 @@ termination_by ySubHi - ai
     let (cw', cm') :=
       if !hits.isEmpty then
         let rk2 := (ySnap.relWits[yi]!).1
-        hits.foldl (init := (cw, cm)) fun (accW, accM) (s, axIdx) =>
-          relTryInsert accW accM canPack s z (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
+        propCR11Hits hits canPack r r2 y z (max rkRel rk2 + 1) 0 hits.size cw cm
       else if !useDenseChain && !canPack then
         let rk2 := (ySnap.relWits[yi]!).1
-        idx.chainByR1[r]!.foldl (init := (cw, cm)) fun (accW, accM) (r2', s, axIdx) =>
-          if r2' == r2 then
-            relTryInsert accW accM canPack s z (max rkRel rk2 + 1, .cr11 r r2 y axIdx)
-          else (accW, accM)
+        let cs := idx.chainByR1[r]!
+        propCR11Fallback cs canPack r r2 y z (max rkRel rk2 + 1) 0 cs.size cw cm
       else (cw, cm)
     propCR11 idx nr hasChains useDenseChain canPack chainDense chainMap
       ySnap r y rkRel rBase (yi + 1) yRelHi cw' cm'
   else (cw, cm)
 termination_by yRelHi - yi
 
-@[inline] private def propEdges (idx : ELRuleIndex) (nr chunk : Nat)
+@[inline] private def propEdges (idx : ELRuleIndex) (eHubs : ExistLHubs) (nr chunk : Nat)
     (hasExistL hasChains useDenseChain canPack : Bool)
     (chainDense : Array (Array (Nat × Nat)))
     (chainMap : Std.HashMap UInt64 (Array (Nat × Nat)))
@@ -960,13 +1040,13 @@ termination_by yRelHi - yi
                 | none => (cw, cm)
               else (cw, cm)
             if hasExistL && idx.existLRoles.getD r false then
-              propCR4 idx ySnap r y rkRel ySubLo ySubHi cwA cmA
+              propCR4 idx eHubs ySnap r y rkRel ySubLo ySubHi cwA cmA
             else (cwA, cmA)
         if hasRelDelta && hasChains && hasChainR1.getD r false then
           propCR11 idx nr hasChains useDenseChain canPack chainDense chainMap
             ySnap r y rkRel (r * nr) yRelLo yRelHi cw1 cm1
         else (cw1, cm1)
-    propEdges idx nr chunk hasExistL hasChains useDenseChain canPack chainDense chainMap
+    propEdges idx eHubs nr chunk hasExistL hasChains useDenseChain canPack chainDense chainMap
       hasChainR1 snap pSub cSub pRel cRel cw0 xOldRel (ei + 1) relCnt cw' cm'
   else (cw, cm)
 termination_by relCnt - ei
@@ -1010,6 +1090,7 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
   let hasChainR1 : Array Bool :=
     if !hasChains then #[] else idx.chainByR1.map (!·.isEmpty)
   let hubs := buildSub2Hubs idx canPack
+  let eHubs := buildExistLHubs idx canPack
 
   -- Round 0: parallel local saturation for every context x ∈ [0, n)
   let initTasks := (List.range workers).map fun w =>
@@ -1102,7 +1183,7 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
             maps := maps.set! ix {}
             let si0 := cw0.subKeys.size
             let ri0 := cw0.relKeys.size
-            let (cw, cm) := propEdges idx nr chunk hasExistL hasChains useDenseChain canPack
+            let (cw, cm) := propEdges idx eHubs nr chunk hasExistL hasChains useDenseChain canPack
               chainDense chainMap hasChainR1 snap pSub cSub pRel cRel
               cw0 xOldRel 0 relCnt cw0 cw0_cm
             if cw.subKeys.size > si0 || cw.relKeys.size > ri0 then
