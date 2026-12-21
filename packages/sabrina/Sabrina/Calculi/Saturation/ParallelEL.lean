@@ -752,10 +752,83 @@ termination_by n - i
   if relContainsIn cw cm canPack r y then (cw, cm)
   else relInsertNew cw cm canPack r y w
 
+/-- Pre-indexed hub maps for classes appearing in many binary conjunction axioms (`CR2`).
+    When `cw.subKeys.size < sub2ByA1[a].size`, iterating `cw.subKeys` and probing `a1Map`
+    avoids scanning hundreds/thousands of non-matching conjunction axioms (and gives `pos2`
+    directly without calling `subPosIn`). -/
+private structure Sub2Hubs where
+  hasAny1 : Bool := false
+  hasAny2 : Bool := false
+  isHub1  : Array Bool := #[]
+  isHub2  : Array Bool := #[]
+  a1Map   : Std.HashMap UInt64 (Array (Nat × Nat)) := {}
+  a2Map   : Std.HashMap UInt64 (Array (Nat × Nat)) := {}
+
+private def buildSub2Hubs (idx : ELRuleIndex) (canPack : Bool) : Sub2Hubs := Id.run do
+  if !canPack then return {}
+  let n := idx.numClasses
+  let mut hasAny1 := false
+  let mut hasAny2 := false
+  let mut isHub1 := Array.replicate n false
+  let mut isHub2 := Array.replicate n false
+  let mut a1Map : Std.HashMap UInt64 (Array (Nat × Nat)) := {}
+  let mut a2Map : Std.HashMap UInt64 (Array (Nat × Nat)) := {}
+  let thresh := 16
+  for a in [0:n] do
+    let s1 := idx.sub2ByA1[a]!
+    if s1.size > thresh then
+      hasAny1 := true
+      isHub1 := isHub1.set! a true
+      for (a2, b, axIdx) in s1 do
+        let k := packRelKey a a2
+        a1Map := a1Map.alter k fun
+          | some arr => some (arr.push (b, axIdx))
+          | none => some #[(b, axIdx)]
+    let s2 := idx.sub2ByA2[a]!
+    if s2.size > thresh then
+      hasAny2 := true
+      isHub2 := isHub2.set! a true
+      for (a1, b, axIdx) in s2 do
+        let k := packRelKey a a1
+        a2Map := a2Map.alter k fun
+          | some arr => some (arr.push (b, axIdx))
+          | none => some #[(b, axIdx)]
+  return { hasAny1, hasAny2, isHub1, isHub2, a1Map, a2Map }
+
+@[inline] private def applySub2HubLeft (mp : Std.HashMap UInt64 (Array (Nat × Nat)))
+    (a rkA : Nat) (j n : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : j < n then
+    let a2 := cw.subKeys[j]!
+    let (cw', cm') :=
+      match mp[packRelKey a a2]? with
+      | none => (cw, cm)
+      | some hits =>
+        let rk2 := (cw.subWits[j]!).1
+        hits.foldl (init := (cw, cm)) fun (accW, accM) (b, axIdx) =>
+          subTryInsert accW accM b (max rkA rk2 + 1, .cr2 a a2 axIdx)
+    applySub2HubLeft mp a rkA (j + 1) n cw' cm'
+  else (cw, cm)
+termination_by n - j
+
+@[inline] private def applySub2HubRight (mp : Std.HashMap UInt64 (Array (Nat × Nat)))
+    (a rkA : Nat) (j n : Nat) (cw : CtxWork) (cm : CtxMaps) : CtxWork × CtxMaps :=
+  if _ : j < n then
+    let a1 := cw.subKeys[j]!
+    let (cw', cm') :=
+      match mp[packRelKey a a1]? with
+      | none => (cw, cm)
+      | some hits =>
+        let rk1 := (cw.subWits[j]!).1
+        hits.foldl (init := (cw, cm)) fun (accW, accM) (b, axIdx) =>
+          subTryInsert accW accM b (max rk1 rkA + 1, .cr2 a1 a axIdx)
+    applySub2HubRight mp a rkA (j + 1) n cw' cm'
+  else (cw, cm)
+termination_by n - j
+
 /-- Drain all purely local rules (`CR1`, `CR2`, `CR3`, `CR10`) for a single context `x`
     starting from frontier offsets `(si0, ri0)`. -/
-private def drainLocalCtx (idx : ELRuleIndex) (canPack : Bool) (cw0 : CtxWork) (cm0 : CtxMaps)
-    (si0 ri0 : Nat) : CtxWork × CtxMaps := Id.run do
+private def drainLocalCtx (idx : ELRuleIndex) (hubs : Sub2Hubs) (canPack : Bool)
+    (cw0 : CtxWork) (cm0 : CtxMaps) (si0 ri0 : Nat) : CtxWork × CtxMaps := Id.run do
   let mut cw := cw0
   let mut cm := cm0
   let mut si := si0
@@ -770,19 +843,29 @@ private def drainLocalCtx (idx : ELRuleIndex) (canPack : Bool) (cw0 : CtxWork) (
         let (cw', cm') := subTryInsert cw cm b (rkA + 1, .cr1 a axIdx)
         cw := cw'; cm := cm'
       -- CR2: a1 ⊓ a2 ⊑ b (left)
-      for (a2, b, axIdx) in idx.sub2ByA1[a]! do
-        if let some pos2 := subPosIn cw cm a2 then
-          if !subContainsIn cw cm b then
-            let rk2 := (cw.subWits[pos2]!).1
-            let (cw', cm') := subInsertNew cw cm b (max rkA rk2 + 1, .cr2 a a2 axIdx)
-            cw := cw'; cm := cm'
+      let s2a1 := idx.sub2ByA1[a]!
+      if hubs.hasAny1 && hubs.isHub1.getD a false && cw.subKeys.size < s2a1.size then
+        let (cw', cm') := applySub2HubLeft hubs.a1Map a rkA 0 cw.subKeys.size cw cm
+        cw := cw'; cm := cm'
+      else
+        for (a2, b, axIdx) in s2a1 do
+          if let some pos2 := subPosIn cw cm a2 then
+            if !subContainsIn cw cm b then
+              let rk2 := (cw.subWits[pos2]!).1
+              let (cw', cm') := subInsertNew cw cm b (max rkA rk2 + 1, .cr2 a a2 axIdx)
+              cw := cw'; cm := cm'
       -- CR2: a1 ⊓ a2 ⊑ b (right)
-      for (a1, b, axIdx) in idx.sub2ByA2[a]! do
-        if let some pos1 := subPosIn cw cm a1 then
-          if !subContainsIn cw cm b then
-            let rk1 := (cw.subWits[pos1]!).1
-            let (cw', cm') := subInsertNew cw cm b (max rk1 rkA + 1, .cr2 a1 a axIdx)
-            cw := cw'; cm := cm'
+      let s2a2 := idx.sub2ByA2[a]!
+      if hubs.hasAny2 && hubs.isHub2.getD a false && cw.subKeys.size < s2a2.size then
+        let (cw', cm') := applySub2HubRight hubs.a2Map a rkA 0 cw.subKeys.size cw cm
+        cw := cw'; cm := cm'
+      else
+        for (a1, b, axIdx) in s2a2 do
+          if let some pos1 := subPosIn cw cm a1 then
+            if !subContainsIn cw cm b then
+              let rk1 := (cw.subWits[pos1]!).1
+              let (cw', cm') := subInsertNew cw cm b (max rk1 rkA + 1, .cr2 a1 a axIdx)
+              cw := cw'; cm := cm'
       -- CR3: a ⊑ ∃r.b
       for (r, b, axIdx) in idx.existRByA[a]! do
         let (cw', cm') := relTryInsert cw cm canPack r b (rkA + 1, .cr3 a axIdx)
@@ -926,6 +1009,7 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
       return mp
   let hasChainR1 : Array Bool :=
     if !hasChains then #[] else idx.chainByR1.map (!·.isEmpty)
+  let hubs := buildSub2Hubs idx canPack
 
   -- Round 0: parallel local saturation for every context x ∈ [0, n)
   let initTasks := (List.range workers).map fun w =>
@@ -952,7 +1036,7 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
         for (r, axIdx) in idx.reflRoles do
           let (cw0, cm0) := relTryInsert cw cm canPack r x (0, .crRefl axIdx)
           cw := cw0; cm := cm0
-        let (cw1, cm1) := drainLocalCtx idx canPack cw cm 0 0
+        let (cw1, cm1) := drainLocalCtx idx hubs canPack cw cm 0 0
         if !cw1.relKeys.isEmpty then anyRel := true
         subEnds := subEnds.push cw1.subKeys.size
         relEnds := relEnds.push cw1.relKeys.size
@@ -1023,7 +1107,7 @@ def saturateParallelEL (idx : ELRuleIndex) (numWorkers : Nat := 8) : ELCertState
               cw0 xOldRel 0 relCnt cw0 cw0_cm
             if cw.subKeys.size > si0 || cw.relKeys.size > ri0 then
               changed := true
-              let (cw1, cm1) := drainLocalCtx idx canPack cw cm si0 ri0
+              let (cw1, cm1) := drainLocalCtx idx hubs canPack cw cm si0 ri0
               subEnds := subEnds.push cw1.subKeys.size
               relEnds := relEnds.push cw1.relKeys.size
               shard := shard.push cw1
@@ -1494,8 +1578,9 @@ def checkCanonicalModel (t : InternTable) (idx : ELRuleIndex) (cert : ELCertStat
       (match cert.subKeys[u]? with
        | some sks =>
          sks.all fun a =>
-           ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => cert.hasSub u b) &&
-           ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) => !cert.hasSub u a2 || cert.hasSub u b) &&
+           ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => (arrBinSearchNat sks b).isSome) &&
+           ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) =>
+             !(arrBinSearchNat sks a2).isSome || (arrBinSearchNat sks b).isSome) &&
            ((idx.existRByA[a]?).getD #[]).all (fun (r, b, _) => cert.isLive b && cert.hasRel r u b && cert.hasSub b b)
        | none => false) &&
       (match cert.relKeys[u]? with
@@ -1647,8 +1732,9 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
       (match cert.subKeys[u]? with
        | some sks =>
          sks.all (fun a =>
-           ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => cert.hasSub u b) &&
-           ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) => !cert.hasSub u a2 || cert.hasSub u b) &&
+           ((idx.sub1ByA[a]?).getD #[]).all (fun (b, _) => (arrBinSearchNat sks b).isSome) &&
+           ((idx.sub2ByA1[a]?).getD #[]).all (fun (a2, b, _) =>
+             !(arrBinSearchNat sks a2).isSome || (arrBinSearchNat sks b).isSome) &&
            ((idx.existRByA[a]?).getD #[]).all (fun (r, b, _) => cert.isLive b && cert.hasRel r u b && cert.hasSub b b))
        | none => false) = true ∧
       (match cert.relKeys[u]? with
@@ -1709,7 +1795,7 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
       rw [hbk, Option.bind_some] at hidxAx
       rw [hbk, Option.getD_some] at hkeyA
       have hres := array_all_mem_of_getElem?_eq_some hkeyA.1.1 hidxAx
-      exact hres
+      simpa [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] using hres
   | sub2 a1 a2 b =>
     simp only [IntELAxiom.inBounds, Bool.and_eq_true, decide_eq_true_eq] at hbnd
     simp only [beq_iff_eq] at hidxAx
@@ -1731,6 +1817,7 @@ theorem checkCanonicalModel_sound {dm : DatatypeMap}
       rw [hbk, Option.bind_some] at hidxAx
       rw [hbk, Option.getD_some] at hkeyA1
       have hres := array_all_mem_of_getElem?_eq_some hkeyA1.1.2 hidxAx
+      simp only [ELCertState.hasSub, Array.getElem?_eq_getElem hsuLt] at hu2 ⊢
       simp only [hu2, Bool.not_true, Bool.false_or] at hres
       exact hres
   | existR a r b =>
