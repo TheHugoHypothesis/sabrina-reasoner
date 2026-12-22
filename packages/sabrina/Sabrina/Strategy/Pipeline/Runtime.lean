@@ -607,6 +607,14 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
           directParents := []
         }
       | none =>
+      let hornFirst := strategy.useHorn && HornCB.isPureHornSHIQNoChainsFast o
+      let hornFirst? := if hornFirst then
+          Observability.timed "pipeline.horn" (fun _ => HornCB.classifyHornCB o namedClasses numWorkers)
+            (fun r => [("answered", .bool r.isSome)])
+        else none
+      match hornFirst? with
+      | some h => some h
+      | none =>
       let coupled? := if strategy.useCoupled then
           Observability.timed "pipeline.coupled"
             (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
@@ -626,11 +634,12 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
         match sat?.bind (·.pureHierarchy?) with
         | some h => some h
         | none =>
-          let tryHornCB := strategy.useHorn && match sat? with
+          let tryHornAfter := !hornFirst && strategy.useHorn && HornCB.isPureHornSHIQFast o &&
+            match sat? with
             | some sat => !(sat.certified &&
                 sat.criticalCount * strategy.hornCriticalRatio ≤ namedClasses.length)
             | none => true
-          if tryHornCB then
+          if tryHornAfter then
             match Observability.timed "pipeline.horn" (fun _ => HornCB.classifyHornCB o namedClasses numWorkers)
                 (fun r => [("answered", .bool r.isSome)]) with
             | some h => some h

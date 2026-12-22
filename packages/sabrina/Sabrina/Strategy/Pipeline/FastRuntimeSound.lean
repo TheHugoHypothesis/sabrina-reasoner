@@ -171,57 +171,54 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
             · cases htc
         · cases htc
       · split at h
-        · rename_i hc
+        · rename_i hhorn
           cases h
-          obtain ⟨s, hs, hp⟩ := Option.bind_eq_some_iff.mp hc
-          exact HierarchyCorrect.toRealAgree hA ((hcSound _ s hs).2 _ hp)
-        · have hsat : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) with
-              | some seed => some seed
-              | none => if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
-              SatSeedSound o NC s ∧
-              ∀ h, s.pureHierarchy? = some h →
-                (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
-              (h.consistent = true →
-                Satisfiable datatypeMap o ∧
-                (∀ c, c ∈ h.unsatisfiable ↔
-                  c ∈ NC ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
-                (∀ a b, (a, b) ∈ h.subsumptions ↔
-                  a ∈ NC ∧ b ∈ NC ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
-            intro s hs
-            split at hs
-            · rename_i seed hcs
-              injection hs with hEq; subst hEq
-              exact hcSound _ seed hcs
-            · split at hs
-              · exact analyzeSaturation_sound hs
-              · cases hs
-          split at h
-          · rename_i hp
+          split at hhorn
+          · exact HornCB.classifyHornCB_sound_complete (dm := realDatatypeMap) hhorn
+          · cases hhorn
+        · split at h
+          · rename_i hc
             cases h
-            obtain ⟨s, hs, hps⟩ := Option.bind_eq_some_iff.mp hp
-            exact HierarchyCorrect.toRealAgree hA ((hsat s hs).2 _ hps)
-          · have hval : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) with
+            obtain ⟨s, hs, hp⟩ := Option.bind_eq_some_iff.mp hc
+            exact HierarchyCorrect.toRealAgree hA ((hcSound _ s hs).2 _ hp)
+          · have hsat : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) with
                 | some seed => some seed
                 | none => if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
-                SatSeedValid o NC s := fun s hs => satSeedValid_of_sound (hsat s hs).1
-            have key : ∀ sat? : Option SatSeedResult, (∀ s, sat? = some s → SatSeedValid o NC s) →
-                (if (strategy.useHorn && match sat? with
-                    | some sat => !(sat.certified &&
-                        sat.criticalCount * strategy.hornCriticalRatio ≤ NC.length)
-                    | none => true) = true then
-                  match HornCB.classifyHornCB o NC w with
-                  | some h => some h
-                  | none => pipelineFallback o NC w initModel? strategy sat?
-                else pipelineFallback o NC w initModel? strategy sat?) = some hier →
-                HierarchyCorrect realDatatypeMap o NC hier := by
-              intro sat? hv h
-              have finish : ∀ c : Bool, (if c = true then
-                  match HornCB.classifyHornCB o NC w with
-                  | some h => some h
-                  | none => pipelineFallback o NC w initModel? strategy sat?
-                else pipelineFallback o NC w initModel? strategy sat?) = some hier →
+                SatSeedSound o NC s ∧
+                ∀ h, s.pureHierarchy? = some h →
+                  (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+                (h.consistent = true →
+                  Satisfiable datatypeMap o ∧
+                  (∀ c, c ∈ h.unsatisfiable ↔
+                    c ∈ NC ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+                  (∀ a b, (a, b) ∈ h.subsumptions ↔
+                    a ∈ NC ∧ b ∈ NC ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+              intro s hs
+              split at hs
+              · rename_i seed hcs
+                injection hs with hEq; subst hEq
+                exact hcSound _ seed hcs
+              · split at hs
+                · exact analyzeSaturation_sound hs
+                · cases hs
+            split at h
+            · rename_i hp
+              cases h
+              obtain ⟨s, hs, hps⟩ := Option.bind_eq_some_iff.mp hp
+              exact HierarchyCorrect.toRealAgree hA ((hsat s hs).2 _ hps)
+            · have hval : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) with
+                  | some seed => some seed
+                  | none => if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
+                  SatSeedValid o NC s := fun s hs => satSeedValid_of_sound (hsat s hs).1
+              have finish : ∀ (c : Bool) (sat? : Option SatSeedResult),
+                  (∀ s, sat? = some s → SatSeedValid o NC s) →
+                  (if c = true then
+                    match HornCB.classifyHornCB o NC w with
+                    | some h => some h
+                    | none => pipelineFallback o NC w initModel? strategy sat?
+                  else pipelineFallback o NC w initModel? strategy sat?) = some hier →
                   HierarchyCorrect realDatatypeMap o NC hier := by
-                intro c h
+                intro c sat? hv h
                 split at h
                 · split at h
                   · rename_i hp
@@ -229,8 +226,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
                     exact HornCB.classifyHornCB_sound_complete (dm := realDatatypeMap) hp
                   · exact hfb _ hier hv h
                 · exact hfb _ hier hv h
-              exact finish _ h
-            exact key _ hval h
+              exact finish _ _ hval h
     · split at h
       · rename_i hc
         cases h

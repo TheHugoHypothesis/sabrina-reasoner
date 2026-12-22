@@ -1,5 +1,6 @@
 import Sabrina.Calculi.Saturation.Horn.Canonical.Model
 import Sabrina.Calculi.Saturation.Horn.Canonical.Checker
+import Sabrina.Calculi.Saturation.Horn.Canonical.UnravelModel
 import Sabrina.Calculi.Saturation.Horn.Canonical.Builder
 import Sabrina.Calculi.Saturation.Horn.Canonical.PartialModel
 import Sabrina.Calculi.Saturation.Horn.Canonical.DisjointPartial

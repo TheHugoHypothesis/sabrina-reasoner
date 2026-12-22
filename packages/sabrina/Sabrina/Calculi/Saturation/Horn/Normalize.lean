@@ -1960,56 +1960,251 @@ private theorem mem_collectTransRoles :
   | .roleSub .. :: rest, r, h => List.mem_cons_of_mem _ (mem_collectTransRoles (axs := rest) h)
   | .roleRefl .. :: rest, r, h => List.mem_cons_of_mem _ (mem_collectTransRoles (axs := rest) h)
 
-/-- For every transitive single-step role `r` (`r ∘ r ⊑ r`) and universal axiom `a ⊑ ∀r.d`,
-    emit the standard Kazakov / Horn-$\mathcal{SHI}$ transitive-universal encoding:
-    `a ⊑ (∀r.d)`, `(∀r.d) ⊑ ∀r.(∀r.d)`, and `(∀r.d) ⊑ ∀r.d`.
-    This ensures downstream contexts inherit `∀r.d` along transitive chains so the
-    canonical model remains closed under `Transitive(r)`. -/
-private def expandTransAll (transRoles : List Nat) : List HornAxiom → ExtState → ExtState
-  | [], st => st
-  | .allR a r d :: rest, st =>
-    let st' :=
-      if transRoles.contains r then
-        match st.table.roles[r]?, st.table.classes[d]? with
-        | some [op], some dExpr =>
-          let (cAll, st1) := internExpr (.objectAll op dExpr) st
-          let st2 := emitAxiom (.sub #[a] cAll) st1
-          let st3 := emitAxiom (.allR cAll r cAll) st2
-          emitAxiom (.allR cAll r d) st3
-        | _, _ => st
-      else st
-    expandTransAll transRoles rest st'
-  | _ :: rest, st => expandTransAll transRoles rest st
+/-- Untrusted BFS computing roles reachable from any forward link generator
+    (`existR`, `roleRefl`, `roleChain` target) upward through `roleSub`.
+    Used only to prune redundant dual `allR` axioms on non-inverse ontologies;
+    soundness of `expandDualExistL` holds for arbitrary `active`. -/
+private def computeForwardActiveRoles (nRoles : Nat) (axs : Array HornAxiom) : Array Bool := Id.run do
+  let mut active : Array Bool := Array.replicate nRoles false
+  let mut directSub : Array (Array Nat) := Array.replicate nRoles #[]
+  let mut queue : Array Nat := #[]
+  for ax in axs do
+    match ax with
+    | .existR _ r _ | .roleRefl r | .roleChain _ _ r =>
+      if r < nRoles && !active[r]! then
+        active := active.set! r true
+        queue := queue.push r
+    | .roleSub r s =>
+      if r < nRoles && s < nRoles then
+        directSub := directSub.modify r (·.push s)
+    | _ => pure ()
+  let mut head : Nat := 0
+  while head < queue.size do
+    let cur := queue[head]!
+    head := head + 1
+    for nxt in directSub[cur]! do
+      if !active[nxt]! then
+        active := active.set! nxt true
+        queue := queue.push nxt
+  return active
 
-private theorem expandTransAll_valid {dm : DatatypeMap} {i : Interpretation dm}
-    {transRoles : List Nat} {t0 : CBTable}
-    (htrans : ∀ r ∈ transRoles,
-      (HornAxiom.roleChain r r r).inBounds t0 ∧ (HornAxiom.roleChain r r r).holds t0 i) :
+/-- For every `∃r.cf ⊑ id` (`existL r cf id`) whose converse `invRole r` is forward-active,
+    emit the semantically equivalent universal axiom `cf ⊑ ∀(invRole r).id` (`allR cf (invRole r) id`).
+    This completes forward propagation of existential definitions across inverse links. -/
+private def expandDualExistL (active : Array Bool) : List HornAxiom → ExtState → ExtState
+  | [], st => st
+  | .existL r cf id :: rest, st =>
+    let inv := invRole r
+    let st' :=
+      if inv < st.table.roles.size && active.getD inv false then
+        emitAxiom (.allR cf inv id) st
+      else st
+    expandDualExistL active rest st'
+  | _ :: rest, st => expandDualExistL active rest st
+
+private theorem expandDualExistL_valid {dm : DatatypeMap} {i : Interpretation dm}
+    {active : Array Bool} {t0 : CBTable} :
     ∀ (axs : List HornAxiom) (st : ExtState),
       st.Valid i → t0.Extends st.table →
       (∀ ax ∈ axs, ax.inBounds t0 ∧ ax.holds t0 i) →
-      (expandTransAll transRoles axs st).Valid i
+      (expandDualExistL active axs st).Valid i
   | [], st, hv, _, _ => hv
-  | .allR a r d :: rest, st, hv, hext, haxs => by
-    simp only [expandTransAll]
+  | .existL r cf id :: rest, st, hv, hext, haxs => by
+    simp only [expandDualExistL]
     have hrest : ∀ ax ∈ rest, ax.inBounds t0 ∧ ax.holds t0 i :=
       fun ax hax => haxs ax (List.mem_cons_of_mem _ hax)
-    by_cases htr : transRoles.contains r = true
-    · simp only [htr, ↓reduceIte]
-      have htrMem : r ∈ transRoles := by simpa using htr
-      obtain ⟨hbChain, hChain⟩ := htrans r htrMem
-      obtain ⟨hbAll, hAll⟩ := haxs (.allR a r d) (List.mem_cons_self ..)
-      cases hr : st.table.roles[r]? with
-      | none => exact expandTransAll_valid htrans rest st hv hext hrest
+    by_cases hcond : (invRole r < st.table.roles.size && active.getD (invRole r) false) = true
+    · simp only [hcond, ↓reduceIte]
+      have hinvLt : invRole r < st.table.roles.size := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond; exact hcond.1
+      obtain ⟨hbEx, hEx⟩ := haxs (.existL r cf id) (List.mem_cons_self ..)
+      have hbEx' := HornAxiom.inBounds_mono hext hbEx
+      have hEx' := HornAxiom.holds_mono hext hbEx hEx
+      have hv' : (emitAxiom (.allR cf (invRole r) id) st).Valid i := by
+        apply emitAxiom_valid hv
+        · exact ⟨hbEx'.2.1, hinvLt, hbEx'.2.2⟩
+        · intro x hx y hry
+          rw [CBTable.roleOf_invRole hv.1 i r x y] at hry
+          exact hEx' y x hry hx
+      exact expandDualExistL_valid rest _ hv' hext hrest
+    · simp only [hcond, Bool.false_eq_true, ↓reduceIte]
+      exact expandDualExistL_valid rest st hv hext hrest
+  | .sub .. :: rest, st, hv, hext, haxs =>
+    expandDualExistL_valid rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .existR .. :: rest, st, hv, hext, haxs =>
+    expandDualExistL_valid rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .allR .. :: rest, st, hv, hext, haxs =>
+    expandDualExistL_valid rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .maxOne .. :: rest, st, hv, hext, haxs =>
+    expandDualExistL_valid rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .roleSub .. :: rest, st, hv, hext, haxs =>
+    expandDualExistL_valid rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .roleChain .. :: rest, st, hv, hext, haxs =>
+    expandDualExistL_valid rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .roleRefl .. :: rest, st, hv, hext, haxs =>
+    expandDualExistL_valid rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+
+/-- Verify a chain of `.roleSub` axiom indices proving `cur ⊑* target` in `axs`. -/
+private def verifyRoleSubChain (axs : Array HornAxiom) (cur target : Nat) : List Nat → Bool
+  | [] => cur == target
+  | axIdx :: rest =>
+    match axs[axIdx]? with
+    | some (.roleSub r s) => r == cur && verifyRoleSubChain axs s target rest
+    | _ => false
+
+private theorem verifyRoleSubChain_sound {dm : DatatypeMap} {i : Interpretation dm}
+    {t0 : CBTable} {axs : Array HornAxiom}
+    (haxs : ∀ ax ∈ axs.toList, ax.inBounds t0 ∧ ax.holds t0 i) :
+    ∀ (cur target : Nat) (chain : List Nat),
+      verifyRoleSubChain axs cur target chain = true →
+      ∀ x y, rolePath i (t0.roleOf cur) x y → rolePath i (t0.roleOf target) x y
+  | cur, target, [], hchk, x, y, hxy => by
+    simp only [verifyRoleSubChain, beq_iff_eq] at hchk
+    rwa [← hchk]
+  | cur, target, axIdx :: rest, hchk, x, y, hxy => by
+    unfold verifyRoleSubChain at hchk
+    cases hget : axs[axIdx]? with
+    | none => simp [hget] at hchk
+    | some ax =>
+      rw [hget] at hchk
+      cases ax with
+      | roleSub r s =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hchk
+        obtain ⟨hrc, hrest⟩ := hchk
+        have hlt : axIdx < axs.size := by
+          apply Classical.byContradiction; intro hge
+          rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hget; cases hget
+        rw [Array.getElem?_eq_getElem hlt] at hget
+        have hmem : HornAxiom.roleSub r s ∈ axs.toList := by
+          rw [← Option.some.inj hget]; exact Array.getElem_mem_toList hlt
+        have hsub := (haxs _ hmem).2 x y (hrc.symm ▸ hxy)
+        exact verifyRoleSubChain_sound haxs s target rest hrest x y hsub
+      | _ => cases hchk
+
+/-- Untrusted BFS collecting for each superrole `S` every transitive subrole `(t, transAxIdx, chain)`
+    with `t ∘ t ⊑ t` at `axs[transAxIdx]` and `t ⊑* S` witnessed by `chain`. -/
+private def computeTransSubMap (nRoles : Nat) (axs : Array HornAxiom) :
+    Std.HashMap Nat (List (Nat × Nat × List Nat)) := Id.run do
+  let mut directSub : Array (Array (Nat × Nat)) := Array.replicate nRoles #[]
+  let mut transAxs : Array (Nat × Nat) := #[]
+  let mut seenTrans : Std.HashSet Nat := {}
+  for idx in [0:axs.size] do
+    match axs[idx]! with
+    | .roleSub r s =>
+      if r < nRoles && s < nRoles then
+        directSub := directSub.modify r (·.push (s, idx))
+    | .roleChain r1 r2 s =>
+      if r1 == r2 && r2 == s && r1 < nRoles && !seenTrans.contains r1 then
+        seenTrans := seenTrans.insert r1
+        transAxs := transAxs.push (r1, idx)
+    | _ => pure ()
+  if transAxs.isEmpty then return {}
+  let mut reach : Array (Std.HashSet Nat) := Array.replicate nRoles {}
+  let mut allPairs : Std.HashMap Nat (Array (Nat × Nat × List Nat)) := {}
+  for (t, transAxIdx) in transAxs do
+    let mut visited : Std.HashSet Nat := ({} : Std.HashSet Nat).insert t
+    let mut queue : Array (Nat × List Nat) := #[(t, [])]
+    let mut head : Nat := 0
+    while head < queue.size do
+      let (cur, revChain) := queue[head]!
+      head := head + 1
+      let chain := revChain.reverse
+      allPairs := allPairs.alter cur (fun o => some ((o.getD #[]).push (t, transAxIdx, chain)))
+      for (nxt, axIdx) in directSub[cur]! do
+        if !visited.contains nxt then
+          visited := visited.insert nxt
+          queue := queue.push (nxt, axIdx :: revChain)
+    reach := reach.set! t visited
+  -- Keep only maximal transitive subroles `t ⊑* S` (if `t ⊑* t' ⊑* S` with `t'` also transitive,
+  -- `t'` already subsumes all `t`-paths; break equivalences `t ≡ t'` by smaller role ID).
+  let mut out : Std.HashMap Nat (List (Nat × Nat × List Nat)) := {}
+  for (s, ts) in allPairs.toList do
+    let maximal := ts.filter fun (t, _, _) =>
+      !(ts.any fun (t', _, _) =>
+        t' != t &&
+        (reach[t]!).contains t' &&
+        (!(reach[t']!).contains t || t' < t))
+    if !maximal.isEmpty then
+      out := out.insert s maximal.toList
+  return out
+
+private def checkTransAt (axs0 : Array HornAxiom) (t transAxIdx : Nat) : Bool :=
+  match axs0[transAxIdx]? with
+  | some (.roleChain r1 r2 s) => r1 == t && r2 == t && s == t
+  | _ => false
+
+/-- Emit Kazakov's transitive-universal encoding for one `(a, S, d)` and each verified
+    transitive subrole `(t, transAxIdx, chain)` with `t ⊑* S`:
+    `a ⊑ (∀t.d)`, and (once per `(t, d)`) `(∀t.d) ⊑ ∀t.(∀t.d)` and `(∀t.d) ⊑ ∀t.d`. -/
+private def expandTransAllForRole (axs0 : Array HornAxiom) (a S d : Nat) :
+    List (Nat × Nat × List Nat) → ExtState → Std.HashSet (Nat × Nat) →
+    ExtState × Std.HashSet (Nat × Nat)
+  | [], st, seen => (st, seen)
+  | (t, transAxIdx, chain) :: rest, st, seen =>
+    if checkTransAt axs0 t transAxIdx && verifyRoleSubChain axs0 t S chain then
+      match st.table.roles[t]?, st.table.classes[d]? with
+      | some [op], some dExpr =>
+        let (cAll, st1) := internExpr (.objectAll op dExpr) st
+        let st2 := emitAxiom (.sub #[a] cAll) st1
+        if seen.contains (t, d) then
+          expandTransAllForRole axs0 a S d rest st2 seen
+        else
+          let st3 := emitAxiom (.allR cAll t cAll) st2
+          let st4 := emitAxiom (.allR cAll t d) st3
+          expandTransAllForRole axs0 a S d rest st4 (seen.insert (t, d))
+      | _, _ => expandTransAllForRole axs0 a S d rest st seen
+    else
+      expandTransAllForRole axs0 a S d rest st seen
+
+private theorem expandTransAllForRole_valid {dm : DatatypeMap} {i : Interpretation dm}
+    {axs0 : Array HornAxiom} {t0 : CBTable}
+    (haxs0 : ∀ ax ∈ axs0.toList, ax.inBounds t0 ∧ ax.holds t0 i)
+    {a S d : Nat}
+    (hbAll : (HornAxiom.allR a S d).inBounds t0)
+    (hAll : (HornAxiom.allR a S d).holds t0 i) :
+    ∀ (ts : List (Nat × Nat × List Nat)) (st : ExtState) (seen : Std.HashSet (Nat × Nat)),
+      st.Valid i → t0.Extends st.table →
+      (expandTransAllForRole axs0 a S d ts st seen).1.Valid i ∧
+      t0.Extends (expandTransAllForRole axs0 a S d ts st seen).1.table
+  | [], st, _, hv, hext => ⟨hv, hext⟩
+  | (t, transAxIdx, chain) :: rest, st, seen, hv, hext => by
+    simp only [expandTransAllForRole]
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true] at hcond
+      obtain ⟨hTrans, hChainChk⟩ := hcond
+      have hSubHolds := verifyRoleSubChain_sound haxs0 t S chain hChainChk
+      have hTransPair : (HornAxiom.roleChain t t t).inBounds t0 ∧ (HornAxiom.roleChain t t t).holds t0 i := by
+        unfold checkTransAt at hTrans
+        cases hget : axs0[transAxIdx]? with
+        | none => rw [hget] at hTrans; cases hTrans
+        | some ax =>
+          rw [hget] at hTrans
+          cases ax with
+          | roleChain r1 r2 s =>
+            simp only [Bool.and_eq_true, beq_iff_eq] at hTrans
+            obtain ⟨⟨h1, h2⟩, h3⟩ := hTrans
+            rw [h1, h2, h3] at hget
+            have hlt : transAxIdx < axs0.size := by
+              apply Classical.byContradiction; intro hge
+              rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hget; cases hget
+            rw [Array.getElem?_eq_getElem hlt] at hget
+            have hmem : HornAxiom.roleChain t t t ∈ axs0.toList := by
+              rw [← Option.some.inj hget]; exact Array.getElem_mem_toList hlt
+            exact haxs0 _ hmem
+          | _ => cases hTrans
+      obtain ⟨hbChain, hChain⟩ := hTransPair
+      cases hr : st.table.roles[t]? with
+      | none => exact expandTransAllForRole_valid haxs0 hbAll hAll rest st seen hv hext
       | some rp =>
         cases rp with
-        | nil => exact expandTransAll_valid htrans rest st hv hext hrest
+        | nil => exact expandTransAllForRole_valid haxs0 hbAll hAll rest st seen hv hext
         | cons op tl =>
           cases tl with
-          | cons _ _ => exact expandTransAll_valid htrans rest st hv hext hrest
+          | cons _ _ => exact expandTransAllForRole_valid haxs0 hbAll hAll rest st seen hv hext
           | nil =>
             cases hd : st.table.classes[d]? with
-            | none => exact expandTransAll_valid htrans rest st hv hext hrest
+            | none => exact expandTransAllForRole_valid haxs0 hbAll hAll rest st seen hv hext
             | some dExpr =>
               dsimp only
               have hsp1 := internExpr_spec (.objectAll op dExpr) hv
@@ -2018,14 +2213,22 @@ private theorem expandTransAll_valid {dm : DatatypeMap} {i : Interpretation dm}
               obtain ⟨hv1, hext1, hltAll, heqAll⟩ := hsp1
               have hext01 : t0.Extends st1.table := hext.trans hext1
               have ha1 : a < st1.table.classes.size := Nat.lt_of_lt_of_le hbAll.1 hext01.1
-              have hr1 : r < st1.table.roles.size := Nat.lt_of_lt_of_le hbAll.2.1 hext01.2.1
+              have ht1 : t < st1.table.roles.size := Nat.lt_of_lt_of_le hbChain.1 hext01.2.1
               have hd1 : d < st1.table.classes.size := Nat.lt_of_lt_of_le hbAll.2.2 hext01.1
-              have hrEq1 : st1.table.roles[r]? = some [op] := by
-                rw [hext1.2.2.2 r (Nat.lt_of_lt_of_le hbAll.2.1 hext.2.1), hr]
+              have htEq1 : st1.table.roles[t]? = some [op] := by
+                rw [hext1.2.2.2 t (Nat.lt_of_lt_of_le hbChain.1 hext.2.1), hr]
               have hdEq1 : st1.table.classes[d]? = some dExpr := by
                 rw [hext1.2.2.1 d (Nat.lt_of_lt_of_le hbAll.2.2 hext.1), hd]
               have hAll1 := HornAxiom.holds_mono hext01 hbAll hAll
               have hChain1 := HornAxiom.holds_mono hext01 hbChain hChain
+              have hSub1 : ∀ x y, rolePath i (st1.table.roleOf t) x y → rolePath i (st1.table.roleOf S) x y := by
+                intro x y hxy
+                have hrt : st1.table.roleOf t = t0.roleOf t := by
+                  simp [CBTable.roleOf, hext01.2.2.2 t hbChain.1]
+                have hrS : st1.table.roleOf S = t0.roleOf S := by
+                  simp [CBTable.roleOf, hext01.2.2.2 S hbAll.2.1]
+                rw [hrt] at hxy; rw [hrS]
+                exact hSubHolds x y hxy
               have hv2 : (emitAxiom (.sub #[a] cAll) st1).Valid i := by
                 apply emitAxiom_valid hv1
                 · exact ⟨fun c hc => by simp at hc; subst hc; exact ha1, hltAll⟩
@@ -2033,53 +2236,385 @@ private theorem expandTransAll_valid {dm : DatatypeMap} {i : Interpretation dm}
                   have hxa : classHolds i x (st1.table.exprOf a) := hx a (by simp)
                   rw [exprOf_of_getElem? heqAll]
                   intro y hry
-                  have hry' : rolePath i (st1.table.roleOf r) x y := by
-                    rw [roleOf_of_getElem? hrEq1, rolePath_singleton]; exact hry
-                  have hyd := hAll1 x hxa y hry'
+                  have hry' : rolePath i (st1.table.roleOf t) x y := by
+                    rw [roleOf_of_getElem? htEq1, rolePath_singleton]; exact hry
+                  have hyd := hAll1 x hxa y (hSub1 x y hry')
                   rwa [exprOf_of_getElem? hdEq1] at hyd
-              have hv3 : (emitAxiom (.allR cAll r cAll) (emitAxiom (.sub #[a] cAll) st1)).Valid i := by
-                apply emitAxiom_valid hv2
-                · exact ⟨hltAll, hr1, hltAll⟩
-                · intro x hx y hry
-                  simp only [emitAxiom, exprOf_of_getElem? heqAll] at hx ⊢
-                  simp only [emitAxiom, roleOf_of_getElem? hrEq1, rolePath_singleton] at hry
-                  intro z hyz
-                  have hxz := hChain1 x y z
-                    (by rw [roleOf_of_getElem? hrEq1, rolePath_singleton]; exact hry)
-                    (by rw [roleOf_of_getElem? hrEq1, rolePath_singleton]; exact hyz)
-                  rw [roleOf_of_getElem? hrEq1, rolePath_singleton] at hxz
-                  exact hx z hxz
-              have hv4 : (emitAxiom (.allR cAll r d) (emitAxiom (.allR cAll r cAll) (emitAxiom (.sub #[a] cAll) st1))).Valid i := by
-                apply emitAxiom_valid hv3
-                · exact ⟨hltAll, hr1, hd1⟩
-                · intro x hx y hry
-                  simp only [emitAxiom, exprOf_of_getElem? heqAll] at hx
-                  simp only [emitAxiom, roleOf_of_getElem? hrEq1, rolePath_singleton] at hry
-                  simp only [emitAxiom, exprOf_of_getElem? hdEq1]
-                  exact hx y hry
-              exact expandTransAll_valid htrans rest _ hv4 hext01 hrest
-    · simp only [htr, Bool.false_eq_true, ↓reduceIte]
-      exact expandTransAll_valid htrans rest st hv hext hrest
-  | .sub .. :: rest, st, hv, hext, haxs =>
-    expandTransAll_valid htrans rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
-  | .existR .. :: rest, st, hv, hext, haxs =>
-    expandTransAll_valid htrans rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
-  | .existL .. :: rest, st, hv, hext, haxs =>
-    expandTransAll_valid htrans rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
-  | .maxOne .. :: rest, st, hv, hext, haxs =>
-    expandTransAll_valid htrans rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
-  | .roleSub .. :: rest, st, hv, hext, haxs =>
-    expandTransAll_valid htrans rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
-  | .roleChain .. :: rest, st, hv, hext, haxs =>
-    expandTransAll_valid htrans rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
-  | .roleRefl .. :: rest, st, hv, hext, haxs =>
-    expandTransAll_valid htrans rest st hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+              split
+              · exact expandTransAllForRole_valid haxs0 hbAll hAll rest _ seen hv2 hext01
+              · have hv3 : (emitAxiom (.allR cAll t cAll) (emitAxiom (.sub #[a] cAll) st1)).Valid i := by
+                  apply emitAxiom_valid hv2
+                  · exact ⟨hltAll, ht1, hltAll⟩
+                  · intro x hx y hry
+                    simp only [emitAxiom, exprOf_of_getElem? heqAll] at hx ⊢
+                    simp only [emitAxiom, roleOf_of_getElem? htEq1, rolePath_singleton] at hry
+                    intro z hyz
+                    have hxz := hChain1 x y z
+                      (by rw [roleOf_of_getElem? htEq1, rolePath_singleton]; exact hry)
+                      (by rw [roleOf_of_getElem? htEq1, rolePath_singleton]; exact hyz)
+                    rw [roleOf_of_getElem? htEq1, rolePath_singleton] at hxz
+                    exact hx z hxz
+                have hv4 : (emitAxiom (.allR cAll t d) (emitAxiom (.allR cAll t cAll) (emitAxiom (.sub #[a] cAll) st1))).Valid i := by
+                  apply emitAxiom_valid hv3
+                  · exact ⟨hltAll, ht1, hd1⟩
+                  · intro x hx y hry
+                    simp only [emitAxiom, exprOf_of_getElem? heqAll] at hx
+                    simp only [emitAxiom, roleOf_of_getElem? htEq1, rolePath_singleton] at hry
+                    simp only [emitAxiom, exprOf_of_getElem? hdEq1]
+                    exact hx y hry
+                exact expandTransAllForRole_valid haxs0 hbAll hAll rest _ (seen.insert (t, d)) hv4 hext01
+    · exact expandTransAllForRole_valid haxs0 hbAll hAll rest st seen hv hext
+
+/-- For every universal axiom `a ⊑ ∀S.d` and every transitive subrole `t ⊑* S` (`t ∘ t ⊑ t`),
+    emit Kazakov's transitive-universal encoding (`a ⊑ (∀t.d)`, `(∀t.d) ⊑ ∀t.(∀t.d)`,
+    `(∀t.d) ⊑ ∀t.d`) so downstream contexts inherit universals along transitive chains and
+    inverse/subrole hierarchies. -/
+private def expandTransAll (axs0 : Array HornAxiom)
+    (transMap : Std.HashMap Nat (List (Nat × Nat × List Nat))) :
+    List HornAxiom → ExtState → Std.HashSet (Nat × Nat) → ExtState
+  | [], st, _ => st
+  | .allR a S d :: rest, st, seen =>
+    match transMap[S]? with
+    | some ts =>
+      let (st', seen') := expandTransAllForRole axs0 a S d ts st seen
+      expandTransAll axs0 transMap rest st' seen'
+    | none => expandTransAll axs0 transMap rest st seen
+  | _ :: rest, st, seen => expandTransAll axs0 transMap rest st seen
+
+private theorem expandTransAll_valid {dm : DatatypeMap} {i : Interpretation dm}
+    {axs0 : Array HornAxiom} {transMap : Std.HashMap Nat (List (Nat × Nat × List Nat))} {t0 : CBTable}
+    (haxs0 : ∀ ax ∈ axs0.toList, ax.inBounds t0 ∧ ax.holds t0 i) :
+    ∀ (axs : List HornAxiom) (st : ExtState) (seen : Std.HashSet (Nat × Nat)),
+      st.Valid i → t0.Extends st.table →
+      (∀ ax ∈ axs, ax.inBounds t0 ∧ ax.holds t0 i) →
+      (expandTransAll axs0 transMap axs st seen).Valid i
+  | [], st, _, hv, _, _ => hv
+  | .allR a S d :: rest, st, seen, hv, hext, haxs => by
+    simp only [expandTransAll]
+    have hrest : ∀ ax ∈ rest, ax.inBounds t0 ∧ ax.holds t0 i :=
+      fun ax hax => haxs ax (List.mem_cons_of_mem _ hax)
+    cases hts : transMap[S]? with
+    | none => exact expandTransAll_valid haxs0 rest st seen hv hext hrest
+    | some ts =>
+      obtain ⟨hbAll, hAll⟩ := haxs (.allR a S d) (List.mem_cons_self ..)
+      have ⟨hv', hext'⟩ := expandTransAllForRole_valid haxs0 hbAll hAll ts st seen hv hext
+      exact expandTransAll_valid haxs0 rest _ _ hv' hext' hrest
+  | .sub .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransAll_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .existR .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransAll_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .existL .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransAll_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .maxOne .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransAll_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .roleSub .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransAll_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .roleChain .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransAll_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .roleRefl .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransAll_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+
+/-- Emit Kazakov's transitive existential elimination for one `.existL S cf id` and each verified
+    transitive subrole `(t, transAxIdx, chain)` with `t ⊑* S`:
+    `E := ∃t.cf`, `∃t.cf ⊑ E`, `∃t.E ⊑ E` (once per `(t, cf)`), and `E ⊑ id`.
+    Combined with `expandDualExistL`, this propagates both forward and backward transitive
+    existential definitions in $O(|E|)$ without materializing quadratic transitive shortcut links. -/
+private def expandTransExistLForRole (axs0 : Array HornAxiom) (S cf id : Nat) :
+    List (Nat × Nat × List Nat) → ExtState → Std.HashSet (Nat × Nat) →
+    ExtState × Std.HashSet (Nat × Nat)
+  | [], st, seen => (st, seen)
+  | (t, transAxIdx, chain) :: rest, st, seen =>
+    if checkTransAt axs0 t transAxIdx && verifyRoleSubChain axs0 t S chain then
+      match st.table.roles[t]?, st.table.classes[cf]? with
+      | some [op], some cfExpr =>
+        let (cEx, st1) := internExpr (.objectSome op cfExpr) st
+        let st2 := if cEx == id then st1 else emitAxiom (.sub #[cEx] id) st1
+        if seen.contains (t, cf) then
+          expandTransExistLForRole axs0 S cf id rest st2 seen
+        else
+          let st3 := if cEx == id && t == S then st2 else emitAxiom (.existL t cf cEx) st2
+          let st4 := emitAxiom (.existL t cEx cEx) st3
+          expandTransExistLForRole axs0 S cf id rest st4 (seen.insert (t, cf))
+      | _, _ => expandTransExistLForRole axs0 S cf id rest st seen
+    else
+      expandTransExistLForRole axs0 S cf id rest st seen
+
+private theorem expandTransExistLForRole_valid {dm : DatatypeMap} {i : Interpretation dm}
+    {axs0 : Array HornAxiom} {t0 : CBTable}
+    (haxs0 : ∀ ax ∈ axs0.toList, ax.inBounds t0 ∧ ax.holds t0 i)
+    {S cf id : Nat}
+    (hbEx : (HornAxiom.existL S cf id).inBounds t0)
+    (hEx : (HornAxiom.existL S cf id).holds t0 i) :
+    ∀ (ts : List (Nat × Nat × List Nat)) (st : ExtState) (seen : Std.HashSet (Nat × Nat)),
+      st.Valid i → t0.Extends st.table →
+      (expandTransExistLForRole axs0 S cf id ts st seen).1.Valid i ∧
+      t0.Extends (expandTransExistLForRole axs0 S cf id ts st seen).1.table
+  | [], st, _, hv, hext => ⟨hv, hext⟩
+  | (t, transAxIdx, chain) :: rest, st, seen, hv, hext => by
+    simp only [expandTransExistLForRole]
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true] at hcond
+      obtain ⟨hTrans, hChainChk⟩ := hcond
+      have hSubHolds := verifyRoleSubChain_sound haxs0 t S chain hChainChk
+      have hTransPair : (HornAxiom.roleChain t t t).inBounds t0 ∧ (HornAxiom.roleChain t t t).holds t0 i := by
+        unfold checkTransAt at hTrans
+        cases hget : axs0[transAxIdx]? with
+        | none => rw [hget] at hTrans; cases hTrans
+        | some ax =>
+          rw [hget] at hTrans
+          cases ax with
+          | roleChain r1 r2 s =>
+            simp only [Bool.and_eq_true, beq_iff_eq] at hTrans
+            obtain ⟨⟨h1, h2⟩, h3⟩ := hTrans
+            rw [h1, h2, h3] at hget
+            have hlt : transAxIdx < axs0.size := by
+              apply Classical.byContradiction; intro hge
+              rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at hget; cases hget
+            rw [Array.getElem?_eq_getElem hlt] at hget
+            have hmem : HornAxiom.roleChain t t t ∈ axs0.toList := by
+              rw [← Option.some.inj hget]; exact Array.getElem_mem_toList hlt
+            exact haxs0 _ hmem
+          | _ => cases hTrans
+      obtain ⟨hbChain, hChain⟩ := hTransPair
+      cases hr : st.table.roles[t]? with
+      | none => exact expandTransExistLForRole_valid haxs0 hbEx hEx rest st seen hv hext
+      | some rp =>
+        cases rp with
+        | nil => exact expandTransExistLForRole_valid haxs0 hbEx hEx rest st seen hv hext
+        | cons op tl =>
+          cases tl with
+          | cons _ _ => exact expandTransExistLForRole_valid haxs0 hbEx hEx rest st seen hv hext
+          | nil =>
+            cases hcf : st.table.classes[cf]? with
+            | none => exact expandTransExistLForRole_valid haxs0 hbEx hEx rest st seen hv hext
+            | some cfExpr =>
+              dsimp only
+              have hsp1 := internExpr_spec (.objectSome op cfExpr) hv
+              rcases h1 : internExpr (.objectSome op cfExpr) st with ⟨cEx, st1⟩
+              rw [h1] at hsp1; dsimp only at hsp1 ⊢
+              obtain ⟨hv1, hext1, hltEx, heqEx⟩ := hsp1
+              have hext01 : t0.Extends st1.table := hext.trans hext1
+              have ht1 : t < st1.table.roles.size := Nat.lt_of_lt_of_le hbChain.1 hext01.2.1
+              have hcf1 : cf < st1.table.classes.size := Nat.lt_of_lt_of_le hbEx.2.1 hext01.1
+              have hid1 : id < st1.table.classes.size := Nat.lt_of_lt_of_le hbEx.2.2 hext01.1
+              have htEq1 : st1.table.roles[t]? = some [op] := by
+                rw [hext1.2.2.2 t (Nat.lt_of_lt_of_le hbChain.1 hext.2.1), hr]
+              have hcfEq1 : st1.table.classes[cf]? = some cfExpr := by
+                rw [hext1.2.2.1 cf (Nat.lt_of_lt_of_le hbEx.2.1 hext.1), hcf]
+              have hEx1 := HornAxiom.holds_mono hext01 hbEx hEx
+              have hChain1 := HornAxiom.holds_mono hext01 hbChain hChain
+              have hSub1 : ∀ x y, rolePath i (st1.table.roleOf t) x y → rolePath i (st1.table.roleOf S) x y := by
+                intro x y hxy
+                have hrt : st1.table.roleOf t = t0.roleOf t := by
+                  simp [CBTable.roleOf, hext01.2.2.2 t hbChain.1]
+                have hrS : st1.table.roleOf S = t0.roleOf S := by
+                  simp [CBTable.roleOf, hext01.2.2.2 S hbEx.1]
+                rw [hrt] at hxy; rw [hrS]
+                exact hSubHolds x y hxy
+              have hv2 : (if cEx == id then st1 else emitAxiom (.sub #[cEx] id) st1).Valid i := by
+                split
+                · exact hv1
+                · apply emitAxiom_valid hv1
+                  · exact ⟨fun c hc => by simp at hc; subst hc; exact hltEx, hid1⟩
+                  · intro x hx
+                    have hxc : classHolds i x (st1.table.exprOf cEx) := hx cEx (by simp)
+                    rw [exprOf_of_getElem? heqEx] at hxc
+                    obtain ⟨y, hry, hyf⟩ := hxc
+                    have hry' : rolePath i (st1.table.roleOf t) x y := by
+                      rw [roleOf_of_getElem? htEq1, rolePath_singleton]; exact hry
+                    have hyf' : classHolds i y (st1.table.exprOf cf) := by
+                      rwa [exprOf_of_getElem? hcfEq1]
+                    exact hEx1 x y (hSub1 x y hry') hyf'
+              have htEq2 : (if cEx == id then st1 else emitAxiom (.sub #[cEx] id) st1).table = st1.table := by
+                split <;> rfl
+              have hext02 : t0.Extends (if cEx == id then st1 else emitAxiom (.sub #[cEx] id) st1).table := by
+                rw [htEq2]; exact hext01
+              split
+              · exact expandTransExistLForRole_valid haxs0 hbEx hEx rest _ seen hv2 hext02
+              · let st2 := if cEx == id then st1 else emitAxiom (.sub #[cEx] id) st1
+                have hv3 : (if cEx == id && t == S then st2 else emitAxiom (.existL t cf cEx) st2).Valid i := by
+                  split
+                  · exact hv2
+                  · apply emitAxiom_valid hv2
+                    · rw [htEq2]; exact ⟨ht1, hcf1, hltEx⟩
+                    · intro x y hry hyf
+                      rw [htEq2] at hry hyf ⊢
+                      rw [roleOf_of_getElem? htEq1, rolePath_singleton] at hry
+                      rw [exprOf_of_getElem? hcfEq1] at hyf
+                      rw [exprOf_of_getElem? heqEx]
+                      exact ⟨y, hry, hyf⟩
+                let st3 := if cEx == id && t == S then st2 else emitAxiom (.existL t cf cEx) st2
+                have htEq3 : st3.table = st1.table := by
+                  dsimp only [st3]; split <;> exact htEq2
+                have hv4 : (emitAxiom (.existL t cEx cEx) st3).Valid i := by
+                  apply emitAxiom_valid hv3
+                  · rw [htEq3]; exact ⟨ht1, hltEx, hltEx⟩
+                  · intro x y hry hyex
+                    rw [htEq3] at hry hyex ⊢
+                    rw [roleOf_of_getElem? htEq1, rolePath_singleton] at hry
+                    rw [exprOf_of_getElem? heqEx] at hyex ⊢
+                    obtain ⟨z, hyz, hzf⟩ := hyex
+                    have hxz := hChain1 x y z
+                      (by rw [roleOf_of_getElem? htEq1, rolePath_singleton]; exact hry)
+                      (by rw [roleOf_of_getElem? htEq1, rolePath_singleton]; exact hyz)
+                    rw [roleOf_of_getElem? htEq1, rolePath_singleton] at hxz
+                    exact ⟨z, hxz, hzf⟩
+                have hext04 : t0.Extends (emitAxiom (.existL t cEx cEx) st3).table := by
+                  simpa [emitAxiom, htEq3] using hext01
+                exact expandTransExistLForRole_valid haxs0 hbEx hEx rest _ (seen.insert (t, cf)) hv4 hext04
+    · exact expandTransExistLForRole_valid haxs0 hbEx hEx rest st seen hv hext
+
+/-- For every `.existL S cf id` and every transitive subrole `t ⊑* S`, emit Kazakov's
+    transitive existential elimination axioms (`∃t.cf ⊑ E`, `∃t.E ⊑ E`, `E ⊑ id`). -/
+private def expandTransExistL (axs0 : Array HornAxiom)
+    (transMap : Std.HashMap Nat (List (Nat × Nat × List Nat))) :
+    List HornAxiom → ExtState → Std.HashSet (Nat × Nat) → ExtState
+  | [], st, _ => st
+  | .existL S cf id :: rest, st, seen =>
+    match transMap[S]? with
+    | some ts =>
+      let (st', seen') := expandTransExistLForRole axs0 S cf id ts st seen
+      expandTransExistL axs0 transMap rest st' seen'
+    | none => expandTransExistL axs0 transMap rest st seen
+  | _ :: rest, st, seen => expandTransExistL axs0 transMap rest st seen
+
+private theorem expandTransExistL_valid {dm : DatatypeMap} {i : Interpretation dm}
+    {axs0 : Array HornAxiom} {transMap : Std.HashMap Nat (List (Nat × Nat × List Nat))} {t0 : CBTable}
+    (haxs0 : ∀ ax ∈ axs0.toList, ax.inBounds t0 ∧ ax.holds t0 i) :
+    ∀ (axs : List HornAxiom) (st : ExtState) (seen : Std.HashSet (Nat × Nat)),
+      st.Valid i → t0.Extends st.table →
+      (∀ ax ∈ axs, ax.inBounds t0 ∧ ax.holds t0 i) →
+      (expandTransExistL axs0 transMap axs st seen).Valid i
+  | [], st, _, hv, _, _ => hv
+  | .existL S cf id :: rest, st, seen, hv, hext, haxs => by
+    simp only [expandTransExistL]
+    have hrest : ∀ ax ∈ rest, ax.inBounds t0 ∧ ax.holds t0 i :=
+      fun ax hax => haxs ax (List.mem_cons_of_mem _ hax)
+    cases hts : transMap[S]? with
+    | none => exact expandTransExistL_valid haxs0 rest st seen hv hext hrest
+    | some ts =>
+      obtain ⟨hbEx, hEx⟩ := haxs (.existL S cf id) (List.mem_cons_self ..)
+      have ⟨hv', hext'⟩ := expandTransExistLForRole_valid haxs0 hbEx hEx ts st seen hv hext
+      exact expandTransExistL_valid haxs0 rest _ _ hv' hext' hrest
+  | .sub .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransExistL_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .existR .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransExistL_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .allR .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransExistL_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .maxOne .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransExistL_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .roleSub .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransExistL_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .roleChain .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransExistL_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+  | .roleRefl .. :: rest, st, seen, hv, hext, haxs =>
+    expandTransExistL_valid haxs0 rest st seen hv hext (fun ax hax => haxs ax (List.mem_cons_of_mem _ hax))
+
+private theorem expandTransAll_extends {dm : DatatypeMap} {i : Interpretation dm}
+    {axs0 : Array HornAxiom}
+    {transMap : Std.HashMap Nat (List (Nat × Nat × List Nat))} {t0 : CBTable} :
+    ∀ (axs : List HornAxiom) (st : ExtState) (seen : Std.HashSet (Nat × Nat)),
+      st.Valid i → t0.Extends st.table →
+      (∀ ax ∈ axs0.toList, ax.inBounds t0 ∧ ax.holds t0 i) →
+      (∀ ax ∈ axs, ax.inBounds t0 ∧ ax.holds t0 i) →
+      t0.Extends (expandTransAll axs0 transMap axs st seen).table := by
+  intro axs
+  induction axs with
+  | nil => intro st _ _ hext _ _; exact hext
+  | cons ax rest ih =>
+    intro st seen hv hext haxs0 haxs
+    have hrest : ∀ a ∈ rest, a.inBounds t0 ∧ a.holds t0 i :=
+      fun a ha => haxs a (List.mem_cons_of_mem _ ha)
+    cases ax with
+    | allR a S d =>
+      simp only [expandTransAll]
+      cases hts : transMap[S]? with
+      | none => exact ih st seen hv hext haxs0 hrest
+      | some ts =>
+        obtain ⟨hbAll, hAll⟩ := haxs (.allR a S d) (List.mem_cons_self ..)
+        have ⟨hv', hext'⟩ := expandTransAllForRole_valid haxs0 hbAll hAll ts st seen hv hext
+        exact ih _ _ hv' hext' haxs0 hrest
+    | _ => exact ih st seen hv hext haxs0 hrest
+
+/-- Fast zero-allocation syntactic check for positive-polarity Horn-$\mathcal{SHIQ}$ bodies,
+    mirroring `normPosBody`. -/
+def isPosBodyFast : ClassExpr → Bool
+  | .named _ => true
+  | .intersection a b => isPosBodyFast a && isPosBodyFast b
+  | .union a b => isPosBodyFast a && isPosBodyFast b
+  | .objectSome _ f => isPosBodyFast f
+  | .objectMin 0 _ _ => true
+  | .objectMin 1 _ f => isPosBodyFast f
+  | _ => false
+
+/-- Fast zero-allocation syntactic check for Horn-$\mathcal{SHIQ}$ head expressions,
+    mirroring `normHornHead`. -/
+def isHornHeadFast : ClassExpr → Bool
+  | .named _ => true
+  | .intersection a b => isHornHeadFast a && isHornHeadFast b
+  | .objectSome _ f => isHornHeadFast f
+  | .objectMin 0 _ _ => true
+  | .objectMin 1 _ f => isHornHeadFast f
+  | .objectAll _ f => isHornHeadFast f
+  | .complement body => isPosBodyFast body
+  | .objectMax 0 _ f => isPosBodyFast f
+  | .objectMax 1 _ f => isPosBodyFast f
+  | .objectExact 1 _ f => isHornHeadFast f && isPosBodyFast f
+  | .union (.complement a') b => isPosBodyFast a' && isHornHeadFast b
+  | .union a (.complement b') => isPosBodyFast b' && isHornHeadFast a
+  | _ => false
+
+/-- Fast zero-allocation syntactic check for a single Horn-$\mathcal{SHIQ}$ axiom,
+    mirroring `extractAxiom`. -/
+def isHornAxiomFast : Axiom → Bool
+  | .subClassOf a b => isPosBodyFast a && isHornHeadFast b
+  | .equivalentClasses cs => cs.length ≤ 1 || cs.all (fun c => isPosBodyFast c && isHornHeadFast c)
+  | .disjointClasses cs => cs.length ≤ 1 || cs.all isPosBodyFast
+  | .disjointUnion _ cs =>
+    match cs with
+    | [] => true
+    | [c] => isPosBodyFast c && isHornHeadFast c
+    | _ :: _ :: _ => false
+  | .subObjectProperty _ _
+  | .equivalentObjectProperties _
+  | .inverseObjectProperties _ _
+  | .symmetricObjectProperty _
+  | .transitiveObjectProperty _
+  | .subObjectPropertyChain _ _
+  | .reflexiveObjectProperty _
+  | .functionalObjectProperty _
+  | .inverseFunctionalObjectProperty _ => true
+  | .objectPropertyDomain _ dom => isHornHeadFast dom
+  | .objectPropertyRange _ rng => isHornHeadFast rng
+  | _ => false
+
+/-- Fast zero-allocation syntactic check for pure Horn-$\mathcal{SHIQ}$ TBoxes.
+    Short-circuits on the first non-Horn / ABox / nominal / datatype axiom so non-Horn
+    ontologies avoid interning a `CBTable` altogether. -/
+def isPureHornSHIQFast (o : Ontology) : Bool :=
+  o.all isHornAxiomFast
+
+/-- Fast zero-allocation syntactic check for pure Horn-$\mathcal{SHIQ}$ TBoxes **without**
+    general role chains of length ≥ 2 (allows `TransitiveObjectProperty` and self-transitivity
+    `[s, s] ⊑ s`, rejects general Horn-$\mathcal{SRIQ}$ chains `r ∘ s ⊑ t`).
+    Used to route `HornCB` (whose `UnravelModel` is complete for Horn-$\mathcal{SHIQ}$) before
+    the coupled classifier without burning saturation time on Horn-$\mathcal{SRIQ}$ chains. -/
+def isPureHornSHIQNoChainsFast (o : Ontology) : Bool :=
+  o.all fun ax =>
+    match ax with
+    | .subObjectPropertyChain rs s => rs.length ≤ 1 || rs == [s, s]
+    | _ => isHornAxiomFast ax
 
 /-- Extract the integer-interned Horn-$\mathcal{SHIQ}$ normal-form representation of `o`. -/
 def extractHornSHIQ (o : Ontology) : NormResult :=
   let st0 := extractAxioms o ExtState.empty
-  let transRoles := collectTransRoles st0.axioms.toList
-  let st := if transRoles.isEmpty then st0 else expandTransAll transRoles st0.axioms.toList st0
+  let transMap := computeTransSubMap st0.table.roles.size st0.axioms
+  let st1 := if transMap.isEmpty then st0 else expandTransAll st0.axioms transMap st0.axioms.toList st0 {}
+  let st2 := if transMap.isEmpty then st1 else expandTransExistL st0.axioms transMap st0.axioms.toList st1 {}
+  let active := computeForwardActiveRoles st2.table.roles.size st2.axioms
+  let st := expandDualExistL active st2.axioms.toList st2
   { table := st.table
     axioms := st.axioms
     namedClassIds := st.namedClassIds
@@ -2096,15 +2631,25 @@ theorem extractHornSHIQ_sound {dm : DatatypeMap} {o : Ontology} {i : Interpretat
     (∀ ax ∈ res.axioms.toList, ax.holds res.table i) ∧
     (∀ p ∈ res.namedClassIds.toList, res.table.exprOf p.2 = .named p.1) := by
   have hv0 := extractAxioms_valid (ExtState.valid_empty i) hsat
-  have hv : (let st0 := extractAxioms o ExtState.empty
-             let transRoles := collectTransRoles st0.axioms.toList
-             if transRoles.isEmpty then st0 else expandTransAll transRoles st0.axioms.toList st0).Valid i := by
-    dsimp only
+  let st0 := extractAxioms o ExtState.empty
+  let transMap := computeTransSubMap st0.table.roles.size st0.axioms
+  have hv1 : (if transMap.isEmpty then st0 else expandTransAll st0.axioms transMap st0.axioms.toList st0 {}).Valid i := by
     split
     · exact hv0
-    · exact expandTransAll_valid
-        (fun r hr => hv0.2.1 _ (mem_collectTransRoles hr))
-        _ _ hv0 (CBTable.Extends.refl _) hv0.2.1
+    · exact expandTransAll_valid hv0.2.1 st0.axioms.toList st0 {} hv0 (CBTable.Extends.refl _) hv0.2.1
+  have hext1 : st0.table.Extends (if transMap.isEmpty then st0 else expandTransAll st0.axioms transMap st0.axioms.toList st0 {}).table := by
+    split
+    · exact CBTable.Extends.refl _
+    · exact expandTransAll_extends st0.axioms.toList st0 {} hv0 (CBTable.Extends.refl _) hv0.2.1 hv0.2.1
+  let st1 := if transMap.isEmpty then st0 else expandTransAll st0.axioms transMap st0.axioms.toList st0 {}
+  have hv2 : (if transMap.isEmpty then st1 else expandTransExistL st0.axioms transMap st0.axioms.toList st1 {}).Valid i := by
+    split
+    · exact hv1
+    · exact expandTransExistL_valid hv0.2.1 st0.axioms.toList st1 {} hv1 hext1 hv0.2.1
+  let st2 := if transMap.isEmpty then st1 else expandTransExistL st0.axioms transMap st0.axioms.toList st1 {}
+  let active := computeForwardActiveRoles st2.table.roles.size st2.axioms
+  have hv : (expandDualExistL active st2.axioms.toList st2).Valid i :=
+    expandDualExistL_valid st2.axioms.toList st2 hv2 (CBTable.Extends.refl _) hv2.2.1
   refine ⟨hv.1, fun ax hax => (hv.2.1 ax hax).2, fun p hp => exprOf_of_getElem? (hv.2.2 p hp).2⟩
 
 end Sabrina.OWL2.HornCB
