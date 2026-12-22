@@ -10,6 +10,7 @@ import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.IncrementalRL
 import Sabrina.CLI.OFNQuery
+import Sabrina.CLI.SessionMain
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 
 /-! Comprehensive generic regression tests for Kernel-Verified DL-Safe SWRL rules:
@@ -538,7 +539,7 @@ private def cegarBaseOnt : Ontology :=
 -- Justification for a SWRL-derived entailment surfaces the `DLSafeRule(...)` cleanly
 #guard
   let (code, j) := OFNQuery.runExplainDocument "uncle-exp" uncleDoc
-    (some "ObjectPropertyAssertion(ex:hasUncle ex:alice ex:charlie)") [] false 3
+    (some "ObjectPropertyAssertion(ex:hasUncle ex:alice ex:charlie)") [] false (some 3)
   code == 0 && jsonFieldStr j "verdict" == "EXPLAINED" &&
   (j.compress.splitOn "DLSafeRule(").length ≥ 2
 
@@ -1053,11 +1054,17 @@ private def requestLabel (range rule : String) (query : List String) : Option Bo
     toJson (labelDoc range rule)] ++ (query.map toJson).toArray))
   if code == 0 then isVerified j else none
 
--- Rules with `owl:real`: outside every theorem about rules, so answered but not verified.
-#guard classifyLabel "owl:real" labelRule == some false
-#guard requestLabel "owl:real" labelRule [] == some false
-#guard requestLabel "owl:real" labelRule ["ClassAssertion(:B :i)"] == some false
--- Rules on a real-free ontology, and `owl:real` without rules: proved.
+-- With `owl:real`, a datatype definition or `owl:topDataProperty` next to rules on an exact
+-- grounding: proved (`satisfiableWithRules_real_iff_ground`).
+#guard classifyLabel "owl:real" labelRule == some true
+#guard requestLabel "owl:real" labelRule [] == some true
+#guard requestLabel "owl:real" labelRule ["ClassAssertion(:B :i)"] == some true
+private def teenDef : String :=
+  "Declaration(Datatype(:Teen)) DatatypeDefinition(:Teen DatatypeRestriction(xsd:integer xsd:minInclusive \"13\"^^xsd:integer xsd:maxInclusive \"19\"^^xsd:integer)) "
+#guard classifyLabel ":Teen" (teenDef ++ labelRule) == some true
+#guard requestLabel ":Teen" (teenDef ++ labelRule) ["ClassAssertion(:B :i)"] == some true
+#guard classifyLabel "xsd:integer" ("SubDataPropertyOf(owl:topDataProperty :d) " ++ labelRule) == some true
+-- Rules on a real-free ontology, and `owl:real` without rules.
 #guard classifyLabel "xsd:integer" labelRule == some true
 #guard requestLabel "xsd:integer" labelRule [] == some true
 #guard requestLabel "xsd:integer" labelRule ["ClassAssertion(:B :i)"] == some true
@@ -1161,5 +1168,373 @@ Prefix(swrlb:=<http://www.w3.org/2003/11/swrlb#>)
              (st7.queryFact (.cls (ex "Child") (ex "a2"))).isSome &&
              (st7.queryFact (.cls (ex "Descendant") (ex "a"))).isSome
   ok1 && ok2 && ok3
+
+/-! ### Conclusion ontologies: several axioms about shared anonymous individuals -/
+
+private def conclusionQuery (premise conclusion : List String) : String × Bool :=
+  let doc := fun (axs : List String) => "Prefix(:=<http://ex.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex.org/o>
+" ++ "\n".intercalate axs ++ ")"
+  let (_, j) := OFNQuery.run (Json.arr #[toJson OFNQuery.requestFormat, toJson "concl",
+    toJson (doc premise), toJson (doc conclusion)])
+  (jsonFieldStr j "verdict", (j.getObjValAs? Bool "lean_verified").toOption.getD false)
+
+private def treePremise : List String :=
+  ["ObjectPropertyAssertion(:r :a :b)", "ClassAssertion(:B :b)", "ClassAssertion(:C :a)"]
+
+-- A tree is rolled up into one class assertion, with a verified answer both ways
+#guard conclusionQuery treePremise
+  ["ObjectPropertyAssertion(:r _:x _:y)", "ClassAssertion(:B _:y)", "ClassAssertion(:C _:x)"] ==
+  ("ENTAILED", true)
+#guard conclusionQuery treePremise
+  ["ObjectPropertyAssertion(:r _:x _:y)", "ClassAssertion(:B _:x)"] == ("SENTENCE_INDEPENDENT", true)
+#guard conclusionQuery ["ObjectPropertyRange(:r :A)", "DisjointClasses(:A :B)", "ClassAssertion(:A :a)"]
+  ["ObjectPropertyAssertion(:r _:x _:y)", "ClassAssertion(:B _:y)"] == ("REFUTED", true)
+
+-- A cycle is not a tree
+#guard (conclusionQuery treePremise ["ObjectPropertyAssertion(:r _:x _:y)",
+  "ObjectPropertyAssertion(:r _:y _:z)", "ObjectPropertyAssertion(:r _:z _:x)"]).1 == "UNSUPPORTED"
+
+-- Rules apply to the named individuals of the whole conclusion in every group: `:c` satisfies the
+-- first axiom, although only the second one names it
+#guard conclusionQuery
+  ["DLSafeRule(Body(ClassAtom(owl:Thing Variable(:x))) Head(ClassAtom(:A Variable(:x))))"]
+  ["ClassAssertion(:A _:x)", "ClassAssertion(owl:Thing :c)"] == ("ENTAILED", true)
+
+-- Queries about anonymous individuals with rules, both ways
+private def anonymousQuery (premise : List String) (q : String) : String × Bool :=
+  let (_, j) := OFNQuery.run (Json.arr #[toJson OFNQuery.requestFormat, toJson "o",
+    toJson ("Prefix(:=<http://ex.org/>)\nOntology(<http://ex.org/o>\n" ++
+      "\n".intercalate (premise ++
+        ["DLSafeRule(Body(ClassAtom(:B Variable(:x))) Head(ClassAtom(:A Variable(:x))))"]) ++ ")"),
+    toJson q])
+  (jsonFieldStr j "verdict", (j.getObjValAs? Bool "lean_verified").toOption.getD false)
+
+#guard anonymousQuery ["ClassAssertion(:B :b)"] "ClassAssertion(:A _:x)" == ("ENTAILED", true)
+#guard anonymousQuery ["ClassAssertion(:B _:b)", "ClassAssertion(:C :c)"] "ClassAssertion(:A _:x)" ==
+  ("SENTENCE_INDEPENDENT", true)
+#guard anonymousQuery ["ClassAssertion(:B :b)", "DisjointClasses(:A :C)", "SubClassOf(:C :B)",
+  "ObjectPropertyDomain(:r :A)", "SubClassOf(:A ObjectAllValuesFrom(:r :C))",
+  "SubClassOf(:D ObjectSomeValuesFrom(:r :A))"] "ClassAssertion(:D _:x)" == ("REFUTED", true)
+
+/-! ### Rules that read data values nobody asserted -/
+
+private def openDoc (axs : List String) : String := "Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(swrlb:=<http://www.w3.org/2003/11/swrlb#>)
+Ontology(<http://ex.org/o>
+Declaration(Class(:Adult))
+SubClassOf(:Person DataSomeValuesFrom(:age DatatypeRestriction(xsd:integer xsd:minInclusive \"18\"^^xsd:integer)))
+" ++ "\n".intercalate axs ++ ")"
+
+private def adultRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) BuiltInAtom(swrlb:greaterThanOrEqual Variable(:v) \"18\"^^xsd:integer)) Head(ClassAtom(:Adult Variable(:x))))"
+private def copyRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v))) Head(DataPropertyAtom(:size Variable(:x) Variable(:v))))"
+private def sameAgeRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) DataPropertyAtom(:age Variable(:y) Variable(:v))) Head(ObjectPropertyAtom(:knows Variable(:x) Variable(:y))))"
+private def olderRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) DataPropertyAtom(:age Variable(:y) Variable(:w)) BuiltInAtom(swrlb:greaterThan Variable(:v) Variable(:w))) Head(ObjectPropertyAtom(:older Variable(:x) Variable(:y))))"
+
+/-- Verdict, `lean_verified`, and whether the materialized document contains `needle`. -/
+private def openAnswers (axs : List String) (needle : String) :
+    (String × Bool) × (String × Bool) × Bool :=
+  let lv := fun (j : Json) => (jsonFieldStr j "verdict", (j.getObjValAs? Bool "lean_verified").toOption.getD false)
+  let (_, c) := OFNQuery.runClassifyDocument "o" (openDoc axs) [] false
+  let (_, m, out?) := OFNQuery.runMaterializeDocument "o" (openDoc axs) [] false .ofn
+  (lv c, lv m, ((out?.getD "").splitOn needle).length > 1)
+
+private def openTypes (axs : List String) : Option (Bool × List (List IRI)) :=
+  match RDF.StreamingXML.resolveImportClosureAutoFast (openDoc axs) [] false with
+  | .ok c => (OpenServices.openRealize c.ontology c.declarations c.rules).map fun r =>
+      (r.consistent, r.entries.map (·.allTypes))
+  | .error _ => none
+
+-- `:a` has some age, at least 18, so it is an adult whatever the age is
+#guard openAnswers ["ClassAssertion(:Person :a)", adultRule] "ClassAssertion(<http://ex.org/Adult>" ==
+  (("CLASSIFIED", true), ("MATERIALIZED", true), true)
+#guard (openTypes ["ClassAssertion(:Person :a)", adultRule]).map (·.2.map List.length) == some [2]
+-- Rules are DL-safe: they say nothing of unnamed persons, so `Person ⊑ Adult` does not follow
+#guard (OFNQuery.runClassifyDocument "o" (openDoc ["ClassAssertion(:Person :a)", adultRule]) [] false).2.compress
+  |>.splitOn "[\"http://ex.org/Person\",\"http://ex.org/Adult\"]]" |>.length |> (· == 1)
+-- A copied value keeps its range
+#guard openAnswers ["ClassAssertion(:Person :a)", copyRule,
+    "SubClassOf(DataSomeValuesFrom(:size xsd:integer) :Big)"] "ClassAssertion(<http://ex.org/Big>" ==
+  (("CLASSIFIED", true), ("MATERIALIZED", true), true)
+-- An unknown age equals itself
+#guard openAnswers ["ClassAssertion(:Person :a)", "ClassAssertion(:Person :b)",
+    "FunctionalDataProperty(:age)", olderRule, sameAgeRule]
+    "ObjectPropertyAssertion(<http://ex.org/knows> <http://ex.org/b> <http://ex.org/b>)" ==
+  (("CLASSIFIED", true), ("MATERIALIZED", true), true)
+-- Refutations that no single value shows: the copied age is at least 18 and at most 10; `:a` is at
+-- least 18, `:b` at most 10, and `:a` is not older
+#guard (openAnswers ["ClassAssertion(:Person :a)", copyRule,
+    "SubClassOf(owl:Thing DataAllValuesFrom(:size DatatypeRestriction(xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)))"] "").1 ==
+  ("INCONSISTENT_ONTOLOGY", true)
+#guard (openAnswers ["ClassAssertion(:Person :a)", olderRule,
+    "ClassAssertion(DataSomeValuesFrom(:age DatatypeRestriction(xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)) :b)",
+    "NegativeObjectPropertyAssertion(:older :a :b)"] "").1 == ("INCONSISTENT_ONTOLOGY", true)
+
+/-! ### Property assertions completed from a model (`AssertionFill`)
+
+The step starts from nothing written, so every entailed assertion must come from it. -/
+
+private def filled (doc : String) : Option (List (String × String × String) × Bool) :=
+  let short := fun (i : IRI) => i.replace "http://ex.org/" ""
+  match RDF.StreamingXML.resolveImportClosureAutoFast doc [] false with
+  | .ok c =>
+    let d := AssertionFill.complete (Sabrina.CLI.ruleInds c) c.ontology c.declarations c.rules {} []
+    some (d.1.filterMap fun
+      | .objectAssertion (.named r) (.named a) (.named b) => some (short r, short a, short b)
+      | .dataAssertion p (.named a) l => some (short p, short a, l.lexical)
+      | _ => none, d.2)
+  | .error _ => none
+
+private def sameFacts (x : Option (List (String × String × String) × Bool))
+    (y : List (String × String × String)) : Bool :=
+  match x with
+  | some (l, true) => l.length == y.length && y.all l.contains
+  | _ => false
+
+-- The only integer strictly between 4 and 6 is entailed though no literal names it; the string that
+-- `:a` must have for `:q` is not determined
+#guard sameFacts (filled (openDoc ["ClassAssertion(:A :a)", "SubClassOf(:A DataSomeValuesFrom(:q xsd:string))",
+  "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:integer xsd:minExclusive \"4\"^^xsd:integer xsd:maxExclusive \"6\"^^xsd:integer)))"]))
+  [("p", "a", "5")]
+-- `:a` is related to `:b` or to `:c`, whichever a model picks; the entailed edges are told apart
+#guard sameFacts (filled (openDoc ["ClassAssertion(ObjectSomeValuesFrom(:r ObjectOneOf(:b :c)) :a)",
+  "SubObjectPropertyOf(:s :t)", "ObjectPropertyAssertion(:s :b :c)", "ClassAssertion(ObjectHasValue(:s :b) :c)"]))
+  [("t", "b", "c"), ("s", "c", "b"), ("t", "c", "b")]
+-- A rule copies the determined age, not the one that is only bounded
+#guard sameFacts (filled (openDoc ["ClassAssertion(:Person :a)", copyRule,
+  "ClassAssertion(DataHasValue(:age \"20\"^^xsd:integer) :b)"]))
+  [("age", "b", "20"), ("size", "b", "20")]
+-- The answer says that all are written, and is proved
+#guard match OFNQuery.runMaterializeDocument "o" (openDoc ["ClassAssertion(:Person :a)",
+    "ClassAssertion(:Person :b)", olderRule, sameAgeRule, copyRule]) [] false .ofn with
+  | (_, j, _) => (j.getObjValAs? Bool "assertions_complete").toOption == some true &&
+      (j.getObjValAs? Bool "lean_verified").toOption == some true
+
+/-! ### Arithmetic and order on values nobody asserted (`symDecide`) -/
+
+/-- The integers at least (`"min"`) or at most (`"max"`) `n`. -/
+private def bound (side n : String) : String :=
+  s!"DatatypeRestriction(xsd:integer xsd:{side}Inclusive \"{n}\"^^xsd:integer)"
+private def hasSome (p range : String) (x : String := "a") : String :=
+  s!"ClassAssertion(DataSomeValuesFrom(:{p} {range}) :{x})"
+/-- `p(x, v) ∧ q(x, w) ∧ builtin → head`. -/
+private def twoValueRule (builtin head : String) : String :=
+  s!"DLSafeRule(Body(DataPropertyAtom(:p Variable(:x) Variable(:v)) DataPropertyAtom(:q Variable(:x) Variable(:w)) BuiltInAtom(swrlb:{builtin})) Head({head}))"
+private def sizeRule (op : String) : String :=
+  twoValueRule (op ++ " Variable(:s) Variable(:v) Variable(:w)")
+    "DataPropertyAtom(:size Variable(:x) Variable(:s))"
+private def bigFrom (n : String) : String :=
+  s!"SubClassOf(DataSomeValuesFrom(:size {bound "min" n}) :Big)"
+private def ageRule (builtin : String) : String :=
+  s!"DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) BuiltInAtom(swrlb:{builtin})) Head(DataPropertyAtom(:size Variable(:x) Variable(:w))))"
+
+/-! ### Datatype definitions and rules that read values nobody asserted (`unfoldRuled`) -/
+
+section DefinedDatatypes
+
+private def defs : List String := [teenDef,
+  "Declaration(Datatype(:Old)) DatatypeDefinition(:Old DataComplementOf(:Teen))"]
+private def teenRule (head : String) : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:p Variable(:x) Variable(:v)) DataPropertyAtom(:q Variable(:x) Variable(:w)) DataRangeAtom(:Teen Variable(:v)) BuiltInAtom(swrlb:lessThan Variable(:v) Variable(:w))) Head(" ++ head ++ "))"
+private def verdictOf (axs : List String) (query : List String) : Option (String × Bool) :=
+  let (_, j) := OFNQuery.run (Json.arr (#[toJson OFNQuery.requestFormat, toJson "defs",
+    toJson (openDoc (defs ++ axs))] ++ (query.map toJson).toArray))
+  return ((← (j.getObjValAs? String "verdict").toOption), (← isVerified j))
+private def teenAndOlder : List String := [hasSome "p" ":Teen", hasSome "q" (bound "min" "30")]
+
+-- A defined range in the ontology and in a rule atom
+#guard verdictOf (teenRule "ClassAtom(:T Variable(:x))" :: teenAndOlder) [] ==
+  some ("SATISFIABLE", true)
+#guard verdictOf (teenRule "ClassAtom(:T Variable(:x))" :: teenAndOlder) ["ClassAssertion(:T :a)"] ==
+  some ("ENTAILED", true)
+-- The query may name a defined datatype
+#guard verdictOf (teenRule "ClassAtom(:T Variable(:x))" :: teenAndOlder)
+  ["ClassAssertion(DataSomeValuesFrom(:q :Old) :a)"] == some ("ENTAILED", true)
+#guard verdictOf (teenRule "ClassAtom(owl:Nothing Variable(:x))" :: teenAndOlder) [] ==
+  some ("INCONSISTENT_ONTOLOGY", true)
+-- Two teens need not be ordered
+#guard verdictOf [hasSome "p" ":Teen", hasSome "q" ":Teen", teenRule "ClassAtom(:T Variable(:x))"]
+  ["ClassAssertion(:T :a)"] == some ("SENTENCE_INDEPENDENT", true)
+-- `owl:real` values nobody asserted, compared by a rule: undecided, and said so
+#guard verdictOf [hasSome "p" "owl:real", hasSome "q" "owl:real",
+  twoValueRule "lessThan Variable(:v) Variable(:w)" "ClassAtom(:T Variable(:x))"]
+  ["ClassAssertion(:T :a)"] == some ("UNKNOWN", false)
+
+end DefinedDatatypes
+
+/-- The case search on `axs`: `some true` for a model, `some false` for a refutation. -/
+private def openSat (axs : List String) : Option Bool :=
+  match RDF.StreamingXML.resolveImportClosureAutoFast (openDoc axs) [] false with
+  | .ok c => match SWRL.openDecide c.ontology (Sabrina.CLI.ruleInds c) c.rules with
+    | .sat _ _ => some true
+    | .unsat => some false
+    | .unknown => none
+  | .error _ => none
+
+/-- Whether `:a` is `:Big` in every model: `some false` when a model denies it. -/
+private def bigA (axs : List String) : Option Bool :=
+  (openSat ("ClassAssertion(ObjectComplementOf(:Big) :a)" :: axs)).map (!·)
+
+-- One more than an age of at least 18 is at least 19, and may be less than 20
+private def nextAge : String := ageRule "add Variable(:w) Variable(:v) \"1\"^^xsd:integer"
+#guard bigA ["ClassAssertion(:Person :a)", bigFrom "19", nextAge] == some true
+#guard bigA ["ClassAssertion(:Person :a)", bigFrom "20", nextAge] == some false
+#guard bigA ["ClassAssertion(:Person :a)", bigFrom "36",
+  ageRule "multiply Variable(:w) Variable(:v) \"2\"^^xsd:integer"] == some true
+-- Sums, differences and products of two unknown values
+#guard bigA [hasSome "p" (bound "min" "3"), hasSome "q" (bound "min" "4"), sizeRule "add", bigFrom "7"] == some true
+#guard bigA [hasSome "p" (bound "min" "3"), hasSome "q" (bound "min" "4"), sizeRule "add", bigFrom "8"] == some false
+#guard bigA [hasSome "p" (bound "min" "10"), hasSome "q" (bound "max" "3"), sizeRule "subtract", bigFrom "7"] == some true
+#guard bigA [hasSome "p" (bound "min" "3"), hasSome "q" (bound "min" "4"), sizeRule "multiply", bigFrom "12"] == some true
+#guard bigA [hasSome "p" (bound "min" "3"), hasSome "q" (bound "min" "4"), sizeRule "multiply", bigFrom "13"] == some false
+#guard bigA [hasSome "age" (bound "max" "-5"), ageRule "abs Variable(:w) Variable(:v)", bigFrom "5"] == some true
+-- Of two values one is greater, or they are equal: numbers and strings
+private def orderCases (range : String) (ops : List String) : List String :=
+  [hasSome "p" range, hasSome "q" range] ++
+    ops.map fun op => twoValueRule (op ++ " Variable(:v) Variable(:w)") "ClassAtom(:Big Variable(:x))"
+#guard bigA (orderCases "xsd:integer" ["greaterThan", "lessThan", "equal"]) == some true
+#guard bigA (orderCases "xsd:string" ["greaterThan", "lessThan", "equal"]) == some true
+#guard bigA (orderCases "xsd:integer" ["greaterThan", "lessThan"]) == some false
+#guard bigA (orderCases "xsd:string" ["greaterThan", "lessThan"]) == some false
+-- A functional value cannot be its own successor
+private def squareRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:p Variable(:x) Variable(:v)) BuiltInAtom(swrlb:multiply Variable(:w) Variable(:v) Variable(:v))) Head(DataPropertyAtom(:size Variable(:x) Variable(:w))))"
+#guard openSat [hasSome "p" "xsd:integer", "FunctionalDataProperty(:p)",
+  "DLSafeRule(Body(DataPropertyAtom(:p Variable(:x) Variable(:v)) BuiltInAtom(swrlb:add Variable(:w) Variable(:v) \"1\"^^xsd:integer)) Head(DataPropertyAtom(:p Variable(:x) Variable(:w))))"] == some false
+-- A square is not negative
+#guard openSat [hasSome "p" "xsd:integer", squareRule, s!"DataPropertyRange(:size {bound "max" "-1"})"] == some false
+#guard openSat [hasSome "p" "xsd:integer", squareRule, "DataPropertyRange(:size DataOneOf(\"4\"^^xsd:integer))"] == some true
+
+/-! Sub-data-properties under rules that compare or compute with two values -/
+
+private def subData (axs : List String) : Option Bool :=
+  match RDF.StreamingXML.resolveImportClosureAutoFast
+      (openDoc ("DataPropertyDomain(:p ObjectOneOf(:a))" :: axs)) [] false with
+  | .ok c => SWRL.subDataRuleCheck c.ontology c.rules (Sabrina.CLI.ruleInds c)
+      "http://ex.org/p" "http://ex.org/r"
+  | .error _ => none
+private def greaterRule : String :=
+  twoValueRule "greaterThan Variable(:v) Variable(:w)" "DataPropertyAtom(:r Variable(:x) Variable(:v))"
+private def addRule : String :=
+  twoValueRule "add Variable(:v) Variable(:v) Variable(:w)" "DataPropertyAtom(:r Variable(:x) Variable(:v))"
+
+#guard subData [greaterRule, hasSome "q" (bound "max" "0"), s!"DataPropertyRange(:p {bound "min" "1"})"] == some true
+#guard subData [greaterRule, hasSome "q" (bound "max" "0"), s!"DataPropertyRange(:p {bound "min" "0"})"] == some false
+#guard subData [addRule, hasSome "q" (bound "max" "0"), "DataPropertyRange(:p xsd:integer)",
+  s!"DataPropertyRange(:q {bound "min" "0"})"] == some true
+#guard subData [addRule, hasSome "q" (bound "max" "1"), "DataPropertyRange(:p xsd:integer)",
+  s!"DataPropertyRange(:q {bound "min" "0"})"] == some false
+
+-- Materialization writes what the search proves, with both completeness labels
+#guard match OFNQuery.runMaterializeDocument "o" (openDoc ["Declaration(Class(:Big))",
+    "ClassAssertion(:Person :a)", bigFrom "19", nextAge]) [] false .ofn with
+  | (_, j, some out) => (out.splitOn "ClassAssertion(<http://ex.org/Big> <http://ex.org/a>)").length == 2 &&
+      ["lean_verified", "core_complete", "assertions_complete"].all fun k =>
+        (j.getObjValAs? Bool k).toOption == some true
+  | _ => false
+
+/-! ### Names that only rules use
+
+None of the classes, properties and individuals asked for is declared or used in an axiom. -/
+
+/-- Whether a proved and complete materialization of `axs` writes every line of `needles`. -/
+private def writes (axs needles : List String) : Bool :=
+  match OFNQuery.runMaterializeDocument "o" (openDoc axs) [] false .ofn with
+  | (_, j, some out) => needles.all (fun n => (out.splitOn n).length > 1) &&
+      ["lean_verified", "core_complete", "assertions_complete"].all fun k =>
+        (j.getObjValAs? Bool k).toOption == some true
+  | _ => false
+
+#guard writes (orderCases "xsd:integer" ["greaterThan", "lessThan", "equal"])
+  ["ClassAssertion(<http://ex.org/Big> <http://ex.org/a>)"]
+#guard writes ["DataPropertyDomain(:p ObjectOneOf(:a))", greaterRule, hasSome "q" (bound "max" "0"),
+    s!"DataPropertyRange(:p {bound "min" "1"})"]
+  ["SubDataPropertyOf(<http://ex.org/p> <http://ex.org/r>)"]
+private def ruleNames : List String := ["ClassAssertion(:C :c)",
+  "DLSafeRule(Body(ClassAtom(:C Variable(:x))) Head(ClassAtom(:New :b) ObjectPropertyAtom(:rel Variable(:x) :b)))"]
+#guard writes ruleNames ["ClassAssertion(<http://ex.org/New> <http://ex.org/b>)",
+  "ObjectPropertyAssertion(<http://ex.org/rel> <http://ex.org/c> <http://ex.org/b>)"]
+#guard match OFNQuery.runRealize (Json.arr #[toJson OFNQuery.realizeFormat, toJson "o",
+    toJson (openDoc ruleNames)]) with
+  | (_, j) => (j.getObjValAs? Bool "lean_verified").toOption == some true &&
+      (j.compress.splitOn "http://ex.org/New").length > 1 && (j.compress.splitOn "http://ex.org/b").length > 1
+
+/-! ### No negative answer from an inexact grounding
+
+No integer has the square 2, but the search only knows linear consequences of a product: it must not
+answer, and neither may the grounding, which knows no value of `:p`. -/
+
+private def undecidedDoc : String := openDoc [hasSome "p" "xsd:integer", squareRule,
+  "DataPropertyRange(:size DataOneOf(\"2\"^^xsd:integer))",
+  "SubClassOf(DataSomeValuesFrom(:size xsd:integer) :Big)"]
+
+private def label (j : Json) : String × Option Bool :=
+  (jsonFieldStr j "verdict", (j.getObjValAs? Bool "lean_verified").toOption)
+
+private def ask (query : List String) : String × Option Bool :=
+  label (OFNQuery.run (Json.arr (#[toJson OFNQuery.requestFormat, toJson "o", toJson undecidedDoc] ++
+    (query.map toJson).toArray))).2
+
+#guard ask [] == ("UNKNOWN", some false)
+#guard label (OFNQuery.runRealize (Json.arr #[toJson OFNQuery.realizeFormat, toJson "o",
+  toJson undecidedDoc])).2 == ("UNKNOWN", some false)
+
+-- The query `ClassAssertion(:Big :a)` itself searches for long; the rule that decides its answer:
+-- what the grounding entails holds, what it does not entail is no answer
+#guard match RDF.StreamingXML.resolveImportClosureAutoFast undecidedDoc [] false with
+  | .ok c =>
+    let answered := fun (consistent : Bool) (v : Sabrina.ALC.InclusionVerdict) =>
+      match settleQuery .dlSafe consistent
+          (⟨v, .no⟩ : QueryAnswer c (.classAssertion (.named (ex "Big")) (.named (ex "a")))) "" with
+      | .answered _ _ => true
+      | _ => false
+    answered false .entailed && answered false .inconsistent && answered true .refuted &&
+      !answered false .refuted && !answered true .independent
+  | .error _ => false
+
+/-! ### Sessions: answers are about the active document -/
+
+/-- The verdicts and labels of a session that loads `axs` and then runs `cmds`. -/
+private def session (doc : String) (cmds : List (List (String × String))) :
+    List (String × Option Bool) :=
+  let line := fun (fields : List (String × String)) =>
+    (Json.mkObj (fields.map fun (k, v) => (k, toJson v))).compress
+  ((SessionMain.replies (line [("cmd", "load_tbox"), ("ofn", doc)] :: cmds.map line)).drop 1).filterMap
+    fun j => if (j.getObjVal? "verdict").toOption.isSome then some (label j) else none
+
+private def nothingDoc : String := "Prefix(:=<http://ex.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex.org/o>
+DLSafeRule(Body(ClassAtom(owl:Thing Variable(:x))) Head(ClassAtom(owl:Nothing Variable(:x)))))"
+
+-- The rule refutes every named individual; without one the document is consistent again
+#guard session nothingDoc [[("cmd", "assert"), ("id", "f"), ("ofn", "ClassAssertion(:C :a)")],
+    [("cmd", "check_consistency")], [("cmd", "retract"), ("id", "f")], [("cmd", "check_consistency")],
+    [("cmd", "query"), ("ofn", "SubClassOf(:C :D)")]] ==
+  [("INCONSISTENT_ONTOLOGY", some true), ("SATISFIABLE", some true), ("SENTENCE_INDEPENDENT", some true)]
+
+private def elSessionDoc : String := "Prefix(:=<http://ex.org/>) Ontology(<http://ex.org/o>
+SubClassOf(:A :B) SubClassOf(ObjectSomeValuesFrom(:r :B) :C) DisjointClasses(:B :D))"
+
+-- The live EL engine follows assertions and retractions
+#guard session elSessionDoc [[("cmd", "assert"), ("id", "f"), ("ofn", "ClassAssertion(:A :b)")],
+    [("cmd", "assert"), ("id", "g"), ("ofn", "ObjectPropertyAssertion(:r :a :b)")],
+    [("cmd", "query"), ("ofn", "ClassAssertion(:C :a)")], [("cmd", "query"), ("ofn", "ClassAssertion(:D :b)")],
+    [("cmd", "query"), ("ofn", "ClassAssertion(:D :a)")], [("cmd", "retract"), ("id", "f")],
+    [("cmd", "query"), ("ofn", "ClassAssertion(:C :a)")], [("cmd", "check_consistency")]] ==
+  [("ENTAILED", some true), ("REFUTED", some true), ("SENTENCE_INDEPENDENT", some true),
+    ("SENTENCE_INDEPENDENT", some true), ("SATISFIABLE", some true)]
+
+-- The halves of an equivalence can hold one by one and not together
+#guard label (OFNQuery.run (Json.arr #[toJson OFNQuery.requestFormat, toJson "o",
+    toJson "Prefix(:=<http://ex.org/>) Ontology(<http://ex.org/o>
+ClassAssertion(ObjectUnionOf(ObjectIntersectionOf(:A ObjectComplementOf(:B)) ObjectIntersectionOf(:B ObjectComplementOf(:A))) :a))",
+    toJson "EquivalentClasses(:A :B)"])).2 == ("REFUTED", some true)
 
 end SabrinaTests.SWRLTests

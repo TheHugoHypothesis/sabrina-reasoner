@@ -1,5 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
-import Sabrina.Services.Rules.SWRLReduction.FastCheckSound
+import Sabrina.Services.Rules.SWRLReduction.OpenDecide
 import Sabrina.Semantics.Rules.DataRelabel
 
 /-!
@@ -12,7 +12,7 @@ rules (`subDataRuleBranch_sat_iff`), for an anonymous `_:u` of a document that n
 rules use (`freshRuleAnonDoc`); a rule depends only on the anonymous individuals it names
 (`satisfiesDLSafeRule_withAnonymous_agree`). An anonymous individual is not named, so the
 individuals the rules range over do not change. `subDataRuleCheck` decides the branch with the data-value CEGAR check
-(`decideWithSWRLDataCegar_sound`), which is exact without concrete grounding.
+(`decideOpenRules_sound`), which is exact without concrete grounding.
 -/
 
 namespace Sabrina.OWL2.SWRL
@@ -343,8 +343,8 @@ theorem subDataRuleBranch_sat_iff {o : Ontology} {rules : List SWRLRule} {N : Li
 def subDataRuleCegarCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
     Option Bool :=
   let o' := subDataRuleBranch (freshRuleAnonDoc o rules) (freshSubDataRuleProp o rules r s) r s ++ o
-  if !(Ontology.realFree o' && rulesRealSafeBuiltins rules) then none else
-  match decideWithSWRLDataCegar? o' N rules with
+  if !openForm o' rules then none else
+  match decideOpenRules? o' N rules with
   | .ok (some b, _) => some !b
   | _ => none
 
@@ -356,12 +356,12 @@ theorem subDataRuleCegarCheck_sound {o : Ontology} {rules : List SWRLRule} {N : 
   split at h
   · cases h
   rename_i hok
-  simp at hok
+  simp only [Bool.not_eq_true', Bool.not_eq_false] at hok
   split at h
   · rename_i b0 w hd
     simp only [Option.some.injEq] at h
     subst h
-    have hdec := decideWithSWRLDataCegar_sound hok.1 hok.2 hd
+    have hdec := decideOpenRules_sound hok hd
     obtain ⟨hf, hfr⟩ := freshSubDataRuleProp_spec o rules r s
     have hiff := subDataRuleBranch_sat_iff (N := N) hf hfr (freshRuleAnonDoc_spec o rules).1
       (freshRuleAnonDoc_spec o rules).2
@@ -533,14 +533,14 @@ theorem branchAt_sat_of_branch {N : List IRI} {o : Ontology} {rules : List SWRLR
 def branchAtDecide (o : Ontology) (rules : List SWRLRule) (N : List IRI) (d dF r s : IRI)
     (c : Literal) : Option Bool :=
   let oc := subDataRuleBranchAt d dF r s c ++ o
-  if Ontology.realFree oc then
-    match decideWithSWRLDataCegar? oc N rules with
+  if openForm oc rules then
+    match decideOpenRules? oc N rules with
     | .ok (some b, _) => some b
     | _ => none
   else none
 
 theorem branchAtDecide_sound {o : Ontology} {rules : List SWRLRule} {N : List IRI}
-    {d dF r s : IRI} {c : Literal} {b : Bool} (hr : rulesRealSafeBuiltins rules = true)
+    {d dF r s : IRI} {c : Literal} {b : Bool}
     (h : branchAtDecide o rules N d dF r s c = some b) :
     (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N
       (subDataRuleBranchAt d dF r s c ++ o) rules) := by
@@ -551,13 +551,12 @@ theorem branchAtDecide_sound {o : Ontology} {rules : List SWRLRule} {N : List IR
     split at h
     · rename_i b0 w hd
       obtain rfl := Option.some.inj h
-      exact decideWithSWRLDataCegar_sound hf hr hd
+      exact decideOpenRules_sound hf hd
     · cases h
   · cases h
 
 /-- The rule base admits the representative check. -/
-def repRulesOk (rules : List SWRLRule) : Bool :=
-  rulesRealSafeBuiltins rules && rules.all SWRLRule.relabelSafe
+def repRulesOk (rules : List SWRLRule) : Bool := rules.all SWRLRule.relabelSafe
 
 /-- Decide the pair on the representative branches: `some false` when one is satisfiable,
     `some true` when all are unsatisfiable, `none` otherwise. -/
@@ -583,8 +582,7 @@ theorem subDataRuleRepCheck_sound {o : Ontology} {rules : List SWRLRule} {N : Li
   · cases h
   rename_i hok
   have hok' : repRulesOk rules = true := by simpa using hok
-  simp only [repRulesOk, Bool.and_eq_true, List.all_eq_true] at hok'
-  obtain ⟨hrs, hsafe⟩ := hok'
+  have hsafe := List.all_eq_true.mp hok'
   dsimp only at h
   generalize hd : freshRuleAnonDoc o rules = d at h
   generalize hdF : freshSubDataRuleProp o rules r s = dF at h
@@ -603,7 +601,7 @@ theorem subDataRuleRepCheck_sound {o : Ontology} {rules : List SWRLRule} {N : Li
     simp only [Bool.false_eq_true, false_iff]
     obtain ⟨x, hx, hxe⟩ := List.any_eq_true.mp hany
     obtain ⟨c, -, rfl⟩ := List.mem_map.mp hx
-    have hsat := (branchAtDecide_sound hrs (beq_iff_eq.mp hxe)).mp rfl
+    have hsat := (branchAtDecide_sound (beq_iff_eq.mp hxe)).mp rfl
     exact hiff.mp (branch_sat_of_branchAt hsat)
   · split at h
     · rename_i hall
@@ -612,26 +610,39 @@ theorem subDataRuleRepCheck_sound {o : Ontology} {rules : List SWRLRule} {N : Li
       refine Classical.byContradiction fun hn => ?_
       obtain ⟨c, hc, hsat⟩ := branchAt_sat_of_branch hsafe hcov (hiff.mpr hn)
       have hfalse := List.all_eq_true.mp hall _ (List.mem_map_of_mem hc)
-      have := (branchAtDecide_sound hrs (beq_iff_eq.mp hfalse)).mpr hsat
+      have := (branchAtDecide_sound (beq_iff_eq.mp hfalse)).mpr hsat
       cases this
     · cases h
 
-/-- Decide `SubDataPropertyOf(r s)` for `o` with the rules: the open-value branch first, then
-    the representative branches. -/
-def subDataRuleCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
+/-- The open-value branch first, then the representative branches. -/
+def subDataRuleCheckCore (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
     Option Bool :=
   match subDataRuleCegarCheck o rules N r s with
   | some b => some b
   | none => subDataRuleRepCheck o rules N r s
 
-theorem subDataRuleCheck_sound {o : Ontology} {rules : List SWRLRule} {N : List IRI} {r s : IRI}
-    {b : Bool} (h : subDataRuleCheck o rules N r s = some b) :
+theorem subDataRuleCheckCore_sound {o : Ontology} {rules : List SWRLRule} {N : List IRI} {r s : IRI}
+    {b : Bool} (h : subDataRuleCheckCore o rules N r s = some b) :
     (b = true ↔ EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s]) := by
-  unfold subDataRuleCheck at h
+  unfold subDataRuleCheckCore at h
   split at h
   · rename_i b0 h0
     obtain rfl := Option.some.inj h
     exact subDataRuleCegarCheck_sound h0
   · exact subDataRuleRepCheck_sound h
+
+/-- Decide `SubDataPropertyOf(r s)` for `o` with the rules, on their form without datatype
+    definitions (`ruledForm`): the representatives of the values are computed over the ranges of
+    that form. -/
+def subDataRuleCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) (r s : IRI) :
+    Option Bool :=
+  (ruledForm o rules).bind fun (o', rules') => subDataRuleCheckCore o' rules' N r s
+
+theorem subDataRuleCheck_sound {o : Ontology} {rules : List SWRLRule} {N : List IRI} {r s : IRI}
+    {b : Bool} (h : subDataRuleCheck o rules N r s = some b) :
+    (b = true ↔ EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subDataProperty r s]) := by
+  obtain ⟨⟨o', rules'⟩, hf, h⟩ := Option.bind_eq_some_iff.mp h
+  rw [ent_unfoldRuled_iff (ruledForm_spec hf).1 fun _ _ _ _ => Iff.rfl]
+  exact subDataRuleCheckCore_sound h
 
 end Sabrina.OWL2.SWRL

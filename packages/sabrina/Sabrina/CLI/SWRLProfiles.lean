@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import Sabrina.CLI.Response
 import Sabrina.Semantics.Rules.Profile
 import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.OWL2.ClassHierarchy
@@ -79,103 +80,21 @@ private def swrltabContext (closure : FunctionalSyntax.ResolvedOFNClosure) (numW
   -- An inconsistent base entails every subsumption; `a ⊑ a` always holds.
   return { classes, subsumes := fun a b => !h.consistent || a == b || subs.contains (a, b) }
 
-/-- Response key: the answer is exact under the official semantics, `realDatatypeMap` (the OWL 2
-    datatype map) with the built-ins `realBuiltinSem`. The engines are proved under
-    `datatypeMap`; `satisfiable_real_iff`, `entails_real_iff` and, with rules,
-    `SWRL.satisfiableWithRules_real_iff_builtins` / `SWRL.entailsWithRules_real_iff_builtins`
-    carry their answers over when the ontology is real-free (`Ontology.realFree`: no `owl:real`
-    atom, `owl:topDataProperty` only as a superproperty, no datatype definition) and the rules
-    are real-safe DL-safe rules (`SWRL.rulesRealSafeBuiltins`: built-ins only in bodies, every
-    data variable bound by a body data property atom or as the output of a functional built-in
-    or `swrlb:equal`). Without rules, datatype definitions are allowed when the ontology is
-    real-free once they are unfolded (`Ontology.realFreeUnfolded`; `satisfiable_real_iff'`,
-    `entails_real_iff'`). -/
-def realSemanticsKey : String := "real_semantics_certified"
-
 /-- The runtime check behind `realSemanticsKey`, run once per loaded document.
     For every rule-free OWL 2 DL ontology, `satisfiable_real_iff_all` and `entails_real_iff_all`
-    establish unconditional agreement between `datatypeMap` and `realDatatypeMap`. -/
+    establish unconditional agreement between `datatypeMap` and `realDatatypeMap`; with rules an
+    exact grounding leaves no data variable, where `satisfiableWithRules_real_iff_ground` does. -/
 def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure) :
     String × Json :=
   (realSemanticsKey, toJson (if closure.rules.isEmpty then true
-    else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealSafeBuiltins closure.rules &&
-      SWRL.concreteGroundingExact closure.ontology closure.rules))
+    else profile == .dlSafe && SWRL.concreteGroundingExact closure.ontology closure.rules))
 
-/-- Response key: rules with data variables are grounded only on candidate literals, which is
-    complete only when `SWRL.concreteDataClosed` holds, and temporal built-ins have no official
-    semantics (`SWRL.concreteGroundingExact`). When it fails, answers are still returned but
-    `lean_verified` is false. -/
-def dataClosedKey : String := "swrl_grounding_exact"
-
-/-- The input condition of every correctness theorem about answers with rules
-    (`decideWithSWRLFast_sound`, `entailsFast_sound`, `decideWithSWRLDataCegar_sound`,
-    `classifyWithRulesV_correct`): a real-free ontology and real-safe built-ins. -/
-def rulesProvable (closure : FunctionalSyntax.ResolvedOFNClosure) : Bool :=
-  closure.ontology.realFree && SWRL.rulesRealSafeBuiltins closure.rules
-
-/-- Fields that withdraw verification when concrete grounding may be incomplete, or when the
-    input is outside the theorems about rules (`rulesProvable`). Placed after the envelope, so
-    its `lean_verified` overrides the envelope's (`Json.mkObj` keeps the last). -/
+/-- Whether the concrete grounding of the rules is exact, for the document or for a query. -/
 def dataClosedFields (closure : FunctionalSyntax.ResolvedOFNClosure) (extra : List Axiom := []) :
     List (String × Json) :=
   if closure.rules.isEmpty then []
-  else if SWRL.concreteGroundingExact closure.ontology closure.rules &&
-      !extra.any (SWRL.queryDataOpen (SWRL.concreteSourceProps closure.ontology closure.rules)) then
-    (dataClosedKey, toJson true) ::
-      (if rulesProvable closure then [] else [("lean_verified", toJson false)])
-  else [(dataClosedKey, toJson false), ("lean_verified", toJson false)]
-
-/-- A rule-free ontology whose normalized problem has a wider data encoding
-    (`Ontology.realWider`): consistency, named subsumptions and named class assertions agree
-    under both datatype maps even with `owl:real` atoms (`RealAgree.of_wider`), and the
-    classification pipeline and the realizer are exact under the official semantics wherever
-    they agree (`classifyOntologyFastWithModelRuntime_correct`,
-    `realizeFromHierarchyWithModelRuntime_correct`, both under `RealAgree`). Materialization
-    still needs a real-free ontology. -/
-def widerRealCertified (closure : FunctionalSyntax.ResolvedOFNClosure) : Bool :=
-  closure.rules.isEmpty && closure.ontology.realWider
-
-/-- Upgrade `realSemanticsKey` for consistency, classification and realization answers, which
-    the wider transfer covers. Runs the encoding only when the real-free check failed. -/
-def withWiderRealSemantics (fields : List (String × Json))
-    (closure : FunctionalSyntax.ResolvedOFNClosure) : List (String × Json) :=
-  fields.map fun (k, v) =>
-    if k == realSemanticsKey && v != toJson true && widerRealCertified closure then
-      (k, toJson true)
-    else (k, v)
-
-/-- Mark answers of engines exact under the official semantics on every rule-free input
-    (explanations: `Justification.explainInconsistencyRuntime_sound`,
-    `explainEntailmentRuntime_sound`, through `fastConsistencyCheck_exact`). -/
-def withExactRealSemantics (fields : List (String × Json))
-    (closure : FunctionalSyntax.ResolvedOFNClosure) : List (String × Json) :=
-  if !closure.rules.isEmpty then fields else
-  fields.map fun (k, v) => if k == realSemanticsKey then (k, toJson true) else (k, v)
-
-/-- An entailment query is unconditionally certified under `realDatatypeMap` on every rule-free
-    OWL 2 DL ontology (`entails_real_iff_all`). With rules, the query must be real-free and keep
-    the data sources closed (`dataClosedFields`). -/
-def withQueryRealSemantics (fields : List (String × Json))
-    (closure : FunctionalSyntax.ResolvedOFNClosure) (q : Axiom) : List (String × Json) :=
-  let closedQ := dataClosedFields closure [q]
-  let closedOk := !closedQ.contains (dataClosedKey, toJson false)
-  (fields.map fun (k, v) =>
-    if k == realSemanticsKey then
-      let ok := closure.rules.isEmpty || (v == toJson true && closedOk && q.realFree)
-      (k, toJson ok)
-    else (k, v)) ++ closedQ
-
-/-- Upgrade `swrl_grounding_exact` and, when real-free + real-safe (the hypotheses of the
-    theorems), `lean_verified` and `real_semantics_certified` for an answer decided by `decideWithSWRLDataCegar?` or
-    `entailsFastDataCegar?` (`decideWithSWRLDataCegar_sound`, `entailsFastDataCegar_sound`). -/
-def withDataCegarExact (fields : List (String × Json))
-    (closure : FunctionalSyntax.ResolvedOFNClosure) (extraRealFree : Bool := true) :
-    List (String × Json) :=
-  let realOk := rulesProvable closure && extraRealFree
-  let base := fields.filter fun (k, _) =>
-    k != dataClosedKey && k != "lean_verified" && k != realSemanticsKey
-  (dataClosedKey, toJson true) :: (realSemanticsKey, toJson realOk) :: base ++
-    (if realOk then [] else [("lean_verified", toJson false)])
+  else [(dataClosedKey, toJson (SWRL.concreteGroundingExact closure.ontology closure.rules &&
+      !extra.any (SWRL.queryDataOpen (SWRL.concreteSourceProps closure.ontology closure.rules))))]
 
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
     response fields. -/
@@ -183,10 +102,9 @@ def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
     (numWorkers : Nat) :
     Except String (FunctionalSyntax.ResolvedOFNClosure × List (String × Json)) := do
   -- RDF triples the lenient mapping left out: the reasoner sees only part of the document, so
-  -- no answer is claimed verified for the document (these fields come last and override
-  -- `lean_verified`).
+  -- no answer is claimed verified for the document (`withdrawn` comes after the verdict).
   let unmapped : List (String × Json) := if closure.unmappedTriples == 0 then [] else
-    [("unmapped_triples", toJson closure.unmappedTriples), ("lean_verified", toJson false)]
+    [("unmapped_triples", toJson closure.unmappedTriples), withdrawn]
   if closure.rules.isEmpty then return (closure, realSemanticsField profile closure :: unmapped)
   let mut closure := closure
   let mut extra : List (String × Json) := []

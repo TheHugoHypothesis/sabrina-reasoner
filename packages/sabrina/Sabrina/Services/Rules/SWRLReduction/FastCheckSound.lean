@@ -566,14 +566,13 @@ def CegarInv (namedInds : List IRI) (baseOnt : Ontology) (lazyRules : List SWRLR
     (∀ r ∈ lazyRules, satisfiesDLSafeRule realBuiltinSem namedInds j r) → satisfies j active
 
 /-- **The CEGAR loop decides satisfiability with the lazy rules under the official semantics**,
-    when its ontologies are real-free (`realGate` checks the active axioms each round) and the
-    lazy rules are real-safe. A model of the normalized problem in which every ground instance
+    when its gate gives the condition of the rule bridge (`realRulesOk`) each round. A model of the normalized problem in which every ground instance
     holds gives a `datatypeMap` model with the rules, carried to `realDatatypeMap` by
-    `satisfiableWithRules_real_iff_builtins`. A refutation refutes the base ontology with the
+    `satisfiableWithRules_real_iff_ok`. A refutation refutes the base ontology with the
     rules, since the active axioms are consequences of them (`encodeViolated_sound`). -/
 theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules : List SWRLRule}
-    {gate : Ontology → Bool} (hgate : ∀ x, gate x = true → x.realFree = true)
-    (hbase : baseOnt.realFree = true) (hlazy : rulesRealSafeBuiltins lazyRules = true) :
+    {gate : Ontology → Bool}
+    (hgate : ∀ x, gate x = true → realRulesOk (baseOnt ++ x) lazyRules = true) :
     ∀ (n : Nat) (active : List Axiom) {b : Bool} {w : Option FastWitness},
       CegarInv namedInds baseOnt lazyRules active →
       cegarLoop baseOnt namedInds lazyRules gate n active = some (some b, w) →
@@ -585,8 +584,7 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
     split at h
     · cases h
     rename_i hg
-    have hcur : (baseOnt ++ active).realFree = true :=
-      realFree_append hbase (hgate active (by simpa using hg))
+    have hcur := hgate active (by simpa using hg)
     split at h
     · rename_i defs p hn
       split at h
@@ -604,12 +602,12 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
               simp only [true_iff]
               have hsat := satisfiableWithRules_of_checkModel hn hchk hRules
               obtain ⟨i, assign, hs, hr⟩ :=
-                (satisfiableWithRules_real_iff_builtins namedInds hcur hlazy).mp hsat
+                (satisfiableWithRules_real_iff_ok namedInds hcur).mp hsat
               exact ⟨i, assign, fun ax hax => hs ax (List.mem_append_left _ hax), hr⟩
             · rename_i grs hne hRules
               split at h
               · cases h
-              · refine cegarLoop_sound hgate hbase hlazy n _ ?_ h
+              · refine cegarLoop_sound hgate n _ ?_ h
                 intro j hj hr
                 intro ax hax
                 rcases List.mem_append.mp hax with hax | hax
@@ -625,7 +623,7 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
               ↓reduceIte] at hc
             rintro ⟨i, assign, hs, hr⟩
             apply hc
-            refine (problemSat_iff hn).mpr ((satisfiable_real_iff hcur).mpr ?_)
+            refine (problemSat_iff hn).mpr ((satisfiable_real_iff_all _).mpr ?_)
             refine ⟨i.withAnonymous assign, satisfies_models fun ax hax => ?_⟩
             rcases List.mem_append.mp hax with hax | hax
             · exact hs ax hax
@@ -636,8 +634,7 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
             obtain ⟨rfl, -⟩ := h
             simp only [Bool.false_eq_true, false_iff]
             have hunsat : ¬ Satisfiable realDatatypeMap (baseOnt ++ active) := by
-              have := Classification.fastConsistencyCheck_sound
-                (by simp [Ontology.realFreeUnfolded, hcur]) (beq_iff_eq.mp hfc)
+              have := Classification.fastConsistencyCheck_exact (beq_iff_eq.mp hfc)
               simpa using this
             rintro ⟨i, assign, hs, hr⟩
             apply hunsat
@@ -652,8 +649,7 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
           obtain ⟨rfl, -⟩ := h
           simp only [Bool.false_eq_true, false_iff]
           have hunsat : ¬ Satisfiable realDatatypeMap (baseOnt ++ active) := by
-            have := Classification.fastConsistencyCheck_sound
-              (by simp [Ontology.realFreeUnfolded, hcur]) (beq_iff_eq.mp hfc)
+            have := Classification.fastConsistencyCheck_exact (beq_iff_eq.mp hfc)
             simpa using this
           rintro ⟨i, assign, hs, hr⟩
           apply hunsat
@@ -825,15 +821,18 @@ theorem fastCheck_chain {o : Ontology} {namedInds : List IRI} {rules : List SWRL
   exact ⟨fun ⟨ha, hR⟩ => this.mpr ⟨⟨ha, fun _ h => nomatch h⟩, hR⟩,
     fun hb => let ⟨⟨ha, _⟩, hR⟩ := this.mp hb; ⟨ha, hR⟩⟩
 
-theorem consistencyForCert_sound {x : Ontology} {b : Bool}
-    (h : consistencyForCert true x = some b) : b = true ↔ Satisfiable realDatatypeMap x := by
-  unfold consistencyForCert at h
-  split at h
-  · exact SROIQD.Termination.WiderData.decideRealOntology_iff h
-  · rename_i hc
-    have : x.realFree = true := by simpa using hc
-    exact Classification.fastConsistencyCheck_sound
-      (by simp [Ontology.realFreeUnfolded, this]) h
+theorem exactConsistency_sound {x : Ontology} {b : Bool}
+    (h : exactConsistency x = some b) : b = true ↔ Satisfiable realDatatypeMap x := by
+  unfold exactConsistency at h
+  cases hf : Classification.fastConsistencyCheck x with
+  | some b' =>
+    rw [hf] at h
+    simp only [HOrElse.hOrElse, OrElse.orElse, Option.orElse] at h
+    cases h
+    exact Classification.fastConsistencyCheck_exact hf
+  | none =>
+    rw [hf] at h
+    exact SROIQD.Termination.WiderData.decideRealOntology_iff h
 
 /-- The rewriting for `decideWithSWRLDataCegar?`: local data-variable roll-up, partition, and
     static pass on object-only rules (keeping data-variable rules in `lazyAll`). No
@@ -907,8 +906,7 @@ theorem decideWithSWRLDataCegar_sound {o : Ontology} {namedInds : List IRI}
   · rename_i hemp
     simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
     rw [List.isEmpty_iff.mp hemp, satisfiableWithRules_nil_iff]
-    exact Classification.fastConsistencyCheck_sound
-      (by simp [Ontology.realFreeUnfolded, ho]) h.1
+    exact Classification.fastConsistencyCheck_exact h.1
   · simp only [bind, Except.bind, pure, Except.pure, ho, hr, Bool.and_self, Bool.not_true,
       Bool.false_or] at h
     split at h
@@ -924,7 +922,7 @@ theorem decideWithSWRLDataCegar_sound {o : Ontology} {namedInds : List IRI}
         · rename_i hlz
           simp only [Except.ok.injEq, Prod.mk.injEq] at h
           rw [List.isEmpty_iff.mp hlz, satisfiableWithRules_nil_iff]
-          exact consistencyForCert_sound h.1
+          exact exactConsistency_sound h.1
         · split at h
           · rename_i hc
             simp only [Bool.and_eq_true] at hc
@@ -932,17 +930,17 @@ theorem decideWithSWRLDataCegar_sound {o : Ontology} {namedInds : List IRI}
             · rename_i res hcg
               simp only [Except.ok.injEq] at h
               subst h
-              exact cegarLoop_sound (fun _ h => h) hc.1 hc.2 32 [] (fun _ _ _ _ h => nomatch h) hcg
+              exact cegarLoop_sound (fun _ h => realRulesOk_of_realFree (realFree_append hc.1 h) hc.2)
+                32 [] (fun _ _ _ _ h => nomatch h) hcg
             · simp at h
           · simp at h
 
 /-- **The fast SWRL check is sound and complete for the OWL 2 semantics** on inputs the runtime
-    certifies (`real_semantics_certified`): a real-free ontology, real-safe DL-safe rules, and
-    exact concrete grounding. Every answer of `decideWithSWRLFastWitness?` decides
+    certifies (`real_semantics_certified`): any ontology with DL-safe rules whose concrete grounding
+    is exact. Every answer of `decideWithSWRLFastWitness?` decides
     satisfiability with the rules under `realDatatypeMap` and `realBuiltinSem`. -/
 theorem decideWithSWRLFastWitness_sound {o : Ontology} {namedInds : List IRI}
     {rules : List SWRLRule} {b : Bool} {w : Option FastWitness}
-    (ho : o.realFree = true) (hr : rulesRealSafeBuiltins rules = true)
     (hx : concreteGroundingExact o rules = true)
     (h : decideWithSWRLFastWitness? o namedInds rules = .ok (some b, w)) :
     b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds o rules := by
@@ -952,10 +950,9 @@ theorem decideWithSWRLFastWitness_sound {o : Ontology} {namedInds : List IRI}
     simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨hb, -⟩ := h
     rw [List.isEmpty_iff.mp hemp, satisfiableWithRules_nil_iff]
-    exact Classification.fastConsistencyCheck_sound
-      (by simp [Ontology.realFreeUnfolded, ho]) hb
-  · simp only [bind, Except.bind, pure, Except.pure, ho, hr, hx, Bool.and_self, Bool.not_true,
-      Bool.false_and, Bool.false_or, Bool.false_eq_true, ↓reduceIte] at h
+    exact Classification.fastConsistencyCheck_exact hb
+  · simp only [bind, Except.bind, pure, Except.pure, hx, Bool.not_true, Bool.false_and,
+      Bool.false_eq_true, ↓reduceIte] at h
     split at h
     · simp [throw, throwThe, MonadExceptOf.throw] at h
     · split at h
@@ -972,20 +969,16 @@ theorem decideWithSWRLFastWitness_sound {o : Ontology} {namedInds : List IRI}
           · rename_i hlz
             simp only [Except.ok.injEq, Prod.mk.injEq] at h
             rw [List.isEmpty_iff.mp hlz, satisfiableWithRules_nil_iff]
-            exact consistencyForCert_sound h.1
+            exact exactConsistency_sound h.1
           · rename_i hlz
-            cases hcg : (if ((o ++ staticAxs).realFree && rulesRealSafeBuiltins lazy) = true then
-                cegarLoop (o ++ staticAxs) namedInds lazy (fun active => active.realFree) 32 []
-              else none) with
+            cases hcg : cegarLoop (o ++ staticAxs) namedInds lazy (fun _ => rulesDataGround lazy)
+                32 [] with
             | some res =>
               rw [hcg] at h
               simp only [Except.ok.injEq] at h
               subst h
-              split at hcg
-              · rename_i hc
-                simp only [Bool.and_eq_true] at hc
-                exact cegarLoop_sound (fun _ h => h) hc.1 hc.2 32 [] (fun _ _ _ _ h => nomatch h) hcg
-              · cases hcg
+              exact cegarLoop_sound (fun _ h => by simp [realRulesOk, h]) 32 []
+                (fun _ _ _ _ h => nomatch h) hcg
             | none =>
               rw [hcg] at h
               dsimp only at h
@@ -1000,7 +993,7 @@ theorem decideWithSWRLFastWitness_sound {o : Ontology} {namedInds : List IRI}
                 split at h
                 · rename_i ruleAxs hG
                   simp only [Except.ok.injEq, Prod.mk.injEq] at h
-                  refine (consistencyForCert_sound h.1).trans ?_
+                  refine (exactConsistency_sound h.1).trans ?_
                   split at hgc
                   · split at hgc
                     · rename_i _ hc
@@ -1018,7 +1011,7 @@ theorem decideWithSWRLFastWitness_sound {o : Ontology} {namedInds : List IRI}
                 split at h
                 · rename_i ruleAxs hG
                   simp only [Except.ok.injEq, Prod.mk.injEq] at h
-                  refine (consistencyForCert_sound h.1).trans ?_
+                  refine (exactConsistency_sound h.1).trans ?_
                   rw [List.nil_append, ← satisfiableWithRules_nil_iff realBuiltinSem namedInds]
                   have := satisfiableWithRules_congr realBuiltinSem (namedInds := namedInds)
                     (o := o ++ staticAxs) (a := ruleAxs) (b := []) (R := []) (S := lazy) fun i => by
@@ -1032,7 +1025,6 @@ theorem decideWithSWRLFastWitness_sound {o : Ontology} {namedInds : List IRI}
 /-- The same for `decideWithSWRLFast?`, which drops the witness. -/
 theorem decideWithSWRLFast_sound {o : Ontology} {namedInds : List IRI}
     {rules : List SWRLRule} {b : Bool}
-    (ho : o.realFree = true) (hr : rulesRealSafeBuiltins rules = true)
     (hx : concreteGroundingExact o rules = true)
     (h : decideWithSWRLFast? o namedInds rules = .ok (some b)) :
     b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds o rules := by
@@ -1044,7 +1036,7 @@ theorem decideWithSWRLFast_sound {o : Ontology} {namedInds : List IRI}
     obtain ⟨a, w⟩ := res
     simp only [Functor.map, Except.map, Except.ok.injEq] at h
     subst h
-    exact decideWithSWRLFastWitness_sound ho hr hx hw
+    exact decideWithSWRLFastWitness_sound hx hw
 
 end Assembly
 

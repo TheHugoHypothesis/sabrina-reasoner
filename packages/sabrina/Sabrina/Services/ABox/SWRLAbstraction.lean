@@ -131,7 +131,7 @@ theorem lowerExact_eager {o : Ontology} {N : List IRI} {rules : List SWRLRule} {
     (hx : SWRL.concreteGroundingExact o rules = true) :
     LowerExact (NotGuard g?) S N o rules (SWRL.loweredOnt o guardAxs encAxs more) := by
   refine ⟨fun ax hax => by simp [SWRL.loweredOnt, hax], SWRL.lowered_sat_iff hL hx,
-    fun q hq h => ?_, fun q hq _ h => SWRL.lowered_entails_sound hL hx (fun g hg => ?_) ?_ h⟩
+    fun q hq h => ?_, fun q hq _ h => SWRL.lowered_entails_sound hL (SWRL.concreteAtomsOK_of_exact hx) (fun g hg => ?_) ?_ h⟩
   · cases hq
     case sub =>
       exact SWRL.lowered_entails_complete hL hx (SWRL.negate_named_sub _ _)
@@ -286,7 +286,7 @@ theorem lowerForServices_transfers {o : Ontology} {decls : List EntityDecl}
       have := hx.2; rw [hg] at this; simpa using this
     simp only [loweredTransfers, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
       List.isEmpty_iff] at ht
-    refine SWRL.lowered_entails_sound hL hx.1 (fun g hg => ?_) ht.2 he
+    refine SWRL.lowered_entails_sound hL (SWRL.concreteAtomsOK_of_exact hx.1) (fun g hg => ?_) ht.2 he
     have := ht.1
     rw [hg] at this
     simpa using this

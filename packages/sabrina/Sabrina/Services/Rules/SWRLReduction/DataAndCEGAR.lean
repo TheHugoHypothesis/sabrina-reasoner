@@ -1,3 +1,4 @@
+import Sabrina.Semantics.Rules.RealTransferGround
 import Sabrina.Services.Rules.SWRLReduction.DLSafeEncode
 import Sabrina.Services.Rules.SWRLReduction.DataModelCheck
 import Sabrina.Semantics.Rules.RealTransfer
@@ -772,6 +773,27 @@ theorem decideRealWithSWRL_iff {o : Ontology} {namedInds : List IRI} {rules : Li
   obtain ⟨ruleAxs, hG, hDec⟩ := h
   exact (decideRealOntology_iff hDec).trans (groundAllRules_sat_iff realBuiltinSem hG)
 
+/-- The name of an object property expression. -/
+def atomRoleIRI : ObjectProperty → IRI
+  | .named r | .inverse r => r
+
+/-- Whether `r` links `x` to `y` in a finite model, for a property other than the built-in ones. -/
+def roleEdge (m : SROIQDModel) : ObjectProperty → m.graph.World → m.graph.World → Bool
+  | .named r, x, y => m.graph.edge r x y
+  | .inverse r, x, y => m.graph.edge r y x
+
+/-- `f` at every `r`-successor of `w` and `dflt` at every other world, or `none` when `r` is a
+    built-in property or `f` is undecided at a successor. -/
+def succFlags (m : SROIQDModel) (r : ObjectProperty) (w : m.graph.World)
+    (f : m.graph.World → Option Bool) (dflt : Bool) : Option (List Bool) :=
+  if atomRoleIRI r == topObjectProperty || atomRoleIRI r == bottomObjectProperty then none
+  else m.graph.worlds.mapM fun y => if roleEdge m r w y then f y else some dflt
+
+/-- The number of `dp`-values of `w` in the range `dr`. -/
+def countValues (m : SROIQDModel) (w : m.graph.World) (dp : IRI) (dr : DataRange) : Option Nat :=
+  if dp == topDataProperty || dp == bottomDataProperty then none
+  else (DataRanges.compile dr).map fun c => ((m.dataValues dp w).filter c.holds).length
+
 /-- Evaluate an OWL 2 `ClassExpr` at world `w` in a finite `SROIQDModel`. -/
 def evalClassExprInModel (m : SROIQDModel) (w : m.graph.World) : ClassExpr → Option Bool
   | .named c =>
@@ -807,7 +829,26 @@ def evalClassExprInModel (m : SROIQDModel) (w : m.graph.World) : ClassExpr → O
   | .dataSome dp dr =>
     if dp == topDataProperty || dp == bottomDataProperty then none
     else (DataRanges.compile dr).map fun c => (m.dataValues dp w).any c.holds
-  | _ => none
+  | .dataAll dp dr =>
+    if dp == topDataProperty || dp == bottomDataProperty then none
+    else (DataRanges.compile dr).map fun c => (m.dataValues dp w).all c.holds
+  | .dataMin n dp dr => (countValues m w dp dr).map fun k => decide (n ≤ k)
+  | .dataMax n dp dr => (countValues m w dp dr).map fun k => !decide (n + 1 ≤ k)
+  | .dataExact n dp dr =>
+    (countValues m w dp dr).map fun k => decide (n ≤ k) && !decide (n + 1 ≤ k)
+  | .objectSome r c =>
+    (succFlags m r w (fun y => evalClassExprInModel m y c) false).map (·.any id)
+  | .objectAll r c =>
+    (succFlags m r w (fun y => evalClassExprInModel m y c) true).map (·.all id)
+  | .objectMin n r c =>
+    (succFlags m r w (fun y => evalClassExprInModel m y c) false).map fun bs =>
+      decide (n ≤ (bs.filter id).length)
+  | .objectMax n r c =>
+    (succFlags m r w (fun y => evalClassExprInModel m y c) false).map fun bs =>
+      !decide (n + 1 ≤ (bs.filter id).length)
+  | .objectExact n r c =>
+    (succFlags m r w (fun y => evalClassExprInModel m y c) false).map fun bs =>
+      decide (n ≤ (bs.filter id).length) && !decide (n + 1 ≤ (bs.filter id).length)
 
 /-- Evaluate whether a ground SWRL atom holds in a finite `SROIQDModel`. -/
 def evalGroundAtomInModel (m : SROIQDModel) : SWRLAtom → Option Bool
@@ -1085,7 +1126,8 @@ def problemHasRealOrBuiltIn (p : Problem) : Bool :=
     lazy rules' ground instances in it and add the encodings of the violated ones. `none` means
     the loop stopped without an answer (out of rounds, no evidence, or nothing to add).
     `realGate` is checked on `activeAxs` each round: when the input is certified for the official
-    semantics, the loop answers only while its ontology stays real-free. -/
+    semantics, the loop answers only while the condition of the transfer between the two datatype
+    maps holds. -/
 def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRLRule)
     (realGate : Ontology → Bool) : Nat → List Axiom → Option (Option Bool × Option FastWitness)
   | 0, _ => none
@@ -1129,10 +1171,10 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
       | none => fallbackUnsat ()
     | none => none
 
-/-- `fastConsistencyCheck`, except that when `cert` holds an ontology that is not real-free goes
-    to the exact `decideRealOntology?`: the fast check decides `datatypeMap`. -/
-def consistencyForCert (cert : Bool) (x : Ontology) : Option Bool :=
-  if cert && !x.realFree then decideRealOntology? x else Classification.fastConsistencyCheck x
+/-- `fastConsistencyCheck`, then the exact `owl:real` tableau `decideRealOntology?`. Both are exact
+    under the official semantics on every rule-free ontology. -/
+def exactConsistency (x : Ontology) : Option Bool :=
+  Classification.fastConsistencyCheck x <|> decideRealOntology? x
 
 /-- Fast verified CEGAR consistency solver for OWL 2 DL + DL-Safe SWRL rules:
     - Small rules (≤ 8 named individuals and compact unary/rolled-up form) are lowered directly.
@@ -1142,8 +1184,8 @@ def consistencyForCert (cert : Bool) (x : Ontology) : Option Bool :=
       completeness, and termination).
     A satisfiable verdict reached by the CEGAR loop also returns its verified model
     (`FastWitness`), which later checks can reuse.
-    `cert` is the runtime condition for answers under the official semantics (real-free input,
-    real-safe rules); under it, every `datatypeMap` step is run only on real-free ontologies. -/
+    The lazy rules of an exact grounding have no data variables, so a `datatypeMap` model of them is
+    a model under the official semantics for every ontology (`rulesDataGround`). -/
 -- Pure data-aware CEGAR consistency check for open-data-source SWRL rules: runs `cegarLoop`
 -- directly on rolled-up rules without incomplete concrete grounding.
 def decideWithSWRLDataCegar? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
@@ -1159,7 +1201,7 @@ def decideWithSWRLDataCegar? (o : Ontology) (namedInds : List IRI) (rules : List
   let lazyAll := lazyObj ++ concrete.map Prod.snd
   let baseOnt := o ++ staticAxs
   if lazyAll.isEmpty then
-    return (consistencyForCert cert baseOnt, none)
+    return (exactConsistency baseOnt, none)
   if !cert || (baseOnt.realFree && rulesRealSafeBuiltins lazyAll) then
     if let some res := cegarLoop baseOnt namedInds lazyAll
         (fun active => !cert || active.realFree) 32 [] then
@@ -1172,7 +1214,6 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
     return (Classification.fastConsistencyCheck o, none)
   if let some err := diagnoseDLSafeRules rules then
     throw err
-  let cert := o.realFree && rulesRealSafeBuiltins rules
   let rolled := rules.map fun r => (r, rollupLocalDataVars r)
   let (concrete, static) := rolled.partition (fun (_, r) => needsConcreteGrounding r)
   -- C.1 Tier 1: when concrete grounding is not exact on open data sources, try exact
@@ -1185,14 +1226,11 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
   let (staticAxs, lazyRules) ← staticPass namedInds (static.map Prod.snd) (grounded.map Prod.fst) []
   let baseOnt := o ++ staticAxs
   if lazyRules.isEmpty then
-    return (consistencyForCert cert baseOnt, none)
+    return (exactConsistency baseOnt, none)
   -- Verified lazy CEGAR loop for larger ABoxes / multi-variable rules
-  let cegar :=
-    if !cert || (baseOnt.realFree && rulesRealSafeBuiltins lazyRules) then
-      cegarLoop baseOnt namedInds lazyRules
-        (fun active => !cert || active.realFree) 32 []
-    else none
-  if let some res := cegar then return res
+  if let some res := cegarLoop baseOnt namedInds lazyRules
+      (fun _ => rulesDataGround lazyRules) 32 [] then
+    return res
   -- Fallback: guarded nominal-anchored exact encoding + fast/exact decision
   -- (guarantees completeness & termination without `ObjectOneOf(namedInds)` blowup)
   let useAuxGuard := namedInds.length > 1
@@ -1210,7 +1248,7 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
     | some g => dlSafeGuardAssertions g namedInds
     | none => []
   match groundAllRulesWithGuard namedInds guardExpr lazyRules with
-  | some ruleAxs => return (consistencyForCert cert (baseOnt ++ (guardAxs ++ ruleAxs)), none)
+  | some ruleAxs => return (exactConsistency (baseOnt ++ (guardAxs ++ ruleAxs)), none)
   | none => throw "failed to encode DL-safe SWRL rule"
 
 
@@ -1242,9 +1280,6 @@ def FastWitness.satisfies (w : FastWitness) (extra : List Axiom) : Bool :=
     w.problemOk p && checkModel p w.model
   | none => false
 
-private def objPropIRI : ObjectProperty → IRI
-  | .named r | .inverse r => r
-
 /-- Whether `s` occurs as a class or property name anywhere in `c`. -/
 private def classExprMentions (s : IRI) : ClassExpr → Bool
   | .named c => c == s
@@ -1252,14 +1287,14 @@ private def classExprMentions (s : IRI) : ClassExpr → Bool
   | .intersection a b | .union a b => classExprMentions s a || classExprMentions s b
   | .oneOf _ => false
   | .objectSome r c | .objectAll r c | .objectMin _ r c | .objectMax _ r c | .objectExact _ r c =>
-    objPropIRI r == s || classExprMentions s c
-  | .objectValue r _ | .objectSelf r => objPropIRI r == s
+    atomRoleIRI r == s || classExprMentions s c
+  | .objectValue r _ | .objectSelf r => atomRoleIRI r == s
   | .dataSome p _ | .dataAll p _ | .dataValue p _ | .dataMin _ p _ | .dataMax _ p _
   | .dataExact _ p _ => p == s
 
 private def atomMentions (s : IRI) : SWRLAtom → Bool
   | .classAtom c _ => classExprMentions s c
-  | .objectPropertyAtom r _ _ => objPropIRI r == s
+  | .objectPropertyAtom r _ _ => atomRoleIRI r == s
   | .dataPropertyAtom p _ _ => p == s
   | .dataRangeAtom .. | .sameIndividualAtom .. | .differentIndividualsAtom .. | .builtinAtom .. => false
 
@@ -1367,12 +1402,12 @@ private def patchModel (o : Ontology) (m : SROIQDModel) (closed : Sabrina.ALC.Ro
       let removed := cs.map fun d => (d, m.nomVal a)
       some (modelWithGraph m (m.graph.atoms.filter (!removed.contains ·)) m.graph.edges m.dataEdges, cs)
   | .objectAssertion r (.named a) (.named b) =>
-    if objPropIRI r == topObjectProperty || objPropIRI r == bottomObjectProperty then none
+    if atomRoleIRI r == topObjectProperty || atomRoleIRI r == bottomObjectProperty then none
     else
       let es := hierarchyEdges m closed true r a b
       some (modelWithGraph m m.graph.atoms (es ++ m.graph.edges) m.dataEdges, es.map (·.1))
   | .negativeObjectAssertion r (.named a) (.named b) =>
-    if objPropIRI r == topObjectProperty || objPropIRI r == bottomObjectProperty then none
+    if atomRoleIRI r == topObjectProperty || atomRoleIRI r == bottomObjectProperty then none
     else
       let es := hierarchyEdges m closed false r a b
       some (modelWithGraph m m.graph.atoms (m.graph.edges.filter (!es.contains ·)) m.dataEdges, es.map (·.1))
@@ -2165,6 +2200,107 @@ variable (m : SROIQDModel) (defs : Normalize.DatatypeDefs)
   (hlit : defs.lookup literalDatatype = none)
   (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none)
 
+private theorem mapM_some_eq_map {α : Type} {f : α → Option Bool} :
+    ∀ {xs : List α} {bs : List Bool}, xs.mapM f = some bs →
+      bs = xs.map (fun x => (f x).getD false) ∧ ∀ x ∈ xs, f x = some ((f x).getD false)
+  | [], bs, h => by
+    simp only [List.mapM_nil, pure, Option.some.injEq] at h
+    subst h; exact ⟨rfl, fun _ h => nomatch h⟩
+  | x :: xs, bs, h => by
+    simp only [List.mapM_cons, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+    obtain ⟨b, hb, bs', hbs, rfl⟩ := h
+    obtain ⟨h1, h2⟩ := mapM_some_eq_map hbs
+    exact ⟨by rw [List.map_cons, ← h1, hb]; rfl,
+      List.forall_mem_cons.mpr ⟨by rw [hb]; rfl, h2⟩⟩
+
+private theorem countAtLeast_iff {α : Type} (xs : List α) (hx : xs.Nodup) (test : α → Bool)
+    (P : α → Prop) (hP : ∀ x, P x ↔ x ∈ xs ∧ test x = true) (n : Nat) :
+    n ≤ (xs.filter test).length ↔ AtLeast n P := by
+  constructor
+  · intro h
+    refine ⟨(xs.filter test).take n, List.length_take_of_le h,
+      ((List.take_sublist ..).nodup (List.filter_sublist.nodup hx)), ?_⟩
+    exact fun _ hm => (hP _).mpr (List.mem_filter.mp (List.mem_of_mem_take hm))
+  · rintro ⟨ys, hlen, hy, hp⟩
+    rw [← hlen]
+    exact hy.length_le_of_subset fun a ha => List.mem_filter.mpr ((hP a).mp (hp a ha))
+
+private theorem mem_worlds (g : Sabrina.RoleChains.Graph) (y : g.World) : y ∈ g.worlds :=
+  List.mem_finRange y
+
+private theorem worlds_nodup (g : Sabrina.RoleChains.Graph) : g.worlds.Nodup :=
+  List.nodup_finRange _
+
+private theorem roleEdge_iff {r : ObjectProperty}
+    (h : (atomRoleIRI r == topObjectProperty || atomRoleIRI r == bottomObjectProperty) = false)
+    (x y : m.graph.World) :
+    roleEdge m r x y = true ↔ objectHolds (modelInterp m defs hlit hbi) r x y := by
+  simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne] at h
+  cases r <;> simp_all [roleEdge, objectHolds, atomRoleIRI]
+
+/-- What the flags of the successors say about `C` at them. -/
+private theorem succFlags_spec {r : ObjectProperty} {w : m.graph.World}
+    {f : m.graph.World → Option Bool} {dflt : Bool} {bs : List Bool} {P : m.graph.World → Prop}
+    (hf : ∀ y b, f y = some b → (b = true ↔ P y)) (h : succFlags m r w f dflt = some bs) :
+    ∃ t : m.graph.World → Bool, bs = m.graph.worlds.map t ∧
+      ∀ y, (objectHolds (modelInterp m defs hlit hbi) r w y → (t y = true ↔ P y)) ∧
+        (¬ objectHolds (modelInterp m defs hlit hbi) r w y → t y = dflt) := by
+  unfold succFlags at h
+  split at h
+  · cases h
+  rename_i hr
+  obtain ⟨h1, h2⟩ := mapM_some_eq_map h
+  refine ⟨_, h1, fun y => ?_⟩
+  have hy := h2 y (mem_worlds _ y)
+  rw [← roleEdge_iff m defs hlit hbi (Bool.eq_false_iff.mpr hr)]
+  refine ⟨fun he => ?_, fun he => ?_⟩
+  · simp only [he, ↓reduceIte] at hy ⊢
+    exact hf y _ hy
+  · simp [he]
+
+private theorem succFlags_count {r : ObjectProperty} {w : m.graph.World}
+    {f : m.graph.World → Option Bool} {bs : List Bool} {P : m.graph.World → Prop}
+    (hf : ∀ y b, f y = some b → (b = true ↔ P y)) (h : succFlags m r w f false = some bs)
+    (n : Nat) : n ≤ (bs.filter id).length ↔
+      AtLeast n (fun y => objectHolds (modelInterp m defs hlit hbi) r w y ∧ P y) := by
+  obtain ⟨t, rfl, ht⟩ := succFlags_spec m defs hlit hbi hf h
+  have hl : ((m.graph.worlds.map t).filter id).length = (m.graph.worlds.filter t).length := by
+    rw [List.filter_map, List.length_map]; rfl
+  rw [hl]
+  refine countAtLeast_iff _ (worlds_nodup _) t _ (fun y => ?_) n
+  simp only [mem_worlds, true_and]
+  by_cases he : objectHolds (modelInterp m defs hlit hbi) r w y
+  · simp only [he, true_and]; exact ((ht y).1 he).symm
+  · simp [he, (ht y).2 he]
+
+private theorem countValues_iff {w : m.graph.World} {dp : IRI} {dr : DataRange} {k : Nat}
+    (h : countValues m w dp dr = some k) (n : Nat) : n ≤ k ↔
+      AtLeast n (fun y => (modelInterp m defs hlit hbi).dataProperties dp w y ∧
+        dataHolds (modelInterp m defs hlit hbi) y dr) := by
+  unfold countValues at h
+  split at h
+  · cases h
+  rename_i h0
+  obtain ⟨comp, -, rfl⟩ := Option.map_eq_some_iff.mp h
+  have ⟨h1, h2⟩ : dp ≠ topDataProperty ∧ dp ≠ bottomDataProperty := by
+    simpa [Bool.or_eq_true, beq_iff_eq, not_or] using h0
+  have hinj : ∀ a b : Value, some a = some b → a = b := fun _ _ h => Option.some.inj h
+  have hl : ((m.dataValues dp w).filter comp.holds).length =
+      (((m.dataValues dp w).map some).filter fun y => y.any comp.holds).length := by
+    rw [List.filter_map, List.length_map]; rfl
+  rw [hl]
+  have hnd : ((m.dataValues dp w).map some).Nodup :=
+    List.pairwise_map.mpr ((nodup_eraseDups_list _).imp fun hne he => hne (hinj _ _ he))
+  refine countAtLeast_iff _ hnd _ _ (fun y => ?_) n
+  simp only [List.mem_map, mem_dataValues_iff']
+  constructor
+  · rintro ⟨hp, hd⟩
+    obtain ⟨v, rfl, hedge⟩ : ∃ v, y = some v ∧ m.hasDataEdge dp w v = true := by
+      simpa [h1, h2] using hp
+    exact ⟨⟨v, hedge, rfl⟩, (comp.holds_iff (modelInterp m defs hlit hbi) v).mpr hd⟩
+  · rintro ⟨⟨v, hedge, rfl⟩, hc⟩
+    exact ⟨by simpa [h1, h2] using hedge, (comp.holds_iff (modelInterp m defs hlit hbi) v).mp hc⟩
+
 private theorem evalClassExprInModel_sound :
     ∀ (c : ClassExpr) (w : m.graph.World) (b : Bool), evalClassExprInModel m w c = some b →
       (b = true ↔ classHolds (modelInterp m defs hlit hbi) w c)
@@ -2273,10 +2409,81 @@ private theorem evalClassExprInModel_sound :
         exact ⟨some v, ⟨v, rfl, hedge⟩, (comp.holds_iff (modelInterp m defs hlit hbi) v).mp hcomp⟩
       · rintro ⟨y, ⟨v, rfl, hedge⟩, hdata⟩
         exact ⟨v, hedge, (comp.holds_iff (modelInterp m defs hlit hbi) v).mpr hdata⟩
-  | .objectSome .., _, _, h | .objectAll .., _, _, h | .objectMin .., _, _, h
-  | .objectMax .., _, _, h | .objectExact .., _, _, h | .dataAll .., _, _, h
-  | .dataMin .., _, _, h | .dataMax .., _, _, h | .dataExact .., _, _, h => by
-    simp [evalClassExprInModel] at h
+  | .dataAll dp dr, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    by_cases h0 : (dp == topDataProperty || dp == bottomDataProperty) = true
+    · simp [h0] at h
+    · simp only [h0, Bool.false_eq_true, ↓reduceIte] at h
+      obtain ⟨comp, _, rfl⟩ := Option.map_eq_some_iff.mp h
+      have ⟨h1, h2⟩ : dp ≠ topDataProperty ∧ dp ≠ bottomDataProperty := by
+        simpa [Bool.or_eq_true, beq_iff_eq, not_or] using h0
+      simp only [classHolds, List.all_eq_true, mem_dataValues_iff', h1, h2, ↓reduceIte]
+      constructor
+      · rintro hall y ⟨v, rfl, hedge⟩
+        exact (comp.holds_iff (modelInterp m defs hlit hbi) v).mp (hall v hedge)
+      · intro hall v hedge
+        exact (comp.holds_iff (modelInterp m defs hlit hbi) v).mpr (hall _ ⟨v, rfl, hedge⟩)
+  | .dataMin n dp dr, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    obtain ⟨k, hk, rfl⟩ := Option.map_eq_some_iff.mp h
+    simp only [decide_eq_true_eq, classHolds]
+    exact countValues_iff m defs hlit hbi hk n
+  | .dataMax n dp dr, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    obtain ⟨k, hk, rfl⟩ := Option.map_eq_some_iff.mp h
+    simp only [Bool.not_eq_true', decide_eq_false_iff_not, classHolds]
+    exact not_congr (countValues_iff m defs hlit hbi hk (n + 1))
+  | .dataExact n dp dr, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    obtain ⟨k, hk, rfl⟩ := Option.map_eq_some_iff.mp h
+    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, decide_eq_true_eq,
+      classHolds]
+    exact and_congr (countValues_iff m defs hlit hbi hk n)
+      (not_congr (countValues_iff m defs hlit hbi hk (n + 1)))
+  | .objectSome r c, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    obtain ⟨bs, hbs, rfl⟩ := Option.map_eq_some_iff.mp h
+    obtain ⟨t, rfl, ht⟩ := succFlags_spec m defs hlit hbi
+      (fun y b hb => evalClassExprInModel_sound c y b hb) hbs
+    simp only [List.any_map, List.any_eq_true, Function.comp, id, classHolds]
+    constructor
+    · rintro ⟨y, -, hy⟩
+      by_cases he : objectHolds (modelInterp m defs hlit hbi) r w y
+      · exact ⟨y, he, ((ht y).1 he).mp hy⟩
+      · rw [(ht y).2 he] at hy; cases hy
+    · rintro ⟨y, he, hy⟩
+      exact ⟨y, mem_worlds _ y, ((ht y).1 he).mpr hy⟩
+  | .objectAll r c, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    obtain ⟨bs, hbs, rfl⟩ := Option.map_eq_some_iff.mp h
+    obtain ⟨t, rfl, ht⟩ := succFlags_spec m defs hlit hbi
+      (fun y b hb => evalClassExprInModel_sound c y b hb) hbs
+    simp only [List.all_map, List.all_eq_true, Function.comp, id, classHolds]
+    constructor
+    · exact fun hall y he => ((ht y).1 he).mp (hall y (mem_worlds _ y))
+    · intro hall y _
+      by_cases he : objectHolds (modelInterp m defs hlit hbi) r w y
+      · exact ((ht y).1 he).mpr (hall y he)
+      · exact (ht y).2 he
+  | .objectMin n r c, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    obtain ⟨bs, hbs, rfl⟩ := Option.map_eq_some_iff.mp h
+    simp only [decide_eq_true_eq, classHolds]
+    exact succFlags_count m defs hlit hbi (fun y b hb => evalClassExprInModel_sound c y b hb) hbs n
+  | .objectMax n r c, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    obtain ⟨bs, hbs, rfl⟩ := Option.map_eq_some_iff.mp h
+    simp only [Bool.not_eq_true', decide_eq_false_iff_not, classHolds]
+    exact not_congr (succFlags_count m defs hlit hbi
+      (fun y b hb => evalClassExprInModel_sound c y b hb) hbs (n + 1))
+  | .objectExact n r c, w, b, h => by
+    simp only [evalClassExprInModel] at h
+    obtain ⟨bs, hbs, rfl⟩ := Option.map_eq_some_iff.mp h
+    have hc := succFlags_count m defs hlit hbi
+      (fun y b hb => evalClassExprInModel_sound c y b hb) hbs
+    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, decide_eq_true_eq,
+      classHolds]
+    exact and_congr (hc n) (not_congr (hc (n + 1)))
 
 private theorem evalGroundAtomInModel_sound (bSem : BuiltinSemantics datatypeMap)
     (σI : IRI → (modelInterp m defs hlit hbi).Object) (σD : IRI → (modelInterp m defs hlit hbi).Data) :
@@ -2969,6 +3176,40 @@ private theorem dataValues_patched {s : IRI} (hs : s ∉ changed) (x : m.graph.W
     have hbe : (e.1 == s) = false := by simpa using hne
     simp [hbe]
 
+include hE in
+private theorem roleEdge_patched {r : ObjectProperty} (hr : atomRoleIRI r ∉ changed)
+    (x y : m.graph.World) :
+    roleEdge (modelWithGraph m atoms edges dataEdges) r x y = roleEdge m r x y := by
+  cases r <;> exact edge_patched hE hr _ _
+
+include hE in
+private theorem succFlags_patched {r : ObjectProperty} (hr : atomRoleIRI r ∉ changed)
+    (w : m.graph.World) {f g : m.graph.World → Option Bool} (hfg : ∀ y, f y = g y) (d : Bool) :
+    succFlags (modelWithGraph m atoms edges dataEdges) r w f d = succFlags m r w g d := by
+  obtain rfl : f = g := funext hfg
+  have he : roleEdge (modelWithGraph m atoms edges dataEdges) r w = roleEdge m r w :=
+    funext (roleEdge_patched hE hr w)
+  unfold succFlags
+  split
+  · rfl
+  · exact congrArg (fun e : m.graph.World → Bool =>
+      m.graph.worlds.mapM fun y => if e y then f y else some d) he
+
+include hD in
+private theorem countValues_patched {dp : IRI} (hdp : dp ∉ changed) (w : m.graph.World)
+    (dr : DataRange) :
+    countValues (modelWithGraph m atoms edges dataEdges) w dp dr = countValues m w dp dr := by
+  simp only [countValues, dataValues_patched hD hdp]
+
+private theorem notMem_restriction {changed : List IRI} {r : ObjectProperty} {c : ClassExpr}
+    (h : ∀ t ∈ changed, (atomRoleIRI r == t || classExprMentions t c) = false) :
+    atomRoleIRI r ∉ changed ∧ ∀ t ∈ changed, classExprMentions t c = false :=
+  ⟨fun hc => by have := h _ hc; simp at this, fun t ht => (Bool.or_eq_false_iff.mp (h t ht)).2⟩
+
+private theorem notMem_data {changed : List IRI} {dp : IRI}
+    (h : ∀ t ∈ changed, (dp == t) = false) : dp ∉ changed := fun hc => by
+  have := h _ hc; simp at this
+
 private theorem notMem_named {changed : List IRI} {c : IRI}
     (h : ∀ t ∈ changed, classExprMentions t (.named c) = false) : c ∉ changed := by
   intro hc; have := h c hc; simp [classExprMentions] at this
@@ -2999,19 +3240,19 @@ private theorem evalClassExprInModel_patched :
   | .oneOf _, _, _ => rfl
   | .objectValue (.named r) ind, w, h => by
     have hr : r ∉ changed := by
-      intro hm; have := h r hm; simp [classExprMentions, objPropIRI] at this
+      intro hm; have := h r hm; simp [classExprMentions, atomRoleIRI] at this
     simp only [evalClassExprInModel, indVal_patched, edge_patched hE hr]
   | .objectValue (.inverse r) ind, w, h => by
     have hr : r ∉ changed := by
-      intro hm; have := h r hm; simp [classExprMentions, objPropIRI] at this
+      intro hm; have := h r hm; simp [classExprMentions, atomRoleIRI] at this
     simp only [evalClassExprInModel, indVal_patched, edge_patched hE hr]
   | .objectSelf (.named r), w, h => by
     have hr : r ∉ changed := by
-      intro hm; have := h r hm; simp [classExprMentions, objPropIRI] at this
+      intro hm; have := h r hm; simp [classExprMentions, atomRoleIRI] at this
     simp only [evalClassExprInModel, edge_patched hE hr]
   | .objectSelf (.inverse r), w, h => by
     have hr : r ∉ changed := by
-      intro hm; have := h r hm; simp [classExprMentions, objPropIRI] at this
+      intro hm; have := h r hm; simp [classExprMentions, atomRoleIRI] at this
     simp only [evalClassExprInModel, edge_patched hE hr]
   | .dataValue dp l, w, h => by
     have hdp : dp ∉ changed := by
@@ -3021,9 +3262,16 @@ private theorem evalClassExprInModel_patched :
     have hdp : dp ∉ changed := by
       intro hm; have := h dp hm; simp [classExprMentions] at this
     simp only [evalClassExprInModel, dataValues_patched hD hdp]
-  | .objectSome .., _, _ | .objectAll .., _, _ | .objectMin .., _, _
-  | .objectMax .., _, _ | .objectExact .., _, _ | .dataAll .., _, _
-  | .dataMin .., _, _ | .dataMax .., _, _ | .dataExact .., _, _ => rfl
+  | .objectSome r c, w, h | .objectAll r c, w, h | .objectMin _ r c, w, h
+  | .objectMax _ r c, w, h | .objectExact _ r c, w, h => by
+    obtain ⟨hr, hc⟩ := notMem_restriction h
+    simp only [evalClassExprInModel]
+    exact congrArg (Option.map _)
+      (succFlags_patched hE hr w (fun y => evalClassExprInModel_patched c y hc) _)
+  | .dataAll dp dr, w, h => by
+    simp only [evalClassExprInModel, dataValues_patched hD (notMem_data h)]
+  | .dataMin _ dp dr, w, h | .dataMax _ dp dr, w, h | .dataExact _ dp dr, w, h => by
+    simp only [evalClassExprInModel, countValues_patched hD (notMem_data h)]
 
 include hA hE hD in
 private theorem evalGroundAtomInModel_patched :
@@ -3034,11 +3282,11 @@ private theorem evalGroundAtomInModel_patched :
     exact evalClassExprInModel_patched hA hE hD c _ (fun t ht => by simpa [atomMentions] using h t ht)
   | .objectPropertyAtom (.named r) (.ind x) (.ind y), h => by
     have hr : r ∉ changed := by
-      intro hm; have := h r hm; simp [atomMentions, objPropIRI] at this
+      intro hm; have := h r hm; simp [atomMentions, atomRoleIRI] at this
     simp only [evalGroundAtomInModel, indVal_patched, edge_patched hE hr]
   | .objectPropertyAtom (.inverse r) (.ind x) (.ind y), h => by
     have hr : r ∉ changed := by
-      intro hm; have := h r hm; simp [atomMentions, objPropIRI] at this
+      intro hm; have := h r hm; simp [atomMentions, atomRoleIRI] at this
     simp only [evalGroundAtomInModel, indVal_patched, edge_patched hE hr]
   | .dataPropertyAtom dp (.ind x) (.lit l), h => by
     have hdp : dp ∉ changed := by
@@ -3074,7 +3322,7 @@ private theorem candidateIndsForVar_patched {namedInds : List IRI} {body : List 
   apply list_all_congr
   intro atom hat
   have hm : ∀ t ∈ changed, atomMentions t atom = false := fun t ht => hb t ht atom hat
-  have hrole : ∀ (r : ObjectProperty) x y, atom = .objectPropertyAtom r x y → objPropIRI r ∉ changed :=
+  have hrole : ∀ (r : ObjectProperty) x y, atom = .objectPropertyAtom r x y → atomRoleIRI r ∉ changed :=
     fun r x y he hc => by have := hm _ hc; subst he; simp [atomMentions] at this
   rcases atom with ⟨c, x⟩ | ⟨_, _⟩ | ⟨r, x, y⟩ | ⟨_, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | ⟨_, _⟩
   · cases x with
@@ -3086,10 +3334,10 @@ private theorem candidateIndsForVar_patched {namedInds : List IRI} {body : List 
   · have hr := hrole r x y rfl
     cases r with
     | named p =>
-      simp only [objPropIRI] at hr
+      simp only [atomRoleIRI] at hr
       cases x <;> cases y <;> simp only [indVal_patched, out_patched hE hr, in_patched hE hr, edge_patched hE hr]
     | inverse p =>
-      simp only [objPropIRI] at hr
+      simp only [atomRoleIRI] at hr
       cases x <;> cases y <;> simp only [indVal_patched, out_patched hE hr, in_patched hE hr, edge_patched hE hr]
   all_goals rfl
 

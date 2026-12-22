@@ -41,9 +41,12 @@ def dropSQWRLQueries (c : FunctionalSyntax.ResolvedOFNClosure) :
 def withIgnoredSQWRL (n : Nat) (fields : List (String × Json)) : List (String × Json) :=
   if n == 0 then fields else fields ++ [("ignored_sqwrl_queries", toJson n)]
 
-/-- `response` that also reports dropped SQWRL queries. -/
-def responseSQWRL (n : Nat) (verdict : String) (verified : Bool)
-    (fields : List (String × Json)) : Json :=
-  response verdict verified (withIgnoredSQWRL n fields)
+/-- `answer` that also reports dropped SQWRL queries. -/
+def answerSQWRL (n : Nat) (cl : Claim) (p : Proved cl.Holds) (fields : List (String × Json)) : Json :=
+  answer cl p (withIgnoredSQWRL n fields)
+
+/-- `decline` that also reports dropped SQWRL queries. -/
+def declineSQWRL (n : Nat) (reason : String) (fields : List (String × Json)) : Json :=
+  decline reason (withIgnoredSQWRL n fields)
 
 end Sabrina.CLI

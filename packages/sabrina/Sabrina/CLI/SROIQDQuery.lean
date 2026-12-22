@@ -10,8 +10,6 @@ import Sabrina.Logics.ALCHI.Query
 
 namespace Sabrina.CLI.SROIQDQuery
 
-open Sabrina.CLI (response)
-
 open Lean Sabrina.OWL2 Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes
 open Sabrina.ALC (OrientedRole RoleTheory InclusionVerdict roleClosure)
 
@@ -198,12 +196,6 @@ private def encodeEvidence (limits : Limits) : Evidence → Json
     Json.mkObj [("kind", toJson "refutation"), ("basis", toJson "sroiqd-tableau-v1"),
       ("depth", toJson depth), ("successors_first", toJson succFirst), ("world_limit", toJson limits.worlds)]
 
-private def verdictName : InclusionVerdict → String
-  | .entailed => "ENTAILED"
-  | .refuted => "REFUTED"
-  | .independent => "SENTENCE_INDEPENDENT"
-  | .inconsistent => "INCONSISTENT_ONTOLOGY"
-
 private def checkRoleRestrictions (p : Problem) : Option String := Id.run do
   let closed := roleClosure p.rules
   for r in p.simpleRoles do
@@ -215,63 +207,68 @@ private def checkRoleRestrictions (p : Problem) : Option String := Id.run do
   return none
 
 def run (j : Json) : UInt32 × Json := Id.run do
-  let .ok fields := j.getArr? | return (2, response "UNSUPPORTED" false
+  let .ok fields := j.getArr? | return (2, decline "UNSUPPORTED"
     [("reason", toJson "expected JSON array [\"sabrina-sroiqd-query-v1\", ontologyID, axioms, (optional query)]")])
   match fields.toList with
   | [.str _, idJson, axJson] =>
-    let .ok id := parseName idJson | return (2, response "UNSUPPORTED" false [("reason", toJson "invalid ontology ID")])
-    let .ok axArr := axJson.getArr? | return (2, response "UNSUPPORTED" false [("reason", toJson "axioms must be a JSON array")])
+    let .ok id := parseName idJson | return (2, decline "UNSUPPORTED" [("reason", toJson "invalid ontology ID")])
+    let .ok axArr := axJson.getArr? | return (2, decline "UNSUPPORTED" [("reason", toJson "axioms must be a JSON array")])
     let scope := Json.mkObj [("semantics", toJson "owl2-sroiqd"), ("id", toJson id), ("axioms", axJson)]
     let context := [("scope", scope)]
     let p ← match parseProblem axArr with
       | .ok p => pure p
-      | .error msg => return (2, response "UNSUPPORTED" false (("reason", toJson msg) :: context))
+      | .error msg => return (2, decline "UNSUPPORTED" (("reason", toJson msg) :: context))
     if let some err := checkRoleRestrictions p then
-      return (2, response "UNSUPPORTED" false (("reason", toJson err) :: context))
+      return (2, decline "UNSUPPORTED" (("reason", toJson err) :: context))
     let limits := Limits.forProblem p
-    let some ev := propose p limits | return (2, response "UNKNOWN" false
+    let some ev := propose p limits | return (2, decline "UNKNOWN"
       (("reason", toJson "SROIQ(D) search could not certify consistency within interactive limits") :: context))
-    if !checkConsistency p limits.worlds ev then
-      return (1, response "REJECTED" false (("reason", toJson "SROIQ(D) evidence failed checking") :: context))
-    let verdict := if ev.isModel then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY"
-    return (0, response verdict true (("certificate", encodeEvidence limits ev) :: context))
+    if h : checkConsistency p limits.worlds ev = true then
+      return (0, answer (.problem p ev.isModel) (.yes (by
+        have h := (checkConsistency_sound h).2
+        cases hm : ev.isModel <;> simpa [Claim.Holds, hm] using h))
+        (("certificate", encodeEvidence limits ev) :: context))
+    else
+      return (1, decline "REJECTED" (("reason", toJson "SROIQ(D) evidence failed checking") :: context))
   | [.str _, idJson, axJson, queryJson] =>
-    let .ok id := parseName idJson | return (2, response "UNSUPPORTED" false [("reason", toJson "invalid ontology ID")])
-    let .ok axArr := axJson.getArr? | return (2, response "UNSUPPORTED" false [("reason", toJson "axioms must be a JSON array")])
+    let .ok id := parseName idJson | return (2, decline "UNSUPPORTED" [("reason", toJson "invalid ontology ID")])
+    let .ok axArr := axJson.getArr? | return (2, decline "UNSUPPORTED" [("reason", toJson "axioms must be a JSON array")])
     let scope := Json.mkObj [("semantics", toJson "owl2-sroiqd"), ("id", toJson id), ("axioms", axJson)]
     let context := [("scope", scope), ("query", queryJson)]
     let p ← match parseProblem axArr with
       | .ok p => pure p
-      | .error msg => return (2, response "UNSUPPORTED" false (("reason", toJson msg) :: context))
+      | .error msg => return (2, decline "UNSUPPORTED" (("reason", toJson msg) :: context))
     let q ← match queryJson.getArr? with
       | .ok arr =>
         match arr.toList with
         | [.str "sub", s, t] =>
           match parseConcept s, parseConcept t with
           | .ok cs, .ok ct => pure (⟨cs, ct⟩ : Inclusion)
-          | .error e, _ | _, .error e => return (2, response "UNSUPPORTED" false (("reason", toJson e) :: context))
+          | .error e, _ | _, .error e => return (2, decline "UNSUPPORTED" (("reason", toJson e) :: context))
         | [.str "class-assertion", cls, a] =>
           match parseConcept cls, parseName a with
           | .ok c, .ok ind => pure (⟨.nom (.named ind) true, c⟩ : Inclusion)
-          | .error e, _ | _, .error e => return (2, response "UNSUPPORTED" false (("reason", toJson e) :: context))
-        | _ => return (2, response "UNSUPPORTED" false (("reason", toJson "query must be [\"sub\", sub, sup] or [\"class-assertion\", cls, individual]") :: context))
-      | .error e => return (2, response "UNSUPPORTED" false (("reason", toJson e) :: context))
+          | .error e, _ | _, .error e => return (2, decline "UNSUPPORTED" (("reason", toJson e) :: context))
+        | _ => return (2, decline "UNSUPPORTED" (("reason", toJson "query must be [\"sub\", sub, sup] or [\"class-assertion\", cls, individual]") :: context))
+      | .error e => return (2, decline "UNSUPPORTED" (("reason", toJson e) :: context))
     if let some err := checkRoleRestrictions (inclusionProblem p q) then
-      return (2, response "UNSUPPORTED" false (("reason", toJson err) :: context))
+      return (2, decline "UNSUPPORTED" (("reason", toJson err) :: context))
     let limits := Limits.forProblem p
     let pair := do
       let a ← propose (counterProblem p q) limits
       let b ← propose (inclusionProblem p q) limits
       return (⟨a, b⟩ : InclusionEvidence)
-    let some ev := pair | return (2, response "UNKNOWN" false
+    let some ev := pair | return (2, decline "UNKNOWN"
       (("reason", toJson "SROIQ(D) search could not produce both certificates within interactive limits") :: context))
-    if !checkInclusion p q limits.worlds ev then
-      return (1, response "REJECTED" false (("reason", toJson "SROIQ(D) inclusion evidence failed checking") :: context))
-    let cert := Json.mkObj [
-      ("counterexample", encodeEvidence limits ev.counterexample),
-      ("inclusion", encodeEvidence limits ev.inclusion)]
-    return (0, response (verdictName ev.verdict) true (("certificate", cert) :: context))
-  | _ => return (2, response "UNSUPPORTED" false
+    if h : checkInclusion p q limits.worlds ev = true then
+      let cert := Json.mkObj [
+        ("counterexample", encodeEvidence limits ev.counterexample),
+        ("inclusion", encodeEvidence limits ev.inclusion)]
+      return (0, answer (.inclusion p q ev.verdict) (.yes (checkInclusion_sound h))
+        (("certificate", cert) :: context))
+    else
+      return (1, decline "REJECTED" (("reason", toJson "SROIQ(D) inclusion evidence failed checking") :: context))
+  | _ => return (2, decline "UNSUPPORTED"
     [("reason", toJson "expected 3 or 4 elements in sabrina-sroiqd-query-v1 request")])
 
 end Sabrina.CLI.SROIQDQuery

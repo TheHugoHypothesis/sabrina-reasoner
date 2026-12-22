@@ -3,8 +3,9 @@ import Sabrina.Procedures.Classification.FastConsistencySound
 
 /-! # The runtime explainers under the official semantics
 
-`explainInconsistencyRuntime` and `explainEntailmentRuntime` call `fastConsistencyCheck` on
-sub-ontologies of the input, with the negation branches of the query added for entailments.
+`explainInconsistencyRuntime` and `explainEntailmentRuntime` call `explainCheck` on
+sub-ontologies of the input, with the negation branches of the query added for entailments. It is
+`fastConsistencyCheck`, with datatypes that lost their definition decided by `freeSolve`.
 `fastConsistencyCheck` is exact under `realDatatypeMap` on every input
 (`fastConsistencyCheck_exact`), so the generic `_on` theorems give the explanations under the
 official semantics for every ontology and query, with or without `owl:real`. -/
@@ -49,41 +50,42 @@ theorem decidesAxiomEntails_fast_sub {o x : Ontology} {q : Axiom} (ho : o.realFr
       exact ⟨List.all_eq_true.mpr (negateQueryBranches_realFree hq hbs br hbr),
         realFree_of_subset ho hx⟩)) hs) h
 
-/-- **Inconsistency explanations at runtime**: on every ontology, the verdict and every
-    justification are exact under the official semantics. -/
-theorem explainInconsistencyRuntime_sound {o : Ontology}
-    {maxJusts numWorkers : Nat} {res : UnsatExplanation}
-    (h : explainInconsistencyRuntime o maxJusts numWorkers = some res) :
-    (res.inconsistent = false → Satisfiable realDatatypeMap o) ∧
-    (res.inconsistent = true →
-      ¬ Satisfiable realDatatypeMap o ∧
-      ∀ J ∈ res.justifications, IsMinimalUnsatJustification realDatatypeMap o J) := by
-  unfold explainInconsistencyRuntime at h
-  split at h
-  · obtain ⟨h1, h2⟩ := findOneUnsatJustificationWith_sound_on
-      (fun _ hb => fastConsistencyCheck_exact hb) h
-    exact ⟨h1, fun hi => ⟨(h2 hi).1, (h2 hi).2.2⟩⟩
-  · exact findAllUnsatJustificationsParWith_sound_on
-      (fun _ hb => fastConsistencyCheck_exact hb) h
+/-- **The check of the explainers is exact** on every ontology, also where a datatype has no
+    definition. -/
+theorem explainCheck_exact {o : Ontology} {b : Bool} (h : explainCheck o = some b) :
+    b = true ↔ Satisfiable realDatatypeMap o :=
+  (freeSolve_exact (N := []) (fun _ _ hs => (fastConsistencyCheck_exact hs).trans
+    (SWRL.satisfiableWithRules_nil_iff _ _ _).symm) h).trans (SWRL.satisfiableWithRules_nil_iff _ _ _)
 
-/-- **Entailment explanations at runtime**: on every ontology and query, the verdict and every
-    justification are exact under the official semantics. -/
-theorem explainEntailmentRuntime_sound {o : Ontology} {qAx : Axiom}
-    {maxJusts numWorkers : Nat} {res : EntailmentExplanation}
-    (h : explainEntailmentRuntime o qAx maxJusts numWorkers = some res) :
-    (res.entailed = false → ¬ Entails realDatatypeMap o [qAx]) ∧
-    (res.entailed = true →
-      Entails realDatatypeMap o [qAx] ∧
-      ∀ J ∈ res.justifications, IsMinimalJustification realDatatypeMap o qAx J) := by
-  unfold explainEntailmentRuntime at h
-  split at h
-  · obtain ⟨h1, h2⟩ := findOneJustificationWith_sound_on
-      (fun _ hb => decidesAxiomEntails_fast hb) h
-    exact ⟨h1, fun hi => ⟨(h2 hi).1, (h2 hi).2.2⟩⟩
-  · exact findAllJustificationsParWith_sound_on
-      (fun _ hb => decidesAxiomEntails_fast hb) h
+theorem decidesAxiomEntails_explain {x : Ontology} {q : Axiom} {b : Bool}
+    (h : decidesAxiomEntails explainCheck x q = some b) :
+    b = true ↔ Entails realDatatypeMap x [q] :=
+  decidesAxiomEntails_iff_on (fun _ _ _ _ hs => explainCheck_exact hs) h
 
-#print axioms explainInconsistencyRuntime_sound
-#print axioms explainEntailmentRuntime_sound
+/-- **Inconsistency explanations at runtime**, on every ontology and under the official semantics:
+    the verdict is exact, every listed set is a justification, none is listed twice, an answer with
+    `complete = true` lists every justification, and so does every answer without a limit. -/
+theorem explainInconsistencyRuntime_correct {o : Ontology} {limit : Option Nat} {numWorkers : Nat}
+    {r : Explained Axiom} (h : explainInconsistencyRuntime o limit numWorkers = some r) :
+    (r.holds = true ↔ ¬ Satisfiable realDatatypeMap o) ∧
+    (∀ J ∈ r.minimal, IsMinimalUnsatJustification realDatatypeMap o J) ∧
+    r.minimal.Pairwise (fun F G => ¬ ∀ a, a ∈ F ↔ a ∈ G) ∧
+    (r.complete = true → ∀ J, IsMinimalUnsatJustification realDatatypeMap o J →
+      ∃ F ∈ r.minimal, ∀ a, a ∈ F ↔ a ∈ J) ∧
+    (limit = none → r.complete = true) :=
+  explainInconsistencyWith_correct (fun hb => explainCheck_exact hb) h
+
+/-- **Entailment explanations at runtime**, on every ontology and query and under the official
+    semantics: as `explainInconsistencyRuntime_correct`. -/
+theorem explainEntailmentRuntime_correct {o : Ontology} {qAx : Axiom} {limit : Option Nat}
+    {numWorkers : Nat} {r : Explained Axiom}
+    (h : explainEntailmentRuntime o qAx limit numWorkers = some r) :
+    (r.holds = true ↔ Entails realDatatypeMap o [qAx]) ∧
+    (∀ J ∈ r.minimal, IsMinimalJustification realDatatypeMap o qAx J) ∧
+    r.minimal.Pairwise (fun F G => ¬ ∀ a, a ∈ F ↔ a ∈ G) ∧
+    (r.complete = true → ∀ J, IsMinimalJustification realDatatypeMap o qAx J →
+      ∃ F ∈ r.minimal, ∀ a, a ∈ F ↔ a ∈ J) ∧
+    (limit = none → r.complete = true) :=
+  explainEntailmentWith_correct (fun hb => decidesAxiomEntails_explain hb) h
 
 end Sabrina.OWL2.Justification

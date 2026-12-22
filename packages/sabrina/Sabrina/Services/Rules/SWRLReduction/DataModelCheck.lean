@@ -740,7 +740,7 @@ private theorem realFacetSpace_int_to_real {f : IRI} {b v : RealValue}
       simp only [realFacetSpace] at h
       exact absurd h.1 (by decide)
 
-private theorem tightenRealToInt_imp (j : Interpretation realDatatypeMap) :
+theorem tightenRealToInt_imp (j : Interpretation realDatatypeMap) :
     ∀ (d : DataRange) (y : j.Data), dataHolds j y (tightenRealToInt d) → dataHolds j y d
   | .datatype t, y, h => by
     simp only [tightenRealToInt] at h

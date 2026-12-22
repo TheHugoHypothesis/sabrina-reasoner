@@ -31,7 +31,8 @@ by a negative assertion). Each test type of a case is one run:
 Every run is executed once per premise syntax the case provides (functional syntax and/or
 RDF/XML), each in its own `sabrina-query` process pinned to one core with a 60 s timeout
 (`--timeout`). Entailment runs pass the conclusion ontology; anonymous individuals in it are
-existentially quantified over the whole conclusion (`Semantics/OWL2/ConclusionEntailment.lean`).
+existentially quantified over the whole conclusion (`Semantics/OWL2/ConclusionEntailment.lean`),
+and a tree of them is proved equivalent to one class assertion (`rollUpGroup?_models`).
 
 Outcomes: pass, wrong (a definite answer that contradicts the expected one), declined
 (UNSUPPORTED / UNKNOWN / parse error), timeout, crash. A positive entailment is also passed by

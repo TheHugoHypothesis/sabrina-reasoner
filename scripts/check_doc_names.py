@@ -7,7 +7,7 @@ history) and checks two kinds of span:
 - **paths** (`Services/ABox/Materialize.lean`, `scripts/check_layers.py`): the file or directory
   exists, relative to the repository root, to `packages/sabrina/`, to
   `packages/sabrina/Sabrina/`, or as the tail of some file's path;
-- **code names** (`materializeCertified_sound_complete`, `OFNQuery.inexactConsistency`,
+- **code names** (`materializeCertified_sound_complete`, `Claim.Holds`,
   `core_complete`): a span that looks like code (an underscore, a lower-to-upper case change,
   or a dotted name) must have its last component appear as a word in the source files (Lean,
   Python, C, shell, workflows). Lean's `?` / `!` suffixes are ignored.

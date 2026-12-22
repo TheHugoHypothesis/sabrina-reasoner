@@ -20,11 +20,15 @@ Second check: the transitive closure of every Kernel theorem, definitions includ
 constant from an Engines, Procedures, Strategy, Services or CLI module (the Kernel builds only on
 Semantics, Frontend and the proved Calculi).
 
+Third check: in the CLI only `Claim.lean` writes the JSON fields `verdict` and `lean_verified`
+(`Response.lean` filters them), so every printed label comes from a `Proved` claim.
+
 Limitation: definitional unfolding by `rfl`/`decide` leaves no constant behind, so it cannot be
 seen; such proofs would still have to name the engine definition in their statement.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -119,7 +123,27 @@ run_cmd do
 """
 
 
+LABEL_FIELDS = re.compile(r'"(?:verdict|lean_verified)"')
+LABEL_WRITERS = {"Claim.lean", "Response.lean"}
+
+
+def check_labels() -> list[str]:
+    """CLI lines outside the claim modules that name a label field."""
+    bad = []
+    for f in sorted((ROOT / "packages/sabrina/Sabrina/CLI").rglob("*.lean")):
+        if f.name in LABEL_WRITERS:
+            continue
+        for n, line in enumerate(f.read_text().splitlines(), 1):
+            if LABEL_FIELDS.search(line):
+                bad.append(f"LABEL {f.relative_to(ROOT)}:{n}: {line.strip()}")
+    return bad
+
+
 def main() -> int:
+    if bad := check_labels():
+        print("\n".join(bad))
+        print("FAIL: print verdicts through `Sabrina.CLI.answer` or `Sabrina.CLI.decline`")
+        return 1
     proc = subprocess.run(["lake", "env", "lean", "--stdin"], input=build_source(), cwd=ROOT,
                           text=True, capture_output=True)
     out = (proc.stdout + proc.stderr).strip()

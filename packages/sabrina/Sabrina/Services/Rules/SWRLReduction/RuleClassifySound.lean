@@ -153,13 +153,13 @@ theorem hierarchyCorrectR_of_iffs {N : List IRI} {o L : Ontology} {rules : List 
 /-! ## 2. The inconsistent-base shortcut and the bounded-successor reduction -/
 
 theorem shortcut_correct {N : List IRI} {o : Ontology} {rules : List SWRLRule} {NC : List IRI}
-    (ho : o.realFree = true) (h : Classifiers.isOntologyInconsistentBySat o = true)
+    (h : Classifiers.isOntologyInconsistentBySat o = true)
     (cls : List IRI) :
     HierarchyCorrectR N o rules NC
       { consistent := false, classes := cls, unsatisfiable := cls, subsumptions := [],
         equivalences := [], directParents := [] } := by
   refine ⟨fun _ => unsatisfiable_withRules_of_base realBuiltinSem ?_, fun hf => by cases hf⟩
-  exact fun hs => Classifiers.isOntologyInconsistentBySat_unsat h ((satisfiable_real_iff ho).mpr hs)
+  exact fun hs => Classifiers.isOntologyInconsistentBySat_unsat h ((satisfiable_real_iff_all o).mpr hs)
 
 theorem bounded_correct {N : List IRI} {o : Ontology} {rules : List SWRLRule} {NC : List IRI}
     {plan : ValueBounds.BoundedInput} {lowered : Ontology} {h : ClassHierarchy}
@@ -334,14 +334,30 @@ theorem mem_partition_snd {rules0 : List SWRLRule}
     obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hp
     exact ⟨r, hr, rfl⟩
 
+/-- The body atoms of the rules grounded concretely are covered. This part of
+    `concreteGroundingExact` is enough for the lowering to be sound. -/
+def concreteAtomsOK (rules : List SWRLRule) : Bool :=
+  ((rules.map rollupLocalDataVars).filter needsConcreteGrounding).all (·.body.all SWRLAtom.concreteOK)
+
+theorem concreteAtomsOK_of_exact {o : Ontology} {rules : List SWRLRule}
+    (hx : concreteGroundingExact o rules = true) : concreteAtomsOK rules = true := by
+  unfold concreteGroundingExact at hx
+  simp only [Bool.and_eq_true] at hx
+  exact hx.2
+
+theorem atomOK_of_atomsOK {rules0 : List SWRLRule} (hx : concreteAtomsOK rules0 = true)
+    {r : SWRLRule} (hr : r ∈ rules0) (hn : needsConcreteGrounding (rollupLocalDataVars r) = true) :
+    ∀ a ∈ (rollupLocalDataVars r).body, AtomOK a := by
+  unfold concreteAtomsOK at hx
+  simp only [List.all_eq_true] at hx
+  intro a ha
+  exact atomOK_of_concreteOK (hx _ (List.mem_filter.mpr ⟨List.mem_map_of_mem hr, hn⟩) a ha)
+
 theorem atomOK_of_exact {o : Ontology} {rules0 : List SWRLRule}
     (hx : concreteGroundingExact o rules0 = true) {r : SWRLRule} (hr : r ∈ rules0)
     (hn : needsConcreteGrounding (rollupLocalDataVars r) = true) :
-    ∀ a ∈ (rollupLocalDataVars r).body, AtomOK a := by
-  unfold concreteGroundingExact at hx
-  simp only [Bool.and_eq_true, List.all_eq_true] at hx
-  intro a ha
-  exact atomOK_of_concreteOK (hx.2 _ (List.mem_filter.mpr ⟨List.mem_map_of_mem hr, hn⟩) a ha)
+    ∀ a ∈ (rollupLocalDataVars r).body, AtomOK a :=
+  atomOK_of_atomsOK (concreteAtomsOK_of_exact hx) hr hn
 
 /-- **Soundness of a guarded lowering**: a model of `extra ++ o` with the rules gives a model of
     the lowered axioms, the guard assertions and `extra` in which the rules (so the lazy rules)
@@ -623,8 +639,7 @@ theorem satisfiable_of_sub {dm : DatatypeMap} {a b : Ontology} (h : Satisfiable 
   ⟨i, assign, fun x hx => hi x (hs x hx)⟩
 
 /-- **The eager branch**: the fast classifier on the guarded lowering gives an exact hierarchy
-    for the ontology with its rules, when the lowering is real-free and its guard is fresh (also
-    from the output classes). -/
+    for the ontology with its rules, when the guard is fresh (also from the output classes). -/
 theorem eager_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {rules : List SWRLRule} {NC : List IRI} {L : Ontology} {prov : List (Axiom × SWRLRule)}
     {guard? : Option IRI} {h : ClassHierarchy}
@@ -1030,7 +1045,7 @@ structure CegarCtx (o : Ontology) (N : List IRI) (rules : List SWRLRule) (NC : L
     LoweringOK o N (dropInertHeadObjPropRules o rules) g? guardAxs encAxs lazy more ∧
     ∀ g, g? = some g → g ∉ NC
   exact : concreteGroundingExact o (dropInertHeadObjPropRules o rules) = true
-  lazySafe : rulesRealSafeBuiltins lazy = true
+  lazyGround : rulesDataGround lazy = true
 
 theorem guardOK_ne {o : Ontology} {N : List IRI} {rules0 : List SWRLRule} {g : IRI}
     {guardAxs : List Axiom} (h : GuardOK o N rules0 (some g) guardAxs) :
@@ -1072,15 +1087,15 @@ theorem cegar_sound {o : Ontology} {N : List IRI} {rules : List SWRLRule} {NC : 
 
 /-- **CEGAR completeness**: a `datatypeMap` model of the current CEGAR ontology with `extra` in
     which the lazy rules hold gives a model of `extra ++ o` with the rules under the official
-    semantics, when the CEGAR ontology with `extra` is real-free. -/
+    semantics. -/
 theorem cegar_complete {o : Ontology} {N : List IRI} {rules : List SWRLRule} {NC : List IRI}
     {baseOnt : Ontology} {lazy : List SWRLRule} {act extra : List Axiom}
     (ctx : CegarCtx o N rules NC baseOnt lazy) (hte : TransferExtra NC extra)
-    (hrf : (baseOnt ++ act ++ extra).realFree = true)
     (h : SatisfiableWithRules datatypeMap stdBuiltinSem N (baseOnt ++ act ++ extra) lazy) :
     SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules := by
   obtain ⟨g?, guardAxs, encAxs, more, rfl, hL, -⟩ := ctx.low
-  obtain ⟨i, assign, hs, hr⟩ := (satisfiableWithRules_real_iff_builtins N hrf ctx.lazySafe).mp h
+  obtain ⟨i, assign, hs, hr⟩ := (satisfiableWithRules_real_iff_ground stdBuiltinSem
+    realBuiltinSem N ctx.lazyGround).mp h
   have hsat := lowering_complete hL ctx.exact (transferExtra_quiet _ hte) _
     (fun ax hax => hs ax (by
       simp only [List.mem_append, List.mem_map] at hax ⊢
@@ -1724,11 +1739,6 @@ theorem contains_fold_of_mem {α : Type} [BEq α] [LawfulBEq α] [Hashable α] {
       · exact .inl h
     · exact .inr (by rw [Std.HashSet.contains_insert]; simp [h])
 
-theorem subWitness_realFree {L : Ontology} (a b : IRI) (h : L.realFree = true) :
-    (L ++ [subWitness a b]).realFree = true :=
-  realFree_append h (by
-    simp [Ontology.realFree, Axiom.realFree, existsWitnessAxiom, ClassExpr.realFree])
-
 /-- An entailment of the current CEGAR ontology is an entailment with the rules. -/
 theorem entR_of_cegar {o : Ontology} {N : List IRI} {rules : List SWRLRule} {NC : List IRI}
     {baseOnt : Ontology} {lazy : List SWRLRule} {act : List Axiom} {a b : IRI}
@@ -1747,11 +1757,11 @@ theorem entR_of_cegar {o : Ontology} {N : List IRI} {rules : List SWRLRule} {NC 
 theorem notEntR_of_probe {o : Ontology} {N : List IRI} {rules : List SWRLRule} {NC : List IRI}
     {baseOnt : Ontology} {lazy : List SWRLRule} {act : List Axiom} {a b : IRI}
     (ctx : CegarCtx o N rules NC baseOnt lazy) (ha : a ∈ NC) (hb : b ∈ NC ∨ b = nothing)
-    (hrf : (baseOnt ++ act).realFree = true) (hp : ProbeSat (baseOnt ++ act) N lazy a b) :
+    (hp : ProbeSat (baseOnt ++ act) N lazy a b) :
     ¬ EntailsWithRules realDatatypeMap realBuiltinSem N o rules
       [.subClassOf (.named a) (.named b)] :=
   (counterexample_satWithRules_iff realBuiltinSem N o rules (negate_named_sub a b)).mp
-    (cegar_complete ctx (.inr ⟨a, b, rfl, ha, hb⟩) (subWitness_realFree a b hrf) hp)
+    (cegar_complete ctx (.inr ⟨a, b, rfl, ha, hb⟩) hp)
 
 theorem notSatR_of_cegar {o : Ontology} {N : List IRI} {rules : List SWRLRule} {NC : List IRI}
     {baseOnt : Ontology} {lazy : List SWRLRule} {act : List Axiom}
@@ -1782,15 +1792,11 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
   | 0, _, _, _, _, hl => by simp [cegarClassifyLoop] at hl
   | n + 1, active, h, g, hact, hl => by
     unfold cegarClassifyLoop at hl
-    simp only [Bool.true_and] at hl
-    split at hl
-    · cases hl
-    rename_i hrf
-    simp only [Bool.not_eq_true', Bool.not_eq_false] at hrf
+    dsimp only at hl
     split at hl
     · cases hl
     rename_i h0 hcl
-    have hc := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hcl
+    have hc := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.universal _) hcl
     simp only [Option.getD_some] at hc
     split at hl
     · -- inconsistent
@@ -1838,7 +1844,7 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
           · exact absurd (mem_of_contains_fold hct) hns
         refine ⟨fun hf => (by rw [hcons] at hf; cases hf), fun _ => ⟨?_, fun c => ?_, fun a b => ?_⟩⟩
         · obtain ⟨j, hs, hr, -, -⟩ := probe_verified hm0
-          have := cegar_complete ctx (.inl rfl) (extra := []) (by rw [List.append_nil]; exact hrf)
+          have := cegar_complete ctx (.inl rfl) (extra := [])
             (by rw [List.append_nil]; exact satR_of_interp j hs hr)
           simpa using this
         · rw [hunsat c]
@@ -1847,7 +1853,7 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
           · rintro ⟨hc', he⟩
             refine ⟨hc', Classical.byContradiction fun hn => ?_⟩
             have hnu : c ∉ h0.unsatisfiable := fun hu => hn ((hunsat c).mp hu).2
-            exact notEntR_of_probe ctx hc' (.inr rfl) hrf (hwit c hc' hnu).1 he
+            exact notEntR_of_probe ctx hc' (.inr rfl) (hwit c hc' hnu).1 he
         · rw [hsub a b]
           constructor
           · rintro ⟨ha, hb, he⟩; exact ⟨ha, hb, entR_of_cegar ctx hact ha (.inl hb) he⟩
@@ -1858,7 +1864,7 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
             · subst hab; exact hn (entails_sub_refl _ a)
             by_cases hau : a ∈ h0.unsatisfiable
             · exact hn (entails_sub_of_bot b ((hunsat a).mp hau).2)
-            exact notEntR_of_probe ctx ha (.inl hb) hrf ((hwit a ha hau).2 b hb hab hns) he
+            exact notEntR_of_probe ctx ha (.inl hb) ((hwit a ha hau).2 b hb hab hns) he
       · rename_i axs hver
         rw [Observability.timed_eq] at hver
         exact cegarLoop_correct ctx n _ h g
@@ -1872,7 +1878,7 @@ theorem cegarLoop_correct {o : Ontology} {N : List IRI} {rules : List SWRLRule} 
       simp only [Option.some.injEq, Prod.mk.injEq] at hl
       obtain ⟨rfl, -⟩ := hl
       refine ⟨fun _ => notSatR_of_cegar ctx hact fun hs =>
-        probe_refuted hp ((satisfiable_real_iff hrf).mpr hs), fun ht => by cases ht⟩
+        probe_refuted hp ((satisfiable_real_iff_all _).mpr hs), fun ht => by cases ht⟩
     · cases hl
 
 /-- **Lazy CEGAR classification is exact** on certified inputs, for restricted classification. -/
@@ -1903,113 +1909,25 @@ theorem classifyRulesCEGAR_correct {o : Ontology} {decls : List FunctionalSyntax
   · rename_i hemp
     rw [List.isEmpty_iff] at hemp
     subst hemp
-    split at hcl
-    · cases hcl
-    rename_i hrf
-    simp only [Bool.true_and, Bool.not_eq_true', Bool.not_eq_false] at hrf
     obtain ⟨h', hcl', hh⟩ := Option.map_eq_some_iff.mp hcl
     simp only [Prod.mk.injEq] at hh
     obtain ⟨rfl, -⟩ := hh
-    have hc := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hcl'
+    have hc := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.universal _) hcl'
     simp only [Option.getD_some] at hc
     have hact : ActOK (collectNamedIndividuals o rules (declaredInds decls)) [] [] :=
       fun _ _ _ h => nomatch h
     refine hierarchyCorrectR_of_exact (fun extra hte => ⟨fun hs => ?_, fun hs => ?_⟩) hc
     · have := cegar_sound ctx hact hte hs
       simpa using this
-    · have hrf' : (o ++ guardAxs ++ eagerAxs ++ [] ++ extra).realFree = true := by
-        rw [List.append_nil]
-        rcases hte with rfl | ⟨a, b, rfl, -, -⟩
-        · simpa using hrf
-        · exact subWitness_realFree a b hrf
-      refine cegar_complete ctx hte hrf' ?_
-      obtain ⟨i, assign, hi⟩ := (satisfiable_real_iff hrf').mpr (by simpa using hs)
-      exact ⟨i, assign, hi, fun _ h => nomatch h⟩
+    · refine cegar_complete ctx (act := []) hte ?_
+      obtain ⟨i, assign, hi⟩ := (satisfiable_real_iff_all _).mpr (by simpa using hs)
+      exact ⟨i, assign, by simpa using hi, fun _ h => nomatch h⟩
   · exact cegarLoop_correct ctx _ [] h g (fun _ _ _ h => nomatch h) hcl
 
 end Cegar
 
 
-/-! ## 6. The exact `owl:real` tableau -/
-
-section RealDecide
-
-theorem realDecide_entailed {L : Ontology} {a b : IRI} {e : Bool}
-    (h : (Termination.WiderData.decideRealOntology? (subWitness a b :: L)).map (!·) = some e) :
-    e = true ↔ Entails realDatatypeMap L [.subClassOf (.named a) (.named b)] := by
-  obtain ⟨ans, hans, rfl⟩ := Option.map_eq_some_iff.mp h
-  have h1 := Termination.WiderData.decideRealOntology_iff hans
-  have h2 := counterexample_sat_iff (dm := realDatatypeMap) L (negate_named_sub a b)
-  cases ans
-  · simp only [Bool.not_false, true_iff]
-    exact Classical.byContradiction fun hn => absurd (h1.mpr (h2.mpr hn)) (by simp)
-  · simp only [Bool.not_true, Bool.false_eq_true, false_iff]
-    exact h2.mp (h1.mp rfl)
-
-/-- **The `owl:real` tableau classification is exact.** -/
-theorem classifyByRealDecide_correct {L : Ontology} {NC : List IRI} {h : ClassHierarchy}
-    (hcl : classifyByRealDecide L NC = some h) : HierarchyCorrect realDatatypeMap L NC h := by
-  simp only [classifyByRealDecide, bind, Option.bind_eq_some_iff] at hcl
-  obtain ⟨cons, hcons, hcl⟩ := hcl
-  have hc := Termination.WiderData.decideRealOntology_iff hcons
-  split at hcl
-  · rename_i hf
-    simp only [pure, Option.some.injEq] at hcl
-    subst hcl
-    simp only [Bool.not_eq_true'] at hf
-    subst hf
-    exact ⟨fun _ hs => absurd (hc.mpr hs) (by simp), fun ht => by cases ht⟩
-  rename_i ht
-  simp only [Bool.not_eq_true', Bool.not_eq_false] at ht
-  subst ht
-  simp only [Option.bind_eq_some_iff] at hcl
-  obtain ⟨unsat, hu, hcl⟩ := hcl
-  obtain ⟨subs, hs, hcl⟩ := hcl
-  simp only [pure, Option.some.injEq] at hcl
-  subst hcl
-  obtain ⟨hu1, hu2⟩ := mem_mapM_some hu
-  obtain ⟨hs1, hs2⟩ := mem_mapM_some hs
-  refine ⟨fun hf => (by cases hf), fun _ => ⟨hc.mp rfl, fun c => ?_, fun a b => ?_⟩⟩
-  · simp only [List.mem_filterMap]
-    constructor
-    · rintro ⟨⟨c', e⟩, hm, he⟩
-      split at he
-      · rename_i het
-        cases he
-        obtain ⟨x, hx, hfx⟩ := hu2 _ hm
-        obtain ⟨e', he', hp⟩ := Option.map_eq_some_iff.mp hfx
-        simp only [Prod.mk.injEq] at hp
-        obtain ⟨rfl, rfl⟩ := hp
-        exact ⟨hx, (realDecide_entailed he').mp het⟩
-      · cases he
-    · rintro ⟨hc', he⟩
-      obtain ⟨y, hy, hfy⟩ := hu1 c hc'
-      obtain ⟨e', he', rfl⟩ := Option.map_eq_some_iff.mp hfy
-      exact ⟨_, hy, by simp [(realDecide_entailed he').mpr he]⟩
-  · simp only [List.mem_filterMap]
-    constructor
-    · rintro ⟨⟨p, e⟩, hm, he⟩
-      split at he
-      · rename_i het
-        cases he
-        obtain ⟨⟨xa, xb⟩, hx, hfx⟩ := hs2 _ hm
-        obtain ⟨e', he', hp⟩ := Option.map_eq_some_iff.mp hfx
-        simp only [Prod.mk.injEq] at hp
-        obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hp
-        simp only [List.mem_flatMap, List.mem_map] at hx
-        obtain ⟨a', ha', b', hb', hx⟩ := hx
-        cases hx
-        exact ⟨ha', hb', (realDecide_entailed he').mp het⟩
-      · cases he
-    · rintro ⟨ha, hb, he⟩
-      obtain ⟨y, hy, hfy⟩ := hs1 (a, b) (List.mem_flatMap.mpr ⟨a, ha, List.mem_map.mpr ⟨b, hb, rfl⟩⟩)
-      obtain ⟨e', he', rfl⟩ := Option.map_eq_some_iff.mp hfy
-      exact ⟨_, hy, by simp [(realDecide_entailed he').mpr he]⟩
-
-end RealDecide
-
-
-/-! ## 7. Rule-aware classification -/
+/-! ## 6. Rule-aware classification -/
 
 section Top
 
@@ -2019,15 +1937,8 @@ theorem classifyLowered_correct {L : Ontology} {NC : List IRI} {run : Unit → O
     (hcl : classifyLowered true NC L run = some h) : HierarchyCorrect realDatatypeMap L NC h :=
   hrun (Classification.RealAgree.universal L) hcl
 
-theorem classifyCert_realFree {o : Ontology} {rules : List SWRLRule}
-    (h : classifyCert o rules = true) : o.realFree = true := by
-  simp only [classifyCert, fastCert, Bool.and_eq_true] at h
-  exact h.1.1
-
 theorem classifyCert_exact {o : Ontology} {rules : List SWRLRule}
-    (h : classifyCert o rules = true) : concreteGroundingExact o rules = true := by
-  simp only [classifyCert, Bool.and_eq_true] at h
-  exact h.2
+    (h : classifyCert o rules = true) : concreteGroundingExact o rules = true := h
 
 theorem classifyEager_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {rules : List SWRLRule} {NC : List IRI} {w : Nat} {pp : Bool} {strategy : Strategy}
@@ -2094,7 +2005,7 @@ theorem classifyWithRulesAt_correct {o : Ontology} {decls : List FunctionalSynta
   split at hcl
   · simp only [Except.ok.injEq, Prod.mk.injEq] at hcl
     obtain ⟨rfl, -⟩ := hcl
-    exact shortcut_correct (classifyCert_realFree hcert) (by assumption) _
+    exact shortcut_correct (by assumption) _
   split at hcl
   · rename_i plan lowered hb
     split at hcl
@@ -2199,7 +2110,7 @@ theorem classifyWithRulesV_answer {o : Ontology}
       (h.answer (fun _ => ruleOutputClasses o decls rules) nw) :=
   (classifyWithRulesV_unrestricted_correct hcl).answer
 
-/-! ## 8. Rule-aware entailment -/
+/-! ## 7. Rule-aware entailment -/
 
 section Query
 
@@ -2382,7 +2293,7 @@ theorem entailsWithRulesClassify_sound {o : Ontology} {decls : List FunctionalSy
 end Query
 
 
-/-! ## 9. A lower bound for entailment -/
+/-! ## 8. A lower bound for entailment -/
 
 section LowerBound
 
@@ -2429,57 +2340,51 @@ theorem tboxEntails_sound {o : Ontology} {qAx : Axiom} (h : tboxEntails o qAx = 
   · rename_i a b
     dsimp only at h
     split at h
-    · rename_i hrf
-      split at h
-      · rename_i hier hc
-        simp only [Bool.and_eq_true, List.contains_iff_mem] at h
-        have hcor := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hc
-        simp only [Option.getD_some] at hcor
-        obtain ⟨-, -, hsub⟩ := hcor.2 h.1
-        have hm := ((hsub a b).mp h.2).2.2
-        have ht := (Profile.extractBotModule_entails_iff (d := realDatatypeMap) (tboxOf o)
-          [.subClassOf (.named a) (.named b)] _ (fun q hq => by
-            rw [List.mem_singleton.mp hq]; exact Profile.Sig.Subset.refl _)).mpr hm
-        exact entailsWithRules_of_entails
-          (entails_of_subset (fun ax hax => (List.mem_filter.mp hax).1) ht)
-      · exact tboxEntailsByConsistency_sound h N rules
+    · rename_i hier hc
+      simp only [Bool.and_eq_true, List.contains_iff_mem] at h
+      have hcor := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.universal _) hc
+      simp only [Option.getD_some] at hcor
+      obtain ⟨-, -, hsub⟩ := hcor.2 h.1
+      have hm := ((hsub a b).mp h.2).2.2
+      have ht := (Profile.extractBotModule_entails_iff (d := realDatatypeMap) (tboxOf o)
+        [.subClassOf (.named a) (.named b)] _ (fun q hq => by
+          rw [List.mem_singleton.mp hq]; exact Profile.Sig.Subset.refl _)).mpr hm
+      exact entailsWithRules_of_entails
+        (entails_of_subset (fun ax hax => (List.mem_filter.mp hax).1) ht)
     · exact tboxEntailsByConsistency_sound h N rules
   · rename_i a b
     dsimp only at h
     split at h
-    · rename_i hrf
-      split at h
-      · rename_i hier hc
-        simp only [Bool.and_eq_true, List.contains_iff_mem] at h
-        have hcor := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.of_realFree hrf) hc
-        simp only [Option.getD_some] at hcor
-        obtain ⟨-, -, hsub⟩ := hcor.2 h.1.1
-        have hab := ((hsub a b).mp h.1.2).2.2
-        have hba := ((hsub b a).mp h.2).2.2
-        have hm : Entails realDatatypeMap
-            (Profile.extractBotModule (tboxOf o)
-              (Profile.axiomSig (.equivalentClasses [.named a, .named b]))).1
-            [.equivalentClasses [.named a, .named b]] := by
-          intro i hmod
-          obtain ⟨assign, hs1⟩ := hab i hmod
-          obtain ⟨_, hs2⟩ := hba i hmod
-          refine ⟨assign, fun ax hax => ?_⟩
-          rw [List.mem_singleton.mp hax]
-          have h1 := hs1 _ (List.mem_singleton_self _)
-          have h2 := hs2 _ (List.mem_singleton_self _)
-          intro c1 hc1 c2 hc2 x
-          simp only [List.mem_cons, List.not_mem_nil, or_false] at hc1 hc2
-          rcases hc1 with rfl | rfl <;> rcases hc2 with rfl | rfl
-          · exact Iff.rfl
-          · exact ⟨h1 x, h2 x⟩
-          · exact ⟨h2 x, h1 x⟩
-          · exact Iff.rfl
-        have ht := (Profile.extractBotModule_entails_iff (d := realDatatypeMap) (tboxOf o)
-          [.equivalentClasses [.named a, .named b]] _ (fun q hq => by
-            rw [List.mem_singleton.mp hq]; exact Profile.Sig.Subset.refl _)).mpr hm
-        exact entailsWithRules_of_entails
-          (entails_of_subset (fun ax hax => (List.mem_filter.mp hax).1) ht)
-      · exact tboxEntailsByConsistency_sound h N rules
+    · rename_i hier hc
+      simp only [Bool.and_eq_true, List.contains_iff_mem] at h
+      have hcor := Classifiers.classifyOntologyFastRuntime_correct (Classification.RealAgree.universal _) hc
+      simp only [Option.getD_some] at hcor
+      obtain ⟨-, -, hsub⟩ := hcor.2 h.1.1
+      have hab := ((hsub a b).mp h.1.2).2.2
+      have hba := ((hsub b a).mp h.2).2.2
+      have hm : Entails realDatatypeMap
+          (Profile.extractBotModule (tboxOf o)
+            (Profile.axiomSig (.equivalentClasses [.named a, .named b]))).1
+          [.equivalentClasses [.named a, .named b]] := by
+        intro i hmod
+        obtain ⟨assign, hs1⟩ := hab i hmod
+        obtain ⟨_, hs2⟩ := hba i hmod
+        refine ⟨assign, fun ax hax => ?_⟩
+        rw [List.mem_singleton.mp hax]
+        have h1 := hs1 _ (List.mem_singleton_self _)
+        have h2 := hs2 _ (List.mem_singleton_self _)
+        intro c1 hc1 c2 hc2 x
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hc1 hc2
+        rcases hc1 with rfl | rfl <;> rcases hc2 with rfl | rfl
+        · exact Iff.rfl
+        · exact ⟨h1 x, h2 x⟩
+        · exact ⟨h2 x, h1 x⟩
+        · exact Iff.rfl
+      have ht := (Profile.extractBotModule_entails_iff (d := realDatatypeMap) (tboxOf o)
+        [.equivalentClasses [.named a, .named b]] _ (fun q hq => by
+          rw [List.mem_singleton.mp hq]; exact Profile.Sig.Subset.refl _)).mpr hm
+      exact entailsWithRules_of_entails
+        (entails_of_subset (fun ax hax => (List.mem_filter.mp hax).1) ht)
     · exact tboxEntailsByConsistency_sound h N rules
   · exact tboxEntailsByConsistency_sound h N rules
   · exact tboxEntailsByConsistency_sound h N rules

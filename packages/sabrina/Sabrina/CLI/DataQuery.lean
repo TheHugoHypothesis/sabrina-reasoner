@@ -3,8 +3,6 @@ import Sabrina.Kernel.Data.DataCertificates
 
 namespace Sabrina.CLI.DataQuery
 
-open Sabrina.CLI (response)
-
 open Lean Sabrina.OWL2 Sabrina.OWL2.DataCertificates Sabrina.OWL2.Datatypes
 
 def requestFormat := "sabrina-data-consistency-v1"
@@ -217,18 +215,16 @@ private def parseRequest (j : Json) : Except String Request := do
     | _ => throw "expected at most one certificate"
   return ⟨← name id, axioms, ← (← axioms.getArr?).toList.mapM parseAxiom, cert⟩
 
-private def report (req : Request) (cert : Certificate) : UInt32 × Json :=
-  let verdict := match cert with
-    | .model _ _ => "SATISFIABLE"
-    | _ => "INCONSISTENT_ONTOLOGY"
-  (0, response verdict true [
+private def report (req : Request) (cert : Certificate) (h : DataCertificates.Claim req.ontology cert) :
+    UInt32 × Json :=
+  (0, answer (.data req.ontology cert) (.yes h) [
     ("scope", Json.mkObj [
       ("semantics", toJson "owl2-boolean-exact-numeric-ground-data"),
       ("id", toJson req.id), ("axioms", req.source)]),
     ("certificate", encodeCertificate cert)])
 
 private def failure (verdict reason : String) : UInt32 × Json :=
-  (2, response verdict false [("reason", toJson reason)])
+  (2, decline verdict [("reason", toJson reason)])
 
 def run (j : Json) : UInt32 × Json :=
   match parseRequest j with
@@ -236,11 +232,11 @@ def run (j : Json) : UInt32 × Json :=
   | .ok req =>
     match req.certificate with
     | some cert =>
-      if check req.ontology cert then report req cert
+      if h : check req.ontology cert = true then report req cert (check_sound h)
       else failure "REJECTED_CERTIFICATE" "certificate failed against the supplied data ontology"
     | none =>
-      match solve req.ontology with
-      | .checked cert => report req cert
+      match h : solve req.ontology with
+      | .checked cert => report req cert (solve_sound h)
       | .unsupported => failure "UNSUPPORTED"
         "data axioms require ordinary data properties, supported datatypes, valid literals and supported facets"
       | .unknown => failure "UNKNOWN" "no accepted data certificate found"

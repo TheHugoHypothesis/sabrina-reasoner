@@ -1036,6 +1036,17 @@ theorem realBuiltinSem_objects_irrel (i : Interpretation realDatatypeMap)
   unfold realBuiltinSem stringFacetRelation
   rcases vs with _ | ⟨x, _ | ⟨y, _ | _⟩⟩ <;> simp
 
+/-- Built-ins do not read the extensions of datatypes. -/
+theorem realBuiltinSem_datatypes_irrel (i : Interpretation realDatatypeMap)
+    (ts : IRI → i.Data → Prop) (hL : ∀ y, ts literalDatatype y)
+    (hA : ∀ t, realDatatypeMap.builtin t →
+      ∀ y, ts t y ↔ ∃ v, realDatatypeMap.valueSpace t v ∧ i.embedValue v = y)
+    (b : IRI) (vs : List i.Data) :
+    realBuiltinSem { i with datatypes := ts, literalDatatypeExt := hL, datatypeAgreement := hA }
+      b vs ↔ realBuiltinSem i b vs := by
+  unfold realBuiltinSem stringFacetRelation
+  rcases vs with _ | ⟨x, _ | ⟨y, _ | _⟩⟩ <;> simp
+
 /-- Built-ins read only data values: interpreting anonymous individuals changes none. -/
 theorem realBuiltinSem_withAnonymous_irrel (i : Interpretation realDatatypeMap)
     (a : String → String → i.Object) (b : IRI) (vs : List i.Data) :
@@ -1942,6 +1953,92 @@ theorem stdBuiltinSem_values_iff (i : Interpretation datatypeMap) (b : IRI) (vs 
   · intro hrel
     exact ⟨vs, rfl, hrel⟩
 
+/-! ### Arithmetic built-ins on numbers -/
+
+private theorem extractRats_map : ∀ qs : List Rat, extractRats (qs.map Value.number) = some qs
+  | [] => rfl
+  | q :: qs => by simp [extractRats, extractRats_map qs]
+
+private theorem extractRats_some : ∀ {vs : List Value} {qs : List Rat},
+    extractRats vs = some qs → vs = qs.map Value.number
+  | [], qs, h => by cases h; rfl
+  | v :: vs, qs, h => by
+    cases v with
+    | number q =>
+      obtain ⟨qs', h', rfl⟩ := Option.map_eq_some_iff.mp h
+      rw [extractRats_some h']; rfl
+    | _ => cases h
+
+theorem evalBuiltinOutput_add (q : Rat) (qs : List Rat) :
+    evalBuiltinOutput? (swrlb "add") ((q :: qs).map .number) =
+      some (.number (qs.foldl (· + ·) q)) := by
+  show (match extractRats ((q :: qs).map Value.number) with
+    | some (q :: qs) => some (Value.number (qs.foldl (· + ·) q))
+    | _ => none) = _
+  rw [extractRats_map]
+
+theorem evalBuiltinOutput_multiply (q : Rat) (qs : List Rat) :
+    evalBuiltinOutput? (swrlb "multiply") ((q :: qs).map .number) =
+      some (.number (qs.foldl (· * ·) q)) := by
+  show (match extractRats ((q :: qs).map Value.number) with
+    | some (q :: qs) => some (Value.number (qs.foldl (· * ·) q))
+    | _ => none) = _
+  rw [extractRats_map]
+
+/-- Built-ins that compute a number from numbers. -/
+def arithBuiltins : List IRI :=
+  [swrlb "add", swrlb "subtract", swrlb "multiply", swrlb "divide", swrlb "unaryPlus",
+   swrlb "unaryMinus", swrlb "abs", swrlb "ceiling", swrlb "floor", swrlb "round",
+   swrlb "integerDivide", swrlb "mod"]
+
+private theorem extractInt?_some {v : Value} {n : Int} (h : extractInt? v = some n) :
+    ∃ q, v = .number q := by
+  cases v with
+  | number q => exact ⟨q, rfl⟩
+  | _ => cases h
+
+theorem arithBuiltin_numbers {b : IRI} (hb : b ∈ arithBuiltins) {ins : List Value} {out : Value}
+    (h : evalBuiltinOutput? b ins = some out) :
+    (∃ q, out = .number q) ∧ ∀ v ∈ ins, ∃ q, v = .number q := by
+  have hr : ∀ {op : Rat → List Rat → Rat}, (match extractRats ins with
+      | some (q :: qs) => some (Value.number (op q qs))
+      | _ => none) = some out → (∃ q, out = .number q) ∧ ∀ v ∈ ins, ∃ q, v = .number q := by
+    intro op h
+    split at h
+    · rename_i q qs he
+      cases h
+      refine ⟨⟨_, rfl⟩, fun v hv => ?_⟩
+      rw [extractRats_some he] at hv
+      obtain ⟨x, -, rfl⟩ := List.mem_map.mp hv
+      exact ⟨x, rfl⟩
+    · cases h
+  simp only [arithBuiltins, List.mem_cons, List.not_mem_nil, or_false] at hb
+  rcases hb with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact hr (op := fun q qs => qs.foldl (· + ·) q) h
+  · simp [evalBuiltinOutput?, swrlb] at h
+    split at h <;> first | cases h | skip
+    exact ⟨⟨_, rfl⟩, by simp⟩
+  · exact hr (op := fun q qs => qs.foldl (· * ·) q) h
+  · simp [evalBuiltinOutput?, swrlb] at h
+    split at h <;> first | cases h | skip
+    simp only [Option.ite_none_left_eq_some, Option.some.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    exact ⟨⟨_, rfl⟩, by simp⟩
+  iterate 6
+    · simp [evalBuiltinOutput?, swrlb] at h
+      split at h <;> first | cases h | skip
+      exact ⟨⟨_, rfl⟩, by simp⟩
+  iterate 2
+    · simp [evalBuiltinOutput?, swrlb] at h
+      split at h <;> first | cases h | skip
+      split at h <;> first | cases h | skip
+      rename_i h1 h2
+      obtain ⟨x, rfl⟩ := extractInt?_some h1
+      obtain ⟨y, rfl⟩ := extractInt?_some h2
+      simp only [Option.ite_none_left_eq_some, Option.some.injEq] at h
+      obtain ⟨-, rfl⟩ := h
+      exact ⟨⟨_, rfl⟩, by simp⟩
+
 variable (j : Interpretation realDatatypeMap)
 
 /-- On values of some datatype, `realBuiltinSem` is `evalBuiltinRel`. -/
@@ -2150,5 +2247,121 @@ theorem decodeBuiltinLiteral_owl {l : Literal} {v : Value}
 #print axioms realBuiltinSem_add_nat_succ_iff
 #print axioms builtinToDataRange_equal_iff
 #print axioms builtinToDataRange_notEqual_iff
+
+/-! ### Cutting a comparison at a constant
+
+`x > y` follows from `x ≥ c` and `c > y`, and from `x > c` and `c ≥ y`; likewise for the other
+three comparisons. A rule whose body compares two data variables so gives rules that compare each
+of them with a constant. -/
+
+/-- The non-strict form of an ordering built-in. -/
+def weakOrderBuiltin? (b : IRI) : Option IRI :=
+  if b == swrlb "greaterThan" || b == swrlb "greaterThanOrEqual" then
+    some (swrlb "greaterThanOrEqual")
+  else if b == swrlb "lessThan" || b == swrlb "lessThanOrEqual" then some (swrlb "lessThanOrEqual")
+  else none
+
+private def weakOrd : OrderFacet → OrderFacet
+  | .minInclusive | .minExclusive => .minInclusive
+  | .maxInclusive | .maxExclusive => .maxInclusive
+
+private theorem cutLower (k : IrrationalCut) {p q : Rat} (h : p ≤ q)
+    (hq : k.lower q) : k.lower p := by
+  by_cases he : p = q
+  · exact he ▸ hq
+  · exact k.downward (Rat.lt_of_le_of_ne h he) hq
+
+private theorem realOrdered_num_shape {ord : OrderFacet} {c : Rat} {v : RealValue}
+    (h : realOrdered ord (.inl (.number c)) v) : (∃ q, v = .inl (.number q)) ∨ ∃ k, v = .inr k := by
+  cases v with
+  | inr k => exact .inr ⟨k, rfl⟩
+  | inl v => cases v <;> simp [realOrdered] at h; exact .inl ⟨_, rfl⟩
+
+private theorem realOrdered_num_shape' {ord : OrderFacet} {c : Rat} {w : RealValue}
+    (h : realOrdered ord w (.inl (.number c))) : (∃ q, w = .inl (.number q)) ∨ ∃ k, w = .inr k := by
+  cases w with
+  | inr k => exact .inr ⟨k, rfl⟩
+  | inl v => cases v <;> simp [realOrdered] at h; exact .inl ⟨_, rfl⟩
+
+private theorem realOrdered_cut (ord : OrderFacet) (c : Rat) (w v : RealValue)
+    (h : (realOrdered ord (.inl (.number c)) v ∧ realOrdered (weakOrd ord) w (.inl (.number c))) ∨
+      (realOrdered (weakOrd ord) (.inl (.number c)) v ∧ realOrdered ord w (.inl (.number c)))) :
+    realOrdered ord w v := by
+  have hv : (∃ q, v = .inl (.number q)) ∨ ∃ k, v = .inr k := by
+    rcases h with ⟨h, -⟩ | ⟨h, -⟩ <;> exact realOrdered_num_shape h
+  have hw : (∃ q, w = .inl (.number q)) ∨ ∃ k, w = .inr k := by
+    rcases h with ⟨-, h⟩ | ⟨-, h⟩ <;> exact realOrdered_num_shape' h
+  rcases hv with ⟨q, rfl⟩ | ⟨k, rfl⟩ <;> rcases hw with ⟨p, rfl⟩ | ⟨j, rfl⟩ <;>
+    cases ord <;>
+    simp only [realOrdered, weakOrd, OrderFacet.holds, IrrationalCut.atFacet,
+      IrrationalCut.atRational, IrrationalCut.atCut] at h ⊢
+  -- rational, rational
+  · grind
+  · grind
+  · grind
+  · grind
+  -- `v` rational, `w` a cut
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> exact fun hq => h2 (cutLower j h1 hq)
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> exact cutLower j h1 h2
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    · exact fun hq => h2 (j.downward h1 hq)
+    · exact fun hq => h2 (cutLower j h1 hq)
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    · exact j.downward h1 h2
+    · exact cutLower j h1 h2
+  -- `v` a cut, `w` rational
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> exact cutLower k h2 h1
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> exact fun hq => h1 (cutLower k h2 hq)
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    · exact cutLower k h2 h1
+    · exact k.downward h2 h1
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    · exact fun hq => h1 (cutLower k h2 hq)
+    · exact fun hq => h1 (k.downward h2 hq)
+  -- two cuts
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> exact fun q hq => k.downward (j.separated hq h2) h1
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> exact fun q hq => j.downward (k.separated hq h1) h2
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> exact ⟨c, h1, h2⟩
+  · rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> exact ⟨c, h2, h1⟩
+
+/-- **A comparison holds when it holds across a rational constant.** -/
+theorem realBuiltinSem_cut (i : Interpretation realDatatypeMap) {b wk : IRI} {l : Literal}
+    {c : Rat} (hwk : weakOrderBuiltin? b = some wk) (hl : decodeLiteral l = some (.number c))
+    {x y : i.Data}
+    (h : (realBuiltinSem i b [x, i.literalValue l] ∧ realBuiltinSem i wk [i.literalValue l, y]) ∨
+      (realBuiltinSem i wk [x, i.literalValue l] ∧ realBuiltinSem i b [i.literalValue l, y])) :
+    realBuiltinSem i b [x, y] := by
+  obtain ⟨ord, hb, hw⟩ : ∃ ord, builtinOrder? b = some ord ∧
+      builtinOrder? wk = some (weakOrd ord) := by
+    unfold weakOrderBuiltin? at hwk
+    split at hwk
+    · rename_i he
+      simp only [Option.some.injEq] at hwk
+      subst hwk
+      rcases Bool.or_eq_true_iff.mp he with he | he <;> rw [beq_iff_eq.mp he]
+      · exact ⟨.minExclusive, rfl, rfl⟩
+      · exact ⟨.minInclusive, rfl, rfl⟩
+    split at hwk
+    · rename_i he
+      simp only [Option.some.injEq] at hwk
+      subst hwk
+      rcases Bool.or_eq_true_iff.mp he with he | he <;> rw [beq_iff_eq.mp he]
+      · exact ⟨.maxExclusive, rfl, rfl⟩
+      · exact ⟨.maxInclusive, rfl, rfl⟩
+    · cases hwk
+  have key : ∀ {b' : IRI} {o : OrderFacet}, builtinOrder? b' = some o → ∀ s t : i.Data,
+      (realBuiltinSem i b' [s, t] ↔
+        ∃ v bound, i.embedValue v = s ∧ i.embedValue bound = t ∧ realOrdered o bound v) := by
+    intro b' o ho s t
+    rcases builtinOrder?_cases ho with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact Iff.rfl
+  have hc := i.lexicalAgreement l (.inl (.number c)) (realLexical_of_decode hl)
+  rw [key hb] at h ⊢
+  rw [key hw, key hw, key hb] at h
+  rcases h with ⟨⟨v, d, hv, hd, h1⟩, ⟨d', w, hd', hw', h2⟩⟩ | ⟨⟨v, d, hv, hd, h1⟩, ⟨d', w, hd', hw', h2⟩⟩ <;>
+    (have e1 := i.embedValue_injective (hd.trans hc)
+     have e2 := i.embedValue_injective (hd'.trans hc)
+     subst e1 e2)
+  · exact ⟨v, w, hv, hw', realOrdered_cut ord c w v (.inl ⟨h1, h2⟩)⟩
+  · exact ⟨v, w, hv, hw', realOrdered_cut ord c w v (.inr ⟨h1, h2⟩)⟩
 
 end Sabrina.OWL2.SWRL
