@@ -203,11 +203,9 @@ theorem lowered_entails_iff {N : List IRI} {o : Ontology} {rules : List SWRLRule
     rw [List.mem_singleton.mp ha]
     simpa [dataQuietB, and_assoc] using hd
 
-/-- Exact consistency of `extra` with the axioms and rules of `S` by the model search over the rules
+/-- Exact consistency of `o` with `rules` by the model search over the rules
     (`decideWithSWRLFastWitness?`, `decideOpenRules?`), or `none`. -/
-def ruleSearchSat? (N : List IRI) (extra : Ontology) (S : List Source) : Option Bool :=
-  let o := extra ++ axiomsOf S
-  let rules := rulesOf S
+def rulesSat? (N : List IRI) (rules : List SWRLRule) (o : Ontology) : Option Bool :=
   let exact := concreteGroundingExact o rules
   if exact || openForm o rules then
     match (if exact then decideWithSWRLFastWitness? o N rules else decideOpenRules? o N rules) with
@@ -215,11 +213,10 @@ def ruleSearchSat? (N : List IRI) (extra : Ontology) (S : List Source) : Option 
     | .error _ => none
   else none
 
-theorem ruleSearchSat?_exact {N : List IRI} {extra : Ontology} {S : List Source} {b : Bool}
-    (h : ruleSearchSat? N extra S = some b) :
-    b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ axiomsOf S)
-      (rulesOf S) := by
-  unfold ruleSearchSat? at h
+theorem rulesSat?_exact {N : List IRI} {rules : List SWRLRule} {o : Ontology} {b : Bool}
+    (h : rulesSat? N rules o = some b) :
+    b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules := by
+  unfold rulesSat? at h
   dsimp only at h
   split at h
   · rename_i hc
@@ -235,14 +232,25 @@ theorem ruleSearchSat?_exact {N : List IRI} {extra : Ontology} {S : List Source}
     · cases h
   · cases h
 
+/-- Exact consistency of `extra` with the axioms and rules of `S` by the model search over the
+    rules, with datatypes that lost their definition decided by `freeSolve`; or `none`. -/
+def ruleSearchSat? (N : List IRI) (extra : Ontology) (S : List Source) : Option Bool :=
+  freeSolve (rulesSat? N (rulesOf S)) (rulesOf S) (extra ++ axiomsOf S)
+
+theorem ruleSearchSat?_exact {N : List IRI} {extra : Ontology} {S : List Source} {b : Bool}
+    (h : ruleSearchSat? N extra S = some b) :
+    b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ axiomsOf S)
+      (rulesOf S) :=
+  freeSolve_exact (fun _ _ hs => rulesSat?_exact hs) h
+
 /-- Exact inconsistency of the axioms and rules of `S`, or `none`: over the lowering where it is
     exact, else by the search over the rules. -/
 def ruleUnsat? (N : List IRI) (S : List Source) : Option Bool :=
   let o := axiomsOf S
   let rules := rulesOf S
-  if rules.isEmpty then (fastConsistencyCheck o).map (!·)
+  if rules.isEmpty then (explainCheck o).map (!·)
   else match lowerExact? N o rules with
-    | some (L, _) => (fastConsistencyCheck L).map (!·)
+    | some (L, _) => (explainCheck L).map (!·)
     | none => (ruleSearchSat? N [] S).map (!·)
 
 theorem ruleUnsat?_exact {N : List IRI} {S : List Source} {b : Bool}
@@ -256,12 +264,12 @@ theorem ruleUnsat?_exact {N : List IRI} {S : List Source} {b : Bool}
   · rename_i hemp
     obtain ⟨sat, hsat, rfl⟩ := Option.map_eq_some_iff.mp h
     rw [List.isEmpty_iff.mp hemp, satisfiableWithRules_nil_iff]
-    exact neg (fastConsistencyCheck_exact hsat)
+    exact neg (explainCheck_exact hsat)
   · split at h
     · rename_i L g? hlow
       obtain ⟨sat, hsat, rfl⟩ := Option.map_eq_some_iff.mp h
       obtain ⟨hx, guardAxs, encAxs, more, rfl, hL⟩ := lowerExact?_ok hlow
-      exact neg ((fastConsistencyCheck_exact hsat).trans (lowered_sat_iff hL hx))
+      exact neg ((explainCheck_exact hsat).trans (lowered_sat_iff hL hx))
     · obtain ⟨sat, hsat, rfl⟩ := Option.map_eq_some_iff.mp h
       have := ruleSearchSat?_exact hsat
       rw [List.nil_append] at this
@@ -272,11 +280,11 @@ theorem ruleUnsat?_exact {N : List IRI} {S : List Source} {b : Bool}
 def ruleEntails? (N : List IRI) (q : Axiom) (S : List Source) : Option Bool :=
   let o := axiomsOf S
   let rules := rulesOf S
-  if rules.isEmpty then decidesAxiomEntails fastConsistencyCheck o q
+  if rules.isEmpty then decidesAxiomEntails explainCheck o q
   else match (lowerExact? N o rules).filter fun (_, g?) =>
       transfersQuery (concreteSourceProps o rules) g? q with
     | some (L, _) =>
-      decidesAxiomEntails fastConsistencyCheck (extractBotModuleFast L (axiomSig q)).1 q
+      decidesAxiomEntails explainCheck (extractBotModuleFast L (axiomSig q)).1 q
     | none => (negateQueryAxiom q).bind fun neg => (ruleSearchSat? N [neg] S).map (!·)
 
 theorem ruleEntails?_exact {N : List IRI} {q : Axiom} {S : List Source} {b : Bool}
@@ -287,12 +295,12 @@ theorem ruleEntails?_exact {N : List IRI} {q : Axiom} {S : List Source} {b : Boo
   split at h
   · rename_i hemp
     rw [List.isEmpty_iff.mp hemp, entailsWithRules_nil_iff]
-    exact decidesAxiomEntails_fast h
+    exact decidesAxiomEntails_explain h
   · split at h
     · rename_i L g? hlow
       obtain ⟨hlow, hq⟩ := Option.filter_eq_some_iff.mp hlow
       obtain ⟨hx, guardAxs, encAxs, more, rfl, hL⟩ := lowerExact?_ok hlow
-      refine (decidesAxiomEntails_fast h).trans (Iff.trans ?_ (lowered_entails_iff hL hx hq))
+      refine (decidesAxiomEntails_explain h).trans (Iff.trans ?_ (lowered_entails_iff hL hx hq))
       exact ((extractBotModuleFast_valid _ (axiomSig q)).entails_iff fun q' hq' => by
         rw [List.mem_singleton.mp hq']; exact Sig.Subset.refl _).symm
     · obtain ⟨neg, hneg, h⟩ := Option.bind_eq_some_iff.mp h

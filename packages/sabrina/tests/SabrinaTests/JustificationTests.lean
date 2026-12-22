@@ -176,4 +176,55 @@ private def nestedClashOnt : Ontology := [
   | some r => r.holds && r.complete && r.minimal == [[.ax (.subObjectProperty (.named "ex:r") (.named "ex:s"))]]
   | none => false
 
+-- 12. Datatype definitions: the sets list a definition exactly when they need it. The search also
+--     decides the axioms without it, where the datatype is any set of values
+private def intLit (n : Int) : Literal := ⟨toString n, Datatypes.xsd "integer"⟩
+private def teenDef : Axiom := .datatypeDefinition "ex:Teen"
+  (.restriction (Datatypes.xsd "integer") [⟨Datatypes.xsd "minInclusive", intLit 13⟩,
+    ⟨Datatypes.xsd "maxInclusive", intLit 19⟩])
+private def teenSub : Axiom :=
+  .subClassOf (.dataSome "ex:age" (.datatype "ex:Teen")) (.named "ex:Minor")
+private def minorA : Axiom := .classAssertion (.named "ex:Minor") (.named "ex:a")
+private def ageA (n : Int) : Axiom := .dataAssertion "ex:age" (.named "ex:a") (intLit n)
+private def someTeenA : Axiom :=
+  .classAssertion (.dataSome "ex:age" (.datatype "ex:Teen")) (.named "ex:a")
+
+#guard
+  match explainEntailmentRuntime [teenDef, teenSub, ageA 15, someTeenA] minorA none,
+        explainEntailmentRuntime [teenDef, teenSub, ageA 25] minorA none with
+  | some r, some r' => r.holds && r.complete && r.minimal.length == 2 &&
+      r.minimal.any (fun J => J.length == 3 && J.contains teenDef) &&
+      r.minimal.any (fun J => J.length == 2 && !J.contains teenDef) && !r'.holds
+  | _, _ => false
+
+-- 13. A clash of a datatype with its complement needs no definition of it: with one value given
+--     (cases on the literals), and on a functional property
+#guard
+  let o : Ontology := [teenDef, .dataPropertyRange "ex:p" (.datatype "ex:Teen"),
+    .dataPropertyRange "ex:q" (.complement (.datatype "ex:Teen")),
+    .dataAssertion "ex:p" (.named "ex:a") (intLit 15),
+    .dataAssertion "ex:q" (.named "ex:a") (intLit 15)]
+  match explainInconsistencyRuntime o none with
+  | some r => r.holds && r.complete && r.minimal.length == 2 &&
+      r.minimal.any (!·.contains teenDef)
+  | none => false
+
+#guard
+  let o : Ontology := [teenDef, .functionalDataProperty "ex:age", someTeenA,
+    .classAssertion (.dataSome "ex:age" (.complement (.datatype "ex:Teen"))) (.named "ex:a")]
+  match explainInconsistencyRuntime o none with
+  | some r => r.holds && r.complete && r.minimal.length == 1 && r.minimal.all (!·.contains teenDef)
+  | none => false
+
+-- 14. The same with rules: a definition used by an axiom, and one used by a rule atom
+private def minorRule : SWRL.SWRLRule := {
+  body := [.classAtom (.named "ex:Minor") (.var "x")]
+  head := [.classAtom (.named "ex:Q") (.var "x")] }
+
+#guard
+  match explainRuleEntailment [teenDef, teenSub, ageA 15] [] [minorRule]
+      (.classAssertion (.named "ex:Q") (.named "ex:a")) none with
+  | some r => r.holds && r.complete && r.minimal.length == 1 && r.minimal.all (·.length == 4)
+  | none => false
+
 end SabrinaTests.JustificationTests

@@ -1277,7 +1277,7 @@ private theorem expandRange_restriction (defs : DatatypeDefs) (n : Nat) (t : IRI
     expandRange defs n (.restriction t fs) = .restriction t fs := by
   induction n with | zero => rfl | succ k ih => exact ih
 
-private theorem expandRange_none (defs : DatatypeDefs) (n : Nat) {d : IRI} (h : defs.lookup d = none) :
+theorem expandRange_none (defs : DatatypeDefs) (n : Nat) {d : IRI} (h : defs.lookup d = none) :
     expandRange defs n (.datatype d) = .datatype d := by
   induction n with
   | zero => rfl
@@ -2339,7 +2339,7 @@ private theorem unfoldAxiom_fwd_iff {i : Interpretation dm} {defs : DatatypeDefs
     exact (unfoldClassExpr_fwd hdefs hc _).mp hax'
   | _ => simp [unfoldAxiom] at h; subst h; exact hax'
 
-private theorem unfoldAxiom_bwd_iff (i : Interpretation dm) {defs : DatatypeDefs}
+theorem unfoldAxiom_bwd_iff (i : Interpretation dm) {defs : DatatypeDefs}
     (hlit : defs.lookup literalDatatype = none)
     (hbi : ∀ t, dm.builtin t → defs.lookup t = none)
     {ax ax' : Axiom} (h : unfoldAxiom defs ax = some (some ax')) :

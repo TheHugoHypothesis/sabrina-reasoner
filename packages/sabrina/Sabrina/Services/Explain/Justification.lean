@@ -2,6 +2,7 @@ import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.Explain.MinimalSets
+import Sabrina.Services.Explain.FreeDatatypes
 
 /-!
 # Minimal justifications of entailments and inconsistencies
@@ -135,14 +136,18 @@ theorem explainEntailmentWith_correct {dm : DatatypeMap} {solve : Ontology → O
       rw [List.mem_singleton.mp hq]; exact Sig.Subset.refl _).mp hP
   exact ⟨hs.holds, hs.sound, hs.distinct, hs.complete, hs.unlimited⟩
 
+/-- The runtime consistency check of the explainers. A part of the input can use a datatype without
+    its definition, which `freeSolve` decides. -/
+def explainCheck (o : Ontology) : Option Bool := freeSolve Classification.fastConsistencyCheck [] o
+
 /-- The runtime inconsistency explainer. -/
 def explainInconsistencyRuntime (o : Ontology) (limit : Option Nat := some 5)
     (numWorkers : Nat := 8) : Option (Explained Axiom) :=
-  explainInconsistencyWith Classification.fastConsistencyCheck o limit numWorkers
+  explainInconsistencyWith explainCheck o limit numWorkers
 
 /-- The runtime entailment explainer. -/
 def explainEntailmentRuntime (o : Ontology) (qAx : Axiom) (limit : Option Nat := some 5)
     (numWorkers : Nat := 8) : Option (Explained Axiom) :=
-  explainEntailmentWith Classification.fastConsistencyCheck o qAx limit numWorkers
+  explainEntailmentWith explainCheck o qAx limit numWorkers
 
 end Sabrina.OWL2.Justification
