@@ -114,7 +114,7 @@ inductive HStep where
   | roleSub (u w ρ s : Nat)
   | roleInv (u w ρ : Nat)
   | roleChain (nodes : Array Nat) (roles : Array Nat) (chainIdx : Nat)
-  | existsElim (u j : Nat)
+  | existsElim (u j wStart : Nat)
   | allElim (u w j ρ : Nat)
   | nomMerge (u w j : Nat)
   | introNom (a : Individual) (j : Nat)
@@ -125,11 +125,40 @@ inductive HStep where
   | dataImpliesStep (u j k : Nat)
   deriving Inhabited
 
-/-- Structural steps allocate or merge nodes in `RBranch`, so dropping them would shift
-    subsequent node IDs. -/
-def HStep.isStructural : HStep → Bool
-  | .existsElim .. | .nomMerge .. | .introNom .. => true
-  | _ => false
+/-- Highest node ID referenced anywhere in an `IntRefute` proof tree. -/
+partial def intRefuteMaxNode : IntRefute → Nat
+  | .clashBot u _ | .clashDual u _ _ | .clashSat u _ | .clashNeqSelf u
+  | .clashIrref u _ | .clashSelfNeg u _ _ | .clashDiffInd u _ | .clashData u _ => u
+  | .clashAsym u w _ | .clashDisj u w _ | .clashNegObj u w _ => max u w
+  | .satTransfer u _ _ nxt | .addTop u _ nxt | .told u _ nxt
+  | .conjElim u _ nxt | .conjIntro u _ _ _ nxt | .disjIntro u _ _ _ nxt
+  | .selfIntro u _ _ nxt | .selfElim u _ _ nxt | .reflexiveEdge u _ nxt
+  | .existsElim u _ nxt | .aboxClass u _ nxt | .aboxSame u _ nxt
+  | .aboxData u _ _ nxt | .dataImpliesStep u _ _ nxt =>
+    max u (intRefuteMaxNode nxt)
+  | .introNom _ _ nxt => intRefuteMaxNode nxt
+  | .existIntro u w _ _ _ nxt | .roleSub u w _ _ nxt | .roleInv u w _ nxt
+  | .allElim u w _ _ nxt | .nomMerge u w _ nxt | .aboxObj u w _ nxt =>
+    max (max u w) (intRefuteMaxNode nxt)
+  | .roleChain ns _ _ nxt =>
+    ns.foldl max (intRefuteMaxNode nxt)
+  | .disjElim u _ l r | .choose u _ _ l r =>
+    max u (max (intRefuteMaxNode l) (intRefuteMaxNode r))
+  | .maxMerge u _ ws _ brs =>
+    let m1 := ws.foldl max u
+    brs.foldl (init := m1) fun acc (wa, wb, pf) =>
+      max acc (max (max wa wb) (intRefuteMaxNode pf))
+
+/-- Highest node ID referenced by a single `HStep`. -/
+def HStep.maxNode : HStep → Nat
+  | .satTransfer u .. | .addTop u .. | .told u .. | .conjElim u ..
+  | .conjIntro u .. | .disjIntro u .. | .selfIntro u .. | .selfElim u ..
+  | .reflexiveEdge u .. | .existsElim u .. | .aboxClass u .. | .aboxSame u ..
+  | .aboxData u .. | .dataImpliesStep u .. => u
+  | .existIntro u w .. | .roleSub u w .. | .roleInv u w ..
+  | .allElim u w .. | .nomMerge u w .. | .aboxObj u w .. => max u w
+  | .roleChain ns .. => ns.foldl max 0
+  | .introNom .. => 0
 
 /-- Wrap a single `HStep` around an `IntRefute`. -/
 def wrapOneHStep (step : HStep) (acc : IntRefute) : IntRefute :=
@@ -147,7 +176,7 @@ def wrapOneHStep (step : HStep) (acc : IntRefute) : IntRefute :=
   | .roleSub u w ρ s => .roleSub u w ρ s acc
   | .roleInv u w ρ => .roleInv u w ρ acc
   | .roleChain ns rs ci => .roleChain ns rs ci acc
-  | .existsElim u j => .existsElim u j acc
+  | .existsElim u j _ => .existsElim u j acc
   | .allElim u w j ρ => .allElim u w j ρ acc
   | .nomMerge u w j => .nomMerge u w j acc
   | .introNom a j => .introNom a j acc
@@ -161,21 +190,36 @@ def wrapOneHStep (step : HStep) (acc : IntRefute) : IntRefute :=
 def wrapHSteps (steps : Array (HStep × DepSet)) (leaf : IntRefute) : IntRefute :=
   steps.foldr (init := leaf) fun (step, _) acc => wrapOneHStep step acc
 
-/-- Proof-valid dependency-filtered wrapper: first collects `DepSet` of all structural steps
-    in `steps` (unioning into `allocDeps0`), then retains every step whose `DepSet` is a subset
-    of `clashDeps ∪ allAllocDeps`. That guarantees any prerequisite of a retained structural step
-    (e.g. `told` producing `∃ρ.f` before `existsElim`) is never dropped while non-structural
-    steps from unrelated backjumped choices are cleanly stripped. -/
+/-- Proof-valid dependency-filtered wrapper with node-liveness pruning:
+    walks `steps` right-to-left tracking `(pf, allAlloc, keepDeps, maxN)`:
+    - An `existsElim u j wStart` step is ONLY retained if `maxN ≥ wStart` (i.e. some kept step
+      or leaf references a node ID `≥ wStart`); unused existential subtrees are dropped without
+      contaminating `allAlloc`, unlocking true backjumping across unrelated existential branches!
+    - `nomMerge` / `introNom` are always retained; other linear steps are retained iff
+      `dep ⊆ keepDeps`, updating `maxN` whenever kept so every node they touch stays live. -/
 def wrapHStepsFiltered (steps : Array (HStep × DepSet)) (clashDeps allocDeps0 : DepSet)
     (leaf : IntRefute) : IntRefute × DepSet :=
-  let allAlloc := steps.foldl (init := allocDeps0) fun acc (step, dep) =>
-    if step.isStructural then DepSet.union acc dep else acc
-  let keepDeps := DepSet.union clashDeps allAlloc
-  let pf := steps.foldr (init := leaf) fun (step, dep) acc =>
-    if step.isStructural || dep.isSubsetOf keepDeps then
-      wrapOneHStep step acc
-    else
-      acc
+  let keep0 := DepSet.union clashDeps allocDeps0
+  let maxN0 := intRefuteMaxNode leaf
+  let (pf, allAlloc, _, _) := steps.foldr (init := (leaf, allocDeps0, keep0, maxN0))
+    fun (step, dep) (accPf, accAlloc, accKeep, maxN) =>
+      match step with
+      | .existsElim u j wStart =>
+        if maxN ≥ wStart then
+          let alloc' := DepSet.union accAlloc dep
+          let keep' := DepSet.union accKeep dep
+          (.existsElim u j accPf, alloc', keep', max maxN u)
+        else
+          (accPf, accAlloc, accKeep, maxN)
+      | .nomMerge .. | .introNom .. =>
+        let alloc' := DepSet.union accAlloc dep
+        let keep' := DepSet.union accKeep dep
+        (wrapOneHStep step accPf, alloc', keep', max maxN step.maxNode)
+      | _ =>
+        if dep.isSubsetOf accKeep then
+          (wrapOneHStep step accPf, accAlloc, accKeep, max maxN step.maxNode)
+        else
+          (accPf, accAlloc, accKeep, maxN)
   (pf, allAlloc)
 
 /-! ### 3. Flat Completion-Graph State (`HState`) -/
@@ -198,7 +242,7 @@ structure HState where
   negDeps : Std.HashMap (Nat × Nat) DepSet := {}
   nomCanonical : Std.HashMap Nat Nat := {}             -- nomConceptId ↦ canonical node u
   expanded : Std.HashSet (Nat × Nat) := {}             -- (u, exist/min/disj/all id) already fired
-  delegated : Std.HashMap (Nat × Nat) (Nat × Nat × Nat × Nat) := {} -- (u, existId) ↦ (ρ, f, satNodeV, uLabelCount)
+  delegated : Std.HashMap (Nat × Nat) (Nat × Nat × Nat × Nat × Nat) := {} -- (u, existId) ↦ (ρ, f, satNodeV, uLabSz, uOutSz)
   transferred : Std.HashSet (Nat × Nat) := {}          -- (u, satNode) already transferred
   clauseFired : Std.HashSet (Nat × Nat) := {}          -- (u, clauseId) already fired
   labelQ : Array (Nat × Nat) := #[]
@@ -302,7 +346,7 @@ def markExpanded (s : HState) (u j : Nat) : HState × Bool :=
   else ({ s with expanded := s.expanded.insert (u, j) }, true)
 
 def setDelegated (s : HState) (u j ρ f v : Nat) : HState :=
-  { s with delegated := s.delegated.insert (u, j) (ρ, f, v, (s.labelList.getD u #[]).size) }
+  { s with delegated := s.delegated.insert (u, j) (ρ, f, v, (s.labelList.getD u #[]).size, (s.outEdges.getD u #[]).size) }
 
 def clearDelegated (s : HState) (u j : Nat) : HState :=
   { s with delegated := s.delegated.erase (u, j) }

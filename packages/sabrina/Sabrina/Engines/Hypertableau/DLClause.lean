@@ -15,6 +15,7 @@ namespace Sabrina.OWL2.Hypertableau
 
 open Sabrina.OWL2
 open Sabrina.OWL2.SROIQD
+open Sabrina.OWL2.SROIQD.Termination
 open Sabrina.OWL2.Interned
 open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Coupled
@@ -122,6 +123,14 @@ structure ClauseBase where
   hasMaxNodes : Bool := false
   /-- True iff chain `ci` can ever trigger an `allElim`, `existIntro`, role-char clash, or another useful chain. -/
   chainUseful : Array Bool := #[]
+  /-- True iff `c.table` contains at least one datatype restriction concept. -/
+  hasDataConcepts : Bool := false
+  /-- Precomputed `dataImpliesStep` targets: `j ↦ #[k]` where `dataLower(j)` implies `k ∈ dataAnte`. -/
+  dataImpliesEdges : Array (Array Nat) := #[]
+  /-- Check node data labels `js` via `solveDataCSP`:
+      returns `none` on an exact `clashData` unsat CSP, or `some unrefuted` listing any `dataAnte`
+      IDs not yet in `uLab` that `dataOk` still requires deciding. -/
+  checkDataNode : Array Nat → Std.HashSet Nat → Option (Array Nat) := fun _ _ => some #[]
   deriving Inhabited
 
 /-! ### 2. Concept Helpers & Compilation -/
@@ -465,6 +474,40 @@ def compileClauseBase (c : CoreTBox p) (ix : CoreTBox.Index) : ClauseBase := Id.
           chainUseful := chainUseful.set! ci true
           chChanged := true
 
+  let hasDataConcepts := isDataId.any id
+  let dataAnte : Array Nat := Id.run do
+    let mut out : Array Nat := #[]
+    if hasDataConcepts then
+      for k in anteWork do
+        if k < t.concepts.size && isDataId.getD k false then
+          out := out.push k
+    return out
+  let mut dataImpliesEdges : Array (Array Nat) := Array.replicate nC #[]
+  if hasDataConcepts && !dataAnte.isEmpty then
+    for j in [0:min nC t.concepts.size] do
+      if isDataId.getD j false then
+        if let some low := dataLower (c.concept j) then
+          for k in dataAnte do
+            if k != j && dataImplies p low (c.concept k) == some true then
+              dataImpliesEdges := pushTo dataImpliesEdges j k
+  let checkDataNode : Array Nat → Std.HashSet Nat → Option (Array Nat) :=
+    if !hasDataConcepts then fun _ _ => some #[]
+    else fun js uLab =>
+      if js.isEmpty then some #[]
+      else
+        let ds := js.toList.map c.concept
+        let csp := mkSubjectsDataCSP p [(0, ds)] []
+        if !csp.isSROIQD then some #[]
+        else match solveDataCSP csp with
+          | none => none
+          | some sol =>
+            let unref := dataAnte.filter fun k =>
+              !uLab.contains k && !Verification.dataSolRefutes (c.concept k) sol &&
+              !(ds.all fun d => match dataLower d with
+                | none => true
+                | some low => dataImplies p low (c.concept k) == some false)
+            some unref
+
   return {
     numConcepts := nC
     numRoles := nR
@@ -513,6 +556,9 @@ def compileClauseBase (c : CoreTBox p) (ix : CoreTBox.Index) : ClauseBase := Id.
     hasDisjClauses
     hasMaxNodes
     chainUseful
+    hasDataConcepts
+    dataImpliesEdges
+    checkDataNode
   }
 
 end Sabrina.OWL2.Hypertableau

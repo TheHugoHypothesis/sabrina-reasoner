@@ -418,13 +418,27 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
               | some pf => return some (.critUnsat idxA pf)
               | none =>
                 -- Stage 3: modular E-HYP hypertableau (BCP-first, backjumping, anywhere blocking).
-                match hyp?.bind (fun hf => hf.trySatOrRefute c sctxSat.ix sctxSat.st sctxSat.crit sctxSat.ctx res.state #[idxA]) with
-                | some (.inl gHyp) =>
+                let hypSatCands? : Option (Nat → Array Nat) :=
+                  if sctxSat.st.rep.size == stBase.rep.size then
+                    some (fun f => baseIdx.getD f #[])
+                  else match sharedModels[0]?, sharedIdx[0]? with
+                    | some g0, some sh0 =>
+                      if sctxSat.st.rep.size == stBase.rep.size + g0.rep.size then
+                        let n0 := stBase.rep.size
+                        some (fun f => (sh0.getD f #[]).map (· + n0) ++ baseIdx.getD f #[])
+                      else some (fun f => baseIdx.getD f #[])
+                    | _, _ => some (fun f => baseIdx.getD f #[])
+                let hypOut := match hyp? with
+                  | some hf => hf.trySatOrRefuteDetailed c sctxSat.ix sctxSat.st sctxSat.crit sctxSat.ctx res.state #[idxA] none hypSatCands?
+                  | none => .unknown
+                match hypOut with
+                | .sat gHyp =>
                   models := models.push gHyp
                   pure (gHyp.labelList.getD 0 #[])
-                | some (.inr pfHyp) =>
+                | .unsat pfHyp =>
                   return some (.critUnsat idxA pfHyp)
-                | none =>
+                | .satRej | .unknown =>
+                  let skipUnsatEsc := match hypOut with | .satRej => true | _ => false
                   -- Stage 4: full escalating coupled SAT/UNSAT fallback if E-HYP did not decide.
                   let rSat ←
                     if hyp?.isSome && (probeSatBud < effSatBud || probeSatLvls < effSatLvls) then
@@ -436,7 +450,7 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
                     pure (g.labelList.getD 0 #[])
                   | rSat1 =>
                     let pfFull? :=
-                      if hyp?.isSome && probeUnsatBud < effUnsatBud then
+                      if !skipUnsatEsc && hyp?.isSome && probeUnsatBud < effUnsatBud then
                         proveUnsatCoupled c sctxUnsat #[idxA] effUnsatBud
                       else none
                     match pfFull? with
@@ -495,13 +509,27 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
           knownSet := knownSet.insert b
         | none =>
           -- Stage 3: modular E-HYP fallback on pair `(a, ¬b)` before heavy escalation.
-          match hyp?.bind (fun hf => hf.trySatOrRefute c sctxSat.ix sctxSat.st sctxSat.crit sctxSat.ctx res.state #[idxA, idxNotB]) with
-          | some (.inl gHyp) =>
+          let hypSatCands? : Option (Nat → Array Nat) :=
+            if sctxSat.st.rep.size == stBase.rep.size then
+              some (fun f => baseIdx.getD f #[])
+            else match sharedModels[0]?, sharedIdx[0]? with
+              | some g0, some sh0 =>
+                if sctxSat.st.rep.size == stBase.rep.size + g0.rep.size then
+                  let n0 := stBase.rep.size
+                  some (fun f => (sh0.getD f #[]).map (· + n0) ++ baseIdx.getD f #[])
+                else some (fun f => baseIdx.getD f #[])
+              | _, _ => some (fun f => baseIdx.getD f #[])
+          let hypOut := match hyp? with
+            | some hf => hf.trySatOrRefuteDetailed c sctxSat.ix sctxSat.st sctxSat.crit sctxSat.ctx res.state #[idxA, idxNotB] none hypSatCands?
+            | none => .unknown
+          match hypOut with
+          | .sat gHyp =>
             models := models.push gHyp
-          | some (.inr pfHyp) =>
+          | .unsat pfHyp =>
             extraSubs := extraSubs.push (b, idxNotB, pfHyp)
             knownSet := knownSet.insert b
-          | none =>
+          | .satRej | .unknown =>
+            let skipUnsatEsc := match hypOut with | .satRej => true | _ => false
             -- Stage 4: full escalating coupled SAT/UNSAT fallback.
             let rSat ←
               if hyp?.isSome && (probeSatBud < effSatBud || probeSatLvls < effSatLvls) then
@@ -512,14 +540,15 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
               models := models.push g'
             | rSat1 =>
               let pfFull? :=
-                if hyp?.isSome && probeUnsatBud < effUnsatBud then
+                if !skipUnsatEsc && hyp?.isSome && probeUnsatBud < effUnsatBud then
                   proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud
-                else match rSat1 with
+                else if !skipUnsatEsc then match rSat1 with
                   | .clashed =>
                     if effUnsatBud < params.unsatBudget then
                       proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] (min params.unsatBudget 250)
                     else none
                   | _ => none
+                else none
               match pfFull? with
               | some pf =>
                 extraSubs := extraSubs.push (b, idxNotB, pf)
@@ -707,6 +736,7 @@ private def findAltBasePremises (c : CoreTBox p) (params : CoupledParams) (res :
         | _ => return #[idxA]
   let knownSet : Std.HashSet IRI := satSubs.foldl (fun s b => s.insert b) {}
   let mut seen : Std.HashSet IRI := {}
+  let mut failNegs : Array Nat := #[]
   for j in ll0 do
     if let .lit b true := c.table.nodes.getD j .top then
       if sig.contains b && !knownSet.contains b && !seen.contains b then
@@ -716,13 +746,13 @@ private def findAltBasePremises (c : CoreTBox p) (params : CoupledParams) (res :
           !(sharedModels[mi]!.labels.getD u {}).contains j
         if !refutedByBase && !refutedByShared then
           if let some idxNotB := c.table.lookup (.lit b false) then
-            match searchSatCoupled c sctxSat #[idxA, idxNotB] {} params.satBudget params.satLevels with
+            match searchSatCoupled c sctxSat #[idxA, idxNotB] {} (min params.satBudget 400) params.satLevels with
             | .sat _ => pure ()
             | _ =>
-              let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
-              if (proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] effUnsatBud).isNone then
-                return #[idxA, idxNotB]
-  return #[idxA]
+              let fastUnsatBud := min params.unsatBudget 48
+              if (proveUnsatCoupled c sctxUnsat #[idxA, idxNotB] fastUnsatBud).isNone then
+                failNegs := failNegs.push idxNotB
+  return if failNegs.isEmpty then #[idxA] else #[idxA] ++ failNegs
 
 /-- Untrusted helper: build a batched alternate critical-ABox model covering `a0` and up to 8
     other failed classes, falling back to `a0` alone if the batched search clashes. -/
@@ -749,11 +779,16 @@ private def buildAltBaseGraph (core : CoreTBox p) (res : Result) (critBase : Arr
         for sup in subsumers core res sig idxA do
           covered := covered.insert sup
     return out
-  match buildCritABoxModel core sctxUnsat (min params.critABoxBudget 60000) graftLvls prems seedRoots extraRoots with
+  let bud := min params.critABoxBudget 60000
+  match buildCritABoxModel core sctxUnsat bud graftLvls prems seedRoots extraRoots with
   | some g => some g
   | none =>
-    if extraRoots.isEmpty then none
-    else buildCritABoxModel core sctxUnsat (min params.critABoxBudget 60000) graftLvls prems seedRoots
+    match (if extraRoots.isEmpty then none else buildCritABoxModel core sctxUnsat bud graftLvls prems seedRoots) with
+    | some g => some g
+    | none =>
+      if prems.size > 2 then
+        buildCritABoxModel core sctxUnsat bud graftLvls #[prems[0]!, prems[1]!] seedRoots extraRoots
+      else none
 
 /-- When an initial grafted ABox base baked an unentailed disjunction choice into a critical
     nominal, build one alternate grafted ABox base seeded with the failed classes' premises,

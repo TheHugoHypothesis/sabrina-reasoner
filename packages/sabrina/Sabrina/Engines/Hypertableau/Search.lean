@@ -51,6 +51,7 @@ private structure SearchCtx where
   stSat : State
   critSat : Array Bool
   ctxSat? : Option LocalCertCtx := none
+  satCands? : Option (Nat → Array Nat) := none
   params : HypParams
   hasInverses : Bool
 
@@ -396,6 +397,11 @@ private def propagate (ctx : SearchCtx) (s0 : HState) : HState × Option (IntRef
             s := s.pushStep (.aboxSame u idx) dK
             let (s', _) := s.addLabel u jb dK
             s := s'
+        for (jd, idx, isNeg) in cb.dataAssByNom.getD k #[] do
+          if !s.hasLabel u jd then
+            s := s.pushStep (.aboxData u idx isNeg) dK
+            let (s', _) := s.addLabel u jd dK
+            s := s'
         for (ρ, jb, idx) in cb.objAssByNom.getD k #[] do
           match s.nomCanonical[jb]? with
           | some w0 =>
@@ -436,6 +442,18 @@ private def propagate (ctx : SearchCtx) (s0 : HState) : HState × Option (IntRef
                 let (s2, _) := s.addLabel src rhsId d
                 s := s2.pushStep (.told src ti) d
             | none => pure ()
+
+      -- Datatype implications & DataCSP clash check (0 cost when `!cb.hasDataConcepts`).
+      if cb.isDataId.getD k false then
+        for k2 in cb.dataImpliesEdges.getD k #[] do
+          if !s.hasLabel u k2 then
+            s := s.pushStep (.dataImpliesStep u k k2) dK
+            let (s', _) := s.addLabel u k2 dK
+            s := s'
+        let dataJs := (s.labelList.getD u #[]).filter (fun x => cb.isDataId.getD x false)
+        if (cb.checkDataNode dataJs (s.labels.getD u {})).isNone then
+          let dAll := dataJs.foldl (init := DepSet.empty) fun acc x => DepSet.union acc (s.labelDep u x)
+          return (s, some (.clashData u dataJs, dAll))
 
       -- Trigger Horn & clash DL-clauses watching `(u, k)`.
       let (s', cl?) := propagateClauses ctx s u k
@@ -721,6 +739,21 @@ private def pickChoose (ctx : SearchCtx) (s : HState) (act : Array Nat) :
                 | none => return some (w, nd, some d, false, d, nd)
         | none => pure ()
       | none => pure ()
+  -- 2b. Datatype antecedent deciding (`dataOk` in `Checker.lean`): when a node's DataCSP
+  --     solution satisfies an unlabeled `k ∈ dataAnte`, decide `(¬k, k)` (or add `k` on open models).
+  if cb.hasDataConcepts then
+    for u in act do
+      let dataJs := (s.labelList.getD u #[]).filter (fun x => cb.isDataId.getD x false)
+      if !dataJs.isEmpty then
+        if let some unref := cb.checkDataNode dataJs (s.labels.getD u {}) then
+          if let some k := unref[0]? then
+            match cb.dualOf.getD k none with
+            | some dk =>
+              match orientChoose cb k dk with
+              | some (pId, nId) => return some (u, dk, some k, true, pId, nId)
+              | none => return some (u, dk, some k, false, k, dk)
+            | none =>
+              return some (u, k, none, false, k, 0)
   -- 3. Last resort: active unsupported TBox with no directed dual in `c.table` (open-model only).
   for u in act do
     let lset := s.labels.getD u {}
@@ -756,7 +789,8 @@ private def refuteSmallEnough : Nat → IntRefute → Bool
 
 /-- Find an unexpanded, unblocked existential restriction `(∃ρ.f)(u)` or `(≥cnt ρ.f)(u)`.
     Also re-validates any previously delegated `.satNode` edge on `u` so that later label
-    additions on `u` transparently trigger normal local expansion if delegation no longer holds. -/
+    additions or edge additions on `u` transparently trigger normal local expansion if delegation
+    no longer holds. -/
 private def pickExistential (ctx : SearchCtx) (s : HState) (act : Array Nat)
     (blocked : Std.HashMap Nat Nat) :
     Option (Nat × Nat × Nat × Nat × Nat) := Id.run do
@@ -765,12 +799,14 @@ private def pickExistential (ctx : SearchCtx) (s : HState) (act : Array Nat)
     -- Skip anywhere-blocked nodes.
     if blocked.contains u then
       continue
-    let uLabSz := (s.labelList.getD u #[]).size
-    for j in s.labelList.getD u #[] do
-      if let some (dρ, df, dv, savedSz) := s.delegated[(u, j)]? then
-        if uLabSz == savedSz then continue
+    let uLL := s.labelList.getD u #[]
+    let uLabSz := uLL.size
+    let uOutSz := (s.outEdges.getD u #[]).size
+    for j in uLL do
+      if let some (dρ, df, dv, savedLabSz, savedOutSz) := s.delegated[(u, j)]? then
+        if uLabSz == savedLabSz && uOutSz == savedOutSz then continue
         let stillOk := match ctx.ctxSat? with
-          | some cSat => tryDelegateSatNode cb ctx.stSat ctx.critSat cSat s u dρ df == some dv
+          | some cSat => tryDelegateSatNode cb ctx.stSat ctx.critSat cSat s u j dρ df ctx.satCands? == some dv
           | none => false
         if stillOk then continue
         else return some (u, j, 1, dρ, df)
@@ -993,7 +1029,7 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
       | some (ρ, f) =>
         -- Check delegated `.satNode v` witness (re-validated in `pickExistential`).
         match s.delegated[(u, j)]? with
-        | some (dρ, df, dv, _) =>
+        | some (dρ, df, dv, _, _) =>
           if !emittedSat.contains (dρ, df, dv) then
             emittedSat := emittedSat.insert (dρ, df, dv)
             es := es.push { role := dρ, filler := df, target := .satNode dv, group := m + es.size }
@@ -1231,7 +1267,7 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                 let satDeleg? : Option Nat :=
                   if cnt == 1 then
                     ctx.ctxSat?.bind fun cSat =>
-                      tryDelegateSatNode ctx.cb ctx.stSat ctx.critSat cSat s u ρ f
+                      tryDelegateSatNode ctx.cb ctx.stSat ctx.critSat cSat s u j ρ f ctx.satCands?
                   else none
                 match satDeleg? with
                 | some vSat =>
@@ -1247,9 +1283,10 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                     (.unknown "nodes" s.numNodes budget.visits, budget)
                   else
                     let dJ := s.labelDep u j
+                    let wStart := s.numNodes
                     let s0' := s.clearDelegated u j
                     let (s1, _) := s0'.markExpanded u j
-                    let s2 := s1.pushStep (.existsElim u j) dJ
+                    let s2 := s1.pushStep (.existsElim u j wStart) dJ
                     let (s3, ws) := Id.run do
                       let mut cur := s2
                       let mut out : Array Nat := #[]
@@ -1300,7 +1337,7 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                   | .closed pf1 d1 a1 =>
                     if canRef && !d1.contains choiceId && !a1.contains choiceId then
                       let (pf, aDeps) := wrapHStepsFiltered stepSlice d1 a1 pf1
-                      (.closed pf d1 aDeps, b1)
+                      (.closed pf d1 aDeps, { b1 with backjumps := b1.backjumps + 1 })
                     else
                       match secondOpt with
                       | none => (.unknown "choose_no2" s.numNodes b1.visits, b1)
@@ -1352,13 +1389,14 @@ private def initState (cb : ClauseBase) (premises : Array Nat) : HState := Id.ru
     grafted/stacked state verified by `checkLocalModel`. -/
 def runHyp (cb : ClauseBase) (st : State) (premises : Array Nat)
     (params : HypParams := {})
-    (modelCtx? : Option (State × Array Bool × LocalCertCtx) := none) : HypResult :=
+    (modelCtx? : Option (State × Array Bool × LocalCertCtx) := none)
+    (satCands? : Option (Nat → Array Nat) := none) : HypResult :=
   let hasInv := cb.inverseRole.zipIdx.any fun (inv, ρ) => inv != ρ
   let (stSat, critSat, ctxSat?) := match modelCtx? with
     | some (sM, cM, xM) => (sM, cM, some xM)
     | none => (st, Array.replicate st.rep.size false, none)
   let ctx : SearchCtx := {
-    cb, st, stSat, critSat, ctxSat?
+    cb, st, stSat, critSat, ctxSat?, satCands?
     params := { params with pairwiseBlocking := params.pairwiseBlocking && hasInv }
     hasInverses := hasInv
   }
