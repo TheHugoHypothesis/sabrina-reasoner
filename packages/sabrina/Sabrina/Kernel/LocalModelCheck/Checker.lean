@@ -343,7 +343,9 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
         res := res.push (touchedPairs[pid]!, vis)
     return res
   let results : Array ((Nat × Nat) × Std.HashSet (Nat × Nat)) :=
-    if touchedPairs.size < 64 then runSlice 0 touchedPairs.size
+    -- Small graphs are checked inside the per-class workers. A worker that waits for tasks makes the
+    -- runtime start another thread, which opens another class: hundreds would be in memory at once.
+    if m < 4096 || touchedPairs.size < 64 then runSlice 0 touchedPairs.size
     else Id.run do
       let chunks := 8
       let sz := (touchedPairs.size + chunks - 1) / chunks

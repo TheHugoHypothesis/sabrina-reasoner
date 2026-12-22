@@ -273,12 +273,15 @@ def ProofCache.lookupSub (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
 /-- Find a first SAT witness for `idxA` from `pc.waveModels`, rerooted to node 0.
     Always verifies the rerooted graph with `checkLocalModel` against `sctx` because swapping
     a non-root node `u ≠ 0` to root `0` disallows predecessor witnessing (`PredSome`), and
-    because `solveBase` may query a `ProofCache` populated against a stacked `stSat`. -/
+    because `solveBase` may query a `ProofCache` populated against a stacked `stSat`.
+    Every label of the witness that saturation did not derive is a candidate superclass to refute,
+    so a witness with more than `maxLabels` labels is worse than a search for `idxA` itself. -/
 def ProofCache.findSatWitness (c : CoreTBox p) (sctx : CoupledSearchCtx)
-    (pc : ProofCache) (idxA : Nat) : Option LocalGraph := Id.run do
+    (pc : ProofCache) (idxA maxLabels : Nat) : Option LocalGraph := Id.run do
   for (wmi, u) in pc.waveIdx.getD idxA #[] do
     if let some g := pc.waveModels[wmi]? then
-      if u < g.rep.size && (g.labels.getD u {}).contains idxA then
+      if u < g.rep.size && (g.labels.getD u {}).contains idxA &&
+          (g.labelList.getD u #[]).size ≤ maxLabels then
         let gR := rerootLocalGraph g u
         if checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx gR then
           return some gR

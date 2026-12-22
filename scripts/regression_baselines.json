@@ -190,6 +190,17 @@
       "class_count": 5086,
       "unsatisfiable_count": 0,
       "subsumption_count": 815821
+    },
+    {
+      "id": "ore_ont_15344",
+      "group": "waves",
+      "input": "ontologies/ore2015/ore_ont_15344.ofn",
+      "wall_s": 3.07,
+      "peak_mib": 782.0,
+      "verdict": "CLASSIFIED",
+      "class_count": 6131,
+      "unsatisfiable_count": 1,
+      "subsumption_count": 40632
     }
   ]
 }

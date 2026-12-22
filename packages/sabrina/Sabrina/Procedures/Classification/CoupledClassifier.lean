@@ -436,8 +436,11 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
             if let some pfCached := pc.lookupUnsat c sctxSat.ix res idxA then
               return some (.critUnsat idxA pfCached)
           -- Cross-wave C-KP: reuse a compact verified model from an earlier wave if available.
+          let satLabels := match res.state.nodeOf[idxA]? with
+            | some vA => (res.state.labelList.getD vA #[]).size
+            | none => 0
           let waveG? : Option LocalGraph := match pc? with
-            | some pc => pc.findSatWitness c sctxSat idxA
+            | some pc => pc.findSatWitness c sctxSat idxA (satLabels + 64)
             | none => none
           match waveG? with
           | some gW =>
@@ -535,20 +538,21 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
         if let some gClean := tryPseudoMerge c sctxSat pmIdx idxA #[] then
           if remaining.any (fun bj => !(gClean.labels.getD 0 {}).contains bj.2) then
             models := models.push gClean
-    -- Cross-wave C-KP: harvest rerooted wave models ONLY for candidates still open after `gClean`.
+    let effSatBud := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satBudget 400 else params.satBudget
+    let effSatLvls := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satLevels 1 else params.satLevels
+    -- If `ll0` came from `baseRefs`/`sharedRefs` and left open candidates on a large `unsupTBox` ontology,
+    -- one fresh per-class model `searchSatCoupled #[idxA]` usually refutes all remaining candidates at once.
+    -- It goes before the wave models: those are larger, and each is checked here and in `verifyClassCert`.
+    if models.isEmpty && !remaining.isEmpty && sctxSat.ctx.unsupTBox.size > 32 then
+      if let .sat g := searchSatCoupled c sctxSat #[idxA] cache effSatBud effSatLvls then
+        models := models.push g
+    -- Cross-wave C-KP: harvest rerooted wave models ONLY for candidates that are still open.
     if !remaining.isEmpty then
       if let some pc := pc? then
         let openW := remaining.filter fun bj => !models.any (fun g => !(g.labels.getD 0 {}).contains bj.2)
         if !openW.isEmpty then
           for gW in pc.harvestWaveCands c sctxSat idxA openW do
             models := models.push gW
-    -- If `ll0` came from `baseRefs`/`sharedRefs` and left open candidates on a large `unsupTBox` ontology,
-    -- one fresh per-class model `searchSatCoupled #[idxA]` usually refutes all remaining candidates at once.
-    let effSatBud := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satBudget 400 else params.satBudget
-    let effSatLvls := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satLevels 1 else params.satLevels
-    if models.isEmpty && !remaining.isEmpty && sctxSat.ctx.unsupTBox.size > 32 then
-      if let .sat g := searchSatCoupled c sctxSat #[idxA] cache effSatBud effSatLvls then
-        models := models.push g
     -- Phase 2a: one joint search `A ⊓ ¬B₁ ⊓ … ⊓ ¬Bₖ` (trying zero-backtracking `H-MERGE` first)
     -- usually refutes every leftover candidate at once; otherwise fall back to the per-candidate loop.
     let open_ := remaining.filter fun bj => !models.any (fun g => !(g.labels.getD 0 {}).contains bj.2)
@@ -1173,12 +1177,27 @@ private def coupledTryABoxRefute (core : CoreTBox p) (ix : CoreTBox.Index) (res 
               return some (iri, jInd, pf)
   return none
 
+/-- Whether every individual is active once `g` is grafted. Untrusted: `coupledCertifyABoxGraft`
+    rejects a graft that loses one, but only after building and checking its whole context. -/
+private def keepsIndividuals (core : CoreTBox p) (res : Result) (g : LocalGraph) : Bool :=
+  let (st1, crit1) := graftStateWithNodeOf res.state res.critical g
+  (List.range core.table.nodes.size).all fun j =>
+    match core.table.nodes.getD j .top with
+    | .atom (.nom _ true) => match st1.nodeOf[j]? with
+      | some r => !crit1.getD r false
+      | none => false
+    | _ => true
+
 /-- Fast critical-ABox base attempt: parallel critical-nominal shared local model seeds.
     Skipped when the critical ABox is very large (`critCount > 4096`, e.g. `8480`/`3087` with
     19k–74k critical nodes) or on extreme label graphs (`> 10M` labels), where unseeded
     `buildSharedLocalModel` fails to cover the critical nominals and `buildCritABoxModel`
     handles them directly. Medium critical ABoxes (`6132`/`9899`, ~1.9k critical nodes) still
-    succeed quickly via seed grafting. -/
+    succeed quickly via seed grafting.
+
+    Seeds only differ in how they resolve disjunctions. So the first one goes alone: `none` means
+    that its choices broke an individual, and the other seeds are tried. If it was built in full but
+    is not a base, the reason is not a choice and the others would fail too. -/
 private def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
     Option (State × Array Bool × LocalCertCtx) :=
@@ -1189,10 +1208,14 @@ private def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res 
      critCount ≤ 4096 &&
      totalLabels ≤ 10_000_000 then
     let graphs := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
-      mapParallel numWorkers (fun seed => buildSharedLocalModel core sctx0 seed true)
-        params.critABoxSeeds params.tasksPerWorker)
-      (fun gs => [("tried", .nat params.critABoxSeeds.length), ("built", .nat (gs.countP Option.isSome))])
-    graphs.findSome? fun g? => g?.bind fun g => coupledCertifyABoxGraft core ix res g (some ctx0)
+      match mapParallel 1 (fun seed => buildSharedLocalModel core sctx0 seed true)
+          (params.critABoxSeeds.take 1) params.tasksPerWorker with
+      | [none] => mapParallel numWorkers (fun seed => buildSharedLocalModel core sctx0 seed true)
+          (params.critABoxSeeds.drop 1) params.tasksPerWorker
+      | first => first)
+      (fun gs => [("tried", .nat gs.length), ("built", .nat (gs.countP Option.isSome))])
+    graphs.findSome? fun g? => g?.bind fun g =>
+      if keepsIndividuals core res g then coupledCertifyABoxGraft core ix res g (some ctx0) else none
   else none
 
 /-- Fallback critical-ABox base attempt: tableau critical-ABox model (`buildCritABoxModel`). -/
@@ -3168,10 +3191,11 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
       rw [hsz] at hEq; simp only [↓reduceIte] at hEq
       have hllS : res.state.labelList.size = res.state.rep.size :=
         beq_iff_eq.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hsz).1).1).2
-      obtain ⟨elem, hmem, hid⟩ := List.exists_of_findSome?_eq_some hEq
-      obtain ⟨seed, _, rfl⟩ := List.mem_map.mp hmem
+      obtain ⟨_, _, hid⟩ := List.exists_of_findSome?_eq_some hEq
       obtain ⟨g, _, hg⟩ := Option.bind_eq_some_iff.mp hid
-      exact hgraft g _ _ hllS hg
+      split at hg
+      · exact hgraft g _ _ hllS hg
+      · cases hg
   have hfallSpec : ∀ ctx0 sctx0 tup, coupledCritABoxFallback core core.index res params ctx0 sctx0 = some tup →
       certLocalCertCtx core core.index tup.1 tup.2.1 tup.2.2 = true ∧
       ∀ v < res.state.rep.size, tup.1.labelList.getD v #[] = res.state.labelList.getD v #[] := by

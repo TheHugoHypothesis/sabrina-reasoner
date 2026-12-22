@@ -383,6 +383,30 @@ private def sharedStep6Run (sctx : CoupledSearchCtx) (auto : RoleAuto)
           badNodes := badNodes.push u
   return (nullAdds, missSatList, badNodes)
 
+/-- Whether the named node `u` can keep a `≤ cnt s` label: all its `s`-edges count, whatever their
+    target, and an incoming one needs a named source that `u` points back to. -/
+private def namedMaxOk (t : Table) (sctx : CoupledSearchCtx) (satToLoc : Std.HashMap Nat Nat)
+    (bad : Array Bool) (out : Array (Array LocalEdge)) (inn : Array (Array (Nat × Nat)))
+    (loops : Array (Std.HashSet Nat)) (hasNom : Array Bool) (ll : Array Nat) (u cnt s : Nat) : Bool :=
+  let selfCanon := ll.all fun jn =>
+    match t.nodes.getD jn .top with
+    | .atom (.nom _ true) =>
+      match sctx.st.nodeOf[jn]? with
+      | some r => satToLoc[r]? == some u
+      | none => false
+    | _ => true
+  let incOk := (inn[u]!).all fun p =>
+    bad.getD p.2 true ||
+    !(sctx.ix.superRoles.getD (sctx.ix.inverse.getD p.1 p.1) #[]).contains s ||
+    (selfCanon && hasNom.getD p.2 false &&
+      (out[u]!).any fun e' =>
+        (sctx.ix.superRoles.getD e'.role #[]).contains s && e'.target == .localNode p.2)
+  let loOk := (loops[u]!).fold (init := true) fun acc ρ =>
+    acc && !(sctx.ix.superRoles.getD ρ #[]).contains s
+  let outCnt := (out[u]!).foldl (init := 0) fun acc e =>
+    if (sctx.ix.superRoles.getD e.role #[]).contains s then acc + e.count else acc
+  incOk && loOk && outCnt ≤ cnt
+
 /-- Extracted Step 8 pre-compaction hygiene loop for `buildSharedLocalModel` (mutates only
     `bad` and `usedNomOverride`, eliminating 100+ nested `Prod` allocations per node). -/
 private def sharedStep8Hygiene (t : Table) (sctx : CoupledSearchCtx) (curM : Nat)
@@ -462,24 +486,7 @@ private def sharedStep8Hygiene (t : Table) (sctx : CoupledSearchCtx) (curM : Nat
         let mc := grps.toArray.foldl (fun acc x => acc + x.2) selfC
         if mc > cnt then bad := bad.set! u true; break
         if hasNom.getD u false then
-          let selfCanon := ll.all fun jn =>
-            match t.nodes.getD jn .top with
-            | .atom (.nom _ true) =>
-              match sctx.st.nodeOf[jn]? with
-              | some r => satToLoc[r]? == some u
-              | none => false
-            | _ => true
-          let incOk := (inn[u]!).all fun p =>
-            bad.getD p.2 true ||
-            !(sctx.ix.superRoles.getD (sctx.ix.inverse.getD p.1 p.1) #[]).contains sRole ||
-            (selfCanon && hasNom.getD p.2 false &&
-              (out[u]!).any fun e' =>
-                (sctx.ix.superRoles.getD e'.role #[]).contains sRole && e'.target == .localNode p.2)
-          let loOk := (loops[u]!).fold (init := true) fun acc ρ =>
-            acc && !(sctx.ix.superRoles.getD ρ #[]).contains sRole
-          let outCnt := (out[u]!).foldl (init := 0) fun acc e =>
-            if (sctx.ix.superRoles.getD e.role #[]).contains sRole then acc + e.count else acc
-          if !incOk || !loOk || outCnt > cnt then
+          if !namedMaxOk t sctx satToLoc bad out inn loops hasNom labelList[u]! u cnt sRole then
             bad := bad.set! u true; break
         if mc == cnt && !hasNom.getD u false then
           let invS := sctx.ix.inverse.getD sRole sRole
@@ -1177,6 +1184,15 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
             hasNom := hasNom.set! uTgt true
           queue := queue.push (uTgt, kAdd)
           changed := true
+
+    -- An ABox model must keep every critical individual, and a `bad` node never recovers. Neither
+    -- does an individual whose `≤` label still fails Step 8 after Step 4 of the first round.
+    if allowCritNoms && (List.range m0).any (fun u => hasNom.getD u false &&
+        (bad.getD u false || (_round > 0 && (labelList[u]!).any fun j =>
+          match t.nodes.getD j .top with
+          | .max cnt s _ => !namedMaxOk t sctx satToLoc bad out inn loops hasNom labelList[u]! u cnt s
+          | _ => false))) then
+      return none
 
     -- 2.9. Detach edges pointing to newly-`bad` local nodes and re-queue affected existentials
     --      so a handful of clashed/unsat nodes do not domino-kill the entire shared model!
