@@ -1,4 +1,4 @@
-import Sabrina.Services.Rules.SWRLReduction.OpenSearch
+import Sabrina.Services.Rules.SWRLReduction.OpenDecide
 import Sabrina.Semantics.Rules.QueryEntailment
 import Sabrina.Logics.ALC.Query
 import Sabrina.Observability.Trace

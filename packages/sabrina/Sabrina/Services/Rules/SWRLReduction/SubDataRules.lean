@@ -1,5 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
-import Sabrina.Services.Rules.SWRLReduction.OpenSearch
+import Sabrina.Services.Rules.SWRLReduction.OpenDecide
 import Sabrina.Semantics.Rules.DataRelabel
 
 /-!

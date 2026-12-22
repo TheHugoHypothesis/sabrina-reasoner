@@ -1310,14 +1310,103 @@ private def sameFacts (x : Option (List (String × String × String) × Bool))
   | (_, j, _) => (j.getObjValAs? Bool "assertions_complete").toOption == some true &&
       (j.getObjValAs? Bool "lean_verified").toOption == some true
 
+/-! ### Arithmetic and order on values nobody asserted (`symDecide`) -/
+
+/-- The integers at least (`"min"`) or at most (`"max"`) `n`. -/
+private def bound (side n : String) : String :=
+  s!"DatatypeRestriction(xsd:integer xsd:{side}Inclusive \"{n}\"^^xsd:integer)"
+private def hasSome (p range : String) (x : String := "a") : String :=
+  s!"ClassAssertion(DataSomeValuesFrom(:{p} {range}) :{x})"
+/-- `p(x, v) ∧ q(x, w) ∧ builtin → head`. -/
+private def twoValueRule (builtin head : String) : String :=
+  s!"DLSafeRule(Body(DataPropertyAtom(:p Variable(:x) Variable(:v)) DataPropertyAtom(:q Variable(:x) Variable(:w)) BuiltInAtom(swrlb:{builtin})) Head({head}))"
+private def sizeRule (op : String) : String :=
+  twoValueRule (op ++ " Variable(:s) Variable(:v) Variable(:w)")
+    "DataPropertyAtom(:size Variable(:x) Variable(:s))"
+private def bigFrom (n : String) : String :=
+  s!"SubClassOf(DataSomeValuesFrom(:size {bound "min" n}) :Big)"
+private def ageRule (builtin : String) : String :=
+  s!"DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) BuiltInAtom(swrlb:{builtin})) Head(DataPropertyAtom(:size Variable(:x) Variable(:w))))"
+
+/-- The case search on `axs`: `some true` for a model, `some false` for a refutation. -/
+private def openSat (axs : List String) : Option Bool :=
+  match RDF.StreamingXML.resolveImportClosureAutoFast (openDoc axs) [] false with
+  | .ok c => match SWRL.openDecide c.ontology (Sabrina.CLI.ruleInds c) c.rules with
+    | .sat _ _ => some true
+    | .unsat => some false
+    | .unknown => none
+  | .error _ => none
+
+/-- Whether `:a` is `:Big` in every model: `some false` when a model denies it. -/
+private def bigA (axs : List String) : Option Bool :=
+  (openSat ("ClassAssertion(ObjectComplementOf(:Big) :a)" :: axs)).map (!·)
+
+-- One more than an age of at least 18 is at least 19, and may be less than 20
+private def nextAge : String := ageRule "add Variable(:w) Variable(:v) \"1\"^^xsd:integer"
+#guard bigA ["ClassAssertion(:Person :a)", bigFrom "19", nextAge] == some true
+#guard bigA ["ClassAssertion(:Person :a)", bigFrom "20", nextAge] == some false
+#guard bigA ["ClassAssertion(:Person :a)", bigFrom "36",
+  ageRule "multiply Variable(:w) Variable(:v) \"2\"^^xsd:integer"] == some true
+-- Sums, differences and products of two unknown values
+#guard bigA [hasSome "p" (bound "min" "3"), hasSome "q" (bound "min" "4"), sizeRule "add", bigFrom "7"] == some true
+#guard bigA [hasSome "p" (bound "min" "3"), hasSome "q" (bound "min" "4"), sizeRule "add", bigFrom "8"] == some false
+#guard bigA [hasSome "p" (bound "min" "10"), hasSome "q" (bound "max" "3"), sizeRule "subtract", bigFrom "7"] == some true
+#guard bigA [hasSome "p" (bound "min" "3"), hasSome "q" (bound "min" "4"), sizeRule "multiply", bigFrom "12"] == some true
+#guard bigA [hasSome "p" (bound "min" "3"), hasSome "q" (bound "min" "4"), sizeRule "multiply", bigFrom "13"] == some false
+#guard bigA [hasSome "age" (bound "max" "-5"), ageRule "abs Variable(:w) Variable(:v)", bigFrom "5"] == some true
+-- Of two values one is greater, or they are equal: numbers and strings
+private def orderCases (range : String) (ops : List String) : List String :=
+  [hasSome "p" range, hasSome "q" range] ++
+    ops.map fun op => twoValueRule (op ++ " Variable(:v) Variable(:w)") "ClassAtom(:Big Variable(:x))"
+#guard bigA (orderCases "xsd:integer" ["greaterThan", "lessThan", "equal"]) == some true
+#guard bigA (orderCases "xsd:string" ["greaterThan", "lessThan", "equal"]) == some true
+#guard bigA (orderCases "xsd:integer" ["greaterThan", "lessThan"]) == some false
+#guard bigA (orderCases "xsd:string" ["greaterThan", "lessThan"]) == some false
+-- A functional value cannot be its own successor
+private def squareRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:p Variable(:x) Variable(:v)) BuiltInAtom(swrlb:multiply Variable(:w) Variable(:v) Variable(:v))) Head(DataPropertyAtom(:size Variable(:x) Variable(:w))))"
+#guard openSat [hasSome "p" "xsd:integer", "FunctionalDataProperty(:p)",
+  "DLSafeRule(Body(DataPropertyAtom(:p Variable(:x) Variable(:v)) BuiltInAtom(swrlb:add Variable(:w) Variable(:v) \"1\"^^xsd:integer)) Head(DataPropertyAtom(:p Variable(:x) Variable(:w))))"] == some false
+-- A square is not negative
+#guard openSat [hasSome "p" "xsd:integer", squareRule, s!"DataPropertyRange(:size {bound "max" "-1"})"] == some false
+#guard openSat [hasSome "p" "xsd:integer", squareRule, "DataPropertyRange(:size DataOneOf(\"4\"^^xsd:integer))"] == some true
+
+/-! Sub-data-properties under rules that compare or compute with two values -/
+
+private def subData (axs : List String) : Option Bool :=
+  match RDF.StreamingXML.resolveImportClosureAutoFast
+      (openDoc ("DataPropertyDomain(:p ObjectOneOf(:a))" :: axs)) [] false with
+  | .ok c => SWRL.subDataRuleCheck c.ontology c.rules (Sabrina.CLI.ruleInds c)
+      "http://ex.org/p" "http://ex.org/r"
+  | .error _ => none
+private def greaterRule : String :=
+  twoValueRule "greaterThan Variable(:v) Variable(:w)" "DataPropertyAtom(:r Variable(:x) Variable(:v))"
+private def addRule : String :=
+  twoValueRule "add Variable(:v) Variable(:v) Variable(:w)" "DataPropertyAtom(:r Variable(:x) Variable(:v))"
+
+#guard subData [greaterRule, hasSome "q" (bound "max" "0"), s!"DataPropertyRange(:p {bound "min" "1"})"] == some true
+#guard subData [greaterRule, hasSome "q" (bound "max" "0"), s!"DataPropertyRange(:p {bound "min" "0"})"] == some false
+#guard subData [addRule, hasSome "q" (bound "max" "0"), "DataPropertyRange(:p xsd:integer)",
+  s!"DataPropertyRange(:q {bound "min" "0"})"] == some true
+#guard subData [addRule, hasSome "q" (bound "max" "1"), "DataPropertyRange(:p xsd:integer)",
+  s!"DataPropertyRange(:q {bound "min" "0"})"] == some false
+
+-- Materialization writes what the search proves, with both completeness labels
+#guard match OFNQuery.runMaterializeDocument "o" (openDoc ["Declaration(Class(:Big))",
+    "ClassAssertion(:Person :a)", bigFrom "19", nextAge]) [] false .ofn with
+  | (_, j, some out) => (out.splitOn "ClassAssertion(<http://ex.org/Big> <http://ex.org/a>)").length == 2 &&
+      ["lean_verified", "core_complete", "assertions_complete"].all fun k =>
+        (j.getObjValAs? Bool k).toOption == some true
+  | _ => false
+
 /-! ### No negative answer from an inexact grounding
 
-`:a` is at least 18, so its size, one more, is at least 19 and `:a` is `:Big`. The exact search does
-not cover the built-in, and the grounding knows no value of `:a`'s age. -/
+No integer has the square 2, but the search only knows linear consequences of a product: it must not
+answer, and neither may the grounding, which knows no value of `:p`. -/
 
-private def undecidedDoc : String := openDoc ["ClassAssertion(:Person :a)",
-  "SubClassOf(DataSomeValuesFrom(:size DatatypeRestriction(xsd:integer xsd:minInclusive \"19\"^^xsd:integer)) :Big)",
-  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) BuiltInAtom(swrlb:add Variable(:w) Variable(:v) \"1\"^^xsd:integer)) Head(DataPropertyAtom(:size Variable(:x) Variable(:w))))"]
+private def undecidedDoc : String := openDoc [hasSome "p" "xsd:integer", squareRule,
+  "DataPropertyRange(:size DataOneOf(\"2\"^^xsd:integer))",
+  "SubClassOf(DataSomeValuesFrom(:size xsd:integer) :Big)"]
 
 private def label (j : Json) : String × Option Bool :=
   (jsonFieldStr j "verdict", (j.getObjValAs? Bool "lean_verified").toOption)
@@ -1326,8 +1415,7 @@ private def ask (query : List String) : String × Option Bool :=
   label (OFNQuery.run (Json.arr (#[toJson OFNQuery.requestFormat, toJson "o", toJson undecidedDoc] ++
     (query.map toJson).toArray))).2
 
-#guard ask [] == ("SATISFIABLE", some true)
-#guard ask ["ClassAssertion(:Person :a)"] == ("ENTAILED", some true)
+#guard ask [] == ("UNKNOWN", some false)
 #guard label (OFNQuery.runRealize (Json.arr #[toJson OFNQuery.realizeFormat, toJson "o",
   toJson undecidedDoc])).2 == ("UNKNOWN", some false)
 

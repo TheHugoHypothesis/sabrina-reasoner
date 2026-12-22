@@ -175,6 +175,30 @@ theorem splitInstances_covers {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
 
 /-! ## 3. One step: a verified model, a refutation, or violated instances -/
 
+/-- What the model finder shows about an ontology. -/
+inductive ModelProbe where
+  | model (m : SROIQDModel)
+  | refuted
+  | unknown
+
+/-- Look for a finite model of `cur`, or refute it. -/
+def modelProbe (cur : Ontology) : ModelProbe :=
+  if !cur.realFree then .unknown else
+  let slow := fun (_ : Unit) =>
+    if Classification.fastConsistencyCheck cur == some false then ModelProbe.refuted else .unknown
+  match Normalize.normalizeWithDefs cur with
+  | none => .unknown
+  | some (_, p) =>
+    if problemHasRealOrBuiltIn p then slow () else
+    let limits := SROIQD.Limits.forProblem p
+    match SROIQD.propose p limits with
+    | none => slow ()
+    | some ev =>
+      if !(p.checkSimple && SROIQD.checkEvidence p limits.worlds ev) then slow () else
+      match ev with
+      | .refutation _ _ => .refuted
+      | .model m => .model m
+
 inductive OpenProbe where
   | model (m : SROIQDModel)
   | refuted
@@ -188,26 +212,15 @@ def lemmaCap : Nat := 64
     come after their range lemmas over `rs`, so that a case is refuted for a whole range first. -/
 def openProbe (rs : List DataRange) (cur : Ontology) (N : List IRI) (rules : List SWRLRule)
     (maxBatch : Nat) : OpenProbe :=
-  if !cur.realFree then .unknown else
-  let slow := fun (_ : Unit) =>
-    if Classification.fastConsistencyCheck cur == some false then OpenProbe.refuted else .unknown
-  match Normalize.normalizeWithDefs cur with
-  | none => .unknown
-  | some (_, p) =>
-    if problemHasRealOrBuiltIn p then slow () else
-    let limits := SROIQD.Limits.forProblem p
-    match SROIQD.propose p limits with
-    | none => slow ()
-    | some ev =>
-      if !(p.checkSimple && SROIQD.checkEvidence p limits.worlds ev) then slow () else
-      match ev with
-      | .refutation _ _ => .refuted
-      | .model m =>
-        match findViolatedGroundRules m N rules maxBatch with
-        | some [] => .model m
-        | some grs =>
-          .violated ((if grs.length ≤ lemmaCap then openLemmas m rs N rules else []) ++ grs)
-        | none => .unknown
+  match modelProbe cur with
+  | .unknown => .unknown
+  | .refuted => .refuted
+  | .model m =>
+    match findViolatedGroundRules m N rules maxBatch with
+    | some [] => .model m
+    | some grs =>
+      .violated ((if grs.length ≤ lemmaCap then openLemmas m rs N rules else []) ++ grs)
+    | none => .unknown
 
 /-- What a verified model shows: `cur` and the rules hold in it, for some reading of the defined
     datatypes. -/
@@ -218,33 +231,32 @@ def ModelWitness (cur : Ontology) (N : List IRI) (rules : List SWRLRule) (m : SR
     ∀ r ∈ rules, satisfiesDLSafeRule stdBuiltinSem N
       (Normalize.withExpandedDefs m.toInterpretation defs hlit hbi) r
 
-theorem slow_refuted {cur : Ontology} (hrf : cur.realFree = true)
-    (h : (if Classification.fastConsistencyCheck cur == some false then OpenProbe.refuted
-      else .unknown) = .refuted) : ¬ Satisfiable realDatatypeMap cur := by
-  split at h
-  · rename_i hf
-    have := Classification.fastConsistencyCheck_sound
-      (by simp [Ontology.realFreeUnfolded, hrf]) (beq_iff_eq.mp hf)
-    simpa using this
-  · cases h
-
-theorem openProbe_refuted {cur : Ontology} {N : List IRI} {rules : List SWRLRule} {b : Nat}
-    {rs : List DataRange} (h : openProbe rs cur N rules b = .refuted) : ¬ Satisfiable realDatatypeMap cur := by
-  unfold openProbe at h
+theorem modelProbe_refuted {cur : Ontology} (h : modelProbe cur = .refuted) :
+    ¬ Satisfiable realDatatypeMap cur := by
+  unfold modelProbe at h
   split at h
   · cases h
   rename_i hrf
   simp only [Bool.not_eq_true', Bool.not_eq_false] at hrf
+  have hslow : (if Classification.fastConsistencyCheck cur == some false then ModelProbe.refuted
+      else .unknown) = .refuted → ¬ Satisfiable realDatatypeMap cur := by
+    intro h
+    split at h
+    · rename_i hf
+      have := Classification.fastConsistencyCheck_sound
+        (by simp [Ontology.realFreeUnfolded, hrf]) (beq_iff_eq.mp hf)
+      simpa using this
+    · cases h
   dsimp only at h
   split at h
   · cases h
   rename_i defs p hn
   split at h
-  · exact slow_refuted hrf h
+  · exact hslow h
   split at h
-  · exact slow_refuted hrf h
+  · exact hslow h
   split at h
-  · exact slow_refuted hrf h
+  · exact hslow h
   rename_i hchk
   simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true] at hchk
   have hc := SROIQD.checkEvidence_sound hchk.2
@@ -252,6 +264,52 @@ theorem openProbe_refuted {cur : Ontology} {N : List IRI} {rules : List SWRLRule
   · simp only [SROIQD.evidenceClaim, SROIQD.Evidence.isModel, Bool.false_eq_true,
       ↓reduceIte] at hc
     exact fun hs => hc ((problemSat_iff hn).mpr ((satisfiable_real_iff hrf).mpr hs))
+  · cases h
+
+theorem modelProbe_realFree {cur : Ontology} (h : modelProbe cur ≠ .unknown) :
+    cur.realFree = true := by
+  unfold modelProbe at h
+  split at h
+  · exact absurd rfl h
+  · rename_i hrf; simpa using hrf
+
+/-- A model found for `cur` satisfies it, and the rules when none is violated. -/
+theorem modelProbe_model {cur : Ontology} {N : List IRI} {rules : List SWRLRule} {b : Nat}
+    {m : SROIQDModel} (h : modelProbe cur = .model m)
+    (hv : findViolatedGroundRules m N rules b = some []) :
+    cur.realFree = true ∧ ModelWitness cur N rules m := by
+  have hrf : cur.realFree = true := modelProbe_realFree (by rw [h]; simp)
+  unfold modelProbe at h
+  have hslow : ∀ m, (if Classification.fastConsistencyCheck cur == some false
+      then ModelProbe.refuted else .unknown) ≠ .model m := by intro m; split <;> simp
+  split at h
+  · cases h
+  dsimp only at h
+  split at h
+  · cases h
+  rename_i defs p hn
+  split at h
+  · exact absurd h (hslow m)
+  split at h
+  · exact absurd h (hslow m)
+  split at h
+  · exact absurd h (hslow m)
+  rename_i hchk
+  simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true] at hchk
+  split at h
+  · cases h
+  cases h
+  obtain ⟨hlit, hbi, hsat⟩ := Normalize.normalizeWithDefs_satisfies_bwd hn _
+    (checkModel_models hchk.2)
+  exact ⟨hrf, defs, hlit, hbi, hsat, findViolatedGroundRules_sound hv defs hlit hbi⟩
+
+theorem openProbe_refuted {cur : Ontology} {N : List IRI} {rules : List SWRLRule} {b : Nat}
+    {rs : List DataRange} (h : openProbe rs cur N rules b = .refuted) :
+    ¬ Satisfiable realDatatypeMap cur := by
+  unfold openProbe at h
+  split at h
+  · cases h
+  · rename_i hp; exact modelProbe_refuted hp
   · split at h <;> cases h
 
 theorem openProbe_model {cur : Ontology} {N : List IRI} {rules : List SWRLRule} {b : Nat}
@@ -260,31 +318,10 @@ theorem openProbe_model {cur : Ontology} {N : List IRI} {rules : List SWRLRule} 
   unfold openProbe at h
   split at h
   · cases h
-  rename_i hrf
-  simp only [Bool.not_eq_true', Bool.not_eq_false] at hrf
-  dsimp only at h
-  have hslow : ∀ m, (if Classification.fastConsistencyCheck cur == some false
-      then OpenProbe.refuted else .unknown) ≠ .model m := by intro m; split <;> simp
-  split at h
   · cases h
-  rename_i defs p hn
+  rename_i hp
   split at h
-  · exact absurd h (hslow m)
-  split at h
-  · exact absurd h (hslow m)
-  split at h
-  · exact absurd h (hslow m)
-  rename_i hchk
-  simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true] at hchk
-  split at h
-  · cases h
-  split at h
-  · rename_i hv
-    simp only [OpenProbe.model.injEq] at h
-    subst h
-    obtain ⟨hlit, hbi, hsat⟩ := Normalize.normalizeWithDefs_satisfies_bwd hn _
-      (checkModel_models hchk.2)
-    exact ⟨hrf, defs, hlit, hbi, hsat, findViolatedGroundRules_sound hv defs hlit hbi⟩
+  · rename_i hv; cases h; exact modelProbe_model hp hv
   · cases h
   · cases h
 
@@ -296,18 +333,6 @@ theorem openProbe_violated {cur : Ontology} {N : List IRI} {rules grs : List SWR
   unfold openProbe at h
   split at h
   · cases h
-  dsimp only at h
-  have hslow : ∀ m, (if Classification.fastConsistencyCheck cur == some false
-      then OpenProbe.refuted else .unknown) ≠ .violated m := by intro m; split <;> simp
-  split at h
-  · cases h
-  split at h
-  · exact absurd h (hslow _)
-  split at h
-  · exact absurd h (hslow _)
-  split at h
-  · exact absurd h (hslow _)
-  split at h
   · cases h
   split at h
   · cases h
@@ -404,72 +429,5 @@ theorem openSearch_unsat {rs : List DataRange} {o : Ontology} {N : List IRI} {ru
         · exact h2 i ho hr c (by simp [hcm]) h'
       · exact absurd (openSearch_unsat n _ _ h).1 (by simp)
     · exact absurd (openSearch_unsat n _ _ h).1 (by simp)
-
-/-! ## 5. The decision -/
-
-/-- Decide `o` with DL-safe `rules` by the case search. -/
-def openDecide (o : Ontology) (N : List IRI) (rules : List SWRLRule) (steps : Nat := 4096)
-    (maxBatch : Nat := 4096) : OpenResult :=
-  if !(o.realFree && rulesRealSafeBuiltins rules) then .unknown
-  else openSearch (ontologyRanges o) o N rules maxBatch steps true [[]]
-
-theorem openDecide_sat {o : Ontology} {N : List IRI} {rules : List SWRLRule} {n b : Nat}
-    {c : List Axiom} {m : SROIQDModel} (h : openDecide o N rules n b = .sat c m) :
-    o.realFree = true ∧ rulesRealSafeBuiltins rules = true ∧ ModelWitness o N rules m := by
-  unfold openDecide at h
-  split at h
-  · cases h
-  rename_i hg
-  simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true] at hg
-  obtain ⟨-, defs, hlit, hbi, hs, hr⟩ := openSearch_sat _ _ _ h
-  exact ⟨hg.1, hg.2, defs, hlit, hbi, fun ax hax => hs ax (List.mem_append_right _ hax), hr⟩
-
-/-- **The case search is exact under the official semantics**: `sat`. -/
-theorem openDecide_sat_sound {o : Ontology} {N : List IRI} {rules : List SWRLRule} {n b : Nat}
-    {c : List Axiom} {m : SROIQDModel} (h : openDecide o N rules n b = .sat c m) :
-    SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules := by
-  obtain ⟨hrf, hsafe, defs, hlit, hbi, hs, hr⟩ := openDecide_sat h
-  exact (satisfiableWithRules_real_iff_builtins N hrf hsafe).mp
-    ⟨_, fun d l => Interpretation.individuals _ (.anonymous d l),
-      by rw [Interpretation.withAnonymous_self']; exact hs,
-      by rw [Interpretation.withAnonymous_self']; exact hr⟩
-
-/-- **The case search is exact under the official semantics**: `unsat`. -/
-theorem openDecide_unsat_sound {o : Ontology} {N : List IRI} {rules : List SWRLRule} {n b : Nat}
-    (h : openDecide o N rules n b = .unsat) :
-    ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules := by
-  unfold openDecide at h
-  split at h
-  · cases h
-  rintro ⟨i, assign, hs, hr⟩
-  exact (openSearch_unsat _ _ _ h).2 (i.withAnonymous assign) hs hr []
-    (List.mem_singleton_self _) (fun _ h => nomatch h)
-
-/-- Decide `o` with DL-safe `rules` where rules may read data values that are not asserted: the
-    case search, then the CEGAR check that encodes violated instances. -/
-def decideOpenRules? (o : Ontology) (N : List IRI) (rules : List SWRLRule) :
-    Except String (Option Bool × Option FastWitness) :=
-  match (if rules.isEmpty then .unknown else openDecide o N rules) with
-  | .sat _ _ => .ok (some true, none)
-  | .unsat => .ok (some false, none)
-  | .unknown => decideWithSWRLDataCegar? o N rules
-
-theorem decideOpenRules_sound {o : Ontology} {N : List IRI} {rules : List SWRLRule} {b : Bool}
-    {w : Option FastWitness} (ho : o.realFree = true) (hr : rulesRealSafeBuiltins rules = true)
-    (h : decideOpenRules? o N rules = .ok (some b, w)) :
-    b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules := by
-  unfold decideOpenRules? at h
-  split at h
-  · rename_i hd
-    split at hd
-    · cases hd
-    cases h
-    simpa using openDecide_sat_sound hd
-  · rename_i hd
-    split at hd
-    · cases hd
-    cases h
-    simpa using openDecide_unsat_sound hd
-  · exact decideWithSWRLDataCegar_sound ho hr h
 
 end Sabrina.OWL2.SWRL

@@ -65,9 +65,14 @@ import Sabrina.Services.Rules.SWRLReduction.ConcreteComplete
 import Sabrina.Services.Rules.SWRLReduction.FastCheckSound
 import Sabrina.Services.Rules.SWRLReduction.OpenLemmas
 import Sabrina.Services.Rules.SWRLReduction.OpenSearch
+import Sabrina.Services.Rules.SWRLReduction.LinearArith
+import Sabrina.Services.Rules.SWRLReduction.DataTheory
+import Sabrina.Services.Rules.SWRLReduction.SymSearch
+import Sabrina.Services.Rules.SWRLReduction.OpenDecide
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
 import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
+import Sabrina.Semantics.Rules.DataRelabel
 import Sabrina.Semantics.Rules.SWRL
 import Sabrina.Semantics.Rules.ConclusionEntailment
 import Sabrina.Semantics.Rules.SWRLBuiltins

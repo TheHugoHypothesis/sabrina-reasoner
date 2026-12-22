@@ -1942,6 +1942,92 @@ theorem stdBuiltinSem_values_iff (i : Interpretation datatypeMap) (b : IRI) (vs 
   · intro hrel
     exact ⟨vs, rfl, hrel⟩
 
+/-! ### Arithmetic built-ins on numbers -/
+
+private theorem extractRats_map : ∀ qs : List Rat, extractRats (qs.map Value.number) = some qs
+  | [] => rfl
+  | q :: qs => by simp [extractRats, extractRats_map qs]
+
+private theorem extractRats_some : ∀ {vs : List Value} {qs : List Rat},
+    extractRats vs = some qs → vs = qs.map Value.number
+  | [], qs, h => by cases h; rfl
+  | v :: vs, qs, h => by
+    cases v with
+    | number q =>
+      obtain ⟨qs', h', rfl⟩ := Option.map_eq_some_iff.mp h
+      rw [extractRats_some h']; rfl
+    | _ => cases h
+
+theorem evalBuiltinOutput_add (q : Rat) (qs : List Rat) :
+    evalBuiltinOutput? (swrlb "add") ((q :: qs).map .number) =
+      some (.number (qs.foldl (· + ·) q)) := by
+  show (match extractRats ((q :: qs).map Value.number) with
+    | some (q :: qs) => some (Value.number (qs.foldl (· + ·) q))
+    | _ => none) = _
+  rw [extractRats_map]
+
+theorem evalBuiltinOutput_multiply (q : Rat) (qs : List Rat) :
+    evalBuiltinOutput? (swrlb "multiply") ((q :: qs).map .number) =
+      some (.number (qs.foldl (· * ·) q)) := by
+  show (match extractRats ((q :: qs).map Value.number) with
+    | some (q :: qs) => some (Value.number (qs.foldl (· * ·) q))
+    | _ => none) = _
+  rw [extractRats_map]
+
+/-- Built-ins that compute a number from numbers. -/
+def arithBuiltins : List IRI :=
+  [swrlb "add", swrlb "subtract", swrlb "multiply", swrlb "divide", swrlb "unaryPlus",
+   swrlb "unaryMinus", swrlb "abs", swrlb "ceiling", swrlb "floor", swrlb "round",
+   swrlb "integerDivide", swrlb "mod"]
+
+private theorem extractInt?_some {v : Value} {n : Int} (h : extractInt? v = some n) :
+    ∃ q, v = .number q := by
+  cases v with
+  | number q => exact ⟨q, rfl⟩
+  | _ => cases h
+
+theorem arithBuiltin_numbers {b : IRI} (hb : b ∈ arithBuiltins) {ins : List Value} {out : Value}
+    (h : evalBuiltinOutput? b ins = some out) :
+    (∃ q, out = .number q) ∧ ∀ v ∈ ins, ∃ q, v = .number q := by
+  have hr : ∀ {op : Rat → List Rat → Rat}, (match extractRats ins with
+      | some (q :: qs) => some (Value.number (op q qs))
+      | _ => none) = some out → (∃ q, out = .number q) ∧ ∀ v ∈ ins, ∃ q, v = .number q := by
+    intro op h
+    split at h
+    · rename_i q qs he
+      cases h
+      refine ⟨⟨_, rfl⟩, fun v hv => ?_⟩
+      rw [extractRats_some he] at hv
+      obtain ⟨x, -, rfl⟩ := List.mem_map.mp hv
+      exact ⟨x, rfl⟩
+    · cases h
+  simp only [arithBuiltins, List.mem_cons, List.not_mem_nil, or_false] at hb
+  rcases hb with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact hr (op := fun q qs => qs.foldl (· + ·) q) h
+  · simp [evalBuiltinOutput?, swrlb] at h
+    split at h <;> first | cases h | skip
+    exact ⟨⟨_, rfl⟩, by simp⟩
+  · exact hr (op := fun q qs => qs.foldl (· * ·) q) h
+  · simp [evalBuiltinOutput?, swrlb] at h
+    split at h <;> first | cases h | skip
+    simp only [Option.ite_none_left_eq_some, Option.some.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    exact ⟨⟨_, rfl⟩, by simp⟩
+  iterate 6
+    · simp [evalBuiltinOutput?, swrlb] at h
+      split at h <;> first | cases h | skip
+      exact ⟨⟨_, rfl⟩, by simp⟩
+  iterate 2
+    · simp [evalBuiltinOutput?, swrlb] at h
+      split at h <;> first | cases h | skip
+      split at h <;> first | cases h | skip
+      rename_i h1 h2
+      obtain ⟨x, rfl⟩ := extractInt?_some h1
+      obtain ⟨y, rfl⟩ := extractInt?_some h2
+      simp only [Option.ite_none_left_eq_some, Option.some.injEq] at h
+      obtain ⟨-, rfl⟩ := h
+      exact ⟨⟨_, rfl⟩, by simp⟩
+
 variable (j : Interpretation realDatatypeMap)
 
 /-- On values of some datatype, `realBuiltinSem` is `evalBuiltinRel`. -/
