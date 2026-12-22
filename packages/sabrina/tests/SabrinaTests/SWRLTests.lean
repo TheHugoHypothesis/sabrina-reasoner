@@ -1270,6 +1270,46 @@ private def openTypes (axs : List String) : Option (Bool × List (List IRI)) :=
     "ClassAssertion(DataSomeValuesFrom(:age DatatypeRestriction(xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)) :b)",
     "NegativeObjectPropertyAssertion(:older :a :b)"] "").1 == ("INCONSISTENT_ONTOLOGY", true)
 
+/-! ### Property assertions completed from a model (`AssertionFill`)
+
+The step starts from nothing written, so every entailed assertion must come from it. -/
+
+private def filled (doc : String) : Option (List (String × String × String) × Bool) :=
+  let short := fun (i : IRI) => i.replace "http://ex.org/" ""
+  match RDF.StreamingXML.resolveImportClosureAutoFast doc [] false with
+  | .ok c =>
+    let d := AssertionFill.complete (Sabrina.CLI.ruleInds c) c.ontology c.declarations c.rules {} []
+    some (d.1.filterMap fun
+      | .objectAssertion (.named r) (.named a) (.named b) => some (short r, short a, short b)
+      | .dataAssertion p (.named a) l => some (short p, short a, l.lexical)
+      | _ => none, d.2)
+  | .error _ => none
+
+private def sameFacts (x : Option (List (String × String × String) × Bool))
+    (y : List (String × String × String)) : Bool :=
+  match x with
+  | some (l, true) => l.length == y.length && y.all l.contains
+  | _ => false
+
+-- The only integer strictly between 4 and 6 is entailed though no literal names it; the string that
+-- `:a` must have for `:q` is not determined
+#guard sameFacts (filled (openDoc ["ClassAssertion(:A :a)", "SubClassOf(:A DataSomeValuesFrom(:q xsd:string))",
+  "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:integer xsd:minExclusive \"4\"^^xsd:integer xsd:maxExclusive \"6\"^^xsd:integer)))"]))
+  [("p", "a", "5")]
+-- `:a` is related to `:b` or to `:c`, whichever a model picks; the entailed edges are told apart
+#guard sameFacts (filled (openDoc ["ClassAssertion(ObjectSomeValuesFrom(:r ObjectOneOf(:b :c)) :a)",
+  "SubObjectPropertyOf(:s :t)", "ObjectPropertyAssertion(:s :b :c)", "ClassAssertion(ObjectHasValue(:s :b) :c)"]))
+  [("t", "b", "c"), ("s", "c", "b"), ("t", "c", "b")]
+-- A rule copies the determined age, not the one that is only bounded
+#guard sameFacts (filled (openDoc ["ClassAssertion(:Person :a)", copyRule,
+  "ClassAssertion(DataHasValue(:age \"20\"^^xsd:integer) :b)"]))
+  [("age", "b", "20"), ("size", "b", "20")]
+-- The answer says that all are written, and is proved
+#guard match OFNQuery.runMaterializeDocument "o" (openDoc ["ClassAssertion(:Person :a)",
+    "ClassAssertion(:Person :b)", olderRule, sameAgeRule, copyRule]) [] false .ofn with
+  | (_, j, _) => (j.getObjValAs? Bool "assertions_complete").toOption == some true &&
+      (j.getObjValAs? Bool "lean_verified").toOption == some true
+
 /-! ### No negative answer from an inexact grounding
 
 `:a` is at least 18, so its size, one more, is at least 19 and `:a` is `:Big`. The exact search does

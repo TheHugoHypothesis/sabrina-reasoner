@@ -57,6 +57,7 @@ import Sabrina.Services.ABox.SWRLAbstraction
 import Sabrina.Services.ABox.SWRLMaterialize
 import Sabrina.Services.ABox.MaterializeCertify
 import Sabrina.Services.ABox.OpenServices
+import Sabrina.Services.ABox.AssertionFill
 import Sabrina.Services.Rules.SWRLReduction.LoweringTransfer
 import Sabrina.Services.Rules.SWRLReduction.SubDataRules
 import Sabrina.Services.Rules.SWRLReduction.ConcreteSound

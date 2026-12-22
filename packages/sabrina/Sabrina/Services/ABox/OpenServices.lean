@@ -275,7 +275,9 @@ end Complete
 
 /-! ## 4. The facts of the lowering -/
 
-/-- Facts the lowered ontology `L` entails, where the lowering is sound; else those of `o` alone.
+/-- Facts the lowered ontology `L` entails, where the lowering is sound; else those of `o` alone,
+    as also when no individual is named: DL-safe rules then say nothing, and the axioms of their
+    lowering only cost time.
     `false`: the ontology is inconsistent already without the missing rule instances. -/
 def baseFacts (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
     (opts : MaterializeOptions) (w : Nat) (strategy : Strategy) : List Axiom :=
@@ -283,7 +285,8 @@ def baseFacts (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
     match materializeRuleFreePipeline o decls opts w strategy with
     | some res => if res.consistent then res.inferredAxioms else []
     | none => []
-  if rules.isEmpty then own () else
+  if rules.isEmpty || (SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)).isEmpty then
+    own () else
   match SWRL.lowerRulesGuarded o decls rules with
   | .error _ => own ()
   | .ok (L, _, guard?) =>
@@ -336,7 +339,8 @@ theorem baseFacts_sound {o : Ontology} {decls : List EntityDecl} {rules : List S
   · cases hax
   rename_i hcons
   simp only [Bool.not_eq_true', Bool.not_eq_false] at hcons
-  obtain ⟨guardAxs, encAxs, more, rfl, hL⟩ := lowerRulesGuarded_ok (by simpa using hemp) hlow
+  simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hemp
+  obtain ⟨guardAxs, encAxs, more, rfl, hL⟩ := lowerRulesGuarded_ok hemp.1 hlow
     fun g hg => by subst hg; simpa using hck.2
   have hE := (swrlEngine_spec (fun _ h => by cases h) heng).2 hcons
   obtain ⟨hr, hk⟩ := mem_filterFreshInferred_keep (mem_selectSubProperties hax)

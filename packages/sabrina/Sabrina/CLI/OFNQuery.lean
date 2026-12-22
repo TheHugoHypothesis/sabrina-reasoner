@@ -951,7 +951,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     match Observability.timed "materialize.rule_free"
         (fun _ => matFree c (isEmpty_nil hr) opts numWorkers strategy)
         (fun r => [("answered", .bool r.isSome)]) with
-    | some m => return emit m []
+    | some m => return emit m.fill []
     | none => return refuse "UNSUPPORTED" "ontology outside exact materialization fragment"
   if let some err := SWRL.diagnoseDLSafeRules c.rules then return refuse "UNSUPPORTED" err
   if let some p := baseInconsistent c then return emit (.inconsistent p) []
@@ -961,14 +961,14 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   if swrlProfile == .dlSafe then
     if let some m := Observability.timed "materialize.swrl_proved"
         (fun _ => matSafe c opts numWorkers strategy) (fun r => [("answered", .bool r.isSome)]) then
-      return emit m []
+      return emit m.fill []
     if openServicesApply c swrlProfile then
       if let some m := Observability.timed "materialize.open_data"
           (fun _ => matOpen c opts numWorkers strategy) (fun r => [("answered", .bool r.isSome)]) then
-        return emit m [("rule_reduction", toJson "open-data-search")]
+        return emit m.fill [("rule_reduction", toJson "open-data-search")]
     if let some m := Observability.timed "materialize.swrl_certified"
         (fun _ => matCertified c opts numWorkers strategy) (fun r => [("answered", .bool r.isSome)]) then
-      return emit m [("rule_reduction", toJson "certified-cegar")]
+      return emit m.fill [("rule_reduction", toJson "certified-cegar")]
   let L ← match lower c (swrlProfile == .boundedSuccessor) with
     | .ok L => pure L
     | .error err => return refuse "UNSUPPORTED" err

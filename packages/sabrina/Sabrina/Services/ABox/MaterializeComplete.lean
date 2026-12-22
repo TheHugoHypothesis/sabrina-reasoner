@@ -536,7 +536,8 @@ theorem subDataStep_spec {o : Ontology} {decls : List EntityDecl} {opts : Materi
     when `closure.rules.isEmpty`):
     1. Try certified ABox abstraction (`ABoxAbstraction.materializeWithAbstractionRuntime`).
     2. Otherwise try coupled materialization (`CoupledMaterialize.coupledMaterializeWith`).
-    3. Otherwise fall back to `materializeOntologyRuntime` (which sets `assertionsComplete := false`).
+    3. Otherwise fall back to `materializeOntologyRuntime` (which sets `assertionsComplete := false`;
+       the CLI then completes the property assertions, `AssertionFill.complete`).
     4. If consistent, run `subDataStep` (`materializeSubDataProps`, else the per-pair fallback).
     5. Apply `filterAndSelectMaterialized` (fresh-axiom filter + direct/all sub-property selection). -/
 def materializeRuleFreePipeline (o : Ontology) (decls : List EntityDecl := [])

@@ -4,6 +4,7 @@ import Sabrina.Calculi.Tableau.SROIQD.Termination.OWLUniversal
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ObjectRoleBounds
 import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Procedures.Classification.FastConsistencySound
+import Sabrina.Services.ABox.AssertionFill
 import Sabrina.Services.ABox.MaterializeCertify
 import Sabrina.Services.ABox.OpenServices
 import Sabrina.Services.Explain.RuntimeSound
@@ -829,6 +830,18 @@ def matCertified (c : ResolvedOFNClosure) (opts : Materialize.MaterializeOptions
         obtain ⟨-, h1, h2, h3⟩ := MaterializeCertify.materializeCertified_sound_complete h
         simp only [Claim.Holds, SatC, EntC, ruleInds_nil, List.nil_append]
         exact ⟨h1, h2, fun _ => h3, fun h => by cases h⟩)
+
+/-- Complete the property assertions of an answer that does not have them all
+    (`AssertionFill.complete`). -/
+def MatAnswer.fill {opts : Materialize.MaterializeOptions} : MatAnswer c opts → MatAnswer c opts
+  | .facts axs core false p =>
+    let d := Observability.timed "materialize.assertions"
+      (fun _ => AssertionFill.complete (ruleInds c) c.ontology c.declarations c.rules opts axs)
+      (fun d => [("added", .nat d.1.length), ("complete", .bool d.2)])
+    .facts (axs ++ d.1) core d.2 (p.imp fun h => ⟨h.1,
+      fun ax hax => (List.mem_append.mp hax).elim (h.2.1 ax) (AssertionFill.complete_sound ax),
+      fun hc => AssertionFill.core_mono (h.2.2.1 hc), fun ha => AssertionFill.complete_correct ha⟩)
+  | m => m
 
 theorem mem_selectSubProperties {opts : Materialize.MaterializeOptions} {a l : List Axiom}
     {ax : Axiom} (h : ax ∈ Materialize.selectSubProperties opts a l) : ax ∈ l := by
