@@ -56,11 +56,14 @@ import Sabrina.Services.ABox.MaterializeComplete
 import Sabrina.Services.ABox.SWRLAbstraction
 import Sabrina.Services.ABox.SWRLMaterialize
 import Sabrina.Services.ABox.MaterializeCertify
+import Sabrina.Services.ABox.OpenServices
 import Sabrina.Services.Rules.SWRLReduction.LoweringTransfer
 import Sabrina.Services.Rules.SWRLReduction.SubDataRules
 import Sabrina.Services.Rules.SWRLReduction.ConcreteSound
 import Sabrina.Services.Rules.SWRLReduction.ConcreteComplete
 import Sabrina.Services.Rules.SWRLReduction.FastCheckSound
+import Sabrina.Services.Rules.SWRLReduction.OpenLemmas
+import Sabrina.Services.Rules.SWRLReduction.OpenSearch
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
 import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound

@@ -20,6 +20,7 @@ import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Services.ABox.MaterializeComplete
 import Sabrina.Services.ABox.SWRLMaterialize
 import Sabrina.Services.ABox.MaterializeCertify
+import Sabrina.Services.ABox.OpenServices
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Explain.RuleExplain
 import Sabrina.Services.Rules.SWRLReduction
@@ -274,7 +275,7 @@ def declaredNamedInds (decls : List EntityDecl) : List IRI :=
 /-- Consistency where the rules' concrete grounding is inexact. `none`: grounding is exact, or
     the profile is `bounded-successor` or a rule has a temporal built-in (no official semantics),
     so the lowering's verdict stands. Otherwise the data-value CEGAR check's answer
-    (`decideWithSWRLDataCegar_sound`): `some (some b)` decided, `some none` undecided. The lowering
+    (`decideOpenRules_sound`): `some (some b)` decided, `some none` undecided. The lowering
     grounds data variables only on candidate literals, so its inconsistent verdicts hold but a
     consistent one is unproved. -/
 def inexactConsistency (closure : ResolvedOFNClosure) (swrlProfile : SWRLProfile) :
@@ -284,12 +285,38 @@ def inexactConsistency (closure : ResolvedOFNClosure) (swrlProfile : SWRLProfile
       closure.rules.any SWRL.SWRLRule.hasTemporalBuiltin then none
   else if !SWRL.rulesRealSafeBuiltins closure.rules then some none
   else some (Observability.timed "consistency.swrl_data_cegar"
-    (fun _ => match SWRL.decideWithSWRLDataCegar? closure.ontology
+    (fun _ => match SWRL.decideOpenRules? closure.ontology
         (SWRL.collectNamedIndividuals closure.ontology closure.rules
           (declaredNamedInds closure.declarations)) closure.rules with
       | .ok (some b, _) => some b
       | _ => none)
     (fun r => [("decided", .bool r.isSome)]))
+
+/-- Rules read data values that are not asserted, and the input meets the conditions of the case
+    search (`SWRL.openDecide`): the services then try `OpenServices` before the lowering, which
+    misses rule instances here. -/
+def readsOpenData (closure : ResolvedOFNClosure) (swrlProfile : SWRLProfile) : Bool :=
+  !(closure.rules.isEmpty || swrlProfile == .boundedSuccessor ||
+    SWRL.concreteGroundingExact closure.ontology closure.rules ||
+    closure.rules.any SWRL.SWRLRule.hasTemporalBuiltin) &&
+  SWRL.rulesRealSafeBuiltins closure.rules && closure.ontology.realFree
+
+/-- `OpenServices.openClassify` where it applies (`openClassify_answer`: all that is printed for
+    its hierarchy is exact). -/
+def classifyOpenData? (closure : ResolvedOFNClosure) (numWorkers : Nat) (strategy : Strategy)
+    (swrlProfile : SWRLProfile) : Option Classification.ClassHierarchy :=
+  if !readsOpenData closure swrlProfile then none
+  else Observability.timed "classify.open_data"
+    (fun _ => OpenServices.openClassify closure.ontology closure.declarations closure.rules
+      numWorkers strategy) (fun r => [("answered", .bool r.isSome)])
+
+/-- `OpenServices.openRealize` where it applies (`openRealize_correct`). -/
+def realizeOpenData? (closure : ResolvedOFNClosure) (numWorkers : Nat) (strategy : Strategy)
+    (swrlProfile : SWRLProfile) : Option Classification.RealizationResult :=
+  if !readsOpenData closure swrlProfile then none
+  else Observability.timed "realize.open_data"
+    (fun _ => OpenServices.openRealize closure.ontology closure.declarations closure.rules
+      numWorkers strategy) (fun r => [("answered", .bool r.isSome)])
 
 /-- Whether a consistent verdict of the lowering must give way to `UNKNOWN`: DL-safe rules,
     inexact grounding, and the data-value CEGAR check left consistency undecided. -/
@@ -303,7 +330,7 @@ def consistencyUnprovedReason : String :=
 /-- Whether the data-value CEGAR check proves the closure inconsistent, where concrete grounding
     is inexact. The services decide over a lowering that grounds data variables only on candidate
     literals; it can miss rule instances, so its consistent verdicts are unproved there, while
-    `decideWithSWRLDataCegar_sound` makes this answer exact. -/
+    `decideOpenRules_sound` makes this answer exact. -/
 def cegarRefutesInexact (closure : ResolvedOFNClosure) (swrlProfile : SWRLProfile) : Bool :=
   inexactConsistency closure swrlProfile == some (some false)
 
@@ -482,7 +509,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     if !SWRL.concreteGroundingExact ont closure.rules &&
         SWRL.rulesRealSafeBuiltins closure.rules &&
         !closure.rules.any SWRL.SWRLRule.hasTemporalBuiltin then
-      if let .ok (some sat, _) := SWRL.decideWithSWRLDataCegar? ont inds closure.rules then
+      if let .ok (some sat, _) := SWRL.decideOpenRules? ont inds closure.rules then
         let verdict := if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY"
         let exactProf := withDataCegarExact profileFields closure
         return (0, responseSQWRL nSQWRL verdict true
@@ -1130,11 +1157,13 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
     ((0 : UInt32), responseSQWRL nSQWRL verdict verified (fields ++ prof))
   let encode := fun hier engine => encodeWith profileFields hier engine true
   if !closure.rules.isEmpty then
+    if let some hier := classifyOpenData? closure numWorkers strategy swrlProfile then
+      return encodeWith (withDataCegarExact profileFields closure) hier "open-data-search" true
     match classifyResolvedWithRulesV closure numWorkers profilePairs strategy swrlProfile with
     | .ok (hier, engine, verified) =>
       -- Grounding the data variables only on candidate literals can miss rule instances, so a
       -- consistent verdict is unproved; the data-value CEGAR check decides consistency exactly
-      -- (`decideWithSWRLDataCegar_sound`). An inconsistent verdict needs no check: fewer rule
+      -- (`decideOpenRules_sound`). An inconsistent verdict needs no check: fewer rule
       -- instances only weaken the ontology.
       if hier.consistent then
         let ic := inexactConsistency closure swrlProfile
@@ -1257,6 +1286,12 @@ def runRealize (j : Json) (cliStrict : Bool := false)
       let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
       return (0, response "INCONSISTENT_ONTOLOGY" true fields)
+  if let some real := realizeOpenData? closure 8 {} swrlProfile then
+    let base := [("realization", encodeRealization real), ("swrl_rules", toJson closure.rules.length),
+      ("engine", toJson "open-data-search"), ("scope", scope)]
+    let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+    return (0, responseSQWRL nSQWRL (if real.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY")
+      true (fields ++ withDataCegarExact profileFields closure))
   let (ont, _, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile with
     | .ok r => pure r
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
@@ -1358,12 +1393,28 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
         ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
       return (0, withStrategy strategy (response "MATERIALIZED" true fields), some rendered)
-    -- Any concrete grounding: the certified CEGAR materialization
+    -- Any concrete grounding: the case search for data values nobody asserted
+    -- (`OpenServices.openMaterialize_correct`), then the certified CEGAR materialization
     -- (`MaterializeCertify.materializeCertified_sound_complete`).
-    if let some res := Observability.timed "materialize.swrl_certified"
-        (fun _ => MaterializeCertify.materializeCertified closure.ontology closure.declarations
-          closure.rules opts numWorkers strategy)
-        (fun r => [("answered", .bool r.isSome)]) then
+    let open? := if !readsOpenData closure swrlProfile then none else
+      Observability.timed "materialize.open_data"
+        (fun _ => OpenServices.openMaterialize closure.ontology closure.declarations closure.rules
+          opts numWorkers strategy)
+        (fun r => [("answered", .bool r.isSome)])
+    let certified? := match open? with
+      | some r => some (r, "open-data-search")
+      | none => (Observability.timed "materialize.swrl_certified"
+          (fun _ => MaterializeCertify.materializeCertified closure.ontology closure.declarations
+            closure.rules opts numWorkers strategy)
+          (fun r => [("answered", .bool r.isSome)])).map (·, "certified-cegar")
+    if let some (res, reduction) := certified? then
+      let response := fun verdict verified fields => responseSQWRL nSQWRL verdict verified
+        (fields ++ withDataCegarExact profileFields closure)
+      if !res.consistent then
+        let base := [("consistent", toJson false), ("rule_reduction", toJson reduction),
+          ("swrl_rules", toJson closure.rules.length), ("scope", scope)]
+        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+        return (1, response "INCONSISTENT_ONTOLOGY" true fields, none)
       let finalOnt := if opts.includeAsserted then closure.ontology ++ res.inferredAxioms else res.inferredAxioms
       let finalRules := if opts.includeAsserted then closure.rules else []
       let rendered? := Observability.timed "render" (fun _ => Materialize.renderMaterialized fmt
@@ -1382,7 +1433,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
         ("total_axioms", toJson finalOnt.length),
         ("assertions_complete", toJson false),
         ("core_complete", toJson true),
-        ("rule_reduction", toJson "certified-cegar"),
+        ("rule_reduction", toJson reduction),
         ("swrl_rules", toJson closure.rules.length),
         ("scope", scope)]
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
@@ -1691,7 +1742,7 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
             ("scope", scope)])
       if ic == some (some false) then
         let refuted := fun (c : ResolvedOFNClosure) =>
-          match SWRL.decideWithSWRLDataCegar? c.ontology
+          match SWRL.decideOpenRules? c.ontology
               (SWRL.collectNamedIndividuals c.ontology c.rules (declaredNamedInds c.declarations))
               c.rules with
           | .ok (some false, _) => Except.ok true

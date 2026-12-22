@@ -1,5 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
-import Sabrina.Services.Rules.SWRLReduction.FastCheckSound
+import Sabrina.Services.Rules.SWRLReduction.OpenSearch
 import Sabrina.Semantics.Rules.DataRelabel
 
 /-!
@@ -12,7 +12,7 @@ rules (`subDataRuleBranch_sat_iff`), for an anonymous `_:u` of a document that n
 rules use (`freshRuleAnonDoc`); a rule depends only on the anonymous individuals it names
 (`satisfiesDLSafeRule_withAnonymous_agree`). An anonymous individual is not named, so the
 individuals the rules range over do not change. `subDataRuleCheck` decides the branch with the data-value CEGAR check
-(`decideWithSWRLDataCegar_sound`), which is exact without concrete grounding.
+(`decideOpenRules_sound`), which is exact without concrete grounding.
 -/
 
 namespace Sabrina.OWL2.SWRL
@@ -344,7 +344,7 @@ def subDataRuleCegarCheck (o : Ontology) (rules : List SWRLRule) (N : List IRI) 
     Option Bool :=
   let o' := subDataRuleBranch (freshRuleAnonDoc o rules) (freshSubDataRuleProp o rules r s) r s ++ o
   if !(Ontology.realFree o' && rulesRealSafeBuiltins rules) then none else
-  match decideWithSWRLDataCegar? o' N rules with
+  match decideOpenRules? o' N rules with
   | .ok (some b, _) => some !b
   | _ => none
 
@@ -361,7 +361,7 @@ theorem subDataRuleCegarCheck_sound {o : Ontology} {rules : List SWRLRule} {N : 
   · rename_i b0 w hd
     simp only [Option.some.injEq] at h
     subst h
-    have hdec := decideWithSWRLDataCegar_sound hok.1 hok.2 hd
+    have hdec := decideOpenRules_sound hok.1 hok.2 hd
     obtain ⟨hf, hfr⟩ := freshSubDataRuleProp_spec o rules r s
     have hiff := subDataRuleBranch_sat_iff (N := N) hf hfr (freshRuleAnonDoc_spec o rules).1
       (freshRuleAnonDoc_spec o rules).2
@@ -534,7 +534,7 @@ def branchAtDecide (o : Ontology) (rules : List SWRLRule) (N : List IRI) (d dF r
     (c : Literal) : Option Bool :=
   let oc := subDataRuleBranchAt d dF r s c ++ o
   if Ontology.realFree oc then
-    match decideWithSWRLDataCegar? oc N rules with
+    match decideOpenRules? oc N rules with
     | .ok (some b, _) => some b
     | _ => none
   else none
@@ -551,7 +551,7 @@ theorem branchAtDecide_sound {o : Ontology} {rules : List SWRLRule} {N : List IR
     split at h
     · rename_i b0 w hd
       obtain rfl := Option.some.inj h
-      exact decideWithSWRLDataCegar_sound hf hr hd
+      exact decideOpenRules_sound hf hr hd
     · cases h
   · cases h
 

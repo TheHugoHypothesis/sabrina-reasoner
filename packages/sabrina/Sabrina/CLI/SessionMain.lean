@@ -552,7 +552,7 @@ private def handleCheckConsistency (st : SessionState) (obj : Std.TreeMap.Raw St
     if !SWRL.concreteGroundingExact c.ontology c.rules &&
         SWRL.rulesRealSafeBuiltins c.rules &&
         !c.rules.any SWRL.SWRLRule.hasTemporalBuiltin then
-      if let .ok (some sat, _) := SWRL.decideWithSWRLDataCegar? c.ontology inds c.rules then
+      if let .ok (some sat, _) := SWRL.decideOpenRules? c.ontology inds c.rules then
         let verdict := if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY"
         return ({ st with consistent := some sat, consistentByDataCegar := true }, Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "check_consistency"),
@@ -737,9 +737,14 @@ private def handleClassify (st : SessionState) : Json :=
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "classify"), ("lean_verified", toJson false), ("error", toJson err)]
     | .ok c =>
-      match OFNQuery.classifyResolvedWithRulesV c st.workers false st.strategy st.swrlProfile with
+      let open? := OFNQuery.classifyOpenData? c st.workers st.strategy st.swrlProfile
+      let result := match open? with
+        | some h => Except.ok (h, "open-data-search", true)
+        | none => OFNQuery.classifyResolvedWithRulesV c st.workers false st.strategy st.swrlProfile
+      match result with
       | .ok (h, engine, verified) =>
-        let ic := if h.consistent then OFNQuery.inexactConsistency c st.swrlProfile else none
+        let ic := if h.consistent && open?.isNone then OFNQuery.inexactConsistency c st.swrlProfile
+          else none
         if OFNQuery.consistencyUnproved st.swrlProfile ic then
         Json.mkObj [("ok", toJson true), ("cmd", toJson "classify"), ("verdict", toJson "UNKNOWN"),
           ("lean_verified", toJson false), ("reason", toJson OFNQuery.consistencyUnprovedReason)]
@@ -751,11 +756,12 @@ private def handleClassify (st : SessionState) : Json :=
           else (h, engine)
         -- Exact whenever the decided pairs are: `HierarchyCorrect.answer`.
         let h := (h.answer (fun _ => OFNQuery.classifiedClasses c) st.workers).hier
-        Json.mkObj ((if refuted then [("mode", toJson "sroiqd-swrl-data-cegar")] else []) ++ [
+        Json.mkObj ((if refuted || open?.isSome then [("mode", toJson "sroiqd-swrl-data-cegar")] else []) ++ [
           ("ok", toJson true), ("cmd", toJson "classify"),
           ("verdict", toJson (if h.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY")),
-          -- A refutation by the data-value check is proved on its own.
-          ("lean_verified", toJson (refuted || OFNQuery.classificationProved c verified)),
+          -- A refutation by the data-value check and an answer of the case search are proved on
+          -- their own.
+          ("lean_verified", toJson (refuted || open?.isSome || OFNQuery.classificationProved c verified)),
           ("engine", toJson engine),
           ("consistent", toJson h.consistent),
           ("classes", toJson h.classes),
@@ -775,6 +781,19 @@ private def handleRealize (st : SessionState) : Json :=
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "realize"), ("lean_verified", toJson false), ("error", toJson err)]
     | .ok (ont, _, guardCls?, bounded, c) =>
+      let entries := fun (r : Classification.RealizationResult) =>
+        [("consistent", toJson r.consistent), ("individuals", toJson r.individuals),
+          ("entries", toJson (r.entries.map fun e => Json.mkObj [
+            ("individual", toJson e.individual),
+            ("all_types", toJson e.allTypes),
+            ("direct_types", toJson e.directTypes)]))]
+      if let some r := OFNQuery.realizeOpenData? c st.workers st.strategy st.swrlProfile then
+        Json.mkObj ([
+          ("ok", toJson true), ("cmd", toJson "realize"),
+          ("verdict", toJson (if r.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY")),
+          ("lean_verified", toJson true), ("mode", toJson "sroiqd-swrl-data-cegar"),
+          ("engine", toJson "open-data-search")] ++ entries r)
+      else
       let ic := OFNQuery.inexactConsistency c st.swrlProfile
       if ic == some (some false) then
         Json.mkObj [
@@ -794,16 +813,10 @@ private def handleRealize (st : SessionState) : Json :=
         Json.mkObj [("ok", toJson true), ("cmd", toJson "realize"), ("verdict", toJson "UNKNOWN"),
           ("lean_verified", toJson false), ("reason", toJson OFNQuery.consistencyUnprovedReason)]
         else
-        Json.mkObj [
+        Json.mkObj ([
           ("ok", toJson true), ("cmd", toJson "realize"),
           ("verdict", toJson (if r.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY")),
-          ("lean_verified", toJson exact),
-          ("consistent", toJson r.consistent),
-          ("individuals", toJson r.individuals),
-          ("entries", toJson (r.entries.map fun e => Json.mkObj [
-            ("individual", toJson e.individual),
-            ("all_types", toJson e.allTypes),
-            ("direct_types", toJson e.directTypes)]))]
+          ("lean_verified", toJson exact)] ++ entries r)
       | none =>
         Json.mkObj [("ok", toJson false), ("cmd", toJson "realize"), ("lean_verified", toJson false),
           ("error", toJson "active ontology outside exact realization fragment")]
@@ -851,7 +864,7 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
           ("lean_verified", toJson false), ("reason", toJson OFNQuery.consistencyUnprovedReason)]
       if ic == some (some false) then
         let refuted := fun (c' : ResolvedOFNClosure) =>
-          match SWRL.decideWithSWRLDataCegar? c'.ontology
+          match SWRL.decideOpenRules? c'.ontology
               (SWRL.collectNamedIndividuals c'.ontology c'.rules (SWRL.declaredInds c'.declarations))
               c'.rules with
           | .ok (some false, _) => Except.ok true
@@ -953,7 +966,7 @@ private def ensureConsistent (st : SessionState) : SessionState Ã— Option Bool Ã
         let declInds := c.declarations.filterMap fun d =>
           if d.kind == .namedIndividual then some d.iri else none
         let inds := SWRL.collectNamedIndividuals c.ontology c.rules declInds
-        match SWRL.decideWithSWRLDataCegar? c.ontology inds c.rules with
+        match SWRL.decideOpenRules? c.ontology inds c.rules with
         | .ok (some sat, _) => ({ st with consistent := some sat, consistentByDataCegar := true, witnesses := [] }, some sat, true)
         | _ =>
           let (r, w) := OFNQuery.consistentBySWRLFastWitness? c

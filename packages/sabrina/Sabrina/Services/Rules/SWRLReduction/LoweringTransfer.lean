@@ -76,7 +76,7 @@ theorem guardFree_of_ont {o : Ontology} {N : List IRI} {rules0 : List SWRLRule}
 theorem lowering_model {o : Ontology} {N : List IRI} {rules0 : List SWRLRule} {guard? : Option IRI}
     {guardAxs encAxs : List Axiom} {lazy : List SWRLRule} {more : List (Axiom × SWRLRule)}
     (hL : LoweringOK o N rules0 guard? guardAxs encAxs lazy more)
-    (hx : concreteGroundingExact o rules0 = true)
+    (hx : concreteAtomsOK rules0 = true)
     (j0 : Interpretation realDatatypeMap) (hs0 : satisfies j0 o)
     (hr0 : ∀ r ∈ rules0, satisfiesDLSafeRule realBuiltinSem N j0 r) :
     ∃ j : Interpretation realDatatypeMap,
@@ -97,7 +97,7 @@ theorem lowering_model {o : Ontology} {N : List IRI} {rules0 : List SWRLRule} {g
   have hmore := groundConcreteRules_sound (I := j) (fun p hp => by
     obtain ⟨r0, hr0', he, hn⟩ := hcm p hp
     rw [he] at hn ⊢
-    exact ⟨atomOK_of_exact hx hr0' hn, hrolled _ (List.mem_map_of_mem hr0')⟩) hground
+    exact ⟨atomOK_of_atomsOK hx hr0' hn, hrolled _ (List.mem_map_of_mem hr0')⟩) hground
   refine ⟨j, fun ax hax => ?_, hag⟩
   simp only [loweredOnt, List.mem_append, List.mem_map] at hax
   rcases hax with ((hax | hax) | hax) | ⟨p, hp, rfl⟩
@@ -113,7 +113,7 @@ theorem lowered_entails_sound_ext {o : Ontology} {N : List IRI} {rules0 : List S
     {guard? : Option IRI} {guardAxs encAxs : List Axiom} {lazy : List SWRLRule}
     {more : List (Axiom × SWRLRule)} {extra : List Axiom} {ax : Axiom}
     (hL : LoweringOK o N rules0 guard? guardAxs encAxs lazy more)
-    (hx : concreteGroundingExact o rules0 = true)
+    (hx : concreteAtomsOK rules0 = true)
     (hext : ∀ e ∈ extra, GuardFree guard? e ∧ axiomAnonDocs e = [])
     (hg : GuardFree guard? ax) (hno : axiomAnonDocs ax = [])
     (h : Entails realDatatypeMap (loweredOnt o guardAxs encAxs more ++ extra) [ax]) :
@@ -139,7 +139,7 @@ theorem lowered_entails_sound {o : Ontology} {N : List IRI} {rules0 : List SWRLR
     {guard? : Option IRI} {guardAxs encAxs : List Axiom} {lazy : List SWRLRule}
     {more : List (Axiom × SWRLRule)} {ax : Axiom}
     (hL : LoweringOK o N rules0 guard? guardAxs encAxs lazy more)
-    (hx : concreteGroundingExact o rules0 = true)
+    (hx : concreteAtomsOK rules0 = true)
     (hg : GuardFree guard? ax) (hno : axiomAnonDocs ax = [])
     (h : Entails realDatatypeMap (loweredOnt o guardAxs encAxs more) [ax]) :
     EntailsWithRules realDatatypeMap realBuiltinSem N o rules0 [ax] := by

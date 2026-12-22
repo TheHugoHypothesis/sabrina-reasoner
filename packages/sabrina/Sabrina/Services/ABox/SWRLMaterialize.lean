@@ -707,7 +707,7 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
   · rcases List.mem_append.mp hax with hax | hax
     · obtain ⟨hr, hk⟩ := hOutMem ax hax
       have hk' := swrlKeep_spec hk
-      exact SWRL.lowered_entails_sound hL hx hk'.1 hk'.2 (hLd ▸ hRawEnt ax hr)
+      exact SWRL.lowered_entails_sound hL (SWRL.concreteAtomsOK_of_exact hx) hk'.1 hk'.2 (hLd ▸ hRawEnt ax hr)
     · exact hExt.1 ax hax
   · intro hopt a b ha hb hent
     have hL1 := hIn _ _ (SWRL.negate_named_sub a b) (SWRL.subWitness_quiet _ a b) hent

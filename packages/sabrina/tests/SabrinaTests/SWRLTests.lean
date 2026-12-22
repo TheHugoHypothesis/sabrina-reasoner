@@ -1195,4 +1195,62 @@ private def treePremise : List String :=
   ["DLSafeRule(Body(ClassAtom(owl:Thing Variable(:x))) Head(ClassAtom(:A Variable(:x))))"]
   ["ClassAssertion(:A _:x)", "ClassAssertion(owl:Thing :c)"] == ("ENTAILED", true)
 
+/-! ### Rules that read data values nobody asserted -/
+
+private def openDoc (axs : List String) : String := "Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(swrlb:=<http://www.w3.org/2003/11/swrlb#>)
+Ontology(<http://ex.org/o>
+Declaration(Class(:Adult))
+SubClassOf(:Person DataSomeValuesFrom(:age DatatypeRestriction(xsd:integer xsd:minInclusive \"18\"^^xsd:integer)))
+" ++ "\n".intercalate axs ++ ")"
+
+private def adultRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) BuiltInAtom(swrlb:greaterThanOrEqual Variable(:v) \"18\"^^xsd:integer)) Head(ClassAtom(:Adult Variable(:x))))"
+private def copyRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v))) Head(DataPropertyAtom(:size Variable(:x) Variable(:v))))"
+private def sameAgeRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) DataPropertyAtom(:age Variable(:y) Variable(:v))) Head(ObjectPropertyAtom(:knows Variable(:x) Variable(:y))))"
+private def olderRule : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) DataPropertyAtom(:age Variable(:y) Variable(:w)) BuiltInAtom(swrlb:greaterThan Variable(:v) Variable(:w))) Head(ObjectPropertyAtom(:older Variable(:x) Variable(:y))))"
+
+/-- Verdict, `lean_verified`, and whether the materialized document contains `needle`. -/
+private def openAnswers (axs : List String) (needle : String) :
+    (String × Bool) × (String × Bool) × Bool :=
+  let lv := fun (j : Json) => (jsonFieldStr j "verdict", (j.getObjValAs? Bool "lean_verified").toOption.getD false)
+  let (_, c) := OFNQuery.runClassifyDocument "o" (openDoc axs) [] false
+  let (_, m, out?) := OFNQuery.runMaterializeDocument "o" (openDoc axs) [] false .ofn
+  (lv c, lv m, ((out?.getD "").splitOn needle).length > 1)
+
+private def openTypes (axs : List String) : Option (Bool × List (List IRI)) :=
+  match RDF.StreamingXML.resolveImportClosureAutoFast (openDoc axs) [] false with
+  | .ok c => (OpenServices.openRealize c.ontology c.declarations c.rules).map fun r =>
+      (r.consistent, r.entries.map (·.allTypes))
+  | .error _ => none
+
+-- `:a` has some age, at least 18, so it is an adult whatever the age is
+#guard openAnswers ["ClassAssertion(:Person :a)", adultRule] "ClassAssertion(<http://ex.org/Adult>" ==
+  (("CLASSIFIED", true), ("MATERIALIZED", true), true)
+#guard (openTypes ["ClassAssertion(:Person :a)", adultRule]).map (·.2.map List.length) == some [2]
+-- Rules are DL-safe: they say nothing of unnamed persons, so `Person ⊑ Adult` does not follow
+#guard (OFNQuery.runClassifyDocument "o" (openDoc ["ClassAssertion(:Person :a)", adultRule]) [] false).2.compress
+  |>.splitOn "[\"http://ex.org/Person\",\"http://ex.org/Adult\"]]" |>.length |> (· == 1)
+-- A copied value keeps its range
+#guard openAnswers ["ClassAssertion(:Person :a)", copyRule,
+    "SubClassOf(DataSomeValuesFrom(:size xsd:integer) :Big)"] "ClassAssertion(<http://ex.org/Big>" ==
+  (("CLASSIFIED", true), ("MATERIALIZED", true), true)
+-- An unknown age equals itself
+#guard openAnswers ["ClassAssertion(:Person :a)", "ClassAssertion(:Person :b)",
+    "FunctionalDataProperty(:age)", olderRule, sameAgeRule]
+    "ObjectPropertyAssertion(<http://ex.org/knows> <http://ex.org/b> <http://ex.org/b>)" ==
+  (("CLASSIFIED", true), ("MATERIALIZED", true), true)
+-- Refutations that no single value shows: the copied age is at least 18 and at most 10; `:a` is at
+-- least 18, `:b` at most 10, and `:a` is not older
+#guard (openAnswers ["ClassAssertion(:Person :a)", copyRule,
+    "SubClassOf(owl:Thing DataAllValuesFrom(:size DatatypeRestriction(xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)))"] "").1 ==
+  ("INCONSISTENT_ONTOLOGY", true)
+#guard (openAnswers ["ClassAssertion(:Person :a)", olderRule,
+    "ClassAssertion(DataSomeValuesFrom(:age DatatypeRestriction(xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)) :b)",
+    "NegativeObjectPropertyAssertion(:older :a :b)"] "").1 == ("INCONSISTENT_ONTOLOGY", true)
+
 end SabrinaTests.SWRLTests

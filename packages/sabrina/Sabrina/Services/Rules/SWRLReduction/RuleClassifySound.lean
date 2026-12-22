@@ -334,14 +334,30 @@ theorem mem_partition_snd {rules0 : List SWRLRule}
     obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hp
     exact ⟨r, hr, rfl⟩
 
+/-- The body atoms of the rules grounded concretely are covered. This part of
+    `concreteGroundingExact` is enough for the lowering to be sound. -/
+def concreteAtomsOK (rules : List SWRLRule) : Bool :=
+  ((rules.map rollupLocalDataVars).filter needsConcreteGrounding).all (·.body.all SWRLAtom.concreteOK)
+
+theorem concreteAtomsOK_of_exact {o : Ontology} {rules : List SWRLRule}
+    (hx : concreteGroundingExact o rules = true) : concreteAtomsOK rules = true := by
+  unfold concreteGroundingExact at hx
+  simp only [Bool.and_eq_true] at hx
+  exact hx.2
+
+theorem atomOK_of_atomsOK {rules0 : List SWRLRule} (hx : concreteAtomsOK rules0 = true)
+    {r : SWRLRule} (hr : r ∈ rules0) (hn : needsConcreteGrounding (rollupLocalDataVars r) = true) :
+    ∀ a ∈ (rollupLocalDataVars r).body, AtomOK a := by
+  unfold concreteAtomsOK at hx
+  simp only [List.all_eq_true] at hx
+  intro a ha
+  exact atomOK_of_concreteOK (hx _ (List.mem_filter.mpr ⟨List.mem_map_of_mem hr, hn⟩) a ha)
+
 theorem atomOK_of_exact {o : Ontology} {rules0 : List SWRLRule}
     (hx : concreteGroundingExact o rules0 = true) {r : SWRLRule} (hr : r ∈ rules0)
     (hn : needsConcreteGrounding (rollupLocalDataVars r) = true) :
-    ∀ a ∈ (rollupLocalDataVars r).body, AtomOK a := by
-  unfold concreteGroundingExact at hx
-  simp only [Bool.and_eq_true, List.all_eq_true] at hx
-  intro a ha
-  exact atomOK_of_concreteOK (hx.2 _ (List.mem_filter.mpr ⟨List.mem_map_of_mem hr, hn⟩) a ha)
+    ∀ a ∈ (rollupLocalDataVars r).body, AtomOK a :=
+  atomOK_of_atomsOK (concreteAtomsOK_of_exact hx) hr hn
 
 /-- **Soundness of a guarded lowering**: a model of `extra ++ o` with the rules gives a model of
     the lowered axioms, the guard assertions and `extra` in which the rules (so the lazy rules)

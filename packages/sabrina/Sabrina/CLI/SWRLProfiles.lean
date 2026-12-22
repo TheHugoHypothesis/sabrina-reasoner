@@ -108,7 +108,7 @@ def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
 def dataClosedKey : String := "swrl_grounding_exact"
 
 /-- The input condition of every correctness theorem about answers with rules
-    (`decideWithSWRLFast_sound`, `entailsFast_sound`, `decideWithSWRLDataCegar_sound`,
+    (`decideWithSWRLFast_sound`, `entailsFast_sound`, `decideOpenRules_sound`,
     `classifyWithRulesV_correct`): a real-free ontology and real-safe built-ins. -/
 def rulesProvable (closure : FunctionalSyntax.ResolvedOFNClosure) : Bool :=
   closure.ontology.realFree && SWRL.rulesRealSafeBuiltins closure.rules
@@ -166,8 +166,8 @@ def withQueryRealSemantics (fields : List (String × Json))
     else (k, v)) ++ closedQ
 
 /-- Upgrade `swrl_grounding_exact` and, when real-free + real-safe (the hypotheses of the
-    theorems), `lean_verified` and `real_semantics_certified` for an answer decided by `decideWithSWRLDataCegar?` or
-    `entailsFastDataCegar?` (`decideWithSWRLDataCegar_sound`, `entailsFastDataCegar_sound`). -/
+    theorems), `lean_verified` and `real_semantics_certified` for an answer decided by `decideOpenRules?` or
+    `entailsFastDataCegar?` (`decideOpenRules_sound`, `entailsFastDataCegar_sound`). -/
 def withDataCegarExact (fields : List (String × Json))
     (closure : FunctionalSyntax.ResolvedOFNClosure) (extraRealFree : Bool := true) :
     List (String × Json) :=

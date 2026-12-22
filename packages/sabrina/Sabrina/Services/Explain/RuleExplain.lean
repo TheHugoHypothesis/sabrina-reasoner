@@ -171,7 +171,7 @@ theorem lowered_entails_iff {N : List IRI} {o : Ontology} {rules : List SWRLRule
       EntailsWithRules realDatatypeMap realBuiltinSem N o rules [q] := by
   simp only [transfersQuery, Bool.and_eq_true, Bool.or_eq_true] at hq
   obtain ⟨⟨hg, hno⟩, hP⟩ := hq
-  refine ⟨lowered_entails_sound hL hx (fun g hg' => by subst hg'; simpa using hg)
+  refine ⟨lowered_entails_sound hL (concreteAtomsOK_of_exact hx) (fun g hg' => by subst hg'; simpa using hg)
     (List.isEmpty_iff.mp hno), fun h => ?_⟩
   have key : (∀ (J : Interpretation realDatatypeMap) (keep : IRI → J.Data → Prop)
       (htop : ∀ y, keep topDataProperty y),
@@ -204,13 +204,13 @@ theorem lowered_entails_iff {N : List IRI} {o : Ontology} {rules : List SWRLRule
     simpa [dataQuietB, and_assoc] using hd
 
 /-- Exact consistency of `extra` with the axioms and rules of `S` by the model search over the rules
-    (`decideWithSWRLFastWitness?`, `decideWithSWRLDataCegar?`), or `none`. -/
+    (`decideWithSWRLFastWitness?`, `decideOpenRules?`), or `none`. -/
 def ruleSearchSat? (N : List IRI) (extra : Ontology) (S : List Source) : Option Bool :=
   let o := extra ++ axiomsOf S
   let rules := rulesOf S
   if o.realFree && rulesRealSafeBuiltins rules then
     match (if concreteGroundingExact o rules then decideWithSWRLFastWitness? o N rules
-      else decideWithSWRLDataCegar? o N rules) with
+      else decideOpenRules? o N rules) with
     | .ok (b?, _) => b?
     | .error _ => none
   else none
@@ -230,7 +230,7 @@ theorem ruleSearchSat?_exact {N : List IRI} {extra : Ontology} {S : List Source}
       split at hd
       · rename_i hx
         exact decideWithSWRLFastWitness_sound hc.1 hc.2 hx hd
-      · exact decideWithSWRLDataCegar_sound hc.1 hc.2 hd
+      · exact decideOpenRules_sound hc.1 hc.2 hd
     · cases h
   · cases h
 
