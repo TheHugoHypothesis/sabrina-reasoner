@@ -315,7 +315,7 @@ theorem restrictToSig_withAnonymous {d : DatatypeMap} (i : Interpretation d) (σ
     (assign : String → String → i.Object) :
     (restrictToSig i σ).withAnonymous assign = restrictToSig (i.withAnonymous assign) σ := rfl
 
-private theorem restrictToSig_dataHolds {d : DatatypeMap} (i : Interpretation d) (σ : Sig)
+theorem restrictToSig_dataHolds {d : DatatypeMap} (i : Interpretation d) (σ : Sig)
     (y : i.Data) (dr : DataRange) :
     dataHolds (restrictToSig i σ) y dr ↔ dataHolds i y dr := by
   induction dr with
@@ -334,7 +334,7 @@ private theorem restrictToSig_cls_eq {d : DatatypeMap} (i : Interpretation d) {�
     · subst h2; simp [h1, i.nothingExt]
     · simp [h1, h2, h h1 h2]
 
-private theorem restrictToSig_obj_eq {d : DatatypeMap} (i : Interpretation d) {σ : Sig} {r : ObjectProperty}
+theorem restrictToSig_obj_eq {d : DatatypeMap} (i : Interpretation d) {σ : Sig} {r : ObjectProperty}
     (h : objPropIRI r ≠ topObjectProperty → objPropIRI r ≠ bottomObjectProperty → σ.hasObj (objPropIRI r) = true)
     (x y : i.Object) :
     objectHolds (restrictToSig i σ) r x y ↔ objectHolds i r x y := by
@@ -347,7 +347,7 @@ private theorem restrictToSig_obj_eq {d : DatatypeMap} (i : Interpretation d) {�
       · subst h2; simp [h1, i.bottomObjectExt]
       · simp [h1, h2, h h1 h2]
 
-private theorem restrictToSig_data_eq {d : DatatypeMap} (i : Interpretation d) {σ : Sig} {p : IRI}
+theorem restrictToSig_data_eq {d : DatatypeMap} (i : Interpretation d) {σ : Sig} {p : IRI}
     (h : p ≠ topDataProperty → p ≠ bottomDataProperty → σ.hasData p = true)
     (x : i.Object) (y : i.Data) :
     (restrictToSig i σ).dataProperties p x y ↔ i.dataProperties p x y := by

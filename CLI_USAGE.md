@@ -71,7 +71,7 @@ SABRINA_DEV="$PWD/.lake/build/bin/sabrina-dev"
 | `--budget <key=value,...>` | Search parameters, applied on top of the preset: `sat`, `sat-levels`, `nodes`, `unsat`, `crit-abox`, `abox-refute`, `abox-refute-tries`, `warm-cache`, `tasks-per-worker`, `horn-critical-ratio`, `model-seed-max-axioms`, and `shared-seeds` / `crit-abox-seeds` (colon-separated, e.g. `shared-seeds=0:1:2`). Answers stay certified; a small budget only makes a query fall through to the next engine. |
 | `--explain <file>` | Compute minimal justifications (explanations) for inconsistency, or for a specific `--query` entailment. |
 | `--query <ofn-axiom>` | With `--explain`: target axiom in OWL 2 Functional-Style Syntax (e.g. `"SubClassOf(:Dog :Animal)"`). |
-| `--max-justifications <n>` | With `--explain`: maximum number of minimal justifications to enumerate (default: `5`). |
+| `--max-justifications <n\|all>` | With `--explain`: maximum number of minimal justifications to enumerate (default: `5`), or `all` for every one. The answer says whether the list is complete (`"justifications_complete"`). |
 | `--catalog <file>` | Load an OASIS `catalog-v001.xml` for `owl:imports` resolution. |
 | `--import-dir <dir>` | Load all ontologies in `<dir>` for `owl:imports` resolution. |
 | `--dl-profile <owl2-dl\|owl2-dl-strict>` | How the OWL part is read (§3.1). Default `owl2-dl`. |
@@ -199,6 +199,10 @@ In `sabrina-materialize-v1` JSON requests, the options object takes `"all_inferr
 ```bash
 "$SABRINA" --explain inconsistent.ofn --max-justifications 5 | jq .
 ```
+
+`"justifications_complete": true` means the list holds every minimal justification. It is `false` when the search stopped at the limit before showing that no other exists. `--max-justifications all` has no limit and always gives a complete list, but an ontology can have exponentially many justifications, and many disjoint ones can take very long.
+
+With SWRL rules, a justification is a minimal set of axioms and source rules. If a needed check is undecided, the answer falls back to the grounded rule instances, whose sets need not be minimal in source rules: it then reports `"lean_verified": false` and `"justifications_complete": false`.
 
 #### Explain why a specific axiom is entailed
 Queries use **OWL 2 Functional-Style Syntax** (prefixes declared in the ontology work directly, or use full `<http://...>` IRIs):
@@ -352,7 +356,7 @@ Session commands:
 | `check_consistency` | optional `max_worlds`, `max_steps` | `SATISFIABLE` or `INCONSISTENT_ONTOLOGY`. Without limits, decided by the classification engines (`mode: classification-consistency`), rule-aware with rules. |
 | `classify` | | `CLASSIFIED` or `INCONSISTENT_ONTOLOGY` with the full hierarchy and the `engine` used. Same rule-aware procedure as `sabrina-query --classify`. |
 | `realize` | | `REALIZED` or `INCONSISTENT_ONTOLOGY` with all and direct types of every named individual. |
-| `explain` | optional `ofn` (entailment; omit for inconsistency), `max_justifications` (default `5`) | `EXPLAINED`, `SATISFIABLE` or `NOT_ENTAILED`, with justifications; lowered rules are shown as the source rule. |
+| `explain` | optional `ofn` (entailment; omit for inconsistency), `max_justifications` (a number or `"all"`, default `5`) | `EXPLAINED`, `SATISFIABLE` or `NOT_ENTAILED`, with justifications; lowered rules are shown as the source rule. |
 | `status` | | Session id, mode, counts, profiles, workers; `consistency_cached` (the cached fast consistency verdict, or `null`) and `model_cached` (whether its model is kept for queries). |
 | `quit` / `exit` | | Ends the session. |
 

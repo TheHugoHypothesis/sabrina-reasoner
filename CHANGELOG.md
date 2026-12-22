@@ -4,6 +4,7 @@
 
 ### Added
 
+- **`--explain` proves its list is complete:** answers carry `justifications_complete`, and `--max-justifications all` (`"max_justifications": "all"`) lists every minimal justification without a limit. `explainInconsistencyRuntime_correct` and `explainEntailmentRuntime_correct` prove that a complete list misses none; `explainRuleInconsistency_correct` and `explainRuleEntailment_correct` prove the same with SWRL rules.
 - **Verified `P-ABS2` binary absorption preprocessor (`9488404`, `91b0bf4`):** added `Frontend/Preprocess/BinaryAbsorption.lean` wired into `CoupledClassifier.lean` behind `Strategy.useBinaryAbsorption` (default `false`; `Coupled` already indexes binary `.conj` natively).
 - **`--update-baselines` mode for `scripts/regression_gate.py` (`e8c8324`):** refreshes canary baselines and updates `scripts/regression_baselines.json`.
 - **`--count-only` option for `sabrina-dev parse` (`2f1cd4b`):** runs the full parse + `OWLMapping` pipeline and prints counts instead of rendering/deduplicating/sorting every axiom string.
@@ -18,6 +19,7 @@
 
 ### Fixed
 
+- **Non-minimal justifications with SWRL rules:** `--explain` minimized over grounded rule instances but printed source rules, so it could list a set containing another justification with `lean_verified: true`. It now searches the axioms and source rules themselves (`Services/Explain/RuleExplain.lean`); where that search is undecided, the old search answers with `lean_verified: false`.
 - **`lean_verified: true` on answers without a theorem:** answers with SWRL rules over `owl:real` ontologies or non-real-safe built-ins, and rule-aware classifications whose proof checks failed, now report `lean_verified: false` (`sabrina-query` and `sabrina-session`, including answers from the session's consistency cache). The answers themselves are unchanged.
 - **`--summary-only` is now proved end to end:** `classifyOntologyCompactELRuntime_correct` (`fast-el-parallel`) and `classifyOntologyModularRuntime_correct` (`el-core-modular`) cover the parallel class collector and normalizer, the simple-ABox reduction, the modular merge, and the counted arrays, including direct parents and equivalence groups. Auxiliary names are now also checked against the declared classes.
 - **Everything `--classify` prints is now proved:** the class list, equivalence groups, direct parents and subsumption count were computed by eight separate unproved builders. One function, `ClassHierarchy.answer`, now derives them from the proved subsumptions (`answer_correct`; end to end `classifyOntologyFastRuntime_answer`, `classifyWithAbstractionRuntime_answer`, `classifyWithRulesV_answer`). `sabrina-session` and `--materialize` use it too.

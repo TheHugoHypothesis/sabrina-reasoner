@@ -44,6 +44,7 @@ import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Strategy.Pipeline
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Explain.RuntimeSound
+import Sabrina.Services.Explain.RuleExplain
 import Sabrina.Strategy.Pipeline.FallbackSound
 import Sabrina.Strategy.Pipeline.FastRuntimeSound
 import Sabrina.Strategy.Pipeline.ClosureCheck

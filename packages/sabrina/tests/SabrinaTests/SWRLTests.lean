@@ -538,7 +538,7 @@ private def cegarBaseOnt : Ontology :=
 -- Justification for a SWRL-derived entailment surfaces the `DLSafeRule(...)` cleanly
 #guard
   let (code, j) := OFNQuery.runExplainDocument "uncle-exp" uncleDoc
-    (some "ObjectPropertyAssertion(ex:hasUncle ex:alice ex:charlie)") [] false 3
+    (some "ObjectPropertyAssertion(ex:hasUncle ex:alice ex:charlie)") [] false (some 3)
   code == 0 && jsonFieldStr j "verdict" == "EXPLAINED" &&
   (j.compress.splitOn "DLSafeRule(").length ≥ 2
 

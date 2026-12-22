@@ -16,6 +16,7 @@ import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Services.Explain.Justification
+import Sabrina.Services.Explain.RuleExplain
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 
@@ -206,6 +207,9 @@ private def answerSemantics (st : SessionState) (cmd : String)
     | "explain", none => Sabrina.CLI.withExactRealSemantics base c
     | _, _ => Sabrina.CLI.withWiderRealSemantics base c
 
+/-- The mode of answers from the search over source rules, exact with or without exact grounding. -/
+private def sourceSearchMode : String := "source-rule-search"
+
 /-- Add the answer's semantics fields to a response that carries a verdict. They come last, so
     `dataClosedFields` can withdraw `lean_verified` as in the one-shot CLI. -/
 private def withAnswerSemantics (st : SessionState) (cmd : String)
@@ -217,7 +221,8 @@ private def withAnswerSemantics (st : SessionState) (cmd : String)
       else [("real_semantics_certified", toJson true), ("swrl_grounding_exact", toJson true)]
     resp.mergeObj (Json.mkObj extra)
   else
-    let isDataCegar := (resp.getObjValAs? String "mode").toOption == some "sroiqd-swrl-data-cegar"
+    let mode? := (resp.getObjValAs? String "mode").toOption
+    let isDataCegar := mode? == some "sroiqd-swrl-data-cegar" || mode? == some sourceSearchMode
     let verdict := (resp.getObjValAs? String "verdict").toOption.getD ""
     -- A verdict that needs a consistent ontology, from the lowering, while consistency is
     -- undecided under inexact grounding (`OFNQuery.consistencyUnproved`): no answer.
@@ -813,18 +818,34 @@ private def boundedJustification (c : ResolvedOFNClosure) (justs : List Ontology
 private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json compare) : Json := Id.run do
   if !st.loaded then
     return Json.mkObj [("ok", toJson false), ("error", toJson "no TBox loaded; call load_tbox first")]
-  let maxJ := match obj.get? "max_justifications" with
-    | some (.num n) => if n.mantissa > 0 && n.exponent == 0 then n.mantissa.toNat else 5
-    | _ => 5
+  let maxJ : Option Nat := match obj.get? "max_justifications" with
+    | some (.str "all") => none
+    | some (.num n) => some (if n.mantissa > 0 && n.exponent == 0 then n.mantissa.toNat else 5)
+    | _ => some 5
+  -- A justification search over the axioms and source rules
+  -- (`Justification.explainRuleInconsistency_correct`, `Justification.explainRuleEntailment_correct`).
+  let sourceAnswer := fun (kind holdsKey ifNot : String) (extra : List (String × Json))
+      (res : Justification.Explained Justification.Source) =>
+    Json.mkObj ([
+      ("ok", toJson true), ("cmd", toJson "explain"), ("kind", toJson kind),
+      ("verdict", toJson (if res.holds then "EXPLAINED" else ifNot)), ("lean_verified", toJson true),
+      ("mode", toJson sourceSearchMode), (holdsKey, toJson res.holds),
+      ("justification_count", toJson res.minimal.length),
+      ("justifications", OFNQuery.encodeSourceJustifications res.minimal),
+      ("justifications_complete", toJson res.complete)] ++ extra)
   match obj.get? "ofn" with
   | none | some .null =>
     let (ont, prov, guardCls?, bounded, c) ← match activeOntForServices st with
       | .ok r => pure r
       | .error err => return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false), ("error", toJson err)]
+    if !c.rules.isEmpty then
+      if let some res := Justification.explainRuleInconsistency c.ontology c.declarations c.rules
+          maxJ st.workers then
+        return sourceAnswer "inconsistency" "inconsistent" "SATISFIABLE" [] res
     match Justification.explainInconsistencyRuntime ont maxJ with
     | some res =>
       -- The lowering found no inconsistency, but the exact check does: shrink against it.
-      let ic := if res.inconsistent then none else OFNQuery.inexactConsistency c st.swrlProfile
+      let ic := if res.holds then none else OFNQuery.inexactConsistency c st.swrlProfile
       if OFNQuery.consistencyUnproved st.swrlProfile ic then
         return Json.mkObj [("ok", toJson true), ("cmd", toJson "explain"), ("verdict", toJson "UNKNOWN"),
           ("lean_verified", toJson false), ("reason", toJson OFNQuery.consistencyUnprovedReason)]
@@ -840,27 +861,29 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
         | .ok j =>
           return Json.mkObj [
             ("ok", toJson true), ("cmd", toJson "explain"), ("kind", toJson "inconsistency"),
-            ("verdict", toJson "EXPLAINED"), ("lean_verified", toJson true),
+            ("verdict", toJson "EXPLAINED"), ("lean_verified", toJson false),
             ("mode", toJson "sroiqd-swrl-data-cegar"), ("inconsistent", toJson true),
-            ("justification_count", toJson 1), ("justifications", j)]
+            ("justification_count", toJson 1), ("justifications", j),
+            ("justifications_complete", toJson false)]
         | .error err => return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"),
             ("lean_verified", toJson false), ("error", toJson err)]
-      let verdict := if res.inconsistent then "EXPLAINED" else "SATISFIABLE"
-      let (count, justs) ← if !(bounded && res.inconsistent) then
-          pure (res.justifications.length,
-            toJson (res.justifications.map fun J => toJson (renderSessionJust prov guardCls? J)))
+      let verdict := if res.holds then "EXPLAINED" else "SATISFIABLE"
+      let (count, justs) ← if !(bounded && res.holds) then
+          pure (res.minimal.length,
+            toJson (res.minimal.map fun J => toJson (renderSessionJust prov guardCls? J)))
         else
-          match boundedJustification c res.justifications (fun c' =>
+          match boundedJustification c res.minimal (fun c' =>
               (OFNQuery.decideResolvedWithRules c' st.workers st.strategy st.swrlProfile).map
                 fun (sat, _) => !sat) with
           | .ok j => pure (1, j)
           | .error err => return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false), ("error", toJson err)]
       return Json.mkObj [
         ("ok", toJson true), ("cmd", toJson "explain"), ("kind", toJson "inconsistency"),
-        ("verdict", toJson verdict), ("lean_verified", toJson true),
-        ("inconsistent", toJson res.inconsistent),
+        ("verdict", toJson verdict), ("lean_verified", toJson (c.rules.isEmpty || !res.holds)),
+        ("inconsistent", toJson res.holds),
         ("justification_count", toJson count),
-        ("justifications", justs)]
+        ("justifications", justs),
+        ("justifications_complete", toJson (res.complete && (c.rules.isEmpty || !res.holds)))]
     | none =>
       return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false),
         ("error", toJson "active ontology outside exact justification fragment")]
@@ -871,6 +894,10 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
     let (ont, prov, guardCls?, bounded, c) ← match activeOntForServices st (SWRL.axiomNamedInds qAx) with
       | .ok r => pure r
       | .error err => return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false), ("error", toJson err)]
+    if !c.rules.isEmpty then
+      if let some res := Justification.explainRuleEntailment c.ontology c.declarations c.rules qAx
+          maxJ st.workers then
+        return sourceAnswer "entailment" "entailed" "NOT_ENTAILED" [("query", toJson qText)] res
     match Justification.explainEntailmentRuntime ont qAx maxJ with
     | some res =>
       let fail := fun (err : String) => Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false), ("error", toJson err)]
@@ -878,25 +905,26 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
         (OFNQuery.entailsResolvedWithRules c' qAx st.workers st.strategy st.swrlProfile).map
           fun (v, _) => v == .entailed
       -- After the bounded reduction, the verdict is the rule-aware one.
-      let entailed ← if !bounded then pure res.entailed else
+      let entailed ← if !bounded then pure res.holds else
         match entailsQ c with
         | .ok e => pure e
         | .error err => return fail err
       let verdict := if entailed then "EXPLAINED" else "NOT_ENTAILED"
       let (count, justs) ← if !bounded then
-          pure (res.justifications.length,
-            toJson (res.justifications.map fun J => toJson (renderSessionJust prov guardCls? J)))
+          pure (res.minimal.length,
+            toJson (res.minimal.map fun J => toJson (renderSessionJust prov guardCls? J)))
         else if !entailed then pure (0, toJson ([] : List Json))
         else
-          match boundedJustification c res.justifications entailsQ with
+          match boundedJustification c res.minimal entailsQ with
           | .ok j => pure (1, j)
           | .error err => return fail err
       return Json.mkObj [
         ("ok", toJson true), ("cmd", toJson "explain"), ("kind", toJson "entailment"),
-        ("query", toJson qText), ("verdict", toJson verdict), ("lean_verified", toJson true),
+        ("query", toJson qText), ("verdict", toJson verdict), ("lean_verified", toJson (c.rules.isEmpty || !entailed)),
         ("entailed", toJson entailed),
         ("justification_count", toJson count),
-        ("justifications", justs)]
+        ("justifications", justs),
+        ("justifications_complete", toJson (res.complete && (c.rules.isEmpty || !entailed)))]
     | none =>
       return Json.mkObj [("ok", toJson false), ("cmd", toJson "explain"), ("lean_verified", toJson false),
         ("error", toJson "query/ontology outside exact justification fragment")]

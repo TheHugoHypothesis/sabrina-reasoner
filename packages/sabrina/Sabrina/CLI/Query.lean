@@ -41,7 +41,7 @@ private structure CliConfig where
   materializeInput : Option String := none
   explainInput : Option String := none
   explainQuery : Option String := none
-  maxJustifications : Nat := 5
+  maxJustifications : Option Nat := some 5
   outputPath : Option String := none
   outputFormat : Option Sabrina.OWL2.Materialize.OutputFormat := none
   matOpts : Sabrina.OWL2.Materialize.MaterializeOptions := {}
@@ -107,9 +107,10 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
       cfg := { cfg with explainQuery := some qText }
       rest := tail
     | "--max-justifications" :: nStr :: tail =>
-      match nStr.toNat? with
-      | some n => cfg := { cfg with maxJustifications := n }
-      | none => return .error s!"expected natural number for --max-justifications, got '{nStr}'"
+      match nStr, nStr.toNat? with
+      | "all", _ => cfg := { cfg with maxJustifications := none }
+      | _, some n => cfg := { cfg with maxJustifications := some n }
+      | _, none => return .error s!"expected natural number or 'all' for --max-justifications, got '{nStr}'"
       rest := tail
     | "-o" :: path :: tail | "--output" :: path :: tail =>
       cfg := { cfg with outputPath := some path }
@@ -143,7 +144,7 @@ private def parseCliArgs (args : List String) : IO (Except String CliConfig) := 
                                                         includeAllSubDataProperties := true } }
       rest := tail
     | flag :: _ =>
-      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --dl-profile <owl2-dl|owl2-dl-strict>, --strict-owl2dl, --swrl-profile <dl-safe|bounded-successor|swrltab>, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only, --strategy <preset>, --budget <key=value,...>, --trace)"
+      return .error s!"unknown or incomplete CLI flag: {flag} (supported: --dl-profile <owl2-dl|owl2-dl-strict>, --strict-owl2dl, --swrl-profile <dl-safe|bounded-successor|swrltab>, --catalog <path>, --import-dir <dir>, --classify <in>, --saturation-report <in>, --summary-only, --profile-pairs, --workers <n>, --materialize <in>, --explain <in>, --query <ofn>, --max-justifications <n|all>, -o <out>, --format <ofn|ttl|rdfxml>, --inferred-only, --all-inferred, --types-only, --strategy <preset>, --budget <key=value,...>, --trace)"
     | [] => break
   let mut strategy := preset
   for spec in budgets do

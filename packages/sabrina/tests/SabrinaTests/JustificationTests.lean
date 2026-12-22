@@ -1,4 +1,5 @@
 import Sabrina.Services.Explain.Justification
+import Sabrina.Services.Explain.RuleExplain
 
 /-! Regression tests for `Sabrina.OWL2.Justification`:
     - Single & multiple (diamond) minimal justifications for entailment
@@ -37,10 +38,10 @@ private def checkStrictMinimalUnsat (J : Ontology) : Bool :=
 -- 1. Single minimal justification for A ⊑ C has exact size 2 and is strictly minimal
 #guard
   let q := Axiom.subClassOf (.named "ex:A") (.named "ex:C")
-  match explainEntailmentRuntime diamondOnt q 1 with
+  match explainEntailmentRuntime diamondOnt q (some 1) with
   | some res =>
-    res.entailed && res.justifications.length == 1 &&
-    match res.justifications with
+    res.holds && res.minimal.length == 1 &&
+    match res.minimal with
     | [J] => J.length == 2 && checkStrictMinimalEntails J q
     | _ => false
   | none => false
@@ -48,17 +49,17 @@ private def checkStrictMinimalUnsat (J : Ontology) : Bool :=
 -- 2. Reiter HST finds BOTH distinct minimal justifications for diamond A ⊑ C
 #guard
   let q := Axiom.subClassOf (.named "ex:A") (.named "ex:C")
-  match explainEntailmentRuntime diamondOnt q 5 with
+  match explainEntailmentRuntime diamondOnt q (some 5) with
   | some res =>
-    res.entailed && res.justifications.length == 2 &&
-    res.justifications.all fun J => J.length == 2 && checkStrictMinimalEntails J q
+    res.holds && res.minimal.length == 2 &&
+    res.minimal.all fun J => J.length == 2 && checkStrictMinimalEntails J q
   | none => false
 
 -- 3. Non-entailed query D ⊑ A returns entailed = false and empty justifications
 #guard
   let q := Axiom.subClassOf (.named "ex:D") (.named "ex:A")
-  match explainEntailmentRuntime diamondOnt q 5 with
-  | some res => !res.entailed && res.justifications.isEmpty
+  match explainEntailmentRuntime diamondOnt q (some 5) with
+  | some res => !res.holds && res.minimal.isEmpty
   | none => false
 
 -- 4. Multiple independent inconsistency causes: two separate clashes + noise
@@ -74,18 +75,18 @@ private def twoClashOnt : Ontology := [
 ]
 
 #guard
-  match explainInconsistencyRuntime twoClashOnt 5 with
+  match explainInconsistencyRuntime twoClashOnt (some 5) with
   | some res =>
-    res.inconsistent && res.justifications.length == 2 &&
-    res.justifications.all checkStrictMinimalUnsat &&
-    res.justifications.any (fun J => J.length == 3) &&
-    res.justifications.any (fun J => J.length == 4)
+    res.holds && res.minimal.length == 2 &&
+    res.minimal.all checkStrictMinimalUnsat &&
+    res.minimal.any (fun J => J.length == 3) &&
+    res.minimal.any (fun J => J.length == 4)
   | none => false
 
 -- 5. Satisfiable ontology returns inconsistent = false and empty justifications
 #guard
-  match explainInconsistencyRuntime diamondOnt 5 with
-  | some res => !res.inconsistent && res.justifications.isEmpty
+  match explainInconsistencyRuntime diamondOnt (some 5) with
+  | some res => !res.holds && res.minimal.isEmpty
   | none => false
 
 -- 6. Parallel HST (4 workers vs 1 worker) finds all 4 distinct minimal justifications on a 4-way diamond
@@ -99,13 +100,13 @@ private def quadDiamondOnt : Ontology := [
 
 #guard
   let q := Axiom.subClassOf (.named "ex:A") (.named "ex:C")
-  match explainEntailmentRuntime quadDiamondOnt q 5 1,
-        explainEntailmentRuntime quadDiamondOnt q 5 4 with
+  match explainEntailmentRuntime quadDiamondOnt q (some 5) 1,
+        explainEntailmentRuntime quadDiamondOnt q (some 5) 4 with
   | some r1, some r4 =>
-    r1.entailed && r4.entailed &&
-    r1.justifications.length == 4 &&
-    r1.justifications == r4.justifications &&
-    r4.justifications.all fun J => J.length == 2 && checkStrictMinimalEntails J q
+    r1.holds && r4.holds &&
+    r1.minimal.length == 4 &&
+    r1.minimal == r4.minimal &&
+    r4.minimal.all fun J => J.length == 2 && checkStrictMinimalEntails J q
   | _, _ => false
 
 -- 7. Parallel HST inconsistency enumeration matches 1-worker output on 3 independent clashes
@@ -117,13 +118,62 @@ private def threeClashOnt : Ontology :=
   ]
 
 #guard
-  match explainInconsistencyRuntime threeClashOnt 5 1,
-        explainInconsistencyRuntime threeClashOnt 5 4 with
+  match explainInconsistencyRuntime threeClashOnt (some 5) 1,
+        explainInconsistencyRuntime threeClashOnt (some 5) 4 with
   | some r1, some r4 =>
-    r1.inconsistent && r4.inconsistent &&
-    r1.justifications.length == 3 &&
-    r1.justifications == r4.justifications &&
-    r4.justifications.all checkStrictMinimalUnsat
+    r1.holds && r4.holds &&
+    r1.minimal.length == 3 &&
+    r1.minimal == r4.minimal &&
+    r4.minimal.all checkStrictMinimalUnsat
   | _, _ => false
+
+-- 8. `complete`: a finished search lists everything; one stopped by its limit says so; `none` has
+--    no limit
+#guard
+  let q := Axiom.subClassOf (.named "ex:A") (.named "ex:C")
+  match explainEntailmentRuntime quadDiamondOnt q (some 5), explainEntailmentRuntime quadDiamondOnt q (some 2),
+        explainEntailmentRuntime quadDiamondOnt q none with
+  | some r5, some r2, some rAll =>
+    r5.complete && !r2.complete && r2.minimal.length == 2 &&
+    rAll.complete && rAll.minimal.length == 4
+  | _, _, _ => false
+
+-- 9. With rules, justifications are minimal in source axioms and rules: the instance of the rule at
+--    `b` gives a second clash whose sources contain those of the first, so it is not listed
+private def pq : SWRL.SWRLRule := {
+  body := [.classAtom (.named "ex:P") (.var "x")]
+  head := [.classAtom (.named "ex:Q") (.var "x")] }
+
+private def nestedClashOnt : Ontology := [
+  .classAssertion (.intersection (.named "ex:P") (.intersection (.complement (.named "ex:Q"))
+    (.objectAll (.named "ex:r") (.complement (.named "ex:Q"))))) (.named "ex:a"),
+  .objectAssertion (.named "ex:r") (.named "ex:a") (.named "ex:b"),
+  .classAssertion (.named "ex:P") (.named "ex:b")]
+
+#guard
+  match explainRuleInconsistency nestedClashOnt [] [pq] none with
+  | some r => r.holds && r.complete && r.minimal.length == 1 &&
+      r.minimal.all fun J => J.length == 2 && J.contains (.rule pq)
+  | none => false
+
+-- 10. Entailment with rules: one justification through the rule, one through a subclass axiom
+#guard
+  let o : Ontology := [
+    .classAssertion (.named "ex:P") (.named "ex:a"),
+    .subClassOf (.named "ex:P") (.named "ex:Q"),
+    .subClassOf (.named "ex:N") (.named "ex:M")]
+  match explainRuleEntailment o [] [pq] (.classAssertion (.named "ex:Q") (.named "ex:a")) none,
+        explainRuleEntailment o [] [pq] (.classAssertion (.named "ex:M") (.named "ex:a")) none with
+  | some r, some r' => r.holds && r.complete && r.minimal.length == 2 &&
+      r.minimal.all (·.length == 2) && !r'.holds && r'.complete && r'.minimal.isEmpty
+  | _, _ => false
+
+-- 11. Object property queries with rules go through the lowering
+#guard
+  let o : Ontology := [.subObjectProperty (.named "ex:r") (.named "ex:s"),
+    .classAssertion (.named "ex:P") (.named "ex:a")]
+  match explainRuleEntailment o [] [pq] (.subObjectProperty (.named "ex:r") (.named "ex:s")) none with
+  | some r => r.holds && r.complete && r.minimal == [[.ax (.subObjectProperty (.named "ex:r") (.named "ex:s"))]]
+  | none => false
 
 end SabrinaTests.JustificationTests

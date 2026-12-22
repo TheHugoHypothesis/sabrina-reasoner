@@ -21,6 +21,7 @@ import Sabrina.Services.ABox.MaterializeComplete
 import Sabrina.Services.ABox.SWRLMaterialize
 import Sabrina.Services.ABox.MaterializeCertify
 import Sabrina.Services.Explain.Justification
+import Sabrina.Services.Explain.RuleExplain
 import Sabrina.Services.Rules.SWRLReduction
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
 import Sabrina.Services.Rules.SWRLReduction.RuleClassify
@@ -1605,10 +1606,21 @@ private def encodeJustifications (justs : List Ontology)
   else
     toJson (justs.map fun J => toJson (renderJustificationWithRules prov guardCls? J))
 
-/-- Explain inconsistency (`queryText? = none`) or entailment (`queryText? = some q`)
-    with kernel-verified minimal justifications (Horridge–Kalyanpur–Parsia + Reiter HST). -/
+/-- Justifications made of source axioms and rules (`Justification.explainRuleEntailment`). -/
+def encodeSourceJustifications (justs : List (List Justification.Source)) : Json :=
+  toJson (justs.map fun J => toJson (J.map fun
+    | .ax a => renderAxiom a
+    | .rule r => renderSWRLRule r))
+
+/-- Explain inconsistency (`queryText? = none`) or entailment (`queryText? = some q`) with minimal
+    justifications: at most `maxJusts`, or every one without a limit. `justifications_complete`
+    says whether all are listed (`explainInconsistencyRuntime_correct`,
+    `explainEntailmentRuntime_correct`). With rules, the search runs over the axioms and the source
+    rules (`explainRuleInconsistency_correct`, `explainRuleEntailment_correct`). Where that search
+    is undecided, justifications come from the lowered rule instances; they need not be minimal in
+    source rules, so the answer is not verified. -/
 def runExplainDocument (id docText : String) (queryText? : Option String)
-    (lib : List (IRI × String)) (strict : Bool) (maxJusts : Nat := 5)
+    (lib : List (IRI × String)) (strict : Bool) (maxJusts : Option Nat := some 5)
     (swrlProfile : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
   let baseScope := [("semantics", toJson "owl2-explain-v1"), ("id", toJson id)] ++
     profileScopeFields strict swrlProfile
@@ -1643,12 +1655,26 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
     let (ont, prov, guardCls?, bounded) ← match lowerClosureForServices closure swrlProfile with
       | .ok r => pure r
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
+    if !closure.rules.isEmpty then
+      if let some res := Justification.explainRuleInconsistency closure.ontology
+          closure.declarations closure.rules maxJusts then
+        let base := [
+          ("kind", toJson "inconsistency"),
+          ("inconsistent", toJson res.holds),
+          ("justification_count", toJson res.minimal.length),
+          ("justifications", encodeSourceJustifications res.minimal),
+          ("justifications_complete", toJson res.complete),
+          ("swrl_rules", toJson closure.rules.length),
+          ("scope", scope)]
+        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+        return (0, responseSQWRL nSQWRL (if res.holds then "EXPLAINED" else "SATISFIABLE") true
+          (fields ++ withDataCegarExact profileFields closure))
     match Justification.explainInconsistencyRuntime ont maxJusts with
     | none =>
       return (2, response "UNSUPPORTED" false [("reason", toJson "ontology outside exact justification fragment"), ("scope", scope)])
     | some res =>
       -- The lowering found no inconsistency, but the exact check does: shrink against it.
-      let ic := if res.inconsistent then none else inexactConsistency closure swrlProfile
+      let ic := if res.holds then none else inexactConsistency closure swrlProfile
       if consistencyUnproved swrlProfile ic then
         return (2, response "UNKNOWN" false
           [("reason", toJson consistencyUnprovedReason), ("swrl_rules", toJson closure.rules.length),
@@ -1665,29 +1691,31 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
         | .ok j =>
           let base := [("kind", toJson "inconsistency"), ("inconsistent", toJson true),
             ("justification_count", toJson 1), ("justifications", j),
+            ("justifications_complete", toJson false),
             ("swrl_rules", toJson closure.rules.length), ("scope", scope)]
           let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
-          return (0, responseSQWRL nSQWRL "EXPLAINED" true
+          return (0, responseSQWRL nSQWRL "EXPLAINED" false
             (fields ++ withDataCegarExact profileFields closure))
         | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
-      let verdict := if res.inconsistent then "EXPLAINED" else "SATISFIABLE"
-      let (count, justs) ← if !(bounded && res.inconsistent) then
-          pure (res.justifications.length, encodeJustifications res.justifications prov guardCls?)
+      let verdict := if res.holds then "EXPLAINED" else "SATISFIABLE"
+      let (count, justs) ← if !(bounded && res.holds) then
+          pure (res.minimal.length, encodeJustifications res.minimal prov guardCls?)
         else
-          match shrunk (seedOf res.justifications) (fun c =>
+          match shrunk (seedOf res.minimal) (fun c =>
               (decideResolvedWithRules c 8 {} swrlProfile).map fun (sat, _) => !sat) with
           | .ok j => pure (1, j)
           | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
       let base := [
         ("kind", toJson "inconsistency"),
-        ("inconsistent", toJson res.inconsistent),
+        ("inconsistent", toJson res.holds),
         ("justification_count", toJson count),
         ("justifications", justs),
+        ("justifications_complete", toJson (res.complete && (closure.rules.isEmpty || !res.holds))),
         ("scope", scope)]
       let base := if bounded then ("rule_reduction", toJson "bounded-successor") :: base else base
       let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-      return (0, response verdict true fields)
+      return (0, response verdict (closure.rules.isEmpty || !res.holds) fields)
   | some qText =>
     let qAx ← match parseQueryAxiom closure.prefixes qText with
       | .ok a => pure a
@@ -1707,6 +1735,21 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
         (SWRL.axiomNamedInds qAx) (StrictTyping.axiomClasses qAx) with
       | .ok r => pure r
       | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("query", toJson qText), ("scope", scope)])
+    if !closure.rules.isEmpty then
+      if let some res := Justification.explainRuleEntailment closure.ontology
+          closure.declarations closure.rules qAx maxJusts then
+        let base := [
+          ("kind", toJson "entailment"),
+          ("query", toJson qText),
+          ("entailed", toJson res.holds),
+          ("justification_count", toJson res.minimal.length),
+          ("justifications", encodeSourceJustifications res.minimal),
+          ("justifications_complete", toJson res.complete),
+          ("swrl_rules", toJson closure.rules.length),
+          ("scope", scope)]
+        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+        return (0, responseSQWRL nSQWRL (if res.holds then "EXPLAINED" else "NOT_ENTAILED") true
+          (fields ++ withDataCegarExact profileFields closure))
     match Justification.explainEntailmentRuntime ont qAx maxJusts with
     | none =>
       return (2, response "UNSUPPORTED" false [("reason", toJson "query/ontology outside exact justification fragment"), ("query", toJson qText), ("scope", scope)])
@@ -1714,7 +1757,7 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
       let entailsQ := fun (c : ResolvedOFNClosure) =>
         (entailsResolvedWithRules c qAx 8 {} swrlProfile).map fun (v, _) => v == .entailed
       -- After the bounded reduction, the verdict is the rule-aware one.
-      let entailed ← if !bounded then pure res.entailed else
+      let entailed ← if !bounded then pure res.holds else
         match entailsQ closure with
         | .ok e => pure e
         | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("query", toJson qText), ("scope", scope)])
@@ -1724,10 +1767,10 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
           ("query", toJson qText), ("scope", scope)])
       let verdict := if entailed then "EXPLAINED" else "NOT_ENTAILED"
       let (count, justs) ← if !bounded then
-          pure (res.justifications.length, encodeJustifications res.justifications prov guardCls?)
+          pure (res.minimal.length, encodeJustifications res.minimal prov guardCls?)
         else if !entailed then pure (0, toJson ([] : List Json))
         else
-          match shrunk (seedOf res.justifications) entailsQ with
+          match shrunk (seedOf res.minimal) entailsQ with
           | .ok j => pure (1, j)
           | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("query", toJson qText), ("scope", scope)])
       let base := [
@@ -1736,25 +1779,35 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
         ("entailed", toJson entailed),
         ("justification_count", toJson count),
         ("justifications", justs),
+        ("justifications_complete", toJson (res.complete && (closure.rules.isEmpty || !entailed))),
         ("scope", scope)]
       let base := if bounded then ("rule_reduction", toJson "bounded-successor") :: base else base
       let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
       let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-      return (0, response verdict true fields)
+      return (0, response verdict (closure.rules.isEmpty || !entailed) fields)
 
 private def isExplainOptionsObj (j : Json) : Bool :=
   match j.getObj? with
   | .ok obj => isOptionsObj j || obj.contains "max_justifications"
   | .error _ => false
 
-private def parseExplainOptsObj (j : Json) (cliStrict : Bool) : Except String (Nat × Bool) := do
+/-- A `max_justifications` value: a number, or `"all"` for no limit. -/
+def parseMaxJustifications (v : Json) : Except String (Option Nat) :=
+  match v with
+  | .str "all" => .ok none
+  | v => match v.getNat? with
+    | .ok n => .ok (some n)
+    | .error _ => .error "max_justifications must be a natural number or \"all\""
+
+private def parseExplainOptsObj (j : Json) (cliStrict : Bool) :
+    Except String (Option Nat × Bool) := do
   let obj ← j.getObj?
-  let mut maxJ : Nat := 5
+  let mut maxJ : Option Nat := some 5
   let mut strict := cliStrict
   if let some v := obj.get? "strict_owl2dl" then
     strict := strict || (← v.getBool?)
   if let some v := obj.get? "max_justifications" then
-    maxJ ← v.getNat?
+    maxJ ← parseMaxJustifications v
   return (maxJ, strict)
 
 /-- Certified minimal justification CLI handler (`sabrina-explain-v1`). -/
@@ -1769,9 +1822,9 @@ def runExplain (j : Json) (cliStrict : Bool := false)
     [("reason", toJson "expected [\"sabrina-explain-v1\", id, ontologyText, (optional queryOfn), (optional importsObj), (optional optionsObj)]")])
   match fields.toList with
   | [.str _, .str id, .str docText] =>
-    return runExplainDocument id docText none extraLib cliStrict 5 swrlProfile
+    return runExplainDocument id docText none extraLib cliStrict (some 5) swrlProfile
   | [.str _, .str id, .str docText, .str qText] =>
-    return runExplainDocument id docText (some qText) extraLib cliStrict 5 swrlProfile
+    return runExplainDocument id docText (some qText) extraLib cliStrict (some 5) swrlProfile
   | [.str _, .str id, .str docText, obj@(.obj _)] =>
     if isExplainOptionsObj obj then
       match parseExplainOptsObj obj cliStrict with
@@ -1779,7 +1832,7 @@ def runExplain (j : Json) (cliStrict : Bool := false)
       | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
     else
       match parseImportsObj obj with
-      | .ok lib => return runExplainDocument id docText none (lib ++ extraLib) cliStrict 5 swrlProfile
+      | .ok lib => return runExplainDocument id docText none (lib ++ extraLib) cliStrict (some 5) swrlProfile
       | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
   | [.str _, .str id, .str docText, impJson@(.obj _), optJson@(.obj _)] =>
     match parseImportsObj impJson, parseExplainOptsObj optJson cliStrict with
@@ -1792,7 +1845,7 @@ def runExplain (j : Json) (cliStrict : Bool := false)
       | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
     else
       match parseImportsObj obj with
-      | .ok lib => return runExplainDocument id docText (some qText) (lib ++ extraLib) cliStrict 5 swrlProfile
+      | .ok lib => return runExplainDocument id docText (some qText) (lib ++ extraLib) cliStrict (some 5) swrlProfile
       | .error e => return (2, response "UNSUPPORTED" false [("reason", toJson e)])
   | [.str _, .str id, .str docText, .str qText, impJson@(.obj _), optJson@(.obj _)] =>
     match parseImportsObj impJson, parseExplainOptsObj optJson cliStrict with
