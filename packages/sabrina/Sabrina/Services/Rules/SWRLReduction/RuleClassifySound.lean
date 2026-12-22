@@ -1,5 +1,6 @@
 import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Strategy.Pipeline.FastRuntimeSound
+import Sabrina.Procedures.Classification.Taxonomy
 
 /-!
 # Rule-aware classification is exact under the official semantics
@@ -37,6 +38,32 @@ def HierarchyCorrectR (N : List IRI) (o : Ontology) (rules : List SWRLRule) (NC 
     (∀ a b, (a, b) ∈ h.subsumptions ↔
       a ∈ NC ∧ b ∈ NC ∧ EntailsWithRules realDatatypeMap realBuiltinSem N o rules
         [.subClassOf (.named a) (.named b)]))
+
+/-- The answer printed for a hierarchy that is exact for `o` with `rules`. -/
+theorem HierarchyCorrectR.answer {N : List IRI} {o : Ontology} {rules : List SWRLRule}
+    {NC : List IRI} {h : ClassHierarchy} {nw : Nat} (hc : HierarchyCorrectR N o rules NC h) :
+    Classification.AnswerCorrect (SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules) NC
+      (fun c => EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        [.subClassOf (.named c) (.named nothing)])
+      (fun a b => EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        [.subClassOf (.named a) (.named b)]) (h.answer (fun _ => NC) nw) := by
+  have htrans : ∀ a b c : IRI,
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subClassOf (.named a) (.named b)] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules [.subClassOf (.named b) (.named c)] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        [.subClassOf (.named a) (.named c)] := by
+    intro a b c h1 h2 i hm
+    obtain ⟨s1, h1⟩ := h1 i hm
+    obtain ⟨s2, h2⟩ := h2 i hm
+    refine ⟨s1, fun q hq => ?_⟩
+    rw [List.mem_singleton.mp hq]
+    exact fun x hx => h2 _ (List.mem_singleton_self _) x (h1 _ (List.mem_singleton_self _) x hx)
+  refine Classification.answer_correct hc.1 hc.2 (fun a i hm => ?_) htrans
+    (fun a b => htrans a b nothing)
+  obtain ⟨s, _⟩ := hm
+  refine ⟨s, fun q hq => ?_⟩
+  rw [List.mem_singleton.mp hq]
+  exact fun _ h => h
 
 theorem negate_named_sub (a b : IRI) :
     negateQueryAxiom (.subClassOf (.named a) (.named b)) = some (subWitness a b) := by
@@ -1992,14 +2019,6 @@ theorem classifyLowered_correct {L : Ontology} {NC : List IRI} {run : Unit → O
     (hcl : classifyLowered true NC L run = some h) : HierarchyCorrect realDatatypeMap L NC h :=
   hrun (Classification.RealAgree.universal L) hcl
 
-theorem hierarchyCorrectR_trimAux {N : List IRI} {o : Ontology} {rules : List SWRLRule}
-    {NC : List IRI} {h : ClassHierarchy} (g : Option IRI) (hc : HierarchyCorrectR N o rules NC h) :
-    HierarchyCorrectR N o rules NC (trimAux h g) := by
-  unfold trimAux
-  split
-  · exact hc
-  · exact hc
-
 theorem classifyCert_realFree {o : Ontology} {rules : List SWRLRule}
     (h : classifyCert o rules = true) : o.realFree = true := by
   simp only [classifyCert, fastCert, Bool.and_eq_true] at h
@@ -2032,7 +2051,7 @@ theorem classifyEager_correct {o : Ontology} {decls : List FunctionalSyntax.Enti
         · rename_i h0 hcl0
           simp only [Except.ok.injEq, Prod.mk.injEq] at hcl
           obtain ⟨rfl, -⟩ := hcl
-          refine hierarchyCorrectR_trimAux _ (eager_correct (classifyCert_exact hcert) hlow'
+          refine (eager_correct (classifyCert_exact hcert) hlow'
             (fun g hg => by rw [hg] at hfresh; simpa using hfresh) ?_)
           refine classifyLowered_correct (fun hA hrun => ?_) hcl0
           have := Classifiers.classifyOntologyFastRuntime_correct hA hrun
@@ -2060,12 +2079,12 @@ theorem classifyWithRulesAt_correct {o : Ontology} {decls : List FunctionalSynta
     (hcl : classifyWithRulesAt true o decls rules w pp strategy prof (some NC) = .ok (h, eng)) :
     HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules NC h := by
   have hcg : ∀ r, ((classifyRulesCEGAR o decls rules w pp (strategy := strategy)
-      (out? := some NC) (cert := true)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")) =
+      (out? := some NC) (cert := true)).map fun (h, _) => (h, "swrl-lazy-cegar")) =
         some r →
       HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules NC r.1 := by
     intro r hr
     obtain ⟨⟨h', g'⟩, hc, rfl⟩ := Option.map_eq_some_iff.mp hr
-    exact hierarchyCorrectR_trimAux _ (classifyRulesCEGAR_correct hc)
+    exact classifyRulesCEGAR_correct hc
   unfold classifyWithRulesAt at hcl
   simp only [Option.getD_some] at hcl
   split at hcl
@@ -2162,6 +2181,23 @@ theorem classifyWithRulesV_unrestricted_correct {o : Ontology}
 
 end Top
 
+
+/-- **Everything a verified rule-aware `--classify` prints is exact under the official
+    semantics**, as in `Classifiers.classifyOntologyFastRuntime_answer`. -/
+theorem classifyWithRulesV_answer {o : Ontology}
+    {decls : List FunctionalSyntax.EntityDecl} {rules : List SWRLRule}
+    {w nw : Nat} {pp : Bool} {strategy : Strategy} {prof : SWRLProfile}
+    {h : ClassHierarchy} {eng : String}
+    (hcl : classifyWithRulesV o decls rules w pp strategy prof none = .ok (h, eng, true)) :
+    let N := collectNamedIndividuals o rules (declaredInds decls)
+    Classification.AnswerCorrect (SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules)
+      (ruleOutputClasses o decls rules)
+      (fun c => EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        [.subClassOf (.named c) (.named nothing)])
+      (fun a b => EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        [.subClassOf (.named a) (.named b)])
+      (h.answer (fun _ => ruleOutputClasses o decls rules) nw) :=
+  (classifyWithRulesV_unrestricted_correct hcl).answer
 
 /-! ## 8. Rule-aware entailment -/
 

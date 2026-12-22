@@ -81,53 +81,16 @@ private def hasActiveNode (res : Result) : Bool :=
   (List.range res.state.rep.size).any fun v =>
     !res.state.clashed.getD v false && !res.critical.getD v false
 
-/-- Build a `ClassHierarchy` in `O(|C| · deg²)` from the exact subsumer sets of
-    satisfiable classes and the set of unsatisfiable classes. -/
+/-- Build a `ClassHierarchy` from the exact subsumer sets of satisfiable classes and the set of
+    unsatisfiable classes. -/
 private def buildHierarchyFromSat (namedClasses : List IRI)
     (isUnsat : IRI → Bool) (subsOf : IRI → Array IRI) : ClassHierarchy :=
-  let unsat := namedClasses.filter isUnsat
-  let subs := namedClasses.flatMap fun a =>
-    if isUnsat a then namedClasses.map (a, ·)
-    else (subsOf a).toList.map (a, ·)
-  let (eqGroups, dpList) := Id.run do
-    let unsatSet : Std.HashSet IRI := unsat.foldl (fun s c => s.insert c) {}
-    let satClasses := namedClasses.filter fun c => !unsatSet.contains c
-    let mut kSups : Std.HashMap IRI (Std.HashSet IRI) := {}
-    for c in satClasses do
-      let mut s : Std.HashSet IRI := ({} : Std.HashSet IRI).insert c
-      for b in subsOf c do
-        s := s.insert b
-      kSups := kSups.insert c s
-    let mut seenEq : Std.HashSet IRI := {}
-    let mut eqs : Array (List IRI) := #[]
-    for c in satClasses do
-      if !seenEq.contains c then
-        let ksC := kSups.getD c {}
-        let grp := ksC.toList.filter fun d =>
-          !unsatSet.contains d && (kSups.getD d {}).contains c
-        let grp' := if grp.contains c then grp else c :: grp
-        for d in grp' do
-          seenEq := seenEq.insert d
-        eqs := eqs.push grp'
-    let mut dps : Array (IRI × List IRI) := #[]
-    for c in satClasses do
-      let ksC := kSups.getD c {}
-      let strictSups := ksC.toList.filter fun p =>
-        p != c && !unsatSet.contains p && !(kSups.getD p {}).contains c
-      let direct := strictSups.filter fun p =>
-        !strictSups.any fun mid =>
-          mid != p && (kSups.getD mid {}).contains p && !(kSups.getD p {}).contains mid
-      let parents := if direct.isEmpty then [thing] else direct
-      dps := dps.push (c, parents)
-    return (eqs.toList, dps.toList)
-  {
-    consistent := true
+  { consistent := true
     classes := namedClasses
-    unsatisfiable := unsat
-    subsumptions := subs
-    equivalences := eqGroups
-    directParents := dpList
-  }
+    unsatisfiable := namedClasses.filter isUnsat
+    subsumptions := namedClasses.flatMap fun a =>
+      if isUnsat a then namedClasses.map (a, ·)
+      else (subsOf a).toList.map (a, ·) }
 
 /-- Pure certified global-saturation classifier: succeeds without any tableau
     calls whenever `runWithABox` proves inconsistency or certifies every class

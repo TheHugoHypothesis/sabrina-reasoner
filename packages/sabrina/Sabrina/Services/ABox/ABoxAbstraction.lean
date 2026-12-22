@@ -689,16 +689,11 @@ def classifyFromSummary (o : Ontology) (namedClasses : List IRI)
             if lbSub.contains p then some true else checkSubOnMod o idx p.1 p.2) hierS.subsumptions with
         | none => none
         | some exactSubs =>
-          let subSet := Classifiers.setOfPairs exactSubs
-          let equivs := computeEquivClassesFast namedClasses subSet
-          let direct := computeDirectParentsFast namedClasses subSet
           some {
             consistent := true
             classes := namedClasses
             unsatisfiable := exactUnsat
             subsumptions := exactSubs
-            equivalences := equivs
-            directParents := direct
           }
 
 private theorem mem_of_foldl_hashSet {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
@@ -2963,5 +2958,15 @@ theorem classifyWithAbstractionRuntime_correct {o : Ontology} {decls : List Enti
           hhS hhT hconS hconT hU hSub
       · exact classifyFromSummary_correct hv (fun ax hax => mem_abstractOntologyDedup hax)
           hhS hhT hcls
+
+/-- Everything `--classify` prints on the abstraction route is exact. -/
+theorem classifyWithAbstractionRuntime_answer {o : Ontology} {decls : List EntityDecl}
+    {w nw : Nat} {strategy : Strategy} {minInds maxRounds : Nat} {hier : ClassHierarchy}
+    (h : classifyWithAbstractionRuntime o decls w none strategy minInds maxRounds = some hier) :
+    AnswerCorrect (Satisfiable realDatatypeMap o) (collectOutputClasses o decls none)
+      (fun c => Entails realDatatypeMap o [.subClassOf (.named c) (.named nothing)])
+      (fun a b => Entails realDatatypeMap o [.subClassOf (.named a) (.named b)])
+      (hier.answer (fun _ => collectOutputClasses o decls none) nw) :=
+  (classifyWithAbstractionRuntime_correct h).answer
 
 end Sabrina.OWL2.ABoxAbstraction

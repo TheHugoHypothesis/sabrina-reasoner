@@ -255,6 +255,7 @@ structure TaxonomySpec (n : Nat) (U : Nat → Prop) (E : Nat → Nat → Prop)
   /-- Each group is the equivalence class of a satisfiable class. -/
   group : ∀ g ∈ h.equivalences.toList, ∃ i, i < n ∧ ¬ U i ∧
     ∀ j, j ∈ g.toList ↔ j < n ∧ E i j ∧ E j i
+  groupNodup : ∀ g ∈ h.equivalences.toList, g.toList.Nodup
   /-- Every satisfiable class is in a group. -/
   covered : ∀ i, i < n → ¬ U i → ∃ g ∈ h.equivalences.toList, i ∈ g.toList
   /-- No class is in two groups. -/
@@ -281,6 +282,7 @@ theorem TaxonomySpec.congr {n : Nat} {U U' : Nat → Prop} {E E' : Nat → Nat �
     obtain ⟨i, hi, hu, hj⟩ := hs.group g hg
     exact ⟨i, hi, fun h => hu ((hU i hi).mpr h), fun j => (hj j).trans
       (and_congr_right fun h => and_congr (hE i j hi h) (hE j i h hi))⟩
+  groupNodup := hs.groupNodup
   covered i hi hu := hs.covered i hi fun h => hu ((hU i hi).mp h)
   disjoint := hs.disjoint
 
@@ -549,7 +551,7 @@ theorem taxonomyOf_spec {classes : Array IRI} {classIds : Array Nat} {bot : Nat 
     by_cases hu : U i
     · simp only [grp, (hflag i hi).mpr hu, ↓reduceIte] at h; cases h
     · simp only [grp, ite_eq_right fun h => hu ((hflag i hi).mp h)] at h; exact ⟨hu, h⟩
-  refine ⟨?_, ?_, ?_, hrows, hrowsNd, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, hrows, hrowsNd, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro i
     simp only [taxonomyOf, Array.toList_filter, Array.toList_range, List.mem_filter, List.mem_range]
     exact and_congr_right fun hi => hflag i hi
@@ -583,6 +585,18 @@ theorem taxonomyOf_spec {classes : Array IRI} {classIds : Array Nat} {bot : Nat 
     have hi := List.mem_range.mp hi
     obtain ⟨hu, h⟩ := hgrp i g hi h
     exact ⟨i, hi, hu, (hgroup i hi hu g h).2⟩
+  · intro g hg
+    change g ∈ ((mapRangePar classes.size grp nw).filterMap id).toList at hg
+    rw [hgrps] at hg
+    obtain ⟨i, hi, h⟩ := List.mem_filterMap.mp hg
+    have h := (hgrp i g (List.mem_range.mp hi) h).2
+    unfold groupRow at h
+    dsimp only at h
+    split at h
+    · cases h
+    · cases h
+      rw [Array.toList_filter]
+      exact (hrowsNd i).filter _
   · intro i hi hu
     show ∃ g ∈ ((mapRangePar classes.size grp nw).filterMap id).toList, _
     rw [hgrps]

@@ -2394,21 +2394,11 @@ def classifyParallelELToHierarchy (axs : List ELAxiom) (namedClasses : List IRI)
       }
     else
       (extractHierarchyLists t cert namedClasses).map fun (unsat, subs) =>
-        let equivs := ch.equivalences.toList.map fun grp =>
-          grp.toList.map fun i => ch.classes[i]!
-        let dparents := (List.range ch.classes.size).filterMap fun i =>
-          if cert.hasSub ch.classIds[i]! 1 then none
-          else
-            let ps := (ch.directParents[i]!).toList.map fun j => ch.classes[j]!
-            let ps' := if ps.isEmpty then [thing] else ps
-            some (ch.classes[i]!, ps')
         {
           consistent := true
           classes := namedClasses
           unsatisfiable := unsat
           subsumptions := subs
-          equivalences := equivs
-          directParents := dparents
         }
 
 private theorem goUnsat_mem_iff {t : InternTable} {cert : ELCertState}

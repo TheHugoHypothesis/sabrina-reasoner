@@ -421,32 +421,6 @@ def fallbackRow (o : Ontology) (idx : LocalityIndex) (namedClasses : List IRI)
           (fallbackCands namedClasses entailed ms.2 initPoss[a]?)
         (checkCands ms.1 a toldSups entailed cands.toList).map fun ent => (a, false, ent)
 
-/-- Equivalence groups and direct parents of the satisfiable classes, from the known subsumers. -/
-def fallbackGroups (satClasses : List IRI) (unsatSet : Std.HashSet IRI)
-    (knownSups : Std.HashMap IRI (Std.HashSet IRI)) : List (List IRI) × List (IRI × List IRI) :=
-  Id.run do
-    let mut seenEq : Std.HashSet IRI := {}
-    let mut eqGroups : Array (List IRI) := #[]
-    for c in satClasses do
-      if !seenEq.contains c then
-        let ksC := knownSups.getD c {}
-        let grp := ksC.toList.filter fun d =>
-          !unsatSet.contains d && (knownSups.getD d {}).contains c
-        let grp' := if grp.contains c then grp else c :: grp
-        for d in grp' do seenEq := seenEq.insert d
-        eqGroups := eqGroups.push grp'
-    let mut dpArr : Array (IRI × List IRI) := #[]
-    for c in satClasses do
-      let ksC := knownSups.getD c {}
-      let strictSups := ksC.toList.filter fun p =>
-        p != c && !unsatSet.contains p && !(knownSups.getD p {}).contains c
-      let direct := strictSups.filter fun p =>
-        !strictSups.any fun mid =>
-          mid != p && (knownSups.getD mid {}).contains p && !(knownSups.getD p {}).contains mid
-      let parents := if direct.isEmpty then [thing] else direct
-      dpArr := dpArr.push (c, parents)
-    return (eqGroups.toList, dpArr.toList)
-
 /-- Classes found unsatisfiable by the rows. -/
 def fallbackUnsatSet (rows : List (IRI × Bool × Std.HashSet IRI)) : Std.HashSet IRI :=
   rows.foldl (fun s r => if r.2.1 then s.insert r.1 else s) {}
@@ -461,16 +435,12 @@ def fallbackAssemble (namedClasses : List IRI) (rows : List (IRI × Bool × Std.
     ClassHierarchy :=
   let unsatSet := fallbackUnsatSet rows
   let knownSups := fallbackKnownSups rows
-  let satClasses := namedClasses.filter fun c => c != nothing && !unsatSet.contains c
-  let groups := fallbackGroups satClasses unsatSet knownSups
   { consistent := true
     classes := namedClasses
     unsatisfiable := namedClasses.filter fun c => c == nothing || unsatSet.contains c
     subsumptions := namedClasses.flatMap fun a =>
       if a == nothing || unsatSet.contains a then namedClasses.map (a, ·)
-      else (knownSups.getD a {}).toList.map (a, ·)
-    equivalences := groups.1
-    directParents := groups.2 }
+      else (knownSups.getD a {}).toList.map (a, ·) }
 
 /-- Satisfiable classes and possible subsumers read off the initial model, if any. -/
 def fallbackInitInfo (namedClassSet : Std.HashSet IRI) :

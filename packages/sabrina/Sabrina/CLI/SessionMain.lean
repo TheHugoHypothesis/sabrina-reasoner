@@ -744,6 +744,8 @@ private def handleClassify (st : SessionState) : Json :=
             (SWRL.inconsistentOver (Classification.collectNamedClasses c.ontology c.declarations),
               "swrl-data-cegar")
           else (h, engine)
+        -- Exact whenever the decided pairs are: `HierarchyCorrect.answer`.
+        let h := (h.answer (fun _ => OFNQuery.classifiedClasses c) st.workers).hier
         Json.mkObj ((if refuted then [("mode", toJson "sroiqd-swrl-data-cegar")] else []) ++ [
           ("ok", toJson true), ("cmd", toJson "classify"),
           ("verdict", toJson (if h.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY")),

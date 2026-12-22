@@ -174,12 +174,7 @@ def stripAuxFromHierarchy (namedClasses : List IRI) (auxClasses : List IRI)
   { consistent := h.consistent
     classes := namedClasses
     unsatisfiable := h.unsatisfiable.filter isKeep
-    subsumptions := h.subsumptions.filter fun (a, b) => isKeep a && isKeep b
-    equivalences := h.equivalences.filterMap fun eqc =>
-      let eqc' := eqc.filter isKeep
-      if eqc'.isEmpty then none else some eqc'
-    directParents := h.directParents.filterMap fun (c, ps) =>
-      if isKeep c then some (c, ps.filter isKeep) else none }
+    subsumptions := h.subsumptions.filter fun (a, b) => isKeep a && isKeep b }
 
 private theorem foldl_insert_contains (xs : List IRI) (s : Std.HashSet IRI) (x : IRI) :
     (xs.foldl (fun acc u => acc.insert u) s).contains x = true ↔ s.contains x = true ∨ x ∈ xs := by

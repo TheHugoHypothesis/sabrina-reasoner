@@ -164,6 +164,7 @@ The end-to-end theorems, one per service:
 |---|---|---|---|
 | Consistency | `consistencyFastRuntime` | `consistencyFastRuntime_correct` | `Strategy/Pipeline/FastRuntimeSound.lean` |
 | Classification | `classifyOntologyFastRuntime` | `classifyOntologyFastRuntime_correct`: `HierarchyCorrect realDatatypeMap` given `RealAgree` | `Strategy/Pipeline/FastRuntimeSound.lean` |
+| Printed classification | `ClassHierarchy.answer` | `answer_correct`: class list, equivalence groups, direct parents and counts exact and duplicate-free (`AnswerCorrect`) | `Procedures/Classification/Taxonomy.lean` |
 | Exact fallback classification | `classifyTableauFallback` | `classifyTableauFallback_correct` | `Strategy/Pipeline/FallbackSound.lean` |
 | Coupled classification | `classifyCoupled` | `classifyCoupled_sound_complete` (for every `CoupledParams`), `classifyCoupled_workers_eq` | `Procedures/Classification/CoupledClassifier.lean` |
 | Realization | `realizeFromHierarchyWithModelRuntime` | `realizeFromHierarchyWithModelRuntime_correct` | `Strategy/Pipeline/RealizeSound.lean` |

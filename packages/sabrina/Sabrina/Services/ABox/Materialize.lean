@@ -1,4 +1,5 @@
 import Sabrina.Procedures.Classification.Hierarchy
+import Sabrina.Procedures.Classification.Taxonomy
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.Serialize
@@ -274,19 +275,23 @@ theorem entails_to_axiomHolds_of_noAnon {dm : DatatypeMap} {o : Ontology} {a : A
 
 def materializedClassAxioms (hier : ClassHierarchy) (opts : MaterializeOptions) :
     List Axiom :=
+  let full : ClassHierarchy :=
+    if (opts.includeDirectSubClass && !opts.includeAllSubClass) || opts.includeEquivalentClasses then
+      (hier.answer fun _ => []).hier
+    else hier
   let subAxioms : List Axiom :=
     if opts.includeAllSubClass then
       hier.subsumptions.filterMap fun (a, b) =>
         if a == b then none else some (.subClassOf (.named a) (.named b))
     else if opts.includeDirectSubClass then
-      hier.directParents.flatMap fun (a, ps) =>
+      full.directParents.flatMap fun (a, ps) =>
         ps.filterMap fun b =>
           if hier.subsumptions.contains (a, b) then some (.subClassOf (.named a) (.named b))
           else none
     else []
   let eqAxioms : List Axiom :=
     if opts.includeEquivalentClasses then
-      hier.equivalences.filterMap fun eq =>
+      full.equivalences.filterMap fun eq =>
         if eq.length ≥ 2 &&
             eq.all (fun a => eq.all (fun b => hier.subsumptions.contains (a, b))) then
           some (.equivalentClasses (eq.map .named))

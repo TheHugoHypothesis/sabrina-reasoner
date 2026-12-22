@@ -1081,6 +1081,12 @@ private def parseServiceRequest (j : Json) (cliStrict : Bool) (extraLib : List (
     return (id, docText, lib ++ extraLib, opts.strictOwl2DL)
   | _ => throw "expected [format, id, ontologyText, (optional importsObj), (optional optionsObj)]"
 
+/-- The classes `--classify` classifies: those of the ontology, its declarations and its rules. -/
+def classifiedClasses (closure : ResolvedOFNClosure) : List IRI :=
+  if closure.rules.isEmpty then
+    Classifiers.collectOutputClasses closure.ontology closure.declarations none
+  else SWRL.ruleOutputClasses closure.ontology closure.declarations closure.rules
+
 /-- Classify an OWL 2 document (FSS, RDF/XML, or Turtle) directly from CLI `--classify`.
     When `summaryOnly = true`, uses the compact parallel $\mathcal{EL}^{++}$ engine
     when applicable and outputs compact counts without serializing millions of JSON strings. -/
@@ -1109,8 +1115,14 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       return (2, response "UNSUPPORTED" false [
         ("strict_owl2dl", toJson true), ("owl2dl_valid", toJson false),
         ("reason", toJson err), ("scope", scope)])
-  let encodeWith := fun (prof : List (String × Json)) (hier : Classification.ClassHierarchy)
-      (engine : String) =>
+  -- Everything printed below is derived from the decided pairs by `ClassHierarchy.answer`, which is
+  -- exact: `classifyOntologyFastRuntime_answer`, `classifyWithAbstractionRuntime_answer` and
+  -- `SWRL.classifyWithRulesV_answer`.
+  let encodeWith := fun (prof : List (String × Json)) (decided : Classification.ClassHierarchy)
+      (engine : String) (verified : Bool) =>
+    let answer := Observability.timed "taxonomy"
+      (fun _ => decided.answer (fun _ => classifiedClasses closure) numWorkers)
+    let hier := answer.hier
     let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
     let base := if summaryOnly then
         let summary := Json.mkObj [
@@ -1119,11 +1131,8 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
           ("workers", toJson numWorkers),
           ("class_count", toJson hier.classes.length),
           ("unsatisfiable_count", toJson hier.unsatisfiable.length),
-          -- Subsumption count: entailed (sub, sup) pairs excluding those from unsatisfiable classes.
-          -- Matches the `CompactELHierarchy.superClasses` convention of `fast-el-parallel`.
-          ("subsumption_count", toJson (
-            let unsat := hier.unsatisfiable.foldl (fun acc c => acc.insert c) ({} : Std.HashSet IRI)
-            hier.subsumptions.foldl (fun acc (a, _) => if unsat.contains a then acc else acc + 1) 0)),
+          -- Entailed (sub, sup) pairs with a satisfiable subclass, as in the compact routes.
+          ("subsumption_count", toJson answer.subsumptionCount),
           ("equivalence_count", toJson hier.equivalences.length),
           ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
         [("classification_summary", summary), ("scope", scope)]
@@ -1131,8 +1140,8 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
         [("classification", encodeClassHierarchy hier), ("scope", scope)]
     let baseWithSWRL := if closure.rules.isEmpty then base else ("swrl_rules", toJson closure.rules.length) :: base
     let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-    ((0 : UInt32), responseSQWRL nSQWRL verdict true (fields ++ prof))
-  let encode := encodeWith profileFields
+    ((0 : UInt32), responseSQWRL nSQWRL verdict verified (fields ++ prof))
+  let encode := fun hier engine => encodeWith profileFields hier engine true
   if !closure.rules.isEmpty then
     match classifyResolvedWithRulesV closure numWorkers profilePairs strategy swrlProfile with
     | .ok (hier, engine, verified) =>
@@ -1145,40 +1154,17 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
         if ic == some (some false) then
           let cls := Classification.collectNamedClasses closure.ontology closure.declarations
           return encodeWith (withDataCegarExact profileFields closure) (SWRL.inconsistentOver cls)
-            "swrl-data-cegar"
+            "swrl-data-cegar" true
         if consistencyUnproved swrlProfile ic then
           return (2, response "UNKNOWN" false
             [("reason", toJson consistencyUnprovedReason), ("swrl_rules", toJson closure.rules.length),
               ("scope", scope)])
-      let (rc, json) := encode hier engine
-      if verified then return (rc, json)
-      else
-        -- The certified classification fell back to the unchecked path: withdraw `lean_verified`
-        -- and `real_semantics_certified`.
-        let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
-        let base :=
-          if summaryOnly then
-            let summary := Json.mkObj [
-              ("consistent", toJson hier.consistent),
-              ("engine", toJson engine),
-              ("workers", toJson numWorkers),
-              ("class_count", toJson hier.classes.length),
-              ("unsatisfiable_count", toJson hier.unsatisfiable.length),
-              -- Subsumption count: entailed (sub, sup) pairs excluding those from unsatisfiable classes.
-          -- Matches the `CompactELHierarchy.superClasses` convention of `fast-el-parallel`.
-          ("subsumption_count", toJson (
-            let unsat := hier.unsatisfiable.foldl (fun acc c => acc.insert c) ({} : Std.HashSet IRI)
-            hier.subsumptions.foldl (fun acc (a, _) => if unsat.contains a then acc else acc + 1) 0)),
-              ("equivalence_count", toJson hier.equivalences.length),
-              ("direct_parent_edges", toJson (hier.directParents.foldl (fun acc (_, ps) => acc + ps.length) 0))]
-            [("classification_summary", summary), ("scope", scope)]
-          else
-            [("classification", encodeClassHierarchy hier), ("scope", scope)]
-        let baseWithSWRL := ("swrl_rules", toJson closure.rules.length) :: base
-        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
-        let downgraded := profileFields.map fun (k, v) =>
-          if k == CLI.realSemanticsKey then (k, toJson false) else (k, v)
-        return (0, responseSQWRL nSQWRL verdict false (fields ++ downgraded))
+      if verified then return encode hier engine
+      -- The certified classification fell back to the unchecked path: withdraw `lean_verified`
+      -- and `real_semantics_certified`.
+      let downgraded := profileFields.map fun (k, v) =>
+        if k == CLI.realSemanticsKey then (k, toJson false) else (k, v)
+      return encodeWith downgraded hier engine false
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
   let ont := closure.ontology
   -- The compact routes count arrays proved exact and duplicate-free:

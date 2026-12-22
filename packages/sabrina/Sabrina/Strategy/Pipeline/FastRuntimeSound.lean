@@ -1,6 +1,7 @@
 import Sabrina.Strategy.Pipeline.FallbackSound
 import Sabrina.Strategy.Pipeline.RealSemantics
 import Sabrina.Calculi.Saturation.ELNormalizeSound
+import Sabrina.Procedures.Classification.Taxonomy
 
 /-! # The fast classification pipeline is sound and complete
 
@@ -246,6 +247,19 @@ theorem classifyOntologyFastRuntime_correct {o : Ontology}
     (h : classifyOntologyFastRuntime o decls w aux pp strategy out? = some hier) :
     HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls aux)) hier :=
   classifyOntologyFastWithModelRuntime_correct hA (fun _ h => by cases h) h
+
+/-- **Everything a rule-free `--classify` prints is exact under the official semantics**: the
+    consistency verdict, the class list, the unsatisfiable classes, the subsumptions and their
+    count, the direct parents and the equivalence groups. -/
+theorem classifyOntologyFastRuntime_answer {o : Ontology}
+    {decls : List FunctionalSyntax.EntityDecl} {w nw : Nat} {pp : Bool} {strategy : Strategy}
+    {hier : ClassHierarchy}
+    (h : classifyOntologyFastRuntime o decls w none pp strategy none = some hier) :
+    AnswerCorrect (Satisfiable realDatatypeMap o) (collectOutputClasses o decls none)
+      (fun c => Entails realDatatypeMap o [.subClassOf (.named c) (.named nothing)])
+      (fun a b => Entails realDatatypeMap o [.subClassOf (.named a) (.named b)])
+      (hier.answer (fun _ => collectOutputClasses o decls none) nw) :=
+  (classifyOntologyFastRuntime_correct (RealAgree.universal o) h).answer
 
 /-- **`consistencyFastRuntime` decides consistency under the OWL 2 semantics** where
     `RealAgree` holds. -/

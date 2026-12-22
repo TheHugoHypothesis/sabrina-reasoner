@@ -13,32 +13,6 @@ open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.EL
 open Sabrina.OWL2.Classification
 
-/-! ### Hash-indexed equivalence classes and direct parents -/
-
-/-- Hash-indexed equivalence class partitioning (`O(|C|²)` with `O(1)` pair lookup). -/
-def computeEquivClassesFast (classes : List IRI) (subSet : Std.HashSet (IRI × IRI)) :
-    List (List IRI) := Id.run do
-  let mut seen : Std.HashSet IRI := {}
-  let mut groups : List (List IRI) := []
-  for c in classes do
-    if !seen.contains c then
-      let grp := classes.filter fun d => subSet.contains (c, d) && subSet.contains (d, c)
-      for d in grp do
-        seen := seen.insert d
-      groups := grp :: groups
-  return groups.reverse
-
-/-- Hash-indexed transitive reduction (`directParents`) using `O(1)` subsumption lookup. -/
-def computeDirectParentsFast (classes : List IRI) (subSet : Std.HashSet (IRI × IRI)) :
-    List (IRI × List IRI) :=
-  let strictSub (a b : IRI) : Bool := subSet.contains (a, b) && !subSet.contains (b, a)
-  classes.map fun c =>
-    let strictSups := classes.filter (strictSub c)
-    let direct := strictSups.filter fun p =>
-      !strictSups.any fun mid => strictSub c mid && strictSub mid p
-    let parents := if direct.isEmpty then [thing] else direct
-    (c, parents)
-
 protected def setOfPairs (ps : List (IRI × IRI)) : Std.HashSet (IRI × IRI) :=
   ps.foldl (fun s p => s.insert p) {}
 
@@ -384,8 +358,7 @@ private theorem certifyELClasses_sound {dm : DatatypeMap} {axs : List ELAxiom}
             · exact Or.inr ⟨hx, hy, he⟩
 
 /-- Single-pass polynomial $\mathcal{EL}^{++}$ classifier: runs `saturateEL` ONCE
-    for all `namedClasses`, verifies `O(n)` canonical models + `ELProof`s, and computes
-    hash-indexed `equivalences` and `directParents`. -/
+    for all `namedClasses`, verifies `O(n)` canonical models + `ELProof`s. -/
 def classifyELSinglePass (axs : List ELAxiom) (namedClasses : List IRI) :
     Option ClassHierarchy :=
   let sat := saturateEL axs namedClasses
@@ -405,15 +378,11 @@ def classifyELSinglePass (axs : List ELAxiom) (namedClasses : List IRI) :
     let m0 := sat.extractReachableModel thing
     if checkELModel axs m0 then
       (certifyELClasses axs sat namedClasses namedClasses).map fun (unsat, subs) =>
-        let satClasses := namedClasses.filter (!unsat.contains ·)
-        let subSet := Classifiers.setOfPairs subs
         {
           consistent := true
           classes := namedClasses
           unsatisfiable := unsat
           subsumptions := subs
-          equivalences := computeEquivClassesFast satClasses subSet
-          directParents := computeDirectParentsFast satClasses subSet
         }
     else none
 

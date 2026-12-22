@@ -386,11 +386,6 @@ def classifyLowered (_cert : Bool) (_NC : List IRI) (_L : Ontology)
     (run : Unit → Option ClassHierarchy) : Option ClassHierarchy :=
   run ()
 
-/-- Drop the singleton equivalence groups a guard class leaves behind. -/
-def trimAux (h : ClassHierarchy) (g : Option IRI) : ClassHierarchy :=
-  if g.isSome then { h with equivalences := h.equivalences.filter (fun group => group.length ≥ 2) }
-  else h
-
 /-- The hierarchy of an inconsistent ontology over `cls`. -/
 def inconsistentOver (cls : List IRI) : ClassHierarchy :=
   { consistent := false, classes := cls, unsatisfiable := cls, subsumptions := [],
@@ -412,7 +407,7 @@ def classifyEager (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     match classifyLowered cert (out?.getD []) ont fun _ =>
         Classifiers.classifyOntologyFastRuntime ont decls numWorkers guardCls? profilePairs strategy
           out? with
-    | some h => .ok (trimAux h guardCls?, "hybrid-fast")
+    | some h => .ok (h, "hybrid-fast")
     | none => .error "ontology outside exact classification fragment"
   | .error err =>
     -- Eager grounding exceeded its budget: try lazy CEGAR classification before failing.
@@ -436,7 +431,7 @@ def classifyWithRulesAt (cert : Bool) (o : Ontology) (decls : List FunctionalSyn
     (out? : Option (List IRI) := none) : Except String (ClassHierarchy × String) :=
   let cegar := fun (_ : Unit) =>
     (classifyRulesCEGAR o decls rules numWorkers profilePairs (strategy := strategy)
-      (out? := out?) (cert := cert)).map fun (h, g) => (trimAux h g, "swrl-lazy-cegar")
+      (out? := out?) (cert := cert)).map fun (h, _) => (h, "swrl-lazy-cegar")
   let eager := fun (_ : Unit) =>
     classifyEager o decls rules numWorkers profilePairs strategy out? cert cegar
   if rules.isEmpty then eager () else

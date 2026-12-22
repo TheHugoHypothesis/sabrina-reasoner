@@ -21,7 +21,8 @@ open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
 /-! ### 1. Named Class & Named Individual Extraction -/
 
-private def dedupIRIs (xs : List IRI) : List IRI :=
+/-- `xs` without repetitions, in order of first occurrence. -/
+def dedupIRIs (xs : List IRI) : List IRI :=
   (xs.foldl (fun (acc : Std.HashSet IRI × Array IRI) x =>
     if !acc.1.contains x then (acc.1.insert x, acc.2.push x) else acc) ({}, #[])).2.toList
 
@@ -83,6 +84,41 @@ private theorem dedupIRIs_mem {xs : List IRI} {x : IRI} (h : x ∈ xs) : x ∈ d
             · exact .inl (by simp)
             · exact .inr h
   exact key xs _ (fun y hy => by simp at hy) (.inr h)
+
+theorem mem_dedupIRIs_iff {xs : List IRI} {x : IRI} : x ∈ dedupIRIs xs ↔ x ∈ xs :=
+  ⟨mem_dedupIRIs, dedupIRIs_mem⟩
+
+theorem dedupIRIs_nodup (xs : List IRI) : (dedupIRIs xs).Nodup := by
+  unfold dedupIRIs
+  have key : ∀ (L : List IRI) (acc : Std.HashSet IRI × Array IRI),
+      (∀ y, y ∈ acc.2.toList → acc.1.contains y = true) → acc.2.toList.Nodup →
+      (L.foldl (fun (acc : Std.HashSet IRI × Array IRI) x =>
+        if !acc.1.contains x then (acc.1.insert x, acc.2.push x) else acc) acc).2.toList.Nodup := by
+    intro L
+    induction L with
+    | nil => intro acc _ h; exact h
+    | cons y rest ih =>
+      intro acc hinv hnd
+      rw [List.foldl_cons]
+      cases hy : acc.1.contains y with
+      | true =>
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        exact ih _ hinv hnd
+      | false =>
+        simp only [Bool.not_false, ↓reduceIte]
+        refine ih _ (fun z hz => ?_) ?_
+        · simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hz
+          simp only [Std.HashSet.contains_insert, Bool.or_eq_true, beq_iff_eq]
+          rcases hz with hz | rfl
+          · exact .inr (hinv z hz)
+          · exact .inl rfl
+        · rw [Array.toList_push, List.nodup_append]
+          refine ⟨hnd, by simp, fun a ha b hb hab => ?_⟩
+          rw [List.mem_singleton.mp hb] at hab
+          rw [hab] at ha
+          rw [hinv y ha] at hy
+          cases hy
+  exact key xs _ (by simp) (by simp)
 
 /-- Collect all non-built-in named classes appearing in `o` or explicit `decls`. -/
 def collectNamedClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := []) : List IRI :=
@@ -157,6 +193,9 @@ def collectNamedIndividuals (o : Ontology) (decls : List FunctionalSyntax.Entity
 
 /-! ### 2. Certified Classification Data Structures & Algorithm -/
 
+/-- A classification. The classifiers decide `consistent`, `unsatisfiable` and `subsumptions` and
+    leave `equivalences` and `directParents` empty; `ClassHierarchy.answer` derives those two from
+    the subsumptions, with a proof, wherever they are printed or used. -/
 structure ClassHierarchy where
   consistent : Bool
   classes : List IRI
@@ -164,9 +203,9 @@ structure ClassHierarchy where
   /-- All verified entailed pairs `(sub, sup)` among `classes`. -/
   subsumptions : List (IRI × IRI)
   /-- Equivalence classes of mutually subsuming satisfiable named classes. -/
-  equivalences : List (List IRI)
+  equivalences : List (List IRI) := []
   /-- Transitive-reduction direct superclasses for each named class. -/
-  directParents : List (IRI × List IRI)
+  directParents : List (IRI × List IRI) := []
   deriving Repr
 
 /-- Exact semantic check for `o ⊨ SubClassOf(a, b)` via any sound & complete
@@ -289,27 +328,6 @@ private theorem filterMOption_mem_iff {α : Type} {p : α → Option Bool} {P : 
         · exact absurd hPx hnPa
         · exact ⟨hx, hPx⟩
 
-private def computeEquivClasses (classes : List IRI) (subs : List (IRI × IRI)) : List (List IRI) :=
-  let eqv (a b : IRI) : Bool := subs.contains (a, b) && subs.contains (b, a)
-  let rec go (rem : List IRI) (seen : List IRI) : List (List IRI) :=
-    match rem with
-    | [] => []
-    | c :: rest =>
-      if seen.contains c then go rest seen
-      else
-        let grp := classes.filter (eqv c)
-        grp :: go rest (grp ++ seen)
-  go classes []
-
-private def computeDirectParents (classes : List IRI) (subs : List (IRI × IRI)) : List (IRI × List IRI) :=
-  let strictSub (a b : IRI) : Bool := subs.contains (a, b) && !subs.contains (b, a)
-  classes.map fun c =>
-    let strictSups := classes.filter (strictSub c)
-    let direct := strictSups.filter fun p =>
-      !strictSups.any fun mid => strictSub c mid && strictSub mid p
-    let parents := if direct.isEmpty then [thing] else direct
-    (c, parents)
-
 /-- Certified full TBox classification with any exact consistency solver `solve`. -/
 def classifyOntologyWith (solve : Ontology → Option Bool) (o : Ontology)
     (namedClasses : List IRI) : Option ClassHierarchy :=
@@ -327,15 +345,8 @@ def classifyOntologyWith (solve : Ontology → Option Bool) (o : Ontology)
       (filterMOption (fun c => decidesSubsumption solve o c nothing) namedClasses).bind fun unsat =>
         let allPairs := orderedPairs namedClasses
         (filterMOption (fun (a, b) => decidesSubsumption solve o a b) allPairs).map fun subs =>
-          let satClasses := namedClasses.filter (!unsat.contains ·)
-          {
-            consistent := true
-            classes := namedClasses
-            unsatisfiable := unsat
-            subsumptions := subs
-            equivalences := computeEquivClasses satClasses subs
-            directParents := computeDirectParents satClasses subs
-          }
+          { consistent := true, classes := namedClasses, unsatisfiable := unsat
+            subsumptions := subs }
 
 /-- Soundness and completeness of `classifyOntologyWith` from a solver that is exact on the
     ontologies it is called on. -/

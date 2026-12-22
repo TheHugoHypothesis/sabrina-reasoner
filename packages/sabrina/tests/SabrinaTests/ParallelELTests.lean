@@ -1,3 +1,4 @@
+import Sabrina.Procedures.Classification.Taxonomy
 import Sabrina.Calculi.Saturation.ParallelEL
 import Sabrina.Strategy.Pipeline
 
@@ -74,7 +75,8 @@ private def equivClasses : List IRI := ["Root", "P", "Q", "Child"].map iri
 
 #guard
   match classifyParallelELToHierarchy equivELAxioms equivClasses 2 with
-  | some h =>
+  | some decided =>
+    let h := (decided.answer (fun _ => equivClasses) 2).hier
     h.consistent == true &&
     h.unsatisfiable.isEmpty &&
     h.equivalences.length == 3 &&
@@ -83,6 +85,28 @@ private def equivClasses : List IRI := ["Root", "P", "Q", "Child"].map iri
      | some (_, ps) => ps.contains (iri "P") && ps.contains (iri "Q") && !ps.contains (iri "Root")
      | none => false)
   | none => false
+
+-- 3b. The printed answer: unsatisfiable classes are in no group and have no direct parents, a
+-- repeated pair is counted once, and a wrong class list is corrected from the pairs.
+#guard
+  let decided : Sabrina.OWL2.Classification.ClassHierarchy :=
+    { consistent := true, classes := ["A", "A", "Ghost"].map iri, unsatisfiable := [iri "U"]
+      subsumptions := [("A", "A"), ("A", "B"), ("A", "B"), ("B", "B"), ("U", "A"), ("U", "B"),
+        ("U", "U")].map fun (a, b) => (iri a, iri b) }
+  let a := decided.answer fun _ => []
+  a.hier.classes.length == 3 && ["A", "B", "U"].all (a.hier.classes.contains <| iri ·) &&
+  a.hier.unsatisfiable == [iri "U"] && a.subsumptionCount == 3 &&
+  a.hier.equivalences.length == 2 && a.hier.equivalences.all (·.length == 1) &&
+  a.hier.directParents.length == 2 &&
+  a.hier.directParents.contains (iri "A", [iri "B"]) &&
+  a.hier.directParents.contains (iri "B", [Sabrina.OWL2.thing])
+
+#guard
+  let decided : Sabrina.OWL2.Classification.ClassHierarchy :=
+    { consistent := false, classes := [], unsatisfiable := [], subsumptions := [] }
+  let a := decided.answer fun _ => [iri "A", iri "B", iri "A"]
+  a.hier.classes == [iri "A", iri "B"] && a.hier.unsatisfiable == a.hier.classes &&
+  a.hier.equivalences.isEmpty && a.hier.directParents.isEmpty && a.subsumptionCount == 0
 
 -- 4. Multi-worker parallel threshold (> 256 classes) agreement between 1 and 8 workers
 private def genLargeEL (n : Nat) : List ELAxiom × List IRI := Id.run do

@@ -995,15 +995,11 @@ private def classifyEnhancedCoreWith (solve : Ontology → Option Bool)
           (fun s p => { s with knownFalse := s.knownFalse.insert p }) st2
         let allPairs := orderedPairs namedClasses
         (traverse idx o namedClasses allPairs st3).map fun (subs, _) =>
-          let satClasses := namedClasses.filter (!unsat.contains ·)
-          let subSet := Classifiers.setOfPairs subs
           {
             consistent := true
             classes := namedClasses
             unsatisfiable := unsat
             subsumptions := subs
-            equivalences := computeEquivClassesFast satClasses subSet
-            directParents := computeDirectParentsFast satClasses subSet
           }
 
 /-- Certified Enhanced Traversal classifier parameterized by an exact consistency
