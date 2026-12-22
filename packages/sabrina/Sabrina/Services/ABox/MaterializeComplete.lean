@@ -837,9 +837,9 @@ theorem materializeRuleFreePipeline_sound_complete {o : Ontology} {decls : List 
           have hc := ABoxAbstraction.materializeWithAbstractionRuntime_complete habs
           refine ⟨hCore.1, hCore.2, hCore.3, hCore.4, ?_, ?_, hSubDataComp⟩
           · intro hopt r0 a b hr0 ha hb hent
-            exact mem_of_filterAndSelect_nonSubProp (hc.2.2.2.2.2.2.1 hopt r0 a b hr0 ha hb hent) rfl rfl
+            exact mem_of_filterAndSelect_nonSubProp ((hc.2.2.2.2.2.2 rfl).1 hopt r0 a b hr0 ha hb hent) rfl rfl
           · intro hopt dp a v x hdp ha hlex hent
-            obtain ⟨l, hlx, hmem⟩ := hc.2.2.2.2.2.2.2 hopt dp a v x hdp ha hlex hent
+            obtain ⟨l, hlx, hmem⟩ := (hc.2.2.2.2.2.2 rfl).2 hopt dp a v x hdp ha hlex hent
             exact ⟨l, hlx, mem_of_filterAndSelect_nonSubProp hmem rfl rfl⟩
         | none =>
           cases hcpl : coupledRes? with

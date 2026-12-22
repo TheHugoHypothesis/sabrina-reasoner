@@ -1053,17 +1053,39 @@ theorem realizeIndFn_direct {o : Ontology} {idx : LocalityIndex} {egoIdx? : Opti
     {m? : Option SROIQDModel} {p? : Option Problem} {w : Nat} {inds : List IRI} {ind : IRI}
     {e : IndividualTypes}
     (h : realizeIndFn o idx egoIdx? NC nset superMap subSet ent m? p? w inds ind = some e) :
-    ∀ c ∈ e.directTypes, c ∈ e.allTypes := by
+    e.directTypes = computeDirectTypesFast e.allTypes subSet := by
   unfold realizeIndFn at h
   split at h
   · unfold realizeIndModel at h
     obtain ⟨st, -, rfl⟩ := Option.map_eq_some_iff.mp h
-    intro c hc
-    exact (List.mem_filter.mp hc).1
+    rfl
   · unfold realizeIndPlain at h
     obtain ⟨st, -, rfl⟩ := Option.map_eq_some_iff.mp h
-    intro c hc
-    exact (List.mem_filter.mp hc).1
+    rfl
+
+/-- The direct types are the types with no strictly more specific type, reading subsumption from
+    the hierarchy's pairs. -/
+theorem mem_computeDirectTypesFast {types : List IRI} {subs : List (IRI × IRI)} {c : IRI} :
+    c ∈ computeDirectTypesFast types (Classifiers.setOfPairs subs) ↔
+      c ∈ types ∧ ∀ d ∈ types, (d, c) ∈ subs → (c, d) ∈ subs := by
+  have hset : ∀ p : IRI × IRI, (Classifiers.setOfPairs subs).contains p = true ↔ p ∈ subs := by
+    intro p
+    unfold Classifiers.setOfPairs
+    have key : ∀ (l : List (IRI × IRI)) (s : Std.HashSet (IRI × IRI)),
+        (l.foldl (fun s p => s.insert p) s).contains p = true ↔ s.contains p = true ∨ p ∈ l := by
+      intro l
+      induction l with
+      | nil => intro s; simp
+      | cons x xs ih =>
+        intro s
+        rw [List.foldl_cons, ih, Std.HashSet.contains_insert, List.mem_cons, Bool.or_eq_true,
+          beq_iff_eq, eq_comm (a := x)]
+        exact ⟨fun h => h.elim (fun h => h.elim (.inr ∘ .inl) .inl) (.inr ∘ .inr),
+          fun h => h.elim (.inl ∘ .inr) fun h => h.elim (.inl ∘ .inl) .inr⟩
+    rw [key]; simp
+  unfold computeDirectTypesFast
+  simp only [List.mem_filter, Bool.not_eq_true', List.any_eq_false, Bool.and_eq_true,
+    Bool.not_eq_true', not_and, Bool.not_eq_false, hset]
 
 theorem mem_collectOutputClasses {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {aux : Option IRI} {c : IRI} (h : c ∈ collectOutputClasses o decls aux) :
@@ -1177,7 +1199,8 @@ theorem realizeFromHierarchyWithModelRuntime_correct {o : Ontology}
     · obtain ⟨ind, hind, M, P, hM, hP, hf⟩ := hrow e hmem
       have hent := realizeEntailedTypes_sound hP hs inds
       obtain ⟨hei, hty⟩ := realizeIndFn_correct hA he hN hNne hs hent hM hP hind hf
-      have hdir := realizeIndFn_direct hf
+      have hdir : ∀ c ∈ e.directTypes, c ∈ e.allTypes := fun c hc => by
+        rw [realizeIndFn_direct hf] at hc; exact (List.mem_filter.mp hc).1
       subst hei
       refine ⟨hind, fun c => ?_, hdir⟩
       rw [hty, hN, ← hA.inst, ← hNC]
@@ -1192,6 +1215,27 @@ theorem realizeFromHierarchyWithModelRuntime_correct {o : Ontology}
         obtain ⟨hei, -⟩ := realizeIndFn_correct hA he hN hNne hs (realizeEntailedTypes_sound hpo hs inds)
           hmo hpo ha hf
         exact ⟨e, hmem, hei⟩
+
+/-- The direct types are computed from all types and the hierarchy's subsumptions. -/
+theorem realizeFromHierarchyWithModelRuntime_direct {o : Ontology}
+    {decls : List FunctionalSyntax.EntityDecl} {hier : ClassHierarchy} {w : Nat}
+    {vm? : Option SROIQDModel} {aux : Option IRI} {vp? : Option Problem} {r : RealizationResult}
+    (h : realizeFromHierarchyWithModelRuntime o decls hier w vm? aux vp? = some r) :
+    ∀ e ∈ r.entries,
+      e.directTypes = computeDirectTypesFast e.allTypes (Classifiers.setOfPairs hier.subsumptions) := by
+  unfold realizeFromHierarchyWithModelRuntime at h
+  dsimp only at h
+  split at h
+  · cases h; intro e he; cases he
+  · obtain ⟨entries, hentries, rfl⟩ := Option.map_eq_some_iff.mp h
+    intro e hmem
+    split at hentries
+    · obtain ⟨ind, -, hf⟩ := (mapM_some_spec _ _ hentries).1 e hmem
+      exact realizeIndFn_direct hf
+    · rw [mapIndependent_eq] at hentries
+      obtain ⟨x, hx, hxe⟩ := (mapM_some_spec _ _ hentries).1 e hmem
+      obtain ⟨ind, -, rfl⟩ := List.mem_map.mp hx
+      exact realizeIndFn_direct hxe
 
 end Sabrina.OWL2.Classifiers
 

@@ -1302,6 +1302,29 @@ theorem lowerBounded_sat_iff {o : Ontology} {rules : List SWRLRule} {names : Lis
   · rintro ⟨i, a, m⟩
     exact ⟨i, a, (model _).mpr m⟩
 
+/-- The compiled ontology keeps every axiom of the original. -/
+theorem lowerBounded_sub {o : Ontology} {rules : List SWRLRule} {names : List IRI}
+    {plan : BoundedInput} {out : Ontology} (h : lowerBounded o rules names = some (plan, out)) :
+    ∀ ax ∈ o, ax ∈ out := by
+  unfold lowerBounded at h
+  split at h
+  · cases h
+  · split at h
+    · obtain ⟨axs, -, result⟩ := Option.map_eq_some_iff.mp h
+      cases result
+      exact fun ax hax => List.mem_append_left _ (List.mem_append_left _ hax)
+    · cases h
+
+/-- Everything the original with its rules entails, the compiled ontology entails, data included. -/
+theorem lowerBounded_entails_of {o : Ontology} {rules : List SWRLRule} {names : List IRI}
+    {plan : BoundedInput} {out q : Ontology} (h : lowerBounded o rules names = some (plan, out))
+    (hq : EntailsWithRules realDatatypeMap realBuiltinSem names o rules q) :
+    Entails realDatatypeMap out q := by
+  obtain ⟨-, -, model⟩ := lowerBounded_model_iff h
+  rintro i ⟨assign, m⟩
+  obtain ⟨base, rulesHold⟩ := (model (i.withAnonymous assign)).mp m
+  exact hq i ⟨assign, fun ax hm => base ax (List.mem_append_left _ hm), rulesHold⟩
+
 private theorem models_named_subclass {i : Interpretation realDatatypeMap} {a b : IRI} :
     models i [.subClassOf (.named a) (.named b)] ↔ ∀ x, i.classes a x → i.classes b x := by
   constructor

@@ -769,7 +769,7 @@ private def handleRealize (st : SessionState) : Json :=
     match activeOntForServices st with
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "realize"), ("lean_verified", toJson false), ("error", toJson err)]
-    | .ok (ont, _, guardCls?, _, c) =>
+    | .ok (ont, _, guardCls?, bounded, c) =>
       let ic := OFNQuery.inexactConsistency c st.swrlProfile
       if ic == some (some false) then
         Json.mkObj [
@@ -778,13 +778,11 @@ private def handleRealize (st : SessionState) : Json :=
           ("mode", toJson "sroiqd-swrl-data-cegar"), ("consistent", toJson false),
           ("individuals", toJson ([] : List IRI)), ("entries", toJson ([] : List Json))]
       else
-      let absReal? :=
-        if st.rules.isEmpty then
-          ABoxAbstraction.realizeWithAbstractionRuntime ont st.declarations st.workers guardCls? st.strategy
-        else none
-      let real? := match absReal? with
-        | some r => some r
-        | none => Classifiers.realizeOntologyFastRuntime ont st.declarations st.workers (auxiliaryClass? := guardCls?)
+      -- Exact for the ontology with its rules when `exact` holds
+      -- (`Materialize.realizeLowered_correct`).
+      let exact := Materialize.loweringExact c.ontology c.rules guardCls? bounded
+      let real? := Materialize.realizeLowered c.ontology c.declarations c.rules ont guardCls?
+        (st.swrlProfile == .boundedSuccessor) bounded st.workers st.strategy
       match real? with
       | some r =>
         if r.consistent && OFNQuery.consistencyUnproved st.swrlProfile ic then
@@ -794,7 +792,7 @@ private def handleRealize (st : SessionState) : Json :=
         Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "realize"),
           ("verdict", toJson (if r.consistent then "REALIZED" else "INCONSISTENT_ONTOLOGY")),
-          ("lean_verified", toJson true),
+          ("lean_verified", toJson exact),
           ("consistent", toJson r.consistent),
           ("individuals", toJson r.individuals),
           ("entries", toJson (r.entries.map fun e => Json.mkObj [

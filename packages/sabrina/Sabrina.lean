@@ -52,6 +52,7 @@ import Sabrina.Services.ABox.MaterializeSound
 import Sabrina.Services.ABox.SubDataComplete
 import Sabrina.Services.ABox.RuntimeComplete
 import Sabrina.Services.ABox.MaterializeComplete
+import Sabrina.Services.ABox.SWRLAbstraction
 import Sabrina.Services.ABox.SWRLMaterialize
 import Sabrina.Services.ABox.MaterializeCertify
 import Sabrina.Services.Rules.SWRLReduction.LoweringTransfer

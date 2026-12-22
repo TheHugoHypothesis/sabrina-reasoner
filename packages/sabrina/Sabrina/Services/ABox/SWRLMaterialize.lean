@@ -1,22 +1,22 @@
-import Sabrina.Services.ABox.MaterializeComplete
-import Sabrina.Services.Rules.SWRLReduction.LoweringTransfer
+import Sabrina.Services.ABox.SWRLAbstraction
 import Sabrina.Services.Rules.SWRLReduction.SubDataRules
 
 /-!
 # Materialization with DL-safe SWRL rules
 
 `materializeDLSafeSWRLPipeline` lowers the rules to OWL axioms with a fresh guard class
-(`SWRL.lowerRulesGuarded`), materializes the lowering with the rule-free engines (ABox abstraction,
-then the coupled engine without a guard, then the runtime engine, all with the guard as auxiliary
-class), and writes the inferred axioms without the guard class.
+(`SWRL.lowerRulesGuarded`) and materializes the lowering with the rule-free engines, with the guard
+as auxiliary class: ABox abstraction of the lowering, abstraction before lowering
+(`materializeRuleSummary`), the coupled engine when there is no guard, and the runtime engine. It
+writes the inferred axioms without the guard class.
 
 `materializeDLSafeSWRL_sound_complete` proves, under `realDatatypeMap` and `realBuiltinSem`:
 * the consistency verdict is exact for the ontology with its rules;
 * every written axiom is entailed by the ontology with its rules;
 * the hierarchy facts of the ontology and the written axioms, without the rules, entail every
-  entailed `SubClassOf` and
-  `ClassAssertion` over the materialized classes, every `SameIndividual`, every
-  `SubObjectPropertyOf` and every `SubDataPropertyOf` (`SWRLCoreComplete`); a sub-data-property
+  entailed `SubClassOf` and `ClassAssertion` over the materialized classes, every
+  `SameIndividual`, every `SubObjectPropertyOf` and every `SubDataPropertyOf`
+  (`SWRLCoreComplete`); a sub-data-property
   pair whose sub-property a rule with data variables reads from is decided on `o` with the rules
   (`SWRL.subDataRuleCheck`), since the lowering can miss it;
 * when `assertionsComplete = true`, every entailed property assertion is written
@@ -40,10 +40,16 @@ open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
 /-! ## 1. The rule-free engines on the lowering -/
 
-/-- The rule-free engines in the CLI's order, with `aux?` as auxiliary class. -/
+/-- The rule-free engines in the CLI's order, with `aux?` as auxiliary class. `summary` is the
+    abstraction made before the rules were lowered (`materializeRuleSummary`), tried after the
+    abstraction of `L` itself: grounding data variables names individuals in class expressions,
+    which leaves `L` little to merge. -/
 def swrlEngine (L : Ontology) (decls : List EntityDecl) (opts : MaterializeOptions) (w : Nat)
-    (strategy : Strategy) (aux? : Option IRI) : Option MaterializeResult :=
-  let absMat? := ABoxAbstraction.materializeWithAbstractionRuntime L decls opts w aux? strategy
+    (strategy : Strategy) (aux? : Option IRI)
+    (summary : Unit → Option MaterializeResult := fun _ => none) : Option MaterializeResult :=
+  let absMat? := match ABoxAbstraction.materializeWithAbstractionRuntime L decls opts w aux? strategy with
+    | some r => some r
+    | none => summary ()
   let coupledRes? :=
     if absMat?.isNone && aux?.isNone && strategy.useCoupled && L.realFreeUnfolded then
       (CoupledMaterialize.coupledMaterializeWith L decls opts w strategy.coupled).map (·.2)
@@ -137,7 +143,7 @@ theorem engineSpec_abstraction {L : Ontology} {decls : List EntityDecl} {opts : 
   · intro hopt a c ha hc' hent
     exact hc.2.2.2.1 hopt a c ha (engineClass_out hc') hent
   · exact hc.2.2.2.2.2.1
-  · exact fun _ => ⟨hc.2.2.2.2.2.2.1, hc.2.2.2.2.2.2.2⟩
+  · exact fun _ => hc.2.2.2.2.2.2 rfl
 
 theorem engineSpec_coupled {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
     {w : Nat} {params : SatGraph.Coupled.CoupledParams} {m : CoupledMaterialize.CoupledMatOut}
@@ -160,17 +166,47 @@ theorem engineSpec_coupled {L : Ontology} {decls : List EntityDecl} {opts : Mate
   · intro hopt r s hr hs hne hent
     exact hcc.2.2.2 hopt r s hr hs hne ((entails_real_iff_all L _).mpr hent)
 
-theorem swrlEngine_spec {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
+theorem engineSpec_ruleSummary {o L : Ontology} {decls : List EntityDecl} {rules : List SWRLRule}
+    {prov : List (Axiom × SWRLRule)} {opts : MaterializeOptions} {w : Nat} {g? : Option IRI}
+    {strategy : Strategy} {res : MaterializeResult}
+    (hlow : lowerForServices o decls rules = .ok (L, prov, g?, false))
+    (hx : loweringExact o rules g? false = true)
+    (h : materializeRuleSummary o decls rules L g? false false opts w strategy = some res) :
+    EngineSpec L decls opts g? res := by
+  have hs := materializeRuleSummary_sound hlow hx h
+  have hc := materializeRuleSummary_complete hlow hx h
+  refine ⟨fun hf => (by rw [hs.1] at hf; cases hf), fun _ =>
+    ⟨hs.2.1, hs.2.2, ?_, ?_, hc.2.2.2.1, hc.2.2.1, hc.2.2.2.2⟩⟩
+  · intro hopt a b ha hb hent
+    exact hc.1 hopt a b (engineClass_out ha) (engineClass_out hb) hent
+  · intro hopt a c ha hc' hent
+    exact hc.2.1 hopt a c ha (engineClass_out hc') hent
+
+/-- An answer of `swrlEngine` is the summary's or meets the engines' specification. -/
+theorem swrlEngine_cases {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
     {w : Nat} {strategy : Strategy} {aux? : Option IRI} {res : MaterializeResult}
-    (h : swrlEngine L decls opts w strategy aux? = some res) :
-    EngineSpec L decls opts aux? res := by
+    {summary : Unit → Option MaterializeResult}
+    (h : swrlEngine L decls opts w strategy aux? summary = some res) :
+    summary () = some res ∨ EngineSpec L decls opts aux? res := by
   unfold swrlEngine at h
   dsimp only at h
-  cases habs : ABoxAbstraction.materializeWithAbstractionRuntime L decls opts w aux? strategy with
+  have hAbs : ∀ r, (match ABoxAbstraction.materializeWithAbstractionRuntime L decls opts w aux? strategy with
+      | some r => some r
+      | none => summary ()) = some r →
+      summary () = some r ∨ EngineSpec L decls opts aux? r := by
+    intro r hr
+    split at hr
+    · rename_i r' habs
+      cases hr
+      exact .inr (engineSpec_abstraction habs)
+    · exact .inl hr
+  cases habs : (match ABoxAbstraction.materializeWithAbstractionRuntime L decls opts w aux? strategy with
+      | some r => some r
+      | none => summary ()) with
   | some r =>
     rw [habs] at h
     cases h
-    exact engineSpec_abstraction habs
+    exact hAbs _ habs
   | none =>
     rw [habs] at h
     simp only [Option.isNone_none, Bool.true_and] at h
@@ -186,12 +222,60 @@ theorem swrlEngine_spec {L : Ontology} {decls : List EntityDecl} {opts : Materia
         simp only [Option.map_some] at h
         cases h
         rw [hauxN]
-        exact engineSpec_coupled hcm
+        exact .inr (engineSpec_coupled hcm)
       | none =>
         rw [hcm] at h
-        exact engineSpec_runtime h
+        exact .inr (engineSpec_runtime h)
     · simp only [hcp, Bool.false_eq_true, ↓reduceIte] at h
-      exact engineSpec_runtime h
+      exact .inr (engineSpec_runtime h)
+
+theorem swrlEngine_spec {L : Ontology} {decls : List EntityDecl} {opts : MaterializeOptions}
+    {w : Nat} {strategy : Strategy} {aux? : Option IRI} {res : MaterializeResult}
+    {summary : Unit → Option MaterializeResult}
+    (hsum : ∀ r, summary () = some r → EngineSpec L decls opts aux? r)
+    (h : swrlEngine L decls opts w strategy aux? summary = some res) :
+    EngineSpec L decls opts aux? res :=
+  (swrlEngine_cases h).elim (hsum res) id
+
+/-- Materialize a lowering `L` of `o` where the proved pipelines decline, with the same engines. The
+    answer is sound (`materializeLoweredRules_sound`); completeness is not claimed. -/
+def materializeLoweredRules (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
+    (L : Ontology) (guard? : Option IRI) (boundedOnly bounded : Bool) (opts : MaterializeOptions)
+    (w : Nat) (strategy : Strategy) : Option MaterializeResult :=
+  swrlEngine L decls opts w strategy guard? fun _ =>
+    materializeRuleSummary o decls rules L guard? boundedOnly bounded opts w strategy
+
+/-- **Soundness of the fallback**: the verdict is that of the original with its rules, and the
+    original with its rules entails every written axiom that `loweredTransfers` accepts, as well as
+    every such axiom the lowering entails. -/
+theorem materializeLoweredRules_sound {o L : Ontology} {decls : List EntityDecl}
+    {rules : List SWRLRule} {prov : List (Axiom × SWRLRule)} {guard? : Option IRI}
+    {boundedOnly bounded : Bool} {opts : MaterializeOptions} {w : Nat} {strategy : Strategy}
+    {res : MaterializeResult}
+    (hlow : lowerForServices o decls rules boundedOnly = .ok (L, prov, guard?, bounded))
+    (hx : loweringExact o rules guard? bounded = true)
+    (h : materializeLoweredRules o decls rules L guard? boundedOnly bounded opts w strategy =
+      some res) :
+    let N := SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)
+    (res.consistent = false → ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules) ∧
+    (res.consistent = true → SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules) ∧
+    ∀ ax, loweredTransfers guard? bounded ax = true →
+      (res.consistent = true ∧ ax ∈ res.inferredAxioms) ∨ Entails realDatatypeMap L [ax] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules [ax] := by
+  intro N
+  have hL := lowerForServices_exact hlow hx
+  have hS : (res.consistent = false → ¬ Satisfiable realDatatypeMap L) ∧
+      (res.consistent = true → Satisfiable realDatatypeMap L ∧
+        ∀ ax ∈ res.inferredAxioms, Inferred L ax) := by
+    rcases swrlEngine_cases h with hs | hE
+    · have hs := materializeRuleSummary_sound hlow hx hs
+      exact ⟨fun hf => (by rw [hs.1] at hf; cases hf), fun _ => hs.2⟩
+    · exact ⟨hE.1, fun hc => ⟨(hE.2 hc).1, (hE.2 hc).2.1⟩⟩
+  refine ⟨fun hf hs => hS.1 hf (hL.sat.mpr hs), fun hc => hL.sat.mp (hS.2 hc).1,
+    fun ax ht hax => lowerForServices_transfers hlow hx ht ?_⟩
+  rcases hax with ⟨hc, hm⟩ | he
+  · exact ((hS.2 hc).2 ax hm).1
+  · exact he
 
 /-! ## 2. The pipeline -/
 
@@ -259,7 +343,8 @@ def materializeDLSafeSWRLPipeline (o : Ontology) (decls : List EntityDecl) (rule
     if !(SWRL.concreteGroundingExact o rules && guard?.all (fun g => SWRL.guardFresh g o rules []) &&
         swrlSigCovered o L decls guard?) then none
     else
-      (swrlEngine L decls opts w strategy guard?).bind fun res =>
+      (swrlEngine L decls opts w strategy guard? fun _ =>
+          materializeRuleSummary o decls rules L guard? false false opts w strategy).bind fun res =>
         if !res.consistent then
           some { consistent := false, assertedAxioms := o, inferredAxioms := [],
                  materializedOntology := if opts.includeAsserted then o else [],
@@ -350,26 +435,6 @@ structure SWRLAssertionsComplete (N : List IRI) (opts : MaterializeOptions) (o :
 
 /-! ## 4. Proof -/
 
-theorem lowerRulesGuarded_ok {o : Ontology} {decls : List EntityDecl} {rules : List SWRLRule}
-    {L : Ontology} {prov : List (Axiom × SWRLRule)} {g? : Option IRI}
-    (hne : rules.isEmpty = false)
-    (h : SWRL.lowerRulesGuarded o decls rules = .ok (L, prov, g?))
-    (hfresh : ∀ g, g? = some g → SWRL.guardFresh g o rules [] = true) :
-    ∃ guardAxs encAxs more, L = SWRL.loweredOnt o guardAxs encAxs more ∧
-      SWRL.LoweringOK o (SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)) rules g?
-        guardAxs encAxs [] more := by
-  unfold SWRL.lowerRulesGuarded at h
-  simp only [hne, Bool.false_eq_true, ↓reduceIte, List.append_nil, bind, Except.bind, pure,
-    Except.pure] at h
-  split at h
-  · cases h
-  rename_i res hres
-  obtain ⟨g', guardAxs, prov'⟩ := res
-  simp only [Except.ok.injEq, Prod.mk.injEq] at h
-  obtain ⟨rfl, rfl, rfl⟩ := h
-  obtain ⟨encAxs, more, hprov, hL⟩ := SWRL.lowerGuarded_ok hres hfresh
-  exact ⟨guardAxs, encAxs, more, by simp [SWRL.loweredOnt, hprov], hL⟩
-
 theorem swrlKeep_spec {g? : Option IRI} {ax : Axiom} (h : swrlKeep g? ax = true) :
     SWRL.GuardFree g? ax ∧ axiomAnonDocs ax = [] := by
   unfold swrlKeep at h
@@ -401,12 +466,6 @@ theorem swrlSigCovered_spec {o L : Ontology} {decls : List EntityDecl} {g? : Opt
   subst hg
   simp only [Option.all_some, bne_iff_ne, ne_eq] at this
   exact fun he => this he.symm
-
-theorem dataQuiet_single {P : List IRI} {ax : Axiom} (h1 : SWRL.axiomDataOpen P ax = false)
-    (h2 : SWRL.axiomDataValues ax = []) (h3 : SWRL.axiomDataEdges ax = []) : SWRL.DataQuiet P [ax] := by
-  intro a ha
-  rw [List.mem_singleton.mp ha]
-  exact ⟨h1, by simp [h2], by simp [h3]⟩
 
 theorem swrlSubDataExtra_spec {o : Ontology} {decls : List EntityDecl} {rules : List SWRLRule}
     {opts : MaterializeOptions} {subData extra : List Axiom}
@@ -520,7 +579,8 @@ theorem materializeDLSafeSWRL_sound_complete {o : Ontology} {decls : List Entity
     subst hg; simpa using hfr
   obtain ⟨guardAxs, encAxs, more, rfl, hL⟩ := lowerRulesGuarded_ok hemp hlow hfresh
   obtain ⟨res0, heng, h⟩ := Option.bind_eq_some_iff.mp h
-  have hE := swrlEngine_spec heng
+  have hE := swrlEngine_spec (fun r hr => engineSpec_ruleSummary (prov := prov)
+    (by unfold lowerForServices; simp [hlow]) (by simp [loweringExact, hx, hfr]) hr) heng
   obtain ⟨hcls, hinds, hprops, hdps⟩ := swrlSigCovered_spec hsig
   cases hcons : res0.consistent
   case false =>

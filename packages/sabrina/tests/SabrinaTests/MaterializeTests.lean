@@ -1,5 +1,6 @@
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.ABoxAbstraction
+import Sabrina.Services.ABox.SWRLMaterialize
 import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.Frontend.IO.RDF.TurtleParser
@@ -249,6 +250,49 @@ private def allOpts : MaterializeOptions := {
   ABoxAbstraction.checkSummaryValid part.apply ont [swrlRule] &&
   part.apply (ex ++ "constInd") == ex ++ "constInd" &&
   part.summaryInds.length == 2
+
+private def ageRule : SWRL.SWRLRule := {
+  body := [
+    .dataPropertyAtom (ex ++ "age") (.var "x") (.var "a"),
+    .builtinAtom (SWRL.swrlb "greaterThan") [.var "a", .lit ⟨"17", Datatypes.xsd "integer"⟩]]
+  head := [.classAtom (.named (ex ++ "Adult")) (.var "x")]
+}
+
+private def ageOnt : Ontology := [
+  .subClassOf (.named (ex ++ "Adult")) (.named (ex ++ "Person")),
+  .subObjectProperty (.named (ex ++ "owns")) (.named (ex ++ "has"))] ++
+  ([("p1", "5"), ("p2", "5"), ("p3", "20"), ("p4", "20"), ("p5", "20")].flatMap fun (p, n) => [
+    .dataAssertion (ex ++ "age") (.named (ex ++ p)) ⟨n, Datatypes.xsd "integer"⟩,
+    .objectAssertion (.named (ex ++ "owns")) (.named (ex ++ p)) (.named (ex ++ "d_" ++ p))])
+
+-- 9b. Abstraction before lowering: the summary route answers with a data-variable rule, realization
+--     gives exact types, direct types and signature, and materialization the rule's consequences
+#guard
+  match lowerForServices ageOnt [] [ageRule] with
+  | .ok (L, _, g?, bounded) =>
+    let types (n : String) (r : Classification.RealizationResult) :=
+      (r.entries.find? (·.individual == ex ++ n)).map fun e =>
+        (e.allTypes.contains (ex ++ "Adult"), e.allTypes.contains (ex ++ "Person"),
+          e.directTypes == [ex ++ "Adult"])
+    let realOK := match realizeLowered ageOnt [] [ageRule] L g? false bounded 1 {} 0 with
+      | some r => r.consistent && r.entries.length == 10 &&
+          types "p1" r == some (false, false, false) && types "p4" r == some (true, true, true)
+      | none => false
+    let matOK := match materializeRuleSummary ageOnt [] [ageRule] L g? false bounded allOpts 1 {} 0 with
+      | some m => m.consistent &&
+          m.inferredAxioms.contains (.classAssertion (.named (ex ++ "Adult")) (.named (ex ++ "p4"))) &&
+          !m.inferredAxioms.contains (.classAssertion (.named (ex ++ "Adult")) (.named (ex ++ "p1"))) &&
+          m.inferredAxioms.contains (.objectAssertion (.named (ex ++ "has")) (.named (ex ++ "p2"))
+            (.named (ex ++ "d_p2")))
+      | none => false
+    !bounded && loweringExact ageOnt [ageRule] g? bounded && realOK && matOK
+  | .error _ => false
+
+-- 9c. `loweredTransfers` rejects axioms that mention the guard class
+#guard
+  let g := "urn:guard"
+  let ax := Axiom.classAssertion (.named g) (.named (ex ++ "a"))
+  !loweredTransfers (some g) false ax && loweredTransfers none false ax
 
 /-! ### Real-Semantics Transfer & Unrestricted SWRL Classification Tests -/
 
