@@ -246,8 +246,11 @@ theorem unravel_holds_label {c : CoreTBox p} {st : State} {crit : Array Bool} {v
               obtain ⟨e, he, hg, ht, hk⟩ := hedge
               have hinn := (hcl.outWf _ hp.active e he).2.2.2.1
               rw [ht] at hinn
-              obtain ⟨hsup, hfP⟩ := hpred e.role _ hinn hp.active
-              exact .inr (.inr ⟨⟨_, hp⟩, e, he, ⟨_, by subst hg ht; rfl, hk⟩, hsup, hfP⟩)
+              obtain ⟨hfP, hsup | hgrp⟩ := hpred e.role _ hinn hp.active
+              · exact .inr (.inr ⟨⟨_, hp⟩, e, he, ⟨_, by subst hg ht; rfl, hk⟩, hsup, hfP⟩)
+              · obtain ⟨e', he', hge, hcnt, hsup'⟩ := hgrp e he ht
+                have ht' := hcl.groupTargetEq _ hp.active e he e' he' hge.symm
+                exact .inr (.inr ⟨⟨_, hp⟩, e', he', ⟨_, by subst hg ht; dsimp only; rw [hge, ht'], Nat.lt_of_lt_of_le hk hcnt⟩, hsup', hfP⟩)
         rcases hcases with ⟨hloop, hfMem⟩ | ⟨e, he, hsup, hfMem⟩ | ⟨P, e, he, ⟨k, hxeq, hk⟩, hsup, hfMem⟩
         rotate_left 2
         · have hwf := hcl.outWf _ P.2.active e he
@@ -337,8 +340,11 @@ theorem unravel_holds_label {c : CoreTBox p} {st : State} {crit : Array Bool} {v
                 obtain ⟨e, he, hg, ht, hk⟩ := hedge
                 have hinn := (hcl.outWf _ hp.active e he).2.2.2.1
                 rw [ht] at hinn
-                obtain ⟨hsup, hfP⟩ := hpred e.role _ hinn hp.active
-                exact .inr ⟨⟨⟨_, hp⟩, e, he, ⟨_, by subst hg ht; rfl, hk⟩, hsup, hfP⟩, hrest⟩
+                obtain ⟨hfP, hsup | hgrp⟩ := hpred e.role _ hinn hp.active
+                · exact .inr ⟨⟨⟨_, hp⟩, e, he, ⟨_, by subst hg ht; rfl, hk⟩, hsup, hfP⟩, hrest⟩
+                · obtain ⟨e', he', hge, hcnt, hsup'⟩ := hgrp e he ht
+                  have ht' := hcl.groupTargetEq _ hp.active e he e' he' hge.symm
+                  exact .inr ⟨⟨⟨_, hp⟩, e', he', ⟨_, by subst hg ht; dsimp only; rw [hge, ht'], Nat.lt_of_lt_of_le hk hcnt⟩, hsup', hfP⟩, hrest⟩
           rcases hcases with
             (⟨hn1, hloop, hfMem⟩ | ⟨hn1, e, he, hsup, hfMem⟩ | ⟨e, he, herole, hefil, hecnt⟩ |
               ⟨es, esNom, hgrpNd, hesOk, hnomNd, hesNomOk, hsum⟩) |

@@ -198,6 +198,7 @@ structure HState where
   negDeps : Std.HashMap (Nat × Nat) DepSet := {}
   nomCanonical : Std.HashMap Nat Nat := {}             -- nomConceptId ↦ canonical node u
   expanded : Std.HashSet (Nat × Nat) := {}             -- (u, exist/min/disj/all id) already fired
+  delegated : Std.HashMap (Nat × Nat) (Nat × Nat × Nat × Nat) := {} -- (u, existId) ↦ (ρ, f, satNodeV, uLabelCount)
   transferred : Std.HashSet (Nat × Nat) := {}          -- (u, satNode) already transferred
   clauseFired : Std.HashSet (Nat × Nat) := {}          -- (u, clauseId) already fired
   labelQ : Array (Nat × Nat) := #[]
@@ -300,6 +301,12 @@ def markExpanded (s : HState) (u j : Nat) : HState × Bool :=
   if s.expanded.contains (u, j) then (s, false)
   else ({ s with expanded := s.expanded.insert (u, j) }, true)
 
+def setDelegated (s : HState) (u j ρ f v : Nat) : HState :=
+  { s with delegated := s.delegated.insert (u, j) (ρ, f, v, (s.labelList.getD u #[]).size) }
+
+def clearDelegated (s : HState) (u j : Nat) : HState :=
+  { s with delegated := s.delegated.erase (u, j) }
+
 def markTransferred (s : HState) (u j : Nat) : HState × Bool :=
   if s.transferred.contains (u, j) then (s, false)
   else ({ s with transferred := s.transferred.insert (u, j) }, true)
@@ -363,25 +370,108 @@ def mergeNodes (s : HState) (a b : Nat) (dep : DepSet) : HState × Nat × Nat :=
 
 /-! ### 4. Anywhere Blocking -/
 
+/-- Precomputed per-blocker obligation summary so `computeBlocking` never rescans
+    `b`'s full `labelList × outEdges` for every candidate node `u`. -/
+private structure BlockerInfo where
+  node : Nat
+  lset : Std.HashSet Nat
+  lsize : Nat
+  alls : Array (Nat × Nat)           -- `(ρ', g')` from `allInfo` on `b`
+  tightMaxs : Array (Nat × Nat)      -- `(sRole, d)` from `maxInfo` on `b` where `b` is actually tight (or `cnt == 0`)
+  allMaxRoles : Array Nat            -- all `sRole` from `maxInfo` on `b` (for self-loop guard only)
+  minGe2 : Array Nat                 -- `ρ` from `minInfo` with `cnt ≥ 2` on `b`
+  negSelfs : Array Nat               -- `r` from `negSelfInfo` on `b`
+  predExs : Array (Nat × Nat)        -- `(ρ, f)` existentials on `b` lacking a forward witness
+
 /-- Compute HermiT-style directly-unblocked core/anywhere blocking for all active nodes in
     ascending ID order:
     - Subset condition `L(u) ⊆ L(b)` against an earlier directly-unblocked non-nominal node `b < u`.
     - Forward `existTriggersByRole` safety on incoming edges.
-    - Inverse `all`, `maxTightParent`, and `PredSome` safety when `hasInverses`. -/
+    - Inverse `all`, tight-only `maxTightParent`, and `PredSome` safety when `hasInverses`. -/
 def computeBlocking (s : HState) (cb : ClauseBase) (act : Array Nat) (hasInverses : Bool) :
     Std.HashMap Nat Nat := Id.run do
   let mut blockerOf : Std.HashMap Nat Nat := {}
-  let mut unblocked : Array Nat := #[]
+  let mut unblocked : Array BlockerInfo := #[]
+  let mkBlockerInfo := fun (b : Nat) (blk : Std.HashMap Nat Nat) =>
+    let bSet := s.labels.getD b {}
+    let bList := s.labelList.getD b #[]
+    let bOuts := s.outEdges.getD b #[]
+    let bPar? := s.parent.getD b none
+    Id.run do
+      -- Precompute all non-back outgoing edges of `b` (roles & targets) so `tightMaxs` only
+      -- tracks `(sRole, d)` constraints where `b` actually has ≥ `cnt` qualifying forward edges!
+      -- Non-tight functional constraints (`0` outgoing edges) never trigger `maxTightParent`.
+      let mut fwdRoleTargets : Std.HashMap Nat (Array Nat) := {}
+      for (er, w0) in bOuts do
+        let rw0 := s.find w0
+        let rw := blk.getD rw0 rw0
+        let isBack := (rw < b) || match bPar? with
+          | some (bp, bRole) =>
+            s.find bp == rw && (cb.superRoles.getD (cb.inverseRole.getD bRole bRole) #[]).contains er
+          | none => false
+        if !isBack then
+          for supR in cb.superRoles.getD er #[] do
+            fwdRoleTargets := fwdRoleTargets.alter supR fun o =>
+              let cur := o.getD #[]
+              some (if cur.contains rw then cur else cur.push rw)
+      let mut alls : Array (Nat × Nat) := #[]
+      let mut tightMaxs : Array (Nat × Nat) := #[]
+      let mut allMaxRoles : Array Nat := #[]
+      let mut minGe2 : Array Nat := #[]
+      let mut negSelfs : Array Nat := #[]
+      let mut predExs : Array (Nat × Nat) := #[]
+      for k in bList do
+        if let some rg := cb.allInfo.getD k none then
+          alls := alls.push rg
+        else if let some (cnt, sRole, d) := cb.maxInfo.getD k none then
+          allMaxRoles := allMaxRoles.push sRole
+          if hasInverses then
+            let isTight :=
+              if cnt == 0 then true
+              else
+                let tgts := fwdRoleTargets.getD sRole #[]
+                if tgts.size < cnt then false
+                else
+                  let qCnt := tgts.foldl (init := 0) fun acc rw =>
+                    let wLab := s.labels.getD rw {}
+                    let qual := wLab.contains d || match cb.dualOf.getD d none with
+                      | some nd => !wLab.contains nd
+                      | none => true
+                    if qual then acc + 1 else acc
+                  qCnt ≥ cnt
+            if isTight then
+              tightMaxs := tightMaxs.push (sRole, d)
+        else if let some r := cb.negSelfInfo.getD k none then
+          negSelfs := negSelfs.push r
+        else
+          if let some (cnt, ρ, _) := cb.minInfo.getD k none then
+            if cnt ≥ 2 then minGe2 := minGe2.push ρ
+          if hasInverses then
+            let exCheck? : Option (Nat × Nat) :=
+              match cb.someInfo.getD k none with
+              | some rf => some rf
+              | none =>
+                match cb.minInfo.getD k none with
+                | some (1, ρ, f) => some (ρ, f)
+                | _ => none
+            if let some (ρ, f) := exCheck? then
+              let hasFwdWit := (fwdRoleTargets.getD ρ #[]).any fun rw => s.hasLabel rw f
+              if !hasFwdWit then
+                predExs := predExs.push (ρ, f)
+      return ({ node := b, lset := bSet, lsize := bSet.size, alls, tightMaxs, allMaxRoles, minGe2, negSelfs, predExs } : BlockerInfo)
   for u in act do
     if s.isRoot.getD u false || s.isNomNode.getD u false then
       if !(s.isNomNode.getD u false) then
-        unblocked := unblocked.push u
+        unblocked := unblocked.push (mkBlockerInfo u blockerOf)
       continue
     let uLabels := s.labelList.getD u #[]
+    let uSz := uLabels.size
+    let probe := if uSz > 0 then uLabels[uSz - 1]! else 0
     let mut found : Option Nat := none
-    for b in unblocked do
-      let bSet := s.labels.getD b {}
-      if uLabels.size ≤ bSet.size && uLabels.all (fun k => bSet.contains k) then
+    for bi in unblocked do
+      if uSz ≤ bi.lsize && (uSz == 0 || bi.lset.contains probe) && uLabels.all (fun k => bi.lset.contains k) then
+        let b := bi.node
+        let bSet := bi.lset
         -- Check `checkLocalModel`'s exact edge-target & incoming-edge obligations across
         -- `parent(u)` AND any non-child incoming edges into `u` (e.g. from merges).
         let checkIn := fun (up uRole : Nat) =>
@@ -393,36 +483,39 @@ def computeBlocking (s : HState) (cb : ClauseBase) (act : Array Nat) (hasInverse
               (cb.existTriggersByRole.getD r #[]).all fun (fId, exId, _) =>
                 !bSet.contains fId || upSet.contains exId
             if !fwdOk then false
-            else if !hasInverses then true
             else
-              let invR := cb.inverseRole.getD uRole uRole
-              let invSups := cb.superRoles.getD invR #[]
-              let bList := s.labelList.getD b #[]
-              bList.all fun k =>
-                match cb.allInfo.getD k none with
-                | some (ρ', g') => !invSups.contains ρ' || upSet.contains g'
-                | none =>
-                  match cb.maxInfo.getD k none with
-                  | some (_, sRole, d) =>
-                    !invSups.contains sRole ||
-                    (!upSet.contains d && match cb.dualOf.getD d none with
-                      | some nd => upSet.contains nd | none => false)
-                  | none =>
-                    -- If `b` has `∃ρ.f` satisfied ONLY via an earlier node `rw < b` (which
-                    -- `extractLocalGraph` suppresses as a reverse 2-cycle edge), redirecting
-                    -- `(uRole, up) → b` must also satisfy `inv(uRole) ⊑ ρ ∧ f ∈ L(up)` for `PredSome`.
-                    match cb.someInfo.getD k none with
-                    | some (ρ, f) =>
-                      let bPar? := s.parent.getD b none
-                      let hasFwdWit := (s.outEdges.getD b #[]).any fun (er, w0) =>
-                        let rw := s.find w0
-                        let isBack := (rw < b) || match bPar? with
-                          | some (bp, bRole) =>
-                            s.find bp == rw && (cb.superRoles.getD (cb.inverseRole.getD bRole bRole) #[]).contains er
-                          | none => false
-                        !isBack && (cb.superRoles.getD er #[]).contains ρ && s.hasLabel rw f
-                      hasFwdWit || (invSups.contains ρ && upSet.contains f)
-                    | none => true
+              -- Self-loop blocking (`b == rup`) turns `uRole(b, u)` into a self-loop `uRole`
+              -- (and its inverse `inv(uRole)`) on `b`.
+              let selfLoopOk :=
+                if b != rup then true
+                else
+                  let uSups := cb.superRoles.getD uRole #[]
+                  let invR0 := cb.inverseRole.getD uRole uRole
+                  let invSups0 := cb.superRoles.getD invR0 #[]
+                  let charOk :=
+                    uSups.all (fun r =>
+                      (cb.irreflexive.getD r none).isNone &&
+                      (cb.asymmetric.getD r none).isNone &&
+                      (cb.disjointRoles.getD r #[]).all (fun (o, _) => !uSups.contains o && !invSups0.contains o)) &&
+                    invSups0.all (fun r =>
+                      (cb.irreflexive.getD r none).isNone &&
+                      (cb.asymmetric.getD r none).isNone)
+                  charOk &&
+                  bi.negSelfs.all (fun r => !uSups.contains r && !invSups0.contains r) &&
+                  bi.allMaxRoles.all (fun sRole => !uSups.contains sRole && !invSups0.contains sRole) &&
+                  bi.minGe2.all (fun ρ => !uSups.contains ρ && !invSups0.contains ρ) &&
+                  bi.alls.all (fun (ρ', g') => (!uSups.contains ρ' && !invSups0.contains ρ') || bSet.contains g')
+              if !selfLoopOk then false
+              else if !hasInverses then true
+              else
+                let invR := cb.inverseRole.getD uRole uRole
+                let invSups := cb.superRoles.getD invR #[]
+                bi.alls.all (fun (ρ', g') => !invSups.contains ρ' || upSet.contains g') &&
+                bi.tightMaxs.all (fun (sRole, d) =>
+                  !invSups.contains sRole ||
+                  (!upSet.contains d && match cb.dualOf.getD d none with
+                    | some nd => upSet.contains nd | none => false)) &&
+                bi.predExs.all (fun (ρ, f) => invSups.contains ρ && upSet.contains f)
         let safe := match s.parent.getD u none with
           | none => !hasInverses
           | some (up, uRole) =>
@@ -439,7 +532,7 @@ def computeBlocking (s : HState) (cb : ClauseBase) (act : Array Nat) (hasInverse
           break
     match found with
     | some b => blockerOf := blockerOf.insert u b
-    | none => unblocked := unblocked.push u
+    | none => unblocked := unblocked.push (mkBlockerInfo u blockerOf)
   return blockerOf
 
 /-- Collect all distinct active node representatives. -/

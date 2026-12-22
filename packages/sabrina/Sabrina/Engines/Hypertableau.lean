@@ -36,12 +36,19 @@ def HypFallback.init? (c : CoreTBox p) (ix : CoreTBox.Index)
     (`checkIntRefuteRoot`). -/
 def HypFallback.trySatOrRefute (hf : HypFallback) (c : CoreTBox p) (ix : CoreTBox.Index)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx) (stOrig : State)
-    (premises : Array Nat) (params : HypParams := { maxNodes := 256, maxVisits := 5000 }) :
+    (premises : Array Nat) (params? : Option HypParams := none) :
     Option (Sum LocalGraph IntRefute) :=
   -- Use `stOrig` for saturation transfer / clash checks so any emitted `IntRefute` is valid
   -- against `stOrig`, while `extractLocalGraph` aligns `nomOverrides` with `(stSat, critSat, ctxSat)`.
   let p0 := premises.getD 0 0
   let cb := hf.cb.get
+  let params : HypParams := match params? with
+    | some ps => ps
+    | none =>
+      if cb.hasDisjNodes || cb.hasDisjClauses then
+        { maxNodes := 256, maxVisits := 6000 }
+      else
+        { maxNodes := 512, maxVisits := 6000 }
   match runHyp cb stOrig premises params (some (stSat, critSat, ctxSat)) with
   | .openGraph g =>
     if checkLocalModel c ix stSat critSat ctxSat g then

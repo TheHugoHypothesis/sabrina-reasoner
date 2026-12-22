@@ -594,6 +594,20 @@ def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Boo
     | some nd => lab.contains nd
     | none => false
 
+/-- Group-aware local `PredSome` check: every incoming edge `(ρ', u₀)` into local node `u`
+    carries `f` on `u₀`, and either `ρ'⁻ ⊑ ρ` directly (O(1) fast path) OR every outgoing edge
+    `e` from `u₀` to `u` shares its group with an edge `e'` (`e.count ≤ e'.count`) with `e'.role⁻ ⊑ ρ`. -/
+@[inline] def checkLocalPredSome (ix : CoreTBox.Index) (g : LocalGraph) (u ρ f : Nat)
+    (inc : Array (Nat × Nat)) : Bool :=
+  inc.all fun p =>
+    (g.labels.getD p.2 {}).contains f &&
+    ((ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains ρ ||
+      (g.out.getD p.2 #[]).all fun e =>
+        e.target != .localNode u ||
+        (g.out.getD p.2 #[]).any fun e' =>
+          e'.group == e.group && decide (e.count ≤ e'.count) &&
+          (ix.superRoles.getD (ix.inverse.getD e'.role e'.role) #[]).contains ρ)
+
 /-- Out-of-line `.min` label witness check so Lean never hoists the `localCanon` closure
     allocation to the top of `checkLocalModel`'s per-label loop for non-`.min` labels. -/
 @[noinline] def checkLocalMinWitness (c : CoreTBox p) (ix : CoreTBox.Index) (st : State)
@@ -618,8 +632,7 @@ def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Boo
       (localTargetLabels st g e.target).contains f) edges.toList).length ≥ cnt) ||
     -- Predecessor witnessing (`PredMin`): the parent plus `cnt - 1` copies of one edge
     (allowPred && u != 0 && !uHasNom && !inc.isEmpty &&
-      inc.all (fun p =>
-        (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains ρ && (g.labels.getD p.2 {}).contains f) &&
+      checkLocalPredSome ix g u ρ f inc &&
       (decide (cnt ≤ 1) || edges.any fun e =>
         !localTargetHasNom c ctx g e.target && (ix.superRoles.getD e.role #[]).contains ρ &&
         (localTargetLabels st g e.target).contains f && decide (cnt ≤ e.count + 1)))
@@ -909,9 +922,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           | .some ρ f =>
             (loops.contains ρ && lab.contains f) ||
             (edges.any fun e => (ix.superRoles.getD e.role #[]).contains ρ && (localTargetLabels st g e.target).contains f) ||
-            -- Predecessor witnessing (`PredSome`): every local parent carries `f` via `ρ'⁻ ⊑ ρ`
-            (allowPred && u != 0 && !uHasNom && !inc.isEmpty && inc.all fun p =>
-              (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains ρ && (g.labels.getD p.2 {}).contains f)
+            -- Predecessor witnessing (`PredSome`): every local parent group carries `f` via `ρ'⁻ ⊑ ρ`
+            (allowPred && u != 0 && !uHasNom && !inc.isEmpty && checkLocalPredSome ix g u ρ f inc)
           | .min cnt ρ f =>
             checkLocalMinWitness c ix st crit ctx g u uHasNom allowPred lab loops edges inc cnt ρ f
           | .all ρ' g' =>

@@ -1148,8 +1148,12 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       rcases hin with hin | ⟨u, hu, e, he, hres, _⟩
       · have hwlt : w < n := ((hstNodeV v hvSt).2.2.1 (ρ', w) hin).1
         rcases (hact_iff w).mp hwAct with ⟨_, hwSt, _⟩ | ⟨hge, _⟩
-        · obtain ⟨hsup, hf⟩ := hall ρ' w hin hwSt
-          exact ⟨hsup, by rw [hlab_lt w hwlt]; exact hf⟩
+        · rcases hall ρ' w hin hwSt with ⟨hf, hsup | hgrp⟩
+          · exact ⟨by rw [hlab_lt w hwlt]; exact hf, .inl hsup⟩
+          · refine ⟨by rw [hlab_lt w hwlt]; exact hf, .inr fun e he ht => ?_⟩
+            rw [hout_lt w hwlt] at he
+            obtain ⟨e', he', hge', hcnt', hsup'⟩ := hgrp e he ht
+            exact ⟨e', by rw [hout_lt w hwlt]; exact he', hge', hcnt', hsup'⟩
         · omega
       · exfalso
         have hu' : u < g.out.size := hgoutS ▸ hu
@@ -1225,11 +1229,33 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
               rw [hte] at htb hres; simp only [resolveTarget] at hres
               have : u' = u := by omega
               subst this; exact htb.2
+          unfold checkLocalPredSome at hincAll
           have hi := array_all_sound hincAll (e.role, u₀) hinc
-          obtain ⟨hsup, hf⟩ := Bool.and_eq_true_iff.mp hi
-          refine ⟨mem_of_contains_array hsup, ?_⟩
-          rw [hlab_ge u₀ hu₀]
-          exact Std.HashSet.contains_iff_mem.mp hf
+          obtain ⟨hf, hsupOr⟩ := Bool.and_eq_true_iff.mp hi
+          refine ⟨by rw [hlab_ge u₀ hu₀]; exact Std.HashSet.contains_iff_mem.mp hf, ?_⟩
+          rcases Bool.or_eq_true_iff.mp hsupOr with hsup | hgrpAll
+          · exact .inl (mem_of_contains_array hsup)
+          · refine .inr fun eG heG htG => ?_
+            rw [hout_ge u₀ hu₀, Array.toList_map] at heG
+            obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp heG
+            have h0 := array_all_sound hgrpAll e0 he0
+            have ht0 : e0.target = .localNode u := by
+              cases hte0 : e0.target with
+              | satNode v' =>
+                have hltV := hlocEdgeBounds u₀ hu₀ e0 he0
+                rw [hte0] at hltV
+                simp only [toWitnessEdge, resolveTarget, hte0] at htG; omega
+              | localNode u' =>
+                simp only [toWitnessEdge, resolveTarget, hte0] at htG
+                have : u' = u := by omega
+                subst this; rfl
+            rw [ht0] at h0; simp only [bne_self_eq_false, Bool.false_or] at h0
+            obtain ⟨idx', hidx', hec'⟩ := Array.any_eq_true.mp h0
+            have he0' : (g.out.getD u₀ #[])[idx'] ∈ (g.out.getD u₀ #[]).toList :=
+              Array.mem_def.mp (Array.getElem_mem hidx')
+            simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hec'
+            refine ⟨toWitnessEdge n (g.out.getD u₀ #[])[idx'], ?_, hec'.1.1, hec'.1.2, mem_of_contains_array hec'.2⟩
+            rw [hout_ge u₀ hu₀, Array.toList_map]; exact List.mem_map_of_mem he0'
       rcases Bool.or_eq_true_iff.mp hrest with hlo | hex
       · obtain ⟨hl, hf⟩ := Bool.and_eq_true_iff.mp hlo
         exact .inl (.inl ⟨by rw [hlo_ge u hu]; exact Std.HashSet.contains_iff_mem.mp hl,
@@ -1331,11 +1357,33 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
               rw [hte] at htb hres; simp only [resolveTarget] at hres
               have : u' = u := by omega
               subst this; exact htb.2
+          unfold checkLocalPredSome at hincAll
           have hi := array_all_sound hincAll (e.role, u₀) hinc
-          obtain ⟨hsup, hf⟩ := Bool.and_eq_true_iff.mp hi
-          refine ⟨mem_of_contains_array hsup, ?_⟩
-          rw [hlab_ge u₀ hu₀]
-          exact Std.HashSet.contains_iff_mem.mp hf
+          obtain ⟨hf, hsupOr⟩ := Bool.and_eq_true_iff.mp hi
+          refine ⟨by rw [hlab_ge u₀ hu₀]; exact Std.HashSet.contains_iff_mem.mp hf, ?_⟩
+          rcases Bool.or_eq_true_iff.mp hsupOr with hsup | hgrpAll
+          · exact .inl (mem_of_contains_array hsup)
+          · refine .inr fun eG heG htG => ?_
+            rw [hout_ge u₀ hu₀, Array.toList_map] at heG
+            obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp heG
+            have h0 := array_all_sound hgrpAll e0 he0
+            have ht0 : e0.target = .localNode u := by
+              cases hte0 : e0.target with
+              | satNode v' =>
+                have hltV := hlocEdgeBounds u₀ hu₀ e0 he0
+                rw [hte0] at hltV
+                simp only [toWitnessEdge, resolveTarget, hte0] at htG; omega
+              | localNode u' =>
+                simp only [toWitnessEdge, resolveTarget, hte0] at htG
+                have : u' = u := by omega
+                subst this; rfl
+            rw [ht0] at h0; simp only [bne_self_eq_false, Bool.false_or] at h0
+            obtain ⟨idx', hidx', hec'⟩ := Array.any_eq_true.mp h0
+            have he0' : (g.out.getD u₀ #[])[idx'] ∈ (g.out.getD u₀ #[]).toList :=
+              Array.mem_def.mp (Array.getElem_mem hidx')
+            simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hec'
+            refine ⟨toWitnessEdge n (g.out.getD u₀ #[])[idx'], ?_, hec'.1.1, hec'.1.2, mem_of_contains_array hec'.2⟩
+            rw [hout_ge u₀ hu₀, Array.toList_map]; exact List.mem_map_of_mem he0'
         · rcases Bool.or_eq_true_iff.mp hedgeB with hle | hex
           · exact .inl (decide_eq_true_eq.mp hle)
           · obtain ⟨idx, hidx, hec⟩ := Array.any_eq_true.mp hex

@@ -116,6 +116,12 @@ structure ClauseBase where
   existTriggersByRole : Array (Array (Nat × Nat × Option (Nat × Nat))) -- ρ ↦ #[(fillerId, existId, some (rhsId, tboxIdx))]
   /-- Whether `k` participates in any disjunctive clause head or `.disj` node. -/
   isDisjunctive : Array Bool
+  /-- Global O(1) short-circuit flags for Horn / cardinality-free ontologies. -/
+  hasDisjNodes : Bool := false
+  hasDisjClauses : Bool := false
+  hasMaxNodes : Bool := false
+  /-- True iff chain `ci` can ever trigger an `allElim`, `existIntro`, role-char clash, or another useful chain. -/
+  chainUseful : Array Bool := #[]
   deriving Inhabited
 
 /-! ### 2. Concept Helpers & Compilation -/
@@ -407,20 +413,14 @@ def compileClauseBase (c : CoreTBox p) (ix : CoreTBox.Index) : ClauseBase := Id.
           if k != bestA then
             watchByConcept := pushTo watchByConcept k cid
 
-  -- Identify unsupported TBox axioms (matching `LocalCertCtx.unsupTBox`) whose LHS contains
-  -- a non-supported concept (e.g. `¬A`, `∀r.C`, `≤m r.C`, `¬Self`, `¬Nom`).
+  -- Identify unsupported TBox axioms (matching `LocalCertCtx.unsupTBox` / `conjRefutedLocalD`
+  -- 100% via `isUnsupportedAntecedent`), including recursive `∃r.¬A`, `dataAll`/`dataMax`, etc.
   let isSupportedLeaf := fun (k : Nat) =>
-    match t.nodes[k]? with
-    | some .top | some .bottom | some (.lit _ true) | some (.some ..) | some (.min 1 ..) => true
-    | some (.atom (.nom _ true)) | some (.atom (.self _ true)) => true
-    | some (.atom (.dataSome ..)) | some (.atom (.dataAll ..))
-    | some (.atom (.dataMin ..)) | some (.atom (.dataMax ..))
-    | some (.atom (.dataValue ..)) => true
-    | _ => false
+    !isUnsupportedAntecedent t (k + 1) k
   let mut unsupClauses : Array (Nat × Nat × Array Nat × Array (Nat × Nat)) := #[]
   for (lhs, rhs) in c.tbox do
-    let leaves := dedupNat (flattenConj t.nodes lhs #[])
-    if leaves.any (fun k => !isSupportedLeaf k) then
+    if isUnsupportedAntecedent t (lhs + 1) lhs then
+      let leaves := dedupNat (flattenConj t.nodes lhs #[])
       let mut supLeaves : Array Nat := #[]
       let mut unsupPairs : Array (Nat × Nat) := #[]
       for k in leaves do
@@ -431,6 +431,39 @@ def compileClauseBase (c : CoreTBox p) (ix : CoreTBox.Index) : ClauseBase := Id.
           | some dk => unsupPairs := unsupPairs.push (k, dk)
           | none => pure ()
       unsupClauses := unsupClauses.push (lhs, rhs, supLeaves, unsupPairs)
+
+  let hasDisjNodes := disjInfo.any Option.isSome
+  let hasDisjClauses := clauses.any fun cl => cl.headDisj.size ≥ 2
+  let hasMaxNodes := maxInfo.any Option.isSome
+
+  -- Compute `chainUseful[ci]` via fixpoint: a chain `body → head` is useful iff `head` (or any
+  -- super-role / inverse thereof) participates in `allFillersOfRole`, `existTriggersByRole`,
+  -- a role characteristic, or the body of another useful chain.
+  let roleHasDirectUse := fun (r0 : Nat) =>
+    (ix.superRoles.getD r0 #[]).any fun r =>
+      let invR := ix.inverse.getD r r
+      !(allFillersOfRole.getD r #[]).isEmpty ||
+      !(allFillersOfRole.getD invR #[]).isEmpty ||
+      !(existTriggersByRole.getD r #[]).isEmpty ||
+      !(existTriggersByRole.getD invR #[]).isEmpty ||
+      (irreflexive.getD r none).isSome ||
+      (asymmetric.getD r none).isSome ||
+      !(disjointRoles.getD r #[]).isEmpty ||
+      !(negObjByRole.getD r #[]).isEmpty
+  let mut chainUseful : Array Bool := c.chains.map fun ch => roleHasDirectUse ch.head
+  let mut chChanged := true
+  while chChanged do
+    chChanged := false
+    for ci in [0:c.chains.size] do
+      if !chainUseful[ci]! then
+        let h := c.chains[ci]!.head
+        let feedsUseful := (ix.superRoles.getD h #[]).any fun r =>
+          let invR := ix.inverse.getD r r
+          (chainsByRole.getD r #[]).any (fun ci2 => chainUseful.getD ci2 false) ||
+          (chainsByRole.getD invR #[]).any (fun ci2 => chainUseful.getD ci2 false)
+        if feedsUseful then
+          chainUseful := chainUseful.set! ci true
+          chChanged := true
 
   return {
     numConcepts := nC
@@ -476,6 +509,10 @@ def compileClauseBase (c : CoreTBox p) (ix : CoreTBox.Index) : ClauseBase := Id.
     allFillersOfRole
     existTriggersByRole
     isDisjunctive
+    hasDisjNodes
+    hasDisjClauses
+    hasMaxNodes
+    chainUseful
   }
 
 end Sabrina.OWL2.Hypertableau

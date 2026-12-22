@@ -312,15 +312,21 @@ def NonComposedChains (p : Problem) : Prop :=
     (∀ b ∈ ch.body, ¬ AffectedRole p b)
 
 /-- Predecessor witnessing of `∃ρ.f` at a non-nominal node `v`: every active predecessor `u`
-    (via an incoming edge `(ρ', u)`) carries `f`, and `ρ` is a super-role of `ρ'⁻`. In the tree
-    unravelling every copy of `v` other than the root is a child of a copy of such a `u`, so the
+    (via an incoming edge `(ρ', u)`) carries `f`, and either `ρ` is a super-role of `ρ'⁻` directly
+    or every outgoing edge `e` from `u` to `v` shares its group with some `e'` (`e.count ≤ e'.count`)
+    whose inverse role satisfies `e'.role⁻ ⊑ ρ`. In the tree unravelling every copy of `v` other
+    than the root is a child of a copy of such a `u` carrying every role in `e.group`, so the
     parent witnesses `∃ρ.f`; the root case is excluded by `RootSomeOk`. -/
 def PredSome (c : CoreTBox p) (st : State) (crit : Array Bool) (v ρ f : Nat) : Prop :=
   ¬ hasPosNom c st v ∧
   (∃ ρ' u, (ρ', u) ∈ (st.inn.getD v #[]).toList ∧ ActiveNode st crit u) ∧
   ∀ ρ' u, (ρ', u) ∈ (st.inn.getD v #[]).toList → ActiveNode st crit u →
-    ρ ∈ (c.index.superRoles.getD (c.index.inverse.getD ρ' ρ') #[]).toList ∧
-    f ∈ st.labels.getD u {}
+    f ∈ st.labels.getD u {} ∧
+    (ρ ∈ (c.index.superRoles.getD (c.index.inverse.getD ρ' ρ') #[]).toList ∨
+     ∀ e ∈ (st.out.getD u #[]).toList, e.target = v →
+       ∃ e' ∈ (st.out.getD u #[]).toList,
+         e'.group = e.group ∧ e.count ≤ e'.count ∧
+         ρ ∈ (c.index.superRoles.getD (c.index.inverse.getD e'.role e'.role) #[]).toList)
 
 /-- Successor / self-loop witnessing of `≥ n ρ.f` at `v` (the `minClosed` conditions without a
     predecessor). -/

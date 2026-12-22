@@ -1836,7 +1836,7 @@ theorem predSomeB_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {v ρ 
   · have h1 := array_all_sound hall (ρ', u) hin
     rw [isActive_iff.mpr hu, Bool.not_true, Bool.false_or] at h1
     obtain ⟨hsup, hf⟩ := Bool.and_eq_true_iff.mp h1
-    exact ⟨mem_of_contains_array hsup, Std.HashSet.contains_iff_mem.mp hf⟩
+    exact ⟨Std.HashSet.contains_iff_mem.mp hf, .inl (mem_of_contains_array hsup)⟩
 
 /-- Executable `PredMin`. -/
 def predMinB (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool) (v cnt ρ f : Nat) : Bool :=
