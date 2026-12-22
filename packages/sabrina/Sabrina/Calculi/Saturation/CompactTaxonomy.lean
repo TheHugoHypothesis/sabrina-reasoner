@@ -324,11 +324,16 @@ theorem TaxonomySpec.subsumptionCount_eq {n : Nat} {U : Nat → Prop} {E : Nat �
     rw [← Array.foldl_toList, foldl_size_eq, hrows, List.length_flatMap, List.map_map, Nat.zero_add]
     simp [Function.comp_def]
 
-/-- Superclasses `b` of some `mid ∈ strict` that lie strictly above it. -/
-def dominatedSet (rows : Array (Array Nat)) (sub : Nat → Nat → Bool) (strict : Array Nat) :
-    Std.HashSet Nat :=
+/-- Superclasses `b` of some `mid ∈ strict` that lie strictly above it.
+
+    This runs in every worker, and each use of a shared object updates its reference count, for
+    which the workers wait on each other. So a marked `b` is not tested again (`sub` reads shared
+    rows), and `@[specialize]` keeps `sub` from being one closure that all workers call. -/
+@[specialize] def dominatedSet (rows : Array (Array Nat)) (sub : Nat → Nat → Bool)
+    (strict : Array Nat) : Std.HashSet Nat :=
   strict.foldl (fun dom mid =>
-    (rows.getD mid #[]).foldl (fun dom b => if sub b mid then dom else dom.insert b) dom) {}
+    (rows.getD mid #[]).foldl (fun dom b =>
+      if dom.contains b || sub b mid then dom else dom.insert b) dom) {}
 
 /-- Direct parents of one satisfiable class: quadratic for up to 64 strict superclasses, else by
     marking everything strictly above one of them (some classes have over 100k superclasses). -/
@@ -365,11 +370,13 @@ def dominatedSet (rows : Array (Array Nat)) (sub : Nat → Nat → Bool) (strict
 private theorem foldl_mark {rows : Array (Array Nat)} {sub : Nat → Nat → Bool} (b : Nat) :
     ∀ (xs : List Nat) (dom : Std.HashSet Nat),
       (xs.foldl (fun dom mid =>
-        (rows.getD mid #[]).foldl (fun dom b => if sub b mid then dom else dom.insert b) dom)
+        (rows.getD mid #[]).foldl (fun dom b =>
+          if dom.contains b || sub b mid then dom else dom.insert b) dom)
           dom).contains b = true ↔
       dom.contains b = true ∨ ∃ mid ∈ xs, b ∈ (rows.getD mid #[]).toList ∧ sub b mid = false := by
   have inner : ∀ (mid : Nat) (ys : List Nat) (dom : Std.HashSet Nat),
-      (ys.foldl (fun dom b => if sub b mid then dom else dom.insert b) dom).contains b = true ↔
+      (ys.foldl (fun dom b =>
+        if dom.contains b || sub b mid then dom else dom.insert b) dom).contains b = true ↔
       dom.contains b = true ∨ (b ∈ ys ∧ sub b mid = false) := by
     intro mid ys
     induction ys with
@@ -377,29 +384,32 @@ private theorem foldl_mark {rows : Array (Array Nat)} {sub : Nat → Nat → Boo
     | cons y ys ih =>
       intro dom
       rw [List.foldl_cons, ih]
-      cases hs : sub y mid with
-      | true =>
-        simp only [↓reduceIte, List.mem_cons]
-        constructor
-        · rintro (h | ⟨h, h'⟩)
-          · exact .inl h
-          · exact .inr ⟨.inr h, h'⟩
-        · rintro (h | ⟨rfl | h, h'⟩)
-          · exact .inl h
-          · rw [hs] at h'; cases h'
-          · exact .inr ⟨h, h'⟩
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, Std.HashSet.contains_insert, Bool.or_eq_true,
-          beq_iff_eq, List.mem_cons]
-        constructor
-        · rintro ((rfl | h) | ⟨h, h'⟩)
-          · exact .inr ⟨.inl rfl, hs⟩
-          · exact .inl h
-          · exact .inr ⟨.inr h, h'⟩
-        · rintro (h | ⟨rfl | h, h'⟩)
-          · exact .inl (.inr h)
-          · exact .inl (.inl rfl)
-          · exact .inr ⟨h, h'⟩
+      have hstep : (if dom.contains y || sub y mid then dom else dom.insert y).contains b = true ↔
+          dom.contains b = true ∨ (b = y ∧ sub y mid = false) := by
+        cases hd : dom.contains y with
+        | true =>
+          simp only [Bool.true_or, ↓reduceIte]
+          exact ⟨.inl, fun h => h.elim id fun h => h.1 ▸ hd⟩
+        | false =>
+          cases hs : sub y mid with
+          | true =>
+            simp only [Bool.or_true, ↓reduceIte]
+            exact ⟨.inl, fun h => h.elim id fun h => nomatch h.2⟩
+          | false =>
+            simp only [Bool.or_false, Bool.false_eq_true, ↓reduceIte, Std.HashSet.contains_insert,
+              Bool.or_eq_true, beq_iff_eq]
+            exact ⟨fun h => h.elim (fun h => .inr ⟨h.symm, trivial⟩) .inl,
+              fun h => h.elim .inr fun h => .inl h.1.symm⟩
+      rw [hstep, List.mem_cons]
+      constructor
+      · rintro ((h | ⟨rfl, h⟩) | ⟨h, h'⟩)
+        · exact .inl h
+        · exact .inr ⟨.inl rfl, h⟩
+        · exact .inr ⟨.inr h, h'⟩
+      · rintro (h | ⟨rfl | h, h'⟩)
+        · exact .inl (.inl h)
+        · exact .inl (.inr ⟨rfl, h'⟩)
+        · exact .inr ⟨h, h'⟩
   intro xs
   induction xs with
   | nil => simp

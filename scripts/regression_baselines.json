@@ -168,6 +168,28 @@
       "class_count": 1012,
       "unsatisfiable_count": 0,
       "subsumption_count": 2226
+    },
+    {
+      "id": "ore_ont_2397",
+      "group": "taxonomy",
+      "input": "ontologies/ore2015/ore_ont_2397.ofn",
+      "wall_s": 0.18,
+      "peak_mib": 137.88,
+      "verdict": "CLASSIFIED",
+      "class_count": 9860,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 693042
+    },
+    {
+      "id": "ore_ont_5840",
+      "group": "taxonomy",
+      "input": "ontologies/ore2015/ore_ont_5840.ofn",
+      "wall_s": 0.3,
+      "peak_mib": 194.4,
+      "verdict": "CLASSIFIED",
+      "class_count": 5086,
+      "unsatisfiable_count": 0,
+      "subsumption_count": 815821
     }
   ]
 }
