@@ -65,6 +65,7 @@ import Sabrina.Services.Rules.SWRLReduction.FastQuery
 import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
 import Sabrina.Semantics.Rules.SWRL
+import Sabrina.Semantics.Rules.ConclusionEntailment
 import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.Rules.Profile
 import Sabrina.Semantics.Rules.SWRLTab

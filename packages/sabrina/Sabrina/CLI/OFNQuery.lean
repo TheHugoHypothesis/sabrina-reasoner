@@ -32,6 +32,7 @@ import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 import Sabrina.Semantics.OWL2.ConclusionEntailment
+import Sabrina.Semantics.Rules.ConclusionEntailment
 
 /-! CLI JSON wire interface (`sabrina-ofn-query-v1`) accepting W3C OWL 2
     Functional-Style Syntax (`.ofn`) documents, optional multi-document
@@ -128,6 +129,9 @@ private structure QueryOptions where
   hasCustomLimits : Bool := false
   strictOwl2DL : Bool := false
   swrlProfile : SWRLProfile := .dlSafe
+  /-- Named individuals DL-safe rules also apply to: those of the whole conclusion, when the query
+      is one group of it (`ConclusionEntailment.entailsWithRules_iff_groups`). -/
+  extraInds : List IRI := []
 
 private def QueryOptions.limitsForProblem (opts : QueryOptions) (p : Problem) : Limits :=
   if opts.hasAbsoluteWorldLimit then opts.limits else Limits.forProblem p opts.limits
@@ -669,6 +673,10 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
       return (2, response "UNSUPPORTED" false
         (("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson false) :: ("reason", toJson err) :: baseContext))
   let hasRules := !closure.rules.isEmpty
+  let closure := if hasRules then
+      { closure with declarations := closure.declarations ++
+          opts.extraInds.map (⟨.namedIndividual, ·⟩) }
+    else closure
   let strictCtx := if strictOwl2DL then
       ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseContext
     else baseContext
@@ -908,8 +916,9 @@ private def boolField (j : Json) (k : String) : Bool :=
     accepted by `ConclusionEntailment.splitChecked`, and `entails_iff_groups` makes the
     conclusion entailed exactly when every group is. A group of one axiom is that axiom; a
     larger group (assertions about a tree of anonymous individuals) is rolled up into one
-    existential class assertion, which no theorem covers yet, so its answer is unverified.
-    Each group is decided as a single-axiom query by `runQuery`. -/
+    existential class assertion with the same models (`rollUpGroup?_models`). Each group is decided
+    as a single-axiom query by `runQuery`; rules apply to the named individuals of the whole
+    conclusion in every group (`entailsWithRules_iff_groups`). -/
 private def runConclusionQuery (id ofnText conclText : String) (lib : List (IRI × String))
     (opts : QueryOptions) : UInt32 × Json := Id.run do
   let scope := Json.mkObj ([("semantics", toJson "owl2-ofn-sroiqd"), ("id", toJson id)] ++
@@ -933,6 +942,7 @@ private def runConclusionQuery (id ofnText conclText : String) (lib : List (IRI 
     let v := strField r "verdict"
     let r := r.setObjVal! "conclusion_axioms" (toJson (0 : Nat)) |>.setObjVal! "decision_basis" (toJson "conclusion-ontology-v1")
     return if v == "SATISFIABLE" then (code, r.setObjVal! "verdict" (toJson "ENTAILED")) else (code, r)
+  let opts := { opts with extraInds := (q.flatMap SWRL.axiomNamedInds).eraseDups }
   let mut groups : Array Json := #[]
   let mut answers : Array (String × Bool × Json) := #[]
   for g in gs do
@@ -949,7 +959,7 @@ private def runConclusionQuery (id ofnText conclText : String) (lib : List (IRI 
       let text := renderAxiom ax
       let (_, r) := runQuery id ofnText text lib opts
       let v := strField r "verdict"
-      let verified := boolField r "lean_verified" && !rolled
+      let verified := boolField r "lean_verified"
       groups := groups.push (Json.mkObj ([("query", toJson text), ("verdict", toJson v),
         ("lean_verified", toJson verified)] ++
         (if rolled then [("rolled_up", toJson true)] else []) ++

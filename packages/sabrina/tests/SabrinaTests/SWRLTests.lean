@@ -1162,4 +1162,37 @@ Prefix(swrlb:=<http://www.w3.org/2003/11/swrlb#>)
              (st7.queryFact (.cls (ex "Descendant") (ex "a"))).isSome
   ok1 && ok2 && ok3
 
+/-! ### Conclusion ontologies: several axioms about shared anonymous individuals -/
+
+private def conclusionQuery (premise conclusion : List String) : String × Bool :=
+  let doc := fun (axs : List String) => "Prefix(:=<http://ex.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex.org/o>
+" ++ "\n".intercalate axs ++ ")"
+  let (_, j) := OFNQuery.run (Json.arr #[toJson OFNQuery.requestFormat, toJson "concl",
+    toJson (doc premise), toJson (doc conclusion)])
+  (jsonFieldStr j "verdict", (j.getObjValAs? Bool "lean_verified").toOption.getD false)
+
+private def treePremise : List String :=
+  ["ObjectPropertyAssertion(:r :a :b)", "ClassAssertion(:B :b)", "ClassAssertion(:C :a)"]
+
+-- A tree is rolled up into one class assertion, with a verified answer both ways
+#guard conclusionQuery treePremise
+  ["ObjectPropertyAssertion(:r _:x _:y)", "ClassAssertion(:B _:y)", "ClassAssertion(:C _:x)"] ==
+  ("ENTAILED", true)
+#guard conclusionQuery treePremise
+  ["ObjectPropertyAssertion(:r _:x _:y)", "ClassAssertion(:B _:x)"] == ("SENTENCE_INDEPENDENT", true)
+#guard conclusionQuery ["ObjectPropertyRange(:r :A)", "DisjointClasses(:A :B)", "ClassAssertion(:A :a)"]
+  ["ObjectPropertyAssertion(:r _:x _:y)", "ClassAssertion(:B _:y)"] == ("REFUTED", true)
+
+-- A cycle is not a tree
+#guard (conclusionQuery treePremise ["ObjectPropertyAssertion(:r _:x _:y)",
+  "ObjectPropertyAssertion(:r _:y _:z)", "ObjectPropertyAssertion(:r _:z _:x)"]).1 == "UNSUPPORTED"
+
+-- Rules apply to the named individuals of the whole conclusion in every group: `:c` satisfies the
+-- first axiom, although only the second one names it
+#guard conclusionQuery
+  ["DLSafeRule(Body(ClassAtom(owl:Thing Variable(:x))) Head(ClassAtom(:A Variable(:x))))"]
+  ["ClassAssertion(:A _:x)", "ClassAssertion(owl:Thing :c)"] == ("ENTAILED", true)
+
 end SabrinaTests.SWRLTests

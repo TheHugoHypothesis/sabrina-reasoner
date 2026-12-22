@@ -178,6 +178,7 @@ The end-to-end theorems, one per service:
 | SWRL reasoning | `lowerRulesGuarded`, `decideWithSWRLDataCegar` | `lowered_sat_iff`, `cegarLoop_sound`, `classifyWithRulesAt_correct`, … | `Services/Rules/SWRLReduction/` |
 | SWRLTab | `expandRule` | `expandRule_iff`, given a correct subsumption table | `Services/Rules/SWRLTabExpand.lean` |
 | Explanations: every listed set is a justification, and `justifications_complete` means every one is listed | `explainEntailmentRuntime`, `explainInconsistencyRuntime`; with rules `explainRuleEntailment`, `explainRuleInconsistency` | `explainEntailmentRuntime_correct`, `explainInconsistencyRuntime_correct`; `explainRuleEntailment_correct`, `explainRuleInconsistency_correct` | `Services/Explain/` |
+| Entailment of a whole conclusion ontology, group by group | `rollUpGroup?` | `entails_iff_groups`, `rollUpGroup?_entails`; with rules `entailsWithRules_iff_groups`, `rollUpGroup?_entailsWithRules` | `Semantics/OWL2/ConclusionEntailment.lean`, `Semantics/Rules/ConclusionEntailment.lean` |
 | Locality modules | `extractBotModuleFast` | `extractBotModuleFast_entails_iff`, `extractBotModuleFast_sat_iff` | `Frontend/Preprocess/Locality.lean` |
 | Strict OWL 2 DL | `checkStrictOWL2DL` | `checkStrictOWL2DL_iff` | `Procedures/Validation/StrictOWL2DL.lean` |
 

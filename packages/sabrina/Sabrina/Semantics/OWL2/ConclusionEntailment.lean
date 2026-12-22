@@ -11,9 +11,12 @@ import Sabrina.Semantics.OWL2.DirectSemantics
     - `entails_iff_groups`: if `splitChecked q gs` (the groups `gs` hold exactly the axioms
       of `q`, and no two groups share an anonymous individual, compared by document and
       key), then `Entails d o q ↔ ∀ g ∈ gs, Entails d o g`.
-    - `not_entails_of_group`: one group that is not entailed refutes the whole conclusion.
-    - `not_satisfiable_of_group`: a group inconsistent with `o` makes the whole conclusion
+    - `not_entails_of_subset`: one group that is not entailed refutes the whole conclusion.
+    - `not_satisfiable_of_subset`: a group inconsistent with `o` makes the whole conclusion
       inconsistent with `o`.
+
+    A group with several axioms is decided through one class assertion with the same models
+    (`rollUpGroup?`, `rollUpGroup?_models`).
 
     The grouping is computed by untrusted code (`groupByAnonymous`) and accepted only through
     the checker `splitChecked`. -/
@@ -335,12 +338,11 @@ def splitChecked (q : Ontology) (gs : List Ontology) : Bool :=
   q.all (fun ax => gs.flatten.contains ax) && gs.flatten.all (fun ax => q.contains ax) &&
     groupsKeyDisjoint gs
 
-theorem entails_flatten_iff (o : Ontology) :
+theorem models_flatten_iff (i : Interpretation dm) :
     ∀ (gs : List Ontology), groupsKeyDisjoint gs = true →
-      (Entails dm o gs.flatten ↔ ∀ g ∈ gs, Entails dm o g)
+      (models i gs.flatten ↔ ∀ g ∈ gs, models i g)
   | [], _ => by
     simp only [List.flatten_nil, List.not_mem_nil, false_imp_iff, implies_true, iff_true]
-    intro i _
     obtain ⟨x⟩ := i.objectNonempty
     exact ⟨fun _ _ => x, fun _ h => (List.not_mem_nil h).elim⟩
   | g :: rest, h => by
@@ -349,22 +351,22 @@ theorem entails_flatten_iff (o : Ontology) :
       intro p hp hmem
       have := h.1 p hp
       simp [hmem] at this
-    rw [List.flatten_cons, entails_append_iff o g rest.flatten hdis,
-      entails_flatten_iff o rest h.2]
+    rw [List.flatten_cons, models_append_iff i g rest.flatten hdis, models_flatten_iff i rest h.2]
     simp
+
+/-- If `splitChecked q gs`, an interpretation models `q` exactly when it models every group. -/
+theorem models_iff_groups (i : Interpretation dm) (q : Ontology) (gs : List Ontology)
+    (h : splitChecked q gs = true) : models i q ↔ ∀ g ∈ gs, models i g := by
+  simp only [splitChecked, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at h
+  exact (models_congr i fun ax => ⟨h.1.1 ax, h.1.2 ax⟩).trans (models_flatten_iff i gs h.2)
 
 /-- **Conclusion split.** If `splitChecked q gs`, the conclusion `q` is entailed exactly when
     every group is. -/
 theorem entails_iff_groups (o q : Ontology) (gs : List Ontology)
     (h : splitChecked q gs = true) :
-    Entails dm o q ↔ ∀ g ∈ gs, Entails dm o g := by
-  simp only [splitChecked, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at h
-  have hmem : ∀ ax, ax ∈ q ↔ ax ∈ gs.flatten := fun ax => ⟨h.1.1 ax, h.1.2 ax⟩
-  have hq : Entails dm o q ↔ Entails dm o gs.flatten :=
-    ⟨fun e i hi => (models_congr i hmem).mp (e i hi),
-     fun e i hi => (models_congr i hmem).mpr (e i hi)⟩
-  rw [hq]
-  exact entails_flatten_iff o gs h.2
+    Entails dm o q ↔ ∀ g ∈ gs, Entails dm o g :=
+  ⟨fun e g hg i hi => (models_iff_groups i q gs h).mp (e i hi) g hg,
+   fun e i hi => (models_iff_groups i q gs h).mpr fun g hg => e g hg i hi⟩
 
 /-- A part of the conclusion that is not entailed refutes the entailment of the whole. -/
 theorem not_entails_of_subset {o q g : Ontology} (hsub : ∀ ax ∈ g, ax ∈ q)
@@ -406,67 +408,256 @@ def groupByAnonymous (q : Ontology) : List Ontology := Id.run do
       groups := (miss ++ [(axs, keys)]).toArray
   return groups.toList.map Prod.fst
 
-/-! ### 5. Untrusted roll-up of a tree of anonymous individuals
+/-! ### 5. Roll-up of a tree of anonymous individuals
 
     A group of class, object property and data property assertions whose anonymous
     individuals form a tree (no anonymous individual related to itself, no two edges between
     the same pair) is rolled up into one existential class assertion
     `ClassAssertion(C, _:root)`: `C` describes the root, and each neighbour of a node becomes
-    an `ObjectSomeValuesFrom` (anonymous) or `ObjectHasValue` (named) conjunct. No theorem
-    covers this step yet, so answers that use it are reported unverified. -/
+    an `ObjectSomeValuesFrom` (anonymous) or `ObjectHasValue` (named) conjunct.
 
-private def anonKey? : Individual → Option (String × String)
-  | .anonymous d k => some (d, k)
-  | .named _ => none
+    The tree is consumed leaf by leaf: a leaf `x` with one edge to `y` is replaced by a class
+    assertion on `y`. Every step keeps the models of the group (`eliminate?_models`), so the
+    result has the same models (`rollUpGroup?_models`). -/
+
+/-- `ax` as a class that `x` belongs to, when `x` is the only anonymous individual of `ax`. -/
+def conj? (x : String × String) : Axiom → Option ClassExpr
+  | .classAssertion c (.anonymous d k) =>
+    if (d, k) = x ∧ classAnonKeys c = [] then some c else none
+  | .dataAssertion p (.anonymous d k) l => if (d, k) = x then some (.dataValue p l) else none
+  | .objectAssertion r (.anonymous d k) (.named b) =>
+    if (d, k) = x then some (.objectValue r (.named b)) else none
+  | .objectAssertion r (.named a) (.anonymous d k) =>
+    if (d, k) = x then some (.objectValue r.converse (.named a)) else none
+  | _ => none
+
+/-- An edge between `x` and another anonymous individual `y`, read from `y`. -/
+def edge? (x : String × String) : Axiom → Option (ObjectProperty × (String × String))
+  | .objectAssertion r (.anonymous d k) (.anonymous d' k') =>
+    if (d, k) = (d', k') then none
+    else if (d, k) = x then some (r.converse, (d', k'))
+    else if (d', k') = x then some (r, (d, k))
+    else none
+  | _ => none
+
+def conjunct : List ClassExpr → ClassExpr
+  | [] => .named thing
+  | [c] => c
+  | c :: cs => .intersection c (conjunct cs)
+
+/-- Replace the leaf `x` of `g` by a class assertion on its neighbour. -/
+def eliminate? (g : Ontology) (x : String × String) : Option Ontology :=
+  let mine := g.filter fun ax => (axiomAnonKeys ax).contains x
+  let rest := g.filter fun ax => !(axiomAnonKeys ax).contains x
+  match mine.filter fun ax => (edge? x ax).isSome with
+  | [e] => do
+    let (r, y) ← edge? x e
+    let cs ← (mine.filter fun ax => (edge? x ax).isNone).mapM (conj? x)
+    return rest ++ [.classAssertion (.objectSome r (conjunct cs)) (.anonymous y.1 y.2)]
+  | _ => none
+
+/-- Eliminate the nodes one leaf at a time until only `root` is left. -/
+def rollUpFrom (root : String × String) : Nat → List (String × String) → Ontology → Option Axiom
+  | 0, _, g => do
+    return .classAssertion (conjunct (← g.mapM (conj? root))) (.anonymous "rollup" "root")
+  | n + 1, nodes, g => do
+    let (x, g') ← nodes.findSome? fun x => (eliminate? g x).map fun g' => (x, g')
+    rollUpFrom root n (nodes.erase x) g'
 
 /-- Roll a group up into one class assertion, or `none` if the group is not a tree of
     assertions about anonymous individuals. -/
-def rollUpGroup? (g : Ontology) : Option Axiom := do
-  let nodes := (ontAnonKeys g).eraseDups
-  let root ← nodes.head?
-  -- Every axiom must be an assertion whose class (if any) mentions no anonymous individual.
-  for ax in g do
-    match ax with
-    | .classAssertion c _ => if !(classAnonKeys c).isEmpty then none
-    | .objectAssertion _ _ _ | .dataAssertion _ _ _ => pure ()
-    | _ => none
-  let anonEdges := g.filterMap fun
-    | .objectAssertion r a b => match anonKey? a, anonKey? b with
-      | some x, some y => some (x, r, y)
-      | _, _ => none
-    | _ => none
-  -- A tree: no loops, no parallel edges, and one edge fewer than nodes (the group is
-  -- connected through shared anonymous individuals by construction).
-  if anonEdges.any (fun (x, _, y) => x == y) then none
-  let parallel := anonEdges.zipIdx.any fun ((x, _, y), n) =>
-    (anonEdges.drop (n + 1)).any fun (x', _, y') => (x == x' && y == y') || (x == y' && y == x')
-  if parallel then none
-  if anonEdges.length + 1 != nodes.length then none
-  let rec build (fuel : Nat) (x : String × String) (parent : Option (String × String)) :
-      Option ClassExpr := do
-    match fuel with
-    | 0 => none
-    | fuel + 1 =>
-      let mut parts : List ClassExpr := []
-      for ax in g do
-        match ax with
-        | .classAssertion c a => if anonKey? a == some x then parts := parts ++ [c]
-        | .dataAssertion p a l => if anonKey? a == some x then parts := parts ++ [.dataValue p l]
-        | .objectAssertion r a b =>
-          match anonKey? a, anonKey? b with
-          | some s, some t =>
-            if s == x && some t != parent then parts := parts ++ [.objectSome r (← build fuel t (some x))]
-            else if t == x && some s != parent then
-              parts := parts ++ [.objectSome r.converse (← build fuel s (some x))]
-          | some s, none => if s == x then parts := parts ++ [.objectValue r b]
-          | none, some t => if t == x then parts := parts ++ [.objectValue r.converse a]
-          | none, none => pure ()
-        | _ => pure ()
-      return match parts with
-        | [] => .named thing
-        | [c] => c
-        | c :: cs => cs.foldl .intersection c
-  let c ← build (nodes.length + 1) root none
-  return .classAssertion c (.anonymous "rollup" "root")
+def rollUpGroup? (g : Ontology) : Option Axiom :=
+  match (ontAnonKeys g).eraseDups with
+  | [] => none
+  | root :: others => rollUpFrom root others.length others.reverse g
+
+section RollUp
+
+variable {dm : DatatypeMap} (i : Interpretation dm)
+
+theorem conjunct_keys : ∀ {cs : List ClassExpr}, (∀ c ∈ cs, classAnonKeys c = []) →
+    classAnonKeys (conjunct cs) = []
+  | [], _ => rfl
+  | [_], h => h _ (List.mem_singleton_self _)
+  | c :: c' :: cs, h => by
+    simp only [conjunct, classAnonKeys, h c (List.mem_cons_self ..), List.nil_append]
+    exact conjunct_keys fun c hc => h c (List.mem_cons_of_mem _ hc)
+
+theorem classHolds_conjunct (x : i.Object) :
+    ∀ cs : List ClassExpr, classHolds i x (conjunct cs) ↔ ∀ c ∈ cs, classHolds i x c
+  | [] => by simp [conjunct, classHolds, i.thingExt]
+  | [_] => by simp [conjunct]
+  | c :: c' :: cs => by
+    simp only [conjunct, classHolds]
+    rw [classHolds_conjunct x (c' :: cs)]
+    simp only [List.mem_cons, forall_eq_or_imp]
+
+theorem conj?_spec {x : String × String} {ax : Axiom} {c : ClassExpr} (h : conj? x ax = some c) :
+    classAnonKeys c = [] ∧ ∀ a : String → String → i.Object,
+      axiomHolds (i.withAnonymous a) ax ↔ classHolds (i.withAnonymous a) (a x.1 x.2) c := by
+  unfold conj? at h
+  split at h
+  · split at h
+    · rename_i hc
+      obtain ⟨rfl, hk⟩ := hc
+      cases h
+      exact ⟨hk, fun _ => Iff.rfl⟩
+    · cases h
+  · split at h
+    · rename_i hc; subst hc; cases h
+      exact ⟨rfl, fun _ => Iff.rfl⟩
+    · cases h
+  · split at h
+    · rename_i hc; subst hc; cases h
+      exact ⟨rfl, fun _ => Iff.rfl⟩
+    · cases h
+  · split at h
+    · rename_i hc; subst hc; cases h
+      exact ⟨rfl, fun a => (objectHolds_converse (i.withAnonymous a) _ _ _).symm⟩
+    · cases h
+  · cases h
+
+theorem edge?_spec {x y : String × String} {ax : Axiom} {r : ObjectProperty}
+    (h : edge? x ax = some (r, y)) :
+    y ≠ x ∧ ∀ a : String → String → i.Object,
+      axiomHolds (i.withAnonymous a) ax ↔
+        objectHolds (i.withAnonymous a) r (a y.1 y.2) (a x.1 x.2) := by
+  unfold edge? at h
+  split at h
+  · split at h
+    · cases h
+    · rename_i hne
+      split at h
+      · rename_i hx; subst hx; cases h
+        exact ⟨fun e => hne e.symm, fun a => (objectHolds_converse (i.withAnonymous a) _ _ _).symm⟩
+      · split at h
+        · rename_i hx; subst hx; cases h
+          exact ⟨hne, fun _ => Iff.rfl⟩
+        · cases h
+  · cases h
+
+theorem mapM_conj?_spec {x : String × String} : ∀ {l : Ontology} {cs : List ClassExpr},
+    l.mapM (conj? x) = some cs →
+    (∀ c ∈ cs, classAnonKeys c = []) ∧ ∀ a : String → String → i.Object,
+      (∀ ax ∈ l, axiomHolds (i.withAnonymous a) ax) ↔
+        ∀ c ∈ cs, classHolds (i.withAnonymous a) (a x.1 x.2) c
+  | [], cs, h => by
+    simp only [List.mapM_nil, pure, Option.some.injEq] at h
+    subst h
+    simp
+  | ax :: l, cs, h => by
+    simp only [List.mapM_cons, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+    obtain ⟨c, hc, cs', hcs, rfl⟩ := h
+    obtain ⟨hk, hs⟩ := conj?_spec i hc
+    obtain ⟨hk', hs'⟩ := mapM_conj?_spec hcs
+    refine ⟨fun d hd => ?_, fun a => ?_⟩
+    · rcases List.mem_cons.mp hd with rfl | hd
+      · exact hk
+      · exact hk' d hd
+    · simp only [List.mem_cons, forall_eq_or_imp]
+      exact and_congr (hs a) (hs' a)
+
+private theorem class_free {a1 a2 : String → String → i.Object} (x : i.Object) {c : ClassExpr}
+    (h : classAnonKeys c = []) :
+    classHolds (i.withAnonymous a1) x c ↔ classHolds (i.withAnonymous a2) x c :=
+  class_agree i x fun p hp => by rw [h] at hp; cases hp
+
+private theorem object_free {a1 a2 : String → String → i.Object} (r : ObjectProperty)
+    (x y : i.Object) :
+    objectHolds (i.withAnonymous a1) r x y ↔ objectHolds (i.withAnonymous a2) r x y := by
+  cases r <;> exact Iff.rfl
+
+/-- Eliminating a leaf keeps the models of the group. -/
+theorem eliminate?_models {g g' : Ontology} {x : String × String} (h : eliminate? g x = some g') :
+    models i g ↔ models i g' := by
+  classical
+  unfold eliminate? at h
+  dsimp only at h
+  split at h
+  case h_2 => cases h
+  rename_i e he
+  simp only [bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+  obtain ⟨⟨r, y⟩, hr, cs, hcs, rfl⟩ := h
+  obtain ⟨hyx, hedge⟩ := edge?_spec i hr
+  obtain ⟨hkeys, hconj⟩ := mapM_conj?_spec i hcs
+  have hfree := conjunct_keys hkeys
+  have heg : e ∈ g := (List.mem_filter.mp (List.mem_filter.mp
+    (he ▸ List.mem_singleton_self e : e ∈ _)).1).1
+  constructor
+  · rintro ⟨a, ha⟩
+    refine ⟨a, fun ax hax => ?_⟩
+    rcases List.mem_append.mp hax with hax | hax
+    · exact ha ax (List.mem_filter.mp hax).1
+    · rw [List.mem_singleton.mp hax]
+      refine ⟨a x.1 x.2, (hedge a).mp (ha e heg), (classHolds_conjunct _ _ _).mpr ?_⟩
+      exact (hconj a).mp fun ax hax => ha ax (List.mem_filter.mp (List.mem_filter.mp hax).1).1
+  · rintro ⟨a, ha⟩
+    obtain ⟨z, hz, hc⟩ := ha _ (List.mem_append_right _ (List.mem_singleton_self _))
+    let b : String → String → i.Object := fun d k => if (d, k) = x then z else a d k
+    have hbx : b x.1 x.2 = z := if_pos rfl
+    have hby : b y.1 y.2 = a y.1 y.2 := if_neg hyx
+    refine ⟨b, fun ax hax => ?_⟩
+    by_cases hm : (axiomAnonKeys ax).contains x = true
+    · have hmine : ax ∈ g.filter fun ax => (axiomAnonKeys ax).contains x :=
+        List.mem_filter.mpr ⟨hax, hm⟩
+      by_cases hs : (edge? x ax).isSome = true
+      · have : ax ∈ [e] := he ▸ List.mem_filter.mpr ⟨hmine, hs⟩
+        rw [List.mem_singleton.mp this, hedge b, hbx, hby]
+        exact (object_free i r _ _).mp hz
+      · refine (hconj b).mpr ?_ ax (List.mem_filter.mpr ⟨hmine, by simpa using hs⟩)
+        rw [hbx]
+        exact (classHolds_conjunct (i.withAnonymous b) z cs).mp ((class_free i z hfree).mp hc)
+    · refine (axiomHolds_agree i fun p hp => ?_).mp
+        (ha ax (List.mem_append_left _ (List.mem_filter.mpr ⟨hax, by simpa using hm⟩)))
+      have : (p.1, p.2) ≠ x := fun e => hm (List.contains_iff_mem.mpr (e ▸ hp))
+      exact (if_neg this).symm
+
+theorem rollUpFrom_models {root : String × String} : ∀ {n : Nat} {nodes : List (String × String)}
+    {g : Ontology} {ax : Axiom}, rollUpFrom root n nodes g = some ax →
+    (models i g ↔ models i [ax])
+  | 0, _, g, ax, h => by
+    simp only [rollUpFrom, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+    obtain ⟨cs, hcs, rfl⟩ := h
+    obtain ⟨hkeys, hconj⟩ := mapM_conj?_spec i hcs
+    have hfree := conjunct_keys hkeys
+    constructor
+    · rintro ⟨a, ha⟩
+      refine ⟨fun _ _ => a root.1 root.2, fun ax hax => ?_⟩
+      rw [List.mem_singleton.mp hax]
+      exact (class_free i (a root.1 root.2) hfree).mp
+        ((classHolds_conjunct (i.withAnonymous a) (a root.1 root.2) cs).mpr ((hconj a).mp ha))
+    · rintro ⟨a, ha⟩
+      have hc := ha _ (List.mem_singleton_self _)
+      refine ⟨fun _ _ => a "rollup" "root", (hconj _).mpr ?_⟩
+      exact (classHolds_conjunct _ _ _).mp ((class_free i _ hfree).mp hc)
+  | n + 1, nodes, g, ax, h => by
+    simp only [rollUpFrom, bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨x, g'⟩, hf, h⟩ := h
+    obtain ⟨x', -, hx⟩ := List.exists_of_findSome?_eq_some hf
+    obtain ⟨g1, he, heq⟩ := Option.map_eq_some_iff.mp hx
+    cases heq
+    exact (eliminate?_models i he).trans (rollUpFrom_models h)
+
+/-- **Roll-up.** The class assertion has exactly the models of the group. -/
+theorem rollUpGroup?_models {g : Ontology} {ax : Axiom} (h : rollUpGroup? g = some ax) :
+    models i g ↔ models i [ax] := by
+  unfold rollUpGroup? at h
+  split at h
+  · cases h
+  · exact rollUpFrom_models i h
+
+/-- The group is entailed exactly when its roll-up is. -/
+theorem rollUpGroup?_entails {o g : Ontology} {ax : Axiom} (h : rollUpGroup? g = some ax) :
+    Entails dm o g ↔ Entails dm o [ax] :=
+  forall_congr' fun i => imp_congr Iff.rfl (rollUpGroup?_models i h)
+
+/-- The group is inconsistent with `o`, their anonymous individuals kept apart, exactly when its
+    roll-up is. -/
+theorem rollUpGroup?_refutes {o g : Ontology} {ax : Axiom} (h : rollUpGroup? g = some ax) :
+    (∀ i : Interpretation dm, models i o → ¬ models i g) ↔
+      ∀ i : Interpretation dm, models i o → ¬ models i [ax] :=
+  forall_congr' fun i => imp_congr Iff.rfl (not_congr (rollUpGroup?_models i h))
+
+end RollUp
 
 end Sabrina.OWL2.ConclusionEntailment
