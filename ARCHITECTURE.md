@@ -22,7 +22,7 @@ What must be correct for a `lean_verified` answer to be correct:
 | Lean's kernel and three axioms | toolchain (`lean-toolchain`) | Checks every proof. | Only `propext`, `Classical.choice` and `Quot.sound`. No `sorry`, no custom `axiom`, no `native_decide` (so no `Lean.ofReduceBool`). Enforced by `scripts/verify_axioms.py`. |
 | The specification | `Semantics/` | Theorems are only as meaningful as the definitions they are stated against. | Written to follow the W3C OWL 2 Direct Semantics and the SWRL submission. The W3C OWL 2 conformance gate runs in CI. Datatype lexical spaces are proved against independent formulations (`Semantics/Data/Datatypes/StandardsCorrespondence`, `XMLCorrespondence`, `RegexGrammarCorrespondence`). |
 | Parsers | `Frontend/IO/` (`parseDocument`, `parseRDFXML`, `parseTurtle`, `mapRDFGraph`) | Theorems are stated over the parsed `Ontology`, not the input text. A parser bug changes the question without any proof noticing. | Encode/decode round trips (`decodeOntology_encodeOntology`, `parseRDFList_encodeRDFListWith`), kernel-checked RDF mapping round trips on fixed instances (`owl2_rdf_mapping_roundtrip_correspondence`, `owl2_rdf_swrl_roundtrip`), the W3C conformance gate. In CI and nightly (benchmarks/parser-conformance): the W3C RDF Turtle and RDF/XML suites, OWL cross-syntax and rdflib comparisons, generated round-trip and metamorphic tests, mutation fuzzing and a scaling check, and regression fixtures. |
-| CLI glue | `CLI/`, `WorkspaceCLI/` | Selects the proved function that answers, sets `lean_verified` and `real_semantics_certified`, and renders JSON and output files. None of this is proved. | Each flag is set from the guard of the theorem it reports on (for example `certifyCoreProblem` and `certifySatClosedStrict` in `CLI/Query.lean`). Regression gate and code review. |
+| CLI glue | `CLI/`, `WorkspaceCLI/` | Prepares the parsed document (drops SQWRL queries, applies the SWRL profile) and renders JSON and output files. That is not proved. | The verdict and `lean_verified` are proved to match: both are printed from one `Claim`, and `lean_verified: true` needs a proof of `Claim.Holds` for that verdict and document (`CLI/Claim.lean`, routes in `CLI/Routes.lean` and `CLI/LiveRoutes.lean`), so a wrong label does not compile. `scripts/check_trust.py` rejects any other CLI code that writes these fields. |
 | Compiler and runtime | Lean compiler, C compiler, Lean runtime | Binaries run compiled code, not the kernel's reduction. | Standard Lean toolchain. Runtime replacements inside SABRINA are limited and proved where Lean allows: `@[csimp]` lemmas (proved equal to the reference definition); `implemented_by` only in `Observability/Trace` (`timed_eq` and `emit_eq` show the logical definition is `k ()`); `withPtrEq` pointer-equality shortcuts with an extensional fallback. |
 | Parallel runtime | `Task.spawn` | Parallel schedules rely on Lean's task semantics. | Worker-count invariance is proved where results are combined: `classifyCoupled_workers_eq`, `runHornCB_workers_eq`, `explainMinimal_workers_eq`, and others. |
 
@@ -68,7 +68,7 @@ The official semantics is `realDatatypeMap` with `realBuiltinSem`. Engines decid
 - `RealAgree.of_wider` and `HierarchyCorrect.toReal`: lift a hierarchy proved under `datatypeMap` to `realDatatypeMap`.
 - `satisfiableWithRules_real_iff`, `entailsWithRules_real_iff` (`Rules/`): the same for rules with real-safe built-ins.
 
-The CLI runs these guards once per document and reports the result as `real_semantics_certified`.
+Every claim the CLI prints is stated for the official semantics, so `real_semantics_certified` is `true` exactly when the answer is proved.
 
 ## Layers
 
@@ -153,7 +153,8 @@ Strategy/Pipeline/Runtime: choose engines per the Strategy                      
   │  → classifyTableauFallback (exact tableau)                                          [proved or certified]
   ▼
 result with a theorem
-  │  CLI: set lean_verified / real_semantics_certified, render JSON or the output file  [trusted]
+  │  CLI: Claim + proof → verdict and lean_verified                                     [proved]
+  │  render JSON or the output file                                                     [trusted]
   ▼
 response
 ```

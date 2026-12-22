@@ -11,7 +11,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
+# The programs. Every printed `lean_verified: true` carries a proof (`CLI/Claim.lean`), so the
+# axioms of a program are those of every proof behind its answers.
+ENTRY_POINTS = [
+    "Sabrina.CLI.OFNQuery.run",
+    "Sabrina.CLI.OFNQuery.runClassify",
+    "Sabrina.CLI.OFNQuery.runRealize",
+    "Sabrina.CLI.OFNQuery.runMaterialize",
+    "Sabrina.CLI.OFNQuery.runExplain",
+    "Sabrina.CLI.DataQuery.run",
+    "Sabrina.CLI.SROIQDQuery.run",
+    "Sabrina.CLI.Query.run",
+    "Sabrina.CLI.SessionMain.run",
+]
+
 HEADLINE_MODULES = [
+    "Sabrina.CLI.SessionMain",
+    "Sabrina.CLI.Query",
     "Sabrina",
     "Sabrina.Semantics.Data.Datatypes.StandardsCorrespondence",
     "Sabrina.Semantics.Data.Datatypes.XMLCorrespondence",
@@ -313,6 +329,10 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.OpenServices.openClassify_correct",
     "Sabrina.OWL2.OpenServices.openClassify_answer",
     "Sabrina.OWL2.OpenServices.openRealize_correct",
+    "Sabrina.CLI.satC_withAxioms",
+    "Sabrina.CLI.entC_someone",
+    "Sabrina.CLI.modelC_withInds",
+    "Sabrina.CLI.satC_rlNames",
     "Sabrina.OWL2.OpenServices.openMaterialize_correct",
     "Sabrina.OWL2.MaterializeCertify.not_entails_of_model",
     "Sabrina.OWL2.SWRL.groundConcreteRules_sound",
@@ -459,7 +479,7 @@ def scan_source() -> list[str]:
 
 def check_kernel_axioms() -> list[str]:
     imports = "\n".join(f"import {m}" for m in ("Lean", *HEADLINE_MODULES))
-    theorems = ", ".join(f"`{name}" for name in HEADLINE_THEOREMS)
+    theorems = ", ".join(f"`{name}" for name in HEADLINE_THEOREMS + ENTRY_POINTS)
     allowed = ", ".join(f"`{name}" for name in sorted(ALLOWED_AXIOMS))
     source = f"""{imports}
 

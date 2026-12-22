@@ -62,11 +62,26 @@ def fastByModel (cert : Bool) (P : List IRI) (ws : List FastWitness) (extra : Li
   fastModelOk cert P extra && ws.any fun w =>
     w.satisfies extra || match extra with | [ax] => w.satisfiesPatched ax | _ => false
 
+/-- A model is kept only with the consistent answer it proves. -/
+def keepModel : Option Bool × Option FastWitness → Option Bool × Option FastWitness
+  | (some true, w?) => (some true, w?)
+  | (r, _) => (r, none)
+
+theorem keepModel_fst (x : Option Bool × Option FastWitness) : (keepModel x).1 = x.1 := by
+  rcases x with ⟨_ | _ | _, _⟩ <;> rfl
+
+theorem keepModel_some {x : Option Bool × Option FastWitness} {w : FastWitness}
+    (h : (keepModel x).2 = some w) : x = (some true, some w) := by
+  rcases x with ⟨_ | _ | _, w'⟩
+  · cases h
+  · cases h
+  · simp only [keepModel] at h; rw [h]
+
 def fastSatWithWitness (o : Ontology) (rules : List SWRLRule) (decls names : List IRI) (cert : Bool)
     (P : List IRI) (ws : List FastWitness) (extra : List Axiom) : Option Bool × Option FastWitness :=
   let byModel := Observability.timed "query.model_check"
     (fun _ => fastByModel cert P ws extra) (fun r => [("satisfied", .bool r)])
-  if byModel then (some true, none) else fastDecideWithWitness o rules decls names cert extra
+  if byModel then (some true, none) else keepModel (fastDecideWithWitness o rules decls names cert extra)
 
 def fastSat (o : Ontology) (rules : List SWRLRule) (decls names : List IRI) (cert : Bool)
     (P : List IRI) (ws : List FastWitness) (extra : List Axiom) : Option Bool :=
@@ -651,7 +666,8 @@ theorem fastSatWithWitness_sound {o : Ontology} {rules : List SWRLRule} {decls :
       WitnessValid o rules (collectNamedIndividuals o rules decls) w) := by
   unfold fastSatWithWitness at h
   change (if fastByModel true (concreteSourceProps o rules) ws extra = true then (some true, none)
-    else fastDecideWithWitness o rules decls (collectNamedIndividuals o rules decls) true extra) = (some b, w?) at h
+    else keepModel (fastDecideWithWitness o rules decls (collectNamedIndividuals o rules decls) true
+      extra)) = (some b, w?) at h
   by_cases hbm : fastByModel true (concreteSourceProps o rules) ws extra = true
   · simp only [hbm, ↓reduceIte, Prod.mk.injEq, Option.some.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
@@ -666,7 +682,27 @@ theorem fastSatWithWitness_sound {o : Ontology} {rules : List SWRLRule} {decls :
       · exact FastWitness.satisfiesPatched_sound w hp
       · cases hp
   · simp only [hbm, Bool.false_eq_true, ↓reduceIte] at h
-    exact fastDecideWithWitness_sound hr h
+    have h1 : (fastDecideWithWitness o rules decls (collectNamedIndividuals o rules decls) true
+        extra).1 = some b := by rw [← keepModel_fst, h]
+    refine ⟨(fastDecideWithWitness_sound hr (Prod.ext h1 rfl)).1, fun w hw hb => ?_⟩
+    have hk := keepModel_some (x := fastDecideWithWitness o rules decls
+      (collectNamedIndividuals o rules decls) true extra) (w := w) (by rw [h]; exact hw)
+    exact (fastDecideWithWitness_sound hr hk).2 w rfl rfl
+
+/-- A model returned by one check is a valid witness. -/
+theorem fastSatWithWitness_model {o : Ontology} {rules : List SWRLRule} {decls : List IRI}
+    {ws : List FastWitness} {extra : List Axiom} {w : FastWitness}
+    (hr : rulesRealSafeBuiltins rules = true)
+    (h : (fastSatWithWitness o rules decls (collectNamedIndividuals o rules decls) true
+      (concreteSourceProps o rules) ws extra).2 = some w) :
+    WitnessValid o rules (collectNamedIndividuals o rules decls) w := by
+  unfold fastSatWithWitness at h
+  change (if fastByModel true (concreteSourceProps o rules) ws extra = true then (some true, none)
+    else keepModel (fastDecideWithWitness o rules decls (collectNamedIndividuals o rules decls) true
+      extra)).2 = some w at h
+  split at h
+  · cases h
+  · exact (fastDecideWithWitness_sound hr (keepModel_some h)).2 w rfl rfl
 
 /-- One consistency check by the consistency model pool or the fast check. -/
 theorem fastSat_sound {o : Ontology} {rules : List SWRLRule} {decls : List IRI}
@@ -927,6 +963,105 @@ theorem entailsFastPool_sound {o : Ontology} {rules : List SWRLRule} {declInds :
           subst hw'
           exact witnessValid_of_fastWitness ho hr hx hd
   · cases h
+
+/-- Every model the pool check returns is a valid witness for `o` with its rules. -/
+theorem fastEntailsConsistentPool_models {o : Ontology} {rules : List SWRLRule} {decls : List IRI}
+    {ws : List FastWitness} {qAx negAx : Axiom} (hr : rulesRealSafeBuiltins rules = true) :
+    ∀ w ∈ (fastEntailsConsistentPool o rules decls (collectNamedIndividuals o rules decls) true
+      (concreteSourceProps o rules) ws qAx negAx).2,
+      WitnessValid o rules (collectNamedIndividuals o rules decls) w := by
+  have hq : ∀ ws', ∀ w ∈ (fastQueryVerdictWithWitness (fastSatWithWitness o rules decls
+      (collectNamedIndividuals o rules decls) true (concreteSourceProps o rules) ws') qAx).2,
+      WitnessValid o rules (collectNamedIndividuals o rules decls) w := by
+    intro ws' w hw
+    unfold fastQueryVerdictWithWitness at hw
+    exact fastSatWithWitness_model hr (Option.mem_toList.mp hw)
+  have hn : ∀ w ∈ (fastSatWithWitness o rules decls (collectNamedIndividuals o rules decls) true
+      (concreteSourceProps o rules) ws [negAx]).2.toList,
+      WitnessValid o rules (collectNamedIndividuals o rules decls) w := fun w hw =>
+    fastSatWithWitness_model hr (Option.mem_toList.mp hw)
+  have general : ∀ w ∈
+      (let (rNeg, wNeg?) := fastSatWithWitness o rules decls
+        (collectNamedIndividuals o rules decls) true (concreteSourceProps o rules) ws [negAx]
+       let ws1 := wNeg?.toList ++ ws
+       match rNeg with
+       | some false => (some InclusionVerdict.entailed, wNeg?.toList)
+       | some true =>
+         let (v?, wQ) := fastQueryVerdictWithWitness
+           (fastSatWithWitness o rules decls (collectNamedIndividuals o rules decls) true
+             (concreteSourceProps o rules) ws1) qAx
+         (v?, wNeg?.toList ++ wQ)
+       | none => (none, wNeg?.toList)).2,
+      WitnessValid o rules (collectNamedIndividuals o rules decls) w := by
+    intro w hw
+    dsimp only at hw
+    split at hw
+    · exact hn w hw
+    · rcases List.mem_append.mp hw with hw | hw
+      · exact hn w hw
+      · exact hq _ w hw
+    · exact hn w hw
+  intro w hw
+  unfold fastEntailsConsistentPool at hw
+  dsimp only at hw
+  split at hw
+  · split at hw
+    · split at hw
+      · exact hq _ w hw
+      · split at hw
+        · cases hw
+        · split at hw
+          · exact hq _ w hw
+          · cases hw
+          · cases hw
+    · exact general w hw
+  · exact general w hw
+
+/-- The models `entailsFastPool?` returns are valid witnesses, so a session may keep them. -/
+theorem entailsFastPool_models {o : Ontology} {rules : List SWRLRule} {declInds : List IRI}
+    {qAx : Axiom} {knownConsistent : Bool} {witnesses : List FastWitness}
+    (ho : o.realFree = true) (hr : rulesRealSafeBuiltins rules = true)
+    (hx : concreteGroundingExact o rules = true) {lowerBound : Axiom → Bool} :
+    ∀ w ∈ (entailsFastPool? o rules declInds qAx knownConsistent witnesses lowerBound).2,
+      WitnessValid o rules w.namedInds w := by
+  have key : ∀ {N w}, WitnessValid o rules N w → WitnessValid o rules w.namedInds w :=
+    fun h => by have := h.1; subst this; exact h
+  intro w hw
+  unfold entailsFastPool? at hw
+  split at hw
+  · cases hw
+  dsimp only at hw
+  split at hw
+  · cases hw
+  have hc : fastCert o rules = true := by simp [fastCert, ho, hr]
+  simp only [hc, ↓reduceIte] at hw
+  split at hw
+  · cases hw
+  · rename_i ws hstart
+    have hws : ∀ w ∈ (if knownConsistent = true then [] else ws), WitnessValid o rules w.namedInds w := by
+      intro w' hw'
+      split at hw'
+      · cases hw'
+      · rename_i hk
+        simp only [hk, Bool.false_eq_true, ↓reduceIte] at hstart
+        cases hd : decideWithSWRLFastWitness? o (collectNamedIndividuals o rules
+            (declInds ++ axiomNamedInds qAx)) rules with
+        | error _ => rw [hd] at hstart; cases hstart
+        | ok res =>
+          rw [hd] at hstart
+          simp only [Except.map, Except.ok.injEq, Prod.mk.injEq] at hstart
+          obtain ⟨hres, rfl⟩ := hstart
+          obtain ⟨ob, ow⟩ := res
+          dsimp only at hres hw'; subst hres
+          have := Option.mem_toList.mp hw'
+          subst this
+          exact key (witnessValid_of_fastWitness ho hr hx hd)
+    split at hw
+    · exact hws w hw
+    · rcases List.mem_append.mp hw with hw | hw
+      · exact hws w hw
+      · exact key (fastEntailsConsistentPool_models hr w hw)
+  · cases hw
 
 /-- **Entailment queries through the fast SWRL check are exact under the official semantics**
     on certified inputs (`real_semantics_certified`: a real-free ontology, real-safe DL-safe

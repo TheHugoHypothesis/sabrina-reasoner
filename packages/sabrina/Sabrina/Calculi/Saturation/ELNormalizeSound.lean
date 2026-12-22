@@ -1570,6 +1570,56 @@ theorem normalizeEL_normalForm {o : Ontology} {extra : List IRI} {axs : List ELA
     (h : normalizeEL o extra = some axs) : ELNormalForm d o extra axs :=
   ⟨fun _ hi => normalizeEL_bwd h hi, normalizeEL_sat_iff h, normalizeEL_entails_sub_iff h⟩
 
+/-- The normalized axioms of `o` with the auxiliary names they define. Every model of `o` extends
+    to a model of `axs` that agrees with it on assertions without an auxiliary name, so assertions
+    can be added to `o` after it was normalized. -/
+structure ELBase (o : Ontology) where
+  axs : List ELAxiom
+  clsKeys : List IRI
+  roleKeys : List IRI
+  bwd : ∀ {d : DatatypeMap} (i : Interpretation d), satisfies i (elOntology axs) → satisfies i o
+  fwd : ∀ {d : DatatypeMap} (J : Interpretation d), satisfies J o →
+    ∃ I : Interpretation d, satisfies I (elOntology axs) ∧
+      (∀ c a, c ∉ clsKeys → (axiomHolds I (.classAssertion (.named c) (.named a)) ↔
+        axiomHolds J (.classAssertion (.named c) (.named a)))) ∧
+      (∀ r a b, r ∉ roleKeys → (axiomHolds I (.objectAssertion (.named r) (.named a) (.named b)) ↔
+        axiomHolds J (.objectAssertion (.named r) (.named a) (.named b)))) ∧
+      (∀ r a b, r ∉ roleKeys →
+        (axiomHolds I (.negativeObjectAssertion (.named r) (.named a) (.named b)) ↔
+          axiomHolds J (.negativeObjectAssertion (.named r) (.named a) (.named b))))
+
+def ELBase.build (o : Ontology) : Option (ELBase o) :=
+  match hfold : o.foldlM (fun acc a => normAxiom a acc) {} with
+  | none => none
+  | some st => if hfresh : auxNamesFresh o st = true then
+      some {
+        axs := st.axs.reverse
+        clsKeys := st.clsDefs.map Prod.fst
+        roleKeys := st.roleDefs.map Prod.fst
+        bwd := fun {d} i hi => by
+          obtain ⟨_, _, hs⟩ := foldlM_bwd (fun acc a => normAxiom a acc)
+            (fun a st => ∀ i : Interpretation d, AllHold i st.axs → axiomHolds i a)
+            (fun _ _ _ hg h i hi => h i (hi.mono hg.axs))
+            (fun a st st' h hc => normAxiom_bwd a st st' h hc) o {} st hfold cacheAx_empty
+          exact fun a ha => hs a ha _ (allHold_of_satisfies hi)
+        fwd := fun {d} J hJ => by
+          obtain ⟨hF, hcls, hrole, -⟩ := fresh_of_auxNamesFresh hfresh
+          have hall := foldlM_fwd (fun acc a => normAxiom a acc) (fun a => a ∈ o)
+            (fun s => AllHold (auxInterp J hF) s.axs)
+            (fun s => s.clsDefs ⊆ st.clsDefs ∧ s.roleDefs ⊆ st.roleDefs)
+            (fun _ _ hg h => ⟨hg.clsSub h.1, hg.roleSub h.2⟩)
+            (fun a s s' h hc => let ⟨c, g, _⟩ := normAxiom_bwd (d := d) a s s' h hc; ⟨c, g⟩)
+            (fun a s s' h hc hp ha hall => normAxiom_fwd J hF a s s' h hc hp.1 hp.2
+              (hcls a ha) (hrole a ha) (hJ a ha) hall)
+            o {} st hfold cacheAx_empty ⟨fun _ h => h, fun _ h => h⟩ (fun _ ha => ha)
+            (fun _ h => by cases h)
+          refine ⟨auxInterp J hF, fun ax hax => ?_, fun c a hc => aux_classes_input J hF hc _,
+            fun r a b hr => aux_roles_input J hF hr _ _,
+            fun r a b hr => not_congr (aux_roles_input J hF hr _ _)⟩
+          obtain ⟨ea, hea, rfl⟩ := List.mem_map.mp hax
+          exact hall ea (List.mem_reverse.mp hea) }
+    else none
+
 /-! ## 5. Normalization in independent chunks -/
 
 /-- Normalize one chunk, numbering its auxiliary names from `base`. -/

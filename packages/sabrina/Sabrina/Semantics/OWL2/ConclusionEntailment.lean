@@ -79,7 +79,7 @@ private theorem ind_agree {a1 a2 : String → String → i.Object} {ind : Indivi
   | named _ => rfl
   | anonymous d k => exact hag (d, k) (List.mem_cons_self ..)
 
-private theorem class_agree {a1 a2 : String → String → i.Object} (x : i.Object) {c : ClassExpr}
+theorem class_agree {a1 a2 : String → String → i.Object} (x : i.Object) {c : ClassExpr}
     (hag : ∀ p ∈ classAnonKeys c, a1 p.1 p.2 = a2 p.1 p.2) :
     classHolds (i.withAnonymous a1) x c ↔ classHolds (i.withAnonymous a2) x c := by
   induction c generalizing x with

@@ -10,6 +10,7 @@ import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Services.ABox.Materialize
 import Sabrina.Services.ABox.IncrementalRL
 import Sabrina.CLI.OFNQuery
+import Sabrina.CLI.SessionMain
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 
 /-! Comprehensive generic regression tests for Kernel-Verified DL-Safe SWRL rules:
@@ -1195,6 +1196,22 @@ private def treePremise : List String :=
   ["DLSafeRule(Body(ClassAtom(owl:Thing Variable(:x))) Head(ClassAtom(:A Variable(:x))))"]
   ["ClassAssertion(:A _:x)", "ClassAssertion(owl:Thing :c)"] == ("ENTAILED", true)
 
+-- Queries about anonymous individuals with rules, both ways
+private def anonymousQuery (premise : List String) (q : String) : String × Bool :=
+  let (_, j) := OFNQuery.run (Json.arr #[toJson OFNQuery.requestFormat, toJson "o",
+    toJson ("Prefix(:=<http://ex.org/>)\nOntology(<http://ex.org/o>\n" ++
+      "\n".intercalate (premise ++
+        ["DLSafeRule(Body(ClassAtom(:B Variable(:x))) Head(ClassAtom(:A Variable(:x))))"]) ++ ")"),
+    toJson q])
+  (jsonFieldStr j "verdict", (j.getObjValAs? Bool "lean_verified").toOption.getD false)
+
+#guard anonymousQuery ["ClassAssertion(:B :b)"] "ClassAssertion(:A _:x)" == ("ENTAILED", true)
+#guard anonymousQuery ["ClassAssertion(:B _:b)", "ClassAssertion(:C :c)"] "ClassAssertion(:A _:x)" ==
+  ("SENTENCE_INDEPENDENT", true)
+#guard anonymousQuery ["ClassAssertion(:B :b)", "DisjointClasses(:A :C)", "SubClassOf(:C :B)",
+  "ObjectPropertyDomain(:r :A)", "SubClassOf(:A ObjectAllValuesFrom(:r :C))",
+  "SubClassOf(:D ObjectSomeValuesFrom(:r :A))"] "ClassAssertion(:D _:x)" == ("REFUTED", true)
+
 /-! ### Rules that read data values nobody asserted -/
 
 private def openDoc (axs : List String) : String := "Prefix(:=<http://ex.org/>)
@@ -1252,5 +1269,78 @@ private def openTypes (axs : List String) : Option (Bool × List (List IRI)) :=
 #guard (openAnswers ["ClassAssertion(:Person :a)", olderRule,
     "ClassAssertion(DataSomeValuesFrom(:age DatatypeRestriction(xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)) :b)",
     "NegativeObjectPropertyAssertion(:older :a :b)"] "").1 == ("INCONSISTENT_ONTOLOGY", true)
+
+/-! ### No negative answer from an inexact grounding
+
+`:a` is at least 18, so its size, one more, is at least 19 and `:a` is `:Big`. The exact search does
+not cover the built-in, and the grounding knows no value of `:a`'s age. -/
+
+private def undecidedDoc : String := openDoc ["ClassAssertion(:Person :a)",
+  "SubClassOf(DataSomeValuesFrom(:size DatatypeRestriction(xsd:integer xsd:minInclusive \"19\"^^xsd:integer)) :Big)",
+  "DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) BuiltInAtom(swrlb:add Variable(:w) Variable(:v) \"1\"^^xsd:integer)) Head(DataPropertyAtom(:size Variable(:x) Variable(:w))))"]
+
+private def label (j : Json) : String × Option Bool :=
+  (jsonFieldStr j "verdict", (j.getObjValAs? Bool "lean_verified").toOption)
+
+private def ask (query : List String) : String × Option Bool :=
+  label (OFNQuery.run (Json.arr (#[toJson OFNQuery.requestFormat, toJson "o", toJson undecidedDoc] ++
+    (query.map toJson).toArray))).2
+
+#guard ask [] == ("SATISFIABLE", some true)
+#guard ask ["ClassAssertion(:Person :a)"] == ("ENTAILED", some true)
+#guard label (OFNQuery.runRealize (Json.arr #[toJson OFNQuery.realizeFormat, toJson "o",
+  toJson undecidedDoc])).2 == ("UNKNOWN", some false)
+
+-- The query `ClassAssertion(:Big :a)` itself searches for long; the rule that decides its answer:
+-- what the grounding entails holds, what it does not entail is no answer
+#guard match RDF.StreamingXML.resolveImportClosureAutoFast undecidedDoc [] false with
+  | .ok c =>
+    let answered := fun (consistent : Bool) (v : Sabrina.ALC.InclusionVerdict) =>
+      match settleQuery .dlSafe consistent
+          (⟨v, .no⟩ : QueryAnswer c (.classAssertion (.named (ex "Big")) (.named (ex "a")))) "" with
+      | .answered _ _ => true
+      | _ => false
+    answered false .entailed && answered false .inconsistent && answered true .refuted &&
+      !answered false .refuted && !answered true .independent
+  | .error _ => false
+
+/-! ### Sessions: answers are about the active document -/
+
+/-- The verdicts and labels of a session that loads `axs` and then runs `cmds`. -/
+private def session (doc : String) (cmds : List (List (String × String))) :
+    List (String × Option Bool) :=
+  let line := fun (fields : List (String × String)) =>
+    (Json.mkObj (fields.map fun (k, v) => (k, toJson v))).compress
+  ((SessionMain.replies (line [("cmd", "load_tbox"), ("ofn", doc)] :: cmds.map line)).drop 1).filterMap
+    fun j => if (j.getObjVal? "verdict").toOption.isSome then some (label j) else none
+
+private def nothingDoc : String := "Prefix(:=<http://ex.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex.org/o>
+DLSafeRule(Body(ClassAtom(owl:Thing Variable(:x))) Head(ClassAtom(owl:Nothing Variable(:x)))))"
+
+-- The rule refutes every named individual; without one the document is consistent again
+#guard session nothingDoc [[("cmd", "assert"), ("id", "f"), ("ofn", "ClassAssertion(:C :a)")],
+    [("cmd", "check_consistency")], [("cmd", "retract"), ("id", "f")], [("cmd", "check_consistency")],
+    [("cmd", "query"), ("ofn", "SubClassOf(:C :D)")]] ==
+  [("INCONSISTENT_ONTOLOGY", some true), ("SATISFIABLE", some true), ("SENTENCE_INDEPENDENT", some true)]
+
+private def elSessionDoc : String := "Prefix(:=<http://ex.org/>) Ontology(<http://ex.org/o>
+SubClassOf(:A :B) SubClassOf(ObjectSomeValuesFrom(:r :B) :C) DisjointClasses(:B :D))"
+
+-- The live EL engine follows assertions and retractions
+#guard session elSessionDoc [[("cmd", "assert"), ("id", "f"), ("ofn", "ClassAssertion(:A :b)")],
+    [("cmd", "assert"), ("id", "g"), ("ofn", "ObjectPropertyAssertion(:r :a :b)")],
+    [("cmd", "query"), ("ofn", "ClassAssertion(:C :a)")], [("cmd", "query"), ("ofn", "ClassAssertion(:D :b)")],
+    [("cmd", "query"), ("ofn", "ClassAssertion(:D :a)")], [("cmd", "retract"), ("id", "f")],
+    [("cmd", "query"), ("ofn", "ClassAssertion(:C :a)")], [("cmd", "check_consistency")]] ==
+  [("ENTAILED", some true), ("REFUTED", some true), ("SENTENCE_INDEPENDENT", some true),
+    ("SENTENCE_INDEPENDENT", some true), ("SATISFIABLE", some true)]
+
+-- The halves of an equivalence can hold one by one and not together
+#guard label (OFNQuery.run (Json.arr #[toJson OFNQuery.requestFormat, toJson "o",
+    toJson "Prefix(:=<http://ex.org/>) Ontology(<http://ex.org/o>
+ClassAssertion(ObjectUnionOf(ObjectIntersectionOf(:A ObjectComplementOf(:B)) ObjectIntersectionOf(:B ObjectComplementOf(:A))) :a))",
+    toJson "EquivalentClasses(:A :B)"])).2 == ("REFUTED", some true)
 
 end SabrinaTests.SWRLTests
