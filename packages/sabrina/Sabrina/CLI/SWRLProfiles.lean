@@ -82,12 +82,12 @@ private def swrltabContext (closure : FunctionalSyntax.ResolvedOFNClosure) (numW
 
 /-- The runtime check behind `realSemanticsKey`, run once per loaded document.
     For every rule-free OWL 2 DL ontology, `satisfiable_real_iff_all` and `entails_real_iff_all`
-    establish unconditional agreement between `datatypeMap` and `realDatatypeMap`. -/
+    establish unconditional agreement between `datatypeMap` and `realDatatypeMap`; with rules an
+    exact grounding leaves no data variable, where `satisfiableWithRules_real_iff_ground` does. -/
 def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure) :
     String × Json :=
   (realSemanticsKey, toJson (if closure.rules.isEmpty then true
-    else closure.ontology.realFree && profile == .dlSafe && SWRL.rulesRealSafeBuiltins closure.rules &&
-      SWRL.concreteGroundingExact closure.ontology closure.rules))
+    else profile == .dlSafe && SWRL.concreteGroundingExact closure.ontology closure.rules))
 
 /-- Whether the concrete grounding of the rules is exact, for the document or for a query. -/
 def dataClosedFields (closure : FunctionalSyntax.ResolvedOFNClosure) (extra : List Axiom := []) :

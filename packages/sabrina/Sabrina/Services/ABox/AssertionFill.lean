@@ -263,7 +263,7 @@ variable {N : List IRI} {o : Ontology} {rules : List SWRLRule}
 
 /-- What fails in `m`, however the defined datatypes are read, is not entailed. -/
 def ModelSpec (N : List IRI) (o : Ontology) (rules : List SWRLRule) (m : SROIQDModel) : Prop :=
-  ∀ φ, axiomAnonDocs φ = [] → Ontology.realFree [φ] = true →
+  ∀ φ, axiomAnonDocs φ = [] → Ontology.realFree [φ] = true → φ.readsNoDatatype →
     (∀ defs hlit hbi, ¬ axiomHolds (Normalize.withExpandedDefs m.toInterpretation defs hlit hbi) φ) →
     ¬ Ent N o rules φ
 
@@ -326,7 +326,7 @@ theorem fill_complete {decls : List EntityDecl} {opts : MaterializeOptions} {m :
     refine List.mem_append_right _ (List.mem_eraseDups.mpr
       (done _ (missing_obj (by rw [objProps, if_pos hopt]; exact OpenServices.mem_withNew hr)
         (OpenServices.mem_withNew ha) (OpenServices.mem_withNew hb) ?_ hk) hE))
-    refine Classical.byContradiction fun hn => hm _ rfl rfl (fun defs hlit hbi hh => ?_) hE
+    refine Classical.byContradiction fun hn => hm _ rfl rfl (fun _ _ _ _ => Iff.rfl) (fun defs hlit hbi hh => ?_) hE
     have hne := collectNamedObjectProperties_ne hr
     simp only [axiomHolds, objectHolds, hne.1, hne.2, ↓reduceIte, SROIQD.SROIQDModel.indVal,
       RoleChains.Graph.edge, List.contains_iff_mem] at hh
@@ -338,7 +338,7 @@ theorem fill_complete {decls : List EntityDecl} {opts : MaterializeOptions} {m :
     simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hne
     have he : (p, m.nomVal a, v) ∈ m.dataEdges := by
       refine Classical.byContradiction fun hn => hm _ rfl
-        (by simp [Ontology.realFree, Axiom.realFree, hne.1]) (fun defs hlit hbi hh => ?_) hE
+        (by simp [Ontology.realFree, Axiom.realFree, hne.1]) (fun _ _ _ _ => Iff.rfl) (fun defs hlit hbi hh => ?_) hE
       simp only [axiomHolds, hne.1, hne.2, ↓reduceIte, SROIQD.SROIQDModel.indVal, hv,
         Option.some.injEq, exists_eq_left', SROIQD.SROIQDModel.hasDataEdge, List.any_eq_true,
         Bool.and_eq_true, beq_iff_eq] at hh
@@ -380,7 +380,7 @@ theorem modelSpec_free {N : List IRI} {o : Ontology} {m : SROIQDModel} {p : SROI
     (h : Classifiers.proposeVerifiedModel o = some (m, p)) : ModelSpec N o [] m := by
   obtain ⟨defs, q, hn, hq⟩ := Classifiers.proposeVerifiedModel_modelOf h
   obtain ⟨hlit, hbi, hs⟩ := Normalize.normalizeWithDefs_satisfies_bwd hn _ hq
-  intro φ hno _ hf hE
+  intro φ hno _ _ hf hE
   have hD := (entails_real_iff_all o [φ]).mpr ((entailsWithRules_nil_iff _ _ _ _).mp hE)
   let j := Normalize.withExpandedDefs m.toInterpretation defs hlit hbi
   obtain ⟨assign, hh⟩ := hD j (satisfies_models hs)
@@ -428,8 +428,8 @@ def SameRules (N : List IRI) (rules rules' : List SWRLRule) : Prop :=
     ∀ r ∈ rules, satisfiesDLSafeRule realBuiltinSem N i r
 
 theorem modelSpec_same (hr : SameRules N rules rules') {m : SROIQDModel}
-    (h : ModelSpec N o rules' m) : ModelSpec N o rules m := fun φ hno hrf hf hE =>
-  h φ hno hrf hf fun i ⟨assign, hs, hrl⟩ => hE i ⟨assign, hs, (hr _).mp hrl⟩
+    (h : ModelSpec N o rules' m) : ModelSpec N o rules m := fun φ hno hrf hnd hf hE =>
+  h φ hno hrf hnd hf fun i ⟨assign, hs, hrl⟩ => hE i ⟨assign, hs, (hr _).mp hrl⟩
 
 theorem satSpec_same (hr : SameRules N rules rules') {sat : Ontology → Option Bool}
     (h : SatSpec N o rules' sat) : SatSpec N o rules sat := fun ns b hb =>

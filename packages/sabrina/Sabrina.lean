@@ -69,6 +69,7 @@ import Sabrina.Services.Rules.SWRLReduction.LinearArith
 import Sabrina.Services.Rules.SWRLReduction.DataTheory
 import Sabrina.Services.Rules.SWRLReduction.SymSearch
 import Sabrina.Services.Rules.SWRLReduction.OpenDecide
+import Sabrina.Services.Rules.SWRLReduction.RuledForm
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
 import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
@@ -86,6 +87,7 @@ import Sabrina.Semantics.OWL2.ClassHierarchy
 import Sabrina.Semantics.OWL2.RealTransfer
 import Sabrina.Semantics.OWL2.RealHierarchy
 import Sabrina.Semantics.Rules.RealTransfer
+import Sabrina.Semantics.Rules.RealTransferGround
 import Sabrina.Semantics.OWL2.QueryEntailment
 import Sabrina.Semantics.Data.Datatypes.XMLLiteral
 import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries

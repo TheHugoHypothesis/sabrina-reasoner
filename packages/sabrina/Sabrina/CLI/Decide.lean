@@ -33,7 +33,8 @@ def inexactGrounding (c : ResolvedOFNClosure) (prof : SWRLProfile) : Bool :=
 
 /-- The search over unasserted data values applies (`SWRL.decideOpenRules?`). -/
 def openEligible (c : ResolvedOFNClosure) (prof : SWRLProfile) : Bool :=
-  prof != .boundedSuccessor && readsUnasserted c && SWRL.rulesRealSafeBuiltins c.rules
+  prof != .boundedSuccessor && readsUnasserted c &&
+    (openProvable c || SWRL.rulesRealSafeBuiltins c.rules)
 
 /-- Consistency by that search, where it applies. -/
 def consUnasserted (c : ResolvedOFNClosure) (prof : SWRLProfile) : Option (ConsAnswer c) :=
@@ -44,7 +45,7 @@ def consUnasserted (c : ResolvedOFNClosure) (prof : SWRLProfile) : Option (ConsA
 
 /-- The services over unasserted data values apply (`OpenServices`). -/
 def openServicesApply (c : ResolvedOFNClosure) (prof : SWRLProfile) : Bool :=
-  openEligible c prof && c.ontology.realFree
+  openEligible c prof && openProvable c
 
 def unprovedReason : String :=
   "a rule reads data values that are not asserted: its grounding is not exact, and the exact search did not decide this answer"

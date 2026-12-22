@@ -143,7 +143,7 @@ theorem decideFact_unsat {o : Ontology} {N : List IRI} {rules : List SWRLRule} {
 
 /-- A pool entry refutes only facts that are not entailed. -/
 def Refutes (N : List IRI) (o : Ontology) (rules : List SWRLRule) (p : PoolM) : Prop :=
-  p.Faithful ∧ ∀ φ, axiomAnonDocs φ = [] → Ontology.realFree [φ] = true →
+  p.Faithful ∧ ∀ φ, axiomAnonDocs φ = [] → Ontology.realFree [φ] = true → φ.readsNoDatatype →
     (∀ defs hlit hbi,
       ¬ axiomHolds (Normalize.withExpandedDefs p.m.toInterpretation defs hlit hbi) φ) →
     ¬ Ent N o rules φ
@@ -151,11 +151,12 @@ def Refutes (N : List IRI) (o : Ontology) (rules : List SWRLRule) (p : PoolM) : 
 theorem refutes_of_openDecide {o extra : Ontology} {N : List IRI} {rules : List SWRLRule}
     {c : List Axiom} {m : SROIQD.SROIQDModel}
     (h : openDecide (extra ++ o) N rules = .sat c m) : Refutes N o rules (mkPoolM m) := by
-  obtain ⟨hrf, hsafe, defs, hlit, hbi, hs, hr⟩ := openDecide_sat h
-  refine ⟨mkPoolM_faithful m, fun φ hno hφ hn hE => ?_⟩
+  obtain ⟨o', rules', hu, hd⟩ := openDecide_sat h
+  obtain ⟨hrf, hsafe, defs, hlit, hbi, hs, hr⟩ := openDecideCore_sat hd
+  refine ⟨mkPoolM_faithful m, fun φ hno hφ hnd hn hE => ?_⟩
   have hE' : EntailsWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules [φ] :=
     fun i ⟨assign, hs, hr⟩ => hE i ⟨assign, fun ax hax => hs ax (List.mem_append_right _ hax), hr⟩
-  have hD := (entailsWithRules_real_iff_builtins N hrf hsafe hφ).mpr hE'
+  have hD := (entailsWithRules_real_iff_builtins N hrf hsafe hφ).mpr (ent_unfoldRuled hu hnd hE')
   let j := Normalize.withExpandedDefs m.toInterpretation defs hlit hbi
   obtain ⟨assign, hq⟩ := hD j ⟨fun d l => j.individuals (.anonymous d l),
     by rw [Interpretation.withAnonymous_self']; exact hs,
@@ -225,7 +226,7 @@ variable {N : List IRI} {o : Ontology} {rules : List SWRLRule} {g : Graph} {pool
 include hp
 
 theorem not_refuted {φ : Axiom} {ref : PoolM → Bool} (hφ : axiomAnonDocs φ = [])
-    (hrf : Ontology.realFree [φ] = true)
+    (hrf : Ontology.realFree [φ] = true) (hnd : φ.readsNoDatatype)
     (hfail : ∀ p, p.Faithful → ∀ defs hlit hbi, ref p = true →
       ¬ axiomHolds (Normalize.withExpandedDefs p.m.toInterpretation defs hlit hbi) φ)
     (hent : Ent N o rules φ) : pool.any ref = false := by
@@ -233,26 +234,26 @@ theorem not_refuted {φ : Axiom} {ref : PoolM → Bool} (hφ : axiomAnonDocs φ 
   | false => rfl
   | true =>
     obtain ⟨p, hm, hr⟩ := array_any_mem hany
-    exact absurd hent ((hp p hm).2 φ hφ hrf fun defs hlit hbi => hfail p (hp p hm).1 defs hlit hbi hr)
+    exact absurd hent ((hp p hm).2 φ hφ hrf hnd fun defs hlit hbi => hfail p (hp p hm).1 defs hlit hbi hr)
 
 theorem unsatOK_spec {NC : List IRI} (h : unsatOK g pool NC = true) {a : IRI} (ha : a ∈ NC)
     (hent : Ent N o rules (.subClassOf (.named a) (.named nothing))) : emptyReached g a = true := by
   have h1 := List.all_eq_true.mp h a ha
-  rwa [not_refuted hp (by simp [axiomAnonDocs, classAnonDocs]) (sub_rf a nothing)
+  rwa [not_refuted hp (by simp [axiomAnonDocs, classAnonDocs]) (sub_rf a nothing) (fun _ _ _ _ => Iff.rfl)
     (fun p hf _ _ _ h => nonemptyP_fails hf h _ _ _) hent, Bool.or_false] at h1
 
 theorem subsOK_spec {NC : List IRI} (h : subsOK g pool NC = true) {a b : IRI} (ha : a ∈ NC)
     (hb : b ∈ NC) (hent : Ent N o rules (.subClassOf (.named a) (.named b))) :
     subReached (reachSet g (.cls a)) b = true := by
   have h1 := List.all_eq_true.mp (List.all_eq_true.mp h a ha) b hb
-  rwa [not_refuted hp (by simp [axiomAnonDocs, classAnonDocs]) (sub_rf a b)
+  rwa [not_refuted hp (by simp [axiomAnonDocs, classAnonDocs]) (sub_rf a b) (fun _ _ _ _ => Iff.rfl)
     (fun p hf _ _ _ h => subP_fails p hf _ _ _ h) hent, Bool.or_false] at h1
 
 theorem typesOK_spec {inds NC : List IRI} (h : typesOK g pool inds NC = true) {a c : IRI}
     (ha : a ∈ inds) (hc : c ∈ NC) (hent : Ent N o rules (.classAssertion (.named c) (.named a))) :
     typeReached (reachSet g (.ind a)) c = true := by
   have h1 := List.all_eq_true.mp (List.all_eq_true.mp h a ha) c hc
-  rwa [not_refuted hp (by simp [axiomAnonDocs, classAnonDocs, indAnonDocs]) (type_rf c a)
+  rwa [not_refuted hp (by simp [axiomAnonDocs, classAnonDocs, indAnonDocs]) (type_rf c a) (fun _ _ _ _ => Iff.rfl)
     (fun p hf _ _ _ h => typeP_fails p hf _ _ _ h) hent, Bool.or_false] at h1
 
 theorem samesOK_spec {inds : List IRI} (h : samesOK g pool inds = true) {a b : IRI}
@@ -260,14 +261,14 @@ theorem samesOK_spec {inds : List IRI} (h : samesOK g pool inds = true) {a b : I
     (hent : Ent N o rules (.sameIndividuals [.named a, .named b])) :
     sameReached (reachSet g (.ind a)) b = true := by
   have h1 := List.all_eq_true.mp (List.all_eq_true.mp h a ha) b hb
-  rwa [not_refuted hp (by simp [axiomAnonDocs, indAnonDocs]) (same_rf a b)
+  rwa [not_refuted hp (by simp [axiomAnonDocs, indAnonDocs]) (same_rf a b) (fun _ _ _ _ => Iff.rfl)
     (fun p hf _ _ _ h => sameP_fails p hf _ _ _ h) hent, Bool.or_false] at h1
 
 theorem objsOK_spec {ps : List IRI} (h : objsOK g pool ps = true) {r s : IRI} (hr : r ∈ ps)
     (hs : s ∈ ps) (hne : r ≠ s) (hent : Ent N o rules (.subObjectProperty (.named r) (.named s))) :
     objReached (reachSet g (.obj r)) s = true := by
   have h1 := List.all_eq_true.mp (List.all_eq_true.mp h r hr) s hs
-  rwa [not_refuted hp (by simp [axiomAnonDocs]) (obj_rf r s)
+  rwa [not_refuted hp (by simp [axiomAnonDocs]) (obj_rf r s) (fun _ _ _ _ => Iff.rfl)
     (fun p hf _ _ _ h => objP_fails p hf _ _ _ h) hent, Bool.or_false,
     beq_eq_false_iff_ne.mpr hne, Bool.false_or] at h1
 

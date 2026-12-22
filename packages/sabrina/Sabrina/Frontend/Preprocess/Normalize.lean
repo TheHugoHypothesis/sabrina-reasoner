@@ -1207,7 +1207,8 @@ def normalizeWithDefs (o : Ontology) : Option (DatatypeDefs × Problem) :=
   (unfoldOntology o).bind fun (defs, o') =>
     (normalize o').map (defs, ·)
 
-private def DefsHold (i : Interpretation dm) (defs : DatatypeDefs) : Prop :=
+/-- The defined datatypes of `i` are what `defs` says. -/
+def DefsHold (i : Interpretation dm) (defs : DatatypeDefs) : Prop :=
   ∀ d body, defs.lookup d = some body → ∀ y, i.datatypes d y ↔ dataHolds i y body
 
 private theorem expandOnce_iff {i : Interpretation dm} {defs : DatatypeDefs}
@@ -1224,7 +1225,7 @@ private theorem expandOnce_iff {i : Interpretation dm} {defs : DatatypeDefs}
   | .oneOf _, _ => Iff.rfl
   | .restriction _ _, _ => Iff.rfl
 
-private theorem expandRange_iff {i : Interpretation dm} {defs : DatatypeDefs}
+theorem expandRange_iff {i : Interpretation dm} {defs : DatatypeDefs}
     (hdefs : DefsHold i defs) : ∀ (n : Nat) (r : DataRange) (y : i.Data),
     dataHolds i y (expandRange defs n r) ↔ dataHolds i y r
   | 0, _, _ => Iff.rfl
@@ -1358,7 +1359,7 @@ abbrev withExpandedDefs (i : Interpretation dm) (defs : DatatypeDefs)
     literalDatatypeExt := fun y => by simp [hlit, i.literalDatatypeExt y]
     datatypeAgreement := fun t ht y => by simp [hbi t ht, i.datatypeAgreement t ht y] }
 
-private theorem withExpandedDefs_dataHolds (i : Interpretation dm) {defs : DatatypeDefs}
+theorem withExpandedDefs_dataHolds (i : Interpretation dm) {defs : DatatypeDefs}
     (hlit : defs.lookup literalDatatype = none)
     (hbi : ∀ t, dm.builtin t → defs.lookup t = none) :
     ∀ (r : DataRange) (y : i.Data),
@@ -1402,7 +1403,7 @@ private theorem unfoldAxiom_eq_none {defs : DatatypeDefs} {ax : Axiom}
     obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h; cases heq
   | _ => simp [unfoldAxiom] at h
 
-private theorem unfoldClassExpr_fwd {i : Interpretation dm} {defs : DatatypeDefs}
+theorem unfoldClassExpr_fwd {i : Interpretation dm} {defs : DatatypeDefs}
     (hdefs : DefsHold i defs) {c c' : ClassExpr} (h : unfoldClassExpr defs c = some c')
     (x : i.Object) : classHolds i x c' ↔ classHolds i x c := by
   induction c generalizing c' x with
@@ -1484,7 +1485,7 @@ private theorem unfoldClassExpr_fwd {i : Interpretation dm} {defs : DatatypeDefs
          fun ⟨xs, hl, hn, hp⟩ => ⟨xs, hl, hn, fun y hy => ⟨(hp y hy).1, (expandRange_iff hdefs _ d y).mpr (hp y hy).2⟩⟩⟩
       exact and_congr (hAt n) (not_congr (hAt (n + 1)))
 
-private theorem unfoldClassExpr_bwd (i : Interpretation dm) {defs : DatatypeDefs}
+theorem unfoldClassExpr_bwd (i : Interpretation dm) {defs : DatatypeDefs}
     (hlit : defs.lookup literalDatatype = none)
     (hbi : ∀ t, dm.builtin t → defs.lookup t = none)
     {c c' : ClassExpr} (h : unfoldClassExpr defs c = some c') (x : i.Object) :
@@ -1752,7 +1753,7 @@ private theorem unfoldAxiom_bwd (i : Interpretation dm) {defs : DatatypeDefs}
     exact fun x y hp => hax' x y (hrp rs x y hp)
   | _ => simp [unfoldAxiom] at h; subst h; exact hax'
 
-private theorem mapM_unfold_mem {α β : Type} {xs : List α} {f : α → Option β} {ys : List β}
+theorem mapM_unfold_mem {α β : Type} {xs : List α} {f : α → Option β} {ys : List β}
     (h : xs.mapM f = some ys) :
     (∀ x ∈ xs, ∃ y ∈ ys, f x = some y) ∧ (∀ y ∈ ys, ∃ x ∈ xs, f x = some y) := by
   induction xs generalizing ys with
@@ -1970,6 +1971,29 @@ theorem normalizeWithDefs_satisfies_fwd_with {dm : DatatypeMap}
         obtain ⟨ax, hax, hufAx⟩ := hb (some ax') hopt
         exact unfoldAxiom_fwd hdefs hufAx (hs ax hax)
     exact (normalize_satisfies_iff_with lower i _ hnp).mp hsat'
+
+/-- A model of the source ontology is a model of the unfolded one and reads the defined datatypes
+    as defined. -/
+theorem unfoldOntology_satisfies_fwd {dm : DatatypeMap} {o o' : Ontology} {defs : DatatypeDefs}
+    (h : unfoldOntology o = some (defs, o')) (i : Interpretation dm) (hs : satisfies i o) :
+    DefsHold i defs ∧ satisfies i o' := by
+  unfold unfoldOntology at h
+  obtain ⟨defs', hcd, h2⟩ := Option.bind_eq_some_iff.mp h
+  split at h2
+  · obtain ⟨axs, hmap, heq⟩ := Option.map_eq_some_iff.mp h2
+    cases heq
+    obtain ⟨hmem, _, _, _⟩ := collectDefs_props hcd
+    obtain ⟨_, hb⟩ := mapM_unfold_mem hmap
+    have hdefs : DefsHold i defs := fun d body hl => hs _ (hmem d body hl)
+    refine ⟨hdefs, fun ax' hax' => ?_⟩
+    obtain ⟨opt, hopt, hval⟩ := List.mem_filterMap.mp hax'
+    cases opt with
+    | none => cases hval
+    | some a' =>
+      cases hval
+      obtain ⟨ax, hax, huf⟩ := hb (some ax') hopt
+      exact unfoldAxiom_fwd hdefs huf (hs ax hax)
+  · cases h2
 
 /-- Satisfiability of the source ontology is the existence of a model of the normalized
     problem, for any datatype map. -/

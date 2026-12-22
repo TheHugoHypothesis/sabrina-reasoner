@@ -606,13 +606,14 @@ section Rules
 
 variable {c : ResolvedOFNClosure}
 
-/-- The conditions of the theorems about the fast rule checks: a real-free ontology, real-safe
-    built-ins and, for `fastProvable`, an exact concrete grounding. -/
-def openProvable (c : ResolvedOFNClosure) : Bool :=
-  c.ontology.realFree && SWRL.rulesRealSafeBuiltins c.rules
+/-- The condition of the theorems about the search over unasserted data values: with datatype
+    definitions unfolded, a real-free ontology and real-safe rules. -/
+def openProvable (c : ResolvedOFNClosure) : Bool := SWRL.openForm c.ontology c.rules
 
+/-- The condition of the theorems about the fast rule check: an exact concrete grounding, for any
+    ontology. -/
 def fastProvable (c : ResolvedOFNClosure) : Bool :=
-  openProvable c && SWRL.concreteGroundingExact c.ontology c.rules
+  SWRL.concreteGroundingExact c.ontology c.rules
 
 /-- The ontology alone has no model, by saturation. -/
 def baseInconsistent (c : ResolvedOFNClosure) :
@@ -628,8 +629,7 @@ def baseInconsistent (c : ResolvedOFNClosure) :
 def consOpen (c : ResolvedOFNClosure) : Option (ConsAnswer c) :=
   match h : SWRL.decideOpenRules? c.ontology (ruleInds c) c.rules with
   | .ok (some b, _) => some ⟨b, .when (openProvable c) fun hp =>
-      have hp := Bool.and_eq_true_iff.mp hp
-      SWRL.decideOpenRules_sound hp.1 hp.2 h⟩
+      SWRL.decideOpenRules_sound hp h⟩
   | _ => none
 
 /-- A model kept from an earlier check; its use in a proof needs `fastProvable`. -/
@@ -643,16 +643,12 @@ def consFast (c : ResolvedOFNClosure) :
   | .ok (some b, w?) =>
     let models : List (KeptModel c) := match b, w?, h with
       | true, some w, h => [⟨w, fun hp => by
-          have hp := Bool.and_eq_true_iff.mp hp
-          have hq := Bool.and_eq_true_iff.mp hp.1
-          have hv := SWRL.witnessValid_of_fastWitness hq.1 hq.2 hp.2 h
+          have hv := SWRL.witnessValid_of_fastWitness hp h
           have := hv.1
           rw [this]; exact hv⟩]
       | _, _, _ => []
     .ok (some (⟨b, .when (fastProvable c) fun hp =>
-      have hp := Bool.and_eq_true_iff.mp hp
-      have hq := Bool.and_eq_true_iff.mp hp.1
-      SWRL.decideWithSWRLFastWitness_sound hq.1 hq.2 hp.2 h⟩, models))
+      SWRL.decideWithSWRLFastWitness_sound hp h⟩, models))
   | .ok (none, _) => .ok none
   | .error e => .error e
 
@@ -671,10 +667,9 @@ def consRules (c : ResolvedOFNClosure) (w : Nat) (strategy : Strategy) (prof : S
 /-- A query by the search over the data values rules read. -/
 def queryOpen (c : ResolvedOFNClosure) (q : Axiom) : Option (QueryAnswer c q) :=
   (withEq (SWRL.entailsFastDataCegar? c.ontology c.rules (SWRL.declaredInds c.declarations) q)).map
-    fun ⟨v, h⟩ => ⟨v, .when (openProvable c && q.realFree) fun hp =>
+    fun ⟨v, h⟩ => ⟨v, .when (openProvable c && SWRL.openForm (q :: c.ontology) c.rules) fun hp =>
       have hp := Bool.and_eq_true_iff.mp hp
-      have ho := Bool.and_eq_true_iff.mp hp.1
-      SWRL.entailsFastDataCegar_sound ho.1 ho.2 hp.2 h⟩
+      SWRL.entailsFastDataCegar_sound hp.1 hp.2 h⟩
 
 /-- A query by the fast rule check, reusing a consistency answer and kept models. Named
     subsumptions the ontology alone entails are answered first. -/
@@ -688,9 +683,7 @@ def queryFast (c : ResolvedOFNClosure) (q : Axiom) (known : Option (Proved (SatC
   let ans := (withEq r.1).map fun ⟨v, h⟩ =>
     (⟨v, .when (fastProvable c && known?.all (·.verified)) fun hp => by
       have hp := Bool.and_eq_true_iff.mp hp
-      have hf := Bool.and_eq_true_iff.mp hp.1
-      have hq := Bool.and_eq_true_iff.mp hf.1
-      refine SWRL.entailsFastPool_sound hq.1 hq.2 hf.2 (fun hk => ?_) (fun w hw => ?_)
+      refine SWRL.entailsFastPool_sound hp.1 (fun hk => ?_) (fun w hw => ?_)
         (fun hl => SWRL.tboxEntails_sound hl _ _) h
       · obtain ⟨p, hp'⟩ := Option.isSome_iff_exists.mp hk
         have hv : p.verified = true := by simpa [hp'] using hp.2
@@ -705,10 +698,8 @@ def queryFast (c : ResolvedOFNClosure) (q : Axiom) (known : Option (Proved (SatC
         · exact hin x hx
       · obtain ⟨k, _, rfl⟩ := List.mem_map.mp hw
         exact k.property hp.1⟩ : QueryAnswer c q)
-  let new : List (KeptModel c) := r.2.attach.map fun ⟨w, hw⟩ => ⟨w, fun hf => by
-    have hf := Bool.and_eq_true_iff.mp hf
-    have hq := Bool.and_eq_true_iff.mp hf.1
-    exact SWRL.entailsFastPool_models hq.1 hq.2 hf.2 w hw⟩
+  let new : List (KeptModel c) := r.2.attach.map fun ⟨w, hw⟩ => ⟨w, fun hf =>
+    SWRL.entailsFastPool_models hf w hw⟩
   (ans, new)
 
 /-- A query by rule-aware consistency. -/

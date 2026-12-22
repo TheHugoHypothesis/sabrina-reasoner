@@ -13,10 +13,9 @@ eager grounding. The CLI's `classifyResolvedWithRules`, `decideResolvedWithRules
 
 For restricted classification (`out? = some NC`: named-subsumption queries and consistency) of
 inputs with `real_semantics_certified` (`classifyCert`), the runtime additionally checks what
-the proofs need: the guard class is fresh, and the rules the CEGAR loop keeps meet the same
-conditions as the input. A lowering that is not real-free (built-in comparisons roll up into
-`owl:real` restrictions) goes to the exact `owl:real` tableau (`classifyByRealDecide`) instead of
-the classification pipeline. `entailsWithRulesClassify` answers entailment queries from these
+the proofs need: the guard class is fresh, and the rules the CEGAR loop keeps have no data variable
+and no built-in (`rulesDataGround`), so that the two datatype maps agree on them with any ontology,
+`owl:real` and datatype definitions included. `entailsWithRulesClassify` answers entailment queries from these
 consistency checks. Proofs: `RuleClassifySound`.
 -/
 
@@ -32,10 +31,10 @@ open Sabrina.OWL2.SROIQD
 def declaredInds (decls : List FunctionalSyntax.EntityDecl) : List IRI :=
   decls.filterMap fun d => if d.kind == .namedIndividual then some d.iri else none
 
-/-- The certified condition for rule-aware classification: a real-free ontology, real-safe
-    rules, and exact concrete grounding. -/
+/-- The certified condition for rule-aware classification: exact concrete grounding, for any
+    ontology. -/
 def classifyCert (o : Ontology) (rules : List SWRLRule) : Bool :=
-  fastCert o rules && concreteGroundingExact o rules
+  concreteGroundingExact o rules
 
 /-- A guard class the proofs can use: not `owl:Thing` or `owl:Nothing`, and absent from the
     ontology, the rules and `forbidden`. -/
@@ -46,23 +45,6 @@ def guardFresh (g : IRI) (o : Ontology) (rules : List SWRLRule) (forbidden : Lis
 /-- The axiom stating `a ⋢ b`: some object is in `a` and not in `b`. -/
 abbrev subWitness (a b : IRI) : Axiom :=
   Termination.ExactQuery.existsWitnessAxiom (.intersection (.named a) (.complement (.named b)))
-
-/-- Classification of `L` over `NC` by the exact `owl:real` tableau (`decideRealOntology?`): one
-    consistency check, then one check per class and per pair. Used for certified inputs whose
-    lowering is not real-free; `none` when the tableau does not decide. -/
-def classifyByRealDecide (L : Ontology) (NC : List IRI) : Option ClassHierarchy := do
-  let cons ← Termination.WiderData.decideRealOntology? L
-  if !cons then
-    return { consistent := false, classes := NC, unsatisfiable := NC, subsumptions := [],
-             equivalences := [], directParents := [] }
-  let entailed := fun (a b : IRI) =>
-    (Termination.WiderData.decideRealOntology? (subWitness a b :: L)).map (!·)
-  let unsat ← NC.mapM fun c => (entailed c nothing).map (c, ·)
-  let subs ← (NC.flatMap fun a => NC.map (a, ·)).mapM fun (a, b) => (entailed a b).map ((a, b), ·)
-  return { consistent := true, classes := NC,
-           unsatisfiable := unsat.filterMap fun (c, e) => if e then some c else none,
-           subsumptions := subs.filterMap fun (p, e) => if e then some p else none,
-           equivalences := [], directParents := [] }
 
 /-! ## Lazy CEGAR classification -/
 
@@ -285,7 +267,6 @@ def cegarClassifyLoop (baseOnt : Ontology) (decls : List FunctionalSyntax.Entity
   | 0, _ => none
   | n + 1, active =>
     let curOnt := baseOnt ++ active
-    if cert && !curOnt.realFree then none else
     match Classifiers.classifyOntologyFastRuntime curOnt decls numWorkers guard? profilePairs
         strategy out? with
     | none => none
@@ -332,11 +313,10 @@ def classifyRulesCEGAR (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
   | .ok (guard?, guardAxs, eagerAxs, lazy) =>
     let active := dropInertHeadObjPropRules o rules
     let gateOk := !cert || ((guard?.all fun g => guardFresh g o rules (out?.getD [])) &&
-      concreteGroundingExact o active && rulesRealSafeBuiltins lazy)
+      concreteGroundingExact o active && rulesDataGround lazy)
     if !gateOk then none else
     let baseOnt := o ++ guardAxs ++ eagerAxs
     if lazy.isEmpty then
-      if cert && !baseOnt.realFree then none else
       (Classifiers.classifyOntologyFastRuntime baseOnt decls numWorkers guard? profilePairs strategy
         out?).map (·, guard?)
     else
@@ -532,18 +512,14 @@ def tboxEntails (o : Ontology) (qAx : Axiom) : Bool :=
   match qAx with
   | .subClassOf (.named a) (.named b) =>
     let m := (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1
-    if m.realFree then
-      match Classifiers.classifyOntologyFastRuntime m [] 8 none false {} (some [a, b]) with
-      | some h => h.consistent && h.subsumptions.contains (a, b)
-      | none => tboxEntailsByConsistency m qAx
-    else tboxEntailsByConsistency m qAx
+    match Classifiers.classifyOntologyFastRuntime m [] 8 none false {} (some [a, b]) with
+    | some h => h.consistent && h.subsumptions.contains (a, b)
+    | none => tboxEntailsByConsistency m qAx
   | .equivalentClasses [.named a, .named b] =>
     let m := (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1
-    if m.realFree then
-      match Classifiers.classifyOntologyFastRuntime m [] 8 none false {} (some [a, b]) with
-      | some h => h.consistent && h.subsumptions.contains (a, b) && h.subsumptions.contains (b, a)
-      | none => tboxEntailsByConsistency m qAx
-    else tboxEntailsByConsistency m qAx
+    match Classifiers.classifyOntologyFastRuntime m [] 8 none false {} (some [a, b]) with
+    | some h => h.consistent && h.subsumptions.contains (a, b) && h.subsumptions.contains (b, a)
+    | none => tboxEntailsByConsistency m qAx
   | .subClassOf .. | .equivalentClasses .. | .disjointClasses .. =>
     let m := (Profile.extractBotModule (tboxOf o) (Profile.axiomSig qAx)).1
     tboxEntailsByConsistency m qAx

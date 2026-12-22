@@ -208,9 +208,9 @@ theorem lowered_entails_iff {N : List IRI} {o : Ontology} {rules : List SWRLRule
 def ruleSearchSat? (N : List IRI) (extra : Ontology) (S : List Source) : Option Bool :=
   let o := extra ++ axiomsOf S
   let rules := rulesOf S
-  if o.realFree && rulesRealSafeBuiltins rules then
-    match (if concreteGroundingExact o rules then decideWithSWRLFastWitness? o N rules
-      else decideOpenRules? o N rules) with
+  let exact := concreteGroundingExact o rules
+  if exact || openForm o rules then
+    match (if exact then decideWithSWRLFastWitness? o N rules else decideOpenRules? o N rules) with
     | .ok (b?, _) => b?
     | .error _ => none
   else none
@@ -223,14 +223,15 @@ theorem ruleSearchSat?_exact {N : List IRI} {extra : Ontology} {S : List Source}
   dsimp only at h
   split at h
   · rename_i hc
-    simp only [Bool.and_eq_true] at hc
     split at h
     · rename_i b? w hd
       subst h
       split at hd
       · rename_i hx
-        exact decideWithSWRLFastWitness_sound hc.1 hc.2 hx hd
-      · exact decideOpenRules_sound hc.1 hc.2 hd
+        exact decideWithSWRLFastWitness_sound hx hd
+      · rename_i hx
+        simp only [hx, Bool.false_eq_true, Bool.false_or] at hc
+        exact decideOpenRules_sound hc hd
     · cases h
   · cases h
 

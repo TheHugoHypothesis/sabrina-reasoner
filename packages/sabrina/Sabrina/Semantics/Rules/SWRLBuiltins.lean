@@ -1036,6 +1036,17 @@ theorem realBuiltinSem_objects_irrel (i : Interpretation realDatatypeMap)
   unfold realBuiltinSem stringFacetRelation
   rcases vs with _ | ⟨x, _ | ⟨y, _ | _⟩⟩ <;> simp
 
+/-- Built-ins do not read the extensions of datatypes. -/
+theorem realBuiltinSem_datatypes_irrel (i : Interpretation realDatatypeMap)
+    (ts : IRI → i.Data → Prop) (hL : ∀ y, ts literalDatatype y)
+    (hA : ∀ t, realDatatypeMap.builtin t →
+      ∀ y, ts t y ↔ ∃ v, realDatatypeMap.valueSpace t v ∧ i.embedValue v = y)
+    (b : IRI) (vs : List i.Data) :
+    realBuiltinSem { i with datatypes := ts, literalDatatypeExt := hL, datatypeAgreement := hA }
+      b vs ↔ realBuiltinSem i b vs := by
+  unfold realBuiltinSem stringFacetRelation
+  rcases vs with _ | ⟨x, _ | ⟨y, _ | _⟩⟩ <;> simp
+
 /-- Built-ins read only data values: interpreting anonymous individuals changes none. -/
 theorem realBuiltinSem_withAnonymous_irrel (i : Interpretation realDatatypeMap)
     (a : String → String → i.Object) (b : IRI) (vs : List i.Data) :

@@ -1,3 +1,4 @@
+import Sabrina.Semantics.Rules.RealTransferGround
 import Sabrina.Services.Rules.SWRLReduction.DLSafeEncode
 import Sabrina.Services.Rules.SWRLReduction.DataModelCheck
 import Sabrina.Semantics.Rules.RealTransfer
@@ -1125,7 +1126,8 @@ def problemHasRealOrBuiltIn (p : Problem) : Bool :=
     lazy rules' ground instances in it and add the encodings of the violated ones. `none` means
     the loop stopped without an answer (out of rounds, no evidence, or nothing to add).
     `realGate` is checked on `activeAxs` each round: when the input is certified for the official
-    semantics, the loop answers only while its ontology stays real-free. -/
+    semantics, the loop answers only while the condition of the transfer between the two datatype
+    maps holds. -/
 def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRLRule)
     (realGate : Ontology → Bool) : Nat → List Axiom → Option (Option Bool × Option FastWitness)
   | 0, _ => none
@@ -1169,10 +1171,10 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
       | none => fallbackUnsat ()
     | none => none
 
-/-- `fastConsistencyCheck`, except that when `cert` holds an ontology that is not real-free goes
-    to the exact `decideRealOntology?`: the fast check decides `datatypeMap`. -/
-def consistencyForCert (cert : Bool) (x : Ontology) : Option Bool :=
-  if cert && !x.realFree then decideRealOntology? x else Classification.fastConsistencyCheck x
+/-- `fastConsistencyCheck`, then the exact `owl:real` tableau `decideRealOntology?`. Both are exact
+    under the official semantics on every rule-free ontology. -/
+def exactConsistency (x : Ontology) : Option Bool :=
+  Classification.fastConsistencyCheck x <|> decideRealOntology? x
 
 /-- Fast verified CEGAR consistency solver for OWL 2 DL + DL-Safe SWRL rules:
     - Small rules (≤ 8 named individuals and compact unary/rolled-up form) are lowered directly.
@@ -1182,8 +1184,8 @@ def consistencyForCert (cert : Bool) (x : Ontology) : Option Bool :=
       completeness, and termination).
     A satisfiable verdict reached by the CEGAR loop also returns its verified model
     (`FastWitness`), which later checks can reuse.
-    `cert` is the runtime condition for answers under the official semantics (real-free input,
-    real-safe rules); under it, every `datatypeMap` step is run only on real-free ontologies. -/
+    The lazy rules of an exact grounding have no data variables, so a `datatypeMap` model of them is
+    a model under the official semantics for every ontology (`rulesDataGround`). -/
 -- Pure data-aware CEGAR consistency check for open-data-source SWRL rules: runs `cegarLoop`
 -- directly on rolled-up rules without incomplete concrete grounding.
 def decideWithSWRLDataCegar? (o : Ontology) (namedInds : List IRI) (rules : List SWRLRule) :
@@ -1199,7 +1201,7 @@ def decideWithSWRLDataCegar? (o : Ontology) (namedInds : List IRI) (rules : List
   let lazyAll := lazyObj ++ concrete.map Prod.snd
   let baseOnt := o ++ staticAxs
   if lazyAll.isEmpty then
-    return (consistencyForCert cert baseOnt, none)
+    return (exactConsistency baseOnt, none)
   if !cert || (baseOnt.realFree && rulesRealSafeBuiltins lazyAll) then
     if let some res := cegarLoop baseOnt namedInds lazyAll
         (fun active => !cert || active.realFree) 32 [] then
@@ -1212,7 +1214,6 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
     return (Classification.fastConsistencyCheck o, none)
   if let some err := diagnoseDLSafeRules rules then
     throw err
-  let cert := o.realFree && rulesRealSafeBuiltins rules
   let rolled := rules.map fun r => (r, rollupLocalDataVars r)
   let (concrete, static) := rolled.partition (fun (_, r) => needsConcreteGrounding r)
   -- C.1 Tier 1: when concrete grounding is not exact on open data sources, try exact
@@ -1225,14 +1226,11 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
   let (staticAxs, lazyRules) ← staticPass namedInds (static.map Prod.snd) (grounded.map Prod.fst) []
   let baseOnt := o ++ staticAxs
   if lazyRules.isEmpty then
-    return (consistencyForCert cert baseOnt, none)
+    return (exactConsistency baseOnt, none)
   -- Verified lazy CEGAR loop for larger ABoxes / multi-variable rules
-  let cegar :=
-    if !cert || (baseOnt.realFree && rulesRealSafeBuiltins lazyRules) then
-      cegarLoop baseOnt namedInds lazyRules
-        (fun active => !cert || active.realFree) 32 []
-    else none
-  if let some res := cegar then return res
+  if let some res := cegarLoop baseOnt namedInds lazyRules
+      (fun _ => rulesDataGround lazyRules) 32 [] then
+    return res
   -- Fallback: guarded nominal-anchored exact encoding + fast/exact decision
   -- (guarantees completeness & termination without `ObjectOneOf(namedInds)` blowup)
   let useAuxGuard := namedInds.length > 1
@@ -1250,7 +1248,7 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
     | some g => dlSafeGuardAssertions g namedInds
     | none => []
   match groundAllRulesWithGuard namedInds guardExpr lazyRules with
-  | some ruleAxs => return (consistencyForCert cert (baseOnt ++ (guardAxs ++ ruleAxs)), none)
+  | some ruleAxs => return (exactConsistency (baseOnt ++ (guardAxs ++ ruleAxs)), none)
   | none => throw "failed to encode DL-safe SWRL rule"
 
 

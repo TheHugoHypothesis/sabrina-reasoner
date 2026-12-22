@@ -1054,11 +1054,17 @@ private def requestLabel (range rule : String) (query : List String) : Option Bo
     toJson (labelDoc range rule)] ++ (query.map toJson).toArray))
   if code == 0 then isVerified j else none
 
--- Rules with `owl:real`: outside every theorem about rules, so answered but not verified.
-#guard classifyLabel "owl:real" labelRule == some false
-#guard requestLabel "owl:real" labelRule [] == some false
-#guard requestLabel "owl:real" labelRule ["ClassAssertion(:B :i)"] == some false
--- Rules on a real-free ontology, and `owl:real` without rules: proved.
+-- With `owl:real`, a datatype definition or `owl:topDataProperty` next to rules on an exact
+-- grounding: proved (`satisfiableWithRules_real_iff_ground`).
+#guard classifyLabel "owl:real" labelRule == some true
+#guard requestLabel "owl:real" labelRule [] == some true
+#guard requestLabel "owl:real" labelRule ["ClassAssertion(:B :i)"] == some true
+private def teenDef : String :=
+  "Declaration(Datatype(:Teen)) DatatypeDefinition(:Teen DatatypeRestriction(xsd:integer xsd:minInclusive \"13\"^^xsd:integer xsd:maxInclusive \"19\"^^xsd:integer)) "
+#guard classifyLabel ":Teen" (teenDef ++ labelRule) == some true
+#guard requestLabel ":Teen" (teenDef ++ labelRule) ["ClassAssertion(:B :i)"] == some true
+#guard classifyLabel "xsd:integer" ("SubDataPropertyOf(owl:topDataProperty :d) " ++ labelRule) == some true
+-- Rules on a real-free ontology, and `owl:real` without rules.
 #guard classifyLabel "xsd:integer" labelRule == some true
 #guard requestLabel "xsd:integer" labelRule [] == some true
 #guard requestLabel "xsd:integer" labelRule ["ClassAssertion(:B :i)"] == some true
@@ -1327,6 +1333,40 @@ private def bigFrom (n : String) : String :=
   s!"SubClassOf(DataSomeValuesFrom(:size {bound "min" n}) :Big)"
 private def ageRule (builtin : String) : String :=
   s!"DLSafeRule(Body(DataPropertyAtom(:age Variable(:x) Variable(:v)) BuiltInAtom(swrlb:{builtin})) Head(DataPropertyAtom(:size Variable(:x) Variable(:w))))"
+
+/-! ### Datatype definitions and rules that read values nobody asserted (`unfoldRuled`) -/
+
+section DefinedDatatypes
+
+private def defs : List String := [teenDef,
+  "Declaration(Datatype(:Old)) DatatypeDefinition(:Old DataComplementOf(:Teen))"]
+private def teenRule (head : String) : String :=
+  "DLSafeRule(Body(DataPropertyAtom(:p Variable(:x) Variable(:v)) DataPropertyAtom(:q Variable(:x) Variable(:w)) DataRangeAtom(:Teen Variable(:v)) BuiltInAtom(swrlb:lessThan Variable(:v) Variable(:w))) Head(" ++ head ++ "))"
+private def verdictOf (axs : List String) (query : List String) : Option (String × Bool) :=
+  let (_, j) := OFNQuery.run (Json.arr (#[toJson OFNQuery.requestFormat, toJson "defs",
+    toJson (openDoc (defs ++ axs))] ++ (query.map toJson).toArray))
+  return ((← (j.getObjValAs? String "verdict").toOption), (← isVerified j))
+private def teenAndOlder : List String := [hasSome "p" ":Teen", hasSome "q" (bound "min" "30")]
+
+-- A defined range in the ontology and in a rule atom
+#guard verdictOf (teenRule "ClassAtom(:T Variable(:x))" :: teenAndOlder) [] ==
+  some ("SATISFIABLE", true)
+#guard verdictOf (teenRule "ClassAtom(:T Variable(:x))" :: teenAndOlder) ["ClassAssertion(:T :a)"] ==
+  some ("ENTAILED", true)
+-- The query may name a defined datatype
+#guard verdictOf (teenRule "ClassAtom(:T Variable(:x))" :: teenAndOlder)
+  ["ClassAssertion(DataSomeValuesFrom(:q :Old) :a)"] == some ("ENTAILED", true)
+#guard verdictOf (teenRule "ClassAtom(owl:Nothing Variable(:x))" :: teenAndOlder) [] ==
+  some ("INCONSISTENT_ONTOLOGY", true)
+-- Two teens need not be ordered
+#guard verdictOf [hasSome "p" ":Teen", hasSome "q" ":Teen", teenRule "ClassAtom(:T Variable(:x))"]
+  ["ClassAssertion(:T :a)"] == some ("SENTENCE_INDEPENDENT", true)
+-- `owl:real` values nobody asserted, compared by a rule: undecided, and said so
+#guard verdictOf [hasSome "p" "owl:real", hasSome "q" "owl:real",
+  twoValueRule "lessThan Variable(:v) Variable(:w)" "ClassAtom(:T Variable(:x))"]
+  ["ClassAssertion(:T :a)"] == some ("UNKNOWN", false)
+
+end DefinedDatatypes
 
 /-- The case search on `axs`: `some true` for a model, `some false` for a refutation. -/
 private def openSat (axs : List String) : Option Bool :=
