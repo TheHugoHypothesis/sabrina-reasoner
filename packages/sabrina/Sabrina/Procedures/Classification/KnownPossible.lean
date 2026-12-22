@@ -271,18 +271,22 @@ def ProofCache.lookupSub (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
   return none
 
 /-- Find a first SAT witness for `idxA` from `pc.waveModels`, rerooted to node 0.
-    Every model in `pc.waveModels` was already verified by `checkLocalModel` against `stSat`,
-    and `verifyClassCert` checks `cert.models` again — avoiding duplicate `checkLocalModel` calls. -/
-def ProofCache.findSatWitness (_c : CoreTBox p) (_sctx : CoupledSearchCtx)
+    Always verifies the rerooted graph with `checkLocalModel` against `sctx` because swapping
+    a non-root node `u ≠ 0` to root `0` disallows predecessor witnessing (`PredSome`), and
+    because `solveBase` may query a `ProofCache` populated against a stacked `stSat`. -/
+def ProofCache.findSatWitness (c : CoreTBox p) (sctx : CoupledSearchCtx)
     (pc : ProofCache) (idxA : Nat) : Option LocalGraph := Id.run do
   for (wmi, u) in pc.waveIdx.getD idxA #[] do
     if let some g := pc.waveModels[wmi]? then
       if u < g.rep.size && (g.labels.getD u {}).contains idxA then
-        return some (rerootLocalGraph g u)
+        let gR := rerootLocalGraph g u
+        if checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx gR then
+          return some gR
   return none
 
-/-- Harvest rerooted models from `pc.waveModels` that strictly refute open candidates of `idxA`. -/
-def ProofCache.harvestWaveCands (_c : CoreTBox p) (_sctx : CoupledSearchCtx)
+/-- Harvest rerooted models from `pc.waveModels` that strictly refute open candidates of `idxA`
+    and pass `checkLocalModel` against `sctx`. -/
+def ProofCache.harvestWaveCands (c : CoreTBox p) (sctx : CoupledSearchCtx)
     (pc : ProofCache) (idxA : Nat) (openCands : Array (IRI × Nat)) : Array LocalGraph := Id.run do
   if openCands.isEmpty then return #[]
   let entries := pc.waveIdx.getD idxA #[]
@@ -295,8 +299,10 @@ def ProofCache.harvestWaveCands (_c : CoreTBox p) (_sctx : CoupledSearchCtx)
       if u < g.rep.size then
         let labU := g.labels.getD u {}
         if labU.contains idxA && rem.any (fun bj => !labU.contains bj.2) then
-          out := out.push (rerootLocalGraph g u)
-          rem := rem.filter fun bj => labU.contains bj.2
+          let gR := rerootLocalGraph g u
+          if checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx gR then
+            out := out.push gR
+            rem := rem.filter fun bj => labU.contains bj.2
   return out
 
 /-- Deterministically absorb newly discovered proofs and compact models into `ProofCache`. -/

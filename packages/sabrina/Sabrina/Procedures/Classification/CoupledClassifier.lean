@@ -455,12 +455,9 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
               models := models.push gC
               pure (gC.labelList.getD 0 #[])
             | none =>
-              let heavyChain := c.table.nodes.size > 20000 && sctxSat.ctx.auto?.isSome
-              let effSatBud := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satBudget 400
-                else if heavyChain then min params.satBudget 600 else params.satBudget
-              let effSatLvls := if (c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty) || heavyChain then min params.satLevels 1 else params.satLevels
-              let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64
-                else if heavyChain then min params.unsatBudget 300 else params.unsatBudget
+              let effSatBud := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satBudget 400 else params.satBudget
+              let effSatLvls := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satLevels 1 else params.satLevels
+              let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
               -- Stage 1: fast level-0 coupled probe (solves >99% of ORE without touching E-HYP).
               let probeSatBud := if hyp?.isSome then min effSatBud 400 else effSatBud
               let probeSatLvls := if hyp?.isSome then 0 else effSatLvls
@@ -547,10 +544,8 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
             models := models.push gW
     -- If `ll0` came from `baseRefs`/`sharedRefs` and left open candidates on a large `unsupTBox` ontology,
     -- one fresh per-class model `searchSatCoupled #[idxA]` usually refutes all remaining candidates at once.
-    let heavyChain := c.table.nodes.size > 20000 && sctxSat.ctx.auto?.isSome
-    let effSatBud := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satBudget 400
-      else if heavyChain then min params.satBudget 600 else params.satBudget
-    let effSatLvls := if (c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty) || heavyChain then min params.satLevels 1 else params.satLevels
+    let effSatBud := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satBudget 400 else params.satBudget
+    let effSatLvls := if c.table.nodes.size > 10000 && !sctxSat.objAssByNom.isEmpty then min params.satLevels 1 else params.satLevels
     if models.isEmpty && !remaining.isEmpty && sctxSat.ctx.unsupTBox.size > 32 then
       if let .sat g := searchSatCoupled c sctxSat #[idxA] cache effSatBud effSatLvls then
         models := models.push g
@@ -590,8 +585,7 @@ private def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res 
         if let some gM := tryPseudoMerge c sctxSat pmIdx idxA #[idxNotB] then
           models := models.push gM
           continue
-      let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64
-        else if heavyChain then min params.unsatBudget 300 else params.unsatBudget
+      let effUnsatBud := if c.table.nodes.size > 10000 && !sctxUnsat.objAssByNom.isEmpty then min params.unsatBudget 64 else params.unsatBudget
       let probeSatBud := if hyp?.isSome then min effSatBud 400 else effSatBud
       let probeSatLvls := if hyp?.isSome then 0 else effSatLvls
       match searchSatCoupled c sctxSat #[idxA, idxNotB] cache probeSatBud probeSatLvls with

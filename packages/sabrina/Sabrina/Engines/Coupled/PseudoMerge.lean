@@ -26,7 +26,8 @@ open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
 
 /-- Swap local node `0` and `u` in a `LocalGraph`, remapping all `.localNode` edge targets and
-    `nomOverrides` targets. Preserves graph isomorphism and `checkLocalModel`. -/
+    `nomOverrides` targets. Callers must re-check `checkLocalModel` when `u ≠ 0` because
+    node `0` cannot use predecessor witnessing (`PredSome`). -/
 def rerootLocalGraph (g : LocalGraph) (u : Nat) : LocalGraph :=
   if u == 0 || u ≥ g.rep.size then g
   else
