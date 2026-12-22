@@ -344,6 +344,12 @@ def classifyResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat :
   SWRL.classifyWithRules closure.ontology closure.declarations closure.rules numWorkers
     profilePairs strategy swrlProfile outputClasses?
 
+/-- Whether an answer of the rule-aware classification is proved: always without rules
+    (`classifyOntologyFastRuntime_correct` with `RealAgree.universal`), and by its verification
+    status with rules (`SWRL.classifyWithRulesV_correct`). -/
+def classificationProved (closure : ResolvedOFNClosure) (verified : Bool) : Bool :=
+  closure.rules.isEmpty || verified
+
 /-- Rule-aware consistency: `classifyResolvedWithRules` with an empty output signature.
     Decides `SatisfiableWithRules` for rule-bearing closures and `Satisfiable` otherwise. -/
 def decideResolvedWithRules (closure : ResolvedOFNClosure) (numWorkers : Nat := 8)
@@ -1147,7 +1153,8 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
       let (rc, json) := encode hier engine
       if verified then return (rc, json)
       else
-        -- If certified classification fell back to the unchecked path, withdraw `real_semantics_certified`.
+        -- The certified classification fell back to the unchecked path: withdraw `lean_verified`
+        -- and `real_semantics_certified`.
         let verdict := if hier.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
         let base :=
           if summaryOnly then
@@ -1171,48 +1178,33 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
         let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: baseWithSWRL else baseWithSWRL
         let downgraded := profileFields.map fun (k, v) =>
           if k == CLI.realSemanticsKey then (k, toJson false) else (k, v)
-        return (0, responseSQWRL nSQWRL verdict true (fields ++ downgraded))
+        return (0, responseSQWRL nSQWRL verdict false (fields ++ downgraded))
     | .error err => return (2, response "UNSUPPORTED" false [("reason", toJson err), ("scope", scope)])
   let ont := closure.ontology
+  -- The compact routes count arrays proved exact and duplicate-free:
+  -- `classifyOntologyCompactELRuntime_correct`, `classifyOntologyModularRuntime_correct`.
+  let encodeCompact := fun (ch : ParallelEL.CompactELHierarchy) (engine : String) =>
+    let summary := Json.mkObj [
+      ("consistent", toJson ch.consistent),
+      ("engine", toJson engine),
+      ("workers", toJson numWorkers),
+      ("class_count", toJson ch.classes.size),
+      ("unsatisfiable_count", toJson ch.unsatisfiable.size),
+      ("subsumption_count", toJson ch.subsumptionCount),
+      ("equivalence_count", toJson ch.equivalences.size),
+      ("direct_parent_edges", toJson ch.directParentEdges)]
+    let base := [("classification_summary", summary), ("scope", scope)]
+    let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
+    ((0 : UInt32), response (if ch.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY") true fields)
   if summaryOnly && strategy.useParallelEL then
     if let some ch := Classifiers.classifyOntologyCompactELRuntime ont closure.declarations numWorkers then
-      let verdict := if ch.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
-      let subCount := ch.superClasses.foldl (fun acc arr => acc + arr.size) 0
-      let dpCount := ch.directParents.foldl (fun acc arr => acc + if arr.isEmpty then 1 else arr.size) 0
-      let summary := Json.mkObj [
-        ("consistent", toJson ch.consistent),
-        ("engine", toJson "fast-el-parallel"),
-        ("workers", toJson numWorkers),
-        ("class_count", toJson ch.classes.size),
-        ("unsatisfiable_count", toJson ch.unsatisfiable.size),
-        ("subsumption_count", toJson subCount),
-        ("equivalence_count", toJson ch.equivalences.size),
-        ("direct_parent_edges", toJson dpCount)]
-      let base := [("classification_summary", summary), ("scope", scope)]
-      let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
-      return (0, response verdict true fields)
+      return encodeCompact ch "fast-el-parallel"
     -- Very large ontologies (over 2M axioms) skip el-core-modular: `classifyParallelELCore` on the
     -- whole TBox can stall there (ore_ont_8737: 2.5M axioms, 136k classes); hybrid-fast decides it.
     if strategy.useCoupled && ont.length ≥ 50000 && ont.length < 2000000 then
-      let namedClasses := Classification.collectNamedClasses ont closure.declarations
-      if let some ch := ELCoreModular.classifyELCoreModularCompact ont namedClasses numWorkers
-          (fun mRes resOutCls => Classifiers.classifyOntologyFastWithModelRuntime mRes closure.declarations
-            numWorkers none none profilePairs strategy (some resOutCls)) then
-        let verdict := if ch.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY"
-        let subCount := ch.superClasses.foldl (fun acc arr => acc + arr.size) 0
-        let dpCount := ch.directParents.foldl (fun acc arr => acc + if arr.isEmpty then 1 else arr.size) 0
-        let summary := Json.mkObj [
-          ("consistent", toJson ch.consistent),
-          ("engine", toJson "el-core-modular"),
-          ("workers", toJson numWorkers),
-          ("class_count", toJson ch.classes.size),
-          ("unsatisfiable_count", toJson ch.unsatisfiable.size),
-          ("subsumption_count", toJson subCount),
-          ("equivalence_count", toJson ch.equivalences.size),
-          ("direct_parent_edges", toJson dpCount)]
-        let base := [("classification_summary", summary), ("scope", scope)]
-        let fields := if strict then ("strict_owl2dl", toJson true) :: ("owl2dl_valid", toJson true) :: base else base
-        return (0, response verdict true fields)
+      if let some ch := Classifiers.classifyOntologyModularRuntime ont closure.declarations numWorkers
+          profilePairs strategy then
+        return encodeCompact ch "el-core-modular"
   if strategy.useCoupled && ont.length ≥ 500000 then
     if let some h := ABoxAbstraction.classifyWithAbstractionRuntime ont closure.declarations numWorkers none strategy 100000 6 then
       return encode h "abox-abstraction"

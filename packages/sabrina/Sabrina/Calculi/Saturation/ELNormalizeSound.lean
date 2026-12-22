@@ -74,6 +74,12 @@ theorem Grows.refl (st : NormState) : Grows st st := ⟨fun _ h => h, List.suffi
 theorem Grows.trans {a b c : NormState} (h1 : Grows a b) (h2 : Grows b c) : Grows a c :=
   ⟨fun _ h => h2.axs (h1.axs h), h1.cls.trans h2.cls, h1.roles.trans h2.roles⟩
 
+theorem Grows.clsSub {a b : NormState} (h : Grows a b) {D : List (IRI × ClassExpr)}
+    (hD : b.clsDefs ⊆ D) : a.clsDefs ⊆ D := fun _ hx => hD (h.cls.subset hx)
+
+theorem Grows.roleSub {a b : NormState} (h : Grows a b) {R : List (IRI × List IRI)}
+    (hR : b.roleDefs ⊆ R) : a.roleDefs ⊆ R := fun _ hx => hR (h.roles.subset hx)
+
 theorem AllHold.mono {i : Interpretation d} {a b : List ELAxiom} (hs : a ⊆ b) (h : AllHold i b) :
     AllHold i a := fun ea hm => h ea (hs hm)
 
@@ -606,6 +612,12 @@ theorem lookup_of_suffix {β : Type} {k : IRI} {v : β} {l : List (IRI × β)} :
     simp only [List.cons_append, List.lookup, hne]
     exact ih hnd.2
 
+theorem lookup_of_mem {β : Type} {k : IRI} {v : β} : ∀ {D : List (IRI × β)},
+    (D.map Prod.fst).Nodup → (k, v) ∈ D → D.lookup k = some v := by
+  intro D hnd h
+  obtain ⟨pre, post, rfl⟩ := List.append_of_mem h
+  exact lookup_of_suffix hnd (List.suffix_append pre _)
+
 /-- The facts `auxNamesFresh` establishes about the final definitions. -/
 structure Fresh (D : List (IRI × ClassExpr)) (R : List (IRI × List IRI)) : Prop where
   clsNodup : (D.map Prod.fst).Nodup
@@ -804,7 +816,7 @@ theorem some_aux_iff {aux r nf : IRI} {fill : ClassExpr}
   exact ⟨fun ⟨y, h1, h2⟩ => ⟨y, h1, (hnf y).mpr h2⟩, fun ⟨y, h1, h2⟩ => ⟨y, h1, (hnf y).mp h2⟩⟩
 
 theorem normExpr_fwd : ∀ (c : ClassExpr) (st : NormState) (n : IRI) (st' : NormState),
-    normExpr c st = some (n, st') → CacheAx st → st'.clsDefs <:+ D → FreshArgs D R c →
+    normExpr c st = some (n, st') → CacheAx st → st'.clsDefs ⊆ D → FreshArgs D R c →
     AllHold (auxInterp J hF) st.axs → AllHold (auxInterp J hF) st'.axs
   | .named _, st, n, st', h, _, _, _, hall => by
     simp only [normExpr, Option.some.injEq, Prod.mk.injEq] at h
@@ -822,13 +834,13 @@ theorem normExpr_fwd : ∀ (c : ClassExpr) (st : NormState) (n : IRI) (st' : Nor
     · simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
       exact normExpr_fwd b st1 nb _ h2 hc1 hD hb.freshArgs
-        (normExpr_fwd a st na st1 h1 hc (hg2.cls.trans hD) ha.freshArgs hall)
+        (normExpr_fwd a st na st1 h1 hc (hg2.clsSub hD) ha.freshArgs hall)
     · simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      have hD2 : st2.clsDefs <:+ D := (List.suffix_cons _ _).trans hD
-      have hall1 := normExpr_fwd a st na st1 h1 hc (hg2.cls.trans hD2) ha.freshArgs hall
+      have hD2 : st2.clsDefs ⊆ D := fun _ hx => hD (List.mem_cons_of_mem _ hx)
+      have hall1 := normExpr_fwd a st na st1 h1 hc (hg2.clsSub hD2) ha.freshArgs hall
       have hall2 := normExpr_fwd b st1 nb st2 h2 hc1 hD2 hb.freshArgs hall1
-      have hiff := inter_aux_iff J hF (lookup_of_suffix hF.clsNodup hD) hshape hin
+      have hiff := inter_aux_iff J hF (lookup_of_mem hF.clsNodup (hD (List.mem_cons_self ..))) hshape hin
         (hs1 _ (hall2.mono hg2.axs)) (hs2 _ hall2)
       intro ea hea
       rcases List.mem_append.mp hea with hea | hea
@@ -854,9 +866,9 @@ theorem normExpr_fwd : ∀ (c : ClassExpr) (st : NormState) (n : IRI) (st' : Nor
       exact normExpr_fwd fill st nf _ h1 hc hD hfin.freshArgs hall
     · simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      have hD1 : st1.clsDefs <:+ D := (List.suffix_cons _ _).trans hD
+      have hD1 : st1.clsDefs ⊆ D := fun _ hx => hD (List.mem_cons_of_mem _ hx)
       have hall1 := normExpr_fwd fill st nf st1 h1 hc hD1 hfin.freshArgs hall
-      have hiff := some_aux_iff J hF (lookup_of_suffix hF.clsNodup hD) hshape hin (hs1 _ hall1)
+      have hiff := some_aux_iff J hF (lookup_of_mem hF.clsNodup (hD (List.mem_cons_self ..))) hshape hin (hs1 _ hall1)
       intro ea hea
       rcases List.mem_append.mp hea with hea | hea
       · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hea
@@ -874,7 +886,7 @@ theorem normExpr_fwd : ∀ (c : ClassExpr) (st : NormState) (n : IRI) (st' : Nor
   | .dataExact _ _ _, _, _, _, h, _, _, _, _ => by simp [normExpr] at h
 
 theorem normSubClassOf_fwd (c1 c2 : ClassExpr) (st st' : NormState) :
-    normSubClassOf c1 c2 st = some st' → CacheAx st → st'.clsDefs <:+ D →
+    normSubClassOf c1 c2 st = some st' → CacheAx st → st'.clsDefs ⊆ D →
     FreshArgs D R c1 → FreshArgs D R c2 →
     (∀ x, classHolds (auxInterp J hF) x c1 → classHolds (auxInterp J hF) x c2) →
     AllHold (auxInterp J hF) st.axs → AllHold (auxInterp J hF) st'.axs := by
@@ -888,10 +900,10 @@ theorem normSubClassOf_fwd (c1 c2 : ClassExpr) (st st' : NormState) :
     obtain ⟨hc1, hg1, hs1⟩ := normExpr_bwd (d := d) c1 st n1 st1 h1 hc
     obtain ⟨hc2, hg2, _⟩ := normSubClassOf_bwd (d := d) _ _ st1 st2 h2 hc1
     obtain ⟨_, hg3, _⟩ := normSubClassOf_bwd (d := d) _ _ st2 st' h3 hc2
-    have hall1 := normExpr_fwd J hF c1 st n1 st1 h1 hc ((hg2.trans hg3).cls.trans hD) hf1 hall
+    have hall1 := normExpr_fwd J hF c1 st n1 st1 h1 hc ((hg2.trans hg3).clsSub hD) hf1 hall
     have hn : ∀ x, (auxInterp J hF).classes n1 x → classHolds (auxInterp J hF) x c1 :=
       fun x hx => (hs1 _ hall1 x).mp hx
-    have hall2 := ih2 n1 st1 st2 h2 hc1 (hg3.cls.trans hD) trivial ha.freshArgs
+    have hall2 := ih2 n1 st1 st2 h2 hc1 (hg3.clsSub hD) trivial ha.freshArgs
       (fun x hx => (hsem x (hn x hx)).1) hall1
     exact ih1 n1 st2 st' h3 hc2 hD trivial hb.freshArgs (fun x hx => (hsem x (hn x hx)).2) hall2
   case case2 | case4 => intro h; cases h
@@ -903,7 +915,7 @@ theorem normSubClassOf_fwd (c1 c2 : ClassExpr) (st st' : NormState) :
     simp only [Option.some.injEq] at h; subst h
     obtain ⟨hc1, hg1, hs1⟩ := normExpr_bwd (d := d) c1 st n1 st1 h1 hc
     obtain ⟨hc2, hg2, hs2⟩ := normExpr_bwd (d := d) fill st1 nf st2 h2 hc1
-    have hall1 := normExpr_fwd J hF c1 st n1 st1 h1 hc (hg2.cls.trans hD) hf1 hall
+    have hall1 := normExpr_fwd J hF c1 st n1 st1 h1 hc (hg2.clsSub hD) hf1 hall
     have hall2 := normExpr_fwd J hF fill st1 nf st2 h2 hc1 hD hin2.some.2.freshArgs hall1
     intro ea hea
     rcases List.mem_cons.mp hea with rfl | hea
@@ -919,7 +931,7 @@ theorem normSubClassOf_fwd (c1 c2 : ClassExpr) (st st' : NormState) :
     simp only [Option.some.injEq] at h; subst h
     obtain ⟨hc1, hg1, hs1⟩ := normExpr_bwd (d := d) fill st nf st1 h1 hc
     obtain ⟨hc2, hg2, hs2⟩ := normExpr_bwd (d := d) c2 st1 n2 st2 h2 hc1
-    have hall1 := normExpr_fwd J hF fill st nf st1 h1 hc (hg2.cls.trans hD) hin1.some.2.freshArgs hall
+    have hall1 := normExpr_fwd J hF fill st nf st1 h1 hc (hg2.clsSub hD) hin1.some.2.freshArgs hall
     have hall2 := normExpr_fwd J hF c2 st1 n2 st2 h2 hc1 hD hf2 hall1
     intro ea hea
     rcases List.mem_cons.mp hea with rfl | hea
@@ -937,8 +949,8 @@ theorem normSubClassOf_fwd (c1 c2 : ClassExpr) (st st' : NormState) :
     obtain ⟨hc1, hg1, hs1⟩ := normExpr_bwd (d := d) a st na st1 h1 hc
     obtain ⟨hc2, hg2, hs2⟩ := normExpr_bwd (d := d) b st1 nb st2 h2 hc1
     obtain ⟨hc3, hg3, hs3⟩ := normExpr_bwd (d := d) c2 st2 n2 st3 h3 hc2
-    have hall1 := normExpr_fwd J hF a st na st1 h1 hc ((hg2.trans hg3).cls.trans hD) ha.freshArgs hall
-    have hall2 := normExpr_fwd J hF b st1 nb st2 h2 hc1 (hg3.cls.trans hD) hb.freshArgs hall1
+    have hall1 := normExpr_fwd J hF a st na st1 h1 hc ((hg2.trans hg3).clsSub hD) ha.freshArgs hall
+    have hall2 := normExpr_fwd J hF b st1 nb st2 h2 hc1 (hg3.clsSub hD) hb.freshArgs hall1
     have hall3 := normExpr_fwd J hF c2 st2 n2 st3 h3 hc2 hD hf2 hall2
     intro ea hea
     rcases List.mem_cons.mp hea with rfl | hea
@@ -952,7 +964,7 @@ theorem normSubClassOf_fwd (c1 c2 : ClassExpr) (st st' : NormState) :
     simp only [Option.some.injEq] at h; subst h
     obtain ⟨hc1, hg1, hs1⟩ := normExpr_bwd (d := d) c1 st n1 st1 h1 hc
     obtain ⟨hc2, hg2, hs2⟩ := normExpr_bwd (d := d) c2 st1 n2 st2 h2 hc1
-    have hall1 := normExpr_fwd J hF c1 st n1 st1 h1 hc (hg2.cls.trans hD) hf1 hall
+    have hall1 := normExpr_fwd J hF c1 st n1 st1 h1 hc (hg2.clsSub hD) hf1 hall
     have hall2 := normExpr_fwd J hF c2 st1 n2 st2 h2 hc1 hD hf2 hall1
     intro ea hea
     rcases List.mem_cons.mp hea with rfl | hea
@@ -1074,7 +1086,7 @@ theorem namesFold_fwd : ∀ (cs : List ClassExpr) (acc : List IRI) (st : NormSta
     cs.foldlM (fun (accNames, accSt) c => do
       let (nc, accSt1) ← normExpr c accSt
       some (nc :: accNames, accSt1)) (acc, st) = some (names, st') → CacheAx st →
-    st'.clsDefs <:+ D → (∀ c ∈ cs, InputNames D R c) →
+    st'.clsDefs ⊆ D → (∀ c ∈ cs, InputNames D R c) →
     AllHold (auxInterp J hF) st.axs → AllHold (auxInterp J hF) st'.axs
   | [], acc, st, names, st', h, _, _, _, hall => by
     simp only [List.foldlM, pure, Option.some.injEq, Prod.mk.injEq] at h
@@ -1087,12 +1099,12 @@ theorem namesFold_fwd : ∀ (cs : List ClassExpr) (acc : List IRI) (st : NormSta
     obtain ⟨rfl, rfl⟩ := h1
     obtain ⟨hc1, _, _⟩ := normExpr_bwd (d := d) c st nc s1 hn hc
     obtain ⟨_, hg2, _⟩ := namesFold_bwd (d := d) rest (nc :: acc) s1 names st' h2 hc1
-    have hall1 := normExpr_fwd J hF c st nc s1 hn hc (hg2.cls.trans hD)
+    have hall1 := normExpr_fwd J hF c st nc s1 hn hc (hg2.clsSub hD)
       (hin c (.head _)).freshArgs hall
     exact namesFold_fwd rest (nc :: acc) s1 names st' h2 hc1 hD (fun c hc => hin c (.tail _ hc)) hall1
 
 theorem normChain_fwd (pre rs : List IRI) (sup : IRI) (st st' : NormState) :
-    normChain pre rs sup st = some st' → CacheAx st → st'.roleDefs <:+ R →
+    normChain pre rs sup st = some st' → CacheAx st → st'.roleDefs ⊆ R →
     (∀ r1 rest, rs = r1 :: rest →
       (∀ x y, (auxInterp J hF).objectProperties r1 x y ↔ rolePath J (pre.map .named) x y) ∧
       ∀ r ∈ rest, r ∉ R.map Prod.fst) →
@@ -1117,8 +1129,8 @@ theorem normChain_fwd (pre rs : List IRI) (sup : IRI) (st st' : NormState) :
     have hr2 := hin r2 (.head _)
     have hc1 : CacheAx st1 := hc.mono rfl rfl fun _ h => .tail _ h
     obtain ⟨_, hg2, _⟩ := normChain_bwd (d := d) _ _ sup st1 st' h hc1
-    have hR1 : st1.roleDefs <:+ R := hg2.roles.trans hR
-    have hlk : R.lookup aux = some (pre ++ [r2]) := lookup_of_suffix hF.roleNodup hR1
+    have hR1 : st1.roleDefs ⊆ R := hg2.roleSub hR
+    have hlk : R.lookup aux = some (pre ++ [r2]) := lookup_of_mem hF.roleNodup (hR1 (List.mem_cons_self ..))
     have haux := aux_roles_key J hF hlk
     have hall1 : AllHold (auxInterp J hF) st1.axs := by
       intro ea hea
@@ -1151,7 +1163,7 @@ theorem inputNames_of_mem {cs : List ClassExpr} {c : ClassExpr} (hc : c ∈ cs)
    fun r hr => hrn r (List.mem_flatMap.mpr ⟨c, hc, hr⟩)⟩
 
 theorem normAxiom_fwd (a : Axiom) (st st' : NormState) :
-    normAxiom a st = some st' → CacheAx st → st'.clsDefs <:+ D → st'.roleDefs <:+ R →
+    normAxiom a st = some st' → CacheAx st → st'.clsDefs ⊆ D → st'.roleDefs ⊆ R →
     (∀ m ∈ axiomELClassNames a, m ∉ D.map Prod.fst) →
     (∀ r ∈ axiomELRoleNames a, r ∉ R.map Prod.fst) →
     axiomHolds J a → AllHold (auxInterp J hF) st.axs → AllHold (auxInterp J hF) st'.axs := by
@@ -1172,7 +1184,7 @@ theorem normAxiom_fwd (a : Axiom) (st st' : NormState) :
       obtain ⟨_, hg2, hs2⟩ := normExpr_bwd (d := d) c2' st1 n2 st2 h2 hc1
       have hs1' := normExpr_shape c1 st n1 st1 h1
       have hs2' := normExpr_shape c2' st1 n2 st2 h2
-      have hall1 := normExpr_fwd J hF c1 st n1 st1 h1 hc (hg2.cls.trans hD) hin1.freshArgs hall
+      have hall1 := normExpr_fwd J hF c1 st n1 st1 h1 hc (hg2.clsSub hD) hin1.freshArgs hall
       have hall2 := normExpr_fwd J hF c2' st1 n2 st2 h2 hc1 hD hin2.freshArgs hall1
       intro ax hax
       rcases List.mem_cons.mp hax with rfl | hax
@@ -1213,12 +1225,12 @@ theorem normAxiom_fwd (a : Axiom) (st st' : NormState) :
         exact ⟨hc2, hg1.trans hg2⟩
       obtain ⟨_, hg1, _⟩ := foldlM_bwd _ (fun _ _ => True) (fun _ _ _ _ _ => trivial)
         (fun a st st' h hc => let ⟨c, g⟩ := hstep a st st' h hc; ⟨c, g, trivial⟩) _ st0 st' hfold hc0
-      have hall0 := normExpr_fwd J hF c0 st n0 st0 h0 hc (hg1.cls.trans hD)
+      have hall0 := normExpr_fwd J hF c0 st n0 st0 h0 hc (hg1.clsSub hD)
         (hin c0 (.head _)).freshArgs hall
       have hn0 : ∀ x, (auxInterp J hF).classes n0 x ↔ classHolds J x c0 := fun x =>
         (hs0 _ hall0 x).trans (aux_agree J hF c0 (normExpr_shape _ _ _ _ h0) (hin c0 (.head _)) x)
       refine foldlM_fwd _ (fun c => c ∈ c0 :: c1 :: rest) (fun st => AllHold (auxInterp J hF) st.axs)
-        (fun st => st.clsDefs <:+ D) (fun _ _ hg h => hg.cls.trans h) hstep ?_ _ st0 st' hfold hc0 hD
+        (fun st => st.clsDefs ⊆ D) (fun _ _ hg h => hg.clsSub h) hstep ?_ _ st0 st' hfold hc0 hD
         (fun c hc => .tail _ hc) hall0
       intro c st st' h hc hpost hmem hall
       obtain ⟨s1, h1, h2⟩ := Option.bind_eq_some_iff.mp h
@@ -1228,7 +1240,7 @@ theorem normAxiom_fwd (a : Axiom) (st st' : NormState) :
       have hcI : ∀ x, classHolds (auxInterp J hF) x c ↔ classHolds J x c :=
         aux_agree J hF c hsc (hin c hmem)
       have heq : ∀ x, classHolds J x c0 ↔ classHolds J x c := hJ c0 (.head _) c hmem
-      have hall1 := normSubClassOf_fwd J hF (.named n0) c st s1 h1 hc (hg2.cls.trans hpost) trivial
+      have hall1 := normSubClassOf_fwd J hF (.named n0) c st s1 h1 hc (hg2.clsSub hpost) trivial
         (hin c hmem).freshArgs (fun x hx => (hcI x).mpr ((heq x).mp ((hn0 x).mp hx))) hall
       exact normSubClassOf_fwd J hF c (.named n0) s1 st' h2 hc1 hpost (hin c hmem).freshArgs trivial
         (fun x hx => (hn0 x).mpr ((heq x).mpr ((hcI x).mp hx))) hall1
@@ -1242,7 +1254,7 @@ theorem normAxiom_fwd (a : Axiom) (st st' : NormState) :
     simp only [List.append_nil] at hnames; subst hnames
     rw [List.reverse_reverse] at h2
     obtain ⟨_, hg2, _⟩ := normPairs_bwd ns st1 st' h2 hc1
-    have hall1 := namesFold_fwd J hF cs [] st ns.reverse st1 h1 hc (hg2.cls.trans hD) hin hall
+    have hall1 := namesFold_fwd J hF cs [] st ns.reverse st1 h1 hc (hg2.clsSub hD) hin hall
     refine normPairs_fwd (auxInterp J hF) ns st1 st' h2 hc1 ?_ hall1
     refine pairwise_of_rel_right hrel (fun a ha b hb na nb hra hrb hab x hxa hxb => ?_) hJ
     have hia := (hra _ hall1 x).mp hxa
@@ -1440,12 +1452,12 @@ theorem normalizeEL_sat_fwd {o : Ontology} {extra : List IRI} {axs : List ELAxio
   rintro ⟨i, assign, hsat⟩
   have hall := foldlM_fwd (fun acc a => normAxiom a acc) (fun a => a ∈ o)
     (fun s => AllHold (auxInterp (i.withAnonymous assign) hF) s.axs)
-    (fun s => s.clsDefs <:+ st.clsDefs ∧ s.roleDefs <:+ st.roleDefs)
-    (fun _ _ hg h => ⟨hg.cls.trans h.1, hg.roles.trans h.2⟩)
+    (fun s => s.clsDefs ⊆ st.clsDefs ∧ s.roleDefs ⊆ st.roleDefs)
+    (fun _ _ hg h => ⟨hg.clsSub h.1, hg.roleSub h.2⟩)
     (fun a s s' h hc => let ⟨c, g, _⟩ := normAxiom_bwd (d := d) a s s' h hc; ⟨c, g⟩)
     (fun a s s' h hc hp ha hall => normAxiom_fwd (i.withAnonymous assign) hF a s s' h hc hp.1 hp.2
       (hcls a ha) (hrole a ha) (hsat a ha) hall)
-    o {} st hfold cacheAx_empty ⟨List.suffix_refl _, List.suffix_refl _⟩ (fun _ ha => ha)
+    o {} st hfold cacheAx_empty ⟨fun _ h => h, fun _ h => h⟩ (fun _ ha => ha)
     (fun _ h => by cases h)
   refine ⟨auxInterp (i.withAnonymous assign) hF, satisfies_models fun ax hax => ?_⟩
   obtain ⟨ea, hea, rfl⟩ := List.mem_map.mp hax
@@ -1474,12 +1486,12 @@ theorem normalizeEL_entails_sub_iff {o : Ontology} {extra : List IRI} {axs : Lis
     let J := i.withAnonymous assign
     have hall := foldlM_fwd (fun acc a => normAxiom a acc) (fun a => a ∈ o)
       (fun s => AllHold (auxInterp J hF) s.axs)
-      (fun s => s.clsDefs <:+ st.clsDefs ∧ s.roleDefs <:+ st.roleDefs)
-      (fun _ _ hg h => ⟨hg.cls.trans h.1, hg.roles.trans h.2⟩)
+      (fun s => s.clsDefs ⊆ st.clsDefs ∧ s.roleDefs ⊆ st.roleDefs)
+      (fun _ _ hg h => ⟨hg.clsSub h.1, hg.roleSub h.2⟩)
       (fun a s s' h hc => let ⟨c, g, _⟩ := normAxiom_bwd (d := d) a s s' h hc; ⟨c, g⟩)
       (fun a s s' h hc hp ha hall => normAxiom_fwd J hF a s s' h hc hp.1 hp.2
         (hcls a ha) (hrole a ha) (hsat a ha) hall)
-      o {} st hfold cacheAx_empty ⟨List.suffix_refl _, List.suffix_refl _⟩ (fun _ ha => ha)
+      o {} st hfold cacheAx_empty ⟨fun _ h => h, fun _ h => h⟩ (fun _ ha => ha)
       (fun _ h => by cases h)
     have hm : models (auxInterp J hF) (elOntology st.axs.reverse) :=
       satisfies_models fun ax hax => by
@@ -1504,5 +1516,220 @@ theorem normalizeEL_entails_sub_iff {o : Ontology} {extra : List IRI} {axs : Lis
     rw [List.mem_singleton.mp hq']
     intro x hx
     exact hq _ (List.mem_singleton_self _) x hx
+
+/-- `axs` is an EL normal form of `o`: it says the same about the classes in `extra`, and its models
+    are models of `o`. -/
+structure ELNormalForm (d : DatatypeMap) (o : Ontology) (extra : List IRI) (axs : List ELAxiom) :
+    Prop where
+  bwd : ∀ i : Interpretation d, satisfies i (elOntology axs) → satisfies i o
+  sat : Satisfiable d (elOntology axs) ↔ Satisfiable d o
+  sub : ∀ {a b : IRI}, a ∈ extra → (b ∈ extra ∨ b = nothing) →
+    (Entails d (elOntology axs) [.subClassOf (.named a) (.named b)] ↔
+      Entails d o [.subClassOf (.named a) (.named b)])
+
+theorem ELNormalForm.of_aux {o : Ontology} {extra : List IRI} {axs : List ELAxiom}
+    {D : List (IRI × ClassExpr)} {R : List (IRI × List IRI)} (hF : Fresh D R)
+    (hbwd : ∀ i : Interpretation d, satisfies i (elOntology axs) → satisfies i o)
+    (hfwd : ∀ J : Interpretation d, satisfies J o → satisfies (auxInterp J hF) (elOntology axs))
+    (hextra : ∀ m ∈ extra, m ∉ D.map Prod.fst) : ELNormalForm d o extra axs := by
+  refine ⟨hbwd, ⟨?_, ?_⟩, fun {a b} ha hb => ⟨?_, ?_⟩⟩
+  · rintro ⟨i, assign, h⟩
+    exact ⟨i, assign, hbwd _ h⟩
+  · rintro ⟨i, assign, h⟩
+    exact ⟨_, satisfies_models (hfwd _ h)⟩
+  · rintro he i ⟨assign, hsat⟩
+    obtain ⟨assign2, hq⟩ := he _ (satisfies_models (hfwd _ hsat))
+    have hbK : b ∉ D.map Prod.fst := by
+      rcases hb with hb | rfl
+      · exact hextra b hb
+      · exact hF.nothing
+    refine ⟨assign, fun q hq' => ?_⟩
+    rw [List.mem_singleton.mp hq']
+    intro x hx
+    have h1 := (aux_classes_input (i.withAnonymous assign) hF (hextra a ha) x).mpr hx
+    have h2 := hq _ (List.mem_singleton_self _) x h1
+    exact (aux_classes_input (i.withAnonymous assign) hF hbK x).mp h2
+  · rintro he j ⟨assign, hsat⟩
+    obtain ⟨assign2, hq⟩ := he _ (satisfies_models (hbwd _ hsat))
+    refine ⟨assign, fun q hq' => ?_⟩
+    rw [List.mem_singleton.mp hq']
+    intro x hx
+    exact hq _ (List.mem_singleton_self _) x hx
+
+theorem normalizeEL_bwd {o : Ontology} {extra : List IRI} {axs : List ELAxiom}
+    (h : normalizeEL o extra = some axs) {i : Interpretation d}
+    (hi : satisfies i (elOntology axs)) : satisfies i o := by
+  obtain ⟨st, hfold, _, rfl⟩ := normalizeEL_spec h
+  obtain ⟨_, _, hs⟩ := foldlM_bwd (fun acc a => normAxiom a acc)
+    (fun a st => ∀ i : Interpretation d, AllHold i st.axs → axiomHolds i a)
+    (fun _ _ _ hg h i hi => h i (hi.mono hg.axs))
+    (fun a st st' h hc => normAxiom_bwd a st st' h hc) o {} st hfold cacheAx_empty
+  exact fun a ha => hs a ha _ (allHold_of_satisfies hi)
+
+theorem normalizeEL_normalForm {o : Ontology} {extra : List IRI} {axs : List ELAxiom}
+    (h : normalizeEL o extra = some axs) : ELNormalForm d o extra axs :=
+  ⟨fun _ hi => normalizeEL_bwd h hi, normalizeEL_sat_iff h, normalizeEL_entails_sub_iff h⟩
+
+/-! ## 5. Normalization in independent chunks -/
+
+/-- Normalize one chunk, numbering its auxiliary names from `base`. -/
+def normChunk (base : Nat) (chunk : List Axiom) : Option NormState :=
+  if chunk.any axiomHasReservedELPrefix then none
+  else chunk.foldlM (fun acc a => normAxiom a acc) { nextId := base }
+
+/-- The auxiliary names of all chunks together are distinct and fresh, as `auxNamesFresh`. The
+    five checks run in parallel. -/
+def chunksFresh (chunks : List (List Axiom)) (states : List NormState) (extra : List IRI) : Bool :=
+  let D := states.flatMap fun st => st.clsDefs.map Prod.fst
+  let R := states.flatMap fun st => st.roleDefs.map Prod.fst
+  let clsNodup := Task.spawn fun () => freshKeys (insertAll {} [thing, nothing]) D
+  let roleNodup := Task.spawn fun () => freshKeys (insertAll {} [topObjectProperty, bottomObjectProperty]) R
+  let defCls := insertAll {} D
+  let defRoles := insertAll {} R
+  let noCls := D.isEmpty
+  let noRoles := R.isEmpty
+  let names := chunks.map fun chunk => Task.spawn fun () => chunk.all fun a =>
+    (noCls || (axiomELClassNames a).all fun m => !defCls.contains m) &&
+    (noRoles || (axiomELRoleNames a).all fun r => !defRoles.contains r)
+  (noCls || extra.all fun m => !defCls.contains m) &&
+    clsNodup.get && roleNodup.get && names.all fun t => t.get
+
+theorem chunksFresh_spec {chunks : List (List Axiom)} {states : List NormState} {extra : List IRI}
+    (h : chunksFresh chunks states extra = true) :
+    ∃ _ : Fresh (states.flatMap (·.clsDefs)) (states.flatMap (·.roleDefs)),
+      (∀ c ∈ chunks, ∀ a ∈ c, ∀ m ∈ axiomELClassNames a,
+        m ∉ (states.flatMap (·.clsDefs)).map Prod.fst) ∧
+      (∀ c ∈ chunks, ∀ a ∈ c, ∀ r ∈ axiomELRoleNames a,
+        r ∉ (states.flatMap (·.roleDefs)).map Prod.fst) ∧
+      (∀ m ∈ extra, m ∉ (states.flatMap (·.clsDefs)).map Prod.fst) := by
+  simp only [chunksFresh, Task.spawn, List.all_map, Bool.and_eq_true, List.all_eq_true,
+    Function.comp_apply, Bool.or_eq_true, Bool.not_eq_true', List.isEmpty_iff] at h
+  obtain ⟨⟨⟨hex, hc⟩, hr⟩, hn⟩ := h
+  rw [← List.map_flatMap] at hex hc hr hn
+  rw [← List.map_flatMap] at hn
+  generalize hDe : (states.flatMap fun st => st.clsDefs).map Prod.fst = D at hex hc hn
+  generalize hRe : (states.flatMap fun st => st.roleDefs).map Prod.fst = R at hr hn
+  have hD : ∀ m, (D = [] ∨ (insertAll {} D).contains m = false) → m ∉ D := by
+    rintro m (h | h) hm
+    · rw [h] at hm; cases hm
+    · rw [insertAll_contains _ _ _ (.inl hm)] at h; cases h
+  have hR : ∀ m, (R = [] ∨ (insertAll {} R).contains m = false) → m ∉ R := by
+    rintro m (h | h) hm
+    · rw [h] at hm; cases hm
+    · rw [insertAll_contains _ _ _ (.inl hm)] at h; cases h
+  obtain ⟨hcnd, hcf⟩ := freshKeys_spec _ _ hc
+  obtain ⟨hrnd, hrf⟩ := freshKeys_spec _ _ hr
+  have notc : ∀ m, m ∈ [thing, nothing] → m ∉ D := fun m hm hk => by
+    have := hcf m hk
+    rw [insertAll_contains _ _ m (.inl hm)] at this; cases this
+  have notr : ∀ m, m ∈ [topObjectProperty, bottomObjectProperty] → m ∉ R := fun m hm hk => by
+    have := hrf m hk
+    rw [insertAll_contains _ _ m (.inl hm)] at this; cases this
+  subst hDe hRe
+  exact ⟨⟨hcnd, hrnd, notc _ (.head _), notc _ (.tail _ (.head _)), notr _ (.head _),
+      notr _ (.tail _ (.head _))⟩,
+    fun c hc a ha m hm => hD m ((hn c hc a ha).1.imp id fun h => h m hm),
+    fun c hc a ha r hr => hR r ((hn c hc a ha).2.imp id fun h => h r hr),
+    fun m hm => hD m (hex.imp id fun h => h m hm)⟩
+
+/-- Normalize the chunks in parallel, each with its own range of auxiliary numbers. -/
+def normalizeELChunks (chunks : List (List Axiom)) (extra : List IRI) : Option (List ELAxiom) :=
+  let tasks := chunks.zipIdx.map fun (chunk, w) =>
+    Task.spawn fun () => normChunk (w * 1000000000) chunk
+  match tasks.mapM Task.get with
+  | none => none
+  | some states =>
+    if chunksFresh chunks states extra then
+      some (states.foldr (fun st out => st.axs.reverseAux out) [])
+    else none
+
+private theorem mapM_some_mem {α β : Type} {f : α → Option β} : ∀ {xs : List α} {ys : List β},
+    xs.mapM f = some ys →
+      (∀ x ∈ xs, ∃ y ∈ ys, f x = some y) ∧ (∀ y ∈ ys, ∃ x ∈ xs, f x = some y)
+  | [], ys, h => by
+    simp only [List.mapM_nil, pure, Option.some.injEq] at h; subst h; simp
+  | x :: xs, ys, h => by
+    rw [List.mapM_cons] at h
+    obtain ⟨y, hy, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨zs, hz, h⟩ := Option.bind_eq_some_iff.mp h
+    simp only [pure, Option.some.injEq] at h; subst h
+    obtain ⟨h1, h2⟩ := mapM_some_mem hz
+    constructor
+    · intro u hu
+      rcases List.mem_cons.mp hu with rfl | hu
+      · exact ⟨y, .head _, hy⟩
+      · obtain ⟨v, hv, h⟩ := h1 u hu; exact ⟨v, .tail _ hv, h⟩
+    · intro v hv
+      rcases List.mem_cons.mp hv with rfl | hv
+      · exact ⟨x, .head _, hy⟩
+      · obtain ⟨u, hu, h⟩ := h2 v hv; exact ⟨u, .tail _ hu, h⟩
+
+private theorem mem_foldr_axs {ea : ELAxiom} : ∀ {states : List NormState},
+    ea ∈ states.foldr (fun st out => st.axs.reverseAux out) [] ↔ ∃ st ∈ states, ea ∈ st.axs
+  | [] => by simp
+  | st :: states => by
+    rw [List.foldr_cons, List.reverseAux_eq, List.mem_append, List.mem_reverse, mem_foldr_axs]
+    simp
+
+/-- **Chunked normalization is exact**: `normalizeELChunks` gives a normal form of all chunks
+    together. -/
+theorem normalizeELChunks_normalForm {chunks : List (List Axiom)} {extra : List IRI}
+    {axs : List ELAxiom} (h : normalizeELChunks chunks extra = some axs) :
+    ELNormalForm d chunks.flatten extra axs := by
+  unfold normalizeELChunks at h
+  dsimp only at h
+  split at h; · cases h
+  rename_i states hst
+  split at h
+  case isFalse => cases h
+  rename_i hfresh
+  simp only [Option.some.injEq] at h
+  obtain ⟨hF, hcls, hrole, hextra⟩ := chunksFresh_spec hfresh
+  obtain ⟨h1, h2⟩ := mapM_some_mem hst
+  have hc0 : ∀ b : Nat, CacheAx { nextId := b } := fun b =>
+    ⟨fun a b v hv => by simp at hv, fun r f v hv => by simp at hv⟩
+  have hfold : ∀ {b : Nat} {c : List Axiom} {st : NormState}, normChunk b c = some st →
+      c.foldlM (fun acc a => normAxiom a acc) { nextId := b } = some st := by
+    intro b c st h
+    unfold normChunk at h
+    split at h
+    · cases h
+    · exact h
+  have hof : ∀ c ∈ chunks, ∃ st ∈ states, ∃ b, normChunk b c = some st := by
+    intro c hc
+    obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hc
+    obtain ⟨st, hs, h⟩ := h1 (Task.spawn fun () => normChunk (k * 1000000000) chunks[k])
+      (List.mem_map.mpr ⟨(chunks[k], k), List.mem_zipIdx_iff_getElem?.mpr (by simp [hk]), rfl⟩)
+    exact ⟨st, hs, _, h⟩
+  have hfrom : ∀ st ∈ states, ∃ c ∈ chunks, ∃ b, normChunk b c = some st := by
+    intro st hs
+    obtain ⟨t, ht, h⟩ := h2 st hs
+    obtain ⟨⟨c, k⟩, hck, rfl⟩ := List.mem_map.mp ht
+    exact ⟨c, List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hck), _, h⟩
+  refine .of_aux hF (fun i hi a ha => ?_) (fun J hJ ax hax => ?_) hextra
+  · obtain ⟨c, hc, ha⟩ := List.mem_flatten.mp ha
+    obtain ⟨st, hs, b, hb⟩ := hof c hc
+    obtain ⟨_, _, hall⟩ := foldlM_bwd (fun acc a => normAxiom a acc)
+      (fun a st => ∀ i : Interpretation d, AllHold i st.axs → axiomHolds i a)
+      (fun _ _ _ hg h i hi => h i (hi.mono hg.axs))
+      (fun a st st' h hc => normAxiom_bwd a st st' h hc) c _ st (hfold hb) (hc0 b)
+    refine hall a ha i fun ea hea => hi _ (List.mem_map_of_mem ?_)
+    rw [← h]
+    exact mem_foldr_axs.mpr ⟨st, hs, hea⟩
+  · obtain ⟨ea, hea, rfl⟩ := List.mem_map.mp hax
+    rw [← h] at hea
+    obtain ⟨st, hs, hea⟩ := mem_foldr_axs.mp hea
+    obtain ⟨c, hc, b, hb⟩ := hfrom st hs
+    exact foldlM_fwd (fun acc a => normAxiom a acc) (fun a => a ∈ c)
+      (fun s => AllHold (auxInterp J hF) s.axs)
+      (fun s => (s.clsDefs ⊆ states.flatMap fun st : NormState => st.clsDefs) ∧
+        s.roleDefs ⊆ states.flatMap fun st : NormState => st.roleDefs)
+      (fun _ _ hg h => ⟨hg.clsSub h.1, hg.roleSub h.2⟩)
+      (fun a s s' h hc => let ⟨c, g, _⟩ := normAxiom_bwd (d := d) a s s' h hc; ⟨c, g⟩)
+      (fun a s s' h hca hp ha hall => normAxiom_fwd J hF a s s' h hca hp.1 hp.2
+        (hcls c hc a ha) (hrole c hc a ha) (hJ a (List.mem_flatten.mpr ⟨c, hc, ha⟩)) hall)
+      c _ st (hfold hb) (hc0 b)
+      ⟨fun _ h => List.mem_flatMap.mpr ⟨st, hs, h⟩, fun _ h => List.mem_flatMap.mpr ⟨st, hs, h⟩⟩
+      (fun _ h => h) (fun _ h => by cases h) ea hea
 
 end Sabrina.OWL2.EL

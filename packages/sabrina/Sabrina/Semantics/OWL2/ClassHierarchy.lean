@@ -49,12 +49,63 @@ private theorem mem_dedupIRIs {xs : List IRI} {x : IRI} (h : x ∈ dedupIRIs xs)
   · simp at h
   · exact h
 
+private theorem dedupIRIs_mem {xs : List IRI} {x : IRI} (h : x ∈ xs) : x ∈ dedupIRIs xs := by
+  unfold dedupIRIs
+  have key : ∀ (L : List IRI) (acc : Std.HashSet IRI × Array IRI),
+      (∀ y, acc.1.contains y = true → y ∈ acc.2.toList) → (x ∈ acc.2.toList ∨ x ∈ L) →
+      x ∈ (L.foldl (fun (acc : Std.HashSet IRI × Array IRI) x =>
+        if !acc.1.contains x then (acc.1.insert x, acc.2.push x) else acc) acc).2.toList := by
+    intro L
+    induction L with
+    | nil => intro acc _ h; simpa using h
+    | cons y rest ih =>
+      intro acc hinv h
+      rw [List.foldl_cons]
+      cases hy : acc.1.contains y with
+      | true =>
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        refine ih _ hinv ?_
+        rcases h with h | h
+        · exact .inl h
+        · rcases List.mem_cons.mp h with rfl | h
+          · exact .inl (hinv _ hy)
+          · exact .inr h
+      | false =>
+        simp only [Bool.not_false, ↓reduceIte]
+        refine ih _ (fun z hz => ?_) ?_
+        · simp only [Std.HashSet.contains_insert, Bool.or_eq_true, beq_iff_eq] at hz
+          rcases hz with rfl | hz
+          · simp
+          · simp [hinv z hz]
+        · rcases h with h | h
+          · exact .inl (by simp [h])
+          · rcases List.mem_cons.mp h with rfl | h
+            · exact .inl (by simp)
+            · exact .inr h
+  exact key xs _ (fun y hy => by simp at hy) (.inr h)
+
 /-- Collect all non-built-in named classes appearing in `o` or explicit `decls`. -/
 def collectNamedClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := []) : List IRI :=
   let fromOnt := (o.flatMap axiomClasses).filter fun c => c != thing && c != nothing
   let fromDecls := decls.filterMap fun d =>
     if d.kind == .cls && d.iri != thing && d.iri != nothing then some d.iri else none
   dedupIRIs (fromOnt ++ fromDecls)
+
+theorem mem_collectNamedClasses {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
+    {c : IRI} : c ∈ collectNamedClasses o decls ↔ (c ≠ thing ∧ c ≠ nothing) ∧
+      ((∃ a ∈ o, c ∈ axiomClasses a) ∨ ∃ d ∈ decls, d.kind = .cls ∧ d.iri = c) := by
+  unfold collectNamedClasses
+  rw [show ∀ xs : List IRI, c ∈ dedupIRIs xs ↔ c ∈ xs from
+    fun xs => ⟨mem_dedupIRIs, dedupIRIs_mem⟩]
+  simp only [List.mem_append, List.mem_filter, List.mem_flatMap, Bool.and_eq_true, bne_iff_ne,
+    ne_eq, List.mem_filterMap, Option.ite_none_right_eq_some, Option.some.injEq, beq_iff_eq]
+  constructor
+  · rintro (⟨h, hc⟩ | ⟨d, hd, ⟨⟨hk, h1⟩, h2⟩, rfl⟩)
+    · exact ⟨hc, .inl h⟩
+    · exact ⟨⟨h1, h2⟩, .inr ⟨d, hd, hk, rfl⟩⟩
+  · rintro ⟨hc, h | ⟨d, hd, hk, rfl⟩⟩
+    · exact .inl ⟨h, hc⟩
+    · exact .inr ⟨d, hd, ⟨⟨hk, hc.1⟩, hc.2⟩, rfl⟩
 
 /-- The named classes are never `owl:Thing` or `owl:Nothing`. -/
 theorem ne_of_mem_collectNamedClasses {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}

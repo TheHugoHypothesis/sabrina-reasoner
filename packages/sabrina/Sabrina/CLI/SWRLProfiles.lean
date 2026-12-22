@@ -107,14 +107,22 @@ def realSemanticsField (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
     `lean_verified` is false. -/
 def dataClosedKey : String := "swrl_grounding_exact"
 
-/-- Fields that withdraw verification when concrete grounding may be incomplete. Placed after
-    the envelope, so its `lean_verified` overrides the envelope's (`Json.mkObj` keeps the last). -/
+/-- The input condition of every correctness theorem about answers with rules
+    (`decideWithSWRLFast_sound`, `entailsFast_sound`, `decideWithSWRLDataCegar_sound`,
+    `classifyWithRulesV_correct`): a real-free ontology and real-safe built-ins. -/
+def rulesProvable (closure : FunctionalSyntax.ResolvedOFNClosure) : Bool :=
+  closure.ontology.realFree && SWRL.rulesRealSafeBuiltins closure.rules
+
+/-- Fields that withdraw verification when concrete grounding may be incomplete, or when the
+    input is outside the theorems about rules (`rulesProvable`). Placed after the envelope, so
+    its `lean_verified` overrides the envelope's (`Json.mkObj` keeps the last). -/
 def dataClosedFields (closure : FunctionalSyntax.ResolvedOFNClosure) (extra : List Axiom := []) :
     List (String × Json) :=
   if closure.rules.isEmpty then []
   else if SWRL.concreteGroundingExact closure.ontology closure.rules &&
       !extra.any (SWRL.queryDataOpen (SWRL.concreteSourceProps closure.ontology closure.rules)) then
-    [(dataClosedKey, toJson true)]
+    (dataClosedKey, toJson true) ::
+      (if rulesProvable closure then [] else [("lean_verified", toJson false)])
   else [(dataClosedKey, toJson false), ("lean_verified", toJson false)]
 
 /-- A rule-free ontology whose normalized problem has a wider data encoding
@@ -157,17 +165,17 @@ def withQueryRealSemantics (fields : List (String × Json))
       (k, toJson ok)
     else (k, v)) ++ closedQ
 
-/-- Upgrade `swrl_grounding_exact`, `lean_verified`, and (when real-free + real-safe)
-    `real_semantics_certified` for an answer decided by `decideWithSWRLDataCegar?` or
+/-- Upgrade `swrl_grounding_exact` and, when real-free + real-safe (the hypotheses of the
+    theorems), `lean_verified` and `real_semantics_certified` for an answer decided by `decideWithSWRLDataCegar?` or
     `entailsFastDataCegar?` (`decideWithSWRLDataCegar_sound`, `entailsFastDataCegar_sound`). -/
 def withDataCegarExact (fields : List (String × Json))
     (closure : FunctionalSyntax.ResolvedOFNClosure) (extraRealFree : Bool := true) :
     List (String × Json) :=
-  let realOk := closure.ontology.realFree && extraRealFree &&
-    SWRL.rulesRealSafeBuiltins closure.rules
+  let realOk := rulesProvable closure && extraRealFree
   let base := fields.filter fun (k, _) =>
     k != dataClosedKey && k != "lean_verified" && k != realSemanticsKey
-  (dataClosedKey, toJson true) :: (realSemanticsKey, toJson realOk) :: base
+  (dataClosedKey, toJson true) :: (realSemanticsKey, toJson realOk) :: base ++
+    (if realOk then [] else [("lean_verified", toJson false)])
 
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
     response fields. -/

@@ -18,6 +18,9 @@
 
 ### Fixed
 
+- **`lean_verified: true` on answers without a theorem:** answers with SWRL rules over `owl:real` ontologies or non-real-safe built-ins, and rule-aware classifications whose proof checks failed, now report `lean_verified: false` (`sabrina-query` and `sabrina-session`, including answers from the session's consistency cache). The answers themselves are unchanged.
+- **`--summary-only` is now proved end to end:** `classifyOntologyCompactELRuntime_correct` (`fast-el-parallel`) and `classifyOntologyModularRuntime_correct` (`el-core-modular`) cover the parallel class collector and normalizer, the simple-ABox reduction, the modular merge, and the counted arrays, including direct parents and equivalence groups. Auxiliary names are now also checked against the declared classes.
+- **`direct_parent_edges` in those summaries** no longer counts one edge for each unsatisfiable class.
 - **Long `xml:base` repeated many times in RDF/XML (`8b5decd`):** cached relative-IRI resolutions per `xml:base` scope in both RDF/XML readers (`XMLParser.lean`, `StreamingXML/Primitives.lean`, `StreamingXML/DirectDecoders.lean`) and charged them against `iriExpansionBudget`, fixing the nightly round-trip failures from `2026-12-19`.
 - **Parser fuzzing OOM on `sabrina-dev parse` output rendering (`2f1cd4b`):** nightly run `50608153585` hit 2,319 MiB SIGKILL on a 3.1 MB mutated RDF/XML input (10k distinct `ex:pN` attributes × 3 MB `rdf:about`) because `canonicalLines` materialized ~30 GB of flat Functional-Style Syntax strings for `stdout=DEVNULL`. `fuzz.py` now passes `--count-only`, dropping the reproducers to **33.5 MiB** (`fast`) and **162.1 MiB** (`reference`) in ~3.2 s.
 

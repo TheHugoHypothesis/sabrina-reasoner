@@ -259,4 +259,15 @@ theorem consistencyFastRuntime_correct {o : Ontology} {w : Nat} {strategy : Stra
   | true => exact ⟨fun _ => (hcons hc).1, fun _ => rfl⟩
   | false => exact ⟨fun h => Bool.noConfusion h, fun hs => absurd hs (hinc hc)⟩
 
+/-- **The modular `--summary-only` route is sound and complete for the OWL 2 semantics.** -/
+theorem classifyOntologyModularRuntime_correct {o : Ontology}
+    {decls : List FunctionalSyntax.EntityDecl} {w : Nat} {pp : Bool} {strategy : Strategy}
+    {h : ParallelEL.CompactELHierarchy}
+    (hcls : classifyOntologyModularRuntime o decls w pp strategy = some h) :
+    CompactAnswer realDatatypeMap o decls h :=
+  ⟨_, fun _ => Iff.rfl, ELCoreModular.classifyELCoreModularCompact_correct
+    (fun _ hc => (ne_of_mem_collectNamedClasses hc).1)
+    (fun m out _ hr => classifyOntologyFastWithModelRuntime_correct (out? := some out) (RealAgree.universal m)
+      (fun _ h => by cases h) hr) hcls⟩
+
 end Sabrina.OWL2.Classifiers

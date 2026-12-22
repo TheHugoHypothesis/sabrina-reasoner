@@ -75,6 +75,9 @@ private structure SessionState where
   prepared : Option ResolvedOFNClosure := none
   consistent : Option Bool := none
   consistentByDataCegar : Bool := false
+  -- `consistent` came from a classification whose proof checks failed: answers that reuse it
+  -- are not `lean_verified`.
+  consistentUnproved : Bool := false
   -- Pool of earlier verified CEGAR models for the active state (capped at 8).
   witnesses : List SWRL.FastWitness := []
 
@@ -144,7 +147,8 @@ private def preparedClosure (st : SessionState) : Except String ResolvedOFNClosu
 /-- Invalidate derived caches after the active ontology changed; `prepared` is rebuilt lazily on
     the next reasoning request so batched `assert`/`retract` sequences pay zero rebuild cost. -/
 private def refreshCaches (st : SessionState) : SessionState :=
-  { st with prepared := none, consistent := none, consistentByDataCegar := false, witnesses := [] }
+  { st with prepared := none, consistent := none, consistentByDataCegar := false,
+            consistentUnproved := false, witnesses := [] }
 
 /-- Ensure `st.prepared` is populated, caching the result in `SessionState`. -/
 private def ensurePrepared (st : SessionState) : SessionState × Except String ResolvedOFNClosure :=
@@ -250,12 +254,15 @@ private def consistencyByClassification (st : SessionState) : SessionState × Js
   | .error err => (st, Json.mkObj [("ok", toJson false), ("cmd", toJson "check_consistency"),
       ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)])
   | .ok c =>
-    match OFNQuery.decideResolvedWithRules c st.workers st.strategy st.swrlProfile with
-    | .ok (sat, engine) =>
-      ({ st with consistent := some sat },
+    match OFNQuery.classifyResolvedWithRulesV c st.workers false st.strategy st.swrlProfile
+        (outputClasses? := some []) with
+    | .ok (h, engine, verified) =>
+      let sat := h.consistent
+      let proved := OFNQuery.classificationProved c verified
+      ({ st with consistent := some sat, consistentUnproved := !proved },
         Json.mkObj [("ok", toJson true), ("cmd", toJson "check_consistency"),
           ("verdict", toJson (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY")),
-          ("lean_verified", toJson true), ("mode", toJson "classification-consistency"),
+          ("lean_verified", toJson proved), ("mode", toJson "classification-consistency"),
           ("engine", toJson engine)])
     | .error err => (st, Json.mkObj [("ok", toJson false), ("cmd", toJson "check_consistency"),
         ("verdict", toJson "UNSUPPORTED"), ("lean_verified", toJson false), ("reason", toJson err)])
@@ -269,7 +276,7 @@ private def queryByConsistency (st : SessionState) (qText : String) (qAx : Axiom
     | some m => if c.rules.isEmpty then { c with ontology := m } else c
     | none => c
   let (v, engine, verified) ← OFNQuery.entailsResolvedWithRulesV c qAx st.workers st.strategy st.swrlProfile
-  let lv := if c.rules.isEmpty then true else verified
+  let lv := OFNQuery.classificationProved c verified
   return Json.mkObj [
     ("ok", toJson true), ("cmd", toJson "query"), ("query", toJson qText),
     ("verdict", toJson (verdictName v)), ("lean_verified", toJson lv),
@@ -725,8 +732,8 @@ private def handleClassify (st : SessionState) : Json :=
     | .error err =>
       Json.mkObj [("ok", toJson false), ("cmd", toJson "classify"), ("lean_verified", toJson false), ("error", toJson err)]
     | .ok c =>
-      match OFNQuery.classifyResolvedWithRules c st.workers false st.strategy st.swrlProfile with
-      | .ok (h, engine) =>
+      match OFNQuery.classifyResolvedWithRulesV c st.workers false st.strategy st.swrlProfile with
+      | .ok (h, engine, verified) =>
         let ic := if h.consistent then OFNQuery.inexactConsistency c st.swrlProfile else none
         if OFNQuery.consistencyUnproved st.swrlProfile ic then
         Json.mkObj [("ok", toJson true), ("cmd", toJson "classify"), ("verdict", toJson "UNKNOWN"),
@@ -740,7 +747,8 @@ private def handleClassify (st : SessionState) : Json :=
         Json.mkObj ((if refuted then [("mode", toJson "sroiqd-swrl-data-cegar")] else []) ++ [
           ("ok", toJson true), ("cmd", toJson "classify"),
           ("verdict", toJson (if h.consistent then "CLASSIFIED" else "INCONSISTENT_ONTOLOGY")),
-          ("lean_verified", toJson true),
+          -- A refutation by the data-value check is proved on its own.
+          ("lean_verified", toJson (refuted || OFNQuery.classificationProved c verified)),
           ("engine", toJson engine),
           ("consistent", toJson h.consistent),
           ("classes", toJson h.classes),
@@ -969,7 +977,7 @@ private def handleQueryCached (st : SessionState) (obj : Std.TreeMap.Raw String 
   let (st, cons?, isDC) := ensureConsistent st
   let fast := fun (v : InclusionVerdict) => Json.mkObj [
     ("ok", toJson true), ("cmd", toJson "query"), ("query", toJson qText),
-    ("verdict", toJson (verdictName v)), ("lean_verified", toJson true),
+    ("verdict", toJson (verdictName v)), ("lean_verified", toJson !st.consistentUnproved),
     ("mode", toJson (if isDC then "sroiqd-swrl-data-cegar" else "sroiqd-swrl-fast")),
     ("decision_basis", toJson (if isDC then "sroiqd-swrl-data-cegar-v1" else "sroiqd-swrl-dl-safe-reduction-v1"))]
   match cons? with
@@ -1003,7 +1011,7 @@ private def handleCheckConsistencyCached (st : SessionState)
       | (st', some sat, isDC) => (st', Json.mkObj [
           ("ok", toJson true), ("cmd", toJson "check_consistency"),
           ("verdict", toJson (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY")),
-          ("lean_verified", toJson true),
+          ("lean_verified", toJson !st'.consistentUnproved),
           ("mode", toJson (if isDC then "sroiqd-swrl-data-cegar" else "sroiqd-swrl"))])
       | (st', none, _) => handleCheckConsistency st' obj (skipFastCheck := true)
   else if !fastPathApplies st obj then handleCheckConsistency st obj else
@@ -1011,7 +1019,7 @@ private def handleCheckConsistencyCached (st : SessionState)
   | (st', some sat, isDC) => (st', Json.mkObj [
       ("ok", toJson true), ("cmd", toJson "check_consistency"),
       ("verdict", toJson (if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY")),
-      ("lean_verified", toJson true),
+      ("lean_verified", toJson !st'.consistentUnproved),
       ("mode", toJson (if isDC then "sroiqd-swrl-data-cegar" else "sroiqd-swrl"))])
   | (st', none, _) => handleCheckConsistency st' obj (skipFastCheck := true)
 

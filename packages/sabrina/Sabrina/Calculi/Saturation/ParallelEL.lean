@@ -1,6 +1,7 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Sabrina.Calculi.Saturation.EL
+import Sabrina.Calculi.Saturation.CompactTaxonomy
 import Sabrina.Semantics.OWL2.ClassHierarchy
 import Sabrina.Calculi.Tableau.SROIQD.CoreCompleteness
 
@@ -34,136 +35,6 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.EL
 open Sabrina.OWL2.Classification
-
-/-! ### 1. Verified Parallel Range Primitives (`Task.spawn`) -/
-
-/-- Check `f i = true` for all `i ∈ [lo, hi)` sequentially. -/
-@[inline] def allRangeSeq (f : Nat → Bool) (lo hi : Nat) : Bool :=
-  let rec @[specialize] go (i fuel : Nat) : Bool :=
-    match fuel with
-    | 0 => true
-    | k + 1 => if f i then go (i + 1) k else false
-  go lo (hi - lo)
-
-private theorem allRangeSeq_go_iff (f : Nat → Bool) (lo fuel : Nat) :
-    allRangeSeq.go f lo fuel = true ↔ ∀ i, lo ≤ i → i < lo + fuel → f i = true := by
-  induction fuel generalizing lo with
-  | zero =>
-    simp only [allRangeSeq.go, true_iff]
-    intro i h1 h2; omega
-  | succ k ih =>
-    simp only [allRangeSeq.go]
-    cases hf : f lo with
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, false_iff]
-      intro h
-      have := h lo (Nat.le_refl _) (by omega)
-      rw [hf] at this; exact Bool.false_ne_true this
-    | true =>
-      simp only [↓reduceIte, ih]
-      constructor
-      · intro h i h1 h2
-        by_cases heq : i = lo
-        · subst heq; exact hf
-        · exact h i (by omega) (by omega)
-      · intro h i h1 h2
-        exact h i (by omega) (by omega)
-
-theorem allRangeSeq_iff (f : Nat → Bool) (lo hi : Nat) :
-    allRangeSeq f lo hi = true ↔ ∀ i, lo ≤ i → i < hi → f i = true := by
-  unfold allRangeSeq
-  rw [allRangeSeq_go_iff]
-  constructor
-  · intro h i h1 h2; exact h i h1 (by omega)
-  · intro h i h1 h2; exact h i h1 (by omega)
-
-/-- Multi-threaded range predicate check using `Task.spawn` across `numWorkers` shards.
-    Because `(Task.spawn g).get = g ()` is definitional in the Lean 4 kernel,
-    `allRangePar_iff` requires zero extra axioms. -/
-@[inline] def allRangePar (n : Nat) (f : Nat → Bool) (numWorkers : Nat := 8) : Bool :=
-  if n < 256 || numWorkers ≤ 1 then
-    allRangeSeq f 0 n
-  else
-    let chunk := (n + numWorkers - 1) / numWorkers
-    let tasks := (List.range numWorkers).map fun w =>
-      let lo := min (w * chunk) n
-      let hi := min ((w + 1) * chunk) n
-      Task.spawn fun () => allRangeSeq f lo hi
-    tasks.all fun t => t.get
-
-theorem allRangePar_iff (n : Nat) (f : Nat → Bool) (numWorkers : Nat := 8) :
-    allRangePar n f numWorkers = true ↔ ∀ i, i < n → f i = true := by
-  unfold allRangePar
-  by_cases hsmall : n < 256 ∨ numWorkers ≤ 1
-  · have hc : (n < 256 || numWorkers ≤ 1) = true := by
-      rcases hsmall with h | h <;> simp [h]
-    simp only [hc, ↓reduceIte, allRangeSeq_iff]
-    exact ⟨fun h i hi => h i (Nat.zero_le _) hi, fun h i _ hi => h i hi⟩
-  · have hn : 256 ≤ n := by omega
-    have hw : 2 ≤ numWorkers := by omega
-    have hc : (n < 256 || numWorkers ≤ 1) = false := by
-      simp [Nat.not_lt.mpr hn, Nat.not_le.mpr (by omega : 1 < numWorkers)]
-    simp only [hc, Bool.false_eq_true, ↓reduceIte, List.all_map, List.all_eq_true,
-      List.mem_range, Function.comp_def]
-    have hchunk_pos : 0 < (n + numWorkers - 1) / numWorkers := by
-      exact Nat.div_pos (by omega) (by omega)
-    have hcover : n ≤ numWorkers * ((n + numWorkers - 1) / numWorkers) := by
-      have hdiv := Nat.div_add_mod (n + numWorkers - 1) numWorkers
-      have hmod := Nat.mod_lt (n + numWorkers - 1) (by omega : 0 < numWorkers)
-      omega
-    constructor
-    · intro h i hi
-      let chunk := (n + numWorkers - 1) / numWorkers
-      let w := i / chunk
-      have hw_lt : w < numWorkers := by
-        refine Classical.byContradiction fun hge => ?_
-        have hge' : numWorkers ≤ i / chunk := Nat.le_of_not_lt hge
-        have hmul : numWorkers * chunk ≤ (i / chunk) * chunk := Nat.mul_le_mul_right chunk hge'
-        have hle : (i / chunk) * chunk ≤ i := by
-          rw [Nat.mul_comm]; exact Nat.mul_div_le i chunk
-        exact Nat.not_lt.mpr (Nat.le_trans hcover (Nat.le_trans hmul hle)) hi
-      have hseq := h w hw_lt
-      change allRangeSeq f (min (w * chunk) n) (min ((w + 1) * chunk) n) = true at hseq
-      rw [allRangeSeq_iff] at hseq
-      have hlo : w * chunk ≤ i := by
-        rw [Nat.mul_comm]; exact Nat.mul_div_le i chunk
-      have hhi : i < (w + 1) * chunk := by
-        have hdm : chunk * w + i % chunk = i := Nat.div_add_mod i chunk
-        have hml : i % chunk < chunk := Nat.mod_lt i hchunk_pos
-        have hmul : (w + 1) * chunk = chunk * w + chunk := by
-          rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm]
-        omega
-      exact hseq i (Nat.le_trans (Nat.min_le_left _ _) hlo) (Nat.lt_min.mpr ⟨hhi, hi⟩)
-    · intro h w _
-      change allRangeSeq f _ _ = true
-      rw [allRangeSeq_iff]
-      intro i _ hhi
-      exact h i (Nat.lt_of_lt_of_le hhi (Nat.min_le_right _ _))
-
-/-- Parallel `Array.ofFn`-equivalent using `Task.spawn`. -/
-@[inline] def mapRangePar {α : Type} (n : Nat) (f : Nat → α) (numWorkers : Nat := 8) : Array α :=
-  if n < 256 || numWorkers ≤ 1 then
-    Id.run do
-      let mut out := Array.mkEmpty n
-      for i in [0:n] do
-        out := out.push (f i)
-      return out
-  else
-    let chunk := (n + numWorkers - 1) / numWorkers
-    let tasks := (List.range numWorkers).map fun w =>
-      let lo := min (w * chunk) n
-      let hi := min ((w + 1) * chunk) n
-      Task.spawn fun () => Id.run do
-        let mut part := Array.mkEmpty (hi - lo)
-        for i in [lo:hi] do
-          part := part.push (f i)
-        return part
-    Id.run do
-      let mut out := Array.mkEmpty n
-      for t in tasks do
-        for x in t.get do
-          out := out.push x
-      return out
 
 /-! ### 2. Integer Interning (`InternTable` & `IntELAxiom`) -/
 
@@ -2104,23 +1975,59 @@ theorem checkCanonicalModel_counter_sub {dm : DatatypeMap}
   rw [hnot] at hhb
   exact Bool.false_ne_true hhb
 
-/-! ### 7. Compact Certified Hierarchy & Parallel Sparse Transitive Reduction -/
+/-! ### 7. Compact Certified Hierarchy -/
 
-/-- Compact, zero-bloat certified $\mathcal{EL}^{++}$ taxonomy representation.
-    Uses dense integer indices into `classes` with sparse superclass lists and
-    direct-parent DAG, avoiding $O(N^2)$ memory blowup at 100k–350k classes. -/
-structure CompactELHierarchy where
-  consistent    : Bool
-  classes       : Array IRI
-  classIds      : Array Nat          -- interned ID for each `classes[i]`
-  unsatisfiable : Array Nat          -- indices into `classes`
-  /-- For each index `i < classes.size` with `i ∉ unsatisfiable`, all entailed
-      superclass indices `j < classes.size`. -/
-  superClasses  : Array (Array Nat)
-  /-- Equivalence classes of satisfiable named classes (indices into `classes`). -/
-  equivalences  : Array (Array Nat)
-  /-- Transitive-reduction direct strict superclasses (indices into `classes`, empty means `owl:Thing`). -/
-  directParents : Array (Array Nat)
+/-- `hasSub` finds every stored key at its own position: rows have no duplicates and contain
+    exactly the superclasses `hasSub` reports. -/
+def checkSubKeys (cert : ELCertState) (numWorkers : Nat := 8) : Bool :=
+  allRangePar cert.subKeys.size (fun x =>
+    let ks := cert.subKeys.getD x #[]
+    allRangeSeq (fun i => arrBinSearchNat ks (ks.getD i 0) == some i) 0 ks.size) numWorkers
+
+/-- Interned class ID -> index in the class array (`ids.size` when absent). Not trusted: every
+    entry used is compared with `ids`. -/
+def outIndex (ids : Array Nat) (numClasses : Nat) : Array Nat := Id.run do
+  let mut arr := Array.replicate numClasses ids.size
+  for i in [0:ids.size] do
+    arr := arr.setIfInBounds (ids.getD i 0) i
+  return arr
+
+/-- The index of the class with interned ID `b`. -/
+@[inline] def outOf (ids : Array Nat) (index : Array Nat) (linear : Bool) (b : Nat) : Option Nat :=
+  let j := if linear then b - 2 else index.getD b ids.size
+  if ids[j]? == some b then some j else none
+
+/-- The compact hierarchy of a checked certificate. `ids` are the interned IDs of the classes and
+    `index` the way back; neither is trusted. -/
+def compactWithIds (t : InternTable) (cert : ELCertState) (namedClasses : List IRI)
+    (ids index : Array Nat) (linear : Bool) (numWorkers : Nat) : Option CompactELHierarchy :=
+  let clsArr := namedClasses.toArray
+  -- Every class is interned, and its ID leads back to it (so no class is listed twice).
+  if !(ids.size == clsArr.size && allRangePar clsArr.size (fun i =>
+      match clsArr[i]?, ids[i]? with
+      | some c, some cid => t.classes[cid]? == some c && outOf ids index linear cid == some i
+      | _, _ => false) numWorkers) then none
+  else if !checkSubKeys cert numWorkers then none
+  else
+    some (taxonomyOf clsArr ids (fun i => cert.hasSub (ids.getD i 0) 1)
+      (fun i => (cert.subKeys.getD (ids.getD i 0) #[]).filterMap (outOf ids index linear))
+      (fun i j => cert.hasSub (ids.getD i 0) (ids.getD j 0)) numWorkers)
+
+/-- `compactWithIds` with the IDs of the interning table. -/
+def compactOfCert (t : InternTable) (cert : ELCertState) (namedClasses : List IRI)
+    (numWorkers : Nat := 8) : Option CompactELHierarchy :=
+  let clsArr := namedClasses.toArray
+  let n := clsArr.size
+  -- `buildInternTable` gives the seeds the consecutive IDs 2, 3, …; hash only if it did not.
+  let linear := allRangePar n (fun i =>
+    match clsArr[i]?, t.classes[i + 2]? with
+    | some c, some tc => tc == c
+    | _, _ => false) numWorkers
+  if linear then
+    compactWithIds t cert namedClasses (mapRangePar n (fun i => i + 2) numWorkers) #[] true numWorkers
+  else
+    let ids := clsArr.map fun c => t.classId[c]?.getD 0
+    compactWithIds t cert namedClasses ids (outIndex ids t.classes.size) false numWorkers
 
 /-- Certified single-pass parallel $\mathcal{EL}^{++}$ classifier returning
     `CompactELHierarchy` + the underlying verified `InternTable` and `ELCertState`. -/
@@ -2141,136 +2048,11 @@ def classifyParallelELCore (axs : List ELAxiom) (namedClasses : List IRI)
         none
       else if cert.hasSub 0 1 then
         let clsArr := namedClasses.toArray
-        let ids := clsArr.map fun c => t.classId[c]?.getD 1
-        let unsat := Array.ofFn (n := clsArr.size) fun i => i.val
-        some (t, cert, {
-          consistent := false
-          classes := clsArr
-          classIds := ids
-          unsatisfiable := unsat
-          superClasses := #[]
-          equivalences := #[]
-          directParents := #[]
-        })
+        some (t, cert, .inconsistent clsArr (clsArr.map fun c => t.classId[c]?.getD 1))
       else if !checkCanonicalModel t idx cert numWorkers then
         none
       else
-        let clsArr := namedClasses.toArray
-        let n := clsArr.size
-        -- Fast path: `buildInternTable` inserts `seeds` consecutively starting at ID 2.
-        -- Verify in parallel with zero string hashing; fall back to parallel HashMap lookup.
-        let linearIds := allRangePar n (fun i =>
-          match clsArr[i]?, t.classes[i + 2]? with
-          | some c, some tc => tc == c
-          | _, _ => false) numWorkers
-        let ids : Array Nat :=
-          if linearIds then mapRangePar n (fun i => i + 2) numWorkers
-          else clsArr.map fun c => t.classId[c]?.getD 0
-        -- Verify every requested namedClass is cleanly mapped in `t`
-        let idsOk :=
-          if linearIds then true
-          else allRangePar n (fun i =>
-            match clsArr[i]?, ids[i]? with
-            | some c, some cid => cid < t.classes.size && t.classes[cid]? == some c
-            | _, _ => false) numWorkers
-        if !idsOk then none
-        else
-          -- Flat O(1) interned class ID -> index in `clsArr` (zero HashMap, zero hashing).
-          let sentinel := n
-          let idToOutArr : Array Nat :=
-            if linearIds then #[]
-            else Id.run do
-              let mut arr := Array.replicate t.classes.size sentinel
-              for i in [0:n] do
-                let cid := ids[i]!
-                if cid < arr.size && arr[cid]! == sentinel then
-                  arr := arr.set! cid i
-              return arr
-          let mapOutIdx (bCid : Nat) : Option Nat :=
-            if linearIds then
-              if bCid ≥ 2 && bCid < n + 2 then some (bCid - 2) else none
-            else
-              match idToOutArr[bCid]? with
-              | some j => if j < sentinel then some j else none
-              | none => none
-          -- Parallel unsatisfiable class indices
-          let unsatFlags : Array Bool := mapRangePar n (fun i => cert.hasSub ids[i]! 1) numWorkers
-          let unsat : Array Nat := Id.run do
-            let mut out : Array Nat := #[]
-            for i in [0:n] do
-              if unsatFlags[i]! then
-                out := out.push i
-            return out
-          -- Parallel sparse superclasses per class (only O(|S[cid]|) work per class!)
-          let superClasses : Array (Array Nat) := mapRangePar n (fun i =>
-            let cid := ids[i]!
-            if unsatFlags[i]! then #[]
-            else
-              match cert.subKeys[cid]? with
-              | none => #[]
-              | some ks =>
-                ks.foldl (fun sups bCid =>
-                  match mapOutIdx bCid with
-                  | some j => sups.push j
-                  | none => sups) #[]) numWorkers
-          -- Parallel sparse direct parents: O(|S[i]|²) for small sets (≤ 64),
-          -- and O(Σ_{mid ∈ strictSups} |S[mid]|) via a dominated-set pass for large sets
-          -- (avoids 123k² = 15B blowup when a satisfiable class has 100k+ superclasses).
-          let directParents : Array (Array Nat) := mapRangePar n (fun i =>
-            let cid := ids[i]!
-            if unsatFlags[i]! then #[]
-            else
-              let sups := superClasses[i]!
-              let strictSups := sups.filter fun p =>
-                let pCid := ids[p]!
-                !cert.hasSub pCid cid
-              if strictSups.size ≤ 64 then
-                strictSups.filter fun p =>
-                  let pCid := ids[p]!
-                  !strictSups.any fun mid =>
-                    let mCid := ids[mid]!
-                    cert.hasSub mCid pCid && !cert.hasSub pCid mCid
-              else
-                let dominated : Std.HashSet Nat := Id.run do
-                  let mut dom : Std.HashSet Nat := {}
-                  for mid in strictSups do
-                    let mCid := ids[mid]!
-                    match cert.subKeys[mCid]? with
-                    | none => pure ()
-                    | some mSups =>
-                      for bCid in mSups do
-                        if bCid != mCid && !dom.contains bCid && !cert.hasSub bCid mCid then
-                          dom := dom.insert bCid
-                  return dom
-                strictSups.filter fun p => !dominated.contains ids[p]!) numWorkers
-          -- Parallel sparse equivalence classes: each satisfiable class computes its own
-          -- mutual-subsumption group only if it is the minimum index in that group.
-          let eqGroupsPar : Array (Option (Array Nat)) := mapRangePar n (fun i =>
-            if unsatFlags[i]! then none
-            else
-              let cid := ids[i]!
-              let sups := superClasses[i]!
-              let isMin := !sups.any fun j =>
-                j < i && cert.hasSub ids[j]! cid
-              if !isMin then none
-              else
-                let grp := sups.filter fun j => cert.hasSub ids[j]! cid
-                if grp.isEmpty then none else some grp) numWorkers
-          let equivalences : Array (Array Nat) := Id.run do
-            let mut groups : Array (Array Nat) := Array.mkEmpty n
-            for g in eqGroupsPar do
-              if let some grp := g then
-                groups := groups.push grp
-            return groups
-          some (t, cert, {
-            consistent := true
-            classes := clsArr
-            classIds := ids
-            unsatisfiable := unsat
-            superClasses
-            equivalences
-            directParents
-          })
+        (compactOfCert t cert namedClasses numWorkers).map fun h => (t, cert, h)
 
 /-- Certified parallel $\mathcal{EL}^{++}$ classifier returning `CompactELHierarchy`. -/
 def classifyParallelEL (axs : List ELAxiom) (namedClasses : List IRI)
@@ -2286,12 +2068,235 @@ def ELCertState.decidesSub (t : InternTable) (cert : ELCertState) (a b : IRI) : 
     else some (cert.hasSub ia ib)
   | _, _ => none
 
-/-- Headline soundness & completeness theorem for `classifyParallelELCore` over
-    **arbitrary `DatatypeMap`** (including `realDatatypeMap`):
-    - If `consistent = false`, `elOntology axs` is unsatisfiable.
-    - If `consistent = true`, `elOntology axs` is satisfiable, AND for EVERY
-      `a, b ∈ namedClasses`, `cert.decidesSub t a b` is `some true` iff
-      `elOntology axs ⊨ SubClassOf(a, b)` and `some false` iff not entailed. -/
+/-- `cert` decides unsatisfiability and subsumption of all interned classes of `axs`. -/
+structure CertExact (dm : DatatypeMap) (axs : List ELAxiom) (t : InternTable)
+    (cert : ELCertState) : Prop where
+  sat : Satisfiable dm (elOntology axs)
+  id_of_get : ∀ {ic : Nat} {c : IRI}, t.classes[ic]? = some c → t.classId[c]? = some ic
+  unsat : ∀ {ic : Nat} {c : IRI}, t.classes[ic]? = some c →
+    (cert.hasSub ic 1 = true ↔ Entails dm (elOntology axs) [.subClassOf (.named c) (.named nothing)])
+  sub : ∀ {ia ib : Nat} {a b : IRI}, t.classes[ia]? = some a → t.classes[ib]? = some b →
+    cert.hasSub ia 1 = false →
+    (cert.hasSub ia ib = true ↔ Entails dm (elOntology axs) [.subClassOf (.named a) (.named b)])
+
+private theorem certExact_of_checks {dm : DatatypeMap} {axs : List ELAxiom} {t : InternTable}
+    {intAxs : Array IntELAxiom} {idx : ELRuleIndex} {cert : ELCertState} {nw : Nat}
+    (hv : InternValid t axs.toArray intAxs) (hri : checkRuleIndex intAxs idx nw = true)
+    (hcs : checkCertSound intAxs cert nw = true)
+    (hcm : checkCanonicalModel t idx cert nw = true) : CertExact dm axs t cert := by
+  have horig : axs.toArray.toList = axs := by simp
+  have hncEq : cert.numClasses = t.classes.size := by
+    unfold checkCanonicalModel at hcm
+    dsimp only at hcm
+    simp only [Bool.and_eq_true, beq_iff_eq] at hcm
+    exact hcm.1.1.1.1.1
+  have hname : ∀ {ic : Nat} {c : IRI}, t.classes[ic]? = some c →
+      ic < t.classes.size ∧ t.clsName ic = c := fun {ic c} h =>
+    ⟨(Array.getElem?_eq_some_iff.mp h).1, by simp [InternTable.clsName, h]⟩
+  have hlive : ∀ {ic}, ic < t.classes.size → cert.hasSub ic 1 = false → cert.isLive ic = true :=
+    fun h hs => by simp [ELCertState.isLive, hncEq, h, hs]
+  obtain ⟨hlive0, hsat0, _⟩ := checkCanonicalModel_sound (dm := dm) hv hri hcm
+  refine ⟨?_, fun {ic c} h => ?_, fun {ic c} h => ?_, fun {ia ib a b} ha hb hbot => ?_⟩
+  · have := satisfies_models hsat0
+    rw [horig] at this
+    exact ⟨_, this⟩
+  · obtain ⟨hlt, rfl⟩ := hname h
+    exact hv.clsInv ic hlt
+  · obtain ⟨hlt, rfl⟩ := hname h
+    constructor
+    · intro hs
+      have he := checkCertSound_entails_sub (dm := dm) hv hcs hs
+      rwa [horig, hv.clsName_one] at he
+    · intro hent
+      cases hs : cert.hasSub ic 1 with
+      | true => rfl
+      | false =>
+        have hcnt := checkCanonicalModel_counter_sub (dm := dm) hv hri hcm (hlive hlt hs)
+          (Nat.lt_of_lt_of_le (by decide : 1 < 2) hv.nc_ge) hs
+        rw [horig, hv.clsName_one] at hcnt
+        exact absurd hent hcnt
+  · obtain ⟨hla, rfl⟩ := hname ha
+    obtain ⟨hlb, rfl⟩ := hname hb
+    constructor
+    · intro hs
+      have he := checkCertSound_entails_sub (dm := dm) hv hcs hs
+      rwa [horig] at he
+    · intro hent
+      cases hs : cert.hasSub ia ib with
+      | true => rfl
+      | false =>
+        have hcnt := checkCanonicalModel_counter_sub (dm := dm) hv hri hcm (hlive hla hbot) hlb hs
+        rw [horig] at hcnt
+        exact absurd hent hcnt
+
+private theorem checkSubKeys_spec {cert : ELCertState} {nw : Nat}
+    (h : checkSubKeys cert nw = true) (x : Nat) :
+    (cert.subKeys.getD x #[]).toList.Nodup ∧
+      ∀ b, b ∈ (cert.subKeys.getD x #[]).toList ↔ cert.hasSub x b = true := by
+  by_cases hx : x < cert.subKeys.size
+  · have hk := (allRangePar_iff _ _ _).mp h x hx
+    dsimp only at hk
+    rw [allRangeSeq_iff] at hk
+    unfold ELCertState.hasSub
+    rw [Array.getElem?_eq_getElem hx]
+    rw [show cert.subKeys.getD x #[] = cert.subKeys[x] by simp [Array.getD, hx]] at hk ⊢
+    generalize cert.subKeys[x] = ks at hk ⊢
+    have hk' : ∀ i (hi : i < ks.size), arrBinSearchNat ks ks[i] = some i := fun i hi => by
+      have := hk i (Nat.zero_le _) hi
+      rw [show ks.getD i 0 = ks[i] by simp [Array.getD, hi]] at this
+      exact eq_of_beq this
+    constructor
+    · rw [List.nodup_iff_pairwise_ne, List.pairwise_iff_getElem]
+      intro i j hi hj hij heq
+      simp only [Array.length_toList] at hi hj
+      simp only [Array.getElem_toList] at heq
+      have h1 := hk' i hi
+      rw [heq, hk' j hj] at h1
+      cases h1
+      exact Nat.lt_irrefl _ hij
+    · intro b
+      constructor
+      · intro hb
+        obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp hb)
+        simp [hk' i hi]
+      · intro hb
+        obtain ⟨pos, hp⟩ := Option.isSome_iff_exists.mp hb
+        exact Array.mem_toList_iff.mpr (Array.mem_of_getElem? (arrBinSearchNat_sound hp))
+  · unfold ELCertState.hasSub
+    rw [Array.getElem?_eq_none (Nat.le_of_not_lt hx)]
+    simp [Array.getD, hx]
+
+/-- `h` is the exact hierarchy of `axs`, and `h.classIds` are interned IDs of its classes. -/
+structure CompactOf (dm : DatatypeMap) (axs : List ELAxiom) (t : InternTable)
+    (NC : List IRI) (h : CompactELHierarchy) : Prop where
+  consistent : h.consistent = true
+  correct : CompactCorrect dm (elOntology axs) NC h
+  ids : ∀ i, i < NC.length → t.classes[h.classIds.getD i 0]? = some (NC.getD i thing)
+
+private theorem compactWithIds_correct {dm : DatatypeMap} {axs : List ELAxiom} {t : InternTable}
+    {cert : ELCertState} {NC : List IRI} {ids index : Array Nat} {linear : Bool} {nw : Nat}
+    {h : CompactELHierarchy} (hc : CertExact dm axs t cert)
+    (hh : compactWithIds t cert NC ids index linear nw = some h) : CompactOf dm axs t NC h := by
+  unfold compactWithIds at hh
+  dsimp only at hh
+  split at hh; · cases hh
+  rename_i hids
+  split at hh; · cases hh
+  rename_i hkeys
+  simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true, beq_iff_eq,
+    allRangePar_iff] at hids hkeys
+  obtain ⟨hsz, hids⟩ := hids
+  have hsz : ids.size = NC.length := by simpa using hsz
+  simp only [Option.some.injEq] at hh
+  have hkeys := checkSubKeys_spec hkeys
+  have hid : ∀ i, i < NC.length → t.classes[ids.getD i 0]? = some (NC.getD i thing) ∧
+      outOf ids index linear (ids.getD i 0) = some i := by
+    intro i hi
+    have := hids i (by simpa using hi)
+    rw [List.getElem?_toArray, List.getElem?_eq_getElem hi] at this
+    cases hx : ids[i]? with
+    | none => rw [hx] at this; cases this
+    | some cid =>
+      rw [hx] at this
+      simp only [Bool.and_eq_true, beq_iff_eq] at this
+      rw [Array.getD_eq_getD_getElem?, hx, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
+      exact this
+  have hout : ∀ b j, outOf ids index linear b = some j → ids[j]? = some b := by
+    intro b j hb
+    unfold outOf at hb
+    dsimp only at hb
+    generalize (if linear = true then b - 2 else index.getD b ids.size) = k at hb
+    split at hb
+    · rename_i hk; cases hb; exact eq_of_beq hk
+    · cases hb
+  have hbot : ∀ i, i < NC.length → (cert.hasSub (ids.getD i 0) 1 = true ↔
+      UnsatAt dm (elOntology axs) NC i) := fun i hi => hc.unsat (hid i hi).1
+  have hsub : ∀ i j, i < NC.length → j < NC.length → ¬ UnsatAt dm (elOntology axs) NC i →
+      (cert.hasSub (ids.getD i 0) (ids.getD j 0) = true ↔ SubAt dm (elOntology axs) NC i j) :=
+    fun i j hi hj hu => hc.sub (hid i hi).1 (hid j hj).1
+      (Bool.eq_false_iff.mpr fun h => hu ((hbot i hi).mp h))
+  have hNC : NC.Nodup := by
+    rw [List.nodup_iff_pairwise_ne, List.pairwise_iff_getElem]
+    intro i j hi hj hij heq
+    have h1 := hc.id_of_get (hid i hi).1
+    have h2 := hc.id_of_get (hid j hj).1
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi] at h1
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj] at h2
+    simp only [Option.getD_some] at h1 h2
+    rw [heq, h2] at h1
+    have h3 := (hid i hi).2
+    rw [← Option.some.inj h1, (hid j hj).2] at h3
+    cases h3
+    exact Nat.lt_irrefl _ hij
+  subst hh
+  refine ⟨rfl, taxonomyOf_correct hc.sat hNC hbot ?_ ?_ hsub, fun i hi => (hid i hi).1⟩
+  · intro i hi hu j
+    rw [Array.toList_filterMap, List.mem_filterMap]
+    constructor
+    · rintro ⟨b, hb, hj⟩
+      have hb := ((hkeys _).2 b).mp hb
+      have hjb := hout b j hj
+      have hjn : j < NC.length := hsz ▸ (Array.getElem?_eq_some_iff.mp hjb).1
+      refine ⟨hjn, (hsub i j hi hjn hu).mp ?_⟩
+      rwa [Array.getD_eq_getD_getElem? (i := j), hjb]
+    · rintro ⟨hj, he⟩
+      exact ⟨_, ((hkeys _).2 _).mpr ((hsub i j hi hj hu).mpr he), (hid j hj).2⟩
+  · intro i _ _
+    rw [Array.toList_filterMap, List.Nodup, List.pairwise_filterMap]
+    refine (hkeys _).1.imp fun {b b'} hne j hj j' hj' heq => ?_
+    subst heq
+    have h1 := hout b j hj
+    rw [hout b' j hj'] at h1
+    exact hne (Option.some.inj h1).symm
+
+private theorem compactOfCert_correct {dm : DatatypeMap} {axs : List ELAxiom} {t : InternTable}
+    {cert : ELCertState} {NC : List IRI} {nw : Nat} {h : CompactELHierarchy}
+    (hc : CertExact dm axs t cert) (hh : compactOfCert t cert NC nw = some h) :
+    CompactOf dm axs t NC h := by
+  unfold compactOfCert at hh
+  dsimp only at hh
+  split at hh <;> exact compactWithIds_correct hc hh
+
+/-- **`classifyParallelELCore` is sound and complete** over every datatype map: the compact
+    hierarchy is exact for `axs`, and when it is consistent the certificate decides every
+    interned class. -/
+theorem classifyParallelELCore_correct {dm : DatatypeMap}
+    {axs : List ELAxiom} {namedClasses : List IRI} {numWorkers : Nat}
+    {t : InternTable} {cert : ELCertState} {h : CompactELHierarchy}
+    (hcls : classifyParallelELCore axs namedClasses numWorkers = some (t, cert, h)) :
+    CompactCorrect dm (elOntology axs) namedClasses h ∧
+    (h.consistent = true → CertExact dm axs t cert ∧ CompactOf dm axs t namedClasses h) := by
+  unfold classifyParallelELCore at hcls
+  dsimp only at hcls
+  generalize buildInternTable axs.toArray namedClasses = pair at hcls
+  obtain ⟨t0, intAxs⟩ := pair
+  dsimp only at hcls
+  split at hcls; · cases hcls
+  rename_i hci
+  split at hcls; · cases hcls
+  rename_i hri
+  split at hcls; · cases hcls
+  rename_i hcs
+  simp only [Bool.not_eq_true', Bool.not_eq_false] at hci hri hcs
+  have hv := checkInternTable_valid hci
+  split at hcls
+  · rename_i hbot
+    simp only [Option.some.injEq, Prod.mk.injEq] at hcls
+    obtain ⟨rfl, rfl, rfl⟩ := hcls
+    have hinc := checkCertSound_inconsistent (dm := dm) hv hcs hbot
+    rw [show axs.toArray.toList = axs by simp] at hinc
+    exact ⟨.inconsistent hinc, fun hc => by cases hc⟩
+  · split at hcls; · cases hcls
+    rename_i hcm
+    simp only [Bool.not_eq_true', Bool.not_eq_false] at hcm
+    obtain ⟨h', hh, heq⟩ := Option.map_eq_some_iff.mp hcls
+    simp only [Prod.mk.injEq] at heq
+    obtain ⟨rfl, rfl, rfl⟩ := heq
+    have hx := certExact_of_checks (dm := dm) hv hri hcs hcm
+    have ho := compactOfCert_correct hx hh
+    exact ⟨ho.correct, fun _ => ⟨hx, ho⟩⟩
+
+/-- The same as the decision `cert.decidesSub` makes for every pair of named classes. -/
 theorem classifyParallelELCore_sound_complete {dm : DatatypeMap}
     {axs : List ELAxiom} {namedClasses : List IRI} {numWorkers : Nat}
     {t : InternTable} {cert : ELCertState} {h : CompactELHierarchy}
@@ -2306,189 +2311,24 @@ theorem classifyParallelELCore_sound_complete {dm : DatatypeMap}
       (∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
         ∃ bRes, cert.decidesSub t a b = some bRes ∧
           (bRes = true ↔ Entails dm (elOntology axs) [.subClassOf (.named a) (.named b)]))) := by
-  unfold classifyParallelELCore at hcls
-  dsimp only at hcls
-  let origAxs := axs.toArray
-  have horig : origAxs.toList = axs := by simp [origAxs]
-  let pair := buildInternTable origAxs namedClasses
-  let t0 := pair.1
-  let intAxs := pair.2
-  cases hci : checkInternTable t0 origAxs intAxs numWorkers with
-  | false =>
-    change (if !checkInternTable t0 origAxs intAxs numWorkers then none else _) = _ at hcls
-    rw [hci] at hcls; simp at hcls
-  | true =>
-    change (if !checkInternTable t0 origAxs intAxs numWorkers then none else _) = _ at hcls
-    rw [hci] at hcls
-    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-    have hv := checkInternTable_valid hci
-    let idx := buildRuleIndex t0.classes.size t0.roles.size intAxs
-    cases hri : checkRuleIndex intAxs idx numWorkers with
-    | false =>
-      change (if !checkRuleIndex intAxs idx numWorkers then none else _) = _ at hcls
-      rw [hri] at hcls; simp at hcls
-    | true =>
-      change (if !checkRuleIndex intAxs idx numWorkers then none else _) = _ at hcls
-      rw [hri] at hcls
-      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-      let cert0 := saturateParallelEL idx numWorkers
-      cases hcs : checkCertSound intAxs cert0 numWorkers with
-      | false =>
-        change (if !checkCertSound intAxs cert0 numWorkers then none else _) = _ at hcls
-        rw [hcs] at hcls; simp at hcls
-      | true =>
-        change (if !checkCertSound intAxs cert0 numWorkers then none else _) = _ at hcls
-        rw [hcs] at hcls
-        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-        cases hbot : cert0.hasSub 0 1 with
-        | true =>
-          change (if cert0.hasSub 0 1 then _ else _) = _ at hcls
-          rw [hbot] at hcls
-          simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hcls
-          obtain ⟨rfl, rfl, rfl⟩ := hcls
-          refine ⟨fun _ => ?_, (fun hc => by cases hc)⟩
-          rw [← horig]
-          exact checkCertSound_inconsistent hv hcs hbot
-        | false =>
-          change (if cert0.hasSub 0 1 then _ else _) = _ at hcls
-          rw [hbot] at hcls
-          simp only [Bool.false_eq_true, ↓reduceIte] at hcls
-          cases hcm : checkCanonicalModel t0 idx cert0 numWorkers with
-          | false =>
-            change (if !checkCanonicalModel t0 idx cert0 numWorkers then none else _) = _ at hcls
-            rw [hcm] at hcls; simp at hcls
-          | true =>
-            change (if !checkCanonicalModel t0 idx cert0 numWorkers then none else _) = _ at hcls
-            rw [hcm] at hcls
-            simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-            let clsArr := namedClasses.toArray
-            have hncEq : cert0.numClasses = t0.classes.size := by
-              unfold checkCanonicalModel at hcm
-              dsimp only at hcm
-              simp only [Bool.and_eq_true, beq_iff_eq] at hcm
-              exact hcm.1.1.1.1.1
-            have hunsatIff : ∀ ic, ic < t0.classes.size →
-                (cert0.hasSub ic 1 = true ↔
-                  Entails dm (elOntology axs) [.subClassOf (.named (t0.clsName ic)) (.named nothing)]) := by
-              intro ic hic
-              constructor
-              · intro hs
-                have he := checkCertSound_entails_sub (dm := dm) hv hcs hs
-                rwa [horig, hv.clsName_one] at he
-              · intro hent
-                cases hs : cert0.hasSub ic 1 with
-                | true => rfl
-                | false =>
-                  have hlive : cert0.isLive ic = true := by
-                    simp [ELCertState.isLive, hncEq, hic, hs]
-                  have hcnt := checkCanonicalModel_counter_sub (dm := dm) hv hri hcm
-                    hlive (Nat.lt_of_lt_of_le (by decide : 1 < 2) hv.nc_ge) hs
-                  rw [horig, hv.clsName_one] at hcnt
-                  exact absurd hent hcnt
-            have hres : t = t0 ∧ cert = cert0 ∧ h.consistent = true ∧
-                ∀ c ∈ namedClasses,
-                  ∃ ic, ic < t0.classes.size ∧ t0.clsName ic = c ∧ t0.classId[c]? = some ic := by
-              cases hlin : allRangePar clsArr.size (fun i =>
-                match clsArr[i]?, t0.classes[i + 2]? with
-                | some c, some tc => tc == c
-                | _, _ => false) numWorkers with
-              | true =>
-                rw [hlin] at hcls
-                simp only [↓reduceIte, Bool.not_true, Bool.false_eq_true,
-                  Option.some.injEq, Prod.mk.injEq] at hcls
-                obtain ⟨rfl, rfl, rfl⟩ := hcls
-                simp only [allRangePar_iff] at hlin
-                refine ⟨rfl, rfl, rfl, fun c hc => ?_⟩
-                have hcArr : c ∈ clsArr := Array.mem_toList_iff.mp (by simpa [clsArr] using hc)
-                obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hcArr
-                have hli := hlin i hi
-                rw [Array.getElem?_eq_getElem hi] at hli
-                cases htc : t0.classes[i + 2]? with
-                | none => rw [htc] at hli; cases hli
-                | some tc =>
-                  rw [htc] at hli
-                  have heq : tc = clsArr[i] := eq_of_beq hli
-                  subst heq
-                  have hlt : i + 2 < t0.classes.size := by
-                    cases Array.getElem?_eq_some_iff.mp htc with
-                    | intro h _ => exact h
-                  refine ⟨i + 2, hlt, ?_, ?_⟩
-                  · simp [InternTable.clsName, htc]
-                  · have hinv := hv.clsInv (i + 2) hlt
-                    simpa [InternTable.clsName, htc] using hinv
-              | false =>
-                let ids := clsArr.map fun c => t0.classId[c]?.getD 0
-                rw [hlin] at hcls
-                simp only [Bool.false_eq_true, ↓reduceIte] at hcls
-                cases hok : allRangePar clsArr.size (fun i =>
-                  match clsArr[i]?, ids[i]? with
-                  | some c, some cid => cid < t0.classes.size && t0.classes[cid]? == some c
-                  | _, _ => false) numWorkers with
-                | false =>
-                  rw [hok] at hcls; simp at hcls
-                | true =>
-                  rw [hok] at hcls
-                  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-                    Option.some.injEq, Prod.mk.injEq] at hcls
-                  obtain ⟨rfl, rfl, rfl⟩ := hcls
-                  simp only [allRangePar_iff] at hok
-                  refine ⟨rfl, rfl, rfl, fun c hc => ?_⟩
-                  have hcArr : c ∈ clsArr := Array.mem_toList_iff.mp (by simpa [clsArr] using hc)
-                  obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hcArr
-                  have hoki := hok i hi
-                  have hiIds : i < ids.size := by simp [ids, hi]
-                  rw [Array.getElem?_eq_getElem hi, Array.getElem?_eq_getElem hiIds] at hoki
-                  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hoki
-                  obtain ⟨hcidLt, hgetC⟩ := hoki
-                  refine ⟨ids[i], hcidLt, ?_, ?_⟩
-                  · simp [InternTable.clsName, hgetC]
-                  · have hinv := hv.clsInv ids[i] hcidLt
-                    simpa [InternTable.clsName, hgetC] using hinv
-            obtain ⟨rfl, rfl, hhc, hmemInfo⟩ := hres
-            obtain ⟨hlive0, hsat0, _⟩ := checkCanonicalModel_sound (dm := dm) hv hri hcm
-            refine ⟨(fun hc => by rw [hhc] at hc; cases hc), fun _ => ⟨?_, ?_, ?_⟩⟩
-            · rw [← horig]
-              exact ⟨canonicalInterpretation dm t0 cert0 hlive0, satisfies_models hsat0⟩
-            · intro c hc
-              obtain ⟨ic, hic, hname, hid⟩ := hmemInfo c hc
-              refine ⟨ic, hic, hname, hid, ?_⟩
-              rw [← hname]
-              exact hunsatIff ic hic
-            · intro a ha b hb
-              obtain ⟨ia, hia, hna, hida⟩ := hmemInfo a ha
-              obtain ⟨ib, hib, hnb, hidb⟩ := hmemInfo b hb
-              cases hbotA : cert0.hasSub ia 1 with
-              | true =>
-                refine ⟨true, ?_, ?_⟩
-                · change cert0.decidesSub t0 a b = some true
-                  simp [ELCertState.decidesSub, hida, hidb, hbotA]
-                simp only [true_iff]
-                have hEntBot := (hunsatIff ia hia).mp hbotA
-                rw [hna] at hEntBot
-                intro i hmod
-                obtain ⟨assign, hs⟩ := hEntBot i hmod
-                have h0 := hs _ (List.mem_singleton.mpr rfl)
-                refine ⟨assign, fun q hq => ?_⟩
-                rcases List.mem_singleton.mp hq with rfl
-                exact fun x hx => absurd (h0 x hx) ((i.withAnonymous assign).nothingExt x)
-              | false =>
-                refine ⟨cert0.hasSub ia ib, ?_, ?_⟩
-                · change cert0.decidesSub t0 a b = some (cert0.hasSub ia ib)
-                  simp [ELCertState.decidesSub, hida, hidb, hbotA]
-                constructor
-                · intro hs
-                  have he := checkCertSound_entails_sub (dm := dm) hv hcs hs
-                  rwa [horig, hna, hnb] at he
-                · intro hent
-                  cases hs : cert0.hasSub ia ib with
-                  | true => rfl
-                  | false =>
-                    have hliveA : cert0.isLive ia = true := by
-                      simp [ELCertState.isLive, hncEq, hia, hbotA]
-                    have hcnt := checkCanonicalModel_counter_sub (dm := dm) hv hri hcm
-                      hliveA hib hs
-                    rw [horig, hna, hnb] at hcnt
-                    exact absurd hent hcnt
+  obtain ⟨hcorr, hcons⟩ := classifyParallelELCore_correct (dm := dm) hcls
+  refine ⟨fun h0 => (hcorr.2.1 h0).1, fun h1 => ?_⟩
+  obtain ⟨hx, ho⟩ := hcons h1
+  have hget : ∀ c ∈ namedClasses, ∃ ic : Nat, t.classes[ic]? = some c := fun c hc => by
+    obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hc
+    refine ⟨_, (ho.ids i hi).trans ?_⟩
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]; rfl
+  refine ⟨hx.sat, fun c hc => ?_, fun a ha b hb => ?_⟩
+  · obtain ⟨ic, h⟩ := hget c hc
+    exact ⟨ic, (Array.getElem?_eq_some_iff.mp h).1, by simp [InternTable.clsName, h],
+      hx.id_of_get h, hx.unsat h⟩
+  · obtain ⟨ia, ha⟩ := hget a ha
+    obtain ⟨ib, hb⟩ := hget b hb
+    unfold ELCertState.decidesSub
+    rw [hx.id_of_get ha, hx.id_of_get hb]
+    cases hs : cert.hasSub ia 1 with
+    | true => exact ⟨true, by simp [hs], by simpa using entails_sub_of_unsat b ((hx.unsat ha).mp hs)⟩
+    | false => exact ⟨cert.hasSub ia ib, by simp [hs], hx.sub ha hb hs⟩
 
 /-! ### 8. Backwards-Compatible `ClassHierarchy` Adapter (Sparse, Verified) -/
 
@@ -2852,6 +2692,7 @@ theorem classifyParallelELToHierarchy_sound_complete {dm : DatatypeMap}
 #print axioms checkCertSound_inconsistent
 #print axioms checkCanonicalModel_sound
 #print axioms checkCanonicalModel_counter_sub
+#print axioms classifyParallelELCore_correct
 #print axioms classifyParallelELCore_sound_complete
 #print axioms classifyParallelELToHierarchy_sound_complete
 

@@ -442,6 +442,17 @@ theorem ofSig_subset (σ : Sig) : (ofSig σ).toSig.Subset σ := by
       simp [ModuleSig.empty, toSig, Sig.hasCls, Sig.hasObj, Sig.hasData] at hx
   exact insertSig_subset_of hempty (Sig.Subset.refl σ)
 
+theorem subset_ofSig (σ : Sig) : σ.Subset (ofSig σ).toSig := by
+  refine ⟨?_, ?_, ?_⟩ <;> intro x hx <;>
+    simp only [Sig.hasCls, Sig.hasObj, Sig.hasData, List.contains_iff_mem] at hx <;>
+    simp [toSig, ofSig, Sig.hasCls, Sig.hasObj, Sig.hasData, mem_foldl_insert, hx]
+
+theorem ofSig_cls_contains (σ : Sig) (c : IRI) : (ofSig σ).cls.contains c = σ.hasCls c := by
+  have h : (ofSig σ).hasCls c = σ.hasCls c := by
+    rw [hasCls_eq]
+    exact Bool.eq_iff_iff.mpr ⟨(ofSig_subset σ).1 c, (subset_ofSig σ).1 c⟩
+  exact h
+
 end ModuleSig
 
 /-! ### 3. O(1)-Per-Symbol Syntactic ⊥-Locality Check on `ModuleSig` -/

@@ -1025,6 +1025,51 @@ private def jsonStrContains (j : Json) (key sub : String) : Bool :=
   let (code, j, _) := OFNQuery.runMaterializeDocument "tab" swrltabDoc [] false .ofn {} 2 {} .boundedSuccessor
   code == 2 && jsonStrContains j "reason" "needs the swrltab SWRL profile"
 
+/-! ### `lean_verified` follows the hypotheses of the theorems -/
+
+private def labelDoc (range rule : String) : String := s!"
+Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex.org/o>
+  Declaration(Class(:A)) Declaration(Class(:B)) Declaration(DataProperty(:d))
+  Declaration(NamedIndividual(:i)) Declaration(NamedIndividual(:j))
+  SubClassOf(:A DataSomeValuesFrom(:d {range}))
+  ClassAssertion(:A :i)
+  {rule}
+)"
+
+private def labelRule : String :=
+  "DLSafeRule(Body(ClassAtom(:A Variable(:x))) Head(ClassAtom(:B Variable(:x))))"
+
+private def isVerified (j : Json) : Option Bool := (j.getObjValAs? Bool "lean_verified").toOption
+
+private def classifyLabel (range rule : String) (summary : Bool := false) : Option Bool :=
+  let (code, j) := OFNQuery.runClassifyDocument "label" (labelDoc range rule) [] false 2 summary
+  if code == 0 then isVerified j else none
+
+private def requestLabel (range rule : String) (query : List String) : Option Bool :=
+  let (code, j) := OFNQuery.run (Json.arr (#[toJson OFNQuery.requestFormat, toJson "label",
+    toJson (labelDoc range rule)] ++ (query.map toJson).toArray))
+  if code == 0 then isVerified j else none
+
+-- Rules with `owl:real`: outside every theorem about rules, so answered but not verified.
+#guard classifyLabel "owl:real" labelRule == some false
+#guard requestLabel "owl:real" labelRule [] == some false
+#guard requestLabel "owl:real" labelRule ["ClassAssertion(:B :i)"] == some false
+-- Rules on a real-free ontology, and `owl:real` without rules: proved.
+#guard classifyLabel "xsd:integer" labelRule == some true
+#guard requestLabel "xsd:integer" labelRule [] == some true
+#guard requestLabel "xsd:integer" labelRule ["ClassAssertion(:B :i)"] == some true
+#guard classifyLabel "owl:real" "" == some true
+
+private def elLabelDoc : String :=
+  "Prefix(:=<http://ex.org/>) Ontology(<http://ex.org/o> SubClassOf(:A :B) SubClassOf(:B :C))"
+
+-- Both the compact summary and the full classification are proved.
+#guard isVerified (OFNQuery.runClassifyDocument "el" elLabelDoc [] false 2 true).2 == some true
+#guard isVerified (OFNQuery.runClassifyDocument "el" elLabelDoc [] false 2 false).2 == some true
+
 /-! ### C.1 Symbolic Data Variables in SWRL Rules (Data-Value CEGAR + Tier-2 Roll-Up) -/
 
 private def c1CheckEntailed (id ofn q : String) : Bool :=

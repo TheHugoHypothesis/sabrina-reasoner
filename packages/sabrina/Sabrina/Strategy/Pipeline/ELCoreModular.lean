@@ -521,8 +521,8 @@ theorem univObjProp_erasure_exact {dm : DatatypeMap} {o oKeep oDrop : Ontology}
     exact hent i ⟨assign, fun ax hax => hs ax (hsub ax hax)⟩
 
 /-- Untrusted heuristic to find object properties `S` that can be safely erased from `oNonEL`
-    via `univObjProp_erasure_exact`, then certified by `oKeep.all (objPropMonotoneAxiom S)`. -/
-private def erasePositiveObjProps (oEL oNonEL : Ontology) : Ontology := Id.run do
+    via `univObjProp_erasure_exact` (empty when there are none). -/
+private def erasableObjProps (oEL oNonEL : Ontology) : Std.HashSet IRI := Id.run do
   let mut cand : Std.HashSet IRI := {}
   for ax in oNonEL do
     match ax with
@@ -536,7 +536,7 @@ private def erasePositiveObjProps (oEL oNonEL : Ontology) : Ontology := Id.run d
       if rp != bottomObjectProperty && rq != bottomObjectProperty then
         cand := (cand.insert rp).insert rq
     | _ => pure ()
-  if cand.isEmpty then return oNonEL
+  if cand.isEmpty then return {}
   -- Close cand upward under SubObjectPropertyOf(p, q) and EquivalentObjectProperties
   let mut changed := true
   while changed do
@@ -582,14 +582,52 @@ private def erasePositiveObjProps (oEL oNonEL : Ontology) : Ontology := Id.run d
     for r in S do
       if !bad.contains r then nextS := nextS.insert r
     S := nextS
-    if S.isEmpty then return oNonEL
-  let oNonEL' := oNonEL.filter (!isUnivSatisfiedAxiom S ·)
-  if oNonEL'.length == oNonEL.length then return oNonEL
-  -- Certify soundness: every kept axiom must satisfy objPropMonotoneAxiom S
-  if oEL.all (objPropMonotoneAxiom S) && oNonEL'.all (objPropMonotoneAxiom S) then
-    return oNonEL'
+    if S.isEmpty then return {}
+  return S
+
+/-- Drop the non-EL axioms that hold once the erasable properties are universal, if every kept
+    axiom is certified monotone in them. -/
+def erasePositiveObjProps (oEL oNonEL : Ontology) : Ontology :=
+  let S := erasableObjProps oEL oNonEL
+  if S.isEmpty then oNonEL
   else
-    return oNonEL
+    let kept := oNonEL.filter (!isUnivSatisfiedAxiom S ·)
+    if oEL.all (objPropMonotoneAxiom S) && kept.all (objPropMonotoneAxiom S) then kept else oNonEL
+
+/-- Erasure changes neither consistency nor any named subsumption. -/
+theorem erasePositiveObjProps_exact {dm : DatatypeMap} {o oEL oNonEL : Ontology}
+    (ho : ∀ a, a ∈ o ↔ a ∈ oEL ∨ a ∈ oNonEL) :
+    (Satisfiable dm o ↔ Satisfiable dm (oEL ++ erasePositiveObjProps oEL oNonEL)) ∧
+    (∀ a b : IRI, Entails dm o [.subClassOf (.named a) (.named b)] ↔
+      Entails dm (oEL ++ erasePositiveObjProps oEL oNonEL) [.subClassOf (.named a) (.named b)]) := by
+  have same : (Satisfiable dm o ↔ Satisfiable dm (oEL ++ oNonEL)) ∧
+      (∀ a b : IRI, Entails dm o [.subClassOf (.named a) (.named b)] ↔
+        Entails dm (oEL ++ oNonEL) [.subClassOf (.named a) (.named b)]) := by
+    have hm : ∀ i : Interpretation dm, models i o ↔ models i (oEL ++ oNonEL) := fun i =>
+      exists_congr fun s => forall_congr' fun a => by rw [ho a, List.mem_append]
+    exact ⟨exists_congr hm, fun a b => forall_congr' fun i => by rw [hm i]⟩
+  unfold erasePositiveObjProps
+  dsimp only
+  generalize erasableObjProps oEL oNonEL = S
+  split
+  · exact same
+  · split
+    · rename_i hc
+      simp only [Bool.and_eq_true, List.all_eq_true] at hc
+      refine univObjProp_erasure_exact (S := S) (oDrop := oNonEL.filter (isUnivSatisfiedAxiom S ·))
+        (fun a ha => ?_) (fun a ha => ?_) (fun a ha => ?_) (fun a ha => (List.mem_filter.mp ha).2)
+      · rcases (ho a).mp ha with h | h
+        · exact .inl (List.mem_append_left _ h)
+        · cases hs : isUnivSatisfiedAxiom S a with
+          | true => exact .inr (List.mem_filter.mpr ⟨h, hs⟩)
+          | false => exact .inl (List.mem_append_right _ (List.mem_filter.mpr ⟨h, by simp [hs]⟩))
+      · rcases List.mem_append.mp ha with h | h
+        · exact (ho a).mpr (.inl h)
+        · exact (ho a).mpr (.inr (List.mem_filter.mp h).1)
+      · rcases List.mem_append.mp ha with h | h
+        · exact hc.1 a h
+        · exact hc.2 a h
+    · exact same
 
 /-- Untrusted fast heuristic: compute the set of classes that may reach any non-EL axiom
     upward through class inclusions / equivalences / disjointness in `oEL`.
@@ -824,6 +862,281 @@ theorem resModule_sub_iff {dm : DatatypeMap} {o mRes : Ontology} {seed σRes : S
       intro x hx
       exact False.elim (i.nothingExt x (h _ (List.mem_singleton.mpr rfl) x hx))
 
+/-! ### The residual side of the merge -/
+
+/-- Class name -> index in `NC`. -/
+def nameIndex (NC : List IRI) : Std.HashMap IRI Nat :=
+  NC.zipIdx.foldl (fun m (c, i) => m.insert c i) {}
+
+/-- For each class, the indices of its superclasses in a list of subsumption pairs. -/
+def supIndex (idx : Std.HashMap IRI Nat) (subs : List (IRI × IRI)) :
+    Std.HashMap IRI (Std.HashSet Nat) :=
+  subs.foldl (fun m (a, b) =>
+    match idx[b]? with
+    | some j => m.alter a fun cur => some ((cur.getD {}).insert j)
+    | none => m) {}
+
+private theorem nameIndex_spec {NC : List IRI} (hnd : NC.Nodup) (b : IRI) (j : Nat) :
+    (nameIndex NC)[b]? = some j ↔ NC[j]? = some b := by
+  have key : ∀ (L : List (IRI × Nat)) (m : Std.HashMap IRI Nat), (L.map Prod.fst).Nodup →
+      ((L.foldl (fun m (c, i) => m.insert c i) m)[b]? = some j ↔
+        (b, j) ∈ L ∨ (b ∉ L.map Prod.fst ∧ m[b]? = some j)) := by
+    intro L
+    induction L with
+    | nil => intro m _; simp
+    | cons x L ih =>
+      obtain ⟨c, i⟩ := x
+      intro m hn
+      rw [List.map_cons, List.nodup_cons] at hn
+      rw [List.foldl_cons, ih _ hn.2, Std.HashMap.getElem?_insert]
+      by_cases hc : c = b
+      · subst hc
+        have hno : ∀ k, (c, k) ∉ L := fun k hk => hn.1 (List.mem_map.mpr ⟨_, hk, rfl⟩)
+        simp only [hno, beq_self_eq_true, ↓reduceIte, Option.some.injEq, false_or, List.mem_cons,
+          Prod.mk.injEq, true_and, or_false, List.map_cons, true_or, not_true, false_and]
+        exact ⟨fun h => h.2.symm, fun h => ⟨hn.1, h.symm⟩⟩
+      · simp [hc, Ne.symm hc]
+  have hz : NC.zipIdx.map Prod.fst = NC := by simp
+  unfold nameIndex
+  rw [key _ _ (hz.symm ▸ hnd), hz]
+  simp [List.mem_zipIdx_iff_getElem?]
+
+private theorem supIndex_spec (idx : Std.HashMap IRI Nat) (subs : List (IRI × IRI)) (a : IRI)
+    (j : Nat) : ((supIndex idx subs)[a]?.getD {}).contains j = true ↔
+      ∃ b, (a, b) ∈ subs ∧ idx[b]? = some j := by
+  unfold supIndex
+  have key : ∀ (L : List (IRI × IRI)) (m : Std.HashMap IRI (Std.HashSet Nat)),
+      ((L.foldl (fun m (a, b) =>
+        match idx[b]? with
+        | some j => m.alter a fun cur => some ((cur.getD {}).insert j)
+        | none => m) m)[a]?.getD {}).contains j = true ↔
+        (m[a]?.getD {}).contains j = true ∨ ∃ b, (a, b) ∈ L ∧ idx[b]? = some j := by
+    intro L
+    induction L with
+    | nil => intro m; simp
+    | cons x L ih =>
+      obtain ⟨a', b'⟩ := x
+      intro m
+      rw [List.foldl_cons, ih]
+      have hstep : ((match idx[b']? with
+          | some j => m.alter a' fun cur => some ((cur.getD {}).insert j)
+          | none => m)[a]?.getD {}).contains j = true ↔
+          (m[a]?.getD {}).contains j = true ∨ (a' = a ∧ idx[b']? = some j) := by
+        cases hb : idx[b']? with
+        | none => simp
+        | some k =>
+          simp only [Std.HashMap.getElem?_alter]
+          by_cases ha : a' = a
+          · subst ha
+            simp [or_comm]
+          · simp [ha]
+      rw [hstep, or_assoc]
+      refine or_congr_right ?_
+      constructor
+      · rintro (⟨rfl, h⟩ | ⟨b, h, h'⟩)
+        · exact ⟨b', .head _, h⟩
+        · exact ⟨b, .tail _ h, h'⟩
+      · rintro ⟨b, h, h'⟩
+        rcases List.mem_cons.mp h with h | h
+        · cases h; exact .inl ⟨rfl, h'⟩
+        · exact .inr ⟨b, h, h'⟩
+  rw [key]; simp
+
+/-- Merge the EL core (for the `safe` classes) with the exact hierarchy of the residual module
+    (for the others). -/
+def mergeResidual (cert : ParallelEL.ELCertState) (core : ParallelEL.CompactELHierarchy)
+    (res : ClassHierarchy) (safe : Std.HashSet IRI) (NC : List IRI) (numWorkers : Nat) :
+    ParallelEL.CompactELHierarchy :=
+  let names := NC.toArray
+  let ids := core.classIds
+  let sup := supIndex (nameIndex NC) res.subsumptions
+  let bot : Std.HashSet IRI := res.unsatisfiable.foldl (fun s c => s.insert c) {}
+  let isSafe : Array Bool := names.map safe.contains
+  ParallelEL.taxonomyOf names ids
+    (fun i => if isSafe.getD i false then cert.hasSub (ids.getD i 0) 1
+      else bot.contains (names.getD i thing))
+    (fun i => if isSafe.getD i false then core.superClasses.getD i #[]
+      else (sup[names.getD i thing]?.getD {}).toList.toArray)
+    (fun i j => if isSafe.getD i false then cert.hasSub (ids.getD i 0) (ids.getD j 0)
+      else (sup[names.getD i thing]?.getD {}).contains j) numWorkers
+
+private theorem contains_foldl_insert (xs : List IRI) (s : Std.HashSet IRI) (x : IRI) :
+    (xs.foldl (fun s c => s.insert c) s).contains x = true ↔ s.contains x = true ∨ x ∈ xs := by
+  induction xs generalizing s with
+  | nil => simp
+  | cons y ys ih =>
+    rw [List.foldl_cons, ih, Std.HashSet.contains_insert, List.mem_cons]
+    simp only [Bool.or_eq_true, beq_iff_eq]
+    rw [or_comm (a := y = x), or_assoc, eq_comm (a := y)]
+
+theorem mergeResidual_correct {dm : DatatypeMap} {o oEL mSafe mRes : Ontology}
+    {seed σSafe seedRes σRes : Sig} {NC : List IRI} {elAxs : List ELAxiom}
+    {t : ParallelEL.InternTable} {cert : ParallelEL.ELCertState}
+    {core : ParallelEL.CompactELHierarchy} {res : ClassHierarchy} {safe : Std.HashSet IRI} {nw : Nat}
+    (hsubEL : ∀ ax ∈ oEL, ax ∈ o) (hvSafe : ValidBotModule o seed mSafe σSafe)
+    (hmSub : ∀ ax ∈ mSafe, ax ∈ oEL) (hvRes : ValidBotModule o seedRes mRes σRes)
+    (hsafe : ∀ c, safe.contains c = σSafe.hasCls c)
+    (hrest : ∀ c ∈ NC, σSafe.hasCls c = false → σRes.hasCls c = true)
+    (htop : ∀ c ∈ NC, c ≠ thing)
+    (hnf : ELNormalForm dm oEL NC elAxs) (hx : ParallelEL.CertExact dm elAxs t cert)
+    (hcore : ParallelEL.CompactOf dm elAxs t NC core)
+    (hres : HierarchyCorrect dm mRes (NC.filter σRes.hasCls) res) (hcon : res.consistent = true) :
+    ParallelEL.CompactCorrect dm o NC (mergeResidual cert core res safe NC nw) := by
+  obtain ⟨hsatRes, hun, hsub⟩ := hres.2 hcon
+  obtain ⟨_, hNC, hcoreTax⟩ := hcore.correct.2.2 hcore.consistent
+  have hget : ∀ i, i < NC.length → NC.toArray.getD i thing = NC.getD i thing := fun i hi => by
+    simp [Array.getD_eq_getD_getElem?, List.getD_eq_getElem?_getD]
+  have hmem : ∀ i, i < NC.length → NC.getD i thing ∈ NC := fun i hi => by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]; exact List.getElem_mem hi
+  have hflag : ∀ i, i < NC.length →
+      (NC.toArray.map safe.contains).getD i false = σSafe.hasCls (NC.getD i thing) := fun i hi => by
+    rw [← hsafe]
+    simp [Array.getD_eq_getD_getElem?, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
+  have hidx : ∀ (j : Nat) (b : IRI), (nameIndex NC)[b]? = some j ↔
+      j < NC.length ∧ NC.getD j thing = b := fun j b => by
+    rw [nameIndex_spec hNC, List.getElem?_eq_some_iff, List.getD_eq_getElem?_getD]
+    constructor
+    · rintro ⟨h, rfl⟩; exact ⟨h, by simp [h]⟩
+    · rintro ⟨h, hb⟩; exact ⟨h, by simpa [h] using hb⟩
+  -- Safe classes: the EL core decides them.
+  have hsafeU : ∀ i, i < NC.length → σSafe.hasCls (NC.getD i thing) = true →
+      (cert.hasSub (core.classIds.getD i 0) 1 = true ↔ ParallelEL.UnsatAt dm o NC i) := fun i hi hs =>
+    ((hx.unsat (hcore.ids i hi)).trans (hnf.sub (hmem i hi) (.inr rfl))).trans
+      (elLocal_unsat_iff hsubEL hvSafe hmSub hs).symm
+  have hsafeE : ∀ i j, i < NC.length → j < NC.length → σSafe.hasCls (NC.getD i thing) = true →
+      (ParallelEL.SubAt dm (elOntology elAxs) NC i j ↔ ParallelEL.SubAt dm o NC i j) :=
+    fun i j hi hj hs => (hnf.sub (hmem i hi) (.inl (hmem j hj))).trans
+      (elLocal_sub_iff hsubEL hvSafe hmSub hs (htop _ (hmem j hj))).symm
+  -- The other classes: the residual module decides them.
+  have hresU : ∀ i, i < NC.length → σSafe.hasCls (NC.getD i thing) = false →
+      (NC.getD i thing ∈ res.unsatisfiable ↔ ParallelEL.UnsatAt dm o NC i) := fun i hi hs => by
+    have hr := hrest _ (hmem i hi) hs
+    rw [hun, ParallelEL.UnsatAt, elLocal_unsat_iff hvRes.subset hvRes (fun _ h => h) hr]
+    simp only [List.mem_filter, hmem i hi, hr, and_self, true_and]
+  have hresE : ∀ i, i < NC.length → σSafe.hasCls (NC.getD i thing) = false →
+      ¬ ParallelEL.UnsatAt dm o NC i → ∀ j,
+      ((supIndex (nameIndex NC) res.subsumptions)[NC.getD i thing]?.getD {}).contains j = true ↔
+        j < NC.length ∧ ParallelEL.SubAt dm o NC i j := by
+    intro i hi hs hu j
+    have hr := hrest _ (hmem i hi) hs
+    rw [supIndex_spec]
+    constructor
+    · rintro ⟨b, hb, hjb⟩
+      obtain ⟨hj, rfl⟩ := (hidx j b).mp hjb
+      obtain ⟨_, hbm, he⟩ := (hsub _ _).mp hb
+      exact ⟨hj, ((resModule_sub_iff hvRes hr (htop _ (hmem j hj))).2.1
+        (List.mem_filter.mp hbm).2).mpr he⟩
+    · rintro ⟨hj, he⟩
+      refine ⟨_, (hsub _ _).mpr ?_, (hidx j _).mpr ⟨hj, rfl⟩⟩
+      obtain ⟨h1, h2, h3⟩ := resModule_sub_iff hvRes (dm := dm) hr (htop _ (hmem j hj))
+      cases hbr : σRes.hasCls (NC.getD j thing) with
+      | true => exact ⟨List.mem_filter.mpr ⟨hmem i hi, hr⟩, List.mem_filter.mpr ⟨hmem j hj, hbr⟩,
+          (h2 hbr).mp he⟩
+      | false => exact absurd (h1.mpr ((h3 hbr).mp he)) hu
+  unfold mergeResidual
+  dsimp only
+  refine ParallelEL.taxonomyOf_correct (hvRes.sat_iff.mpr hsatRes) hNC ?_ ?_ ?_ ?_
+  · intro i hi
+    rw [hflag i hi, hget i hi]
+    cases hs : σSafe.hasCls (NC.getD i thing) with
+    | true => simpa using hsafeU i hi hs
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [contains_foldl_insert, ← hresU i hi hs]; simp
+  · intro i hi hu j
+    rw [hflag i hi, hget i hi]
+    cases hs : σSafe.hasCls (NC.getD i thing) with
+    | true =>
+      simp only [↓reduceIte]
+      rw [hcoreTax.sup i hi j]
+      have hu' : ¬ ParallelEL.UnsatAt dm (elOntology elAxs) NC i := fun h =>
+        hu ((hsafeU i hi hs).mp ((hx.unsat (hcore.ids i hi)).mpr h))
+      simp only [hu', not_false_eq_true, true_and]
+      exact and_congr_right fun hj => hsafeE i j hi hj hs
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Std.HashSet.mem_toList]
+      exact hresE i hi hs hu j
+  · intro i hi hu
+    rw [hflag i hi, hget i hi]
+    cases hs : σSafe.hasCls (NC.getD i thing) with
+    | true => exact hcoreTax.supNodup i
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact Std.HashSet.distinct_toList.imp fun h => by simpa using h
+  · intro i j hi hj hu
+    rw [hflag i hi, hget i hi]
+    cases hs : σSafe.hasCls (NC.getD i thing) with
+    | true =>
+      simp only [↓reduceIte]
+      have hb : cert.hasSub (core.classIds.getD i 0) 1 = false :=
+        Bool.eq_false_iff.mpr fun h => hu ((hsafeU i hi hs).mp h)
+      exact (hx.sub (hcore.ids i hi) (hcore.ids j hj) hb).trans (hsafeE i j hi hj hs)
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [hresE i hi hs hu j]
+      simp [hj]
+
+/-- The ⊥-module of `oEL` for `cls`, by its signature, with the axioms of `oNonEL` that are not
+    ⊥-local for it. With none left it is a module of `oEL ++ oNonEL`. -/
+def localModule (idx : LocalityIndex) (oEL oNonEL : Ontology) (cls : List IRI) :
+    ModuleSig × Ontology :=
+  let fs := ModuleSig.ofSig (extractBotModuleWithIndex idx oEL { cls := cls, obj := [], data := [] }).2
+  (fs, oNonEL.filter (!isBotLocalAxiomFast fs ·))
+
+private theorem localModule_valid {idx : LocalityIndex} {oEL oNonEL : Ontology} {cls : List IRI}
+    (h : (localModule idx oEL oNonEL cls).2.isEmpty = true) :
+    ∃ seed mSafe σSafe, ValidBotModule (oEL ++ oNonEL) seed mSafe σSafe ∧
+      (∀ ax ∈ mSafe, ax ∈ oEL) ∧
+      ∀ c, (localModule idx oEL oNonEL cls).1.cls.contains c = σSafe.hasCls c := by
+  have hv := extractBotModuleWithIndex_valid idx oEL { cls := cls, obj := [], data := [] }
+  refine ⟨_, _, _, validBotModule_of_el_split (fun a ha => List.mem_append.mp ha)
+    (fun a ha => List.mem_append_left _ ha) hv fun a ha => ?_, hv.subset,
+    ModuleSig.ofSig_cls_contains _⟩
+  have := List.filter_eq_nil_iff.mp (List.isEmpty_iff.mp h) a ha
+  simp only [Bool.not_eq_true', Bool.not_eq_false] at this
+  rw [isBotLocalAxiomFast_eq] at this
+  exact isBotLocalAxiom_antitone (ModuleSig.subset_ofSig _) this
+
+/-- A module that is local for `oNonEL`, if the heuristic finds one covering half of the classes:
+    first the classes that cannot reach `oNonEL`, then one retry without those of the violations. -/
+def findLocalModule (oEL oNonEL : Ontology) (namedClasses : List IRI) : Option ModuleSig :=
+  -- Run the cheap ⊥-locality split check BEFORE ParallelEL so non-splittable ontologies abort fast.
+  let badCls := Observability.timed "el_mod.bad_cls"
+    (fun _ => computeBadClasses oEL oNonEL)
+    (fun s => [("bad", .nat s.size)])
+  let safeCls := namedClasses.filter (!badCls.contains ·)
+  if safeCls.length * 2 < namedClasses.length then none
+  else
+    let idxEL := Observability.timed "el_mod.idx_el" (fun _ => LocalityIndex.build oEL) (fun _ => [])
+    let first := Observability.timed "el_mod.mod_safe"
+      (fun _ => localModule idxEL oEL oNonEL safeCls)
+      (fun r => [("mod_cls", .nat r.1.cls.size), ("viol", .nat r.2.length)])
+    if first.2.isEmpty then some first.1
+    else if first.2.length > 16 then none
+    else
+      let extraBad := first.2.foldl (init := badCls) fun acc ax =>
+        (axiomSig ax).cls.foldl (fun s c => s.insert c) acc
+      let safeCls1 := namedClasses.filter (!extraBad.contains ·)
+      if safeCls1.length * 2 < namedClasses.length then none
+      else
+        let second := localModule idxEL oEL oNonEL safeCls1
+        if second.2.isEmpty then some second.1 else none
+
+private theorem findLocalModule_valid {oEL oNonEL : Ontology} {NC : List IRI} {fs : ModuleSig}
+    (h : findLocalModule oEL oNonEL NC = some fs) :
+    ∃ seed mSafe σSafe, ValidBotModule (oEL ++ oNonEL) seed mSafe σSafe ∧
+      (∀ ax ∈ mSafe, ax ∈ oEL) ∧ ∀ c, fs.cls.contains c = σSafe.hasCls c := by
+  unfold findLocalModule at h
+  dsimp only [Observability.timed_eq] at h
+  split at h; · cases h
+  split at h
+  · rename_i hv; cases h; exact localModule_valid hv
+  · split at h; · cases h
+    split at h; · cases h
+    split at h
+    · rename_i hv; cases h; exact localModule_valid hv
+    · cases h
+
 /-- Certified EL-Core ⊥-Locality Modular classifier returning `CompactELHierarchy`.
     `classifyRes` is any certified exact classifier (e.g. `classifyOntologyFastWithModelRuntime`). -/
 def classifyELCoreModularCompact (o : Ontology) (namedClasses : List IRI)
@@ -832,167 +1145,153 @@ def classifyELCoreModularCompact (o : Ontology) (namedClasses : List IRI)
     Option ParallelEL.CompactELHierarchy :=
   if namedClasses.length < 25000 || o.length < 50000 then none
   else
-  let (oEL, oNonEL0) := o.partition isELAxiomCandidate
-  if oEL.length < 40000 || oNonEL0.isEmpty || oNonEL0.length * 4 > oEL.length then none
-  else
+    let (oEL, oNonEL0) := o.partition isELAxiomCandidate
+    if oEL.length < 40000 || oNonEL0.isEmpty || oNonEL0.length * 4 > oEL.length then none
+    else splitClassify oEL oNonEL0 namedClasses numWorkers classifyRes
+where
+  /-- The classifier on a given split, without the size limits that decide when it pays off. -/
+  splitClassify (oEL oNonEL0 : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
+      (classifyRes : Ontology → List IRI → Option ClassHierarchy) :
+      Option ParallelEL.CompactELHierarchy :=
     let oNonEL := Observability.timed "el_mod.erase_obj"
       (fun _ => erasePositiveObjProps oEL oNonEL0)
       (fun r => [("before", .nat oNonEL0.length), ("after", .nat r.length)])
-    if oNonEL.isEmpty then
-      -- All non-EL axioms were certified positive-monotone erasable: pure ParallelEL on oEL is exact!
+    let core := fun (_ : Unit) =>
       match Observability.timed "el_mod.normalize_el"
           (fun _ => normalizeEL oEL namedClasses)
           (fun r => [("axioms", .nat (match r with | some xs => xs.length | none => 0))]) with
       | none => none
-      | some elAxs =>
-        match Observability.timed "el_mod.parallel_el"
-            (fun _ => ParallelEL.classifyParallelELCore elAxs namedClasses numWorkers)
-            (fun r => [("answered", .bool r.isSome)]) with
-        | none => none
-        | some (_, _, elCompact) => some elCompact
+      | some elAxs => Observability.timed "el_mod.parallel_el"
+          (fun _ => ParallelEL.classifyParallelELCore elAxs namedClasses numWorkers)
+          (fun r => [("answered", .bool r.isSome)])
+    -- All non-EL axioms were certified positive-monotone erasable: pure ParallelEL on oEL is exact!
+    if oNonEL.isEmpty then (core ()).map fun (_, _, h) => h
     else
-    -- Run the cheap ⊥-locality split check BEFORE ParallelEL so non-splittable ontologies abort fast.
-    let badCls := Observability.timed "el_mod.bad_cls"
-      (fun _ => computeBadClasses oEL oNonEL)
-      (fun s => [("bad", .nat s.size)])
-    let safeCls := namedClasses.filter (!badCls.contains ·)
-    if safeCls.length * 2 < namedClasses.length then none
-    else
-      let idxEL := Observability.timed "el_mod.idx_el"
-        (fun _ => LocalityIndex.build oEL)
-        (fun _ => [])
-      let (_mSafe0, σSafe0) := Observability.timed "el_mod.mod_safe"
-        (fun _ => extractBotModuleWithIndex idxEL oEL { cls := safeCls, obj := [], data := [] })
-        (fun r => [("mod_axs", .nat r.1.length), ("mod_cls", .nat r.2.cls.length)])
-      let fsSafe0 := ModuleSig.ofSig σSafe0
-      let viol0 := oNonEL.filter (!isBotLocalAxiomFast fsSafe0 ·)
-      let (fsSafe, viol) :=
-        if viol0.isEmpty || viol0.length > 16 then (fsSafe0, viol0)
-        else
-          -- 1-round shrink: remove classes of the few violating non-EL axioms from safeCls and retry.
-          let extraBad := viol0.foldl (init := badCls) fun acc ax =>
-            (axiomSig ax).cls.foldl (fun s c => s.insert c) acc
-          let safeCls1 := namedClasses.filter (!extraBad.contains ·)
-          if safeCls1.length * 2 < namedClasses.length then (fsSafe0, viol0)
-          else
-            let (_, σSafe1) := extractBotModuleWithIndex idxEL oEL { cls := safeCls1, obj := [], data := [] }
-            let fs1 := ModuleSig.ofSig σSafe1
-            (fs1, oNonEL.filter (!isBotLocalAxiomFast fs1 ·))
-      if !viol.isEmpty then
-        Observability.emit "el_mod.nonlocal" (fun _ => [("viol", .nat viol.length), ("non_el", .nat oNonEL.length)]) fun _ => none
-      else
-        let oKeep := if oNonEL.length == oNonEL0.length then o else oEL ++ oNonEL
+      match findLocalModule oEL oNonEL namedClasses with
+      | none => none
+      | some fsSafe =>
         let resCls := namedClasses.filter (!fsSafe.cls.contains ·)
-        let (mRes, σRes) := if resCls.isEmpty then ([], Sig.empty)
-          else Observability.timed "el_mod.mod_res"
-            (fun _ => extractBotModuleFast oKeep { cls := resCls, obj := [], data := [] })
-            (fun r => [("res_cls", .nat resCls.length), ("res_axs", .nat r.1.length)])
-        if !resCls.isEmpty && mRes.length * 4 ≥ o.length * 3 then none
+        if resCls.isEmpty then (core ()).map fun (_, _, h) => h
         else
-          match Observability.timed "el_mod.normalize_el"
-              (fun _ => normalizeEL oEL namedClasses)
-              (fun r => [("axioms", .nat (match r with | some xs => xs.length | none => 0))]) with
-          | none => none
-          | some elAxs =>
-            -- Certify EL core via ParallelEL
-            match Observability.timed "el_mod.parallel_el"
-                (fun _ => ParallelEL.classifyParallelELCore elAxs namedClasses numWorkers)
-                (fun r => [("answered", .bool r.isSome)]) with
+          let (mRes, σRes) := Observability.timed "el_mod.mod_res"
+            (fun _ => extractBotModuleFast (oEL ++ oNonEL) { cls := resCls, obj := [], data := [] })
+            (fun r => [("res_cls", .nat resCls.length), ("res_axs", .nat r.1.length)])
+          if mRes.length * 4 ≥ (oEL.length + oNonEL0.length) * 3 then none
+          else
+            match core () with
             | none => none
             | some (_, cert, elCompact) =>
-              if !elCompact.consistent || resCls.isEmpty then
-                some elCompact
+              if !elCompact.consistent then some elCompact
               else
                 let fsRes := ModuleSig.ofSig σRes
-                let resOutCls := namedClasses.filter (fsRes.cls.contains ·)
                 match Observability.timed "el_mod.classify_res"
-                    (fun _ => classifyRes mRes resOutCls)
+                    (fun _ => classifyRes mRes (namedClasses.filter (fsRes.cls.contains ·)))
                     (fun r => [("answered", .bool r.isSome)]) with
                 | none => none
                 | some resHier =>
                   if !resHier.consistent then
-                    let clsArr := elCompact.classes
-                    let unsat := Array.ofFn (n := clsArr.size) fun i => i.val
-                    some {
-                      consistent := false
-                      classes := clsArr
-                      classIds := elCompact.classIds
-                      unsatisfiable := unsat
-                      superClasses := #[]
-                      equivalences := #[]
-                      directParents := #[]
-                    }
+                    some (.inconsistent namedClasses.toArray elCompact.classIds)
                   else
-                    -- Merge elCompact (for a ∈ fsSafe.cls) and resHier (for a ∈ resCls)
-                    let clsArr := elCompact.classes
-                    let n := clsArr.size
-                    let nameToIdx : Std.HashMap IRI Nat := Id.run do
-                      let mut mp : Std.HashMap IRI Nat := {}
-                      for i in [0:n] do
-                        let c := clsArr[i]!
-                        if !mp.contains c then mp := mp.insert c i
-                      return mp
-                    let resUnsat : Std.HashSet IRI :=
-                      resHier.unsatisfiable.foldl (fun s c => s.insert c) {}
-                    let resSupMap : Std.HashMap IRI (Array Nat) := Id.run do
-                      let mut mp : Std.HashMap IRI (Array Nat) := {}
-                      for (a, b) in resHier.subsumptions do
-                        if let some bi := nameToIdx[b]? then
-                          mp := mp.alter a fun cur =>
-                            let arr := cur.getD #[]
-                            some (if arr.contains bi then arr else arr.push bi)
-                      return mp
-                    let resSupSet : Std.HashSet (Nat × Nat) := Id.run do
-                      let mut s : Std.HashSet (Nat × Nat) := {}
-                      for (a, b) in resHier.subsumptions do
-                        if let (some ai, some bi) := (nameToIdx[a]?, nameToIdx[b]?) then
-                          s := s.insert (ai, bi)
-                      return s
-                    let isSafe : Array Bool := clsArr.map (fsSafe.cls.contains ·)
-                    let isUnsat : Array Bool := Array.ofFn (n := n) fun i =>
-                      if isSafe[i]! then cert.hasSub (elCompact.classIds[i]!) 1
-                      else resUnsat.contains clsArr[i]!
-                    let unsat : Array Nat := Id.run do
-                      let mut out : Array Nat := #[]
-                      for i in [0:n] do
-                        if isUnsat[i]! then out := out.push i
-                      return out
-                    let superClasses : Array (Array Nat) := Array.ofFn (n := n) fun i =>
-                      if isUnsat[i]! then #[]
-                      else if isSafe[i]! then elCompact.superClasses[i]!
-                      else resSupMap.getD clsArr[i]! #[]
-                    let hasSubIdx (i j : Nat) : Bool :=
-                      if isSafe[i]! then
-                        cert.hasSub (elCompact.classIds[i]!) (elCompact.classIds[j]!)
-                      else
-                        resSupSet.contains (i, j)
-                    let directParents : Array (Array Nat) := Array.ofFn (n := n) fun i =>
-                      if isUnsat[i]! then #[]
-                      else if isSafe[i]! then
-                        -- All superclasses of a safe class are in σSafe, so EL directParents are exact!
-                        elCompact.directParents[i]!
-                      else
-                        let sups := superClasses[i]!
-                        let strictSups := sups.filter fun p => !hasSubIdx p i
-                        strictSups.filter fun p =>
-                          !strictSups.any fun mid => hasSubIdx mid p && !hasSubIdx p mid
-                    let equivalences : Array (Array Nat) := Id.run do
-                      let mut seen := Array.replicate n false
-                      let mut groups : Array (Array Nat) := #[]
-                      for i in [0:n] do
-                        if !seen[i]! && !isUnsat[i]! then
-                          let grp := (superClasses[i]!).filter fun j => hasSubIdx j i
-                          for j in grp do seen := seen.set! j true
-                          if !grp.isEmpty then groups := groups.push grp
-                      return groups
-                    some {
-                      consistent := true
-                      classes := clsArr
-                      classIds := elCompact.classIds
-                      unsatisfiable := unsat
-                      superClasses
-                      equivalences
-                      directParents
-                    }
+                    some (mergeResidual cert elCompact resHier fsSafe.cls namedClasses numWorkers)
+
+theorem splitClassify_correct {dm : DatatypeMap} {o oEL oNonEL0 : Ontology} {NC : List IRI}
+    {nw : Nat} {classifyRes : Ontology → List IRI → Option ClassHierarchy}
+    {h : ParallelEL.CompactELHierarchy} (ho : ∀ a, a ∈ o ↔ a ∈ oEL ∨ a ∈ oNonEL0)
+    (htop : ∀ c ∈ NC, c ≠ thing)
+    (hres : ∀ m out r, classifyRes m out = some r → HierarchyCorrect dm m out r)
+    (hcls : classifyELCoreModularCompact.splitClassify oEL oNonEL0 NC nw classifyRes = some h) :
+    ParallelEL.CompactCorrect dm o NC h := by
+  unfold classifyELCoreModularCompact.splitClassify at hcls
+  dsimp only [Observability.timed_eq] at hcls
+  obtain ⟨hes, hee⟩ := erasePositiveObjProps_exact (dm := dm) ho
+  generalize erasePositiveObjProps oEL oNonEL0 = oNonEL at hcls hes hee
+  suffices hk : ParallelEL.CompactCorrect dm (oEL ++ oNonEL) NC h from
+    hk.transfer hes.symm fun a _ b _ => (hee a b).symm
+  have hELsub : ∀ ax ∈ oEL, ax ∈ oEL ++ oNonEL := fun _ h => List.mem_append_left _ h
+  have hcore : ∀ t cert c, (match normalizeEL oEL NC with
+      | none => none
+      | some elAxs => ParallelEL.classifyParallelELCore elAxs NC nw) = some (t, cert, c) →
+      ParallelEL.CompactCorrect dm oEL NC c ∧ (c.consistent = true → ∃ elAxs,
+        ELNormalForm dm oEL NC elAxs ∧ ParallelEL.CertExact dm elAxs t cert ∧
+          ParallelEL.CompactOf dm elAxs t NC c) := by
+    intro t cert c hc
+    split at hc; · cases hc
+    rename_i elAxs hn
+    have hnf := normalizeEL_normalForm (d := dm) hn
+    obtain ⟨h1, h2⟩ := ParallelEL.classifyParallelELCore_correct (dm := dm) hc
+    exact ⟨h1.transfer hnf.sat fun a ha b hb => hnf.sub ha hb, fun hh => ⟨elAxs, hnf, h2 hh⟩⟩
+  split at hcls
+  · rename_i hemp
+    obtain ⟨⟨t, cert, c⟩, hc, rfl⟩ := Option.map_eq_some_iff.mp hcls
+    rw [List.isEmpty_iff.mp hemp, List.append_nil]
+    exact (hcore t cert c hc).1
+  split at hcls; · cases hcls
+  rename_i fsSafe hfs
+  obtain ⟨seed, mSafe, σSafe, hvS, hmS, hsafe⟩ := findLocalModule_valid hfs
+  have hincon : ¬ Satisfiable dm oEL → ¬ Satisfiable dm (oEL ++ oNonEL) := fun hn ⟨i, s, hs⟩ =>
+    hn ⟨i, s, fun a ha => hs a (hELsub a ha)⟩
+  split at hcls
+  · rename_i hemp
+    obtain ⟨⟨t, cert, c⟩, hc, rfl⟩ := Option.map_eq_some_iff.mp hcls
+    have hall : ∀ a ∈ NC, σSafe.hasCls a = true := fun a ha => by
+      have := List.filter_eq_nil_iff.mp (List.isEmpty_iff.mp hemp) a ha
+      rw [← hsafe]; simpa using this
+    refine (hcore t cert c hc).1.transfer ⟨fun ⟨i, s, hs⟩ => hvS.sat_iff.mpr
+      ⟨i, s, fun a ha => hs a (hmS a ha)⟩, fun ⟨i, s, hs⟩ => ⟨i, s, fun a ha => hs a (hELsub a ha)⟩⟩
+      fun a ha b hb => ?_
+    rcases hb with hb | rfl
+    · exact (elLocal_sub_iff hELsub hvS hmS (hall a ha) (htop b hb)).symm
+    · exact (elLocal_unsat_iff hELsub hvS hmS (hall a ha)).symm
+  have hvR := extractBotModuleFast_valid (oEL ++ oNonEL)
+    { cls := NC.filter (!fsSafe.cls.contains ·), obj := [], data := [] }
+  generalize extractBotModuleFast (oEL ++ oNonEL)
+    { cls := NC.filter (!fsSafe.cls.contains ·), obj := [], data := [] } = r at hcls hvR
+  obtain ⟨mRes, σRes⟩ := r
+  dsimp only at hcls hvR
+  split at hcls; · cases hcls
+  split at hcls; · cases hcls
+  rename_i t cert c hc
+  obtain ⟨hcc, hcx⟩ := hcore t cert c hc
+  split at hcls
+  · rename_i hi
+    simp only [Bool.not_eq_true'] at hi
+    cases hcls
+    exact ⟨hcc.1, fun _ => ⟨hincon (hcc.2.1 hi).1, (hcc.2.1 hi).2⟩, fun h => by rw [hi] at h; cases h⟩
+  rename_i hi
+  simp only [Bool.not_eq_true', Bool.not_eq_false] at hi
+  obtain ⟨elAxs, hnf, hx, hco⟩ := hcx hi
+  split at hcls; · cases hcls
+  rename_i res hr
+  have hr := hres _ _ _ hr
+  split at hcls
+  · rename_i hri
+    simp only [Bool.not_eq_true'] at hri
+    cases hcls
+    exact .inconsistent fun hs => hr.1 hri (hvR.sat_iff.mp hs)
+  · rename_i hri
+    simp only [Bool.not_eq_true', Bool.not_eq_false] at hri
+    cases hcls
+    have hfilter : NC.filter ((ModuleSig.ofSig σRes).cls.contains ·) = NC.filter σRes.hasCls :=
+      List.filter_congr fun c _ => ModuleSig.ofSig_cls_contains σRes c
+    rw [hfilter] at hr
+    refine mergeResidual_correct hELsub hvS hmS hvR hsafe (fun c hc hs => ?_) htop hnf hx hco hr hri
+    refine hvR.seedSub.1 c (List.contains_iff_mem.mpr (List.mem_filter.mpr ⟨hc, ?_⟩))
+    rw [hsafe, hs]; rfl
+
+/-- **`classifyELCoreModularCompact` is sound and complete** when `classifyRes` is. -/
+theorem classifyELCoreModularCompact_correct {dm : DatatypeMap} {o : Ontology} {NC : List IRI}
+    {nw : Nat} {classifyRes : Ontology → List IRI → Option ClassHierarchy}
+    {h : ParallelEL.CompactELHierarchy} (htop : ∀ c ∈ NC, c ≠ thing)
+    (hres : ∀ m out r, classifyRes m out = some r → HierarchyCorrect dm m out r)
+    (hcls : classifyELCoreModularCompact o NC nw classifyRes = some h) :
+    ParallelEL.CompactCorrect dm o NC h := by
+  unfold classifyELCoreModularCompact at hcls
+  split at hcls; · cases hcls
+  rw [List.partition_eq_filter_filter] at hcls
+  dsimp only at hcls
+  split at hcls; · cases hcls
+  refine splitClassify_correct (fun a => ?_) htop hres hcls
+  simp only [List.mem_filter, Function.comp_apply, Bool.not_eq_true']
+  cases isELAxiomCandidate a <;> simp
 
 end Sabrina.OWL2.ELCoreModular

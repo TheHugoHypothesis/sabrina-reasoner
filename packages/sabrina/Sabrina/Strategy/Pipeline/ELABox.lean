@@ -207,6 +207,13 @@ def isTopObjTautology : Axiom → Bool
 def splitSimpleABox (o : Ontology) : Ontology × Ontology :=
   (o.filter fun ax => !isSimpleABoxAxiom ax && !isTopObjTautology ax, o.filter isSimpleABoxAxiom)
 
+/-- No `DifferentIndividuals` axiom lists an individual twice. -/
+def distinctOk (abox : Ontology) : Bool :=
+  abox.all fun ax =>
+    match ax with
+    | .differentIndividuals inds => indsNodup inds
+    | _ => true
+
 /-- Classify an EL++ TBox + simple ABox (`ClassAssertion`, `DifferentIndividuals`) in a single
     `ParallelEL` pass. Returns `none` if the TBox is not EL++, uses `topObjectProperty`, or prefixes collide. -/
 def classifyELWithSimpleABox (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8) :
@@ -229,10 +236,7 @@ def classifyELWithSimpleABox (o : Ontology) (namedClasses : List IRI) (numWorker
             (fun r => [("answered", .bool r.isSome)]) with
         | none => none
         | some h =>
-          let diffOk := abox.all fun ax =>
-            match ax with
-            | .differentIndividuals inds => indsNodup inds
-            | _ => true
+          let diffOk := distinctOk abox
           let unsatSet : Std.HashSet IRI := h.unsatisfiable.foldl (fun s c => s.insert c) {}
           let auxSat := auxClasses.all fun u => !unsatSet.contains u
           if !h.consistent || !diffOk || !auxSat then
@@ -247,28 +251,113 @@ def classifyELWithSimpleABox (o : Ontology) (namedClasses : List IRI) (numWorker
           else
             some (stripAuxFromHierarchy namedClasses auxClasses h)
 
-/-- Deduplicate individuals by their asserted-class signature so that ontologies with
-    hundreds of thousands of individuals sharing a handful of asserted types only add
-    one auxiliary class per distinct signature. -/
-private def dedupABoxBySignature (abox : Ontology) : List IRI × Ontology := Id.run do
-  let mut byInd : Std.HashMap IRI (Array IRI) := {}
-  for ax in abox do
-    if let .classAssertion (.named c) (.named a) := ax then
-      let cur := byInd[a]?.getD #[]
-      if !cur.contains c then
-        byInd := byInd.insert a (cur.push c)
-  let mut seenSig : Std.HashSet (Array IRI) := {}
-  let mut auxClasses : Array IRI := #[]
-  let mut auxAxs : Array Axiom := #[]
-  for (a, cs) in byInd do
-    let sig := cs.qsort (· < ·)
-    if !seenSig.contains sig then
-      seenSig := seenSig.insert sig
-      let u := elABoxAuxIRI a
-      auxClasses := auxClasses.push u
-      for c in sig do
-        auxAxs := auxAxs.push (.subClassOf (.named u) (.named c))
-  return (auxClasses.toList, auxAxs.toList)
+/-- The classes asserted of each named individual, without duplicates. -/
+def assertedClasses (abox : Ontology) : Std.HashMap IRI (List IRI) :=
+  abox.foldl (fun m ax =>
+    match ax with
+    | .classAssertion (.named c) (.named a) =>
+      m.alter a fun cur =>
+        let cs := cur.getD []
+        some (if cs.contains c then cs else c :: cs)
+    | _ => m) {}
+
+/-- One individual for each set of asserted classes, with that set, so that hundreds of thousands
+    of individuals sharing a handful of asserted types only add one auxiliary class per set. -/
+def representatives (byInd : List (IRI × List IRI)) : List (IRI × List IRI) :=
+  (byInd.foldl (fun (acc : Std.HashSet (List IRI) × List (IRI × List IRI)) (a, cs) =>
+    let sig := cs.mergeSort
+    if acc.1.contains sig then acc else (acc.1.insert sig, (a, sig) :: acc.2)) ({}, [])).2
+
+private theorem assertedClasses_mem (abox : Ontology) (a c : IRI) :
+    c ∈ (assertedClasses abox)[a]?.getD [] ↔
+      Axiom.classAssertion (.named c) (.named a) ∈ abox := by
+  unfold assertedClasses
+  have key : ∀ (L : Ontology) (m : Std.HashMap IRI (List IRI)),
+      c ∈ (L.foldl (fun m ax =>
+        match ax with
+        | .classAssertion (.named c) (.named a) =>
+          m.alter a fun cur =>
+            let cs := cur.getD []
+            some (if cs.contains c then cs else c :: cs)
+        | _ => m) m)[a]?.getD [] ↔
+        c ∈ m[a]?.getD [] ∨ Axiom.classAssertion (.named c) (.named a) ∈ L := by
+    intro L
+    induction L with
+    | nil => simp
+    | cons ax L ih =>
+      intro m
+      rw [List.foldl_cons, ih, List.mem_cons, ← or_assoc]
+      refine or_congr_left ?_
+      split
+      · rename_i c' a'
+        rw [Std.HashMap.getElem?_alter]
+        by_cases ha : a' = a
+        · subst ha
+          simp only [beq_self_eq_true, ↓reduceIte, Option.getD_some, Axiom.classAssertion.injEq,
+            ClassExpr.named.injEq, and_true]
+          split
+          · rename_i hc
+            constructor
+            · exact .inl
+            · rintro (h | rfl)
+              · exact h
+              · exact List.contains_iff_mem.mp hc
+          · rw [List.mem_cons, or_comm]
+        · simp [ha, Ne.symm ha]
+      · rename_i hne
+        constructor
+        · exact .inl
+        · rintro (h | h)
+          · exact h
+          · exact absurd h.symm (hne c a)
+  rw [key]; simp
+
+private theorem representatives_spec (byInd : List (IRI × List IRI)) :
+    (∀ p ∈ representatives byInd, ∃ cs, (p.1, cs) ∈ byInd ∧ p.2 = cs.mergeSort) ∧
+    (∀ p ∈ byInd, ∃ a, (a, p.2.mergeSort) ∈ representatives byInd) := by
+  unfold representatives
+  have key : ∀ (L : List (IRI × List IRI)) (acc : Std.HashSet (List IRI) × List (IRI × List IRI)),
+      (∀ sig, acc.1.contains sig = true → ∃ a, (a, sig) ∈ acc.2) →
+      let r := (L.foldl (fun (acc : Std.HashSet (List IRI) × List (IRI × List IRI)) (a, cs) =>
+        let sig := cs.mergeSort
+        if acc.1.contains sig then acc else (acc.1.insert sig, (a, sig) :: acc.2)) acc).2
+      (∀ p ∈ acc.2, p ∈ r) ∧
+      (∀ p ∈ r, p ∈ acc.2 ∨ ∃ cs, (p.1, cs) ∈ L ∧ p.2 = cs.mergeSort) ∧
+      (∀ p ∈ L, ∃ a, (a, p.2.mergeSort) ∈ r) := by
+    intro L
+    induction L with
+    | nil => intro acc _; simp
+    | cons x L ih =>
+      obtain ⟨a, cs⟩ := x
+      intro acc hinv
+      simp only [List.foldl_cons]
+      cases hs : acc.1.contains cs.mergeSort with
+      | true =>
+        simp only [↓reduceIte]
+        obtain ⟨h1, h2, h3⟩ := ih acc hinv
+        refine ⟨h1, fun p hp => (h2 p hp).imp id fun ⟨cs, h, e⟩ => ⟨cs, .tail _ h, e⟩, fun p hp => ?_⟩
+        rcases List.mem_cons.mp hp with rfl | hp
+        · obtain ⟨a', h⟩ := hinv _ hs; exact ⟨a', h1 _ h⟩
+        · exact h3 p hp
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        obtain ⟨h1, h2, h3⟩ := ih (acc.1.insert cs.mergeSort, (a, cs.mergeSort) :: acc.2)
+          (fun sig h => by
+            simp only [Std.HashSet.contains_insert, Bool.or_eq_true, beq_iff_eq] at h
+            rcases h with rfl | h
+            · exact ⟨a, .head _⟩
+            · obtain ⟨a', h⟩ := hinv sig h; exact ⟨a', .tail _ h⟩)
+        refine ⟨fun p hp => h1 p (.tail _ hp), fun p hp => ?_, fun p hp => ?_⟩
+        · rcases h2 p hp with h | ⟨cs, h, e⟩
+          · rcases List.mem_cons.mp h with rfl | h
+            · exact .inr ⟨cs, .head _, rfl⟩
+            · exact .inl h
+          · exact .inr ⟨cs, .tail _ h, e⟩
+        · rcases List.mem_cons.mp hp with rfl | hp
+          · exact ⟨a, h1 _ (.head _)⟩
+          · exact h3 p hp
+  obtain ⟨_, h2, h3⟩ := key byInd ({}, []) (fun _ h => by simp at h)
+  exact ⟨fun p hp => (h2 p hp).resolve_left (by simp), h3⟩
 
 /-- Compact parallel $\mathcal{EL}^{++}$ classifier for EL++ TBoxes with a simple ABox
     (`ClassAssertion` + `DifferentIndividuals`), returning `CompactELHierarchy` without
@@ -280,10 +369,11 @@ def classifyCompactELWithSimpleABox (o : Ontology) (namedClasses : List IRI)
   else if o.any axiomUsesAux || namedClasses.any (·.startsWith elABoxAuxPrefix) ||
           thing.startsWith elABoxAuxPrefix || nothing.startsWith elABoxAuxPrefix then none
   else
-    let (auxClasses, auxAxs) := dedupABoxBySignature abox
-    let tbox' := tbox ++ auxAxs
-    let allClasses := namedClasses ++ auxClasses
-    match normalizeEL tbox' allClasses with
+    let reps := representatives (assertedClasses abox).toList
+    let auxClasses := reps.map fun (a, _) => elABoxAuxIRI a
+    let auxAxs := reps.flatMap fun (a, cs) =>
+      cs.map fun c => Axiom.subClassOf (.named (elABoxAuxIRI a)) (.named c)
+    match normalizeEL (tbox ++ auxAxs) (namedClasses ++ auxClasses) with
     | none => none
     | some elAxs =>
       if elAxs.any elAxiomUsesTopObj then none
@@ -293,29 +383,13 @@ def classifyCompactELWithSimpleABox (o : Ontology) (namedClasses : List IRI)
             (fun r => [("answered", .bool r.isSome)]) with
         | none => none
         | some (t, cert, h) =>
-          let diffOk := abox.all fun ax =>
-            match ax with
-            | .differentIndividuals inds => indsNodup inds
-            | _ => true
-          let auxSat := auxClasses.all fun u =>
-            match t.classId[u]? with
-            | some uid => !cert.hasSub uid 1
-            | none => true
-          if !h.consistent || !diffOk || !auxSat then
-            let clsArr := namedClasses.toArray
-            let ids := clsArr.map fun c => t.classId[c]?.getD 1
-            let unsat := Array.ofFn (n := clsArr.size) fun i => i.val
-            some {
-              consistent := false
-              classes := clsArr
-              classIds := ids
-              unsatisfiable := unsat
-              superClasses := #[]
-              equivalences := #[]
-              directParents := #[]
-            }
-          else
-            some h
+          let idOf (u : IRI) : Nat := t.classId[u]?.getD 0
+          if !h.consistent || !distinctOk abox then
+            some (.inconsistent namedClasses.toArray h.classIds)
+          else if !auxClasses.all fun u => t.classes[idOf u]? == some u then none
+          else if auxClasses.any fun u => cert.hasSub (idOf u) 1 then
+            some (.inconsistent namedClasses.toArray h.classIds)
+          else some h
 
 /-! ### Disjoint-Union Model Construction for EL++ -/
 
@@ -628,16 +702,29 @@ private theorem axiomHolds_modifyAuxClasses {dm : DatatypeMap} (i : Interpretati
 
 /-! ### Main Soundness & Completeness Theorem -/
 
-/-- `classifyELWithSimpleABox` is sound and complete under any datatype map `dm`. -/
-theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology}
-    {namedClasses : List IRI} {numWorkers : Nat} {hier : ClassHierarchy}
-    (hcls : classifyELWithSimpleABox o namedClasses numWorkers = some hier) :
-    HierarchyCorrect dm o namedClasses hier := by
-  unfold classifyELWithSimpleABox at hcls
-  simp only [Observability.timed_eq] at hcls
-  generalize hsp : splitSimpleABox o = p at hcls
-  rcases p with ⟨tbox, abox⟩
-  dsimp only at hcls
+/-- What checking `tbox ++ auxAxs` says about `o`, its TBox with a simple ABox. An auxiliary class
+    stands for the individuals it `covers`: it is below every class asserted of them. -/
+theorem simpleABox_exact {dm : DatatypeMap} {o tbox abox auxAxs : Ontology}
+    {namedClasses auxClasses : List IRI} {elAxs : List ELAxiom}
+    (hsp : splitSimpleABox o = (tbox, abox))
+    (hnoAux : (o.any axiomUsesAux || namedClasses.any (·.startsWith elABoxAuxPrefix) ||
+      thing.startsWith elABoxAuxPrefix || nothing.startsWith elABoxAuxPrefix) = false)
+    (hAx : ∀ ax ∈ auxAxs, ∃ c iri, Axiom.classAssertion (.named c) (.named iri) ∈ abox ∧
+      ax = .subClassOf (.named (elABoxAuxIRI iri)) (.named c))
+    (hClass : ∀ u ∈ auxClasses, ∃ iri, elABoxAuxIRI iri = u)
+    (hCover : ∀ c iri, Axiom.classAssertion (.named c) (.named iri) ∈ abox → ∃ u ∈ auxClasses,
+      ∀ c', Axiom.classAssertion (.named c') (.named iri) ∈ abox →
+        Axiom.subClassOf (.named u) (.named c') ∈ auxAxs)
+    (hnorm : ELNormalForm dm (tbox ++ auxAxs) (namedClasses ++ auxClasses) elAxs)
+    (hnoTopObj : elAxs.any elAxiomUsesTopObj = false) :
+    (Satisfiable dm o → Satisfiable dm (elOntology elAxs) ∧ distinctOk abox = true ∧
+      ∀ u ∈ auxClasses, ¬ Entails dm (elOntology elAxs) [.subClassOf (.named u) (.named nothing)]) ∧
+    (Satisfiable dm (elOntology elAxs) → distinctOk abox = true →
+      (∀ u ∈ auxClasses,
+        ¬ Entails dm (elOntology elAxs) [.subClassOf (.named u) (.named nothing)]) →
+      Satisfiable dm o ∧ ∀ {a b : IRI}, a ∈ namedClasses → (b ∈ namedClasses ∨ b = nothing) →
+        (Entails dm (elOntology elAxs) [.subClassOf (.named a) (.named b)] ↔
+          Entails dm o [.subClassOf (.named a) (.named b)])) := by
   have htbox_sub : ∀ ax ∈ tbox, ax ∈ o := by
     intro ax hax
     have : tbox = o.filter (fun ax => !isSimpleABoxAxiom ax && !isTopObjTautology ax) := congrArg Prod.fst hsp.symm
@@ -656,98 +743,51 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
       · exact .inl (List.mem_filter.mpr ⟨hax, by simp [hs, htaut]⟩)
       · exact .inr (.inr rfl)
     · exact .inr (.inl (List.mem_filter.mpr ⟨hax, hs⟩))
-  split at hcls; · cases hcls
-  split at hcls; · cases hcls
-  rename_i _ hnoAux
-  simp only [Bool.or_eq_true, not_or] at hnoAux
-  have hT : thing.startsWith elABoxAuxPrefix = false := Bool.eq_false_iff.mpr hnoAux.1.2
-  have hN : nothing.startsWith elABoxAuxPrefix = false := Bool.eq_false_iff.mpr hnoAux.2
-  have hoNoAux' : ∀ ax ∈ o, axiomUsesAux ax = false := by
-    intro ax hax
-    have := List.any_eq_false.mp (Bool.eq_false_iff.mpr hnoAux.1.1.1) ax hax
-    exact Bool.eq_false_iff.mpr this
-  have hncNoAux' : ∀ c ∈ namedClasses, c.startsWith elABoxAuxPrefix = false := by
-    intro c hc
-    have := List.any_eq_false.mp (Bool.eq_false_iff.mpr hnoAux.1.1.2) c hc
-    exact Bool.eq_false_iff.mpr this
-  split at hcls; · cases hcls
-  rename_i elAxs hnorm
-  split at hcls; · cases hcls
-  rename_i hnoTopObj
-  have hnoTopObj' : ∀ ea ∈ elAxs, elAxiomUsesTopObj ea = false := by
-    intro ea hea
-    have := List.any_eq_false.mp (Bool.eq_false_iff.mpr hnoTopObj) ea hea
-    exact Bool.eq_false_iff.mpr this
-  split at hcls; · cases hcls
-  rename_i h hpar
-  obtain ⟨hparInc, hparCon⟩ := ParallelEL.classifyParallelELToHierarchy_sound_complete (dm := dm) hpar
+  simp only [Bool.or_eq_false_iff] at hnoAux
+  have hT : thing.startsWith elABoxAuxPrefix = false := hnoAux.1.2
+  have hN : nothing.startsWith elABoxAuxPrefix = false := hnoAux.2
+  have hoNoAux' : ∀ ax ∈ o, axiomUsesAux ax = false := fun ax hax =>
+    Bool.eq_false_iff.mpr (List.any_eq_false.mp hnoAux.1.1.1 ax hax)
+  have hncNoAux' : ∀ c ∈ namedClasses, c.startsWith elABoxAuxPrefix = false := fun c hc =>
+    Bool.eq_false_iff.mpr (List.any_eq_false.mp hnoAux.1.1.2 c hc)
+  have hnoTopObj' : ∀ ea ∈ elAxs, elAxiomUsesTopObj ea = false := fun ea hea =>
+    Bool.eq_false_iff.mpr (List.any_eq_false.mp hnoTopObj ea hea)
   -- Helper: any model of `o` yields a model of `tbox'` with `aux_a = {i.ind (.named a)}`.
   have hmodel_to_tbox' : ∀ (i : Interpretation dm), satisfies i o →
       let i' := modifyAuxClasses i hT hN (fun u x => ∃ iri, elABoxAuxIRI iri = u ∧ x = i.individuals (.named iri))
-      satisfies i' (tbox ++ aboxAuxAxioms abox) ∧
+      satisfies i' (tbox ++ auxAxs) ∧
       ∀ iri, classHolds i' (i.individuals (.named iri)) (.named (elABoxAuxIRI iri)) := by
     intro i hsat
     refine ⟨fun ax hax => ?_, fun iri => ?_⟩
     · rcases List.mem_append.mp hax with ht | ha
       · exact (axiomHolds_modifyAuxClasses i hT hN _ (hoNoAux' ax (htbox_sub ax ht))).mpr (hsat ax (htbox_sub ax ht))
-      · unfold aboxAuxAxioms at ha
-        obtain ⟨ax0, hax0, hfm⟩ := List.mem_filterMap.mp ha
-        cases ax0 with
-        | classAssertion ce ind =>
-          cases ce with
-          | named c =>
-            cases ind with
-            | named iri =>
-              simp only [Option.some.injEq] at hfm
-              subst hfm
-              intro x hx
-              have hx' : ∃ iri', elABoxAuxIRI iri' = elABoxAuxIRI iri ∧ x = i.individuals (.named iri') := by
-                simpa [classHolds, modifyAuxClasses, elABoxAuxIRI_startsWith] using hx
-              obtain ⟨iri', hiriEq, rfl⟩ := hx'
-              have := elABoxAuxIRI_injective hiriEq; subst this
-              have hca := hsat _ (habox_sub _ hax0)
-              have hcNo : classExprUsesAux (.named c) = false := hoNoAux' _ (habox_sub _ hax0)
-              exact (classHolds_modifyAuxClasses i hT hN _ hcNo _).mpr hca
-            | anonymous _ _ => simp at hfm
-          | _ => simp at hfm
-        | _ => simp at hfm
+      · obtain ⟨c, iri, hax0, rfl⟩ := hAx ax ha
+        intro x hx
+        have hx' : ∃ iri', elABoxAuxIRI iri' = elABoxAuxIRI iri ∧ x = i.individuals (.named iri') := by
+          simpa [classHolds, modifyAuxClasses, elABoxAuxIRI_startsWith] using hx
+        obtain ⟨iri', hiriEq, rfl⟩ := hx'
+        have := elABoxAuxIRI_injective hiriEq; subst this
+        have hca := hsat _ (habox_sub _ hax0)
+        have hcNo : classExprUsesAux (.named c) = false := hoNoAux' _ (habox_sub _ hax0)
+        exact (classHolds_modifyAuxClasses i hT hN _ hcNo _).mpr hca
     · simp only [classHolds, modifyAuxClasses, elABoxAuxIRI_startsWith, ↓reduceIte]
       exact ⟨iri, rfl, rfl⟩
   -- Helper: any model of `tbox` extends to `tbox'` by setting all aux classes to False.
   have htbox_to_tbox' : ∀ (i : Interpretation dm), satisfies i tbox →
-      satisfies (modifyAuxClasses i hT hN (fun _ _ => False)) (tbox ++ aboxAuxAxioms abox) := by
+      satisfies (modifyAuxClasses i hT hN (fun _ _ => False)) (tbox ++ auxAxs) := by
     intro i hsat ax hax
     rcases List.mem_append.mp hax with ht | ha
     · exact (axiomHolds_modifyAuxClasses i hT hN _ (hoNoAux' ax (htbox_sub ax ht))).mpr (hsat ax ht)
-    · unfold aboxAuxAxioms at ha
-      obtain ⟨ax0, _, hfm⟩ := List.mem_filterMap.mp ha
-      cases ax0 with
-      | classAssertion ce ind =>
-        cases ce with
-        | named c =>
-          cases ind with
-          | named iri =>
-            simp only [Option.some.injEq] at hfm; subst hfm
-            intro x hx
-            simp [classHolds, modifyAuxClasses, elABoxAuxIRI_startsWith] at hx
-          | anonymous _ _ => simp at hfm
-        | _ => simp at hfm
-      | _ => simp at hfm
-  split at hcls
-  · -- Inconsistent branch
-    rename_i hfail
-    cases hcls
-    refine ⟨fun _ ⟨i, assign, hsat⟩ => ?_, fun hc => by cases hc⟩
+    · obtain ⟨c, iri, _, rfl⟩ := hAx ax ha
+      intro x hx
+      simp [classHolds, modifyAuxClasses, elABoxAuxIRI_startsWith] at hx
+  constructor
+  · rintro ⟨i, assign, hsat⟩
     let i0 := i.withAnonymous assign
     have hsat0 : satisfies i0 o := hsat
     obtain ⟨hsat', hauxHolds⟩ := hmodel_to_tbox' i0 hsat0
-    have hsatT' : Satisfiable dm (tbox ++ aboxAuxAxioms abox) :=
-      ⟨modifyAuxClasses i0 hT hN _, satisfies_models hsat'⟩
-    have hcon : h.consistent = true := by
-      cases hc : h.consistent
-      · exact absurd ((normalizeEL_sat_iff hnorm).mpr hsatT') (hparInc hc)
-      · rfl
-    have hdiff : (abox.all fun ax => match ax with | .differentIndividuals inds => indsNodup inds | _ => true) = true := by
+    refine ⟨hnorm.sat.mpr ⟨_, satisfies_models hsat'⟩, ?_, fun u hu hent => ?_⟩
+    · unfold distinctOk
       rw [List.all_eq_true]
       intro ax hax
       cases ax with
@@ -758,28 +798,12 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
         rw [List.nodup_iff_pairwise_ne]
         exact hdi.imp (fun {a b} hne heq => hne (by rw [heq]))
       | _ => rfl
-    have hauxSat : (collectAuxClasses abox).all (fun u => !(h.unsatisfiable.foldl (fun (s : Std.HashSet IRI) c => s.insert c) {}).contains u) = true := by
-      rw [List.all_eq_true]
-      intro u hu
-      rw [Bool.not_eq_true', Bool.eq_false_iff]
-      intro hmem
-      have huUnsat : u ∈ h.unsatisfiable := by
-        have := (foldl_insert_contains h.unsatisfiable {} u).mp hmem
-        simpa using this
-      obtain ⟨_, hun, _⟩ := hparCon hcon
-      have hentEL := (hun u).mp huUnsat
-      have hentT' := (normalizeEL_entails_sub_iff hnorm (List.mem_append_right _ hu) (.inr rfl)).mp hentEL.2
-      obtain ⟨c, iri, _, rfl⟩ := (collectAuxClasses_mem_iff_aux abox u).mp hu
+    · have hentT' := (hnorm.sub (List.mem_append_right _ hu) (.inr rfl)).mp hent
+      obtain ⟨iri, rfl⟩ := hClass u hu
       obtain ⟨assign', hsatQ⟩ := hentT' (modifyAuxClasses i0 hT hN _) (satisfies_models hsat')
       have hbot := hsatQ _ (List.mem_singleton_self _) (i0.individuals (.named iri)) (hauxHolds iri)
       exact ((modifyAuxClasses i0 hT hN _).withAnonymous assign').nothingExt _ hbot
-    simp [hcon, hdiff, hauxSat] at hfail
-  · -- Consistent branch
-    rename_i hok
-    cases hcls
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hok
-    obtain ⟨⟨hcon, hdiff⟩, hauxSat⟩ := hok
-    obtain ⟨hsatEL0, hun, hsub⟩ := hparCon hcon
+  · intro hsatEL0 hdiff hauxSat
     -- For every individual `ind`, build a model `f (some ind)` of `elOntology elAxs` + witness `pick ind`.
     have hcomp : ∀ ind : Individual, ∃ (im : Interpretation dm) (x : im.Object),
         satisfies im (elOntology elAxs) ∧
@@ -797,37 +821,18 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
       | named iri =>
         by_cases hex : ∃ c, Axiom.classAssertion (.named c) (.named iri) ∈ abox
         · obtain ⟨c0, hc0⟩ := hex
-          have huMem : elABoxAuxIRI iri ∈ collectAuxClasses abox :=
-            (collectAuxClasses_mem_iff_aux abox _).mpr ⟨c0, iri, hc0, rfl⟩
-          have huNotUnsat : elABoxAuxIRI iri ∉ h.unsatisfiable := by
-            intro hmem
-            have h1 := List.all_eq_true.mp hauxSat _ huMem
-            have h2 : (h.unsatisfiable.foldl (fun (s : Std.HashSet IRI) c => s.insert c) {}).contains (elABoxAuxIRI iri) = true :=
-              (foldl_insert_contains h.unsatisfiable {} _).mpr (.inr hmem)
-            rw [h2] at h1; simp at h1
-          have hnotEnt : ¬ Entails dm (elOntology elAxs) [.subClassOf (.named (elABoxAuxIRI iri)) (.named nothing)] := by
-            intro hent
-            exact huNotUnsat ((hun _).mpr ⟨List.mem_append_right _ huMem, hent⟩)
+          obtain ⟨u, huMem, huSub⟩ := hCover c0 iri hc0
+          have hnotEnt := hauxSat u huMem
           have hexM : ∃ (im : Interpretation dm), satisfies im (elOntology elAxs) ∧
-              ∃ x : im.Object, classHolds im x (.named (elABoxAuxIRI iri)) :=
+              ∃ x : im.Object, classHolds im x (.named u) :=
             Classical.byContradiction fun hno =>
               hnotEnt fun i ⟨assign, hsat⟩ => ⟨assign, fun ax hax => by
                 simp only [List.mem_singleton] at hax; subst hax
                 intro x hx
                 exact False.elim (hno ⟨i.withAnonymous assign, hsat, x, hx⟩)⟩
           obtain ⟨im, himSat, x, hx⟩ := hexM
-          refine ⟨im, x, himSat, fun c hc => ?_⟩
-          obtain ⟨st, hfold, _, haxsEq⟩ := normalizeEL_spec hnorm
-          have hsatT' : satisfies im (tbox ++ aboxAuxAxioms abox) := by
-            obtain ⟨_, _, hs⟩ := foldlM_bwd (fun acc a => normAxiom a acc)
-              (fun a st => ∀ i : Interpretation dm, AllHold i st.axs → axiomHolds i a)
-              (fun _ _ _ hg h i hi => h i (hi.mono hg.axs))
-              (fun a st st' h hc => normAxiom_bwd a st st' h hc) (tbox ++ aboxAuxAxioms abox) {} st hfold cacheAx_empty
-            intro ax hax
-            exact hs ax hax im (allHold_of_satisfies (haxsEq ▸ himSat))
-          have hsubAx : Axiom.subClassOf (.named (elABoxAuxIRI iri)) (.named c) ∈ aboxAuxAxioms abox :=
-            List.mem_filterMap.mpr ⟨.classAssertion (.named c) (.named iri), hc, rfl⟩
-          exact hsatT' _ (List.mem_append_right _ hsubAx) x hx
+          exact ⟨im, x, himSat, fun c hc =>
+            hnorm.bwd im himSat _ (List.mem_append_right _ (huSub c hc)) x hx⟩
         · obtain ⟨i0, a0, hsat0⟩ := hsatEL0
           refine ⟨i0.withAnonymous a0, Classical.choice i0.objectNonempty, hsat0, ?_⟩
           intro c hc; exact absurd ⟨c, hc⟩ hex
@@ -843,14 +848,7 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
       let f : Option Individual → Interpretation dm := fun | none => i0 | some ind => fInd ind
       have hduEL : satisfies (disjointUnion f pick) (elOntology elAxs) :=
         disjointUnion_satisfies_elOntology hnoTopObj' f pick fun | none => hi0 | some ind => hfIndSat ind
-      obtain ⟨st, hfold, _, haxsEq⟩ := normalizeEL_spec hnorm
-      have hduT' : satisfies (disjointUnion f pick) (tbox ++ aboxAuxAxioms abox) := by
-        obtain ⟨_, _, hs⟩ := foldlM_bwd (fun acc a => normAxiom a acc)
-          (fun a st => ∀ i : Interpretation dm, AllHold i st.axs → axiomHolds i a)
-          (fun _ _ _ hg h i hi => h i (hi.mono hg.axs))
-          (fun a st st' h hc => normAxiom_bwd a st st' h hc) (tbox ++ aboxAuxAxioms abox) {} st hfold cacheAx_empty
-        intro ax hax
-        exact hs ax hax _ (allHold_of_satisfies (haxsEq ▸ hduEL))
+      have hduT' := hnorm.bwd _ hduEL
       intro ax hax
       rcases ho_mem ax hax with ht | ha | htaut
       · exact hduT' ax (List.mem_append_left _ ht)
@@ -881,7 +879,7 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
         (Entails dm (elOntology elAxs) [.subClassOf (.named a) (.named b)] ↔
          Entails dm o [.subClassOf (.named a) (.named b)]) := by
       intro a b ha hb
-      rw [normalizeEL_entails_sub_iff hnorm (List.mem_append_left _ ha) (hb.imp (List.mem_append_left _) id)]
+      rw [hnorm.sub (List.mem_append_left _ ha) (hb.imp (List.mem_append_left _) id)]
       constructor
       · intro hent i ⟨assign, hsat⟩
         refine ⟨assign, fun ax hax => ?_⟩
@@ -903,7 +901,7 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
           simpa [classHolds, Interpretation.withAnonymous] using hsub' x hx'
         exact (classHolds_modifyAuxClasses i0 hT hN _ hbNo x).mp hbx'
       · intro hent
-        rw [← normalizeEL_entails_sub_iff hnorm (List.mem_append_left _ ha) (hb.imp (List.mem_append_left _) id)]
+        rw [← hnorm.sub (List.mem_append_left _ ha) (hb.imp (List.mem_append_left _) id)]
         intro i ⟨assign, hsat⟩
         refine ⟨assign, fun ax hax => ?_⟩
         simp only [List.mem_singleton] at hax; subst hax
@@ -915,6 +913,79 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
         have hbx := hsubQ _ (List.mem_singleton_self _) ⟨none, x⟩
           ((disjointUnion_classHolds_named f pick a none x).mpr hx)
         exact (disjointUnion_classHolds_named f pick b none x).mp hbx
+    obtain ⟨i0, a0, hsat0⟩ := hsatEL0
+    exact ⟨⟨disjointUnion (fun | none => i0.withAnonymous a0 | some ind => fInd ind) pick,
+      satisfies_models (hglue (i0.withAnonymous a0) hsat0)⟩, hent_iff⟩
+
+/-- `classifyELWithSimpleABox` is sound and complete under any datatype map `dm`. -/
+theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology}
+    {namedClasses : List IRI} {numWorkers : Nat} {hier : ClassHierarchy}
+    (hcls : classifyELWithSimpleABox o namedClasses numWorkers = some hier) :
+    HierarchyCorrect dm o namedClasses hier := by
+  unfold classifyELWithSimpleABox at hcls
+  simp only [Observability.timed_eq] at hcls
+  generalize hsp : splitSimpleABox o = p at hcls
+  rcases p with ⟨tbox, abox⟩
+  dsimp only at hcls
+  split at hcls; · cases hcls
+  split at hcls; · cases hcls
+  rename_i _ hnoAux
+  have hnoAux := Bool.eq_false_iff.mpr hnoAux
+  have hncNoAux' : ∀ c ∈ namedClasses, c.startsWith elABoxAuxPrefix = false := by
+    intro c hc
+    simp only [Bool.or_eq_false_iff] at hnoAux
+    exact Bool.eq_false_iff.mpr (List.any_eq_false.mp hnoAux.1.1.2 c hc)
+  split at hcls; · cases hcls
+  rename_i elAxs hnorm
+  split at hcls; · cases hcls
+  rename_i hnoTopObj
+  split at hcls; · cases hcls
+  rename_i h hpar
+  obtain ⟨hparInc, hparCon⟩ := ParallelEL.classifyParallelELToHierarchy_sound_complete (dm := dm) hpar
+  have hauxMem : ∀ c iri, Axiom.classAssertion (.named c) (.named iri) ∈ abox →
+      Axiom.subClassOf (.named (elABoxAuxIRI iri)) (.named c) ∈ aboxAuxAxioms abox := fun c iri hc =>
+    List.mem_filterMap.mpr ⟨_, hc, rfl⟩
+  obtain ⟨hfwd, hbwd⟩ := simpleABox_exact (dm := dm) hsp hnoAux
+    (fun ax hax => by
+      unfold aboxAuxAxioms at hax
+      obtain ⟨ax0, h0, hfm⟩ := List.mem_filterMap.mp hax
+      split at hfm
+      · cases hfm; exact ⟨_, _, h0, rfl⟩
+      · cases hfm)
+    (fun u hu => let ⟨_, iri, _, h⟩ := (collectAuxClasses_mem_iff_aux abox u).mp hu; ⟨iri, h⟩)
+    (fun c iri hc => ⟨_, (collectAuxClasses_mem_iff_aux abox _).mpr ⟨c, iri, hc, rfl⟩,
+      fun c' hc' => hauxMem c' iri hc'⟩)
+    (normalizeEL_normalForm hnorm) (Bool.eq_false_iff.mpr hnoTopObj)
+  have hunsatSet : ∀ u, (h.unsatisfiable.foldl (fun (s : Std.HashSet IRI) c => s.insert c)
+      {}).contains u = true ↔ u ∈ h.unsatisfiable := fun u => by
+    rw [foldl_insert_contains]; simp
+  split at hcls
+  · -- Inconsistent branch
+    rename_i hfail
+    cases hcls
+    refine ⟨fun _ hsat => ?_, fun hc => by cases hc⟩
+    obtain ⟨hs, hd, ha⟩ := hfwd hsat
+    have hcon : h.consistent = true := by
+      cases hc : h.consistent
+      · exact absurd hs (hparInc hc)
+      · rfl
+    have hauxSat : (collectAuxClasses abox).all (fun u => !(h.unsatisfiable.foldl
+        (fun (s : Std.HashSet IRI) c => s.insert c) {}).contains u) = true := by
+      rw [List.all_eq_true]
+      intro u hu
+      rw [Bool.not_eq_true', Bool.eq_false_iff, Ne, hunsatSet]
+      exact fun hm => ha u hu (((hparCon hcon).2.1 u).mp hm).2
+    simp [hcon, hd, hauxSat] at hfail
+  · -- Consistent branch
+    rename_i hok
+    cases hcls
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hok
+    obtain ⟨⟨hcon, hdiff⟩, hauxSat⟩ := hok
+    obtain ⟨hsatEL0, hun, hsub⟩ := hparCon hcon
+    obtain ⟨hsatO, hent_iff⟩ := hbwd hsatEL0 hdiff fun u hu hent => by
+      have h1 := List.all_eq_true.mp hauxSat u hu
+      rw [(hunsatSet u).mpr ((hun u).mpr ⟨List.mem_append_right _ hu, hent⟩)] at h1
+      cases h1
     have hauxNotNC : ∀ c ∈ namedClasses, c ∉ collectAuxClasses abox := by
       intro c hc haux
       obtain ⟨_, iri, _, rfl⟩ := (collectAuxClasses_mem_iff_aux abox c).mp haux
@@ -923,9 +994,7 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
       rw [h2] at h1; cases h1
     refine ⟨fun hf => by simp [stripAuxFromHierarchy, hcon] at hf, fun _ => ?_⟩
     refine ⟨?_, fun c => ?_, fun a b => ?_⟩
-    · obtain ⟨i0, a0, hsat0⟩ := hsatEL0
-      exact ⟨disjointUnion (fun | none => i0.withAnonymous a0 | some ind => fInd ind) pick,
-             satisfies_models (hglue (i0.withAnonymous a0) hsat0)⟩
+    · exact hsatO
     · have hkeep : ∀ x, (!((collectAuxClasses abox).foldl (fun (s : Std.HashSet IRI) u => s.insert u) {}).contains x) = true ↔ x ∉ collectAuxClasses abox := by
         intro x
         have h1 := foldl_insert_contains (collectAuxClasses abox) {} x
@@ -954,5 +1023,72 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
       · rintro ⟨haNC, hbNC, hent⟩
         exact ⟨⟨List.mem_append_left _ haNC, List.mem_append_left _ hbNC,
                 (hent_iff haNC (.inl hbNC)).mpr hent⟩, hauxNotNC a haNC, hauxNotNC b hbNC⟩
+
+/-- **`classifyCompactELWithSimpleABox` is sound and complete** under any datatype map. -/
+theorem classifyCompactELWithSimpleABox_correct {dm : DatatypeMap} {o : Ontology}
+    {namedClasses : List IRI} {numWorkers : Nat} {h' : ParallelEL.CompactELHierarchy}
+    (hcls : classifyCompactELWithSimpleABox o namedClasses numWorkers = some h') :
+    ParallelEL.CompactCorrect dm o namedClasses h' := by
+  unfold classifyCompactELWithSimpleABox at hcls
+  simp only [Observability.timed_eq] at hcls
+  generalize hsp : splitSimpleABox o = p at hcls
+  rcases p with ⟨tbox, abox⟩
+  dsimp only at hcls
+  split at hcls; · cases hcls
+  split at hcls; · cases hcls
+  rename_i _ hnoAux
+  split at hcls; · cases hcls
+  rename_i elAxs hnorm
+  split at hcls; · cases hcls
+  rename_i hnoTopObj
+  split at hcls; · cases hcls
+  rename_i t cert h hcore
+  obtain ⟨hcorr, hcons⟩ := ParallelEL.classifyParallelELCore_correct (dm := dm) hcore
+  obtain ⟨hrep, hall⟩ := representatives_spec (assertedClasses abox).toList
+  have hmem : ∀ a cs, (a, cs) ∈ (assertedClasses abox).toList →
+      ∀ c, c ∈ cs ↔ Axiom.classAssertion (.named c) (.named a) ∈ abox := by
+    intro a cs hm c
+    rw [← assertedClasses_mem, Std.HashMap.mem_toList_iff_getElem?_eq_some.mp hm]; rfl
+  obtain ⟨hfwd, hbwd⟩ := simpleABox_exact (dm := dm) hsp (Bool.eq_false_iff.mpr hnoAux)
+    (fun ax hax => by
+      obtain ⟨⟨a, cs⟩, hp, hax⟩ := List.mem_flatMap.mp hax
+      obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hax
+      obtain ⟨cs', hcs, rfl⟩ := hrep _ hp
+      exact ⟨c, a, (hmem _ _ hcs c).mp (List.mem_mergeSort.mp hc), rfl⟩)
+    (fun u hu => let ⟨p, _, h⟩ := List.mem_map.mp hu; ⟨p.1, h⟩)
+    (fun c iri hc => by
+      have hc' := (assertedClasses_mem abox iri c).mpr hc
+      cases hg : (assertedClasses abox)[iri]? with
+      | none => rw [hg] at hc'; cases hc'
+      | some cs =>
+        have hm := Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hg
+        obtain ⟨a, ha⟩ := hall _ hm
+        exact ⟨_, List.mem_map.mpr ⟨_, ha, rfl⟩, fun c' hc' => List.mem_flatMap.mpr ⟨_, ha,
+          List.mem_map.mpr ⟨c', List.mem_mergeSort.mpr ((hmem _ _ hm c').mpr hc'), rfl⟩⟩⟩)
+    (normalizeEL_normalForm hnorm) (Bool.eq_false_iff.mpr hnoTopObj)
+  split at hcls
+  · rename_i hbad
+    cases hcls
+    refine .inconsistent fun hsat => ?_
+    obtain ⟨hs, hd, _⟩ := hfwd hsat
+    simp only [hd, Bool.not_true, Bool.or_false, Bool.not_eq_true'] at hbad
+    exact (hcorr.2.1 hbad).1 hs
+  · rename_i hok
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hok
+    obtain ⟨hx, _⟩ := hcons hok.1
+    split at hcls; · cases hcls
+    rename_i hids
+    simp only [Bool.not_eq_true', Bool.not_eq_false, List.all_eq_true, beq_iff_eq] at hids
+    split at hcls
+    · rename_i hbad
+      cases hcls
+      refine .inconsistent fun hsat => ?_
+      obtain ⟨u, hu, hb⟩ := List.any_eq_true.mp hbad
+      exact (hfwd hsat).2.2 u hu ((hx.unsat (hids u hu)).mp hb)
+    · rename_i hgood
+      cases hcls
+      obtain ⟨hsatO, hiff⟩ := hbwd hx.sat hok.2 fun u hu he =>
+        hgood (List.any_eq_true.mpr ⟨u, hu, (hx.unsat (hids u hu)).mpr he⟩)
+      exact hcorr.transfer ⟨fun _ => hsatO, fun _ => hx.sat⟩ fun a ha b hb => hiff ha hb
 
 end Sabrina.OWL2.ELABox
