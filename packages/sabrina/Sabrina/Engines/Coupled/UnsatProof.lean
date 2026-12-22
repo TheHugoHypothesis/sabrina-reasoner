@@ -1181,7 +1181,8 @@ private partial def proveUnsatAux (c : CoreTBox p) (sctx : CoupledSearchCtx)
     -- Priority 1.6: Contrapositive unit propagation for role-absorbed axioms (`lhs ⊑ ∀ρ.g` when a
     -- `ρ`-neighbor carries `¬g`, and `A ⊓ B ⊑ C` when `¬C` is present and the sole missing leaf `k`
     -- directly unlocks a role-absorbed `unsupAllByNegFiller` / `tboxAllByNegFiller` rule).
-    if !sctx.unsupAllByNegFiller.isEmpty || !sctx.tboxAllByNegFiller.isEmpty then
+    if !sctx.unsupAllByNegFiller.isEmpty || !sctx.tboxAllByNegFiller.isEmpty ||
+       (useChainPrio && !sctx.tboxConjByNegRhs.isEmpty) then
       for u in grp do
         if !sctx.tboxConjByNegRhs.isEmpty && (c.table.nodes.size ≤ 10000 || sctx.objAssByNom.isEmpty) then
           for j in ps.labelLists.getD u #[] do

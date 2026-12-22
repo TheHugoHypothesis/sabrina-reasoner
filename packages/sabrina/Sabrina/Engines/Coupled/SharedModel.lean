@@ -409,7 +409,8 @@ private def sharedStep8Hygiene (t : Table) (sctx : CoupledSearchCtx) (curM : Nat
             (match e.target with
              | .localNode u' => !bad.getD u' true && (labels.getD u' {}).contains f
              | .satNode v => (sctx.st.labels.getD v {}).contains f)
-        if !sat then bad := bad.set! u true; break
+        if !sat then
+          bad := bad.set! u true; break
       | .min cnt ρ f =>
         if cnt ≥ 1 then
           let nSat := sctx.st.rep.size
@@ -638,7 +639,15 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
         let slices := sliceSeeds.toList.map (buildOneHubSlice c sctxSlice)
         return some (packHubSlices n gFull slices)
     return none
-  let maxNodes := m0 + max 4096 (m0 / 4)
+  let maxNodes := m0 + max 16384 (min m0 32768)
+  -- Precompute which roles have an inverse (or superrole of inverse) participating in a role
+  -- chain (`affSet`), so incoming edges on those roles are isolated by `(invR + 1, seedArr)`
+  -- instead of polluting primary class roots `< m0` or shared materialized `.satNode` hubs.
+  let roleInvHitsAff : Array Bool :=
+    if allowCritNoms || sctx.ctx.auto?.isNone then Array.replicate t.roles.size false
+    else (Array.range t.roles.size).map fun ρ =>
+      let invR := sctx.ix.inverse.getD ρ ρ
+      (sctx.ix.superRoles.getD invR #[]).any sctx.ctx.affSet.contains
   -- Index `unsupTBox` by a supported positive sub-conjunct of `lhs` so Step 5 is O(1) per node
   -- instead of scanning all of `unsupTBox` for every node. Also record which `rhs` concepts
   -- force a positive nominal (via saturation closure or told subsumers), so Step 5 prefers
@@ -774,7 +783,10 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
     let mut uExistFillers : Array Nat := #[]
     for e in edgesSt do
       if e.group + 1 > maxGrp then maxGrp := e.group + 1
-      match satToLoc[e.target]? with
+      let isolateInv := !sctx.ctx.stHasNom.getD e.target false && roleInvHitsAff.getD e.role false
+      if isolateInv then
+        newExists := newExists.push (u, e.role, e.filler, e.count)
+      else match satToLoc[e.target]? with
       | some u' =>
         locEdges := locEdges.push {
           role := e.role, filler := e.filler, target := .localNode u',
@@ -848,7 +860,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
   let mut eHead : Nat := 0
   let mut nomClaimedBy : Std.HashMap Nat Nat := {}  -- satNomNode r ↦ claiming local u
   let mut disjLeavesCache : Std.HashMap Nat (Array Nat) := {}
-  let mut seedToNode : Std.HashMap (Array Nat) Nat := {}
+  let mut seedToNode : Std.HashMap (Nat × Array Nat) Nat := {}
 
   let checkLabelClash := fun (lab : Std.HashSet Nat) (j : Nat) =>
     (match c.concept j with | .bottom => true | _ => false) ||
@@ -886,7 +898,8 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
   let mut step6Dirty := true
   let mut step6aEdgeDirty := true
   let mut step6aNewAlls : Std.HashSet Nat := {}
-  let maxRounds := 20
+  let mut repairedBad : Array Bool := Array.replicate m0 false
+  let maxRounds := 24
   for _round in [0:maxRounds] do
     let mut changed := false
 
@@ -987,6 +1000,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
       | .all ρ' g' =>
         if (loops[u]!).contains ρ' then
           pendingAdds := pendingAdds.push (u, g')
+        let mut detachSat := false
         for e in out[u]! do
           if (sctx.ix.superRoles.getD e.role #[]).contains ρ' then
             match e.target with
@@ -995,7 +1009,22 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                 pendingAdds := pendingAdds.push (u', g')
             | .satNode v =>
               if !(sctx.st.labels.getD v {}).contains g' then
-                bad := bad.set! u true
+                detachSat := true
+        if detachSat then
+          if _round + 3 < maxRounds then
+            let mut keptEs : Array LocalEdge := Array.mkEmpty (out[u]!).size
+            for e in out[u]! do
+              match e.target with
+              | .satNode v =>
+                if (sctx.ix.superRoles.getD e.role #[]).contains ρ' &&
+                   !(sctx.st.labels.getD v {}).contains g' then
+                  newExists := newExists.push (u, e.role, e.filler, e.count)
+                else keptEs := keptEs.push e
+              | .localNode _ => keptEs := keptEs.push e
+            out := out.set! u keptEs
+            changed := true; step6Dirty := true; step6aEdgeDirty := true
+          else
+            bad := bad.set! u true
         for (rIn, pSrc) in inn[u]! do
           if (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ' then
             if pSrc < rep.size && !bad.getD pSrc true then
@@ -1149,8 +1178,42 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
           queue := queue.push (uTgt, kAdd)
           changed := true
 
+    -- 2.9. Detach edges pointing to newly-`bad` local nodes and re-queue affected existentials
+    --      so a handful of clashed/unsat nodes do not domino-kill the entire shared model!
+    if _round + 3 < maxRounds then
+      while repairedBad.size < rep.size do repairedBad := repairedBad.push false
+      let mut newlyBad : Array Nat := #[]
+      for u in [0:rep.size] do
+        if bad.getD u false && !repairedBad.getD u true then
+          repairedBad := repairedBad.set! u true
+          newlyBad := newlyBad.push u
+      if !newlyBad.isEmpty then
+        let mut touchedSrcs : Std.HashSet Nat := {}
+        let mut srcList : Array Nat := #[]
+        for uBad in newlyBad do
+          for (_, pSrc) in inn[uBad]! do
+            if pSrc < rep.size && !bad.getD pSrc true && !touchedSrcs.contains pSrc then
+              touchedSrcs := touchedSrcs.insert pSrc
+              srcList := srcList.push pSrc
+          inn := inn.set! uBad #[]
+        for u in srcList do
+          let oldEs := out[u]!
+          let newEs := oldEs.filter fun e => match e.target with
+            | .localNode u' => !bad.getD u' true
+            | .satNode _ => true
+          if newEs.size < oldEs.size then
+            out := out.set! u newEs
+            changed := true
+            step6Dirty := true
+            step6aEdgeDirty := true
+            for j in labelList[u]! do
+              match t.nodes.getD j .top with
+              | .some ρ f => newExists := newExists.push (u, ρ, f, 1)
+              | .min cnt ρ f => if cnt ≥ 1 then newExists := newExists.push (u, ρ, f, cnt)
+              | _ => pure ()
+
     -- 3. Witness any newly added existentials (skip on final drain rounds)
-    if _round < 18 then
+    if _round + 2 < maxRounds then
       while eHead < newExists.size do
       let (u, ρ, f, cnt) := newExists[eHead]!
       eHead := eHead + 1
@@ -1163,14 +1226,15 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
           (cnt == 1 && edgesU.any fun e =>
             (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
             (match e.target with
-             | .localNode u' => (labels.getD u' {}).contains f
+             | .localNode u' => !bad.getD u' true && (labels.getD u' {}).contains f
              | .satNode v => (sctx.st.labels.getD v {}).contains f)) ||
-          edgesU.any (fun e => e.role == ρ && e.filler == f && e.count ≥ cnt) ||
+          edgesU.any (fun e => e.role == ρ && e.filler == f && e.count ≥ cnt &&
+            (match e.target with | .localNode u' => !bad.getD u' true | .satNode _ => true)) ||
           ((collectMinWitnesses [] (fun e =>
-            let (tLab, tNom) := match e.target with
-              | .localNode u' => (labels.getD u' {}, hasNom.getD u' false)
-              | .satNode v => (sctx.st.labels.getD v {}, sctx.ctx.stHasNom.getD v false)
-            !tNom && (sctx.ix.superRoles.getD e.role #[]).contains ρ && tLab.contains f)
+            let (tOk, tLab, tNom) := match e.target with
+              | .localNode u' => (!bad.getD u' true, labels.getD u' {}, hasNom.getD u' false)
+              | .satNode v => (true, sctx.st.labels.getD v {}, sctx.ctx.stHasNom.getD v false)
+            tOk && !tNom && (sctx.ix.superRoles.getD e.role #[]).contains ρ && tLab.contains f)
             edgesU.toList).foldl (fun acc e => acc + e.count) 0 ≥ cnt)
       if alreadySat then continue
 
@@ -1179,11 +1243,14 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
       let invSups := sctx.ix.superRoles.getD invR #[]
       let mut added := false
 
-      -- Try Strategy A: `.satNode v` graft
+      -- Try Strategy A: `.satNode v` graft (skip non-nominal `.satNode` when `roleInvHitsAff[ρ]`
+      -- so Step 6 materialization never merges opposite-direction chain roles onto one shared node).
+      let invHitsAff := roleInvHitsAff.getD ρ false
       if !sctx.ctx.hasNonSimpleChar then
         if let some v := sctx.st.nodeOf[f]? then
-          let (okG, backNeed) := canGraftSat (labels[u]!) (labelList[u]!) ρ f cnt v
-          if okG then
+          if !invHitsAff || sctx.ctx.stHasNom.getD v false then
+           let (okG, backNeed) := canGraftSat (labels[u]!) (labelList[u]!) ρ f cnt v
+           if okG then
             let vLab := sctx.st.labels.getD v {}
             let grp := nextGroup[u]!
             nextGroup := nextGroup.set! u (grp + 1)
@@ -1222,8 +1289,9 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
             step6Dirty := true
             step6aEdgeDirty := true
 
-      -- Try Strategy B: reuse existing `.localNode uf` from `satToLoc`
-      if !added && !sctx.ctx.hasNonSimpleChar then
+      -- Try Strategy B: reuse existing `.localNode uf` from `satToLoc`.
+      -- Skip when `invHitsAff` so incoming chain-role edges never pollute primary class roots `< m0`.
+      if !added && !invHitsAff && !sctx.ctx.hasNonSimpleChar then
         if let some vf := sctx.st.nodeOf[f]? then
           if let some uf := satToLoc[vf]? then
             if uf < rep.size && !bad.getD uf true then
@@ -1319,8 +1387,13 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                 for (ff, kk) in exR do
                   if (labels[u]!).contains ff then seedSet := seedSet.insert kk
         let seedArr := seedSet.toArray.qsort (· < ·)
+        let invBucket : Nat := if invHitsAff then invR + 1 else 0
+        let seedKey := (invBucket, seedArr)
         let mut reused := false
-        if let some uOld := seedToNode[seedArr]? then
+        let mut seedKnownBad := false
+        if let some uOld := seedToNode[seedKey]? then
+          if uOld < rep.size && bad.getD uOld true then
+            seedKnownBad := true
           let maxConflict := hasMaxNode.contains uOld && (labelList[uOld]!).any fun j =>
             match t.nodes.getD j .top with
             | .max _ sRole _ => invSups.contains sRole
@@ -1377,7 +1450,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
               changed := true
               step6Dirty := true
               step6aEdgeDirty := true
-        if !reused && rep.size < maxNodes then
+        if !reused && !seedKnownBad && rep.size < maxNodes then
           let uNew := rep.size
           rep := rep.push f
           let labN : Std.HashSet Nat := {}
@@ -1393,11 +1466,12 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
           inn := inn.push #[(ρ, u)]
           loops := loops.push loN
           bad := bad.push false
+          repairedBad := repairedBad.push false
           hasNom := hasNom.push false
           affAlls := affAlls.push #[]
           unsupClean := unsupClean.push false
           nextGroup := nextGroup.push 0
-          seedToNode := seedToNode.insert seedArr uNew
+          seedToNode := seedToNode.insert seedKey uNew
           let grp := nextGroup[u]!
           nextGroup := nextGroup.set! u (grp + 1)
           out := out.modify u (·.push { role := ρ, filler := f, target := .localNode uNew, count := cnt, group := grp })
@@ -1476,7 +1550,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                   grps := grps.alter e.group fun o => some (max e.count (o.getD 0))
             let selfC := if (loops[u]!).contains sRole && (labels[u]!).contains d then 1 else 0
             let mc := grps.toArray.foldl (fun acc x => acc + x.2) selfC
-            if mc > cnt && _round < 18 then
+            if mc > cnt && _round + 2 < maxRounds then
               -- First split any qualifying edge with `count ≥ 2` into unit-count groups so distinct
               -- fillers (e.g. disjoint subclasses of `d`) can absorb the units via group merging!
               let edgesCur := out[u]!
@@ -1504,7 +1578,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                 step6Dirty := true
                 step6aEdgeDirty := true
               let mut curMc := mc
-              for _mIter in [0:4] do
+              for _mIter in [0:mc] do
                if curMc ≤ cnt then break
                let mut qualGroups : Array (Nat × LocalTarget) := #[]
                let mut seenG : Std.HashSet Nat := {}
@@ -1622,7 +1696,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                            mSet := mSet.insert k
                      if clashM then continue
                      let seedArr := mSet.toArray.qsort (· < ·)
-                     let uTarget? : Option Nat ← match seedToNode[seedArr]? with
+                     let uTarget? : Option Nat ← match seedToNode[(0, seedArr)]? with
                        | some uOld =>
                          if uOld < rep.size && !bad.getD uOld true then pure (some uOld) else pure none
                        | none =>
@@ -1643,11 +1717,12 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                            inn := inn.push #[]
                            loops := loops.push loN
                            bad := bad.push false
+                           repairedBad := repairedBad.push false
                            hasNom := hasNom.push false
                            affAlls := affAlls.push #[]
                            unsupClean := unsupClean.push false
                            nextGroup := nextGroup.push 0
-                           seedToNode := seedToNode.insert seedArr uNew
+                           seedToNode := seedToNode.insert (0, seedArr) uNew
                            for k in seedArr do
                              if !bad.getD uNew true && !(labels[uNew]!).contains k then
                                if checkLabelClash (labels[uNew]!) k then bad := bad.set! uNew true
@@ -1680,6 +1755,8 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
                          if e.group == gMin then inn := inn.modify uM (·.push (e.role, u))
                        changed := true; merged := true; curMc := curMc - 1; break
                if !merged then break
+              if curMc > cnt && _round + 3 < maxRounds then
+                bad := bad.set! u true
             else if mc == cnt && !hasNom.getD u false then
               let invS := sctx.ix.inverse.getD sRole sRole
               for (rIn, pSrc) in inn[u]! do
@@ -1993,6 +2070,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
               out := out.push vLocEdges
               inn := inn.push #[]
               bad := bad.push false
+              repairedBad := repairedBad.push false
               hasNom := hasNom.push false
               let vLLMat := sctx.st.labelList.getD v #[]
               let mut vAff : Array (Nat × Nat) := #[]
@@ -2127,7 +2205,14 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
       else
         out := out.set! u newEdges
 
-  -- Propagate `bad` backward along `inn` until fixpoint
+  -- Propagate `bad` backward along live `out` edges until fixpoint (never trust stale `inn`!)
+  let mut liveInn : Array (Array Nat) := Array.replicate curM #[]
+  for u in [0:curM] do
+    if !bad.getD u true then
+      for e in out[u]! do
+        if let .localNode u' := e.target then
+          if u' < curM then
+            liveInn := liveInn.modify u' (·.push u)
   let mut badQ : Array Nat := #[]
   for u in [0:curM] do
     if bad.getD u false then badQ := badQ.push u
@@ -2135,7 +2220,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
   while bh < badQ.size do
     let uBad := badQ[bh]!
     bh := bh + 1
-    for (_, pSrc) in inn[uBad]! do
+    for pSrc in liveInn[uBad]! do
       if pSrc < curM && !bad.getD pSrc true then
         bad := bad.set! pSrc true
         badQ := badQ.push pSrc
@@ -2216,11 +2301,10 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
         nomDeact := nomDeact.push p
         deactQ := deactQ.push p
 
-  let g : LocalGraph := {
+  return some {
     rep := cRep, labels := cLabels, labelList := cLabelList,
     out := cOut, loops := cLoops, nomOverrides, nomDeact
   }
-  return some g
 
 
 end Sabrina.OWL2.SatGraph.Coupled
