@@ -64,7 +64,7 @@ private def classNamedObjPropIRIs : ClassExpr → List IRI
   | .objectValue r _ | .objectSelf r => objPropNamedIRIs r
   | _ => []
 
-private def axiomNamedObjPropIRIs : Axiom → List IRI
+def axiomNamedObjPropIRIs : Axiom → List IRI
   | .subClassOf a b => classNamedObjPropIRIs a ++ classNamedObjPropIRIs b
   | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs =>
     cs.flatMap classNamedObjPropIRIs

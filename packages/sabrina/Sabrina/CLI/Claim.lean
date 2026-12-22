@@ -53,6 +53,11 @@ def classifiedClasses (c : ResolvedOFNClosure) : List IRI :=
   if c.rules.isEmpty then Classifiers.collectOutputClasses c.ontology c.declarations none
   else SWRL.ruleOutputClasses c.ontology c.declarations c.rules
 
+/-- The declarations of the document and the names of its rules: the names a materialization ranges
+    over, with those of the axioms. -/
+def allDecls (c : ResolvedOFNClosure) : List FunctionalSyntax.EntityDecl :=
+  c.declarations ++ Materialize.ruleDecls c.rules
+
 /-- What the verdict of a query says. -/
 def QuerySpec (c : ResolvedOFNClosure) (q : Axiom) (v : InclusionVerdict) : Prop :=
   SWRL.FastVerdictSpec (ruleInds c (SWRL.axiomNamedInds q)) c.ontology c.rules q v
@@ -151,15 +156,16 @@ def Claim.Holds : Claim → Prop
       (fun a b => EntC c [] [.subClassOf (.named a) (.named b)]) a
   | .compact c h => c.rules = [] ∧
       Classifiers.CompactAnswer realDatatypeMap c.ontology c.declarations h
-  | .realization c r => ∃ NC inds : List IRI, Materialize.RealizeExact (SatC c)
+  | .realization c r => ∃ NC inds : List IRI,
+    (∀ x ∈ classifiedClasses c, x ∈ NC) ∧ (∀ a ∈ ruleInds c, a ∈ inds) ∧ Materialize.RealizeExact (SatC c)
       (fun x a => EntC c [] [.classAssertion (.named x) (.named a)])
       (fun a b => EntC c [] [.subClassOf (.named a) (.named b)]) NC inds r
   | .materialization c opts axs core assertions =>
     SatC c ∧ (∀ ax ∈ axs, EntC c [] [ax]) ∧
-      (core = true → Materialize.SWRLCoreComplete (ruleInds c) opts c.ontology c.declarations
+      (core = true → Materialize.SWRLCoreComplete (ruleInds c) opts c.ontology (allDecls c)
         c.rules axs) ∧
       (assertions = true → Materialize.SWRLAssertionsComplete (ruleInds c) opts c.ontology
-        c.declarations c.rules axs)
+        (allDecls c) c.rules axs)
   | .explainInconsistency c r => (r.holds = true ↔ ¬ SatC c) ∧
       JustSpec c (Justification.InconsistentR (ruleInds c)) r
   | .explainEntailment c q r =>

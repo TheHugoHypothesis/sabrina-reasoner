@@ -467,6 +467,9 @@ def matOf {opts : Materialize.MaterializeOptions} (res : Materialize.Materialize
     .facts res.inferredAxioms core assertions (.when verified fun hv => h1 hv hc)
   else .inconsistent (.when verified fun hv => inconsistent_holds (h0 hv (by simpa using hc)))
 
+theorem allDecls_free (hr : c.rules = []) : allDecls c = c.declarations := by
+  simp [allDecls, Materialize.ruleDecls, hr, Classification.dedupIRIs]
+
 def matFree (c : ResolvedOFNClosure) (hr : c.rules = []) (opts : Materialize.MaterializeOptions)
     (w : Nat) (strategy : Strategy) : Option (MatAnswer c opts) :=
   (withEq (Materialize.materializeRuleFreePipeline c.ontology c.declarations opts w strategy)).map
@@ -478,7 +481,7 @@ def matFree (c : ResolvedOFNClosure) (hr : c.rules = []) (opts : Materialize.Mat
           (Materialize.materializeRuleFreePipeline_sound_complete h).2 hb
         have he := fun q => entC_free hr [] q
         refine ⟨(satC_free hr [] []).mpr hsat, fun ax hax => (he _).mpr (hsnd ax hax),
-          fun _ => ?_, fun ha => ?_⟩
+          fun _ => ?_, fun ha => ?_⟩ <;> rw [allDecls_free hr]
         · exact
             { subClasses := fun h1 a b ha hb hq => hcore.subClasses h1 a b ha hb ((he _).mp hq)
               classAssertions := fun h1 a b ha hb hq =>
@@ -724,6 +727,41 @@ theorem ruleInds_nil : ruleInds c =
     SWRL.collectNamedIndividuals c.ontology c.rules (SWRL.declaredInds c.declarations) := by
   simp [ruleInds]
 
+/-- The names of the rules add no individual to those the rules range over. -/
+theorem ruleInds_allDecls : ruleInds c =
+    SWRL.collectNamedIndividuals c.ontology c.rules (SWRL.declaredInds (allDecls c)) := by
+  rw [ruleInds_nil, allDecls, Materialize.collectNamedIndividuals_ruleDecls]
+
+/-- Whether every name of `xs` is in `ys`. -/
+def covers (xs ys : List IRI) : Bool :=
+  let s := ys.foldl (init := ({} : Std.HashSet IRI)) fun s y => s.insert y
+  xs.all s.contains
+
+theorem covers_sound {xs ys : List IRI} (h : covers xs ys = true) : ∀ x ∈ xs, x ∈ ys := by
+  have key : ∀ (l : List IRI) (s : Std.HashSet IRI) (x : IRI),
+      x ∈ l.foldl (init := s) (fun s y => s.insert y) → x ∈ s ∨ x ∈ l := by
+    intro l
+    induction l with
+    | nil => exact fun s x h => .inl h
+    | cons a l ih =>
+      intro s x h
+      rcases ih _ x h with h | h
+      · rcases Std.HashSet.mem_insert.mp h with h | h
+        · exact .inr (by simp [(beq_iff_eq.mp h).symm])
+        · exact .inl h
+      · exact .inr (List.mem_cons_of_mem _ h)
+  intro x hx
+  exact (key ys {} x (Std.HashSet.contains_iff_mem.mp (List.all_eq_true.mp h x hx))).elim
+    (fun h => by simp at h) id
+
+theorem mem_ruleOutputClasses {x : IRI} (h : x ∈ classifiedClasses c) :
+    x ∈ SWRL.ruleOutputClasses c.ontology c.declarations c.rules := by
+  by_cases hr : c.rules = []
+  · unfold classifiedClasses at h
+    rw [if_pos (by simp [hr])] at h
+    exact List.mem_eraseDups.mpr (List.mem_append_left _ h)
+  · rwa [← classifiedClasses_rules hr]
+
 def classesOpen (c : ResolvedOFNClosure) (hr : c.rules ≠ []) (w : Nat) (strategy : Strategy) :
     Option (ClassesAnswer c) :=
   (withEq (OpenServices.openClassify c.ontology c.declarations c.rules w strategy)).map
@@ -760,12 +798,12 @@ abbrev RealizeAnswer (c : ResolvedOFNClosure) :=
 def realizeInconsistent (c : ResolvedOFNClosure) (p : Proved (Claim.consistency c false).Holds) :
     RealizeAnswer c :=
   ⟨{ consistent := false, individuals := [], entries := [] }, p.imp fun h =>
-    ⟨[], [], fun _ hs => absurd (h.mpr hs) (by simp), fun h => by cases h⟩⟩
+    ⟨classifiedClasses c, ruleInds c, fun _ => id, fun _ => id, fun _ hs => absurd (h.mpr hs) (by simp), fun h => by cases h⟩⟩
 
 def realizeOpen (c : ResolvedOFNClosure) (w : Nat) (strategy : Strategy) :
     Option (RealizeAnswer c) :=
   (withEq (OpenServices.openRealize c.ontology c.declarations c.rules w strategy)).map
-    fun ⟨r, h⟩ => ⟨r, .yes ⟨_, _, by
+    fun ⟨r, h⟩ => ⟨r, .yes ⟨_, _, fun _ => mem_ruleOutputClasses, fun _ hx => ruleInds_nil ▸ hx, by
       simp only [SatC, EntC, ruleInds_nil, List.nil_append]; exact OpenServices.openRealize_correct h⟩⟩
 
 /-- A lowering of the rules, with the call that made it. -/
@@ -774,61 +812,69 @@ structure Lowered (c : ResolvedOFNClosure) (boundedOnly : Bool) where
   prov : List (Axiom × SWRL.SWRLRule)
   guard? : Option IRI
   bounded : Bool
-  eq : Materialize.lowerForServices c.ontology c.declarations c.rules boundedOnly =
+  eq : Materialize.lowerForServices c.ontology (allDecls c) c.rules boundedOnly =
     .ok (ont, prov, guard?, bounded)
 
 def lower (c : ResolvedOFNClosure) (boundedOnly : Bool) : Except String (Lowered c boundedOnly) :=
-  match h : Materialize.lowerForServices c.ontology c.declarations c.rules boundedOnly with
+  match h : Materialize.lowerForServices c.ontology (allDecls c) c.rules boundedOnly with
   | .ok (o, prov, g, b) => .ok ⟨o, prov, g, b, h⟩
   | .error e => .error e
 
 def Lowered.exact {boundedOnly : Bool} (L : Lowered c boundedOnly) : Bool :=
   Materialize.loweringExact c.ontology c.rules L.guard? L.bounded
 
+/-- Whether the lowering names every class and individual of the document and its rules. -/
+def Lowered.covered {boundedOnly : Bool} (L : Lowered c boundedOnly) : Bool :=
+  covers (classifiedClasses c) (Classifiers.collectOutputClasses L.ont (allDecls c) L.guard?) &&
+    covers (ruleInds c) (Classification.collectNamedIndividuals L.ont (allDecls c))
+
 /-- Realization, rule-free or over a lowering of the rules. -/
 def realizeLowered {boundedOnly : Bool} (L : Lowered c boundedOnly) (w : Nat)
     (strategy : Strategy) : Option (RealizeAnswer c) :=
-  (withEq (Materialize.realizeLowered c.ontology c.declarations c.rules L.ont L.guard? boundedOnly
-    L.bounded w strategy)).map fun ⟨r, h⟩ => ⟨r, .when L.exact fun he => ⟨_, _, by
-      simp only [SatC, EntC, ruleInds_nil, List.nil_append]
+  (withEq (Materialize.realizeLowered c.ontology (allDecls c) c.rules L.ont L.guard? boundedOnly
+    L.bounded w strategy)).map fun ⟨r, h⟩ => ⟨r, .when (L.exact && L.covered) fun he => ⟨_, _,
+      covers_sound (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp he).2).1,
+      covers_sound (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp he).2).2, by
+      replace he := (Bool.and_eq_true_iff.mp he).1
+      simp only [SatC, EntC, ruleInds_allDecls, List.nil_append]
       exact Materialize.realizeLowered_correct L.eq he h⟩⟩
 
 /-! ### Materialization -/
 
 def matSafe (c : ResolvedOFNClosure) (opts : Materialize.MaterializeOptions) (w : Nat)
     (strategy : Strategy) : Option (MatAnswer c opts) :=
-  (withEq (Materialize.materializeDLSafeSWRLPipeline c.ontology c.declarations c.rules opts w
+  (withEq (Materialize.materializeDLSafeSWRLPipeline c.ontology (allDecls c) c.rules opts w
     strategy)).map fun ⟨res, h⟩ => matOf res true res.assertionsComplete true
       (fun _ hb => by
-        simp only [SatC, ruleInds_nil, List.nil_append]
+        simp only [SatC, ruleInds_allDecls, List.nil_append]
         exact (Materialize.materializeDLSafeSWRL_sound_complete h).1 hb)
       (fun _ hb => by
         obtain ⟨h1, h2, h3, h4⟩ := (Materialize.materializeDLSafeSWRL_sound_complete h).2 hb
-        simp only [Claim.Holds, SatC, EntC, ruleInds_nil, List.nil_append]
+        simp only [Claim.Holds, SatC, EntC, ruleInds_allDecls, List.nil_append]
         exact ⟨h1, h2, fun _ => h3, h4⟩)
 
 def matOpen (c : ResolvedOFNClosure) (opts : Materialize.MaterializeOptions) (w : Nat)
     (strategy : Strategy) : Option (MatAnswer c opts) :=
-  (withEq (OpenServices.openMaterialize c.ontology c.declarations c.rules opts w strategy)).map
+  (withEq (OpenServices.openMaterialize c.ontology (allDecls c) c.rules opts w strategy)).map
     fun ⟨res, h⟩ => matOf res true false true
       (fun _ hb => by
-        simp only [SatC, ruleInds_nil, List.nil_append]
+        simp only [SatC, ruleInds_allDecls, List.nil_append]
         exact (OpenServices.openMaterialize_correct h).1 hb)
       (fun _ hb => by
         obtain ⟨h1, h2, h3⟩ := (OpenServices.openMaterialize_correct h).2 hb
-        simp only [Claim.Holds, SatC, EntC, ruleInds_nil, List.nil_append]
+        simp only [Claim.Holds, SatC, EntC, ruleInds_allDecls, List.nil_append]
         exact ⟨h1, h2, fun _ => h3, fun h => by cases h⟩)
 
 def matCertified (c : ResolvedOFNClosure) (opts : Materialize.MaterializeOptions) (w : Nat)
     (strategy : Strategy) : Option (MatAnswer c opts) :=
-  (withEq (MaterializeCertify.materializeCertified c.ontology c.declarations c.rules opts w
+  (withEq (MaterializeCertify.materializeCertified c.ontology (allDecls c) c.rules opts w
     strategy)).map fun ⟨res, h⟩ => matOf res true false true
       (fun _ hb => by
         have := (MaterializeCertify.materializeCertified_sound_complete h).1
         rw [hb] at this; cases this)
       (fun _ _ => by
         obtain ⟨-, h1, h2, h3⟩ := MaterializeCertify.materializeCertified_sound_complete h
-        simp only [Claim.Holds, SatC, EntC, ruleInds_nil, List.nil_append]
+        simp only [Claim.Holds, SatC, EntC, ruleInds_allDecls, List.nil_append]
         exact ⟨h1, h2, fun _ => h3, fun h => by cases h⟩)
 
 /-- Complete the property assertions of an answer that does not have them all
@@ -836,7 +882,7 @@ def matCertified (c : ResolvedOFNClosure) (opts : Materialize.MaterializeOptions
 def MatAnswer.fill {opts : Materialize.MaterializeOptions} : MatAnswer c opts → MatAnswer c opts
   | .facts axs core false p =>
     let d := Observability.timed "materialize.assertions"
-      (fun _ => AssertionFill.complete (ruleInds c) c.ontology c.declarations c.rules opts axs)
+      (fun _ => AssertionFill.complete (ruleInds c) c.ontology (allDecls c) c.rules opts axs)
       (fun d => [("added", .nat d.1.length), ("complete", .bool d.2)])
     .facts (axs ++ d.1) core d.2 (p.imp fun h => ⟨h.1,
       fun ax hax => (List.mem_append.mp hax).elim (h.2.1 ax) (AssertionFill.complete_sound ax),
@@ -872,7 +918,7 @@ def matLowered {boundedOnly : Bool} (L : Lowered c boundedOnly)
     (subData : Unit → Except String { r : List Axiom × Bool // r.2 = true →
       Satisfiable realDatatypeMap L.ont → ∀ ax ∈ r.1, Entails realDatatypeMap L.ont [ax] })
     (recheck : Axiom → Except String Bool) : Option (Except String (MatAnswer c opts)) :=
-  (withEq (Materialize.materializeLoweredRules c.ontology c.declarations c.rules L.ont L.guard?
+  (withEq (Materialize.materializeLoweredRules c.ontology (allDecls c) c.rules L.ont L.guard?
     boundedOnly L.bounded opts w strategy)).map fun ⟨res, h⟩ =>
     if hc : res.consistent = true then do
       let ⟨(sub, subProved), hsub⟩ ← subData ()
@@ -890,7 +936,7 @@ def matLowered {boundedOnly : Bool} (L : Lowered c boundedOnly)
         simp only [Bool.and_eq_true] at hv
         obtain ⟨⟨he, hp⟩, hcov⟩ := hv
         have ht := Materialize.materializeLoweredRules_sound L.eq he h
-        simp only [Claim.Holds, SatC, EntC, ruleInds_nil, List.nil_append]
+        simp only [Claim.Holds, SatC, EntC, ruleInds_allDecls, List.nil_append]
         refine ⟨ht.2.1 hc, fun ax hax => ?_, fun h => (by cases h), fun h => (by cases h)⟩
         refine ht.2.2 ax (List.all_eq_true.mp hcov ax hax) ?_
         rcases List.mem_append.mp (Materialize.mem_filterFreshInferred
@@ -901,7 +947,7 @@ def matLowered {boundedOnly : Bool} (L : Lowered c boundedOnly)
           · exact .inr fun i hi => absurd ⟨i, hi⟩ hs)
     else
       .ok (.inconsistent (.when L.exact fun he => inconsistent_holds (by
-        simp only [SatC, ruleInds_nil, List.nil_append]
+        simp only [SatC, ruleInds_allDecls, List.nil_append]
         exact (Materialize.materializeLoweredRules_sound L.eq he h).1 (by simpa using hc))))
 
 /-! ### Justifications -/

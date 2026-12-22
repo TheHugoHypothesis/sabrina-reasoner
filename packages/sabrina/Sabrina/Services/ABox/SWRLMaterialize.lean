@@ -313,6 +313,66 @@ def swrlSigCovered (o L : Ontology) (decls : List EntityDecl) (guard? : Option I
   (collectNamedObjectProperties o decls).all ps.contains &&
   (namedDataProperties o decls).all ds.contains
 
+/-- An axiom over the class or property of a rule atom, to read its names from. -/
+def atomSignature : SWRL.SWRLAtom → Option Axiom
+  | .classAtom c _ => some (.subClassOf c c)
+  | .objectPropertyAtom r _ _ => some (.subObjectProperty r r)
+  | .dataPropertyAtom p _ _ => some (.subDataProperty p p)
+  | _ => none
+
+/-- The names of the rules as declarations. A name that only a rule uses has entailed facts too, so
+    the services declare it. -/
+def ruleDecls (rules : List SWRLRule) : List EntityDecl :=
+  let sig := rules.flatMap fun r => (r.body ++ r.head).filterMap atomSignature
+  (Classification.dedupIRIs (sig.flatMap StrictTyping.axiomClasses)).map (⟨.cls, ·⟩) ++
+  (Classification.dedupIRIs (sig.flatMap axiomNamedObjPropIRIs)).map (⟨.objectProperty, ·⟩) ++
+  (Classification.dedupIRIs (sig.flatMap StrictTyping.axiomDataProps)).map (⟨.dataProperty, ·⟩) ++
+  (rules.flatMap SWRLRule.namedIndividuals).map (⟨.namedIndividual, ·⟩)
+
+theorem declaredInds_ruleDecls (rules : List SWRLRule) :
+    SWRL.declaredInds (ruleDecls rules) = rules.flatMap SWRLRule.namedIndividuals := by
+  have h0 : ∀ (k : FunctionalSyntax.EntityKind), k ≠ .namedIndividual → ∀ l : List IRI,
+      (l.map (⟨k, ·⟩ : IRI → EntityDecl)).filterMap
+        (fun d => if d.kind == .namedIndividual then some d.iri else none) = [] := by
+    intro k hk l
+    rw [List.filterMap_map, List.filterMap_eq_nil_iff]
+    intro x _
+    simp [hk]
+  unfold SWRL.declaredInds ruleDecls
+  dsimp only
+  rw [List.filterMap_append, List.filterMap_append, List.filterMap_append, h0 _ (by decide),
+    h0 _ (by decide), h0 _ (by decide), List.filterMap_map]
+  simp [Function.comp_def]
+
+/-- Declaring the names of the rules leaves the individuals the rules range over. -/
+theorem collectNamedIndividuals_ruleDecls (o : Ontology) (decls : List EntityDecl)
+    (rules : List SWRLRule) :
+    SWRL.collectNamedIndividuals o rules (SWRL.declaredInds (decls ++ ruleDecls rules)) =
+      SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls) := by
+  have h : SWRL.declaredInds (decls ++ ruleDecls rules) =
+      SWRL.declaredInds decls ++ rules.flatMap SWRLRule.namedIndividuals := by
+    rw [← declaredInds_ruleDecls]; simp only [SWRL.declaredInds, List.filterMap_append]
+  unfold SWRL.collectNamedIndividuals
+  rw [h, ← List.append_assoc, List.eraseDups_append]
+  have : (rules.flatMap SWRLRule.namedIndividuals).removeAll
+      (o.flatMap SWRL.axiomNamedInds ++ rules.flatMap SWRLRule.namedIndividuals ++
+        SWRL.declaredInds decls) = [] := by
+    unfold List.removeAll
+    rw [List.filter_eq_nil_iff]
+    intro x hx
+    simp only [Bool.not_eq_true', Bool.not_eq_false, List.elem_eq_mem, decide_eq_true_eq]
+    exact List.mem_append_left _ (List.mem_append_right _ hx)
+  rw [this]; simp
+
+theorem mem_ruleDecls_class {rules : List SWRLRule} {r : SWRLRule} {c : IRI} {x : SWRL.IArg}
+    (hr : r ∈ rules) (h : .classAtom (.named c) x ∈ r.body ++ r.head) (hc : c ≠ thing ∧ c ≠ nothing) :
+    c ∈ Classification.collectNamedClasses [] (ruleDecls rules) := by
+  refine Classification.mem_collectNamedClasses.mpr ⟨hc, .inr ⟨⟨.cls, c⟩, ?_, rfl, rfl⟩⟩
+  refine List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+    (List.mem_map_of_mem (Classification.mem_dedupIRIs_iff.mpr (List.mem_flatMap.mpr
+      ⟨_, List.mem_flatMap.mpr ⟨r, hr, List.mem_filterMap.mpr ⟨_, h, rfl⟩⟩, ?_⟩)))))
+  simp [StrictTyping.axiomClasses, StrictTyping.classClasses]
+
 /-- Sub-data-property pairs the lowering can miss: the sub-property is read by a rule with data
     variables (`concreteSourceProps`), and the lowering's pass did not find the pair. -/
 def swrlSubDataCands (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)

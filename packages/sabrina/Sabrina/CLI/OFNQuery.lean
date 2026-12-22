@@ -891,13 +891,13 @@ private def loweredSubData (c : ResolvedOFNClosure) (ont : Ontology)
     Except String { r : List Axiom × Bool // r.2 = true → Satisfiable realDatatypeMap ont →
       ∀ ax ∈ r.1, Entails realDatatypeMap ont [ax] } :=
   if !opts.includeSubDataProperties then .ok ⟨([], true), fun _ _ _ h => nomatch h⟩ else
-  let props := Materialize.namedDataProperties ont c.declarations
+  let props := Materialize.namedDataProperties ont (allDecls c)
   let fallback := fun (_ : Unit) =>
     let cands := props.flatMap fun r => (props.filter (· != r)).map fun s => Axiom.subDataProperty r s
     (cands.filterM entailed).map fun sd => ⟨(sd, false), fun h => nomatch h⟩
   if props.length < 2 then .ok ⟨([], true), fun _ _ _ h => nomatch h⟩ else
   let run := fun (tctx? : Option Classifiers.TBoxFastCtx) (ht : Materialize.TctxOK ont tctx?) =>
-    match withEq (Materialize.materializeSubDataProps ont c.declarations w tctx?) with
+    match withEq (Materialize.materializeSubDataProps ont (allDecls c) w tctx?) with
     | some ⟨sd, h⟩ => .ok ⟨(sd, true), fun _ _ ax hax =>
         (Materialize.materializeSubDataProps_sound ht h ax hax).1⟩
     | none => fallback ()
@@ -992,7 +992,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       -- consistent must be known.
       if cons?.isNone && inexactGrounding c swrlProfile then return refuse "UNKNOWN" unprovedReason
       let why := if swrlProfile == .dlSafe then
-          Materialize.swrlPipelineDeclineReason c.ontology c.declarations c.rules
+          Materialize.swrlPipelineDeclineReason c.ontology (allDecls c) c.rules
         else s!"the {swrlProfile.name} rule profile has no completeness proof"
       return emit (.facts axs core assertions p) (("completeness_unproved", toJson why) ::
         if L.bounded then [("rule_reduction", toJson "bounded-successor")] else [])
