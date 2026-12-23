@@ -156,7 +156,7 @@ def SatState.nextDirty (s : SatState) (i start stop : Nat) : Nat := Id.run do
   let mut u := start
   while u < stop do
     if !s.nodeDirty.chunkHas (u >>> 6) i then
-      u := ((u >>> 6) + 1) <<< 6
+      u := ((u >>> 6) + 1) * 64
       continue
     if (s.mergedInto.getD u none).isNone && (s.nodeDirty.getD u 31 &&& b) != 0 then return u
     u := u + 1
@@ -169,7 +169,7 @@ def SatState.prevDirty (s : SatState) (k lo stop : Nat) : Nat := Id.run do
   let mut u := stop
   while u > lo do
     if !s.nodeDirty.chunkHas ((u - 1) >>> 6) k then
-      u := max lo (((u - 1) >>> 6) <<< 6)
+      u := max lo (((u - 1) >>> 6) * 64)
       continue
     u := u - 1
     if (s.mergedInto.getD u none).isNone && (s.nodeDirty.getD u 31 &&& b) != 0 then return u

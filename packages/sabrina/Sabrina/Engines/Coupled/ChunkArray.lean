@@ -28,9 +28,10 @@ variable {α β : Type}
 @[inline] private def hi (i : Nat) : Nat := i >>> 6
 @[inline] private def lo (i : Nat) : Nat := i &&& 63
 
+/-- The product is not written as a shift: `<<<` on `Nat` always goes through big numbers. -/
 @[inline] def size (a : ChunkArray α) : Nat :=
   let n := a.chunks.size
-  if n == 0 then 0 else ((n - 1) <<< 6) + (a.chunks.getD (n - 1) #[]).size
+  if n == 0 then 0 else (n - 1) * 64 + (a.chunks.getD (n - 1) #[]).size
 
 /-- The array of `n` copies of `v`. -/
 def replicate (n : Nat) (v : α) : ChunkArray α := Id.run do
