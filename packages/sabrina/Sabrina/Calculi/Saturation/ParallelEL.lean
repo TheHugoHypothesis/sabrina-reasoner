@@ -1358,8 +1358,7 @@ def extractHierarchyLists (t : InternTable) (cert : ELCertState)
             | none => some [b]
       return mp
     (goUnsat namedClasses).bind fun unsat =>
-      -- Build subsumption pairs: for unsat `a`, `(a, b)` for all `b ∈ namedClasses`;
-      -- for sat `a`, ONLY iterate `cert.subCert[ia]` keys (O(|S[ia]|), NOT O(N)!)
+      -- Build the subsumption pairs of the satisfiable classes (the others are `bots`): ONLY iterate `cert.subCert[ia]` keys (O(|S[ia]|), NOT O(N)!)
       let rec goSubs : List IRI → Option (List (IRI × IRI))
         | [] => some []
         | a :: rest =>
@@ -1367,7 +1366,7 @@ def extractHierarchyLists (t : InternTable) (cert : ELCertState)
           | none => none
           | some ia =>
             if cert.hasSub ia 1 then
-              (goSubs rest).map fun tl => namedClasses.map (fun b => (a, b)) ++ tl
+              goSubs rest
             else
               match cert.subKeys[ia]? with
               | none => none
@@ -1387,7 +1386,7 @@ def classifyParallelELToHierarchy (axs : List ELAxiom) (namedClasses : List IRI)
         consistent := false
         classes := namedClasses
         unsatisfiable := namedClasses
-        subsumptions := []
+        pairs := []
         equivalences := []
         directParents := []
       }
@@ -1397,7 +1396,8 @@ def classifyParallelELToHierarchy (axs : List ELAxiom) (namedClasses : List IRI)
           consistent := true
           classes := namedClasses
           unsatisfiable := unsat
-          subsumptions := subs
+          pairs := subs
+          bots := unsat
         }
 
 end Sabrina.OWL2.ParallelEL

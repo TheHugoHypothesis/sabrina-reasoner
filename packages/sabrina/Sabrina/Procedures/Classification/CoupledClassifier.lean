@@ -1181,7 +1181,7 @@ def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Resu
         consistent := false
         classes := namedClasses
         unsatisfiable := namedClasses
-        subsumptions := []
+        pairs := []
         equivalences := []
         directParents := []
       } }
@@ -1286,7 +1286,7 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
       consistent := false
       classes := namedClasses
       unsatisfiable := namedClasses
-      subsumptions := []
+      pairs := []
       equivalences := []
       directParents := []
     } }

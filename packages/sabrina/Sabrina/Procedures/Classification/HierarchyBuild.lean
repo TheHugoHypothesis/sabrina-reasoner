@@ -37,8 +37,8 @@ def buildHierarchy (namedClasses : List IRI)
   { consistent := true
     classes := namedClasses
     unsatisfiable := namedClasses.filter isUnsat
-    subsumptions := namedClasses.flatMap fun a =>
-      if isUnsat a then namedClasses.map (a, ·)
-      else (subsOf a).toList.map (a, ·) }
+    pairs := namedClasses.flatMap fun a =>
+      if isUnsat a then [] else (subsOf a).toList.map (a, ·)
+    bots := namedClasses.filter isUnsat }
 
 end Sabrina.OWL2.Classifiers

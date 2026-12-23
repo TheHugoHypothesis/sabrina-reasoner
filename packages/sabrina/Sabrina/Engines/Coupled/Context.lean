@@ -89,6 +89,9 @@ structure CoupledSearchCtx where
   /-- `k` can change a neighbour's `.max` decision when added to a node: a `.max` qualifier, the
       dual of one, or a nominal. Other labels leave the neighbours' `.max` bit alone. -/
   maxNbrRel : Array Bool := #[]
+  /-- The source of an edge with this role counts towards a `.max` of the target: its inverse is under a role
+      that some `.max` restricts. Other edges leave the target's `.max` bit alone. -/
+  maxInRole : Array Bool := #[]
   /-- Whether concept `k` appears as a leaf/subterm of any `.disj` in `ctx.posSet` (so adding
       its dual can refute a disjunct during unit propagation in `SatState.propagateOneLabel`). -/
   inAnyDisj : Array Bool := #[]
@@ -165,7 +168,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
   let (dualOf, isDataId, dataLowerArr, tboxByLhs, tboxByRhs, conjByR, disjByArgDir,
       irrefByRole, asymByRole, disjByRole, refArr, classAssByNom, sameIndByNom, diffIndByNom,
       objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
-      existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel,
+      existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
       chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
       tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs, dataAnteByProp, dataSupersMap,
       inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin) :=
@@ -174,7 +177,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
       (bs.dualOf, bs.isDataId, bs.dataLowerArr, bs.tboxByLhs, bs.tboxByRhs, bs.conjByR, bs.disjByArgDir,
        bs.irrefByRole, bs.asymByRole, bs.disjByRole, bs.refArr, bs.classAssByNom, bs.sameIndByNom, bs.diffIndByNom,
        bs.objAssByNom, bs.objAssByTgt, bs.negObjByRole, bs.dataAssByNom, bs.relStepsByRole,
-       bs.existByRoleFiller, bs.hasExistFiller, bs.isUnsupArr, bs.isAffAllArr, bs.isObl, bs.maxNbrRel,
+       bs.existByRoleFiller, bs.hasExistFiller, bs.isUnsupArr, bs.isAffAllArr, bs.isObl, bs.maxNbrRel, bs.maxInRole,
        bs.chainRel, bs.chainEdgeRole, bs.unsupEntries, bs.unsupDuals, bs.unsupByNegRhs, bs.unsupAllByNegFiller,
        bs.tboxAllByNegFiller, bs.tboxConjByNegRhs, bs.isNegRhs, bs.dataAnteByProp, bs.dataSupersMap,
        bs.inAnyDisj, bs.hasNomInDisj, bs.hasAnyNom, bs.hasMultiMin)
@@ -290,6 +293,12 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
           | .atom (.nom ..) => a := a.setIfInBounds k true
           | _ => pure ()
         return a
+      let maxInRole : Array Bool := Id.run do
+        let mut restricted := Array.replicate t.roles.size false
+        for nd in t.nodes do
+          if let .max _ r _ := nd then restricted := restricted.setIfInBounds r true
+        return (Array.range t.roles.size).map fun r =>
+          (ix.superRoles.getD (ix.inverse.getD r r) #[]).any (restricted.getD · false)
       let chainRel : Array Bool := (Array.range csz).map fun k =>
         isAffAllArr.getD k false || !(ctx.accStatesForFiller.getD k #[]).isEmpty
       let chainEdgeRole : Array Bool := match ctx.auto? with
@@ -385,7 +394,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
       return (dualOf, isDataId, dataLowerArr, tboxByLhs, tboxByRhs, conjByR, disjByArgDir,
         irrefByRole, asymByRole, disjByRole, refArr, classAssByNom, sameIndByNom, diffIndByNom,
         objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
-        existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel,
+        existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
         chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
         tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs, dataAnteByProp, dataSupersMap,
         inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin)
@@ -528,7 +537,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     hasAnyNom, hasMultiMin,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
     unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs,
-    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl, maxNbrRel,
+    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl, maxNbrRel, maxInRole,
     inAnyDisj, hasNomInDisj,
     satTransferOpen := buildSatTransferOpen st crit (origNodeOf?.getD st.nodeOf)
       (origNodeCount?.getD st.rep.size)

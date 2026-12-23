@@ -415,6 +415,9 @@ def actFacts (o act : Ontology) : List Axiom :=
     after them the route declines. -/
 def certRounds : Nat := 256
 
+/-- How many violated instances a round adds: as many as there are already, so that the rounds stay few. -/
+def roundBatch (act : List Axiom) : Nat := max 64 act.length
+
 def certLoop (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
     (opts : MaterializeOptions) (w : Nat) (strategy : Strategy) (N : List IRI) :
     Nat → List Axiom → Option MaterializeResult
@@ -422,7 +425,8 @@ def certLoop (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
   | n + 1, act =>
     if !(o ++ act).realFree then none else
     match Observability.timed "certify.base"
-        (fun _ => proposeAndVerifyModelForCEGAR ((o ++ act) ++ []) N (rules.map rollupLocalDataVars))
+        (fun _ => proposeAndVerifyModelForCEGAR ((o ++ act) ++ []) N (rules.map rollupLocalDataVars)
+          (roundBatch act))
         (fun r => [("act", .nat act.length), ("result", .str (match r with
           | .verifiedModel _ => "model" | .violated _ => "violated" | .refuted => "refuted"
           | .unknown => "unknown"))]) with

@@ -1195,8 +1195,9 @@ theorem classifyParallelELToHierarchy_sound_complete {dm : DatatypeMap}
             | none => some [b]
       return mp
     have hgoSubs : ∀ (rem : List IRI) (ss : List (IRI × IRI)),
-        extractHierarchyLists.goSubs t cert namedClasses idToNamed rem = some ss →
-        ∀ a b, (a, b) ∈ ss ↔ a ∈ rem ∧ b ∈ namedClasses ∧ cert.decidesSub t a b = some true := by
+        extractHierarchyLists.goSubs t cert idToNamed rem = some ss →
+        ∀ a b, (a, b) ∈ ss ↔ (a ∈ rem ∧ b ∈ namedClasses ∧ cert.decidesSub t a b = some true) ∧
+          ∀ ix, t.classId[a]? = some ix → cert.hasSub ix 1 = false := by
       intro rem
       induction rem with
       | nil =>
@@ -1213,17 +1214,12 @@ theorem classifyParallelELToHierarchy_sound_complete {dm : DatatypeMap}
           cases hbot : cert.hasSub ix 1 with
           | true =>
             simp only [hbot, ↓reduceIte] at hs
-            obtain ⟨tl, htl, rfl⟩ := Option.map_eq_some_iff.mp hs
-            have ih' := ih tl htl a b
-            simp only [List.mem_append, List.mem_map, Prod.mk.injEq, ih', List.mem_cons]
+            simp only [ih ss hs a b, List.mem_cons]
             constructor
-            · rintro (⟨b', hb', rfl, rfl⟩ | ⟨ha, hb, hd⟩)
-              · obtain ⟨ib, _, _, hidb, _⟩ := hUnsatCore b' hb'
-                exact ⟨Or.inl rfl, hb', by simp [ELCertState.decidesSub, hx, hidb, hbot]⟩
-              · exact ⟨Or.inr ha, hb, hd⟩
-            · rintro ⟨rfl | ha, hb, hd⟩
-              · exact Or.inl ⟨b, hb, rfl, rfl⟩
-              · exact Or.inr ⟨ha, hb, hd⟩
+            · rintro ⟨⟨ha, hb, hd⟩, hl⟩; exact ⟨⟨Or.inr ha, hb, hd⟩, hl⟩
+            · rintro ⟨⟨rfl | ha, hb, hd⟩, hl⟩
+              · have := hl ix hx; rw [hbot] at this; cases this
+              · exact ⟨⟨ha, hb, hd⟩, hl⟩
           | false =>
             simp only [hbot, Bool.false_eq_true, ↓reduceIte] at hs
             cases hsm : cert.subKeys[ix]? with
@@ -1235,11 +1231,12 @@ theorem classifyParallelELToHierarchy_sound_complete {dm : DatatypeMap}
               simp only [List.mem_append, List.mem_flatMap, List.mem_filter, List.mem_map,
                 Prod.mk.injEq, ih', List.mem_cons]
               constructor
-              · rintro (⟨ib, ⟨_, hhas⟩, b', hb', rfl, rfl⟩ | ⟨ha, hb, hd⟩)
+              · rintro (⟨ib, ⟨_, hhas⟩, b', hb', rfl, rfl⟩ | ⟨⟨ha, hb, hd⟩, hl⟩)
                 · have hbMem := (idToNamed_mem_iff t namedClasses ib b').mp hb'
-                  exact ⟨Or.inl rfl, hbMem.1, by simp [ELCertState.decidesSub, hx, hbMem.2, hbot, hhas]⟩
-                · exact ⟨Or.inr ha, hb, hd⟩
-              · rintro ⟨rfl | ha, hb, hd⟩
+                  refine ⟨⟨Or.inl rfl, hbMem.1, by simp [ELCertState.decidesSub, hx, hbMem.2, hbot, hhas]⟩, ?_⟩
+                  intro ix' h'; rw [hx] at h'; cases h'; exact hbot
+                · exact ⟨⟨Or.inr ha, hb, hd⟩, hl⟩
+              · rintro ⟨⟨rfl | ha, hb, hd⟩, hl⟩
                 · unfold ELCertState.decidesSub at hd
                   rw [hx] at hd
                   cases hby : t.classId[b]? with
@@ -1260,7 +1257,21 @@ theorem classifyParallelELToHierarchy_sound_complete {dm : DatatypeMap}
                     have hbIn : b ∈ idToNamed[ib]?.getD [] :=
                       (idToNamed_mem_iff t namedClasses ib b).mpr ⟨hb, hby⟩
                     exact Or.inl ⟨ib, ⟨hibMem, hhas⟩, b, hbIn, rfl, rfl⟩
-                · exact Or.inr ⟨ha, hb, hd⟩
+                · exact Or.inr ⟨⟨ha, hb, hd⟩, hl⟩
+    have hsubs : ∀ a b, ((a, b) ∈ subs' ∨ a ∈ unsat' ∧ b ∈ namedClasses) ↔
+        a ∈ namedClasses ∧ b ∈ namedClasses ∧ cert.decidesSub t a b = some true := by
+      intro a b
+      rw [hgoSubs namedClasses subs' hgs a b, hguIff a]
+      constructor
+      · rintro (h | ⟨⟨ha, ix, hx, hbot⟩, hb⟩)
+        · exact h.1
+        · obtain ⟨ib, _, _, hidb, _⟩ := hUnsatCore b hb
+          exact ⟨ha, hb, by simp [ELCertState.decidesSub, hx, hidb, hbot]⟩
+      · intro h
+        obtain ⟨ix, _, _, hx, _⟩ := hUnsatCore a h.1
+        cases hbot : cert.hasSub ix 1 with
+        | true => exact .inr ⟨⟨h.1, ix, hx, hbot⟩, h.2.1⟩
+        | false => exact .inl ⟨h, fun ix' h' => by rw [hx] at h'; cases h'; exact hbot⟩
     refine ⟨(fun hf => by cases hf), fun _ => ⟨hSat, ?_, ?_⟩⟩
     · intro c
       rw [hguIff c]
@@ -1273,7 +1284,9 @@ theorem classifyParallelELToHierarchy_sound_complete {dm : DatatypeMap}
         obtain ⟨ic', _, _, hic', hiff⟩ := hUnsatCore c hc
         exact ⟨hc, ic', hic', hiff.mpr hent⟩
     · intro a b
-      rw [hgoSubs namedClasses subs' hgs a b]
+      rw [Classification.ClassHierarchy.mem_subsumptions]
+      dsimp only
+      rw [hsubs a b]
       constructor
       · rintro ⟨ha, hb, hd⟩
         obtain ⟨bRes, hdec, hiff⟩ := hDecCore a ha b hb

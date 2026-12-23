@@ -98,7 +98,7 @@ private def equivClasses : List IRI := ["Root", "P", "Q", "Child"].map iri
 #guard
   let decided : Sabrina.OWL2.Classification.ClassHierarchy :=
     { consistent := true, classes := ["A", "A", "Ghost"].map iri, unsatisfiable := [iri "U"]
-      subsumptions := [("A", "A"), ("A", "B"), ("A", "B"), ("B", "B"), ("U", "A"), ("U", "B"),
+      pairs := [("A", "A"), ("A", "B"), ("A", "B"), ("B", "B"), ("U", "A"), ("U", "B"),
         ("U", "U")].map fun (a, b) => (iri a, iri b) }
   let a := decided.answer fun _ => []
   a.hier.classes.length == 3 && ["A", "B", "U"].all (a.hier.classes.contains <| iri ·) &&
@@ -110,7 +110,7 @@ private def equivClasses : List IRI := ["Root", "P", "Q", "Child"].map iri
 
 #guard
   let decided : Sabrina.OWL2.Classification.ClassHierarchy :=
-    { consistent := false, classes := [], unsatisfiable := [], subsumptions := [] }
+    { consistent := false, classes := [], unsatisfiable := [], pairs := [] }
   let a := decided.answer fun _ => [iri "A", iri "B", iri "A"]
   a.hier.classes == [iri "A", iri "B"] && a.hier.unsatisfiable == a.hier.classes &&
   a.hier.equivalences.isEmpty && a.hier.directParents.isEmpty && a.subsumptionCount == 0

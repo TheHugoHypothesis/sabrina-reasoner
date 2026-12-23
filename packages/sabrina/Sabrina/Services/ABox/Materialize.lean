@@ -305,6 +305,42 @@ def checkBatchRuntime (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
   ((mapIndependent numWorkers (checkAxRuntime o idx tctx? egoIdx?) cands).mapM id).map
     (·.filterMap id)
 
+/-- Whether a property assertion or an equality between named individuals fails in the model. -/
+def modelRefutes {m : SROIQD.SROIQDModel} (mi : SROIQD.ModelIndex m) : Axiom → Bool
+  | .objectAssertion (.named r) (.named a) (.named b) =>
+    r != topObjectProperty && !mi.edgeSet.containsAt (mi.indVal (.named a), mi.indVal (.named b)) r
+  | .sameIndividuals [.named a, .named b] => mi.indVal (.named a) != mi.indVal (.named b)
+  | _ => false
+
+/-- The candidates that hold in one verified model of `o`; the others are not entailed. -/
+def pruneByModel (o : Ontology) (cands : List Axiom) : List Axiom :=
+  match Classifiers.proposeVerifiedModel o with
+  | some (m, _) =>
+    let mi := SROIQD.ModelIndex.build m
+    cands.filter fun ax => !modelRefutes mi ax
+  | none => cands
+
+/-- `pruneByModel` when there are more than `n` candidates: a few cost less than a model. -/
+def pruneIfMany (n : Nat) (o : Ontology) (cands : List Axiom) : List Axiom :=
+  if cands.length > n then pruneByModel o cands else cands
+
+/-- `checkBatchRuntime` on the ⊥-modules of `o`, for at most `n` candidates. -/
+def checkUpTo (n : Nat) (o : Ontology) (idx : ModuleExtraction.LocalityIndex) (numWorkers : Nat)
+    (cands : List Axiom) : Option (List Axiom) :=
+  if cands.length > n then none else checkBatchRuntime o idx none none numWorkers cands
+
+/-- `checkBatchRuntime` for candidates of which many may be false. Each false one costs a search on a large
+    module, so those the ego modules do not prove are first tested together against one model. Declines when
+    more than 4,096 are left. -/
+def checkBatchPruned (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
+    (egoIdx? : Option Classifiers.ABoxEgoIndex) (numWorkers : Nat) (cands : List Axiom) :
+    Option (List Axiom) :=
+  -- With many candidates the model comes first: most are false, and an ego module costs more than the test.
+  let tried := mapIndependent numWorkers (fun ax => (ax, egoProves egoIdx? ax)) (pruneIfMany 32 o cands)
+  let proved := (tried.filter (·.2)).map Prod.fst
+  let left := (tried.filter (!·.2)).map Prod.fst
+  (checkUpTo 4096 o idx numWorkers (pruneIfMany 4 o left)).map (proved ++ ·)
+
 /-- The superclass map of a hierarchy, for the positive closure. -/
 def hierSupersForClosure (hier : ClassHierarchy) : Std.HashMap IRI (List IRI) :=
   Classifiers.hierSuperMap hier

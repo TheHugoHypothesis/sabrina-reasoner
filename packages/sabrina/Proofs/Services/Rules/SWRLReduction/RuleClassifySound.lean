@@ -129,7 +129,7 @@ theorem shortcut_correct {N : List IRI} {o : Ontology} {rules : List SWRLRule} {
     (h : Classifiers.isOntologyInconsistentBySat o = true)
     (cls : List IRI) :
     HierarchyCorrectR N o rules NC
-      { consistent := false, classes := cls, unsatisfiable := cls, subsumptions := [],
+      { consistent := false, classes := cls, unsatisfiable := cls, pairs := [],
         equivalences := [], directParents := [] } := by
   refine ⟨fun _ => unsatisfiable_withRules_of_base realBuiltinSem ?_, fun hf => by cases hf⟩
   exact fun hs => Classifiers.isOntologyInconsistentBySat_unsat h ((satisfiable_real_iff_all o).mpr hs)
@@ -712,7 +712,7 @@ theorem mem_violated_fold {grs : List SWRLRule} :
 
 /-- Axioms a probe adds for violated instances hold wherever the lazy rules do. -/
 theorem probe_violated {P : Ontology} {N : List IRI} {lazy : List SWRLRule} {axs : List Axiom}
-    (h : proposeAndVerifyModelForCEGAR P N lazy = .violated axs)
+    {maxBatch : Nat} (h : proposeAndVerifyModelForCEGAR P N lazy maxBatch = .violated axs)
     (j : Interpretation realDatatypeMap)
     (hr : ∀ r ∈ lazy, satisfiesDLSafeRule realBuiltinSem N j r) : satisfies j axs := by
   unfold proposeAndVerifyModelForCEGAR at h

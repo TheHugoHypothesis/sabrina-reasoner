@@ -409,7 +409,7 @@ theorem reachedHierarchy_correct {N : List IRI} {o : Ontology} {rules : List SWR
     refine ent_of_holds hout hno' fun J hJ => subReached_holds hJ ?_
     unfold emptyReached at h
     simp [subReached, h]
-  · simp only [reachedHierarchy, List.mem_flatMap, List.mem_map, List.mem_filter, Prod.mk.injEq]
+  · simp only [reachedHierarchy, Classification.ClassHierarchy.subsumptions_mk, List.mem_flatMap, List.mem_map, List.mem_filter, Prod.mk.injEq]
     constructor
     · rintro ⟨a', ha, b', ⟨hb, hr⟩, rfl, rfl⟩
       exact ⟨ha, hb, ent_of_holds hout hno' fun J hJ => subReached_holds hJ hr⟩

@@ -361,7 +361,7 @@ def findLocalModule (oEL oNonEL : Ontology) (namedClasses : List IRI) : Option M
   let safeCls := namedClasses.filter (!badCls.contains ·)
   if safeCls.length * 2 < namedClasses.length then none
   else
-    let idxEL := Observability.timed "el_mod.idx_el" (fun _ => LocalityIndex.build oEL) (fun _ => [])
+    let idxEL := Observability.timed "el_mod.idx_el" (fun _ => LocalityIndex.buildUnchecked oEL) (fun _ => [])
     let first := Observability.timed "el_mod.mod_safe"
       (fun _ => localModule idxEL oEL oNonEL safeCls)
       (fun r => [("mod_cls", .nat r.1.cls.size), ("viol", .nat r.2.length)])

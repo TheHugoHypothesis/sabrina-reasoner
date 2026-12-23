@@ -102,7 +102,8 @@ def stripAuxFromHierarchy (namedClasses : List IRI) (auxClasses : List IRI)
   { consistent := h.consistent
     classes := namedClasses
     unsatisfiable := h.unsatisfiable.filter isKeep
-    subsumptions := h.subsumptions.filter fun (a, b) => isKeep a && isKeep b }
+    pairs := h.subsumptions.filter fun (a, b) => isKeep a && isKeep b
+    bots := [] }
 
 /-- Whether an axiom is a tautological `SubObjectPropertyOf(r, owl:topObjectProperty)`. -/
 def isTopObjTautology : Axiom → Bool
@@ -151,7 +152,7 @@ def classifyELWithSimpleABox (o : Ontology) (namedClasses : List IRI) (numWorker
               consistent := false
               classes := namedClasses
               unsatisfiable := namedClasses
-              subsumptions := []
+              pairs := []
               equivalences := []
               directParents := []
             }

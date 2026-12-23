@@ -756,21 +756,21 @@ theorem checkCands_spec {o modA : Ontology} {a : IRI} {nset : Std.HashSet IRI}
           · exact absurd (hiff.mpr hent) Bool.false_ne_true
           · exact h3 x hx hent
 
-theorem mem_fallbackCands {NC : List IRI} {E : Std.HashSet IRI} {σ : Sig}
+theorem mem_fallbackCands {nset : Std.HashSet IRI} {E : Std.HashSet IRI} {σ : Sig}
     {possA? : Option (Std.HashSet IRI)} {b : IRI} :
-    b ∈ (fallbackCands NC E σ possA?).toList ↔
-      b ∈ NC ∧ E.contains b = false ∧ b ≠ nothing ∧ σ.hasCls b = true ∧
+    b ∈ (fallbackCands nset E σ possA?).toList ↔
+      nset.contains b = true ∧ E.contains b = false ∧ b ≠ nothing ∧ σ.hasCls b = true ∧
         (∀ ps, possA? = some ps → ps.contains b = true ∨ b = thing) := by
   unfold fallbackCands
   simp only [List.mem_filter, Bool.and_eq_true, Bool.not_eq_true',
     bne_iff_ne, ne_eq]
   constructor
   · rintro ⟨hb, ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩⟩
-    refine ⟨hb, h1, h2, h3, fun ps hps => ?_⟩
+    refine ⟨h3, h1, h2, List.contains_iff_mem.mpr hb, fun ps hps => ?_⟩
     rw [hps] at h4
     simpa using h4
   · rintro ⟨hb, h1, h2, h3, h4⟩
-    refine ⟨hb, ⟨⟨⟨h1, h2⟩, h3⟩, ?_⟩⟩
+    refine ⟨List.contains_iff_mem.mp h3, ⟨⟨⟨h1, h2⟩, hb⟩, ?_⟩⟩
     cases hp : possA? with
     | none => rfl
     | some ps => simpa using h4 ps hp
@@ -823,7 +823,7 @@ theorem fallbackRow_spec {o : Ontology} (hA : RealAgree o) (idx : LocalityIndex)
       ∀ b ∈ NC, Ent o a b → b = a ∨ b = thing ∨ b ∈ satSups.getD a #[])
     (hSS : ∀ a, ∀ b ∈ satSups.getD a #[], Ent o a b)
     {a : IRI} (ha : a ∈ NC) {r : IRI × Bool × Std.HashSet IRI}
-    (h : fallbackRow o idx NC nset T initSat initPoss satUnsat satNonCrit satSups a = some r) :
+    (h : fallbackRow o idx nset T initSat initPoss satUnsat satNonCrit satSups a = some r) :
     RowOk o NC a r := by
   obtain ⟨sA, hsA, haA, hthA⟩ := hTc a ha
   -- the told and saturation subsumers are entailed, and contain `a` and `owl:Thing`
@@ -890,11 +890,11 @@ theorem fallbackRow_spec {o : Ontology} (hA : RealAgree o) (idx : LocalityIndex)
     obtain ⟨R, hR, rfl⟩ := h
     let σ := (extractBotModuleWithIndex idx o (exprSig (.named a))).2
     let cands := pruneCandsByModel nset (extractBotModuleWithIndex idx o (exprSig (.named a))).1 a
-      (fallbackCands NC E0 σ initPoss[a]?)
+      (fallbackCands nset E0 σ initPoss[a]?)
     have hcandsP : ∀ b ∈ cands.toList, b ∈ NC ∧ σ.hasCls b = true := by
       intro b hb
       obtain ⟨h1, _, _, h4, _⟩ := mem_fallbackCands.mp (mem_pruneCandsByModel hb)
-      exact ⟨h1, h4⟩
+      exact ⟨(hnset b).mp (Std.HashSet.contains_iff_mem.mp h1), h4⟩
     obtain ⟨hR1, _, hR3⟩ := checkCands_spec hT cands.toList
       (fun b hb => (hnset b).mpr (hcandsP b hb).1)
       (fun b hb e he => fast_decides_mod hA (Or.inr (Or.inr (hcandsP b hb).2)) he)
@@ -919,7 +919,8 @@ theorem fallbackRow_spec {o : Ontology} (hA : RealAgree o) (idx : LocalityIndex)
       apply hR3 b _ hab
       apply mem_pruneCandsByModel_of_ent haN _ ((hnset b).mpr hb)
         ((module_ent_iff (Or.inr (Or.inr hbσ))).mp hab)
-      refine mem_fallbackCands.mpr ⟨hb, ?_, hbN, hbσ, fun ps hps => ?_⟩
+      refine mem_fallbackCands.mpr
+        ⟨Std.HashSet.contains_iff_mem.mpr ((hnset b).mpr hb), ?_, hbN, hbσ, fun ps hps => ?_⟩
       · cases hc : E0.contains b with
         | false => rfl
         | true => exact absurd (Std.HashSet.contains_iff_mem.mp hc) hbE
@@ -1048,11 +1049,11 @@ theorem fallbackAssemble_spec {o : Ontology} {NC : List IRI} {rows : List (IRI �
     · intro he
       exact Or.inr ⟨r, hr, h2.mpr he, h1⟩
   refine ⟨fun c => ?_, fun a b => ?_⟩
-  · simp only [fallbackAssemble, List.mem_filter]
+  · simp only [fallbackAssemble, buildHierarchy, List.mem_filter]
     constructor
     · rintro ⟨hc, hu⟩; exact ⟨hc, (hU c hc).mp hu⟩
     · rintro ⟨hc, he⟩; exact ⟨hc, (hU c hc).mpr he⟩
-  · simp only [fallbackAssemble, List.mem_flatMap]
+  · simp only [fallbackAssemble, mem_buildHierarchy, Std.HashSet.toList_toArray]
     constructor
     · rintro ⟨a, ha', hmem⟩
       split at hmem
@@ -1136,7 +1137,7 @@ theorem classifyTableauFallback_correct_datatypeMap {o : Ontology} {NC : List IR
     obtain ⟨rows, hrows, rfl⟩ := h
     obtain ⟨hr1, hr2⟩ := mapM_some_spec _ rows hrows
     let nset := NC.foldl (fun s c => s.insert c) ({} : Std.HashSet IRI)
-    have hrowOk : ∀ a ∈ NC, ∀ r, fallbackRow o (LocalityIndex.build o) NC nset
+    have hrowOk : ∀ a ∈ NC, ∀ r, fallbackRow o (LocalityIndex.build o) nset
         (collectToldSups o NC nset) (fallbackInitInfo nset initModel?).1
         (fallbackInitInfo nset initModel?).2 (fallbackSatUnsat sat?) (fallbackSatNonCrit sat?)
         (fallbackSatSups sat?) a = some r → RowOk o NC a r := by

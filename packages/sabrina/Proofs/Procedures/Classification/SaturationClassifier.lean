@@ -1,5 +1,6 @@
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Proofs.Procedures.Classification.Hierarchy
+import Proofs.Procedures.Classification.HierarchyBuild
 import Proofs.Frontend.Preprocess.RoleAbsorption
 import Proofs.Kernel.SaturationCompleteness.Spec
 import Proofs.Kernel.SaturationCompleteness.UnravelDomain
@@ -269,14 +270,14 @@ theorem classifyPureSaturation_sound_complete {o : Ontology} {namedClasses : Lis
                           exact False.elim (hunsat i hm x hx)
                     refine ⟨fun hc => Bool.noConfusion hc, fun _ => ⟨hsatO, ?_, ?_⟩⟩
                     · intro c
-                      simp only [buildHierarchyFromSat, List.mem_filter]
+                      simp only [buildHierarchy, List.mem_filter]
                       constructor
                       · rintro ⟨hcMem, hcl⟩
                         exact ⟨hcMem, (hunsatIff c hcMem).mp hcl⟩
                       · rintro ⟨hcMem, hent⟩
                         exact ⟨hcMem, (hunsatIff c hcMem).mpr hent⟩
                     · intro a b
-                      simp only [buildHierarchyFromSat, List.mem_flatMap]
+                      simp only [mem_buildHierarchy]
                       constructor
                       · rintro ⟨a', ha'Mem, hab⟩
                         by_cases hcl : satClashed core res a' = true
@@ -683,7 +684,7 @@ theorem analyzeSaturation_sound {o : Ontology} {namedClasses : List IRI} {s : Sa
       have hact : ActiveNode res.state res.critical v := ⟨hvLt, hvAct.2, hvAct.1⟩
       exact certified_sat_of_active core res hcertCore hcertClosed hact
     refine ⟨fun hc' => Bool.noConfusion hc', fun _ => ⟨hsatO, fun c => ?_, fun a b => ?_⟩⟩
-    · simp only [buildHierarchyFromSat, List.mem_filter]
+    · simp only [buildHierarchy, List.mem_filter]
       constructor
       · rintro ⟨hcM, hu⟩
         exact ⟨hcM, hUn c hcM hu⟩
@@ -692,7 +693,7 @@ theorem analyzeSaturation_sound {o : Ontology} {namedClasses : List IRI} {s : Sa
         rcases hall c hcM with ⟨idx, v, cr, hst⟩ | hnc
         · simp [satClashed, hst]
         · exact absurd hent (hNC hc c hnc).2.1
-    · simp only [buildHierarchyFromSat, List.mem_flatMap]
+    · simp only [mem_buildHierarchy]
       constructor
       · rintro ⟨a', ha', hab⟩
         by_cases hu : satClashed core res a' = true

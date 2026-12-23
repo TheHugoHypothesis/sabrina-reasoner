@@ -1205,7 +1205,7 @@ private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP
         dsimp only
         exact huns.mpr hent
     · intro a b
-      simp only [buildHierarchy, List.mem_flatMap]
+      simp only [mem_buildHierarchy]
       constructor
       · rintro ⟨a', ha'Mem, hab⟩
         obtain ⟨out, hget, huns, hsat, _⟩ := hmapSpec a' ha'Mem
@@ -1654,7 +1654,7 @@ private theorem coupledResolveCritABox_spec {SatP : Prop} {UnsatP : IRI → Prop
           consistent := false
           classes := namedClasses
           unsatisfiable := namedClasses
-          subsumptions := []
+          pairs := []
           equivalences := []
           directParents := []
         } }
@@ -1841,7 +1841,7 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
                     exact ⟨fun ⟨hc, hcl⟩ => ⟨hc, (hunsatIff c hc).mp hcl⟩,
                            fun ⟨hc, he⟩ => ⟨hc, (hunsatIff c hc).mpr he⟩⟩
                   · intro a b
-                    simp only [buildHierarchy, List.mem_flatMap]
+                    simp only [mem_buildHierarchy]
                     constructor
                     · rintro ⟨a', ha'Mem, hab⟩
                       by_cases hcl : satClashed core res a' = true

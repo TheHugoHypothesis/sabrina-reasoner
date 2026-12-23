@@ -262,8 +262,8 @@ theorem filteredVarAssignments_bound {m : SROIQDModel} {namedInds : List IRI}
 
 theorem scanInstances_mem {m : SROIQDModel} {maxBatch : Nat} {r : SWRLRule} :
     ∀ (envs : List (List (IRI × IRI))) (acc out : List SWRLRule),
-      (scanInstances m maxBatch r envs acc = .full out ∨
-        scanInstances m maxBatch r envs acc = .cont out) →
+      (scanInstances (evalGroundAtomInModel m) maxBatch r envs acc = .full out ∨
+        scanInstances (evalGroundAtomInModel m) maxBatch r envs acc = .cont out) →
       ∀ gr ∈ out, gr ∈ acc ∨ ∃ env ∈ envs, gr = groundInstance r env
   | [], acc, out, h, gr, hg => by
     simp only [scanInstances] at h
@@ -370,7 +370,7 @@ private theorem scanDataInstances_mem {m : SROIQDModel} {maxBatch : Nat} {r : SW
         · exact .inr ⟨e, List.mem_cons_of_mem _ he', hv⟩
 
 theorem scanRules_mem {m : SROIQDModel} {namedInds : List IRI} {maxBatch : Nat} :
-    ∀ (rules acc out : List SWRLRule), scanRules m namedInds maxBatch rules acc = some out →
+    ∀ (rules acc out : List SWRLRule), scanRules m (scanAll m namedInds maxBatch) namedInds maxBatch rules acc = some out →
       ∀ gr ∈ out, gr ∈ acc ∨ ∃ r ∈ rules,
         ∃ env ∈ filteredVarAssignments m namedInds r.body r.iVars, IsViolatedFrom m r env gr
   | [], acc, out, h, gr, hg => by
@@ -378,7 +378,7 @@ theorem scanRules_mem {m : SROIQDModel} {namedInds : List IRI} {maxBatch : Nat} 
     subst h
     exact .inl (List.mem_reverse.mp hg)
   | r :: rs, acc, out, h, gr, hg => by
-    simp only [scanRules] at h
+    simp only [scanRules, scanAll] at h
     by_cases hd : (r.hasDVars || r.hasBuiltins) = true
     · simp only [hd, ↓reduceIte] at h
       split at h
@@ -416,7 +416,7 @@ theorem mem_findViolatedGroundRules {m : SROIQDModel} {namedInds : List IRI}
     (h : findViolatedGroundRules m namedInds rules maxBatch = some grs) {gr : SWRLRule}
     (hg : gr ∈ grs) : ∃ r ∈ rules,
       ∃ env ∈ filteredVarAssignments m namedInds r.body r.iVars, IsViolatedFrom m r env gr := by
-  rcases scanRules_mem rules [] grs h gr hg with h1 | h1
+  rcases scanRules_mem rules [] grs (findViolatedGroundRules_eq .. ▸ h) gr hg with h1 | h1
   · cases h1
   · exact h1
 

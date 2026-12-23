@@ -319,7 +319,7 @@ theorem classifyFromSummary_correct {f : IRI → IRI} {G : IRI → Prop} {o oS T
                 have hbt : b = true := (checkSubOnMod_iff hb).mpr hent
                 rw [hb, hbt]
           · intro a b
-            rw [mem_filterMByCheck_iff hs]
+            rw [Classification.ClassHierarchy.subsumptions_mk, mem_filterMByCheck_iff hs]
             constructor
             · rintro ⟨habS, hchk⟩
               have hNC := ((hsubS a b).mp habS)
@@ -977,7 +977,7 @@ theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
                   · obtain ⟨⟨r, a, b⟩, hmemE, _⟩ := List.mem_filterMap.mp htold
                     have hmemE' := Std.HashSet.mem_toList.mp hmemE
                     simp at hmemE'
-                  · exact Materialize.checkBatchRuntime_sound hTctx he (hCandOK _) hchk ax hchked
+                  · exact Materialize.checkBatchPruned_sound he (hCandOK _) hchk ax hchked
               | some cl =>
                 simp only [hcl] at hobjP
                 split at hobjP
@@ -993,7 +993,7 @@ theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
                         exact ⟨(hClSound cl hcl).1 r a b (Std.HashSet.mem_toList.mp hmemE), rfl⟩
                       · cases hfm
                     · cases hfm
-                  · exact Materialize.checkBatchRuntime_sound hTctx he (hCandOK _) hchk ax hchked
+                  · exact Materialize.checkBatchPruned_sound he (hCandOK _) hchk ax hchked
             · simp only [Option.some.injEq] at hobjP; subst hobjP; intro ax hax; cases hax
           have hDatS : ∀ ax ∈ datP, Materialize.Inferred o ax := by
             unfold Materialize.optPart at hdatP
@@ -1014,7 +1014,7 @@ theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
                     unfold Materialize.toldDataHas at htd
                     cases hdec : Datatypes.decodeLiteral lit <;> simp [hdec] at htd
                   · cases hfm
-                · exact Materialize.checkBatchRuntime_sound hTctx he (hCandOK _) hchk ax hchked
+                · exact Materialize.checkBatchPruned_sound he (hCandOK _) hchk ax hchked
               | some cl =>
                 simp only [hcl] at hdatP
                 obtain ⟨checked, hchk, heqD⟩ := Option.map_eq_some_iff.mp hdatP
@@ -1027,7 +1027,7 @@ theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
                     simp only [Option.some.injEq] at hfm; subst hfm
                     exact ⟨(hClSound cl hcl).2 dp a lit htd, rfl⟩
                   · cases hfm
-                · exact Materialize.checkBatchRuntime_sound hTctx he (hCandOK _) hchk ax hchked
+                · exact Materialize.checkBatchPruned_sound he (hCandOK _) hchk ax hchked
             · simp only [Option.some.injEq] at hdatP; subst hdatP; intro ax hax; cases hax
           have hSamS : ∀ ax ∈ samP, Materialize.Inferred o ax := by
             unfold Materialize.optPart at hsamP
@@ -1035,7 +1035,7 @@ theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
             · dsimp only at hsamP
               split at hsamP
               · cases hsamP
-              · exact Materialize.checkBatchRuntime_sound hTctx he (hCandOK _) hsamP
+              · exact Materialize.checkBatchPruned_sound he (hCandOK _) hsamP
             · simp only [Option.some.injEq] at hsamP; subst hsamP; intro ax hax; cases hax
           intro ax hax
           simp only [List.mem_append] at hax
@@ -1248,7 +1248,7 @@ private theorem expandObjCandsGo_complete {part : SummaryPartition}
             by_cases hr0 : propSet.contains r0 = true
             · simp only [hr0, ↓reduceIte] at h
               by_cases hov : cnt + (part.membersOf.getD sa0 [sa0]).length *
-                  (part.membersOf.getD sb0 [sb0]).length > 8192
+                  (part.membersOf.getD sb0 [sb0]).length > 65536
               · simp [hov] at h
               · simp only [hov, ↓reduceIte] at h
                 obtain ⟨hacc, hrest⟩ := ih h
@@ -1340,7 +1340,7 @@ private theorem expandCrossSameGo_complete {part : SummaryPartition} {indSet : S
                 by_cases hne0 : (sa0 != sb0) = true
                 · simp only [hne0, ↓reduceIte] at h
                   by_cases hov : cnt + (part.membersOf.getD sa0 [sa0]).length *
-                      (part.membersOf.getD sb0 [sb0]).length > 4096
+                      (part.membersOf.getD sb0 [sb0]).length > 65536
                   · simp [hov] at h
                   · simp only [hov, ↓reduceIte] at h
                     obtain ⟨hacc, hrest⟩ := ih h
@@ -1380,7 +1380,7 @@ private theorem expandWithinSameGo_complete {part : SummaryPartition} {indSet : 
     by_cases hlen : (part.membersOf.getD rep0 [rep0]).length ≥ 2
     · simp only [hlen, ↓reduceIte] at h
       by_cases hov : cnt + (part.membersOf.getD rep0 [rep0]).length *
-          (part.membersOf.getD rep0 [rep0]).length > 4096
+          (part.membersOf.getD rep0 [rep0]).length > 65536
       · simp [hov] at h
       · simp only [hov, ↓reduceIte] at h
         obtain ⟨hacc, hrest⟩ := ih h
@@ -1548,7 +1548,7 @@ theorem materializeFromSummary_complete {o : Ontology} {decls : List EntityDecl}
               let (resCands, overflow) := expandObjCands part propSet indSet toldEdges assertedByKey axs
               if overflow then none
               else
-                (Materialize.checkBatchRuntime o (idx?.getD (LocalityIndex.build o)) none egoOpt w
+                (Materialize.checkBatchPruned o (idx?.getD (LocalityIndex.build o)) egoOpt w
                   (dedupAxiomsByKey (resCands.filter fun ax =>
                     (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty))).map (told ++ ·)) = some objP ∧
             Materialize.optPart opts.includeDataPropertyAssertions (fun _ =>
@@ -1568,7 +1568,7 @@ theorem materializeFromSummary_complete {o : Ontology} {decls : List EntityDecl}
               let resCands : List Axiom := allDataCands.filterMap fun c =>
                 if !Materialize.toldDataHas toldData c then
                   some (Axiom.dataAssertion c.1 (.named c.2.1) c.2.2) else none
-              (Materialize.checkBatchRuntime o (idx?.getD (LocalityIndex.build o)) none egoOpt w
+              (Materialize.checkBatchPruned o (idx?.getD (LocalityIndex.build o)) egoOpt w
                 (dedupAxiomsByKey (resCands.filter fun ax =>
                   (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty))).map (told ++ ·)) = some datP ∧
             Materialize.optPart opts.includeSameIndividuals (fun _ =>
@@ -1576,7 +1576,7 @@ theorem materializeFromSummary_complete {o : Ontology} {decls : List EntityDecl}
               let (cands, overflow) := expandSameCands o part indSet axs
               if overflow then none
               else
-                Materialize.checkBatchRuntime o (idx?.getD (LocalityIndex.build o)) none egoOpt w
+                Materialize.checkBatchPruned o (idx?.getD (LocalityIndex.build o)) egoOpt w
                   (dedupAxiomsByKey (cands.filter fun ax =>
                     (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty))) = some samP := by
         intro hneed
@@ -1698,7 +1698,7 @@ theorem materializeFromSummary_complete {o : Ontology} {decls : List EntityDecl}
                 dedupAxiomsByKey (cands.filter fun ax =>
                   (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty) :=
               mem_dedupAxiomsByKey (List.mem_filter.mpr ⟨hInCands, rfl⟩)
-            have hInSamP := Materialize.checkBatchRuntime_complete hsamP hCandFilt hent
+            have hInSamP := Materialize.checkBatchPruned_complete hsamP hCandFilt hent
             have hMem := hExtraMem _ (List.mem_append_left _ (List.mem_append_right _ hInSamP))
             intro J ⟨assign, hJ⟩
             exact ⟨assign, fun ax hax => by rw [List.mem_singleton.mp hax]; exact holds_of_hierarchyFacts hJ hMem rfl⟩
@@ -1755,7 +1755,7 @@ theorem materializeFromSummary_complete {o : Ontology} {decls : List EntityDecl}
                     dedupAxiomsByKey (resCands.filter fun ax =>
                       (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty) :=
                   mem_dedupAxiomsByKey (List.mem_filter.mpr ⟨hInRes, rfl⟩)
-                have hInChk := Materialize.checkBatchRuntime_complete hchk hCandFilt hent
+                have hInChk := Materialize.checkBatchPruned_complete hchk hCandFilt hent
                 exact hExtraMem _ (List.mem_append_left _ (List.mem_append_left _
                   (List.mem_append_right _ (List.mem_append_right _ hInChk))))
       -- 6. DataPropertyAssertion completeness (up to value equality)
@@ -1803,7 +1803,7 @@ theorem materializeFromSummary_complete {o : Ontology} {decls : List EntityDecl}
                     some (Axiom.dataAssertion c.1 (.named c.2.1) c.2.2) else none).filter fun ax =>
                       (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty) :=
               mem_dedupAxiomsByKey (List.mem_filter.mpr ⟨hInRes, rfl⟩)
-            have hInChk := Materialize.checkBatchRuntime_complete hchk hCandFilt hentL
+            have hInChk := Materialize.checkBatchPruned_complete hchk hCandFilt hentL
             exact hExtraMem _ (List.mem_append_right _ (List.mem_append_right _ hInChk))
 
 /-- The coupled engine's answer on `oS` bounds the property and equality axioms of `o`. -/

@@ -1,4 +1,5 @@
 import Sabrina.Procedures.Classification.Hierarchy
+import Sabrina.Procedures.Classification.HierarchyBuild
 import Sabrina.Frontend.Preprocess.RoleAbsorption
 import Sabrina.Kernel.SaturationCompleteness
 import Sabrina.Engines.Saturation.Run
@@ -71,17 +72,6 @@ def hasActiveNode (res : Result) : Bool :=
   (List.range res.state.rep.size).any fun v =>
     !res.state.clashed.getD v false && !res.critical.getD v false
 
-/-- Build a `ClassHierarchy` from the exact subsumer sets of satisfiable classes and the set of
-    unsatisfiable classes. -/
-def buildHierarchyFromSat (namedClasses : List IRI)
-    (isUnsat : IRI → Bool) (subsOf : IRI → Array IRI) : ClassHierarchy :=
-  { consistent := true
-    classes := namedClasses
-    unsatisfiable := namedClasses.filter isUnsat
-    subsumptions := namedClasses.flatMap fun a =>
-      if isUnsat a then namedClasses.map (a, ·)
-      else (subsOf a).toList.map (a, ·) }
-
 /-- Pure certified global-saturation classifier: succeeds without any tableau
     calls whenever `runWithABox` proves inconsistency or certifies every class
     in `namedClasses` as either clashed or non-critical. -/
@@ -104,7 +94,7 @@ def classifyPureSaturation (o : Ontology) (namedClasses : List IRI) : Option Cla
             consistent := false
             classes := namedClasses
             unsatisfiable := namedClasses
-            subsumptions := []
+            pairs := []
             equivalences := []
             directParents := []
           }
@@ -124,7 +114,7 @@ def classifyPureSaturation (o : Ontology) (namedClasses : List IRI) : Option Cla
               match classStatusAt core res a with
               | some (idx, _, _, _) => subsumers core res sig idx
               | none => #[]
-            some (buildHierarchyFromSat namedClasses isUnsat subsOf)
+            some (buildHierarchy namedClasses isUnsat subsOf)
 
 /-! ### Shared Pure + Hybrid Saturation Seeding for Runtime Classification -/
 
@@ -184,7 +174,7 @@ def analyzeSaturation (o : Ontology) (namedClasses : List IRI) : Option SatSeedR
               consistent := false
               classes := namedClasses
               unsatisfiable := namedClasses
-              subsumptions := []
+              pairs := []
               equivalences := []
               directParents := []
             }
@@ -198,7 +188,7 @@ def analyzeSaturation (o : Ontology) (namedClasses : List IRI) : Option SatSeedR
           let scan := namedClasses.foldl (satScanStep core res sig certOk) (#[], {}, {}, 0)
           if certOk && scan.2.2.2 == 0 && hasActiveNode res then
             some {
-              pureHierarchy? := some (buildHierarchyFromSat namedClasses (satClashed core res)
+              pureHierarchy? := some (buildHierarchy namedClasses (satClashed core res)
                 (fun a => scan.2.2.1.getD a #[]))
               certified := true
               clashed := scan.1

@@ -96,7 +96,7 @@ def classifyExact (o : Ontology) (named : List IRI) (numWorkers : Nat := 8) : Op
   | none => none
   | some false =>
     some { consistent := false, classes := named, unsatisfiable := named,
-           subsumptions := [], equivalences := [], directParents := [] }
+           pairs := [], equivalences := [], directParents := [] }
   | some true =>
     let facts := mapParallel numWorkers (fun a => (a, classFactsExact idx o named a)) named
     if facts.all (·.2.isSome) then

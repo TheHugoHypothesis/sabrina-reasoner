@@ -1338,14 +1338,14 @@ private theorem lookup_map_pairs (f : IRI → IRI) (v : IRI) : ∀ vars : List I
       exact ih
 
 private theorem groundBodyStatus_false :
-    ∀ body, groundBodyStatus m body = some false → ∃ b ∈ body, evalGroundAtomInModel m b = some false
+    ∀ body, groundBodyStatus (evalGroundAtomInModel m) body = some false → ∃ b ∈ body, evalGroundAtomInModel m b = some false
   | [], h => by simp [groundBodyStatus] at h
   | b :: bs, h => by
     simp only [groundBodyStatus] at h
     cases he : evalGroundAtomInModel m b with
     | none =>
       simp only [he] at h
-      by_cases hr : groundBodyStatus m bs = some false
+      by_cases hr : groundBodyStatus (evalGroundAtomInModel m) bs = some false
       · obtain ⟨x, hx, hxf⟩ := groundBodyStatus_false bs hr
         exact ⟨x, List.mem_cons_of_mem _ hx, hxf⟩
       · simp [hr] at h
@@ -1358,7 +1358,7 @@ private theorem groundBodyStatus_false :
         exact ⟨x, List.mem_cons_of_mem _ hx, hxf⟩
 
 private theorem groundHeadStatus_ok :
-    ∀ head, groundHeadStatus m head = .ok → ∀ h ∈ head, evalGroundAtomInModel m h = some true
+    ∀ head, groundHeadStatus (evalGroundAtomInModel m) head = .ok → ∀ h ∈ head, evalGroundAtomInModel m h = some true
   | [], _, h, hh => by cases hh
   | x :: xs, hs, h, hh => by
     simp only [groundHeadStatus] at hs
@@ -1374,11 +1374,11 @@ private theorem groundHeadStatus_ok :
         · exact groundHeadStatus_ok xs hs h hm
 
 private theorem scanInstances_full_ne {maxBatch : Nat} {r : SWRLRule} :
-    ∀ envs acc acc', scanInstances m maxBatch r envs acc = .full acc' → acc' ≠ []
+    ∀ envs acc acc', scanInstances (evalGroundAtomInModel m) maxBatch r envs acc = .full acc' → acc' ≠ []
   | [], _, _, h => by simp [scanInstances] at h
   | env :: envs, acc, acc', h => by
     simp only [scanInstances] at h
-    cases hc : checkGroundRule m (groundInstance r env) with
+    cases hc : checkGroundRule (evalGroundAtomInModel m) (groundInstance r env) with
     | ok => simp only [hc] at h; exact scanInstances_full_ne envs acc acc' h
     | unknown => simp [hc] at h
     | violated =>
@@ -1388,12 +1388,12 @@ private theorem scanInstances_full_ne {maxBatch : Nat} {r : SWRLRule} :
       · exact scanInstances_full_ne envs _ acc' h
 
 private theorem scanInstances_cont_nil {maxBatch : Nat} {r : SWRLRule} :
-    ∀ envs acc, scanInstances m maxBatch r envs acc = .cont [] →
-      acc = [] ∧ ∀ env ∈ envs, checkGroundRule m (groundInstance r env) = .ok
+    ∀ envs acc, scanInstances (evalGroundAtomInModel m) maxBatch r envs acc = .cont [] →
+      acc = [] ∧ ∀ env ∈ envs, checkGroundRule (evalGroundAtomInModel m) (groundInstance r env) = .ok
   | [], acc, h => by simp [scanInstances] at h; exact ⟨h, by simp⟩
   | env :: envs, acc, h => by
     simp only [scanInstances] at h
-    cases hc : checkGroundRule m (groundInstance r env) with
+    cases hc : checkGroundRule (evalGroundAtomInModel m) (groundInstance r env) with
     | ok =>
       simp only [hc] at h
       obtain ⟨hacc, hall⟩ := scanInstances_cont_nil envs acc h
@@ -1501,13 +1501,13 @@ theorem scanDataInstances_cont_nil {maxBatch : Nat} {r : SWRLRule} :
         · exact hrest e hm
 
 theorem scanRules_nil {namedInds : List IRI} {maxBatch : Nat} :
-    ∀ rules acc, scanRules m namedInds maxBatch rules acc = some [] →
+    ∀ rules acc, scanRules m (scanAll m namedInds maxBatch) namedInds maxBatch rules acc = some [] →
       acc = [] ∧ ∀ r ∈ rules, ruleCheckedOk m namedInds r
   | [], acc, h => by
     simp only [scanRules, Option.some.injEq, List.reverse_eq_nil_iff] at h
     exact ⟨h, by simp⟩
   | r :: rs, acc, h => by
-    simp only [scanRules] at h
+    simp only [scanRules, scanAll] at h
     by_cases hd : (r.hasDVars || r.hasBuiltins) = true
     · simp only [hd, ↓reduceIte] at h
       split at h
@@ -1542,7 +1542,7 @@ theorem scanRules_nil {namedInds : List IRI} {maxBatch : Nat} :
 theorem satisfiesDLSafeRule_of_groundOk (bSem : BuiltinSemantics datatypeMap)
     {namedInds : List IRI} {r : SWRLRule}
     (hok : ∀ env ∈ filteredVarAssignments m namedInds r.body r.iVars,
-      checkGroundRule m (groundInstance r env) = .ok) :
+      checkGroundRule (evalGroundAtomInModel m) (groundInstance r env) = .ok) :
     satisfiesDLSafeRule bSem namedInds (modelInterp m defs hlit hbi) r := by
   classical
   intro σI σD hbound hbody a ha
@@ -1567,7 +1567,7 @@ theorem satisfiesDLSafeRule_of_groundOk (bSem : BuiltinSemantics datatypeMap)
       atomHolds bSem (modelInterp m defs hlit hbi) σI σD x := by
     intro x; rw [atomHolds_subst_iff, hσ, hD]
   unfold checkGroundRule at hck
-  cases hb : groundBodyStatus m (groundInstance r (r.iVars.map fun u => (u, f u))).body with
+  cases hb : groundBodyStatus (evalGroundAtomInModel m) (groundInstance r (r.iVars.map fun u => (u, f u))).body with
   | none => simp [hb] at hck
   | some bb =>
     cases bb with
@@ -1635,6 +1635,209 @@ theorem satisfiesDLSafeRule_of_ruleCheckedOk {namedInds : List IRI} {r : SWRLRul
 
 end GroundCheckSoundness
 
+theorem evalGroundAtomIdx_eq (m : SROIQDModel) :
+    evalGroundAtomIdx (ModelIndex.build m) = evalGroundAtomInModel m := by
+  funext a
+  unfold evalGroundAtomIdx
+  split
+  · split <;> simp only [evalGroundAtomInModel, evalClassExprInModel, ModelIndex.indVal_eq,
+      ModelIndex.atomSet_eq]
+  all_goals first
+    | rfl
+    | simp only [evalGroundAtomInModel, ModelIndex.indVal_eq, ModelIndex.edgeSet_eq]
+
+section Join
+
+variable (m : SROIQDModel)
+
+/-- `xs` is `ys` without some elements that satisfy `P`. -/
+private inductive Thin {α : Type} (P : α → Prop) : List α → List α → Prop
+  | nil : Thin P [] []
+  | keep (x : α) {xs ys : List α} : Thin P xs ys → Thin P (x :: xs) (x :: ys)
+  | drop {y : α} {xs ys : List α} : P y → Thin P xs ys → Thin P xs (y :: ys)
+
+private theorem Thin.append {α : Type} {P : α → Prop} {a b c d : List α} (h : Thin P a b)
+    (h' : Thin P c d) : Thin P (a ++ c) (b ++ d) := by
+  induction h with
+  | nil => exact h'
+  | keep x _ ih => exact .keep x ih
+  | drop hp _ ih => exact .drop hp ih
+
+private theorem Thin.flatMap {α β : Type} {P : β → Prop} {f g : α → List β}
+    (h : ∀ a, Thin P (f a) (g a)) : ∀ l : List α, Thin P (l.flatMap f) (l.flatMap g)
+  | [] => .nil
+  | a :: l => by simp only [List.flatMap_cons]; exact (h a).append (Thin.flatMap h l)
+
+/-- `env` assigns exactly `vs`, and makes an atom of `body` false. -/
+private def Dead (m : SROIQDModel) (body : List SWRLAtom) (vs : List IRI) (env : List (IRI × IRI)) : Prop :=
+  env.map Prod.fst = vs ∧
+    ∃ a ∈ body, evalGroundAtomInModel m (a.subst (env.map fun (v, x) => (v, Individual.named x)) []) = some false
+
+private theorem iarg_subst_cons {env : List (IRI × Individual)} {v : IRI} {x : Individual}
+    (hv : env.lookup v = none) {t : IArg} {i : Individual} (h : t.subst env = .ind i) :
+    t.subst ((v, x) :: env) = .ind i := by
+  cases t with
+  | ind _ => exact h
+  | var u =>
+    simp only [IArg.subst, List.lookup] at h ⊢
+    by_cases huv : u = v
+    · subst huv; simp [hv] at h
+    · have : (u == v) = false := by simpa using huv
+      simpa only [this] using h
+
+/-- An atom that evaluates is ground, so a further variable does not change it. -/
+private theorem eval_subst_cons {env : List (IRI × Individual)} {v : IRI} {x : Individual}
+    (hv : env.lookup v = none) {a : SWRLAtom} {b : Bool}
+    (h : evalGroundAtomInModel m (a.subst env []) = some b) :
+    evalGroundAtomInModel m (a.subst ((v, x) :: env) []) = some b := by
+  have key : a.subst ((v, x) :: env) [] = a.subst env [] := by
+    cases a with
+    | classAtom c t =>
+      cases ht : t.subst env with
+      | var u => simp [SWRLAtom.subst, ht, evalGroundAtomInModel] at h
+      | ind i => simp only [SWRLAtom.subst, ht, iarg_subst_cons hv ht]
+    | objectPropertyAtom r t t' =>
+      cases ht : t.subst env with
+      | var u => cases r <;> simp [SWRLAtom.subst, ht, evalGroundAtomInModel] at h
+      | ind i =>
+        cases ht' : t'.subst env with
+        | var u => cases r <;> simp [SWRLAtom.subst, ht, ht', evalGroundAtomInModel] at h
+        | ind i' => simp only [SWRLAtom.subst, ht, ht', iarg_subst_cons hv ht, iarg_subst_cons hv ht']
+    | dataPropertyAtom p t d =>
+      cases ht : t.subst env with
+      | var u => simp [SWRLAtom.subst, ht, evalGroundAtomInModel] at h
+      | ind i => simp only [SWRLAtom.subst, ht, iarg_subst_cons hv ht]
+    | sameIndividualAtom t t' =>
+      cases ht : t.subst env with
+      | var u => simp [SWRLAtom.subst, ht, evalGroundAtomInModel] at h
+      | ind i =>
+        cases ht' : t'.subst env with
+        | var u => simp [SWRLAtom.subst, ht, ht', evalGroundAtomInModel] at h
+        | ind i' => simp only [SWRLAtom.subst, ht, ht', iarg_subst_cons hv ht, iarg_subst_cons hv ht']
+    | differentIndividualsAtom t t' =>
+      cases ht : t.subst env with
+      | var u => simp [SWRLAtom.subst, ht, evalGroundAtomInModel] at h
+      | ind i =>
+        cases ht' : t'.subst env with
+        | var u => simp [SWRLAtom.subst, ht, ht', evalGroundAtomInModel] at h
+        | ind i' => simp only [SWRLAtom.subst, ht, ht', iarg_subst_cons hv ht, iarg_subst_cons hv ht']
+    | _ => rfl
+  rw [key]; exact h
+
+private theorem lookup_none_of_keys {vs : List IRI} {v : IRI} (hv : v ∉ vs) :
+    ∀ {env : List (IRI × IRI)}, env.map Prod.fst = vs →
+      (env.map fun (u, x) => (u, Individual.named x)).lookup v = none := by
+  intro env h
+  subst h
+  induction env with
+  | nil => rfl
+  | cons e env ih =>
+    simp only [List.map_cons, List.mem_cons, not_or] at hv
+    have : (v == e.1) = false := by simpa using hv.1
+    simp only [List.map_cons, List.lookup, this]
+    exact ih hv.2
+
+private theorem filteredVarAssignments_keys {namedInds : List IRI} {body : List SWRLAtom} :
+    ∀ (vs : List IRI), ∀ env ∈ filteredVarAssignments m namedInds body vs, env.map Prod.fst = vs
+  | [], env, h => by simp [filteredVarAssignments] at h; subst h; rfl
+  | v :: vs, env, h => by
+    unfold filteredVarAssignments at h
+    dsimp only at h
+    split at h
+    · cases h
+    · obtain ⟨a, _, h⟩ := List.mem_flatMap.mp h
+      obtain ⟨env', h', rfl⟩ := List.mem_map.mp h
+      simp [filteredVarAssignments_keys vs env' h']
+
+private theorem thin_extend {body : List SWRLAtom} {v a : IRI} {vs : List IRI} (hv : v ∉ vs)
+    {xs ys : List (List (IRI × IRI))} (h : Thin (Dead m body vs) xs ys)
+    (hk : ∀ env ∈ ys, env.map Prod.fst = vs) :
+    Thin (Dead m body (v :: vs))
+      (xs.filterMap fun env =>
+        if deadUnder (evalGroundAtomInModel m) (body.filter fun a => a.iVars.contains v) ((v, a) :: env) then none
+        else some ((v, a) :: env))
+      (ys.map fun env => (v, a) :: env) := by
+  induction h with
+  | nil => exact .nil
+  | keep x _ ih =>
+    have hx := hk x (List.mem_cons_self ..)
+    have ih := ih fun e he => hk e (List.mem_cons_of_mem _ he)
+    simp only [List.filterMap_cons, List.map_cons]
+    split
+    · rename_i hd
+      split at hd
+      · rename_i hdead
+        refine .drop ⟨by simp [hx], ?_⟩ ih
+        obtain ⟨t, ht, he⟩ := List.any_eq_true.mp hdead
+        exact ⟨t, (List.mem_filter.mp ht).1, by simpa using he⟩
+      · cases hd
+    · rename_i hd
+      split at hd
+      · cases hd
+      · cases hd; exact .keep _ ih
+  | drop hp _ ih =>
+    obtain ⟨hx, t, ht, he⟩ := hp
+    exact .drop ⟨by simp [hx], t, ht, eval_subst_cons m (lookup_none_of_keys hv hx) he⟩
+      (ih fun e he => hk e (List.mem_cons_of_mem _ he))
+
+private theorem joinVarAssignments_thin {namedInds : List IRI} {body : List SWRLAtom} :
+    ∀ (vs : List IRI), vs.Nodup → Thin (Dead m body vs)
+      (joinVarAssignments (evalGroundAtomInModel m) (candidateIndsForVar m namedInds body) body vs)
+      (filteredVarAssignments m namedInds body vs)
+  | [], _ => .keep _ .nil
+  | v :: vs, hn => by
+    obtain ⟨hv, hn⟩ := List.nodup_cons.mp hn
+    have ih := joinVarAssignments_thin (namedInds := namedInds) (body := body) vs hn
+    unfold joinVarAssignments filteredVarAssignments
+    dsimp only
+    split
+    · rename_i he
+      rw [List.isEmpty_iff.mp he]; exact .nil
+    · exact Thin.flatMap (fun a => thin_extend m hv ih (filteredVarAssignments_keys m vs)) _
+
+private theorem groundBodyStatus_of_false {ev : SWRLAtom → Option Bool} :
+    ∀ {body : List SWRLAtom} {a : SWRLAtom}, a ∈ body → ev a = some false → groundBodyStatus ev body = some false
+  | b :: bs, a, ha, h => by
+    unfold groundBodyStatus
+    rcases List.mem_cons.mp ha with rfl | ha
+    · simp [h]
+    · have := groundBodyStatus_of_false ha h
+      split <;> simp_all
+
+private theorem scanInstances_thin {r : SWRLRule} {vs : List IRI} {maxBatch : Nat}
+    {xs ys : List (List (IRI × IRI))} (h : Thin (Dead m r.body vs) xs ys) : ∀ acc,
+    scanInstances (evalGroundAtomInModel m) maxBatch r xs acc =
+      scanInstances (evalGroundAtomInModel m) maxBatch r ys acc := by
+  induction h with
+  | nil => intro _; rfl
+  | keep x _ ih => intro acc; simp only [scanInstances, ih]
+  | @drop y _ _ hp _ ih =>
+    intro acc
+    obtain ⟨_, t, ht, he⟩ := hp
+    have hok : checkGroundRule (evalGroundAtomInModel m) (groundInstance r y) = .ok := by
+      unfold checkGroundRule
+      rw [groundBodyStatus_of_false (a := t.subst (y.map fun (v, x) => (v, Individual.named x)) [])
+        (by simp only [groundInstance, SWRLRule.subst]; exact List.mem_map_of_mem ht) he]
+    simp only [scanInstances, hok, ih]
+
+theorem scanJoined_eq (m : SROIQDModel) (namedInds : List IRI) (maxBatch : Nat) :
+    scanJoined m (evalGroundAtomInModel m) namedInds maxBatch = scanAll m namedInds maxBatch := by
+  funext r acc
+  unfold scanJoined scanAll
+  split
+  · rename_i hn
+    exact scanInstances_thin m (joinVarAssignments_thin m r.iVars hn) acc
+  · rfl
+
+end Join
+
+theorem findViolatedGroundRules_eq (m : SROIQDModel) (namedInds : List IRI) (rules : List SWRLRule)
+    (maxBatch : Nat) : findViolatedGroundRules m namedInds rules maxBatch =
+      scanRules m (scanAll m namedInds maxBatch) namedInds maxBatch rules [] := by
+  unfold findViolatedGroundRules
+  dsimp only
+  rw [evalGroundAtomIdx_eq, scanJoined_eq]
+
 /-- Soundness of the ground (and data-variable) rule check: when `findViolatedGroundRules`
     finds no violated instance, every rule holds in the model's interpretation under
     `stdBuiltinSem`. -/
@@ -1645,7 +1848,8 @@ theorem findViolatedGroundRules_sound {m : SROIQDModel}
     (hbi : ∀ t, datatypeMap.builtin t → defs.lookup t = none) :
     ∀ r ∈ rules, satisfiesDLSafeRule stdBuiltinSem namedInds
       (Normalize.withExpandedDefs m.toInterpretation defs hlit hbi) r := fun r hr =>
-  satisfiesDLSafeRule_of_ruleCheckedOk m defs hlit hbi ((scanRules_nil m rules [] h).2 r hr)
+  satisfiesDLSafeRule_of_ruleCheckedOk m defs hlit hbi ((scanRules_nil m rules []
+    (findViolatedGroundRules_eq .. ▸ h)).2 r hr)
 
 /-- A model accepted by `checkModel` for the normalized ontology, in which every rule holds
     (after reinterpreting defined datatypes), shows the ontology satisfiable with the rules. -/
@@ -1830,7 +2034,8 @@ theorem FastWitness.satisfiesPatched_sound (w : FastWitness)
         apply satisfiesDLSafeRule_of_groundOk (modelWithGraph w.model atoms edges dataEdges) defs hlit hbi stdBuiltinSem
         intro env henv
         rw [filteredVarAssignments_patched hA hE hD hbody] at henv
-        have hok := (scanRules_nil w.model w.lazyRules [] w.rulesOk).2 r hr env henv
+        have hok := (scanRules_nil w.model w.lazyRules []
+          (findViolatedGroundRules_eq .. ▸ w.rulesOk)).2 r hr env henv
         have hndb : (r.hasDVars || r.hasBuiltins) = false := by
           cases h1 : r.hasDVars <;> cases h2 : r.hasBuiltins <;> simp_all
         simp only [hndb, Bool.false_eq_true, ↓reduceIte] at hok

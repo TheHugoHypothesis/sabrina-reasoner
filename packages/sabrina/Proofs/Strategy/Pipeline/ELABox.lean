@@ -748,7 +748,8 @@ theorem classifyELWithSimpleABox_sound_complete {dm : DatatypeMap} {o : Ontology
         have h1 := foldl_insert_contains (collectAuxClasses abox) {} x
         simp at h1
         rw [Bool.not_eq_true', Bool.eq_false_iff]; exact not_congr h1
-      simp only [stripAuxFromHierarchy, List.mem_filter, Bool.and_eq_true, hkeep]
+      simp only [stripAuxFromHierarchy, Classification.ClassHierarchy.subsumptions_mk, List.mem_filter,
+        Bool.and_eq_true, hkeep]
       rw [hsub a b]
       constructor
       · rintro ⟨⟨haAll, hbAll, hent⟩, haNotAux, hbNotAux⟩

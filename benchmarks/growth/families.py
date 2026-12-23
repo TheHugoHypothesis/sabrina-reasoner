@@ -190,6 +190,13 @@ def new_witnesses(n: int) -> List[str]:
     return out
 
 
+def long_succession(n: int) -> List[str]:
+    """One succession of `n` witnesses that a universal from a disjunct reaches: a model with `n` new nodes."""
+    out = ["TransitiveObjectProperty(:next)", sub(":A", only(":next", ":G")), sub(":B", only(":next", ":H")),
+           sub(":S0", either(":A", ":B"))]
+    return out + [sub(f":S{i}", some(":next", f":S{i + 1}")) for i in range(n)]
+
+
 def similar_classes(n: int) -> List[str]:
     """Classes with an equal shape and many told superclasses, whose models can be reused."""
     out = [sub(f":T{k}", either(f":T{k + 1}", f":U{k}")) for k in range(60)]
@@ -307,16 +314,16 @@ FAMILIES = [
     Family("nominal-abox", nominal_abox, 4000, "coupled.crit_abox"),
     Family("saturation-only", el_existentials, 20000, "pipeline.saturation", SATURATION),
     Family("materialize-abox", materialize_abox, 4000, "materialize.rule_free", MATERIALIZE),
-    Family("shared-fillers", shared_fillers, 8000, "coupled.saturate", limit=1.7,
-           known_steep="every universal of a shared filler goes back to each class that leads to it"),
-    Family("large-nominal-abox", nominal_abox, 12000, "coupled.crit_abox.round", limit=2.5,
-           known_steep="each branch of the ABox search copies whole arrays of the state, to come back to it"),
-    Family("unsatisfiable", unsatisfiable, 4000, "coupled.per_class", limit=2.1,
-           known_steep="the taxonomy lists every unsatisfiable class against all others"),
-    Family("tableau-modules", tableau_modules, 1000, "pipeline.tableau", TABLEAU, limit=2.1,
-           known_steep="the tableau goes over the whole ontology to find the module of each class"),
-    Family("rules-abox", rules_abox, 240, "materialize.swrl_certified", MATERIALIZE, limit=2.5,
-           known_steep="every pair of individuals is a candidate for owl:sameAs, and names are looked up in a list"),
+    Family("shared-fillers", shared_fillers, 16000, "coupled.saturate"),
+    Family("large-nominal-abox", nominal_abox, 12000, "coupled.crit_abox.round", limit=1.7,
+           known_steep="each branch of the ABox search keeps a byte per individual, to come back to it"),
+    Family("long-succession", long_succession, 1000, "coupled.per_class"),
+    Family("unsatisfiable", unsatisfiable, 8000, "coupled.per_class"),
+    Family("tableau-modules", tableau_modules, 8000, "pipeline.tableau", TABLEAU),
+    Family("rules-abox", rules_abox, 1600, "materialize.swrl_certified", MATERIALIZE, limit=2.1,
+           known_steep="every pair of individuals is a candidate for owl:sameAs"),
+    # Below the size where the certified route comes first.
+    Family("rules-abox-middle", rules_abox, 140, "materialize.assertions", MATERIALIZE, limit=2.0),
 ]
 
 

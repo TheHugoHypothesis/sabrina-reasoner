@@ -195,6 +195,109 @@ theorem checkBatchRuntime_complete {o : Ontology} {idx : LocalityIndex}
   subst hreq
   exact List.mem_filterMap.mpr ⟨some ax, hrm, rfl⟩
 
+theorem modelRefutes_not_entails {o : Ontology} {m : SROIQD.SROIQDModel} (hm : Classifiers.ModelOf o m)
+    {ax : Axiom} (h : modelRefutes (SROIQD.ModelIndex.build m) ax = true) :
+    ¬ Entails realDatatypeMap o [ax] := by
+  intro hentR
+  have hent := (entails_real_iff_all o _).mpr hentR
+  obtain ⟨defs, p, hn, hmod⟩ := hm
+  obtain ⟨hlit, hbi, hsatO⟩ := Normalize.normalizeWithDefs_satisfies_bwd hn m.toInterpretation hmod
+  obtain ⟨assign, hq⟩ := hent _ (satisfies_models hsatO)
+  have hs := hq _ (List.mem_singleton_self _)
+  unfold modelRefutes at h
+  split at h
+  · rename_i r a b
+    simp only [SROIQD.ModelIndex.edgeSet_eq, SROIQD.ModelIndex.indVal_eq, Bool.and_eq_true, bne_iff_ne,
+      Bool.not_eq_true'] at h
+    change m.toInterpretation.objectProperties r (m.indVal (.named a)) (m.indVal (.named b)) at hs
+    simp only [h.1, ↓reduceIte] at hs
+    by_cases hb : r = bottomObjectProperty
+    · simp [hb] at hs
+    · simp only [hb, ↓reduceIte] at hs
+      rw [h.2] at hs; cases hs
+  · rename_i a b
+    simp only [SROIQD.ModelIndex.indVal_eq, bne_iff_ne] at h
+    simp [axiomHolds, Interpretation.withAnonymous] at hs
+    exact h hs.1
+  · cases h
+
+theorem pruneByModel_sub {o : Ontology} {cands : List Axiom} {ax : Axiom} (h : ax ∈ pruneByModel o cands) :
+    ax ∈ cands := by
+  unfold pruneByModel at h
+  split at h
+  · exact (List.mem_filter.mp h).1
+  · exact h
+
+theorem mem_pruneByModel {o : Ontology} {cands : List Axiom} {ax : Axiom} (h : ax ∈ cands)
+    (hent : Entails realDatatypeMap o [ax]) : ax ∈ pruneByModel o cands := by
+  unfold pruneByModel
+  split
+  · rename_i m p hv
+    refine List.mem_filter.mpr ⟨h, ?_⟩
+    cases hr : modelRefutes (SROIQD.ModelIndex.build m) ax with
+    | false => rfl
+    | true => exact absurd hent (modelRefutes_not_entails (Classifiers.proposeVerifiedModel_modelOf hv) hr)
+  · exact h
+
+theorem pruneIfMany_sub {n : Nat} {o : Ontology} {cands : List Axiom} {ax : Axiom}
+    (h : ax ∈ pruneIfMany n o cands) : ax ∈ cands := by
+  unfold pruneIfMany at h
+  split at h
+  · exact pruneByModel_sub h
+  · exact h
+
+theorem mem_pruneIfMany {n : Nat} {o : Ontology} {cands : List Axiom} {ax : Axiom} (h : ax ∈ cands)
+    (hent : Entails realDatatypeMap o [ax]) : ax ∈ pruneIfMany n o cands := by
+  unfold pruneIfMany
+  split
+  · exact mem_pruneByModel h hent
+  · exact h
+
+theorem checkUpTo_eq {n : Nat} {o : Ontology} {idx : LocalityIndex} {w : Nat} {cands L : List Axiom}
+    (h : checkUpTo n o idx w cands = some L) : checkBatchRuntime o idx none none w cands = some L := by
+  unfold checkUpTo at h
+  split at h
+  · cases h
+  · exact h
+
+theorem checkBatchPruned_sound {o : Ontology} {idx : LocalityIndex} {egoIdx? : Option ABoxEgoIndex}
+    (he : EgoOK o egoIdx?) {w : Nat} {cands L : List Axiom} (hc : ∀ c ∈ cands, CandOK c)
+    (h : checkBatchPruned o idx egoIdx? w cands = some L) : ∀ ax ∈ L, Inferred o ax := by
+  unfold checkBatchPruned at h
+  simp only [mapIndependent_eq] at h
+  obtain ⟨rows, hrows, rfl⟩ := Option.map_eq_some_iff.mp h
+  intro ax hax
+  rcases List.mem_append.mp hax with hp | hr
+  · obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hp
+    obtain ⟨hy, hb⟩ := List.mem_filter.mp hy
+    obtain ⟨c, hcm, rfl⟩ := List.mem_map.mp hy
+    have hg : checkAxGeneral o idx egoIdx? c = some (some c) := by
+      unfold checkAxGeneral
+      simp only [show egoProves egoIdx? c = true from hb, ↓reduceIte]
+    exact ⟨checkAxGeneral_sound he hg, hc _ (pruneIfMany_sub hcm)⟩
+  · refine checkBatchRuntime_sound (tctx? := none) (egoIdx? := none) (fun _ h => by cases h) trivial
+      (fun c hcm => ?_) (checkUpTo_eq hrows) ax hr
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.mp (pruneIfMany_sub hcm)
+    obtain ⟨d, hd, rfl⟩ := List.mem_map.mp (List.mem_filter.mp hy).1
+    exact hc _ (pruneIfMany_sub hd)
+
+theorem checkBatchPruned_complete {o : Ontology} {idx : LocalityIndex}
+    {egoIdx? : Option ABoxEgoIndex} {w : Nat} {cands L : List Axiom}
+    (h : checkBatchPruned o idx egoIdx? w cands = some L)
+    {ax : Axiom} (hmem : ax ∈ cands) (hent : Entails realDatatypeMap o [ax]) : ax ∈ L := by
+  unfold checkBatchPruned at h
+  simp only [mapIndependent_eq] at h
+  obtain ⟨rows, hrows, rfl⟩ := Option.map_eq_some_iff.mp h
+  have hT : (ax, egoProves egoIdx? ax) ∈
+      (pruneIfMany 32 o cands).map fun ax => (ax, egoProves egoIdx? ax) :=
+    List.mem_map.mpr ⟨ax, mem_pruneIfMany hmem hent, rfl⟩
+  cases hb : egoProves egoIdx? ax with
+  | true => exact List.mem_append_left _ (List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨hT, hb⟩, rfl⟩)
+  | false =>
+    refine List.mem_append_right _ (checkBatchRuntime_complete (checkUpTo_eq hrows)
+      (mem_pruneIfMany (List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨hT, ?_⟩, rfl⟩) hent) hent)
+    simp [hb]
+
 /-- `freshAxioms` loses nothing: every axiom in `raw` is either already asserted in `o` or written. -/
 theorem mem_freshAxioms_complete {o : Ontology} {raw : List Axiom} {ax : Axiom}
     (h : ax ∈ raw) : ax ∈ o ∨ ax ∈ Materialize.freshAxioms o raw := by

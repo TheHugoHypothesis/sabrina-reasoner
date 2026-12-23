@@ -878,6 +878,13 @@ private def loweredSubData (c : ResolvedOFNClosure) (ont : Ontology)
   | some (_, p) => run (Classifiers.buildTBoxFastCtx ont p) Materialize.tctxOK_build
   | none => run none fun _ h => nomatch h
 
+/-- The rules without data variables would lower to more than 2,500 axioms: one for each choice of all their
+    variables but one, which the lowering rolls up. -/
+def largeGrounding (c : ResolvedOFNClosure) : Bool :=
+  let n := (ruleInds c).length
+  (c.rules.filter fun r => !SWRL.needsConcreteGrounding r).foldl
+    (fun acc r => acc + n ^ (min (r.iVars.length - 1) 8)) 0 > 2500
+
 /-- Materialize an OWL 2 document (FSS, RDF/XML, or Turtle) and render the
     inferred ontology in `.ofn`, `.ttl`, or `.owl` (RDF/XML). -/
 def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
@@ -932,6 +939,13 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   -- values nobody asserted, then the certified CEGAR materialization; the route below when all
   -- decline.
   if swrlProfile == .dlSafe then
+    -- A large grounding is decided one fact at a time over all its instances; the certified route adds only the
+    -- violated ones, with the same guarantees.
+    let certified := fun (_ : Unit) => Observability.timed "materialize.swrl_certified"
+      (fun _ => matCertified c opts numWorkers strategy) (fun r => [("answered", .bool r.isSome)])
+    let large := largeGrounding c
+    if large then
+      if let some m := certified () then return emit m.fill [("rule_reduction", toJson "certified-cegar")]
     if let some m := Observability.timed "materialize.swrl_proved"
         (fun _ => matSafe c opts numWorkers strategy) (fun r => [("answered", .bool r.isSome)]) then
       return emit m.fill []
@@ -939,9 +953,8 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
       if let some m := Observability.timed "materialize.open_data"
           (fun _ => matOpen c opts numWorkers strategy) (fun r => [("answered", .bool r.isSome)]) then
         return emit m.fill [("rule_reduction", toJson "open-data-search")]
-    if let some m := Observability.timed "materialize.swrl_certified"
-        (fun _ => matCertified c opts numWorkers strategy) (fun r => [("answered", .bool r.isSome)]) then
-      return emit m.fill [("rule_reduction", toJson "certified-cegar")]
+    if !large then
+      if let some m := certified () then return emit m.fill [("rule_reduction", toJson "certified-cegar")]
   let L ← match lower c (swrlProfile == .boundedSuccessor) with
     | .ok L => pure L
     | .error err => return refuse "UNSUPPORTED" err

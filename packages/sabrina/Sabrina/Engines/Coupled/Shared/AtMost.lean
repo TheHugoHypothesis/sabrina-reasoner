@@ -108,7 +108,7 @@ def rolesMergeable (sctx : CoupledSearchCtx) (edges : Array LocalEdge) (g1 g2 : 
 /-- Whether groups `g1` and `g2` of `u` can merge without breaking an at-least or a role axiom. -/
 def SharedState.canMergeGroups (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState)
     (u sRole d g1 g2 : Nat) (sameTarget : Bool) : Bool :=
-  mergesBreakMinLevel c sctx s.labels s.hasNom s.labelList[u]! (s.out[u]!) sRole d g1 g2 sameTarget == 0 &&
+  mergesBreakMinLevel c sctx (s.labels.getD · {}) s.hasNom s.labelList[u]! (s.out[u]!) sRole d g1 g2 sameTarget == 0 &&
     rolesMergeable sctx (s.out[u]!) g1 g2
 
 /-- A pair of groups of `u` where the target of one can stand for both, with that target. -/

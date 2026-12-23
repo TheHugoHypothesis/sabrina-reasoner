@@ -229,7 +229,7 @@ def cegarVerifyClassesCached (curOnt : Ontology) (names : List IRI) (lazy : List
 
 /-- The hierarchy of an inconsistent ontology over the classes of `h`. -/
 def inconsistentHierarchy (h : ClassHierarchy) : ClassHierarchy :=
-  { consistent := false, classes := h.classes, unsatisfiable := h.classes, subsumptions := [],
+  { consistent := false, classes := h.classes, unsatisfiable := h.classes, pairs := [],
     equivalences := [], directParents := [] }
 
 /-- One CEGAR round per step: classify `baseOnt ++ active`, then verify the consistency model,
@@ -343,7 +343,7 @@ def classifyLowered (_cert : Bool) (_NC : List IRI) (_L : Ontology)
 
 /-- The hierarchy of an inconsistent ontology over `cls`. -/
 def inconsistentOver (cls : List IRI) : ClassHierarchy :=
-  { consistent := false, classes := cls, unsatisfiable := cls, subsumptions := [],
+  { consistent := false, classes := cls, unsatisfiable := cls, pairs := [],
     equivalences := [], directParents := [] }
 
 /-- Guarded eager grounding, then the classifier; lazy CEGAR when the grounding fails. -/
