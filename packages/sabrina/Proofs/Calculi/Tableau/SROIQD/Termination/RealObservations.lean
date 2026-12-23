@@ -1,40 +1,14 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.RealObservations
 import Proofs.Semantics.Data.Datatypes.RealDatatype
 import Proofs.Calculi.Tableau.SROIQD.Termination.WiderDataAlgebra
+import Proofs.Semantics.OWL2.RealTransferFull
 
 /-! Proofs about `Sabrina.Calculi.Tableau.SROIQD.Termination.RealObservations`. -/
 
 namespace Sabrina.OWL2.SROIQD.Termination.WiderData
 
 open Datatypes
-
-private theorem cutBracket (c : IrrationalCut) (qs : List Rat) :
-    ∃ a b, c.lower a ∧ ¬ c.lower b ∧
-      ∀ q ∈ qs, (c.lower q → q ≤ a) ∧ (¬ c.lower q → b ≤ q) := by
-  classical
-  induction qs with
-  | nil =>
-    obtain ⟨a, ha⟩ := c.inhabited
-    obtain ⟨b, hb⟩ := c.proper
-    exact ⟨a, b, ha, hb, by simp⟩
-  | cons q rest ih =>
-    obtain ⟨a, b, ha, hb, hs⟩ := ih
-    by_cases hq : c.lower q
-    · rcases (Rat.le_total : q ≤ a ∨ a ≤ q) with hqa | haq
-      · exact ⟨a, b, ha, hb, by simpa [hq, hqa] using hs⟩
-      · refine ⟨q, b, hq, hb, ?_⟩
-        intro r hr
-        rcases List.mem_cons.mp hr with rfl | hr
-        · exact ⟨fun _ => Rat.le_refl, fun h => (h hq).elim⟩
-        · exact ⟨fun h => Rat.le_trans ((hs r hr).1 h) haq, (hs r hr).2⟩
-    · rcases (Rat.le_total : b ≤ q ∨ q ≤ b) with hbq | hqb
-      · exact ⟨a, b, ha, hb, by simpa [hq, hbq] using hs⟩
-      · refine ⟨a, q, ha, hq, ?_⟩
-        intro r hr
-        rcases List.mem_cons.mp hr with rfl | hr
-        · exact ⟨fun h => (hq h).elim, fun _ => Rat.le_refl⟩
-        · exact ⟨(hs r hr).1, fun h => Rat.le_trans hqb ((hs r hr).2 h)⟩
-
+open Sabrina.OWL2.RealTransferFull (cutBracket nextEndpoint)
 theorem cut_has_proxies (c : IrrationalCut) (qs : List Rat) (K : Nat) :
     ∃ ws : List Rat, ws.length = K ∧ ws.Nodup ∧ ∀ q ∈ ws,
       (DecimalValue q ∧ q.den ≠ 1) ∧ ∀ b ∈ qs, b ≤ q ↔ c.lower b := by
@@ -50,25 +24,6 @@ theorem cut_has_proxies (c : IrrationalCut) (qs : List Rat) (K : Nat) :
       Rat.not_le.mpr hhi (Rat.le_trans ((hs bound hbound).2 hn) hle)
   · intro h
     exact Rat.le_trans ((hs bound hbound).1 h) (Rat.le_of_lt hlo)
-
-private theorem nextEndpoint (q : Rat) (qs : List Rat) :
-    ∃ u, q < u ∧ ∀ b ∈ qs, q < b → u ≤ b := by
-  induction qs with
-  | nil =>
-    refine ⟨q + 1, ?_, by simp⟩
-    have h : q + 0 < q + 1 := Rat.add_lt_add_left.mpr (by decide : (0 : Rat) < 1)
-    simpa only [Rat.add_zero] using h
-  | cons b bs ih =>
-    obtain ⟨u, hqu, hu⟩ := ih
-    by_cases h : q < b ∧ b < u
-    · refine ⟨b, h.1, fun x hx hqx => ?_⟩
-      rcases List.mem_cons.mp hx with rfl | hx
-      · exact Rat.le_refl
-      · exact Rat.le_trans (Rat.le_of_lt h.2) (hu x hx hqx)
-    · refine ⟨u, hqu, fun x hx hqx => ?_⟩
-      rcases List.mem_cons.mp hx with rfl | hx
-      · exact Rat.not_lt.mp fun hb => h ⟨hqx, hb⟩
-      · exact hu x hx hqx
 
 theorem realize_proxy (q : Rat) (qs : List Rat) :
     ∃ c : IrrationalCut, c.lower q ∧ ∀ b ∈ qs, b ≤ q ↔ c.lower b := by

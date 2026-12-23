@@ -42,27 +42,6 @@ private theorem rboxClosure_map {o : Ontology} {α β : Type}
   | _, _, _, .chain0 hax => .chain0 hax
   | _, _, _, .refl hax => .refl hax
 
-private theorem array_all_iff_u {α : Type} {xs : Array α} {p : α → Bool} :
-    xs.all p = true ↔ ∀ x ∈ xs.toList, p x = true := by
-  rw [← Array.all_toList, List.all_eq_true]
-
-private theorem array_any_iff_u {α : Type} {xs : Array α} {p : α → Bool} :
-    xs.any p = true ↔ ∃ x ∈ xs.toList, p x = true := by
-  rw [← Array.any_toList, List.any_eq_true]
-
-private theorem array_contains_iff_u {α : Type} [BEq α] [LawfulBEq α] {xs : Array α} {a : α} :
-    xs.contains a = true ↔ a ∈ xs.toList := by
-  rw [Array.contains_iff_mem, Array.mem_def]
-
-private theorem mem_of_getElem?_u {α : Type} {xs : Array α} {idx : Nat} {v : α}
-    (h : xs[idx]? = some v) : v ∈ xs.toList := by
-  have hlt : idx < xs.size := by
-    apply Classical.byContradiction; intro hge
-    rw [Array.getElem?_eq_none (Nat.le_of_not_lt hge)] at h; cases h
-  rw [Array.getElem?_eq_getElem hlt] at h
-  cases h
-  exact Array.getElem_mem_toList hlt
-
 private theorem checkRStepFact_sound {o : Ontology} {α : Type}
     {base : ObjectProperty → α → α → Prop} {steps : Array RStepFact}
     (hall : ∀ idx, idx < steps.size → checkRStepFact o.toArray steps idx = true) :
@@ -91,7 +70,7 @@ private theorem checkRStepFact_sound {o : Ontology} {α : Type}
         cases ax with
         | subObjectProperty a b =>
           have hmem : Axiom.subObjectProperty a b ∈ o := by
-            have := mem_of_getElem?_u hax; simpa using this
+            have := mem_toList_of_getElem? hax; simpa using this
           cases conv
           · simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hchk
             obtain ⟨hr, hs⟩ := hchk
@@ -111,7 +90,7 @@ private theorem checkRStepFact_sound {o : Ontology} {α : Type}
         cases ax with
         | equivalentObjectProperties rs =>
           have hmem : Axiom.equivalentObjectProperties rs ∈ o := by
-            have := mem_of_getElem?_u hax; simpa using this
+            have := mem_toList_of_getElem? hax; simpa using this
           cases conv
           · simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, List.contains_iff_mem] at hchk
             intro x y hxy; exact .equiv hmem hchk.1 hchk.2 hxy
@@ -129,7 +108,7 @@ private theorem checkRStepFact_sound {o : Ontology} {α : Type}
         cases ax with
         | inverseObjectProperties a b =>
           have hmem : Axiom.inverseObjectProperties a b ∈ o := by
-            have := mem_of_getElem?_u hax; simpa using this
+            have := mem_toList_of_getElem? hax; simpa using this
           cases swap <;> cases conv <;>
             simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hchk
           · obtain ⟨hr, hs⟩ := hchk
@@ -154,7 +133,7 @@ private theorem checkRStepFact_sound {o : Ontology} {α : Type}
         cases ax with
         | symmetricObjectProperty a =>
           have hmem : Axiom.symmetricObjectProperty a ∈ o := by
-            have := mem_of_getElem?_u hax; simpa using this
+            have := mem_toList_of_getElem? hax; simpa using this
           cases conv <;>
             simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hchk
           · obtain ⟨hr, hs⟩ := hchk
@@ -178,7 +157,7 @@ private theorem checkRStepFact_sound {o : Ontology} {α : Type}
             | cons _ _ => cases hchk
             | nil =>
               have hmem : Axiom.subObjectPropertyChain [a] b ∈ o := by
-                have := mem_of_getElem?_u hax; simpa using this
+                have := mem_toList_of_getElem? hax; simpa using this
               cases conv <;>
                 simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hchk
               · obtain ⟨hr, hs⟩ := hchk
@@ -225,7 +204,7 @@ private theorem getD_mem_toList_of_contains {κ ν : Type} [BEq κ] [LawfulBEq �
   | none => rw [hk] at h; simp at h
   | some vs =>
     rw [hk] at h
-    exact ⟨vs, Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hk, array_contains_iff_u.mp h⟩
+    exact ⟨vs, Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hk, array_contains_iff.mp h⟩
 
 theorem RBoxInfo.hasSup_sound {o : Ontology} {α : Type}
     {base : ObjectProperty → α → α → Prop} {rb : RBoxInfo}
@@ -239,7 +218,7 @@ theorem RBoxInfo.hasSup_sound {o : Ontology} {α : Type}
     simp only [Bool.and_eq_true, allRangeSeq_iff, List.all_eq_true] at hchk
     obtain ⟨⟨⟨hsteps, hsound⟩, _⟩, _⟩ := hchk
     obtain ⟨vs, hkv, hv⟩ := getD_mem_toList_of_contains hmem
-    have hsOk := array_all_iff_u.mp (hsound (r, vs) hkv) s hv
+    have hsOk := array_all_iff.mp (hsound (r, vs) hkv) s hv
     rcases Bool.or_eq_true _ _ |>.mp hsOk with heq | hstep
     · have := beq_iff_eq.mp heq; subst this; intro x y h; exact h
     · have hmemSet : (r, s) ∈ rb.steps.foldl (fun (acc : Std.HashSet (ObjectProperty × ObjectProperty)) f => acc.insert (f.r, f.s)) {} :=
@@ -274,9 +253,9 @@ theorem RBoxInfo.hasSup_trans {o : Ontology} {rb : RBoxInfo}
       simp only [Bool.and_eq_true, List.all_eq_true] at hchk
       obtain ⟨⟨_, htrans⟩, _⟩ := hchk
       obtain ⟨vs, hkv, hv⟩ := getD_mem_toList_of_contains hm1
-      have hrow := array_all_iff_u.mp (htrans (r, vs) hkv) s hv
+      have hrow := array_all_iff.mp (htrans (r, vs) hkv) s hv
       simp only [Bool.and_eq_true] at hrow
-      exact array_all_iff_u.mp hrow.1.2 t (array_contains_iff_u.mp hm2)
+      exact array_all_iff.mp hrow.1.2 t (array_contains_iff.mp hm2)
 
 theorem RBoxInfo.subs_complete {o : Ontology} {rb : RBoxInfo}
     (hchk : checkRBoxInfo o rb = true) {r s : ObjectProperty}
@@ -288,11 +267,11 @@ theorem RBoxInfo.subs_complete {o : Ontology} {rb : RBoxInfo}
     simp only [Bool.and_eq_true, List.all_eq_true] at hchk
     obtain ⟨⟨_, htrans⟩, _⟩ := hchk
     obtain ⟨vs, hkv, hv⟩ := getD_mem_toList_of_contains hm
-    have hrow := array_all_iff_u.mp (htrans (r, vs) hkv) s hv
+    have hrow := array_all_iff.mp (htrans (r, vs) hkv) s hv
     simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hrow
     rcases hrow.2 with rfl | hsub
     · exact .inl rfl
-    · exact .inr (array_contains_iff_u.mp hsub)
+    · exact .inr (array_contains_iff.mp hsub)
 
 /-- On a simple role `f`, every `RBoxClosure` edge comes from a single `base` edge
     (or its converse) along a 1-step subrole of `f`. -/
@@ -331,7 +310,7 @@ theorem rboxClosure_simple {o : Ontology} {α : Type}
        | _ => true) = true := by
     unfold checkRBoxInfo at hchk
     simp only [Bool.and_eq_true] at hchk
-    have := array_all_iff_u.mp hchk.2
+    have := array_all_iff.mp hchk.2
     intro ax hax; exact this ax (by simpa using hax)
   unfold isSimpleRole at hsimp
   simp only [Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at hsimp
@@ -345,12 +324,12 @@ theorem rboxClosure_simple {o : Ontology} {α : Type}
     · simp [hsub]
   have hnoTrans : ∀ r0, rb.hasSup r0 f = true → rb.transRoles.contains r0 = false := by
     intro r0 hr0
-    have h1 := array_all_iff_u.mp hnoTR r0 (hsubMem r0 hr0)
+    have h1 := array_all_iff.mp hnoTR r0 (hsubMem r0 hr0)
     simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
     exact h1.1
   have hnoRefl : ∀ r0, rb.hasSup r0 f = true → rb.reflRoles.contains r0 = false := by
     intro r0 hr0
-    have h1 := array_all_iff_u.mp hnoTR r0 (hsubMem r0 hr0)
+    have h1 := array_all_iff.mp hnoTR r0 (hsubMem r0 hr0)
     simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
     exact h1.2
   intro s x y hrel
@@ -416,26 +395,26 @@ theorem rboxClosure_simple {o : Ontology} {α : Type}
 private theorem reusesParent_hitsAnyInvFunc {g : UnravelGraph} {pRs cRs : Array ObjectProperty}
     (h : g.reusesParent pRs cRs = true) : bundleHitsAnyInvFunc g pRs = true := by
   unfold UnravelGraph.reusesParent at h
-  obtain ⟨r1, hr1, hf⟩ := array_any_iff_u.mp h
-  obtain ⟨f, hfMem, hfOk⟩ := array_any_iff_u.mp hf
+  obtain ⟨r1, hr1, hf⟩ := array_any_iff.mp h
+  obtain ⟨f, hfMem, hfOk⟩ := array_any_iff.mp hf
   simp only [Bool.and_eq_true] at hfOk
   unfold bundleHitsAnyInvFunc
-  exact array_any_iff_u.mpr ⟨r1, hr1, array_any_iff_u.mpr ⟨f, hfMem, hfOk.1⟩⟩
+  exact array_any_iff.mpr ⟨r1, hr1, array_any_iff.mpr ⟨f, hfMem, hfOk.1⟩⟩
 
 private theorem reusesParent_hitsAnyFunc {g : UnravelGraph} {pRs cRs : Array ObjectProperty}
     (h : g.reusesParent pRs cRs = true) : bundleHitsAnyFunc g cRs = true := by
   unfold UnravelGraph.reusesParent at h
-  obtain ⟨r1, _, hf⟩ := array_any_iff_u.mp h
-  obtain ⟨f, _, hfOk⟩ := array_any_iff_u.mp hf
+  obtain ⟨r1, _, hf⟩ := array_any_iff.mp h
+  obtain ⟨f, _, hfOk⟩ := array_any_iff.mp hf
   simp only [Bool.and_eq_true] at hfOk
-  obtain ⟨r2, hr2, hsup⟩ := array_any_iff_u.mp hfOk.2
+  obtain ⟨r2, hr2, hsup⟩ := array_any_iff.mp hfOk.2
   have hfIn : f ∈ ((g.rb.sups.getD r2 #[]).push r2).toList := by
     unfold RBoxInfo.hasSup at hsup
     rcases Bool.or_eq_true _ _ |>.mp hsup with heq | hmem
     · have := beq_iff_eq.mp heq; subst this; simp
-    · simp [array_contains_iff_u.mp hmem]
+    · simp [array_contains_iff.mp hmem]
   unfold bundleHitsAnyFunc
-  exact array_any_iff_u.mpr ⟨r2, hr2, array_any_iff_u.mpr ⟨f, hfIn, hfOk.1⟩⟩
+  exact array_any_iff.mpr ⟨r2, hr2, array_any_iff.mpr ⟨f, hfIn, hfOk.1⟩⟩
 
 private theorem tip_baseEdge {g : UnravelGraph} {r : ObjectProperty} {x y : UnravelNode g}
     (h : g.baseEdge r x y) : g.projBase r x.tip y.tip := by
@@ -445,13 +424,13 @@ private theorem tip_baseEdge {g : UnravelGraph} {r : ObjectProperty} {x y : Unra
     rw [hyEq] at hvy
     have htip : y.tip = h := by simp [UnravelNode.tip, hyEq, RawUnravelNode.tip]
     rw [htip]
-    exact ⟨pRs, mem_of_getElem?_u hvy.2.1, hr⟩
+    exact ⟨pRs, mem_toList_of_getElem? hvy.2.1, hr⟩
   · right; left
     have hvx := x.property
     rw [hxEq] at hvx
     have htip : x.tip = h := by simp [UnravelNode.tip, hxEq, RawUnravelNode.tip]
     rw [htip]
-    exact ⟨pRs, mem_of_getElem?_u hvx.2.1, rs, k, hbk, hreu, hr⟩
+    exact ⟨pRs, mem_toList_of_getElem? hvx.2.1, rs, k, hbk, hreu, hr⟩
   · right; right; exact ⟨rfl, hr⟩
 
 private theorem objectHolds_unravel_iff {dm : DatatypeMap} {o : Ontology} {g : UnravelGraph}
@@ -499,7 +478,7 @@ private theorem checkUnravelConsistent_noBot {o : Ontology} {g : UnravelGraph} {
        | _ => true) = true := by
     unfold checkRBoxInfo at hrb
     simp only [Bool.and_eq_true] at hrb
-    have := array_all_iff_u.mp hrb.2
+    have := array_all_iff.mp hrb.2
     intro ax hax
     have h1 := this ax (by simpa using hax)
     cases ax with
@@ -522,19 +501,19 @@ private theorem checkUnravelConsistent_noBot {o : Ontology} {g : UnravelGraph} {
     · have hvy := y0.property
       rw [hyEq] at hvy
       have hbnd := (hnodes x0.tip.val x0.tip.isLt).1.1.2
-      have hitem := array_all_iff_u.mp hbnd (pRs, h.val) (mem_of_getElem?_u hvy.2.1)
+      have hitem := array_all_iff.mp hbnd (pRs, h.val) (mem_toList_of_getElem? hvy.2.1)
       simp only [Bool.and_eq_true] at hitem
-      have hrOk := array_all_iff_u.mp hitem.2 r0 hr
+      have hrOk := array_all_iff.mp hitem.2 r0 hr
       simp only [Bool.and_eq_true, bne_iff_ne] at hrOk
       exact hrOk.1.1.1.1
     · have hbnd := (hnodes h.val h.isLt).1.1.2
-      have hitem := array_all_iff_u.mp hbnd (rs, k) hbk
+      have hitem := array_all_iff.mp hbnd (rs, k) hbk
       simp only [Bool.and_eq_true] at hitem
-      have hrOk := array_all_iff_u.mp hitem.2 r0 hr
+      have hrOk := array_all_iff.mp hitem.2 r0 hr
       simp only [Bool.and_eq_true, bne_iff_ne] at hrOk
       exact hrOk.1.1.1.1
     · have hself := (hnodes x0.tip.val x0.tip.isLt).2
-      have hrOk := array_all_iff_u.mp hself r0 hr
+      have hrOk := array_all_iff.mp hself r0 hr
       simp only [Bool.and_eq_true, bne_iff_ne] at hrOk
       exact hrOk.1.1.1.1
   | @conv r0 _ _ _ ih =>
@@ -586,12 +565,12 @@ private theorem checkUnravelConsistent_inBundle {o : Ontology} {g : UnravelGraph
   unfold checkUnravelConsistent at hc
   simp only [Bool.and_eq_true, allRangePar_iff] at hc
   have h1 := (hc.2 p hp).1.1.2
-  have h2 := array_all_iff_u.mp h1 (rs, k) hmem
+  have h2 := array_all_iff.mp h1 (rs, k) hmem
   simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true'] at h2
   refine ⟨h2.1.1, fun hinv => ?_⟩
   rcases h2.1.2 with hfalse | hcon
   · rw [hinv] at hfalse; cases hfalse
-  · exact array_contains_iff_u.mp hcon
+  · exact array_contains_iff.mp hcon
 
 private theorem checkUnravelConsistent_proj {o : Ontology} {g : UnravelGraph} {w : Nat}
     (hc : checkUnravelConsistent o g w = true) {r : ObjectProperty} {u v : Fin g.numNodes}
@@ -604,24 +583,24 @@ private theorem checkUnravelConsistent_proj {o : Ontology} {g : UnravelGraph} {w
   unfold checkUnravelConsistent at hc
   simp only [Bool.and_eq_true, allRangePar_iff] at hc
   rcases hp with ⟨rs, hbk, hr⟩ | ⟨pRs, hpb, rs, k, hbk, hreu, hr⟩ | ⟨rfl, hr⟩
-  · have h1 := array_all_iff_u.mp (hc.2 u.val u.isLt).1.1.2 (rs, v.val) hbk
+  · have h1 := array_all_iff.mp (hc.2 u.val u.isLt).1.1.2 (rs, v.val) hbk
     simp only [Bool.and_eq_true] at h1
-    have h2 := array_all_iff_u.mp h1.2 r hr
+    have h2 := array_all_iff.mp h1.2 r hr
     simp only [Bool.and_eq_true] at h2
     exact ⟨binSearchContains_mem h2.1.1.1.2, binSearchContains_mem h2.1.1.2,
            binSearchContains_mem h2.1.2, binSearchContains_mem h2.2⟩
   · have hin : (v.val, pRs) ∈ (g.inBundles.getD u.val #[]).toList :=
       (checkUnravelConsistent_inBundle hc0 v.isLt hpb).2 (reusesParent_hitsAnyInvFunc hreu)
-    have h1 := array_all_iff_u.mp (hc.2 u.val u.isLt).1.2 (rs, k) hbk
+    have h1 := array_all_iff.mp (hc.2 u.val u.isLt).1.2 (rs, k) hbk
     have hbf := reusesParent_hitsAnyFunc hreu
     simp only [Bool.or_eq_true, Bool.not_eq_true', hbf, Bool.true_eq_false, false_or] at h1
-    have h2 := array_all_iff_u.mp h1 (v.val, pRs) hin
+    have h2 := array_all_iff.mp h1 (v.val, pRs) hin
     simp only [Bool.or_eq_true, Bool.not_eq_true', hreu, Bool.true_eq_false, false_or] at h2
-    have h3 := array_all_iff_u.mp h2 r hr
+    have h3 := array_all_iff.mp h2 r hr
     simp only [Bool.and_eq_true] at h3
     exact ⟨binSearchContains_mem h3.1.1.1, binSearchContains_mem h3.1.1.2,
            binSearchContains_mem h3.1.2, binSearchContains_mem h3.2⟩
-  · have h1 := array_all_iff_u.mp (hc.2 u.val u.isLt).2 r hr
+  · have h1 := array_all_iff.mp (hc.2 u.val u.isLt).2 r hr
     simp only [Bool.and_eq_true] at h1
     exact ⟨binSearchContains_mem h1.1.1.1.2, binSearchContains_mem h1.1.1.2,
            binSearchContains_mem h1.1.2, binSearchContains_mem h1.2⟩
@@ -630,14 +609,14 @@ private theorem bundleHitsInvFunc_hitsAnyInvFunc {g : UnravelGraph} {f : ObjectP
     {rs : Array ObjectProperty} (hfSet : g.funcRoleSet.contains f = true)
     (h : bundleHitsInvFunc g.rb f rs = true) : bundleHitsAnyInvFunc g rs = true := by
   unfold bundleHitsInvFunc at h
-  obtain ⟨r, hr, hsup⟩ := array_any_iff_u.mp h
+  obtain ⟨r, hr, hsup⟩ := array_any_iff.mp h
   have hfIn : f ∈ ((g.rb.sups.getD r.converse #[]).push r.converse).toList := by
     unfold RBoxInfo.hasSup at hsup
     rcases Bool.or_eq_true _ _ |>.mp hsup with heq | hmem
     · have := beq_iff_eq.mp heq; subst this; simp
-    · simp [array_contains_iff_u.mp hmem]
+    · simp [array_contains_iff.mp hmem]
   unfold bundleHitsAnyInvFunc
-  exact array_any_iff_u.mpr ⟨r, hr, array_any_iff_u.mpr ⟨f, hfIn, hfSet⟩⟩
+  exact array_any_iff.mpr ⟨r, hr, array_any_iff.mpr ⟨f, hfIn, hfSet⟩⟩
 
 private theorem foldl_count_unique {α : Type} {xs : Array α} {p : α → Bool}
     (hle : xs.foldl (fun cnt b => if p b then cnt + 1 else cnt) 0 ≤ 1)
@@ -719,7 +698,7 @@ theorem checkFuncOnGraph_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
       fSubs.any (fun r0 => !((g.projOut.getD x.tip.val {}).getD r0 #[]).isEmpty) = true := by
     intro x y hrel
     obtain ⟨r, hrSup, hdir⟩ := (rboxClosure_simple hrb hsimp hrel).1 (g.rb.hasSup_refl f)
-    refine array_any_iff_u.mpr ⟨r, hfSubMem r hrSup, ?_⟩
+    refine array_any_iff.mpr ⟨r, hfSubMem r hrSup, ?_⟩
     rcases hdir with hfwd | hbwd
     · exact array_not_isEmpty_of_mem (checkUnravelConsistent_proj hc (tip_baseEdge hfwd)).1
     · have hp := (checkUnravelConsistent_proj hc (tip_baseEdge hbwd)).2.2.1
@@ -758,19 +737,19 @@ theorem checkFuncOnGraph_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
         unfold bundleYieldsChildFunc bundleHitsFunc
         simp only [Bool.or_eq_true]
         left
-        exact array_any_iff_u.mpr ⟨r, hrIn, hrSup⟩
+        exact array_any_iff.mpr ⟨r, hrIn, hrSup⟩
       · left
         refine ⟨pRs, bIdx, hx, hxEq, .inr ?_⟩
-        exact array_any_iff_u.mpr ⟨(rs, k), hbk, by
+        exact array_any_iff.mpr ⟨(rs, k), hbk, by
           simp only [Bool.and_eq_true, hreu, true_and]
-          exact array_any_iff_u.mpr ⟨r, hrIn, hrSup⟩⟩
-      · have hbad := array_all_iff_u.mp hselfNo r hrIn
+          exact array_any_iff.mpr ⟨r, hrIn, hrSup⟩⟩
+      · have hbad := array_all_iff.mp hselfNo r hrIn
         simp only [Bool.and_eq_true, Bool.not_eq_true'] at hbad
         rw [hrSup] at hbad; cases hbad.1
     · rcases hbwd with ⟨pRs, bIdx, hx, hxEq, hrIn⟩ | ⟨cRs, bIdx, hy, hyEq, rs, k, hbk, hreu, hrIn⟩ | ⟨rfl, hrIn⟩
       · left
         refine ⟨pRs, bIdx, hx, hxEq, .inl ?_⟩
-        exact array_any_iff_u.mpr ⟨r.converse, hrIn, by
+        exact array_any_iff.mpr ⟨r.converse, hrIn, by
           simpa [objectProperty_converse_converse] using hrSup⟩
       · right
         refine ⟨cRs, bIdx, hy, hyEq, ?_⟩
@@ -781,12 +760,12 @@ theorem checkFuncOnGraph_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
         have hpOut := (checkUnravelConsistent_proj hc (tip_baseEdge (.inr (.inl ⟨cRs, bIdx, hy, hyEq, rs, k, hbk, hreu, hrIn⟩)))).1
         rw [hyTip] at hpOut
         refine ⟨⟨reusesParent_hitsAnyInvFunc hreu,
-                 array_any_iff_u.mpr ⟨r, hfSubMem r hrSup, array_not_isEmpty_of_mem hpOut⟩⟩, ?_⟩
-        exact array_any_iff_u.mpr ⟨(rs, k), hbk, by
+                 array_any_iff.mpr ⟨r, hfSubMem r hrSup, array_not_isEmpty_of_mem hpOut⟩⟩, ?_⟩
+        exact array_any_iff.mpr ⟨(rs, k), hbk, by
           simp only [Bool.and_eq_true, hreu, true_and]
-          exact array_any_iff_u.mpr ⟨r.converse, hrIn, by
+          exact array_any_iff.mpr ⟨r.converse, hrIn, by
             simpa [objectProperty_converse_converse] using hrSup⟩⟩
-      · have hbad := array_all_iff_u.mp hselfNo r.converse hrIn
+      · have hbad := array_all_iff.mp hselfNo r.converse hrIn
         simp only [Bool.and_eq_true, Bool.not_eq_true', objectProperty_converse_converse] at hbad
         rw [hrSup] at hbad; cases hbad.2
   have hparInv : ∀ {hx : Fin g.numNodes} {pRs : Array ObjectProperty},
@@ -796,7 +775,7 @@ theorem checkFuncOnGraph_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
     intro hx pRs hpar
     rcases hpar with h1 | h2
     · exact bundleHitsInvFunc_hitsAnyInvFunc hfSet h1
-    · obtain ⟨⟨crs, _⟩, _, hok⟩ := array_any_iff_u.mp h2
+    · obtain ⟨⟨crs, _⟩, _, hok⟩ := array_any_iff.mp h2
       simp only [Bool.and_eq_true] at hok
       exact reusesParent_hitsAnyInvFunc hok.1
   intro x y₁ y₂ h1 h2
@@ -810,9 +789,9 @@ theorem checkFuncOnGraph_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
       have hvy2 := y₂.property; rw [hyEq2] at hvy2
       have hxtip : x.tip = hx1 := by simp [UnravelNode.tip, hxEq1, RawUnravelNode.tip]
       have hinP : (y₁.tip.val, pRs1) ∈ (g.inBundles.getD hx1.val #[]).toList :=
-        (checkUnravelConsistent_inBundle hc y₁.tip.isLt (mem_of_getElem?_u hvx.2.1)).2 (hparInv hpar1)
+        (checkUnravelConsistent_inBundle hc y₁.tip.isLt (mem_toList_of_getElem? hvx.2.1)).2 (hparInv hpar1)
       rw [hxtip] at hnx
-      have hparOk := array_all_iff_u.mp hnx.2 (y₁.tip.val, pRs1) hinP
+      have hparOk := array_all_iff.mp hnx.2 (y₁.tip.val, pRs1) hinP
       simp only [Bool.or_eq_true, Bool.not_eq_true'] at hparOk
       have hparTrue : (bundleHitsInvFunc g.rb f pRs1 ||
           (g.bundles.getD hx1.val #[]).any fun (crs, _) => g.reusesParent pRs1 crs && bundleHitsFunc g.rb f crs) = true := by
@@ -821,8 +800,8 @@ theorem checkFuncOnGraph_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
       · rw [hparTrue] at hfalse; cases hfalse
       · have hget2 := hvy2.2.1
         rw [show x.val.tip = hx1 from hxtip] at hget2
-        have hbMem : (cRs2, hy2.val) ∈ (g.bundles.getD hx1.val #[]).toList := mem_of_getElem?_u hget2
-        have hok := array_all_iff_u.mp hallB (cRs2, hy2.val) hbMem
+        have hbMem : (cRs2, hy2.val) ∈ (g.bundles.getD hx1.val #[]).toList := mem_toList_of_getElem? hget2
+        have hok := array_all_iff.mp hallB (cRs2, hy2.val) hbMem
         have hnotReu := hvy2.2.2
         rw [hxEq1] at hnotReu
         simp only [Bool.or_eq_true, Bool.not_eq_true', hnotReu, hch2] at hok
@@ -832,9 +811,9 @@ theorem checkFuncOnGraph_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
       have hvy1 := y₁.property; rw [hyEq1] at hvy1
       have hxtip : x.tip = hx2 := by simp [UnravelNode.tip, hxEq2, RawUnravelNode.tip]
       have hinP : (y₂.tip.val, pRs2) ∈ (g.inBundles.getD hx2.val #[]).toList :=
-        (checkUnravelConsistent_inBundle hc y₂.tip.isLt (mem_of_getElem?_u hvx.2.1)).2 (hparInv hpar2)
+        (checkUnravelConsistent_inBundle hc y₂.tip.isLt (mem_toList_of_getElem? hvx.2.1)).2 (hparInv hpar2)
       rw [hxtip] at hnx
-      have hparOk := array_all_iff_u.mp hnx.2 (y₂.tip.val, pRs2) hinP
+      have hparOk := array_all_iff.mp hnx.2 (y₂.tip.val, pRs2) hinP
       simp only [Bool.or_eq_true, Bool.not_eq_true'] at hparOk
       have hparTrue : (bundleHitsInvFunc g.rb f pRs2 ||
           (g.bundles.getD hx2.val #[]).any fun (crs, _) => g.reusesParent pRs2 crs && bundleHitsFunc g.rb f crs) = true := by
@@ -843,8 +822,8 @@ theorem checkFuncOnGraph_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
       · rw [hparTrue] at hfalse; cases hfalse
       · have hget1 := hvy1.2.1
         rw [show x.val.tip = hx2 from hxtip] at hget1
-        have hbMem : (cRs1, hy1.val) ∈ (g.bundles.getD hx2.val #[]).toList := mem_of_getElem?_u hget1
-        have hok := array_all_iff_u.mp hallB (cRs1, hy1.val) hbMem
+        have hbMem : (cRs1, hy1.val) ∈ (g.bundles.getD hx2.val #[]).toList := mem_toList_of_getElem? hget1
+        have hok := array_all_iff.mp hallB (cRs1, hy1.val) hbMem
         have hnotReu := hvy1.2.2
         rw [hxEq2] at hnotReu
         simp only [Bool.or_eq_true, Bool.not_eq_true', hnotReu, hch1] at hok
@@ -925,7 +904,7 @@ theorem checkReachClosedTrans_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
        | _ => true) = true := by
     unfold checkRBoxInfo at hrb
     simp only [Bool.and_eq_true] at hrb
-    have := array_all_iff_u.mp hrb.2
+    have := array_all_iff.mp hrb.2
     intro ax hax; exact this ax (by simpa using hax)
   unfold checkReachClosedTrans at hclosed
   dsimp only at hclosed
@@ -966,8 +945,8 @@ theorem checkReachClosedTrans_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
         have hrow := List.all_eq_true.mp hcn (s, hs) hkv
         have hsrS := hrelSetMem s hsr
         simp only [Bool.or_eq_true, Bool.not_eq_true', hsrS, Bool.true_eq_false, false_or] at hrow
-        exact array_all_iff_u.mp hrow h hmem
-    · exact array_all_iff_u.mp (array_all_iff_u.mp hcn s (hrelMem s hsr)) h hmem
+        exact array_all_iff.mp hrow h hmem
+    · exact array_all_iff.mp (array_all_iff.mp hcn s (hrelMem s hsr)) h hmem
   intro s u v hrel
   induction hrel with
   | base hb =>
@@ -975,10 +954,10 @@ theorem checkReachClosedTrans_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
     have hproj := checkUnravelConsistent_proj hc hb
     constructor
     · intro hsr
-      exact ⟨fun hv => hcheckNodeApply (array_all_iff_u.mp hbase v.val hv) hsr hproj.2.1,
+      exact ⟨fun hv => hcheckNodeApply (array_all_iff.mp hbase v.val hv) hsr hproj.2.1,
              fun hv => hcheckNodeApply (List.all_eq_true.mp hstep v.val (Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp hv))) hsr hproj.2.1⟩
     · intro hsr
-      exact ⟨fun hu => hcheckNodeApply (array_all_iff_u.mp hbase u.val hu) hsr hproj.2.2.2,
+      exact ⟨fun hu => hcheckNodeApply (array_all_iff.mp hbase u.val hu) hsr hproj.2.2.2,
              fun hu => hcheckNodeApply (List.all_eq_true.mp hstep u.val (Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp hu))) hsr hproj.2.2.2⟩
   | conv _ ih =>
     simpa [objectProperty_converse_converse] using And.intro ih.2 ih.1
@@ -1025,16 +1004,16 @@ theorem checkReachClosedTrans_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
       refine ⟨fun hx => ?_, fun hx => hx⟩
       rcases hrefl with hno | hall
       · have : relRoles.any (fun s => g.rb.reflRoles.contains s) = true :=
-          array_any_iff_u.mpr ⟨s0, hrelMem s0 hsr, hax0.2.1⟩
+          array_any_iff.mpr ⟨s0, hrelMem s0 hsr, hax0.2.1⟩
         rw [this] at hno; cases hno
-      · exact array_all_iff_u.mp hall x.val hx
+      · exact array_all_iff.mp hall x.val hx
     · intro hsr
       refine ⟨fun hx => ?_, fun hx => hx⟩
       rcases hrefl with hno | hall
       · have : relRoles.any (fun s => g.rb.reflRoles.contains s) = true :=
-          array_any_iff_u.mpr ⟨s0.converse, hrelMem s0.converse hsr, hax0.2.2⟩
+          array_any_iff.mpr ⟨s0.converse, hrelMem s0.converse hsr, hax0.2.2⟩
         rw [this] at hno; cases hno
-      · exact array_all_iff_u.mp hall x.val hx
+      · exact array_all_iff.mp hall x.val hx
   | refl hax =>
     rename_i s0 x
     have hax0 := haxAll _ hax; simp only [Bool.and_eq_true] at hax0
@@ -1044,16 +1023,16 @@ theorem checkReachClosedTrans_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
       refine ⟨fun hx => ?_, fun hx => hx⟩
       rcases hrefl with hno | hall
       · have : relRoles.any (fun s => g.rb.reflRoles.contains s) = true :=
-          array_any_iff_u.mpr ⟨s0, hrelMem s0 hsr, hax0.1.2⟩
+          array_any_iff.mpr ⟨s0, hrelMem s0 hsr, hax0.1.2⟩
         rw [this] at hno; cases hno
-      · exact array_all_iff_u.mp hall x.val hx
+      · exact array_all_iff.mp hall x.val hx
     · intro hsr
       refine ⟨fun hx => ?_, fun hx => hx⟩
       rcases hrefl with hno | hall
       · have : relRoles.any (fun s => g.rb.reflRoles.contains s) = true :=
-          array_any_iff_u.mpr ⟨s0.converse, hrelMem s0.converse hsr, hax0.2⟩
+          array_any_iff.mpr ⟨s0.converse, hrelMem s0.converse hsr, hax0.2⟩
         rw [this] at hno; cases hno
-      · exact array_all_iff_u.mp hall x.val hx
+      · exact array_all_iff.mp hall x.val hx
 
 /-- Soundness of `checkReachClosed`: any `RBoxClosure o g.projBase s u v` with `s ⊑*_1 r`
     and `v ∈ targets` implies `u ∈ reach[s]`, and for any transitive `t` with `s ⊑*_1 t ⊑*_1 r`,
@@ -1099,7 +1078,7 @@ theorem checkReachClosed_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
        | _ => true) = true := by
     unfold checkRBoxInfo at hrb
     simp only [Bool.and_eq_true] at hrb
-    have := array_all_iff_u.mp hrb.2
+    have := array_all_iff.mp hrb.2
     intro ax hax; exact this ax (by simpa using hax)
   unfold checkReachClosed at hclosed
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at hclosed
@@ -1118,13 +1097,13 @@ theorem checkReachClosed_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
       (reach.getD s1 {}).contains h = true → (reach.getD s2 {}).contains h = true := by
     intro s1 s2 h h12 h2r hm1
     have h1r := g.rb.hasSup_trans hrb h12 h2r
-    have hs1Ok := array_all_iff_u.mp hmono s1 (hrelMem s1 h1r)
+    have hs1Ok := array_all_iff.mp hmono s1 (hrelMem s1 h1r)
     have hs2In : s2 ∈ ((g.rb.sups.getD s1 #[]).push s1).toList := by
       unfold RBoxInfo.hasSup at h12
       rcases Bool.or_eq_true _ _ |>.mp h12 with heq | hmem
       · have := beq_iff_eq.mp heq; subst this; simp
-      · simp [array_contains_iff_u.mp hmem]
-    have hs2Ok := array_all_iff_u.mp hs1Ok s2 hs2In
+      · simp [array_contains_iff.mp hmem]
+    have hs2Ok := array_all_iff.mp hs1Ok s2 hs2In
     simp only [Bool.or_eq_true, Bool.not_eq_true', h2r, Bool.true_eq_false, false_or] at hs2Ok
     exact List.all_eq_true.mp hs2Ok h (Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp hm1))
   intro s u v hrel
@@ -1135,24 +1114,24 @@ theorem checkReachClosed_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
     constructor
     · intro hsr
       refine ⟨fun hv => ?_, fun t hst htr httr hvt => ?_⟩
-      · have hkOk := array_all_iff_u.mp hbase v.val hv
-        have hsOk := array_all_iff_u.mp hkOk s (hrelMem s hsr)
-        exact array_all_iff_u.mp hsOk u.val hproj.2.1
-      · have htOk := array_all_iff_u.mp htrans t (hrelMem t htr)
+      · have hkOk := array_all_iff.mp hbase v.val hv
+        have hsOk := array_all_iff.mp hkOk s (hrelMem s hsr)
+        exact array_all_iff.mp hsOk u.val hproj.2.1
+      · have htOk := array_all_iff.mp htrans t (hrelMem t htr)
         simp only [httr] at htOk
         have hkOk := List.all_eq_true.mp htOk v.val (Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp hvt))
-        have hsOk := array_all_iff_u.mp hkOk s (hsubMem s t hst)
-        exact array_all_iff_u.mp hsOk u.val hproj.2.1
+        have hsOk := array_all_iff.mp hkOk s (hsubMem s t hst)
+        exact array_all_iff.mp hsOk u.val hproj.2.1
     · intro hsr
       refine ⟨fun hu => ?_, fun t hst htr httr hut => ?_⟩
-      · have hkOk := array_all_iff_u.mp hbase u.val hu
-        have hsOk := array_all_iff_u.mp hkOk s.converse (hrelMem s.converse hsr)
-        exact array_all_iff_u.mp hsOk v.val hproj.2.2.2
-      · have htOk := array_all_iff_u.mp htrans t (hrelMem t htr)
+      · have hkOk := array_all_iff.mp hbase u.val hu
+        have hsOk := array_all_iff.mp hkOk s.converse (hrelMem s.converse hsr)
+        exact array_all_iff.mp hsOk v.val hproj.2.2.2
+      · have htOk := array_all_iff.mp htrans t (hrelMem t htr)
         simp only [httr] at htOk
         have hkOk := List.all_eq_true.mp htOk u.val (Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp hut))
-        have hsOk := array_all_iff_u.mp hkOk s.converse (hsubMem s.converse t hst)
-        exact array_all_iff_u.mp hsOk v.val hproj.2.2.2
+        have hsOk := array_all_iff.mp hkOk s.converse (hsubMem s.converse t hst)
+        exact array_all_iff.mp hsOk v.val hproj.2.2.2
   | conv _ ih =>
     simpa [objectProperty_converse_converse] using And.intro ih.2 ih.1
   | top =>
@@ -1256,14 +1235,14 @@ theorem checkReachClosed_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
     constructor
     · intro hsr
       refine ⟨fun hx => ?_, fun t hst htr httr hxt => hxt⟩
-      have hrf := array_all_iff_u.mp hrefl s0 (hrelMem s0 hsr)
+      have hrf := array_all_iff.mp hrefl s0 (hrelMem s0 hsr)
       simp only [Bool.or_eq_true, Bool.not_eq_true', hax0.2.1, Bool.true_eq_false, false_or] at hrf
-      exact array_all_iff_u.mp hrf x.val hx
+      exact array_all_iff.mp hrf x.val hx
     · intro hsr
       refine ⟨fun hx => ?_, fun t hst htr httr hxt => hxt⟩
-      have hrf := array_all_iff_u.mp hrefl s0.converse (hrelMem s0.converse hsr)
+      have hrf := array_all_iff.mp hrefl s0.converse (hrelMem s0.converse hsr)
       simp only [Bool.or_eq_true, Bool.not_eq_true', hax0.2.2, Bool.true_eq_false, false_or] at hrf
-      exact array_all_iff_u.mp hrf x.val hx
+      exact array_all_iff.mp hrf x.val hx
   | refl hax =>
     rename_i s0 x
     have hax0 := haxAll _ hax
@@ -1271,14 +1250,14 @@ theorem checkReachClosed_sound {o : Ontology} {g : UnravelGraph} {w : Nat}
     constructor
     · intro hsr
       refine ⟨fun hx => ?_, fun t hst htr httr hxt => hxt⟩
-      have hrf := array_all_iff_u.mp hrefl s0 (hrelMem s0 hsr)
+      have hrf := array_all_iff.mp hrefl s0 (hrelMem s0 hsr)
       simp only [Bool.or_eq_true, Bool.not_eq_true', hax0.1.2, Bool.true_eq_false, false_or] at hrf
-      exact array_all_iff_u.mp hrf x.val hx
+      exact array_all_iff.mp hrf x.val hx
     · intro hsr
       refine ⟨fun hx => ?_, fun t hst htr httr hxt => hxt⟩
-      have hrf := array_all_iff_u.mp hrefl s0.converse (hrelMem s0.converse hsr)
+      have hrf := array_all_iff.mp hrefl s0.converse (hrelMem s0.converse hsr)
       simp only [Bool.or_eq_true, Bool.not_eq_true', hax0.2, Bool.true_eq_false, false_or] at hrf
-      exact array_all_iff_u.mp hrf x.val hx
+      exact array_all_iff.mp hrf x.val hx
 
 private theorem mem_foldl_insert_nat {xs : List Nat} {s0 : Std.HashSet Nat} {v : Nat} :
     v ∈ xs.foldl (fun s x => s.insert x) s0 ↔ v ∈ s0 ∨ v ∈ xs := by
@@ -1557,14 +1536,14 @@ private theorem mustHoldSome_sound {dm : DatatypeMap} {o : Ontology} {g : Unrave
     · simp only [Bool.or_eq_true] at hm
       rcases hm with hself | hbnd
       · simp only [Bool.and_eq_true] at hself
-        obtain ⟨r0, hr0In, hr0Sup⟩ := array_any_iff_u.mp hself.1
+        obtain ⟨r0, hr0In, hr0Sup⟩ := array_any_iff.mp hself.1
         have hbase : g.baseEdge r0 x x := .inr (.inr ⟨rfl, hr0In⟩)
         have hrel : RBoxClosure o g.baseEdge r x x := g.rb.hasSup_sound hrb hr0Sup x x (.base hbase)
         exact ⟨x, (objectHolds_unravel_iff hne hnoBot r x x).mpr hrel, ihf x hself.2⟩
-      · obtain ⟨⟨rs, k⟩, hmemList, hok⟩ := array_any_iff_u.mp hbnd
+      · obtain ⟨⟨rs, k⟩, hmemList, hok⟩ := array_any_iff.mp hbnd
         simp only [Bool.and_eq_true] at hok
         obtain ⟨⟨hhasR, hkf⟩, hparAll⟩ := hok
-        obtain ⟨r0, hr0In, hr0Sup⟩ := array_any_iff_u.mp hhasR
+        obtain ⟨r0, hr0In, hr0Sup⟩ := array_any_iff.mp hhasR
         obtain ⟨bIdx, hbLt, hbEq⟩ := List.getElem_of_mem hmemList
         have hbLt' : bIdx < (g.bundles.getD x.tip.val #[]).size := by simpa using hbLt
         have hbGet : (g.bundles.getD x.tip.val #[])[bIdx]? = some (rs, k) := by
@@ -1588,10 +1567,10 @@ private theorem mustHoldSome_sound {dm : DatatypeMap} {o : Ontology} {g : Unrave
             exact ⟨y, (objectHolds_unravel_iff hne hnoBot r _ _).mpr hrel, ihf y hkf⟩
           | true =>
             have hinP : (par.tip.val, pRs) ∈ (g.inBundles.getD h.val #[]).toList :=
-              (checkUnravelConsistent_inBundle hc par.tip.isLt (mem_of_getElem?_u xval.2.1)).2 (reusesParent_hitsAnyInvFunc hreu)
+              (checkUnravelConsistent_inBundle hc par.tip.isLt (mem_toList_of_getElem? xval.2.1)).2 (reusesParent_hitsAnyInvFunc hreu)
             have hbf := reusesParent_hitsAnyFunc hreu
             simp only [Bool.or_eq_true, Bool.not_eq_true', hbf, Bool.true_eq_false, false_or] at hparAll
-            have hpOk := array_all_iff_u.mp hparAll (par.tip.val, pRs) hinP
+            have hpOk := array_all_iff.mp hparAll (par.tip.val, pRs) hinP
             simp only [Bool.or_eq_true, Bool.not_eq_true', hreu, Bool.true_eq_false, false_or] at hpOk
             have hbase : g.baseEdge r0 ⟨.child parRaw pRs pIdx h, xval⟩ par :=
               .inr (.inl ⟨pRs, pIdx, h, rfl, rs, k, hmemList, hreu, hr0In⟩)
@@ -1619,14 +1598,14 @@ private theorem mustHoldAll_sound {dm : DatatypeMap} {o : Ontology} {g : Unravel
         rcases g.rb.subs_complete hrb hr0Sup with rfl | hsub
         · simp
         · simp [hsub]
-      have hr0Ok := array_all_iff_u.mp hm r0 hr0Mem
+      have hr0Ok := array_all_iff.mp hm r0 hr0Mem
       rcases hdir with hfwd | hbwd
       · have hp := checkUnravelConsistent_proj hc (tip_baseEdge hfwd)
-        exact ihf y (array_all_iff_u.mp hr0Ok y.tip.val hp.1)
+        exact ihf y (array_all_iff.mp hr0Ok y.tip.val hp.1)
       · have hp := checkUnravelConsistent_proj hc (tip_baseEdge hbwd)
         have hmem : y.tip.val ∈ ((g.projOut.getD x.tip.val {}).getD r0 #[]).toList := by
           simpa [objectProperty_converse_converse] using hp.2.2.1
-        exact ihf y (array_all_iff_u.mp hr0Ok y.tip.val hmem)
+        exact ihf y (array_all_iff.mp hr0Ok y.tip.val hmem)
     · cases hm
 
 theorem mustHold_sound {dm : DatatypeMap} {o : Ontology} {g : UnravelGraph} {w : Nat}
@@ -1651,7 +1630,7 @@ theorem mustHold_sound {dm : DatatypeMap} {o : Ontology} {g : UnravelGraph} {w :
       simp only [hms, Bool.not_eq_true'] at hm
       intro hcx
       have hmem := mayHoldSet_complete hc hne c hms x hcx
-      have hcon : xs.contains x.tip.val = true := array_contains_iff_u.mpr hmem
+      have hcon : xs.contains x.tip.val = true := array_contains_iff.mpr hmem
       rw [hm] at hcon; cases hcon
   | .objectSome r f, x, hm =>
     mustHoldSome_sound hc hne r (mustHold_sound hc hne f) x hm
@@ -1670,7 +1649,7 @@ theorem mustHold_sound {dm : DatatypeMap} {o : Ontology} {g : UnravelGraph} {w :
       have hall := mustHoldAll_sound (dm := dm) hc hne r (P := fun y => ¬ classHolds (g.toInterpretation o dm hne) y f)
         (fun y hy hfy => by
           have hmem := mayHoldSet_complete hc hne f hms y hfy
-          have hcon : xs.contains y.tip.val = true := array_contains_iff_u.mpr hmem
+          have hcon : xs.contains y.tip.val = true := array_contains_iff.mpr hmem
           have hyf : xs.contains y.tip.val = false := (Bool.not_eq_true' _).mp hy
           rw [hyf] at hcon; cases hcon) x hm
       intro ⟨ys, hlen, _, hpy⟩
@@ -1725,7 +1704,7 @@ theorem mustHold_sound {dm : DatatypeMap} {o : Ontology} {g : UnravelGraph} {w :
       cases r with
       | named p => simp [Profile.objPropIRI] at htop'; subst htop'; simp [classHolds, objectHolds, UnravelGraph.toInterpretation]
       | inverse p => simp [Profile.objPropIRI] at htop'; subst htop'; simp [classHolds, objectHolds, UnravelGraph.toInterpretation]
-    · obtain ⟨r0, hr0In, hr0Sup⟩ := array_any_iff_u.mp hself
+    · obtain ⟨r0, hr0In, hr0Sup⟩ := array_any_iff.mp hself
       have hbase : g.baseEdge r0 x x := .inr (.inr ⟨rfl, hr0In⟩)
       have hrel := g.rb.hasSup_sound hrb hr0Sup x x (.base hbase)
       exact (objectHolds_unravel_iff hne hnoBot r x x).mpr hrel
@@ -1756,7 +1735,7 @@ private theorem checkUnravelSub_sound {dm : DatatypeMap} {o : Ontology} {g : Unr
   | some xs =>
     rw [hms] at hchk
     have hmem := mayHoldSet_complete hc hne a hms x hxa
-    exact mustHold_sound hc hne b x (array_all_iff_u.mp hchk x.tip.val hmem)
+    exact mustHold_sound hc hne b x (array_all_iff.mp hchk x.tip.val hmem)
 
 private theorem checkUnravelDisjoint_sound {dm : DatatypeMap} {o : Ontology} {g : UnravelGraph} {w : Nat}
     (hc : checkUnravelConsistent o g w = true) (hne : 0 < g.numNodes) :
@@ -1811,11 +1790,11 @@ private theorem checkUnravelDomain_sound {dm : DatatypeMap} {o : Ontology} {g : 
         have hyIn : y.tip.val ∈ (Array.range g.numNodes).toList := mem_array_range y.tip.isLt
         rcases hdir with hfwd | hbwd
         · have hp := checkUnravelConsistent_proj hc (tip_baseEdge hfwd)
-          exact mustHold_sound hc hne dom x (array_all_iff_u.mp hchk x.tip.val (simplePredecessors_mem hc hr0Sup hp.2.1 hyIn))
+          exact mustHold_sound hc hne dom x (array_all_iff.mp hchk x.tip.val (simplePredecessors_mem hc hr0Sup hp.2.1 hyIn))
         · have hp := checkUnravelConsistent_proj hc (tip_baseEdge hbwd)
           have hinv : x.tip.val ∈ ((g.projIn.getD y.tip.val {}).getD r0 #[]).toList := by
             simpa [objectProperty_converse_converse] using hp.2.2.2
-          exact mustHold_sound hc hne dom x (array_all_iff_u.mp hchk x.tip.val (simplePredecessors_mem hc hr0Sup hinv hyIn))
+          exact mustHold_sound hc hne dom x (array_all_iff.mp hchk x.tip.val (simplePredecessors_mem hc hr0Sup hinv hyIn))
       · split at hchk
         · split at hchk
           · rename_i hclosed
@@ -1825,7 +1804,7 @@ private theorem checkUnravelDomain_sound {dm : DatatypeMap} {o : Ontology} {g : 
             have hmem : x.tip.val ∈ (computeBackwardReachTrans g r (Array.range g.numNodes)).toList.toArray.toList := by
               have := Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp hin)
               simpa using this
-            exact mustHold_sound hc hne dom x (array_all_iff_u.mp hchk x.tip.val hmem)
+            exact mustHold_sound hc hne dom x (array_all_iff.mp hchk x.tip.val hmem)
           · exact mustHold_sound hc hne dom x ((allRangeSeq_iff ..).mp hchk x.tip.val (Nat.zero_le _) x.tip.isLt)
         · split at hchk
           · rename_i hclosed
@@ -1835,7 +1814,7 @@ private theorem checkUnravelDomain_sound {dm : DatatypeMap} {o : Ontology} {g : 
             have hmem : x.tip.val ∈ (computeBackwardReach g r (Array.range g.numNodes) |>.getD r {}).toList.toArray.toList := by
               have := Std.HashSet.mem_toList.mpr (Std.HashSet.contains_iff_mem.mp hin)
               simpa using this
-            exact mustHold_sound hc hne dom x (array_all_iff_u.mp hchk x.tip.val hmem)
+            exact mustHold_sound hc hne dom x (array_all_iff.mp hchk x.tip.val hmem)
           · exact mustHold_sound hc hne dom x ((allRangeSeq_iff ..).mp hchk x.tip.val (Nat.zero_le _) x.tip.isLt)
 
 theorem checkUnravelConsistent_workers_eq (o : Ontology) (g : UnravelGraph) (w : Nat) :
@@ -1864,7 +1843,7 @@ theorem checkUnravelModel_sound {dm : DatatypeMap} {o : Ontology} {g : UnravelGr
     unfold checkRBoxInfo at hrb
     simp only [Bool.and_eq_true] at hrb
     intro rs s hmem
-    have h1 := array_all_iff_u.mp hrb.2 (.subObjectPropertyChain rs s) (by simpa using hmem)
+    have h1 := array_all_iff.mp hrb.2 (.subObjectPropertyChain rs s) (by simpa using hmem)
     simp only [Bool.and_eq_true] at h1
     cases rs with
     | nil => exact .inl rfl

@@ -19,15 +19,8 @@ inductive XMLNode where
   | pi (target : String) (body : String)
   deriving Repr
 
-def escTextChar : Char → List Char
-  | '&' => ['&', 'a', 'm', 'p', ';']
-  | '<' => ['&', 'l', 't', ';']
-  | '>' => ['&', 'g', 't', ';']
-  | '\r' => ['&', '#', 'x', 'D', ';']
-  | c => [c]
-
 def escText (s : String) : String :=
-  String.ofList (s.toList.flatMap escTextChar)
+  String.ofList (s.toList.flatMap escapeCanonTextChar)
 
 private def escAttr (s : String) : String :=
   String.ofList <| s.toList.flatMap fun

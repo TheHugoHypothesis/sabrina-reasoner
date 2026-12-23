@@ -93,7 +93,7 @@ theorem class_agree {a1 a2 : String → String → i.Object} (x : i.Object) {c :
       (not_congr (exists_congr fun xs => and_congr Iff.rfl (and_congr Iff.rfl
         (forall_congr' fun y => imp_congr Iff.rfl (and_congr Iff.rfl (dataHolds_withAnonymous_eq i a1 a2 y d))))))
 
-private theorem pairwise_iff {α : Type} {P Q : α → α → Prop} :
+theorem pairwise_iff {α : Type} {P Q : α → α → Prop} :
     ∀ {xs : List α}, (∀ a ∈ xs, ∀ b ∈ xs, P a b ↔ Q a b) → (xs.Pairwise P ↔ xs.Pairwise Q)
   | [], _ => by simp
   | x :: xs, h => by

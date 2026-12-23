@@ -223,7 +223,7 @@ noncomputable def buildSlotMap {p : Problem} {enc : WiderEncoding}
                       ⟨fun x hx => by rcases List.mem_cons.mp hx with rfl | hx'; exact ha; exact hholdP x hx',
                        hholdN⟩)
                       (hemptyImp (a :: ps) ns hps' hns hne hno y)
-                  · cases hadt : atomDatatypeW a with
+                  · cases hadt : atomDatatype a with
                   | none => rfl
                   | some sub =>
                     dsimp only
@@ -234,7 +234,7 @@ noncomputable def buildSlotMap {p : Problem} {enc : WiderEncoding}
                       | datatype sup =>
                         dsimp only at hbs
                         have hneLit : a ≠ .datatype literalDatatype := by
-                          intro h; subst h; simp [atomDatatypeW] at hadt; subst hadt
+                          intro h; subst h; simp [atomDatatype] at hadt; subst hadt
                           have : dataHolds i y (.datatype literalDatatype) := i.literalDatatypeExt y
                           have hsupEq : sup = literalDatatype := by
                             unfold isSubtypeDatatype at hbs
@@ -268,13 +268,13 @@ noncomputable def buildSlotMap {p : Problem} {enc : WiderEncoding}
                             have hcSub : checkValue sub v = true := by
                               cases a with
                               | datatype t =>
-                                simp only [atomDatatypeW, Option.some.injEq] at hadt; subst hadt
+                                simp only [atomDatatype, Option.some.injEq] at hadt; subst hadt
                                 have hne' : t ≠ literalDatatype := fun h => hneLit (congrArg DataRange.datatype h)
                                 simpa [evalWiderAtom, hne'] using hev.1
                               | restriction t fs =>
-                                simp only [atomDatatypeW, Option.some.injEq] at hadt; subst hadt
+                                simp only [atomDatatype, Option.some.injEq] at hadt; subst hadt
                                 exact (Bool.and_eq_true_iff.mp hev.1).1
-                              | _ => simp [atomDatatypeW] at hadt
+                              | _ => simp [atomDatatype] at hadt
                             have hcSup := checkValue_of_isSubtypeDatatype hbs hcSub
                             have hevSup : evalWiderAtom (.datatype sup) v = true := by
                               simp only [evalWiderAtom]
@@ -349,12 +349,12 @@ noncomputable def buildSlotMap {p : Problem} {enc : WiderEncoding}
                   split
                   · rename_i hsub
                     obtain ⟨b, hb, hbs⟩ := List.any_eq_true.mp hsub
-                    cases hbdt : atomDatatypeW b with
+                    cases hbdt : atomDatatype b with
                     | none => rw [hbdt] at hbs; cases hbs
                     | some sub =>
                       simp only [hbdt] at hbs
                       have hneLit : b ≠ .datatype literalDatatype := by
-                        intro h; subst h; simp [atomDatatypeW] at hbdt; subst hbdt
+                        intro h; subst h; simp [atomDatatype] at hbdt; subst hbdt
                         have hsupEq : sup = literalDatatype := by
                           unfold isSubtypeDatatype at hbs
                           split at hbs
@@ -387,13 +387,13 @@ noncomputable def buildSlotMap {p : Problem} {enc : WiderEncoding}
                           have hcSub : checkValue sub v = true := by
                             cases b with
                             | datatype t =>
-                              simp only [atomDatatypeW, Option.some.injEq] at hbdt; subst hbdt
+                              simp only [atomDatatype, Option.some.injEq] at hbdt; subst hbdt
                               have hne' : t ≠ literalDatatype := fun h => hneLit (congrArg DataRange.datatype h)
                               simpa [evalWiderAtom, hne'] using hev.1
                             | restriction t fs =>
-                              simp only [atomDatatypeW, Option.some.injEq] at hbdt; subst hbdt
+                              simp only [atomDatatype, Option.some.injEq] at hbdt; subst hbdt
                               exact (Bool.and_eq_true_iff.mp hev.1).1
-                            | _ => simp [atomDatatypeW] at hbdt
+                            | _ => simp [atomDatatype] at hbdt
                           have hcSup := checkValue_of_isSubtypeDatatype hbs hcSub
                           have hevSup : evalWiderAtom (.datatype sup) v = true := by
                             simp only [evalWiderAtom]

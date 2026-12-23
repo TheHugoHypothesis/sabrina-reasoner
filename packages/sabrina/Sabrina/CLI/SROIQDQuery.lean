@@ -3,6 +3,7 @@ import Sabrina.Calculi.Tableau.SROIQD.Search
 import Sabrina.Logics.RoleChains.Regularity
 import Sabrina.Logics.ALCHI.Query
 import Proofs.Calculi.Tableau.SROIQD.Search.Propose
+import Sabrina.CLI.Common
 
 /-! CLI JSON wire interface for the unified SROIQ(D) engine
     (`sabrina-sroiqd-query-v1`), supporting both consistency checking and
@@ -13,7 +14,7 @@ namespace Sabrina.CLI.SROIQDQuery
 
 open Lean Sabrina.OWL2 Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes
 open Sabrina.ALC (OrientedRole RoleTheory InclusionVerdict roleClosure)
-
+open Sabrina.CLI.Common (encodeFloatVal encodeValue checkRoleRestrictions)
 def requestFormat := "sabrina-sroiqd-query-v1"
 
 private def parseName (j : Json) : Except String String := do
@@ -159,28 +160,6 @@ private def parseProblem (axioms : Array Json) : Except String Problem := do
     root := .top
   }
 
-private def encodeFloatVal : FloatVal → Json
-  | .negInf => toJson "-INF"
-  | .posInf => toJson "INF"
-  | .nan => toJson "NaN"
-  | .negZero => toJson "-0.0"
-  | .posZero => toJson "0.0"
-  | .finite q => toJson s!"{q.num}/{q.den}"
-
-private def encodeValue : Value → Json
-  | .boolean b => toJson [toJson "boolean", toJson b]
-  | .number q => toJson [toJson "number", toJson s!"{q.num}/{q.den}"]
-  | .irrational q => toJson [toJson "irrational-witness", toJson s!"{q.num}/{q.den}"]
-  | .float fv => toJson [toJson "float", encodeFloatVal fv]
-  | .double fv => toJson [toJson "double", encodeFloatVal fv]
-  | .plainLiteral s "" => toJson [toJson "string", toJson s]
-  | .plainLiteral s lang => toJson [toJson "plain-literal", toJson s, toJson lang]
-  | .anyURI s => toJson [toJson "anyURI", toJson s]
-  | .hexBinary bs => toJson [toJson "hexBinary", toJson (bs.map fun b => toJson b.toNat)]
-  | .base64Binary bs => toJson [toJson "base64Binary", toJson (bs.map fun b => toJson b.toNat)]
-  | .dateTime dt => toJson [toJson "dateTime", toJson s!"{dt.epochSeconds.num}/{dt.epochSeconds.den}", toJson dt.hasTimezone, toJson dt.timezoneOffset]
-  | .xmlLiteral s => toJson [toJson "xmlLiteral", toJson s]
-
 private def encodeEvidence (limits : Limits) : Evidence → Json
   | .model m =>
     let base := [
@@ -196,16 +175,6 @@ private def encodeEvidence (limits : Limits) : Evidence → Json
   | .refutation depth succFirst =>
     Json.mkObj [("kind", toJson "refutation"), ("basis", toJson "sroiqd-tableau-v1"),
       ("depth", toJson depth), ("successors_first", toJson succFirst), ("world_limit", toJson limits.worlds)]
-
-private def checkRoleRestrictions (p : Problem) : Option String := Id.run do
-  let closed := roleClosure p.rules
-  for r in p.simpleRoles do
-    if let some src := RoleChains.SimpleRoles.firstComposite closed p.chains r then
-      let orient := if src.2 then "inverse of " else ""
-      return some s!"non-simple role {r.1} used where a simple role is required; composite subrole: {orient}{src.1}"
-  if !RoleChains.checkInferredRank p.rules p.chains then
-    return some "no validated rank for this role hierarchy"
-  return none
 
 def run (j : Json) : UInt32 × Json := Id.run do
   let .ok fields := j.getArr? | return (2, decline "UNSUPPORTED"

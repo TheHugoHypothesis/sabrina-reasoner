@@ -295,7 +295,7 @@ private theorem resolveTarget_localCanonStep (c : CoreTBox p) {st : State} {crit
             have hactEq : (decide (r < (graftState st g).rep.size) &&
                   !(graftCrit crit g).getD r false &&
                   !(graftState st g).clashed.getD r false) =
-                (isActiveB st crit r && !isDeactivated g r) := by
+                (isActive st crit r && !isDeactivated g r) := by
               apply Bool.eq_iff_iff.mpr
               rw [hactGraft r, activeNode_graft_iff hclS hcrS, Bool.and_eq_true, isActiveB_iff, Bool.not_eq_true']
               constructor
@@ -303,7 +303,7 @@ private theorem resolveTarget_localCanonStep (c : CoreTBox p) {st : State} {crit
                 · exact ⟨ha, hnd⟩
                 · omega
               · intro ⟨ha, hnd⟩; exact .inl ⟨ha.1, ha, hnd⟩
-            cases hb : isActiveB st crit r && !isDeactivated g r with
+            cases hb : isActive st crit r && !isDeactivated g r with
             | false =>
               have hb' : (decide (r < (graftState st g).rep.size) &&
                   !(graftCrit crit g).getD r false &&

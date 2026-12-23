@@ -290,7 +290,7 @@ def Problem.allIndividuals (p : Problem) : List Individual :=
     sameInds' ++ diffInds' ++ daInds ++ ndaInds).eraseDups
 
 /-- `List.eraseDups` through a hash set: linear instead of quadratic on large ABoxes. -/
-private def eraseDupsHash {α : Type} [BEq α] [Hashable α] (as : List α) : List α :=
+def eraseDupsHash {α : Type} [BEq α] [Hashable α] (as : List α) : List α :=
   go as {} []
 where
   go : List α → Std.HashSet α → List α → List α

@@ -775,7 +775,7 @@ def checkUnravelModel (o : Ontology) (g : UnravelGraph) (numWorkers : Nat := 8) 
 
 /-! ### 8. Untrusted `buildUnravelGraph` Constructor -/
 
-private def dedupSortNatU (xs : Array Nat) : Array Nat := Id.run do
+def dedupSortNatU (xs : Array Nat) : Array Nat := Id.run do
   if xs.size ≤ 1 then return xs
   let sorted := xs.mergeSort (· ≤ ·)
   let mut out : Array Nat := Array.mkEmpty sorted.size

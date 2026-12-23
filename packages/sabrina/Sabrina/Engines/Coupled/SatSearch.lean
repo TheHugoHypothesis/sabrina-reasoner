@@ -548,7 +548,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                 (match e.target with
                  | .localNode u' => (s.labels[u']!).contains f
                  | .satNode v => (sctx.st.labels.getD v {}).contains f)
-            let predSat := fromSome && u != 0 && !satHasPosNomArr c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
+            let predSat := fromSome && u != 0 && !hasPosNomList c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
               (s.inn[u]!).all fun (rIn, pSrc) =>
                 (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
                 (s.labels[pSrc]!).contains f
@@ -1159,7 +1159,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                  | .satNode v => (sctx.st.labels.getD v {}).contains f)
             -- Predecessor witnessing (mirrors `checkLocalModel`): every local parent carries `f`
             -- via `ρ'⁻ ⊑ ρ`; never at the query root `0`.
-            let predSat := u != 0 && !satHasPosNomArr c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
+            let predSat := u != 0 && !hasPosNomList c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
               (s.inn[u]!).all fun (rIn, pSrc) =>
                 (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
                 (s.labels[pSrc]!).contains f
@@ -1209,7 +1209,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
               -- Predecessor witnessing (`PredMin`): under an at-most on a super-role of `ρ`, every
               -- local parent carrying `f` via `ρ'⁻ ⊑ ρ` counts as one of the `cnt` witnesses.
               let supR := sctx.ix.superRoles.getD ρ #[]
-              let predPart := u != 0 && !satHasPosNomArr c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
+              let predPart := u != 0 && !hasPosNomList c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
                 ((s.labelList[u]!).any fun jj => match t.nodes.getD jj .top with
                   | .max _ sRole _ => supR.contains sRole
                   | _ => false) &&
@@ -1218,7 +1218,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
                   (s.labels[pSrc]!).contains f
               let predMinSat := predPart && (cnt ≤ 1 || edges.any fun e =>
                 let (tLab, tNom) := match e.target with
-                  | .localNode u' => (s.labels[u']!, satHasPosNomArr c (s.labelList.getD u' #[]))
+                  | .localNode u' => (s.labels[u']!, hasPosNomList c (s.labelList.getD u' #[]))
                   | .satNode v => (sctx.st.labels.getD v {}, sctx.ctx.stHasNom.getD v false)
                 !tNom && (sctx.ix.superRoles.getD e.role #[]).contains ρ && tLab.contains f &&
                   cnt ≤ e.count + 1)
@@ -1268,7 +1268,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
           let fromSome := match t.nodes.getD j .top with | .some .. => true | _ => false
           let fromExist := match t.nodes.getD j .top with | .some .. | .min .. => true | _ => false
           let inc := s.inn[u]!
-          if fromSome && hasRelMax && u != 0 && !inc.isEmpty && !satHasPosNomArr c (s.labelList[u]!) &&
+          if fromSome && hasRelMax && u != 0 && !inc.isEmpty && !hasPosNomList c (s.labelList[u]!) &&
               inc.all (fun (rIn, _) =>
                 (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ) &&
               !inc.all (fun (_, pSrc) => (s.labels[pSrc]!).contains f) then
@@ -1400,7 +1400,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
             for e in edges do
               if let .localNode u' := e.target then
                 if u' != u && (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
-                    !(s.labels[u']!).contains f && !satHasPosNomArr c (s.labelList[u']!) then
+                    !(s.labels[u']!).contains f && !hasPosNomList c (s.labelList[u']!) then
                   let sR := (s.addLabel c sctx u' f).propagate c sctx (!deferChains)
                   if !sR.clashed then
                     if rem == 0 then return (.incomplete, 0)

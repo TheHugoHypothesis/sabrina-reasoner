@@ -17,13 +17,13 @@ structure IrrationalCut where
 
 namespace IrrationalCut
 
-private theorem lt_trans {a b c : Rat} (hab : a < b) (hbc : b < c) : a < c :=
+theorem lt_trans {a b c : Rat} (hab : a < b) (hbc : b < c) : a < c :=
   Rat.not_le.mp (fun h => Rat.not_le.mpr hab (Rat.le_trans (Rat.le_of_lt hbc) h))
 
 private theorem lt_le_trans {a b c : Rat} (hab : a < b) (hbc : b ≤ c) : a < c :=
   Rat.not_le.mp (fun h => Rat.not_le.mpr hab (Rat.le_trans hbc h))
 
-private theorem le_lt_trans {a b c : Rat} (hab : a ≤ b) (hbc : b < c) : a < c :=
+theorem le_lt_trans {a b c : Rat} (hab : a ≤ b) (hbc : b < c) : a < c :=
   Rat.not_le.mp (fun h => Rat.not_le.mpr hbc (Rat.le_trans h hab))
 
 def mid (a b : Rat) : Rat := (a + b) / 2

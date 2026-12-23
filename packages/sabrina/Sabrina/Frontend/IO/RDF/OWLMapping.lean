@@ -127,7 +127,7 @@ private def isDataPropIRI (st : MapState) (iri : IRI) : Bool :=
     | some ix => ix.dataProps.contains iri
     | none => st.dataProps.contains iri
 
-private def isKnownMetadataVocab (iri : IRI) : Bool :=
+def isKnownMetadataVocab (iri : IRI) : Bool :=
   iri.startsWith "http://purl.org/dc/terms/" ||
   iri.startsWith "http://purl.org/dc/elements/1.1/" ||
   iri.startsWith "http://www.w3.org/2004/02/skos/core#" ||
@@ -166,17 +166,17 @@ private def isDatatypeM (iri : IRI) : MapM Bool := return isDatatypeIRI (← get
 
 private def isClassM (iri : IRI) : MapM Bool := return isClassIRI (← get) iri
 
-private def termToIndividual (docId : String) : RDFTerm → Except String Individual
+def termToIndividual (docId : String) : RDFTerm → Except String Individual
   | .iri i => .ok (.named i)
   | .bnode b => .ok (.anonymous docId b)
   | .literal _ _ _ => .error "expected IRI or blank node for individual, got literal"
 
-private def termToAnnotationSubject (docId : String) : RDFTerm → Except String AnnotationSubject
+def termToAnnotationSubject (docId : String) : RDFTerm → Except String AnnotationSubject
   | .iri i => .ok (.iri i)
   | .bnode b => .ok (.anonymous docId b)
   | .literal _ _ _ => .error "expected IRI or blank node for annotation subject, got literal"
 
-private def termToAnnotationValue (docId : String) : RDFTerm → Except String AnnotationValue
+def termToAnnotationValue (docId : String) : RDFTerm → Except String AnnotationValue
   | .iri i => .ok (.iri i)
   | .bnode b => .ok (.anonymous docId b)
   | t@(.literal _ _ _) =>
@@ -488,7 +488,7 @@ private def consumeNamedClassBody (fuel : Nat) (pred : IRI) (obj : RDFTerm) : Ma
 private def addAxiom (ax : Axiom) : MapM Unit :=
   modify fun st => { st with axioms := ax :: st.axioms }
 
-private def entityKindTag : EntityKind → Nat
+def entityKindTag : EntityKind → Nat
   | .cls => 0
   | .datatype => 1
   | .objectProperty => 2
@@ -993,7 +993,7 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
         | _ => os := (← consumeObjPropExpr item) :: os
       addAxiom (.hasKey dom os.reverse ds.reverse)
 
-private def isStructuralBNodeType (o : RDFTerm) : Bool :=
+def isStructuralBNodeType (o : RDFTerm) : Bool :=
   o == .iri owlClass || o == .iri owlRestriction || o == .iri rdfsDatatype ||
   o == .iri owlObjectProperty || o == .iri owlDatatypeProperty || o == .iri (rdfNS ++ "List")
 
@@ -1098,7 +1098,7 @@ private def seedImportedDecls (st : MapState) (decls : List EntityDecl) : MapSta
       | .annotationProperty => { acc with annotProps := d.iri :: acc.annotProps }
       | .namedIndividual => { acc with namedInds := d.iri :: acc.namedInds }) st
 
-private def buildSubjectIndex (triples : Array RDFTriple) : Std.HashMap RDFTerm (Array Nat) := Id.run do
+def buildSubjectIndex (triples : Array RDFTriple) : Std.HashMap RDFTerm (Array Nat) := Id.run do
   let mut m : Std.HashMap RDFTerm (Array Nat) := Std.HashMap.emptyWithCapacity (triples.size / 2 + 1)
   for h : i in [0:triples.size] do
     let s := triples[i].subject
@@ -1229,7 +1229,7 @@ private inductive RawParsedDoc where
       (ontologyIRI : Option IRI) (versionIRI : Option IRI)
       (imports : List IRI) (decls : List EntityDecl)
 
-private def scanRDFHeaderAndDecls (g : RDFGraph) :
+def scanRDFHeaderAndDecls (g : RDFGraph) :
     Option IRI × Option IRI × List IRI × List EntityDecl := Id.run do
   let mut hdrTerm : Option RDFTerm := none
   let mut ontIRI : Option IRI := none

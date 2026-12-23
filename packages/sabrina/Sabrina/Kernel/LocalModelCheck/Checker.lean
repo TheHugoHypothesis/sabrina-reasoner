@@ -66,7 +66,7 @@ def localCanonStep (c : CoreTBox p) (st : State) (crit : Array Bool) (g : LocalG
         let cand? : Option LocalTarget :=
           match overrideLookup g.nomOverrides r with
           | some u_r => if u_r < g.rep.size then some (.localNode u_r) else none
-          | none => if isActiveB st crit r && !isDeactivated g r then some (.satNode r) else none
+          | none => if isActive st crit r && !isDeactivated g r then some (.satNode r) else none
         match cand? with
         | some t =>
           some (match acc with
@@ -547,7 +547,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
     let predOk := allHashSet ctx.stPredSet fun v =>
       isDeactivated g v ||
       ((g.out.all fun es => es.all fun e => resolveTarget st.rep.size e.target != v) &&
-       (st.inn.getD v #[]).any fun q => isActiveB st crit q.2 && !isDeactivated g q.2)
+       (st.inn.getD v #[]).any fun q => isActive st crit q.2 && !isDeactivated g q.2)
     let sizesOk :=
       g.labels.size == m && g.labelList.size == m && g.out.size == m && g.loops.size == m && predOk
     -- Build local incoming edges (`locInn[u']` = all `(e.role, u)` with `e.target = .localNode u'`).
@@ -561,20 +561,20 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             match locInnSets.getD u' none with
             | some s => s.contains (e.role, u)
             | none => (locInn.getD u' #[]).contains (e.role, u)
-          | .satNode v => isActiveB st crit v && !isDeactivated g v) &&
+          | .satNode v => isActive st crit v && !isDeactivated g v) &&
       parAllRange4 m (fun u' =>
         (locInn.getD u' #[]).all fun rp =>
           decide (rp.2 < m) &&
           (g.out.getD rp.2 #[]).any fun e => e.role == rp.1 && e.target == .localNode u')
     let nomOvOk :=
       (g.nomDeact.all fun v =>
-        isActiveB st crit v &&
-        ((st.inn.getD v #[]).all fun p => p.2 == v || !isActiveB st crit p.2 || isDeactivated g p.2) &&
+        isActive st crit v &&
+        ((st.inn.getD v #[]).all fun p => p.2 == v || !isActive st crit p.2 || isDeactivated g p.2) &&
         !isPosNomConcept c (st.rep.getD v 0)) &&
       (g.nomOverrides.all fun ru =>
         let (r, u) := ru
-        isActiveB st crit r &&
-        ((st.inn.getD r #[]).all fun p => p.2 == r || !isActiveB st crit p.2 || isDeactivated g p.2) &&
+        isActive st crit r &&
+        ((st.inn.getD r #[]).all fun p => p.2 == r || !isActive st crit p.2 || isDeactivated g p.2) &&
         (ctx.stNomUsers.getD r #[]).all (isDeactivated g) &&
         decide (u < m) &&
         g.rep.getD u 0 == st.rep.getD r 0 &&
@@ -602,7 +602,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           locTbl.canonArr.getD u (.localNode u) == cu &&
           match cu with
           | .localNode u' => decide (u' < m) && (locTbl.members.getD u' #[]).contains u
-          | .satNode r => isActiveB st crit r && !isDeactivated g r
+          | .satNode r => isActive st crit r && !isDeactivated g r
     -- Local tight `.max` bounds for `maxTightParent` across local edges.
     let locTight := buildLocalTight c ix st g
     -- Chain-universal check (strictly O(|g|) via indexed `ctx.stChainAlls` and `ctx.visByNode`).
@@ -852,7 +852,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
                 (u == u_r || (ll.all (g.labels.getD u_r {}).contains &&
                               (g.labelList.getD u_r #[]).all lab.contains))
               | none =>
-                isActiveB st crit r &&
+                isActive st crit r &&
                 ll.all (st.labels.getD r {}).contains &&
                 (st.labelList.getD r #[]).all lab.contains
             | none => false
@@ -861,7 +861,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             | some jpos => match st.nodeOf[jpos]? with
               | some r => match overrideLookup g.nomOverrides r with
                 | some u_r => decide (u_r < m)
-                | none => isActiveB st crit r
+                | none => isActive st crit r
               | none => false
             | none => false
           | .atom (.dataSome ..) | .atom (.dataAll ..) | .atom (.dataValue ..)

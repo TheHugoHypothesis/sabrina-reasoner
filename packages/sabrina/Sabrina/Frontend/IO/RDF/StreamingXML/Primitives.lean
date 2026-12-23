@@ -5,6 +5,7 @@ import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.TurtleParser
 import Sabrina.Semantics.OWL2.StrictTyping
 import Sabrina.Semantics.Rules.SWRL
+import Sabrina.Frontend.IO.ByteScan
 
 namespace Sabrina.OWL2.RDF.StreamingXML
 
@@ -13,17 +14,8 @@ open Sabrina.OWL2.FunctionalSyntax
 open Sabrina.OWL2.StrictTyping
 open Sabrina.OWL2.RDF
 open Sabrina.OWL2.RDF.OWLMapping
-
+open Sabrina.OWL2.ByteScan (byteAt rawExtract rangeEqLit isAsciiWS)
 /-! ### 1. Zero-Copy UTF-8 Byte Helpers -/
-
-@[inline] def byteAt (s : String) (i : Nat) : UInt8 :=
-  if h : i < s.utf8ByteSize then s.getUTF8Byte ⟨i⟩ h else 0
-
-@[inline] def rawExtract (s : String) (start stop : Nat) : String :=
-  String.Pos.Raw.extract s ⟨start⟩ ⟨stop⟩
-
-@[inline] private def isAsciiWS (b : UInt8) : Bool :=
-  b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
 
 @[inline] def isXmlNameByte (b : UInt8) : Bool :=
   (b >= 0x61 && b <= 0x7A) ||
@@ -49,16 +41,6 @@ open Sabrina.OWL2.RDF.OWLMapping
     let mut k := 0
     while k < n do
       if byteAt s (aStart + k) != byteAt s (bStart + k) then return false
-      k := k + 1
-    return true
-
-@[inline] def rangeEqLit (s : String) (start stop : Nat) (lit : String) : Bool :=
-  let n := stop - start
-  if n != lit.utf8ByteSize then false
-  else Id.run do
-    let mut k := 0
-    while k < n do
-      if byteAt s (start + k) != byteAt lit k then return false
       k := k + 1
     return true
 
@@ -438,14 +420,6 @@ def defaultNsScope : NsScope := {
     |>.insert "xml" "http://www.w3.org/XML/1998/namespace"
 }
 
-private def entityKindTag : EntityKind → Nat
-  | .cls => 0
-  | .datatype => 1
-  | .objectProperty => 2
-  | .dataProperty => 3
-  | .annotationProperty => 4
-  | .namedIndividual => 5
-
 structure DeclSets where
   classes : Std.HashSet IRI := {}
   datatypes : Std.HashSet IRI := {}
@@ -609,13 +583,10 @@ def skipPI : StreamM Unit := do
 
 private def emptyRawAttrs : Array RawAttr := #[]
 
-@[inline] private def isXmlWSByte (b : UInt8) : Bool :=
-  b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
-
 @[inline] private def fastSkipWS (s : String) (len : Nat) (hlen : len ≤ s.utf8ByteSize) : Nat → Nat
   | p =>
     if hp : p < len then
-      if isXmlWSByte (s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hp hlen)) then
+      if isAsciiWS (s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hp hlen)) then
         fastSkipWS s len hlen (p + 1)
       else p
     else p

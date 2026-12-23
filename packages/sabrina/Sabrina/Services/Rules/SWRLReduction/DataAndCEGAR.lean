@@ -9,18 +9,9 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.SROIQD.Termination.WiderData
+open Sabrina.OWL2.SWRL.DataModelCheck (extractVarConstraint)
 
 /-! ### 5. Local Data-Variable Roll-Up (`rollupLocalDataVars`) -/
-
-/-- Extract a data-range constraint on data variable `dv` from a body atom, if it constrains
-    only `dv` (`dataRangeAtom dr (.var dv)` or a facet-reducible `builtinAtom`). -/
-def extractDVarConstraint (dv : IRI) : SWRLAtom → Option DataRange
-  | .dataRangeAtom dr (.var w) => if w == dv then some dr else none
-  | .builtinAtom b args =>
-    match builtinToDataRange? b args with
-    | some (w, dr) => if w == dv then some dr else none
-    | none => none
-  | _ => none
 
 /-- Combine rolled-up data-range constraints on a single local data variable. -/
 def rollupDataRange : List DataRange → DataRange
@@ -45,7 +36,7 @@ def rollupOneDataVar (r : SWRLRule) (dv : IRI) : Option SWRLRule :=
       | _ => true
     match dpAtoms with
     | [(p, arg1)] =>
-      match nonDpAtoms.mapM (extractDVarConstraint dv) with
+      match nonDpAtoms.mapM (extractVarConstraint dv) with
       | some drs =>
         some { r with body := .classAtom (.dataSome p (rollupDataRange drs)) arg1 :: others }
       | none => none

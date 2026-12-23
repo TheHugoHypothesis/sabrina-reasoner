@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Saturation.Horn.Canonical.Builder
+import Sabrina.Logics.Parallel
 
 namespace Sabrina.OWL2.HornCB
 
@@ -6,6 +7,7 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Classification
 open Sabrina.OWL2.ParallelEL
+open Sabrina.Parallel (spawnChunks)
 
 /-! ### 7. Nearly-Horn Partial-Model ⊥-Locality Refutation (`checkCBPartialModel`) -/
 
@@ -24,21 +26,6 @@ def checkCBPartialModel (o : Ontology) (m : CBCanonicalModel) (fs : ModuleExtrac
       ModuleExtraction.isBotLocalAxiomFast fs ax ||
       (fs.coversSig (Profile.axiomSig ax) && checkCBAxiom m ax)
     | none => false) numWorkers
-
-def mapListChunks {α β : Type} (chunk : Nat) (f : α → β) :
-    Nat → List α → List (Task (List β))
-  | 0, xs => [Task.pure (xs.map f)]
-  | _ + 1, [] => []
-  | workers + 1, x :: xs =>
-    let (front, rest) := (x :: xs).splitAt chunk
-    Task.spawn (fun () => front.map f) :: mapListChunks chunk f workers rest
-
-def mapListPar {α β : Type} (workers : Nat) (f : α → β) (xs : List α) : List β :=
-  if workers ≤ 1 || xs.length ≤ 1 then xs.map f
-  else
-    let count := min workers xs.length
-    let chunk := (xs.length + count - 1) / count
-    (mapListChunks chunk f count xs).flatMap Task.get
 
 inductive SigSym where
   | cls (iri : IRI)

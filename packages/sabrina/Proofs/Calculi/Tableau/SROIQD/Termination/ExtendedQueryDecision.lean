@@ -2,6 +2,7 @@ import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Proofs.Calculi.Tableau.SROIQD.Termination.ExactQueryDecision
 import Proofs.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
 import Proofs.Semantics.OWL2.RealTransfer
+import Proofs.Semantics.OWL2.ConclusionEntailment
 
 /-! Proofs about `Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision`. -/
 
@@ -14,6 +15,7 @@ open Sabrina.ALC (InclusionVerdict)
 open Sabrina.OWL2.SROIQD.Termination.WiderData
 open Sabrina.OWL2.SROIQD.Termination.XMLLiteral
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
+open Sabrina.OWL2.ConclusionEntailment (pairwise_iff)
 
 private theorem le_maxStrLen {s : String} {xs : List String} (h : s ∈ xs) :
     s.length ≤ maxStrLen xs := by
@@ -113,15 +115,6 @@ theorem classHolds_withAnonymous_agree {dm : DatatypeMap} (i : Interpretation dm
         (forall_congr' fun y => imp_congr Iff.rfl (and_congr Iff.rfl (dataHolds_withAnonymous_eq i a1 a2 y d)))))
       (not_congr (exists_congr fun xs => and_congr Iff.rfl (and_congr Iff.rfl
         (forall_congr' fun y => imp_congr Iff.rfl (and_congr Iff.rfl (dataHolds_withAnonymous_eq i a1 a2 y d))))))
-
-private theorem pairwise_iff {α : Type} {P Q : α → α → Prop} :
-    ∀ {xs : List α}, (∀ a ∈ xs, ∀ b ∈ xs, P a b ↔ Q a b) → (xs.Pairwise P ↔ xs.Pairwise Q)
-  | [], _ => by simp
-  | x :: xs, h => by
-    simp only [List.pairwise_cons]
-    refine and_congr ?_ (pairwise_iff (fun a ha b hb => h a (List.mem_cons_of_mem _ ha) b (List.mem_cons_of_mem _ hb)))
-    exact ⟨fun hx y hy => (h x (List.mem_cons_self ..) y (List.mem_cons_of_mem _ hy)).mp (hx y hy),
-           fun hx y hy => (h x (List.mem_cons_self ..) y (List.mem_cons_of_mem _ hy)).mpr (hx y hy)⟩
 
 theorem axiomHolds_withAnonymous_agree {dm : DatatypeMap} (i : Interpretation dm)
     {a1 a2 : String → String → i.Object} {ax : Axiom}
@@ -419,7 +412,7 @@ theorem dataHolds_withDataProp (y : i.Data) (t : DataRange) :
   | intersection _ _ ia ib => exact and_congr ia ib
   | union _ _ ia ib => exact or_congr ia ib
 
-private theorem atLeast_congr' {α : Type} {n : Nat} {p q : α → Prop} (h : ∀ y, p y ↔ q y) :
+theorem atLeast_congr' {α : Type} {n : Nat} {p q : α → Prop} (h : ∀ y, p y ↔ q y) :
     AtLeast n p ↔ AtLeast n q :=
   exists_congr fun _ => and_congr Iff.rfl (and_congr Iff.rfl
     (forall_congr' fun y => imp_congr Iff.rfl (h y)))
@@ -679,12 +672,6 @@ private theorem models_single_noAnon_append {dm : DatatypeMap} (i : Interpretati
       simpa [hself] using hax
     exact (axiomHolds_withAnonymous_agree i (fun d hd => by rw [h] at hd; cases hd)).mpr hax'
 
-private theorem existsWitnessAxiom_holds {dm : DatatypeMap} (i : Interpretation dm) (e : ClassExpr) :
-    axiomHolds i (existsWitnessAxiom e) ↔ ∃ x, classHolds i x e := by
-  simp only [existsWitnessAxiom, axiomHolds, classHolds, objectHolds, i.thingExt, i.topObjectExt,
-    true_and, true_implies]
-  exact ⟨fun h => i.objectNonempty.elim h, fun h _ => h⟩
-
 /-- Helper turning a pointwise model equivalence into `counterexample_branches_sat_iff`. -/
 private theorem branches_sat_iff_of_models {dm : DatatypeMap} (o : Ontology) (qAx : Axiom)
     (branches : List Ontology)
@@ -856,7 +843,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
         classAnonDocs_empty_of_noAnon ha, classAnonDocs_empty_of_noAnon hb]
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds]
     refine and_congr Iff.rfl ?_
     constructor
@@ -881,7 +868,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
       have hna : axiomAnonDocs (existsWitnessAxiom (.intersection a (.complement b))) = [] := by
         simp [existsWitnessAxiom, axiomAnonDocs, classAnonDocs, hno a ha, hno b hb']
       obtain ⟨hmo, hex⟩ := (models_single_noAnon_append i o hna).mp hmod
-      rw [existsWitnessAxiom_holds] at hex
+      rw [existsWitnessAxiom_holds_iff] at hex
       refine ⟨hmo, fun heq => ?_⟩
       obtain ⟨x, hxa, hnb⟩ := hex
       exact hnb ((heq a ha b hb' x).mp hxa)
@@ -895,7 +882,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
           simp [existsWitnessAxiom, axiomAnonDocs, classAnonDocs, hno u hu, hno v hv]
         exact hnoB ⟨[existsWitnessAxiom (.intersection u (.complement v))],
           List.mem_map.mpr ⟨(u, v), mem_orderedPairs_iff.mpr ⟨hu, hv⟩, rfl⟩,
-          (models_single_noAnon_append i o hna).mpr ⟨hmo, (existsWitnessAxiom_holds i _).mpr ⟨x, hxu, hnv⟩⟩⟩
+          (models_single_noAnon_append i o hna).mpr ⟨hmo, (existsWitnessAxiom_holds_iff i _).mpr ⟨x, hxu, hnv⟩⟩⟩
       exact ⟨hdir a b ha hb', hdir b a hb' ha⟩
   | disjointClasses cs =>
     simp only [negateQueryBranches] at h
@@ -915,7 +902,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
       have hna : axiomAnonDocs (existsWitnessAxiom (.intersection a b)) = [] := by
         simp [existsWitnessAxiom, axiomAnonDocs, classAnonDocs, hno a ha, hno b hb']
       obtain ⟨hmo, hex⟩ := (models_single_noAnon_append i o hna).mp hmod
-      rw [existsWitnessAxiom_holds] at hex
+      rw [existsWitnessAxiom_holds_iff] at hex
       refine ⟨hmo, fun hdisj => ?_⟩
       obtain ⟨x, hxa, hxb⟩ := hex
       exact hdisj (a, b) hab x ⟨hxa, hxb⟩
@@ -927,7 +914,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
         simp [existsWitnessAxiom, axiomAnonDocs, classAnonDocs, hno a ha, hno b hb']
       exact hnoB ⟨[existsWitnessAxiom (.intersection a b)],
         List.mem_map.mpr ⟨(a, b), hab, rfl⟩,
-        (models_single_noAnon_append i o hna).mpr ⟨hmo, (existsWitnessAxiom_holds i _).mpr ⟨x, hxa, hxb⟩⟩⟩
+        (models_single_noAnon_append i o hna).mpr ⟨hmo, (existsWitnessAxiom_holds_iff i _).mpr ⟨x, hxa, hxb⟩⟩⟩
   | disjointUnion head cs =>
     simp only [negateQueryBranches] at h
     split at h; rotate_left; · cases h
@@ -956,18 +943,18 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
       simp only [List.mem_cons, List.mem_map] at hb
       rcases hb with rfl | rfl | ⟨⟨a, c⟩, hac, rfl⟩
       · obtain ⟨hmo, hex⟩ := (models_single_noAnon_append i o hna1).mp hmod
-        rw [existsWitnessAxiom_holds] at hex
+        rw [existsWitnessAxiom_holds_iff] at hex
         obtain ⟨x, hxh, hnu⟩ := hex
         exact ⟨hmo, fun ⟨hcov, _⟩ => hnu ((classHolds_unite i x cs).mpr ((hcov x).mp hxh))⟩
       · obtain ⟨hmo, hex⟩ := (models_single_noAnon_append i o hna2).mp hmod
-        rw [existsWitnessAxiom_holds] at hex
+        rw [existsWitnessAxiom_holds_iff] at hex
         obtain ⟨x, hxu, hnh⟩ := hex
         exact ⟨hmo, fun ⟨hcov, _⟩ => hnh ((hcov x).mpr ((classHolds_unite i x cs).mp hxu))⟩
       · obtain ⟨ha, hc'⟩ := mem_unorderedPairs_iff hac
         have hna3 : axiomAnonDocs (existsWitnessAxiom (.intersection a c)) = [] := by
           simp [existsWitnessAxiom, axiomAnonDocs, classAnonDocs, hno a ha, hno c hc']
         obtain ⟨hmo, hex⟩ := (models_single_noAnon_append i o hna3).mp hmod
-        rw [existsWitnessAxiom_holds] at hex
+        rw [existsWitnessAxiom_holds_iff] at hex
         obtain ⟨x, hxa, hxc⟩ := hex
         exact ⟨hmo, fun ⟨_, hdisj⟩ => hdisj (a, c) hac x ⟨hxa, hxc⟩⟩
     · rintro ⟨hmo, hndu⟩
@@ -976,14 +963,14 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
       refine ⟨fun x => ⟨fun hxh => Classical.byContradiction fun hnu => ?_,
         fun hxu => Classical.byContradiction fun hnh => ?_⟩, fun ⟨a, c⟩ hac x ⟨hxa, hxc⟩ => ?_⟩
       · exact hnoB ⟨_, List.mem_cons_self .., (models_single_noAnon_append i o hna1).mpr
-          ⟨hmo, (existsWitnessAxiom_holds i _).mpr ⟨x, hxh, fun hu => hnu ((classHolds_unite i x cs).mp hu)⟩⟩⟩
+          ⟨hmo, (existsWitnessAxiom_holds_iff i _).mpr ⟨x, hxh, fun hu => hnu ((classHolds_unite i x cs).mp hu)⟩⟩⟩
       · exact hnoB ⟨_, List.mem_cons_of_mem _ (List.mem_cons_self ..), (models_single_noAnon_append i o hna2).mpr
-          ⟨hmo, (existsWitnessAxiom_holds i _).mpr ⟨x, (classHolds_unite i x cs).mpr hxu, hnh⟩⟩⟩
+          ⟨hmo, (existsWitnessAxiom_holds_iff i _).mpr ⟨x, (classHolds_unite i x cs).mpr hxu, hnh⟩⟩⟩
       · obtain ⟨ha, hc'⟩ := mem_unorderedPairs_iff hac
         have hna3 : axiomAnonDocs (existsWitnessAxiom (.intersection a c)) = [] := by
           simp [existsWitnessAxiom, axiomAnonDocs, classAnonDocs, hno a ha, hno c hc']
         exact hnoB ⟨_, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_map.mpr ⟨(a, c), hac, rfl⟩)),
-          (models_single_noAnon_append i o hna3).mpr ⟨hmo, (existsWitnessAxiom_holds i _).mpr ⟨x, hxa, hxc⟩⟩⟩
+          (models_single_noAnon_append i o hna3).mpr ⟨hmo, (existsWitnessAxiom_holds_iff i _).mpr ⟨x, hxa, hxc⟩⟩⟩
   | subObjectProperty r s =>
     simp only [negateQueryBranches] at h; cases h
     have hqa : axiomAnonDocs (.subObjectProperty r s) = [] := rfl
@@ -1140,7 +1127,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
       simp [existsWitnessAxiom, axiomAnonDocs, classAnonDocs, classAnonDocs_empty_of_noAnon hc]
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds, i.thingExt, and_true]
     refine and_congr Iff.rfl ?_
     constructor
@@ -1156,7 +1143,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
       simp [existsWitnessAxiom, axiomAnonDocs, classAnonDocs, classAnonDocs_empty_of_noAnon hc]
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds]
     refine and_congr Iff.rfl ?_
     constructor
@@ -1169,7 +1156,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
     have hna : axiomAnonDocs (existsWitnessAxiom (.objectMin 2 r (.named thing))) = [] := rfl
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds, i.thingExt, and_true]
     refine and_congr Iff.rfl ?_
     constructor
@@ -1184,7 +1171,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
     have hna : axiomAnonDocs (existsWitnessAxiom (.objectMin 2 r.converse (.named thing))) = [] := rfl
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds, i.thingExt, and_true,
       objectHolds_converse]
     refine and_congr Iff.rfl ?_
@@ -1200,7 +1187,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
     have hna : axiomAnonDocs (existsWitnessAxiom (.complement (.objectSelf r))) = [] := rfl
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds]
     refine and_congr Iff.rfl ?_
     exact ⟨fun ⟨x, hnr⟩ hall => hnr (hall x),
@@ -1211,7 +1198,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
     have hna : axiomAnonDocs (existsWitnessAxiom (.objectSelf r)) = [] := rfl
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds]
     refine and_congr Iff.rfl ?_
     exact ⟨fun ⟨x, hr⟩ hall => hall x hr,
@@ -1272,7 +1259,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
       simp [existsWitnessAxiom, axiomAnonDocs, classAnonDocs, classAnonDocs_empty_of_noAnon hc]
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds, dataHolds, i.literalDatatypeExt, and_true]
     refine and_congr Iff.rfl ?_
     constructor
@@ -1285,7 +1272,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
     have hna : axiomAnonDocs (existsWitnessAxiom (.dataSome dp (.complement dr))) = [] := rfl
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds, dataHolds]
     refine and_congr Iff.rfl ?_
     constructor
@@ -1298,7 +1285,7 @@ theorem counterexample_branches_sat_iff {dm : DatatypeMap} (o : Ontology)
     have hna : axiomAnonDocs (existsWitnessAxiom (.dataMin 2 dp (.datatype literalDatatype))) = [] := rfl
     simp only [List.mem_singleton, exists_eq_left, models_single_noAnon_append i o hna,
       models_singleton_noAnon i hqa]
-    rw [existsWitnessAxiom_holds]
+    rw [existsWitnessAxiom_holds_iff]
     simp only [axiomHolds, classHolds, dataHolds, i.literalDatatypeExt, and_true]
     refine and_congr Iff.rfl ?_
     constructor
@@ -1701,7 +1688,6 @@ theorem queryVerdictClaim_real_iff_of_wider {o : Ontology} {q : Axiom} {v : Incl
 #print axioms classifyExtendedQueryWith_sound
 
 #print axioms decideRealExtendedQuery_sound
-
 
 #print axioms entails_real_iff_of_branches_wider
 

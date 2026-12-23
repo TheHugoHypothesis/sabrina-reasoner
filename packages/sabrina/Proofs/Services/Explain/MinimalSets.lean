@@ -1,9 +1,12 @@
 import Sabrina.Services.Explain.MinimalSets
+import Sabrina.Logics.Parallel
+import Proofs.Logics.Parallel
 
 /-! Proofs about `Sabrina.Services.Explain.MinimalSets`. -/
 
 namespace Sabrina.OWL2.Justification
 
+open Sabrina.Parallel (spawnChunks mapIndependent spawnChunks_get mapIndependent_eq)
 variable {α : Type} [BEq α] [LawfulBEq α]
 
 theorem dedupList_mem_iff {o : List α} {a : α} :
@@ -252,25 +255,6 @@ theorem findOneMinimal_nodup {pred : List α → Option Bool} {cand res : List �
   unfold findOneMinimal at h
   obtain ⟨shrunk, -, hmin⟩ := Option.bind_eq_some_iff.mp h
   exact minimizeLinear_nodup _ [] _ (dedupList_nodup shrunk) hmin
-
-theorem spawnChunks_get {α β : Type} (chunk : Nat) (f : α → β)
-    (workers : Nat) (xs : List α) :
-    (spawnChunks chunk f workers xs).flatMap Task.get = xs.map f := by
-  induction workers generalizing xs with
-  | zero => simp [spawnChunks]
-  | succ workers ih =>
-    cases xs with
-    | nil => rfl
-    | cons x xs =>
-      simp only [spawnChunks, List.splitAt_eq, List.flatMap_cons, Task.spawn, ih]
-      rw [← List.map_append, List.take_append_drop]
-
-theorem mapIndependent_eq {α β : Type} (workers : Nat) (f : α → β) (xs : List α) :
-    mapIndependent workers f xs = xs.map f := by
-  unfold mapIndependent
-  split
-  · rfl
-  · apply spawnChunks_get
 
 theorem sameSet_iff {xs ys : List α} : sameSet xs ys = true ↔ ∀ a, a ∈ xs ↔ a ∈ ys := by
   simp only [sameSet, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]

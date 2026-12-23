@@ -147,10 +147,6 @@ inductive IntRefute where
   | maxMerge (u j : Nat) (ws : Array Nat) (roles : Array Nat)
       (branches : List (Nat × Nat × IntRefute))
 
-def allRangeAux (f : Nat → Bool) : Nat → Nat → Bool
-  | 0, _ => true
-  | rem + 1, i => if f i then allRangeAux f rem (i + 1) else false
-
 def allRange (n : Nat) (f : Nat → Bool) : Bool :=
   allRangeAux f n 0
 

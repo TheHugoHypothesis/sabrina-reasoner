@@ -10,10 +10,6 @@ open Sabrina.OWL2.Datatypes (datatypeMap)
 open Sabrina.RoleChains (Chain Rank checkRegular findRank)
 open Sabrina.RoleChains.TransitivePaths (flipWord)
 
-private theorem atLeast_congr' {α : Type} {p q : α → Prop} (h : ∀ x, p x ↔ q x) (n : Nat) :
-    AtLeast n p ↔ AtLeast n q := by
-  simp only [AtLeast, h]
-
 private theorem mem_univRolesStep_of_mem {p : Problem} {cur : List IRI} {r : IRI}
     (h : r ∈ cur) : r ∈ univRolesStep p cur :=
   List.mem_eraseDups.mpr (List.mem_append_left _ (List.mem_append_left _ h))
@@ -308,10 +304,10 @@ private theorem holds_canonUniv_iff_same (i : Interpretation datatypeMap)
     simp only [Concept.canonUniv, holds, holdsOriented_canonUniv_iff_same i hu, ih]
   | min n r c ih =>
     simpa only [Concept.canonUniv, holds] using
-      atLeast_congr' (fun y => and_congr (holdsOriented_canonUniv_iff_same i hu r x y) (ih y)) n
+      atLeast_congr (fun y => and_congr (holdsOriented_canonUniv_iff_same i hu r x y) (ih y)) n
   | max n r c ih =>
     simpa only [Concept.canonUniv, holds] using
-      not_congr (atLeast_congr' (fun y => and_congr (holdsOriented_canonUniv_iff_same i hu r x y) (ih y)) (n + 1))
+      not_congr (atLeast_congr (fun y => and_congr (holdsOriented_canonUniv_iff_same i hu r x y) (ih y)) (n + 1))
 
 private theorem objProp_withUniversalRoles_iff (i : Interpretation datatypeMap)
     (U : List IRI) (hnb : bottomObjectProperty ∉ U) (r : IRI) (x y : i.Object) :
@@ -363,11 +359,11 @@ private theorem holds_withUniversalRoles_iff (i : Interpretation datatypeMap)
   | dataMin n r d =>
     change AtLeast n (fun y : i.Data => i.dataProperties r x y ∧ dataHolds (withUniversalRoles i U hnb) y d) ↔
       AtLeast n (fun y : i.Data => i.dataProperties r x y ∧ dataHolds i y d)
-    exact atLeast_congr' (fun y => and_congr Iff.rfl (dataHolds_withUniversalRoles_iff i U hnb y d)) n
+    exact atLeast_congr (fun y => and_congr Iff.rfl (dataHolds_withUniversalRoles_iff i U hnb y d)) n
   | dataMax n r d =>
     change (¬ AtLeast (n + 1) (fun y : i.Data => i.dataProperties r x y ∧ dataHolds (withUniversalRoles i U hnb) y d)) ↔
       ¬ AtLeast (n + 1) (fun y : i.Data => i.dataProperties r x y ∧ dataHolds i y d)
-    exact not_congr (atLeast_congr'
+    exact not_congr (atLeast_congr
       (fun y => and_congr Iff.rfl (dataHolds_withUniversalRoles_iff i U hnb y d)) (n + 1))
   | self r b =>
     cases b <;> simp [Concept.canonUniv, holds, holdsOriented_withUniversalRoles_iff i U hnb]
@@ -389,12 +385,12 @@ private theorem holds_withUniversalRoles_iff (i : Interpretation datatypeMap)
     change AtLeast n (fun y : i.Object => holdsOriented (withUniversalRoles i U hnb) r x y ∧
         holds (withUniversalRoles i U hnb) y c) ↔
       AtLeast n (fun y : i.Object => holdsOriented i (canonUnivOriented U r) x y ∧ holds i y (c.canonUniv U))
-    exact atLeast_congr' (fun y => and_congr (holdsOriented_withUniversalRoles_iff i U hnb r x y) (ih y)) n
+    exact atLeast_congr (fun y => and_congr (holdsOriented_withUniversalRoles_iff i U hnb r x y) (ih y)) n
   | max n r c ih =>
     change (¬ AtLeast (n + 1) (fun y : i.Object => holdsOriented (withUniversalRoles i U hnb) r x y ∧
         holds (withUniversalRoles i U hnb) y c)) ↔
       ¬ AtLeast (n + 1) (fun y : i.Object => holdsOriented i (canonUnivOriented U r) x y ∧ holds i y (c.canonUniv U))
-    exact not_congr (atLeast_congr'
+    exact not_congr (atLeast_congr
       (fun y => and_congr (holdsOriented_withUniversalRoles_iff i U hnb r x y) (ih y)) (n + 1))
 
 theorem Problem.collapseUnivRoles_sat_iff (p : Problem) :
@@ -756,11 +752,11 @@ private theorem freshRole1_ne_role2 (p : Problem) : freshRole1 p ≠ freshRole2 
 
 private theorem freshAnonInd_not_mem (p : Problem) : freshAnonInd p ∉ p.allIndividuals := by
   intro hm
-  have hlid : padChar (maxLen (indLocalIds p) + 1) "o" ∈ indLocalIds p :=
+  have hlid : padX (maxStrLen (indLocalIds p) + 1) "o" ∈ indLocalIds p :=
     List.mem_filterMap.mpr ⟨freshAnonInd p, hm, rfl⟩
   have hle := len_le_maxLen hlid
-  have hlen : (padChar (maxLen (indLocalIds p) + 1) "o").length =
-      "o".length + (maxLen (indLocalIds p) + 1) := padChar_length _ _
+  have hlen : (padX (maxStrLen (indLocalIds p) + 1) "o").length =
+      "o".length + (maxStrLen (indLocalIds p) + 1) := padChar_length _ _
   omega
 
 private theorem freshAnonInd_ne_named (p : Problem) (a : IRI) : freshAnonInd p ≠ .named a := by
@@ -843,13 +839,13 @@ private theorem holds_withTopChainWitness_iff (i : Interpretation datatypeMap)
     change AtLeast n (fun y : i.Data => i.dataProperties r x y ∧
         dataHolds (withTopChainWitness i w₁ w₂ o A B x₀ hw1_nt hw1_nb hw2_nt hw2_nb ho_anon) y d) ↔
       AtLeast n (fun y : i.Data => i.dataProperties r x y ∧ dataHolds i y d)
-    exact atLeast_congr' (fun y => and_congr Iff.rfl
+    exact atLeast_congr (fun y => and_congr Iff.rfl
       (dataHolds_withTopChainWitness_iff i hw1_nt hw1_nb hw2_nt hw2_nb ho_anon y d)) n
   | dataMax n r d =>
     change (¬ AtLeast (n + 1) (fun y : i.Data => i.dataProperties r x y ∧
         dataHolds (withTopChainWitness i w₁ w₂ o A B x₀ hw1_nt hw1_nb hw2_nt hw2_nb ho_anon) y d)) ↔
       ¬ AtLeast (n + 1) (fun y : i.Data => i.dataProperties r x y ∧ dataHolds i y d)
-    exact not_congr (atLeast_congr' (fun y => and_congr Iff.rfl
+    exact not_congr (atLeast_congr (fun y => and_congr Iff.rfl
       (dataHolds_withTopChainWitness_iff i hw1_nt hw1_nb hw2_nt hw2_nb ho_anon y d)) (n + 1))
   | self r b =>
     have hr1 : r.1 ≠ w₁ := fun he => h1 (by simp [Concept.objProps, he])
@@ -892,7 +888,7 @@ private theorem holds_withTopChainWitness_iff (i : Interpretation datatypeMap)
         holdsOriented (withTopChainWitness i w₁ w₂ o A B x₀ hw1_nt hw1_nb hw2_nt hw2_nb ho_anon) r x y ∧
         holds (withTopChainWitness i w₁ w₂ o A B x₀ hw1_nt hw1_nb hw2_nt hw2_nb ho_anon) y c) ↔
       AtLeast n (fun y : i.Object => holdsOriented i r x y ∧ holds i y c)
-    exact atLeast_congr' (fun y => and_congr
+    exact atLeast_congr (fun y => and_congr
       (holdsOriented_withTopChainWitness_ne i hw1_nt hw1_nb hw2_nt hw2_nb ho_anon hr1 hr2 x y)
       (ih h1.2 h2.2 ho y)) n
   | max n r c ih =>
@@ -903,7 +899,7 @@ private theorem holds_withTopChainWitness_iff (i : Interpretation datatypeMap)
         holdsOriented (withTopChainWitness i w₁ w₂ o A B x₀ hw1_nt hw1_nb hw2_nt hw2_nb ho_anon) r x y ∧
         holds (withTopChainWitness i w₁ w₂ o A B x₀ hw1_nt hw1_nb hw2_nt hw2_nb ho_anon) y c)) ↔
       ¬ AtLeast (n + 1) (fun y : i.Object => holdsOriented i r x y ∧ holds i y c)
-    exact not_congr (atLeast_congr' (fun y => and_congr
+    exact not_congr (atLeast_congr (fun y => and_congr
       (holdsOriented_withTopChainWitness_ne i hw1_nt hw1_nb hw2_nt hw2_nb ho_anon hr1 hr2 x y)
       (ih h1.2 h2.2 ho y)) (n + 1))
 
@@ -1276,9 +1272,9 @@ private theorem holds_addProdRole_not_mem (i : Interpretation datatypeMap)
   | dataAll r d =>
     exact forall_congr' fun y => imp_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)
   | dataMin n r d =>
-    exact atLeast_congr' (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) n
+    exact atLeast_congr (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) n
   | dataMax n r d =>
-    exact not_congr (atLeast_congr' (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) (n + 1))
+    exact not_congr (atLeast_congr (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) (n + 1))
   | self r b =>
     have hr : r.1 ≠ h := fun he => hnm (by simp [Concept.objProps, he])
     cases b <;> simp [holds, holdsOriented_addProdRole_ne i hnt hnb hr]
@@ -1298,11 +1294,11 @@ private theorem holds_addProdRole_not_mem (i : Interpretation datatypeMap)
       (holdsOriented_addProdRole_ne i hnt hnb (Ne.symm hnm.1) x y) (ih hnm.2 y)
   | min n r c ih =>
     simp only [Concept.objProps, List.mem_cons, not_or] at hnm
-    exact atLeast_congr' (fun y => and_congr
+    exact atLeast_congr (fun y => and_congr
       (holdsOriented_addProdRole_ne i hnt hnb (Ne.symm hnm.1) x y) (ih hnm.2 y)) n
   | max n r c ih =>
     simp only [Concept.objProps, List.mem_cons, not_or] at hnm
-    exact not_congr (atLeast_congr' (fun y => and_congr
+    exact not_congr (atLeast_congr (fun y => and_congr
       (holdsOriented_addProdRole_ne i hnt hnb (Ne.symm hnm.1) x y) (ih hnm.2 y)) (n + 1))
 
 private theorem holds_addProdRole_expandProdRole (i : Interpretation datatypeMap)
@@ -1317,9 +1313,9 @@ private theorem holds_addProdRole_expandProdRole (i : Interpretation datatypeMap
   | dataAll r d =>
     exact forall_congr' fun y => imp_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)
   | dataMin n r d =>
-    exact atLeast_congr' (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) n
+    exact atLeast_congr (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) n
   | dataMax n r d =>
-    exact not_congr (atLeast_congr' (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) (n + 1))
+    exact not_congr (atLeast_congr (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) (n + 1))
   | self r b =>
     simp only [Concept.noSimpleRole, Bool.not_eq_true', beq_eq_false_iff_ne] at hns
     cases b <;> simp [Concept.expandProdRole, holds, holdsOriented_addProdRole_ne i hnt hnb hns]
@@ -1331,11 +1327,11 @@ private theorem holds_addProdRole_expandProdRole (i : Interpretation datatypeMap
     exact or_congr (iha hns.1 x) (ihb hns.2 x)
   | min n r c ih =>
     simp only [Concept.noSimpleRole, Bool.and_eq_true, Bool.not_eq_true', beq_eq_false_iff_ne] at hns
-    exact atLeast_congr' (fun y => and_congr
+    exact atLeast_congr (fun y => and_congr
       (holdsOriented_addProdRole_ne i hnt hnb hns.1 x y) (ih hns.2 y)) n
   | max n r c ih =>
     simp only [Concept.noSimpleRole, Bool.and_eq_true, Bool.not_eq_true', beq_eq_false_iff_ne] at hns
-    exact not_congr (atLeast_congr' (fun y => and_congr
+    exact not_congr (atLeast_congr (fun y => and_congr
       (holdsOriented_addProdRole_ne i hnt hnb hns.1 x y) (ih hns.2 y)) (n + 1))
   | some r c ih =>
     simp only [Concept.noSimpleRole] at hns
@@ -1437,16 +1433,16 @@ private theorem holds_addProdRole_same_of_sub (i : Interpretation datatypeMap)
   | dataAll r d =>
     exact forall_congr' fun y => imp_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)
   | dataMin n r d =>
-    exact atLeast_congr' (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) n
+    exact atLeast_congr (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) n
   | dataMax n r d =>
-    exact not_congr (atLeast_congr' (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) (n + 1))
+    exact not_congr (atLeast_congr (fun y => and_congr Iff.rfl (dataHolds_addProdRole_iff i hnt hnb y d)) (n + 1))
   | self r b => cases b <;> simp [holds, hrel r x x]
   | conj a b iha ihb => exact and_congr (iha x) (ihb x)
   | disj a b iha ihb => exact or_congr (iha x) (ihb x)
   | some r c ih => exact exists_congr fun y => and_congr (hrel r x y) (ih y)
   | all r c ih => exact forall_congr' fun y => imp_congr (hrel r x y) (ih y)
-  | min n r c ih => exact atLeast_congr' (fun y => and_congr (hrel r x y) (ih y)) n
-  | max n r c ih => exact not_congr (atLeast_congr' (fun y => and_congr (hrel r x y) (ih y)) (n + 1))
+  | min n r c ih => exact atLeast_congr (fun y => and_congr (hrel r x y) (ih y)) n
+  | max n r c ih => exact not_congr (atLeast_congr (fun y => and_congr (hrel r x y) (ih y)) (n + 1))
 
 theorem expandTopChainAt_sat_iff {p : Problem} {pre post : List Chain} {c : Chain}
     (hsplit : p.chains = pre ++ c :: post) (htop : hasTopInBody c = true)

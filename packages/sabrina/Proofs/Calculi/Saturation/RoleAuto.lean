@@ -458,7 +458,7 @@ private theorem objPath_append_ra {dm : DatatypeMap} (i : Interpretation dm)
     · rintro ⟨y, ⟨w, haw, hu⟩, hv⟩
       exact ⟨w, haw, (ih w).mpr ⟨y, hu, hv⟩⟩
 
-private theorem mapM_lookupRole_spec_ra {t : Table} {bs : List Sabrina.ALC.OrientedRole} {ws : List Nat}
+theorem mapM_lookupRole_spec_ra {t : Table} {bs : List Sabrina.ALC.OrientedRole} {ws : List Nat}
     (h : bs.mapM (t.lookupRole ·) = some ws) :
     (∀ r ∈ ws, r < t.roles.size) ∧ ws.map (fun r => t.roles.getD r ("", false)) = bs := by
   induction bs generalizing ws with

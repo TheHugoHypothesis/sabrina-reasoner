@@ -3,6 +3,7 @@ import Proofs.Calculi.Tableau.SROIQD.Termination.Automata
 import Proofs.Calculi.Tableau.SROIQD.Termination.BlockedBranch
 import Proofs.Calculi.Tableau.SROIQD.Termination.Closure
 import Proofs.Semantics.SROIQD.Semantics
+import Sabrina.Calculi.Tableau.SROIQD.Termination.BlockedForest
 
 namespace Sabrina.OWL2.SROIQD.Termination
 
@@ -10,6 +11,7 @@ open Sabrina.ALC (OrientedRole converse)
 open Sabrina.OWL2.Datatypes (datatypeMap)
 open Sabrina.RoleChains (Rank)
 open Sabrina.RoleChains.TransitivePaths (converse_converse)
+open Sabrina.OWL2.SROIQD.Termination.BlockedForest (sameMembers)
 
 namespace BlockedBranch
 
@@ -34,12 +36,8 @@ def LabelsWithin (b : BlockedBranch) (p : Problem) : Prop :=
 def GuardsWithin (b : BlockedBranch) (rank : Rank) (p : Problem) : Prop :=
   ∀ x, b.guardLabels x ⊆ guards rank p
 
-def conceptRoles : Concept → List IRI
-  | .some r _ | .all r _ | .min _ r _ | .max _ r _ | .self r _ => [r.1]
-  | _ => []
-
 def roleNames (p : Problem) : List IRI :=
-  ((clos p).flatMap conceptRoles ++ p.rules.flatMap (fun (r,s) => [r.1,s.1]) ++
+  ((clos p).flatMap sroiqConceptRoles ++ p.rules.flatMap (fun (r,s) => [r.1,s.1]) ++
     p.chains.flatMap (fun c => c.head :: c.bodyNames) ++ p.chars.reflexive ++
     p.chars.irreflexive ++ p.chars.asymmetric ++
     p.chars.disjoint.flatMap (fun (r,s) => [r.1,s.1])).eraseDups
@@ -462,9 +460,6 @@ def acceptGuard {p : Problem} {rank : Rank} {x : b.Node} {g : Guard}
   labelStep x g.filler (fun hw => guard_filler_mem (hw.guards x hg))
     (fun _ _ _ hr => guard_accept_sound (hr.guards _ _ hg) ha)
 
-def sameMembers {α : Type} [DecidableEq α] (xs ys : List α) : Bool :=
-  xs.all (ys.contains ·) && ys.all (xs.contains ·)
-
 def comparePair (b : BlockedBranch) (x y : b.Node) : Bool :=
   sameMembers (b.labels (b.parent x)) (b.labels (b.parent y)) &&
     sameMembers (b.labels x) (b.labels y) &&
@@ -683,8 +678,8 @@ private theorem appendEdge_fresh_fresh {n : Nat} {x : b.Node} {a z : Fin n}
   · exact fresh_has_no_child he
 
 theorem role_in_closure {p : Problem} {goal : Concept} (hm : goal ∈ clos p)
-    {r : IRI} (hr : r ∈ conceptRoles goal) : r ∈ roleNames p := by
-  have hs : r ∈ (clos p).flatMap conceptRoles := List.mem_flatMap.mpr ⟨goal,hm,hr⟩
+    {r : IRI} (hr : r ∈ sroiqConceptRoles goal) : r ∈ roleNames p := by
+  have hs : r ∈ (clos p).flatMap sroiqConceptRoles := List.mem_flatMap.mpr ⟨goal,hm,hr⟩
   simp [roleNames,hs]
 
 theorem appendChildren_within {p : Problem} {rank : Rank} (hw : b.Within rank p) (n : Nat)
@@ -835,7 +830,7 @@ def generate {p : Problem} {rank : Rank} (x : b.Node) (r : OrientedRole) (c : Co
 def generateSome {p : Problem} {rank : Rank} {x : b.Node} {r : OrientedRole} {c : Concept}
     (hl : .some r c ∈ b.labels x) : BlockedTransition rank p b :=
   generate x r c 1 (fun hw => clos_operands (hw.labels x hl) (by simp [operands]))
-    (fun hw => role_in_closure (hw.labels x hl) (by simp [conceptRoles]))
+    (fun hw => role_in_closure (hw.labels x hl) (by simp [sroiqConceptRoles]))
     (by
       intro i env he
       obtain ⟨y,hy⟩ := he.labels x _ hl
@@ -844,7 +839,7 @@ def generateSome {p : Problem} {rank : Rank} {x : b.Node} {r : OrientedRole} {c 
 def generateMin {p : Problem} {rank : Rank} {x : b.Node} {r : OrientedRole} {c : Concept} {n : Nat}
     (hl : .min n r c ∈ b.labels x) : BlockedTransition rank p b :=
   generate x r c n (fun hw => clos_operands (hw.labels x hl) (by simp [operands]))
-    (fun hw => role_in_closure (hw.labels x hl) (by simp [conceptRoles]))
+    (fun hw => role_in_closure (hw.labels x hl) (by simp [sroiqConceptRoles]))
     (fun _ _ he => he.labels x _ hl)
 
 end BlockedBranch

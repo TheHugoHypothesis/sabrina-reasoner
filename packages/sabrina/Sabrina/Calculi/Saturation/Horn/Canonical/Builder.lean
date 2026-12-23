@@ -9,20 +9,6 @@ open Sabrina.OWL2.ParallelEL
 
 /-! ### 5. Fast Canonical Model Builder (`buildCBCanonicalModel`) -/
 
-def dedupSortNat (xs : Array Nat) : Array Nat := Id.run do
-  if xs.size ≤ 1 then return xs
-  -- `mergeSort`: `qsort` is quadratic when many keys are equal.
-  let sorted := xs.mergeSort (· ≤ ·)
-  let mut out : Array Nat := Array.mkEmpty sorted.size
-  let mut prev : Nat := sorted[0]!
-  out := out.push prev
-  for i in [1:sorted.size] do
-    let v := sorted[i]!
-    if v != prev then
-      out := out.push v
-      prev := v
-  return out
-
 /-- Map key for the copy of the witness of `y` kept for oriented role `r` (see
     `buildCBCanonicalModel`'s `split`). The separators never occur in an IRI. -/
 def roleWitnessKey (y : IRI) (r : IRI × Bool) : IRI :=
@@ -111,7 +97,7 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert)
   let mut rawByH : Std.HashMap Nat (Array (Nat × Nat)) := {}
   for ((h, r), ksRaw) in linksByHR.toList do
     if (oldToNew[h]!).isSome then
-      let ks := dedupSortNat ksRaw
+      let ks := dedupSortNatU ksRaw
       let chosenKs :=
         if r < nRoles && !(funcSups[r]!).isEmpty && ks.size > 1 && ks.size ≤ 256 then
           ks.filter fun k =>
@@ -452,19 +438,19 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert)
   for u in [0:numNodes] do
     let mut om : Std.HashMap IRI (Array Nat) := {}
     for (r, ys) in (outAdj[u]!).toList do
-      om := om.insert r (dedupSortNat ys)
+      om := om.insert r (dedupSortNatU ys)
     outAdj := outAdj.set! u om
     let mut im : Std.HashMap IRI (Array Nat) := {}
     for (r, ys) in (inAdj[u]!).toList do
-      im := im.insert r (dedupSortNat ys)
+      im := im.insert r (dedupSortNatU ys)
     inAdj := inAdj.set! u im
 
   let mut roleOutNodes : Std.HashMap IRI (Array Nat) := {}
   for (p, us) in activeOut.toList do
-    roleOutNodes := roleOutNodes.insert p (dedupSortNat us)
+    roleOutNodes := roleOutNodes.insert p (dedupSortNatU us)
   let mut roleInNodes : Std.HashMap IRI (Array Nat) := {}
   for (p, vs) in activeIn.toList do
-    roleInNodes := roleInNodes.insert p (dedupSortNat vs)
+    roleInNodes := roleInNodes.insert p (dedupSortNatU vs)
 
   return ({ numNodes := numNodes, nodeClasses := nodeClasses, outAdj := outAdj, inAdj := inAdj,
             clsNodes := clsNodes, roleOutNodes := roleOutNodes, roleInNodes := roleInNodes },

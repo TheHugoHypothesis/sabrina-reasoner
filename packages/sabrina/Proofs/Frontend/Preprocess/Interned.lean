@@ -419,7 +419,7 @@ private theorem getD_map_range {α : Type} (n : Nat) (f : Nat → α) (i : Nat) 
   · simp [Array.getD_eq_getD_getElem?, hi]
   · simp [Array.getD_eq_getD_getElem?, hi]
 
-private theorem mem_getD_modify_push {α : Type} (arr : Array (Array α)) (k s : Nat) (v u : α) :
+theorem mem_getD_modify_push {α : Type} (arr : Array (Array α)) (k s : Nat) (v u : α) :
     u ∈ ((arr.modify k (·.push v)).getD s #[]).toList ↔
       u ∈ (arr.getD s #[]).toList ∨ (k = s ∧ u = v ∧ s < arr.size) := by
   by_cases hs : s < arr.size

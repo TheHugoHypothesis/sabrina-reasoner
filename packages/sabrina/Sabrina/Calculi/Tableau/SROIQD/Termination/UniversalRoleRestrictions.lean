@@ -235,7 +235,7 @@ def Problem.objProps (p : Problem) : List IRI :=
   p.objAssertions.map (fun rab => rab.1) ++
   p.negObjAssertions.map (fun rab => rab.1)
 
-private def maxStrLen : List String → Nat
+def maxStrLen : List String → Nat
   | [] => 0
   | s :: ss => max s.length (maxStrLen ss)
 
@@ -248,7 +248,7 @@ private theorem length_le_maxStrLen {s : String} {ss : List String} (h : s ∈ s
     · exact Nat.le_max_left _ _
     · exact Nat.le_trans (ih hmem) (Nat.le_max_right _ _)
 
-private def padX : Nat → String → String
+def padX : Nat → String → String
   | 0, acc => acc
   | n + 1, acc => padX n (acc.push 'x')
 

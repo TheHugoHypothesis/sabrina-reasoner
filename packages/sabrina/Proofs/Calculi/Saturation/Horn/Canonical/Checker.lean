@@ -21,7 +21,7 @@ private theorem allNeighborsCheck_iff {dm : DatatypeMap} {m : CBCanonicalModel} 
   | some ys =>
     rw [hnr] at hnb
     obtain ⟨hsort, hiff⟩ := hnb
-    rw [array_all_iff']
+    rw [array_all_iff]
     constructor
     · intro h y hry; exact h y.val ((hiff y).mp hry)
     · intro h y hy; exact h ⟨y, strictSorted_lt_of_mem hsort hy⟩ ((hiff ⟨y, _⟩).mpr hy)
@@ -59,7 +59,7 @@ private theorem checkNodes_sound {m : CBCanonicalModel} {cands? : Option (Array 
   | none =>
     rw [hc, allRangeSeq_iff] at hchk
     exact hchk x.val (Nat.zero_le _) x.isLt
-  | some xs => rw [hc] at hchk; exact array_all_iff'.mp hchk x.val (hmem xs hc)
+  | some xs => rw [hc] at hchk; exact array_all_iff.mp hchk x.val (hmem xs hc)
 
 private theorem roleSourceNodes?_complete {dm : DatatypeMap} {m : CBCanonicalModel} {w : Nat}
     (hadj : checkAdjConsistent m w = true) (hne : 0 < m.numNodes)
@@ -453,7 +453,7 @@ theorem checkCBAxiom_sound {dm : DatatypeMap} {m : CBCanonicalModel} {w : Nat}
                 constructor
                 · intro hx0
                   have hmem0 := candidateNodes?_complete hadj hne c0 hc0 x hx0
-                  have hx := array_all_iff'.mp h0all x.val hmem0
+                  have hx := array_all_iff.mp h0all x.val hmem0
                   cases he0 : evalClassExpr m x.val c0 with
                   | none => simp [he0] at hx
                   | some v0 =>
@@ -466,7 +466,7 @@ theorem checkCBAxiom_sound {dm : DatatypeMap} {m : CBCanonicalModel} {w : Nat}
                         ((evalClassExpr_iff dm hadj hne c0 x v0 he0).mpr hx0)
                 · intro hx1
                   have hmem1 := candidateNodes?_complete hadj hne c1 hc1 x hx1
-                  have hx := array_all_iff'.mp h1all x.val hmem1
+                  have hx := array_all_iff.mp h1all x.val hmem1
                   cases he0 : evalClassExpr m x.val c0 with
                   | none => simp [he0] at hx
                   | some v0 =>

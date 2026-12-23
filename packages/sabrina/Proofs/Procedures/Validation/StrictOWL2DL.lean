@@ -1,6 +1,7 @@
 import Sabrina.Procedures.Validation.StrictOWL2DL
 import Proofs.Semantics.OWL2.WellFormed
 import Proofs.Calculi.Tableau.SROIQD.Termination.RegularOWL2DLDecision
+import Proofs.Semantics.OWL2.StrictTyping
 
 /-! Proofs about `Sabrina.Procedures.Validation.StrictOWL2DL`. -/
 
@@ -13,6 +14,7 @@ open Sabrina.OWL2.WellFormed
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.RoleHierarchy.Unified
 open Sabrina.OWL2.SROIQD.Termination.WiderData
+open Sabrina.OWL2.StrictTyping (ite_not_isNone)
 
 /-- Soundness and completeness of `checkStrictOWL2DL` with respect to `StrictOWL2DLOntology`. -/
 theorem checkStrictOWL2DL_iff (o : Ontology) :
@@ -32,10 +34,6 @@ theorem checkStrictOWL2DL_iff (o : Ontology) :
     · rintro ⟨defs', p', hnorm, hroot, hax, htop, hanon, hfor, hpat, hacyc⟩
       cases hnorm
       exact ⟨⟨⟨⟨⟨⟨hroot, hax⟩, htop⟩, hanon⟩, hfor⟩, hpat⟩, hacyc⟩
-
-private theorem ite_not_isNone (b : Bool) (msg : String) (k : Option String) :
-    (if !b then some msg else k).isNone = (b && k.isNone) := by
-  cases b <;> rfl
 
 theorem diagnoseStrictOWL2DL_isNone_iff (o : Ontology) :
     (diagnoseStrictOWL2DL o).isNone = true ↔ StrictOWL2DLOntology o := by

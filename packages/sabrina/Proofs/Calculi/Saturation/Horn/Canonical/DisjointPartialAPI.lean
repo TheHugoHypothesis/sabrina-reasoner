@@ -9,6 +9,7 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Classification
 open Sabrina.OWL2.ParallelEL
+open Sabrina.Parallel (mapIndependent_eq)
 
 /-- Headline soundness theorem for `checkCBDisjointPartialModel`:
     given ANY base model `base ⊨ o` (certified by consistency `Satisfiable dm o`),
@@ -116,7 +117,7 @@ private theorem harvestVerifiedCBModel_workers_eq (o : Ontology) (idx : ModuleEx
     (m : CBCanonicalModel) (witnessNode : Std.HashMap IRI Nat) (w : Nat) :
     harvestVerifiedCBModel o idx namedClasses namedClassSet m witnessNode w =
       harvestVerifiedCBModel o idx namedClasses namedClassSet m witnessNode 1 := by
-  simp only [harvestVerifiedCBModel, checkAdjConsistent_workers_eq, mapListPar_eq,
+  simp only [harvestVerifiedCBModel, checkAdjConsistent_workers_eq, mapIndependent_eq,
     checkCBCanonicalModel_workers_eq, checkCBDisjointPartialModel_workers_eq,
     checkCBPartialModel_workers_eq]
 

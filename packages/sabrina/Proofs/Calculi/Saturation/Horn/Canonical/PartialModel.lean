@@ -1,5 +1,7 @@
 import Sabrina.Calculi.Saturation.Horn.Canonical.PartialModel
 import Proofs.Calculi.Saturation.Horn.Canonical.Builder
+import Sabrina.Logics.Parallel
+import Proofs.Logics.Parallel
 
 /-! Proofs about `Sabrina.Calculi.Saturation.Horn.Canonical.PartialModel`. -/
 
@@ -9,7 +11,7 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Classification
 open Sabrina.OWL2.ParallelEL
-
+open Sabrina.Parallel (spawnChunks mapIndependent spawnChunks_get)
 /-- Headline soundness theorem for `checkCBPartialModel`:
     if `checkCBPartialModel o m fs w = true`, then restricting `m` to `fs.toSig`
     defines a valid OWL 2 Direct Semantics model of the ENTIRE ontology `o`
@@ -103,24 +105,5 @@ theorem checkCBPartialModel_workers_eq (o : Ontology) (m : CBCanonicalModel)
     checkCBPartialModel o m fs w = checkCBPartialModel o m fs 1 := by
   apply Bool.eq_iff_iff.mpr
   simp only [checkCBPartialModel, Bool.and_eq_true, checkAdjConsistent_workers_eq, allRangePar_iff]
-
-private theorem mapListChunks_get {α β : Type} (chunk : Nat) (f : α → β)
-    (workers : Nat) (xs : List α) :
-    (mapListChunks chunk f workers xs).flatMap Task.get = xs.map f := by
-  induction workers generalizing xs with
-  | zero => simp [mapListChunks]
-  | succ workers ih =>
-    cases xs with
-    | nil => rfl
-    | cons x xs =>
-      simp only [mapListChunks, List.splitAt_eq, List.flatMap_cons, Task.spawn, ih]
-      rw [← List.map_append, List.take_append_drop]
-
-theorem mapListPar_eq {α β : Type} (workers : Nat) (f : α → β) (xs : List α) :
-    mapListPar workers f xs = xs.map f := by
-  unfold mapListPar
-  split
-  · rfl
-  · exact mapListChunks_get ..
 
 end Sabrina.OWL2.HornCB

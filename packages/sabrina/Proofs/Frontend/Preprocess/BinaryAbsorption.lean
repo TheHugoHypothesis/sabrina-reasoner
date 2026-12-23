@@ -15,19 +15,6 @@ theorem binAbsorbName_inj {j k : Nat} (h : binAbsorbName j = binAbsorbName k) : 
 theorem binAbsorbName_startsWith (k : Nat) : (binAbsorbName k).startsWith binAbsorbPrefix = true := by
   simp [binAbsorbName]
 
-private theorem not_prefix_thing_of_head_u {pre : String} (hhead : pre.toList.head? = some 'u') :
-    ¬ pre.toList <+: thing.toList := by
-  intro ⟨t, ht⟩
-  cases hpl : pre.toList with
-  | nil => rw [hpl] at hhead; cases hhead
-  | cons c cs =>
-    rw [hpl] at hhead ht
-    injection hhead with hc
-    subst hc
-    have hthing : thing.toList.head? = some 'h' := by decide
-    rw [← ht] at hthing
-    cases hthing
-
 private theorem not_prefix_nothing_of_head_u {pre : String} (hhead : pre.toList.head? = some 'u') :
     ¬ pre.toList <+: nothing.toList := by
   intro ⟨t, ht⟩
@@ -387,21 +374,6 @@ theorem binarizeChain_sat_iff {D : DatatypeMap} :
 termination_by _ ps _ _ _ _ _ _ => ps.length
 
 /-! ### Single-axiom and ontology rewrite -/
-
-private theorem equivalentPair_holds {D : DatatypeMap} (i : Interpretation D) (a b : ClassExpr) :
-    axiomHolds i (.equivalentClasses [a, b]) ↔
-      axiomHolds i (.subClassOf a b) ∧ axiomHolds i (.subClassOf b a) := by
-  constructor
-  · intro h
-    exact ⟨fun x => (h _ (by simp) _ (by simp) x).mp,
-      fun x => (h _ (by simp) _ (by simp) x).mpr⟩
-  · rintro ⟨hab, hba⟩ c hc e he x
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at hc he
-    rcases hc with rfl | rfl <;> rcases he with rfl | rfl
-    · rfl
-    · exact ⟨hab x, hba x⟩
-    · exact ⟨hba x, hab x⟩
-    · rfl
 
 private theorem thing_startsWith_binAbsorbPrefix_false :
     thing.startsWith binAbsorbPrefix = false := by
@@ -776,12 +748,6 @@ section
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
 open Sabrina.OWL2.Datatypes (datatypeMap)
 
-private theorem entails_iff_not_sat_counter {O : Ontology} {qAx wAx : Axiom}
-    (hneg : negateQueryAxiom qAx = some wAx) :
-    Entails datatypeMap O [qAx] ↔ ¬ Satisfiable datatypeMap (wAx :: O) := by
-  rw [counterexample_sat_iff O hneg]
-  exact Classical.not_not.symm
-
 theorem binaryAbsorb_entails_subClass_iff {o : Ontology} {a b : IRI}
     (ha : usesBinAbsorbPrefix a = false) (hb : usesBinAbsorbPrefix b = false) :
     Entails datatypeMap (binaryAbsorb o) [.subClassOf (.named a) (.named b)] ↔
@@ -802,29 +768,6 @@ theorem binaryAbsorb_entails_subClass_iff {o : Ontology} {a b : IRI}
     simp [wAx, existsWitnessAxiom, axiomUsesPrefix, exprUsesPrefix,
       thing_startsWith_binAbsorbPrefix_false, hpa, hpb]
   exact binaryAbsorb_append_sat_iff o [wAx] hw
-
-private theorem entails_unsat_iff_not_sat_witness (O : Ontology) (a : IRI) :
-    Entails datatypeMap O [.subClassOf (.named a) (.named nothing)] ↔
-      ¬ Satisfiable datatypeMap (existsWitnessAxiom (.named a) :: O) := by
-  have hneg : negateQueryAxiom (.subClassOf (.named a) (.named nothing)) =
-      some (existsWitnessAxiom (.intersection (.named a) (.complement (.named nothing)))) := rfl
-  rw [entails_iff_not_sat_counter hneg]
-  apply not_congr
-  constructor
-  · rintro ⟨i, assign, hsat⟩
-    refine ⟨i, assign, fun ax hax => ?_⟩
-    rcases List.mem_cons.mp hax with rfl | htail
-    · intro x hx
-      obtain ⟨y, hxy, hy⟩ := hsat _ (List.mem_cons_self ..) x hx
-      exact ⟨y, hxy, hy.1⟩
-    · exact hsat ax (List.mem_cons_of_mem _ htail)
-  · rintro ⟨i, assign, hsat⟩
-    refine ⟨i, assign, fun ax hax => ?_⟩
-    rcases List.mem_cons.mp hax with rfl | htail
-    · intro x hx
-      obtain ⟨y, hxy, hy⟩ := hsat _ (List.mem_cons_self ..) x hx
-      exact ⟨y, hxy, hy, (i.withAnonymous assign).nothingExt y⟩
-    · exact hsat ax (List.mem_cons_of_mem _ htail)
 
 theorem binaryAbsorb_entails_unsat_iff {o : Ontology} {a : IRI}
     (ha : usesBinAbsorbPrefix a = false) :

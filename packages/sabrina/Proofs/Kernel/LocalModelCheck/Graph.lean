@@ -98,8 +98,8 @@ theorem array_eq_empty_of_toList_nil {α : Type} {a : Array α} (h : a.toList = 
   | mk l => simp at h; subst h; rfl
 
 theorem isActiveB_iff {st : State} {crit : Array Bool} {v : Nat} :
-    isActiveB st crit v = true ↔ ActiveNode st crit v := by
-  unfold isActiveB ActiveNode
+    isActive st crit v = true ↔ ActiveNode st crit v := by
+  unfold isActive ActiveNode
   simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', and_assoc]
 
 theorem hasPosNomList_iff (c : CoreTBox p) {lab : Std.HashSet Nat} {ll : Array Nat}

@@ -32,6 +32,7 @@ open Sabrina.OWL2.RDF.OWLMapping
 open Sabrina.OWL2.RDF.Serialize
 open Sabrina.OWL2.SROIQD.Termination.WiderData
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
+open Sabrina.Parallel (mapIndependent)
 
 /-! ### 1. Named Object Property Extraction & Generic Entailment Decider -/
 
@@ -301,7 +302,7 @@ def checkAxRuntime (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
 def checkBatchRuntime (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     (tctx? : Option Classifiers.TBoxFastCtx) (egoIdx? : Option Classifiers.ABoxEgoIndex)
     (numWorkers : Nat) (cands : List Axiom) : Option (List Axiom) :=
-  ((Classifiers.mapIndependent numWorkers (checkAxRuntime o idx tctx? egoIdx?) cands).mapM id).map
+  ((mapIndependent numWorkers (checkAxRuntime o idx tctx? egoIdx?) cands).mapM id).map
     (·.filterMap id)
 
 /-- The superclass map of a hierarchy, for the positive closure. -/
@@ -368,7 +369,7 @@ def dataWitnessSupers (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     | none =>
       let (mod, sig) := ModuleExtraction.extractBotModuleWithIndex idx o seed
       tryMod mod sig none
-  let rows := (Classifiers.mapIndependent numWorkers witness roles).filterMap id
+  let rows := (mapIndependent numWorkers witness roles).filterMap id
   rows.foldl (fun acc (r, supers) => acc.insert r supers) {}
 
 /-- Consistency for the data-property checks: the checked saturation's refutation first (it closes
@@ -390,10 +391,10 @@ def checkTiered (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     (cands : List Axiom) : Option (List Axiom) :=
   match parts with
   | [] =>
-    ((Classifiers.mapIndependent numWorkers (fun ax => (checkOnModule o idx ax).map (ax, ·))
+    ((mapIndependent numWorkers (fun ax => (checkOnModule o idx ax).map (ax, ·))
       cands).mapM id).map fun rows => rows.filterMap fun (ax, b) => if b then some ax else none
   | (part, partIdx) :: more =>
-    let rows := Classifiers.mapIndependent numWorkers (fun ax => (ax, checkOnModule part partIdx ax)) cands
+    let rows := mapIndependent numWorkers (fun ax => (ax, checkOnModule part partIdx ax)) cands
     let viaPart := rows.filterMap fun
       | (ax, some true) => some ax
       | _ => none
@@ -538,7 +539,7 @@ def splitRetry {α β : Type} (numWorkers : Nat) (f : List α → Option (List �
     | none =>
       if xs.length ≤ 1 then ([], xs) else
       let half := xs.length / 2
-      let parts := Classifiers.mapIndependent numWorkers (splitRetry numWorkers f depth)
+      let parts := mapIndependent numWorkers (splitRetry numWorkers f depth)
         [xs.take half, xs.drop half]
       (parts.flatMap Prod.fst, parts.flatMap Prod.snd)
 
@@ -688,7 +689,7 @@ def subPropWitnessSupers (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     (tctx? : Option Classifiers.TBoxFastCtx) (props missing : List IRI) (numWorkers : Nat) :
     Std.HashMap IRI (Std.HashSet IRI) :=
   let effTctx? := if disjointUnionSafe o then tctx? else none
-  let parts := Classifiers.mapIndependent numWorkers
+  let parts := mapIndependent numWorkers
     (splitRetry 1 (roleWitnessTry o idx effTctx? props) 3) (chunksOf 8 missing)
   (parts.flatMap Prod.fst).foldl (fun m rS => m.insert rS.1 rS.2) {}
 
@@ -741,12 +742,12 @@ def materializeSubDataProps (o : Ontology) (decls : List EntityDecl) (numWorkers
   -- Models of modules give each property the properties that may contain it ...
   let groupWitness (tc : Option Classifiers.TBoxFastCtx) (rs : List IRI) :
       List (IRI × Std.HashSet IRI) × List IRI :=
-    let parts := Classifiers.mapIndependent numWorkers
+    let parts := mapIndependent numWorkers
       (splitRetry numWorkers (groupDataWitness o idx tc props) 3) (chunksOf (spreadChunk rs.length numWorkers) rs)
     (parts.flatMap Prod.fst, parts.flatMap Prod.snd)
   let groupRefute (tc : Option Classifiers.TBoxFastCtx) (rows : List (IRI × Std.HashSet IRI)) :
       List IRI × List (IRI × Std.HashSet IRI) :=
-    let parts := Classifiers.mapIndependent numWorkers
+    let parts := mapIndependent numWorkers
       (splitRetry numWorkers (fun (rs : List (IRI × Std.HashSet IRI)) =>
         if groupDataRefuted o idx tc (rs.map fun (r, S) =>
             (r, S.toList.filter fun s => s != r && !(toldSup.getD r {}).contains s))
@@ -813,7 +814,7 @@ def materializeSubDataProps (o : Ontology) (decls : List EntityDecl) (numWorkers
   let survivors := toldPairs ++ Observability.timed "materialize.sub_data.refute"
     (fun _ => match (if open_.isEmpty then some [] else coupledDataPairs o open_ numWorkers) with
       | some kept => kept
-      | none => (Classifiers.mapIndependent numWorkers (fun (rs : IRI × IRI) =>
+      | none => (mapIndependent numWorkers (fun (rs : IRI × IRI) =>
           if subDataRefuted o idx effTctx? rs.1 rs.2 then none else some rs) open_).filterMap id)
     (fun l => [("pairs", .nat open_.length), ("left", .nat l.length)])
   let cands := survivors.map fun (r, s) => Axiom.subDataProperty r s

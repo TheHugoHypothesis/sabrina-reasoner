@@ -389,7 +389,7 @@ private theorem takeDistinctFilter_length_eq {α : Type} [BEq α] [LawfulBEq α]
   have hle := (List.filter_sublist.nodup (nodup_eraseDups_list xs)).length_le_of_subset hsub
   exact Nat.lt_of_le_of_lt hle hlt
 
-private theorem mem_foldl_insert_hashSet {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
+theorem mem_foldl_insert_hashSet {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
     (vs : List α) (s : Std.HashSet α) (x : α) :
     (vs.foldl (fun acc v => acc.insert v) s).contains x = (s.contains x || vs.contains x) := by
   induction vs generalizing s with

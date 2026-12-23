@@ -737,7 +737,7 @@ private theorem splitUnionInclusion_holds {D : DatatypeMap} (i : Interpretation 
     exact ⟨fun ⟨h₁, h₂⟩ x h => h.elim (h₁ x) (h₂ x),
       fun h => ⟨fun x hx => h x (.inl hx), fun x hx => h x (.inr hx)⟩⟩
 
-private theorem equivalentPair_holds {D : DatatypeMap} (i : Interpretation D) (a b : ClassExpr) :
+theorem equivalentPair_holds {D : DatatypeMap} (i : Interpretation D) (a b : ClassExpr) :
     axiomHolds i (.equivalentClasses [a, b]) ↔
       axiomHolds i (.subClassOf a b) ∧ axiomHolds i (.subClassOf b a) := by
   constructor
@@ -928,13 +928,13 @@ private theorem not_usesPrefix_of_not_usesAbsorbPrefix {s : IRI} (h : usesAbsorb
   simp only [Bool.or_eq_false_iff] at h
   exact h
 
-private theorem entails_iff_not_sat_counter {O : Ontology} {qAx wAx : Axiom}
+theorem entails_iff_not_sat_counter {O : Ontology} {qAx wAx : Axiom}
     (hneg : negateQueryAxiom qAx = some wAx) :
     Entails datatypeMap O [qAx] ↔ ¬ Satisfiable datatypeMap (wAx :: O) := by
   rw [counterexample_sat_iff O hneg]
   exact Classical.not_not.symm
 
-private theorem not_prefix_thing_of_head_u {pre : String} (hhead : pre.toList.head? = some 'u') :
+theorem not_prefix_thing_of_head_u {pre : String} (hhead : pre.toList.head? = some 'u') :
     ¬ pre.toList <+: thing.toList := by
   intro ⟨t, ht⟩
   cases hpl : pre.toList with
@@ -972,7 +972,7 @@ theorem absorbOntology_entails_subClass_iff {o : Ontology} {a b : IRI}
     (hw absorbPrefix (by decide) ha0 hb0)
     (hw subAbsorbBasePrefix (by decide) ha1 hb1)
 
-private theorem entails_unsat_iff_not_sat_witness (O : Ontology) (a : IRI) :
+theorem entails_unsat_iff_not_sat_witness (O : Ontology) (a : IRI) :
     Entails datatypeMap O [.subClassOf (.named a) (.named nothing)] ↔
       ¬ Satisfiable datatypeMap (existsWitnessAxiom (.named a) :: O) := by
   have hneg : negateQueryAxiom (.subClassOf (.named a) (.named nothing)) =

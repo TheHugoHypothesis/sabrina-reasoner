@@ -168,10 +168,6 @@ def datatypeFamily? (t : IRI) : Option DataFamily :=
   else if isStringDatatype t then some .string
   else none
 
-def atomDatatypeW : DataRange → Option IRI
-  | .datatype t | .restriction t _ => some t
-  | _ => none
-
 def atomFamily? : DataRange → Option DataFamily
   | .datatype t | .restriction t _ => datatypeFamily? t
   | .oneOf ls =>
@@ -210,11 +206,6 @@ def isIntNumAtom (a : DataRange) : Bool :=
   | some (.int, _) => true
   | _ => false
 
-def intBoundsHasPoint (b : IntegerBounds) : Bool :=
-  match b.lower, b.upper with
-  | some lo, some hi => decide (lo ≤ hi)
-  | _, _ => true
-
 /-- Decide whether an integer-constrained partial Venn cell `(pos, neg)` has an empty
     integer interval set (`foldSubtractBounds`). Avoids $2^N$ blowup across ordered
     integer restrictions (e.g. `≤ 3, > 3, ≤ 8, > 8, ...`). -/
@@ -223,7 +214,7 @@ def intPartitionEmptyCore (pos neg : List DataRange) : Bool :=
   let posBounds := pos.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds
   let base : IntegerBounds := posBounds.foldr IntegerBounds.intersect {}
   let negBounds := neg.filterMap fun a => (extractNumAtom a).map fun (_, b) => b.toIntBounds
-  (foldSubtractBounds [base] negBounds).all fun b => !intBoundsHasPoint b
+  (foldSubtractBounds [base] negBounds).all fun b => !isNonEmptyBounds b
 
 def isDecNumAtom (a : DataRange) : Bool :=
   match extractNumAtom a with
@@ -266,7 +257,7 @@ def canAddPos (a : DataRange) (pos neg : List DataRange) : Bool :=
       | none => false
     | _ => false) then false
   else if intPartitionEmpty (a :: pos) neg then false
-  else if (match atomDatatypeW a with
+  else if (match atomDatatype a with
     | some sub => neg.any (fun
       | .datatype sup => isSubtypeDatatype sub sup
       | _ => false)
@@ -286,7 +277,7 @@ def canAddNeg (a : DataRange) (pos neg : List DataRange) : Bool :=
   else if intPartitionEmpty pos (a :: neg) then false
   else if (match a with
     | .datatype sup => pos.any (fun b =>
-      match atomDatatypeW b with
+      match atomDatatype b with
       | some sub => isSubtypeDatatype sub sup
       | none => false)
     | _ => false) then false
@@ -442,17 +433,8 @@ local instance : Hashable Literal := ⟨Literal.shash⟩
 
 local instance : Hashable DataRange := ⟨DataRange.shash⟩
 
-def eraseDupsFast {α : Type} [BEq α] [Hashable α] (as : List α) : List α :=
-  go as {} []
-where
-  go : List α → Std.HashSet α → List α → List α
-  | [], _, bs => bs.reverse
-  | a :: rest, seen, bs =>
-    if seen.contains a then go rest seen bs
-    else go rest (seen.insert a) (a :: bs)
-
 def allDataPropsFast (p : Problem) : List IRI :=
-  eraseDupsFast
+  eraseDupsHash
     ((p.allConcepts.flatMap Concept.dataPropsOf) ++
       (p.dataRanges.map Prod.fst) ++
       (p.subData.flatMap fun ab => [ab.1, ab.2]) ++
@@ -463,13 +445,13 @@ def allDataPropsFast (p : Problem) : List IRI :=
       (p.negDataAssertions.map Prod.fst))
 
 def allDataLiteralsFast (p : Problem) : List Literal :=
-  eraseDupsFast
+  eraseDupsHash
     ((p.allConcepts.flatMap Concept.dataLiteralsOf) ++
       (p.dataAssertions.map fun x => x.2.2) ++
       (p.negDataAssertions.map fun x => x.2.2))
 
 def allDataAtomsFast (p : Problem) : List DataRange :=
-  eraseDupsFast (p.allDataRanges.flatMap atomsOfDataRange)
+  eraseDupsHash (p.allDataRanges.flatMap atomsOfDataRange)
 
 private def decodeLiteralsPairsGo :
     List Literal → List (Literal × Value) → Option (List (Literal × Value))
@@ -571,7 +553,7 @@ def buildWiderEncodingFastWithPairs (p : Problem) :
       | none => none
       | some pairs =>
         let decVals := pairs.map Prod.snd
-        let litVals := groupLitVals (eraseDupsFast decVals)
+        let litVals := groupLitVals (eraseDupsHash decVals)
         let litSet : Std.HashSet Value := decVals.foldl (fun acc v => acc.insert v) {}
         let K := p.widerWitnessCap
         let parts := prunedWiderPartitions atoms

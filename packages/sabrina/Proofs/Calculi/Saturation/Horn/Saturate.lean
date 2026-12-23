@@ -11,7 +11,7 @@ open Sabrina.OWL2.ParallelEL
 
 /-! ### 3. Kernel Soundness Proofs for `checkCBSound` -/
 
-private theorem mem_toList_of_getElem? {α : Type} {xs : Array α} {idx : Nat} {v : α}
+theorem mem_toList_of_getElem? {α : Type} {xs : Array α} {idx : Nat} {v : α}
     (h : xs[idx]? = some v) : v ∈ xs.toList := by
   have hlt : idx < xs.size := by
     apply Classical.byContradiction; intro hge
@@ -20,15 +20,15 @@ private theorem mem_toList_of_getElem? {α : Type} {xs : Array α} {idx : Nat} {
   cases h
   exact Array.getElem_mem_toList hlt
 
-private theorem array_all_iff {α : Type} {xs : Array α} {p : α → Bool} :
+theorem array_all_iff {α : Type} {xs : Array α} {p : α → Bool} :
     xs.all p = true ↔ ∀ x ∈ xs.toList, p x = true := by
   rw [← Array.all_toList, List.all_eq_true]
 
-private theorem array_any_iff {α : Type} {xs : Array α} {p : α → Bool} :
+theorem array_any_iff {α : Type} {xs : Array α} {p : α → Bool} :
     xs.any p = true ↔ ∃ x ∈ xs.toList, p x = true := by
   rw [← Array.any_toList, List.any_eq_true]
 
-private theorem array_contains_iff {α : Type} [BEq α] [LawfulBEq α] {xs : Array α} {a : α} :
+theorem array_contains_iff {α : Type} [BEq α] [LawfulBEq α] {xs : Array α} {a : α} :
     xs.contains a = true ↔ a ∈ xs.toList := by
   rw [Array.contains_iff_mem, Array.mem_def]
 

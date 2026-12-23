@@ -317,12 +317,8 @@ def chainTopEndpoints (body : List OrientedRole) : Concept × Concept :=
 
 /-! Constructive fresh role pair `(w₁, w₂)` and fresh anonymous individual `o` -/
 
-def maxLen : List String → Nat
-  | [] => 0
-  | s :: ss => max s.length (maxLen ss)
-
 theorem len_le_maxLen {s : String} {ss : List String} (h : s ∈ ss) :
-    s.length ≤ maxLen ss := by
+    s.length ≤ maxStrLen ss := by
   induction ss with
   | nil => cases h
   | cons a rest ih =>
@@ -330,23 +326,19 @@ theorem len_le_maxLen {s : String} {ss : List String} (h : s ∈ ss) :
     · exact Nat.le_max_left _ _
     · exact Nat.le_trans (ih hm) (Nat.le_max_right _ _)
 
-def padChar : Nat → String → String
-  | 0, acc => acc
-  | n + 1, acc => padChar n (acc.push 'x')
-
 theorem padChar_length (n : Nat) (acc : String) :
-    (padChar n acc).length = acc.length + n := by
+    (padX n acc).length = acc.length + n := by
   induction n generalizing acc with
-  | zero => simp [padChar]
-  | succ n ih => simp only [padChar, ih, String.length_push]; omega
+  | zero => simp [padX]
+  | succ n ih => simp only [padX, ih, String.length_push]; omega
 
 def freshRole1 (p : Problem) : IRI :=
   let forbidden := topObjectProperty :: bottomObjectProperty :: p.objProps
-  padChar (maxLen forbidden + 1) "urn:sabrina:tc:"
+  padX (maxStrLen forbidden + 1) "urn:sabrina:tc:"
 
 def freshRole2 (p : Problem) : IRI :=
   let forbidden := topObjectProperty :: bottomObjectProperty :: p.objProps
-  padChar (maxLen forbidden + 2) "urn:sabrina:tc:"
+  padX (maxStrLen forbidden + 2) "urn:sabrina:tc:"
 
 def indLocalIds (p : Problem) : List String :=
   p.allIndividuals.filterMap fun
@@ -354,7 +346,7 @@ def indLocalIds (p : Problem) : List String :=
     | .named _ => none
 
 def freshAnonInd (p : Problem) : Individual :=
-  .anonymous "urn:sabrina:tc" (padChar (maxLen (indLocalIds p) + 1) "o")
+  .anonymous "urn:sabrina:tc" (padX (maxStrLen (indLocalIds p) + 1) "o")
 
 theorem freshRole1_not_forbidden (p : Problem) :
     freshRole1 p ∉ topObjectProperty :: bottomObjectProperty :: p.objProps := by
@@ -362,7 +354,7 @@ theorem freshRole1_not_forbidden (p : Problem) :
   have hle := len_le_maxLen hm
   have hlen : (freshRole1 p).length =
       "urn:sabrina:tc:".length +
-      (maxLen (topObjectProperty :: bottomObjectProperty :: p.objProps) + 1) :=
+      (maxStrLen (topObjectProperty :: bottomObjectProperty :: p.objProps) + 1) :=
     padChar_length _ _
   omega
 
@@ -372,7 +364,7 @@ theorem freshRole2_not_forbidden (p : Problem) :
   have hle := len_le_maxLen hm
   have hlen : (freshRole2 p).length =
       "urn:sabrina:tc:".length +
-      (maxLen (topObjectProperty :: bottomObjectProperty :: p.objProps) + 2) :=
+      (maxStrLen (topObjectProperty :: bottomObjectProperty :: p.objProps) + 2) :=
     padChar_length _ _
   omega
 

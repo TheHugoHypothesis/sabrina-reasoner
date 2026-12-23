@@ -12,6 +12,7 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.SROIQD.Termination.WiderData
+open Sabrina.OWL2.SWRL.DataModelCheck (extractVarConstraint)
 
 private theorem evalDArg_eq_of_agree {dm : DatatypeMap} (i : Interpretation dm)
     {σ₁ σ₂ : IRI → i.Data} {a : DArg}
@@ -74,30 +75,30 @@ private theorem extractDVarConstraint_holds_iff {dm : DatatypeMap} (bSem : Built
     (i : Interpretation dm) (dv : IRI) (σI : IRI → i.Object) (σD : IRI → i.Data)
     (hBuiltin : ∀ b args w dr, builtinToDataRange? b args = some (w, dr) →
       (atomHolds bSem i σI σD (.builtinAtom b args) ↔ dataHolds i (σD w) dr))
-    {a : SWRLAtom} {dr : DataRange} (h : extractDVarConstraint dv a = some dr) :
+    {a : SWRLAtom} {dr : DataRange} (h : extractVarConstraint dv a = some dr) :
     atomHolds bSem i σI σD a ↔ dataHolds i (σD dv) dr := by
   cases a with
   | dataRangeAtom d arg =>
     cases arg with
-    | lit _ => simp [extractDVarConstraint] at h
+    | lit _ => simp [extractVarConstraint] at h
     | var w =>
-      simp only [extractDVarConstraint] at h
+      simp only [extractVarConstraint] at h
       split at h
       · rename_i hw; have e := beq_iff_eq.mp hw; subst e; cases h; rfl
       · cases h
   | builtinAtom b args =>
     cases hb : builtinToDataRange? b args with
-    | none => simp [extractDVarConstraint, hb] at h
+    | none => simp [extractVarConstraint, hb] at h
     | some p =>
       rcases p with ⟨w, d⟩
-      simp only [extractDVarConstraint, hb] at h
+      simp only [extractVarConstraint, hb] at h
       split at h
       · rename_i hw; have e := beq_iff_eq.mp hw; subst e; cases h
         exact hBuiltin b args w dr hb
       · cases h
   | classAtom _ _ | objectPropertyAtom _ _ _ | dataPropertyAtom _ _ _
   | sameIndividualAtom _ _ | differentIndividualsAtom _ _ =>
-    simp [extractDVarConstraint] at h
+    simp [extractVarConstraint] at h
 
 /-- Kernel-verified semantic equivalence of local data-variable roll-up:
     whenever `rollupOneDataVar r dv = some r'` (and any rolled-up built-in matches its
@@ -123,7 +124,7 @@ theorem rollupOneDataVar_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics d
       | _ => true)
     change (match dpAtoms with
       | [(p, arg1)] =>
-        match nonDpAtoms.mapM (extractDVarConstraint dv) with
+        match nonDpAtoms.mapM (extractVarConstraint dv) with
         | some drs =>
           some { r with body := .classAtom (.dataSome p (rollupDataRange drs)) arg1 :: others }
         | none => none
@@ -136,7 +137,7 @@ theorem rollupOneDataVar_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics d
       | nil =>
         rcases pa with ⟨p, arg1⟩
         rw [hdp] at h
-        cases hdrs : nonDpAtoms.mapM (extractDVarConstraint dv) with
+        cases hdrs : nonDpAtoms.mapM (extractVarConstraint dv) with
         | none => rw [hdrs] at h; cases h
         | some drs =>
           rw [hdrs] at h
@@ -206,7 +207,7 @@ theorem rollupOneDataVar_holds_iff {dm : DatatypeMap} (bSem : BuiltinSemantics d
                     cases a with
                     | dataRangeAtom _ _ => simp [SWRLAtom.iVars] at hv
                     | builtinAtom _ _ => simp [SWRLAtom.iVars] at hv
-                    | _ => simp [extractDVarConstraint] at hExt
+                    | _ => simp [extractVarConstraint] at hExt
                 · left
                   have hnotb : (!a.dVars.contains dv) = true := by
                     cases hc : a.dVars.contains dv
@@ -831,20 +832,6 @@ theorem dropInertHeadObjPropRules_entails_subClass_iff {dm : DatatypeMap} (bSem 
   · intro h i ⟨assign, hsatO, hsatAll⟩
     exact h i ⟨assign, hsatO, fun r hr => hsatAll r (List.mem_filter.mp hr).1⟩
 
-private theorem mem_dataValues_iff' (m : SROIQDModel) (dp : IRI) (x : m.graph.World) (v : Value) :
-    v ∈ m.dataValues dp x ↔ m.hasDataEdge dp x v = true := by
-  simp only [SROIQDModel.dataValues, SROIQDModel.hasDataEdge, List.mem_eraseDups,
-    List.mem_filterMap, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
-  constructor
-  · rintro ⟨⟨r, w, val⟩, hmem, hif⟩
-    split at hif
-    · rename_i hcond
-      cases hif
-      exact ⟨(r, w, val), hmem, hcond, rfl⟩
-    · cases hif
-  · rintro ⟨⟨r, w, val⟩, hmem, ⟨rfl, rfl⟩, rfl⟩
-    exact ⟨(r, w, val), hmem, by simp⟩
-
 section GroundCheckSoundness
 
 variable (m : SROIQDModel) (defs : Normalize.DatatypeDefs)
@@ -943,7 +930,7 @@ private theorem countValues_iff {w : m.graph.World} {dp : IRI} {dr : DataRange} 
   have hnd : ((m.dataValues dp w).map some).Nodup :=
     List.pairwise_map.mpr ((nodup_eraseDups_list _).imp fun hne he => hne (hinj _ _ he))
   refine countAtLeast_iff _ hnd _ _ (fun y => ?_) n
-  simp only [List.mem_map, mem_dataValues_iff']
+  simp only [List.mem_map, mem_dataValues_iff]
   constructor
   · rintro ⟨hp, hd⟩
     obtain ⟨v, rfl, hedge⟩ : ∃ v, y = some v ∧ m.hasDataEdge dp w v = true := by
@@ -1054,7 +1041,7 @@ private theorem evalClassExprInModel_sound :
       obtain ⟨comp, _, rfl⟩ := Option.map_eq_some_iff.mp h
       have ⟨h1, h2⟩ : dp ≠ topDataProperty ∧ dp ≠ bottomDataProperty := by
         simpa [Bool.or_eq_true, beq_iff_eq, not_or] using h0
-      simp only [classHolds, List.any_eq_true, mem_dataValues_iff', h1, h2, ↓reduceIte]
+      simp only [classHolds, List.any_eq_true, mem_dataValues_iff, h1, h2, ↓reduceIte]
       constructor
       · rintro ⟨v, hedge, hcomp⟩
         exact ⟨some v, ⟨v, rfl, hedge⟩, (comp.holds_iff (modelInterp m defs hlit hbi) v).mp hcomp⟩
@@ -1068,7 +1055,7 @@ private theorem evalClassExprInModel_sound :
       obtain ⟨comp, _, rfl⟩ := Option.map_eq_some_iff.mp h
       have ⟨h1, h2⟩ : dp ≠ topDataProperty ∧ dp ≠ bottomDataProperty := by
         simpa [Bool.or_eq_true, beq_iff_eq, not_or] using h0
-      simp only [classHolds, List.all_eq_true, mem_dataValues_iff', h1, h2, ↓reduceIte]
+      simp only [classHolds, List.all_eq_true, mem_dataValues_iff, h1, h2, ↓reduceIte]
       constructor
       · rintro hall y ⟨v, rfl, hedge⟩
         exact (comp.holds_iff (modelInterp m defs hlit hbi) v).mp (hall v hedge)

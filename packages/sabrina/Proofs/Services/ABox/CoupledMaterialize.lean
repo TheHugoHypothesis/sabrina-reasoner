@@ -11,8 +11,7 @@ open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.RoleAbsorption
 open Sabrina.OWL2.Classifiers
-open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery (axiomAnonDocs classAnonDocs indAnonDocs axiomHolds_withAnonymous_agree)
-
+open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery (axiomAnonDocs classAnonDocs indAnonDocs axiomHolds_withAnonymous_agree atLeast_congr')
 theorem nm_inj {j k : Nat} (h : nm j = nm k) : j = k :=
   Nat.repr_injective ((String.append_right_inj pre).mp h)
 
@@ -642,25 +641,20 @@ theorem dataHolds_withRoles (y : i.Data) (t : DataRange) :
   | intersection _ _ ia ib => exact and_congr ia ib
   | union _ _ ia ib => exact or_congr ia ib
 
-private theorem atLeast_congrR {α : Type} {n : Nat} {p q : α → Prop} (h : ∀ y, p y ↔ q y) :
-    AtLeast n p ↔ AtLeast n q :=
-  exists_congr fun _ => and_congr Iff.rfl (and_congr Iff.rfl
-    (forall_congr' fun y => imp_congr Iff.rfl (h y)))
-
 theorem classHolds_withRoles {c : ClassExpr} (h : ∀ n ∈ exprRoleNames c, P n = none) (x : i.Object) :
     classHolds (withRoles i P htop hbot) x c ↔ classHolds i x c := by
   induction c generalizing x with
   | named _ | oneOf _ | dataValue _ _ => exact Iff.rfl
   | dataSome r t => exact exists_congr fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
   | dataAll r t => exact forall_congr' fun y => imp_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
-  | dataMin n r t => exact atLeast_congrR fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
+  | dataMin n r t => exact atLeast_congr' fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
   | dataMax n r t =>
-    exact not_congr (atLeast_congrR fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t))
+    exact not_congr (atLeast_congr' fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t))
   | dataExact n r t =>
     have hy : ∀ y, ((withRoles i P htop hbot).dataProperties r x y ∧ dataHolds (withRoles i P htop hbot) y t) ↔
         (i.dataProperties r x y ∧ dataHolds i y t) :=
       fun y => and_congr Iff.rfl (dataHolds_withRoles i P htop hbot y t)
-    exact and_congr (atLeast_congrR hy) (not_congr (atLeast_congrR hy))
+    exact and_congr (atLeast_congr' hy) (not_congr (atLeast_congr' hy))
   | complement a ih => exact not_congr (ih h x)
   | intersection a b iha ihb =>
     exact and_congr (iha (fun n hn => h n (List.mem_append_left _ hn)) x)
@@ -683,16 +677,16 @@ theorem classHolds_withRoles {c : ClassExpr} (h : ∀ n ∈ exprRoleNames c, P n
   | objectMin n r a ih =>
     have hr := h _ (List.mem_cons_self ..)
     have ha := fun n hn => h n (List.mem_cons_of_mem _ hn)
-    exact atLeast_congrR fun y => and_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y)
+    exact atLeast_congr' fun y => and_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y)
   | objectMax n r a ih =>
     have hr := h _ (List.mem_cons_self ..)
     have ha := fun n hn => h n (List.mem_cons_of_mem _ hn)
-    exact not_congr (atLeast_congrR fun y => and_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y))
+    exact not_congr (atLeast_congr' fun y => and_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y))
   | objectExact n r a ih =>
     have hr := h _ (List.mem_cons_self ..)
     have ha := fun n hn => h n (List.mem_cons_of_mem _ hn)
     have hy := fun y => and_congr (objectHolds_withRoles i P htop hbot hr x y) (ih ha y)
-    exact and_congr (atLeast_congrR hy) (not_congr (atLeast_congrR hy))
+    exact and_congr (atLeast_congr' hy) (not_congr (atLeast_congr' hy))
 
 private theorem pairwise_iffR {α : Type} {Q R : α → α → Prop} :
     ∀ {xs : List α}, (∀ a ∈ xs, ∀ b ∈ xs, Q a b ↔ R a b) → (xs.Pairwise Q ↔ xs.Pairwise R)

@@ -28,6 +28,7 @@ open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.FunctionalSyntax
 open Sabrina.OWL2.SWRL
 open Sabrina.OWL2.IncrementalRL
+open Sabrina.Parallel (mapIndependent)
 
 /-! ## 1. Linear-Time Axiom Deduplication with Proven Coverage -/
 

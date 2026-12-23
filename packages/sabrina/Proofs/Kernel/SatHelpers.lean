@@ -59,19 +59,6 @@ theorem forIn_array_inv {α β : Type} {xs : Array α} {init : β} {f : α → �
 
 /-! ### 2. Small `Array` / `HashMap` / `HashSet` helpers -/
 
-theorem mem_getD_modify_push {α : Type} (arr : Array (Array α)) (k s : Nat) (v u : α) :
-    u ∈ ((arr.modify k (·.push v)).getD s #[]).toList ↔
-      u ∈ (arr.getD s #[]).toList ∨ (k = s ∧ u = v ∧ s < arr.size) := by
-  by_cases hs : s < arr.size
-  · have hs' : s < (arr.modify k (·.push v)).size := by simpa using hs
-    simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hs',
-      Array.getElem?_eq_getElem hs, Option.getD_some, Array.getElem_modify]
-    by_cases hks : k = s
-    · subst hks
-      simp [Array.toList_push, hs]
-    · simp [hks]
-  · simp [Array.getD_eq_getD_getElem?, hs]
-
 theorem mem_of_contains_array {α : Type} [BEq α] [LawfulBEq α] {xs : Array α} {a : α}
     (h : xs.contains a = true) : a ∈ xs.toList := by
   simpa using (Array.contains_iff_mem.mp h)

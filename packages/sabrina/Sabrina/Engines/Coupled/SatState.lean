@@ -90,13 +90,6 @@ def SatState.findRoot (s : SatState) (u : Nat) : Nat := Id.run do
 private instance : Inhabited LocalEdge :=
   ⟨{ role := 0, filler := 0, target := .localNode 0 }⟩
 
-def satHasPosNomArr (c : CoreTBox p) (ll : Array Nat) : Bool :=
-  ll.any fun j =>
-    decide (j < c.table.concepts.size) &&
-    match c.concept j with
-    | .nom _ true => true
-    | _ => false
-
 def SatState.empty : SatState := {
   rep := #[], labels := #[], labelList := #[], out := {}, inn := {},
   loops := #[], transferred := #[], nextGroup := {}, hasNom := #[],
@@ -816,7 +809,7 @@ def tryInlineSubGraph (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
   let rootLab := subG.labels.getD 0 {}
   if !rootLab.contains filler then return none
   let rootLL := subG.labelList.getD 0 #[]
-  if satHasPosNomArr c rootLL then return none
+  if hasPosNomList c rootLL then return none
   if edgeHasCharClash sctx role false then return none
   let t := c.table
   let sup := sctx.ix.superRoles.getD role #[]
@@ -1780,7 +1773,7 @@ def SatState.toLocalGraph (s : SatState) : LocalGraph :=
     edge count that at-most restrictions are checked against. -/
 def dedupNomEdges (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : LocalGraph) : LocalGraph :=
   let isNomTarget : LocalTarget → Bool
-    | .localNode u => satHasPosNomArr c (g.labelList.getD u #[])
+    | .localNode u => hasPosNomList c (g.labelList.getD u #[])
     | .satNode v => sctx.ctx.stHasNom.getD v false
   { g with out := g.out.map fun es => Id.run do
       let mut kept : Array LocalEdge := #[]
@@ -1845,7 +1838,7 @@ def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : CoupledSearchCtx
   let t := c.table
   for u in [0:m] do
     let ll := labelList[u]!
-    if !satHasPosNomArr c ll then continue
+    if !hasPosNomList c ll then continue
     for j in ll do
       if let .atom (.nom _ true) := t.nodes.getD j .top then
         if let some r := sctx.st.nodeOf[j]? then

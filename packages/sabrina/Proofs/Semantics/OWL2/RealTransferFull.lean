@@ -11,21 +11,7 @@ namespace Sabrina.OWL2.RealTransferFull
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
-
-private theorem rat_lt_trans {a b c : Rat} (hab : a < b) (hbc : b < c) : a < c :=
-  Rat.not_le.mp (fun h => Rat.not_le.mpr hab (Rat.le_trans (Rat.le_of_lt hbc) h))
-
-private theorem rat_le_lt_trans {a b c : Rat} (hab : a ≤ b) (hbc : b < c) : a < c :=
-  Rat.not_le.mp (fun h => Rat.not_le.mpr hbc (Rat.le_trans h hab))
-
-private theorem mid_between {a b : Rat} (h : a < b) : a < mid a b ∧ mid a b < b := by
-  have two : (2 : Rat) = 1 + 1 := by apply Rat.ext <;> simp [Rat.add_def]
-  constructor
-  · rw [mid, Rat.lt_div_iff (by decide : (0 : Rat) < 2), two, Rat.mul_add, Rat.mul_one]
-    exact Rat.add_lt_add_left.mpr h
-  · rw [mid, Rat.div_lt_iff (by decide : (0 : Rat) < 2), two, Rat.mul_add, Rat.mul_one]
-    exact Rat.add_lt_add_right.mpr h
-
+open Sabrina.OWL2.Datatypes.IrrationalCut (mid_between le_lt_trans lt_trans)
 private theorem incSeq_lt_upper {a b : Rat} (h : a < b) (n : Nat) : incSeq a b n < b := by
   induction n with
   | zero => exact h
@@ -84,7 +70,7 @@ theorem cutSeq_between {a b : Rat} (h : a < b) :
       exact (hf n).2 ((f n).downward (incSeq_lt_upper h (n + 1)) hb)
 
 /-- Smallest endpoint in `qs` strictly above `q` (or `q + 1` if none). -/
-private theorem nextEndpoint (q : Rat) (qs : List Rat) :
+theorem nextEndpoint (q : Rat) (qs : List Rat) :
     ∃ u, q < u ∧ ∀ b ∈ qs, q < b → u ≤ b := by
   induction qs with
   | nil =>
@@ -143,7 +129,7 @@ theorem cutSeq_of_rat (q : Rat) (qs : List Rat) :
       exact False.elim (Rat.not_le.mpr ((f n).separated hlb hhi) huc)
 
 /-- Every `IrrationalCut` is bracketed by rationals `a < b` with no element of `qs` in `(a, b)`. -/
-private theorem cutBracket (c : IrrationalCut) (qs : List Rat) :
+theorem cutBracket (c : IrrationalCut) (qs : List Rat) :
     ∃ a b, c.lower a ∧ ¬ c.lower b ∧
       ∀ q ∈ qs, (c.lower q → q ≤ a) ∧ (¬ c.lower q → b ≤ q) := by
   classical
@@ -354,7 +340,7 @@ private theorem exists_decimal_bracket {a b : Rat} (h : a < b) :
             Rat.add_comm ak, Rat.add_assoc, Rat.add_neg_cancel, Rat.add_zero]
       rw [← hba]
       exact Rat.add_lt_add_left.mpr hscale
-    exact rat_le_lt_trans h1 h2
+    exact le_lt_trans h1 h2
 
 /-- Every nonempty open rational interval `(a, b)` contains an injective sequence of proper
     decimals (`DecimalValue q ∧ q.den ≠ 1`). -/
@@ -386,7 +372,7 @@ theorem properDecSeq_between {a b : Rat} (h : a < b) :
     | succ j ih =>
       by_cases hEq : i = j
       · subst hEq; exact hstep i
-      · exact rat_lt_trans (hstep j) (ih (by omega))
+      · exact lt_trans (hstep j) (ih (by omega))
   refine ⟨f, ?_, ?_⟩
   · intro i j hEq
     by_cases hij : i < j
@@ -420,7 +406,7 @@ theorem properDecSeq_between {a b : Rat} (h : a < b) :
       have h10i : (1 : Int) < ((10 ^ (n + 1) : Nat) : Int) := by omega
       rw [Int.add_mul, Int.one_mul]
       omega
-    refine ⟨rat_lt_trans ha hlo, rat_lt_trans hhi hb, ⟨_, k + n + 1, rfl⟩, ?_⟩
+    refine ⟨lt_trans ha hlo, lt_trans hhi hb, ⟨_, k + n + 1, rfl⟩, ?_⟩
     have hden : (f n).den = 10 ^ (k + n + 1) /
         Nat.gcd (m * ((10 ^ (n + 1) : Nat) : Int) + 1).natAbs (10 ^ (k + n + 1)) := by
       simp [f, Rat.den_mkRat, Nat.gcd_comm]

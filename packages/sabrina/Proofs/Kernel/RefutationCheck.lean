@@ -67,7 +67,7 @@ private theorem addLabel_realizes {c : CoreTBox p} {i : Interpretation datatypeM
         exact hr.labelsLt u' s hs
   · rw [ite_eq_right hu]; exact hr
 
-private theorem mem_foldl_insert_set {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
+theorem mem_foldl_insert_set {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
     (l : List α) (init : Std.HashSet α) (x : α) :
     x ∈ l.foldl (fun s y => s.insert y) init ↔ x ∈ init ∨ x ∈ l := by
   induction l generalizing init with
@@ -419,7 +419,7 @@ private theorem allRange_sound {n : Nat} {f : Nat → Bool} (h : allRange n f = 
     ∀ k, k < n → f k = true :=
   fun k hk => allRangeAux_sound f n 0 h k (Nat.zero_le _) (by simpa using hk)
 
-private theorem array_all_sound {α : Type} {a : Array α} {f : α → Bool}
+theorem array_all_sound {α : Type} {a : Array α} {f : α → Bool}
     (h : a.all f = true) : ∀ x ∈ a.toList, f x = true := by
   intro x hx
   have h1 := Array.all_eq_true.mp h

@@ -1,4 +1,5 @@
 import Sabrina.Semantics.OWL2.ClassHierarchy
+import Sabrina.Logics.Parallel
 
 /-! # Parallel helpers and hierarchy assembly for certified classifiers
 
@@ -10,14 +11,7 @@ namespace Sabrina.OWL2.Classifiers
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Classification
-
-def spawnChunks_HierarchyBuild {α β : Type} (chunk : Nat) (f : α → β) :
-    Nat → List α → List (Task (List β))
-  | 0, xs => [Task.pure (xs.map f)]
-  | _ + 1, [] => []
-  | workers + 1, x :: xs =>
-    let (front, rest) := (x :: xs).splitAt chunk
-    Task.spawn (fun () => front.map f) :: spawnChunks_HierarchyBuild chunk f workers rest
+open Sabrina.Parallel (spawnChunks)
 
 /-- Dynamic work-stealing parallel map: splits `xs` into fine-grained batches (~64× `workers` tasks)
     so Lean's work-stealing thread pool balances uneven critical classes dynamically while avoiding
@@ -27,7 +21,7 @@ def mapParallel {α β : Type} (workers : Nat) (f : α → β) (xs : List α) (t
   else
     let targetTasks := min (workers * tpw) xs.length
     let chunk := max 1 ((xs.length + targetTasks - 1) / targetTasks)
-    (spawnChunks_HierarchyBuild chunk f targetTasks xs).flatMap Task.get
+    (spawnChunks chunk f targetTasks xs).flatMap Task.get
 
 /-- Evaluate `a ()` on its own task while evaluating `b ()`; semantically `(a (), b ())`.
     `@[noinline]` keeps the compiler from floating `b`'s work past `a`'s join. -/

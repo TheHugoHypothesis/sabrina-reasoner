@@ -99,7 +99,7 @@ theorem classHolds_withAnonymous_of_noAnon {dm : DatatypeMap} (i : Interpretatio
       (not_congr (exists_congr fun xs => and_congr Iff.rfl (and_congr Iff.rfl
         (forall_congr' fun y => imp_congr Iff.rfl (and_congr Iff.rfl (dataHolds_withAnonymous i assign y d))))))
 
-private theorem existsWitnessAxiom_holds_iff {dm : DatatypeMap} (i : Interpretation dm)
+theorem existsWitnessAxiom_holds_iff {dm : DatatypeMap} (i : Interpretation dm)
     (e : ClassExpr) :
     axiomHolds i (existsWitnessAxiom e) ↔ ∃ x, classHolds i x e := by
   simp only [existsWitnessAxiom, axiomHolds, classHolds, objectHolds, i.thingExt, i.topObjectExt,

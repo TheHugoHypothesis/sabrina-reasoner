@@ -23,7 +23,7 @@ open Sabrina.OWL2.Classification
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
-
+open Sabrina.Parallel (spawnChunks mapIndependent)
 def canHarvestStandardModel (p : Problem) : Bool :=
   !p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty) &&
   !p.allDataAtoms.any (fun
@@ -48,21 +48,6 @@ def proposeVerifiedModel (o : Ontology) : Option (SROIQDModel × Problem) :=
       | some (.model m) => if checkModel p m then some (m, p) else none
       | _ => none
     else none
-
-def spawnChunks_Runtime {α β : Type} (chunk : Nat) (f : α → β) :
-    Nat → List α → List (Task (List β))
-  | 0, xs => [Task.pure (xs.map f)]
-  | _ + 1, [] => []
-  | workers + 1, x :: xs =>
-    let (front, rest) := (x :: xs).splitAt chunk
-    Task.spawn (fun () => front.map f) :: spawnChunks_Runtime chunk f workers rest
-
-def mapIndependent {α β : Type} (workers : Nat) (f : α → β) (xs : List α) : List β :=
-  if workers ≤ 1 || xs.length ≤ 1 then xs.map f
-  else
-    let count := min workers xs.length
-    let chunk := (xs.length + count - 1) / count
-    (spawnChunks_Runtime chunk f count xs).flatMap Task.get
 
 def groupListChunks {α : Type} (chunkSize : Nat) (xs : List α) : List (List α) :=
   let arr := xs.toArray

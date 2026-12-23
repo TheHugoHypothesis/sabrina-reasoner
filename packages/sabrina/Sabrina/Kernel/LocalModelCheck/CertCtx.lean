@@ -179,13 +179,13 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
   let mut stPredSet : Std.HashSet Nat := {}
   let mut hasActive := false
   for v in [0:n] do
-    if !isActiveB st crit v then continue
+    if !isActive st crit v then continue
     hasActive := true
     let ll := st.labelList.getD v #[]
     if hasPosNomList c ll then stHasNom := stHasNom.set! v true
     let iso := (st.out.getD v #[]).isEmpty && (st.inn.getD v #[]).isEmpty && (st.loops.getD v {}).isEmpty
     if iso then stIsolated := stIsolated.set! v true
-    if (st.inn.getD v #[]).all (fun p => p.2 == v || !isActiveB st crit p.2) then
+    if (st.inn.getD v #[]).all (fun p => p.2 == v || !isActive st crit p.2) then
       stNoActiveInn := stNoActiveInn.set! v true
     if !rootOkB c ix st crit v then stPredSet := stPredSet.insert v
     let mut ts : Array (Nat × Nat) := #[]
@@ -212,7 +212,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
     if !cas.isEmpty then stChainAlls := stChainAlls.set! v cas
   let mut stNomCanOverride : Array Bool := Array.replicate n false
   for v in [0:n] do
-    if isActiveB st crit v && stHasNom.getD v false then
+    if isActive st crit v && stHasNom.getD v false then
       -- Check via bounded backward BFS along `stNomUsers` and active `st.inn` that the
       -- override closure of `v` is small (non-nominals are deactivated, nominals are cloned).
       let mut vis : Std.HashSet Nat := ({} : Std.HashSet Nat).insert v
@@ -227,13 +227,13 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
           break
         for u in stNomUsers.getD cur #[] do
           if !vis.contains u then
-            if !isActiveB st crit u then
+            if !isActive st crit u then
               ok := false; break
             vis := vis.insert u
             q := q.push u
         if !ok then break
         for (_, p) in st.inn.getD cur #[] do
-          if p != cur && isActiveB st crit p && !vis.contains p then
+          if p != cur && isActive st crit p && !vis.contains p then
             vis := vis.insert p
             q := q.push p
       if ok then
@@ -244,10 +244,10 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
   let mut critRootsByPair : Std.HashMap (Nat × Nat) (Array Nat) := {}
   if hasActive && auto?.isSome then
     for v in [0:n] do
-      if isActiveB st crit v || st.clashed.getD v false then continue
+      if isActive st crit v || st.clashed.getD v false then continue
       let touchesActive :=
-        (st.out.getD v #[]).any (fun e => isActiveB st crit e.target) ||
-        (st.inn.getD v #[]).any (fun p => isActiveB st crit p.2)
+        (st.out.getD v #[]).any (fun e => isActive st crit e.target) ||
+        (st.inn.getD v #[]).any (fun p => isActive st crit p.2)
       if !touchesActive then continue
       for j in st.labelList.getD v #[] do
         if let .all ρ' g := t.nodes.getD j .top then
@@ -260,7 +260,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
     let mut cArr : Array Nat := Array.range n
     let mut mems : Array (Array Nat) := Array.replicate n #[]
     for v in [0:n] do
-      if !isActiveB st crit v then continue
+      if !isActive st crit v then continue
       let r := canonNom c st crit v
       cArr := cArr.set! v r
       mems := mems.modify r (·.push v)
@@ -285,14 +285,14 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
       let activeAdj : Array (Array (Nat × Nat)) := Id.run do
         let mut adj : Array (Array (Nat × Nat)) := Array.replicate n #[]
         for u in [0:n] do
-          if !isActiveB st crit u || stCanonOf u != u then continue
+          if !isActive st crit u || stCanonOf u != u then continue
           let mut es : Array (Nat × Nat) := #[]
           for e in st.out.getD u #[] do
-            if isActiveB st crit e.target then
+            if isActive st crit e.target then
               es := es.push (e.role, stCanonOf e.target)
           for w in stNomMembers.getD u #[] do
             for (ρ_in, u') in st.inn.getD w #[] do
-              if isActiveB st crit u' then
+              if isActive st crit u' then
                 es := es.push (ix.inverse.getD ρ_in ρ_in, stCanonOf u')
           for a in st.loops.getD u {} do
             es := es.push (a, u)
@@ -301,13 +301,13 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
       let critAdj : Array (Array (Nat × Nat)) := Id.run do
         let mut adj : Array (Array (Nat × Nat)) := Array.replicate n #[]
         for v in [0:n] do
-          if isActiveB st crit v || st.clashed.getD v false then continue
+          if isActive st crit v || st.clashed.getD v false then continue
           let mut es : Array (Nat × Nat) := #[]
           for e in st.out.getD v #[] do
-            if isActiveB st crit e.target then
+            if isActive st crit e.target then
               es := es.push (e.role, stCanonOf e.target)
           for (ρ_in, u') in st.inn.getD v #[] do
-            if isActiveB st crit u' then
+            if isActive st crit u' then
               es := es.push (ix.inverse.getD ρ_in ρ_in, stCanonOf u')
           if !es.isEmpty then adj := adj.set! v es
         return adj
@@ -329,9 +329,9 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
         let mut out : Array Nat := #[]
         for j in nomIds do
           if let some v := st.nodeOf[j]? then
-            if isActiveB st crit v then
+            if isActive st crit v then
               let cv := stCanonOf v
-              if !seen.contains cv && isActiveB st crit cv then
+              if !seen.contains cv && isActive st crit cv then
                 seen := seen.insert cv
                 out := out.push cv
         return out
@@ -511,7 +511,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
       revStepMap := buildAutoRevStepMap auto
       let mut witQ : Array (Nat × Nat × Nat) := #[]
       for u in [0:n] do
-        if !isActiveB st crit u || stCanonOf u != u then continue
+        if !isActive st crit u || stCanonOf u != u then continue
         for f in st.labelList.getD u #[] do
           for q in accStatesForFiller.getD f #[] do
             if !(witnessedAt.getD (u, q) {}).contains f then
@@ -525,13 +525,13 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
         if rmap.isEmpty then continue
         for w in stNomMembers.getD u' #[] do
           for (a, u) in st.inn.getD w #[] do
-            if isActiveB st crit u && stCanonOf u == u then
+            if isActive st crit u && stCanonOf u == u then
               for q in rmap.getD a #[] do
                 if !(witnessedAt.getD (u, q) {}).contains f then
                   witnessedAt := witnessedAt.alter (u, q) fun o => some ((o.getD {}).insert f)
                   witQ := witQ.push (u, q, f)
         for e in st.out.getD u' #[] do
-          if isActiveB st crit e.target then
+          if isActive st crit e.target then
             let cu := stCanonOf e.target
             let a := ix.inverse.getD e.role e.role
             for q in rmap.getD a #[] do
@@ -558,7 +558,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
 @[inline] def allStCanonGraphSteps (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
     (ctx : LocalCertCtx) (u : Nat) (f : Nat → Nat → Bool) : Bool :=
   allHashSet (st.loops.getD u {}) (fun a => f a u) &&
-  (st.out.getD u #[]).all (fun e => !isActiveB st crit e.target || f e.role (ctx.stCanonArr.getD e.target e.target)) &&
+  (st.out.getD u #[]).all (fun e => !isActive st crit e.target || f e.role (ctx.stCanonArr.getD e.target e.target)) &&
   (ctx.stNomMembers.getD u #[]).all (fun w =>
     (st.inn.getD w #[]).all (fun p => f (ix.inverse.getD p.1 p.1) p.2))
 
@@ -569,7 +569,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
   (ctx.stNomMembers.getD u' #[]).all (fun w =>
     (st.inn.getD w #[]).all (fun p => f p.1 p.2)) &&
   (st.out.getD u' #[]).all (fun e =>
-    !isActiveB st crit e.target || f (ix.inverse.getD e.role e.role) (ctx.stCanonArr.getD e.target e.target))
+    !isActive st crit e.target || f (ix.inverse.getD e.role e.role) (ctx.stCanonArr.getD e.target e.target))
 
 /-- Zero-allocation binary search membership check for sorted `Array α` (used in `certLocalCertCtx`
     for `ctx.stChainAlls` and `ctx.visByNode`, avoiding multi-GB HashSet allocations). Soundness
@@ -675,7 +675,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
           ctx.stNomUsers.fold (init := {}) fun m r us =>
             if us.size > 16 then m.insert r (arrayContainsSet us) else m
         parAllRange4 n fun v =>
-          if !isActiveB st crit v then true
+          if !isActive st crit v then true
           else
             let ll := st.labelList.getD v #[]
             let nomSync := ctx.stHasNom.getD v false == hasPosNomList c ll
@@ -684,7 +684,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
             let innSync := (st.inn.getD v #[]).all fun p =>
               decide (p.2 < n) &&
               let lu := st.labels.getD p.2 {}
-              let luAct := isActiveB st crit p.2
+              let luAct := isActive st crit p.2
               let luLL := st.labelList.getD p.2 #[]
               (ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).all fun r =>
                 ctx.affSet.contains r ||
@@ -704,7 +704,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
                   | none => true
                 | _ => true) &&
               (!ctx.stNoActiveInn.getD v false ||
-                (st.inn.getD v #[]).all fun p => p.2 == v || !isActiveB st crit p.2)
+                (st.inn.getD v #[]).all fun p => p.2 == v || !isActive st crit p.2)
             let labelsSync := ll.all fun j =>
               match t.nodes.getD j .top with
               | .max m s d =>
@@ -723,7 +723,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
                     (!auto.nullable.getD q0 false || (st.labels.getD cv {}).contains g) &&
                     ((ctx.stIsolated.getD v false && !ctx.stHasNom.getD v false) ||
                      allStCanonGraphSteps ix st crit ctx cv fun a u' =>
-                       !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
+                       !(isActive st crit u' && ctx.stCanonArr.getD u' u' == u') ||
                        match (auto.step.getD q0 {})[a]? with
                        | some q' => vis.contains (u', q')
                        | none => true)
@@ -740,14 +740,14 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
             let g := pg.2
             allHashSet vis fun uq =>
               let (u, q) := uq
-              isActiveB st crit u &&
+              isActive st crit u &&
               ctx.stCanonArr.getD u u == u &&
               decide (pg.2 < ctx.visNodeStrideG) &&
               decide (q < ctx.visNodeStrideQ) &&
               checkArrMemSorted (· < ·) ctx.visByNode u (packVisNode ctx.visNodeStrideG ctx.visNodeStrideQ pg.1 pg.2 q) &&
               (!auto.nullable.getD q false || (st.labels.getD u {}).contains g) &&
               allStCanonGraphSteps ix st crit ctx u fun a u' =>
-                !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
+                !(isActive st crit u' && ctx.stCanonArr.getD u' u' == u') ||
                 match (auto.step.getD q {})[a]? with
                 | some q' => vis.contains (u', q')
                 | none => true
@@ -775,19 +775,19 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
             (auto.stepList.getD q #[]).all fun aq =>
               ((ctx.revStepMap.getD aq.2 {}).getD aq.1 #[]).contains q
           let witBaseOk := parAllRange4 n fun u =>
-            if !isActiveB st crit u || ctx.stCanonArr.getD u u != u then true
+            if !isActive st crit u || ctx.stCanonArr.getD u u != u then true
             else
               (st.labelList.getD u #[]).all fun f =>
                 (ctx.accStatesForFiller.getD f #[]).all fun q =>
                   (ctx.witnessedAt.getD (u, q) {}).contains f
           let witStepOk := parAllHashMap ctx.witnessedAt fun uq fs =>
             allStCanonRevGraphSteps ix st crit ctx uq.1 fun a u =>
-              !(isActiveB st crit u && ctx.stCanonArr.getD u u == u) ||
+              !(isActive st crit u && ctx.stCanonArr.getD u u == u) ||
               ((ctx.revStepMap.getD uq.2 {}).getD a #[]).all fun q =>
                 let dst := ctx.witnessedAt.getD (u, q) {}
                 allHashSet fs fun f => dst.contains f
           let witInitOk := parAllHashMap ctx.witnessedAt fun vq fs =>
-            !isActiveB st crit vq.1 ||
+            !isActive st crit vq.1 ||
             allHashSet fs fun f =>
               (ctx.initToChainAntesF.getD (vq.2, f) #[]).all (st.labels.getD vq.1 {}).contains
           reachOk && accMapOk && initMapOk && revStepOk && witBaseOk && witStepOk && witInitOk

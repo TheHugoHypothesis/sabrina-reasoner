@@ -168,7 +168,7 @@ def expandReflexive {p : Problem} {rank : Rank} {r : IRI} (hr : r ∈ p.chars.re
 def expandSelf {p : Problem} {rank : Rank} {r : OrientedRole} {x : b.Node}
     (hl : .self r true ∈ b.labels x) : BlockedTransition rank p b :=
   edgeStep r x x
-    (fun hw => role_in_closure (hw.labels x hl) (by simp [conceptRoles]))
+    (fun hw => role_in_closure (hw.labels x hl) (by simp [sroiqConceptRoles]))
     (fun _ _ _ he => he.labels _ _ hl)
 
 instance {r : OrientedRole} {x y : b.Node} : Decidable (b.Edge r x y) := by

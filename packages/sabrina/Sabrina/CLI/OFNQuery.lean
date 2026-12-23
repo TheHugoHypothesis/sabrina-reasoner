@@ -8,6 +8,7 @@ import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 import Proofs.CLI.Routes
 import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.LocalOps
 import Proofs.Services.ABox.MaterializeSound
+import Sabrina.CLI.Common
 
 /-! CLI JSON wire interface (`sabrina-ofn-query-v1`) accepting W3C OWL 2
     Functional-Style Syntax (`.ofn`) documents, optional multi-document
@@ -25,6 +26,8 @@ namespace Sabrina.CLI.OFNQuery
 open Lean Sabrina.OWL2 Sabrina.OWL2.FunctionalSyntax Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes Sabrina.OWL2.Profile Sabrina.OWL2.EL
 open Sabrina.ALC (InclusionVerdict roleClosure)
+open Sabrina.CLI.Common (encodeFloatVal encodeValue checkRoleRestrictions)
+open Sabrina.OWL2.Classifiers (problemUsesOwlReal)
 
 def requestFormat     := "sabrina-ofn-query-v1"
 
@@ -35,28 +38,6 @@ def realizeFormat     := "sabrina-realize-v1"
 def materializeFormat := "sabrina-materialize-v1"
 
 def explainFormat     := "sabrina-explain-v1"
-
-private def encodeFloatVal : FloatVal → Json
-  | .negInf => toJson "-INF"
-  | .posInf => toJson "INF"
-  | .nan => toJson "NaN"
-  | .negZero => toJson "-0.0"
-  | .posZero => toJson "0.0"
-  | .finite q => toJson s!"{q.num}/{q.den}"
-
-private def encodeValue : Value → Json
-  | .boolean b => toJson [toJson "boolean", toJson b]
-  | .number q => toJson [toJson "number", toJson s!"{q.num}/{q.den}"]
-  | .irrational q => toJson [toJson "irrational-witness", toJson s!"{q.num}/{q.den}"]
-  | .float fv => toJson [toJson "float", encodeFloatVal fv]
-  | .double fv => toJson [toJson "double", encodeFloatVal fv]
-  | .plainLiteral s "" => toJson [toJson "string", toJson s]
-  | .plainLiteral s lang => toJson [toJson "plain-literal", toJson s, toJson lang]
-  | .anyURI s => toJson [toJson "anyURI", toJson s]
-  | .hexBinary bs => toJson [toJson "hexBinary", toJson (bs.map fun b => toJson b.toNat)]
-  | .base64Binary bs => toJson [toJson "base64Binary", toJson (bs.map fun b => toJson b.toNat)]
-  | .dateTime dt => toJson [toJson "dateTime", toJson s!"{dt.epochSeconds.num}/{dt.epochSeconds.den}", toJson dt.hasTimezone, toJson dt.timezoneOffset]
-  | .xmlLiteral s => toJson [toJson "xmlLiteral", toJson s]
 
 private def encodeEvidence (limits : Limits) : Evidence → Json
   | .model m =>
@@ -75,16 +56,6 @@ private def encodeEvidence (limits : Limits) : Evidence → Json
   | .refutation depth succFirst =>
     Json.mkObj [("kind", toJson "refutation"), ("basis", toJson "sroiqd-tableau-v1"),
       ("depth", toJson depth), ("successors_first", toJson succFirst), ("world_limit", toJson limits.worlds)]
-
-private def checkRoleRestrictions (p : Problem) : Option String := Id.run do
-  let closed := roleClosure p.rules
-  for r in p.simpleRoles do
-    if let some src := RoleChains.SimpleRoles.firstComposite closed p.chains r then
-      let orient := if src.2 then "inverse of " else ""
-      return some s!"non-simple role {r.1} used where a simple role is required; composite subrole: {orient}{src.1}"
-  if !RoleChains.checkInferredRank p.rules p.chains then
-    return some "no validated rank for this role hierarchy"
-  return none
 
 private def parseImportsObj (j : Json) : Except String (List (IRI × String)) := do
   let obj ← j.getObj?
@@ -284,15 +255,10 @@ private def ruleFields (c : ResolvedOFNClosure) : List (String × Json) :=
     only chooses speed: the bounded search scales poorly, the engines decide large inputs fast. -/
 private def enginesFirstAxioms : Nat := 64
 
-private def usesReal (p : Problem) : Bool :=
-  p.allDataAtoms.any fun
-    | .datatype t | .restriction t _ => t == owlReal
-    | _ => false
-
 /-- What the data of `ps` needs: the name of the dedicated exact reduction, if any, and whether
     it must go before every other engine. -/
 private def exactReduction (ps : List Problem) : Option String × Bool :=
-  let hasReal := ps.any usesReal
+  let hasReal := ps.any problemUsesOwlReal
   let builtIn := ps.any fun p =>
     p.allDataProps.any fun dp => dp == topDataProperty || dp == bottomDataProperty
   let basis? :=

@@ -125,7 +125,7 @@ private def labsCompat (sctx : CoupledSearchCtx) (lab1 : Std.HashSet Nat) (ll2 :
     | none => false
 
 /-- Flatten disjunction leaves up to a small fuel for greedy 1-pass closure. -/
-private def pmFlattenDisj (t : Table) : Nat → Nat → Array Nat
+def pmFlattenDisj (t : Table) : Nat → Nat → Array Nat
   | 0, j => #[j]
   | fuel + 1, j =>
     match t.nodes.getD j .top with

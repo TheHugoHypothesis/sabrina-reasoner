@@ -148,9 +148,6 @@ def parAnd2 (large : Bool) (a b : Unit → Bool) : Bool :=
 def arrayContainsSet {α : Type} [BEq α] [Hashable α] (a : Array α) : Std.HashSet α :=
   a.foldl (fun s e => s.insert e) {}
 
-def isActiveB (st : State) (crit : Array Bool) (v : Nat) : Bool :=
-  decide (v < st.rep.size) && !crit.getD v false && !st.clashed.getD v false
-
 def hasPosNomList (c : CoreTBox p) (ll : Array Nat) : Bool :=
   ll.any fun j =>
     decide (j < c.table.concepts.size) &&

@@ -40,6 +40,7 @@ import Proofs.Calculi.Tableau.SROIQD.Termination.FiniteLeaves
 import Proofs.Calculi.Tableau.SROIQD.Termination.ForestFold
 import Proofs.Calculi.Tableau.SROIQD.Termination.ForestUnraveling
 import Proofs.Calculi.Tableau.SROIQD.Termination.HierarchyRank
+import Proofs.Calculi.Tableau.SROIQD.Termination.LexMeasure
 import Proofs.Calculi.Tableau.SROIQD.Termination.OWLHierarchy
 import Proofs.Calculi.Tableau.SROIQD.Termination.OWLUniversal
 import Proofs.Calculi.Tableau.SROIQD.Termination.ObjectHierarchyBoundary
@@ -136,6 +137,7 @@ import Proofs.Logics.Graded.Branch
 import Proofs.Logics.Graded.Model
 import Proofs.Logics.Graded.Search
 import Proofs.Logics.Graded.Semantics
+import Proofs.Logics.Parallel
 import Proofs.Logics.RoleChains.Model
 import Proofs.Logics.RoleChains.PathRegex
 import Proofs.Logics.RoleChains.RankedCompiler
@@ -248,5 +250,4 @@ import Proofs.Strategy.Pipeline.RealSemantics
 import Proofs.Strategy.Pipeline.RealizeSound
 import Proofs.Strategy.Pipeline.Reference
 import Proofs.Strategy.Pipeline.Runtime
-
 /-! Every proof module, so that the default build checks all of them (`scripts/check_layers.py`). -/

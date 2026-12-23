@@ -100,14 +100,6 @@ private theorem strictSorted_nodup {xs : Array Nat} {bound : Nat}
   simp only [Nat.sub_self, List.drop_zero] at h0
   exact h0
 
-private theorem array_contains_iff' {α : Type} [BEq α] [LawfulBEq α] {xs : Array α} {a : α} :
-    xs.contains a = true ↔ a ∈ xs.toList := by
-  rw [Array.contains_iff_mem, Array.mem_def]
-
-theorem array_all_iff' {α : Type} {xs : Array α} {p : α → Bool} :
-    xs.all p = true ↔ ∀ x ∈ xs.toList, p x = true := by
-  rw [← Array.all_toList, List.all_eq_true]
-
 private theorem mem_toList_of_getD {m : Std.HashMap IRI (Array Nat)} {r : IRI} {y : Nat}
     (hy : (m.getD r #[]).contains y = true) :
     ∃ ys, (r, ys) ∈ m.toList ∧ y ∈ ys.toList := by
@@ -118,7 +110,7 @@ private theorem mem_toList_of_getD {m : Std.HashMap IRI (Array Nat)} {r : IRI} {
   | some ys =>
     have hget : m.getD r #[] = ys := by simp [Std.HashMap.getD_eq_getD_getElem?, hm]
     rw [hget] at hy
-    exact ⟨ys, Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hm, array_contains_iff'.mp hy⟩
+    exact ⟨ys, Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hm, array_contains_iff.mp hy⟩
 
 theorem adjConsistent_in_iff {m : CBCanonicalModel} {w : Nat}
     (hadj : checkAdjConsistent m w = true) (r : IRI) {x y : Nat}
@@ -133,13 +125,13 @@ theorem adjConsistent_in_iff {m : CBCanonicalModel} {w : Nat}
     have hnx := hnodes x hx
     have hpair := List.all_eq_true.mp hnx.2 (r, ys) hmem
     have hback := (Bool.and_eq_true _ _).mp hpair
-    exact array_contains_iff'.mpr (binSearchContains_mem (array_all_iff'.mp hback.2 y hyin))
+    exact array_contains_iff.mpr (binSearchContains_mem (array_all_iff.mp hback.2 y hyin))
   · intro hout
     obtain ⟨ys, hmem, hxin⟩ := mem_toList_of_getD hout
     have hny := hnodes y hy
     have hpair := List.all_eq_true.mp hny.1.2 (r, ys) hmem
     have hback := (Bool.and_eq_true _ _).mp hpair
-    exact array_contains_iff'.mpr (binSearchContains_mem (array_all_iff'.mp hback.2 x hxin))
+    exact array_contains_iff.mpr (binSearchContains_mem (array_all_iff.mp hback.2 x hxin))
 
 theorem adjConsistent_out_sorted {m : CBCanonicalModel} {w : Nat}
     (hadj : checkAdjConsistent m w = true) (r : IRI) {x : Nat} (hx : x < m.numNodes) :
@@ -255,7 +247,7 @@ theorem neighbors?_spec {dm : DatatypeMap} {m : CBCanonicalModel} {w : Nat}
         simp only [hnt, hnb, Bool.false_eq_true, ↓reduceIte]
         refine ⟨adjConsistent_out_sorted hadj p x.isLt, fun y => ?_⟩
         simp only [objectHolds, CBCanonicalModel.toInterpretation, CBCanonicalModel.hasNamedEdge,
-          hnt, hnb, Bool.false_eq_true, ↓reduceIte, array_contains_iff']
+          hnt, hnb, Bool.false_eq_true, ↓reduceIte, array_contains_iff]
   | inverse p =>
     unfold CBCanonicalModel.neighbors?
     by_cases ht : p = topObjectProperty
@@ -271,7 +263,7 @@ theorem neighbors?_spec {dm : DatatypeMap} {m : CBCanonicalModel} {w : Nat}
         refine ⟨adjConsistent_in_sorted hadj p x.isLt, fun y => ?_⟩
         simp only [objectHolds, CBCanonicalModel.toInterpretation, CBCanonicalModel.hasNamedEdge,
           hnt, hnb, Bool.false_eq_true, ↓reduceIte]
-        rw [← adjConsistent_in_iff hadj p x.isLt y.isLt, array_contains_iff']
+        rw [← adjConsistent_in_iff hadj p x.isLt y.isLt, array_contains_iff]
 
 /-! ### 3. Soundness Proofs for `evalClassExpr` -/
 

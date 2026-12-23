@@ -6,6 +6,7 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Classification
 open Sabrina.OWL2.ParallelEL
+open Sabrina.Parallel (mapIndependent)
 
 mutual
   private def planRightZeroExpr (idx : ModuleExtraction.LocalityIndex) (fs : ModuleExtraction.ModuleSig) :
@@ -416,14 +417,14 @@ def repairCBCanonicalModel (o : Ontology)
         clsNodes := clsNodes.alter c (fun o => some ((o.getD #[]).push u))
       let mut om : Std.HashMap IRI (Array Nat) := {}
       for (r, ys) in (oaS[u]!).toList do
-        let ds := dedupSortNat ys
+        let ds := dedupSortNatU ys
         if !ds.isEmpty then
           om := om.insert r ds
           roleOutNodes := roleOutNodes.alter r (fun o => some ((o.getD #[]).push u))
       oaS := oaS.set! u om
       let mut im : Std.HashMap IRI (Array Nat) := {}
       for (r, ys) in (iaS[u]!).toList do
-        let ds := dedupSortNat ys
+        let ds := dedupSortNatU ys
         if !ds.isEmpty then
           im := im.insert r ds
           roleInNodes := roleInNodes.alter r (fun o => some ((o.getD #[]).push u))
@@ -507,8 +508,8 @@ def repairCBCanonicalModel (o : Ontology)
         for u in [0:curNum] do
           if (nodeClasses[u]!).contains a then
             let nbrs : Array Nat := match r with
-              | .named p => dedupSortNat ((outAdj[u]!).getD p #[])
-              | .inverse p => dedupSortNat ((inAdj[u]!).getD p #[])
+              | .named p => dedupSortNatU ((outAdj[u]!).getD p #[])
+              | .inverse p => dedupSortNatU ((inAdj[u]!).getD p #[])
             let hits := nbrs.filter fun y => (nodeClasses[y]!).contains c
             let mut cnt := hits.size
             if cnt < n then
@@ -750,7 +751,7 @@ def harvestVerifiedCBModel (o : Ontology) (idx : ModuleExtraction.LocalityIndex)
     List (IRI × List IRI) :=
   if m.numNodes == 0 || !checkAdjConsistent m numWorkers then []
   else
-    let axOk := (mapListPar numWorkers (checkCBAxiom m) o).toArray
+    let axOk := (mapIndependent numWorkers (checkCBAxiom m) o).toArray
     if axOk.all id then
       -- Every axiom of `o` holds on `m`: verify full model via `checkCBCanonicalModel`
       if checkCBCanonicalModel o m numWorkers then

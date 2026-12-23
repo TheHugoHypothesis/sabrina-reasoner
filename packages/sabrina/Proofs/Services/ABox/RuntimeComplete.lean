@@ -16,6 +16,7 @@ open Sabrina.OWL2.Profile
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Classifiers
 open Sabrina.OWL2.Classification
+open Sabrina.Parallel (mapIndependent_eq)
 
 /-! ## 1. Refutation by checked models -/
 
@@ -187,7 +188,7 @@ theorem subPropWitnessSupers_complete {o : Ontology} {idx : LocalityIndex} {tctx
   dsimp only at hget
   rcases foldl_insert_getElem? _ _ r S hget with h | hmem
   · simp at h
-  rw [Classifiers.mapIndependent_eq] at hmem
+  rw [mapIndependent_eq] at hmem
   obtain ⟨part, hp, hmemP⟩ := List.mem_flatMap.mp hmem
   obtain ⟨ch, hch, rfl⟩ := List.mem_map.mp hp
   have hchSub : ∀ a ∈ ch, a ∈ props := fun a ha => hmiss a (chunksOf_sub 8 missing ch hch a ha)

@@ -6,6 +6,7 @@ import Sabrina.Calculi.Saturation.ELNormalizeSound
 import Sabrina.Frontend.Preprocess.RealUnfold
 import Proofs.Services.Explain.Justification
 import Proofs.Procedures.Classification.FastConsistencySound
+import Proofs.Strategy.Pipeline.FallbackSound
 
 /-! # The runtime explainers under the official semantics
 
@@ -23,15 +24,7 @@ open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.Classification
 open Sabrina.OWL2.Materialize
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery (negateQueryBranches_realFree)
-
-theorem realFree_of_subset {o x : Ontology} (ho : o.realFree = true) (hx : ∀ a ∈ x, a ∈ o) :
-    x.realFree = true :=
-  List.all_eq_true.mpr fun a ha => List.all_eq_true.mp ho a (hx a ha)
-
-theorem realFreeUnfolded_of_realFree {o : Ontology} (ho : o.realFree = true) :
-    o.realFreeUnfolded = true := by
-  simp [Ontology.realFreeUnfolded, ho]
-
+open Sabrina.OWL2.Classifiers (realFreeUnfolded_of_realFree realFree_of_subset)
 /-- `fastConsistencyCheck` is exact on every sub-ontology of a real-free ontology. -/
 theorem fastConsistencyCheck_sound_sub {o x : Ontology} (ho : o.realFree = true)
     (hx : ∀ a ∈ x, a ∈ o) {b : Bool} (h : fastConsistencyCheck x = some b) :

@@ -540,8 +540,8 @@ theorem intPartitionEmptyCore_sound {pos neg : List DataRange}
             b.contains q.num :=
           (mem_foldSubtractBounds_iff _ _ _).mpr ⟨⟨_, List.mem_singleton_self _, hbase⟩, hnegB⟩
         obtain ⟨b, hbMem, hbCon⟩ := hexB
-        have hpt : intBoundsHasPoint b = true := by
-          unfold intBoundsHasPoint
+        have hpt : isNonEmptyBounds b = true := by
+          unfold isNonEmptyBounds
           rcases b with ⟨lo, hi⟩
           cases lo <;> cases hi <;> try rfl
           simp only [IntegerBounds.contains, Option.elim_some] at hbCon
@@ -1063,11 +1063,11 @@ attribute [local instance] instHashableDataRange
 private theorem eraseDupsFast_go_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
     (as : List α) (seen : Std.HashSet α) (bs : List α)
     (hseen : ∀ x, seen.contains x = bs.any (· == x)) :
-    eraseDupsFast.go as seen bs = List.eraseDupsBy.loop (· == ·) as bs := by
+    eraseDupsHash.go as seen bs = List.eraseDupsBy.loop (· == ·) as bs := by
   induction as generalizing seen bs with
-  | nil => simp [eraseDupsFast.go, List.eraseDupsBy.loop]
+  | nil => simp [eraseDupsHash.go, List.eraseDupsBy.loop]
   | cons a rest ih =>
-    simp only [eraseDupsFast.go, List.eraseDupsBy.loop]
+    simp only [eraseDupsHash.go, List.eraseDupsBy.loop]
     have hany : (bs.any fun b => a == b) = bs.any (· == a) := by
       congr 1; funext b
       by_cases h : a = b
@@ -1083,7 +1083,7 @@ private theorem eraseDupsFast_go_eq {α : Type} [BEq α] [LawfulBEq α] [Hashabl
       exact ih seen bs hseen
 
 private theorem eraseDupsFast_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α] (as : List α) :
-    eraseDupsFast as = as.eraseDups :=
+    eraseDupsHash as = as.eraseDups :=
   eraseDupsFast_go_eq as {} [] (fun _ => by simp)
 
 private theorem allDataPropsFast_eq (p : Problem) : allDataPropsFast p = p.allDataProps :=
@@ -1236,19 +1236,6 @@ private theorem buildLitIdxMap_getD_eq (xs : List Value) (v : Value) :
   · simp
   · rename_i hnm; simp [idxOfList_of_not_mem hnm]
 
-private theorem mem_foldl_insert_hs {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
-    (vs : List α) (s : Std.HashSet α) (x : α) :
-    (vs.foldl (fun acc v => acc.insert v) s).contains x = (s.contains x || vs.contains x) := by
-  induction vs generalizing s with
-  | nil => simp
-  | cons a rest ih =>
-    simp only [List.foldl_cons, ih, Std.HashSet.contains_insert, List.contains_cons]
-    by_cases h : a = x
-    · subst h; simp
-    · have h1 : (a == x) = false := beq_false_of_ne h
-      have h2 : (x == a) = false := beq_false_of_ne (Ne.symm h)
-      simp [h1, h2]
-
 private theorem compileWiderDR_eq (d : DataRange) (v : Value) :
     compileWiderDR d v = evalWiderDataRange d v := by
   induction d with
@@ -1268,7 +1255,7 @@ private theorem compileWiderDR_eq (d : DataRange) (v : Value) :
     simp only [compileWiderDR, evalWiderDataRange, evalWiderAtom]
     cases decodeLiteralsList ls with
     | none => rfl
-    | some vs => simpa using mem_foldl_insert_hs vs {} v
+    | some vs => simpa using mem_foldl_insert_hashSet vs {} v
 
 private theorem litIntervalsGo_eq (f g : Value → Bool) (hfg : ∀ v, f v = g v)
     (idx : Nat) (xs : List Value) :

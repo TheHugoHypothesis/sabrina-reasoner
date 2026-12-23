@@ -13,14 +13,15 @@ open Sabrina.OWL2.ModuleExtraction
 open Sabrina.OWL2.Classification
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Normalize
+open Sabrina.Parallel (mapIndependent_eq)
 
 /-! ## 1. Named subsumption -/
 
-private theorem realFree_of_subset {o x : Ontology} (ho : o.realFree = true) (hx : ∀ a ∈ x, a ∈ o) :
+theorem realFree_of_subset {o x : Ontology} (ho : o.realFree = true) (hx : ∀ a ∈ x, a ∈ o) :
     x.realFree = true :=
   List.all_eq_true.mpr fun a ha => List.all_eq_true.mp ho a (hx a ha)
 
-private theorem realFreeUnfolded_of_realFree {o : Ontology} (ho : o.realFree = true) :
+theorem realFreeUnfolded_of_realFree {o : Ontology} (ho : o.realFree = true) :
     o.realFreeUnfolded = true := by
   simp [Ontology.realFreeUnfolded, ho]
 

@@ -36,6 +36,7 @@ open Sabrina.OWL2.WellFormed
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.RoleHierarchy.Unified
 open Sabrina.OWL2.SROIQD.Termination.WiderData
+open Sabrina.OWL2.SROIQD.Termination.ExactQuery (isNamedIndividual)
 
 /-! ### 1. W3C §11.2 `owl:topDataProperty` Restriction -/
 
@@ -52,10 +53,6 @@ def checkTopDataPropertyAxiom : Axiom → Bool
 
 /-! ### 2. W3C §11.2 Anonymous Individual Restrictions -/
 
-def isNamedInd : Individual → Bool
-  | .named _ => true
-  | .anonymous _ _ => false
-
 /-- Check that a class expression contains no anonymous individuals in
 `ObjectOneOf` or `ObjectHasValue` (W3C OWL 2 §11.2). -/
 def checkNoForbiddenAnonClass : ClassExpr → Bool
@@ -64,8 +61,8 @@ def checkNoForbiddenAnonClass : ClassExpr → Bool
   | .complement c | .objectSome _ c | .objectAll _ c
   | .objectMin _ _ c | .objectMax _ _ c | .objectExact _ _ c => checkNoForbiddenAnonClass c
   | .intersection a b | .union a b => checkNoForbiddenAnonClass a && checkNoForbiddenAnonClass b
-  | .oneOf inds => inds.all isNamedInd
-  | .objectValue _ a => isNamedInd a
+  | .oneOf inds => inds.all isNamedIndividual
+  | .objectValue _ a => isNamedIndividual a
 
 /-- Check that an axiom obeys the W3C §11.2 prohibition on anonymous individuals
 in `SameIndividual`, `DifferentIndividuals`, negative assertions, `ObjectOneOf`,
@@ -76,10 +73,10 @@ def checkNoForbiddenAnonAxiom : Axiom → Bool
     cs.all checkNoForbiddenAnonClass
   | .objectPropertyDomain _ c | .objectPropertyRange _ c
   | .dataPropertyDomain _ c | .hasKey c _ _ => checkNoForbiddenAnonClass c
-  | .sameIndividuals inds | .differentIndividuals inds => inds.all isNamedInd
+  | .sameIndividuals inds | .differentIndividuals inds => inds.all isNamedIndividual
   | .classAssertion c _ => checkNoForbiddenAnonClass c
-  | .negativeObjectAssertion _ a b => isNamedInd a && isNamedInd b
-  | .negativeDataAssertion _ a _ => isNamedInd a
+  | .negativeObjectAssertion _ a b => isNamedIndividual a && isNamedIndividual b
+  | .negativeDataAssertion _ a _ => isNamedIndividual a
   | _ => true
 
 private abbrev AnonId := String × String

@@ -136,33 +136,6 @@ def coupledCoreSeeds (p : Problem) (namedClasses : List IRI) (abox : ABoxSeeds) 
     collectMaxDuals q.sub ++ collectMaxDuals q.sup ++
     collectDataAnteDuals q.sub)
 
-def coupledBuildSigSet (namedClasses : List IRI) : Std.HashSet IRI :=
-  namedClasses.foldl (fun s c => s.insert c) {}
-
-def coupledClassStatusAt (c : CoreTBox p) (res : Result) (a : IRI) :
-    Option (Nat × Nat × Bool × Bool) :=
-  match c.table.lookup (.lit a true) with
-  | none => none
-  | some idx =>
-    match res.state.nodeOf[idx]? with
-    | none => none
-    | some v =>
-      if v < res.state.rep.size then
-        some (idx, v, res.state.clashed.getD v false, res.critical.getD v false)
-      else none
-
-/-- Saturation decides the class: it is unsatisfiable, or its node is not critical. -/
-def coupledDecided (c : CoreTBox p) (res : Result) (a : IRI) : Bool :=
-  match coupledClassStatusAt c res a with
-  | some (_, _, clashed, crit) => clashed || !crit
-  | none => false
-
-/-- Saturation clashed the node of the class. -/
-def coupledClashed (c : CoreTBox p) (res : Result) (a : IRI) : Bool :=
-  match coupledClassStatusAt c res a with
-  | some (_, _, clashed, _) => clashed
-  | none => false
-
 /-- Is the node of some ABox individual critical (or missing) after saturation? -/
 def hasCriticalABox (c : CoreTBox p) (res : Result) (abox : ABoxSeeds) : Bool :=
   !abox.individuals.isEmpty && abox.individuals.any fun ind =>
@@ -276,7 +249,7 @@ def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (sig : Std.HashSet IRI) (a : IRI) : CoupledClassCert → Bool
   | .clashedSat =>
-    match coupledClassStatusAt c res a with
+    match classStatusAt c res a with
     | some (_, _, clashed, _) => clashed
     | none => false
   | .nonCritSat idx subs =>
@@ -1276,17 +1249,17 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
   else if !certifyCoreProblem core then
     none
   else
-    let sig := coupledBuildSigSet namedClasses
+    let sig := buildSignatureSet namedClasses
     let ix := core.index
     -- Fast path: if all classes are already clashed or non-critical in saturation,
     -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
-    let allSatDecided := namedClasses.all (coupledDecided core res)
+    let allSatDecided := namedClasses.all (classDecided core res)
     let hasCritABox := hasCriticalABox core res abox
     if allSatDecided then
       if !hasCritABox && certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res then
-        let isUnsat := coupledClashed core res
+        let isUnsat := satClashed core res
         let subsOf := fun a =>
-          match coupledClassStatusAt core res a with
+          match classStatusAt core res a with
           | some (idx, _, _, _) => subsumers core res sig idx
           | none => #[]
         some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
@@ -1369,20 +1342,20 @@ def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI) (numWo
   else if !(Observability.timed "coupled.certify_core" fun _ => certifyCoreProblem core) then
     none
   else
-    let sig := coupledBuildSigSet namedClasses
+    let sig := buildSignatureSet namedClasses
     let ix := core.index
     -- Fast path: if all classes are already clashed or non-critical in saturation,
     -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
-    let allSatDecided := namedClasses.all (coupledDecided core res)
+    let allSatDecided := namedClasses.all (classDecided core res)
     let hasCritABox := hasCriticalABox core res abox
     if Observability.emit "coupled.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
         fun _ => allSatDecided then
       if !hasCritABox &&
           (Observability.timed "coupled.certify_closed" fun _ => certifySatClosedStrict core res.state res.critical) &&
           coupledHasActiveNode res then
-        let isUnsat := coupledClashed core res
+        let isUnsat := satClashed core res
         let subsOf := fun a =>
-          match coupledClassStatusAt core res a with
+          match classStatusAt core res a with
           | some (idx, _, _, _) => subsumers core res sig idx
           | none => #[]
         some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }

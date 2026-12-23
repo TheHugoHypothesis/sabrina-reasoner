@@ -30,26 +30,7 @@ open Sabrina.OWL2.Classification
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
-
-private theorem spawnChunks_get {α β : Type} (chunk : Nat) (f : α → β)
-    (workers : Nat) (xs : List α) :
-    (spawnChunks_Runtime chunk f workers xs).flatMap Task.get = xs.map f := by
-  induction workers generalizing xs with
-  | zero => simp [spawnChunks_Runtime]
-  | succ workers ih =>
-    cases xs with
-    | nil => rfl
-    | cons x xs =>
-      simp only [spawnChunks_Runtime, List.splitAt_eq, List.flatMap_cons, Task.spawn, ih]
-      rw [← List.map_append, List.take_append_drop]
-
-theorem mapIndependent_eq {α β : Type} (workers : Nat) (f : α → β) (xs : List α) :
-    mapIndependent workers f xs = xs.map f := by
-  unfold mapIndependent
-  split
-  · rfl
-  · apply spawnChunks_get
-
+open Sabrina.Parallel (spawnChunks mapIndependent spawnChunks_get mapIndependent_eq)
 private theorem classifyTableauFallback_workers_eq (o : Ontology) (namedClasses : List IRI)
     (workers : Nat) (initModel? : Option SROIQDModel) (sat? : Option SatSeedResult) :
     classifyTableauFallback o namedClasses workers initModel? sat? =

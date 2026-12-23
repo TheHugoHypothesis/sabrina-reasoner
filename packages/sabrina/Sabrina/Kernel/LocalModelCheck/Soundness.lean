@@ -209,7 +209,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
               (!auto.nullable.getD q0 false || (st.labels.getD cv {}).contains g') &&
               ((ctx.stIsolated.getD v false && !ctx.stHasNom.getD v false) ||
                allStCanonGraphSteps c.index st crit ctx cv fun a u' =>
-                 !(isActiveB st crit u' && ctx.stCanonArr.getD u' u' == u') ||
+                 !(isActive st crit u' && ctx.stCanonArr.getD u' u' == u') ||
                  match (auto.step.getD q0 {})[a]? with
                  | some q' => vis.contains (u', q')
                  | none => true)
@@ -235,7 +235,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           | false => rfl
           | true => rw [Array.isEmpty_iff.mp h] at hfk; simp at hfk
         rw [hne, ite_eq_right (by decide)] at hall
-        by_cases hlt : isActiveB st crit pair.2 = true ∧ decide ((st.labelList.getD pair.2 #[]).size < (ctx.existByRole.getD r #[]).size) = true
+        by_cases hlt : isActive st crit pair.2 = true ∧ decide ((st.labelList.getD pair.2 #[]).size < (ctx.existByRole.getD r #[]).size) = true
         · rw [ite_eq_left hlt] at hall
           have hact := isActiveB_iff.mp hlt.1
           have hfLL := (hcl.labelListIff pair.2 hact f).mpr hfW

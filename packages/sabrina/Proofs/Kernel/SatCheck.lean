@@ -12,6 +12,7 @@ open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Interned
 open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
+open Sabrina.OWL2.Interned.CoreTBox (mem_getD_modify_push)
 
 section Soundness
 

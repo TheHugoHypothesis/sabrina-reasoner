@@ -32,7 +32,7 @@ private theorem atLeast_empty {α : Type} {p : α → Prop} (hn : ∀ x, ¬ p x)
       | cons x xs => exact (hn x (hmem x (List.mem_cons_self ..))).elim
     · simp
 
-private theorem atLeast_congr {α : Type} {p q : α → Prop} (h : ∀ x, p x ↔ q x) (n : Nat) :
+theorem atLeast_congr {α : Type} {p q : α → Prop} (h : ∀ x, p x ↔ q x) (n : Nat) :
     AtLeast n p ↔ AtLeast n q := by
   simp only [AtLeast, h]
 

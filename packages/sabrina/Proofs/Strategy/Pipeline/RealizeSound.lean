@@ -12,6 +12,7 @@ open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.ModuleExtraction
 open Sabrina.OWL2.Profile
+open Sabrina.Parallel (mapIndependent_eq)
 
 theorem inst_intro {o : Ontology} {c a : IRI}
     (h : ∀ j : Interpretation datatypeMap, satisfies j o → j.classes c (j.individuals (.named a))) :

@@ -100,7 +100,7 @@ theorem Concept.nominalGuard?_sound {c : Concept} {inds : List Individual} {rest
           | none => rw [hrg] at h; cases h
   | _ => simp [Concept.nominalGuard?] at h
 
-private theorem mem_dataValues_iff (m : SROIQDModel) (dp : IRI) (x : m.graph.World) (v : Value) :
+theorem mem_dataValues_iff (m : SROIQDModel) (dp : IRI) (x : m.graph.World) (v : Value) :
     v ∈ m.dataValues dp x ↔ m.hasDataEdge dp x v = true := by
   simp only [SROIQDModel.dataValues, SROIQDModel.hasDataEdge, List.mem_eraseDups,
     List.mem_filterMap, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]

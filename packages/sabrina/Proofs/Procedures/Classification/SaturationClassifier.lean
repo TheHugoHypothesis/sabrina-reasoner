@@ -28,7 +28,7 @@ open Sabrina.OWL2.SatGraph.Verification
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
-private theorem mem_buildSignatureSet_aux (xs : List IRI) (s : Std.HashSet IRI) (b : IRI) :
+theorem mem_buildSignatureSet_aux (xs : List IRI) (s : Std.HashSet IRI) (b : IRI) :
     b ∈ xs.foldl (fun acc c => acc.insert c) s ↔ b ∈ s ∨ b ∈ xs := by
   induction xs generalizing s with
   | nil => simp
@@ -52,7 +52,7 @@ private theorem mem_buildSignatureSet (namedClasses : List IRI) (b : IRI) :
 
 /-! ### Semantic Soundness & Completeness Bridge -/
 
-private theorem auto?_sound {p : Problem} (c : CoreTBox p) :
+theorem auto?_sound {p : Problem} (c : CoreTBox p) :
     ∀ auto, (if p.chains.isEmpty then none else buildCertifiedRoleAuto c c.index) = some auto →
       RoleAutoSound c auto := by
   intro auto h
@@ -60,7 +60,7 @@ private theorem auto?_sound {p : Problem} (c : CoreTBox p) :
   · cases h
   · exact (buildCertifiedRoleAuto_sound c h).2
 
-private theorem problem_sat_iff_models {p : Problem} :
+theorem problem_sat_iff_models {p : Problem} :
     Satisfiable datatypeMap p.toOntology ↔ ∃ i : Interpretation datatypeMap, p.Models i := by
   constructor
   · rintro ⟨i, assign, hsat⟩
@@ -68,7 +68,7 @@ private theorem problem_sat_iff_models {p : Problem} :
   · rintro ⟨i, hm⟩
     exact ⟨i, satisfies_models ((satisfies_toOntology_iff i p).mpr hm)⟩
 
-private theorem coreClassIRI_beq_false {a : IRI} (ha : isCoreClassIRI a = true) :
+theorem coreClassIRI_beq_false {a : IRI} (ha : isCoreClassIRI a = true) :
     (a == thing) = false ∧ (a == nothing) = false := by
   unfold isCoreClassIRI at ha
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at ha

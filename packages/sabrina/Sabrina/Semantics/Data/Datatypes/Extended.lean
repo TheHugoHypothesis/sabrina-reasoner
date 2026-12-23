@@ -1054,7 +1054,7 @@ private def parseXMLRawAttrsLoop :
               | [] => none
             | _ => none
 
-private def escapeCanonTextChar : Char → List Char
+def escapeCanonTextChar : Char → List Char
   | '&' => ['&', 'a', 'm', 'p', ';']
   | '<' => ['&', 'l', 't', ';']
   | '>' => ['&', 'g', 't', ';']

@@ -1,6 +1,7 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.UniversalRoleRestrictions
 import Proofs.Calculi.Tableau.SROIQD.Termination.ChainAliases
 import Proofs.Calculi.Tableau.SROIQD.Termination.TopChainNormalization
+import Sabrina.Calculi.Tableau.SROIQD.Termination.UniversalRoleAxioms
 
 /-! Proofs about `Sabrina.Calculi.Tableau.SROIQD.Termination.UniversalRoleRestrictions`. -/
 
@@ -12,24 +13,9 @@ open Sabrina.RoleChains (Rank checkRegular findRank)
 
 /-! ### 1. Universal-role semantics and innermost-first concept replacement -/
 
-private theorem topRole_holds (i : Interpretation datatypeMap)
-    (r : OrientedRole) (hr : r.1 = topObjectProperty) (x y : i.Object) :
-    holdsOriented i r x y := by
-  rcases r with ⟨name, _ | _⟩
-  · change i.objectProperties name x y
-    rw [show name = topObjectProperty from hr]
-    exact i.topObjectExt x y
-  · change i.objectProperties name y x
-    rw [show name = topObjectProperty from hr]
-    exact i.topObjectExt y x
-
 private theorem holds_boolConcept (i : Interpretation datatypeMap) (x : i.Object) (b : Bool) :
     holds i x (boolConcept b) ↔ b = true := by
   cases b <;> simp [boolConcept, holds]
-
-private theorem atLeast_congr {α : Type} {p q : α → Prop} (h : ∀ x, p x ↔ q x) (n : Nat) :
-    AtLeast n p ↔ AtLeast n q := by
-  simp only [AtLeast, h]
 
 theorem holds_replaceTop_iff (i : Interpretation datatypeMap)
     {isSome : Bool} {target : Concept} {val : Bool}
@@ -50,7 +36,7 @@ theorem holds_replaceTop_iff (i : Interpretation datatypeMap)
       subst his; subst hc
       rw [holds_boolConcept, ← htruth]
       simp only [topRestrictHolds, ↓reduceIte, holds]
-      exact ⟨fun ⟨y, hy⟩ => ⟨y, topRole_holds i r hr x y, hy⟩,
+      exact ⟨fun ⟨y, hy⟩ => ⟨y, topRole_holds' i r hr x y, hy⟩,
              fun ⟨y, _, hy⟩ => ⟨y, hy⟩⟩
     · simp only [holds]
       exact exists_congr fun y => and_congr Iff.rfl (ih y)
@@ -63,7 +49,7 @@ theorem holds_replaceTop_iff (i : Interpretation datatypeMap)
       subst his; subst hc
       rw [holds_boolConcept, ← htruth]
       simp only [topRestrictHolds, Bool.false_eq_true, ↓reduceIte, holds]
-      exact ⟨fun hall y _ => hall y, fun hall y => hall y (topRole_holds i r hr x y)⟩
+      exact ⟨fun hall y _ => hall y, fun hall y => hall y (topRole_holds' i r hr x y)⟩
     · simp only [holds]
       exact forall_congr' fun y => imp_congr Iff.rfl (ih y)
   | min n r c ih =>

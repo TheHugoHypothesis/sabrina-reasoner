@@ -1,5 +1,6 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.SRIQTermination.Core
 import Proofs.Calculi.Tableau.SROIQD.Termination.Unraveling
+import Sabrina.Calculi.Tableau.SROIQD.Termination.BlockedForest
 
 /-! Proofs about `Sabrina.Calculi.Tableau.SROIQD.Termination.SRIQTermination.Core`. -/
 
@@ -9,6 +10,7 @@ open Sabrina.ALC (OrientedRole converse)
 open Sabrina.OWL2.Datatypes (datatypeMap)
 open Sabrina.RoleChains (Rank)
 open Sabrina.RoleChains.TransitivePaths (converse_converse)
+open Sabrina.OWL2.SROIQD.Termination.BlockedForest (sameMembers)
 
 namespace BlockedBranch
 

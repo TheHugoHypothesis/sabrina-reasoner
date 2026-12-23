@@ -1,4 +1,5 @@
 import Sabrina.Engines.Coupled.SatSearch
+import Sabrina.Engines.Coupled.PseudoMerge
 
 namespace Sabrina.OWL2.SatGraph.Coupled
 
@@ -11,13 +12,6 @@ open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
 
 /-! ### 6. Shared Multi-Root Certified Local Completion Graphs (`buildSharedLocalModel`) -/
-
-private def flattenDisjLeaves (t : Table) : Nat → Nat → Array Nat
-  | 0, j => #[j]
-  | fuel + 1, j =>
-    match t.nodes.getD j .top with
-    | .disj l r => flattenDisjLeaves t fuel l ++ flattenDisjLeaves t fuel r
-    | _ => #[j]
 
 private def collectUnsupDualsShared (c : CoreTBox p) (sctx : CoupledSearchCtx) : Nat → Nat → Array Nat
   | 0, _ => #[]
@@ -939,7 +933,7 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
               let leaves ← match disjLeavesCache[j]? with
                 | some arr => pure arr
                 | none =>
-                  let arr := flattenDisjLeaves t (t.nodes.size + 1) j
+                  let arr := pmFlattenDisj t (t.nodes.size + 1) j
                   disjLeavesCache := disjLeavesCache.insert j arr
                   pure arr
               let kLen := leaves.size

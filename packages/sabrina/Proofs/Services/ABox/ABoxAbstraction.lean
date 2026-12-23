@@ -15,6 +15,7 @@ open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.FunctionalSyntax
 open Sabrina.OWL2.SWRL
 open Sabrina.OWL2.IncrementalRL
+open Sabrina.Parallel (mapIndependent_eq)
 
 private theorem dedupAxiomsLoop_mem_of_mem {axs acc : List Axiom}
     {seen : Std.HashMap String (List Axiom)}

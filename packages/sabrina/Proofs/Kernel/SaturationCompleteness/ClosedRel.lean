@@ -531,29 +531,6 @@ private theorem rawIdPath_append {c : CoreTBox p} {st : State} {crit : Array Boo
     obtain ⟨w, halt, hraw, hrest⟩ := hu
     exact ⟨w, halt, hraw, ih hrest⟩
 
-private theorem mapM_lookupRole_spec_sc {t : Table} {bs : List Sabrina.ALC.OrientedRole} {ws : List Nat}
-    (h : bs.mapM (t.lookupRole ·) = some ws) :
-    (∀ r ∈ ws, r < t.roles.size) ∧ ws.map (fun r => t.roles.getD r ("", false)) = bs := by
-  induction bs generalizing ws with
-  | nil => simp [List.mapM_nil, pure] at h; subst h; simp
-  | cons a tl ih =>
-    simp only [List.mapM_cons, bind, Option.bind] at h
-    cases ha : t.lookupRole a with
-    | none => simp [ha] at h
-    | some ir =>
-      simp only [ha] at h
-      cases htl : tl.mapM (t.lookupRole ·) with
-      | none => simp [htl] at h
-      | some rest =>
-        simp only [htl, pure, Option.some.injEq] at h; subst h
-        obtain ⟨hlt, hmap⟩ := ih htl
-        have hspec := Table.lookupRole_spec ha
-        refine ⟨fun r hr => ?_, ?_⟩
-        · rcases List.mem_cons.mp hr with rfl | hm
-          · exact Table.lt_of_getElem? hspec
-          · exact hlt r hm
-        · rw [List.map_cons, hmap]; simp [Array.getD_eq_getD_getElem?, hspec]
-
 /-- Fundamental automaton completeness lemma for `ClosedRel`: under a certified `RoleAuto`,
     every `ClosedRel (c.role ρ) x y` is witnessed by a nonempty raw-edge path accepted from
     `auto.init[ρ]`. -/
@@ -623,7 +600,7 @@ private theorem closedRel_to_autoWord {c : CoreTBox p} {st : State} {crit : Arra
             have hihSpec := Table.lookupRole_spec hih
             have hihLt : ihId < c.table.roles.size := Table.lt_of_getElem? hihSpec
             have hihEq : c.role ihId = (ch.head, false) := c.role_eq_of_getElem? hihSpec
-            obtain ⟨hwsLt, hwsMap⟩ := mapM_lookupRole_spec_sc hws
+            obtain ⟨hwsLt, hwsMap⟩ := mapM_lookupRole_spec_ra hws
             -- Generic list-lifting helper for both forward and converse chains.
             let natPath : (Nat → UnravelObj c st crit v₀ hcl → UnravelObj c st crit v₀ hcl → Prop) →
                 List Nat → UnravelObj c st crit v₀ hcl → UnravelObj c st crit v₀ hcl → Prop :=

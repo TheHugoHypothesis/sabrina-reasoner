@@ -17,6 +17,7 @@ open Sabrina.OWL2.ModuleExtraction
 open Sabrina.OWL2.Profile
 open Sabrina.OWL2.FunctionalSyntax
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
+open Sabrina.Parallel (mapIndependent_eq)
 
 theorem entails_mono {d : DatatypeMap} {x o q : Ontology} (hx : ∀ a ∈ x, a ∈ o)
     (h : Entails d x q) : Entails d o q :=
@@ -142,7 +143,7 @@ theorem checkBatchRuntime_sound {o : Ontology} {idx : LocalityIndex}
     (he : EgoOK o egoIdx?) {w : Nat} {cands L : List Axiom} (hc : ∀ c ∈ cands, CandOK c)
     (h : checkBatchRuntime o idx tctx? egoIdx? w cands = some L) : ∀ ax ∈ L, Inferred o ax := by
   unfold checkBatchRuntime at h
-  rw [Classifiers.mapIndependent_eq] at h
+  rw [mapIndependent_eq] at h
   obtain ⟨rows, hrows, rfl⟩ := Option.map_eq_some_iff.mp h
   intro ax hax
   obtain ⟨r, hr, hra⟩ := List.mem_filterMap.mp hax
@@ -180,7 +181,7 @@ theorem checkBatchRuntime_complete {o : Ontology} {idx : LocalityIndex}
     {ax : Axiom} (hmem : ax ∈ cands) (hent : Entails realDatatypeMap o [ax]) :
     ax ∈ L := by
   unfold checkBatchRuntime at h
-  rw [Classifiers.mapIndependent_eq] at h
+  rw [mapIndependent_eq] at h
   obtain ⟨rows, hrows, rfl⟩ := Option.map_eq_some_iff.mp h
   have hcheck : checkAxRuntime o idx none egoIdx? ax = checkAxGeneral o idx egoIdx? ax := by
     cases ax with
@@ -432,7 +433,7 @@ theorem checkTiered_sound {o : Ontology} {idx : LocalityIndex} :
     checkTiered o idx parts w cands = some L → ∀ ax ∈ L, Inferred o ax
   | [], _, _, cands, L, hc, h => by
     unfold checkTiered at h
-    rw [Classifiers.mapIndependent_eq] at h
+    rw [mapIndependent_eq] at h
     obtain ⟨rows, hrows, rfl⟩ := Option.map_eq_some_iff.mp h
     intro ax hax
     obtain ⟨⟨ax', b⟩, hr, hra⟩ := List.mem_filterMap.mp hax
@@ -449,7 +450,7 @@ theorem checkTiered_sound {o : Ontology} {idx : LocalityIndex} :
     obtain ⟨viaMore, hM, rfl⟩ := Option.map_eq_some_iff.mp h
     intro ax hax
     rcases List.mem_append.mp hax with hax | hax
-    · rw [Classifiers.mapIndependent_eq] at hax
+    · rw [mapIndependent_eq] at hax
       obtain ⟨r, hr, hra⟩ := List.mem_filterMap.mp hax
       obtain ⟨c, hcm, rfl⟩ := List.mem_map.mp hr
       split at hra

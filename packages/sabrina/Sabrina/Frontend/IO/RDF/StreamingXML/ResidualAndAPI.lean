@@ -9,6 +9,7 @@ open Sabrina.OWL2.FunctionalSyntax
 open Sabrina.OWL2.StrictTyping
 open Sabrina.OWL2.RDF
 open Sabrina.OWL2.RDF.OWLMapping
+open Sabrina.OWL2.ByteScan (byteAt)
 
 /-! ### 14. Fast Indexed Residual Triple Mapper (Phase 2) -/
 
@@ -79,32 +80,6 @@ private def rHasType (s : RDFTerm) (ty : IRI) : ResM (Option Nat) := do
 
 @[inline] private def rIsClass (st : ResState) (iri : IRI) : Bool :=
   isBuiltInClass iri || st.declSets.classes.contains iri
-
-private def isKnownMetadataVocab (iri : IRI) : Bool :=
-  iri.startsWith "http://purl.org/dc/terms/" ||
-  iri.startsWith "http://purl.org/dc/elements/1.1/" ||
-  iri.startsWith "http://www.w3.org/2004/02/skos/core#" ||
-  iri.startsWith "http://purl.org/vocab/vann/" ||
-  iri.startsWith "http://www.geneontology.org/formats/oboInOwl#" ||
-  iri.startsWith "http://xmlns.com/foaf/0.1/"
-
-private def rTermToInd (docId : String) : RDFTerm → Except String Individual
-  | .iri i => .ok (.named i)
-  | .bnode b => .ok (.anonymous docId b)
-  | .literal _ _ _ => .error "expected IRI or blank node for individual, got literal"
-
-private def rTermToAnnotSubj (docId : String) : RDFTerm → Except String AnnotationSubject
-  | .iri i => .ok (.iri i)
-  | .bnode b => .ok (.anonymous docId b)
-  | .literal _ _ _ => .error "expected IRI or blank node for annotation subject, got literal"
-
-private def rTermToAnnotVal (docId : String) : RDFTerm → Except String AnnotationValue
-  | .iri i => .ok (.iri i)
-  | .bnode b => .ok (.anonymous docId b)
-  | t@(.literal _ _ _) =>
-    match t.toOwlLiteral with
-    | some l => .ok (.literal l)
-    | none => .error "invalid literal in annotation value"
 
 private def rParseNonNegInt (t : RDFTerm) : Except String Nat :=
   match t with
@@ -263,7 +238,7 @@ private def rConsumeClassExpr (fuel : Nat) (term : RDFTerm) : ResM ClassExpr := 
             | some lit => return ← cacheRet (.dataValue dp lit)
             | none => throw "invalid literal in DataHasValue"
           | _ =>
-            return ← cacheRet (.objectValue (← rConsumeObjProp propTerm) (← match rTermToInd docId val with | .ok x => pure x | .error e => throw e))
+            return ← cacheRet (.objectValue (← rConsumeObjProp propTerm) (← match termToIndividual docId val with | .ok x => pure x | .error e => throw e))
         if let [(i, val)] := ← rFindActiveBySP term owlHasSelf then
           rMarkConsumed i
           match val with
@@ -315,7 +290,7 @@ private def rConsumeClassExpr (fuel : Nat) (term : RDFTerm) : ResM ClassExpr := 
       if let [(i, listHead)] := ← rFindActiveBySP term owlOneOf then
         rMarkConsumed i
         let items ← rConsumeRDFList listHead
-        let inds ← items.mapM fun x => match rTermToInd docId x with | .ok a => pure a | .error e => throw e
+        let inds ← items.mapM fun x => match termToIndividual docId x with | .ok a => pure a | .error e => throw e
         return ← cacheRet (.oneOf inds)
       throw s!"unrecognized blank-node class expression {repr term}"
 
@@ -418,19 +393,6 @@ private def rConsumeSWRLAtom (fuel : Nat) (atomNode : RDFTerm) : ResM SWRL.SWRLA
       return .builtinAtom bIRI (← items.mapM rDecodeSWRLDArg)
     | _, _ => throw "malformed swrl:BuiltinAtom"
   else throw s!"unrecognized SWRL atom node {repr atomNode}"
-
-private def isStructuralBNodeType (o : RDFTerm) : Bool :=
-  o == .iri owlClass || o == .iri owlRestriction || o == .iri rdfsDatatype ||
-  o == .iri owlObjectProperty || o == .iri owlDatatypeProperty || o == .iri (rdfNS ++ "List")
-
-private def buildSubjectIndexFast (triples : Array RDFTriple) : Std.HashMap RDFTerm (Array Nat) := Id.run do
-  let mut m : Std.HashMap RDFTerm (Array Nat) := Std.HashMap.emptyWithCapacity (triples.size / 2 + 1)
-  for h : i in [0:triples.size] do
-    let s := triples[i].subject
-    m := m.alter s fun
-      | some arr => some (arr.push i)
-      | none => some #[i]
-  return m
 
 private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Except String ResState := do
   let n := st0.triples.size
@@ -552,7 +514,7 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
           | _, _ => throw "owl:AllDifferent requires owl:members or owl:distinctMembers list"
         rMarkConsumed im
         let items ← rConsumeRDFList head
-        let inds ← items.mapM fun x => match rTermToInd docId x with | .ok a => pure a | .error e => throw e
+        let inds ← items.mapM fun x => match termToIndividual docId x with | .ok a => pure a | .error e => throw e
         rAddAxiom (.differentIndividuals inds)
       else if t.object == .iri owlNegativePropertyAssertion then
         rMarkConsumed i
@@ -562,12 +524,12 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
               ← rFindActiveBySP t.subject owlTargetValue with
         | [(i1, sTerm)], [(i2, pTerm)], [(i3, oTerm)], [] =>
           rMarkConsumed i1; rMarkConsumed i2; rMarkConsumed i3
-          let sInd ← match rTermToInd docId sTerm with | .ok a => pure a | .error e => throw e
-          let oInd ← match rTermToInd docId oTerm with | .ok a => pure a | .error e => throw e
+          let sInd ← match termToIndividual docId sTerm with | .ok a => pure a | .error e => throw e
+          let oInd ← match termToIndividual docId oTerm with | .ok a => pure a | .error e => throw e
           rAddAxiom (.negativeObjectAssertion (← rConsumeObjProp pTerm) sInd oInd)
         | [(i1, sTerm)], [(i2, .iri dp)], [], [(i3, vTerm)] =>
           rMarkConsumed i1; rMarkConsumed i2; rMarkConsumed i3
-          let sInd ← match rTermToInd docId sTerm with | .ok a => pure a | .error e => throw e
+          let sInd ← match termToIndividual docId sTerm with | .ok a => pure a | .error e => throw e
           let lit ← match vTerm.toOwlLiteral with | some l => pure l | none => throw "expected literal in owl:targetValue"
           rAddAxiom (.negativeDataAssertion dp sInd lit)
         | _, _, _, _ => throw "malformed owl:NegativePropertyAssertion"
@@ -709,7 +671,7 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
                   pure (ClassExpr.unite (← items.mapM (rConsumeClassExpr fuel)))
                 else
                   pure (ClassExpr.oneOf (← items.mapM fun x =>
-                    match rTermToInd docId x with | .ok a => pure a | .error e => throw e))
+                    match termToIndividual docId x with | .ok a => pure a | .error e => throw e))
             rAddAxiom (.equivalentClasses [.named c, body])
       else if t.predicate == owlHasKey then
         rMarkConsumed i
@@ -728,30 +690,30 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
       let t := (← get).triples[i]!
       if t.predicate == owlSameAs then
         rMarkConsumed i
-        let a ← match rTermToInd docId t.subject with | .ok x => pure x | .error e => throw e
-        let b ← match rTermToInd docId t.object with | .ok x => pure x | .error e => throw e
+        let a ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
+        let b ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
         rAddAxiom (.sameIndividuals [a, b])
       else if t.predicate == owlDifferentFrom then
         rMarkConsumed i
-        let a ← match rTermToInd docId t.subject with | .ok x => pure x | .error e => throw e
-        let b ← match rTermToInd docId t.object with | .ok x => pure x | .error e => throw e
+        let a ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
+        let b ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
         rAddAxiom (.differentIndividuals [a, b])
       else if t.predicate == rdfType then
         match t.subject with
         | .bnode _ => if isStructuralBNodeType t.object then continue
         | _ => pure ()
         rMarkConsumed i
-        let ind ← match rTermToInd docId t.subject with | .ok x => pure x | .error e => throw e
+        let ind ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
         rAddAxiom (.classAssertion (← rConsumeClassExpr fuel t.object) ind)
       else if rIsAnnotProp (← get) t.predicate then
         rMarkConsumed i
         if keepAnn then
-          let subj ← match rTermToAnnotSubj docId t.subject with | .ok x => pure x | .error e => throw e
-          let val ← match rTermToAnnotVal docId t.object with | .ok x => pure x | .error e => throw e
+          let subj ← match termToAnnotationSubject docId t.subject with | .ok x => pure x | .error e => throw e
+          let val ← match termToAnnotationValue docId t.object with | .ok x => pure x | .error e => throw e
           rAddAnnot (.assertion t.predicate subj val)
       else if rIsDataProp (← get) t.predicate then
         rMarkConsumed i
-        let ind ← match rTermToInd docId t.subject with | .ok x => pure x | .error e => throw e
+        let ind ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
         match t.object with
         | .literal _ _ _ =>
           let lit ← match t.object.toOwlLiteral with
@@ -761,11 +723,11 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
         | _ =>
           -- A declared data property used with an IRI/blank-node value (e.g. `qudt:dbpediaMatch`) is
           -- read as an object property assertion on the same IRI (sound punning: separate maps).
-          let oInd ← match rTermToInd docId t.object with | .ok x => pure x | .error e => throw e
+          let oInd ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
           rAddAxiom (.objectAssertion (.named t.predicate) ind oInd)
       else if rIsObjProp (← get) t.predicate then
         rMarkConsumed i
-        let sInd ← match rTermToInd docId t.subject with | .ok x => pure x | .error e => throw e
+        let sInd ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
         match t.object with
         | .literal _ _ _ =>
           -- Lax mode: a declared object property used with a literal value (e.g. `qudt:value`)
@@ -776,23 +738,23 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
           let lit ← match t.object.toOwlLiteral with | some l => pure l | none => throw "invalid literal"
           rAddAxiom (.dataAssertion t.predicate sInd lit)
         | _ =>
-          let oInd ← match rTermToInd docId t.object with | .ok x => pure x | .error e => throw e
+          let oInd ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
           rAddAxiom (.objectAssertion (.named t.predicate) sInd oInd)
       else if isKnownMetadataVocab t.predicate then
         rMarkConsumed i
         if keepAnn then
-          let subj ← match rTermToAnnotSubj docId t.subject with | .ok x => pure x | .error e => throw e
-          let val ← match rTermToAnnotVal docId t.object with | .ok x => pure x | .error e => throw e
+          let subj ← match termToAnnotationSubject docId t.subject with | .ok x => pure x | .error e => throw e
+          let val ← match termToAnnotationValue docId t.object with | .ok x => pure x | .error e => throw e
           rAddAnnot (.assertion t.predicate subj val)
       else if !WellFormed.isReservedPrefix t.predicate then
         rMarkConsumed i
-        let sInd ← match rTermToInd docId t.subject with | .ok x => pure x | .error e => throw e
+        let sInd ← match termToIndividual docId t.subject with | .ok x => pure x | .error e => throw e
         match t.object with
         | .literal _ _ _ =>
           let lit ← match t.object.toOwlLiteral with | some l => pure l | none => throw "invalid literal"
           rAddAxiom (.dataAssertion t.predicate sInd lit)
         | _ =>
-          let oInd ← match rTermToInd docId t.object with | .ok x => pure x | .error e => throw e
+          let oInd ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
           rAddAxiom (.objectAssertion (.named t.predicate) sInd oInd)
     if strictUnconsumed then
       let st ← get
@@ -1234,7 +1196,7 @@ private def finalizeStreamedDoc (doc : StreamedRDFDoc) (strictRDF : Bool)
     keepAnnotations := doc.keepAnnotations
     triples := doc.residualTriples
     consumed := Array.replicate doc.residualTriples.size false
-    bySubject := buildSubjectIndexFast doc.residualTriples
+    bySubject := buildSubjectIndex doc.residualTriples
     declSets := ds
     ontologyHeaderTerm := doc.ontologyHeaderTerm
     ontologyIRI := doc.ontologyIRI
@@ -1286,34 +1248,6 @@ private inductive FastRawDoc where
       (ontologyIRI : Option IRI) (versionIRI : Option IRI)
       (imports : List IRI) (decls : List EntityDecl)
 
-private def scanTurtleHeaderAndDecls (g : RDFGraph) :
-    Option IRI × Option IRI × List IRI × List EntityDecl := Id.run do
-  let mut hdrTerm : Option RDFTerm := none
-  let mut ontIRI : Option IRI := none
-  let mut verIRI : Option IRI := none
-  let mut imps : List IRI := []
-  let mut decls : List EntityDecl := []
-  for t in g.triples do
-    if t.predicate == rdfType then
-      if t.object == .iri owlOntology then
-        hdrTerm := some t.subject
-        if let .iri i := t.subject then ontIRI := some i
-      else if let .iri i := t.subject then
-        if t.object == .iri owlClass then decls := ⟨.cls, i⟩ :: decls
-        else if t.object == .iri rdfsDatatype then decls := ⟨.datatype, i⟩ :: decls
-        else if t.object == .iri owlObjectProperty then decls := ⟨.objectProperty, i⟩ :: decls
-        else if t.object == .iri owlDatatypeProperty then decls := ⟨.dataProperty, i⟩ :: decls
-        else if t.object == .iri owlAnnotationProperty then decls := ⟨.annotationProperty, i⟩ :: decls
-        else if t.object == .iri owlNamedIndividual then decls := ⟨.namedIndividual, i⟩ :: decls
-  if let some ht := hdrTerm then
-    for t in g.triples do
-      if t.subject == ht then
-        if t.predicate == owlVersionIRI then
-          if let .iri v := t.object then verIRI := some v
-        else if t.predicate == owlImports then
-          if let .iri imp := t.object then imps := imp :: imps
-  return (ontIRI, verIRI, imps.reverse, decls.reverse)
-
 private def parseFastRawWithId (docId : String) (input : String) (keepAnnotations : Bool)
     (numWorkers : Nat := 4) : Except String FastRawDoc := do
   match detectSyntaxFast input with
@@ -1321,7 +1255,7 @@ private def parseFastRawWithId (docId : String) (input : String) (keepAnnotation
   | .rdfxml => return .rdfxml (← streamRDFXMLDoc docId input keepAnnotations numWorkers)
   | .turtle =>
     let g ← TurtleFast.parseTurtle input
-    let (oi, vi, imps, ds) := scanTurtleHeaderAndDecls g
+    let (oi, vi, imps, ds) := scanRDFHeaderAndDecls g
     return .turtle docId g oi vi imps ds
 
 private def FastRawDoc.ontologyIRI : FastRawDoc → Option IRI

@@ -11,15 +11,15 @@ open Sabrina.OWL2.Datatypes
 /-! ### 2. Kernel-Checked Correspondence Proofs Against W3C Exc-C14N -/
 
 private theorem escTextChar_of_simple {c : Char} (hc : isSimpleCanonTextChar c = true) :
-    escTextChar c = [c] := by
+    escapeCanonTextChar c = [c] := by
   simp only [isSimpleCanonTextChar, Bool.and_eq_true, bne_iff_ne] at hc
   obtain ⟨⟨⟨⟨⟨_, hlt⟩, hgt⟩, hamp⟩, hcr⟩, _⟩ := hc
-  unfold escTextChar
+  unfold escapeCanonTextChar
   split <;> first | rfl | exact (hamp rfl).elim | exact (hlt rfl).elim | exact (hgt rfl).elim | exact (hcr rfl).elim
 
 private theorem flatMap_escTextChar_simple (cs : List Char)
     (h : ∀ c ∈ cs, isSimpleCanonTextChar c = true) :
-    cs.flatMap escTextChar = cs := by
+    cs.flatMap escapeCanonTextChar = cs := by
   induction cs with
   | nil => rfl
   | cons c tail ih =>

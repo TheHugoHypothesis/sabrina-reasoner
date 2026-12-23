@@ -196,23 +196,14 @@ local instance : Hashable Value where
     | .xmlLiteral s => mixHash 19 (hash s)
     | .irrational q => mixHash 20 (hashRatCSP q)
 
-private def eraseDupsCSPFast {α : Type} [BEq α] [Hashable α] (as : List α) : List α :=
-  go as {} []
-where
-  go : List α → Std.HashSet α → List α → List α
-  | [], _, bs => bs.reverse
-  | a :: rest, seen, bs =>
-    if seen.contains a then go rest seen bs
-    else go rest (seen.insert a) (a :: bs)
-
 private theorem eraseDupsCSPFast_go_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α]
     (as : List α) (seen : Std.HashSet α) (bs : List α)
     (hseen : ∀ x, seen.contains x = bs.any (· == x)) :
-    eraseDupsCSPFast.go as seen bs = List.eraseDupsBy.loop (· == ·) as bs := by
+    eraseDupsHash.go as seen bs = List.eraseDupsBy.loop (· == ·) as bs := by
   induction as generalizing seen bs with
-  | nil => simp [eraseDupsCSPFast.go, List.eraseDupsBy.loop]
+  | nil => simp [eraseDupsHash.go, List.eraseDupsBy.loop]
   | cons a rest ih =>
-    simp only [eraseDupsCSPFast.go, List.eraseDupsBy.loop]
+    simp only [eraseDupsHash.go, List.eraseDupsBy.loop]
     have hany : (bs.any fun b => a == b) = bs.any (· == a) := by
       congr 1; funext b
       by_cases h : a = b
@@ -228,7 +219,7 @@ private theorem eraseDupsCSPFast_go_eq {α : Type} [BEq α] [LawfulBEq α] [Hash
       exact ih seen bs hseen
 
 private theorem eraseDupsCSPFast_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α] (as : List α) :
-    eraseDupsCSPFast as = as.eraseDups :=
+    eraseDupsHash as = as.eraseDups :=
   eraseDupsCSPFast_go_eq as {} [] (fun _ => by simp)
 
 private theorem qualPoolValues_eq_active (pool : List Value) (edges : List DataEdge)
@@ -358,7 +349,7 @@ def addSubDataStar (subData : List (IRI × IRI)) (dp : IRI) (s : Nat) (v : Value
 
 private def addSubDataStarFast (subData : List (IRI × IRI)) (dp : IRI) (s : Nat) (v : Value)
     (edges : List DataEdge) : List DataEdge :=
-  eraseDupsCSPFast ((subDataStar subData dp).map (fun dp' => (dp', s, v)) ++ edges)
+  eraseDupsHash ((subDataStar subData dp).map (fun dp' => (dp', s, v)) ++ edges)
 
 @[csimp] private theorem addSubDataStar_eq_fast :
     addSubDataStar = addSubDataStarFast := by
@@ -438,7 +429,7 @@ def literalWitness (csp : DataCSP) : List DataEdge :=
     | _, _ => []).eraseDups
 
 private def literalWitnessFast (csp : DataCSP) : List DataEdge :=
-  eraseDupsCSPFast (csp.lowers.flatMap fun lower =>
+  eraseDupsHash (csp.lowers.flatMap fun lower =>
     match lower.count, lower.range with
     | 1, .oneOf [literal] =>
       match decodeLiteral literal with
