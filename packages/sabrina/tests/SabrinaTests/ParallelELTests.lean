@@ -103,6 +103,7 @@ private def equivClasses : List IRI := ["Root", "P", "Q", "Child"].map iri
   let a := decided.answer fun _ => []
   a.hier.classes.length == 3 && ["A", "B", "U"].all (a.hier.classes.contains <| iri ·) &&
   a.hier.unsatisfiable == [iri "U"] && a.subsumptionCount == 3 &&
+  a.hier.satSubsumptions.all (·.1 != iri "U") && a.hier.satSubsumptions.contains (iri "A", iri "B") &&
   a.hier.equivalences.length == 2 && a.hier.equivalences.all (·.length == 1) &&
   a.hier.directParents.length == 2 &&
   a.hier.directParents.contains (iri "A", [iri "B"]) &&
@@ -114,6 +115,15 @@ private def equivClasses : List IRI := ["Root", "P", "Q", "Child"].map iri
   let a := decided.answer fun _ => [iri "A", iri "B", iri "A"]
   a.hier.classes == [iri "A", iri "B"] && a.hier.unsatisfiable == a.hier.classes &&
   a.hier.equivalences.isEmpty && a.hier.directParents.isEmpty && a.subsumptionCount == 0
+
+-- 3c. The printed pairs leave out unsatisfiable classes, however the classifier recorded them.
+#guard
+  let decided : Sabrina.OWL2.Classification.ClassHierarchy :=
+    { consistent := true, classes := ["A", "B", "U"].map iri, unsatisfiable := [iri "U"]
+      pairs := [("A", "A"), ("A", "B"), ("B", "B")].map fun (a, b) => (iri a, iri b)
+      bots := [iri "U"] }
+  let a := decided.answer fun _ => []
+  a.hier.satSubsumptions == decided.pairs && a.hier.subsumptions.length == 6
 
 -- 4. Multi-worker parallel threshold (> 256 classes) agreement between 1 and 8 workers
 private def genLargeEL (n : Nat) : List ELAxiom × List IRI := Id.run do

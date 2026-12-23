@@ -644,7 +644,7 @@ private def handleClassify (st : SessionState) (_ : Std.TreeMap.Raw String Json 
         ("consistent", toJson h.consistent),
         ("classes", toJson h.classes),
         ("unsatisfiable", toJson h.unsatisfiable),
-        ("subsumptions", toJson (h.subsumptions.map fun (a, b) => #[toJson a, toJson b])),
+        ("subsumptions", toJson (h.satSubsumptions.map fun (a, b) => #[toJson a, toJson b])),
         ("equivalences", toJson h.equivalences),
         ("direct_parents", Json.mkObj (h.directParents.map fun (c, ps) => (c, toJson ps)))]
     | .unknown reason => unknownJson cmd reason

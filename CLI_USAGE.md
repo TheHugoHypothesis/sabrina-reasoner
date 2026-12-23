@@ -134,6 +134,10 @@ jq '{verdict, lean_verified, consistent: .classification.consistent, classes: (.
 # List all unsatisfiable classes:
 jq '.classification.unsatisfiable' classified.json
 
+# List the entailed (sub, super) pairs. Unsatisfiable classes, which are below every class, are only
+# in the list above:
+jq '.classification.subsumptions' classified.json
+
 # Inspect direct parents of a specific class IRI:
 jq '.classification.direct_parents["http://example.org/Dog"]' classified.json
 

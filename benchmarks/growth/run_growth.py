@@ -67,7 +67,7 @@ class Run:
 
 def run_once(binary: Path, family: Family, doc: Path, workers: int, timeout: float, must_run: bool = True) -> Run:
     cmd = [str(binary), *family.args, str(doc), "--workers", str(workers), "--trace"]
-    if "--classify" in family.args:
+    if "--classify" in family.args and not family.full_output:
         cmd.append("--summary-only")
     env = dict(os.environ, LC_ALL="C")
     if workers == 1:
