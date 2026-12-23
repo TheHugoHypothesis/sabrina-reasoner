@@ -1,7 +1,7 @@
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Frontend.Preprocess.RoleAbsorption
 import Sabrina.Kernel.SaturationCompleteness
-import Sabrina.Engines.Saturation.Graph
+import Sabrina.Engines.Saturation.Run
 
 /-! # Certified Global-Saturation Classifier
 

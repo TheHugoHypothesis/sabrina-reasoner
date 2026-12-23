@@ -1,4 +1,4 @@
-import Sabrina.Engines.Saturation.Graph
+import Sabrina.Engines.Saturation.Run
 import Sabrina.Kernel.SaturationCompleteness
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Strategy.Pipeline.Runtime
