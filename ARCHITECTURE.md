@@ -204,7 +204,7 @@ A **profile** decides what the question means, so it is never part of `Strategy`
 {"trace":"coupled.saturate","ms":391,"nodes":4346,"critical":72,"inconsistent":false}
 ```
 
-The pipeline runs `classifyCoupledTraced`, which carries stage events, and `classifyCoupledTraced_eq` proves it equal to `classifyCoupled`, so what runs is what was verified. `sabrina-dev` (`WorkspaceCLI/SabrinaDev.lean`) exposes the diagnostics: `stages`, `materialize`, `saturation`, `critical` and `class` (CLI_USAGE.md, Pattern 8).
+The theorems are about the traced functions themselves (`classifyCoupled` and the others carry the stage events), so what runs is what was verified. `sabrina-dev` (`WorkspaceCLI/SabrinaDev.lean`) exposes the diagnostics: `stages`, `materialize`, `saturation`, `critical` and `class` (CLI_USAGE.md, Pattern 8).
 
 ## Import rules
 

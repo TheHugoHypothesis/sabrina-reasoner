@@ -119,30 +119,6 @@ private theorem par2CustomData_eq (seqFirst : Bool) (f g : Unit → Option Class
     | none => rfl
     | some h => cases hc : h.consistent <;> simp [hc]
 
-private theorem classifyCoupledProblemTraced_eq (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) :
-    classifyCoupledProblemTraced p0 namedClasses numWorkers params =
-      classifyCoupledProblem p0 namedClasses numWorkers params := by
-  unfold classifyCoupledProblemTraced classifyCoupledProblem
-  simp -zeta only [Observability.timed_eq, Observability.emit_eq, par2IfSeq_eq]
-  rfl
-
-theorem classifyCoupledOrSeedTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) (useBinaryAbsorption : Bool := false)
-    (useNominalAbsorption : Bool := false) :
-    classifyCoupledOrSeedTraced o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
-      classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption := by
-  unfold classifyCoupledOrSeedTraced classifyCoupledOrSeed
-  simp only [Observability.timed_eq, par2CustomData_eq, classifyCoupledProblemTraced_eq]
-
-theorem classifyCoupledTraced_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) (useBinaryAbsorption : Bool := false)
-    (useNominalAbsorption : Bool := false) :
-    classifyCoupledTraced o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
-      classifyCoupled o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption := by
-  unfold classifyCoupledTraced classifyCoupled
-  rw [classifyCoupledOrSeedTraced_eq o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption]
-
 /-! ### 3. Worker-Count Invariance (`classifyCoupledOrSeed_workers_eq`, `classifyCoupled_workers_eq`) -/
 
 private theorem coupledSharedRaw_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
@@ -210,7 +186,7 @@ private theorem classifyCoupledProblem_workers_eq (p : Problem) (namedClasses : 
     classifyCoupledProblem p namedClasses numWorkers params =
       classifyCoupledProblem p namedClasses 1 params := by
   unfold classifyCoupledProblem
-  simp -zeta only [
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq, par2IfSeq_eq,
     buildHierarchy_workers_eq (numWorkers := numWorkers),
     coupledResolveCritABox_workers_eq (numWorkers := numWorkers),
     coupledSharedRaw_workers_eq (numWorkers := numWorkers),
@@ -223,7 +199,7 @@ theorem classifyCoupledOrSeed_workers_eq (o : Ontology) (namedClasses : List IRI
     classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
       classifyCoupledOrSeed o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
   unfold classifyCoupledOrSeed
-  simp only [classifyCoupledProblem_workers_eq]
+  simp only [Observability.timed_eq, classifyCoupledProblem_workers_eq]
 
 /-- `classifyCoupled` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupled_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
@@ -1736,6 +1712,7 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
       (fun a b => ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x)
       namedClasses s := by
   unfold classifyCoupledProblem at hcls
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq, par2IfSeq_eq] at hcls
   dsimp only at hcls
   have hmodels : (∃ i : Interpretation datatypeMap, p0.Models i) ↔
       ∃ i : Interpretation datatypeMap, (coupledNormalizeData p0).Models i :=
@@ -1937,6 +1914,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
         (∀ a b, (a, b) ∈ h.subsumptions ↔
           a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
   unfold classifyCoupledOrSeed at hcls
+  simp -zeta only [Observability.timed_eq] at hcls
   cases hallCore : namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) with
   | false => simp [hallCore] at hcls
   | true =>

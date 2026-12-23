@@ -1103,7 +1103,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
   split at hm
   case h_1 => cases hm
   rename_i hh hcls5
-  have spec := classifyCoupled_sound_complete ((classifyCoupledTraced_eq _ _ _ _).symm.trans hcls5)
+  have spec := classifyCoupled_sound_complete hcls5
   split at hm
   case isFalse hcons =>
     cases hm

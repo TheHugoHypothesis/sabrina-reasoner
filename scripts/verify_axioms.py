@@ -171,7 +171,6 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.SatGraph.Coupled.checkIntRefute_sound",
     "Sabrina.OWL2.Classifiers.classifyCoupled_sound_complete",
     "Sabrina.OWL2.Classifiers.classifyCoupled_workers_eq",
-    "Sabrina.OWL2.Classifiers.classifyCoupledTraced_eq",
     "Sabrina.OWL2.Classifiers.classifyELSinglePass_sound_complete",
     "Sabrina.OWL2.Classifiers.classifyDirectEL_sound_complete",
     "Sabrina.OWL2.Classifiers.classifyEnhancedWith_sound_complete",

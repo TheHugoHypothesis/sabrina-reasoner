@@ -299,7 +299,7 @@ def coupledMatCore (o : Ontology) (classes inds props : List IRI) (objCands : Li
   let ds := buildDefs inds props objCands dataCands outs dataOuts
   if guards o classes inds objCands ds outs then
     let names := classes ++ (List.range ds.length).map (fun i => nm (1 + i))
-    match classifyCoupledTraced (defAxioms ds 1 ++ o) names numWorkers params with
+    match classifyCoupled (defAxioms ds 1 ++ o) names numWorkers params with
     | none => none
     | some h =>
       if h.consistent then

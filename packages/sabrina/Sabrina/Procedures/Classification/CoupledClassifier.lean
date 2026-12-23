@@ -1225,56 +1225,6 @@ def coupledNormalizeData (p : Problem) : Problem :=
     | some q => q
     | none => p
 
-/-- Run the coupled classifier on a normalized `SROIQD.Problem`, returning either a complete
-    `pureHierarchy?` or a certified partial `SatSeedResult` of all settled classes. -/
-def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
-    (params : CoupledParams) : Option SatSeedResult :=
-  let p := coupledNormalizeData p0
-  let abox := aboxSeeds p
-  let core := CoreTBox.build p (coupledCoreSeeds p namedClasses abox)
-  let auto? := if p.chains.isEmpty then none else buildCertifiedRoleAuto core core.index
-  let (_, res, aboxStatus, log) := runWithABoxLogged core namedClasses abox auto?
-  let chk := SatCheck.checkSatLog core auto? log
-  if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core chk abox then
-    some { pureHierarchy? := some {
-      consistent := false
-      classes := namedClasses
-      unsatisfiable := namedClasses
-      subsumptions := []
-      equivalences := []
-      directParents := []
-    } }
-  else if !SatCheck.checkSatStateMatches res.state chk then
-    none
-  else if !certifyCoreProblem core then
-    none
-  else
-    let sig := buildSignatureSet namedClasses
-    let ix := core.index
-    -- Fast path: if all classes are already clashed or non-critical in saturation,
-    -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
-    let allSatDecided := namedClasses.all (classDecided core res)
-    let hasCritABox := hasCriticalABox core res abox
-    if allSatDecided then
-      if !hasCritABox && certifySatClosedStrict core res.state res.critical && coupledHasActiveNode res then
-        let isUnsat := satClashed core res
-        let subsOf := fun a =>
-          match classStatusAt core res a with
-          | some (idx, _, _, _) => subsumers core res sig idx
-          | none => #[]
-        some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
-      else
-        coupledResolveCritABox core ix res abox numWorkers params namedClasses sig none
-    else
-      let ctx := buildLocalCertCtx core ix res.state res.critical
-      -- Certify the base context on its own task while the shared models are built.
-      let (ctxOk, sharedRaw) := par2 (fun _ => certLocalCertCtx core ix res.state res.critical ctx)
-        (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
-      if ctxOk then
-        coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses sig sharedRaw (some ctx) sharedRaw.1
-      else
-        coupledResolveCritABox core ix res abox numWorkers params namedClasses sig (some ctx)
-
 /-- When `seqFirst` is true, evaluate `f ()` before `g ()` (skipping `g ()` when `f () = false`);
     otherwise run `f` and `g` in parallel via `par2`. Semantically identical to `par2 f g`. -/
 def par2IfSeq {α γ : Type} (seqFirst : Bool) (f : Unit → Bool) (g : Unit → α)
@@ -1312,7 +1262,10 @@ def par2CustomData (seqFirst : Bool) (f g : Unit → Option ClassHierarchy) : Op
     let (hWeak?, hStrong?) := par2 f g
     combineCustomData hWeak? hStrong?
 
-def classifyCoupledProblemTraced (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
+/-- Run the coupled classifier on a normalized `SROIQD.Problem`, returning either a complete
+    `pureHierarchy?` or a certified partial `SatSeedResult` of all settled classes. Trace events
+    (`Observability`) mark every stage; they do not change what the function means. -/
+def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams) : Option SatSeedResult :=
   let p := coupledNormalizeData p0
   let abox := aboxSeeds p
@@ -1391,31 +1344,6 @@ def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers :
     (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
   else
-    let absorbed := absorbOntology o
-    let nomAbs := if useNominalAbsorption then nominalAbsorb absorbed else absorbed
-    let binAbs := if useBinaryAbsorption && !namedClasses.any usesBinAbsorbPrefix then
-        binaryAbsorb nomAbs
-      else nomAbs
-    match normalizeWithDefs binAbs with
-    | none => none
-    | some (_, pRaw) =>
-      let p0 := tightenOwlRealRanges pRaw
-      if problemUsesOwlReal p0 then none
-      else if problemHasCustomData p0 then
-        let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000
-        par2CustomData seqFirst
-          (fun _ => (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
-          (fun _ => (classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
-      else
-        classifyCoupledProblem p0 namedClasses numWorkers params
-
-/-- `classifyCoupledOrSeed` with structured trace events (`Observability`) at every stage.
-    Definitionally equal to `classifyCoupledOrSeed` (`classifyCoupledOrSeedTraced_eq`). -/
-def classifyCoupledOrSeedTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
-    (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
-  if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
-  else
     let absorbed := Observability.timed "coupled.absorb" fun _ => absorbOntology o
     let nomAbs := if useNominalAbsorption then
         Observability.timed "coupled.nominal_absorb" fun _ => nominalAbsorb absorbed
@@ -1432,13 +1360,13 @@ def classifyCoupledOrSeedTraced (o : Ontology) (namedClasses : List IRI) (numWor
         let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000
         par2CustomData seqFirst
           (fun _ => Observability.timed "coupled.custom_weak"
-            (fun _ => (classifyCoupledProblemTraced (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
+            (fun _ => (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
             (fun r => [("answered", .bool r.isSome)]))
           (fun _ => Observability.timed "coupled.custom_strong"
-            (fun _ => (classifyCoupledProblemTraced (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
+            (fun _ => (classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
             (fun r => [("answered", .bool r.isSome)]))
       else
-        classifyCoupledProblemTraced p0 namedClasses numWorkers params
+        classifyCoupledProblem p0 namedClasses numWorkers params
 
 /-- Certified parallel saturation-coupled classifier (`classifyCoupled`):
     - Returns `some h` with kernel-checked soundness & completeness (`classifyCoupled_sound_complete`)
@@ -1451,15 +1379,6 @@ def classifyCoupled (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat :
     (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
     (useNominalAbsorption : Bool := false) : Option ClassHierarchy :=
   (classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption).bind (·.pureHierarchy?)
-
-/-- `classifyCoupled` with structured trace events (`Observability`) at every stage: absorb, normalize,
-    core build, saturation, core and closure certification, critical-ABox resolution, context
-    certification, shared models and the per-class phase. Definitionally equal to `classifyCoupled`
-    (`classifyCoupledTraced_eq`), so every theorem about `classifyCoupled` holds for it. -/
-def classifyCoupledTraced (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
-    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
-    (useNominalAbsorption : Bool := false) : Option ClassHierarchy :=
-  (classifyCoupledOrSeedTraced o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption).bind (·.pureHierarchy?)
 
 def SatSeedSpec (SatP : Prop) (UnsatP : IRI → Prop) (SubP : IRI → IRI → Prop)
     (namedClasses : List IRI) (s : SatSeedResult) : Prop :=
