@@ -5,9 +5,6 @@ import Proofs.Calculi.Saturation.Horn.Canonical.Model
 import Proofs.Calculi.Saturation.Horn.Canonical.Checker
 import Proofs.Calculi.Saturation.Horn.Canonical.UnravelModel
 import Proofs.Calculi.Saturation.Horn.Canonical.Builder
-import Proofs.Calculi.Saturation.Horn.Canonical.PartialModel
-import Proofs.Calculi.Saturation.Horn.Canonical.DisjointPartial
-import Proofs.Calculi.Saturation.Horn.Canonical.DisjointPartialAPI
 
 /-! Unit tests for `Sabrina.OWL2.HornCB` (Horn-$\mathcal{SHIQ}$ extraction +
     Horn-$\mathcal{SHI}$ saturation & kernel-verified derivation checker). -/
@@ -201,80 +198,5 @@ private def checkCBComplete (o : Ontology) (cls : List IRI) (sub : IRI × IRI) (
 
 -- 18. H.4b Non-Horn ontology returns `none` cleanly (falls back to KP)
 #guard (classifyHornCB ontMixed ["X", "Y", "Z", "A", "B", "C"] 1).isNone
-
--- 19. Nearly-Horn countermodel harvesting (`runHornCBWithPartialModel`):
---     (a) On `ontMixed` (`X ⊑ Y ⊔ Z` + Horn-SHI), Horn-strengthened dual models
---         verify against the original `ontMixed` and cover BOTH `A/B/C` and `X`!
-private def checkPartialMixed : Bool :=
-  let cls := ["X", "Y", "Z", "A", "B", "C"]
-  let clsSet : Std.HashSet IRI := cls.foldl (fun s c => s.insert c) {}
-  let idx := Sabrina.OWL2.ModuleExtraction.LocalityIndex.build ontMixed
-  let (res, summary) := runHornCBWithPartialModel ontMixed idx cls clsSet 1
-  let summaryHas (a : IRI) (sup : IRI) : Bool :=
-    match summary.lookup a with
-    | some cands => cands.contains sup
-    | none => false
-  let xEntries := summary.filterMap fun (k, v) => if k == "X" then some v else none
-  let xInter := match xEntries with
-    | e0 :: rest => e0.filter fun b => rest.all (·.contains b)
-    | [] => []
-  res.verified &&
-  (summary.lookup "A").isSome &&
-  summaryHas "A" "C" &&
-  !summaryHas "A" "B" &&
-  (summary.lookup "B").isSome &&
-  (summary.lookup "C").isSome &&
-  !xEntries.isEmpty &&
-  !xInter.contains "Y" &&
-  !xInter.contains "Z"
-
-#guard checkPartialMixed
-
---     (b) On a mixed Horn + `ObjectHasValue` ontology (cannot be Horn-strengthened),
---         `checkCBPartialModel` shrinks to the maximal ⊥-local clean signature `fs`
---         harvesting `A/B/C` while excluding the nominal class `N`.
-private def ontMixedNom : Ontology := [
-  .subClassOf (.named "N") (.objectValue (.named "p") (.named "ind1")),
-  .subClassOf (.named "A") (.objectSome (.named "r") (.named "B")),
-  .subClassOf (.named "B") (.objectAll (.inverse "r") (.named "C"))
-]
-
-private def checkPartialNom : Bool :=
-  let cls := ["N", "A", "B", "C"]
-  let clsSet : Std.HashSet IRI := cls.foldl (fun s c => s.insert c) {}
-  let idx := Sabrina.OWL2.ModuleExtraction.LocalityIndex.build ontMixedNom
-  let (res, summary) := runHornCBWithPartialModel ontMixedNom idx cls clsSet 1
-  res.verified &&
-  (summary.lookup "A").isSome &&
-  (summary.lookup "B").isSome &&
-  (summary.lookup "C").isSome &&
-  (summary.lookup "N").isNone
-
-#guard checkPartialNom
-
---     (c) Disjoint-union TBox+ABox partial model (`checkCBDisjointPartialModel`):
---         an ontology with `ClassAssertion` ABox individuals, `EquivalentClasses(_, ObjectOneOf _)`,
---         `IrreflexiveObjectProperty`, and Horn-SHI axioms harvests ALL clean TBox classes
---         while keeping ABox/nominal axioms intact on the base component!
-private def ontMixedABoxOneOf : Ontology := [
-  .classAssertion (.named "A") (.named "orcid_1"),
-  .equivalentClasses [.named "MetaEnum", .oneOf [.named "tag1", .named "tag2"]],
-  .irreflexiveObjectProperty (.named "r"),
-  .subClassOf (.named "A") (.objectSome (.named "r") (.named "B")),
-  .subClassOf (.named "B") (.objectAll (.inverse "r") (.named "C"))
-]
-
-private def checkDisjointPartialABox : Bool :=
-  let cls := ["A", "B", "C", "MetaEnum"]
-  let clsSet : Std.HashSet IRI := cls.foldl (fun s c => s.insert c) {}
-  let idx := Sabrina.OWL2.ModuleExtraction.LocalityIndex.build ontMixedABoxOneOf
-  let (res, summary) := runHornCBWithPartialModel ontMixedABoxOneOf idx cls clsSet 1
-  res.verified &&
-  (summary.lookup "A").isSome &&
-  (summary.lookup "B").isSome &&
-  (summary.lookup "C").isSome &&
-  (summary.lookup "MetaEnum").isNone
-
-#guard checkDisjointPartialABox
 
 end SabrinaTests.HornCBTests

@@ -11,9 +11,6 @@ import Proofs.Calculi.Saturation.Horn.Canonical.Model
 import Proofs.Calculi.Saturation.Horn.Canonical.Checker
 import Proofs.Calculi.Saturation.Horn.Canonical.UnravelModel
 import Proofs.Calculi.Saturation.Horn.Canonical.Builder
-import Proofs.Calculi.Saturation.Horn.Canonical.PartialModel
-import Proofs.Calculi.Saturation.Horn.Canonical.DisjointPartial
-import Proofs.Calculi.Saturation.Horn.Canonical.DisjointPartialAPI
 import Proofs.Frontend.Preprocess.Locality
 import Proofs.Strategy.Pipeline.ClosureCheck
 

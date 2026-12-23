@@ -17,6 +17,12 @@
 ### Changed
 
 - **Proofs apart from code:** theorems moved from `packages/sabrina/Sabrina/` to `packages/sabrina/Proofs/`, same folders and same names, so the code is about half its former size (122,000 lines instead of 250,000). The new library `Proofs` is part of the default build, and `scripts/check_layers.py` lists the modules whose definitions need theorems and may import them.
+- **Engine functions split:** the longest functions of the engines are now a state, one function per rule or step, and a short driver, with the same answers:
+  - the search step of the coupled classifier (`Engines/Coupled/Step/`), its shared model builder (`Engines/Coupled/Shared/`) and its refutation search (`Engines/Coupled/Refute/`, where rules choose a move and one function carries it out);
+  - the status pass of the saturation graph (`Engines/Saturation/Status/`);
+  - Horn saturation (`Calculi/Saturation/Horn/Worklist/`, also about 27% faster), and the Horn model builder with its role edges (`Horn/Canonical/RoleEdges.lean`);
+  - the quick model search of the tableau (`Calculi/Tableau/SROIQD/Search/CanonicalModel/`).
+- **Duplicated helpers merged:** code that was pasted between files now lives in shared modules, and traced and untraced runs use the same coupled classifier.
 - **`lean_verified: true` needs a proof to compile:** a verdict and its label are printed from one `Claim`, and the label is `true` only with a proof of `Claim.Holds`: what that verdict says about the parsed document, under the official semantics (`CLI/Claim.lean`). Before, the commands passed a Boolean. `CLI/Routes.lean` and `CLI/LiveRoutes.lean` apply the soundness theorem of each engine to its result; `scripts/check_trust.py` rejects other CLI code that writes `verdict` or `lean_verified`. `real_semantics_certified` is now `true` exactly on proved answers.
 - **Live EL answers in `sabrina-session`:** `ENTAILED` carries `"consistency_checked": false` until the active ontology is known to be consistent. The `--saturation-report` diagnostics call their own certificate check `saturation_certified` instead of `lean_verified`.
 - **Incremental critical-ABox setup and live `SatState` warm-starting (`ee7143e`, `d06d349`):**
@@ -24,6 +30,10 @@
   - `seedCritNomEdges` now passes `runChainPass := false` to `propagate` (matching `searchSatStep`, which flushes chains before returning `.sat`), and skips empty-`inn` nodes in the inverse `.max` loop.
   - Added `SatRawRes` / `SatStepRes.satCrit` / `SatCritRes` and `searchSatAuxRaw` / `searchSatAuxCrit` so intermediate critical-ABox rounds keep the live `SatState` without converting through `LocalGraph` / `dedupNomEdges`, warm-starting round 2+ directly from the previous round's completed state (falling back safely to incremental `sDist` if any edge hits `newBan`, clashes, or hits `incomplete`).
   - `ore_ont_8480`: round 2 `init_s` + `seed_dist` + `round` dropped from ~1,880 ms (after `ee7143e`) to **14 ms** (`warm_s` 0 ms, `warm_round` 14 ms), total **11.57 s** (was 16.88 s); `ore_ont_16315`: 50.37 s → **32.49 s**; `ore_ont_3087`: `seed_dist` > 11.5 s → 5.58 s and 60 s peak RSS 21,445 MiB → **5,740 MiB**; `ore_ont_7557`: 60 s peak RSS 24,669 MiB → **5,268 MiB**. Full benchmark (`2026-12-20-ee7143e-full-1937`, non-PGO default build, 63 known timeouts carried over): **1,869/1,936 decided** (**1,856/1,920 ORE = 96.67%**, 1,854 Lean-verified), summed wall time **2,866.7 s → 2,724.7 s (−5.0%)**, SABRINA faster than Konclude on **603/1,863** (up from 560; geomean 0.72× → **0.77×**). All 54 `subsumption_count` differences match `unsatisfiable_count * class_count` from `0250c18`.
+
+### Removed
+
+- **Unused code:** definitions and lemmas that nothing referred to, and the countermodels for nearly Horn ontologies (`runHornCBWithPartialModel`, `checkCBPartialModel`, `checkCBDisjointPartialModel` with their proofs), which no command had used since the coupled classifier replaced them (`d8926ee`).
 
 ### Fixed
 

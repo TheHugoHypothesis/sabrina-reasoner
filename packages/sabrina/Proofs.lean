@@ -4,10 +4,7 @@ import Proofs.Calculi.Saturation.EL
 import Proofs.Calculi.Saturation.ELNormalizeSound
 import Proofs.Calculi.Saturation.Horn.Canonical.Builder
 import Proofs.Calculi.Saturation.Horn.Canonical.Checker
-import Proofs.Calculi.Saturation.Horn.Canonical.DisjointPartial
-import Proofs.Calculi.Saturation.Horn.Canonical.DisjointPartialAPI
 import Proofs.Calculi.Saturation.Horn.Canonical.Model
-import Proofs.Calculi.Saturation.Horn.Canonical.PartialModel
 import Proofs.Calculi.Saturation.Horn.Canonical.UnravelModel
 import Proofs.Calculi.Saturation.Horn.Normalize
 import Proofs.Calculi.Saturation.Horn.Saturate

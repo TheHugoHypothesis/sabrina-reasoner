@@ -135,7 +135,7 @@ The checkers:
 | Data-constraint certificate | datatype solver | `DataCertificates.check` | `check_sound` | `Kernel/Data/DataCertificates.lean` |
 | Role automaton | `buildCertifiedRoleAuto` | `certifyRoleAutoSound` | `certifyRoleAutoSound_sound` | `Calculi/Saturation/RoleAuto.lean` |
 | EL saturation and canonical model | parallel EL | `checkCertSound`, `checkCanonicalModel` | `checkCertSound_entails_sub`, `checkCanonicalModel_sound` | `Calculi/Saturation/ParallelEL.lean` |
-| Horn-SHIQ saturation and canonical, partial or disjoint-partial models | HornCB | `checkCBSound`, `checkCBCanonicalModel`, `checkCBPartialModel`, `checkCBDisjointPartialModel` | `checkCBSound_holds`, `checkCBCanonicalModel_sound`, … | `Calculi/Saturation/Horn/` |
+| Horn-SHIQ saturation and canonical models | HornCB | `checkCBSound`, `checkCBCanonicalModel` | `checkCBSound_holds`, `checkCBCanonicalModel_sound`, … | `Calculi/Saturation/Horn/` |
 | ALC and graded models and evidence | `Logics/` searches | `checkModel`, `checkEvidence` | `checkModel_sound`, `checkEvidence_sound` | `Logics/ALC/Certificates.lean`, `Logics/Graded/Search.lean` |
 
 The exact SROIQ(D) tableau (`Calculi/Tableau/SROIQD/`) is the complete fallback. `decideSROIQBool_ontology_iff` (`Termination/SROIQDecidable.lean`) states that it decides `Satisfiable datatypeMap o` on the normalized ontology.
