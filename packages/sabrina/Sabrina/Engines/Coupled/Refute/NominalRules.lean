@@ -23,27 +23,34 @@ def mergeAnyExcess : Rule p := fun g nodes =>
     | .max cnt ρ d => g.mergeExcess? u j cnt ρ d
     | _ => none
 
+/-- Label `k` of `u` as an existential `(r, f)` whose filler is an individual. -/
+private def nominalExists? (g : Goal p) (k : Nat) : Option (Nat × Nat) := match g.node k with
+  | .some r f | .min 1 r f => if g.isNominal f then some (r, f) else none
+  | _ => none
+
 /-- A node whose at-most `≤cnt ρ` faces more than `cnt` different individuals as fillers: witness one of the
-existentials, as in `≤1 hasColor`, `∃hasColor.{White}`, `∃hasColor.{Red}`. -/
+existentials, as in `≤1 hasColor`, `∃hasColor.{White}`, `∃hasColor.{Red}`. The labels of the neighbours are
+only looked at if there is such an existential: they can be many. -/
 def witnessTooManyNominals : Rule p := fun g nodes => Id.run do
   for u in nodes do
     let ll := g.ps.labels u
+    let open_ := ll.filterMap fun k => do
+      let (r, f) ← g.nominalExists? k
+      if (g.openExists? u k).isSome then return (k, r, f) else none
+    if open_.isEmpty then continue
+    let fillers := ll.filterMap g.nominalExists?
     for j in ll do
       let .max cnt ρ _ := g.node j | continue
+      let some (k, r, f) := open_.find? fun (_, r, _) => (g.sups r).contains ρ | continue
       let mut individuals : Array Nat := #[]
-      let mut open? : Option Move := none
+      for (r, f) in fillers do
+        if (g.sups r).contains ρ && !individuals.contains f then individuals := individuals.push f
       for (r, w) in g.ps.out u do
+        if individuals.size > cnt then break
         if (g.sups r).contains ρ then
           for k in g.ps.labels w do
             if g.isNominal k && !individuals.contains k then individuals := individuals.push k
-      for k in ll do
-        let some (r, f) := (match g.node k with
-          | .some r f | .min 1 r f => some (r, f)
-          | _ => none : Option (Nat × Nat)) | continue
-        if (g.sups r).contains ρ && g.isNominal f then
-          if !individuals.contains f then individuals := individuals.push f
-          if open?.isNone && (g.openExists? u k).isSome then open? := some (.expand u k r f 1)
-      if individuals.size > cnt && open?.isSome then return open?
+      if individuals.size > cnt then return some (.expand u k r f 1)
   return none
 
 /-- A disjunction with an at-most that its node exceeds already. -/

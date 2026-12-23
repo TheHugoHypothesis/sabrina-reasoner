@@ -10,7 +10,8 @@ python3 benchmarks/growth/run_growth.py --family horn-deep    # one of them
 ```
 
 From the two runs follows the exponent `k` in `work ~ n^k`. Each family has a limit for it, 1.4 by default. Times
-themselves have no limit, so the machine does not matter. A family also fails when its answer is not verified, when
+themselves have no limit, so the machine does not matter. Growth that is too steep must also show from `n / 2` to `n`:
+an engine that changes its route above some size makes one step there, which is not growth. A family also fails when its answer is not verified, when
 the stage it is for did not run, or when the run or a stage takes longer with many workers than with one. A failure
 is measured three more times before it counts.
 

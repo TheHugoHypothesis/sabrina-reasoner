@@ -6,6 +6,9 @@ exponents `k` with which CPU time, peak memory and the time of each stage grow: 
 when an exponent passes its limit, when the stage it is for did not run, or when the answer is not verified. Times
 themselves have no limit, so the result does not depend on the machine.
 
+What looks too steep must also be too steep from half the size to the full one. An engine that takes another route
+above some size makes one step there, which is not growth.
+
 A second check runs every family with many workers: neither the run nor one of its stages may take longer than
 with one worker.
 
@@ -36,8 +39,10 @@ from families import FAMILIES, Family, document
 
 REPO = Path(__file__).resolve().parents[2]
 RATIO = 4
-# Stages and memory below these are noise at the full size.
-MIN_STAGE_MS = 150
+# Stages and memory below these are noise at the full size. The share of the run keeps the choice of stages the same
+# on a fast and on a slow machine.
+MIN_STAGE_MS = 50
+MIN_STAGE_SHARE = 0.1
 # A stage below this in the smaller run took another route there; the CPU time of the whole run still counts it.
 MIN_SMALL_STAGE_MS = 5
 MIN_MEMORY_MIB = 200
@@ -95,8 +100,8 @@ def run_once(binary: Path, family: Family, doc: Path, workers: int, timeout: flo
     return run
 
 
-def exponent(small: float, large: float) -> float:
-    return math.log(max(large, 1e-9) / max(small, 1e-9), RATIO)
+def exponent(small: float, large: float, ratio: int = RATIO) -> float:
+    return math.log(max(large, 1e-9) / max(small, 1e-9), ratio)
 
 
 @dataclass
@@ -110,43 +115,59 @@ class Result:
     errors: List[str]
 
 
-def measure(binary: Path, family: Family, tmp: Path, timeout: float, repeats: int) -> Result:
-    runs = []
-    for size in (family.size // RATIO, family.size):
-        doc = tmp / f"{family.name}-{size}.ofn"
-        doc.write_text(document(family, size))
-        run = Run()
-        for i in range(repeats):
-            again = run_once(binary, family, doc, 1, timeout, must_run=size == family.size)
-            run = run.best(again) if i else again
-            if run.error:
-                break
-        runs.append(run)
+def measure_size(binary: Path, family: Family, size: int, tmp: Path, timeout: float, repeats: int) -> Run:
+    doc = tmp / f"{family.name}-{size}.ofn"
+    doc.write_text(document(family, size))
+    run = Run()
+    for i in range(repeats):
+        again = run_once(binary, family, doc, 1, timeout, must_run=size == family.size)
+        run = run.best(again) if i else again
         if run.error:
+            run.error = f"size {size}: {run.error}"
             break
-    small, large = runs[0], runs[-1]
-    if large.error:
-        return Result(family, small, large, math.nan, math.nan, {},
-                      [f"size {family.size if len(runs) > 1 else family.size // RATIO}: {large.error}"])
-    errors = []
-    cpu = exponent(small.cpu, large.cpu)
+    return run
+
+
+def steep(family: Family, small: Run, large: Run, stages: List[str], ratio: int) -> Dict[str, str]:
+    """What grows faster than `family` allows from `small` to `large`, with a message for each."""
+    found = {}
+    cpu = exponent(small.cpu, large.cpu, ratio)
     if cpu > family.limit:
-        errors.append(f"CPU time grows like n^{cpu:.2f}")
-    memory = exponent(small.mib, large.mib) if large.mib >= MIN_MEMORY_MIB else 0.0
-    if memory > family.limit and not family.known_steep:
-        errors.append(f"memory grows like n^{memory:.2f}")
-    stages = {s: exponent(small.stages[s], ms) for s, ms in large.stages.items()
-              if ms >= MIN_STAGE_MS and small.stages.get(s, 0) >= MIN_SMALL_STAGE_MS}
-    for stage, k in stages.items():
-        if k > family.limit + STAGE_SLACK and not family.known_steep:
-            errors.append(f"stage {stage} grows like n^{k:.2f} ({large.stages[stage]:.0f} ms)")
-    return Result(family, small, large, cpu, memory, stages, errors)
+        found["CPU time"] = f"CPU time grows like n^{cpu:.2f}"
+    if family.known_steep:
+        return found
+    if large.mib >= MIN_MEMORY_MIB and (k := exponent(small.mib, large.mib, ratio)) > family.limit:
+        found["memory"] = f"memory grows like n^{k:.2f}"
+    for s in stages:
+        if s in small.stages and (k := exponent(small.stages[s], large.stages[s], ratio)) > family.limit + STAGE_SLACK:
+            found[s] = f"stage {s} grows like n^{k:.2f} ({large.stages[s]:.0f} ms)"
+    return found
+
+
+def measure(binary: Path, family: Family, tmp: Path, timeout: float, repeats: int) -> Result:
+    small = measure_size(binary, family, family.size // RATIO, tmp, timeout, repeats)
+    large = small if small.error else measure_size(binary, family, family.size, tmp, timeout, repeats)
+    if large.error:
+        return Result(family, small, large, math.nan, math.nan, {}, [large.error])
+    stages = [s for s, ms in large.stages.items() if ms >= max(MIN_STAGE_MS, MIN_STAGE_SHARE * 1000 * large.wall)
+              and small.stages.get(s, 0) >= MIN_SMALL_STAGE_MS]
+    errors = steep(family, small, large, stages, RATIO)
+    if errors:
+        half = measure_size(binary, family, family.size // 2, tmp, timeout, repeats)
+        if half.error:
+            errors["half"] = half.error
+        else:
+            still = steep(family, half, large, stages, 2)
+            errors = {what: message for what, message in errors.items() if what in still}
+    return Result(family, small, large, exponent(small.cpu, large.cpu),
+                  exponent(small.mib, large.mib) if large.mib >= MIN_MEMORY_MIB else 0.0,
+                  {s: exponent(small.stages[s], large.stages[s]) for s in stages}, list(errors.values()))
 
 
 def slower_with_many(one: Run, many: Run) -> List[str]:
     # A stage that took no time with one worker is skipped: a neighbour did its work there.
     slow = [f"{s} ({ms:.0f} ms, with one worker {one.stages[s]:.0f} ms)" for s, ms in many.stages.items()
-            if ms >= MIN_STAGE_MS and one.stages.get(s, 0) >= 50 and ms > 1.5 * one.stages[s] + 50]
+            if ms >= 150 and one.stages.get(s, 0) >= 50 and ms > 1.5 * one.stages[s] + 50]
     if many.wall > 1.2 * one.wall + 0.1:
         slow.append(f"the whole run ({many.wall:.2f} s, with one worker {one.wall:.2f} s)")
     return slow

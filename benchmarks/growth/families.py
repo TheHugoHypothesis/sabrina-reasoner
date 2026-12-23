@@ -308,7 +308,7 @@ FAMILIES = [
     Family("cardinalities", cardinalities, 16000, "coupled.per_class"),
     Family("inherited-cardinalities", inherited_cardinalities, 2000, "coupled.hyp"),
     Family("chain-universals", chain_universals, 6000, "coupled.shared_models"),
-    Family("new-witnesses", new_witnesses, 12000, "coupled.shared_models", limit=1.55),
+    Family("new-witnesses", new_witnesses, 12000, "coupled.shared_models"),
     Family("similar-classes", similar_classes, 4000, "coupled.per_class"),
     Family("data-ranges", data_ranges, 4000, "coupled.saturate"),
     Family("nominal-abox", nominal_abox, 4000, "coupled.crit_abox"),
