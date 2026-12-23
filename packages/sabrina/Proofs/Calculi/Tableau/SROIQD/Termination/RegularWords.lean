@@ -88,6 +88,5 @@ theorem Machine.sampleReachable_complete (m : Machine State Symbol) (K : Nat) {s
 
 #print axioms Machine.sample_sound
 
-#print axioms Machine.sample_complete_of_lt
 
 end Sabrina.OWL2.SROIQD.Termination.RegularWords

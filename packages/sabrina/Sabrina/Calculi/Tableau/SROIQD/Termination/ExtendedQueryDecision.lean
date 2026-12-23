@@ -299,10 +299,6 @@ def classifyExtendedQueryWith (solve : Ontology → Option Bool) (o : Ontology) 
 def decideRealExtendedQuery? (o : Ontology) (qAx : Axiom) : Option InclusionVerdict :=
   classifyExtendedQueryWith decideRealOntology? o qAx
 
-/-- Decide any of the 29 supported OWL 2 DL query axiom forms over standard `datatypeMap`. -/
-def decideWiderExtendedQuery? (o : Ontology) (qAx : Axiom) : Option InclusionVerdict :=
-  classifyExtendedQueryWith decideWithWiderDataRanges? o qAx
-
 /-- Runtime check certifying that all four-way query verdicts (`ENTAILED`, `REFUTED`,
     `SENTENCE_INDEPENDENT`, `INCONSISTENT_ONTOLOGY`) agree between `datatypeMap` and
     `realDatatypeMap` via the wider data encoding. -/

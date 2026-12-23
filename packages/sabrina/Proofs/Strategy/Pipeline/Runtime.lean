@@ -50,9 +50,6 @@ theorem mapIndependent_eq {α β : Type} (workers : Nat) (f : α → β) (xs : L
   · rfl
   · apply spawnChunks_get
 
-theorem mapDynamic_eq {α β : Type} (f : α → β) (xs : List α) : mapDynamic f xs = xs.map f := by
-  simp [mapDynamic, Task.spawn]
-
 private theorem classifyTableauFallback_workers_eq (o : Ontology) (namedClasses : List IRI)
     (workers : Nat) (initModel? : Option SROIQDModel) (sat? : Option SatSeedResult) :
     classifyTableauFallback o namedClasses workers initModel? sat? =
@@ -97,11 +94,5 @@ theorem realizeIndFn_workers_eq (o : Ontology) (idx : LocalityIndex) (egoIdx? : 
     realizeIndFn o idx egoIdx? namedClasses nset superMap subSet entailedByInd m? p? w namedInds =
       realizeIndFn o idx egoIdx? namedClasses nset superMap subSet entailedByInd m? p? 1 namedInds := by
   simp only [realizeIndFn, residualsFor_workers_eq _ w]
-
-theorem realizeFromHierarchyRuntime_workers_eq (o : Ontology)
-    (decls : List FunctionalSyntax.EntityDecl) (hier : ClassHierarchy) (workers : Nat) :
-    realizeFromHierarchyRuntime o decls hier workers = realizeFromHierarchyRuntime o decls hier 1 := by
-  simp only [realizeFromHierarchyRuntime, realizeFromHierarchyWithModelRuntime,
-    mapIndependent_eq, List.mapM_map, Function.id_comp, ite_self, realizeIndFn_workers_eq _ _ _ _ _ _ _ _ _ _ workers]
 
 end Sabrina.OWL2.Classifiers

@@ -38,15 +38,6 @@ theorem extend_injective (x : b.Path) {c d : b.Node}
     (h : x.extend c hc = x.extend d hd) : c = d :=
   (List.cons.inj (congrArg Subtype.val h)).1
 
-theorem lift_sibling_inequality {p : Problem} (cf : b.BlockedClashFree p)
-    (x : b.Path) {c d : b.Node} (hc : b.Child x.tailNode c) (hne : (c,d) ∈ b.unequal) :
-    ∃ hd : b.Child x.tailNode d, x.extend c hc ≠ x.extend d hd := by
-  have h := b.unequal_siblings c d hne
-  refine ⟨⟨h.2.1,h.2.2.symm.trans hc.2⟩,?_⟩
-  intro he
-  obtain rfl := extend_injective x he
-  exact cf.unequal c hne
-
 end Path
 
 private theorem neighbor_cases (hw : b.BlockingValid) {x y : b.Path} {n : b.Node}

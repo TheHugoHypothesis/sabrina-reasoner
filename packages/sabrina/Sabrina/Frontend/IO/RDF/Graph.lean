@@ -64,15 +64,7 @@ def rdfsRange         : IRI := rdfsNS ++ "range"
 
 def rdfsDatatype      : IRI := rdfsNS ++ "Datatype"
 
-def rdfsLiteral       : IRI := rdfsNS ++ "Literal"
-
 def rdfsLabel         : IRI := rdfsNS ++ "label"
-
-def rdfsComment       : IRI := rdfsNS ++ "comment"
-
-def rdfsSeeAlso       : IRI := rdfsNS ++ "seeAlso"
-
-def rdfsIsDefinedBy   : IRI := rdfsNS ++ "isDefinedBy"
 
 def xsdString             : IRI := xsdNS ++ "string"
 
@@ -207,16 +199,6 @@ def owlTargetValue               : IRI := owlNS ++ "targetValue"
 def owlAxiom                     : IRI := owlNS ++ "Axiom"
 
 def owlAnnotation                : IRI := owlNS ++ "Annotation"
-
-def owlAnnotatedSource           : IRI := owlNS ++ "annotatedSource"
-
-def owlAnnotatedProperty         : IRI := owlNS ++ "annotatedProperty"
-
-def owlAnnotatedTarget           : IRI := owlNS ++ "annotatedTarget"
-
-def owlThing                     : IRI := owlNS ++ "Thing"
-
-def owlNothing                   : IRI := owlNS ++ "Nothing"
 
 def swrlNS                       : IRI := "http://www.w3.org/2003/11/swrl#"
 

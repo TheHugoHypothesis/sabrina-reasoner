@@ -92,11 +92,6 @@ end Indexed
 theorem mem_close {edges : HierarchyOf α} {a b : α} (h : (a, b) ∈ edges) :
     (a, b) ∈ close edges := mem_closeThrough _ h
 
-theorem close_step {edges : HierarchyOf α} {a p b : α}
-    (ha : (a, p) ∈ close edges) (hb : (p, b) ∈ edges) : (a, b) ∈ close edges :=
-  closeThrough_trans (List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨(p, b), hb, by simp⟩))
-    ha (mem_close hb)
-
 theorem close_prepend {edges : HierarchyOf α} {a p b : α}
     (ha : (a, p) ∈ edges) (hb : (p, b) ∈ close edges) : (a, b) ∈ close edges :=
   closeThrough_trans (List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨(a, p), ha, by simp⟩))

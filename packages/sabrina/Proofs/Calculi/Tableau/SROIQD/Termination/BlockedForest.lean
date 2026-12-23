@@ -103,8 +103,6 @@ namespace Termination
 
 open Sabrina.RoleChains.TransitivePaths (converse_converse)
 
-theorem sroiqClos_nodup (p : Problem) : (sroiqClos p).Nodup := nodup_eraseDups_list _
-
 theorem bottom_mem_sroiqClos (p : Problem) : Concept.bottom ∈ sroiqClos p := by
   simp [sroiqClos]
 
@@ -226,9 +224,6 @@ namespace BlockedForest
 
 theorem child_lt {b : BlockedForest} {x y : b.Node} (h : b.Child x y) : x.val < y.val :=
   h.2 ▸ b.parent_lt y h.1
-
-theorem child_not_root {b : BlockedForest} {x y : b.Node} (h : b.Child x y) : b.isRoot y = false :=
-  h.1
 
 theorem Anc.lt {b : BlockedForest} {x y : b.Node} (h : b.Anc x y) : x.val < y.val := by
   induction h with

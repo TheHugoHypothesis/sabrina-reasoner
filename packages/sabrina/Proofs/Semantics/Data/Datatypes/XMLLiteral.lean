@@ -12,15 +12,6 @@ theorem canonicalXMLLiteral_implies_wellFormed {s : String}
     (h : checkCanonicalXMLLiteral s = true) : checkWellFormedXMLLiteral s = true :=
   Datatypes.canonicalXMLLiteral_implies_wellFormed h
 
-/-- The namespace-oblivious XML 1.0 content scanner accepts `<p:e></p:e>`,
-but the namespace-aware XML checker and typed map enforce declared prefixes. -/
-theorem xmlContentNoNS_accepts_undeclared_prefix :
-    checkCanonicalXMLContentNoNS "<p:e></p:e>" = true ∧
-    checkWellFormedXMLLiteral "<p:e></p:e>" = false ∧
-    checkCanonicalXMLLiteral "<p:e></p:e>" = false ∧
-    decodeLiteral ⟨"<p:e></p:e>", rdf "XMLLiteral"⟩ = none := by
-  decide
-
 /-! ### 3. Correspondence with the executable XML checker -/
 
 theorem datatypeMap_xmlLiteral_iff (raw s : String) :

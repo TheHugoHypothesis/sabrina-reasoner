@@ -369,14 +369,6 @@ theorem realBuiltinSem_pullbackInd (i : Interpretation realDatatypeMap) (f : IRI
   all_goals split <;> try exact Iff.rfl
   all_goals split <;> exact Iff.rfl
 
-theorem stdBuiltinSem_pullbackInd (i : Interpretation datatypeMap) (f : IRI → IRI)
-    (b : IRI) (xs : List i.Data) :
-    stdBuiltinSem (i.pullbackInd f) b xs ↔ stdBuiltinSem i b xs := by
-  unfold stdBuiltinSem
-  rcases xs with _ | ⟨x, _ | ⟨y, _ | _⟩⟩ <;>
-    split <;> try exact Iff.rfl
-  all_goals split <;> exact Iff.rfl
-
 /-! ## 4. Consistency & Entailment Transfer Corollaries -/
 
 /-- **Consistency Transfer (OWL 2)**: if the summary ontology `o_S` (containing `abstractOntology f o`)

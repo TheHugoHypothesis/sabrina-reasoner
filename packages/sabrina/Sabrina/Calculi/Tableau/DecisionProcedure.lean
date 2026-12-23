@@ -7,10 +7,7 @@ import Sabrina.Calculi.Tableau.SROIQD.CoreCompleteness
        with proved fairness, exhaustiveness, well-founded termination, and
        both-direction model/refutation completeness composed with source `Ontology`
        normalization.
-    2. Concrete well-founded fixed-point pruning (`pruneWF`) with explicit
-       strictly decreasing measure `pool.length`, proving budget-free termination
-       of type elimination.
-    3. Total, budget-free OWL 2 Direct Semantics decision procedures for Ranked
+    2. Total, budget-free OWL 2 Direct Semantics decision procedures for Ranked
        `ALCHI` + Regular Role Chains (`decideRanked`, `decideRankedOntology`,
        `decideRankedInclusion`) with proved totality and both-direction
        equivalence across all four query verdicts (`entailed`, `refuted`,
@@ -68,28 +65,7 @@ def decideBranch {p : Problem} (rs : TerminatingRuleSet p) (s : Branch) : Tablea
       (fun b hb => rs.decreases s t hstep b hb)
 termination_by rs.measure s
 
-/-! ### 2. Concrete Well-Founded Fixed-Point Termination (`pruneWF`) -/
-
-theorem prune_length_lt_of_ne (cs : List Sabrina.ALC.Concept)
-    (edge : String → Row → Row → Bool) (pool : List Row)
-    (hne : Sabrina.ALC.prune cs pool edge ≠ pool) :
-    (Sabrina.ALC.prune cs pool edge).length < pool.length := by
-  have hsub : (Sabrina.ALC.prune cs pool edge).Sublist pool := List.filter_sublist
-  have hlenNe : (Sabrina.ALC.prune cs pool edge).length ≠ pool.length :=
-    fun he => hne (hsub.eq_of_length he)
-  exact Nat.lt_of_le_of_ne hsub.length_le hlenNe
-
-/-- Budget-free, well-founded recursive type-elimination fixed point, terminating
-    directly by `pool.length` without any step/round budget. -/
-def pruneWF (cs : List Sabrina.ALC.Concept) (edge : String → Row → Row → Bool) (pool : List Row) : List Row :=
-  let next := Sabrina.ALC.prune cs pool edge
-  if h : next = pool then pool
-  else
-    have _ : next.length < pool.length := prune_length_lt_of_ne cs edge pool h
-    pruneWF cs edge next
-termination_by pool.length
-
-/-! ### 3. Concrete Total, Budget-Free OWL 2 Direct Semantics Decision Procedures (Ranked `ALCHI` + Regular Role Chains) -/
+/-! ### 2. Concrete Total, Budget-Free OWL 2 Direct Semantics Decision Procedures (Ranked `ALCHI` + Regular Role Chains) -/
 
 /-- A validated Ranked `ALCHI` + Regular Role Chain input with checked rank witness. -/
 structure RankedInput where

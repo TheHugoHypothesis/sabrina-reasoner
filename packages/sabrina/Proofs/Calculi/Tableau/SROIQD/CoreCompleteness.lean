@@ -184,11 +184,6 @@ theorem coreDerivation_unsat_iff_refutation {p : Problem} {s0 : Branch}
   ⟨coreDerivation_refutation_complete hp hd,
    fun href hsat => coreRefutation_sound href (initial_sat hinit hsat)⟩
 
-theorem Concept.isOrdinary_dual (c : Concept) : c.dual.isOrdinary = c.isOrdinary := by
-  induction c with
-  | min n _ _ | dataMin n _ _ => cases n <;> simp [Concept.dual, Concept.isOrdinary]
-  | _ => simp_all [Concept.dual, Concept.isOrdinary]
-
 private theorem holdsOriented_toSROIQDInterpretation (s : Branch) (h0 : 0 ∈ s.support)
     {r : OrientedRole} (hr : isCoreObjPropIRI r.1 = true)
     (x y : {n : Nat // n ∈ s.support}) :

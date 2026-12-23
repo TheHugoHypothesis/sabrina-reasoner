@@ -744,20 +744,6 @@ private theorem mapM_mem_of_mem {α β : Type} {f : α → Option β} :
     · obtain ⟨y, hy, hfx⟩ := mapM_mem_of_mem hys' x hx
       exact ⟨y, List.mem_cons_of_mem _ hy, hfx⟩
 
-private theorem findSome?_mem {α β : Type} {f : α → Option β} :
-    ∀ {xs : List α} {y : β}, xs.findSome? f = some y → ∃ x ∈ xs, f x = some y
-  | [], _, h => by simp at h
-  | x :: xs, y, h => by
-    simp only [List.findSome?] at h
-    cases hf : f x with
-    | some z =>
-      simp only [hf, Option.some.injEq] at h
-      subst h; exact ⟨x, List.mem_cons_self .., hf⟩
-    | none =>
-      simp only [hf] at h
-      obtain ⟨x', hx', hfx'⟩ := findSome?_mem h
-      exact ⟨x', List.mem_cons_of_mem _ hx', hfx'⟩
-
 private theorem tryRollupOneVar_sound {m : SROIQDModel} {evalGround : SWRLAtom → Option Bool}
     {r1 gr : SWRLRule} {envD : List (IRI × Value)} {envDLit : List (IRI × Literal)}
     {v : IRI} {val : Value}

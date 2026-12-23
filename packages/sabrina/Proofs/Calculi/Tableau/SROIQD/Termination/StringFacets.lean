@@ -24,12 +24,5 @@ theorem Query.sample_exact {q : Query} {K : Nat} {xs : List TaggedWord}
 
 open Sabrina.OWL2 (Facet IRI)
 
-theorem compileLiteralFacet_iff {f : Facet} {out}
-    (_h : compileLiteralFacet f = some out) (t : IRI) (text tag : String)
-    (ht : checkValue t (.plainLiteral text tag) = true) :
-    out.val.Holds (text.toList, tag.toList) ↔ checkLiteralFacet t f text tag = true :=
-  out.property t text tag ht
-
-#print axioms compileLiteralFacet_iff
 
 end Sabrina.OWL2.SROIQD.Termination.StringFacets

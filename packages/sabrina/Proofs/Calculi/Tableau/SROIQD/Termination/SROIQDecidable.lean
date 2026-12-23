@@ -14,12 +14,6 @@ open Sabrina.RoleChains (Rank)
 
 namespace BlockedForest
 
-/-- A cached refutation proves the problem unsatisfiable. -/
-theorem decideCached_unsat {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
-    {skip : Nat → List Concept → OrientedRole → Concept → Bool} {fuel : Nat} {ref : SROIQRefutation (SROIQState.initial rank p)}
-    (_h : decideCached hsroiqd skip fuel = .unsat ref) : ¬ p.Sat :=
-  fun hp => ref.sound ((SROIQState.initial_sat_iff rank p).mpr hp)
-
 theorem decideSROIQD_sat_iff {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true) :
     (∃ leaf, decideSROIQD hsroiqd = .sat leaf) ↔ p.Sat :=
   decideSROIQDAccessible_sat_iff (sroiqd_initial_accessible hsroiqd)
@@ -107,10 +101,6 @@ theorem sroiq_follows_wf {rank : Rank} {p : Problem} (hsroiq : p.isSROIQ rank = 
     WellFounded (SROIQFollows (p.isSROIQ_implies_isSROIQD hsroiq)) :=
   sroiqd_follows_wf (p.isSROIQ_implies_isSROIQD hsroiq)
 
-theorem sroiq_initial_accessible {rank : Rank} {p : Problem} (hsroiq : p.isSROIQ rank = true) :
-    Acc (SROIQFollows (p.isSROIQ_implies_isSROIQD hsroiq)) (SROIQState.initial rank p) :=
-  sroiqd_initial_accessible (p.isSROIQ_implies_isSROIQD hsroiq)
-
 theorem decideSROIQ_sat_iff {rank : Rank} {p : Problem} (hsroiq : p.isSROIQ rank = true) :
     (∃ leaf, decideSROIQ hsroiq = .sat leaf) ↔ p.Sat :=
   decideSROIQD_sat_iff (p.isSROIQ_implies_isSROIQD hsroiq)
@@ -158,7 +148,6 @@ theorem decideSROIQBool_ontology_iff {rank : Rank} {o : Ontology} {defs : Normal
 
 #print axioms sroiq_follows_wf
 
-#print axioms sroiq_initial_accessible
 
 #print axioms decideSROIQ_sat_iff
 

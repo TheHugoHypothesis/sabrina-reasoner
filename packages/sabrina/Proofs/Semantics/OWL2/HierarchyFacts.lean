@@ -5,10 +5,6 @@ import Proofs.Semantics.OWL2.DirectSemantics
 
 namespace Sabrina.OWL2
 
-theorem hierarchyFacts_append (a b : Ontology) :
-    hierarchyFacts (a ++ b) = hierarchyFacts a ++ hierarchyFacts b := by
-  simp [hierarchyFacts, List.filter_append]
-
 variable {d : DatatypeMap}
 
 /-- A hierarchy fact of `o` holds wherever the hierarchy facts of `o` hold. -/

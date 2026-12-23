@@ -212,15 +212,6 @@ theorem collectNamedIndividuals_ruleDecls (o : Ontology) (decls : List EntityDec
     exact List.mem_append_left _ (List.mem_append_right _ hx)
   rw [this]; simp
 
-theorem mem_ruleDecls_class {rules : List SWRLRule} {r : SWRLRule} {c : IRI} {x : SWRL.IArg}
-    (hr : r ∈ rules) (h : .classAtom (.named c) x ∈ r.body ++ r.head) (hc : c ≠ thing ∧ c ≠ nothing) :
-    c ∈ Classification.collectNamedClasses [] (ruleDecls rules) := by
-  refine Classification.mem_collectNamedClasses.mpr ⟨hc, .inr ⟨⟨.cls, c⟩, ?_, rfl, rfl⟩⟩
-  refine List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-    (List.mem_map_of_mem (Classification.mem_dedupIRIs_iff.mpr (List.mem_flatMap.mpr
-      ⟨_, List.mem_flatMap.mpr ⟨r, hr, List.mem_filterMap.mpr ⟨_, h, rfl⟩⟩, ?_⟩)))))
-  simp [StrictTyping.axiomClasses, StrictTyping.classClasses]
-
 /-! ## 4. Proof -/
 
 theorem swrlKeep_spec {g? : Option IRI} {ax : Axiom} (h : swrlKeep g? ax = true) :

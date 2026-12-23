@@ -60,13 +60,6 @@ theorem FloatFormat.contains_finite_iff (f : FloatFormat) (q : Rat) :
   · rintro ⟨b, hb, hc⟩
     exact Bool.or_eq_true_iff.mpr (.inr (List.any_eq_true.mpr ⟨b, hb, (h b).mpr hc⟩))
 
-theorem FloatFormat.contains_of_mem_allFinite {f : FloatFormat} {v : FloatVal}
-    (h : v ∈ f.allFinite) : f.contains v := by
-  obtain ⟨b, hb, hv⟩ := List.mem_flatMap.mp h
-  obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hv
-  have hj' := List.mem_range.mp hj
-  exact (f.contains_finite_iff _).mpr ⟨b, hb, b.lo + j, by omega, by omega, rfl⟩
-
 theorem FloatFormat.mem_allFinite_of_contains {f : FloatFormat} {q : Rat}
     (h : f.contains (.finite q)) : FloatVal.finite q ∈ f.allFinite := by
   obtain ⟨b, hb, z, hlo, hhi, rfl⟩ := (f.contains_finite_iff q).mp h

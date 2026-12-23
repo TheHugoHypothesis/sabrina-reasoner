@@ -136,13 +136,6 @@ private theorem arrBinSearchPair_sound {arr : Array (Nat × Nat)} {k : Nat × Na
     (h : arrBinSearchPair arr k = some pos) : arr[pos]? = some k :=
   arrBinSearchPairGo_sound arr k 0 arr.usize (by simpa [Array.usize] using Nat.mod_le arr.size _) h
 
-private theorem list_foldl_and_all {γ : Type} (xs : List γ) (p : γ → Bool) (init : Bool) :
-    xs.foldl (fun ok x => ok && p x) init = (init && xs.all p) := by
-  induction xs generalizing init with
-  | nil => simp
-  | cons x xs ih =>
-    cases init <;> simp [List.foldl_cons, ih]
-
 private theorem checkCertSound_holds {dm : DatatypeMap}
     {t : InternTable} {origAxs : Array ELAxiom} {intAxs : Array IntELAxiom}
     {cert : ELCertState} {nw : Nat}

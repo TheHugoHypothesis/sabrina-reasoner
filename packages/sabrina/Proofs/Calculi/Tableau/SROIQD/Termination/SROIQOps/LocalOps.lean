@@ -42,18 +42,6 @@ theorem reblock_bindings {b : BlockedForest} {p : Problem}
     (h : b.BindingsValid p) : b.reblock.BindingsValid p :=
   ⟨h.nomComplete, h.anonComplete, h.nomFunctional, h.anonFunctional⟩
 
-theorem reblock_geom {b : BlockedForest} {rank : Rank} {p : Problem}
-    (h : b.ForestGeom rank p) : b.reblock.ForestGeom rank p :=
-  ⟨h.nomLevel0, h.boundNomZero, h.boundAnonZero,
-    fun x => (reblock_depth b x).symm ▸ h.depthBound x,
-    h.nomLevelBound,
-    fun x e he => (reblock_depth b x).symm ▸ h.toRootBound x e he⟩
-
-theorem reblock_aboxSeeded {b : BlockedForest} {p : Problem}
-    (h : b.ABoxSeeded p) : b.reblock.ABoxSeeded p :=
-  ⟨h.root, h.classAssertions, h.objAssertions, h.negObjAssertions, h.sameInds, h.diffInds,
-    h.dataAssertions, h.negDataAssertions⟩
-
 theorem reblock_realizes {b : BlockedForest} {i : Interpretation datatypeMap}
     {env : b.Node → i.Object} : b.reblock.Realizes i env ↔ b.Realizes i env :=
   ⟨fun h => ⟨h.labels, h.edges, h.guards, h.unequal, h.noms, h.anons, h.nnBounds, h.keyDisjoint⟩,

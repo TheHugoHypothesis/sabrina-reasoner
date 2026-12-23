@@ -4,9 +4,6 @@ import Sabrina.Logics.ALC.Semantics
 
 namespace Sabrina.ALC
 
-theorem holds_bottom (i : Interpretation) (x : i.Domain) : ¬ holds i x .bottom :=
-  fun h => h trivial
-
 theorem holds_disj (i : Interpretation) (x : i.Domain) (a b : Concept) :
     holds i x (.disj a b) ↔ holds i x a ∨ holds i x b := by
   classical
@@ -113,22 +110,5 @@ theorem normalize_root (tbox : TBox) (c : Concept) :
   constructor <;> rintro ⟨i, hi, x, hx⟩
   · exact ⟨i, hi, x, (normalize_sound i x c true).mp hx⟩
   · exact ⟨i, hi, x, (normalize_sound i x c true).mpr hx⟩
-
-theorem normalize_tbox (i : Interpretation) (tbox : TBox) :
-    models i (tbox.map normalizeInclusion) ↔ models i tbox := by
-  constructor
-  · intro h ax hax x hx
-    have hm := h _ (List.mem_map.mpr ⟨ax, hax, rfl⟩) x ((normalize_sound i x ax.sub true).mpr hx)
-    exact (normalize_sound i x ax.sup true).mp hm
-  · intro h ax hax x hx
-    obtain ⟨g, hg, rfl⟩ := List.mem_map.mp hax
-    exact (normalize_sound i x g.sup true).mpr (h g hg x ((normalize_sound i x g.sub true).mp hx))
-
-theorem normalize_problem (tbox : TBox) (c : Concept) :
-    ConceptSat (tbox.map normalizeInclusion) (normalize true c).toConcept ↔ ConceptSat tbox c := by
-  rw [normalize_root]
-  constructor <;> rintro ⟨i, hi, x, hx⟩
-  · exact ⟨i, (normalize_tbox i tbox).mp hi, x, hx⟩
-  · exact ⟨i, (normalize_tbox i tbox).mpr hi, x, hx⟩
 
 end Sabrina.ALC

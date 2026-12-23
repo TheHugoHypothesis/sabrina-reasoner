@@ -1406,20 +1406,4 @@ def runHyp (cb : ClauseBase) (st : State) (premises : Array Nat)
   | .closed pf deps aDeps => .closed (wrapHSteps sInit.steps pf) deps aDeps
   | other => other
 
-/-- Propose an `IntRefute` certificate for `premises` using `E-HYP`.
-    Untrusted: callers verify with `Kernel.RefutationCheck.checkIntRefuteRoot`. -/
-def proposeRefuteHyp (cb : ClauseBase) (st : State) (premises : Array Nat)
-    (params : HypParams := {}) : Option IntRefute :=
-  match runHyp cb st premises params with
-  | .closed pf _ _ => some pf
-  | _ => none
-
-/-- Propose a `LocalGraph` witness for `premises` using `E-HYP`.
-    Untrusted: callers verify with `Kernel.LocalModelCheck.checkLocalModel`. -/
-def proposeLocalModelHyp (cb : ClauseBase) (st : State) (premises : Array Nat)
-    (params : HypParams := {}) : Option LocalGraph :=
-  match runHyp cb st premises params with
-  | .openGraph g => some g
-  | _ => none
-
 end Sabrina.OWL2.Hypertableau

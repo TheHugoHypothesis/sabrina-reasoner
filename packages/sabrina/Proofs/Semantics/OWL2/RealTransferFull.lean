@@ -1830,19 +1830,6 @@ theorem skolemChain_mono_obj (fs : List Axiom) (i : Interpretation realDatatypeM
     · simp only [skolemChain, List.mem_append]
       exact .inl (ih (by omega))
 
-theorem skolemChain_mono_cut (fs : List Axiom) (i : Interpretation realDatatypeMap)
-    {m n : Nat} (hmn : m ≤ n) {c : IrrationalCut} (hc : c ∈ (skolemChain fs i m).2) :
-    c ∈ (skolemChain fs i n).2 := by
-  induction n with
-  | zero =>
-    have hm : m = 0 := by omega
-    subst hm; exact hc
-  | succ n ih =>
-    by_cases hEq : m = n + 1
-    · subst hEq; exact hc
-    · simp only [skolemChain, List.mem_append]
-      exact .inl (ih (by omega))
-
 theorem mem_skolemChain_step_obj (fs : List Axiom) (i : Interpretation realDatatypeMap)
     (n : Nat) {x : i.Object} (hx : x ∈ (skolemStep fs i (skolemChain fs i n).1).1) :
     x ∈ (skolemChain fs i (n + 1)).1 := by

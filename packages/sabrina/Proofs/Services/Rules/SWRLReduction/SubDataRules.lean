@@ -16,52 +16,6 @@ section WithAnonymous
 
 variable {dm : DatatypeMap} (i : Interpretation dm) (asg : String → String → i.Object)
 
-theorem evalIArg_withAnonymous {x : IArg} (h : iargNoAnon x = true) (σI : IRI → i.Object) :
-    evalIArg (i.withAnonymous asg) σI x = evalIArg i σI x := by
-  cases x with
-  | var => rfl
-  | ind a => cases a with
-    | named => rfl
-    | anonymous => simp [iargNoAnon] at h
-
-theorem atomHolds_withAnonymous {a : SWRLAtom} (h : atomNoAnon a = true)
-    (i : Interpretation realDatatypeMap) (asg : String → String → i.Object)
-    (σI : IRI → i.Object) (σD : IRI → i.Data) :
-    atomHolds realBuiltinSem (i.withAnonymous asg) σI σD a ↔ atomHolds realBuiltinSem i σI σD a := by
-  cases a with
-  | classAtom c x =>
-    simp only [atomNoAnon, Bool.and_eq_true] at h
-    simp only [atomHolds, evalIArg_withAnonymous i asg h.2]
-    exact classHolds_withAnonymous_of_noAnon i asg _ h.1
-  | dataRangeAtom d x => exact RealTransferFull.dataHolds_withAnonymous i asg _ d
-  | objectPropertyAtom r x y =>
-    simp only [atomNoAnon, Bool.and_eq_true] at h
-    simp only [atomHolds, evalIArg_withAnonymous i asg h.1, evalIArg_withAnonymous i asg h.2]
-    cases r <;> exact Iff.rfl
-  | dataPropertyAtom p x y =>
-    simp only [atomNoAnon] at h
-    simp only [atomHolds, evalIArg_withAnonymous i asg h]
-    exact Iff.rfl
-  | sameIndividualAtom x y =>
-    simp only [atomNoAnon, Bool.and_eq_true] at h
-    simp only [atomHolds, evalIArg_withAnonymous i asg h.1, evalIArg_withAnonymous i asg h.2]
-    exact Iff.rfl
-  | differentIndividualsAtom x y =>
-    simp only [atomNoAnon, Bool.and_eq_true] at h
-    simp only [atomHolds, evalIArg_withAnonymous i asg h.1, evalIArg_withAnonymous i asg h.2]
-    exact Iff.rfl
-  | builtinAtom b args => exact realBuiltinSem_withAnonymous_irrel i asg b _
-
-theorem satisfiesDLSafeRule_withAnonymous {N : List IRI} {rl : SWRLRule} (h : ruleNoAnon rl = true)
-    (i : Interpretation realDatatypeMap) (asg : String → String → i.Object) :
-    satisfiesDLSafeRule realBuiltinSem N (i.withAnonymous asg) rl ↔
-      satisfiesDLSafeRule realBuiltinSem N i rl := by
-  simp only [ruleNoAnon, Bool.and_eq_true, List.all_eq_true] at h
-  unfold satisfiesDLSafeRule
-  exact forall_congr' fun σI => forall_congr' fun σD => imp_congr Iff.rfl
-    (imp_congr (forall₂_congr fun a ha => atomHolds_withAnonymous (h.1 a ha) i asg σI σD)
-      (forall₂_congr fun a ha => atomHolds_withAnonymous (h.2 a ha) i asg σI σD))
-
 end WithAnonymous
 
 theorem evalIArg_withAnonymous_agree {dm : DatatypeMap} (i : Interpretation dm)

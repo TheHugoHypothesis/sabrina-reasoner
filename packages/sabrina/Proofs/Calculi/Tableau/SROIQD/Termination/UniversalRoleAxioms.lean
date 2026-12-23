@@ -202,25 +202,6 @@ theorem univRoles_closed_rules {p : Problem} {rs : OrientedRole × OrientedRole}
   apply List.mem_append_right
   exact List.mem_filterMap.mpr ⟨rs, hrs, by simp [h1]⟩
 
-theorem univRoles_closed_chains {p : Problem} {c : Chain}
-    (hc : c ∈ p.chains) (hne : c.body ≠ []) (hall : ∀ r ∈ c.body, r.1 ∈ univRoles p) :
-    c.head ∈ univRoles p := by
-  have hsub0 : ∀ r ∈ [topObjectProperty], r ∈ univRolesCand p := by
-    intro r hr
-    rw [List.mem_singleton.mp hr]
-    exact List.mem_eraseDups.mpr (List.mem_append_left _ (List.mem_cons_self ..))
-  have hfix := univRolesLoop_fixed p (univRolesCand p).length hsub0 (Nat.sub_le _ _)
-  unfold univRoles at hall ⊢
-  apply hfix
-  apply List.mem_eraseDups.mpr
-  apply List.mem_append_right
-  refine List.mem_filterMap.mpr ⟨c, hc, ?_⟩
-  have hcond : (!c.body.isEmpty && c.body.all (fun r => (univRolesLoop p (univRolesCand p).length [topObjectProperty]).contains r.1)) = true := by
-    simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff,
-      List.all_eq_true, List.contains_iff_mem]
-    exact ⟨hne, hall⟩
-  simp only [hcond, ↓reduceIte]
-
 private theorem reachable_of_name_rule {rules : RoleTheory} {rs : OrientedRole × OrientedRole}
     (hrs : rs ∈ rules) (b : Bool) :
     ∃ b', Sabrina.RoleChains.SimpleRoles.Reachable rules (rs.1.1, b) (rs.2.1, b') := by

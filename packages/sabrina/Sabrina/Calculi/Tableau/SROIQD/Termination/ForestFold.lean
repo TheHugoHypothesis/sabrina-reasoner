@@ -110,16 +110,4 @@ def decideSROIQDWithCandidate? (p : Problem) : Option (Bool × Option SROIQDMode
       | .unsat _ => some (false, none)
     else none
 
-/-- Cached exact decision: `some none` means the problem is refuted with a proof; `some
-    (some f)` returns an open forest whose skipped witnesses the caller must supply and check. -/
-def decideSROIQDCached? (p : Problem) (skip : Nat → List Concept → OrientedRole → Concept → Bool) (fuel : Nat := 3000) :
-    Option (Option BlockedForest) :=
-  (RoleChains.findRank p.rules p.chains).bind fun rank =>
-    if h : p.isSROIQD rank = true then
-      match BlockedForest.decideCached h skip fuel with
-      | .unsat _ => some none
-      | .opened f => some (some f)
-      | .exhausted => none
-    else none
-
 end Sabrina.OWL2.SROIQD.Termination

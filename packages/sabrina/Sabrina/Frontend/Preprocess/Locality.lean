@@ -49,15 +49,6 @@ def hasObj (fs : ModuleSig) (r : IRI) : Bool := fs.obj.contains r
 
 def hasData (fs : ModuleSig) (p : IRI) : Bool := fs.data.contains p
 
-def addCls (fs : ModuleSig) (c : IRI) : ModuleSig :=
-  if c == thing || c == nothing then fs else { fs with cls := fs.cls.insert c }
-
-def addObj (fs : ModuleSig) (r : IRI) : ModuleSig :=
-  if r == topObjectProperty || r == bottomObjectProperty then fs else { fs with obj := fs.obj.insert r }
-
-def addData (fs : ModuleSig) (p : IRI) : ModuleSig :=
-  if p == topDataProperty || p == bottomDataProperty then fs else { fs with data := fs.data.insert p }
-
 def ofSig (σ : Sig) : ModuleSig :=
   let c := σ.cls.foldl (fun s x => s.insert x) {}
   let o := σ.obj.foldl (fun s x => s.insert x) {}

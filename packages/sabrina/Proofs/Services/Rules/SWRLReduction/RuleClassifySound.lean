@@ -553,11 +553,6 @@ theorem guardFresh_spec {g : IRI} {o : Ontology} {rules : List SWRLRule} {F : Li
   simp at this
   exact this hm
 
-theorem satisfiable_of_sub {dm : DatatypeMap} {a b : Ontology} (h : Satisfiable dm a)
-    (hs : ∀ x ∈ b, x ∈ a) : Satisfiable dm b :=
-  let ⟨i, assign, hi⟩ := h
-  ⟨i, assign, fun x hx => hi x (hs x hx)⟩
-
 /-- **The eager branch**: the fast classifier on the guarded lowering gives an exact hierarchy
     for the ontology with its rules, when the guard is fresh (also from the output classes). -/
 theorem eager_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
@@ -1039,141 +1034,9 @@ theorem probeSat_of_assertion {curOnt : Ontology} {N : List IRI} {lazy : List SW
   have hc := hs _ (List.mem_append_right _ (List.mem_singleton_self _))
   exact probeSat_of_interp j (fun ax hax => hs ax (List.mem_append_left _ hax)) hr (hC j _ hc)
 
-theorem cegarVerifyPairs_violated {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
-    {fresh : IRI} {subSet : Std.HashSet (IRI × IRI)} {a : IRI} :
-    ∀ (ms : Array SROIQDModel) (bs : List IRI) (axs : List Axiom),
-      cegarVerifyPairs curOnt N lazy fresh subSet a ms bs = .violated axs → ActOK N lazy axs
-  | ms, [], axs, h => by simp [cegarVerifyPairs] at h
-  | ms, b :: bs, axs, h => by
-    unfold cegarVerifyPairs at h
-    split at h
-    · exact cegarVerifyPairs_violated _ _ _ h
-    · split at h
-      · exact cegarVerifyPairs_violated _ _ _ h
-      · rename_i axs' hp
-        cases h
-        exact fun j hr => probe_violated hp j hr
-      · cases h
-
 theorem plainClass_spec {c : IRI} (h : plainClass c = true) : c ≠ thing ∧ c ≠ nothing := by
   simp only [plainClass, Bool.and_eq_true, bne_iff_ne, ne_eq] at h
   exact h
-
-theorem cegarVerifyPairs_ok {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
-    {fresh : IRI} {subSet : Std.HashSet (IRI × IRI)} {a : IRI} :
-    ∀ (ms : Array SROIQDModel) (bs : List IRI) (ms' : Array SROIQDModel),
-      (∀ m ∈ ms, GoodModel curOnt N lazy m) →
-      cegarVerifyPairs curOnt N lazy fresh subSet a ms bs = .ok ms' →
-      (∀ m ∈ ms', GoodModel curOnt N lazy m) ∧
-      ∀ b ∈ bs, a ≠ b → subSet.contains (a, b) = false → ProbeSat curOnt N lazy a b
-  | ms, [], ms', hg, h => by
-    simp only [cegarVerifyPairs, CegarVerify.ok.injEq] at h
-    subst h
-    exact ⟨hg, fun _ h => nomatch h⟩
-  | ms, b :: bs, ms', hg, h => by
-    unfold cegarVerifyPairs at h
-    split at h
-    · rename_i hc
-      obtain ⟨hg', hrest⟩ := cegarVerifyPairs_ok ms bs ms' hg h
-      refine ⟨hg', fun b' hb' hne hcon => ?_⟩
-      rcases List.mem_cons.mp hb' with rfl | hb'
-      · simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at hc
-        rcases hc with (hc | hc) | ⟨⟨ha, hb⟩, hc⟩
-        · exact absurd hc hne
-        · rw [hc] at hcon; cases hcon
-        · obtain ⟨m, hm, hw⟩ := array_any_mem hc
-          exact (hg m hm).2 a b' (plainClass_spec ha).1 (plainClass_spec ha).2
-            (plainClass_spec hb).1 (plainClass_spec hb).2 hw
-      · exact hrest b' hb' hne hcon
-    · split at h
-      · rename_i m hp
-        have hgm : GoodModel curOnt N lazy m :=
-          goodModel_of_probe hp fun ax hax => List.mem_append_left _ hax
-        obtain ⟨hg', hrest⟩ := cegarVerifyPairs_ok (ms.push m) bs ms'
-          (fun m' hm' => by
-            rcases Array.mem_push.mp hm' with hm' | rfl
-            · exact hg m' hm'
-            · exact hgm) h
-        refine ⟨hg', fun b' hb' hne hcon => ?_⟩
-        rcases List.mem_cons.mp hb' with rfl | hb'
-        · exact probeSat_of_assertion hp fun _ _ hy => hy
-        · exact hrest b' hb' hne hcon
-      · cases h
-      · cases h
-
-theorem cegarWitnessClass_ok {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
-    {fresh : IRI} {ms ms' : Array SROIQDModel} {a : IRI}
-    (hg : ∀ m ∈ ms, GoodModel curOnt N lazy m)
-    (h : cegarWitnessClass curOnt N lazy fresh ms a = .ok ms') :
-    (∀ m ∈ ms', GoodModel curOnt N lazy m) ∧ ProbeSat curOnt N lazy a nothing := by
-  unfold cegarWitnessClass at h
-  split at h
-  · rename_i hc
-    cases h
-    simp only [Bool.and_eq_true] at hc
-    obtain ⟨m, hm, hw⟩ := array_any_mem hc.2
-    exact ⟨hg, (hg m hm).1 a (plainClass_spec hc.1).1 (plainClass_spec hc.1).2 hw⟩
-  · split at h
-    · rename_i m hp
-      cases h
-      refine ⟨fun m' hm' => ?_, probeSat_of_assertion hp fun j y hy => ⟨hy, j.nothingExt y⟩⟩
-      rcases Array.mem_push.mp hm' with hm' | rfl
-      · exact hg m' hm'
-      · exact goodModel_of_probe hp fun ax hax => List.mem_append_left _ hax
-    · cases h
-    · cases h
-
-theorem cegarWitnessClass_violated {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
-    {fresh : IRI} {ms : Array SROIQDModel} {a : IRI} {axs : List Axiom}
-    (h : cegarWitnessClass curOnt N lazy fresh ms a = .violated axs) : ActOK N lazy axs := by
-  unfold cegarWitnessClass at h
-  split at h
-  · cases h
-  · split at h
-    · cases h
-    · rename_i axs' hp
-      cases h
-      exact fun j hr => probe_violated hp j hr
-    · cases h
-
-theorem cegarVerifyClasses_violated {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
-    {fresh : IRI} {subSet : Std.HashSet (IRI × IRI)} {cls : List IRI} :
-    ∀ (ms : Array SROIQDModel) (as : List IRI) (axs : List Axiom),
-      cegarVerifyClasses curOnt N lazy fresh subSet cls ms as = .violated axs → ActOK N lazy axs
-  | ms, [], axs, h => by simp [cegarVerifyClasses] at h
-  | ms, a :: as, axs, h => by
-    unfold cegarVerifyClasses at h
-    split at h
-    · split at h
-      · exact cegarVerifyClasses_violated _ _ _ h
-      · exact cegarVerifyPairs_violated _ _ _ h
-    · exact cegarWitnessClass_violated h
-
-theorem cegarVerifyClasses_ok {curOnt : Ontology} {N : List IRI} {lazy : List SWRLRule}
-    {fresh : IRI} {subSet : Std.HashSet (IRI × IRI)} {cls : List IRI} :
-    ∀ (ms : Array SROIQDModel) (as : List IRI) (ms' : Array SROIQDModel),
-      (∀ m ∈ ms, GoodModel curOnt N lazy m) →
-      cegarVerifyClasses curOnt N lazy fresh subSet cls ms as = .ok ms' →
-      ∀ a ∈ as, ProbeSat curOnt N lazy a nothing ∧
-        ∀ b ∈ cls, a ≠ b → subSet.contains (a, b) = false → ProbeSat curOnt N lazy a b
-  | ms, [], ms', _, _ => fun _ h => nomatch h
-  | ms, a :: as, ms', hg, h => by
-    unfold cegarVerifyClasses at h
-    split at h
-    · rename_i ms1 hw
-      obtain ⟨hg1, hsat⟩ := cegarWitnessClass_ok hg hw
-      split at h
-      · rename_i ms2 hp
-        obtain ⟨hg2, hpairs⟩ := cegarVerifyPairs_ok ms1 cls ms2 hg1 hp
-        have ih := cegarVerifyClasses_ok ms2 as ms' hg2 h
-        intro a' ha'
-        rcases List.mem_cons.mp ha' with rfl | ha'
-        · exact ⟨hsat, hpairs⟩
-        · exact ih a' ha'
-      · rename_i hne
-        exact absurd h (hne ms')
-    · rename_i hne
-      exact absurd h (hne ms')
 
 theorem parMapCEGAR_eq {α β : Type} (numWorkers : Nat) (f : α → β) (xs : List α) :
     parMapCEGAR numWorkers f xs = xs.map f := by

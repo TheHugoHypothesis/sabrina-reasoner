@@ -260,20 +260,6 @@ theorem RBoxInfo.hasSup_refl (rb : RBoxInfo) (r : ObjectProperty) :
     rb.hasSup r r = true := by
   simp [RBoxInfo.hasSup]
 
-theorem RBoxInfo.hasSup_conv {o : Ontology} {rb : RBoxInfo}
-    (hchk : checkRBoxInfo o rb = true) {r s : ObjectProperty}
-    (h : rb.hasSup r s = true) : rb.hasSup r.converse s.converse = true := by
-  unfold RBoxInfo.hasSup at h
-  rcases Bool.or_eq_true _ _ |>.mp h with heq | hmem
-  · have := beq_iff_eq.mp heq; subst this; exact rb.hasSup_refl _
-  · unfold checkRBoxInfo at hchk
-    simp only [Bool.and_eq_true, List.all_eq_true] at hchk
-    obtain ⟨⟨_, htrans⟩, _⟩ := hchk
-    obtain ⟨vs, hkv, hv⟩ := getD_mem_toList_of_contains hmem
-    have h1 := array_all_iff_u.mp (htrans (r, vs) hkv) s hv
-    simp only [Bool.and_eq_true] at h1
-    exact h1.1.1
-
 theorem RBoxInfo.hasSup_trans {o : Ontology} {rb : RBoxInfo}
     (hchk : checkRBoxInfo o rb = true) {r s t : ObjectProperty}
     (h1 : rb.hasSup r s = true) (h2 : rb.hasSup s t = true) : rb.hasSup r t = true := by

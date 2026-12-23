@@ -764,10 +764,6 @@ def coupledMaterializeWith (o : Ontology) (decls : List FunctionalSyntax.EntityD
       some (m, { consistent := false, assertedAxioms := o, inferredAxioms := [],
                  materializedOntology := if opts.includeAsserted then o else [] })
 
-def coupledMaterialize (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
-    (opts : MaterializeOptions := {}) (numWorkers : Nat := 8) : Option MaterializeResult :=
-  (coupledMaterializeWith o decls opts numWorkers).map Prod.snd
-
 section OutputProof
 
 /-- What `coupledMatCore_sound_complete` gives about an output, for the ontology `o`. -/

@@ -45,9 +45,6 @@ def atomNoAnon : SWRLAtom → Bool
   | .dataPropertyAtom _ a _ => iargNoAnon a
   | _ => true
 
-/-- A rule without anonymous individuals. -/
-def ruleNoAnon (rl : SWRLRule) : Bool := rl.body.all atomNoAnon && rl.head.all atomNoAnon
-
 /-! ### Rules naming anonymous individuals -/
 
 def iargAnonDocs : IArg → List String

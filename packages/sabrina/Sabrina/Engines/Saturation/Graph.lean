@@ -1885,9 +1885,6 @@ def saturateWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseq
     (rel : Relevance) (seeds : Array Nat) (extra : Array (Nat × Nat) := #[]) : State :=
   (saturateWithPathsLogged c ix paths rel seeds extra).1
 
-def saturate (c : CoreTBox p) (ix : CoreTBox.Index) (seeds : Array Nat) : State :=
-  saturateWithPaths c ix (PathConsequences.build c ix) (Relevance.build c ix) seeds
-
 /-- Tail-recursive backward propagation of a boolean node flag along `inn` (and optionally
     `nominalWatch`). Each node flips from `false` to `true` at most once. -/
 def spreadFlag (inn : Array (Array (Nat × Nat))) (watch : Array (Array Nat))
@@ -2632,9 +2629,6 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
   return {
     state := st, critical := crit, tight, nominalDependent, reasons := why
     openDisjunctions := openDisj, directReason := rsn }
-
-def status (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) : Result :=
-  statusWithPaths c ix (PathConsequences.build c ix) st
 
 /-- Saturate the original named-class signature. Absent positive ids remain visible
     in the report without introducing new axioms into the normalized problem. -/

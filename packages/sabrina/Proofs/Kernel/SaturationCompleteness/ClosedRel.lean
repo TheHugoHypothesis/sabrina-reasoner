@@ -77,15 +77,6 @@ private theorem relPath_exists_step_bound {c : CoreTBox p} {st : State} {crit : 
     refine ⟨max n₁ n₂, z, hstepMono (Nat.le_max_left ..) h1, ?_⟩
     exact relPath_mono (fun _ _ _ h => hstepMono (Nat.le_max_right ..) h) h2
 
-theorem ClosedRelStep.mono {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
-    {hcl : SatClosed c st crit} {m n : Nat} (hle : m ≤ n)
-    {r : Sabrina.ALC.OrientedRole} {x y : UnravelObj c st crit v₀ hcl}
-    (h : ClosedRelStep c st crit v₀ hcl m r x y) :
-    ClosedRelStep c st crit v₀ hcl n r x y := by
-  induction hle with
-  | refl => exact h
-  | step _ ih => exact .inl ih
-
 theorem ClosedRel.base {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} {r x y}
     (h : rawRel c st crit v₀ hcl r x y) : ClosedRel c st crit v₀ hcl r x y :=

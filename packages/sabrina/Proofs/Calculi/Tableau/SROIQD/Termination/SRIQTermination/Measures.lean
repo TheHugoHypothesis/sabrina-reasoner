@@ -187,18 +187,6 @@ theorem degree_le_of_slots (p : Problem) (x : b.Node) (slot : b.Node → Concept
     exact List.mem_flatMap.mpr ⟨(slot y).1,hc,List.mem_map.mpr ⟨_,List.mem_range.mpr hn,rfl⟩⟩)
   simpa only [List.length_map,slots_length] using hle
 
-theorem prune_size_decreases {drop : b.Node} (hd : drop ≠ 0) : b.pruneSize drop < b.size := by
-  have sub : (b.retained drop).Sublist (List.finRange (b.size+1)) := List.filter_sublist
-  have hlt : (b.retained drop).length < (List.finRange (b.size+1)).length := by
-    have hle := sub.length_le
-    by_cases he : (b.retained drop).length = (List.finRange (b.size+1)).length
-    · have hmem := List.mem_finRange drop
-      rw [← sub.eq_of_length he] at hmem
-      exact ((mem_retained.mp hmem).1 rfl).elim
-    · omega
-  rw [List.length_finRange,←pruneLength hd] at hlt
-  omega
-
 /-- The actual selector supplies a witness map for every successor it emits.
 The map works simultaneously for all protected cardinality groups at each
 center that survives the transition. -/
@@ -842,7 +830,6 @@ theorem SearchFollows.strictStep {rank : Rank} {p : Problem} {hs : p.isSRIQ rank
 
 #print axioms reblock_valid
 
-#print axioms blocked_of_depth_gt
 
 #print axioms Realizes.mergeSiblings
 
@@ -856,7 +843,6 @@ theorem SearchFollows.strictStep {rank : Rank} {p : Problem} {hs : p.isSRIQ rank
 
 #print axioms WitnessMap.protected
 
-#print axioms WitnessMap.depth_eq
 
 #print axioms SearchFollows.witnessMap
 
@@ -864,7 +850,6 @@ theorem SearchFollows.strictStep {rank : Rank} {p : Problem} {hs : p.isSRIQ rank
 
 #print axioms VertexLineage.protected
 
-#print axioms VertexLineage.depth_eq
 
 #print axioms grandparent_preserves_count_and_inequality
 

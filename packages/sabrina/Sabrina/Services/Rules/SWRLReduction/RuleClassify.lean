@@ -85,31 +85,6 @@ def cegarVerifyPairs (curOnt : Ontology) (names : List IRI) (lazy : List SWRLRul
       | .violated axs => .violated axs
       | _ => .failed
 
-/-- Witness that `a` is satisfiable, by a collected model or a probe with `a` asserted of the
-    fresh individual. -/
-def cegarWitnessClass (curOnt : Ontology) (names : List IRI) (lazy : List SWRLRule) (fresh : IRI)
-    (ms : Array SROIQDModel) (a : IRI) : CegarVerify :=
-  if plainClass a && ms.any (fun m => modelWitnessesClassSat m a) then .ok ms
-  else
-    match proposeAndVerifyModelForCEGAR (curOnt ++ [.classAssertion (.named a) (.named fresh)])
-        names lazy with
-    | .verifiedModel m => .ok (ms.push m)
-    | .violated axs => .violated axs
-    | _ => .failed
-
-/-- Witness every satisfiable class of `as` and its non-subsumers among `cls`. -/
-def cegarVerifyClasses (curOnt : Ontology) (names : List IRI) (lazy : List SWRLRule)
-    (fresh : IRI) (subSet : Std.HashSet (IRI × IRI)) (cls : List IRI) :
-    Array SROIQDModel → List IRI → CegarVerify
-  | ms, [] => .ok ms
-  | ms, a :: as =>
-    match cegarWitnessClass curOnt names lazy fresh ms a with
-    | .ok ms' =>
-      match cegarVerifyPairs curOnt names lazy fresh subSet a ms' cls with
-      | .ok ms'' => cegarVerifyClasses curOnt names lazy fresh subSet cls ms'' as
-      | r => r
-    | r => r
-
 /-- Pre-indexed cache of class satisfiability and non-subsumption witnesses from verified
     `SROIQDModel`s, giving O(1) lookup instead of rescanning every collected model. -/
 structure CegarWitnessCache where

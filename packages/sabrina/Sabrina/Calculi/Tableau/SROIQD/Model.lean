@@ -617,10 +617,4 @@ def SROIQDModel.separatedPairsFrom (m : SROIQDModel) (srcClasses dstClasses : Li
           some (c, d)
         else none
 
-/-- Hash-indexed extraction of all classes in `namedClasses` satisfied at some world of `m`. -/
-def SROIQDModel.satClasses (m : SROIQDModel) (namedClasses : List IRI) : List IRI :=
-  let idx := ModelIndex.build m
-  namedClasses.filter fun c =>
-    c != thing && c != nothing && !(idx.atomWorlds.getD c []).isEmpty
-
 end Sabrina.OWL2.SROIQD

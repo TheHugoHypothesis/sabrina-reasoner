@@ -34,19 +34,6 @@ theorem check_iff {rules : RoleTheory} {chains : List Chain} {r : OrientedRole} 
   · intro h s hs hc
     exact h s (below_iff_reachable.mp hs) (mem_compositeNames.mp hc)
 
-theorem simple_converse {rules : RoleTheory} {chains : List Chain} {r : OrientedRole} :
-    Simple rules chains (converse r) ↔ Simple rules chains r := by
-  have flip {s t : OrientedRole} (h : Reachable rules s t) :
-      Reachable rules (converse s) (converse t) :=
-    below_iff_reachable.mp (below_iff_reachable.mpr h).flip
-  constructor
-  · intro h s hs hc
-    exact h _ (flip hs) hc
-  · intro h s hs hc
-    have hb := flip hs
-    rw [TransitivePaths.converse_converse] at hb
-    exact h _ hb hc
-
 private theorem normalized_composite {rank rules chains} (h : Ranked rank rules chains)
     {c : RankedPaths.Rule} (hc : c ∈ RankedPaths.normalize chains) :
     Composite chains c.head := by

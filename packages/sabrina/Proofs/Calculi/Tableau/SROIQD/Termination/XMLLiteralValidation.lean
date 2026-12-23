@@ -25,7 +25,6 @@ theorem decideWithStrictXMLLiterals_iff {o : Ontology} {b : Bool}
 
 #print axioms canonicalXMLLiteral_implies_wellFormed
 
-#print axioms xmlContentNoNS_accepts_undeclared_prefix
 
 #print axioms datatypeMap_xmlLiteral_iff
 

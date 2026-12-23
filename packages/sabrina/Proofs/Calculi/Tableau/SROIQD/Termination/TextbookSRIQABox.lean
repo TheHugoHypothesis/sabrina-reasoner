@@ -452,11 +452,6 @@ theorem kb_decide_iff {kb : KnowledgeBase} {b : Bool} (h : kb.decide? = some b) 
       exact KnowledgeBase.decideUniversal_iff hu
     · contradiction
 
-theorem kb_decide_unsat_of_some {kb : KnowledgeBase} {b : Bool} (h : kb.decide? = some b) :
-    b = false ↔ ¬ kb.Sat := by
-  rw [← kb_decide_iff h]
-  cases b <;> simp
-
 theorem kb_decide_sat_iff {kb : KnowledgeBase} (h : kb.Admitted) :
     kb.decide? = some true ↔ kb.Sat := by
   obtain ⟨b, hb⟩ := Option.isSome_iff_exists.mp ((kb_decide_admitted_iff kb).mpr h)

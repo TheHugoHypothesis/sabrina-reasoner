@@ -694,15 +694,6 @@ theorem fast_decides_mod {idx : LocalityIndex} {o : Ontology} (hA : RealAgree o)
 
 /-! ## 8. One class -/
 
-theorem fast_decides_sub {o x : Ontology} (ho : o.realFree = true) (hx : ∀ ax ∈ x, ax ∈ o)
-    {a b : IRI} {e : Bool} (h : decidesSubsumption fastConsistencyCheck x a b = some e) :
-    e = true ↔ Ent x a b := by
-  refine decidesSubsumption_iff_on (fun hs => fastConsistencyCheck_sound_datatypeMap ?_ hs) h
-  simp only [Ontology.realFreeUnfolded, Ontology.realFree, List.all_cons, Bool.or_eq_true,
-    Bool.and_eq_true]
-  left
-  exact ⟨rfl, realFree_of_subset ho hx⟩
-
 theorem checkCands_spec {o modA : Ontology} {a : IRI} {nset : Std.HashSet IRI}
     {T : Std.HashMap IRI (Std.HashSet IRI)} (hT : ToldSound o nset T) :
     ∀ (L : List IRI), (∀ b ∈ L, b ∈ nset) →

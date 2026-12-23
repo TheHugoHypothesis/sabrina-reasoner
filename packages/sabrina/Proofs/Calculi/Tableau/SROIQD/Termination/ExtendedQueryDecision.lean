@@ -1655,12 +1655,6 @@ theorem decideRealExtendedQuery_sound {o : Ontology} {qAx : Axiom} {v : Inclusio
     queryVerdictClaimWith realDatatypeMap o qAx v :=
   classifyExtendedQueryWith_sound decideRealOntology_iff h
 
-theorem decideWiderExtendedQuery_sound {o : Ontology} {qAx : Axiom} {v : InclusionVerdict}
-    (h : decideWiderExtendedQuery? o qAx = some v) :
-    Normalize.queryVerdictClaim o qAx v :=
-  (queryVerdictClaimWith_std_iff o qAx v).mp
-    (classifyExtendedQueryWith_sound decideWithWiderDataRanges_iff h)
-
 /-! ### Wider-encoding transfer for arbitrary extended queries -/
 
 /-- If `negateQueryBranches o q = some bs` and every counterexample branch `br ++ o`
@@ -1708,7 +1702,6 @@ theorem queryVerdictClaim_real_iff_of_wider {o : Ontology} {q : Axiom} {v : Incl
 
 #print axioms decideRealExtendedQuery_sound
 
-#print axioms decideWiderExtendedQuery_sound
 
 #print axioms entails_real_iff_of_branches_wider
 

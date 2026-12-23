@@ -100,11 +100,6 @@ theorem guard_accept_sound {i : Interpretation datatypeMap} {x : i.Object}
     {g : Guard} (hg : g.Holds i x) (h : g.state.nullable = true) : holds i x g.filler :=
   hg [] x (g.state.nullable_iff.mp h) rfl
 
-theorem mixed_label_set_bound (rank : Rank) (p : Problem) :
-    ∃ rows : List (List (Concept ⊕ Guard)), rows.length = 2 ^ (alphabet rank p).length ∧
-      ∀ keep : Concept ⊕ Guard → Bool, (alphabet rank p).filter keep ∈ rows :=
-  ⟨subsets _,subsets_length _,fun keep => filter_mem_subsets keep _⟩
-
 #print axioms roleLanguage_accepts
 
 #print axioms guards_closed
@@ -117,6 +112,5 @@ theorem mixed_label_set_bound (rank : Rank) (p : Problem) :
 
 #print axioms guard_accept_sound
 
-#print axioms mixed_label_set_bound
 
 end Sabrina.OWL2.SROIQD.Termination

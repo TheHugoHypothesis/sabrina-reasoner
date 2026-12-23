@@ -174,10 +174,6 @@ private theorem Branch.lt_fresh (s : Branch) {x : Nat} (h : x ∈ s.support) :
 theorem Branch.nodes_nodup (s : Branch) : s.nodes.Nodup :=
   List.filter_sublist.nodup (List.nodup_range ..)
 
-theorem Branch.mem_nodes {s : Branch} {x : Nat} : x ∈ s.nodes ↔ x ∈ s.support := by
-  simp only [Branch.nodes, List.mem_filter, List.mem_range, List.contains_iff_mem]
-  exact ⟨And.right, fun h => ⟨s.lt_fresh h, h⟩⟩
-
 theorem Branch.label_support {s : Branch} {x : Nat} {c : Concept}
     (h : (x, c) ∈ s.labels) : x ∈ s.support := by
   simp only [Branch.support, List.mem_append]

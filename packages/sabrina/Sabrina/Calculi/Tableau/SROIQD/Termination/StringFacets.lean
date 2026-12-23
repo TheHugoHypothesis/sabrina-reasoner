@@ -99,44 +99,4 @@ def Query.sample? (q : Query) (K : Nat) : Option (List TaggedWord) :=
 
 open Sabrina.OWL2 (Facet IRI)
 
-private def Query.ofLength : LengthFacet → Nat → Query
-  | .length => .length
-  | .minLength => .minLength
-  | .maxLength => .maxLength
-
-private theorem Query.ofLength_holds (lf : LengthFacet) (n : Nat) (text tag : String) :
-    (Query.ofLength lf n).Holds (text.toList, tag.toList) ↔ lf.holds n text := by
-  cases lf <;> rfl
-
-def checkLiteralFacet (t : IRI) (f : Facet) (text tag : String) : Bool :=
-  (decodeLiteral f.bound).any fun bound => checkFacet t f.name bound (.plainLiteral text tag)
-
-/-- A string facet stripped of its datatype membership test. This compiler
-retains the exact test on every value belonging to the base datatype. -/
-def compileLiteralFacet (f : Facet) :
-    Option { q : Query // ∀ (t : IRI) (text tag : String),
-      checkValue t (.plainLiteral text tag) = true →
-      (q.Holds (text.toList, tag.toList) ↔ checkLiteralFacet t f text tag = true) } :=
-  match hb : decodeLiteral f.bound with
-  | some (.number n) =>
-    match hlf : lengthFacet f.name with
-    | some lf =>
-      if hn : n.den = 1 ∧ 0 ≤ n.num then
-        some ⟨Query.ofLength lf n.num.toNat, fun t text tag ht => by
-          rw [Query.ofLength_holds]
-          simp [checkLiteralFacet, hb, checkFacet, hlf, hn.1, Rat.num_nonneg.mp hn.2, ht]⟩
-      else none
-    | none => none
-  | some (.plainLiteral pattern "") =>
-    if h : f.name = xsd "pattern" then
-      some ⟨.pattern pattern, fun t text tag ht => by
-        simp [Query.Holds, checkLiteralFacet, hb, checkFacet, h, ht,
-          show xsd "pattern" ≠ rdf "langRange" by decide]⟩
-    else if h' : f.name = rdf "langRange" then
-      some ⟨.langRange pattern, fun t text tag ht => by
-        simp [Query.Holds, checkLiteralFacet, hb, checkFacet, h', ht,
-          show rdf "langRange" ≠ xsd "pattern" by decide]⟩
-    else none
-  | _ => none
-
 end Sabrina.OWL2.SROIQD.Termination.StringFacets

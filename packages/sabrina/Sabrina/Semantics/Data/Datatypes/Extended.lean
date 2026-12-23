@@ -877,35 +877,6 @@ def samplePattern (pat : String) : Option String :=
   | some re => (sampleRegex re).map String.ofList
   | _ => none
 
-private def samplePredChars (limit : Nat) (p : Char → Bool) : List (List Char) :=
-  ((List.range 128).filterMap fun n =>
-    let c := Char.ofNat n
-    if p c then some [c] else none).take limit
-
-private def combineSeqSamples (limit : Nat) (xs ys : List (List Char)) : List (List Char) :=
-  (xs.flatMap fun x => ys.map fun y => x ++ y).take limit
-
-private def sampleRegexMany (limit : Nat) : Regex → List (List Char)
-  | .empty => []
-  | .eps => [[]]
-  | .any =>
-    (['a', 'b', 'c', '0', '1', '_'].map fun c => [c]).take (max 1 limit)
-  | .pred p => samplePredChars (max 1 limit) p.accepts
-  | .seq a b =>
-    combineSeqSamples (max 1 limit) (sampleRegexMany limit a) (sampleRegexMany limit b)
-  | .alt a b =>
-    ((sampleRegexMany limit a) ++ (sampleRegexMany limit b)).take (max 1 limit)
-  | .star r =>
-    let unit := (sampleRegexMany 4 r).filter (· != [])
-    match unit with
-    | [] => [[]]
-    | u :: rest =>
-      let rep1 := (List.range (max 1 limit)).map fun k => (List.replicate k u).flatten
-      let rep2 := match rest with
-        | u2 :: _ => (List.range (max 1 limit)).map fun k => (List.replicate (k + 1) u2).flatten
-        | [] => []
-      (rep1 ++ rep2).take (max 1 limit)
-
 /-! ## Normative `rdf:XMLLiteral`: XML 1.0 + Namespaces in XML 1.0 + Exclusive XML Canonicalization (Exc-C14N) -/
 
 /-- W3C XML 1.0 Fifth Edition Production [2] `Char`. -/

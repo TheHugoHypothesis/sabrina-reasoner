@@ -399,10 +399,6 @@ theorem atomsOfDataRange_exact {r : DataRange} (hr : r.isSROIQD = true) :
     rw [List.mem_singleton.mp hx]
     exact hr
 
-theorem vennPartitions_nodup (atoms : List DataRange) :
-    (vennPartitions atoms).Nodup :=
-  nodup_eraseDups_list _
-
 theorem mem_allPartitions_sub {atoms pos neg : List DataRange}
     (h : (pos, neg) ∈ allPartitions atoms) :
     (∀ a ∈ pos, a ∈ atoms) ∧ (∀ a ∈ neg, a ∈ atoms) ∧
@@ -669,10 +665,6 @@ private theorem mem_allFloatValues {fmt : FloatFormat} {mk : FloatVal → Value}
 theorem samplePartition_nodup (K : Nat) (pos neg : List DataRange) :
     (samplePartition K pos neg).Nodup :=
   (List.take_sublist ..).nodup (List.filter_sublist.nodup (nodup_eraseDups_list _))
-
-theorem samplePartition_length_le (K : Nat) (pos neg : List DataRange) :
-    (samplePartition K pos neg).length ≤ K :=
-  List.length_take_le K _
 
 theorem samplePartition_sound {K : Nat} {pos neg : List DataRange}
     (hpos : ∀ a ∈ pos, isExactAtomicDataRange a = true)
@@ -1944,7 +1936,6 @@ theorem exists_prunedExactPartition (i : Interpretation datatypeMap) (y : i.Data
 
 #print axioms samplePartition_nodup
 
-#print axioms samplePartition_length_le
 
 #print axioms samplePartition_sound
 

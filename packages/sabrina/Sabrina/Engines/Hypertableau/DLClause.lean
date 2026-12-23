@@ -46,12 +46,6 @@ structure DLClause where
   origin : ClauseOrigin
   deriving Inhabited
 
-@[inline] def DLClause.isHorn (cl : DLClause) : Bool :=
-  cl.headDisj.size == 1
-
-@[inline] def DLClause.isClash (cl : DLClause) : Bool :=
-  cl.headDisj.isEmpty
-
 /-- Precomputed read-only DL-clause base and flat `Nat`-indexed metadata over `CoreTBox p`. -/
 structure ClauseBase where
   numConcepts : Nat

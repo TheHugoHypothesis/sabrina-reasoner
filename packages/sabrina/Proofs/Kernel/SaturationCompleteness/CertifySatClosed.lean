@@ -338,48 +338,6 @@ private theorem mkUnsupArr_getD (c : CoreTBox p) {k : Nat} (hk : k < c.table.con
     (mkUnsupArr c).getD k true = isUnsupportedAntecedent c.table (k + 1) k := by
   simp [mkUnsupArr, Array.getD_eq_getD_getElem?, hk]
 
-private theorem mkDualArr_getD (c : CoreTBox p) {k nk : Nat}
-    (h : (mkDualArr c).getD k none = some nk) :
-    c.table.lookup (c.concept k).dual = some nk := by
-  unfold mkDualArr at h
-  by_cases hk : k < c.table.concepts.size
-  · simpa [Array.getD_eq_getD_getElem?, hk] using h
-  · simp [Array.getD_eq_getD_getElem?, hk] at h
-
-private theorem conjRefutedBoolFast_sound (c : CoreTBox p) {st : State} {v fuel k : Nat}
-    (h : conjRefutedBoolFast c (mkUnsupArr c) (mkDualArr c) (st.labels.getD v {}) fuel k = true) :
-    ConjRefuted c st v k := by
-  induction fuel generalizing k with
-  | zero => cases h
-  | succ fuel ih =>
-    unfold conjRefutedBoolFast at h
-    by_cases h1 : (decide (k < c.table.concepts.size) && !(mkUnsupArr c).getD k true &&
-        !(st.labels.getD v {}).contains k) = true
-    · simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h1
-      have h2 := h1.1.2
-      rw [mkUnsupArr_getD c h1.1.1] at h2
-      exact .posAbsent h1.1.1 h2 (fun hm => by rw [Std.HashSet.contains_iff_mem.mpr hm] at h1; cases h1.2)
-    · rw [ite_eq_right h1] at h
-      by_cases hdual : containsOpt (st.labels.getD v {}) ((mkDualArr c).getD k none) = true
-      · cases hlk : (mkDualArr c).getD k none with
-        | none => rw [hlk] at hdual; cases hdual
-        | some nk =>
-          rw [hlk] at hdual
-          have hsp := Table.lookup_spec (mkDualArr_getD c hlk)
-          exact .dualPresent (Table.lt_of_getElem? hsp) (c.concept_eq_of_getElem? hsp)
-            (Std.HashSet.contains_iff_mem.mp hdual)
-      · rw [ite_eq_right hdual] at h
-        by_cases hkN : k < c.table.nodes.size
-        · rw [ite_eq_left hkN] at h
-          cases hnd : c.table.nodes.getD k .top with
-          | conj l r =>
-            rw [hnd] at h; dsimp only at h
-            rcases Bool.or_eq_true_iff.mp h with hl | hr
-            · exact .conjL hkN hnd (ih hl)
-            · exact .conjR hkN hnd (ih hr)
-          | _ => rw [hnd] at h; cases h
-        · rw [ite_eq_right hkN] at h; cases h
-
 private theorem conjKey_refuted (c : CoreTBox p) {st : State} {v fuel k key : Nat}
     (h : conjKey c (mkUnsupArr c) fuel k = some key) (hmiss : key ∉ st.labels.getD v {}) :
     ConjRefuted c st v k := by
@@ -613,27 +571,6 @@ theorem certifySatClosedWithVisD_sound (c : CoreTBox p) (hcore : CoreProblem c)
     tboxExist := htExist, tboxSelf := htSelf, tboxNomSeeded := htNom
     aboxLabels := haLbl, aboxDiffInds := haDiff, aboxNegObj := haNegObj
   }
-
-/-- Soundness of `certifySatClosedWithVis` given verified `posSet`, `affSet`, `auto?`, `nomTbl`,
-    and `ChainAllVisSound`. -/
-theorem certifySatClosedWithVis_sound (c : CoreTBox p) (hcore : CoreProblem c)
-    {st : State} {crit : Array Bool}
-    {posSet affSet : Std.HashSet Nat} {auto? : Option RoleAuto} {nomTbl : NomCanonTable}
-    {visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))}
-    (hpos : checkPosSetClosed c posSet = true)
-    (haff : checkAffSetClosed c c.index affSet = true)
-    (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
-    (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
-    (hvisSound : ∀ a, auto? = some a → ChainAllVisSound c st crit a visByPair)
-    (h : certifySatClosedWithVis c st crit posSet affSet auto? nomTbl visByPair = true) :
-    SatClosed c st crit :=
-  certifySatClosedWithVisD_sound c hcore
-    (fun k hk => by simp [mkDualArr, Array.getD_eq_getD_getElem?, hk])
-    (fun k => by
-      by_cases hk : k < c.table.concepts.size
-      · exact .inl (by simp [mkDualArr, Array.getD_eq_getD_getElem?, hk])
-      · exact .inr (by simp [mkDualArr, Array.getD_eq_getD_getElem?, hk]))
-    hpos haff hauto hnomTbl hvisSound h
 
 /-- Soundness of `certifySatClosedWith` given verified `posSet`, `affSet`, `auto?`, `nomTbl`. -/
 theorem certifySatClosedWith_sound (c : CoreTBox p) (hcore : CoreProblem c)

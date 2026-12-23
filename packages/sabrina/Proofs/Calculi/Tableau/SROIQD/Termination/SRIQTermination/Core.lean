@@ -278,15 +278,6 @@ theorem unblocked_depth_le {rank : Rank} {p : Problem} (hw : b.Within rank p)
     omega
   rwa [sizes] at hle
 
-theorem blocked_of_depth_gt {rank : Rank} {p : Problem} (hw : b.Within rank p)
-    {x : b.Node} (h : maxDepth rank p < b.depth x) :
-    b.reblock.DirectlyBlocked x ∨ b.reblock.IndirectlyBlocked x := by
-  by_cases hi : b.reblock.IndirectlyBlocked x
-  · exact .inr hi
-  · cases he : b.reblock.blockedBy x with
-    | none => exact (Nat.not_lt_of_ge (unblocked_depth_le hw ⟨he,hi⟩) h).elim
-    | some y => exact .inl (by simp [DirectlyBlocked,he])
-
 /-- Allocation installs a protected group of the requested size, including
 the explicit inequality for every pair of distinct fresh children. -/
 theorem ConstrainedTree.appendFresh_protected (s : ConstrainedTree) (x : s.tree.Node)

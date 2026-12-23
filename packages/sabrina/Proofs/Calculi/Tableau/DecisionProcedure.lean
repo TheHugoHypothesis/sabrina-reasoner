@@ -152,34 +152,6 @@ theorem decideBranch_ontology_iff {o : Ontology} {defs : DatatypeDefs}
   exact ⟨(decideBranch_sat_iff rs hord hinit).trans hsatIff.symm,
          (decideBranch_unsat_iff rs hord hinit).trans (not_congr hsatIff).symm⟩
 
-theorem pruneWF_fixed (cs : List Sabrina.ALC.Concept) (edge : String → Row → Row → Bool) (pool : List Row) :
-    Sabrina.ALC.prune cs (pruneWF cs edge pool) edge = pruneWF cs edge pool := by
-  rw [pruneWF]
-  split
-  · rename_i he; exact he
-  · rename_i hne
-    have _ : (Sabrina.ALC.prune cs pool edge).length < pool.length :=
-      prune_length_lt_of_ne cs edge pool hne
-    exact pruneWF_fixed cs edge (Sabrina.ALC.prune cs pool edge)
-termination_by pool.length
-
-theorem pruneWF_eq_pruneRoundsWith (cs : List Sabrina.ALC.Concept) (edge : String → Row → Row → Bool)
-    (rounds : Nat) (pool : List Row) (hsize : pool.length ≤ rounds) :
-    pruneWF cs edge pool = Sabrina.ALC.pruneRoundsWith cs edge rounds pool := by
-  induction rounds generalizing pool with
-  | zero =>
-    have hn : pool = [] := List.eq_nil_iff_length_eq_zero.mpr (Nat.eq_zero_of_le_zero hsize)
-    subst hn
-    rw [pruneWF]
-    simp [Sabrina.ALC.prune, Sabrina.ALC.pruneRoundsWith]
-  | succ n ih =>
-    rw [pruneWF]
-    by_cases h : Sabrina.ALC.prune cs pool edge = pool
-    · simp [Sabrina.ALC.pruneRoundsWith, h]
-    · have hlt := prune_length_lt_of_ne cs edge pool h
-      simp only [h, ↓reduceDIte, Sabrina.ALC.pruneRoundsWith, ↓reduceIte]
-      exact ih (Sabrina.ALC.prune cs pool edge) (by omega)
-
 /-- Every certificate returned by `decideRankedConcept` passes the verified checker. -/
 theorem decideRankedConcept_checked (inp : RankedInput) (root : Sabrina.ALC.Concept) :
     Sabrina.RoleChains.RankedPaths.check inp.rank inp.rules inp.chains inp.tbox root

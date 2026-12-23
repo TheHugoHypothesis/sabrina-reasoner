@@ -201,9 +201,6 @@ theorem strengthenLitFor_eq_self (p : Problem) {l : Literal} (h : isCustomLit l 
     strengthenLitFor p l = l := by
   simp [strengthenLitFor, h]
 
-def strengthenLit (l : Literal) : Literal :=
-  if isCustomLit l then dummyLitFor l.datatype else l
-
 def strengthenDRWith (f : Literal → Literal) : DataRange → DataRange
   | .datatype t => if isCustomDT t then .datatype literalDatatype else .datatype t
   | .complement r => .complement (strengthenDRWith f r)

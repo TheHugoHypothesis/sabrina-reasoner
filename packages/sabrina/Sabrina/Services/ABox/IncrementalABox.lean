@@ -607,25 +607,4 @@ def IncrementalState.checkConsistency (st : IncrementalState) : Option (Sum ABox
     let m := st.extractModel
     if checkABoxModel st.compiled.tbox st.activeFacts m then some (.inl m) else none
 
-/-- Kernel-checked `ClassAssertion(c, a)` entailment query on the live incremental state. -/
-def IncrementalState.queryClassAssertion (st : IncrementalState) (c a : IRI) :
-    Option (Sum (Sum ABoxProof ABoxProof) ABoxModel) :=
-  -- Sum.inl (.inl pf) = INCONSISTENT, Sum.inl (.inr pf) = ENTAILED, Sum.inr m = NOT ENTAILED (countermodel)
-  if let some pf := st.clashProof then
-    if checkABoxProof st.compiled.tbox st.activeFacts pf .clash then some (.inl (.inl pf)) else none
-  else if c == thing then
-    let pf := ABoxProof.topInst a
-    if checkABoxProof st.compiled.tbox st.activeFacts pf (.inst c a) then some (.inl (.inr pf)) else none
-  else if let some pf := st.derivedCls.get? (a, c) then
-    if checkABoxProof st.compiled.tbox st.activeFacts pf (.inst c a) then some (.inl (.inr pf)) else none
-  else
-    let m := st.extractModel [a]
-    match m.resolveInd a with
-    | some u =>
-      if checkABoxModel st.compiled.tbox st.activeFacts m &&
-         m.base.nodes.contains u && !m.base.hasCls c u then
-        some (.inr m)
-      else none
-    | none => none
-
 end Sabrina.OWL2.IncrementalABox

@@ -19,14 +19,6 @@ theorem models_inverseRules_iff (i : Interpretation) (r s : String) :
     · exact (h x y).mp
     · exact (h x y).mpr
 
-theorem holds_some_inverse {i : Interpretation} {rules : RoleTheory} {r s : String}
-    (hm : modelsRoles i rules) (h : ∀ rule ∈ inverseRules r s, rule ∈ rules)
-    (x : i.Domain) (c : Concept) :
-    holds i x (.some s c) ↔ ∃ y, i.role r y x ∧ holds i y c := by
-  have hi := models_inverseRules_iff i r s |>.mp
-    (fun a b hab => hm a b (h (a,b) hab))
-  simp only [holds, hi]
-
 theorem searchInclusion_checked (rules : RoleTheory) (tbox : TBox) (q : Inclusion) :
     checkInclusion rules tbox q (searchInclusion rules tbox q) = true := by
   simp [checkInclusion, searchInclusion, searchUnder_checked]

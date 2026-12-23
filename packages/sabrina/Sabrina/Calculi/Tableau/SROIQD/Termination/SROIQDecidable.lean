@@ -1394,21 +1394,6 @@ theorem sroiqd_follows_wf {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank
   intro next s hfollow
   exact hfollow.strictStep.measure_lt
 
-theorem cachedFollows_wf {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
-    (skip : Nat → List Concept → OrientedRole → Concept → Bool) : WellFounded (CachedFollows hsroiqd skip) := by
-  let measureFn (s : SROIQState rank p) := sroiqMeasure rank p s.forest
-  have hwf : WellFounded (InvImage (SROIQMeasureLt rank p) measureFn) :=
-    InvImage.wf measureFn (wellFounded_sroiqMeasureLt rank p)
-  refine Subrelation.wf (r := InvImage (SROIQMeasureLt rank p) measureFn) ?_ hwf
-  intro next s hfollow
-  exact hfollow.strictStep.measure_lt
-
-/-- Cached search from the initial state. `unsat` carries a refutation; `opened` returns a
-    forest whose skipped witnesses must be supplied and checked by the caller. -/
-def decideCached {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
-    (skip : Nat → List Concept → OrientedRole → Concept → Bool) (fuel : Nat) : CachedVerdict (SROIQState.initial rank p) :=
-  decideCachedWith hsroiqd skip (cachedFollows_wf hsroiqd skip) fuel _
-
 theorem sroiqd_initial_accessible {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true) :
     Acc (SROIQFollows hsroiqd) (SROIQState.initial rank p) :=
   (sroiqd_follows_wf hsroiqd).apply (SROIQState.initial rank p)

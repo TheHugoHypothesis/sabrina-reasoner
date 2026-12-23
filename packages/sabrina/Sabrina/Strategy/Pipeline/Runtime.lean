@@ -64,33 +64,6 @@ def mapIndependent {α β : Type} (workers : Nat) (f : α → β) (xs : List α)
     let chunk := (xs.length + count - 1) / count
     (spawnChunks_Runtime chunk f count xs).flatMap Task.get
 
-/-- One task per element, so the runtime's thread pool balances uneven work dynamically.
-    Use it when costs vary a lot between elements; `mapIndependent` cuts the list into
-    contiguous chunks instead. -/
-def mapDynamic {α β : Type} (f : α → β) (xs : List α) : List β :=
-  (xs.map fun x => Task.spawn fun () => f x).map Task.get
-
-/-- Whether a class expression contains an object at-least or exact restriction above 1. -/
-def hasQualifiedAtLeast : ClassExpr → Bool
-  | .objectMin n _ c | .objectExact n _ c => n ≥ 2 || hasQualifiedAtLeast c
-  | .intersection a b | .union a b => hasQualifiedAtLeast a || hasQualifiedAtLeast b
-  | .objectSome _ c | .objectAll _ c | .complement c => hasQualifiedAtLeast c
-  | _ => false
-
-def appendModelComponent (base component : SROIQDModel) : SROIQDModel :=
-  let additional := base.graph.additionalWorlds + component.graph.additionalWorlds + 1
-  let left (x : base.graph.World) : Fin (additional + 1) := ⟨x.val, by have := x.isLt; omega⟩
-  let right (x : component.graph.World) : Fin (additional + 1) :=
-    ⟨base.graph.additionalWorlds + 1 + x.val, by have := x.isLt; omega⟩
-  let atoms := (base.graph.atoms.map fun (c, x) => (c, left x)) ++
-    (component.graph.atoms.map fun (c, x) => (c, right x))
-  let edges := (base.graph.edges.map fun (r, x, y) => (r, left x, left y)) ++
-    (component.graph.edges.map fun (r, x, y) => (r, right x, right y))
-  let data := (base.dataEdges.map fun (r, x, v) => (r, left x, v)) ++
-    (component.dataEdges.map fun (r, x, v) => (r, right x, v))
-  ⟨⟨additional, atoms, edges⟩, base.nominals.map (Prod.map id left),
-    base.anons.map (Prod.map id left), data⟩
-
 def groupListChunks {α : Type} (chunkSize : Nat) (xs : List α) : List (List α) :=
   let arr := xs.toArray
   if chunkSize == 0 || arr.isEmpty then []
@@ -175,20 +148,6 @@ private def nomSomeTargets : Concept → List (Sabrina.ALC.OrientedRole × Indiv
   | .some r (.nom a true) => [(r, a)]
   | .conj x y => nomSomeTargets x ++ nomSomeTargets y
   | _ => []
-
-/-- `m` with extra atoms and edges given by world numbers (out-of-range ones are dropped). -/
-private def withExtra (m : SROIQDModel) (atoms : List (String × Nat))
-    (edges : List (String × Nat × Nat)) : SROIQDModel :=
-  let n := m.graph.additionalWorlds
-  let fin (x : Nat) : Option (Fin (n + 1)) := if h : x < n + 1 then some ⟨x, h⟩ else none
-  ⟨⟨n, atoms.filterMap (fun (b, x) => (fin x).map (b, ·)) ++ m.graph.atoms,
-    edges.filterMap (fun (r, x, y) => do return (r, ← fin x, ← fin y)) ++ m.graph.edges⟩,
-   m.nominals, m.anons, m.dataEdges⟩
-
-private def litConjuncts : Concept → Option (List IRI)
-  | .lit b true => some [b]
-  | .conj x y => do return (← litConjuncts x) ++ (← litConjuncts y)
-  | _ => none
 
 /-- Context for fast disjoint-component TBox reasoning on large ABox ontologies. -/
 structure TBoxFastCtx where
@@ -1382,11 +1341,6 @@ def realizeFromHierarchyWithModelRuntime (o : Ontology) (decls : List Functional
       else (mapIndependent numWorkers realizeInd namedInds).mapM id
     entries.map fun entries =>
       { consistent := true, individuals := namedInds, entries }
-
-/-- Realize an ABox using the hierarchy already computed for the same ontology. -/
-def realizeFromHierarchyRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
-    (hier : ClassHierarchy) (numWorkers : Nat := 8) : Option RealizationResult :=
-  realizeFromHierarchyWithModelRuntime o decls hier numWorkers none
 
 /-- Fast hybrid runtime ABox realizer backed by `classifyOntologyFastRuntime`
     and cached locality indexing. -/

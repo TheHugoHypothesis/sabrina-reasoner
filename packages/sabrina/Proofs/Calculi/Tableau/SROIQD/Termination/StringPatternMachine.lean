@@ -64,6 +64,5 @@ theorem sample_complete_of_lt (r : Regex) (alphabet : List Char) (K : Nat)
 
 #print axioms sample_sound
 
-#print axioms sample_complete_of_lt
 
 end Sabrina.OWL2.SROIQD.Termination.StringPatternMachine

@@ -28,19 +28,6 @@ open Sabrina.OWL2.SatGraph.Verification
 
 /-! ### 5. Unified Entry Point & Cache Warm-Up -/
 
-/-- Solve a query `premises` over `(c, sctx)` with certified output:
-    - `.sat g` implies `checkLocalModel c sctx.ix sctx.st sctx.crit sctx.ctx g = true`
-    - `.unsat pf` implies `checkIntRefuteRoot c sctx.ix sctx.st premises pf = true`
-    - `.unknown` means neither succeeded within budget (caller falls back safely). -/
-def solveCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
-    (cache : CoupledSubGraphCache := {}) (satBudget : Nat := 1500) (unsatBudget : Nat := 1500) : CoupledResult :=
-  match searchSatCoupled c sctx premises cache satBudget with
-  | .sat g => .sat g
-  | .clashed | .incomplete =>
-    match proveUnsatCoupled c sctx premises unsatBudget with
-    | some pf => .unsat pf
-    | none => .unknown
-
 /-- Warm `CoupledSubGraphCache` by pre-solving directly critical saturation nodes bottom-up
     (and recording winning disjunct preferences). Tracks failed nodes across passes so they
     are not redundantly retried. Accepts a caller-supplied `mapFn` (e.g. `mapParallel`) so

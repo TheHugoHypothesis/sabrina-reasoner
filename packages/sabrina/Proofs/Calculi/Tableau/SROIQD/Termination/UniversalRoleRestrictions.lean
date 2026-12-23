@@ -73,35 +73,6 @@ theorem holds_replaceTop_iff (i : Interpretation datatypeMap)
     simpa only [Concept.replaceTop, holds] using
       not_congr (atLeast_congr (fun y => and_congr Iff.rfl (ih y)) (n + 1))
 
-theorem Concept.objProps_dual (c : Concept) : c.dual.objProps = c.objProps := by
-  induction c with
-  | min n _ _ => cases n <;> simp [Concept.dual, Concept.objProps]
-  | dataMin n _ _ => cases n <;> simp [Concept.dual, Concept.objProps]
-  | _ => simp_all [Concept.dual, Concept.objProps]
-
-theorem Concept.objProps_replaceTop_subset (isSome : Bool) (target : Concept)
-    (val : Bool) (c : Concept) :
-    ∀ r ∈ (c.replaceTop isSome target val).objProps, r ∈ c.objProps := by
-  induction c with
-  | top | bottom | lit | nom | self
-  | dataSome | dataAll | dataValue | dataMin | dataMax =>
-    intro r hr; exact hr
-  | conj a b iha ihb | disj a b iha ihb =>
-    intro r hr
-    simp only [Concept.replaceTop, Concept.objProps, List.mem_append] at hr ⊢
-    exact hr.elim (Or.inl ∘ iha r) (Or.inr ∘ ihb r)
-  | some r c ih | all r c ih =>
-    intro s hs
-    unfold Concept.replaceTop at hs
-    split at hs
-    · cases val <;> simp [boolConcept, Concept.objProps] at hs
-    · simp only [Concept.objProps, List.mem_cons] at hs ⊢
-      exact hs.elim Or.inl (Or.inr ∘ ih s)
-  | min n r c ih | max n r c ih =>
-    intro s hs
-    simp only [Concept.replaceTop, Concept.objProps, List.mem_cons] at hs ⊢
-    exact hs.elim Or.inl (Or.inr ∘ ih s)
-
 theorem Concept.findInnermostTop_objProps_subset {c : Concept}
     {isSome : Bool} {target : Concept}
     (h : c.findInnermostTop = Option.some (isSome, target)) :
@@ -568,17 +539,6 @@ theorem expandTopRestrictions_sat_iff (p : Problem) :
   | case2 p isSome target hsome _ _ ihT ihF =>
     simp only [List.mem_append, or_and_right, exists_or, ihT, ihF]
     exact Problem.branchTop_sat_iff hsome
-
-theorem expandTopRestrictions_eq_singleton_of_zero {p : Problem}
-    (h : p.topRestrictCount = 0) :
-    expandTopRestrictions p = [p] := by
-  rw [expandTopRestrictions]
-  split
-  · rfl
-  · rename_i isSome target hsome
-    have hn : p.findInnermostTop = none := (Problem.findInnermostTop_none_iff p).mpr h
-    rw [hn] at hsome
-    cases hsome
 
 theorem Concept.isSROIQD_implies_isSROIQDWithTop {c : Concept} (h : c.isSROIQD = true) :
     c.isSROIQDWithTop = true := by

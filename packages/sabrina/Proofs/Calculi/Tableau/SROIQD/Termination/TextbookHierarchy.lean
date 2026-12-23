@@ -152,13 +152,7 @@ theorem ConverseRegular.exists_ranked {hierarchy : List Inclusion}
     exact (hlower c hc).2 r hr
   exact fun x cycle => hirr x (dependencyPath_order htrans hw hs cycle)
 
-theorem Regular.exists_ranked_of_named {hierarchy : List Inclusion} (h : Regular hierarchy)
-    (hnamed : ∀ a ∈ hierarchy, ∀ r ∈ a.body, r = .named r.name) :
-    ∃ rank, Ranked rank (hierarchyRules hierarchy) (hierarchyChains hierarchy) :=
-  (h.converseRegular_of_named hnamed).exists_ranked
-
 #print axioms ConverseRegular.exists_ranked
 
-#print axioms Regular.exists_ranked_of_named
 
 end Sabrina.OWL2.SROIQD.TextbookSRIQ

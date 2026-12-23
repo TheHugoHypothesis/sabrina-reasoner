@@ -9,12 +9,6 @@ open Sabrina.OWL2
 
 variable {d : DatatypeMap}
 
-theorem elHolds_roleSub (i : Interpretation d) (r s : IRI) :
-    ELHolds i (.roleSub r s) ↔ ∀ x y, i.objectProperties r x y → i.objectProperties s x y := Iff.rfl
-
-theorem elHolds_roleRefl (i : Interpretation d) (r : IRI) :
-    ELHolds i (.roleRefl r) ↔ ∀ x, i.objectProperties r x x := Iff.rfl
-
 /-- What `normalizeEL o = some axs` says about the fold that produced `axs`. -/
 theorem normalizeEL_spec {o : Ontology} {extra : List IRI} {axs : List ELAxiom}
     (h : normalizeEL o extra = some axs) :

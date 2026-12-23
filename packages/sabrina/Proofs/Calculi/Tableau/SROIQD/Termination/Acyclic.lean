@@ -86,11 +86,6 @@ end Sabrina.OWL2.SROIQD.Termination.Acyclic
 
 namespace Sabrina.OWL2.SROIQD
 
-theorem Problem.boundedDepth_hasRuleSet {p : Problem} (h : p.isBoundedDepth) :
-    Nonempty (Sabrina.OWL2.DecisionProcedure.TerminatingRuleSet p) := by
-  obtain ⟨input,rfl⟩ := h
-  exact ⟨Termination.Acyclic.terminatingRules input⟩
-
 #print axioms Termination.Acyclic.terminatingRules
 
 #print axioms Termination.Acyclic.terminal_top
@@ -103,6 +98,5 @@ theorem Problem.boundedDepth_hasRuleSet {p : Problem} (h : p.isBoundedDepth) :
 
 #print axioms Termination.Acyclic.inverse_contradiction_unsatisfiable
 
-#print axioms Problem.boundedDepth_hasRuleSet
 
 end Sabrina.OWL2.SROIQD

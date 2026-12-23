@@ -399,8 +399,6 @@ private structure ParseState where
 
 private abbrev Parser (α : Type) := ReaderT String (ReaderT Nat (StateT ParseState (Except String))) α
 
-@[inline] private def getDocId : Parser String := fun _ _ st => .ok (st.docId, st)
-
 @[inline] private def peek : Parser (Option TokSlice) := fun src len st =>
   match st.peeked with
   | some tok => .ok (some tok, st)

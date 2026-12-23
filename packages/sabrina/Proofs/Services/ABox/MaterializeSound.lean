@@ -22,10 +22,6 @@ theorem entails_mono {d : DatatypeMap} {x o q : Ontology} (hx : ∀ a ∈ x, a �
     (h : Entails d x q) : Entails d o q :=
   fun i ⟨assign, hs⟩ => h i ⟨assign, fun a ha => hs a (hx a ha)⟩
 
-theorem entails_of_valid {d : DatatypeMap} {o : Ontology} {ax : Axiom}
-    (h : ∀ i : Interpretation d, axiomHolds i ax) : Entails d o [ax] :=
-  fun i ⟨assign, _⟩ => ⟨assign, fun a ha => by rw [List.mem_singleton.mp ha]; exact h _⟩
-
 /-- An axiom true in every `realDatatypeMap` model of the normalized problem is entailed. -/
 theorem entails_of_pmodels_real {o : Ontology} {defs : DatatypeDefs} {p : Problem}
     (hn : normalizeWithDefs o = some (defs, p)) {ax : Axiom}

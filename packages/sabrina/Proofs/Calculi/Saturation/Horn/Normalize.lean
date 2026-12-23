@@ -7,15 +7,7 @@ namespace Sabrina.OWL2.HornCB
 
 open Sabrina.OWL2
 
-attribute [local instance] instHashableIndividual
-
 attribute [local instance] instHashableObjectProperty_Normalize
-
-attribute [local instance] instHashableLiteral
-
-attribute [local instance] instHashableFacet
-
-attribute [local instance] instHashableDataRange
 
 attribute [local instance] instHashableClassExpr
 
@@ -63,14 +55,6 @@ theorem invRole_even (k : Nat) : invRole (2 * k) = 2 * k + 1 := by
 
 theorem invRole_odd (k : Nat) : invRole (2 * k + 1) = 2 * k := by
   unfold invRole; simp
-
-theorem invRole_involutive (r : Nat) : invRole (invRole r) = r := by
-  unfold invRole
-  by_cases h : r % 2 = 0
-  · have h1 : (r + 1) % 2 ≠ 0 := by omega
-    simp [h, h1]
-  · have h1 : (r - 1) % 2 = 0 := by omega
-    simp [h, h1]; omega
 
 theorem CBTable.exprOf_zero {t : CBTable} (hwf : t.WF) :
     t.exprOf 0 = .named thing := by
@@ -1416,27 +1400,6 @@ private theorem extractAxioms_valid {dm : DatatypeMap} {i : Interpretation dm} :
     extractAxioms_valid (o := rest) (st := extractAxiom ax st)
       (extractAxiom_valid hv (hsat ax (List.mem_cons_self ..)))
       (fun a ha => hsat a (List.mem_cons_of_mem _ ha))
-
-private theorem mem_collectTransRoles :
-    ∀ {axs : List HornAxiom} {r : Nat}, r ∈ collectTransRoles axs →
-      HornAxiom.roleChain r r r ∈ axs
-  | [], _, h => nomatch h
-  | .roleChain r1 r2 s :: rest, r, h => by
-    unfold collectTransRoles at h
-    split at h
-    · rename_i heq
-      simp only [Bool.and_eq_true, beq_iff_eq] at heq
-      rcases List.mem_cons.mp h with rfl | hmem
-      · rw [heq.1, heq.2]; exact List.mem_cons_self ..
-      · exact List.mem_cons_of_mem _ (mem_collectTransRoles hmem)
-    · exact List.mem_cons_of_mem _ (mem_collectTransRoles h)
-  | .sub .. :: rest, r, h => List.mem_cons_of_mem _ (mem_collectTransRoles (axs := rest) h)
-  | .existR .. :: rest, r, h => List.mem_cons_of_mem _ (mem_collectTransRoles (axs := rest) h)
-  | .existL .. :: rest, r, h => List.mem_cons_of_mem _ (mem_collectTransRoles (axs := rest) h)
-  | .allR .. :: rest, r, h => List.mem_cons_of_mem _ (mem_collectTransRoles (axs := rest) h)
-  | .maxOne .. :: rest, r, h => List.mem_cons_of_mem _ (mem_collectTransRoles (axs := rest) h)
-  | .roleSub .. :: rest, r, h => List.mem_cons_of_mem _ (mem_collectTransRoles (axs := rest) h)
-  | .roleRefl .. :: rest, r, h => List.mem_cons_of_mem _ (mem_collectTransRoles (axs := rest) h)
 
 private theorem expandDualExistL_valid {dm : DatatypeMap} {i : Interpretation dm}
     {active : Array Bool} {t0 : CBTable} :

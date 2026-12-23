@@ -53,8 +53,6 @@ theorem paired_operands {c x a : Concept} (hx : x ∈ paired c) (ha : a ∈ oper
     · exact root_operands _ (List.mem_append_left _ ha)
     · exact root_operands _ (List.mem_append_right _ ha)
 
-theorem clos_nodup (p : Problem) : (clos p).Nodup := nodup_eraseDups_list _
-
 theorem bottom_mem_clos (p : Problem) : Concept.bottom ∈ clos p := by simp [clos]
 
 theorem paired_subset_clos {p : Problem} {c : Concept} (h : c ∈ seeds p) :
@@ -93,11 +91,6 @@ theorem subsets_length {α : Type} (cs : List α) : (subsets cs).length = 2 ^ cs
   induction cs with
   | nil => rfl
   | cons c cs ih => simp [subsets, ih, Nat.pow_succ, Nat.mul_two]
-
-theorem label_set_bound (p : Problem) :
-    ∃ rows : List (List Concept), rows.length = 2 ^ (clos p).length ∧
-      ∀ (s : Branch) (x : Nat), labelSet p s x ∈ rows :=
-  ⟨subsets (clos p),subsets_length _,fun _ _ => filter_mem_subsets _ _⟩
 
 private theorem size_le_doubleComplements (d : DataRange) (n : Nat) :
     n ≤ sizeOf (doubleComplements d n) := by
@@ -139,7 +132,6 @@ theorem no_raw_dual_closure (cs : List Concept) (r : IRI) (d : DataRange)
 
 #print axioms clos_operands
 
-#print axioms label_set_bound
 
 #print axioms no_raw_dual_closure
 

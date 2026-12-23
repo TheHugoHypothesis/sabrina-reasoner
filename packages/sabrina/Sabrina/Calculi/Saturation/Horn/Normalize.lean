@@ -28,11 +28,6 @@ open Sabrina.OWL2
 
 /-! ### 0. Local `Hashable` Instances for Syntax Interning -/
 
-private def hashIndividual : Individual → UInt64
-  | .named s => mixHash 1 (hash s)
-  | .anonymous d l => mixHash 2 (mixHash (hash d) (hash l))
-
-local instance : Hashable Individual := ⟨hashIndividual⟩
 
 private def hashObjectProperty : ObjectProperty → UInt64
   | .named s => mixHash 3 (hash s)
@@ -40,45 +35,8 @@ private def hashObjectProperty : ObjectProperty → UInt64
 
 local instance instHashableObjectProperty_Normalize : Hashable ObjectProperty := ⟨hashObjectProperty⟩
 
-private def hashLiteral (l : Literal) : UInt64 :=
-  mixHash (hash l.lexical) (hash l.datatype)
 
-local instance : Hashable Literal := ⟨hashLiteral⟩
 
-private def hashFacet (f : Facet) : UInt64 :=
-  mixHash (hash f.name) (hashLiteral f.bound)
-
-local instance : Hashable Facet := ⟨hashFacet⟩
-
-private def hashDataRange : DataRange → UInt64
-  | .datatype s => mixHash 10 (hash s)
-  | .complement r => mixHash 11 (hashDataRange r)
-  | .intersection a b => mixHash 12 (mixHash (hashDataRange a) (hashDataRange b))
-  | .union a b => mixHash 13 (mixHash (hashDataRange a) (hashDataRange b))
-  | .oneOf ls => mixHash 14 (hash ls)
-  | .restriction s fs => mixHash 15 (mixHash (hash s) (hash fs))
-
-local instance : Hashable DataRange := ⟨hashDataRange⟩
-
-private def hashClassExpr : ClassExpr → UInt64
-  | .named s => mixHash 20 (hash s)
-  | .complement c => mixHash 21 (hashClassExpr c)
-  | .intersection a b => mixHash 22 (mixHash (hashClassExpr a) (hashClassExpr b))
-  | .union a b => mixHash 23 (mixHash (hashClassExpr a) (hashClassExpr b))
-  | .oneOf is => mixHash 24 (hash is)
-  | .objectSome r c => mixHash 25 (mixHash (hashObjectProperty r) (hashClassExpr c))
-  | .objectAll r c => mixHash 26 (mixHash (hashObjectProperty r) (hashClassExpr c))
-  | .objectValue r a => mixHash 27 (mixHash (hashObjectProperty r) (hashIndividual a))
-  | .objectSelf r => mixHash 28 (hashObjectProperty r)
-  | .objectMin n r c => mixHash 29 (mixHash (hash n) (mixHash (hashObjectProperty r) (hashClassExpr c)))
-  | .objectMax n r c => mixHash 30 (mixHash (hash n) (mixHash (hashObjectProperty r) (hashClassExpr c)))
-  | .objectExact n r c => mixHash 31 (mixHash (hash n) (mixHash (hashObjectProperty r) (hashClassExpr c)))
-  | .dataSome r d => mixHash 32 (mixHash (hash r) (hashDataRange d))
-  | .dataAll r d => mixHash 33 (mixHash (hash r) (hashDataRange d))
-  | .dataValue r l => mixHash 34 (mixHash (hash r) (hashLiteral l))
-  | .dataMin n r d => mixHash 35 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
-  | .dataMax n r d => mixHash 36 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
-  | .dataExact n r d => mixHash 37 (mixHash (hash n) (mixHash (hash r) (hashDataRange d)))
 
 -- The cached hash (a computed field); `hashClassExpr` would rehash every IRI per lookup.
 local instance : Hashable ClassExpr := ⟨ClassExpr.hashCode⟩

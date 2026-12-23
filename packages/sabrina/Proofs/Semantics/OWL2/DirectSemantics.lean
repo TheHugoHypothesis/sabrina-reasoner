@@ -10,12 +10,6 @@ theorem objectHolds_converse (i : Interpretation d) (r : ObjectProperty) (x y : 
     objectHolds i r.converse x y ↔ objectHolds i r y x := by
   cases r <;> rfl
 
-theorem literal_value_typed (i : Interpretation d) (l : Literal) (h : d.validLiteral l) :
-    i.datatypes l.datatype (i.literalValue l) := by
-  obtain ⟨v,hv⟩ := h
-  obtain ⟨ht,hm⟩ := d.lexical_typed l v hv
-  exact (i.datatypeAgreement _ ht _).mpr ⟨v,hm,(i.lexicalAgreement _ _ hv).symm⟩
-
 /-- Legal literal spellings denote the same domain element exactly when their
     decoded values are identical in the datatype map. -/
 theorem literal_value_eq_iff (i : Interpretation d) {l r : Literal} {v w : d.Value}
@@ -89,22 +83,6 @@ theorem dataHolds_intersect (i : Interpretation d) (x : i.Data) (rs : List DataR
   | cons a tail ih =>
     change dataHolds i x a ∧ dataHolds i x (DataRange.intersect tail) ↔ _
     simp [ih]
-
-theorem dataHolds_unite (i : Interpretation d) (x : i.Data) (rs : List DataRange) :
-    dataHolds i x (DataRange.unite rs) ↔ ∃ r ∈ rs, dataHolds i x r := by
-  induction rs with
-  | nil => simp [DataRange.unite,dataHolds,i.literalDatatypeExt]
-  | cons a tail ih =>
-    change dataHolds i x a ∨ dataHolds i x (DataRange.unite tail) ↔ _
-    rw [ih]
-    simp only [List.mem_cons]
-    constructor
-    · rintro (h | ⟨c,hc,h⟩)
-      · exact ⟨a,Or.inl rfl,h⟩
-      · exact ⟨c,Or.inr hc,h⟩
-    · rintro ⟨c,(rfl | hc),h⟩
-      · exact Or.inl h
-      · exact Or.inr ⟨c,hc,h⟩
 
 theorem satisfies_models {i : Interpretation d} {o : Ontology} (h : satisfies i o) :
     models i o := by

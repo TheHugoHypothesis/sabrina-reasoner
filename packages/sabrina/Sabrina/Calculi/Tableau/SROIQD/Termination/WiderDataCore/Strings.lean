@@ -71,23 +71,6 @@ def foldLenFacetBounds (acc : NatBounds) : List Facet → Option NatBounds
 
 /-! Length-bounded witness generators for `String` and `List UInt8` -/
 
-def charOfNatSafe (k : Nat) : Char :=
-  Char.ofNat (if k < 0xD800 then k else 0)
-
-/-- Fixed-length `m ≥ 1` distinct strings (`k < 55296`), or `""` for `m = 0`. -/
-def fixedLenStr (m k : Nat) : String :=
-  match m with
-  | 0 => ""
-  | m' + 1 => String.ofList (charOfNatSafe k :: List.replicate m' 'a')
-
-/-- Fixed-length byte lists: for `m = 0` singleton `[]`, for `m = 1` all 256 bytes,
-for `m ≥ 2` up to 65536 distinct byte lists. -/
-def fixedLenBytes (m k : Nat) : List UInt8 :=
-  match m with
-  | 0 => []
-  | 1 => [UInt8.ofNat k]
-  | m' + 2 => UInt8.ofNat (k / 256) :: UInt8.ofNat (k % 256) :: List.replicate m' 0
-
 /-! ### 5. String subtype hierarchy and its witnesses -/
 
 inductive StrTier where

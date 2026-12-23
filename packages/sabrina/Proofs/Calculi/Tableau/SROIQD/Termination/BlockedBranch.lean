@@ -17,17 +17,6 @@ theorem Problem.sriqInput {p : Problem} {rank : Rank} (h : p.isSRIQ rank = true)
   simp only [Problem.isSRIQ, Bool.and_eq_true, List.all_eq_true, List.isEmpty_iff] at h
   grind [Problem.SRIQInput.mk]
 
-theorem Problem.SRIQInput.no_individuals {p : Problem} {rank : Rank} (h : p.SRIQInput rank) :
-    p.nominals = [] ∧ p.anons = [] := by
-  have ht : p.tbox.flatMap (fun q => q.sub.individuals ++ q.sup.individuals) = [] := by
-    apply List.flatMap_eq_nil_iff.mpr
-    intro q hq
-    have hs := h.tbox q hq
-    simp [Concept.sriq_no_individuals hs.1, Concept.sriq_no_individuals hs.2]
-  simp [Problem.nominals, Problem.anons, Problem.allIndividuals, ht,
-    Concept.sriq_no_individuals h.root, h.keys, h.classAssertions, h.objAssertions,
-    h.negObjAssertions, h.sameInds, h.diffInds, h.dataAssertions, h.negDataAssertions]
-
 namespace Termination
 open Sabrina.ALC (OrientedRole converse)
 open Sabrina.RoleChains.TransitivePaths (converse_converse)
@@ -59,15 +48,6 @@ theorem Anc.trans {b : BlockedBranch} {x y z : b.Node} (h : b.Anc x y)
   | parent hc => exact .step h hc
   | step _ hc ih => exact .step ih hc
 
-theorem root_ancestor {b : BlockedBranch} (x : b.Node) (hx : x ≠ 0) :
-    b.Anc 0 x := by
-  have h : b.Child (b.parent x) x := ⟨hx,rfl⟩
-  by_cases hp : b.parent x = 0
-  · exact hp ▸ Anc.parent h
-  · exact .step (root_ancestor (b.parent x) hp) h
-termination_by x.val
-decreasing_by exact b.parent_lt x hx
-
 theorem edge_converse (b : BlockedBranch) (r : OrientedRole) (x y : b.Node) :
     b.Edge (converse r) y x ↔ b.Edge r x y := by
   simp only [Edge, converse_converse]
@@ -97,14 +77,6 @@ theorem edge_loop_iff (b : BlockedBranch) (r : OrientedRole) (x : b.Node) :
     · exact (Nat.lt_irrefl _ (child_lt h)).elim
     · exact (Nat.lt_irrefl _ (child_lt h)).elim
   · exact fun h => .inl ⟨rfl,h⟩
-
-theorem direct_blocker {b : BlockedBranch} (hw : b.BlockingValid) {x : b.Node}
-    (h : b.DirectlyBlocked x) :
-    b.Anc (b.target x) x ∧ b.target x ≠ 0 ∧ b.Unblocked (b.target x) ∧
-      ¬ b.IndirectlyBlocked x ∧ b.PairMatch x (b.target x) := by
-  cases e : b.blockedBy x with
-  | none => simp [DirectlyBlocked,e] at h
-  | some y => simpa [target,e] using hw.blocker x y e
 
 theorem target_of_unblocked {b : BlockedBranch} {x : b.Node} (h : b.Unblocked x) :
     b.target x = x := by simp [target,h.1]
@@ -161,7 +133,6 @@ theorem BlockedSaturated.all_local {b : BlockedBranch} {rank : Rank} {p : Proble
   exact h.guardAccept y next (h.guardStep x y r he g (h.guardStart x hx r c hl) next hnext)
     (state.nullable_iff.mpr ha)
 
-#print axioms direct_blocker
 
 end BlockedBranch
 end Termination

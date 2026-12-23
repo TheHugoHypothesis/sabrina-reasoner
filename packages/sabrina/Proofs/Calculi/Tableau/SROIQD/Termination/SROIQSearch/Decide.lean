@@ -74,12 +74,6 @@ theorem decideSROIQAccessible_ontology_iff {rank : Rank} {o : Ontology} {defs : 
     ((∃ ref, decideSROIQAccessible hsroiq a = .unsat ref) ↔ ¬ Satisfiable datatypeMap o) :=
   decideSROIQDAccessible_ontology_iff a hnorm hroot
 
-theorem CachedFollows.strictStep {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
-    {skip : Nat → List Concept → OrientedRole → Concept → Bool} {next s : SROIQState rank p} (h : CachedFollows hsroiqd skip next s) :
-    SROIQStrictStep rank p s.forest next.forest := by
-  obtain ⟨t, _, hm⟩ := h
-  exact t.strict next hm
-
 #print axioms refreshLookups_eq_indexed
 
 #print axioms inspectList_eq_shared

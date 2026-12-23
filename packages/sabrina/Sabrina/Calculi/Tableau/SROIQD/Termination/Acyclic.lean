@@ -693,10 +693,4 @@ end Sabrina.OWL2.SROIQD.Termination.Acyclic
 
 namespace Sabrina.OWL2.SROIQD
 
-/-- Propositional GCIs with at most one named class assertion in ordinary ALCI.
-All modality is confined to the finite-depth assertion. The remaining
-normalized problem fields, including the query root, have default values. -/
-def Problem.isBoundedDepth (p : Problem) : Prop :=
-  ∃ input : Termination.Acyclic.Input, input.problem = p
-
 end Sabrina.OWL2.SROIQD

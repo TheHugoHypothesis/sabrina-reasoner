@@ -22,14 +22,6 @@ theorem mem_rule_iVars {r : SWRLRule} {u : IRI} (h : u ∈ r.iVars) :
   · exact ⟨a, .inl ha, hu⟩
   · exact ⟨a, .inr ha, hu⟩
 
-theorem gHolds_of_rule {namedInds : List IRI} {r : SWRLRule} (hv : r.iVars = [])
-    (h : satisfiesDLSafeRule bSem namedInds i r) : GHolds bSem i r :=
-  fun σI σD hb => h σI σD (fun v hv' => by simp [hv] at hv') hb
-
-theorem rule_of_gHolds {namedInds : List IRI} {r : SWRLRule}
-    (h : GHolds bSem i r) : satisfiesDLSafeRule bSem namedInds i r :=
-  fun σI σD _ hb => h σI σD hb
-
 theorem abstractIndIArg_vars {a v u : IRI} {x : IArg}
     (h : u ∈ (abstractIndIArg a v x).vars) : u = v ∨ u ∈ x.vars := by
   cases x with

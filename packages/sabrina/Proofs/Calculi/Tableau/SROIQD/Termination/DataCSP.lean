@@ -170,9 +170,6 @@ theorem subDataStar_closed (subData : List (IRI × IRI)) (dp : IRI)
       exact List.mem_eraseDups.mpr (List.mem_cons_self ..))
     (by omega) r t hrt hr
 
-theorem DataCSP.atoms_nodup (csp : DataCSP) : csp.atoms.Nodup :=
-  nodup_eraseDups_list _
-
 theorem DataCSP.atoms_exact {csp : DataCSP} (h : csp.isSROIQD = true) :
     ∀ a ∈ csp.atoms, isExactAtomicDataRange a = true := by
   obtain ⟨hl, hu⟩ := Bool.and_eq_true_iff.mp h

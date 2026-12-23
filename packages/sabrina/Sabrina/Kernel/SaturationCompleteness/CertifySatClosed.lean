@@ -297,15 +297,6 @@ def certifySatClosedWithVisD (c : CoreTBox p) (st : State) (crit : Array Bool)
       certABox c ix st crit affSet)
 
 /-- Executable O(|active graph|) verifier for `SatClosed c st crit` reusing precomputed
-    `posSet`, `affSet`, `auto?`, `nomTbl`, and an externally verified `visByPair` (skipping the
-    duplicate `certLabelsChainMaxVisOk` pass). -/
-def certifySatClosedWithVis (c : CoreTBox p) (st : State) (crit : Array Bool)
-    (posSet : Std.HashSet Nat) (affSet : Std.HashSet Nat)
-    (auto? : Option RoleAuto) (nomTbl : NomCanonTable)
-    (visByPair : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat))) : Bool :=
-  certifySatClosedWithVisD c st crit posSet affSet auto? nomTbl visByPair (mkDualArr c)
-
-/-- Executable O(|active graph|) verifier for `SatClosed c st crit` reusing precomputed
     `posSet`, `affSet`, `auto?`, `nomTbl`, and optional `visByPair?` (verified by the caller).
     On large graphs (`st.rep.size ≥ 2048`), independent closure checks run concurrently via
     `Task.spawn` (kernel-definitionally equal to the sequential conjunction). -/

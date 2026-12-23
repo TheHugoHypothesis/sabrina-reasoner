@@ -80,60 +80,6 @@ theorem lenFacetBounds_holdsNat_iff {f : Facet} {fb : NatBounds}
             omega
       all_goals cases lf <;> contradiction
 
-private theorem charOfNatSafe_inj {k₁ k₂ : Nat} (h1 : k₁ < 0xD800) (h2 : k₂ < 0xD800)
-    (heq : charOfNatSafe k₁ = charOfNatSafe k₂) : k₁ = k₂ := by
-  simp only [charOfNatSafe, h1, h2, ↓reduceIte] at heq
-  have hv := congrArg Char.toNat heq
-  have hvalid1 : k₁.isValidChar := by simp [Nat.isValidChar]; omega
-  have hvalid2 : k₂.isValidChar := by simp [Nat.isValidChar]; omega
-  have hs : UInt32.size = 4294967296 := rfl
-  have hl1 : k₁ < UInt32.size := by omega
-  have hl2 : k₂ < UInt32.size := by omega
-  have he1 : (Char.ofNat k₁).toNat = k₁ := by
-    simp only [Char.ofNat, hvalid1, ↓reduceDIte, Char.toNat, Char.ofNatAux]
-    rfl
-  have he2 : (Char.ofNat k₂).toNat = k₂ := by
-    simp only [Char.ofNat, hvalid2, ↓reduceDIte, Char.toNat, Char.ofNatAux]
-    rfl
-  rw [he1, he2] at hv
-  exact hv
-
-theorem fixedLenStr_length (m k : Nat) : (fixedLenStr m k).length = m := by
-  cases m <;> simp [fixedLenStr, String.length]
-
-theorem fixedLenStr_inj {m k₁ k₂ : Nat} (hm : 0 < m) (h1 : k₁ < 0xD800) (h2 : k₂ < 0xD800)
-    (h : fixedLenStr m k₁ = fixedLenStr m k₂) : k₁ = k₂ := by
-  cases m with
-  | zero => omega
-  | succ m' =>
-    have hl := congrArg String.toList h
-    simp only [fixedLenStr, String.toList_ofList, List.cons.injEq] at hl
-    exact charOfNatSafe_inj h1 h2 hl.1
-
-theorem fixedLenBytes_length (m k : Nat) : (fixedLenBytes m k).length = m := by
-  match m with
-  | 0 => rfl
-  | 1 => rfl
-  | m' + 2 => simp [fixedLenBytes]
-
-theorem fixedLenBytes_inj1 {k₁ k₂ : Nat} (h1 : k₁ < 256) (h2 : k₂ < 256)
-    (h : fixedLenBytes 1 k₁ = fixedLenBytes 1 k₂) : k₁ = k₂ := by
-  simp only [fixedLenBytes, List.cons.injEq, and_true] at h
-  have hv := congrArg UInt8.toNat h
-  rw [UInt8.toNat_ofNat', UInt8.toNat_ofNat'] at hv
-  omega
-
-theorem fixedLenBytes_inj2 {m k₁ k₂ : Nat} (hm : 2 ≤ m) (h1 : k₁ < 65536) (h2 : k₂ < 65536)
-    (h : fixedLenBytes m k₁ = fixedLenBytes m k₂) : k₁ = k₂ := by
-  match m with
-  | 0 | 1 => omega
-  | m' + 2 =>
-    simp only [fixedLenBytes, List.cons.injEq] at h
-    have hv1 := congrArg UInt8.toNat h.1
-    have hv2 := congrArg UInt8.toNat h.2.1
-    rw [UInt8.toNat_ofNat', UInt8.toNat_ofNat'] at hv1 hv2
-    omega
-
 theorem strTierOfIRI_supported {t : IRI} {tier : StrTier} (h : strTierOfIRI t = some tier) :
     supportedDatatype t = true := by
   unfold strTierOfIRI at h

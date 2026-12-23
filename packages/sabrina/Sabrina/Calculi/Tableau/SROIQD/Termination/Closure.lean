@@ -38,10 +38,6 @@ private def closIndexed (p : Problem) : List Concept :=
 
 @[csimp] private theorem clos_eq_indexed : clos = closIndexed := rfl
 
-/-- Enumerate a label set once in the fixed alphabet order. -/
-def labelSet (p : Problem) (s : Branch) (x : Nat) : List Concept :=
-  (clos p).filter fun c => s.labels.contains (x,c)
-
 /-- All subsets, represented in the order of the alphabet. -/
 def subsets {α : Type} : List α → List (List α)
   | [] => [[]]

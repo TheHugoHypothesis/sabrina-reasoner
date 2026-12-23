@@ -92,7 +92,4 @@ def normalize (positive : Bool) : Concept → NNF
                  else .disj (normalize false a) (normalize false b)
   | .some r c => if positive then .some r (normalize true c) else .all r (normalize false c)
 
-def normalizeInclusion (ax : Inclusion) : Inclusion :=
-  ⟨(normalize true ax.sub).toConcept, (normalize true ax.sup).toConcept⟩
-
 end Sabrina.ALC
