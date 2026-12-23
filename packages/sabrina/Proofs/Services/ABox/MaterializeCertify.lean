@@ -189,8 +189,8 @@ theorem datReached_holds {i : Interpretation d} {axs : List Axiom} (hs : satisfi
 
 /-- A verified probe on `cur ++ extra` gives a good model of `cur`. -/
 theorem probe_good {cur extra : Ontology} {N : List IRI} {lazy : List SWRLRule}
-    {m : SROIQD.SROIQDModel}
-    (h : proposeAndVerifyModelForCEGAR (cur ++ extra) N lazy = .verifiedModel m) :
+    {m : SROIQD.SROIQDModel} {maxBatch : Nat}
+    (h : proposeAndVerifyModelForCEGAR (cur ++ extra) N lazy maxBatch = .verifiedModel m) :
     GoodModel N cur lazy m := by
   unfold proposeAndVerifyModelForCEGAR at h
   split at h

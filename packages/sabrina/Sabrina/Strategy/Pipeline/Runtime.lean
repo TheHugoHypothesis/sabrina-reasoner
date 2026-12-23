@@ -288,10 +288,10 @@ def addSatSups (namedClassSet : Std.HashSet IRI) (s : Std.HashSet IRI) (xs : Arr
 
 /-- Candidate subsumers of `a` left for the tableau: named, not yet known, not `owl:Nothing`, in
     the module signature, and not refuted by the initial model. -/
-def fallbackCands (namedClasses : List IRI) (entailed : Std.HashSet IRI) (sigA : Sig)
+def fallbackCands (namedClassSet : Std.HashSet IRI) (entailed : Std.HashSet IRI) (sigA : Sig)
     (possA? : Option (Std.HashSet IRI)) : Array IRI :=
-  (namedClasses.filter fun b =>
-    !entailed.contains b && b != nothing && sigA.hasCls b &&
+  (sigA.cls.filter fun b =>
+    !entailed.contains b && b != nothing && namedClassSet.contains b &&
       match possA? with
       | some ps => ps.contains b || b == thing
       | none => true).toArray
@@ -322,8 +322,7 @@ def checkCands (modA : Ontology) (a : IRI) (toldSups : Std.HashMap IRI (Std.Hash
         (if e then (toldSups.getD b {}).fold (fun s x => s.insert x) (ent.insert b) else ent) bs
 
 /-- One class of the fallback: `(a, unsatisfiable, named subsumers)`. -/
-def fallbackRow (o : Ontology) (idx : LocalityIndex) (namedClasses : List IRI)
-    (namedClassSet : Std.HashSet IRI) (toldSups : Std.HashMap IRI (Std.HashSet IRI))
+def fallbackRow (o : Ontology) (idx : LocalityIndex) (namedClassSet : Std.HashSet IRI) (toldSups : Std.HashMap IRI (Std.HashSet IRI))
     (initSat : Std.HashSet IRI) (initPoss : Std.HashMap IRI (Std.HashSet IRI))
     (satUnsat satNonCrit : Std.HashSet IRI) (satSups : Std.HashMap IRI (Array IRI)) (a : IRI) :
     Option (IRI × Bool × Std.HashSet IRI) :=
@@ -340,7 +339,7 @@ def fallbackRow (o : Ontology) (idx : LocalityIndex) (namedClasses : List IRI)
         let entailed := addSatSups namedClassSet (toldSups.getD a (({} : Std.HashSet IRI).insert a))
           (satSups.getD a #[])
         let cands := pruneCandsByModel namedClassSet ms.1 a
-          (fallbackCands namedClasses entailed ms.2 initPoss[a]?)
+          (fallbackCands namedClassSet entailed ms.2 initPoss[a]?)
         (checkCands ms.1 a toldSups entailed cands.toList).map fun ent => (a, false, ent)
 
 /-- Classes found unsatisfiable by the rows. -/
@@ -357,12 +356,8 @@ def fallbackAssemble (namedClasses : List IRI) (rows : List (IRI × Bool × Std.
     ClassHierarchy :=
   let unsatSet := fallbackUnsatSet rows
   let knownSups := fallbackKnownSups rows
-  { consistent := true
-    classes := namedClasses
-    unsatisfiable := namedClasses.filter fun c => c == nothing || unsatSet.contains c
-    subsumptions := namedClasses.flatMap fun a =>
-      if a == nothing || unsatSet.contains a then namedClasses.map (a, ·)
-      else (knownSups.getD a {}).toList.map (a, ·) }
+  buildHierarchy namedClasses (fun a => a == nothing || unsatSet.contains a)
+    fun a => (knownSups.getD a {}).toArray
 
 /-- Satisfiable classes and possible subsumers read off the initial model, if any. -/
 def fallbackInitInfo (namedClassSet : Std.HashSet IRI) :
@@ -412,7 +407,7 @@ def classifyTableauFallback (o : Ontology) (namedClasses : List IRI)
         consistent := false
         classes := namedClasses
         unsatisfiable := namedClasses
-        subsumptions := []
+        pairs := []
         equivalences := []
         directParents := []
       }
@@ -421,7 +416,7 @@ def classifyTableauFallback (o : Ontology) (namedClasses : List IRI)
       let toldSups := collectToldSups o namedClasses namedClassSet
       let initInfo := fallbackInitInfo namedClassSet initModel?
       let solveClass := fun a => Observability.timed "tableau.class"
-        (fun _ => fallbackRow o idx namedClasses namedClassSet toldSups initInfo.1 initInfo.2
+        (fun _ => fallbackRow o idx namedClassSet toldSups initInfo.1 initInfo.2
           (fallbackSatUnsat sat?) (fallbackSatNonCrit sat?) (fallbackSatSups sat?) a)
         (fun r => [("a", .str a), ("decided", .bool r.isSome),
                    ("sups", .nat ((r.map (·.2.2.size)).getD 0))])
@@ -518,7 +513,7 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
           consistent := b
           classes := []
           unsatisfiable := []
-          subsumptions := []
+          pairs := []
           equivalences := []
           directParents := []
         }

@@ -24,9 +24,14 @@ def iriSet (xs : List IRI) : Std.HashSet IRI :=
 def selfClasses (subs : List (IRI × IRI)) : Std.HashSet IRI :=
   subs.foldl (fun s p => if p.1 == p.2 then s.insert p.1 else s) {}
 
+/-- The classes `c` with `(c, c)` among the subsumptions of `h`. -/
+def ownClasses (h : ClassHierarchy) : Std.HashSet IRI :=
+  let all := iriSet h.classes
+  h.bots.foldl (fun s c => if all.contains c then s.insert c else s) (selfClasses h.pairs)
+
 /-- The classified classes: the listed ones, checked against the pairs. -/
 def answerClasses (h : ClassHierarchy) : List IRI :=
-  let own := selfClasses h.subsumptions
+  let own := ownClasses h
   let listed := dedupIRIs h.classes
   let listedSet := iriSet listed
   if listed.all own.contains && own.toList.all listedSet.contains then listed else own.toList
@@ -77,13 +82,15 @@ def ClassHierarchy.answer (h : ClassHierarchy) (NC : Unit → List IRI) (numWork
     let classes := answerClasses h
     let unsat := iriSet h.unsatisfiable
     let S := (classes.filter fun c => !unsat.contains c).toArray
-    let ch := compactOf S h.subsumptions numWorkers
+    -- The pairs left out belong to unsatisfiable classes, which are not in `S`.
+    let ch := compactOf S (if h.bots.all unsat.contains then h.pairs else h.subsumptions) numWorkers
     let names := fun (row : Array Nat) => row.toList.map (S.getD · thing)
     { hier :=
         { consistent := true
           classes := classes
           unsatisfiable := classes.filter fun c => unsat.contains c
-          subsumptions := h.subsumptions
+          pairs := if classes == h.classes then h.pairs else h.subsumptions
+          bots := if classes == h.classes then h.bots else []
           equivalences := ch.equivalences.toList.map names
           directParents := (List.range S.size).map fun i =>
             let ps := names (ch.directParents.getD i #[])
@@ -92,7 +99,7 @@ def ClassHierarchy.answer (h : ClassHierarchy) (NC : Unit → List IRI) (numWork
   else
     let classes := dedupIRIs (NC ())
     { hier :=
-        { consistent := false, classes := classes, unsatisfiable := classes, subsumptions := []
+        { consistent := false, classes := classes, unsatisfiable := classes, pairs := []
           equivalences := [], directParents := [] }
       subsumptionCount := 0 }
 

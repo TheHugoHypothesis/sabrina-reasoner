@@ -67,20 +67,29 @@ def collectNamedIndividuals (o : Ontology) (decls : List FunctionalSyntax.Entity
 
 /-! ### 2. Certified Classification Data Structures & Algorithm -/
 
-/-- A classification. The classifiers decide `consistent`, `unsatisfiable` and `subsumptions` and
+/-- A classification. The classifiers decide `consistent`, `unsatisfiable` and the subsumptions and
     leave `equivalences` and `directParents` empty; `ClassHierarchy.answer` derives those two from
     the subsumptions, with a proof, wherever they are printed or used. -/
 structure ClassHierarchy where
   consistent : Bool
   classes : List IRI
   unsatisfiable : List IRI
-  /-- All verified entailed pairs `(sub, sup)` among `classes`. -/
-  subsumptions : List (IRI × IRI)
+  /-- Verified entailed pairs `(sub, sup)` among `classes`. -/
+  pairs : List (IRI × IRI)
+  /-- Unsatisfiable classes whose pairs, one with every class, are not listed in `pairs`: with many of them
+      the list would be quadratic. -/
+  bots : List IRI := []
   /-- Equivalence classes of mutually subsuming satisfiable named classes. -/
   equivalences : List (List IRI) := []
   /-- Transitive-reduction direct superclasses for each named class. -/
   directParents : List (IRI × List IRI) := []
   deriving Repr
+
+/-- All verified entailed pairs `(sub, sup)` among `classes`. -/
+def ClassHierarchy.subsumptions (h : ClassHierarchy) : List (IRI × IRI) :=
+  match h.bots with
+  | [] => h.pairs
+  | b :: bs => h.pairs ++ (b :: bs).flatMap fun a => h.classes.map (a, ·)
 
 /-- Exact semantic check for `o ⊨ SubClassOf(a, b)` via any sound & complete
     consistency solver `solve`. -/
@@ -116,7 +125,7 @@ def classifyOntologyWith (solve : Ontology → Option Bool) (o : Ontology)
         consistent := false
         classes := namedClasses
         unsatisfiable := namedClasses
-        subsumptions := []
+        pairs := []
         equivalences := []
         directParents := []
       }
@@ -125,7 +134,7 @@ def classifyOntologyWith (solve : Ontology → Option Bool) (o : Ontology)
         let allPairs := orderedPairs namedClasses
         (filterMOption (fun (a, b) => decidesSubsumption solve o a b) allPairs).map fun subs =>
           { consistent := true, classes := namedClasses, unsatisfiable := unsat
-            subsumptions := subs }
+            pairs := subs }
 
 /-! ### 3. ABox Realization -/
 

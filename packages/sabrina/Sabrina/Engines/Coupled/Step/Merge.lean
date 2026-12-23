@@ -254,7 +254,7 @@ def SatState.mergeEdgeGroups (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : Sat
     - `1`: breaks a `.min` whose filler does not force `(sRole, d)` (last-resort repair merge only)
     - `2`: breaks a `.min` irreparably (`sameTarget` or `(ρ, f)` forces `(sRole, d)`) — must skip. -/
 def mergesBreakMinLevel (c : CoreTBox p) (sctx : CoupledSearchCtx)
-    (locLabels : Array (Std.HashSet Nat)) (locHasNom : Array Bool)
+    (locLabels : Nat → Std.HashSet Nat) (locHasNom : Array Bool)
     (labelListU : Array Nat) (edgesU : Array LocalEdge)
     (sRole d g1 g2 : Nat) (sameTarget : Bool) : Nat := Id.run do
   let t := c.table
@@ -268,7 +268,7 @@ def mergesBreakMinLevel (c : CoreTBox p) (sctx : CoupledSearchCtx)
         let mut sumBefore := 0
         for e in edgesU do
           let (tLab, tNom) := match e.target with
-            | .localNode u' => (locLabels.getD u' {}, locHasNom.getD u' false)
+            | .localNode u' => (locLabels u', locHasNom.getD u' false)
             | .satNode v => (sctx.st.labels.getD v {}, sctx.ctx.stHasNom.getD v false)
           if !tNom && (sctx.ix.superRoles.getD e.role #[]).contains ρ && tLab.contains f then
             if !seen.contains e.group then

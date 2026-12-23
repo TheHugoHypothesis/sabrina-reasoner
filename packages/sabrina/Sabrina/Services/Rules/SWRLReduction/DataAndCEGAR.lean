@@ -568,6 +568,27 @@ def evalGroundAtomInModel (m : SROIQDModel) : SWRLAtom → Option Bool
     some (m.indVal x != m.indVal y)
   | _ => none
 
+/-- `evalGroundAtomInModel` through the hash indexes of the model. -/
+def evalGroundAtomIdx {m : SROIQDModel} (idx : ModelIndex m) : SWRLAtom → Option Bool
+  | .classAtom c (.ind x) =>
+    match c with
+    | .named c =>
+      if c == thing then some true
+      else if c == nothing then some false
+      else some (idx.atomSet.containsAt (idx.indVal x) c)
+    | c => evalClassExprInModel m (idx.indVal x) c
+  | .objectPropertyAtom (.named r) (.ind x) (.ind y) =>
+    if r == topObjectProperty then some true
+    else if r == bottomObjectProperty then some false
+    else some (idx.edgeSet.containsAt (idx.indVal x, idx.indVal y) r)
+  | .objectPropertyAtom (.inverse r) (.ind x) (.ind y) =>
+    if r == topObjectProperty then some true
+    else if r == bottomObjectProperty then some false
+    else some (idx.edgeSet.containsAt (idx.indVal y, idx.indVal x) r)
+  | .sameIndividualAtom (.ind x) (.ind y) => some (idx.indVal x == idx.indVal y)
+  | .differentIndividualsAtom (.ind x) (.ind y) => some (idx.indVal x != idx.indVal y)
+  | a => evalGroundAtomInModel m a
+
 /-- Narrow candidate individuals for variable `v` using unary `ClassAtom` and
     `ObjectPropertyAtom` edge incidence in `m`, avoiding $O(|I|^k)$ Cartesian enumeration. -/
 def candidateIndsForVar (m : SROIQDModel) (namedInds : List IRI)
@@ -625,29 +646,29 @@ inductive GroundCheck where
 
 /-- The body of a ground instance: `some false` if an atom is false, otherwise `none` if an atom
     cannot be evaluated, otherwise `some true`. -/
-def groundBodyStatus (m : SROIQDModel) : List SWRLAtom → Option Bool
+def groundBodyStatus (ev : SWRLAtom → Option Bool) : List SWRLAtom → Option Bool
   | [] => some true
   | b :: bs =>
-    match evalGroundAtomInModel m b with
+    match ev b with
     | some false => some false
-    | some true => groundBodyStatus m bs
-    | none => if groundBodyStatus m bs == some false then some false else none
+    | some true => groundBodyStatus ev bs
+    | none => if groundBodyStatus ev bs == some false then some false else none
 
 /-- The head of a ground instance whose body holds: the first atom that is not true decides. -/
-def groundHeadStatus (m : SROIQDModel) : List SWRLAtom → GroundCheck
+def groundHeadStatus (ev : SWRLAtom → Option Bool) : List SWRLAtom → GroundCheck
   | [] => .ok
   | h :: hs =>
-    match evalGroundAtomInModel m h with
-    | some true => groundHeadStatus m hs
+    match ev h with
+    | some true => groundHeadStatus ev hs
     | some false => .violated
     | none => .unknown
 
-/-- Check one ground rule instance in `m`. -/
-def checkGroundRule (m : SROIQDModel) (gr : SWRLRule) : GroundCheck :=
-  match groundBodyStatus m gr.body with
+/-- Check one ground rule instance; `ev` evaluates its atoms. -/
+def checkGroundRule (ev : SWRLAtom → Option Bool) (gr : SWRLRule) : GroundCheck :=
+  match groundBodyStatus ev gr.body with
   | some false => .ok
   | none => .unknown
-  | some true => groundHeadStatus m gr.head
+  | some true => groundHeadStatus ev gr.head
 
 /-- The ground instance of `r` for an assignment of its variables to named individuals. -/
 def groundInstance (r : SWRLRule) (env : List (IRI × IRI)) : SWRLRule :=
@@ -659,17 +680,17 @@ inductive ScanResult where
   | cont (acc : List SWRLRule)
 
 /-- Check the instances of `r` for `envs`, collecting violated ones (newest first) in `acc`. -/
-def scanInstances (m : SROIQDModel) (maxBatch : Nat) (r : SWRLRule) :
+def scanInstances (ev : SWRLAtom → Option Bool) (maxBatch : Nat) (r : SWRLRule) :
     List (List (IRI × IRI)) → List SWRLRule → ScanResult
   | [], acc => .cont acc
   | env :: envs, acc =>
     let gr := groundInstance r env
-    match checkGroundRule m gr with
-    | .ok => scanInstances m maxBatch r envs acc
+    match checkGroundRule ev gr with
+    | .ok => scanInstances ev maxBatch r envs acc
     | .unknown => .abort
     | .violated =>
       if (gr :: acc).length ≥ maxBatch then .full (gr :: acc)
-      else scanInstances m maxBatch r envs (gr :: acc)
+      else scanInstances ev maxBatch r envs (gr :: acc)
 
 /-- Check the data assignments of a data-variable/built-in rule instance `r1` (no individual
     variables) in `m`, collecting violated concrete ground rules (newest first) in `acc`. -/
@@ -703,20 +724,43 @@ def scanDataInstances (m : SROIQDModel) (maxBatch : Nat) (r : SWRLRule) :
       | .full acc' => .full acc'
       | .cont acc' => scanDataInstances m maxBatch r envs acc'
 
-def scanRules (m : SROIQDModel) (namedInds : List IRI) (maxBatch : Nat) :
-    List SWRLRule → List SWRLRule → Option (List SWRLRule)
+/-- Some atom among `atoms` is false under the assignment `env`, which may be partial. -/
+def deadUnder (ev : SWRLAtom → Option Bool) (atoms : List SWRLAtom) (env : List (IRI × IRI)) : Bool :=
+  let sub := env.map fun (v, a) => (v, Individual.named a)
+  atoms.any fun a => ev (a.subst sub []) == some false
+
+/-- The assignments of `vars` to `cands` under which no atom of `body` is false, in the order of
+    `filteredVarAssignments`. A partial assignment is dropped as soon as an atom is false, so a rule that joins
+    its variables by properties costs what the join holds, not the product of the candidates. -/
+def joinVarAssignments (ev : SWRLAtom → Option Bool) (cands : IRI → List IRI) (body : List SWRLAtom) :
+    List IRI → List (List (IRI × IRI))
+  | [] => [[]]
+  | v :: vs =>
+    let atoms := body.filter fun a => a.iVars.contains v
+    let rest := joinVarAssignments ev cands body vs
+    (cands v).flatMap fun a => rest.filterMap fun env =>
+      if deadUnder ev atoms ((v, a) :: env) then none else some ((v, a) :: env)
+
+/-- Check the instances of a rule without data variables over the assignments that can make its body true. -/
+def scanJoined (m : SROIQDModel) (ev : SWRLAtom → Option Bool) (namedInds : List IRI) (maxBatch : Nat)
+    (r : SWRLRule) (acc : List SWRLRule) : ScanResult :=
+  scanInstances ev maxBatch r (if r.iVars.Nodup then
+      joinVarAssignments ev (candidateIndsForVar m namedInds r.body) r.body r.iVars
+    else filteredVarAssignments m namedInds r.body r.iVars) acc
+
+/-- Check every rule in turn; `scan` checks the instances of one without data variables or built-ins. -/
+def scanRules (m : SROIQDModel) (scan : SWRLRule → List SWRLRule → ScanResult) (namedInds : List IRI)
+    (maxBatch : Nat) : List SWRLRule → List SWRLRule → Option (List SWRLRule)
   | [], acc => some acc.reverse
   | r :: rs, acc =>
-    let envsI := filteredVarAssignments m namedInds r.body r.iVars
     let res :=
       if r.hasDVars || r.hasBuiltins then
-        scanDataInstances m maxBatch r envsI acc
-      else
-        scanInstances m maxBatch r envsI acc
+        scanDataInstances m maxBatch r (filteredVarAssignments m namedInds r.body r.iVars) acc
+      else scan r acc
     match res with
     | .abort => none
     | .full acc => some acc.reverse
-    | .cont acc => scanRules m namedInds maxBatch rs acc
+    | .cont acc => scanRules m scan namedInds maxBatch rs acc
 
 /-- Find violated ground instances of multi-variable SWRL rules in a verified finite model `m`
     (batched up to `maxBatch` per CEGAR round).
@@ -725,7 +769,13 @@ def scanRules (m : SROIQDModel) (namedInds : List IRI) (maxBatch : Nat) :
     `some []` is proved sound by `findViolatedGroundRules_sound`. -/
 def findViolatedGroundRules (m : SROIQDModel) (namedInds : List IRI)
     (rules : List SWRLRule) (maxBatch : Nat := 64) : Option (List SWRLRule) :=
-  scanRules m namedInds maxBatch rules []
+  let idx := ModelIndex.build m
+  scanRules m (scanJoined m (evalGroundAtomIdx idx) namedInds maxBatch) namedInds maxBatch rules []
+
+/-- Scan every candidate assignment: the plain form of `scanJoined`. -/
+def scanAll (m : SROIQDModel) (namedInds : List IRI) (maxBatch : Nat) (r : SWRLRule)
+    (acc : List SWRLRule) : ScanResult :=
+  scanInstances (evalGroundAtomInModel m) maxBatch r (filteredVarAssignments m namedInds r.body r.iVars) acc
 
 /-- Replace occurrences of a specific named individual `ind` with a fresh variable `v` in an `IArg`. -/
 def abstractIndIArg (ind v : IRI) : IArg → IArg
@@ -1365,7 +1415,7 @@ def ruleCheckedOk (m : SROIQDModel) (namedInds : List IRI) (r : SWRLRule) : Prop
         ∀ envD ∈ envsD,
           DataModelCheck.checkDataRule m (evalGroundAtomInModel m) (groundInstance r env) envD = .ok
     else
-      checkGroundRule m (groundInstance r env) = .ok
+      checkGroundRule (evalGroundAtomInModel m) (groundInstance r env) = .ok
 
 end GroundCheckSoundness
 
@@ -1655,7 +1705,7 @@ theorem filteredVarAssignments_patched {namedInds : List IRI} {body : List SWRLA
 include hA hE hD in
 theorem groundBodyStatus_patched :
     ∀ (body : List SWRLAtom), (∀ t ∈ changed, ∀ a ∈ body, atomMentions t a = false) →
-      groundBodyStatus (modelWithGraph m atoms edges dataEdges) body = groundBodyStatus m body
+      groundBodyStatus (evalGroundAtomInModel (modelWithGraph m atoms edges dataEdges)) body = groundBodyStatus (evalGroundAtomInModel m) body
   | [], _ => rfl
   | b :: bs, h => by
     have hrest := groundBodyStatus_patched bs (fun t ht a ha => h t ht a (List.mem_cons_of_mem _ ha))
@@ -1665,7 +1715,7 @@ theorem groundBodyStatus_patched :
 include hA hE hD in
 theorem groundHeadStatus_patched :
     ∀ (head : List SWRLAtom), (∀ t ∈ changed, ∀ a ∈ head, atomMentions t a = false) →
-      groundHeadStatus (modelWithGraph m atoms edges dataEdges) head = groundHeadStatus m head
+      groundHeadStatus (evalGroundAtomInModel (modelWithGraph m atoms edges dataEdges)) head = groundHeadStatus (evalGroundAtomInModel m) head
   | [], _ => rfl
   | b :: bs, h => by
     have hrest := groundHeadStatus_patched bs (fun t ht a ha => h t ht a (List.mem_cons_of_mem _ ha))

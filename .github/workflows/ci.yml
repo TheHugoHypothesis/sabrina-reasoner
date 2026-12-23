@@ -52,6 +52,9 @@ jobs:
       - name: W3C OWL 2 DL conformance gate
         run: python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
 
+      - name: Growth tests (work of every engine on ontologies of increasing size)
+        run: python3 benchmarks/growth/run_growth.py --jobs 1 --timeout 120
+
       # Parser assurance (benchmarks/parser-conformance/README.md): fixed seeds, a few minutes.
       - uses: actions/setup-python@v7
         with:

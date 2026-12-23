@@ -10,44 +10,62 @@ open Sabrina.OWL2.Profile
 
 /-! ### 1. Anti-Monotonicity & Least-Fixed-Point Minimality of `extractBotModule` -/
 
-private theorem isBotObjProp_antitone {σ₁ σ₂ : Sig} (hsub : σ₁.Subset σ₂) {r : ObjectProperty}
-    (h : isBotObjProp σ₂ r = true) : isBotObjProp σ₁ r = true := by
-  simp only [isBotObjProp, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at h ⊢
-  rcases h with h1 | ⟨h2, h3⟩
-  · exact Or.inl h1
-  · refine Or.inr ⟨h2, ?_⟩
+/-- On the symbols of `s`, those of `σ₁` are in `σ₂`. -/
+private def SubsetOn (s σ₁ σ₂ : Sig) : Prop :=
+  (∀ c, s.hasCls c = true → σ₁.hasCls c = true → σ₂.hasCls c = true) ∧
+  (∀ r, s.hasObj r = true → σ₁.hasObj r = true → σ₂.hasObj r = true) ∧
+  (∀ p, s.hasData p = true → σ₁.hasData p = true → σ₂.hasData p = true)
+
+private theorem SubsetOn.mono {s s' σ₁ σ₂ : Sig} (h : SubsetOn s σ₁ σ₂) (hs : s'.Subset s) :
+    SubsetOn s' σ₁ σ₂ :=
+  ⟨fun c hc => h.1 c (hs.1 c hc), fun c hc => h.2.1 c (hs.2.1 c hc), fun c hc => h.2.2 c (hs.2.2 c hc)⟩
+
+private theorem isBotObjProp_on {s σ₁ σ₂ : Sig} {r : ObjectProperty}
+    (hr : objPropIRI r ≠ topObjectProperty → objPropIRI r ≠ bottomObjectProperty → s.hasObj (objPropIRI r) = true)
+    (hsub : SubsetOn s σ₁ σ₂) (h : isBotObjProp σ₂ r = true) : isBotObjProp σ₁ r = true := by
+  simp only [isBotObjProp, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true', beq_iff_eq] at h ⊢
+  by_cases hb : objPropIRI r = bottomObjectProperty
+  · exact Or.inl hb
+  · obtain ⟨h2, h3⟩ := h.resolve_left hb
+    refine Or.inr ⟨h2, ?_⟩
     cases h1 : σ₁.hasObj (objPropIRI r)
     · rfl
-    · exact absurd (hsub.2.1 _ h1) (by simp [h3])
+    · exact absurd (hsub.2.1 _ (hr h2 hb) h1) (by simp [h3])
 
-private theorem isBotDataProp_antitone {σ₁ σ₂ : Sig} (hsub : σ₁.Subset σ₂) {p : IRI}
-    (h : isBotDataProp σ₂ p = true) : isBotDataProp σ₁ p = true := by
-  simp only [isBotDataProp, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at h ⊢
-  rcases h with h1 | ⟨h2, h3⟩
-  · exact Or.inl h1
-  · refine Or.inr ⟨h2, ?_⟩
+private theorem isBotDataProp_on {s σ₁ σ₂ : Sig} {p : IRI}
+    (hp : p ≠ topDataProperty → p ≠ bottomDataProperty → s.hasData p = true)
+    (hsub : SubsetOn s σ₁ σ₂) (h : isBotDataProp σ₂ p = true) : isBotDataProp σ₁ p = true := by
+  simp only [isBotDataProp, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true', beq_iff_eq] at h ⊢
+  by_cases hb : p = bottomDataProperty
+  · exact Or.inl hb
+  · obtain ⟨h2, h3⟩ := h.resolve_left hb
+    refine Or.inr ⟨h2, ?_⟩
     cases h1 : σ₁.hasData p
     · rfl
-    · exact absurd (hsub.2.2 _ h1) (by simp [h3])
+    · exact absurd (hsub.2.2 _ (hp h2 hb) h1) (by simp [h3])
 
-theorem isBotTopExpr_antitone {σ₁ σ₂ : Sig} (hsub : σ₁.Subset σ₂) (c : ClassExpr) :
+private theorem isBotNamed_on {s σ₁ σ₂ : Sig} {c : IRI}
+    (hc : c ≠ thing → c ≠ nothing → s.hasCls c = true)
+    (hsub : SubsetOn s σ₁ σ₂) (h : isBotExpr σ₂ (.named c) = true) : isBotExpr σ₁ (.named c) = true := by
+  simp only [isBotExpr, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true', beq_iff_eq] at h ⊢
+  by_cases hb : c = nothing
+  · exact Or.inl hb
+  · obtain ⟨h2, h3⟩ := h.resolve_left hb
+    refine Or.inr ⟨h2, ?_⟩
+    cases h1 : σ₁.hasCls c
+    · rfl
+    · exact absurd (hsub.1 _ (hc h2 hb) h1) (by simp [h3])
+
+private theorem isBotTopExpr_on {σ₁ σ₂ : Sig} (c : ClassExpr) (hsub : SubsetOn (exprSig c) σ₁ σ₂) :
     (isBotExpr σ₂ c = true → isBotExpr σ₁ c = true) ∧
     (isTopExpr σ₂ c = true → isTopExpr σ₁ c = true) := by
   induction c with
-  | named cn =>
-    constructor
-    · intro h
-      simp only [isBotExpr, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at h ⊢
-      rcases h with h1 | ⟨h2, h3⟩
-      · exact Or.inl h1
-      · refine Or.inr ⟨h2, ?_⟩
-        cases hc : σ₁.hasCls cn
-        · rfl
-        · exact absurd (hsub.1 _ hc) (by simp [h3])
-    · intro h; exact h
+  | named cn => exact ⟨isBotNamed_on (Sig.hasCls_addCls_self _ _) hsub, id⟩
   | complement a ih =>
-    exact ⟨ih.2, ih.1⟩
+    exact ⟨(ih hsub).2, (ih hsub).1⟩
   | intersection a b iha ihb =>
+    have iha := iha (hsub.mono (Sig.subset_union_left _ _))
+    have ihb := ihb (hsub.mono (Sig.subset_union_right _ _))
     constructor
     · intro h
       simp only [isBotExpr, Bool.or_eq_true] at h ⊢
@@ -56,6 +74,8 @@ theorem isBotTopExpr_antitone {σ₁ σ₂ : Sig} (hsub : σ₁.Subset σ₂) (c
       simp only [isTopExpr, Bool.and_eq_true] at h ⊢
       exact ⟨iha.2 h.1, ihb.2 h.2⟩
   | union a b iha ihb =>
+    have iha := iha (hsub.mono (Sig.subset_union_left _ _))
+    have ihb := ihb (hsub.mono (Sig.subset_union_right _ _))
     constructor
     · intro h
       simp only [isBotExpr, Bool.and_eq_true] at h ⊢
@@ -65,56 +85,61 @@ theorem isBotTopExpr_antitone {σ₁ σ₂ : Sig} (hsub : σ₁.Subset σ₂) (c
       exact h.elim (Or.inl ∘ iha.2) (Or.inr ∘ ihb.2)
   | oneOf _ => exact ⟨id, id⟩
   | objectSome r a ih =>
+    have ih := ih (hsub.mono (Sig.subset_addObj _ _))
     constructor
     · intro h
       simp only [isBotExpr, Bool.or_eq_true] at h ⊢
-      exact h.elim (Or.inl ∘ isBotObjProp_antitone hsub) (Or.inr ∘ ih.1)
+      exact h.elim (Or.inl ∘ isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub) (Or.inr ∘ ih.1)
     · intro h; exact h
   | objectAll r a ih =>
+    have ih := ih (hsub.mono (Sig.subset_addObj _ _))
     constructor
     · intro h; exact h
     · intro h
       simp only [isTopExpr, Bool.or_eq_true] at h ⊢
-      exact h.elim (Or.inl ∘ isBotObjProp_antitone hsub) (Or.inr ∘ ih.2)
-  | objectValue r _ => exact ⟨isBotObjProp_antitone hsub, id⟩
-  | objectSelf r => exact ⟨isBotObjProp_antitone hsub, id⟩
+      exact h.elim (Or.inl ∘ isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub) (Or.inr ∘ ih.2)
+  | objectValue r _ => exact ⟨isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub, id⟩
+  | objectSelf r => exact ⟨isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub, id⟩
   | objectMin n r a ih =>
+    have ih := ih (hsub.mono (Sig.subset_addObj _ _))
     constructor
     · intro h
       simp only [isBotExpr, Bool.and_eq_true, Bool.or_eq_true] at h ⊢
-      exact ⟨h.1, h.2.elim (Or.inl ∘ isBotObjProp_antitone hsub) (Or.inr ∘ ih.1)⟩
+      exact ⟨h.1, h.2.elim (Or.inl ∘ isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub) (Or.inr ∘ ih.1)⟩
     · intro h; exact h
   | objectMax n r a ih =>
+    have ih := ih (hsub.mono (Sig.subset_addObj _ _))
     constructor
     · intro h; exact h
     · intro h
       simp only [isTopExpr, Bool.or_eq_true] at h ⊢
-      exact h.elim (Or.inl ∘ isBotObjProp_antitone hsub) (Or.inr ∘ ih.1)
+      exact h.elim (Or.inl ∘ isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub) (Or.inr ∘ ih.1)
   | objectExact n r a ih =>
+    have ih := ih (hsub.mono (Sig.subset_addObj _ _))
     constructor
     · intro h
       simp only [isBotExpr, Bool.and_eq_true, Bool.or_eq_true] at h ⊢
-      exact ⟨h.1, h.2.elim (Or.inl ∘ isBotObjProp_antitone hsub) (Or.inr ∘ ih.1)⟩
+      exact ⟨h.1, h.2.elim (Or.inl ∘ isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub) (Or.inr ∘ ih.1)⟩
     · intro h; exact h
-  | dataSome p _ => exact ⟨isBotDataProp_antitone hsub, id⟩
-  | dataAll p _ => exact ⟨id, isBotDataProp_antitone hsub⟩
-  | dataValue p _ => exact ⟨isBotDataProp_antitone hsub, id⟩
+  | dataSome p _ => exact ⟨isBotDataProp_on (Sig.hasData_addData_self _ _) hsub, id⟩
+  | dataAll p _ => exact ⟨id, isBotDataProp_on (Sig.hasData_addData_self _ _) hsub⟩
+  | dataValue p _ => exact ⟨isBotDataProp_on (Sig.hasData_addData_self _ _) hsub, id⟩
   | dataMin n p _ =>
     constructor
     · intro h
       simp only [isBotExpr, Bool.and_eq_true] at h ⊢
-      exact ⟨h.1, isBotDataProp_antitone hsub h.2⟩
+      exact ⟨h.1, isBotDataProp_on (Sig.hasData_addData_self _ _) hsub h.2⟩
     · intro h; exact h
-  | dataMax n p _ => exact ⟨id, isBotDataProp_antitone hsub⟩
+  | dataMax n p _ => exact ⟨id, isBotDataProp_on (Sig.hasData_addData_self _ _) hsub⟩
   | dataExact n p _ =>
     constructor
     · intro h
       simp only [isBotExpr, Bool.and_eq_true] at h ⊢
-      exact ⟨h.1, isBotDataProp_antitone hsub h.2⟩
+      exact ⟨h.1, isBotDataProp_on (Sig.hasData_addData_self _ _) hsub h.2⟩
     · intro h; exact h
 
 private theorem atMostOne_antitone {α : Type} {p q : α → Bool} {xs : List α}
-    (hpq : ∀ x, p x = true → q x = true) (h : atMostOne q xs = true) :
+    (hpq : ∀ x ∈ xs, p x = true → q x = true) (h : atMostOne q xs = true) :
     atMostOne p xs = true := by
   induction xs with
   | nil => rfl
@@ -125,17 +150,17 @@ private theorem atMostOne_antitone {α : Type} {p q : α → Bool} {xs : List α
       have hpx : p x = false := by
         cases hp : p x
         · rfl
-        · exact absurd (hpq x hp) (by simp [hqx])
+        · exact absurd (hpq x (List.mem_cons_self ..) hp) (by simp [hqx])
       simp only [hpx, Bool.false_eq_true, ↓reduceIte]
-      exact ih h
+      exact ih (fun y hy => hpq y (List.mem_cons_of_mem _ hy)) h
     · simp only [hqx, ↓reduceIte, List.all_eq_true, Bool.not_eq_true'] at h
       have htail : ∀ y ∈ tail, p y = false := fun y hy => by
         cases hp : p y
         · rfl
-        · exact absurd (hpq y hp) (by simp [h y hy])
+        · exact absurd (hpq y (List.mem_cons_of_mem _ hy) hp) (by simp [h y hy])
       cases hpx : p x
       · simp only [Bool.false_eq_true, ↓reduceIte]
-        clear h hqx hpx ih
+        clear h hqx hpx ih hpq
         induction tail with
         | nil => rfl
         | cons z rest ihr =>
@@ -144,81 +169,95 @@ private theorem atMostOne_antitone {α : Type} {p q : α → Bool} {xs : List α
       · simp only [↓reduceIte, List.all_eq_true, Bool.not_eq_true']
         exact htail
 
-/-- Syntactic ⊥-locality is anti-monotone with respect to signature inclusion:
-    shrinking `σ` can only preserve ⊥-locality. -/
-theorem isBotLocalAxiom_antitone {σ₁ σ₂ : Sig} (hsub : σ₁.Subset σ₂) {a : Axiom}
+/-- Whether an axiom is ⊥-local depends on its own symbols only. -/
+private theorem isBotLocalAxiom_on {σ₁ σ₂ : Sig} {a : Axiom} (hsub : SubsetOn (axiomSig a) σ₁ σ₂)
     (h : isBotLocalAxiom σ₂ a = true) : isBotLocalAxiom σ₁ a = true := by
   cases a with
   | subClassOf c1 c2 =>
     simp only [isBotLocalAxiom, Bool.or_eq_true] at h ⊢
-    exact h.elim (Or.inl ∘ (isBotTopExpr_antitone hsub c1).1) (Or.inr ∘ (isBotTopExpr_antitone hsub c2).2)
+    exact h.elim (Or.inl ∘ (isBotTopExpr_on c1 (hsub.mono (Sig.subset_union_left _ _))).1) (Or.inr ∘ (isBotTopExpr_on c2 (hsub.mono (Sig.subset_union_right _ _))).2)
   | equivalentClasses cs =>
     simp only [isBotLocalAxiom, Bool.or_eq_true, List.all_eq_true] at h ⊢
-    exact h.elim (fun hb => Or.inl fun c hc => (isBotTopExpr_antitone hsub c).1 (hb c hc))
-      (fun ht => Or.inr fun c hc => (isBotTopExpr_antitone hsub c).2 (ht c hc))
+    exact h.elim (fun hb => Or.inl fun c hc => (isBotTopExpr_on c (hsub.mono (exprListSig_mem hc))).1 (hb c hc))
+      (fun ht => Or.inr fun c hc => (isBotTopExpr_on c (hsub.mono (exprListSig_mem hc))).2 (ht c hc))
   | disjointClasses cs =>
-    refine atMostOne_antitone (fun c hc => ?_) h
+    refine atMostOne_antitone (fun c hm hc => ?_) h
     simp only [Bool.not_eq_true'] at hc ⊢
     cases hb : isBotExpr σ₂ c
     · rfl
-    · exact absurd ((isBotTopExpr_antitone hsub c).1 hb) (by simp [hc])
+    · exact absurd ((isBotTopExpr_on c (hsub.mono (exprListSig_mem hm))).1 hb) (by simp [hc])
   | disjointUnion hd cs =>
     simp only [isBotLocalAxiom, Bool.and_eq_true, List.all_eq_true] at h ⊢
-    exact ⟨(isBotTopExpr_antitone hsub (.named hd)).1 h.1, fun c hc => (isBotTopExpr_antitone hsub c).1 (h.2 c hc)⟩
+    exact ⟨isBotNamed_on (Sig.hasCls_addCls_self _ _) hsub h.1, fun c hc => (isBotTopExpr_on c (hsub.mono ((exprListSig_mem hc).trans (Sig.subset_addCls _ _)))).1 (h.2 c hc)⟩
   | subObjectProperty r s =>
     simp only [isBotLocalAxiom, Bool.or_eq_true] at h ⊢
-    exact h.elim (Or.inl ∘ isBotObjProp_antitone hsub) Or.inr
+    exact h.elim (Or.inl ∘ isBotObjProp_on (fun h1 h2 => (Sig.subset_addObj _ _).2.1 _ (Sig.hasObj_addObj_self _ _ h1 h2)) hsub) Or.inr
   | subObjectPropertyChain rs s =>
     simp only [isBotLocalAxiom, Bool.or_eq_true, Bool.and_eq_true, List.any_eq_true] at h ⊢
-    exact h.elim (fun ⟨hne, r, hr, hbot⟩ => Or.inl ⟨hne, r, hr, isBotObjProp_antitone hsub hbot⟩) Or.inr
+    exact h.elim (fun ⟨hne, r, hr, hbot⟩ => Or.inl ⟨hne, r, hr, isBotObjProp_on (fun h1 h2 => (Sig.subset_addObj _ _).2.1 _ (objListSig_mem hr h1 h2)) hsub hbot⟩) Or.inr
   | equivalentObjectProperties rs =>
     simp only [isBotLocalAxiom, Bool.or_eq_true, List.all_eq_true] at h ⊢
-    exact h.elim (fun hb => Or.inl fun r hr => isBotObjProp_antitone hsub (hb r hr)) Or.inr
+    exact h.elim (fun hb => Or.inl fun r hr => isBotObjProp_on (objListSig_mem hr) hsub (hb r hr)) Or.inr
   | disjointObjectProperties rs =>
-    refine atMostOne_antitone (fun r hr => ?_) h
+    refine atMostOne_antitone (fun r hm hr => ?_) h
     simp only [Bool.not_eq_true'] at hr ⊢
     cases hb : isBotObjProp σ₂ r
     · rfl
-    · exact absurd (isBotObjProp_antitone hsub hb) (by simp [hr])
+    · exact absurd (isBotObjProp_on (objListSig_mem hm) hsub hb) (by simp [hr])
   | inverseObjectProperties r s =>
     simp only [isBotLocalAxiom, Bool.or_eq_true, Bool.and_eq_true] at h ⊢
-    exact h.elim (fun ⟨h1, h2⟩ => Or.inl ⟨isBotObjProp_antitone hsub h1, isBotObjProp_antitone hsub h2⟩) Or.inr
+    exact h.elim (fun ⟨h1, h2⟩ => Or.inl ⟨isBotObjProp_on (fun h1 h2 => (Sig.subset_addObj _ _).2.1 _ (Sig.hasObj_addObj_self _ _ h1 h2)) hsub h1, isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub h2⟩) Or.inr
   | objectPropertyDomain r c | objectPropertyRange r c =>
     simp only [isBotLocalAxiom, Bool.or_eq_true] at h ⊢
-    exact h.elim (Or.inl ∘ isBotObjProp_antitone hsub) (Or.inr ∘ (isBotTopExpr_antitone hsub c).2)
+    exact h.elim (Or.inl ∘ isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub) (Or.inr ∘ (isBotTopExpr_on c (hsub.mono (Sig.subset_addObj _ _))).2)
   | functionalObjectProperty r | inverseFunctionalObjectProperty r
   | irreflexiveObjectProperty r | symmetricObjectProperty r
   | asymmetricObjectProperty r | transitiveObjectProperty r =>
-    exact isBotObjProp_antitone hsub h
+    exact isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub h
   | reflexiveObjectProperty _ => exact h
   | subDataProperty r s =>
     simp only [isBotLocalAxiom, Bool.or_eq_true] at h ⊢
-    exact h.elim (Or.inl ∘ isBotDataProp_antitone hsub) Or.inr
+    exact h.elim (Or.inl ∘ isBotDataProp_on (fun h1 h2 => (Sig.subset_addData _ _).2.2 _ (Sig.hasData_addData_self _ _ h1 h2)) hsub) Or.inr
   | equivalentDataProperties rs =>
     simp only [isBotLocalAxiom, Bool.or_eq_true, List.all_eq_true] at h ⊢
-    exact h.elim (fun hb => Or.inl fun p hp => isBotDataProp_antitone hsub (hb p hp)) Or.inr
+    exact h.elim (fun hb => Or.inl fun p hp => isBotDataProp_on (dataListSig_mem hp) hsub (hb p hp)) Or.inr
   | disjointDataProperties rs =>
-    refine atMostOne_antitone (fun p hp => ?_) h
+    refine atMostOne_antitone (fun p hm hp => ?_) h
     simp only [Bool.not_eq_true'] at hp ⊢
     cases hb : isBotDataProp σ₂ p
     · rfl
-    · exact absurd (isBotDataProp_antitone hsub hb) (by simp [hp])
+    · exact absurd (isBotDataProp_on (dataListSig_mem hm) hsub hb) (by simp [hp])
   | dataPropertyDomain r c =>
     simp only [isBotLocalAxiom, Bool.or_eq_true] at h ⊢
-    exact h.elim (Or.inl ∘ isBotDataProp_antitone hsub) (Or.inr ∘ (isBotTopExpr_antitone hsub c).2)
+    exact h.elim (Or.inl ∘ isBotDataProp_on (Sig.hasData_addData_self _ _) hsub) (Or.inr ∘ (isBotTopExpr_on c (hsub.mono (Sig.subset_addData _ _))).2)
   | dataPropertyRange r _ | functionalDataProperty r =>
-    exact isBotDataProp_antitone hsub h
+    exact isBotDataProp_on (Sig.hasData_addData_self _ _) hsub h
   | datatypeDefinition _ _ | sameIndividuals _ | differentIndividuals _ => exact h
   | hasKey c rs ds =>
     simp only [isBotLocalAxiom, Bool.or_eq_true, List.any_eq_true] at h ⊢
     rcases h with (hc | ⟨r, hr, hrb⟩) | ⟨p, hp, hpb⟩
-    · exact Or.inl (Or.inl ((isBotTopExpr_antitone hsub c).1 hc))
-    · exact Or.inl (Or.inr ⟨r, hr, isBotObjProp_antitone hsub hrb⟩)
-    · exact Or.inr ⟨p, hp, isBotDataProp_antitone hsub hpb⟩
-  | classAssertion c _ => exact (isBotTopExpr_antitone hsub c).2 h
+    · exact Or.inl (Or.inl ((isBotTopExpr_on c (hsub.mono ((Sig.subset_union_left _ _).trans (Sig.subset_union_left _ _)))).1 hc))
+    · exact Or.inl (Or.inr ⟨r, hr, isBotObjProp_on (fun h1 h2 => ((Sig.subset_union_right _ _).trans (Sig.subset_union_left _ _)).2.1 _
+        (objListSig_mem hr h1 h2)) hsub hrb⟩)
+    · exact Or.inr ⟨p, hp, isBotDataProp_on (fun h1 h2 => (Sig.subset_union_right _ _).2.2 _ (dataListSig_mem hp h1 h2)) hsub hpb⟩
+  | classAssertion c _ => exact (isBotTopExpr_on c hsub).2 h
   | objectAssertion _ _ _ | dataAssertion _ _ _ => exact h
-  | negativeObjectAssertion r _ _ => exact isBotObjProp_antitone hsub h
-  | negativeDataAssertion p _ _ => exact isBotDataProp_antitone hsub h
+  | negativeObjectAssertion r _ _ => exact isBotObjProp_on (Sig.hasObj_addObj_self _ _) hsub h
+  | negativeDataAssertion p _ _ => exact isBotDataProp_on (Sig.hasData_addData_self _ _) hsub h
+
+/-- Syntactic ⊥-locality is anti-monotone with respect to signature inclusion:
+    shrinking `σ` can only preserve ⊥-locality. -/
+theorem isBotLocalAxiom_antitone {σ₁ σ₂ : Sig} (hsub : σ₁.Subset σ₂) {a : Axiom}
+    (h : isBotLocalAxiom σ₂ a = true) : isBotLocalAxiom σ₁ a = true :=
+  isBotLocalAxiom_on ⟨fun c _ => hsub.1 c, fun r _ => hsub.2.1 r, fun p _ => hsub.2.2 p⟩ h
+
+/-- An axiom ⊥-local for `σ₁` is ⊥-local for a signature that has no symbol of the axiom outside `σ₁`. -/
+theorem isBotLocalAxiom_of_shared {σ σ₁ : Sig} {a : Axiom} (h : isBotLocalAxiom σ₁ a = true)
+    (hc : ∀ c ∈ (axiomSig a).cls, σ.hasCls c = true → σ₁.hasCls c = true)
+    (hr : ∀ r ∈ (axiomSig a).obj, σ.hasObj r = true → σ₁.hasObj r = true)
+    (hp : ∀ p ∈ (axiomSig a).data, σ.hasData p = true → σ₁.hasData p = true) : isBotLocalAxiom σ a = true :=
+  isBotLocalAxiom_on ⟨fun c h => hc c (List.contains_iff_mem.mp h), fun c h => hr c (List.contains_iff_mem.mp h),
+    fun c h => hp c (List.contains_iff_mem.mp h)⟩ h
 
 theorem ValidBotModule.models_ext {d : DatatypeMap} {o : Ontology} {seed : Sig} {M : Ontology} {σ : Sig}
     (hv : ValidBotModule o seed M σ) {i : Interpretation d} (hmod : models i M) :
@@ -600,11 +639,9 @@ private theorem verifyMinimalBuild_sound {o M : Ontology} {seed σ : Sig}
         exact hmk j hj hget
     exact ih _ _ mark' hsub' hsz' hmk' h
 
-/-- `extractBotModuleWithIndex` always produces a kernel-certified `ValidBotModule`,
-    regardless of how `idx` was constructed. -/
-theorem extractBotModuleWithIndex_valid (idx : LocalityIndex) (o : Ontology) (seed : Sig) :
-    ValidBotModule o seed (extractBotModuleWithIndex idx o seed).1 (extractBotModuleWithIndex idx o seed).2 := by
-  unfold extractBotModuleWithIndex
+private theorem extractByScan_valid (idx : LocalityIndex) (o : Ontology) (seed : Sig) :
+    ValidBotModule o seed (extractByScan idx o seed).1 (extractByScan idx o seed).2 := by
+  unfold extractByScan
   dsimp only
   split
   · rename_i hseed
@@ -625,10 +662,112 @@ theorem extractBotModuleWithIndex_valid (idx : LocalityIndex) (o : Ontology) (se
     · exact extractBotModule_valid o seed
   · exact extractBotModule_valid o seed
 
+private theorem hasSorted_mem (arr : Array Nat) (k lo hi : Nat) (h : hasSorted arr k lo hi = true) :
+    k ∈ arr := by
+  fun_induction hasSorted arr k lo hi with
+  | case1 => cases h
+  | case2 lo hi _ mid v hv he => rw [← beq_iff_eq.mp he]; exact Array.mem_of_getElem? hv
+  | case3 _ _ _ _ _ _ _ _ ih => exact ih h
+  | case4 _ _ _ _ _ _ _ _ ih => exact ih h
+  | case5 => cases h
+
+private theorem listed_mem {m : Std.HashMap IRI (Array Nat)} {i : Nat} {x : IRI} (h : listed m i x = true) :
+    ∃ hits, m[x]? = some hits ∧ i ∈ hits := by
+  unfold listed at h
+  split at h
+  · rename_i hits hm; exact ⟨hits, hm, hasSorted_mem _ _ _ _ h⟩
+  · cases h
+
+/-- What the indexed extraction checked. -/
+private theorem extractIndexed?_spec {idx : LocalityIndex} {o : Ontology} {seed : Sig} {r : Ontology × Sig}
+    (h : extractIndexed? idx o seed = some r) : ∃ (picked : List Nat) (fs : ModuleSig),
+      idx.axioms = o.toArray ∧ idx.toSymbolIndex.complete idx.axioms = true ∧ fs.coversSig seed = true ∧
+      minimalOrder idx.axioms (ModuleSig.ofSig seed) picked = true ∧ closedUnder idx fs picked = true ∧
+      (∀ a, a ∈ r.1 ↔ ∃ i ∈ picked, idx.axioms[i]? = some a) ∧ r.2 = fs.toSig := by
+  unfold extractIndexed? at h
+  split at h
+  · rename_i hc
+    simp only [withPtrEq, Bool.and_eq_true, decide_eq_true_eq] at hc
+    obtain ⟨hax, hcomp⟩ := idx.checked.2 hc.1.1
+    dsimp only at h
+    split at h
+    · rename_i hk
+      simp only [Bool.and_eq_true] at hk
+      cases h
+      exact ⟨_, _, hc.2 ▸ hax, hcomp, hk.1.1, hk.1.2, hk.2, fun a => by
+        simp only [List.mem_filterMap, List.mem_mergeSort], rfl⟩
+    · cases h
+  · cases h
+
+private theorem extractIndexed?_valid {idx : LocalityIndex} {o : Ontology} {seed : Sig} {r : Ontology × Sig}
+    (h : extractIndexed? idx o seed = some r) : ValidBotModule o seed r.1 r.2 := by
+  obtain ⟨picked, fs, hax, hcomp, hseed, -, hcl, hmem, hsig⟩ := extractIndexed?_spec h
+  have hget : ∀ {i : Nat} {a : Axiom}, idx.axioms[i]? = some a → a ∈ o := fun h => by
+    rw [hax] at h; simpa using Array.mem_of_getElem? h
+  unfold closedUnder at hcl
+  simp only [Bool.and_eq_true, List.all_eq_true, Array.all_eq_true_iff_forall_mem] at hcl
+  obtain ⟨⟨⟨⟨hcov, halw⟩, hcls⟩, hobj⟩, hdata⟩ := hcl
+  have hokAt : ∀ {i a}, idx.axioms[i]? = some a → a ∉ r.1 →
+      ((Std.HashSet.ofList picked).contains i || match idx.axioms[i]? with
+        | some a => isBotLocalAxiomFast fs a
+        | none => true) = true → isBotLocalAxiom fs.toSig a = true := by
+    intro i a hi hn hok
+    rw [Bool.or_eq_true, hi] at hok
+    rcases hok with hin | hl
+    · rw [Std.HashSet.contains_ofList] at hin
+      exact absurd ((hmem a).mpr ⟨i, List.contains_iff_mem.mp hin, hi⟩) hn
+    · exact (isBotLocalAxiomFast_eq fs a).symm.trans hl
+  refine ⟨fun a ha => ?_, ?_, fun a ha => ?_, fun a ha hn => ?_⟩
+  · obtain ⟨i, _, hi⟩ := (hmem a).mp ha; exact hget hi
+  · rw [hsig]; exact (ModuleSig.coversSig_iff fs seed).mp hseed
+  · obtain ⟨i, hi, hia⟩ := (hmem a).mp ha
+    have := hcov i hi
+    rw [hia] at this
+    rw [hsig]; exact (ModuleSig.coversSig_iff fs _).mp this
+  · rw [hsig]
+    obtain ⟨i, hi, hia⟩ := List.mem_iff_getElem.mp ha
+    have hia : idx.axioms[i]? = some a := by rw [hax]; simp [hi, hia]
+    have hlist : idx.toSymbolIndex.lists i a = true := by
+      unfold SymbolIndex.complete at hcomp
+      have := List.all_eq_true.mp hcomp i (List.mem_range.mpr (by rw [hax]; simpa using hi))
+      rwa [hia] at this
+    unfold SymbolIndex.lists at hlist
+    rw [Bool.or_eq_true] at hlist
+    rcases hlist with hal | hloc
+    · exact hokAt hia hn (halw i (hasSorted_mem _ _ _ _ hal))
+    -- An axiom the index lists under a symbol of the module was looked at.
+    have look : ∀ {m : Std.HashMap IRI (Array Nat)} {c : IRI}, listed m i c = true →
+        (match m[c]? with
+          | some hits => hits.all fun i => (Std.HashSet.ofList picked).contains i || match idx.axioms[i]? with
+            | some a => isBotLocalAxiomFast fs a
+            | none => true
+          | none => true) = true → isBotLocalAxiom fs.toSig a = true := by
+      intro m c hl hh
+      obtain ⟨hits, hm, hih⟩ := listed_mem hl
+      rw [hm] at hh
+      exact hokAt hia hn (Array.all_eq_true_iff_forall_mem.mp hh i hih)
+    refine Classical.byContradiction fun hnl => hnl (isBotLocalAxiom_of_shared hloc ?_ ?_ ?_) <;>
+      intro c hcm hcs <;>
+      refine List.contains_iff_mem.mpr (List.mem_filter.mpr ⟨hcm, ?_⟩) <;>
+      rw [Bool.not_eq_true'] <;>
+      refine Bool.eq_false_iff.mpr fun hl => hnl ?_
+    · exact look hl (hcls c (List.contains_iff_mem.mp hcs))
+    · exact look hl (hobj c (List.contains_iff_mem.mp hcs))
+    · exact look hl (hdata c (List.contains_iff_mem.mp hcs))
+
+/-- `extractBotModuleWithIndex` always produces a kernel-certified `ValidBotModule`,
+    regardless of how `idx` was constructed. -/
+theorem extractBotModuleWithIndex_valid (idx : LocalityIndex) (o : Ontology) (seed : Sig) :
+    ValidBotModule o seed (extractBotModuleWithIndex idx o seed).1 (extractBotModuleWithIndex idx o seed).2 := by
+  unfold extractBotModuleWithIndex
+  split
+  · rename_i h; exact extractIndexed?_valid h
+  · exact extractByScan_valid idx o seed
+
 /-- `extractBotModuleFast` always produces a kernel-certified `ValidBotModule`. -/
 theorem extractBotModuleFast_valid (o : Ontology) (seed : Sig) :
     ValidBotModule o seed (extractBotModuleFast o seed).1 (extractBotModuleFast o seed).2 :=
-  extractBotModuleWithIndex_valid (LocalityIndex.build o) o seed
+  extractBotModuleWithIndex_valid (LocalityIndex.buildUnchecked o) o seed
 
 /-- Kernel-checked satisfiability preservation for `extractBotModuleWithIndex`. -/
 theorem extractBotModuleWithIndex_sat_iff {d : DatatypeMap} (idx : LocalityIndex) (o : Ontology) (seed : Sig) :
@@ -715,6 +854,25 @@ theorem extractBotModule_least {o : Ontology} {seed : Sig} {M : Ontology} {σ : 
     (extractBotModule o seed).2.Subset σ :=
   extractLoop_least hv [] o seed (fun _ h => by cases h) (fun _ h => h) hv.seedSub
 
+private theorem minimalOrder_mem {o M : Ontology} {seed σ : Sig} {axioms : Array Axiom}
+    (hv : ValidBotModule o seed M σ) (hax : axioms = o.toArray) :
+    ∀ (order : List Nat) (fs : ModuleSig), fs.toSig.Subset σ → minimalOrder axioms fs order = true →
+      ∀ i ∈ order, ∀ a, axioms[i]? = some a → a ∈ M
+  | [], _, _, _, _, hi, _, _ => nomatch hi
+  | j :: rest, fs, hsub, h, i, hi, a, ha => by
+    unfold minimalOrder at h
+    split at h
+    · rename_i b hb
+      simp only [Bool.and_eq_true, Bool.not_eq_true', isBotLocalAxiomFast_eq] at h
+      have hbo : b ∈ o := by rw [hax] at hb; simpa using Array.mem_of_getElem? hb
+      have hbM : b ∈ M := Classical.byContradiction fun hin => by
+        have := isBotLocalAxiom_antitone hsub (hv.localRest b hbo hin)
+        rw [h.1] at this; cases this
+      rcases List.mem_cons.mp hi with rfl | hi
+      · rw [hb] at ha; cases ha; exact hbM
+      · exact minimalOrder_mem hv hax rest _ (ModuleSig.insertSig_subset_of hsub (hv.modSig b hbM)) h.2 i hi a ha
+    · cases h
+
 /-- Kernel-checked exact module equality: `extractBotModuleWithIndex idx o seed`
     extracts the exact same set of axioms as `extractBotModule o seed`. -/
 theorem extractBotModuleWithIndex_mem_iff (idx : LocalityIndex) (o : Ontology) (seed : Sig) (a : Axiom) :
@@ -722,6 +880,14 @@ theorem extractBotModuleWithIndex_mem_iff (idx : LocalityIndex) (o : Ontology) (
   constructor
   · intro ha
     unfold extractBotModuleWithIndex at ha
+    split at ha
+    · rename_i r hr
+      obtain ⟨picked, fs, hax, -, -, hmin, -, hmem, -⟩ := extractIndexed?_spec hr
+      obtain ⟨i, hi, hia⟩ := (hmem a).mp ha
+      have hspec := extractBotModule_valid o seed
+      exact minimalOrder_mem hspec hax picked _
+        (Sig.Subset.trans (ModuleSig.ofSig_subset seed) hspec.seedSub) hmin i hi a hia
+    unfold extractByScan at ha
     dsimp only at ha
     split at ha
     · split at ha
@@ -755,6 +921,6 @@ theorem extractBotModuleWithIndex_mem_iff (idx : LocalityIndex) (o : Ontology) (
     the exact same set of axioms as the quadratic specification `extractBotModule o seed`. -/
 theorem extractBotModuleFast_mem_iff (o : Ontology) (seed : Sig) (a : Axiom) :
     a ∈ (extractBotModuleFast o seed).1 ↔ a ∈ (extractBotModule o seed).1 :=
-  extractBotModuleWithIndex_mem_iff (LocalityIndex.build o) o seed a
+  extractBotModuleWithIndex_mem_iff (LocalityIndex.buildUnchecked o) o seed a
 
 end Sabrina.OWL2.ModuleExtraction

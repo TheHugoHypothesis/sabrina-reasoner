@@ -542,7 +542,7 @@ def classifyFromSummary (o : Ontology) (namedClasses : List IRI)
             consistent := true
             classes := namedClasses
             unsatisfiable := exactUnsat
-            subsumptions := exactSubs
+            pairs := exactSubs
           }
 
 /-- What classification and realization use of a summary ontology `oS` of `o` under `f`: `oS` is
@@ -762,7 +762,7 @@ def expandObjCandsGo (part : SummaryPartition)
         let as := part.membersOf.getD sa [sa]
         let bs := part.membersOf.getD sb [sb]
         let prod := as.length * bs.length
-        if cnt + prod > 8192 then ([], true)
+        if cnt + prod > 65536 then ([], true)
         else
           let newCands := as.flatMap fun a => bs.filterMap fun b =>
             if indSet.contains a && indSet.contains b && !toldEdges.contains (r, a, b) then
@@ -802,7 +802,7 @@ def expandCrossSameGo (part : SummaryPartition) (indSet : Std.HashSet IRI) :
         let as := part.membersOf.getD sa [sa]
         let bs := part.membersOf.getD sb [sb]
         let prod := as.length * bs.length
-        if cnt + prod > 4096 then ([], true)
+        if cnt + prod > 65536 then ([], true)
         else
           let newCands := as.flatMap fun a => bs.filterMap fun b =>
             if a != b && indSet.contains a && indSet.contains b then
@@ -819,7 +819,7 @@ def expandWithinSameGo (part : SummaryPartition) (indSet : Std.HashSet IRI) :
     let members := part.membersOf.getD rep [rep]
     let prod := members.length * members.length
     if members.length ≥ 2 then
-      if cnt + prod > 4096 then ([], true)
+      if cnt + prod > 65536 then ([], true)
       else
         let newCands := members.flatMap fun a => members.filterMap fun b =>
           if a != b && indSet.contains a && indSet.contains b then
@@ -902,7 +902,7 @@ def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
       let (resCands, overflow) := expandObjCands part propSet indSet toldEdges assertedByKey summaryAxs
       if overflow then none
       else
-        (Materialize.checkBatchRuntime o idx none egoIdx? numWorkers
+        (Materialize.checkBatchPruned o idx egoIdx? numWorkers
           (dedupAxiomsByKey (resCands.filter fun ax =>
             (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty))).map (told ++ ·)
     -- 3. DataPropertyAssertions: L_data from `checkClosureLog`, residuals from `summaryAxs` expanded
@@ -920,7 +920,7 @@ def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
         if !Materialize.toldDataHas toldData c then
           some (Axiom.dataAssertion c.1 (.named c.2.1) c.2.2)
         else none
-      (Materialize.checkBatchRuntime o idx none egoIdx? numWorkers
+      (Materialize.checkBatchPruned o idx egoIdx? numWorkers
         (dedupAxiomsByKey (resCands.filter fun ax =>
           (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty))).map (told ++ ·)
     -- 4. SameIndividual: cross-bucket pairs from `summaryAxs`, plus within-bucket if equality axioms exist
@@ -929,7 +929,7 @@ def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
       let (cands, overflow) := expandSameCands o part indSet summaryAxs
       if overflow then none
       else
-        Materialize.checkBatchRuntime o idx none egoIdx? numWorkers
+        Materialize.checkBatchPruned o idx egoIdx? numWorkers
           (dedupAxiomsByKey (cands.filter fun ax =>
             (SROIQD.Termination.ExtendedQuery.axiomAnonDocs ax).isEmpty))
     pure (subPart ++ objPart ++ samePart ++ dataPart)

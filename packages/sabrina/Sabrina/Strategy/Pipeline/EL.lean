@@ -105,7 +105,7 @@ def classifyELSinglePass (axs : List ELAxiom) (namedClasses : List IRI) :
         consistent := false
         classes := namedClasses
         unsatisfiable := namedClasses
-        subsumptions := []
+        pairs := []
         equivalences := []
         directParents := []
       }
@@ -118,7 +118,7 @@ def classifyELSinglePass (axs : List ELAxiom) (namedClasses : List IRI) :
           consistent := true
           classes := namedClasses
           unsatisfiable := unsat
-          subsumptions := subs
+          pairs := subs
         }
     else none
 

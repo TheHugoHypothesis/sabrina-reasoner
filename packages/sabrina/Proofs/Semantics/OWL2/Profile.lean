@@ -86,7 +86,7 @@ private theorem foldl_addObj_subset_acc (rs : List ObjectProperty) (acc : Sig) :
     simp only [List.foldl_cons]
     exact Sig.Subset.trans (Sig.subset_addObj acc (objPropIRI r)) (ih _)
 
-private theorem objListSig_mem {rs : List ObjectProperty} {r : ObjectProperty} (hr : r ∈ rs)
+theorem objListSig_mem {rs : List ObjectProperty} {r : ObjectProperty} (hr : r ∈ rs)
     (h1 : objPropIRI r ≠ topObjectProperty) (h2 : objPropIRI r ≠ bottomObjectProperty) :
     (objListSig rs).hasObj (objPropIRI r) = true := by
   have go : ∀ (acc : Sig), (rs.foldl (fun s x => s.addObj (objPropIRI x)) acc).hasObj (objPropIRI r) = true := by
@@ -109,7 +109,7 @@ private theorem foldl_addData_subset_acc (ds : List IRI) (acc : Sig) :
     simp only [List.foldl_cons]
     exact Sig.Subset.trans (Sig.subset_addData acc p) (ih _)
 
-private theorem dataListSig_mem {ds : List IRI} {p : IRI} (hp : p ∈ ds)
+theorem dataListSig_mem {ds : List IRI} {p : IRI} (hp : p ∈ ds)
     (h1 : p ≠ topDataProperty) (h2 : p ≠ bottomDataProperty) :
     (dataListSig ds).hasData p = true := by
   have go : ∀ (acc : Sig), (ds.foldl (fun s x => s.addData x) acc).hasData p = true := by

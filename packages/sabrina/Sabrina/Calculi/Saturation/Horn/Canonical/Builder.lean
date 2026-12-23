@@ -193,11 +193,11 @@ def buildCBCanonicalModel (o : Ontology) (norm : NormResult) (cert : CBCert) :
 
 /-! ### 6. Zero-Tableau Complete Classifier for Pure Horn-$\mathcal{SHIQ}$ (`classifyHornCB`) -/
 
-/-- Subsumption pairs: every pair for an unsatisfiable class, the known subsumers otherwise. -/
+/-- The known subsumers of each satisfiable class, as pairs. -/
 def cbSubsArr (namedClasses : List IRI) (unsatFull : Std.HashSet IRI)
     (knownSups : Std.HashMap IRI (Std.HashSet IRI)) : Array (IRI × IRI) :=
   namedClasses.foldl (fun arr a =>
-    if unsatFull.contains a then namedClasses.foldl (fun arr b => arr.push (a, b)) arr
+    if unsatFull.contains a then arr
     else (knownSups.getD a {}).fold (fun arr b => arr.push (a, b)) arr) #[]
 
 /-- Build `ClassHierarchy` from exact `knownSups` + `unsatSet` -/
@@ -208,7 +208,8 @@ def buildCBHierarchy (namedClasses : List IRI)
   { consistent := true
     classes := namedClasses
     unsatisfiable := unsat
-    subsumptions := (cbSubsArr namedClasses unsatFull knownSups).toList }
+    pairs := (cbSubsArr namedClasses unsatFull knownSups).toList
+    bots := unsat }
 
 /-- The told start of a class's subsumers: itself, and `owl:Thing` when it is an output class. -/
 def cbInitSups (hasThing : Bool) (a : IRI) : Std.HashSet IRI :=
@@ -305,7 +306,7 @@ def classifyHornCB (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat :=
           consistent := false
           classes := namedClasses
           unsatisfiable := namedClasses
-          subsumptions := []
+          pairs := []
           equivalences := []
           directParents := []
         }

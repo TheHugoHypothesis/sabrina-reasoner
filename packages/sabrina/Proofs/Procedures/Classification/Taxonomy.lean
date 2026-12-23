@@ -77,16 +77,48 @@ private theorem hashSet_nodup {α : Type} [BEq α] [Hashable α] [LawfulBEq α] 
     (s : Std.HashSet α) : s.toList.Nodup :=
   s.distinct_toList.imp fun h he => by simp [he] at h
 
+private theorem contains_ownClasses {h : ClassHierarchy} {c : IRI} :
+    (ownClasses h).contains c = true ↔ (c, c) ∈ h.subsumptions := by
+  have key : ∀ (xs : List IRI) (s : Std.HashSet IRI),
+      (xs.foldl (fun s c => if (iriSet h.classes).contains c then s.insert c else s) s).contains c = true ↔
+        s.contains c = true ∨ c ∈ xs ∧ c ∈ h.classes := by
+    intro xs
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      intro s
+      rw [List.foldl_cons, ih, List.mem_cons]
+      split
+      · rename_i hx
+        have hx := contains_iriSet.mp hx
+        rw [Std.HashSet.contains_insert, Bool.or_eq_true, beq_iff_eq]
+        constructor
+        · rintro ((rfl | h) | h)
+          · exact .inr ⟨.inl rfl, hx⟩
+          · exact .inl h
+          · exact .inr ⟨.inr h.1, h.2⟩
+        · rintro (h | ⟨rfl | h, h'⟩)
+          · exact .inl (.inr h)
+          · exact .inl (.inl rfl)
+          · exact .inr ⟨h, h'⟩
+      · rename_i hx
+        refine or_congr_right ⟨fun h => ⟨.inr h.1, h.2⟩, fun ⟨h, h'⟩ => ⟨h.resolve_left ?_, h'⟩⟩
+        rintro rfl
+        exact hx (contains_iriSet.mpr h')
+  unfold ownClasses
+  dsimp only
+  rw [key, contains_selfClasses, ClassHierarchy.mem_subsumptions]
+
 private theorem answerClasses_spec (h : ClassHierarchy) :
     (∀ c, c ∈ answerClasses h ↔ (c, c) ∈ h.subsumptions) ∧ (answerClasses h).Nodup := by
-  have hown : ∀ c, c ∈ (selfClasses h.subsumptions).toList ↔ (c, c) ∈ h.subsumptions := fun c => by
-    rw [Std.HashSet.mem_toList, ← Std.HashSet.contains_iff_mem, contains_selfClasses]
+  have hown : ∀ c, c ∈ (ownClasses h).toList ↔ (c, c) ∈ h.subsumptions := fun c => by
+    rw [Std.HashSet.mem_toList, ← Std.HashSet.contains_iff_mem, contains_ownClasses]
   unfold answerClasses
   dsimp only
   split
   · rename_i hc
     simp only [Bool.and_eq_true, List.all_eq_true] at hc
-    refine ⟨fun c => ⟨fun hm => contains_selfClasses.mp (hc.1 c hm), fun hm => ?_⟩,
+    refine ⟨fun c => ⟨fun hm => contains_ownClasses.mp (hc.1 c hm), fun hm => ?_⟩,
       dedupIRIs_nodup _⟩
     exact contains_iriSet.mp (hc.2 c ((hown c).mpr hm))
   · exact ⟨hown, hashSet_nodup _⟩
@@ -266,11 +298,21 @@ theorem answer_correct {Sat : Prop} {NC : List IRI} {Bot : IRI → Prop} {Sub : 
       intro i j hi hj he
       refine (hSnd.getElem_inj (hi := by simpa using hi) (hj := by simpa using hj)).mp ?_
       simpa [Array.getD_eq_getD_getElem?, hi, hj] using he
-    have hspec := compactOf_spec (nw := nw) (subs := h.subsumptions) (Sub := Sub) hSnd
+    generalize hsubs : (if h.bots.all (iriSet h.unsatisfiable).contains then h.pairs
+      else h.subsumptions) = subs
+    have hsubs : ∀ a ∈ S.toList, ∀ b, ((a, b) ∈ subs ↔ (a, b) ∈ h.subsumptions) := fun a ha b => by
+      rw [← hsubs]
+      split
+      · rename_i hb
+        rw [ClassHierarchy.mem_subsumptions]
+        exact ⟨.inl, fun hm => hm.resolve_right fun hm =>
+          ((hSmem a).mp ha).2 ((hunC a).mp (List.all_eq_true.mp hb a hm.1)).2⟩
+      · rfl
+    have hspec := compactOf_spec (nw := nw) (subs := subs) (Sub := Sub) hSnd
       (fun a ha b hb => by
-        rw [hsub]; exact ⟨fun h => h.2.2, fun h => ⟨((hSmem a).mp ha).1, ((hSmem b).mp hb).1, h⟩⟩)
+        rw [hsubs a ha, hsub]; exact ⟨fun h => h.2.2, fun h => ⟨((hSmem a).mp ha).1, ((hSmem b).mp hb).1, h⟩⟩)
       (fun a _ => hrefl a) htrans
-    generalize compactOf S h.subsumptions nw = ch at hspec ⊢
+    generalize compactOf S subs nw = ch at hspec ⊢
     have names_mem : ∀ (row : Array Nat) c,
         c ∈ row.toList.map (S.getD · thing) ↔ ∃ i ∈ row.toList, S.getD i thing = c := fun row c =>
       List.mem_map
@@ -308,7 +350,13 @@ theorem answer_correct {Sat : Prop} {NC : List IRI} {Bot : IRI → Prop} {Sub : 
         classesNodup := hclsNd
         unsat := fun c => ?_
         unsatNodup := hclsNd.filter _
-        sub := hsub
+        sub := fun c d => by
+          rw [← hsub, ClassHierarchy.mem_subsumptions]
+          dsimp only
+          split
+          · rename_i he
+            rw [beq_iff_eq.mp he, ClassHierarchy.mem_subsumptions]
+          · simp
         count := ?_
         parentKeys := fun c => ?_
         parentKeysNodup := ?_

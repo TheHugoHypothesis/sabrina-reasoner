@@ -264,7 +264,7 @@ theorem classifyExact_sound_complete {o : Ontology} {named : List IRI} {numWorke
           obtain ⟨⟨u, subs⟩, hf, ht⟩ := hfacts c hc
           rw [ht]
           exact ⟨hc, (classFactsExact_spec hf).1.mpr he⟩
-      · simp only [buildHierarchy, List.mem_flatMap]
+      · simp only [mem_buildHierarchy]
         constructor
         · rintro ⟨a', ha', hmem⟩
           obtain ⟨⟨u, subs⟩, hf, ht⟩ := hfacts a' ha'

@@ -84,7 +84,7 @@ def mergeOverflow (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchFn)
     let f1 := fillersOf g1
     for bIdx in [aIdx+1:qualGroups.size] do
       let (g2, t2) := qualGroups.getD bIdx (0, .localNode 0)
-      let brkLvl := mergesBreakMinLevel c sctx s.labels s.hasNom s.labelList[u]! edges sRole d g1 g2 (t1 == t2)
+      let brkLvl := mergesBreakMinLevel c sctx (s.labels.getD · {}) s.hasNom s.labelList[u]! edges sRole d g1 g2 (t1 == t2)
       if brkLvl ≥ 2 then continue
       if brkLvl == 1 then repairPairs := repairPairs.push (g1, g2)
       else if t1 == t2 then samePairs := samePairs.push (g1, g2)
@@ -142,7 +142,7 @@ def mergeWithParent (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchF
       let (g1, t1) := qualGroups.getD aIdx (0, .localNode 0)
       for bIdx in [aIdx+1:qualGroups.size] do
         let (g2, t2) := qualGroups.getD bIdx (0, .localNode 0)
-        let brkLvl := mergesBreakMinLevel c sctx s.labels s.hasNom s.labelList[u]! edges sRole d g1 g2 (t1 == t2)
+        let brkLvl := mergesBreakMinLevel c sctx (s.labels.getD · {}) s.hasNom s.labelList[u]! edges sRole d g1 g2 (t1 == t2)
         if brkLvl ≥ 2 then continue
         if brkLvl == 1 && repairFuel == 0 then allClashed := false; continue
         let nextRepair := if brkLvl == 0 then repairFuel else repairFuel - 1

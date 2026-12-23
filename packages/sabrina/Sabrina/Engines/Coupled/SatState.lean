@@ -15,12 +15,12 @@ open Sabrina.OWL2.SatGraph.Verification
 
 structure SatState where
   rep : Array Nat
-  labels : Array (Std.HashSet Nat)
-  labelList : Array (Array Nat)
+  labels : ChunkArray (Std.HashSet Nat)
+  labelList : ChunkArray (Array Nat)
   out : ChunkArray (Array LocalEdge)
   inn : ChunkArray (Array (Nat × Nat))       -- local incoming edges `(role, srcLocalNode)`
   loops : Array (Std.HashSet Nat)
-  transferred : Array (Std.HashSet Nat) -- labels `j` already transferred from `st.nodeOf[j]`
+  transferred : ChunkArray (Std.HashSet Nat) -- labels `j` already transferred from `st.nodeOf[j]`
   nextGroup : ChunkArray Nat
   hasNom : Array Bool
   labelQueue : Array (Nat × Nat)        -- `(u, j)` pending deterministic expansion
@@ -91,8 +91,8 @@ private instance : Inhabited LocalEdge :=
   ⟨{ role := 0, filler := 0, target := .localNode 0 }⟩
 
 def SatState.empty : SatState := {
-  rep := #[], labels := #[], labelList := #[], out := {}, inn := {},
-  loops := #[], transferred := #[], nextGroup := {}, hasNom := #[],
+  rep := #[], labels := {}, labelList := {}, out := {}, inn := {},
+  loops := #[], transferred := {}, nextGroup := {}, hasNom := #[],
   labelQueue := #[], qHead := 0, seedToNode := {}, clashed := false
 }
 
@@ -702,9 +702,10 @@ def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     | none => s.nextGroup.getD u 0
   let edge : LocalEdge := { role, filler, target := tgt, count, group := grp }
   let edgeDirty : UInt8 := if sctx.unsupAllByNegFiller.isEmpty && sctx.tboxAllByNegFiller.isEmpty then 12 else 13
+  let tgtDirty : UInt8 := if sctx.maxInRole.getD role true then edgeDirty else edgeDirty &&& 27
   let nd0 := if u < s.nodeDirty.size then s.nodeDirty.set! u (s.nodeDirty[u]! ||| edgeDirty) else s.nodeDirty
   let nd1 := match tgt with
-    | .localNode u' => if u' < nd0.size then nd0.set! u' (nd0[u']! ||| edgeDirty) else nd0
+    | .localNode u' => if u' < nd0.size then nd0.set! u' (nd0[u']! ||| tgtDirty) else nd0
     | .satNode _ => nd0
   let isChRole := sctx.chainEdgeRole.getD role false
   let hce0 := if isChRole && u < s.hasChainEdge.size then s.hasChainEdge.set! u true else s.hasChainEdge
@@ -712,7 +713,7 @@ def SatState.addEdge (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     | .localNode u' => if isChRole && u' < hce0.size then hce0.set! u' true else hce0
     | .satNode _ => hce0
   let dbE := match tgt with
-    | .localNode u' => markDirty (markDirty s.dirtyB u edgeDirty) u' edgeDirty
+    | .localNode u' => markDirty (markDirty s.dirtyB u edgeDirty) u' tgtDirty
     | .satNode _ => markDirty s.dirtyB u edgeDirty
   let mut st : SatState := { s with
     out := s.out.modify u (·.push edge)
@@ -1078,7 +1079,7 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
   --    shared-model nodes with arbitrary disjunction choices never pollute `u`'s label!)
   if !(st.transferred[u]!).contains j then
     let trArr0 := st.transferred
-    st := { st with transferred := #[] }
+    st := { st with transferred := {} }
     let trArr1 := trArr0.modify u (·.insert j)
     st := { st with transferred := trArr1 }
     if let some v := sctx.origNodeOf[j]? then
@@ -1091,7 +1092,7 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
         -- `L(v) ⊆ L(u)` now: every `k ∈ L(v)` outside the exceptions is transferred too.
         if let some opn := sctx.satTransferOpen.getD v none then
           let trArr2 := st.transferred
-          st := { st with transferred := #[] }
+          st := { st with transferred := {} }
           let trArr3 := trArr2.modify u fun tr0 => Id.run do
             let mut tr := tr0
             for k in sctx.st.labelList.getD v #[] do
@@ -1739,7 +1740,8 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
   return st
 
 def SatState.toRawLocalGraph (s : SatState) : LocalGraph :=
-  { rep := s.rep, labels := s.labels, labelList := s.labelList, out := s.out.toArray, loops := s.loops }
+  { rep := s.rep, labels := s.labels.toArray, labelList := s.labelList.toArray,
+    out := s.out.toArray, loops := s.loops }
 
 def SatState.toLocalGraph (s : SatState) : LocalGraph :=
   if s.mergedInto.all (·.isNone) then s.toRawLocalGraph

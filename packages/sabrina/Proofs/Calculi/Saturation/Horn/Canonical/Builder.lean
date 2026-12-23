@@ -70,31 +70,24 @@ private theorem cb_mem_foldl_push (a : IRI) (L : List IRI) (arr : Array (IRI × 
 theorem mem_cbSubsArr {NC : List IRI} {uf : Std.HashSet IRI}
     {ks : Std.HashMap IRI (Std.HashSet IRI)} {a b : IRI} :
     (a, b) ∈ (cbSubsArr NC uf ks).toList ↔
-      a ∈ NC ∧ (if uf.contains a then b ∈ NC else b ∈ ks.getD a {}) := by
+      a ∈ NC ∧ (if uf.contains a then False else b ∈ ks.getD a {}) := by
   unfold cbSubsArr
   have key : ∀ (L : List IRI) (arr : Array (IRI × IRI)),
       (a, b) ∈ (L.foldl (fun arr a =>
-        if uf.contains a then NC.foldl (fun arr b => arr.push (a, b)) arr
+        if uf.contains a then arr
         else (ks.getD a {}).fold (fun arr b => arr.push (a, b)) arr) arr).toList ↔
-      (a, b) ∈ arr.toList ∨ (a ∈ L ∧ (if uf.contains a then b ∈ NC else b ∈ ks.getD a {})) := by
+      (a, b) ∈ arr.toList ∨ (a ∈ L ∧ (if uf.contains a then False else b ∈ ks.getD a {})) := by
     intro L
     induction L with
     | nil => intro arr; simp
     | cons c rest ih =>
       intro arr
       rw [List.foldl_cons, ih]
-      have hstep : (a, b) ∈ (if uf.contains c then NC.foldl (fun arr b => arr.push (c, b)) arr
+      have hstep : (a, b) ∈ (if uf.contains c then arr
           else (ks.getD c {}).fold (fun arr b => arr.push (c, b)) arr).toList ↔
-          (a, b) ∈ arr.toList ∨ (a = c ∧ (if uf.contains c then b ∈ NC else b ∈ ks.getD c {})) := by
+          (a, b) ∈ arr.toList ∨ (a = c ∧ (if uf.contains c then False else b ∈ ks.getD c {})) := by
         split
-        · rw [cb_mem_foldl_push]
-          constructor
-          · rintro (h | ⟨d, hd, he⟩)
-            · exact .inl h
-            · obtain ⟨rfl, rfl⟩ := Prod.mk.inj he; exact .inr ⟨rfl, hd⟩
-          · rintro (h | ⟨rfl, hd⟩)
-            · exact .inl h
-            · exact .inr ⟨b, hd, rfl⟩
+        · simp
         · rw [Std.HashSet.fold_eq_foldl_toList, cb_mem_foldl_push]
           constructor
           · rintro (h | ⟨d, hd, he⟩)
@@ -419,7 +412,8 @@ private theorem cbHierarchy_sound_complete_of_model {dm : DatatypeMap} {o : Onto
     constructor
     · rintro ⟨hc, hu⟩; exact ⟨hc, (hunsIff c hc).mp hu⟩
     · rintro ⟨hc, he⟩; exact ⟨hc, (hunsIff c hc).mpr he⟩
-  · simp only [buildCBHierarchy]
+  · rw [Classification.ClassHierarchy.mem_subsumptions]
+    simp only [buildCBHierarchy]
     rw [mem_cbSubsArr]
     have huf : ∀ a, (List.foldl (fun s c => s.insert c) ({} : Std.HashSet IRI)
         (List.filter (fun c => c == nothing || us.contains c) NC)).contains a = true ↔
@@ -427,19 +421,21 @@ private theorem cbHierarchy_sound_complete_of_model {dm : DatatypeMap} {o : Onto
       intro a
       rw [Std.HashSet.contains_iff_mem, cb_mem_foldl_insert, List.mem_filter]
       simp
+    rw [List.mem_filter]
     constructor
-    · rintro ⟨ha, hb⟩
+    · rintro (⟨ha, hb⟩ | ⟨⟨ha, hu⟩, hb⟩)
+      rotate_left
+      · exact ⟨ha, hb, hent_of_unsat a b ((hunsIff a ha).mp hu)⟩
       split at hb
-      · rename_i hu
-        obtain ⟨-, hu⟩ := (huf a).mp hu
-        exact ⟨ha, hb, hent_of_unsat a b ((hunsIff a ha).mp hu)⟩
+      · cases hb
       · obtain ⟨hbM, he⟩ := hKs a b hb
         exact ⟨ha, hbM, he⟩
     · rintro ⟨ha, hb, he⟩
-      refine ⟨ha, ?_⟩
-      split
-      · exact hb
-      · rename_i hu
+      by_cases hu : (List.foldl (fun s c => s.insert c) ({} : Std.HashSet IRI)
+          (List.filter (fun c => c == nothing || us.contains c) NC)).contains a = true
+      · exact .inr ⟨(huf a).mp hu, hb⟩
+      · refine .inl ⟨ha, ?_⟩
+        rw [ite_eq_right hu]
         have hu' : ¬ (a ∈ NC ∧ (a == nothing || us.contains a) = true) := fun h => hu ((huf a).mpr h)
         simp only [Bool.or_eq_true, beq_iff_eq, not_and, not_or] at hu'
         obtain ⟨haN, haU⟩ := hu' ha

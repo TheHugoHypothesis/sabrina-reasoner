@@ -269,7 +269,7 @@ def openFacts (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
 /-- The hierarchy over `NC` that `g` reaches. -/
 def reachedHierarchy (g : Graph) (NC : List IRI) : ClassHierarchy :=
   { consistent := true, classes := NC, unsatisfiable := NC.filter (emptyReached g)
-    subsumptions := NC.flatMap fun a =>
+    pairs := NC.flatMap fun a =>
       let R := reachSet g (.cls a)
       (NC.filter (subReached R)).map (a, ·) }
 

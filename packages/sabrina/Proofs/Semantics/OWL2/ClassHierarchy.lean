@@ -13,6 +13,23 @@ open Sabrina.OWL2.StrictTyping
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
+@[simp] theorem ClassHierarchy.subsumptions_mk {c : Bool} {cls unsat : List IRI} {ps : List (IRI × IRI)}
+    {eqs : List (List IRI)} {dps : List (IRI × List IRI)} :
+    (ClassHierarchy.mk c cls unsat ps [] eqs dps).subsumptions = ps := rfl
+
+theorem ClassHierarchy.mem_subsumptions {h : ClassHierarchy} {a b : IRI} :
+    (a, b) ∈ h.subsumptions ↔ (a, b) ∈ h.pairs ∨ a ∈ h.bots ∧ b ∈ h.classes := by
+  unfold ClassHierarchy.subsumptions
+  split
+  · rename_i he; simp [he]
+  · rename_i c cs he
+    rw [he, List.mem_append, List.mem_flatMap]
+    refine or_congr_right ⟨?_, fun ⟨ha, hb⟩ => ⟨a, ha, List.mem_map.mpr ⟨b, hb, rfl⟩⟩⟩
+    rintro ⟨x, hx, hm⟩
+    obtain ⟨y, hy, he⟩ := List.mem_map.mp hm
+    cases he
+    exact ⟨hx, hy⟩
+
 private theorem mem_dedupIRIs {xs : List IRI} {x : IRI} (h : x ∈ dedupIRIs xs) : x ∈ xs := by
   unfold dedupIRIs at h
   have key : ∀ (L : List IRI) (acc : Std.HashSet IRI × Array IRI),

@@ -218,7 +218,7 @@ def classifyEnhancedCoreWith (solve : Ontology → Option Bool)
         consistent := false
         classes := namedClasses
         unsatisfiable := namedClasses
-        subsumptions := []
+        pairs := []
         equivalences := []
         directParents := []
       }
@@ -235,7 +235,7 @@ def classifyEnhancedCoreWith (solve : Ontology → Option Bool)
             consistent := true
             classes := namedClasses
             unsatisfiable := unsat
-            subsumptions := subs
+            pairs := subs
           }
 
 /-- Certified Enhanced Traversal classifier parameterized by an exact consistency
