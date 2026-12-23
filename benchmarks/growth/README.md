@@ -16,7 +16,8 @@ the stage it is for did not run, or when the run or a stage takes longer with ma
 is measured three more times before it counts.
 
 `families.py` has one generator per engine or stage: EL, taxonomy, Horn, saturation, shared models, the coupled
-search, the hypertableau, the ABox search, the tableau, and `--materialize` with and without rules. To add one,
+search, the hypertableau, the ABox search, the tableau, the full `--classify` output, and `--materialize` with and
+without rules. To add one,
 write a function from a size to axioms whose *answer* grows linearly too, and name the trace event that shows that
 the intended stage ran (`sabrina-query --trace`).
 

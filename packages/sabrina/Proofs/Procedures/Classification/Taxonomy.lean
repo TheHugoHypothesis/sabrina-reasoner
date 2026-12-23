@@ -27,6 +27,20 @@ private theorem contains_iriSet {xs : List IRI} {x : IRI} :
       · rintro (h | h | h) <;> simp [h]
   simpa [iriSet] using key xs {}
 
+theorem ClassHierarchy.mem_satSubsumptions {h : ClassHierarchy} {a b : IRI} :
+    (a, b) ∈ h.satSubsumptions ↔ (a, b) ∈ h.subsumptions ∧ a ∉ h.unsatisfiable := by
+  have hu : ∀ x, ((!(iriSet h.unsatisfiable).contains x) = true ↔ x ∉ h.unsatisfiable) := fun x => by
+    rw [Bool.not_eq_true', Bool.eq_false_iff, ne_eq, contains_iriSet]
+  unfold ClassHierarchy.satSubsumptions
+  dsimp only
+  rw [List.mem_filter, hu]
+  split
+  · rename_i hb
+    rw [ClassHierarchy.mem_subsumptions]
+    exact ⟨fun ⟨h1, h2⟩ => ⟨.inl h1, h2⟩, fun ⟨h1, h2⟩ => ⟨h1.resolve_right fun hm =>
+      h2 (contains_iriSet.mp (List.all_eq_true.mp hb a hm.1)), h2⟩⟩
+  · rfl
+
 private theorem contains_natSet {xs : Array Nat} {x : Nat} :
     (natSet xs).contains x = true ↔ x ∈ xs.toList := by
   have key : ∀ (xs : List Nat) (s : Std.HashSet Nat),
@@ -345,18 +359,32 @@ theorem answer_correct {Sat : Prop} {NC : List IRI} {Bot : IRI → Prop} {Sub : 
       · intro i h1 h2
         have hi : i < S.size := by simpa using h2
         simp [Array.getD_eq_getD_getElem?, hi]
+    have hunA : ∀ c, c ∈ (answerClasses h).filter (fun c => (iriSet h.unsatisfiable).contains c) ↔
+        c ∈ NC ∧ Bot c := fun c => by
+      simp only [List.mem_filter, hcls, hunC]
+      exact ⟨fun h => h.2, fun h => ⟨h.1, h⟩⟩
+    have hsubA : ∀ un eqs dps c d, (c, d) ∈ ClassHierarchy.subsumptions
+        { consistent := true, classes := answerClasses h, unsatisfiable := un
+          pairs := if answerClasses h == h.classes then h.pairs else h.subsumptions
+          bots := if answerClasses h == h.classes then h.bots else []
+          equivalences := eqs, directParents := dps } ↔ c ∈ NC ∧ d ∈ NC ∧ Sub c d := by
+      intro un eqs dps c d
+      rw [← hsub, ClassHierarchy.mem_subsumptions]
+      dsimp only
+      split
+      · rename_i he
+        rw [beq_iff_eq.mp he, ClassHierarchy.mem_subsumptions]
+      · simp
     refine
       { classes := hcls
         classesNodup := hclsNd
-        unsat := fun c => ?_
+        unsat := hunA
         unsatNodup := hclsNd.filter _
-        sub := fun c d => by
-          rw [← hsub, ClassHierarchy.mem_subsumptions]
-          dsimp only
-          split
-          · rename_i he
-            rw [beq_iff_eq.mp he, ClassHierarchy.mem_subsumptions]
-          · simp
+        sub := hsubA _ _ _
+        satSub := fun c d => by
+          rw [ClassHierarchy.mem_satSubsumptions, hsubA, hunA]
+          exact ⟨fun ⟨⟨h1, h2, h3⟩, h4⟩ => ⟨h1, fun hb => h4 ⟨h1, hb⟩, h2, h3⟩,
+            fun ⟨h1, h2, h3, h4⟩ => ⟨⟨h1, h3, h4⟩, fun hb => h2 hb.2⟩⟩
         count := ?_
         parentKeys := fun c => ?_
         parentKeysNodup := ?_
@@ -364,8 +392,6 @@ theorem answer_correct {Sat : Prop} {NC : List IRI} {Bot : IRI → Prop} {Sub : 
         group := fun g hg => ?_
         covered := fun c hc hb => ?_
         disjoint := ?_ }
-    · simp only [List.mem_filter, hcls, hunC]
-      exact ⟨fun h => h.2, fun h => ⟨h.1, h⟩⟩
     · obtain ⟨pairs, hnd, hm, hlen⟩ := hspec.subsumptionCount_eq
       refine ⟨pairs.map fun p => (S.getD p.1 thing, S.getD p.2 thing), ?_, fun c d => ?_, ?_⟩
       · rw [List.Nodup, List.pairwise_map]
@@ -443,7 +469,7 @@ theorem answer_correct {Sat : Prop} {NC : List IRI} {Bot : IRI → Prop} {Sub : 
       exact hd i hi (this ▸ hj)
   · rename_i hc
     refine ⟨fun _ => ⟨hinc (Bool.eq_false_iff.mpr hc), fun c => mem_dedupIRIs_iff,
-      dedupIRIs_nodup _, rfl, rfl, rfl, rfl, rfl⟩, fun h => by cases h⟩
+      dedupIRIs_nodup _, rfl, rfl, rfl, rfl, rfl, rfl⟩, fun h => by cases h⟩
 
 /-- The answer printed for a hierarchy that is exact for `o`. -/
 theorem HierarchyCorrect.answer {dm : DatatypeMap} {o : Ontology} {NC : List IRI}

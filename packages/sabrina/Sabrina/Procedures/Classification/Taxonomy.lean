@@ -20,6 +20,12 @@ open Sabrina.OWL2.ParallelEL
 def iriSet (xs : List IRI) : Std.HashSet IRI :=
   xs.foldl (fun s x => s.insert x) {}
 
+/-- The subsumption pairs with a satisfiable subclass: the ones a classification prints. An unsatisfiable
+    class is below every class, so with many of them the full list would be quadratic. -/
+def ClassHierarchy.satSubsumptions (h : ClassHierarchy) : List (IRI × IRI) :=
+  let unsat := iriSet h.unsatisfiable
+  (if h.bots.all unsat.contains then h.pairs else h.subsumptions).filter fun p => !unsat.contains p.1
+
 /-- Classes `c` with a pair `(c, c)`: every classified class has one. -/
 def selfClasses (subs : List (IRI × IRI)) : Std.HashSet IRI :=
   subs.foldl (fun s p => if p.1 == p.2 then s.insert p.1 else s) {}
@@ -118,6 +124,8 @@ structure AnswerExact (NC : List IRI) (Bot : IRI → Prop) (Sub : IRI → IRI �
   unsat : ∀ c, c ∈ a.hier.unsatisfiable ↔ c ∈ NC ∧ Bot c
   unsatNodup : a.hier.unsatisfiable.Nodup
   sub : ∀ c d, (c, d) ∈ a.hier.subsumptions ↔ c ∈ NC ∧ d ∈ NC ∧ Sub c d
+  /-- The printed pairs are the ones with a satisfiable subclass. -/
+  satSub : ∀ c d, (c, d) ∈ a.hier.satSubsumptions ↔ c ∈ NC ∧ ¬ Bot c ∧ d ∈ NC ∧ Sub c d
   /-- The printed count is the number of pairs with a satisfiable subclass. -/
   count : ∃ pairs : List (IRI × IRI), pairs.Nodup ∧
     (∀ c d, (c, d) ∈ pairs ↔ c ∈ NC ∧ ¬ Bot c ∧ d ∈ NC ∧ Sub c d) ∧
@@ -142,6 +150,7 @@ def AnswerCorrect (Sat : Prop) (NC : List IRI) (Bot : IRI → Prop) (Sub : IRI �
     (a : ClassAnswer) : Prop :=
   (a.hier.consistent = false → ¬ Sat ∧ (∀ c, c ∈ a.hier.classes ↔ c ∈ NC) ∧
     a.hier.classes.Nodup ∧ a.hier.unsatisfiable = a.hier.classes ∧ a.hier.subsumptions = [] ∧
+    a.hier.satSubsumptions = [] ∧
     a.hier.equivalences = [] ∧ a.hier.directParents = [] ∧ a.subsumptionCount = 0) ∧
   (a.hier.consistent = true → Sat ∧ AnswerExact NC Bot Sub a)
 

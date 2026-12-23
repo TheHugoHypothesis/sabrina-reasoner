@@ -289,6 +289,8 @@ class Family:
     known_steep: str = ""
     """Why this family grows faster than about linearly today. Its limit then only guards against worse, and
     memory and single stages are not checked. Lower the limit when the cause is fixed."""
+    full_output: bool = False
+    """Print the whole classification instead of its summary."""
 
 
 TABLEAU = ("--strategy", "tableau-only", "--classify")
@@ -319,6 +321,7 @@ FAMILIES = [
            known_steep="each branch of the ABox search keeps a byte per individual, to come back to it"),
     Family("long-succession", long_succession, 1000, "coupled.per_class"),
     Family("unsatisfiable", unsatisfiable, 8000, "coupled.per_class"),
+    Family("unsatisfiable-output", unsatisfiable, 2000, "coupled.per_class", full_output=True),
     Family("tableau-modules", tableau_modules, 8000, "pipeline.tableau", TABLEAU),
     Family("rules-abox", rules_abox, 1600, "materialize.swrl_certified", MATERIALIZE, limit=2.1,
            known_steep="every pair of individuals is a candidate for owl:sameAs"),
