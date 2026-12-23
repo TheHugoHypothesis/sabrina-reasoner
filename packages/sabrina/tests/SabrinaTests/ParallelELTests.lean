@@ -1,6 +1,13 @@
 import Sabrina.Procedures.Classification.Taxonomy
 import Sabrina.Calculi.Saturation.ParallelEL
 import Sabrina.Strategy.Pipeline
+import Proofs.Procedures.Classification.Taxonomy
+import Proofs.Calculi.Saturation.ParallelEL
+import Proofs.Strategy.Pipeline.EL
+import Proofs.Strategy.Pipeline.Reference
+import Proofs.Procedures.Classification.SaturationClassifier
+import Proofs.Strategy.Pipeline.Runtime
+import Proofs.Strategy.Pipeline.RealSemantics
 
 /-! Unit and cross-check tests for `Sabrina.OWL2.ParallelEL` (parallel integer-interned
     single-global-canonical-model $\mathcal{EL}^{++}$ classifier). -/

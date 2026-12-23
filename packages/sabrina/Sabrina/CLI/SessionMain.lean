@@ -5,6 +5,8 @@ import Sabrina.CLI.SWRLProfiles
 import Sabrina.CLI.OFNQuery
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
+import Proofs.CLI.Routes
+import Proofs.Services.Explain.Justification
 
 /-! Persistent JSON-lines session server (`sabrina-session`) for incremental
     ABox inference over a compiled TBox/RBox.

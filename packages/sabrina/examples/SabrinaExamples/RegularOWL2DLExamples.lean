@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.RegularOWL2DLDecision
+import Proofs.Calculi.Tableau.SROIQD.Termination.RegularOWL2DLDecision
 
 /-! Live fuel-free regressions for unified combined regular OWL 2 DL admission
 (`RegularOWL2DLDecision`), exercising `checkAcyclicOWL2DLInput`,

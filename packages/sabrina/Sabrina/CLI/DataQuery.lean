@@ -1,5 +1,6 @@
 import Sabrina.CLI.Response
 import Sabrina.Kernel.Data.DataCertificates
+import Proofs.Kernel.Data.DataCertificates
 
 namespace Sabrina.CLI.DataQuery
 

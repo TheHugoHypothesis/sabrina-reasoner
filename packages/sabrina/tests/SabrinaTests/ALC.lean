@@ -1,4 +1,5 @@
 import Sabrina.Logics.ALC.Query
+import Proofs.Logics.ALC.Query
 
 namespace SabrinaTests.ALC
 open Sabrina.ALC

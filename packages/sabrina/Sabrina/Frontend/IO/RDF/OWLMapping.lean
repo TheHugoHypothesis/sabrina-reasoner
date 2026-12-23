@@ -157,9 +157,13 @@ private def isClassIRI (st : MapState) (iri : IRI) : Bool :=
 -- triples consumed or caches blank nodes holds a second reference to the state, so each of those
 -- writes copies `consumed` or the cache it touches: quadratic in the triples.
 private def isObjPropM (iri : IRI) : MapM Bool := return isObjPropIRI (← get) iri
+
 private def isDataPropM (iri : IRI) : MapM Bool := return isDataPropIRI (← get) iri
+
 private def isAnnotPropM (iri : IRI) : MapM Bool := return isAnnotPropIRI (← get) iri
+
 private def isDatatypeM (iri : IRI) : MapM Bool := return isDatatypeIRI (← get) iri
+
 private def isClassM (iri : IRI) : MapM Bool := return isClassIRI (← get) iri
 
 private def termToIndividual (docId : String) : RDFTerm → Except String Individual
@@ -1803,7 +1807,7 @@ def encodeOntologyRDF (decls : List EntityDecl) (ont : Ontology)
     for r in rules do encodeSWRLRuleEnc r).run {}
   { triples := st.triples.reverse }
 
-private def checkRDFRoundtrip (decls : List EntityDecl) (ont : Ontology)
+def checkRDFRoundtrip (decls : List EntityDecl) (ont : Ontology)
     (ontIRI : Option IRI := none) (verIRI : Option IRI := none)
     (rules : List SWRL.SWRLRule := []) : Bool :=
   let g := encodeOntologyRDF decls ont ontIRI verIRI [] rules
@@ -1867,36 +1871,6 @@ set_option maxHeartbeats 800000 in
 theorem owl2_rdf_anon_fresh_label_roundtrip : checkAnonFreshLabelRoundtrip = true := by
   decide
 
-/-- Kernel-checked normative round-trip correspondence for the W3C OWL 2 RDF mapping:
-    forward-encoding declarations, headers, class expressions (`Restriction`, `AllDisjointClasses`),
-    property chains, role characteristics, keys, data ranges (`DatatypeRestriction`), and
-    positive/negative assertions into RDF graphs and mapping back via `mapRDFGraph` with
-    `strictUnconsumed := true` succeeds with zero unconsumed triples and recovers the exact
-    structural axioms. -/
-theorem owl2_rdf_mapping_roundtrip_correspondence :
-    checkRDFRoundtrip
-      [⟨.cls, "ex:A"⟩, ⟨.cls, "ex:B"⟩, ⟨.cls, "ex:C"⟩, ⟨.objectProperty, "ex:r"⟩]
-      [.subClassOf (.named "ex:A") (.objectSome (.named "ex:r") (.named "ex:B")),
-       .disjointClasses [.named "ex:A", .named "ex:B", .named "ex:C"]]
-      (some "ex:o") (some "ex:v1") = true ∧
-    checkRDFRoundtrip
-      [⟨.cls, "ex:A"⟩, ⟨.objectProperty, "ex:r"⟩, ⟨.objectProperty, "ex:s"⟩, ⟨.dataProperty, "ex:p"⟩]
-      [.subObjectPropertyChain [.named "ex:r", .named "ex:s"] (.named "ex:s"),
-       .transitiveObjectProperty (.named "ex:s"),
-       .hasKey (.named "ex:A") [.named "ex:r"] ["ex:p"]] = true ∧
-    checkRDFRoundtrip
-      [⟨.cls, "ex:A"⟩, ⟨.objectProperty, "ex:r"⟩, ⟨.dataProperty, "ex:p"⟩,
-       ⟨.namedIndividual, "ex:a"⟩, ⟨.namedIndividual, "ex:b"⟩]
-      [.functionalDataProperty "ex:p",
-       .dataPropertyRange "ex:p"
-         (.restriction (xsdNS ++ "integer") [⟨xsdNS ++ "minInclusive", ⟨"0", xsdNS ++ "integer"⟩⟩]),
-       .negativeObjectAssertion (.named "ex:r") (.named "ex:a") (.named "ex:b"),
-       .classAssertion (.named "ex:A") (.named "ex:a"),
-       .dataAssertion "ex:p" (.named "ex:a") ⟨"42", xsdNS ++ "integer"⟩] = true :=
-  ⟨owl2_rdf_class_and_restriction_roundtrip,
-   owl2_rdf_property_chain_and_key_roundtrip,
-   owl2_rdf_data_and_assertions_roundtrip⟩
-
 set_option maxHeartbeats 800000 in
 theorem owl2_rdf_swrl_obj_roundtrip :
     checkRDFRoundtrip
@@ -1940,43 +1914,5 @@ theorem owl2_rdf_swrl_builtin_roundtrip :
            .differentIndividualsAtom (.var "urn:swrl:var#x") (.ind (.named "ex:a"))
          ] }] = true := by
   decide
-
-theorem owl2_rdf_swrl_roundtrip :
-    checkRDFRoundtrip
-      [⟨.cls, "ex:A"⟩, ⟨.cls, "ex:B"⟩, ⟨.objectProperty, "ex:r"⟩]
-      []
-      none none
-      [{ body := [
-           .classAtom (.named "ex:A") (.var "urn:swrl:var#x"),
-           .objectPropertyAtom (.named "ex:r") (.var "urn:swrl:var#x") (.var "urn:swrl:var#y")
-         ],
-         head := [
-           .classAtom (.named "ex:B") (.var "urn:swrl:var#y")
-         ] }] = true ∧
-    checkRDFRoundtrip
-      [⟨.dataProperty, "ex:p"⟩]
-      []
-      none none
-      [{ body := [
-           .dataPropertyAtom "ex:p" (.var "urn:swrl:var#x") (.var "urn:swrl:var#v"),
-           .dataRangeAtom (.datatype (xsdNS ++ "integer")) (.var "urn:swrl:var#v")
-         ],
-         head := [
-           .sameIndividualAtom (.var "urn:swrl:var#x") (.ind (.named "ex:a"))
-         ] }] = true ∧
-    checkRDFRoundtrip
-      []
-      []
-      none none
-      [{ body := [
-           .builtinAtom (swrlbNS ++ "greaterThan") [.var "urn:swrl:var#v", .lit ⟨"0", xsdNS ++ "integer"⟩]
-         ],
-         head := [
-           .differentIndividualsAtom (.var "urn:swrl:var#x") (.ind (.named "ex:a"))
-         ] }] = true :=
-  ⟨owl2_rdf_swrl_obj_roundtrip, owl2_rdf_swrl_data_roundtrip, owl2_rdf_swrl_builtin_roundtrip⟩
-
-#print axioms owl2_rdf_mapping_roundtrip_correspondence
-#print axioms owl2_rdf_swrl_roundtrip
 
 end Sabrina.OWL2.RDF.OWLMapping

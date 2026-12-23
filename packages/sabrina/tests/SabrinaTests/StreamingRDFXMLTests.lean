@@ -3,6 +3,11 @@ import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Frontend.IO.RDF.Serialize
 import Sabrina.Frontend.IO.FunctionalSyntax
+import Proofs.Frontend.IO.RDF.OWLMapping
+import Proofs.Frontend.IO.RDF.Graph
+import Proofs.Semantics.OWL2.StrictTyping
+import Proofs.Semantics.Rules.SWRL
+import Proofs.Frontend.IO.FunctionalSyntax
 
 /-! Differential tests verifying exact semantic and structural parity between
     the streaming RDF/XML parser (`StreamingXML.resolveImportClosureAutoFast` /

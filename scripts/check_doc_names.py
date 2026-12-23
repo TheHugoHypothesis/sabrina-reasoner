@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "ROADMAP.md", "ARCHITECTURE.md", "CLI_USAGE.md", "packages/sabrina/README.md"]
 CODE_SUFFIXES = {".lean", ".py", ".c", ".h", ".sh", ".yml", ".yaml", ".toml", ".json"}
 SKIP_DIRS = {".lake", ".git", "node_modules", "__pycache__"}
-PATH_BASES = ["", "packages/sabrina/", "packages/sabrina/Sabrina/"]
+PATH_BASES = ["", "packages/sabrina/", "packages/sabrina/Sabrina/", "packages/sabrina/Proofs/"]
 PATH_SUFFIXES = (".lean", ".py", ".yml", ".yaml", ".md", ".json", ".c", ".sh", ".toml", ".cff", ".txt")
 
 # Spans that look like code but name nothing in this repository (other tools, standards,

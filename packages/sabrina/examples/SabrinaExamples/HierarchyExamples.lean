@@ -1,5 +1,7 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.OWLHierarchy
 import Sabrina.Calculi.Tableau.SROIQD.Termination.TextbookHierarchy
+import Proofs.Calculi.Tableau.SROIQD.Termination.OWLHierarchy
+import Proofs.Calculi.Tableau.SROIQD.Termination.TextbookHierarchy
 
 namespace Sabrina.OWL2.RoleHierarchy
 

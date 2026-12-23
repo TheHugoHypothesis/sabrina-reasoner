@@ -1,5 +1,7 @@
 import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Explain.RuleExplain
+import Proofs.Services.Explain.Justification
+import Proofs.Services.Explain.RuleExplain
 
 /-! Regression tests for `Sabrina.OWL2.Justification`:
     - Single & multiple (diamond) minimal justifications for entailment

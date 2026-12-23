@@ -1111,5 +1111,4 @@ def expectCloseTag (tagStart tagEnd : Nat) : StreamM Unit := do
   if !bytesEqRange s tagStart tagEnd cs ce then
     throw s!"mismatched XML closing tag: expected </{rawExtract s tagStart tagEnd}>, got </{rawExtract s cs ce}>"
 
-
 end Sabrina.OWL2.RDF.StreamingXML

@@ -16,6 +16,7 @@
 
 ### Changed
 
+- **Proofs apart from code:** theorems moved from `packages/sabrina/Sabrina/` to `packages/sabrina/Proofs/`, same folders and same names, so the code is about half its former size (122,000 lines instead of 250,000). The new library `Proofs` is part of the default build, and `scripts/check_layers.py` lists the modules whose definitions need theorems and may import them.
 - **`lean_verified: true` needs a proof to compile:** a verdict and its label are printed from one `Claim`, and the label is `true` only with a proof of `Claim.Holds`: what that verdict says about the parsed document, under the official semantics (`CLI/Claim.lean`). Before, the commands passed a Boolean. `CLI/Routes.lean` and `CLI/LiveRoutes.lean` apply the soundness theorem of each engine to its result; `scripts/check_trust.py` rejects other CLI code that writes `verdict` or `lean_verified`. `real_semantics_certified` is now `true` exactly on proved answers.
 - **Live EL answers in `sabrina-session`:** `ENTAILED` carries `"consistency_checked": false` until the active ontology is known to be consistent. The `--saturation-report` diagnostics call their own certificate check `saturation_certified` instead of `lean_verified`.
 - **Incremental critical-ABox setup and live `SatState` warm-starting (`ee7143e`, `d06d349`):**

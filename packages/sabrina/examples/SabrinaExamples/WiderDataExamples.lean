@@ -1,5 +1,9 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
 import Sabrina.Frontend.IO.FunctionalSyntax
+import Proofs.Calculi.Tableau.SROIQD.Termination.WiderDataReduction.Partition
+import Proofs.Calculi.Tableau.SROIQD.Termination.WiderDataReduction.Reverse
+import Proofs.Calculi.Tableau.SROIQD.Termination.WiderDataReduction.Forward
+import Proofs.Frontend.IO.FunctionalSyntax
 
 /-!
 Live fuel-free `#guard` regressions for `decideWithWiderDataRanges?`, exercising:

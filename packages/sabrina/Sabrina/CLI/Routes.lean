@@ -3,15 +3,62 @@ import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 import Sabrina.Calculi.Tableau.SROIQD.Termination.OWLUniversal
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ObjectRoleBounds
 import Sabrina.Frontend.Preprocess.Locality
-import Sabrina.Procedures.Classification.FastConsistencySound
+import Sabrina.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
+import Sabrina.Procedures.Classification.Hierarchy
+import Sabrina.Semantics.OWL2.RealTransfer
+import Sabrina.Calculi.Saturation.ELNormalizeSound
+import Sabrina.Frontend.Preprocess.RealUnfold
 import Sabrina.Services.ABox.AssertionFill
 import Sabrina.Services.ABox.MaterializeCertify
 import Sabrina.Services.ABox.OpenServices
-import Sabrina.Services.Explain.RuntimeSound
+import Sabrina.Services.Explain.Justification
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
-import Sabrina.Semantics.Rules.ConclusionEntailment
+import Sabrina.Semantics.OWL2.ConclusionEntailment
+import Sabrina.Semantics.Rules.SWRL
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
-import Sabrina.Strategy.Pipeline.FastRuntimeSound
+import Sabrina.Strategy.Pipeline.FallbackSound
+import Sabrina.Strategy.Pipeline.Reference
+import Sabrina.Procedures.Classification.CoupledClassifier
+import Sabrina.Procedures.Classification.ExactClassifier
+import Sabrina.Procedures.Classification.SaturationClassifier
+import Sabrina.Semantics.OWL2.RealHierarchy
+import Sabrina.Procedures.Classification.Taxonomy
+import Proofs.Calculi.Saturation.CompactTaxonomy
+import Proofs.Calculi.Saturation.EL
+import Proofs.Calculi.Saturation.ELNormalizeSound
+import Proofs.Calculi.Tableau.SROIQD.OntologyQueries
+import Proofs.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
+import Proofs.Calculi.Tableau.SROIQD.Termination.OWLUniversal
+import Proofs.Calculi.Tableau.SROIQD.Termination.ObjectRoleBounds
+import Proofs.Calculi.Tableau.SROIQD.Termination.RealDecision
+import Proofs.Frontend.Preprocess.Locality
+import Proofs.Procedures.Classification.FastConsistencySound
+import Proofs.Procedures.Classification.SaturationClassifier
+import Proofs.Semantics.OWL2.ConclusionEntailment
+import Proofs.Semantics.OWL2.DirectSemantics
+import Proofs.Semantics.OWL2.Profile
+import Proofs.Semantics.OWL2.RealHierarchy
+import Proofs.Semantics.OWL2.RealTransferFull
+import Proofs.Semantics.Rules.SWRL
+import Proofs.Services.ABox.ABoxAbstraction
+import Proofs.Services.ABox.AssertionFill
+import Proofs.Services.ABox.Materialize
+import Proofs.Services.ABox.MaterializeCertify
+import Proofs.Services.ABox.MaterializeComplete
+import Proofs.Services.ABox.OpenServices
+import Proofs.Services.ABox.SWRLAbstraction
+import Proofs.Services.ABox.SWRLMaterialize
+import Proofs.Services.Explain.Justification
+import Proofs.Services.Explain.RuleExplain
+import Proofs.Services.Explain.RuntimeSound
+import Proofs.Services.Rules.SWRLReduction.DLSafeEncode
+import Proofs.Services.Rules.SWRLReduction.FastCheckSound
+import Proofs.Services.Rules.SWRLReduction.FastQuery
+import Proofs.Services.Rules.SWRLReduction.OpenDecide
+import Proofs.Services.Rules.SWRLReduction.RuleClassifySound
+import Proofs.Services.Rules.SWRLReduction.SubDataRules
+import Proofs.Strategy.Pipeline.CompactEL
+import Proofs.Strategy.Pipeline.FastRuntimeSound
 
 /-!
 # Decision routes with their proofs
@@ -30,6 +77,7 @@ open Sabrina.OWL2.SROIQD.Termination.ExactQuery (queryVerdictClaimWith)
 open Sabrina.ALC (InclusionVerdict)
 
 abbrev ConsAnswer (c : ResolvedOFNClosure) := (b : Bool) × Proved (Claim.consistency c b).Holds
+
 abbrev QueryAnswer (c : ResolvedOFNClosure) (q : Axiom) :=
   (v : InclusionVerdict) × Proved (Claim.query c q v).Holds
 
@@ -38,8 +86,6 @@ def withEq {α : Type} (x : Option α) : Option { a : α // x = some a } :=
   match x with
   | some a => some ⟨a, rfl⟩
   | none => none
-
-/-! ## Documents without rules -/
 
 section Free
 
@@ -108,9 +154,6 @@ theorem consistency_std (h : c.rules = []) {b : Bool}
     (hb : b = true ↔ Satisfiable datatypeMap c.ontology) :
     (Claim.consistency c b).Holds := consistency_free h (hb.trans (satisfiable_real_iff_all _))
 
-theorem isEmpty_nil {α : Type} {l : List α} (h : l.isEmpty = true) : l = [] :=
-  List.isEmpty_iff.mp h
-
 /-- The classification pipeline on a rule-free ontology, restricted to `out`. -/
 def classifyFree (o : Ontology) (decls : List EntityDecl) (w : Nat) (strategy : Strategy)
     (out : List IRI) : Option Classification.ClassHierarchy :=
@@ -150,16 +193,6 @@ def consObject (c : ResolvedOFNClosure) (hr : c.rules = []) : Option (String × 
   ((withEq (ObjectRoleBounds.decideObjectHierarchy? c.ontology)).map
     fun ⟨b, h⟩ => ("ranked-role-bounds", ⟨b, .yes (consistency_std hr
       (ObjectRoleBounds.decideObjectHierarchy_iff h))⟩))
-
-/-- A checked tableau certificate for the normalized ontology decides consistency. -/
-theorem consistency_evidence (hr : c.rules = []) {defs : Normalize.DatatypeDefs}
-    {p : SROIQD.Problem} {e : SROIQD.Evidence}
-    (hn : Normalize.normalizeWithDefs c.ontology = some (defs, p))
-    (he : SROIQD.evidenceClaim p e) : (Claim.consistency c e.isModel).Holds := by
-  refine consistency_std hr ?_
-  rw [Normalize.normalizeWithDefs_sat_iff hn,
-    SROIQD.satisfiable_iff_sat p (Normalize.normalizeWithDefs_root hn)]
-  cases e <;> simpa [SROIQD.evidenceClaim, SROIQD.Evidence.isModel] using he
 
 /-- Entailment by consistency, each check by the classification pipeline. -/
 def entailsFree (o : Ontology) (decls : List EntityDecl) (q : Axiom) (w : Nat)
@@ -265,19 +298,6 @@ def queryModule (c : ResolvedOFNClosure) (hr : c.rules = []) (q : Axiom) (M : On
       (claimWith_module hm (entailsFree_sound h)))⟩, e)
   | .ok (v, e, false) => .ok (⟨v, .no⟩, e)
   | .error err => .error err
-
-/-- The ⊥-module of `profileQueryFast` and `profileQueryWithIndex`. -/
-theorem profileQueryFast_module (o : Ontology) (q : Axiom) :
-    ModuleExtraction.ValidBotModule o (Profile.axiomSig q)
-      (ModuleExtraction.profileQueryFast o (some q)).extractedModule
-      (ModuleExtraction.extractBotModuleFast o (Profile.axiomSig q)).2 :=
-  ModuleExtraction.extractBotModuleFast_valid o _
-
-theorem profileQueryWithIndex_module (idx : ModuleExtraction.LocalityIndex) (o : Ontology)
-    (q : Axiom) : ModuleExtraction.ValidBotModule o (Profile.axiomSig q)
-      (ModuleExtraction.profileQueryWithIndex idx o (some q)).extractedModule
-      (ModuleExtraction.extractBotModuleWithIndex idx o (Profile.axiomSig q)).2 :=
-  ModuleExtraction.extractBotModuleWithIndex_valid idx o _
 
 /-- A query by the extended query decision, with consistency by the fast checks. -/
 def queryExtended (c : ResolvedOFNClosure) (hr : c.rules = []) (q : Axiom) :
@@ -388,15 +408,6 @@ def searchQuery (hr : c.rules = []) {q : Axiom} {M : Ontology} {σ : Profile.Sig
       else .rejected
     | _, _ => .undecided
   | _, _ => .outside
-
-/-- A consistency answer of an inconsistent document decides every query. -/
-theorem query_inconsistent {q : Axiom} (h : ¬ SatC c) : (Claim.query c q .inconsistent).Holds :=
-  fun hs => h (Materialize.satisfiableWithRules_names_mono (fun x hx => by
-    simp only [ruleInds, SWRL.collectNamedIndividuals, List.mem_eraseDups, List.mem_append,
-      List.append_nil] at hx ⊢
-    rcases hx with hx | hx
-    · exact .inl hx
-    · exact .inr (.inl hx)) hs)
 
 /-! ### Classification -/
 
@@ -570,6 +581,7 @@ theorem rulesOf_map (J : Ontology) : Justification.rulesOf (J.map .ax) = [] := b
 
 abbrev InconsistencyExplained (c : ResolvedOFNClosure) :=
   (r : Justification.Explained Justification.Source) × Proved (Claim.explainInconsistency c r).Holds
+
 abbrev EntailmentExplained (c : ResolvedOFNClosure) (q : Axiom) :=
   (r : Justification.Explained Justification.Source) × Proved (Claim.explainEntailment c q r).Holds
 
@@ -599,8 +611,6 @@ def explainEntailmentFree (c : ResolvedOFNClosure) (hr : c.rules = []) (q : Axio
       exact SWRL.entailsWithRules_nil_iff _ _ _ _)⟩
 
 end Free
-
-/-! ## Documents with rules -/
 
 section Rules
 
@@ -941,18 +951,6 @@ def matLowered {boundedOnly : Bool} (L : Lowered c boundedOnly)
         simp only [SatC, ruleInds_allDecls, List.nil_append]
         exact (Materialize.materializeLoweredRules_sound L.eq he h).1 (by simpa using hc))))
 
-/-! ### Justifications -/
-
-/-- A document with a model has no justification of inconsistency. -/
-theorem explain_consistent (h : SatC c) :
-    (Claim.explainInconsistency c ⟨false, [], true⟩).Holds := by
-  have h0 : (false = true ↔ ¬ SatC c) := ⟨fun h => (nomatch h), fun h' => absurd h h'⟩
-  refine ⟨h0, fun _ h => (nomatch h), .nil, fun _ J hJ => absurd ?_ hJ.2.1⟩
-  obtain ⟨i, hi⟩ := h
-  refine ⟨i, Justification.modelsWithRules_of_subset hJ.1 ?_⟩
-  rw [Justification.axiomsOf_sourcesOf, Justification.rulesOf_sourcesOf]
-  exact hi
-
 def explainInconsistencyRules (c : ResolvedOFNClosure) (limit : Option Nat) (w : Nat) :
     Option (InconsistencyExplained c) :=
   (withEq (Justification.explainRuleInconsistency c.ontology c.declarations c.rules limit w)).map
@@ -969,11 +967,6 @@ def explainEntailmentRules (c : ResolvedOFNClosure) (q : Axiom) (limit : Option 
       exact ⟨h0, h1, h2, h3⟩)⟩
 
 end Rules
-
-/-! ## Conclusion ontologies
-
-The conclusion is split into groups that share no anonymous individual; each group is one query
-axiom, the group itself or its roll-up. -/
 
 section Conclusion
 

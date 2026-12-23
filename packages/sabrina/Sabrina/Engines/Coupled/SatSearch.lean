@@ -2718,5 +2718,4 @@ def buildCritABoxModel (c : CoreTBox p) (sctx0 : CoupledSearchCtx) (budget : Nat
           return some (finalizeSat sNew roots rootLocal ban inR sctx)
   return none
 
-
 end Sabrina.OWL2.SatGraph.Coupled

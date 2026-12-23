@@ -1,6 +1,8 @@
 import Sabrina.CLI.Routes
 import Sabrina.CLI.Response
 import Sabrina.Frontend.IO.FunctionalSyntax
+import Proofs.CLI.Routes
+import Proofs.Services.Explain.Justification
 
 /-!
 # Decisions shared by the one-shot commands and the session

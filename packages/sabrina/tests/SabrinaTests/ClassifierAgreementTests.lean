@@ -1,4 +1,9 @@
 import Sabrina.Strategy.Pipeline
+import Proofs.Strategy.Pipeline.EL
+import Proofs.Strategy.Pipeline.Reference
+import Proofs.Procedures.Classification.SaturationClassifier
+import Proofs.Strategy.Pipeline.Runtime
+import Proofs.Strategy.Pipeline.RealSemantics
 
 /-! Regression tests for `Sabrina.OWL2.Classifiers`:
     verifies exact subsumption/unsatisfiability agreement between

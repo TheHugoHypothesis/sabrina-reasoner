@@ -324,6 +324,11 @@ def mergeCandidates {p : Problem} (_c : CoreTBox p) (ix : CoreTBox.Index) (st : 
   let self := if (st.loops.getD v {}).contains s && (st.labels.getD v {}).contains d then 1 else 0
   return groups.toArray.foldl (fun n entry => n + entry.2) self
 
+/-- Does the label contain this concept, if there is one? -/
+def containsOpt (lab : Std.HashSet Nat) : Option Nat → Bool
+  | some k => lab.contains k
+  | none => false
+
 /-- An asserted sub-union discharges the enclosing union. Its own obligation is
     checked separately, so nested unions need no synthetic labels in the graph. -/
 def labeledAlternative (t : Table) (lab : Std.HashSet Nat) : Nat → Nat → Bool

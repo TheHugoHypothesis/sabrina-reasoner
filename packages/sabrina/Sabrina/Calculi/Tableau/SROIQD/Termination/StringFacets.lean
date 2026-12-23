@@ -1,4 +1,6 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.TaggedStringSampling
+import Proofs.Semantics.Data.Datatypes.LanguageRangePattern
+import Proofs.Semantics.Data.Datatypes.PatternAutomata
 
 /-! Exact sampling for Boolean constraints on a text and a language tag.
 Pattern syntax is interpreted by the existing datatype parser. -/
@@ -95,20 +97,6 @@ def Query.compile : (q : Query) →
 def Query.sample? (q : Query) (K : Nat) : Option (List TaggedWord) :=
   q.compile.map fun f => f.val.sample K
 
-/-- Small results enumerate the whole language. A full result exhibits
-the requested number of distinct witnesses. -/
-theorem Query.sample_exact {q : Query} {K : Nat} {xs : List TaggedWord}
-    (h : q.sample? K = some xs) :
-    xs.Nodup ∧ xs.length ≤ K ∧ (∀ w ∈ xs, q.Holds w) ∧
-      (xs.length < K → ∀ w, q.Holds w → w ∈ xs) := by
-  obtain ⟨f, _, rfl⟩ := Option.map_eq_some_iff.mp h
-  obtain ⟨hnd, hcap, hsound, hfull⟩ := f.val.sample_exact K
-  exact ⟨hnd, hcap, fun w hw => (f.property w).mp (hsound w hw),
-    fun hs w hw => hfull hs w ((f.property w).mpr hw)⟩
-
-#print axioms Query.sample_exact
-
-
 open Sabrina.OWL2 (Facet IRI)
 
 private def Query.ofLength : LengthFacet → Nat → Query
@@ -120,7 +108,7 @@ private theorem Query.ofLength_holds (lf : LengthFacet) (n : Nat) (text tag : St
     (Query.ofLength lf n).Holds (text.toList, tag.toList) ↔ lf.holds n text := by
   cases lf <;> rfl
 
-private def checkLiteralFacet (t : IRI) (f : Facet) (text tag : String) : Bool :=
+def checkLiteralFacet (t : IRI) (f : Facet) (text tag : String) : Bool :=
   (decodeLiteral f.bound).any fun bound => checkFacet t f.name bound (.plainLiteral text tag)
 
 /-- A string facet stripped of its datatype membership test. This compiler
@@ -150,13 +138,5 @@ def compileLiteralFacet (f : Facet) :
           show rdf "langRange" ≠ xsd "pattern" by decide]⟩
     else none
   | _ => none
-
-theorem compileLiteralFacet_iff {f : Facet} {out}
-    (_h : compileLiteralFacet f = some out) (t : IRI) (text tag : String)
-    (ht : checkValue t (.plainLiteral text tag) = true) :
-    out.val.Holds (text.toList, tag.toList) ↔ checkLiteralFacet t f text tag = true :=
-  out.property t text tag ht
-
-#print axioms compileLiteralFacet_iff
 
 end Sabrina.OWL2.SROIQD.Termination.StringFacets

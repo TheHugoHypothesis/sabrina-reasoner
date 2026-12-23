@@ -1401,5 +1401,4 @@ def streamTopLevelNode (parentScope : NsScope) : StreamM Unit := do
   modify fun st => { st with pos := nodeStart }
   let _ ← withLiScope (parseNodeToResidual parentScope)
 
-
 end Sabrina.OWL2.RDF.StreamingXML

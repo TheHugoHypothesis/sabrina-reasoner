@@ -1,7 +1,6 @@
 import Sabrina.Kernel.LocalModelCheck.Graph
 import Sabrina.Kernel.LocalModelCheck.CertCtx
 import Sabrina.Kernel.LocalModelCheck.Checker
-import Sabrina.Kernel.LocalModelCheck.SoundnessHelpers
 import Sabrina.Kernel.LocalModelCheck.Soundness
 
 /-!

@@ -431,7 +431,6 @@ def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
   st := st.addLabel c sctx u repId
   return (u, st)
 
-
 /-- Check if a chain-affected universal `∀ρ'.g'` on `u` is already satisfied across an edge
     `u --role--> .satNode v` in `ctx.visByPair`. -/
 private def chainAllOkOnSat (sctx : CoupledSearchCtx) (role ρ' g' v : Nat) : Bool :=
@@ -1984,6 +1983,5 @@ def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : CoupledSearchCtx
     if changed then out := out.set! scanIdx newEs
     scanIdx := scanIdx + 1
   return dedupNomEdges c sctx { rep, labels, labelList, out, loops, nomOverrides, nomDeact }
-
 
 end Sabrina.OWL2.SatGraph.Coupled

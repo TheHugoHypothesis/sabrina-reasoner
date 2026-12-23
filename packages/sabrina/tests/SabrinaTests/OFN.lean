@@ -2,6 +2,31 @@ import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.Preprocess.Normalize
 import Sabrina.Semantics.OWL2.WellFormed
 import Sabrina.CLI.OFNQuery
+import Proofs.Frontend.IO.FunctionalSyntax
+import Proofs.Frontend.Preprocess.Normalize
+import Proofs.Semantics.OWL2.WellFormed
+import Proofs.CLI.Routes
+import Proofs.Calculi.Tableau.SROIQD.Search.Transitions
+import Proofs.Calculi.Tableau.SROIQD.Search.Propose
+import Proofs.Kernel.Data.DataCertificates
+import Proofs.Services.ABox.MaterializeComplete
+import Proofs.Services.ABox.SWRLMaterialize
+import Proofs.Services.Explain.RuleExplain
+import Proofs.Strategy.Pipeline.CompactEL
+import Proofs.Semantics.Rules.SWRLBuiltins
+import Proofs.Semantics.OWL2.ClassHierarchy
+import Proofs.Services.Rules.SWRLTabExpand
+import Proofs.Services.Rules.SWRLReduction.DataAndCEGAR
+import Proofs.Strategy.Pipeline.Runtime
+import Proofs.Strategy.Pipeline.RealSemantics
+import Proofs.Semantics.Rules.RealTransfer
+import Proofs.Frontend.Preprocess.RealUnfold
+import Proofs.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
+import Proofs.Frontend.IO.RDF.Graph
+import Proofs.Frontend.IO.RDF.OWLMapping
+import Proofs.Semantics.OWL2.StrictTyping
+import Proofs.Semantics.Rules.SWRL
+import Proofs.Procedures.Validation.StrictTypedOWL2DL
 
 /-! Regression tests for W3C OWL 2 Functional-Style Syntax parsing,
     multi-document Import(...) closure with version IRIs and document-scoped

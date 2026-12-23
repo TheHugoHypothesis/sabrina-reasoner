@@ -1,4 +1,13 @@
 import Sabrina.Calculi.Saturation.Horn
+import Proofs.Calculi.Saturation.Horn.Normalize
+import Proofs.Calculi.Saturation.Horn.Saturate
+import Proofs.Calculi.Saturation.Horn.Canonical.Model
+import Proofs.Calculi.Saturation.Horn.Canonical.Checker
+import Proofs.Calculi.Saturation.Horn.Canonical.UnravelModel
+import Proofs.Calculi.Saturation.Horn.Canonical.Builder
+import Proofs.Calculi.Saturation.Horn.Canonical.PartialModel
+import Proofs.Calculi.Saturation.Horn.Canonical.DisjointPartial
+import Proofs.Calculi.Saturation.Horn.Canonical.DisjointPartialAPI
 
 /-! Unit tests for `Sabrina.OWL2.HornCB` (Horn-$\mathcal{SHIQ}$ extraction +
     Horn-$\mathcal{SHI}$ saturation & kernel-verified derivation checker). -/

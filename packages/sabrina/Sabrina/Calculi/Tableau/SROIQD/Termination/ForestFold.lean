@@ -110,18 +110,6 @@ def decideSROIQDWithCandidate? (p : Problem) : Option (Bool × Option SROIQDMode
       | .unsat _ => some (false, none)
     else none
 
-theorem decideSROIQDWithCandidate_iff {p : Problem} {answer : Bool} {m? : Option SROIQDModel}
-    (h : decideSROIQDWithCandidate? p = some (answer, m?)) : answer = true ↔ p.Sat := by
-  simp only [decideSROIQDWithCandidate?, Option.bind_eq_some_iff] at h
-  obtain ⟨rank, _, hdec⟩ := h
-  split at hdec
-  · rename_i hsroiqd
-    rw [← BlockedForest.decideSROIQDBool_iff hsroiqd]
-    unfold BlockedForest.decideSROIQDBool
-    split at hdec <;> rename_i heq <;> simp only [Option.some.injEq, Prod.mk.injEq] at hdec <;>
-      rw [heq] <;> simp [← hdec.1]
-  · contradiction
-
 /-- Cached exact decision: `some none` means the problem is refuted with a proof; `some
     (some f)` returns an open forest whose skipped witnesses the caller must supply and check. -/
 def decideSROIQDCached? (p : Problem) (skip : Nat → List Concept → OrientedRole → Concept → Bool) (fuel : Nat := 3000) :
@@ -133,21 +121,5 @@ def decideSROIQDCached? (p : Problem) (skip : Nat → List Concept → OrientedR
       | .opened f => some (some f)
       | .exhausted => none
     else none
-
-theorem decideSROIQDCached_unsat {p : Problem} {skip : Nat → List Concept → OrientedRole → Concept → Bool} {fuel : Nat}
-    (h : decideSROIQDCached? p skip fuel = some none) : ¬ p.Sat := by
-  simp only [decideSROIQDCached?, Option.bind_eq_some_iff] at h
-  obtain ⟨rank, _, hdec⟩ := h
-  split at hdec
-  · rename_i hsroiqd
-    split at hdec
-    · rename_i ref heq
-      exact BlockedForest.decideCached_unsat heq
-    · cases hdec
-    · cases hdec
-  · cases hdec
-
-#print axioms decideSROIQDCached_unsat
-#print axioms decideSROIQDWithCandidate_iff
 
 end Sabrina.OWL2.SROIQD.Termination

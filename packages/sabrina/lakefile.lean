@@ -23,6 +23,12 @@ package sabrina where
 lean_lib Sabrina where
   globs := #[Glob.one `Sabrina, Glob.submodules `Sabrina]
 
+/-- The proofs about the code in `Sabrina`, in the same folders (`Proofs/Kernel/SatCheck.lean` is
+    about `Sabrina/Kernel/SatCheck.lean`). A theorem stays in `Sabrina` only when code uses it. -/
+@[default_target]
+lean_lib Proofs where
+  globs := #[Glob.one `Proofs, Glob.submodules `Proofs]
+
 lean_lib SabrinaTests where
   srcDir := "tests"
   globs := #[Glob.one `SabrinaTests, Glob.submodules `SabrinaTests]

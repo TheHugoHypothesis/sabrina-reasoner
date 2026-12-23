@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.UniversalRoleRestrictions
+import Proofs.Calculi.Tableau.SROIQD.Termination.UniversalRoleRestrictions
 
 /-! Live fuel-free regressions for universal-role class restrictions
 (`∃ owl:topObjectProperty.C`, `∀ owl:topObjectProperty.C`, their inverses,

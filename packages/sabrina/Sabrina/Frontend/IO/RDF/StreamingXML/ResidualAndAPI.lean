@@ -1441,5 +1441,4 @@ def resolveImportClosureAutoFast (rootText : String) (library : List (IRI × Str
     unmappedTriples := unmapped
   }
 
-
 end Sabrina.OWL2.RDF.StreamingXML

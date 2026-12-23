@@ -27,12 +27,6 @@ def checkStrictTypedOWL2DL (decls : List EntityDecl) (annots : List AnnotationAx
     (ont : Ontology) : Bool :=
   checkTyping decls annots ont && checkStrictOWL2DL ont
 
-theorem checkStrictTypedOWL2DL_iff (decls : List EntityDecl) (annots : List AnnotationAxiom)
-    (ont : Ontology) :
-    checkStrictTypedOWL2DL decls annots ont = true ↔ StrictTypedOWL2DL decls annots ont := by
-  unfold checkStrictTypedOWL2DL StrictTypedOWL2DL
-  rw [Bool.and_eq_true, checkTyping_iff, checkStrictOWL2DL_iff]
-
 def diagnoseStrictTypedOWL2DL (decls : List EntityDecl) (annots : List AnnotationAxiom)
     (ont : Ontology) : Option String :=
   match diagnoseTyping decls annots ont with
@@ -70,24 +64,6 @@ def diagnoseStrictTypedOWL2DLWithRules (decls : List EntityDecl) (annots : List 
     (o : Ontology) (rules : List SWRL.SWRLRule) : Option String :=
   diagnoseStrictTypedOWL2DL decls annots o <|> diagnoseRuleTyping decls annots o rules
 
-theorem diagnoseStrictTypedOWL2DL_isNone_iff (decls : List EntityDecl)
-    (annots : List AnnotationAxiom) (ont : Ontology) :
-    (diagnoseStrictTypedOWL2DL decls annots ont).isNone = true ↔
-      StrictTypedOWL2DL decls annots ont := by
-  unfold diagnoseStrictTypedOWL2DL StrictTypedOWL2DL
-  cases h : diagnoseTyping decls annots ont with
-  | some err =>
-    simp only [Option.isNone_some, Bool.false_eq_true, false_iff, not_and]
-    intro ht
-    have hnone := (diagnoseTyping_isNone_iff decls annots ont).mpr ht
-    rw [h] at hnone
-    cases hnone
-  | none =>
-    have ht : TypingValid decls annots ont :=
-      (diagnoseTyping_isNone_iff decls annots ont).mp (by rw [h]; rfl)
-    simp only [diagnoseStrictOWL2DL_isNone_iff]
-    exact ⟨fun hs => ⟨ht, hs⟩, fun ⟨_, hs⟩ => hs⟩
-
 /-- Strict typed query validation: checks closure typing + §11.2, and ensures
 entities occurring in `qAx` are declared and free of punning conflicts against
 the closure declarations. -/
@@ -102,18 +78,5 @@ W3C OWL 2 DL ontology over Dedekind-cut `realDatatypeMap`. -/
 def decideStrictTypedOWL2DLReal (decls : List EntityDecl) (annots : List AnnotationAxiom)
     (ont : Ontology) (h : StrictTypedOWL2DL decls annots ont) : Bool :=
   decideStrictOWL2DLReal ont h.2
-
-theorem decideStrictTypedOWL2DLReal_iff {decls : List EntityDecl}
-    {annots : List AnnotationAxiom} {ont : Ontology}
-    (h : StrictTypedOWL2DL decls annots ont) :
-    decideStrictTypedOWL2DLReal decls annots ont h = true ↔
-      Satisfiable realDatatypeMap ont :=
-  decideStrictOWL2DLReal_iff h.2
-
-#print axioms checkTyping_iff
-#print axioms diagnoseTyping_isNone_iff
-#print axioms checkStrictTypedOWL2DL_iff
-#print axioms diagnoseStrictTypedOWL2DL_isNone_iff
-#print axioms decideStrictTypedOWL2DLReal_iff
 
 end Sabrina.OWL2.StrictTyping

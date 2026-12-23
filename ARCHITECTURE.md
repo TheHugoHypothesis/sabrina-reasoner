@@ -35,7 +35,7 @@ What is **not** trusted: everything under `Engines/`, every choice the `Strategy
 | Script | Checks |
 |---|---|
 | `scripts/verify_axioms.py` | The axioms behind every headline theorem (about 300, listed in the script); no `sorry`, `admit` or custom `axiom` in any source file. |
-| `scripts/check_layers.py` | The import rules below: no upward import, Observability imports nothing, no `Sabrina` module imports `SabrinaExamples`. |
+| `scripts/check_layers.py` | The import rules below: no upward import, Observability imports nothing, no `Sabrina` module imports `SabrinaExamples`, and only the modules listed in the script import proofs. |
 | `scripts/check_trust.py` | From every headline theorem and every Kernel theorem, it follows the statements of all constants reached and the proofs of all theorems reached. It fails if it reaches a theorem declared in a certified-engine module (`Engines/Coupled`), including the equation lemmas Lean generates when a proof unfolds an engine definition. A second pass checks that the full closure of every Kernel theorem, definitions included, contains nothing from `Engines/`, Procedures, Strategy, Services or CLI. Limitation: unfolding by `rfl` or `decide` leaves no constant behind and would escape this check. |
 | `scripts/regression_gate.py`, `benchmarks/w3c-owl2-conformance/run_w3c_conformance.py` | End-to-end answers on a fixed corpus and the W3C OWL 2 DL tests. |
 | `scripts/bump_version.py --check` | The version numbers in both lakefiles, `CITATION.cff` and the package README agree. |
@@ -72,7 +72,9 @@ Every claim the CLI prints is stated for the official semantics, so `real_semant
 
 ## Layers
 
-Sources live under `packages/sabrina/Sabrina/`. A module imports only its own layer or lower ones.
+Code lives under `packages/sabrina/Sabrina/`, proofs under `packages/sabrina/Proofs/`. A module imports only its own layer or lower ones.
+
+The two trees mirror each other: the theorems about `Sabrina/Kernel/SatCheck.lean` are in `Proofs/Kernel/SatCheck.lean`, in the same namespace and the same layer. In the tables below, a file listed for a theorem is relative to `Proofs/` and a file listed for a definition is relative to `Sabrina/`. `Proofs.lean` imports every proof module, so the default build checks them all. A theorem stays with the code only when a definition in that file needs it: to end a recursion, as a `@[csimp]` or `@[simp]` lemma, or because the function returns its result together with a proof (the tableau's search states, the CLI's `Claim`).
 
 | Layer | Folder | Trusted? | Contents |
 |---|---|---|---|
@@ -211,6 +213,8 @@ Enforced by `scripts/check_layers.py`:
 1. A module imports only its own layer or lower layers. There is no allow-list.
 2. Observability imports nothing from SABRINA.
 3. No `Sabrina` module imports `SabrinaExamples`.
+4. A proof module `Proofs.X` counts as layer of `Sabrina.X`. A `Sabrina` module imports `Proofs` only if it is in `PROOF_CARRYING` in the script: its definitions use those theorems.
+5. `Proofs.lean` imports every proof module.
 
 In particular the Kernel never imports an engine, a procedure, the strategy, a service or the CLI.
 

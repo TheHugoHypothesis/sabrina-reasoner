@@ -29,30 +29,9 @@ open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 def classifyOntologyReal (o : Ontology) (namedClasses : List IRI) : Option ClassHierarchy :=
   classifyOntologyWith decideRealOntology? o namedClasses
 
-theorem classifyOntologyReal_sound_complete {o : Ontology} {namedClasses : List IRI}
-    {h : ClassHierarchy} (hcls : classifyOntologyReal o namedClasses = some h) :
-    (h.consistent = false → ¬ Satisfiable realDatatypeMap o) ∧
-    (h.consistent = true →
-      Satisfiable realDatatypeMap o ∧
-      (∀ c, c ∈ h.unsatisfiable ↔ c ∈ namedClasses ∧ Entails realDatatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
-      (∀ a b, (a, b) ∈ h.subsumptions ↔
-        a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails realDatatypeMap o [.subClassOf (.named a) (.named b)])) :=
-  classifyOntologyWith_sound_complete decideRealOntology_iff hcls
-
 /-- Certified ABox realization under Dedekind-cut `realDatatypeMap`. -/
 def realizeOntologyReal (o : Ontology) (namedClasses namedInds : List IRI) : Option RealizationResult :=
   realizeOntologyWith decideRealOntology? o namedClasses namedInds
-
-theorem realizeOntologyReal_sound_complete {o : Ontology} {namedClasses namedInds : List IRI}
-    {r : RealizationResult} (hreal : realizeOntologyReal o namedClasses namedInds = some r) :
-    (r.consistent = false → ¬ Satisfiable realDatatypeMap o) ∧
-    (r.consistent = true →
-      Satisfiable realDatatypeMap o ∧
-      ∀ e ∈ r.entries,
-        e.individual ∈ namedInds ∧
-        (∀ c, c ∈ e.allTypes ↔ c ∈ namedClasses ∧ Entails realDatatypeMap o [.classAssertion (.named c) (.named e.individual)]) ∧
-        (∀ c ∈ e.directTypes, c ∈ e.allTypes)) :=
-  realizeOntologyWith_sound_complete decideRealOntology_iff hreal
 
 /-! ### 4. Fast Hybrid Runtime Classifier & Realizer (EL++ + Tableau + Exact SROIQ(D)) -/
 
@@ -160,10 +139,5 @@ def realizeOntologyRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityD
   let namedClasses := collectNamedClasses o decls
   let namedInds := collectNamedIndividuals o decls
   realizeOntologyWith fastConsistencyCheck o namedClasses namedInds
-
-#print axioms classifyOntologyWith_sound_complete
-#print axioms classifyOntologyReal_sound_complete
-#print axioms realizeOntologyWith_sound_complete
-#print axioms realizeOntologyReal_sound_complete
 
 end Sabrina.OWL2.Classification

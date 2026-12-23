@@ -17,3 +17,4 @@ import SabrinaExamples.UniversalRoleAxiomsExamples
 import SabrinaExamples.UniversalRoleExamples
 import SabrinaExamples.WeakRegularityExamples
 import SabrinaExamples.WiderDataExamples
+import Proofs

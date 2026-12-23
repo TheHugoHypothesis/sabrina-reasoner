@@ -1,4 +1,12 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.SROIQSearch.State
+import Proofs.Calculi.Tableau.SROIQD.Termination.Automata
+import Proofs.Calculi.Tableau.SROIQD.Termination.BlockedForest
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.Expansion
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.Initial
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.LocalOps
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.Merge
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQSearch.State
+import Proofs.Semantics.SROIQD.Semantics
 
 namespace Sabrina.OWL2.SROIQD.Termination
 
@@ -10,8 +18,11 @@ open Sabrina.RoleChains.TransitivePaths (converse_converse)
 namespace BlockedForest
 
 private local instance : Hashable Concept := ⟨hashConcept⟩
+
 private local instance : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+
 private local instance : Hashable Guard := ⟨fun g => mixHash g.state.hashCode (hashConcept g.filler)⟩
+
 private local instance : LawfulHashable Guard := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
 
 /-! ### 5. Local enrichment rules (labels, TBox, rules, reflexivity, guards) -/
@@ -568,7 +579,6 @@ def inspectTBox {rank : Rank} {p : Problem} (s : SROIQState rank p)
     if t.branches.length == 2 then .step ((inspectForcedTBox s unblocked.val forced index).getD t)
     else .step t
   | .done done => .done fun q hq x hu => done x hu q hq
-
 
 def inspectRules {rank : Rank} {p : Problem} (s : SROIQState rank p)
     (edges : {es // es = storedEdges s.forest}) :
@@ -1255,7 +1265,6 @@ def inspectWitnesses {rank : Rank} {p : Problem} (s : SROIQState rank p)
       else
         .done fun hu => (hux (unblocked.isUnblocked.mpr hu)).elim
   pSome.andThen fun _ => pMin
-
 
 end BlockedForest
 end Termination

@@ -1,4 +1,5 @@
 import Sabrina.Strategy.Pipeline.Runtime
+import Proofs.Strategy.Pipeline.Runtime
 
 /-! # Strategy record tests
 

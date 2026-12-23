@@ -109,5 +109,4 @@ def warmCoupledCache (c : CoreTBox p) (sctx : CoupledSearchCtx) (maxNodes : Nat 
     if !progress || solvedCount + failed.size ≥ maxNodes then break
   return cache
 
-
 end Sabrina.OWL2.SatGraph.Coupled

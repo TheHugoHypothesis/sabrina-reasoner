@@ -1,4 +1,5 @@
 import Sabrina.Procedures.Classification.CoupledClassifier
+import Proofs.Procedures.Classification.CoupledClassifier
 
 /-! # Saturation-coupled certified classifier tests
 

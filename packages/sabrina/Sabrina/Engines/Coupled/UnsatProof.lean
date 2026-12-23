@@ -1532,5 +1532,4 @@ def proveUnsatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Arr
     else
       Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str (if rem == 0 then "budget" else "exhausted")), ("rem", .nat rem)]) fun _ => none
 
-
 end Sabrina.OWL2.SatGraph.Coupled

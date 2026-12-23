@@ -219,24 +219,6 @@ def booleanAntecedents (c : CoreTBox p) : Array (Array (Option Nat × Nat)) :=
   let fuel := pending.length + 2 * t.nodes.size + 1
   collectDisjAntecedents t fuel pending {} (Array.replicate t.nodes.size #[])
 
-/-- The witness predicate is unchanged when it includes the applicable universal fillers.
-    This applies to each witness separately, including distinct witnesses of a minimum. -/
-theorem scopedWitness_iff {dm : Sabrina.OWL2.DatatypeMap}
-    {i : Sabrina.OWL2.Interpretation dm} {x y : i.Object} {r : Sabrina.ALC.OrientedRole}
-    {f : Concept} {scope : List Concept}
-    (required : ∀ g ∈ scope, ∃ s : Sabrina.ALC.OrientedRole,
-      (holdsOriented i r x y → holdsOriented i s x y) ∧
-      holds i x (.all s g)) :
-    (holdsOriented i r x y ∧ holds i y f) ↔
-    (holdsOriented i r x y ∧ holds i y f ∧ ∀ g ∈ scope, holds i y g) := by
-  constructor
-  · rintro ⟨edge, filler⟩
-    refine ⟨edge, filler, ?_⟩
-    intro g hg
-    obtain ⟨s, includes, universal⟩ := required g hg
-    exact universal y (includes edge)
-  · exact fun h => ⟨h.1, h.2.1⟩
-
 @[noinline] def modifyPushPair (xs : Array (Array (Nat × Nat))) (v a b : Nat) :
     Array (Array (Nat × Nat)) :=
   xs.modify v (·.push (a, b))
@@ -298,14 +280,6 @@ def State.ensureWitness (st : State) (lt : LogTables) (f : Nat) (scope : Array N
     st := { st with queue := st.queue.push v scope[idx]! }
     log := log.push (.seedScope v idx)
   return (v, st, log)
-
-/-- Two qualifying successors of an at-most-one restriction coincide. -/
-theorem functionalWitness_eq {dm : Sabrina.OWL2.DatatypeMap}
-    {i : Sabrina.OWL2.Interpretation dm} {x a b : i.Object} {r : Sabrina.ALC.OrientedRole}
-    {d : Concept} (bound : holds i x (.max 1 r d))
-    (ha : holdsOriented i r x a ∧ holds i a d)
-    (hb : holdsOriented i r x b ∧ holds i b d) : a = b := by
-  exact (Sabrina.OWL2.atMostOne_iff _).mp bound a b ha hb
 
 /-- Apply batched incoming-edge removals and additions to `st.inn` in one pass per affected target. -/
 def State.applyInnBatch (st : State)

@@ -2,8 +2,6 @@ import Sabrina.Kernel.SaturationCompleteness.Spec
 import Sabrina.Kernel.SaturationCompleteness.UnravelDomain
 import Sabrina.Kernel.SaturationCompleteness.ClosedRel
 import Sabrina.Kernel.SaturationCompleteness.Cardinality
-import Sabrina.Kernel.SaturationCompleteness.TruthLemma
-import Sabrina.Kernel.SaturationCompleteness.ModelTheorem
 import Sabrina.Kernel.SaturationCompleteness.CertifyCore
 import Sabrina.Kernel.SaturationCompleteness.CertifyLabels
 import Sabrina.Kernel.SaturationCompleteness.CertifySatClosed

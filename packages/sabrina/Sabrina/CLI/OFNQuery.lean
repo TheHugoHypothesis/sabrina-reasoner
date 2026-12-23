@@ -5,6 +5,9 @@ import Sabrina.CLI.SWRLProfiles
 import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
+import Proofs.CLI.Routes
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.LocalOps
+import Proofs.Services.ABox.MaterializeSound
 
 /-! CLI JSON wire interface (`sabrina-ofn-query-v1`) accepting W3C OWL 2
     Functional-Style Syntax (`.ofn`) documents, optional multi-document
@@ -24,9 +27,13 @@ open Sabrina.OWL2.SROIQD Sabrina.OWL2.Datatypes Sabrina.OWL2.Profile Sabrina.OWL
 open Sabrina.ALC (InclusionVerdict roleClosure)
 
 def requestFormat     := "sabrina-ofn-query-v1"
+
 def classifyFormat    := "sabrina-classify-v1"
+
 def realizeFormat     := "sabrina-realize-v1"
+
 def materializeFormat := "sabrina-materialize-v1"
+
 def explainFormat     := "sabrina-explain-v1"
 
 private def encodeFloatVal : FloatVal → Json

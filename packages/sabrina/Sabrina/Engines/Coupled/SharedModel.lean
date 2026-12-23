@@ -2340,5 +2340,4 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
     out := cOut, loops := cLoops, nomOverrides, nomDeact
   }
 
-
 end Sabrina.OWL2.SatGraph.Coupled
