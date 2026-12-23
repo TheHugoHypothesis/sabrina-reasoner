@@ -46,13 +46,15 @@ def mergeSibling (ix : HornIndex) (st0 : HornState) (m : ActiveMax) (new : Count
   let (k?, st') := st.context ix (mergeSortedUnique st.contexts[rep.k]! st.contexts[new.k]!)
   st := st'
   let some k := k? | return st
-  let l := st.linkFacts.size
   st := st.addMerged ix m rep new k
   if m.b != 0 then
     return if ix.isSub rep.r new.r then st else st.addMerged ix m new rep k
   -- Every context is in `owl:Thing`, so the union counts too, and stands for all from now on.
+  -- The link just made is the last one. Comparing sizes from before and after instead would keep the old array
+  -- alive during the merge, which then copies it.
+  let last := st.linkFacts.size - 1
   let link? : Option (Nat × Nat × Nat) :=
-    if st.linkFacts.size > l then some (rep.r, rep.rf, l)
+    if (st.linkFacts[last]?).any fun f => f.h == m.h && f.r == rep.r && f.k == k then some (rep.r, rep.rf, last)
     else do
       let (r, _, l) ← (st.outLinks[m.h]!).find? fun (r, k', _) => k' == k && ix.isSub r m.s
       return (r, ← ix.roleFactMap[(r, m.s)]?, l)
