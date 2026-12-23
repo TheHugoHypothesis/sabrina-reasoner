@@ -4,6 +4,9 @@ import Std.Data.DHashMap
 import Sabrina.Frontend.Preprocess.PackedIndex
 import Sabrina.Calculi.Tableau.SROIQD.Branch
 import Sabrina.Semantics.SROIQD.ConceptHash
+import Proofs.Calculi.Tableau.SROIQD.Branch
+import Proofs.Calculi.Tableau.SROIQD.Model
+import Proofs.Semantics.SROIQD.Semantics
 
 namespace Sabrina.OWL2.SROIQD
 
@@ -128,15 +131,13 @@ def indKey : Individual → String × String
   | .named a => ("", a)
   | .anonymous d l => (d, l)
 
-private local instance : Hashable DataRange := ⟨hashDataRange⟩
-private local instance : Hashable Concept := ⟨hashConcept⟩
-private local instance : LawfulHashable DataRange := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
-private local instance : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+local instance instHashableDataRange_Transitions : Hashable DataRange := ⟨hashDataRange⟩
 
-theorem Branch.add_edges_eq (s : Branch) (x : Nat) (c : Concept) :
-    (s.add x c).edges = s.edges := by
-  unfold Branch.add
-  split <;> rfl
+local instance instHashableConcept_Transitions : Hashable Concept := ⟨hashConcept⟩
+
+local instance instLawfulHashableDataRange_Transitions : LawfulHashable DataRange := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+
+local instance instLawfulHashableConcept_Transitions : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
 
 private theorem holdsOriented_of_edge_mem {s : Branch} {i : Interpretation datatypeMap}
     {env : Nat → i.Object} (hs : s.Realizes i env) {r : OrientedRole} {x y : Nat}
@@ -1181,6 +1182,5 @@ def isTriggered (s : Branch) (x : Nat) : Concept → Bool
       (d == .datatype literalDatatype ||
         match compile d with | some comp => comp.holds v | none => false)
   | c => s.known x c
-
 
 end Sabrina.OWL2.SROIQD

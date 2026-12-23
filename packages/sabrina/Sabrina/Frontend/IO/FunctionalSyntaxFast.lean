@@ -1,5 +1,6 @@
 import Sabrina.Frontend.IO.FunctionalSyntax
 import Std.Data.HashMap
+import Sabrina.Frontend.IO.ByteScan
 
 /-! Byte-level, on-demand recursive-descent parser for W3C OWL 2 Functional-Style Syntax
     (`.ofn`), producing the same `FunctionalSyntax.ParsedDocument` as the reference reader
@@ -38,27 +39,8 @@ namespace Sabrina.OWL2.FunctionalSyntaxFast
 
 open Sabrina.OWL2
 open Sabrina.OWL2.FunctionalSyntax
-
+open Sabrina.OWL2.ByteScan (byteAt rawExtract rangeEqLit isAsciiWS isPnLocalEscByte skipWSAndComments)
 /-! ### 1. Byte-Level Primitives -/
-
-@[inline] private def byteAt (s : String) (i : Nat) : UInt8 :=
-  if h : i < s.utf8ByteSize then s.getUTF8Byte ⟨i⟩ h else 0
-
-@[inline] private def rawExtract (s : String) (start stop : Nat) : String :=
-  String.Pos.Raw.extract s ⟨start⟩ ⟨stop⟩
-
-@[inline] private def rangeEqLit (s : String) (start stop : Nat) (lit : String) : Bool :=
-  let n := stop - start
-  if n != lit.utf8ByteSize then false
-  else Id.run do
-    let mut k := 0
-    while k < n do
-      if byteAt s (start + k) != byteAt lit k then return false
-      k := k + 1
-    return true
-
-@[inline] private def isAsciiWS (b : UInt8) : Bool :=
-  b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
 
 @[inline] private def isAsciiIdentByte (b : UInt8) : Bool :=
   (b >= 0x61 && b <= 0x7A) ||
@@ -66,12 +48,6 @@ open Sabrina.OWL2.FunctionalSyntax
   (b >= 0x30 && b <= 0x39) ||
   b == 0x5F || b == 0x2D || b == 0x3A || b == 0x2E ||
   b == 0x23 || b == 0x2F || b == 0x7E || b == 0x25
-
-/-- W3C SPARQL/OWL 2 `PN_LOCAL_ESC` characters permitted after `\` inside prefixed names. -/
-@[inline] private def isPnLocalEscByte (b : UInt8) : Bool :=
-  b == 0x5F || b == 0x7E || b == 0x2E || b == 0x2D || b == 0x21 || b == 0x24 || b == 0x26 ||
-  b == 0x27 || b == 0x28 || b == 0x29 || b == 0x2A || b == 0x2B || b == 0x2C || b == 0x3B ||
-  b == 0x3D || b == 0x2F || b == 0x3F || b == 0x23 || b == 0x40 || b == 0x25
 
 @[inline] private def isNonAsciiIdentChar (c : Char) : Bool :=
   c.toNat >= 0x80 && !c.isWhitespace
@@ -194,25 +170,6 @@ private partial def scanIdentTail (s : String) (len start p : Nat) (hasEsc : Boo
       if isNonAsciiIdentChar ch then
         scanIdentTail s len start (String.Pos.Raw.next s ⟨p⟩).byteIdx hasEsc
       else ⟨.ident, start, p, hasEsc, p⟩
-
-/-- Skip whitespace and `# ... \n` comments starting at `p`. -/
-private partial def skipWSAndComments (s : String) (len p : Nat) : Nat :=
-  if p >= len then p
-  else
-    let b := byteAt s p
-    if b < 0x80 then
-      if isAsciiWS b then skipWSAndComments s len (p + 1)
-      else if b == 0x23 then skipCommentLine s len (p + 1)
-      else p
-    else
-      let ch := String.Pos.Raw.get s ⟨p⟩
-      if ch.isWhitespace then skipWSAndComments s len (String.Pos.Raw.next s ⟨p⟩).byteIdx
-      else p
-where
-  skipCommentLine (s : String) (len p : Nat) : Nat :=
-    if p >= len then p
-    else if byteAt s p == 0x0A then skipWSAndComments s len (p + 1)
-    else skipCommentLine s len (p + 1)
 
 /-- Scan the next token starting at or after byte offset `pos0`. -/
 private def scanNext (s : String) (len : Nat) (pos0 : Nat) : Except String (Option TokSlice) :=
@@ -398,8 +355,6 @@ private structure ParseState where
   docId : String := "doc:0"
 
 private abbrev Parser (α : Type) := ReaderT String (ReaderT Nat (StateT ParseState (Except String))) α
-
-@[inline] private def getDocId : Parser String := fun _ _ st => .ok (st.docId, st)
 
 @[inline] private def peek : Parser (Option TokSlice) := fun src len st =>
   match st.peeked with

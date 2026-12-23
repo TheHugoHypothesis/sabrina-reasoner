@@ -23,14 +23,14 @@ open Sabrina.OWL2.Classification
 open Sabrina.OWL2.SROIQD
 open Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
-
+open Sabrina.Parallel (spawnChunks mapIndependent)
 def canHarvestStandardModel (p : Problem) : Bool :=
   !p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty) &&
   !p.allDataAtoms.any (fun
     | .datatype t | .restriction t _ => t == owlReal
     | _ => false)
 
-private def checkTableauRolesOkFast (p : Problem) : Bool :=
+def checkTableauRolesOkFast (p : Problem) : Bool :=
   let closed := Sabrina.ALC.roleClosure p.rules
   p.simpleRoles.all (fun r => (RoleChains.SimpleRoles.firstComposite closed p.chains r).isNone) &&
   RoleChains.checkInferredRank p.rules p.chains
@@ -49,71 +49,7 @@ def proposeVerifiedModel (o : Ontology) : Option (SROIQDModel × Problem) :=
       | _ => none
     else none
 
-private def spawnChunks {α β : Type} (chunk : Nat) (f : α → β) :
-    Nat → List α → List (Task (List β))
-  | 0, xs => [Task.pure (xs.map f)]
-  | _ + 1, [] => []
-  | workers + 1, x :: xs =>
-    let (front, rest) := (x :: xs).splitAt chunk
-    Task.spawn (fun () => front.map f) :: spawnChunks chunk f workers rest
-
-private theorem spawnChunks_get {α β : Type} (chunk : Nat) (f : α → β)
-    (workers : Nat) (xs : List α) :
-    (spawnChunks chunk f workers xs).flatMap Task.get = xs.map f := by
-  induction workers generalizing xs with
-  | zero => simp [spawnChunks]
-  | succ workers ih =>
-    cases xs with
-    | nil => rfl
-    | cons x xs =>
-      simp only [spawnChunks, List.splitAt_eq, List.flatMap_cons, Task.spawn, ih]
-      rw [← List.map_append, List.take_append_drop]
-
-def mapIndependent {α β : Type} (workers : Nat) (f : α → β) (xs : List α) : List β :=
-  if workers ≤ 1 || xs.length ≤ 1 then xs.map f
-  else
-    let count := min workers xs.length
-    let chunk := (xs.length + count - 1) / count
-    (spawnChunks chunk f count xs).flatMap Task.get
-
-theorem mapIndependent_eq {α β : Type} (workers : Nat) (f : α → β) (xs : List α) :
-    mapIndependent workers f xs = xs.map f := by
-  unfold mapIndependent
-  split
-  · rfl
-  · apply spawnChunks_get
-
-/-- One task per element, so the runtime's thread pool balances uneven work dynamically.
-    Use it when costs vary a lot between elements; `mapIndependent` cuts the list into
-    contiguous chunks instead. -/
-def mapDynamic {α β : Type} (f : α → β) (xs : List α) : List β :=
-  (xs.map fun x => Task.spawn fun () => f x).map Task.get
-
-theorem mapDynamic_eq {α β : Type} (f : α → β) (xs : List α) : mapDynamic f xs = xs.map f := by
-  simp [mapDynamic, Task.spawn]
-
-/-- Whether a class expression contains an object at-least or exact restriction above 1. -/
-def hasQualifiedAtLeast : ClassExpr → Bool
-  | .objectMin n _ c | .objectExact n _ c => n ≥ 2 || hasQualifiedAtLeast c
-  | .intersection a b | .union a b => hasQualifiedAtLeast a || hasQualifiedAtLeast b
-  | .objectSome _ c | .objectAll _ c | .complement c => hasQualifiedAtLeast c
-  | _ => false
-
-def appendModelComponent (base component : SROIQDModel) : SROIQDModel :=
-  let additional := base.graph.additionalWorlds + component.graph.additionalWorlds + 1
-  let left (x : base.graph.World) : Fin (additional + 1) := ⟨x.val, by have := x.isLt; omega⟩
-  let right (x : component.graph.World) : Fin (additional + 1) :=
-    ⟨base.graph.additionalWorlds + 1 + x.val, by have := x.isLt; omega⟩
-  let atoms := (base.graph.atoms.map fun (c, x) => (c, left x)) ++
-    (component.graph.atoms.map fun (c, x) => (c, right x))
-  let edges := (base.graph.edges.map fun (r, x, y) => (r, left x, left y)) ++
-    (component.graph.edges.map fun (r, x, y) => (r, right x, right y))
-  let data := (base.dataEdges.map fun (r, x, v) => (r, left x, v)) ++
-    (component.dataEdges.map fun (r, x, v) => (r, right x, v))
-  ⟨⟨additional, atoms, edges⟩, base.nominals.map (Prod.map id left),
-    base.anons.map (Prod.map id left), data⟩
-
-private def groupListChunks {α : Type} (chunkSize : Nat) (xs : List α) : List (List α) :=
+def groupListChunks {α : Type} (chunkSize : Nat) (xs : List α) : List (List α) :=
   let arr := xs.toArray
   if chunkSize == 0 || arr.isEmpty then []
   else
@@ -197,20 +133,6 @@ private def nomSomeTargets : Concept → List (Sabrina.ALC.OrientedRole × Indiv
   | .some r (.nom a true) => [(r, a)]
   | .conj x y => nomSomeTargets x ++ nomSomeTargets y
   | _ => []
-
-/-- `m` with extra atoms and edges given by world numbers (out-of-range ones are dropped). -/
-private def withExtra (m : SROIQDModel) (atoms : List (String × Nat))
-    (edges : List (String × Nat × Nat)) : SROIQDModel :=
-  let n := m.graph.additionalWorlds
-  let fin (x : Nat) : Option (Fin (n + 1)) := if h : x < n + 1 then some ⟨x, h⟩ else none
-  ⟨⟨n, atoms.filterMap (fun (b, x) => (fin x).map (b, ·)) ++ m.graph.atoms,
-    edges.filterMap (fun (r, x, y) => do return (r, ← fin x, ← fin y)) ++ m.graph.edges⟩,
-   m.nominals, m.anons, m.dataEdges⟩
-
-private def litConjuncts : Concept → Option (List IRI)
-  | .lit b true => some [b]
-  | .conj x y => do return (← litConjuncts x) ++ (← litConjuncts y)
-  | _ => none
 
 /-- Context for fast disjoint-component TBox reasoning on large ABox ontologies. -/
 structure TBoxFastCtx where
@@ -506,12 +428,6 @@ def classifyTableauFallback (o : Ontology) (namedClasses : List IRI)
       let results := mapIndependent numWorkers solveClass namedClasses
       (results.mapM id).map fun rows => fallbackAssemble namedClasses rows
 
-private theorem classifyTableauFallback_workers_eq (o : Ontology) (namedClasses : List IRI)
-    (workers : Nat) (initModel? : Option SROIQDModel) (sat? : Option SatSeedResult) :
-    classifyTableauFallback o namedClasses workers initModel? sat? =
-      classifyTableauFallback o namedClasses 1 initModel? sat? := by
-  simp only [classifyTableauFallback, mapIndependent_eq]
-
 def collectOutputClasses (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (auxiliaryClass? : Option IRI) : List IRI :=
   let classes := collectNamedClasses o decls
@@ -607,7 +523,11 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
           directParents := []
         }
       | none =>
-      let hornFirst := strategy.useHorn && HornCB.isPureHornSHIQNoChainsFast o
+      -- Horn goes first where the coupled classifier may have to search: inverse properties together
+      -- with functional properties or cardinalities. On other Horn ontologies the coupled classifier
+      -- usually needs no search and answers sooner on large ones; `tryHornAfter` covers the rest.
+      let hornFirst := strategy.useHorn && fp.hasInverse && (fp.hasFunctional || fp.hasCardinality) &&
+        HornCB.isPureHornSHIQNoChainsFast o
       let hornFirst? := if hornFirst then
           Observability.timed "pipeline.horn" (fun _ => HornCB.classifyHornCB o namedClasses numWorkers)
             (fun r => [("answered", .bool r.isSome)])
@@ -617,7 +537,7 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       | none =>
       let coupled? := if strategy.useCoupled then
           Observability.timed "pipeline.coupled"
-            (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
+            (fun _ => classifyCoupledOrSeed o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
             (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                        ("seeded", .bool r.isSome)])
         else none
@@ -650,7 +570,7 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       -- answers first: on large ABoxes the per-class tableau is far slower.
       let coupled? := if strategy.useCoupled then
           Observability.timed "pipeline.coupled"
-            (fun _ => classifyCoupledOrSeedTraced o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
+            (fun _ => classifyCoupledOrSeed o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
             (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                        ("seeded", .bool r.isSome)])
         else none
@@ -679,20 +599,6 @@ def classifyLoweredRulesRuntime (o : Ontology) (decls : List FunctionalSyntax.En
     (numWorkers : Nat) (_profilePairs : Bool := false) (outputClasses? : Option (List IRI) := none) :
     Option ClassHierarchy :=
   classifyTableauFallback o (outputClasses?.getD (collectOutputClasses o decls none)) numWorkers none
-
-theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
-    (decls : List FunctionalSyntax.EntityDecl)
-    (h : (profileOntology o).leastFragment ≠ .el)
-    (hT : (profileOntology (ELABox.splitSimpleABox o).1).leastFragment ≠ .el) (workers : Nat)
-    (auxiliaryClass? : Option IRI := none) (strategy : Strategy := {}) :
-    classifyOntologyFastRuntime o decls workers auxiliaryClass? false strategy =
-      classifyOntologyFastRuntime o decls 1 auxiliaryClass? false strategy := by
-  simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime, pipelineFallback,
-    Observability.timed_eq, classifyCoupledOrSeedTraced_eq,
-    Bool.and_eq_true, beq_iff_eq, h, hT, false_and, and_false, ↓reduceIte,
-    classifyCoupledOrSeed_workers_eq,
-    HornCB.classifyHornCB_workers_eq,
-    classifyTableauFallback_workers_eq]
 
 /-- Result of deterministic monotone positive ABox forward chaining:
     every type, object edge, and data value recorded is provably entailed by `o`. -/
@@ -1420,42 +1326,6 @@ def realizeFromHierarchyWithModelRuntime (o : Ontology) (decls : List Functional
       else (mapIndependent numWorkers realizeInd namedInds).mapM id
     entries.map fun entries =>
       { consistent := true, individuals := namedInds, entries }
-
-/-- Realize an ABox using the hierarchy already computed for the same ontology. -/
-def realizeFromHierarchyRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
-    (hier : ClassHierarchy) (numWorkers : Nat := 8) : Option RealizationResult :=
-  realizeFromHierarchyWithModelRuntime o decls hier numWorkers none
-
-theorem negativeModels_workers_eq (p : Problem) (w : Nat) (hints : List (IRI × Concept)) :
-    negativeModels p w hints = negativeModels p 1 hints := by
-  simp only [negativeModels, mapIndependent_eq]
-
-theorem residualRounds_workers_eq (p : Problem) (w : Nat) (inds : List IRI) :
-    ∀ (k : Nat) (r : Std.HashMap IRI (List IRI)),
-      residualRounds p w inds k r = residualRounds p 1 inds k r := by
-  intro k
-  induction k with
-  | zero => intro r; rfl
-  | succ k ih => intro r; simp only [residualRounds, negativeModels_workers_eq p w, ih]
-
-theorem residualsFor_workers_eq {m : SROIQDModel} (p : Problem) (w : Nat)
-    (e : Std.HashMap IRI (Std.HashSet IRI)) (midx : ModelIndex m) (wa : Array (List IRI))
-    (inds : List IRI) : residualsFor p w e midx wa inds = residualsFor p 1 e midx wa inds := by
-  simp only [residualsFor, residualRounds_workers_eq p w]
-
-theorem realizeIndFn_workers_eq (o : Ontology) (idx : LocalityIndex) (egoIdx? : Option ABoxEgoIndex)
-    (namedClasses : List IRI) (nset : Std.HashSet IRI) (superMap : Std.HashMap IRI (List IRI))
-    (subSet : Std.HashSet (IRI × IRI)) (entailedByInd : Std.HashMap IRI (Std.HashSet IRI))
-    (m? : Option SROIQDModel) (p? : Option Problem) (w : Nat) (namedInds : List IRI) :
-    realizeIndFn o idx egoIdx? namedClasses nset superMap subSet entailedByInd m? p? w namedInds =
-      realizeIndFn o idx egoIdx? namedClasses nset superMap subSet entailedByInd m? p? 1 namedInds := by
-  simp only [realizeIndFn, residualsFor_workers_eq _ w]
-
-theorem realizeFromHierarchyRuntime_workers_eq (o : Ontology)
-    (decls : List FunctionalSyntax.EntityDecl) (hier : ClassHierarchy) (workers : Nat) :
-    realizeFromHierarchyRuntime o decls hier workers = realizeFromHierarchyRuntime o decls hier 1 := by
-  simp only [realizeFromHierarchyRuntime, realizeFromHierarchyWithModelRuntime,
-    mapIndependent_eq, List.mapM_map, Function.id_comp, ite_self, realizeIndFn_workers_eq _ _ _ _ _ _ _ _ _ _ workers]
 
 /-- Fast hybrid runtime ABox realizer backed by `classifyOntologyFastRuntime`
     and cached locality indexing. -/

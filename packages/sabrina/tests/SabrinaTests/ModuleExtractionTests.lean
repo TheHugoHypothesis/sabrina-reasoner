@@ -1,5 +1,7 @@
 import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Frontend.IO.FunctionalSyntax
+import Proofs.Frontend.Preprocess.Locality
+import Proofs.Frontend.IO.FunctionalSyntax
 
 /-! Regression tests for `Sabrina.OWL2.ModuleExtraction`:
     verifies exact agreement between `extractBotModuleFast` / `extractBotModuleWithIndex`

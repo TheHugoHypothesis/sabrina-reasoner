@@ -1,7 +1,19 @@
-import Sabrina.Engines.Saturation.Graph
+import Sabrina.Engines.Saturation.Run
 import Sabrina.Kernel.SaturationCompleteness
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Strategy.Pipeline.Runtime
+import Proofs.Engines.Saturation.Graph
+import Proofs.Kernel.SaturationCompleteness.Spec
+import Proofs.Kernel.SaturationCompleteness.UnravelDomain
+import Proofs.Kernel.SaturationCompleteness.ClosedRel
+import Proofs.Kernel.SaturationCompleteness.Cardinality
+import Proofs.Kernel.SaturationCompleteness.TruthLemma
+import Proofs.Kernel.SaturationCompleteness.ModelTheorem
+import Proofs.Kernel.SaturationCompleteness.CertifyCore
+import Proofs.Kernel.SaturationCompleteness.CertifyLabels
+import Proofs.Kernel.SaturationCompleteness.CertifySatClosed
+import Proofs.Procedures.Classification.SaturationClassifier
+import Proofs.Strategy.Pipeline.Runtime
 
 namespace SabrinaTests.SaturationGraphTests
 
@@ -85,7 +97,6 @@ private def clashRun := run clashCore ["urn:test:A", "urn:test:B", "urn:test:C"]
 #guard clashedAt clashCore clashRun.2.state a
 #guard !clashedAt clashCore clashRun.2.state b
 #guard !clashedAt clashCore clashRun.2.state c
-
 
 -- Functionality across sub-roles forces two requirements onto one witness.
 private def functionalProblem : Problem := {

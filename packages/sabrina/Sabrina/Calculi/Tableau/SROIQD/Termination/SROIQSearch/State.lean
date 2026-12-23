@@ -3,6 +3,14 @@ import Std.Data.HashSet.Lemmas
 import Sabrina.Semantics.SROIQD.ConceptHash
 import Sabrina.Calculi.Tableau.SROIQD.Termination.SROIQOps
 import Sabrina.Calculi.Tableau.DecisionProcedure
+import Proofs.Calculi.Tableau.SROIQD.Termination.BlockedForest
+import Proofs.Calculi.Tableau.SROIQD.Termination.DataCSP
+import Proofs.Calculi.Tableau.SROIQD.Termination.ForestUnraveling
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.Expansion
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.Initial
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.LocalOps
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.Merge
+import Proofs.Semantics.SROIQD.Semantics
 
 namespace Sabrina.OWL2.SROIQD.Termination
 
@@ -74,38 +82,6 @@ theorem isUnblockedBool_iff {b : BlockedForest} {x : b.Node} :
     obtain ⟨a, ha, hb⟩ := List.any_eq_true.mp hany
     exact h2 ⟨a, same_anc_reblock.mpr (mem_ancestors.mp ha), hb⟩
 
-theorem edge_admissible_of_edge {b : BlockedForest} {r : OrientedRole} {x y : b.Node}
-    (he : b.Edge r x y) : b.EdgeAdmissible x y := by
-  rcases he with ⟨rfl, _⟩ | ⟨hx, hy, _⟩ | ⟨hc, _⟩ | ⟨hc, _⟩ | htr | htr
-  · exact .inl rfl
-  · exact .inr (.inl ⟨hx, hy⟩)
-  · exact .inr (.inr (.inl hc))
-  · exact .inr (.inr (.inr (.inl hc)))
-  · exact .inr (.inr (.inr (.inr (.inl ⟨(b.toRoot_valid x _ htr).1, (b.toRoot_valid x _ htr).2.1⟩))))
-  · exact .inr (.inr (.inr (.inr (.inr ⟨(b.toRoot_valid y _ htr).2.1, (b.toRoot_valid y _ htr).1⟩))))
-
-theorem edge_toRoot_left {b : BlockedForest} {r : OrientedRole} {x y : b.Node}
-    (he : b.Edge r x y) (hx : b.isRoot x = false) (hy : b.isRoot y = true)
-    (hp : b.parent x ≠ y) : (r, y) ∈ b.toRoot x := by
-  rcases he with ⟨rfl, _⟩ | ⟨hxr, _, _⟩ | ⟨hc, _⟩ | ⟨hc, _⟩ | htr | htr
-  · rw [hx] at hy; cases hy
-  · rw [hx] at hxr; cases hxr
-  · have h := hc.1; rw [hy] at h; cases h
-  · exact (hp hc.2).elim
-  · exact htr
-  · have h := (b.toRoot_valid y _ htr).1; rw [hy] at h; cases h
-
-theorem edge_toRoot_right {b : BlockedForest} {r : OrientedRole} {x y : b.Node}
-    (he : b.Edge r x y) (hx : b.isRoot x = true) (hy : b.isRoot y = false)
-    (hp : b.parent y ≠ x) : (converse r, x) ∈ b.toRoot y := by
-  rcases he with ⟨rfl, _⟩ | ⟨_, hyr, _⟩ | ⟨hc, _⟩ | ⟨hc, _⟩ | htr | htr
-  · rw [hx] at hy; cases hy
-  · rw [hy] at hyr; cases hyr
-  · exact (hp hc.2).elim
-  · have h := hc.1; rw [hx] at h; cases h
-  · have h := (b.toRoot_valid x _ htr).1; rw [hx] at h; cases h
-  · exact htr
-
 theorem isNamedRoot_iff {b : BlockedForest} {x : b.Node} :
     b.isNamedRoot x = true ↔ ∃ a, (a, x) ∈ b.noms := by
   unfold isNamedRoot
@@ -124,40 +100,9 @@ def qualifiedPred (b : BlockedForest) (x : b.Node) (r : OrientedRole) (c : Conce
   (!b.isRoot x || b.isRoot y || (!b.isRoot y && b.parent y == x)) &&
   b.edgeBool r x y && (b.labels y).contains c
 
-theorem qualifiedPred_iff {b : BlockedForest} {x y : b.Node} {r : OrientedRole} {c : Concept} :
-    b.qualifiedPred x r c y = true ↔
-      (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge r x y ∧ c ∈ b.labels y := by
-  unfold qualifiedPred Child
-  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq,
-    edgeBool_iff, List.contains_iff_mem]
-  constructor
-  · rintro ⟨⟨h1, h2⟩, h3⟩
-    refine ⟨fun hxr => ?_, h2, h3⟩
-    rcases h1 with (hf | hyr) | hch
-    · rw [hxr] at hf; cases hf
-    · exact .inl hyr
-    · exact .inr hch
-  · rintro ⟨h1, h2, h3⟩
-    refine ⟨⟨?_, h2⟩, h3⟩
-    cases hxr : b.isRoot x with
-    | false => exact .inl (.inl rfl)
-    | true =>
-      rcases h1 hxr with hyr | hch
-      · exact .inl (.inr hyr)
-      · exact .inr hch
-
 def qualifiedNeighbors (b : BlockedForest) (x : b.Node) (r : OrientedRole) (c : Concept) :
     List b.Node :=
   (List.finRange (b.size + 1)).filter (b.qualifiedPred x r c)
-
-theorem mem_qualifiedNeighbors {b : BlockedForest} {x y : b.Node} {r : OrientedRole} {c : Concept} :
-    y ∈ b.qualifiedNeighbors x r c ↔
-      (b.isRoot x = true → b.isRoot y = true ∨ b.Child x y) ∧ b.Edge r x y ∧ c ∈ b.labels y := by
-  simp [qualifiedNeighbors, qualifiedPred_iff]
-
-theorem qualifiedNeighbors_nodup (b : BlockedForest) (x : b.Node) (r : OrientedRole) (c : Concept) :
-    (b.qualifiedNeighbors x r c).Nodup :=
-  (List.nodup_finRange (b.size + 1)).filter _
 
 /-! ### Search state, strict steps, and checked transitions -/
 
@@ -183,10 +128,6 @@ def SROIQState.initial (rank : Rank) (p : Problem) : SROIQState rank p where
     cases heq
     have hm' : (p.nominals.eraseDups).get i ∈ p.nominals.eraseDups := List.get_mem ..
     exact (List.mem_eraseDups.mp hm')
-
-theorem SROIQState.initial_sat_iff (rank : Rank) (p : Problem) :
-    (SROIQState.initial rank p).forest.Sat p ↔ p.Sat :=
-  BlockedForest.initial_sat_iff p
 
 /-- Strict one-step classification of every transition emitted by `sroiqStep`.
 `rootMerge` and `nnExpand` strictly decrease the root-level lexicographic vector;
@@ -460,8 +401,9 @@ theorem UnblockedIndex.isUnblocked {b : BlockedForest} (idx : UnblockedIndex b) 
     idx.val x = true ↔ b.reblock.Unblocked x :=
   (congrArg (· = true) (idx.property x)).to_iff.trans isUnblockedBool_iff
 
-private local instance : Hashable Concept := ⟨hashConcept⟩
-private local instance : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+local instance instHashableConcept_State : Hashable Concept := ⟨hashConcept⟩
+
+local instance instLawfulHashableConcept_State : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
 
 abbrev ExactLabelIndex (b : BlockedForest) :=
   { contains : b.Node → Concept → Bool // ∀ x c, contains x c = (b.labels x).contains c }
@@ -480,9 +422,10 @@ theorem ExactLabelIndex.contains_iff {b : BlockedForest} (index : ExactLabelInde
     {x : b.Node} {c : Concept} : index.val x c = true ↔ c ∈ b.labels x :=
   (congrArg (· = true) (index.property x c)).to_iff.trans List.contains_iff_mem
 
-private local instance : Hashable Guard :=
+local instance instHashableGuard_State : Hashable Guard :=
   ⟨fun g => mixHash g.state.hashCode (hashConcept g.filler)⟩
-private local instance : LawfulHashable Guard := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+
+local instance instLawfulHashableGuard_State : LawfulHashable Guard := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
 
 /-- Guard membership by hash row. Guard lists are compared structurally (regex trees), so
     linear `contains` in the guard-step scans was quadratic in guards per edge. -/
@@ -496,10 +439,6 @@ def buildGuardIndex (b : BlockedForest) : GuardIndex b := by
   dsimp only [rows]
   rw [Vector.getElem_ofFn]
   exact Std.HashSet.contains_ofList
-
-theorem GuardIndex.contains_iff {b : BlockedForest} (index : GuardIndex b)
-    {x : b.Node} {g : Guard} : index.val x g = true ↔ g ∈ b.guardLabels x :=
-  (congrArg (· = true) (index.property x g)).to_iff.trans List.contains_iff_mem
 
 private def directedEdgePair (x y : α) (r : OrientedRole) : List (α × α × OrientedRole) :=
   [(x, y, r), (y, x, converse r)]
@@ -1043,7 +982,6 @@ def inspectKeyMerge {rank : Rank} {p : Problem} (s : SROIQState rank p) :
               | false =>
                 exact (hcond ⟨hxy, hx, hy, List.contains_iff_mem.mpr hcx,
                   List.contains_iff_mem.mpr hcy, keyMatches_iff.mpr hm, hany⟩).elim
-
 
 end BlockedForest
 end Termination

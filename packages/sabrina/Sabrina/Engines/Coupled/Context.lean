@@ -550,5 +550,4 @@ inductive CoupledResult where
   | unsat (pf : IntRefute)
   | unknown
 
-
 end Sabrina.OWL2.SatGraph.Coupled

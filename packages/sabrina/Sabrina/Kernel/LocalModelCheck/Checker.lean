@@ -1,4 +1,5 @@
 import Sabrina.Kernel.LocalModelCheck.CertCtx
+import Proofs.Kernel.SatHelpers
 
 namespace Sabrina.OWL2.SatGraph.Coupled
 
@@ -23,35 +24,6 @@ def collectMinWitnesses (seen : List Nat) (okEdge : LocalEdge → Bool) :
     else
       collectMinWitnesses seen okEdge es
 
-theorem collectMinWitnesses_spec (okEdge : LocalEdge → Bool) :
-    ∀ (l : List LocalEdge) (seen : List Nat),
-      let r := collectMinWitnesses seen okEdge l
-      (r.map (·.group)).Nodup ∧
-      (∀ e ∈ r, e ∈ l ∧ okEdge e = true ∧ e.group ∉ seen) := by
-  intro l
-  induction l with
-  | nil => intro seen; exact ⟨List.nodup_nil, fun _ h => by simp [collectMinWitnesses] at h⟩
-  | cons e es ih =>
-    intro seen
-    simp only [collectMinWitnesses]
-    split
-    · rename_i hcond
-      obtain ⟨hok, hnotC⟩ := Bool.and_eq_true_iff.mp hcond
-      have hnotS : e.group ∉ seen := fun hm => by
-        rw [List.contains_iff_mem.mpr hm] at hnotC; cases hnotC
-      obtain ⟨hnd, hmem⟩ := ih (e.group :: seen)
-      refine ⟨List.nodup_cons.mpr ⟨?_, hnd⟩, ?_⟩
-      · intro hm
-        obtain ⟨e', he', hgeq⟩ := List.mem_map.mp hm
-        exact (hmem e' he').2.2 (hgeq.symm ▸ List.mem_cons_self ..)
-      · intro e' he'
-        rcases List.mem_cons.mp he' with rfl | htl
-        · exact ⟨List.mem_cons_self .., hok, hnotS⟩
-        · obtain ⟨heEs, hok', hnotIn⟩ := hmem e' htl
-          exact ⟨List.mem_cons_of_mem _ heEs, hok', fun hm => hnotIn (List.mem_cons_of_mem _ hm)⟩
-    · obtain ⟨hnd, hmem⟩ := ih seen
-      exact ⟨hnd, fun e' he' => let h := hmem e' he'; ⟨List.mem_cons_of_mem _ h.1, h.2.1, h.2.2⟩⟩
-
 /-- Collect one qualifying `LocalEdge` per distinct key (used for `.min cnt ρ f` with
     multiple nominal witnesses distinguished by canonical nominal target). -/
 def collectMinNomWitnesses (seen : List Nat) (keyOf : LocalEdge → Nat) (okEdge : LocalEdge → Bool) :
@@ -63,35 +35,6 @@ def collectMinNomWitnesses (seen : List Nat) (keyOf : LocalEdge → Nat) (okEdge
       e :: collectMinNomWitnesses (k :: seen) keyOf okEdge es
     else
       collectMinNomWitnesses seen keyOf okEdge es
-
-theorem collectMinNomWitnesses_spec (keyOf : LocalEdge → Nat) (okEdge : LocalEdge → Bool) :
-    ∀ (l : List LocalEdge) (seen : List Nat),
-      let r := collectMinNomWitnesses seen keyOf okEdge l
-      (r.map keyOf).Nodup ∧
-      (∀ e ∈ r, e ∈ l ∧ okEdge e = true ∧ keyOf e ∉ seen) := by
-  intro l
-  induction l with
-  | nil => intro seen; exact ⟨List.nodup_nil, fun _ h => by simp [collectMinNomWitnesses] at h⟩
-  | cons e es ih =>
-    intro seen
-    simp only [collectMinNomWitnesses]
-    split
-    · rename_i hcond
-      obtain ⟨hok, hnotC⟩ := Bool.and_eq_true_iff.mp hcond
-      have hnotS : keyOf e ∉ seen := fun hm => by
-        rw [List.contains_iff_mem.mpr hm] at hnotC; cases hnotC
-      obtain ⟨hnd, hmem⟩ := ih (keyOf e :: seen)
-      refine ⟨List.nodup_cons.mpr ⟨?_, hnd⟩, ?_⟩
-      · intro hm
-        obtain ⟨e', he', hkeq⟩ := List.mem_map.mp hm
-        exact (hmem e' he').2.2 (hkeq.symm ▸ List.mem_cons_self ..)
-      · intro e' he'
-        rcases List.mem_cons.mp he' with rfl | htl
-        · exact ⟨List.mem_cons_self .., hok, hnotS⟩
-        · obtain ⟨heEs, hok', hnotIn⟩ := hmem e' htl
-          exact ⟨List.mem_cons_of_mem _ heEs, hok', fun hm => hnotIn (List.mem_cons_of_mem _ hm)⟩
-    · obtain ⟨hnd, hmem⟩ := ih seen
-      exact ⟨hnd, fun e' he' => let h := hmem e' he'; ⟨List.mem_cons_of_mem _ h.1, h.2.1, h.2.2⟩⟩
 
 /-- Local version of `mergeCandidates` on local node `u < g.rep.size`. -/
 def localMergeCandidates (ix : CoreTBox.Index) (st : State) (g : LocalGraph) (u s d : Nat) :
@@ -123,7 +66,7 @@ def localCanonStep (c : CoreTBox p) (st : State) (crit : Array Bool) (g : LocalG
         let cand? : Option LocalTarget :=
           match overrideLookup g.nomOverrides r with
           | some u_r => if u_r < g.rep.size then some (.localNode u_r) else none
-          | none => if isActiveB st crit r && !isDeactivated g r then some (.satNode r) else none
+          | none => if isActive st crit r && !isDeactivated g r then some (.satNode r) else none
         match cand? with
         | some t =>
           some (match acc with
@@ -343,7 +286,9 @@ def buildLocalAllVis (c : CoreTBox p) (ix : CoreTBox.Index)
         res := res.push (touchedPairs[pid]!, vis)
     return res
   let results : Array ((Nat × Nat) × Std.HashSet (Nat × Nat)) :=
-    if touchedPairs.size < 64 then runSlice 0 touchedPairs.size
+    -- Small graphs are checked inside the per-class workers. A worker that waits for tasks makes the
+    -- runtime start another thread, which opens another class: hundreds would be in memory at once.
+    if m < 4096 || touchedPairs.size < 64 then runSlice 0 touchedPairs.size
     else Id.run do
       let chunks := 8
       let sz := (touchedPairs.size + chunks - 1) / chunks
@@ -441,7 +386,7 @@ def buildLocalTight (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (g : Loc
     if !ts.isEmpty then out := out.set! u ts
   return out
 
-private def checkExistFast (ctx : LocalCertCtx) (r : Nat)
+def checkExistFast (ctx : LocalCertCtx) (r : Nat)
     (srcLL : Array Nat) (srcLab : Std.HashSet Nat) (dstLab : Std.HashSet Nat) : Bool :=
   let exR := ctx.existByRole.getD r #[]
   if exR.isEmpty then true
@@ -450,65 +395,12 @@ private def checkExistFast (ctx : LocalCertCtx) (r : Nat)
   else
     exR.all fun fk => !srcLab.contains fk.1 || dstLab.contains fk.2
 
-theorem checkExistFast_sound {ctx : LocalCertCtx} {r f k : Nat}
-    {srcLL : Array Nat} {srcLab dstLab : Std.HashSet Nat}
-    (hchk : checkExistFast ctx r srcLL srcLab dstLab = true)
-    (hiff : ∀ j, j ∈ srcLL.toList ↔ j ∈ srcLab)
-    (hfk : (f, k) ∈ (ctx.existByRole.getD r #[]).toList)
-    (hfkF : k ∈ (ctx.existByRoleFiller.getD (r, f) #[]).toList)
-    (hf : f ∈ srcLab) : k ∈ dstLab := by
-  unfold checkExistFast at hchk
-  dsimp only at hchk
-  have hne : (ctx.existByRole.getD r #[]).isEmpty = false := by
-    cases he : (ctx.existByRole.getD r #[]).isEmpty with
-    | false => rfl
-    | true => rw [Array.isEmpty_iff.mp he] at hfk; simp at hfk
-  rw [hne, ite_eq_right (by decide)] at hchk
-  by_cases hlt : srcLL.size < (ctx.existByRole.getD r #[]).size
-  · rw [ite_eq_left hlt] at hchk
-    have hfLL : f ∈ srcLL.toList := (hiff f).mpr hf
-    exact Std.HashSet.contains_iff_mem.mp (array_all_sound (array_all_sound hchk f hfLL) k hfkF)
-  · rw [ite_eq_right hlt] at hchk
-    have h1 := array_all_sound hchk (f, k) hfk
-    rw [Std.HashSet.contains_iff_mem.mpr hf, Bool.not_true, Bool.false_or] at h1
-    exact Std.HashSet.contains_iff_mem.mp h1
-
-private def checkLabSubLL (lab : Std.HashSet Nat) (ll : Array Nat) : Bool :=
+def checkLabSubLL (lab : Std.HashSet Nat) (ll : Array Nat) : Bool :=
   if ll.size ≤ 16 then
     allHashSet lab ll.contains
   else
     let llSet : Std.HashSet Nat := ll.foldl (fun s j => s.insert j) {}
     allHashSet lab llSet.contains
-
-private theorem contains_foldl_insert_nat_lm (arr : Array Nat)
-    (init : Std.HashSet Nat) (x : Nat) :
-    (arr.foldl (fun s p => s.insert p) init).contains x = true →
-    init.contains x = true ∨ x ∈ arr.toList := by
-  rw [← Array.foldl_toList]
-  induction arr.toList generalizing init with
-  | nil => intro h; exact Or.inl h
-  | cons hd tl ih =>
-    intro h
-    simp only [List.foldl_cons] at h
-    rcases ih (init.insert hd) h with h1 | h2
-    · rw [Std.HashSet.contains_insert] at h1
-      rcases Bool.or_eq_true_iff.mp h1 with hhd | hinit
-      · have heq := beq_iff_eq.mp hhd
-        subst heq
-        exact Or.inr List.mem_cons_self
-      · exact Or.inl hinit
-    · exact Or.inr (List.mem_cons_of_mem _ h2)
-
-theorem checkLabSubLL_sound {lab : Std.HashSet Nat} {ll : Array Nat}
-    (h : checkLabSubLL lab ll = true) (j : Nat) (hj : j ∈ lab) : j ∈ ll.toList := by
-  unfold checkLabSubLL at h
-  by_cases hsz : ll.size ≤ 16
-  · rw [ite_eq_left hsz] at h
-    exact mem_of_contains_array (allHashSet_sound h j hj)
-  · rw [ite_eq_right hsz] at h
-    rcases contains_foldl_insert_nat_lm ll {} j (allHashSet_sound h j hj) with hnil | hmem
-    · simp at hnil
-    · exact hmem
 
 private def buildLocInnSets (locInn : Array (Array (Nat × Nat))) :
     Array (Option (Std.HashSet (Nat × Nat))) :=
@@ -641,17 +533,6 @@ def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Boo
     (usePar : Bool) (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
   if usePar then parAllHashMap m f else allHashMap m f
 
-theorem parAllHashMapIf_sound {κ ν : Type} [BEq κ] [Hashable κ] [LawfulBEq κ]
-    {usePar : Bool} {m : Std.HashMap κ ν} {f : κ → ν → Bool}
-    (h : parAllHashMapIf usePar m f = true) :
-    ∀ k v, m[k]? = some v → f k v = true := by
-  unfold parAllHashMapIf at h
-  cases usePar
-  · simp only [Bool.false_eq_true, ↓reduceIte] at h
-    exact allHashMap_sound h
-  · simp only [↓reduceIte] at h
-    exact parAllHashMap_sound h
-
 /-- Executable O(|g|) verifier certifying that `g` grafted onto `(st, crit)` yields a
     `SatClosed` completion graph and therefore a model of `p` realizing `g.labels[0]`. -/
 def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
@@ -666,7 +547,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
     let predOk := allHashSet ctx.stPredSet fun v =>
       isDeactivated g v ||
       ((g.out.all fun es => es.all fun e => resolveTarget st.rep.size e.target != v) &&
-       (st.inn.getD v #[]).any fun q => isActiveB st crit q.2 && !isDeactivated g q.2)
+       (st.inn.getD v #[]).any fun q => isActive st crit q.2 && !isDeactivated g q.2)
     let sizesOk :=
       g.labels.size == m && g.labelList.size == m && g.out.size == m && g.loops.size == m && predOk
     -- Build local incoming edges (`locInn[u']` = all `(e.role, u)` with `e.target = .localNode u'`).
@@ -680,20 +561,20 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             match locInnSets.getD u' none with
             | some s => s.contains (e.role, u)
             | none => (locInn.getD u' #[]).contains (e.role, u)
-          | .satNode v => isActiveB st crit v && !isDeactivated g v) &&
+          | .satNode v => isActive st crit v && !isDeactivated g v) &&
       parAllRange4 m (fun u' =>
         (locInn.getD u' #[]).all fun rp =>
           decide (rp.2 < m) &&
           (g.out.getD rp.2 #[]).any fun e => e.role == rp.1 && e.target == .localNode u')
     let nomOvOk :=
       (g.nomDeact.all fun v =>
-        isActiveB st crit v &&
-        ((st.inn.getD v #[]).all fun p => p.2 == v || !isActiveB st crit p.2 || isDeactivated g p.2) &&
+        isActive st crit v &&
+        ((st.inn.getD v #[]).all fun p => p.2 == v || !isActive st crit p.2 || isDeactivated g p.2) &&
         !isPosNomConcept c (st.rep.getD v 0)) &&
       (g.nomOverrides.all fun ru =>
         let (r, u) := ru
-        isActiveB st crit r &&
-        ((st.inn.getD r #[]).all fun p => p.2 == r || !isActiveB st crit p.2 || isDeactivated g p.2) &&
+        isActive st crit r &&
+        ((st.inn.getD r #[]).all fun p => p.2 == r || !isActive st crit p.2 || isDeactivated g p.2) &&
         (ctx.stNomUsers.getD r #[]).all (isDeactivated g) &&
         decide (u < m) &&
         g.rep.getD u 0 == st.rep.getD r 0 &&
@@ -721,7 +602,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
           locTbl.canonArr.getD u (.localNode u) == cu &&
           match cu with
           | .localNode u' => decide (u' < m) && (locTbl.members.getD u' #[]).contains u
-          | .satNode r => isActiveB st crit r && !isDeactivated g r
+          | .satNode r => isActive st crit r && !isDeactivated g r
     -- Local tight `.max` bounds for `maxTightParent` across local edges.
     let locTight := buildLocalTight c ix st g
     -- Chain-universal check (strictly O(|g|) via indexed `ctx.stChainAlls` and `ctx.visByNode`).
@@ -971,7 +852,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
                 (u == u_r || (ll.all (g.labels.getD u_r {}).contains &&
                               (g.labelList.getD u_r #[]).all lab.contains))
               | none =>
-                isActiveB st crit r &&
+                isActive st crit r &&
                 ll.all (st.labels.getD r {}).contains &&
                 (st.labelList.getD r #[]).all lab.contains
             | none => false
@@ -980,7 +861,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             | some jpos => match st.nodeOf[jpos]? with
               | some r => match overrideLookup g.nomOverrides r with
                 | some u_r => decide (u_r < m)
-                | none => isActiveB st crit r
+                | none => isActive st crit r
               | none => false
             | none => false
           | .atom (.dataSome ..) | .atom (.dataAll ..) | .atom (.dataValue ..)
@@ -1026,6 +907,5 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
         ctx.unsupTBox.all (fun e => lab.contains e.2 || conjRefutedLocalD c ctx.dualOf lab (t.nodes.size + 1) e.1)
       syncOk && edgesOk && loopsOk && labelsOk && dataOk && tboxOk
     sizesOk && nomOvOk && locInnOk && locCanonOk && chainAllOk && chainExistOk && nodesOk
-
 
 end Sabrina.OWL2.SatGraph.Coupled

@@ -2,6 +2,30 @@ import Sabrina.Frontend.IO.RDF.OWLMapping
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.CLI.OFNQuery
 import Sabrina.Frontend.IO.RDF.Serialize
+import Proofs.Frontend.IO.RDF.OWLMapping
+import Proofs.Procedures.Classification.Hierarchy
+import Proofs.CLI.Routes
+import Proofs.Calculi.Tableau.SROIQD.Search.Transitions
+import Proofs.Calculi.Tableau.SROIQD.Search.Propose
+import Proofs.Kernel.Data.DataCertificates
+import Proofs.Services.ABox.MaterializeComplete
+import Proofs.Services.ABox.SWRLMaterialize
+import Proofs.Services.Explain.RuleExplain
+import Proofs.Strategy.Pipeline.CompactEL
+import Proofs.Frontend.IO.FunctionalSyntax
+import Proofs.Semantics.Rules.SWRLBuiltins
+import Proofs.Semantics.OWL2.ClassHierarchy
+import Proofs.Services.Rules.SWRLTabExpand
+import Proofs.Services.Rules.SWRLReduction.DataAndCEGAR
+import Proofs.Strategy.Pipeline.Runtime
+import Proofs.Strategy.Pipeline.RealSemantics
+import Proofs.Semantics.Rules.RealTransfer
+import Proofs.Frontend.Preprocess.RealUnfold
+import Proofs.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
+import Proofs.Frontend.IO.RDF.Graph
+import Proofs.Semantics.OWL2.StrictTyping
+import Proofs.Semantics.Rules.SWRL
+import Proofs.Procedures.Validation.StrictTypedOWL2DL
 
 /-! Regression tests for the RDF syntaxes:
     - Native W3C RDF/XML parser & OWL 2 RDF-to-Structural mapping

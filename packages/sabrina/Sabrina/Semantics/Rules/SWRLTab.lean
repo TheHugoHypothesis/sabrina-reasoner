@@ -36,7 +36,9 @@ private def isLibBuiltin (lib name : String) (b : IRI) : Bool :=
   b.startsWith builtInsBase && b.endsWith s!"/{lib}.owl#{name}"
 
 def isHasClass (b : IRI) : Bool := isLibBuiltin "abox" "hasClass" b
+
 def isIsSubClassOf (b : IRI) : Bool := isLibBuiltin "tbox" "isSubClassOf" b
+
 def isIsOWLClass (b : IRI) : Bool := isLibBuiltin "tbox" "isOWLClass" b
 
 /-- The meta built-ins with a semantics in this module. -/
@@ -100,29 +102,5 @@ def satisfiesRule {dm : DatatypeMap} (bSem : BuiltinSemantics dm) (namedInds : L
     (∀ v ∈ classVars r, θ v ∈ classes) →
     (∀ a ∈ r.body, filterHolds dm base classes θ a) →
     satisfiesDLSafeRule bSem namedInds i (instantiate θ r)
-
-theorem filterMap_congr {α β : Type} {f g : α → Option β} :
-    ∀ {l : List α}, (∀ x ∈ l, f x = g x) → l.filterMap f = l.filterMap g
-  | [], _ => rfl
-  | x :: xs, h => by
-    simp only [List.filterMap_cons, h x (List.mem_cons_self ..),
-      filterMap_congr (fun y hy => h y (List.mem_cons_of_mem _ hy))]
-
-/-- Rules without meta built-ins mean exactly what they mean under DL-safe semantics. -/
-theorem instantiate_of_no_meta (θ : IRI → IRI) (r : SWRLRule)
-    (h : ∀ a ∈ r.body, ∀ b args, a = .builtinAtom b args → isMetaBuiltin b = false) :
-    instantiate θ r = r := by
-  cases r with
-  | mk body head =>
-    simp only [instantiate, SWRLRule.mk.injEq, and_true]
-    conv => rhs; rw [← List.filterMap_some (l := body)]
-    apply filterMap_congr
-    intro a ha
-    cases a with
-    | builtinAtom b args =>
-      have hb := h _ ha b args rfl
-      simp only [isMetaBuiltin, Bool.or_eq_false_iff] at hb
-      simp [instAtom, hb.1.1, hb.1.2, hb.2]
-    | _ => rfl
 
 end Sabrina.OWL2.SWRL.SWRLTab

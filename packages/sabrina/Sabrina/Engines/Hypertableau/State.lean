@@ -81,20 +81,6 @@ def remove (d : DepSet) (c : Nat) : DepSet :=
   (a.bits &&& (~~~b.bits)) == 0 &&
   (a.extra.isEmpty || a.extra.all fun c => b.extra.contains c)
 
-/-- Return the largest choice-point ID in `d`, or `none` if `d` is empty. -/
-def maxChoice? (d : DepSet) : Option Nat :=
-  if !d.extra.isEmpty then
-    some d.extra[d.extra.size - 1]!
-  else if d.bits == 0 then
-    none
-  else Id.run do
-    let mut hi := 63
-    while hi > 0 do
-      if (d.bits &&& ((1 : UInt64) <<< hi.toUInt64)) != 0 then
-        return some hi
-      hi := hi - 1
-    return some 0
-
 end DepSet
 
 /-! ### 2. Proof Step Log (`HStep`) -/

@@ -6,6 +6,13 @@ import SabrinaTests.Graded
 import SabrinaTests.OWL2
 import SabrinaTests.OWL2Datatypes
 import SabrinaTests.SROIQD
+import SabrinaTests.XMLLiteralValidationTests
+import SabrinaTests.TopChainNormalizationTests
+import SabrinaTests.ImportsAndDecideTests
+import SabrinaTests.MeasuresTests
+import SabrinaTests.SRIQDecidableTests
+import SabrinaTests.AcyclicTests
+import SabrinaTests.SROIQDecidableTests
 import SabrinaTests.OFN
 import SabrinaTests.StrictAndRegex
 import SabrinaTests.TypingAndCatalog

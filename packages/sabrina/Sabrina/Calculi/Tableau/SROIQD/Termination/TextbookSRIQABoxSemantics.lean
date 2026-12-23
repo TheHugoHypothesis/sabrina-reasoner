@@ -34,12 +34,6 @@ def ABoxAssertion.simpleNegRole (hierarchy : List Inclusion) : ABoxAssertion →
   | .negRole r _ _ => Simple hierarchy r
   | .role _ _ _ | .same _ _ | .different _ _ => True
 
-theorem ABoxAssertion.simpleNegRole_implies_simpleFor {hierarchy : List Inclusion}
-    {a : ABoxAssertion} (h : a.simpleNegRole hierarchy) :
-    a.simpleFor hierarchy := by
-  cases a <;> simp [ABoxAssertion.simpleNegRole, ABoxAssertion.simpleFor] at h ⊢
-  exact h
-
 def KnowledgeBase.WellFormed (kb : KnowledgeBase) : Prop :=
   kb.tboxRBox.WellFormed ∧
   ∀ a ∈ kb.abox, a.simpleFor kb.tboxRBox.expandedHierarchy
@@ -63,12 +57,5 @@ def ABoxModel.Models (m : ABoxModel) (kb : KnowledgeBase) : Prop :=
 
 def KnowledgeBase.Sat (kb : KnowledgeBase) : Prop :=
   ∃ m : ABoxModel, m.Models kb
-
-theorem TBoxRBox.toKB_sat_iff (o : TBoxRBox) : o.toKB.Sat ↔ o.Sat := by
-  constructor
-  · rintro ⟨m, hm, _⟩
-    exact ⟨m.toModel, hm⟩
-  · rintro ⟨m, hm⟩
-    exact ⟨⟨m, fun _ => Classical.choice m.nonempty⟩, hm, by simp [TBoxRBox.toKB]⟩
 
 end Sabrina.OWL2.SROIQD.TextbookSRIQ

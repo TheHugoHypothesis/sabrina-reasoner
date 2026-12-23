@@ -5,6 +5,13 @@ import Sabrina.Frontend.Preprocess.RealUnfold
 import Sabrina.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.CLI.Routes
+import Proofs.Semantics.OWL2.RealTransfer
+import Proofs.Semantics.Rules.RealTransfer
+import Proofs.Calculi.Saturation.ELNormalizeSound
+import Proofs.Frontend.Preprocess.RealUnfold
+import Proofs.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
+import Proofs.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
+import Proofs.CLI.Routes
 
 /-! # The runtime condition for the official semantics
 

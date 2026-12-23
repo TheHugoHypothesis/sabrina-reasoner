@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExactQueryDecision
+import Proofs.Calculi.Tableau.SROIQD.Termination.ExactQueryDecision
 
 /-! Live fuel-free regressions for exact four-way query entailment across all
 10 query axiom forms, all 4 verdicts (`entailed`, `refuted`, `independent`,

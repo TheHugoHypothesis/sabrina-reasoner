@@ -84,15 +84,4 @@ def HypFallback.trySatOrRefuteDetailed (hf : HypFallback) (c : CoreTBox p) (ix :
   | .unknown reason nodes visits =>
     Observability.emit "coupled.hyp" (fun _ => [("res", .str "unkn"), ("p0", .nat p0), ("why", .str reason), ("nodes", .nat nodes), ("visits", .nat visits)]) fun _ => .unknown
 
-/-- Convenience wrapper returning `Option (Sum LocalGraph IntRefute)`. -/
-def HypFallback.trySatOrRefute (hf : HypFallback) (c : CoreTBox p) (ix : CoreTBox.Index)
-    (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx) (stOrig : State)
-    (premises : Array Nat) (params? : Option HypParams := none)
-    (satCands? : Option (Nat → Array Nat) := none) :
-    Option (Sum LocalGraph IntRefute) :=
-  match hf.trySatOrRefuteDetailed c ix stSat critSat ctxSat stOrig premises params? satCands? with
-  | .sat g => some (.inl g)
-  | .unsat pf => some (.inr pf)
-  | .satRej | .unknown => none
-
 end Sabrina.OWL2.Hypertableau

@@ -1,4 +1,5 @@
 import Sabrina.Logics.Graded.Search
+import Proofs.Logics.Graded.Search
 
 namespace SabrinaTests.Graded
 

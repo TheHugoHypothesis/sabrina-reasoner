@@ -2,6 +2,15 @@ import Sabrina.Calculi.Tableau.SROIQD.Termination.WeakRegularity
 import Sabrina.Calculi.Tableau.SROIQD.Termination.RegularObjectDecision
 import Sabrina.Calculi.Tableau.SROIQD.Termination.RealDecision
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExactQueryDecision
+import Proofs.Calculi.Tableau.SROIQD.Termination.ChainAliases
+import Proofs.Calculi.Tableau.SROIQD.Termination.HierarchyRank
+import Proofs.Calculi.Tableau.SROIQD.Termination.UniversalRoleAxioms
+import Proofs.Calculi.Tableau.SROIQD.Termination.WeakRegularity
+import Proofs.Calculi.Tableau.SROIQD.Termination.WiderDataReduction.Forward
+import Proofs.Calculi.Tableau.SROIQD.Termination.WiderDataReduction.Partition
+import Proofs.Logics.RoleChains.Regularity
+import Proofs.Logics.RoleChains.SimpleRoles
+import Proofs.Semantics.SROIQD.Semantics
 
 /-! Unified combined regular OWL 2 DL admission theorem.
 
@@ -128,17 +137,6 @@ def checkAcyclicOWL2DLInput (p : Problem) : Bool :=
   p.chains.all (fun c => decide (2 ≤ c.body.length)) &&
   (findRank (ordinaryRules p.rules) (ordinaryChains p.chains)).isSome
 
-theorem checkAcyclicOWL2DLInput_iff (p : Problem) :
-    checkAcyclicOWL2DLInput p = true ↔ AcyclicOWL2DLInput p := by
-  unfold checkAcyclicOWL2DLInput
-  simp only [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq,
-    Sabrina.RoleChains.findRank_iff_acyclicDependencies]
-  constructor
-  · rintro ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-    exact ⟨h1, h2, h3, h4, ⟨h5, h6⟩⟩
-  · intro h
-    exact ⟨⟨⟨⟨⟨h.coreClasses, h.literals⟩, h.dataRanges⟩, h.simple⟩, h.acyclic.1⟩, h.acyclic.2⟩
-
 theorem checkSimple_implies_checkSimpleWithTop {p : Problem} (h : p.checkSimple = true) :
     p.checkSimpleWithTop = true := by
   have hsim := Problem.checkSimple_iff.mp h
@@ -160,81 +158,6 @@ theorem checkSimple_implies_checkSimpleWithTop {p : Problem} (h : p.checkSimple 
       (Sabrina.RoleChains.SimpleRoles.below_iff_reachable.mp (Or.inr (List.contains_iff_mem.mp hmem)))
       (Or.inl (List.mem_cons_self ..))
 
-private theorem concept_isSROIQ_facts {c : Concept} (h : c.isSROIQ = true) :
-    c.coreClasses = true ∧ c.dataLiteralsOf = [] ∧ c.dataRangesOf = [] := by
-  induction c with
-  | top | bottom | nom _ _ | self _ _ =>
-    simp [Concept.coreClasses, Concept.dataLiteralsOf, Concept.dataRangesOf]
-  | lit a _ =>
-    simp [Concept.isSROIQ] at h
-    simp [Concept.coreClasses, Concept.dataLiteralsOf, Concept.dataRangesOf, h]
-  | conj a b iha ihb | disj a b iha ihb =>
-    simp only [Concept.isSROIQ, Bool.and_eq_true] at h
-    obtain ⟨h1, h2, h3⟩ := iha h.1
-    obtain ⟨h4, h5, h6⟩ := ihb h.2
-    simp [Concept.coreClasses, Concept.dataLiteralsOf, Concept.dataRangesOf, h1, h2, h3, h4, h5, h6]
-  | some _ _ ih | all _ _ ih | min _ _ _ ih | max _ _ _ ih =>
-    simp only [Concept.isSROIQ, Bool.and_eq_true] at h
-    exact ih h.2
-  | dataSome _ _ | dataAll _ _ | dataValue _ _ _ | dataMin _ _ _ | dataMax _ _ _ =>
-    simp [Concept.isSROIQ] at h
-
-/-- Strict generalization of `RegularObjectInput`: every admitted regular object
-problem is automatically a `RegularOWL2DLInput`. -/
-theorem RegularObjectInput.toRegularOWL2DLInput {p : Problem} (h : RegularObjectInput p) :
-    RegularOWL2DLInput p := by
-  have hi := ({p with chains := []} : Problem).sroiqInput h.objects
-  have hallC : ∀ c ∈ p.allConcepts, c.isSROIQ = true := by
-    intro c hc
-    simp only [Problem.allConcepts, List.mem_cons, List.mem_append, List.mem_flatMap, List.mem_map,
-      List.not_mem_nil, or_false] at hc
-    rcases hc with rfl | ((ht | hk) | hca)
-    · exact hi.root
-    · obtain ⟨q, hq, rfl | rfl⟩ := ht
-      · exact (hi.tbox q hq).1
-      · exact (hi.tbox q hq).2
-    · obtain ⟨k, hk, rfl⟩ := hk
-      exact (hi.keys k hk).1
-    · obtain ⟨ac, hac, rfl⟩ := hca
-      exact hi.classAssertions ac hac
-  have hordR : ordinaryRules p.rules = p.rules := by
-    apply List.filter_eq_self.mpr
-    intro rs hrs
-    have hm : (⟨[rs.1], rs.2⟩ : PropertyChain) ∈ compiledBox p.rules p.chains :=
-      List.mem_append_left _ (List.mem_map.mpr ⟨rs, hrs, rfl⟩)
-    obtain ⟨h2, h1⟩ := h.ordinary _ hm
-    have h1' := h1 rs.1 (List.mem_cons_self ..)
-    simp [isCoreObjPropIRI, h1'.1, h1'.2, h2.1, h2.2]
-  have hordC : ordinaryChains p.chains = p.chains := by
-    apply List.filter_eq_self.mpr
-    intro c hc
-    have hm : (⟨c.body, (c.head, false)⟩ : PropertyChain) ∈ compiledBox p.rules p.chains :=
-      List.mem_append_right _ (List.mem_map.mpr ⟨c, hc, rfl⟩)
-    obtain ⟨hh, hb⟩ := h.ordinary _ hm
-    simp only [Bool.and_eq_true, List.all_eq_true, isCoreObjPropIRI, bne_iff_ne]
-    refine ⟨hh, fun n hn => ?_⟩
-    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hn
-    exact hb r hr
-  refine ⟨fun c hc => (concept_isSROIQ_facts (hallC c hc)).1, ?_, ?_,
-    checkSimple_implies_checkSimpleWithTop h.simple, h.lengths, ?_⟩
-  · intro l hl
-    have hda : p.dataAssertions = [] := hi.dataAssertions
-    have hnda : p.negDataAssertions = [] := hi.negDataAssertions
-    simp only [Problem.allDataLiterals, List.mem_eraseDups, List.mem_append, List.mem_flatMap,
-      List.mem_map, hda, hnda, List.not_mem_nil, false_and, exists_false, or_false] at hl
-    obtain ⟨c, hc, hlC⟩ := hl
-    rw [(concept_isSROIQ_facts (hallC c hc)).2.1] at hlC
-    cases hlC
-  · intro d hd
-    have hdr : p.dataRanges = [] := hi.dataRanges
-    simp only [Problem.allDataRanges, List.mem_append, List.mem_flatMap, List.mem_map,
-      hdr, List.not_mem_nil, false_and, exists_false, or_false] at hd
-    obtain ⟨c, hc, hdC⟩ := hd
-    rw [(concept_isSROIQ_facts (hallC c hc)).2.2] at hdC
-    cases hdC
-  · rw [hordR, hordC]
-    exact h.regular
-
 /-! ### 2. Structural preservation through `lowerBottom` -/
 
 def _root_.Sabrina.OWL2.SROIQD.Concept.noBottomObj : Concept → Bool
@@ -246,7 +169,7 @@ def _root_.Sabrina.OWL2.SROIQD.Concept.noBottomObj : Concept → Bool
   | .some r c | .all r c | .min _ r c | .max _ r c =>
     (r.1 != bottomObjectProperty) && c.noBottomObj
 
-private structure NoBottomObj (p : Problem) : Prop where
+structure NoBottomObj (p : Problem) : Prop where
   concepts : ∀ c ∈ p.allConcepts, c.noBottomObj = true
   rules : ∀ rs ∈ p.rules, rs.1.1 ≠ bottomObjectProperty ∧ rs.2.1 ≠ bottomObjectProperty
   chains : ∀ c ∈ p.chains, c.head ≠ bottomObjectProperty ∧ ∀ r ∈ c.body, r.1 ≠ bottomObjectProperty
@@ -556,7 +479,7 @@ private theorem lowerBottom_simpleRoles_subset (p : Problem) :
   · obtain ⟨rs, hrs, hrm⟩ := h6
     exact Or.inr ⟨rs, (List.mem_filter.mp hrs).1, hrm⟩
 
-private theorem lowerBottom_noBottomObj (p : Problem) : NoBottomObj p.lowerBottom := by
+theorem lowerBottom_noBottomObj (p : Problem) : NoBottomObj p.lowerBottom := by
   refine ⟨?_, fun rs hrs => (lowerBottom_rules_subset p rs hrs).2,
     fun c hc => (lowerBottom_chains_subset p c hc).2, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro c hc
@@ -601,7 +524,7 @@ private theorem lowerBottom_noBottomObj (p : Problem) : NoBottomObj p.lowerBotto
     have hbo : isBottomObj rab.1 = true := beq_iff_eq.mpr he
     simp [reduceUnless, hbo] at hf
 
-private theorem lowerBottom_noBottomData (p : Problem) :
+theorem lowerBottom_noBottomData (p : Problem) :
     ∀ dp ∈ p.lowerBottom.allDataProps, dp ≠ bottomDataProperty := by
   intro dp hdp
   simp only [Problem.allDataProps, List.mem_eraseDups, List.mem_append, List.mem_flatMap,
@@ -683,7 +606,7 @@ private theorem lowerBottom_ordinary_eq (p : Problem) :
           simp [isBottomObj, hhd]
         simp [hbotC]
 
-private theorem lowerBottom_acyclic {p : Problem} (h : AcyclicOWL2DLInput p) :
+theorem lowerBottom_acyclic {p : Problem} (h : AcyclicOWL2DLInput p) :
     AcyclicOWL2DLInput p.lowerBottom := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro c hc
@@ -985,7 +908,7 @@ private theorem unsatDataProblem_acyclic :
       by simp [unsatDataProblem], by simp [unsatDataProblem], by simp [unsatDataProblem]⟩
   · simp [unsatDataProblem, Problem.allDataProps, Problem.allConcepts, Concept.dataPropsOf]
 
-private theorem lowerTopData_exists_of_acyclic {p : Problem}
+theorem lowerTopData_exists_of_acyclic {p : Problem}
     (ha : AcyclicOWL2DLInput p) (hnbObj : NoBottomObj p)
     (hnbData : ∀ dp ∈ p.allDataProps, dp ≠ bottomDataProperty) :
     ∃ p', lowerTopData? p = some p' ∧
@@ -1400,7 +1323,7 @@ private theorem isWiderExactAtom_of_mem_atoms {d : DataRange} (hd : isWiderDataR
     rw [ha]
     exact hd
 
-private structure EncodedDataReady (p : Problem) : Prop where
+structure EncodedDataReady (p : Problem) : Prop where
   concepts : ∀ c ∈ p.allConcepts, c.coreClasses = true ∧ c.noBottomObj = true ∧
     (∀ dp ∈ c.dataPropsOf, isCoreDataPropIRI dp = true) ∧
     (∀ d ∈ c.dataRangesOf, d.isSROIQD = true) ∧
@@ -1451,7 +1374,7 @@ private theorem encodeConcept_invariants (enc : WiderEncoding) (c : Concept) :
     rw [List.mem_singleton.mp hx]
     exact encodeLiteral_isSome enc l
 
-private theorem encodeWiderData_exists_of_core {p : Problem}
+theorem encodeWiderData_exists_of_core {p : Problem}
     (ha : AcyclicOWL2DLInput p) (hnbObj : NoBottomObj p)
     (hcoreDP : ∀ dp ∈ p.allDataProps, isCoreDataPropIRI dp = true) :
     ∃ q, encodeWiderData p = some q ∧ EncodedDataReady q := by
@@ -2263,28 +2186,16 @@ theorem decideRealProblem_isSome_of_acyclic {p : Problem} (h : AcyclicOWL2DLInpu
   unfold decideRealProblem?
   simp [hp1, hq, hrank, hadm]
 
-theorem decideRealProblem_isSome_of_regular {p : Problem} (h : RegularOWL2DLInput p) :
-    (decideRealProblem? p).isSome = true :=
-  decideRealProblem_isSome_of_acyclic h.toAcyclic
-
 /-- Total, fuel-free, rank-free decision procedure for the unified acyclic OWL 2 DL
 fragment over the Dedekind-cut real datatype map (`realDatatypeMap`). -/
 def decideAcyclicOWL2DLReal (p : Problem) (h : AcyclicOWL2DLInput p) : Bool :=
   (decideRealProblem? p).get (decideRealProblem_isSome_of_acyclic h)
-
-theorem decideAcyclicOWL2DLReal_iff {p : Problem} (h : AcyclicOWL2DLInput p) :
-    decideAcyclicOWL2DLReal p h = true ↔ p.SatWith realDatatypeMap :=
-  decideRealProblem_iff (Option.some_get (decideRealProblem_isSome_of_acyclic h)).symm
 
 /-- Total, fuel-free, rank-free decision procedure for full regular OWL 2 DL
 (Stefanoni's head-inverse weak-regularity criterion on the ordinary residual hierarchy)
 over the Dedekind-cut real datatype map (`realDatatypeMap`). -/
 def decideRegularOWL2DLReal (p : Problem) (h : RegularOWL2DLInput p) : Bool :=
   decideAcyclicOWL2DLReal p h.toAcyclic
-
-theorem decideRegularOWL2DLReal_iff {p : Problem} (h : RegularOWL2DLInput p) :
-    decideRegularOWL2DLReal p h = true ↔ p.SatWith realDatatypeMap :=
-  decideAcyclicOWL2DLReal_iff h.toAcyclic
 
 theorem decideRealOntology_isSome_of_acyclic {o : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem}
     (hnorm : Normalize.normalizeWithDefs o = some (defs, p)) (hroot : p.root = .top)
@@ -2294,76 +2205,11 @@ theorem decideRealOntology_isSome_of_acyclic {o : Ontology} {defs : Normalize.Da
   simp only [hnorm, Option.bind_some, hroot, h.simple, and_self, ↓reduceIte]
   exact decideRealProblem_isSome_of_acyclic h
 
-theorem decideRealOntology_isSome_of_regular {o : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem}
-    (hnorm : Normalize.normalizeWithDefs o = some (defs, p)) (hroot : p.root = .top)
-    (h : RegularOWL2DLInput p) :
-    (decideRealOntology? o).isSome = true :=
-  decideRealOntology_isSome_of_acyclic hnorm hroot h.toAcyclic
-
-theorem decideRegularOWL2DLReal_ontology_iff {o : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem}
-    (hnorm : Normalize.normalizeWithDefs o = some (defs, p)) (hroot : p.root = .top)
-    (h : RegularOWL2DLInput p) :
-    decideRegularOWL2DLReal p h = true ↔ Satisfiable realDatatypeMap o := by
-  have hget := decideRealOntology_iff (Option.some_get (decideRealOntology_isSome_of_regular hnorm hroot h)).symm
-  have heq : (decideRealOntology? o).get (decideRealOntology_isSome_of_regular hnorm hroot h) =
-      decideRegularOWL2DLReal p h := by
-    simp only [decideRegularOWL2DLReal, decideAcyclicOWL2DLReal, decideRealOntology?, hnorm,
-      Option.bind_some, hroot, h.simple, and_self, ↓reduceIte]
-  exact heq ▸ hget
-
 /-- Total, fuel-free, rank-free decision procedure for full regular OWL 2 DL
 over the standard `datatypeMap` (proved via equisatisfiability of `encodeWiderData`
 between `datatypeMap` and `realDatatypeMap`). -/
 def decideRegularOWL2DL (p : Problem) (h : RegularOWL2DLInput p) : Bool :=
   decideRegularOWL2DLReal p h
-
-theorem decideRegularOWL2DL_iff {p : Problem} (h : RegularOWL2DLInput p) :
-    decideRegularOWL2DL p h = true ↔ p.Sat := by
-  have hlbA := lowerBottom_acyclic h.toAcyclic
-  have hlbNbO := lowerBottom_noBottomObj p
-  have hlbNbD := lowerBottom_noBottomData p
-  obtain ⟨p1, hp1, hp1A, hp1NbO, hp1CoreDP⟩ := lowerTopData_exists_of_acyclic hlbA hlbNbO hlbNbD
-  obtain ⟨q, hq, _⟩ := encodeWiderData_exists_of_core hp1A hp1NbO hp1CoreDP
-  have hreal := decideRegularOWL2DLReal_iff h
-  have heqSat : p.SatWith realDatatypeMap ↔ p.Sat :=
-    (p.lowerBottom_satWith_iff.symm.trans
-      ((lowerTopData_real_sat_iff hp1).symm.trans
-        ((encodeWiderData_symbolic_real_iff hq).symm.trans
-          ((lowerTopData_sat_iff hp1).trans p.lowerBottom_sat_iff))))
-  exact hreal.trans heqSat
-
-theorem decideRegularOWL2DL_ontology_iff {o : Ontology} {defs : Normalize.DatatypeDefs} {p : Problem}
-    (hnorm : Normalize.normalizeWithDefs o = some (defs, p)) (hroot : p.root = .top)
-    (h : RegularOWL2DLInput p) :
-    decideRegularOWL2DL p h = true ↔ Satisfiable datatypeMap o :=
-  (decideRegularOWL2DL_iff h).trans
-    ((Normalize.normalizeWithDefs_sat_iff hnorm).trans (satisfiable_iff_sat p hroot)).symm
-
-/-- Every regular OWL 2 DL ontology is also guaranteed to be decided by the live
-`decideWithWiderDataRanges?` adapter (never returning `none`). -/
-theorem decideWithWiderDataRanges_isSome_of_acyclic {o : Ontology} {defs : Normalize.DatatypeDefs}
-    {p : Problem} (hnorm : Normalize.normalizeWithDefs o = some (defs, p)) (hroot : p.root = .top)
-    (h : AcyclicOWL2DLInput p) :
-    (decideWithWiderDataRanges? o).isSome = true := by
-  have hreal : (decideWiderProblem? p).isSome = true := decideRealProblem_isSome_of_acyclic h
-  have hranked : (decideRankedWithWiderDataRanges? o).isSome = true := by
-    unfold decideRankedWithWiderDataRanges?
-    simp only [hnorm, Option.bind_some, hroot, h.simple, and_self, ↓reduceIte]
-    cases hfast : (findRank p.lowerAllTopRoleAxioms.rules p.lowerAllTopRoleAxioms.chains).bind (fun rank =>
-      if h : p.lowerAllTopRoleAxioms.isSROIQDWithTop rank = true then
-        Option.some (decideSROIQDWithTopBool h)
-      else none) with
-    | some b => simp
-    | none => simpa using hreal
-  cases hr : decideRankedWithWiderDataRanges? o with
-  | none => rw [hr] at hranked; cases hranked
-  | some b => simp [decideWithWiderDataRanges?, hr]
-
-theorem decideWithWiderDataRanges_isSome_of_regular {o : Ontology} {defs : Normalize.DatatypeDefs}
-    {p : Problem} (hnorm : Normalize.normalizeWithDefs o = some (defs, p)) (hroot : p.root = .top)
-    (h : RegularOWL2DLInput p) :
-    (decideWithWiderDataRanges? o).isSome = true :=
-  decideWithWiderDataRanges_isSome_of_acyclic hnorm hroot h.toAcyclic
 
 /-! ### 7. Total four-way query entailment for regular OWL 2 DL -/
 
@@ -2409,30 +2255,5 @@ def decideRegularOWL2DLQuery {o : Ontology} {qAx negAx : Axiom}
     (hn2 : Normalize.normalizeWithDefs (negAx :: o) = some (defs2, p2)) (hr2 : p2.root = .top) (ha2 : RegularOWL2DLInput p2) :
     Sabrina.ALC.InclusionVerdict :=
   (decideRealQuery? o qAx).get (decideRealQuery_isSome_of_regular hneg hn0 hr0 ha0 hn1 hr1 ha1 hn2 hr2 ha2)
-
-theorem decideRegularOWL2DLQuery_sound {o : Ontology} {qAx negAx : Axiom}
-    (hneg : negateQueryAxiom qAx = some negAx)
-    {defs0 defs1 defs2 : Normalize.DatatypeDefs} {p0 p1 p2 : Problem}
-    (hn0 : Normalize.normalizeWithDefs o = some (defs0, p0)) (hr0 : p0.root = .top) (ha0 : RegularOWL2DLInput p0)
-    (hn1 : Normalize.normalizeWithDefs (qAx :: o) = some (defs1, p1)) (hr1 : p1.root = .top) (ha1 : RegularOWL2DLInput p1)
-    (hn2 : Normalize.normalizeWithDefs (negAx :: o) = some (defs2, p2)) (hr2 : p2.root = .top) (ha2 : RegularOWL2DLInput p2) :
-    queryVerdictClaimWith realDatatypeMap o qAx
-      (decideRegularOWL2DLQuery hneg hn0 hr0 ha0 hn1 hr1 ha1 hn2 hr2 ha2) :=
-  decideRealQuery_sound (Option.some_get (decideRealQuery_isSome_of_regular hneg hn0 hr0 ha0 hn1 hr1 ha1 hn2 hr2 ha2)).symm
-
-#print axioms RegularOWL2DLHierarchy.toAcyclic
-#print axioms RegularObjectInput.toRegularOWL2DLInput
-#print axioms checkAcyclicOWL2DLInput_iff
-#print axioms decideRealProblem_isSome_of_acyclic
-#print axioms decideRealProblem_isSome_of_regular
-#print axioms decideAcyclicOWL2DLReal_iff
-#print axioms decideRegularOWL2DLReal_iff
-#print axioms decideRegularOWL2DLReal_ontology_iff
-#print axioms decideRegularOWL2DL_iff
-#print axioms decideRegularOWL2DL_ontology_iff
-#print axioms decideWithWiderDataRanges_isSome_of_acyclic
-#print axioms decideWithWiderDataRanges_isSome_of_regular
-#print axioms decideRealQuery_isSome_of_regular
-#print axioms decideRegularOWL2DLQuery_sound
 
 end Sabrina.OWL2.RoleHierarchy.Unified

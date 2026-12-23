@@ -4,6 +4,18 @@ import Sabrina.Calculi.Tableau.SROIQD.Termination.DataRangeExact
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
 import Sabrina.Calculi.Tableau.SROIQD.Termination.RealDecision
 import Sabrina.Strategy.Pipeline
+import Proofs.Frontend.IO.RDF.OWLMapping
+import Proofs.Semantics.Data.DataRanges
+import Proofs.Calculi.Tableau.SROIQD.Termination.DataRangeExact
+import Proofs.Calculi.Tableau.SROIQD.Termination.WiderDataReduction.Partition
+import Proofs.Calculi.Tableau.SROIQD.Termination.WiderDataReduction.Reverse
+import Proofs.Calculi.Tableau.SROIQD.Termination.WiderDataReduction.Forward
+import Proofs.Calculi.Tableau.SROIQD.Termination.RealDecision
+import Proofs.Strategy.Pipeline.EL
+import Proofs.Strategy.Pipeline.Reference
+import Proofs.Procedures.Classification.SaturationClassifier
+import Proofs.Strategy.Pipeline.Runtime
+import Proofs.Strategy.Pipeline.RealSemantics
 
 /-!
 Regression tests for RDF/Turtle ontology-header metadata mapping, cross-file

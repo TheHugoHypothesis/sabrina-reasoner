@@ -5,6 +5,15 @@ import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
 import Sabrina.Frontend.IO.RDF.TurtleParser
 import Sabrina.Frontend.IO.RDF.XMLParser
+import Proofs.Services.ABox.Materialize
+import Proofs.Services.ABox.ABoxAbstraction
+import Proofs.Services.ABox.SWRLMaterialize
+import Proofs.Services.Rules.SWRLReduction.FastQuery
+import Proofs.Services.Rules.SWRLBoundedAdmission
+import Proofs.Strategy.Pipeline.Runtime
+import Proofs.Calculi.Tableau.SROIQD.Termination.ExtendedQueryDecision
+import Proofs.Frontend.IO.RDF.Graph
+import Proofs.Semantics.Data.Datatypes.Extended
 
 /-! End-to-end regression tests for `Sabrina.OWL2.Materialize` and
     `Sabrina.OWL2.RDF.Serialize`:

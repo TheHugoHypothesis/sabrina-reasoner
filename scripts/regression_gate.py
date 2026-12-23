@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Fast structural regression gate for SABRINA classification.
 
-Runs a curated set of 15 canary ontologies spanning every major structural regime
+Runs a curated set of 18 canary ontologies spanning every major structural regime
 (cardinality+disjunctions, critical ABox/nominals+chains, OBO role-chain controls,
-and large-saturation memory stress) in ~37 s (~17 s with --fast).
+large-saturation memory stress, and taxonomies with many superclasses, and models reused between classes) in ~37 s (~17 s with --fast).
 
 Enforces:
   1. Tight per-ontology timeout (no 60 s hangs)

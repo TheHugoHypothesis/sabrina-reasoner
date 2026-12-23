@@ -2,6 +2,12 @@ import Sabrina.CLI.Routes
 import Sabrina.Calculi.Saturation.ELNormalizeSound
 import Sabrina.Services.ABox.IncrementalABox
 import Sabrina.Services.ABox.IncrementalRL
+import Proofs.Semantics.OWL2.DirectSemantics
+import Proofs.Semantics.OWL2.RealTransferFull
+import Proofs.Semantics.Rules.SWRL
+import Proofs.Services.ABox.IncrementalABox
+import Proofs.Services.ABox.IncrementalRL
+import Proofs.Services.ABox.SWRLAbstraction
 
 /-!
 # Answers of the incremental session engines
@@ -125,8 +131,6 @@ def rlRebuild (c : ResolvedOFNClosure) (base : Ontology) (abox : List Asserted) 
     (.init (compileRL base c.rules))
 
 end RL
-
-/-! ## EL -/
 
 section EL
 

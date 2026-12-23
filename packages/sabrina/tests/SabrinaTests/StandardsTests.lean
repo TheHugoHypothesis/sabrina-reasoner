@@ -1,6 +1,9 @@
 import Sabrina.Semantics.Data.Datatypes.StandardsCorrespondence
 import Sabrina.Semantics.Data.Datatypes.XMLCorrespondence
 import Sabrina.Semantics.Data.Datatypes.RegexGrammarCorrespondence
+import Proofs.Semantics.Data.Datatypes.StandardsCorrespondence
+import Proofs.Semantics.Data.Datatypes.XMLCorrespondence
+import Proofs.Semantics.Data.Datatypes.RegexGrammarCorrespondence
 
 /-! Datatype-standards runtime & correspondence regression suite covering:
 1. IEEE-754 binary32 & binary64 ties-to-even, subnormal, underflow, overflow,

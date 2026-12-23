@@ -1,4 +1,7 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.SourceImportConformance
+import Proofs.Calculi.Tableau.SROIQD.Termination.SourceImportConformance.Parser
+import Proofs.Calculi.Tableau.SROIQD.Termination.SourceImportConformance.RoundTrip
+import Proofs.Calculi.Tableau.SROIQD.Termination.SourceImportConformance.ImportsAndDecide
 
 /-! Live fuel-free regressions for `owl:bottomDataProperty` and
 `owl:topDataProperty` across both `decideWithWiderDataRanges?` (standard

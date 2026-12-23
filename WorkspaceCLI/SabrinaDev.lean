@@ -109,7 +109,7 @@ private def withSaturated (path : String)
 private def criticalMode (path : String) (limit : Nat) : IO UInt32 :=
   withSaturated path fun named core res => do
   let crit := named.filter fun a =>
-    match coupledClassStatusAt core res a with
+    match classStatusAt core res a with
     | some (_, _, clashed, c) => c && !clashed
     | none => false
   line "critical_count" [("critical", toJson crit.length)]
@@ -122,7 +122,7 @@ private def classMode (path cls : String) (steps : Nat) : IO UInt32 :=
   withSaturated path fun named core res => do
   unless named.contains cls do
     IO.eprintln s!"class not found: {cls}"; return 2
-  let some (idx, v, clashed, crit) := coupledClassStatusAt core res cls
+  let some (idx, v, clashed, crit) := classStatusAt core res cls
     | line "class" [("iri", toJson cls), ("status", toJson "no saturation node")]; return 0
   line "class" [("iri", toJson cls), ("concept", toJson idx), ("node", toJson v),
     ("clashed", toJson clashed), ("critical", toJson crit)]

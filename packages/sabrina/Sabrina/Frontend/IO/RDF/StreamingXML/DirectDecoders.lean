@@ -1,4 +1,5 @@
 import Sabrina.Frontend.IO.RDF.StreamingXML.Primitives
+import Sabrina.Frontend.IO.ByteScan
 
 namespace Sabrina.OWL2.RDF.StreamingXML
 
@@ -7,7 +8,7 @@ open Sabrina.OWL2.FunctionalSyntax
 open Sabrina.OWL2.StrictTyping
 open Sabrina.OWL2.RDF
 open Sabrina.OWL2.RDF.OWLMapping
-
+open Sabrina.OWL2.ByteScan (byteAt rawExtract rangeEqLit)
 /-! ### 9. Raw Byte-Level Leaf & Reification Skimmers -/
 
 /-- Fast-skip a leaf element's body (text / CDATA / comments / PIs only, NO nested
@@ -1400,6 +1401,5 @@ def streamTopLevelNode (parentScope : NsScope) : StreamM Unit := do
   restoreCache savedCache
   modify fun st => { st with pos := nodeStart }
   let _ ← withLiScope (parseNodeToResidual parentScope)
-
 
 end Sabrina.OWL2.RDF.StreamingXML

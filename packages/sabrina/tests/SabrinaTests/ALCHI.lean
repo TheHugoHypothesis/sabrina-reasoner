@@ -1,4 +1,5 @@
 import Sabrina.Logics.ALCHI.Query
+import Proofs.Logics.ALCHI.Query
 
 namespace SabrinaTests.ALCHI
 

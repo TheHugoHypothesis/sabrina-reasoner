@@ -1,4 +1,5 @@
 import Sabrina.Frontend.Preprocess.Interned
+import Proofs.Frontend.Preprocess.Interned
 
 /-! Unit tests for the interned core representation. -/
 

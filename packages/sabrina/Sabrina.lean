@@ -27,7 +27,7 @@ import Sabrina.Calculi.Saturation.ParallelEL
 import Sabrina.Calculi.Saturation.Horn
 import Sabrina.Calculi.Saturation.RoleAuto
 import Sabrina.Kernel.SatCheck
-import Sabrina.Engines.Saturation.Graph
+import Sabrina.Engines.Saturation.Run
 import Sabrina.Kernel.SaturationCompleteness
 import Sabrina.Kernel.LocalModelCheck
 import Sabrina.Kernel.RefutationCheck
@@ -44,10 +44,16 @@ import Sabrina.Services.ABox.ABoxAbstraction
 import Sabrina.Strategy.Pipeline
 import Sabrina.Services.Explain.FreeDatatypes
 import Sabrina.Services.Explain.Justification
-import Sabrina.Services.Explain.RuntimeSound
+import Sabrina.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
+import Sabrina.Procedures.Classification.Hierarchy
+import Sabrina.Calculi.Saturation.ELNormalizeSound
+import Sabrina.Frontend.Preprocess.RealUnfold
 import Sabrina.Services.Explain.RuleExplain
 import Sabrina.Strategy.Pipeline.FallbackSound
-import Sabrina.Strategy.Pipeline.FastRuntimeSound
+import Sabrina.Strategy.Pipeline.Reference
+import Sabrina.Procedures.Classification.ExactClassifier
+import Sabrina.Procedures.Classification.SaturationClassifier
+import Sabrina.Procedures.Classification.Taxonomy
 import Sabrina.Strategy.Pipeline.ClosureCheck
 import Sabrina.Strategy.Pipeline.RealizeSound
 import Sabrina.Services.ABox.MaterializeSound
@@ -76,7 +82,7 @@ import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
 import Sabrina.Semantics.Rules.DataRelabel
 import Sabrina.Semantics.Rules.SWRL
-import Sabrina.Semantics.Rules.ConclusionEntailment
+import Sabrina.Semantics.OWL2.ConclusionEntailment
 import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.Rules.Profile
 import Sabrina.Semantics.Rules.SWRLTab
@@ -93,4 +99,3 @@ import Sabrina.Semantics.OWL2.QueryEntailment
 import Sabrina.Semantics.Data.Datatypes.XMLLiteral
 import Sabrina.Calculi.Tableau.SROIQD.OntologyQueries
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
-import Sabrina.Procedures.Classification.FastConsistencySound

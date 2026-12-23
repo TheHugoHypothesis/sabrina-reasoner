@@ -1,4 +1,8 @@
 import Sabrina.Calculi.Tableau.SROIQD.Search.Transitions
+import Proofs.Calculi.Tableau.SROIQD.Branch
+import Proofs.Calculi.Tableau.SROIQD.Model
+import Proofs.Calculi.Tableau.SROIQD.Search.Transitions
+import Proofs.Semantics.SROIQD.Semantics
 
 namespace Sabrina.OWL2.SROIQD
 
@@ -8,8 +12,11 @@ open Sabrina.OWL2.Datatypes (Value FloatVal DateTimeVal datatypeMap decodeLitera
 open Sabrina.OWL2.DataRanges (compile compileSolvedRange SolvedRange)
 
 private local instance : Hashable DataRange := ⟨hashDataRange⟩
+
 private local instance : Hashable Concept := ⟨hashConcept⟩
+
 private local instance : LawfulHashable DataRange := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+
 private local instance : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
 
 private theorem isTriggered_sound {s : Branch} {i : Interpretation datatypeMap}
@@ -450,7 +457,6 @@ private def deterministicGCI (p : Problem) (st : StaticIndex p) (s : Branch) (id
             items := ⟨(x, q.sup), fun i env hm hs => hm.tbox q hq (env x)
               (support.property.2 i (env x) (fun c hc => Branch.known_sound hs (support.property.1 c hc)))⟩ :: items
   if items.isEmpty then return none else return some (addManySame items)
-
 
 /-- `x` is the node of a named individual `{a}`: the nominal disjunct is already satisfied
     (`Branch.noms`), so the disjunction need not be split. -/
@@ -1637,6 +1643,5 @@ def toBlockedModels (p : Problem) (s : Branch) : List SROIQDModel :=
       if hasChild.contains y then none
       else (subsetBlocker bi idx.nodes y).map (y, ·)
     ([buildQuotientModel p s pairRedirs, buildQuotientModel p s leafRedirs]).filterMap id
-
 
 end Sabrina.OWL2.SROIQD

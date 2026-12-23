@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.UniversalRoleAxioms
+import Proofs.Calculi.Tableau.SROIQD.Termination.UniversalRoleAxioms
 
 /-! Live fuel-free regressions for `owl:topObjectProperty` in OWL 2 DL role
 axioms: unary role inclusions (`R ⊑ U`, `U ⊑ R`, transitive universal closure,

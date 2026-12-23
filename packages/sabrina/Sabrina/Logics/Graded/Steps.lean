@@ -1,4 +1,6 @@
 import Sabrina.Logics.Graded.Branch
+import Proofs.Logics.Graded.Branch
+import Proofs.Logics.Graded.Semantics
 
 namespace Sabrina.Graded
 

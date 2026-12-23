@@ -1,5 +1,7 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WeakRegularity
 import Sabrina.Calculi.Tableau.SROIQD.Termination.SROIQDecidable
+import Proofs.Calculi.Tableau.SROIQD.Termination.WeakRegularity
+import Proofs.Logics.RoleChains.Regularity
 
 namespace Sabrina.OWL2.RoleHierarchy.Stefanoni
 
@@ -21,10 +23,10 @@ private theorem rankExists {p} (h : RegularObjectInput p) :
     (findRank p.rules p.chains).isSome = true :=
   weaklyRegular_findRank_isSome h.ordinary h.lengths h.regular
 
-private def computedRank {p} (h : RegularObjectInput p) : Rank :=
+def computedRank {p} (h : RegularObjectInput p) : Rank :=
   (findRank p.rules p.chains).get (rankExists h)
 
-private theorem checked {p} (h : RegularObjectInput p) : p.isSROIQ (computedRank h) = true := by
+theorem checked {p} (h : RegularObjectInput p) : p.isSROIQ (computedRank h) = true := by
   have hr := Sabrina.RoleChains.checkRegular_iff.mpr
     (Sabrina.RoleChains.findRank_sound (Option.some_get (rankExists h)).symm)
   have hc : p.chains.all (fun c => isCoreObjPropIRI c.head && c.bodyNames.all isCoreObjPropIRI) = true := by
@@ -50,18 +52,5 @@ qualified counting restrictions, nominals and object keys use the same total
 forest procedure. -/
 def decideRegularObject (p : Problem) (h : RegularObjectInput p) : Bool :=
   decideSROIQBool (checked h)
-
-theorem decideRegularObject_iff {p : Problem} (h : RegularObjectInput p) :
-    decideRegularObject p h = true ↔ p.Sat :=
-  decideSROIQBool_iff (checked h)
-
-theorem decideRegularObject_ontology_iff {p : Problem} {o : Ontology} {defs}
-    (hnorm : Normalize.normalizeWithDefs o = some (defs,p)) (hroot : p.root = .top)
-    (h : RegularObjectInput p) :
-    decideRegularObject p h = true ↔ Satisfiable Datatypes.datatypeMap o :=
-  decideSROIQBool_ontology_iff (checked h) hnorm hroot
-
-#print axioms decideRegularObject_iff
-#print axioms decideRegularObject_ontology_iff
 
 end Sabrina.OWL2.RoleHierarchy.Stefanoni

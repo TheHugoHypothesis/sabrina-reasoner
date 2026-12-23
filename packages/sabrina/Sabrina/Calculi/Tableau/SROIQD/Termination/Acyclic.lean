@@ -1,5 +1,10 @@
 import Sabrina.Calculi.Tableau.DecisionProcedure
 import Sabrina.Calculi.Tableau.SROIQD.Termination.Closure
+import Proofs.Calculi.Tableau.SROIQD.Branch
+import Proofs.Calculi.Tableau.SROIQD.CoreCompleteness
+import Proofs.Calculi.Tableau.SROIQD.Termination.Closure
+import Proofs.Logics.ALC.Types
+import Proofs.Semantics.SROIQD.Semantics
 
 /-! A depth-limited input fragment with propositional GCIs and at most one
 named class assertion. The assertion can have nested existential and
@@ -19,7 +24,7 @@ def isLocal : Concept → Bool
   | .conj a b | .disj a b => isLocal a && isLocal b
   | _ => false
 
-private theorem local_core {c : Concept} (h : isLocal c = true) : c.isCore = true := by
+theorem local_core {c : Concept} (h : isLocal c = true) : c.isCore = true := by
   induction c <;> simp_all [isLocal, Concept.isCore]
 
 /-- The universal GCIs cannot generate role successors. All modal obligations
@@ -38,20 +43,9 @@ def Input.problem (input : Input) : Problem :=
 def Input.goal (input : Input) : Concept :=
   input.anchor.elim .top Prod.snd
 
-private theorem core_ordinary {c : Concept} (h : c.isCore = true) :
+theorem core_ordinary {c : Concept} (h : c.isCore = true) :
     c.isOrdinary = true := by
   induction c <;> simp_all [Concept.isCore, Concept.isOrdinary]
-
-theorem problem_ordinary (input : Input) : input.problem.isOrdinary = true := by
-  simp only [Problem.isOrdinary, Input.problem, Concept.isOrdinary, List.all_nil,
-    Bool.and_eq_true, List.all_eq_true, true_and, and_true]
-  refine ⟨?_,?_⟩
-  · intro q hq
-    exact ⟨core_ordinary (local_core (input.localTBox q hq).1),
-      core_ordinary (local_core (input.localTBox q hq).2)⟩
-  · intro q hq
-    obtain ⟨a,ha,rfl⟩ := List.mem_map.mp hq
-    exact core_ordinary (input.coreAnchor a (by simpa using ha))
 
 abbrev Row := List Concept
 
@@ -194,7 +188,7 @@ private theorem stabilize_fixed (pool : List Row) :
     omega
 termination_by pool.length
 
-private def survivors (input : Input) : List Row := stabilize (candidates input)
+def survivors (input : Input) : List Row := stabilize (candidates input)
 
 private theorem survivor_concepts {input : Input} {row : Row} (hr : row ∈ survivors input) :
     row ⊆ concepts input :=
@@ -287,10 +281,10 @@ private theorem realized_stabilizes {input : Input} {i : Interpretation datatype
   · exact hpool x
 termination_by pool.length
 
-private def pick (input : Input) : Option Row :=
+def pick (input : Input) : Option Row :=
   (survivors input).find? (fun row => row.contains input.goal)
 
-private theorem pick_mem {input : Input} {row : Row} (h : pick input = some row) :
+theorem pick_mem {input : Input} {row : Row} (h : pick input = some row) :
     row ∈ survivors input ∧ input.goal ∈ row :=
   ⟨List.mem_of_find?_eq_some h,
     List.contains_iff_mem.mp (List.find?_some (p := fun (r : Row) => r.contains input.goal) h)⟩
@@ -315,7 +309,7 @@ private theorem pick_complete {input : Input} (hs : input.problem.Sat) :
     rw [List.contains_iff_mem.mpr hg] at hnone
     contradiction
 
-private def table (input : Input) (first : Row) : List (Row × Nat) :=
+def table (input : Input) (first : Row) : List (Row × Nat) :=
   (first :: survivors input).zipIdx
 
 private theorem table_first (input : Input) (first : Row) :
@@ -357,7 +351,7 @@ private theorem ordinary_role {input : Input} {r : IRI} (hr : r ∈ roleNames in
   obtain ⟨_,h⟩ := List.mem_filter.mp hc
   cases c <;> simp_all [conceptRole, Concept.isCore]
 
-private def materialize (input : Input) (first : Row) : Branch :=
+def materialize (input : Input) (first : Row) : Branch :=
   let ts := table input first
   { labels := ts.flatMap fun (row,x) => row.map (x, ·)
     edges := (roleNames input).flatMap fun r =>
@@ -404,7 +398,7 @@ private theorem edge_iff {input : Input} {first : Row} {r : OrientedRole} {x y :
     · rintro ⟨hr,src,dst,hs,hd,hp⟩
       exact ⟨hr,dst,src,hd,hs,(permits_flip (r,false) dst src).symm.trans hp⟩
 
-private theorem table_of_support {input : Input} {first : Row} {x : Nat}
+theorem table_of_support {input : Input} {first : Row} {x : Nat}
     (h : x ∈ (materialize input first).support) : ∃ row, (row,x) ∈ table input first := by
   let b := materialize input first
   change x ∈ (b.labels.map Prod.fst ++ b.edges.flatMap (fun (_,a,c) => [a,c])) ++
@@ -438,7 +432,7 @@ private theorem label_core {input : Input} {first : Row}
   obtain ⟨row,ht,hc⟩ := label_iff.mp h
   exact (List.mem_filter.mp (survivor_concepts (table_row hf ht) hc)).2
 
-private theorem open_clash_free {input : Input} {first : Row} (hf : first ∈ survivors input) :
+theorem open_clash_free {input : Input} {first : Row} (hf : first ∈ survivors input) :
     (materialize input first).CoreClashFree := by
   constructor
   · intro x h
@@ -452,7 +446,7 @@ private theorem open_clash_free {input : Input} {first : Row} (hf : first ∈ su
     have hb := row_coherent (table_row hf hp) hp'
     simp [coherent, hn'] at hb
 
-private theorem table_top {input : Input} {first row : Row} {x : Nat}
+theorem table_top {input : Input} {first row : Row} {x : Nat}
     (hf : first ∈ survivors input) (hr : (row,x) ∈ table input first) :
     (x,.top) ∈ (materialize input first).labels :=
   label_iff.mpr ⟨row,hr,row_top (table_row hf hr)⟩
@@ -467,7 +461,7 @@ private theorem anchor_index {input : Input} {first : Row} {a : IRI} {c : Concep
     simpa [h] using hk.symm
   · rfl
 
-private theorem open_saturated {input : Input} {first : Row}
+theorem open_saturated {input : Input} {first : Row}
     (hf : first ∈ survivors input) (hg : input.goal ∈ first) :
     (materialize input first).SROIQDSaturated input.problem := by
   constructor
@@ -571,13 +565,13 @@ private theorem materialized_sat {input : Input} {first : Row}
         exact (anchor_index h h0).symm
     all_goals simp [materialize]
 
-private def branchDecEq : DecidableEq Branch := fun a b => by
+def branchDecEq : DecidableEq Branch := fun a b => by
   cases a
   cases b
   simp only [Branch.mk.injEq]
   infer_instance
 
-private def openRules {p : Problem} (leaf : Branch) (model : leaf.Sat p)
+def openRules {p : Problem} (leaf : Branch) (model : leaf.Sat p)
     (clashFree : leaf.CoreClashFree) (saturated : leaf.SROIQDSaturated p) :
     TerminatingRuleSet p := by
   letI := branchDecEq
@@ -601,7 +595,7 @@ private def openRules {p : Problem} (leaf : Branch) (model : leaf.Sat p)
         exact ⟨clashFree,saturated⟩
       · contradiction }
 
-private def closedRules {p : Problem} (refuted : ∀ s : Branch, ¬ s.Sat p) :
+def closedRules {p : Problem} (refuted : ∀ s : Branch, ¬ s.Sat p) :
     TerminatingRuleSet p where
   measure := fun _ => 0
   step s := some ⟨[], fun hs => (refuted s hs).elim⟩
@@ -624,30 +618,6 @@ def terminatingRules (input : Input) : TerminatingRuleSet input.problem :=
     obtain ⟨row,hrow⟩ := pick_complete (input := input) ⟨i,hm,x,True.intro⟩
     rw [h] at hrow
     contradiction
-
-/-- Every selected leaf stores `⊤` at each of its supported nodes. -/
-theorem terminal_top (input : Input) (s : Branch)
-    (h : (terminatingRules input).step s = none) :
-    ∀ x ∈ s.support, (x,.top) ∈ s.labels := by
-  unfold terminatingRules at h
-  split at h
-  · rename_i row hp
-    have he : s = materialize input row := by
-      unfold openRules at h
-      dsimp only at h
-      split at h <;> first | assumption | contradiction
-    subst s
-    intro x hx
-    obtain ⟨r,hr⟩ := table_of_support hx
-    exact table_top (pick_mem hp).1 hr
-  · contradiction
-
-theorem decide_ontology_iff {o : Ontology} {defs : DatatypeDefs} {input : Input} {s : Branch}
-    (hnorm : normalizeWithDefs o = some (defs,input.problem))
-    (hinit : initial input.problem = some s) :
-    ((∃ openB, decideBranch (terminatingRules input) s = .sat openB) ↔ Satisfiable datatypeMap o) ∧
-    ((∃ d, decideBranch (terminatingRules input) s = .unsat d) ↔ ¬ Satisfiable datatypeMap o) :=
-  decideBranch_ontology_iff (terminatingRules input) hnorm rfl (problem_ordinary input) hinit
 
 private theorem core_no_individuals {c : Concept} (hc : c.isCore = true) :
     c.individuals = [] := by
@@ -677,29 +647,20 @@ theorem initial_exists (input : Input) : ∃ s, initial input.problem = some s :
     rw [lookup]
     rfl
 
-private theorem initial_isSome (input : Input) : (initial input.problem).isSome = true := by
+theorem initial_isSome (input : Input) : (initial input.problem).isSome = true := by
   obtain ⟨s,hs⟩ := initial_exists input
   simp [hs]
 
-private def start (input : Input) : Branch :=
+def start (input : Input) : Branch :=
   (initial input.problem).get (initial_isSome input)
-
-private theorem initial_start (input : Input) : initial input.problem = some (start input) :=
-  (Option.some_get (initial_isSome input)).symm
 
 /-- Total entry point for a bounded-depth normalized problem. -/
 def run (input : Input) : TableauDecision :=
   decideBranch (terminatingRules input) (start input)
 
-theorem run_ontology_iff {o : Ontology} {defs : DatatypeDefs} {input : Input}
-    (hnorm : normalizeWithDefs o = some (defs,input.problem)) :
-    ((∃ openB, run input = .sat openB) ↔ Satisfiable datatypeMap o) ∧
-    ((∃ d, run input = .unsat d) ↔ ¬ Satisfiable datatypeMap o) :=
-  decide_ontology_iff hnorm (initial_start input)
-
 section Regression
 
-private def topConjunction : Input where
+def topConjunction : Input where
   tbox := []
   anchor := some ("urn:sabrina:termination:anchor",.conj .top .top)
   localTBox := by simp
@@ -710,7 +671,7 @@ private def topConjunction : Input where
     subst a
     rfl
 
-private def inverseContradiction : Input where
+def inverseContradiction : Input where
   tbox := []
   anchor := some ("urn:sabrina:termination:anchor",
     .some ("urn:sabrina:termination:edge",false) (.all ("urn:sabrina:termination:edge",true) .bottom))
@@ -722,57 +683,14 @@ private def inverseContradiction : Input where
     subst a
     decide
 
-private def topConjunctionOntology : Ontology := topConjunction.problem.toOntology.reverse
-private def inverseContradictionOntology : Ontology := inverseContradiction.problem.toOntology.reverse
+def topConjunctionOntology : Ontology := topConjunction.problem.toOntology.reverse
 
-#guard (match run topConjunction with | .sat _ => true | .unsat _ => false)
-
-private theorem top_conjunction_pick : (pick topConjunction).isSome = true := by decide +kernel
-
-private theorem inverse_contradiction_decides :
-    (match run inverseContradiction with | .sat _ => false | .unsat _ => true) = true := by decide +kernel
-
-theorem top_conjunction_satisfiable : Satisfiable datatypeMap topConjunctionOntology := by
-  have hp := top_conjunction_pick
-  cases h : pick topConjunction with
-  | none => simp [h] at hp
-  | some row =>
-    obtain ⟨hm,hg⟩ := pick_mem h
-    apply (Normalize.normalizeWithDefs_sat_iff (o := topConjunctionOntology) (defs := [])
-      (p := topConjunction.problem) rfl).mpr
-    apply (satisfiable_iff_sat topConjunction.problem rfl).mpr
-    exact sroiqd_saturated_sat (problem_ordinary topConjunction)
-      (open_clash_free hm) (open_saturated hm hg)
-
-theorem inverse_contradiction_unsatisfiable :
-    ¬ Satisfiable datatypeMap inverseContradictionOntology := by
-  apply (run_ontology_iff (o := inverseContradictionOntology) (input := inverseContradiction) rfl).2.mp
-  have h := inverse_contradiction_decides
-  cases e : run inverseContradiction <;> simp_all
+def inverseContradictionOntology : Ontology := inverseContradiction.problem.toOntology.reverse
 
 end Regression
 
 end Sabrina.OWL2.SROIQD.Termination.Acyclic
 
 namespace Sabrina.OWL2.SROIQD
-
-/-- Propositional GCIs with at most one named class assertion in ordinary ALCI.
-All modality is confined to the finite-depth assertion. The remaining
-normalized problem fields, including the query root, have default values. -/
-def Problem.isBoundedDepth (p : Problem) : Prop :=
-  ∃ input : Termination.Acyclic.Input, input.problem = p
-
-theorem Problem.boundedDepth_hasRuleSet {p : Problem} (h : p.isBoundedDepth) :
-    Nonempty (Sabrina.OWL2.DecisionProcedure.TerminatingRuleSet p) := by
-  obtain ⟨input,rfl⟩ := h
-  exact ⟨Termination.Acyclic.terminatingRules input⟩
-
-#print axioms Termination.Acyclic.terminatingRules
-#print axioms Termination.Acyclic.terminal_top
-#print axioms Termination.Acyclic.decide_ontology_iff
-#print axioms Termination.Acyclic.run_ontology_iff
-#print axioms Termination.Acyclic.top_conjunction_satisfiable
-#print axioms Termination.Acyclic.inverse_contradiction_unsatisfiable
-#print axioms Problem.boundedDepth_hasRuleSet
 
 end Sabrina.OWL2.SROIQD

@@ -1,5 +1,6 @@
 import Sabrina.Semantics.Data.Datatypes
 import Sabrina.Semantics.Data.Datatypes.IrrationalCuts
+import Proofs.Semantics.Data.Datatypes
 
 /-! Reference datatype map for the real numbers. A rational is kept in the
 ordinary carrier. Every irrational real is represented by its Dedekind cut.
@@ -76,11 +77,5 @@ def realDatatypeMap : DatatypeMap where
         cases v <;> try contradiction
         exact ⟨rfl, hv.1 ▸ (valueSpace_real_iff _).mpr (.inl ⟨_, rfl⟩)⟩
       | inr c => exact hv.1
-
-theorem realDatatypeMap_lexical (l : Literal) (v : Value) (h : decodeLiteral l = some v) :
-    realDatatypeMap.lexicalValue l = some (.inl v) := by
-  change (decodeLiteral l).map Sum.inl = _
-  rw [h]
-  rfl
 
 end Sabrina.OWL2.Datatypes

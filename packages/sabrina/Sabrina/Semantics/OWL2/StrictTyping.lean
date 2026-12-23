@@ -208,13 +208,6 @@ def listsDisjointFast (xs ys : List IRI) : Bool :=
     let s := Std.HashSet.ofList ys
     xs.all fun x => !s.contains x
 
-theorem listsDisjointFast_eq (xs ys : List IRI) :
-    listsDisjointFast xs ys = listsDisjoint xs ys := by
-  unfold listsDisjointFast listsDisjoint
-  cases ys with
-  | nil => simp
-  | cons y ys => simp [Std.HashSet.contains_ofList]
-
 /-- Propositional specification of W3C OWL 2 DL §5.8.1–§5.8.2 entity declaration
 typing and punning validity across an import closure. -/
 def TypingValid (decls : List EntityDecl) (annots : List AnnotationAxiom) (ont : Ontology) : Prop :=
@@ -254,12 +247,6 @@ def checkTyping (decls : List EntityDecl) (annots : List AnnotationAxiom) (ont :
   (ont.flatMap axiomDataProps).all (fun dp => isBuiltInDataProp dp || declDataSet.contains dp) &&
   (annots.flatMap annotAxiomProps).all (fun ap => isBuiltInAnnotProp ap || declAnnSet.contains ap)
 
-theorem checkTyping_iff (decls : List EntityDecl) (annots : List AnnotationAxiom) (ont : Ontology) :
-    checkTyping decls annots ont = true ↔ TypingValid decls annots ont := by
-  unfold checkTyping TypingValid
-  simp only [listsDisjointFast_eq, Std.HashSet.contains_ofList, Bool.and_eq_true,
-    List.all_eq_true, Bool.or_eq_true, and_assoc]
-
 /-- Diagnostic W3C §5.8.1–§5.8.2 typing and punning checker returning a clear
 error message on violation, or `none` iff `TypingValid decls annots ont`. -/
 def diagnoseTyping (decls : List EntityDecl) (annots : List AnnotationAxiom) (ont : Ontology) :
@@ -296,16 +283,5 @@ def diagnoseTyping (decls : List EntityDecl) (annots : List AnnotationAxiom) (on
     some "W3C OWL 2 DL §5.8.2 violation: undeclared AnnotationProperty IRI"
   else
     none
-
-theorem ite_not_isNone (b : Bool) (msg : String) (k : Option String) :
-    (if !b then some msg else k).isNone = (b && k.isNone) := by
-  cases b <;> rfl
-
-theorem diagnoseTyping_isNone_iff (decls : List EntityDecl) (annots : List AnnotationAxiom)
-    (ont : Ontology) :
-    (diagnoseTyping decls annots ont).isNone = true ↔ TypingValid decls annots ont := by
-  rw [← checkTyping_iff]
-  unfold diagnoseTyping checkTyping
-  simp only [ite_not_isNone, Option.isNone_none, Bool.and_true, Bool.and_assoc]
 
 end Sabrina.OWL2.StrictTyping

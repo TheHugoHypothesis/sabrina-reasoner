@@ -4,7 +4,7 @@ import Sabrina.CLI.SROIQDQuery
 import Sabrina.CLI.OFNQuery
 import Sabrina.CLI.ImportCatalog
 import Sabrina.Frontend.IO.RDF.StreamingXML
-import Sabrina.Engines.Saturation.Graph
+import Sabrina.Engines.Saturation.Run
 import Sabrina.Kernel.SaturationCompleteness
 import Sabrina.Observability.Trace
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL

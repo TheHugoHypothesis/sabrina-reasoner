@@ -1,4 +1,5 @@
 import Sabrina.Logics.ALCH.Hierarchy
+import Proofs.Logics.ALCH.Hierarchy
 
 namespace SabrinaTests.ALCH
 

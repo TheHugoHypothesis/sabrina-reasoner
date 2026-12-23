@@ -127,7 +127,7 @@ private def isDataPropIRI (st : MapState) (iri : IRI) : Bool :=
     | some ix => ix.dataProps.contains iri
     | none => st.dataProps.contains iri
 
-private def isKnownMetadataVocab (iri : IRI) : Bool :=
+def isKnownMetadataVocab (iri : IRI) : Bool :=
   iri.startsWith "http://purl.org/dc/terms/" ||
   iri.startsWith "http://purl.org/dc/elements/1.1/" ||
   iri.startsWith "http://www.w3.org/2004/02/skos/core#" ||
@@ -157,22 +157,26 @@ private def isClassIRI (st : MapState) (iri : IRI) : Bool :=
 -- triples consumed or caches blank nodes holds a second reference to the state, so each of those
 -- writes copies `consumed` or the cache it touches: quadratic in the triples.
 private def isObjPropM (iri : IRI) : MapM Bool := return isObjPropIRI (← get) iri
+
 private def isDataPropM (iri : IRI) : MapM Bool := return isDataPropIRI (← get) iri
+
 private def isAnnotPropM (iri : IRI) : MapM Bool := return isAnnotPropIRI (← get) iri
+
 private def isDatatypeM (iri : IRI) : MapM Bool := return isDatatypeIRI (← get) iri
+
 private def isClassM (iri : IRI) : MapM Bool := return isClassIRI (← get) iri
 
-private def termToIndividual (docId : String) : RDFTerm → Except String Individual
+def termToIndividual (docId : String) : RDFTerm → Except String Individual
   | .iri i => .ok (.named i)
   | .bnode b => .ok (.anonymous docId b)
   | .literal _ _ _ => .error "expected IRI or blank node for individual, got literal"
 
-private def termToAnnotationSubject (docId : String) : RDFTerm → Except String AnnotationSubject
+def termToAnnotationSubject (docId : String) : RDFTerm → Except String AnnotationSubject
   | .iri i => .ok (.iri i)
   | .bnode b => .ok (.anonymous docId b)
   | .literal _ _ _ => .error "expected IRI or blank node for annotation subject, got literal"
 
-private def termToAnnotationValue (docId : String) : RDFTerm → Except String AnnotationValue
+def termToAnnotationValue (docId : String) : RDFTerm → Except String AnnotationValue
   | .iri i => .ok (.iri i)
   | .bnode b => .ok (.anonymous docId b)
   | t@(.literal _ _ _) =>
@@ -484,7 +488,7 @@ private def consumeNamedClassBody (fuel : Nat) (pred : IRI) (obj : RDFTerm) : Ma
 private def addAxiom (ax : Axiom) : MapM Unit :=
   modify fun st => { st with axioms := ax :: st.axioms }
 
-private def entityKindTag : EntityKind → Nat
+def entityKindTag : EntityKind → Nat
   | .cls => 0
   | .datatype => 1
   | .objectProperty => 2
@@ -989,7 +993,7 @@ private def passTBoxRBoxAxioms (fuel : Nat) : MapM Unit := do
         | _ => os := (← consumeObjPropExpr item) :: os
       addAxiom (.hasKey dom os.reverse ds.reverse)
 
-private def isStructuralBNodeType (o : RDFTerm) : Bool :=
+def isStructuralBNodeType (o : RDFTerm) : Bool :=
   o == .iri owlClass || o == .iri owlRestriction || o == .iri rdfsDatatype ||
   o == .iri owlObjectProperty || o == .iri owlDatatypeProperty || o == .iri (rdfNS ++ "List")
 
@@ -1094,7 +1098,7 @@ private def seedImportedDecls (st : MapState) (decls : List EntityDecl) : MapSta
       | .annotationProperty => { acc with annotProps := d.iri :: acc.annotProps }
       | .namedIndividual => { acc with namedInds := d.iri :: acc.namedInds }) st
 
-private def buildSubjectIndex (triples : Array RDFTriple) : Std.HashMap RDFTerm (Array Nat) := Id.run do
+def buildSubjectIndex (triples : Array RDFTriple) : Std.HashMap RDFTerm (Array Nat) := Id.run do
   let mut m : Std.HashMap RDFTerm (Array Nat) := Std.HashMap.emptyWithCapacity (triples.size / 2 + 1)
   for h : i in [0:triples.size] do
     let s := triples[i].subject
@@ -1225,7 +1229,7 @@ private inductive RawParsedDoc where
       (ontologyIRI : Option IRI) (versionIRI : Option IRI)
       (imports : List IRI) (decls : List EntityDecl)
 
-private def scanRDFHeaderAndDecls (g : RDFGraph) :
+def scanRDFHeaderAndDecls (g : RDFGraph) :
     Option IRI × Option IRI × List IRI × List EntityDecl := Id.run do
   let mut hdrTerm : Option RDFTerm := none
   let mut ontIRI : Option IRI := none
@@ -1803,7 +1807,7 @@ def encodeOntologyRDF (decls : List EntityDecl) (ont : Ontology)
     for r in rules do encodeSWRLRuleEnc r).run {}
   { triples := st.triples.reverse }
 
-private def checkRDFRoundtrip (decls : List EntityDecl) (ont : Ontology)
+def checkRDFRoundtrip (decls : List EntityDecl) (ont : Ontology)
     (ontIRI : Option IRI := none) (verIRI : Option IRI := none)
     (rules : List SWRL.SWRLRule := []) : Bool :=
   let g := encodeOntologyRDF decls ont ontIRI verIRI [] rules
@@ -1867,36 +1871,6 @@ set_option maxHeartbeats 800000 in
 theorem owl2_rdf_anon_fresh_label_roundtrip : checkAnonFreshLabelRoundtrip = true := by
   decide
 
-/-- Kernel-checked normative round-trip correspondence for the W3C OWL 2 RDF mapping:
-    forward-encoding declarations, headers, class expressions (`Restriction`, `AllDisjointClasses`),
-    property chains, role characteristics, keys, data ranges (`DatatypeRestriction`), and
-    positive/negative assertions into RDF graphs and mapping back via `mapRDFGraph` with
-    `strictUnconsumed := true` succeeds with zero unconsumed triples and recovers the exact
-    structural axioms. -/
-theorem owl2_rdf_mapping_roundtrip_correspondence :
-    checkRDFRoundtrip
-      [⟨.cls, "ex:A"⟩, ⟨.cls, "ex:B"⟩, ⟨.cls, "ex:C"⟩, ⟨.objectProperty, "ex:r"⟩]
-      [.subClassOf (.named "ex:A") (.objectSome (.named "ex:r") (.named "ex:B")),
-       .disjointClasses [.named "ex:A", .named "ex:B", .named "ex:C"]]
-      (some "ex:o") (some "ex:v1") = true ∧
-    checkRDFRoundtrip
-      [⟨.cls, "ex:A"⟩, ⟨.objectProperty, "ex:r"⟩, ⟨.objectProperty, "ex:s"⟩, ⟨.dataProperty, "ex:p"⟩]
-      [.subObjectPropertyChain [.named "ex:r", .named "ex:s"] (.named "ex:s"),
-       .transitiveObjectProperty (.named "ex:s"),
-       .hasKey (.named "ex:A") [.named "ex:r"] ["ex:p"]] = true ∧
-    checkRDFRoundtrip
-      [⟨.cls, "ex:A"⟩, ⟨.objectProperty, "ex:r"⟩, ⟨.dataProperty, "ex:p"⟩,
-       ⟨.namedIndividual, "ex:a"⟩, ⟨.namedIndividual, "ex:b"⟩]
-      [.functionalDataProperty "ex:p",
-       .dataPropertyRange "ex:p"
-         (.restriction (xsdNS ++ "integer") [⟨xsdNS ++ "minInclusive", ⟨"0", xsdNS ++ "integer"⟩⟩]),
-       .negativeObjectAssertion (.named "ex:r") (.named "ex:a") (.named "ex:b"),
-       .classAssertion (.named "ex:A") (.named "ex:a"),
-       .dataAssertion "ex:p" (.named "ex:a") ⟨"42", xsdNS ++ "integer"⟩] = true :=
-  ⟨owl2_rdf_class_and_restriction_roundtrip,
-   owl2_rdf_property_chain_and_key_roundtrip,
-   owl2_rdf_data_and_assertions_roundtrip⟩
-
 set_option maxHeartbeats 800000 in
 theorem owl2_rdf_swrl_obj_roundtrip :
     checkRDFRoundtrip
@@ -1940,43 +1914,5 @@ theorem owl2_rdf_swrl_builtin_roundtrip :
            .differentIndividualsAtom (.var "urn:swrl:var#x") (.ind (.named "ex:a"))
          ] }] = true := by
   decide
-
-theorem owl2_rdf_swrl_roundtrip :
-    checkRDFRoundtrip
-      [⟨.cls, "ex:A"⟩, ⟨.cls, "ex:B"⟩, ⟨.objectProperty, "ex:r"⟩]
-      []
-      none none
-      [{ body := [
-           .classAtom (.named "ex:A") (.var "urn:swrl:var#x"),
-           .objectPropertyAtom (.named "ex:r") (.var "urn:swrl:var#x") (.var "urn:swrl:var#y")
-         ],
-         head := [
-           .classAtom (.named "ex:B") (.var "urn:swrl:var#y")
-         ] }] = true ∧
-    checkRDFRoundtrip
-      [⟨.dataProperty, "ex:p"⟩]
-      []
-      none none
-      [{ body := [
-           .dataPropertyAtom "ex:p" (.var "urn:swrl:var#x") (.var "urn:swrl:var#v"),
-           .dataRangeAtom (.datatype (xsdNS ++ "integer")) (.var "urn:swrl:var#v")
-         ],
-         head := [
-           .sameIndividualAtom (.var "urn:swrl:var#x") (.ind (.named "ex:a"))
-         ] }] = true ∧
-    checkRDFRoundtrip
-      []
-      []
-      none none
-      [{ body := [
-           .builtinAtom (swrlbNS ++ "greaterThan") [.var "urn:swrl:var#v", .lit ⟨"0", xsdNS ++ "integer"⟩]
-         ],
-         head := [
-           .differentIndividualsAtom (.var "urn:swrl:var#x") (.ind (.named "ex:a"))
-         ] }] = true :=
-  ⟨owl2_rdf_swrl_obj_roundtrip, owl2_rdf_swrl_data_roundtrip, owl2_rdf_swrl_builtin_roundtrip⟩
-
-#print axioms owl2_rdf_mapping_roundtrip_correspondence
-#print axioms owl2_rdf_swrl_roundtrip
 
 end Sabrina.OWL2.RDF.OWLMapping

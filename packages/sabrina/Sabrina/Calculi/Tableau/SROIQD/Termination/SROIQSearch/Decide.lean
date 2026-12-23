@@ -1,4 +1,9 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.SROIQSearch.Rules
+import Proofs.Calculi.Tableau.SROIQD.Termination.Automata
+import Proofs.Calculi.Tableau.SROIQD.Termination.BlockedForest
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.Initial
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQOps.LocalOps
+import Proofs.Calculi.Tableau.SROIQD.Termination.SROIQSearch.State
 
 namespace Sabrina.OWL2.SROIQD.Termination
 
@@ -9,10 +14,13 @@ open Sabrina.RoleChains.TransitivePaths (converse_converse)
 
 namespace BlockedForest
 
-private local instance : Hashable Concept := ⟨hashConcept⟩
-private local instance : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
-private local instance : Hashable Guard := ⟨fun g => mixHash g.state.hashCode (hashConcept g.filler)⟩
-private local instance : LawfulHashable Guard := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+local instance instHashableConcept_Decide : Hashable Concept := ⟨hashConcept⟩
+
+local instance instLawfulHashableConcept_Decide : LawfulHashable Concept := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+
+local instance instHashableGuard_Decide : Hashable Guard := ⟨fun g => mixHash g.state.hashCode (hashConcept g.filler)⟩
+
+local instance instLawfulHashableGuard_Decide : LawfulHashable Guard := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
 
 /-! ### Full fair `sroiqStep` sweep -/
 
@@ -365,12 +373,6 @@ inductive SROIQFollows {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = 
       (hstep : sroiqStep hsroiqd s = some t) (hmem : next ∈ t.branches) :
       SROIQFollows hsroiqd next s
 
-theorem SROIQFollows.strictStep {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
-    {next s : SROIQState rank p} (h : SROIQFollows hsroiqd next s) :
-    SROIQStrictStep rank p s.forest next.forest := by
-  cases h with
-  | child _ hmem => exact ‹SROIQCheckedStep rank p s›.strict next hmem
-
 structure SROIQOpenLeaf (rank : Rank) (p : Problem) where
   forest : BlockedForest
   clashFree : forest.BlockedClashFree p
@@ -447,7 +449,7 @@ private def refreshLookupsIndexed (forest : BlockedForest) : BlockedForest :=
     nnBounds_valid := by simpa only [isRoot.property, nomLevel.property] using forest.nnBounds_valid
     keyDisjoint_valid := by simpa only [isRoot.property] using forest.keyDisjoint_valid }
 
-@[csimp] private theorem refreshLookups_eq_indexed : refreshLookups = refreshLookupsIndexed := by
+@[csimp] theorem refreshLookups_eq_indexed : refreshLookups = refreshLookupsIndexed := by
   funext forest
   simp only [refreshLookups, refreshLookupsIndexed, snapshotLookup_eq]
 
@@ -463,7 +465,7 @@ private theorem refreshState_eq {rank : Rank} {p : Problem} (state : SROIQState 
   · cases state; rfl
   · rfl
 
-private inductive BranchCheck {rank : Rank} {p : Problem} (s : SROIQState rank p)
+inductive BranchCheck {rank : Rank} {p : Problem} (s : SROIQState rank p)
     (xs : List (SROIQState rank p)) where
   | sat (leaf : SROIQOpenLeaf rank p)
   | jump (clash : { _c : NodeClash p // ∀ (i : Interpretation datatypeMap), p.Models i →
@@ -558,71 +560,12 @@ def decideSROIQDAccessible {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD ran
   decideSROIQDAccessibleWith hsroiqd ⟨buildForcedTBoxIndex p, rfl⟩ ⟨buildTriggerIndex p, rfl⟩
     (buildRoleLanguageLookup rank p) (buildGuardAdvance rank p (buildRoleLanguageLookup rank p)) acc
 
-theorem decideSROIQDAccessible_sat_iff {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
-    (a : Acc (SROIQFollows hsroiqd) (SROIQState.initial rank p)) :
-    (∃ leaf, decideSROIQDAccessible hsroiqd a = .sat leaf) ↔ p.Sat := by
-  cases h : decideSROIQDAccessible hsroiqd a with
-  | sat leaf =>
-    exact ⟨fun _ => sroiqd_blocked_saturated_sat hsroiqd leaf.clashFree leaf.saturated, fun _ => ⟨leaf, rfl⟩⟩
-  | unsat ref =>
-    exact ⟨by rintro ⟨_, h⟩; contradiction,
-      fun hp => (ref.sound ((SROIQState.initial_sat_iff rank p).mpr hp)).elim⟩
-
-theorem decideSROIQDAccessible_unsat_iff {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
-    (a : Acc (SROIQFollows hsroiqd) (SROIQState.initial rank p)) :
-    (∃ ref, decideSROIQDAccessible hsroiqd a = .unsat ref) ↔ ¬ p.Sat := by
-  cases h : decideSROIQDAccessible hsroiqd a with
-  | sat leaf =>
-    exact ⟨by rintro ⟨_, h⟩; contradiction,
-      fun h => (h (sroiqd_blocked_saturated_sat hsroiqd leaf.clashFree leaf.saturated)).elim⟩
-  | unsat ref =>
-    exact ⟨fun _ hp => ref.sound ((SROIQState.initial_sat_iff rank p).mpr hp), fun _ => ⟨ref, rfl⟩⟩
-
-theorem decideSROIQDAccessible_ontology_iff {rank : Rank} {o : Ontology} {defs : Normalize.DatatypeDefs}
-    {p : Problem} {hsroiqd : p.isSROIQD rank = true}
-    (a : Acc (SROIQFollows hsroiqd) (SROIQState.initial rank p))
-    (hnorm : Normalize.normalizeWithDefs o = some (defs, p)) (hroot : p.root = .top) :
-    ((∃ leaf, decideSROIQDAccessible hsroiqd a = .sat leaf) ↔ Satisfiable datatypeMap o) ∧
-    ((∃ ref, decideSROIQDAccessible hsroiqd a = .unsat ref) ↔ ¬ Satisfiable datatypeMap o) := by
-  have spec := (Normalize.normalizeWithDefs_sat_iff hnorm).trans (satisfiable_iff_sat p hroot)
-  exact ⟨(decideSROIQDAccessible_sat_iff a).trans spec.symm,
-    (decideSROIQDAccessible_unsat_iff a).trans (not_congr spec.symm)⟩
-
 def decideSROIQAccessible {rank : Rank} {p : Problem} (hsroiq : p.isSROIQ rank = true)
     {s : SROIQState rank p}
     (acc : Acc (SROIQFollows (p.isSROIQ_implies_isSROIQD hsroiq)) s) : SROIQVerdict s :=
   decideSROIQDAccessible (p.isSROIQ_implies_isSROIQD hsroiq) acc
 
-theorem decideSROIQAccessible_sat_iff {rank : Rank} {p : Problem} {hsroiq : p.isSROIQ rank = true}
-    (a : Acc (SROIQFollows (p.isSROIQ_implies_isSROIQD hsroiq)) (SROIQState.initial rank p)) :
-    (∃ leaf, decideSROIQAccessible hsroiq a = .sat leaf) ↔ p.Sat :=
-  decideSROIQDAccessible_sat_iff a
-
-theorem decideSROIQAccessible_unsat_iff {rank : Rank} {p : Problem} {hsroiq : p.isSROIQ rank = true}
-    (a : Acc (SROIQFollows (p.isSROIQ_implies_isSROIQD hsroiq)) (SROIQState.initial rank p)) :
-    (∃ ref, decideSROIQAccessible hsroiq a = .unsat ref) ↔ ¬ p.Sat :=
-  decideSROIQDAccessible_unsat_iff a
-
-theorem decideSROIQAccessible_ontology_iff {rank : Rank} {o : Ontology} {defs : Normalize.DatatypeDefs}
-    {p : Problem} {hsroiq : p.isSROIQ rank = true}
-    (a : Acc (SROIQFollows (p.isSROIQ_implies_isSROIQD hsroiq)) (SROIQState.initial rank p))
-    (hnorm : Normalize.normalizeWithDefs o = some (defs, p)) (hroot : p.root = .top) :
-    ((∃ leaf, decideSROIQAccessible hsroiq a = .sat leaf) ↔ Satisfiable datatypeMap o) ∧
-    ((∃ ref, decideSROIQAccessible hsroiq a = .unsat ref) ↔ ¬ Satisfiable datatypeMap o) :=
-  decideSROIQDAccessible_ontology_iff a hnorm hroot
-
 /-! ### Cached search: skipped witnesses, proof-carrying refutations -/
-
-/-- One step of the cached search relation. -/
-def CachedFollows {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
-    (skip : Nat → List Concept → OrientedRole → Concept → Bool) (next s : SROIQState rank p) : Prop :=
-  ∃ t, sroiqStepCached hsroiqd skip s = some t ∧ next ∈ t.branches
-
-theorem CachedFollows.strictStep {rank : Rank} {p : Problem} {hsroiqd : p.isSROIQD rank = true}
-    {skip : Nat → List Concept → OrientedRole → Concept → Bool} {next s : SROIQState rank p} (h : CachedFollows hsroiqd skip next s) :
-    SROIQStrictStep rank p s.forest next.forest := by
-  obtain ⟨t, _, hm⟩ := h
-  exact t.strict next hm
 
 /-- A cached search either refutes the state with a proof built from sound steps, or stops
     at an open forest. An open forest may rely on skipped witnesses, so it only proposes
@@ -633,106 +576,12 @@ inductive CachedVerdict {rank : Rank} {p : Problem} (s : SROIQState rank p) wher
   /-- The step budget ran out before a verdict. -/
   | exhausted
 
-/-- Verdicts of the branches of one cached step. A refuted branch whose clash explanation
-    already holds in the parent refutes the parent directly (backjumping), as in the exact
-    search. -/
-private inductive CachedBranches {rank : Rank} {p : Problem} (s : SROIQState rank p)
-    (xs : List (SROIQState rank p)) where
-  | stopped (forest : Option BlockedForest)
-  | jump (clash : { _c : NodeClash p // ∀ (i : Interpretation datatypeMap), p.Models i →
-      ∀ env, ¬ s.forest.Realizes i env })
-  | closed (refs : ∀ x ∈ xs, SROIQRefutation x) (clashes : List (Option (NodeClash p)))
-
 /-- Unsatisfiable label sets found so far in one search, newest first. -/
 private abbrev ClashCache (p : Problem) := List (NodeClash p)
 
 private def ClashCache.add {p : Problem} (cache : ClashCache p) : Option (NodeClash p) → ClashCache p
   | some c => (c :: cache).take 32
   | none => cache
-
-private def collectBranchVerdicts {rank : Rank} {p : Problem} (s : SROIQState rank p) :
-    (xs : List (SROIQState rank p)) →
-      (∀ x ∈ xs, Nat → ClashCache p → CachedVerdict x × Nat × Option (NodeClash p) × ClashCache p) →
-      Nat → ClashCache p → CachedBranches s xs × Nat × ClashCache p
-  | [], _, fuel, cache => (.closed (fun _ h => (List.not_mem_nil h).elim) [], fuel, cache)
-  | x :: rest, v, fuel, cache =>
-    match v x (List.mem_cons_self ..) fuel cache with
-    | (.opened f, fuel', _, cache') => (.stopped (some f), fuel', cache')
-    | (.exhausted, fuel', _, cache') => (.stopped none, fuel', cache')
-    | (.unsat ref, fuel', clash, cache') =>
-      let cache' := cache'.add clash
-      if let some jump := clash.bind s.forest.checkNodeClash then (.jump jump, fuel', cache') else
-      match collectBranchVerdicts s rest (fun y hy => v y (List.mem_cons_of_mem _ hy)) fuel' cache' with
-      | (.stopped f, fuel'', c) => (.stopped f, fuel'', c)
-      | (.jump jump, fuel'', c) => (.jump jump, fuel'', c)
-      | (.closed refs clashes, fuel'', c) => (.closed (fun y hy =>
-        match List.mem_cons.mp hy with
-        | .inl h => h ▸ ref
-        | .inr h => refs y h) (clash :: clashes), fuel'', c)
-
-/-- A cached unsatisfiable label set present at some node of `s`. -/
-private def cachedClash {rank : Rank} {p : Problem} (s : SROIQState rank p) (cache : ClashCache p) :
-    Option { _c : NodeClash p // ∀ (i : Interpretation datatypeMap), p.Models i →
-      ∀ env, ¬ s.forest.Realizes i env } :=
-  cache.findSome? s.forest.checkClashAnywhere
-
-/-- Cached search from `s` with at most `fuel` steps over the whole search tree. The
-    problem-level indexes are built once. Refuted branches report a clash explanation, so a
-    conflict that does not depend on the latest choice closes the parent without visiting
-    its remaining branches. Explanations are also kept in an unsatisfiability cache: a
-    state where some node holds a cached label set closes at once. -/
-def decideCachedWith {rank : Rank} {p : Problem} (hsroiqd : p.isSROIQD rank = true)
-    (skip : Nat → List Concept → OrientedRole → Concept → Bool) (wf : WellFounded (CachedFollows hsroiqd skip))
-    (fuel : Nat) (s : SROIQState rank p) : CachedVerdict s :=
-  let forced : {f // f = buildForcedTBoxIndex p} := ⟨buildForcedTBoxIndex p, rfl⟩
-  let triggers : {t // t = buildTriggerIndex p} := ⟨buildTriggerIndex p, rfl⟩
-  let languages := buildRoleLanguageLookup rank p
-  let adv := buildGuardAdvance rank p languages
-  (wf.fix (C := fun s => Nat → Nat → ClashCache p →
-      CachedVerdict s × Nat × Option (NodeClash p) × ClashCache p)
-      (fun state visit fuel depth cache =>
-    match fuel with
-    | 0 => (.exhausted, 0, none, cache)
-    | fuel + 1 =>
-    -- Use the same equality-checked snapshots as exact search. Generations and merges can
-    -- otherwise leave long lookup chains even when the live forest has only a few nodes.
-    let current := refreshState state depth
-    have hcurrent : current = state := refreshState_eq state depth
-    match cachedClash current cache with
-    | some clash =>
-      let closed := (closeStep (s := current) clash.property).toSROIQCheckedStep
-      (.unsat (hcurrent ▸ .step closed fun _ h => nomatch h), fuel, some clash.val, cache)
-    | none =>
-    let result : {r // r = solveDataCSP (current.forest.rootDataCSP p)} :=
-      ⟨solveDataCSP (current.forest.rootDataCSP p), rfl⟩
-    match h : sroiqStepWith hsroiqd current result forced.val triggers.val languages adv skip with
-    | none => (.opened current.forest.reblock, fuel, none, cache)
-    | some t =>
-      let step := t.toSROIQCheckedStep
-      have hstep : sroiqStepCached hsroiqd skip current = some step :=
-        (sroiqStepWith_eq hsroiqd current result forced triggers languages adv skip).symm.trans
-          (congrArg (Option.map (·.toSROIQCheckedStep)) h)
-      match collectBranchVerdicts current step.branches
-          (fun next hn rest c => visit next (hcurrent ▸ ⟨step, hstep, hn⟩) rest (depth + 1) c)
-          fuel cache with
-      | (.stopped (some f), fuel', c) => (.opened f, fuel', none, c)
-      | (.stopped none, fuel', c) => (.exhausted, fuel', none, c)
-      | (.jump clash, fuel', c) =>
-        let closed := (closeStep (s := current) clash.property).toSROIQCheckedStep
-        (.unsat (hcurrent ▸ .step closed fun _ h => nomatch h), fuel', some clash.val, c)
-      | (.closed refs clashes, fuel', c) =>
-        let expl := t.clash <|> (t.localRule.bind (·.resolve clashes))
-        (.unsat (hcurrent ▸ .step step refs), fuel', expl, c.add expl))
-    s fuel 1 []).1
-
-#print axioms refreshLookups_eq_indexed
-#print axioms inspectList_eq_shared
-#print axioms sroiqStep_fair
-#print axioms SROIQFollows.strictStep
-#print axioms decideSROIQDAccessible_sat_iff
-#print axioms decideSROIQDAccessible_unsat_iff
-#print axioms decideSROIQDAccessible_ontology_iff
-
 
 end BlockedForest
 end Termination

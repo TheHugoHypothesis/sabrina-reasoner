@@ -2,7 +2,7 @@
 """Theorem-level trust boundary check (ARCHITECTURE.md, "Import rules").
 
 `check_layers.py` checks imports. This script checks proofs. For every headline theorem of the
-axiom audit (`verify_axioms.py`) and every theorem declared in a `Sabrina.Kernel` module it walks
+axiom audit (`verify_axioms.py`) and every theorem declared in a `Sabrina.Kernel` or `Proofs.Kernel` module it walks
 the constants reachable through
 
   * the statement (type) of every constant reached, and
@@ -37,8 +37,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from verify_axioms import HEADLINE_MODULES, HEADLINE_THEOREMS  # noqa: E402
 
-CERTIFIED_ENGINE_MODULES = ["Sabrina.Engines.Coupled", "Sabrina.Engines.Saturation"]
-ABOVE_KERNEL_MODULES = ["Sabrina.Engines", "Sabrina.Procedures", "Sabrina.Strategy", "Sabrina.Services", "Sabrina.CLI"]
+def with_proofs(folders: list[str]) -> list[str]:
+    """Module prefixes of some layers: the code and the proofs about it."""
+    return [f"{root}.{f}" for root in ("Sabrina", "Proofs") for f in folders]
+
+
+KERNEL_MODULES = with_proofs(["Kernel"])
+CERTIFIED_ENGINE_MODULES = with_proofs(["Engines.Coupled", "Engines.Saturation"])
+ABOVE_KERNEL_MODULES = with_proofs(["Engines", "Procedures", "Strategy", "Services", "CLI"])
 
 
 def lean_names(xs) -> str:
@@ -99,7 +105,7 @@ run_cmd do
   let headline : List Name := [{lean_names(HEADLINE_THEOREMS)}]
   let kernelThms : List Name := env.constants.fold (init := []) fun acc n ci =>
     match ci with
-    | .thmInfo _ => if under [`Sabrina.Kernel] (modOf env n) && !n.isInternal then n :: acc else acc
+    | .thmInfo _ => if under [{lean_names(KERNEL_MODULES)}] (modOf env n) && !n.isInternal then n :: acc else acc
     | _ => acc
   let mut bad : Nat := 0
   for t in headline do

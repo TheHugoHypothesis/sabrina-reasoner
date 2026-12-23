@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.TextbookSRIQDecision
+import Proofs.Calculi.Tableau.SROIQD.Termination.TextbookSRIQDecision
 
 namespace Sabrina.OWL2.SROIQD.TextbookSRIQ
 

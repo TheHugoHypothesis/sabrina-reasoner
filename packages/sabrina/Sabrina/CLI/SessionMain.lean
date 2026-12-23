@@ -5,6 +5,8 @@ import Sabrina.CLI.SWRLProfiles
 import Sabrina.CLI.OFNQuery
 import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
+import Proofs.CLI.Routes
+import Proofs.Services.Explain.Justification
 
 /-! Persistent JSON-lines session server (`sabrina-session`) for incremental
     ABox inference over a compiled TBox/RBox.
@@ -36,6 +38,7 @@ namespace Sabrina.CLI.SessionMain
 open Lean Sabrina.OWL2 Sabrina.OWL2.FunctionalSyntax Sabrina.OWL2.Normalize
 open Sabrina.OWL2.SROIQD Sabrina.OWL2.Profile Sabrina.OWL2.EL Sabrina.OWL2.IncrementalABox
 open Sabrina.ALC (InclusionVerdict roleClosure)
+open Sabrina.CLI.Common (checkRoleRestrictions)
 
 /-- What is cached for the active document, rebuilt after every assert and retract. It keeps the
     split into loaded axioms and assertions, so that answers of the live engines apply to it. -/
@@ -83,16 +86,6 @@ private def elFact? (st : SessionState) (ax : Axiom) : Option ABoxFact :=
   match st.elBase with
   | some B => (aboxFact? ax).filter (plainFact B)
   | none => none
-
-private def checkRoleRestrictions (p : Problem) : Option String := Id.run do
-  let closed := roleClosure p.rules
-  for r in p.simpleRoles do
-    if let some src := RoleChains.SimpleRoles.firstComposite closed p.chains r then
-      let orient := if src.2 then "inverse of " else ""
-      return some s!"non-simple role {r.1} used where a simple role is required; composite subrole: {orient}{src.1}"
-  if !RoleChains.checkInferredRank p.rules p.chains then
-    return some "no validated rank for this role hierarchy"
-  return none
 
 private def parseImportsField (obj : Std.TreeMap.Raw String Json compare) :
     Except String (List (IRI × String)) := do

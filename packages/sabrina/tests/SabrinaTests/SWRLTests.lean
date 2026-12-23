@@ -12,6 +12,38 @@ import Sabrina.Services.ABox.IncrementalRL
 import Sabrina.CLI.OFNQuery
 import Sabrina.CLI.SessionMain
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
+import Proofs.Semantics.Rules.SWRL
+import Proofs.Semantics.Rules.SWRLBuiltins
+import Proofs.Services.Rules.SWRLReduction.GroundAndRollup
+import Proofs.Services.Rules.SWRLReduction.DLSafeEncode
+import Proofs.Services.Rules.SWRLReduction.DataAndCEGAR
+import Proofs.Services.Rules.SWRLValueBounds
+import Proofs.Services.Rules.SWRLBoundedModel
+import Proofs.Services.Rules.SWRLBoundedAdmission
+import Proofs.Frontend.IO.FunctionalSyntax
+import Proofs.Frontend.IO.RDF.OWLMapping
+import Proofs.Services.ABox.Materialize
+import Proofs.Services.ABox.IncrementalRL
+import Proofs.CLI.Routes
+import Proofs.Calculi.Tableau.SROIQD.Search.Transitions
+import Proofs.Calculi.Tableau.SROIQD.Search.Propose
+import Proofs.Kernel.Data.DataCertificates
+import Proofs.Services.ABox.MaterializeComplete
+import Proofs.Services.ABox.SWRLMaterialize
+import Proofs.Services.Explain.RuleExplain
+import Proofs.Strategy.Pipeline.CompactEL
+import Proofs.Semantics.OWL2.ClassHierarchy
+import Proofs.Services.Rules.SWRLTabExpand
+import Proofs.Strategy.Pipeline.Runtime
+import Proofs.Strategy.Pipeline.RealSemantics
+import Proofs.Semantics.Rules.RealTransfer
+import Proofs.Frontend.Preprocess.RealUnfold
+import Proofs.Calculi.Tableau.SROIQD.Termination.RealWiderTransfer
+import Proofs.Frontend.IO.RDF.Graph
+import Proofs.Semantics.OWL2.StrictTyping
+import Proofs.Procedures.Validation.StrictTypedOWL2DL
+import Proofs.Calculi.Saturation.ELNormalizeSound
+import Proofs.Services.ABox.IncrementalABox
 
 /-! Comprehensive generic regression tests for Kernel-Verified DL-Safe SWRL rules:
     1. FSS (`DLSafeRule`) parsing & round-trip rendering.

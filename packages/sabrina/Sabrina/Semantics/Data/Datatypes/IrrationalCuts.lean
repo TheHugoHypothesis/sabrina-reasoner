@@ -17,26 +17,18 @@ structure IrrationalCut where
 
 namespace IrrationalCut
 
-private theorem lt_trans {a b c : Rat} (hab : a < b) (hbc : b < c) : a < c :=
+theorem lt_trans {a b c : Rat} (hab : a < b) (hbc : b < c) : a < c :=
   Rat.not_le.mp (fun h => Rat.not_le.mpr hab (Rat.le_trans (Rat.le_of_lt hbc) h))
 
 private theorem lt_le_trans {a b c : Rat} (hab : a < b) (hbc : b ≤ c) : a < c :=
   Rat.not_le.mp (fun h => Rat.not_le.mpr hab (Rat.le_trans hbc h))
 
-private theorem le_lt_trans {a b c : Rat} (hab : a ≤ b) (hbc : b < c) : a < c :=
+theorem le_lt_trans {a b c : Rat} (hab : a ≤ b) (hbc : b < c) : a < c :=
   Rat.not_le.mp (fun h => Rat.not_le.mpr hbc (Rat.le_trans h hab))
 
-theorem separated (c : IrrationalCut) {a b : Rat} (ha : c.lower a) (hb : ¬ c.lower b) : a < b := by
-  apply Rat.not_le.mp
-  intro h
-  by_cases he : a = b
-  · exact hb (he ▸ ha)
-  · have ht : b < a := Rat.not_le.mp fun h' => he (Rat.le_antisymm h' h)
-    exact hb (c.downward ht ha)
+def mid (a b : Rat) : Rat := (a + b) / 2
 
-private def mid (a b : Rat) : Rat := (a + b) / 2
-
-private theorem mid_between {a b : Rat} (h : a < b) : a < mid a b ∧ mid a b < b := by
+theorem mid_between {a b : Rat} (h : a < b) : a < mid a b ∧ mid a b < b := by
   have two : (2 : Rat) = 1 + 1 := by
     apply Rat.ext <;> simp [Rat.add_def]
   constructor
@@ -47,7 +39,7 @@ private theorem mid_between {a b : Rat} (h : a < b) : a < mid a b ∧ mid a b < 
       two, Rat.mul_add, Rat.mul_one]
     exact Rat.add_lt_add_right.mpr h
 
-private structure Interval where
+structure Interval where
   lo : Rat
   hi : Rat
   nonempty : lo < hi
@@ -101,7 +93,7 @@ private theorem mem_rationals (q : Rat) : q ∈ rationals (max q.num.natAbs q.de
   · exact List.mem_cons.mpr (.inr (List.mem_singleton.mpr
       (q.mkRat_self.symm.trans (congrArg (mkRat · q.den) h))))
 
-private def nested (i : Interval) : Nat → Interval
+def nested (i : Interval) : Nat → Interval
   | 0 => i
   | n + 1 => (rationals n).foldl exclude (nested i n)
 
@@ -120,13 +112,13 @@ private theorem nested_monotone (i : Interval) {m n : Nat} (h : m ≤ n) :
       obtain ⟨hl', hu', _⟩ := foldExclude_spec (rationals n) (nested i n)
       exact ⟨Rat.le_trans hl hl', Rat.le_trans hu' hu⟩
 
-private theorem nested_separated (i : Interval) (m n : Nat) :
+theorem nested_separated (i : Interval) (m n : Nat) :
     (nested i m).lo < (nested i n).hi := by
   rcases Nat.le_total m n with h | h
   · exact le_lt_trans (nested_monotone i h).1 (nested i n).nonempty
   · exact lt_le_trans (nested i m).nonempty (nested_monotone i h).2
 
-private def make (i : Interval) : IrrationalCut where
+def make (i : Interval) : IrrationalCut where
   lower q := ∃ n, q < (nested i n).lo
   inhabited := ⟨i.lo - 1, 0, by
     change i.lo - 1 < i.lo
@@ -144,15 +136,6 @@ private def make (i : Interval) : IrrationalCut where
     · refine ⟨(nested i (n + 1)).hi, h, ?_⟩
       rintro ⟨m, hm⟩
       exact Rat.not_le.mpr hm (Rat.le_of_lt (nested_separated i m (n + 1)))
-
-/-- Every nonempty rational interval contains an irrational real cut. -/
-theorem exists_between {a b : Rat} (h : a < b) :
-    ∃ c : IrrationalCut, c.lower a ∧ ¬ c.lower b := by
-  let i : Interval := ⟨mid a b, b, (mid_between h).2⟩
-  exact ⟨make i, ⟨0, (mid_between h).1⟩, fun ⟨n, hn⟩ =>
-    Rat.not_le.mpr hn (Rat.le_of_lt (nested_separated i n 0))⟩
-
-#print axioms exists_between
 
 end IrrationalCut
 end Sabrina.OWL2.Datatypes

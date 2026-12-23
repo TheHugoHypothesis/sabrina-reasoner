@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.StringLengthCells
+import Proofs.Calculi.Tableau.SROIQD.Model
 
 /-! Capped enumeration of a regular language. Each state stores up to the
 requested number of distinct accepted suffixes. The table only grows, and
@@ -23,15 +24,15 @@ def Machine.accepts (m : Machine State Symbol) (s : State) : List Symbol → Boo
 
 abbrev Table (State Symbol : Type) := List (State × List (List Symbol))
 
-private def Table.atState (t : Table State Symbol) (s : State) : List (List Symbol) :=
+def Table.atState (t : Table State Symbol) (s : State) : List (List Symbol) :=
   ((t.lookup s).getD [])
 
-private def Machine.extensions (m : Machine State Symbol) (t : Table State Symbol)
+def Machine.extensions (m : Machine State Symbol) (t : Table State Symbol)
     (s : State) : List (List Symbol) :=
   (if m.final s then [[]] else []) ++ m.alphabet.flatMap fun a =>
     (t.atState (m.transition s a)).map (a :: ·)
 
-private def Machine.expand (m : Machine State Symbol) (K : Nat)
+def Machine.expand (m : Machine State Symbol) (K : Nat)
     (t : Table State Symbol) (s : State) : List (List Symbol) :=
   ((t.atState s ++ m.extensions t s).eraseDups).take K
 
@@ -45,22 +46,22 @@ private theorem lookup_tabulate (f : State → List (List Symbol)) (ss : List St
     · subst a; simp
     · simp [List.lookup_cons, beq_false_of_ne h, ih ((List.mem_cons.mp hs).resolve_left h)]
 
-private def Machine.grow (m : Machine State Symbol) (K : Nat) (t : Table State Symbol) :
+def Machine.grow (m : Machine State Symbol) (K : Nat) (t : Table State Symbol) :
     Table State Symbol :=
   m.states.map fun s => (s, m.expand K t s)
 
-private theorem Machine.grow_at (m : Machine State Symbol) (K : Nat) (t : Table State Symbol)
+theorem Machine.grow_at (m : Machine State Symbol) (K : Nat) (t : Table State Symbol)
     {s : State} (hs : s ∈ m.states) :
     (m.grow K t).atState s = m.expand K t s := by
   simp [Machine.grow, Table.atState, lookup_tabulate _ _ hs]
 
-private def Machine.Valid (m : Machine State Symbol) (K : Nat)
+def Machine.Valid (m : Machine State Symbol) (K : Nat)
     (t : Table State Symbol) : Prop :=
   ∀ s ∈ m.states,
     (t.atState s).Nodup ∧ (t.atState s).length ≤ K ∧
       ∀ w ∈ t.atState s, m.accepts s w = true ∧ ∀ a ∈ w, a ∈ m.alphabet
 
-private theorem Machine.empty_valid (m : Machine State Symbol) (K : Nat) :
+theorem Machine.empty_valid (m : Machine State Symbol) (K : Nat) :
     m.Valid K [] := by
   simp [Machine.Valid, Table.atState]
 
@@ -153,7 +154,7 @@ private theorem Machine.remaining_decreases (m : Machine State Symbol) {K : Nat}
     have hlt := of_decide_eq_true he
     exact ⟨s, hs, by omega⟩
 
-private def Machine.stable (m : Machine State Symbol) (K : Nat) (t : Table State Symbol) : Prop :=
+def Machine.stable (m : Machine State Symbol) (K : Nat) (t : Table State Symbol) : Prop :=
   ∀ s ∈ m.states, (m.grow K t).atState s = t.atState s
 
 private theorem Machine.stable_of_no_growth (m : Machine State Symbol) {K : Nat}
@@ -167,7 +168,7 @@ private theorem Machine.stable_of_no_growth (m : Machine State Symbol) {K : Nat}
     exact h (List.any_eq_true.mpr ⟨s, hs, decide_eq_true hl⟩)
   simpa only [List.take_of_length_le he] using m.grow_preserves hv hs
 
-private def Machine.saturate (m : Machine State Symbol) (K : Nat) (t : Table State Symbol)
+def Machine.saturate (m : Machine State Symbol) (K : Nat) (t : Table State Symbol)
     (hv : m.Valid K t) : { table : Table State Symbol // m.Valid K table ∧ m.stable K table } :=
   if h : m.states.any (fun s => (t.atState s).length < ((m.grow K t).atState s).length) = true
   then m.saturate K (m.grow K t) (m.grow_valid K t hv)
@@ -175,58 +176,8 @@ private def Machine.saturate (m : Machine State Symbol) (K : Nat) (t : Table Sta
 termination_by m.remaining K t
 decreasing_by exact m.remaining_decreases hv h
 
-private theorem Machine.stable_extensions (m : Machine State Symbol) {K : Nat}
-    {t : Table State Symbol} (ht : m.stable K t) {s : State} (hs : s ∈ m.states)
-    (hshort : (t.atState s).length < K) {v : List Symbol}
-    (h : v ∈ m.extensions t s) : v ∈ t.atState s := by
-  have htake : t.atState s = (t.atState s ++ m.extensions t s).eraseDups := by
-    have he := ht s hs
-    rw [m.grow_at K t hs, Machine.expand] at he
-    have hlen := congrArg List.length he
-    rw [List.length_take] at hlen
-    exact he.symm.trans (List.take_of_length_le (by omega))
-  rw [htake]
-  exact List.mem_eraseDups.mpr (List.mem_append_right _ h)
-
-private theorem Machine.stable_complete (m : Machine State Symbol) {K : Nat}
-    {t : Table State Symbol} (hv : m.Valid K t) (ht : m.stable K t)
-    {w : List Symbol} {s : State} (hs : s ∈ m.states)
-    (hshort : (t.atState s).length < K)
-    (haccept : m.accepts s w = true) (hword : ∀ a ∈ w, a ∈ m.alphabet) :
-    w ∈ t.atState s := by
-  induction w generalizing s with
-  | nil =>
-    exact m.stable_extensions ht hs hshort (List.mem_append_left _ (by simpa [Machine.accepts] using haccept))
-  | cons a w ih =>
-    have ha := hword a (List.mem_cons_self ..)
-    have hs' := m.closed s hs a ha
-    have hfiber (u) (hu : u ∈ t.atState (m.transition s a)) :
-        a :: u ∈ t.atState s :=
-      m.stable_extensions ht hs hshort (List.mem_append_right _ (List.mem_flatMap.mpr ⟨a, ha, List.mem_map_of_mem hu⟩))
-    have hnd : ((t.atState (m.transition s a)).map (a :: ·)).Nodup :=
-      (hv _ hs').1.map (a :: ·) (fun _ _ hn he => hn (List.cons.inj he).2)
-    have hlen := hnd.length_le_of_subset (fun _ hw =>
-      let ⟨u, hu, he⟩ := List.mem_map.mp hw
-      he ▸ hfiber u hu)
-    rw [List.length_map] at hlen
-    exact hfiber _ (ih hs' (Nat.lt_of_le_of_lt hlen hshort) haccept
-      (fun b hb => hword b (List.mem_cons_of_mem _ hb)))
-
 def Machine.sample (m : Machine State Symbol) (K : Nat) (s : State) : List (List Symbol) :=
   (m.saturate K [] (m.empty_valid K)).val.atState s
-
-theorem Machine.sample_sound (m : Machine State Symbol) (K : Nat) {s : State}
-    (hs : s ∈ m.states) :
-    (m.sample K s).Nodup ∧ (m.sample K s).length ≤ K ∧
-      ∀ w ∈ m.sample K s, m.accepts s w = true ∧ ∀ a ∈ w, a ∈ m.alphabet :=
-  (m.saturate K [] (m.empty_valid K)).property.1 s hs
-
-theorem Machine.sample_complete_of_lt (m : Machine State Symbol) (K : Nat) {s : State}
-    (hs : s ∈ m.states) {w : List Symbol}
-    (hshort : (m.sample K s).length < K) (haccept : m.accepts s w = true)
-    (hword : ∀ a ∈ w, a ∈ m.alphabet) : w ∈ m.sample K s :=
-  let result := m.saturate K [] (m.empty_valid K)
-  m.stable_complete result.property.1 result.property.2 hs hshort haccept hword
 
 private def Machine.extendStates (m : Machine State Symbol) (xs : List State) : List State :=
   (xs ++ xs.flatMap fun s => m.alphabet.map (m.transition s)).eraseDups
@@ -282,19 +233,12 @@ decreasing_by
   change m.states.length - next.length < m.states.length - nodes.length
   omega
 
-private def Machine.reachable (m : Machine State Symbol) (s : State) (hs : s ∈ m.states) :
+def Machine.reachable (m : Machine State Symbol) (s : State) (hs : s ∈ m.states) :
     { r : Machine State Symbol // s ∈ r.states ∧ r.alphabet = m.alphabet ∧
       r.transition = m.transition ∧ r.final = m.final } :=
   let reach := m.closeStates s [s] (by simp) (by simp [hs]) (List.mem_singleton_self _)
   ⟨{ m with statePool := fun _ => reach.val, closed := reach.property.2 },
     reach.property.1, rfl, rfl, rfl⟩
-
-private theorem Machine.accepts_of_same_graph (m r : Machine State Symbol)
-    (hte : r.transition = m.transition) (hfin : r.final = m.final) (s : State) (w : List Symbol) :
-    r.accepts s w = m.accepts s w := by
-  induction w generalizing s with
-  | nil => exact congrFun hfin s
-  | cons a w ih => simp [Machine.accepts, hte, ih]
 
 /-- Sampling starts with the reachable subgraph. The finite pool appears
 in the termination proof and need not be materialized by the executable. -/
@@ -302,30 +246,5 @@ def Machine.sampleReachable (m : Machine State Symbol) (K : Nat) (s : State)
     (hs : s ∈ m.states) : List (List Symbol) :=
   let r := m.reachable s hs
   r.val.sample K s
-
-theorem Machine.sampleReachable_sound (m : Machine State Symbol) (K : Nat) {s : State}
-    (hs : s ∈ m.states) :
-    (m.sampleReachable K s hs).Nodup ∧ (m.sampleReachable K s hs).length ≤ K ∧
-      ∀ w ∈ m.sampleReachable K s hs, m.accepts s w = true ∧ ∀ a ∈ w, a ∈ m.alphabet := by
-  let r := m.reachable s hs
-  obtain ⟨hnd, hlen, hgood⟩ := r.val.sample_sound K r.property.1
-  refine ⟨hnd, hlen, fun w hw => ?_⟩
-  obtain ⟨ha, hmem⟩ := hgood w hw
-  rw [m.accepts_of_same_graph r.val r.property.2.2.1 r.property.2.2.2] at ha
-  exact ⟨ha, fun a ha => r.property.2.1 ▸ hmem a ha⟩
-
-theorem Machine.sampleReachable_complete (m : Machine State Symbol) (K : Nat) {s : State}
-    (hs : s ∈ m.states) {w : List Symbol} (hlt : (m.sampleReachable K s hs).length < K)
-    (h : m.accepts s w = true) (ha : ∀ a ∈ w, a ∈ m.alphabet) :
-    w ∈ m.sampleReachable K s hs := by
-  let r := m.reachable s hs
-  refine r.val.sample_complete_of_lt K r.property.1 hlt ?_ ?_
-  · rw [m.accepts_of_same_graph r.val r.property.2.2.1 r.property.2.2.2]
-    exact h
-  · intro a hm
-    exact r.property.2.1.symm ▸ ha a hm
-
-#print axioms Machine.sample_sound
-#print axioms Machine.sample_complete_of_lt
 
 end Sabrina.OWL2.SROIQD.Termination.RegularWords

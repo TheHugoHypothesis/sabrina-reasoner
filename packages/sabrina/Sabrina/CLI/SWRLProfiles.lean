@@ -6,7 +6,11 @@ import Sabrina.Semantics.OWL2.ClassHierarchy
 import Sabrina.Services.Rules.SWRLTabExpand
 import Sabrina.Services.Rules.SWRLReduction.DataAndCEGAR
 import Sabrina.Strategy.Pipeline.Runtime
-import Sabrina.Strategy.Pipeline.RealSemantics
+import Sabrina.Strategy.Pipeline.Reference
+import Sabrina.Procedures.Classification.CoupledClassifier
+import Sabrina.Procedures.Classification.ExactClassifier
+import Sabrina.Procedures.Classification.SaturationClassifier
+import Sabrina.Semantics.OWL2.RealHierarchy
 import Sabrina.Semantics.Rules.RealTransfer
 import Sabrina.Frontend.Preprocess.RealUnfold
 import Sabrina.Frontend.IO.FunctionalSyntax

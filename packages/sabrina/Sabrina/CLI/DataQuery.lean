@@ -1,10 +1,12 @@
 import Sabrina.CLI.Response
 import Sabrina.Kernel.Data.DataCertificates
+import Proofs.Kernel.Data.DataCertificates
+import Sabrina.CLI.Common
 
 namespace Sabrina.CLI.DataQuery
 
 open Lean Sabrina.OWL2 Sabrina.OWL2.DataCertificates Sabrina.OWL2.Datatypes
-
+open Sabrina.CLI.Common (encodeFloatVal encodeValue)
 def requestFormat := "sabrina-data-consistency-v1"
 
 private def name (j : Json) : Except String String := do
@@ -58,14 +60,6 @@ private def parseAxiom (j : Json) : Except String Axiom := do
     return .datatypeDefinition (← name d) (← parseRange t)
   | _ => throw "unsupported data ontology axiom syntax"
 
-private def encodeFloatVal : FloatVal → Json
-  | .negInf => toJson "-INF"
-  | .posInf => toJson "INF"
-  | .nan => toJson "NaN"
-  | .negZero => toJson "-0.0"
-  | .posZero => toJson "0.0"
-  | .finite q => toJson s!"{q.num}/{q.den}"
-
 private def parseFloatValJson (j : Json) : Except String FloatVal := do
   let s ← j.getStr?
   if s == "-INF" then return .negInf
@@ -76,20 +70,6 @@ private def parseFloatValJson (j : Json) : Except String FloatVal := do
   else
     let some (.number q) := decodeLiteral ⟨s, owlRational⟩ | throw "invalid float value in model edge"
     return .finite q
-
-private def encodeValue : Value → Json
-  | .boolean b => toJson [toJson "boolean", toJson b]
-  | .number q => toJson [toJson "number", toJson s!"{q.num}/{q.den}"]
-  | .irrational q => toJson [toJson "irrational-witness", toJson s!"{q.num}/{q.den}"]
-  | .float fv => toJson [toJson "float", encodeFloatVal fv]
-  | .double fv => toJson [toJson "double", encodeFloatVal fv]
-  | .plainLiteral s "" => toJson [toJson "string", toJson s]
-  | .plainLiteral s lang => toJson [toJson "plain-literal", toJson s, toJson lang]
-  | .anyURI s => toJson [toJson "anyURI", toJson s]
-  | .hexBinary bs => toJson [toJson "hexBinary", toJson (bs.map fun b => toJson b.toNat)]
-  | .base64Binary bs => toJson [toJson "base64Binary", toJson (bs.map fun b => toJson b.toNat)]
-  | .dateTime dt => toJson [toJson "dateTime", toJson s!"{dt.epochSeconds.num}/{dt.epochSeconds.den}", toJson dt.hasTimezone, toJson dt.timezoneOffset]
-  | .xmlLiteral s => toJson [toJson "xmlLiteral", toJson s]
 
 private def parseBytes (j : Json) : Except String (List UInt8) := do
   let arr ← j.getArr?

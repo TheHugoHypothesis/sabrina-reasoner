@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.SROIQD.Termination.TextbookSRIQABox
+import Proofs.Calculi.Tableau.SROIQD.Termination.TextbookSRIQABox
 
 /-! Semantic proofs and live fuel-free regressions for textbook SRIQ ABox
 coverage: absence of a unique-name assumption (UNA), negated role assertions

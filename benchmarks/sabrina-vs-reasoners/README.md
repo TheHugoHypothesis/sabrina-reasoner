@@ -29,7 +29,7 @@ python3 benchmarks/sabrina-vs-reasoners/compare_saturation_report.py saturation.
 
 ## 3. Structural regression gate
 
-Runs 15 curated classification canaries with wall-time and peak-RSS budgets against an external corpus directory (`SABRINA_CORPUS_DIR` or `--corpus-dir`):
+Runs 18 curated classification canaries with wall-time and peak-RSS budgets against an external corpus directory (`SABRINA_CORPUS_DIR` or `--corpus-dir`):
 
 ```sh
 python3 scripts/regression_gate.py --corpus-dir /path/to/formal-owl-corpus [--fast]

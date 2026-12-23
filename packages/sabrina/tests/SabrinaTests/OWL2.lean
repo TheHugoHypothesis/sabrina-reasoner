@@ -1,4 +1,5 @@
 import Sabrina.Calculi.Tableau.GradedBridge
+import Proofs.Calculi.Tableau.GradedBridge
 
 namespace SabrinaTests.OWL2
 
@@ -120,11 +121,9 @@ example : models model anonOntology := by
   cases List.mem_singleton.mp hx
   simp [axiomHolds,Interpretation.withAnonymous,List.pairwise_cons]
 
-
 example : ¬ satisfies model anonOntology := by
   intro h
   have hc := h _ (List.mem_cons_self ..)
   simp [axiomHolds,List.pairwise_cons] at hc
-
 
 end SabrinaTests.OWL2

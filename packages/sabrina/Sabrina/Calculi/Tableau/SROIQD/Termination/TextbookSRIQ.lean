@@ -119,24 +119,6 @@ inductive Model.path (m : Model) : List Role → m.Object → m.Object → Prop 
   | nil (x) : m.path [] x x
   | cons {r rs x y z} : m.edge r x y → m.path rs y z → m.path (r :: rs) x z
 
-theorem Model.path_nil_iff (m : Model) (x y : m.Object) :
-    m.path [] x y ↔ x = y := by
-  constructor
-  · intro h
-    cases h
-    rfl
-  · rintro rfl
-    exact .nil x
-
-theorem Model.path_cons_iff (m : Model) (r : Role) (rs : List Role) (x y : m.Object) :
-    m.path (r :: rs) x y ↔ ∃ z, m.edge r x z ∧ m.path rs z y := by
-  constructor
-  · intro h
-    cases h with
-    | cons he hp => exact ⟨_, he, hp⟩
-  · rintro ⟨_, he, hp⟩
-    exact .cons he hp
-
 /-- A finite lower bound on the cardinality of a subset of an arbitrary domain. -/
 def HasCardinalityAtLeast {α : Type} (n : Nat) (p : α → Prop) : Prop :=
   ∃ f : Fin n → α, (∀ a b, f a = f b → a = b) ∧ ∀ a, p (f a)
