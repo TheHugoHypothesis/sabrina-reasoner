@@ -847,8 +847,6 @@ private def coupledSharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Re
     CoupledSearchCtx × List (Option LocalGraph) :=
   let sctxBase := coupledSearchCtxP params core ix stBase critBase ctxBase
     (some res.state.rep.size) (some res.state.nodeOf) baseSctx?
-  let critCount := critBase.foldl (fun n b => if b then n + 1 else n) 0
-  let effSeeds := if critCount > 8000 && ctxBase.auto?.isSome then params.sharedSeeds.take 1 else params.sharedSeeds
   let raw := match buildHubSliceInputs core sctxBase with
     | some (gFull, sctxSlice, sliceSeeds) =>
       let slices := mapParallel numWorkers (buildOneHubSlice core sctxSlice) sliceSeeds.toList 1
@@ -858,7 +856,7 @@ private def coupledSharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Re
       mapParallel numWorkers (fun seed =>
         match buildSharedLocalModel core sctxBase seed with
         | some g => if checkLocalModel core ix stBase critBase ctxBase g false then some g else none
-        | none => none) effSeeds params.tasksPerWorker
+        | none => none) params.sharedSeeds params.tasksPerWorker
   (sctxBase, raw)
 
 /-- Graft an ABox local model onto `(res.state, res.critical)` and certify the whole state. -/
@@ -2942,8 +2940,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
       let g := packHubSlices stBase.rep.size gFull slices
       if checkLocalModel core core.index stBase critBase ctxBase g false then [some g] else []
     | none =>
-      (if critBase.foldl (fun n b => if b then n + 1 else n) 0 > 8000 && ctxBase.auto?.isSome
-       then params.sharedSeeds.take 1 else params.sharedSeeds).map fun seed =>
+      params.sharedSeeds.map fun seed =>
         match buildSharedLocalModel core sctxBase0 seed with
         | some g => if checkLocalModel core core.index stBase critBase ctxBase g false then some g else none
         | none => none

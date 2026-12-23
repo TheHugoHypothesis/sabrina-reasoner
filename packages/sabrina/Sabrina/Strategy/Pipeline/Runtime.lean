@@ -607,7 +607,11 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
           directParents := []
         }
       | none =>
-      let hornFirst := strategy.useHorn && HornCB.isPureHornSHIQNoChainsFast o
+      -- Horn goes first where the coupled classifier may have to search: inverse properties together
+      -- with functional properties or cardinalities. On other Horn ontologies the coupled classifier
+      -- usually needs no search and answers sooner on large ones; `tryHornAfter` covers the rest.
+      let hornFirst := strategy.useHorn && fp.hasInverse && (fp.hasFunctional || fp.hasCardinality) &&
+        HornCB.isPureHornSHIQNoChainsFast o
       let hornFirst? := if hornFirst then
           Observability.timed "pipeline.horn" (fun _ => HornCB.classifyHornCB o namedClasses numWorkers)
             (fun r => [("answered", .bool r.isSome)])

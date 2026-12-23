@@ -622,6 +622,14 @@ def packHubSlices (n : Nat) (gFull : LocalGraph) (slices : List (Option LocalGra
     pIdx := pIdx + 1
   return { rep, labels, labelList, out, loops }
 
+/-- How many of `nodes` have a disjunction in their label with neither side in it. -/
+private def countOpenDisj (t : Table) (st : State) (nodes : Array Nat) : Nat :=
+  nodes.foldl (init := 0) fun cnt v =>
+    let lab := st.labels.getD v {}
+    if (st.labelList.getD v #[]).any fun j => match t.nodes.getD j .top with
+      | .disj l r => !labeledAlternative t lab t.nodes.size l && !labeledAlternative t lab t.nodes.size r
+      | _ => false then cnt + 1 else cnt
+
 /-- Build one shared multi-root certified `LocalGraph` covering as many critical non-clashed
     saturation nodes as possible. `prefSeed` rotates disjunct selection so multiple shared
     models bulk-refute non-entailed disjuncts in O(1) per class. -/
@@ -646,6 +654,10 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
         let slices := sliceSeeds.toList.map (buildOneHubSlice c sctxSlice)
         return some (packHubSlices n gFull slices)
     return none
+  -- Seeds differ only in the sides they choose for open disjunctions. On a large graph with few of
+  -- them, a further model would repeat the first one.
+  if prefSeed != 0 && !allowCritNoms && m0 > 8000 && sctx.ctx.auto?.isSome &&
+      2 * countOpenDisj t sctx.st critNodes < m0 then return none
   let maxNodes := m0 + max 16384 (min m0 32768)
   -- Precompute which roles have an inverse (or superrole of inverse) participating in a role
   -- chain (`affSet`), so incoming edges on those roles are isolated by `(invR + 1, seedArr)`
@@ -1483,7 +1495,6 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
           loops := loops.push loN
           bad := bad.push false
           repairedBad := repairedBad.push false
-          hasNom := hasNom.push false
           affAlls := affAlls.push #[]
           unsupClean := unsupClean.push false
           nextGroup := nextGroup.push 0
@@ -1505,6 +1516,10 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
 
       if !added then
         bad := bad.set! u true
+
+    -- New witnesses are not named. Pushing this inside the loop would copy the whole array for each
+    -- of them: the loop body's continuation keeps a reference to `hasNom`.
+    while hasNom.size < rep.size do hasNom := hasNom.push false
 
     -- 4. Resolve `.max` qualifier deciding & `maxTightParent` on `maxNodesArr`
     for u in maxNodesArr do
@@ -1895,7 +1910,10 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
           unsupClean := unsupClean.set! u true
 
     -- 6. Chain-universal and chain-existential propagation (only when `auto?.isSome`)
-    if changed || step6Dirty then
+    -- It rescans the whole graph, so it waits while new labels are still being propagated: a chain
+    -- of witnesses adds one node per round. The second half of the rounds is left for its results.
+    let settling := qHead < queue.size && 2 * _round < maxRounds
+    if (changed || step6Dirty) && !settling then
      let runStep6All := step6Dirty
      let runStep6aEdge := step6aEdgeDirty
      let onlyPairs? : Option (Std.HashSet Nat) :=
