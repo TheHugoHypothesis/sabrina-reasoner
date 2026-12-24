@@ -337,4 +337,59 @@ def tightenOwlRealRanges (p : Problem) : Problem :=
     keys := p.keys.map fun k => { k with cls := tightenRealConcept p k.cls }
     classAssertions := p.classAssertions.map fun (a, c) => (a, tightenRealConcept p c) }
 
+/-- Add the roles of the edges that `c` asks for: its existentials, or, on the left of an inclusion, its
+    universals and at-mosts. -/
+def edgeRoles (left : Bool) : Concept → Std.HashSet ALC.OrientedRole → Std.HashSet ALC.OrientedRole
+  | .conj a b, s | .disj a b, s => edgeRoles left b (edgeRoles left a s)
+  | .some r c, s | .min _ r c, s => edgeRoles left c (if left then s else s.insert r)
+  | .all r c, s | .max _ r c, s => edgeRoles left c (if left then s.insert r else s)
+  | .self r _, s => s.insert r
+  | _, s => s
+
+/-- Roles that a node may have at its end of an edge without an existential of its own: role chains lead
+    to them, or a predecessor asked for the converse. -/
+def unmarkedRoles (p : Problem) : Std.HashSet ALC.OrientedRole := Id.run do
+  let asked := p.tbox.foldl (init := {}) fun s q => edgeRoles true q.sub (edgeRoles false q.sup s)
+  let asked := p.classAssertions.foldl (init := asked) fun s ac => edgeRoles false ac.2 s
+  let asked := p.objAssertions.foldl (init := asked) fun s (r, _, _) => s.insert (r, false)
+  let mut seen : Std.HashSet ALC.OrientedRole := asked.fold (fun s r => s.insert (ALC.converse r)) {}
+  for ch in p.chains do seen := (seen.insert (ch.head, false)).insert (ch.head, true)
+  if seen.isEmpty then return seen
+  let above := fun (m : Std.HashMap ALC.OrientedRole (List ALC.OrientedRole)) (r s : ALC.OrientedRole) =>
+    m.alter r fun o => some (s :: o.getD [])
+  let ups := p.rules.foldl (init := {}) fun m (r, s) => above (above m r s) (ALC.converse r) (ALC.converse s)
+  let mut todo := seen.toArray
+  let mut i := 0
+  while h : i < todo.size do
+    for s in ups.getD todo[i] [] do
+      if !seen.contains s then
+        seen := seen.insert s
+        todo := todo.push s
+    i := i + 1
+  return seen
+
+/-- `⊤ ⊑ ∀r.c` and `⊤ ⊑ ≤n r.c` only say something about nodes with an `r`-edge, so they equal
+    `∃r.⊤ ⊑ ∀r.c` and `∃r.⊤ ⊑ ≤n r.c`. Not for the roles in `skip`: there a node may have the edge
+    without the label `∃r.⊤`. -/
+def guardTopInclusion (skip : Std.HashSet ALC.OrientedRole) : Inclusion → Inclusion
+  | ⟨.top, .all r c⟩ => if skip.contains r then ⟨.top, .all r c⟩ else ⟨.some r .top, .all r c⟩
+  | ⟨.top, .max n r c⟩ =>
+    if skip.contains r then ⟨.top, .max n r c⟩ else ⟨.some r .top, .max n r c⟩
+  | q => q
+
+/-- `A ⊔ B ⊑ C` equals `A ⊑ C` and `B ⊑ C`. A long enumeration is a union nested once per
+    member; kept as an antecedent, each member's node would carry every union above it. -/
+def splitUnionAntecedent (sub sup : Concept) (acc : List Inclusion) : List Inclusion :=
+  match sub with
+  | .disj a b => splitUnionAntecedent a sup (splitUnionAntecedent b sup acc)
+  | c => ⟨c, sup⟩ :: acc
+
+/-- Attach property ranges, domains and functionality to the nodes that have an edge with the
+    property. As consequences of `⊤` they would label every node of the saturation with every
+    property (`ore_ont_1270`: 20,000 of them at 49,000 nodes). -/
+def guardTopInclusions (p : Problem) : Problem :=
+  let skip := unmarkedRoles p
+  { p with tbox := p.tbox.foldr (init := []) fun q acc =>
+      splitUnionAntecedent (guardTopInclusion skip q).sub (guardTopInclusion skip q).sup acc }
+
 end Sabrina.OWL2.Classifiers

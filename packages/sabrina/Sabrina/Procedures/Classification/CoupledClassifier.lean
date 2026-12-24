@@ -1348,7 +1348,7 @@ def classifyCoupledModule (o : Ontology) (namedClasses : List IRI) (numWorkers :
     match Observability.timed "coupled.normalize" fun _ => normalizeWithDefs binAbs with
     | none => none
     | some (_, pRaw) =>
-      let p0 := tightenOwlRealRanges pRaw
+      let p0 := guardTopInclusions (tightenOwlRealRanges pRaw)
       if problemUsesOwlReal p0 then none
       else if problemHasCustomData p0 then
         let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000

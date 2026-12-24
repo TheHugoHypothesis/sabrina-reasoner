@@ -2072,9 +2072,10 @@ theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {nu
     | some dp =>
       rcases dp with ⟨defs, pRaw⟩
       simp only [hnorm] at hcls
-      generalize hp0 : tightenOwlRealRanges pRaw = p0 at hcls
+      generalize hp0 : guardTopInclusions (tightenOwlRealRanges pRaw) = p0 at hcls
       have htight : ∀ i : Interpretation datatypeMap, pRaw.Models i ↔ p0.Models i :=
-        fun i => hp0 ▸ tightenOwlRealRanges_models_iff pRaw
+        fun i => hp0 ▸ (tightenOwlRealRanges_models_iff pRaw).trans
+          (guardTopInclusions_models_iff _)
       cases hreal : problemUsesOwlReal p0 with
       | true => simp [hreal] at hcls
       | false =>

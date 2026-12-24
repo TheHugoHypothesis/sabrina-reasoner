@@ -532,4 +532,57 @@ theorem tightenOwlRealRanges_models_iff {i : Interpretation datatypeMap} (p : Pr
 
 #print axioms tightenOwlRealRanges_models_iff
 
+theorem guardTopInclusion_holds_iff {dm : DatatypeMap} (i : Interpretation dm)
+    (skip : Std.HashSet ALC.OrientedRole) (q : Inclusion) :
+    (∀ x, holds i x (guardTopInclusion skip q).sub → holds i x (guardTopInclusion skip q).sup) ↔
+      ∀ x, holds i x q.sub → holds i x q.sup := by
+  unfold guardTopInclusion
+  split
+  · split
+    · exact Iff.rfl
+    · exact ⟨fun h x _ y hxy => h x ⟨y, hxy, trivial⟩ y hxy, fun h x _ => h x trivial⟩
+  · split
+    · exact Iff.rfl
+    · refine ⟨fun h x _ hn => ?_, fun h x _ => h x trivial⟩
+      obtain ⟨xs, hlen, hnd, hxs⟩ := hn
+      cases xs with
+      | nil => simp at hlen
+      | cons y ys => exact h x ⟨y, (hxs y List.mem_cons_self).1, trivial⟩ ⟨_, hlen, hnd, hxs⟩
+  · exact Iff.rfl
+
+theorem splitUnionAntecedent_holds_iff {dm : DatatypeMap} (i : Interpretation dm)
+    (sup : Concept) : ∀ (sub : Concept) (acc : List Inclusion),
+    (∀ q ∈ splitUnionAntecedent sub sup acc, ∀ x, holds i x q.sub → holds i x q.sup) ↔
+      (∀ x, holds i x sub → holds i x sup) ∧
+        ∀ q ∈ acc, ∀ x, holds i x q.sub → holds i x q.sup := by
+  intro sub acc
+  fun_induction splitUnionAntecedent sub sup acc with
+  | case1 acc a b ihb iha =>
+    rw [iha, ihb, ← and_assoc]
+    refine and_congr_left' ⟨fun h x hx => hx.elim (h.1 x) (h.2 x), fun h => ?_⟩
+    exact ⟨fun x hx => h x (.inl hx), fun x hx => h x (.inr hx)⟩
+  | case2 acc c => simp only [List.forall_mem_cons]
+
+theorem guardTopInclusions_tbox_iff {dm : DatatypeMap} (i : Interpretation dm)
+    (skip : Std.HashSet ALC.OrientedRole) : ∀ qs : List Inclusion,
+    (∀ q ∈ qs.foldr (init := []) (fun q acc =>
+        splitUnionAntecedent (guardTopInclusion skip q).sub (guardTopInclusion skip q).sup acc),
+      ∀ x, holds i x q.sub → holds i x q.sup) ↔
+      ∀ q ∈ qs, ∀ x, holds i x q.sub → holds i x q.sup
+  | [] => Iff.rfl
+  | q :: qs => by
+    rw [List.foldr_cons, splitUnionAntecedent_holds_iff, guardTopInclusion_holds_iff,
+      guardTopInclusions_tbox_iff i skip qs, List.forall_mem_cons]
+
+theorem guardTopInclusions_models_iff {dm : DatatypeMap} {i : Interpretation dm} (p : Problem) :
+    p.Models i ↔ (guardTopInclusions p).Models i := by
+  have hq := guardTopInclusions_tbox_iff i (unmarkedRoles p) p.tbox
+  constructor
+  · intro hm
+    exact { hm with tbox := hq.mpr hm.tbox }
+  · intro hm
+    exact { hm with tbox := hq.mp hm.tbox }
+
+#print axioms guardTopInclusions_models_iff
+
 end Sabrina.OWL2.Classifiers
