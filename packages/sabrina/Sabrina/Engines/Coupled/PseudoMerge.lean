@@ -125,12 +125,13 @@ private def labsCompat (sctx : CoupledSearchCtx) (lab1 : Std.HashSet Nat) (ll2 :
     | none => false
 
 /-- Flatten disjunction leaves up to a small fuel for greedy 1-pass closure. -/
-def pmFlattenDisj (t : Table) : Nat → Nat → Array Nat
-  | 0, j => #[j]
-  | fuel + 1, j =>
+def pmFlattenDisj (t : Table) (fuel j : Nat) (acc : Array Nat := #[]) : Array Nat :=
+  match fuel with
+  | 0 => acc.push j
+  | fuel + 1 =>
     match t.nodes.getD j .top with
-    | .disj l r => pmFlattenDisj t fuel l ++ pmFlattenDisj t fuel r
-    | _ => #[j]
+    | .disj l r => pmFlattenDisj t fuel r (pmFlattenDisj t fuel l acc)
+    | _ => acc.push j
 
 /-- Attempt certified zero-backtracking pseudo-model merging (`H-MERGE`):
     starts from an active non-nominal node `vA` in `sctx.st` carrying `idxA`, adds `extraPrems`
