@@ -1,3 +1,4 @@
+import Proofs.Frontend.Preprocess.PropertyModule
 import Sabrina.Procedures.Classification.CoupledClassifier
 import Proofs.Procedures.Classification.SaturationClassifier
 import Proofs.Frontend.Preprocess.BinaryAbsorption
@@ -205,14 +206,22 @@ private theorem classifyCoupledProblem_workers_eq (p : Problem) (namedClasses : 
     coupledSharedRaw_workers_eq (numWorkers := numWorkers),
     coupledSolveWithBase_workers_eq (numWorkers := numWorkers)]
 
+/-- `classifyCoupledModule` produces the exact same result regardless of `numWorkers`. -/
+theorem classifyCoupledModule_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) :
+    classifyCoupledModule o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
+      classifyCoupledModule o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
+  unfold classifyCoupledModule
+  simp only [Observability.timed_eq, classifyCoupledProblem_workers_eq]
+
 /-- `classifyCoupledOrSeed` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupledOrSeed_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
     (useNominalAbsorption : Bool := false) :
     classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
-      classifyCoupledOrSeed o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
-  unfold classifyCoupledOrSeed
-  simp only [Observability.timed_eq, classifyCoupledProblem_workers_eq]
+      classifyCoupledOrSeed o namedClasses 1 params useBinaryAbsorption useNominalAbsorption :=
+  classifyCoupledModule_workers_eq _ namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption
 
 /-- `classifyCoupled` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupled_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
@@ -1971,9 +1980,9 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
                     res.state res.critical ctx
                     hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hctx (fun _ _ => rfl) hcls
 
-theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
+theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
     {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool} {s : SatSeedResult}
-    (hcls : classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption = some s) :
+    (hcls : classifyCoupledModule o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption = some s) :
     SatSeedSound o namedClasses s ∧
     ∀ h, s.pureHierarchy? = some h →
       (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
@@ -1983,7 +1992,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
           c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
         (∀ a b, (a, b) ∈ h.subsumptions ↔
           a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
-  unfold classifyCoupledOrSeed at hcls
+  unfold classifyCoupledModule at hcls
   simp -zeta only [Observability.timed_eq] at hcls
   cases hallCore : namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) with
   | false => simp [hallCore] at hcls
@@ -2176,6 +2185,22 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
                       rw [hSubEq]
                       exact (hSsub a b).mpr ⟨haN, hbN, fun i' hm' x =>
                         hp0 (strengthenInterp p0 i') (strengthenCustomData_models hcust hm') x⟩
+
+theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
+    {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool} {s : SatSeedResult}
+    (hcls : classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption = some s) :
+    SatSeedSound o namedClasses s ∧
+    ∀ h, s.pureHierarchy? = some h →
+      (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+      (h.consistent = true →
+        Satisfiable datatypeMap o ∧
+        (∀ c, c ∈ h.unsatisfiable ↔
+          c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+        (∀ a b, (a, b) ∈ h.subsumptions ↔
+          a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+  have h := classifyCoupledModule_sound (o := ModuleExtraction.dropUnusedPropertyAxioms o) hcls
+  simpa only [SatSeedSound, ModuleExtraction.dropUnusedPropertyAxioms_entails_iff,
+    ModuleExtraction.dropUnusedPropertyAxioms_sat_iff] using h
 
 theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
     {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool}

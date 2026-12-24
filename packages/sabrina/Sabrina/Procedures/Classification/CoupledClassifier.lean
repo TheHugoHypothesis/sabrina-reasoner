@@ -1,3 +1,4 @@
+import Sabrina.Frontend.Preprocess.PropertyModule
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Frontend.Preprocess.BinaryAbsorption
 import Sabrina.Frontend.Preprocess.NominalAbsorption
@@ -1331,9 +1332,8 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome)]))
 
-/-- Certified parallel saturation-coupled classifier returning either a complete `pureHierarchy?`
-    or a certified partial `SatSeedResult` preserving every class that passed `verifyClassCert`. -/
-def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+/-- `classifyCoupledOrSeed` for an ontology without unused property axioms. -/
+def classifyCoupledModule (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
     (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
     (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
@@ -1361,6 +1361,15 @@ def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers :
             (fun r => [("answered", .bool r.isSome)]))
       else
         classifyCoupledProblem p0 namedClasses numWorkers params
+
+/-- Certified parallel saturation-coupled classifier returning either a complete `pureHierarchy?`
+    or a certified partial `SatSeedResult` preserving every class that passed `verifyClassCert`. -/
+def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
+  classifyCoupledModule
+    (Observability.timed "coupled.property_module" fun _ => ModuleExtraction.dropUnusedPropertyAxioms o)
+    namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption
 
 /-- Certified parallel saturation-coupled classifier (`classifyCoupled`):
     - Returns `some h` with kernel-checked soundness & completeness (`classifyCoupled_sound_complete`)
