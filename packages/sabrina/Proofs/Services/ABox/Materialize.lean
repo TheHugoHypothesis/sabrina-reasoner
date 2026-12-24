@@ -159,6 +159,31 @@ private theorem dataAssertionCandidates_noAnon {o : Ontology} {decls : List Enti
   obtain ⟨_, _, rfl⟩ := List.mem_map.mp hl
   rfl
 
+theorem mem_writtenPairs {hier : ClassHierarchy} {opts : MaterializeOptions} {a b : IRI}
+    (h : (a, b) ∈ writtenPairs hier opts) : (a, b) ∈ hier.subsumptions := by
+  unfold writtenPairs at h
+  split at h
+  · exact (ClassHierarchy.mem_satSubsumptions.mp h).1
+  · exact h
+
+/-- A pair that is left out belongs to a class written as unsatisfiable. -/
+theorem writtenPairs_or_unsat {hier : ClassHierarchy} (opts : MaterializeOptions) {a b : IRI}
+    (h : (a, b) ∈ hier.subsumptions) :
+    (a, b) ∈ writtenPairs hier opts ∨ opts.includeUnsatisfiable = true ∧ a ∈ hier.unsatisfiable := by
+  unfold writtenPairs
+  split
+  · rename_i ho
+    by_cases ha : a ∈ hier.unsatisfiable
+    · exact .inr ⟨ho, ha⟩
+    · exact .inl (ClassHierarchy.mem_satSubsumptions.mpr ⟨h, ha⟩)
+  · exact .inl h
+
+theorem unsat_mem_materializedClassAxioms {hier : ClassHierarchy} {opts : MaterializeOptions} {c : IRI}
+    (ho : opts.includeUnsatisfiable = true) (hc : c ∈ hier.unsatisfiable) :
+    Axiom.subClassOf (.named c) (.named nothing) ∈ materializedClassAxioms hier opts := by
+  simp only [materializedClassAxioms, ho, ↓reduceIte, List.mem_append]
+  exact .inr (List.mem_map.mpr ⟨c, hc, rfl⟩)
+
 theorem materializedClassAxioms_sound {dm : DatatypeMap} {o : Ontology}
     {namedClasses : List IRI} {hier : ClassHierarchy} (opts : MaterializeOptions)
     (hunsat : ∀ c, c ∈ hier.unsatisfiable ↔ c ∈ namedClasses ∧ Entails dm o [.subClassOf (.named c) (.named nothing)])
@@ -172,14 +197,14 @@ theorem materializedClassAxioms_sound {dm : DatatypeMap} {o : Ontology}
     · obtain ⟨⟨x, y⟩, hxy, hif⟩ := List.mem_filterMap.mp h1
       split at hif; · cases hif
       simp only [Option.some.injEq] at hif; subst hif
-      exact ⟨(hsub x y).mp hxy |>.2.2, rfl⟩
+      exact ⟨(hsub x y).mp (mem_writtenPairs hxy) |>.2.2, rfl⟩
     · split at h1
       · obtain ⟨⟨x, ps⟩, _, hbm⟩ := List.mem_flatMap.mp h1
         obtain ⟨y, _, hif⟩ := List.mem_filterMap.mp hbm
         split at hif; rotate_left; · cases hif
         rename_i hmem
         simp only [Option.some.injEq] at hif; subst hif
-        exact ⟨(hsub x y).mp (List.contains_iff_mem.mp hmem) |>.2.2, rfl⟩
+        exact ⟨(hsub x y).mp (mem_writtenPairs (by simpa using hmem)) |>.2.2, rfl⟩
       · cases h1
   · -- eqAxioms
     split at h2
@@ -192,7 +217,7 @@ theorem materializedClassAxioms_sound {dm : DatatypeMap} {o : Ontology}
         have h2' := (Bool.and_eq_true ..).mp hcond |>.2
         have hx' := List.all_eq_true.mp h2' x hx
         have hy' := List.all_eq_true.mp hx' y hy
-        exact (hsub x y).mp (List.contains_iff_mem.mp hy') |>.2.2
+        exact (hsub x y).mp (mem_writtenPairs (by simpa using hy')) |>.2.2
       refine ⟨classHolds_named_equiv o eq hpair, ?_⟩
       simp only [axiomAnonDocs, List.flatMap_eq_nil_iff]
       intro c hc
@@ -669,3 +694,32 @@ theorem mem_freshAxioms {o : Ontology} {raw : List Axiom} {ax : Axiom}
   · exact h
 
 end Sabrina.OWL2.Materialize
+
+namespace Sabrina.OWL2.CoupledMaterialize
+
+open Sabrina.OWL2
+open Sabrina.OWL2.Materialize
+
+theorem mem_subMissingFrom {subs : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
+    (h : ax ∈ subMissingFrom subs opts raw) :
+    ∃ a b, (a, b) ∈ subs ∧ ax = .subClassOf (.named a) (.named b) := by
+  unfold subMissingFrom at h
+  split at h
+  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
+    split at he
+    · cases he
+    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
+  · cases h
+
+theorem mem_typeMissingFrom {subs types : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
+    (h : ax ∈ typeMissingFrom subs types opts raw) :
+    ∃ a c, (a, c) ∈ types ∧ ax = .classAssertion (.named c) (.named a) := by
+  unfold typeMissingFrom at h
+  split at h
+  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
+    split at he
+    · cases he
+    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
+  · cases h
+
+end Sabrina.OWL2.CoupledMaterialize

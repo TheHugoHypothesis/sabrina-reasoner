@@ -426,4 +426,22 @@ example (opts : MaterializeOptions) (asserted inferred : List Axiom) :
     | none => false
   ok1 && ok2
 
+-- 14. An unsatisfiable class gets one axiom, `SubClassOf(C owl:Nothing)`, on both routes and under both
+--     class options. Without that axiom its superclasses are written.
+#guard
+  let cls (n : String) : ClassExpr := .named (ex ++ n)
+  let o : Ontology := [.subClassOf (cls "A") (cls "B"), .subClassOf (cls "C") (cls "B"),
+    .disjointClasses [cls "A", cls "C"], .subClassOf (cls "U") (.intersection (cls "A") (cls "C"))]
+  let ofU (axs : List Axiom) := axs.filter fun | .subClassOf c _ => c == cls "U" | _ => false
+  let one (opts : MaterializeOptions) (r : Option MaterializeResult) (n : Nat) := match r with
+    | some r => (ofU r.inferredAxioms).length == n &&
+        (ofU r.inferredAxioms).contains (.subClassOf (cls "U") (.named nothing)) == opts.includeUnsatisfiable
+    | none => false
+  let direct : MaterializeOptions := {}
+  let all : MaterializeOptions := { includeAllSubClass := true }
+  let bare : MaterializeOptions := { includeAllSubClass := true, includeUnsatisfiable := false }
+  [(direct, 1), (all, 1), (bare, 3)].all fun (opts, n) =>
+    one opts (materializeOntologyRuntime o [] opts 1) n &&
+    one opts ((CoupledMaterialize.coupledMaterializeWith o [] opts 1).map (·.2)) n
+
 end SabrinaTests.MaterializeTests

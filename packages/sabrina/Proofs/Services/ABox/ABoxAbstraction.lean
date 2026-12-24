@@ -873,8 +873,8 @@ theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
       let clsTyp := rawCls ++ rawTyp
       let allTypesList : List (IRI × IRI) :=
         exactReal.entries.flatMap fun e => e.allTypes.map fun c => (e.individual, c)
-      let subRep := CoupledMaterialize.subMissingFrom exactHier.subsumptions opts clsTyp
-      let typRep := CoupledMaterialize.typeMissingFrom exactHier.subsumptions allTypesList opts clsTyp
+      let subRep := CoupledMaterialize.subMissingFrom (Materialize.writtenPairs exactHier opts) opts clsTyp
+      let typRep := CoupledMaterialize.typeMissingFrom (Materialize.writtenPairs exactHier opts) allTypesList opts clsTyp
       have hExtra : ∃ extra,
           (∀ ax ∈ extra, Materialize.Inferred o ax) ∧
           res = {
@@ -1054,7 +1054,7 @@ theorem materializeFromSummary_sound {o : Ontology} {decls : List EntityDecl}
       · exact hClsSound ax h1
       · exact hTypSound ax h2
       · obtain ⟨a, b, hab, rfl⟩ := CoupledMaterialize.mem_subMissingFrom h3
-        exact ⟨((hSub a b).mp hab).2.2, by simp [SROIQD.Termination.ExtendedQuery.axiomAnonDocs,
+        exact ⟨((hSub a b).mp (Materialize.mem_writtenPairs hab)).2.2, by simp [SROIQD.Termination.ExtendedQuery.axiomAnonDocs,
           SROIQD.Termination.ExtendedQuery.classAnonDocs]⟩
       · obtain ⟨a, c, hac, rfl⟩ := CoupledMaterialize.mem_typeMissingFrom h4
         obtain ⟨e, heMem, hec⟩ := List.mem_flatMap.mp hac
@@ -1466,8 +1466,8 @@ theorem materializeFromSummary_complete {o : Ontology} {decls : List EntityDecl}
       let clsTyp := rawCls ++ rawTyp
       let allTypesList : List (IRI × IRI) :=
         exactReal.entries.flatMap fun e => e.allTypes.map fun c => (e.individual, c)
-      let subRep := CoupledMaterialize.subMissingFrom exactHier.subsumptions opts clsTyp
-      let typRep := CoupledMaterialize.typeMissingFrom exactHier.subsumptions allTypesList opts clsTyp
+      let subRep := CoupledMaterialize.subMissingFrom (Materialize.writtenPairs exactHier opts) opts clsTyp
+      let typRep := CoupledMaterialize.typeMissingFrom (Materialize.writtenPairs exactHier opts) allTypesList opts clsTyp
       have hResEq : ∃ extra,
           res = {
             consistent := true
@@ -1603,7 +1603,8 @@ theorem materializeFromSummary_complete {o : Ontology} {decls : List EntityDecl}
         rw [List.mem_singleton.mp hax]
         have hJ' : satisfies (J.withAnonymous assign) (hierarchyFacts (o ++ res.inferredAxioms)) := hJ
         obtain ⟨h1, h2, _⟩ := hAllClsTyp (J.withAnonymous assign) hJ'
-        exact CoupledMaterialize.subMissingFrom_complete h1 h2 hw a b hab
+        exact CoupledMaterialize.writtenPairs_complete h1 h2 hw
+          (fun ho c hc => List.mem_append_left _ (Materialize.unsat_mem_materializedClassAxioms ho hc)) a b hab
       -- 2. ClassAssertion completeness
       · intro hw a c ha hc hent
         obtain ⟨e, heMem, heInd⟩ := hIndsMem a ha

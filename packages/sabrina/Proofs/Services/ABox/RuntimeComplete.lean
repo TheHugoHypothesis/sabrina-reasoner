@@ -461,22 +461,22 @@ theorem materializeOntologyRuntime_core_complete {o : Ontology} {decls : List En
   generalize hCT : materializedClassAxioms hier opts ++ materializedTypeAxioms real opts = clsTyp
   generalize hAT : (real.entries.flatMap fun e => e.allTypes.map fun c => (e.individual, c)) = allTypes
   -- every raw axiom is asserted or written
-  have hw : ∀ ax ∈ clsTyp ++ CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp ++
-      CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp ++ extra,
-      ax ∈ o ++ freshAxioms o (clsTyp ++ CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp ++
-        CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp ++ extra) := by
+  have hw : ∀ ax ∈ clsTyp ++ CoupledMaterialize.subMissingFrom (writtenPairs hier opts) opts clsTyp ++
+      CoupledMaterialize.typeMissingFrom (writtenPairs hier opts) allTypes opts clsTyp ++ extra,
+      ax ∈ o ++ freshAxioms o (clsTyp ++ CoupledMaterialize.subMissingFrom (writtenPairs hier opts) opts clsTyp ++
+        CoupledMaterialize.typeMissingFrom (writtenPairs hier opts) allTypes opts clsTyp ++ extra) := by
     intro ax hax
     rcases mem_freshAxioms_complete (o := o) hax with h1 | h2
     · exact List.mem_append_left _ h1
     · exact List.mem_append_right _ h2
   have hHold : ∀ (J : Interpretation realDatatypeMap) (assign : _),
       satisfies (J.withAnonymous assign) (hierarchyFacts (o ++ freshAxioms o (clsTyp ++
-        CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp ++
-        CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp ++ extra))) →
+        CoupledMaterialize.subMissingFrom (writtenPairs hier opts) opts clsTyp ++
+        CoupledMaterialize.typeMissingFrom (writtenPairs hier opts) allTypes opts clsTyp ++ extra))) →
       (∀ ax ∈ clsTyp, ax.isHierarchyFact = true → axiomHolds (J.withAnonymous assign) ax) ∧
-      (∀ ax ∈ CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp,
+      (∀ ax ∈ CoupledMaterialize.subMissingFrom (writtenPairs hier opts) opts clsTyp,
         ax.isHierarchyFact = true → axiomHolds (J.withAnonymous assign) ax) ∧
-      (∀ ax ∈ CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp,
+      (∀ ax ∈ CoupledMaterialize.typeMissingFrom (writtenPairs hier opts) allTypes opts clsTyp,
         ax.isHierarchyFact = true → axiomHolds (J.withAnonymous assign) ax) := by
     intro J assign hJ
     refine ⟨fun ax hax hf => holds_of_hierarchyFacts hJ (hw ax ?_) hf,
@@ -487,8 +487,8 @@ theorem materializeOntologyRuntime_core_complete {o : Ontology} {decls : List En
     · simp [hax]
   have hExtraMem : ∀ ax ∈ extra, ax.isHierarchyFact = true →
       Entails realDatatypeMap (hierarchyFacts (o ++ freshAxioms o (clsTyp ++
-      CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp ++
-      CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp ++ extra))) [ax] :=
+      CoupledMaterialize.subMissingFrom (writtenPairs hier opts) opts clsTyp ++
+      CoupledMaterialize.typeMissingFrom (writtenPairs hier opts) allTypes opts clsTyp ++ extra))) [ax] :=
     fun ax hax hf => entails_hierarchyFacts_of_mem (hw ax (List.mem_append_right _ hax)) hf
   -- the extra passes
   have hsatD : Satisfiable datatypeMap o := (satisfiable_real_iff_all o).mpr hSat
@@ -536,7 +536,8 @@ theorem materializeOntologyRuntime_core_complete {o : Ontology} {decls : List En
     refine ⟨assign, fun ax hax => ?_⟩
     rw [List.mem_singleton.mp hax]
     obtain ⟨h1, h2, -⟩ := hHold J assign hJ
-    exact CoupledMaterialize.subMissingFrom_complete h1 h2 hws a b hab
+    exact CoupledMaterialize.writtenPairs_complete h1 h2 hws
+      (fun ho c hc => hCT ▸ List.mem_append_left _ (unsat_mem_materializedClassAxioms ho hc)) a b hab
   · intro hwt a c ha hc' hent
     rw [← hInds] at ha
     obtain ⟨e, heMem, heInd⟩ := hCov a (hInds ▸ ha)

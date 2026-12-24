@@ -322,6 +322,7 @@ FAMILIES = [
     Family("long-succession", long_succession, 1000, "coupled.per_class"),
     Family("unsatisfiable", unsatisfiable, 8000, "coupled.per_class"),
     Family("unsatisfiable-output", unsatisfiable, 2000, "coupled.per_class", full_output=True),
+    Family("materialize-unsatisfiable", unsatisfiable, 2000, "materialize.rule_free", MATERIALIZE),
     Family("tableau-modules", tableau_modules, 8000, "pipeline.tableau", TABLEAU),
     Family("rules-abox", rules_abox, 1600, "materialize.swrl_certified", MATERIALIZE, limit=2.1,
            known_steep="every pair of individuals is a candidate for owl:sameAs"),

@@ -203,9 +203,8 @@ def roleGuards (o : Ontology) (groups : List (List IRI)) : Bool :=
 /-! ### 6. The materializer core (`coupledMatCore`) -/
 
 structure CoupledMatOut where
-  consistent : Bool
-  subsumptions : List (IRI × IRI)
-  unsatisfiable : List IRI
+  /-- The classification of the named classes. -/
+  hier : Classification.ClassHierarchy
   /-- `(individual, class)` -/
   types : List (IRI × IRI)
   sameAs : List (IRI × IRI)
@@ -219,6 +218,12 @@ structure CoupledMatOut where
   /-- `(a, dp)`: `a` has an entailed `dp` value outside the values checked for `dp`. -/
   dataOpen : List (IRI × IRI) := []
   deriving Inhabited
+
+def CoupledMatOut.consistent (m : CoupledMatOut) : Bool := m.hier.consistent
+
+def CoupledMatOut.subsumptions (m : CoupledMatOut) : List (IRI × IRI) := m.hier.subsumptions
+
+def CoupledMatOut.unsatisfiable (m : CoupledMatOut) : List IRI := m.hier.unsatisfiable
 
 /-- Position of each individual (any position, if repeated). -/
 def indIndex (inds : List IRI) : Std.HashMap IRI Nat :=
@@ -249,6 +254,11 @@ def decode (pm : Std.HashMap IRI Nat) (arr : Array Def) (X : IRI) : Option Def :
   match pm[X]? with
   | some i => if nm (1 + i) == X then arr[i]? else none
   | none => none
+
+/-- The definitions that are a subclass in the pairs read below. -/
+def isSubject : Option Def → Bool
+  | some (.ind _) | some (.prop _) => true
+  | _ => false
 
 def typeOf (cs : Std.HashSet IRI) : Option Def → IRI → Option (IRI × IRI)
   | some (.ind a), Y => if cs.contains Y then some (a, Y) else none
@@ -305,20 +315,24 @@ def coupledMatCore (o : Ontology) (classes inds props : List IRI) (objCands : Li
       if h.consistent then
         let cs := Std.HashSet.ofList classes
         let dec := decode (posMap ds.length) ds.toArray
+        let defs := h.subsumptionsFrom fun a => isSubject (dec a)
         some {
-          consistent := true
-          subsumptions := h.subsumptions.filter fun p => cs.contains p.1 && cs.contains p.2
-          unsatisfiable := h.unsatisfiable.filter fun c => cs.contains c
-          types := h.subsumptions.filterMap fun p => typeOf cs (dec p.1) p.2
-          sameAs := h.subsumptions.filterMap fun p => sameOf (dec p.1) (dec p.2)
-          subProps := h.subsumptions.filterMap fun p => subPropOf (dec p.1) (dec p.2)
-          objAsserts := h.subsumptions.filterMap fun p => objOf (dec p.1) (dec p.2)
-          dataAsserts := h.subsumptions.filterMap fun p => dataOf (dec p.1) (dec p.2)
-          objOpen := h.subsumptions.filterMap fun p => objOutOf (dec p.1) (dec p.2)
-          dataOpen := h.subsumptions.filterMap fun p => dataOutOf (dec p.1) (dec p.2)
+          hier := {
+            consistent := true
+            classes := h.classes.filter fun c => cs.contains c
+            unsatisfiable := h.unsatisfiable.filter fun c => cs.contains c
+            pairs := h.pairs.filter fun p => cs.contains p.1 && cs.contains p.2
+            bots := h.bots.filter fun c => cs.contains c }
+          types := defs.filterMap fun p => typeOf cs (dec p.1) p.2
+          sameAs := defs.filterMap fun p => sameOf (dec p.1) (dec p.2)
+          subProps := defs.filterMap fun p => subPropOf (dec p.1) (dec p.2)
+          objAsserts := defs.filterMap fun p => objOf (dec p.1) (dec p.2)
+          dataAsserts := defs.filterMap fun p => dataOf (dec p.1) (dec p.2)
+          objOpen := defs.filterMap fun p => objOutOf (dec p.1) (dec p.2)
+          dataOpen := defs.filterMap fun p => dataOutOf (dec p.1) (dec p.2)
         }
       else
-        some { consistent := false, subsumptions := [], unsatisfiable := [], types := [],
+        some { hier := { consistent := false, classes := [], unsatisfiable := [], pairs := [] }, types := [],
                sameAs := [], subProps := [], objAsserts := [], dataAsserts := [] }
   else none
 
@@ -523,19 +537,20 @@ def directTypePairs (types : List (IRI × IRI)) (subsSet : Std.HashSet (IRI × I
 
 /-- Inferred axioms of each requested category. -/
 def rawInferred (m : CoupledMatOut) (opts : MaterializeOptions) : List Axiom :=
-  let subsSet := Std.HashSet.ofList m.subsumptions
+  let subs := Materialize.writtenPairs m.hier opts
+  let subsSet := Std.HashSet.ofList subs
   let typesSet := Std.HashSet.ofList m.types
   let unsSet := Std.HashSet.ofList m.unsatisfiable
   let sub : List Axiom :=
     if opts.includeAllSubClass then
-      m.subsumptions.filterMap fun p => if p.1 == p.2 then none else some (.subClassOf (.named p.1) (.named p.2))
+      subs.filterMap fun p => if p.1 == p.2 then none else some (.subClassOf (.named p.1) (.named p.2))
     else if opts.includeDirectSubClass then
-      (directPairs m.subsumptions subsSet).filterMap fun p =>
+      (directPairs subs subsSet).filterMap fun p =>
         if subsSet.contains p then some (.subClassOf (.named p.1) (.named p.2)) else none
     else []
   let eqs : List Axiom :=
     if opts.includeEquivalentClasses then
-      (eqGroups m.subsumptions subsSet unsSet).filterMap fun g =>
+      (eqGroups subs subsSet unsSet).filterMap fun g =>
         if g.all (fun a => g.all fun b => a == b || subsSet.contains (a, b)) then
           some (.equivalentClasses (g.map .named)) else none
     else []
@@ -573,33 +588,6 @@ So the output entails the whole closure (`rawComplete_covers`), whatever the fil
 
 -- `subPairsOf` … `typeMissingFrom` are defined in `Materialize.lean` (same namespace).
 
-def covS (m : CoupledMatOut) : Std.HashSet (IRI × IRI) := Std.HashSet.ofList m.subsumptions
-
-def covRank (m : CoupledMatOut) (c : IRI) : Nat := (rankMap m.subsumptions).getD c 0
-
-def subMissing (m : CoupledMatOut) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
-  if wantSub opts then
-    let S := covS m
-    let W := covW raw
-    let Wsup := covWsup raw
-    let U := covU raw
-    let rm := rankMap m.subsumptions
-    m.subsumptions.filterMap fun p =>
-      if subOk S W Wsup U (fun c => rm.getD c 0) p.1 p.2 then none
-      else some (.subClassOf (.named p.1) (.named p.2))
-  else []
-
-def typeMissing (m : CoupledMatOut) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
-  if wantTypes opts then
-    let S := covS m
-    let T := covT raw
-    let Tsup := covTsup raw
-    let useS := wantSub opts
-    m.types.filterMap fun p =>
-      if typeOk useS S T Tsup p.1 p.2 then none
-      else some (.classAssertion (.named p.2) (.named p.1))
-  else []
-
 def sameMissing (m : CoupledMatOut) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
   if opts.includeSameIndividuals then
     let Q := covQ raw
@@ -609,7 +597,8 @@ def sameMissing (m : CoupledMatOut) (opts : MaterializeOptions) (raw : List Axio
 
 /-- The axioms the coverage check finds missing from `raw`. -/
 def repairs (m : CoupledMatOut) (opts : MaterializeOptions) (raw : List Axiom) : List Axiom :=
-  subMissing m opts raw ++ typeMissing m opts raw ++ sameMissing m opts raw
+  let subs := Materialize.writtenPairs m.hier opts
+  subMissingFrom subs opts raw ++ typeMissingFrom subs m.types opts raw ++ sameMissing m opts raw
 
 /-- `rawInferred` plus the repairs of its coverage check. -/
 def rawComplete (m : CoupledMatOut) (opts : MaterializeOptions) : List Axiom :=

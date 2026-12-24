@@ -179,7 +179,8 @@ jq '.classification.equivalences' classified.json
 | Inferred axioms | Default | `--all-inferred` |
 |---|---|---|
 | `SubClassOf` between named classes | direct superclasses | all entailed |
-| `EquivalentClasses`, unsatisfiable classes (`SubClassOf(C owl:Nothing)`) | yes | yes |
+| `EquivalentClasses` | yes | yes |
+| Unsatisfiable classes: only `SubClassOf(C owl:Nothing)`, from which every other superclass follows | yes | yes |
 | `SubObjectPropertyOf` between named object properties | direct super-properties | all entailed |
 | `ClassAssertion` | direct types | all entailed types |
 | `ObjectPropertyAssertion`, `DataPropertyAssertion` (omitted by `--types-only`), `SameIndividual` | all entailed | all entailed |

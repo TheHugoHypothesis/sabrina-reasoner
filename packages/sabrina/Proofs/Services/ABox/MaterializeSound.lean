@@ -752,35 +752,6 @@ theorem materializeExtraRuntime_sound {o : Ontology} (hA : RealAgree o)
 
 end Sabrina.OWL2.Materialize
 
-namespace Sabrina.OWL2.CoupledMaterialize
-
-open Sabrina.OWL2
-open Sabrina.OWL2.Materialize
-
-theorem mem_subMissingFrom {subs : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
-    (h : ax ∈ subMissingFrom subs opts raw) :
-    ∃ a b, (a, b) ∈ subs ∧ ax = .subClassOf (.named a) (.named b) := by
-  unfold subMissingFrom at h
-  split at h
-  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
-    split at he
-    · cases he
-    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
-  · cases h
-
-theorem mem_typeMissingFrom {subs types : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom} {ax : Axiom}
-    (h : ax ∈ typeMissingFrom subs types opts raw) :
-    ∃ a c, (a, c) ∈ types ∧ ax = .classAssertion (.named c) (.named a) := by
-  unfold typeMissingFrom at h
-  split at h
-  · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
-    split at he
-    · cases he
-    · cases he; exact ⟨p.1, p.2, hp, rfl⟩
-  · cases h
-
-end Sabrina.OWL2.CoupledMaterialize
-
 namespace Sabrina.OWL2.Materialize
 
 open Sabrina.OWL2
@@ -857,9 +828,9 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
         subst hextra; intro a ha; cases ha
     have hInfSound : ∀ a ∈ freshAxioms o (materializedClassAxioms hier opts ++
         materializedTypeAxioms real opts ++
-        CoupledMaterialize.subMissingFrom hier.subsumptions opts
+        CoupledMaterialize.subMissingFrom (writtenPairs hier opts) opts
           (materializedClassAxioms hier opts ++ materializedTypeAxioms real opts) ++
-        CoupledMaterialize.typeMissingFrom hier.subsumptions
+        CoupledMaterialize.typeMissingFrom (writtenPairs hier opts)
           (real.entries.flatMap fun e => e.allTypes.map fun c => (e.individual, c)) opts
           (materializedClassAxioms hier opts ++ materializedTypeAxioms real opts) ++ extra),
         Entails realDatatypeMap o [a] ∧ axiomAnonDocs a = [] := by
@@ -870,7 +841,7 @@ theorem materializeOntologyRuntime_sound {o : Ontology} {decls : List EntityDecl
       · exact hClsSound a h1
       · exact hTypSound a h2
       · obtain ⟨x, y, hxy, rfl⟩ := CoupledMaterialize.mem_subMissingFrom h3
-        exact ⟨((hSub x y).mp hxy).2.2, by simp [axiomAnonDocs, classAnonDocs]⟩
+        exact ⟨((hSub x y).mp (mem_writtenPairs hxy)).2.2, by simp [axiomAnonDocs, classAnonDocs]⟩
       · obtain ⟨x, c, hxc, rfl⟩ := CoupledMaterialize.mem_typeMissingFrom h4
         obtain ⟨e, he, hce⟩ := List.mem_flatMap.mp hxc
         obtain ⟨c', hc', hpe⟩ := List.mem_map.mp hce

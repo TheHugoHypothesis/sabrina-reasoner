@@ -83,13 +83,18 @@ structure ClassHierarchy where
   equivalences : List (List IRI) := []
   /-- Transitive-reduction direct superclasses for each named class. -/
   directParents : List (IRI × List IRI) := []
-  deriving Repr
+  deriving Repr, Inhabited
 
 /-- All verified entailed pairs `(sub, sup)` among `classes`. -/
 def ClassHierarchy.subsumptions (h : ClassHierarchy) : List (IRI × IRI) :=
   match h.bots with
   | [] => h.pairs
   | b :: bs => h.pairs ++ (b :: bs).flatMap fun a => h.classes.map (a, ·)
+
+/-- `pairs`, and the pairs of the classes in `bots` that satisfy `p`. A reader that only takes pairs whose
+    subclass satisfies `p` gets the same from this list as from `subsumptions`. -/
+def ClassHierarchy.subsumptionsFrom (h : ClassHierarchy) (p : IRI → Bool) : List (IRI × IRI) :=
+  h.pairs ++ (h.bots.filter p).flatMap fun a => h.classes.map (a, ·)
 
 /-- Exact semantic check for `o ⊨ SubClassOf(a, b)` via any sound & complete
     consistency solver `solve`. -/
