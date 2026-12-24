@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.4.13 (2026-12-24)
+
 ### Added
 
 - **Growth tests (`benchmarks/growth/`):** 29 families of generated ontologies, for every engine, run at a size and at a quarter of it. The test fails when CPU time, memory or a stage grows faster than expected, or when many workers are slower than one. It takes about a minute, needs no corpus, and runs in CI. Two families that grow faster than linearly today are marked with the reason.
