@@ -19,8 +19,8 @@ open Sabrina.OWL2.Classifiers
   s.useParallelEL && s.useCoupled && s.useSaturation && s.useHorn &&
   s.hornCriticalRatio == 4 && s.modelSeedMaxAxioms == 10000 &&
   s.coupled.satBudget == 1500 && s.coupled.satLevels == 2 && s.coupled.maxLocalNodes == 96 &&
-  s.coupled.unsatBudget == 1500 && s.coupled.critABoxBudget == 200000 &&
-  s.coupled.aboxRefuteBudget == 400 && s.coupled.aboxRefuteTries == 8 && s.coupled.warmCacheNodes == 512 &&
+  s.coupled.unsatBudget == 20000 && s.coupled.critABoxBudget == 200000 &&
+  s.coupled.aboxRefuteBudget == 400000 && s.coupled.aboxRefuteTries == 8 && s.coupled.warmCacheNodes == 512 &&
   s.coupled.sharedSeeds == [0, 1] && s.coupled.critABoxSeeds == [0, 1, 2, 3] && s.coupled.tasksPerWorker == 64
 
 -- Every documented preset exists; `default` is the default record.

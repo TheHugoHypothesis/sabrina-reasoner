@@ -29,8 +29,8 @@ open Sabrina.OWL2.SatGraph.Coupled
 
 /-- Outcome of a hypertableau branch. -/
 inductive HypResult where
-  /-- Closed branch with `IntRefute` proof, clash dependency set, and structural-step dependency set. -/
-  | closed (proof : IntRefute) (deps : DepSet) (allocDeps : DepSet := DepSet.empty)
+  /-- Closed branch with its proof and the choices that the clash depends on. -/
+  | closed (proof : HProof) (deps : DepSet)
   /-- Open, saturated, anywhere-blocked completion graph extracted as `LocalGraph`. -/
   | openGraph (graph : LocalGraph)
   /-- Budget exhausted or unsupported rule (incomplete, never unsound). -/
@@ -39,8 +39,9 @@ inductive HypResult where
 
 /-- Search parameters for `E-HYP`. -/
 structure HypParams where
-  maxNodes : Nat := 512
-  maxVisits : Nat := 50000
+  /-- The most work, summed over the search steps: active nodes looked at, and labels, edges and chain matches
+  propagated. A large model that needs little branching stays well below it. -/
+  maxWork : Nat := 1500000
   pairwiseBlocking : Bool := true
   useSatTransfer : Bool := true
   deriving Inhabited
@@ -54,9 +55,11 @@ private structure SearchCtx where
   satCands? : Option (Nat → Array Nat) := none
   params : HypParams
   hasInverses : Bool
+  chains? : Option ChainAuto := ctxSat?.bind (ChainAuto.of? cb)
 
 private structure SearchBudget where
   visits : Nat := 0
+  work : Nat := 0
   disjBranches : Nat := 0
   chooseBranches : Nat := 0
   existSteps : Nat := 0
@@ -194,7 +197,7 @@ private def propagateClauses (ctx : SearchCtx) (s0 : HState) (u k : Nat) :
   let mut s := s0
   let fireOne := fun (st : HState) (clId : Nat) =>
     let cl := cb.clauses[clId]!
-    if st.clauseFired.contains (u, clId) then (st, none)
+    if (st.clauseFired.getD u {}).contains clId then (st, none)
     else
       match matchBody st u cl.bodyConcepts with
       | none => (st, none)
@@ -291,6 +294,7 @@ private def propagateChainsForEdge (cb : ClauseBase) (s0 : HState) (ρ u w : Nat
         let prefs := matchChainPrefix s ch.body pos u #[u] dE
         if prefs.isEmpty then continue
         let suffs := matchChainSuffix s ch.body (pos + 1) w #[w] DepSet.empty
+        s := { s with work := s.work + prefs.size * suffs.size }
         for (pNodes, pDep) in prefs do
           let startNode := pNodes[0]!
           for (sNodes, sDep) in suffs do
@@ -302,6 +306,19 @@ private def propagateChainsForEdge (cb : ClauseBase) (s0 : HState) (ρ u w : Nat
               let (s', _) := s.addEdge ch.head startNode endNode dep
               s := s'
   return s
+
+/-- Solve the data ranges of the nodes that got data labels, and note what they leave open. -/
+private def solveDirtyData (cb : ClauseBase) (s0 : HState) : HState × Option (IntRefute × DepSet) := Id.run do
+  let mut s := { s0 with dataDirty := {} }
+  for u in s0.dataDirty do
+    if !s.isActive u then continue
+    let js := (s.labelList.getD u #[]).filter (cb.isDataId.getD · false)
+    match cb.checkDataNode js (s.labels.getD u {}) with
+    | none =>
+      let deps := js.foldl (init := DepSet.empty) fun acc j => DepSet.union acc (s.labelDep u j)
+      return (s, some (.clashData u js, deps))
+    | some undecided => s := { s with dataOpen := s.dataOpen.insert u undecided }
+  return (s, none)
 
 /-- Exhaust all deterministic propagation rules (Priority 1) until fixpoint or clash. -/
 private def propagate (ctx : SearchCtx) (s0 : HState) : HState × Option (IntRefute × DepSet) := Id.run do
@@ -360,6 +377,9 @@ private def propagate (ctx : SearchCtx) (s0 : HState) : HState × Option (IntRef
       -- Universal elimination against existing outgoing edges.
       match cb.allInfo.getD k none with
       | some (ρ, f) =>
+        if let some chains := ctx.chains? then
+          if let some x := chains.start ρ f then
+            s := s.spreadChains chains #[(u, x)]
         for (er, w0) in s.outEdges.getD u #[] do
           if er == ρ then
             let w := s.find w0
@@ -450,10 +470,7 @@ private def propagate (ctx : SearchCtx) (s0 : HState) : HState × Option (IntRef
             s := s.pushStep (.dataImpliesStep u k k2) dK
             let (s', _) := s.addLabel u k2 dK
             s := s'
-        let dataJs := (s.labelList.getD u #[]).filter (fun x => cb.isDataId.getD x false)
-        if (cb.checkDataNode dataJs (s.labels.getD u {})).isNone then
-          let dAll := dataJs.foldl (init := DepSet.empty) fun acc x => DepSet.union acc (s.labelDep u x)
-          return (s, some (.clashData u dataJs, dAll))
+        s := { s with dataDirty := s.dataDirty.insert u }
 
       -- Trigger Horn & clash DL-clauses watching `(u, k)`.
       let (s', cl?) := propagateClauses ctx s u k
@@ -475,6 +492,12 @@ private def propagate (ctx : SearchCtx) (s0 : HState) : HState × Option (IntRef
         for j in s.labelList.getD u #[] do
           if cb.negSelfInfo.getD j none == some ρ then
             return (s, some (.clashSelfNeg u j ρ, DepSet.union dE (s.labelDep u j)))
+
+      -- Chain universals on `u` go on over the new edge.
+      if let some chains := ctx.chains? then
+        let atU := s.chainAt.getD u {}
+        if !atU.isEmpty then
+          s := s.spreadChains chains (atU.toArray.filterMap fun x => (chains.next x ρ).map (w, ·))
 
       -- Self-edge triggers `selfIntro` when `ρ(u, u)` (O(1) via `selfConceptsByRole`).
       if u == w then
@@ -522,7 +545,10 @@ private def propagate (ctx : SearchCtx) (s0 : HState) : HState × Option (IntRef
       -- Role-chain propagation (e.g. transitivity and complex chains).
       s := propagateChainsForEdge cb s ρ u w dE
 
-  return (s, none)
+  s := { s with labelQ := #[], labelQHead := 0, edgeQ := #[], edgeQHead := 0
+                work := s.work + s.labelQ.size + s.edgeQ.size }
+  if s.dataDirty.isEmpty then return (s, none)
+  return solveDirtyData cb s
 
 /-! ### 4. Branching Rule Selection (Priorities 2, 3, 4) -/
 
@@ -588,7 +614,7 @@ private def pickDisjClause (ctx : SearchCtx) (s : HState) (act : Array Nat) :
     for k in s.labelList.getD u #[] do
       for clId in cb.watchByConcept.getD k #[] do
         let cl := cb.clauses[clId]!
-        if cl.headDisj.size ≥ 2 && !s.clauseFired.contains (u, clId) then
+        if cl.headDisj.size ≥ 2 && !(s.clauseFired.getD u {}).contains clId then
           if !cl.headDisj.any (fun h => lset.contains h) then
             if (matchBody s u cl.bodyConcepts).isSome then
               let sz := cl.headDisj.size
@@ -743,17 +769,14 @@ private def pickChoose (ctx : SearchCtx) (s : HState) (act : Array Nat) :
   --     solution satisfies an unlabeled `k ∈ dataAnte`, decide `(¬k, k)` (or add `k` on open models).
   if cb.hasDataConcepts then
     for u in act do
-      let dataJs := (s.labelList.getD u #[]).filter (fun x => cb.isDataId.getD x false)
-      if !dataJs.isEmpty then
-        if let some unref := cb.checkDataNode dataJs (s.labels.getD u {}) then
-          if let some k := unref[0]? then
-            match cb.dualOf.getD k none with
-            | some dk =>
-              match orientChoose cb k dk with
-              | some (pId, nId) => return some (u, dk, some k, true, pId, nId)
-              | none => return some (u, dk, some k, false, k, dk)
-            | none =>
-              return some (u, k, none, false, k, 0)
+      if let some k := (s.dataOpen.getD u #[])[0]? then
+        match cb.dualOf.getD k none with
+        | some dk =>
+          match orientChoose cb k dk with
+          | some (pId, nId) => return some (u, dk, some k, true, pId, nId)
+          | none => return some (u, dk, some k, false, k, dk)
+        | none =>
+          return some (u, k, none, false, k, 0)
   -- 3. Last resort: active unsupported TBox with no directed dual in `c.table` (open-model only).
   for u in act do
     let lset := s.labels.getD u {}
@@ -766,72 +789,96 @@ private def pickChoose (ctx : SearchCtx) (s : HState) (act : Array Nat) :
         return some (u, rhs, fallback?, false, rhs, 0)
   return none
 
-/-- Bounded proof-size check used to guard semantic-branching `pf1` reuse against exponential
-    proof blowup across deeply nested disjunctions. -/
-private def refuteSmallEnough : Nat → IntRefute → Bool
-  | 0, _ => false
-  | _, .clashBot .. | _, .clashDual .. | _, .clashSat .. | _, .clashNeqSelf ..
-  | _, .clashIrref .. | _, .clashAsym .. | _, .clashDisj .. | _, .clashSelfNeg ..
-  | _, .clashDiffInd .. | _, .clashNegObj .. | _, .clashData .. => true
-  | n + 1, .satTransfer _ _ _ next | n + 1, .addTop _ _ next | n + 1, .told _ _ next
-  | n + 1, .conjElim _ _ next | n + 1, .conjIntro _ _ _ _ next | n + 1, .disjIntro _ _ _ _ next
-  | n + 1, .existIntro _ _ _ _ _ next | n + 1, .selfIntro _ _ _ next | n + 1, .selfElim _ _ _ next
-  | n + 1, .reflexiveEdge _ _ next | n + 1, .roleSub _ _ _ _ next | n + 1, .roleInv _ _ _ next
-  | n + 1, .roleChain _ _ _ next | n + 1, .existsElim _ _ next | n + 1, .allElim _ _ _ _ next
-  | n + 1, .nomMerge _ _ _ next | n + 1, .introNom _ _ next | n + 1, .aboxClass _ _ next
-  | n + 1, .aboxObj _ _ _ next | n + 1, .aboxSame _ _ next | n + 1, .aboxData _ _ _ next
-  | n + 1, .dataImpliesStep _ _ _ next =>
-    refuteSmallEnough n next
-  | n + 1, .disjElim _ _ l r | n + 1, .choose _ _ _ l r =>
-    refuteSmallEnough (n / 2) l && refuteSmallEnough (n / 2) r
-  | n + 1, .maxMerge _ _ _ _ brs =>
-    brs.all fun br => refuteSmallEnough (n / 2) br.2.2
-
-/-- Find an unexpanded, unblocked existential restriction `(∃ρ.f)(u)` or `(≥cnt ρ.f)(u)`.
+/-- The first unexpanded existential restriction `(∃ρ.f)(u)` or `(≥cnt ρ.f)(u)` of an unblocked node `u`.
     Also re-validates any previously delegated `.satNode` edge on `u` so that later label
     additions or edge additions on `u` transparently trigger normal local expansion if delegation
     no longer holds. -/
-private def pickExistential (ctx : SearchCtx) (s : HState) (act : Array Nat)
-    (blocked : Std.HashMap Nat Nat) :
-    Option (Nat × Nat × Nat × Nat × Nat) := Id.run do
+private def pickExistential (ctx : SearchCtx) (s : HState) (u : Nat) :
+    Option (Nat × Nat × Nat × Nat) := Id.run do
   let cb := ctx.cb
-  for u in act do
-    -- Skip anywhere-blocked nodes.
-    if blocked.contains u then
-      continue
-    let uLL := s.labelList.getD u #[]
-    let uLabSz := uLL.size
-    let uOutSz := (s.outEdges.getD u #[]).size
-    for j in uLL do
-      if let some (dρ, df, dv, savedLabSz, savedOutSz) := s.delegated[(u, j)]? then
-        if uLabSz == savedLabSz && uOutSz == savedOutSz then continue
-        let stillOk := match ctx.ctxSat? with
-          | some cSat => tryDelegateSatNode cb ctx.stSat ctx.critSat cSat s u j dρ df ctx.satCands? == some dv
-          | none => false
-        if stillOk then continue
-        else return some (u, j, 1, dρ, df)
-      if s.expanded.contains (u, j) then continue
-      match cb.someInfo.getD j none with
-      | some (ρ, f) =>
-        let satisfied := (s.outEdges.getD u #[]).any fun (er, w0) =>
-          (cb.superRoles.getD er #[]).contains ρ && s.hasLabel (s.find w0) f
-        if !satisfied then
-          return some (u, j, 1, ρ, f)
-      | none =>
-        match cb.minInfo.getD j none with
-        | some (cnt, ρ, f) =>
-          let mut count := 0
-          let mut seen : Std.HashSet Nat := {}
-          for (er, w0) in s.outEdges.getD u #[] do
-            if (cb.superRoles.getD er #[]).contains ρ then
-              let w := s.find w0
-              if !seen.contains w && s.hasLabel w f then
-                seen := seen.insert w
-                count := count + 1
-          if count < cnt then
-            return some (u, j, cnt, ρ, f)
-        | none => pure ()
+  let uLL := s.labelList.getD u #[]
+  let uLabSz := uLL.size
+  let uOutSz := s.linksAt u
+  for j in uLL do
+    if let some (dρ, df, dv, savedLabSz, savedOutSz) := s.delegated[(u, j)]? then
+      if uLabSz == savedLabSz && uOutSz == savedOutSz then continue
+      let stillOk := match ctx.ctxSat? with
+        | some cSat => tryDelegateSatNode cb ctx.stSat ctx.critSat cSat s u j dρ df ctx.satCands? == some dv
+        | none => false
+      if stillOk then continue
+      else return some (j, 1, dρ, df)
+    if (s.expanded.getD u {}).contains j then continue
+    match cb.someInfo.getD j none with
+    | some (ρ, f) =>
+      let satisfied := (s.outEdges.getD u #[]).any fun (er, w0) =>
+        (cb.superRoles.getD er #[]).contains ρ && s.hasLabel (s.find w0) f
+      if !satisfied then
+        return some (j, 1, ρ, f)
+    | none =>
+      match cb.minInfo.getD j none with
+      | some (cnt, ρ, f) =>
+        let mut count := 0
+        let mut seen : Std.HashSet Nat := {}
+        for (er, w0) in s.outEdges.getD u #[] do
+          if (cb.superRoles.getD er #[]).contains ρ then
+            let w := s.find w0
+            if !seen.contains w && s.hasLabel w f then
+              seen := seen.insert w
+              count := count + 1
+        if count < cnt then
+          return some (j, cnt, ρ, f)
+      | none => pure ()
   return none
+
+/-- Expand `(∃ρ.f)(u)` or `(≥cnt ρ.f)(u)`, at concept ID `j`: delegate it to a certified saturation node
+that asks nothing back of `u`, or add fresh nodes. -/
+private def expandExistential (ctx : SearchCtx) (s : HState) (u j cnt ρ f : Nat) : HState :=
+  let satDeleg? : Option Nat :=
+    if cnt == 1 then
+      ctx.ctxSat?.bind fun cSat =>
+        tryDelegateSatNode ctx.cb ctx.stSat ctx.critSat cSat s u j ρ f ctx.satCands?
+    else none
+  match satDeleg? with
+  | some vSat => s.setDelegated u j ρ f vSat
+  | none => Id.run do
+    let dJ := s.labelDep u j
+    let (s1, _) := (s.clearDelegated u j).markExpanded u j
+    let mut cur := s1.pushStep (.existsElim u j s.numNodes cnt) dJ
+    let mut ws : Array Nat := #[]
+    for _ in [0:cnt] do
+      let (c1, w) := cur.addFreshNode u ρ dJ
+      let (c2, _) := c1.addEdge ρ u w dJ
+      let (c3, _) := c2.addLabel w f dJ
+      cur := c3
+      if let some topId := ctx.cb.topId? then
+        if !cur.hasLabel w topId then
+          let (c4, _) := cur.addLabel w topId dJ
+          cur := c4.pushStep (.addTop w topId) dJ
+      for (rRef, rIdx) in ctx.cb.reflexive do
+        if !cur.hasEdge rRef w w then
+          let (c5, _) := cur.addEdge rRef w w dJ
+          cur := c5.pushStep (.reflexiveEdge w rIdx) dJ
+      ws := ws.push w
+    for a in [0:ws.size] do
+      for b in [a + 1:ws.size] do
+        cur := cur.addNeg ws[a]! ws[b]! dJ
+    return cur
+
+/-- Expand the first open existential of an unblocked node; `none` when nothing is left to expand. Only one at
+a time: the new neighbour often satisfies the others, or blocks nodes that would be expanded next. The scan
+goes on from the first node that changed. The blocking of an earlier node can depend on a later one, so a scan
+that finds nothing is repeated from the start. -/
+private partial def expandNext (ctx : SearchCtx) (s : HState) (act : Array Nat) : Option HState := Id.run do
+  let start := s.scanFrom
+  let mut scan := s.scan.before start
+  for u in act do
+    if u < start then
+      continue
+    scan := s.scanBlocking ctx.cb ctx.chains? ctx.hasInverses scan u
+    if scan.blockerOf.contains u then continue
+    if let some (j, cnt, ρ, f) := pickExistential ctx s u then
+      return some (expandExistential ctx { s with scan, scanFrom := u } u j cnt ρ f)
+  return if start == 0 then none else expandNext ctx { s with scan := {}, scanFrom := 0 } act
 
 /-! ### 5. LocalGraph Extraction (for `checkLocalModel`) -/
 
@@ -842,7 +889,7 @@ private def pickExistential (ctx : SearchCtx) (s : HState) (act : Array Nat)
 def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
   let cb := ctx.cb
   let act := s.activeNodes
-  let blockerOf := s.computeBlocking cb act ctx.hasInverses
+  let blockerOf := s.computeBlocking cb ctx.chains? act ctx.hasInverses
   let mut idxOf : Std.HashMap Nat Nat := {}
   let mut live : Array Nat := #[]
   for u in act do
@@ -908,8 +955,25 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
   -- edge of an existing forward edge `(pR, i)` from an earlier live node `ti < i` (or `u`'s parent).
   -- Suppressing reverse 2-cycle edges prevents `maxTightParent` double-counting while `inc`
   -- preserves all inverse checks (including group-aware `checkLocalPredSome`).
+  -- Around an individual, one direction of an edge is kept too: an individual is one element, so the
+  -- other direction would count the same neighbour twice against an at-most bound. The edge goes to the
+  -- individual, except to a child of its own; between two individuals, it starts where a bound needs it.
+  let isIndividual := fun (i : Nat) => s.isNomNode.getD live[i]! false
+  let hasReverse := fun (i ρ ti : Nat) => (parRolesToChild.getD (ti, i) #[]).any fun pR =>
+    (cb.superRoles.getD (cb.inverseRole.getD pR pR) #[]).contains ρ
+  let isChildOf := fun (i ti : Nat) => match s.parent.getD live[i]! none with
+    | some (p0, _) => mapNode p0 == ti
+    | none => false
+  let bounded := fun (i ρ : Nat) => (labelList.getD i #[]).any fun j => match cb.maxInfo.getD j none with
+    | some (_, sRole, _) => (cb.superRoles.getD ρ #[]).contains sRole
+    | none => false
   let isParentBackEdge := fun (i u ρ ti : Nat) =>
-    if i == 0 || s.isRoot.getD u false || s.isNomNode.getD u false then false
+    if isIndividual i || isIndividual ti then
+      hasReverse i ρ ti &&
+        if !isIndividual ti then !isChildOf ti i
+        else if !isIndividual i then isChildOf i ti
+        else !bounded i ρ && (ti < i || bounded ti (cb.inverseRole.getD ρ ρ))
+    else if i == 0 || s.isRoot.getD u false then false
     else if ti < i && (parRolesToChild.getD (ti, i) #[]).any fun pR =>
         (cb.superRoles.getD (cb.inverseRole.getD pR pR) #[]).contains ρ then
       true
@@ -1090,26 +1154,24 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
 
 private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchBudget) :
     HypResult × SearchBudget :=
-  if budget.visits ≥ ctx.params.maxVisits then
-    (.unknown s!"visits(d={budget.disjBranches},c={budget.chooseBranches},e={budget.existSteps},bj={budget.backjumps})" s0.numNodes budget.visits, budget)
+  if budget.work ≥ ctx.params.maxWork then
+    (.unknown s!"visits(w={budget.work},d={budget.disjBranches},c={budget.chooseBranches},e={budget.existSteps},bj={budget.backjumps})" s0.numNodes budget.visits, budget)
   else
     let budget := { budget with visits := budget.visits + 1 }
-    let baseSteps := s0.steps.size
-    let (s, clash?) := propagate ctx s0
-    let stepSlice := s.steps.extract baseSteps s.steps.size
+    let (s, clash?) := propagate ctx { s0 with steps := #[], work := 0 }
+    let stepSlice := s.steps
     match clash? with
     | some (leaf, deps) =>
-      let (pf, aDeps) := wrapHStepsFiltered stepSlice deps DepSet.empty leaf
-      (.closed pf deps aDeps, budget)
+      (.closed (.after stepSlice deps (.clash leaf)) deps, budget)
     | none =>
       let act := s.activeNodes
+      let budget := { budget with work := budget.work + act.size + s.work }
       -- Priority 2: Equality / cardinality merges (`maxMerge`)
       match pickMaxViolation ctx s act with
       | some (u, j, _cnt, ws, roles) =>
         Id.run do
-          let mut branches : List (Nat × Nat × IntRefute) := []
+          let mut branches : List (Nat × Nat × HProof) := []
           let mut allDeps := s.labelDep u j
-          let mut allAlloc := DepSet.empty
           for t in [0:ws.size] do
             let wt := ws[t]!
             let r := roles.getD t 0
@@ -1133,15 +1195,14 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
               let (res, b') := searchLoop ctx s2 b
               b := b'
               match res with
-              | .closed pf d aD =>
+              | .closed pf d =>
+                if !d.contains choiceId then
+                  return (.closed (.after stepSlice d pf) d, { b with backjumps := b.backjumps + 1 })
                 branches := (wa, wb, pf) :: branches
                 allDeps := DepSet.union allDeps (d.remove choiceId)
-                allAlloc := DepSet.union allAlloc (aD.remove choiceId)
               | .openGraph g => return (.openGraph g, b)
               | .unknown r n v => return (.unknown r n v, b)
-          let leaf := if branches.isEmpty then .maxMerge u j ws roles [] else .maxMerge u j ws roles branches.reverse
-          let (pf, aDeps) := wrapHStepsFiltered stepSlice allDeps allAlloc leaf
-          return (.closed pf allDeps aDeps, b)
+          return (.closed (.after stepSlice allDeps (.maxMerge u j ws roles branches.reverse)) allDeps, b)
       | none =>
         -- Priority 3: Disjunctive `.disj` node with BCP-first ordering & proof-valid backjumping
         match pickDisjNode ctx s act with
@@ -1157,18 +1218,16 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
           match res1 with
           | .openGraph g => (.openGraph g, b1)
           | .unknown r n v => (.unknown r n v, b1)
-          | .closed pf1 d1 a1 =>
-            -- Proof-valid dependency-directed backjumping: skip `second` only when NEITHER the
-            -- clash NOR any retained structural step in `pf1` depends on `choiceId`.
-            if !d1.contains choiceId && !a1.contains choiceId then
-              let (pf, aDeps) := wrapHStepsFiltered stepSlice d1 a1 pf1
-              (.closed pf d1 aDeps, { b1 with backjumps := b1.backjumps + 1 })
+          | .closed pf1 d1 =>
+            -- Backjumping: `second` is not needed if the clash does not depend on this choice.
+            if !d1.contains choiceId then
+              (.closed (.after stepSlice d1 pf1) d1, { b1 with backjumps := b1.backjumps + 1 })
             else
               -- Semantic branching: when `first` has a directed dual `nFirst` and `pf1` is compact,
               -- add `¬first` alongside `second` on branch 2 (avoiding redundant re-exploration of `first`),
               -- certified cleanly via `IntRefute.choose` reusing monotone `pf1`.
               let semOpt : Option (Nat × Nat × Nat) :=
-                if !ctx.cb.isDisjunctive.getD first false && refuteSmallEnough 128 pf1 then
+                if !ctx.cb.isDisjunctive.getD first false && pf1.isSmall 128 then
                   match ctx.cb.dualOf.getD first none with
                   | some nFirst =>
                     if !s.hasLabel u nFirst then
@@ -1187,10 +1246,9 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
               match res2 with
               | .openGraph g => (.openGraph g, b2)
               | .unknown r n v => (.unknown r n v, b2)
-              | .closed pf2 d2 a2 =>
-                if !d2.contains choiceId && !a2.contains choiceId then
-                  let (pf, aDeps) := wrapHStepsFiltered stepSlice d2 a2 pf2
-                  (.closed pf d2 aDeps, b2)
+              | .closed pf2 d2 =>
+                if !d2.contains choiceId then
+                  (.closed (.after stepSlice d2 pf2) d2, b2)
                 else
                   let pfBranch2 := match semOpt with
                     | some (_, pId, nId) =>
@@ -1198,10 +1256,8 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                       else .choose u pId nId pf2 pf1
                     | none => pf2
                   let combined := DepSet.union dJ (DepSet.union (d1.remove choiceId) (d2.remove choiceId))
-                  let combAlloc := DepSet.union (a1.remove choiceId) (a2.remove choiceId)
                   let (pfL, pfR) := if swap then (pfBranch2, pf1) else (pf1, pfBranch2)
-                  let (pf, aDeps) := wrapHStepsFiltered stepSlice combined combAlloc (.disjElim u j pfL pfR)
-                  (.closed pf combined aDeps, b2)
+                  (.closed (.after stepSlice combined (.disjElim u j pfL pfR)) combined, b2)
         | none =>
           -- Priority 3b: Absorbed disjunctive DL-clause (branch on `rhs` via `told` materialization)
           match pickDisjClause ctx s act with
@@ -1213,13 +1269,12 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
               let (s2, _) := s1.markClauseFired u clId
               let bodyDeps := (matchBody s2 u cl.bodyConcepts).getD DepSet.empty
               let s3 := s2.pushStep (.told u ti) bodyDeps
-              let slice' := s3.steps.extract baseSteps s3.steps.size
+              let slice' := s3.steps
               let (s4, _) := s3.addLabel u rhs bodyDeps
               let (res, b') := searchLoop ctx s4 budget
               match res with
-              | .closed pf d aD =>
-                let (pf', aD') := wrapHStepsFiltered slice' d aD pf
-                (.closed pf' d aD', b')
+              | .closed pf d =>
+                (.closed (.after slice' d pf) d, b')
               | other => (other, b')
             | _ => (.unknown "clause" s.numNodes budget.visits, budget)
           | none =>
@@ -1228,17 +1283,16 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
             match pickChooseForced ctx s act with
             | some (u, firstId, some secondId, true, posId, negId) =>
               let choiceId := s.nextChoice
-              let cDep := DepSet.singleton choiceId
+              let cDep := DepSet.union (s.nodeDep u) (DepSet.singleton choiceId)
               let s1_0 := { s with nextChoice := choiceId + 1 }
               let (s1, _) := s1_0.addLabel u firstId cDep
               let (res1, b1) := searchLoop ctx s1 budget
               match res1 with
               | .openGraph g => (.openGraph g, b1)
               | .unknown r n v => (.unknown r n v, b1)
-              | .closed pf1 d1 a1 =>
-                if !d1.contains choiceId && !a1.contains choiceId then
-                  let (pf, aDeps) := wrapHStepsFiltered stepSlice d1 a1 pf1
-                  (.closed pf d1 aDeps, b1)
+              | .closed pf1 d1 =>
+                if !d1.contains choiceId then
+                  (.closed (.after stepSlice d1 pf1) d1, b1)
                 else
                   let s2_0 := { s with nextChoice := choiceId + 1 }
                   let (s2, _) := s2_0.addLabel u secondId cDep
@@ -1246,98 +1300,37 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                   match res2 with
                   | .openGraph g => (.openGraph g, b2)
                   | .unknown r n v => (.unknown r n v, b2)
-                  | .closed pf2 d2 a2 =>
-                    if !d2.contains choiceId && !a2.contains choiceId then
-                      let (pf, aDeps) := wrapHStepsFiltered stepSlice d2 a2 pf2
-                      (.closed pf d2 aDeps, b2)
+                  | .closed pf2 d2 =>
+                    if !d2.contains choiceId then
+                      (.closed (.after stepSlice d2 pf2) d2, b2)
                     else
-                      let combined := DepSet.union (d1.remove choiceId) (d2.remove choiceId)
-                      let combAlloc := DepSet.union (a1.remove choiceId) (a2.remove choiceId)
+                      let combined := DepSet.union (s.nodeDep u) (DepSet.union (d1.remove choiceId) (d2.remove choiceId))
                       let (pfPos, pfNeg) := if firstId == posId then (pf1, pf2) else (pf2, pf1)
-                      let (pf, aDeps) := wrapHStepsFiltered stepSlice combined combAlloc (.choose u posId negId pfPos pfNeg)
-                      (.closed pf combined aDeps, b2)
+                      (.closed (.after stepSlice combined (.choose u posId negId pfPos pfNeg)) combined, b2)
             | _ =>
               -- Priority 4: Existentials (`∃ρ.f` / `≥cnt ρ.f`) with HermiT core blocking
-              let blocked := s.computeBlocking ctx.cb act ctx.hasInverses
-              match pickExistential ctx s act blocked with
-              | some (u, j, cnt, ρ, f) =>
-                -- Certified `.satNode` delegation: when `cnt == 1` and `stSat` already certifies a
-                -- non-critical, non-nominal node `v` for `f` with zero back-obligations on `u`,
-                -- delegate directly to `.satNode v` (0 local nodes allocated!).
-                let satDeleg? : Option Nat :=
-                  if cnt == 1 then
-                    ctx.ctxSat?.bind fun cSat =>
-                      tryDelegateSatNode ctx.cb ctx.stSat ctx.critSat cSat s u j ρ f ctx.satCands?
-                  else none
-                match satDeleg? with
-                | some vSat =>
-                  let sDel := s.setDelegated u j ρ f vSat
-                  let (res, b') := searchLoop ctx sDel budget
-                  match res with
-                  | .closed pf d aD =>
-                    let (pf', aD') := wrapHStepsFiltered stepSlice d aD pf
-                    (.closed pf' d aD', b')
-                  | other => (other, b')
-                | none =>
-                  if s.numNodes + cnt > ctx.params.maxNodes then
-                    (.unknown "nodes" s.numNodes budget.visits, budget)
-                  else
-                    let dJ := s.labelDep u j
-                    let wStart := s.numNodes
-                    let s0' := s.clearDelegated u j
-                    let (s1, _) := s0'.markExpanded u j
-                    let s2 := s1.pushStep (.existsElim u j wStart) dJ
-                    let (s3, ws) := Id.run do
-                      let mut cur := s2
-                      let mut out : Array Nat := #[]
-                      for _ in [0:cnt] do
-                        let (c1, w) := cur.addFreshNode u ρ
-                        let (c2, _) := c1.addEdge ρ u w dJ
-                        let (c3, _) := c2.addLabel w f dJ
-                        let c4 := match ctx.cb.topId? with
-                          | some topId =>
-                            if !c3.hasLabel w topId then
-                              let (c3', _) := c3.addLabel w topId dJ
-                              c3'.pushStep (.addTop w topId) dJ
-                            else c3
-                          | none => c3
-                        let c5 := ctx.cb.reflexive.foldl (init := c4) fun acc (rRef, rIdx) =>
-                          if !acc.hasEdge rRef w w then
-                            let (acc', _) := acc.addEdge rRef w w dJ
-                            acc'.pushStep (.reflexiveEdge w rIdx) dJ
-                          else acc
-                        cur := c5
-                        out := out.push w
-                      return (cur, out)
-                    let s4 := Id.run do
-                      let mut cur := s3
-                      for a in [0:ws.size] do
-                        for bIdx in [a + 1:ws.size] do
-                          cur := cur.addNeg ws[a]! ws[bIdx]! dJ
-                      return cur
-                    let slice' := s4.steps.extract baseSteps s4.steps.size
-                    let (res, b') := searchLoop ctx s4 { budget with existSteps := budget.existSteps + 1 }
-                    match res with
-                    | .closed pf d aD =>
-                      let (pf', aD') := wrapHStepsFiltered slice' d aD pf
-                      (.closed pf' d aD', b')
-                    | other => (other, b')
+              match expandNext ctx s act with
+              | some s1 =>
+                let slice := s1.steps
+                let (res, b') := searchLoop ctx s1 { budget with existSteps := budget.existSteps + 1 }
+                match res with
+                | .closed pf d => (.closed (.after slice d pf) d, b')
+                | other => (other, b')
               | none =>
                 -- Priority 5: `choose`-rule (LEM) for remaining unsupported TBox antecedents and qualified `≤`
                 match pickChoose ctx s act with
                 | some (u, firstId, secondOpt, canRef, posId, negId) =>
                   let choiceId := s.nextChoice
-                  let cDep := DepSet.singleton choiceId
+                  let cDep := DepSet.union (s.nodeDep u) (DepSet.singleton choiceId)
                   let s1_0 := { s with nextChoice := choiceId + 1 }
                   let (s1, _) := s1_0.addLabel u firstId cDep
                   let (res1, b1) := searchLoop ctx s1 { budget with chooseBranches := budget.chooseBranches + 1 }
                   match res1 with
                   | .openGraph g => (.openGraph g, b1)
                   | .unknown r n v => (.unknown r n v, b1)
-                  | .closed pf1 d1 a1 =>
-                    if canRef && !d1.contains choiceId && !a1.contains choiceId then
-                      let (pf, aDeps) := wrapHStepsFiltered stepSlice d1 a1 pf1
-                      (.closed pf d1 aDeps, { b1 with backjumps := b1.backjumps + 1 })
+                  | .closed pf1 d1 =>
+                    if canRef && !d1.contains choiceId then
+                      (.closed (.after stepSlice d1 pf1) d1, { b1 with backjumps := b1.backjumps + 1 })
                     else
                       match secondOpt with
                       | none => (.unknown "choose_no2" s.numNodes b1.visits, b1)
@@ -1348,18 +1341,15 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                         match res2 with
                         | .openGraph g => (.openGraph g, b2)
                         | .unknown r n v => (.unknown r n v, b2)
-                        | .closed pf2 d2 a2 =>
+                        | .closed pf2 d2 =>
                           if !canRef then
                             (.unknown "choose_noref" s.numNodes b2.visits, b2)
-                          else if !d2.contains choiceId && !a2.contains choiceId then
-                            let (pf, aDeps) := wrapHStepsFiltered stepSlice d2 a2 pf2
-                            (.closed pf d2 aDeps, b2)
+                          else if !d2.contains choiceId then
+                            (.closed (.after stepSlice d2 pf2) d2, b2)
                           else
-                            let combined := DepSet.union (d1.remove choiceId) (d2.remove choiceId)
-                            let combAlloc := DepSet.union (a1.remove choiceId) (a2.remove choiceId)
+                            let combined := DepSet.union (s.nodeDep u) (DepSet.union (d1.remove choiceId) (d2.remove choiceId))
                             let (pfPos, pfNeg) := if firstId == posId then (pf1, pf2) else (pf2, pf1)
-                            let (pf, aDeps) := wrapHStepsFiltered stepSlice combined combAlloc (.choose u posId negId pfPos pfNeg)
-                            (.closed pf combined aDeps, b2)
+                            (.closed (.after stepSlice combined (.choose u posId negId pfPos pfNeg)) combined, b2)
                 | none =>
                   -- Saturated and anywhere-blocked open completion graph!
                   (.openGraph (extractLocalGraph ctx s), budget)
@@ -1403,7 +1393,7 @@ def runHyp (cb : ClauseBase) (st : State) (premises : Array Nat)
   let sInit := initState cb premises
   let (res, _) := searchLoop ctx sInit {}
   match res with
-  | .closed pf deps aDeps => .closed (wrapHSteps sInit.steps pf) deps aDeps
+  | .closed pf deps => .closed (.steps (sInit.steps.map (·.1)) pf) deps
   | other => other
 
 end Sabrina.OWL2.Hypertableau

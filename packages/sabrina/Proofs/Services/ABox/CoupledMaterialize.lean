@@ -899,6 +899,27 @@ end RoleExt
 
 section CoreProof
 
+theorem isSubject_typeOf {cs : Std.HashSet IRI} {x : Option Def} {Y : IRI} {r} (h : typeOf cs x Y = some r) : isSubject x = true := by
+  unfold typeOf at h; split at h <;> simp_all [isSubject]
+
+theorem isSubject_sameOf {x y : Option Def} {r} (h : sameOf x y = some r) : isSubject x = true := by
+  unfold sameOf at h; split at h <;> simp_all [isSubject]
+
+theorem isSubject_subPropOf {x y : Option Def} {r} (h : subPropOf x y = some r) : isSubject x = true := by
+  unfold subPropOf at h; split at h <;> simp_all [isSubject]
+
+theorem isSubject_objOf {x y : Option Def} {r} (h : objOf x y = some r) : isSubject x = true := by
+  unfold objOf at h; split at h <;> simp_all [isSubject]
+
+theorem isSubject_dataOf {x y : Option Def} {r} (h : dataOf x y = some r) : isSubject x = true := by
+  unfold dataOf at h; split at h <;> simp_all [isSubject]
+
+theorem isSubject_objOutOf {x y : Option Def} {r} (h : objOutOf x y = some r) : isSubject x = true := by
+  unfold objOutOf at h; split at h <;> simp_all [isSubject]
+
+theorem isSubject_dataOutOf {x y : Option Def} {r} (h : dataOutOf x y = some r) : isSubject x = true := by
+  unfold dataOutOf at h; split at h <;> simp_all [isSubject]
+
 theorem typeOf_eq_some {cs : Std.HashSet IRI} {x : Option Def} {Y a C : IRI} :
     typeOf cs x Y = some (a, C) ↔ x = some (.ind a) ∧ cs.contains Y = true ∧ C = Y := by
   rcases x with _ | ⟨a' | _ | _ | _⟩ <;> simp only [typeOf, reduceCtorEq, false_and, false_iff,
@@ -1117,7 +1138,10 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
     refine ⟨fun h => (by cases h), fun _ => ⟨(sat_ext_iff hF).mp hsat, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩
     · -- class subsumptions
       intro a b
-      simp only [List.mem_filter, Bool.and_eq_true, hcsMem]
+      simp only [CoupledMatOut.subsumptions, Classification.ClassHierarchy.mem_subsumptions, List.mem_filter,
+        Bool.and_eq_true, hcsMem]
+      refine Iff.trans (b := (a, b) ∈ hh.subsumptions ∧ a ∈ classes ∧ b ∈ classes)
+        (by rw [Classification.ClassHierarchy.mem_subsumptions]; grind) ?_
       have hfree : AxFree (defP ds) (.subClassOf (.named a) (.named b)) → _ :=
         fun hf => entails_free_iff (D := datatypeMap) hF (q := .subClassOf (.named a) (.named b))
           (by simp [axiomAnonDocs, classAnonDocs]) hf
@@ -1139,7 +1163,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
         · exact defP_none_of_not_prefix (hclsP _ hb)
     · -- unsatisfiable classes
       intro c
-      simp only [List.mem_filter, hcsMem]
+      simp only [CoupledMatOut.unsatisfiable, List.mem_filter, hcsMem]
       have hfree : ∀ hc : c ∈ classes, AxFree (defP ds) (.subClassOf (.named c) (.named nothing)) := by
         intro hc X hX
         simp only [axiomUsesClass, exprUsesClass, Bool.or_eq_true, beq_iff_eq] at hX
@@ -1155,6 +1179,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
         exact ⟨(_hunsat c).mpr ⟨List.mem_append_left _ hc, (heq hc).mpr he⟩, hc⟩
     · -- types
       intro a C
+      rw [Classification.ClassHierarchy.mem_filterMap_subsumptionsFrom fun _ _ h => isSubject_typeOf h]
       simp only [List.mem_filterMap, typeOf_eq_some]
       constructor
       · rintro ⟨⟨X, Y⟩, hXY, hX, hY, rfl⟩
@@ -1168,6 +1193,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
           (entails_type_iff hF hi (hclsP _ hC)).mpr he⟩, hdec hi, (hcsMem C).mpr hC, rfl⟩
     · -- same individuals
       intro a b
+      rw [Classification.ClassHierarchy.mem_filterMap_subsumptionsFrom fun _ _ h => isSubject_sameOf h]
       simp only [List.mem_filterMap, sameOf_eq_some]
       constructor
       · rintro ⟨⟨X, Y⟩, hXY, hX, hY, hab⟩
@@ -1183,6 +1209,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
           (entails_same_iff hF hi hk).mpr he⟩, hdec hi, hdec hk, hab⟩
     · -- sub-object-properties
       intro r s
+      rw [Classification.ClassHierarchy.mem_filterMap_subsumptionsFrom fun _ _ h => isSubject_subPropOf h]
       simp only [List.mem_filterMap, subPropOf_eq_some]
       constructor
       · rintro ⟨⟨X, Y⟩, hXY, hX, hY, hrs⟩
@@ -1198,6 +1225,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
           (entails_subprop_iff hF hi hk).mpr he⟩, hdec hi, hdec hk, hrs⟩
     · -- object property assertions
       intro r a b
+      rw [Classification.ClassHierarchy.mem_filterMap_subsumptionsFrom fun _ _ h => isSubject_objOf h]
       simp only [List.mem_filterMap, objOf_eq_some]
       constructor
       · rintro ⟨⟨X, Y⟩, hXY, hX, kb, hY⟩
@@ -1215,6 +1243,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
           (entails_objAssert_iff hF hi hk).mpr he⟩, hdec hi, kb, hdec hk⟩
     · -- data property assertions
       intro dp a l
+      rw [Classification.ClassHierarchy.mem_filterMap_subsumptionsFrom fun _ _ h => isSubject_dataOf h]
       simp only [List.mem_filterMap, dataOf_eq_some]
       constructor
       · rintro ⟨⟨X, Y⟩, hXY, hX, hY⟩
@@ -1240,6 +1269,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
         exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨(rs, b), hrs, hne, ib, hib, rfl⟩))))
       obtain ⟨i, hi⟩ := hget (hindMem.mpr ha)
       obtain ⟨k, hk⟩ := hget hkMem
+      rw [Classification.ClassHierarchy.mem_filterMap_subsumptionsFrom fun _ _ h => isSubject_objOutOf h]
       simp only [List.mem_filterMap, objOutOf_eq_some]
       exact ⟨(nm (1 + i), nm (1 + k)), (hsub _ _).mpr ⟨mem_names_nm hi, mem_names_nm hk,
         entails_objOut_of hF hi hk hr he⟩, hdec hi, rs, 1 + ib, hdec hk⟩
@@ -1253,6 +1283,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
       by_cases hn : Entails datatypeMap (defAxioms ds 1 ++ o)
           [.subClassOf (.named (nm (1 + i))) (.named (nm (1 + k)))]
       · left
+        rw [Classification.ClassHierarchy.mem_filterMap_subsumptionsFrom fun _ _ h => isSubject_dataOutOf h]
         simp only [List.mem_filterMap, dataOutOf_eq_some]
         exact ⟨(nm (1 + i), nm (1 + k)), (hsub _ _).mpr ⟨mem_names_nm hi, mem_names_nm hk, hn⟩,
           hdec hi, ls, hdec hk⟩
@@ -1260,7 +1291,7 @@ theorem coupledMatCore_sound_complete {o : Ontology} {classes inds props : List 
 
 end CoreProof
 
-open Sabrina.OWL2.Materialize (MaterializeOptions MaterializeResult)
+open Sabrina.OWL2.Materialize (MaterializeOptions MaterializeResult writtenPairs mem_writtenPairs writtenPairs_or_unsat)
 
 theorem mem_members {groups : List (List IRI)} {nameIdx : Std.HashMap IRI Nat} {u r : IRI}
     (h : r ∈ members groups nameIdx u) :
@@ -1403,12 +1434,12 @@ theorem mem_rawInferred {m : CoupledMatOut} {opts : MaterializeOptions} {ax : Ax
     · obtain ⟨p, hp, hpe⟩ := List.mem_filterMap.mp hs
       split at hpe
       · cases hpe
-      · cases hpe; exact ⟨p.1, p.2, hp, rfl⟩
+      · cases hpe; exact ⟨p.1, p.2, mem_writtenPairs hp, rfl⟩
     · split at hs
       · obtain ⟨p, _, hpe⟩ := List.mem_filterMap.mp hs
         split at hpe
         · rename_i hc; cases hpe
-          exact ⟨p.1, p.2, by simpa using hc, rfl⟩
+          exact ⟨p.1, p.2, mem_writtenPairs (by simpa using hc), rfl⟩
         · cases hpe
       · simp at hs
   · right; left
@@ -1418,7 +1449,7 @@ theorem mem_rawInferred {m : CoupledMatOut} {opts : MaterializeOptions} {ax : Ax
       · rename_i hc; cases hge
         refine ⟨g, fun a ha b hb hne => ?_, rfl⟩
         have := List.all_eq_true.mp (List.all_eq_true.mp hc a ha) b hb
-        simpa [hne] using this
+        exact mem_writtenPairs (by simpa [hne] using this)
       · cases hge
     · simp at he
   · right; right; left
@@ -1473,22 +1504,13 @@ theorem mem_repairs {m : CoupledMatOut} {opts : MaterializeOptions} {raw : List 
     (∃ a b, (a, b) ∈ m.subsumptions ∧ ax = .subClassOf (.named a) (.named b)) ∨
     (∃ a c, (a, c) ∈ m.types ∧ ax = .classAssertion (.named c) (.named a)) ∨
     (∃ a b, (a, b) ∈ m.sameAs ∧ ax = .sameIndividuals [.named a, .named b]) := by
-  unfold repairs subMissing typeMissing sameMissing at h
-  simp only [List.mem_append] at h
+  simp only [repairs, List.mem_append] at h
   rcases h with (h | h) | h
-  · split at h
-    · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
-      split at he
-      · cases he
-      · cases he; exact Or.inl ⟨p.1, p.2, hp, rfl⟩
-    · cases h
-  · split at h
-    · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
-      split at he
-      · cases he
-      · cases he; exact Or.inr (Or.inl ⟨p.1, p.2, hp, rfl⟩)
-    · cases h
-  · split at h
+  · obtain ⟨a, b, hp, rfl⟩ := mem_subMissingFrom h
+    exact Or.inl ⟨a, b, mem_writtenPairs hp, rfl⟩
+  · exact Or.inr (Or.inl (mem_typeMissingFrom h))
+  · unfold sameMissing at h
+    split at h
     · obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
       split at he
       · cases he
@@ -1577,86 +1599,6 @@ theorem samePairOf_holds {ax : Axiom} (h : axiomHolds i ax) {a b : IRI} (ht : sa
   · cases ht; exact h _ (by simp) _ (by simp)
   · cases ht
 
-/-- Every pair of the core's closure holds in a model of the written axioms. -/
-theorem rawComplete_sub {m : CoupledMatOut} {opts : MaterializeOptions}
-    (hall : ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds i ax) (hw : wantSub opts = true) :
-    ∀ a b, (a, b) ∈ m.subsumptions → ∀ x, i.classes a x → i.classes b x := by
-  have hraw : ∀ ax ∈ rawInferred m opts, ax.isHierarchyFact = true → axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
-  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), ax.isHierarchyFact = true → axiomHolds i ax :=
-    fun ax h => hall ax (List.mem_append_right _ h)
-  suffices H : ∀ n a b, covRank m a = n → (a, b) ∈ m.subsumptions → ∀ x, i.classes a x → i.classes b x from
-    fun a b => H _ a b rfl
-  intro n
-  refine Nat.strongRecOn n ?_
-  intro n ih a b hn hab x hx
-  by_cases hok : subOk (covS m) (covW (rawInferred m opts)) (covWsup (rawInferred m opts))
-      (covU (rawInferred m opts)) (fun c => (rankMap m.subsumptions).getD c 0) a b = true
-  · unfold subOk at hok
-    simp only [Bool.or_eq_true, beq_iff_eq, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hok
-    rcases hok with (((rfl | rfl) | hW) | hU) | ⟨t, ht, hS, hlt⟩
-    · exact hx
-    · exact i.thingExt x
-    · simp only [covW, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_flatMap] at hW
-      obtain ⟨ax, hax, hp⟩ := hW
-      exact subPairsOf_holds (hraw ax hax (subPairsOf_fact hp)) hp x hx
-    · simp only [covU, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_filterMap] at hU
-      obtain ⟨ax, hax, hu⟩ := hU
-      exact absurd hx (unsatOf_holds (hraw ax hax (unsatOf_fact hu)) hu x)
-    · have hat := Materialize.mem_pairSupers.mp ht
-      obtain ⟨ax, hax, hp⟩ := List.mem_flatMap.mp hat
-      simp only [covS, Std.HashSet.contains_ofList, List.contains_iff_mem] at hS
-      exact ih _ (hn ▸ hlt) t b rfl hS x (subPairsOf_holds (hraw ax hax (subPairsOf_fact hp)) hp x hx)
-  · have hmem : Axiom.subClassOf (.named a) (.named b) ∈ repairs m opts (rawInferred m opts) := by
-      unfold repairs subMissing
-      simp only [hw, ↓reduceIte, List.mem_append]
-      exact Or.inl (Or.inl (List.mem_filterMap.mpr ⟨(a, b), hab, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩))
-    exact hrep _ hmem rfl x hx
-
-theorem rawComplete_types {m : CoupledMatOut} {opts : MaterializeOptions}
-    (hall : ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds i ax) (hw : wantTypes opts = true) :
-    ∀ a c, (a, c) ∈ m.types → i.classes c (i.individuals (.named a)) := by
-  have hraw : ∀ ax ∈ rawInferred m opts, ax.isHierarchyFact = true → axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
-  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), ax.isHierarchyFact = true → axiomHolds i ax :=
-    fun ax h => hall ax (List.mem_append_right _ h)
-  intro a c hac
-  by_cases hok : typeOk (wantSub opts) (covS m) (covT (rawInferred m opts)) (covTsup (rawInferred m opts)) a c = true
-  · unfold typeOk at hok
-    simp only [Bool.or_eq_true, beq_iff_eq, List.any_eq_true, Bool.and_eq_true] at hok
-    rcases hok with (rfl | hT) | ⟨hws, d, hd, hS⟩
-    · exact i.thingExt _
-    · simp only [covT, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_filterMap] at hT
-      obtain ⟨ax, hax, ht⟩ := hT
-      exact typePairOf_holds (hraw ax hax (typePairOf_fact ht)) ht
-    · obtain ⟨ax, hax, ht⟩ := List.mem_filterMap.mp (Materialize.mem_pairSupers.mp hd)
-      simp only [covS, Std.HashSet.contains_ofList, List.contains_iff_mem] at hS
-      exact rawComplete_sub hall hws d c hS _ (typePairOf_holds (hraw ax hax (typePairOf_fact ht)) ht)
-  · have hmem : Axiom.classAssertion (.named c) (.named a) ∈ repairs m opts (rawInferred m opts) := by
-      unfold repairs typeMissing
-      simp only [hw, ↓reduceIte, List.mem_append]
-      exact Or.inl (Or.inr (List.mem_filterMap.mpr ⟨(a, c), hac, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩))
-    exact hrep _ hmem rfl
-
-theorem rawComplete_same {m : CoupledMatOut} {opts : MaterializeOptions}
-    (hall : ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds i ax) (hw : opts.includeSameIndividuals = true) :
-    ∀ a b, (a, b) ∈ m.sameAs → i.individuals (.named a) = i.individuals (.named b) := by
-  have hraw : ∀ ax ∈ rawInferred m opts, ax.isHierarchyFact = true → axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
-  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), ax.isHierarchyFact = true → axiomHolds i ax :=
-    fun ax h => hall ax (List.mem_append_right _ h)
-  intro a b hab
-  by_cases hok : sameOk (covQ (rawInferred m opts)) a b = true
-  · unfold sameOk at hok
-    simp only [Bool.or_eq_true, beq_iff_eq, covQ, Std.HashSet.contains_ofList, List.contains_iff_mem,
-      List.mem_filterMap] at hok
-    rcases hok with (rfl | ⟨ax, hax, ht⟩) | ⟨ax, hax, ht⟩
-    · rfl
-    · exact samePairOf_holds (hraw ax hax (samePairOf_fact ht)) ht
-    · exact (samePairOf_holds (hraw ax hax (samePairOf_fact ht)) ht).symm
-  · have hmem : Axiom.sameIndividuals [.named a, .named b] ∈ repairs m opts (rawInferred m opts) := by
-      unfold repairs sameMissing
-      simp only [hw, ↓reduceIte, List.mem_append]
-      exact Or.inr (List.mem_filterMap.mpr ⟨(a, b), hab, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩)
-    exact hrep _ hmem rfl _ (by simp) _ (by simp)
-
 theorem subMissingFrom_complete {subs : List (IRI × IRI)} {opts : MaterializeOptions} {raw : List Axiom}
     (hraw : ∀ ax ∈ raw, ax.isHierarchyFact = true → axiomHolds i ax) (hrep : ∀ ax ∈ subMissingFrom subs opts raw, ax.isHierarchyFact = true → axiomHolds i ax)
     (hw : wantSub opts = true) :
@@ -1712,6 +1654,59 @@ theorem typeMissingFrom_complete {subs types : List (IRI × IRI)} {opts : Materi
       simp only [hw, ↓reduceIte]
       exact List.mem_filterMap.mpr ⟨(a, c), hac, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩
     exact htype _ hmem rfl
+
+/-- Every pair of the hierarchy holds in a model of the written axioms: of a pair that is left out, the
+    subclass is written as unsatisfiable. -/
+theorem writtenPairs_complete {hier : Classification.ClassHierarchy} {opts : MaterializeOptions} {raw : List Axiom}
+    (hraw : ∀ ax ∈ raw, ax.isHierarchyFact = true → axiomHolds i ax)
+    (hrep : ∀ ax ∈ subMissingFrom (writtenPairs hier opts) opts raw, ax.isHierarchyFact = true → axiomHolds i ax)
+    (hw : wantSub opts = true)
+    (hU : opts.includeUnsatisfiable = true → ∀ c ∈ hier.unsatisfiable,
+      Axiom.subClassOf (.named c) (.named nothing) ∈ raw) :
+    ∀ a b, (a, b) ∈ hier.subsumptions → ∀ x, i.classes a x → i.classes b x := by
+  intro a b hab x hx
+  rcases writtenPairs_or_unsat opts hab with h | ⟨ho, ha⟩
+  · exact subMissingFrom_complete hraw hrep hw a b h x hx
+  · exact absurd (hraw _ (hU ho a ha) rfl x hx) (i.nothingExt x)
+
+/-- Every pair of the core's closure holds in a model of the written axioms. -/
+theorem rawComplete_sub {m : CoupledMatOut} {opts : MaterializeOptions}
+    (hall : ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds i ax) (hw : wantSub opts = true) :
+    ∀ a b, (a, b) ∈ m.subsumptions → ∀ x, i.classes a x → i.classes b x := by
+  refine writtenPairs_complete (fun ax h => hall ax (List.mem_append_left _ h))
+    (fun ax h => hall ax (List.mem_append_right _ (List.mem_append_left _ (List.mem_append_left _ h)))) hw
+    fun ho c hc => ?_
+  unfold rawInferred
+  simp only [ho, ↓reduceIte, List.mem_append]
+  exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr (List.mem_map.mpr ⟨c, hc, rfl⟩))))))
+
+theorem rawComplete_types {m : CoupledMatOut} {opts : MaterializeOptions}
+    (hall : ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds i ax) (hw : wantTypes opts = true) :
+    ∀ a c, (a, c) ∈ m.types → i.classes c (i.individuals (.named a)) :=
+  typeMissingFrom_complete (fun ax h => hall ax (List.mem_append_left _ h))
+    (fun ax h => hall ax (List.mem_append_right _ (List.mem_append_left _ (List.mem_append_left _ h))))
+    (fun ax h => hall ax (List.mem_append_right _ (List.mem_append_left _ (List.mem_append_right _ h)))) hw
+
+theorem rawComplete_same {m : CoupledMatOut} {opts : MaterializeOptions}
+    (hall : ∀ ax ∈ rawComplete m opts, ax.isHierarchyFact = true → axiomHolds i ax) (hw : opts.includeSameIndividuals = true) :
+    ∀ a b, (a, b) ∈ m.sameAs → i.individuals (.named a) = i.individuals (.named b) := by
+  have hraw : ∀ ax ∈ rawInferred m opts, ax.isHierarchyFact = true → axiomHolds i ax := fun ax h => hall ax (List.mem_append_left _ h)
+  have hrep : ∀ ax ∈ repairs m opts (rawInferred m opts), ax.isHierarchyFact = true → axiomHolds i ax :=
+    fun ax h => hall ax (List.mem_append_right _ h)
+  intro a b hab
+  by_cases hok : sameOk (covQ (rawInferred m opts)) a b = true
+  · unfold sameOk at hok
+    simp only [Bool.or_eq_true, beq_iff_eq, covQ, Std.HashSet.contains_ofList, List.contains_iff_mem,
+      List.mem_filterMap] at hok
+    rcases hok with (rfl | ⟨ax, hax, ht⟩) | ⟨ax, hax, ht⟩
+    · rfl
+    · exact samePairOf_holds (hraw ax hax (samePairOf_fact ht)) ht
+    · exact (samePairOf_holds (hraw ax hax (samePairOf_fact ht)) ht).symm
+  · have hmem : Axiom.sameIndividuals [.named a, .named b] ∈ repairs m opts (rawInferred m opts) := by
+      unfold repairs sameMissing
+      simp only [hw, ↓reduceIte, List.mem_append]
+      exact Or.inr (List.mem_filterMap.mpr ⟨(a, b), hab, by simp only [Bool.not_eq_true] at hok; simp [hok]⟩)
+    exact hrep _ hmem rfl _ (by simp) _ (by simp)
 
 end Coverage
 

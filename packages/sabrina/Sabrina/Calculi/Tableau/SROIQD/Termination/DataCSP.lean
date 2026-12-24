@@ -143,8 +143,7 @@ def DataCSP.atoms (csp : DataCSP) : List DataRange :=
     atomsOfDataRange).eraseDups
 
 def DataCSP.pool (csp : DataCSP) : List Value :=
-  let K := csp.totalDemand + 1
-  ((prunedExactPartitions csp.atoms).flatMap fun pq => samplePartition K pq.1 pq.2).eraseDups
+  (partitionSamples (csp.totalDemand + 1) csp.atoms).eraseDups
 
 theorem DataCSP.pool_nodup (csp : DataCSP) : csp.pool.Nodup :=
   nodup_eraseDups_list _
@@ -551,60 +550,66 @@ private theorem checkDataAdmissibleCompiled_eq (pool : List Value) (subData disj
   apply List.all_congr rfl; intro u
   simp only [Function.comp_def, evalCompiledDataRange_eq]
 
+/-- A property whose values on `s` are at most one: functional, or `≤ 1` over all literals. -/
+def isSingleValued (uppers : List DataUpper) (s : Nat) (dp : IRI) : Bool :=
+  uppers.any fun u => u.subj == s && u.dp == dp && u.bound == 1 && u.range == .datatype literalDatatype
+
+/-- The ranges a value of `L` must miss: those of the `≤ 0` bounds on `L.dp` and its super-properties. -/
+def forbiddenRanges (subData : List (IRI × IRI)) (uppers : List DataUpper) (L : DataLower) :
+    List DataRange :=
+  let sups := subDataStar subData L.dp
+  uppers.filterMap fun u =>
+    if u.subj == L.subj && u.bound == 0 && sups.contains u.dp then some u.range else none
+
+/-- The ranges a value of `L` must hit: those of the later lower bounds that share a single-valued
+super-property with `L`, because one value has to serve them all. -/
+def sharedRanges (subData : List (IRI × IRI)) (uppers : List DataUpper) (L : DataLower)
+    (rest : List DataLower) : List DataRange :=
+  let sups := (subDataStar subData L.dp).filter (isSingleValued uppers L.subj)
+  if sups.isEmpty then []
+  else rest.filterMap fun L' =>
+    if L'.subj == L.subj && decide (1 ≤ L'.count) && (subDataStar subData L'.dp).any sups.contains then
+      some L'.range
+    else none
+
+/-- A lower bound with its ranges compiled, and what the other bounds demand of its values. -/
+private structure CompiledLower where
+  lower : DataLower
+  range : CompiledDataRange
+  forbidden : List CompiledDataRange
+  shared : List CompiledDataRange
+
+private def compileLowers (subData : List (IRI × IRI)) (uppers : List DataUpper) :
+    List DataLower → List CompiledLower
+  | [] => []
+  | L :: rest =>
+    { lower := L, range := compileDataRange L.range
+      forbidden := (forbiddenRanges subData uppers L).map compileDataRange
+      shared := (sharedRanges subData uppers L rest).map compileDataRange } ::
+    compileLowers subData uppers rest
+
 private def solveLowersCompiled (pool : List Value) (poolSet : Std.HashSet Value)
     (subData : List (IRI × IRI)) (disjointData : List (IRI × IRI))
     (keyDisjoint : List (Nat × Nat × IRI)) (cUppers : List (DataUpper × CompiledDataRange)) :
-    List (DataLower × CompiledDataRange) → List DataEdge → Option (List DataEdge)
+    List CompiledLower → List DataEdge → Option (List DataEdge)
   | [], edges =>
     if checkDataAdmissibleCompiled pool poolSet subData disjointData keyDisjoint cUppers edges then
       some edges
     else none
-  | (L, cR) :: rest, edges =>
+  | c :: rest, edges =>
     if !checkDataAdmissibleCompiled pool poolSet subData disjointData keyDisjoint cUppers edges then none
     else
+      let L := c.lower
       let edgeSet := Std.HashSet.ofList edges
       let activeVals := Std.HashSet.ofList (edges.map fun (_, _, v) => v)
       let activePool := pool.filter activeVals.contains
-      let haveCnt := (activePool.filter fun v => edgeSet.contains (L.dp, L.subj, v) && evalCompiledDataRange cR v).length
+      let haveCnt := (activePool.filter fun v => edgeSet.contains (L.dp, L.subj, v) && evalCompiledDataRange c.range v).length
       let need := L.count - haveCnt
-      let cands := pool.filter fun v => !edgeSet.contains (L.dp, L.subj, v) && evalCompiledDataRange cR v
+      let cands := pool.filter fun v =>
+        !edgeSet.contains (L.dp, L.subj, v) && evalCompiledDataRange c.range v &&
+        (c.forbidden.all (!evalCompiledDataRange · v) && c.shared.all (evalCompiledDataRange · v))
       pickForLower subData L.subj L.dp need cands edges
         (solveLowersCompiled pool poolSet subData disjointData keyDisjoint cUppers rest)
-
-private theorem solveLowersCompiled_eq (pool : List Value) (subData disjointData : List (IRI × IRI))
-    (keyDisjoint : List (Nat × Nat × IRI)) (uppers : List DataUpper) (lowers : List DataLower) :
-    ∀ edges,
-      solveLowersCompiled pool (Std.HashSet.ofList pool) subData disjointData keyDisjoint
-        (uppers.map fun u => (u, compileDataRange u.range))
-        (lowers.map fun L => (L, compileDataRange L.range)) edges =
-        solveLowers pool subData disjointData keyDisjoint uppers lowers edges := by
-  induction lowers with
-  | nil =>
-    intro edges
-    simp only [List.map_nil, solveLowersCompiled, solveLowers, checkDataAdmissibleCompiled_eq]
-  | cons L rest ih =>
-    intro edges
-    simp only [List.map_cons, solveLowersCompiled, solveLowers_eq_fast, solveLowersFast,
-      checkDataAdmissibleCompiled_eq]
-    split
-    · rfl
-    · have h1 : ((pool.filter (Std.HashSet.ofList (edges.map fun (_, _, v) => v)).contains).filter fun v =>
-          (Std.HashSet.ofList edges).contains (L.dp, L.subj, v) && evalCompiledDataRange (compileDataRange L.range) v) =
-          ((pool.filter (Std.HashSet.ofList (edges.map fun (_, _, v) => v)).contains).filter fun v =>
-          (Std.HashSet.ofList edges).contains (L.dp, L.subj, v) && evalDataRange L.range v) := by
-        apply List.filter_congr; intro v _; exact congrArg _ (evalCompiledDataRange_eq L.range v)
-      have h2 : (pool.filter fun v =>
-          !(Std.HashSet.ofList edges).contains (L.dp, L.subj, v) && evalCompiledDataRange (compileDataRange L.range) v) =
-          (pool.filter fun v =>
-          !(Std.HashSet.ofList edges).contains (L.dp, L.subj, v) && evalDataRange L.range v) := by
-        apply List.filter_congr; intro v _; exact congrArg _ (evalCompiledDataRange_eq L.range v)
-      rw [h1, h2]
-      have hcont : solveLowersCompiled pool (Std.HashSet.ofList pool) subData disjointData keyDisjoint
-          (uppers.map fun u => (u, compileDataRange u.range))
-          (rest.map fun L => (L, compileDataRange L.range)) =
-          solveLowersFast pool subData disjointData keyDisjoint uppers rest := by
-        funext e; rw [← solveLowers_eq_fast]; exact ih e
-      rw [hcont]
 
 /-- Pool values that satisfy `L.range` and are not forbidden by any `≤ 0` upper bound on
     `(L.subj, L.dp)`. Uses pre-compiled ranges and the already-computed `pool`. -/
@@ -671,7 +676,7 @@ private def solveDataCSPFast (csp : DataCSP) : Option (List DataEdge) :=
       none
     else
       let ordered := orderLowersNarrowFirst csp.lowers
-      let cOrdered := ordered.map fun L => (L, compileDataRange L.range)
+      let cOrdered := compileLowers csp.subData csp.uppers ordered
       match solveLowersCompiled pool poolSet csp.subData csp.disjointData csp.keyDisjoint cUppers cOrdered edges with
       | some sol => some sol
       | none => solveLowersCompiled pool poolSet csp.subData csp.disjointData csp.keyDisjoint cUppers cOrdered []
@@ -820,6 +825,175 @@ theorem solveLowers_spec (pool : List Value) (subData : List (IRI × IRI))
         omega
       · exact hrest L' hL'
 
+/-- Whether `v` misses the forbidden ranges of `L` and hits the shared ones. -/
+private def admitsValue (subData : List (IRI × IRI)) (uppers : List DataUpper) (L : DataLower)
+    (rest : List DataLower) (v : Value) : Bool :=
+  (forbiddenRanges subData uppers L).all (!evalDataRange · v) &&
+  (sharedRanges subData uppers L rest).all (evalDataRange · v)
+
+/-- An admissible set of edges is closed under super-properties. -/
+private theorem superEdge_mem {pool : List Value} {subData disjointData : List (IRI × IRI)}
+    {keyDisjoint : List (Nat × Nat × IRI)} {uppers : List DataUpper} {sol : List DataEdge}
+    (hadm : checkDataAdmissible pool subData disjointData keyDisjoint uppers sol = true)
+    {dp q : IRI} {s : Nat} {v : Value} (hv : (dp, s, v) ∈ sol) (hq : q ∈ subDataStar subData dp) :
+    (q, s, v) ∈ sol := by
+  have hsub := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
+    (Bool.and_eq_true_iff.mp hadm).1).1).1).2
+  have hloop : ∀ n cur, (∀ r ∈ cur, (r, s, v) ∈ sol) → ∀ r ∈ subDataLoop subData n cur, (r, s, v) ∈ sol := by
+    intro n
+    induction n with
+    | zero => exact fun _ h => h
+    | succ n ih =>
+      intro cur hcur
+      simp only [subDataLoop]
+      split
+      · exact hcur
+      · refine ih _ fun r hr => ?_
+        rcases List.mem_append.mp (List.mem_eraseDups.mp hr) with h | h
+        · exact hcur r h
+        · obtain ⟨⟨r₀, t₀⟩, hrt, hif⟩ := List.mem_filterMap.mp h
+          simp only [List.contains_iff_mem, Option.ite_none_right_eq_some, Option.some.injEq] at hif
+          obtain ⟨hr₀, rfl⟩ := hif
+          have h1 := List.all_eq_true.mp (List.all_eq_true.mp hsub (r₀, t₀) hrt) (r₀, s, v) (hcur r₀ hr₀)
+          simp only [beq_self_eq_true, Bool.not_true, Bool.false_or] at h1
+          exact List.contains_iff_mem.mp h1
+  exact hloop _ [dp] (fun r hr => List.mem_singleton.mp hr ▸ hv) q hq
+
+/-- The values that a solution gives to `L` are admitted: early filtering loses none of them. -/
+private theorem admitsValue_of_solution {pool : List Value} {subData disjointData : List (IRI × IRI)}
+    {keyDisjoint : List (Nat × Nat × IRI)} {uppers : List DataUpper} {sol : List DataEdge}
+    {L : DataLower} {rest : List DataLower} {v : Value}
+    (hadm : checkDataAdmissible pool subData disjointData keyDisjoint uppers sol = true)
+    (hrest : ∀ L' ∈ rest, L'.count ≤ (qualPoolValues pool sol L'.subj L'.dp L'.range).length)
+    (hv : (L.dp, L.subj, v) ∈ sol) : admitsValue subData uppers L rest v = true := by
+  have hup : ∀ u ∈ uppers, (qualPoolValues pool sol u.subj u.dp u.range).length ≤ u.bound := fun u hu =>
+    of_decide_eq_true (List.all_eq_true.mp (Bool.and_eq_true_iff.mp hadm).2 u hu)
+  have hpool : ∀ e ∈ sol, e.2.2 ∈ pool := fun e he =>
+    List.contains_iff_mem.mp (List.all_eq_true.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
+      (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hadm).1).1).1).1 e he)
+  have hqual : ∀ {s dp w d}, (dp, s, w) ∈ sol → evalDataRange d w = true → w ∈ qualPoolValues pool sol s dp d :=
+    fun h hd => List.mem_filter.mpr ⟨hpool _ h, Bool.and_eq_true_iff.mpr ⟨List.contains_iff_mem.mpr h, hd⟩⟩
+  refine Bool.and_eq_true_iff.mpr ⟨List.all_eq_true.mpr fun d hd => ?_, List.all_eq_true.mpr fun d hd => ?_⟩
+  · obtain ⟨u, hu, hif⟩ := List.mem_filterMap.mp hd
+    simp only [Option.ite_none_right_eq_some, Option.some.injEq, Bool.and_eq_true, beq_iff_eq,
+      List.contains_iff_mem] at hif
+    obtain ⟨⟨⟨hs, hb⟩, hsup⟩, rfl⟩ := hif
+    cases he : evalDataRange u.range v with
+    | false => rfl
+    | true =>
+      have hmem := hqual (superEdge_mem hadm hv hsup) he
+      have hlen := hup u hu
+      rw [hs, hb] at hlen
+      rw [List.eq_nil_of_length_eq_zero (Nat.le_zero.mp hlen)] at hmem
+      cases hmem
+  · unfold sharedRanges at hd
+    dsimp only at hd
+    split at hd
+    · cases hd
+    · obtain ⟨L', hL', hif⟩ := List.mem_filterMap.mp hd
+      simp only [Option.ite_none_right_eq_some, Option.some.injEq, Bool.and_eq_true, beq_iff_eq,
+        decide_eq_true_eq] at hif
+      obtain ⟨⟨⟨hs, hc⟩, hany⟩, rfl⟩ := hif
+      obtain ⟨q, hq', hq⟩ := List.any_eq_true.mp hany
+      obtain ⟨hq, hsingle⟩ := List.mem_filter.mp (List.contains_iff_mem.mp hq)
+      obtain ⟨u, hu, hu'⟩ := List.any_eq_true.mp hsingle
+      simp only [Bool.and_eq_true, beq_iff_eq] at hu'
+      obtain ⟨⟨⟨hus, hud⟩, hub⟩, hur⟩ := hu'
+      obtain ⟨w, hw⟩ := List.exists_mem_of_length_pos (Nat.lt_of_lt_of_le hc (hrest L' hL'))
+      obtain ⟨_, hw⟩ := List.mem_filter.mp hw
+      obtain ⟨hwEdge, hwRange⟩ := Bool.and_eq_true_iff.mp hw
+      have hwq := superEdge_mem hadm (List.contains_iff_mem.mp hwEdge) hq'
+      have hvq := superEdge_mem hadm hv hq
+      have hlit : ∀ x, evalDataRange (.datatype literalDatatype) x = true := fun x => by
+        simp [evalDataRange, evalAtom]
+      by_cases hvw : v = w
+      · exact hvw ▸ hwRange
+      · have hlen := hup u hu
+        rw [hus, hud, hub, hur] at hlen
+        have htwo : [v, w].length ≤ (qualPoolValues pool sol L.subj q (.datatype literalDatatype)).length :=
+          List.Nodup.length_le_of_subset (by simp [hvw]) fun x hx => by
+            rcases List.mem_cons.mp hx with rfl | hx
+            · exact hqual hvq (hlit _)
+            · rw [List.mem_singleton.mp hx]; exact hqual (hs ▸ hwq) (hlit _)
+        simp only [List.length_cons, List.length_nil] at htwo
+        omega
+
+/-- Candidates that `cont` refuses whenever their edge is present may be left out. -/
+private theorem pickForLower_filter {subData : List (IRI × IRI)} {subj : Nat} {dp : IRI}
+    {cont : List DataEdge → Option (List DataEdge)} {good : Value → Bool}
+    (hbad : ∀ v es, good v = false → (dp, subj, v) ∈ es → cont es = none) (k : Nat) (cands : List Value)
+    (edges : List DataEdge) :
+    pickForLower subData subj dp k (cands.filter good) edges cont =
+      pickForLower subData subj dp k cands edges cont := by
+  have hnone : ∀ v, good v = false → ∀ vs k es, (dp, subj, v) ∈ es →
+      pickForLower subData subj dp k vs es cont = none := by
+    intro v hv vs
+    induction vs with
+    | nil => intro k es hes; cases k with
+      | zero => exact hbad v es hv hes
+      | succ k => rfl
+    | cons w vs ih => intro k es hes; cases k with
+      | zero => exact hbad v es hv hes
+      | succ k =>
+        simp only [pickForLower]
+        rw [ih k _ (subset_addSubDataStar _ _ _ _ _ _ hes), ih (k + 1) es hes]
+  induction cands generalizing k edges with
+  | nil => rfl
+  | cons v vs ih =>
+    cases k with
+    | zero => simp only [pickForLower]
+    | succ k =>
+      cases hv : good v with
+      | true =>
+        rw [List.filter_cons_of_pos hv]
+        simp only [pickForLower]
+        rw [ih, ih]
+      | false =>
+        rw [List.filter_cons_of_neg (by simp [hv]), ih]
+        simp only [pickForLower]
+        rw [hnone v hv vs k _ (self_mem_addSubDataStar _ _ _ _ _)]
+
+private theorem solveLowersCompiled_eq (pool : List Value) (hpnd : pool.Nodup)
+    (subData disjointData : List (IRI × IRI)) (keyDisjoint : List (Nat × Nat × IRI))
+    (uppers : List DataUpper) (lowers : List DataLower) :
+    ∀ edges,
+      solveLowersCompiled pool (Std.HashSet.ofList pool) subData disjointData keyDisjoint
+        (uppers.map fun u => (u, compileDataRange u.range))
+        (compileLowers subData uppers lowers) edges =
+        solveLowers pool subData disjointData keyDisjoint uppers lowers edges := by
+  induction lowers with
+  | nil =>
+    intro edges
+    simp only [compileLowers, solveLowersCompiled, solveLowers, checkDataAdmissibleCompiled_eq]
+  | cons L rest ih =>
+    intro edges
+    simp only [compileLowers, solveLowersCompiled, solveLowers, checkDataAdmissibleCompiled_eq]
+    split
+    · rfl
+    · have hcands : (pool.filter fun v =>
+          !(Std.HashSet.ofList edges).contains (L.dp, L.subj, v) && evalCompiledDataRange (compileDataRange L.range) v &&
+          (((forbiddenRanges subData uppers L).map compileDataRange).all (!evalCompiledDataRange · v) &&
+            ((sharedRanges subData uppers L rest).map compileDataRange).all (evalCompiledDataRange · v))) =
+          (pool.filter fun v => !hasDataEdge edges L.dp L.subj v && evalDataRange L.range v).filter
+            (admitsValue subData uppers L rest) := by
+        rw [List.filter_filter]
+        apply List.filter_congr; intro v _
+        simp only [List.all_map, Function.comp_def, evalCompiledDataRange_eq, admitsValue, hasDataEdge,
+          Std.HashSet.contains_ofList]
+        rw [Bool.and_comm]
+      have hcont : solveLowersCompiled pool (Std.HashSet.ofList pool) subData disjointData keyDisjoint
+          (uppers.map fun u => (u, compileDataRange u.range)) (compileLowers subData uppers rest) =
+          solveLowers pool subData disjointData keyDisjoint uppers rest := funext ih
+      simp only [evalCompiledDataRange_eq] at hcands ⊢
+      rw [hcands, hcont, qualPoolValues_eq_active pool edges L.subj L.dp L.range]
+      refine pickForLower_filter (fun v es hgood hes => ?_) _ _ _
+      cases hsol : solveLowers pool subData disjointData keyDisjoint uppers rest es with
+      | none => rfl
+      | some sol =>
+        obtain ⟨hsub, hadm, hrest⟩ := solveLowers_spec pool subData disjointData keyDisjoint uppers hpnd rest es sol hsol
+        rw [admitsValue_of_solution hadm hrest (hsub _ hes)] at hgood
+        cases hgood
+
 theorem solveDataCSP_sound {csp : DataCSP} {sol : List DataEdge}
     (hsol : solveDataCSP csp = some sol) :
     checkDataAdmissible csp.pool csp.subData csp.disjointData csp.keyDisjoint csp.uppers sol = true ∧
@@ -879,7 +1053,7 @@ theorem solveDataCSP_sound {csp : DataCSP} {sol : List DataEdge}
         rw [ite_eq_right hlit]
         split
         · rfl
-        · rw [solveLowersCompiled_eq, solveLowersCompiled_eq]
+        · rw [solveLowersCompiled_eq _ csp.pool_nodup, solveLowersCompiled_eq _ csp.pool_nodup]
           exact hsol.symm
   | some sol =>
     obtain ⟨hadm, hlow⟩ := solveDataCSP_sound hsol
@@ -912,7 +1086,7 @@ theorem solveDataCSP_sound {csp : DataCSP} {sol : List DataEdge}
       · rename_i hlit
         rw [ite_eq_right hlit]
         simp only [hroom, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        rw [solveLowersCompiled_eq, solveLowersCompiled_eq]
+        rw [solveLowersCompiled_eq _ csp.pool_nodup, solveLowersCompiled_eq _ csp.pool_nodup]
         exact hsol
 
 /-! ### 5. Completeness of `solveDataCSP` -/

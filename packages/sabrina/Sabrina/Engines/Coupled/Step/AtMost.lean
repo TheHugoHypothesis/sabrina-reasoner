@@ -110,22 +110,30 @@ def mergeOverflow (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchFn)
       | .failed rem' clashed => rem := rem'; allClashed := allClashed && clashed
   return (if allClashed then .clashed else .incomplete, rem)
 
-/-- Drop group `gDrop` of `u` after its witness was copied into the parent `pSrc`, so the outgoing edge
-does not become a second copy of `pSrc` in the unravelling (predecessor witnessing covers the
-existentials of `u`). Nominal nodes keep the edge. -/
-def SatState.dropGroupTowards (stIn : SatState) (u pSrc gDrop : Nat) : SatState :=
-  if stIn.hasNom.getD u false || stIn.hasNom.getD pSrc false then stIn
-  else
-    let outU' := (stIn.out[u]!).filter fun e => e.group != gDrop
-    let innP' := (stIn.inn[pSrc]!).filter fun p => p.2 != u
-    let innP'' := outU'.foldl (init := innP') fun acc e =>
-      if e.target == .localNode pSrc then acc.push (e.role, u) else acc
-    let nd' := if u < stIn.nodeDirty.size then stIn.nodeDirty.set! u 31 else stIn.nodeDirty
-    { stIn with
-      out := stIn.out.set! u outU'
-      inn := stIn.inn.set! pSrc innP''
-      nodeDirty := nd'
-      dirtyB := markDirty stIn.dirtyB u 31 }
+/-- The witness of group `gDrop` of `u` was merged into the parent `pSrc`, so `u` now has an edge to `pSrc`
+and one from it. Keep only the one from the parent, with the roles of both: the outgoing edge would become a
+second copy of `pSrc` in the unravelling. Predecessor witnessing then covers the existentials of `u`. Nominal
+nodes keep the edge. -/
+def SatState.turnGroupToParent (c : CoreTBox p) (sctx : CoupledSearchCtx) (stIn : SatState)
+    (u pSrc gDrop : Nat) : SatState := Id.run do
+  if stIn.hasNom.getD u false || stIn.hasNom.getD pSrc false then return stIn
+  let (turned, kept) := (stIn.out[u]!).partition (·.group == gDrop)
+  let innP := (stIn.inn[pSrc]!).filter fun p => p.2 != u
+  let innP := kept.foldl (init := innP) fun acc e =>
+    if e.target == .localNode pSrc then acc.push (e.role, u) else acc
+  let mut st : SatState := { stIn with
+    out := stIn.out.set! u kept
+    inn := stIn.inn.set! pSrc innP
+    nodeDirty := if u < stIn.nodeDirty.size then stIn.nodeDirty.set! u 31 else stIn.nodeDirty
+    dirtyB := markDirty stIn.dirtyB u 31 }
+  for back in stIn.out[pSrc]! do
+    if back.target == .localNode u then
+      for e in turned do
+        let r := sctx.ix.inverse.getD e.role e.role
+        if e.target == .localNode pSrc && !(st.out[pSrc]!).any (fun b =>
+            b.group == back.group && back.count ≤ b.count && (sctx.ix.superRoles.getD b.role #[]).contains r) then
+          st := st.addEdge c sctx pSrc r back.filler back.count (.localNode u) (some back.group)
+  return st
 
 /-- The parent `pSrc` also counts towards the full at-most `≤ n sRole.d` of `u`: merge two qualifying
 groups, or identify one witness with the parent (the only option for `≤ 1`). -/
@@ -163,13 +171,13 @@ def mergeWithParent (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchF
       else if u1 != pSrc then
         let sM0 := s1.mergeLocalNodes c sctx pSrc u1
         if !sM0.clashed then
-          let sM := (sM0.dropGroupTowards u pSrc g1).propagate c sctx (!deferChains)
+          let sM := (sM0.turnGroupToParent c sctx u pSrc g1).propagate c sctx (!deferChains)
           if !sM.clashed then
             match tryAlt search sctx false rem sM repairFuel with
             | .stop r => return r
             | .failed rem' clashed => rem := rem'; allClashed := allClashed && clashed
       else if !s1.hasNom.getD u false && !s1.hasNom.getD pSrc false then
-        let sM := (s1.dropGroupTowards u pSrc g1).propagate c sctx (!deferChains)
+        let sM := (s1.turnGroupToParent c sctx u pSrc g1).propagate c sctx (!deferChains)
         if !sM.clashed then
           match tryAlt search sctx false rem sM repairFuel with
           | .stop r => return r

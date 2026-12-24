@@ -11,24 +11,6 @@ open Sabrina.OWL2.DataRanges
 
 namespace Termination
 
-private theorem isNonEmptyBounds_of_contains {b : IntegerBounds} {z : Int}
-    (h : b.contains z) : isNonEmptyBounds b = true := by
-  rcases b with ⟨lo, hi⟩
-  cases lo <;> cases hi <;> simp [isNonEmptyBounds, IntegerBounds.contains] at h ⊢ <;> omega
-
-theorem mem_subtractBoundsOne_iff (cur neg : IntegerBounds) (z : Int) :
-    (∃ b ∈ subtractBoundsOne cur neg, b.contains z) ↔ (cur.contains z ∧ ¬ neg.contains z) := by
-  have hfilt : ∀ xs : List IntegerBounds,
-      (∃ b ∈ xs.filter isNonEmptyBounds, b.contains z) ↔ (∃ b ∈ xs, b.contains z) := fun xs =>
-    ⟨fun ⟨b, hb, hz⟩ => ⟨b, (List.mem_filter.mp hb).1, hz⟩,
-     fun ⟨b, hb, hz⟩ => ⟨b, List.mem_filter.mpr ⟨hb, isNonEmptyBounds_of_contains hz⟩, hz⟩⟩
-  unfold subtractBoundsOne
-  rw [hfilt]
-  rcases cur with ⟨clo, chi⟩
-  rcases neg with ⟨nlo, nhi⟩
-  cases clo <;> cases chi <;> cases nlo <;> cases nhi <;>
-    simp [IntegerBounds.contains] <;> omega
-
 theorem mem_foldSubtractBounds_iff (bs negs : List IntegerBounds) (z : Int) :
     (∃ b ∈ foldSubtractBounds bs negs, b.contains z) ↔
       ((∃ b ∈ bs, b.contains z) ∧ ∀ n ∈ negs, ¬ n.contains z) := by

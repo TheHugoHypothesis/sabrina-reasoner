@@ -146,27 +146,34 @@ def unorderedPairs : List IRI → List (IRI × IRI)
 def orderedDistinctPairs (xs : List IRI) : List (IRI × IRI) :=
   xs.flatMap fun a => (xs.filter (· != a)).map fun b => (a, b)
 
+/-- The subsumption pairs that the written axioms have to give. While `SubClassOf(c owl:Nothing)` is
+    written for every unsatisfiable class `c`, the other pairs of `c`, one with every class, follow. -/
+def writtenPairs (hier : ClassHierarchy) (opts : MaterializeOptions) : List (IRI × IRI) :=
+  if opts.includeUnsatisfiable then hier.satSubsumptions else hier.subsumptions
+
 def materializedClassAxioms (hier : ClassHierarchy) (opts : MaterializeOptions) :
     List Axiom :=
+  let subs := writtenPairs hier opts
+  let subsSet := Std.HashSet.ofList subs
   let full : ClassHierarchy :=
     if (opts.includeDirectSubClass && !opts.includeAllSubClass) || opts.includeEquivalentClasses then
       (hier.answer fun _ => []).hier
     else hier
   let subAxioms : List Axiom :=
     if opts.includeAllSubClass then
-      hier.subsumptions.filterMap fun (a, b) =>
+      subs.filterMap fun (a, b) =>
         if a == b then none else some (.subClassOf (.named a) (.named b))
     else if opts.includeDirectSubClass then
       full.directParents.flatMap fun (a, ps) =>
         ps.filterMap fun b =>
-          if hier.subsumptions.contains (a, b) then some (.subClassOf (.named a) (.named b))
+          if subsSet.contains (a, b) then some (.subClassOf (.named a) (.named b))
           else none
     else []
   let eqAxioms : List Axiom :=
     if opts.includeEquivalentClasses then
       full.equivalences.filterMap fun eq =>
         if eq.length ≥ 2 &&
-            eq.all (fun a => eq.all (fun b => hier.subsumptions.contains (a, b))) then
+            eq.all (fun a => eq.all (fun b => subsSet.contains (a, b))) then
           some (.equivalentClasses (eq.map .named))
         else none
     else []
@@ -1230,8 +1237,9 @@ def materializeOntologyRuntime (o : Ontology) (decls : List EntityDecl := [])
   let clsTyp := materializedClassAxioms hier opts ++ materializedTypeAxioms real opts
   -- The direct filters are untrusted: write any pair of the exact closure they would lose.
   let allTypes := real.entries.flatMap fun e => e.allTypes.map fun c => (e.individual, c)
-  let subRep := CoupledMaterialize.subMissingFrom hier.subsumptions opts clsTyp
-  let typRep := CoupledMaterialize.typeMissingFrom hier.subsumptions allTypes opts clsTyp
+  let subs := writtenPairs hier opts
+  let subRep := CoupledMaterialize.subMissingFrom subs opts clsTyp
+  let typRep := CoupledMaterialize.typeMissingFrom subs allTypes opts clsTyp
   let rawInferred := clsTyp ++ subRep ++ typRep ++ extraInferred
   let freshInferred := freshAxioms o rawInferred
   return {

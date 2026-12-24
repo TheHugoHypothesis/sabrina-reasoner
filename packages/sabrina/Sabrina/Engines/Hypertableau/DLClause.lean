@@ -192,8 +192,8 @@ def compileClauseBase (c : CoreTBox p) (ix : CoreTBox.Index) : ClauseBase := Id.
   let mut allFillersOfRole : Array (Array (Nat × Nat)) := Array.replicate nR #[]
   let mut isDisjunctive := Array.replicate nC false
 
-  -- Collect TBox antecedent subconcepts (downward closure of `.conj` and `.disj` on LHS)
-  -- so `conjIntro` / `disjIntro` fire only on concepts that `checkLocalModel` needs.
+  -- Collect the subconcepts of TBox antecedents, also below `∃ρ` (as `dataAntecedents` does), so
+  -- `conjIntro`, `disjIntro`, `existIntro` and the data choices cover all that `checkLocalModel` needs.
   let mut anteSet : Std.HashSet Nat := {}
   let mut anteWork : Array Nat := #[]
   for (lhs, _) in c.tbox do
@@ -208,6 +208,8 @@ def compileClauseBase (c : CoreTBox p) (ix : CoreTBox.Index) : ClauseBase := Id.
     | some (.conj l r) | some (.disj l r) =>
       if !anteSet.contains l then anteSet := anteSet.insert l; anteWork := anteWork.push l
       if !anteSet.contains r then anteSet := anteSet.insert r; anteWork := anteWork.push r
+    | some (.some _ f) | some (.min 1 _ f) =>
+      if !anteSet.contains f then anteSet := anteSet.insert f; anteWork := anteWork.push f
     | _ => pure ()
 
   for k in [0:nC] do

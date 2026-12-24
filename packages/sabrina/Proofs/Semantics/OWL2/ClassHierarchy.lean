@@ -30,6 +30,20 @@ theorem ClassHierarchy.mem_subsumptions {h : ClassHierarchy} {a b : IRI} :
     cases he
     exact ⟨hx, hy⟩
 
+theorem ClassHierarchy.mem_filterMap_subsumptionsFrom {α : Type} {h : ClassHierarchy} {p : IRI → Bool}
+    {f : IRI × IRI → Option α} (hf : ∀ x y, f x = some y → p x.1 = true) {y : α} :
+    y ∈ (h.subsumptionsFrom p).filterMap f ↔ y ∈ h.subsumptions.filterMap f := by
+  have key : ∀ x, f x = some y → (x ∈ h.subsumptionsFrom p ↔ x ∈ h.subsumptions) := fun ⟨a, b⟩ hx => by
+    rw [ClassHierarchy.mem_subsumptions, ClassHierarchy.subsumptionsFrom, List.mem_append, List.mem_flatMap]
+    refine or_congr_right ⟨?_, fun ⟨ha, hb⟩ =>
+      ⟨a, List.mem_filter.mpr ⟨ha, hf _ _ hx⟩, List.mem_map.mpr ⟨b, hb, rfl⟩⟩⟩
+    rintro ⟨x, hx, hm⟩
+    obtain ⟨y, hy, he⟩ := List.mem_map.mp hm
+    cases he
+    exact ⟨(List.mem_filter.mp hx).1, hy⟩
+  simp only [List.mem_filterMap]
+  exact ⟨fun ⟨x, h1, h2⟩ => ⟨x, (key x h2).mp h1, h2⟩, fun ⟨x, h1, h2⟩ => ⟨x, (key x h2).mpr h1, h2⟩⟩
+
 private theorem mem_dedupIRIs {xs : List IRI} {x : IRI} (h : x ∈ dedupIRIs xs) : x ∈ xs := by
   unfold dedupIRIs at h
   have key : ∀ (L : List IRI) (acc : Std.HashSet IRI × Array IRI),

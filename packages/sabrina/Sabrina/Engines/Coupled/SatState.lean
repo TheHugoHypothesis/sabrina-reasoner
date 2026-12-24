@@ -584,6 +584,17 @@ def dataForcesWith (supers : List IRI) (low : IRI × DataRange × Nat) (a : Conc
 def dataForces (p : Problem) (low : IRI × DataRange × Nat) (a : Concept) : Bool :=
   dataForcesWith (dataSupers p low.1) low a
 
+/-- Whether every parent of `u` is a `ρ`-neighbour of `u` that has `f` (predecessor witnessing, as
+`checkLocalPredSome` tests it). Parallel edges of one group reach one element, so any of them may give `ρ`. -/
+def SatState.parentsWitness (sctx : CoupledSearchCtx) (s : SatState) (u ρ f : Nat) : Bool :=
+  let gives (r : Nat) : Bool := (sctx.ix.superRoles.getD (sctx.ix.inverse.getD r r) #[]).contains ρ
+  let inc := s.inn[u]!
+  !inc.isEmpty && inc.all fun (rIn, pSrc) =>
+    (s.labels[pSrc]!).contains f && (gives rIn ||
+      let edges := s.out[pSrc]!
+      edges.all fun e => e.target != .localNode u ||
+        edges.any fun e' => e'.group == e.group && e.count ≤ e'.count && gives e'.role)
+
 /-- Reusing `uOld` as an `r`-witness of `u` adds the parent `u` to `uOld`. An existential of
     `uOld` under an at-most on a super-role that is currently met only by its parents
     (predecessor witnessing) cannot move to a fresh successor without exceeding the at-most,
@@ -619,9 +630,7 @@ def SatState.reuseKeepsPredWitness (c : CoreTBox p) (sctx : CoupledSearchCtx) (s
                   | .localNode u' => (s.labels[u']!).contains f
                   | .satNode v => (sctx.st.labels.getD v {}).contains f) ||
                 (uOld != 0 && viaNew.contains ρ && lU.contains f &&
-                  (s.inn[uOld]!).all fun (rIn, pSrc) =>
-                    (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
-                    (s.labels[pSrc]!).contains f)
+                  ((s.inn[uOld]!).isEmpty || s.parentsWitness sctx uOld ρ f))
               | .min k ρ f =>
                 k == 0 || !(sctx.ix.superRoles.getD ρ #[]).contains sRole ||
                 (k == 1 && (s.loops[uOld]!).contains ρ && lab.contains f) ||
@@ -632,17 +641,12 @@ def SatState.reuseKeepsPredWitness (c : CoreTBox p) (sctx : CoupledSearchCtx) (s
                    | .satNode v => (sctx.st.labels.getD v {}).contains f) &&
                   e.count ≥ k) ||
                 (k == 1 && uOld != 0 && viaNew.contains ρ && lU.contains f &&
-                  (s.inn[uOld]!).all fun (rIn, pSrc) =>
-                    (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
-                    (s.labels[pSrc]!).contains f)
+                  ((s.inn[uOld]!).isEmpty || s.parentsWitness sctx uOld ρ f))
               | _ => true
           else true
     | .some ρ f =>
       let supR := sctx.ix.superRoles.getD ρ #[]
-      let predWitnessed := uOld != 0 && !(s.inn[uOld]!).isEmpty &&
-        (s.inn[uOld]!).all fun (rIn, pSrc) =>
-          (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
-          (s.labels[pSrc]!).contains f
+      let predWitnessed := uOld != 0 && s.parentsWitness sctx uOld ρ f
       !predWitnessed ||
       !((s.labelList[uOld]!).any fun jj => match t.nodes.getD jj .top with
         | .max _ sRole _ => supR.contains sRole
@@ -658,10 +662,7 @@ def SatState.reuseKeepsPredWitness (c : CoreTBox p) (sctx : CoupledSearchCtx) (s
       if n == 0 then true
       else
         let supR := sctx.ix.superRoles.getD ρ #[]
-        let predWitnessed := uOld != 0 && !(s.inn[uOld]!).isEmpty &&
-          (s.inn[uOld]!).all fun (rIn, pSrc) =>
-            (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
-            (s.labels[pSrc]!).contains f
+        let predWitnessed := uOld != 0 && s.parentsWitness sctx uOld ρ f
         !predWitnessed ||
         !((s.labelList[uOld]!).any fun jj => match t.nodes.getD jj .top with
           | .max _ sRole _ => supR.contains sRole
@@ -1823,11 +1824,48 @@ def SatState.closeExistLabels (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : Sa
                     added := true
   return (st, added)
 
+/-- An individual that has no more labels than in the saturation state is as well off there: send the edges
+to it there, and drop the nodes that only such individuals reached. What is left is what the search added. -/
+def reuseIndividuals (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : LocalGraph) : LocalGraph := Id.run do
+  let satNodeOf (u : Nat) : Option Nat := (g.labelList.getD u #[]).findSome? fun j =>
+    match c.table.nodes.getD j .top with
+    | .atom (.nom _ true) => do
+      let r ← sctx.st.nodeOf[j]?
+      let lab := sctx.st.labels.getD r {}
+      if sctx.satActive.getD r false && (g.labelList.getD u #[]).all lab.contains then some r else none
+    | _ => none
+  let reused := (Array.range g.rep.size).map fun u => if u == 0 then none else satNodeOf u
+  if reused.all Option.isNone then return g
+  let redirect (t : LocalTarget) : LocalTarget := match t with
+    | .localNode w => match reused.getD w none with
+      | some r => .satNode r
+      | none => t
+    | .satNode _ => t
+  let mut newId : Std.HashMap Nat Nat := {(0, 0)}
+  let mut kept : Array Nat := #[0]
+  let mut i := 0
+  while i < kept.size do
+    for e in g.out.getD kept[i]! #[] do
+      if let .localNode w := redirect e.target then
+        if !newId.contains w then
+          newId := newId.insert w kept.size
+          kept := kept.push w
+    i := i + 1
+  return {
+    rep := kept.map (g.rep.getD · 0)
+    labels := kept.map (g.labels.getD · {})
+    labelList := kept.map (g.labelList.getD · #[])
+    out := kept.map fun u => (g.out.getD u #[]).map fun e =>
+      { e with target := match redirect e.target with
+          | .localNode w => .localNode (newId.getD w 0)
+          | t => t }
+    loops := kept.map (g.loops.getD · {}) }
+
 /-- Build a `LocalGraph` from `s`, automatically populating `nomOverrides` for any local node
     whose label strictly extends an eligible saturation nominal node `r`. -/
 def SatState.toLocalGraphWithOverrides (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) :
     LocalGraph := Id.run do
-  let g0 := s.toLocalGraph
+  let g0 := reuseIndividuals c sctx s.toLocalGraph
   let m := g0.rep.size
   let mut rep := g0.rep
   let mut labels := g0.labels

@@ -938,8 +938,9 @@ def materializeFromSummary (o : Ontology) (decls : List EntityDecl)
   let clsTyp := rawCls ++ rawTyp
   let allTypesList : List (IRI × IRI) :=
     exactReal.entries.flatMap fun e => e.allTypes.map fun c => (e.individual, c)
-  let subRep := CoupledMaterialize.subMissingFrom exactHier.subsumptions opts clsTyp
-  let typRep := CoupledMaterialize.typeMissingFrom exactHier.subsumptions allTypesList opts clsTyp
+  let subs := Materialize.writtenPairs exactHier opts
+  let subRep := CoupledMaterialize.subMissingFrom subs opts clsTyp
+  let typRep := CoupledMaterialize.typeMissingFrom subs allTypesList opts clsTyp
   let rawInferred := clsTyp ++ subRep ++ typRep ++ extraInferred
   let freshInferred := Materialize.freshAxioms o rawInferred
   return {

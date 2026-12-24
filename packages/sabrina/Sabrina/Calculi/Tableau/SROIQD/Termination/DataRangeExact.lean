@@ -89,6 +89,24 @@ def subtractBoundsOne (cur neg : IntegerBounds) : List IntegerBounds :=
          upper := cur.upper }]
   (left ++ right).filter isNonEmptyBounds
 
+private theorem isNonEmptyBounds_of_contains {b : IntegerBounds} {z : Int}
+    (h : b.contains z) : isNonEmptyBounds b = true := by
+  rcases b with ⟨lo, hi⟩
+  cases lo <;> cases hi <;> simp [isNonEmptyBounds, IntegerBounds.contains] at h ⊢ <;> omega
+
+theorem mem_subtractBoundsOne_iff (cur neg : IntegerBounds) (z : Int) :
+    (∃ b ∈ subtractBoundsOne cur neg, b.contains z) ↔ (cur.contains z ∧ ¬ neg.contains z) := by
+  have hfilt : ∀ xs : List IntegerBounds,
+      (∃ b ∈ xs.filter isNonEmptyBounds, b.contains z) ↔ (∃ b ∈ xs, b.contains z) := fun xs =>
+    ⟨fun ⟨b, hb, hz⟩ => ⟨b, (List.mem_filter.mp hb).1, hz⟩,
+     fun ⟨b, hb, hz⟩ => ⟨b, List.mem_filter.mpr ⟨hb, isNonEmptyBounds_of_contains hz⟩, hz⟩⟩
+  unfold subtractBoundsOne
+  rw [hfilt]
+  rcases cur with ⟨clo, chi⟩
+  rcases neg with ⟨nlo, nhi⟩
+  cases clo <;> cases chi <;> cases nlo <;> cases nhi <;>
+    simp [IntegerBounds.contains] <;> omega
+
 def foldSubtractBounds : List IntegerBounds → List IntegerBounds → List IntegerBounds
   | bs, [] => bs
   | bs, neg :: rest => foldSubtractBounds (bs.flatMap (subtractBoundsOne · neg)) rest
@@ -417,13 +435,19 @@ def prunedExactPartitionsAux : List DataRange → List DataRange → List DataRa
 def prunedExactPartitions (atoms : List DataRange) : List (List DataRange × List DataRange) :=
   prunedExactPartitionsAux atoms [] []
 
-/-- Pre-decoded metadata for an atomic data range, computed once per atom in `prunedExactPartitionsFast`. -/
+/-- The integers that a restriction atom allows. -/
+def restrictionBounds? : DataRange → Option IntegerBounds
+  | .restriction t fs => extractIntAtomBounds (.restriction t fs)
+  | _ => none
+
+/-- Pre-decoded metadata for an atomic data range, computed once per atom in `livePartitions`. -/
 structure PreAtom where
   raw : DataRange
   isEmptyOneOf : Bool
   isLiteralDt : Bool
   family? : Option Nat
   intBounds? : Option IntegerBounds
+  restriction? : Option IntegerBounds
   oneOfVals? : Option (List Value)
   compiled : CompiledAtom
 
@@ -433,6 +457,7 @@ private def precompileAtom (a : DataRange) : PreAtom :=
     isLiteralDt := a == .datatype literalDatatype
     family? := exactAtomFamily? a
     intBounds? := extractIntAtomBounds a
+    restriction? := restrictionBounds? a
     oneOfVals? := match a with | .oneOf ls => decodeLiteralsList ls | _ => none
     compiled := compileAtom a }
 
@@ -507,12 +532,25 @@ private theorem canAddNegExactPre_eq (a : DataRange) (pos neg : List DataRange) 
     | datatype _ | restriction _ _ | complement _ | intersection _ _ | union _ _ => rfl
   simp only [Function.comp_def, h3]
 
-private def prunedExactPartitionsAuxPre : List PreAtom → List PreAtom → List PreAtom →
+/-- The partitions of `prunedExactPartitions` without most of the empty ones. `ints` are the integers that
+`pos` and `neg` leave; once some positive atom allows integers only (`isInt`), a partition that leaves none is
+empty, and so is every extension of it. Overlapping intervals have linearly many partitions that are not empty,
+and exponentially many in all. -/
+private def livePartitions : List PreAtom → List PreAtom → List PreAtom → List IntegerBounds → Bool →
     List (List DataRange × List DataRange)
-  | [], pos, neg => [(pos.map PreAtom.raw, neg.map PreAtom.raw)]
-  | a :: rest, pos, neg =>
-    (if canAddPosExactPre a pos neg then prunedExactPartitionsAuxPre rest (a :: pos) neg else []) ++
-    (if canAddNegExactPre a pos then prunedExactPartitionsAuxPre rest pos (a :: neg) else [])
+  | [], pos, neg, _, _ => [(pos.map PreAtom.raw, neg.map PreAtom.raw)]
+  | a :: rest, pos, neg, ints, isInt =>
+    match a.restriction? with
+    | none =>
+      (if canAddPosExactPre a pos neg then livePartitions rest (a :: pos) neg ints isInt else []) ++
+      (if canAddNegExactPre a pos then livePartitions rest pos (a :: neg) ints isInt else [])
+    | some b =>
+      let inside := (ints.map (·.intersect b)).filter isNonEmptyBounds
+      let outside := ints.flatMap (subtractBoundsOne · b)
+      (if canAddPosExactPre a pos neg && !inside.isEmpty then
+        livePartitions rest (a :: pos) neg inside true else []) ++
+      (if canAddNegExactPre a pos && !(isInt && outside.isEmpty) then
+        livePartitions rest pos (a :: neg) outside isInt else [])
 
 private theorem map_raw_precompile (xs : List DataRange) :
     (xs.map precompileAtom).map PreAtom.raw = xs := by
@@ -520,30 +558,131 @@ private theorem map_raw_precompile (xs : List DataRange) :
   | nil => rfl
   | cons x rest ih => simp [precompileAtom, ih]
 
-private theorem prunedExactPartitionsAuxPre_eq :
-    ∀ (rest pos neg : List DataRange),
-      prunedExactPartitionsAuxPre (rest.map precompileAtom) (pos.map precompileAtom) (neg.map precompileAtom) =
-        prunedExactPartitionsAux rest pos neg
-  | [], pos, neg => by
-    simp only [List.map_nil, prunedExactPartitionsAuxPre, prunedExactPartitionsAux, map_raw_precompile]
-  | a :: rest, pos, neg => by
-    simp only [List.map_cons, prunedExactPartitionsAuxPre, prunedExactPartitionsAux]
-    rw [canAddPosExactPre_eq a pos neg, canAddNegExactPre_eq a pos neg]
-    congr 1
-    · split
-      · exact prunedExactPartitionsAuxPre_eq rest (a :: pos) neg
-      · rfl
-    · split
-      · exact prunedExactPartitionsAuxPre_eq rest pos (a :: neg)
-      · rfl
+private theorem evalAtom_restriction {a : DataRange} {b : IntegerBounds} (h : restrictionBounds? a = some b)
+    (v : Value) : evalAtom a v = true ↔ ∃ q : Rat, v = .number q ∧ q.den = 1 ∧ b.contains q.num := by
+  cases a with
+  | restriction t fs =>
+    simp only [restrictionBounds?] at h
+    cases v <;> simp [evalAtom, h]
+  | _ => cases h
 
-private def prunedExactPartitionsFast (atoms : List DataRange) : List (List DataRange × List DataRange) :=
-  prunedExactPartitionsAuxPre (atoms.map precompileAtom) [] []
+private theorem evalPartition_cons_pos {a : DataRange} {pos neg : List DataRange} {v : Value} :
+    evalPartition (a :: pos) neg v = true ↔ evalAtom a v = true ∧ evalPartition pos neg v = true := by
+  simp [evalPartition, and_assoc]
 
-@[csimp] private theorem prunedExactPartitions_eq_fast :
-    prunedExactPartitions = prunedExactPartitionsFast := by
-  funext atoms
-  exact (prunedExactPartitionsAuxPre_eq atoms [] []).symm
+private theorem evalPartition_cons_neg {a : DataRange} {pos neg : List DataRange} {v : Value} :
+    evalPartition pos (a :: neg) v = true ↔ evalAtom a v = false ∧ evalPartition pos neg v = true := by
+  simp [evalPartition, and_left_comm]
+
+/-- What `livePartitions` knows about a partition: `ints` has all its integers, and with `isInt` it has
+nothing else. -/
+private def LeavesInts (pos neg : List DataRange) (ints : List IntegerBounds) (isInt : Bool) : Prop :=
+  (∀ q : Rat, q.den = 1 → evalPartition pos neg (.number q) = true → ∃ b ∈ ints, b.contains q.num) ∧
+  (isInt = true → ∀ v, evalPartition pos neg v = true → ∃ q : Rat, v = .number q ∧ q.den = 1)
+
+private theorem LeavesInts.empty {pos neg : List DataRange} (h : LeavesInts pos neg [] true) (v : Value) :
+    evalPartition pos neg v ≠ true := by
+  intro hv
+  obtain ⟨q, rfl, hq⟩ := h.2 rfl v hv
+  obtain ⟨b, hb, _⟩ := h.1 q hq hv
+  cases hb
+
+/-- An empty partition and its extensions give no samples. -/
+private theorem samples_of_empty (K : Nat) : ∀ (rest pos neg : List DataRange),
+    (∀ v, evalPartition pos neg v ≠ true) →
+    (prunedExactPartitionsAux rest pos neg).flatMap (fun pq => samplePartition K pq.1 pq.2) = []
+  | [], pos, neg, h => by
+    have : (((vennCandidates K pos neg).eraseDups).filter (evalPartition pos neg)) = [] :=
+      List.filter_eq_nil_iff.mpr fun v _ => h v
+    simp [prunedExactPartitionsAux, samplePartition, this]
+  | a :: rest, pos, neg, h => by
+    have h1 := samples_of_empty K rest (a :: pos) neg fun v hv => h v (evalPartition_cons_pos.mp hv).2
+    have h2 := samples_of_empty K rest pos (a :: neg) fun v hv => h v (evalPartition_cons_neg.mp hv).2
+    simp only [prunedExactPartitionsAux, List.flatMap_append]
+    split <;> split <;> simp [h1, h2]
+
+private theorem livePartitions_samples (K : Nat) : ∀ (rest pos neg : List DataRange) (ints : List IntegerBounds)
+    (isInt : Bool), LeavesInts pos neg ints isInt →
+    (livePartitions (rest.map precompileAtom) (pos.map precompileAtom) (neg.map precompileAtom) ints isInt).flatMap
+        (fun pq => samplePartition K pq.1 pq.2) =
+      (prunedExactPartitionsAux rest pos neg).flatMap (fun pq => samplePartition K pq.1 pq.2)
+  | [], pos, neg, _, _, _ => by
+    simp only [List.map_nil, livePartitions, prunedExactPartitionsAux, map_raw_precompile]
+  | a :: rest, pos, neg, ints, isInt, h => by
+    have hr : (precompileAtom a).restriction? = restrictionBounds? a := rfl
+    simp only [List.map_cons, livePartitions, prunedExactPartitionsAux, hr, canAddPosExactPre_eq a pos neg,
+      canAddNegExactPre_eq a pos neg]
+    cases hb : restrictionBounds? a with
+    | none =>
+      have hp : LeavesInts (a :: pos) neg ints isInt :=
+        ⟨fun q hq hv => h.1 q hq (evalPartition_cons_pos.mp hv).2,
+         fun hi v hv => h.2 hi v (evalPartition_cons_pos.mp hv).2⟩
+      have hn : LeavesInts pos (a :: neg) ints isInt :=
+        ⟨fun q hq hv => h.1 q hq (evalPartition_cons_neg.mp hv).2,
+         fun hi v hv => h.2 hi v (evalPartition_cons_neg.mp hv).2⟩
+      have h1 := livePartitions_samples K rest (a :: pos) neg ints isInt hp
+      have h2 := livePartitions_samples K rest pos (a :: neg) ints isInt hn
+      simp only [List.map_cons] at h1 h2
+      simp only [List.flatMap_append]
+      congr 1
+      · split <;> simp [h1]
+      · split <;> simp [h2]
+    | some b =>
+      have hp : LeavesInts (a :: pos) neg ((ints.map (·.intersect b)).filter isNonEmptyBounds) true := by
+        constructor
+        · intro q hq hv
+          obtain ⟨ha, hv⟩ := evalPartition_cons_pos.mp hv
+          obtain ⟨q', heq, _, hin⟩ := (evalAtom_restriction hb _).mp ha
+          cases heq
+          obtain ⟨b₀, hb₀, hz⟩ := h.1 q hq hv
+          have hz' := (IntegerBounds.contains_intersect b₀ b q.num).mpr ⟨hz, hin⟩
+          exact ⟨_, List.mem_filter.mpr ⟨List.mem_map.mpr ⟨b₀, hb₀, rfl⟩, isNonEmptyBounds_of_contains hz'⟩, hz'⟩
+        · intro _ v hv
+          obtain ⟨q, rfl, hq, _⟩ := (evalAtom_restriction hb v).mp (evalPartition_cons_pos.mp hv).1
+          exact ⟨q, rfl, hq⟩
+      have hn : LeavesInts pos (a :: neg) (ints.flatMap (subtractBoundsOne · b)) isInt := by
+        constructor
+        · intro q hq hv
+          obtain ⟨ha, hv⟩ := evalPartition_cons_neg.mp hv
+          have hout : ¬ b.contains q.num := fun hin => by
+            rw [(evalAtom_restriction hb (.number q)).mpr ⟨q, rfl, hq, hin⟩] at ha
+            cases ha
+          obtain ⟨b₀, hb₀, hz⟩ := h.1 q hq hv
+          obtain ⟨b₁, hb₁, hz₁⟩ := (mem_subtractBoundsOne_iff b₀ b q.num).mpr ⟨hz, hout⟩
+          exact ⟨b₁, List.mem_flatMap.mpr ⟨b₀, hb₀, hb₁⟩, hz₁⟩
+        · exact fun hi v hv => h.2 hi v (evalPartition_cons_neg.mp hv).2
+      have h1 := livePartitions_samples K rest (a :: pos) neg _ true hp
+      have h2 := livePartitions_samples K rest pos (a :: neg) _ isInt hn
+      simp only [List.map_cons] at h1 h2
+      simp only [List.flatMap_append]
+      congr 1
+      · by_cases he : ((ints.map (·.intersect b)).filter isNonEmptyBounds).isEmpty = true
+        · rw [List.isEmpty_iff.mp he] at hp
+          have h0 := samples_of_empty K rest (a :: pos) neg hp.empty
+          simp only [he, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte, List.flatMap_nil]
+          split <;> simp [h0]
+        · simp only [he, Bool.not_false, Bool.and_true]
+          split <;> simp [h1]
+      · by_cases he : (isInt && (ints.flatMap (subtractBoundsOne · b)).isEmpty) = true
+        · obtain ⟨hi, he'⟩ := Bool.and_eq_true_iff.mp he
+          rw [List.isEmpty_iff.mp he', hi] at hn
+          have h0 := samples_of_empty K rest pos (a :: neg) hn.empty
+          simp only [he, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte, List.flatMap_nil]
+          split <;> simp [h0]
+        · simp only [he, Bool.not_false, Bool.and_true]
+          split <;> simp [h2]
+
+/-- The values that stand for all others: `K` samples of every partition of the atoms. -/
+def partitionSamples (K : Nat) (atoms : List DataRange) : List Value :=
+  (prunedExactPartitions atoms).flatMap fun pq => samplePartition K pq.1 pq.2
+
+private def partitionSamplesFast (K : Nat) (atoms : List DataRange) : List Value :=
+  (livePartitions (atoms.map precompileAtom) [] [] [{}] false).flatMap fun pq => samplePartition K pq.1 pq.2
+
+@[csimp] private theorem partitionSamples_eq_fast : partitionSamples = partitionSamplesFast := by
+  funext K atoms
+  refine (livePartitions_samples K atoms [] [] [{}] false ⟨fun q _ _ => ?_, by simp⟩).symm
+  exact ⟨{}, by simp, trivial, trivial⟩
 
 end Termination
 end Sabrina.OWL2.SROIQD

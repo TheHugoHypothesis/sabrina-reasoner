@@ -212,9 +212,11 @@ def impliedData : Rule p := fun g nodes => Id.run do
         for dp' in sctx.dataSupersMap.getD dp [dp] do props := props.insert dp'
     if props.isEmpty then continue
     let ds := js.toList.map c.concept
+    -- One solution shows for most of the antecedents that they are not implied.
+    let some sol := solveDataCSP (mkSubjectsDataCSP p [(0, ds)] []) | continue
     for dp in props.toList do
       for k in sctx.dataAnteByProp.getD dp #[] do
-        if g.ps.has u k || !isPosDataConcept (c.concept k) then continue
+        if g.ps.has u k || !isPosDataConcept (c.concept k) || dataSolRefutes (c.concept k) sol then continue
         let some nk := g.openDual? u k | continue
         let csp := mkSubjectsDataCSP p [(0, c.concept nk :: ds)] []
         if csp.isSROIQD && (solveDataCSP csp).isNone then

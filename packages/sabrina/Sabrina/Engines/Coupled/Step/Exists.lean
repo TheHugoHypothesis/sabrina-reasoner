@@ -90,10 +90,7 @@ def eagerExists (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGr
             edges.any fun e =>
               (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
               s.targetHas sctx e.target f
-          let predSat := fromSome && u != 0 && !hasPosNomList c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
-            (s.inn[u]!).all fun (rIn, pSrc) =>
-              (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
-              (s.labels[pSrc]!).contains f
+          let predSat := fromSome && u != 0 && !hasPosNomList c (s.labelList[u]!) && s.parentsWitness sctx u ρ f
           if !sat && !predSat then
             let sup := sctx.ix.superRoles.getD ρ #[]
             let hasRelMax := (s.labelList[u]!).any fun jj =>
@@ -151,10 +148,7 @@ def missingWitness? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u
           s.targetHas sctx e.target f
       -- Predecessor witnessing (mirrors `checkLocalModel`): every local parent carries `f`
       -- via `ρ'⁻ ⊑ ρ`; never at the query root `0`.
-      let predSat := u != 0 && !hasPosNomList c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
-        (s.inn[u]!).all fun (rIn, pSrc) =>
-          (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
-          (s.labels[pSrc]!).contains f
+      let predSat := u != 0 && !hasPosNomList c (s.labelList[u]!) && s.parentsWitness sctx u ρ f
       if sat || predSat then none else some (ρ, f, 1)
     | .min cnt ρ f =>
       if cnt == 0 ||
@@ -193,13 +187,10 @@ def missingWitness? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u
         -- Predecessor witnessing (`PredMin`): under an at-most on a super-role of `ρ`, every
         -- local parent carrying `f` via `ρ'⁻ ⊑ ρ` counts as one of the `cnt` witnesses.
         let supR := sctx.ix.superRoles.getD ρ #[]
-        let predPart := u != 0 && !hasPosNomList c (s.labelList[u]!) && !(s.inn[u]!).isEmpty &&
-          ((s.labelList[u]!).any fun jj => match t.nodes.getD jj .top with
+        let predPart := u != 0 && !hasPosNomList c (s.labelList[u]!) && s.parentsWitness sctx u ρ f &&
+          (s.labelList[u]!).any fun jj => match t.nodes.getD jj .top with
             | .max _ sRole _ => supR.contains sRole
-            | _ => false) &&
-          (s.inn[u]!).all fun (rIn, pSrc) =>
-            (sctx.ix.superRoles.getD (sctx.ix.inverse.getD rIn rIn) #[]).contains ρ &&
-            (s.labels[pSrc]!).contains f
+            | _ => false
         let predMinSat := predPart && (cnt ≤ 1 || edges.any fun e =>
           let (tLab, tNom) := match e.target with
             | .localNode u' => (s.labels[u']!, hasPosNomList c (s.labelList.getD u' #[]))

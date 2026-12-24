@@ -208,14 +208,16 @@ def applyChains (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps0 : PState) : PSta
               if ps.clash.isSome then return ps
   return ps
 
-/-- A node whose data ranges cannot hold together. -/
-def dataClash? (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps : PState) : Option IntRefute :=
-  ps.activeNodes.findSome? fun u =>
+/-- Look for a node whose data ranges cannot hold together, among those with new data labels. -/
+def checkData (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps0 : PState) : PState := Id.run do
+  let mut ps := ps0
+  for u in ps.activeNodes do
     let js := (ps.labels u).filter (sctx.isDataId.getD · false)
-    if js.isEmpty then none
-    else
-      let csp := mkSubjectsDataCSP p [(0, js.toList.map c.concept)] []
-      if csp.isSROIQD && (solveDataCSP csp).isNone then some (.clashData u js) else none
+    if js.size == ps.dataSettled.getD u 0 then continue
+    let csp := mkSubjectsDataCSP p [(0, js.toList.map c.concept)] []
+    if csp.isSROIQD && (solveDataCSP csp).isNone then return ps.fail (.clashData u js)
+    ps := { ps with dataSettled := ps.dataSettled.insert u js.size }
+  return ps
 
 /-- Apply the deterministic rules until none is left, or there is a clash. -/
 partial def saturate (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps0 : PState) : PState := Id.run do
@@ -235,9 +237,7 @@ partial def saturate (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps0 : PState) :
     if ps.clash.isSome then return ps
     if ps.branch.edges.size > numEdges then return ps.saturate c sctx
     ps := { ps with chainsCheckedEdges := numEdges }
-  match ps.dataClash? c sctx with
-  | some cl => return ps.fail cl
-  | none => return ps
+  return ps.checkData c sctx
 
 /-- `saturate` with a log that starts empty. -/
 def propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps : PState) : PState :=

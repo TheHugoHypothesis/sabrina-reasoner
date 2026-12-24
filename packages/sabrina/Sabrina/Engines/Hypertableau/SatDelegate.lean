@@ -44,6 +44,11 @@ private def checkDelegateNode (cb : ClauseBase) (stSat : State) (critSat : Array
       return false
     if (ctxSat.affSet.contains ρ || ctxSat.affSet.contains invR) && !ctxSat.visByPair.isEmpty then
       return false
+    if let some chains := ChainAuto.of? cb ctxSat then
+      if !(s.chainAt.getD u {}).all (fun x => match (chains.next x ρ).map chains.parts with
+          | some (pair, q) => (ctxSat.visByPair.getD pair {}).contains (cv, q)
+          | none => true) then
+        return false
     if !ctxSat.chainExistTriples.isEmpty then
       for q in ctxSat.relStates do
         if let some q' := (auto.step.getD q {})[ρ]? then
