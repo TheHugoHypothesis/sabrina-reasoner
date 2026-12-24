@@ -21,7 +21,7 @@
 
 ### Changed
 
-- **Small ontologies that did not finish:** `ore_ont_778`, `4903`, `11647` and `4796` now take 0.4 to 5 s instead of more than 28 s or never, with the classification of Konclude.
+- **Small ontologies that did not finish:** `ore_ont_778`, `4903`, `11647` and `4796` now take 0.4 to 5 s instead of more than 28 s or never, with the classification of Konclude. `ore_ont_3080` takes 25 s and did not finish in 60 s.
   - Data values: ranges that allow no common value are left out before values are sampled. Overlapping intervals have linearly many combinations that are not empty, and all of them, exponentially many, were visited. The pool of values is proved to stay the same (`partitionSamples_eq_fast`). The search for the values compiles the ranges once, and is proved to give the same result (`solveLowersCompiled_eq`).
   - Hypertableau: refutations are kept as trees and conflicts jump back by their dependencies alone; nodes are expanded and checked for blocking one at a time; the search is limited by its work instead of a number of nodes, so large models are found; universals over role chains travel through the graph, so blocking and delegation keep them.
   - Coupled search: a witness merged into the parent is counted once; the shared models merge a witness first with one that already meets its filler.
