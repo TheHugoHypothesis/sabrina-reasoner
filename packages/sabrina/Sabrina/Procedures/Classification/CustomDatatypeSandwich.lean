@@ -347,11 +347,11 @@ def edgeRoles (left : Bool) : Concept → Std.HashSet ALC.OrientedRole → Std.H
   | _, s => s
 
 /-- Roles that a node may have at its end of an edge without an existential of its own: role chains lead
-    to them, or a predecessor asked for the converse. -/
+    to them, a predecessor asked for the converse, or an assertion gives the edge (`ore_ont_16056`). -/
 def unmarkedRoles (p : Problem) : Std.HashSet ALC.OrientedRole := Id.run do
   let asked := p.tbox.foldl (init := {}) fun s q => edgeRoles true q.sub (edgeRoles false q.sup s)
   let asked := p.classAssertions.foldl (init := asked) fun s ac => edgeRoles false ac.2 s
-  let asked := p.objAssertions.foldl (init := asked) fun s (r, _, _) => s.insert (r, false)
+  let asked := p.objAssertions.foldl (init := asked) fun s (r, _, _) => (s.insert (r, false)).insert (r, true)
   let mut seen : Std.HashSet ALC.OrientedRole := asked.fold (fun s r => s.insert (ALC.converse r)) {}
   for ch in p.chains do seen := (seen.insert (ch.head, false)).insert (ch.head, true)
   if seen.isEmpty then return seen
