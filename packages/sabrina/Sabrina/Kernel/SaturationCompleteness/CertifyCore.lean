@@ -633,12 +633,17 @@ def minOldNomB (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array
   decide (nonNom + nom ≥ cnt)
 
 /-- Executable `PredSome`: `v` has no positive nominal, some active predecessor, and every active
-    predecessor carries `f` along a role whose inverse is below `ρ`. -/
+    predecessor carries `f` along a role whose inverse is below `ρ`. Edges of one group reach one element,
+    so another edge of the group may have that role. -/
 def predSomeB (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool) (v ρ f : Nat) : Bool :=
   !hasPosNomArr c st v &&
   (st.inn.getD v #[]).any (fun q => isActive st crit q.2) &&
   (st.inn.getD v #[]).all fun q => !isActive st crit q.2 ||
-    ((ix.superRoles.getD (ix.inverse.getD q.1 q.1) #[]).contains ρ && (st.labels.getD q.2 {}).contains f)
+    ((st.labels.getD q.2 {}).contains f &&
+      ((ix.superRoles.getD (ix.inverse.getD q.1 q.1) #[]).contains ρ ||
+        (st.out.getD q.2 #[]).all fun e => e.target != v ||
+          (st.out.getD q.2 #[]).any fun e' => e'.group == e.group && decide (e.count ≤ e'.count) &&
+            (ix.superRoles.getD (ix.inverse.getD e'.role e'.role) #[]).contains ρ))
 
 /-- Executable `PredMin`. -/
 def predMinB (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool) (v cnt ρ f : Nat) : Bool :=

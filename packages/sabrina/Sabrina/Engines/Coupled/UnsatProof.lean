@@ -91,17 +91,20 @@ private structure RefuteSettings where
 private def initialUnitFuel (c : CoreTBox p) (sctx : CoupledSearchCtx) : Nat :=
   if c.table.nodes.size ≤ 4096 then 2048 else if sctx.objAssByNom.isEmpty then 256 else 0
 
-/-- Search for a refutation of the branch `ps0` with at most `budget` calls. Returns also the calls left, and
-the hashes of the states that failed. Nothing found means nothing: only refutations are checked. -/
+/-- Search for a refutation of the branch `ps0`. The budget is work: every step costs as much
+as the branch has labels and edges, since the rules go through them, and four times that if no unit rule applies:
+then all the others are tried. Returns also the budget left, and the hashes of the
+states that failed. Nothing found means nothing: only refutations are checked. -/
 private partial def refute (c : CoreTBox p) (sctx : CoupledSearchCtx) (settings : RefuteSettings)
     (budget : Nat) (ps0 : PState) (failed0 : Std.HashSet UInt64 := {})
     (unitFuel : Nat := initialUnitFuel c sctx) : Option IntRefute × Nat × Std.HashSet UInt64 := Id.run do
   if budget == 0 then return (none, 0, failed0)
   let ps := ps0.propagate c sctx
-  if let some cl := ps.clash then return (some (wrapSteps ps.log cl), budget - 1, failed0)
+  let size := 1 + ps.labelQueue.size + ps.branch.edges.size
+  if let some cl := ps.clash then return (some (wrapSteps ps.log cl), budget - size, failed0)
+  let rem := budget - size
   let stHash := ps.stateHash
-  if failed0.contains stHash then return (none, budget - 1, failed0)
-  let rem := budget - 1
+  if failed0.contains stHash then return (none, rem, failed0)
   let failed := failed0
   let done := fun (pf : IntRefute) (rem : Nat) (failed : Std.HashSet UInt64) =>
     (some (wrapSteps ps.log pf), rem, failed)
@@ -110,12 +113,16 @@ private partial def refute (c : CoreTBox p) (sctx : CoupledSearchCtx) (settings 
     (none, rem, if rem > 0 then failed.insert stHash else failed)
   let holdsHere := checkIntRefute c sctx.ix sctx.st ps.branch
   let g : Goal p := { settings with c, sctx, ps, unitFuel }
-  let some move := g.nextMove? | return giveUp rem failed
+  let move? := g.nextMove?
+  let rem := match move? with
+    | some (.forced ..) | some (.closed ..) => rem
+    | _ => rem - 3 * size
+  let some move := move? | return giveUp rem failed
   match move with
-  | .closed pf cost => return done pf (budget - cost) failed
+  | .closed pf cost => return done pf (rem - cost) failed
   | .forced u k close =>
     let (pf?, rem, failed) :=
-      refute c sctx settings budget (ps.addLabelLocal c sctx u k) failed (unitFuel - 1)
+      refute c sctx settings rem (ps.addLabelLocal c sctx u k) failed (unitFuel - 1)
     let some pf := pf? | return giveUp rem failed
     return done (close pf) rem failed
   | .extend u k close =>
@@ -153,25 +160,32 @@ private partial def refute (c : CoreTBox p) (sctx : CoupledSearchCtx) (settings 
           merges := (wa, wb, pf) :: merges
     return done (.maxMerge u j ws rs merges) left seen
 
-/-- Run the proof-producing UNSAT tableau and certify the resulting `IntRefute`. -/
-def proveUnsatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
-    (budget : Nat := 1500) : Option IntRefute :=
-  let ps0 := PState.init premises
-  let (pf?, rem, _) := refute c sctx {} budget ps0
-  match pf? with
-  | some pf =>
-    if checkIntRefuteRoot c sctx.ix sctx.st premises pf then some pf
-    else Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str "check_rejected"), ("rem", .nat rem)]) fun _ => none
-  | none =>
-    if rem > 0 && !c.chains.isEmpty then
-      let (pf2?, rem2, _) := refute c sctx { maxAnonNodes := 384, chainPrio := true } budget ps0
-      match pf2? with
-      | some pf2 =>
-        if checkIntRefuteRoot c sctx.ix sctx.st premises pf2 then some pf2
-        else Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str "check_rejected2"), ("rem", .nat rem2)]) fun _ => none
-      | none =>
-        Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str (if rem2 == 0 then "budget2" else "exhausted2")), ("rem", .nat rem2)]) fun _ => none
-    else
-      Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str (if rem == 0 then "budget" else "exhausted")), ("rem", .nat rem)]) fun _ => none
+/-- What a refutation search found. Only `outOfBudget` can change with a larger budget. -/
+inductive RefuteOutcome where
+  | refuted (pf : IntRefute)
+  | outOfBudget
+  | stuck
+
+/-- Search for a refutation of `premises` that the checker accepts, with `budget` work (see `refute`). -/
+def refuteCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat) (budget : Nat) :
+    RefuteOutcome :=
+  let fail := fun (why : String) (out : RefuteOutcome) =>
+    Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str why), ("budget", .nat budget)]) fun _ => out
+  let once := fun (settings : RefuteSettings) (again : Unit → RefuteOutcome) =>
+    match refute c sctx settings budget (PState.init premises) with
+    | (some pf, _, _) =>
+      if checkIntRefuteRoot c sctx.ix sctx.st premises pf then .refuted pf else fail "check_rejected" .stuck
+    | (none, 0, _) => fail "budget" .outOfBudget
+    | (none, _, _) => again ()
+  once {} fun _ =>
+    if c.chains.isEmpty then fail "exhausted" .stuck
+    else once { maxAnonNodes := 384, chainPrio := true } fun _ => fail "exhausted2" .stuck
+
+/-- The refutation of `refuteCoupled`, if it finds one. -/
+def proveUnsatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat) (budget : Nat) :
+    Option IntRefute :=
+  match refuteCoupled c sctx premises budget with
+  | .refuted pf => some pf
+  | _ => none
 
 end Sabrina.OWL2.SatGraph.Coupled

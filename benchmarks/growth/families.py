@@ -155,7 +155,7 @@ def cardinalities(n: int) -> List[str]:
 
 
 def inherited_cardinalities(n: int) -> List[str]:
-    """Taxonomies of nine classes that inherit cardinalities, more than fit together: merges, by the hypertableau."""
+    """Taxonomies of nine classes that inherit cardinalities, more than fit together: merges."""
     out = ["DisjointClasses(:P0 :P1 :P2 :P3)"]
     for i in range(n):
         if i % 9:
@@ -228,6 +228,37 @@ def data_ranges(n: int) -> List[str]:
 
     out += [sub(years(10 * k, 10 * k + 9), f":Decade{k}") for k in range(10)]
     out += [sub(f":C{i}", years(i % 90, i % 90 + 5)) for i in range(n)]
+    return out
+
+
+def shared_data_value(n: int) -> List[str]:
+    """Classes with fourteen data ranges that one value of a functional property has to satisfy."""
+    out = ["FunctionalDataProperty(:level)", sub(":Sensor", either(":Indoor", ":Outdoor"))]
+
+    def at_least(k: int) -> str:
+        return (f'DataSomeValuesFrom(:level DatatypeRestriction(xsd:integer xsd:minInclusive "{k}"^^xsd:integer '
+                f'xsd:maxInclusive "{k + 40}"^^xsd:integer))')
+
+    out += [sub(at_least(10 * k), f":Band{k}") for k in range(6)]
+    for i in range(n):
+        out.append(sub(f":C{i}", ":Sensor"))
+        out += [sub(f":C{i}", at_least(i % 7 + 2 * j)) for j in range(14)]
+    return out
+
+
+def tree_merges(n: int) -> List[str]:
+    """Trees of 120 classes where every node has to merge the right witnesses to keep two children."""
+    out = ["SubObjectPropertyOf(:left :child)", "SubObjectPropertyOf(:right :child)",
+           "InverseObjectProperties(:child :parent)", "DisjointClasses(:Odd :Even)"]
+    for i in range(n):
+        k = i % 120
+        out.append(sub(f":N{i}", either(":Odd", ":Even")))
+        out.append(sub(f":N{i}", "ObjectMaxCardinality(2 :child)"))
+        for role, j in ((":left", 2 * k + 1), (":right", 2 * k + 2)):
+            if j < 120 and i - k + j < n:
+                out.append(sub(f":N{i}", some(role, both(f":N{i - k + j}", either(":Odd", f":Kind{j % 5}")))))
+                out.append(sub(f":N{i}", some(":child", f":N{i - k + j}")))
+        out.append(sub(f":N{i}", only(":parent", either(":Odd", ":Even"))))
     return out
 
 
@@ -308,11 +339,13 @@ FAMILIES = [
     Family("disjunctions", disjunctions, 8000, "coupled.per_class"),
     Family("case-split", case_split, 8000, "coupled.per_class"),
     Family("cardinalities", cardinalities, 16000, "coupled.per_class"),
-    Family("inherited-cardinalities", inherited_cardinalities, 2000, "coupled.hyp"),
+    Family("inherited-cardinalities", inherited_cardinalities, 2000, "coupled.per_class"),
     Family("chain-universals", chain_universals, 6000, "coupled.shared_models"),
     Family("new-witnesses", new_witnesses, 12000, "coupled.shared_models"),
     Family("similar-classes", similar_classes, 4000, "coupled.per_class"),
     Family("data-ranges", data_ranges, 4000, "coupled.saturate"),
+    Family("shared-data-value", shared_data_value, 400, "coupled.per_class"),
+    Family("tree-merges", tree_merges, 4800, "coupled.shared_models"),
     Family("nominal-abox", nominal_abox, 4000, "coupled.crit_abox"),
     Family("saturation-only", el_existentials, 20000, "pipeline.saturation", SATURATION),
     Family("materialize-abox", materialize_abox, 4000, "materialize.rule_free", MATERIALIZE),

@@ -1207,8 +1207,17 @@ theorem predSomeB_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {v ρ 
     exact ⟨_, _, array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩, isActive_iff.mp hcond⟩
   · have h1 := array_all_sound hall (ρ', u) hin
     rw [isActive_iff.mpr hu, Bool.not_true, Bool.false_or] at h1
-    obtain ⟨hsup, hf⟩ := Bool.and_eq_true_iff.mp h1
-    exact ⟨Std.HashSet.contains_iff_mem.mp hf, .inl (mem_of_contains_array hsup)⟩
+    obtain ⟨hf, hrole⟩ := Bool.and_eq_true_iff.mp h1
+    refine ⟨Std.HashSet.contains_iff_mem.mp hf, ?_⟩
+    rcases Bool.or_eq_true_iff.mp hrole with hsup | hgrp
+    · exact .inl (mem_of_contains_array hsup)
+    · refine .inr fun e he htgt => ?_
+      have h2 := array_all_sound hgrp e he
+      rw [htgt, bne_self_eq_false, Bool.false_or] at h2
+      obtain ⟨idx, hidx, hcond⟩ := Array.any_eq_true.mp h2
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+      exact ⟨_, array_mem_toList_iff.mpr ⟨idx, hidx, rfl⟩, eq_of_beq hcond.1.1, hcond.1.2,
+        mem_of_contains_array hcond.2⟩
 
 theorem predMinB_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {v cnt ρ f : Nat}
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})

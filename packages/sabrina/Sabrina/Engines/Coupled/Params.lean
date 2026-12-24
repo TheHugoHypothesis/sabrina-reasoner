@@ -19,12 +19,13 @@ structure CoupledParams where
   satLevels : Nat := 2
   /-- Initial cap on local completion-graph nodes per query. -/
   maxLocalNodes : Nat := 96
-  /-- Budget of the proof-producing UNSAT search (`proveUnsatCoupled`). -/
-  unsatBudget : Nat := 1500
+  /-- Work of the refutation search (`refuteCoupled`) and of the hypertableau in their first turn
+      (`takeTurns`): each further turn has four times as much. -/
+  unsatBudget : Nat := 20000
   /-- Budget of the critical-ABox model search (`buildCritABoxModel`). -/
   critABoxBudget : Nat := 200000
-  /-- Budget of each attempt to refute a critical individual (inconsistent ABox). -/
-  aboxRefuteBudget : Nat := 400
+  /-- Work of each attempt to refute a critical individual (inconsistent ABox). -/
+  aboxRefuteBudget : Nat := 400000
   /-- Number of critical individuals tried when refuting the ABox. -/
   aboxRefuteTries : Nat := 8
   /-- Number of critical saturation nodes pre-solved when warming the sub-graph cache. -/

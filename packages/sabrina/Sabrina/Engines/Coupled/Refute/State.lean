@@ -82,6 +82,9 @@ structure PState where
   labelQueue : Array (Nat × Nat) := #[]
   qHead : Nat := 0
   chainsCheckedEdges : Nat := 0
+  /-- How many data labels a node had when its data ranges were last found to hold together. Labels are
+  only added along a branch, so the answer stands until there are more. -/
+  dataSettled : Std.HashMap Nat Nat := {}
   clash : Option IntRefute := none
   log : Array PStep := #[]
 

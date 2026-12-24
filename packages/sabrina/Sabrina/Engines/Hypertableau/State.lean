@@ -100,51 +100,16 @@ inductive HStep where
   | roleSub (u w ρ s : Nat)
   | roleInv (u w ρ : Nat)
   | roleChain (nodes : Array Nat) (roles : Array Nat) (chainIdx : Nat)
-  | existsElim (u j wStart : Nat)
+  /-- Its new nodes are the `cnt` from `wStart` on. -/
+  | existsElim (u j wStart cnt : Nat)
   | allElim (u w j ρ : Nat)
   | nomMerge (u w j : Nat)
-  | introNom (a : Individual) (j : Nat)
   | aboxClass (u idx : Nat)
   | aboxObj (u w idx : Nat)
   | aboxSame (u idx : Nat)
   | aboxData (u idx : Nat) (isNeg : Bool)
   | dataImpliesStep (u j k : Nat)
   deriving Inhabited
-
-/-- Highest node ID referenced anywhere in an `IntRefute` proof tree. -/
-partial def intRefuteMaxNode : IntRefute → Nat
-  | .clashBot u _ | .clashDual u _ _ | .clashSat u _ | .clashNeqSelf u
-  | .clashIrref u _ | .clashSelfNeg u _ _ | .clashDiffInd u _ | .clashData u _ => u
-  | .clashAsym u w _ | .clashDisj u w _ | .clashNegObj u w _ => max u w
-  | .satTransfer u _ _ nxt | .addTop u _ nxt | .told u _ nxt
-  | .conjElim u _ nxt | .conjIntro u _ _ _ nxt | .disjIntro u _ _ _ nxt
-  | .selfIntro u _ _ nxt | .selfElim u _ _ nxt | .reflexiveEdge u _ nxt
-  | .existsElim u _ nxt | .aboxClass u _ nxt | .aboxSame u _ nxt
-  | .aboxData u _ _ nxt | .dataImpliesStep u _ _ nxt =>
-    max u (intRefuteMaxNode nxt)
-  | .introNom _ _ nxt => intRefuteMaxNode nxt
-  | .existIntro u w _ _ _ nxt | .roleSub u w _ _ nxt | .roleInv u w _ nxt
-  | .allElim u w _ _ nxt | .nomMerge u w _ nxt | .aboxObj u w _ nxt =>
-    max (max u w) (intRefuteMaxNode nxt)
-  | .roleChain ns _ _ nxt =>
-    ns.foldl max (intRefuteMaxNode nxt)
-  | .disjElim u _ l r | .choose u _ _ l r =>
-    max u (max (intRefuteMaxNode l) (intRefuteMaxNode r))
-  | .maxMerge u _ ws _ brs =>
-    let m1 := ws.foldl max u
-    brs.foldl (init := m1) fun acc (wa, wb, pf) =>
-      max acc (max (max wa wb) (intRefuteMaxNode pf))
-
-/-- Highest node ID referenced by a single `HStep`. -/
-def HStep.maxNode : HStep → Nat
-  | .satTransfer u .. | .addTop u .. | .told u .. | .conjElim u ..
-  | .conjIntro u .. | .disjIntro u .. | .selfIntro u .. | .selfElim u ..
-  | .reflexiveEdge u .. | .existsElim u .. | .aboxClass u .. | .aboxSame u ..
-  | .aboxData u .. | .dataImpliesStep u .. => u
-  | .existIntro u w .. | .roleSub u w .. | .roleInv u w ..
-  | .allElim u w .. | .nomMerge u w .. | .aboxObj u w .. => max u w
-  | .roleChain ns .. => ns.foldl max 0
-  | .introNom .. => 0
 
 /-- Wrap a single `HStep` around an `IntRefute`. -/
 def wrapOneHStep (step : HStep) (acc : IntRefute) : IntRefute :=
@@ -162,80 +127,204 @@ def wrapOneHStep (step : HStep) (acc : IntRefute) : IntRefute :=
   | .roleSub u w ρ s => .roleSub u w ρ s acc
   | .roleInv u w ρ => .roleInv u w ρ acc
   | .roleChain ns rs ci => .roleChain ns rs ci acc
-  | .existsElim u j _ => .existsElim u j acc
+  | .existsElim u j _ _ => .existsElim u j acc
   | .allElim u w j ρ => .allElim u w j ρ acc
   | .nomMerge u w j => .nomMerge u w j acc
-  | .introNom a j => .introNom a j acc
   | .aboxClass u idx => .aboxClass u idx acc
   | .aboxObj u w idx => .aboxObj u w idx acc
   | .aboxSame u idx => .aboxSame u idx acc
   | .aboxData u idx isNeg => .aboxData u idx isNeg acc
   | .dataImpliesStep u j k => .dataImpliesStep u j k acc
 
-/-- Wrap an `IntRefute` leaf with all logged linear steps in forward order. -/
-def wrapHSteps (steps : Array (HStep × DepSet)) (leaf : IntRefute) : IntRefute :=
-  steps.foldr (init := leaf) fun (step, _) acc => wrapOneHStep step acc
+/-- The refutation that the search builds. It names nodes as the search does, so a part of it stands
+whatever other nodes the search made before. An `IntRefute` instead numbers each new node with the next free
+number; `HProof.toIntRefute` gives those numbers once the proof is complete. -/
+inductive HProof where
+  /-- A clash, as the `IntRefute` leaf for it. -/
+  | clash (leaf : IntRefute)
+  | steps (ss : Array HStep) (next : HProof)
+  | disjElim (u j : Nat) (left right : HProof)
+  | choose (u j negJ : Nat) (pos neg : HProof)
+  | maxMerge (u j : Nat) (ws roles : Array Nat) (branches : List (Nat × Nat × HProof))
+  deriving Inhabited
 
-/-- Proof-valid dependency-filtered wrapper with node-liveness pruning:
-    walks `steps` right-to-left tracking `(pf, allAlloc, keepDeps, maxN)`:
-    - An `existsElim u j wStart` step is ONLY retained if `maxN ≥ wStart` (i.e. some kept step
-      or leaf references a node ID `≥ wStart`); unused existential subtrees are dropped without
-      contaminating `allAlloc`, unlocking true backjumping across unrelated existential branches!
-    - `nomMerge` / `introNom` are always retained; other linear steps are retained iff
-      `dep ⊆ keepDeps`, updating `maxN` whenever kept so every node they touch stays live. -/
-def wrapHStepsFiltered (steps : Array (HStep × DepSet)) (clashDeps allocDeps0 : DepSet)
-    (leaf : IntRefute) : IntRefute × DepSet :=
-  let keep0 := DepSet.union clashDeps allocDeps0
-  let maxN0 := intRefuteMaxNode leaf
-  let (pf, allAlloc, _, _) := steps.foldr (init := (leaf, allocDeps0, keep0, maxN0))
-    fun (step, dep) (accPf, accAlloc, accKeep, maxN) =>
+/-- Apply `ν` to the nodes of a step. -/
+def HStep.rename (ν : Nat → Nat) : HStep → HStep
+  | .satTransfer u j ks => .satTransfer (ν u) j ks
+  | .addTop u j => .addTop (ν u) j
+  | .told u idx => .told (ν u) idx
+  | .conjElim u j => .conjElim (ν u) j
+  | .conjIntro u l r k => .conjIntro (ν u) l r k
+  | .disjIntro u j k isR => .disjIntro (ν u) j k isR
+  | .existIntro u w ρ f k => .existIntro (ν u) (ν w) ρ f k
+  | .selfIntro u ρ k => .selfIntro (ν u) ρ k
+  | .selfElim u j ρ => .selfElim (ν u) j ρ
+  | .reflexiveEdge u idx => .reflexiveEdge (ν u) idx
+  | .roleSub u w ρ s => .roleSub (ν u) (ν w) ρ s
+  | .roleInv u w ρ => .roleInv (ν u) (ν w) ρ
+  | .roleChain ns rs ci => .roleChain (ns.map ν) rs ci
+  | .existsElim u j wStart cnt => .existsElim (ν u) j wStart cnt
+  | .allElim u w j ρ => .allElim (ν u) (ν w) j ρ
+  | .nomMerge u w j => .nomMerge (ν u) (ν w) j
+  | .aboxClass u idx => .aboxClass (ν u) idx
+  | .aboxObj u w idx => .aboxObj (ν u) (ν w) idx
+  | .aboxSame u idx => .aboxSame (ν u) idx
+  | .aboxData u idx isNeg => .aboxData (ν u) idx isNeg
+  | .dataImpliesStep u j k => .dataImpliesStep (ν u) j k
+
+/-- Apply `ν` to the nodes of a clash. -/
+def renameClash (ν : Nat → Nat) : IntRefute → IntRefute
+  | .clashBot u j => .clashBot (ν u) j
+  | .clashDual u j k => .clashDual (ν u) j k
+  | .clashSat u j => .clashSat (ν u) j
+  | .clashNeqSelf u => .clashNeqSelf (ν u)
+  | .clashIrref u idx => .clashIrref (ν u) idx
+  | .clashAsym u w idx => .clashAsym (ν u) (ν w) idx
+  | .clashDisj u w idx => .clashDisj (ν u) (ν w) idx
+  | .clashSelfNeg u j ρ => .clashSelfNeg (ν u) j ρ
+  | .clashDiffInd u idx => .clashDiffInd (ν u) idx
+  | .clashNegObj u w idx => .clashNegObj (ν u) (ν w) idx
+  | .clashData u js => .clashData (ν u) js
+  | other => other
+
+private local instance : Inhabited IntRefute := ⟨.clashBot 0 0⟩
+
+/-- Number the nodes as the checker does. `num` has the numbers of the nodes made so far, and `next` is the
+next free one. -/
+partial def HProof.toIntRefute (num : Std.TreeMap Nat Nat) (next : Nat) : HProof → IntRefute
+  | .clash leaf => renameClash ν leaf
+  | .steps ss pf =>
+    let (num', next', ss') := ss.foldl (init := (num, next, #[])) fun (num, next, out) step =>
+      let out := out.push (step.rename (num.getD · 0))
       match step with
-      | .existsElim u j wStart =>
-        if maxN ≥ wStart then
-          let alloc' := DepSet.union accAlloc dep
-          let keep' := DepSet.union accKeep dep
-          (.existsElim u j accPf, alloc', keep', max maxN u)
-        else
-          (accPf, accAlloc, accKeep, maxN)
-      | .nomMerge .. | .introNom .. =>
-        let alloc' := DepSet.union accAlloc dep
-        let keep' := DepSet.union accKeep dep
-        (wrapOneHStep step accPf, alloc', keep', max maxN step.maxNode)
-      | _ =>
-        if dep.isSubsetOf accKeep then
-          (wrapOneHStep step accPf, accAlloc, accKeep, max maxN step.maxNode)
-        else
-          (accPf, accAlloc, accKeep, maxN)
-  (pf, allAlloc)
+      | .existsElim _ _ wStart cnt =>
+        ((List.range cnt).foldl (init := num) fun m i => m.insert (wStart + i) (next + i), next + cnt, out)
+      | _ => (num, next, out)
+    ss'.foldr wrapOneHStep (pf.toIntRefute num' next')
+  | .disjElim u j l r => .disjElim (ν u) j (l.toIntRefute num next) (r.toIntRefute num next)
+  | .choose u j nj l r => .choose (ν u) j nj (l.toIntRefute num next) (r.toIntRefute num next)
+  | .maxMerge u j ws roles bs =>
+    .maxMerge (ν u) j (ws.map ν) roles (bs.map fun (a, b, pf) => (ν a, ν b, pf.toIntRefute num next))
+where
+  ν (u : Nat) : Nat := num.getD u 0
+
+/-- Whether the proof has at most about `n` steps. -/
+def HProof.isSmall : Nat → HProof → Bool
+  | 0, _ => false
+  | _, .clash _ => true
+  | n + 1, .steps ss next => ss.size ≤ n && next.isSmall (n - ss.size)
+  | n + 1, .disjElim _ _ l r | n + 1, .choose _ _ _ l r => l.isSmall (n / 2) && r.isSmall (n / 2)
+  | n + 1, .maxMerge _ _ _ _ bs => bs.all fun b => b.2.2.isSmall (n / 2)
+
+/-- Put before `pf` those of `steps` that depend on no other choices than `deps`, which are the choices the
+clash of `pf` depends on. The dependencies of a step include those of its premises and of its nodes, so what
+`pf` needs is kept. -/
+def HProof.after (steps : Array (HStep × DepSet)) (deps : DepSet) (pf : HProof) : HProof :=
+  let kept := steps.filterMap fun (step, dep) => if dep.isSubsetOf deps then some step else none
+  if kept.isEmpty then pf else .steps kept pf
 
 /-! ### 3. Flat Completion-Graph State (`HState`) -/
 
-/-- Flat `Nat`-indexed completion graph for `E-HYP`. -/
+/-- The automaton of the role chains, with the roles that chains affect. A universal `∀ρ.g` over such a role
+travels along paths: the state `(ρ, g, q)` at a node says that every path from it that the automaton accepts
+from `q` leads to `g`. States are numbers here. -/
+structure ChainAuto where
+  auto : RoleAuto
+  affSet : Std.HashSet Nat
+  numConcepts : Nat
+
+namespace ChainAuto
+
+def of? (cb : ClauseBase) (ctxSat : LocalCertCtx) : Option ChainAuto :=
+  ctxSat.auto?.map ({ auto := ·, affSet := ctxSat.affSet, numConcepts := cb.numConcepts })
+
+/-- The state in which the universal `∀ρ.g` starts, if chains affect `ρ`. -/
+@[inline] def start (a : ChainAuto) (ρ g : Nat) : Option Nat :=
+  if a.affSet.contains ρ then some ((ρ * a.numConcepts + g) * a.auto.numStates + a.auto.init.getD ρ 0) else none
+
+/-- The state after an edge with role `r`, if a path goes on there. -/
+@[inline] def next (a : ChainAuto) (x r : Nat) : Option Nat :=
+  let q := x % a.auto.numStates
+  (a.auto.step.getD q {})[r]?.map (x - q + ·)
+
+/-- The parts `((ρ, g), q)` of a state. -/
+@[inline] def parts (a : ChainAuto) (x : Nat) : (Nat × Nat) × Nat :=
+  let pair := x / a.auto.numStates
+  ((pair / a.numConcepts, pair % a.numConcepts), x % a.auto.numStates)
+
+end ChainAuto
+
+/-- Precomputed per-blocker obligation summary so `computeBlocking` never rescans
+    `b`'s full `labelList × outEdges` for every candidate node `u`. -/
+structure BlockerInfo where
+  node : Nat
+  lset : Std.HashSet Nat
+  lsize : Nat
+  alls : Array (Nat × Nat)           -- `(ρ', g')` from `allInfo` on `b`
+  tightMaxs : Array (Nat × Nat)      -- `(sRole, d)` from `maxInfo` on `b` where `b` is actually tight (or `cnt == 0`)
+  allMaxRoles : Array Nat            -- all `sRole` from `maxInfo` on `b` (for self-loop guard only)
+  minGe2 : Array Nat                 -- `ρ` from `minInfo` with `cnt ≥ 2` on `b`
+  negSelfs : Array Nat               -- `r` from `negSelfInfo` on `b`
+  predExs : Array (Nat × Nat)        -- `(ρ, f)` existentials on `b` lacking a forward witness
+  chainStates : Array Nat            -- `HState.chainAt` on `b`
+  deriving Inhabited
+
+/-- How far the blocking of a graph is known, in ascending node order. -/
+structure BlockScan where
+  /-- Blocked node ↦ the node that blocks it. -/
+  blockerOf : Std.HashMap Nat Nat := {}
+  /-- The unblocked nodes, in ascending order. -/
+  unblocked : Array BlockerInfo := #[]
+  deriving Inhabited
+
+/-- The part of `scan` about the nodes before `u`. -/
+def BlockScan.before (scan : BlockScan) (u : Nat) : BlockScan := Id.run do
+  let mut unblocked := scan.unblocked
+  while !unblocked.isEmpty && unblocked.back!.node ≥ u do
+    unblocked := unblocked.pop
+  return { blockerOf := scan.blockerOf.filter fun v _ => v < u, unblocked }
+
+/-- Flat `Nat`-indexed completion graph for `E-HYP`. What grows with the graph is kept by node, in arrays: a
+choice point keeps the state, so the first change of a branch copies the array and the entries of the nodes it
+touches, while one table for the whole graph would be copied in full. -/
 structure HState where
   rep : Array Nat := #[0]
   parent : Array (Option (Nat × Nat)) := #[none]     -- u ↦ some (parent, incomingRole)
   depth : Array Nat := #[0]
+  /-- The choices that the existence of a node depends on. -/
+  nodeDeps : Array DepSet := #[DepSet.empty]
   isRoot : Array Bool := #[true]
   isNomNode : Array Bool := #[false]
   labels : Array (Std.HashSet Nat) := #[{}]
   labelList : Array (Array Nat) := #[#[]]
-  labelDeps : Std.HashMap (Nat × Nat) DepSet := {}
+  labelDeps : Array (Std.HashMap Nat DepSet) := #[{}]   -- u ↦ label ↦ deps
   outEdges : Array (Array (Nat × Nat)) := #[#[]]       -- u ↦ #[(ρ, w)]
   inEdges : Array (Array (Nat × Nat)) := #[#[]]        -- w ↦ #[(ρ, u)]
-  edgeSet : Std.HashSet (Nat × Nat × Nat) := {}
-  edgeDeps : Std.HashMap (Nat × Nat × Nat) DepSet := {}
+  edgeDeps : Array (Std.HashMap (Nat × Nat) DepSet) := #[{}] -- u ↦ (ρ, w) ↦ deps
   negs : Std.HashSet (Nat × Nat) := {}
   negDeps : Std.HashMap (Nat × Nat) DepSet := {}
   nomCanonical : Std.HashMap Nat Nat := {}             -- nomConceptId ↦ canonical node u
-  expanded : Std.HashSet (Nat × Nat) := {}             -- (u, exist/min/disj/all id) already fired
+  expanded : Array (Std.HashSet Nat) := #[{}]          -- u ↦ exist/min/disj/all ids already fired
   delegated : Std.HashMap (Nat × Nat) (Nat × Nat × Nat × Nat × Nat) := {} -- (u, existId) ↦ (ρ, f, satNodeV, uLabSz, uOutSz)
-  transferred : Std.HashSet (Nat × Nat) := {}          -- (u, satNode) already transferred
-  clauseFired : Std.HashSet (Nat × Nat) := {}          -- (u, clauseId) already fired
+  /-- The states of the chain universals that reach a node (`ChainAuto`). They are for blocking and
+  delegation only: propagation adds the edges of a chain itself. -/
+  chainAt : Array (Std.HashSet Nat) := #[{}]
+  /-- The blocking of the nodes before `scanFrom`, the first node changed since the last scan. -/
+  scan : BlockScan := {}
+  scanFrom : Nat := 0
+  transferred : Array (Std.HashSet Nat) := #[{}]       -- u ↦ satNodes already transferred
+  clauseFired : Array (Std.HashSet Nat) := #[{}]       -- u ↦ clauseIds already fired
   labelQ : Array (Nat × Nat) := #[]
   labelQHead : Nat := 0
   edgeQ : Array (Nat × Nat × Nat) := #[]
   edgeQHead : Nat := 0
+  /-- Nodes with new data labels, whose data ranges are to be solved when propagation is done. -/
+  dataDirty : Std.HashSet Nat := {}
+  /-- The data antecedents that the last solution of a node leaves to be decided. -/
+  dataOpen : Std.HashMap Nat (Array Nat) := {}
   steps : Array (HStep × DepSet) := #[]
+  /-- The labels, edges and chain matches that the last propagation went through. -/
+  work : Nat := 0
   nextChoice : Nat := 0
   deriving Inhabited
 
@@ -252,13 +341,16 @@ partial def find (s : HState) (u : Nat) : Nat :=
   (s.labels.getD u {}).contains k
 
 @[inline] def labelDep (s : HState) (u k : Nat) : DepSet :=
-  s.labelDeps.getD (u, k) DepSet.empty
+  (s.labelDeps.getD u {}).getD k DepSet.empty
+
+@[inline] def nodeDep (s : HState) (u : Nat) : DepSet :=
+  s.nodeDeps.getD u DepSet.empty
 
 @[inline] def edgeDep (s : HState) (ρ u w : Nat) : DepSet :=
-  s.edgeDeps.getD (ρ, u, w) DepSet.empty
+  (s.edgeDeps.getD u {}).getD (ρ, w) DepSet.empty
 
 @[inline] def hasEdge (s : HState) (ρ u w : Nat) : Bool :=
-  s.edgeSet.contains (ρ, u, w)
+  (s.edgeDeps.getD u {}).contains (ρ, w)
 
 @[inline] def isUnequal (s : HState) (u w : Nat) : Bool :=
   let ru := s.find u
@@ -278,17 +370,24 @@ partial def find (s : HState) (u : Nat) : Nat :=
 def pushStep (s : HState) (step : HStep) (dep : DepSet := DepSet.empty) : HState :=
   { s with steps := s.steps.push (step, dep) }
 
-def addFreshNode (s : HState) (par : Nat) (inRole : Nat) (root : Bool := false) : HState × Nat :=
+def addFreshNode (s : HState) (par : Nat) (inRole : Nat) (dep : DepSet) (root : Bool := false) : HState × Nat :=
   let u := s.rep.size
   let d := if root then 0 else s.depth.getD par 0 + 1
   ({ s with
       rep := s.rep.push u
       parent := s.parent.push (if root then none else some (par, inRole))
       depth := s.depth.push d
+      nodeDeps := s.nodeDeps.push dep
       isRoot := s.isRoot.push root
       isNomNode := s.isNomNode.push false
       labels := s.labels.push {}
       labelList := s.labelList.push #[]
+      labelDeps := s.labelDeps.push {}
+      edgeDeps := s.edgeDeps.push {}
+      expanded := s.expanded.push {}
+      transferred := s.transferred.push {}
+      clauseFired := s.clauseFired.push {}
+      chainAt := s.chainAt.push {}
       outEdges := s.outEdges.push #[]
       inEdges := s.inEdges.push #[] }, u)
 
@@ -300,20 +399,38 @@ def addLabel (s : HState) (u k : Nat) (dep : DepSet) : HState × Bool :=
     ({ s with
         labels := s.labels.modify u (·.insert k)
         labelList := s.labelList.modify u (·.push k)
-        labelDeps := s.labelDeps.insert (u, k) dep
+        labelDeps := s.labelDeps.modify u (·.insert k dep)
+        scanFrom := min s.scanFrom (match s.parent.getD u none with | some (up, _) => min u up | none => u)
         labelQ := s.labelQ.push (u, k) }, true)
+
+/-- Let chain universals `(node, state)` travel along the edges of the graph, as far as they are new. -/
+def spreadChains (s0 : HState) (chains : ChainAuto) (start : Array (Nat × Nat)) : HState := Id.run do
+  let mut s := s0
+  let mut work := start
+  while !work.isEmpty do
+    let (u0, x) := work.back!
+    work := work.pop
+    let u := s.find u0
+    if (s.chainAt.getD u {}).contains x then continue
+    s := { s with
+      chainAt := s.chainAt.modify u (·.insert x)
+      scanFrom := min s.scanFrom (match s.parent.getD u none with | some (up, _) => min u up | none => u) }
+    for (r, w) in s.outEdges.getD u #[] do
+      if let some y := chains.next x r then
+        work := work.push (w, y)
+  return s
 
 def addEdge (s : HState) (ρ u w : Nat) (dep : DepSet) : HState × Bool :=
   let u := s.find u
   let w := s.find w
   if u ≥ s.rep.size || w ≥ s.rep.size then (s, false)
-  else if s.edgeSet.contains (ρ, u, w) then (s, false)
+  else if s.hasEdge ρ u w then (s, false)
   else
     ({ s with
         outEdges := s.outEdges.modify u (·.push (ρ, w))
         inEdges := s.inEdges.modify w (·.push (ρ, u))
-        edgeSet := s.edgeSet.insert (ρ, u, w)
-        edgeDeps := s.edgeDeps.insert (ρ, u, w) dep
+        edgeDeps := s.edgeDeps.modify u (·.insert (ρ, w) dep)
+        scanFrom := min s.scanFrom (min u w)
         edgeQ := s.edgeQ.push (ρ, u, w) }, true)
 
 def addNeg (s : HState) (u w : Nat) (dep : DepSet := DepSet.empty) : HState :=
@@ -328,22 +445,26 @@ def setNomCanonical (s : HState) (j u : Nat) : HState :=
     isNomNode := if u < s.isNomNode.size then s.isNomNode.set! u true else s.isNomNode }
 
 def markExpanded (s : HState) (u j : Nat) : HState × Bool :=
-  if s.expanded.contains (u, j) then (s, false)
-  else ({ s with expanded := s.expanded.insert (u, j) }, true)
+  if (s.expanded.getD u {}).contains j then (s, false)
+  else ({ s with expanded := s.expanded.modify u (·.insert j) }, true)
+
+/-- Counts what a delegation from `u` depends on besides its labels. It only grows. -/
+@[inline] def linksAt (s : HState) (u : Nat) : Nat :=
+  (s.outEdges.getD u #[]).size + (s.chainAt.getD u {}).size
 
 def setDelegated (s : HState) (u j ρ f v : Nat) : HState :=
-  { s with delegated := s.delegated.insert (u, j) (ρ, f, v, (s.labelList.getD u #[]).size, (s.outEdges.getD u #[]).size) }
+  { s with delegated := s.delegated.insert (u, j) (ρ, f, v, (s.labelList.getD u #[]).size, s.linksAt u) }
 
 def clearDelegated (s : HState) (u j : Nat) : HState :=
   { s with delegated := s.delegated.erase (u, j) }
 
 def markTransferred (s : HState) (u j : Nat) : HState × Bool :=
-  if s.transferred.contains (u, j) then (s, false)
-  else ({ s with transferred := s.transferred.insert (u, j) }, true)
+  if (s.transferred.getD u {}).contains j then (s, false)
+  else ({ s with transferred := s.transferred.modify u (·.insert j) }, true)
 
 def markClauseFired (s : HState) (u clId : Nat) : HState × Bool :=
-  if s.clauseFired.contains (u, clId) then (s, false)
-  else ({ s with clauseFired := s.clauseFired.insert (u, clId) }, true)
+  if (s.clauseFired.getD u {}).contains clId then (s, false)
+  else ({ s with clauseFired := s.clauseFired.modify u (·.insert clId) }, true)
 
 /-- Merge `drop` into `keep` (exact match for `RBranch.mergeNodes keep drop`), copying labels
     and incident edges into `keep` with merged dependency sets. -/
@@ -351,7 +472,7 @@ def mergeInto (s : HState) (keep drop : Nat) (dep : DepSet) : HState := Id.run d
   let keep := s.find keep
   let drop := s.find drop
   if keep == drop then return s
-  let mut st := { s with rep := s.rep.set! drop keep }
+  let mut st := { s with rep := s.rep.set! drop keep, scanFrom := min s.scanFrom (min drop keep) }
   -- Copy labels from `drop` to `keep`.
   for k in st.labelList.getD drop #[] do
     let d := DepSet.union dep (st.labelDep drop k)
@@ -400,28 +521,14 @@ def mergeNodes (s : HState) (a b : Nat) (dep : DepSet) : HState × Nat × Nat :=
 
 /-! ### 4. Anywhere Blocking -/
 
-/-- Precomputed per-blocker obligation summary so `computeBlocking` never rescans
-    `b`'s full `labelList × outEdges` for every candidate node `u`. -/
-private structure BlockerInfo where
-  node : Nat
-  lset : Std.HashSet Nat
-  lsize : Nat
-  alls : Array (Nat × Nat)           -- `(ρ', g')` from `allInfo` on `b`
-  tightMaxs : Array (Nat × Nat)      -- `(sRole, d)` from `maxInfo` on `b` where `b` is actually tight (or `cnt == 0`)
-  allMaxRoles : Array Nat            -- all `sRole` from `maxInfo` on `b` (for self-loop guard only)
-  minGe2 : Array Nat                 -- `ρ` from `minInfo` with `cnt ≥ 2` on `b`
-  negSelfs : Array Nat               -- `r` from `negSelfInfo` on `b`
-  predExs : Array (Nat × Nat)        -- `(ρ, f)` existentials on `b` lacking a forward witness
-
-/-- Compute HermiT-style directly-unblocked core/anywhere blocking for all active nodes in
-    ascending ID order:
+/-- Decide whether `u` is blocked, given the blocking of the nodes before it: HermiT-style
+    directly-unblocked core/anywhere blocking.
     - Subset condition `L(u) ⊆ L(b)` against an earlier directly-unblocked non-nominal node `b < u`.
+    - The chain universals that reach `u` reach `b`, and those that `b` sends back have reached the parent.
     - Forward `existTriggersByRole` safety on incoming edges.
     - Inverse `all`, tight-only `maxTightParent`, and `PredSome` safety when `hasInverses`. -/
-def computeBlocking (s : HState) (cb : ClauseBase) (act : Array Nat) (hasInverses : Bool) :
-    Std.HashMap Nat Nat := Id.run do
-  let mut blockerOf : Std.HashMap Nat Nat := {}
-  let mut unblocked : Array BlockerInfo := #[]
+def scanBlocking (s : HState) (cb : ClauseBase) (chains? : Option ChainAuto) (hasInverses : Bool)
+    (scan : BlockScan) (u : Nat) : BlockScan := Id.run do
   let mkBlockerInfo := fun (b : Nat) (blk : Std.HashMap Nat Nat) =>
     let bSet := s.labels.getD b {}
     let bList := s.labelList.getD b #[]
@@ -488,82 +595,94 @@ def computeBlocking (s : HState) (cb : ClauseBase) (act : Array Nat) (hasInverse
               let hasFwdWit := (fwdRoleTargets.getD ρ #[]).any fun rw => s.hasLabel rw f
               if !hasFwdWit then
                 predExs := predExs.push (ρ, f)
-      return ({ node := b, lset := bSet, lsize := bSet.size, alls, tightMaxs, allMaxRoles, minGe2, negSelfs, predExs } : BlockerInfo)
-  for u in act do
-    if s.isRoot.getD u false || s.isNomNode.getD u false then
-      if !(s.isNomNode.getD u false) then
-        unblocked := unblocked.push (mkBlockerInfo u blockerOf)
-      continue
-    let uLabels := s.labelList.getD u #[]
-    let uSz := uLabels.size
-    let probe := if uSz > 0 then uLabels[uSz - 1]! else 0
-    let mut found : Option Nat := none
-    for bi in unblocked do
-      if uSz ≤ bi.lsize && (uSz == 0 || bi.lset.contains probe) && uLabels.all (fun k => bi.lset.contains k) then
-        let b := bi.node
-        let bSet := bi.lset
-        -- Check `checkLocalModel`'s exact edge-target & incoming-edge obligations across
-        -- `parent(u)` AND any non-child incoming edges into `u` (e.g. from merges).
-        let checkIn := fun (up uRole : Nat) =>
-          let rup := s.find up
-          if rup == u then true
+      return ({ node := b, lset := bSet, lsize := bSet.size, alls, tightMaxs, allMaxRoles, minGe2, negSelfs, predExs, chainStates := (s.chainAt.getD b {}).toArray } : BlockerInfo)
+  let { blockerOf, unblocked } := scan
+  if s.isNomNode.getD u false then return scan
+  if s.isRoot.getD u false then
+    return { blockerOf, unblocked := unblocked.push (mkBlockerInfo u blockerOf) }
+  let uLabels := s.labelList.getD u #[]
+  let uSz := uLabels.size
+  let probe := if uSz > 0 then uLabels[uSz - 1]! else 0
+  let mut found : Option Nat := none
+  for bi in unblocked do
+    if uSz ≤ bi.lsize && (uSz == 0 || bi.lset.contains probe) && uLabels.all (fun k => bi.lset.contains k) then
+      let b := bi.node
+      let bSet := bi.lset
+      -- Check `checkLocalModel`'s exact edge-target & incoming-edge obligations across
+      -- `parent(u)` AND any non-child incoming edges into `u` (e.g. from merges).
+      -- What the chain universals on `b` send back over the edge must have reached `up`.
+      let chainsKept := fun (up uRole : Nat) => match chains? with
+        | none => true
+        | some chains => bi.chainStates.all fun x =>
+          match chains.next x (cb.inverseRole.getD uRole uRole) with
+          | some y => (s.chainAt.getD up {}).contains y
+          | none => true
+      let checkIn := fun (up uRole : Nat) =>
+        let rup := s.find up
+        if rup == u then true
+        else
+          let upSet := s.labels.getD rup {}
+          let fwdOk := (cb.superRoles.getD uRole #[]).all fun r =>
+            (cb.existTriggersByRole.getD r #[]).all fun (fId, exId, _) =>
+              !bSet.contains fId || upSet.contains exId
+          if !fwdOk then false
           else
-            let upSet := s.labels.getD rup {}
-            let fwdOk := (cb.superRoles.getD uRole #[]).all fun r =>
-              (cb.existTriggersByRole.getD r #[]).all fun (fId, exId, _) =>
-                !bSet.contains fId || upSet.contains exId
-            if !fwdOk then false
-            else
-              -- Self-loop blocking (`b == rup`) turns `uRole(b, u)` into a self-loop `uRole`
-              -- (and its inverse `inv(uRole)`) on `b`.
-              let selfLoopOk :=
-                if b != rup then true
-                else
-                  let uSups := cb.superRoles.getD uRole #[]
-                  let invR0 := cb.inverseRole.getD uRole uRole
-                  let invSups0 := cb.superRoles.getD invR0 #[]
-                  let charOk :=
-                    uSups.all (fun r =>
-                      (cb.irreflexive.getD r none).isNone &&
-                      (cb.asymmetric.getD r none).isNone &&
-                      (cb.disjointRoles.getD r #[]).all (fun (o, _) => !uSups.contains o && !invSups0.contains o)) &&
-                    invSups0.all (fun r =>
-                      (cb.irreflexive.getD r none).isNone &&
-                      (cb.asymmetric.getD r none).isNone)
-                  charOk &&
-                  bi.negSelfs.all (fun r => !uSups.contains r && !invSups0.contains r) &&
-                  bi.allMaxRoles.all (fun sRole => !uSups.contains sRole && !invSups0.contains sRole) &&
-                  bi.minGe2.all (fun ρ => !uSups.contains ρ && !invSups0.contains ρ) &&
-                  bi.alls.all (fun (ρ', g') => (!uSups.contains ρ' && !invSups0.contains ρ') || bSet.contains g')
-              if !selfLoopOk then false
-              else if !hasInverses then true
+            -- Self-loop blocking (`b == rup`) turns `uRole(b, u)` into a self-loop `uRole`
+            -- (and its inverse `inv(uRole)`) on `b`.
+            let selfLoopOk :=
+              if b != rup then true
               else
-                let invR := cb.inverseRole.getD uRole uRole
-                let invSups := cb.superRoles.getD invR #[]
-                bi.alls.all (fun (ρ', g') => !invSups.contains ρ' || upSet.contains g') &&
-                bi.tightMaxs.all (fun (sRole, d) =>
-                  !invSups.contains sRole ||
-                  (!upSet.contains d && match cb.dualOf.getD d none with
-                    | some nd => upSet.contains nd | none => false)) &&
-                bi.predExs.all (fun (ρ, f) => invSups.contains ρ && upSet.contains f)
-        let safe := match s.parent.getD u none with
-          | none => !hasInverses
-          | some (up, uRole) =>
-            checkIn up uRole &&
-            (s.inEdges.getD u #[]).all fun (er, src0) =>
-              let rsrc := s.find src0
-              -- Skip synthetic inverse back-edges from children of `u` (those won't be emitted in `LocalGraph`).
-              let isChildBack := match s.parent.getD rsrc none with
-                | some (cp, _) => s.find cp == u
-                | none => false
-              isChildBack || checkIn rsrc er
-        if safe then
-          found := some b
-          break
-    match found with
-    | some b => blockerOf := blockerOf.insert u b
-    | none => unblocked := unblocked.push (mkBlockerInfo u blockerOf)
-  return blockerOf
+                let uSups := cb.superRoles.getD uRole #[]
+                let invR0 := cb.inverseRole.getD uRole uRole
+                let invSups0 := cb.superRoles.getD invR0 #[]
+                let charOk :=
+                  uSups.all (fun r =>
+                    (cb.irreflexive.getD r none).isNone &&
+                    (cb.asymmetric.getD r none).isNone &&
+                    (cb.disjointRoles.getD r #[]).all (fun (o, _) => !uSups.contains o && !invSups0.contains o)) &&
+                  invSups0.all (fun r =>
+                    (cb.irreflexive.getD r none).isNone &&
+                    (cb.asymmetric.getD r none).isNone)
+                charOk &&
+                bi.negSelfs.all (fun r => !uSups.contains r && !invSups0.contains r) &&
+                bi.allMaxRoles.all (fun sRole => !uSups.contains sRole && !invSups0.contains sRole) &&
+                bi.minGe2.all (fun ρ => !uSups.contains ρ && !invSups0.contains ρ) &&
+                bi.alls.all (fun (ρ', g') => (!uSups.contains ρ' && !invSups0.contains ρ') || bSet.contains g')
+            if !selfLoopOk then false
+            else if !chainsKept rup uRole then false
+            else if !hasInverses then true
+            else
+              let invR := cb.inverseRole.getD uRole uRole
+              let invSups := cb.superRoles.getD invR #[]
+              bi.alls.all (fun (ρ', g') => !invSups.contains ρ' || upSet.contains g') &&
+              bi.tightMaxs.all (fun (sRole, d) =>
+                !invSups.contains sRole ||
+                (!upSet.contains d && match cb.dualOf.getD d none with
+                  | some nd => upSet.contains nd | none => false)) &&
+              bi.predExs.all (fun (ρ, f) => invSups.contains ρ && upSet.contains f)
+      let safe := (s.chainAt.getD u {}).all (s.chainAt.getD b {}).contains && match s.parent.getD u none with
+        | none => !hasInverses
+        | some (up, uRole) =>
+          checkIn up uRole &&
+          (s.inEdges.getD u #[]).all fun (er, src0) =>
+            let rsrc := s.find src0
+            -- Skip synthetic inverse back-edges from children of `u` (those won't be emitted in `LocalGraph`).
+            let isChildBack := match s.parent.getD rsrc none with
+              | some (cp, _) => s.find cp == u
+              | none => false
+            isChildBack || checkIn rsrc er
+      if safe then
+        found := some b
+        break
+  match found with
+  | some b => return { blockerOf := blockerOf.insert u b, unblocked }
+  | none => return { blockerOf, unblocked := unblocked.push (mkBlockerInfo u blockerOf) }
+
+/-- The blocked nodes among `act` with their blockers. -/
+def computeBlocking (s : HState) (cb : ClauseBase) (chains? : Option ChainAuto) (act : Array Nat)
+    (hasInverses : Bool) :
+    Std.HashMap Nat Nat :=
+  (act.foldl (init := {}) (s.scanBlocking cb chains? hasInverses)).blockerOf
 
 /-- Collect all distinct active node representatives. -/
 def activeNodes (s : HState) : Array Nat := Id.run do

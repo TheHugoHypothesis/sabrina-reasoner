@@ -111,6 +111,11 @@ def SharedState.canMergeGroups (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : S
   mergesBreakMinLevel c sctx (s.labels.getD · {}) s.hasNom s.labelList[u]! (s.out[u]!) sRole d g1 g2 sameTarget == 0 &&
     rolesMergeable sctx (s.out[u]!) g1 g2
 
+/-- Whether `t` meets the fillers of group `g` of `u`. -/
+def SharedState.fits (sctx : CoupledSearchCtx) (s : SharedState) (u g : Nat) (t : LocalTarget) : Bool :=
+  let lab := s.targetLabels sctx t
+  (s.out[u]!).all fun e => e.group != g || lab.contains e.filler
+
 /-- A pair of groups of `u` where the target of one can stand for both, with that target. -/
 def SharedState.absorbingPair? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (u sRole d : Nat)
     (groups : Array (Nat × LocalTarget)) :
@@ -119,10 +124,7 @@ def SharedState.absorbingPair? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : S
   firstPair? groups fun g1 t1 g2 t2 =>
     if t1 == t2 || !s.canMergeGroups c sctx u sRole d g1 g2 false then none
     else
-      let fits := fun (g : Nat) (t : LocalTarget) =>
-        let lab := s.targetLabels sctx t
-        edges.all fun e => e.group != g || lab.contains e.filler
-      let choice? := if fits g1 t2 then some (g1, t2) else if fits g2 t1 then some (g2, t1) else none
+      let choice? := if s.fits sctx u g1 t2 then some (g1, t2) else if s.fits sctx u g2 t1 then some (g2, t1) else none
       match choice? with
       | none => none
       | some (gAbs, tKeep) =>
@@ -144,12 +146,13 @@ def unionLabel? (c : CoreTBox p) (sctx : CoupledSearchCtx) (ll1 ll2 : Array Nat)
   return some (lab.toArray.qsort (· < ·))
 
 /-- A pair of groups of `u` whose targets have compatible labels, with the united label, and the node
-that already carries it. -/
+that already carries it. With `fitting`, one target must meet the fillers of the other group: uniting others
+makes one node of two different witnesses, with the obligations of both. -/
 def SharedState.unitablePair? (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s : SharedState)
-    (u sRole d : Nat) (groups : Array (Nat × LocalTarget)) :
+    (u sRole d : Nat) (groups : Array (Nat × LocalTarget)) (fitting : Bool) :
     Option (Nat × LocalTarget × Nat × LocalTarget × Array Nat × Option Nat) :=
   firstPair? groups fun g1 t1 g2 t2 =>
-    if t1 == t2 || !s.canMergeGroups c sctx u sRole d g1 g2 false then none
+    if t1 == t2 || (fitting && !s.fits sctx u g1 t2 && !s.fits sctx u g2 t1) || !s.canMergeGroups c sctx u sRole d g1 g2 false then none
     else match unionLabel? c sctx (s.targetList sctx t1) (s.targetList sctx t2) with
       | none => none
       | some seeds => match s.seedToNode[(0, seeds)]? with
@@ -177,7 +180,8 @@ def SharedState.mergeGroupsOnto (s0 : SharedState) (u g1 : Nat) (t1 : LocalTarge
   return s.touchEdges
 
 /-- Merge one pair of the groups of `u` that count towards `≤ n sRole.d`: a pair with the same target,
-else one where a target can stand for both, else onto a node with both labels. The flag tells whether
+else one where a target can stand for both, else onto a node with both labels, if possible of a pair where one
+target meets the fillers of both. The flag tells whether
 there was such a pair. -/
 def SharedState.mergeOnePair (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : SharedState)
     (u sRole d : Nat) : SharedState × Bool := Id.run do
@@ -191,7 +195,9 @@ def SharedState.mergeOnePair (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : Sha
     return ({ s with out := s.out.set! u es }.touchEdges, true)
   if let some (g1, t1, g2, t2, t) := s.absorbingPair? c sctx u sRole d groups then
     return (s.mergeGroupsOnto u g1 t1 g2 t2 t, true)
-  let some (g1, t1, g2, t2, seeds, w?) := s.unitablePair? c sctx g u sRole d groups | return (s, false)
+  let some (g1, t1, g2, t2, seeds, w?) := s.unitablePair? c sctx g u sRole d groups true
+      <|> s.unitablePair? c sctx g u sRole d groups false
+    | return (s, false)
   let w := w?.getD s.rep.size
   if w?.isNone then
     let rep := match t1 with

@@ -42,23 +42,17 @@ inductive HypOutcome where
 
 /-- Try deciding `premises` via `E-HYP`, verifying any open model against
     `(stSat, critSat, ctxSat)` (`checkLocalModel`) and any refutation against `stOrig`
-    (`checkIntRefuteRoot`). -/
+    (`checkIntRefuteRoot`). The search stops after `work` (`HypParams.maxWork`). -/
 def HypFallback.trySatOrRefuteDetailed (hf : HypFallback) (c : CoreTBox p) (ix : CoreTBox.Index)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx) (stOrig : State)
-    (premises : Array Nat) (params? : Option HypParams := none)
+    (premises : Array Nat) (work : Nat)
     (satCands? : Option (Nat → Array Nat) := none) :
     HypOutcome :=
   -- Use `stOrig` for saturation transfer / clash checks so any emitted `IntRefute` is valid
   -- against `stOrig`, while `extractLocalGraph` aligns `nomOverrides` with `(stSat, critSat, ctxSat)`.
   let p0 := premises.getD 0 0
   let cb := hf.cb.get
-  let params : HypParams := match params? with
-    | some ps => ps
-    | none =>
-      if cb.hasDisjNodes || cb.hasDisjClauses then
-        { maxNodes := 256, maxVisits := 6000 }
-      else
-        { maxNodes := 512, maxVisits := 6000 }
+  let params : HypParams := { maxWork := work }
   match runHyp cb stOrig premises params (some (stSat, critSat, ctxSat)) satCands? with
   | .openGraph g =>
     if checkLocalModel c ix stSat critSat ctxSat g then
@@ -76,7 +70,8 @@ def HypFallback.trySatOrRefuteDetailed (hf : HypFallback) (c : CoreTBox p) (ix :
         Observability.emit "coupled.hyp" (fun _ => [("res", .str "sat_rej"), ("p0", .nat p0), ("nodes", .nat g.rep.size)]) fun _ => .satRej
     else
       Observability.emit "coupled.hyp" (fun _ => [("res", .str "sat_rej"), ("p0", .nat p0), ("nodes", .nat g.rep.size)]) fun _ => .satRej
-  | .closed pf _ _ =>
+  | .closed hpf _ =>
+    let pf := hpf.toIntRefute (.ofList [(0, 0)]) 1
     if checkIntRefuteRoot c ix stOrig premises pf then
       Observability.emit "coupled.hyp" (fun _ => [("res", .str "unsat"), ("p0", .nat p0)]) fun _ => .unsat pf
     else
