@@ -156,6 +156,31 @@ theorem foldl_addAxiom_covers : ∀ (o : Ontology) (u : UsedProperties),
 
 end UsedProperties
 
+theorem mem_keepInOrder {x : Axiom} : ∀ (o kept acc : Ontology),
+    x ∈ keepInOrder o kept acc ↔ x ∈ acc ∨ x ∈ o.filter (!isPropertyAxiom ·) ++ kept
+  | [], kept, acc => by simp [keepInOrder, List.reverseAux_eq]
+  | a :: o, kept, acc => by
+    unfold keepInOrder
+    split
+    · rename_i ha
+      split
+      · rename_i k kept'
+        split
+        · rename_i hk
+          subst hk
+          rw [mem_keepInOrder o kept' (a :: acc)]
+          simp only [List.filter_cons, ha, Bool.not_true, Bool.false_eq_true, ite_false, List.mem_cons,
+            List.mem_append]
+          grind
+        · rw [mem_keepInOrder o (k :: kept') acc]
+          simp [ha]
+      · rw [mem_keepInOrder o [] acc]
+        simp [ha]
+    · rename_i ha
+      rw [mem_keepInOrder o kept (a :: acc)]
+      simp only [List.filter_cons, ha, Bool.not_false, ite_true, List.mem_cons, List.mem_append]
+      grind
+
 /-- What is kept is a ⊥-local module, for any classes. -/
 theorem dropUnusedPropertyAxioms_valid (o : Ontology) (classes : List IRI) :
     ∃ σ, ValidBotModule o { cls := classes } (dropUnusedPropertyAxioms o) σ := by
@@ -184,14 +209,16 @@ theorem dropUnusedPropertyAxioms_valid (o : Ontology) (classes : List IRI) :
       hv.seedSub.2.1 r (by rw [← hseed]; exact List.contains_iff_mem.mpr (Std.HashSet.mem_toList.mpr hr))
     have hdata : ∀ p ∈ used.data, τ.hasData p = true := fun p hp =>
       hv.seedSub.2.2 p (by rw [← hseed]; exact List.contains_iff_mem.mpr (Std.HashSet.mem_toList.mpr hp))
+    have hmem : ∀ {x : Axiom}, x ∈ keepInOrder o M [] ↔ x ∈ rest ++ M := fun {x} => by
+      rw [mem_keepInOrder, hrest]; simp
     refine ⟨⟨classes ++ (rest.flatMap (fun a => (axiomSig a).cls) ++ τ.cls), τ.obj, τ.data⟩,
       fun a ha => ?_, ⟨fun c h => ?_, nofun, nofun⟩, fun a ha => ?_, fun a ha hn => ?_⟩
-    · rcases List.mem_append.mp ha with ha | ha
+    · rcases List.mem_append.mp (hmem.mp ha) with ha | ha
       · rw [← hrest] at ha; exact (List.mem_filter.mp ha).1
       · have := hv.subset a ha
         rw [← hprops] at this; exact (List.mem_filter.mp this).1
     · exact List.contains_iff_mem.mpr (List.mem_append_left _ (List.contains_iff_mem.mp h))
-    · rcases List.mem_append.mp ha with ha | ha
+    · rcases List.mem_append.mp (hmem.mp ha) with ha | ha
       · refine ⟨fun x h => ?_, fun x h => ?_, fun x h => ?_⟩
         · exact List.contains_iff_mem.mpr (List.mem_append_right _ (List.mem_append_left _
             (List.mem_flatMap.mpr ⟨a, ha, List.contains_iff_mem.mp h⟩)))
@@ -200,7 +227,8 @@ theorem dropUnusedPropertyAxioms_valid (o : Ontology) (classes : List IRI) :
       · have hs := hv.modSig a ha
         exact ⟨fun x h => List.contains_iff_mem.mpr (List.mem_append_right _ (List.mem_append_right _
           (List.contains_iff_mem.mp (hs.1 x h)))), hs.2.1, hs.2.2⟩
-    · have hp : a ∈ props := by
+    · replace hn := fun h => hn (hmem.mpr h)
+      have hp : a ∈ props := by
         rw [← hprops]
         refine List.mem_filter.mpr ⟨ha, ?_⟩
         cases h : isPropertyAxiom a

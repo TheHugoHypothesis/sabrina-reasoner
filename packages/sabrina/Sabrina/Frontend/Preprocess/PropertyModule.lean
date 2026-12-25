@@ -62,6 +62,17 @@ def addAxiom (u : UsedProperties) : Axiom → UsedProperties
 
 end UsedProperties
 
+/-- `o` without the property axioms that are not in `kept`, which lists them in the order of `o`. The order of the
+axioms decides the order of the search, so it must not change (`ore_ont_9540` takes twice as long otherwise). -/
+def keepInOrder : Ontology → Ontology → Ontology → Ontology
+  | [], kept, acc => acc.reverseAux kept
+  | a :: o, kept, acc =>
+    if isPropertyAxiom a then
+      match kept with
+      | k :: kept' => if a = k then keepInOrder o kept' (a :: acc) else keepInOrder o (k :: kept') acc
+      | [] => keepInOrder o [] acc
+    else keepInOrder o kept (a :: acc)
+
 /-- Drop the property axioms that are local once the properties of the other axioms are fixed. -/
 def dropUnusedPropertyAxioms (o : Ontology) : Ontology :=
   let props := o.filter isPropertyAxiom
@@ -70,6 +81,6 @@ def dropUnusedPropertyAxioms (o : Ontology) : Ontology :=
   let used := rest.foldl UsedProperties.addAxiom {}
   let seed : Sig :=
     { cls := props.flatMap fun a => (axiomSig a).cls, obj := used.obj.toList, data := used.data.toList }
-  rest ++ (extractBotModuleFast props seed).1
+  keepInOrder o (extractBotModuleFast props seed).1 []
 
 end Sabrina.OWL2.ModuleExtraction
