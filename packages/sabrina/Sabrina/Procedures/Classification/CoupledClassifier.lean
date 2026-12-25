@@ -1243,6 +1243,14 @@ def par2IfSeq {α γ : Type} (seqFirst : Bool) (f : Unit → Bool) (g : Unit →
     let (ok, x) := par2 f g
     if ok then onTrue x else onFalse ()
 
+/-- `rest ()` if `check ()` holds, nothing otherwise. When `large`, both run at the same time: the check hardly ever
+    fails, and the answer waits for it. -/
+def overlapCheck {γ : Type} (large : Bool) (check : Unit → Bool) (rest : Unit → Option γ) : Option γ :=
+  if large then
+    let (ok, answer) := par2 check rest
+    if ok then answer else none
+  else if check () then rest () else none
+
 def combineCustomData (hWeak? hStrong? : Option ClassHierarchy) : Option SatSeedResult :=
   match hWeak? with
   | none => none
@@ -1287,9 +1295,9 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
                ("critical", .nat (r.2.1.critical.foldl (fun n b => if b then n + 1 else n) 0)),
                ("inconsistent", .bool r.2.2.1.inconsistent),
                ("log_steps", .nat r.2.2.2.size)])
-  let chk := Observability.timed "coupled.sat_check"
+  let replay := fun (_ : Unit) => Observability.timed "coupled.sat_check"
     (fun _ => SatCheck.checkSatLog core auto? log)
-  if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core chk abox then
+  if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core (replay ()) abox then
     some { pureHierarchy? := some {
       consistent := false
       classes := namedClasses
@@ -1298,9 +1306,11 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
       equivalences := []
       directParents := []
     } }
-  else if !(Observability.timed "coupled.sat_match" fun _ => SatCheck.checkSatStateMatches res.state chk) then
-    none
-  else if !(Observability.timed "coupled.certify_core" fun _ => certifyCoreProblem core) then
+  else overlapCheck (decide (log.size ≥ 200000))
+      (fun _ =>
+        let chk := replay ()
+        Observability.timed "coupled.sat_match" fun _ => SatCheck.checkSatStateMatches res.state chk) fun _ =>
+    if !(Observability.timed "coupled.certify_core" fun _ => certifyCoreProblem core) then
     none
   else
     let sig := buildSignatureSet namedClasses

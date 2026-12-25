@@ -110,6 +110,11 @@ private theorem par2IfSeq_eq {α γ : Type} (seqFirst : Bool) (f : Unit → Bool
   rw [par2_eq]
   cases seqFirst <;> rfl
 
+private theorem overlapCheck_eq {γ : Type} (large : Bool) (check : Unit → Bool) (rest : Unit → Option γ) :
+    overlapCheck large check rest = if !check () then none else rest () := by
+  unfold overlapCheck
+  cases large <;> cases h : check () <;> simp [par2_eq, h]
+
 private theorem par2CustomData_eq (seqFirst : Bool) (f g : Unit → Option ClassHierarchy) :
     par2CustomData seqFirst f g = combineCustomData (f ()) (g ()) := by
   unfold par2CustomData combineCustomData
@@ -1806,7 +1811,8 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
       (fun a b => ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x)
       namedClasses s := by
   unfold classifyCoupledProblem at hcls
-  simp -zeta only [Observability.timed_eq, Observability.emit_eq, Observability.leaveAllocated_eq, par2IfSeq_eq] at hcls
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq, Observability.leaveAllocated_eq, par2IfSeq_eq,
+    overlapCheck_eq] at hcls
   dsimp only at hcls
   have hmodels : (∃ i : Interpretation datatypeMap, p0.Models i) ↔
       ∃ i : Interpretation datatypeMap, (coupledNormalizeData p0).Models i :=
