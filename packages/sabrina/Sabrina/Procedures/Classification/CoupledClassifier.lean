@@ -1195,10 +1195,13 @@ def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Resu
   let ctx0 := ctxOrBuild core ix res ctx0?
   let sctx0 := Observability.timed "coupled.crit_abox.build_sctx"
     (fun _ => coupledSearchCtxP params core ix res.state res.critical ctx0) (fun _ => [])
+  -- The probe may do as much work as the saturation left labels: little next to the saturation itself, and
+  -- without it an inconsistent ontology with many individuals goes to the model search (`ore_ont_1123`).
   let probe := Observability.timed "coupled.crit_abox.refute_probe" (fun _ =>
+    let labels := res.state.labelList.foldl (fun n ll => n + ll.size) 0
     coupledTryABoxRefute core ix res abox
       { params with aboxRefuteTries := min 1 params.aboxRefuteTries,
-                    aboxRefuteBudget := params.aboxRefuteBudget / 2 } sctx0 true)
+                    aboxRefuteBudget := max (params.aboxRefuteBudget / 2) labels } sctx0 true)
     (fun r => [("refuted", .bool r.isSome)])
   match probe.bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf) with
   | some h => some h
