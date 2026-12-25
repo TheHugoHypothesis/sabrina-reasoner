@@ -401,21 +401,18 @@ private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUns
                 stuck := match ref with | .stuck => true | _ => false
                 rejected := match hyp with | .satRej => true | _ => false }
 
-/-- How many turns the classes get on the base models at hand before other base models are tried. A new base
-model costs about as much work as the saturated state has labels, so cheaper turns go first. -/
-def shortTurnCount (params : CoupledParams) (st : State) : Nat := Id.run do
+/-- The turns before other base models are tried. A new base model costs about as much work as the saturated state
+has labels, so the turns that are cheaper than that go first, and three in any case. -/
+def shortTurns (params : CoupledParams) (st : State) : List Nat :=
   let labels := st.labelList.foldl (fun n ll => n + ll.size) 0
-  let mut n := 3
-  while params.unsatBudget * 4 ^ (n - 1) < labels && n < 6 do n := n + 1
-  return n
+  List.range (if params.unsatBudget * 4 ^ 3 ≥ labels then 3 else if params.unsatBudget * 4 ^ 4 ≥ labels then 4 else 5)
 
-/-- The turns before other base models are tried. -/
-def shortTurns (params : CoupledParams) (st : State) : List Nat := List.range (shortTurnCount params st)
-
-/-- The turns for what no base model could settle in the short ones. -/
+/-- The turns for what no base model could settle in the short ones: three, and the one that a large state
+(`ore_ont_16420`) puts off until other base models had their short turns. -/
 def longTurns (params : CoupledParams) (st : State) : List Nat :=
-  let n := shortTurnCount params st
-  [n, n + 1, n + 2]
+  let labels := st.labelList.foldl (fun n ll => n + ll.size) 0
+  let n := (shortTurns params st).length
+  if params.unsatBudget * 4 ^ (n - 1) < labels then [n, n + 1, n + 2, n + 3] else [n, n + 1, n + 2]
 
 /-- A model of `premises` if one is found cheaply, for searches that only save later ones. -/
 private def proposeModel (c : CoreTBox p) (params : CoupledParams) (sctx : CoupledSearchCtx)
