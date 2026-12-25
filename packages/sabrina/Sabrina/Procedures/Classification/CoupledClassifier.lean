@@ -388,7 +388,7 @@ private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUns
       match sat with
       | .sat g => .model g
       | _ =>
-        match (if done.stuck then .stuck else refuteCoupled c sctxUnsat premises work) with
+        match (if done.stuck then .stuck else refuteCoupled c sctxUnsat premises work turn) with
         | .refuted pf => .refuted pf
         | ref =>
           match (if done.rejected then .satRej else match hyp? with
