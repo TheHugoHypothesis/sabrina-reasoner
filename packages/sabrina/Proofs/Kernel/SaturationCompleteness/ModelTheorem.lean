@@ -151,6 +151,23 @@ private theorem isUnsupportedAntecedent_sub {t : Table} (hwf : t.WF) :
       rw [Array.getElem?_eq_getElem ha, hget] at hunsup
       exact ih hk (Nat.lt_trans hfa ha) (by omega) hunsup
 
+theorem PosSubterm.le {t : Table} (hwf : t.WF) {a k : Nat} (h : PosSubterm t a k) : k ≤ a := by
+  have hchild : ∀ {a : Nat} {nd : Interned.Node}, t.nodes.getD a .top = nd → nd ≠ .top →
+      ∃ hlt : a < t.nodes.size, t.nodes[a] = nd := by
+    intro a nd hnd hne
+    by_cases hlt : a < t.nodes.size
+    · exact ⟨hlt, by simpa [Array.getD_eq_getD_getElem?, hlt] using hnd⟩
+    · simp [hlt] at hnd; exact absurd hnd.symm hne
+  have hok : ∀ {a : Nat} (hlt : a < t.nodes.size), t.NodeOK a := fun hlt => hwf.nodes _ hlt
+  induction h with
+  | refl => exact Nat.le_refl _
+  | conjL hnd _ ih | disjL hnd _ ih | conjR hnd _ ih | disjR hnd _ ih | someF hnd _ ih | min1F hnd _ ih =>
+    obtain ⟨hlt, heq⟩ := hchild hnd (by simp)
+    have h := hok hlt
+    unfold Table.NodeOK at h
+    rw [Array.getElem?_eq_getElem hlt, Array.getElem?_eq_getElem (hwf.size ▸ hlt), heq] at h
+    exact Nat.le_trans ih (Nat.le_of_lt (by first | exact h.1 | exact h.2.1))
+
 theorem PosSubterm.trans {t : Table} {a b k : Nat}
     (h1 : PosSubterm t a b) (h2 : PosSubterm t b k) : PosSubterm t a k := by
   induction h1 with
@@ -213,7 +230,7 @@ theorem selfCharAffected_of {c : CoreTBox p} {aff : Nat → Bool} {r : Sabrina.A
       rw [hck]; simp [hlk, haff]
 
 /-- Positive TBox antecedent closure: if a positive TBox antecedent subterm `k` holds at `x`
-    in `unravelInterp`, then `k` is recorded in `st.labels[objProj x]`. -/
+    in `unravelInterp`, then `st.labels[objProj x]` covers `k`. -/
 theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     (hcl : SatClosed c st crit) (hcore : CoreProblem c) (hv₀ : ActiveNode st crit v₀) :
     ∀ k, k < c.table.concepts.size →
@@ -221,13 +238,16 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
       (∃ e ∈ c.tbox.toList, PosSubterm c.table e.1 k) →
       ∀ x : UnravelObj c st crit v₀ hcl,
         holds (unravelInterp c st crit v₀ hcl hv₀) x (c.concept k) →
-        k ∈ st.labels.getD (objProj x) {} := by
+        Covers c (st.labels.getD (objProj x) {}) k := by
   intro k
   induction k using Nat.strongRecOn with
   | ind k ih =>
     intro hklt hunsupK hpos x hholds
     have hkN : k < c.table.nodes.size := c.wf.size ▸ hklt
     obtain ⟨etb, hetbMem, hetbPos⟩ := hpos
+    have hpart : ∀ {j : Nat}, j < k → PosSubterm c.table etb.1 j →
+        Covers c (st.labels.getD (objProj x) {}) j → j ∈ st.labels.getD (objProj x) {} := fun hlt hsub h =>
+      h.mem hetbMem hsub (Nat.ne_of_gt (Nat.lt_of_lt_of_le hlt (hetbPos.le c.wf)))
     have hok := c.wf.nodes k hkN
     unfold Table.NodeOK at hok
     rw [Array.getElem?_eq_getElem hkN, Array.getElem?_eq_getElem hklt] at hok
@@ -239,6 +259,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
     rw [Array.getElem?_eq_getElem hkN] at hunsupK
     cases hnk : c.table.nodes[k] with
     | top =>
+      refine .inl ?_
       rw [hnk] at hok
       have hlk : c.table.lookup .top = some k := by
         have hlc := hcore.canon.lookupComplete k hklt
@@ -249,6 +270,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
       rw [hckGet, hok] at hholds
       exact False.elim hholds
     | lit a pos =>
+      refine .inl ?_
       rw [hnk] at hok hunsupK
       cases pos with
       | false => simp at hunsupK
@@ -266,6 +288,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
         have heq : j' = k := hcore.canon.concept_inj hj'lt hklt (hcj'.trans hck.symm)
         exact heq ▸ hj'
     | conj l r =>
+      refine .inl ?_
       rw [hnk] at hok hndGet hunsupK
       obtain ⟨hunsL, hunsR⟩ := Bool.or_eq_false_iff.mp hunsupK
       obtain ⟨hlk, hrk, cl, cr, hclGet, hcrGet, hckEq⟩ := hok
@@ -276,14 +299,15 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
       have hck : c.concept k = .conj (c.concept l) (c.concept r) := by
         rw [hckGet, hckEq, c.concept_eq_of_getElem? hclGet, c.concept_eq_of_getElem? hcrGet]
       rw [hck] at hholds
-      have hlMem := ih l hlk hllt
+      have hlMem := hpart hlk (hetbPos.trans (.conjL hndGet (.refl l))) (ih l hlk hllt
         (isUnsupportedAntecedent_sub c.wf hlN hlN (by omega) (.refl l) hunsL)
-        ⟨etb, hetbMem, hetbPos.trans (.conjL hndGet (.refl l))⟩ x hholds.1
-      have hrMem := ih r hrk hrlt
+        ⟨etb, hetbMem, hetbPos.trans (.conjL hndGet (.refl l))⟩ x hholds.1)
+      have hrMem := hpart hrk (hetbPos.trans (.conjR hndGet (.refl r))) (ih r hrk hrlt
         (isUnsupportedAntecedent_sub c.wf hrN hrN (by omega) (.refl r) hunsR)
-        ⟨etb, hetbMem, hetbPos.trans (.conjR hndGet (.refl r))⟩ x hholds.2
+        ⟨etb, hetbMem, hetbPos.trans (.conjR hndGet (.refl r))⟩ x hholds.2)
       exact hcl.tboxConj _ x.2.active k hkN l r hndGet ⟨etb, hetbMem, hetbPos⟩ hlMem hrMem
     | disj l r =>
+      refine .inl ?_
       rw [hnk] at hok hndGet hunsupK
       obtain ⟨hunsL, hunsR⟩ := Bool.or_eq_false_iff.mp hunsupK
       obtain ⟨hlk, hrk, cl, cr, hclGet, hcrGet, hckEq⟩ := hok
@@ -295,13 +319,13 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
         rw [hckGet, hckEq, c.concept_eq_of_getElem? hclGet, c.concept_eq_of_getElem? hcrGet]
       rw [hck] at hholds
       rcases hholds with hl | hr
-      · have hlMem := ih l hlk hllt
+      · have hlMem := hpart hlk (hetbPos.trans (.disjL hndGet (.refl l))) (ih l hlk hllt
           (isUnsupportedAntecedent_sub c.wf hlN hlN (by omega) (.refl l) hunsL)
-          ⟨etb, hetbMem, hetbPos.trans (.disjL hndGet (.refl l))⟩ x hl
+          ⟨etb, hetbMem, hetbPos.trans (.disjL hndGet (.refl l))⟩ x hl)
         exact hcl.tboxDisj _ x.2.active k hkN l r hndGet ⟨etb, hetbMem, hetbPos⟩ (.inl hlMem)
-      · have hrMem := ih r hrk hrlt
+      · have hrMem := hpart hrk (hetbPos.trans (.disjR hndGet (.refl r))) (ih r hrk hrlt
           (isUnsupportedAntecedent_sub c.wf hrN hrN (by omega) (.refl r) hunsR)
-          ⟨etb, hetbMem, hetbPos.trans (.disjR hndGet (.refl r))⟩ x hr
+          ⟨etb, hetbMem, hetbPos.trans (.disjR hndGet (.refl r))⟩ x hr)
         exact hcl.tboxDisj _ x.2.active k hkN l r hndGet ⟨etb, hetbMem, hetbPos⟩ (.inr hrMem)
     | some ρ f =>
       rw [hnk] at hok hndGet hunsupK
@@ -314,9 +338,10 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
       rw [hck] at hholds
       obtain ⟨y, hrel, hyf⟩ := hholds
       have hclRel := (holdsOriented_unravel_iff hcl hv₀ (hcore.rolesCore ρ hρlt) x y).mp hrel
-      have hfMem := ih f hfk hflt
+      have hfMem := (ih f hfk hflt
         (isUnsupportedAntecedent_sub c.wf hfN hfN (by omega) (.refl f) hunsupK)
-        ⟨etb, hetbMem, hetbPos.trans (.someF hndGet (.refl f))⟩ y hyf
+        ⟨etb, hetbMem, hetbPos.trans (.someF hndGet (.refl f))⟩ y hyf).mem hetbMem (hetbPos.trans (.someF hndGet (.refl f)))
+        (Nat.ne_of_gt (Nat.lt_of_lt_of_le hfk (hetbPos.le c.wf)))
       by_cases hae : ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto (objProj x) ρ f
       · obtain ⟨auto, hcert, hclA⟩ := hae
         exact False.elim (autoExistClosed_contradiction hcore hcert hρlt hclA hclRel hfMem)
@@ -354,7 +379,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
               (.inr (.inr (.inr ⟨haff, .inr (.inl fun h => by rw [h] at hinn; simp at hinn), haeW⟩)))
             have hsp := nomCanon_spec c hcl hwAct hnom
             simp only [objProj, hx, rawProj, ← hcanon]
-            exact (hsp.2.2 k).mp hkW
+            exact hkW.congr hsp.2.2
         · obtain ⟨r₀, hraw, hsub⟩ := closedRel_of_not_affected haff hclRel
           rcases hraw with ⟨rfl, ρ₀, hρ₀, hcr⟩ | ⟨g, copy, w, hyChild, e, he, hg, _, hcr⟩ |
             ⟨g, copy, u, hxChild, e, he, hg, _, hcr⟩ | ⟨rnom, hyNom, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
@@ -405,7 +430,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
               (.inr (.inr (.inl ⟨⟨e.role, objProj y, hwf.2.2.2.1, hsup, hfMem⟩, haeW⟩)))
             have hsp := nomCanon_spec c hcl hwAct hnom
             simp only [objProj, hxNom, rawProj, ← hcanon]
-            exact (hsp.2.2 k).mp hkW
+            exact hkW.congr hsp.2.2
     | min n ρ f =>
       rw [hnk] at hok hndGet hunsupK
       cases n with
@@ -427,9 +452,10 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
             obtain ⟨hrel, hyf⟩ := hyq y (List.mem_cons_self ..)
             have hclRel := (holdsOriented_unravel_iff hcl hv₀ (hcore.rolesCore ρ hρlt) x y).mp hrel
             have hfN : f < c.table.nodes.size := c.wf.size ▸ hflt
-            have hfMem := ih f hfk hflt
+            have hfMem := (ih f hfk hflt
               (isUnsupportedAntecedent_sub c.wf hfN hfN (by omega) (.refl f) hunsupK)
-              ⟨etb, hetbMem, hetbPos.trans (.min1F hndGet (.refl f))⟩ y hyf
+              ⟨etb, hetbMem, hetbPos.trans (.min1F hndGet (.refl f))⟩ y hyf).mem hetbMem (hetbPos.trans (.min1F hndGet (.refl f)))
+              (Nat.ne_of_gt (Nat.lt_of_lt_of_le hfk (hetbPos.le c.wf)))
             by_cases hae : ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto (objProj x) ρ f
             · obtain ⟨auto, hcert, hclA⟩ := hae
               exact False.elim (autoExistClosed_contradiction hcore hcert hρlt hclA hclRel hfMem)
@@ -467,7 +493,7 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                     (.inr (.inr (.inr ⟨haff, .inr (.inl fun h => by rw [h] at hinn; simp at hinn), haeW⟩)))
                   have hsp := nomCanon_spec c hcl hwAct hnom
                   simp only [objProj, hx, rawProj, ← hcanon]
-                  exact (hsp.2.2 k).mp hkW
+                  exact hkW.congr hsp.2.2
               · obtain ⟨r₀, hraw, hsub⟩ := closedRel_of_not_affected haff hclRel
                 rcases hraw with ⟨rfl, ρ₀, hρ₀, hcr⟩ | ⟨g, copy, w, hyChild, e, he, hg, _, hcr⟩ |
                   ⟨g, copy, u, hxChild, e, he, hg, _, hcr⟩ | ⟨rnom, hyNom, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
@@ -518,10 +544,11 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                     (.inr (.inr (.inl ⟨⟨e.role, objProj y, hwf.2.2.2.1, hsup, hfMem⟩, haeW⟩)))
                   have hsp := nomCanon_spec c hcl hwAct hnom
                   simp only [objProj, hxNom, rawProj, ← hcanon]
-                  exact (hsp.2.2 k).mp hkW
+                  exact hkW.congr hsp.2.2
     | all _ _ | max _ _ _ =>
       rw [hnk] at hunsupK; simp at hunsupK
     | atom c' =>
+      refine .inl ?_
       rw [hnk] at hok hndGet hunsupK
       have hck : c.concept k = c' := hckGet.trans hok
       have hcc := hcore.conceptsCore k hklt
@@ -980,22 +1007,26 @@ theorem unravel_models (c : CoreTBox p) {st : State} {crit : Array Bool} {v₀ :
     have h2lt : e.2 < c.table.concepts.size := Table.lt_of_getElem? h2
     have he1 : c.concept e.1 = q.sub := c.concept_eq_of_getElem? h1
     have he2 : c.concept e.2 = q.sup := c.concept_eq_of_getElem? h2
+    by_cases hsup : e.2 ∈ st.labels.getD (objProj x) {}
+    · exact he2 ▸ unravel_holds_label hcl hcore hv₀ hroot e.2 h2lt x hsup
+    exfalso
     rcases hcl.tboxAnteHandled _ x.2.active e heMem with hposE | hsupMem | href
     · have hunsE : isUnsupportedAntecedent c.table (e.1 + 1) e.1 = false :=
         isUnsupportedAntecedent_sub c.wf h1N h1N (by omega) (.refl e.1) hposE
-      have hmem1 := unravel_pos_ante hcl hcore hv₀ e.1 h1lt hunsE ⟨e, heMem, .refl _⟩ x (he1.symm ▸ hx)
-      have hmem2 := hcl.tboxTold _ x.2.active e heMem hmem1
-      exact he2 ▸ unravel_holds_label hcl hcore hv₀ hroot e.2 h2lt x hmem2
-    · exact he2 ▸ unravel_holds_label hcl hcore hv₀ hroot e.2 h2lt x hsupMem
-    · exfalso
-      have hrefFalse : ∀ k, ConjRefuted c st (objProj x) k →
+      rcases unravel_pos_ante hcl hcore hv₀ e.1 h1lt hunsE ⟨e, heMem, .refl _⟩ x (he1.symm ▸ hx) with hmem | hall
+      · exact hsup (hcl.tboxTold _ x.2.active e heMem hmem)
+      · exact hsup (hall.2 e heMem rfl)
+    · exact hsup hsupMem
+    · have hrefFalse : ∀ k, ConjRefuted c st (objProj x) k →
           PosSubterm c.table e.1 k →
           ¬ holds (unravelInterp c st crit v₀ hcl hv₀) x (c.concept k) := by
         intro k hk
         induction hk with
         | @posAbsent k hklt huns hnot =>
           intro hps hkh
-          exact hnot (unravel_pos_ante hcl hcore hv₀ k hklt huns ⟨e, heMem, hps⟩ x hkh)
+          rcases unravel_pos_ante hcl hcore hv₀ k hklt huns ⟨e, heMem, hps⟩ x hkh with hmem | hall
+          · exact hnot hmem
+          · exact hsup (hall.2 e heMem (hall.1 e heMem hps))
         | @dualPresent k nk hnklt hdual hnkMem =>
           intro _ hkh
           have hholdsNk := unravel_holds_label hcl hcore hv₀ hroot nk hnklt x hnkMem

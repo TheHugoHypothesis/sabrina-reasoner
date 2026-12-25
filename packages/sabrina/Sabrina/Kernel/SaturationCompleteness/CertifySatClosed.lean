@@ -24,10 +24,11 @@ open Sabrina.OWL2.SROIQD.Termination
 
 /-- Indexes of the positive subterms `posSet` of the TBox: conjunctions by left side, disjunctions by
     either side, existentials by role and by role and filler, and existentials on roles in chains. -/
-def tboxMaps (t : Table) (posSet affSet : Std.HashSet Nat) :
+def tboxMaps (t : Table) (toldMap : Std.HashMap Nat (Array Nat)) (posSet affSet : Std.HashSet Nat) :
     Std.HashMap Nat (Array (Nat × Nat)) × Std.HashMap Nat (Array Nat) ×
       Std.HashMap Nat (Array (Nat × Nat)) × Std.HashMap (Nat × Nat) (Array Nat) ×
       Array (Nat × Nat × Nat) :=
+  let inner := innerParts t posSet
   posSet.fold (init := (({} : Std.HashMap Nat (Array (Nat × Nat))),
       ({} : Std.HashMap Nat (Array Nat)), ({} : Std.HashMap Nat (Array (Nat × Nat))),
       ({} : Std.HashMap (Nat × Nat) (Array Nat)), (#[] : Array (Nat × Nat × Nat))))
@@ -37,7 +38,8 @@ def tboxMaps (t : Table) (posSet affSet : Std.HashSet Nat) :
         | .conj l r => (mapPush cM l (r, k), dM, eM, eRF, chE)
         | .disj l r => (cM, mapPush (mapPush dM l k) r k, eM, eRF, chE)
         | .some r f | .min 1 r f =>
-          (cM, dM, mapPush eM r (f, k), mapPush eRF (r, f) k, if affSet.contains r then chE.push (k, r, f) else chE)
+          let needs := existNeeds toldMap inner affSet r k
+          (cM, dM, needs.foldl (fun m k => mapPush m r (f, k)) eM, needs.foldl (fun m k => mapPush m (r, f) k) eRF, if affSet.contains r then chE.push (k, r, f) else chE)
         | _ => (cM, dM, eM, eRF, chE)
       else (cM, dM, eM, eRF, chE)
 
@@ -49,18 +51,19 @@ def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array B
     c.tbox.foldl (init := {}) fun m e => mapPush m e.1 e.2
   let toldMapOk := c.tbox.all fun e => (toldMap.getD e.1 #[]).contains e.2
   let (conjByL, disjByArg, existByRole, existByRF, chainExistTriples) :=
-    tboxMaps t posSet affSet
+    tboxMaps t toldMap posSet affSet
   let conjSet := mapArrSet conjByL
   let disjSet := mapArrSet disjByArg
   let existSet := mapArrSet existByRole
   let chExistSet := arrayContainsSetC chainExistTriples
+  let inner := innerParts t posSet
   let posMapsOk := allHashSet posSet fun k =>
     if k < t.nodes.size then
       match t.nodes.getD k .top with
       | .conj l r => conjSet.contains (l, (r, k))
       | .disj l r => disjSet.contains (l, k) && disjSet.contains (r, k)
       | .some r f | .min 1 r f =>
-        existSet.contains (r, (f, k)) && (existByRF.getD (r, f) #[]).contains k &&
+        (existNeeds toldMap inner affSet r k).all (fun k => existSet.contains (r, (f, k)) && (existByRF.getD (r, f) #[]).contains k) &&
         (!affSet.contains r || chExistSet.contains (k, r, f))
       | .atom (.nom _ true) =>
         match st.nodeOf[k]? with | some r => isActive st crit r | none => false

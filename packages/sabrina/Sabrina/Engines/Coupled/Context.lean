@@ -77,6 +77,9 @@ structure CoupledSearchCtx where
   minShortfall : Bool := true
   /-- O(1) lookup `(role, filler) ↦ existConceptIds` from `ctx.existByRole`. -/
   existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  /-- The existentials themselves by role, and by role and filler, for proof steps that introduce one. -/
+  introByRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  introByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
   /-- Fast filter: `true` iff concept ID `j` appears as a filler in any `ctx.existByRole` entry. -/
   hasExistFiller : Array Bool := #[]
   /-- Precomputed `isUnsupportedAntecedent c.table (k + 1) k` for each concept ID `k`. -/
@@ -171,7 +174,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
   let (dualOf, isDataId, dataLowerArr, tboxByLhs, tboxByRhs, conjByR, disjByArgDir,
       irrefByRole, asymByRole, disjByRole, refArr, classAssByNom, sameIndByNom, diffIndByNom,
       objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
-      existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
+      existByRoleFiller, introByRole, introByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
       chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
       tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs, dataAnteByProp, dataSupersMap,
       inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin) :=
@@ -180,7 +183,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
       (bs.dualOf, bs.isDataId, bs.dataLowerArr, bs.tboxByLhs, bs.tboxByRhs, bs.conjByR, bs.disjByArgDir,
        bs.irrefByRole, bs.asymByRole, bs.disjByRole, bs.refArr, bs.classAssByNom, bs.sameIndByNom, bs.diffIndByNom,
        bs.objAssByNom, bs.objAssByTgt, bs.negObjByRole, bs.dataAssByNom, bs.relStepsByRole,
-       bs.existByRoleFiller, bs.hasExistFiller, bs.isUnsupArr, bs.isAffAllArr, bs.isObl, bs.maxNbrRel, bs.maxInRole,
+       bs.existByRoleFiller, bs.introByRole, bs.introByRoleFiller, bs.hasExistFiller, bs.isUnsupArr, bs.isAffAllArr, bs.isObl, bs.maxNbrRel, bs.maxInRole,
        bs.chainRel, bs.chainEdgeRole, bs.unsupEntries, bs.unsupDuals, bs.unsupByNegRhs, bs.unsupAllByNegFiller,
        bs.tboxAllByNegFiller, bs.tboxConjByNegRhs, bs.isNegRhs, bs.dataAnteByProp, bs.dataSupersMap,
        bs.inAnyDisj, bs.hasNomInDisj, bs.hasAnyNom, bs.hasMultiMin)
@@ -274,6 +277,14 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
           existByRoleFiller := mapPushArr existByRoleFiller (r, f) k
           if f < hasExistFiller.size then
             hasExistFiller := hasExistFiller.set! f true
+      let mut introByRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      let mut introByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
+      for k in ctx.posSet do
+        match t.nodes.getD k .top with
+        | .some r f | .min 1 r f =>
+          introByRole := mapPushArr introByRole r (f, k)
+          introByRoleFiller := mapPushArr introByRoleFiller (r, f) k
+        | _ => pure ()
       let mut isUnsupArr : Array Bool := Array.mkEmpty csz
       let mut isAffAllArr : Array Bool := Array.mkEmpty csz
       for k in [0:csz] do
@@ -397,7 +408,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
       return (dualOf, isDataId, dataLowerArr, tboxByLhs, tboxByRhs, conjByR, disjByArgDir,
         irrefByRole, asymByRole, disjByRole, refArr, classAssByNom, sameIndByNom, diffIndByNom,
         objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
-        existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
+        existByRoleFiller, introByRole, introByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
         chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
         tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs, dataAnteByProp, dataSupersMap,
         inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin)
@@ -540,7 +551,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     hasAnyNom, hasMultiMin,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
     unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs,
-    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl, maxNbrRel, maxInRole,
+    existByRoleFiller, introByRole, introByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl, maxNbrRel, maxInRole,
     inAnyDisj, hasNomInDisj,
     satTransferOpen := buildSatTransferOpen st crit (origNodeOf?.getD st.nodeOf)
       (origNodeCount?.getD st.rep.size)

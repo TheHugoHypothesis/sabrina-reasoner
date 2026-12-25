@@ -347,18 +347,13 @@ def edgeRoles (left : Bool) : Concept → Std.HashSet ALC.OrientedRole → Std.H
   | .self r _, s => s.insert r
   | _, s => s
 
-/-- Roles that a node may have at its end of an edge without an existential of its own: role chains lead
-    to them, a predecessor asked for the converse, or an assertion gives the edge (`ore_ont_16056`). -/
-def unmarkedRoles (p : Problem) : Std.HashSet ALC.OrientedRole := Id.run do
-  let asked := p.tbox.foldl (init := {}) fun s q => edgeRoles true q.sub (edgeRoles false q.sup s)
-  let asked := p.classAssertions.foldl (init := asked) fun s ac => edgeRoles false ac.2 s
-  let asked := p.objAssertions.foldl (init := asked) fun s (r, _, _) => (s.insert (r, false)).insert (r, true)
-  let mut seen : Std.HashSet ALC.OrientedRole := asked.fold (fun s r => s.insert (ALC.converse r)) {}
-  for ch in p.chains do seen := (seen.insert (ch.head, false)).insert (ch.head, true)
-  if seen.isEmpty then return seen
+/-- `roles` and the roles above them. -/
+def withSuperRoles (p : Problem) (roles : Std.HashSet ALC.OrientedRole) : Std.HashSet ALC.OrientedRole := Id.run do
+  if roles.isEmpty then return roles
   let above := fun (m : Std.HashMap ALC.OrientedRole (List ALC.OrientedRole)) (r s : ALC.OrientedRole) =>
     m.alter r fun o => some (s :: o.getD [])
   let ups := p.rules.foldl (init := {}) fun m (r, s) => above (above m r s) (ALC.converse r) (ALC.converse s)
+  let mut seen := roles
   let mut todo := seen.toArray
   let mut i := 0
   while h : i < todo.size do
@@ -369,11 +364,27 @@ def unmarkedRoles (p : Problem) : Std.HashSet ALC.OrientedRole := Id.run do
     i := i + 1
   return seen
 
+/-- Roles that role chains lead to, in both directions. -/
+def chainHeads (p : Problem) : Std.HashSet ALC.OrientedRole :=
+  p.chains.foldl (init := {}) fun s ch => (s.insert (ch.head, false)).insert (ch.head, true)
+
+/-- Roles that a node may have at its end of an edge without an existential of its own: role chains lead
+    to them, a predecessor asked for the converse, or an assertion gives the edge (`ore_ont_16056`). -/
+def unmarkedRoles (p : Problem) : Std.HashSet ALC.OrientedRole :=
+  let asked := p.tbox.foldl (init := {}) fun s q => edgeRoles true q.sub (edgeRoles false q.sup s)
+  let asked := p.classAssertions.foldl (init := asked) fun s ac => edgeRoles false ac.2 s
+  let asked := p.objAssertions.foldl (init := asked) fun s (r, _, _) => (s.insert (r, false)).insert (r, true)
+  withSuperRoles p (asked.fold (fun s r => s.insert (ALC.converse r)) (chainHeads p))
+
 /-- `⊤ ⊑ ∀r.c` and `⊤ ⊑ ≤n r.c` only say something about nodes with an `r`-edge, so they equal
     `∃r.⊤ ⊑ ∀r.c` and `∃r.⊤ ⊑ ≤n r.c`. Not for the roles in `skip`: there a node may have the edge
-    without the label `∃r.⊤`. -/
-def guardTopInclusion (skip : Std.HashSet ALC.OrientedRole) : Inclusion → Inclusion
-  | ⟨.top, .all r c⟩ => if skip.contains r then ⟨.top, .all r c⟩ else ⟨.some r .top, .all r c⟩
+    without the label `∃r.⊤`. A range of such a role becomes `∃r⁻.⊤ ⊑ c`, which every edge gives its
+    target (`edgeGives`), unless the role is in `keep`. -/
+def guardTopInclusion (skip keep : Std.HashSet ALC.OrientedRole) : Inclusion → Inclusion
+  | ⟨.top, .all r c⟩ =>
+    if !skip.contains r then ⟨.some r .top, .all r c⟩
+    else if keep.contains r then ⟨.top, .all r c⟩
+    else ⟨.some (ALC.converse r) .top, c⟩
   | ⟨.top, .max n r c⟩ =>
     if skip.contains r then ⟨.top, .max n r c⟩ else ⟨.some r .top, .max n r c⟩
   | q => q
@@ -423,8 +434,10 @@ def guardTopInclusions (p : Problem) : Problem :=
     | ⟨.top, .all ..⟩ | ⟨.top, .max ..⟩ => true
     | _ => false
   if onTop * (p.tbox.length + p.classAssertions.length) < 10000 then p else
-  let skip := p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s
+  let onLeft := fun s => p.tbox.foldl (init := s) fun s q => edgeRoles true q.sub s
+  let skip := onLeft (unmarkedRoles p)
+  let keep := onLeft (withSuperRoles p (chainHeads p))
   let whole := p.tbox.foldl (init := {}) fun s q => addUnions false q.sup s
-  { p with tbox := p.tbox.foldr (init := []) fun q acc => splitNamed whole (guardTopInclusion skip q) acc }
+  { p with tbox := p.tbox.foldr (init := []) fun q acc => splitNamed whole (guardTopInclusion skip keep q) acc }
 
 end Sabrina.OWL2.Classifiers

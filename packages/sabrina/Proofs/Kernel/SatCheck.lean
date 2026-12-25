@@ -207,6 +207,48 @@ private theorem getD_push_eq {α : Type} (a : Array α) (x d : α) :
   rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by simp),
       Option.getD_some, Array.getElem_push_eq]
 
+private theorem isTopNode_concept {c : CoreTBox p} {j : Nat} (h : isTopNode c.table j = true) :
+    c.concept j = .top := by
+  unfold isTopNode at h
+  cases hnd : c.table.nodes[j]? with
+  | none => simp [hnd] at h
+  | some nd =>
+    cases nd with
+    | top =>
+      have hok := c.wf.nodes j (Table.lt_of_getElem? hnd)
+      unfold Table.NodeOK at hok
+      rw [hnd] at hok
+      cases hc : c.table.concepts[j]? with
+      | none => rw [hc] at hok; exact False.elim hok
+      | some cj => rw [hc] at hok; rw [c.concept_eq_of_getElem? hc, hok]
+    | _ => simp [hnd] at h
+
+private theorem edgeGives_sound {c : CoreTBox p} {i : Interpretation datatypeMap} (hm : p.Models i)
+    {lab : Std.HashSet Nat} {role just g : Nat} (h : edgeGives c.table c.index lab role just g = true) {x y : i.Object}
+    (hx : ∀ j ∈ lab, holds i x (c.concept j)) (hxy : holdsOriented i (c.role role) x y) :
+    holds i y (c.concept g) := by
+  unfold edgeGives at h
+  split at h
+  · rename_i s g' hnd
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨hmem, rfl⟩, hsup⟩ := h
+    have hall := hx just (mem_of_contains_hashSet hmem)
+    rw [c.concept_of_node_all hnd] at hall
+    exact hall y (c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hxy)
+  · rename_i s f hnd
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨⟨htop, htold⟩, hsup⟩ := h
+    refine c.index_told_sound i hm (mem_of_contains_array htold) y ?_
+    rw [c.concept_of_node_some hnd]
+    refine ⟨x, c.index_superRoles_sound i hm (mem_of_contains_array hsup) y x ?_, by rw [isTopNode_concept htop]; trivial⟩
+    by_cases hr : role < c.table.roles.size
+    · rw [(c.index_inverse_sound hr).2]
+      exact (CoreTBox.holdsOriented_converse i (c.role role) y x).mpr hxy
+    · have hinv : c.index.inverse.getD role role = role := by simp [CoreTBox.index, hr]
+      have hsup0 : c.index.superRoles.getD role #[] = #[] := by simp [CoreTBox.index, hr]
+      rw [hinv, hsup0] at hsup; simp at hsup
+  · cases h
+
 private theorem checkGroupPremise_sound {c : CoreTBox p} {i : Interpretation datatypeMap}
     (hm : p.Models i) {auto? : Option RoleAuto} {st : CheckedState}
     (hs : CheckedSound c i auto? st) {v g j : Nat} {just : Nat × Option Nat}
@@ -233,38 +275,9 @@ private theorem checkGroupPremise_sound {c : CoreTBox p} {i : Interpretation dat
       cases allId? with
       | none =>
         exact hs.labelsSound e.target htLt j (mem_of_contains_hashSet hchk) y hpremT
-      | some allId =>
-        simp only [Bool.and_eq_true] at hchk
-        obtain ⟨hallMem, hallNode⟩ := hchk
-        cases hnd : c.table.nodes[allId]? with
-        | none => simp [hnd] at hallNode
-        | some nd =>
-          cases nd with
-          | all s g' =>
-            simp only [hnd, Bool.and_eq_true, beq_iff_eq] at hallNode
-            obtain ⟨rfl, hsup⟩ := hallNode
-            have hallH := hs.labelsSound v hv allId (mem_of_contains_hashSet hallMem) x hx
-            rw [c.concept_of_node_all hnd] at hallH
-            exact hallH y (c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hrel)
-          | _ => simp [hnd] at hallNode
+      | some just => exact edgeGives_sound hm hchk (hs.labelsSound v hv · · x hx) hrel
     · have hne : (e.group != g) = true := by simp [hgrp]
       simp [hne] at hchk
-
-private theorem isTopNode_concept {c : CoreTBox p} {j : Nat} (h : isTopNode c.table j = true) :
-    c.concept j = .top := by
-  unfold isTopNode at h
-  cases hnd : c.table.nodes[j]? with
-  | none => simp [hnd] at h
-  | some nd =>
-    cases nd with
-    | top =>
-      have hok := c.wf.nodes j (Table.lt_of_getElem? hnd)
-      unfold Table.NodeOK at hok
-      rw [hnd] at hok
-      cases hc : c.table.concepts[j]? with
-      | none => rw [hc] at hok; exact False.elim hok
-      | some cj => rw [hc] at hok; rw [c.concept_eq_of_getElem? hc, hok]
-    | _ => simp [hnd] at h
 
 private theorem isBottomNode_concept {c : CoreTBox p} {j : Nat} (h : isBottomNode c.table j = true) :
     c.concept j = .bottom := by
@@ -813,14 +826,14 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
         exact hs.labelsSound v hv j (mem_of_contains_hashSet hjMem) (i.individuals a) hpa
       · exact hs
     · exact hs
-  | nomAllSucc v edgeIdx allId =>
+  | nomAllSucc v edgeIdx just g =>
     unfold checkSatStep; dsimp only
     split
     · rename_i hcond
       simp only [Bool.and_eq_true, decide_eq_true_eq, Array.isEmpty_iff] at hcond
-      obtain ⟨⟨hv, hvSc⟩, hallMem⟩ := hcond
+      obtain ⟨hv, hvSc⟩ := hcond
       split
-      · rename_i a edge s g hndV he hndAll
+      · rename_i a edge hndV he
         split
         · rename_i hts
           simp only [Bool.and_eq_true, Array.isEmpty_iff] at hts
@@ -837,10 +850,8 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
               have := hpy.1; rwa [c.concept_of_node_atom hndW] at this
             have hxb : x = i.individuals b := by
               have := hx.1; rwa [c.concept_of_node_atom hndW] at this
-            have hall := hs.labelsSound v hv allId (mem_of_contains_hashSet hallMem) (i.individuals a) hpa
-            rw [c.concept_of_node_all hndAll] at hall
             rw [hxb, ← hyb]
-            exact hall y (c.index_superRoles_sound i hm (mem_of_contains_array hts.2) (i.individuals a) y hrel)
+            exact edgeGives_sound hm hts.2 (hs.labelsSound v hv · · (i.individuals a) hpa) hrel
           · exact hs
         · exact hs
       · exact hs
@@ -970,20 +981,11 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
                     obtain ⟨k, hk, hget⟩ := List.getElem_of_mem hscElem
                     have hkLt : k < (st.scope.getD w #[]).size := by simpa using hk
                     have hstep := List.all_eq_true.mp hallSc k (List.mem_range.mpr hkLt)
-                    simp only [Bool.and_eq_true] at hstep
-                    obtain ⟨hallMem, hallNode⟩ := hstep
-                    split at hallNode
-                    · rename_i s g' hnd
-                      simp only [Bool.and_eq_true, beq_iff_eq] at hallNode
-                      obtain ⟨hgEq, hsup⟩ := hallNode
-                      have hscEq : (st.scope.getD w #[]).getD k 0 = scElem := by
-                        rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hkLt, Option.getD_some]
-                        exact hget
-                      rw [← hscEq, ← hgEq]
-                      have hallH := hs.labelsSound v hv (scopeAlls.getD k 0) (mem_of_contains_hashSet hallMem) x hx
-                      rw [c.concept_of_node_all hnd] at hallH
-                      exact hallH y (c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hyr)
-                    · cases hallNode
+                    have hscEq : (st.scope.getD w #[]).getD k 0 = scElem := by
+                      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hkLt, Option.getD_some]
+                      exact hget
+                    rw [← hscEq]
+                    exact edgeGives_sound hm hstep (hs.labelsSound v hv · · x hx) hyr
                   refine ⟨y, fun e he hge => ?_⟩
                   rcases (mem_getD_modify_push st.out v v newE e).mp he with h0 | ⟨_, rfl, _⟩
                   · exact absurd hge (Nat.ne_of_lt (hs.outTargetLt v hv e h0).2)
@@ -1737,20 +1739,10 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
               ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hr, hfeq ▸ hf⟩) hcnt)
           · cases allId? with
             | none => simp [allForces] at hscope
-            | some allId =>
-              simp only [allForces, Bool.and_eq_true] at hscope
-              obtain ⟨hallMem, hndAll⟩ := hscope
-              cases hna : c.table.nodes[allId]? with
-              | none => simp [hna] at hndAll
-              | some nd =>
-                cases nd <;> simp [hna] at hndAll
-                rename_i s' d'
-                obtain ⟨hs', rfl⟩ := hndAll
-                have hall := hs.labelsSound v hcond.1 allId (mem_of_contains_hashSet hallMem) x hx
-                rw [c.concept_of_node_all hna] at hall
-                exact hmax (atLeast_mono (Nat.succ_le_of_lt hgt) (fun y ⟨hr, _⟩ =>
-                  ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hr,
-                   hall y (c.index_superRoles_sound i hm (mem_of_contains_array (by simpa using hs')) x y hr)⟩) hcnt)
+            | some just =>
+              exact hmax (atLeast_mono (Nat.succ_le_of_lt hgt) (fun y ⟨hr, _⟩ =>
+                ⟨c.index_superRoles_sound i hm (mem_of_contains_array hsup) x y hr,
+                 edgeGives_sound hm hscope (hs.labelsSound v hcond.1 · · x hx) hr⟩) hcnt)
           · cases hwf : st.nodeOf[edge.filler]? with
             | none => simp [nodeForces, hwf] at hnode
             | some wf =>
@@ -1788,19 +1780,9 @@ theorem checkSatStep_sound (c : CoreTBox p) (i : Interpretation datatypeMap) (hm
             rw [hnomEq] at hy; exact hy
           · cases allId? with
             | none => simp [allForces] at hscope
-            | some allId =>
-              simp only [allForces, Bool.and_eq_true] at hscope
-              obtain ⟨hallMem, hndAll⟩ := hscope
-              cases hna : c.table.nodes[allId]? with
-              | none => simp [hna] at hndAll
-              | some nd =>
-                cases nd <;> simp [hna] at hndAll
-                rename_i s' d'
-                obtain ⟨hs', rfl⟩ := hndAll
-                have hall := hs.labelsSound v hv allId (mem_of_contains_hashSet hallMem) x hx
-                rw [c.concept_of_node_all hna] at hall
-                have hy := hall y (c.index_superRoles_sound i hm (mem_of_contains_array (by simpa using hs')) x y hr)
-                rw [hnomEq] at hy; exact hy
+            | some just =>
+              have hy := edgeGives_sound hm hscope (hs.labelsSound v hv · · x hx) hr
+              rw [hnomEq] at hy; exact hy
           · cases hwf : st.nodeOf[edge.filler]? with
             | none => simp [nodeForces, hwf] at hnode
             | some wf =>

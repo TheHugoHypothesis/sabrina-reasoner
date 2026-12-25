@@ -1,4 +1,5 @@
 import Sabrina.Engines.Saturation.Status.State
+import Sabrina.Kernel.SaturationCompleteness.CertifyCore
 
 /-! Role chains. An existential on the left of an axiom and a universal may both reach over several edges of the
 graph; the role automaton tells which. -/
@@ -138,6 +139,10 @@ def checkAntecedentExists (acc : StatusAcc) (x : StatusCtx p) (m : ChainAutomato
     | .some _ f | .min 1 _ f => some (k, r, f)
     | _ => none
   let (chained, direct) := exs.partition fun (_, r, _) => x.chained.contains r
+  let toldMap := x.c.tbox.foldl (init := ({} : Std.HashMap Nat (Array Nat))) fun m e =>
+    m.alter e.1 fun o => some ((o.getD #[]).push e.2)
+  let inner := Verification.innerParts x.c.table (Verification.posSubtermSet x.c)
+  let direct := direct.flatMap fun (k, r, f) => (Verification.existNeeds toldMap inner {} r k).map (·, r, f)
   (acc.checkDirectExists x direct).checkChainedExists x m chained
 
 end StatusAcc
@@ -299,7 +304,12 @@ def checkWithoutAutomaton (acc : StatusAcc) (x : StatusCtx p) (paths : PathConse
   let hasEdges := fun v => !(x.out v).isEmpty || !(x.inn v).isEmpty || !(x.loops v).isEmpty
   if !antecedents.isEmpty then
     let mut byRole : Std.HashMap Nat (Array Nat) := {}
-    for (k, r) in antecedents do byRole := byRole.alter r fun o => some ((o.getD #[]).push k)
+    let toldMap := x.c.tbox.foldl (init := ({} : Std.HashMap Nat (Array Nat))) fun m e =>
+      m.alter e.1 fun o => some ((o.getD #[]).push e.2)
+    let inner := Verification.innerParts x.c.table (Verification.posSubtermSet x.c)
+    for (k, r) in antecedents do
+      let needs := if x.chained.contains r then #[k] else Verification.existNeeds toldMap inner {} r k
+      byRole := byRole.alter r fun o => some (o.getD #[] ++ needs)
     let chained := antecedents.filterMap fun (k, r) => if x.chained.contains r then some k else none
     for v in [0:x.numNodes] do
       let lab := x.labels v

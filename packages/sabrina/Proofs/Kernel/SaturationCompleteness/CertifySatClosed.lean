@@ -71,7 +71,7 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
        (AffectedRole p (c.role r) ∧
          (st.out.getD v #[] ≠ #[] ∨ st.inn.getD v #[] ≠ #[] ∨ ∃ ρ, ρ ∈ st.loops.getD v {}) ∧
          ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto v r f)) →
-      k ∈ st.labels.getD v {}) ∧
+      Covers c (st.labels.getD v {}) k) ∧
     (∀ v, ActiveNode st crit v → ∀ k, k < c.table.nodes.size →
       ∀ r, c.table.nodes.getD k .top = .atom (.self r true) →
       ∀ ρ, c.table.lookupRole r = some ρ → ρ ∈ st.loops.getD v {} → k ∈ st.labels.getD v {}) ∧
@@ -83,7 +83,9 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
   dsimp only at h
   simp only [Bool.and_eq_true] at h
   rcases h with ⟨⟨⟨⟨htoldOk, hposOk⟩, hselfOk⟩, hchainAutoOk⟩, hnodes⟩
-  generalize hmapsEq : tboxMaps c.table posSet affSet = maps at hposOk hchainAutoOk hnodes
+  generalize c.tbox.foldl (init := ({} : Std.HashMap Nat (Array Nat))) (fun m e => mapPush m e.1 e.2) = toldMap
+    at htoldOk hposOk hchainAutoOk hnodes
+  generalize hmapsEq : tboxMaps c.table toldMap posSet affSet = maps at hposOk hchainAutoOk hnodes
   have hvOk : ∀ v, ActiveNode st crit v → _ := fun v hv => by
     have h1 := parAllRangeC_sound hnodes v hv.1
     have hact : isActive st crit v = true := isActive_iff.mpr hv
@@ -122,12 +124,15 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
     intro v hv k hklt r f hnd hpt hcase
     have hkPos := mem_posSet_of_tbox_posSubterm c hpos hpt
     have hpm := allHashSet_sound hposOk k hkPos
-    have hpm' : ((mapArrSet maps.2.2.1).contains (r, (f, k)) = true ∧
-        (maps.2.2.2.1.getD (r, f) #[]).contains k = true) ∧
+    have hpm' : ((existNeeds toldMap (innerParts c.table posSet) affSet r k).all fun k =>
+          (mapArrSet maps.2.2.1).contains (r, (f, k)) && (maps.2.2.2.1.getD (r, f) #[]).contains k) = true ∧
         (!affSet.contains r || (arrayContainsSetC maps.2.2.2.2).contains (k, r, f)) = true := by
       rcases hnd with hnd | hnd <;> (simp only [hklt, ↓reduceIte, hnd, Bool.and_eq_true] at hpm; exact hpm)
-    have hfkMem := mapArrSet_sound hpm'.1.1
-    have hfkRFMem := mem_of_contains_array hpm'.1.2
+    have hneed : ∀ k' ∈ (existNeeds toldMap (innerParts c.table posSet) affSet r k).toList,
+        (f, k') ∈ (maps.2.2.1.getD r #[]).toList ∧ k' ∈ (maps.2.2.2.1.getD (r, f) #[]).toList := fun k' hk' =>
+      have h1 := Bool.and_eq_true_iff.mp (array_all_sound hpm'.1 k' hk')
+      ⟨mapArrSet_sound h1.1, mem_of_contains_array h1.2⟩
+    have hcover := covers_of_existNeeds (lab := st.labels.getD v {}) (affSet := affSet) (r := r) (k := k) hpos htoldOk
     have hrlt : r < c.table.roles.size := by
       have hok := c.wf.nodes k hklt
       have hget : c.table.nodes[k]? = some (c.table.nodes.getD k .top) := by
@@ -172,10 +177,11 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
     rcases hcase with ⟨ρ, hlo, hsup, hf⟩ | ⟨e, he, hsup, hf⟩ | ⟨⟨ρ, u, hin, hsup, hf⟩, hnoAuto⟩ | ⟨haffR, hinc, hnoAuto⟩
     · have h1 := allHashSet_sound (hvOk v hv).1.1.1.2 ρ hlo
       have h2 := array_all_sound (Bool.and_eq_true_iff.mp h1).2 r hsup
-      exact checkExistSat_sound (hll v hv) hfkMem hfkRFMem h2 hf
+      exact hcover fun k' hk' => checkExistSat_sound (hll v hv) (hneed k' hk').1 (hneed k' hk').2 h2 hf
     · have h1 := array_all_sound (hvOk v hv).1.1.2 e he
       have h2 := array_all_sound h1 r hsup
-      exact checkExistSat_sound (hll e.target (hactOut v hv e he)) hfkMem hfkRFMem h2 hf
+      exact hcover fun k' hk' =>
+        checkExistSat_sound (hll e.target (hactOut v hv e he)) (hneed k' hk').1 (hneed k' hk').2 h2 hf
     · cases hrAff : affSet.contains r with
       | false =>
         have h1 := array_all_sound (array_all_sound (hvOk v hv).1.2 (ρ, u) hin) r hsup
@@ -183,18 +189,20 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
         cases huAct : isActive st crit u with
         | true =>
           rw [huAct, ite_eq_left rfl] at h1
-          exact checkExistSat_sound (hll u (isActive_iff.mp huAct)) hfkMem hfkRFMem h1 hf
+          exact hcover fun k' hk' =>
+            checkExistSat_sound (hll u (isActive_iff.mp huAct)) (hneed k' hk').1 (hneed k' hk').2 h1 hf
         | false =>
           rw [huAct, ite_eq_right (by decide)] at h1
-          have h2 := array_all_sound h1 (f, k) hfkMem
+          refine hcover fun k' hk' => ?_
+          have h2 := array_all_sound h1 (f, k') (hneed k' hk').1
           rw [Std.HashSet.contains_iff_mem.mpr hf] at h2
           simp only [Bool.not_true, Bool.false_or] at h2
           exact Std.HashSet.contains_iff_mem.mp h2
       | true =>
-        exact hchainClose hrAff (.inr (.inl fun hemp => by rw [hemp] at hin; simp at hin)) hnoAuto
+        exact .inl (hchainClose hrAff (.inr (.inl fun hemp => by rw [hemp] at hin; simp at hin)) hnoAuto)
     · have hrAff : affSet.contains r = true :=
         Std.HashSet.contains_iff_mem.mpr (mem_affSet_of_affected c hcore haff hrlt haffR)
-      exact hchainClose hrAff hinc hnoAuto
+      exact .inl (hchainClose hrAff hinc hnoAuto)
   · -- tboxSelf
     intro v hv k hklt r hnd ρ hlk hlo
     have hsm := allRange_sound hselfOk k hklt

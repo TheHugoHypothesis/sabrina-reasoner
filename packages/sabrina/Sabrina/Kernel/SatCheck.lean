@@ -70,14 +70,14 @@ inductive SatStep where
       and `j ∈ labels[v]`, so `j` holds at `nodeOf[{b}]`. -/
   | nomSymCopy (v nomId j : Nat)
   /-- Nominal universal propagation: bare nominal `v` (`{a}`) has edge `out[v][edgeIdx]` to bare nominal
-      `w` (`{b}`) and `allId = ∀s.g ∈ labels[v]` with `s ∈ superRoles[edge.role]`, so `g` holds at `w`. -/
-  | nomAllSucc (v edgeIdx allId : Nat)
+      `w` (`{b}`), and the edge gives `g` because of `just` (`edgeGives`), so `g` holds at `w`. -/
+  | nomAllSucc (v edgeIdx just g : Nat)
   /-- Data lower-bound implication: `lowId ∈ labels[v]`, `dataImplies p low ante = some true`. -/
   | dataImp (v lowId anteId : Nat)
   /-- Universal weakening: `∀ρ'.z ∈ labels[v]`, `ρ' ∈ superRoles[ρ]`, `z = g` or `g` at `nodeOf[z]`. -/
   | allWeaken (v allSrcId allTgtId : Nat)
   /-- Witness edge from `srcId ∈ labels[v]` (`∃r.f` or `≥n r.f`, `n ≥ 1`) to `w` with
-      `rep[w] = f` and each `scope[w][k]` justified by `scopeAlls[k] ∈ labels[v]`. -/
+      `rep[w] = f` and each `scope[w][k]` given by the edge because of `scopeAlls[k]` (`edgeGives`). -/
   | addEdge (v srcId w : Nat) (scopeAlls : Array Nat)
   /-- Upgrade `out[v][edgeIdx].count` from `srcId = ≥n r.f ∈ labels[v]`. -/
   | upgradeEdgeCount (v edgeIdx srcId : Nat)
@@ -85,7 +85,7 @@ inductive SatStep where
   | mergeGroups (v funcId eIdx1 eIdx2 : Nat)
   /-- Redirect all edges in group `g` at `v` to `w`. Each justification `(eIdx, allId?)` shows
       the target premise holds at the group witness either via `labels[out[v][eIdx].target]`
-      (`none`) or via `allId ∈ labels[v]` along `out[v][eIdx].role` (`some allId`). -/
+      (`none`) or because the edge gives it (`some just`, `edgeGives`). -/
   | redirectGroup (v g w : Nat) (repJust : Nat × Option Nat) (scopeJusts : Array (Nat × Option Nat))
   /-- Role-chain automaton steps (when certified `RoleAuto` is present). -/
   | pathNil (v q f : Nat)
@@ -177,6 +177,19 @@ def buildABoxPairSet (c : CoreTBox p) : Std.HashSet (Nat × Nat) := Id.run do
     s := add s a (.dataValue dp l false)
   return s
 
+@[inline] def isTopNode (t : Table) (j : Nat) : Bool :=
+  match t.nodes[j]? with | some .top => true | _ => false
+
+/-- Every neighbour that a node with labels `lab` has by role `role` is in `g`, because of concept `just`: a label
+`∀s.g` of the node, or the left side of an axiom `∃s.⊤ ⊑ g` where `s` leads back to the node (a range). -/
+def edgeGives (t : Table) (ix : CoreTBox.Index) (lab : Std.HashSet Nat) (role just g : Nat) : Bool :=
+  match t.nodes[just]? with
+  | some (.all s g') => lab.contains just && g' == g && (ix.superRoles.getD role #[]).contains s
+  | some (.some s f) =>
+    isTopNode t f && (ix.told.getD just #[]).contains g &&
+      (ix.superRoles.getD (ix.inverse.getD role role) #[]).contains s
+  | _ => false
+
 /-- Check that `j` is justified as a label of the witness for group `g` at `v` via `just`. -/
 def checkGroupPremise (c : CoreTBox p) (ix : CoreTBox.Index) (st : CheckedState)
     (v g j : Nat) (just : Nat × Option Nat) : Bool :=
@@ -187,14 +200,7 @@ def checkGroupPremise (c : CoreTBox p) (ix : CoreTBox.Index) (st : CheckedState)
     if e.group != g then false
     else match allId? with
       | none => (st.labels.getD e.target {}).contains j
-      | some allId =>
-        (st.labels.getD v {}).contains allId &&
-        match c.table.nodes[allId]? with
-        | some (.all s g') => g' == j && (ix.superRoles.getD e.role #[]).contains s
-        | _ => false
-
-@[inline] def isTopNode (t : Table) (j : Nat) : Bool :=
-  match t.nodes[j]? with | some .top => true | _ => false
+      | some just => edgeGives c.table ix (st.labels.getD v {}) e.role just j
 
 @[inline] def isBottomNode (t : Table) (j : Nat) : Bool :=
   match t.nodes[j]? with | some .bottom => true | _ => false
@@ -218,15 +224,11 @@ def checkGroupPremise (c : CoreTBox p) (ix : CoreTBox.Index) (st : CheckedState)
   | some w => st.clashed.getD w false || (st.labels.getD w {}).contains g
   | none => false
 
-/-- Node `v` has a label `∀ s.d` (concept `allId?`) that applies to its edges of role `role`. -/
+/-- The neighbours of `v` by role `role` are in `d`, because of concept `just?`. -/
 @[inline] def allForces (t : Table) (ix : CoreTBox.Index) (st : CheckedState) (v role : Nat)
-    (allId? : Option Nat) (d : Nat) : Bool :=
-  match allId? with
-  | some allId =>
-    (st.labels.getD v {}).contains allId &&
-    match t.nodes[allId]? with
-    | some (.all s' d') => (ix.superRoles.getD role #[]).contains s' && d' == d
-    | _ => false
+    (just? : Option Nat) (d : Nat) : Bool :=
+  match just? with
+  | some just => edgeGives t ix (st.labels.getD v {}) role just d
   | none => false
 
 /-- Replay one `SatStep`, applying its conclusion only if its local side-conditions hold. -/
@@ -415,16 +417,16 @@ def checkSatStep (c : CoreTBox p) (ix : CoreTBox.Index)
         addLabel st nomV j
       | _, _, _ => st
     else st
-  | .nomAllSucc v edgeIdx allId =>
-    if v < st.rep.size && (st.scope.getD v #[]).isEmpty && (st.labels.getD v {}).contains allId then
-      match t.nodes[st.rep.getD v 0]?, (st.out.getD v #[])[edgeIdx]?, t.nodes[allId]? with
-      | some (.atom (.nom _ true)), some edge, some (.all s g) =>
-        if (st.scope.getD edge.target #[]).isEmpty && (ix.superRoles.getD edge.role #[]).contains s then
+  | .nomAllSucc v edgeIdx just g =>
+    if v < st.rep.size && (st.scope.getD v #[]).isEmpty then
+      match t.nodes[st.rep.getD v 0]?, (st.out.getD v #[])[edgeIdx]? with
+      | some (.atom (.nom _ true)), some edge =>
+        if (st.scope.getD edge.target #[]).isEmpty && edgeGives t ix (st.labels.getD v {}) edge.role just g then
           match t.nodes[st.rep.getD edge.target 0]? with
           | some (.atom (.nom _ true)) => addLabel st edge.target g
           | _ => st
         else st
-      | _, _, _ => st
+      | _, _ => st
     else st
   | .dataImp v lowId anteId =>
     if v < st.rep.size && (st.labels.getD v {}).contains lowId then
@@ -458,12 +460,7 @@ def checkSatStep (c : CoreTBox p) (ix : CoreTBox.Index)
           let scOk :=
             st.rep.getD w 0 == f &&
             sc.size == scopeAlls.size &&
-            (List.range sc.size).all fun k =>
-              let allId := scopeAlls.getD k 0
-              labV.contains allId &&
-              match t.nodes[allId]? with
-              | some (.all s g) => g == sc.getD k 0 && (ix.superRoles.getD r #[]).contains s
-              | _ => false
+            (List.range sc.size).all fun k => edgeGives t ix labV r (scopeAlls.getD k 0) (sc.getD k 0)
           if scOk then
             let grp := (st.out.getD v #[]).size
             let edge : CheckedEdge := { role := r, filler := f, target := w, count := cnt, group := grp }
