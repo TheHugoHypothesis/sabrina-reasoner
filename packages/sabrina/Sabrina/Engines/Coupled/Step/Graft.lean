@@ -60,17 +60,17 @@ def graftSafeForMax (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u
 
 /-- Point `u` at saturation node `v`, adding the labels `v` needs back on `u`. -/
 def SatState.attachSat (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u ρ f cnt v : Nat)
-    (backNeed : Array Nat) (deferChains : Bool) : Option SatState := Id.run do
+    (backNeed : Array Nat) (deferChains : Bool) : SatState := Id.run do
   let mut s1 := s.addEdge c sctx u ρ f cnt (.satNode v)
   for g' in backNeed do
     s1 := s1.addLabel c sctx u g'
-  let s1p := s1.propagate c sctx (!deferChains)
-  return if s1p.clashed then none else some s1p
+  return s1.propagate c sctx (!deferChains)
 
-/-- Witness `ρ.f` at `u` on the saturation graph, or by inlining a cached model (strategies A to C). -/
-def graftWitness? (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (s : SatState) (u ρ f cnt : Nat) (fromSome hasRelMax deferChains : Bool) :
-    Option SatState := Id.run do
+/-- Witness `ρ.f` at `u` on the saturation graph, or by inlining a cached model (strategies A to C): the first change
+of the state that `take` accepts. -/
+def graftWitness? {α : Type} (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+    (s : SatState) (u ρ f cnt : Nat) (fromSome hasRelMax deferChains : Bool)
+    (take : (SatState → SatState) → Option α) : Option α := Id.run do
   let t := c.table
   let edges := s.out[u]!
   let safeForMax := graftSafeForMax c sctx s u ρ f hasRelMax
@@ -78,7 +78,7 @@ def graftWitness? (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSub
   if let some v := sctx.st.nodeOf[f]? then
     if (sctx.reuseMode ≥ 2 || v < sctx.origNodeCount) && safeForMax v then
       if let some backNeed := checkSatGraft c sctx s u ρ f cnt v then
-        if let some s1 := s.attachSat c sctx u ρ f cnt v backNeed deferChains then return some s1
+        if let some r := take (·.attachSat c sctx u ρ f cnt v backNeed deferChains) then return some r
   -- Strategy A-oneOf: If `f` (or a told disjunct of `f`) is an `ObjectOneOf` nominal
   -- disjunction, graft a `count := 1` edge directly onto an active `.satNode` of one of
   -- its nominal leaves not yet targeted by `u` on `ρ`, instead of allocating local nodes
@@ -108,14 +108,14 @@ def graftWitness? (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSub
           | _ => pure ()
         return none
       if let some (v, backNeed) := nomCand? then
-        if let some s1 := s.attachSat c sctx u ρ f 1 v backNeed deferChains then return some s1
+        if let some r := take (·.attachSat c sctx u ρ f 1 v backNeed deferChains) then return some r
   -- Strategy A-hub: Graft onto a stacked hub `.satNode` (full hub or safe slice)
   if sctx.reuseMode ≥ 2 && fromSome && cnt == 1 && !hasRelMax && !sctx.hubSatNodes.isEmpty then
     for vHub in sctx.hubSatNodes do
       let vHubLab := sctx.st.labels.getD vHub {}
       if vHubLab.contains f && safeForMax vHub && hubChainSafe c sctx s ρ vHub then
         if let some backNeed := checkSatGraft c sctx s u ρ f 1 vHub then
-          if let some s1 := s.attachSat c sctx u ρ f 1 vHub backNeed deferChains then return some s1
+          if let some r := take (·.attachSat c sctx u ρ f 1 vHub backNeed deferChains) then return some r
   -- Strategy B: Scoped `.satNode v` graft via `st.out` of any saturation node whose label `u` carries
   let mut scopedTarget? : Option (Nat × Array Nat) := none
   for k in s.labelList[u]! do
@@ -128,12 +128,14 @@ def graftWitness? (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSub
             scopedTarget? := some (eSt.target, backNeed)
             break
   if let some (vSc, backNeed) := scopedTarget? then
-    if let some s1 := s.attachSat c sctx u ρ f cnt vSc backNeed deferChains then return some s1
+    if let some r := take (·.attachSat c sctx u ρ f cnt vSc backNeed deferChains) then return some r
   -- Strategy C: Inline a cached certified `LocalGraph` from `cache.byNode`
   if sctx.reuseMode ≥ 2 then
     if let some v := sctx.origNodeOf[f]? then
       if let some subG := cache.byNode[v]? then
-        return tryInlineSubGraph c sctx s u ρ f cnt subG
+        return take fun s => match tryInlineSubGraph c sctx s u ρ f cnt subG with
+          | some s1 => s1
+          | none => { SatState.empty with clashed := true }
   return none
 
 end Sabrina.OWL2.SatGraph.Coupled
