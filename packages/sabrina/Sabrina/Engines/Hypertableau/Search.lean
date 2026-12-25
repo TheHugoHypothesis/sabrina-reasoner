@@ -33,6 +33,9 @@ inductive HypResult where
   | closed (proof : HProof) (deps : DepSet)
   /-- Open, saturated, anywhere-blocked completion graph extracted as `LocalGraph`. -/
   | openGraph (graph : LocalGraph)
+  /-- Open graph that the checker rejects, with the choices that gave an individual labels which its node in the
+      base model does not have: the search tries the other alternatives of those choices first. -/
+  | rejectedGraph (graph : LocalGraph) (deps : DepSet)
   /-- Budget exhausted or unsupported rule (incomplete, never unsound). -/
   | unknown (reason : String := "") (nodes : Nat := 0) (visits : Nat := 0)
   deriving Inhabited
@@ -42,6 +45,9 @@ structure HypParams where
   /-- The most work, summed over the search steps: active nodes looked at, and labels, edges and chain matches
   propagated. A large model that needs little branching stays well below it. -/
   maxWork : Nat := 1500000
+  /-- The work for other alternatives after the checker rejected a model, as much as the first turn of the engines
+  gets: they either help soon (`ore_ont_11647`) or not at all (`ore_ont_9540`). -/
+  retryWork : Nat := 20000
   pairwiseBlocking : Bool := true
   useSatTransfer : Bool := true
   deriving Inhabited
@@ -53,6 +59,8 @@ private structure SearchCtx where
   critSat : Array Bool
   ctxSat? : Option LocalCertCtx := none
   satCands? : Option (Nat → Array Nat) := none
+  /-- Whether the checker accepts a model. -/
+  accept : LocalGraph → Bool
   params : HypParams
   hasInverses : Bool
   chains? : Option ChainAuto := ctxSat?.bind (ChainAuto.of? cb)
@@ -60,6 +68,8 @@ private structure SearchCtx where
 private structure SearchBudget where
   visits : Nat := 0
   work : Nat := 0
+  /-- Where the search stops, once the checker rejected a model (`HypParams.retryWork`). -/
+  stopAt : Option Nat := none
   disjBranches : Nat := 0
   chooseBranches : Nat := 0
   existSteps : Nat := 0
@@ -918,6 +928,7 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
     let u := live[i]!
     let ls := s.labelList.getD u #[]
     let mut repId := ls.getD 0 (cb.topId?.getD 0)
+    let mut base : Option Nat := none
     -- Register `(r, i)` in `nomOverrides` only when `r` in `stSat` is active, isolated
     -- (no active incoming edges and no `stNomUsers`), and `stSat.labelList[r] ⊆ u.labels`.
     for j in ls do
@@ -936,10 +947,20 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
               overriddenSat := overriddenSat.insert r
               nomOverrides := nomOverrides.push (r, i)
               repId := stM.rep.getD r repId
+            else
+              base := some r
         | none => pure ()
-    rep := rep.set! i repId
-    labels := labels.set! i (s.labels.getD u {})
-    labelList := labelList.set! i ls
+    -- An individual that keeps its node in `stSat` must have the labels of that node, so the others are left
+    -- out: a `¬{b}` from branching, a part of a union (`ore_ont_11647`).
+    match base with
+    | some r =>
+      rep := rep.set! i (stM.rep.getD r repId)
+      labels := labels.set! i (stM.labels.getD r {})
+      labelList := labelList.set! i (stM.labelList.getD r #[])
+    | none =>
+      rep := rep.set! i repId
+      labels := labels.set! i (s.labels.getD u {})
+      labelList := labelList.set! i ls
   -- Precompute, for each live pair `(i, ti)` (`i ≠ ti`), the set of outgoing roles from `live[i]`
   -- to `ti` in `s.outEdges` so `isParentBackEdge` recognizes refined sub-role parent edges too.
   let mut parRolesToChild : Std.HashMap (Nat × Nat) (Array Nat) := {}
@@ -1150,11 +1171,35 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
     loops := loops.set! i lpsClosed
   return { rep, labels, labelList, out, loops, nomOverrides }
 
+/-- The choices that gave an individual of `s` labels which its node in the base model does not have, among them
+    another individual. `none` if there are no such labels. -/
+private def foreignLabels? (ctx : SearchCtx) (s : HState) (g : LocalGraph) : Option DepSet := Id.run do
+  let stM := ctx.stSat
+  let mut deps : Option DepSet := none
+  for u in s.activeNodes do
+    if s.isNomNode.getD u false then
+      let ls := s.labelList.getD u #[]
+      for j in ls do
+        if ctx.cb.isNom.getD j false then
+          if let some r := stM.nodeOf[j]? then
+            if !g.nomOverrides.any (·.1 == r) then
+              for k in ls do
+                if !(stM.labels.getD r {}).contains k then
+                  let d := DepSet.union (s.nodeDep u) (DepSet.union (s.labelDep u j) (s.labelDep u k))
+                  deps := some (DepSet.union (deps.getD DepSet.empty) d)
+  return deps
+
 /-! ### 6. Main Hypertableau Recursive Search with Backjumping -/
+
+/-- The result of a choice whose first alternative gave the rejected graph `g`, given that of the second. -/
+private def afterRejected (choiceId : Nat) (g : LocalGraph) (d1 : DepSet) : HypResult → HypResult
+  | .openGraph g2 => .openGraph g2
+  | .closed _ d2 | .rejectedGraph _ d2 => .rejectedGraph g ((DepSet.union d1 d2).remove choiceId)
+  | .unknown .. => .rejectedGraph g d1
 
 private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchBudget) :
     HypResult × SearchBudget :=
-  if budget.work ≥ ctx.params.maxWork then
+  if budget.work ≥ budget.stopAt.getD ctx.params.maxWork then
     (.unknown s!"visits(w={budget.work},d={budget.disjBranches},c={budget.chooseBranches},e={budget.existSteps},bj={budget.backjumps})" s0.numNodes budget.visits, budget)
   else
     let budget := { budget with visits := budget.visits + 1 }
@@ -1180,6 +1225,7 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
             | some (_, _, f) => allDeps := DepSet.union allDeps (s.labelDep wt f)
             | none => pure ()
           let mut b := budget
+          let mut rejected : Option LocalGraph := none
           for a in [0:ws.size] do
             for bIdx in [a + 1:ws.size] do
               let wa := ws[a]!
@@ -1201,7 +1247,12 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                 branches := (wa, wb, pf) :: branches
                 allDeps := DepSet.union allDeps (d.remove choiceId)
               | .openGraph g => return (.openGraph g, b)
+              | .rejectedGraph g d =>
+                if !d.contains choiceId then return (.rejectedGraph g d, b)
+                rejected := rejected <|> some g
+                allDeps := DepSet.union allDeps (d.remove choiceId)
               | .unknown r n v => return (.unknown r n v, b)
+          if let some g := rejected then return (.rejectedGraph g allDeps, b)
           return (.closed (.after stepSlice allDeps (.maxMerge u j ws roles branches.reverse)) allDeps, b)
       | none =>
         -- Priority 3: Disjunctive `.disj` node with BCP-first ordering & proof-valid backjumping
@@ -1217,6 +1268,11 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
           let (res1, b1) := searchLoop ctx s1 { budget with disjBranches := budget.disjBranches + 1 }
           match res1 with
           | .openGraph g => (.openGraph g, b1)
+          | .rejectedGraph g d1 =>
+            if !d1.contains choiceId then (.rejectedGraph g d1, b1) else
+            let (s2, _) := { s with nextChoice := choiceId + 1 }.addLabel u second cDep
+            let (res2, b2) := searchLoop ctx s2 b1
+            (afterRejected choiceId g d1 res2, b2)
           | .unknown r n v => (.unknown r n v, b1)
           | .closed pf1 d1 =>
             -- Backjumping: `second` is not needed if the clash does not depend on this choice.
@@ -1245,6 +1301,7 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
               let (res2, b2) := searchLoop ctx s2 b1
               match res2 with
               | .openGraph g => (.openGraph g, b2)
+              | .rejectedGraph g d2 => (.rejectedGraph g ((DepSet.union d1 d2).remove choiceId), b2)
               | .unknown r n v => (.unknown r n v, b2)
               | .closed pf2 d2 =>
                 if !d2.contains choiceId then
@@ -1289,6 +1346,11 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
               let (res1, b1) := searchLoop ctx s1 budget
               match res1 with
               | .openGraph g => (.openGraph g, b1)
+              | .rejectedGraph g d1 =>
+                if !d1.contains choiceId then (.rejectedGraph g d1, b1) else
+                let (s2, _) := { s with nextChoice := choiceId + 1 }.addLabel u secondId cDep
+                let (res2, b2) := searchLoop ctx s2 b1
+                (afterRejected choiceId g d1 res2, b2)
               | .unknown r n v => (.unknown r n v, b1)
               | .closed pf1 d1 =>
                 if !d1.contains choiceId then
@@ -1299,6 +1361,7 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                   let (res2, b2) := searchLoop ctx s2 b1
                   match res2 with
                   | .openGraph g => (.openGraph g, b2)
+                  | .rejectedGraph g d2 => (.rejectedGraph g ((DepSet.union d1 d2).remove choiceId), b2)
                   | .unknown r n v => (.unknown r n v, b2)
                   | .closed pf2 d2 =>
                     if !d2.contains choiceId then
@@ -1327,6 +1390,14 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                   let (res1, b1) := searchLoop ctx s1 { budget with chooseBranches := budget.chooseBranches + 1 }
                   match res1 with
                   | .openGraph g => (.openGraph g, b1)
+                  | .rejectedGraph g d1 =>
+                    match secondOpt with
+                    | some secondId =>
+                      if !d1.contains choiceId then (.rejectedGraph g d1, b1) else
+                      let (s2, _) := { s with nextChoice := choiceId + 1 }.addLabel u secondId cDep
+                      let (res2, b2) := searchLoop ctx s2 b1
+                      (afterRejected choiceId g d1 res2, b2)
+                    | none => (.rejectedGraph g d1, b1)
                   | .unknown r n v => (.unknown r n v, b1)
                   | .closed pf1 d1 =>
                     if canRef && !d1.contains choiceId then
@@ -1340,6 +1411,7 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                         let (res2, b2) := searchLoop ctx s2 b1
                         match res2 with
                         | .openGraph g => (.openGraph g, b2)
+                        | .rejectedGraph g d2 => (.rejectedGraph g ((DepSet.union d1 d2).remove choiceId), b2)
                         | .unknown r n v => (.unknown r n v, b2)
                         | .closed pf2 d2 =>
                           if !canRef then
@@ -1352,7 +1424,13 @@ private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchB
                             (.closed (.after stepSlice combined (.choose u posId negId pfPos pfNeg)) combined, b2)
                 | none =>
                   -- Saturated and anywhere-blocked open completion graph!
-                  (.openGraph (extractLocalGraph ctx s), budget)
+                  let g := extractLocalGraph ctx s
+                  match foreignLabels? ctx s g with
+                  | some d =>
+                    if ctx.accept g then (.openGraph g, budget) else
+                    let stopAt := budget.stopAt.getD (min ctx.params.maxWork (budget.work + ctx.params.retryWork))
+                    (.rejectedGraph g d, { budget with stopAt := some stopAt })
+                  | none => (.openGraph g, budget)
 
 /-! ### 7. Public Entry Points (Untrusted Proposers) -/
 
@@ -1376,17 +1454,17 @@ private def initState (cb : ClauseBase) (premises : Array Nat) : HState := Id.ru
 /-- Run `E-HYP` hypertableau search starting from `premises` at root node `0`.
     `st` is used for saturation transfer/clash checks (so emitted `IntRefute` checks against `st`);
     optional `(stSat, critSat, ctxSat)` aligns `extractLocalGraph`'s `nomOverrides` with the
-    grafted/stacked state verified by `checkLocalModel`. -/
+    grafted/stacked state verified by `checkLocalModel`, which is `accept`. -/
 def runHyp (cb : ClauseBase) (st : State) (premises : Array Nat)
     (params : HypParams := {})
     (modelCtx? : Option (State × Array Bool × LocalCertCtx) := none)
-    (satCands? : Option (Nat → Array Nat) := none) : HypResult :=
+    (satCands? : Option (Nat → Array Nat) := none) (accept : LocalGraph → Bool := fun _ => true) : HypResult :=
   let hasInv := cb.inverseRole.zipIdx.any fun (inv, ρ) => inv != ρ
   let (stSat, critSat, ctxSat?) := match modelCtx? with
     | some (sM, cM, xM) => (sM, cM, some xM)
     | none => (st, Array.replicate st.rep.size false, none)
   let ctx : SearchCtx := {
-    cb, st, stSat, critSat, ctxSat?, satCands?
+    cb, st, stSat, critSat, ctxSat?, satCands?, accept
     params := { params with pairwiseBlocking := params.pairwiseBlocking && hasInv }
     hasInverses := hasInv
   }
