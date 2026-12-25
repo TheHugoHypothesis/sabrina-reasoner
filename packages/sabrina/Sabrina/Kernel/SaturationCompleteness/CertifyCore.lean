@@ -13,29 +13,27 @@ open Sabrina.OWL2.SROIQD.Termination
 
 /-! #### 8.1 Executable check combinators -/
 
-def allRangeAux (f : Nat → Bool) : Nat → Nat → Bool
+/-- `f i && … && f (i + rem - 1)`. Specialized: calling `f` as a closure counts references to everything it uses at every
+    number, and with many threads on the same objects that cost more than the checks. -/
+@[specialize] def allRangeAux (f : Nat → Bool) : Nat → Nat → Bool
   | 0, _ => true
   | rem + 1, i => if f i then allRangeAux f rem (i + 1) else false
 
-def allRange (n : Nat) (f : Nat → Bool) : Bool :=
+@[inline] def allRange (n : Nat) (f : Nat → Bool) : Bool :=
   allRangeAux f n 0
 
-/-- Parallel 8-way range check above threshold `thresh`, kernel-proved sound. -/
+/-- Parallel range check above threshold `thresh`, kernel-proved sound. The range is cut into about 64 pieces, many
+    more than there are cores: the work is uneven (classes come first and have the long label lists), and with one
+    piece per core the first piece took nearly all the time. -/
 @[inline] def parAllRangeAt (thresh n : Nat) (f : Nat → Bool) : Bool :=
   if n < thresh then allRange n f
   else
-    let c := n / 8
-    let t1 := Task.spawn fun _ => allRangeAux f c 0
-    let t2 := Task.spawn fun _ => allRangeAux f c c
-    let t3 := Task.spawn fun _ => allRangeAux f c (2 * c)
-    let t4 := Task.spawn fun _ => allRangeAux f c (3 * c)
-    let t5 := Task.spawn fun _ => allRangeAux f c (4 * c)
-    let t6 := Task.spawn fun _ => allRangeAux f c (5 * c)
-    let t7 := Task.spawn fun _ => allRangeAux f c (6 * c)
-    let r8 := allRangeAux f (n - 7 * c) (7 * c)
-    t1.get && t2.get && t3.get && t4.get && t5.get && t6.get && t7.get && r8
+    let c := n / 64 + 1
+    let pieces := (List.range (n / c + 1)).map fun j =>
+      Task.spawn fun _ => allRangeAux f (min c (n - j * c)) (j * c)
+    pieces.all Task.get
 
-/-- Parallel 8-way range check for large graphs (`n ≥ 2048`), kernel-proved sound. -/
+/-- Parallel range check for large graphs (`n ≥ 2048`), kernel-proved sound. -/
 @[inline] def parAllRangeC (n : Nat) (f : Nat → Bool) : Bool :=
   parAllRangeAt 2048 n f
 
@@ -47,7 +45,7 @@ def allRange (n : Nat) (f : Nat → Bool) : Bool :=
     (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
   m.fold (fun acc k v => acc && f k v) true
 
-/-- Parallel 8-way `HashSet` check (above 512 entries), kernel-proved sound. -/
+/-- Parallel `HashSet` check (above 512 entries), kernel-proved sound. -/
 @[inline] def parAllHashSet {α : Type} [BEq α] [Hashable α]
     (s : Std.HashSet α) (f : α → Bool) : Bool :=
   if s.size < 512 then allHashSet s f
@@ -58,7 +56,7 @@ def allRange (n : Nat) (f : Nat → Bool) : Bool :=
       | some x => f x
       | none => true
 
-/-- Parallel 8-way `HashMap` check (above 8 entries), kernel-proved sound. -/
+/-- Parallel `HashMap` check (above 8 entries), kernel-proved sound. -/
 @[inline] def parAllHashMap {κ ν : Type} [BEq κ] [Hashable κ]
     (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
   if m.size < 8 then allHashMap m f
