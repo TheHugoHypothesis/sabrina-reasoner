@@ -87,6 +87,11 @@ def push (a : ChunkArray α) (v : α) : ChunkArray α :=
 
 @[inline] def all (a : ChunkArray α) (p : α → Bool) : Bool := a.chunks.all (·.all p)
 
+def find? (a : ChunkArray α) (p : α → Bool) : Option α := a.chunks.findSome? (·.find? p)
+
+/-- The elements with `p`, in order. -/
+def filter (a : ChunkArray α) (p : α → Bool) : ChunkArray α := ofArray (a.toArray.filter p)
+
 def map (f : α → β) (a : ChunkArray α) : ChunkArray β :=
   { chunks := a.chunks.map (·.map f) }
 

@@ -35,7 +35,7 @@ def SatState.mergeLocalNodes (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : Sat
   st := { st with
     mergedInto := mi
     out := st.out.set! drop #[]
-    inn := st.inn.set! drop #[]
+    inn := st.inn.set! drop {}
     loops := st.loops.set! drop {}
     loopsList := st.loopsList.set! drop #[]
     hasNom := st.hasNom.set! drop false
@@ -74,7 +74,7 @@ def SatState.mergeLocalNodes (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : Sat
               newInn := newInn.modify xr (·.push (e.role, u))
         | .satNode _ => kept := kept.push e
       keptOut := keptOut.push kept
-  st := { st with out := ChunkArray.ofArray keptOut, inn := ChunkArray.ofArray newInn, chainDirty := true, chainFullRebuild := true, chainExistDirty := true }
+  st := { st with out := ChunkArray.ofArray keptOut, inn := ChunkArray.ofArray (newInn.map .ofArray), chainDirty := true, chainFullRebuild := true, chainExistDirty := true }
   -- Re-add outgoing edges of `drop` onto `keep`, reusing an existing group to the same target.
   for e in dropOut do
     let tgt' := match e.target with
@@ -203,7 +203,7 @@ def SatState.mergeEdgeGroups (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : Sat
       if let .localNode tgtU := e.target then
         if tgtU < newInn.size then
           newInn := newInn.modify tgtU (·.push (e.role, x))
-  st := { st with inn := ChunkArray.ofArray newInn }
+  st := { st with inn := ChunkArray.ofArray (newInn.map .ofArray) }
   -- Propagate `u`'s `.all` and `inv(e.role)` `existByRole` onto `unifiedTarget` if local
   if let .localNode uTgt := unifiedTarget then
     let t := c.table
