@@ -616,7 +616,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       let topOk :=
         ctx.topOpt == t.lookup .top &&
         ctx.dualOf.size == t.concepts.size &&
-        parAllRange4 t.concepts.size fun k => ctx.dualOf.getD k none == t.lookup (c.concept k).dual
+        parAllRangeC t.concepts.size fun k => ctx.dualOf.getD k none == t.lookup (c.concept k).dual
       let nonSimpleOk := ctx.hasNonSimpleChar ||
         (p.chars.irreflexive.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
          p.chars.asymmetric.all (fun r => match t.lookupRole (r, false) with | some ρ => !ctx.affSet.contains ρ | none => false) &&
@@ -674,7 +674,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
         let stNomUsersBig : Std.HashMap Nat (Std.HashSet Nat) :=
           ctx.stNomUsers.fold (init := {}) fun m r us =>
             if us.size > 16 then m.insert r (arrayContainsSet us) else m
-        parAllRange4 n fun v =>
+        parAllRangeC n fun v =>
           if !isActive st crit v then true
           else
             let ll := st.labelList.getD v #[]
@@ -774,7 +774,7 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
           let revStepOk := allRange auto.numStates fun q =>
             (auto.stepList.getD q #[]).all fun aq =>
               ((ctx.revStepMap.getD aq.2 {}).getD aq.1 #[]).contains q
-          let witBaseOk := parAllRange4 n fun u =>
+          let witBaseOk := parAllRangeC n fun u =>
             if !isActive st crit u || ctx.stCanonArr.getD u u != u then true
             else
               (st.labelList.getD u #[]).all fun f =>

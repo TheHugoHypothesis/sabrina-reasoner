@@ -41,7 +41,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨⟨htopOk1, _hdualSz⟩, hdualOk⟩ := htopOk
   have htopEq : ctx.topOpt = c.table.lookup .top := beq_iff_eq.mp htopOk1
   have hdualEq : ∀ k, k < c.table.concepts.size → ctx.dualOf.getD k none = c.table.lookup (c.concept k).dual :=
-    fun k hk => beq_iff_eq.mp (parAllRange4_sound hdualOk k hk)
+    fun k hk => beq_iff_eq.mp (parAllRangeC_sound hdualOk k hk)
   have hautoCert : ∀ auto, ctx.auto? = some auto → RoleAutoCert c auto := by
     intro auto ha; rw [ha] at hautoOk; exact certifyRoleAuto_sound c auto hautoOk
   -- 2. Unpack `checkLocalModel`
@@ -118,7 +118,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       | .localNode u' => u' < m ∧ (e.role, u) ∈ (locInn.getD u' #[]).toList
       | .satNode v => ActiveNode st crit v ∧ isDeactivated g v = false := by
     intro u hu e he
-    have h1 := array_all_sound (parAllRange4_sound hlocInnFwd u hu) e he
+    have h1 := array_all_sound (parAllRangeC_sound hlocInnFwd u hu) e he
     cases ht : e.target with
     | localNode u' =>
       rw [ht] at h1
@@ -149,7 +149,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
     | satNode v => rw [ht] at hb; simp only [resolveTarget]; exact hlab_lt v hb
   -- Extract per-node `nodesOk` for `u < m` (splitting only the top-level 5 `&&`s)
   have hnodeU : ∀ u, u < m → _ := fun u hu =>
-    let h0 := parAllRange4_sound hnodesOk u hu
+    let h0 := parAllRangeC_sound hnodesOk u hu
     let h1 := Bool.and_eq_true_iff.mp h0
     let h2 := Bool.and_eq_true_iff.mp h1.1
     let h3 := Bool.and_eq_true_iff.mp h2.1
@@ -215,7 +215,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
                  | none => true)
         | _ => true) = true := by
     intro v hv
-    have hv1 := parAllRange4_sound hstNodesOk v hv.1
+    have hv1 := parAllRangeC_sound hstNodesOk v hv.1
     rw [isActiveB_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at hv1
     simp only [Bool.and_eq_true, beq_iff_eq] at hv1
     obtain ⟨⟨⟨⟨⟨_, hnom⟩, hiso⟩, hinn⟩, _hov⟩, hlab⟩ := hv1
@@ -251,7 +251,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       (ctx.stNoActiveInn.getD v false = true →
         ∀ pair ∈ (st.inn.getD v #[]).toList, pair.2 = v ∨ ¬ ActiveNode st crit pair.2) := by
     intro v hv
-    have hv1 := parAllRange4_sound hstNodesOk v hv.1
+    have hv1 := parAllRangeC_sound hstNodesOk v hv.1
     rw [isActiveB_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at hv1
     simp only [Bool.and_eq_true] at hv1
     obtain ⟨hnomRef, hnoInn⟩ := hv1.1.2
@@ -640,7 +640,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
     intro auto ha u hu
     have hlocTblEq : locTbl = buildLocalCanonTable c st crit g := by simp only [locTbl, ha]
     have h1 := hlocCanonOk; rw [ha] at h1
-    have h2 := parAllRange4_sound h1 u hu
+    have h2 := parAllRangeC_sound h1 u hu
     obtain ⟨heqB, hcase⟩ := Bool.and_eq_true_iff.mp h2
     have heq : locTbl.canonArr.getD u (.localNode u) = localCanon c st crit g u := by
       rw [hlocTblEq]; exact beq_iff_eq.mp heqB
@@ -787,7 +787,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
                 cases hte : targetCanon ctx locTbl e.target with
                 | localNode u1 => rw [hte] at h1; simp only [resolveTarget] at h1; omega
                 | satNode cv => rw [hte] at h1; simp only [resolveTarget] at h1; rw [h1]
-              have hg0 := parAllRange4_sound hgraftStepOk u₀ hu₀
+              have hg0 := parAllRangeC_sound hgraftStepOk u₀ hu₀
               simp only [hu₀Can, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hg0
               have hg1 := array_all_sound hg0 e he
               rw [htgCan] at hg1
@@ -820,7 +820,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
               cases hte : targetCanon ctx locTbl e.target with
               | localNode u1 => rw [hte] at h1; simp only [resolveTarget] at h1; omega
               | satNode cv => rw [hte] at h1; simp only [resolveTarget] at h1; rw [h1]
-            have hg0 := parAllRange4_sound hgraftStepOk u₀ hu₀
+            have hg0 := parAllRangeC_sound hgraftStepOk u₀ hu₀
             simp only [hu₀Can, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hg0
             have hg1 := array_all_sound hg0 e he
             rw [htgCan] at hg1
@@ -943,7 +943,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         · rw [hlab_lt w hwlt] at hfMem
           have hwCanSt : ctx.stCanonArr.getD w w = w :=
             (hstCanEq w hwSt).trans ((hcanonGraftLt w hwSt hwNd).symm.trans hwCan)
-          have h1 := parAllRange4_sound hwitBaseOk w hwlt
+          have h1 := parAllRangeC_sound hwitBaseOk w hwlt
           rw [isActiveB_iff.mpr hwSt, hwCanSt] at h1
           simp only [Bool.not_true, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte] at h1
           have h2 := array_all_sound h1 f ((hcl.labelListIff w hwSt f).mpr hfMem)
@@ -1113,7 +1113,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       have : (locInn.getD u #[]) = #[] := array_eq_empty_of_toList_nil hnil
       rw [this] at hne; simp at hne
     obtain ⟨rp, hrp⟩ := List.exists_mem_of_ne_nil _ hne'
-    have hb := array_all_sound (parAllRange4_sound hlocInnBwd u hu) rp hrp
+    have hb := array_all_sound (parAllRangeC_sound hlocInnBwd u hu) rp hrp
     obtain ⟨hlt, hany⟩ := Bool.and_eq_true_iff.mp hb
     have hlt' : rp.2 < m := decide_eq_true_eq.mp hlt
     obtain ⟨idx, hidx, hec⟩ := Array.any_eq_true.mp hany
@@ -1129,7 +1129,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
   -- Saturation nodes failing `rootOkB` are listed in `ctx.stPredSet` ...
   have hpredMem : ∀ v, ActiveNode st crit v → rootOkB c c.index st crit v = false → v ∈ ctx.stPredSet := by
     intro v hv hr
-    have hv1 := parAllRange4_sound hstNodesOk v hv.1
+    have hv1 := parAllRangeC_sound hstNodesOk v hv.1
     rw [isActiveB_iff.mpr hv, Bool.not_true, ite_eq_right (by decide)] at hv1
     simp only [Bool.and_eq_true] at hv1
     have h1 := hv1.1.1.1.1.1
@@ -2305,7 +2305,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
                     cases hte : targetCanon ctx locTbl e.target with
                     | localNode u1 => rw [hte] at h1; simp only [resolveTarget] at h1; omega
                     | satNode cv => rw [hte] at h1; simp only [resolveTarget] at h1; rw [h1]
-                  have hg0 := parAllRange4_sound hgraftStepOk u₀ hu₀
+                  have hg0 := parAllRangeC_sound hgraftStepOk u₀ hu₀
                   simp only [hu₀Can, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hg0
                   have hg1 := array_all_sound hg0 e he
                   rw [htgCan] at hg1
@@ -2335,7 +2335,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
                   cases hte : targetCanon ctx locTbl e.target with
                   | localNode u1 => rw [hte] at h1; simp only [resolveTarget] at h1; omega
                   | satNode cv => rw [hte] at h1; simp only [resolveTarget] at h1; rw [h1]
-                have hg0 := parAllRange4_sound hgraftStepOk u₀ hu₀
+                have hg0 := parAllRangeC_sound hgraftStepOk u₀ hu₀
                 simp only [hu₀Can, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hg0
                 have hg1 := array_all_sound hg0 e he
                 rw [htgCan] at hg1

@@ -121,20 +121,6 @@ def graftCrit (crit : Array Bool) (g : LocalGraph) : Array Bool :=
 
 /-! ### 2. Indexing & Helper Lemmas -/
 
-def parAllRange4 (n : Nat) (f : Nat → Bool) : Bool :=
-  if n < 2048 then allRange n f
-  else
-    let q := n / 8
-    let t1 := Task.spawn fun _ => allRangeAux f q 0
-    let t2 := Task.spawn fun _ => allRangeAux f q q
-    let t3 := Task.spawn fun _ => allRangeAux f q (2 * q)
-    let t4 := Task.spawn fun _ => allRangeAux f q (3 * q)
-    let t5 := Task.spawn fun _ => allRangeAux f q (4 * q)
-    let t6 := Task.spawn fun _ => allRangeAux f q (5 * q)
-    let t7 := Task.spawn fun _ => allRangeAux f q (6 * q)
-    let b8 := allRangeAux f (n - 7 * q) (7 * q)
-    t1.get && t2.get && t3.get && t4.get && t5.get && t6.get && t7.get && b8
-
 /-- Evaluate two pure Boolean checks in parallel when `large = true`. -/
 def parAnd2 (large : Bool) (a b : Unit → Bool) : Bool :=
   if large then

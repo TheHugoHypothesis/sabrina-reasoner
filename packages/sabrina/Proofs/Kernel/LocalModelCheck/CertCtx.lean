@@ -147,7 +147,7 @@ theorem certLocalCertCtx_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
   simp only [beq_iff_eq] at htopOk
   obtain ⟨⟨_, hdualSz⟩, hdualAll⟩ := htopOk
   have hdualEq : ∀ k, k < c.table.concepts.size → ctx.dualOf.getD k none = c.table.lookup (c.concept k).dual :=
-    fun k hk => beq_iff_eq.mp (parAllRange4_sound hdualAll k hk)
+    fun k hk => beq_iff_eq.mp (parAllRangeC_sound hdualAll k hk)
   have hdualOpt : ∀ k, ctx.dualOf.getD k none = c.table.lookup (c.concept k).dual ∨ ctx.dualOf.getD k none = none := by
     intro k
     by_cases hk : k < c.table.concepts.size
