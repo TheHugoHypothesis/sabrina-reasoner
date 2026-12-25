@@ -1,4 +1,5 @@
 import Sabrina.Semantics.SROIQD.Semantics
+import Sabrina.Semantics.SROIQD.ConceptHash
 import Sabrina.Semantics.Data.Datatypes
 
 /-!
@@ -384,12 +385,31 @@ def splitUnionAntecedent (sub sup : Concept) (acc : List Inclusion) : List Inclu
   | .disj a b => splitUnionAntecedent a sup (splitUnionAntecedent b sup acc)
   | c => ⟨c, sup⟩ :: acc
 
+scoped instance : Hashable Concept := ⟨hashConcept⟩
+
+/-- The number of members of a union. -/
+def unionSize : Concept → Nat
+  | .disj a b => unionSize a + unionSize b
+  | _ => 1
+
+/-- Add the unions in `c` to `s`, but not the parts of a union (`part`). -/
+def addUnions (part : Bool) : Concept → Std.HashSet Concept → Std.HashSet Concept
+  | .disj a b, s => addUnions true b (addUnions true a (if part then s else s.insert (.disj a b)))
+  | .conj a b, s => addUnions false b (addUnions false a s)
+  | .some _ c, s | .all _ c, s | .min _ _ c, s | .max _ _ c, s => addUnions false c s
+  | _, s => s
+
 /-- Split the union on the left of `q` if the right side is a class name. A node with a member of the union has the
-    union as a label only while an axiom has it on the left. Under a class name nothing is lost by that; otherwise an
-    existential for the union no longer sees the neighbours that satisfy it (`ore_ont_10929`). -/
-def splitNamed (q : Inclusion) (acc : List Inclusion) : List Inclusion :=
+    union as a label only while an axiom has it on the left, and that label matters:
+    - An existential for the union does not see the neighbours that satisfy it without the label, so there is no
+      split under anything but a class name (`ore_ont_10929`).
+    - A node that must satisfy the union, because some axiom has it on the right (`whole`), has to guess a member
+      although it has one. A split only pays there for a long union, whose labels grow with the square of its
+      length (`ore_ont_3080` has unions of five, `ore_ont_10949` of thousands). -/
+def splitNamed (whole : Std.HashSet Concept) (q : Inclusion) (acc : List Inclusion) : List Inclusion :=
   match q.sup with
-  | .lit _ true => splitUnionAntecedent q.sub q.sup acc
+  | .lit _ true =>
+    if unionSize q.sub < 100 && whole.contains q.sub then q :: acc else splitUnionAntecedent q.sub q.sup acc
   | _ => q :: acc
 
 /-- Attach property ranges, domains and functionality to the nodes that have an edge with the
@@ -404,6 +424,7 @@ def guardTopInclusions (p : Problem) : Problem :=
     | _ => false
   if onTop * (p.tbox.length + p.classAssertions.length) < 10000 then p else
   let skip := p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s
-  { p with tbox := p.tbox.foldr (init := []) fun q acc => splitNamed (guardTopInclusion skip q) acc }
+  let whole := p.tbox.foldl (init := {}) fun s q => addUnions false q.sup s
+  { p with tbox := p.tbox.foldr (init := []) fun q acc => splitNamed whole (guardTopInclusion skip q) acc }
 
 end Sabrina.OWL2.Classifiers

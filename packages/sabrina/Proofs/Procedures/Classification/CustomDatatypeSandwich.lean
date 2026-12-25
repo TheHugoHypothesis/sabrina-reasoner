@@ -563,23 +563,26 @@ theorem splitUnionAntecedent_holds_iff {dm : DatatypeMap} (i : Interpretation dm
     exact ⟨fun x hx => h x (.inl hx), fun x hx => h x (.inr hx)⟩
   | case2 acc c => simp only [List.forall_mem_cons]
 
-theorem splitNamed_holds_iff {dm : DatatypeMap} (i : Interpretation dm) (q : Inclusion) (acc : List Inclusion) :
-    (∀ q' ∈ splitNamed q acc, ∀ x, holds i x q'.sub → holds i x q'.sup) ↔
+theorem splitNamed_holds_iff {dm : DatatypeMap} (i : Interpretation dm) (whole : Std.HashSet Concept) (q : Inclusion)
+    (acc : List Inclusion) :
+    (∀ q' ∈ splitNamed whole q acc, ∀ x, holds i x q'.sub → holds i x q'.sup) ↔
       (∀ x, holds i x q.sub → holds i x q.sup) ∧ ∀ q' ∈ acc, ∀ x, holds i x q'.sub → holds i x q'.sup := by
   unfold splitNamed
   split
-  · exact splitUnionAntecedent_holds_iff i q.sup q.sub acc
+  · split
+    · exact List.forall_mem_cons
+    · exact splitUnionAntecedent_holds_iff i q.sup q.sub acc
   · exact List.forall_mem_cons
 
 theorem guardTopInclusions_tbox_iff {dm : DatatypeMap} (i : Interpretation dm)
-    (skip : Std.HashSet ALC.OrientedRole) : ∀ qs : List Inclusion,
-    (∀ q ∈ qs.foldr (init := []) (fun q acc => splitNamed (guardTopInclusion skip q) acc),
+    (skip : Std.HashSet ALC.OrientedRole) (whole : Std.HashSet Concept) : ∀ qs : List Inclusion,
+    (∀ q ∈ qs.foldr (init := []) (fun q acc => splitNamed whole (guardTopInclusion skip q) acc),
       ∀ x, holds i x q.sub → holds i x q.sup) ↔
       ∀ q ∈ qs, ∀ x, holds i x q.sub → holds i x q.sup
   | [] => Iff.rfl
   | q :: qs => by
     rw [List.foldr_cons, splitNamed_holds_iff, guardTopInclusion_holds_iff,
-      guardTopInclusions_tbox_iff i skip qs, List.forall_mem_cons]
+      guardTopInclusions_tbox_iff i skip whole qs, List.forall_mem_cons]
 
 theorem guardTopInclusions_models_iff {dm : DatatypeMap} {i : Interpretation dm} (p : Problem) :
     p.Models i ↔ (guardTopInclusions p).Models i := by
@@ -587,7 +590,8 @@ theorem guardTopInclusions_models_iff {dm : DatatypeMap} {i : Interpretation dm}
   dsimp only
   split
   · exact Iff.rfl
-  have hq := guardTopInclusions_tbox_iff i (p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s) p.tbox
+  have hq := guardTopInclusions_tbox_iff i (p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s)
+    (p.tbox.foldl (init := {}) fun s q => addUnions false q.sup s) p.tbox
   constructor
   · intro hm
     exact { hm with tbox := hq.mpr hm.tbox }
