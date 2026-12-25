@@ -856,41 +856,48 @@ def findAltBasePremises (c : CoreTBox p) (params : CoupledParams) (res : Result)
                 failNegs := failNegs.push idxNotB
   return if failNegs.isEmpty then #[idxA] else #[idxA] ++ failNegs
 
-/-- Untrusted helper: build a batched alternate critical-ABox model covering `a0` and up to 8
-    other failed classes, falling back to `a0` alone if the batched search clashes. -/
+/-- The open classes that no other open class implies: a node of `HumanCorpse` is one of `Corpse` too. Of equivalent
+classes, the first. -/
+def mostSpecificOpen (core : CoreTBox p) (res : Result) (sig : Std.HashSet IRI)
+    (certsList : List (IRI × Option VerifiedClassOut)) : Array (IRI × Nat) := Id.run do
+  let mut found : Array (IRI × Nat × Std.HashSet IRI) := #[]
+  for ac in certsList do
+    if ac.2.isNone then
+      if let some idxA := core.table.lookup (.lit ac.1 true) then
+        let above : Std.HashSet IRI := (subsumers core res sig idxA).foldl (fun s b => s.insert b) {}
+        if !found.any (·.2.2.contains ac.1) then
+          found := (found.filter fun x => !above.contains x.1).push (ac.1, idxA, above)
+  return found.map fun x => (x.1, x.2.1)
+
+/-- The first model that `build` finds with all of `extra`, half of it, a quarter, …, nothing. -/
+def buildWithMost (build : Array (Array Nat) → Option LocalGraph) : Nat → Array (Array Nat) → Option LocalGraph
+  | 0, _ => none
+  | fuel + 1, extra =>
+    match build extra with
+    | some g => some g
+    | none => if extra.isEmpty then none else buildWithMost build fuel (extra.take (extra.size / 2))
+
+/-- Untrusted helper: build an alternate critical-ABox model for `a0` and the other open classes, or as many of them
+    as go together. They may at most double the model, which has all individuals; a few always fit. -/
 def buildAltBaseGraph (core : CoreTBox p) (res : Result) (critBase : Array Bool)
     (sctxUnsat : CoupledSearchCtx) (params : CoupledParams) (sig : Std.HashSet IRI)
     (a0 : IRI) (prems : Array Nat) (certsList : List (IRI × Option VerifiedClassOut)) :
     Option LocalGraph :=
-  let seedRoots : Array Nat := Id.run do
-    let mut out : Array Nat := #[]
-    for r in [0:res.state.rep.size] do
-      if critBase.getD r false && !res.critical.getD r false then out := out.push r
-    return out
+  let critical := (Array.range res.state.rep.size).filter fun r => critBase.getD r false
+  let seedRoots := critical.filter fun r => !res.critical.getD r false
+  let individuals := critical.countP fun r => match core.table.nodes.getD (res.state.rep.getD r 0) .top with
+    | .atom (.nom _ true) => true
+    | _ => false
   let graftLvls := if sctxUnsat.hasNomInDisj then 2 else 1
-  let failedIris := certsList.filterMap fun ac => if ac.2.isNone then some ac.1 else none
-  let extraRoots : Array (Array Nat) := Id.run do
-    let mut out : Array (Array Nat) := #[]
-    let mut covered : Std.HashSet IRI := {}
-    for a in failedIris do
-      if out.size ≥ 8 then break
-      if covered.contains a then continue
-      if let some idxA := core.table.lookup (.lit a true) then
-        if a != a0 then
-          out := out.push #[idxA]
-        for sup in subsumers core res sig idxA do
-          covered := covered.insert sup
-    return out
+  let extraRoots := (((mostSpecificOpen core res sig certsList).filter (·.1 != a0)).take (individuals + 8)).map (#[·.2])
   let bud := min params.critABoxBudget 60000
-  match buildCritABoxModel core sctxUnsat bud graftLvls prems seedRoots extraRoots with
+  match buildWithMost (fun extra => buildCritABoxModel core sctxUnsat bud graftLvls prems seedRoots extra)
+      (extraRoots.size + 1) extraRoots with
   | some g => some g
   | none =>
-    match (if extraRoots.isEmpty then none else buildCritABoxModel core sctxUnsat bud graftLvls prems seedRoots) with
-    | some g => some g
-    | none =>
-      if prems.size > 2 then
-        buildCritABoxModel core sctxUnsat bud graftLvls #[prems[0]!, prems[1]!] seedRoots extraRoots
-      else none
+    if prems.size > 2 then
+      buildCritABoxModel core sctxUnsat bud graftLvls #[prems[0]!, prems[1]!] seedRoots extraRoots
+    else none
 
 /-- Solve a class again if it has no certificate yet. -/
 def fillMissingCert (solve : IRI → Option VerifiedClassOut) (ac : IRI × Option VerifiedClassOut) :
