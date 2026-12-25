@@ -583,7 +583,7 @@ theorem guardTopInclusions_tbox_iff {dm : DatatypeMap} (i : Interpretation dm)
 
 theorem guardTopInclusions_models_iff {dm : DatatypeMap} {i : Interpretation dm} (p : Problem) :
     p.Models i ↔ (guardTopInclusions p).Models i := by
-  have hq := guardTopInclusions_tbox_iff i (unmarkedRoles p) p.tbox
+  have hq := guardTopInclusions_tbox_iff i (p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s) p.tbox
   constructor
   · intro hm
     exact { hm with tbox := hq.mpr hm.tbox }

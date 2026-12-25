@@ -394,9 +394,11 @@ def splitNamed (q : Inclusion) (acc : List Inclusion) : List Inclusion :=
 
 /-- Attach property ranges, domains and functionality to the nodes that have an edge with the
     property. As consequences of `⊤` they would label every node of the saturation with every
-    property (`ore_ont_1270`: 20,000 of them at 49,000 nodes). -/
+    property (`ore_ont_1270`: 20,000 of them at 49,000 nodes). A property under a universal or an
+    at-most on the left of an axiom keeps its form: with the range `c` of `r`, every node satisfies
+    `∀r.c`, also one without an edge (`ore_ont_1123`). -/
 def guardTopInclusions (p : Problem) : Problem :=
-  let skip := unmarkedRoles p
+  let skip := p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s
   { p with tbox := p.tbox.foldr (init := []) fun q acc => splitNamed (guardTopInclusion skip q) acc }
 
 end Sabrina.OWL2.Classifiers
