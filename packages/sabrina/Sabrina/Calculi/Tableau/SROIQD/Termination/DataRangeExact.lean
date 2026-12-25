@@ -128,6 +128,14 @@ def sampleIntBounds (K : Nat) (b : IntegerBounds) : List Int :=
 def sampleIntSet (K : Nat) (bs : List IntegerBounds) : List Int :=
   (bs.flatMap (sampleIntBounds K)).eraseDups
 
+/-- `sampleIntSet` in linear time. -/
+def sampleIntSetFast (K : Nat) (bs : List IntegerBounds) : List Int :=
+  eraseDupsHash (bs.flatMap (sampleIntBounds K))
+
+@[csimp] theorem sampleIntSet_eq_fast : @sampleIntSet = @sampleIntSetFast := by
+  funext K bs
+  exact (eraseDupsHash_eq _).symm
+
 /-! ### 4. Exact two-way integer interval characterization -/
 
 def intFacetBounds (f : Facet) : Option IntegerBounds :=

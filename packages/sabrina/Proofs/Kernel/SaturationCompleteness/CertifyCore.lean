@@ -38,24 +38,17 @@ theorem parAllRangeAt_sound {thresh n : Nat} {f : Nat → Bool} (h : parAllRange
   by_cases hlt : n < thresh
   · rw [ite_eq_left hlt] at h; exact allRange_sound h
   · rw [ite_eq_right hlt] at h
-    simp only [Task.spawn, Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
     intro k hk
-    by_cases hk1 : k < n / 8
-    · exact allRangeAux_sound f (n / 8) 0 h1 k (by omega) (by omega)
-    · by_cases hk2 : k < 2 * (n / 8)
-      · exact allRangeAux_sound f (n / 8) (n / 8) h2 k (by omega) (by omega)
-      · by_cases hk3 : k < 3 * (n / 8)
-        · exact allRangeAux_sound f (n / 8) (2 * (n / 8)) h3 k (by omega) (by omega)
-        · by_cases hk4 : k < 4 * (n / 8)
-          · exact allRangeAux_sound f (n / 8) (3 * (n / 8)) h4 k (by omega) (by omega)
-          · by_cases hk5 : k < 5 * (n / 8)
-            · exact allRangeAux_sound f (n / 8) (4 * (n / 8)) h5 k (by omega) (by omega)
-            · by_cases hk6 : k < 6 * (n / 8)
-              · exact allRangeAux_sound f (n / 8) (5 * (n / 8)) h6 k (by omega) (by omega)
-              · by_cases hk7 : k < 7 * (n / 8)
-                · exact allRangeAux_sound f (n / 8) (6 * (n / 8)) h7 k (by omega) (by omega)
-                · exact allRangeAux_sound f (n - 7 * (n / 8)) (7 * (n / 8)) h8 k (by omega) (by omega)
+    have hc : 0 < n / 64 + 1 := Nat.succ_pos _
+    have hj : k / (n / 64 + 1) < n / (n / 64 + 1) + 1 :=
+      Nat.lt_succ_of_le (Nat.div_le_div_right (Nat.le_of_lt hk))
+    have hp := List.all_eq_true.mp h _ (List.mem_map.mpr ⟨_, List.mem_range.mpr hj, rfl⟩)
+    simp only [Task.spawn] at hp
+    have h1 : k / (n / 64 + 1) * (n / 64 + 1) ≤ k := Nat.div_mul_le_self _ _
+    have h2 : k < k / (n / 64 + 1) * (n / 64 + 1) + (n / 64 + 1) := by
+      have := Nat.lt_div_mul_add (a := k) hc
+      exact this
+    exact allRangeAux_sound f _ _ hp k h1 (by omega)
 
 theorem parAllRangeC_sound {n : Nat} {f : Nat → Bool} (h : parAllRangeC n f = true) :
     ∀ k, k < n → f k = true :=
@@ -473,36 +466,66 @@ theorem mapArrSet_sound {β : Type} [BEq β] [LawfulBEq β] [Hashable β] [Lawfu
     rw [Std.HashMap.getD_eq_getD_getElem?, hp']
     exact h2
 
-private theorem arrArrSet_outer {β : Type} [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
-    (A : Array (Array β)) (thr : Nat) (L : List Nat) (s : Std.HashSet (Nat × β)) (x : Nat × β)
-    (h : (L.foldl (fun s i =>
-      let a := A.getD i #[]
-      if thr < a.size then a.foldl (fun s b => s.insert (i, b)) s else s) s).contains x = true) :
-    s.contains x = true ∨ x.2 ∈ (A.getD x.1 #[]).toList := by
-  induction L generalizing s with
-  | nil => exact .inl h
-  | cons i L ih =>
-    rcases ih _ h with h' | h'
-    · simp only [] at h'
-      split at h'
-      · rw [← Array.foldl_toList] at h'
-        rcases mapArrSet_inner i (A.getD i #[]).toList s x h' with h'' | ⟨h1, h2⟩
-        · exact .inl h''
-        · exact .inr (h1 ▸ h2)
-      · exact .inl h'
-    · exact .inr h'
+private theorem foldl_inv {α β : Type} {I : β → Prop} {g : β → α → β} :
+    ∀ (l : List α) (b : β), (∀ b x, x ∈ l → I b → I (g b x)) → I b → I (l.foldl g b)
+  | [], _, _, h => h
+  | x :: l, b, hg, h =>
+    foldl_inv l (g b x) (fun b y hy => hg b y (List.mem_cons_of_mem _ hy)) (hg b x List.mem_cons_self h)
 
-theorem arrHas_sound {β : Type} [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
-    {A : Array (Array β)} {thr i : Nat} {x : β}
-    (h : arrHas (arrArrSet A thr) A i x = true) : x ∈ (A.getD i #[]).toList := by
-  unfold arrHas at h
-  simp only [] at h
+theorem innBySource_sound {inn : Array (Array (Nat × Nat))} {nR v k : Nat}
+    (h : k ∈ (innBySource inn nR).getD v #[]) :
+    ∃ w ρ, ρ < nR ∧ k = w * nR + ρ ∧ (ρ, v) ∈ (inn.getD w #[]).toList := by
+  let I : Array (Array Nat) → Prop := fun m => ∀ v k, k ∈ m.getD v #[] →
+    ∃ w ρ, ρ < nR ∧ k = w * nR + ρ ∧ (ρ, v) ∈ (inn.getD w #[]).toList
+  suffices hI : I (innBySource inn nR) from hI v k h
+  unfold innBySource
+  refine foldl_inv (I := I) _ _ (fun m w _ hm => ?_) ?_
+  · dsimp only
+    split
+    · rw [← Array.foldl_toList]
+      refine foldl_inv (I := I) _ _ (fun m p hp hm => ?_) hm
+      split
+      · next hlt =>
+        intro v k hk
+        rw [Array.getD_eq_getD_getElem?, Array.getElem?_modify] at hk
+        split at hk
+        · next hv =>
+          cases hmv : m[v]? with
+          | none => simp [hmv] at hk
+          | some a =>
+            simp only [hmv, Option.map_some, Option.getD_some, Array.mem_push] at hk
+            rcases hk with hk | hk
+            · exact hm v k (by rw [Array.getD_eq_getD_getElem?, hmv]; exact hk)
+            · exact ⟨w, p.1, hlt, hk, hv ▸ hp⟩
+        · exact hm v k (by rw [Array.getD_eq_getD_getElem?]; exact hk)
+      · exact hm
+    · exact hm
+  · intro v k hk
+    rw [Array.getD_eq_getD_getElem?, Array.getElem?_replicate] at hk
+    split at hk <;> simp at hk
+
+theorem innHas_sound {inn : Array (Array (Nat × Nat))} {nR v w ρ : Nat} {own : Array Nat}
+    (hown : own = (innBySource inn nR).getD v #[])
+    (h : innHas own (if own.size ≤ 16 then {} else arrayContainsSetC own) inn nR v w ρ = true) :
+    (ρ, v) ∈ (inn.getD w #[]).toList := by
+  unfold innHas at h
+  dsimp only at h
   split at h
   · exact Array.mem_def.mp (Array.contains_iff_mem.mp h)
-  · unfold arrArrSet at h
-    rcases arrArrSet_outer A thr _ {} (i, x) h with h' | h'
-    · simp at h'
-    · exact h'
+  · obtain ⟨hρ, h⟩ := Bool.and_eq_true_iff.mp h
+    have hρ := decide_eq_true_eq.mp hρ
+    have hk : w * nR + ρ ∈ own := by
+      split at h
+      · exact Array.contains_iff_mem.mp h
+      · exact Array.mem_def.mpr (mem_of_arrayContainsSetC h)
+    obtain ⟨w', ρ', hρ', heq, hmem⟩ := innBySource_sound (hown ▸ hk)
+    have hpos : 0 < nR := Nat.lt_of_le_of_lt (Nat.zero_le _) hρ
+    have h1 : ρ = ρ' := by
+      have := congrArg (· % nR) heq
+      simpa [Nat.mul_add_mod_self_right, Nat.mod_eq_of_lt hρ, Nat.mod_eq_of_lt hρ'] using this
+    subst h1
+    have h2 : w = w' := Nat.eq_of_mul_eq_mul_right hpos (Nat.add_right_cancel heq)
+    exact h2 ▸ hmem
 
 theorem certEdges_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
     (h : certEdges c st crit = true) :
@@ -526,7 +549,7 @@ theorem certEdges_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
     have h2 := array_all_sound h1.2 e he
     simp only [Bool.and_eq_true] at h2
     exact ⟨isActive_iff.mp h2.1.1.1.1, decide_eq_true_eq.mp h2.1.1.1.2,
-      decide_eq_true_eq.mp h2.1.1.2, arrHas_sound h2.1.2,
+      decide_eq_true_eq.mp h2.1.1.2, innHas_sound rfl h2.1.2,
       Std.HashSet.contains_iff_mem.mp h2.2⟩
   exact ⟨fun v hv e he => by
       obtain ⟨ha, hr, hc, hi, hf⟩ := (hvOk v hv).2 e he

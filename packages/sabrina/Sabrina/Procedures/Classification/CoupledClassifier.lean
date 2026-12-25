@@ -1,3 +1,4 @@
+import Sabrina.Frontend.Preprocess.PropertyModule
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Frontend.Preprocess.BinaryAbsorption
 import Sabrina.Frontend.Preprocess.NominalAbsorption
@@ -7,6 +8,7 @@ import Sabrina.Engines.Coupled.Search
 import Sabrina.Engines.Coupled.Params
 import Sabrina.Engines.Hypertableau
 import Sabrina.Observability.Trace
+import Sabrina.Observability.Memory
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
 import Sabrina.Procedures.Classification.CustomDatatypeSandwich
 
@@ -387,7 +389,7 @@ private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUns
       match sat with
       | .sat g => .model g
       | _ =>
-        match (if done.stuck then .stuck else refuteCoupled c sctxUnsat premises work) with
+        match (if done.stuck then .stuck else refuteCoupled c sctxUnsat premises work turn) with
         | .refuted pf => .refuted pf
         | ref =>
           match (if done.rejected then .satRej else match hyp? with
@@ -400,21 +402,18 @@ private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUns
                 stuck := match ref with | .stuck => true | _ => false
                 rejected := match hyp with | .satRej => true | _ => false }
 
-/-- How many turns the classes get on the base models at hand before other base models are tried. A new base
-model costs about as much work as the saturated state has labels, so cheaper turns go first. -/
-def shortTurnCount (params : CoupledParams) (st : State) : Nat := Id.run do
+/-- The turns before other base models are tried. A new base model costs about as much work as the saturated state
+has labels, so the turns that are cheaper than that go first, and three in any case. -/
+def shortTurns (params : CoupledParams) (st : State) : List Nat :=
   let labels := st.labelList.foldl (fun n ll => n + ll.size) 0
-  let mut n := 3
-  while params.unsatBudget * 4 ^ (n - 1) < labels && n < 6 do n := n + 1
-  return n
+  List.range (if params.unsatBudget * 4 ^ 3 ≥ labels then 3 else if params.unsatBudget * 4 ^ 4 ≥ labels then 4 else 5)
 
-/-- The turns before other base models are tried. -/
-def shortTurns (params : CoupledParams) (st : State) : List Nat := List.range (shortTurnCount params st)
-
-/-- The turns for what no base model could settle in the short ones. -/
+/-- The turns for what no base model could settle in the short ones: three, and the one that a large state
+(`ore_ont_16420`) puts off until other base models had their short turns. -/
 def longTurns (params : CoupledParams) (st : State) : List Nat :=
-  let n := shortTurnCount params st
-  [n, n + 1]
+  let labels := st.labelList.foldl (fun n ll => n + ll.size) 0
+  let n := (shortTurns params st).length
+  if params.unsatBudget * 4 ^ (n - 1) < labels then [n, n + 1, n + 2, n + 3] else [n, n + 1, n + 2]
 
 /-- A model of `premises` if one is found cheaply, for searches that only save later ones. -/
 private def proposeModel (c : CoreTBox p) (params : CoupledParams) (sctx : CoupledSearchCtx)
@@ -881,36 +880,46 @@ def fillMissingCert (solve : IRI → Option VerifiedClassOut) (ac : IRI × Optio
 
 /-- When an initial grafted ABox base baked an unentailed disjunction choice into a critical
     nominal, build one alternate grafted ABox base seeded with the failed classes' premises,
-    certify it once, and re-solve only the failed classes against it. -/
+    certify it once, and re-solve only the failed classes against it. A class gets one base; then
+    the next one has its turn (`ore_ont_9540`), and `tried` lists those that had it. -/
 def coupledRetryAltBases (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
     (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat)
-    (hyp? : Option Hypertableau.HypFallback) (turns : List Nat) :
+    (hyp? : Option Hypertableau.HypFallback) (numWorkers : Nat) (turns : List Nat) (tried : List IRI) :
     Nat → List (IRI × Option VerifiedClassOut) → List (IRI × Option VerifiedClassOut)
   | 0, certsList => certsList
   | fuel + 1, certsList =>
     if res.state.labelList.size != res.state.rep.size then certsList
-    else match certsList.find? (fun ac => ac.2.isNone) with
+    else match certsList.find? (fun ac => ac.2.isNone && !tried.contains ac.1) with
     | none => certsList
     | some (a0, _) =>
       let prems := failPrems a0
       if prems.isEmpty then certsList
       else
         match buildAltBaseGraph core res critBase sctxUnsat params sig a0 prems certsList with
-        | none => certsList
+        | none =>
+          coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? numWorkers turns (a0 :: tried) fuel certsList
         | some g2 =>
           match Observability.timed "coupled.alt_base.graft"
               (fun _ => coupledCertifyABoxGraft core ix res g2 (some ctxBase))
               (fun r => [("ok", .bool r.isSome)]) with
-          | none => certsList
+          | none =>
+            coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? numWorkers turns (a0 :: tried) fuel certsList
           | some (st2, crit2, ctx2) =>
             let sctx2 := coupledSearchCtxP params core ix st2 crit2 ctx2
               (some res.state.rep.size) (some res.state.nodeOf)
             let baseIdx2 := buildBaseModelIndex core ix res st2 crit2
             let vf2 := coupledSolveAndVerify core ix res st2 crit2 #[] #[] st2 crit2 ctx2 sig
               (fun x => solveOneClassCoupled core params res st2 crit2 baseIdx2 #[] #[] sctx2 sctxUnsat {} sig turns x hyp?)
-            let updated := certsList.map (fillMissingCert vf2)
-            coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? turns fuel updated
+            let updated := mapParallel numWorkers (fillMissingCert vf2) certsList params.tasksPerWorker
+            coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? numWorkers turns (a0 :: tried) fuel updated
+
+/-- The premises (`failPrems`) of the first open classes, found in parallel: every other base model needs those of
+one class, and they take seconds. A table and not a function, which would find them again on every call. -/
+def prepareFailPrems (failPrems : IRI → Array Nat) (numWorkers : Nat)
+    (certsList : List (IRI × Option VerifiedClassOut)) : Std.HashMap IRI (Array Nat) :=
+  let first := (certsList.filterMap fun ac => if ac.2.isNone then some ac.1 else none).take 8
+  .ofList (mapParallel numWorkers (fun a => (a, failPrems a)) first 1)
 
 /-- Go on with the classes that the short turns left open: other base models with short turns, then long turns
 on the first base (`solveLong`), then other base models with long turns. -/
@@ -919,8 +928,10 @@ def coupledTakeBaseTurns (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
     (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat)
     (hyp? : Option Hypertableau.HypFallback) (solveLong : IRI → Option VerifiedClassOut)
     (certsList : List (IRI × Option VerifiedClassOut)) : List (IRI × Option VerifiedClassOut) :=
-  let otherBases := fun turns => coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems
-    hyp? turns 2
+  let prepared := prepareFailPrems failPrems numWorkers certsList
+  let otherBases := fun turns => coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig
+    (fun a => match prepared[a]? with | some prems => prems | none => failPrems a)
+    hyp? numWorkers turns [] 3
   otherBases (longTurns params res.state)
     (mapParallel numWorkers (fillMissingCert solveLong) (otherBases (shortTurns params res.state) certsList)
       params.tasksPerWorker)
@@ -1194,10 +1205,13 @@ def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Resu
   let ctx0 := ctxOrBuild core ix res ctx0?
   let sctx0 := Observability.timed "coupled.crit_abox.build_sctx"
     (fun _ => coupledSearchCtxP params core ix res.state res.critical ctx0) (fun _ => [])
+  -- The probe may do as much work as the saturation left labels: little next to the saturation itself, and
+  -- without it an inconsistent ontology with many individuals goes to the model search (`ore_ont_1123`).
   let probe := Observability.timed "coupled.crit_abox.refute_probe" (fun _ =>
+    let labels := res.state.labelList.foldl (fun n ll => n + ll.size) 0
     coupledTryABoxRefute core ix res abox
       { params with aboxRefuteTries := min 1 params.aboxRefuteTries,
-                    aboxRefuteBudget := params.aboxRefuteBudget / 2 } sctx0 true)
+                    aboxRefuteBudget := max (params.aboxRefuteBudget / 2) labels } sctx0 true)
     (fun r => [("refuted", .bool r.isSome)])
   match probe.bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf) with
   | some h => some h
@@ -1228,6 +1242,14 @@ def par2IfSeq {α γ : Type} (seqFirst : Bool) (f : Unit → Bool) (g : Unit →
   else
     let (ok, x) := par2 f g
     if ok then onTrue x else onFalse ()
+
+/-- `rest ()` if `check ()` holds, nothing otherwise. When `large`, both run at the same time: the check hardly ever
+    fails, and the answer waits for it. -/
+def overlapCheck {γ : Type} (large : Bool) (check : Unit → Bool) (rest : Unit → Option γ) : Option γ :=
+  if large then
+    let (ok, answer) := par2 check rest
+    if ok then answer else none
+  else if check () then rest () else none
 
 def combineCustomData (hWeak? hStrong? : Option ClassHierarchy) : Option SatSeedResult :=
   match hWeak? with
@@ -1273,9 +1295,9 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
                ("critical", .nat (r.2.1.critical.foldl (fun n b => if b then n + 1 else n) 0)),
                ("inconsistent", .bool r.2.2.1.inconsistent),
                ("log_steps", .nat r.2.2.2.size)])
-  let chk := Observability.timed "coupled.sat_check"
+  let replay := fun (_ : Unit) => Observability.timed "coupled.sat_check"
     (fun _ => SatCheck.checkSatLog core auto? log)
-  if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core chk abox then
+  if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core (replay ()) abox then
     some { pureHierarchy? := some {
       consistent := false
       classes := namedClasses
@@ -1284,9 +1306,11 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
       equivalences := []
       directParents := []
     } }
-  else if !(Observability.timed "coupled.sat_match" fun _ => SatCheck.checkSatStateMatches res.state chk) then
-    none
-  else if !(Observability.timed "coupled.certify_core" fun _ => certifyCoreProblem core) then
+  else overlapCheck (decide (log.size ≥ 200000))
+      (fun _ =>
+        let chk := replay ()
+        Observability.timed "coupled.sat_match" fun _ => SatCheck.checkSatStateMatches res.state chk) fun _ =>
+    if !(Observability.timed "coupled.certify_core" fun _ => certifyCoreProblem core) then
     none
   else
     let sig := buildSignatureSet namedClasses
@@ -1295,6 +1319,9 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
     -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
     let allSatDecided := namedClasses.all (classDecided core res)
     let hasCritABox := hasCriticalABox core res abox
+    -- Freeing a large graph takes seconds: a complete answer does not wait for it.
+    let endsLargeRun := fun (r : Option SatSeedResult) =>
+      decide (res.state.rep.size ≥ 50000) && (r.bind (·.pureHierarchy?)).isSome
     if Observability.emit "coupled.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
         fun _ => allSatDecided then
       if !hasCritABox &&
@@ -1305,7 +1332,8 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           match classStatusAt core res a with
           | some (idx, _, _, _) => subsumers core res sig idx
           | none => #[]
-        some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
+        let answer := some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
+        Observability.leaveAllocated (endsLargeRun answer) (core, res) answer
       else
         Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig none)
@@ -1321,19 +1349,20 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
         (fun _ => Observability.timed "coupled.shared_models"
           (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
           (fun r => [("built", .nat (r.2.filterMap id).length)]))
-        (fun sharedRaw => Observability.timed "coupled.per_class"
-          (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
-            sig sharedRaw (some ctx) sharedRaw.1)
-          (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
-                     ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)]))
+        (fun sharedRaw =>
+          let answer := Observability.timed "coupled.per_class"
+            (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
+              sig sharedRaw (some ctx) sharedRaw.1)
+            (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                       ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)])
+          Observability.leaveAllocated (endsLargeRun answer) (core, res, ctx, sharedRaw) answer)
         (fun _ => Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig (some ctx))
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome)]))
 
-/-- Certified parallel saturation-coupled classifier returning either a complete `pureHierarchy?`
-    or a certified partial `SatSeedResult` preserving every class that passed `verifyClassCert`. -/
-def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+/-- `classifyCoupledOrSeed` for an ontology without unused property axioms. -/
+def classifyCoupledModule (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
     (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
     (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
@@ -1348,7 +1377,7 @@ def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers :
     match Observability.timed "coupled.normalize" fun _ => normalizeWithDefs binAbs with
     | none => none
     | some (_, pRaw) =>
-      let p0 := tightenOwlRealRanges pRaw
+      let p0 := guardTopInclusions (tightenOwlRealRanges pRaw)
       if problemUsesOwlReal p0 then none
       else if problemHasCustomData p0 then
         let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000
@@ -1361,6 +1390,15 @@ def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers :
             (fun r => [("answered", .bool r.isSome)]))
       else
         classifyCoupledProblem p0 namedClasses numWorkers params
+
+/-- Certified parallel saturation-coupled classifier returning either a complete `pureHierarchy?`
+    or a certified partial `SatSeedResult` preserving every class that passed `verifyClassCert`. -/
+def classifyCoupledOrSeed (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
+  classifyCoupledModule
+    (Observability.timed "coupled.property_module" fun _ => ModuleExtraction.dropUnusedPropertyAxioms o)
+    namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption
 
 /-- Certified parallel saturation-coupled classifier (`classifyCoupled`):
     - Returns `some h` with kernel-checked soundness & completeness (`classifyCoupled_sound_complete`)

@@ -316,8 +316,24 @@ def sampleNonDecRatBounds (K : Nat) (b : RatBounds) : List Rat :=
 def sampleProperDecSet (K : Nat) (bs : List RatBounds) : List Rat :=
   (bs.flatMap (sampleProperDecBounds K)).eraseDups
 
+/-- `sampleProperDecSet` in linear time. -/
+def sampleProperDecSetFast (K : Nat) (bs : List RatBounds) : List Rat :=
+  eraseDupsHash (bs.flatMap (sampleProperDecBounds K))
+
+@[csimp] theorem sampleProperDecSet_eq_fast : @sampleProperDecSet = @sampleProperDecSetFast := by
+  funext K bs
+  exact (eraseDupsHash_eq _).symm
+
 def sampleNonDecRatSet (K : Nat) (bs : List RatBounds) : List Rat :=
   (bs.flatMap (sampleNonDecRatBounds K)).eraseDups
+
+/-- `sampleNonDecRatSet` in linear time. -/
+def sampleNonDecRatSetFast (K : Nat) (bs : List RatBounds) : List Rat :=
+  eraseDupsHash (bs.flatMap (sampleNonDecRatBounds K))
+
+@[csimp] theorem sampleNonDecRatSet_eq_fast : @sampleNonDecRatSet = @sampleNonDecRatSetFast := by
+  funext K bs
+  exact (eraseDupsHash_eq _).symm
 
 /-! ### 3. Numeric atomic classification (`NumericKind`, `extractNumAtom`) -/
 

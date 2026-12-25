@@ -101,6 +101,7 @@ import Proofs.Frontend.Preprocess.Interned
 import Proofs.Frontend.Preprocess.Locality
 import Proofs.Frontend.Preprocess.NominalAbsorption
 import Proofs.Frontend.Preprocess.Normalize
+import Proofs.Frontend.Preprocess.PropertyModule
 import Proofs.Frontend.Preprocess.RealUnfold
 import Proofs.Frontend.Preprocess.RoleAbsorption
 import Proofs.Kernel.Data.DataCertificates

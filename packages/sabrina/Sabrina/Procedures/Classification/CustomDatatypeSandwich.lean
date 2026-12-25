@@ -1,4 +1,5 @@
 import Sabrina.Semantics.SROIQD.Semantics
+import Sabrina.Semantics.SROIQD.ConceptHash
 import Sabrina.Semantics.Data.Datatypes
 
 /-!
@@ -336,5 +337,94 @@ def tightenOwlRealRanges (p : Problem) : Problem :=
     tbox := p.tbox.map fun q => ⟨tightenRealConcept p q.sub, tightenRealConcept p q.sup⟩
     keys := p.keys.map fun k => { k with cls := tightenRealConcept p k.cls }
     classAssertions := p.classAssertions.map fun (a, c) => (a, tightenRealConcept p c) }
+
+/-- Add the roles of the edges that `c` asks for: its existentials, or, on the left of an inclusion, its
+    universals and at-mosts. -/
+def edgeRoles (left : Bool) : Concept → Std.HashSet ALC.OrientedRole → Std.HashSet ALC.OrientedRole
+  | .conj a b, s | .disj a b, s => edgeRoles left b (edgeRoles left a s)
+  | .some r c, s | .min _ r c, s => edgeRoles left c (if left then s else s.insert r)
+  | .all r c, s | .max _ r c, s => edgeRoles left c (if left then s.insert r else s)
+  | .self r _, s => s.insert r
+  | _, s => s
+
+/-- Roles that a node may have at its end of an edge without an existential of its own: role chains lead
+    to them, a predecessor asked for the converse, or an assertion gives the edge (`ore_ont_16056`). -/
+def unmarkedRoles (p : Problem) : Std.HashSet ALC.OrientedRole := Id.run do
+  let asked := p.tbox.foldl (init := {}) fun s q => edgeRoles true q.sub (edgeRoles false q.sup s)
+  let asked := p.classAssertions.foldl (init := asked) fun s ac => edgeRoles false ac.2 s
+  let asked := p.objAssertions.foldl (init := asked) fun s (r, _, _) => (s.insert (r, false)).insert (r, true)
+  let mut seen : Std.HashSet ALC.OrientedRole := asked.fold (fun s r => s.insert (ALC.converse r)) {}
+  for ch in p.chains do seen := (seen.insert (ch.head, false)).insert (ch.head, true)
+  if seen.isEmpty then return seen
+  let above := fun (m : Std.HashMap ALC.OrientedRole (List ALC.OrientedRole)) (r s : ALC.OrientedRole) =>
+    m.alter r fun o => some (s :: o.getD [])
+  let ups := p.rules.foldl (init := {}) fun m (r, s) => above (above m r s) (ALC.converse r) (ALC.converse s)
+  let mut todo := seen.toArray
+  let mut i := 0
+  while h : i < todo.size do
+    for s in ups.getD todo[i] [] do
+      if !seen.contains s then
+        seen := seen.insert s
+        todo := todo.push s
+    i := i + 1
+  return seen
+
+/-- `⊤ ⊑ ∀r.c` and `⊤ ⊑ ≤n r.c` only say something about nodes with an `r`-edge, so they equal
+    `∃r.⊤ ⊑ ∀r.c` and `∃r.⊤ ⊑ ≤n r.c`. Not for the roles in `skip`: there a node may have the edge
+    without the label `∃r.⊤`. -/
+def guardTopInclusion (skip : Std.HashSet ALC.OrientedRole) : Inclusion → Inclusion
+  | ⟨.top, .all r c⟩ => if skip.contains r then ⟨.top, .all r c⟩ else ⟨.some r .top, .all r c⟩
+  | ⟨.top, .max n r c⟩ =>
+    if skip.contains r then ⟨.top, .max n r c⟩ else ⟨.some r .top, .max n r c⟩
+  | q => q
+
+/-- `A ⊔ B ⊑ C` equals `A ⊑ C` and `B ⊑ C`. A long enumeration is a union nested once per
+    member; kept as an antecedent, each member's node would carry every union above it. -/
+def splitUnionAntecedent (sub sup : Concept) (acc : List Inclusion) : List Inclusion :=
+  match sub with
+  | .disj a b => splitUnionAntecedent a sup (splitUnionAntecedent b sup acc)
+  | c => ⟨c, sup⟩ :: acc
+
+scoped instance : Hashable Concept := ⟨hashConcept⟩
+
+/-- The number of members of a union. -/
+def unionSize : Concept → Nat
+  | .disj a b => unionSize a + unionSize b
+  | _ => 1
+
+/-- Add the unions in `c` to `s`, but not the parts of a union (`part`). -/
+def addUnions (part : Bool) : Concept → Std.HashSet Concept → Std.HashSet Concept
+  | .disj a b, s => addUnions true b (addUnions true a (if part then s else s.insert (.disj a b)))
+  | .conj a b, s => addUnions false b (addUnions false a s)
+  | .some _ c, s | .all _ c, s | .min _ _ c, s | .max _ _ c, s => addUnions false c s
+  | _, s => s
+
+/-- Split the union on the left of `q` if the right side is a class name. A node with a member of the union has the
+    union as a label only while an axiom has it on the left, and that label matters:
+    - An existential for the union does not see the neighbours that satisfy it without the label, so there is no
+      split under anything but a class name (`ore_ont_10929`).
+    - A node that must satisfy the union, because some axiom has it on the right (`whole`), has to guess a member
+      although it has one. A split only pays there for a long union, whose labels grow with the square of its
+      length (`ore_ont_3080` has unions of five, `ore_ont_10949` of thousands). -/
+def splitNamed (whole : Std.HashSet Concept) (q : Inclusion) (acc : List Inclusion) : List Inclusion :=
+  match q.sup with
+  | .lit _ true =>
+    if unionSize q.sub < 100 && whole.contains q.sub then q :: acc else splitUnionAntecedent q.sub q.sup acc
+  | _ => q :: acc
+
+/-- Attach property ranges, domains and functionality to the nodes that have an edge with the
+    property. As consequences of `⊤` they would label every node of the saturation with every
+    property (`ore_ont_1270`: 20,000 of them at 49,000 nodes). A property under a universal or an
+    at-most on the left of an axiom keeps its form: with the range `c` of `r`, every node satisfies
+    `∀r.c`, also one without an edge (`ore_ont_1123`). Where there are fewer than ten thousand such
+    labels, they cost nothing and nothing is changed: the model search does better with them (`ore_ont_9540`). -/
+def guardTopInclusions (p : Problem) : Problem :=
+  let onTop := p.tbox.countP fun q => match q with
+    | ⟨.top, .all ..⟩ | ⟨.top, .max ..⟩ => true
+    | _ => false
+  if onTop * (p.tbox.length + p.classAssertions.length) < 10000 then p else
+  let skip := p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s
+  let whole := p.tbox.foldl (init := {}) fun s q => addUnions false q.sup s
+  { p with tbox := p.tbox.foldr (init := []) fun q acc => splitNamed whole (guardTopInclusion skip q) acc }
 
 end Sabrina.OWL2.Classifiers

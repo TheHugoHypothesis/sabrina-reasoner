@@ -53,16 +53,17 @@ def HypFallback.trySatOrRefuteDetailed (hf : HypFallback) (c : CoreTBox p) (ix :
   let p0 := premises.getD 0 0
   let cb := hf.cb.get
   let params : HypParams := { maxWork := work }
-  match runHyp cb stOrig premises params (some (stSat, critSat, ctxSat)) satCands? with
-  | .openGraph g =>
-    if checkLocalModel c ix stSat critSat ctxSat g then
+  let accept := checkLocalModel c ix stSat critSat ctxSat
+  match runHyp cb stOrig premises params (some (stSat, critSat, ctxSat)) satCands? accept with
+  | .openGraph g | .rejectedGraph g _ =>
+    if accept g then
       Observability.emit "coupled.hyp" (fun _ => [("res", .str "sat"), ("p0", .nat p0), ("nodes", .nat g.rep.size)]) fun _ => .sat g
     else if stSat.rep.size > stOrig.rep.size then
       -- On a grafted ABox/stacked base, retry model search transferring directly from `stSat`
       -- so nominal nodes inherit grafted ABox labels (open models only; never return `IntRefute`).
-      match runHyp cb stSat premises params (some (stSat, critSat, ctxSat)) satCands? with
+      match runHyp cb stSat premises params (some (stSat, critSat, ctxSat)) satCands? accept with
       | .openGraph g2 =>
-        if checkLocalModel c ix stSat critSat ctxSat g2 then
+        if accept g2 then
           Observability.emit "coupled.hyp" (fun _ => [("res", .str "sat"), ("p0", .nat p0), ("nodes", .nat g2.rep.size)]) fun _ => .sat g2
         else
           Observability.emit "coupled.hyp" (fun _ => [("res", .str "sat_rej"), ("p0", .nat p0), ("nodes", .nat g2.rep.size)]) fun _ => .satRej

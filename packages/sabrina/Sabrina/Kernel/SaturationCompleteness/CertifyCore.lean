@@ -13,29 +13,27 @@ open Sabrina.OWL2.SROIQD.Termination
 
 /-! #### 8.1 Executable check combinators -/
 
-def allRangeAux (f : Nat → Bool) : Nat → Nat → Bool
+/-- `f i && … && f (i + rem - 1)`. Specialized: calling `f` as a closure counts references to everything it uses at every
+    number, and with many threads on the same objects that cost more than the checks. -/
+@[specialize] def allRangeAux (f : Nat → Bool) : Nat → Nat → Bool
   | 0, _ => true
   | rem + 1, i => if f i then allRangeAux f rem (i + 1) else false
 
-def allRange (n : Nat) (f : Nat → Bool) : Bool :=
+@[inline] def allRange (n : Nat) (f : Nat → Bool) : Bool :=
   allRangeAux f n 0
 
-/-- Parallel 8-way range check above threshold `thresh`, kernel-proved sound. -/
+/-- Parallel range check above threshold `thresh`, kernel-proved sound. The range is cut into about 64 pieces, many
+    more than there are cores: the work is uneven (classes come first and have the long label lists), and with one
+    piece per core the first piece took nearly all the time. -/
 @[inline] def parAllRangeAt (thresh n : Nat) (f : Nat → Bool) : Bool :=
   if n < thresh then allRange n f
   else
-    let c := n / 8
-    let t1 := Task.spawn fun _ => allRangeAux f c 0
-    let t2 := Task.spawn fun _ => allRangeAux f c c
-    let t3 := Task.spawn fun _ => allRangeAux f c (2 * c)
-    let t4 := Task.spawn fun _ => allRangeAux f c (3 * c)
-    let t5 := Task.spawn fun _ => allRangeAux f c (4 * c)
-    let t6 := Task.spawn fun _ => allRangeAux f c (5 * c)
-    let t7 := Task.spawn fun _ => allRangeAux f c (6 * c)
-    let r8 := allRangeAux f (n - 7 * c) (7 * c)
-    t1.get && t2.get && t3.get && t4.get && t5.get && t6.get && t7.get && r8
+    let c := n / 64 + 1
+    let pieces := (List.range (n / c + 1)).map fun j =>
+      Task.spawn fun _ => allRangeAux f (min c (n - j * c)) (j * c)
+    pieces.all Task.get
 
-/-- Parallel 8-way range check for large graphs (`n ≥ 2048`), kernel-proved sound. -/
+/-- Parallel range check for large graphs (`n ≥ 2048`), kernel-proved sound. -/
 @[inline] def parAllRangeC (n : Nat) (f : Nat → Bool) : Bool :=
   parAllRangeAt 2048 n f
 
@@ -47,7 +45,7 @@ def allRange (n : Nat) (f : Nat → Bool) : Bool :=
     (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
   m.fold (fun acc k v => acc && f k v) true
 
-/-- Parallel 8-way `HashSet` check (above 512 entries), kernel-proved sound. -/
+/-- Parallel `HashSet` check (above 512 entries), kernel-proved sound. -/
 @[inline] def parAllHashSet {α : Type} [BEq α] [Hashable α]
     (s : Std.HashSet α) (f : α → Bool) : Bool :=
   if s.size < 512 then allHashSet s f
@@ -58,7 +56,7 @@ def allRange (n : Nat) (f : Nat → Bool) : Bool :=
       | some x => f x
       | none => true
 
-/-- Parallel 8-way `HashMap` check (above 8 entries), kernel-proved sound. -/
+/-- Parallel `HashMap` check (above 8 entries), kernel-proved sound. -/
 @[inline] def parAllHashMap {κ ν : Type} [BEq κ] [Hashable κ]
     (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
   if m.size < 8 then allHashMap m f
@@ -213,32 +211,38 @@ def mapArrSet {β : Type} [BEq β] [Hashable β] (m : Std.HashMap Nat (Array β)
     Std.HashSet (Nat × β) :=
   m.fold (fun s a arr => arr.foldl (fun s b => s.insert (a, b)) s) {}
 
-/-- `(i, b)` pairs of the inner arrays of `A` larger than `thr`, as a hash set. -/
-def arrArrSet {β : Type} [BEq β] [Hashable β] (A : Array (Array β)) (thr : Nat) :
-    Std.HashSet (Nat × β) :=
-  (List.range A.size).foldl (fun s i =>
-    let a := A.getD i #[]
-    if thr < a.size then a.foldl (fun s b => s.insert (i, b)) s else s) {}
+/-- The incoming edges of the nodes with more than 16 of them, listed at the node where each edge starts: `(ρ, v)`
+    among those of `w` puts `w * nR + ρ` into the list of `v`. Numbers and no hashing: this is one entry per edge. -/
+def innBySource (inn : Array (Array (Nat × Nat))) (nR : Nat) : Array (Array Nat) :=
+  (List.range inn.size).foldl (fun m w =>
+    let a := inn.getD w #[]
+    if 16 < a.size then
+      a.foldl (fun m p => if p.1 < nR then m.modify p.2 (·.push (w * nR + p.1)) else m) m
+    else m) (Array.replicate inn.size #[])
 
-/-- Membership of `x` in `A[i]`: linear for small arrays, hashed for large ones. -/
-def arrHas {β : Type} [BEq β] [Hashable β] (big : Std.HashSet (Nat × β)) (A : Array (Array β))
-    (i : Nat) (x : β) : Bool :=
-  let a := A.getD i #[]
-  if a.size ≤ 16 then a.contains x else big.contains (i, x)
+/-- Whether `(ρ, v)` is among the incoming edges of `w`, where `own` is the list of `v` in `innBySource` and `ownSet`
+    has the same numbers if there are more than 16. -/
+def innHas (own : Array Nat) (ownSet : Std.HashSet Nat) (inn : Array (Array (Nat × Nat))) (nR v w ρ : Nat) : Bool :=
+  let a := inn.getD w #[]
+  if a.size ≤ 16 then a.contains (ρ, v)
+  else decide (ρ < nR) && if own.size ≤ 16 then own.contains (w * nR + ρ) else ownSet.contains (w * nR + ρ)
 
 /-- Sub-checker 2: `outWf`, `groupTargetEq`, `activeOut`. -/
 def certEdges (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
-  let innSet := arrArrSet st.inn 16
+  let nR := c.table.roles.size
+  let bySource := innBySource st.inn nR
   parAllRangeC st.rep.size fun v =>
     if !isActive st crit v then true
     else
       let edges := st.out.getD v #[]
+      let own := bySource.getD v #[]
+      let ownSet := if own.size ≤ 16 then {} else arrayContainsSetC own
       checkGroupTargets edges &&
       edges.all fun e =>
         isActive st crit e.target &&
-        decide (e.role < c.table.roles.size) &&
+        decide (e.role < nR) &&
         decide (e.count ≥ 1) &&
-        arrHas innSet st.inn e.target (e.role, v) &&
+        innHas own ownSet st.inn nR v e.target e.role &&
         (st.labels.getD e.target {}).contains e.filler
 
 /-- Helper: active node has a positive nominal (O(|labelList[v]|) given `labelListIff`). -/

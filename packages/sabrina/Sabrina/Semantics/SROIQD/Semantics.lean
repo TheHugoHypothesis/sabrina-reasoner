@@ -321,7 +321,7 @@ private theorem eraseDupsHash_go_eq {α : Type} [BEq α] [LawfulBEq α] [Hashabl
     · simp only [↓reduceIte]
       exact ih seen bs hseen
 
-private theorem eraseDupsHash_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α] (as : List α) :
+theorem eraseDupsHash_eq {α : Type} [BEq α] [LawfulBEq α] [Hashable α] (as : List α) :
     eraseDupsHash as = as.eraseDups :=
   eraseDupsHash_go_eq as {} [] (fun _ => by simp)
 

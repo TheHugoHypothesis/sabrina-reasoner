@@ -166,9 +166,11 @@ inductive RefuteOutcome where
   | outOfBudget
   | stuck
 
-/-- Search for a refutation of `premises` that the checker accepts, with `budget` work (see `refute`). -/
-def refuteCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat) (budget : Nat) :
-    RefuteOutcome :=
+/-- Search for a refutation of `premises` that the checker accepts, with `budget` work (see `refute`). The
+branches may have twice as many nodes in every further turn: one that is full has no moves left, which says
+nothing about larger ones (`ore_ont_10621`). -/
+def refuteCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat) (budget : Nat)
+    (turn : Nat := 0) : RefuteOutcome :=
   let fail := fun (why : String) (out : RefuteOutcome) =>
     Observability.emit "coupled.unsat_fail" (fun _ => [("why", .str why), ("budget", .nat budget)]) fun _ => out
   let once := fun (settings : RefuteSettings) (again : Unit → RefuteOutcome) =>
@@ -177,9 +179,9 @@ def refuteCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array N
       if checkIntRefuteRoot c sctx.ix sctx.st premises pf then .refuted pf else fail "check_rejected" .stuck
     | (none, 0, _) => fail "budget" .outOfBudget
     | (none, _, _) => again ()
-  once {} fun _ =>
+  once { maxAnonNodes := 128 * 2 ^ turn } fun _ =>
     if c.chains.isEmpty then fail "exhausted" .stuck
-    else once { maxAnonNodes := 384, chainPrio := true } fun _ => fail "exhausted2" .stuck
+    else once { maxAnonNodes := 384 * 2 ^ turn, chainPrio := true } fun _ => fail "exhausted2" .stuck
 
 /-- The refutation of `refuteCoupled`, if it finds one. -/
 def proveUnsatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat) (budget : Nat) :

@@ -532,4 +532,72 @@ theorem tightenOwlRealRanges_models_iff {i : Interpretation datatypeMap} (p : Pr
 
 #print axioms tightenOwlRealRanges_models_iff
 
+theorem guardTopInclusion_holds_iff {dm : DatatypeMap} (i : Interpretation dm)
+    (skip : Std.HashSet ALC.OrientedRole) (q : Inclusion) :
+    (∀ x, holds i x (guardTopInclusion skip q).sub → holds i x (guardTopInclusion skip q).sup) ↔
+      ∀ x, holds i x q.sub → holds i x q.sup := by
+  unfold guardTopInclusion
+  split
+  · split
+    · exact Iff.rfl
+    · exact ⟨fun h x _ y hxy => h x ⟨y, hxy, trivial⟩ y hxy, fun h x _ => h x trivial⟩
+  · split
+    · exact Iff.rfl
+    · refine ⟨fun h x _ hn => ?_, fun h x _ => h x trivial⟩
+      obtain ⟨xs, hlen, hnd, hxs⟩ := hn
+      cases xs with
+      | nil => simp at hlen
+      | cons y ys => exact h x ⟨y, (hxs y List.mem_cons_self).1, trivial⟩ ⟨_, hlen, hnd, hxs⟩
+  · exact Iff.rfl
+
+theorem splitUnionAntecedent_holds_iff {dm : DatatypeMap} (i : Interpretation dm)
+    (sup : Concept) : ∀ (sub : Concept) (acc : List Inclusion),
+    (∀ q ∈ splitUnionAntecedent sub sup acc, ∀ x, holds i x q.sub → holds i x q.sup) ↔
+      (∀ x, holds i x sub → holds i x sup) ∧
+        ∀ q ∈ acc, ∀ x, holds i x q.sub → holds i x q.sup := by
+  intro sub acc
+  fun_induction splitUnionAntecedent sub sup acc with
+  | case1 acc a b ihb iha =>
+    rw [iha, ihb, ← and_assoc]
+    refine and_congr_left' ⟨fun h x hx => hx.elim (h.1 x) (h.2 x), fun h => ?_⟩
+    exact ⟨fun x hx => h x (.inl hx), fun x hx => h x (.inr hx)⟩
+  | case2 acc c => simp only [List.forall_mem_cons]
+
+theorem splitNamed_holds_iff {dm : DatatypeMap} (i : Interpretation dm) (whole : Std.HashSet Concept) (q : Inclusion)
+    (acc : List Inclusion) :
+    (∀ q' ∈ splitNamed whole q acc, ∀ x, holds i x q'.sub → holds i x q'.sup) ↔
+      (∀ x, holds i x q.sub → holds i x q.sup) ∧ ∀ q' ∈ acc, ∀ x, holds i x q'.sub → holds i x q'.sup := by
+  unfold splitNamed
+  split
+  · split
+    · exact List.forall_mem_cons
+    · exact splitUnionAntecedent_holds_iff i q.sup q.sub acc
+  · exact List.forall_mem_cons
+
+theorem guardTopInclusions_tbox_iff {dm : DatatypeMap} (i : Interpretation dm)
+    (skip : Std.HashSet ALC.OrientedRole) (whole : Std.HashSet Concept) : ∀ qs : List Inclusion,
+    (∀ q ∈ qs.foldr (init := []) (fun q acc => splitNamed whole (guardTopInclusion skip q) acc),
+      ∀ x, holds i x q.sub → holds i x q.sup) ↔
+      ∀ q ∈ qs, ∀ x, holds i x q.sub → holds i x q.sup
+  | [] => Iff.rfl
+  | q :: qs => by
+    rw [List.foldr_cons, splitNamed_holds_iff, guardTopInclusion_holds_iff,
+      guardTopInclusions_tbox_iff i skip whole qs, List.forall_mem_cons]
+
+theorem guardTopInclusions_models_iff {dm : DatatypeMap} {i : Interpretation dm} (p : Problem) :
+    p.Models i ↔ (guardTopInclusions p).Models i := by
+  unfold guardTopInclusions
+  dsimp only
+  split
+  · exact Iff.rfl
+  have hq := guardTopInclusions_tbox_iff i (p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s)
+    (p.tbox.foldl (init := {}) fun s q => addUnions false q.sup s) p.tbox
+  constructor
+  · intro hm
+    exact { hm with tbox := hq.mpr hm.tbox }
+  · intro hm
+    exact { hm with tbox := hq.mp hm.tbox }
+
+#print axioms guardTopInclusions_models_iff
+
 end Sabrina.OWL2.Classifiers

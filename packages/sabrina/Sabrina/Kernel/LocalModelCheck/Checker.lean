@@ -555,14 +555,14 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
     let locInnSets := buildLocInnSets locInn
     -- Verify `locInn` contains every local-to-local edge (and only valid local edges).
     let locInnOk :=
-      parAllRange4 m (fun u =>
+      parAllRangeC m (fun u =>
         (g.out.getD u #[]).all fun e => match e.target with
           | .localNode u' => decide (u' < m) &&
             match locInnSets.getD u' none with
             | some s => s.contains (e.role, u)
             | none => (locInn.getD u' #[]).contains (e.role, u)
           | .satNode v => isActive st crit v && !isDeactivated g v) &&
-      parAllRange4 m (fun u' =>
+      parAllRangeC m (fun u' =>
         (locInn.getD u' #[]).all fun rp =>
           decide (rp.2 < m) &&
           (g.out.getD rp.2 #[]).any fun e => e.role == rp.1 && e.target == .localNode u')
@@ -597,7 +597,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
     let locCanonOk := match ctx.auto? with
       | none => true
       | some _ =>
-        parAllRange4 m fun u =>
+        parAllRangeC m fun u =>
           let cu := localCanon c st crit g u
           locTbl.canonArr.getD u (.localNode u) == cu &&
           match cu with
@@ -631,7 +631,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
                 | .satNode cv => stVis.contains (cv, q')
         -- 2. Every graft/collapsed edge `(u, role, tgt)` with `targetCanon tgt = .satNode cv`
         --    checks `ctx.stChainAlls[cv]` and `ctx.visByNode[cv]`.
-        let graftStepOk := parAllRange4 m fun u =>
+        let graftStepOk := parAllRangeC m fun u =>
           if locTbl.canonArr.getD u (.localNode u) != .localNode u then true
           else
             (g.out.getD u #[]).all fun e => match targetCanon ctx locTbl e.target with
@@ -695,7 +695,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             (ctx.initToChainAntesF.getD (uq.2, f) #[]).all (g.labels.getD uq.1 {}).contains
         baseOk && graftInOk && locWitStepOk && locWitInitOk
     -- Per-node local closure checks on `0 .. m-1` (4-way parallel for large shared models).
-    let nodesOk := parAllRange4 m fun u =>
+    let nodesOk := parAllRangeC m fun u =>
       let lab := g.labels.getD u {}
       let ll := g.labelList.getD u #[]
       let edges := g.out.getD u #[]

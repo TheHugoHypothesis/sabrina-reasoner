@@ -75,7 +75,7 @@ theorem Subset.trans {a b c : Sig} (hab : Subset a b) (hbc : Subset b c) : Subse
    fun x h => hbc.2.1 x (hab.2.1 x h),
    fun x h => hbc.2.2 x (hab.2.2 x h)⟩
 
-private theorem mem_foldl_addUnique (xs ys : List IRI) (z : IRI) :
+theorem mem_foldl_addUnique (xs ys : List IRI) (z : IRI) :
     z ∈ ys.foldl addUnique xs ↔ z ∈ xs ∨ z ∈ ys := by
   induction ys generalizing xs with
   | nil => simp

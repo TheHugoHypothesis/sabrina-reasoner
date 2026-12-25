@@ -7,6 +7,7 @@ import Sabrina.Frontend.IO.RDF.StreamingXML
 import Sabrina.Engines.Saturation.Run
 import Sabrina.Kernel.SaturationCompleteness
 import Sabrina.Observability.Trace
+import Sabrina.Observability.Memory
 import Sabrina.Procedures.Validation.StrictTypedOWL2DL
 
 namespace Sabrina.CLI.Query
@@ -264,6 +265,7 @@ def run (args : List String) : IO UInt32 := do
       IO.println (decline "UNSUPPORTED" [("reason", toJson err)]).compress
       return 2
   if cfg.trace then Sabrina.Observability.setEnabled true
+  Sabrina.Observability.setOneShot
   if let some inPath := cfg.saturationInput then
     return ← runSaturationReport inPath cfg
   if let some inPath := cfg.classifyInput then

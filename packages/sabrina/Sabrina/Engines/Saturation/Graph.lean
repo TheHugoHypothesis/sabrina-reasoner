@@ -80,14 +80,15 @@ def LogTables.build (c : CoreTBox p) (ix : CoreTBox.Index)
   return { tboxIdx, reflInfo, irreflIdx, asymIdx, disjIdx, allNodeId, funcNodeId
            topId? := t.lookup .top, toldWithIdx, pathConclMeta }
 
-/-- Flatten nested unions for local unit propagation. The table size bounds descent
-    because interned children precede their parent. -/
-def disjunctIds (t : Table) : Nat → Nat → Array Nat
-  | 0, i => #[i]
-  | fuel + 1, i =>
+/-- Flatten nested unions for local unit propagation, keeping the order of the alternatives. The
+    table size bounds the descent because interned children precede their parent. -/
+def disjunctIds (t : Table) : Nat → List Nat → Array Nat → Array Nat
+  | 0, _, acc => acc
+  | _, [], acc => acc
+  | fuel + 1, i :: rest, acc =>
     match t.nodes[i]? with
-    | some (.disj l r) => disjunctIds t fuel l ++ disjunctIds t fuel r
-    | _ => #[i]
+    | some (.disj l r) => disjunctIds t fuel (l :: r :: rest) acc
+    | _ => disjunctIds t fuel rest (acc.push i)
 
 structure DisjunctionIndex where
   complement : Array (Option Nat)
@@ -95,14 +96,31 @@ structure DisjunctionIndex where
   /-- For each label, the clauses in which it refutes an alternative. -/
   refutes : Array (Array Nat)
 
-def DisjunctionIndex.build (t : Table) : DisjunctionIndex := Id.run do
+/-- Unions that can label a node without one of their alternatives: those used by an axiom, an
+    assertion, or a constructor other than a union. A union that only occurs inside another union
+    is introduced from its alternatives, and its parent's clause already lists them. -/
+def standaloneUnions (c : CoreTBox p) : Array Bool := Id.run do
+  let mut out := Array.replicate c.table.nodes.size false
+  for n in c.table.nodes do
+    match n with
+    | .conj l r => out := (out.set! l true).set! r true
+    | .some _ f | .all _ f | .min _ _ f | .max _ _ f => out := out.set! f true
+    | _ => pure ()
+  for (sub, sup) in c.tbox do out := (out.set! sub true).set! sup true
+  for (_, k) in c.classAssertions do out := out.set! k true
+  return out
+
+def DisjunctionIndex.build (c : CoreTBox p) : DisjunctionIndex := Id.run do
+  let t := c.table
   let size := t.nodes.size
+  let standalone := standaloneUnions c
   let complement := t.concepts.map fun c => t.lookup c.dual
   let mut clauses : Array (Array Nat) := Array.replicate size #[]
   let mut refutes : Array (Array Nat) := Array.replicate size #[]
   for i in [0:size] do
+    if !standalone[i]! then continue
     if let .disj .. := t.nodes.getD i .top then
-      let ls := disjunctIds t size i
+      let ls := disjunctIds t (2 * size + 1) [i] #[]
       let mut seen : Std.HashSet Nat := {}
       let mut unique := #[]
       for d in ls do
@@ -118,8 +136,11 @@ def DisjunctionIndex.build (t : Table) : DisjunctionIndex := Id.run do
     at this node. An exhausted clause closes the node. -/
 def propagateUnit (ix : DisjunctionIndex) (lab : Std.HashSet Nat) (d : Nat) :
     Option (Option Nat) := Id.run do
+  let alternatives := ix.alternatives.getD d #[]
+  -- A union without a clause (`standaloneUnions`) is not an exhausted clause.
+  if alternatives.isEmpty then return none
   let mut remaining := none
-  for a in ix.alternatives.getD d #[] do
+  for a in alternatives do
     if lab.contains a then return none
     if (ix.complement.getD a none).any lab.contains then continue
     if remaining.isSome then return none
@@ -644,7 +665,7 @@ def PathConsequences.buildFromAuto (c : CoreTBox p) (ix : CoreTBox.Index) (auto 
   let t := c.table
   let affected := chainRoles c ix
   let activeRoles := activeEdgeRoles c ix
-  let disj := DisjunctionIndex.build t
+  let disj := DisjunctionIndex.build c
   let equivRep : Array Nat := (Array.range t.roles.size).map (equivRoleRep ix t.roles.size)
   let toldPreds := toldOnlyAllPreds c ix
   let mut existentials : Std.HashMap Nat (Array (Nat × Nat × Option Nat)) := {}
@@ -728,7 +749,7 @@ def PathConsequences.buildFromChains (c : CoreTBox p) (ix : CoreTBox.Index) :
     PathConsequences := Id.run do
   if p.chains.isEmpty then return {}
   let t := c.table
-  let disj := DisjunctionIndex.build t
+  let disj := DisjunctionIndex.build c
   let witnessed := witnessedRestrictions c disj
   let mut existentials : Std.HashMap Nat (Array (Nat × Nat)) := {}
   let mut universals : Std.HashMap Nat (Array (Nat × Nat)) := {}
@@ -1168,7 +1189,7 @@ def Relevance.build (c : CoreTBox p) (ix : CoreTBox.Index) : Relevance :=
   let roots := c.tbox.toList.map Prod.fst
   let fuel := roots.length + 2 * n + 1
   let (_, binary, pair) := collectConjSubterms t fuel roots {} (Array.replicate n #[]) {}
-  let disj := DisjunctionIndex.build t
+  let disj := DisjunctionIndex.build c
   { witnessedFillers := (witnessedRestrictions c disj).map fun m => !m.isEmpty
     anyFunctional := t.nodes.any fun nd => match nd with | .max 1 _ _ => true | _ => false
     binary, pair, conjTold }
@@ -1231,7 +1252,7 @@ def SatConfig.build (c : CoreTBox p) (ix : CoreTBox.Index) : SatConfig :=
       | some id, some i => acc.modify id (·.push (positive, i))
       | _, _ => acc
     | _ => acc
-  let disjunctions := DisjunctionIndex.build t
+  let disjunctions := DisjunctionIndex.build c
   let witnessed := witnessedRestrictions c disjunctions
   let dataAnte := dataAntecedents c ix
   { initial, forbiddenLoops, disjointLoops, selfLabels

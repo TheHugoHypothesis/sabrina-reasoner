@@ -33,33 +33,6 @@ theorem overrideIndex_getElem? (ov : Array (Nat × Nat)) (r : Nat) :
     · simp [h]
     · simp [h, ih]
 
-theorem parAllRange4_sound {n : Nat} {f : Nat → Bool} (h : parAllRange4 n f = true) :
-    ∀ k, k < n → f k = true := by
-  unfold parAllRange4 at h
-  by_cases hlt : n < 2048
-  · rw [ite_eq_left hlt] at h
-    exact allRange_sound h
-  · rw [ite_eq_right hlt] at h
-    dsimp only at h
-    simp only [Task.spawn, Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
-    intro k hk
-    by_cases hk1 : k < n / 8
-    · exact allRangeAux_sound f (n / 8) 0 h1 k (Nat.zero_le _) (by omega)
-    · by_cases hk2 : k < 2 * (n / 8)
-      · exact allRangeAux_sound f (n / 8) (n / 8) h2 k (by omega) (by omega)
-      · by_cases hk3 : k < 3 * (n / 8)
-        · exact allRangeAux_sound f (n / 8) (2 * (n / 8)) h3 k (by omega) (by omega)
-        · by_cases hk4 : k < 4 * (n / 8)
-          · exact allRangeAux_sound f (n / 8) (3 * (n / 8)) h4 k (by omega) (by omega)
-          · by_cases hk5 : k < 5 * (n / 8)
-            · exact allRangeAux_sound f (n / 8) (4 * (n / 8)) h5 k (by omega) (by omega)
-            · by_cases hk6 : k < 6 * (n / 8)
-              · exact allRangeAux_sound f (n / 8) (5 * (n / 8)) h6 k (by omega) (by omega)
-              · by_cases hk7 : k < 7 * (n / 8)
-                · exact allRangeAux_sound f (n / 8) (6 * (n / 8)) h7 k (by omega) (by omega)
-                · exact allRangeAux_sound f (n - 7 * (n / 8)) (7 * (n / 8)) h8 k (by omega) (by omega)
-
 theorem parAnd2_eq (large : Bool) (a b : Unit → Bool) :
     parAnd2 large a b = (a () && b ()) := by
   unfold parAnd2; cases large <;> simp [Task.spawn]

@@ -1,3 +1,4 @@
+import Proofs.Frontend.Preprocess.PropertyModule
 import Sabrina.Procedures.Classification.CoupledClassifier
 import Proofs.Procedures.Classification.SaturationClassifier
 import Proofs.Frontend.Preprocess.BinaryAbsorption
@@ -109,6 +110,11 @@ private theorem par2IfSeq_eq {α γ : Type} (seqFirst : Bool) (f : Unit → Bool
   rw [par2_eq]
   cases seqFirst <;> rfl
 
+private theorem overlapCheck_eq {γ : Type} (large : Bool) (check : Unit → Bool) (rest : Unit → Option γ) :
+    overlapCheck large check rest = if !check () then none else rest () := by
+  unfold overlapCheck
+  cases large <;> cases h : check () <;> simp [par2_eq, h]
+
 private theorem par2CustomData_eq (seqFirst : Bool) (f g : Unit → Option ClassHierarchy) :
     par2CustomData seqFirst f g = combineCustomData (f ()) (g ()) := by
   unfold par2CustomData combineCustomData
@@ -137,6 +143,21 @@ private theorem coupledFinalize_workers_eq {p : Problem} (core : CoreTBox p) (st
   unfold coupledFinalize buildHierarchy
   simp only [mapParallel_eq]
 
+private theorem coupledRetryAltBases_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
+    (res : Result) (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
+    (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat)
+    (hyp? : Option Hypertableau.HypFallback) (numWorkers : Nat) (turns : List Nat) :
+    ∀ (fuel : Nat) (tried : List IRI) (certsList : List (IRI × Option VerifiedClassOut)),
+      coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? numWorkers turns tried
+          fuel certsList =
+        coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? 1 turns tried
+          fuel certsList
+  | 0, _, _ => by simp only [coupledRetryAltBases]
+  | fuel + 1, tried, certsList => by
+    simp only [coupledRetryAltBases, mapParallel_eq,
+      coupledRetryAltBases_workers_eq core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? numWorkers
+        turns fuel]
+
 private theorem coupledTakeBaseTurns_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
     (res : Result) (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
     (numWorkers : Nat) (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat)
@@ -146,8 +167,8 @@ private theorem coupledTakeBaseTurns_workers_eq {p : Problem} (core : CoreTBox p
         certsList =
       coupledTakeBaseTurns core ix res critBase ctxBase sctxUnsat 1 params sig failPrems hyp? solveLong
         certsList := by
-  unfold coupledTakeBaseTurns
-  simp only [mapParallel_eq]
+  unfold coupledTakeBaseTurns prepareFailPrems
+  simp only [mapParallel_eq, coupledRetryAltBases_workers_eq (numWorkers := numWorkers)]
 
 private theorem coupledSolveWithBase_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
     (res : Result) (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
@@ -199,20 +220,28 @@ private theorem classifyCoupledProblem_workers_eq (p : Problem) (namedClasses : 
     classifyCoupledProblem p namedClasses numWorkers params =
       classifyCoupledProblem p namedClasses 1 params := by
   unfold classifyCoupledProblem
-  simp -zeta only [Observability.timed_eq, Observability.emit_eq, par2IfSeq_eq,
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq, Observability.leaveAllocated_eq, par2IfSeq_eq,
     buildHierarchy_workers_eq (numWorkers := numWorkers),
     coupledResolveCritABox_workers_eq (numWorkers := numWorkers),
     coupledSharedRaw_workers_eq (numWorkers := numWorkers),
     coupledSolveWithBase_workers_eq (numWorkers := numWorkers)]
+
+/-- `classifyCoupledModule` produces the exact same result regardless of `numWorkers`. -/
+theorem classifyCoupledModule_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) :
+    classifyCoupledModule o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
+      classifyCoupledModule o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
+  unfold classifyCoupledModule
+  simp only [Observability.timed_eq, classifyCoupledProblem_workers_eq]
 
 /-- `classifyCoupledOrSeed` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupledOrSeed_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
     (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
     (useNominalAbsorption : Bool := false) :
     classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
-      classifyCoupledOrSeed o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
-  unfold classifyCoupledOrSeed
-  simp only [Observability.timed_eq, classifyCoupledProblem_workers_eq]
+      classifyCoupledOrSeed o namedClasses 1 params useBinaryAbsorption useNominalAbsorption :=
+  classifyCoupledModule_workers_eq _ namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption
 
 /-- `classifyCoupled` produces the exact same result regardless of `numWorkers`. -/
 theorem classifyCoupled_workers_eq (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat)
@@ -1256,11 +1285,11 @@ private theorem coupledRetryAltBases_spec {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
     (params : CoupledParams) (failPrems : IRI → Array Nat)
-    (hyp? : Option Hypertableau.HypFallback) (turns : List Nat)
+    (hyp? : Option Hypertableau.HypFallback) (numWorkers : Nat) (turns : List Nat)
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true) :
-    ∀ (fuel : Nat) (vf : IRI → Option VerifiedClassOut),
+    ∀ (fuel : Nat) (tried : List IRI) (vf : IRI → Option VerifiedClassOut),
       (∀ a ∈ namedClasses, ∀ out, vf a = some out →
         (out.isUnsat = true ↔
           ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
@@ -1271,7 +1300,7 @@ private theorem coupledRetryAltBases_spec {p : Problem}
         (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i)) →
       ∃ vf' : IRI → Option VerifiedClassOut,
         coupledRetryAltBases core core.index res critBase ctxBase sctxUnsat params
-          (buildSignatureSet namedClasses) failPrems hyp? turns fuel (namedClasses.map fun a => (a, vf a)) =
+          (buildSignatureSet namedClasses) failPrems hyp? numWorkers turns tried fuel (namedClasses.map fun a => (a, vf a)) =
           namedClasses.map (fun a => (a, vf' a)) ∧
         (∀ a ∈ namedClasses, ∀ out, vf' a = some out →
           (out.isUnsat = true ↔
@@ -1284,9 +1313,9 @@ private theorem coupledRetryAltBases_spec {p : Problem}
   intro fuel
   induction fuel with
   | zero =>
-    intro vf hvf; exact ⟨vf, rfl, hvf⟩
+    intro tried vf hvf; exact ⟨vf, by unfold coupledRetryAltBases; rfl, hvf⟩
   | succ n ih =>
-    intro vf hvf
+    intro tried vf hvf
     unfold coupledRetryAltBases
     simp only [Observability.timed]
     by_cases hllS : (res.state.labelList.size != res.state.rep.size) = true
@@ -1294,7 +1323,7 @@ private theorem coupledRetryAltBases_spec {p : Problem}
     · have hllEq : res.state.labelList.size = res.state.rep.size := by
         simpa [bne_iff_ne] using hllS
       simp only [hllS, Bool.false_eq_true, ↓reduceIte]
-      cases hfind : (namedClasses.map fun a => (a, vf a)).find? (fun ac => ac.2.isNone) with
+      cases hfind : (namedClasses.map fun a => (a, vf a)).find? (fun ac => ac.2.isNone && !tried.contains ac.1) with
       | none => exact ⟨vf, rfl, hvf⟩
       | some ac0 =>
         rcases ac0 with ⟨a0, _⟩
@@ -1303,11 +1332,11 @@ private theorem coupledRetryAltBases_spec {p : Problem}
         · simp only [hemp, Bool.false_eq_true, ↓reduceIte]
           cases hbm : buildAltBaseGraph core res critBase sctxUnsat params
               (buildSignatureSet namedClasses) a0 (failPrems a0) (namedClasses.map fun a => (a, vf a)) with
-          | none => exact ⟨vf, rfl, hvf⟩
+          | none => exact ih (a0 :: tried) vf hvf
           | some g2 =>
             dsimp only
             cases hcg : coupledCertifyABoxGraft core core.index res g2 (some ctxBase) with
-            | none => exact ⟨vf, rfl, hvf⟩
+            | none => exact ih (a0 :: tried) vf hvf
             | some tup =>
               rcases tup with ⟨st2, crit2, ctx2⟩
               dsimp only
@@ -1343,8 +1372,8 @@ private theorem coupledRetryAltBases_spec {p : Problem}
                 rw [List.map_map]
                 apply List.map_congr_left
                 intro a _; dsimp [vfMerged, fillMissingCert]; cases vf a <;> rfl
-              rw [hmapEq]
-              apply ih vfMerged
+              rw [mapParallel_eq, hmapEq]
+              apply ih (a0 :: tried) vfMerged
               intro a haMem out hm
               dsimp only [vfMerged] at hm
               cases h1 : vf a with
@@ -1393,7 +1422,7 @@ private theorem coupledTakeBaseTurns_spec {p : Problem}
         (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i)) := by
   unfold coupledTakeBaseTurns
   obtain ⟨vf₁, h₁, hvf₁⟩ := coupledRetryAltBases_spec core namedClasses res critBase ctxBase sctxUnsat params
-    failPrems hyp? (shortTurns params res.state) hfacts hclsCore hcertCore 2 vf hvf
+    _ hyp? numWorkers (shortTurns params res.state) hfacts hclsCore hcertCore 3 [] vf hvf
   dsimp only
   rw [h₁, mapParallel_eq]
   have hmerge : (namedClasses.map fun a => (a, vf₁ a)).map (fillMissingCert solveLong) =
@@ -1403,7 +1432,7 @@ private theorem coupledTakeBaseTurns_spec {p : Problem}
     intro a _; dsimp [fillMissingCert]; cases vf₁ a <;> rfl
   rw [hmerge]
   refine coupledRetryAltBases_spec core namedClasses res critBase ctxBase sctxUnsat params
-    failPrems hyp? (longTurns params res.state) hfacts hclsCore hcertCore 2 _ fun a ha out h => ?_
+    _ hyp? numWorkers (longTurns params res.state) hfacts hclsCore hcertCore 3 [] _ fun a ha out h => ?_
   cases h1 : vf₁ a with
   | some out1 => rw [h1] at h; exact hvf₁ a ha out (h1.trans h)
   | none => rw [h1] at h; exact hlong a ha out h
@@ -1782,7 +1811,8 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
       (fun a b => ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x)
       namedClasses s := by
   unfold classifyCoupledProblem at hcls
-  simp -zeta only [Observability.timed_eq, Observability.emit_eq, par2IfSeq_eq] at hcls
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq, Observability.leaveAllocated_eq, par2IfSeq_eq,
+    overlapCheck_eq] at hcls
   dsimp only at hcls
   have hmodels : (∃ i : Interpretation datatypeMap, p0.Models i) ↔
       ∃ i : Interpretation datatypeMap, (coupledNormalizeData p0).Models i :=
@@ -1971,9 +2001,9 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
                     res.state res.critical ctx
                     hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hctx (fun _ _ => rfl) hcls
 
-theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
+theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
     {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool} {s : SatSeedResult}
-    (hcls : classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption = some s) :
+    (hcls : classifyCoupledModule o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption = some s) :
     SatSeedSound o namedClasses s ∧
     ∀ h, s.pureHierarchy? = some h →
       (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
@@ -1983,7 +2013,7 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
           c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
         (∀ a b, (a, b) ∈ h.subsumptions ↔
           a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
-  unfold classifyCoupledOrSeed at hcls
+  unfold classifyCoupledModule at hcls
   simp -zeta only [Observability.timed_eq] at hcls
   cases hallCore : namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) with
   | false => simp [hallCore] at hcls
@@ -2063,9 +2093,10 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
     | some dp =>
       rcases dp with ⟨defs, pRaw⟩
       simp only [hnorm] at hcls
-      generalize hp0 : tightenOwlRealRanges pRaw = p0 at hcls
+      generalize hp0 : guardTopInclusions (tightenOwlRealRanges pRaw) = p0 at hcls
       have htight : ∀ i : Interpretation datatypeMap, pRaw.Models i ↔ p0.Models i :=
-        fun i => hp0 ▸ tightenOwlRealRanges_models_iff pRaw
+        fun i => hp0 ▸ (tightenOwlRealRanges_models_iff pRaw).trans
+          (guardTopInclusions_models_iff _)
       cases hreal : problemUsesOwlReal p0 with
       | true => simp [hreal] at hcls
       | false =>
@@ -2176,6 +2207,22 @@ theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {nu
                       rw [hSubEq]
                       exact (hSsub a b).mpr ⟨haN, hbN, fun i' hm' x =>
                         hp0 (strengthenInterp p0 i') (strengthenCustomData_models hcust hm') x⟩
+
+theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
+    {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool} {s : SatSeedResult}
+    (hcls : classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption = some s) :
+    SatSeedSound o namedClasses s ∧
+    ∀ h, s.pureHierarchy? = some h →
+      (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+      (h.consistent = true →
+        Satisfiable datatypeMap o ∧
+        (∀ c, c ∈ h.unsatisfiable ↔
+          c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+        (∀ a b, (a, b) ∈ h.subsumptions ↔
+          a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+  have h := classifyCoupledModule_sound (o := ModuleExtraction.dropUnusedPropertyAxioms o) hcls
+  simpa only [SatSeedSound, ModuleExtraction.dropUnusedPropertyAxioms_entails_iff,
+    ModuleExtraction.dropUnusedPropertyAxioms_sat_iff] using h
 
 theorem classifyCoupled_sound_complete {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
     {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool}
