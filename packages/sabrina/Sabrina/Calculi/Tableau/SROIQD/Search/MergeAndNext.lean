@@ -1340,22 +1340,30 @@ private def candidateValues (sr : SolvedRange r) (count : Nat) : List Value :=
         let ch := Char.ofNat (97 + (k % 26))
         Value.string (String.ofList (List.replicate lo ch ++ if k < 26 then [] else [Char.ofNat (48 + k / 26)]))
 
+/-- Close the data edges under the subproperties `subData`, without duplicates. `seen` has the values of each property
+and node, so a value is only compared with the others of its node: with many individuals (`ore_ont_7345`) a scan of
+all edges for each one took most of the time. -/
 private def closeSubDataEdges {n : Nat} (subData : List (IRI × IRI))
     (edges : List (IRI × Fin n × Value)) : List (IRI × Fin n × Value) := Id.run do
-  let mut acc := edges.eraseDups
-  let mut changed := true
-  let mut iter := 0
-  while changed && iter < subData.length + 2 do
+  let mut seen : Std.HashMap (IRI × Fin n) (List Value) := {}
+  let mut first : List (IRI × Fin n × Value) := []
+  for (dp, w, v) in edges do
+    if !(seen.getD (dp, w) []).contains v then
+      seen := seen.alter (dp, w) fun o => some (v :: o.getD [])
+      first := (dp, w, v) :: first
+  let mut acc := first.reverse
+  let mut changed := !subData.isEmpty
+  while changed do
     changed := false
-    iter := iter + 1
     let mut additions : List (IRI × Fin n × Value) := []
     for (r, t) in subData do
       for (dp, w, v) in acc do
-        if dp == r && !acc.contains (t, w, v) && !additions.contains (t, w, v) then
+        if dp == r && !(seen.getD (t, w) []).contains v then
+          seen := seen.alter (t, w) fun o => some (v :: o.getD [])
           additions := (t, w, v) :: additions
           changed := true
     acc := additions ++ acc
-  return acc.eraseDups
+  return acc
 
 private def extractDataRangeHints : DataRange → List Value
   | .datatype _ => []
