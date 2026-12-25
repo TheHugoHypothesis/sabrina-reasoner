@@ -138,6 +138,21 @@ private theorem coupledFinalize_workers_eq {p : Problem} (core : CoreTBox p) (st
   unfold coupledFinalize buildHierarchy
   simp only [mapParallel_eq]
 
+private theorem coupledRetryAltBases_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
+    (res : Result) (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
+    (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat)
+    (hyp? : Option Hypertableau.HypFallback) (numWorkers : Nat) (turns : List Nat) :
+    ∀ (fuel : Nat) (tried : List IRI) (certsList : List (IRI × Option VerifiedClassOut)),
+      coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? numWorkers turns tried
+          fuel certsList =
+        coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? 1 turns tried
+          fuel certsList
+  | 0, _, _ => by simp only [coupledRetryAltBases]
+  | fuel + 1, tried, certsList => by
+    simp only [coupledRetryAltBases, mapParallel_eq,
+      coupledRetryAltBases_workers_eq core ix res critBase ctxBase sctxUnsat params sig failPrems hyp? numWorkers
+        turns fuel]
+
 private theorem coupledTakeBaseTurns_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
     (res : Result) (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
     (numWorkers : Nat) (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat)
@@ -147,8 +162,8 @@ private theorem coupledTakeBaseTurns_workers_eq {p : Problem} (core : CoreTBox p
         certsList =
       coupledTakeBaseTurns core ix res critBase ctxBase sctxUnsat 1 params sig failPrems hyp? solveLong
         certsList := by
-  unfold coupledTakeBaseTurns
-  simp only [mapParallel_eq]
+  unfold coupledTakeBaseTurns prepareFailPrems
+  simp only [mapParallel_eq, coupledRetryAltBases_workers_eq (numWorkers := numWorkers)]
 
 private theorem coupledSolveWithBase_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
     (res : Result) (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx)
@@ -1265,11 +1280,11 @@ private theorem coupledRetryAltBases_spec {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
     (params : CoupledParams) (failPrems : IRI → Array Nat)
-    (hyp? : Option Hypertableau.HypFallback) (turns : List Nat)
+    (hyp? : Option Hypertableau.HypFallback) (numWorkers : Nat) (turns : List Nat)
     (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
     (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
     (hcertCore : certifyCoreProblem core = true) :
-    ∀ (fuel : Nat) (vf : IRI → Option VerifiedClassOut),
+    ∀ (fuel : Nat) (tried : List IRI) (vf : IRI → Option VerifiedClassOut),
       (∀ a ∈ namedClasses, ∀ out, vf a = some out →
         (out.isUnsat = true ↔
           ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
@@ -1280,7 +1295,7 @@ private theorem coupledRetryAltBases_spec {p : Problem}
         (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i)) →
       ∃ vf' : IRI → Option VerifiedClassOut,
         coupledRetryAltBases core core.index res critBase ctxBase sctxUnsat params
-          (buildSignatureSet namedClasses) failPrems hyp? turns fuel (namedClasses.map fun a => (a, vf a)) =
+          (buildSignatureSet namedClasses) failPrems hyp? numWorkers turns tried fuel (namedClasses.map fun a => (a, vf a)) =
           namedClasses.map (fun a => (a, vf' a)) ∧
         (∀ a ∈ namedClasses, ∀ out, vf' a = some out →
           (out.isUnsat = true ↔
@@ -1293,9 +1308,9 @@ private theorem coupledRetryAltBases_spec {p : Problem}
   intro fuel
   induction fuel with
   | zero =>
-    intro vf hvf; exact ⟨vf, rfl, hvf⟩
+    intro tried vf hvf; exact ⟨vf, by unfold coupledRetryAltBases; rfl, hvf⟩
   | succ n ih =>
-    intro vf hvf
+    intro tried vf hvf
     unfold coupledRetryAltBases
     simp only [Observability.timed]
     by_cases hllS : (res.state.labelList.size != res.state.rep.size) = true
@@ -1303,7 +1318,7 @@ private theorem coupledRetryAltBases_spec {p : Problem}
     · have hllEq : res.state.labelList.size = res.state.rep.size := by
         simpa [bne_iff_ne] using hllS
       simp only [hllS, Bool.false_eq_true, ↓reduceIte]
-      cases hfind : (namedClasses.map fun a => (a, vf a)).find? (fun ac => ac.2.isNone) with
+      cases hfind : (namedClasses.map fun a => (a, vf a)).find? (fun ac => ac.2.isNone && !tried.contains ac.1) with
       | none => exact ⟨vf, rfl, hvf⟩
       | some ac0 =>
         rcases ac0 with ⟨a0, _⟩
@@ -1312,11 +1327,11 @@ private theorem coupledRetryAltBases_spec {p : Problem}
         · simp only [hemp, Bool.false_eq_true, ↓reduceIte]
           cases hbm : buildAltBaseGraph core res critBase sctxUnsat params
               (buildSignatureSet namedClasses) a0 (failPrems a0) (namedClasses.map fun a => (a, vf a)) with
-          | none => exact ⟨vf, rfl, hvf⟩
+          | none => exact ih (a0 :: tried) vf hvf
           | some g2 =>
             dsimp only
             cases hcg : coupledCertifyABoxGraft core core.index res g2 (some ctxBase) with
-            | none => exact ⟨vf, rfl, hvf⟩
+            | none => exact ih (a0 :: tried) vf hvf
             | some tup =>
               rcases tup with ⟨st2, crit2, ctx2⟩
               dsimp only
@@ -1352,8 +1367,8 @@ private theorem coupledRetryAltBases_spec {p : Problem}
                 rw [List.map_map]
                 apply List.map_congr_left
                 intro a _; dsimp [vfMerged, fillMissingCert]; cases vf a <;> rfl
-              rw [hmapEq]
-              apply ih vfMerged
+              rw [mapParallel_eq, hmapEq]
+              apply ih (a0 :: tried) vfMerged
               intro a haMem out hm
               dsimp only [vfMerged] at hm
               cases h1 : vf a with
@@ -1402,7 +1417,7 @@ private theorem coupledTakeBaseTurns_spec {p : Problem}
         (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i)) := by
   unfold coupledTakeBaseTurns
   obtain ⟨vf₁, h₁, hvf₁⟩ := coupledRetryAltBases_spec core namedClasses res critBase ctxBase sctxUnsat params
-    failPrems hyp? (shortTurns params res.state) hfacts hclsCore hcertCore 2 vf hvf
+    _ hyp? numWorkers (shortTurns params res.state) hfacts hclsCore hcertCore 3 [] vf hvf
   dsimp only
   rw [h₁, mapParallel_eq]
   have hmerge : (namedClasses.map fun a => (a, vf₁ a)).map (fillMissingCert solveLong) =
@@ -1412,7 +1427,7 @@ private theorem coupledTakeBaseTurns_spec {p : Problem}
     intro a _; dsimp [fillMissingCert]; cases vf₁ a <;> rfl
   rw [hmerge]
   refine coupledRetryAltBases_spec core namedClasses res critBase ctxBase sctxUnsat params
-    failPrems hyp? (longTurns params res.state) hfacts hclsCore hcertCore 2 _ fun a ha out h => ?_
+    _ hyp? numWorkers (longTurns params res.state) hfacts hclsCore hcertCore 3 [] _ fun a ha out h => ?_
   cases h1 : vf₁ a with
   | some out1 => rw [h1] at h; exact hvf₁ a ha out (h1.trans h)
   | none => rw [h1] at h; exact hlong a ha out h
