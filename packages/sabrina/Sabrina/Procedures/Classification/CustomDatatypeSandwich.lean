@@ -384,12 +384,19 @@ def splitUnionAntecedent (sub sup : Concept) (acc : List Inclusion) : List Inclu
   | .disj a b => splitUnionAntecedent a sup (splitUnionAntecedent b sup acc)
   | c => ⟨c, sup⟩ :: acc
 
+/-- Split the union on the left of `q` if the right side is a class name. A node with a member of the union has the
+    union as a label only while an axiom has it on the left. Under a class name nothing is lost by that; otherwise an
+    existential for the union no longer sees the neighbours that satisfy it (`ore_ont_10929`). -/
+def splitNamed (q : Inclusion) (acc : List Inclusion) : List Inclusion :=
+  match q.sup with
+  | .lit _ true => splitUnionAntecedent q.sub q.sup acc
+  | _ => q :: acc
+
 /-- Attach property ranges, domains and functionality to the nodes that have an edge with the
     property. As consequences of `⊤` they would label every node of the saturation with every
     property (`ore_ont_1270`: 20,000 of them at 49,000 nodes). -/
 def guardTopInclusions (p : Problem) : Problem :=
   let skip := unmarkedRoles p
-  { p with tbox := p.tbox.foldr (init := []) fun q acc =>
-      splitUnionAntecedent (guardTopInclusion skip q).sub (guardTopInclusion skip q).sup acc }
+  { p with tbox := p.tbox.foldr (init := []) fun q acc => splitNamed (guardTopInclusion skip q) acc }
 
 end Sabrina.OWL2.Classifiers

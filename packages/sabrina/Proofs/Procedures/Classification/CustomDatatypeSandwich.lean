@@ -563,15 +563,22 @@ theorem splitUnionAntecedent_holds_iff {dm : DatatypeMap} (i : Interpretation dm
     exact ⟨fun x hx => h x (.inl hx), fun x hx => h x (.inr hx)⟩
   | case2 acc c => simp only [List.forall_mem_cons]
 
+theorem splitNamed_holds_iff {dm : DatatypeMap} (i : Interpretation dm) (q : Inclusion) (acc : List Inclusion) :
+    (∀ q' ∈ splitNamed q acc, ∀ x, holds i x q'.sub → holds i x q'.sup) ↔
+      (∀ x, holds i x q.sub → holds i x q.sup) ∧ ∀ q' ∈ acc, ∀ x, holds i x q'.sub → holds i x q'.sup := by
+  unfold splitNamed
+  split
+  · exact splitUnionAntecedent_holds_iff i q.sup q.sub acc
+  · exact List.forall_mem_cons
+
 theorem guardTopInclusions_tbox_iff {dm : DatatypeMap} (i : Interpretation dm)
     (skip : Std.HashSet ALC.OrientedRole) : ∀ qs : List Inclusion,
-    (∀ q ∈ qs.foldr (init := []) (fun q acc =>
-        splitUnionAntecedent (guardTopInclusion skip q).sub (guardTopInclusion skip q).sup acc),
+    (∀ q ∈ qs.foldr (init := []) (fun q acc => splitNamed (guardTopInclusion skip q) acc),
       ∀ x, holds i x q.sub → holds i x q.sup) ↔
       ∀ q ∈ qs, ∀ x, holds i x q.sub → holds i x q.sup
   | [] => Iff.rfl
   | q :: qs => by
-    rw [List.foldr_cons, splitUnionAntecedent_holds_iff, guardTopInclusion_holds_iff,
+    rw [List.foldr_cons, splitNamed_holds_iff, guardTopInclusion_holds_iff,
       guardTopInclusions_tbox_iff i skip qs, List.forall_mem_cons]
 
 theorem guardTopInclusions_models_iff {dm : DatatypeMap} {i : Interpretation dm} (p : Problem) :
