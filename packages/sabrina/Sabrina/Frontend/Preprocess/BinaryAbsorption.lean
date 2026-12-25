@@ -97,7 +97,7 @@ termination_by ps _ => ps.length
 
 /-- True if a class expression already mentions a fresh class introduced by `RoleAbsorption`. -/
 def exprUsesRoleAbsorb (e : ClassExpr) : Bool :=
-  exprUsesPrefix absorbPrefix e || exprUsesPrefix subAbsorbBasePrefix e
+  exprUsesPrefix absorbPrefix e
 
 /-- Eligible condition for P-ABS2 rewriting: at least two positive trigger premises, and either
     a negated conjunct to shift to the RHS or three or more positive trigger premises none of
