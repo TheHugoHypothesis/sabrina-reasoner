@@ -408,6 +408,13 @@ def shortTurns (params : CoupledParams) (st : State) : List Nat :=
   let labels := st.labelList.foldl (fun n ll => n + ll.size) 0
   List.range (if params.unsatBudget * 4 ^ 3 ≥ labels then 3 else if params.unsatBudget * 4 ^ 4 ≥ labels then 4 else 5)
 
+/-- The short turns after the first three, for `openClasses` classes: those to take now, and those to put off. A new
+base model serves all open classes at once, so they pay for one together: a turn goes first while all of them
+take it for less work than that (`ore_ont_9577`: each of 16 classes spent the price of a base model). -/
+def sharedTurns (params : CoupledParams) (st : State) (openClasses : Nat) : List Nat × List Nat :=
+  let labels := st.labelList.foldl (fun n ll => n + ll.size) 0
+  ((shortTurns params st).drop 3).span fun turn => openClasses * (params.unsatBudget * 4 ^ turn) ≤ labels
+
 /-- The turns for what no base model could settle in the short ones: three, and the one that a large state
 (`ore_ont_16420`) puts off until other base models had their short turns. -/
 def longTurns (params : CoupledParams) (st : State) : List Nat :=
@@ -921,19 +928,23 @@ def prepareFailPrems (failPrems : IRI → Array Nat) (numWorkers : Nat)
   let first := (certsList.filterMap fun ac => if ac.2.isNone then some ac.1 else none).take 8
   .ofList (mapParallel numWorkers (fun a => (a, failPrems a)) first 1)
 
-/-- Go on with the classes that the short turns left open: other base models with short turns, then long turns
-on the first base (`solveLong`), then other base models with long turns. -/
+/-- Go on with the classes that the first three turns left open: the short turns that cost them less than a new base
+model, other base models with short turns, then the turns left and long ones on the first base (`solve`), then other
+base models with long turns. -/
 def coupledTakeBaseTurns (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx) (numWorkers : Nat)
     (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat)
-    (hyp? : Option Hypertableau.HypFallback) (solveLong : IRI → Option VerifiedClassOut)
+    (hyp? : Option Hypertableau.HypFallback) (solve : List Nat → IRI → Option VerifiedClassOut)
     (certsList : List (IRI × Option VerifiedClassOut)) : List (IRI × Option VerifiedClassOut) :=
+  let (now, later) := sharedTurns params res.state (certsList.countP (·.2.isNone))
+  let certsList := if now.isEmpty then certsList else
+    mapParallel numWorkers (fillMissingCert (solve now)) certsList params.tasksPerWorker
   let prepared := prepareFailPrems failPrems numWorkers certsList
   let otherBases := fun turns => coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig
     (fun a => match prepared[a]? with | some prems => prems | none => failPrems a)
     hyp? numWorkers turns [] 3
   otherBases (longTurns params res.state)
-    (mapParallel numWorkers (fillMissingCert solveLong) (otherBases (shortTurns params res.state) certsList)
+    (mapParallel numWorkers (fillMissingCert (solve (later ++ longTurns params res.state))) (otherBases (shortTurns params res.state) certsList)
       params.tasksPerWorker)
 
 /-- The base state or a shared model already settles the class, so it needs no search. -/
@@ -997,8 +1008,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
   let warmNodes := min params.warmCacheNodes (8 * searchClasses)
   let stackPre? := stackSharedModel? core ix stBase critBase ctxBase sharedModels searchClasses
   let short := shortTurns params res.state
-  let long := longTurns params res.state
-  let allTurns := short ++ long
+  let allTurns := short ++ longTurns params res.state
   let baseRun : Unit → Option SatSeedResult := fun _ =>
     let cache := Observability.timed "coupled.per_class.warm"
       (fun _ => warmCoupledCache core sctxBase warmNodes
@@ -1008,7 +1018,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
     let pmIdxBase := buildPseudoModelIdx core sctxBase
     let solve := fun turns pc x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx
       sctxBase sctxUnsat cache sig turns x hyp? (some ckp) (some pmIdxBase) (some pc)
-    let firstTurns := if ctxOrig?.isSome then allTurns else short
+    let firstTurns := if ctxOrig?.isSome then allTurns else short.take 3
     let outMap := Observability.timed "coupled.per_class.par" (fun _ =>
         runCKPWaves numWorkers params.tasksPerWorker
           (fun pc a => coupledSolveAndVerifyWave core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig
@@ -1022,8 +1032,8 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
       | none =>
         coupledTakeBaseTurns core ix res critBase ctxBase sctxUnsat numWorkers params sig
           (findAltBasePremises core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat sig)
-          hyp? (coupledSolveAndVerify core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig
-            (solve long {})) certsList0
+          hyp? (fun turns => coupledSolveAndVerify core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig
+            (solve turns {})) certsList0
     coupledFinalize core stBase critBase namedClasses certsList numWorkers
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
