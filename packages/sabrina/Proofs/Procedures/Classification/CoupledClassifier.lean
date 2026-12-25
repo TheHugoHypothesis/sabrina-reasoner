@@ -180,7 +180,7 @@ private theorem coupledSolveWithBase_workers_eq {p : Problem} (core : CoreTBox p
       coupledSolveWithBase core ix res stBase critBase ctxBase 1 params namedClasses sig
         sharedWithCtx ctxOrig? sctxUnsat := by
   unfold coupledSolveWithBase
-  simp only [mapParallel_eq, par2_eq, runCKPWaves_workers_eq, coupledFinalize_workers_eq,
+  simp only [finishClasses_eq, mapParallel_eq, par2_eq, runCKPWaves_workers_eq, coupledFinalize_workers_eq,
     coupledTakeBaseTurns_workers_eq (numWorkers := numWorkers)]
 
 private theorem coupledCritABoxSeeds_workers_eq {p : Problem} (core : CoreTBox p) (ix : CoreTBox.Index)
@@ -1533,7 +1533,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
         stBase critBase ctxBase numWorkers params baseSctx?) ctxOrig? sctxUnsat = some s) :
     SatSeedSpec SatP UnsatP SubP namedClasses s := by
   unfold coupledSolveWithBase at hsolve
-  simp only [mapParallel_eq, par2_eq, Observability.timed] at hsolve
+  simp only [finishClasses_eq, mapParallel_eq, par2_eq, Observability.timed] at hsolve
   let res0 := res
   let sctxBase0 := (coupledSharedRaw core core.index res stBase critBase ctxBase numWorkers params baseSctx?).1
   let sharedRaw0 := (coupledSharedRaw core core.index res stBase critBase ctxBase numWorkers params baseSctx?).2

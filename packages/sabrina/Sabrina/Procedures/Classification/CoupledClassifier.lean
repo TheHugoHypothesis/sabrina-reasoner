@@ -768,6 +768,18 @@ def coupledFinalize (c : CoreTBox p) (stBase : State) (critBase : Array Bool) (n
   else
     some (coupledBuildPartialSeed certsList)
 
+/-- `coupledFinalize`. Taking the `tables` of a large search apart can take a second: a complete answer does not wait
+for it. -/
+def finishClasses {γ : Type} (c : CoreTBox p) (stBase : State) (critBase : Array Bool) (namedClasses : List IRI)
+    (numWorkers : Nat) (certsList : List (IRI × Option VerifiedClassOut)) (tables : γ) : Option SatSeedResult :=
+  let answer := coupledFinalize c stBase critBase namedClasses certsList numWorkers
+  Observability.leaveAllocated (answer.bind (·.pureHierarchy?)).isSome (tables, certsList) answer
+
+theorem finishClasses_eq {γ : Type} (c : CoreTBox p) (stBase : State) (critBase : Array Bool) (namedClasses : List IRI)
+    (numWorkers : Nat) (certsList : List (IRI × Option VerifiedClassOut)) (tables : γ) :
+    finishClasses c stBase critBase namedClasses numWorkers certsList tables =
+      coupledFinalize c stBase critBase namedClasses certsList numWorkers := rfl
+
 /-- Build & check 2 complementary shared multi-root completion graphs in parallel. Two
     complementary disjunct seeds already refute all disjuncts of any union. Needs no
     certification of `ctxBase` to run, so callers may overlap it with that certification. -/
@@ -1011,6 +1023,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
   let stackPre? := stackSharedModel? core ix stBase critBase ctxBase sharedModels searchClasses
   let short := shortTurns params res.state
   let allTurns := short ++ longTurns params res.state
+  let tables := (core, res, stBase, ctxBase, sctxUnsat, sharedWithCtx, baseIdx, sharedIdx, ckp, hyp?, stackPre?)
   let baseRun : Unit → Option SatSeedResult := fun _ =>
     let cache := Observability.timed "coupled.per_class.warm"
       (fun _ => warmCoupledCache core sctxBase warmNodes
@@ -1036,7 +1049,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
           (findAltBasePremises core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat sig)
           hyp? (fun turns => coupledSolveAndVerify core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig
             (solve turns {})) certsList0
-    coupledFinalize core stBase critBase namedClasses certsList numWorkers
+    finishClasses core stBase critBase namedClasses numWorkers certsList (tables, cache, pmIdxBase)
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
     let (okSat, certsList) := par2
@@ -1100,7 +1113,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
         (namedClasses.map fun a => (a, outMap[a]?) : List (IRI × Option VerifiedClassOut))
     if okSat then
       Observability.timed "coupled.per_class.finalize"
-        (fun _ => coupledFinalize core stBase critBase namedClasses certsList numWorkers)
+        (fun _ => finishClasses core stBase critBase namedClasses numWorkers certsList (tables, stSat, ctxSat))
         (fun r => [("ok", .bool (r.bind (·.pureHierarchy?)).isSome)])
     else baseRun ()
   | none => baseRun ()
@@ -1331,9 +1344,6 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
     -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
     let allSatDecided := namedClasses.all (classDecided core res)
     let hasCritABox := hasCriticalABox core res abox
-    -- Freeing a large graph takes seconds: a complete answer does not wait for it.
-    let endsLargeRun := fun (r : Option SatSeedResult) =>
-      decide (res.state.rep.size ≥ 50000) && (r.bind (·.pureHierarchy?)).isSome
     if Observability.emit "coupled.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
         fun _ => allSatDecided then
       if !hasCritABox &&
@@ -1345,7 +1355,8 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           | some (idx, _, _, _) => subsumers core res sig idx
           | none => #[]
         let answer := some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
-        Observability.leaveAllocated (endsLargeRun answer) (core, res) answer
+        -- Freeing a large graph takes seconds: a complete answer does not wait for it.
+        Observability.leaveAllocated true (core, res) answer
       else
         Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig none)
@@ -1361,13 +1372,11 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
         (fun _ => Observability.timed "coupled.shared_models"
           (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
           (fun r => [("built", .nat (r.2.filterMap id).length)]))
-        (fun sharedRaw =>
-          let answer := Observability.timed "coupled.per_class"
-            (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
-              sig sharedRaw (some ctx) sharedRaw.1)
-            (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
-                       ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)])
-          Observability.leaveAllocated (endsLargeRun answer) (core, res, ctx, sharedRaw) answer)
+        (fun sharedRaw => Observability.timed "coupled.per_class"
+          (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
+            sig sharedRaw (some ctx) sharedRaw.1)
+          (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                     ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)]))
         (fun _ => Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig (some ctx))
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
