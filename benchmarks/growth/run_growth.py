@@ -6,8 +6,8 @@ exponents `k` with which CPU time, peak memory and the time of each stage grow: 
 when an exponent passes its limit, when the stage it is for did not run, or when the answer is not verified. Times
 themselves have no limit, so the result does not depend on the machine.
 
-What looks too steep must also be too steep from half the size to the full one. An engine that takes another route
-above some size makes one step there, which is not growth.
+What looks too steep must also be too steep from half the size to the full one, and a stage from the small size to
+half the size as well. An engine that takes another route above some size makes one step there, which is not growth.
 
 A second check runs every family with many workers: neither the run nor one of its stages may take longer than
 with one worker.
@@ -144,6 +144,12 @@ def steep(family: Family, small: Run, large: Run, stages: List[str], ratio: int)
     return found
 
 
+def grows_at_once(family: Family, small: Run, half: Run, stage: str) -> bool:
+    """Whether `stage` already grows too fast from the small size to half the size. One that is flat there and long at
+    the full size got its work from another stage (`tree-merges`: the classes that the shared model leaves open)."""
+    return stage not in half.stages or exponent(small.stages[stage], half.stages[stage], RATIO // 2) > family.limit
+
+
 def measure(binary: Path, family: Family, tmp: Path, timeout: float, repeats: int) -> Result:
     small = measure_size(binary, family, family.size // RATIO, tmp, timeout, repeats)
     large = small if small.error else measure_size(binary, family, family.size, tmp, timeout, repeats)
@@ -158,7 +164,8 @@ def measure(binary: Path, family: Family, tmp: Path, timeout: float, repeats: in
             errors["half"] = half.error
         else:
             still = steep(family, half, large, stages, 2)
-            errors = {what: message for what, message in errors.items() if what in still}
+            errors = {what: message for what, message in errors.items()
+                      if what in still and (what not in stages or grows_at_once(family, small, half, what))}
     return Result(family, small, large, exponent(small.cpu, large.cpu),
                   exponent(small.mib, large.mib) if large.mib >= MIN_MEMORY_MIB else 0.0,
                   {s: exponent(small.stages[s], large.stages[s]) for s in stages}, list(errors.values()))
