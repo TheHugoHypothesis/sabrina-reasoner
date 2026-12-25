@@ -8,6 +8,7 @@ import Sabrina.Engines.Coupled.Search
 import Sabrina.Engines.Coupled.Params
 import Sabrina.Engines.Hypertableau
 import Sabrina.Observability.Trace
+import Sabrina.Observability.Memory
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
 import Sabrina.Procedures.Classification.CustomDatatypeSandwich
 
@@ -1308,6 +1309,9 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
     -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
     let allSatDecided := namedClasses.all (classDecided core res)
     let hasCritABox := hasCriticalABox core res abox
+    -- Freeing a large graph takes seconds: a complete answer does not wait for it.
+    let endsLargeRun := fun (r : Option SatSeedResult) =>
+      decide (res.state.rep.size ≥ 50000) && (r.bind (·.pureHierarchy?)).isSome
     if Observability.emit "coupled.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
         fun _ => allSatDecided then
       if !hasCritABox &&
@@ -1318,7 +1322,8 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           match classStatusAt core res a with
           | some (idx, _, _, _) => subsumers core res sig idx
           | none => #[]
-        some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
+        let answer := some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
+        Observability.leaveAllocated (endsLargeRun answer) (core, res) answer
       else
         Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig none)
@@ -1334,11 +1339,13 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
         (fun _ => Observability.timed "coupled.shared_models"
           (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
           (fun r => [("built", .nat (r.2.filterMap id).length)]))
-        (fun sharedRaw => Observability.timed "coupled.per_class"
-          (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
-            sig sharedRaw (some ctx) sharedRaw.1)
-          (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
-                     ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)]))
+        (fun sharedRaw =>
+          let answer := Observability.timed "coupled.per_class"
+            (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
+              sig sharedRaw (some ctx) sharedRaw.1)
+            (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                       ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)])
+          Observability.leaveAllocated (endsLargeRun answer) (core, res, ctx, sharedRaw) answer)
         (fun _ => Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig (some ctx))
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),

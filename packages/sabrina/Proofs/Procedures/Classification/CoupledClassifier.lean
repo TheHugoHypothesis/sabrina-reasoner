@@ -215,7 +215,7 @@ private theorem classifyCoupledProblem_workers_eq (p : Problem) (namedClasses : 
     classifyCoupledProblem p namedClasses numWorkers params =
       classifyCoupledProblem p namedClasses 1 params := by
   unfold classifyCoupledProblem
-  simp -zeta only [Observability.timed_eq, Observability.emit_eq, par2IfSeq_eq,
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq, Observability.leaveAllocated_eq, par2IfSeq_eq,
     buildHierarchy_workers_eq (numWorkers := numWorkers),
     coupledResolveCritABox_workers_eq (numWorkers := numWorkers),
     coupledSharedRaw_workers_eq (numWorkers := numWorkers),
@@ -1806,7 +1806,7 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
       (fun a b => ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x)
       namedClasses s := by
   unfold classifyCoupledProblem at hcls
-  simp -zeta only [Observability.timed_eq, Observability.emit_eq, par2IfSeq_eq] at hcls
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq, Observability.leaveAllocated_eq, par2IfSeq_eq] at hcls
   dsimp only at hcls
   have hmodels : (∃ i : Interpretation datatypeMap, p0.Models i) ↔
       ∃ i : Interpretation datatypeMap, (coupledNormalizeData p0).Models i :=
