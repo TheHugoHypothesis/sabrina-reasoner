@@ -396,8 +396,13 @@ def splitNamed (q : Inclusion) (acc : List Inclusion) : List Inclusion :=
     property. As consequences of `⊤` they would label every node of the saturation with every
     property (`ore_ont_1270`: 20,000 of them at 49,000 nodes). A property under a universal or an
     at-most on the left of an axiom keeps its form: with the range `c` of `r`, every node satisfies
-    `∀r.c`, also one without an edge (`ore_ont_1123`). -/
+    `∀r.c`, also one without an edge (`ore_ont_1123`). Where there are fewer than ten thousand such
+    labels, they cost nothing and nothing is changed: the model search does better with them (`ore_ont_9540`). -/
 def guardTopInclusions (p : Problem) : Problem :=
+  let onTop := p.tbox.countP fun q => match q with
+    | ⟨.top, .all ..⟩ | ⟨.top, .max ..⟩ => true
+    | _ => false
+  if onTop * (p.tbox.length + p.classAssertions.length) < 10000 then p else
   let skip := p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s
   { p with tbox := p.tbox.foldr (init := []) fun q acc => splitNamed (guardTopInclusion skip q) acc }
 
