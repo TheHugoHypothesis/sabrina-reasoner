@@ -384,7 +384,9 @@ private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUns
       let work := params.unsatBudget * 4 ^ turn
       let calls := params.satBudget * 4 ^ turn / 4
       let sat := if done.clashed then .clashed else
-        searchSatCoupled c { sctxSat with maxLocalNodes := max (sctxSat.maxLocalNodes * 2 ^ turn) (calls / 4) }
+        searchSatCoupled c { sctxSat with
+            maxLocalNodes := max (sctxSat.maxLocalNodes * 2 ^ turn) (calls / 4)
+            labelsPerCall := max 1 (4 * params.unsatBudget / params.satBudget) }
           premises cache calls 0
       match sat with
       | .sat g => .model g

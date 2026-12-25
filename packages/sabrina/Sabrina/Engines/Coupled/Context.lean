@@ -66,6 +66,9 @@ structure CoupledSearchCtx where
   relStepsByRole : Std.HashMap Nat (Array (Nat × Nat)) := {} -- stepRole ↦ #[(q, q')] for q ∈ ctx.relStates
   hasAnyNom : Bool := false
   hasMultiMin : Bool := false
+  /-- How many labels a search may add for one unit of its budget, besides the unit of every step; 0: they are free.
+      A step on a node with 800 labels costs far more than one on a node with 10 (`ore_ont_9577`). -/
+  labelsPerCall : Nat := 0
   /-- Cap on local completion-graph nodes per query. Not ontology-tuned: `searchSatCoupled` doubles it
       (and quadruples the call budget) each time a query ends `.incomplete`. -/
   maxLocalNodes : Nat := 96

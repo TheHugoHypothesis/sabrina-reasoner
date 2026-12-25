@@ -43,14 +43,23 @@ private def runPhases (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Couple
     (refuteAntecedents c sctx search allowGraft deferChains fastCommit lo hi s repairFuel rem).andThen fun s rem =>
       runPhases c sctx cache search inPlace allowGraft existBeforeDisj fastCommit deferChains repairFuel m nodes lo s rem
 
+/-- All labels that the search added on the way to `s`. -/
+private def labelsMade (s : SatState) : Nat := s.qProcessed + s.labelQueue.size
+
+/-- The budget `rem` after paying for the labels of the step that led to `s`, with `made` labels before it. The number
+is passed along because reading it from the state before the step keeps that state, and then the step copies every
+array that it writes to (`ore_ont_15846`). -/
+private def payLabels (sctx : CoupledSearchCtx) (made : Nat) (s : SatState) (rem : Nat) : Nat :=
+  if sctx.labelsPerCall == 0 then rem else rem - (labelsMade s - made) / sctx.labelsPerCall
+
 mutual
 /-- Internal loop returning the raw result so critical-ABox `.satCrit s` propagates out of
     every recursive branching call without converting through `LocalGraph`. -/
 partial def searchSatAuxRaw (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatRawRes × Nat :=
-  if s0.rep.size ≥ 1024 then searchInPlace c sctx cache allowGraft budget s0 repairFuel 8 else
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel made : Nat) : SatRawRes × Nat :=
+  if s0.rep.size ≥ 1024 then searchInPlace c sctx cache allowGraft budget s0 repairFuel 8 made else
   match searchSatStep c sctx cache false allowGraft budget s0 repairFuel with
-  | (.tail s fuel, rem) => searchSatAuxRaw c sctx cache allowGraft rem s fuel
+  | (.tail s fuel, rem) => searchSatAuxRaw c sctx cache allowGraft (payLabels sctx made s rem) s fuel (labelsMade s)
   | (.sat g, rem) => (.sat g, rem)
   | (.satCrit s, rem) => (.satCrit s, rem)
   | (.clashed, rem) => (.clashed, rem)
@@ -63,14 +72,15 @@ Here the steps work in place, and only the state before the last `len` of them i
 then run again, up to the one that failed, which now keeps its state. All steps give the same result again, so the
 search is the same. -/
 partial def searchInPlace (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel len : Nat) : SatRawRes × Nat :=
-  match stepsInPlace c sctx cache allowGraft budget s0 repairFuel len 0 with
-  | (.tail s fuel, rem, _) => searchInPlace c sctx cache allowGraft rem s fuel (min 256 (len * 2))
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel len made : Nat) : SatRawRes × Nat :=
+  match stepsInPlace c sctx cache allowGraft budget s0 repairFuel len 0 made with
+  | (.tail s fuel, rem, _) => searchInPlace c sctx cache allowGraft rem s fuel (min 256 (len * 2)) (labelsMade s)
   | (.retry, _, done) =>
-    match stepsInPlace c sctx cache allowGraft budget s0 repairFuel done 0 with
+    match stepsInPlace c sctx cache allowGraft budget s0 repairFuel done 0 made with
     | (.tail s fuel, rem, _) =>
+      let made := labelsMade s
       match searchSatStep c sctx cache false allowGraft rem s fuel with
-      | (.tail s fuel, rem) => searchInPlace c sctx cache allowGraft rem s fuel (max 1 (len / 2))
+      | (.tail s fuel, rem) => searchInPlace c sctx cache allowGraft (payLabels sctx made s rem) s fuel (max 1 (len / 2)) (labelsMade s)
       | (.sat g, rem) => (.sat g, rem)
       | (.satCrit s, rem) => (.satCrit s, rem)
       | (.clashed, rem) => (.clashed, rem)
@@ -83,16 +93,17 @@ partial def searchInPlace (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
 
 /-- Up to `len` steps in place: the last result, the budget, and how many steps went well (`done` before these). -/
 partial def stepsInPlace (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel len done : Nat) : SatStepRes × Nat × Nat :=
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel len done made : Nat) : SatStepRes × Nat × Nat :=
   if len == 0 then (.tail s0 repairFuel, budget, done) else
   match searchSatStep c sctx cache true allowGraft budget s0 repairFuel with
-  | (.tail s fuel, rem) => stepsInPlace c sctx cache allowGraft rem s fuel (len - 1) (done + 1)
+  | (.tail s fuel, rem) =>
+    stepsInPlace c sctx cache allowGraft (payLabels sctx made s rem) s fuel (len - 1) (done + 1) (labelsMade s)
   | (r, rem) => (r, rem, done)
 
 /-- Find the next unsatisfied obligation in `SatState` and branch/expand with a global step budget. -/
 partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
     (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatSearchRes × Nat :=
-  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel with
+  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel (labelsMade s0) with
   | (.sat g, rem) => (.sat g, rem)
   | (.satCrit s, rem) => (.sat (dedupNomEdges c sctx s.toLocalGraph), rem)
   | (.clashed, rem) => (.clashed, rem)
@@ -101,7 +112,7 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
 /-- Variant of `searchSatAux` for `buildCritABoxModel` that returns the live `SatState`. -/
 partial def searchSatAuxCrit (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
     (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatCritRes × Nat :=
-  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel with
+  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel (labelsMade s0) with
   | (.satCrit s, rem) => (.sat s, rem)
   | (.sat _, rem) => (.incomplete, rem)
   | (.clashed, rem) => (.clashed, rem)
@@ -118,7 +129,7 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
   let deferChains := !sctx.critNomRoot.isEmpty
   let mut s := (s0.propagate c sctx (!deferChains)).capChainLogs.advanceDirty
   if s.clashed then return (.clashed, rem)
-  let search : SearchFn := fun sctx rem s fuel => searchSatAuxRaw c sctx cache allowGraft rem s fuel
+  let search : SearchFn := fun sctx rem s fuel => searchSatAuxRaw c sctx cache allowGraft rem s fuel (labelsMade s)
   let m := s.rep.size
   -- With chains, minimal witnessing and no critical nominals, existentials come before disjunctions:
   -- their consequences settle many disjuncts that would otherwise be guessed and undone.
