@@ -277,6 +277,13 @@ def booleanAntecedents (c : CoreTBox p) : Array (Array (Option Nat × Nat)) :=
 @[noinline] def State.addDisjWatch (st : State) (vl vr v i : Nat) : State :=
   { st with disjWatch := modifyPushPair (modifyPushPair st.disjWatch vl v i) vr v i }
 
+/-- What of `scope` a node of `f` needs its own node for: nothing if the plain node of `f` has it all already. A node made
+for both would end with the same labels, and repeat all that hangs on them. -/
+def State.newScope (st : State) (f : Nat) (scope : Array Nat) : Array Nat :=
+  match st.nodeOf[f]? with
+  | some w => if scope.all (st.labels.getD w {}).contains then #[] else scope
+  | none => scope
+
 def State.ensureWitness (st : State) (lt : LogTables) (f : Nat) (scope : Array Nat)
     (initial : Array Nat) (log : Array SatStep) : Nat × State × Array SatStep := Id.run do
   let existing := if scope.isEmpty then st.nodeOf[f]? else st.scopedNodes[(f, scope)]?
@@ -431,6 +438,7 @@ def State.refineEdges (st : State) (lt : LogTables) (ix : CoreTBox.Index) (rsub 
       let edge := edges[i]!
       let scope := st.scopeFor ix rsub v edge.role
       if scope.all (st.labels.getD edge.target {}).contains then continue
+      let scope := st.newScope edge.filler scope
       let (target, next, log1) := st.ensureWitness lt edge.filler scope initial log
       st := next
       log := log1
@@ -458,7 +466,7 @@ def State.refineEdges (st : State) (lt : LogTables) (ix : CoreTBox.Index) (rsub 
       for g in st.scopeFor ix rsub v edge.role do required := required.insert g
     if members.all (fun i => edges[i]!.target == first.target) &&
         required.toArray.all (st.labels.getD first.target {}).contains then continue
-    let scope := ((required.toList.filter (· != seed)).mergeSort (· ≤ ·)).toArray
+    let scope := st.newScope seed ((required.toList.filter (· != seed)).mergeSort (· ≤ ·)).toArray
     let (target, next, log1) := st.ensureWitness lt seed scope initial log
     st := next
     log := log1
@@ -1474,7 +1482,7 @@ def satStepExist (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequence
          roleSub edge.role ρ && (st.labels.getD edge.target {}).contains f)) then
     let scope := st.scopeFor ix cfg.roleSub v ρ
     let nomDirect := isNomConcept t f && isBareNominal t st v
-    let effScope := if nomDirect then #[] else scope
+    let effScope := if nomDirect then #[] else st.newScope f scope
     let (w', st1, log1) := st.ensureWitness lt f effScope cfg.initial log
     log := log1
     let edgeIdx := outgoing.size
