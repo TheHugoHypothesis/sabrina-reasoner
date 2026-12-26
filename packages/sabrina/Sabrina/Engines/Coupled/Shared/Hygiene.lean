@@ -29,7 +29,9 @@ def SharedState.namedMaxOk (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : Share
     (selfCanon && s.hasNom.getD p.2 false &&
       (s.out[u]!).any fun e => over e.role && e.target == .localNode p.2)
   let loOk := (s.loops[u]!).fold (init := true) fun acc ρ => acc && !over ρ
-  let outCnt := (s.out[u]!).foldl (init := 0) fun acc e => if over e.role then acc + e.count else acc
+  let groups := (s.out[u]!).foldl (init := (#[] : Array (Nat × Nat))) fun acc e =>
+    if over e.role && !acc.any (·.1 == e.group) then acc.push (e.group, e.count) else acc
+  let outCnt := groups.foldl (fun acc x => acc + x.2) 0
   incOk && loOk && outCnt ≤ cnt
 
 /-- Whether an ABox model has already lost a critical individual. A `bad` node never recovers. Neither
@@ -92,31 +94,20 @@ def SharedState.checkMax (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : Shared
         if !refuses then s := s.fail w
   return s
 
-/-- Check nominal `j` on `u`, given the local node that overrides each saturation node of an individual so
-far. The result is `none` if `u` fails, and `some (some r)` if `u` is to override `r`. -/
-def SharedState.checkNominal (sctx : CoupledSearchCtx) (g : SharedCtx) (s : SharedState)
-    (overrides : Std.HashMap Nat Nat) (u j : Nat) : Option (Option Nat) := Id.run do
+/-- Whether `u` can be the individual of nominal `j`: it has all labels of it, and there is no other node of it. -/
+def SharedState.checkNominal (sctx : CoupledSearchCtx) (g : SharedCtx) (s : SharedState) (u j : Nat) : Bool := Id.run do
   let lab := s.labels[u]!
-  if (sctx.diffIndByNom.getD j #[]).any (fun (jb, _) => lab.contains jb) then return none
-  let some r := sctx.st.nodeOf[j]? | return none
-  if !sctx.satActive.getD r false then
-    if !g.allowCritNoms then return none
-    let some w := s.satToLoc[r]? | return none
-    return if !s.bad.getD w true && (u == w || s.sameLabel u w) then some none else none
-  if !(sctx.st.labelList.getD r #[]).all lab.contains then return none
-  let rLab := sctx.st.labels.getD r {}
-  if (s.labelList[u]!).all rLab.contains then return some none
-  if !sctx.ctx.stNomCanOverride.getD r false then return none
-  match overrides[r]? with
-  | some w => return if w == u || s.sameLabel u w then some none else none
-  | none => return some (some r)
+  if (sctx.diffIndByNom.getD j #[]).any (fun (jb, _) => lab.contains jb) then return false
+  let some r := sctx.st.nodeOf[j]? | return false
+  let some w := s.satToLoc[r]? | return false
+  let active := sctx.satActive.getD r false
+  return (active || g.allowCritNoms) && !s.bad.getD w true && (u == w || s.sameLabel u w) &&
+    (!active || (sctx.st.labelList.getD r #[]).all lab.contains)
 
-/-- Check every label of every node, and mark the nodes that fail. Also returns the overrides of
-`checkNominal`. -/
+/-- Check every label of every node, and mark the nodes that fail. -/
 def SharedState.checkNodes (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : SharedState) :
-    SharedState × Std.HashMap Nat Nat := Id.run do
+    SharedState := Id.run do
   let mut s := s0
-  let mut overrides : Std.HashMap Nat Nat := {}
   let t := c.table
   for u in [0:s.rep.size] do
     if s.bad.getD u true then continue
@@ -129,19 +120,20 @@ def SharedState.checkNodes (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : Share
         let holds := ((s.loops[u]!).contains ρ && (s.labels[u]!).contains f) ||
           (s.out[u]!).any fun e => (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
             s.targetAlive e.target && s.targetHas sctx e.target f
-        if !holds then s := s.fail u; break
+        if !holds then
+          if s.leansOn sctx g u ρ f then s := { s with leaning := s.leaning.insert u }
+          else s := s.fail u; break
       | .min cnt ρ f =>
-        if cnt ≥ 1 && !s.minHolds c sctx u cnt ρ f then s := s.fail u; break
+        if cnt ≥ 1 && !s.minHolds c sctx u cnt ρ f then
+          if cnt == 1 && s.leansOn sctx g u ρ f then s := { s with leaning := s.leaning.insert u }
+          else s := s.fail u; break
       | .max cnt r d =>
         s := s.checkMax c sctx u cnt r d
         if s.bad.getD u true then break
       | .atom (.nom _ true) =>
-        match s.checkNominal sctx g overrides u j with
-        | some none => pure ()
-        | some (some r) => overrides := overrides.insert r u
-        | none => s := s.fail u; break
+        if !s.checkNominal sctx g u j then s := s.fail u; break
       | _ => pure ()
-  return (s, overrides)
+  return s
 
 /-- Check the data ranges in the label of each node together. -/
 def SharedState.checkData (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) : SharedState := Id.run do

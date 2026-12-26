@@ -14,6 +14,22 @@ open Sabrina.OWL2.Interned
 open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
 
+/-- Draw what local node `w`, which stands for saturation node `v`, implies on its `ρ`-predecessor `u` beyond `v`. -/
+def SharedState.drawBackExtra (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (u ρ v w : Nat) :
+    SharedState :=
+  if (s.labelList[w]!).size > (sctx.st.labelList.getD v #[]).size then s.drawBack c sctx u ρ w else s
+
+/-- The local node that stands for saturation node `v`, or for an individual that `v` names. -/
+def SharedState.localOf? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (v : Nat) : Option Nat :=
+  let good := fun (r : Nat) => match s.satToLoc[r]? with
+    | some w => if s.bad.getD w true then none else some w
+    | none => none
+  (good v).orElse fun _ =>
+    if !sctx.ctx.stHasNom.getD v false then none
+    else (sctx.st.labelList.getD v #[]).findSome? fun j => match c.table.nodes.getD j .top with
+      | .atom (.nom _ true) => (sctx.st.nodeOf[j]?).bind good
+      | _ => none
+
 /-- Append a local copy of saturation node `v`. Its edges go to local copies where there are any. -/
 def SharedState.copySatNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) (v : Nat) :
     SharedState := Id.run do
@@ -21,11 +37,12 @@ def SharedState.copySatNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : Sha
   let t := c.table
   let u := s.rep.size
   let ll := sctx.st.labelList.getD v #[]
+  let copyOf? := s0.localOf? c sctx
   let mut edges : Array LocalEdge := #[]
   let mut nextGroup := 0
   for e in sctx.st.out.getD v #[] do
     nextGroup := max nextGroup (e.group + 1)
-    edges := edges.push (localEdge e (match s.satToLoc[e.target]? with
+    edges := edges.push (localEdge e (match copyOf? e.target with
       | some w => .localNode w
       | none => .satNode e.target))
   let mut affAlls : Array (Nat × Nat) := #[]
@@ -35,29 +52,39 @@ def SharedState.copySatNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : Sha
   s := s.pushNode (sctx.st.rep.getD v 0) (sctx.st.labels.getD v {}) ll (sctx.st.loops.getD v {}) edges
     affAlls nextGroup
   s := { s with satToLoc := s.satToLoc.insert v u }
-  for e in edges do
-    if let .localNode w := e.target then
-      s := { s with inn := s.inn.modify w (·.push (e.role, u)) }
   for j in ll do
     if sctx.isDataId.getD j false then s := s.noteData u
-    if let .max .. := t.nodes.getD j .top then s := s.noteMax u
+    match t.nodes.getD j .top with
+    | .max .. => s := s.noteMax u
+    | .atom (.nom _ true) =>
+      s := { s with hasNom := s.hasNom.set! u true }
+      -- Individuals that are the same share the copy.
+      if let some r := sctx.st.nodeOf[j]? then
+        if (copyOf? r).isNone then s := { s with satToLoc := s.satToLoc.insert r u }
+    | _ => pure ()
+  for e in sctx.st.out.getD v #[] do
+    if let some w := copyOf? e.target then
+      s := { s with inn := s.inn.modify w (·.push (e.role, u)) }
+      s := s.drawBackExtra c sctx u e.role e.target w
   return s
 
 /-- Point all edges to the saturation nodes in `copyOf` at their local copies. -/
-def SharedState.redirectToCopies (s0 : SharedState) (copyOf : Std.HashMap Nat Nat) : SharedState := Id.run do
+def SharedState.redirectToCopies (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) (copyOf : Std.HashMap Nat Nat) : SharedState := Id.run do
   let mut s := s0
   let hit? := fun (e : LocalEdge) => match e.target with
-    | .satNode v => copyOf[v]?
+    | .satNode v => (copyOf[v]?).map fun w => (v, w)
     | .localNode _ => none
   for u in [0:s.rep.size] do
     if s.bad.getD u true then continue
     let es := s.out[u]!
     if es.any (hit? · |>.isSome) then
-      for e in es do
-        if let some w := hit? e then s := { s with inn := s.inn.modify w (·.push (e.role, u)) }
       s := { s with out := s.out.set! u (es.map fun e => match hit? e with
-        | some w => { e with target := .localNode w }
+        | some (_, w) => { e with target := .localNode w }
         | none => e) }.touchEdges
+      for e in es do
+        if let some (v, w) := hit? e then
+          s := { s with inn := s.inn.modify w (·.push (e.role, u)) }
+          s := s.drawBackExtra c sctx u e.role v w
   return s
 
 /-- Replace the grafts `copies` by local copies, as far as there is room. -/
@@ -67,13 +94,15 @@ def SharedState.copyGrafts (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : Share
   if copies.isEmpty then return s
   let mut copyOf : Std.HashMap Nat Nat := {}
   for v in copies do
-    match s.satToLoc[v]? with
-    | some w => copyOf := copyOf.insert v w
+    match s.localOf? c sctx v with
+    | some w =>
+      copyOf := copyOf.insert v w
+      s := { s with satToLoc := s.satToLoc.insert v w }
     | none =>
       if s.rep.size < g.maxNodes then
         copyOf := copyOf.insert v s.rep.size
         s := s.copySatNode c sctx v
-  return s.redirectToCopies copyOf
+  return s.redirectToCopies c sctx copyOf
 
 /-- Propagate chain universals and existentials over the whole model, if edges or relevant labels changed.
 This waits while labels are still queued, because a chain of witnesses adds one node per round. The

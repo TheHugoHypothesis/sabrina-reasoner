@@ -5,6 +5,7 @@ import Sabrina.Engines.Coupled.Shared.Exists
 import Sabrina.Engines.Coupled.Shared.AtMost
 import Sabrina.Engines.Coupled.Shared.Antecedents
 import Sabrina.Engines.Coupled.Shared.Chains
+import Sabrina.Engines.Coupled.Shared.Individuals
 import Sabrina.Engines.Coupled.Shared.Finish
 
 /-! Shared multi-root models: one completion graph that serves many critical classes at once. -/
@@ -57,6 +58,7 @@ def SharedState.runRound (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedC
   if left > 2 then s := witnessExists c sctx g s
   s := enforceShared c sctx g s
   s := settleAntecedents c sctx g s
+  s := replaceIndividuals c sctx g s
   return .ok (propagateChains c sctx g s)
 
 /-- Build one shared multi-root `LocalGraph` covering as many critical non-clashed saturation nodes as

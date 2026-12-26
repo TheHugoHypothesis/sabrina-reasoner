@@ -1,4 +1,4 @@
-import Sabrina.Engines.Coupled.Shared.Init
+import Sabrina.Engines.Coupled.Shared.AtMost
 
 /-! Step 3 of a round: witnessing existentials. -/
 
@@ -105,9 +105,11 @@ def reusableRoot? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (
 def canShareWitness (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (u ρ cnt w : Nat) : Bool :=
   let named := s.hasNom.getD w false
   let invSups := sctx.ix.superRoles.getD (sctx.ix.inverse.getD ρ ρ) #[]
+  -- `u` would be one neighbour too many for an at-most of `w`.
   let countsBack := s.hasMaxNode.contains w && (s.labelList[w]!).any fun j =>
     match c.table.nodes.getD j .top with
-    | .max _ sRole _ => invSups.contains sRole
+    | .max n sRole d => invSups.contains sRole && (named || (s.countQualified sctx w sRole d ≥ n &&
+        !((sctx.dualOf.getD d none).any (s.labels[u]!).contains)))
     | _ => false
   !s.bad.getD w true && !countsBack && (!named || cnt ≤ 1) && !edgeHasCharClash sctx ρ named &&
     s.maxesDecidedIn c sctx u (sctx.ix.superRoles.getD ρ #[]) (s.labels[w]!)
@@ -131,7 +133,7 @@ def SharedState.witnessBySeeds (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : S
   let mut s := s0
   let seeds := s.witnessSeeds c sctx u ρ f
   let bucket := if g.roleInvHitsAff.getD ρ false then sctx.ix.inverse.getD ρ ρ + 1 else 0
-  if let some w := s.seedToNode[(bucket, seeds)]? then
+  if let some w := (s.seedToNode[(bucket, seeds)]?).map s.whereIs then
     if canShareWitness c sctx s u ρ cnt w then return s.linkTo c sctx u ρ f cnt w
     if s.bad.getD w true then return s.fail u
   if s.rep.size ≥ g.maxNodes then return s.fail u
@@ -163,15 +165,19 @@ def SharedState.witness (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCt
   if edgeHasCharClash sctx ρ false then return s.fail u
   return s.witnessBySeeds c sctx g u ρ f cnt
 
-/-- Witness the existentials that are still open. -/
+/-- Witness the existentials that are still open, and those that a new predecessor does not witness. -/
 def witnessExists (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : SharedState) :
     SharedState := Id.run do
-  let mut s := s0
+  let mut s := { s0 with leans := #[] }
+  for (u, ρ, f) in s0.leans do
+    s := s.needWitness u ρ f 1
   while s.eHead < s.newExists.size do
     let (u, ρ, f, cnt) := s.newExists[s.eHead]!
     s := { s with eHead := s.eHead + 1 }
     if u ≥ s.rep.size || s.bad.getD u true then continue
-    if !s.isWitnessed sctx u ρ f cnt then s := s.witness c sctx g u ρ f cnt
+    if s.isWitnessed sctx u ρ f cnt then continue
+    if cnt ≤ 1 && s.leansOn sctx g u ρ f then s := { s with leans := s.leans.push (u, ρ, f) }
+    else s := s.witness c sctx g u ρ f cnt
   return s
 
 end Sabrina.OWL2.SatGraph.Coupled

@@ -60,9 +60,15 @@ structure SharedState where
   /-- Existentials `(node, role, filler, count)` still to be witnessed, read from `eHead`. -/
   newExists : Array (Nat × Nat × Nat × Nat) := #[]
   eHead : Nat := 0
+  /-- Existentials `(node, role, filler)` that the predecessors of the node witness. -/
+  leans : Array (Nat × Nat × Nat) := #[]
+  /-- The nodes of a finished model that need a predecessor for an existential. -/
+  leaning : Std.HashSet Nat := {}
   /-- Local node that extends an overridable nominal saturation node. -/
   nomClaimedBy : Std.HashMap Nat Nat := {}
   disjLeavesCache : Std.HashMap Nat (Array Nat) := {}
+  /-- Where the nodes went that turned out to be an individual with a node of its own (`moveTo`). -/
+  movedTo : Std.HashMap Nat Nat := {}
   /-- Witness nodes by seed set (and by inverse role, when isolated). -/
   seedToNode : Std.HashMap (Nat × Array Nat) Nat := {}
   /-- Chain propagation has to run again; because of an edge; because of these new universals. -/
@@ -216,17 +222,62 @@ def pullExists (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) (u 
           if lab.contains ff then s := s.tryAdd c sctx u kk
   return s
 
-/-- Link `u` to the existing local node `w`, and draw what `w` implies back on `u`. -/
-def linkTo (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) (u ρ f cnt w : Nat) : SharedState := Id.run do
-  let sup := sctx.ix.superRoles.getD ρ #[]
+/-- Draw what the labels of `w`, a `ρ`-neighbour of `u`, imply on `u`. -/
+def drawBack (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) (u ρ w : Nat) : SharedState := Id.run do
   let invSups := sctx.ix.superRoles.getD (sctx.ix.inverse.getD ρ ρ) #[]
   let lab := s0.labels[w]!
-  let mut s := s0.pushEdge u ρ f cnt (.localNode w)
-  for j in s.labelList[w]! do
+  let ll := s0.labelList[w]!
+  let mut s := s0
+  for j in ll do
     if let .all ρ' g' := c.table.nodes.getD j .top then
       if invSups.contains ρ' then s := s.tryAdd c sctx u g'
-  let ll := s.labelList[w]!
-  return (s.pullExists c sctx u sup lab ll).touchEdges
+  return s.pullExists c sctx u (sctx.ix.superRoles.getD ρ #[]) lab ll
+
+/-- Whether every node that points at `u` is a `ρ`-neighbour of it in `f` (`checkLocalPredSome`). Only for the nodes that
+the model makes itself: the critical ones are roots, and an individual has the same neighbours wherever it is met. -/
+def leansOn (sctx : CoupledSearchCtx) (g : SharedCtx) (s : SharedState) (u ρ f : Nat) : Bool :=
+  let over := fun (ρ' : Nat) => (sctx.ix.superRoles.getD (sctx.ix.inverse.getD ρ' ρ') #[]).contains ρ
+  let live := (s.inn[u]!).filter fun p => !s.bad.getD p.2 true
+  u ≥ g.critNodes.size && !s.hasNom.getD u true && !live.isEmpty && live.all fun (ρ', w) =>
+    (s.labels[w]!).contains f && (over ρ' || (s.out[w]!).all fun e => e.target != .localNode u ||
+      (s.out[w]!).any fun e' => e'.group == e.group && e.count ≤ e'.count && over e'.role)
+
+/-- Link `u` to the existing local node `w`, and draw what `w` implies back on `u`. -/
+def linkTo (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (u ρ f cnt w : Nat) : SharedState :=
+  ((s.pushEdge u ρ f cnt (.localNode w)).drawBack c sctx u ρ w).touchEdges
+
+/-- The node that `u` went to, or `u` itself. -/
+def whereIs (s : SharedState) (u : Nat) : Nat := Id.run do
+  let mut u := u
+  for _ in [0:s.movedTo.size] do
+    match s.movedTo[u]? with
+    | some h => u := h
+    | none => break
+  return u
+
+/-- Node `u` turned out to be the individual that has node `h`: its labels and the edges to it go there. -/
+def moveTo (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) (u h : Nat) : SharedState := Id.run do
+  let ll := s0.labelList[u]!
+  let inn := s0.inn[u]!
+  let mut s := { s0.fail u with
+    movedTo := s0.movedTo.insert u h
+    repairedBad := s0.repairedBad.set! u true
+    inn := s0.inn.set! u #[] }
+  for j in #[s.rep[u]!] ++ ll do
+    if let some v := sctx.st.nodeOf[j]? then
+      if s.satToLoc[v]? == some u then s := { s with satToLoc := s.satToLoc.insert v h }
+  for k in ll do s := s.tryAdd c sctx h k
+  for ρ in s0.loops[u]! do
+    if !(s.loops[h]!).contains ρ then s := s.addLoop h ρ
+  for (ρ, w) in inn do
+    if s.bad.getD w true then continue
+    -- An individual that points at itself needs a loop, which its labels did not ask for.
+    if w == h then s := s.fail h; break
+    s := { s with
+      out := s.out.modify w (·.map fun e => if e.target == .localNode u then { e with target := .localNode h } else e)
+      inn := s.inn.modify h (·.push (ρ, w)) }
+    s := s.drawBack c sctx w ρ h
+  return s.touchEdges
 
 end SharedState
 

@@ -232,6 +232,26 @@ def SharedState.excludeParents (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
         | none => s := s.fail w
   return s
 
+/-- Give the individual `u`, which has an at-most on `sRole`, an edge back to each individual that has it as a neighbour, and
+count all edges to one individual once: they share a group. -/
+def SharedState.tidyNamedEdges (sctx : CoupledSearchCtx) (s0 : SharedState) (u sRole : Nat) : SharedState := Id.run do
+  let mut s := s0
+  let over := fun (ρ : Nat) => (sctx.ix.superRoles.getD ρ #[]).contains sRole
+  for (rIn, w) in s0.inn[u]! do
+    let back := sctx.ix.inverse.getD rIn rIn
+    if over back && !s.bad.getD w true && s.hasNom.getD w false &&
+        !(s.out[u]!).any (fun e => over e.role && e.target == .localNode w) then
+      s := (s.pushEdge u back (s.rep[w]!) 1 (.localNode w)).touchEdges
+  let mut kept : Array LocalEdge := #[]
+  for e in s.out[u]! do
+    if !s.targetNamed sctx e.target then kept := kept.push e
+    else match kept.find? (·.target == e.target) with
+      | none => kept := kept.push e
+      | some first =>
+        if !kept.any (fun k => k.target == e.target && k.role == e.role) then kept := kept.push { e with group := first.group }
+  if kept != s.out[u]! then s := { s with out := s.out.set! u kept }
+  return s
+
 /-- Enforce the at-mosts of all nodes. -/
 def enforceShared (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : SharedState) :
     SharedState := Id.run do
@@ -244,6 +264,7 @@ def enforceShared (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0
       if let .max cnt sRole d := t.nodes.getD j .top then
         if sctx.ctx.affSet.contains sRole then
           s := s.fail u; break
+        if s.hasNom.getD u false then s := s.tidyNamedEdges sctx u sRole
         s := s.decideQualifiers c sctx u sRole d
         if s.bad.getD u true then break
         let mc := s.countQualified sctx u sRole d
