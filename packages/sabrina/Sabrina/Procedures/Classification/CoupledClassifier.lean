@@ -1116,7 +1116,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
                ("open_poss", .nat k.totalOpenPoss), ("max_poss", .nat k.maxOpenPoss)])
   let isFast := isSettledClass core ix res stBase critBase ckp
   let waves := partitionCKPWaves core res namedClasses isFast
-  let hyp? := Hypertableau.HypFallback.init? core ix
+  let hyp? := some (Hypertableau.HypFallback.init core ix)
   -- Warm the sub-graph cache in proportion to the classes the base leaves to the search.
   let searchClasses := namedClasses.countP (needsSearch core ix res stBase critBase)
   let warmNodes := min params.warmCacheNodes (8 * searchClasses)

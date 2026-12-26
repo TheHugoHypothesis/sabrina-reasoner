@@ -23,13 +23,9 @@ open Sabrina.OWL2.SatGraph.Coupled
 structure HypFallback where
   cb : Thunk ClauseBase
 
-/-- Lazily prepare a `HypFallback` handle for `CoreTBox p`.
-    Returns `none` above `maxConcepts` to avoid clausifying giant TBoxes. -/
-def HypFallback.init? (c : CoreTBox p) (ix : CoreTBox.Index)
-    (maxConcepts : Nat := 20000) : Option HypFallback :=
-  if c.table.nodes.size ≤ maxConcepts then
-    some { cb := Thunk.mk fun _ => compileClauseBase c ix }
-  else none
+/-- Lazily prepare a `HypFallback` handle for `CoreTBox p`: the clauses are made when the first class needs them. -/
+def HypFallback.init (c : CoreTBox p) (ix : CoreTBox.Index) : HypFallback :=
+  { cb := Thunk.mk fun _ => compileClauseBase c ix }
 
 /-- Detailed outcome of `HypFallback.trySatOrRefuteDetailed`, distinguishing a verified model,
     a verified refutation, an open `stOrig` model rejected only against grafted `stSat`, and
