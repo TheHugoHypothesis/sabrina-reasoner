@@ -722,9 +722,9 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
             simp only [Bool.and_eq_true] at hmod
             have href0Ok := Coupled.array_all_sound hmod.1.1.1.2 ref0 (hgetMem hsref0)
             rw [hssm0] at href0Ok; dsimp only at href0Ok
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at href0Ok
+            simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at href0Ok
             have hg0Check := hsatSharedOk g0 (hgetMem hssm0)
-            have hspec := checkLocalModel_sat_and_nonEntails_at core hcertCore hctxSat hg0Check ref0.2 href0Ok.1 (by simp [localRootOk])
+            have hspec := checkLocalModel_sat_and_nonEntails_at core hcertCore hctxSat hg0Check ref0.2 href0Ok.1.1 (by simp [localRootOk, LocalGraph.mayLean, href0Ok.1.2])
             refine ⟨g0.labelList.getD ref0.2 #[], by simp [hssm0],
               hspec.2.1 a idxA hlkA (Std.HashSet.contains_iff_mem.mp href0Ok.2),
               fun b hbCore hent => ?_⟩
@@ -732,7 +732,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
               Classical.byContradiction fun hnone =>
                 hspec.2.2 a idxA hlkA (Std.HashSet.contains_iff_mem.mp href0Ok.2) b hbCore
                   (fun idxB hlkB hmem => hnone ⟨idxB, hlkB, hmem⟩) hent
-            exact ⟨idxB, hlkB, hlabelListOfCheck hctxSat hg0Check href0Ok.1 idxB hmemB⟩
+            exact ⟨idxB, hlkB, hlabelListOfCheck hctxSat hg0Check href0Ok.1.1 idxB hmemB⟩
         | none =>
           rw [hsref0] at hmod; dsimp only at hmod
           cases href0 : sharedRefs[0]? with
@@ -745,9 +745,9 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
               simp only [Bool.and_eq_true] at hmod
               have href0Ok := Coupled.array_all_sound hmod.1.1.1.1.2 ref0 (hgetMem href0)
               rw [hsm0] at href0Ok; dsimp only at href0Ok
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at href0Ok
+              simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at href0Ok
               have hg0Check := hsharedOk g0 (hgetMem hsm0)
-              have hspec := checkLocalModel_sat_and_nonEntails_at core hcertCore hctx hg0Check ref0.2 href0Ok.1 (by simp [localRootOk])
+              have hspec := checkLocalModel_sat_and_nonEntails_at core hcertCore hctx hg0Check ref0.2 href0Ok.1.1 (by simp [localRootOk, LocalGraph.mayLean, href0Ok.1.2])
               refine ⟨g0.labelList.getD ref0.2 #[], by simp [hsm0],
                 hspec.2.1 a idxA hlkA (Std.HashSet.contains_iff_mem.mp href0Ok.2),
                 fun b hbCore hent => ?_⟩
@@ -755,7 +755,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
                 Classical.byContradiction fun hnone =>
                   hspec.2.2 a idxA hlkA (Std.HashSet.contains_iff_mem.mp href0Ok.2) b hbCore
                     (fun idxB hlkB hmem => hnone ⟨idxB, hlkB, hmem⟩) hent
-              exact ⟨idxB, hlkB, hlabelListOfCheck hctx hg0Check href0Ok.1 idxB hmemB⟩
+              exact ⟨idxB, hlkB, hlabelListOfCheck hctx hg0Check href0Ok.1.1 idxB hmemB⟩
           | none =>
             rw [href0] at hmod; dsimp only at hmod
             cases hm0 : models[0]? with
@@ -827,7 +827,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
           | none => unfold refLacks at hkc; rw [hsm] at hkc; cases hkc
           | some g =>
             unfold refLacks at hkc; rw [hsm] at hkc hrefOk; dsimp only at hkc hrefOk
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at hrefOk
+            simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hrefOk
             have hgCheck := hsharedOk g (hgetMem hsm)
             have hnotIn : ∀ idxB', core.table.lookup (.lit b true) = some idxB' →
                 idxB' ∉ g.labels.getD sharedRefs[k].2 {} := by
@@ -836,7 +836,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
               subst heq
               rw [Std.HashSet.contains_iff_mem.mpr hmem'] at hkc; cases hkc
             exact False.elim ((checkLocalModel_sat_and_nonEntails_at core hcertCore hctx hgCheck
-              sharedRefs[k].2 hrefOk.1 (by simp [localRootOk])).2.2 a idxA hlkA
+              sharedRefs[k].2 hrefOk.1.1 (by simp [localRootOk, LocalGraph.mayLean, hrefOk.1.2])).2.2 a idxA hlkA
               (Std.HashSet.contains_iff_mem.mp hrefOk.2) b hbCore hnotIn hent)
       have hnotSatRefAny : (satSharedRefs.any (refLacks satSharedModels idxB)) = false := by
         cases hany : (satSharedRefs.any (refLacks satSharedModels idxB)) with
@@ -849,7 +849,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
           | none => unfold refLacks at hkc; rw [hsm] at hkc; cases hkc
           | some g =>
             unfold refLacks at hkc; rw [hsm] at hkc hrefOk; dsimp only at hkc hrefOk
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at hrefOk
+            simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hrefOk
             have hgCheck := hsatSharedOk g (hgetMem hsm)
             have hnotIn : ∀ idxB', core.table.lookup (.lit b true) = some idxB' →
                 idxB' ∉ g.labels.getD satSharedRefs[k].2 {} := by
@@ -858,7 +858,7 @@ private theorem verifyClassCert_spec {p : Problem} (core : CoreTBox p)
               subst heq
               rw [Std.HashSet.contains_iff_mem.mpr hmem'] at hkc; cases hkc
             exact False.elim ((checkLocalModel_sat_and_nonEntails_at core hcertCore hctxSat hgCheck
-              satSharedRefs[k].2 hrefOk.1 (by simp [localRootOk])).2.2 a idxA hlkA
+              satSharedRefs[k].2 hrefOk.1.1 (by simp [localRootOk, LocalGraph.mayLean, hrefOk.1.2])).2.2 a idxA hlkA
               (Std.HashSet.contains_iff_mem.mp hrefOk.2) b hbCore hnotIn hent)
       have hnotModAny : (models.any fun g => !(g.labels.getD 0 {}).contains idxB) = false := by
         cases hany : (models.any fun g => !(g.labels.getD 0 {}).contains idxB) with

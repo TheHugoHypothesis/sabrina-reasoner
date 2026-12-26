@@ -33,7 +33,9 @@ structure LocalEdge where
     `nomOverrides` lists `(r, u)` pairs where an isolated nominal saturation node `r < st.rep.size`
     is safely deactivated and redirected to local node `u < rep.size`; `nomDeact` lists any
     additional non-nominal active saturation nodes carrying an overridden nominal (e.g. a class
-    equivalent to `{a}`) that are also safely deactivated in `graftCrit`. -/
+    equivalent to `{a}`) that are also safely deactivated in `graftCrit`.
+    `leaning` lists the nodes of a multi-root model that count a predecessor as a neighbour, and so
+    cannot be roots. -/
 structure LocalGraph where
   rep : Array Nat
   labels : Array (Std.HashSet Nat)
@@ -42,6 +44,12 @@ structure LocalGraph where
   loops : Array (Std.HashSet Nat)
   nomOverrides : Array (Nat × Nat) := #[]
   nomDeact : Array Nat := #[]
+  leaning : Std.HashSet Nat := {}
+
+/-- Whether local node `u` may count its predecessors as witnesses. Node `0` never does. The others may in a
+    model with the one root `0` (`oneRoot`), and in a multi-root model if they are listed in `leaning`. -/
+def LocalGraph.mayLean (g : LocalGraph) (oneRoot : Bool) (u : Nat) : Bool :=
+  u != 0 && (oneRoot || g.leaning.contains u)
 
 /-- Lookup whether saturation node `r` is overridden by a local node `u` in `ov`. -/
 def overrideLookup (ov : Array (Nat × Nat)) (r : Nat) : Option Nat :=

@@ -22,7 +22,7 @@ theorem checkLocalModel_satClosed (c : CoreTBox p) (hcore : CoreProblem c)
   (checkLocalModel_satClosed_root c hcore hctx hg).1
 
 /-- `localRootOk` at local node `u` discharges the unravelling root condition at the grafted node
-    `st.rep.size + u`: node `0` by `checkLocalModel_satClosed_root`, other nodes because they have no
+    `st.rep.size + u`: by `checkLocalModel_satClosed_root` if `u` never leans, otherwise because it has no
     active predecessor (`rootSomeOk_of_noActiveInn`). -/
 theorem localRootOk_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool} {ctx : LocalCertCtx} {g : LocalGraph} {allowPred : Bool}
@@ -33,9 +33,7 @@ theorem localRootOk_sound (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨hcl, hroot0⟩ := checkLocalModel_satClosed_root c hcore hctx hg
   unfold localRootOk at h
   rcases Bool.or_eq_true_iff.mp h with h0 | hno
-  · rcases Bool.or_eq_true_iff.mp h0 with hap | h0
-    · exact hroot0 u hu (.inl (by simpa using hap))
-    · exact hroot0 u hu (.inr (beq_iff_eq.mp h0))
+  · exact hroot0 u hu (by simpa using h0)
   · have hclSt := certLocalCertCtx_satClosed c hcore hctx
     have hv : ActiveNode (graftState st g) (graftCrit crit g) (st.rep.size + u) :=
       (activeNode_graft_iff hclSt.clashedSize hclSt.critSize).mpr (.inr ⟨by omega, by omega⟩)
@@ -115,7 +113,7 @@ theorem checkLocalModel_sound (c : CoreTBox p)
           (i.classes b x₀ ↔ ∃ j ∈ g.labels.getD 0 {}, c.concept j = .lit b true)) := by
   have hmPos : 0 < g.rep.size := Nat.pos_of_ne_zero fun hz => by
     unfold checkLocalModel at hg; simp [hz] at hg
-  exact checkLocalModel_sound_at c hcoreB hctx hg 0 hmPos (by simp [localRootOk])
+  exact checkLocalModel_sound_at c hcoreB hctx hg 0 hmPos (by simp [localRootOk, LocalGraph.mayLean])
 
 /-- Generalized bulk satisfiability and countermodel harvesting at any local node `u < g.rep.size`
     of a shared multi-root certified `LocalGraph`. -/
@@ -185,6 +183,6 @@ theorem checkLocalModel_sat_and_nonEntails (c : CoreTBox p)
         ¬ (∀ (i : Interpretation datatypeMap), p.Models i → ∀ x, i.classes a x → i.classes b x)) := by
   have hmPos : 0 < g.rep.size := Nat.pos_of_ne_zero fun hz => by
     unfold checkLocalModel at hg; simp [hz] at hg
-  exact checkLocalModel_sat_and_nonEntails_at c hcoreB hctx hg 0 hmPos (by simp [localRootOk])
+  exact checkLocalModel_sat_and_nonEntails_at c hcoreB hctx hg 0 hmPos (by simp [localRootOk, LocalGraph.mayLean])
 
 end Sabrina.OWL2.SatGraph.Coupled

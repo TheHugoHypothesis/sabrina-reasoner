@@ -457,11 +457,11 @@ theorem checkLocInnMem_sound {locInn : Array (Array (Nat × Nat))} {u' : Nat} {x
     rw [hgetM] at h
     exact mem_of_contains_array h
 
-/-- Local node `u` can serve as the root of the unravelling: always when predecessor witnessing is
-    disabled (`allowPred = false`, e.g. shared multi-root models); otherwise the query root `0` (where
-    `checkLocalModel` never uses it) or a node without incoming local edges. -/
+/-- Local node `u` can serve as the root of the unravelling: when `checkLocalModel` never uses predecessor
+    witnessing on it (the query root `0`, or in a multi-root model, `allowPred = false`, every node that is not
+    `leaning`), or when it has no incoming local edges. -/
 def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Bool :=
-  !allowPred || u == 0 || g.out.all fun es => es.all fun e => resolveTarget st.rep.size e.target != st.rep.size + u
+  !g.mayLean allowPred u || g.out.all fun es => es.all fun e => resolveTarget st.rep.size e.target != st.rep.size + u
 
 @[inline] abbrev localTargetLabels (st : State) (g : LocalGraph) (tgt : LocalTarget) :
     Std.HashSet Nat :=
@@ -523,7 +523,7 @@ def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Boo
       (ix.superRoles.getD e.role #[]).contains ρ &&
       (localTargetLabels st g e.target).contains f) edges.toList).length ≥ cnt) ||
     -- Predecessor witnessing (`PredMin`): the parent plus `cnt - 1` copies of one edge
-    (allowPred && u != 0 && !uHasNom && !inc.isEmpty &&
+    (g.mayLean allowPred u && !uHasNom && !inc.isEmpty &&
       checkLocalPredSome ix g u ρ f inc &&
       (decide (cnt ≤ 1) || edges.any fun e =>
         !localTargetHasNom c ctx g e.target && (ix.superRoles.getD e.role #[]).contains ρ &&
@@ -818,7 +818,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             (loops.contains ρ && lab.contains f) ||
             (edges.any fun e => (ix.superRoles.getD e.role #[]).contains ρ && (localTargetLabels st g e.target).contains f) ||
             -- Predecessor witnessing (`PredSome`): every local parent group carries `f` via `ρ'⁻ ⊑ ρ`
-            (allowPred && u != 0 && !uHasNom && !inc.isEmpty && checkLocalPredSome ix g u ρ f inc)
+            (g.mayLean allowPred u && !uHasNom && !inc.isEmpty && checkLocalPredSome ix g u ρ f inc)
           | .min cnt ρ f =>
             checkLocalMinWitness c ix st crit ctx g u uHasNom allowPred lab loops edges inc cnt ρ f
           | .all ρ' g' =>
