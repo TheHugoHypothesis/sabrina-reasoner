@@ -1721,7 +1721,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
         obtain ⟨vf', hEq, hvf'⟩ := coupledTakeBaseTurns_spec core namedClasses res critBase ctxBase sctxUnsat numWorkers params
           (findAltBasePremises core params res stBase critBase (buildBaseModelIndex core core.index res stBase critBase)
             sharedModels (buildSharedModelIndex core sharedModels) sctxBase0 sctxUnsat (buildSignatureSet namedClasses))
-          (some (Hypertableau.HypFallback.init core core.index))
+          (Hypertableau.HypFallback.init? core core.index)
           hfacts hclsCore hcertCore _ _
           (fun _ a haMem out hout => (Option.or_eq_some_iff.mp hout).elim
             (settleOnOwnBase_spec core namedClasses res ctxBase sctxUnsat _ params _ _ hfacts hclsCore hcertCore a haMem out)
@@ -1773,7 +1773,7 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
       obtain ⟨vf', hEq, hvf'⟩ := coupledTakeBaseTurns_spec core namedClasses res critBase ctxBase sctxUnsat numWorkers params
         (findAltBasePremises core params res stBase critBase (buildBaseModelIndex core core.index res stBase critBase)
           sharedModels (buildSharedModelIndex core sharedModels) sctxBase0 sctxUnsat (buildSignatureSet namedClasses))
-        (some (Hypertableau.HypFallback.init core core.index))
+        (Hypertableau.HypFallback.init? core core.index)
         hfacts hclsCore hcertCore _ _
         (fun _ a haMem out hout => (Option.or_eq_some_iff.mp hout).elim
           (settleOnOwnBase_spec core namedClasses res ctxBase sctxUnsat _ params _ _ hfacts hclsCore hcertCore a haMem out)
