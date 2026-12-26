@@ -1286,6 +1286,27 @@ private theorem coupledFinalize_spec {SatP : Prop} {UnsatP : IRI → Prop} {SubP
           rw [hsubEq a haMem b hbMem] at hent
           exact ⟨b, (hsat huF).2 b |>.mpr ⟨hbMem, hent⟩, rfl⟩
 
+/-- What a graft that was certified as a base model satisfies. -/
+private theorem coupledCertifyABoxGraft_spec {p : Problem} (core : CoreTBox p) (res : Result) (g : LocalGraph)
+    (ctxBase : LocalCertCtx) (hllEq : res.state.labelList.size = res.state.rep.size)
+    {st2 : State} {crit2 : Array Bool} {ctx2 : LocalCertCtx}
+    (hcg : coupledCertifyABoxGraft core core.index res g (some ctxBase) = some (st2, crit2, ctx2)) :
+    certLocalCertCtx core core.index st2 crit2 ctx2 = true ∧
+      ∀ v < res.state.rep.size, st2.labelList.getD v #[] = res.state.labelList.getD v #[] := by
+  rw [coupledCertifyABoxGraft_eq] at hcg
+  dsimp only at hcg
+  cases hchk : certLocalCertCtx core core.index
+      (graftStateWithNodeOf res.state res.critical g).1
+      (graftStateWithNodeOf res.state res.critical g).2
+      (buildLocalCertCtx core core.index
+        (graftStateWithNodeOf res.state res.critical g).1
+        (graftStateWithNodeOf res.state res.critical g).2 (some ctxBase)) with
+  | false => rw [hchk] at hcg; simp at hcg
+  | true =>
+    rw [hchk] at hcg; simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hcg
+    obtain ⟨rfl, rfl, rfl⟩ := hcg
+    exact ⟨hchk, fun v hv => graftStateWithNodeOf_labelList_lt res.state res.critical g hllEq hv⟩
+
 private theorem coupledRetryAltBases_spec {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
@@ -1345,21 +1366,7 @@ private theorem coupledRetryAltBases_spec {p : Problem}
             | some tup =>
               rcases tup with ⟨st2, crit2, ctx2⟩
               dsimp only
-              have hcgSpec : certLocalCertCtx core core.index st2 crit2 ctx2 = true ∧
-                  ∀ v < res.state.rep.size, st2.labelList.getD v #[] = res.state.labelList.getD v #[] := by
-                rw [coupledCertifyABoxGraft_eq] at hcg
-                dsimp only at hcg
-                cases hchk : certLocalCertCtx core core.index
-                    (graftStateWithNodeOf res.state res.critical g2).1
-                    (graftStateWithNodeOf res.state res.critical g2).2
-                    (buildLocalCertCtx core core.index
-                      (graftStateWithNodeOf res.state res.critical g2).1
-                      (graftStateWithNodeOf res.state res.critical g2).2 (some ctxBase)) with
-                | false => rw [hchk] at hcg; simp at hcg
-                | true =>
-                  rw [hchk] at hcg; simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hcg
-                  obtain ⟨rfl, rfl, rfl⟩ := hcg
-                  exact ⟨hchk, fun v hv => graftStateWithNodeOf_labelList_lt res.state res.critical g2 hllEq hv⟩
+              have hcgSpec := coupledCertifyABoxGraft_spec core res g2 ctxBase hllEq hcg
               let sctx2 := coupledSearchCtxP params core core.index st2 crit2 ctx2
                 (some res.state.rep.size) (some res.state.nodeOf)
               let baseIdx2 := buildBaseModelIndex core core.index res st2 crit2
@@ -1388,6 +1395,99 @@ private theorem coupledRetryAltBases_spec {p : Problem}
               | none =>
                 rw [h1] at hm
                 exact hvf2Spec a haMem out hm
+
+/-- A class that `settleOnOwnBase` settles has a certificate that was checked on a certified base model. -/
+private theorem settleOnOwnBase_spec {p : Problem}
+    (core : CoreTBox p) (namedClasses : List IRI) (res : Result) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx)
+    (hyp? : Option Hypertableau.HypFallback) (params : CoupledParams) (individuals : Array Nat) (turn : Nat)
+    (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
+    (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
+    (hcertCore : certifyCoreProblem core = true) :
+    ∀ a ∈ namedClasses, ∀ out,
+      settleOnOwnBase core core.index res ctxBase sctxUnsat (buildSignatureSet namedClasses) hyp? params individuals
+        turn a = some out →
+        (out.isUnsat = true ↔
+          ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
+        (out.isUnsat = false →
+          (∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x) ∧
+          ∀ b, b ∈ out.allSubs.toList ↔
+            b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
+        (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i) := by
+  intro a haMem out hm
+  unfold settleOnOwnBase at hm
+  cases hyp? with
+  | none => simp at hm
+  | some hyp =>
+    dsimp only at hm
+    by_cases hllS : (res.state.labelList.size != res.state.rep.size) = true
+    · simp only [hllS, ↓reduceIte] at hm; simp at hm
+    · have hllEq : res.state.labelList.size = res.state.rep.size := by
+        simpa [bne_iff_ne] using hllS
+      simp only [hllS, Bool.false_eq_true, ↓reduceIte] at hm
+      generalize ownBaseCert core res (buildSignatureSet namedClasses) _ _ a = cert? at hm
+      cases cert? with
+      | none => simp [verifyOnOwnBase] at hm
+      | some gc =>
+        rcases gc with ⟨g, cert⟩
+        unfold verifyOnOwnBase at hm
+        dsimp only at hm
+        cases hcg : coupledCertifyABoxGraft core core.index res g (some ctxBase) with
+        | none => rw [hcg] at hm; simp at hm
+        | some tup =>
+          rcases tup with ⟨st2, crit2, ctx2⟩
+          rw [hcg] at hm; dsimp only at hm
+          have hcgSpec := coupledCertifyABoxGraft_spec core res g ctxBase hllEq hcg
+          exact coupledSolveAndVerify_spec core namedClasses res st2 crit2 ctx2 #[] #[] st2 crit2 ctx2
+            (fun _ => some cert) hfacts hclsCore hcertCore hcgSpec.1 hcgSpec.2 (fun _ h => by simp at h)
+            (fun _ h => by simp at h) hcgSpec.1 a haMem out hm
+
+private theorem withOwnBase_cases {first : Option VerifiedClassOut × WavePayload} {own : Unit → Option VerifiedClassOut}
+    {rest : Unit → Option VerifiedClassOut × WavePayload} {out : VerifiedClassOut}
+    (h : (withOwnBase first own rest).1 = some out) :
+    first.1 = some out ∨ own () = some out ∨ (rest ()).1 = some out := by
+  unfold withOwnBase at h
+  rcases first with ⟨_ | o, pay⟩
+  · cases ho : own () with
+    | none => rw [ho] at h; exact .inr (.inr h)
+    | some o => rw [ho] at h; exact .inr (.inl h)
+  · exact .inl h
+
+/-- The first turns of a class, with a base model of its own between them. -/
+private theorem withOwnBase_spec {p : Problem}
+    (core : CoreTBox p) (namedClasses : List IRI) (res : Result) (stBase : State) (critBase : Array Bool)
+    (ctxBase : LocalCertCtx) (sharedModels : Array LocalGraph) (sctxUnsat : CoupledSearchCtx)
+    {hyp? : Option Hypertableau.HypFallback} (params : CoupledParams) {individuals : Array Nat} {turn : Nat}
+    {solve₁ solve₂ : IRI → Option CoupledClassCert}
+    (hfacts : ∀ i : Interpretation datatypeMap, p.Models i → SatCheck.SatFactsSound core res.state i)
+    (hclsCore : ∀ c ∈ namedClasses, isCoreClassIRI c = true ∧ usesAbsorbPrefix c = false)
+    (hcertCore : certifyCoreProblem core = true)
+    (hctx : certLocalCertCtx core core.index stBase critBase ctxBase = true)
+    (hllLt : ∀ v < res.state.rep.size, stBase.labelList.getD v #[] = res.state.labelList.getD v #[])
+    (hsharedOk : ∀ g ∈ sharedModels.toList, checkLocalModel core core.index stBase critBase ctxBase g false = true)
+    (a : IRI) (haMem : a ∈ namedClasses) (out : VerifiedClassOut)
+    (hst : (withOwnBase
+      (coupledSolveAndVerifyWave core core.index res stBase critBase sharedModels #[] stBase critBase ctxBase
+        (buildSignatureSet namedClasses) solve₁ true a)
+      (fun _ => settleOnOwnBase core core.index res ctxBase sctxUnsat (buildSignatureSet namedClasses) hyp? params
+        individuals turn a)
+      (fun _ => coupledSolveAndVerifyWave core core.index res stBase critBase sharedModels #[] stBase critBase ctxBase
+        (buildSignatureSet namedClasses) solve₂ true a)).1 = some out) :
+      (out.isUnsat = true ↔
+        ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, ¬ i.classes a x) ∧
+      (out.isUnsat = false →
+        (∃ i : Interpretation datatypeMap, p.Models i ∧ ∃ x, i.classes a x) ∧
+        ∀ b, b ∈ out.allSubs.toList ↔
+          b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
+      (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i) := by
+  rcases withOwnBase_cases hst with hst | hst | hst
+  · rw [coupledSolveAndVerifyWave_fst] at hst
+    exact coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels #[]
+      stBase critBase ctxBase _ hfacts hclsCore hcertCore hctx hllLt hsharedOk (fun _ h => by simp at h) hctx a haMem out hst
+  · exact settleOnOwnBase_spec core namedClasses res ctxBase sctxUnsat _ params _ _ hfacts hclsCore hcertCore a haMem
+      out hst
+  · rw [coupledSolveAndVerifyWave_fst] at hst
+    exact coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels #[]
+      stBase critBase ctxBase _ hfacts hclsCore hcertCore hctx hllLt hsharedOk (fun _ h => by simp at h) hctx a haMem out hst
 
 private theorem coupledTakeBaseTurns_spec {p : Problem}
     (core : CoreTBox p) (namedClasses : List IRI) (res : Result)
@@ -1623,8 +1723,10 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
             sharedModels (buildSharedModelIndex core sharedModels) sctxBase0 sctxUnsat (buildSignatureSet namedClasses))
           (Hypertableau.HypFallback.init? core core.index)
           hfacts hclsCore hcertCore _ _
-          (fun _ a haMem out hout => coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels #[]
-            stBase critBase ctxBase _ hfacts hclsCore hcertCore hctx hllLt hsharedOk (fun _ h => by simp at h) hctx a haMem out hout)
+          (fun _ a haMem out hout => (Option.or_eq_some_iff.mp hout).elim
+            (settleOnOwnBase_spec core namedClasses res ctxBase sctxUnsat _ params _ _ hfacts hclsCore hcertCore a haMem out)
+            fun h => coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels #[]
+              stBase critBase ctxBase _ hfacts hclsCore hcertCore hctx hllLt hsharedOk (fun _ h => by simp at h) hctx a haMem out h.2)
           (fun a haMem out hout =>
             runCKPWaves_sound (P := fun (a : IRI) (out : VerifiedClassOut) =>
                 a ∈ namedClasses →
@@ -1636,10 +1738,9 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
                     b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
                 (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i))
               numWorkers params.tasksPerWorker _ _
-              (fun pc a out hst haMem => by
-                rw [coupledSolveAndVerifyWave_fst] at hst
-                exact coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels #[]
-                  stBase critBase ctxBase _ hfacts hclsCore hcertCore hctx hllLt hsharedOk (fun _ h => by simp at h) hctx a haMem out hst)
+              (fun _ a out hst haMem =>
+                withOwnBase_spec core namedClasses res stBase critBase ctxBase sharedModels sctxUnsat params hfacts
+                  hclsCore hcertCore hctx hllLt hsharedOk a haMem out hst)
               _ ({} : ProofCache) ({} : Std.HashMap IRI VerifiedClassOut) (fun _ _ h => by simp at h) a out hout haMem)
         rw [hEq] at hsolve
         exact coupledFinalize_spec core namedClasses stBase critBase ctxBase vf'
@@ -1674,8 +1775,10 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
           sharedModels (buildSharedModelIndex core sharedModels) sctxBase0 sctxUnsat (buildSignatureSet namedClasses))
         (Hypertableau.HypFallback.init? core core.index)
         hfacts hclsCore hcertCore _ _
-        (fun _ a haMem out hout => coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels #[]
-          stBase critBase ctxBase _ hfacts hclsCore hcertCore hctx hllLt hsharedOk (fun _ h => by simp at h) hctx a haMem out hout)
+        (fun _ a haMem out hout => (Option.or_eq_some_iff.mp hout).elim
+          (settleOnOwnBase_spec core namedClasses res ctxBase sctxUnsat _ params _ _ hfacts hclsCore hcertCore a haMem out)
+          fun h => coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels #[]
+            stBase critBase ctxBase _ hfacts hclsCore hcertCore hctx hllLt hsharedOk (fun _ h => by simp at h) hctx a haMem out h.2)
         (fun a haMem out hout =>
           runCKPWaves_sound (P := fun (a : IRI) (out : VerifiedClassOut) =>
               a ∈ namedClasses →
@@ -1687,10 +1790,9 @@ private theorem coupledSolveWithBase_spec {SatP : Prop} {UnsatP : IRI → Prop} 
                   b ∈ namedClasses ∧ ∀ i : Interpretation datatypeMap, p.Models i → ∀ x, i.classes a x → i.classes b x) ∧
               (out.isCritSat = true → ∃ i : Interpretation datatypeMap, p.Models i))
             numWorkers params.tasksPerWorker _ _
-            (fun pc a out hst haMem => by
-              rw [coupledSolveAndVerifyWave_fst] at hst
-              exact coupledSolveAndVerify_spec core namedClasses res stBase critBase ctxBase sharedModels #[]
-                stBase critBase ctxBase _ hfacts hclsCore hcertCore hctx hllLt hsharedOk (fun _ h => by simp at h) hctx a haMem out hst)
+            (fun _ a out hst haMem =>
+              withOwnBase_spec core namedClasses res stBase critBase ctxBase sharedModels sctxUnsat params hfacts
+                hclsCore hcertCore hctx hllLt hsharedOk a haMem out hst)
             _ ({} : ProofCache) ({} : Std.HashMap IRI VerifiedClassOut) (fun _ _ h => by simp at h) a out hout haMem)
       rw [hEq] at hsolve
       exact coupledFinalize_spec core namedClasses stBase critBase ctxBase vf'

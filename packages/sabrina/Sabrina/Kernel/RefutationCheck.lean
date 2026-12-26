@@ -71,17 +71,19 @@ def addMinWitnesses (b : RBranch) (u ρ f cnt : Nat) : RBranch :=
     (List.range cnt).foldl (init := acc) fun acc t =>
       if s < t then { acc with negs := acc.negs.insert (base + s, base + t) } else acc
 
-/-- Merge node `drop` into `keep` throughout `b` (keeping `b.nextNode`). -/
+/-- Merge node `drop` into `keep` throughout `b` (keeping `b.nextNode`). Only what mentions `drop` changes: a proof can
+have thousands of merges, and each is one of two nodes among all (`ore_ont_9540`). -/
 def mergeNodes (b : RBranch) (keep drop : Nat) : RBranch :=
-  if keep < b.nextNode then
+  if keep < b.nextNode && keep != drop then
     let remap (x : Nat) : Nat := if x == drop then keep else x
-    let labels' := b.labels.fold (init := ({} : Std.HashMap Nat (Std.HashSet Nat))) fun acc u s =>
-      let u' := remap u
-      acc.alter u' fun old => some (s.fold (init := old.getD {}) fun dst k => dst.insert k)
-    let edges' := b.edges.fold (init := ({} : Std.HashSet (Nat × Nat × Nat))) fun acc e =>
-      acc.insert (e.1, remap e.2.1, remap e.2.2)
-    let negs' := b.negs.fold (init := ({} : Std.HashSet (Nat × Nat))) fun acc p =>
-      acc.insert (remap p.1, remap p.2)
+    let labels' := match b.labels[drop]? with
+      | none => b.labels
+      | some s => (b.labels.erase drop).alter keep fun old => some (s.fold (init := old.getD {}) fun dst k => dst.insert k)
+    let movedEdges := b.edges.fold (init := []) fun acc e => if e.2.1 == drop || e.2.2 == drop then e :: acc else acc
+    let edges' := movedEdges.foldl (init := b.edges) fun acc e =>
+      (acc.erase e).insert (e.1, remap e.2.1, remap e.2.2)
+    let movedNegs := b.negs.fold (init := []) fun acc q => if q.1 == drop || q.2 == drop then q :: acc else acc
+    let negs' := movedNegs.foldl (init := b.negs) fun acc q => (acc.erase q).insert (remap q.1, remap q.2)
     { labels := labels', edges := edges', negs := negs', nextNode := b.nextNode }
   else b
 
