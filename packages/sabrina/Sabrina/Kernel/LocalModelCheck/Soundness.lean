@@ -2568,7 +2568,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           have htg := hn.1.2
           rw [hmc, bne_self_eq_false, Bool.false_or] at htg
           have hsd : (s, d) ∈ (locTight.getD u' #[]).toList := mem_of_contains_array htg
-          have htp0 := array_all_sound hedges.2 e₀ he₀
+          have htp0 := (Bool.or_eq_true_iff.mp (array_all_sound hedges.2 e₀ he₀)).resolve_left
+            fun hn => hnoNom ((htargetNom_iff u₀ hu₀ e₀ he₀).mp hn)
           rw [hte] at htp0
           have htp := array_all_sound htp0 (s, d) hsd
           rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup), Bool.not_true, Bool.false_or] at htp
@@ -2712,7 +2713,48 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
             have : u' = u := by omega
             subst this; exact htb.2
         have hi := array_all_sound hnc (e.role, u₀) hmemI
-        rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup)] at hi; cases hi
+        rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup), Bool.not_true, Bool.false_or] at hi
+        -- An edge from another individual that `u` points back at.
+        have hpair2 : w = n + u₀ := (Prod.mk.inj hpair).2
+        subst hpair2
+        simp only [pointsBack, Bool.and_eq_true] at hi
+        obtain ⟨⟨⟨hwNom, hback⟩, hown⟩, hfirst⟩ := hi
+        obtain ⟨e', he', hs'⟩ := Array.any_eq_true'.mp hback
+        obtain ⟨hs1, hs2⟩ := Bool.and_eq_true_iff.mp hs'
+        obtain ⟨j0, hj0, hown0⟩ := Array.any_eq_true'.mp hown
+        refine ⟨(hasPosNom_graft_ge c hcl.labelsSize hglabS hu₀).mpr ((hasPosNomList_iff c (hlocSync u₀ hu₀).1).mp hwNom),
+          ?_, ?_, toWitnessEdge n e', ?_, Array.mem_def.mp (Array.contains_iff_mem.mp hs1), .inl ?_⟩
+        · have hj0L := (hlocSync u hu).1 j0 |>.mp (Array.mem_def.mp hj0)
+          split at hown0
+          · rename_i a0 hnd0
+            refine ⟨j0, (hlab_ge u hu).symm ▸ hj0L, a0, hnd0, ?_⟩
+            cases hno : st.nodeOf[j0]? with
+            | none => rw [hno] at hown0; simp at hown0
+            | some r0 =>
+              rw [hno] at hown0
+              have hov : overrideLookup g.nomOverrides r0 = some u := by simpa using hown0
+              simp only [graftState, graftNodeOf_getElem?, hno, Option.map_some, hov]; rfl
+          · simp at hown0
+        · intro jn hjn a r' hndN hnoN
+          rw [hlab_ge u hu] at hjn
+          have hle := array_all_sound hfirst jn ((hlocSync u hu).1 jn |>.mpr hjn)
+          rw [hndN] at hle
+          simp only [graftState, graftNodeOf_getElem?] at hnoN
+          cases hno : st.nodeOf[jn]? with
+          | none => rw [hno] at hnoN; simp at hnoN
+          | some r0 =>
+            rw [hno] at hnoN hle
+            cases hov : overrideLookup g.nomOverrides r0 with
+            | none => simp [hov] at hle
+            | some uOv =>
+              rw [Option.map_some, hov] at hnoN
+              have hrEq : n + uOv = r' := Option.some.inj hnoN
+              have hle' : u ≤ uOv := by simpa [hov] using hle
+              omega
+        · rw [hout_ge u hu, Array.toList_map, List.mem_map]
+          exact ⟨e', Array.mem_def.mp he', rfl⟩
+        · have ht : e'.target = .localNode u₀ := by simpa using hs2
+          simp only [toWitnessEdge, ht, resolveTarget]
     nomNegHasNode := by
       intro v hv j hj a hnd
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩

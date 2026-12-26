@@ -533,6 +533,20 @@ def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Boo
     (usePar : Bool) (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
   if usePar then parAllHashMap m f else allHashMap m f
 
+/-- Whether an edge from `w` to the individual `u` gives `u` no further `s`-neighbour: `w` is an individual too, and `u`
+has an `s`-edge to it. Of the nodes that `g` has for the individual, `u` must be the first. -/
+def pointsBack (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (g : LocalGraph) (u s w : Nat) : Bool :=
+  let ownNode? := fun (j : Nat) => match c.table.nodes.getD j .top with
+    | .atom (.nom _ true) => (st.nodeOf[j]?).map (overrideLookup g.nomOverrides)
+    | _ => none
+  hasPosNomList c (g.labelList.getD w #[]) &&
+  (g.out.getD u #[]).any (fun e => (ix.superRoles.getD e.role #[]).contains s && e.target == .localNode w) &&
+  (g.labelList.getD u #[]).any (fun j => ownNode? j == some (some u)) &&
+  (g.labelList.getD u #[]).all (fun j => match ownNode? j with
+    | some (some u') => decide (u ≤ u')
+    | some none => false
+    | none => true)
+
 /-- Executable O(|g|) verifier certifying that `g` grafted onto `(st, crit)` yields a
     `SatClosed` completion graph and therefore a model of `p` realizing `g.labels[0]`. -/
 def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
@@ -739,8 +753,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
         -- `groupTargetEq`
         edges.all (fun e₁ => edges.all fun e₂ =>
           e₁.group != e₂.group || e₁.target == e₂.target) &&
-        -- `maxTightParent` on local targets
-        edges.all (fun e => match e.target with
+        -- `maxTightParent` on local targets (`nomCoLe` is the rule for named ones)
+        edges.all (fun e => localTargetHasNom c ctx g e.target || match e.target with
           | .satNode _ => true
           | .localNode u' =>
             (locTight.getD u' #[]).all fun sd =>
@@ -838,7 +852,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             (!loops.contains s || localDecidedAt ctx lab d) &&
             edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains s || localDecidedAt ctx (localTargetLabels st g e.target) d) &&
             (localMergeCandidates ix st g u s d != cnt || (locTight.getD u #[]).contains (s, d)) &&
-            (!uHasNom || inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s))
+            (!uHasNom || inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s ||
+              pointsBack c ix st g u s p.2))
           | .atom (.self r true) =>
             match t.lookupRole r with | some ρ => loops.contains ρ | none => true
           | .atom (.self r false) =>
