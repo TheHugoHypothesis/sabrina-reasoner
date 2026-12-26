@@ -532,15 +532,23 @@ theorem tightenOwlRealRanges_models_iff {i : Interpretation datatypeMap} (p : Pr
 
 #print axioms tightenOwlRealRanges_models_iff
 
+private theorem holdsOriented_converse_iff {dm : DatatypeMap} (i : Interpretation dm) (r : ALC.OrientedRole)
+    (x y : i.Object) : holdsOriented i (ALC.converse r) x y ↔ holdsOriented i r y x := by
+  rcases r with ⟨name, _ | _⟩ <;> rfl
+
 theorem guardTopInclusion_holds_iff {dm : DatatypeMap} (i : Interpretation dm)
-    (skip : Std.HashSet ALC.OrientedRole) (q : Inclusion) :
-    (∀ x, holds i x (guardTopInclusion skip q).sub → holds i x (guardTopInclusion skip q).sup) ↔
+    (skip keep : Std.HashSet ALC.OrientedRole) (q : Inclusion) :
+    (∀ x, holds i x (guardTopInclusion skip keep q).sub → holds i x (guardTopInclusion skip keep q).sup) ↔
       ∀ x, holds i x q.sub → holds i x q.sup := by
   unfold guardTopInclusion
   split
   · split
-    · exact Iff.rfl
     · exact ⟨fun h x _ y hxy => h x ⟨y, hxy, trivial⟩ y hxy, fun h x _ => h x trivial⟩
+    · split
+      · exact Iff.rfl
+      · rename_i r c _ _
+        exact ⟨fun h x _ y hxy => h y ⟨x, (holdsOriented_converse_iff i r y x).mpr hxy, trivial⟩,
+          fun h y ⟨x, hyx, _⟩ => h x trivial y ((holdsOriented_converse_iff i r y x).mp hyx)⟩
   · split
     · exact Iff.rfl
     · refine ⟨fun h x _ hn => ?_, fun h x _ => h x trivial⟩
@@ -575,14 +583,14 @@ theorem splitNamed_holds_iff {dm : DatatypeMap} (i : Interpretation dm) (whole :
   · exact List.forall_mem_cons
 
 theorem guardTopInclusions_tbox_iff {dm : DatatypeMap} (i : Interpretation dm)
-    (skip : Std.HashSet ALC.OrientedRole) (whole : Std.HashSet Concept) : ∀ qs : List Inclusion,
-    (∀ q ∈ qs.foldr (init := []) (fun q acc => splitNamed whole (guardTopInclusion skip q) acc),
+    (skip keep : Std.HashSet ALC.OrientedRole) (whole : Std.HashSet Concept) : ∀ qs : List Inclusion,
+    (∀ q ∈ qs.foldr (init := []) (fun q acc => splitNamed whole (guardTopInclusion skip keep q) acc),
       ∀ x, holds i x q.sub → holds i x q.sup) ↔
       ∀ q ∈ qs, ∀ x, holds i x q.sub → holds i x q.sup
   | [] => Iff.rfl
   | q :: qs => by
     rw [List.foldr_cons, splitNamed_holds_iff, guardTopInclusion_holds_iff,
-      guardTopInclusions_tbox_iff i skip whole qs, List.forall_mem_cons]
+      guardTopInclusions_tbox_iff i skip keep whole qs, List.forall_mem_cons]
 
 theorem guardTopInclusions_models_iff {dm : DatatypeMap} {i : Interpretation dm} (p : Problem) :
     p.Models i ↔ (guardTopInclusions p).Models i := by
@@ -591,6 +599,7 @@ theorem guardTopInclusions_models_iff {dm : DatatypeMap} {i : Interpretation dm}
   split
   · exact Iff.rfl
   have hq := guardTopInclusions_tbox_iff i (p.tbox.foldl (init := unmarkedRoles p) fun s q => edgeRoles true q.sub s)
+    (p.tbox.foldl (init := withSuperRoles p (chainHeads p)) fun s q => edgeRoles true q.sub s)
     (p.tbox.foldl (init := {}) fun s q => addUnions false q.sup s) p.tbox
   constructor
   · intro hm

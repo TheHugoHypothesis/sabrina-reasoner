@@ -87,6 +87,11 @@ def push (a : ChunkArray α) (v : α) : ChunkArray α :=
 
 @[inline] def all (a : ChunkArray α) (p : α → Bool) : Bool := a.chunks.all (·.all p)
 
+@[inline] def find? (a : ChunkArray α) (p : α → Bool) : Option α := a.chunks.findSome? (·.find? p)
+
+/-- The elements with `p`, in order. -/
+@[inline] def filter (a : ChunkArray α) (p : α → Bool) : ChunkArray α := ofArray (a.toArray.filter p)
+
 def map (f : α → β) (a : ChunkArray α) : ChunkArray β :=
   { chunks := a.chunks.map (·.map f) }
 
@@ -97,8 +102,9 @@ instance [Inhabited α] : GetElem? (ChunkArray α) Nat α (fun a i => i < a.size
   getElem? a i := a.get? i
   getElem! a i := a.get! i
 
-/-- Iterate in order; `.done` stops at once. -/
-protected def forIn {m : Type u → Type v} [Monad m] {β : Type u} (a : ChunkArray α) (init : β)
+/-- Iterate in order; `.done` stops at once. Inlined, so that the loop is compiled with its body: as a call per element,
+the threads of the search fight over the reference counts of what the body uses (`ore_ont_9540`). -/
+@[inline] protected def forIn {m : Type u → Type v} [Monad m] {β : Type u} (a : ChunkArray α) (init : β)
     (f : α → β → m (ForInStep β)) : m β := do
   let r ← forIn a.chunks (ForInStep.yield init) fun c st => do
     match st with
@@ -118,7 +124,7 @@ protected def forIn {m : Type u → Type v} [Monad m] {β : Type u} (a : ChunkAr
   | .done b => pure b
   | .yield b => pure b
 
-instance {m : Type u → Type v} [Monad m] : ForIn m (ChunkArray α) α where
+@[inline] instance {m : Type u → Type v} [Monad m] : ForIn m (ChunkArray α) α where
   forIn x b f := ChunkArray.forIn x b f
 
 end ChunkArray

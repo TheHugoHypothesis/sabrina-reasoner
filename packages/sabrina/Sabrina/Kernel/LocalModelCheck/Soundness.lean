@@ -2890,16 +2890,19 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       have hrlt : r < c.table.roles.size := node_exist_role_lt c hklt hnd
       have hkPos := mem_posSet_of_tbox_posSubterm c hposOk hpt
       have hpm0 := (Bool.and_eq_true_iff.mp (parAllHashSet_sound hposMapsOk k hkPos)).1
-      have hpm : ((Array.ofFn (n := c.table.roles.size) fun r => arrayContainsSet (ctx.existByRole.getD r.1 #[])).getD r {}).contains (f, k) = true ∧
-          (ctx.existByRoleFiller.getD (r, f) #[]).contains k = true ∧
+      have hpm : ((existNeeds ctx.toldMap (innerParts c.table ctx.posSet) ctx.affSet r k).all fun k =>
+            ((Array.ofFn (n := c.table.roles.size) fun r => arrayContainsSet (ctx.existByRole.getD r.1 #[])).getD r {}).contains (f, k) &&
+            (ctx.existByRoleFiller.getD (r, f) #[]).contains k) = true ∧
           (!ctx.affSet.contains r || (arrayContainsSet ctx.chainExistTriples).contains (k, r, f)) = true := by
         rcases hnd with hnd | hnd <;>
-          (simp only [hklt, ↓reduceIte, hnd, Bool.and_eq_true] at hpm0; exact ⟨hpm0.1.1, hpm0.1.2, hpm0.2⟩)
-      have hfkMem : (f, k) ∈ (ctx.existByRole.getD r #[]).toList := by
-        have h1 := hpm.1
+          (simp only [hklt, ↓reduceIte, hnd, Bool.and_eq_true] at hpm0; exact hpm0)
+      have hneed : ∀ k' ∈ (existNeeds ctx.toldMap (innerParts c.table ctx.posSet) ctx.affSet r k).toList,
+          (f, k') ∈ (ctx.existByRole.getD r #[]).toList ∧ k' ∈ (ctx.existByRoleFiller.getD (r, f) #[]).toList := by
+        intro k' hk'
+        obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp (array_all_sound hpm.1 k' hk')
         simp [Array.getD, hrlt] at h1
-        exact mem_of_arrayContainsSet h1
-      have hfkFMem : k ∈ (ctx.existByRoleFiller.getD (r, f) #[]).toList := mem_of_contains_array hpm.2.1
+        exact ⟨mem_of_arrayContainsSet h1, mem_of_contains_array h2⟩
+      have hcover := fun lab => covers_of_existNeeds (lab := lab) (affSet := ctx.affSet) (r := r) (k := k) hposOk htoldOk
       rcases hcond with ⟨ρ, hρ, hsup, hf⟩ | ⟨e, he, hsup, hf⟩ | ⟨⟨ρ, w, hin, hsup, hfW⟩, hnoAuto⟩ | ⟨haffR, _, hnoAuto⟩
       · -- Loop disjunct
         rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
@@ -2910,7 +2913,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           have htb := (hnodeU u hu).2
           simp only [Bool.and_eq_true] at htb
           have h1 := (Bool.and_eq_true_iff.mp (allHashSet_sound htb.1.1.1.2 ρ hρ)).2
-          exact checkExistFast_sound (array_all_sound h1 r hsup) (hlocSync u hu).1 hfkMem hfkFMem hf
+          exact hcover _ fun k' hk' => checkExistFast_sound (array_all_sound h1 r hsup) (hlocSync u hu).1 (hneed k' hk').1 (hneed k' hk').2 hf
       · -- Outgoing edge disjunct
         rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
         · rw [hout_lt v hvlt] at he
@@ -2937,12 +2940,12 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
             cases hte : e₀.target with
             | localNode u' => rw [hte] at htbE; exact (hlocSync u' htbE.1).1
             | satNode v' => rw [hte] at htbE; exact hcl.labelListIff v' htbE.1
-          exact checkExistFast_sound h1 htgIff hfkMem hfkFMem hf
+          exact hcover _ fun k' hk' => checkExistFast_sound h1 htgIff (hneed k' hk').1 (hneed k' hk').2 hf
       · -- Incoming edge disjunct
         cases hrAff : ctx.affSet.contains r with
         | true =>
-          have htr := hpm.2.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
-          exact Classical.byContradiction fun hkNot =>
+          have htr := hpm.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
+          exact .inl <| Classical.byContradiction fun hkNot =>
             hnoAuto (hAutoExistClosed v hv k r f (mem_of_arrayContainsSet htr) hrlt hkNot)
         | false =>
           rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
@@ -2954,7 +2957,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
               rw [hlab_lt w hwlt] at hfW
               rcases ((hstNodeV v hvSt).2.2.1 (ρ, w) hinSt).2 r hsup with haffT | hall
               · rw [hrAff] at haffT; cases haffT
-              · exact hall f k hfkMem hfkFMem hfW
+              · exact hcover _ fun k' hk' => hall f k' (hneed k' hk').1 (hneed k' hk').2 hfW
             · have hpair1 : ρ = e.role := (Prod.mk.inj hpair).1
               have hpair2 : w = n + u₀ := (Prod.mk.inj hpair).2
               subst hpair1; subst hpair2
@@ -2971,7 +2974,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
               simp only [Bool.and_eq_true] at hgr
               have hi := array_all_sound hgr.1.2 r hsup
               rw [hrAff, Bool.false_or] at hi
-              exact checkExistFast_sound hi (hlocSync u₀ hu₀).1 hfkMem hfkFMem hfW
+              exact hcover _ fun k' hk' => checkExistFast_sound hi (hlocSync u₀ hu₀).1 (hneed k' hk').1 (hneed k' hk').2 hfW
           · obtain ⟨u, hu, rfl⟩ : ∃ u < m, v = n + u := ⟨v - n, by omega, by omega⟩
             simp only [graftState] at hin
             rw [mem_graftInn_ge hu] at hin
@@ -2993,12 +2996,12 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
             have hi := array_all_sound (array_all_sound htb.1.2 (e.role, u₀) hmemI) r hsup
             rw [hrAff, Bool.false_or] at hi
             rw [hlab_ge u hu]
-            exact checkExistFast_sound hi (hlocSync u₀ hu₀).1 hfkMem hfkFMem hfW
+            exact hcover _ fun k' hk' => checkExistFast_sound hi (hlocSync u₀ hu₀).1 (hneed k' hk').1 (hneed k' hk').2 hfW
       · -- Affected role disjunct
         have hrAff : ctx.affSet.contains r = true :=
           Std.HashSet.contains_iff_mem.mpr (mem_affSet_of_affected c hcore haffOk hrlt haffR)
-        have htr := hpm.2.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
-        exact Classical.byContradiction fun hkNot =>
+        have htr := hpm.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
+        exact .inl <| Classical.byContradiction fun hkNot =>
           hnoAuto (hAutoExistClosed v hv k r f (mem_of_arrayContainsSet htr) hrlt hkNot)
     tboxSelf := by
       intro v hv k hklt r hnd ρ hlk hlo

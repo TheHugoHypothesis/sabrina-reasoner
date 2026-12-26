@@ -104,9 +104,9 @@ def reuseCandidates (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u
 
 /-- Reuse the first candidate that takes the seeds without a clash. A nominal node is reused only
 with `allowNom`, for a single witness, when no `ρ`-edge reaches it yet. -/
-def reuseNode? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u ρ f cnt : Nat)
-    (seedArr : Array Nat) (fromSome hasRelMax allowNom deferChains : Bool) :
-    Option SatState := Id.run do
+def reuseNode? {α : Type} (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u ρ f cnt : Nat)
+    (seedArr : Array Nat) (fromSome hasRelMax allowNom deferChains : Bool)
+    (take : (SatState → SatState) → Option α) : Option α := Id.run do
   let edges := s.out[u]!
   for (uOld, _) in reuseCandidates c sctx s u ρ f cnt seedArr fromSome hasRelMax do
     let nomOk := !s.hasNom.getD uOld false || (allowNom && cnt ≤ 1 &&
@@ -114,17 +114,19 @@ def reuseNode? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u ρ f
         (sctx.ix.superRoles.getD e.role #[]).contains ρ))
     if uOld < s.rep.size && (s.mergedInto.getD uOld none).isNone && nomOk &&
         s.reuseKeepsPredWitness c sctx u ρ uOld then
-      let mut sR0 := s
-      for k in seedArr do
-        if !(sR0.labels[uOld]!).contains k then
-          sR0 := sR0.addLabel c sctx uOld k
-      let sReuse := (sR0.addEdge c sctx u ρ f cnt (.localNode uOld)).propagate c sctx (!deferChains)
-      if !sReuse.clashed then return some sReuse
+      let reuse := fun (s : SatState) => Id.run do
+        let mut sR0 := s
+        for k in seedArr do
+          if !(sR0.labels[uOld]!).contains k then
+            sR0 := sR0.addLabel c sctx uOld k
+        return (sR0.addEdge c sctx u ρ f cnt (.localNode uOld)).propagate c sctx (!deferChains)
+      if let some r := take reuse then return some r
   return none
 
 /-- Reuse only the node built from exactly these seeds. -/
-def reuseExact? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u ρ f cnt : Nat)
-    (seedArr : Array Nat) (deferChains : Bool) : Option SatState := Id.run do
+def reuseExact? {α : Type} (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u ρ f cnt : Nat)
+    (seedArr : Array Nat) (deferChains : Bool) (take : (SatState → SatState) → Option α) :
+    Option α := Id.run do
   let m := s.rep.size
   let edges := s.out[u]!
   if let some uOldRaw := s.seedToNode[seedArr]? then
@@ -133,9 +135,7 @@ def reuseExact? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u ρ 
       edges.any (fun e => e.target == .localNode uOld && (sctx.ix.superRoles.getD e.role #[]).contains ρ)
     if uOld < m && !dupNomReuse && (!s.hasNom.getD uOld false || cnt ≤ 1) &&
         s.reuseKeepsPredWitness c sctx u ρ uOld then
-      let sReuse := (s.addEdge c sctx u ρ f cnt (.localNode uOld)).propagate c sctx (!deferChains)
-      if !sReuse.clashed then
-        return some sReuse
+      return take fun s => (s.addEdge c sctx u ρ f cnt (.localNode uOld)).propagate c sctx (!deferChains)
   return none
 
 /-- Allocate a node for `f` carrying the seeds. `remember` records it for reuse. -/

@@ -28,6 +28,8 @@ structure SharedCtx where
   unsupKeyless : Array (Nat × Nat)
   /-- Consequents of unsupported axioms that force a positive nominal. -/
   rhsImpliesNom : Std.HashSet Nat
+  /-- How many labels may be worked off before the attempt is given up. -/
+  maxWork? : Option Nat := none
 
 /-- A shared model under construction. The arrays are indexed by local node. -/
 structure SharedState where
@@ -73,6 +75,12 @@ structure SharedState where
   pending : Array (Nat × Nat) := #[]
   round : Nat := 0
   changed : Bool := false
+
+/-- Whether the attempt has done all the work it may do. -/
+def SharedCtx.outOfWork (g : SharedCtx) (s : SharedState) : Bool :=
+  match g.maxWork? with
+  | some m => s.qHead ≥ m && s.qHead < s.queue.size
+  | none => false
 
 /-- Rounds of a shared-model build. The last ones only drain the queue. -/
 def maxRounds : Nat := 24

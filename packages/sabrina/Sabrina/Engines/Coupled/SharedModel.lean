@@ -32,25 +32,38 @@ def isolatedRoles (c : CoreTBox p) (sctx : CoupledSearchCtx) : Array Bool :=
   (Array.range c.table.roles.size).map fun ρ =>
     (sctx.ix.superRoles.getD (sctx.ix.inverse.getD ρ ρ) #[]).any sctx.ctx.affSet.contains
 
-/-- One round over the shared state; `none` once an ABox model has lost an individual. -/
+/-- What an attempt at a shared model came to. -/
+inductive SharedAttempt where
+  | built (g : LocalGraph)
+  /-- Not with these choices: an ABox model lost an individual. -/
+  | failed
+  /-- Given up at `SharedCtx.maxWork?`. -/
+  | outOfWork
+
+def SharedAttempt.model? : SharedAttempt → Option LocalGraph
+  | .built g => some g
+  | _ => none
+
+/-- One round over the shared state, or how the attempt ended in it. -/
 def SharedState.runRound (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : SharedState) :
-    Option SharedState := Id.run do
+    Except SharedAttempt SharedState := Id.run do
   let mut s := s0
   let left := maxRounds - s.round
   if left > 2 then s := chooseDisjuncts c sctx g s
   s := propagateLabels c sctx g s
-  if s.lostIndividual c sctx g then return none
+  if g.outOfWork s then return .error .outOfWork
+  if s.lostIndividual c sctx g then return .error .failed
   if left > 3 then s := s.detachFailed c
   if left > 2 then s := witnessExists c sctx g s
   s := enforceShared c sctx g s
   s := settleAntecedents c sctx g s
-  return some (propagateChains c sctx g s)
+  return .ok (propagateChains c sctx g s)
 
 /-- Build one shared multi-root `LocalGraph` covering as many critical non-clashed saturation nodes as
 possible. `prefSeed` rotates the choice of disjuncts, so that several models refute more non-entailed
 disjuncts at once. -/
-def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed : Nat := 0)
-    (allowCritNoms : Bool := false) : Option LocalGraph := Id.run do
+def trySharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed : Nat) (allowCritNoms : Bool)
+    (maxWork? : Option Nat) : SharedAttempt := Id.run do
   let mut critNodes : Array Nat := #[]
   let mut satToLoc : Std.HashMap Nat Nat := {}
   for v in [0:sctx.st.rep.size] do
@@ -58,24 +71,34 @@ def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed :
       satToLoc := satToLoc.insert v critNodes.size
       critNodes := critNodes.push v
   let m0 := critNodes.size
-  if m0 == 0 || m0 * sctx.ctx.visByPair.size > 25_000_000 then return none
+  if m0 == 0 || m0 * sctx.ctx.visByPair.size > 25_000_000 then return .failed
   if !allowCritNoms && m0 * sctx.ctx.unsupTBox.size > 2_000_000 then
-    return if prefSeed == 0 then buildHubModel c sctx else none
+    return match (if prefSeed == 0 then buildHubModel c sctx else none) with
+      | some g => .built g
+      | none => .failed
   -- Seeds differ only in the sides they choose for open disjunctions. On a large graph with few of
   -- them, a further model would repeat the first one.
   if prefSeed != 0 && !allowCritNoms && m0 > 8000 && sctx.ctx.auto?.isSome &&
-      2 * countOpenDisj c.table sctx.st critNodes < m0 then return none
+      2 * countOpenDisj c.table sctx.st critNodes < m0 then return .failed
   let (unsupByKey, unsupKeyless, rhsImpliesNom) := indexUnsup c sctx
   let g : SharedCtx := {
-    critNodes, prefSeed, allowCritNoms, unsupByKey, unsupKeyless, rhsImpliesNom
+    critNodes, prefSeed, allowCritNoms, unsupByKey, unsupKeyless, rhsImpliesNom, maxWork?
     maxNodes := m0 + max 16384 (min m0 32768)
     roleInvHitsAff := if allowCritNoms || sctx.ctx.auto?.isNone then #[] else isolatedRoles c sctx }
   let mut s := initShared c sctx g satToLoc
   for round in [0:maxRounds] do
-    let some s' := { s with round, changed := false }.runRound c sctx g | return none
-    s := s'
+    match { s with round, changed := false }.runRound c sctx g with
+    | .error e => return e
+    | .ok s' => s := s'
     if !s.changed && s.qHead ≥ s.queue.size && s.eHead ≥ s.newExists.size && s.openDisjNodes.isEmpty then
       break
-  return s.finish c sctx g
+  return match s.finish c sctx g with
+    | some m => .built m
+    | none => .failed
+
+/-- `trySharedLocalModel` with all the work it takes. -/
+def buildSharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed : Nat := 0)
+    (allowCritNoms : Bool := false) : Option LocalGraph :=
+  (trySharedLocalModel c sctx prefSeed allowCritNoms none).model?
 
 end Sabrina.OWL2.SatGraph.Coupled

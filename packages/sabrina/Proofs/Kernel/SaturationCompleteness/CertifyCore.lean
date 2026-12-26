@@ -280,6 +280,77 @@ theorem mem_posSet_of_tbox_posSubterm (c : CoreTBox p) {posSet : Std.HashSet Nat
     Std.HashSet.contains_iff_mem.mp (array_all_sound (Bool.and_eq_true_iff.mp h).1 e he)
   exact posSet_closed_sound c h he1 hsub
 
+private theorem innerParts_child {t : Table} {posSet : Std.HashSet Nat} {a j : Nat} (ha : a ∈ posSet)
+    (hchild : ∀ s : Std.HashSet Nat, j ∈ (match t.nodes.getD a .top with
+      | .conj l r | .disj l r => (s.insert l).insert r
+      | .some _ f | .min 1 _ f => s.insert f
+      | _ => s)) : j ∈ innerParts t posSet := by
+  unfold innerParts
+  rw [Std.HashSet.fold_eq_foldl_toList]
+  have hmono : ∀ (xs : List Nat) (s : Std.HashSet Nat), j ∈ s → j ∈ xs.foldl (fun s k => match t.nodes.getD k .top with
+      | .conj l r | .disj l r => (s.insert l).insert r
+      | .some _ f | .min 1 _ f => s.insert f
+      | _ => s) s := by
+    intro xs
+    induction xs with
+    | nil => exact fun _ h => h
+    | cons x xs ih =>
+      intro s h
+      refine ih _ ?_
+      dsimp only
+      split <;> simp [h]
+  have hgo : ∀ (xs : List Nat) (s : Std.HashSet Nat), a ∈ xs → j ∈ xs.foldl (fun s k => match t.nodes.getD k .top with
+      | .conj l r | .disj l r => (s.insert l).insert r
+      | .some _ f | .min 1 _ f => s.insert f
+      | _ => s) s := by
+    intro xs
+    induction xs with
+    | nil => intro _ h; cases h
+    | cons x xs ih =>
+      intro s h
+      rcases List.mem_cons.mp h with rfl | h
+      · exact hmono xs _ (hchild s)
+      · exact ih _ h
+  exact hgo _ _ (Std.HashSet.mem_toList.mpr ha)
+
+private theorem posSubterm_inner {c : CoreTBox p} {posSet : Std.HashSet Nat} (h : checkPosSetClosed c posSet = true)
+    {a k : Nat} (hsub : PosSubterm c.table a k) (ha : a ∈ posSet) : a = k ∨ k ∈ innerParts c.table posSet := by
+  induction hsub with
+  | refl => exact .inl rfl
+  | @conjL a l r k hnd hs ih | @disjL a l r k hnd hs ih =>
+    have hin : l ∈ innerParts c.table posSet := innerParts_child ha fun s => by simp [hnd]
+    have hl : l ∈ posSet := posSet_closed_sound c h ha (by first | exact .conjL hnd (.refl l) | exact .disjL hnd (.refl l))
+    exact .inr ((ih hl).elim (fun heq => heq ▸ hin) id)
+  | @conjR a l r k hnd hs ih | @disjR a l r k hnd hs ih =>
+    have hin : r ∈ innerParts c.table posSet := innerParts_child ha fun s => by simp [hnd]
+    have hr : r ∈ posSet := posSet_closed_sound c h ha (by first | exact .conjR hnd (.refl r) | exact .disjR hnd (.refl r))
+    exact .inr ((ih hr).elim (fun heq => heq ▸ hin) id)
+  | @someF a r f k hnd hs ih | @min1F a r f k hnd hs ih =>
+    have hin : f ∈ innerParts c.table posSet := innerParts_child ha fun s => by simp [hnd]
+    have hf : f ∈ posSet := posSet_closed_sound c h ha (by first | exact .someF hnd (.refl f) | exact .min1F hnd (.refl f))
+    exact .inr ((ih hf).elim (fun heq => heq ▸ hin) id)
+
+/-- Labels with all that `existNeeds` lists for `k` cover `k`. -/
+theorem covers_of_existNeeds {c : CoreTBox p} {posSet affSet lab : Std.HashSet Nat} {toldMap : Std.HashMap Nat (Array Nat)}
+    (hpos : checkPosSetClosed c posSet = true)
+    (htold : (c.tbox.all fun e => (toldMap.getD e.1 #[]).contains e.2) = true) {r k : Nat}
+    (h : ∀ j ∈ (existNeeds toldMap (innerParts c.table posSet) affSet r k).toList, j ∈ lab) : Covers c lab k := by
+  unfold existNeeds at h
+  split at h
+  · exact .inl (h k (by simp))
+  · rename_i hcond
+    simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hcond
+    refine .inr ⟨fun e he hsub => ?_, fun e he hek => h e.2 ?_⟩
+    · refine (posSubterm_inner hpos hsub (mem_posSet_of_tbox_posSubterm c hpos ⟨e, he, .refl _⟩)).elim id fun hin => ?_
+      rw [Std.HashSet.contains_iff_mem.mpr hin] at hcond
+      cases hcond.1
+    · have h1 := array_all_sound htold e he
+      rw [hek] at h1
+      rw [Std.HashMap.getD_eq_getD_getElem?] at h1 ⊢
+      cases hget : toldMap[k]? with
+      | none => rw [hget] at h1; simp at h1
+      | some js => rw [hget] at h1; simpa using h1
+
 theorem mem_affSet_of_affected (c : CoreTBox p) (hcore : CoreProblem c)
     {affSet : Std.HashSet Nat} (haff : checkAffSetClosed c c.index affSet = true)
     {ρ : Nat} (hρlt : ρ < c.table.roles.size) (ha : AffectedRole p (c.role ρ)) :

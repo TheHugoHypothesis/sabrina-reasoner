@@ -201,8 +201,8 @@ def poolInSuccessor (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchF
 
 /-- In a critical-ABox search, a nominal filler whose saturation node is critical
 points to that nominal's local root. -/
-def witnessAtNominalRoot? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u ρ f : Nat)
-    (deferChains : Bool) : Option SatState := Id.run do
+def witnessAtNominalRoot? {α : Type} (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState) (u ρ f : Nat)
+    (deferChains : Bool) (take : (SatState → SatState) → Option α) : Option α := Id.run do
   let t := c.table
   let m := s.rep.size
   let edges := s.out[u]!
@@ -215,9 +215,8 @@ def witnessAtNominalRoot? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatSta
         if uR < m && !edges.any (fun e => e.role == ρ && e.target == .localNode uR) then
           let existingGrp? := edges.findSome? fun e =>
             if e.target == .localNode uR then some e.group else none
-          let sN := (s.addEdge c sctx u ρ f 1 (.localNode uR) existingGrp?).propagate c sctx (!deferChains)
-          if !sN.clashed then
-            return some sN
+          return take fun s =>
+            (s.addEdge c sctx u ρ f 1 (.localNode uR) existingGrp?).propagate c sctx (!deferChains)
   return none
 
 end Sabrina.OWL2.SatGraph.Coupled

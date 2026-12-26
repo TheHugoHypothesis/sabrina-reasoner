@@ -3,20 +3,19 @@ import Sabrina.Semantics.OWL2.QueryEntailment
 import Std.Data.String.ToNat
 
 /-!
-Role absorption for definitions `X ≡ D ⊓ ∃R.F` (also `X ≡ D ⊓ (∃R.F ⊓ T)`).
+Role absorption for inclusions `D ⊓ ∃R.F ⊑ X` and definitions `X ≡ D ⊓ ∃R.F`, also with several existentials.
 
-The tableau handles the reverse direction `D ⊓ ∃R.F ⊑ X` badly: every node holding `D`
-must split on it. Konclude-style role absorption rewrites the definition into
+The tableau handles such an antecedent badly: every node holding `D` must split on it. Absorption, as in Konclude,
+rewrites the inclusion into
 
-* `X ⊑ D ⊓ ∃R.F` (the forward direction, unchanged),
 * `F ⊑ ∀R⁻.Y`, and
 * `D ⊓ Y ⊑ X`,
 
-with a fresh class `Y`. Now the reverse direction only fires at nodes that hold `F`, and
-reaches `X` through the backward propagation of `Y`. The rewrite preserves satisfiability.
-A model of the rewritten ontology satisfies the definition, and a model of the original
-extends by interpreting `Y` as `∃R.F` (`absorbOntology_sat_iff`). All fresh names share
-the prefix `absorbPrefix`. The rewrite applies only when no class in the ontology uses it.
+with a fresh class `Y` for `∃R.F`. Now the inclusion only fires at nodes that hold `F`, and reaches `X` through the
+backward propagation of `Y`. The rewrite preserves satisfiability. In a model of the rewritten ontology `∃R.F`
+implies `Y`, so the inclusion holds, and a model of the original extends by interpreting `Y` as `∃R.F`
+(`absorbOntology_sat_iff`). All fresh names share the prefix `absorbPrefix`. The rewrite applies only when no class
+in the ontology uses it.
 -/
 
 namespace Sabrina.OWL2.RoleAbsorption
@@ -82,76 +81,83 @@ def absorbShape? (e : ClassExpr) : Option (ClassExpr × ObjectProperty × ClassE
   | some t => some t
   | none => countShape? e
 
-def absorbedAxioms (X : IRI) (e rest : ClassExpr) (r : ObjectProperty) (f : ClassExpr) (Y : IRI) :
-    List Axiom :=
-  [.subClassOf (.named X) e,
-   .subClassOf f (.objectAll r.converse (.named Y)),
-   .subClassOf (.intersection rest (.named Y)) (.named X)]
-
-def absorbAxiom? (k : Nat) : Axiom → Option (List Axiom)
+/-- A definition whose body has an existential conjunct, as two inclusions. -/
+def splitDefinition : Axiom → List Axiom
   | .equivalentClasses [.named X, e] =>
-    if (thing == absorbName k) = false ∧ (nothing == absorbName k) = false then
-      match absorbShape? e with
-      | some (rest, r, f) => some (absorbedAxioms X e rest r f (absorbName k))
-      | none => none
-    else none
-  | _ => none
+    match absorbShape? e with
+    | some (rest, r, f) =>
+      [.subClassOf (.named X) e, .subClassOf (.intersection rest (.objectSome r f)) (.named X)]
+    | none => [.equivalentClasses [.named X, e]]
+  | ax => [ax]
 
-def absorbList : Nat → List Axiom → List Axiom
-  | _, [] => []
-  | k, ax :: rest => ((absorbAxiom? k ax).getD [ax]) ++ absorbList (k + 1) rest
+/-! ### Naming the existentials in inclusion antecedents
 
-/-- Absorb every eligible definition when no class of `o` uses the reserved prefix. -/
-def absorbDefinitions (o : Ontology) : Ontology :=
-  if o.all (fun ax => !axiomUsesPrefix absorbPrefix ax) then absorbList 0 o else o
+`lhs ⊑ X` with an existential conjunct `∃r.f` in `lhs` becomes `rest ⊓ Y ⊑ X`, with a fresh class `Y` and
+the axiom `f ⊑ ∀r⁻.Y`, so that it is a deterministic trigger. Each distinct existential has one name: thousands of
+definitions may share one, and a node with it would carry a name for every one of them (`ore_ont_1508`: 2,871
+definitions with the same existential, 2,000 names on each node). -/
 
-/-! ### Absorbing existentials in inclusion antecedents
+local instance : Hashable ObjectProperty where
+  hash
+    | .named s => mixHash 3 (hash s)
+    | .inverse s => mixHash 4 (hash s)
 
-Each pass rewrites `lhs ⊑ X`, where the conjunction `lhs` contains an existential `∃r.f`,
-into `f ⊑ ∀r⁻.Y` and `rest ⊓ Y ⊑ X` with a fresh `Y` under the pass's own prefix. Repeated
-passes peel off one existential each, so definitions with several existentials become
-deterministic triggers. -/
+-- The cached hash of the expression.
+local instance : Hashable ClassExpr := ⟨ClassExpr.hashCode⟩
 
-/-- One existential inside a conjunction tree, with the remaining conjunction. -/
-def pullExists : ClassExpr → Option (ClassExpr × ObjectProperty × ClassExpr)
-  | .intersection a b =>
-    match b with
-    | .objectSome r f => some (a, r, f)
-    | _ =>
-      match a with
-      | .objectSome r f => some (b, r, f)
-      | _ =>
-        match pullExists a with
-        | some (ra, r, f) => some (.intersection ra b, r, f)
-        | none =>
-          match pullExists b with
-          | some (rb, r, f) => some (.intersection a rb, r, f)
-          | none => none
-  | _ => none
+/-- The named existentials, in order, and the position of each one. -/
+structure Existentials where
+  all : Array (ObjectProperty × ClassExpr) := #[]
+  index : Std.HashMap (ObjectProperty × ClassExpr) Nat := {}
 
-def prefixedName (pre : String) (k : Nat) : IRI := pre ++ Nat.repr k
+/-- The name of `∃r.f`. The entry is compared with the existential, so nothing has to be known about `index`. -/
+def Existentials.name? (es : Existentials) (r : ObjectProperty) (f : ClassExpr) : Option IRI :=
+  match es.index[(r, f)]? with
+  | some k => if es.all[k]? = some (r, f) then some (absorbName k) else none
+  | none => none
 
-def subAbsorbedAxioms (sup : ClassExpr) (rest : ClassExpr) (r : ObjectProperty) (f : ClassExpr) (Y : IRI) :
-    List Axiom :=
-  [.subClassOf f (.objectAll r.converse (.named Y)),
-   .subClassOf (.intersection rest (.named Y)) sup]
+/-- Replace the named existentials among the conjuncts of `e`. -/
+def Existentials.replace (es : Existentials) : ClassExpr → ClassExpr
+  | .intersection a b => .intersection (es.replace a) (es.replace b)
+  | .objectSome r f => match es.name? r f with
+    | some Y => .named Y
+    | none => .objectSome r f
+  | e => e
 
-def subAbsorbAxiom? (pre : String) (k : Nat) : Axiom → Option (List Axiom)
-  | .subClassOf lhs sup =>
-    if (thing == prefixedName pre k) = false ∧ (nothing == prefixedName pre k) = false then
-      match pullExists lhs with
-      | some (rest, r, f) => some (subAbsorbedAxioms sup rest r f (prefixedName pre k))
-      | none => none
-    else none
-  | _ => none
+/-- `replace` for an antecedent. One that is only an existential needs no name: `absorbBareExistential`. -/
+def Existentials.antecedent (es : Existentials) : ClassExpr → ClassExpr
+  | .intersection a b => es.replace (.intersection a b)
+  | e => e
 
-def subAbsorbList (pre : String) : Nat → List Axiom → List Axiom
-  | _, [] => []
-  | k, ax :: rest => ((subAbsorbAxiom? pre k ax).getD [ax]) ++ subAbsorbList pre (k + 1) rest
+def Existentials.inclusion (es : Existentials) : Axiom → Axiom
+  | .subClassOf lhs sup => .subClassOf (es.antecedent lhs) sup
+  | ax => ax
 
-/-- One inclusion-absorption pass; it applies only when no class of `o` uses `pre`. -/
-def subAbsorbPass (pre : String) (o : Ontology) : Ontology :=
-  if o.all (fun ax => !axiomUsesPrefix pre ax) then subAbsorbList pre 0 o else o
+/-- The axioms that make each name true where its existential holds. The filler is an antecedent there. -/
+def Existentials.axioms (es : Existentials) : List Axiom :=
+  es.all.toList.zipIdx.map fun ((r, f), k) =>
+    .subClassOf (es.antecedent f) (.objectAll r.converse (.named (absorbName k)))
+
+/-- Add the existential conjuncts of `e`, and those of their fillers. `conj`: `e` is a conjunct. -/
+def Existentials.collect (conj : Bool) : ClassExpr → Existentials → Existentials
+  | .intersection a b, es => collect true b (collect true a es)
+  | .objectSome r f, es =>
+    if conj && !es.index.contains (r, f) then
+      let es := collect false f es
+      { all := es.all.push (r, f), index := es.index.insert (r, f) es.all.size }
+    else es
+  | _, es => es
+
+def collectAxiom (es : Existentials) : Axiom → Existentials
+  | .subClassOf lhs _ => .collect false lhs es
+  | _ => es
+
+/-- Name the existentials in the antecedents of `o`, when none of its classes uses the reserved prefix. -/
+def nameExistentials (o : Ontology) : Ontology :=
+  if o.all (fun ax => !axiomUsesPrefix absorbPrefix ax) then
+    let es := o.foldl collectAxiom {}
+    o.map es.inclusion ++ es.axioms
+  else o
 
 /-- An existential antecedent `∃r.f ⊑ e` holds exactly when `f ⊑ ∀r⁻.e` does. -/
 def absorbBareExistential : ClassExpr → ClassExpr → Axiom
@@ -221,36 +227,12 @@ def rewriteExactInclusions : Axiom → List Axiom
   | .objectPropertyDomain r c => [.objectPropertyRange r.converse c]
   | ax => [ax]
 
-def subAbsorbBasePrefix : String := "urn:sabrina:absorbs:"
-
-def subAbsorbRoundPrefix (r : Nat) : String :=
-  subAbsorbBasePrefix ++ Nat.repr r ++ ":"
-
-/-- Run up to `n` rounds of inclusion absorption with distinct prefixes under
-    `subAbsorbBasePrefix`, stopping early once no `subClassOf` antecedent contains
-    an absorbable existential conjunct. -/
-def subAbsorbIter : Nat → Ontology → Ontology
-  | 0, o => o
-  | r + 1, o =>
-    if o.any (fun | .subClassOf lhs _ => (pullExists lhs).isSome | _ => false) then
-      subAbsorbIter r (subAbsorbPass (subAbsorbRoundPrefix r) o)
-    else o
-
-/-- Definition absorption, iterative existential absorption (up to 32 rounds with early exit),
-    and final exact-inclusion rewrites. -/
+/-- Split the definitions, name the existentials in antecedents, and rewrite the inclusions exactly. -/
 def absorbOntology (o : Ontology) : Ontology :=
-  (subAbsorbIter 32 (absorbDefinitions o)).flatMap rewriteExactInclusions
+  (nameExistentials (o.flatMap splitDefinition)).flatMap rewriteExactInclusions
 
-section
-open Sabrina.OWL2.SROIQD.Termination.ExactQuery
-open Sabrina.OWL2.Datatypes (datatypeMap)
-
-/-- Whether an IRI uses any of the reserved fresh prefixes introduced by
-    `RoleAbsorption.absorbOntology`. -/
+/-- Whether an IRI uses the reserved prefix of the names that `absorbOntology` introduces. -/
 def usesAbsorbPrefix (s : IRI) : Bool :=
-  s.startsWith absorbPrefix ||
-  s.startsWith subAbsorbBasePrefix
-
-end
+  s.startsWith absorbPrefix
 
 end Sabrina.OWL2.RoleAbsorption

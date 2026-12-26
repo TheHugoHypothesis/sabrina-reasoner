@@ -18,7 +18,9 @@ structure SatState where
   labels : ChunkArray (Std.HashSet Nat)
   labelList : ChunkArray (Array Nat)
   out : ChunkArray (Array LocalEdge)
-  inn : ChunkArray (Array (Nat × Nat))       -- local incoming edges `(role, srcLocalNode)`
+  -- Local incoming edges `(role, srcLocalNode)`, in chunks: tens of thousands of individuals may share a witness, and
+  -- each new edge to it copied its whole list (`ore_ont_15846`).
+  inn : ChunkArray (ChunkArray (Nat × Nat))
   loops : Array (Std.HashSet Nat)
   transferred : ChunkArray (Std.HashSet Nat) -- labels `j` already transferred from `st.nodeOf[j]`
   nextGroup : ChunkArray Nat
@@ -269,7 +271,7 @@ def SatState.addLabelSlow (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatSta
               for r in sctx.ix.superRoles.getD invR #[] do
                 for (ja, jb, _) in sctx.negObjByRole.getD r #[] do
                   if jb == j && tgtLab.contains ja then return true
-            for (role, pSrc0) in s.inn.getD u #[] do
+            for (role, pSrc0) in s.inn.getD u {} do
               let pSrc := s.findRoot pSrc0
               let pLab := s.labels.getD pSrc {}
               for r in sctx.ix.superRoles.getD role #[] do
@@ -399,7 +401,7 @@ def SatState.allocNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
     oblList := s.oblList.push #[]
     negRhsList := s.negRhsList.push #[]
     out := s.out.push #[]
-    inn := s.inn.push #[]
+    inn := s.inn.push {}
     loops := s.loops.push {}
     loopsList := s.loopsList.push #[]
     transferred := s.transferred.push {}
@@ -873,7 +875,7 @@ def tryInlineSubGraph (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SatState)
       labels := st.labels.push (subG.labels.getD i {})
       labelList := st.labelList.push llI
       out := st.out.push edgesI
-      inn := st.inn.push #[]
+      inn := st.inn.push {}
       loops := st.loops.push (subG.loops.getD i {})
       loopsList := st.loopsList.push (subG.loops.getD i {}).toArray
       transferred := st.transferred.push (subG.labels.getD i {})

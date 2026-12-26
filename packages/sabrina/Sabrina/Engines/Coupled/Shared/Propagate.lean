@@ -262,10 +262,10 @@ def applyLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : 
   s := applyAxioms c sctx s u j
   return s
 
-/-- Draw the consequences of all queued labels. -/
+/-- Draw the consequences of the queued labels, of all unless the attempt runs out of work. -/
 def propagateLabels (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : SharedState) : SharedState := Id.run do
   let mut s := s0
-  while s.qHead < s.queue.size do
+  while s.qHead < s.queue.size && !g.outOfWork s do
     let (u, j) := s.queue[s.qHead]!
     s := flushPending c sctx (applyLabel c sctx g { s with qHead := s.qHead + 1 } u j)
   return s

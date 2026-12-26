@@ -215,13 +215,13 @@ def checkEdgeClashes (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps : PState)
 def PState.deriveExists (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps0 : PState) (x y r : Nat) :
     PState := Id.run do
   let mut ps := ps0
-  let exR := sctx.ctx.existByRole.getD r #[]
+  let exR := sctx.introByRole.getD r #[]
   if exR.isEmpty then return ps
   let ll := ps.labels y
   if ll.size < exR.size then
     for f in ll do
       if sctx.hasExistFiller.getD f false then
-        for k in sctx.existByRoleFiller.getD (r, f) #[] do
+        for k in sctx.introByRoleFiller.getD (r, f) #[] do
           ps := ps.derive c sctx (.existIntro x y r f k) x k
   else
     for (f, k) in exR do

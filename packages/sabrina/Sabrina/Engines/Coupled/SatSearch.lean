@@ -4,6 +4,7 @@ import Sabrina.Engines.Coupled.Step.AtMost
 import Sabrina.Engines.Coupled.Step.Exists
 import Sabrina.Engines.Coupled.Step.Antecedent
 import Sabrina.Engines.Coupled.Step.Finish
+import Sabrina.Observability.Task
 
 namespace Sabrina.OWL2.SatGraph.Coupled
 
@@ -15,22 +16,95 @@ open Sabrina.OWL2.Interned
 open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
 
+/-- The phases of a search step that work on nodes, in priority order, for the nodes below `gHi`; `m` nodes in all.
+Node order (`sctx.nodeFirst`): every priority on one node before the next, newest node
+first, so a conflict under one individual backtracks over that individual's choices first
+instead of over every other individual's. Otherwise each priority over all nodes. A node without
+a dirty bit does nothing in any priority, so only dirty nodes are visited (`prevDirtyAny`).
+A function and not a loop: a loop that returns early keeps its state for the result, and then the phases copy the
+arrays that they write to. -/
+private def runPhases (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache) (search : SearchFn)
+    (inPlace allowGraft existBeforeDisj fastCommit deferChains : Bool) (repairFuel m : Nat) :
+    Nat → Nat → SatState → Nat → Phase
+  | 0, _, s, rem => .next s rem
+  | nodes + 1, gHi, s, rem =>
+    let lo := if sctx.nodeFirst then s.prevDirtyAny gHi else 0
+    if sctx.nodeFirst && lo ≥ gHi then .next s rem else
+    let hi := if sctx.nodeFirst then lo + 1 else m
+    let disjFirst :=
+      if existBeforeDisj then .next s rem
+      else branchDisjunctions c sctx cache search deferChains lo hi s repairFuel rem
+    disjFirst.andThen fun s rem =>
+    (enforceAtMosts c sctx search deferChains lo hi s repairFuel rem).andThen fun s rem =>
+    (witnessExistentials c sctx cache search inPlace allowGraft existBeforeDisj deferChains lo hi s
+      repairFuel rem).andThen fun s rem =>
+    (if existBeforeDisj then
+      branchFewestDisjuncts c sctx cache search fastCommit lo hi s repairFuel rem
+    else .next s rem).andThen fun s rem =>
+    (refuteAntecedents c sctx search allowGraft deferChains fastCommit lo hi s repairFuel rem).andThen fun s rem =>
+      runPhases c sctx cache search inPlace allowGraft existBeforeDisj fastCommit deferChains repairFuel m nodes lo s rem
+
+/-- All labels that the search added on the way to `s`. -/
+private def labelsMade (s : SatState) : Nat := s.qProcessed + s.labelQueue.size
+
+/-- The budget `rem` after paying for the labels of the step that led to `s`, with `made` labels before it. The number
+is passed along because reading it from the state before the step keeps that state, and then the step copies every
+array that it writes to (`ore_ont_15846`). -/
+private def payLabels (sctx : CoupledSearchCtx) (made : Nat) (s : SatState) (rem : Nat) : Nat :=
+  if sctx.labelsPerCall == 0 then rem else rem - (labelsMade s - made) / sctx.labelsPerCall
+
 mutual
 /-- Internal loop returning the raw result so critical-ABox `.satCrit s` propagates out of
     every recursive branching call without converting through `LocalGraph`. -/
 partial def searchSatAuxRaw (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatRawRes × Nat :=
-  match searchSatStep c sctx cache allowGraft budget s0 repairFuel with
-  | (.tail s fuel, rem) => searchSatAuxRaw c sctx cache allowGraft rem s fuel
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel made : Nat) : SatRawRes × Nat :=
+  if s0.rep.size ≥ 1024 then searchInPlace c sctx cache allowGraft budget s0 repairFuel 8 made else
+  match searchSatStep c sctx cache false allowGraft budget s0 repairFuel with
+  | (.tail s fuel, rem) => searchSatAuxRaw c sctx cache allowGraft (payLabels sctx made s rem) s fuel (labelsMade s)
   | (.sat g, rem) => (.sat g, rem)
   | (.satCrit s, rem) => (.satCrit s, rem)
   | (.clashed, rem) => (.clashed, rem)
   | (.incomplete, rem) => (.incomplete, rem)
+  | (.retry, rem) => (.incomplete, rem)
+
+/-- `searchSatAuxRaw` for a large state. A step that keeps its state for the case that a witness clashes copies the
+arrays that it writes to, and there are several steps for each node (`ore_ont_15846`: 600,000 steps, 110,000 nodes).
+Here the steps work in place, and only the state before the last `len` of them is kept. After a clash the steps since
+then run again, up to the one that failed, which now keeps its state. All steps give the same result again, so the
+search is the same. -/
+partial def searchInPlace (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel len made : Nat) : SatRawRes × Nat :=
+  match stepsInPlace c sctx cache allowGraft budget s0 repairFuel len 0 made with
+  | (.tail s fuel, rem, _) => searchInPlace c sctx cache allowGraft rem s fuel (min 256 (len * 2)) (labelsMade s)
+  | (.retry, _, done) =>
+    match stepsInPlace c sctx cache allowGraft budget s0 repairFuel done 0 made with
+    | (.tail s fuel, rem, _) =>
+      let made := labelsMade s
+      match searchSatStep c sctx cache false allowGraft rem s fuel with
+      | (.tail s fuel, rem) => searchInPlace c sctx cache allowGraft (payLabels sctx made s rem) s fuel (max 1 (len / 2)) (labelsMade s)
+      | (.sat g, rem) => (.sat g, rem)
+      | (.satCrit s, rem) => (.satCrit s, rem)
+      | (.clashed, rem) => (.clashed, rem)
+      | (.incomplete, rem) | (.retry, rem) => (.incomplete, rem)
+    | (_, rem, _) => (.incomplete, rem)
+  | (.sat g, rem, _) => (.sat g, rem)
+  | (.satCrit s, rem, _) => (.satCrit s, rem)
+  | (.clashed, rem, _) => (.clashed, rem)
+  | (.incomplete, rem, _) => (.incomplete, rem)
+
+/-- Up to `len` steps in place: the last result, the budget, and how many steps went well (`done` before these). -/
+partial def stepsInPlace (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel len done made : Nat) : SatStepRes × Nat × Nat :=
+  if len == 0 then (.tail s0 repairFuel, budget, done) else
+  match searchSatStep c sctx cache true allowGraft budget s0 repairFuel with
+  | (.tail s fuel, rem) =>
+    stepsInPlace c sctx cache allowGraft (payLabels sctx made s rem) s fuel (len - 1) (done + 1) (labelsMade s)
+  | (r, rem) => (r, rem, done)
 
 /-- Find the next unsatisfied obligation in `SatState` and branch/expand with a global step budget. -/
 partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
     (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatSearchRes × Nat :=
-  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel with
+  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel (labelsMade s0) with
   | (.sat g, rem) => (.sat g, rem)
   | (.satCrit s, rem) => (.sat (dedupNomEdges c sctx s.toLocalGraph), rem)
   | (.clashed, rem) => (.clashed, rem)
@@ -39,23 +113,24 @@ partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Cou
 /-- Variant of `searchSatAux` for `buildCritABoxModel` that returns the live `SatState`. -/
 partial def searchSatAuxCrit (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
     (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatCritRes × Nat :=
-  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel with
+  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel (labelsMade s0) with
   | (.satCrit s, rem) => (.sat s, rem)
   | (.sat _, rem) => (.incomplete, rem)
   | (.clashed, rem) => (.clashed, rem)
   | (.incomplete, rem) => (.incomplete, rem)
 
 /-- One step of `searchSatAux`: a result, or a tail call to continue with. Propagates, then runs the
-phases in priority order; the first one that acts ends the step. -/
+phases in priority order; the first one that acts ends the step. With `inPlace`, a witness that clashes
+gives `.retry` instead of the next alternative. -/
 partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) :
+    (inPlace allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) :
     SatStepRes × Nat := Id.run do
-  if budget == 0 then return (.incomplete, 0)
+  if budget == 0 || Observability.abandoned budget then return (.incomplete, 0)
   let mut rem := budget - 1
   let deferChains := !sctx.critNomRoot.isEmpty
   let mut s := (s0.propagate c sctx (!deferChains)).capChainLogs.advanceDirty
   if s.clashed then return (.clashed, rem)
-  let search : SearchFn := fun sctx rem s fuel => searchSatAuxRaw c sctx cache allowGraft rem s fuel
+  let search : SearchFn := fun sctx rem s fuel => searchSatAuxRaw c sctx cache allowGraft rem s fuel (labelsMade s)
   let m := s.rep.size
   -- With chains, minimal witnessing and no critical nominals, existentials come before disjunctions:
   -- their consequences settle many disjuncts that would otherwise be guessed and undone.
@@ -69,30 +144,10 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
   match start with
   | .done r => return r
   | .next s' rem' => s := s'; rem := rem'
-  -- Node order (`sctx.nodeFirst`): every priority on one node before the next, newest node
-  -- first, so a conflict under one individual backtracks over that individual's choices first
-  -- instead of over every other individual's. Otherwise each priority over all nodes. A node without
-  -- a dirty bit does nothing in any priority, so only dirty nodes are visited (`prevDirtyAny`).
-  let mut gHi := m
-  for _ in [0:(if sctx.nodeFirst then m else 1)] do
-    let lo := if sctx.nodeFirst then s.prevDirtyAny gHi else 0
-    if sctx.nodeFirst && lo ≥ gHi then break
-    let hi := if sctx.nodeFirst then lo + 1 else m
-    gHi := lo
-    let disjFirst :=
-      if existBeforeDisj then .next s rem
-      else branchDisjunctions c sctx cache search deferChains lo hi s repairFuel rem
-    let group := disjFirst.andThen fun s rem =>
-      (enforceAtMosts c sctx search deferChains lo hi s repairFuel rem).andThen fun s rem =>
-      (witnessExistentials c sctx cache search allowGraft existBeforeDisj deferChains lo hi s
-        repairFuel rem).andThen fun s rem =>
-      (if existBeforeDisj then
-        branchFewestDisjuncts c sctx cache search fastCommit lo hi s repairFuel rem
-      else .next s rem).andThen fun s rem =>
-      refuteAntecedents c sctx search allowGraft deferChains fastCommit lo hi s repairFuel rem
-    match group with
-    | .done r => return r
-    | .next s' rem' => s := s'; rem := rem'
+  match runPhases c sctx cache search inPlace allowGraft existBeforeDisj fastCommit deferChains repairFuel m
+      (if sctx.nodeFirst then m else 1) m s rem with
+  | .done r => return r
+  | .next s' rem' => s := s'; rem := rem'
   -- Flush any deferred chain propagation before finalizing or `checkLocalModel`.
   if deferChains && s.chainDirty then
     match flushChains c sctx s repairFuel rem with

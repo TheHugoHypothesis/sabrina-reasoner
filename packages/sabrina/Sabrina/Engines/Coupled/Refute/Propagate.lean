@@ -165,7 +165,7 @@ def applyAxioms (c : CoreTBox p) (sctx : CoupledSearchCtx) (ps0 : PState) (u j :
   for (k, isR) in sctx.disjByArgDir.getD j #[] do ps := ps.derive c sctx (.disjIntro u j k isR) u k
   if sctx.hasExistFiller.getD j false then
     for (r, src) in ps.inn u do
-      for k in sctx.existByRoleFiller.getD (r, j) #[] do
+      for k in sctx.introByRoleFiller.getD (r, j) #[] do
         ps := ps.derive c sctx (.existIntro src u r j k) src k
   if sctx.isDataId.getD j false then
     if let some low := sctx.dataLowerArr.getD j none then

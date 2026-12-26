@@ -277,6 +277,13 @@ def booleanAntecedents (c : CoreTBox p) : Array (Array (Option Nat × Nat)) :=
 @[noinline] def State.addDisjWatch (st : State) (vl vr v i : Nat) : State :=
   { st with disjWatch := modifyPushPair (modifyPushPair st.disjWatch vl v i) vr v i }
 
+/-- What of `scope` a node of `f` needs its own node for: nothing if the plain node of `f` has it all already. A node made
+for both would end with the same labels, and repeat all that hangs on them. -/
+def State.newScope (st : State) (f : Nat) (scope : Array Nat) : Array Nat :=
+  match st.nodeOf[f]? with
+  | some w => if scope.all (st.labels.getD w {}).contains then #[] else scope
+  | none => scope
+
 def State.ensureWitness (st : State) (lt : LogTables) (f : Nat) (scope : Array Nat)
     (initial : Array Nat) (log : Array SatStep) : Nat × State × Array SatStep := Id.run do
   let existing := if scope.isEmpty then st.nodeOf[f]? else st.scopedNodes[(f, scope)]?
@@ -326,6 +333,8 @@ def State.applyInnBatch (st : State)
 structure RoleSubTable where
   numRoles : Nat := 0
   bits : ByteArray := ByteArray.empty
+  /-- What every edge of a role gives its target by the axioms `∃s.⊤ ⊑ g`: `g`, sorted, with the left side. -/
+  ranges : Array (Array (Nat × Nat)) := #[]
 
 def RoleSubTable.build (ix : CoreTBox.Index) : RoleSubTable := Id.run do
   let n := ix.superRoles.size
@@ -337,6 +346,19 @@ def RoleSubTable.build (ix : CoreTBox.Index) : RoleSubTable := Id.run do
         data := data.set! (a * n + b) 1
   return { numRoles := n, bits := ByteArray.mk data }
 
+/-- `RoleSubTable.ranges`. -/
+def edgeRanges (c : CoreTBox p) (ix : CoreTBox.Index) : Array (Array (Nat × Nat)) := Id.run do
+  let t := c.table
+  let mut byRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  for (k, g) in c.tbox do
+    if let .some s f := t.nodes.getD k .top then
+      if isTopNode t f && !isTopNode t g then byRole := byRole.alter s fun o => some ((o.getD #[]).push (g, k))
+  if byRole.isEmpty then return #[]
+  return (Array.range t.roles.size).map fun ρ =>
+    let all := (ix.superRoles.getD (ix.inverse.getD ρ ρ) #[]).flatMap fun s => byRole.getD s #[]
+    (all.toList.mergeSort (·.1 ≤ ·.1)).foldl (init := #[]) fun out x =>
+      if out.back?.any (·.1 == x.1) then out else out.push x
+
 @[inline] def RoleSubTable.sub (m : RoleSubTable) (ix : CoreTBox.Index) (a b : Nat) : Bool :=
   if m.numRoles > 0 then
     if a < m.numRoles && b < m.numRoles then m.bits.get! (a * m.numRoles + b) != 0 else false
@@ -345,9 +367,11 @@ def RoleSubTable.build (ix : CoreTBox.Index) : RoleSubTable := Id.run do
 
 def State.scopeFor (st : State) (ix : CoreTBox.Index) (rsub : RoleSubTable) (v r : Nat) : Array Nat :=
   let univs := st.universals.getD v #[]
-  if univs.isEmpty then #[]
+  let given := rsub.ranges.getD r #[]
+  if univs.isEmpty then given.map (·.1)
   else Id.run do
-    let mut acc : Option Nat × Option (Std.HashSet Nat) := (none, none)
+    let mut acc : Option Nat × Option (Std.HashSet Nat) :=
+      (none, if given.isEmpty then none else some (given.foldl (fun s x => s.insert x.1) {}))
     for sg in univs do
       if rsub.sub ix r sg.1 then
         match acc.2 with
@@ -401,7 +425,7 @@ def findScopeAllId (st : State) (lt : LogTables) (ix : CoreTBox.Index) (rsub : R
     if g' == g && rsub.sub ix role s then
       if let some allId := lt.allNodeId[(s, g)]? then
         return some allId
-  return none
+  return ((rsub.ranges.getD role #[]).find? (·.1 == g)).map (·.2)
 
 /-- Compute scopes over entire equality groups before redirecting their edges together. -/
 def State.refineEdges (st : State) (lt : LogTables) (ix : CoreTBox.Index) (rsub : RoleSubTable) (v : Nat)
@@ -414,6 +438,7 @@ def State.refineEdges (st : State) (lt : LogTables) (ix : CoreTBox.Index) (rsub 
       let edge := edges[i]!
       let scope := st.scopeFor ix rsub v edge.role
       if scope.all (st.labels.getD edge.target {}).contains then continue
+      let scope := st.newScope edge.filler scope
       let (target, next, log1) := st.ensureWitness lt edge.filler scope initial log
       st := next
       log := log1
@@ -441,7 +466,7 @@ def State.refineEdges (st : State) (lt : LogTables) (ix : CoreTBox.Index) (rsub 
       for g in st.scopeFor ix rsub v edge.role do required := required.insert g
     if members.all (fun i => edges[i]!.target == first.target) &&
         required.toArray.all (st.labels.getD first.target {}).contains then continue
-    let scope := ((required.toList.filter (· != seed)).mergeSort (· ≤ ·)).toArray
+    let scope := st.newScope seed ((required.toList.filter (· != seed)).mergeSort (· ≤ ·)).toArray
     let (target, next, log1) := st.ensureWitness lt seed scope initial log
     st := next
     log := log1
@@ -1259,7 +1284,7 @@ def SatConfig.build (c : CoreTBox p) (ix : CoreTBox.Index) : SatConfig :=
     disjunctions
     witnessed
     witnessedFillers := witnessed.map fun m => !m.isEmpty
-    roleSub := RoleSubTable.build ix
+    roleSub := { RoleSubTable.build ix with ranges := edgeRanges c ix }
     booleanTriggers := booleanAntecedents c
     dataAnte
     dataSupersMap := buildDataSupersMap p
@@ -1457,7 +1482,7 @@ def satStepExist (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequence
          roleSub edge.role ρ && (st.labels.getD edge.target {}).contains f)) then
     let scope := st.scopeFor ix cfg.roleSub v ρ
     let nomDirect := isNomConcept t f && isBareNominal t st v
-    let effScope := if nomDirect then #[] else scope
+    let effScope := if nomDirect then #[] else st.newScope f scope
     let (w', st1, log1) := st.ensureWitness lt f effScope cfg.initial log
     log := log1
     let edgeIdx := outgoing.size
@@ -1476,7 +1501,7 @@ def satStepExist (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequence
         if !wLab.contains g then
           adds := adds.push w' g
           if let some allId := findScopeAllId st lt ix cfg.roleSub v ρ g then
-            log := log.push (.nomAllSucc v edgeIdx allId)
+            log := log.push (.nomAllSucc v edgeIdx allId g)
   if !(st.functional.getD v #[]).isEmpty then forward := forward.insert v
   return (st, adds, forward, log)
 
@@ -1587,7 +1612,7 @@ def satStepNode (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences
         if roleSub edge.role ρ' && isBareNominal t st edge.target then
           if !(st.labels.getD edge.target {}).contains g then
             adds := adds.push edge.target g
-            log := log.push (.nomAllSucc v eIdx i)
+            log := log.push (.nomAllSucc v eIdx i g)
     if (st.out.getD v #[]).any (fun edge => roleSub edge.role ρ') then
       forward := forward.insert v
     for (ρ, u) in st.inn.getD v #[] do

@@ -142,6 +142,17 @@ def posSubtermSet (c : CoreTBox p) : Std.HashSet Nat :=
   let roots := c.tbox.toList.map Prod.fst
   collectPosSubterms c.table (roots.length + 2 * c.table.nodes.size + 1) roots {}
 
+/-- The proper parts of the concepts in `posSet`. -/
+def innerParts (t : Table) (posSet : Std.HashSet Nat) : Std.HashSet Nat :=
+  posSet.fold (init := {}) fun s k => match t.nodes.getD k .top with
+    | .conj l r | .disj l r => (s.insert l).insert r
+    | .some _ f | .min 1 _ f => s.insert f
+    | _ => s
+
+/-- What a node needs that satisfies the existential `k` on role `r`: its label, or what it implies. -/
+def existNeeds (toldMap : Std.HashMap Nat (Array Nat)) (inner affSet : Std.HashSet Nat) (r k : Nat) : Array Nat :=
+  if inner.contains k || affSet.contains r then #[k] else toldMap.getD k #[k]
+
 def checkPosSetClosed (c : CoreTBox p) (posSet : Std.HashSet Nat) : Bool :=
   c.tbox.all (fun e => posSet.contains e.1) &&
   parAllHashSet posSet fun k =>

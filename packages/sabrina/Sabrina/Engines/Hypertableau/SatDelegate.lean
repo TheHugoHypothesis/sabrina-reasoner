@@ -101,10 +101,10 @@ private def checkDelegateNode (cb : ClauseBase) (stSat : State) (critSat : Array
               if inBad then return false
       | none => pure ()
   -- 4. Forward TBox existentials on `u` (`tboxOk.edges`):
-  --    every `r ∈ superRoles[ρ]` and `(f', exId)` with `f' ∈ vLab` must have `exId ∈ uLab`.
+  --    every `r ∈ superRoles[ρ]` and `(f', need)` with `f' ∈ vLab` must have `need ∈ uLab`.
   for r in sup do
-    for (f', exId, _) in cb.existTriggersByRole.getD r #[] do
-      if vLab.contains f' && !uLab.contains exId then return false
+    for (f', need) in ctxSat.existByRole.getD r #[] do
+      if vLab.contains f' && !uLab.contains need then return false
   -- 5. Graft obligations on `.satNode v` (`edgesOk` in `Checker.lean:806-824`):
   --    - `allClosedInn`: every `(∀ρ'.g') ∈ stSat[v]` with `inv(ρ) ⊑ ρ'` already has `g' ∈ uLab`.
   for j in stSat.labelList.getD v #[] do
@@ -115,8 +115,8 @@ private def checkDelegateNode (cb : ClauseBase) (stSat : State) (critSat : Array
   --    - `tboxExist` (non-affected `inn` disjunct) on `v`:
   for r in invSups do
     if !ctxSat.affSet.contains r then
-      for (f', exId, _) in cb.existTriggersByRole.getD r #[] do
-        if uLab.contains f' && !vLab.contains exId then return false
+      for (f', need) in ctxSat.existByRole.getD r #[] do
+        if uLab.contains f' && !vLab.contains need then return false
   --    - `maxTightParent` on `v`:
   for (sRole, d) in ctxSat.tightList.getD v #[] do
     if sup.contains (cb.inverseRole.getD sRole sRole) then
@@ -127,9 +127,21 @@ private def checkDelegateNode (cb : ClauseBase) (stSat : State) (critSat : Array
   let _ := uHasNom
   return true
 
+/-- What `u` gives each `ρ`-neighbour by its universals and by the ranges of `ρ`, as saturation keys its scoped nodes. -/
+private def givenOver (cb : ClauseBase) (ctxSat : LocalCertCtx) (uLL sup invSups : Array Nat) : Array Nat := Id.run do
+  let mut given : Array Nat := #[]
+  for j in uLL do
+    if let some (ρ', g) := cb.allInfo.getD j none then
+      if sup.contains ρ' && !given.contains g then given := given.push g
+  if let some top := cb.topId? then
+    for r in invSups do
+      for (f, need) in ctxSat.existByRole.getD r #[] do
+        if f == top && need != top && !given.contains need then given := given.push need
+  return (given.toList.mergeSort (· ≤ ·)).toArray
+
 /-- Check whether `(∃ρ.f)(u)` (at concept ID `curJ`) can be safely delegated to an existing
     active, non-critical, non-nominal, non-`stPredSet` saturation node `v` carrying `f` with
-    zero back-propagation onto `u`. Tries `stSat.nodeOf[f]` first (O(1)), then up to 4
+    zero back-propagation onto `u`. Tries the node made for `f` with what `u` gives over `ρ`, `stSat.nodeOf[f]`, then up to 4
     fallback candidates from `satCands?` when provided. -/
 def tryDelegateSatNode (cb : ClauseBase) (stSat : State) (critSat : Array Bool)
     (ctxSat : LocalCertCtx) (s : HState) (u curJ ρ f : Nat)
@@ -159,6 +171,11 @@ def tryDelegateSatNode (cb : ClauseBase) (stSat : State) (critSat : Array Bool)
       if sup.contains rIrr || sup.contains (cb.inverseRole.getD rIrr rIrr) then return none
     for rSelf in ctxSat.selfRoleIds do
       if sup.contains rSelf || sup.contains (cb.inverseRole.getD rSelf rSelf) then return none
+  let given := givenOver cb ctxSat uLL sup invSups
+  if !given.isEmpty then
+    if let some v := stSat.scopedNodes[(f, given)]? then
+      if checkDelegateNode cb stSat critSat ctxSat s u curJ ρ f v uLab uLL uHasNom sup invR invSups then
+        return some v
   -- Fast path: `stSat.nodeOf[f]`
   let mut tried0 : Option Nat := none
   if let some v0 := stSat.nodeOf[f]? then

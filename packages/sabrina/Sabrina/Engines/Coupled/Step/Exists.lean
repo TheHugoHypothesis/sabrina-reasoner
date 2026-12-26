@@ -21,10 +21,10 @@ def witnessSimply (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSub
     (s : SatState) (u ρ f : Nat) (fromSome deferChains : Bool) (repairFuel rem : Nat) :
     SatStepRes × Nat := Id.run do
   if allowGraft then
-    if let some s1 := graftWitness? c sctx cache s u ρ f 1 fromSome false deferChains then
+    if let some s1 := graftWitness? c sctx cache s u ρ f 1 fromSome false deferChains s.try? then
       return (.tail s1 repairFuel, rem)
   let seedArr := witnessSeeds c sctx s u ρ f
-  if let some s1 := reuseNode? c sctx s u ρ f 1 seedArr fromSome false false deferChains then
+  if let some s1 := reuseNode? c sctx s u ρ f 1 seedArr fromSome false false deferChains s.try? then
     return (.tail s1 repairFuel, rem)
   if s.rep.size ≥ sctx.maxLocalNodes then return (.incomplete, rem)
   let (uNew, s2) := s.allocSeeded c sctx f seedArr true
@@ -257,9 +257,9 @@ def freshWitness (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchFn) 
   | .incomplete => return (.incomplete, remFull)
 
 /-- Witness `cnt` times `ρ.f` for obligation `j` of `u`. Commits to the best strategy instead of
-branching over all of them. -/
+branching over all of them. With `inPlace`, a change that clashes gives `.retry`. -/
 def witnessObligation (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (search : SearchFn) (allowGraft existBeforeDisj deferChains : Bool) (s : SatState)
+    (search : SearchFn) (inPlace allowGraft existBeforeDisj deferChains : Bool) (s : SatState)
     (u j existCnt ρ f cnt : Nat) (repairFuel rem0 : Nat) : SatStepRes × Nat := Id.run do
   let mut rem := rem0
   if cnt == 0 then return (.clashed, rem)
@@ -301,26 +301,31 @@ def witnessObligation (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Couple
     match poolInSuccessor c sctx search s u ρ f deferChains repairFuel rem with
     | .done r => return r
     | .skip rem' => rem := rem'
+  -- In place, a change is run on the only reference to the state, after the choice; else it is tried at once.
+  let take := fun (change : SatState → SatState) =>
+    if inPlace then some change else (s.try? change).map fun s1 _ => s1
+  let result := fun (s1 : SatState) => (if s1.clashed then .retry else .tail s1 repairFuel, rem)
   if cnt ≤ 1 && !sctx.critNomRoot.isEmpty then
-    if let some s1 := witnessAtNominalRoot? c sctx s u ρ f deferChains then
-      return (.tail s1 repairFuel, rem)
+    if let some change := witnessAtNominalRoot? c sctx s u ρ f deferChains take then return result (change s)
   if allowGraft then
-    if let some s1 := graftWitness? c sctx cache s u ρ f cnt fromSome hasRelMax deferChains then
-      return (.tail s1 repairFuel, rem)
+    if let some change := graftWitness? c sctx cache s u ρ f cnt fromSome hasRelMax deferChains take then
+      return result (change s)
   let seedArr := witnessSeeds c sctx s u ρ f
   let reused? :=
-    if existBeforeDisj then reuseNode? c sctx s u ρ f cnt seedArr fromSome hasRelMax true deferChains
-    else reuseExact? c sctx s u ρ f cnt seedArr deferChains
-  if let some s1 := reused? then return (.tail s1 repairFuel, rem)
+    if existBeforeDisj then reuseNode? c sctx s u ρ f cnt seedArr fromSome hasRelMax true deferChains take
+    else reuseExact? c sctx s u ρ f cnt seedArr deferChains take
+  if let some change := reused? then return result (change s)
   return freshWitness c sctx search s u ρ f cnt seedArr repairFuel rem
 
-/-- Witness the first open existential or at-least on the local nodes `lo ≤ u < hi`. -/
+/-- Witness the first open existential or at-least on the local nodes `lo ≤ u < hi`. It is witnessed after the loop,
+which holds a second reference to the state. -/
 def witnessExistentials (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (search : SearchFn) (allowGraft existBeforeDisj deferChains : Bool) (lo hi : Nat)
+    (search : SearchFn) (inPlace allowGraft existBeforeDisj deferChains : Bool) (lo hi : Nat)
     (s0 : SatState) (repairFuel rem : Nat) : Phase := Id.run do
   let mut s := s0
   let t := c.table
   let mut pos6 := max lo (s.loOf 3)
+  let mut open? : Option (Nat × Nat × Nat × Nat × Nat × Nat) := none
   for _ in [pos6:hi] do
     let u := s.nextDirty 3 pos6 (min hi (s.hiOf 3))
     if u ≥ min hi (s.hiOf 3) then break
@@ -340,12 +345,16 @@ def witnessExistentials (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Coup
       if u < s.nodeDirty.size then s := { s with nodeDirty := s.nodeDirty.set! u (s.nodeDirty[u]! &&& 23) }
       continue
     let orderedObl := if existCnt ≥ 2 && oblU.size ≤ 64 then specificFirst c sctx oblU else oblU
-    for j in orderedObl do
-      if let some (ρ, f, cnt) := missingWitness? c sctx s u j then
-        return .done (witnessObligation c sctx cache search allowGraft existBeforeDisj deferChains
-          s u j existCnt ρ f cnt repairFuel rem)
+    let missing? := orderedObl.findSome? fun j => (missingWitness? c sctx s u j).map (j, ·)
+    if let some job := missing? then
+      open? := some (u, existCnt, job)
+      break
     if u < s.nodeDirty.size then
       s := { s with nodeDirty := s.nodeDirty.set! u (s.nodeDirty[u]! &&& 23) }
-  return .next s rem
+  match open? with
+  | none => return .next s rem
+  | some (u, existCnt, j, ρ, f, cnt) =>
+    return .done (witnessObligation c sctx cache search inPlace allowGraft existBeforeDisj deferChains
+      s u j existCnt ρ f cnt repairFuel rem)
 
 end Sabrina.OWL2.SatGraph.Coupled

@@ -16,6 +16,39 @@ open Sabrina.OWL2.SatGraph.Verification
 
 /-! ### 1. Precomputed Immutable Search Context (`CoupledSearchCtx`) -/
 
+private def mapPushArr {α β : Type} [BEq α] [Hashable α]
+    (m : Std.HashMap α (Array β)) (k : α) (v : β) : Std.HashMap α (Array β) :=
+  m.alter k fun old => some ((old.getD #[]).push v)
+
+/-- The conjunctive axioms with one right side by their conjuncts, as positions in `tboxConjByNegRhs`. Such an axiom
+says something about a node only if at most one conjunct is missing there, so one of any two is present. -/
+structure ConjIndex where
+  /-- The axioms with fewer than two conjuncts. -/
+  short : Array Nat := #[]
+  /-- The others, under their first two conjuncts. -/
+  byLeaf : Std.HashMap Nat (Array Nat) := {}
+
+def ConjIndex.build (axs : Array (Nat × Array Nat)) : ConjIndex := Id.run do
+  let mut short : Array Nat := #[]
+  let mut byLeaf : Std.HashMap Nat (Array Nat) := {}
+  for h : i in [0:axs.size] do
+    match axs[i].2[0]?, axs[i].2[1]? with
+    | some a, some b =>
+      byLeaf := mapPushArr byLeaf a i
+      if a != b then byLeaf := mapPushArr byLeaf b i
+    | _, _ => short := short.push i
+  return { short, byLeaf }
+
+/-- The axioms that may say something about a node with `labels`, in their order. -/
+def ConjIndex.candidates (ix : ConjIndex) (labels : Array Nat) : Array Nat := Id.run do
+  let mut found := ix.short
+  for k in labels do
+    if let some is := ix.byLeaf[k]? then found := found ++ is
+  let mut out : Array Nat := Array.mkEmpty found.size
+  for i in found.qsort (· < ·) do
+    if out.back? != some i then out := out.push i
+  return out
+
 /-- Read-only search index built once per ontology and shared across parallel workers. -/
 structure CoupledSearchCtx where
   ix : CoreTBox.Index
@@ -40,6 +73,7 @@ structure CoupledSearchCtx where
   unsupAllByNegFiller : Std.HashMap Nat (Array (Nat × Nat × Nat)) := {} -- ¬g ↦ #[(lhs, rhs, ρ)] where rhs = ∀ρ.g in `unsupTBox`
   tboxAllByNegFiller : Std.HashMap Nat (Array (Nat × Nat)) := {} -- ¬g ↦ #[(lhs, ρ)] where lhs ⊑ ∀ρ.g is a supported TBox axiom with dual(lhs) interned
   tboxConjByNegRhs : Std.HashMap Nat (Array (Nat × Array Nat)) := {} -- ¬rhs ↦ #[(rhs, leaves)] for supported conjunctive TBox
+  conjIndex : Std.HashMap Nat ConjIndex := {}            -- the entries of `tboxConjByNegRhs` by their conjuncts
   isNegRhs : Array Bool := #[]                           -- true iff `k` is a key of `unsupByNegRhs`, `unsupAllByNegFiller`, `tboxAllByNegFiller`, or `tboxConjByNegRhs`
   conjByR : Std.HashMap Nat (Array (Nat × Nat))          -- r ↦ #[(l, k)]
   disjByArgDir : Std.HashMap Nat (Array (Nat × Bool))    -- arg ↦ #[(k, isRight)]
@@ -66,6 +100,9 @@ structure CoupledSearchCtx where
   relStepsByRole : Std.HashMap Nat (Array (Nat × Nat)) := {} -- stepRole ↦ #[(q, q')] for q ∈ ctx.relStates
   hasAnyNom : Bool := false
   hasMultiMin : Bool := false
+  /-- How many labels a search may add for one unit of its budget, besides the unit of every step; 0: they are free.
+      A step on a node with 800 labels costs far more than one on a node with 10 (`ore_ont_9577`). -/
+  labelsPerCall : Nat := 0
   /-- Cap on local completion-graph nodes per query. Not ontology-tuned: `searchSatCoupled` doubles it
       (and quadruples the call budget) each time a query ends `.incomplete`. -/
   maxLocalNodes : Nat := 96
@@ -74,6 +111,9 @@ structure CoupledSearchCtx where
   minShortfall : Bool := true
   /-- O(1) lookup `(role, filler) ↦ existConceptIds` from `ctx.existByRole`. -/
   existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  /-- The existentials themselves by role, and by role and filler, for proof steps that introduce one. -/
+  introByRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  introByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
   /-- Fast filter: `true` iff concept ID `j` appears as a filler in any `ctx.existByRole` entry. -/
   hasExistFiller : Array Bool := #[]
   /-- Precomputed `isUnsupportedAntecedent c.table (k + 1) k` for each concept ID `k`. -/
@@ -116,10 +156,6 @@ structure CoupledSearchCtx where
   /-- Local node reuse aggressiveness: 2 = full (`exact + subRep + subAny + compatRep + self-loop`),
       1 = chain-guarded `exact + subRep + compatRep`, 0 = chain-guarded `exact` only. -/
   reuseMode : Nat := 2
-
-private def mapPushArr {α β : Type} [BEq α] [Hashable α]
-    (m : Std.HashMap α (Array β)) (k : α) (v : β) : Std.HashMap α (Array β) :=
-  m.alter k fun old => some ((old.getD #[]).push v)
 
 /-- Exceptions to label-transfer closure (`CoupledSearchCtx.satTransferOpen`), computed in parallel.
     On extreme label graphs (`totalLabels > 2M`), compute only for critical nodes (`some opn`) and
@@ -168,18 +204,18 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
   let (dualOf, isDataId, dataLowerArr, tboxByLhs, tboxByRhs, conjByR, disjByArgDir,
       irrefByRole, asymByRole, disjByRole, refArr, classAssByNom, sameIndByNom, diffIndByNom,
       objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
-      existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
+      existByRoleFiller, introByRole, introByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
       chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
-      tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs, dataAnteByProp, dataSupersMap,
+      tboxAllByNegFiller, tboxConjByNegRhs, conjIndex, isNegRhs, dataAnteByProp, dataSupersMap,
       inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin) :=
     match baseSctx? with
     | some bs =>
       (bs.dualOf, bs.isDataId, bs.dataLowerArr, bs.tboxByLhs, bs.tboxByRhs, bs.conjByR, bs.disjByArgDir,
        bs.irrefByRole, bs.asymByRole, bs.disjByRole, bs.refArr, bs.classAssByNom, bs.sameIndByNom, bs.diffIndByNom,
        bs.objAssByNom, bs.objAssByTgt, bs.negObjByRole, bs.dataAssByNom, bs.relStepsByRole,
-       bs.existByRoleFiller, bs.hasExistFiller, bs.isUnsupArr, bs.isAffAllArr, bs.isObl, bs.maxNbrRel, bs.maxInRole,
+       bs.existByRoleFiller, bs.introByRole, bs.introByRoleFiller, bs.hasExistFiller, bs.isUnsupArr, bs.isAffAllArr, bs.isObl, bs.maxNbrRel, bs.maxInRole,
        bs.chainRel, bs.chainEdgeRole, bs.unsupEntries, bs.unsupDuals, bs.unsupByNegRhs, bs.unsupAllByNegFiller,
-       bs.tboxAllByNegFiller, bs.tboxConjByNegRhs, bs.isNegRhs, bs.dataAnteByProp, bs.dataSupersMap,
+       bs.tboxAllByNegFiller, bs.tboxConjByNegRhs, bs.conjIndex, bs.isNegRhs, bs.dataAnteByProp, bs.dataSupersMap,
        bs.inAnyDisj, bs.hasNomInDisj, bs.hasAnyNom, bs.hasMultiMin)
     | none => Id.run do
       let mut dualOf : Array (Option Nat) := Array.mkEmpty csz
@@ -271,6 +307,14 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
           existByRoleFiller := mapPushArr existByRoleFiller (r, f) k
           if f < hasExistFiller.size then
             hasExistFiller := hasExistFiller.set! f true
+      let mut introByRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
+      let mut introByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
+      for k in ctx.posSet do
+        match t.nodes.getD k .top with
+        | .some r f | .min 1 r f =>
+          introByRole := mapPushArr introByRole r (f, k)
+          introByRoleFiller := mapPushArr introByRoleFiller (r, f) k
+        | _ => pure ()
       let mut isUnsupArr : Array Bool := Array.mkEmpty csz
       let mut isAffAllArr : Array Bool := Array.mkEmpty csz
       for k in [0:csz] do
@@ -364,6 +408,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
               let isSomeLhs := t.nodes.size ≤ 4096 && match t.nodes.getD lhs .top with | .some .. => true | _ => false
               if lvs.size ≥ 2 || isSomeLhs then
                 tboxConjByNegRhs := mapPushArr tboxConjByNegRhs nr (rhs, lvs)
+      let conjIndex := tboxConjByNegRhs.map fun _ axs => ConjIndex.build axs
       let isNegRhs : Array Bool := (Array.range csz).map fun k =>
         unsupByNegRhs.contains k || unsupAllByNegFiller.contains k || tboxAllByNegFiller.contains k || tboxConjByNegRhs.contains k
       let dataAnteByProp : Std.HashMap IRI (Array Nat) := buildDataAnteByProp t ctx.dataAnte
@@ -394,9 +439,9 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
       return (dualOf, isDataId, dataLowerArr, tboxByLhs, tboxByRhs, conjByR, disjByArgDir,
         irrefByRole, asymByRole, disjByRole, refArr, classAssByNom, sameIndByNom, diffIndByNom,
         objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
-        existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
+        existByRoleFiller, introByRole, introByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
         chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
-        tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs, dataAnteByProp, dataSupersMap,
+        tboxAllByNegFiller, tboxConjByNegRhs, conjIndex, isNegRhs, dataAnteByProp, dataSupersMap,
         inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin)
   let satActive : Array Bool := Array.ofFn (n := n) fun v =>
     !crit.getD v.val false && !st.clashed.getD v.val false
@@ -536,12 +581,22 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     satActive, satBackAlls, satChainInByRole, relStepsByRole,
     hasAnyNom, hasMultiMin,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
-    unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, isNegRhs,
-    existByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl, maxNbrRel, maxInRole,
+    unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, conjIndex, isNegRhs,
+    existByRoleFiller, introByRole, introByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, chainRel, chainEdgeRole, isObl, maxNbrRel, maxInRole,
     inAnyDisj, hasNomInDisj,
     satTransferOpen := buildSatTransferOpen st crit (origNodeOf?.getD st.nodeOf)
       (origNodeCount?.getD st.rep.size)
   }
+
+/-- The conjunctive axioms whose right side a node refuses by its label `nr`, without those that cannot say anything
+about a node with `labels`. A node with few labels does not read them all: `ore_ont_10080` has 22,000 disjoint pairs. -/
+def CoupledSearchCtx.conjAxioms (sctx : CoupledSearchCtx) (nr : Nat) (labels : Array Nat) : Array (Nat × Array Nat) :=
+  match sctx.tboxConjByNegRhs[nr]? with
+  | none => #[]
+  | some axs =>
+    if axs.size ≤ labels.size then axs else match sctx.conjIndex[nr]? with
+      | some ix => (ix.candidates labels).filterMap (axs[·]?)
+      | none => axs
 
 /-! ### 2. Cached Completion-Graph Pool (`CoupledSubGraphCache`) -/
 

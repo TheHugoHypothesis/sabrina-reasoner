@@ -9,6 +9,7 @@ import Sabrina.Engines.Coupled.Params
 import Sabrina.Engines.Hypertableau
 import Sabrina.Observability.Trace
 import Sabrina.Observability.Memory
+import Sabrina.Observability.Task
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
 import Sabrina.Procedures.Classification.CustomDatatypeSandwich
 
@@ -384,7 +385,9 @@ private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUns
       let work := params.unsatBudget * 4 ^ turn
       let calls := params.satBudget * 4 ^ turn / 4
       let sat := if done.clashed then .clashed else
-        searchSatCoupled c { sctxSat with maxLocalNodes := max (sctxSat.maxLocalNodes * 2 ^ turn) (calls / 4) }
+        searchSatCoupled c { sctxSat with
+            maxLocalNodes := max (sctxSat.maxLocalNodes * 2 ^ turn) (calls / 4)
+            labelsPerCall := max 1 (4 * params.unsatBudget / params.satBudget) }
           premises cache calls 0
       match sat with
       | .sat g => .model g
@@ -407,6 +410,13 @@ has labels, so the turns that are cheaper than that go first, and three in any c
 def shortTurns (params : CoupledParams) (st : State) : List Nat :=
   let labels := st.labelList.foldl (fun n ll => n + ll.size) 0
   List.range (if params.unsatBudget * 4 ^ 3 ≥ labels then 3 else if params.unsatBudget * 4 ^ 4 ≥ labels then 4 else 5)
+
+/-- The short turns after the first three, for `openClasses` classes: those to take now, and those to put off. A new
+base model serves all open classes at once, so they pay for one together: a turn goes first while all of them
+take it for less work than that (`ore_ont_9577`: each of 16 classes spent the price of a base model). -/
+def sharedTurns (params : CoupledParams) (st : State) (openClasses : Nat) : List Nat × List Nat :=
+  let labels := st.labelList.foldl (fun n ll => n + ll.size) 0
+  ((shortTurns params st).drop 3).span fun turn => openClasses * (params.unsatBudget * 4 ^ turn) ≤ labels
 
 /-- The turns for what no base model could settle in the short ones: three, and the one that a large state
 (`ore_ont_16420`) puts off until other base models had their short turns. -/
@@ -759,6 +769,18 @@ def coupledFinalize (c : CoreTBox p) (stBase : State) (critBase : Array Bool) (n
   else
     some (coupledBuildPartialSeed certsList)
 
+/-- `coupledFinalize`. Taking the `tables` of a large search apart can take a second: a complete answer does not wait
+for it. -/
+def finishClasses {γ : Type} (c : CoreTBox p) (stBase : State) (critBase : Array Bool) (namedClasses : List IRI)
+    (numWorkers : Nat) (certsList : List (IRI × Option VerifiedClassOut)) (tables : γ) : Option SatSeedResult :=
+  let answer := coupledFinalize c stBase critBase namedClasses certsList numWorkers
+  Observability.leaveAllocated (answer.bind (·.pureHierarchy?)).isSome (tables, certsList) answer
+
+theorem finishClasses_eq {γ : Type} (c : CoreTBox p) (stBase : State) (critBase : Array Bool) (namedClasses : List IRI)
+    (numWorkers : Nat) (certsList : List (IRI × Option VerifiedClassOut)) (tables : γ) :
+    finishClasses c stBase critBase namedClasses numWorkers certsList tables =
+      coupledFinalize c stBase critBase namedClasses certsList numWorkers := rfl
+
 /-- Build & check 2 complementary shared multi-root completion graphs in parallel. Two
     complementary disjunct seeds already refute all disjuncts of any union. Needs no
     certification of `ctxBase` to run, so callers may overlap it with that certification. -/
@@ -835,41 +857,48 @@ def findAltBasePremises (c : CoreTBox p) (params : CoupledParams) (res : Result)
                 failNegs := failNegs.push idxNotB
   return if failNegs.isEmpty then #[idxA] else #[idxA] ++ failNegs
 
-/-- Untrusted helper: build a batched alternate critical-ABox model covering `a0` and up to 8
-    other failed classes, falling back to `a0` alone if the batched search clashes. -/
+/-- The open classes that no other open class implies: a node of `HumanCorpse` is one of `Corpse` too. Of equivalent
+classes, the first. -/
+def mostSpecificOpen (core : CoreTBox p) (res : Result) (sig : Std.HashSet IRI)
+    (certsList : List (IRI × Option VerifiedClassOut)) : Array (IRI × Nat) := Id.run do
+  let mut found : Array (IRI × Nat × Std.HashSet IRI) := #[]
+  for ac in certsList do
+    if ac.2.isNone then
+      if let some idxA := core.table.lookup (.lit ac.1 true) then
+        let above : Std.HashSet IRI := (subsumers core res sig idxA).foldl (fun s b => s.insert b) {}
+        if !found.any (·.2.2.contains ac.1) then
+          found := (found.filter fun x => !above.contains x.1).push (ac.1, idxA, above)
+  return found.map fun x => (x.1, x.2.1)
+
+/-- The first model that `build` finds with all of `extra`, half of it, a quarter, …, nothing. -/
+def buildWithMost (build : Array (Array Nat) → Option LocalGraph) : Nat → Array (Array Nat) → Option LocalGraph
+  | 0, _ => none
+  | fuel + 1, extra =>
+    match build extra with
+    | some g => some g
+    | none => if extra.isEmpty then none else buildWithMost build fuel (extra.take (extra.size / 2))
+
+/-- Untrusted helper: build an alternate critical-ABox model for `a0` and the other open classes, or as many of them
+    as go together. They may at most double the model, which has all individuals; a few always fit. -/
 def buildAltBaseGraph (core : CoreTBox p) (res : Result) (critBase : Array Bool)
     (sctxUnsat : CoupledSearchCtx) (params : CoupledParams) (sig : Std.HashSet IRI)
     (a0 : IRI) (prems : Array Nat) (certsList : List (IRI × Option VerifiedClassOut)) :
     Option LocalGraph :=
-  let seedRoots : Array Nat := Id.run do
-    let mut out : Array Nat := #[]
-    for r in [0:res.state.rep.size] do
-      if critBase.getD r false && !res.critical.getD r false then out := out.push r
-    return out
+  let critical := (Array.range res.state.rep.size).filter fun r => critBase.getD r false
+  let seedRoots := critical.filter fun r => !res.critical.getD r false
+  let individuals := critical.countP fun r => match core.table.nodes.getD (res.state.rep.getD r 0) .top with
+    | .atom (.nom _ true) => true
+    | _ => false
   let graftLvls := if sctxUnsat.hasNomInDisj then 2 else 1
-  let failedIris := certsList.filterMap fun ac => if ac.2.isNone then some ac.1 else none
-  let extraRoots : Array (Array Nat) := Id.run do
-    let mut out : Array (Array Nat) := #[]
-    let mut covered : Std.HashSet IRI := {}
-    for a in failedIris do
-      if out.size ≥ 8 then break
-      if covered.contains a then continue
-      if let some idxA := core.table.lookup (.lit a true) then
-        if a != a0 then
-          out := out.push #[idxA]
-        for sup in subsumers core res sig idxA do
-          covered := covered.insert sup
-    return out
+  let extraRoots := (((mostSpecificOpen core res sig certsList).filter (·.1 != a0)).take (individuals + 8)).map (#[·.2])
   let bud := min params.critABoxBudget 60000
-  match buildCritABoxModel core sctxUnsat bud graftLvls prems seedRoots extraRoots with
+  match buildWithMost (fun extra => buildCritABoxModel core sctxUnsat bud graftLvls prems seedRoots extra)
+      (extraRoots.size + 1) extraRoots with
   | some g => some g
   | none =>
-    match (if extraRoots.isEmpty then none else buildCritABoxModel core sctxUnsat bud graftLvls prems seedRoots) with
-    | some g => some g
-    | none =>
-      if prems.size > 2 then
-        buildCritABoxModel core sctxUnsat bud graftLvls #[prems[0]!, prems[1]!] seedRoots extraRoots
-      else none
+    if prems.size > 2 then
+      buildCritABoxModel core sctxUnsat bud graftLvls #[prems[0]!, prems[1]!] seedRoots extraRoots
+    else none
 
 /-- Solve a class again if it has no certificate yet. -/
 def fillMissingCert (solve : IRI → Option VerifiedClassOut) (ac : IRI × Option VerifiedClassOut) :
@@ -921,19 +950,23 @@ def prepareFailPrems (failPrems : IRI → Array Nat) (numWorkers : Nat)
   let first := (certsList.filterMap fun ac => if ac.2.isNone then some ac.1 else none).take 8
   .ofList (mapParallel numWorkers (fun a => (a, failPrems a)) first 1)
 
-/-- Go on with the classes that the short turns left open: other base models with short turns, then long turns
-on the first base (`solveLong`), then other base models with long turns. -/
+/-- Go on with the classes that the first three turns left open: the short turns that cost them less than a new base
+model, other base models with short turns, then the turns left and long ones on the first base (`solve`), then other
+base models with long turns. -/
 def coupledTakeBaseTurns (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sctxUnsat : CoupledSearchCtx) (numWorkers : Nat)
     (params : CoupledParams) (sig : Std.HashSet IRI) (failPrems : IRI → Array Nat)
-    (hyp? : Option Hypertableau.HypFallback) (solveLong : IRI → Option VerifiedClassOut)
+    (hyp? : Option Hypertableau.HypFallback) (solve : List Nat → IRI → Option VerifiedClassOut)
     (certsList : List (IRI × Option VerifiedClassOut)) : List (IRI × Option VerifiedClassOut) :=
+  let (now, later) := sharedTurns params res.state (certsList.countP (·.2.isNone))
+  let certsList := if now.isEmpty then certsList else
+    mapParallel numWorkers (fillMissingCert (solve now)) certsList params.tasksPerWorker
   let prepared := prepareFailPrems failPrems numWorkers certsList
   let otherBases := fun turns => coupledRetryAltBases core ix res critBase ctxBase sctxUnsat params sig
     (fun a => match prepared[a]? with | some prems => prems | none => failPrems a)
     hyp? numWorkers turns [] 3
   otherBases (longTurns params res.state)
-    (mapParallel numWorkers (fillMissingCert solveLong) (otherBases (shortTurns params res.state) certsList)
+    (mapParallel numWorkers (fillMissingCert (solve (later ++ longTurns params res.state))) (otherBases (shortTurns params res.state) certsList)
       params.tasksPerWorker)
 
 /-- The base state or a shared model already settles the class, so it needs no search. -/
@@ -997,8 +1030,8 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
   let warmNodes := min params.warmCacheNodes (8 * searchClasses)
   let stackPre? := stackSharedModel? core ix stBase critBase ctxBase sharedModels searchClasses
   let short := shortTurns params res.state
-  let long := longTurns params res.state
-  let allTurns := short ++ long
+  let allTurns := short ++ longTurns params res.state
+  let tables := (core, res, stBase, ctxBase, sctxUnsat, sharedWithCtx, baseIdx, sharedIdx, ckp, hyp?, stackPre?)
   let baseRun : Unit → Option SatSeedResult := fun _ =>
     let cache := Observability.timed "coupled.per_class.warm"
       (fun _ => warmCoupledCache core sctxBase warmNodes
@@ -1008,7 +1041,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
     let pmIdxBase := buildPseudoModelIdx core sctxBase
     let solve := fun turns pc x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx
       sctxBase sctxUnsat cache sig turns x hyp? (some ckp) (some pmIdxBase) (some pc)
-    let firstTurns := if ctxOrig?.isSome then allTurns else short
+    let firstTurns := if ctxOrig?.isSome then allTurns else short.take 3
     let outMap := Observability.timed "coupled.per_class.par" (fun _ =>
         runCKPWaves numWorkers params.tasksPerWorker
           (fun pc a => coupledSolveAndVerifyWave core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig
@@ -1022,9 +1055,9 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
       | none =>
         coupledTakeBaseTurns core ix res critBase ctxBase sctxUnsat numWorkers params sig
           (findAltBasePremises core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat sig)
-          hyp? (coupledSolveAndVerify core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig
-            (solve long {})) certsList0
-    coupledFinalize core stBase critBase namedClasses certsList numWorkers
+          hyp? (fun turns => coupledSolveAndVerify core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig
+            (solve turns {})) certsList0
+    finishClasses core stBase critBase namedClasses numWorkers certsList (tables, cache, pmIdxBase)
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
     let (okSat, certsList) := par2
@@ -1088,7 +1121,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
         (namedClasses.map fun a => (a, outMap[a]?) : List (IRI × Option VerifiedClassOut))
     if okSat then
       Observability.timed "coupled.per_class.finalize"
-        (fun _ => coupledFinalize core stBase critBase namedClasses certsList numWorkers)
+        (fun _ => finishClasses core stBase critBase namedClasses numWorkers certsList (tables, stSat, ctxSat))
         (fun r => [("ok", .bool (r.bind (·.pureHierarchy?)).isSome)])
     else baseRun ()
   | none => baseRun ()
@@ -1125,45 +1158,36 @@ def keepsIndividuals (core : CoreTBox p) (res : Result) (g : LocalGraph) : Bool 
       | none => false
     | _ => true
 
-/-- Fast critical-ABox base attempt: parallel critical-nominal shared local model seeds.
-    Skipped when the critical ABox is very large (`critCount > 4096`, e.g. `8480`/`3087` with
-    19k–74k critical nodes) or on extreme label graphs (`> 10M` labels), where unseeded
-    `buildSharedLocalModel` fails to cover the critical nominals and `buildCritABoxModel`
-    handles them directly. Medium critical ABoxes (`6132`/`9899`, ~1.9k critical nodes) still
-    succeed quickly via seed grafting.
+/-- Critical-ABox base from parallel shared local models of all critical nodes, and whether one was given up at
+    `maxWork?`.
 
-    Seeds only differ in how they resolve disjunctions. So the first one goes alone: `none` means
-    that its choices broke an individual, and the other seeds are tried. If it was built in full but
-    is not a base, the reason is not a choice and the others would fail too. -/
-def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    Seeds only differ in how they resolve disjunctions. So the first one goes alone: if its choices broke an
+    individual, the other seeds are tried. If it was built in full but is not a base, the reason is not a choice
+    and the others would fail too, and if it was given up, they would cost as much. -/
+def coupledCritABoxSeeds (maxWork? : Option Nat) (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
-    Option (State × Array Bool × LocalCertCtx) :=
-  let critCount := res.critical.foldl (fun n b => if b then n + 1 else n) 0
-  let totalLabels := res.state.labelList.foldl (fun n ll => n + ll.size) 0
-  if res.state.labels.size == res.state.rep.size &&
-     res.state.labelList.size == res.state.rep.size &&
-     critCount ≤ 4096 &&
-     totalLabels ≤ 10_000_000 then
-    let graphs := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
-      match mapParallel 1 (fun seed => buildSharedLocalModel core sctx0 seed true)
-          (params.critABoxSeeds.take 1) params.tasksPerWorker with
-      | [none] => mapParallel numWorkers (fun seed => buildSharedLocalModel core sctx0 seed true)
-          (params.critABoxSeeds.drop 1) params.tasksPerWorker
-      | first => first)
-      (fun gs => [("tried", .nat gs.length), ("built", .nat (gs.countP Option.isSome))])
-    graphs.findSome? fun g? => g?.bind fun g =>
-      if keepsIndividuals core res g then coupledCertifyABoxGraft core ix res g (some ctx0) else none
-  else none
-
-/-- Fallback critical-ABox base attempt: tableau critical-ABox model (`buildCritABoxModel`). -/
-def coupledCritABoxFallback (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
-    (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
-    Option (State × Array Bool × LocalCertCtx) :=
+    Option (State × Array Bool × LocalCertCtx) × Bool :=
   if res.state.labels.size == res.state.rep.size &&
      res.state.labelList.size == res.state.rep.size then
-    (buildCritABoxModel core sctx0 params.critABoxBudget).bind fun g =>
-      Observability.timed "coupled.crit_abox.graft" (fun _ => coupledCertifyABoxGraft core ix res g (some ctx0))
-        (fun r => [("ok", .bool r.isSome)])
+    let attempts := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
+      match mapParallel 1 (fun seed => trySharedLocalModel core sctx0 seed true maxWork?)
+          (params.critABoxSeeds.take 1) params.tasksPerWorker with
+      | [.failed] => mapParallel numWorkers (fun seed => trySharedLocalModel core sctx0 seed true maxWork?)
+          (params.critABoxSeeds.drop 1) params.tasksPerWorker
+      | first => first)
+      (fun as => [("tried", .nat as.length), ("built", .nat (as.countP (·.model?.isSome)))])
+    (attempts.findSome? fun a => a.model?.bind fun g =>
+      if keepsIndividuals core res g then coupledCertifyABoxGraft core ix res g (some ctx0) else none,
+     attempts.any fun a => match a with | .outOfWork => true | _ => false)
+  else (none, false)
+
+/-- Critical-ABox base from the model `g` that the tableau found (`buildCritABoxModel`). -/
+def coupledCritABoxGraft (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result) (ctx0 : LocalCertCtx)
+    (g : LocalGraph) : Option (State × Array Bool × LocalCertCtx) :=
+  if res.state.labels.size == res.state.rep.size &&
+     res.state.labelList.size == res.state.rep.size then
+    Observability.timed "coupled.crit_abox.graft" (fun _ => coupledCertifyABoxGraft core ix res g (some ctx0))
+      (fun r => [("ok", .bool r.isSome)])
   else none
 
 /-- The given certificate context, or a new one for the saturation state. -/
@@ -1174,8 +1198,21 @@ def ctxOrBuild (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
   | none => Observability.timed "coupled.crit_abox.build_ctx"
       (fun _ => buildLocalCertCtx core ix res.state res.critical) (fun _ => [])
 
-/-- Try a fast single-individual refutation probe, then parallel critical-ABox seeds,
-    then `buildCritABoxModel`, and finally the full ABox refutation sweep, reusing one `ctx0`/`sctx0`. -/
+/-- A model of the critical ABox. No order of the seeds and the search suits every ontology: the seeds may need far less
+    than one turn of the search (`ore_ont_6132`), or fail after more than all of it (`ore_ont_9654`). So the search runs
+    beside them, and counts if they find nothing for as much work as the saturation left labels. Its model is checked
+    only then: the check starts tasks, which `withTask` forbids. -/
+def coupledCritABoxBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
+    Option (State × Array Bool × LocalCertCtx) :=
+  let labels := res.state.labelList.foldl (fun n ll => n + ll.size) 0
+  Observability.withTask (fun _ => buildCritABoxModel core sctx0 params.critABoxBudget) fun search =>
+    let (base?, givenUp) := coupledCritABoxSeeds (some labels) core ix res numWorkers params ctx0 sctx0
+    base?.orElse fun _ => (search.get.bind (coupledCritABoxGraft core ix res ctx0)).orElse fun _ =>
+      if givenUp then (coupledCritABoxSeeds none core ix res numWorkers params ctx0 sctx0).1 else none
+
+/-- Try a fast single-individual refutation probe, then a model of the critical ABox, and finally the full ABox
+    refutation sweep, reusing one `ctx0`/`sctx0`. -/
 def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (abox : ABoxSeeds) (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI)
     (sig : Std.HashSet IRI) (ctx0? : Option LocalCertCtx := none) : Option SatSeedResult :=
@@ -1216,13 +1253,10 @@ def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Resu
   match probe.bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf) with
   | some h => some h
   | none =>
-    match coupledCritABoxSeeds core ix res numWorkers params ctx0 sctx0 with
+    match coupledCritABoxBase core ix res numWorkers params ctx0 sctx0 with
     | some (st1, crit1, ctx1) => solveFromBase sctx0 st1 crit1 ctx1
     | none =>
-      match coupledCritABoxFallback core ix res params ctx0 sctx0 with
-      | some (st1, crit1, ctx1) => solveFromBase sctx0 st1 crit1 ctx1
-      | none =>
-        (coupledTryABoxRefute core ix res abox params sctx0).bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf)
+      (coupledTryABoxRefute core ix res abox params sctx0).bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf)
 
 /-- Encode wider OWL 2 datatypes (e.g. `xsd:decimal`, `xsd:dateTime`, `xsd:float`) into
     SROIQD integer-interval ranges when `p` has non-SROIQD data ranges (in property ranges or
@@ -1319,9 +1353,6 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
     -- certify `SatClosed` directly without building `LocalCertCtx` / `CoupledSearchCtx`!
     let allSatDecided := namedClasses.all (classDecided core res)
     let hasCritABox := hasCriticalABox core res abox
-    -- Freeing a large graph takes seconds: a complete answer does not wait for it.
-    let endsLargeRun := fun (r : Option SatSeedResult) =>
-      decide (res.state.rep.size ≥ 50000) && (r.bind (·.pureHierarchy?)).isSome
     if Observability.emit "coupled.route" (fun _ => [("all_decided_by_saturation", .bool allSatDecided)])
         fun _ => allSatDecided then
       if !hasCritABox &&
@@ -1333,7 +1364,8 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           | some (idx, _, _, _) => subsumers core res sig idx
           | none => #[]
         let answer := some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
-        Observability.leaveAllocated (endsLargeRun answer) (core, res) answer
+        -- Freeing a large graph takes seconds: a complete answer does not wait for it.
+        Observability.leaveAllocated true (core, res) answer
       else
         Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig none)
@@ -1349,13 +1381,11 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
         (fun _ => Observability.timed "coupled.shared_models"
           (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
           (fun r => [("built", .nat (r.2.filterMap id).length)]))
-        (fun sharedRaw =>
-          let answer := Observability.timed "coupled.per_class"
-            (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
-              sig sharedRaw (some ctx) sharedRaw.1)
-            (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
-                       ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)])
-          Observability.leaveAllocated (endsLargeRun answer) (core, res, ctx, sharedRaw) answer)
+        (fun sharedRaw => Observability.timed "coupled.per_class"
+          (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
+            sig sharedRaw (some ctx) sharedRaw.1)
+          (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                     ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)]))
         (fun _ => Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig (some ctx))
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),

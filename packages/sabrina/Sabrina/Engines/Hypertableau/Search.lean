@@ -799,6 +799,18 @@ private def pickChoose (ctx : SearchCtx) (s : HState) (act : Array Nat) :
         return some (u, rhs, fallback?, false, rhs, 0)
   return none
 
+/-- Whether `(∃ρ.f)(u)` needs no neighbour of its own: a delegated one meets it or, if any neighbour does, a more
+    specific existential of `u` will bring one. -/
+private def metByAnother (ctx : SearchCtx) (s : HState) (u ρ f : Nat) (uLL : Array Nat) : Bool :=
+  let cb := ctx.cb
+  let anyDoes := cb.isTop.getD f false
+  uLL.any fun j => match cb.someInfo.getD j none with
+    | some (ρ', f') => (cb.superRoles.getD ρ' #[]).contains ρ && ((anyDoes && !cb.isTop.getD f' false) ||
+        match s.delegated[(u, j)]? with
+        | some (_, _, v, _, _) => (ctx.stSat.labels.getD v {}).contains f
+        | none => false)
+    | none => false
+
 /-- The first unexpanded existential restriction `(∃ρ.f)(u)` or `(≥cnt ρ.f)(u)` of an unblocked node `u`.
     Also re-validates any previously delegated `.satNode` edge on `u` so that later label
     additions or edge additions on `u` transparently trigger normal local expansion if delegation
@@ -822,7 +834,7 @@ private def pickExistential (ctx : SearchCtx) (s : HState) (u : Nat) :
     | some (ρ, f) =>
       let satisfied := (s.outEdges.getD u #[]).any fun (er, w0) =>
         (cb.superRoles.getD er #[]).contains ρ && s.hasLabel (s.find w0) f
-      if !satisfied then
+      if !satisfied && !metByAnother ctx s u ρ f uLL then
         return some (j, 1, ρ, f)
     | none =>
       match cb.minInfo.getD j none with

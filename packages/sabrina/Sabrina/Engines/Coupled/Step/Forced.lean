@@ -86,7 +86,7 @@ def forcedAntecedents (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SatState)
                 | some none => return .done (.clashed, rem)
                 | some (some dk) => p05Adds := p05Adds.push (w, dk)
                 | none => pure ()
-          for (rhs, lvs) in sctx.tboxConjByNegRhs.getD nr #[] do
+          for (rhs, lvs) in sctx.conjAxioms nr s.labelList[u]! do
             if !lab.contains rhs then
               let mut missCnt := 0
               let mut missK := 0

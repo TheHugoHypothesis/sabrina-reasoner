@@ -28,7 +28,14 @@ inductive SatStepRes where
   | clashed
   | incomplete
   | tail (s : SatState) (fuel : Nat)
+  /-- A change made in place failed, and the state is spent: only from a step that was asked to work in place. -/
+  | retry
   deriving Inhabited
+
+/-- Try a change of `s` and keep `s` in case it clashes. The change then copies every array that it writes to. -/
+def SatState.try? (s : SatState) (change : SatState → SatState) : Option SatState :=
+  let s1 := change s
+  if s1.clashed then none else some s1
 
 instance : Coe SatSearchRes SatStepRes where
   coe

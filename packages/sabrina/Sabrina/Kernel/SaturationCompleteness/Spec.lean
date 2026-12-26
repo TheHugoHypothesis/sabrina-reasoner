@@ -271,6 +271,20 @@ def dataSolRefutes (a : Concept) (sol : List DataEdge) : Bool :=
     decide ((sol.filter fun e => e.1 == dp && e.2.1 == 0 && evalDataRange dr e.2.2).length < n + 1)
   | _ => false
 
+/-- What labels must say about a concept `k` that holds: `k` itself or, if `k` is only ever the whole left side of
+axioms, what these conclude. -/
+def Covers (c : CoreTBox p) (lab : Std.HashSet Nat) (k : Nat) : Prop :=
+  k ∈ lab ∨ ((∀ e ∈ c.tbox.toList, PosSubterm c.table e.1 k → e.1 = k) ∧ ∀ e ∈ c.tbox.toList, e.1 = k → e.2 ∈ lab)
+
+theorem Covers.congr {c : CoreTBox p} {lab lab' : Std.HashSet Nat} {k : Nat} (h : Covers c lab k)
+    (hiff : ∀ j, j ∈ lab ↔ j ∈ lab') : Covers c lab' k :=
+  h.imp (hiff k).mp fun h => ⟨h.1, fun e he hek => (hiff e.2).mp (h.2 e he hek)⟩
+
+/-- A proper part of a left side must be a label. -/
+theorem Covers.mem {c : CoreTBox p} {lab : Std.HashSet Nat} {k : Nat} (h : Covers c lab k) {e : Nat × Nat}
+    (he : e ∈ c.tbox.toList) (hsub : PosSubterm c.table e.1 k) (hne : e.1 ≠ k) : k ∈ lab :=
+  h.elim id fun h => absurd (h.1 e he hsub) hne
+
 /-- Local closure specification of a saturated graph `(st, crit)` on its active
     (non-critical, non-clashed) subgraph. -/
 structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop where
@@ -555,7 +569,7 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
      (AffectedRole p (c.role r) ∧
        (st.out.getD v #[] ≠ #[] ∨ st.inn.getD v #[] ≠ #[] ∨ ∃ ρ, ρ ∈ st.loops.getD v {}) ∧
        ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto v r f)) →
-    k ∈ st.labels.getD v {}
+    Covers c (st.labels.getD v {}) k
   tboxSelf : ∀ v, ActiveNode st crit v → ∀ k, k < c.table.nodes.size →
     ∀ r, c.table.nodes.getD k .top = .atom (.self r true) →
     ∀ ρ, c.table.lookupRole r = some ρ → ρ ∈ st.loops.getD v {} → k ∈ st.labels.getD v {}

@@ -128,6 +128,7 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
       let mut disjByArg : Std.HashMap Nat (Array Nat) := {}
       let mut existByRole : Std.HashMap Nat (Array (Nat × Nat)) := {}
       let mut existByRoleFiller : Std.HashMap (Nat × Nat) (Array Nat) := {}
+      let inner := innerParts t posSet
       let mut chainExistTriples : Array (Nat × Nat × Nat) := #[]
       let mut dataAnte : Array Nat := #[]
       for k in posSet do
@@ -136,8 +137,9 @@ def buildLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit 
           | .conj l r => conjByL := mapPush conjByL l (r, k)
           | .disj l r => disjByArg := mapPush (mapPush disjByArg l k) r k
           | .some r f | .min 1 r f =>
-            existByRole := mapPush existByRole r (f, k)
-            existByRoleFiller := mapPush existByRoleFiller (r, f) k
+            for need in existNeeds toldMap inner affSet r k do
+              existByRole := mapPush existByRole r (f, need)
+              existByRoleFiller := mapPush existByRoleFiller (r, f) need
             if affSet.contains r then chainExistTriples := chainExistTriples.push (k, r, f)
           | _ => pure ()
         if k < t.concepts.size && isPosDataConcept (c.concept k) then
@@ -629,14 +631,15 @@ def certLocalCertCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit :
       let dataAnteSet := arrayContainsSet ctx.dataAnte
       let existByRoleSet : Array (Std.HashSet (Nat × Nat)) :=
         Array.ofFn (n := t.roles.size) fun r => arrayContainsSet (ctx.existByRole.getD r.1 #[])
+      let inner := innerParts t ctx.posSet
       let posMapsOk := parAllHashSet ctx.posSet fun k =>
         (if k < t.nodes.size then
           match t.nodes.getD k .top with
           | .conj l r => (ctx.conjByL.getD l #[]).contains (r, k)
           | .disj l r => (ctx.disjByArg.getD l #[]).contains k && (ctx.disjByArg.getD r #[]).contains k
           | .some r f | .min 1 r f =>
-            (existByRoleSet.getD r {}).contains (f, k) &&
-            (ctx.existByRoleFiller.getD (r, f) #[]).contains k &&
+            (existNeeds ctx.toldMap inner ctx.affSet r k).all (fun k => (existByRoleSet.getD r {}).contains (f, k) &&
+            (ctx.existByRoleFiller.getD (r, f) #[]).contains k) &&
             (!ctx.affSet.contains r || chExistSet.contains (k, r, f))
           | _ => true
         else true) &&
