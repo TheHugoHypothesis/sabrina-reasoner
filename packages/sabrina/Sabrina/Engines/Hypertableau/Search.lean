@@ -984,7 +984,7 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
     let u := live[i]!
     for (ρ, w0) in s.outEdges.getD u #[] do
       let ti := mapNode w0
-      if ti != i then
+      if ti != i && !s.isImplied ctx.chains? u (s.find w0) then
         parRolesToChild := parRolesToChild.alter (i, ti) fun o =>
           let cur := o.getD #[]
           some (if cur.contains ρ then cur else cur.push ρ)
@@ -1031,7 +1031,7 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
     let mut byTgt : Std.HashMap Nat (Array Nat) := {}
     for (ρ, w0) in s.outEdges.getD u #[] do
       let ti := mapNode w0
-      if ti != i && !isParentBackEdge i u ρ ti then
+      if ti != i && !s.isImplied ctx.chains? u (s.find w0) && !isParentBackEdge i u ρ ti then
         byTgt := byTgt.alter ti fun o =>
           let cur := o.getD #[]
           some (if cur.contains ρ then cur else cur.push ρ)
@@ -1071,7 +1071,7 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
     let mut emitted : Std.HashSet (Nat × Nat × Nat) := {}
     -- Collect any self-loops from `s.outEdges` directly into `lps`.
     for (ρ, w0) in s.outEdges.getD u #[] do
-      if mapNode w0 == i then
+      if mapNode w0 == i && !s.isImplied ctx.chains? u (s.find w0) then
         lps := lps.insert ρ
     -- First emit witness edges with exact `filler` for every `≥cnt ρ.f` (before `∃ρ.f` so
     -- higher `count` values are never shadowed by a `count := 1` `.some` witness!),

@@ -526,6 +526,15 @@ def mergeNodes (s : HState) (a b : Nat) (dep : DepSet) : HState × Nat × Nat :=
 
 /-! ### 4. Anywhere Blocking -/
 
+/-- Whether an edge between `u` and `w` can only come from role chains: apart from the edges of individuals, the
+others join a node and its parent. With the automaton of the chains, the checker finds such edges itself, so a model
+goes without them. Else no node below a transitive role could stand for another: all its ancestors are neighbours. -/
+def isImplied (s : HState) (chains? : Option ChainAuto) (u w : Nat) : Bool :=
+  let isParent := fun (v child : Nat) => match s.parent.getD child none with
+    | some (p, _) => s.find p == v
+    | none => false
+  chains?.isSome && u != w && !s.isNomNode.getD u false && !s.isNomNode.getD w false && !isParent u w && !isParent w u
+
 /-- Decide whether `u` is blocked, given the blocking of the nodes before it: HermiT-style
     directly-unblocked core/anywhere blocking.
     - Subset condition `L(u) ⊆ L(b)` against an earlier directly-unblocked non-nominal node `b < u`.
@@ -547,11 +556,12 @@ def scanBlocking (s : HState) (cb : ClauseBase) (chains? : Option ChainAuto) (ha
       for (er, w0) in bOuts do
         let rw0 := s.find w0
         let rw := blk.getD rw0 rw0
-        let isBack := (rw < b) || match bPar? with
+        -- An individual comes before `b` but is no predecessor: whoever `b` stands for shares it.
+        let isBack := (rw < b && !s.isNomNode.getD rw false) || match bPar? with
           | some (bp, bRole) =>
             s.find bp == rw && (cb.superRoles.getD (cb.inverseRole.getD bRole bRole) #[]).contains er
           | none => false
-        if !isBack then
+        if !isBack && !s.isImplied chains? b rw0 then
           for supR in cb.superRoles.getD er #[] do
             fwdRoleTargets := fwdRoleTargets.alter supR fun o =>
               let cur := o.getD #[]
@@ -671,11 +681,18 @@ def scanBlocking (s : HState) (cb : ClauseBase) (chains? : Option ChainAuto) (ha
           checkIn up uRole &&
           (s.inEdges.getD u #[]).all fun (er, src0) =>
             let rsrc := s.find src0
-            -- Skip synthetic inverse back-edges from children of `u` (those won't be emitted in `LocalGraph`).
+            -- Skip what `extractLocalGraph` leaves out: the other direction of an edge from `u` to a child or an
+            -- individual, and an edge beside a more specific one from the same node.
             let isChildBack := match s.parent.getD rsrc none with
               | some (cp, _) => s.find cp == u
               | none => false
-            isChildBack || checkIn rsrc er
+            let isIndividualBack := s.isNomNode.getD rsrc false && rsrc != s.find up &&
+              (s.outEdges.getD u #[]).any fun (r, w0) =>
+                s.find w0 == rsrc && (cb.superRoles.getD (cb.inverseRole.getD r r) #[]).contains er
+            isChildBack || isIndividualBack || s.isImplied chains? rsrc u || checkIn rsrc er ||
+              (s.inEdges.getD u #[]).any fun (r, src1) =>
+                r != er && s.find src1 == rsrc && (cb.superRoles.getD r #[]).contains er &&
+                  (!(cb.superRoles.getD er #[]).contains r || r < er)
       if safe then
         found := some b
         break
