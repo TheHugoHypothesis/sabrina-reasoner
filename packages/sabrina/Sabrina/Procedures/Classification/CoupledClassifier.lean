@@ -9,6 +9,7 @@ import Sabrina.Engines.Coupled.Params
 import Sabrina.Engines.Hypertableau
 import Sabrina.Observability.Trace
 import Sabrina.Observability.Memory
+import Sabrina.Observability.Task
 import Sabrina.Calculi.Tableau.SROIQD.Termination.WiderDataReduction
 import Sabrina.Procedures.Classification.CustomDatatypeSandwich
 
@@ -1157,45 +1158,36 @@ def keepsIndividuals (core : CoreTBox p) (res : Result) (g : LocalGraph) : Bool 
       | none => false
     | _ => true
 
-/-- Fast critical-ABox base attempt: parallel critical-nominal shared local model seeds.
-    Skipped when the critical ABox is very large (`critCount > 4096`, e.g. `8480`/`3087` with
-    19k–74k critical nodes) or on extreme label graphs (`> 10M` labels), where unseeded
-    `buildSharedLocalModel` fails to cover the critical nominals and `buildCritABoxModel`
-    handles them directly. Medium critical ABoxes (`6132`/`9899`, ~1.9k critical nodes) still
-    succeed quickly via seed grafting.
+/-- Critical-ABox base from parallel shared local models of all critical nodes, and whether one was given up at
+    `maxWork?`.
 
-    Seeds only differ in how they resolve disjunctions. So the first one goes alone: `none` means
-    that its choices broke an individual, and the other seeds are tried. If it was built in full but
-    is not a base, the reason is not a choice and the others would fail too. -/
-def coupledCritABoxSeeds (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    Seeds only differ in how they resolve disjunctions. So the first one goes alone: if its choices broke an
+    individual, the other seeds are tried. If it was built in full but is not a base, the reason is not a choice
+    and the others would fail too, and if it was given up, they would cost as much. -/
+def coupledCritABoxSeeds (maxWork? : Option Nat) (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
-    Option (State × Array Bool × LocalCertCtx) :=
-  let critCount := res.critical.foldl (fun n b => if b then n + 1 else n) 0
-  let totalLabels := res.state.labelList.foldl (fun n ll => n + ll.size) 0
-  if res.state.labels.size == res.state.rep.size &&
-     res.state.labelList.size == res.state.rep.size &&
-     critCount ≤ 4096 &&
-     totalLabels ≤ 10_000_000 then
-    let graphs := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
-      match mapParallel 1 (fun seed => buildSharedLocalModel core sctx0 seed true)
-          (params.critABoxSeeds.take 1) params.tasksPerWorker with
-      | [none] => mapParallel numWorkers (fun seed => buildSharedLocalModel core sctx0 seed true)
-          (params.critABoxSeeds.drop 1) params.tasksPerWorker
-      | first => first)
-      (fun gs => [("tried", .nat gs.length), ("built", .nat (gs.countP Option.isSome))])
-    graphs.findSome? fun g? => g?.bind fun g =>
-      if keepsIndividuals core res g then coupledCertifyABoxGraft core ix res g (some ctx0) else none
-  else none
-
-/-- Fallback critical-ABox base attempt: tableau critical-ABox model (`buildCritABoxModel`). -/
-def coupledCritABoxFallback (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
-    (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
-    Option (State × Array Bool × LocalCertCtx) :=
+    Option (State × Array Bool × LocalCertCtx) × Bool :=
   if res.state.labels.size == res.state.rep.size &&
      res.state.labelList.size == res.state.rep.size then
-    (buildCritABoxModel core sctx0 params.critABoxBudget).bind fun g =>
-      Observability.timed "coupled.crit_abox.graft" (fun _ => coupledCertifyABoxGraft core ix res g (some ctx0))
-        (fun r => [("ok", .bool r.isSome)])
+    let attempts := Observability.timed "coupled.crit_abox.seeds" (fun _ =>
+      match mapParallel 1 (fun seed => trySharedLocalModel core sctx0 seed true maxWork?)
+          (params.critABoxSeeds.take 1) params.tasksPerWorker with
+      | [.failed] => mapParallel numWorkers (fun seed => trySharedLocalModel core sctx0 seed true maxWork?)
+          (params.critABoxSeeds.drop 1) params.tasksPerWorker
+      | first => first)
+      (fun as => [("tried", .nat as.length), ("built", .nat (as.countP (·.model?.isSome)))])
+    (attempts.findSome? fun a => a.model?.bind fun g =>
+      if keepsIndividuals core res g then coupledCertifyABoxGraft core ix res g (some ctx0) else none,
+     attempts.any fun a => match a with | .outOfWork => true | _ => false)
+  else (none, false)
+
+/-- Critical-ABox base from the model `g` that the tableau found (`buildCritABoxModel`). -/
+def coupledCritABoxGraft (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result) (ctx0 : LocalCertCtx)
+    (g : LocalGraph) : Option (State × Array Bool × LocalCertCtx) :=
+  if res.state.labels.size == res.state.rep.size &&
+     res.state.labelList.size == res.state.rep.size then
+    Observability.timed "coupled.crit_abox.graft" (fun _ => coupledCertifyABoxGraft core ix res g (some ctx0))
+      (fun r => [("ok", .bool r.isSome)])
   else none
 
 /-- The given certificate context, or a new one for the saturation state. -/
@@ -1206,8 +1198,21 @@ def ctxOrBuild (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
   | none => Observability.timed "coupled.crit_abox.build_ctx"
       (fun _ => buildLocalCertCtx core ix res.state res.critical) (fun _ => [])
 
-/-- Try a fast single-individual refutation probe, then parallel critical-ABox seeds,
-    then `buildCritABoxModel`, and finally the full ABox refutation sweep, reusing one `ctx0`/`sctx0`. -/
+/-- A model of the critical ABox. No order of the seeds and the search suits every ontology: the seeds may need far less
+    than one turn of the search (`ore_ont_6132`), or fail after more than all of it (`ore_ont_9654`). So the search runs
+    beside them, and counts if they find nothing for as much work as the saturation left labels. Its model is checked
+    only then: the check starts tasks, which `withTask` forbids. -/
+def coupledCritABoxBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (numWorkers : Nat) (params : CoupledParams) (ctx0 : LocalCertCtx) (sctx0 : CoupledSearchCtx) :
+    Option (State × Array Bool × LocalCertCtx) :=
+  let labels := res.state.labelList.foldl (fun n ll => n + ll.size) 0
+  Observability.withTask (fun _ => buildCritABoxModel core sctx0 params.critABoxBudget) fun search =>
+    let (base?, givenUp) := coupledCritABoxSeeds (some labels) core ix res numWorkers params ctx0 sctx0
+    base?.orElse fun _ => (search.get.bind (coupledCritABoxGraft core ix res ctx0)).orElse fun _ =>
+      if givenUp then (coupledCritABoxSeeds none core ix res numWorkers params ctx0 sctx0).1 else none
+
+/-- Try a fast single-individual refutation probe, then a model of the critical ABox, and finally the full ABox
+    refutation sweep, reusing one `ctx0`/`sctx0`. -/
 def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (abox : ABoxSeeds) (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI)
     (sig : Std.HashSet IRI) (ctx0? : Option LocalCertCtx := none) : Option SatSeedResult :=
@@ -1248,13 +1253,10 @@ def coupledResolveCritABox (core : CoreTBox p) (ix : CoreTBox.Index) (res : Resu
   match probe.bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf) with
   | some h => some h
   | none =>
-    match coupledCritABoxSeeds core ix res numWorkers params ctx0 sctx0 with
+    match coupledCritABoxBase core ix res numWorkers params ctx0 sctx0 with
     | some (st1, crit1, ctx1) => solveFromBase sctx0 st1 crit1 ctx1
     | none =>
-      match coupledCritABoxFallback core ix res params ctx0 sctx0 with
-      | some (st1, crit1, ctx1) => solveFromBase sctx0 st1 crit1 ctx1
-      | none =>
-        (coupledTryABoxRefute core ix res abox params sctx0).bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf)
+      (coupledTryABoxRefute core ix res abox params sctx0).bind (fun (iri, jInd, pf) => mkInconsistent iri jInd pf)
 
 /-- Encode wider OWL 2 datatypes (e.g. `xsd:decimal`, `xsd:dateTime`, `xsd:float`) into
     SROIQD integer-interval ranges when `p` has non-SROIQD data ranges (in property ranges or

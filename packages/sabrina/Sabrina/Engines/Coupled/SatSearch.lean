@@ -4,6 +4,7 @@ import Sabrina.Engines.Coupled.Step.AtMost
 import Sabrina.Engines.Coupled.Step.Exists
 import Sabrina.Engines.Coupled.Step.Antecedent
 import Sabrina.Engines.Coupled.Step.Finish
+import Sabrina.Observability.Task
 
 namespace Sabrina.OWL2.SatGraph.Coupled
 
@@ -124,7 +125,7 @@ gives `.retry` instead of the next alternative. -/
 partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
     (inPlace allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) :
     SatStepRes × Nat := Id.run do
-  if budget == 0 then return (.incomplete, 0)
+  if budget == 0 || Observability.abandoned budget then return (.incomplete, 0)
   let mut rem := budget - 1
   let deferChains := !sctx.critNomRoot.isEmpty
   let mut s := (s0.propagate c sctx (!deferChains)).capChainLogs.advanceDirty
