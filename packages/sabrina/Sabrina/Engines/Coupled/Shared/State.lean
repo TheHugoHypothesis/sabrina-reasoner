@@ -246,6 +246,40 @@ def leansOn (sctx : CoupledSearchCtx) (g : SharedCtx) (s : SharedState) (u ρ f 
 def linkTo (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (u ρ f cnt w : Nat) : SharedState :=
   ((s.pushEdge u ρ f cnt (.localNode w)).drawBack c sctx u ρ w).touchEdges
 
+/-- Draw what local node `w`, which stands for saturation node `v`, implies on its `ρ`-predecessor `u` beyond `v`. -/
+def drawBackExtra (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (u ρ v w : Nat) :
+    SharedState :=
+  if (s.labelList[w]!).size > (sctx.st.labelList.getD v #[]).size then s.drawBack c sctx u ρ w else s
+
+/-- The local node that stands for saturation node `v`, or for an individual that `v` names. -/
+def localOf? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (v : Nat) : Option Nat :=
+  let good := fun (r : Nat) => match s.satToLoc[r]? with
+    | some w => if s.bad.getD w true then none else some w
+    | none => none
+  (good v).orElse fun _ =>
+    if !sctx.ctx.stHasNom.getD v false then none
+    else (sctx.st.labelList.getD v #[]).findSome? fun j => match c.table.nodes.getD j .top with
+      | .atom (.nom _ true) => (sctx.st.nodeOf[j]?).bind good
+      | _ => none
+
+/-- Point the edges of `u` to saturation nodes at the local nodes that `local?` has for these. -/
+@[specialize] def redirectEdges (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) (u : Nat) (local? : Nat → Option Nat) :
+    SharedState := Id.run do
+  let mut s := s0
+  let hit? := fun (e : LocalEdge) => match e.target with
+    | .satNode v => (local? v).map fun w => (v, w)
+    | .localNode _ => none
+  let es := s.out[u]!
+  if !es.any (hit? · |>.isSome) then return s
+  s := { s with out := s.out.set! u (es.map fun e => match hit? e with
+    | some (_, w) => { e with target := .localNode w }
+    | none => e) }.touchEdges
+  for e in es do
+    if let some (v, w) := hit? e then
+      s := { s with inn := s.inn.modify w (·.push (e.role, u)) }
+      s := s.drawBackExtra c sctx u e.role v w
+  return s
+
 /-- The node that `u` went to, or `u` itself. -/
 def whereIs (s : SharedState) (u : Nat) : Nat := Id.run do
   let mut u := u

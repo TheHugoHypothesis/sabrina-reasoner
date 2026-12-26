@@ -14,22 +14,6 @@ open Sabrina.OWL2.Interned
 open Sabrina.OWL2.SatGraph
 open Sabrina.OWL2.SatGraph.Verification
 
-/-- Draw what local node `w`, which stands for saturation node `v`, implies on its `ρ`-predecessor `u` beyond `v`. -/
-def SharedState.drawBackExtra (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (u ρ v w : Nat) :
-    SharedState :=
-  if (s.labelList[w]!).size > (sctx.st.labelList.getD v #[]).size then s.drawBack c sctx u ρ w else s
-
-/-- The local node that stands for saturation node `v`, or for an individual that `v` names. -/
-def SharedState.localOf? (c : CoreTBox p) (sctx : CoupledSearchCtx) (s : SharedState) (v : Nat) : Option Nat :=
-  let good := fun (r : Nat) => match s.satToLoc[r]? with
-    | some w => if s.bad.getD w true then none else some w
-    | none => none
-  (good v).orElse fun _ =>
-    if !sctx.ctx.stHasNom.getD v false then none
-    else (sctx.st.labelList.getD v #[]).findSome? fun j => match c.table.nodes.getD j .top with
-      | .atom (.nom _ true) => (sctx.st.nodeOf[j]?).bind good
-      | _ => none
-
 /-- Append a local copy of saturation node `v`. Its edges go to local copies where there are any. -/
 def SharedState.copySatNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) (v : Nat) :
     SharedState := Id.run do
@@ -71,20 +55,8 @@ def SharedState.copySatNode (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : Sha
 /-- Point all edges to the saturation nodes in `copyOf` at their local copies. -/
 def SharedState.redirectToCopies (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) (copyOf : Std.HashMap Nat Nat) : SharedState := Id.run do
   let mut s := s0
-  let hit? := fun (e : LocalEdge) => match e.target with
-    | .satNode v => (copyOf[v]?).map fun w => (v, w)
-    | .localNode _ => none
   for u in [0:s.rep.size] do
-    if s.bad.getD u true then continue
-    let es := s.out[u]!
-    if es.any (hit? · |>.isSome) then
-      s := { s with out := s.out.set! u (es.map fun e => match hit? e with
-        | some (_, w) => { e with target := .localNode w }
-        | none => e) }.touchEdges
-      for e in es do
-        if let some (v, w) := hit? e then
-          s := { s with inn := s.inn.modify w (·.push (e.role, u)) }
-          s := s.drawBackExtra c sctx u e.role v w
+    if !s.bad.getD u true then s := s.redirectEdges c sctx u (copyOf[·]?)
   return s
 
 /-- Replace the grafts `copies` by local copies, as far as there is room. -/
