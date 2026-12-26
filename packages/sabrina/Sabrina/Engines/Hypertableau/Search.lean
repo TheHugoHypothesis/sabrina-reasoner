@@ -63,6 +63,8 @@ private structure SearchCtx where
   accept : LocalGraph → Bool
   params : HypParams
   hasInverses : Bool
+  /-- The model is to be a base of its own (`runHypBase`), so no individual keeps its node in `stSat`. -/
+  ownBase : Bool := false
   chains? : Option ChainAuto := ctxSat?.bind (ChainAuto.of? cb)
 
 private structure SearchBudget where
@@ -943,7 +945,9 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
     let mut base : Option Nat := none
     -- Register `(r, i)` in `nomOverrides` only when `r` in `stSat` is active, isolated
     -- (no active incoming edges and no `stNomUsers`), and `stSat.labelList[r] ⊆ u.labels`.
-    for j in ls do
+    if ctx.ownBase then
+      repId := (ls.find? (cb.isNom.getD · false)).getD repId
+    else for j in ls do
       if cb.isNom.getD j false then
         match stM.nodeOf[j]? with
         | some r =>
@@ -1186,6 +1190,7 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
 /-- The choices that gave an individual of `s` labels which its node in the base model does not have, among them
     another individual. `none` if there are no such labels. -/
 private def foreignLabels? (ctx : SearchCtx) (s : HState) (g : LocalGraph) : Option DepSet := Id.run do
+  if ctx.ownBase then return none
   let stM := ctx.stSat
   let mut deps : Option DepSet := none
   for u in s.activeNodes do
@@ -1485,5 +1490,33 @@ def runHyp (cb : ClauseBase) (st : State) (premises : Array Nat)
   match res with
   | .closed pf deps => .closed (.steps (sInit.steps.map (·.1)) pf) deps
   | other => other
+
+/-- Like `runHyp`, but with a node for each of the individuals `roots` from the start, and with a model that borrows no
+individual of `st`: it can be a base model itself (`asBase`). The model also has an element for each of `others`; a
+refutation proves nothing unless there are none. -/
+def runHypBase (c : CoreTBox p) (cb : ClauseBase) (st : State) (crit : Array Bool) (ctxSat : LocalCertCtx)
+    (premises : Array Nat) (others : Array (Array Nat)) (roots : Array Nat) (params : HypParams) : HypResult := Id.run do
+  let hasInv := cb.inverseRole.zipIdx.any fun (inv, ρ) => inv != ρ
+  let ctx : SearchCtx := {
+    cb, st, stSat := st, critSat := crit, ctxSat? := some ctxSat, accept := fun _ => true, ownBase := true
+    params := { params with pairwiseBlocking := params.pairwiseBlocking && hasInv }
+    hasInverses := hasInv
+  }
+  let mut s := initState cb premises
+  for labels in others do
+    let (s1, u) := s.addFreshNode 0 0 DepSet.empty (root := true)
+    s := (labels ++ cb.topId?.toArray).foldl (init := s1) fun s k => (s.addLabel u k DepSet.empty).1
+    s := cb.reflexive.foldl (init := s) fun s (rRef, _) => (s.addEdge rRef u u DepSet.empty).1
+  for j in roots do
+    if let .nom a true := c.concept j then
+      let (s1, u) := s.addFreshNode 0 0 DepSet.empty (root := true)
+      s := (s1.addLabel u j DepSet.empty).1.pushStep (.introNom u a j)
+      if let some topId := cb.topId? then
+        s := (s.addLabel u topId DepSet.empty).1.pushStep (.addTop u topId)
+      for (rRef, rIdx) in cb.reflexive do
+        s := (s.addEdge rRef u u DepSet.empty).1.pushStep (.reflexiveEdge u rIdx)
+  match (searchLoop ctx s {}).1 with
+  | .closed pf deps => return .closed (.steps (s.steps.map (·.1)) pf) deps
+  | other => return other
 
 end Sabrina.OWL2.Hypertableau

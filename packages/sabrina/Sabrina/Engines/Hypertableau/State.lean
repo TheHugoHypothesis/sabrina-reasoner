@@ -104,6 +104,8 @@ inductive HStep where
   | existsElim (u j wStart cnt : Nat)
   | allElim (u w j ρ : Nat)
   | nomMerge (u w j : Nat)
+  /-- Its new node is `w`. -/
+  | introNom (w : Nat) (a : Individual) (j : Nat)
   | aboxClass (u idx : Nat)
   | aboxObj (u w idx : Nat)
   | aboxSame (u idx : Nat)
@@ -130,6 +132,7 @@ def wrapOneHStep (step : HStep) (acc : IntRefute) : IntRefute :=
   | .existsElim u j _ _ => .existsElim u j acc
   | .allElim u w j ρ => .allElim u w j ρ acc
   | .nomMerge u w j => .nomMerge u w j acc
+  | .introNom _ a j => .introNom a j acc
   | .aboxClass u idx => .aboxClass u idx acc
   | .aboxObj u w idx => .aboxObj u w idx acc
   | .aboxSame u idx => .aboxSame u idx acc
@@ -166,6 +169,7 @@ def HStep.rename (ν : Nat → Nat) : HStep → HStep
   | .existsElim u j wStart cnt => .existsElim (ν u) j wStart cnt
   | .allElim u w j ρ => .allElim (ν u) (ν w) j ρ
   | .nomMerge u w j => .nomMerge (ν u) (ν w) j
+  | .introNom w a j => .introNom w a j
   | .aboxClass u idx => .aboxClass (ν u) idx
   | .aboxObj u w idx => .aboxObj (ν u) (ν w) idx
   | .aboxSame u idx => .aboxSame (ν u) idx
@@ -199,6 +203,7 @@ partial def HProof.toIntRefute (num : Std.TreeMap Nat Nat) (next : Nat) : HProof
       match step with
       | .existsElim _ _ wStart cnt =>
         ((List.range cnt).foldl (init := num) fun m i => m.insert (wStart + i) (next + i), next + cnt, out)
+      | .introNom w _ _ => (num.insert w next, next + 1, out)
       | _ => (num, next, out)
     ss'.foldr wrapOneHStep (pf.toIntRefute num' next')
   | .disjElim u j l r => .disjElim (ν u) j (l.toIntRefute num next) (r.toIntRefute num next)

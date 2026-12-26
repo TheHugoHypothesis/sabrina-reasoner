@@ -6,7 +6,7 @@ import Sabrina.Procedures.Classification.HierarchyBuild
 import Sabrina.Procedures.Classification.KnownPossible
 import Sabrina.Engines.Coupled.Search
 import Sabrina.Engines.Coupled.Params
-import Sabrina.Engines.Hypertableau
+import Sabrina.Engines.Hypertableau.BaseModel
 import Sabrina.Observability.Trace
 import Sabrina.Observability.Memory
 import Sabrina.Observability.Task
@@ -907,6 +907,97 @@ def fillMissingCert (solve : IRI → Option VerifiedClassOut) (ac : IRI × Optio
   | some out => (ac.1, some out)
   | none => (ac.1, solve ac.1)
 
+/-- Untrusted: settle class `a` with base models of its own, which `whole` finds. The class gets an element outside all
+classes that it is not known to be in. Where there is none, `whole` decides them one by one, and if `a` is in none of
+them but always in some, there is an element for each. The first question, for any model of `a`, goes to `first`. -/
+def ownBaseCert (core : CoreTBox p) (res : Result) (sig : Std.HashSet IRI)
+    (first whole : Array Nat → Array (Array Nat) → Hypertableau.WholeOutcome) (a : IRI) :
+    Option (LocalGraph × CoupledClassCert) := Id.run do
+  let some idxA := core.table.lookup (.lit a true) | return none
+  let (g0, nodes0) ← match first #[idxA] #[] with
+    | .model g nodes => pure (g, nodes)
+    | .refuted pf => match whole #[] #[] with
+      | .model g _ => return some (g, .critUnsat idxA pf)
+      | _ => return none
+    | .unknown => return none
+  let satSubs := subsumers core res sig idxA
+  let mut known : Std.HashSet IRI := satSubs.foldl (·.insert ·) {}
+  let mut (g, nodes) := (g0, nodes0)
+  let mut outside : Array Nat := #[idxA]
+  let mut extra : Array (IRI × Nat × IntRefute) := #[]
+  -- Every round proves a class above `a`, finds an element outside one more class, or is the last.
+  for _ in [0:2 * sig.size + 1] do
+    let mut possible : Array (IRI × Nat) := #[]
+    for j in g.labelList.getD nodes[0]! #[] do
+      if let .lit b true := core.table.nodes.getD j .top then
+        if sig.contains b && !known.contains b && nodes.all fun u => (g.labels.getD u {}).contains j then
+          let some notB := core.table.lookup (.lit b false) | return none
+          possible := possible.push (b, notB)
+    if possible.isEmpty then
+      return some (g, .critSat idxA satSubs (nodes.map (res.state.rep.size + ·)) #[] #[] #[] extra)
+    if nodes.size > 1 then return none
+    let all := outside ++ possible.map (·.2)
+    let together := whole all #[]
+    if let .model g' nodes' := together then
+      outside := all
+      (g, nodes) := (g', nodes')
+      continue
+    let mut proved := false
+    for (b, notB) in possible do
+      match if all.size == 2 then together else whole #[idxA, notB] #[] with
+      | .refuted pf =>
+        extra := extra.push (b, notB, pf)
+        known := known.insert b
+        proved := true
+      | .model .. => pure ()
+      | .unknown => return none
+    if !proved then
+      let .model g' nodes' := whole outside (possible.map fun b => #[idxA, b.2]) | return none
+      (g, nodes) := (g', nodes')
+  return none
+
+/-- Check the certificate of class `a` on the base model `g`, which is certified first. -/
+def verifyOnOwnBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result) (ctxBase : LocalCertCtx)
+    (sig : Std.HashSet IRI) (a : IRI) : Option (LocalGraph × CoupledClassCert) → Option VerifiedClassOut
+  | none => none
+  | some (g, cert) =>
+    match coupledCertifyABoxGraft core ix res g (some ctxBase) with
+    | none => none
+    | some (st2, crit2, ctx2) =>
+      coupledSolveAndVerify core ix res st2 crit2 #[] #[] st2 crit2 ctx2 sig (fun _ => some cert) a
+
+/-- The individuals that a base model of the critical ABox replaced, as concepts. -/
+def replacedIndividuals (core : CoreTBox p) (res : Result) (critBase : Array Bool) : Array Nat :=
+  (Array.range res.state.rep.size).filterMap fun r =>
+    let j := res.state.rep.getD r 0
+    match critBase.getD r false, core.table.nodes.getD j .top with
+    | true, .atom (.nom _ true) => some j
+    | _, _ => none
+
+/-- Settle class `a` with base models of its own (`ownBaseCert`). A model of `a` alone gets no more work than a turn
+before `turn`: the hypertableau needs little for it (`ore_ont_9540`) or does not suit the ontology (`ore_ont_934`).
+If it finds one, the other questions, which are harder, get as much as a turn after it. -/
+def settleOnOwnBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result) (ctxBase : LocalCertCtx)
+    (sctxUnsat : CoupledSearchCtx) (sig : Std.HashSet IRI) (hyp? : Option Hypertableau.HypFallback)
+    (params : CoupledParams) (individuals : Array Nat) (turn : Nat) (a : IRI) : Option VerifiedClassOut :=
+  match hyp? with
+  | some hyp =>
+    if res.state.labelList.size != res.state.rep.size then none
+    else
+      let whole := fun turn prems others => hyp.decideWhole core res.state res.critical sctxUnsat.ctx individuals
+        (params.unsatBudget * 4 ^ turn) prems others (core.table.nodes.size + 1)
+      verifyOnOwnBase core ix res ctxBase sig a (ownBaseCert core res sig (whole (turn - 1)) (whole (turn + 1)) a)
+  | none => none
+
+/-- What `first` found out about a class, or else a base model of its own, or else `rest`. -/
+def withOwnBase (first : Option VerifiedClassOut × WavePayload) (own : Unit → Option VerifiedClassOut)
+    (rest : Unit → Option VerifiedClassOut × WavePayload) : Option VerifiedClassOut × WavePayload :=
+  match first with
+  | (some out, pay) => (some out, pay)
+  | (none, _) => match own () with
+    | some out => (some out, {})
+    | none => rest ()
+
 /-- When an initial grafted ABox base baked an unentailed disjunction choice into a critical
     nominal, build one alternate grafted ABox base seeded with the failed classes' premises,
     certify it once, and re-solve only the failed classes against it. A class gets one base; then
@@ -1041,11 +1132,15 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
     let pmIdxBase := buildPseudoModelIdx core sctxBase
     let solve := fun turns pc x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx
       sctxBase sctxUnsat cache sig turns x hyp? (some ckp) (some pmIdxBase) (some pc)
-    let firstTurns := if ctxOrig?.isSome then allTurns else short.take 3
+    let wave := fun turns pc a => coupledSolveAndVerifyWave core ix res stBase critBase sharedModels #[] stBase critBase
+      ctxBase sig (solve turns pc) true a
+    let individuals := replacedIndividuals core res critBase
+    let own := settleOnOwnBase core ix res ctxBase sctxUnsat sig hyp? params individuals
     let outMap := Observability.timed "coupled.per_class.par" (fun _ =>
         runCKPWaves numWorkers params.tasksPerWorker
-          (fun pc a => coupledSolveAndVerifyWave core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig
-            (solve firstTurns pc) true a)
+          (fun pc a => match ctxOrig? with
+            | some _ => wave allTurns pc a
+            | none => withOwnBase (wave (short.take 2) pc a) (fun _ => own 2 a) fun _ => wave ((short.take 3).drop 2) pc a)
           (absorbWavePayloads core sig) waves {} {})
         (fun m => [("classes", .nat namedClasses.length), ("settled", .nat m.size), ("waves", .nat waves.length)])
     let certsList0 : List (IRI × Option VerifiedClassOut) :=
@@ -1055,8 +1150,8 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
       | none =>
         coupledTakeBaseTurns core ix res critBase ctxBase sctxUnsat numWorkers params sig
           (findAltBasePremises core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat sig)
-          hyp? (fun turns => coupledSolveAndVerify core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig
-            (solve turns {})) certsList0
+          hyp? (fun turns a => (own (turns.headD 0) a).or (coupledSolveAndVerify core ix res stBase critBase
+            sharedModels #[] stBase critBase ctxBase sig (solve turns {}) a)) certsList0
     finishClasses core stBase critBase namedClasses numWorkers certsList (tables, cache, pmIdxBase)
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
