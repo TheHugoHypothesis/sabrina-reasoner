@@ -285,13 +285,35 @@ private theorem addMinWitnesses_realizes {c : CoreTBox p} {i : Interpretation da
         · exact hacc.negsLt x y h0
     · rw [ite_eq_right hst]; exact ⟨hacc, hnn⟩)).1
 
+/-- The entries that a merge moves are entries of the table. -/
+private theorem mem_of_mem_moved {α : Type} [BEq α] [Hashable α] [LawfulBEq α] {m : Std.HashSet α}
+    {moves : α → Bool} {e : α} (h : e ∈ m.fold (init := []) fun acc x => if moves x then x :: acc else acc) : e ∈ m := by
+  rw [Std.HashSet.fold_eq_foldl_toList] at h
+  exact foldl_list_inv (P := fun acc : List α => ∀ x ∈ acc, x ∈ m) (fun _ h => by simp at h)
+    (fun acc hacc x hx y hy => by
+      split at hy
+      · rcases List.mem_cons.mp hy with rfl | hy
+        · exact Std.HashSet.mem_toList.mp hx
+        · exact hacc y hy
+      · exact hacc y hy) e h
+
+/-- What holds for all entries of a table and for the new form of the moved ones holds after the merge. -/
+private theorem forall_mem_moved {α : Type} [BEq α] [Hashable α] [LawfulBEq α] {m : Std.HashSet α} {moved : List α}
+    {f : α → α} {Q : α → Prop} (hm : ∀ e ∈ m, Q e) (hf : ∀ e ∈ moved, Q (f e)) :
+    ∀ e ∈ moved.foldl (init := m) fun acc e => (acc.erase e).insert (f e), Q e :=
+  foldl_list_inv (P := fun acc : Std.HashSet α => ∀ e ∈ acc, Q e) hm fun acc hacc x hx e he => by
+    rcases Std.HashSet.mem_insert.mp he with heq | h0
+    · rw [← beq_iff_eq.mp heq]; exact hf x hx
+    · exact hacc e (Std.HashSet.mem_of_mem_erase h0)
+
 private theorem mergeNodes_realizes {c : CoreTBox p} {i : Interpretation datatypeMap}
     {b : RBranch} {env : Nat → i.Object} (hr : b.Realizes c i env)
     {keep drop : Nat} (heqObj : env keep = env drop) :
     (b.mergeNodes keep drop).Realizes c i env := by
   unfold RBranch.mergeNodes
-  by_cases hkeep : keep < b.nextNode
-  · rw [ite_eq_left hkeep]
+  by_cases hcond : (decide (keep < b.nextNode) && keep != drop) = true
+  · rw [ite_eq_left hcond]
+    have hkeep : keep < b.nextNode := of_decide_eq_true (Bool.and_eq_true_iff.mp hcond).1
     let remap (x : Nat) : Nat := if x == drop then keep else x
     have hremapEnv : ∀ x, env (remap x) = env x := fun x => by
       dsimp only [remap]
@@ -303,101 +325,60 @@ private theorem mergeNodes_realizes {c : CoreTBox p} {i : Interpretation datatyp
       by_cases hd : (x == drop) = true
       · rw [hd, ite_eq_left rfl]; exact hkeep
       · rw [ite_eq_right hd]; exact hx
-    -- 1. Labels fold
-    have hlabOk :
-        let labels' := b.labels.fold (init := ({} : Std.HashMap Nat (Std.HashSet Nat))) fun acc u s =>
-          let u' := remap u
-          acc.alter u' fun old => some (s.fold (init := old.getD {}) fun dst k => dst.insert k)
-        (∀ u s, labels'[u]? = some s → ∀ k ∈ s, holds i (env u) (c.concept k)) ∧
-        (∀ u s, labels'[u]? = some s → u < b.nextNode) := by
-      dsimp only
-      rw [Std.HashMap.fold_eq_foldl_toList]
-      let Pl (m : Std.HashMap Nat (Std.HashSet Nat)) : Prop :=
-        (∀ u s, m[u]? = some s → ∀ k ∈ s, holds i (env u) (c.concept k)) ∧
-        (∀ u s, m[u]? = some s → u < b.nextNode)
-      apply foldl_list_inv (P := Pl) ⟨fun _ _ h => by simp at h, fun _ _ h => by simp at h⟩
-      intro acc ⟨haccL, haccLt⟩ us hus
-      have husGet : b.labels[us.1]? = some us.2 :=
-        Std.HashMap.mem_toList_iff_getElem?_eq_some.mp hus
-      have huLt : us.1 < b.nextNode := hr.labelsLt us.1 us.2 husGet
-      refine ⟨?_, ?_⟩
-      · intro u' s hs k hk
+    have hlab : ∀ u s, (match b.labels[drop]? with
+        | none => b.labels
+        | some s => (b.labels.erase drop).alter keep fun old =>
+            some (s.fold (init := old.getD {}) fun dst k => dst.insert k))[u]? = some s →
+        (∀ k ∈ s, holds i (env u) (c.concept k)) ∧ u < b.nextNode := by
+      intro u s hs
+      cases hd : b.labels[drop]? with
+      | none => rw [hd] at hs; exact ⟨hr.labels u s hs, hr.labelsLt u s hs⟩
+      | some sd =>
+        rw [hd] at hs; dsimp only at hs
+        have herase : ∀ v t, (b.labels.erase drop)[v]? = some t → b.labels[v]? = some t := fun v t ht => by
+          rw [Std.HashMap.getElem?_erase] at ht
+          split at ht
+          · simp at ht
+          · exact ht
         rw [Std.HashMap.getElem?_alter] at hs
-        by_cases heq : remap us.1 == u'
+        by_cases heq : (keep == u) = true
         · have hEq := beq_iff_eq.mp heq; subst hEq
           simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hs
           subst hs
+          refine ⟨fun k hk => ?_, hkeep⟩
           rw [Std.HashSet.fold_eq_foldl_toList, mem_foldl_insert_set] at hk
           rcases hk with h0 | hin
-          · cases hget : acc[remap us.1]? with
+          · cases hget : (b.labels.erase drop)[keep]? with
             | none => rw [hget] at h0; simp at h0
-            | some s0 => rw [hget] at h0; exact haccL _ s0 hget k h0
-          · rw [hremapEnv us.1]
-            exact hr.labels us.1 us.2 husGet k (Std.HashSet.mem_toList.mp hin)
+            | some s0 => rw [hget] at h0; exact hr.labels _ s0 (herase _ _ hget) k h0
+          · rw [heqObj]; exact hr.labels drop sd hd k (Std.HashSet.mem_toList.mp hin)
         · simp only [heq, Bool.false_eq_true, ↓reduceIte] at hs
-          exact haccL u' s hs k hk
-      · intro u' s hs
-        rw [Std.HashMap.getElem?_alter] at hs
-        by_cases heq : remap us.1 == u'
-        · have hEq := beq_iff_eq.mp heq; subst hEq; exact hremapLt us.1 huLt
-        · simp only [heq, Bool.false_eq_true, ↓reduceIte] at hs
-          exact haccLt u' s hs
-    -- 2. Edges fold
-    have hedgeOk :
-        let edges' := b.edges.fold (init := ({} : Std.HashSet (Nat × Nat × Nat))) fun acc e =>
-          acc.insert (e.1, remap e.2.1, remap e.2.2)
-        (∀ ρ u w, (ρ, u, w) ∈ edges' → holdsOriented i (c.role ρ) (env u) (env w)) ∧
-        (∀ ρ u w, (ρ, u, w) ∈ edges' → u < b.nextNode ∧ w < b.nextNode) := by
-      dsimp only
-      rw [Std.HashSet.fold_eq_foldl_toList]
-      let Pe (es : Std.HashSet (Nat × Nat × Nat)) : Prop :=
-        (∀ ρ u w, (ρ, u, w) ∈ es → holdsOriented i (c.role ρ) (env u) (env w)) ∧
-        (∀ ρ u w, (ρ, u, w) ∈ es → u < b.nextNode ∧ w < b.nextNode)
-      apply foldl_list_inv (P := Pe) ⟨fun _ _ _ h => by simp at h, fun _ _ _ h => by simp at h⟩
-      intro acc ⟨haccE, haccLt⟩ e he
-      have heMem : e ∈ b.edges := Std.HashSet.mem_toList.mp he
-      have heRel := hr.edges e.1 e.2.1 e.2.2 heMem
-      have heLt := hr.edgesLt e.1 e.2.1 e.2.2 heMem
-      refine ⟨?_, ?_⟩
-      · intro ρ u w hmem
-        rcases Std.HashSet.mem_insert.mp hmem with heq | h0
-        · have hEq := beq_iff_eq.mp heq; cases hEq
-          rw [hremapEnv, hremapEnv]; exact heRel
-        · exact haccE ρ u w h0
-      · intro ρ u w hmem
-        rcases Std.HashSet.mem_insert.mp hmem with heq | h0
-        · have hEq := beq_iff_eq.mp heq; cases hEq
-          exact ⟨hremapLt _ heLt.1, hremapLt _ heLt.2⟩
-        · exact haccLt ρ u w h0
-    -- 3. Negs fold
-    have hnegOk :
-        let negs' := b.negs.fold (init := ({} : Std.HashSet (Nat × Nat))) fun acc p =>
-          acc.insert (remap p.1, remap p.2)
-        (∀ u w, (u, w) ∈ negs' → env u ≠ env w) ∧
-        (∀ u w, (u, w) ∈ negs' → u < b.nextNode ∧ w < b.nextNode) := by
-      dsimp only
-      rw [Std.HashSet.fold_eq_foldl_toList]
-      let Pn (ns : Std.HashSet (Nat × Nat)) : Prop :=
-        (∀ u w, (u, w) ∈ ns → env u ≠ env w) ∧
-        (∀ u w, (u, w) ∈ ns → u < b.nextNode ∧ w < b.nextNode)
-      apply foldl_list_inv (P := Pn) ⟨fun _ _ h => by simp at h, fun _ _ h => by simp at h⟩
-      intro acc ⟨haccN, haccLt⟩ q hq
-      have hqMem : q ∈ b.negs := Std.HashSet.mem_toList.mp hq
-      have hqNe := hr.negs q.1 q.2 hqMem
-      have hqLt := hr.negsLt q.1 q.2 hqMem
-      refine ⟨?_, ?_⟩
-      · intro u w hmem
-        rcases Std.HashSet.mem_insert.mp hmem with heq | h0
-        · have hEq := beq_iff_eq.mp heq; cases hEq
-          rw [hremapEnv, hremapEnv]; exact hqNe
-        · exact haccN u w h0
-      · intro u w hmem
-        rcases Std.HashSet.mem_insert.mp hmem with heq | h0
-        · have hEq := beq_iff_eq.mp heq; cases hEq
-          exact ⟨hremapLt _ hqLt.1, hremapLt _ hqLt.2⟩
-        · exact haccLt u w h0
-    exact ⟨hlabOk.1, hedgeOk.1, hnegOk.1, hlabOk.2, hedgeOk.2, hnegOk.2⟩
-  · rw [ite_eq_right hkeep]; exact hr
+          exact ⟨hr.labels u s (herase _ _ hs), hr.labelsLt u s (herase _ _ hs)⟩
+    have hedge := forall_mem_moved (m := b.edges)
+      (moved := b.edges.fold (init := []) fun acc e => if e.2.1 == drop || e.2.2 == drop then e :: acc else acc)
+      (f := fun e => (e.1, remap e.2.1, remap e.2.2))
+      (Q := fun e => holdsOriented i (c.role e.1) (env e.2.1) (env e.2.2) ∧ e.2.1 < b.nextNode ∧ e.2.2 < b.nextNode)
+      (fun e he => ⟨hr.edges _ _ _ he, hr.edgesLt _ _ _ he⟩)
+      fun e he => by
+        have hmem := mem_of_mem_moved he
+        have hlt := hr.edgesLt e.1 e.2.1 e.2.2 hmem
+        dsimp only
+        rw [hremapEnv, hremapEnv]
+        exact ⟨hr.edges e.1 e.2.1 e.2.2 hmem, hremapLt _ hlt.1, hremapLt _ hlt.2⟩
+    have hneg := forall_mem_moved (m := b.negs)
+      (moved := b.negs.fold (init := []) fun acc q => if q.1 == drop || q.2 == drop then q :: acc else acc)
+      (f := fun q => (remap q.1, remap q.2))
+      (Q := fun q => env q.1 ≠ env q.2 ∧ q.1 < b.nextNode ∧ q.2 < b.nextNode)
+      (fun q hq => ⟨hr.negs _ _ hq, hr.negsLt _ _ hq⟩)
+      fun q hq => by
+        have hmem := mem_of_mem_moved hq
+        have hlt := hr.negsLt q.1 q.2 hmem
+        dsimp only
+        rw [hremapEnv, hremapEnv]
+        exact ⟨hr.negs q.1 q.2 hmem, hremapLt _ hlt.1, hremapLt _ hlt.2⟩
+    exact ⟨fun u s hs => (hlab u s hs).1, fun ρ u w h => (hedge (ρ, u, w) h).1, fun u w h => (hneg (u, w) h).1,
+      fun u s hs => (hlab u s hs).2, fun ρ u w h => (hedge (ρ, u, w) h).2, fun u w h => (hneg (u, w) h).2⟩
+  · rw [ite_eq_right hcond]; exact hr
 
 private theorem allRangeAux_sound (f : Nat → Bool) (rem i : Nat)
     (h : allRangeAux f rem i = true) :
