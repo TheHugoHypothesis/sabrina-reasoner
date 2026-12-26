@@ -29,7 +29,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
     (hctx : certLocalCertCtx c c.index st crit ctx = true)
     (hg : checkLocalModel c c.index st crit ctx g allowPred = true) :
     SatClosed c (graftState st g) (graftCrit crit g) ∧
-    ∀ u, u < g.rep.size → (allowPred = false ∨ u = 0) →
+    ∀ u, u < g.rep.size → g.mayLean allowPred u = false →
       RootSomeOk c (graftState st g) (graftCrit crit g) (st.rep.size + u) := by
   -- 1. Unpack `certLocalCertCtx`
   have hcl : SatClosed c st crit := certLocalCertCtx_satClosed c hcore hctx
@@ -1189,7 +1189,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       (((ρ ∈ (graftState st g).loops.getD v {} ∧ f ∈ (graftState st g).labels.getD v {}) ∨
         ∃ e ∈ ((graftState st g).out.getD v #[]).toList,
           ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧ f ∈ (graftState st g).labels.getD e.target {}) ∨
-       ((v < n ∨ allowPred = true ∧ v ≠ n) ∧ PredSome c (graftState st g) (graftCrit crit g) v ρ f)) := by
+       ((v < n ∨ ∃ u, v = n + u ∧ g.mayLean allowPred u = true) ∧ PredSome c (graftState st g) (graftCrit crit g) v ρ f)) := by
     intro v hv j hj ρ f hnd
     rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, hvNd⟩ | ⟨hge, hlt⟩
     · rw [hlab_lt v hvlt] at hj
@@ -1218,9 +1218,9 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       have hn := h1.2; rw [hnd] at hn
       rcases Bool.or_eq_true_iff.mp hn with hrest | hpred
       rotate_left
-      · obtain ⟨⟨⟨⟨hap, hu0⟩, hnoNomB⟩, hincNe⟩, hincAll⟩ := by
+      · obtain ⟨⟨⟨hap, hnoNomB⟩, hincNe⟩, hincAll⟩ := by
           simpa only [Bool.and_eq_true] using hpred
-        refine .inr ⟨.inr ⟨hap, by simp only [bne_iff_ne, ne_eq] at hu0; omega⟩, fun hnomU => ?_,
+        refine .inr ⟨.inr ⟨u, rfl, hap⟩, fun hnomU => ?_,
           hlocParent u hu hincNe, ?_⟩
         · have h1 := (hasPosNomList_iff c (hlocSync u hu).1).mpr
             ((hasPosNom_graft_ge c hcl.labelsSize hglabS hu).mp hnomU)
@@ -1281,7 +1281,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
   have hminGen : ∀ v, ActiveNode (graftState st g) (graftCrit crit g) v →
       ∀ j ∈ (graftState st g).labels.getD v {}, ∀ cnt ρ f, c.table.nodes.getD j .top = .min cnt ρ f → cnt ≥ 1 →
       (MinOld c (graftState st g) (graftCrit crit g) v cnt ρ f ∨
-        ((v < n ∨ allowPred = true ∧ v ≠ n) ∧ PredMin c (graftState st g) (graftCrit crit g) v cnt ρ f)) := by
+        ((v < n ∨ ∃ u, v = n + u ∧ g.mayLean allowPred u = true) ∧ PredMin c (graftState st g) (graftCrit crit g) v cnt ρ f)) := by
     intro v hv j hj cnt ρ f hnd hge1
     rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, hvNd⟩ | ⟨hge, hlt⟩
     · rw [hlab_lt v hvlt] at hj
@@ -1346,9 +1346,9 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       rw [ite_eq_right (by simp; omega)] at hn
       rcases Bool.or_eq_true_iff.mp hn with hn | hpredM
       rotate_left
-      · obtain ⟨⟨⟨⟨⟨hap, hu0⟩, hnoNomB⟩, hincNe⟩, hincAll⟩, hedgeB⟩ := by
+      · obtain ⟨⟨⟨⟨hap, hnoNomB⟩, hincNe⟩, hincAll⟩, hedgeB⟩ := by
           simpa only [Bool.and_eq_true] using hpredM
-        refine .inr ⟨.inr ⟨hap, by simp only [bne_iff_ne, ne_eq] at hu0; omega⟩, ⟨fun hnomU => ?_,
+        refine .inr ⟨.inr ⟨u, rfl, hap⟩, ⟨fun hnomU => ?_,
           hlocParent u hu hincNe, ?_⟩, ?_⟩
         · have h1 := (hasPosNomList_iff c (hlocSync u hu).1).mpr
             ((hasPosNom_graft_ge c hcl.labelsSize hglabS hu).mp hnomU)
@@ -2568,7 +2568,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           have htg := hn.1.2
           rw [hmc, bne_self_eq_false, Bool.false_or] at htg
           have hsd : (s, d) ∈ (locTight.getD u' #[]).toList := mem_of_contains_array htg
-          have htp0 := array_all_sound hedges.2 e₀ he₀
+          have htp0 := (Bool.or_eq_true_iff.mp (array_all_sound hedges.2 e₀ he₀)).resolve_left
+            fun hn => hnoNom ((htargetNom_iff u₀ hu₀ e₀ he₀).mp hn)
           rw [hte] at htp0
           have htp := array_all_sound htp0 (s, d) hsd
           rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup), Bool.not_true, Bool.false_or] at htp
@@ -2712,7 +2713,48 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
             have : u' = u := by omega
             subst this; exact htb.2
         have hi := array_all_sound hnc (e.role, u₀) hmemI
-        rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup)] at hi; cases hi
+        rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup), Bool.not_true, Bool.false_or] at hi
+        -- An edge from another individual that `u` points back at.
+        have hpair2 : w = n + u₀ := (Prod.mk.inj hpair).2
+        subst hpair2
+        simp only [pointsBack, Bool.and_eq_true] at hi
+        obtain ⟨⟨⟨hwNom, hback⟩, hown⟩, hfirst⟩ := hi
+        obtain ⟨e', he', hs'⟩ := Array.any_eq_true'.mp hback
+        obtain ⟨hs1, hs2⟩ := Bool.and_eq_true_iff.mp hs'
+        obtain ⟨j0, hj0, hown0⟩ := Array.any_eq_true'.mp hown
+        refine ⟨(hasPosNom_graft_ge c hcl.labelsSize hglabS hu₀).mpr ((hasPosNomList_iff c (hlocSync u₀ hu₀).1).mp hwNom),
+          ?_, ?_, toWitnessEdge n e', ?_, Array.mem_def.mp (Array.contains_iff_mem.mp hs1), .inl ?_⟩
+        · have hj0L := (hlocSync u hu).1 j0 |>.mp (Array.mem_def.mp hj0)
+          split at hown0
+          · rename_i a0 hnd0
+            refine ⟨j0, (hlab_ge u hu).symm ▸ hj0L, a0, hnd0, ?_⟩
+            cases hno : st.nodeOf[j0]? with
+            | none => rw [hno] at hown0; simp at hown0
+            | some r0 =>
+              rw [hno] at hown0
+              have hov : overrideLookup g.nomOverrides r0 = some u := by simpa using hown0
+              simp only [graftState, graftNodeOf_getElem?, hno, Option.map_some, hov]; rfl
+          · simp at hown0
+        · intro jn hjn a r' hndN hnoN
+          rw [hlab_ge u hu] at hjn
+          have hle := array_all_sound hfirst jn ((hlocSync u hu).1 jn |>.mpr hjn)
+          rw [hndN] at hle
+          simp only [graftState, graftNodeOf_getElem?] at hnoN
+          cases hno : st.nodeOf[jn]? with
+          | none => rw [hno] at hnoN; simp at hnoN
+          | some r0 =>
+            rw [hno] at hnoN hle
+            cases hov : overrideLookup g.nomOverrides r0 with
+            | none => simp [hov] at hle
+            | some uOv =>
+              rw [Option.map_some, hov] at hnoN
+              have hrEq : n + uOv = r' := Option.some.inj hnoN
+              have hle' : u ≤ uOv := by simpa [hov] using hle
+              omega
+        · rw [hout_ge u hu, Array.toList_map, List.mem_map]
+          exact ⟨e', Array.mem_def.mp he', rfl⟩
+        · have ht : e'.target = .localNode u₀ := by simpa using hs2
+          simp only [toWitnessEdge, ht, resolveTarget]
     nomNegHasNode := by
       intro v hv j hj a hnd
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
@@ -3168,16 +3210,15 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           obtain ⟨e₀, he₀, rfl⟩ := he
           exact hout e₀ he₀
   }, ?_⟩
-  -- Root condition where predecessor witnessing is disabled (`allowPred = false` or node `0`)
+  -- Root condition at the nodes that never count a predecessor as a witness
   intro u hu hnp
   have hv0 : ActiveNode (graftState st g) (graftCrit crit g) (n + u) :=
     (hact_iff _).mpr (.inr ⟨by omega, by omega⟩)
-  have hnot : ¬ (n + u < n ∨ allowPred = true ∧ n + u ≠ n) := by
-    rintro (hlt | ⟨hap, hne⟩)
+  have hnot : ¬ (n + u < n ∨ ∃ u', n + u = n + u' ∧ g.mayLean allowPred u' = true) := by
+    rintro (hlt | ⟨u', hu', hap⟩)
     · omega
-    rcases hnp with h | h
-    · rw [h] at hap; cases hap
-    · exact hne (by rw [h]; rfl)
+    · obtain rfl : u = u' := by omega
+      rw [hnp] at hap; cases hap
   exact ⟨fun j hj ρ f hnd => (hsomeGen _ hv0 j hj ρ f hnd).resolve_right (fun h => hnot h.1),
     fun j hj cnt ρ f hnd hc => (hminGen _ hv0 j hj cnt ρ f hnd hc).resolve_right (fun h => hnot h.1)⟩
 

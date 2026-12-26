@@ -457,11 +457,11 @@ theorem checkLocInnMem_sound {locInn : Array (Array (Nat × Nat))} {u' : Nat} {x
     rw [hgetM] at h
     exact mem_of_contains_array h
 
-/-- Local node `u` can serve as the root of the unravelling: always when predecessor witnessing is
-    disabled (`allowPred = false`, e.g. shared multi-root models); otherwise the query root `0` (where
-    `checkLocalModel` never uses it) or a node without incoming local edges. -/
+/-- Local node `u` can serve as the root of the unravelling: when `checkLocalModel` never uses predecessor
+    witnessing on it (the query root `0`, or in a multi-root model, `allowPred = false`, every node that is not
+    `leaning`), or when it has no incoming local edges. -/
 def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Bool :=
-  !allowPred || u == 0 || g.out.all fun es => es.all fun e => resolveTarget st.rep.size e.target != st.rep.size + u
+  !g.mayLean allowPred u || g.out.all fun es => es.all fun e => resolveTarget st.rep.size e.target != st.rep.size + u
 
 @[inline] abbrev localTargetLabels (st : State) (g : LocalGraph) (tgt : LocalTarget) :
     Std.HashSet Nat :=
@@ -523,7 +523,7 @@ def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Boo
       (ix.superRoles.getD e.role #[]).contains ρ &&
       (localTargetLabels st g e.target).contains f) edges.toList).length ≥ cnt) ||
     -- Predecessor witnessing (`PredMin`): the parent plus `cnt - 1` copies of one edge
-    (allowPred && u != 0 && !uHasNom && !inc.isEmpty &&
+    (g.mayLean allowPred u && !uHasNom && !inc.isEmpty &&
       checkLocalPredSome ix g u ρ f inc &&
       (decide (cnt ≤ 1) || edges.any fun e =>
         !localTargetHasNom c ctx g e.target && (ix.superRoles.getD e.role #[]).contains ρ &&
@@ -532,6 +532,20 @@ def localRootOk (allowPred : Bool) (st : State) (g : LocalGraph) (u : Nat) : Boo
 @[inline] def parAllHashMapIf {κ ν : Type} [BEq κ] [Hashable κ]
     (usePar : Bool) (m : Std.HashMap κ ν) (f : κ → ν → Bool) : Bool :=
   if usePar then parAllHashMap m f else allHashMap m f
+
+/-- Whether an edge from `w` to the individual `u` gives `u` no further `s`-neighbour: `w` is an individual too, and `u`
+has an `s`-edge to it. Of the nodes that `g` has for the individual, `u` must be the first. -/
+def pointsBack (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (g : LocalGraph) (u s w : Nat) : Bool :=
+  let ownNode? := fun (j : Nat) => match c.table.nodes.getD j .top with
+    | .atom (.nom _ true) => (st.nodeOf[j]?).map (overrideLookup g.nomOverrides)
+    | _ => none
+  hasPosNomList c (g.labelList.getD w #[]) &&
+  (g.out.getD u #[]).any (fun e => (ix.superRoles.getD e.role #[]).contains s && e.target == .localNode w) &&
+  (g.labelList.getD u #[]).any (fun j => ownNode? j == some (some u)) &&
+  (g.labelList.getD u #[]).all (fun j => match ownNode? j with
+    | some (some u') => decide (u ≤ u')
+    | some none => false
+    | none => true)
 
 /-- Executable O(|g|) verifier certifying that `g` grafted onto `(st, crit)` yields a
     `SatClosed` completion graph and therefore a model of `p` realizing `g.labels[0]`. -/
@@ -739,8 +753,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
         -- `groupTargetEq`
         edges.all (fun e₁ => edges.all fun e₂ =>
           e₁.group != e₂.group || e₁.target == e₂.target) &&
-        -- `maxTightParent` on local targets
-        edges.all (fun e => match e.target with
+        -- `maxTightParent` on local targets (`nomCoLe` is the rule for named ones)
+        edges.all (fun e => localTargetHasNom c ctx g e.target || match e.target with
           | .satNode _ => true
           | .localNode u' =>
             (locTight.getD u' #[]).all fun sd =>
@@ -804,7 +818,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             (loops.contains ρ && lab.contains f) ||
             (edges.any fun e => (ix.superRoles.getD e.role #[]).contains ρ && (localTargetLabels st g e.target).contains f) ||
             -- Predecessor witnessing (`PredSome`): every local parent group carries `f` via `ρ'⁻ ⊑ ρ`
-            (allowPred && u != 0 && !uHasNom && !inc.isEmpty && checkLocalPredSome ix g u ρ f inc)
+            (g.mayLean allowPred u && !uHasNom && !inc.isEmpty && checkLocalPredSome ix g u ρ f inc)
           | .min cnt ρ f =>
             checkLocalMinWitness c ix st crit ctx g u uHasNom allowPred lab loops edges inc cnt ρ f
           | .all ρ' g' =>
@@ -838,7 +852,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             (!loops.contains s || localDecidedAt ctx lab d) &&
             edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains s || localDecidedAt ctx (localTargetLabels st g e.target) d) &&
             (localMergeCandidates ix st g u s d != cnt || (locTight.getD u #[]).contains (s, d)) &&
-            (!uHasNom || inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s))
+            (!uHasNom || inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s ||
+              pointsBack c ix st g u s p.2))
           | .atom (.self r true) =>
             match t.lookupRole r with | some ρ => loops.contains ρ | none => true
           | .atom (.self r false) =>

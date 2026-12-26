@@ -272,11 +272,11 @@ def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
       rootOkB c ix stBase critBase v && (stBase.labels.getD v {}).contains idxA
     let refsOk := sharedRefs.all fun ref =>
       match sharedModels[ref.1]? with
-      | some g => decide (ref.2 < g.rep.size) && (g.labels.getD ref.2 {}).contains idxA
+      | some g => decide (ref.2 < g.rep.size) && !g.leaning.contains ref.2 && (g.labels.getD ref.2 {}).contains idxA
       | none => false
     let satRefsOk := satSharedRefs.all fun ref =>
       match satSharedModels[ref.1]? with
-      | some g => decide (ref.2 < g.rep.size) && (g.labels.getD ref.2 {}).contains idxA
+      | some g => decide (ref.2 < g.rep.size) && !g.leaning.contains ref.2 && (g.labels.getD ref.2 {}).contains idxA
       | none => false
     let modsOk := models.all fun g =>
       (g.labels.getD 0 {}).contains idxA &&
@@ -324,11 +324,12 @@ def buildSharedModelIndex (c : CoreTBox p) (sharedModels : Array LocalGraph) :
       -- Primary pass: map each node's representative concept to that node
       for u in [0:g.rep.size] do
         let k := g.rep[u]!
-        if !m.contains k then m := m.insert k #[u]
+        if !m.contains k && !g.leaning.contains u then m := m.insert k #[u]
       -- Secondary pass (for nodes whose rep was overwritten by a nominal override):
       -- map any concept in `g.labelList[u]` not yet indexed
       if !g.nomOverrides.isEmpty then
         for u in [0:g.rep.size] do
+          if g.leaning.contains u then continue
           for k in g.labelList.getD u #[] do
             if !m.contains k then m := m.insert k #[u]
     idxs := idxs.push m

@@ -133,6 +133,7 @@ def harvestCKP (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
                   poss := poss.insert k (curP.filter fun j => lab.contains j)
     else
       for u in [0:g.rep.size] do
+        if g.leaning.contains u then continue
         let k := g.rep[u]!
         if isNamedSig.getD k false && (g.labels.getD u {}).contains k then
           let lab := g.labels.getD u {}
@@ -156,6 +157,7 @@ def harvestCKP (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     if isHubArr[mi]! then continue
     let g := sharedModels[mi]!
     for u in [0:g.rep.size] do
+      if g.leaning.contains u then continue
       let ll := g.labelList.getD u #[]
       let lab := g.labels.getD u {}
       let mut namedU : Array Nat := #[]
@@ -178,6 +180,7 @@ def harvestCKP (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
   for mi in [0:satSharedModels.size] do
     let g := satSharedModels[mi]!
     for u in [0:g.rep.size] do
+      if g.leaning.contains u then continue
       let ll := g.labelList.getD u #[]
       let lab := g.labels.getD u {}
       let mut namedU : Array Nat := #[]

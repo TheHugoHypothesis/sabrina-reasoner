@@ -5,6 +5,7 @@ import Sabrina.Engines.Coupled.Shared.Exists
 import Sabrina.Engines.Coupled.Shared.AtMost
 import Sabrina.Engines.Coupled.Shared.Antecedents
 import Sabrina.Engines.Coupled.Shared.Chains
+import Sabrina.Engines.Coupled.Shared.Individuals
 import Sabrina.Engines.Coupled.Shared.Finish
 
 /-! Shared multi-root models: one completion graph that serves many critical classes at once. -/
@@ -32,6 +33,12 @@ def isolatedRoles (c : CoreTBox p) (sctx : CoupledSearchCtx) : Array Bool :=
   (Array.range c.table.roles.size).map fun ρ =>
     (sctx.ix.superRoles.getD (sctx.ix.inverse.getD ρ ρ) #[]).any sctx.ctx.affSet.contains
 
+/-- Whether critical node `v` is what is left of an individual that has an active node in the base. Nothing refers to it. -/
+def isReplaced (c : CoreTBox p) (sctx : CoupledSearchCtx) (v : Nat) : Bool :=
+  isIndividual c sctx v && match sctx.st.nodeOf[sctx.st.rep.getD v 0]? with
+    | some r => r != v && sctx.satActive.getD r false
+    | none => false
+
 /-- What an attempt at a shared model came to. -/
 inductive SharedAttempt where
   | built (g : LocalGraph)
@@ -57,6 +64,7 @@ def SharedState.runRound (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedC
   if left > 2 then s := witnessExists c sctx g s
   s := enforceShared c sctx g s
   s := settleAntecedents c sctx g s
+  s := replaceIndividuals c sctx g s
   return .ok (propagateChains c sctx g s)
 
 /-- Build one shared multi-root `LocalGraph` covering as many critical non-clashed saturation nodes as
@@ -67,7 +75,7 @@ def trySharedLocalModel (c : CoreTBox p) (sctx : CoupledSearchCtx) (prefSeed : N
   let mut critNodes : Array Nat := #[]
   let mut satToLoc : Std.HashMap Nat Nat := {}
   for v in [0:sctx.st.rep.size] do
-    if sctx.crit.getD v false && !sctx.st.clashed.getD v false then
+    if sctx.crit.getD v false && !sctx.st.clashed.getD v false && !isReplaced c sctx v then
       satToLoc := satToLoc.insert v critNodes.size
       critNodes := critNodes.push v
   let m0 := critNodes.size

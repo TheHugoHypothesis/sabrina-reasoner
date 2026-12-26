@@ -88,8 +88,9 @@ def applySelfLoop (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SharedState) 
         if ra == rLoop then s := s.pend u ga
   return s
 
-/-- Nominal `j` on `u`: share labels and loops with the node of the individual. -/
-def applyNominal (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : SharedState) (u j : Nat) : SharedState := Id.run do
+/-- Nominal `j` on `u`: share labels and loops with the node of the individual. An individual of the base gets one local
+node, where all that the model says about it comes together. -/
+def applyNominal (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : SharedState) (u j : Nat) : SharedState := Id.run do
   let mut s := s0
   s := { s with hasNom := s.hasNom.set! u true }
   match sctx.st.nodeOf[j]? with
@@ -115,6 +116,9 @@ def applyNominal (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 : SharedState) (u
       else
         s := s.fail u
     else
+      if let some h := s.satToLoc[r]? then
+        if h != u && !s.bad.getD h true && !s.bad.getD u true then return s.moveTo c sctx u h
+      s := { s with satToLoc := s.satToLoc.insert r u }
       for k in sctx.st.labelList.getD r #[] do
         s := s.pend u k
       for ρ in sctx.st.loops.getD r {} do
@@ -161,7 +165,7 @@ def applyConcept (c : CoreTBox p) (sctx : CoupledSearchCtx) (g : SharedCtx) (s0 
   | .atom (.self r false) =>
     if let some ρ := t.lookupRole r then
       if (s.loops[u]!).contains ρ then s := s.fail u
-  | .atom (.nom _ true) => s := applyNominal sctx g s u j
+  | .atom (.nom _ true) => s := applyNominal c sctx g s u j
   | _ => pure ()
   return s
 
