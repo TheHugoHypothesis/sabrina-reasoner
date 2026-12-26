@@ -375,7 +375,8 @@ private structure Settled where
 
 /-- Decide `premises` by turns: in every turn each engine gets a share of about the same cost, and four times
 as much in the next. The engine that suits the premises then decides them at a small multiple of what it needs
-alone, whatever the others do, so neither their order nor a limit has to fit every ontology. -/
+alone, whatever the others do, so neither their order nor a limit has to fit every ontology. The model search
+without reuse of nodes, which seldom finds what the one with it does not, is one turn behind. -/
 private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUnsat : CoupledSearchCtx)
     (cache : CoupledSubGraphCache) (hyp? : Option (Nat → Array Nat → Hypertableau.HypOutcome))
     (premises : Array Nat) : List Nat → Settled → PremiseOutcome
@@ -389,7 +390,7 @@ private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUns
         searchSatCoupled c { sctxSat with
             maxLocalNodes := max (sctxSat.maxLocalNodes * 2 ^ turn) (calls / 4)
             labelsPerCall := max 1 (4 * params.unsatBudget / params.satBudget) }
-          premises cache calls 0
+          premises cache calls 0 (noReuse := if turn == 0 then some 0 else some (calls / 4))
       match sat with
       | .sat g => .model g
       | _ =>

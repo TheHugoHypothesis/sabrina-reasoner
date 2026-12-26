@@ -227,18 +227,21 @@ def searchSatCoupledOnce (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : 
     an `.incomplete` outcome escalates geometrically (budget ×4, local-node cap ×2) for up to
     `levels` extra attempts, so hard queries get more room and easy ones stay cheap. The last attempt
     has room for a model as large as its budget allows: a long succession of witnesses needs few steps
-    for each node, and the per-class tableau that follows a failure is far slower on it. -/
+    for each node, and the per-class tableau that follows a failure is far slower on it. After it comes a
+    search without reuse of nodes; `noReuse` is its budget if not that of the last attempt, 0 for none. -/
 def searchSatCoupled (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)
-    (cache : CoupledSubGraphCache := {}) (budget : Nat := 1500) (levels : Nat := 2) : SatSearchRes :=
+    (cache : CoupledSubGraphCache := {}) (budget : Nat := 1500) (levels : Nat := 2)
+    (noReuse : Option Nat := none) : SatSearchRes :=
   match searchSatCoupledOnceMode c sctx premises cache budget, levels with
   | (.incomplete, nextMode), levels' + 1 =>
     let nextCache := if nextMode ≥ 2 then cache else {}
     let cap := if levels' == 0 then max (sctx.maxLocalNodes * 2) (budget * 4) else sctx.maxLocalNodes * 2
     searchSatCoupled c { sctx with maxLocalNodes := cap, reuseMode := nextMode }
-      premises nextCache (budget * 4) levels'
+      premises nextCache (budget * 4) levels' noReuse
   | (.incomplete, nextMode), 0 =>
-    if nextMode > 0 && sctx.critNomRoot.isEmpty && sctx.ctx.auto?.isSome then
-      (searchSatCoupledOnceMode c { sctx with reuseMode := 0 } premises {} budget).1
+    let last := noReuse.getD budget
+    if last > 0 && nextMode > 0 && sctx.critNomRoot.isEmpty && sctx.ctx.auto?.isSome then
+      (searchSatCoupledOnceMode c { sctx with reuseMode := 0 } premises {} last).1
     else .incomplete
   | (res, _), _ => res
 
