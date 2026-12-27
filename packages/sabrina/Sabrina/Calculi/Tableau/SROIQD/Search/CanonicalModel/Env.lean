@@ -22,6 +22,8 @@ structure Env (p : Problem) where
   /-- Axioms with a negation or a universal on the left. -/
   negativeAxioms : List Inclusion
   individuals : Std.HashMap IRI Nat
+  /-- The nodes of the individuals that a class is limited to, by `A ⊑ {a₁, …, aₙ}`. -/
+  listed : Std.HashMap IRI (List Nat)
   /-- Disjuncts that earlier attempts chose in vain. -/
   banned : Std.HashSet (Nat × Concept) := {}
   /-- The most nodes that a model may have. -/
@@ -82,20 +84,32 @@ private def boundedRoles (p : Problem) :
     if !changed then break
   return (supers, inverse)
 
-def Env.build (p : Problem) (st : StaticIndex p) (b : Branch) (numNodes : Nat) : Env p :=
-  let (boundedSupers, inverseBounded) := boundedRoles p
-  { st, boundedSupers, inverseBounded
-    ancestors := buildAncestors p
-    irreflexive := (p.chars.irreflexive ++ p.chars.asymmetric).foldl (·.insert ·) {}
-    negativeAxioms := p.tbox.filter fun q => hasNegOrAll q.sub
-    individuals := b.noms.foldl (fun m (ind, x) => m.insert ind x) {}
-    maxNodes := numNodes + max 512 (numNodes * 4) }
-
 /-- The disjuncts of `c`. -/
 def disjuncts : Concept → List Concept
   | .disj a b => disjuncts a ++ disjuncts b
   | .bottom => []
   | c => [c]
+
+private def listedIndividuals (p : Problem) (individuals : Std.HashMap IRI Nat) :
+    Std.HashMap IRI (List Nat) := Id.run do
+  let mut listed : Std.HashMap IRI (List Nat) := {}
+  for q in p.tbox do
+    if let .lit a true := q.sub then
+      for ⟨d, _⟩ in collectConjLeaves q.sup do
+        let nodes := (disjuncts d).mapM fun
+          | .nom (.named ind) true => individuals[ind]?
+          | _ => none
+        if let some (x :: xs) := nodes then listed := listed.insert a (x :: xs)
+  return listed
+
+def Env.build (p : Problem) (st : StaticIndex p) (b : Branch) (numNodes : Nat) : Env p :=
+  let (boundedSupers, inverseBounded) := boundedRoles p
+  let individuals := b.noms.foldl (fun m (ind, x) => m.insert ind x) {}
+  { st, boundedSupers, inverseBounded, individuals, listed := listedIndividuals p individuals
+    ancestors := buildAncestors p
+    irreflexive := (p.chars.irreflexive ++ p.chars.asymmetric).foldl (·.insert ·) {}
+    negativeAxioms := p.tbox.filter fun q => hasNegOrAll q.sub
+    maxNodes := numNodes + max 512 (numNodes * 4) }
 
 /-- An individual that `c` names as a conjunct. -/
 private def namedIndividual? : Concept → Option IRI
@@ -112,6 +126,13 @@ def Env.individualNode? (env : Env p) (c : Concept) : Option Nat :=
     if alts.all fun d => (namedIndividual? d).isSome then
       alts.findSome? fun d => (namedIndividual? d).bind (env.individuals[·]?)
     else none
+
+/-- The nodes that `c` is limited to by one of its classes, or by a superclass of one. -/
+def Env.limitedTo (env : Env p) (c : Concept) : List Nat :=
+  if env.listed.isEmpty then [] else
+  ((collectConjLeaves c).findSome? fun
+    | ⟨.lit cls true, _⟩ => (env.ancestors.getD cls [cls]).findSome? (env.listed[·]?)
+    | _ => none).getD []
 
 end CanonicalModel
 

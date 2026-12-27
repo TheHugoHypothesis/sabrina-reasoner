@@ -245,6 +245,8 @@ private def witnessSome (s : State) (env : Env p) (x : Nat) (r : OrientedRole) (
     Option State := do
   if (s.nbrs x r).any (s.knows · body) then return s
   if let some w := s.forcedWitness? env x r body then return (s.push w body).link x r w
+  if let some w := (env.limitedTo body).find? (s.isSafe env · body) then
+    return (s.choose w body).link x r w
   if env.inverseBounded.contains r then
     let (w, s) ← s.newNode? env x body
     return s.link x r w
