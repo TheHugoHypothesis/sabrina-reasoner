@@ -4,16 +4,31 @@ import Sabrina.Frontend.IO.FunctionalSyntax
 
 /-! # Independent Specification of W3C OWL 2 Functional-Style Syntax
 
-This module defines `Denotes docId (s : String) (doc : ParsedDocument) : Prop` directly
-from the W3C Recommendation *OWL 2 Web Ontology Language Structural Specification and
-Functional-Style Syntax (Second Edition)*, 11 December 2012
-(<https://www.w3.org/TR/owl2-syntax/>).
+This module defines two independent relations over OWL 2 Functional-Style Syntax texts:
+
+1. **`Denotes docId (s : String) (doc : ParsedDocument) : Prop`** — directly from the W3C
+   Recommendation *OWL 2 Web Ontology Language Structural Specification and
+   Functional-Style Syntax (Second Edition)*, 11 December 2012
+   (<https://www.w3.org/TR/owl2-syntax/>).
+2. **`Reads docId (s : String) (doc : ParsedDocument) : Prop`** (§7) — the same grammar
+   plus **only** four separate, named, documented practical extensions (`E1`–`E4`) needed
+   for real-world `.ofn` corpora:
+   - **E1** (`PrefixDeclsR`): `Prefix(...)` may repeat a standard (`owl:`, `rdf:`,
+     `rdfs:`, `xsd:`) or already declared prefix with the **same** IRI; a different IRI
+     is rejected.
+   - **E2** (`IsE2LocalChar`, `MatchItemR`, `IRIR`): local names may be empty (`pfx:`)
+     or contain any XML character except white space, the delimiters `= ( ) < > @ ^`,
+     the quote `"`, and `#` (blank node labels `_:lid` likewise, still nonempty).
+   - **E3** (`BalancedR`, `AnnotationR`, `AnnotationsR`): the body of `Annotation(...)`
+     may be any balanced sequence of valid terminals (it is discarded).
+   - **E4** (`BodyItemR`, `BodyItemP`, `DocumentR`): `Import(...)` and `Annotation(...)`
+     may also stand between axioms inside `Ontology(...)`.
 
 It imports `Sabrina.Frontend.IO.FunctionalSyntax` **solely** for the target AST data
 types (`ParsedDocument`, `PrefixMap`, `EntityKind`, `EntityDecl`, `AnnotationSubject`,
 `AnnotationValue`, `AnnotationAxiom`); it never calls or copies any parser function.
 
-## What is NOT in the W3C 2012 text (stated separately in §6 below)
+## What is NOT in the W3C 2012 text (stated separately in §2 and §4 below)
 
 1. **`DLSafeRule` (SWRL) syntax**: `DLSafeRule`, `Body`, `Head`, `Variable`, and the
    seven SWRL atom keywords (`ClassAtom`, `DataRangeAtom`, `ObjectPropertyAtom`,
@@ -23,16 +38,22 @@ types (`ParsedDocument`, `PrefixMap`, `EntityKind`, `EntityDecl`, `AnnotationSub
    `ObjectUnionOf`, `DataIntersectionOf`, and `DataUnionOf` (arity ≥ 2 in W3C §13.2) are
    folded right-associatively into SABRINA's binary `ClassExpr` / `DataRange` constructors
    (`[a, b, c]` ↦ `a ⊓ (b ⊓ c)`).
-3. **Annotations**: `ontologyAnnotations` and `axiomAnnotations` are validated against
-   the W3C §10.1 `Annotation` grammar and then discarded, because `ParsedDocument` retains
-   only the four §10.2 `AnnotationAxiom` forms (`AnnotationAssertion`,
-   `SubAnnotationPropertyOf`, `AnnotationPropertyDomain`, `AnnotationPropertyRange`).
-4. **`ParsedDocument` metadata**: `ParsedDocument.prefixes` stores the declared prefixes
+3. **Plain literals without language tag**: W3C §5.7 specifies `"x"` as shorthand for
+   `"x@"^^rdf:PlainLiteral`. As a documented AST convention, both `Denotes` and `Reads`
+   represent `"x"` as `⟨"x", xsd:string⟩` (`xsdStringDatatype`). This is semantically
+   identical under SABRINA's datatype map, proved by
+   `decodeLiteral_plainLiteral_eq_xsdString` in `Proofs/Frontend/IO/FunctionalSyntaxSpec`.
+4. **Annotations**: `ontologyAnnotations` and `axiomAnnotations` are discarded, because
+   `ParsedDocument` retains only the four §10.2 `AnnotationAxiom` forms
+   (`AnnotationAssertion`, `SubAnnotationPropertyOf`, `AnnotationPropertyDomain`,
+   `AnnotationPropertyRange`).
+5. **`ParsedDocument` metadata**: `ParsedDocument.prefixes` stores the declared prefixes
    in reverse declaration order prepended to the four Table 2 standard prefixes (`owl`,
    `rdf`, `rdfs`, `xsd`), and `ParsedDocument.unmappedTriples` is `0`.
-5. **Unary `DataSomeValuesFrom` / `DataAllValuesFrom`**: W3C §13.2 permits n ≥ 1
-   `DataPropertyExpression`s for n-ary data-range extensions, whereas OWL 2 DL only has
-   unary data ranges and `Sabrina.OWL2.ClassExpr` represents unary `dataSome`/`dataAll`.
+6. **Unary `DataSomeValuesFrom` / `DataAllValuesFrom` (AST limit)**: W3C §13.2 permits
+   n ≥ 1 `DataPropertyExpression`s for n-ary data-range extensions, whereas OWL 2 DL only
+   has unary data ranges and `Sabrina.OWL2.ClassExpr` represents unary `dataSome`/`dataAll`
+   only. N-ary `DataSomeValuesFrom`/`DataAllValuesFrom` are therefore omitted.
 
 ## Simplifications of external standards cited by W3C §2.3–§2.4
 
@@ -435,7 +456,23 @@ def foldClassUnion (c1 c2 : ClassExpr) : List ClassExpr → ClassExpr
 def plainLiteralDatatype : IRI :=
   "http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral"
 
-/-! ### 3. Phrase-Structure Grammar: Atomic Terms, Annotations, Expressions (W3C §§3–10, §13) -/
+/-- `xsd:string` IRI (W3C §4.3, §5.7). Used as the AST datatype of untagged plain
+    literals `"x"` (justified by `decodeLiteral_plainLiteral_eq_xsdString`). -/
+def xsdStringDatatype : IRI :=
+  "http://www.w3.org/2001/XMLSchema#string"
+
+/-! ### 3. Phrase-Structure Grammar: Atomic Terms, Annotations, Expressions (W3C §§3–10, §13)
+
+The shared grammar productions below are parameterized by an IRI-parsing relation
+`I : IRIRel` and an annotation-list relation `A : AnnotsRel`, so `Denotes` (strict W3C
+`IRIP` + `AnnotationsP`) and `Reads` (extensions `IRIR` + `AnnotationsR`) share the
+exact same phrase-structure rules without duplicating them. -/
+
+/-- Parameter type for IRI-parsing relations (`IRIP` for `Denotes`, `IRIR` for `Reads`). -/
+abbrev IRIRel := PrefixMap → List Terminal → List Terminal → IRI → Prop
+
+/-- Parameter type for annotation-list relations (`AnnotationsP` vs `AnnotationsR`). -/
+abbrev AnnotsRel := String → PrefixMap → List Terminal → List Terminal → Prop
 
 /-- Generic zero-or-more sequence combinator over terminal streams, stopping only when
     the remaining stream satisfies `Stop` (which is disjoint from what `P` can consume). -/
@@ -464,13 +501,15 @@ inductive IRIP (pm : PrefixMap) : List Terminal → List Terminal → IRI → Pr
     `NamedIndividual := IRI`
     `AnonymousIndividual := nodeID`
     (Anonymous individuals are scoped to `docId` per W3C §5.6.2.) -/
-inductive IndividualP (docId : String) (pm : PrefixMap) :
+inductive IndividualG (I : IRIRel) (docId : String) (pm : PrefixMap) :
     List Terminal → List Terminal → Individual → Prop where
   | named {ts rem iri} :
-      IRIP pm ts rem iri →
-      IndividualP docId pm ts rem (.named iri)
+      I pm ts rem iri →
+      IndividualG I docId pm ts rem (.named iri)
   | anon {lid rem} :
-      IndividualP docId pm (.nodeID lid :: rem) rem (.anonymous docId lid)
+      IndividualG I docId pm (.nodeID lid :: rem) rem (.anonymous docId lid)
+
+abbrev IndividualP := IndividualG IRIP
 
 /-- W3C §5.7 & §13.2:
     `Literal := typedLiteral | stringLiteralNoLanguage | stringLiteralWithLanguage`
@@ -482,54 +521,65 @@ inductive IndividualP (docId : String) (pm : PrefixMap) :
     - "Literals of the form `\"abc@langTag\"^^rdf:PlainLiteral` where `\"langTag\"` is
       not empty SHOULD be abbreviated in functional-style syntax documents to
       `\"abc\"@langTag` whenever possible."
-    - "The observable behavior of OWL 2 implementation MUST be as if these shortcuts
-      were expanded during parsing." -/
-inductive LiteralP (pm : PrefixMap) : List Terminal → List Terminal → Literal → Prop where
+    - **Documented AST convention**: untagged `"abc"` is represented as
+      `⟨"abc", xsd:string⟩` (`xsdStringDatatype`), which denotes the exact same value
+      as `⟨"abc@", rdf:PlainLiteral⟩` under `Datatypes.decodeLiteral`
+      (`decodeLiteral_plainLiteral_eq_xsdString`). -/
+inductive LiteralG (I : IRIRel) (pm : PrefixMap) :
+    List Terminal → List Terminal → Literal → Prop where
   | typedLit {raw rest rem dt} :
-      IRIP pm rest rem dt →
-      LiteralP pm (.quotedStr raw :: .caret2 :: rest) rem ⟨raw, dt⟩
+      I pm rest rem dt →
+      LiteralG I pm (.quotedStr raw :: .caret2 :: rest) rem ⟨raw, dt⟩
   | langLit {raw tag rem} :
-      LiteralP pm (.quotedStr raw :: .langTag tag :: rem) rem
+      LiteralG I pm (.quotedStr raw :: .langTag tag :: rem) rem
         ⟨raw ++ "@" ++ tag, plainLiteralDatatype⟩
   | plainLit {raw rem} :
       rem.head? ≠ some .caret2 →
       (∀ tag, rem.head? ≠ some (.langTag tag)) →
-      LiteralP pm (.quotedStr raw :: rem) rem
-        ⟨raw ++ "@", plainLiteralDatatype⟩
+      LiteralG I pm (.quotedStr raw :: rem) rem
+        ⟨raw, xsdStringDatatype⟩
+
+abbrev LiteralP := LiteralG IRIP
 
 /-- W3C §6.1 & §13.2:
     `ObjectPropertyExpression := ObjectProperty | InverseObjectProperty`
     `InverseObjectProperty := 'ObjectInverseOf' '(' ObjectProperty ')'`
     `ObjectProperty := IRI`. -/
-inductive ObjPropP (pm : PrefixMap) :
+inductive ObjPropG (I : IRIRel) (pm : PrefixMap) :
     List Terminal → List Terminal → ObjectProperty → Prop where
   | named {ts rem r} :
-      IRIP pm ts rem r →
-      ObjPropP pm ts rem (.named r)
+      I pm ts rem r →
+      ObjPropG I pm ts rem (.named r)
   | inverse {rest rem r} :
-      IRIP pm rest (.rparen :: rem) r →
-      ObjPropP pm (.keyword "ObjectInverseOf" :: .lparen :: rest) rem (.inverse r)
+      I pm rest (.rparen :: rem) r →
+      ObjPropG I pm (.keyword "ObjectInverseOf" :: .lparen :: rest) rem (.inverse r)
+
+abbrev ObjPropP := ObjPropG IRIP
 
 /-- W3C §10.2.1 & §13.1: `AnnotationSubject := IRI | AnonymousIndividual`. -/
-inductive AnnotationSubjectP (docId : String) (pm : PrefixMap) :
+inductive AnnotationSubjectG (I : IRIRel) (docId : String) (pm : PrefixMap) :
     List Terminal → List Terminal → AnnotationSubject → Prop where
   | iri {ts rem v} :
-      IRIP pm ts rem v →
-      AnnotationSubjectP docId pm ts rem (.iri v)
+      I pm ts rem v →
+      AnnotationSubjectG I docId pm ts rem (.iri v)
   | anon {lid rem} :
-      AnnotationSubjectP docId pm (.nodeID lid :: rem) rem (.anonymous docId lid)
+      AnnotationSubjectG I docId pm (.nodeID lid :: rem) rem (.anonymous docId lid)
+
+abbrev AnnotationSubjectP := AnnotationSubjectG IRIP
 
 /-- W3C §10.1 & §13.1: `AnnotationValue := AnonymousIndividual | IRI | Literal`. -/
-inductive AnnotationValueP (docId : String) (pm : PrefixMap) :
+inductive AnnotationValueG (I : IRIRel) (docId : String) (pm : PrefixMap) :
     List Terminal → List Terminal → AnnotationValue → Prop where
   | anon {lid rem} :
-      AnnotationValueP docId pm (.nodeID lid :: rem) rem (.anonymous docId lid)
+      AnnotationValueG I docId pm (.nodeID lid :: rem) rem (.anonymous docId lid)
   | iri {ts rem v} :
-      IRIP pm ts rem v →
-      AnnotationValueP docId pm ts rem (.iri v)
+      I pm ts rem v →
+      AnnotationValueG I docId pm ts rem (.iri v)
   | lit {ts rem l} :
-      LiteralP pm ts rem l →
-      AnnotationValueP docId pm ts rem (.literal l)
+      LiteralG I pm ts rem l →
+      AnnotationValueG I docId pm ts rem (.literal l)
+
+abbrev AnnotationValueP := AnnotationValueG IRIP
 
 mutual
   /-- W3C §10.1 & §13.1:
@@ -560,8 +610,10 @@ end
 
 /-- W3C §7.5 & §13.2:
     `constrainingFacet := IRI`, `restrictionValue := Literal`. -/
-def FacetPairP (pm : PrefixMap) (ts rem : List Terminal) (f : Facet) : Prop :=
-  ∃ ts1, IRIP pm ts ts1 f.name ∧ LiteralP pm ts1 rem f.bound
+def FacetPairG (I : IRIRel) (pm : PrefixMap) (ts rem : List Terminal) (f : Facet) : Prop :=
+  ∃ ts1, I pm ts ts1 f.name ∧ LiteralG I pm ts1 rem f.bound
+
+abbrev FacetPairP := FacetPairG IRIP
 
 mutual
   /-- W3C §7 & §13.2: `DataRange`:
@@ -572,46 +624,49 @@ mutual
       - `DataOneOf := 'DataOneOf' '(' Literal { Literal } ')'`
       - `DatatypeRestriction := 'DatatypeRestriction' '(' Datatype constrainingFacet
           restrictionValue { constrainingFacet restrictionValue } ')'`. -/
-  inductive DataRangeP (pm : PrefixMap) :
+  inductive DataRangeG (I : IRIRel) (pm : PrefixMap) :
       List Terminal → List Terminal → DataRange → Prop where
     | datatype {ts rem dt} :
-        IRIP pm ts rem dt →
-        DataRangeP pm ts rem (.datatype dt)
+        I pm ts rem dt →
+        DataRangeG I pm ts rem (.datatype dt)
     | intersection {rest ts1 ts2 rem d1 d2 ds} :
-        DataRangeP pm rest ts1 d1 →
-        DataRangeP pm ts1 ts2 d2 →
-        DataRangesP pm ts2 (.rparen :: rem) ds →
-        DataRangeP pm (.keyword "DataIntersectionOf" :: .lparen :: rest) rem
+        DataRangeG I pm rest ts1 d1 →
+        DataRangeG I pm ts1 ts2 d2 →
+        DataRangesG I pm ts2 (.rparen :: rem) ds →
+        DataRangeG I pm (.keyword "DataIntersectionOf" :: .lparen :: rest) rem
           (foldDataIntersection d1 d2 ds)
     | union {rest ts1 ts2 rem d1 d2 ds} :
-        DataRangeP pm rest ts1 d1 →
-        DataRangeP pm ts1 ts2 d2 →
-        DataRangesP pm ts2 (.rparen :: rem) ds →
-        DataRangeP pm (.keyword "DataUnionOf" :: .lparen :: rest) rem
+        DataRangeG I pm rest ts1 d1 →
+        DataRangeG I pm ts1 ts2 d2 →
+        DataRangesG I pm ts2 (.rparen :: rem) ds →
+        DataRangeG I pm (.keyword "DataUnionOf" :: .lparen :: rest) rem
           (foldDataUnion d1 d2 ds)
     | complement {rest rem d} :
-        DataRangeP pm rest (.rparen :: rem) d →
-        DataRangeP pm (.keyword "DataComplementOf" :: .lparen :: rest) rem (.complement d)
+        DataRangeG I pm rest (.rparen :: rem) d →
+        DataRangeG I pm (.keyword "DataComplementOf" :: .lparen :: rest) rem (.complement d)
     | oneOf {rest ts1 rem l1 ls} :
-        LiteralP pm rest ts1 l1 →
-        ManyP (LiteralP pm) (fun ts => ts.head? = some .rparen) ts1 (.rparen :: rem) ls →
-        DataRangeP pm (.keyword "DataOneOf" :: .lparen :: rest) rem (.oneOf (l1 :: ls))
+        LiteralG I pm rest ts1 l1 →
+        ManyP (LiteralG I pm) (fun ts => ts.head? = some .rparen) ts1 (.rparen :: rem) ls →
+        DataRangeG I pm (.keyword "DataOneOf" :: .lparen :: rest) rem (.oneOf (l1 :: ls))
     | restriction {rest ts1 ts2 rem dt f1 fs} :
-        IRIP pm rest ts1 dt →
-        FacetPairP pm ts1 ts2 f1 →
-        ManyP (FacetPairP pm) (fun ts => ts.head? = some .rparen) ts2 (.rparen :: rem) fs →
-        DataRangeP pm (.keyword "DatatypeRestriction" :: .lparen :: rest) rem
+        I pm rest ts1 dt →
+        FacetPairG I pm ts1 ts2 f1 →
+        ManyP (FacetPairG I pm) (fun ts => ts.head? = some .rparen) ts2 (.rparen :: rem) fs →
+        DataRangeG I pm (.keyword "DatatypeRestriction" :: .lparen :: rest) rem
           (.restriction dt (f1 :: fs))
 
   /-- Zero or more `DataRange`s ending at `')'`. -/
-  inductive DataRangesP (pm : PrefixMap) :
+  inductive DataRangesG (I : IRIRel) (pm : PrefixMap) :
       List Terminal → List Terminal → List DataRange → Prop where
-    | nil {ts} : ts.head? = some .rparen → DataRangesP pm ts ts []
+    | nil {ts} : ts.head? = some .rparen → DataRangesG I pm ts ts []
     | cons {ts ts1 rem d ds} :
-        DataRangeP pm ts ts1 d →
-        DataRangesP pm ts1 rem ds →
-        DataRangesP pm ts rem (d :: ds)
+        DataRangeG I pm ts ts1 d →
+        DataRangesG I pm ts1 rem ds →
+        DataRangesG I pm ts rem (d :: ds)
 end
+
+abbrev DataRangeP := DataRangeG IRIP
+abbrev DataRangesP := DataRangesG IRIP
 
 mutual
   /-- W3C §8 & §13.2: `ClassExpression`:
@@ -627,206 +682,217 @@ mutual
       - `DataHasValue`
       - `DataMinCardinality`, `DataMaxCardinality`, `DataExactCardinality`
         (§8.5: "If `DR` is not present, it is taken to be `rdfs:Literal`.") -/
-  inductive ClassExprP (docId : String) (pm : PrefixMap) :
+  inductive ClassExprG (I : IRIRel) (docId : String) (pm : PrefixMap) :
       List Terminal → List Terminal → ClassExpr → Prop where
     | named {ts rem c} :
-        IRIP pm ts rem c →
-        ClassExprP docId pm ts rem (.named c)
+        I pm ts rem c →
+        ClassExprG I docId pm ts rem (.named c)
     | intersection {rest ts1 ts2 rem c1 c2 cs} :
-        ClassExprP docId pm rest ts1 c1 →
-        ClassExprP docId pm ts1 ts2 c2 →
-        ClassExprsP docId pm ts2 (.rparen :: rem) cs →
-        ClassExprP docId pm (.keyword "ObjectIntersectionOf" :: .lparen :: rest) rem
+        ClassExprG I docId pm rest ts1 c1 →
+        ClassExprG I docId pm ts1 ts2 c2 →
+        ClassExprsG I docId pm ts2 (.rparen :: rem) cs →
+        ClassExprG I docId pm (.keyword "ObjectIntersectionOf" :: .lparen :: rest) rem
           (foldClassIntersection c1 c2 cs)
     | union {rest ts1 ts2 rem c1 c2 cs} :
-        ClassExprP docId pm rest ts1 c1 →
-        ClassExprP docId pm ts1 ts2 c2 →
-        ClassExprsP docId pm ts2 (.rparen :: rem) cs →
-        ClassExprP docId pm (.keyword "ObjectUnionOf" :: .lparen :: rest) rem
+        ClassExprG I docId pm rest ts1 c1 →
+        ClassExprG I docId pm ts1 ts2 c2 →
+        ClassExprsG I docId pm ts2 (.rparen :: rem) cs →
+        ClassExprG I docId pm (.keyword "ObjectUnionOf" :: .lparen :: rest) rem
           (foldClassUnion c1 c2 cs)
     | complement {rest rem c} :
-        ClassExprP docId pm rest (.rparen :: rem) c →
-        ClassExprP docId pm (.keyword "ObjectComplementOf" :: .lparen :: rest) rem
+        ClassExprG I docId pm rest (.rparen :: rem) c →
+        ClassExprG I docId pm (.keyword "ObjectComplementOf" :: .lparen :: rest) rem
           (.complement c)
     | oneOf {rest ts1 rem a1 inds} :
-        IndividualP docId pm rest ts1 a1 →
-        ManyP (IndividualP docId pm) (fun ts => ts.head? = some .rparen)
+        IndividualG I docId pm rest ts1 a1 →
+        ManyP (IndividualG I docId pm) (fun ts => ts.head? = some .rparen)
           ts1 (.rparen :: rem) inds →
-        ClassExprP docId pm (.keyword "ObjectOneOf" :: .lparen :: rest) rem
+        ClassExprG I docId pm (.keyword "ObjectOneOf" :: .lparen :: rest) rem
           (.oneOf (a1 :: inds))
     | objectSome {rest ts1 rem r c} :
-        ObjPropP pm rest ts1 r →
-        ClassExprP docId pm ts1 (.rparen :: rem) c →
-        ClassExprP docId pm (.keyword "ObjectSomeValuesFrom" :: .lparen :: rest) rem
+        ObjPropG I pm rest ts1 r →
+        ClassExprG I docId pm ts1 (.rparen :: rem) c →
+        ClassExprG I docId pm (.keyword "ObjectSomeValuesFrom" :: .lparen :: rest) rem
           (.objectSome r c)
     | objectAll {rest ts1 rem r c} :
-        ObjPropP pm rest ts1 r →
-        ClassExprP docId pm ts1 (.rparen :: rem) c →
-        ClassExprP docId pm (.keyword "ObjectAllValuesFrom" :: .lparen :: rest) rem
+        ObjPropG I pm rest ts1 r →
+        ClassExprG I docId pm ts1 (.rparen :: rem) c →
+        ClassExprG I docId pm (.keyword "ObjectAllValuesFrom" :: .lparen :: rest) rem
           (.objectAll r c)
     | objectValue {rest ts1 rem r a} :
-        ObjPropP pm rest ts1 r →
-        IndividualP docId pm ts1 (.rparen :: rem) a →
-        ClassExprP docId pm (.keyword "ObjectHasValue" :: .lparen :: rest) rem
+        ObjPropG I pm rest ts1 r →
+        IndividualG I docId pm ts1 (.rparen :: rem) a →
+        ClassExprG I docId pm (.keyword "ObjectHasValue" :: .lparen :: rest) rem
           (.objectValue r a)
     | objectSelf {rest rem r} :
-        ObjPropP pm rest (.rparen :: rem) r →
-        ClassExprP docId pm (.keyword "ObjectHasSelf" :: .lparen :: rest) rem
+        ObjPropG I pm rest (.rparen :: rem) r →
+        ClassExprG I docId pm (.keyword "ObjectHasSelf" :: .lparen :: rest) rem
           (.objectSelf r)
     | objectMinUnqual {n rest rem r} :
-        ObjPropP pm rest (.rparen :: rem) r →
-        ClassExprP docId pm (.keyword "ObjectMinCardinality" :: .lparen :: .nat n :: rest) rem
+        ObjPropG I pm rest (.rparen :: rem) r →
+        ClassExprG I docId pm (.keyword "ObjectMinCardinality" :: .lparen :: .nat n :: rest) rem
           (.objectMin n r (.named thing))
     | objectMinQual {n rest ts1 rem r c} :
-        ObjPropP pm rest ts1 r →
-        ClassExprP docId pm ts1 (.rparen :: rem) c →
-        ClassExprP docId pm (.keyword "ObjectMinCardinality" :: .lparen :: .nat n :: rest) rem
+        ObjPropG I pm rest ts1 r →
+        ClassExprG I docId pm ts1 (.rparen :: rem) c →
+        ClassExprG I docId pm (.keyword "ObjectMinCardinality" :: .lparen :: .nat n :: rest) rem
           (.objectMin n r c)
     | objectMaxUnqual {n rest rem r} :
-        ObjPropP pm rest (.rparen :: rem) r →
-        ClassExprP docId pm (.keyword "ObjectMaxCardinality" :: .lparen :: .nat n :: rest) rem
+        ObjPropG I pm rest (.rparen :: rem) r →
+        ClassExprG I docId pm (.keyword "ObjectMaxCardinality" :: .lparen :: .nat n :: rest) rem
           (.objectMax n r (.named thing))
     | objectMaxQual {n rest ts1 rem r c} :
-        ObjPropP pm rest ts1 r →
-        ClassExprP docId pm ts1 (.rparen :: rem) c →
-        ClassExprP docId pm (.keyword "ObjectMaxCardinality" :: .lparen :: .nat n :: rest) rem
+        ObjPropG I pm rest ts1 r →
+        ClassExprG I docId pm ts1 (.rparen :: rem) c →
+        ClassExprG I docId pm (.keyword "ObjectMaxCardinality" :: .lparen :: .nat n :: rest) rem
           (.objectMax n r c)
     | objectExactUnqual {n rest rem r} :
-        ObjPropP pm rest (.rparen :: rem) r →
-        ClassExprP docId pm (.keyword "ObjectExactCardinality" :: .lparen :: .nat n :: rest) rem
+        ObjPropG I pm rest (.rparen :: rem) r →
+        ClassExprG I docId pm (.keyword "ObjectExactCardinality" :: .lparen :: .nat n :: rest) rem
           (.objectExact n r (.named thing))
     | objectExactQual {n rest ts1 rem r c} :
-        ObjPropP pm rest ts1 r →
-        ClassExprP docId pm ts1 (.rparen :: rem) c →
-        ClassExprP docId pm (.keyword "ObjectExactCardinality" :: .lparen :: .nat n :: rest) rem
+        ObjPropG I pm rest ts1 r →
+        ClassExprG I docId pm ts1 (.rparen :: rem) c →
+        ClassExprG I docId pm (.keyword "ObjectExactCardinality" :: .lparen :: .nat n :: rest) rem
           (.objectExact n r c)
     | dataSome {rest ts1 rem dp d} :
-        IRIP pm rest ts1 dp →
-        DataRangeP pm ts1 (.rparen :: rem) d →
-        ClassExprP docId pm (.keyword "DataSomeValuesFrom" :: .lparen :: rest) rem
+        I pm rest ts1 dp →
+        DataRangeG I pm ts1 (.rparen :: rem) d →
+        ClassExprG I docId pm (.keyword "DataSomeValuesFrom" :: .lparen :: rest) rem
           (.dataSome dp d)
     | dataAll {rest ts1 rem dp d} :
-        IRIP pm rest ts1 dp →
-        DataRangeP pm ts1 (.rparen :: rem) d →
-        ClassExprP docId pm (.keyword "DataAllValuesFrom" :: .lparen :: rest) rem
+        I pm rest ts1 dp →
+        DataRangeG I pm ts1 (.rparen :: rem) d →
+        ClassExprG I docId pm (.keyword "DataAllValuesFrom" :: .lparen :: rest) rem
           (.dataAll dp d)
     | dataValue {rest ts1 rem dp l} :
-        IRIP pm rest ts1 dp →
-        LiteralP pm ts1 (.rparen :: rem) l →
-        ClassExprP docId pm (.keyword "DataHasValue" :: .lparen :: rest) rem
+        I pm rest ts1 dp →
+        LiteralG I pm ts1 (.rparen :: rem) l →
+        ClassExprG I docId pm (.keyword "DataHasValue" :: .lparen :: rest) rem
           (.dataValue dp l)
     | dataMinUnqual {n rest rem dp} :
-        IRIP pm rest (.rparen :: rem) dp →
-        ClassExprP docId pm (.keyword "DataMinCardinality" :: .lparen :: .nat n :: rest) rem
+        I pm rest (.rparen :: rem) dp →
+        ClassExprG I docId pm (.keyword "DataMinCardinality" :: .lparen :: .nat n :: rest) rem
           (.dataMin n dp (.datatype literalDatatype))
     | dataMinQual {n rest ts1 rem dp d} :
-        IRIP pm rest ts1 dp →
-        DataRangeP pm ts1 (.rparen :: rem) d →
-        ClassExprP docId pm (.keyword "DataMinCardinality" :: .lparen :: .nat n :: rest) rem
+        I pm rest ts1 dp →
+        DataRangeG I pm ts1 (.rparen :: rem) d →
+        ClassExprG I docId pm (.keyword "DataMinCardinality" :: .lparen :: .nat n :: rest) rem
           (.dataMin n dp d)
     | dataMaxUnqual {n rest rem dp} :
-        IRIP pm rest (.rparen :: rem) dp →
-        ClassExprP docId pm (.keyword "DataMaxCardinality" :: .lparen :: .nat n :: rest) rem
+        I pm rest (.rparen :: rem) dp →
+        ClassExprG I docId pm (.keyword "DataMaxCardinality" :: .lparen :: .nat n :: rest) rem
           (.dataMax n dp (.datatype literalDatatype))
     | dataMaxQual {n rest ts1 rem dp d} :
-        IRIP pm rest ts1 dp →
-        DataRangeP pm ts1 (.rparen :: rem) d →
-        ClassExprP docId pm (.keyword "DataMaxCardinality" :: .lparen :: .nat n :: rest) rem
+        I pm rest ts1 dp →
+        DataRangeG I pm ts1 (.rparen :: rem) d →
+        ClassExprG I docId pm (.keyword "DataMaxCardinality" :: .lparen :: .nat n :: rest) rem
           (.dataMax n dp d)
     | dataExactUnqual {n rest rem dp} :
-        IRIP pm rest (.rparen :: rem) dp →
-        ClassExprP docId pm (.keyword "DataExactCardinality" :: .lparen :: .nat n :: rest) rem
+        I pm rest (.rparen :: rem) dp →
+        ClassExprG I docId pm (.keyword "DataExactCardinality" :: .lparen :: .nat n :: rest) rem
           (.dataExact n dp (.datatype literalDatatype))
     | dataExactQual {n rest ts1 rem dp d} :
-        IRIP pm rest ts1 dp →
-        DataRangeP pm ts1 (.rparen :: rem) d →
-        ClassExprP docId pm (.keyword "DataExactCardinality" :: .lparen :: .nat n :: rest) rem
+        I pm rest ts1 dp →
+        DataRangeG I pm ts1 (.rparen :: rem) d →
+        ClassExprG I docId pm (.keyword "DataExactCardinality" :: .lparen :: .nat n :: rest) rem
           (.dataExact n dp d)
 
   /-- Zero or more `ClassExpression`s ending at `')'`. -/
-  inductive ClassExprsP (docId : String) (pm : PrefixMap) :
+  inductive ClassExprsG (I : IRIRel) (docId : String) (pm : PrefixMap) :
       List Terminal → List Terminal → List ClassExpr → Prop where
-    | nil {ts} : ts.head? = some .rparen → ClassExprsP docId pm ts ts []
+    | nil {ts} : ts.head? = some .rparen → ClassExprsG I docId pm ts ts []
     | cons {ts ts1 rem c cs} :
-        ClassExprP docId pm ts ts1 c →
-        ClassExprsP docId pm ts1 rem cs →
-        ClassExprsP docId pm ts rem (c :: cs)
+        ClassExprG I docId pm ts ts1 c →
+        ClassExprsG I docId pm ts1 rem cs →
+        ClassExprsG I docId pm ts rem (c :: cs)
 end
+
+abbrev ClassExprP := ClassExprG IRIP
+abbrev ClassExprsP := ClassExprsG IRIP
 
 /-! ### 4. Phrase-Structure Grammar: Non-W3C DL-Safe SWRL Extension -/
 
 /-- Non-W3C extension: SWRL individual argument `Variable(IRI) | Individual`. -/
-inductive SWRLIArgP (docId : String) (pm : PrefixMap) :
+inductive SWRLIArgG (I : IRIRel) (docId : String) (pm : PrefixMap) :
     List Terminal → List Terminal → SWRL.IArg → Prop where
   | var {rest rem v} :
-      IRIP pm rest (.rparen :: rem) v →
-      SWRLIArgP docId pm (.keyword "Variable" :: .lparen :: rest) rem (.var v)
+      I pm rest (.rparen :: rem) v →
+      SWRLIArgG I docId pm (.keyword "Variable" :: .lparen :: rest) rem (.var v)
   | ind {ts rem a} :
-      IndividualP docId pm ts rem a →
-      SWRLIArgP docId pm ts rem (.ind a)
+      IndividualG I docId pm ts rem a →
+      SWRLIArgG I docId pm ts rem (.ind a)
+
+abbrev SWRLIArgP := SWRLIArgG IRIP
 
 /-- Non-W3C extension: SWRL data argument `Variable(IRI) | Literal`. -/
-inductive SWRLDArgP (pm : PrefixMap) :
+inductive SWRLDArgG (I : IRIRel) (pm : PrefixMap) :
     List Terminal → List Terminal → SWRL.DArg → Prop where
   | var {rest rem v} :
-      IRIP pm rest (.rparen :: rem) v →
-      SWRLDArgP pm (.keyword "Variable" :: .lparen :: rest) rem (.var v)
+      I pm rest (.rparen :: rem) v →
+      SWRLDArgG I pm (.keyword "Variable" :: .lparen :: rest) rem (.var v)
   | lit {ts rem l} :
-      LiteralP pm ts rem l →
-      SWRLDArgP pm ts rem (.lit l)
+      LiteralG I pm ts rem l →
+      SWRLDArgG I pm ts rem (.lit l)
+
+abbrev SWRLDArgP := SWRLDArgG IRIP
 
 /-- Non-W3C extension: SWRL atom syntax inside `Body(...)` and `Head(...)`. -/
-inductive SWRLAtomP (docId : String) (pm : PrefixMap) :
+inductive SWRLAtomG (I : IRIRel) (docId : String) (pm : PrefixMap) :
     List Terminal → List Terminal → SWRL.SWRLAtom → Prop where
   | classAtom {rest ts1 rem c a} :
-      ClassExprP docId pm rest ts1 c →
-      SWRLIArgP docId pm ts1 (.rparen :: rem) a →
-      SWRLAtomP docId pm (.keyword "ClassAtom" :: .lparen :: rest) rem (.classAtom c a)
+      ClassExprG I docId pm rest ts1 c →
+      SWRLIArgG I docId pm ts1 (.rparen :: rem) a →
+      SWRLAtomG I docId pm (.keyword "ClassAtom" :: .lparen :: rest) rem (.classAtom c a)
   | dataRangeAtom {rest ts1 rem dr a} :
-      DataRangeP pm rest ts1 dr →
-      SWRLDArgP pm ts1 (.rparen :: rem) a →
-      SWRLAtomP docId pm (.keyword "DataRangeAtom" :: .lparen :: rest) rem
+      DataRangeG I pm rest ts1 dr →
+      SWRLDArgG I pm ts1 (.rparen :: rem) a →
+      SWRLAtomG I docId pm (.keyword "DataRangeAtom" :: .lparen :: rest) rem
         (.dataRangeAtom dr a)
   | objectPropertyAtom {rest ts1 ts2 rem r a1 a2} :
-      ObjPropP pm rest ts1 r →
-      SWRLIArgP docId pm ts1 ts2 a1 →
-      SWRLIArgP docId pm ts2 (.rparen :: rem) a2 →
-      SWRLAtomP docId pm (.keyword "ObjectPropertyAtom" :: .lparen :: rest) rem
+      ObjPropG I pm rest ts1 r →
+      SWRLIArgG I docId pm ts1 ts2 a1 →
+      SWRLIArgG I docId pm ts2 (.rparen :: rem) a2 →
+      SWRLAtomG I docId pm (.keyword "ObjectPropertyAtom" :: .lparen :: rest) rem
         (.objectPropertyAtom r a1 a2)
   | dataPropertyAtom {rest ts1 ts2 rem p a1 a2} :
-      IRIP pm rest ts1 p →
-      SWRLIArgP docId pm ts1 ts2 a1 →
-      SWRLDArgP pm ts2 (.rparen :: rem) a2 →
-      SWRLAtomP docId pm (.keyword "DataPropertyAtom" :: .lparen :: rest) rem
+      I pm rest ts1 p →
+      SWRLIArgG I docId pm ts1 ts2 a1 →
+      SWRLDArgG I pm ts2 (.rparen :: rem) a2 →
+      SWRLAtomG I docId pm (.keyword "DataPropertyAtom" :: .lparen :: rest) rem
         (.dataPropertyAtom p a1 a2)
   | sameIndividualAtom {rest ts1 rem a1 a2} :
-      SWRLIArgP docId pm rest ts1 a1 →
-      SWRLIArgP docId pm ts1 (.rparen :: rem) a2 →
-      SWRLAtomP docId pm (.keyword "SameIndividualAtom" :: .lparen :: rest) rem
+      SWRLIArgG I docId pm rest ts1 a1 →
+      SWRLIArgG I docId pm ts1 (.rparen :: rem) a2 →
+      SWRLAtomG I docId pm (.keyword "SameIndividualAtom" :: .lparen :: rest) rem
         (.sameIndividualAtom a1 a2)
   | differentIndividualsAtom {rest ts1 rem a1 a2} :
-      SWRLIArgP docId pm rest ts1 a1 →
-      SWRLIArgP docId pm ts1 (.rparen :: rem) a2 →
-      SWRLAtomP docId pm (.keyword "DifferentIndividualsAtom" :: .lparen :: rest) rem
+      SWRLIArgG I docId pm rest ts1 a1 →
+      SWRLIArgG I docId pm ts1 (.rparen :: rem) a2 →
+      SWRLAtomG I docId pm (.keyword "DifferentIndividualsAtom" :: .lparen :: rest) rem
         (.differentIndividualsAtom a1 a2)
   | builtinAtom {rest ts1 rem b args} :
-      IRIP pm rest ts1 b →
-      ManyP (SWRLDArgP pm) (fun ts => ts.head? = some .rparen) ts1 (.rparen :: rem) args →
-      SWRLAtomP docId pm (.keyword "BuiltInAtom" :: .lparen :: rest) rem
+      I pm rest ts1 b →
+      ManyP (SWRLDArgG I pm) (fun ts => ts.head? = some .rparen) ts1 (.rparen :: rem) args →
+      SWRLAtomG I docId pm (.keyword "BuiltInAtom" :: .lparen :: rest) rem
         (.builtinAtom b args)
+
+abbrev SWRLAtomP := SWRLAtomG IRIP
 
 /-- Non-W3C extension:
     `DLSafeRule '(' axiomAnnotations 'Body' '(' { SWRLAtom } ')'
                     'Head' '(' { SWRLAtom } ')' ')'`. -/
-inductive SWRLRuleP (docId : String) (pm : PrefixMap) :
+inductive SWRLRuleG (I : IRIRel) (A : AnnotsRel) (docId : String) (pm : PrefixMap) :
     List Terminal → List Terminal → SWRL.SWRLRule → Prop where
   | mk {rest ts1 ts2 rem body head} :
-      AnnotationsP docId pm rest (.keyword "Body" :: .lparen :: ts1) →
-      ManyP (SWRLAtomP docId pm) (fun ts => ts.head? = some .rparen)
+      A docId pm rest (.keyword "Body" :: .lparen :: ts1) →
+      ManyP (SWRLAtomG I docId pm) (fun ts => ts.head? = some .rparen)
         ts1 (.rparen :: .keyword "Head" :: .lparen :: ts2) body →
-      ManyP (SWRLAtomP docId pm) (fun ts => ts.head? = some .rparen)
+      ManyP (SWRLAtomG I docId pm) (fun ts => ts.head? = some .rparen)
         ts2 (.rparen :: .rparen :: rem) head →
-      SWRLRuleP docId pm (.keyword "DLSafeRule" :: .lparen :: rest) rem { body, head }
+      SWRLRuleG I A docId pm (.keyword "DLSafeRule" :: .lparen :: rest) rem { body, head }
+
+abbrev SWRLRuleP := SWRLRuleG IRIP AnnotationsP
 
 /-! ### 5. Phrase-Structure Grammar: Axioms and Ontology Documents (W3C §§3.7, 5.8, 9, 10.2, 13) -/
 
@@ -836,26 +902,29 @@ inductive SWRLRuleP (docId : String) (pm : PrefixMap) :
                'ObjectProperty' '(' ObjectProperty ')' | 'DataProperty' '(' DataProperty ')' |
                'AnnotationProperty' '(' AnnotationProperty ')' |
                'NamedIndividual' '(' NamedIndividual ')'`. -/
-inductive EntityP (pm : PrefixMap) : List Terminal → List Terminal → EntityDecl → Prop where
+inductive EntityG (I : IRIRel) (pm : PrefixMap) :
+    List Terminal → List Terminal → EntityDecl → Prop where
   | cls {rest rem iri} :
-      IRIP pm rest (.rparen :: rem) iri →
-      EntityP pm (.keyword "Class" :: .lparen :: rest) rem ⟨.cls, iri⟩
+      I pm rest (.rparen :: rem) iri →
+      EntityG I pm (.keyword "Class" :: .lparen :: rest) rem ⟨.cls, iri⟩
   | datatype {rest rem iri} :
-      IRIP pm rest (.rparen :: rem) iri →
-      EntityP pm (.keyword "Datatype" :: .lparen :: rest) rem ⟨.datatype, iri⟩
+      I pm rest (.rparen :: rem) iri →
+      EntityG I pm (.keyword "Datatype" :: .lparen :: rest) rem ⟨.datatype, iri⟩
   | objectProperty {rest rem iri} :
-      IRIP pm rest (.rparen :: rem) iri →
-      EntityP pm (.keyword "ObjectProperty" :: .lparen :: rest) rem ⟨.objectProperty, iri⟩
+      I pm rest (.rparen :: rem) iri →
+      EntityG I pm (.keyword "ObjectProperty" :: .lparen :: rest) rem ⟨.objectProperty, iri⟩
   | dataProperty {rest rem iri} :
-      IRIP pm rest (.rparen :: rem) iri →
-      EntityP pm (.keyword "DataProperty" :: .lparen :: rest) rem ⟨.dataProperty, iri⟩
+      I pm rest (.rparen :: rem) iri →
+      EntityG I pm (.keyword "DataProperty" :: .lparen :: rest) rem ⟨.dataProperty, iri⟩
   | annotationProperty {rest rem iri} :
-      IRIP pm rest (.rparen :: rem) iri →
-      EntityP pm (.keyword "AnnotationProperty" :: .lparen :: rest) rem
+      I pm rest (.rparen :: rem) iri →
+      EntityG I pm (.keyword "AnnotationProperty" :: .lparen :: rest) rem
         ⟨.annotationProperty, iri⟩
   | namedIndividual {rest rem iri} :
-      IRIP pm rest (.rparen :: rem) iri →
-      EntityP pm (.keyword "NamedIndividual" :: .lparen :: rest) rem ⟨.namedIndividual, iri⟩
+      I pm rest (.rparen :: rem) iri →
+      EntityG I pm (.keyword "NamedIndividual" :: .lparen :: rest) rem ⟨.namedIndividual, iri⟩
+
+abbrev EntityP := EntityG IRIP
 
 /-- A single item in the `axioms` section of `Ontology(...)`. -/
 inductive DocItem where
@@ -866,263 +935,268 @@ inductive DocItem where
   deriving DecidableEq, Repr
 
 /-- W3C §§5.8, 9, 10.2 & §13.2: every `Axiom` form (plus SABRINA's `DLSafeRule`). -/
-inductive AxiomItemP (docId : String) (pm : PrefixMap) :
+inductive AxiomItemG (I : IRIRel) (A : AnnotsRel) (docId : String) (pm : PrefixMap) :
     List Terminal → List Terminal → DocItem → Prop where
   -- §5.8 Declaration
   | declaration {rest ts1 rem d} :
-      AnnotationsP docId pm rest ts1 →
-      EntityP pm ts1 (.rparen :: rem) d →
-      AxiomItemP docId pm (.keyword "Declaration" :: .lparen :: rest) rem (.decl d)
+      A docId pm rest ts1 →
+      EntityG I pm ts1 (.rparen :: rem) d →
+      AxiomItemG I A docId pm (.keyword "Declaration" :: .lparen :: rest) rem (.decl d)
   -- §10.2 AnnotationAxioms
   | annotAssertion {rest ts1 ts2 ts3 rem prop subj val} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 prop →
-      AnnotationSubjectP docId pm ts2 ts3 subj →
-      AnnotationValueP docId pm ts3 (.rparen :: rem) val →
-      AxiomItemP docId pm (.keyword "AnnotationAssertion" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 prop →
+      AnnotationSubjectG I docId pm ts2 ts3 subj →
+      AnnotationValueG I docId pm ts3 (.rparen :: rem) val →
+      AxiomItemG I A docId pm (.keyword "AnnotationAssertion" :: .lparen :: rest) rem
         (.annot (.assertion prop subj val))
   | subAnnotProp {rest ts1 ts2 rem sub sup} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 sub →
-      IRIP pm ts2 (.rparen :: rem) sup →
-      AxiomItemP docId pm (.keyword "SubAnnotationPropertyOf" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 sub →
+      I pm ts2 (.rparen :: rem) sup →
+      AxiomItemG I A docId pm (.keyword "SubAnnotationPropertyOf" :: .lparen :: rest) rem
         (.annot (.subProperty sub sup))
   | annotDomain {rest ts1 ts2 rem prop dom} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 prop →
-      IRIP pm ts2 (.rparen :: rem) dom →
-      AxiomItemP docId pm (.keyword "AnnotationPropertyDomain" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 prop →
+      I pm ts2 (.rparen :: rem) dom →
+      AxiomItemG I A docId pm (.keyword "AnnotationPropertyDomain" :: .lparen :: rest) rem
         (.annot (.domain prop dom))
   | annotRange {rest ts1 ts2 rem prop rng} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 prop →
-      IRIP pm ts2 (.rparen :: rem) rng →
-      AxiomItemP docId pm (.keyword "AnnotationPropertyRange" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 prop →
+      I pm ts2 (.rparen :: rem) rng →
+      AxiomItemG I A docId pm (.keyword "AnnotationPropertyRange" :: .lparen :: rest) rem
         (.annot (.range prop rng))
   -- §9.1 ClassAxioms
   | subClassOf {rest ts1 ts2 rem a b} :
-      AnnotationsP docId pm rest ts1 →
-      ClassExprP docId pm ts1 ts2 a →
-      ClassExprP docId pm ts2 (.rparen :: rem) b →
-      AxiomItemP docId pm (.keyword "SubClassOf" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ClassExprG I docId pm ts1 ts2 a →
+      ClassExprG I docId pm ts2 (.rparen :: rem) b →
+      AxiomItemG I A docId pm (.keyword "SubClassOf" :: .lparen :: rest) rem
         (.logical (.subClassOf a b))
   | equivalentClasses {rest ts1 ts2 ts3 rem c1 c2 cs} :
-      AnnotationsP docId pm rest ts1 →
-      ClassExprP docId pm ts1 ts2 c1 →
-      ClassExprP docId pm ts2 ts3 c2 →
-      ManyP (ClassExprP docId pm) (fun ts => ts.head? = some .rparen)
+      A docId pm rest ts1 →
+      ClassExprG I docId pm ts1 ts2 c1 →
+      ClassExprG I docId pm ts2 ts3 c2 →
+      ManyP (ClassExprG I docId pm) (fun ts => ts.head? = some .rparen)
         ts3 (.rparen :: rem) cs →
-      AxiomItemP docId pm (.keyword "EquivalentClasses" :: .lparen :: rest) rem
+      AxiomItemG I A docId pm (.keyword "EquivalentClasses" :: .lparen :: rest) rem
         (.logical (.equivalentClasses (c1 :: c2 :: cs)))
   | disjointClasses {rest ts1 ts2 ts3 rem c1 c2 cs} :
-      AnnotationsP docId pm rest ts1 →
-      ClassExprP docId pm ts1 ts2 c1 →
-      ClassExprP docId pm ts2 ts3 c2 →
-      ManyP (ClassExprP docId pm) (fun ts => ts.head? = some .rparen)
+      A docId pm rest ts1 →
+      ClassExprG I docId pm ts1 ts2 c1 →
+      ClassExprG I docId pm ts2 ts3 c2 →
+      ManyP (ClassExprG I docId pm) (fun ts => ts.head? = some .rparen)
         ts3 (.rparen :: rem) cs →
-      AxiomItemP docId pm (.keyword "DisjointClasses" :: .lparen :: rest) rem
+      AxiomItemG I A docId pm (.keyword "DisjointClasses" :: .lparen :: rest) rem
         (.logical (.disjointClasses (c1 :: c2 :: cs)))
   | disjointUnion {rest ts1 ts2 ts3 ts4 rem h c1 c2 cs} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 h →
-      ClassExprP docId pm ts2 ts3 c1 →
-      ClassExprP docId pm ts3 ts4 c2 →
-      ManyP (ClassExprP docId pm) (fun ts => ts.head? = some .rparen)
+      A docId pm rest ts1 →
+      I pm ts1 ts2 h →
+      ClassExprG I docId pm ts2 ts3 c1 →
+      ClassExprG I docId pm ts3 ts4 c2 →
+      ManyP (ClassExprG I docId pm) (fun ts => ts.head? = some .rparen)
         ts4 (.rparen :: rem) cs →
-      AxiomItemP docId pm (.keyword "DisjointUnion" :: .lparen :: rest) rem
+      AxiomItemG I A docId pm (.keyword "DisjointUnion" :: .lparen :: rest) rem
         (.logical (.disjointUnion h (c1 :: c2 :: cs)))
   -- §9.2 ObjectPropertyAxioms
   | subObjectProperty {rest ts1 ts2 rem r s} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 ts2 r →
-      ObjPropP pm ts2 (.rparen :: rem) s →
-      AxiomItemP docId pm (.keyword "SubObjectPropertyOf" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 ts2 r →
+      ObjPropG I pm ts2 (.rparen :: rem) s →
+      AxiomItemG I A docId pm (.keyword "SubObjectPropertyOf" :: .lparen :: rest) rem
         (.logical (.subObjectProperty r s))
   | subObjectPropertyChain {rest ts1 ts2 ts3 ts4 rem r1 r2 rs sup} :
-      AnnotationsP docId pm rest (.keyword "ObjectPropertyChain" :: .lparen :: ts1) →
-      ObjPropP pm ts1 ts2 r1 →
-      ObjPropP pm ts2 ts3 r2 →
-      ManyP (ObjPropP pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: ts4) rs →
-      ObjPropP pm ts4 (.rparen :: rem) sup →
-      AxiomItemP docId pm (.keyword "SubObjectPropertyOf" :: .lparen :: rest) rem
+      A docId pm rest (.keyword "ObjectPropertyChain" :: .lparen :: ts1) →
+      ObjPropG I pm ts1 ts2 r1 →
+      ObjPropG I pm ts2 ts3 r2 →
+      ManyP (ObjPropG I pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: ts4) rs →
+      ObjPropG I pm ts4 (.rparen :: rem) sup →
+      AxiomItemG I A docId pm (.keyword "SubObjectPropertyOf" :: .lparen :: rest) rem
         (.logical (.subObjectPropertyChain (r1 :: r2 :: rs) sup))
   | equivalentObjectProperties {rest ts1 ts2 ts3 rem r1 r2 rs} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 ts2 r1 →
-      ObjPropP pm ts2 ts3 r2 →
-      ManyP (ObjPropP pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: rem) rs →
-      AxiomItemP docId pm (.keyword "EquivalentObjectProperties" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 ts2 r1 →
+      ObjPropG I pm ts2 ts3 r2 →
+      ManyP (ObjPropG I pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: rem) rs →
+      AxiomItemG I A docId pm (.keyword "EquivalentObjectProperties" :: .lparen :: rest) rem
         (.logical (.equivalentObjectProperties (r1 :: r2 :: rs)))
   | disjointObjectProperties {rest ts1 ts2 ts3 rem r1 r2 rs} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 ts2 r1 →
-      ObjPropP pm ts2 ts3 r2 →
-      ManyP (ObjPropP pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: rem) rs →
-      AxiomItemP docId pm (.keyword "DisjointObjectProperties" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 ts2 r1 →
+      ObjPropG I pm ts2 ts3 r2 →
+      ManyP (ObjPropG I pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: rem) rs →
+      AxiomItemG I A docId pm (.keyword "DisjointObjectProperties" :: .lparen :: rest) rem
         (.logical (.disjointObjectProperties (r1 :: r2 :: rs)))
   | inverseObjectProperties {rest ts1 ts2 rem r s} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 ts2 r →
-      ObjPropP pm ts2 (.rparen :: rem) s →
-      AxiomItemP docId pm (.keyword "InverseObjectProperties" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 ts2 r →
+      ObjPropG I pm ts2 (.rparen :: rem) s →
+      AxiomItemG I A docId pm (.keyword "InverseObjectProperties" :: .lparen :: rest) rem
         (.logical (.inverseObjectProperties r s))
   | objectPropertyDomain {rest ts1 ts2 rem r c} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 ts2 r →
-      ClassExprP docId pm ts2 (.rparen :: rem) c →
-      AxiomItemP docId pm (.keyword "ObjectPropertyDomain" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 ts2 r →
+      ClassExprG I docId pm ts2 (.rparen :: rem) c →
+      AxiomItemG I A docId pm (.keyword "ObjectPropertyDomain" :: .lparen :: rest) rem
         (.logical (.objectPropertyDomain r c))
   | objectPropertyRange {rest ts1 ts2 rem r c} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 ts2 r →
-      ClassExprP docId pm ts2 (.rparen :: rem) c →
-      AxiomItemP docId pm (.keyword "ObjectPropertyRange" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 ts2 r →
+      ClassExprG I docId pm ts2 (.rparen :: rem) c →
+      AxiomItemG I A docId pm (.keyword "ObjectPropertyRange" :: .lparen :: rest) rem
         (.logical (.objectPropertyRange r c))
   | functionalObjectProperty {rest ts1 rem r} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 (.rparen :: rem) r →
-      AxiomItemP docId pm (.keyword "FunctionalObjectProperty" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 (.rparen :: rem) r →
+      AxiomItemG I A docId pm (.keyword "FunctionalObjectProperty" :: .lparen :: rest) rem
         (.logical (.functionalObjectProperty r))
   | inverseFunctionalObjectProperty {rest ts1 rem r} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 (.rparen :: rem) r →
-      AxiomItemP docId pm (.keyword "InverseFunctionalObjectProperty" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 (.rparen :: rem) r →
+      AxiomItemG I A docId pm
+        (.keyword "InverseFunctionalObjectProperty" :: .lparen :: rest) rem
         (.logical (.inverseFunctionalObjectProperty r))
   | reflexiveObjectProperty {rest ts1 rem r} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 (.rparen :: rem) r →
-      AxiomItemP docId pm (.keyword "ReflexiveObjectProperty" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 (.rparen :: rem) r →
+      AxiomItemG I A docId pm (.keyword "ReflexiveObjectProperty" :: .lparen :: rest) rem
         (.logical (.reflexiveObjectProperty r))
   | irreflexiveObjectProperty {rest ts1 rem r} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 (.rparen :: rem) r →
-      AxiomItemP docId pm (.keyword "IrreflexiveObjectProperty" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 (.rparen :: rem) r →
+      AxiomItemG I A docId pm (.keyword "IrreflexiveObjectProperty" :: .lparen :: rest) rem
         (.logical (.irreflexiveObjectProperty r))
   | symmetricObjectProperty {rest ts1 rem r} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 (.rparen :: rem) r →
-      AxiomItemP docId pm (.keyword "SymmetricObjectProperty" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 (.rparen :: rem) r →
+      AxiomItemG I A docId pm (.keyword "SymmetricObjectProperty" :: .lparen :: rest) rem
         (.logical (.symmetricObjectProperty r))
   | asymmetricObjectProperty {rest ts1 rem r} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 (.rparen :: rem) r →
-      AxiomItemP docId pm (.keyword "AsymmetricObjectProperty" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 (.rparen :: rem) r →
+      AxiomItemG I A docId pm (.keyword "AsymmetricObjectProperty" :: .lparen :: rest) rem
         (.logical (.asymmetricObjectProperty r))
   | transitiveObjectProperty {rest ts1 rem r} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 (.rparen :: rem) r →
-      AxiomItemP docId pm (.keyword "TransitiveObjectProperty" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 (.rparen :: rem) r →
+      AxiomItemG I A docId pm (.keyword "TransitiveObjectProperty" :: .lparen :: rest) rem
         (.logical (.transitiveObjectProperty r))
   -- §9.3 DataPropertyAxioms
   | subDataProperty {rest ts1 ts2 rem r s} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 r →
-      IRIP pm ts2 (.rparen :: rem) s →
-      AxiomItemP docId pm (.keyword "SubDataPropertyOf" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 r →
+      I pm ts2 (.rparen :: rem) s →
+      AxiomItemG I A docId pm (.keyword "SubDataPropertyOf" :: .lparen :: rest) rem
         (.logical (.subDataProperty r s))
   | equivalentDataProperties {rest ts1 ts2 ts3 rem d1 d2 ds} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 d1 →
-      IRIP pm ts2 ts3 d2 →
-      ManyP (IRIP pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: rem) ds →
-      AxiomItemP docId pm (.keyword "EquivalentDataProperties" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 d1 →
+      I pm ts2 ts3 d2 →
+      ManyP (I pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: rem) ds →
+      AxiomItemG I A docId pm (.keyword "EquivalentDataProperties" :: .lparen :: rest) rem
         (.logical (.equivalentDataProperties (d1 :: d2 :: ds)))
   | disjointDataProperties {rest ts1 ts2 ts3 rem d1 d2 ds} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 d1 →
-      IRIP pm ts2 ts3 d2 →
-      ManyP (IRIP pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: rem) ds →
-      AxiomItemP docId pm (.keyword "DisjointDataProperties" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 d1 →
+      I pm ts2 ts3 d2 →
+      ManyP (I pm) (fun ts => ts.head? = some .rparen) ts3 (.rparen :: rem) ds →
+      AxiomItemG I A docId pm (.keyword "DisjointDataProperties" :: .lparen :: rest) rem
         (.logical (.disjointDataProperties (d1 :: d2 :: ds)))
   | dataPropertyDomain {rest ts1 ts2 rem dp c} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 dp →
-      ClassExprP docId pm ts2 (.rparen :: rem) c →
-      AxiomItemP docId pm (.keyword "DataPropertyDomain" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 dp →
+      ClassExprG I docId pm ts2 (.rparen :: rem) c →
+      AxiomItemG I A docId pm (.keyword "DataPropertyDomain" :: .lparen :: rest) rem
         (.logical (.dataPropertyDomain dp c))
   | dataPropertyRange {rest ts1 ts2 rem dp d} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 dp →
-      DataRangeP pm ts2 (.rparen :: rem) d →
-      AxiomItemP docId pm (.keyword "DataPropertyRange" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 dp →
+      DataRangeG I pm ts2 (.rparen :: rem) d →
+      AxiomItemG I A docId pm (.keyword "DataPropertyRange" :: .lparen :: rest) rem
         (.logical (.dataPropertyRange dp d))
   | functionalDataProperty {rest ts1 rem dp} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 (.rparen :: rem) dp →
-      AxiomItemP docId pm (.keyword "FunctionalDataProperty" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 (.rparen :: rem) dp →
+      AxiomItemG I A docId pm (.keyword "FunctionalDataProperty" :: .lparen :: rest) rem
         (.logical (.functionalDataProperty dp))
   -- §9.4 DatatypeDefinition
   | datatypeDefinition {rest ts1 ts2 rem dt d} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 dt →
-      DataRangeP pm ts2 (.rparen :: rem) d →
-      AxiomItemP docId pm (.keyword "DatatypeDefinition" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 dt →
+      DataRangeG I pm ts2 (.rparen :: rem) d →
+      AxiomItemG I A docId pm (.keyword "DatatypeDefinition" :: .lparen :: rest) rem
         (.logical (.datatypeDefinition dt d))
   -- §9.5 HasKey
   | hasKey {rest ts1 ts2 ts3 rem c os ds} :
-      AnnotationsP docId pm rest ts1 →
-      ClassExprP docId pm ts1 (.lparen :: ts2) c →
-      ManyP (ObjPropP pm) (fun ts => ts.head? = some .rparen)
+      A docId pm rest ts1 →
+      ClassExprG I docId pm ts1 (.lparen :: ts2) c →
+      ManyP (ObjPropG I pm) (fun ts => ts.head? = some .rparen)
         ts2 (.rparen :: .lparen :: ts3) os →
-      ManyP (IRIP pm) (fun ts => ts.head? = some .rparen)
+      ManyP (I pm) (fun ts => ts.head? = some .rparen)
         ts3 (.rparen :: .rparen :: rem) ds →
-      AxiomItemP docId pm (.keyword "HasKey" :: .lparen :: rest) rem
+      AxiomItemG I A docId pm (.keyword "HasKey" :: .lparen :: rest) rem
         (.logical (.hasKey c os ds))
   -- §9.6 Assertions
   | sameIndividual {rest ts1 ts2 ts3 rem a1 a2 inds} :
-      AnnotationsP docId pm rest ts1 →
-      IndividualP docId pm ts1 ts2 a1 →
-      IndividualP docId pm ts2 ts3 a2 →
-      ManyP (IndividualP docId pm) (fun ts => ts.head? = some .rparen)
+      A docId pm rest ts1 →
+      IndividualG I docId pm ts1 ts2 a1 →
+      IndividualG I docId pm ts2 ts3 a2 →
+      ManyP (IndividualG I docId pm) (fun ts => ts.head? = some .rparen)
         ts3 (.rparen :: rem) inds →
-      AxiomItemP docId pm (.keyword "SameIndividual" :: .lparen :: rest) rem
+      AxiomItemG I A docId pm (.keyword "SameIndividual" :: .lparen :: rest) rem
         (.logical (.sameIndividuals (a1 :: a2 :: inds)))
   | differentIndividuals {rest ts1 ts2 ts3 rem a1 a2 inds} :
-      AnnotationsP docId pm rest ts1 →
-      IndividualP docId pm ts1 ts2 a1 →
-      IndividualP docId pm ts2 ts3 a2 →
-      ManyP (IndividualP docId pm) (fun ts => ts.head? = some .rparen)
+      A docId pm rest ts1 →
+      IndividualG I docId pm ts1 ts2 a1 →
+      IndividualG I docId pm ts2 ts3 a2 →
+      ManyP (IndividualG I docId pm) (fun ts => ts.head? = some .rparen)
         ts3 (.rparen :: rem) inds →
-      AxiomItemP docId pm (.keyword "DifferentIndividuals" :: .lparen :: rest) rem
+      AxiomItemG I A docId pm (.keyword "DifferentIndividuals" :: .lparen :: rest) rem
         (.logical (.differentIndividuals (a1 :: a2 :: inds)))
   | classAssertion {rest ts1 ts2 rem c a} :
-      AnnotationsP docId pm rest ts1 →
-      ClassExprP docId pm ts1 ts2 c →
-      IndividualP docId pm ts2 (.rparen :: rem) a →
-      AxiomItemP docId pm (.keyword "ClassAssertion" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ClassExprG I docId pm ts1 ts2 c →
+      IndividualG I docId pm ts2 (.rparen :: rem) a →
+      AxiomItemG I A docId pm (.keyword "ClassAssertion" :: .lparen :: rest) rem
         (.logical (.classAssertion c a))
   | objectAssertion {rest ts1 ts2 ts3 rem r a b} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 ts2 r →
-      IndividualP docId pm ts2 ts3 a →
-      IndividualP docId pm ts3 (.rparen :: rem) b →
-      AxiomItemP docId pm (.keyword "ObjectPropertyAssertion" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 ts2 r →
+      IndividualG I docId pm ts2 ts3 a →
+      IndividualG I docId pm ts3 (.rparen :: rem) b →
+      AxiomItemG I A docId pm (.keyword "ObjectPropertyAssertion" :: .lparen :: rest) rem
         (.logical (.objectAssertion r a b))
   | negativeObjectAssertion {rest ts1 ts2 ts3 rem r a b} :
-      AnnotationsP docId pm rest ts1 →
-      ObjPropP pm ts1 ts2 r →
-      IndividualP docId pm ts2 ts3 a →
-      IndividualP docId pm ts3 (.rparen :: rem) b →
-      AxiomItemP docId pm (.keyword "NegativeObjectPropertyAssertion" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      ObjPropG I pm ts1 ts2 r →
+      IndividualG I docId pm ts2 ts3 a →
+      IndividualG I docId pm ts3 (.rparen :: rem) b →
+      AxiomItemG I A docId pm
+        (.keyword "NegativeObjectPropertyAssertion" :: .lparen :: rest) rem
         (.logical (.negativeObjectAssertion r a b))
   | dataAssertion {rest ts1 ts2 ts3 rem dp a l} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 dp →
-      IndividualP docId pm ts2 ts3 a →
-      LiteralP pm ts3 (.rparen :: rem) l →
-      AxiomItemP docId pm (.keyword "DataPropertyAssertion" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 dp →
+      IndividualG I docId pm ts2 ts3 a →
+      LiteralG I pm ts3 (.rparen :: rem) l →
+      AxiomItemG I A docId pm (.keyword "DataPropertyAssertion" :: .lparen :: rest) rem
         (.logical (.dataAssertion dp a l))
   | negativeDataAssertion {rest ts1 ts2 ts3 rem dp a l} :
-      AnnotationsP docId pm rest ts1 →
-      IRIP pm ts1 ts2 dp →
-      IndividualP docId pm ts2 ts3 a →
-      LiteralP pm ts3 (.rparen :: rem) l →
-      AxiomItemP docId pm (.keyword "NegativeDataPropertyAssertion" :: .lparen :: rest) rem
+      A docId pm rest ts1 →
+      I pm ts1 ts2 dp →
+      IndividualG I docId pm ts2 ts3 a →
+      LiteralG I pm ts3 (.rparen :: rem) l →
+      AxiomItemG I A docId pm
+        (.keyword "NegativeDataPropertyAssertion" :: .lparen :: rest) rem
         (.logical (.negativeDataAssertion dp a l))
   -- Non-W3C extension: DL-Safe SWRL rule
   | dlSafeRule {ts rem r} :
-      SWRLRuleP docId pm ts rem r →
-      AxiomItemP docId pm ts rem (.rule r)
+      SWRLRuleG I A docId pm ts rem r →
+      AxiomItemG I A docId pm ts rem (.rule r)
+
+abbrev AxiomItemP := AxiomItemG IRIP AnnotationsP
 
 /-- W3C §3.7 & §13.1:
     `prefixDeclaration := 'Prefix' '(' prefixName '=' fullIRI ')'`.
@@ -1143,32 +1217,38 @@ inductive PrefixDeclsP :
           .rparen :: rest)
         rem pmFinal
 
-/-- Predicate for a terminal that cannot begin an `IRI` (used to stop optional
-    `ontologyIRI` / `versionIRI`). -/
+/-- Predicate for a terminal that cannot begin a strict `IRIP` (used to stop optional
+    `ontologyIRI` / `versionIRI` in `Denotes`). -/
 def NotIRIStart (ts : List Terminal) : Prop :=
   (∀ iri, ts.head? ≠ some (.fullIRI iri)) ∧
   (∀ pfx loc, ts.head? ≠ some (.abbrevIRI pfx loc))
 
-/-- W3C §3.7 & §13.1: `[ ontologyIRI [ versionIRI ] ]`. -/
-inductive OptHeaderIRIsP (pm : PrefixMap) :
+/-- W3C §3.7 & §13.1: `[ ontologyIRI [ versionIRI ] ]`, parameterized over `I` and its
+    negative lookahead `Stop`. -/
+inductive OptHeaderIRIsG (I : IRIRel) (Stop : List Terminal → Prop) (pm : PrefixMap) :
     List Terminal → List Terminal → Option IRI × Option IRI → Prop where
   | none {ts} :
-      NotIRIStart ts →
-      OptHeaderIRIsP pm ts ts (none, none)
+      Stop ts →
+      OptHeaderIRIsG I Stop pm ts ts (none, none)
   | ontOnly {ts ts1 ont} :
-      IRIP pm ts ts1 ont →
-      NotIRIStart ts1 →
-      OptHeaderIRIsP pm ts ts1 (some ont, none)
+      I pm ts ts1 ont →
+      Stop ts1 →
+      OptHeaderIRIsG I Stop pm ts ts1 (some ont, none)
   | ontAndVer {ts ts1 ts2 ont ver} :
-      IRIP pm ts ts1 ont →
-      IRIP pm ts1 ts2 ver →
-      OptHeaderIRIsP pm ts ts2 (some ont, some ver)
+      I pm ts ts1 ont →
+      I pm ts1 ts2 ver →
+      OptHeaderIRIsG I Stop pm ts ts2 (some ont, some ver)
+
+abbrev OptHeaderIRIsP := OptHeaderIRIsG IRIP NotIRIStart
 
 /-- W3C §3.7 & §13.1: `directlyImportsDocuments := { 'Import' '(' IRI ')' }`. -/
-inductive ImportP (pm : PrefixMap) : List Terminal → List Terminal → IRI → Prop where
+inductive ImportG (I : IRIRel) (pm : PrefixMap) :
+    List Terminal → List Terminal → IRI → Prop where
   | mk {rest rem target} :
-      IRIP pm rest (.rparen :: rem) target →
-      ImportP pm (.keyword "Import" :: .lparen :: rest) rem target
+      I pm rest (.rparen :: rem) target →
+      ImportG I pm (.keyword "Import" :: .lparen :: rest) rem target
+
+abbrev ImportP := ImportG IRIP
 
 /-- Partition a list of parsed `DocItem`s into `(declarations, annotationAxioms, ontology,
     rules)` preserving document order. -/
@@ -1208,14 +1288,186 @@ inductive DocumentP (docId : String) : List Terminal → ParsedDocument → Prop
       ManyP (AxiomItemP docId pm) (fun t => t.head? = some .rparen) ts4 [.rparen] items →
       DocumentP docId ts (mkParsedDoc pm ontIRI verIRI imps items)
 
-/-! ### 6. Top-Level Denotation Relation -/
+/-! ### 6. Top-Level W3C Denotation Relation -/
 
-/-- **Top-level specification of W3C OWL 2 Functional-Style Syntax**:
+/-- **Strict specification of W3C OWL 2 Functional-Style Syntax**:
     `Denotes docId s doc` holds iff the character string `s` lexes under the W3C §2.2
     greedy tokenizer to a terminal sequence that parses under the W3C §13 grammar (plus
     SABRINA's `DLSafeRule` extension and AST conventions documented above) into `doc`,
     with anonymous individuals scoped to `docId`. -/
 def Denotes (docId : String) (s : String) (doc : ParsedDocument) : Prop :=
   ∃ ts, Tokenizes s.toList ts ∧ DocumentP docId ts doc
+
+/-! ### 7. Reader Relation `Reads` (W3C Grammar + Named Extensions E1–E4)
+
+`Reads docId s doc` is the exact grammar accepted by SABRINA's `.ofn` readers. It extends
+`Denotes` by **only** the four separate, named rules `E1`–`E4` below. Every W3C document
+satisfies `Denotes docId s doc → Reads docId s doc`, and `Reads` is still deterministic
+(`Reads docId s a → Reads docId s b → a = b`). -/
+
+/-- **Extension E1** (`PrefixDeclsR`): `Prefix(...)` may repeat a standard prefix
+    (`owl:`, `rdf:`, `rdfs:`, `xsd:`) or an already-declared prefix provided it binds
+    the **same** IRI (`pm.lookup pfx = some iri`). Binding an existing prefix to a
+    different IRI is rejected. -/
+inductive PrefixDeclsR :
+    PrefixMap → List Terminal → List Terminal → PrefixMap → Prop where
+  | nil {pm ts} :
+      ts.head? ≠ some (.keyword "Prefix") →
+      PrefixDeclsR pm ts ts pm
+  | cons {pm pfx iri rest rem pmFinal} :
+      (pm.lookup pfx = none ∨ pm.lookup pfx = some iri) →
+      PrefixDeclsR ((pfx, iri) :: pm) rest rem pmFinal →
+      PrefixDeclsR pm
+        (.keyword "Prefix" :: .lparen :: .prefixName pfx :: .eq :: .fullIRI iri ::
+          .rparen :: rest)
+        rem pmFinal
+
+/-- **Extension E2** (`IsE2LocalChar`): character allowed in an extended local name (or
+    blank node label). Any XML `Char` except white space (`IsWS`), the W3C §2.2
+    delimiters (`= ( ) < > @ ^`), the double quote `"`, and `#`. -/
+def IsE2LocalChar (c : Char) : Prop :=
+  IsXMLChar c ∧ ¬ IsWS c ∧ ¬ IsDelimiter c ∧ c ≠ '"' ∧ c ≠ '#'
+
+/-- **Extension E2** (`MatchItemR`): identical to `MatchItem` on every terminal except
+    `.abbrevIRI` and `.nodeID`, whose local names / labels may use any nonempty sequence
+    of `IsE2LocalChar` characters (empty local names are matched as `.prefixName` and
+    expanded by `IRIR.emptyLocal`; empty blank nodes `_:` remain rejected). -/
+def MatchItemR : LexItem → List Char → Prop
+  | .tok (.abbrevIRI pfx loc), w =>
+      w = pfx.toList ++ ':' :: loc.toList ∧
+      (pfx = "" ∨ IsPNPrefix pfx.toList) ∧
+      loc ≠ "" ∧ ∀ c ∈ loc.toList, IsE2LocalChar c
+  | .tok (.nodeID lid), w =>
+      w = '_' :: ':' :: lid.toList ∧
+      lid ≠ "" ∧ ∀ c ∈ lid.toList, IsE2LocalChar c
+  | item, w => MatchItem item w
+
+/-- **Extension E2**: greedy longest-match rule over `MatchItemR`. -/
+def GreedyMatchR (cs : List Char) (item : LexItem) (w rest : List Char) : Prop :=
+  cs = w ++ rest ∧
+  MatchItemR item w ∧
+  ∀ item' w' rest', cs = w' ++ rest' → MatchItemR item' w' → w'.length ≤ w.length
+
+/-- **Extension E2**: W3C §2.2 tokenizer using `GreedyMatchR` (preserving all §2.2
+    whitespace, comment, and separator rules). -/
+inductive TokenizesR : List Char → List Terminal → Prop where
+  | nil : TokenizesR [] []
+  | skipWS {cs w rest ts} :
+      GreedyMatchR cs .ws w rest →
+      TokenizesR rest ts →
+      TokenizesR cs ts
+  | skipComment {cs w rest ts} :
+      GreedyMatchR cs .comment w rest →
+      TokenizesR rest ts →
+      TokenizesR cs ts
+  | emitNoSep {cs t w rest ts} :
+      GreedyMatchR cs (.tok t) w rest →
+      (EndsWithDelimiter w ∨ rest = [] ∨ StartsWithDelimiter rest) →
+      TokenizesR rest ts →
+      TokenizesR cs (t :: ts)
+  | emitWithSep {cs t w rest sep wSep rest' ts} :
+      GreedyMatchR cs (.tok t) w rest →
+      ¬ EndsWithDelimiter w →
+      rest ≠ [] →
+      ¬ StartsWithDelimiter rest →
+      (sep = .ws ∨ sep = .comment) →
+      GreedyMatchR rest sep wSep rest' →
+      TokenizesR rest' ts →
+      TokenizesR cs (t :: ts)
+
+/-- **Extension E2** (`IRIR`): IRI resolution permitting empty local names (`pfx:`) and
+    extended local names (`IsE2LocalChar`) concatenated onto the declared prefix IRI. -/
+inductive IRIR (pm : PrefixMap) : List Terminal → List Terminal → IRI → Prop where
+  | full {iri rem} : IRIR pm (.fullIRI iri :: rem) rem iri
+  | abbrev {pfx loc base rem} :
+      pm.lookup pfx = some base →
+      IRIR pm (.abbrevIRI pfx loc :: rem) rem (base ++ loc)
+  | emptyLocal {pfx base rem} :
+      pm.lookup pfx = some base →
+      IRIR pm (.prefixName pfx :: rem) rem base
+
+/-- Negative lookahead for `IRIR` (used to stop optional `ontologyIRI` / `versionIRI`
+    in `DocumentR`). -/
+def NotIRIStartR (ts : List Terminal) : Prop :=
+  (∀ iri, ts.head? ≠ some (.fullIRI iri)) ∧
+  (∀ pfx loc, ts.head? ≠ some (.abbrevIRI pfx loc)) ∧
+  (∀ pfx, ts.head? ≠ some (.prefixName pfx))
+
+/-- **Extension E3** (`BalancedR`): any parenthesis-balanced sequence of valid terminals
+    ending at `')'` (leaving that `')'` on the stream). -/
+inductive BalancedR : List Terminal → List Terminal → Prop where
+  | nil {ts} :
+      ts.head? = some .rparen →
+      BalancedR ts ts
+  | paren {ts ts1 rem} :
+      BalancedR ts (.rparen :: ts1) →
+      BalancedR ts1 rem →
+      BalancedR (.lparen :: ts) rem
+  | atom {t ts rem} :
+      t ≠ .lparen →
+      t ≠ .rparen →
+      BalancedR ts rem →
+      BalancedR (t :: ts) rem
+
+/-- **Extension E3** (`AnnotationR`): `Annotation '(' <balanced terminals> ')'`,
+    whose body is discarded. -/
+inductive AnnotationR : List Terminal → List Terminal → Prop where
+  | mk {rest rem} :
+      BalancedR rest (.rparen :: rem) →
+      AnnotationR (.keyword "Annotation" :: .lparen :: rest) rem
+
+/-- **Extension E3** (`AnnotationsR`): zero or more `AnnotationR` blocks. -/
+inductive AnnotationsR : List Terminal → List Terminal → Prop where
+  | nil {ts} :
+      ts.head? ≠ some (.keyword "Annotation") →
+      AnnotationsR ts ts
+  | cons {ts ts1 rem} :
+      AnnotationR ts ts1 →
+      AnnotationsR ts1 rem →
+      AnnotationsR ts rem
+
+/-- **Extension E4** (`BodyItemR`): a single top-level item inside `Ontology(...)`,
+    allowing `Import(...)`, `Annotation(...)`, and axioms to be interleaved. -/
+inductive BodyItemR where
+  | imp (iri : IRI)
+  | ontAnnot
+  | item (d : DocItem)
+  deriving DecidableEq, Repr
+
+/-- **Extension E4** (`BodyItemP`): parses one top-level `Import(...)`,
+    `Annotation(...)`, or `AxiomItemG` inside `Ontology(...)`. -/
+inductive BodyItemP (docId : String) (pm : PrefixMap) :
+    List Terminal → List Terminal → BodyItemR → Prop where
+  | imp {ts rem iri} :
+      ImportG IRIR pm ts rem iri →
+      BodyItemP docId pm ts rem (.imp iri)
+  | ontAnnot {ts rem} :
+      AnnotationR ts rem →
+      BodyItemP docId pm ts rem .ontAnnot
+  | item {ts rem d} :
+      AxiomItemG IRIR (fun _ _ => AnnotationsR) docId pm ts rem d →
+      BodyItemP docId pm ts rem (.item d)
+
+/-- Assemble a `ParsedDocument` from interleaved E4 body items. -/
+def mkParsedDocR (pm : PrefixMap) (ontIRI verIRI : Option IRI)
+    (body : List BodyItemR) : ParsedDocument :=
+  let imps := body.filterMap (fun | .imp iri => some iri | _ => none)
+  let items := body.filterMap (fun | .item d => some d | _ => none)
+  mkParsedDoc pm ontIRI verIRI imps items
+
+/-- Top-level document grammar for `Reads`, combining E1 (`PrefixDeclsR`), E2 (`IRIR`),
+    E3 (`AnnotationsR`), and E4 (`BodyItemP`). -/
+inductive DocumentR (docId : String) : List Terminal → ParsedDocument → Prop where
+  | mk {ts ts1 ts2 pm ontIRI verIRI body} :
+      PrefixDeclsR standardPrefixes ts (.keyword "Ontology" :: .lparen :: ts1) pm →
+      OptHeaderIRIsG IRIR NotIRIStartR pm ts1 ts2 (ontIRI, verIRI) →
+      ManyP (BodyItemP docId pm) (fun t => t.head? = some .rparen) ts2 [.rparen] body →
+      DocumentR docId ts (mkParsedDocR pm ontIRI verIRI body)
+
+/-- **Reader specification** (`Denotes` plus extensions E1–E4):
+    `Reads docId s doc` holds iff `s` lexes under `TokenizesR` (E2) to a terminal stream
+    that parses under `DocumentR` (E1, E2, E3, E4) into `doc`. -/
+def Reads (docId : String) (s : String) (doc : ParsedDocument) : Prop :=
+  ∃ ts, TokenizesR s.toList ts ∧ DocumentR docId ts doc
 
 end Sabrina.OWL2.FunctionalSyntaxSpec

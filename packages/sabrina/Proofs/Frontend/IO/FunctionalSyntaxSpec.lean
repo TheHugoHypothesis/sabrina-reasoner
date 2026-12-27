@@ -23,66 +23,66 @@ open Sabrina.OWL2.FunctionalSyntax
 
 /-! ### 1. Character-Class & Lexical Uniqueness Lemmas -/
 
-private theorem not_isWS_of_ne {c : Char}
+theorem not_isWS_of_ne {c : Char}
     (h1 : c ≠ ' ') (h2 : c ≠ '\t') (h3 : c ≠ '\n') (h4 : c ≠ '\r') : ¬ IsWS c := by
   rintro (rfl | rfl | rfl | rfl) <;> contradiction
 
-private theorem isAsciiAlpha_bounds {c : Char} (h : IsAsciiAlpha c) :
+theorem isAsciiAlpha_bounds {c : Char} (h : IsAsciiAlpha c) :
     (0x41 ≤ c.toNat ∧ c.toNat ≤ 0x5A) ∨ (0x61 ≤ c.toNat ∧ c.toNat ≤ 0x7A) := by
   rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
   · exact Or.inl ⟨UInt32.le_iff_toNat_le.mp h1, UInt32.le_iff_toNat_le.mp h2⟩
   · exact Or.inr ⟨UInt32.le_iff_toNat_le.mp h1, UInt32.le_iff_toNat_le.mp h2⟩
 
-private theorem isAsciiDigit_bounds {c : Char} (h : IsAsciiDigit c) :
+theorem isAsciiDigit_bounds {c : Char} (h : IsAsciiDigit c) :
     0x30 ≤ c.toNat ∧ c.toNat ≤ 0x39 :=
   ⟨UInt32.le_iff_toNat_le.mp h.1, UInt32.le_iff_toNat_le.mp h.2⟩
 
-private theorem isAsciiDigit_ne_char {c d : Char} (h : IsAsciiDigit c)
+theorem isAsciiDigit_ne_char {c d : Char} (h : IsAsciiDigit c)
     (hd : ¬ ('0' ≤ d ∧ d ≤ '9')) : c ≠ d := by
   rintro rfl; exact hd h
 
-private theorem isAsciiAlpha_ne_char {c d : Char} (h : IsAsciiAlpha c)
+theorem isAsciiAlpha_ne_char {c d : Char} (h : IsAsciiAlpha c)
     (h1 : ¬ ('A' ≤ d ∧ d ≤ 'Z')) (h2 : ¬ ('a' ≤ d ∧ d ≤ 'z')) : c ≠ d := by
   rintro rfl; rcases h with h | h <;> contradiction
 
-private theorem isAsciiAlpha_not_digit {c : Char} (ha : IsAsciiAlpha c) (hd : IsAsciiDigit c) :
+theorem isAsciiAlpha_not_digit {c : Char} (ha : IsAsciiAlpha c) (hd : IsAsciiDigit c) :
     False := by
   have ⟨d1, d2⟩ := isAsciiDigit_bounds hd
   rcases isAsciiAlpha_bounds ha with ⟨a1, a2⟩ | ⟨a1, a2⟩ <;> omega
 
-private theorem isWS_not_alpha {c : Char} (hw : IsWS c) (ha : IsAsciiAlpha c) : False := by
+theorem isWS_not_alpha {c : Char} (hw : IsWS c) (ha : IsAsciiAlpha c) : False := by
   rcases hw with rfl | rfl | rfl | rfl <;>
     exact isAsciiAlpha_ne_char ha (by decide) (by decide) rfl
 
-private theorem isWS_not_digit {c : Char} (hw : IsWS c) (hd : IsAsciiDigit c) : False := by
+theorem isWS_not_digit {c : Char} (hw : IsWS c) (hd : IsAsciiDigit c) : False := by
   rcases hw with rfl | rfl | rfl | rfl <;>
     exact isAsciiDigit_ne_char hd (by decide) rfl
 
-private theorem isPNCharsBase_ne_of_toNat {c : Char} (h : IsPNCharsBase c)
+theorem isPNCharsBase_ne_of_toNat {c : Char} (h : IsPNCharsBase c)
     (hlt : c.toNat < 0xC0) (hna : ¬ IsAsciiAlpha c) : False := by
   rcases h with ha | h | h | h | h | h | h | h | h | h | h | h | h
   · exact hna ha
   all_goals omega
 
-private theorem isPNCharsBase_ne_colon {c : Char} (h : IsPNCharsBase c) : c ≠ ':' := by
+theorem isPNCharsBase_ne_colon {c : Char} (h : IsPNCharsBase c) : c ≠ ':' := by
   rintro rfl; exact isPNCharsBase_ne_of_toNat h (by decide)
     (fun ha => isAsciiAlpha_ne_char ha (by decide) (by decide) rfl)
 
-private theorem isPNCharsBase_ne_under {c : Char} (h : IsPNCharsBase c) : c ≠ '_' := by
+theorem isPNCharsBase_ne_under {c : Char} (h : IsPNCharsBase c) : c ≠ '_' := by
   rintro rfl; exact isPNCharsBase_ne_of_toNat h (by decide)
     (fun ha => isAsciiAlpha_ne_char ha (by decide) (by decide) rfl)
 
-private theorem isPNCharsBase_not_ws {c : Char} (hb : IsPNCharsBase c) (hw : IsWS c) : False := by
+theorem isPNCharsBase_not_ws {c : Char} (hb : IsPNCharsBase c) (hw : IsWS c) : False := by
   rcases hw with rfl | rfl | rfl | rfl <;>
     exact isPNCharsBase_ne_of_toNat hb (by decide)
       (fun ha => isAsciiAlpha_ne_char ha (by decide) (by decide) rfl)
 
-private theorem isPNCharsBase_not_digit {c : Char} (hb : IsPNCharsBase c)
+theorem isPNCharsBase_not_digit {c : Char} (hb : IsPNCharsBase c)
     (hd : IsAsciiDigit c) : False := by
   have ⟨_, d2⟩ := isAsciiDigit_bounds hd
   exact isPNCharsBase_ne_of_toNat hb (by omega) (fun ha => isAsciiAlpha_not_digit ha hd)
 
-private theorem isPNCharsBase_ne_punct {c : Char} (h : IsPNCharsBase c) :
+theorem isPNCharsBase_ne_punct {c : Char} (h : IsPNCharsBase c) :
     c ≠ '#' ∧ c ≠ '(' ∧ c ≠ ')' ∧ c ≠ '=' ∧ c ≠ '^' ∧ c ≠ '<' ∧ c ≠ '"' ∧ c ≠ '@' := by
   have go : ∀ d : Char, d.toNat < 0xC0 → ¬ ('A' ≤ d ∧ d ≤ 'Z') → ¬ ('a' ≤ d ∧ d ≤ 'z') → c ≠ d :=
     fun d hlt h1 h2 heq =>
@@ -96,7 +96,7 @@ private theorem isPNCharsBase_ne_punct {c : Char} (h : IsPNCharsBase c) :
     go '"' (by decide) (by decide) (by decide),
     go '@' (by decide) (by decide) (by decide)⟩
 
-private theorem isPNChars_ne_colon {c : Char} (h : IsPNChars c) : c ≠ ':' := by
+theorem isPNChars_ne_colon {c : Char} (h : IsPNChars c) : c ≠ ':' := by
   rcases h with (hb | rfl) | rfl | hd | h | h | h
   · exact isPNCharsBase_ne_colon hb
   · decide
@@ -106,12 +106,12 @@ private theorem isPNChars_ne_colon {c : Char} (h : IsPNChars c) : c ≠ ':' := b
   · rintro rfl; exact absurd h (by decide)
   · rintro rfl; exact absurd h (by decide)
 
-private theorem isPNPrefix_head {cs : List Char} (h : IsPNPrefix cs) :
+theorem isPNPrefix_head {cs : List Char} (h : IsPNPrefix cs) :
     ∃ c0 rest, cs = c0 :: rest ∧ IsPNCharsBase c0 := by
   obtain ⟨c0, rest, hcs, hb, _⟩ := h
   exact ⟨c0, rest, hcs, hb⟩
 
-private theorem isPNPrefix_no_colon {cs : List Char} (h : IsPNPrefix cs) : ':' ∉ cs := by
+theorem isPNPrefix_no_colon {cs : List Char} (h : IsPNPrefix cs) : ':' ∉ cs := by
   obtain ⟨c0, rest, rfl, hb, hrest⟩ := h
   intro hmem
   rcases List.mem_cons.mp hmem with h0 | hm
@@ -125,7 +125,7 @@ private theorem isPNPrefix_no_colon {cs : List Char} (h : IsPNPrefix cs) : ':' �
       · rw [List.mem_singleton] at hm2
         exact isPNChars_ne_colon hlast hm2.symm
 
-private theorem isPNLocal_no_colon {cs : List Char} (h : IsPNLocal cs) : ':' ∉ cs := by
+theorem isPNLocal_no_colon {cs : List Char} (h : IsPNLocal cs) : ':' ∉ cs := by
   obtain ⟨c0, rest, rfl, h0, hrest⟩ := h
   intro hmem
   rcases List.mem_cons.mp hmem with hc | hm
@@ -143,10 +143,10 @@ private theorem isPNLocal_no_colon {cs : List Char} (h : IsPNLocal cs) : ':' ∉
       · rw [List.mem_singleton] at hm2
         exact isPNChars_ne_colon hlast hm2.symm
 
-private theorem isPNLocal_nonempty {cs : List Char} (h : IsPNLocal cs) : cs ≠ [] := by
+theorem isPNLocal_nonempty {cs : List Char} (h : IsPNLocal cs) : cs ≠ [] := by
   obtain ⟨_, _, rfl, _, _⟩ := h; intro h; cases h
 
-private theorem list_split_colon_unique {a1 b1 a2 b2 : List Char}
+theorem list_split_colon_unique {a1 b1 a2 b2 : List Char}
     (ha1 : ':' ∉ a1) (ha2 : ':' ∉ a2)
     (heq : a1 ++ ':' :: b1 = a2 ++ ':' :: b2) : a1 = a2 ∧ b1 = b2 := by
   induction a1 generalizing a2 with
@@ -169,7 +169,7 @@ private theorem list_split_colon_unique {a1 b1 a2 b2 : List Char}
         (fun hm => ha2 (List.mem_cons_of_mem _ hm)) htail
       exact ⟨congrArg (x :: ·) hxs, hb⟩
 
-private theorem mem_allKeywords_props {k : String} (hk : k ∈ allKeywords) :
+theorem mem_allKeywords_props {k : String} (hk : k ∈ allKeywords) :
     k.toList ≠ [] ∧ ∀ c ∈ k.toList, IsAsciiAlpha c := by
   have hall : allKeywords.all (fun s =>
       !s.toList.isEmpty &&
@@ -180,12 +180,12 @@ private theorem mem_allKeywords_props {k : String} (hk : k ∈ allKeywords) :
     List.all_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h1
   exact ⟨h1.1, fun c hc => h1.2 c hc⟩
 
-private theorem digitsVal_nonempty {w : List Char} {n : Nat} (h : DigitsVal w n) : w ≠ [] := by
+theorem digitsVal_nonempty {w : List Char} {n : Nat} (h : DigitsVal w n) : w ≠ [] := by
   cases w with
   | nil => cases h
   | cons _ _ => intro h'; cases h'
 
-private theorem digitsVal_all_digit {w : List Char} {n : Nat} (h : DigitsVal w n) :
+theorem digitsVal_all_digit {w : List Char} {n : Nat} (h : DigitsVal w n) :
     ∀ c ∈ w, IsAsciiDigit c := by
   match w with
   | [] => cases h
@@ -198,7 +198,7 @@ private theorem digitsVal_all_digit {w : List Char} {n : Nat} (h : DigitsVal w n
     · exact hc
     · exact digitsVal_all_digit hm x hx'
 
-private theorem digitsVal_unique {w : List Char} {n1 n2 : Nat}
+theorem digitsVal_unique {w : List Char} {n1 n2 : Nat}
     (h1 : DigitsVal w n1) (h2 : DigitsVal w n2) : n1 = n2 := by
   match w with
   | [] => cases h1
@@ -208,7 +208,7 @@ private theorem digitsVal_unique {w : List Char} {n1 n2 : Nat}
     obtain ⟨_, m2, hm2, hn2⟩ := h2
     rw [hn1, hn2, digitsVal_unique hm1 hm2]
 
-private theorem quotedStringBody_unique {raw v1 v2 : List Char}
+theorem quotedStringBody_unique {raw v1 v2 : List Char}
     (h1 : QuotedStringBody raw v1) (h2 : QuotedStringBody raw v2) : v1 = v2 := by
   induction h1 generalizing v2 with
   | nil => cases h2; rfl
@@ -226,7 +226,7 @@ private theorem quotedStringBody_unique {raw v1 v2 : List Char}
     | plain _ _ hbs _ => exact (hbs rfl).elim
     | escBackslash h2' => exact congrArg ('\\' :: ·) (ih h2')
 
-private theorem quotedStringBody_delim_unique {raw1 raw2 v1 v2 rest1 rest2 : List Char}
+theorem quotedStringBody_delim_unique {raw1 raw2 v1 v2 rest1 rest2 : List Char}
     (h1 : QuotedStringBody raw1 v1) (h2 : QuotedStringBody raw2 v2)
     (heq : raw1 ++ '"' :: rest1 = raw2 ++ '"' :: rest2) :
     raw1 = raw2 ∧ rest1 = rest2 := by
@@ -266,11 +266,11 @@ private theorem quotedStringBody_delim_unique {raw1 raw2 v1 v2 rest1 rest2 : Lis
       have ⟨hr, hrest⟩ := ih h2' htail
       exact ⟨congrArg (fun x => '\\' :: '\\' :: x) hr, hrest⟩
 
-private theorem string_toList_inj {a b : String} (h : a.toList = b.toList) : a = b := by
+theorem string_toList_inj {a b : String} (h : a.toList = b.toList) : a = b := by
   have := congrArg String.ofList h
   simpa using this
 
-private theorem matchItem_nonempty {it : LexItem} {w : List Char} (h : MatchItem it w) :
+theorem matchItem_nonempty {it : LexItem} {w : List Char} (h : MatchItem it w) :
     w ≠ [] := by
   cases it with
   | ws => exact h.1
@@ -290,7 +290,7 @@ private theorem matchItem_nonempty {it : LexItem} {w : List Char} (h : MatchItem
     | langTag _ => rw [h.1]; intro hc; cases hc
 
 /-- Helper classifying the first character of any matched lexeme. -/
-private theorem getLast?_append_cons {α : Type} (a : List α) (c : α) (b : List α) :
+theorem getLast?_append_cons {α : Type} (a : List α) (c : α) (b : List α) :
     (a ++ c :: b).getLast? = (c :: b).getLast? := by
   induction a with
   | nil => rfl
@@ -298,7 +298,7 @@ private theorem getLast?_append_cons {α : Type} (a : List α) (c : α) (b : Lis
     simp only [List.cons_append, List.getLast?_cons, ih]
     cases b <;> rfl
 
-private theorem matchItem_head_info {it : LexItem} {c : Char} {rest : List Char}
+theorem matchItem_head_info {it : LexItem} {c : Char} {rest : List Char}
     (h : MatchItem it (c :: rest)) :
     (it = .ws ∧ IsWS c) ∨
     (it = .comment ∧ c = '#') ∨
@@ -578,7 +578,7 @@ theorem tokenizes_unique {cs : List Char} {ts1 ts2 : List Terminal}
 
 /-! ### 2. Phrase-Structure Uniqueness (`DocumentP_unique` & `Denotes_unique`) -/
 
-private theorem manyP_unique {α : Type} {P : List Terminal → List Terminal → α → Prop}
+theorem manyP_unique {α : Type} {P : List Terminal → List Terminal → α → Prop}
     {Stop : List Terminal → Prop}
     (hdisj : ∀ ts rem x, P ts rem x → ¬ Stop ts)
     (hdet : ∀ ts r1 r2 x1 x2, P ts r1 x1 → P ts r2 x2 → r1 = r2 ∧ x1 = x2)
@@ -598,53 +598,67 @@ private theorem manyP_unique {α : Type} {P : List Terminal → List Terminal �
       obtain ⟨rfl, rfl⟩ := ih hm2
       exact ⟨rfl, rfl⟩
 
-private theorem iriP_not_head_rparen {pm ts rem iri} (h : IRIP pm ts rem iri) :
-    ts.head? ≠ some .rparen := by
-  cases h <;> simp
+/-- Determinism and head-token disjointness properties of an IRI relation `I`. -/
+structure DetIRI (I : IRIRel) : Prop where
+  unique : ∀ {pm ts r1 r2 i1 i2}, I pm ts r1 i1 → I pm ts r2 i2 → r1 = r2 ∧ i1 = i2
+  not_rparen : ∀ {pm ts rem i}, I pm ts rem i → ts.head? ≠ some .rparen
+  not_nodeID : ∀ {pm lid rest rem i}, ¬ I pm (.nodeID lid :: rest) rem i
+  not_quotedStr : ∀ {pm s rest rem i}, ¬ I pm (.quotedStr s :: rest) rem i
+  not_keyword : ∀ {pm k rest rem i}, ¬ I pm (.keyword k :: rest) rem i
 
-private theorem iriP_unique {pm ts r1 r2 i1 i2}
-    (h1 : IRIP pm ts r1 i1) (h2 : IRIP pm ts r2 i2) : r1 = r2 ∧ i1 = i2 := by
-  cases h1 with
-  | full => cases h2; exact ⟨rfl, rfl⟩
-  | «abbrev» hl1 _ =>
-    cases h2 with
-    | «abbrev» hl2 _ =>
-      rw [hl1] at hl2
-      injection hl2 with hb; subst hb
-      exact ⟨rfl, rfl⟩
+/-- Determinism of an annotation-list relation `A`. -/
+structure DetAnnots (A : AnnotsRel) : Prop where
+  unique : ∀ {docId pm ts r1 r2}, A docId pm ts r1 → A docId pm ts r2 → r1 = r2
 
-private theorem individualP_not_head_rparen {docId pm ts rem a}
-    (h : IndividualP docId pm ts rem a) : ts.head? ≠ some .rparen := by
+theorem iriP_det : DetIRI IRIP where
+  unique h1 h2 := by
+    cases h1 with
+    | full => cases h2; exact ⟨rfl, rfl⟩
+    | «abbrev» hl1 _ =>
+      cases h2 with
+      | «abbrev» hl2 _ =>
+        rw [hl1] at hl2
+        injection hl2 with hb; subst hb
+        exact ⟨rfl, rfl⟩
+  not_rparen h := by cases h <;> simp
+  not_nodeID h := by cases h
+  not_quotedStr h := by cases h
+  not_keyword h := by
+    generalize hts : (Terminal.keyword _ :: _) = ts at h
+    cases h <;> cases hts
+
+theorem individualG_not_head_rparen {I : IRIRel} (hI : DetIRI I) {docId pm ts rem a}
+    (h : IndividualG I docId pm ts rem a) : ts.head? ≠ some .rparen := by
   cases h with
-  | named hi => exact iriP_not_head_rparen hi
+  | named hi => exact hI.not_rparen hi
   | anon => simp
 
-private theorem individualP_unique {docId pm ts r1 r2 a1 a2}
-    (h1 : IndividualP docId pm ts r1 a1) (h2 : IndividualP docId pm ts r2 a2) :
+theorem individualG_unique {I : IRIRel} (hI : DetIRI I) {docId pm ts r1 r2 a1 a2}
+    (h1 : IndividualG I docId pm ts r1 a1) (h2 : IndividualG I docId pm ts r2 a2) :
     r1 = r2 ∧ a1 = a2 := by
   cases h1 with
   | named hi1 =>
     cases h2 with
     | named hi2 =>
-      obtain ⟨rfl, rfl⟩ := iriP_unique hi1 hi2
+      obtain ⟨rfl, rfl⟩ := hI.unique hi1 hi2
       exact ⟨rfl, rfl⟩
-    | anon => cases hi1
+    | anon => exact (hI.not_nodeID hi1).elim
   | anon =>
     cases h2 with
-    | named hi2 => cases hi2
+    | named hi2 => exact (hI.not_nodeID hi2).elim
     | anon => exact ⟨rfl, rfl⟩
 
-private theorem literalP_not_head_rparen {pm ts rem l} (h : LiteralP pm ts rem l) :
+theorem literalG_not_head_rparen {I : IRIRel} {pm ts rem l} (h : LiteralG I pm ts rem l) :
     ts.head? ≠ some .rparen := by
   cases h <;> simp
 
-private theorem literalP_unique {pm ts r1 r2 l1 l2}
-    (h1 : LiteralP pm ts r1 l1) (h2 : LiteralP pm ts r2 l2) : r1 = r2 ∧ l1 = l2 := by
+theorem literalG_unique {I : IRIRel} (hI : DetIRI I) {pm ts r1 r2 l1 l2}
+    (h1 : LiteralG I pm ts r1 l1) (h2 : LiteralG I pm ts r2 l2) : r1 = r2 ∧ l1 = l2 := by
   cases h1 with
   | typedLit hi1 =>
     cases h2 with
     | typedLit hi2 =>
-      obtain ⟨rfl, rfl⟩ := iriP_unique hi1 hi2
+      obtain ⟨rfl, rfl⟩ := hI.unique hi1 hi2
       exact ⟨rfl, rfl⟩
     | plainLit hnc _ => exact (hnc rfl).elim
   | langLit =>
@@ -657,60 +671,60 @@ private theorem literalP_unique {pm ts r1 r2 l1 l2}
     | langLit => exact (hnl _ rfl).elim
     | plainLit _ _ => exact ⟨rfl, rfl⟩
 
-private theorem objPropP_not_head_rparen {pm ts rem r} (h : ObjPropP pm ts rem r) :
-    ts.head? ≠ some .rparen := by
+theorem objPropG_not_head_rparen {I : IRIRel} (hI : DetIRI I) {pm ts rem r}
+    (h : ObjPropG I pm ts rem r) : ts.head? ≠ some .rparen := by
   cases h with
-  | named hi => exact iriP_not_head_rparen hi
+  | named hi => exact hI.not_rparen hi
   | inverse _ => simp
 
-private theorem objPropP_unique {pm ts r1 r2 p1 p2}
-    (h1 : ObjPropP pm ts r1 p1) (h2 : ObjPropP pm ts r2 p2) : r1 = r2 ∧ p1 = p2 := by
+theorem objPropG_unique {I : IRIRel} (hI : DetIRI I) {pm ts r1 r2 p1 p2}
+    (h1 : ObjPropG I pm ts r1 p1) (h2 : ObjPropG I pm ts r2 p2) : r1 = r2 ∧ p1 = p2 := by
   cases h1 with
   | named hi1 =>
     cases h2 with
     | named hi2 =>
-      obtain ⟨rfl, rfl⟩ := iriP_unique hi1 hi2
+      obtain ⟨rfl, rfl⟩ := hI.unique hi1 hi2
       exact ⟨rfl, rfl⟩
-    | inverse _ => cases hi1
+    | inverse _ => exact (hI.not_keyword hi1).elim
   | inverse hi1 =>
     cases h2 with
-    | named hi2 => cases hi2
+    | named hi2 => exact (hI.not_keyword hi2).elim
     | inverse hi2 =>
-      obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
 
-private theorem annotationSubjectP_unique {docId pm ts r1 r2 s1 s2}
-    (h1 : AnnotationSubjectP docId pm ts r1 s1)
-    (h2 : AnnotationSubjectP docId pm ts r2 s2) : r1 = r2 ∧ s1 = s2 := by
+theorem annotationSubjectG_unique {I : IRIRel} (hI : DetIRI I) {docId pm ts r1 r2 s1 s2}
+    (h1 : AnnotationSubjectG I docId pm ts r1 s1)
+    (h2 : AnnotationSubjectG I docId pm ts r2 s2) : r1 = r2 ∧ s1 = s2 := by
   cases h1 with
   | iri hi1 =>
     cases h2 with
-    | iri hi2 => obtain ⟨rfl, rfl⟩ := iriP_unique hi1 hi2; exact ⟨rfl, rfl⟩
-    | anon => cases hi1
+    | iri hi2 => obtain ⟨rfl, rfl⟩ := hI.unique hi1 hi2; exact ⟨rfl, rfl⟩
+    | anon => exact (hI.not_nodeID hi1).elim
   | anon =>
     cases h2 with
-    | iri hi2 => cases hi2
+    | iri hi2 => exact (hI.not_nodeID hi2).elim
     | anon => exact ⟨rfl, rfl⟩
 
-private theorem annotationValueP_unique {docId pm ts r1 r2 v1 v2}
-    (h1 : AnnotationValueP docId pm ts r1 v1)
-    (h2 : AnnotationValueP docId pm ts r2 v2) : r1 = r2 ∧ v1 = v2 := by
+theorem annotationValueG_unique {I : IRIRel} (hI : DetIRI I) {docId pm ts r1 r2 v1 v2}
+    (h1 : AnnotationValueG I docId pm ts r1 v1)
+    (h2 : AnnotationValueG I docId pm ts r2 v2) : r1 = r2 ∧ v1 = v2 := by
   cases h1 with
   | anon =>
     cases h2 with
     | anon => exact ⟨rfl, rfl⟩
-    | iri hi2 => cases hi2
+    | iri hi2 => exact (hI.not_nodeID hi2).elim
     | lit hl2 => cases hl2
   | iri hi1 =>
     cases h2 with
-    | anon => cases hi1
-    | iri hi2 => obtain ⟨rfl, rfl⟩ := iriP_unique hi1 hi2; exact ⟨rfl, rfl⟩
-    | lit hl2 => cases hi1 <;> cases hl2
+    | anon => exact (hI.not_nodeID hi1).elim
+    | iri hi2 => obtain ⟨rfl, rfl⟩ := hI.unique hi1 hi2; exact ⟨rfl, rfl⟩
+    | lit hl2 => cases hl2 <;> exact (hI.not_quotedStr hi1).elim
   | lit hl1 =>
     cases h2 with
     | anon => cases hl1
-    | iri hi2 => cases hi2 <;> cases hl1
-    | lit hl2 => obtain ⟨rfl, rfl⟩ := literalP_unique hl1 hl2; exact ⟨rfl, rfl⟩
+    | iri hi2 => cases hl1 <;> exact (hI.not_quotedStr hi2).elim
+    | lit hl2 => obtain ⟨rfl, rfl⟩ := literalG_unique hI hl1 hl2; exact ⟨rfl, rfl⟩
 
 private theorem annotationsP_unique {docId pm ts r1 r2}
     (h1 : AnnotationsP docId pm ts r1) (h2 : AnnotationsP docId pm ts r2) : r1 = r2 :=
@@ -721,8 +735,8 @@ private theorem annotationsP_unique {docId pm ts r1 r2}
       cases h2 with
       | mk ha2 hi2 hv2 =>
         obtain rfl := iha _ ha2
-        obtain ⟨rfl, _⟩ := iriP_unique hi1 hi2
-        obtain ⟨hrem, _⟩ := annotationValueP_unique hv1 hv2
+        obtain ⟨rfl, _⟩ := iriP_det.unique hi1 hi2
+        obtain ⟨hrem, _⟩ := annotationValueG_unique iriP_det hv1 hv2
         injection hrem)
     (fun hne r2 h2 => by
       cases h2 with
@@ -736,31 +750,29 @@ private theorem annotationsP_unique {docId pm ts r1 r2}
         exact ihs _ has2)
     h1 r2 h2
 
-private theorem facetPairP_not_head_rparen {pm ts rem f} (h : FacetPairP pm ts rem f) :
-    ts.head? ≠ some .rparen := by
-  obtain ⟨_, hi, _⟩ := h; exact iriP_not_head_rparen hi
+theorem annotationsP_det : DetAnnots AnnotationsP :=
+  ⟨fun h1 h2 => annotationsP_unique h1 h2⟩
 
-private theorem facetPairP_unique {pm ts r1 r2 f1 f2}
-    (h1 : FacetPairP pm ts r1 f1) (h2 : FacetPairP pm ts r2 f2) : r1 = r2 ∧ f1 = f2 := by
+theorem facetPairG_not_head_rparen {I : IRIRel} (hI : DetIRI I) {pm ts rem f}
+    (h : FacetPairG I pm ts rem f) : ts.head? ≠ some .rparen := by
+  obtain ⟨_, hi, _⟩ := h; exact hI.not_rparen hi
+
+theorem facetPairG_unique {I : IRIRel} (hI : DetIRI I) {pm ts r1 r2 f1 f2}
+    (h1 : FacetPairG I pm ts r1 f1) (h2 : FacetPairG I pm ts r2 f2) : r1 = r2 ∧ f1 = f2 := by
   obtain ⟨ts1, hi1, hl1⟩ := h1
   obtain ⟨ts2, hi2, hl2⟩ := h2
-  obtain ⟨rfl, hn⟩ := iriP_unique hi1 hi2
-  obtain ⟨rfl, hb⟩ := literalP_unique hl1 hl2
+  obtain ⟨rfl, hn⟩ := hI.unique hi1 hi2
+  obtain ⟨rfl, hb⟩ := literalG_unique hI hl1 hl2
   cases f1; cases f2; simp only at hn hb; subst hn; subst hb
   exact ⟨rfl, rfl⟩
 
-private theorem dataRangeP_not_head_rparen {pm ts rem d} (h : DataRangeP pm ts rem d) :
-    ts.head? ≠ some .rparen := by
+theorem dataRangeG_not_head_rparen {I : IRIRel} (hI : DetIRI I) {pm ts rem d}
+    (h : DataRangeG I pm ts rem d) : ts.head? ≠ some .rparen := by
   cases h with
-  | datatype hi => exact iriP_not_head_rparen hi
+  | datatype hi => exact hI.not_rparen hi
   | _ => simp
 
-private theorem iriP_of_kw_false {pm k rest rem iri}
-    (h : IRIP pm (.keyword k :: rest) rem iri) : False := by
-  generalize hts : (Terminal.keyword k :: rest) = ts at h
-  cases h <;> cases hts
-
-private theorem by_eq {α : Type} {P : α → Prop} {Q : Prop} {x : α} (h : P x)
+theorem by_eq {α : Type} {P : α → Prop} {Q : Prop} {x : α} (h : P x)
     (k : ∀ y, x = y → P y → Q) : Q := k x rfl h
 
 local macro "elim_kw" hts:ident : tactic =>
@@ -772,72 +784,72 @@ local macro "elim_kw" hts:ident : tactic =>
          clear _hk _hl
          subst _hr)))
 
-private theorem dataRangeP_unique {pm ts r1 r2 d1 d2}
-    (h1 : DataRangeP pm ts r1 d1) (h2 : DataRangeP pm ts r2 d2) : r1 = r2 ∧ d1 = d2 :=
-  DataRangeP.rec
-    (motive_1 := fun ts r1 d1 _ => ∀ r2 d2, DataRangeP pm ts r2 d2 → r1 = r2 ∧ d1 = d2)
-    (motive_2 := fun ts r1 ds1 _ => ∀ r2 ds2, DataRangesP pm ts r2 ds2 → r1 = r2 ∧ ds1 = ds2)
+theorem dataRangeG_unique {I : IRIRel} (hI : DetIRI I) {pm ts r1 r2 d1 d2}
+    (h1 : DataRangeG I pm ts r1 d1) (h2 : DataRangeG I pm ts r2 d2) : r1 = r2 ∧ d1 = d2 :=
+  DataRangeG.rec
+    (motive_1 := fun ts r1 d1 _ => ∀ r2 d2, DataRangeG I pm ts r2 d2 → r1 = r2 ∧ d1 = d2)
+    (motive_2 := fun ts r1 ds1 _ => ∀ r2 ds2, DataRangesG I pm ts r2 ds2 → r1 = r2 ∧ ds1 = ds2)
     (fun hi1 r2 d2 h2 => by
-      refine by_eq (P := fun t => DataRangeP pm t r2 d2) h2 fun ts' hts h2 => ?_
+      refine by_eq (P := fun t => DataRangeG I pm t r2 d2) h2 fun ts' hts h2 => ?_
       cases h2 with
-      | datatype hi2 => subst hts; obtain ⟨rfl, rfl⟩ := iriP_unique hi1 hi2; exact ⟨rfl, rfl⟩
-      | _ => subst hts; exact (iriP_of_kw_false hi1).elim)
+      | datatype hi2 => subst hts; obtain ⟨rfl, rfl⟩ := hI.unique hi1 hi2; exact ⟨rfl, rfl⟩
+      | _ => subst hts; exact (hI.not_keyword hi1).elim)
     (fun _ _ _ ih1 ih2 ihs r2 d2 h2 => by
-      refine by_eq (P := fun t => DataRangeP pm t r2 d2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => DataRangeG I pm t r2 d2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
       obtain ⟨rfl, rfl⟩ := ih1 _ _ ‹_›
       obtain ⟨rfl, rfl⟩ := ih2 _ _ ‹_›
       obtain ⟨hrem, rfl⟩ := ihs _ _ ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun _ _ _ ih1 ih2 ihs r2 d2 h2 => by
-      refine by_eq (P := fun t => DataRangeP pm t r2 d2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => DataRangeG I pm t r2 d2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
       obtain ⟨rfl, rfl⟩ := ih1 _ _ ‹_›
       obtain ⟨rfl, rfl⟩ := ih2 _ _ ‹_›
       obtain ⟨hrem, rfl⟩ := ihs _ _ ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun _ ih r2 d2 h2 => by
-      refine by_eq (P := fun t => DataRangeP pm t r2 d2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => DataRangeG I pm t r2 d2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
       obtain ⟨hrem, rfl⟩ := ih _ _ ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hl1 hm1 r2 d2 h2 => by
-      refine by_eq (P := fun t => DataRangeP pm t r2 d2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => DataRangeG I pm t r2 d2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨rfl, rfl⟩ := literalP_unique hl1 ‹_›
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => literalP_not_head_rparen h)
-        (fun _ _ _ _ _ => literalP_unique) hm1 ‹_›
+      obtain ⟨rfl, rfl⟩ := literalG_unique hI hl1 ‹_›
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => literalG_not_head_rparen h)
+        (fun _ _ _ _ _ => literalG_unique hI) hm1 ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hi1 hf1 hm1 r2 d2 h2 => by
-      refine by_eq (P := fun t => DataRangeP pm t r2 d2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => DataRangeG I pm t r2 d2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨rfl, rfl⟩ := iriP_unique hi1 ‹_›
-      obtain ⟨rfl, rfl⟩ := facetPairP_unique hf1 ‹_›
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => facetPairP_not_head_rparen h)
-        (fun _ _ _ _ _ => facetPairP_unique) hm1 ‹_›
+      obtain ⟨rfl, rfl⟩ := hI.unique hi1 ‹_›
+      obtain ⟨rfl, rfl⟩ := facetPairG_unique hI hf1 ‹_›
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => facetPairG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => facetPairG_unique hI) hm1 ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hr r2 ds2 h2 => by
       cases h2 with
       | nil _ => exact ⟨rfl, rfl⟩
-      | cons hd _ => exact (dataRangeP_not_head_rparen hd hr).elim)
+      | cons hd _ => exact (dataRangeG_not_head_rparen hI hd hr).elim)
     (fun hd1 _ ihd ihs r2 ds2 h2 => by
       cases h2 with
-      | nil hr => exact (dataRangeP_not_head_rparen hd1 hr).elim
+      | nil hr => exact (dataRangeG_not_head_rparen hI hd1 hr).elim
       | cons hd2 hs2 =>
         obtain ⟨rfl, rfl⟩ := ihd _ _ hd2
         obtain ⟨rfl, rfl⟩ := ihs _ _ hs2
         exact ⟨rfl, rfl⟩)
     h1 r2 d2 h2
 
-private theorem classExprP_not_head_rparen {docId pm ts rem c}
-    (h : ClassExprP docId pm ts rem c) : ts.head? ≠ some .rparen := by
+theorem classExprG_not_head_rparen {I : IRIRel} (hI : DetIRI I) {docId pm ts rem c}
+    (h : ClassExprG I docId pm ts rem c) : ts.head? ≠ some .rparen := by
   cases h with
-  | named hi => exact iriP_not_head_rparen hi
+  | named hi => exact hI.not_rparen hi
   | _ => simp
 
 local macro "elim_kw_nat" hts:ident : tactic =>
@@ -852,443 +864,445 @@ local macro "elim_kw_nat" hts:ident : tactic =>
          subst _hn'
          subst _hr)))
 
-private theorem classExprP_unique {docId pm ts r1 r2 c1 c2}
-    (h1 : ClassExprP docId pm ts r1 c1) (h2 : ClassExprP docId pm ts r2 c2) :
+theorem classExprG_unique {I : IRIRel} (hI : DetIRI I) {docId pm ts r1 r2 c1 c2}
+    (h1 : ClassExprG I docId pm ts r1 c1) (h2 : ClassExprG I docId pm ts r2 c2) :
     r1 = r2 ∧ c1 = c2 :=
-  ClassExprP.rec
-    (motive_1 := fun ts r1 c1 _ => ∀ r2 c2, ClassExprP docId pm ts r2 c2 → r1 = r2 ∧ c1 = c2)
+  ClassExprG.rec
+    (motive_1 := fun ts r1 c1 _ => ∀ r2 c2, ClassExprG I docId pm ts r2 c2 → r1 = r2 ∧ c1 = c2)
     (motive_2 := fun ts r1 cs1 _ =>
-      ∀ r2 cs2, ClassExprsP docId pm ts r2 cs2 → r1 = r2 ∧ cs1 = cs2)
+      ∀ r2 cs2, ClassExprsG I docId pm ts r2 cs2 → r1 = r2 ∧ cs1 = cs2)
     (fun hi1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
       cases h2 with
-      | named hi2 => subst hts; obtain ⟨rfl, rfl⟩ := iriP_unique hi1 hi2; exact ⟨rfl, rfl⟩
-      | _ => subst hts; exact (iriP_of_kw_false hi1).elim)
+      | named hi2 => subst hts; obtain ⟨rfl, rfl⟩ := hI.unique hi1 hi2; exact ⟨rfl, rfl⟩
+      | _ => subst hts; exact (hI.not_keyword hi1).elim)
     (fun _ _ _ ih1 ih2 ihs r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
       obtain ⟨rfl, rfl⟩ := ih1 _ _ ‹_›
       obtain ⟨rfl, rfl⟩ := ih2 _ _ ‹_›
       obtain ⟨hrem, rfl⟩ := ihs _ _ ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun _ _ _ ih1 ih2 ihs r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
       obtain ⟨rfl, rfl⟩ := ih1 _ _ ‹_›
       obtain ⟨rfl, rfl⟩ := ih2 _ _ ‹_›
       obtain ⟨hrem, rfl⟩ := ihs _ _ ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun _ ih r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
       obtain ⟨hrem, rfl⟩ := ih _ _ ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun ha1 hm1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨rfl, rfl⟩ := individualP_unique ha1 ‹_›
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => individualP_not_head_rparen h)
-        (fun _ _ _ _ _ => individualP_unique) hm1 ‹_›
+      obtain ⟨rfl, rfl⟩ := individualG_unique hI ha1 ‹_›
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => individualG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => individualG_unique hI) hm1 ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hr1 _ ihc r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨rfl, rfl⟩ := objPropP_unique hr1 ‹_›
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI hr1 ‹_›
       obtain ⟨hrem, rfl⟩ := ihc _ _ ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hr1 _ ihc r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨rfl, rfl⟩ := objPropP_unique hr1 ‹_›
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI hr1 ‹_›
       obtain ⟨hrem, rfl⟩ := ihc _ _ ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hr1 ha1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨rfl, rfl⟩ := objPropP_unique hr1 ‹_›
-      obtain ⟨hrem, rfl⟩ := individualP_unique ha1 ‹_›
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI hr1 ‹_›
+      obtain ⟨hrem, rfl⟩ := individualG_unique hI ha1 ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hr1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨hrem, rfl⟩ := objPropP_unique hr1 ‹_›
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI hr1 ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hr1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2' => ?_
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2' => ?_
       cases h2' with
-      | named hi2 => subst hts; exact (iriP_of_kw_false hi2).elim
+      | named hi2 => subst hts; exact (hI.not_keyword hi2).elim
       | objectMinUnqual hr2 =>
         elim_kw_nat hts
-        obtain ⟨hrem, rfl⟩ := objPropP_unique hr1 hr2
+        obtain ⟨hrem, rfl⟩ := objPropG_unique hI hr1 hr2
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
       | objectMinQual hr2 hc2 =>
         elim_kw_nat hts
-        obtain ⟨hrem, _⟩ := objPropP_unique hr1 hr2
-        exact (classExprP_not_head_rparen hc2 (by rw [← hrem]; rfl)).elim
+        obtain ⟨hrem, _⟩ := objPropG_unique hI hr1 hr2
+        exact (classExprG_not_head_rparen hI hc2 (by rw [← hrem]; rfl)).elim
       | _ => elim_kw hts)
     (fun hr1 hc1 ihc r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2' => ?_
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2' => ?_
       cases h2' with
-      | named hi2 => subst hts; exact (iriP_of_kw_false hi2).elim
+      | named hi2 => subst hts; exact (hI.not_keyword hi2).elim
       | objectMinUnqual hr2 =>
         elim_kw_nat hts
-        obtain ⟨hrem, _⟩ := objPropP_unique hr1 hr2
-        exact (classExprP_not_head_rparen hc1 (by rw [hrem]; rfl)).elim
+        obtain ⟨hrem, _⟩ := objPropG_unique hI hr1 hr2
+        exact (classExprG_not_head_rparen hI hc1 (by rw [hrem]; rfl)).elim
       | objectMinQual hr2 hc2 =>
         elim_kw_nat hts
-        obtain ⟨rfl, rfl⟩ := objPropP_unique hr1 hr2
+        obtain ⟨rfl, rfl⟩ := objPropG_unique hI hr1 hr2
         obtain ⟨hrem, rfl⟩ := ihc _ _ hc2
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
       | _ => elim_kw hts)
     (fun hr1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2' => ?_
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2' => ?_
       cases h2' with
-      | named hi2 => subst hts; exact (iriP_of_kw_false hi2).elim
+      | named hi2 => subst hts; exact (hI.not_keyword hi2).elim
       | objectMaxUnqual hr2 =>
         elim_kw_nat hts
-        obtain ⟨hrem, rfl⟩ := objPropP_unique hr1 hr2
+        obtain ⟨hrem, rfl⟩ := objPropG_unique hI hr1 hr2
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
       | objectMaxQual hr2 hc2 =>
         elim_kw_nat hts
-        obtain ⟨hrem, _⟩ := objPropP_unique hr1 hr2
-        exact (classExprP_not_head_rparen hc2 (by rw [← hrem]; rfl)).elim
+        obtain ⟨hrem, _⟩ := objPropG_unique hI hr1 hr2
+        exact (classExprG_not_head_rparen hI hc2 (by rw [← hrem]; rfl)).elim
       | _ => elim_kw hts)
     (fun hr1 hc1 ihc r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2' => ?_
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2' => ?_
       cases h2' with
-      | named hi2 => subst hts; exact (iriP_of_kw_false hi2).elim
+      | named hi2 => subst hts; exact (hI.not_keyword hi2).elim
       | objectMaxUnqual hr2 =>
         elim_kw_nat hts
-        obtain ⟨hrem, _⟩ := objPropP_unique hr1 hr2
-        exact (classExprP_not_head_rparen hc1 (by rw [hrem]; rfl)).elim
+        obtain ⟨hrem, _⟩ := objPropG_unique hI hr1 hr2
+        exact (classExprG_not_head_rparen hI hc1 (by rw [hrem]; rfl)).elim
       | objectMaxQual hr2 hc2 =>
         elim_kw_nat hts
-        obtain ⟨rfl, rfl⟩ := objPropP_unique hr1 hr2
+        obtain ⟨rfl, rfl⟩ := objPropG_unique hI hr1 hr2
         obtain ⟨hrem, rfl⟩ := ihc _ _ hc2
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
       | _ => elim_kw hts)
     (fun hr1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2' => ?_
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2' => ?_
       cases h2' with
-      | named hi2 => subst hts; exact (iriP_of_kw_false hi2).elim
+      | named hi2 => subst hts; exact (hI.not_keyword hi2).elim
       | objectExactUnqual hr2 =>
         elim_kw_nat hts
-        obtain ⟨hrem, rfl⟩ := objPropP_unique hr1 hr2
+        obtain ⟨hrem, rfl⟩ := objPropG_unique hI hr1 hr2
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
       | objectExactQual hr2 hc2 =>
         elim_kw_nat hts
-        obtain ⟨hrem, _⟩ := objPropP_unique hr1 hr2
-        exact (classExprP_not_head_rparen hc2 (by rw [← hrem]; rfl)).elim
+        obtain ⟨hrem, _⟩ := objPropG_unique hI hr1 hr2
+        exact (classExprG_not_head_rparen hI hc2 (by rw [← hrem]; rfl)).elim
       | _ => elim_kw hts)
     (fun hr1 hc1 ihc r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2' => ?_
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2' => ?_
       cases h2' with
-      | named hi2 => subst hts; exact (iriP_of_kw_false hi2).elim
+      | named hi2 => subst hts; exact (hI.not_keyword hi2).elim
       | objectExactUnqual hr2 =>
         elim_kw_nat hts
-        obtain ⟨hrem, _⟩ := objPropP_unique hr1 hr2
-        exact (classExprP_not_head_rparen hc1 (by rw [hrem]; rfl)).elim
+        obtain ⟨hrem, _⟩ := objPropG_unique hI hr1 hr2
+        exact (classExprG_not_head_rparen hI hc1 (by rw [hrem]; rfl)).elim
       | objectExactQual hr2 hc2 =>
         elim_kw_nat hts
-        obtain ⟨rfl, rfl⟩ := objPropP_unique hr1 hr2
+        obtain ⟨rfl, rfl⟩ := objPropG_unique hI hr1 hr2
         obtain ⟨hrem, rfl⟩ := ihc _ _ hc2
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
       | _ => elim_kw hts)
     (fun hi1 hd1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨rfl, rfl⟩ := iriP_unique hi1 ‹_›
-      obtain ⟨hrem, rfl⟩ := dataRangeP_unique hd1 ‹_›
+      obtain ⟨rfl, rfl⟩ := hI.unique hi1 ‹_›
+      obtain ⟨hrem, rfl⟩ := dataRangeG_unique hI hd1 ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hi1 hd1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨rfl, rfl⟩ := iriP_unique hi1 ‹_›
-      obtain ⟨hrem, rfl⟩ := dataRangeP_unique hd1 ‹_›
+      obtain ⟨rfl, rfl⟩ := hI.unique hi1 ‹_›
+      obtain ⟨hrem, rfl⟩ := dataRangeG_unique hI hd1 ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hi1 hl1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw hts
-      obtain ⟨rfl, rfl⟩ := iriP_unique hi1 ‹_›
-      obtain ⟨hrem, rfl⟩ := literalP_unique hl1 ‹_›
+      obtain ⟨rfl, rfl⟩ := hI.unique hi1 ‹_›
+      obtain ⟨hrem, rfl⟩ := literalG_unique hI hl1 ‹_›
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hi1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw_nat hts
-      · obtain ⟨hrem, rfl⟩ := iriP_unique hi1 ‹_›
+      · obtain ⟨hrem, rfl⟩ := hI.unique hi1 ‹_›
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
-      · obtain ⟨hrem, _⟩ := iriP_unique hi1 ‹_›
-        exact (dataRangeP_not_head_rparen ‹_› (by rw [← hrem]; rfl)).elim)
+      · obtain ⟨hrem, _⟩ := hI.unique hi1 ‹_›
+        exact (dataRangeG_not_head_rparen hI ‹_› (by rw [← hrem]; rfl)).elim)
     (fun hi1 hd1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw_nat hts
-      · obtain ⟨hrem, _⟩ := iriP_unique hi1 ‹_›
-        exact (dataRangeP_not_head_rparen hd1 (by rw [hrem]; rfl)).elim
-      · obtain ⟨rfl, rfl⟩ := iriP_unique hi1 ‹_›
-        obtain ⟨hrem, rfl⟩ := dataRangeP_unique hd1 ‹_›
+      · obtain ⟨hrem, _⟩ := hI.unique hi1 ‹_›
+        exact (dataRangeG_not_head_rparen hI hd1 (by rw [hrem]; rfl)).elim
+      · obtain ⟨rfl, rfl⟩ := hI.unique hi1 ‹_›
+        obtain ⟨hrem, rfl⟩ := dataRangeG_unique hI hd1 ‹_›
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hi1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw_nat hts
-      · obtain ⟨hrem, rfl⟩ := iriP_unique hi1 ‹_›
+      · obtain ⟨hrem, rfl⟩ := hI.unique hi1 ‹_›
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
-      · obtain ⟨hrem, _⟩ := iriP_unique hi1 ‹_›
-        exact (dataRangeP_not_head_rparen ‹_› (by rw [← hrem]; rfl)).elim)
+      · obtain ⟨hrem, _⟩ := hI.unique hi1 ‹_›
+        exact (dataRangeG_not_head_rparen hI ‹_› (by rw [← hrem]; rfl)).elim)
     (fun hi1 hd1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw_nat hts
-      · obtain ⟨hrem, _⟩ := iriP_unique hi1 ‹_›
-        exact (dataRangeP_not_head_rparen hd1 (by rw [hrem]; rfl)).elim
-      · obtain ⟨rfl, rfl⟩ := iriP_unique hi1 ‹_›
-        obtain ⟨hrem, rfl⟩ := dataRangeP_unique hd1 ‹_›
+      · obtain ⟨hrem, _⟩ := hI.unique hi1 ‹_›
+        exact (dataRangeG_not_head_rparen hI hd1 (by rw [hrem]; rfl)).elim
+      · obtain ⟨rfl, rfl⟩ := hI.unique hi1 ‹_›
+        obtain ⟨hrem, rfl⟩ := dataRangeG_unique hI hd1 ‹_›
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hi1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw_nat hts
-      · obtain ⟨hrem, rfl⟩ := iriP_unique hi1 ‹_›
+      · obtain ⟨hrem, rfl⟩ := hI.unique hi1 ‹_›
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
-      · obtain ⟨hrem, _⟩ := iriP_unique hi1 ‹_›
-        exact (dataRangeP_not_head_rparen ‹_› (by rw [← hrem]; rfl)).elim)
+      · obtain ⟨hrem, _⟩ := hI.unique hi1 ‹_›
+        exact (dataRangeG_not_head_rparen hI ‹_› (by rw [← hrem]; rfl)).elim)
     (fun hi1 hd1 r2 c2 h2 => by
-      refine by_eq (P := fun t => ClassExprP docId pm t r2 c2) h2 fun ts' hts h2 => ?_
-      cases h2 <;> try (subst hts; exact (iriP_of_kw_false ‹_›).elim)
+      refine by_eq (P := fun t => ClassExprG I docId pm t r2 c2) h2 fun ts' hts h2 => ?_
+      cases h2 <;> try (subst hts; exact (hI.not_keyword ‹_›).elim)
       all_goals elim_kw_nat hts
-      · obtain ⟨hrem, _⟩ := iriP_unique hi1 ‹_›
-        exact (dataRangeP_not_head_rparen hd1 (by rw [hrem]; rfl)).elim
-      · obtain ⟨rfl, rfl⟩ := iriP_unique hi1 ‹_›
-        obtain ⟨hrem, rfl⟩ := dataRangeP_unique hd1 ‹_›
+      · obtain ⟨hrem, _⟩ := hI.unique hi1 ‹_›
+        exact (dataRangeG_not_head_rparen hI hd1 (by rw [hrem]; rfl)).elim
+      · obtain ⟨rfl, rfl⟩ := hI.unique hi1 ‹_›
+        obtain ⟨hrem, rfl⟩ := dataRangeG_unique hI hd1 ‹_›
         injection hrem with _ hrem'; exact ⟨hrem', rfl⟩)
     (fun hr r2 cs2 h2 => by
       cases h2 with
       | nil _ => exact ⟨rfl, rfl⟩
-      | cons hc _ => exact (classExprP_not_head_rparen hc hr).elim)
+      | cons hc _ => exact (classExprG_not_head_rparen hI hc hr).elim)
     (fun hc1 _ ihc ihs r2 cs2 h2 => by
       cases h2 with
-      | nil hr => exact (classExprP_not_head_rparen hc1 hr).elim
+      | nil hr => exact (classExprG_not_head_rparen hI hc1 hr).elim
       | cons hc2 hs2 =>
         obtain ⟨rfl, rfl⟩ := ihc _ _ hc2
         obtain ⟨rfl, rfl⟩ := ihs _ _ hs2
         exact ⟨rfl, rfl⟩)
     h1 r2 c2 h2
 
-private theorem swrlIArgP_unique {docId pm ts r1 r2 a1 a2}
-    (h1 : SWRLIArgP docId pm ts r1 a1) (h2 : SWRLIArgP docId pm ts r2 a2) :
+theorem swrlIArgG_unique {I : IRIRel} (hI : DetIRI I) {docId pm ts r1 r2 a1 a2}
+    (h1 : SWRLIArgG I docId pm ts r1 a1) (h2 : SWRLIArgG I docId pm ts r2 a2) :
     r1 = r2 ∧ a1 = a2 := by
   cases h1 with
   | var hi1 =>
     cases h2 with
     | var hi2 =>
-      obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
-    | ind ha2 => cases ha2 with | named hi => cases hi
+    | ind ha2 => cases ha2 with | named hi => exact (hI.not_keyword hi).elim
   | ind ha1 =>
     cases h2 with
-    | var _ => cases ha1 with | named hi => cases hi
-    | ind ha2 => obtain ⟨rfl, rfl⟩ := individualP_unique ha1 ha2; exact ⟨rfl, rfl⟩
+    | var _ => cases ha1 with | named hi => exact (hI.not_keyword hi).elim
+    | ind ha2 => obtain ⟨rfl, rfl⟩ := individualG_unique hI ha1 ha2; exact ⟨rfl, rfl⟩
 
-private theorem swrlDArgP_not_head_rparen {pm ts rem a} (h : SWRLDArgP pm ts rem a) :
+theorem swrlDArgG_not_head_rparen {I : IRIRel} {pm ts rem a} (h : SWRLDArgG I pm ts rem a) :
     ts.head? ≠ some .rparen := by
   cases h with
   | var _ => simp
-  | lit hl => exact literalP_not_head_rparen hl
+  | lit hl => exact literalG_not_head_rparen hl
 
-private theorem swrlDArgP_unique {pm ts r1 r2 a1 a2}
-    (h1 : SWRLDArgP pm ts r1 a1) (h2 : SWRLDArgP pm ts r2 a2) :
+theorem swrlDArgG_unique {I : IRIRel} (hI : DetIRI I) {pm ts r1 r2 a1 a2}
+    (h1 : SWRLDArgG I pm ts r1 a1) (h2 : SWRLDArgG I pm ts r2 a2) :
     r1 = r2 ∧ a1 = a2 := by
   cases h1 with
   | var hi1 =>
     cases h2 with
     | var hi2 =>
-      obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | lit hl2 => cases hl2
   | lit hl1 =>
     cases h2 with
     | var _ => cases hl1
-    | lit hl2 => obtain ⟨rfl, rfl⟩ := literalP_unique hl1 hl2; exact ⟨rfl, rfl⟩
+    | lit hl2 => obtain ⟨rfl, rfl⟩ := literalG_unique hI hl1 hl2; exact ⟨rfl, rfl⟩
 
-private theorem swrlAtomP_not_head_rparen {docId pm ts rem a}
-    (h : SWRLAtomP docId pm ts rem a) : ts.head? ≠ some .rparen := by
+theorem swrlAtomG_not_head_rparen {I : IRIRel} {docId pm ts rem a}
+    (h : SWRLAtomG I docId pm ts rem a) : ts.head? ≠ some .rparen := by
   cases h <;> simp
 
-private theorem swrlAtomP_unique {docId pm ts r1 r2 a1 a2}
-    (h1 : SWRLAtomP docId pm ts r1 a1) (h2 : SWRLAtomP docId pm ts r2 a2) :
+theorem swrlAtomG_unique {I : IRIRel} (hI : DetIRI I) {docId pm ts r1 r2 a1 a2}
+    (h1 : SWRLAtomG I docId pm ts r1 a1) (h2 : SWRLAtomG I docId pm ts r2 a2) :
     r1 = r2 ∧ a1 = a2 := by
   cases h1
-  all_goals refine by_eq (P := fun t => SWRLAtomP docId pm t r2 a2) h2 fun ts' hts h2' => ?_
+  all_goals refine by_eq (P := fun t => SWRLAtomG I docId pm t r2 a2) h2 fun ts' hts h2' => ?_
   case classAtom hc1 ha1 =>
     cases h2' with
     | classAtom hc2 ha2 =>
       elim_kw hts
-      obtain ⟨rfl, rfl⟩ := classExprP_unique hc1 hc2
-      obtain ⟨hrem, rfl⟩ := swrlIArgP_unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := classExprG_unique hI hc1 hc2
+      obtain ⟨hrem, rfl⟩ := swrlIArgG_unique hI ha1 ha2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case dataRangeAtom hd1 ha1 =>
     cases h2' with
     | dataRangeAtom hd2 ha2 =>
       elim_kw hts
-      obtain ⟨rfl, rfl⟩ := dataRangeP_unique hd1 hd2
-      obtain ⟨hrem, rfl⟩ := swrlDArgP_unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := dataRangeG_unique hI hd1 hd2
+      obtain ⟨hrem, rfl⟩ := swrlDArgG_unique hI ha1 ha2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case objectPropertyAtom hr1 ha1 hb1 =>
     cases h2' with
     | objectPropertyAtom hr2 ha2 hb2 =>
       elim_kw hts
-      obtain ⟨rfl, rfl⟩ := objPropP_unique hr1 hr2
-      obtain ⟨rfl, rfl⟩ := swrlIArgP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := swrlIArgP_unique hb1 hb2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI hr1 hr2
+      obtain ⟨rfl, rfl⟩ := swrlIArgG_unique hI ha1 ha2
+      obtain ⟨hrem, rfl⟩ := swrlIArgG_unique hI hb1 hb2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case dataPropertyAtom hp1 ha1 hb1 =>
     cases h2' with
     | dataPropertyAtom hp2 ha2 hb2 =>
       elim_kw hts
-      obtain ⟨rfl, rfl⟩ := iriP_unique hp1 hp2
-      obtain ⟨rfl, rfl⟩ := swrlIArgP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := swrlDArgP_unique hb1 hb2
+      obtain ⟨rfl, rfl⟩ := hI.unique hp1 hp2
+      obtain ⟨rfl, rfl⟩ := swrlIArgG_unique hI ha1 ha2
+      obtain ⟨hrem, rfl⟩ := swrlDArgG_unique hI hb1 hb2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case sameIndividualAtom ha1 hb1 =>
     cases h2' with
     | sameIndividualAtom ha2 hb2 =>
       elim_kw hts
-      obtain ⟨rfl, rfl⟩ := swrlIArgP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := swrlIArgP_unique hb1 hb2
+      obtain ⟨rfl, rfl⟩ := swrlIArgG_unique hI ha1 ha2
+      obtain ⟨hrem, rfl⟩ := swrlIArgG_unique hI hb1 hb2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case differentIndividualsAtom ha1 hb1 =>
     cases h2' with
     | differentIndividualsAtom ha2 hb2 =>
       elim_kw hts
-      obtain ⟨rfl, rfl⟩ := swrlIArgP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := swrlIArgP_unique hb1 hb2
+      obtain ⟨rfl, rfl⟩ := swrlIArgG_unique hI ha1 ha2
+      obtain ⟨hrem, rfl⟩ := swrlIArgG_unique hI hb1 hb2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case builtinAtom hb1 hm1 =>
     cases h2' with
     | builtinAtom hb2 hm2 =>
       elim_kw hts
-      obtain ⟨rfl, rfl⟩ := iriP_unique hb1 hb2
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => swrlDArgP_not_head_rparen h)
-        (fun _ _ _ _ _ => swrlDArgP_unique) hm1 hm2
+      obtain ⟨rfl, rfl⟩ := hI.unique hb1 hb2
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => swrlDArgG_not_head_rparen h)
+        (fun _ _ _ _ _ => swrlDArgG_unique hI) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
 
-private theorem swrlRuleP_unique {docId pm ts r1 r2 u1 u2}
-    (h1 : SWRLRuleP docId pm ts r1 u1) (h2 : SWRLRuleP docId pm ts r2 u2) :
+theorem swrlRuleG_unique {I : IRIRel} {A : AnnotsRel} (hI : DetIRI I) (hA : DetAnnots A)
+    {docId pm ts r1 r2 u1 u2}
+    (h1 : SWRLRuleG I A docId pm ts r1 u1) (h2 : SWRLRuleG I A docId pm ts r2 u2) :
     r1 = r2 ∧ u1 = u2 := by
   cases h1 with
   | mk ha1 hb1 hh1 =>
     cases h2 with
     | mk ha2 hb2 hh2 =>
-      have hts1 := annotationsP_unique ha1 ha2
+      have hts1 := hA.unique ha1 ha2
       injection hts1 with _ hts1'
       injection hts1' with _ hts1''
       subst hts1''
-      obtain ⟨hts2, rfl⟩ := manyP_unique (fun _ _ _ h => swrlAtomP_not_head_rparen h)
-        (fun _ _ _ _ _ => swrlAtomP_unique) hb1 hb2
+      obtain ⟨hts2, rfl⟩ := manyP_unique (fun _ _ _ h => swrlAtomG_not_head_rparen h)
+        (fun _ _ _ _ _ => swrlAtomG_unique hI) hb1 hb2
       injection hts2 with _ hts2'
       injection hts2' with _ hts2''
       injection hts2'' with _ hts2'''
       subst hts2'''
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => swrlAtomP_not_head_rparen h)
-        (fun _ _ _ _ _ => swrlAtomP_unique) hh1 hh2
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => swrlAtomG_not_head_rparen h)
+        (fun _ _ _ _ _ => swrlAtomG_unique hI) hh1 hh2
       injection hrem with _ hrem'
       injection hrem' with _ hrem''
       exact ⟨hrem'', rfl⟩
 
-private theorem entityP_unique {pm ts r1 r2 d1 d2}
-    (h1 : EntityP pm ts r1 d1) (h2 : EntityP pm ts r2 d2) : r1 = r2 ∧ d1 = d2 := by
+theorem entityG_unique {I : IRIRel} (hI : DetIRI I) {pm ts r1 r2 d1 d2}
+    (h1 : EntityG I pm ts r1 d1) (h2 : EntityG I pm ts r2 d2) : r1 = r2 ∧ d1 = d2 := by
   cases h1
-  all_goals refine by_eq (P := fun t => EntityP pm t r2 d2) h2 fun ts' hts h2' => ?_
+  all_goals refine by_eq (P := fun t => EntityG I pm t r2 d2) h2 fun ts' hts h2' => ?_
   case cls hi1 =>
     cases h2' with
     | cls hi2 =>
-      elim_kw hts; obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      elim_kw hts; obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case datatype hi1 =>
     cases h2' with
     | datatype hi2 =>
-      elim_kw hts; obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      elim_kw hts; obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case objectProperty hi1 =>
     cases h2' with
     | objectProperty hi2 =>
-      elim_kw hts; obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      elim_kw hts; obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case dataProperty hi1 =>
     cases h2' with
     | dataProperty hi2 =>
-      elim_kw hts; obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      elim_kw hts; obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case annotationProperty hi1 =>
     cases h2' with
     | annotationProperty hi2 =>
-      elim_kw hts; obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      elim_kw hts; obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
   case namedIndividual hi1 =>
     cases h2' with
     | namedIndividual hi2 =>
-      elim_kw hts; obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      elim_kw hts; obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | _ => elim_kw hts
 
-private theorem objPropP_not_chain {pm ts rem r}
-    (h : ObjPropP pm (.keyword "ObjectPropertyChain" :: ts) rem r) : False := by
-  refine by_eq (P := fun t => ObjPropP pm t rem r) h fun ts' hts h' => ?_
+theorem objPropG_not_chain {I : IRIRel} (hI : DetIRI I) {pm ts rem r}
+    (h : ObjPropG I pm (.keyword "ObjectPropertyChain" :: ts) rem r) : False := by
+  refine by_eq (P := fun t => ObjPropG I pm t rem r) h fun ts' hts h' => ?_
   cases h' with
-  | named hi => subst hts; exact iriP_of_kw_false hi
+  | named hi => subst hts; exact hI.not_keyword hi
   | inverse _ => injection hts with hk _; simp at hk
 
-private theorem axiomItemP_not_head_rparen {docId pm ts rem it}
-    (h : AxiomItemP docId pm ts rem it) : ts.head? ≠ some .rparen := by
+theorem axiomItemG_not_head_rparen {I : IRIRel} {A : AnnotsRel} {docId pm ts rem it}
+    (h : AxiomItemG I A docId pm ts rem it) : ts.head? ≠ some .rparen := by
   cases h with
   | dlSafeRule hr => cases hr; simp
   | _ => simp
 
-private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
-    (h1 : AxiomItemP docId pm ts r1 i1) (h2 : AxiomItemP docId pm ts r2 i2) :
+theorem axiomItemG_unique {I : IRIRel} {A : AnnotsRel} (hI : DetIRI I) (hA : DetAnnots A)
+    {docId pm ts r1 r2 i1 i2}
+    (h1 : AxiomItemG I A docId pm ts r1 i1) (h2 : AxiomItemG I A docId pm ts r2 i2) :
     r1 = r2 ∧ i1 = i2 := by
   cases h1
-  all_goals refine by_eq (P := fun t => AxiomItemP docId pm t r2 i2) h2 fun ts' hts h2' => ?_
+  all_goals refine by_eq (P := fun t => AxiomItemG I A docId pm t r2 i2) h2 fun ts' hts h2' => ?_
   case dlSafeRule hr1 =>
     cases hr1 with
     | mk ha1 hb1 hh1 =>
       cases h2' with
       | dlSafeRule hr2 =>
         subst hts
-        obtain ⟨rfl, rfl⟩ := swrlRuleP_unique (SWRLRuleP.mk ha1 hb1 hh1) hr2
+        obtain ⟨rfl, rfl⟩ := swrlRuleG_unique hI hA (SWRLRuleG.mk ha1 hb1 hh1) hr2
         exact ⟨rfl, rfl⟩
       | _ => elim_kw hts
   case declaration ha1 he1 =>
     cases h2' with
     | declaration ha2 he2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := entityP_unique he1 he2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hrem, rfl⟩ := entityG_unique hI he1 he2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1296,10 +1310,10 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | annotAssertion ha2 hp2 hs2 hv2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique hp1 hp2
-      obtain ⟨rfl, rfl⟩ := annotationSubjectP_unique hs1 hs2
-      obtain ⟨hrem, rfl⟩ := annotationValueP_unique hv1 hv2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique hp1 hp2
+      obtain ⟨rfl, rfl⟩ := annotationSubjectG_unique hI hs1 hs2
+      obtain ⟨hrem, rfl⟩ := annotationValueG_unique hI hv1 hv2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1307,9 +1321,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | subAnnotProp ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := iriP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨hrem, rfl⟩ := hI.unique h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1317,9 +1331,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | annotDomain ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := iriP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨hrem, rfl⟩ := hI.unique h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1327,9 +1341,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | annotRange ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := iriP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨hrem, rfl⟩ := hI.unique h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1337,9 +1351,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | subClassOf ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := classExprP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := classExprP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := classExprG_unique hI h1a h2a
+      obtain ⟨hrem, rfl⟩ := classExprG_unique hI h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1347,11 +1361,11 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | equivalentClasses ha2 h2a h2b hm2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := classExprP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := classExprP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => classExprP_not_head_rparen h)
-        (fun _ _ _ _ _ => classExprP_unique) hm1 hm2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := classExprG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := classExprG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => classExprG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => classExprG_unique hI) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1359,11 +1373,11 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | disjointClasses ha2 h2a h2b hm2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := classExprP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := classExprP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => classExprP_not_head_rparen h)
-        (fun _ _ _ _ _ => classExprP_unique) hm1 hm2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := classExprG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := classExprG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => classExprG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => classExprG_unique hI) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1371,12 +1385,12 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | disjointUnion ha2 hh2 h2a h2b hm2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique hh1 hh2
-      obtain ⟨rfl, rfl⟩ := classExprP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := classExprP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => classExprP_not_head_rparen h)
-        (fun _ _ _ _ _ => classExprP_unique) hm1 hm2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique hh1 hh2
+      obtain ⟨rfl, rfl⟩ := classExprG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := classExprG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => classExprG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => classExprG_unique hI) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1384,36 +1398,36 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | subObjectProperty ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := objPropP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1a h2a
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | subObjectPropertyChain ha2 _ _ _ _ =>
       elim_kw hts
-      have heq := annotationsP_unique ha1 ha2
+      have heq := hA.unique ha1 ha2
       rw [heq] at h1a
-      exact (objPropP_not_chain h1a).elim
+      exact (objPropG_not_chain hI h1a).elim
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
   case subObjectPropertyChain ha1 h1a h1b hm1 hs1 =>
     cases h2' with
     | subObjectProperty ha2 h2a _ =>
       elim_kw hts
-      have heq := annotationsP_unique ha1 ha2
+      have heq := hA.unique ha1 ha2
       rw [← heq] at h2a
-      exact (objPropP_not_chain h2a).elim
+      exact (objPropG_not_chain hI h2a).elim
     | subObjectPropertyChain ha2 h2a h2b hm2 hs2 =>
       elim_kw hts
-      have heq := annotationsP_unique ha1 ha2
+      have heq := hA.unique ha1 ha2
       injection heq with _ heq'
       injection heq' with _ heq''
       subst heq''
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1b h2b
-      obtain ⟨hts4, rfl⟩ := manyP_unique (fun _ _ _ h => objPropP_not_head_rparen h)
-        (fun _ _ _ _ _ => objPropP_unique) hm1 hm2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1b h2b
+      obtain ⟨hts4, rfl⟩ := manyP_unique (fun _ _ _ h => objPropG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => objPropG_unique hI) hm1 hm2
       injection hts4 with _ hts4'; subst hts4'
-      obtain ⟨hrem, rfl⟩ := objPropP_unique hs1 hs2
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI hs1 hs2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1421,11 +1435,11 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | equivalentObjectProperties ha2 h2a h2b hm2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => objPropP_not_head_rparen h)
-        (fun _ _ _ _ _ => objPropP_unique) hm1 hm2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => objPropG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => objPropG_unique hI) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1433,11 +1447,11 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | disjointObjectProperties ha2 h2a h2b hm2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => objPropP_not_head_rparen h)
-        (fun _ _ _ _ _ => objPropP_unique) hm1 hm2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => objPropG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => objPropG_unique hI) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1445,9 +1459,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | inverseObjectProperties ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := objPropP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1a h2a
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1455,9 +1469,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | objectPropertyDomain ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := classExprP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1a h2a
+      obtain ⟨hrem, rfl⟩ := classExprG_unique hI h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1465,9 +1479,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | objectPropertyRange ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := classExprP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1a h2a
+      obtain ⟨hrem, rfl⟩ := classExprG_unique hI h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1475,8 +1489,8 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | functionalObjectProperty ha2 h2a =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := objPropP_unique h1a h2a
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI h1a h2a
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1484,8 +1498,8 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | inverseFunctionalObjectProperty ha2 h2a =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := objPropP_unique h1a h2a
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI h1a h2a
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1493,8 +1507,8 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | reflexiveObjectProperty ha2 h2a =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := objPropP_unique h1a h2a
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI h1a h2a
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1502,8 +1516,8 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | irreflexiveObjectProperty ha2 h2a =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := objPropP_unique h1a h2a
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI h1a h2a
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1511,8 +1525,8 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | symmetricObjectProperty ha2 h2a =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := objPropP_unique h1a h2a
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI h1a h2a
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1520,8 +1534,8 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | asymmetricObjectProperty ha2 h2a =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := objPropP_unique h1a h2a
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI h1a h2a
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1529,8 +1543,8 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | transitiveObjectProperty ha2 h2a =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := objPropP_unique h1a h2a
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hrem, rfl⟩ := objPropG_unique hI h1a h2a
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1538,9 +1552,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | subDataProperty ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := iriP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨hrem, rfl⟩ := hI.unique h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1548,11 +1562,11 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | equivalentDataProperties ha2 h2a h2b hm2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => iriP_not_head_rparen h)
-        (fun _ _ _ _ _ => iriP_unique) hm1 hm2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨rfl, rfl⟩ := hI.unique h1b h2b
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => hI.not_rparen h)
+        (fun _ _ _ _ _ => hI.unique) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1560,11 +1574,11 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | disjointDataProperties ha2 h2a h2b hm2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => iriP_not_head_rparen h)
-        (fun _ _ _ _ _ => iriP_unique) hm1 hm2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨rfl, rfl⟩ := hI.unique h1b h2b
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => hI.not_rparen h)
+        (fun _ _ _ _ _ => hI.unique) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1572,9 +1586,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | dataPropertyDomain ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := classExprP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨hrem, rfl⟩ := classExprG_unique hI h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1582,9 +1596,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | dataPropertyRange ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := dataRangeP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨hrem, rfl⟩ := dataRangeG_unique hI h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1592,8 +1606,8 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | functionalDataProperty ha2 h2a =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hrem, rfl⟩ := iriP_unique h1a h2a
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hrem, rfl⟩ := hI.unique h1a h2a
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1601,9 +1615,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | datatypeDefinition ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := dataRangeP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨hrem, rfl⟩ := dataRangeG_unique hI h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1611,15 +1625,15 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | hasKey ha2 hc2 hos2 hds2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨hts2, rfl⟩ := classExprP_unique hc1 hc2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨hts2, rfl⟩ := classExprG_unique hI hc1 hc2
       injection hts2 with _ hts2'; subst hts2'
-      obtain ⟨hts3, rfl⟩ := manyP_unique (fun _ _ _ h => objPropP_not_head_rparen h)
-        (fun _ _ _ _ _ => objPropP_unique) hos1 hos2
+      obtain ⟨hts3, rfl⟩ := manyP_unique (fun _ _ _ h => objPropG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => objPropG_unique hI) hos1 hos2
       injection hts3 with _ hts3'
       injection hts3' with _ hts3''; subst hts3''
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => iriP_not_head_rparen h)
-        (fun _ _ _ _ _ => iriP_unique) hds1 hds2
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => hI.not_rparen h)
+        (fun _ _ _ _ _ => hI.unique) hds1 hds2
       injection hrem with _ hrem'
       injection hrem' with _ hrem''; exact ⟨hrem'', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
@@ -1628,11 +1642,11 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | sameIndividual ha2 h2a h2b hm2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := individualP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := individualP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => individualP_not_head_rparen h)
-        (fun _ _ _ _ _ => individualP_unique) hm1 hm2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := individualG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := individualG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => individualG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => individualG_unique hI) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1640,11 +1654,11 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | differentIndividuals ha2 h2a h2b hm2 =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := individualP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := individualP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => individualP_not_head_rparen h)
-        (fun _ _ _ _ _ => individualP_unique) hm1 hm2
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := individualG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := individualG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := manyP_unique (fun _ _ _ h => individualG_not_head_rparen hI h)
+        (fun _ _ _ _ _ => individualG_unique hI) hm1 hm2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1652,9 +1666,9 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | classAssertion ha2 h2a h2b =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := classExprP_unique h1a h2a
-      obtain ⟨hrem, rfl⟩ := individualP_unique h1b h2b
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := classExprG_unique hI h1a h2a
+      obtain ⟨hrem, rfl⟩ := individualG_unique hI h1b h2b
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1662,10 +1676,10 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | objectAssertion ha2 h2a h2b h2c =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := individualP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := individualP_unique h1c h2c
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := individualG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := individualG_unique hI h1c h2c
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1673,10 +1687,10 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | negativeObjectAssertion ha2 h2a h2b h2c =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := objPropP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := individualP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := individualP_unique h1c h2c
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := objPropG_unique hI h1a h2a
+      obtain ⟨rfl, rfl⟩ := individualG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := individualG_unique hI h1c h2c
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1684,10 +1698,10 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | dataAssertion ha2 h2a h2b h2c =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := individualP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := literalP_unique h1c h2c
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨rfl, rfl⟩ := individualG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := literalG_unique hI h1c h2c
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1695,10 +1709,10 @@ private theorem axiomItemP_unique {docId pm ts r1 r2 i1 i2}
     cases h2' with
     | negativeDataAssertion ha2 h2a h2b h2c =>
       elim_kw hts
-      obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨rfl, rfl⟩ := iriP_unique h1a h2a
-      obtain ⟨rfl, rfl⟩ := individualP_unique h1b h2b
-      obtain ⟨hrem, rfl⟩ := literalP_unique h1c h2c
+      obtain rfl := hA.unique ha1 ha2
+      obtain ⟨rfl, rfl⟩ := hI.unique h1a h2a
+      obtain ⟨rfl, rfl⟩ := individualG_unique hI h1b h2b
+      obtain ⟨hrem, rfl⟩ := literalG_unique hI h1c h2c
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
     | dlSafeRule hr => cases hr; elim_kw hts
     | _ => elim_kw hts
@@ -1723,40 +1737,43 @@ private theorem iriP_not_notIRIStart {pm ts rem iri} (h : IRIP pm ts rem iri) :
   | full => exact h1 _ rfl
   | «abbrev» _ _ => exact h2 _ _ rfl
 
-private theorem optHeaderIRIsP_unique {pm ts r1 r2 h1v h2v}
-    (h1 : OptHeaderIRIsP pm ts r1 h1v) (h2 : OptHeaderIRIsP pm ts r2 h2v) :
+theorem optHeaderIRIsG_unique {I : IRIRel} {Stop : List Terminal → Prop}
+    (hI : DetIRI I) (hStop : ∀ {pm ts rem i}, I pm ts rem i → ¬ Stop ts)
+    {pm ts r1 r2 h1v h2v}
+    (h1 : OptHeaderIRIsG I Stop pm ts r1 h1v)
+    (h2 : OptHeaderIRIsG I Stop pm ts r2 h2v) :
     r1 = r2 ∧ h1v = h2v := by
   cases h1 with
   | none hn1 =>
     cases h2 with
     | none _ => exact ⟨rfl, rfl⟩
-    | ontOnly hi _ | ontAndVer hi _ => exact (iriP_not_notIRIStart hi hn1).elim
+    | ontOnly hi _ | ontAndVer hi _ => exact (hStop hi hn1).elim
   | ontOnly hi1 hn1 =>
     cases h2 with
-    | none hn2 => exact (iriP_not_notIRIStart hi1 hn2).elim
+    | none hn2 => exact (hStop hi1 hn2).elim
     | ontOnly hi2 _ =>
-      obtain ⟨rfl, rfl⟩ := iriP_unique hi1 hi2; exact ⟨rfl, rfl⟩
+      obtain ⟨rfl, rfl⟩ := hI.unique hi1 hi2; exact ⟨rfl, rfl⟩
     | ontAndVer hi2 hv2 =>
-      obtain ⟨rfl, _⟩ := iriP_unique hi1 hi2
-      exact (iriP_not_notIRIStart hv2 hn1).elim
+      obtain ⟨rfl, _⟩ := hI.unique hi1 hi2
+      exact (hStop hv2 hn1).elim
   | ontAndVer hi1 hv1 =>
     cases h2 with
-    | none hn2 => exact (iriP_not_notIRIStart hi1 hn2).elim
+    | none hn2 => exact (hStop hi1 hn2).elim
     | ontOnly hi2 hn2 =>
-      obtain ⟨rfl, _⟩ := iriP_unique hi1 hi2
-      exact (iriP_not_notIRIStart hv1 hn2).elim
+      obtain ⟨rfl, _⟩ := hI.unique hi1 hi2
+      exact (hStop hv1 hn2).elim
     | ontAndVer hi2 hv2 =>
-      obtain ⟨rfl, rfl⟩ := iriP_unique hi1 hi2
-      obtain ⟨rfl, rfl⟩ := iriP_unique hv1 hv2
+      obtain ⟨rfl, rfl⟩ := hI.unique hi1 hi2
+      obtain ⟨rfl, rfl⟩ := hI.unique hv1 hv2
       exact ⟨rfl, rfl⟩
 
-private theorem importP_unique {pm ts r1 r2 i1 i2}
-    (h1 : ImportP pm ts r1 i1) (h2 : ImportP pm ts r2 i2) : r1 = r2 ∧ i1 = i2 := by
+theorem importG_unique {I : IRIRel} (hI : DetIRI I) {pm ts r1 r2 i1 i2}
+    (h1 : ImportG I pm ts r1 i1) (h2 : ImportG I pm ts r2 i2) : r1 = r2 ∧ i1 = i2 := by
   cases h1 with
   | mk hi1 =>
     cases h2 with
     | mk hi2 =>
-      obtain ⟨hrem, rfl⟩ := iriP_unique hi1 hi2
+      obtain ⟨hrem, rfl⟩ := hI.unique hi1 hi2
       injection hrem with _ hrem'; exact ⟨hrem', rfl⟩
 
 private theorem importP_head_is_import {pm ts rem i} (h : ImportP pm ts rem i) :
@@ -1774,14 +1791,14 @@ theorem documentP_unique {docId : String} {ts : List Terminal} {d1 d2 : ParsedDo
       injection hts1 with _ hts1'
       injection hts1' with _ hts1''
       subst hts1''
-      obtain ⟨rfl, hhdr⟩ := optHeaderIRIsP_unique hh1 hh2
+      obtain ⟨rfl, hhdr⟩ := optHeaderIRIsG_unique iriP_det (fun h => iriP_not_notIRIStart h) hh1 hh2
       injection hhdr with hont hver; subst hont; subst hver
       obtain ⟨rfl, rfl⟩ := manyP_unique
         (fun _ _ _ h => importP_head_is_import h)
-        (fun _ _ _ _ _ => importP_unique) hi1 hi2
+        (fun _ _ _ _ _ => importG_unique iriP_det) hi1 hi2
       obtain rfl := annotationsP_unique ha1 ha2
-      obtain ⟨_, rfl⟩ := manyP_unique (fun _ _ _ h => axiomItemP_not_head_rparen h)
-        (fun _ _ _ _ _ => axiomItemP_unique) hx1 hx2
+      obtain ⟨_, rfl⟩ := manyP_unique (fun _ _ _ h => axiomItemG_not_head_rparen h)
+        (fun _ _ _ _ _ => axiomItemG_unique iriP_det annotationsP_det) hx1 hx2
       rfl
 
 /-- **Main uniqueness theorem**: a functional-syntax text denotes at most one
@@ -2198,7 +2215,7 @@ private theorem greedy_nat {w rest : List Char} {n : Nat}
         · exact (isAsciiDigit_ne_char hd0 (by decide) rfl).elim
         · exact (isPNCharsBase_not_digit hb hd0).elim
 
-private theorem isPNChars_of_prefix {cs : List Char} (h : IsPNPrefix cs) :
+theorem isPNChars_of_prefix {cs : List Char} (h : IsPNPrefix cs) :
     ∀ c ∈ cs, IsPNChars c ∨ c = '.' := by
   obtain ⟨c0, rest, rfl, hb, hrest⟩ := h
   intro c hc
@@ -2210,7 +2227,7 @@ private theorem isPNChars_of_prefix {cs : List Char} (h : IsPNPrefix cs) :
       · exact hmid c hm1
       · rw [List.mem_singleton] at hm2; subst hm2; exact Or.inl hlast
 
-private theorem isPNChars_of_local {cs : List Char} (h : IsPNLocal cs) :
+theorem isPNChars_of_local {cs : List Char} (h : IsPNLocal cs) :
     ∀ c ∈ cs, IsPNChars c ∨ c = '.' := by
   obtain ⟨c0, rest, rfl, h0, hrest⟩ := h
   intro c hc
@@ -2471,7 +2488,7 @@ private theorem not_pn_or_colon_of_delim {c : Char}
   · exact h1 c (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
       (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))))))))
 
-private theorem isAbsoluteIRI_urn (tail : List Char)
+theorem isAbsoluteIRI_urn (tail : List Char)
     (ht : ∀ c ∈ tail, IsIRIChar c) : IsAbsoluteIRI ('u' :: 'r' :: 'n' :: ':' :: tail) :=
   ⟨'u', ['r', 'n'], tail, rfl, Or.inr ⟨by decide, by decide⟩,
     fun c hc => by
@@ -2479,7 +2496,7 @@ private theorem isAbsoluteIRI_urn (tail : List Char)
       rcases hc with rfl | rfl <;> exact Or.inl (Or.inl (Or.inr ⟨by decide, by decide⟩)),
     ht⟩
 
-private theorem isAbsoluteIRI_http (tail : List Char)
+theorem isAbsoluteIRI_http (tail : List Char)
     (ht : ∀ c ∈ tail, IsIRIChar c) : IsAbsoluteIRI ('h' :: 't' :: 't' :: 'p' :: ':' :: tail) :=
   ⟨'h', ['t', 't', 'p'], tail, rfl, Or.inr ⟨by decide, by decide⟩,
     fun c hc => by
@@ -2487,7 +2504,7 @@ private theorem isAbsoluteIRI_http (tail : List Char)
       rcases hc with rfl | rfl | rfl <;> exact Or.inl (Or.inl (Or.inr ⟨by decide, by decide⟩)),
     ht⟩
 
-private theorem isIRIChar_of_check {c : Char}
+theorem isIRIChar_of_check {c : Char}
     (h : (0x20 < c.toNat && c.toNat ≤ 0xD7FF &&
       c != '<' && c != '>' && c != '"' && c != '{' && c != '}' &&
       c != '|' && c != '\\' && c != '^' && c != '`') = true) : IsIRIChar c := by
@@ -2496,7 +2513,7 @@ private theorem isIRIChar_of_check {c : Char}
   exact ⟨Or.inr (Or.inr (Or.inr (Or.inl ⟨by omega, h2⟩))), h1,
     h3, h4, h5, h6, h7, h8, h9, h10, h11⟩
 
-private theorem isPNChars_of_ascii {c : Char}
+theorem isPNChars_of_ascii {c : Char}
     (h : (('A' ≤ c && c ≤ 'Z') || ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9') ||
           c == '_' || c == '-') = true) : IsPNChars c := by
   simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
@@ -2507,7 +2524,7 @@ private theorem isPNChars_of_ascii {c : Char}
   · exact Or.inl (Or.inr rfl)
   · exact Or.inr (Or.inl rfl)
 
-private theorem isPNLocal_of_ascii {s : String}
+theorem isPNLocal_of_ascii {s : String}
     (h : (match s.toList with
           | [] => false
           | c0 :: rest =>
@@ -2540,7 +2557,7 @@ private theorem isPNLocal_of_ascii {s : String}
         · exact isPNChars_of_ascii
             (h.2 last (hrestEq ▸ List.mem_append_right _ (List.mem_singleton_self _)))
 
-private theorem isPNPrefix_of_ascii {s : String}
+theorem isPNPrefix_of_ascii {s : String}
     (h : (match s.toList with
           | [] => false
           | c0 :: rest =>
@@ -2568,7 +2585,7 @@ private theorem isPNPrefix_of_ascii {s : String}
         · exact isPNChars_of_ascii
             (h.2 last (hrestEq ▸ List.mem_append_right _ (List.mem_singleton_self _)))
 
-private theorem isBCP47_en : IsBCP47LangTag "en".toList :=
+theorem isBCP47_en : IsBCP47LangTag "en".toList :=
   ⟨[['e', 'n']], [], [], [], [], [],
     Or.inl ⟨['e', 'n'], [], rfl,
       ⟨by decide, by decide, fun c hc => by
@@ -2584,23 +2601,23 @@ private def concatStr : List String → String
   | [] => ""
   | s :: ss => s ++ concatStr ss
 
-private theorem toList_concatStr (ss : List String) :
+theorem toList_concatStr (ss : List String) :
     (concatStr ss).toList = (ss.map String.toList).flatten := by
   induction ss with
   | nil => decide
   | cons s ss ih => simp [concatStr, String.toList_append, ih]
 
-private theorem toList_lparen : "(".toList = ['('] := by decide
-private theorem toList_rparen : ")".toList = [')'] := by decide
-private theorem toList_eq : "=".toList = ['='] := by decide
-private theorem toList_sp : " ".toList = [' '] := by decide
-private theorem toList_lt : "<".toList = ['<'] := by decide
-private theorem toList_gt : ">".toList = ['>'] := by decide
-private theorem toList_colon : ":".toList = [':'] := by decide
-private theorem toList_at : "@".toList = ['@'] := by decide
-private theorem toList_caret2 : "^^".toList = ['^', '^'] := by decide
-private theorem toList_quote : "\"".toList = ['"'] := by decide
-private theorem toList_empty : "".toList = [] := by decide
+theorem toList_lparen : "(".toList = ['('] := by decide
+theorem toList_rparen : ")".toList = [')'] := by decide
+theorem toList_eq : "=".toList = ['='] := by decide
+theorem toList_sp : " ".toList = [' '] := by decide
+theorem toList_lt : "<".toList = ['<'] := by decide
+theorem toList_gt : ">".toList = ['>'] := by decide
+theorem toList_colon : ":".toList = [':'] := by decide
+theorem toList_at : "@".toList = ['@'] := by decide
+theorem toList_caret2 : "^^".toList = ['^', '^'] := by decide
+theorem toList_quote : "\"".toList = ['"'] := by decide
+theorem toList_empty : "".toList = [] := by decide
 private theorem toList_n : "n".toList = ['n'] := by decide
 private theorem toList_o : "o".toList = ['o'] := by decide
 private theorem toList_hi : "hi".toList = ['h', 'i'] := by decide
@@ -2611,23 +2628,23 @@ private theorem toList_x : "x".toList = ['x'] := by decide
 private theorem toList_esc : "\\\"\\\\".toList = ['\\', '"', '\\', '\\'] := by decide
 private theorem toList_10 : "10".toList = ['1', '0'] := by decide
 
-private theorem toList_wrap_iri (s : String) :
+theorem toList_wrap_iri (s : String) :
     ("<" ++ s ++ ">").toList = '<' :: s.toList ++ ['>'] := by
   simp [String.toList_append, toList_lt, toList_gt]
 
-private theorem toList_prefix_tok (p : String) :
+theorem toList_prefix_tok (p : String) :
     (p ++ ":").toList = p.toList ++ [':'] := by
   simp [String.toList_append, toList_colon]
 
-private theorem toList_abbrev_tok (p l : String) :
+theorem toList_abbrev_tok (p l : String) :
     (p ++ ":" ++ l).toList = p.toList ++ ':' :: l.toList := by
   simp [String.toList_append, toList_colon]
 
-private theorem toList_lang_tok (t : String) :
+theorem toList_lang_tok (t : String) :
     ("@" ++ t).toList = '@' :: t.toList := by
   simp [String.toList_append, toList_at]
 
-private theorem toList_quoted_tok (raw : String) :
+theorem toList_quoted_tok (raw : String) :
     ("\"" ++ raw ++ "\"").toList = '"' :: raw.toList ++ ['"'] := by
   simp [String.toList_append, toList_quote]
 
@@ -2647,7 +2664,7 @@ theorem pos_empty_ontology :
     refine Tokenizes.emitNoSep (greedy_rparen []) (Or.inr (Or.inl rfl)) Tokenizes.nil
   · exact DocumentP.mk
       (PrefixDeclsP.nil (by simp))
-      (OptHeaderIRIsP.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
+      (OptHeaderIRIsG.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
       (ManyP.nil (by simp))
       (AnnotationsP.nil (by simp))
       (ManyP.nil rfl)
@@ -2677,7 +2694,7 @@ theorem pos_cr_terminated_comment :
     refine Tokenizes.emitNoSep (greedy_rparen []) (Or.inr (Or.inl rfl)) Tokenizes.nil
   · exact DocumentP.mk
       (PrefixDeclsP.nil (by simp))
-      (OptHeaderIRIsP.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
+      (OptHeaderIRIsG.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
       (ManyP.nil (by simp))
       (AnnotationsP.nil (by simp))
       (ManyP.nil rfl)
@@ -2713,7 +2730,7 @@ theorem pos_comment_after_keyword :
     refine Tokenizes.emitNoSep (greedy_rparen []) (Or.inr (Or.inl rfl)) Tokenizes.nil
   · exact DocumentP.mk
       (PrefixDeclsP.nil (by simp))
-      (OptHeaderIRIsP.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
+      (OptHeaderIRIsG.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
       (ManyP.nil (by simp))
       (AnnotationsP.nil (by simp))
       (ManyP.nil rfl)
@@ -2799,17 +2816,17 @@ theorem pos_greedy_keyword_prefix :
     refine Tokenizes.emitNoSep (greedy_rparen _) (Or.inr (Or.inl rfl)) Tokenizes.nil
   · exact DocumentP.mk
       (PrefixDeclsP.cons (by simp [IsStandardPrefixName]) rfl (PrefixDeclsP.nil (by simp)))
-      (OptHeaderIRIsP.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
+      (OptHeaderIRIsG.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
       (ManyP.nil (by simp))
       (AnnotationsP.nil (by simp))
       (ManyP.cons
-        (AxiomItemP.classAssertion (AnnotationsP.nil (by simp))
-          (ClassExprP.named (IRIP.abbrev (pfx := "SubClassOf") (loc := "A")
+        (AxiomItemG.classAssertion (AnnotationsP.nil (by simp))
+          (ClassExprG.named (IRIP.abbrev (pfx := "SubClassOf") (loc := "A")
             (base := "http://e.org/#") rfl hirA))
-          IndividualP.anon)
+          IndividualG.anon)
         (ManyP.nil rfl))
 
-private theorem isIRIChar_of_all {s : String}
+theorem isIRIChar_of_all {s : String}
     (h : (s.toList.all (fun ch =>
       0x20 < ch.toNat && ch.toNat ≤ 0xD7FF &&
       ch != '<' && ch != '>' && ch != '"' && ch != '{' && ch != '}' &&
@@ -2817,7 +2834,7 @@ private theorem isIRIChar_of_all {s : String}
     ∀ c ∈ s.toList, IsIRIChar c :=
   fun c hc => isIRIChar_of_check (List.all_eq_true.mp h c hc)
 
-private theorem notDelim_of_ne {c : Char} (h1 : c ≠ '=') (h2 : c ≠ '(') (h3 : c ≠ ')')
+theorem notDelim_of_ne {c : Char} (h1 : c ≠ '=') (h2 : c ≠ '(') (h3 : c ≠ ')')
     (h4 : c ≠ '<') (h5 : c ≠ '>') (h6 : c ≠ '@') (h7 : c ≠ '^') : ¬ IsDelimiter c := by
   intro hd; rcases hd with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> contradiction
 
@@ -3066,41 +3083,41 @@ theorem pos_header_imports_annotations :
     refine Tokenizes.emitNoSep (greedy_rparen _) (Or.inr (Or.inl rfl)) Tokenizes.nil
   · refine DocumentP.mk
       (PrefixDeclsP.cons (by simp [IsStandardPrefixName]) rfl (PrefixDeclsP.nil (by simp)))
-      (OptHeaderIRIsP.ontAndVer IRIP.full IRIP.full)
-      (ManyP.cons (ImportP.mk IRIP.full) (ManyP.nil (by simp)))
+      (OptHeaderIRIsG.ontAndVer IRIP.full IRIP.full)
+      (ManyP.cons (ImportG.mk IRIP.full) (ManyP.nil (by simp)))
       (AnnotationsP.cons
         (AnnotationP.mk
           (AnnotationsP.cons
             (AnnotationP.mk (AnnotationsP.nil (by simp))
               (IRIP.abbrev (pfx := "rdfs") (loc := "comment")
                 (base := "http://www.w3.org/2000/01/rdf-schema#") rfl hirCmt)
-              (AnnotationValueP.lit (LiteralP.plainLit (by simp) (fun _ h => by simp at h))))
+              (AnnotationValueG.lit (LiteralG.plainLit (by simp) (fun _ h => by simp at h))))
             (AnnotationsP.nil (by simp)))
           (IRIP.abbrev (pfx := "rdfs") (loc := "label")
             (base := "http://www.w3.org/2000/01/rdf-schema#") rfl hirLbl)
-          (AnnotationValueP.lit (LiteralP.plainLit (by simp) (fun _ h => by simp at h))))
+          (AnnotationValueG.lit (LiteralG.plainLit (by simp) (fun _ h => by simp at h))))
         (AnnotationsP.nil (by simp)))
       (ManyP.cons
-        (AxiomItemP.declaration (AnnotationsP.nil (by simp))
-          (EntityP.cls (IRIP.abbrev (pfx := "") (loc := "A")
+        (AxiomItemG.declaration (AnnotationsP.nil (by simp))
+          (EntityG.cls (IRIP.abbrev (pfx := "") (loc := "A")
             (base := "http://e.org/#") rfl hirA)))
         (ManyP.cons
-          (AxiomItemP.annotAssertion (AnnotationsP.nil (by simp))
+          (AxiomItemG.annotAssertion (AnnotationsP.nil (by simp))
             (IRIP.abbrev (pfx := "rdfs") (loc := "label")
               (base := "http://www.w3.org/2000/01/rdf-schema#") rfl hirLbl)
-            (AnnotationSubjectP.iri (IRIP.abbrev (pfx := "") (loc := "A")
+            (AnnotationSubjectG.iri (IRIP.abbrev (pfx := "") (loc := "A")
               (base := "http://e.org/#") rfl hirA))
-            (AnnotationValueP.lit LiteralP.langLit))
+            (AnnotationValueG.lit LiteralG.langLit))
           (ManyP.nil rfl)))
 
-/-- Positive test: string escapes `\"` & `\\`, plain literal (W3C §5.7 `rdf:PlainLiteral`),
+/-- Positive test: string escapes `\"` & `\\`, plain literal (`xsd:string` AST convention),
     and typed literal with spaces around `^^` (`"1" ^^ xsd:integer`, W3C §2.2). -/
 theorem pos_literals_and_escapes :
     let doc : ParsedDocument :=
       { prefixes := ("", "http://e.org/#") :: standardPrefixes
         ontology :=
           [ .dataAssertion "http://e.org/#d" (.named "http://e.org/#a")
-              ⟨"\"\\@", plainLiteralDatatype⟩,
+              ⟨"\"\\", xsdStringDatatype⟩,
             .dataAssertion "http://e.org/#d" (.named "http://e.org/#a")
               ⟨"1", "http://www.w3.org/2001/XMLSchema#integer"⟩ ] }
     Denotes "doc:0"
@@ -3268,21 +3285,21 @@ theorem pos_literals_and_escapes :
     refine Tokenizes.emitNoSep (greedy_rparen _) (Or.inr (Or.inl rfl)) Tokenizes.nil
   · refine DocumentP.mk
       (PrefixDeclsP.cons (by simp [IsStandardPrefixName]) rfl (PrefixDeclsP.nil (by simp)))
-      (OptHeaderIRIsP.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
+      (OptHeaderIRIsG.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
       (ManyP.nil (by simp))
       (AnnotationsP.nil (by simp))
       (ManyP.cons
-        (AxiomItemP.dataAssertion (AnnotationsP.nil (by simp))
+        (AxiomItemG.dataAssertion (AnnotationsP.nil (by simp))
           (IRIP.abbrev (pfx := "") (loc := "d") (base := "http://e.org/#") rfl hirD)
-          (IndividualP.named
+          (IndividualG.named
             (IRIP.abbrev (pfx := "") (loc := "a") (base := "http://e.org/#") rfl hira))
-          (LiteralP.plainLit (by simp) (fun _ h => by simp at h)))
+          (LiteralG.plainLit (by simp) (fun _ h => by simp at h)))
         (ManyP.cons
-          (AxiomItemP.dataAssertion (AnnotationsP.nil (by simp))
+          (AxiomItemG.dataAssertion (AnnotationsP.nil (by simp))
             (IRIP.abbrev (pfx := "") (loc := "d") (base := "http://e.org/#") rfl hirD)
-            (IndividualP.named
+            (IndividualG.named
               (IRIP.abbrev (pfx := "") (loc := "a") (base := "http://e.org/#") rfl hira))
-            (LiteralP.typedLit
+            (LiteralG.typedLit
               (IRIP.abbrev (pfx := "xsd") (loc := "integer")
                 (base := "http://www.w3.org/2001/XMLSchema#") rfl hirInt)))
           (ManyP.nil rfl)))
@@ -3539,38 +3556,38 @@ theorem pos_nary_card_and_swrl :
     refine Tokenizes.emitNoSep (greedy_rparen _) (Or.inr (Or.inl rfl)) Tokenizes.nil
   · refine DocumentP.mk
       (PrefixDeclsP.cons (by simp [IsStandardPrefixName]) rfl (PrefixDeclsP.nil (by simp)))
-      (OptHeaderIRIsP.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
+      (OptHeaderIRIsG.none ⟨fun _ h => by simp at h, fun _ _ h => by simp at h⟩)
       (ManyP.nil (by simp))
       (AnnotationsP.nil (by simp))
       (ManyP.cons
-        (AxiomItemP.subClassOf (AnnotationsP.nil (by simp))
-          (ClassExprP.intersection
-            (ClassExprP.named
+        (AxiomItemG.subClassOf (AnnotationsP.nil (by simp))
+          (ClassExprG.intersection
+            (ClassExprG.named
               (IRIP.abbrev (pfx := "") (loc := "A") (base := "http://e.org/#") rfl hirA))
-            (ClassExprP.named
+            (ClassExprG.named
               (IRIP.abbrev (pfx := "") (loc := "B") (base := "http://e.org/#") rfl hirB))
-            (ClassExprsP.cons
-              (ClassExprP.named
+            (ClassExprsG.cons
+              (ClassExprG.named
                 (IRIP.abbrev (pfx := "") (loc := "C") (base := "http://e.org/#") rfl hirC))
-              (ClassExprsP.nil rfl)))
-          (ClassExprP.objectMinUnqual
-            (ObjPropP.named
+              (ClassExprsG.nil rfl)))
+          (ClassExprG.objectMinUnqual
+            (ObjPropG.named
               (IRIP.abbrev (pfx := "") (loc := "p") (base := "http://e.org/#") rfl hirP))))
         (ManyP.cons
-          (AxiomItemP.dlSafeRule
-            (SWRLRuleP.mk (AnnotationsP.nil (by simp))
+          (AxiomItemG.dlSafeRule
+            (SWRLRuleG.mk (AnnotationsP.nil (by simp))
               (ManyP.cons
-                (SWRLAtomP.classAtom
-                  (ClassExprP.named
+                (SWRLAtomG.classAtom
+                  (ClassExprG.named
                     (IRIP.abbrev (pfx := "") (loc := "A") (base := "http://e.org/#") rfl hirA))
-                  (SWRLIArgP.var
+                  (SWRLIArgG.var
                     (IRIP.abbrev (pfx := "") (loc := "x") (base := "http://e.org/#") rfl hirX)))
                 (ManyP.nil rfl))
               (ManyP.cons
-                (SWRLAtomP.classAtom
-                  (ClassExprP.named
+                (SWRLAtomG.classAtom
+                  (ClassExprG.named
                     (IRIP.abbrev (pfx := "") (loc := "B") (base := "http://e.org/#") rfl hirB))
-                  (SWRLIArgP.var
+                  (SWRLIArgG.var
                     (IRIP.abbrev (pfx := "") (loc := "x") (base := "http://e.org/#") rfl hirX)))
                 (ManyP.nil rfl))))
           (ManyP.nil rfl)))
@@ -3732,7 +3749,7 @@ private theorem classExprP_intersection_inv {docId pm rest rem c}
     ∃ ts1 ts2 c1 c2, ClassExprP docId pm rest ts1 c1 ∧ ClassExprP docId pm ts1 ts2 c2 := by
   refine by_eq (P := fun t => ClassExprP docId pm t rem c) h fun ts' hts h' => ?_
   cases h' with
-  | named hi => subst hts; exact (iriP_of_kw_false hi).elim
+  | named hi => subst hts; exact (iriP_det.not_keyword hi).elim
   | intersection hc1 hc2 _ => elim_kw hts; exact ⟨_, _, _, _, hc1, hc2⟩
   | _ => elim_kw hts
 
@@ -4231,7 +4248,7 @@ theorem neg_empty_annotation :
       cases ha1 with
       | mk ha0 hi0 _ =>
         obtain rfl := annotationsP_of_ne ha0 (by simp)
-        exact iriP_not_head_rparen hi0 rfl
+        exact iriP_det.not_rparen hi0 rfl
 
 /-- Negative test (W3C §13.2): 0-ary `EquivalentClasses()` violates arity ≥ 2. -/
 theorem neg_zero_arity_equiv_classes :
@@ -4261,7 +4278,7 @@ theorem neg_zero_arity_equiv_classes :
   | cons hax _ =>
     obtain ⟨_, _, _, ha0, hc1⟩ := axiomItemP_equivClasses_inv hax
     obtain rfl := annotationsP_of_ne ha0 (by simp)
-    exact classExprP_not_head_rparen hc1 rfl
+    exact classExprG_not_head_rparen iriP_det hc1 rfl
 
 /-- Negative test (W3C §13.2): 1-ary `ObjectIntersectionOf(<urn:A>)` violates arity ≥ 2. -/
 theorem neg_unary_object_intersection :
@@ -4303,7 +4320,7 @@ theorem neg_unary_object_intersection :
     obtain rfl := annotationsP_of_ne ha0 (by simp)
     obtain ⟨_, _, _, _, ha1, ha2⟩ := classExprP_intersection_inv hc1
     obtain rfl := classExprP_fullIRI_inv ha1
-    exact classExprP_not_head_rparen ha2 rfl
+    exact classExprG_not_head_rparen iriP_det ha2 rfl
 
 /-- Negative test: trailing tokens after `Ontology()` are rejected. -/
 theorem neg_trailing_tokens :
@@ -4336,6 +4353,6 @@ theorem neg_trailing_tokens :
     obtain ⟨rfl, _⟩ := manyP_imports_of_ne hi (by simp)
     obtain rfl := annotationsP_of_ne ha (by simp)
     cases hx with
-    | cons hax _ => exact axiomItemP_not_head_rparen hax rfl
+    | cons hax _ => exact axiomItemG_not_head_rparen hax rfl
 
 end Sabrina.OWL2.FunctionalSyntaxSpec
