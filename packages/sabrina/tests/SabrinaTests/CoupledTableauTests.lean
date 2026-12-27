@@ -224,4 +224,33 @@ private def sweetPatternNames : List IRI := ["Ion", "C", "Extra", "State"].map i
     | none, none => true
     | _, _ => false
 
+-- The hypertableau alone: a parent counts towards an at-least bound of its child. `P` is one of the two `Correlate`s
+-- that its description needs, and the one `Cause` that it may have.
+open Sabrina.OWL2.SROIQD Sabrina.OWL2.Interned Sabrina.OWL2.SatGraph Sabrina.OWL2.SatGraph.Coupled in
+open Sabrina.OWL2.Hypertableau in
+private def hypSat (o : Ontology) (a : IRI) : Option Bool := do
+  let (_, p) ← Normalize.normalizeWithDefs o
+  let core := CoreTBox.build p (coupledCoreSeeds p [a] (aboxSeeds p))
+  let (_, res, _, _) := runWithABoxLogged core [a] (aboxSeeds p) none
+  let ix := core.index
+  let ctx := buildLocalCertCtx core ix res.state res.critical
+  let j ← core.table.lookup (.lit a true)
+  match (HypFallback.init core ix).trySatOrRefuteDetailed core ix res.state res.critical ctx res.state #[j] 100000 with
+  | .sat _ => some true
+  | .unsat _ => some false
+  | _ => none
+
+private def described (causes : Nat) : Ontology :=
+  let defines : ObjectProperty := .named (iri "defines")
+  let definedIn : ObjectProperty := .named (iri "definedIn")
+  [.inverseObjectProperties defines definedIn,
+   .subClassOf (n "P") (.intersection (n "Cause") (n "Correlate")),
+   .subClassOf (n "P") (.objectSome definedIn (n "Description")),
+   .subClassOf (n "Description") (.objectMin 2 defines (n "Correlate")),
+   .subClassOf (n "Correlate") (.union (n "Cause") (n "Other")),
+   .subClassOf (n "Description") (.objectMax causes defines (n "Cause"))]
+
+#guard hypSat (described 1) (iri "P") == some true
+#guard hypSat (described 0) (iri "P") == some false
+
 end SabrinaTests.CoupledTableauTests

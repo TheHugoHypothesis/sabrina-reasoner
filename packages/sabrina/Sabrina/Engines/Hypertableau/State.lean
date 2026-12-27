@@ -599,16 +599,13 @@ def scanBlocking (s : HState) (cb : ClauseBase) (chains? : Option ChainAuto) (ha
           if let some (cnt, ρ, _) := cb.minInfo.getD k none then
             if cnt ≥ 2 then minGe2 := minGe2.push ρ
           if hasInverses then
-            let exCheck? : Option (Nat × Nat) :=
+            -- What `b` leaves to its parent, the parent of `u` must give too.
+            let needs? : Option (Nat × Nat × Nat) :=
               match cb.someInfo.getD k none with
-              | some rf => some rf
-              | none =>
-                match cb.minInfo.getD k none with
-                | some (1, ρ, f) => some (ρ, f)
-                | _ => none
-            if let some (ρ, f) := exCheck? then
-              let hasFwdWit := (fwdRoleTargets.getD ρ #[]).any fun rw => s.hasLabel rw f
-              if !hasFwdWit then
+              | some (ρ, f) => some (1, ρ, f)
+              | none => cb.minInfo.getD k none
+            if let some (cnt, ρ, f) := needs? then
+              if ((fwdRoleTargets.getD ρ #[]).filter fun rw => s.hasLabel rw f).size < cnt then
                 predExs := predExs.push (ρ, f)
       return ({ node := b, lset := bSet, lsize := bSet.size, alls, tightMaxs, allMaxRoles, minGe2, negSelfs, predExs, chainStates := (s.chainAt.getD b {}).toArray } : BlockerInfo)
   let { blockerOf, unblocked } := scan
