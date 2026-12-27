@@ -102,4 +102,21 @@ private def sroiqdSample : Ontology := [
   | some h1, some h2 => !h1.consistent && !h2.consistent
   | _, _ => false
 
+-- 6. A disjoint union may be of `owl:Thing` (every individual is in one of the classes) or of
+-- `owl:Nothing` (all the classes are empty)
+#guard
+  let covered : Ontology := [
+    .disjointUnion thing [.named "ex:A", .named "ex:B"],
+    .subClassOf (.named "ex:C") (.complement (.named "ex:A"))
+  ]
+  match classifyOntologyFastRuntime covered with
+  | some h => h.consistent && h.unsatisfiable.isEmpty && h.subsumptions.contains ("ex:C", "ex:B") &&
+      !h.subsumptions.contains ("ex:C", "ex:A")
+  | none => false
+
+#guard
+  match classifyOntologyFastRuntime [.disjointUnion nothing [.named "ex:A", .named "ex:B"]] with
+  | some h => h.consistent && sameIRISet h.unsatisfiable ["ex:A", "ex:B"]
+  | none => false
+
 end SabrinaTests.ClassifierAgreementTests
