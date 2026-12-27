@@ -263,4 +263,23 @@ private def schema : Ontology := [
       h.subsumptions.contains ("ex:Key", "ex:Signed") && !h.subsumptions.contains ("ex:Any", "ex:Key")
   | none => false
 
+-- 15. Axioms about the built-in properties that always hold do not keep an ontology from the coupled classifier
+private def topRole : ObjectProperty := .named "http://www.w3.org/2002/07/owl#topObjectProperty"
+private def bottomRole : ObjectProperty := .named "http://www.w3.org/2002/07/owl#bottomObjectProperty"
+
+private def alwaysTrue : Ontology := [
+  .transitiveObjectProperty topRole, .symmetricObjectProperty topRole, .inverseObjectProperties topRole topRole,
+  .reflexiveObjectProperty topRole, .functionalObjectProperty bottomRole, .subObjectPropertyChain [.named "ex:r"] topRole]
+
+#guard alwaysTrue.all Trivial.alwaysHolds
+-- These say something: `⊤` functional means a single object, `r` below `⊥` that `r` is empty.
+#guard [.functionalObjectProperty topRole, .subObjectProperty (.named "ex:r") bottomRole,
+  .subObjectProperty topRole (.named "ex:r"), .reflexiveObjectProperty bottomRole, .inverseObjectProperties topRole (.named "ex:r"),
+  .irreflexiveObjectProperty topRole].all fun ax => !Trivial.alwaysHolds ax
+
+#guard match classifyCoupled (alwaysTrue ++ [.subClassOf (.named "ex:A") (.objectSome (.named "ex:r") (.named "ex:B")),
+    .objectPropertyDomain (.named "ex:r") (.named "ex:C")]) ["ex:A", "ex:B", "ex:C"] 4 with
+  | some h => h.consistent && h.unsatisfiable.isEmpty && (h.subsumptions.filter fun ab => ab.1 != ab.2) == [("ex:A", "ex:C")]
+  | none => false
+
 end SabrinaTests.ClassifierAgreementTests

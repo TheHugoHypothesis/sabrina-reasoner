@@ -115,4 +115,57 @@ theorem simplifyAxiom_holds (i : Interpretation D) (ax : Axiom) :
   · simp only [axiomHolds, simplify_holds]
   · rfl
 
+private theorem isTopRole_holds {r : ObjectProperty} (h : isTopRole r = true) (i : Interpretation D) (x y : i.Object) :
+    objectHolds i r x y := by
+  cases r <;> obtain rfl := eq_of_beq h <;> exact i.topObjectExt ..
+
+private theorem isBottomRole_holds {r : ObjectProperty} (h : isBottomRole r = true) (i : Interpretation D)
+    (x y : i.Object) : ¬ objectHolds i r x y := by
+  cases r <;> obtain rfl := eq_of_beq h <;> exact fun hr => i.bottomObjectExt _ _ hr
+
+theorem alwaysHolds_holds {ax : Axiom} (h : alwaysHolds ax = true) (i : Interpretation D) : axiomHolds i ax := by
+  unfold alwaysHolds at h
+  split at h
+  · rcases Bool.or_eq_true_iff.mp h with h | h
+    · exact fun x y _ => isTopRole_holds h i x y
+    · exact fun x y hr => absurd hr (isBottomRole_holds h i x y)
+  · exact fun x y _ => isTopRole_holds h i x y
+  · simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+    rcases h with ⟨hr, hs⟩ | ⟨hr, hs⟩
+    · exact fun x y => ⟨fun _ => isTopRole_holds hs i y x, fun _ => isTopRole_holds hr i x y⟩
+    · exact fun x y => ⟨fun h => absurd h (isBottomRole_holds hr i x y), fun h => absurd h (isBottomRole_holds hs i y x)⟩
+  · rcases Bool.or_eq_true_iff.mp h with h | h
+    · exact fun x _ z _ _ => isTopRole_holds h i x z
+    · exact fun x y _ hr => absurd hr (isBottomRole_holds h i x y)
+  · rcases Bool.or_eq_true_iff.mp h with h | h
+    · exact fun x y _ => isTopRole_holds h i y x
+    · exact fun x y hr => absurd hr (isBottomRole_holds h i x y)
+  · exact fun x => isTopRole_holds h i x x
+  · exact fun x => isBottomRole_holds h i x x
+  · exact fun x y hr => absurd hr (isBottomRole_holds h i x y)
+  · exact fun x y _ hr => absurd hr (isBottomRole_holds h i x y)
+  · exact fun x y _ hr => absurd hr (isBottomRole_holds h i y x)
+  · exact fun x y hr => absurd hr (isBottomRole_holds h i x y)
+  · exact fun x y hr => absurd hr (isBottomRole_holds h i x y)
+  · rcases Bool.or_eq_true_iff.mp h with h | h
+    · obtain rfl := eq_of_beq h
+      exact fun x y _ => i.topDataExt x y
+    · obtain rfl := eq_of_beq h
+      exact fun x y hr => absurd hr (i.bottomDataExt x y)
+  · obtain rfl := eq_of_beq h
+    exact fun x y _ hr => absurd hr (i.bottomDataExt x y)
+  · obtain rfl := eq_of_beq h
+    exact fun x y hr => absurd hr (i.bottomDataExt x y)
+  · obtain rfl := eq_of_beq h
+    exact fun x y hr => absurd hr (i.bottomDataExt x y)
+  · cases h
+
+theorem simplified_holds (i : Interpretation D) (ax : Axiom) : satisfies i (simplified ax) ↔ axiomHolds i ax := by
+  unfold simplified
+  split
+  · rename_i h
+    exact ⟨fun _ => alwaysHolds_holds h i, fun _ _ hx => nomatch hx⟩
+  · exact ⟨fun h => (simplifyAxiom_holds i ax).mp (h _ (List.mem_singleton_self _)),
+      fun h x hx => List.mem_singleton.mp hx ▸ (simplifyAxiom_holds i ax).mpr h⟩
+
 end Sabrina.OWL2.Trivial

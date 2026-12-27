@@ -55,4 +55,28 @@ def simplifyAxiom : Axiom → Axiom
   | .classAssertion c a => .classAssertion (simplify c) a
   | ax => ax
 
+def isTopRole : ObjectProperty → Bool
+  | .named r | .inverse r => r == topObjectProperty
+
+def isBottomRole : ObjectProperty → Bool
+  | .named r | .inverse r => r == bottomObjectProperty
+
+/-- Whether `ax`, about properties, holds in every interpretation, such as `TransitiveObjectProperty(owl:topObjectProperty)`
+(`efo`, `nmobr`). The saturation has no rule for axioms about the built-in properties, and would be of no use. -/
+def alwaysHolds : Axiom → Bool
+  | .subObjectProperty r s => isTopRole s || isBottomRole r
+  | .subObjectPropertyChain _ s => isTopRole s
+  | .inverseObjectProperties r s => isTopRole r && isTopRole s || isBottomRole r && isBottomRole s
+  | .transitiveObjectProperty r | .symmetricObjectProperty r => isTopRole r || isBottomRole r
+  | .reflexiveObjectProperty r => isTopRole r
+  | .irreflexiveObjectProperty r | .asymmetricObjectProperty r | .functionalObjectProperty r
+  | .inverseFunctionalObjectProperty r | .objectPropertyDomain r _ | .objectPropertyRange r _ => isBottomRole r
+  | .subDataProperty r s => s == topDataProperty || r == bottomDataProperty
+  | .functionalDataProperty r | .dataPropertyDomain r _ | .dataPropertyRange r _ => r == bottomDataProperty
+  | _ => false
+
+/-- `ax` with simplified classes, or nothing if it says nothing. -/
+def simplified (ax : Axiom) : List Axiom :=
+  if alwaysHolds ax then [] else [simplifyAxiom ax]
+
 end Sabrina.OWL2.Trivial

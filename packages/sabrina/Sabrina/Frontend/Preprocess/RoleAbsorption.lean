@@ -234,9 +234,9 @@ def rewriteExactInclusions : Axiom → List Axiom
   | .objectPropertyDomain r c => [.objectPropertyRange r.converse c]
   | ax => [ax]
 
-/-- Simplify the classes, split the definitions, name the existentials in antecedents, and rewrite the inclusions exactly. -/
+/-- Simplify the axioms, split the definitions, name the existentials in antecedents, and rewrite the inclusions exactly. -/
 def absorbOntology (o : Ontology) : Ontology :=
-  (nameExistentials ((o.map Trivial.simplifyAxiom).flatMap splitDefinition)).flatMap rewriteExactInclusions
+  (nameExistentials ((o.flatMap Trivial.simplified).flatMap splitDefinition)).flatMap rewriteExactInclusions
 
 /-- Whether an IRI uses the reserved prefix of the names that `absorbOntology` introduces. -/
 def usesAbsorbPrefix (s : IRI) : Bool :=
