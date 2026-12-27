@@ -190,6 +190,7 @@ import Proofs.Semantics.Rules.ConclusionEntailment
 import Proofs.Semantics.Rules.DataRelabel
 import Proofs.Semantics.Rules.QueryEntailment
 import Proofs.Semantics.Rules.RealTransfer
+import Proofs.Semantics.Rules.SideBySide
 import Proofs.Semantics.Rules.RealTransferGround
 import Proofs.Semantics.Rules.SWRL
 import Proofs.Semantics.Rules.SWRLBuiltins
@@ -224,6 +225,7 @@ import Proofs.Services.Rules.SWRLReduction.DataAndCEGAR
 import Proofs.Services.Rules.SWRLReduction.DataModelCheck
 import Proofs.Services.Rules.SWRLReduction.DataTheory
 import Proofs.Services.Rules.SWRLReduction.FastCheckSound
+import Proofs.Services.Rules.SWRLReduction.BetweenSound
 import Proofs.Services.Rules.SWRLReduction.FastQuery
 import Proofs.Services.Rules.SWRLReduction.GroundAndRollup
 import Proofs.Services.Rules.SWRLReduction.LinearArith

@@ -1,4 +1,5 @@
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
+import Proofs.Services.Rules.SWRLReduction.BetweenSound
 import Proofs.Services.Rules.SWRLReduction.FastQuery
 import Proofs.Services.Rules.SWRLBoundedAdmission
 import Proofs.Strategy.Pipeline.Runtime
@@ -98,30 +99,6 @@ theorem hierarchyCorrectR_of_exact {N : List IRI} {o L : Ontology} {rules : List
     constructor
     · rintro ⟨ha, hb, he⟩; exact ⟨ha, hb, (entailsR_iff_of_exact ha (.inl hb) hx).mp he⟩
     · rintro ⟨ha, hb, he⟩; exact ⟨ha, hb, (entailsR_iff_of_exact ha (.inl hb) hx).mpr he⟩
-
-/-- A hierarchy exact for `L` is exact for `o` with `rules` when they agree on consistency and on
-    the named subsumptions over `NC` (and unsatisfiability). -/
-theorem hierarchyCorrectR_of_iffs {N : List IRI} {o L : Ontology} {rules : List SWRLRule}
-    {NC : List IRI} {h : ClassHierarchy}
-    (hs : SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules ↔
-      Satisfiable realDatatypeMap L)
-    (he : ∀ a b, a ∈ NC → (b ∈ NC ∨ b = nothing) →
-      (Entails realDatatypeMap L [.subClassOf (.named a) (.named b)] ↔
-        EntailsWithRules realDatatypeMap realBuiltinSem N o rules
-          [.subClassOf (.named a) (.named b)]))
-    (hc : HierarchyCorrect realDatatypeMap L NC h) : HierarchyCorrectR N o rules NC h := by
-  obtain ⟨hinc, hcons⟩ := hc
-  refine ⟨fun hf hsat => hinc hf (hs.mp hsat), fun ht => ?_⟩
-  obtain ⟨hsat, hunsat, hsub⟩ := hcons ht
-  refine ⟨hs.mpr hsat, fun c => ?_, fun a b => ?_⟩
-  · rw [hunsat c]
-    constructor
-    · rintro ⟨hc, he'⟩; exact ⟨hc, (he c nothing hc (.inr rfl)).mp he'⟩
-    · rintro ⟨hc, he'⟩; exact ⟨hc, (he c nothing hc (.inr rfl)).mpr he'⟩
-  · rw [hsub a b]
-    constructor
-    · rintro ⟨ha, hb, he'⟩; exact ⟨ha, hb, (he a b ha (.inl hb)).mp he'⟩
-    · rintro ⟨ha, hb, he'⟩; exact ⟨ha, hb, (he a b ha (.inl hb)).mpr he'⟩
 
 /-! ## 2. The inconsistent-base shortcut and the bounded-successor reduction -/
 
@@ -1774,6 +1751,25 @@ theorem classifyWithRulesAt_correct {o : Ontology} {decls : List FunctionalSynta
     · cases hr
   · exact classifyEager_correct hcert hcg hcl
 
+theorem classifyBetweenRuntime_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
+    {rules : List SWRLRule} {w : Nat} {pp : Bool} {strategy : Strategy} {prof : SWRLProfile}
+    {NC : List IRI} {h : ClassHierarchy} (hcert : classifyCert o rules = true)
+    (hcl : classifyBetweenRuntime o decls rules w pp strategy prof NC = some h) :
+    HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules NC h := by
+  unfold classifyBetweenRuntime at hcl
+  dsimp only [Thunk.get] at hcl
+  refine classifyBetween_correct (fun b hb => ?_)
+    (fun extra he => (decideDropped_sound he).mp rfl) hcl
+  split at hb
+  · rename_i h0 _ hat
+    obtain rfl := Option.some.inj hb
+    have := classifyWithRulesAt_correct hcert hat
+    exact ⟨fun ht => (this.2 ht).1, fun hs => by
+      cases hc : h0.consistent with
+      | true => rfl
+      | false => exact absurd hs (this.1 hc)⟩
+  · cases hb
+
 /-- **Rule-aware classification is exact under the official semantics** whenever it reports its
     answer verified: restricted classification (`out? = some NC`) of a certified input. The
     consistency verdict, the unsatisfiable classes of `NC` and the subsumptions between them all
@@ -1794,6 +1790,13 @@ theorem classifyWithRulesV_correct {o : Ontology} {decls : List FunctionalSyntax
   simp only [Option.getD_some] at hcl
   split at hcl
   · rename_i hc
+    split at hcl
+    · rename_i h0 hb
+      simp only [Except.ok.injEq, Prod.mk.injEq] at hcl
+      obtain ⟨rfl, -⟩ := hcl
+      split at hb
+      · cases hb
+      · exact classifyBetweenRuntime_correct hc hb
     split at hcl
     · rename_i h0 e0 hat
       simp only [Except.ok.injEq, Prod.mk.injEq] at hcl
@@ -1824,6 +1827,13 @@ theorem classifyWithRulesV_unrestricted_correct {o : Ontology}
   simp only [Option.getD_none] at hcl
   split at hcl
   · rename_i hc
+    split at hcl
+    · rename_i h0 hb
+      simp only [Except.ok.injEq, Prod.mk.injEq] at hcl
+      obtain ⟨rfl, -⟩ := hcl
+      split at hb
+      · cases hb
+      · exact classifyBetweenRuntime_correct hc hb
     split at hcl
     · rename_i h0 e0 hat
       simp only [Except.ok.injEq, Prod.mk.injEq] at hcl

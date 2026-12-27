@@ -355,6 +355,8 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.SWRL.classifyRulesCEGAR_correct",
     "Sabrina.OWL2.SWRL.classifyWithRulesAt_correct",
     "Sabrina.OWL2.SWRL.classifyWithRulesV_correct",
+    "Sabrina.OWL2.SWRL.classifyBetween_correct",
+    "Sabrina.OWL2.SWRL.beside_of_entailsWithRules",
     "Sabrina.OWL2.SWRL.entailsWithRulesClassify_sound",
     "Sabrina.OWL2.SWRL.satWithRules_witnessAssertion_of_existsWitness",
     "Sabrina.OWL2.SWRL.entailsWithRules_of_witnessAssertion_unsat",

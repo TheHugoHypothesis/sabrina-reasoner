@@ -1,4 +1,5 @@
 import Sabrina.Semantics.OWL2.DirectSemantics
+import Sabrina.Semantics.SROIQD.Semantics
 import Sabrina.Semantics.Data.Datatypes
 import Sabrina.Semantics.Data.Datatypes.RealDatatype
 
@@ -177,6 +178,17 @@ def axiomNamedInds : Axiom → List IRI
 def collectNamedIndividuals (o : Ontology) (rules : List SWRLRule := [])
     (extraNamedInds : List IRI := []) : List IRI :=
   ((o.flatMap axiomNamedInds) ++ (rules.flatMap SWRLRule.namedIndividuals) ++ extraNamedInds).eraseDups
+
+/-- `collectNamedIndividuals` through a hash set: linear instead of quadratic on large ABoxes. -/
+def collectNamedIndividualsFast (o : Ontology) (rules : List SWRLRule := [])
+    (extraNamedInds : List IRI := []) : List IRI :=
+  SROIQD.eraseDupsHash
+    ((o.flatMap axiomNamedInds) ++ (rules.flatMap SWRLRule.namedIndividuals) ++ extraNamedInds)
+
+@[csimp] theorem collectNamedIndividuals_eq_fast :
+    @collectNamedIndividuals = @collectNamedIndividualsFast := by
+  funext o rules extra
+  exact (SROIQD.eraseDupsHash_eq _).symm
 
 def classExprLiterals : ClassExpr → List Literal
   | .complement c => classExprLiterals c
