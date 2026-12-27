@@ -1,3 +1,4 @@
+import Init.Internal.Order.While
 import Sabrina.Frontend.Preprocess.Locality
 import Proofs.Semantics.OWL2.Profile
 
@@ -922,5 +923,386 @@ theorem extractBotModuleWithIndex_mem_iff (idx : LocalityIndex) (o : Ontology) (
 theorem extractBotModuleFast_mem_iff (o : Ontology) (seed : Sig) (a : Axiom) :
     a ∈ (extractBotModuleFast o seed).1 ↔ a ∈ (extractBotModule o seed).1 :=
   extractBotModuleWithIndex_mem_iff (LocalityIndex.buildUnchecked o) o seed a
+
+/-! ### 7. Multiplicity Bound (No Duplicated Axioms in Extracted Modules) -/
+
+private theorem nodup_length_le_of_subset {α : Type} [BEq α] [LawfulBEq α] :
+    ∀ {l₁ l₂ : List α}, l₁.Nodup → (∀ x ∈ l₁, x ∈ l₂) → l₁.length ≤ l₂.length
+  | [], _, _, _ => Nat.zero_le _
+  | a :: rest, l₂, hnd, hsub => by
+    obtain ⟨hna, hnd'⟩ := List.nodup_cons.mp hnd
+    have ha : a ∈ l₂ := hsub a (List.mem_cons_self ..)
+    have hsub' : ∀ x ∈ rest, x ∈ l₂.erase a := fun x hx =>
+      (List.mem_erase_of_ne (fun (h : x = a) => hna (h ▸ hx))).mpr
+        (hsub x (List.mem_cons_of_mem _ hx))
+    have hle := nodup_length_le_of_subset hnd' hsub'
+    have hlen : (l₂.erase a).length + 1 = l₂.length := by
+      rw [List.length_erase_of_mem ha]
+      have hpos : 0 < l₂.length := List.length_pos_of_mem ha
+      omega
+    simp only [List.length_cons]
+    omega
+
+private theorem countP_range_insert_le {s : Std.HashSet Nat} {i : Nat} :
+    ∀ (xs : List Nat),
+      xs.countP (fun j => !(s.insert i).contains j) ≤ xs.countP (fun j => !s.contains j)
+  | [] => Nat.le_refl _
+  | x :: xs => by
+    simp only [List.countP_cons]
+    have ih := countP_range_insert_le (s := s) (i := i) xs
+    by_cases hx : s.contains x = true
+    · have hxi : (s.insert i).contains x = true := by
+        rw [Std.HashSet.contains_insert, hx, Bool.or_true]
+      simp only [hx, hxi, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      exact ih
+    · have hxf : s.contains x = false := Bool.eq_false_iff.mpr hx
+      cases hxi : (s.insert i).contains x <;>
+        simp only [hxf, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte] <;> omega
+
+private theorem countP_range_insert_lt {s : Std.HashSet Nat} {i : Nat}
+    (hnot : s.contains i = false) :
+    ∀ {xs : List Nat}, i ∈ xs →
+      xs.countP (fun j => !(s.insert i).contains j) < xs.countP (fun j => !s.contains j)
+  | [], h => nomatch h
+  | x :: xs, h => by
+    simp only [List.countP_cons]
+    rcases List.mem_cons.mp h with rfl | hxs
+    · have hle := countP_range_insert_le (s := s) (i := i) xs
+      have hin : (s.insert i).contains i = true := by simp [Std.HashSet.contains_insert]
+      simp only [hin, hnot, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+      omega
+    · have hlt := countP_range_insert_lt hnot hxs
+      by_cases hx : s.contains x = true
+      · have hxi : (s.insert i).contains x = true := by
+          rw [Std.HashSet.contains_insert, hx, Bool.or_true]
+        simp only [hx, hxi, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        exact hlt
+      · have hxf : s.contains x = false := Bool.eq_false_iff.mpr hx
+        cases hxi : (s.insert i).contains x <;>
+          simp only [hxf, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte] <;> omega
+
+private theorem nodup_push_of_not_mem {xs : Array Nat} {i : Nat}
+    (hnd : xs.toList.Nodup) (hni : i ∉ xs.toList) : (xs.push i).toList.Nodup := by
+  rw [Array.toList_push, List.nodup_append]
+  refine ⟨hnd, by simp, fun a ha b hb hEq => ?_⟩
+  rw [List.mem_singleton.mp hb] at hEq
+  exact hni (hEq ▸ ha)
+
+/-- The `picked` array returned by `runWorklist` with a `Std.HashSet Nat` has no duplicate
+    axiom indices. -/
+theorem runWorklist_nodup (idx : LocalityIndex) (seed : Sig) :
+    (idx.runWorklist seed ({} : Std.HashSet Nat) (·.contains ·) (·.insert ·)).1.toList.Nodup := by
+  let State := ModuleSig × Std.HashSet Nat × Std.HashSet Nat × SymbolIndex ×
+    Array Nat × Array Nat × Nat
+  let body : Unit → State → Id (ForInStep State) :=
+    fun _ __s =>
+      have sig := __s.1
+      have inMod := __s.2.1
+      have waits := __s.2.2.1
+      have waiting := __s.2.2.2.1
+      have queue := __s.2.2.2.2.1
+      have picked := __s.2.2.2.2.2.1
+      have head := __s.2.2.2.2.2.2
+      if head < queue.size then
+        have i := queue[head]!
+        have head := head + 1
+        if inMod.contains i = true then
+          pure (.yield (sig, inMod, waits, waiting, queue, picked, head))
+        else if hi : i < idx.axioms.size then
+          have ax := idx.axioms[i]
+          have isLocal := isBotLocalAxiomFast sig ax
+          if (isLocal && waits.contains i) = true then
+            pure (.yield (sig, inMod, waits, waiting, queue, picked, head))
+          else
+            have asig := axiomSig ax
+            have new : Sig := {
+              cls := asig.cls.filter (!sig.hasCls ·)
+              obj := asig.obj.filter (!sig.hasObj ·)
+              data := asig.data.filter (!sig.hasData ·) }
+            if isLocal = true then
+              have waits := waits.insert i
+              have waiting := waiting.add new i
+              pure (.yield (sig, inMod, waits, waiting, queue, picked, head))
+            else
+              have inMod := inMod.insert i
+              have picked := picked.push i
+              have sig := sig.insertSig new
+              have queue := waiting.hits new (idx.hits new queue)
+              pure (.yield (sig, inMod, waits, waiting, queue, picked, head))
+        else pure (.yield (sig, inMod, waits, waiting, queue, picked, head))
+      else pure (.done (sig, inMod, waits, waiting, queue, picked, head))
+  have hstep : ∀ (st : State),
+      (Lean.Loop.forIn (m := Id) Lean.Loop.mk st body).run =
+        match (body () st).run with
+        | .done v => v
+        | .yield v => (Lean.Loop.forIn (m := Id) Lean.Loop.mk v body).run := fun st => by
+    rw [Lean.Loop.forIn_eq_of_monadTail]
+    rfl
+  have hloop : ∀ (k m : Nat) (sig : ModuleSig) (inMod waits : Std.HashSet Nat)
+      (waiting : SymbolIndex) (queue picked : Array Nat) (head : Nat),
+      (List.range idx.axioms.size).countP (fun j => !inMod.contains j) ≤ k →
+      queue.size - head ≤ m →
+      picked.toList.Nodup →
+      (∀ x ∈ picked.toList, inMod.contains x = true) →
+      (Lean.Loop.forIn (m := Id) Lean.Loop.mk
+        (sig, inMod, waits, waiting, queue, picked, head) body).run.2.2.2.2.2.1.toList.Nodup := by
+    intro k
+    induction k with
+    | zero =>
+      intro m
+      induction m with
+      | zero =>
+        intro sig inMod waits waiting queue picked head _ hm hnd _
+        rw [hstep]
+        have hge : ¬ head < queue.size := by omega
+        have hdone : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+            .done (sig, inMod, waits, waiting, queue, picked, head) := by
+          dsimp only [body]; rw [ite_eq_right hge]; rfl
+        rw [hdone]
+        exact hnd
+      | succ m ihm =>
+        intro sig inMod waits waiting queue picked head hk hm hnd hinv
+        rw [hstep]
+        by_cases hlt : head < queue.size
+        · let i := queue[head]!
+          by_cases hin : inMod.contains i = true
+          · have hy : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+                .yield (sig, inMod, waits, waiting, queue, picked, head + 1) := by
+              dsimp only [body]; rw [ite_eq_left hlt, ite_eq_left hin]; rfl
+            rw [hy]
+            exact ihm sig inMod waits waiting queue picked (head + 1) hk (by omega) hnd hinv
+          · by_cases hi : i < idx.axioms.size
+            · have hnot : inMod.contains i = false := Bool.eq_false_iff.mpr hin
+              have hpos := countP_range_insert_lt (s := inMod) hnot (List.mem_range.mpr hi)
+              omega
+            · have hy : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+                  .yield (sig, inMod, waits, waiting, queue, picked, head + 1) := by
+                dsimp only [body]; rw [ite_eq_left hlt, ite_eq_right hin, dite_eq_right hi]; rfl
+              rw [hy]
+              exact ihm sig inMod waits waiting queue picked (head + 1) hk (by omega) hnd hinv
+        · have hdone : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+              .done (sig, inMod, waits, waiting, queue, picked, head) := by
+            dsimp only [body]; rw [ite_eq_right hlt]; rfl
+          rw [hdone]
+          exact hnd
+    | succ k ihk =>
+      intro m
+      induction m with
+      | zero =>
+        intro sig inMod waits waiting queue picked head _ hm hnd _
+        rw [hstep]
+        have hge : ¬ head < queue.size := by omega
+        have hdone : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+            .done (sig, inMod, waits, waiting, queue, picked, head) := by
+          dsimp only [body]; rw [ite_eq_right hge]; rfl
+        rw [hdone]
+        exact hnd
+      | succ m ihm =>
+        intro sig inMod waits waiting queue picked head hk hm hnd hinv
+        rw [hstep]
+        by_cases hlt : head < queue.size
+        · let i := queue[head]!
+          by_cases hin : inMod.contains i = true
+          · have hy : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+                .yield (sig, inMod, waits, waiting, queue, picked, head + 1) := by
+              dsimp only [body]; rw [ite_eq_left hlt, ite_eq_left hin]; rfl
+            rw [hy]
+            exact ihm sig inMod waits waiting queue picked (head + 1) hk (by omega) hnd hinv
+          · by_cases hi : i < idx.axioms.size
+            · let ax := idx.axioms[i]
+              let isLocal := isBotLocalAxiomFast sig ax
+              by_cases hw : (isLocal && waits.contains i) = true
+              · have hy : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+                    .yield (sig, inMod, waits, waiting, queue, picked, head + 1) := by
+                  dsimp only [body]
+                  rw [ite_eq_left hlt, ite_eq_right hin, dite_eq_left hi, ite_eq_left hw]; rfl
+                rw [hy]
+                exact ihm sig inMod waits waiting queue picked (head + 1) hk (by omega) hnd hinv
+              · let asig := axiomSig ax
+                let new : Sig := {
+                  cls := asig.cls.filter (!sig.hasCls ·)
+                  obj := asig.obj.filter (!sig.hasObj ·)
+                  data := asig.data.filter (!sig.hasData ·) }
+                by_cases hloc : isLocal = true
+                · have hy : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+                      .yield (sig, inMod, waits.insert i, waiting.add new i, queue, picked,
+                        head + 1) := by
+                    dsimp only [body]
+                    rw [ite_eq_left hlt, ite_eq_right hin, dite_eq_left hi,
+                      ite_eq_right hw, ite_eq_left hloc]; rfl
+                  rw [hy]
+                  exact ihm sig inMod (waits.insert i) (waiting.add new i) queue picked (head + 1)
+                    hk (by omega) hnd hinv
+                · have hy : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+                      .yield (sig.insertSig new, inMod.insert i, waits, waiting,
+                        waiting.hits new (idx.hits new queue), picked.push i, head + 1) := by
+                    dsimp only [body]
+                    rw [ite_eq_left hlt, ite_eq_right hin, dite_eq_left hi,
+                      ite_eq_right hw, ite_eq_right hloc]; rfl
+                  rw [hy]
+                  have hnot : inMod.contains i = false := Bool.eq_false_iff.mpr hin
+                  have hlt_k := countP_range_insert_lt (s := inMod) hnot (List.mem_range.mpr hi)
+                  have hni : i ∉ picked.toList := fun hm' => hin (hinv i hm')
+                  have hnd' := nodup_push_of_not_mem hnd hni
+                  have hinv' : ∀ x ∈ (picked.push i).toList,
+                      (inMod.insert i).contains x = true := by
+                    intro x hx
+                    rw [Array.toList_push, List.mem_append, List.mem_singleton] at hx
+                    rcases hx with hx | rfl
+                    · rw [Std.HashSet.contains_insert, hinv x hx, Bool.or_true]
+                    · simp [Std.HashSet.contains_insert]
+                  exact ihk _ _ (inMod.insert i) waits waiting _ (picked.push i) (head + 1)
+                    (by omega) (Nat.le_refl _) hnd' hinv'
+            · have hy : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+                  .yield (sig, inMod, waits, waiting, queue, picked, head + 1) := by
+                dsimp only [body]; rw [ite_eq_left hlt, ite_eq_right hin, dite_eq_right hi]; rfl
+              rw [hy]
+              exact ihm sig inMod waits waiting queue picked (head + 1) hk (by omega) hnd hinv
+        · have hdone : (body () (sig, inMod, waits, waiting, queue, picked, head)).run =
+              .done (sig, inMod, waits, waiting, queue, picked, head) := by
+            dsimp only [body]; rw [ite_eq_right hlt]; rfl
+          rw [hdone]
+          exact hnd
+  exact hloop _ _ (ModuleSig.ofSig seed) {} {} {} (idx.hits seed idx.alwaysNonLocal) #[] 0
+    (Nat.le_refl _) (Nat.le_refl _) List.nodup_nil (fun _ h => nomatch h)
+
+private theorem countP_range_getElem? {α : Type} (xs : List α) (P : α → Bool) :
+    (List.range xs.length).countP (fun i => match xs[i]? with | some a => P a | none => false) =
+      xs.countP P := by
+  induction xs with
+  | nil => rfl
+  | cons a rest ih =>
+    rw [List.length_cons, List.range_succ_eq_map, List.countP_cons, List.countP_map,
+      List.countP_cons]
+    simp only [List.getElem?_cons_zero, Function.comp_def, List.getElem?_cons_succ]
+    rw [ih]
+
+private theorem countP_filterMap_getElem?_le {α : Type} (xs : List α) (P : α → Bool)
+    {idxs : List Nat} (hnd : idxs.Nodup) :
+    (idxs.filterMap (xs.toArray[·]?)).countP P ≤ xs.countP P := by
+  let f : Nat → Bool := fun i => match xs[i]? with | some a => P a | none => false
+  have h1 : ∀ (l : List Nat), (l.filterMap (xs[·]?)).countP P = l.countP f := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons i rest ih =>
+      simp only [List.filterMap_cons, List.countP_cons]
+      cases hi : xs[i]? with
+      | none => simp only [f, hi, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]; exact ih
+      | some a => simp only [f, hi, List.countP_cons]; rw [ih]
+  simp only [List.getElem?_toArray]
+  rw [h1 idxs, ← countP_range_getElem? xs P, List.countP_eq_length_filter,
+    List.countP_eq_length_filter]
+  apply nodup_length_le_of_subset (hnd.filter f)
+  intro i hi
+  obtain ⟨_, hfi⟩ := List.mem_filter.mp hi
+  refine List.mem_filter.mpr ⟨List.mem_range.mpr ?_, hfi⟩
+  by_cases hlt : i < xs.length
+  · exact hlt
+  · have hnone : xs[i]? = none := List.getElem?_eq_none (Nat.le_of_not_lt hlt)
+    simp [f, hnone] at hfi
+
+private theorem verifyMaskAux_countP_le (mark : Array Bool) (fs : ModuleSig) (P : Axiom → Bool) :
+    ∀ (i : Nat) (xs acc mod : List Axiom),
+      verifyMaskAux mark fs i xs acc = some mod →
+      mod.countP P ≤ acc.countP P + xs.countP P
+  | _, [], acc, mod, h => by
+    simp only [verifyMaskAux, Option.some.injEq] at h
+    subst h
+    simp [List.countP_reverse]
+  | i, a :: rest, acc, mod, h => by
+    simp only [verifyMaskAux] at h
+    split at h
+    · split at h
+      · have hle := verifyMaskAux_countP_le mark fs P (i + 1) rest (a :: acc) mod h
+        simp only [List.countP_cons] at hle ⊢
+        omega
+      · cases h
+    · split at h
+      · have hle := verifyMaskAux_countP_le mark fs P (i + 1) rest acc mod h
+        simp only [List.countP_cons]
+        omega
+      · cases h
+
+private theorem extractStep_countP (rem : Ontology) (σ : Sig) (P : Axiom → Bool) :
+    (extractStep rem σ).1.countP P + (extractStep rem σ).2.1.countP P = rem.countP P := by
+  have go : ∀ (xs ad kp : Ontology) (st : Sig),
+      let res := xs.foldl (fun (ad, kp, st) a =>
+        if isBotLocalAxiom st a then (ad, a :: kp, st)
+        else (a :: ad, kp, st.union (axiomSig a))) (ad, kp, st)
+      res.1.countP P + res.2.1.countP P = ad.countP P + kp.countP P + xs.countP P := by
+    intro xs
+    induction xs with
+    | nil => intro ad kp st; simp
+    | cons a tail ih =>
+      intro ad kp st
+      simp only [List.foldl_cons, List.countP_cons]
+      split
+      · have h := ih ad (a :: kp) st
+        simp only [List.countP_cons] at h
+        omega
+      · have h := ih (a :: ad) kp (st.union (axiomSig a))
+        simp only [List.countP_cons] at h
+        omega
+  simpa [extractStep] using go rem [] [] σ
+
+private theorem extractLoop_countP_le (picked rem : Ontology) (σ : Sig) (P : Axiom → Bool) :
+    (extractLoop picked rem σ).1.countP P ≤ picked.countP P + rem.countP P := by
+  unfold extractLoop
+  dsimp only
+  split
+  · simp [List.countP_reverse]
+  · rename_i hne
+    have hprops := extractStep_props rem σ
+    have hlt : (extractStep rem σ).2.1.length < rem.length := by
+      have hlen := hprops.1
+      cases h1 : (extractStep rem σ).1 with
+      | nil => simp [h1] at hne
+      | cons _ _ => rw [h1] at hlen; simp at hlen; omega
+    have ih := extractLoop_countP_le ((extractStep rem σ).1 ++ picked)
+      (extractStep rem σ).2.1 (extractStep rem σ).2.2 P
+    have hstep := extractStep_countP rem σ P
+    rw [List.countP_append] at ih
+    omega
+termination_by rem.length
+
+theorem extractBotModule_countP_le (o : Ontology) (seed : Sig) (P : Axiom → Bool) :
+    (extractBotModule o seed).1.countP P ≤ o.countP P := by
+  simpa [extractBotModule] using extractLoop_countP_le [] o seed P
+
+/-- `extractBotModuleWithIndex` never duplicates axioms of `o`: for every predicate `P`,
+    the module contains at most as many `P`-axioms as `o`. -/
+theorem extractBotModuleWithIndex_countP_le (idx : LocalityIndex) (o : Ontology) (seed : Sig)
+    (P : Axiom → Bool) :
+    (extractBotModuleWithIndex idx o seed).1.countP P ≤ o.countP P := by
+  unfold extractBotModuleWithIndex
+  split
+  · rename_i r hr
+    unfold extractIndexed? at hr
+    split at hr
+    · rename_i hc
+      simp only [withPtrEq, Bool.and_eq_true, decide_eq_true_eq] at hc
+      have hax : idx.axioms = o.toArray := hc.2 ▸ (idx.checked.2 hc.1.1).1
+      dsimp only at hr
+      split at hr
+      · cases hr
+        rw [hax]
+        have hnd := runWorklist_nodup idx seed
+        have hperm := List.mergeSort_perm
+          (idx.runWorklist seed ({} : Std.HashSet Nat) (·.contains ·) (·.insert ·)).1.toList
+          (· ≤ ·)
+        exact countP_filterMap_getElem?_le o P (hperm.nodup_iff.mpr hnd)
+      · cases hr
+    · cases hr
+  · unfold extractByScan
+    dsimp only
+    split
+    · split
+      · split
+        · rename_i mod hmask
+          simpa using verifyMaskAux_countP_le _ _ P 0 o [] mod hmask
+        · exact extractBotModule_countP_le o seed P
+      · exact extractBotModule_countP_le o seed P
+    · exact extractBotModule_countP_le o seed P
 
 end Sabrina.OWL2.ModuleExtraction
