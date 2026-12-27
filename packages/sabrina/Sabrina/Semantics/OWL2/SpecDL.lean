@@ -21,7 +21,10 @@ Scope and delegations:
   not redefined here: they are delegated to the parameter `d : DatatypeMap`
   (`d.builtin`, `d.validLiteral`, `d.validFacet`). For `xsd:pattern`, see the
   independent W3C XSD 1.1 Appendix G BNF grammar in
-  `Sabrina.Semantics.Data.Datatypes.RegexGrammarCorrespondence`.
+  `Sabrina.Semantics.Data.Datatypes.RegexGrammarCorrespondence`. Note that
+  `datatypeMap.validFacet` currently also accepts malformed `xsd:pattern` values
+  and `rdf:langRange` values that are not basic language ranges; for these two,
+  `OWL2DLRegular datatypeMap` is wider than the W3C text.
 - Entity declarations and typing constraints (Section 5.8) are omitted here because
   they are already formalized independently of the normalizer in
   `Sabrina.OWL2.StrictTyping.TypingValid`.
@@ -469,7 +472,14 @@ def DefinedBySingle (o : Ontology) (dt : IRI) : Prop :=
  - A strict partial order (i.e., an irreflexive and transitive relation) `<` on
    the set of all datatypes in `Ax` exists such that, for each axiom of the form
    `DatatypeDefinition( DT DR )` and each datatype `DT1` occurring in `DR`, we
-   have `DT1 < DT`." -/
+   have `DT1 < DT`."
+
+Note (choice 10): the first two disjuncts forbid `DefinedIn o dt` (any
+`DatatypeDefinition` for `rdfs:Literal` or a built-in datatype), rather than
+merely `¬ DefinedBySingle o dt`. Read literally, "exactly one of" would allow
+two different definitions of `xsd:integer` because it is then not "defined by a
+single axiom". We keep the stricter version because the W3C explanation states
+that datatype definitions must not redefine built-in datatypes. -/
 def DatatypeRestrictions (o : Ontology) : Prop :=
   (∀ dt, DatatypeOccursIn dt o →
     (dt = literalDatatype ∧ ¬ InOWL2DatatypeMap dt ∧ ¬ DefinedIn o dt) ∨
@@ -746,7 +756,15 @@ def AnonymousIndividualRestrictions (o : Ontology) : Prop :=
 /-! ### Top-Level OWL 2 DL Specifications -/
 
 /-- Literal W3C OWL 2 DL specification (§§2.4, 4, 5.1–5.7, 6–9, 11.1–11.2), using
-the literal property-hierarchy condition `HierarchyLiteral` of §11.2. -/
+the literal property-hierarchy condition `HierarchyLiteral` of §11.2.
+
+Where this definition is stricter than a purely literal reading of the printed
+W3C text:
+1. `ObjectInverseOf(owl:topObjectProperty)` and
+   `ObjectInverseOf(owl:bottomObjectProperty)` count as composite in `Composite`.
+2. In `DatatypeRestrictions` (choice 10), any `DatatypeDefinition` for
+   `rdfs:Literal` or a built-in datatype is forbidden, even if two distinct
+   definitions are given for the same built-in datatype. -/
 def OWL2DL (d : DatatypeMap) (o : Ontology) : Prop :=
   StructurallyValid d o ∧
   TopDataPropertyRestriction o ∧
