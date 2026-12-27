@@ -54,7 +54,7 @@ private def complete (p : Problem) (env : Env p) (init : State) (hints : List (N
     if !s.clashes.isEmpty then return .error s.blame
     if s.edgesChanged then s := s.closeEdges p
     if !s.pending.isEmpty then continue
-    if s.labelsChanged then s := s.applyAxioms env.st
+    if s.labelsChanged then s := s.applyAxioms env
     if !s.pending.isEmpty then continue
     if !hinted then
       hinted := true

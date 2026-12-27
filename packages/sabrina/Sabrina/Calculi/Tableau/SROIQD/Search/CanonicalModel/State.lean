@@ -29,6 +29,8 @@ structure State where
   /-- Labels that are still to be added. -/
   pending : Array (Nat × Concept) := #[]
   labelsChanged : Bool := true
+  /-- The nodes with a new label, edge or value since the axioms were last applied, with repetitions. -/
+  touched : Array Nat := #[]
   -- Nodes and labels by the form of the label.
   classNodes : Std.HashMap IRI (List Nat) := {}
   negClassNodes : Std.HashMap IRI (List Nat) := {}
@@ -42,6 +44,8 @@ structure State where
   inn : Std.HashMap (IRI × Nat) (List Nat) := {}
   edgesByRole : Std.HashMap IRI (List (Nat × Nat)) := {}
   roleSources : Std.HashMap OrientedRole (List Nat) := {}
+  /-- The neighbours of a node by any role, in both directions, with repetitions. -/
+  adjacent : Std.HashMap Nat (List Nat) := {}
   edgesChanged : Bool := true
   values : Std.HashMap (IRI × Nat) (List Value) := {}
   /-- The nodes that have something to do with a data property. -/
@@ -95,6 +99,8 @@ def addEdge (s : State) (rn : IRI) (x y : Nat) : State :=
       inn := consAt s.inn (rn, y) x
       edgesByRole := consAt s.edgesByRole rn (x, y)
       roleSources := consAt (consAt s.roleSources (rn, false) x) (rn, true) y
+      adjacent := consAt (consAt s.adjacent x y) y x
+      touched := (s.touched.push x).push y
       edgesChanged := true }
     let s := (s.alls.getD ((rn, false), x) []).foldl (·.pushNew y ·) s
     (s.alls.getD ((rn, true), y) []).foldl (·.pushNew x ·) s
@@ -111,7 +117,8 @@ def addValue (s : State) (dp : IRI) (x : Nat) (v : Value) : State :=
   if (s.values.getD (dp, x) []).contains v then s
   else { s with dataEdges := (dp, x, v) :: s.dataEdges
                 values := consAt s.values (dp, x) v
-                dataNodes := consAt s.dataNodes dp x }
+                dataNodes := consAt s.dataNodes dp x
+                touched := s.touched.push x }
 
 /-- The state of a branch, whose labels are pending. -/
 def ofBranch (b : Branch) : State := Id.run do
@@ -134,7 +141,7 @@ def ofBranch (b : Branch) : State := Id.run do
   for (dp, x, v) in b.dataEdges do
     s := { s with values := consAt s.values (dp, x) v, dataNodes := consAt s.dataNodes dp x }
   for (r, x, y) in b.edges do s := s.addEdge r x y
-  return s
+  return { s with touched := s.nodes }
 
 private def inRange (d : DataRange) (v : Value) : Bool :=
   d == .datatype literalDatatype ||

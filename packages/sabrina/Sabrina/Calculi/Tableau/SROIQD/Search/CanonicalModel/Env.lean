@@ -21,6 +21,8 @@ structure Env (p : Problem) where
   irreflexive : Std.HashSet IRI
   /-- Axioms with a negation or a universal on the left. -/
   negativeAxioms : List Inclusion
+  /-- The most edges between a node and a node that the left side of an axiom looks at from there. -/
+  reach : Nat
   individuals : Std.HashMap IRI Nat
   /-- The nodes of the individuals that a class is limited to, by `A ⊑ {a₁, …, aₙ}`. -/
   listed : Std.HashMap IRI (List Nat)
@@ -57,6 +59,12 @@ private def hasNegOrAll : Concept → Bool
   | .conj a b | .disj a b => hasNegOrAll a || hasNegOrAll b
   | .some _ b | .min _ _ b => hasNegOrAll b
   | _ => false
+
+/-- The most edges between a node and a node that `c` looks at from there. -/
+def reachOf : Concept → Nat
+  | .some _ b | .all _ b | .min _ _ b | .max _ _ b => reachOf b + 1
+  | .conj a b | .disj a b => max (reachOf a) (reachOf b)
+  | _ => 0
 
 private def flip (r : OrientedRole) : OrientedRole := (r.1, !r.2)
 
@@ -109,6 +117,7 @@ def Env.build (p : Problem) (st : StaticIndex p) (b : Branch) (numNodes : Nat) :
     ancestors := buildAncestors p
     irreflexive := (p.chars.irreflexive ++ p.chars.asymmetric).foldl (·.insert ·) {}
     negativeAxioms := p.tbox.filter fun q => hasNegOrAll q.sub
+    reach := p.tbox.foldl (fun n q => max n (reachOf q.sub)) 0
     maxNodes := numNodes + max 512 (numNodes * 4) }
 
 /-- An individual that `c` names as a conjunct. -/
