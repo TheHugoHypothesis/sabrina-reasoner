@@ -26,6 +26,7 @@ import SabrinaTests.JustificationTests
 import SabrinaTests.RDFAndDatatypeScalingTests
 import SabrinaTests.SWRLTests
 import SabrinaTests.InternedTests
+import SabrinaTests.InvalidRestrictionTests
 import SabrinaTests.StreamingRDFXMLTests
 import SabrinaTests.CoupledTableauTests
 import SabrinaTests.StrategyTests

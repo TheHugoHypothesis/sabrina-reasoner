@@ -42,6 +42,7 @@ SABRINA_DEV="$PWD/.lake/build/bin/sabrina-dev"
   - In every syntax, prefixed names, XML qualified names and Turtle relative IRIs are expanded up to ten times the document's size (at least 10 MB), counting each distinct name once per prefix or namespace scope; a document that expands further, such as one with a long namespace used by very many names, is refused.
   - DL-Safe SWRL rules embedded in any of the three formats
   - SQWRL queries (rules using any `http://sqwrl.stanford.edu/` built-in, such as `sqwrl:select`) are queries, not axioms: they are left out of reasoning and counted in the `ignored_sqwrl_queries` response field
+  - Datatype restrictions that OWL 2 does not allow (a malformed `xsd:pattern`, a facet or a bound the datatype does not take, any facet on a datatype outside OWL 2) are read as an unknown part of the datatype they restrict; valid facets next to them still count. The answer lists them under `warnings` and has `lean_verified: false`, because it is about this reading; what is entailed under it holds in the document whatever the restriction means. The strict mode refuses such documents.
 - **Multi-file `owl:imports`:**
   - `--catalog <path/to/catalog-v001.xml>` — loads a Protégé / OASIS XML import catalog (can be passed multiple times).
   - `--import-dir <dir>` — scans a directory of ontology files to resolve `owl:imports` (can be passed multiple times).
@@ -412,7 +413,7 @@ Every `sabrina-query` response includes `"verdict"` and `"lean_verified"` (sessi
 
 `"real_semantics_certified"` is `true` exactly when the answer is proved for the official semantics: the OWL 2 datatype map, including the real numbers in `owl:real` (`realDatatypeMap`), and the SWRL built-ins `realBuiltinSem`. Without rules every proved answer is. With rules it needs only DL-safe rules whose built-ins occur in bodies, and data variables that are each bound, either as the value of a body data property atom (other than `owl:topDataProperty`) or as the output (first argument) of a functional built-in such as `swrlb:add`, or of `swrlb:equal`, whose other arguments are bound. The ontology may use `owl:real`, `owl:topDataProperty` and datatype definitions; only when a rule reads data values that need not be asserted must it be free of `owl:real` and `owl:topDataProperty` once its datatype definitions are unfolded. `"swrl_grounding_exact"` (rules only) is `false` when a rule reads data values that need not be asserted and the answer was not proved another way. `sabrina-dev realfree <file> [catalog]` lists the axioms outside the rule theorems for such values. `sabrina-session` also reports both on `load_tbox` and in the status response, there for the loaded ontology.
 
-Responses also carry `"scope"` (`semantics`, `id`, `dl_profile`, `swrl_profile`) and, where relevant, `swrl_rules`, `ignored_sqwrl_queries`, `swrltab_meta_rules` / `swrltab_expanded_rules` and a non-default `"strategy"`.
+Responses also carry `"scope"` (`semantics`, `id`, `dl_profile`, `swrl_profile`) and, where relevant, `swrl_rules`, `ignored_sqwrl_queries`, `warnings`, `swrltab_meta_rules` / `swrltab_expanded_rules` and a non-default `"strategy"`.
 
 - **Exit code `0`:** Decided result (`lean_verified: true` on verified decision paths).
 - **Exit code `1`:** `REJECTED`, or `--materialize` on an inconsistent ontology (nothing to render).
