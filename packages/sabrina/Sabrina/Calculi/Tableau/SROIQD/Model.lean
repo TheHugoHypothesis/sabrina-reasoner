@@ -584,7 +584,8 @@ def checkModelBody (p : Problem) (m : SROIQDModel) : Bool :=
     p.dataRanges.all (fun (dp, d) =>
       match compile d with
       | some comp => (idx.dataSources.getD dp []).all fun x => (idx.dataVals dp x).all comp.holds
-      | none => false) &&
+      -- Whatever the range means (`xsd:date` is not in the datatype map), no value is outside it.
+      | none => (idx.dataSources.getD dp []).isEmpty) &&
     p.tbox.all (checkGCIFast idx) &&
     p.keys.all (checkKeyFast idx) &&
     p.classAssertions.all (fun (a, c) => evalFast? idx (idx.indVal a) c == some true) &&

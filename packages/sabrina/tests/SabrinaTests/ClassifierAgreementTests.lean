@@ -135,4 +135,20 @@ private def withDefinitions (bodies : List DataRange) : Ontology :=
     | none => false) &&
   (Normalize.normalizeWithDefs (withDefinitions [integer, string])).isNone
 
+-- 8. A range outside the datatype map (`xsd:date`) allows every model without a value of the property,
+-- and no other
+private def hasCheckedModel (o : Ontology) : Bool :=
+  match Normalize.normalizeWithDefs o with
+  | some (_, p) => match SROIQD.propose p (SROIQD.Limits.forProblem p) with
+    | some (.model m) => SROIQD.checkModel p m
+    | _ => false
+  | none => false
+
+private def datedOntology : Ontology := [
+  .dataPropertyRange "ex:created" (.datatype "http://www.w3.org/2001/XMLSchema#date"),
+  .classAssertion (.named "ex:A") (.named "ex:a")]
+
+#guard hasCheckedModel datedOntology
+#guard !hasCheckedModel (.dataAssertion "ex:created" (.named "ex:a") ⟨"1", xsdInteger⟩ :: datedOntology)
+
 end SabrinaTests.ClassifierAgreementTests
