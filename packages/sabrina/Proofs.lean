@@ -187,6 +187,7 @@ import Proofs.Semantics.OWL2.QueryEntailment
 import Proofs.Semantics.OWL2.RealHierarchy
 import Proofs.Semantics.OWL2.RealTransfer
 import Proofs.Semantics.OWL2.RealTransferFull
+import Proofs.Semantics.OWL2.SpecDL
 import Proofs.Semantics.OWL2.StrictTyping
 import Proofs.Semantics.OWL2.WellFormed
 import Proofs.Semantics.Rules.ConclusionEntailment
