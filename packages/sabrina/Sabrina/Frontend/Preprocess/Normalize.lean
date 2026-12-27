@@ -1134,13 +1134,16 @@ def hasDefinedDatatype (defs : DatatypeDefs) : DataRange → Bool
   | .oneOf _ => false
   | .restriction t _ => (defs.lookup t).isSome
 
+/-- The datatype definitions of an ontology, each datatype once. An ontology is a set of axioms, so
+    a definition may be repeated; two different ones for the same datatype are refused. -/
 def collectDefs : Ontology → Option DatatypeDefs
   | [] => some []
   | .datatypeDefinition d body :: rest =>
     if d == literalDatatype || supportedDatatype d then none
     else (collectDefs rest).bind fun tail =>
-      if (tail.lookup d).isSome then none
-      else some ((d, body) :: tail)
+      match tail.lookup d with
+      | none => some ((d, body) :: tail)
+      | some b => if b = body then some tail else none
   | _ :: rest => collectDefs rest
 
 def defsAcyclic (defs : DatatypeDefs) : Bool :=

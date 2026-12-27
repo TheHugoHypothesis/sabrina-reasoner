@@ -119,4 +119,20 @@ private def sroiqdSample : Ontology := [
   | some h => h.consistent && sameIRISet h.unsatisfiable ["ex:A", "ex:B"]
   | none => false
 
+-- 7. The same datatype definition twice counts once; two different ones are refused
+private def xsdInteger : IRI := "http://www.w3.org/2001/XMLSchema#integer"
+
+private def withDefinitions (bodies : List DataRange) : Ontology :=
+  bodies.map (.datatypeDefinition "ex:Score") ++ [
+    .subClassOf (.named "ex:A") (.dataSome "ex:p" (.datatype "ex:Score")),
+    .subClassOf (.dataSome "ex:p" (.datatype xsdInteger)) (.named "ex:B")]
+
+#guard
+  let integer : DataRange := .datatype xsdInteger
+  let string : DataRange := .datatype "http://www.w3.org/2001/XMLSchema#string"
+  (match classifyOntologyFastRuntime (withDefinitions [integer, integer]) with
+    | some h => h.consistent && h.subsumptions.contains ("ex:A", "ex:B")
+    | none => false) &&
+  (Normalize.normalizeWithDefs (withDefinitions [integer, string])).isNone
+
 end SabrinaTests.ClassifierAgreementTests

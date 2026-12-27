@@ -231,10 +231,9 @@ theorem acyclicOWL2DLInput_cons_namedWitness {M : Ontology} {defsM : DatatypeDef
 theorem decideRealOntology_isSome_of_botModule {o M : Ontology} {seed σ : Sig}
     {defs : DatatypeDefs} {p : Problem}
     (hn : normalizeWithDefs o = some (defs, p))
-    (hacyc : AcyclicOWL2DLInput p) (hv : ValidBotModule o seed M σ)
-    (hcntM : ∀ P : Axiom → Bool, M.countP P ≤ o.countP P) :
+    (hacyc : AcyclicOWL2DLInput p) (hv : ValidBotModule o seed M σ) :
     (decideRealOntology? M).isSome = true := by
-  obtain ⟨_, _, hnM, hrootM, hsubP⟩ := normalizeWithDefs_of_botModule hn hv hcntM
+  obtain ⟨_, _, hnM, hrootM, hsubP⟩ := normalizeWithDefs_of_botModule hn hv
   exact decideRealOntology_isSome_of_acyclic hnM hrootM
     (acyclicOWL2DLInput_of_fieldSubset hacyc hsubP)
 
@@ -242,11 +241,11 @@ theorem decideRealOntology_isSome_of_botModule_witness {o M : Ontology} {seed σ
     {defs : DatatypeDefs} {p : Problem}
     (hn : normalizeWithDefs o = some (defs, p))
     (hacyc : AcyclicOWL2DLInput p) (hv : ValidBotModule o seed M σ)
-    (hcntM : ∀ P : Axiom → Bool, M.countP P ≤ o.countP P) (a b : IRI) :
+    (a b : IRI) :
     (decideRealOntology?
       (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) :: M)).isSome =
       true := by
-  obtain ⟨_, _, hnM, hrootM, hsubP⟩ := normalizeWithDefs_of_botModule hn hv hcntM
+  obtain ⟨_, _, hnM, hrootM, hsubP⟩ := normalizeWithDefs_of_botModule hn hv
   obtain ⟨_, hnW, hrootW, hacycW⟩ :=
     acyclicOWL2DLInput_cons_namedWitness hnM hrootM
       (acyclicOWL2DLInput_of_fieldSubset hacyc hsubP) a b
@@ -259,7 +258,6 @@ theorem decideRealOntology_isSome_of_extractBotModuleWithIndex {o : Ontology}
     (decideRealOntology? (extractBotModuleWithIndex idx o seed).1).isSome = true :=
   decideRealOntology_isSome_of_botModule hn hacyc
     (extractBotModuleWithIndex_valid idx o seed)
-    (extractBotModuleWithIndex_countP_le idx o seed)
 
 theorem decideRealOntology_isSome_of_extractBotModuleWithIndex_witness {o : Ontology}
     {defs : DatatypeDefs} {p : Problem}
@@ -269,7 +267,6 @@ theorem decideRealOntology_isSome_of_extractBotModuleWithIndex_witness {o : Onto
       (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) ::
         (extractBotModuleWithIndex idx o seed).1)).isSome = true :=
   decideRealOntology_isSome_of_botModule_witness hn hacyc
-    (extractBotModuleWithIndex_valid idx o seed)
-    (extractBotModuleWithIndex_countP_le idx o seed) a b
+    (extractBotModuleWithIndex_valid idx o seed) a b
 
 end Sabrina.OWL2.RoleHierarchy.Unified

@@ -126,18 +126,23 @@ private theorem collectDefs_props {o : Ontology} {defs : DatatypeDefs}
       · cases h
       · rename_i hnot
         obtain ⟨tailDefs, ht, h2⟩ := Option.bind_eq_some_iff.mp h
+        obtain ⟨hmem, hrev, hlit, hbi⟩ := ih ht
         split at h2
-        · cases h2
-        · rename_i hdup
+        case h_2 b hsome =>
+          split at h2
+          · rename_i hb
+            cases h2; subst hb
+            refine ⟨fun d body hl => List.mem_cons_of_mem _ (hmem d body hl), ?_, hlit, hbi⟩
+            intro d body hm
+            rcases List.mem_cons.mp hm with heq | hm'
+            · cases heq; exact hsome
+            · exact hrev d body hm'
+          · cases h2
+        case h_1 hdupNone =>
           simp only [Option.some.injEq] at h2; subst h2
-          obtain ⟨hmem, hrev, hlit, hbi⟩ := ih ht
           have hnot' : d' ≠ literalDatatype ∧ supportedDatatype d' = false := by
             simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hnot
             exact hnot
-          have hdupNone : tailDefs.lookup d' = none := by
-            cases hl : tailDefs.lookup d' with
-            | none => rfl
-            | some _ => simp [hl] at hdup
           refine ⟨?_, ?_, ?_, ?_⟩
           · intro d body hl
             simp only [List.lookup] at hl
