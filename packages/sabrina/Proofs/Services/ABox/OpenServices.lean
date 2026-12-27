@@ -1,5 +1,6 @@
 import Sabrina.Services.ABox.OpenServices
 import Proofs.Services.ABox.MaterializeCertify
+import Proofs.Services.Rules.SWRLReduction.BetweenSound
 
 /-! Proofs about `Sabrina.Services.ABox.OpenServices`. -/
 
@@ -340,13 +341,31 @@ theorem mem_pruneFacts {known : List Axiom} : ∀ {rest kept : List Axiom} {φ :
         · exact .inl h
     · exact .inr (List.mem_cons_of_mem _ h)
 
+theorem factsFrom_spec {o : Ontology} {decls : List EntityDecl} {rules : List SWRLRule}
+    {opts : MaterializeOptions} {want : Wants} {w : Nat} {strategy : Strategy} {c : List Axiom}
+    {m : SROIQD.SROIQDModel} (hd : baseModel o decls rules = .sat c m) :
+    let N := SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)
+    let r := factsFrom o decls rules opts want w strategy m
+    SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules ∧
+    (∀ p ∈ r.2, Refutes N o rules p) ∧ ∀ ax ∈ r.1, Ent N o rules ax := by
+  intro N r
+  have hf := fillFacts_sound (base := baseFacts o decls rules opts w strategy) (want := want)
+    (pool := #[mkPoolM m]) (N := N) (o := o) (rules := rules) fun p hp => by
+      simp only [List.mem_toArray, List.mem_singleton] at hp
+      subst hp; exact refutes_of_openDecide hd
+  refine ⟨openDecide_sat_sound hd, hf.1, fun ax hax => ?_⟩
+  rcases List.mem_append.mp hax with hax | hax
+  · exact baseFacts_sound ax hax
+  · rcases mem_pruneFacts hax with h | h
+    · cases h
+    · exact hf.2 ax h
+
 theorem openFacts_inconsistent {o : Ontology} {decls : List EntityDecl} {rules : List SWRLRule}
     {opts : MaterializeOptions} {want : Wants} {w : Nat} {strategy : Strategy}
     (h : openFacts o decls rules opts want w strategy = .inconsistent) :
     ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem
       (SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)) o rules := by
   unfold openFacts at h
-  dsimp only [Observability.timed] at h
   split at h
   · rename_i hd; exact openDecide_unsat_sound hd
   · cases h
@@ -360,23 +379,13 @@ theorem openFacts_spec {o : Ontology} {decls : List EntityDecl} {rules : List SW
     (∀ p ∈ pool, Refutes N o rules p) ∧ ∀ ax ∈ out, Ent N o rules ax := by
   intro N
   unfold openFacts at h
-  dsimp only [Observability.timed] at h
   split at h
   · cases h
   · cases h
   rename_i m hd
   simp only [OpenFacts.facts.injEq] at h
   obtain ⟨rfl, rfl⟩ := h
-  have hf := fillFacts_sound (base := baseFacts o decls rules opts w strategy) (want := want)
-    (pool := #[mkPoolM m]) (N := N) (o := o) (rules := rules) fun p hp => by
-      simp only [List.mem_toArray, List.mem_singleton] at hp
-      subst hp; exact refutes_of_openDecide hd
-  refine ⟨openDecide_sat_sound hd, hf.1, fun ax hax => ?_⟩
-  rcases List.mem_append.mp hax with hax | hax
-  · exact baseFacts_sound ax hax
-  · rcases mem_pruneFacts hax with h | h
-    · cases h
-    · exact hf.2 ax h
+  exact factsFrom_spec hd
 
 /-- What the hierarchy facts of `o` and entailed facts reach is entailed. -/
 theorem ent_of_holds {N : List IRI} {o : Ontology} {rules : List SWRLRule} {out : List Axiom}
@@ -425,16 +434,25 @@ theorem openClassify_correct {o : Ontology} {decls : List EntityDecl} {rules : L
   unfold openClassify at hc
   dsimp only at hc
   split at hc
-  · rename_i hf
+  · rename_i hd
     cases hc
-    exact ⟨fun _ => openFacts_inconsistent hf, fun h => by cases h⟩
+    exact ⟨fun _ => openDecide_unsat_sound hd, fun h => by cases h⟩
   · cases hc
-  · rename_i out pool hf
-    split at hc
+  rename_i m hd
+  split at hc
+  · rename_i hb
+    cases hc
+    refine classifyBetween_correct (fun b hb => ?_) (fun extra he => ?_) hb
+    · cases hb
+      exact ⟨fun _ => openDecide_sat_sound hd, fun _ => rfl⟩
+    · split at he
+      · rename_i hs; exact openDecide_sat_sound hs
+      · cases he
+  · split at hc
     · rename_i hck
       cases hc
       simp only [Bool.and_eq_true] at hck
-      obtain ⟨hsat, hp, hout⟩ := openFacts_spec hf
+      obtain ⟨hsat, hp, hout⟩ := factsFrom_spec hd
       exact reachedHierarchy_correct hsat hp hout hck.1.1 hck.1.2 hck.2
     · cases hc
 
