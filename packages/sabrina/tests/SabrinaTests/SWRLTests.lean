@@ -1501,6 +1501,14 @@ private def bigRule : String := "DLSafeRule(Body(ClassAtom(:A Variable(:x))) Hea
 -- Inconsistent only if every literal is a date
 #guard between ["ClassAssertion(DataSomeValuesFrom(:d DataComplementOf(xsd:date)) :a)", bigRule] == none
 
+-- The pairs in question may exclude each other although each has a model: they are asked by halves
+private def onlyAlone (_ : Bool) (extra : List Axiom) : Option Bool :=
+  some ([("A", ["B"]), ("A", ["C"]), ("D", ["E"])].any fun g => extra == [SWRL.besideWitness "x" g])
+
+#guard SWRL.refuteGaps onlyAlone "x" 5 true [("A", ["B", "C"]), ("D", ["E"])]
+#guard !SWRL.refuteGaps onlyAlone "x" 6 true [("A", ["B", "C"]), ("D", ["E", "F"])]
+#guard !SWRL.refuteGaps (fun _ _ => none) "x" 5 true [("A", ["B", "C"]), ("D", ["E"])]
+
 -- Materialization writes what the search proves, with both completeness labels
 #guard match OFNQuery.runMaterializeDocument "o" (openDoc ["Declaration(Class(:Big))",
     "ClassAssertion(:Person :a)", bigFrom "19", nextAge]) [] false .ofn with

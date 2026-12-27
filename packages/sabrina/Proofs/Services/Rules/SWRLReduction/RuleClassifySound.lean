@@ -1791,17 +1791,21 @@ theorem classifyBetweenAt_correct {o : Ontology} {decls : List FunctionalSyntax.
       (∀ a ∈ N, a ∈ collectNamedIndividuals o rules (declaredInds decls)) →
       classifyBetweenAt (some o₁) o decls rules w pp strategy prof NC = some h →
       HierarchyCorrectR N o₁ rules₁ NC h := by
-  have hsat : ∀ extra, (if quickModel (collectNamedIndividuals o rules (declaredInds decls))
+  have hsat : ∀ (search : Bool) (extra : List Axiom),
+      (if Classifiers.isOntologyInconsistentBySat (extra ++ o) = true then some false else
+      if quickModel (collectNamedIndividuals o rules (declaredInds decls))
         (extra ++ o) (dropInertHeadObjPropRules (extra ++ o) rules) = true then some true else
-      if Classifiers.isOntologyInconsistentBySat (extra ++ o) = true then none else
+      if (!search) = true then none else
       match (if classifyCert (extra ++ o) rules then
         consistentWithRules (extra ++ o) decls rules w strategy prof NC else none) with
-      | some b => some b
-      | none => fastDecide o (dropInertHeadObjPropRules (extra ++ o) rules) (declaredInds decls)
-          (collectNamedIndividuals o rules (declaredInds decls)) true extra) = some true →
+      | some b => if b = true then some true else none
+      | none => (fastDecide o (dropInertHeadObjPropRules (extra ++ o) rules) (declaredInds decls)
+          (collectNamedIndividuals o rules (declaredInds decls)) true extra).filter id) = some true →
       SatisfiableWithRules realDatatypeMap realBuiltinSem
         (collectNamedIndividuals o rules (declaredInds decls)) (extra ++ o) rules := by
-    intro extra he
+    intro search extra he
+    split at he
+    · cases he
     split at he
     · rename_i hq
       exact (dropInertHeadObjPropRules_sat_iff realBuiltinSem realBuiltinSem_extendObjProp).mpr
@@ -1812,17 +1816,20 @@ theorem classifyBetweenAt_correct {o : Ontology} {decls : List FunctionalSyntax.
     · rename_i hb
       split at hb
       · rename_i hx
-        cases he
-        exact satisfiableWithRules_names_mono collectNamedIndividuals_append
-          ((consistentWithRules_iff hx hb).mp rfl)
+        split at he
+        · rename_i hbt
+          subst hbt
+          exact satisfiableWithRules_names_mono collectNamedIndividuals_append
+            ((consistentWithRules_iff hx hb).mp rfl)
+        · cases he
       · cases hb
-    · exact (decideDropped_sound he).mp rfl
+    · exact (decideDropped_sound (Option.filter_eq_some_iff.mp he).1).mp rfl
   unfold classifyBetweenAt
   dsimp only [Thunk.get]
   exact ⟨fun hcl => classifyBetween_correct (fun b hb => consistentWithRules_iff hcert hb) hsat hcl,
     fun hk hN hcl => classifyBetween_correct_of_knownForm hk
       (fun hb => satisfiableWithRules_names_mono hN ((consistentWithRules_iff hcert hb).mp rfl))
-      (fun extra he => satisfiableWithRules_names_mono hN (hsat extra he)) hcl⟩
+      (fun search extra he => satisfiableWithRules_names_mono hN (hsat search extra he)) hcl⟩
 
 theorem classifyBetweenRuntime_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {rules : List SWRLRule} {w : Nat} {pp : Bool} {strategy : Strategy} {prof : SWRLProfile}

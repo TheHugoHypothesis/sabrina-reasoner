@@ -317,9 +317,9 @@ def openClassify (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule
       | _ => none
     let between := match SWRL.knownForm o rules with
       | none => SWRL.classifyBetween o decls rules w false strategy (fun _ => some true)
-          (sat o rules) (fun _ => N.head?) NC
+          (fun _ => sat o rules) (fun _ => N.head?) NC
       | some (o', rules') => SWRL.classifyBetween o' decls rules' w false strategy
-          (fun _ => sat o' rules' []) (sat o' rules') (fun _ => N.head?) NC (some o)
+          (fun _ => sat o' rules' []) (fun _ => sat o' rules') (fun _ => N.head?) NC (some o)
     match between with
     | some h => some h
     | none =>

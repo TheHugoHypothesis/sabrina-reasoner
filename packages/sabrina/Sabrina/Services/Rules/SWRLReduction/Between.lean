@@ -109,10 +109,30 @@ def besideWitness (x : IRI) (gap : IRI × List IRI) : Axiom :=
   witnessAssertion queryWitnessRole x
     (.intersection (.named gap.1) (.complement (unionOfClasses gap.2.length gap.2)))
 
-/-- Whether each of `gaps` is refuted, by one model for all. Where that fails, a pair may well be
-    entailed, and classifying with the rules decides all of them faster than a search for each. -/
-def refuteGaps (sat : List Axiom → Option Bool) (x : IRI) (gaps : List (IRI × List IRI)) : Bool :=
-  sat (gaps.map (besideWitness x)) == some true
+/-- Two halves of `gaps`, or of the classes of a single gap. -/
+def halveGaps : List (IRI × List IRI) → Option (List (IRI × List IRI) × List (IRI × List IRI))
+  | [] => none
+  | [(a, bs)] =>
+    if bs.length ≤ 1 then none
+    else some ([(a, bs.take (bs.length / 2))], [(a, bs.drop (bs.length / 2))])
+  | gaps => some (gaps.take (gaps.length / 2), gaps.drop (gaps.length / 2))
+
+/-- Whether each of `gaps` is refuted: by one model for all, or, where `sat` refutes that they can
+    hold together, by one for each half. (A class below `A ⊔ B` is below neither, but no object of it
+    is outside both.) Where `sat` refutes a single pair or does not answer, classifying with the rules
+    decides all of them faster than a search for each: `sat` may search for the first question only.
+    `n`: at least the number of halvings. -/
+def refuteGaps (sat : Bool → List Axiom → Option Bool) (x : IRI) :
+    Nat → (search : Bool) → List (IRI × List IRI) → Bool
+  | 0, _, _ => false
+  | n + 1, search, gaps =>
+    match sat search (gaps.map (besideWitness x)) with
+    | none => false
+    | some true => true
+    | some false =>
+      match halveGaps gaps with
+      | none => false
+      | some (l, r) => refuteGaps sat x n false l && refuteGaps sat x n false r
 
 /-- Whether `beside o` has only axioms of `o`: no class expression names an individual. Then what
     `beside o` entails, `o` entails, and its classification is the answer. -/
@@ -122,12 +142,12 @@ def besideWithin (o : Ontology) : Bool :=
     | none => true
 
 /-- Classification over `NC` between the classifications of `o` and `beside o`. `consistent`
-    decides whether `o` has a model with the rules, `sat extra` whether `extra ++ o` has one;
+    decides whether `o` has a model with the rules, `sat _ extra` whether `extra ++ o` has one;
     `x?` is an individual the rules range over. With `o₀?`, the answer is for that ontology, and `o`
     is its `knownForm`: a model of `o` is one of it, but `o` may be inconsistent alone. -/
 def classifyBetween (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (rules : List SWRLRule) (numWorkers : Nat) (profilePairs : Bool) (strategy : Strategy)
-    (consistent : Unit → Option Bool) (sat : List Axiom → Option Bool)
+    (consistent : Unit → Option Bool) (sat : (search : Bool) → List Axiom → Option Bool)
     (x? : Unit → Option IRI) (NC : List IRI) (o₀? : Option Ontology := none) :
     Option ClassHierarchy :=
   if !besideApplies o rules then none else
@@ -147,7 +167,8 @@ def classifyBetween (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     if !up.consistent || !low.consistent then none else
     let gaps := askedGaps low (openPairs NC low up)
     match Observability.timed "rules.open_pairs"
-        (fun _ => gaps.isEmpty || (x? ()).any fun x => refuteGaps sat x gaps)
+        (fun _ => gaps.isEmpty || (x? ()).any fun x =>
+          refuteGaps sat x (gaps.length + (gaps.map (·.2.length)).sum) true gaps)
         (fun ok => [("classes", .nat gaps.length),
           ("pairs", .nat ((openPairs NC low up).map (·.2.length)).sum),
           ("asked", .nat (gaps.map (·.2.length)).sum), ("ok", .bool ok)]) with

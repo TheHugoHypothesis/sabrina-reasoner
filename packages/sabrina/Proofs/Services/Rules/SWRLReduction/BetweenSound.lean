@@ -239,17 +239,55 @@ theorem belowNone_of_witness {x : IRI} {g : IRI × List IRI}
   · exact unionOfClasses_holds _ y hyb _ _ hb
   · exact absurd hyb ((i.withAnonymous as).nothingExt y)
 
-theorem refuteGaps_sound {sat : List Axiom → Option Bool}
-    (hsat : ∀ extra, sat extra = some true →
-      SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules)
-    {x : IRI} {gaps : List (IRI × List IRI)} (h : refuteGaps sat x gaps = true)
-    {g : IRI × List IRI} (hg : g ∈ gaps) : BelowNone N o rules g.1 g.2 := by
-  unfold refuteGaps at h
-  obtain ⟨i, assign, hs, hr⟩ := hsat _ (eq_of_beq h)
-  refine belowNone_of_witness (x := x) ⟨i, assign, fun ax hax => hs ax ?_, hr⟩
-  rcases List.mem_cons.mp hax with rfl | hax
-  · exact List.mem_append_left _ (List.mem_map_of_mem hg)
-  · exact List.mem_append_right _ hax
+/-- What no half of `gaps` has a class below, no gap has. -/
+theorem halveGaps_sound {gaps l r : List (IRI × List IRI)} (h : halveGaps gaps = some (l, r))
+    (hl : ∀ g ∈ l, BelowNone N o rules g.1 g.2) (hr : ∀ g ∈ r, BelowNone N o rules g.1 g.2) :
+    ∀ g ∈ gaps, BelowNone N o rules g.1 g.2 := by
+  intro g hg
+  unfold halveGaps at h
+  split at h
+  · contradiction
+  · rename_i a bs
+    split at h
+    · contradiction
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h)
+      rw [List.mem_singleton.mp hg]
+      have h₁ := hl _ (List.mem_singleton_self _)
+      have h₂ := hr _ (List.mem_singleton_self _)
+      intro b hb
+      rcases hb with hb | hb
+      · rw [← List.take_append_drop (bs.length / 2) bs] at hb
+        exact (List.mem_append.mp hb).elim (fun h => h₁ b (.inl h)) fun h => h₂ b (.inl h)
+      · exact h₁ b (.inr hb)
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h)
+    rw [← List.take_append_drop (gaps.length / 2) gaps] at hg
+    exact (List.mem_append.mp hg).elim (hl g) (hr g)
+
+theorem refuteGaps_sound {sat : Bool → List Axiom → Option Bool}
+    (hsat : ∀ search extra, sat search extra = some true →
+      SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules) {x : IRI} :
+    ∀ (n : Nat) (search : Bool) (gaps : List (IRI × List IRI)), refuteGaps sat x n search gaps = true →
+      ∀ g ∈ gaps, BelowNone N o rules g.1 g.2 := by
+  intro n
+  induction n with
+  | zero => intro _ gaps h; contradiction
+  | succ n ih =>
+    intro search gaps h
+    rw [refuteGaps] at h
+    split at h
+    · contradiction
+    · rename_i hsome
+      intro g hg
+      obtain ⟨i, assign, hs, hr⟩ := hsat _ _ hsome
+      refine belowNone_of_witness (x := x) ⟨i, assign, fun ax hax => hs ax ?_, hr⟩
+      rcases List.mem_cons.mp hax with rfl | hax
+      · exact List.mem_append_left _ (List.mem_map_of_mem hg)
+      · exact List.mem_append_right _ hax
+    · split at h
+      · contradiction
+      · rename_i hh
+        obtain ⟨h₁, h₂⟩ := Bool.and_eq_true_iff.mp h
+        exact halveGaps_sound hh (ih _ _ h₁) (ih _ _ h₂)
 
 /-- A hierarchy exact for `L` is exact for `o` with `rules` when they agree on consistency and on
     the named subsumptions over `NC` (and unsatisfiability). -/
@@ -309,7 +347,7 @@ theorem knownForm_entails {o' : Ontology} {rules' : List SWRLRule}
     what named subsumptions say, and its own inconsistency is no answer. -/
 theorem classifyBetween_correct_for {decls : List FunctionalSyntax.EntityDecl}
     {w : Nat} {pp : Bool} {strategy : Strategy} {cons : Unit → Option Bool}
-    {sat : List Axiom → Option Bool} {x? : Unit → Option IRI} {NC : List IRI} {h : ClassHierarchy}
+    {sat : Bool → List Axiom → Option Bool} {x? : Unit → Option IRI} {NC : List IRI} {h : ClassHierarchy}
     {o₀? : Option Ontology} {o₁ : Ontology} {rules₁ : List SWRLRule}
     (h₁ : o₀?.getD o = o₁) (hsame : o₀? = none → rules₁ = rules)
     (hstr : SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules →
@@ -321,7 +359,7 @@ theorem classifyBetween_correct_for {decls : List FunctionalSyntax.EntityDecl}
     (hdec : ∀ b, cons () = some b →
       (b = true → SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules) ∧
       (b = false → o₀? = none → ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules))
-    (hsat : ∀ extra, sat extra = some true →
+    (hsat : ∀ search extra, sat search extra = some true →
       SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules)
     (hcl : classifyBetween o decls rules w pp strategy cons sat x? NC o₀? = some h) :
     HierarchyCorrectR N o₁ rules₁ NC h := by
@@ -414,7 +452,7 @@ theorem classifyBetween_correct_for {decls : List FunctionalSyntax.EntityDecl}
         rw [hem] at hg; cases hg
       · obtain ⟨x, -, hr⟩ := (Option.any_eq_true _ _).mp hr
         obtain ⟨T, hgT, hT⟩ := askedGaps_covers (low := low) hg
-        have hn := refuteGaps_sound hsat hr hgT
+        have hn := refuteGaps_sound hsat _ _ _ hr _ hgT
         rcases hb with hb | rfl
         · rcases hT b hb with h | ⟨c, hc, hbc⟩
           · exact hn b (.inl h) he
@@ -452,10 +490,10 @@ theorem classifyBetween_correct_for {decls : List FunctionalSyntax.EntityDecl}
     official semantics. -/
 theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
     {w : Nat} {pp : Bool} {strategy : Strategy} {cons : Unit → Option Bool}
-    {sat : List Axiom → Option Bool} {x? : Unit → Option IRI} {NC : List IRI} {h : ClassHierarchy}
+    {sat : Bool → List Axiom → Option Bool} {x? : Unit → Option IRI} {NC : List IRI} {h : ClassHierarchy}
     (hdec : ∀ b, cons () = some b →
       (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules))
-    (hsat : ∀ extra, sat extra = some true →
+    (hsat : ∀ search extra, sat search extra = some true →
       SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules)
     (hcl : classifyBetween o decls rules w pp strategy cons sat x? NC = some h) :
     HierarchyCorrectR N o rules NC h :=
@@ -465,10 +503,10 @@ theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
 /-- **Every answer from the known form is exact for the document.** -/
 theorem classifyBetween_correct_of_knownForm {decls : List FunctionalSyntax.EntityDecl}
     {w : Nat} {pp : Bool} {strategy : Strategy} {cons : Unit → Option Bool}
-    {sat : List Axiom → Option Bool} {x? : Unit → Option IRI} {NC : List IRI} {h : ClassHierarchy}
+    {sat : Bool → List Axiom → Option Bool} {x? : Unit → Option IRI} {NC : List IRI} {h : ClassHierarchy}
     {o' : Ontology} {rules' : List SWRLRule} (hk : knownForm o rules = some (o', rules'))
     (hdec : cons () = some true → SatisfiableWithRules realDatatypeMap realBuiltinSem N o' rules')
-    (hsat : ∀ extra, sat extra = some true →
+    (hsat : ∀ search extra, sat search extra = some true →
       SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o') rules')
     (hcl : classifyBetween o' decls rules' w pp strategy cons sat x? NC (some o) = some h) :
     HierarchyCorrectR N o rules NC h :=

@@ -443,14 +443,14 @@ theorem openClassify_correct {o : Ontology} {decls : List EntityDecl} {rules : L
   · rename_i hb
     cases hc
     split at hb
-    · refine classifyBetween_correct (fun b hb => ?_) (fun extra he => ?_) hb
+    · refine classifyBetween_correct (fun b hb => ?_) (fun _ extra he => ?_) hb
       · cases hb
         exact ⟨fun _ => openDecide_sat_sound hd, fun _ => rfl⟩
       · split at he
         · rename_i hs; exact openDecide_sat_sound hs
         · cases he
     · rename_i hk
-      refine classifyBetween_correct_of_knownForm hk (fun he => ?_) (fun extra he => ?_) hb <;>
+      refine classifyBetween_correct_of_knownForm hk (fun he => ?_) (fun _ extra he => ?_) hb <;>
       · split at he
         · rename_i hs; exact openDecide_sat_sound hs
         · cases he
