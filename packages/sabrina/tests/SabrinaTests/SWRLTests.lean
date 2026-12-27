@@ -1463,6 +1463,19 @@ private def addRule : String :=
 #guard subData [addRule, hasSome "q" (bound "max" "1"), "DataPropertyRange(:p xsd:integer)",
   s!"DataPropertyRange(:q {bound "min" "0"})"] == some false
 
+-- A list numbered by a rule: only the first number is certain, and each item has some number. The
+-- search must follow the rule from there, not go through the numbers of the second item
+private def numbered (last : String) : List String :=
+  ["DataPropertyRange(:index xsd:positiveInteger)", "SubClassOf(:Item DataExactCardinality(1 :index))",
+    "SubClassOf(:First DataHasValue(:index \"1\"^^xsd:integer))", "ClassAssertion(:First :i1)",
+    "ClassAssertion(:Item :i1)", "ClassAssertion(:Item :i2)", "ClassAssertion(:Item :i3)",
+    "ClassAssertion(:Item :i4)", "ObjectPropertyAssertion(:next :i1 :i2)",
+    "ObjectPropertyAssertion(:next :i2 :i3)", "ObjectPropertyAssertion(:next :i3 :i4)",
+    s!"ClassAssertion(DataHasValue(:index \"{last}\"^^xsd:integer) :i4)",
+    "DLSafeRule(Body(ObjectPropertyAtom(:next Variable(:x) Variable(:y)) DataPropertyAtom(:index Variable(:x) Variable(:v)) BuiltInAtom(swrlb:add Variable(:w) Variable(:v) \"1\"^^xsd:integer)) Head(DataPropertyAtom(:index Variable(:y) Variable(:w))))"]
+#guard openSat (numbered "4") == some true
+#guard openSat (numbered "5") == some false
+
 /-! Classification between the classifications with and without individuals, where a datatype is not
 in OWL 2: one reading of it gives models, never an inconsistency or a subsumption -/
 
