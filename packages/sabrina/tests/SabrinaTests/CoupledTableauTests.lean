@@ -285,4 +285,23 @@ private def value (dp : IRI) (s : String) : SROIQD.Concept := .dataValue dp ⟨s
     let js := (List.range 6).filter fun j => set.testBit j && kept.ofConcept.getD j none == some i
     js.isEmpty || kept.holds i js == direct.holds i js
 
+-- Datatypes outside OWL 2 may be anything, but each is equal to itself: `Floating` and `Pattern` are the same class.
+-- No single reading of the two datatypes shows all that does not hold.
+private def xsdDuration : IRI := "http://www.w3.org/2001/XMLSchema#duration"
+private def xsdDate : IRI := "http://www.w3.org/2001/XMLSchema#date"
+
+private def intervals : Ontology := [
+  .equivalentClasses [.named "ex:Floating", .dataAll "ex:length" (.datatype xsdDuration)],
+  .equivalentClasses [.named "ex:Pattern", .dataAll "ex:length" (.datatype xsdDuration)],
+  .equivalentClasses [.named "ex:Dated", .dataAll "ex:length" (.datatype xsdDate)],
+  .subClassOf (.named "ex:Lease") (.dataAll "ex:length" (.datatype xsdDuration)),
+  .subClassOf (.named "ex:Text") (.dataSome "ex:length" (.datatype xsdString))]
+
+#guard match classifyCoupled intervals ["ex:Floating", "ex:Pattern", "ex:Dated", "ex:Lease", "ex:Text"] 4 with
+  | some h => h.consistent && h.unsatisfiable.isEmpty &&
+      (h.subsumptions.filter fun ab => ab.1 != ab.2).length == 4 &&
+      [("ex:Floating", "ex:Pattern"), ("ex:Pattern", "ex:Floating"), ("ex:Lease", "ex:Floating"),
+        ("ex:Lease", "ex:Pattern")].all h.subsumptions.contains
+  | none => false
+
 end SabrinaTests.CoupledTableauTests

@@ -1398,24 +1398,58 @@ def combineCustomData (hWeak? hStrong? : Option ClassHierarchy) : Option SatSeed
         else none
       | none => none
 
-/-- Combine the weaker problem `f` with the stronger one `g`, or else with one of the others, `hs`.
+/-- What the readings of datatypes outside OWL 2 say together. A class is unsatisfiable, or below another one, if the
+weaker problem has it so or if it is `known` of the ontology as it stands, where a datatype is at least equal to itself.
+It is not if one of the stronger problems does not have it so. Nothing if that leaves something open. -/
+def poolReadings (namedClasses : List IRI) (weak : ClassHierarchy) (known : SatSeedResult) :
+    List ClassHierarchy → Option ClassHierarchy
+  | [] => none
+  | strong :: others =>
+    let clashed : Std.HashSet IRI := .ofList (weak.unsatisfiable ++ known.clashed.toList)
+    let below : Std.HashSet (IRI × IRI) := .ofList weak.subsumptions
+    let others := others.map fun h => (Std.HashSet.ofList h.unsatisfiable, Std.HashSet.ofList h.subsumptions)
+    let unsatisfiable := strong.unsatisfiable.filter fun a => others.all (·.1.contains a)
+    let pairs := strong.subsumptions.filter fun ab => others.all (·.2.contains ab)
+    if unsatisfiable.all clashed.contains && pairs.all (fun ab =>
+        clashed.contains ab.1 || below.contains ab || (known.knownSups.getD ab.1 #[]).contains ab.2) then
+      some { consistent := true, classes := namedClasses, unsatisfiable, pairs }
+    else none
+
+/-- A stronger problem without a model says nothing. -/
+def addReading (strongs : List ClassHierarchy) : Option ClassHierarchy → List ClassHierarchy
+  | some h => if h.consistent then h :: strongs else strongs
+  | none => strongs
+
+/-- `poolReadings`, with one more of the readings `hs` as long as something is open. -/
+def settleReadings (namedClasses : List IRI) (weak : ClassHierarchy) (known : SatSeedResult) :
+    List (Unit → Option ClassHierarchy) → List ClassHierarchy → Option ClassHierarchy
+  | [], strongs => poolReadings namedClasses weak known strongs
+  | h :: hs, strongs =>
+    match poolReadings namedClasses weak known strongs with
+    | some r => some r
+    | none => settleReadings namedClasses weak known hs (addReading strongs (h ()))
+
+/-- Combine the weaker problem `f` with the stronger one `g`. If they differ, take what is `known` and the others, `hs`,
+    into account.
     For large ontologies with custom datatypes, `f` runs before `g`, so an inconsistent ontology
     skips the second saturation and avoids doubling peak memory. -/
-def par2CustomData (seqFirst : Bool) (f g : Unit → Option ClassHierarchy)
-    (hs : List (Unit → Option ClassHierarchy)) : Option SatSeedResult :=
-  let orElse := fun (hWeak? : Option ClassHierarchy) (first : Option SatSeedResult) =>
-    match first with
+def par2CustomData (seqFirst : Bool) (namedClasses : List IRI) (f g : Unit → Option ClassHierarchy)
+    (hs : List (Unit → Option ClassHierarchy)) (known : Unit → Option SatSeedResult) : Option SatSeedResult :=
+  let settle := fun (hWeak? hStrong? : Option ClassHierarchy) =>
+    match combineCustomData hWeak? hStrong? with
     | some r => some r
-    | none => if hWeak?.isSome then hs.findSome? fun h => combineCustomData hWeak? (h ()) else none
+    | none => hWeak?.bind fun weak =>
+      (settleReadings namedClasses weak ((known ()).getD {}) hs (addReading [] hStrong?)).map fun h =>
+        { pureHierarchy? := some h }
   if seqFirst then
     match f () with
     | none => none
     | some hWeak =>
       if !hWeak.consistent then some { pureHierarchy? := some hWeak }
-      else orElse (some hWeak) (combineCustomData (some hWeak) (g ()))
+      else settle (some hWeak) (g ())
   else
     let (hWeak?, hStrong?) := par2 f g
-    orElse hWeak? (combineCustomData hWeak? hStrong?)
+    settle hWeak? hStrong?
 
 /-- Run the coupled classifier on a normalized `SROIQD.Problem`, returning either a complete
     `pureHierarchy?` or a certified partial `SatSeedResult` of all settled classes. Trace events
@@ -1518,13 +1552,14 @@ def classifyCoupledModule (o : Ontology) (namedClasses : List IRI) (numWorkers :
         let side := fun (name : String) (p : Unit → Problem) => Observability.timed name
           (fun _ => (classifyCoupledProblem (p ()) namedClasses numWorkers params).bind (·.pureHierarchy?))
           (fun r => [("answered", .bool r.isSome)])
-        par2CustomData seqFirst
+        par2CustomData seqFirst namedClasses
           (fun _ => side "coupled.custom_weak" fun _ => weakenCustomData p0)
           (fun _ => side "coupled.custom_strong" fun _ => strengthenCustomData readAlike p0)
           [fun _ => side "coupled.custom_most" fun _ =>
               strengthenCustomData (readMost (numberCustoms p0)) p0,
             fun _ => side "coupled.custom_own" fun _ =>
               strengthenCustomData (readOwn (numberCustoms p0)) p0]
+          (fun _ => Observability.timed "coupled.custom_known" fun _ => analyzeSaturation o namedClasses)
       else
         classifyCoupledProblem p0 namedClasses numWorkers params
 

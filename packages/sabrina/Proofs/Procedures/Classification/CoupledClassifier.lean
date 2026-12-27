@@ -115,35 +115,187 @@ private theorem overlapCheck_eq {γ : Type} (large : Bool) (check : Unit → Boo
   unfold overlapCheck
   cases large <;> cases h : check () <;> simp [par2_eq, h]
 
-private theorem par2CustomData_cases {seqFirst : Bool} {f g : Unit → Option ClassHierarchy}
-    {rest : List (Unit → Option ClassHierarchy)} {s : SatSeedResult}
-    (hs : par2CustomData seqFirst f g rest = some s) :
-    combineCustomData (f ()) (g ()) = some s ∨
-      ∃ h ∈ rest, combineCustomData (f ()) (h ()) = some s := by
-  have key : ∀ {w first}, (match first with
-      | some r => some r
-      | none => if w.isSome then rest.findSome? fun h => combineCustomData w (h ()) else none) =
-        some s →
-      first = some s ∨ ∃ h ∈ rest, combineCustomData w (h ()) = some s := by
-    intro w first hk
-    split at hk
-    · exact .inl hk
-    · split at hk
-      · exact .inr (List.exists_of_findSome?_eq_some hk)
-      · cases hk
-  unfold par2CustomData at hs
-  dsimp only at hs
+/-! #### Datatypes outside OWL 2 read in several ways -/
+
+section Readings
+
+variable {SatP : Prop} {UnsatP : IRI → Prop} {SubP : IRI → IRI → Prop} {named : List IRI}
+
+/-- Whatever `h` says holds. -/
+private def OnlyWhatHolds (UnsatP : IRI → Prop) (SubP : IRI → IRI → Prop) (named : List IRI) (h : ClassHierarchy) : Prop :=
+  (∀ c ∈ h.unsatisfiable, c ∈ named ∧ UnsatP c) ∧
+    ∀ a b, (a, b) ∈ h.subsumptions → a ∈ named ∧ b ∈ named ∧ SubP a b
+
+/-- There is a model, and `h` says whatever holds. -/
+private def AllThatHolds (SatP : Prop) (UnsatP : IRI → Prop) (SubP : IRI → IRI → Prop) (named : List IRI)
+    (h : ClassHierarchy) : Prop :=
+  SatP ∧ (∀ c ∈ h.unsatisfiable, c ∈ named) ∧ (∀ a b, (a, b) ∈ h.subsumptions → a ∈ named ∧ b ∈ named) ∧
+    (∀ c ∈ named, UnsatP c → c ∈ h.unsatisfiable) ∧
+    ∀ a ∈ named, ∀ b ∈ named, SubP a b → (a, b) ∈ h.subsumptions
+
+/-- `h` is the answer. -/
+private def Exact (SatP : Prop) (UnsatP : IRI → Prop) (SubP : IRI → IRI → Prop) (named : List IRI)
+    (h : ClassHierarchy) : Prop :=
+  SatP ∧ (∀ c, c ∈ h.unsatisfiable ↔ c ∈ named ∧ UnsatP c) ∧
+    ∀ a b, (a, b) ∈ h.subsumptions ↔ a ∈ named ∧ b ∈ named ∧ SubP a b
+
+private def KnownHolds (UnsatP : IRI → Prop) (SubP : IRI → IRI → Prop) (known : SatSeedResult) : Prop :=
+  (∀ a ∈ known.clashed, UnsatP a) ∧ ∀ a, ∀ b ∈ known.knownSups.getD a #[], SubP a b
+
+private theorem combineCustomData_spec {hWeak? hStrong? : Option ClassHierarchy} {s : SatSeedResult}
+    (hw : ∀ h, hWeak? = some h → (h.consistent = false → ¬ SatP) ∧
+      (h.consistent = true → OnlyWhatHolds UnsatP SubP named h))
+    (hg : ∀ h, hStrong? = some h → h.consistent = true → AllThatHolds SatP UnsatP SubP named h)
+    (hs : combineCustomData hWeak? hStrong? = some s) :
+    ∃ h, s = { pureHierarchy? := some h } ∧ (h.consistent = false → ¬ SatP) ∧
+      (h.consistent = true → Exact SatP UnsatP SubP named h) := by
+  unfold combineCustomData at hs
   split at hs
-  · split at hs
-    · cases hs
-    · rename_i hWeak hf
-      rw [hf]
-      split at hs
+  · cases hs
+  · rename_i weak
+    obtain ⟨hinc, hcon⟩ := hw weak rfl
+    split at hs
+    · rename_i hc
+      injection hs with hs
+      exact ⟨weak, hs.symm, hinc, fun h => by simp [h] at hc⟩
+    · split at hs
+      · rename_i strong
+        split at hs
+        · rename_i hm
+          simp only [Bool.and_eq_true, beq_iff_eq] at hm
+          obtain ⟨⟨hsc, hu⟩, hsub⟩ := hm
+          injection hs with hs
+          refine ⟨weak, hs.symm, hinc, fun hc => ?_⟩
+          obtain ⟨hwu, hws⟩ := hcon hc
+          obtain ⟨hsat, -, -, hsu, hss⟩ := hg strong rfl hsc
+          exact ⟨hsat, fun c => ⟨hwu c, fun h => hu ▸ hsu c h.1 h.2⟩,
+            fun a b => ⟨hws a b, fun h => hsub ▸ hss a h.1 b h.2.1 h.2.2⟩⟩
+        · cases hs
+      · cases hs
+
+private theorem poolReadings_spec {weak : ClassHierarchy} {known : SatSeedResult} {strongs : List ClassHierarchy}
+    {r : ClassHierarchy} (hbot : ∀ a ∈ named, ∀ b ∈ named, UnsatP a → SubP a b)
+    (hw : OnlyWhatHolds UnsatP SubP named weak) (hk : KnownHolds UnsatP SubP known)
+    (hg : ∀ h ∈ strongs, AllThatHolds SatP UnsatP SubP named h)
+    (hr : poolReadings named weak known strongs = some r) :
+    r.consistent = true ∧ Exact SatP UnsatP SubP named r := by
+  unfold poolReadings at hr
+  split at hr
+  · cases hr
+  · rename_i strong others
+    dsimp only at hr
+    split at hr
+    · rename_i hok
+      injection hr with hr
+      subst hr
+      obtain ⟨hsat, hun, hsn, hsu, hss⟩ := hg strong List.mem_cons_self
+      simp only [Bool.and_eq_true, List.all_eq_true, List.mem_filter, List.mem_map, forall_exists_index, and_imp,
+        forall_apply_eq_imp_iff₂, Std.HashSet.contains_ofList, List.contains_iff_mem, List.mem_append, Array.mem_toList_iff,
+        Bool.or_eq_true, Array.contains_iff_mem, Prod.forall] at hok
+      obtain ⟨hoku, hoks⟩ := hok
+      have hunsat : ∀ c, (c ∈ weak.unsatisfiable ∨ c ∈ known.clashed) → UnsatP c := fun c h =>
+        h.elim (fun h => (hw.1 c h).2) (hk.1 c)
+      refine ⟨rfl, hsat, fun c => ?_, fun a b => ?_⟩
+      · simp only [List.mem_filter, List.all_eq_true, List.mem_map, forall_exists_index, and_imp,
+          forall_apply_eq_imp_iff₂, Std.HashSet.contains_ofList, List.contains_iff_mem]
+        exact ⟨fun h => ⟨hun c h.1, hunsat c (hoku c h.1 h.2)⟩, fun h => ⟨hsu c h.1 h.2, fun o ho =>
+          (hg o (List.mem_cons_of_mem _ ho)).2.2.2.1 c h.1 h.2⟩⟩
+      · simp only [ClassHierarchy.subsumptions, List.mem_filter, List.all_eq_true, List.mem_map, forall_exists_index,
+          and_imp, forall_apply_eq_imp_iff₂, Std.HashSet.contains_ofList, List.contains_iff_mem]
+        constructor
+        · rintro ⟨h, ho⟩
+          obtain ⟨ha, hb⟩ := hsn a b h
+          refine ⟨ha, hb, ?_⟩
+          rcases hoks a b h ho with (h | h) | h
+          · exact hbot a ha b hb (hunsat a h)
+          · exact (hw.2 a b h).2.2
+          · exact hk.2 a b h
+        · rintro ⟨ha, hb, h⟩
+          exact ⟨hss a ha b hb h, fun o ho => (hg o (List.mem_cons_of_mem _ ho)).2.2.2.2 a ha b hb h⟩
+    · cases hr
+
+private theorem addReading_spec {strongs : List ClassHierarchy} {h? : Option ClassHierarchy}
+    (hg : ∀ h ∈ strongs, AllThatHolds SatP UnsatP SubP named h)
+    (hh : ∀ h, h? = some h → h.consistent = true → AllThatHolds SatP UnsatP SubP named h) :
+    ∀ h ∈ addReading strongs h?, AllThatHolds SatP UnsatP SubP named h := by
+  unfold addReading
+  split
+  · split
+    · rename_i h hc
+      exact List.forall_mem_cons.mpr ⟨hh h rfl hc, hg⟩
+    · exact hg
+  · exact hg
+
+private theorem settleReadings_spec {weak : ClassHierarchy} {known : SatSeedResult} {r : ClassHierarchy}
+    (hbot : ∀ a ∈ named, ∀ b ∈ named, UnsatP a → SubP a b)
+    (hw : OnlyWhatHolds UnsatP SubP named weak) (hk : KnownHolds UnsatP SubP known) :
+    ∀ (hs : List (Unit → Option ClassHierarchy)) (strongs : List ClassHierarchy),
+      (∀ k ∈ hs, ∀ h, k () = some h → h.consistent = true → AllThatHolds SatP UnsatP SubP named h) →
+      (∀ h ∈ strongs, AllThatHolds SatP UnsatP SubP named h) →
+      settleReadings named weak known hs strongs = some r →
+      r.consistent = true ∧ Exact SatP UnsatP SubP named r
+  | [], _, _, hg, hr => poolReadings_spec hbot hw hk hg hr
+  | k :: hs, strongs, hhs, hg, hr => by
+    unfold settleReadings at hr
+    split at hr
+    · rename_i hp
+      injection hr with hr
+      exact hr ▸ poolReadings_spec hbot hw hk hg hp
+    · exact settleReadings_spec hbot hw hk hs _ (fun k' h' => hhs k' (List.mem_cons_of_mem _ h'))
+        (addReading_spec hg (hhs k List.mem_cons_self)) hr
+
+private theorem par2CustomData_spec {seqFirst : Bool} {f g : Unit → Option ClassHierarchy}
+    {hs : List (Unit → Option ClassHierarchy)} {known : Unit → Option SatSeedResult} {s : SatSeedResult}
+    (hbot : ∀ a ∈ named, ∀ b ∈ named, UnsatP a → SubP a b)
+    (hf : ∀ h, f () = some h → (h.consistent = false → ¬ SatP) ∧
+      (h.consistent = true → OnlyWhatHolds UnsatP SubP named h))
+    (hg : ∀ k ∈ g :: hs, ∀ h, k () = some h → h.consistent = true → AllThatHolds SatP UnsatP SubP named h)
+    (hk : ∀ k, known () = some k → KnownHolds UnsatP SubP k)
+    (hr : par2CustomData seqFirst named f g hs known = some s) :
+    ∃ h, s = { pureHierarchy? := some h } ∧ (h.consistent = false → ¬ SatP) ∧
+      (h.consistent = true → Exact SatP UnsatP SubP named h) := by
+  have hk' : KnownHolds UnsatP SubP ((known ()).getD {}) := by
+    cases h : known () with
+    | none => exact ⟨fun a ha => by simp at ha, fun a b hb => by simp at hb⟩
+    | some k => exact hk k h
+  have key : (match combineCustomData (f ()) (g ()) with
+      | some r => some r
+      | none => (f ()).bind fun weak =>
+        (settleReadings named weak ((known ()).getD {}) hs (addReading [] (g ()))).map fun h =>
+          ({ pureHierarchy? := some h } : SatSeedResult)) = some s →
+      ∃ h, s = { pureHierarchy? := some h } ∧ (h.consistent = false → ¬ SatP) ∧
+        (h.consistent = true → Exact SatP UnsatP SubP named h) := by
+    intro hr
+    split at hr
+    · rename_i hc
+      injection hr with hr
+      exact hr ▸ combineCustomData_spec hf (hg g List.mem_cons_self) hc
+    · rename_i hc
+      obtain ⟨weak, hweak, hmap⟩ := Option.bind_eq_some_iff.mp hr
+      obtain ⟨r, hsettle, rfl⟩ := Option.map_eq_some_iff.mp hmap
+      have hcon : weak.consistent = true := by
+        cases h : weak.consistent with
+        | true => rfl
+        | false => simp [combineCustomData, hweak, h] at hc
+      obtain ⟨hrc, hex⟩ := settleReadings_spec hbot ((hf weak hweak).2 hcon) hk' hs _
+        (fun k h => hg k (List.mem_cons_of_mem _ h))
+        (addReading_spec (strongs := []) (fun _ h => nomatch h) (hg g List.mem_cons_self)) hsettle
+      exact ⟨r, rfl, fun h => by simp [hrc] at h, fun _ => hex⟩
+  unfold par2CustomData at hr
+  dsimp only at hr
+  split at hr
+  · split at hr
+    · cases hr
+    · rename_i weak hweak
+      split at hr
       · rename_i hc
-        exact .inl (by simp only [combineCustomData, hc, ↓reduceIte]; exact hs)
-      · exact key hs
-  · rw [par2_eq] at hs
-    exact key hs
+        injection hr with hr
+        exact ⟨weak, hr.symm, (hf weak hweak).1, fun h => by simp [h] at hc⟩
+      · exact key (hweak ▸ hr)
+  · rw [par2_eq] at hr
+    exact key hr
+
+end Readings
 
 /-! ### 3. Worker-Count Invariance (`classifyCoupledOrSeed_workers_eq`, `classifyCoupled_workers_eq`) -/
 
@@ -2284,77 +2436,48 @@ theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {nu
                                          fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mp hs⟩⟩⟩
       | true =>
         simp only [hcust, ↓reduceIte, Observability.timed_eq] at hcls
-        obtain ⟨g, hcls⟩ : ∃ g, combineCustomData
-            ((classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
-            ((classifyCoupledProblem (strengthenCustomData g p0) namedClasses numWorkers params).bind (·.pureHierarchy?)) =
-              some s := by
-          rcases par2CustomData_cases hcls with h | ⟨h, hmem, h'⟩
-          · exact ⟨_, h⟩
-          · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
-            rcases hmem with rfl | rfl <;> exact ⟨_, h'⟩
-        simp only [combineCustomData] at hcls
-        cases hW : (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
-        | none => rw [hW] at hcls; simp at hcls
-        | some hWeak =>
-          rw [hW] at hcls; dsimp only at hcls
-          obtain ⟨sW, hsW, hpW⟩ := Option.bind_eq_some_iff.mp hW
-          obtain ⟨hWinc, hWcon⟩ := (classifyCoupledProblem_sound_complete hclsCore hsW).2 hWeak hpW
-          cases hWc : hWeak.consistent with
-          | false =>
-            simp only [hWc, Bool.not_false, ↓reduceIte, Option.some.injEq] at hcls
-            subst hcls
-            refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩,
-                    fun h hh => ?_⟩
-            injection hh with hEq; subst hEq
-            refine ⟨fun _ hsat => ?_, fun hc => by rw [hWc] at hc; cases hc⟩
-            obtain ⟨i, hm⟩ := hmodels0.mp hsat
-            exact hWinc hWc ⟨i, weakenCustomData_models hm⟩
-          | true =>
-            simp only [hWc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-            cases hS : (classifyCoupledProblem (strengthenCustomData g p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
-            | none => rw [hS] at hcls; simp at hcls
-            | some hStrong =>
-              rw [hS] at hcls; dsimp only at hcls
-              obtain ⟨sS, hsS, hpS⟩ := Option.bind_eq_some_iff.mp hS
-              cases hMatch : (hStrong.consistent &&
-                  (hWeak.unsatisfiable == hStrong.unsatisfiable) &&
-                  (hWeak.subsumptions == hStrong.subsumptions)) with
-              | false => rw [hMatch] at hcls; simp at hcls
-              | true =>
-                rw [hMatch] at hcls; simp only [↓reduceIte, Option.some.injEq] at hcls
-                subst hcls
-                simp only [Bool.and_eq_true, beq_iff_eq] at hMatch
-                obtain ⟨⟨hSc, hUnsEq⟩, hSubEq⟩ := hMatch
-                obtain ⟨_, hWuns, hWsub⟩ := hWcon hWc
-                obtain ⟨hSsat, hSuns, hSsub⟩ := ((classifyCoupledProblem_sound_complete hclsCore hsS).2 hStrong hpS).2 hSc
-                refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩,
-                        fun h hh => ?_⟩
-                injection hh with hEq; subst hEq
-                refine ⟨fun hf => (by rw [hWc] at hf; cases hf), fun _ => ?_⟩
-                refine ⟨?_, ?_, ?_⟩
-                · obtain ⟨i', hm'⟩ := hSsat
-                  exact hmodels0.mpr ⟨strengthenInterp g p0 i', strengthenCustomData_models hcust hm'⟩
-                · intro c
-                  constructor
-                  · intro hcMem
-                    obtain ⟨hcN, hWimp⟩ := (hWuns c).mp hcMem
-                    exact ⟨hcN, (hunsatEq0 c hcN).mpr fun i hm x => hWimp i (weakenCustomData_models hm) x⟩
-                  · rintro ⟨hcN, hent⟩
-                    have hp0 := (hunsatEq0 c hcN).mp hent
-                    rw [hUnsEq]
-                    exact (hSuns c).mpr ⟨hcN, fun i' hm' x =>
-                      hp0 (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩
-                · intro a b
-                  constructor
-                  · intro habMem
-                    obtain ⟨haN, hbN, hWimp⟩ := (hWsub a b).mp habMem
-                    exact ⟨haN, hbN, (hsubEq0 a haN b hbN).mpr fun i hm x =>
-                      hWimp i (weakenCustomData_models hm) x⟩
-                  · rintro ⟨haN, hbN, hent⟩
-                    have hp0 := (hsubEq0 a haN b hbN).mp hent
-                    rw [hSubEq]
-                    exact (hSsub a b).mpr ⟨haN, hbN, fun i' hm' x =>
-                      hp0 (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩
+        have hstrong : ∀ (g : IRI → DataRange) (h : ClassHierarchy),
+            (classifyCoupledProblem (strengthenCustomData g p0) namedClasses numWorkers params).bind (·.pureHierarchy?) =
+              some h → h.consistent = true →
+            AllThatHolds (Satisfiable datatypeMap o)
+              (fun c => Entails datatypeMap o [.subClassOf (.named c) (.named nothing)])
+              (fun a b => Entails datatypeMap o [.subClassOf (.named a) (.named b)]) namedClasses h := by
+          intro g h hh hc
+          obtain ⟨sS, hsS, hpS⟩ := Option.bind_eq_some_iff.mp hh
+          obtain ⟨⟨i', hm'⟩, hu, hsub⟩ := ((classifyCoupledProblem_sound_complete hclsCore hsS).2 h hpS).2 hc
+          refine ⟨hmodels0.mpr ⟨strengthenInterp g p0 i', strengthenCustomData_models hcust hm'⟩,
+            fun c hcm => ((hu c).mp hcm).1, fun a b hab => ⟨((hsub a b).mp hab).1, ((hsub a b).mp hab).2.1⟩,
+            fun c hcN hent => (hu c).mpr ⟨hcN, fun i' hm' x => (hunsatEq0 c hcN).mp hent
+              (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩,
+            fun a ha b hb hent => (hsub a b).mpr ⟨ha, hb, fun i' hm' x => (hsubEq0 a ha b hb).mp hent
+              (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩⟩
+        obtain ⟨h, rfl, hinc, hcon⟩ := par2CustomData_spec
+          (SatP := Satisfiable datatypeMap o)
+          (UnsatP := fun c => Entails datatypeMap o [.subClassOf (.named c) (.named nothing)])
+          (SubP := fun a b => Entails datatypeMap o [.subClassOf (.named a) (.named b)])
+          (fun a ha b hb hent => (hsubEq0 a ha b hb).mpr fun i hm x hx => absurd hx ((hunsatEq0 a ha).mp hent i hm x))
+          (fun h hh => by
+            obtain ⟨sW, hsW, hpW⟩ := Option.bind_eq_some_iff.mp hh
+            obtain ⟨hWinc, hWcon⟩ := (classifyCoupledProblem_sound_complete hclsCore hsW).2 h hpW
+            refine ⟨fun hc hsat => ?_, fun hc => ?_⟩
+            · obtain ⟨i, hm⟩ := hmodels0.mp hsat
+              exact hWinc hc ⟨i, weakenCustomData_models hm⟩
+            · obtain ⟨-, hWu, hWs⟩ := hWcon hc
+              refine ⟨fun c hcm => ?_, fun a b hab => ?_⟩
+              · obtain ⟨hcN, himp⟩ := (hWu c).mp hcm
+                exact ⟨hcN, (hunsatEq0 c hcN).mpr fun i hm x => himp i (weakenCustomData_models hm) x⟩
+              · obtain ⟨ha, hb, himp⟩ := (hWs a b).mp hab
+                exact ⟨ha, hb, (hsubEq0 a ha b hb).mpr fun i hm x => himp i (weakenCustomData_models hm) x⟩)
+          (fun k hk => by
+            simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+            rcases hk with rfl | rfl | rfl <;> exact hstrong _)
+          (fun k hk => by
+            obtain ⟨⟨hcl, hks, -⟩, -⟩ := analyzeSaturation_sound hk
+            exact ⟨hcl, fun a b hb => (hks a b hb).2⟩)
+          hcls
+        refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩, fun h' hh => ?_⟩
+        injection hh with hEq
+        exact hEq ▸ ⟨hinc, hcon⟩
 
 theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
     {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool} {s : SatSeedResult}
