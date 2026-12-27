@@ -1486,12 +1486,12 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
   for (u, groups) in dataDirty do
     if u ≥ st.rep.size then continue
     let mut ds : List Concept := []
-    let mut dsOf : Std.HashMap Nat (List Concept) := groups.foldl (init := {}) fun m i => m.insert i []
+    let mut dsOf : Std.HashMap Nat (List Nat) := groups.foldl (init := {}) fun m i => m.insert i []
     let mut openAnte := false
     for j in st.labelList[u]! do
       if let some i := sctx.dataGroups.ofConcept.getD j none then
         ds := c.concept j :: ds
-        dsOf := dsOf.modify i (c.concept j :: ·)
+        dsOf := dsOf.modify i (j :: ·)
         if !openAnte then
           if let some (dp, _, _) := sctx.dataLowerArr.getD j none then
             openAnte := (sctx.dataSupersMap.getD dp [dp]).any fun dp' => (sctx.dataAnteByProp.getD dp' #[]).any fun k =>

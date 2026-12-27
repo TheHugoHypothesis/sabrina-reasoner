@@ -260,15 +260,29 @@ private def dataProblem : SROIQD.Problem :=
   { root := .top, funcData := ["code"], subData := [("isbn", "code"), ("size", "extent")]
     dataRanges := [("size", .datatype xsdString)] }
 
-private def groupHolds (concepts : List SROIQD.Concept) : Bool :=
-  let g := SatGraph.DataGroups.build dataProblem concepts.toArray
-  let used := (g.ofConcept.toList.filterMap id).eraseDups
-  used.all fun i => g.holds i ((concepts.zip g.ofConcept.toList).filterMap fun (c, j) => if j == some i then some c else none)
+/-- Every group asked twice (the second answer is the kept one), without and with asserted values. -/
+private def groupHolds (concepts : List SROIQD.Concept) (asserted : List Nat := []) : Bool :=
+  let g := SatGraph.DataGroups.build dataProblem concepts.toArray (.ofList asserted)
+  let labels := (List.range concepts.length).filterMap fun j => (g.ofConcept.getD j none).map (·, j)
+  let ask := (labels.map (·.1)).eraseDups.map fun i => g.holds i ((labels.filter (·.1 == i)).map (·.2)).reverse
+  let again := (labels.map (·.1)).eraseDups.map fun i => g.holds i ((labels.filter (·.1 == i)).map (·.2))
+  ask == again && ask.all id
 
 private def value (dp : IRI) (s : String) : SROIQD.Concept := .dataValue dp ⟨s, xsdString⟩ true
 
 #guard groupHolds [value "code" "a", value "size" "b", value "other" "c", value "other" "d"]
 #guard !groupHolds [value "code" "a", value "isbn" "b", value "size" "b"]
 #guard !groupHolds [value "code" "a", .dataSome "size" (.complement (.datatype xsdString))]
+#guard !groupHolds [value "code" "a", value "isbn" "b", value "size" "b"] [0]
+
+-- Every set of labels gets the answer that the solver gives, in whatever order the sets are asked.
+#guard
+  let concepts := [value "code" "a", value "isbn" "a", value "isbn" "b", value "size" "b", .dataMax 0 "extent" (.datatype xsdString),
+    .dataSome "extent" (.datatype xsdString)]
+  let kept := SatGraph.DataGroups.build dataProblem concepts.toArray {}
+  let direct := SatGraph.DataGroups.build dataProblem concepts.toArray (.ofList (List.range concepts.length))
+  (List.range 64).all fun set => [0, 1].all fun i =>
+    let js := (List.range 6).filter fun j => set.testBit j && kept.ofConcept.getD j none == some i
+    js.isEmpty || kept.holds i js == direct.holds i js
 
 end SabrinaTests.CoupledTableauTests

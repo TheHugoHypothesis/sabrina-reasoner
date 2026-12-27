@@ -415,7 +415,8 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
         unsupByNegRhs.contains k || unsupAllByNegFiller.contains k || tboxAllByNegFiller.contains k || tboxConjByNegRhs.contains k
       let dataAnteByProp : Std.HashMap IRI (Array Nat) := buildDataAnteByProp t ctx.dataAnte
       let dataSupersMap : Std.HashMap IRI (List IRI) := buildDataSupersMap p
-      let dataGroups := DataGroups.build p t.concepts
+      let asserted : Std.HashSet Nat := dataAssByNom.fold (init := {}) fun m _ ks => ks.foldl (fun m k => m.insert k.1) m
+      let dataGroups := DataGroups.build p t.concepts asserted
       let (inAnyDisj, hasNomInDisj) : Array Bool × Bool := Id.run do
         let mut arr := Array.replicate csz false
         let mut nomInD := false
