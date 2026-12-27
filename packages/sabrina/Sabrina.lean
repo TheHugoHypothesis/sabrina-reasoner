@@ -77,6 +77,7 @@ import Sabrina.Services.Rules.SWRLReduction.DataTheory
 import Sabrina.Services.Rules.SWRLReduction.SymSearch
 import Sabrina.Services.Rules.SWRLReduction.OpenDecide
 import Sabrina.Services.Rules.SWRLReduction.RuledForm
+import Sabrina.Services.Rules.SWRLReduction.Between
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
 import Sabrina.Services.Rules.SWRLReduction.RuleClassify
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound

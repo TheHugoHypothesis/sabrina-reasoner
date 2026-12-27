@@ -1,4 +1,4 @@
-import Sabrina.Services.Rules.SWRLReduction.FastQuery
+import Sabrina.Services.Rules.SWRLReduction.Between
 import Sabrina.Services.Rules.SWRLBoundedAdmission
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Semantics.Rules.Profile
@@ -424,6 +424,23 @@ def classifyWithRulesAt (cert : Bool) (o : Ontology) (decls : List FunctionalSyn
   | some r => .ok r
   | none => eager ()
 
+/-- `classifyBetween` with the checks the proofs need: `classifyWithRulesAt` decides consistency, and
+    the fast check the pairs in question. -/
+def classifyBetweenRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (numWorkers : Nat) (profilePairs : Bool) (strategy : Strategy)
+    (swrlProfile : SWRLProfile) (NC : List IRI) : Option ClassHierarchy :=
+  let declInds := declaredInds decls
+  -- A thunk: collecting the names is slow with many individuals, and few inputs need them here.
+  let names := Thunk.mk fun _ => collectNamedIndividuals o rules declInds
+  classifyBetween o decls rules numWorkers profilePairs strategy
+    (fun _ => match classifyWithRulesAt true o decls rules numWorkers false strategy swrlProfile
+        (some (NC.take 1)) with
+      | .ok (h, _) => some h.consistent
+      | .error _ => none)
+    (fun extra =>
+      fastDecide o (dropInertHeadObjPropRules (extra ++ o) rules) declInds names.get true extra)
+    (fun _ => names.get.head?) NC
+
 /-- Rule-aware classification with its verification status. Both restricted classification
     (`out? = some NC`: queries and consistency) and unrestricted classification (`out? = none`:
     `--classify` over `ruleOutputClasses o decls rules`) of a certified input (`classifyCert`)
@@ -440,6 +457,10 @@ def classifyWithRulesV (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
       out?).map fun (h, e) => (h, e, false)
   let targetNC := out?.getD (ruleOutputClasses o decls rules)
   if classifyCert o rules then
+    match (if rules.isEmpty || targetNC.isEmpty then none else
+        classifyBetweenRuntime o decls rules numWorkers profilePairs strategy swrlProfile targetNC) with
+    | some h => .ok (h, "swrl-between", true)
+    | none =>
     match classifyWithRulesAt true o decls rules numWorkers profilePairs strategy swrlProfile
         (some targetNC) with
     | .ok (h, e) => .ok (h, e, true)

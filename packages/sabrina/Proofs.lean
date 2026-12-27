@@ -225,6 +225,7 @@ import Proofs.Services.Rules.SWRLReduction.DataAndCEGAR
 import Proofs.Services.Rules.SWRLReduction.DataModelCheck
 import Proofs.Services.Rules.SWRLReduction.DataTheory
 import Proofs.Services.Rules.SWRLReduction.FastCheckSound
+import Proofs.Services.Rules.SWRLReduction.BetweenSound
 import Proofs.Services.Rules.SWRLReduction.FastQuery
 import Proofs.Services.Rules.SWRLReduction.GroundAndRollup
 import Proofs.Services.Rules.SWRLReduction.LinearArith
