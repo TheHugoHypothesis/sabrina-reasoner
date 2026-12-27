@@ -106,6 +106,7 @@ import Proofs.Frontend.Preprocess.NormalizeModule
 import Proofs.Frontend.Preprocess.PropertyModule
 import Proofs.Frontend.Preprocess.RealUnfold
 import Proofs.Frontend.Preprocess.RoleAbsorption
+import Proofs.Frontend.Preprocess.Trivial
 import Proofs.Kernel.Data.DataCertificates
 import Proofs.Kernel.LocalModelCheck.CertCtx
 import Proofs.Kernel.LocalModelCheck.Checker

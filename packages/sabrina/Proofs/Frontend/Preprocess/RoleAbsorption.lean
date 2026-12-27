@@ -1,3 +1,4 @@
+import Proofs.Frontend.Preprocess.Trivial
 import Sabrina.Frontend.Preprocess.RoleAbsorption
 import Proofs.Frontend.Preprocess.Normalize
 import Proofs.Semantics.OWL2.QueryEntailment
@@ -586,7 +587,9 @@ theorem absorbOntology_append_sat_iff {D : DatatypeMap} (o q : Ontology)
     Satisfiable D (absorbOntology o ++ q) ↔ Satisfiable D (o ++ q) :=
   (flatMap_append_sat_iff rewriteExactInclusions_holds _ q).trans <|
     (nameExistentials_append_sat_iff _ q hq).trans <|
-    flatMap_append_sat_iff splitDefinition_holds o q
+    (flatMap_append_sat_iff splitDefinition_holds _ q).trans <| by
+    rw [List.map_eq_flatMap]
+    exact flatMap_append_sat_iff (fun i ax => (satisfies_singleton_iff i _).trans (Trivial.simplifyAxiom_holds i ax)) o q
 
 /-- Absorption preserves satisfiability. -/
 theorem absorbOntology_sat_iff {D : DatatypeMap} (o : Ontology) :

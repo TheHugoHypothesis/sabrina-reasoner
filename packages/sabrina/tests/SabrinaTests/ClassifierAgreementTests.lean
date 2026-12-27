@@ -242,4 +242,25 @@ private def measured : Ontology := [
       !h.subsumptions.contains ("ex:Datum", "ex:Scalar") && !h.subsumptions.contains ("ex:Plan", "ex:Act")
   | none => false
 
+-- 14. Definitions that hold everywhere, as in ontologies made from XML schemas: `≥0 r.C` is `⊤`
+#guard Trivial.simplify (.intersection (.objectMin 0 (.named "r") (.named "A")) (.dataMin 0 "p" (.datatype xsdString)))
+  matches .named "http://www.w3.org/2002/07/owl#Thing"
+#guard Trivial.simplify (.union (.complement (.objectMin 0 (.named "r") (.named "A"))) (.objectMin 2 (.named "r") (.named "A")))
+  matches .objectMin 2 (.named "r") (.named "A")
+#guard Trivial.simplify (.objectAll (.named "r") (.complement (.objectSome (.named "s") (.named nothing))))
+  matches .named "http://www.w3.org/2002/07/owl#Thing"
+
+private def schema : Ontology := [
+  .equivalentClasses [.named "ex:Element", .objectMin 0 (.named "ex:child") (.named "ex:Any")],
+  .equivalentClasses [.named "ex:Signed", .intersection (.objectMin 0 (.named "ex:method") (.named "ex:Any"))
+    (.dataAll "ex:id" (.datatype xsdString))],
+  .subClassOf (.named "ex:Element") (.dataAll "ex:id" (.datatype xsdString)),
+  .subClassOf (.named "ex:Key") (.dataMin 1 "ex:id" (.datatype xsdString))]
+
+#guard match classifyOntologyFastRuntime schema with
+  | some h => h.consistent && h.unsatisfiable.isEmpty &&
+      h.subsumptions.contains ("ex:Any", "ex:Element") && h.subsumptions.contains ("ex:Any", "ex:Signed") &&
+      h.subsumptions.contains ("ex:Key", "ex:Signed") && !h.subsumptions.contains ("ex:Any", "ex:Key")
+  | none => false
+
 end SabrinaTests.ClassifierAgreementTests
