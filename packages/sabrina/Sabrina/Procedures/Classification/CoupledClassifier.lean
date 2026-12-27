@@ -376,7 +376,8 @@ private structure Settled where
 /-- Decide `premises` by turns: in every turn each engine gets a share of about the same cost, and four times
 as much in the next. The engine that suits the premises then decides them at a small multiple of what it needs
 alone, whatever the others do, so neither their order nor a limit has to fit every ontology. The model search
-without reuse of nodes, which seldom finds what the one with it does not, is one turn behind. -/
+without reuse of nodes, which seldom finds what the one with it does not, is one turn behind. The share of the
+hypertableau depends on what the model search said (`Hypertableau.turnWork`). -/
 private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUnsat : CoupledSearchCtx)
     (cache : CoupledSubGraphCache) (hyp? : Option (Nat → Array Nat → Hypertableau.HypOutcome))
     (premises : Array Nat) : List Nat → Settled → PremiseOutcome
@@ -397,8 +398,9 @@ private def takeTurns (c : CoreTBox p) (params : CoupledParams) (sctxSat sctxUns
         match (if done.stuck then .stuck else refuteCoupled c sctxUnsat premises work turn) with
         | .refuted pf => .refuted pf
         | ref =>
-          match (if done.rejected then .satRej else match hyp? with
-            | some hyp => hyp work premises
+          let hypWork := Hypertableau.turnWork c (match sat with | .clashed => true | _ => false) work
+          match (if done.rejected then .satRej else if hypWork == 0 then .unknown else match hyp? with
+            | some hyp => hyp hypWork premises
             | none => .unknown) with
           | .sat g => .model g
           | .unsat pf => .refuted pf
@@ -1117,7 +1119,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
                ("open_poss", .nat k.totalOpenPoss), ("max_poss", .nat k.maxOpenPoss)])
   let isFast := isSettledClass core ix res stBase critBase ckp
   let waves := partitionCKPWaves core res namedClasses isFast
-  let hyp? := Hypertableau.HypFallback.init? core ix
+  let hyp? := some (Hypertableau.HypFallback.init core ix)
   -- Warm the sub-graph cache in proportion to the classes the base leaves to the search.
   let searchClasses := namedClasses.countP (needsSearch core ix res stBase critBase)
   let warmNodes := min params.warmCacheNodes (8 * searchClasses)

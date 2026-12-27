@@ -52,7 +52,7 @@ Every answer about an OWL 2 DL ontology without rules is covered by the theorems
 Open questions, to settle before more engines are added:
 
 - **One scheduler.** Only the engines inside the coupled classifier take turns with growing budgets. The Horn engine, ABox abstraction, the EL core and the complete tableau still run in a fixed order behind size limits. Should they take turns too? The complete tableau has no budget, so it would need one, with a proof that some budget is always enough.
-- **Limits that end a search.** The last turn, the number of alternative ABox models, the 32 rounds of the lazy rule loop, the 6 rounds of ABox abstraction and the 20,000 concepts of the hypertableau. Each should become a budget that grows, or a test of whether the technique pays off.
+- **Limits that end a search.** The last turn, the number of alternative ABox models, the 32 rounds of the lazy rule loop and the 6 rounds of ABox abstraction. Each should become a budget that grows, or a test of whether the technique pays off.
 - **One unit of cost.** The refutation search and the hypertableau count work, the model search counts calls. Turns are only fair with one unit.
 - **EL core for full output.** It runs only with `--summary-only`, because it returns counted arrays. The method would serve full classification as well.
 - **Rules on the coupled engine.** The lazy rule loop classifies with the coupled engine but looks for its models with the tableau, which is far slower.

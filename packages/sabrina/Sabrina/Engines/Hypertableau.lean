@@ -23,13 +23,16 @@ open Sabrina.OWL2.SatGraph.Coupled
 structure HypFallback where
   cb : Thunk ClauseBase
 
-/-- Lazily prepare a `HypFallback` handle for `CoreTBox p`.
-    Returns `none` above `maxConcepts` to avoid clausifying giant TBoxes. -/
-def HypFallback.init? (c : CoreTBox p) (ix : CoreTBox.Index)
-    (maxConcepts : Nat := 20000) : Option HypFallback :=
-  if c.table.nodes.size ≤ maxConcepts then
-    some { cb := Thunk.mk fun _ => compileClauseBase c ix }
-  else none
+/-- Lazily prepare a `HypFallback` handle for `CoreTBox p`: the first question that is worth it makes the clauses. -/
+def HypFallback.init (c : CoreTBox p) (ix : CoreTBox.Index) : HypFallback :=
+  { cb := Thunk.mk fun _ => compileClauseBase c ix }
+
+/-- The work the hypertableau gets in a turn worth `work`. It decides what the model search cannot (`clashed`: a clash
+on every branch), so then it gets all of it, on an ontology of any size (`obo2022_envo`). Where the model search only
+ran out of work, the hypertableau seldom does better, so there it pays for its translation into clauses, about a step
+for each concept, and a turn that is not worth that leaves it out (`ore_ont_5260`, `ore_ont_15687`). -/
+def turnWork (c : CoreTBox p) (clashed : Bool) (work : Nat) : Nat :=
+  if clashed then work else work - c.table.nodes.size
 
 /-- Detailed outcome of `HypFallback.trySatOrRefuteDetailed`, distinguishing a verified model,
     a verified refutation, an open `stOrig` model rejected only against grafted `stSat`, and

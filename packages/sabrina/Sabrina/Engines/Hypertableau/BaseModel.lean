@@ -65,8 +65,9 @@ def HypFallback.decideWhole (hf : HypFallback) (c : CoreTBox p) (st : State) (cr
     (roots : Array Nat) (work : Nat) (premises : Array Nat) (others : Array (Array Nat)) : Nat → WholeOutcome
   | 0 => .unknown
   | fuel + 1 =>
-    -- The search takes at least a step for each individual, and a step costs as much work as there are nodes.
-    if roots.size * roots.size > work then .unknown else
+    -- The search takes at least a step for each individual, and a step costs as much work as there are nodes. The
+    -- translation into clauses takes about a step for each concept.
+    if max c.table.nodes.size (roots.size * roots.size) > work then .unknown else
     let result := Observability.timed "coupled.hyp_whole" (fun _ => runHypBase c hf.cb.get st crit ctx premises others roots { maxWork := work })
       (fun r => [("premises", .nat premises.size), ("others", .nat others.size), ("roots", .nat roots.size),
         ("res", .str (match r with | .openGraph _ | .rejectedGraph .. => "model" | .closed .. => "closed" | .unknown why .. => why))])
