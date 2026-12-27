@@ -151,4 +151,25 @@ private def datedOntology : Ontology := [
 #guard hasCheckedModel datedOntology
 #guard !hasCheckedModel (.dataAssertion "ex:created" (.named "ex:a") ⟨"1", xsdInteger⟩ :: datedOntology)
 
+-- 9. Two datatypes nobody defines are not the same datatype: classes that differ only in them are
+-- unrelated, also when an individual has a value and when the classes are disjoint
+private def unknownDatatypes (more : Ontology) : Ontology := [
+  .equivalentClasses [.named "ex:A",
+    .intersection (.named "ex:P") (.dataAll "ex:d" (.datatype "ex:E1"))],
+  .equivalentClasses [.named "ex:B",
+    .intersection (.named "ex:P") (.dataAll "ex:d" (.datatype "ex:E2"))]] ++ more
+
+private def keepsApart (o : Ontology) : Bool :=
+  match classifyOntologyFastRuntime o with
+  | some h => h.consistent && h.unsatisfiable.isEmpty &&
+      h.subsumptions.contains ("ex:A", "ex:P") && h.subsumptions.contains ("ex:B", "ex:P") &&
+      !h.subsumptions.contains ("ex:A", "ex:B") && !h.subsumptions.contains ("ex:B", "ex:A")
+  | none => false
+
+#guard keepsApart (unknownDatatypes [])
+#guard keepsApart (unknownDatatypes [
+  .classAssertion (.named "ex:P") (.named "ex:p1"),
+  .dataAssertion "ex:d" (.named "ex:p1") ⟨"15", xsdInteger⟩,
+  .functionalDataProperty "ex:d"])
+
 end SabrinaTests.ClassifierAgreementTests

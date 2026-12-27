@@ -1398,18 +1398,24 @@ def combineCustomData (hWeak? hStrong? : Option ClassHierarchy) : Option SatSeed
         else none
       | none => none
 
-/-- For large ontologies with custom datatypes, run `weakenCustomData` before `strengthenCustomData`
-    so an inconsistent ontology skips the second saturation and avoids doubling peak memory. -/
-def par2CustomData (seqFirst : Bool) (f g : Unit → Option ClassHierarchy) : Option SatSeedResult :=
+/-- Combine the weaker problem `f` with the stronger one `g`, or else with one of the others, `hs`.
+    For large ontologies with custom datatypes, `f` runs before `g`, so an inconsistent ontology
+    skips the second saturation and avoids doubling peak memory. -/
+def par2CustomData (seqFirst : Bool) (f g : Unit → Option ClassHierarchy)
+    (hs : List (Unit → Option ClassHierarchy)) : Option SatSeedResult :=
+  let orElse := fun (hWeak? : Option ClassHierarchy) (first : Option SatSeedResult) =>
+    match first with
+    | some r => some r
+    | none => if hWeak?.isSome then hs.findSome? fun h => combineCustomData hWeak? (h ()) else none
   if seqFirst then
     match f () with
     | none => none
     | some hWeak =>
       if !hWeak.consistent then some { pureHierarchy? := some hWeak }
-      else combineCustomData (some hWeak) (g ())
+      else orElse (some hWeak) (combineCustomData (some hWeak) (g ()))
   else
     let (hWeak?, hStrong?) := par2 f g
-    combineCustomData hWeak? hStrong?
+    orElse hWeak? (combineCustomData hWeak? hStrong?)
 
 /-- Run the coupled classifier on a normalized `SROIQD.Problem`, returning either a complete
     `pureHierarchy?` or a certified partial `SatSeedResult` of all settled classes. Trace events
@@ -1510,13 +1516,16 @@ def classifyCoupledModule (o : Ontology) (namedClasses : List IRI) (numWorkers :
       if problemUsesOwlReal p0 then none
       else if problemHasCustomData p0 then
         let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000
+        let side := fun (name : String) (p : Unit → Problem) => Observability.timed name
+          (fun _ => (classifyCoupledProblem (p ()) namedClasses numWorkers params).bind (·.pureHierarchy?))
+          (fun r => [("answered", .bool r.isSome)])
         par2CustomData seqFirst
-          (fun _ => Observability.timed "coupled.custom_weak"
-            (fun _ => (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
-            (fun r => [("answered", .bool r.isSome)]))
-          (fun _ => Observability.timed "coupled.custom_strong"
-            (fun _ => (classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
-            (fun r => [("answered", .bool r.isSome)]))
+          (fun _ => side "coupled.custom_weak" fun _ => weakenCustomData p0)
+          (fun _ => side "coupled.custom_strong" fun _ => strengthenCustomData readAlike p0)
+          [fun _ => side "coupled.custom_most" fun _ =>
+              strengthenCustomData (readMost (numberCustoms p0)) p0,
+            fun _ => side "coupled.custom_own" fun _ =>
+              strengthenCustomData (readOwn (numberCustoms p0)) p0]
       else
         classifyCoupledProblem p0 namedClasses numWorkers params
 

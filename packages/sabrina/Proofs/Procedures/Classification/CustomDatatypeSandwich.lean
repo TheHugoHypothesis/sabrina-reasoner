@@ -180,24 +180,24 @@ theorem weakenCustomData_models {dm : DatatypeMap} {i : Interpretation dm} {p : 
   negDataAssertions := fun ral h => hm.negDataAssertions ral (List.mem_filter.mp h).1
 
 private theorem dataHolds_strengthenInterpWith (f : Literal → Literal)
-    (hf : ∀ l, isCustomLit l = false → f l = l)
+    (hf : ∀ l, isCustomLit l = false → f l = l) (g : IRI → DataRange)
     (i' : Interpretation datatypeMap) (y : i'.Data) :
     ∀ (dr : DataRange), drNoCustomRestr dr = true →
-      (dataHolds (strengthenInterpWith f hf i') y dr ↔ dataHolds i' y (strengthenDRWith f dr))
+      (dataHolds (strengthenInterpWith f hf g i') y dr ↔ dataHolds i' y (strengthenDRWith f g dr))
   | .datatype t, _ => by
     simp only [dataHolds, strengthenInterpWith, strengthenDRWith]
     cases h : isCustomDT t with
     | true => simp only [↓reduceIte, dataHolds, i'.literalDatatypeExt y]
     | false => simp only [Bool.false_eq_true, ↓reduceIte, dataHolds]
-  | .complement r, h => not_congr (dataHolds_strengthenInterpWith f hf i' y r h)
+  | .complement r, h => not_congr (dataHolds_strengthenInterpWith f hf g i' y r h)
   | .intersection a b, h => by
     simp only [drNoCustomRestr, Bool.and_eq_true] at h
-    exact and_congr (dataHolds_strengthenInterpWith f hf i' y a h.1)
-      (dataHolds_strengthenInterpWith f hf i' y b h.2)
+    exact and_congr (dataHolds_strengthenInterpWith f hf g i' y a h.1)
+      (dataHolds_strengthenInterpWith f hf g i' y b h.2)
   | .union a b, h => by
     simp only [drNoCustomRestr, Bool.and_eq_true] at h
-    exact or_congr (dataHolds_strengthenInterpWith f hf i' y a h.1)
-      (dataHolds_strengthenInterpWith f hf i' y b h.2)
+    exact or_congr (dataHolds_strengthenInterpWith f hf g i' y a h.1)
+      (dataHolds_strengthenInterpWith f hf g i' y b h.2)
   | .oneOf ls, _ => by
     simp only [dataHolds, strengthenInterpWith, strengthenDRWith, List.mem_map]
     constructor
@@ -209,90 +209,90 @@ private theorem dataHolds_strengthenInterpWith (f : Literal → Literal)
     rfl
 
 private theorem holds_strengthenInterpWith (f : Literal → Literal)
-    (hf : ∀ l, isCustomLit l = false → f l = l)
+    (hf : ∀ l, isCustomLit l = false → f l = l) (g : IRI → DataRange)
     (i' : Interpretation datatypeMap) :
     ∀ (c : Concept), conceptNoCustomRestr c = true → ∀ x,
-      holds (strengthenInterpWith f hf i') x c ↔ holds i' x (strengthenConceptWith f c)
+      holds (strengthenInterpWith f hf g i') x c ↔ holds i' x (strengthenConceptWith f g c)
   | .top, _, _ | .bottom, _, _ => Iff.rfl
   | .lit _ b, _, _ | .nom _ b, _, _ | .self _ b, _, _ => by cases b <;> rfl
   | .conj a b, h, x => by
     simp only [conceptNoCustomRestr, Bool.and_eq_true] at h
-    exact and_congr (holds_strengthenInterpWith f hf i' a h.1 x)
-      (holds_strengthenInterpWith f hf i' b h.2 x)
+    exact and_congr (holds_strengthenInterpWith f hf g i' a h.1 x)
+      (holds_strengthenInterpWith f hf g i' b h.2 x)
   | .disj a b, h, x => by
     simp only [conceptNoCustomRestr, Bool.and_eq_true] at h
-    exact or_congr (holds_strengthenInterpWith f hf i' a h.1 x)
-      (holds_strengthenInterpWith f hf i' b h.2 x)
+    exact or_congr (holds_strengthenInterpWith f hf g i' a h.1 x)
+      (holds_strengthenInterpWith f hf g i' b h.2 x)
   | .some r c, h, x =>
-    exists_congr fun y => and_congr Iff.rfl (holds_strengthenInterpWith f hf i' c h y)
+    exists_congr fun y => and_congr Iff.rfl (holds_strengthenInterpWith f hf g i' c h y)
   | .all r c, h, x =>
-    forall_congr' fun y => imp_congr Iff.rfl (holds_strengthenInterpWith f hf i' c h y)
+    forall_congr' fun y => imp_congr Iff.rfl (holds_strengthenInterpWith f hf g i' c h y)
   | .min n r c, h, x => by
-    have hp : (fun y => holdsOriented (strengthenInterpWith f hf i') r x y ∧
-        holds (strengthenInterpWith f hf i') y c) =
-        (fun y => holdsOriented i' r x y ∧ holds i' y (strengthenConceptWith f c)) := by
-      funext y; exact propext (and_congr Iff.rfl (holds_strengthenInterpWith f hf i' c h y))
-    change AtLeast n (fun y => holdsOriented (strengthenInterpWith f hf i') r x y ∧
-      holds (strengthenInterpWith f hf i') y c) ↔ _
+    have hp : (fun y => holdsOriented (strengthenInterpWith f hf g i') r x y ∧
+        holds (strengthenInterpWith f hf g i') y c) =
+        (fun y => holdsOriented i' r x y ∧ holds i' y (strengthenConceptWith f g c)) := by
+      funext y; exact propext (and_congr Iff.rfl (holds_strengthenInterpWith f hf g i' c h y))
+    change AtLeast n (fun y => holdsOriented (strengthenInterpWith f hf g i') r x y ∧
+      holds (strengthenInterpWith f hf g i') y c) ↔ _
     rw [hp]; rfl
   | .max n r c, h, x => by
-    have hp : (fun y => holdsOriented (strengthenInterpWith f hf i') r x y ∧
-        holds (strengthenInterpWith f hf i') y c) =
-        (fun y => holdsOriented i' r x y ∧ holds i' y (strengthenConceptWith f c)) := by
-      funext y; exact propext (and_congr Iff.rfl (holds_strengthenInterpWith f hf i' c h y))
-    change ¬ AtLeast (n + 1) (fun y => holdsOriented (strengthenInterpWith f hf i') r x y ∧
-      holds (strengthenInterpWith f hf i') y c) ↔ _
+    have hp : (fun y => holdsOriented (strengthenInterpWith f hf g i') r x y ∧
+        holds (strengthenInterpWith f hf g i') y c) =
+        (fun y => holdsOriented i' r x y ∧ holds i' y (strengthenConceptWith f g c)) := by
+      funext y; exact propext (and_congr Iff.rfl (holds_strengthenInterpWith f hf g i' c h y))
+    change ¬ AtLeast (n + 1) (fun y => holdsOriented (strengthenInterpWith f hf g i') r x y ∧
+      holds (strengthenInterpWith f hf g i') y c) ↔ _
     rw [hp]; rfl
   | .dataSome r d, h, x =>
-    exists_congr fun y => and_congr Iff.rfl (dataHolds_strengthenInterpWith f hf i' y d h)
+    exists_congr fun y => and_congr Iff.rfl (dataHolds_strengthenInterpWith f hf g i' y d h)
   | .dataAll r d, h, x =>
-    forall_congr' fun y => imp_congr Iff.rfl (dataHolds_strengthenInterpWith f hf i' y d h)
+    forall_congr' fun y => imp_congr Iff.rfl (dataHolds_strengthenInterpWith f hf g i' y d h)
   | .dataMin n r d, h, x => by
-    have hp : (fun y => (strengthenInterpWith f hf i').dataProperties r x y ∧
-        dataHolds (strengthenInterpWith f hf i') y d) =
-        (fun y => i'.dataProperties r x y ∧ dataHolds i' y (strengthenDRWith f d)) := by
-      funext y; exact propext (and_congr Iff.rfl (dataHolds_strengthenInterpWith f hf i' y d h))
-    change AtLeast n (fun y => (strengthenInterpWith f hf i').dataProperties r x y ∧
-      dataHolds (strengthenInterpWith f hf i') y d) ↔ _
+    have hp : (fun y => (strengthenInterpWith f hf g i').dataProperties r x y ∧
+        dataHolds (strengthenInterpWith f hf g i') y d) =
+        (fun y => i'.dataProperties r x y ∧ dataHolds i' y (strengthenDRWith f g d)) := by
+      funext y; exact propext (and_congr Iff.rfl (dataHolds_strengthenInterpWith f hf g i' y d h))
+    change AtLeast n (fun y => (strengthenInterpWith f hf g i').dataProperties r x y ∧
+      dataHolds (strengthenInterpWith f hf g i') y d) ↔ _
     rw [hp]; rfl
   | .dataMax n r d, h, x => by
-    have hp : (fun y => (strengthenInterpWith f hf i').dataProperties r x y ∧
-        dataHolds (strengthenInterpWith f hf i') y d) =
-        (fun y => i'.dataProperties r x y ∧ dataHolds i' y (strengthenDRWith f d)) := by
-      funext y; exact propext (and_congr Iff.rfl (dataHolds_strengthenInterpWith f hf i' y d h))
-    change ¬ AtLeast (n + 1) (fun y => (strengthenInterpWith f hf i').dataProperties r x y ∧
-      dataHolds (strengthenInterpWith f hf i') y d) ↔ _
+    have hp : (fun y => (strengthenInterpWith f hf g i').dataProperties r x y ∧
+        dataHolds (strengthenInterpWith f hf g i') y d) =
+        (fun y => i'.dataProperties r x y ∧ dataHolds i' y (strengthenDRWith f g d)) := by
+      funext y; exact propext (and_congr Iff.rfl (dataHolds_strengthenInterpWith f hf g i' y d h))
+    change ¬ AtLeast (n + 1) (fun y => (strengthenInterpWith f hf g i').dataProperties r x y ∧
+      dataHolds (strengthenInterpWith f hf g i') y d) ↔ _
     rw [hp]; rfl
   | .dataValue r l b, _, x => by cases b <;> rfl
 
 private theorem objPath_strengthenInterpWith (f : Literal → Literal)
-    (hf : ∀ l, isCustomLit l = false → f l = l)
+    (hf : ∀ l, isCustomLit l = false → f l = l) (g : IRI → DataRange)
     (i' : Interpretation datatypeMap)
     (rs : List Sabrina.ALC.OrientedRole) (x y : i'.Object) :
-    objPath (strengthenInterpWith f hf i') rs x y ↔ objPath i' rs x y := by
+    objPath (strengthenInterpWith f hf g i') rs x y ↔ objPath i' rs x y := by
   induction rs generalizing x with
   | nil => rfl
   | cons r rest ih =>
     exact exists_congr fun z => and_congr (by cases r.2 <;> rfl) (ih z)
 
 theorem strengthenCustomDataWith_models (f : Literal → Literal)
-    (hf : ∀ l, isCustomLit l = false → f l = l)
+    (hf : ∀ l, isCustomLit l = false → f l = l) (g : IRI → DataRange)
     {i' : Interpretation datatypeMap} {p : Problem}
     (hcust : problemHasCustomData p = true)
-    (hm : (strengthenCustomDataWith f p).Models i') : p.Models (strengthenInterpWith f hf i') := by
+    (hm : (strengthenCustomDataWith f g p).Models i') : p.Models (strengthenInterpWith f hf g i') := by
   unfold problemHasCustomData at hcust
   simp only [Bool.and_eq_true, List.all_eq_true] at hcust
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, htbox⟩, hdrs⟩, hkeys⟩, hca⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := hcust
   exact {
     tbox := fun q hq x hsub => by
       have hnc := htbox q hq
-      have h1 := (holds_strengthenInterpWith f hf i' q.sub hnc.1 x).mp hsub
-      have h2 := hm.tbox ⟨strengthenConceptWith f q.sub, strengthenConceptWith f q.sup⟩
+      have h1 := (holds_strengthenInterpWith f hf g i' q.sub hnc.1 x).mp hsub
+      have h2 := hm.tbox ⟨strengthenConceptWith f g q.sub, strengthenConceptWith f g q.sup⟩
         (List.mem_map.mpr ⟨q, hq, rfl⟩) x h1
-      exact (holds_strengthenInterpWith f hf i' q.sup hnc.2 x).mpr h2
+      exact (holds_strengthenInterpWith f hf g i' q.sup hnc.2 x).mpr h2
     rules := hm.rules
     chains := fun c hc x y hp =>
-      hm.chains c hc x y ((objPath_strengthenInterpWith f hf i' c.body x y).mp hp)
+      hm.chains c hc x y ((objPath_strengthenInterpWith f hf g i' c.body x y).mp hp)
     reflexive := hm.reflexive
     irreflexive := hm.irreflexive
     asymmetric := hm.asymmetric
@@ -301,20 +301,20 @@ theorem strengthenCustomDataWith_models (f : Literal → Literal)
     disjointData := hm.disjointData
     funcData := hm.funcData
     dataRanges := fun rd hrd x y hxy => by
-      have h1 := hm.dataRanges (rd.1, strengthenDRWith f rd.2)
+      have h1 := hm.dataRanges (rd.1, strengthenDRWith f g rd.2)
         (List.mem_map.mpr ⟨rd, hrd, rfl⟩) x y hxy
-      exact (dataHolds_strengthenInterpWith f hf i' y rd.2 (hdrs rd hrd)).mpr h1
+      exact (dataHolds_strengthenInterpWith f hf g i' y rd.2 (hdrs rd hrd)).mpr h1
     keys := fun k hk x y hx hy hnx hny hobj hdat => by
       have hnc := hkeys k hk
-      exact hm.keys { k with cls := strengthenConceptWith f k.cls }
+      exact hm.keys { k with cls := strengthenConceptWith f g k.cls }
         (List.mem_map.mpr ⟨k, hk, rfl⟩) x y
-        ((holds_strengthenInterpWith f hf i' k.cls hnc x).mp hx)
-        ((holds_strengthenInterpWith f hf i' k.cls hnc y).mp hy)
+        ((holds_strengthenInterpWith f hf g i' k.cls hnc x).mp hx)
+        ((holds_strengthenInterpWith f hf g i' k.cls hnc y).mp hy)
         hnx hny hobj hdat
     classAssertions := fun ac hac => by
-      have h1 := hm.classAssertions (ac.1, strengthenConceptWith f ac.2)
+      have h1 := hm.classAssertions (ac.1, strengthenConceptWith f g ac.2)
         (List.mem_map.mpr ⟨ac, hac, rfl⟩)
-      exact (holds_strengthenInterpWith f hf i' ac.2 (hca ac hac) (i'.individuals ac.1)).mpr h1
+      exact (holds_strengthenInterpWith f hf g i' ac.2 (hca ac hac) (i'.individuals ac.1)).mpr h1
     objAssertions := hm.objAssertions
     negObjAssertions := hm.negObjAssertions
     sameInds := hm.sameInds
@@ -325,10 +325,10 @@ theorem strengthenCustomDataWith_models (f : Literal → Literal)
       hm.negDataAssertions (ral.1, ral.2.1, f ral.2.2) (List.mem_map.mpr ⟨ral, hral, rfl⟩)
   }
 
-theorem strengthenCustomData_models {i' : Interpretation datatypeMap} {p : Problem}
+theorem strengthenCustomData_models {g : IRI → DataRange} {i' : Interpretation datatypeMap} {p : Problem}
     (hcust : problemHasCustomData p = true)
-    (hm : (strengthenCustomData p).Models i') : p.Models (strengthenInterp p i') :=
-  strengthenCustomDataWith_models (strengthenLitFor p) (fun _ h => strengthenLitFor_eq_self p h)
+    (hm : (strengthenCustomData g p).Models i') : p.Models (strengthenInterp g p i') :=
+  strengthenCustomDataWith_models (strengthenLitFor p) (fun _ h => strengthenLitFor_eq_self p h) g
     hcust hm
 
 private theorem findIntRange_sound {p : Problem} {dp t : IRI}

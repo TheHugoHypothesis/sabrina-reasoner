@@ -115,15 +115,35 @@ private theorem overlapCheck_eq {γ : Type} (large : Bool) (check : Unit → Boo
   unfold overlapCheck
   cases large <;> cases h : check () <;> simp [par2_eq, h]
 
-private theorem par2CustomData_eq (seqFirst : Bool) (f g : Unit → Option ClassHierarchy) :
-    par2CustomData seqFirst f g = combineCustomData (f ()) (g ()) := by
-  unfold par2CustomData combineCustomData
-  rw [par2_eq]
-  cases seqFirst
-  · rfl
-  · cases f () with
-    | none => rfl
-    | some h => cases hc : h.consistent <;> simp [hc]
+private theorem par2CustomData_cases {seqFirst : Bool} {f g : Unit → Option ClassHierarchy}
+    {rest : List (Unit → Option ClassHierarchy)} {s : SatSeedResult}
+    (hs : par2CustomData seqFirst f g rest = some s) :
+    combineCustomData (f ()) (g ()) = some s ∨
+      ∃ h ∈ rest, combineCustomData (f ()) (h ()) = some s := by
+  have key : ∀ {w first}, (match first with
+      | some r => some r
+      | none => if w.isSome then rest.findSome? fun h => combineCustomData w (h ()) else none) =
+        some s →
+      first = some s ∨ ∃ h ∈ rest, combineCustomData w (h ()) = some s := by
+    intro w first hk
+    split at hk
+    · exact .inl hk
+    · split at hk
+      · exact .inr (List.exists_of_findSome?_eq_some hk)
+      · cases hk
+  unfold par2CustomData at hs
+  dsimp only at hs
+  split at hs
+  · split at hs
+    · cases hs
+    · rename_i hWeak hf
+      rw [hf]
+      split at hs
+      · rename_i hc
+        exact .inl (by simp only [combineCustomData, hc, ↓reduceIte]; exact hs)
+      · exact key hs
+  · rw [par2_eq] at hs
+    exact key hs
 
 /-! ### 3. Worker-Count Invariance (`classifyCoupledOrSeed_workers_eq`, `classifyCoupled_workers_eq`) -/
 
@@ -2267,7 +2287,16 @@ theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {nu
               fun a b => (hsub a b).trans ⟨fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mpr hs⟩,
                                            fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mp hs⟩⟩⟩
         | true =>
-          simp only [hcust, ↓reduceIte, par2CustomData_eq, combineCustomData] at hcls
+          simp only [hcust, ↓reduceIte, Observability.timed_eq] at hcls
+          obtain ⟨g, hcls⟩ : ∃ g, combineCustomData
+              ((classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
+              ((classifyCoupledProblem (strengthenCustomData g p0) namedClasses numWorkers params).bind (·.pureHierarchy?)) =
+                some s := by
+            rcases par2CustomData_cases hcls with h | ⟨h, hmem, h'⟩
+            · exact ⟨_, h⟩
+            · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+              rcases hmem with rfl | rfl <;> exact ⟨_, h'⟩
+          simp only [combineCustomData] at hcls
           cases hW : (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
           | none => rw [hW] at hcls; simp at hcls
           | some hWeak =>
@@ -2286,7 +2315,7 @@ theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {nu
               exact hWinc hWc ⟨i, weakenCustomData_models hm⟩
             | true =>
               simp only [hWc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-              cases hS : (classifyCoupledProblem (strengthenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
+              cases hS : (classifyCoupledProblem (strengthenCustomData g p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
               | none => rw [hS] at hcls; simp at hcls
               | some hStrong =>
                 rw [hS] at hcls; dsimp only at hcls
@@ -2308,7 +2337,7 @@ theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {nu
                   refine ⟨fun hf => (by rw [hWc] at hf; cases hf), fun _ => ?_⟩
                   refine ⟨?_, ?_, ?_⟩
                   · obtain ⟨i', hm'⟩ := hSsat
-                    exact hmodels0.mpr ⟨strengthenInterp p0 i', strengthenCustomData_models hcust hm'⟩
+                    exact hmodels0.mpr ⟨strengthenInterp g p0 i', strengthenCustomData_models hcust hm'⟩
                   · intro c
                     constructor
                     · intro hcMem
@@ -2318,7 +2347,7 @@ theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {nu
                       have hp0 := (hunsatEq0 c hcN).mp hent
                       rw [hUnsEq]
                       exact (hSuns c).mpr ⟨hcN, fun i' hm' x =>
-                        hp0 (strengthenInterp p0 i') (strengthenCustomData_models hcust hm') x⟩
+                        hp0 (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩
                   · intro a b
                     constructor
                     · intro habMem
@@ -2329,7 +2358,7 @@ theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {nu
                       have hp0 := (hsubEq0 a haN b hbN).mp hent
                       rw [hSubEq]
                       exact (hSsub a b).mpr ⟨haN, hbN, fun i' hm' x =>
-                        hp0 (strengthenInterp p0 i') (strengthenCustomData_models hcust hm') x⟩
+                        hp0 (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩
 
 theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
     {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool} {s : SatSeedResult}
