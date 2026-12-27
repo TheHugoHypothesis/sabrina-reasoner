@@ -80,6 +80,28 @@ def subDataLoop (subData : List (IRI × IRI)) : Nat → List IRI → List IRI
 def subDataStar (subData : List (IRI × IRI)) (dp : IRI) : List IRI :=
   subDataLoop subData (subDataUniverse subData dp).length [dp]
 
+/-- `subDataStar`: a property without super-properties needs no loop, and the others count the
+    universe through a hash set. -/
+private def subDataStarFast (subData : List (IRI × IRI)) (dp : IRI) : List IRI :=
+  if subData.any (·.1 == dp) then
+    subDataLoop subData (eraseDupsHash (dp :: subData.map Prod.snd)).length [dp]
+  else [dp]
+
+@[csimp] private theorem subDataStar_eq_fast : @subDataStar = @subDataStarFast := by
+  funext subData dp
+  rw [subDataStar, subDataUniverse, subDataStarFast, eraseDupsHash_eq]
+  split
+  · rfl
+  · rename_i h
+    have hnone : (subData.filterMap fun (r, t) => if [dp].contains r then some t else none) = [] := by
+      refine List.filterMap_eq_nil_iff.mpr fun e he => ?_
+      have : e.1 ≠ dp := fun hd => h (List.any_eq_true.mpr ⟨e, he, beq_iff_eq.mpr hd⟩)
+      simp [this]
+    have hstep : subDataStep subData [dp] = [dp] := by
+      rw [subDataStep, hnone]; simp [List.eraseDups_cons]
+    rw [List.eraseDups_cons, List.length_cons, subDataLoop, hstep]
+    simp
+
 theorem mem_subDataLoop_of_mem (subData : List (IRI × IRI)) (n : Nat) (cur : List IRI)
     {x : IRI} (hx : x ∈ cur) : x ∈ subDataLoop subData n cur := by
   induction n generalizing cur with
