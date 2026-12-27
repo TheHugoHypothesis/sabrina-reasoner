@@ -72,6 +72,14 @@ def graftHubs (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : SatState) (u ρ f
   if sB.clashed then return none
   return some (sB, changed)
 
+/-- Whether `u` can take the label `k` as far as its data ranges go. The next propagation would find out too, but it
+drops the whole pass then (`relontor`: `∃p.¬string` for a property with the range `string`). -/
+def dataFits (sctx : CoupledSearchCtx) (s : SatState) (u k : Nat) : Bool :=
+  match sctx.dataGroups.ofConcept.getD k none with
+  | none => true
+  | some i => sctx.dataGroups.holds i ((s.labelList[u]!).foldl (init := [k]) fun js j =>
+      if j != k && sctx.dataGroups.ofConcept.getD j none == some i then j :: js else js)
+
 /-- Handle every unsupported axiom of `u` in one pass, pooling existential refutations on one successor
 per role (single axioms would recurse quadratically). Returns the state and whether it changed;
 `none` when the pass clashes or cannot handle some axiom. -/
@@ -110,7 +118,7 @@ def refuteInBatch (c : CoreTBox p) (sctx : CoupledSearchCtx) (allowGraft deferCh
               sB.targetHas sctx e.target f
           alreadyWit && sB.canAddLabel c sctx u nk
         | .min .. => false
-        | _ => sB.canAddLabel c sctx u nk
+        | _ => sB.canAddLabel c sctx u nk && dataFits sctx sB u nk
       if okAdd then
         sB := sB.addLabel c sctx u nk
         batchChanged := true; handled := true
