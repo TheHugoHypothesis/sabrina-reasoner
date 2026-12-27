@@ -1,4 +1,5 @@
 import Sabrina.Services.ABox.MaterializeCertify
+import Sabrina.Services.Rules.SWRLReduction.Between
 import Proofs.Services.Explain.Justification
 
 /-!
@@ -13,6 +14,9 @@ services here use it for single facts:
   counterexample branch (`cex`). An answer adds the fact, or a model that refutes it and more.
 * The result is checked: every candidate is reached or refuted (`subsOK`, `typesOK`, ...). So the
   facts are complete whatever the search did, and sound since each was proved.
+
+* Classification asks for single facts only where the classifications without the rules leave a
+  pair open (`SWRL.classifyBetween`).
 
 `openClassify_correct`, `openRealize_correct` and `openMaterialize_correct` are the results.
 -/
@@ -251,18 +255,32 @@ inductive OpenFacts where
   | facts (out : List Axiom) (pool : Array PoolM)
   | undecided
 
+/-- Entailed facts and refuting models, from a verified model `m` of `o` with the rules. -/
+def factsFrom (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
+    (opts : MaterializeOptions) (want : Wants) (w : Nat) (strategy : Strategy)
+    (m : SROIQD.SROIQDModel) :
+    List Axiom × Array PoolM :=
+  let N := SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)
+  let base := Observability.timed "open.base_facts"
+    (fun _ => baseFacts o decls rules opts w strategy) (fun b => [("facts", .nat b.length)])
+  let s := Observability.timed "open.fill" (fun _ => fillFacts o N rules base want #[mkPoolM m])
+    (fun s => [("facts", .nat s.facts.length), ("pool", .nat s.pool.size)])
+  (base ++ pruneFacts (o ++ base) [] s.facts, s.pool)
+
+/-- A model of `o` with the rules, or that there is none. -/
+def baseModel (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule) : OpenResult :=
+  Observability.timed "open.base_model" (fun _ =>
+    openDecide ([] ++ o) (SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)) rules)
+    (fun _ => [])
+
 def openFacts (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule)
     (opts : MaterializeOptions) (want : Wants) (w : Nat) (strategy : Strategy) : OpenFacts :=
-  let N := SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)
-  match Observability.timed "open.base_model" (fun _ => openDecide ([] ++ o) N rules) (fun _ => []) with
+  match baseModel o decls rules with
   | .unsat => .inconsistent
   | .unknown => .undecided
   | .sat _ m =>
-    let base := Observability.timed "open.base_facts"
-      (fun _ => baseFacts o decls rules opts w strategy) (fun b => [("facts", .nat b.length)])
-    let s := Observability.timed "open.fill" (fun _ => fillFacts o N rules base want #[mkPoolM m])
-      (fun s => [("facts", .nat s.facts.length), ("pool", .nat s.pool.size)])
-    .facts (base ++ pruneFacts (o ++ base) [] s.facts) s.pool
+    let r := factsFrom o decls rules opts want w strategy m
+    .facts r.1 r.2
 
 /-! ## 7. Classification -/
 
@@ -283,17 +301,27 @@ def hierarchyOnly : MaterializeOptions :=
     includeDataPropertyAssertions := false, includeSameIndividuals := false }
 
 /-- Classify `o` with DL-safe rules that may read data values nobody asserted, over
-    `ruleOutputClasses`. `none` when the case search leaves a fact undecided. -/
+    `ruleOutputClasses`: between the classifications without the rules (`SWRL.classifyBetween`),
+    else fact by fact. `none` when the case search leaves a fact undecided. -/
 def openClassify (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule) (w : Nat := 8)
     (strategy : Strategy := {}) : Option ClassHierarchy :=
   let NC := ruleOutputClasses o decls rules
-  match openFacts o decls rules hierarchyOnly { classes := NC, subs := true } w strategy with
-  | .inconsistent => some (SWRL.inconsistentOver NC)
-  | .undecided => none
-  | .facts out pool =>
-    let g := mkGraph (hierarchyFacts (o ++ out))
-    if anonFree out && unsatOK g pool NC && subsOK g pool NC then some (reachedHierarchy g NC)
-    else none
+  match baseModel o decls rules with
+  | .unsat => some (SWRL.inconsistentOver NC)
+  | .unknown => none
+  | .sat _ m =>
+    let N := SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)
+    let sat := fun (extra : List Axiom) => match openDecide (extra ++ o) N rules with
+      | .sat _ _ => some true
+      | _ => none
+    match SWRL.classifyBetween o decls rules w false strategy (fun _ => some true) sat
+        (fun _ => N.head?) NC with
+    | some h => some h
+    | none =>
+      let r := factsFrom o decls rules hierarchyOnly { classes := NC, subs := true } w strategy m
+      let g := mkGraph (hierarchyFacts (o ++ r.1))
+      if anonFree r.1 && unsatOK g r.2 NC && subsOK g r.2 NC then some (reachedHierarchy g NC)
+      else none
 
 /-! ## 8. Realization -/
 
