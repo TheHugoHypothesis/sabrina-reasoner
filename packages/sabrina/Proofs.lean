@@ -161,6 +161,7 @@ import Proofs.Procedures.Classification.HierarchyBuild
 import Proofs.Procedures.Classification.KnownPossible
 import Proofs.Procedures.Classification.SaturationClassifier
 import Proofs.Procedures.Classification.Taxonomy
+import Proofs.Procedures.Validation.SpecDL
 import Proofs.Procedures.Validation.StrictOWL2DL
 import Proofs.Procedures.Validation.StrictTypedOWL2DL
 import Proofs.Semantics.Data.DataRanges
