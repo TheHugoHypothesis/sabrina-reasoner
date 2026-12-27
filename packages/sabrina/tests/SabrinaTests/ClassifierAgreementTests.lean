@@ -183,4 +183,29 @@ private def manyValues : Ontology := [
   | some h => h.consistent && sameIRISet h.unsatisfiable ["ex:A", "ex:B"]
   | none => false
 
+-- 11. The quick model finder merges nodes: individuals that are the same, and two that an at-most joins
+private def finds (o : Ontology) : Bool :=
+  match Normalize.normalize o with
+  | some p => match SROIQD.initial p with
+    | some b => (SROIQD.tryCanonicalModel p (SROIQD.buildStaticIndex p) b).isSome
+    | none => false
+  | none => false
+
+private def sameByName : Ontology := [
+  .sameIndividuals [.named "ex:c", .named "ex:b"], .sameIndividuals [.named "ex:b", .named "ex:a"],
+  .classAssertion (.named "ex:A") (.named "ex:a"),
+  .classAssertion (.objectAll (.named "ex:r") (.named "ex:B")) (.named "ex:c"),
+  .objectAssertion (.named "ex:r") (.named "ex:b") (.named "ex:d")]
+
+private def sameByFunctional : Ontology := [
+  .functionalObjectProperty (.named "ex:createdBy"),
+  .objectAssertion (.named "ex:createdBy") (.named "ex:diary") (.named "ex:tom"),
+  .objectAssertion (.named "ex:createdBy") (.named "ex:diary") (.named "ex:lord"),
+  .classAssertion (.named "ex:Wizard") (.named "ex:lord")]
+
+#guard finds sameByName
+#guard finds sameByFunctional
+#guard !finds (.differentIndividuals [.named "ex:tom", .named "ex:lord"] :: sameByFunctional)
+#guard !finds (.differentIndividuals [.named "ex:a", .named "ex:c"] :: sameByName)
+
 end SabrinaTests.ClassifierAgreementTests

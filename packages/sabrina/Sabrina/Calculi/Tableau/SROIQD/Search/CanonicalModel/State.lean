@@ -37,6 +37,9 @@ structure State where
   nomNodes : Std.HashMap (String × String) (List Nat) := {}
   somes : Array (Nat × OrientedRole × Concept) := #[]
   mins : Array (Nat × Nat × OrientedRole × Concept) := #[]
+  maxes : Array (Nat × Nat × OrientedRole × Concept) := #[]
+  /-- Pairs of nodes that must be one, because both are the same individual. -/
+  same : List (Nat × Nat) := []
   alls : Std.HashMap (OrientedRole × Nat) (List Concept) := {}
   disjs : Array (Nat × Concept × Concept) := #[]
   edges : Std.HashSet (IRI × Nat × Nat) := {}
@@ -57,7 +60,8 @@ structure State where
   /-- The shared witness for a role, a filler and the universals that apply to it. There is a second one
   (`true`), for where an irreflexive or asymmetric role excludes the first. -/
   witnesses : Std.HashMap ((OrientedRole × Concept × List Concept) × Bool) Nat := {}
-  parent : Std.HashMap Nat Nat := {}
+  /-- For a new node, the node that it was made for, and its first label. -/
+  parent : Std.HashMap Nat (Nat × Concept) := {}
   /-- The disjuncts chosen at a node. -/
   choices : Std.HashMap Nat (List Concept) := {}
   clashes : Std.HashSet Nat := {}
@@ -193,7 +197,7 @@ def blame (s : State) : List (Nat × Concept) := Id.run do
       if !made.isEmpty then
         out := made.foldl (fun out c => (cur, c) :: out) out
         break
-      let some above := s.parent[cur]? | break
+      let some (above, _) := s.parent[cur]? | break
       cur := above
   if out.isEmpty then
     for (x, made) in s.choices do

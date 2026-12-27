@@ -22,9 +22,15 @@ private def index (s : State) (st : StaticIndex p) (x : Nat) (d : Concept) : Sta
     let s := { s with classNodes := consAt s.classNodes cls x }
     if s.excludes st x d then s.clash x else s
   | .lit cls false => { s with negClassNodes := consAt s.negClassNodes cls x }
-  | .nom ind true => { s with nomNodes := consAt s.nomNodes (indKey ind) x }
+  | .nom ind true =>
+    let key := indKey ind
+    let s := match (s.nomNodes.getD key []).head? with
+      | some y => { s with same := (min x y, max x y) :: s.same }
+      | none => s
+    { s with nomNodes := consAt s.nomNodes key x }
   | .some r body => { s with somes := s.somes.push (x, r, body) }
   | .min (n + 1) r body => { s with mins := s.mins.push (x, n + 1, r, body) }
+  | .max n r body => { s with maxes := s.maxes.push (x, n, r, body) }
   | .all r body =>
     let s := { s with alls := consAt s.alls (r, x) body }
     (s.nbrs x r).foldl (·.pushNew · body) s
@@ -279,12 +285,14 @@ private def newNode? (s : State) (env : Env p) (x : Nat) (c : Concept) : Option 
   if s.nodes.size ≥ env.maxNodes then none
   else
     let w := s.nextNode
-    some (w, { s with nextNode := w + 1, nodes := s.nodes.push w, parent := s.parent.insert w x
+    some (w, { s with nextNode := w + 1, nodes := s.nodes.push w, parent := s.parent.insert w (x, c)
                       touched := s.touched.push w }.push w c)
 
-/-- A node that must be the `r.body`-witness of `x`: an individual, or a neighbour where only one is allowed. -/
+/-- A node that must be the `r.body`-witness of `x`: an individual, a node that an earlier attempt merged with
+the witness, or a neighbour where only one is allowed. -/
 private def forcedWitness? (s : State) (env : Env p) (x : Nat) (r : OrientedRole) (body : Concept) : Option Nat :=
-  (env.individualNode? body).orElse fun _ =>
+  let settledAt (x? : Option Nat) := env.settled[(x?, body)]?
+  (settledAt (some x)).orElse fun _ => (settledAt none).orElse fun _ => (env.individualNode? body).orElse fun _ =>
     (env.boundedSupers.getD r []).findSome? fun sup => (s.nbrs x sup).head?
 
 private def witnessSome (s : State) (env : Env p) (x : Nat) (r : OrientedRole) (body : Concept) :
@@ -317,6 +325,22 @@ private def witnessMin (s : State) (env : Env p) (x need : Nat) (r : OrientedRol
       let (w, s') ← s.newNode? env x body
       s := s'.link x r w
   return s
+
+/-- Pairs of neighbours that must be one node, because an at-most has no room for both and nothing keeps them
+apart. A node is in one pair only. -/
+def surplus (s : State) (env : Env p) : List (Nat × Nat) := Id.run do
+  let mut pairs : List (Nat × Nat) := []
+  let mut paired : Std.HashSet Nat := {}
+  for (x, n, r, body) in s.maxes do
+    let ys := (s.nbrs x r).filter (s.holds · body)
+    if ys.length ≤ n then continue
+    let free := ys.filter (!paired.contains ·)
+    let together := fun a b => a < b && !env.apart.contains (a, b) &&
+      !(s.labelsByNode.getD a []).any fun c => s.has b c.dual
+    if let some (a, b) := free.findSome? fun a => (free.find? (together a)).map (a, ·) then
+      pairs := (a, b) :: pairs
+      paired := (paired.insert a).insert b
+  return pairs
 
 /-- Witness the existentials and at-leasts, or `none` if that takes too many nodes. -/
 def addWitnesses (s : State) (env : Env p) : Option State := do

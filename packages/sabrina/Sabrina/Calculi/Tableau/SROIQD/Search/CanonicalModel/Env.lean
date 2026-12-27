@@ -26,6 +26,10 @@ structure Env (p : Problem) where
   individuals : Std.HashMap IRI Nat
   /-- The nodes of the individuals that a class is limited to, by `A ⊑ {a₁, …, aₙ}`. -/
   listed : Std.HashMap IRI (List Nat)
+  /-- Pairs of nodes that are not equal, the smaller one first. -/
+  apart : Std.HashSet (Nat × Nat) := {}
+  /-- The node of the branch that turned out to be the witness for a filler, at one node or (`none`) at all. -/
+  settled : Std.HashMap (Option Nat × Concept) Nat := {}
   /-- Disjuncts that earlier attempts chose in vain. -/
   banned : Std.HashSet (Nat × Concept) := {}
   /-- The most nodes that a model may have. -/
@@ -110,15 +114,30 @@ private def listedIndividuals (p : Problem) (individuals : Std.HashMap IRI Nat) 
         if let some (x :: xs) := nodes then listed := listed.insert a (x :: xs)
   return listed
 
+private def individualsOf (b : Branch) : Std.HashMap IRI Nat :=
+  b.noms.foldl (fun m (ind, x) => m.insert ind x) {}
+
+private def apartIn (b : Branch) : Std.HashSet (Nat × Nat) :=
+  b.unequal.foldl (fun s (x, y) => s.insert (min x y, max x y)) {}
+
 def Env.build (p : Problem) (st : StaticIndex p) (b : Branch) (numNodes : Nat) : Env p :=
   let (boundedSupers, inverseBounded) := boundedRoles p
-  let individuals := b.noms.foldl (fun m (ind, x) => m.insert ind x) {}
+  let individuals := individualsOf b
   { st, boundedSupers, inverseBounded, individuals, listed := listedIndividuals p individuals
     ancestors := buildAncestors p
     irreflexive := (p.chars.irreflexive ++ p.chars.asymmetric).foldl (·.insert ·) {}
     negativeAxioms := p.tbox.filter fun q => hasNegOrAll q.sub
     reach := p.tbox.foldl (fun n q => max n (reachOf q.sub)) 0
+    apart := apartIn b
     maxNodes := numNodes + max 512 (numNodes * 4) }
+
+/-- The environment after every node `x` of the branch, which is now `b`, was moved to `move x`. -/
+def Env.renamed (env : Env p) (b : Branch) (move : Nat → Nat) : Env p :=
+  let individuals := individualsOf b
+  { env with
+    individuals, listed := listedIndividuals p individuals, apart := apartIn b
+    settled := env.settled.fold (fun m (x?, c) w => m.insert (x?.map move, c) (move w)) {}
+    banned := env.banned.fold (fun s (x, c) => s.insert (move x, c)) {} }
 
 /-- An individual that `c` names as a conjunct. -/
 private def namedIndividual? : Concept → Option IRI
