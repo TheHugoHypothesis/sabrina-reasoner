@@ -169,10 +169,10 @@ theorem satWithRules_sub {dm : DatatypeMap} {bSem : BuiltinSemantics dm} {N : Li
   let ⟨i, assign, h1, h2⟩ := h
   ⟨i, assign, fun a ha => h1 a (hs a ha), h2⟩
 
-theorem cegarLoop_witness {baseOnt : Ontology} {namedInds : List IRI} {lazyRules : List SWRLRule}
+theorem cegarLoop_witness {quick : Bool} {baseOnt : Ontology} {namedInds : List IRI} {lazyRules : List SWRLRule}
     {gate : Ontology → Bool} :
     ∀ (n : Nat) (active : List Axiom) {r : Option Bool} {w : FastWitness},
-      cegarLoop baseOnt namedInds lazyRules gate n active = some (r, some w) →
+      cegarLoop quick baseOnt namedInds lazyRules gate n active = some (r, some w) →
       ∃ act, gate act = true ∧ w.ontology = baseOnt ++ act ∧ w.lazyRules = lazyRules ∧
         w.namedInds = namedInds
   | 0, _, _, _, h => by simp [cegarLoop] at h
@@ -198,7 +198,9 @@ theorem cegarLoop_witness {baseOnt : Ontology} {namedInds : List IRI} {lazyRules
             · cases h
           · simp at h
         · split at h <;> simp at h
-      · split at h <;> simp at h
+      · split at h
+        · cases h
+        split at h <;> simp at h
     · cases h
 
 /-- **The consistency model answers for the ontology**: when the fast check finds the ontology
@@ -230,7 +232,7 @@ theorem fastWitness_sound {o : Ontology} {namedInds : List IRI} {rules : List SW
           dsimp only at h
           split at h
           · simp at h
-          · cases hcg : cegarLoop (o ++ staticAxs) namedInds lazy (fun _ => rulesDataGround lazy)
+          · cases hcg : cegarLoop false (o ++ staticAxs) namedInds lazy (fun _ => rulesDataGround lazy)
                 32 [] with
             | some res =>
               rw [hcg] at h

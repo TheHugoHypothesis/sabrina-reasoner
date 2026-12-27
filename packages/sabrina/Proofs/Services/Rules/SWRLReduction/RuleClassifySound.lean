@@ -1751,24 +1751,96 @@ theorem classifyWithRulesAt_correct {o : Ontology} {decls : List FunctionalSynta
     · cases hr
   · exact classifyEager_correct hcert hcg hcl
 
+theorem consistentWithRules_iff {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
+    {rules : List SWRLRule} {w : Nat} {strategy : Strategy} {prof : SWRLProfile} {NC : List IRI}
+    {b : Bool} (hcert : classifyCert o rules = true)
+    (h : consistentWithRules o decls rules w strategy prof NC = some b) :
+    b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem
+      (collectNamedIndividuals o rules (declaredInds decls)) o rules := by
+  unfold consistentWithRules at h
+  split at h
+  · rename_i h0 _ hat
+    obtain rfl := Option.some.inj h
+    have := classifyWithRulesAt_correct hcert hat
+    exact ⟨fun ht => (this.2 ht).1, fun hs => by
+      cases hc : h0.consistent with
+      | true => rfl
+      | false => exact absurd hs (this.1 hc)⟩
+  · cases h
+
+/-- The individuals of an ontology are among those of a larger one. -/
+theorem collectNamedIndividuals_append {extra o : Ontology} {rules : List SWRLRule}
+    {ds : List IRI} : ∀ a ∈ collectNamedIndividuals o rules ds,
+      a ∈ collectNamedIndividuals (extra ++ o) rules ds := fun a ha => by
+  unfold collectNamedIndividuals at ha ⊢
+  simp only [List.mem_eraseDups, List.flatMap_append, List.mem_append] at ha ⊢
+  rcases ha with (h | h) | h
+  · exact .inl (.inl (.inr h))
+  · exact .inl (.inr h)
+  · exact .inr h
+
+/-- **Every answer from the known form is exact for the document**, and so is every other answer of
+    `classifyBetweenAt`. `N`: individuals of the document. -/
+theorem classifyBetweenAt_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
+    {rules : List SWRLRule} {w : Nat} {pp : Bool} {strategy : Strategy} {prof : SWRLProfile}
+    {NC : List IRI} {h : ClassHierarchy} (hcert : classifyCert o rules = true) :
+    (classifyBetweenAt none o decls rules w pp strategy prof NC = some h →
+      HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules NC h) ∧
+    ∀ {o₁ : Ontology} {rules₁ : List SWRLRule} {N : List IRI},
+      knownForm o₁ rules₁ = some (o, rules) →
+      (∀ a ∈ N, a ∈ collectNamedIndividuals o rules (declaredInds decls)) →
+      classifyBetweenAt (some o₁) o decls rules w pp strategy prof NC = some h →
+      HierarchyCorrectR N o₁ rules₁ NC h := by
+  have hsat : ∀ extra, (if quickModel (collectNamedIndividuals o rules (declaredInds decls))
+        (extra ++ o) (dropInertHeadObjPropRules (extra ++ o) rules) = true then some true else
+      if Classifiers.isOntologyInconsistentBySat (extra ++ o) = true then none else
+      match (if classifyCert (extra ++ o) rules then
+        consistentWithRules (extra ++ o) decls rules w strategy prof NC else none) with
+      | some b => some b
+      | none => fastDecide o (dropInertHeadObjPropRules (extra ++ o) rules) (declaredInds decls)
+          (collectNamedIndividuals o rules (declaredInds decls)) true extra) = some true →
+      SatisfiableWithRules realDatatypeMap realBuiltinSem
+        (collectNamedIndividuals o rules (declaredInds decls)) (extra ++ o) rules := by
+    intro extra he
+    split at he
+    · rename_i hq
+      exact (dropInertHeadObjPropRules_sat_iff realBuiltinSem realBuiltinSem_extendObjProp).mpr
+        (quickModel_sound hq)
+    split at he
+    · cases he
+    split at he
+    · rename_i hb
+      split at hb
+      · rename_i hx
+        cases he
+        exact satisfiableWithRules_names_mono collectNamedIndividuals_append
+          ((consistentWithRules_iff hx hb).mp rfl)
+      · cases hb
+    · exact (decideDropped_sound he).mp rfl
+  unfold classifyBetweenAt
+  dsimp only [Thunk.get]
+  exact ⟨fun hcl => classifyBetween_correct (fun b hb => consistentWithRules_iff hcert hb) hsat hcl,
+    fun hk hN hcl => classifyBetween_correct_of_knownForm hk
+      (fun hb => satisfiableWithRules_names_mono hN ((consistentWithRules_iff hcert hb).mp rfl))
+      (fun extra he => satisfiableWithRules_names_mono hN (hsat extra he)) hcl⟩
+
 theorem classifyBetweenRuntime_correct {o : Ontology} {decls : List FunctionalSyntax.EntityDecl}
     {rules : List SWRLRule} {w : Nat} {pp : Bool} {strategy : Strategy} {prof : SWRLProfile}
     {NC : List IRI} {h : ClassHierarchy} (hcert : classifyCert o rules = true)
     (hcl : classifyBetweenRuntime o decls rules w pp strategy prof NC = some h) :
     HierarchyCorrectR (collectNamedIndividuals o rules (declaredInds decls)) o rules NC h := by
   unfold classifyBetweenRuntime at hcl
-  dsimp only [Thunk.get] at hcl
-  refine classifyBetween_correct (fun b hb => ?_)
-    (fun extra he => (decideDropped_sound he).mp rfl) hcl
-  split at hb
-  · rename_i h0 _ hat
-    obtain rfl := Option.some.inj hb
-    have := classifyWithRulesAt_correct hcert hat
-    exact ⟨fun ht => (this.2 ht).1, fun hs => by
-      cases hc : h0.consistent with
-      | true => rfl
-      | false => exact absurd hs (this.1 hc)⟩
-  · cases hb
+  split at hcl
+  · exact (classifyBetweenAt_correct hcert).1 hcl
+  · rename_i o' rules' hk
+    split at hcl
+    · cases hcl
+    rename_i hc'
+    -- The individuals of `o` are declared for the known form: its rules range over them.
+    refine (classifyBetweenAt_correct (by simpa using hc')).2 hk (fun a ha => ?_) hcl
+    refine List.mem_eraseDups.mpr (List.mem_append_right _ ?_)
+    exact List.mem_filterMap.mpr
+      ⟨⟨.namedIndividual, a⟩, List.mem_append_left _ (List.mem_map_of_mem ha), by simp⟩
 
 /-- **Rule-aware classification is exact under the official semantics** whenever it reports its
     answer verified: restricted classification (`out? = some NC`) of a certified input. The

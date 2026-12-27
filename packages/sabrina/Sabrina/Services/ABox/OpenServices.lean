@@ -311,11 +311,16 @@ def openClassify (o : Ontology) (decls : List EntityDecl) (rules : List SWRLRule
   | .unknown => none
   | .sat _ m =>
     let N := SWRL.collectNamedIndividuals o rules (SWRL.declaredInds decls)
-    let sat := fun (extra : List Axiom) => match openDecide (extra ++ o) N rules with
+    let sat := fun (o : Ontology) (rules : List SWRLRule) (extra : List Axiom) =>
+      match openDecide (extra ++ o) N rules with
       | .sat _ _ => some true
       | _ => none
-    match SWRL.classifyBetween o decls rules w false strategy (fun _ => some true) sat
-        (fun _ => N.head?) NC with
+    let between := match SWRL.knownForm o rules with
+      | none => SWRL.classifyBetween o decls rules w false strategy (fun _ => some true)
+          (sat o rules) (fun _ => N.head?) NC
+      | some (o', rules') => SWRL.classifyBetween o' decls rules' w false strategy
+          (fun _ => sat o' rules' []) (sat o' rules') (fun _ => N.head?) NC (some o)
+    match between with
     | some h => some h
     | none =>
       let r := factsFrom o decls rules hierarchyOnly { classes := NC, subs := true } w strategy m

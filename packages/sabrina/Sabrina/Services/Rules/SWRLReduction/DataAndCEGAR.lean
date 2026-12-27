@@ -869,14 +869,24 @@ def problemHasRealOrBuiltIn (p : Problem) : Bool :=
   p.allDataAtoms.any (fun | .datatype t | .restriction t _ => t == owlReal | _ => false) ||
   p.allDataProps.any (fun dp => dp == topDataProperty || dp == bottomDataProperty)
 
+/-- Evidence about `p` from the tableau, or when `quick` only a model found without a search. -/
+def proposeEvidence (quick : Bool) (p : Problem) (limits : SROIQD.Limits) :
+    Option SROIQD.Evidence :=
+  if quick then do
+    let s ← SROIQD.initial p
+    let m ← SROIQD.tryCanonicalModel p (SROIQD.buildStaticIndex p) s
+    return .model m.val
+  else SROIQD.propose p limits
+
 /-- The lazy CEGAR loop: decide `baseOnt ++ activeAxs` with the tableau; on a model, check the
     lazy rules' ground instances in it and add the encodings of the violated ones. `none` means
     the loop stopped without an answer (out of rounds, no evidence, or nothing to add).
     `realGate` is checked on `activeAxs` each round: when the input is certified for the official
     semantics, the loop answers only while the condition of the transfer between the two datatype
-    maps holds. -/
-def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRLRule)
-    (realGate : Ontology → Bool) : Nat → List Axiom → Option (Option Bool × Option FastWitness)
+    maps holds. When `quick`, it stops where a model takes a search. -/
+def cegarLoop (quick : Bool) (baseOnt : Ontology) (namedInds : List IRI)
+    (lazyRules : List SWRLRule) (realGate : Ontology → Bool) :
+    Nat → List Axiom → Option (Option Bool × Option FastWitness)
   | 0, _ => none
   | n + 1, activeAxs =>
     let curOnt := baseOnt ++ activeAxs
@@ -889,7 +899,7 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
         if Classification.fastConsistencyCheck curOnt == some false then some (some false, none)
         else none
       let limits := SROIQD.Limits.forProblem p
-      match SROIQD.propose p limits with
+      match proposeEvidence quick p limits with
       | some ev =>
         if SROIQD.checkEvidence p limits.worlds ev then
           match ev with
@@ -910,12 +920,12 @@ def cegarLoop (baseOnt : Ontology) (namedInds : List IRI) (lazyRules : List SWRL
             | some grs =>
               let added := grs.filterMap encodeGroundRuleSmart
               if added.isEmpty then none
-              else cegarLoop baseOnt namedInds lazyRules realGate n (activeAxs ++ added.flatten)
+              else cegarLoop quick baseOnt namedInds lazyRules realGate n (activeAxs ++ added.flatten)
             | none => none
           -- Sound UNSAT: every axiom in `activeAxs` is a proved consequence of `lazyRules`
           | .refutation _ _ => some (some false, none)
         else fallbackUnsat ()
-      | none => fallbackUnsat ()
+      | none => if quick then none else fallbackUnsat ()
     | none => none
 
 /-- `fastConsistencyCheck`, then the exact `owl:real` tableau `decideRealOntology?`. Both are exact
@@ -950,7 +960,7 @@ def decideWithSWRLDataCegar? (o : Ontology) (namedInds : List IRI) (rules : List
   if lazyAll.isEmpty then
     return (exactConsistency baseOnt, none)
   if !cert || (baseOnt.realFree && rulesRealSafeBuiltins lazyAll) then
-    if let some res := cegarLoop baseOnt namedInds lazyAll
+    if let some res := cegarLoop false baseOnt namedInds lazyAll
         (fun active => !cert || active.realFree) 32 [] then
       return res
   return (none, none)
@@ -975,7 +985,7 @@ def decideWithSWRLFastWitness? (o : Ontology) (namedInds : List IRI) (rules : Li
   if lazyRules.isEmpty then
     return (exactConsistency baseOnt, none)
   -- Verified lazy CEGAR loop for larger ABoxes / multi-variable rules
-  if let some res := cegarLoop baseOnt namedInds lazyRules
+  if let some res := cegarLoop false baseOnt namedInds lazyRules
       (fun _ => rulesDataGround lazyRules) 32 [] then
     return res
   -- Fallback: guarded nominal-anchored exact encoding + fast/exact decision

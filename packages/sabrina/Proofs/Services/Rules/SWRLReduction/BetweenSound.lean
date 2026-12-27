@@ -1,6 +1,8 @@
 import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
+import Proofs.Semantics.Rules.RealTransfer
 import Proofs.Semantics.Rules.SideBySide
 import Proofs.Services.Rules.SWRLReduction.FastQuery
+import Proofs.Services.Rules.SWRLReduction.RuledForm
 import Proofs.Strategy.Pipeline.FastRuntimeSound
 
 /-!
@@ -196,6 +198,24 @@ theorem decideDropped_sound {declInds : List IRI} {extra : List Axiom} {b : Bool
   (fastDecide_sound h).trans
     (dropInertHeadObjPropRules_sat_iff realBuiltinSem realBuiltinSem_extendObjProp).symm
 
+theorem quickModel_sound (h : quickModel N o rules = true) :
+    SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules := by
+  unfold quickModel at h
+  rw [Bool.and_eq_true] at h
+  obtain ⟨hx, h⟩ := h
+  dsimp only at h
+  split at h
+  · cases h
+  rename_i grounded hg
+  split at h
+  · cases h
+  rename_i staticAxs lazyRules hs
+  split at h
+  · rename_i b w hc
+    exact (fastCheck_chain hx hg hs).mpr ((cegarLoop_sound (fun _ h => by simp [realRulesOk, h]) 32 []
+      (fun _ _ _ _ h => nomatch h) hc).mp h)
+  · cases h
+
 /-- `a` is satisfiable and below no class of `bs`. -/
 def BelowNone (N : List IRI) (o : Ontology) (rules : List SWRLRule) (a : IRI) (bs : List IRI) :
     Prop :=
@@ -219,37 +239,17 @@ theorem belowNone_of_witness {x : IRI} {g : IRI × List IRI}
   · exact unionOfClasses_holds _ y hyb _ _ hb
   · exact absurd hyb ((i.withAnonymous as).nothingExt y)
 
-theorem refuteGap_sound {sat : List Axiom → Option Bool}
-    (hsat : ∀ extra, sat extra = some true →
-      SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules) {x : IRI} :
-    ∀ (n : Nat) (g : IRI × List IRI), refuteGap sat x n g = true → BelowNone N o rules g.1 g.2 := by
-  intro n
-  induction n with
-  | zero => intro g h; exact belowNone_of_witness (hsat _ (eq_of_beq h))
-  | succ n ih =>
-    intro g h
-    rw [refuteGap, Bool.or_eq_true, Bool.and_eq_true, Bool.and_eq_true] at h
-    rcases h with h | ⟨⟨_, h1⟩, h2⟩
-    · exact belowNone_of_witness (hsat _ (eq_of_beq h))
-    · intro b hb
-      rcases hb with hb | hb
-      · rw [← List.take_append_drop (g.2.length / 2) g.2] at hb
-        exact (List.mem_append.mp hb).elim (fun h => ih _ h1 b (.inl h)) fun h => ih _ h2 b (.inl h)
-      · exact ih _ h1 b (.inr hb)
-
 theorem refuteGaps_sound {sat : List Axiom → Option Bool}
     (hsat : ∀ extra, sat extra = some true →
       SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules)
     {x : IRI} {gaps : List (IRI × List IRI)} (h : refuteGaps sat x gaps = true)
     {g : IRI × List IRI} (hg : g ∈ gaps) : BelowNone N o rules g.1 g.2 := by
   unfold refuteGaps at h
-  rcases Bool.or_eq_true _ _ ▸ h with h | h
-  · obtain ⟨i, assign, hs, hr⟩ := hsat _ (eq_of_beq h)
-    refine belowNone_of_witness (x := x) ⟨i, assign, fun ax hax => hs ax ?_, hr⟩
-    rcases List.mem_cons.mp hax with rfl | hax
-    · exact List.mem_append_left _ (List.mem_map_of_mem hg)
-    · exact List.mem_append_right _ hax
-  · exact refuteGap_sound hsat _ g (List.all_eq_true.mp h g hg)
+  obtain ⟨i, assign, hs, hr⟩ := hsat _ (eq_of_beq h)
+  refine belowNone_of_witness (x := x) ⟨i, assign, fun ax hax => hs ax ?_, hr⟩
+  rcases List.mem_cons.mp hax with rfl | hax
+  · exact List.mem_append_left _ (List.mem_map_of_mem hg)
+  · exact List.mem_append_right _ hax
 
 /-- A hierarchy exact for `L` is exact for `o` with `rules` when they agree on consistency and on
     the named subsumptions over `NC` (and unsatisfiability). -/
@@ -275,17 +275,56 @@ theorem hierarchyCorrectR_of_iffs {N : List IRI} {o L : Ontology} {rules : List 
     · rintro ⟨ha, hb, he'⟩; exact ⟨ha, hb, (he a b ha (.inl hb)).mp he'⟩
     · rintro ⟨ha, hb, he'⟩; exact ⟨ha, hb, (he a b ha (.inl hb)).mpr he'⟩
 
-/-- **Every answer of `classifyBetween` is exact for the ontology with its rules** under the
-    official semantics. -/
-theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
+theorem subsumption_readsNoDatatype (a b : IRI) :
+    (Axiom.subClassOf (.named a) (.named b)).readsNoDatatype := fun _ _ _ _ => Iff.rfl
+
+/-- **A model of the known form is a model of the document** with one reading of its datatypes. -/
+theorem knownForm_sat {o' : Ontology} {rules' : List SWRLRule}
+    (h : knownForm o rules = some (o', rules'))
+    (hs : SatisfiableWithRules realDatatypeMap realBuiltinSem N o' rules') :
+    SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules := by
+  unfold knownForm at h
+  dsimp only at h
+  split at h
+  · cases h
+  · obtain ⟨i, assign, ho, hr⟩ := (unfoldRuled_sat_iff h).mpr hs
+    exact ⟨i, assign, fun ax hax => ho ax (List.mem_append_right _ hax), hr⟩
+
+/-- **The known form entails every named subsumption of the document.** -/
+theorem knownForm_entails {o' : Ontology} {rules' : List SWRLRule}
+    (h : knownForm o rules = some (o', rules')) {a b : IRI}
+    (he : EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+      [.subClassOf (.named a) (.named b)]) :
+    EntailsWithRules realDatatypeMap realBuiltinSem N o' rules'
+      [.subClassOf (.named a) (.named b)] := by
+  unfold knownForm at h
+  dsimp only at h
+  split at h
+  · cases h
+  · exact ent_unfoldRuled h (subsumption_readsNoDatatype a b) fun i ⟨assign, ho, hr⟩ =>
+      he i ⟨assign, fun ax hax => ho ax (List.mem_append_right _ hax), hr⟩
+
+/-- **Every answer of `classifyBetween` is exact under the official semantics**, for `o` with its
+    rules, or for the ontology `o₁` with `rules₁` that `o` stands for: `o` has no other models, up to
+    what named subsumptions say, and its own inconsistency is no answer. -/
+theorem classifyBetween_correct_for {decls : List FunctionalSyntax.EntityDecl}
     {w : Nat} {pp : Bool} {strategy : Strategy} {cons : Unit → Option Bool}
     {sat : List Axiom → Option Bool} {x? : Unit → Option IRI} {NC : List IRI} {h : ClassHierarchy}
+    {o₀? : Option Ontology} {o₁ : Ontology} {rules₁ : List SWRLRule}
+    (h₁ : o₀?.getD o = o₁) (hsame : o₀? = none → rules₁ = rules)
+    (hstr : SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules →
+      SatisfiableWithRules realDatatypeMap realBuiltinSem N o₁ rules₁)
+    (hent : ∀ a b, EntailsWithRules realDatatypeMap realBuiltinSem N o₁ rules₁
+        [.subClassOf (.named a) (.named b)] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        [.subClassOf (.named a) (.named b)])
     (hdec : ∀ b, cons () = some b →
-      (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules))
+      (b = true → SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules) ∧
+      (b = false → o₀? = none → ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules))
     (hsat : ∀ extra, sat extra = some true →
       SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules)
-    (hcl : classifyBetween o decls rules w pp strategy cons sat x? NC = some h) :
-    HierarchyCorrectR N o rules NC h := by
+    (hcl : classifyBetween o decls rules w pp strategy cons sat x? NC o₀? = some h) :
+    HierarchyCorrectR N o₁ rules₁ NC h := by
   unfold classifyBetween at hcl
   split at hcl
   · cases hcl
@@ -298,13 +337,13 @@ theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
         [.subClassOf (.named a) (.named b)] →
       Entails realDatatypeMap (beside o) [.subClassOf (.named a) (.named b)] := fun hcons a b he =>
     beside_of_entailsWithRules (kT := knownDatatype) (kL := knownLiteral)
-      (fun _ ht => ht)
+      (fun t ht => (Bool.or_eq_true _ _ ▸ ht : _ ∨ _).imp id eq_of_beq)
       (fun l hl => by
         obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp hl
         exact ⟨.inl v, by show (decodeLiteral l).map Sum.inl = _; rw [hv]; rfl⟩)
       happ.1 happ.2 hcons he
-  have hup' : ∀ a b, Entails realDatatypeMap o [.subClassOf (.named a) (.named b)] →
-      EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+  have hup' : ∀ a b, Entails realDatatypeMap o₁ [.subClassOf (.named a) (.named b)] →
+      EntailsWithRules realDatatypeMap realBuiltinSem N o₁ rules₁
         [.subClassOf (.named a) (.named b)] := fun a b he i ⟨as, hs, _⟩ => he i ⟨as, hs⟩
   have hrun : ∀ {L : Ontology} {h0 : ClassHierarchy},
       Classifiers.classifyOntologyFastRuntime L decls w none pp strategy (some NC) = some h0 →
@@ -314,14 +353,25 @@ theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
   split at hcl
   · cases hcl
   · rename_i hd
+    split at hcl
+    · cases hcl
+    rename_i hno
+    obtain rfl : o₀? = none := by simpa using hno
+    obtain rfl := hsame rfl
+    subst h₁
     obtain rfl := Option.some.inj hcl
-    exact ⟨fun _ hs => absurd ((hdec _ hd).mpr hs) (by simp), fun ht => by cases ht⟩
+    exact ⟨fun _ hs => (hdec _ hd).2 rfl rfl hs, fun ht => by cases ht⟩
   rename_i hd
-  have hcons := (hdec _ hd).mp rfl
+  have hcons := (hdec _ hd).1 rfl
   replace hbes := hbes hcons
   split at hcl
   · -- `beside o` is a part of `o`, so its classification is the answer.
     rename_i hin
+    rw [Bool.and_eq_true] at hin
+    obtain ⟨hno, hin⟩ := hin
+    obtain rfl : o₀? = none := by simpa using hno
+    obtain rfl := hsame rfl
+    subst h₁
     have hsub : ∀ i : Interpretation realDatatypeMap, models i o → models i (beside o) :=
         fun i ⟨as, hs⟩ => ⟨as, fun ax hax => by
       obtain ⟨ax', hax', hb⟩ := List.mem_filterMap.mp hax
@@ -339,6 +389,7 @@ theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
   rename_i up low hpar
   rw [Classifiers.par2_eq] at hpar
   obtain ⟨hup, hlow⟩ := Prod.mk.inj hpar
+  rw [h₁] at hlow
   have hU := hrun hup
   have hL := hrun hlow
   split at hcl
@@ -353,9 +404,10 @@ theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
     obtain ⟨-, hUu, hUs⟩ := hU.2 huc
     -- No class in question is below a class it is in question with.
     have hcon : ∀ g ∈ openPairs NC low up, ∀ b, b ∈ g.2 ∨ b = nothing →
-        ¬ EntailsWithRules realDatatypeMap realBuiltinSem N o rules
+        ¬ EntailsWithRules realDatatypeMap realBuiltinSem N o₁ rules₁
           [.subClassOf (.named g.1) (.named b)] := by
       intro g hg b hb he
+      replace he := hent _ _ he
       rw [Bool.or_eq_true] at hgaps
       rcases hgaps with hem | hr
       · rw [List.isEmpty_iff, askedGaps, List.map_eq_nil_iff] at hem
@@ -368,17 +420,17 @@ theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
           · exact hn b (.inl h) he
           · refine hn c (.inl hc) fun i hm => ?_
             obtain ⟨as, h1⟩ := he i hm
-            obtain ⟨as', h2⟩ := hup' b c ((hLs b c).mp hbc).2.2 i hm
+            obtain ⟨as', h2⟩ := hent _ _ (hup' b c ((hLs b c).mp hbc).2.2) i hm
             refine ⟨as, fun q hq => ?_⟩
             rw [List.mem_singleton.mp hq]
             exact fun y hy => h2 _ (List.mem_singleton_self _) y (h1 _ (List.mem_singleton_self _) y hy)
         · exact hn _ (.inr rfl) he
-    refine ⟨fun hf => absurd (hc.symm.trans hf) (by simp), fun _ => ⟨hcons, fun c => ?_, fun a b => ?_⟩⟩
+    refine ⟨fun hf => absurd (hc.symm.trans hf) (by simp), fun _ => ⟨hstr hcons, fun c => ?_, fun a b => ?_⟩⟩
     · rw [hLu c]
       refine ⟨fun ⟨hcN, he⟩ => ⟨hcN, hup' _ _ he⟩, fun ⟨hcN, he⟩ => ?_⟩
       refine Classical.byContradiction fun hn => ?_
       have hnl : c ∉ low.unsatisfiable := fun h => hn ((hLu c).mp h)
-      obtain ⟨g, hg, rfl⟩ := openPairs_unsat hcN hnl ((hUu c).mpr ⟨hcN, hbes _ _ he⟩)
+      obtain ⟨g, hg, rfl⟩ := openPairs_unsat hcN hnl ((hUu c).mpr ⟨hcN, hbes _ _ (hent _ _ he)⟩)
       exact hcon g hg nothing (.inr rfl) he
     · rw [hLs a b]
       refine ⟨fun ⟨haN, hbN, he⟩ => ⟨haN, hbN, hup' _ _ he⟩, fun ⟨haN, hbN, he⟩ => ?_⟩
@@ -392,9 +444,37 @@ theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
         rw [List.mem_singleton.mp hqm]
         exact fun x hx => absurd (hq _ (List.mem_singleton_self _) x hx)
           ((i.withAnonymous as).nothingExt x)
-      obtain ⟨g, hg, rfl, hb⟩ := openPairs_sub haN hsa ((hUs a b).mpr ⟨haN, hbN, hbes _ _ he⟩) hnl
+      obtain ⟨g, hg, rfl, hb⟩ := openPairs_sub haN hsa ((hUs a b).mpr ⟨haN, hbN, hbes _ _ (hent _ _ he)⟩) hnl
       exact hcon g hg b (.inl hb) he
   · cases hcl
+
+/-- **Every answer of `classifyBetween` is exact for the ontology with its rules** under the
+    official semantics. -/
+theorem classifyBetween_correct {decls : List FunctionalSyntax.EntityDecl}
+    {w : Nat} {pp : Bool} {strategy : Strategy} {cons : Unit → Option Bool}
+    {sat : List Axiom → Option Bool} {x? : Unit → Option IRI} {NC : List IRI} {h : ClassHierarchy}
+    (hdec : ∀ b, cons () = some b →
+      (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules))
+    (hsat : ∀ extra, sat extra = some true →
+      SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o) rules)
+    (hcl : classifyBetween o decls rules w pp strategy cons sat x? NC = some h) :
+    HierarchyCorrectR N o rules NC h :=
+  classifyBetween_correct_for rfl (fun _ => rfl) id (fun _ _ => id)
+    (fun b hb => ⟨(hdec b hb).mp, fun hf _ hs => by simp [(hdec b hb).mpr hs] at hf⟩) hsat hcl
+
+/-- **Every answer from the known form is exact for the document.** -/
+theorem classifyBetween_correct_of_knownForm {decls : List FunctionalSyntax.EntityDecl}
+    {w : Nat} {pp : Bool} {strategy : Strategy} {cons : Unit → Option Bool}
+    {sat : List Axiom → Option Bool} {x? : Unit → Option IRI} {NC : List IRI} {h : ClassHierarchy}
+    {o' : Ontology} {rules' : List SWRLRule} (hk : knownForm o rules = some (o', rules'))
+    (hdec : cons () = some true → SatisfiableWithRules realDatatypeMap realBuiltinSem N o' rules')
+    (hsat : ∀ extra, sat extra = some true →
+      SatisfiableWithRules realDatatypeMap realBuiltinSem N (extra ++ o') rules')
+    (hcl : classifyBetween o' decls rules' w pp strategy cons sat x? NC (some o) = some h) :
+    HierarchyCorrectR N o rules NC h :=
+  classifyBetween_correct_for rfl (fun h => by cases h) (knownForm_sat hk)
+    (fun _ _ => knownForm_entails hk) (fun b hb => ⟨fun ht => hdec (ht ▸ hb), fun _ h => by cases h⟩)
+    hsat hcl
 
 end Main
 

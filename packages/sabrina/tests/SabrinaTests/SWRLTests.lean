@@ -1463,6 +1463,31 @@ private def addRule : String :=
 #guard subData [addRule, hasSome "q" (bound "max" "1"), "DataPropertyRange(:p xsd:integer)",
   s!"DataPropertyRange(:q {bound "min" "0"})"] == some false
 
+/-! Classification between the classifications with and without individuals, where a datatype is not
+in OWL 2: one reading of it gives models, never an inconsistency or a subsumption -/
+
+/-- Whether the route finds the document consistent, `:A` below `:B`, and `:B` below `:A`. -/
+private def between (axs : List String) : Option (Bool × Bool × Bool) :=
+  match RDF.StreamingXML.resolveImportClosureAutoFast (openDoc axs) [] false with
+  | .ok c =>
+    let (a, b) := ("http://ex.org/A", "http://ex.org/B")
+    (SWRL.classifyBetweenRuntime c.ontology [] c.rules 2 true {} .dlSafe [a, b]).map fun h =>
+      (h.consistent, h.subsumptions.contains (a, b), h.subsumptions.contains (b, a))
+  | .error _ => none
+private def bigRule : String := "DLSafeRule(Body(ClassAtom(:A Variable(:x))) Head(ClassAtom(:Big Variable(:x))))"
+
+#guard between ["DataPropertyRange(:d xsd:date)", "ClassAssertion(:A :a)", "SubClassOf(:A :B)",
+  "SubClassOf(:B DataSomeValuesFrom(:d xsd:date))", bigRule] == some (true, true, false)
+#guard between ["DataPropertyRange(:d rdfs:Literal)", "ClassAssertion(:A :a)", "SubClassOf(:A :B)",
+  "SubClassOf(:B DataSomeValuesFrom(:d rdfs:Literal))", bigRule] == some (true, true, false)
+#guard between ["ClassAssertion(:A :a)", "SubClassOf(:A :B)", "SubClassOf(:B DataSomeValuesFrom(:d :Teen))",
+  "DatatypeDefinition(:Teen DataOneOf(\"13\"^^xsd:integer))", bigRule] == some (true, true, false)
+-- `:B` is below `:A` only if every literal is a date
+#guard between ["EquivalentClasses(:A DataSomeValuesFrom(:d xsd:date))", "ClassAssertion(:A :a)",
+  "EquivalentClasses(:B DataSomeValuesFrom(:d rdfs:Literal))", bigRule] == none
+-- Inconsistent only if every literal is a date
+#guard between ["ClassAssertion(DataSomeValuesFrom(:d DataComplementOf(xsd:date)) :a)", bigRule] == none
+
 -- Materialization writes what the search proves, with both completeness labels
 #guard match OFNQuery.runMaterializeDocument "o" (openDoc ["Declaration(Class(:Big))",
     "ClassAssertion(:Person :a)", bigFrom "19", nextAge]) [] false .ofn with

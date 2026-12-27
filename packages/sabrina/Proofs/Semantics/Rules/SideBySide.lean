@@ -374,7 +374,7 @@ theorem joined_left : PartOf kT kL i₁ (joined i₁ i₂) Sum.inl Sum.inl where
   rng t _ y := joined_left_range i₁ i₂ t y
   lit _ _ := rfl
 
-theorem joined_right (hT : ∀ t, kT t = true → d.builtin t)
+theorem joined_right (hT : ∀ t, kT t = true → d.builtin t ∨ t = literalDatatype)
     (hL : ∀ l, kL l = true → ∃ v, d.lexicalValue l = some v) :
     PartOf kT kL i₂ (joined i₁ i₂) Sum.inr (joinData i₁ i₂) where
   inj _ _ := Sum.inr.inj
@@ -394,11 +394,13 @@ theorem joined_right (hT : ∀ t, kT t = true → d.builtin t)
     have hval : ∀ v y, (joined i₁ i₂).embedValue v = joinData i₁ i₂ y ↔ i₂.embedValue v = y :=
       fun v y => ⟨fun h => joinData_inj ((joinData_value v).trans h),
         fun h => h ▸ (joinData_value v).symm⟩
-    have hbt : ∀ t, d.builtin t → ∀ y,
-        ((joined i₁ i₂).datatypes t (joinData i₁ i₂ y) ↔ i₂.datatypes t y) := fun t ht y =>
-      ((joined i₁ i₂).datatypeAgreement t ht _).trans
-        ((exists_congr fun v => and_congr_right fun _ => hval v y).trans
-          (i₂.datatypeAgreement t ht y).symm)
+    have hbt : ∀ t, d.builtin t ∨ t = literalDatatype → ∀ y,
+        ((joined i₁ i₂).datatypes t (joinData i₁ i₂ y) ↔ i₂.datatypes t y) := by
+      rintro t (ht | rfl) y
+      · exact ((joined i₁ i₂).datatypeAgreement t ht _).trans
+          ((exists_congr fun v => and_congr_right fun _ => hval v y).trans
+            (i₂.datatypeAgreement t ht y).symm)
+      · exact iff_of_true ((joined i₁ i₂).literalDatatypeExt _) (i₂.literalDatatypeExt _)
     induction t with
     | datatype r => exact fun h y => hbt r (hT r h) y
     | complement r ih => exact fun h y => not_congr (ih h y)
@@ -435,7 +437,7 @@ theorem joined_class_left {c : ClassExpr} (h : classApart kT kL c = true) (x : i
   (joined_left (kT := kT) (kL := kL) i₁ i₂).classHolds_iff true
     (fun _ _ => ⟨fun h => ⟨rfl, Sum.inl.inj h⟩, fun h => congrArg Sum.inl h.2⟩) c h x
 
-theorem joined_class_right (hT : ∀ t, kT t = true → d.builtin t)
+theorem joined_class_right (hT : ∀ t, kT t = true → d.builtin t ∨ t = literalDatatype)
     (hL : ∀ l, kL l = true → ∃ v, d.lexicalValue l = some v)
     {c : ClassExpr} (h : classApart kT kL c = true) (x : i₂.Object) :
     classHolds (joined i₁ i₂) (.inr x) c ↔ classHolds i₂ x (besideClass c) :=
@@ -478,7 +480,7 @@ theorem role_top_or {s : ObjectProperty} {b : Bool}
 
 /-- An axiom holds in the joined interpretation when it holds in the first and its
     individual-free part holds in the second. -/
-theorem joined_axiom (hT : ∀ t, kT t = true → d.builtin t)
+theorem joined_axiom (hT : ∀ t, kT t = true → d.builtin t ∨ t = literalDatatype)
     (hL : ∀ l, kL l = true → ∃ v, d.lexicalValue l = some v) {ax : Axiom}
     (ha : axiomApart kT kL ax = true) (h1 : axiomHolds i₁ ax)
     (h2 : ∀ b, besideAxiom ax = some b → axiomHolds i₂ b) : axiomHolds (joined i₁ i₂) ax := by
@@ -722,7 +724,7 @@ theorem joined_axiom (hT : ∀ t, kT t = true → d.builtin t)
     exact h1 (Sum.inl.inj e ▸ hz)
 
 /-- `joined` is a model of `o` when `i₁` is one and `i₂` is a model of `beside o`. -/
-theorem joined_satisfies (hT : ∀ t, kT t = true → d.builtin t)
+theorem joined_satisfies (hT : ∀ t, kT t = true → d.builtin t ∨ t = literalDatatype)
     (hL : ∀ l, kL l = true → ∃ v, d.lexicalValue l = some v) {o : Ontology}
     (ha : o.all (axiomApart kT kL) = true) (h1 : satisfies i₁ o) (h2 : satisfies i₂ (beside o)) :
     satisfies (joined i₁ i₂) o := fun ax hax =>
@@ -887,7 +889,7 @@ theorem withAnonymous_self (i : Interpretation d) :
 
 /-- **What the rules can add is bounded by the individual-free part**: a named subsumption that a
     consistent ontology with DL-safe rules entails is entailed by `beside o` alone. -/
-theorem beside_of_entailsWithRules (hT : ∀ t, kT t = true → realDatatypeMap.builtin t)
+theorem beside_of_entailsWithRules (hT : ∀ t, kT t = true → realDatatypeMap.builtin t ∨ t = literalDatatype)
     (hL : ∀ l, kL l = true → ∃ v, realDatatypeMap.lexicalValue l = some v)
     {N : List IRI} {o : Ontology} {rules : List SWRLRule} {a b : IRI}
     (ho : o.all (axiomApart kT kL) = true) (hr : rules.all (ruleApart kT kL) = true)
