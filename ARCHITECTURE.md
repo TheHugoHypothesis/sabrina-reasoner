@@ -167,6 +167,7 @@ The end-to-end theorems, one per service:
 |---|---|---|---|
 | Consistency | `consistencyFastRuntime` | `consistencyFastRuntime_correct` | `Strategy/Pipeline/FastRuntimeSound.lean` |
 | Classification | `classifyOntologyFastRuntime` | `classifyOntologyFastRuntime_correct`: `HierarchyCorrect realDatatypeMap` given `RealAgree` | `Strategy/Pipeline/FastRuntimeSound.lean` |
+| Classification & consistency totality (strict OWL 2 DL) | `classifyOntologyFastRuntime`, `consistencyFastRuntime` | `classifyOntologyFastRuntime_isSome_of_strict`, `classifyOntologyFastRuntime_exists_correct_of_strict`, `consistencyFastRuntime_isSome_of_strict`, `consistencyFastRuntime_exists_correct_of_strict`: always returns an exact answer under `realDatatypeMap` for every strategy, worker count and output signature (says nothing about time or memory) | `Strategy/Pipeline/FastRuntimeComplete.lean` |
 | Printed classification | `ClassHierarchy.answer` | `answer_correct`: class list, equivalence groups, direct parents and counts exact and duplicate-free (`AnswerCorrect`) | `Procedures/Classification/Taxonomy.lean` |
 | Exact fallback classification | `classifyTableauFallback` | `classifyTableauFallback_correct` | `Strategy/Pipeline/FallbackSound.lean` |
 | Coupled classification | `classifyCoupled` | `classifyCoupled_sound_complete` (for every `CoupledParams`), `classifyCoupled_workers_eq` | `Procedures/Classification/CoupledClassifier.lean` |

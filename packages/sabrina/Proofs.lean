@@ -38,6 +38,7 @@ import Proofs.Calculi.Tableau.SROIQD.Termination.ForestFold
 import Proofs.Calculi.Tableau.SROIQD.Termination.ForestUnraveling
 import Proofs.Calculi.Tableau.SROIQD.Termination.HierarchyRank
 import Proofs.Calculi.Tableau.SROIQD.Termination.LexMeasure
+import Proofs.Calculi.Tableau.SROIQD.Termination.ModuleAcyclic
 import Proofs.Calculi.Tableau.SROIQD.Termination.OWLHierarchy
 import Proofs.Calculi.Tableau.SROIQD.Termination.OWLUniversal
 import Proofs.Calculi.Tableau.SROIQD.Termination.ObjectHierarchyBoundary
@@ -101,6 +102,7 @@ import Proofs.Frontend.Preprocess.Interned
 import Proofs.Frontend.Preprocess.Locality
 import Proofs.Frontend.Preprocess.NominalAbsorption
 import Proofs.Frontend.Preprocess.Normalize
+import Proofs.Frontend.Preprocess.NormalizeModule
 import Proofs.Frontend.Preprocess.PropertyModule
 import Proofs.Frontend.Preprocess.RealUnfold
 import Proofs.Frontend.Preprocess.RoleAbsorption
@@ -152,6 +154,7 @@ import Proofs.Logics.RoleChains.TransitiveSearch
 import Proofs.Procedures.Classification.CoupledClassifier
 import Proofs.Procedures.Classification.CustomDatatypeSandwich
 import Proofs.Procedures.Classification.ExactClassifier
+import Proofs.Procedures.Classification.FastConsistencyComplete
 import Proofs.Procedures.Classification.FastConsistencySound
 import Proofs.Procedures.Classification.Hierarchy
 import Proofs.Procedures.Classification.HierarchyBuild
@@ -243,6 +246,7 @@ import Proofs.Strategy.Pipeline.EL
 import Proofs.Strategy.Pipeline.ELABox
 import Proofs.Strategy.Pipeline.ELCoreModular
 import Proofs.Strategy.Pipeline.FallbackSound
+import Proofs.Strategy.Pipeline.FastRuntimeComplete
 import Proofs.Strategy.Pipeline.FastRuntimeSound
 import Proofs.Strategy.Pipeline.RealSemantics
 import Proofs.Strategy.Pipeline.RealizeSound
