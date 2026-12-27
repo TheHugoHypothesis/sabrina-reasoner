@@ -121,6 +121,7 @@ private def sroiqdSample : Ontology := [
 
 -- 7. The same datatype definition twice counts once; two different ones are refused
 private def xsdInteger : IRI := "http://www.w3.org/2001/XMLSchema#integer"
+private def xsdString : IRI := "http://www.w3.org/2001/XMLSchema#string"
 
 private def withDefinitions (bodies : List DataRange) : Ontology :=
   bodies.map (.datatypeDefinition "ex:Score") ++ [
@@ -207,5 +208,21 @@ private def sameByFunctional : Ontology := [
 #guard finds sameByFunctional
 #guard !finds (.differentIndividuals [.named "ex:tom", .named "ex:lord"] :: sameByFunctional)
 #guard !finds (.differentIndividuals [.named "ex:a", .named "ex:c"] :: sameByName)
+
+-- 12. An at-most on data in a definition is settled once the class has its opposite: asked again and
+-- again, it kept the hypertableau busy forever
+private def zeroTags : Ontology := [
+  .dataPropertyRange "ex:lang" (.oneOf [⟨"C", xsdString⟩, ⟨"C++", xsdString⟩, ⟨"Java", xsdString⟩]),
+  .equivalentClasses [.named "ex:CFile",
+    .intersection (.named "ex:File") (.dataValue "ex:lang" ⟨"C", xsdString⟩)],
+  .subClassOf (.named "ex:File") (.dataExact 1 "ex:lang" (.datatype "http://www.w3.org/2000/01/rdf-schema#Literal")),
+  .equivalentClasses [.named "ex:Untagged", .intersection (.named "ex:Record")
+    (.dataExact 0 "ex:tag" (.datatype "http://www.w3.org/2000/01/rdf-schema#Literal"))]]
+
+#guard match classifyOntologyFastRuntime zeroTags with
+  | some h => h.consistent && h.unsatisfiable.isEmpty &&
+      h.subsumptions.contains ("ex:CFile", "ex:File") && h.subsumptions.contains ("ex:Untagged", "ex:Record") &&
+      !h.subsumptions.contains ("ex:File", "ex:CFile") && !h.subsumptions.contains ("ex:Record", "ex:Untagged")
+  | none => false
 
 end SabrinaTests.ClassifierAgreementTests
