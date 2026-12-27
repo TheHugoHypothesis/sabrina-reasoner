@@ -225,4 +225,21 @@ private def zeroTags : Ontology := [
       !h.subsumptions.contains ("ex:File", "ex:CFile") && !h.subsumptions.contains ("ex:Record", "ex:Untagged")
   | none => false
 
+-- 13. `owl:real` goes through the saturation and coupled classifiers like any other datatype
+private def measured : Ontology := [
+  .dataPropertyDomain "ex:value" (.named "ex:Datum"),
+  .dataPropertyRange "ex:value" (.datatype Datatypes.owlReal),
+  .subClassOf (.named "ex:Scalar") (.dataMin 1 "ex:value" (.datatype "http://www.w3.org/2000/01/rdf-schema#Literal")),
+  .subClassOf (.named "ex:Named") (.dataSome "ex:value" (.datatype xsdString)),
+  .equivalentClasses [.named "ex:Plan", .objectAll (.named "ex:partOf") (.named "ex:Act")],
+  .equivalentClasses [.named "ex:Act", .intersection (.named "ex:Process") (.intersection
+    (.objectSome (.named "ex:realizes") (.objectSome (.named "ex:concretizes") (.named "ex:Text")))
+    (.objectSome (.named "ex:output") (.named "ex:Plan")))]]
+
+#guard match classifyOntologyFastRuntime measured with
+  | some h => h.consistent && sameIRISet h.unsatisfiable ["ex:Named"] &&
+      h.subsumptions.contains ("ex:Scalar", "ex:Datum") && h.subsumptions.contains ("ex:Act", "ex:Process") &&
+      !h.subsumptions.contains ("ex:Datum", "ex:Scalar") && !h.subsumptions.contains ("ex:Plan", "ex:Act")
+  | none => false
+
 end SabrinaTests.ClassifierAgreementTests

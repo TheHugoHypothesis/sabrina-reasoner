@@ -2240,125 +2240,121 @@ theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {nu
       have htight : ∀ i : Interpretation datatypeMap, pRaw.Models i ↔ p0.Models i :=
         fun i => hp0 ▸ (tightenOwlRealRanges_models_iff pRaw).trans
           (guardTopInclusions_models_iff _)
-      cases hreal : problemUsesOwlReal p0 with
-      | true => simp [hreal] at hcls
+      have hmodels0 : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p0.Models i := by
+        rw [← absorbOntology_sat_iff o, ← hbinSat,
+            normalizeWithDefs_sat_iff hnorm, problem_sat_iff_models]
+        exact exists_congr htight
+      have hunsatEq0 : ∀ c ∈ namedClasses,
+          Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
+            ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, ¬ i.classes c x := by
+        intro c hc
+        obtain ⟨hcCore, hcPre⟩ := hclsCore c hc
+        rw [← absorbOntology_entails_unsat_iff hcPre, ← hbinUnsat c hc,
+            coupled_normalizeWithDefs_entails_unsat_iff hnorm hcCore]
+        exact forall_congr' fun i => imp_congr (htight i) Iff.rfl
+      have hsubEq0 : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
+          Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
+            ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x := by
+        intro a ha b hb
+        obtain ⟨haCore, haPre⟩ := hclsCore a ha
+        obtain ⟨hbCore, hbPre⟩ := hclsCore b hb
+        rw [← absorbOntology_entails_subClass_iff haPre hbPre, ← hbinSub a ha b hb,
+            coupled_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
+        exact forall_congr' fun i => imp_congr (htight i) Iff.rfl
+      cases hcust : problemHasCustomData p0 with
       | false =>
-        simp only [hreal, Bool.false_eq_true, ↓reduceIte] at hcls
-        have hmodels0 : Satisfiable datatypeMap o ↔ ∃ i : Interpretation datatypeMap, p0.Models i := by
-          rw [← absorbOntology_sat_iff o, ← hbinSat,
-              normalizeWithDefs_sat_iff hnorm, problem_sat_iff_models]
-          exact exists_congr htight
-        have hunsatEq0 : ∀ c ∈ namedClasses,
-            Entails datatypeMap o [.subClassOf (.named c) (.named nothing)] ↔
-              ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, ¬ i.classes c x := by
-          intro c hc
-          obtain ⟨hcCore, hcPre⟩ := hclsCore c hc
-          rw [← absorbOntology_entails_unsat_iff hcPre, ← hbinUnsat c hc,
-              coupled_normalizeWithDefs_entails_unsat_iff hnorm hcCore]
-          exact forall_congr' fun i => imp_congr (htight i) Iff.rfl
-        have hsubEq0 : ∀ a ∈ namedClasses, ∀ b ∈ namedClasses,
-            Entails datatypeMap o [.subClassOf (.named a) (.named b)] ↔
-              ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x := by
-          intro a ha b hb
-          obtain ⟨haCore, haPre⟩ := hclsCore a ha
-          obtain ⟨hbCore, hbPre⟩ := hclsCore b hb
-          rw [← absorbOntology_entails_subClass_iff haPre hbPre, ← hbinSub a ha b hb,
-              coupled_normalizeWithDefs_entails_subClass_iff hnorm haCore hbCore]
-          exact forall_congr' fun i => imp_congr (htight i) Iff.rfl
-        cases hcust : problemHasCustomData p0 with
-        | false =>
-          simp only [hcust, Bool.false_eq_true, ↓reduceIte] at hcls
-          obtain ⟨⟨hcl, hks, hcert⟩, hpure⟩ := classifyCoupledProblem_sound_complete hclsCore hcls
-          refine ⟨⟨fun a ha => (hunsatEq0 a (hcl a ha).1).mpr (hcl a ha).2,
-                   fun a b hb => ⟨(hks a b hb).2.1, (hsubEq0 a (hks a b hb).1 b (hks a b hb).2.1).mpr (hks a b hb).2.2⟩,
-                   fun hc => ?_⟩,
-                  fun h hh => ?_⟩
-          · obtain ⟨hnc, hne⟩ := hcert hc
-            refine ⟨fun a ha => ?_, fun hne' => hmodels0.mpr (hne hne')⟩
-            obtain ⟨haM, hnotU, hiff⟩ := hnc a ha
-            exact ⟨haM, fun hU => hnotU ((hunsatEq0 a haM).mp hU), fun b hbM =>
-              (hsubEq0 a haM b hbM).trans (hiff b hbM)⟩
-          · obtain ⟨hinc, hcon⟩ := hpure h hh
-            refine ⟨fun hf => mt hmodels0.mp (hinc hf), fun ht => ?_⟩
-            obtain ⟨hsat, huns, hsub⟩ := hcon ht
-            exact ⟨hmodels0.mpr hsat,
-              fun c => (huns c).trans ⟨fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mpr hu⟩,
-                                       fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mp hu⟩⟩,
-              fun a b => (hsub a b).trans ⟨fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mpr hs⟩,
-                                           fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mp hs⟩⟩⟩
-        | true =>
-          simp only [hcust, ↓reduceIte, Observability.timed_eq] at hcls
-          obtain ⟨g, hcls⟩ : ∃ g, combineCustomData
-              ((classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
-              ((classifyCoupledProblem (strengthenCustomData g p0) namedClasses numWorkers params).bind (·.pureHierarchy?)) =
-                some s := by
-            rcases par2CustomData_cases hcls with h | ⟨h, hmem, h'⟩
-            · exact ⟨_, h⟩
-            · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
-              rcases hmem with rfl | rfl <;> exact ⟨_, h'⟩
-          simp only [combineCustomData] at hcls
-          cases hW : (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
-          | none => rw [hW] at hcls; simp at hcls
-          | some hWeak =>
-            rw [hW] at hcls; dsimp only at hcls
-            obtain ⟨sW, hsW, hpW⟩ := Option.bind_eq_some_iff.mp hW
-            obtain ⟨hWinc, hWcon⟩ := (classifyCoupledProblem_sound_complete hclsCore hsW).2 hWeak hpW
-            cases hWc : hWeak.consistent with
-            | false =>
-              simp only [hWc, Bool.not_false, ↓reduceIte, Option.some.injEq] at hcls
-              subst hcls
-              refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩,
-                      fun h hh => ?_⟩
-              injection hh with hEq; subst hEq
-              refine ⟨fun _ hsat => ?_, fun hc => by rw [hWc] at hc; cases hc⟩
-              obtain ⟨i, hm⟩ := hmodels0.mp hsat
-              exact hWinc hWc ⟨i, weakenCustomData_models hm⟩
-            | true =>
-              simp only [hWc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
-              cases hS : (classifyCoupledProblem (strengthenCustomData g p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
-              | none => rw [hS] at hcls; simp at hcls
-              | some hStrong =>
-                rw [hS] at hcls; dsimp only at hcls
-                obtain ⟨sS, hsS, hpS⟩ := Option.bind_eq_some_iff.mp hS
-                cases hMatch : (hStrong.consistent &&
-                    (hWeak.unsatisfiable == hStrong.unsatisfiable) &&
-                    (hWeak.subsumptions == hStrong.subsumptions)) with
-                | false => rw [hMatch] at hcls; simp at hcls
-                | true =>
-                  rw [hMatch] at hcls; simp only [↓reduceIte, Option.some.injEq] at hcls
-                  subst hcls
-                  simp only [Bool.and_eq_true, beq_iff_eq] at hMatch
-                  obtain ⟨⟨hSc, hUnsEq⟩, hSubEq⟩ := hMatch
-                  obtain ⟨_, hWuns, hWsub⟩ := hWcon hWc
-                  obtain ⟨hSsat, hSuns, hSsub⟩ := ((classifyCoupledProblem_sound_complete hclsCore hsS).2 hStrong hpS).2 hSc
-                  refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩,
-                          fun h hh => ?_⟩
-                  injection hh with hEq; subst hEq
-                  refine ⟨fun hf => (by rw [hWc] at hf; cases hf), fun _ => ?_⟩
-                  refine ⟨?_, ?_, ?_⟩
-                  · obtain ⟨i', hm'⟩ := hSsat
-                    exact hmodels0.mpr ⟨strengthenInterp g p0 i', strengthenCustomData_models hcust hm'⟩
-                  · intro c
-                    constructor
-                    · intro hcMem
-                      obtain ⟨hcN, hWimp⟩ := (hWuns c).mp hcMem
-                      exact ⟨hcN, (hunsatEq0 c hcN).mpr fun i hm x => hWimp i (weakenCustomData_models hm) x⟩
-                    · rintro ⟨hcN, hent⟩
-                      have hp0 := (hunsatEq0 c hcN).mp hent
-                      rw [hUnsEq]
-                      exact (hSuns c).mpr ⟨hcN, fun i' hm' x =>
-                        hp0 (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩
-                  · intro a b
-                    constructor
-                    · intro habMem
-                      obtain ⟨haN, hbN, hWimp⟩ := (hWsub a b).mp habMem
-                      exact ⟨haN, hbN, (hsubEq0 a haN b hbN).mpr fun i hm x =>
-                        hWimp i (weakenCustomData_models hm) x⟩
-                    · rintro ⟨haN, hbN, hent⟩
-                      have hp0 := (hsubEq0 a haN b hbN).mp hent
-                      rw [hSubEq]
-                      exact (hSsub a b).mpr ⟨haN, hbN, fun i' hm' x =>
-                        hp0 (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩
+        simp only [hcust, Bool.false_eq_true, ↓reduceIte] at hcls
+        obtain ⟨⟨hcl, hks, hcert⟩, hpure⟩ := classifyCoupledProblem_sound_complete hclsCore hcls
+        refine ⟨⟨fun a ha => (hunsatEq0 a (hcl a ha).1).mpr (hcl a ha).2,
+                 fun a b hb => ⟨(hks a b hb).2.1, (hsubEq0 a (hks a b hb).1 b (hks a b hb).2.1).mpr (hks a b hb).2.2⟩,
+                 fun hc => ?_⟩,
+                fun h hh => ?_⟩
+        · obtain ⟨hnc, hne⟩ := hcert hc
+          refine ⟨fun a ha => ?_, fun hne' => hmodels0.mpr (hne hne')⟩
+          obtain ⟨haM, hnotU, hiff⟩ := hnc a ha
+          exact ⟨haM, fun hU => hnotU ((hunsatEq0 a haM).mp hU), fun b hbM =>
+            (hsubEq0 a haM b hbM).trans (hiff b hbM)⟩
+        · obtain ⟨hinc, hcon⟩ := hpure h hh
+          refine ⟨fun hf => mt hmodels0.mp (hinc hf), fun ht => ?_⟩
+          obtain ⟨hsat, huns, hsub⟩ := hcon ht
+          exact ⟨hmodels0.mpr hsat,
+            fun c => (huns c).trans ⟨fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mpr hu⟩,
+                                     fun ⟨hc, hu⟩ => ⟨hc, (hunsatEq0 c hc).mp hu⟩⟩,
+            fun a b => (hsub a b).trans ⟨fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mpr hs⟩,
+                                         fun ⟨ha, hb, hs⟩ => ⟨ha, hb, (hsubEq0 a ha b hb).mp hs⟩⟩⟩
+      | true =>
+        simp only [hcust, ↓reduceIte, Observability.timed_eq] at hcls
+        obtain ⟨g, hcls⟩ : ∃ g, combineCustomData
+            ((classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?))
+            ((classifyCoupledProblem (strengthenCustomData g p0) namedClasses numWorkers params).bind (·.pureHierarchy?)) =
+              some s := by
+          rcases par2CustomData_cases hcls with h | ⟨h, hmem, h'⟩
+          · exact ⟨_, h⟩
+          · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+            rcases hmem with rfl | rfl <;> exact ⟨_, h'⟩
+        simp only [combineCustomData] at hcls
+        cases hW : (classifyCoupledProblem (weakenCustomData p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
+        | none => rw [hW] at hcls; simp at hcls
+        | some hWeak =>
+          rw [hW] at hcls; dsimp only at hcls
+          obtain ⟨sW, hsW, hpW⟩ := Option.bind_eq_some_iff.mp hW
+          obtain ⟨hWinc, hWcon⟩ := (classifyCoupledProblem_sound_complete hclsCore hsW).2 hWeak hpW
+          cases hWc : hWeak.consistent with
+          | false =>
+            simp only [hWc, Bool.not_false, ↓reduceIte, Option.some.injEq] at hcls
+            subst hcls
+            refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩,
+                    fun h hh => ?_⟩
+            injection hh with hEq; subst hEq
+            refine ⟨fun _ hsat => ?_, fun hc => by rw [hWc] at hc; cases hc⟩
+            obtain ⟨i, hm⟩ := hmodels0.mp hsat
+            exact hWinc hWc ⟨i, weakenCustomData_models hm⟩
+          | true =>
+            simp only [hWc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
+            cases hS : (classifyCoupledProblem (strengthenCustomData g p0) namedClasses numWorkers params).bind (·.pureHierarchy?) with
+            | none => rw [hS] at hcls; simp at hcls
+            | some hStrong =>
+              rw [hS] at hcls; dsimp only at hcls
+              obtain ⟨sS, hsS, hpS⟩ := Option.bind_eq_some_iff.mp hS
+              cases hMatch : (hStrong.consistent &&
+                  (hWeak.unsatisfiable == hStrong.unsatisfiable) &&
+                  (hWeak.subsumptions == hStrong.subsumptions)) with
+              | false => rw [hMatch] at hcls; simp at hcls
+              | true =>
+                rw [hMatch] at hcls; simp only [↓reduceIte, Option.some.injEq] at hcls
+                subst hcls
+                simp only [Bool.and_eq_true, beq_iff_eq] at hMatch
+                obtain ⟨⟨hSc, hUnsEq⟩, hSubEq⟩ := hMatch
+                obtain ⟨_, hWuns, hWsub⟩ := hWcon hWc
+                obtain ⟨hSsat, hSuns, hSsub⟩ := ((classifyCoupledProblem_sound_complete hclsCore hsS).2 hStrong hpS).2 hSc
+                refine ⟨⟨fun a ha => by simp at ha, fun a b hb => by simp at hb, fun hc => by cases hc⟩,
+                        fun h hh => ?_⟩
+                injection hh with hEq; subst hEq
+                refine ⟨fun hf => (by rw [hWc] at hf; cases hf), fun _ => ?_⟩
+                refine ⟨?_, ?_, ?_⟩
+                · obtain ⟨i', hm'⟩ := hSsat
+                  exact hmodels0.mpr ⟨strengthenInterp g p0 i', strengthenCustomData_models hcust hm'⟩
+                · intro c
+                  constructor
+                  · intro hcMem
+                    obtain ⟨hcN, hWimp⟩ := (hWuns c).mp hcMem
+                    exact ⟨hcN, (hunsatEq0 c hcN).mpr fun i hm x => hWimp i (weakenCustomData_models hm) x⟩
+                  · rintro ⟨hcN, hent⟩
+                    have hp0 := (hunsatEq0 c hcN).mp hent
+                    rw [hUnsEq]
+                    exact (hSuns c).mpr ⟨hcN, fun i' hm' x =>
+                      hp0 (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩
+                · intro a b
+                  constructor
+                  · intro habMem
+                    obtain ⟨haN, hbN, hWimp⟩ := (hWsub a b).mp habMem
+                    exact ⟨haN, hbN, (hsubEq0 a haN b hbN).mpr fun i hm x =>
+                      hWimp i (weakenCustomData_models hm) x⟩
+                  · rintro ⟨haN, hbN, hent⟩
+                    have hp0 := (hsubEq0 a haN b hbN).mp hent
+                    rw [hSubEq]
+                    exact (hSsub a b).mpr ⟨haN, hbN, fun i' hm' x =>
+                      hp0 (strengthenInterp g p0 i') (strengthenCustomData_models hcust hm') x⟩
 
 theorem classifyCoupledOrSeed_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
     {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool} {s : SatSeedResult}

@@ -35,8 +35,8 @@ open Sabrina.OWL2.SatGraph.Verification
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
 open Sabrina.OWL2.SROIQD.Termination.ExtendedQuery
 
-/-- Whether a normalized `Problem` mentions `owl:real` (handled by the
-    `realDatatypeMap` path rather than `datatypeMap`). -/
+/-- Whether a normalized `Problem` mentions `owl:real`. The classifiers here need no special case for it:
+    without rules, `datatypeMap` and `realDatatypeMap` have the same entailments (`RealAgree.universal`). -/
 def problemUsesOwlReal (p : Problem) : Bool :=
   p.allDataAtoms.any fun
     | .datatype t | .restriction t _ => t == owlReal
@@ -82,39 +82,37 @@ def classifyPureSaturation (o : Ontology) (namedClasses : List IRI) : Option Cla
     match normalizeWithDefs absorbed with
     | none => none
     | some (_, p) =>
-      if problemUsesOwlReal p then none
+      let abox := aboxSeeds p
+      let core := CoreTBox.build p (.top :: namedClasses.map (fun a => .lit a true) ++ abox.concepts)
+      let auto? := if p.chains.isEmpty then none else buildCertifiedRoleAuto core core.index
+      let (_, res, aboxStatus, log) := runWithABoxLogged core namedClasses abox auto?
+      let chk := SatCheck.checkSatLog core auto? log
+      if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core chk abox then
+        some {
+          consistent := false
+          classes := namedClasses
+          unsatisfiable := namedClasses
+          pairs := []
+          equivalences := []
+          directParents := []
+        }
+      else if !SatCheck.checkSatStateMatches res.state chk then
+        none
+      else if !certifyCoreProblem core || !certifySatClosedStrict core res.state res.critical then
+        none
+      else if !hasActiveNode res then
+        none
       else
-        let abox := aboxSeeds p
-        let core := CoreTBox.build p (.top :: namedClasses.map (fun a => .lit a true) ++ abox.concepts)
-        let auto? := if p.chains.isEmpty then none else buildCertifiedRoleAuto core core.index
-        let (_, res, aboxStatus, log) := runWithABoxLogged core namedClasses abox auto?
-        let chk := SatCheck.checkSatLog core auto? log
-        if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core chk abox then
-          some {
-            consistent := false
-            classes := namedClasses
-            unsatisfiable := namedClasses
-            pairs := []
-            equivalences := []
-            directParents := []
-          }
-        else if !SatCheck.checkSatStateMatches res.state chk then
-          none
-        else if !certifyCoreProblem core || !certifySatClosedStrict core res.state res.critical then
-          none
-        else if !hasActiveNode res then
-          none
+        let allDecided := namedClasses.all (classDecided core res)
+        if !allDecided then none
         else
-          let allDecided := namedClasses.all (classDecided core res)
-          if !allDecided then none
-          else
-            let sig := buildSignatureSet namedClasses
-            let isUnsat := satClashed core res
-            let subsOf := fun a =>
-              match classStatusAt core res a with
-              | some (idx, _, _, _) => subsumers core res sig idx
-              | none => #[]
-            some (buildHierarchy namedClasses isUnsat subsOf)
+          let sig := buildSignatureSet namedClasses
+          let isUnsat := satClashed core res
+          let subsOf := fun a =>
+            match classStatusAt core res a with
+            | some (idx, _, _, _) => subsumers core res sig idx
+            | none => #[]
+          some (buildHierarchy namedClasses isUnsat subsOf)
 
 /-! ### Shared Pure + Hybrid Saturation Seeding for Runtime Classification -/
 
@@ -161,50 +159,48 @@ def analyzeSaturation (o : Ontology) (namedClasses : List IRI) : Option SatSeedR
     match normalizeWithDefs absorbed with
     | none => none
     | some (_, p) =>
-      if problemUsesOwlReal p then none
-      else
-        let abox := aboxSeeds p
-        let core := CoreTBox.build p (.top :: namedClasses.map (fun a => .lit a true) ++ abox.concepts)
-        let auto? := if p.chains.isEmpty then none else buildCertifiedRoleAuto core core.index
-        let (_, res, aboxStatus, log) := runWithABoxLogged core namedClasses abox auto?
-        let chk := SatCheck.checkSatLog core auto? log
-        if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core chk abox then
-          some {
-            pureHierarchy? := some {
-              consistent := false
-              classes := namedClasses
-              unsatisfiable := namedClasses
-              pairs := []
-              equivalences := []
-              directParents := []
-            }
-            certified := true
+      let abox := aboxSeeds p
+      let core := CoreTBox.build p (.top :: namedClasses.map (fun a => .lit a true) ++ abox.concepts)
+      let auto? := if p.chains.isEmpty then none else buildCertifiedRoleAuto core core.index
+      let (_, res, aboxStatus, log) := runWithABoxLogged core namedClasses abox auto?
+      let chk := SatCheck.checkSatLog core auto? log
+      if aboxStatus.inconsistent && SatCheck.checkABoxInconsistent core chk abox then
+        some {
+          pureHierarchy? := some {
+            consistent := false
+            classes := namedClasses
+            unsatisfiable := namedClasses
+            pairs := []
+            equivalences := []
+            directParents := []
           }
-        else if !SatCheck.checkSatStateMatches res.state chk then
-          none
+          certified := true
+        }
+      else if !SatCheck.checkSatStateMatches res.state chk then
+        none
+      else
+        let certOk := certifyCoreProblem core && certifySatClosedStrict core res.state res.critical
+        let sig := buildSignatureSet namedClasses
+        let scan := namedClasses.foldl (satScanStep core res sig certOk) (#[], {}, {}, 0)
+        if certOk && scan.2.2.2 == 0 && hasActiveNode res then
+          some {
+            pureHierarchy? := some (buildHierarchy namedClasses (satClashed core res)
+              (fun a => scan.2.2.1.getD a #[]))
+            certified := true
+            clashed := scan.1
+            nonCritical := scan.2.1
+            knownSups := scan.2.2.1
+            criticalCount := 0
+          }
         else
-          let certOk := certifyCoreProblem core && certifySatClosedStrict core res.state res.critical
-          let sig := buildSignatureSet namedClasses
-          let scan := namedClasses.foldl (satScanStep core res sig certOk) (#[], {}, {}, 0)
-          if certOk && scan.2.2.2 == 0 && hasActiveNode res then
-            some {
-              pureHierarchy? := some (buildHierarchy namedClasses (satClashed core res)
-                (fun a => scan.2.2.1.getD a #[]))
-              certified := true
-              clashed := scan.1
-              nonCritical := scan.2.1
-              knownSups := scan.2.2.1
-              criticalCount := 0
-            }
-          else
-            some {
-              pureHierarchy? := none
-              certified := certOk
-              clashed := scan.1
-              nonCritical := scan.2.1
-              knownSups := scan.2.2.1
-              criticalCount := scan.2.2.2
-            }
+          some {
+            pureHierarchy? := none
+            certified := certOk
+            clashed := scan.1
+            nonCritical := scan.2.1
+            knownSups := scan.2.2.1
+            criticalCount := scan.2.2.2
+          }
 
 /-- Fast kernel-verified base-ontology inconsistency check via global saturation.
     Returns `true` only when `runWithABox` proves that the base OWL 2 DL ontology `o`
@@ -214,14 +210,12 @@ def isOntologyInconsistentBySat (o : Ontology) : Bool :=
   match normalizeWithDefs absorbed with
   | none => false
   | some (_, p) =>
-    if problemUsesOwlReal p then false
-    else
-      let abox := aboxSeeds p
-      let core := CoreTBox.build p (.top :: abox.concepts)
-      let auto? := if p.chains.isEmpty then none else buildCertifiedRoleAuto core core.index
-      let (_, _, aboxStatus, log) := runWithABoxLogged core [] abox auto?
-      aboxStatus.inconsistent &&
-        SatCheck.checkABoxInconsistent core (SatCheck.checkSatLog core auto? log) abox
+    let abox := aboxSeeds p
+    let core := CoreTBox.build p (.top :: abox.concepts)
+    let auto? := if p.chains.isEmpty then none else buildCertifiedRoleAuto core core.index
+    let (_, _, aboxStatus, log) := runWithABoxLogged core [] abox auto?
+    aboxStatus.inconsistent &&
+      SatCheck.checkABoxInconsistent core (SatCheck.checkSatLog core auto? log) abox
 
 /-- What the scan has established about the classes seen so far (`S`). -/
 def SatScanInv {p : Problem} (core : CoreTBox p) (res : Result) (sig : Std.HashSet IRI)
