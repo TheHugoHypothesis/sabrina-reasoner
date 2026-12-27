@@ -258,6 +258,7 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.Classification.fastConsistencyCheck_exact",
     "Sabrina.OWL2.Classification.fastConsistencyCheck_isSome_of_decideReal",
     "Sabrina.OWL2.Classification.RealAgree.of_wider",
+    "Sabrina.OWL2.FunctionalSyntaxSpec.Denotes_unique",
     "Sabrina.OWL2.Classification.classifyExtendedQuery_fast_exact",
     "Sabrina.OWL2.Classifiers.fast_decides_mod",
     "Sabrina.OWL2.Classifiers.fast_decides_inst_mod",

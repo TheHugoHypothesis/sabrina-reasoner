@@ -95,6 +95,7 @@ import Proofs.Calculi.Tableau.SROIQD.Termination.WiderOrderCells
 import Proofs.Calculi.Tableau.SROIQD.Termination.XMLLiteralValidation
 import Proofs.Engines.Saturation.Graph
 import Proofs.Frontend.IO.FunctionalSyntax
+import Proofs.Frontend.IO.FunctionalSyntaxSpec
 import Proofs.Frontend.IO.RDF.Graph
 import Proofs.Frontend.IO.RDF.OWLMapping
 import Proofs.Frontend.Preprocess.BinaryAbsorption
