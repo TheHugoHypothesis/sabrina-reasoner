@@ -83,6 +83,7 @@ import Sabrina.Services.Rules.SWRLReduction.RuleClassifySound
 import Sabrina.Semantics.Rules.DataRelabel
 import Sabrina.Semantics.Rules.SWRL
 import Sabrina.Semantics.OWL2.ConclusionEntailment
+import Sabrina.Semantics.Rules.SideBySide
 import Sabrina.Semantics.Rules.SWRLBuiltins
 import Sabrina.Semantics.Rules.Profile
 import Sabrina.Semantics.Rules.SWRLTab

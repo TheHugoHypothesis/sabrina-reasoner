@@ -190,6 +190,7 @@ import Proofs.Semantics.Rules.ConclusionEntailment
 import Proofs.Semantics.Rules.DataRelabel
 import Proofs.Semantics.Rules.QueryEntailment
 import Proofs.Semantics.Rules.RealTransfer
+import Proofs.Semantics.Rules.SideBySide
 import Proofs.Semantics.Rules.RealTransferGround
 import Proofs.Semantics.Rules.SWRL
 import Proofs.Semantics.Rules.SWRLBuiltins
