@@ -253,4 +253,22 @@ private def described (causes : Nat) : Ontology :=
 #guard hypSat (described 1) (iri "P") == some true
 #guard hypSat (described 0) (iri "P") == some false
 
+-- Data properties in groups: only those that an axiom connects are solved together.
+private def xsdString : IRI := "http://www.w3.org/2001/XMLSchema#string"
+
+private def dataProblem : SROIQD.Problem :=
+  { root := .top, funcData := ["code"], subData := [("isbn", "code"), ("size", "extent")]
+    dataRanges := [("size", .datatype xsdString)] }
+
+private def groupHolds (concepts : List SROIQD.Concept) : Bool :=
+  let g := SatGraph.DataGroups.build dataProblem concepts.toArray
+  let used := (g.ofConcept.toList.filterMap id).eraseDups
+  used.all fun i => g.holds i ((concepts.zip g.ofConcept.toList).filterMap fun (c, j) => if j == some i then some c else none)
+
+private def value (dp : IRI) (s : String) : SROIQD.Concept := .dataValue dp ⟨s, xsdString⟩ true
+
+#guard groupHolds [value "code" "a", value "size" "b", value "other" "c", value "other" "d"]
+#guard !groupHolds [value "code" "a", value "isbn" "b", value "size" "b"]
+#guard !groupHolds [value "code" "a", .dataSome "size" (.complement (.datatype xsdString))]
+
 end SabrinaTests.CoupledTableauTests
