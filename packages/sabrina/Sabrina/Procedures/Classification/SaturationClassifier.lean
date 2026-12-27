@@ -1,5 +1,6 @@
 import Sabrina.Procedures.Classification.Hierarchy
 import Sabrina.Procedures.Classification.HierarchyBuild
+import Sabrina.Frontend.Preprocess.PropertyModule
 import Sabrina.Frontend.Preprocess.RoleAbsorption
 import Sabrina.Kernel.SaturationCompleteness
 import Sabrina.Engines.Saturation.Run
@@ -206,7 +207,7 @@ def analyzeSaturation (o : Ontology) (namedClasses : List IRI) : Option SatSeedR
     Returns `true` only when `runWithABox` proves that the base OWL 2 DL ontology `o`
     has no model (without needing to ground any SWRL rules or run full classification). -/
 def isOntologyInconsistentBySat (o : Ontology) : Bool :=
-  let absorbed := absorbOntology o
+  let absorbed := absorbOntology (ModuleExtraction.dropUnusedPropertyAxioms o)
   match normalizeWithDefs absorbed with
   | none => false
   | some (_, p) =>

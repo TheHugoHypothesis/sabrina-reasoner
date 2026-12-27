@@ -12,6 +12,7 @@ import Proofs.Kernel.SaturationCompleteness.CertifyCore
 import Proofs.Kernel.SaturationCompleteness.CertifyLabels
 import Proofs.Kernel.SaturationCompleteness.CertifySatClosed
 import Proofs.Engines.Saturation.Graph
+import Proofs.Frontend.Preprocess.PropertyModule
 
 /-! Proofs about `Sabrina.Procedures.Classification.SaturationClassifier`. -/
 
@@ -337,7 +338,8 @@ theorem isOntologyInconsistentBySat_unsat {o : Ontology}
     (h : isOntologyInconsistentBySat o = true) :
     ¬ Satisfiable datatypeMap o := by
   unfold isOntologyInconsistentBySat at h
-  cases hnorm : normalizeWithDefs (absorbOntology o) with
+  rw [← ModuleExtraction.dropUnusedPropertyAxioms_sat_iff o]
+  cases hnorm : normalizeWithDefs (absorbOntology (ModuleExtraction.dropUnusedPropertyAxioms o)) with
   | none => simp [hnorm] at h
   | some dp =>
     rcases dp with ⟨defs, p⟩
@@ -348,7 +350,7 @@ theorem isOntologyInconsistentBySat_unsat {o : Ontology}
     rcases runOut with ⟨namedArr, res, aboxStatus, log⟩
     dsimp only at h
     obtain ⟨_, hincChk⟩ := Bool.and_eq_true_iff.mp h
-    rw [← absorbOntology_sat_iff o, normalizeWithDefs_sat_iff hnorm, problem_sat_iff_models]
+    rw [← absorbOntology_sat_iff, normalizeWithDefs_sat_iff hnorm, problem_sat_iff_models]
     rintro ⟨i, hm⟩
     exact SatCheck.checkABoxInconsistent_sound hm
       (SatCheck.checkSatLog_sound core i hm (auto?_sound core) log) hincChk
