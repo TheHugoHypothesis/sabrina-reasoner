@@ -172,4 +172,15 @@ private def keepsApart (o : Ontology) : Bool :=
   .dataAssertion "ex:d" (.named "ex:p1") ⟨"15", xsdInteger⟩,
   .functionalDataProperty "ex:d"])
 
+-- 10. More values than an upper bound on the property, or on one above it, allows: no search for them
+private def manyValues : Ontology := [
+  .functionalDataProperty "ex:d", .subDataProperty "ex:e" "ex:d",
+  .subClassOf (.named "ex:A") (.dataMin 40 "ex:d" (.datatype xsdInteger)),
+  .subClassOf (.named "ex:B") (.dataExact 40 "ex:e" (.datatype xsdInteger)),
+  .subClassOf (.named "ex:C") (.dataMin 40 "ex:f" (.datatype xsdInteger))]
+
+#guard match classifyOntologyFastRuntime manyValues with
+  | some h => h.consistent && sameIRISet h.unsatisfiable ["ex:A", "ex:B"]
+  | none => false
+
 end SabrinaTests.ClassifierAgreementTests
