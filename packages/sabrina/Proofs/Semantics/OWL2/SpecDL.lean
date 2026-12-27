@@ -962,4 +962,436 @@ theorem neg_anon_w3c_printed_a1_four_named :
     ⟨.named (ex "hasChild"), ex "Meg", Or.inl rfl⟩
   simp at heq
 
+/-! ### 5. Boundary Witnesses (Literal vs Regular, and W3C vs Strict Checker) -/
+
+private abbrev eOrg (s : String) : IRI := "http://e.org/#" ++ s
+
+private theorem not_hasPrefix_of_get?_ne {p s : IRI} {i : Nat} {cp cs : Char}
+    (hp : p.toList[i]? = some cp) (hs : s.toList[i]? = some cs) (hne : cp ≠ cs) :
+    ¬ HasPrefix p s := by
+  rintro ⟨t, ht⟩
+  have hlen : i < p.toList.length :=
+    Nat.lt_of_not_ge fun h => by
+      have hnone : p.toList[i]? = none := List.getElem?_eq_none h
+      rw [hnone] at hp; cases hp
+  rw [← ht, List.getElem?_append_left hlen, hp] at hs
+  injection hs with heq
+  exact hne heq
+
+private theorem not_inReserved_eOrg (s : String) : ¬ InReservedVocabulary (eOrg s) := by
+  have hne : ('w' : Char) ≠ 'e' := by decide
+  have hs : (eOrg s).toList[7]? = some 'e' := by
+    simp [eOrg, String.toList_append]
+  rintro (h | h | h | h)
+  · exact not_hasPrefix_of_get?_ne (p := rdfPrefix) (i := 7) (by decide) hs hne h
+  · exact not_hasPrefix_of_get?_ne (p := rdfsPrefix) (i := 7) (by decide) hs hne h
+  · exact not_hasPrefix_of_get?_ne (p := xsdPrefix) (i := 7) (by decide) hs hne h
+  · exact not_hasPrefix_of_get?_ne (p := owlPrefix) (i := 7) (by decide) hs hne h
+
+private theorem eOrg_ne_empty (s : String) : eOrg s ≠ "" := by
+  intro h
+  have := congrArg String.length h
+  simp [eOrg] at this
+
+private theorem validObjPropIRI_eOrg (s : String) : ValidObjectPropertyIRI (eOrg s) :=
+  ⟨eOrg_ne_empty s, Or.inr (Or.inr (not_inReserved_eOrg s))⟩
+
+private theorem validClassIRI_eOrg (s : String) : ValidClassIRI (eOrg s) :=
+  ⟨eOrg_ne_empty s, Or.inr (Or.inr (not_inReserved_eOrg s))⟩
+
+private theorem validNamedIndiv_eOrg (s : String) : ValidIndividual (.named (eOrg s)) :=
+  ⟨eOrg_ne_empty s, not_inReserved_eOrg s⟩
+
+/-- Example 06 (`06_mixed_cycle.ofn`): a role hierarchy alternating property chains and plain
+inclusions. It satisfies the literal W3C §11.2 condition (`OWL2DL`), yet is not regular
+(`¬ OWL2DLRegular`). -/
+def ex06MixedCycle : Ontology :=
+  [ .subObjectPropertyChain [.named (eOrg "p"), .named (eOrg "r"), .named (eOrg "q")]
+      (.named (eOrg "s")),
+    .subObjectProperty (.named (eOrg "s")) (.named (eOrg "t")),
+    .subObjectPropertyChain [.named (eOrg "p"), .named (eOrg "t"), .named (eOrg "q")]
+      (.named (eOrg "u")),
+    .subObjectProperty (.named (eOrg "u")) (.named (eOrg "r")) ]
+
+private theorem ex06_roleStep_cases {a b : ObjectProperty}
+    (hs : RoleStep ex06MixedCycle a b) :
+    (a = .named (eOrg "s") ∧ b = .named (eOrg "t")) ∨
+    (a = .inverse (eOrg "s") ∧ b = .inverse (eOrg "t")) ∨
+    (a = .named (eOrg "u") ∧ b = .named (eOrg "r")) ∨
+    (a = .inverse (eOrg "u") ∧ b = .inverse (eOrg "r")) := by
+  induction hs with
+  | sub hm =>
+    simp only [ex06MixedCycle, List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with h | ⟨rfl, rfl⟩ | h | ⟨rfl, rfl⟩ <;> try cases h
+    · exact Or.inl ⟨rfl, rfl⟩
+    · exact Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))
+  | equiv hm _ _ => simp [ex06MixedCycle] at hm
+  | invLR hm => simp [ex06MixedCycle] at hm
+  | invRL hm => simp [ex06MixedCycle] at hm
+  | symm hm => simp [ex06MixedCycle] at hm
+  | conv _ ih =>
+    rcases ih with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact Or.inr (Or.inl ⟨rfl, rfl⟩)
+    · exact Or.inl ⟨rfl, rfl⟩
+    · exact Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))
+    · exact Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))
+
+private theorem ex06_rolePath_cases {a b : ObjectProperty}
+    (hp : RolePath ex06MixedCycle a b) :
+    a = b ∨ RoleStep ex06MixedCycle a b := by
+  induction hp with
+  | refl _ => exact Or.inl rfl
+  | step hs => exact Or.inr hs
+  | trans _ _ ih1 ih2 =>
+    rcases ih1 with rfl | h1
+    · exact ih2
+    · rcases ih2 with rfl | h2
+      · exact Or.inr h1
+      · exfalso
+        rcases ex06_roleStep_cases h1 with ⟨_, hb⟩ | ⟨_, hb⟩ | ⟨_, hb⟩ | ⟨_, hb⟩ <;>
+        rcases ex06_roleStep_cases h2 with ⟨hb', _⟩ | ⟨hb', _⟩ | ⟨hb', _⟩ | ⟨hb', _⟩ <;>
+        (rw [hb] at hb'; simp [eOrg] at hb')
+
+/-- `ex06MixedCycle` satisfies the literal W3C OWL 2 DL specification (`OWL2DL datatypeMap`). -/
+theorem ex06MixedCycle_OWL2DL : OWL2DL datatypeMap ex06MixedCycle := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro ax hax
+    simp only [ex06MixedCycle, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl | rfl | rfl
+    · refine ⟨by decide, ?_, validObjPropIRI_eOrg "s"⟩
+      intro r hr
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+      rcases hr with rfl | rfl | rfl <;> exact validObjPropIRI_eOrg _
+    · exact ⟨validObjPropIRI_eOrg "s", validObjPropIRI_eOrg "t"⟩
+    · refine ⟨by decide, ?_, validObjPropIRI_eOrg "u"⟩
+      intro r hr
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+      rcases hr with rfl | rfl | rfl <;> exact validObjPropIRI_eOrg _
+    · exact ⟨validObjPropIRI_eOrg "u", validObjPropIRI_eOrg "r"⟩
+  · intro ax hax
+    simp only [ex06MixedCycle, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl | rfl | rfl <;> trivial
+  · refine ⟨?_, fun _ _ => False, fun _ h => h, fun _ _ _ h _ => h, ?_⟩
+    · intro dt ⟨ax, hax, hocc⟩
+      simp only [ex06MixedCycle, List.mem_cons, List.not_mem_nil, or_false] at hax
+      rcases hax with rfl | rfl | rfl | rfl <;> exact nomatch hocc
+    · intro dt dr hmem; simp [ex06MixedCycle] at hmem
+  · intro ax hax
+    simp only [ex06MixedCycle, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl | rfl | rfl <;> trivial
+  · let lt : ObjectProperty → ObjectProperty → Prop := fun a b =>
+      ((objPropIRI a = eOrg "p" ∨ objPropIRI a = eOrg "r" ∨ objPropIRI a = eOrg "q") ∧
+        b = .named (eOrg "s")) ∨
+      ((objPropIRI a = eOrg "p" ∨ objPropIRI a = eOrg "t" ∨ objPropIRI a = eOrg "q") ∧
+        b = .named (eOrg "u"))
+    refine ⟨lt, ?_, ?_, ?_, ?_, ?_⟩
+    · intro a hlt
+      rcases hlt with ⟨hl, rfl⟩ | ⟨hl, rfl⟩ <;> simp [objPropIRI, eOrg] at hl
+    · intro a b c hab hbc
+      rcases hab with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
+      rcases hbc with ⟨hl, _⟩ | ⟨hl, _⟩ <;> simp [objPropIRI, eOrg] at hl
+    · intro a b
+      cases a <;> simp [lt, ObjectProperty.converse, objPropIRI]
+    · intro a b hlt hp
+      rcases ex06_rolePath_cases hp with hba | hs
+      · subst hba
+        rcases hlt with ⟨hl, rfl⟩ | ⟨hl, rfl⟩ <;> simp [objPropIRI, eOrg] at hl
+      · rcases hlt with ⟨hl, rfl⟩ | ⟨hl, rfl⟩ <;>
+        rcases ex06_roleStep_cases hs with ⟨h1, rfl⟩ | ⟨h1, rfl⟩ | ⟨h1, rfl⟩ | ⟨h1, rfl⟩ <;>
+        simp [objPropIRI, eOrg] at hl h1
+    · intro rs b hmem _
+      simp only [ex06MixedCycle, List.mem_cons, List.not_mem_nil, or_false] at hmem
+      rcases hmem with ⟨rfl, rfl⟩ | h | ⟨rfl, rfl⟩ | h <;> try cases h
+      · refine Or.inr (Or.inr (Or.inl fun r hr => ?_))
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+        rcases hr with rfl | rfl | rfl
+        · exact Or.inl ⟨Or.inl rfl, rfl⟩
+        · exact Or.inl ⟨Or.inr (Or.inl rfl), rfl⟩
+        · exact Or.inl ⟨Or.inr (Or.inr rfl), rfl⟩
+      · refine Or.inr (Or.inr (Or.inl fun r hr => ?_))
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+        rcases hr with rfl | rfl | rfl
+        · exact Or.inr ⟨Or.inl rfl, rfl⟩
+        · exact Or.inr ⟨Or.inr (Or.inl rfl), rfl⟩
+        · exact Or.inr ⟨Or.inr (Or.inr rfl), rfl⟩
+  · refine ⟨?_, ?_, ?_, ?_⟩
+    · intro ax hax
+      simp only [ex06MixedCycle, List.mem_cons, List.not_mem_nil, or_false] at hax
+      rcases hax with rfl | rfl | rfl | rfl <;> trivial
+    · intro x prev hw
+      cases hw with
+      | single he => obtain ⟨r, h | h⟩ := he <;> simp [ex06MixedCycle] at h
+      | step _ he _ => obtain ⟨r, h | h⟩ := he <;> simp [ex06MixedCycle] at h
+    · intro x y ax1 _ h1 _ hax1
+      obtain ⟨r, h | h⟩ := hax1 <;> (subst h; simp [ex06MixedCycle] at h1)
+    · intro x ⟨ax, hax, hocc⟩
+      simp only [ex06MixedCycle, List.mem_cons, List.not_mem_nil, or_false] at hax
+      rcases hax with rfl | rfl | rfl | rfl <;> exact nomatch hocc
+
+/-- `ex06MixedCycle` does NOT satisfy `OWL2DLRegular datatypeMap`. -/
+theorem ex06MixedCycle_not_OWL2DLRegular : ¬ OWL2DLRegular datatypeMap ex06MixedCycle := by
+  intro h
+  obtain ⟨lt, hirr, htr, _, _, _, hR, hch⟩ := h.2.2.2.2.1
+  have h1 : lt (.named (eOrg "r")) (.named (eOrg "s")) := by
+    have hc := hch [.named (eOrg "p"), .named (eOrg "r"), .named (eOrg "q")] (.named (eOrg "s"))
+      (List.mem_cons_self ..) (by decide)
+    rcases hc with htop | hsq | hall | hleft | hright
+    · simp [topObjectProperty, eOrg] at htop
+    · simp at hsq
+    · exact hall _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+    · obtain ⟨_, hcons, _⟩ := hleft
+      injection hcons with heq; simp [eOrg] at heq
+    · obtain ⟨init, happ, _⟩ := hright
+      have hlast := congrArg List.getLast? happ
+      simp [eOrg] at hlast
+  have h3 : lt (.named (eOrg "t")) (.named (eOrg "u")) := by
+    have hc := hch [.named (eOrg "p"), .named (eOrg "t"), .named (eOrg "q")] (.named (eOrg "u"))
+      (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))) (by decide)
+    rcases hc with htop | hsq | hall | hleft | hright
+    · simp [topObjectProperty, eOrg] at htop
+    · simp at hsq
+    · exact hall _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+    · obtain ⟨_, hcons, _⟩ := hleft
+      injection hcons with heq; simp [eOrg] at heq
+    · obtain ⟨init, happ, _⟩ := hright
+      have hlast := congrArg List.getLast? happ
+      simp [eOrg] at hlast
+  have hs_t : RolePath ex06MixedCycle (.named (eOrg "s")) (.named (eOrg "t")) :=
+    .step (.sub (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
+  have hu_r : RolePath ex06MixedCycle (.named (eOrg "u")) (.named (eOrg "r")) :=
+    .step (.sub (List.mem_cons_of_mem _ (List.mem_cons_of_mem _
+      (List.mem_cons_of_mem _ (List.mem_cons_self ..)))))
+  have hr_t : lt (.named (eOrg "r")) (.named (eOrg "t")) := hR _ _ _ h1 hs_t
+  have hr_u : lt (.named (eOrg "r")) (.named (eOrg "u")) := htr _ _ _ hr_t h3
+  have hr_r : lt (.named (eOrg "r")) (.named (eOrg "r")) := hR _ _ _ hr_u hu_r
+  exact hirr _ hr_r
+
+/-- Example 01 (`01_anon_two_named_on_nonroot.ofn`): an anonymous tree `_:x - _:y` where
+`_:y` links to two named individuals `:a` and `:b`, while `_:x` has zero named links.
+Valid under W3C §11.2 (`OWL2DLRegular`), though `checkStrictOWL2DL` refuses it. -/
+def ex01AnonTwoNamedOnNonroot : Ontology :=
+  [ .objectAssertion (.named (eOrg "p")) (.anonymous "doc" "x") (.anonymous "doc" "y"),
+    .objectAssertion (.named (eOrg "p")) (.anonymous "doc" "y") (.named (eOrg "a")),
+    .objectAssertion (.named (eOrg "p")) (.anonymous "doc" "y") (.named (eOrg "b")) ]
+
+private theorem ex01_anonEdge_cases {u v : AnonId}
+    (he : AnonEdge ex01AnonTwoNamedOnNonroot u v) :
+    (u = ("doc", "x") ∧ v = ("doc", "y")) ∨ (u = ("doc", "y") ∧ v = ("doc", "x")) := by
+  obtain ⟨r, hm | hm⟩ := he <;>
+  (simp only [ex01AnonTwoNamedOnNonroot, List.mem_cons, List.not_mem_nil, or_false] at hm;
+   rcases hm with h | h | h)
+  · injection h with _ h1 h2; injection h1 with hx1 hx2; injection h2 with hy1 hy2
+    exact Or.inl ⟨by cases u; simp_all, by cases v; simp_all⟩
+  · simp at h
+  · simp at h
+  · injection h with _ h1 h2; injection h1 with hx1 hx2; injection h2 with hy1 hy2
+    exact Or.inr ⟨by cases u; simp_all, by cases v; simp_all⟩
+  · simp at h
+  · simp at h
+
+private theorem ex01_anonWalk_ne {s prev cur : AnonId}
+    (hw : AnonWalk ex01AnonTwoNamedOnNonroot s prev cur) :
+    (prev = ("doc", "x") ∧ cur = ("doc", "y") ∧ s = ("doc", "x")) ∨
+    (prev = ("doc", "y") ∧ cur = ("doc", "x") ∧ s = ("doc", "y")) := by
+  induction hw with
+  | single he =>
+    rcases ex01_anonEdge_cases he with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact Or.inl ⟨rfl, rfl, rfl⟩
+    · exact Or.inr ⟨rfl, rfl, rfl⟩
+  | step _ he hne ih =>
+    rcases ih with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ <;>
+    rcases ex01_anonEdge_cases he with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    · simp at h1
+    · exact (hne h2).elim
+    · exact (hne h2).elim
+    · simp at h1
+
+/-- `ex01AnonTwoNamedOnNonroot` satisfies `OWL2DLRegular datatypeMap`. -/
+theorem ex01AnonTwoNamedOnNonroot_OWL2DLRegular :
+    OWL2DLRegular datatypeMap ex01AnonTwoNamedOnNonroot := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro ax hax
+    simp only [ex01AnonTwoNamedOnNonroot, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl | rfl
+    · exact ⟨validObjPropIRI_eOrg "p", ⟨by decide, by decide⟩, ⟨by decide, by decide⟩⟩
+    · exact ⟨validObjPropIRI_eOrg "p", ⟨by decide, by decide⟩, validNamedIndiv_eOrg "a"⟩
+    · exact ⟨validObjPropIRI_eOrg "p", ⟨by decide, by decide⟩, validNamedIndiv_eOrg "b"⟩
+  · intro ax hax
+    simp only [ex01AnonTwoNamedOnNonroot, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl | rfl <;> trivial
+  · refine ⟨?_, fun _ _ => False, fun _ h => h, fun _ _ _ h _ => h, ?_⟩
+    · intro dt ⟨ax, hax, hocc⟩
+      simp only [ex01AnonTwoNamedOnNonroot, List.mem_cons, List.not_mem_nil, or_false] at hax
+      rcases hax with rfl | rfl | rfl <;> exact nomatch hocc
+    · intro dt dr hmem; simp [ex01AnonTwoNamedOnNonroot] at hmem
+  · intro ax hax
+    simp only [ex01AnonTwoNamedOnNonroot, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl | rfl <;> trivial
+  · refine ⟨fun _ _ => False, fun _ h => h, fun _ _ _ h _ => h, fun _ _ => Iff.rfl,
+      fun _ _ h => h.elim, fun _ _ _ _ h => h, fun _ _ _ h _ => h, ?_⟩
+    intro rs s hm; simp [ex01AnonTwoNamedOnNonroot] at hm
+  · refine ⟨?_, ?_, ?_, ?_⟩
+    · intro ax hax
+      simp only [ex01AnonTwoNamedOnNonroot, List.mem_cons, List.not_mem_nil, or_false] at hax
+      rcases hax with rfl | rfl | rfl <;> trivial
+    · intro x prev hw
+      rcases ex01_anonWalk_ne hw with ⟨_, hx1, hx2⟩ | ⟨_, hx1, hx2⟩ <;>
+      (rw [hx1] at hx2; simp at hx2)
+    · intro x y ax1 ax2 h1 h2 hax1 hax2
+      simp only [ex01AnonTwoNamedOnNonroot, List.mem_cons, List.not_mem_nil, or_false] at h1 h2
+      rcases h1 with rfl | rfl | rfl
+      · rcases h2 with rfl | rfl | rfl
+        · rfl
+        · obtain ⟨r, h | h⟩ := hax2 <;> simp at h
+        · obtain ⟨r, h | h⟩ := hax2 <;> simp at h
+      · obtain ⟨r, h | h⟩ := hax1 <;> simp at h
+      · obtain ⟨r, h | h⟩ := hax1 <;> simp at h
+    · intro z ⟨ax, hax, hocc⟩
+      refine ⟨("doc", "x"), ?_, ?_⟩
+      · simp only [ex01AnonTwoNamedOnNonroot, List.mem_cons, List.not_mem_nil, or_false] at hax
+        rcases hax with rfl | rfl | rfl
+        · rcases hocc with h | h
+          · injection h with h1 h2
+            have hz : z = ("doc", "x") := by cases z; simp_all
+            rw [hz]; exact .refl _
+          · injection h with h1 h2
+            have hz : z = ("doc", "y") := by cases z; simp_all
+            rw [hz]
+            exact .step (.refl _) ⟨.named (eOrg "p"), Or.inr (List.mem_cons_self ..)⟩
+        · rcases hocc with h | h
+          · injection h with h1 h2
+            have hz : z = ("doc", "y") := by cases z; simp_all
+            rw [hz]
+            exact .step (.refl _) ⟨.named (eOrg "p"), Or.inr (List.mem_cons_self ..)⟩
+          · cases h
+        · rcases hocc with h | h
+          · injection h with h1 h2
+            have hz : z = ("doc", "y") := by cases z; simp_all
+            rw [hz]
+            exact .step (.refl _) ⟨.named (eOrg "p"), Or.inr (List.mem_cons_self ..)⟩
+          · cases h
+      · intro ax1 _ h1 _ hlink
+        simp only [ex01AnonTwoNamedOnNonroot, List.mem_cons, List.not_mem_nil, or_false] at h1
+        rcases h1 with rfl | rfl | rfl <;>
+        (obtain ⟨r, a, h | h⟩ := hlink <;> simp at h)
+
+/-- Example 02 (`02_haskey_inverse.ofn`): `HasKey(:A (ObjectInverseOf(:p)) ())`.
+Valid under W3C §9.5 (`OWL2DLRegular`), though `checkStrictOWL2DL` refuses it. -/
+def ex02HasKeyInverse : Ontology :=
+  [ .hasKey (.named (eOrg "A")) [.inverse (eOrg "p")] [] ]
+
+/-- `ex02HasKeyInverse` satisfies `OWL2DLRegular datatypeMap`. -/
+theorem ex02HasKeyInverse_OWL2DLRegular :
+    OWL2DLRegular datatypeMap ex02HasKeyInverse := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro ax hax
+    simp only [ex02HasKeyInverse, List.mem_singleton] at hax; subst hax
+    refine ⟨validClassIRI_eOrg "A", Or.inl (by decide), ?_, fun _ h => nomatch h⟩
+    intro r hr
+    simp only [List.mem_singleton] at hr; subst hr
+    exact validObjPropIRI_eOrg "p"
+  · intro ax hax
+    simp only [ex02HasKeyInverse, List.mem_singleton] at hax; subst hax
+    exact ⟨trivial, fun _ h => nomatch h⟩
+  · refine ⟨?_, fun _ _ => False, fun _ h => h, fun _ _ _ h _ => h, ?_⟩
+    · intro dt ⟨ax, hax, hocc⟩
+      simp only [ex02HasKeyInverse, List.mem_singleton] at hax; subst hax
+      exact nomatch hocc
+    · intro dt dr hmem; simp [ex02HasKeyInverse] at hmem
+  · intro ax hax
+    simp only [ex02HasKeyInverse, List.mem_singleton] at hax; subst hax
+    trivial
+  · refine ⟨fun _ _ => False, fun _ h => h, fun _ _ _ h _ => h, fun _ _ => Iff.rfl,
+      fun _ _ h => h.elim, fun _ _ _ _ h => h, fun _ _ _ h _ => h, ?_⟩
+    intro rs s hm; simp [ex02HasKeyInverse] at hm
+  · refine ⟨?_, ?_, ?_, ?_⟩
+    · intro ax hax
+      simp only [ex02HasKeyInverse, List.mem_singleton] at hax; subst hax
+      trivial
+    · intro x prev hw
+      cases hw with
+      | single he => obtain ⟨r, h | h⟩ := he <;> simp [ex02HasKeyInverse] at h
+      | step _ he _ => obtain ⟨r, h | h⟩ := he <;> simp [ex02HasKeyInverse] at h
+    · intro x y ax1 _ h1 _ hax1
+      obtain ⟨r, h | h⟩ := hax1 <;> (subst h; simp [ex02HasKeyInverse] at h1)
+    · intro x ⟨ax, hax, hocc⟩
+      simp only [ex02HasKeyInverse, List.mem_singleton] at hax; subst hax
+      exact nomatch hocc
+
+/-- Example 04 (`04_duplicate_anon_edge.ofn`): the same anonymous-to-anonymous
+`ObjectPropertyAssertion` written twice in the axiom list. Valid under W3C OWL 2 DL
+(which treats an ontology as a set of axioms), though `checkStrictOWL2DL` refuses it. -/
+def ex04DuplicateAnonEdge : Ontology :=
+  [ .objectAssertion (.named (eOrg "p")) (.anonymous "doc" "x") (.anonymous "doc" "y"),
+    .objectAssertion (.named (eOrg "p")) (.anonymous "doc" "x") (.anonymous "doc" "y") ]
+
+private theorem ex04_anonEdge_cases {u v : AnonId}
+    (he : AnonEdge ex04DuplicateAnonEdge u v) :
+    (u = ("doc", "x") ∧ v = ("doc", "y")) ∨ (u = ("doc", "y") ∧ v = ("doc", "x")) := by
+  obtain ⟨r, hm | hm⟩ := he <;>
+  (simp only [ex04DuplicateAnonEdge, List.mem_cons, List.not_mem_nil, or_false] at hm;
+   rcases hm with h | h)
+  · injection h with _ h1 h2; injection h1 with hx1 hx2; injection h2 with hy1 hy2
+    exact Or.inl ⟨by cases u; simp_all, by cases v; simp_all⟩
+  · injection h with _ h1 h2; injection h1 with hx1 hx2; injection h2 with hy1 hy2
+    exact Or.inl ⟨by cases u; simp_all, by cases v; simp_all⟩
+  · injection h with _ h1 h2; injection h1 with hx1 hx2; injection h2 with hy1 hy2
+    exact Or.inr ⟨by cases u; simp_all, by cases v; simp_all⟩
+  · injection h with _ h1 h2; injection h1 with hx1 hx2; injection h2 with hy1 hy2
+    exact Or.inr ⟨by cases u; simp_all, by cases v; simp_all⟩
+
+private theorem ex04_anonWalk_ne {s prev cur : AnonId}
+    (hw : AnonWalk ex04DuplicateAnonEdge s prev cur) :
+    (prev = ("doc", "x") ∧ cur = ("doc", "y") ∧ s = ("doc", "x")) ∨
+    (prev = ("doc", "y") ∧ cur = ("doc", "x") ∧ s = ("doc", "y")) := by
+  induction hw with
+  | single he =>
+    rcases ex04_anonEdge_cases he with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact Or.inl ⟨rfl, rfl, rfl⟩
+    · exact Or.inr ⟨rfl, rfl, rfl⟩
+  | step _ he hne ih =>
+    rcases ih with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ <;>
+    rcases ex04_anonEdge_cases he with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    · simp at h1
+    · exact (hne h2).elim
+    · exact (hne h2).elim
+    · simp at h1
+
+/-- `ex04DuplicateAnonEdge` satisfies `OWL2DLRegular datatypeMap`. -/
+theorem ex04DuplicateAnonEdge_OWL2DLRegular :
+    OWL2DLRegular datatypeMap ex04DuplicateAnonEdge := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro ax hax
+    simp only [ex04DuplicateAnonEdge, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl <;>
+      exact ⟨validObjPropIRI_eOrg "p", ⟨by decide, by decide⟩, ⟨by decide, by decide⟩⟩
+  · intro ax hax
+    simp only [ex04DuplicateAnonEdge, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl <;> trivial
+  · refine ⟨?_, fun _ _ => False, fun _ h => h, fun _ _ _ h _ => h, ?_⟩
+    · intro dt ⟨ax, hax, hocc⟩
+      simp only [ex04DuplicateAnonEdge, List.mem_cons, List.not_mem_nil, or_false] at hax
+      rcases hax with rfl | rfl <;> exact nomatch hocc
+    · intro dt dr hmem; simp [ex04DuplicateAnonEdge] at hmem
+  · intro ax hax
+    simp only [ex04DuplicateAnonEdge, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl <;> trivial
+  · refine ⟨fun _ _ => False, fun _ h => h, fun _ _ _ h _ => h, fun _ _ => Iff.rfl,
+      fun _ _ h => h.elim, fun _ _ _ _ h => h, fun _ _ _ h _ => h, ?_⟩
+    intro rs s hm; simp [ex04DuplicateAnonEdge] at hm
+  · refine ⟨?_, ?_, ?_, ?_⟩
+    · intro ax hax
+      simp only [ex04DuplicateAnonEdge, List.mem_cons, List.not_mem_nil, or_false] at hax
+      rcases hax with rfl | rfl <;> trivial
+    · intro x prev hw
+      rcases ex04_anonWalk_ne hw with ⟨_, hx1, hx2⟩ | ⟨_, hx1, hx2⟩ <;>
+      (rw [hx1] at hx2; simp at hx2)
+    · intro x y ax1 ax2 h1 h2 _ _
+      simp only [ex04DuplicateAnonEdge, List.mem_cons, List.not_mem_nil, or_false] at h1 h2
+      rcases h1 with rfl | rfl <;> rcases h2 with rfl | rfl <;> rfl
+    · intro z _
+      refine ⟨z, .refl z, fun ax1 _ h1 _ hlink => ?_⟩
+      simp only [ex04DuplicateAnonEdge, List.mem_cons, List.not_mem_nil, or_false] at h1
+      rcases h1 with rfl | rfl <;> (obtain ⟨r, a, h | h⟩ := hlink <;> simp at h)
+
 end Sabrina.OWL2.SpecDL
