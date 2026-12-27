@@ -218,6 +218,16 @@ def nominal_abox(n: int) -> List[str]:
     return out
 
 
+def value_lists(n: int) -> List[str]:
+    """Code lists: classes defined by an enumeration, one of half the individuals and many of eight."""
+    def listed(c: str, members: range) -> str:
+        return f"EquivalentClasses({c} ObjectOneOf({' '.join(f':a{i}' for i in members)}))"
+
+    out = [listed(":Codes", range(n // 2)), "ObjectPropertyRange(:code :Codes)", sub(":Coded", some(":code", ":Codes"))]
+    out += [listed(f":List{i}", range(i, i + 8)) for i in range(n // 2, n, 8)]
+    return out + [f"ClassAssertion(:Codes :a{i})" for i in range(0, n // 2, 2)]
+
+
 def data_ranges(n: int) -> List[str]:
     """Data ranges with facets, some on the left of axioms."""
     out = ["FunctionalDataProperty(:age)"]
@@ -347,6 +357,8 @@ FAMILIES = [
     Family("shared-data-value", shared_data_value, 400, "coupled.per_class"),
     Family("tree-merges", tree_merges, 4800, "coupled.shared_models"),
     Family("nominal-abox", nominal_abox, 4000, "coupled.crit_abox"),
+    Family("value-lists", value_lists, 8000, "coupled.saturate", limit=2.1,
+           known_steep="each member of a list looks through the whole list to see that it is on it"),
     Family("saturation-only", el_existentials, 20000, "pipeline.saturation", SATURATION),
     Family("materialize-abox", materialize_abox, 4000, "materialize.rule_free", MATERIALIZE),
     Family("shared-fillers", shared_fillers, 16000, "coupled.saturate"),

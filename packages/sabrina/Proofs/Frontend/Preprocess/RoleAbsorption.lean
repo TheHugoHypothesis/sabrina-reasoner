@@ -461,6 +461,8 @@ private theorem splitUnionInclusion_holds {D : DatatypeMap} (i : Interpretation 
       simp [splitUnionInclusion, satisfies, axiomHolds, classHolds, i.nothingExt]
     · simpa [splitUnionInclusion, h] using
         (satisfies_singleton_iff i (.subClassOf (.named c) sup))
+  case oneOf inds =>
+    simp [splitUnionInclusion, satisfies, axiomHolds, classHolds]
   case union a b ha hb =>
     rw [splitUnionInclusion, satisfies_append_iff, ha, hb]
     change ((∀ x, classHolds i x a → classHolds i x sup) ∧
@@ -538,6 +540,8 @@ private theorem rewriteExactInclusions_holds {D : DatatypeMap} (i : Interpretati
   unfold rewriteExactInclusions
   split
   · exact splitUnionInclusion_holds _ _ _
+  · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
+  · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · split
