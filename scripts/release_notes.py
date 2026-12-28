@@ -84,7 +84,7 @@ def main() -> int:
     a = ap.parse_args()
     tag = "v" + a.tag.removeprefix("v")
     new, changes = section(tag)
-    guide = f"[Command-line guide]({REPO}/blob/{tag}/CLI_USAGE.md) · [Changelog]({REPO}/blob/{tag}/CHANGELOG.md)"
+    guide = f"[Command-line guide]({REPO}/blob/{tag}/CLI_USAGE.md) · [Changelog]({REPO}/blob/main/CHANGELOG.md)"
     text = "\n\n".join(p for p in ("## What is new" if new else "", link_commits(new), downloads(tag, a.dist)) if p)
     folded = f"<details>\n<summary><b>All changes</b></summary>\n\n{link_commits(changes)}\n\n</details>"
     if changes and len(text) + len(folded) + len(guide) < LIMIT:
