@@ -50,24 +50,52 @@ theorem fastConsistencyCheck_isSome_of_decideReal {o : Ontology}
     · exact fastConsistencyCheckPlain_isSome_of_decideReal h
   · exact fastConsistencyCheckPlain_isSome_of_decideReal h
 
+/-- An ontology is admitted by SABRINA's exact SROIQD decision procedure when
+    `normalizeWithDefs` succeeds with root `owl:Thing` and an `AcyclicOWL2DLInput` problem. -/
+def Admitted (o : Ontology) : Prop :=
+  ∃ defs p, Normalize.normalizeWithDefs o = some (defs, p) ∧
+    p.root = .top ∧ AcyclicOWL2DLInput p
+
+theorem Admitted.of_strict {o : Ontology} (h : StrictOWL2DLOntology o) : Admitted o := by
+  obtain ⟨defs, p, hnorm, hroot, _, _, _, _, _, hacyc⟩ := h
+  exact ⟨defs, p, hnorm, hroot, hacyc⟩
+
+theorem fastConsistencyCheck_isSome_of_admitted {o : Ontology} (h : Admitted o) :
+    (fastConsistencyCheck o).isSome = true := by
+  obtain ⟨_, _, hnorm, hroot, hacyc⟩ := h
+  exact fastConsistencyCheck_isSome_of_decideReal
+    (decideRealOntology_isSome_of_acyclic hnorm hroot hacyc)
+
+theorem fastConsistencyCheck_isSome_of_admitted_botModule {o : Ontology}
+    (h : Admitted o) (idx : LocalityIndex) (seed : Sig) :
+    (fastConsistencyCheck (extractBotModuleWithIndex idx o seed).1).isSome = true := by
+  obtain ⟨_, _, hnorm, _, hacyc⟩ := h
+  exact fastConsistencyCheck_isSome_of_decideReal
+    (decideRealOntology_isSome_of_extractBotModuleWithIndex hnorm hacyc idx seed)
+
+theorem fastConsistencyCheck_isSome_of_admitted_botModule_witness {o : Ontology}
+    (h : Admitted o) (idx : LocalityIndex) (seed : Sig) (a b : IRI) :
+    (fastConsistencyCheck
+      (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) ::
+        (extractBotModuleWithIndex idx o seed).1)).isSome = true := by
+  obtain ⟨_, _, hnorm, _, hacyc⟩ := h
+  exact fastConsistencyCheck_isSome_of_decideReal
+    (decideRealOntology_isSome_of_extractBotModuleWithIndex_witness hnorm hacyc idx seed a b)
+
 theorem fastConsistencyCheck_isSome_of_strict {o : Ontology} (h : StrictOWL2DLOntology o) :
     (fastConsistencyCheck o).isSome = true :=
-  fastConsistencyCheck_isSome_of_decideReal (decideRealOntology_isSome_of_strict h)
+  fastConsistencyCheck_isSome_of_admitted (Admitted.of_strict h)
 
 theorem fastConsistencyCheck_isSome_of_strict_botModule {o : Ontology}
     (h : StrictOWL2DLOntology o) (idx : LocalityIndex) (seed : Sig) :
-    (fastConsistencyCheck (extractBotModuleWithIndex idx o seed).1).isSome = true := by
-  obtain ⟨_, _, hnorm, _, _, _, _, _, _, hacyc⟩ := h
-  exact fastConsistencyCheck_isSome_of_decideReal
-    (decideRealOntology_isSome_of_extractBotModuleWithIndex hnorm hacyc idx seed)
+    (fastConsistencyCheck (extractBotModuleWithIndex idx o seed).1).isSome = true :=
+  fastConsistencyCheck_isSome_of_admitted_botModule (Admitted.of_strict h) idx seed
 
 theorem fastConsistencyCheck_isSome_of_strict_botModule_witness {o : Ontology}
     (h : StrictOWL2DLOntology o) (idx : LocalityIndex) (seed : Sig) (a b : IRI) :
     (fastConsistencyCheck
       (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) ::
-        (extractBotModuleWithIndex idx o seed).1)).isSome = true := by
-  obtain ⟨_, _, hnorm, _, _, _, _, _, _, hacyc⟩ := h
-  exact fastConsistencyCheck_isSome_of_decideReal
-    (decideRealOntology_isSome_of_extractBotModuleWithIndex_witness hnorm hacyc idx seed a b)
+        (extractBotModuleWithIndex idx o seed).1)).isSome = true :=
+  fastConsistencyCheck_isSome_of_admitted_botModule_witness (Admitted.of_strict h) idx seed a b
 
 end Sabrina.OWL2.Classification

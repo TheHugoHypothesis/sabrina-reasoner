@@ -163,6 +163,7 @@ import Proofs.Procedures.Classification.HierarchyBuild
 import Proofs.Procedures.Classification.KnownPossible
 import Proofs.Procedures.Classification.SaturationClassifier
 import Proofs.Procedures.Classification.Taxonomy
+import Proofs.Procedures.Validation.SpecDL
 import Proofs.Procedures.Validation.StrictOWL2DL
 import Proofs.Procedures.Validation.StrictTypedOWL2DL
 import Proofs.Semantics.Data.DataRanges
@@ -189,6 +190,7 @@ import Proofs.Semantics.OWL2.QueryEntailment
 import Proofs.Semantics.OWL2.RealHierarchy
 import Proofs.Semantics.OWL2.RealTransfer
 import Proofs.Semantics.OWL2.RealTransferFull
+import Proofs.Semantics.OWL2.SpecDL
 import Proofs.Semantics.OWL2.StrictTyping
 import Proofs.Semantics.OWL2.WellFormed
 import Proofs.Semantics.Rules.ConclusionEntailment

@@ -1,6 +1,7 @@
 import Sabrina.Strategy.Pipeline.Runtime
 import Sabrina.Procedures.Validation.StrictOWL2DL
 import Proofs.Procedures.Classification.FastConsistencyComplete
+import Proofs.Procedures.Validation.SpecDL
 import Proofs.Strategy.Pipeline.FastRuntimeSound
 import Proofs.Logics.Parallel
 
@@ -48,7 +49,7 @@ theorem checkCands_isSome {modA : Ontology} {a : IRI}
       simp only [decidesSubsumption, hr, Option.map_some, Option.bind_some]
       exact checkCands_isSome hsub _ bs
 
-theorem fallbackRow_isSome {o : Ontology} (h : StrictOWL2DLOntology o)
+theorem fallbackRow_isSome_of_admitted {o : Ontology} (h : Admitted o)
     (idx : LocalityIndex) (namedClassSet : Std.HashSet IRI)
     (toldSups : Std.HashMap IRI (Std.HashSet IRI))
     (initSat : Std.HashSet IRI) (initPoss : Std.HashMap IRI (Std.HashSet IRI))
@@ -66,7 +67,7 @@ theorem fallbackRow_isSome {o : Ontology} (h : StrictOWL2DLOntology o)
             (existsWitnessAxiom (.intersection (.named a) (.complement (.named b))) ::
               (extractBotModuleWithIndex idx o (exprSig (.named a))).1)).isSome = true :=
         fun b =>
-          fastConsistencyCheck_isSome_of_strict_botModule_witness h idx (exprSig (.named a)) a b
+          fastConsistencyCheck_isSome_of_admitted_botModule_witness h idx (exprSig (.named a)) a b
       have hunsat :
           ((if initSat.contains a = true then some false
             else decidesSubsumption fastConsistencyCheck
@@ -83,6 +84,16 @@ theorem fallbackRow_isSome {o : Ontology} (h : StrictOWL2DLOntology o)
       · rw [Option.isSome_map]
         exact checkCands_isSome hsub _ _
 
+theorem fallbackRow_isSome {o : Ontology} (h : StrictOWL2DLOntology o)
+    (idx : LocalityIndex) (namedClassSet : Std.HashSet IRI)
+    (toldSups : Std.HashMap IRI (Std.HashSet IRI))
+    (initSat : Std.HashSet IRI) (initPoss : Std.HashMap IRI (Std.HashSet IRI))
+    (satUnsat satNonCrit : Std.HashSet IRI) (satSups : Std.HashMap IRI (Array IRI)) (a : IRI) :
+    (fallbackRow o idx namedClassSet toldSups initSat initPoss
+      satUnsat satNonCrit satSups a).isSome = true :=
+  fallbackRow_isSome_of_admitted (Admitted.of_strict h) idx namedClassSet toldSups
+    initSat initPoss satUnsat satNonCrit satSups a
+
 private theorem mapM_id_map_isSome {α β : Type} {f : α → Option β} :
     ∀ (xs : List α), (∀ x ∈ xs, (f x).isSome = true) → ((xs.map f).mapM id).isSome = true
   | [], _ => rfl
@@ -92,9 +103,9 @@ private theorem mapM_id_map_isSome {α β : Type} {f : α → Option β} :
       (mapM_id_map_isSome xs (fun a ha => hall a (List.mem_cons_of_mem _ ha)))
     simp [List.map_cons, List.mapM_cons, hy, hys]
 
-/-- The per-class exact tableau fallback always returns `some` on a strict OWL 2 DL ontology,
+/-- The per-class exact tableau fallback always returns `some` on an `Admitted` ontology,
     regardless of output classes, worker count, initial model, or saturation seed. -/
-theorem classifyTableauFallback_isSome_of_strict {o : Ontology} (h : StrictOWL2DLOntology o)
+theorem classifyTableauFallback_isSome_of_admitted {o : Ontology} (h : Admitted o)
     (namedClasses : List IRI) (w : Nat) (initModel? : Option SROIQDModel)
     (sat? : Option SatSeedResult) :
     (classifyTableauFallback o namedClasses w initModel? sat?).isSome = true := by
@@ -109,7 +120,7 @@ theorem classifyTableauFallback_isSome_of_strict {o : Ontology} (h : StrictOWL2D
     split
     · rfl
     · rw [Observability.timed_eq]
-      exact fastConsistencyCheck_isSome_of_strict_botModule h (LocalityIndex.build o) Sig.empty
+      exact fastConsistencyCheck_isSome_of_admitted_botModule h (LocalityIndex.build o) Sig.empty
   obtain ⟨consistent, hceq⟩ := Option.isSome_iff_exists.mp hcons
   rw [hceq, Option.bind_some]
   cases consistent with
@@ -119,23 +130,37 @@ theorem classifyTableauFallback_isSome_of_strict {o : Ontology} (h : StrictOWL2D
     apply mapM_id_map_isSome
     intro a _
     rw [Observability.timed_eq]
-    exact fallbackRow_isSome h _ _ _ _ _ _ _ _ a
+    exact fallbackRow_isSome_of_admitted h _ _ _ _ _ _ _ _ a
 
-theorem pipelineFallback_isSome_of_strict {o : Ontology} (h : StrictOWL2DLOntology o)
+/-- The per-class exact tableau fallback always returns `some` on a strict OWL 2 DL ontology,
+    regardless of output classes, worker count, initial model, or saturation seed. -/
+theorem classifyTableauFallback_isSome_of_strict {o : Ontology} (h : StrictOWL2DLOntology o)
+    (namedClasses : List IRI) (w : Nat) (initModel? : Option SROIQDModel)
+    (sat? : Option SatSeedResult) :
+    (classifyTableauFallback o namedClasses w initModel? sat?).isSome = true :=
+  classifyTableauFallback_isSome_of_admitted (Admitted.of_strict h) namedClasses w initModel? sat?
+
+theorem pipelineFallback_isSome_of_admitted {o : Ontology} (h : Admitted o)
     (namedClasses : List IRI) (w : Nat) (initModel? : Option SROIQDModel)
     (strategy : Strategy) (sat? : Option SatSeedResult) :
     (pipelineFallback o namedClasses w initModel? strategy sat?).isSome = true := by
   unfold pipelineFallback
   rw [Observability.timed_eq]
-  exact classifyTableauFallback_isSome_of_strict h namedClasses w _ sat?
+  exact classifyTableauFallback_isSome_of_admitted h namedClasses w _ sat?
+
+theorem pipelineFallback_isSome_of_strict {o : Ontology} (h : StrictOWL2DLOntology o)
+    (namedClasses : List IRI) (w : Nat) (initModel? : Option SROIQDModel)
+    (strategy : Strategy) (sat? : Option SatSeedResult) :
+    (pipelineFallback o namedClasses w initModel? strategy sat?).isSome = true :=
+  pipelineFallback_isSome_of_admitted (Admitted.of_strict h) namedClasses w initModel? strategy sat?
 
 /-! ### 2. Full runtime classification and consistency totality -/
 
-/-- `classifyOntologyFastWithModelRuntime` always returns `some` on a strict OWL 2 DL ontology,
+/-- `classifyOntologyFastWithModelRuntime` always returns `some` on an `Admitted` ontology,
     for every declaration list, worker count, optional model, auxiliary class, profiling flag,
     strategy, and output signature. This says nothing about running time or memory consumption. -/
-theorem classifyOntologyFastWithModelRuntime_isSome_of_strict {o : Ontology}
-    (h : StrictOWL2DLOntology o) (decls : List FunctionalSyntax.EntityDecl) (w : Nat)
+theorem classifyOntologyFastWithModelRuntime_isSome_of_admitted {o : Ontology}
+    (h : Admitted o) (decls : List FunctionalSyntax.EntityDecl) (w : Nat)
     (initModel? : Option SROIQDModel) (aux : Option IRI) (pp : Bool) (strategy : Strategy)
     (out? : Option (List IRI)) :
     (classifyOntologyFastWithModelRuntime o decls w initModel? aux pp strategy out?).isSome =
@@ -145,7 +170,7 @@ theorem classifyOntologyFastWithModelRuntime_isSome_of_strict {o : Ontology}
   have hfb : ∀ sat?,
       (pipelineFallback o (out?.getD (collectOutputClasses o decls aux)) w
         initModel? strategy sat?).isSome = true :=
-    fun sat? => pipelineFallback_isSome_of_strict h _ w initModel? strategy sat?
+    fun sat? => pipelineFallback_isSome_of_admitted h _ w initModel? strategy sat?
   have finish : ∀ (c : Bool) (sat? : Option SatSeedResult),
       (if c = true then
         match Observability.timed "pipeline.horn"
@@ -188,6 +213,39 @@ theorem classifyOntologyFastWithModelRuntime_isSome_of_strict {o : Ontology}
         · rfl
         · exact hfb _
 
+/-- `classifyOntologyFastWithModelRuntime` always returns `some` on a strict OWL 2 DL ontology,
+    for every declaration list, worker count, optional model, auxiliary class, profiling flag,
+    strategy, and output signature. This says nothing about running time or memory consumption. -/
+theorem classifyOntologyFastWithModelRuntime_isSome_of_strict {o : Ontology}
+    (h : StrictOWL2DLOntology o) (decls : List FunctionalSyntax.EntityDecl) (w : Nat)
+    (initModel? : Option SROIQDModel) (aux : Option IRI) (pp : Bool) (strategy : Strategy)
+    (out? : Option (List IRI)) :
+    (classifyOntologyFastWithModelRuntime o decls w initModel? aux pp strategy out?).isSome =
+      true :=
+  classifyOntologyFastWithModelRuntime_isSome_of_admitted (Admitted.of_strict h) decls w
+    initModel? aux pp strategy out?
+
+/-- Every `Admitted` ontology is classified by `classifyOntologyFastRuntime`, for every
+    declaration list, worker count, auxiliary class, profiling flag, strategy, and output
+    signature (never returning `none`). This says nothing about running time or memory. -/
+theorem classifyOntologyFastRuntime_isSome_of_admitted {o : Ontology}
+    (h : Admitted o) (decls : List FunctionalSyntax.EntityDecl) (w : Nat)
+    (aux : Option IRI) (pp : Bool) (strategy : Strategy) (out? : Option (List IRI)) :
+    (classifyOntologyFastRuntime o decls w aux pp strategy out?).isSome = true :=
+  classifyOntologyFastWithModelRuntime_isSome_of_admitted h decls w none aux pp strategy out?
+
+/-- End-to-end existence and correctness of runtime classification on every `Admitted` ontology.
+    This says nothing about running time or memory consumption. -/
+theorem classifyOntologyFastRuntime_exists_correct_of_admitted {o : Ontology}
+    (h : Admitted o) (decls : List FunctionalSyntax.EntityDecl) (w : Nat)
+    (aux : Option IRI) (pp : Bool) (strategy : Strategy) (out? : Option (List IRI)) :
+    ∃ hier, classifyOntologyFastRuntime o decls w aux pp strategy out? = some hier ∧
+      HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls aux)) hier := by
+  obtain ⟨hier, hcls⟩ :=
+    Option.isSome_iff_exists.mp
+      (classifyOntologyFastRuntime_isSome_of_admitted h decls w aux pp strategy out?)
+  exact ⟨hier, hcls, classifyOntologyFastRuntime_correct (RealAgree.universal o) hcls⟩
+
 /-- **Every strict OWL 2 DL ontology is classified by `classifyOntologyFastRuntime`**, for every
     declaration list, worker count, auxiliary class, profiling flag, strategy, and output
     signature (never returning `none`). Because the function is total, `isSome = true` is the
@@ -196,7 +254,7 @@ theorem classifyOntologyFastRuntime_isSome_of_strict {o : Ontology}
     (h : StrictOWL2DLOntology o) (decls : List FunctionalSyntax.EntityDecl) (w : Nat)
     (aux : Option IRI) (pp : Bool) (strategy : Strategy) (out? : Option (List IRI)) :
     (classifyOntologyFastRuntime o decls w aux pp strategy out?).isSome = true :=
-  classifyOntologyFastWithModelRuntime_isSome_of_strict h decls w none aux pp strategy out?
+  classifyOntologyFastRuntime_isSome_of_admitted (Admitted.of_strict h) decls w aux pp strategy out?
 
 /-- **End-to-end existence and correctness of runtime classification on strict OWL 2 DL**: for
     every strict OWL 2 DL ontology, strategy, worker count, and output signature,
@@ -206,22 +264,37 @@ theorem classifyOntologyFastRuntime_exists_correct_of_strict {o : Ontology}
     (h : StrictOWL2DLOntology o) (decls : List FunctionalSyntax.EntityDecl) (w : Nat)
     (aux : Option IRI) (pp : Bool) (strategy : Strategy) (out? : Option (List IRI)) :
     ∃ hier, classifyOntologyFastRuntime o decls w aux pp strategy out? = some hier ∧
-      HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls aux)) hier := by
-  obtain ⟨hier, hcls⟩ :=
-    Option.isSome_iff_exists.mp
-      (classifyOntologyFastRuntime_isSome_of_strict h decls w aux pp strategy out?)
-  exact ⟨hier, hcls, classifyOntologyFastRuntime_correct (RealAgree.universal o) hcls⟩
+      HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls aux)) hier :=
+  classifyOntologyFastRuntime_exists_correct_of_admitted (Admitted.of_strict h) decls w aux pp
+    strategy out?
+
+/-- Every `Admitted` ontology is decided by `consistencyFastRuntime`, for every worker count
+    and strategy (never returning `none`). This says nothing about running time or memory. -/
+theorem consistencyFastRuntime_isSome_of_admitted {o : Ontology}
+    (h : Admitted o) (w : Nat) (strategy : Strategy) :
+    (consistencyFastRuntime o w strategy).isSome = true := by
+  unfold consistencyFastRuntime
+  rw [Option.isSome_map]
+  exact classifyOntologyFastWithModelRuntime_isSome_of_admitted h [] w none none false strategy
+    (some [])
+
+/-- End-to-end existence and correctness of runtime consistency on every `Admitted` ontology.
+    This says nothing about running time or memory consumption. -/
+theorem consistencyFastRuntime_exists_correct_of_admitted {o : Ontology}
+    (h : Admitted o) (w : Nat) (strategy : Strategy) :
+    ∃ b, consistencyFastRuntime o w strategy = some b ∧
+      (b = true ↔ Satisfiable realDatatypeMap o) := by
+  obtain ⟨b, hb⟩ :=
+    Option.isSome_iff_exists.mp (consistencyFastRuntime_isSome_of_admitted h w strategy)
+  exact ⟨b, hb, consistencyFastRuntime_correct (RealAgree.universal o) hb⟩
 
 /-- **Every strict OWL 2 DL ontology is decided by `consistencyFastRuntime`**, for every worker
     count and strategy (never returning `none`). Because the function is total, `isSome = true`
     is the right statement; it says nothing about running time or memory consumption. -/
 theorem consistencyFastRuntime_isSome_of_strict {o : Ontology}
     (h : StrictOWL2DLOntology o) (w : Nat) (strategy : Strategy) :
-    (consistencyFastRuntime o w strategy).isSome = true := by
-  unfold consistencyFastRuntime
-  rw [Option.isSome_map]
-  exact classifyOntologyFastWithModelRuntime_isSome_of_strict h [] w none none false strategy
-    (some [])
+    (consistencyFastRuntime o w strategy).isSome = true :=
+  consistencyFastRuntime_isSome_of_admitted (Admitted.of_strict h) w strategy
 
 /-- **End-to-end existence and correctness of runtime consistency on strict OWL 2 DL**: for every
     strict OWL 2 DL ontology, worker count, and strategy, `consistencyFastRuntime` returns a
@@ -230,10 +303,71 @@ theorem consistencyFastRuntime_isSome_of_strict {o : Ontology}
 theorem consistencyFastRuntime_exists_correct_of_strict {o : Ontology}
     (h : StrictOWL2DLOntology o) (w : Nat) (strategy : Strategy) :
     ∃ b, consistencyFastRuntime o w strategy = some b ∧
-      (b = true ↔ Satisfiable realDatatypeMap o) := by
-  obtain ⟨b, hb⟩ :=
-    Option.isSome_iff_exists.mp (consistencyFastRuntime_isSome_of_strict h w strategy)
-  exact ⟨b, hb, consistencyFastRuntime_correct (RealAgree.universal o) hb⟩
+      (b = true ↔ Satisfiable realDatatypeMap o) :=
+  consistencyFastRuntime_exists_correct_of_admitted (Admitted.of_strict h) w strategy
+
+/-- Every rule-free ontology satisfying the independent W3C OWL 2 DL specification
+    `SpecDL.OWL2DLRegular datatypeMap` (plus the three temporary admission hypotheses) is
+    classified by `classifyOntologyFastRuntime`, for every strategy, worker count, and output
+    signature. This says nothing about running time or memory consumption. -/
+theorem classifyOntologyFastRuntime_isSome_of_spec {o : Ontology}
+    (h : SpecDL.OWL2DLRegular datatypeMap o)
+    (hdu : SpecDL.NoBuiltinDisjointUnion o)
+    (hnd : SpecDL.NoDuplicateDatatypeDef o)
+    (hpat : SpecDL.PatternsReadable o)
+    (decls : List FunctionalSyntax.EntityDecl) (w : Nat) (aux : Option IRI) (pp : Bool)
+    (strategy : Strategy) (out? : Option (List IRI)) :
+    (classifyOntologyFastRuntime o decls w aux pp strategy out?).isSome = true :=
+  classifyOntologyFastRuntime_isSome_of_admitted
+    (SpecDL.admitted_of_spec h hdu hnd hpat) decls w aux pp strategy out?
+
+/-- **End-to-end existence and correctness of runtime classification from the W3C OWL 2 DL
+    specification**: for every rule-free ontology satisfying `SpecDL.OWL2DLRegular datatypeMap`
+    (together with the three temporary hypotheses `SpecDL.NoBuiltinDisjointUnion`,
+    `SpecDL.NoDuplicateDatatypeDef`, and `SpecDL.PatternsReadable`), every strategy, worker
+    count, and output signature, `classifyOntologyFastRuntime` returns a hierarchy `hier` that is
+    exact under `realDatatypeMap`. This says nothing about running time or memory consumption. -/
+theorem classifyOntologyFastRuntime_exists_correct_of_spec {o : Ontology}
+    (h : SpecDL.OWL2DLRegular datatypeMap o)
+    (hdu : SpecDL.NoBuiltinDisjointUnion o)
+    (hnd : SpecDL.NoDuplicateDatatypeDef o)
+    (hpat : SpecDL.PatternsReadable o)
+    (decls : List FunctionalSyntax.EntityDecl) (w : Nat) (aux : Option IRI) (pp : Bool)
+    (strategy : Strategy) (out? : Option (List IRI)) :
+    ∃ hier, classifyOntologyFastRuntime o decls w aux pp strategy out? = some hier ∧
+      HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls aux)) hier :=
+  classifyOntologyFastRuntime_exists_correct_of_admitted
+    (SpecDL.admitted_of_spec h hdu hnd hpat) decls w aux pp strategy out?
+
+/-- Every rule-free ontology satisfying the independent W3C OWL 2 DL specification
+    `SpecDL.OWL2DLRegular datatypeMap` (plus the three temporary admission hypotheses) is
+    decided by `consistencyFastRuntime`, for every worker count and strategy. This says nothing
+    about running time or memory consumption. -/
+theorem consistencyFastRuntime_isSome_of_spec {o : Ontology}
+    (h : SpecDL.OWL2DLRegular datatypeMap o)
+    (hdu : SpecDL.NoBuiltinDisjointUnion o)
+    (hnd : SpecDL.NoDuplicateDatatypeDef o)
+    (hpat : SpecDL.PatternsReadable o)
+    (w : Nat) (strategy : Strategy) :
+    (consistencyFastRuntime o w strategy).isSome = true :=
+  consistencyFastRuntime_isSome_of_admitted (SpecDL.admitted_of_spec h hdu hnd hpat) w strategy
+
+/-- **End-to-end existence and correctness of runtime consistency from the W3C OWL 2 DL
+    specification**: for every rule-free ontology satisfying `SpecDL.OWL2DLRegular datatypeMap`
+    (together with the three temporary hypotheses `SpecDL.NoBuiltinDisjointUnion`,
+    `SpecDL.NoDuplicateDatatypeDef`, and `SpecDL.PatternsReadable`), every worker count, and
+    every strategy, `consistencyFastRuntime` returns a boolean verdict exact for
+    `Satisfiable realDatatypeMap o`. This says nothing about running time or memory. -/
+theorem consistencyFastRuntime_exists_correct_of_spec {o : Ontology}
+    (h : SpecDL.OWL2DLRegular datatypeMap o)
+    (hdu : SpecDL.NoBuiltinDisjointUnion o)
+    (hnd : SpecDL.NoDuplicateDatatypeDef o)
+    (hpat : SpecDL.PatternsReadable o)
+    (w : Nat) (strategy : Strategy) :
+    ∃ b, consistencyFastRuntime o w strategy = some b ∧
+      (b = true ↔ Satisfiable realDatatypeMap o) :=
+  consistencyFastRuntime_exists_correct_of_admitted
+    (SpecDL.admitted_of_spec h hdu hnd hpat) w strategy
 
 /-! ### 3. Non-vacuity witness (datatype definition + property chain + cardinality restriction) -/
 
@@ -370,5 +504,37 @@ theorem classifyOntologyFastRuntime_strict_nonvacuous
   ⟨classifyOntologyFastRuntime_exists_correct_of_strict concreteStrictOntology_strict
       decls w aux pp strategy out?,
    consistencyFastRuntime_exists_correct_of_strict concreteStrictOntology_strict w strategy⟩
+
+/-- **Non-vacuity for the W3C specification theorems**:
+    `classifyOntologyFastRuntime_exists_correct_of_spec` and
+    `consistencyFastRuntime_exists_correct_of_spec` apply to `concreteStrictOntology`. -/
+theorem classifyOntologyFastRuntime_spec_nonvacuous
+    (decls : List FunctionalSyntax.EntityDecl) (w : Nat) (aux : Option IRI)
+    (pp : Bool) (strategy : Strategy) (out? : Option (List IRI)) :
+    (∃ hier, classifyOntologyFastRuntime concreteStrictOntology decls w aux pp strategy out? =
+        some hier ∧
+      HierarchyCorrect realDatatypeMap concreteStrictOntology
+        (out?.getD (collectOutputClasses concreteStrictOntology decls aux)) hier) ∧
+    (∃ b, consistencyFastRuntime concreteStrictOntology w strategy = some b ∧
+      (b = true ↔ Satisfiable realDatatypeMap concreteStrictOntology)) := by
+  have hspec : SpecDL.OWL2DLRegular datatypeMap concreteStrictOntology :=
+    SpecDL.concreteStrictOntology_OWL2DLRegular
+  have hdu : SpecDL.NoBuiltinDisjointUnion concreteStrictOntology := by
+    intro h cs hm; simp [concreteStrictOntology] at hm
+  have hnd : SpecDL.NoDuplicateDatatypeDef concreteStrictOntology := by
+    simp [SpecDL.NoDuplicateDatatypeDef, concreteStrictOntology]
+  have hpat : SpecDL.PatternsReadable concreteStrictOntology := by
+    intro ax hax
+    simp only [concreteStrictOntology, List.mem_cons, List.not_mem_nil, or_false] at hax
+    rcases hax with rfl | rfl | rfl | rfl
+    · intro f hf
+      simp only [List.mem_singleton] at hf; subst hf
+      intro heq; exact absurd heq (by decide)
+    · trivial
+    · trivial
+    · trivial
+  exact ⟨classifyOntologyFastRuntime_exists_correct_of_spec hspec hdu hnd hpat
+      decls w aux pp strategy out?,
+    consistencyFastRuntime_exists_correct_of_spec hspec hdu hnd hpat w strategy⟩
 
 end Sabrina.OWL2.Classifiers

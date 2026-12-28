@@ -336,4 +336,41 @@ Ontology(<http://example.org/s>
   code == 0 && (res.getObjValAs? String "verdict").toOption == some "SATISFIABLE" &&
     (res.getObjValAs? Bool "owl2dl_valid").toOption == some true
 
+-- Boundary examples from the W3C OWL 2 DL specification comparison (SpecDL.lean):
+-- checkStrictOWL2DL refuses examples 01, 02, 04 (all valid OWL2DLRegular) and 06 (OWL2DL only).
+private def boundary01AnonTwoNamedOnNonrootOFN : String := "
+Prefix(:=<http://e.org/#>)
+Ontology(<http://e.org/o>
+  ObjectPropertyAssertion(:p _:x _:y)
+  ObjectPropertyAssertion(:p _:y :a)
+  ObjectPropertyAssertion(:p _:y :b)
+)"
+
+private def boundary02HasKeyInverseOFN : String := "
+Prefix(:=<http://e.org/#>)
+Ontology(<http://e.org/o>
+  HasKey(:A (ObjectInverseOf(:p)) ())
+)"
+
+private def boundary04DuplicateAnonEdgeOFN : String := "
+Prefix(:=<http://e.org/#>)
+Ontology(<http://e.org/o>
+  ObjectPropertyAssertion(:p _:x _:y)
+  ObjectPropertyAssertion(:p _:x _:y)
+)"
+
+private def boundary06MixedCycleOFN : String := "
+Prefix(:=<http://e.org/#>)
+Ontology(<http://e.org/o>
+  SubObjectPropertyOf(ObjectPropertyChain(:p :r :q) :s)
+  SubObjectPropertyOf(:s :t)
+  SubObjectPropertyOf(ObjectPropertyChain(:p :t :q) :u)
+  SubObjectPropertyOf(:u :r)
+)"
+
+#guard !checkStrictOWL2DL (parseOnt! boundary01AnonTwoNamedOnNonrootOFN)
+#guard !checkStrictOWL2DL (parseOnt! boundary02HasKeyInverseOFN)
+#guard !checkStrictOWL2DL (parseOnt! boundary04DuplicateAnonEdgeOFN)
+#guard !checkStrictOWL2DL (parseOnt! boundary06MixedCycleOFN)
+
 end SabrinaTests.StrictAndRegex

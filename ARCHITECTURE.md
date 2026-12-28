@@ -57,6 +57,7 @@ All in `packages/sabrina/Sabrina/Semantics/`, namespace `Sabrina.OWL2` unless no
 | Classification, realization | `HierarchyCorrect d o classes hier`; agreement of the two maps `RealAgree o` | `OWL2/RealHierarchy.lean`, `OWL2/ClassHierarchy.lean` |
 | Query entailment | entailment by exact negation | `OWL2/QueryEntailment.lean` |
 | Typing and OWL 2 DL restrictions | entity typing, structural restrictions | `OWL2/StrictTyping.lean`, `OWL2/WellFormed.lean` |
+| Independent W3C OWL 2 DL validity | `SpecDL.OWL2DL`, `SpecDL.OWL2DLRegular` (directly from W3C OWL 2 Structural Specification §§2.4, 4, 5–9, 11) | `OWL2/SpecDL.lean` |
 | SWRL | `satisfiesDLSafeRule`, `SatisfiableWithRules`, `EntailsWithRules`; built-ins `realBuiltinSem` | `Rules/SWRL.lean`, `Rules/SWRLBuiltins.lean` |
 | SWRLTab meta built-ins | `satisfiesRule` (stratified) | `Rules/SWRLTab.lean` |
 | Profiles | `DLProfile` (`owl2-dl`, `owl2-dl-strict`), `SWRLProfile` (`dl-safe`, `bounded-successor`, `swrltab`) | `Rules/Profile.lean` |
@@ -168,6 +169,7 @@ The end-to-end theorems, one per service:
 | Consistency | `consistencyFastRuntime` | `consistencyFastRuntime_correct` | `Strategy/Pipeline/FastRuntimeSound.lean` |
 | Classification | `classifyOntologyFastRuntime` | `classifyOntologyFastRuntime_correct`: `HierarchyCorrect realDatatypeMap` given `RealAgree` | `Strategy/Pipeline/FastRuntimeSound.lean` |
 | Classification & consistency totality (strict OWL 2 DL) | `classifyOntologyFastRuntime`, `consistencyFastRuntime` | `classifyOntologyFastRuntime_isSome_of_strict`, `classifyOntologyFastRuntime_exists_correct_of_strict`, `consistencyFastRuntime_isSome_of_strict`, `consistencyFastRuntime_exists_correct_of_strict`: always returns an exact answer under `realDatatypeMap` for every strategy, worker count and output signature (says nothing about time or memory) | `Strategy/Pipeline/FastRuntimeComplete.lean` |
+| Classification & consistency totality (W3C OWL 2 DL spec) | `classifyOntologyFastRuntime`, `consistencyFastRuntime` | `admitted_of_spec`, `classifyOntologyFastRuntime_exists_correct_of_spec`, `consistencyFastRuntime_exists_correct_of_spec`: always returns an exact answer under `realDatatypeMap` from `OWL2DLRegular` (under three temporary hypotheses; says nothing about time or memory) | `Procedures/Validation/SpecDL.lean`, `Strategy/Pipeline/FastRuntimeComplete.lean` |
 | Printed classification | `ClassHierarchy.answer` | `answer_correct`: class list, equivalence groups, direct parents and counts exact and duplicate-free (`AnswerCorrect`) | `Procedures/Classification/Taxonomy.lean` |
 | Exact fallback classification | `classifyTableauFallback` | `classifyTableauFallback_correct` | `Strategy/Pipeline/FallbackSound.lean` |
 | Coupled classification | `classifyCoupled` | `classifyCoupled_sound_complete` (for every `CoupledParams`), `classifyCoupled_workers_eq` | `Procedures/Classification/CoupledClassifier.lean` |
