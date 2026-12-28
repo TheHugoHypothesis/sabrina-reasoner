@@ -605,25 +605,13 @@ def ExpandState.ofPrefixes (prefixes : PrefixMap) (budget : Option Nat) : Expand
 def ExpandState.lookupPrefix (st : ExpandState) (pfx : String) : Option IRI :=
   st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx
 
-/-- Extension E1: add `pfx := iri`, permitting an exact redeclaration of a standard or
-    already-declared prefix with the same IRI and rejecting any conflicting binding. -/
-def ExpandState.addPrefix (st : ExpandState) (pfx : String) (iri : IRI) :
-    Except String ExpandState :=
-  match st.lookupPrefix pfx with
-  | some old =>
-    if old == iri then
-      .ok { st with
-        prefixes := (pfx, iri) :: st.prefixes
-        prefixIndex := st.prefixIndex.insert pfx iri
-        expanded := {} }
-    else
-      .error
-        s!"conflicting Prefix declaration for '{pfx}:': already bound to <{old}>, cannot rebind to <{iri}>"
-  | none =>
-    .ok { st with
-      prefixes := (pfx, iri) :: st.prefixes
-      prefixIndex := st.prefixIndex.insert pfx iri
-      expanded := {} }
+/-- Extension E1: add `pfx := iri`, shadowing any previous binding (including standard
+    prefixes); clears the expansion cache so subsequent lookups see the new IRI. -/
+def ExpandState.addPrefix (st : ExpandState) (pfx : String) (iri : IRI) : ExpandState :=
+  { st with
+    prefixes := (pfx, iri) :: st.prefixes
+    prefixIndex := st.prefixIndex.insert pfx iri
+    expanded := {} }
 
 def expandIRI (pfx loc : String) (st : ExpandState) : Except String (IRI × ExpandState) :=
   let key := pfx ++ ":" ++ loc
@@ -2162,9 +2150,7 @@ def parsePrefixDecls (ts : List Token) (st : ExpandState) :
     Except String (List Token × ExpandState) :=
   match ts with
   | .keyword "Prefix" :: .lparen :: .prefixName pfx :: .eq :: .fullIRI iri :: .rparen :: rest =>
-    match st.addPrefix pfx iri with
-    | .error e => .error e
-    | .ok st' => parsePrefixDecls rest st'
+    parsePrefixDecls rest (st.addPrefix pfx iri)
   | .keyword "Prefix" :: _ =>
     .error "malformed Prefix declaration (expected Prefix(prefixName = <absoluteIRI>))"
   | _ => .ok (ts, st)

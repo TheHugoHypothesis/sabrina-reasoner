@@ -1669,26 +1669,14 @@ private partial def parseItem : Parser ParsedItem := fun src len st => do
   | _ =>
     throw s!"expected axiom keyword, got {tokRepr src tok}"
 
-/-- Extension E1: allow redeclaring a standard or existing prefix with the SAME IRI;
-    reject rebinding to a different IRI with a clear error naming the prefix. -/
+/-- Extension E1: add `pfx := iri`, shadowing any previous binding (including standard
+    prefixes); clears expansion caches so subsequent lookups see the new IRI. -/
 private def addPrefix (pfx : String) (iri : IRI) : Parser Unit := fun _ _ st =>
-  match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
-  | some old =>
-    if old == iri then
-      let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, iriSlicePool,
-            expandedSlice := _, iriBudget, docId } := st
-      let prefixIndex := prefixIndex.insert pfx iri
-      .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {},
-                 iriPool, iriSlicePool, expandedSlice := {}, iriBudget, docId })
-    else
-      .error
-        s!"conflicting Prefix declaration for '{pfx}:': already bound to <{old}>, cannot rebind to <{iri}>"
-  | none =>
-    let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, iriSlicePool,
-          expandedSlice := _, iriBudget, docId } := st
-    let prefixIndex := prefixIndex.insert pfx iri
-    .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {},
-               iriPool, iriSlicePool, expandedSlice := {}, iriBudget, docId })
+  let { pos, peeked, prefixes, prefixIndex, expanded := _, iriPool, iriSlicePool,
+        expandedSlice := _, iriBudget, docId } := st
+  let prefixIndex := prefixIndex.insert pfx iri
+  .ok ((), { pos, peeked, prefixes := (pfx, iri) :: prefixes, prefixIndex, expanded := {},
+             iriPool, iriSlicePool, expandedSlice := {}, iriBudget, docId })
 
 private def parsePrefixDecls : Parser Unit := fun src len st => do
   let mut st := st

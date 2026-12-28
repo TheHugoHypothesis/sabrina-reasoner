@@ -161,60 +161,23 @@ theorem StateWF.lookupPrefix_eq {st : ExpandState} (hwf : StateWF st) (pfx : Str
   simp only [ExpandState.lookupPrefix, hwf.index_eq pfx]
   cases st.prefixes.lookup pfx <;> rfl
 
-theorem addPrefix_sound {st st' : ExpandState} {pfx iri : String}
-    (hwf : StateWF st) (hnc : ':' ∉ pfx.toList) (h : st.addPrefix pfx iri = .ok st') :
-    (st.prefixes.lookup pfx = none ∨ st.prefixes.lookup pfx = some iri) ∧
-    st'.prefixes = (pfx, iri) :: st.prefixes ∧
-    StateWF st' ∧
-    st'.iriBudget = st.iriBudget := by
-  simp only [ExpandState.addPrefix, hwf.lookupPrefix_eq pfx] at h
-  have hwf_new : StateWF { st with
-      prefixes := (pfx, iri) :: st.prefixes
-      prefixIndex := st.prefixIndex.insert pfx iri
-      expanded := {} } := by
-    refine ⟨?_, fun q => ?_, fun _ _ _ _ hc => ?_⟩
-    · intro kv hmem
-      rcases List.mem_cons.mp hmem with rfl | hm
-      · exact hnc
-      · exact hwf.no_colon kv hm
-    · simp only [List.lookup_cons, Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert]
-      by_cases heq : pfx = q
-      · subst heq; simp
-      · have hne1 : (pfx == q) = false := beq_eq_false_iff_ne.mpr heq
-        have hne2 : (q == pfx) = false := beq_eq_false_iff_ne.mpr (Ne.symm heq)
-        simp only [hne1, hne2, ← Std.HashMap.get?_eq_getElem?]
-        exact hwf.index_eq q
-    · simp only [Std.HashMap.get?_eq_getElem?] at hc; simp at hc
-  cases hl : st.prefixes.lookup pfx with
-  | none =>
-    simp only [hl] at h
-    injection h with h'; subst h'
-    exact ⟨Or.inl rfl, rfl, hwf_new, rfl⟩
-  | some old =>
-    simp only [hl] at h
-    by_cases heq : old = iri
-    · subst heq
-      simp only [beq_self_eq_true, ↓reduceIte] at h
-      injection h with h'; subst h'
-      exact ⟨Or.inr rfl, rfl, hwf_new, rfl⟩
-    · simp only [beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at h
-      cases h
-
-theorem addPrefix_complete {st : ExpandState} {pfx iri : String}
-    (hwf : StateWF st) (hnc : ':' ∉ pfx.toList)
-    (hok : st.prefixes.lookup pfx = none ∨ st.prefixes.lookup pfx = some iri) :
-    ∃ st', st.addPrefix pfx iri = .ok st' ∧
-      st'.prefixes = (pfx, iri) :: st.prefixes ∧
-      StateWF st' ∧
-      st'.iriBudget = st.iriBudget := by
-  have heq : st.addPrefix pfx iri = .ok { st with
-      prefixes := (pfx, iri) :: st.prefixes
-      prefixIndex := st.prefixIndex.insert pfx iri
-      expanded := {} } := by
-    simp only [ExpandState.addPrefix, hwf.lookupPrefix_eq pfx]
-    rcases hok with hl | hl <;> simp [hl]
-  obtain ⟨_, hp, hwf', hb⟩ := addPrefix_sound hwf hnc heq
-  exact ⟨_, heq, hp, hwf', hb⟩
+theorem stateWF_addPrefix {st : ExpandState} {pfx iri : String}
+    (hwf : StateWF st) (hnc : ':' ∉ pfx.toList) :
+    StateWF (st.addPrefix pfx iri) := by
+  refine ⟨?_, fun q => ?_, fun _ _ _ _ hc => ?_⟩
+  · intro kv hmem
+    rcases List.mem_cons.mp hmem with rfl | hm
+    · exact hnc
+    · exact hwf.no_colon kv hm
+  · simp only [ExpandState.addPrefix, List.lookup_cons,
+      Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert]
+    by_cases heq : pfx = q
+    · subst heq; simp
+    · have hne1 : (pfx == q) = false := beq_eq_false_iff_ne.mpr heq
+      have hne2 : (q == pfx) = false := beq_eq_false_iff_ne.mpr (Ne.symm heq)
+      simp only [hne1, hne2, ← Std.HashMap.get?_eq_getElem?]
+      exact hwf.index_eq q
+  · simp only [ExpandState.addPrefix, Std.HashMap.get?_eq_getElem?] at hc; simp at hc
 
 private theorem stateWF_insert_expanded {st : ExpandState} {pfx loc base : String}
     (hwf : StateWF st) (hlu : st.prefixes.lookup pfx = some base) (b' : Option Nat) :
@@ -4175,20 +4138,15 @@ private theorem parsePrefixDecls_sound_aux (n : Nat) :
     unfold parsePrefixDecls at h
     split at h
     · rename_i pfx iri rest
-      cases ha : st.addPrefix pfx iri with
-      | error _ => simp [ha] at h
-      | ok st1 =>
-        simp only [ha] at h
-        have hncPfx : ':' ∉ pfx.toList :=
-          hnc (.prefixName pfx) (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
-        obtain ⟨hok, hpm1, hwf1, hb1⟩ := addPrefix_sound hwf hncPfx ha
-        have hncR : NoColonPrefixes rest :=
-          noColonPrefixes_tail (noColonPrefixes_tail (noColonPrefixes_tail
-            (noColonPrefixes_tail (noColonPrefixes_tail (noColonPrefixes_tail hnc)))))
-        obtain ⟨hpd, hwf2, hb2, hnc2⟩ :=
-          ih (by simp only [List.length_cons] at hlen; omega) hwf1 hncR h
-        rw [hpm1] at hpd
-        exact ⟨.cons hok hpd, hwf2, hb2.trans hb1, hnc2⟩
+      have hncPfx : ':' ∉ pfx.toList :=
+        hnc (.prefixName pfx) (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
+      have hwf1 : StateWF (st.addPrefix pfx iri) := stateWF_addPrefix hwf hncPfx
+      have hncR : NoColonPrefixes rest :=
+        noColonPrefixes_tail (noColonPrefixes_tail (noColonPrefixes_tail
+          (noColonPrefixes_tail (noColonPrefixes_tail (noColonPrefixes_tail hnc)))))
+      obtain ⟨hpd, hwf2, hb2, hnc2⟩ :=
+        ih (by simp only [List.length_cons] at hlen; omega) hwf1 hncR h
+      exact ⟨.cons hpd, hwf2, hb2, hnc2⟩
     · cases h
     · rename_i hne1 hne2
       injection h with h'; injection h' with hrem hst; subst hrem; subst hst
@@ -4221,18 +4179,17 @@ private theorem parsePrefixDecls_complete {pm pmFinal : PrefixMap}
         have hk : k ≠ "Prefix" := fun heq => hhd (by simp [heq])
         unfold parsePrefixDecls; simp [ofTerminal, hk]
       | _ => unfold parsePrefixDecls; simp [ofTerminal]
-  | @cons pm pfx iri rest rem pmFinal hok hrest ih =>
+  | @cons pm pfx iri rest rem pmFinal hrest ih =>
     intro st hwf hpm hnc
     have hncPfx : ':' ∉ pfx.toList :=
       hnc (.prefixName pfx) (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
-    rw [← hpm] at hok
-    obtain ⟨st1, hadd, hpm1, hwf1, hb1⟩ := addPrefix_complete hwf hncPfx hok
+    have hwf1 : StateWF (st.addPrefix pfx iri) := stateWF_addPrefix hwf hncPfx
     have hncR : NoColonPrefixes (rest.map ofTerminal) :=
       noColonPrefixes_tail (noColonPrefixes_tail (noColonPrefixes_tail
         (noColonPrefixes_tail (noColonPrefixes_tail (noColonPrefixes_tail hnc)))))
-    obtain ⟨st2, hpd, hwf2, hpm2, hb2⟩ := ih hwf1 (by rw [hpm1, hpm]) hncR
-    refine ⟨st2, ?_, hwf2, hpm2, hb2.trans hb1⟩
-    simp only [List.map_cons, ofTerminal, parsePrefixDecls, hadd]
+    obtain ⟨st2, hpd, hwf2, hpm2, hb2⟩ := ih hwf1 (by simp [ExpandState.addPrefix, hpm]) hncR
+    refine ⟨st2, ?_, hwf2, hpm2, hb2⟩
+    simp only [List.map_cons, ofTerminal, parsePrefixDecls]
     exact hpd
 
 private theorem parseOptionalHeaderIRI_sound {ts rem : List Token} {st st' : ExpandState}

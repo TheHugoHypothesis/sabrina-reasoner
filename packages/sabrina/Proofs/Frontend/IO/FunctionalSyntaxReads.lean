@@ -527,11 +527,11 @@ private theorem prefixDeclsR_unique {pm ts r1 r2 pm1 pm2}
   | nil hne =>
     cases h2 with
     | nil _ => exact ⟨rfl, rfl⟩
-    | cons _ _ => exact (hne rfl).elim
-  | cons _ _ ih =>
+    | cons _ => exact (hne rfl).elim
+  | cons _ ih =>
     cases h2 with
     | nil hne => exact (hne rfl).elim
-    | cons _ h2' => exact ih h2'
+    | cons h2' => exact ih h2'
 
 private theorem iriR_not_notIRIStartR {pm ts rem iri} (h : IRIR pm ts rem iri) :
     ¬ NotIRIStartR ts := by
@@ -1443,7 +1443,7 @@ private theorem prefixDeclsP_imp_prefixDeclsR {pm ts rem pm'}
     (h : PrefixDeclsP pm ts rem pm') : PrefixDeclsR pm ts rem pm' := by
   induction h with
   | nil hne => exact .nil hne
-  | cons _ hlu _ ih => exact .cons (Or.inl hlu) ih
+  | cons _ _ _ ih => exact .cons ih
 
 private theorem not_prefixName_of_doc_tail {docId pm ts2 ts3 ts4 imps items}
     (hi : ManyP (ImportP pm) (fun t => t.head? ≠ some (.keyword "Import")) ts2 ts3 imps)
@@ -1919,7 +1919,7 @@ theorem pos_reads_e1_repeat_prefix :
     refine .emitNoSep (greedyR_lparen _) (Or.inl ⟨'(', rfl, Or.inr (Or.inl rfl)⟩) ?_
     refine .emitNoSep (greedyR_rparen _) (Or.inl ⟨')', rfl, Or.inr (Or.inr (Or.inl rfl))⟩) .nil
   · refine DocumentR.mk
-      (.cons (Or.inr rfl) (.cons (Or.inl rfl) (.cons (Or.inr rfl) (.nil (by simp)))))
+      (.cons (.cons (.cons (.nil (by simp)))))
       (.none ⟨fun _ => by simp, fun _ _ => by simp, fun _ => by simp⟩)
       (.nil rfl)
 
@@ -2023,7 +2023,7 @@ theorem pos_reads_e2_extended_local_names :
            .item (.logical (.subClassOf (.named ("http://e.org/" ++ "a:b%20/c."))
              (.named "http://e.org/")))]) :=
       DocumentR.mk
-        (.cons (Or.inl rfl) (.nil (by simp)))
+        (.cons (.nil (by simp)))
         (.none ⟨fun _ => by simp, fun _ _ => by simp, fun _ => by simp⟩)
         (.cons (.item (.classAssertion (.nil (by simp)) (.named (.emptyLocal hlu)) .anon))
           (.cons (.item (.subClassOf (.nil (by simp))
@@ -2162,18 +2162,17 @@ private theorem tokenizesR_step_noSep {cs w rest : List Char} {t : Terminal} {ts
     · exact (hnr h).elim
     · exact (hns h).elim
 
-/-- **Negative test for Extension E1**: redeclaring `owl:` with a *different* IRI is
-    rejected by `Reads`. -/
-theorem neg_reads_e1_conflicting_prefix :
-    ¬ ∃ doc, Reads "doc:0" "Prefix(owl:=<http://evil.org/#>)Ontology()" doc := by
-  rintro ⟨doc, ts, htok, hdoc⟩
-  have hEvil : IsAbsoluteIRI "http://evil.org/#".toList :=
-    isAbsoluteIRI_http "//evil.org/#".toList (isIRIChar_of_all (by decide))
-  have htok1 : TokenizesR "Prefix(owl:=<http://evil.org/#>)Ontology()".toList
-      [.keyword "Prefix", .lparen, .prefixName "owl", .eq, .fullIRI "http://evil.org/#", .rparen,
-       .keyword "Ontology", .lparen, .rparen] := by
-    have hstr : "Prefix(owl:=<http://evil.org/#>)Ontology()" =
-        concatStrR ["Prefix", "(", "owl" ++ ":", "=", "<" ++ "http://evil.org/#" ++ ">", ")",
+/-- **Positive test for Extension E1 (prefix redeclaration shadowing)**: redeclaring
+    `owl:` with a different IRI succeeds under `Reads`, and the later binding wins. -/
+theorem pos_reads_e1_prefix_shadowing :
+    Reads "doc:0" "Prefix(owl:=<http://alt.org/#>)Ontology()"
+      (mkParsedDocR (("owl", "http://alt.org/#") :: standardPrefixes) none none []) := by
+  have hAlt : IsAbsoluteIRI "http://alt.org/#".toList :=
+    isAbsoluteIRI_http "//alt.org/#".toList (isIRIChar_of_all (by decide))
+  refine ⟨[.keyword "Prefix", .lparen, .prefixName "owl", .eq, .fullIRI "http://alt.org/#", .rparen,
+           .keyword "Ontology", .lparen, .rparen], ?_, ?_⟩
+  · have hstr : "Prefix(owl:=<http://alt.org/#>)Ontology()" =
+        concatStrR ["Prefix", "(", "owl" ++ ":", "=", "<" ++ "http://alt.org/#" ++ ">", ")",
           "Ontology", "(", ")"] := by decide
     rw [hstr, toList_concatStrR]
     simp only [List.map_cons, List.map_nil, List.flatten_cons, List.flatten_nil, List.append_nil,
@@ -2188,7 +2187,7 @@ theorem neg_reads_e1_conflicting_prefix :
         (Or.inr ⟨'=', _, rfl, Or.inl (Or.inl rfl)⟩))
       (Or.inr (Or.inr ⟨'=', rfl, Or.inl rfl⟩)) ?_
     refine .emitNoSep (greedyR_eq _) (Or.inl ⟨'=', rfl, Or.inl rfl⟩) ?_
-    refine .emitNoSep (greedyR_fullIRI hEvil)
+    refine .emitNoSep (greedyR_fullIRI hAlt)
       (Or.inl ⟨'>', by simp, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))⟩) ?_
     refine .emitNoSep (greedyR_rparen _) (Or.inl ⟨')', rfl, Or.inr (Or.inr (Or.inl rfl))⟩) ?_
     refine .emitNoSep (greedyR_keyword (k := "Ontology") (by decide)
@@ -2196,24 +2195,8 @@ theorem neg_reads_e1_conflicting_prefix :
       (Or.inr (Or.inr ⟨'(', rfl, Or.inr (Or.inl rfl)⟩)) ?_
     refine .emitNoSep (greedyR_lparen _) (Or.inl ⟨'(', rfl, Or.inr (Or.inl rfl)⟩) ?_
     refine .emitNoSep (greedyR_rparen _) (Or.inl ⟨')', rfl, Or.inr (Or.inr (Or.inl rfl))⟩) .nil
-  obtain rfl := tokenizesR_unique htok htok1
-  cases hdoc with
-  | mk hp _ _ =>
-    refine by_eq (P := fun t => PrefixDeclsR standardPrefixes t _ _) hp fun ts' hts hp' => ?_
-    cases hp' with
-    | nil hne =>
-      injection hts with hk _
-      injection hk with hk'
-      simp at hk'
-    | cons hok _ =>
-      injection hts with _ h1
-      injection h1 with _ h2
-      injection h2 with hpfx h3
-      injection h3 with _ h4
-      injection h4 with hiri _
-      injection hpfx with hpfx'; injection hiri with hiri'
-      subst hpfx'; subst hiri'
-      rcases hok with h | h <;> simp [standardPrefixes] at h
+  · exact DocumentR.mk (.cons (.nil (by simp)))
+      (.none ⟨fun _ => by simp, fun _ _ => by simp, fun _ => by simp⟩) (.nil rfl)
 
 /-- **Negative test for Item D (empty blank node)**: `_:` has no label and is rejected
     by `Reads`. -/

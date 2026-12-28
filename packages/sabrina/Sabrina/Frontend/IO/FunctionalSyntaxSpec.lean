@@ -1330,17 +1330,16 @@ def Denotes (docId : String) (s : String) (doc : ParsedDocument) : Prop :=
 satisfies `Denotes docId s doc → Reads docId s doc`, and `Reads` is still deterministic
 (`Reads docId s a → Reads docId s b → a = b`). -/
 
-/-- **Extension E1** (`PrefixDeclsR`): `Prefix(...)` may repeat a standard prefix
-    (`owl:`, `rdf:`, `rdfs:`, `xsd:`) or an already-declared prefix provided it binds
-    the **same** IRI (`pm.lookup pfx = some iri`). Binding an existing prefix to a
-    different IRI is rejected. -/
+/-- **Extension E1** (`PrefixDeclsR`): `Prefix(...)` may declare or redeclare any prefix
+    (including standard prefixes `owl:`, `rdf:`, `rdfs:`, `xsd:` or an already-declared
+    prefix), even with a different IRI; the later declaration shadows earlier bindings
+    (`(pfx, iri) :: pm`, resolved by `List.lookup`). -/
 inductive PrefixDeclsR :
     PrefixMap → List Terminal → List Terminal → PrefixMap → Prop where
   | nil {pm ts} :
       ts.head? ≠ some (.keyword "Prefix") →
       PrefixDeclsR pm ts ts pm
   | cons {pm pfx iri rest rem pmFinal} :
-      (pm.lookup pfx = none ∨ pm.lookup pfx = some iri) →
       PrefixDeclsR ((pfx, iri) :: pm) rest rem pmFinal →
       PrefixDeclsR pm
         (.keyword "Prefix" :: .lparen :: .prefixName pfx :: .eq :: .fullIRI iri ::
@@ -1493,8 +1492,8 @@ inductive DocumentR (docId : String) : List Terminal → ParsedDocument → Prop
       ManyP (BodyItemP docId pm) (fun t => t.head? = some .rparen) ts2 [.rparen] body →
       DocumentR docId ts (mkParsedDocR pm ontIRI verIRI body)
 
-/-- **Reader specification** (`Denotes` plus extensions E1–E4):
-    `Reads docId s doc` holds iff `s` lexes under `TokenizesR` (E2) to a terminal stream
+/-- **Reader specification** (`Denotes` plus extensions E1–E5):
+    `Reads docId s doc` holds iff `s` lexes under `TokenizesR` (E2, E5) to a terminal stream
     that parses under `DocumentR` (E1, E2, E3, E4) into `doc`. -/
 def Reads (docId : String) (s : String) (doc : ParsedDocument) : Prop :=
   ∃ ts, TokenizesR s.toList ts ∧ DocumentR docId ts doc

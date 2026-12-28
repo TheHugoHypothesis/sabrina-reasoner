@@ -2,11 +2,10 @@ import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.IO.FunctionalSyntaxFast
 
 /-! Regression tests for Stage 2 Functional-Style Syntax conformance:
-    - Extensions E1–E4 accepted identically by `FunctionalSyntax` and `FunctionalSyntaxFast`
+    - Extensions E1–E5 accepted identically by `FunctionalSyntax` and `FunctionalSyntaxFast`
     - Item C fixes (`#` comment outside `<...>`/`"..."`, `\r`-terminated comment)
     - Item D newly rejected inputs (invalid escapes, non-XML chars, `@ en` and non-BCP47
-      language tags, missing Step-6 separators, minimum arities, relative `<IRI>`, empty `_:`,
-      conflicting `Prefix` redeclarations). -/
+      language tags, missing Step-6 separators, minimum arities, relative `<IRI>`, empty `_:`). -/
 
 namespace SabrinaTests.FunctionalSyntaxSpecTests
 
@@ -38,12 +37,7 @@ private def bothOkCheck (src : String) (p : ParsedDocument → Bool) : Bool :=
   | .ok d1, .ok d2 => docEq d1 d2 && p d1
   | _, _ => false
 
-private def bothErrContains (src needle : String) : Bool :=
-  match FunctionalSyntax.parseDocument src, FunctionalSyntaxFast.parseDocument src with
-  | .error e1, .error e2 => (e1.splitOn needle).length > 1 && (e2.splitOn needle).length > 1
-  | _, _ => false
-
-/-! ### Extensions E1–E4 -/
+/-! ### Extensions E1–E5 -/
 
 -- E1: redeclaring standard or user prefix with the same IRI succeeds
 #guard bothOkEq
@@ -52,11 +46,16 @@ private def bothErrContains (src needle : String) : Bool :=
    Prefix(ex:=<http://ex.org/>)
    Ontology(SubClassOf(ex:A owl:Thing))"
 
--- E1: redeclaring standard or user prefix with a different IRI is rejected, naming the prefix
-#guard bothErrContains
-  "Prefix(owl:=<http://wrong.org/>) Ontology()" "owl:"
-#guard bothErrContains
-  "Prefix(ex:=<http://ex.org/1#>) Prefix(ex:=<http://ex.org/2#>) Ontology()" "ex:"
+-- E1: redeclaring standard or user prefix with a different IRI shadows earlier bindings
+#guard bothOkCheck
+  "Prefix(owl:=<http://alt.org/#>)
+   Ontology(Declaration(Class(owl:C)))"
+  (fun d => d.declarations == [⟨.cls, "http://alt.org/#C"⟩])
+#guard bothOkCheck
+  "Prefix(ex:=<http://ex.org/1#>)
+   Prefix(ex:=<http://ex.org/2#>)
+   Ontology(Declaration(Class(ex:A)))"
+  (fun d => d.declarations == [⟨.cls, "http://ex.org/2#A"⟩])
 
 -- E2: empty local names and extended local-name characters (trailing '.', ':', '%', '/')
 #guard bothOkCheck
