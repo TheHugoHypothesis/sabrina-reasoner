@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- **Datatype restrictions that OWL 2 does not allow:** a malformed `xsd:pattern`, a facet the datatype does not take, or a facet on a datatype outside OWL 2 made the whole document `UNSUPPORTED`. Such a restriction is now read as an unknown part of its datatype, with a warning and `lean_verified: false` (`Frontend/Preprocess/InvalidRestrictions.lean`). What is entailed under this reading holds whatever the restriction means (`entails_of_read`). The strict mode still refuses these documents.
+- **More ontologies with datatypes outside OWL 2:** two classifications bound the answer, and where they differ, further readings of the unknown datatypes are pooled (`poolReadings`). This also works next to SWRL rules.
+- **`owl:real` in `--classify`:** the saturation and coupled classifiers now take it.
+
+### Changed
+
+- **Less work for the same answers:** compared with the previous state of `main`, classification executes about 10% fewer instructions on ORE 2015 and 16% fewer on the wide corpus. No answer changed.
+- **Small ontologies with individuals and nominals:** the quick model finder merges individuals that must be equal and neighbours an at-most restriction joins, uses listed individuals as witnesses, and checks axioms only near changed nodes.
+- **Data values:** only the group of data properties a new label concerns is solved again, and more values than a covering upper bound allows are refused before any search.
+- **Simplified before classifying:** property axioms that always hold (transitive `owl:topObjectProperty`), class expressions that hold everywhere (at least 0), and repeated datatype definitions.
+- **`DisjointUnion` of `owl:Thing` or `owl:Nothing`** is read as OWL 2 defines it.
+
 ## v1.4.13 (2026-12-24)
 
 ### Added
