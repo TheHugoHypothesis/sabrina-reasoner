@@ -1,5 +1,6 @@
 import Sabrina.Semantics.OWL2.ClassHierarchy
 import Sabrina.Logics.Parallel
+import Sabrina.Observability.MemoryBudget
 
 /-! # Parallel helpers and hierarchy assembly for certified classifiers
 
@@ -13,15 +14,42 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Classification
 open Sabrina.Parallel (spawnChunks)
 
+/-- `xs` in at most `n + 1` parts of `chunk` elements; the last has the rest. -/
+def partsOf {α : Type} (chunk : Nat) : Nat → List α → List (List α)
+  | 0, xs => [xs]
+  | _ + 1, [] => []
+  | n + 1, x :: xs =>
+    let (front, rest) := (x :: xs).splitAt chunk
+    front :: partsOf chunk n rest
+
+/-- The result of every part. Those without one gave their memory back (`Observability.attempt`): they run again, half
+as many side by side in every round, and those left after the last round alone, one by one. -/
+def finishParts {α β : Type} (f : α → β) : Nat → List (α × Option β) → List β
+  | 0, ys => ys.map fun y => match y.2 with
+    | some r => r
+    | none => f y.1
+  | rounds + 1, ys =>
+    if ys.all (·.2.isSome) then finishParts f 0 ys
+    else
+      let sideBySide := 2 ^ (rounds + 1)
+      let again := fun (y : α × Option β) => (y.1, match y.2 with
+        | some r => some r
+        | none => Observability.attempt f y.1)
+      finishParts f rounds
+        ((spawnChunks ((ys.length + sideBySide - 1) / sideBySide) again sideBySide ys).flatMap Task.get)
+
 /-- Dynamic work-stealing parallel map: splits `xs` into fine-grained batches (~64× `workers` tasks)
     so Lean's work-stealing thread pool balances uneven critical classes dynamically while avoiding
-    per-item task overhead on trivial classes. Kernel-proved equal to `xs.map f`. -/
+    per-item task overhead on trivial classes. Under memory pressure batches give up and run again beside fewer others
+    (`finishParts`). Kernel-proved equal to `xs.map f`. -/
 def mapParallel {α β : Type} (workers : Nat) (f : α → β) (xs : List α) (tpw : Nat := 64) : List β :=
   if workers ≤ 1 || xs.length ≤ 1 then xs.map f
   else
     let targetTasks := min (workers * tpw) xs.length
     let chunk := max 1 ((xs.length + targetTasks - 1) / targetTasks)
-    (spawnChunks chunk f targetTasks xs).flatMap Task.get
+    let parts := partsOf chunk targetTasks xs
+    let run := fun part => (part, Observability.attempt (·.map f) part)
+    (finishParts (·.map f) workers.log2 ((spawnChunks 1 run parts.length parts).flatMap Task.get)).flatten
 
 /-- Evaluate `a ()` on its own task while evaluating `b ()`; semantically `(a (), b ())`.
     `@[noinline]` keeps the compiler from floating `b`'s work past `a`'s join. -/

@@ -32,12 +32,52 @@ theorem mem_buildHierarchy {NC : List IRI} {isUnsat : IRI → Bool} {subsOf : IR
       exact .inr ⟨⟨hx, hu⟩, hy⟩
     · rename_i hu; exact .inl ⟨x, hx, by rw [ite_eq_right hu]; exact h⟩
 
+theorem partsOf_flatten {α : Type} (chunk n : Nat) (xs : List α) : (partsOf chunk n xs).flatten = xs := by
+  induction n generalizing xs with
+  | zero => simp [partsOf]
+  | succ n ih =>
+    cases xs with
+    | nil => rfl
+    | cons x xs => simp only [partsOf, List.splitAt_eq, List.flatten_cons, ih, List.take_append_drop]
+
+/-- Every result is the one of `f`, wherever the results so far are. -/
+theorem finishParts_eq {α β : Type} (f : α → β) (rounds : Nat) (ys : List (α × Option β))
+    (h : ∀ y ∈ ys, ∀ r, y.2 = some r → r = f y.1) : finishParts f rounds ys = ys.map fun y => f y.1 := by
+  have last : ∀ ys : List (α × Option β), (∀ y ∈ ys, ∀ r, y.2 = some r → r = f y.1) →
+      finishParts f 0 ys = ys.map fun y => f y.1 := by
+    intro ys h
+    simp only [finishParts]
+    refine List.map_congr_left fun y hy => ?_
+    split
+    · exact h y hy _ (by assumption)
+    · rfl
+  induction rounds generalizing ys with
+  | zero => exact last ys h
+  | succ rounds ih =>
+    unfold finishParts
+    split
+    · exact last ys h
+    · dsimp only
+      rw [spawnChunks_get, ih, List.map_map]
+      · rfl
+      · intro y' hy' r hr
+        obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hy'
+        cases hc : y.2 with
+        | some r' => simp only [hc, Option.some.injEq] at hr; exact hr ▸ h y hy r' hc
+        | none => simp only [hc, Observability.attempt_eq, Option.some.injEq] at hr; exact hr.symm
+
 theorem mapParallel_eq {α β : Type} (workers : Nat) (f : α → β) (xs : List α) (tpw : Nat) :
     mapParallel workers f xs tpw = xs.map f := by
   unfold mapParallel
   split
   · rfl
-  · apply spawnChunks_get
+  · simp only [spawnChunks_get]
+    rw [finishParts_eq]
+    · simp only [List.map_map, Function.comp_def]
+      rw [← List.map_flatten, partsOf_flatten]
+    · intro y hy r hr
+      obtain ⟨part, _, rfl⟩ := List.mem_map.mp hy
+      simpa using hr.symm
 
 theorem par2_eq {α β : Type} (a : Unit → α) (b : Unit → β) :
     par2 a b = (a (), b ()) := rfl
