@@ -217,4 +217,129 @@ private def mkB1CompactBudgetDoc : String := Id.run do
   | .ok dRef, .ok dFast => docEq dRef dFast && dRef.ontology.length == 160
   | _, _ => false
 
+/-! ### Stage 3 B5: Small-document parallel chunk-splitting tests -/
+
+/-- Check that `parseDocumentWithIdWith` actually produces >= 2 parallel chunks on `s`
+    for the given `(numWorkers, minBytes, minChunkBytes)`. -/
+private def actuallySplits (s : String) (numWorkers minBytes minChunkBytes : Nat) : Bool :=
+  let len := s.utf8ByteSize
+  let initSt : FunctionalSyntaxFast.ParseState :=
+    { docId := "doc:0"
+      prefixIndex := Std.HashMap.ofList FunctionalSyntax.defaultPrefixes.reverse
+      iriBudget := FunctionalSyntax.iriExpansionBudget len }
+  match FunctionalSyntaxFast.parseHeader s len initSt (fun _ h => by cases h) with
+  | .error _ => false
+  | .ok (_, stHdr) =>
+    let bodyStart := stHdr.pos
+    let remaining := len - bodyStart
+    let maxChunks := min numWorkers FunctionalSyntaxFast.maxParallelChunks
+    if maxChunks >= 2 && remaining >= minBytes then
+      let targetChunks := max 1 (min maxChunks (remaining / max 1 minChunkBytes))
+      let chunkBytes := max 1 (remaining / targetChunks)
+      match FunctionalSyntaxFast.scanChunkBoundaries s len bodyStart chunkBytes with
+      | some (splits, bodyEnd) =>
+        !splits.isEmpty && (FunctionalSyntaxFast.buildChunkRanges splits bodyStart bodyEnd).size >= 2
+      | none => false
+    else false
+
+/-- Verify that `s` genuinely splits for 2, 4, and 16 workers and that 1, 2, 4, and 16 workers
+    all agree exactly with `FunctionalSyntax.parseDocumentWithId`. -/
+private def splitOkAllWorkers (s : String) (minBytes minChunkBytes : Nat) : Bool :=
+  actuallySplits s 2 minBytes minChunkBytes &&
+  actuallySplits s 4 minBytes minChunkBytes &&
+  actuallySplits s 16 minBytes minChunkBytes &&
+  match FunctionalSyntax.parseDocumentWithId "doc:0" s with
+  | .error _ => false
+  | .ok dRef =>
+    [1, 2, 4, 16].all fun w =>
+      match FunctionalSyntaxFast.parseDocumentWithIdWith "doc:0" s w minBytes minChunkBytes with
+      | .ok dFast => docEq dRef dFast
+      | .error _ => false
+
+/-- Verify that an invalid document fails identically across the reference parser and
+    1, 2, 4, and 16 workers under small chunk thresholds. -/
+private def splitErrAllWorkers (s : String) (minBytes minChunkBytes : Nat) : Bool :=
+  match FunctionalSyntax.parseDocumentWithId "doc:0" s with
+  | .ok _ => false
+  | .error _ =>
+    [1, 2, 4, 16].all fun w =>
+      match FunctionalSyntaxFast.parseDocumentWithIdWith "doc:0" s w minBytes minChunkBytes with
+      | .ok _ => false
+      | .error _ => true
+
+-- 1. `)`, `#`, `"`, `\\`, `<` inside quoted strings near every chunk cut
+private def splitStringsDoc : String :=
+  "Prefix(:=<http://ex.org/>)\n" ++
+  "Ontology(<http://ex.org/ont>\n" ++
+  "  Declaration(Class(:A))\n" ++
+  "  AnnotationAssertion(rdfs:label :A \"close ) paren and # hash\")\n" ++
+  "  AnnotationAssertion(rdfs:comment :A \"quote \\\" and slash \\\\ and <iri> and )\")\n" ++
+  "  DataPropertyAssertion(:dp :i1 \"x)y#z<w>\\\"q\"^^xsd:string)\n" ++
+  "  DataPropertyAssertion(:dp :i2 \"a)b)c)d\"@en-US)\n" ++
+  "  SubClassOf(:A :B)\n" ++
+  "  SubClassOf(:B :C)\n" ++
+  ")"
+
+#guard [1, 8, 16, 32, 64].all fun c => splitOkAllWorkers splitStringsDoc 1 c
+
+-- 2. `)` and `#` inside full IRIs (fragment identifiers & legal IRI chars) near cuts
+private def splitIRIsDoc : String :=
+  "Prefix(:=<http://ex.org/ns#>)\n" ++
+  "Ontology(\n" ++
+  "  Declaration(Class(<http://ex.org/a)b#c>))\n" ++
+  "  Declaration(Class(<http://ex.org/x(y)z#frag)>))\n" ++
+  "  SubClassOf(<http://ex.org/a)b#c> <http://ex.org/x(y)z#frag)>)\n" ++
+  "  SubClassOf(:C1 <http://ex.org/p#q)r>)\n" ++
+  "  ClassAssertion(<http://ex.org/a)b#c> <http://ex.org/ind#1)>)\n" ++
+  "  SubClassOf(:C2 :C3)\n" ++
+  ")"
+
+#guard [1, 8, 16, 32, 64].all fun c => splitOkAllWorkers splitIRIsDoc 1 c
+
+-- 3. `)`, `"`, `<`, `(` inside `# ... \n` and `# ... \r` comments right at chunk cuts
+private def splitCommentsDoc : String :=
+  "Prefix(:=<http://ex.org/>)\n" ++
+  "Ontology(\n" ++
+  "  # comment with ) and \"unclosed and <unclosed\n" ++
+  "  Declaration(Class(:A))# inline comment with )))) and \"\r" ++
+  "  SubClassOf(:A :B)\n" ++
+  "  # CR-terminated comment ) < \" (\r" ++
+  "  SubClassOf(:B :C)\n" ++
+  "  Annotation(rdfs:comment \"val ) # <\")\n" ++
+  "  SubClassOf(:C :D) # trailing comment ) # \" <\n" ++
+  ")"
+
+#guard [1, 8, 16, 32, 64].all fun c => splitOkAllWorkers splitCommentsDoc 1 c
+
+-- 4. Non-ASCII UTF-8 characters (`αβγ`, `日本語`, `🦉`), imports, rules, annotations, and prefix shadowing
+private def splitMixedUnicodeDoc : String :=
+  "Prefix(:=<http://wrong.example/>)\n" ++
+  "Prefix(:=<http://ex.org/>)\n" ++
+  "Ontology(<http://ex.org/u> <http://ex.org/u/v1>\n" ++
+  "  Import(<http://ex.org/imp1>)\n" ++
+  "  Declaration(Class(:αβγ))\n" ++
+  "  AnnotationAssertion(rdfs:label :αβγ \"日本語 ) # < \\\" 🦉\"@ja)\n" ++
+  "  # comment with 日本語 and ) and \"\n" ++
+  "  SubClassOf(:αβγ ObjectSomeValuesFrom(:p :δ))\n" ++
+  "  DLSafeRule(Body(ClassAtom(:αβγ Variable(:x))) Head(ClassAtom(:δ Variable(:x))))\n" ++
+  "  Import(<http://ex.org/imp2>)\n" ++
+  "  SubClassOf(:δ :ε)\n" ++
+  ")"
+
+#guard [1, 8, 16, 32, 64].all fun c => splitOkAllWorkers splitMixedUnicodeDoc 1 c
+
+-- 5. Error cases near cuts: trailing tokens, unclosed string, invalid escape, unbalanced parens
+#guard [1, 8, 16].all fun c =>
+  splitErrAllWorkers
+    "Prefix(:=<http://ex.org/>)\nOntology(\nSubClassOf(:A :B)\nSubClassOf(:B :C)\n) SubClassOf(:C :D)"
+    1 c
+#guard [1, 8, 16].all fun c =>
+  splitErrAllWorkers
+    "Prefix(:=<http://ex.org/>)\nOntology(\nSubClassOf(:A :B)\nAnnotationAssertion(rdfs:label :A \"unterminated))\nSubClassOf(:B :C)\n)"
+    1 c
+#guard [1, 8, 16].all fun c =>
+  splitErrAllWorkers
+    "Prefix(:=<http://ex.org/>)\nOntology(\nSubClassOf(:A :B)\nAnnotationAssertion(rdfs:label :A \"bad \\x escape\")\nSubClassOf(:B :C)\n)"
+    1 c
+
 end SabrinaTests.FunctionalSyntaxSpecTests
