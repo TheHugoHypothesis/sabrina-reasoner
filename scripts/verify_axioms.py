@@ -471,6 +471,11 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.FunctionalSyntaxComplete.parseDocumentWithId_sound",
     "Sabrina.OWL2.FunctionalSyntaxComplete.parseDocumentWithId_complete_or_budget",
     "Sabrina.OWL2.FunctionalSyntaxComplete.parseDocumentWithId_of_Denotes_or_budget",
+    "Sabrina.OWL2.FunctionalSyntaxFast.parseDocumentWithId_ok_iff",
+    "Sabrina.OWL2.FunctionalSyntaxFast.parseDocumentWithId_sound",
+    "Sabrina.OWL2.FunctionalSyntaxFast.parseDocumentWithId_complete_or_budget",
+    "Sabrina.OWL2.FunctionalSyntaxFast.parseDocumentWithId_of_Denotes_or_budget",
+    "Sabrina.OWL2.FunctionalSyntaxFast.parseDocument_ok_iff",
 ]
 
 
