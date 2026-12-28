@@ -42,10 +42,9 @@ private def givesBack (level : Nat) : BaseIO Bool := do
   match (← attemptsRef.get)[tid]? with
   | some true => return true
   | some false =>
-    if level ≥ 3 || (← giveBackRef.modifyGet fun asked => (asked, false)) then
-      attemptsRef.modify (·.insert tid true)
-      return true
-    return false
+    let asked ← if level ≥ 3 then pure true else giveBackRef.modifyGet fun asked => (asked, false)
+    if asked then attemptsRef.modify (·.insert tid true)
+    return asked
   | none =>
     if level ≥ 3 then memoryShortRef.set true
     return level ≥ 3
@@ -162,7 +161,9 @@ private partial def watchLoop (budget : Nat) (onFull : Nat → IO Unit) (last : 
       IO.eprintln (renderEvent "memory.level" [("level", .nat level), ("used_mb", .nat (used / 1000000)),
         ("budget_mb", .nat (budget / 1000000))])
   if level ≥ 2 then giveBackRef.set true
-  if used ≥ budget && !(← answeringRef.modifyGet fun a => (a, true)) then onFull budget
+  -- Nested: `(← …)` in a condition runs whatever stands before it.
+  if used ≥ budget then
+    if !(← answeringRef.modifyGet fun a => (a, true)) then onFull budget
   IO.sleep (if level == 0 then 20 else 5)
   watchLoop budget onFull level
 
