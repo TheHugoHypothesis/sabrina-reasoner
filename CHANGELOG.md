@@ -23,7 +23,19 @@ On 5,000 further ontologies from outside ORE, collected to see whether SABRINA i
 
 ### Benchmark
 
+Largest gains among the ontologies that both versions solve:
+
+| | v1.4.13 | v1.5.0 |
+|---|---|---|
+| `ore_ont_5753` | 58.5 s | **2.7 s** |
+| `ore_ont_1886` | 53.5 s | **1.1 s** |
+| `ore_ont_4049` | 45.1 s | **1.5 s** |
+| `ore_ont_16853` | 39.9 s | **0.3 s** |
+| `ore_ont_9540` | 36.2 s | **5.1 s** |
+| `ore_ont_9577` | 35.9 s | **7.3 s** |
+
 - Newly solved are `ore_ont_20`, `1270`, `2738`, `2874`, `10568`, `10926`, `10949`, `15074`, `15687`, `15846` and `16286`.
+- A few ontologies take longer, the most `ore_ont_16008` (3.8 s to 7.5 s) and `ore_ont_12898` (9.9 s to 12.7 s).
 - The times were measured at `2e3eff0`; later changes made the same answers cheaper still.
 
 ### Added
@@ -38,24 +50,118 @@ On 5,000 further ontologies from outside ORE, collected to see whether SABRINA i
 
 ### Changed
 
-- **`.ofn` files that break the grammar are refused.** These used to be read, some of them with a wrong meaning: escapes other than `\"` and `\\` in a string, characters that XML forbids, a missing space between two names or before a string, language tags that are not well formed (`@en_US`, `@ en`), too few arguments (`ObjectUnionOf` with one class, an empty `ObjectOneOf`), relative IRIs, and the empty label `_:`. No benchmark ontology is affected. (`14bcad6`, `32c4f40`)
-- **`.ofn` files are read with 5 to 9% fewer instructions,** through byte tables. (`0faf5e2`)
-- **Property axioms that cannot matter are left out.** An ontology that imports a large set of relations declares domains, ranges and chains for many properties it never uses, and saturation put them on every node. The properties that no class axiom or assertion can use are dropped, with a proof (`PropertyModule.lean`). This solved `ore_ont_1270` and `ore_ont_16286`, which needed more than 20 GB. (`2b36ce9`, `7bb2ee3`, `2072f38`, `3543d4a`)
-- **Property ranges** go to the target of an edge instead of labelling every node. (`53ff62b`, `e9ad824`, `19009cb`, `ed8d4e6`, `0958d56`)
-- **Simpler axioms before classifying:** unions on the left are split only where it helps, and long ones are flattened in linear time; each distinct existential on the left gets one name; class expressions that hold everywhere (at least 0) and property axioms that always hold (transitive `owl:topObjectProperty`) are dropped. (`6b2e828`, `3f099eb`, `f4687fb`, `c1fad2c`, `5642628`, `54db417`)
-- **Saturation and its check:** the Kernel checks edges through lists per node, in small pieces run in parallel, while the log is still being replayed. A neighbour that already has what an edge gives is reused, and hierarchies of properties are closed without visiting properties that join nothing. (`8f375f8`, `045db85`, `c63b372`, `9cb57ec`, `3368515`, `fda622b`, `4124394`, `12eb434`)
-- **Search class by class:** large models are searched in place with a backup every few steps instead of a copy at every choice, axioms with several conditions are found by the labels of a node, and the model search pays for the labels it adds. The refutation search doubles its nodes each turn, the first look for an inconsistency grows with the ontology, and the search that does not reuse nodes runs one turn later. (`617d948`, `750b3e7`, `175e7e2`, `d3ed1b0`, `811bbd3`, `0d0d410`, `bcd8d59`, `5cc8a68`, `c040f5b`)
-- **Models of the individuals:** when the first model does not suit a class, others are tried for every open class, in parallel. The open classes share the price of a new model, the most specific ones choose it, and a class can get one of its own from the hypertableau. (`914903f`, `17d8b44`, `facfe04`, `6821375`, `1cca26b`, `b1889ec`)
-- **Shared models with individuals** were nearly always rejected. Each individual now has one node, individuals that are replaced are copied for whoever uses them, and the Kernel check accepts individuals and predecessors as neighbours where the semantics allows it. `ore_ont_9577` takes 7 s instead of 36 s, `ore_ont_9151` 5 s instead of 23 s. (`fa6a50f`, `d985895`, `41ccb10`, `9a34b74`, `9f9499d`)
-- **The hypertableau has no size limit.** On large ontologies it gets a full share of the work after a clash, and otherwise pays for its own translation first (`Hypertableau.turnWork`). When the Kernel rejects one of its models, it goes back to the choices that caused it. It counts a parent as a neighbour, finds repeated nodes behind transitive properties, and asks only the data questions the checker asks. Merging two nodes in the check of a refutation costs only what mentions them. (`6838571`, `9a56d4f`, `b67d22f`, `8a8910e`, `0907ca8`, `6de255a`, `c1fd0c6`, `8572e50`)
-- **Data values:** only the group of data properties that a new label concerns is solved again, answers about sets of labels are kept, ranges are checked before a label is taken, and more values than an upper bound allows are refused without a search. Duplicate samples are removed in linear time, which solved `ore_ont_20`. (`8291eaf`, `d71a355`, `d083989`, `b6c673c`, `7b2c21a`, `63ce3ed`)
-- **Small ontologies with individuals and nominals:** the quick model finder merges individuals that must be equal and neighbours that an at-most restriction joins, uses listed individuals as witnesses, and checks axioms only near changed nodes. (`3c83be0`, `ae4a7b5`, `dfd421e`)
-- **Rules over data values nobody asserted:** instances whose body is asserted fire before the search tries values. (`ab91a3b`)
-- **New PGO profile** for the release binaries, written with the current engines: 4 to 5% fewer instructions on most ontologies it was not trained on.
-- **Release page:** one archive per system with all programs, a download table, and a text written from this file (`scripts/release_notes.py`). The single programs keep their names.
-- **Memory of the final answer** is left to the end of the process instead of being freed piece by piece. (`aa79038`, `221f8bf`)
-- **Tests:** the rule tests are 14 files that run side by side (45 s instead of about 200 s), the growth tests no longer take a change of engine for growth, and the generator of the round-trip tests writes only valid documents. (`0e74ca3`, `cdf8c6f`, `b65c39d`)
-- **A few ontologies take longer,** the most `ore_ont_16008` (3.8 s to 7.5 s) and `ore_ont_12898` (9.9 s to 12.7 s).
+#### Engines that take turns
+
+v1.4.13 introduced the turns: the engines that decide a class rotate with growing amounts of work (`takeTurns`), instead of running in a fixed order. These changes decide who gets how much, and when:
+
+- The refutation search doubles its node limit in every turn. (`bcd8d59`)
+- The model search pays for the labels it adds, not only for its steps. (`0d0d410`)
+- The model search that does not reuse nodes runs one turn behind the one that does. (`c040f5b`)
+- Other models of the individuals are tried before a turn that costs more than building one. (`17d8b44`)
+- The classes still open share the price of a new model of the individuals. (`facfe04`)
+- The hypertableau joins in on ontologies of any size. It gets a full share after a clash, and otherwise first has to earn its own translation (`Hypertableau.turnWork`). (`6de255a`)
+- The first quick look for an inconsistency grows with the ontology. (`5cc8a68`)
+
+#### Hypertableau
+
+The engine itself came with v1.4.13.
+
+- **No size limit.** It was removed (`8a8910e`), came back because `ore_ont_15687`, `5260` and `7712` got 11 to 15% slower (`0907ca8`), and was then replaced by the rule for turns above (`6de255a`).
+- When the Kernel rejects a model, the search goes back to the choices that gave an individual foreign labels. (`6838571`)
+- It can build a model of the individuals made for one class, when the shared one does not suit it. (`b1889ec`)
+- Edges that follow from a transitive property are left out of its models, so repeated nodes are found and the model can end. (`9a56d4f`)
+- A parent counts towards the "at least" bounds of its child. (`c1fd0c6`)
+- It asks only the data questions that the checker asks. (`8572e50`)
+
+#### Coupled search
+
+- Large models are searched in place, with a backup every few steps instead of a copy at every choice. (`617d948`)
+- The edges into a node are kept in chunks, so adding one no longer copies them all. (`750b3e7`)
+- Loops over chunked arrays are compiled together with their body. (`175e7e2`)
+- Axioms with several conditions are found by the labels of a node, instead of reading all of them. (`d3ed1b0`, `811bbd3`)
+- The Kernel merges two nodes of a refutation by changing only what mentions the dropped one. (`b67d22f`)
+
+#### Models of the individuals
+
+- When the first model does not suit a class, others are tried for every open class, in parallel. (`914903f`)
+- New models are built for the most specific open classes, not for the first eight. (`6821375`)
+- The search for the first model runs beside its seeds instead of after them. (`1cca26b`)
+
+#### Models shared between classes
+
+With individuals, the Kernel nearly always rejected these models. `ore_ont_9151` now takes 5 s instead of 23 s.
+
+- Every individual has one node, and an individual that is replaced is copied for whoever still uses it. (`41ccb10`)
+- The old nodes of replaced individuals are left out. (`9f9499d`)
+- A helper node counts its predecessor as a neighbour. (`d985895`)
+- Two edges to the same individual count as one neighbour, whichever of its nodes they go to. (`9a34b74`)
+- The Kernel check accepts that individuals with an "at most" restriction have each other as neighbours. (`fa6a50f`)
+
+#### Saturation and its check
+
+- The Kernel checks edges with a list per node instead of one large hash set. (`8f375f8`)
+- The checks are cut into small pieces, and each loop is compiled with its check. (`045db85`)
+- All of them use the same parallel range check. (`c63b372`)
+- The derivation log is replayed while the graph is being checked. (`9cb57ec`)
+- A neighbour that already has everything an edge gives is reused. (`3368515`)
+- Property hierarchies are closed without visiting properties that join nothing. (`fda622b`)
+
+#### Preparing the ontology
+
+- **Unused properties:** domains, ranges and chains of properties that no class axiom or assertion can use are dropped, with a proof (`PropertyModule.lean`). This solved `ore_ont_1270` and `ore_ont_16286`, which needed more than 20 GB. (`2b36ce9`, `7bb2ee3`)
+  - The other axioms keep their order. (`2072f38`)
+  - The same happens before saturation is asked for a contradiction. (`3543d4a`)
+- **Property ranges:**
+  - A range is attached only to nodes that have the property; this solved `ore_ont_15687`. (`53ff62b`)
+  - It then moved to the target of each edge, instead of labelling every node with the rule. (`0958d56`)
+  - Exceptions on the way there: properties between individuals (`e9ad824`), properties under a universal on the left (`19009cb`), and ontologies too small to gain from it (`ed8d4e6`).
+- **Unions on the left:**
+  - They are split only under a class name. (`6b2e828`)
+  - Short ones stay whole if an axiom has them on the right. (`3f099eb`)
+  - Long ones are flattened in linear time; this solved `ore_ont_10949`. (`f4687fb`)
+- Each distinct existential on the left gets one name. (`c1fad2c`)
+- Class expressions that hold everywhere, such as "at least 0", are simplified. (`5642628`)
+- Property axioms that always hold, such as a transitive `owl:topObjectProperty`, are dropped. (`54db417`)
+
+#### Data values
+
+- Duplicate numeric samples are removed in linear time; this solved `ore_ont_20`. (`8291eaf`)
+- Only the group of data properties that got a new label is solved again. (`d083989`)
+- Answers about sets of data labels are kept. (`b6c673c`)
+- Data ranges are checked before a label is taken. (`7b2c21a`)
+- More values than an upper bound allows are refused without a search. (`63ce3ed`)
+- Data edges are indexed when they are closed under super-properties. (`d71a355`)
+- The table of data super-properties is built from one index (`4124394`), and properties without any are answered at once (`12eb434`).
+
+#### Small ontologies with individuals
+
+These changes are in the quick model finder, which proposes one model of the whole ontology.
+
+- A class limited to a list of individuals uses a listed one as its witness. (`3c83be0`)
+- Axioms are checked only near nodes that changed. (`ae4a7b5`)
+- It merges individuals that must be the same, and neighbours that an "at most" restriction joins. (`dfd421e`)
+
+#### SWRL rules
+
+- The individuals of an ontology with rules are collected in linear time. (`81dc78d`)
+- Open pairs that exclude each other are asked by halves, saturation first. (`cb92d6c`)
+- Rules over data values nobody asserted: instances whose body is asserted fire before the search tries values. (`ab91a3b`)
+
+#### Reading `.ofn` files
+
+- **Files that break the grammar are refused.** These used to be read, some of them with a wrong meaning: escapes other than `\"` and `\\` in a string, characters that XML forbids, a missing space between two names or before a string, language tags that are not well formed (`@en_US`, `@ en`), too few arguments (`ObjectUnionOf` with one class, an empty `ObjectOneOf`), relative IRIs, and the empty label `_:`. No benchmark ontology is affected. (`14bcad6`, `32c4f40`)
+- Reading takes 5 to 9% fewer instructions, through byte tables. (`0faf5e2`)
+
+#### Memory, builds, tests and documents
+
+- The large graph and the tables of the search are left to the end of the process, instead of being freed piece by piece before the answer. (`aa79038`, `221f8bf`)
+- New PGO profile for the release binaries: 4 to 5% fewer instructions on most ontologies it was not trained on. (`9f560dc`)
+- Release page with one archive per system, a download table, and a text written from this file (`scripts/release_notes.py`). The single programs keep their names. (`d965b67`)
+- The rule tests are 14 files that run side by side: 45 s instead of about 200 s. (`0e74ca3`)
+- The growth tests no longer take a change of engine for growth. (`cdf8c6f`)
+- The generator of the round-trip tests writes only valid documents. (`b65c39d`)
+- README and ARCHITECTURE are rewritten, shorter and up to date (`6786e56`, `5be6ea0`), and the ROADMAP lists only open gaps and future work (`627bf5f`, `6df02e1`).
+- This changelog. (`2a8bf0b`, `9d88adf`)
 
 ### Fixed
 
