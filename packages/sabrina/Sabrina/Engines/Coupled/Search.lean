@@ -31,7 +31,8 @@ open Sabrina.OWL2.SatGraph.Verification
 /-- Warm `CoupledSubGraphCache` by pre-solving directly critical saturation nodes bottom-up
     (and recording winning disjunct preferences). Tracks failed nodes across passes so they
     are not redundantly retried. Accepts a caller-supplied `mapFn` (e.g. `mapParallel`) so
-    ready nodes in each pass can be solved in parallel while keeping worker-count invariance. -/
+    ready nodes in each pass can be solved in parallel while keeping worker-count invariance. It ends early when memory
+    is tight: the cache only saves work. -/
 def warmCoupledCache (c : CoreTBox p) (sctx : CoupledSearchCtx) (maxNodes : Nat := 512)
     (skipNode : Nat → Bool := fun _ => false)
     (mapFn : (Nat → Nat × Option LocalGraph) → List Nat → List (Nat × Option LocalGraph) :=
@@ -45,7 +46,7 @@ def warmCoupledCache (c : CoreTBox p) (sctx : CoupledSearchCtx) (maxNodes : Nat 
   for pass in [0:4] do
     let mut progress := false
     let need := maxNodes - (solvedCount + failed.size)
-    if need == 0 then break
+    if need == 0 || Observability.memoryTight pass then break
     let cap := if pass == 0 then min need 64 else need
     let mut readyNodes : Array Nat := #[]
     for v in [0:n] do

@@ -677,6 +677,7 @@ def extractWavePayload (c : CoreTBox p) (keepModels : Bool) : CoupledClassCert �
     { subs, models := mods }
   | _ => {}
 
+/-- Keep the proofs of a wave for later ones, and unless memory is tight its models. -/
 def absorbWavePayloads (core : CoreTBox p) (sig : Std.HashSet IRI)
     (pc : ProofCache) (results : List (IRI × (Option VerifiedClassOut × WavePayload))) : ProofCache := Id.run do
   let mut unsats : Array (Nat × IntRefute) := #[]
@@ -685,7 +686,8 @@ def absorbWavePayloads (core : CoreTBox p) (sig : Std.HashSet IRI)
   for (_, (_, pay)) in results do
     if let some u := pay.unsat? then unsats := unsats.push u
     for s in pay.subs do subs := subs.push s
-    for g in pay.models do mods := mods.push g
+    if !Observability.memoryTight results.length then
+      for g in pay.models do mods := mods.push g
   if unsats.isEmpty && subs.isEmpty && mods.isEmpty then return pc
   return pc.absorb core sig unsats subs mods
 
@@ -1083,11 +1085,12 @@ def needsSearch (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result) (stBase
   | none => true
 
 /-- Stack `sharedModels[0]` onto the base state when enough critical classes remain
-    (`searchClasses ≥ 512`) to pay for certifying the stacked state. -/
+    (`searchClasses ≥ 512`) to pay for certifying the stacked state, and memory is not tight. -/
 def stackSharedModel? (core : CoreTBox p) (ix : CoreTBox.Index) (stBase : State)
     (critBase : Array Bool) (ctxBase : LocalCertCtx) (sharedModels : Array LocalGraph)
     (searchClasses : Nat) : Option (State × Array Bool × LocalCertCtx) :=
-  if searchClasses < 512 || stBase.rep.size * ctxBase.visByPair.size > 50_000_000 then none
+  if searchClasses < 512 || stBase.rep.size * ctxBase.visByPair.size > 50_000_000 ||
+      Observability.memoryTight searchClasses then none
   else match sharedModels[0]? with
     | some gBase =>
       if gBase.rep.size ≥ 1 && gBase.nomOverrides.isEmpty then
