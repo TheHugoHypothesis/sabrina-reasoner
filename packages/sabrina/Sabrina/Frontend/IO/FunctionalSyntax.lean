@@ -224,6 +224,40 @@ def isBCP47LangTagChars (cs : List Char) : Bool :=
 def isBCP47LangTag (s : String) : Bool :=
   isBCP47LangTagChars s.toList
 
+/-- ASCII lowercase conversion for case-insensitive BCP 47 grandfathered matching. -/
+def toAsciiLowerChar (c : Char) : Char :=
+  if 'A' <= c && c <= 'Z' then Char.ofNat (c.toNat + 32) else c
+
+/-- RFC 5646 §2.1 `grandfathered = irregular / regular` tags (ASCII lowercase). -/
+def bcp47Grandfathered : List String :=
+  [ "en-gb-oed", "i-ami", "i-bnn", "i-default", "i-enochian", "i-hak", "i-klingon",
+    "i-lux", "i-mingo", "i-navajo", "i-pwn", "i-tao", "i-tay", "i-tsu",
+    "sgn-be-fr", "sgn-be-nl", "sgn-ch-de",
+    "art-lojban", "cel-gaulish", "no-bok", "no-nyn", "zh-guoyu", "zh-hakka",
+    "zh-min", "zh-min-nan", "zh-xiang" ]
+
+/-- RFC 5646 §2.1 `grandfathered` validator (case-insensitive). -/
+def isBCP47GrandfatheredChars (cs : List Char) : Bool :=
+  let low := cs.map toAsciiLowerChar
+  bcp47Grandfathered.any (fun g => low == g.toList)
+
+/-- RFC 5646 §2.1 standalone `privateuse` validator (`x-1*8alphanum...`). -/
+def isBCP47StandalonePrivateUse (cs : List Char) : Bool :=
+  match splitHyphen cs with
+  | x :: q :: rest =>
+    (x == ['x'] || x == ['X']) &&
+    isSubtag isAsciiAlphanum 1 8 q &&
+    rest.all (isSubtag isAsciiAlphanum 1 8)
+  | _ => false
+
+/-- Extension E5: RFC 5646 §2.1 full `Language-Tag` (`langtag / privateuse / grandfathered`). -/
+def isBCP47LanguageTagChars (cs : List Char) : Bool :=
+  isBCP47LangTagChars cs || isBCP47StandalonePrivateUse cs || isBCP47GrandfatheredChars cs
+
+/-- String wrapper for `isBCP47LanguageTagChars`. -/
+def isBCP47LanguageTag (s : String) : Bool :=
+  isBCP47LanguageTagChars s.toList
+
 /-! ### 2. Tokens and Total Lexer (W3C §2.2 + E2) -/
 
 /-- Exact keyword set of W3C OWL 2 §13.1–§13.2 plus SABRINA's DL-Safe SWRL keywords. -/
@@ -503,7 +537,7 @@ def tokenizeCharsGo (cs : List Char) (acc : List Token) : Except String (List To
       let pair := spanLangChars [] rest
       if pair.1.isEmpty then
         .error "invalid language tag after '@' (no whitespace allowed after '@')"
-      else if !isBCP47LangTagChars pair.1 then
+      else if !isBCP47LanguageTagChars pair.1 then
         .error s!"invalid BCP 47 language tag '@{String.ofList pair.1}'"
       else if !isBoundaryHead pair.2 then
         .error s!"missing whitespace or delimiter after language tag '@{String.ofList pair.1}'"

@@ -147,6 +147,9 @@ theorem matchItem_imp_matchItemR {it : LexItem} {w : List Char}
       rcases h with ⟨hw, hlid⟩
       refine ⟨hw, ?_, isE2LocalChar_of_pnLocal hlid⟩
       intro he; subst he; exact isPNLocal_nonempty hlid rfl
+    | langTag tag =>
+      rcases h with ⟨hw, hbcp⟩
+      exact ⟨hw, Or.inl hbcp⟩
     | _ => exact h
   | _ => exact h
 
@@ -160,6 +163,9 @@ theorem matchItemR_nonempty {it : LexItem} {w : List Char} (h : MatchItemR it w)
       intro he; rw [he] at hw; simp at hw
     | nodeID lid =>
       rcases h with ⟨hw, _, _⟩
+      intro he; rw [he] at hw; cases hw
+    | langTag tag =>
+      rcases h with ⟨hw, _⟩
       intro he; rw [he] at hw; cases hw
     | _ => exact matchItem_nonempty (by simpa [MatchItemR] using h)
   | _ => exact matchItem_nonempty (by simpa [MatchItemR] using h)
@@ -298,6 +304,47 @@ private theorem nodeID_R_vs_other {lid : String} {it2 : LexItem} {w : List Char}
       injection hrest with _ hl
       rw [string_toList_inj hl]
 
+private theorem langTag_R_vs_other {tag : String} {it2 : LexItem} {w : List Char}
+    (h1 : MatchItemR (.tok (.langTag tag)) w) (h2 : MatchItemR it2 w) :
+    it2 = .tok (.langTag tag) := by
+  rcases h1 with ⟨hw1, htag⟩
+  cases it2 with
+  | ws =>
+    rcases h2 with ⟨_, hws⟩
+    have := hws '@' (by rw [hw1]; simp)
+    rcases this with h | h | h | h <;> cases h
+  | comment =>
+    rcases h2 with ⟨_, hw2, _⟩; rw [hw1] at hw2; cases hw2
+  | tok t2 =>
+    cases t2 with
+    | lparen | rparen | eq | caret2 => rw [hw1] at h2; cases h2
+    | fullIRI _ => rcases h2 with ⟨hw2, _⟩; rw [hw1] at hw2; cases hw2
+    | quotedStr _ => rcases h2 with ⟨_, hw2, _⟩; rw [hw1] at hw2; cases hw2
+    | langTag tag2 =>
+      rcases h2 with ⟨hw2, _⟩
+      rw [hw1] at hw2; injection hw2 with _ hl
+      rw [string_toList_inj hl]
+    | nat _ =>
+      have hdig := digitsVal_all_digit h2 '@' (by rw [hw1]; simp)
+      exact (digit_ne hdig '@' (by decide) rfl).elim
+    | keyword k =>
+      rcases h2 with ⟨hk, hw2⟩
+      have halpha := (mem_allKeywords_props hk).2 '@' (by rw [← hw2, hw1]; simp)
+      exact (alpha_ne halpha '@' (by decide) (by decide) rfl).elim
+    | prefixName p2 =>
+      rcases h2 with ⟨hw2, hpfx2⟩
+      rcases hpfx2 with rfl | hp
+      · rw [hw1] at hw2; cases hw2
+      · obtain ⟨c0, _, hp', hb⟩ := isPNPrefix_head hp
+        rw [hp'] at hw2; rw [hw1] at hw2; injection hw2 with hc
+        exact (pnBase_ne hb '@' (by decide) (by decide) (by decide) hc.symm).elim
+    | abbrevIRI _ _ =>
+      have := abbrevIRI_R_vs_other h2 (show MatchItemR (.tok (.langTag tag)) w from ⟨hw1, htag⟩)
+      cases this
+    | nodeID _ =>
+      have := nodeID_R_vs_other h2 (show MatchItemR (.tok (.langTag tag)) w from ⟨hw1, htag⟩)
+      cases this
+
 /-- No-ties theorem for `MatchItemR`: distinct `LexItem`s never match the same word. -/
 theorem matchItemR_unique {it1 it2 : LexItem} {w : List Char}
     (h1 : MatchItemR it1 w) (h2 : MatchItemR it2 w) : it1 = it2 := by
@@ -306,12 +353,14 @@ theorem matchItemR_unique {it1 it2 : LexItem} {w : List Char}
     cases t1 with
     | abbrevIRI p1 l1 => exact (abbrevIRI_R_vs_other h1 h2).symm
     | nodeID lid1 => exact (nodeID_R_vs_other h1 h2).symm
+    | langTag tag1 => exact (langTag_R_vs_other h1 h2).symm
     | _ =>
       cases it2 with
       | tok t2 =>
         cases t2 with
         | abbrevIRI p2 l2 => exact abbrevIRI_R_vs_other h2 h1
         | nodeID lid2 => exact nodeID_R_vs_other h2 h1
+        | langTag tag2 => exact langTag_R_vs_other h2 h1
         | _ => exact matchItem_unique h1 h2
       | _ => exact matchItem_unique h1 h2
   | _ =>
@@ -320,6 +369,7 @@ theorem matchItemR_unique {it1 it2 : LexItem} {w : List Char}
       cases t2 with
       | abbrevIRI p2 l2 => exact abbrevIRI_R_vs_other h2 h1
       | nodeID lid2 => exact nodeID_R_vs_other h2 h1
+      | langTag tag2 => exact langTag_R_vs_other h2 h1
       | _ => exact matchItem_unique h1 h2
     | _ => exact matchItem_unique h1 h2
 
@@ -678,10 +728,116 @@ private theorem mem_of_append_longer {α : Type} {w w' rest rest' : List α} {c 
       have hlt' : as.length < bs.length := by simpa using hlt
       exact List.mem_cons_of_mem b (ih htl hlt')
 
+private theorem isBCP47LanguageTag_chars {tag : List Char} (h : IsBCP47LanguageTag tag) :
+    tag ≠ [] ∧ ∀ c ∈ tag, IsAsciiAlphanum c ∨ c = '-' := by
+  have hjoin : ∀ ps : List (List Char), (∀ s ∈ ps, ∀ c ∈ s, IsAsciiAlphanum c) →
+      ∀ c ∈ JoinHyphen ps, IsAsciiAlphanum c ∨ c = '-' := by
+    intro ps hp c hc
+    induction ps with
+    | nil => simp [JoinHyphen] at hc
+    | cons p rest ih =>
+      cases rest with
+      | nil => exact Or.inl (hp p (List.mem_cons_self ..) c hc)
+      | cons q qs =>
+        simp only [JoinHyphen, List.mem_append, List.mem_cons] at hc
+        rcases hc with h1 | rfl | h2
+        · exact Or.inl (hp p (List.mem_cons_self ..) c h1)
+        · exact Or.inr rfl
+        · exact ih (fun s hs => hp s (List.mem_cons_of_mem _ hs)) h2
+  rcases h with hlt | ⟨priv, hpriv, rfl⟩ | ⟨g, hg, hmap⟩
+  · rcases hlt with ⟨lang, script, region, variants, exts, priv,
+      hlang, hscript, hregion, hvars, hexts, hpriv, rfl⟩
+    have hne : JoinHyphen (lang ++ script ++ region ++ variants ++ exts.flatten ++ priv) ≠ [] := by
+      have hf : ∃ p rest, lang ++ script ++ region ++ variants ++ exts.flatten ++ priv = p :: rest ∧ p ≠ [] := by
+        rcases hlang with ⟨p, ext, rfl, hp, _⟩ | ⟨p, rfl, hp⟩
+        · refine ⟨p, ext ++ script ++ region ++ variants ++ exts.flatten ++ priv, by simp, ?_⟩
+          intro h0; have := hp.1; simp [h0] at this
+        · refine ⟨p, script ++ region ++ variants ++ exts.flatten ++ priv, by simp, ?_⟩
+          intro h0; have := hp.1; simp [h0] at this
+      rcases hf with ⟨p, rest, heq, hpne⟩
+      rw [heq]; cases rest with
+      | nil => exact hpne
+      | cons _ _ => simp only [JoinHyphen]; intro h0; cases p <;> simp at h0 hpne
+    refine ⟨hne, hjoin _ ?_⟩
+    intro s hs c hc
+    simp only [List.mem_append, List.mem_flatten] at hs
+    rcases hs with (((((hs | hs) | hs) | hs) | ⟨e, he, hs⟩) | hs)
+    · rcases hlang with ⟨p, ext, rfl, hp, hext⟩ | ⟨p, rfl, hp⟩
+      · rcases List.mem_cons.mp hs with rfl | hs
+        · exact Or.inl (hp.2.2 c hc)
+        · rcases hext with rfl | ⟨_, _, ha⟩
+          · simp at hs
+          · exact Or.inl ((ha s hs).2.2 c hc)
+      · simp at hs; subst hs; exact Or.inl (hp.2.2 c hc)
+    · rcases hscript with rfl | ⟨sc, rfl, hsc⟩
+      · simp at hs
+      · simp at hs; subst hs; exact Or.inl (hsc.2.2 c hc)
+    · rcases hregion with rfl | ⟨rg, rfl, hrg⟩
+      · simp at hs
+      · simp at hs; subst hs
+        rcases hrg with hrg | hrg
+        · exact Or.inl (hrg.2.2 c hc)
+        · exact Or.inr (hrg.2.2 c hc)
+    · rcases hvars s hs with hv | ⟨d, a, b, c', rfl, hd, ha, hb, hc'⟩
+      · exact hv.2.2 c hc
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
+        rcases hc with rfl | rfl | rfl | rfl
+        · exact Or.inr hd
+        · exact ha
+        · exact hb
+        · exact hc'
+    · rcases hexts e he with ⟨sig, rest, rfl, ⟨c0, rfl, hc0, _, _⟩, _, hrest⟩
+      rcases List.mem_cons.mp hs with rfl | hs
+      · simp at hc; subst hc; exact hc0
+      · exact (hrest s hs).2.2 c hc
+    · rcases hpriv with rfl | ⟨x, rest, rfl, hx, _, hrest⟩
+      · simp at hs
+      · rcases List.mem_cons.mp hs with rfl | hs
+        · rcases hx with rfl | rfl <;>
+            (simp at hc; subst hc; exact Or.inl (by unfold IsAsciiAlpha; decide))
+        · exact (hrest s hs).2.2 c hc
+  · rcases hpriv with ⟨x, rest, rfl, hx, hneRest, hrest⟩
+    have hne : JoinHyphen (x :: rest) ≠ [] := by
+      cases rest with
+      | nil => exact False.elim (hneRest rfl)
+      | cons _ _ =>
+        simp only [JoinHyphen]
+        rcases hx with rfl | rfl <;> simp
+    refine ⟨hne, hjoin _ ?_⟩
+    intro s hs c hc
+    rcases List.mem_cons.mp hs with rfl | hs
+    · rcases hx with rfl | rfl <;>
+        (simp at hc; subst hc; exact Or.inl (by unfold IsAsciiAlpha; decide))
+    · exact (hrest s hs).2.2 c hc
+  · have hgf : ∀ g ∈ bcp47Grandfathered, g.toList ≠ [] ∧
+        ∀ d ∈ g.toList, ('a' ≤ d ∧ d ≤ 'z') ∨ d = '-' := by decide
+    obtain ⟨hgne, hgch⟩ := hgf g hg
+    refine ⟨fun hnil => by rw [hnil] at hmap; exact hgne hmap.symm, ?_⟩
+    intro c hc
+    have hd : toAsciiLowerChar c ∈ g.toList := by
+      rw [← hmap]; exact List.mem_map_of_mem hc
+    have hlow := hgch (toAsciiLowerChar c) hd
+    unfold toAsciiLowerChar at hlow
+    split at hlow
+    · rename_i hAZ; exact Or.inl (Or.inl (Or.inl hAZ))
+    · rcases hlow with haz | hdash
+      · exact Or.inl (Or.inl (Or.inr haz))
+      · exact Or.inr hdash
+
+private theorem not_sep_of_langTag_char {c : Char} (h : IsAsciiAlphanum c ∨ c = '-') :
+    ¬ IsWS c ∧ ¬ IsDelimiter c ∧ c ≠ '#' := by
+  rcases h with (ha | hd) | rfl
+  · exact ⟨fun hw => isWS_not_alpha hw ha, alpha_not_delim ha,
+      alpha_ne ha '#' (by decide) (by decide)⟩
+  · exact ⟨fun hw => isWS_not_digit hw hd, digit_not_delim hd, digit_ne hd '#' (by decide)⟩
+  · refine ⟨?_, ?_, by decide⟩
+    · rintro (h | h | h | h) <;> cases h
+    · rintro (h | h | h | h | h | h | h) <;> cases h
+
 private theorem matchItemR_eq_matchItem_of_special_head {it : LexItem} {w : List Char}
     {c0 : Char} {rest : List Char}
     (hm : MatchItemR it w) (hw : w = c0 :: rest)
-    (hs : IsWS c0 ∨ c0 = '#' ∨ IsDelimiter c0 ∨ c0 = '"') :
+    (hs : IsWS c0 ∨ c0 = '#' ∨ (IsDelimiter c0 ∧ c0 ≠ '@') ∨ c0 = '"') :
     MatchItem it w := by
   cases it with
   | tok t =>
@@ -690,12 +846,12 @@ private theorem matchItemR_eq_matchItem_of_special_head {it : LexItem} {w : List
       obtain ⟨_, c1, _, hw1, hc1⟩ := abbrevIRI_R_head_and_colon hm
       rw [hw] at hw1; injection hw1 with hc; subst hc
       rcases hc1 with rfl | hb
-      · rcases hs with h | h | h | h
+      · rcases hs with h | h | ⟨h, _⟩ | h
         · rcases h with h' | h' | h' | h' <;> cases h'
         · cases h
         · rcases h with h' | h' | h' | h' | h' | h' | h' <;> cases h'
         · cases h
-      · rcases hs with h | h | h | h
+      · rcases hs with h | h | ⟨h, _⟩ | h
         · exact (isPNCharsBase_not_ws hb h).elim
         · exact (pnBase_ne hb '#' (by decide) (by decide) (by decide) h).elim
         · exact (pnBase_not_delim hb h).elim
@@ -703,17 +859,25 @@ private theorem matchItemR_eq_matchItem_of_special_head {it : LexItem} {w : List
     | nodeID lid =>
       rcases hm with ⟨hw1, _, _⟩
       rw [hw] at hw1; injection hw1 with hc; subst hc
-      rcases hs with h | h | h | h
+      rcases hs with h | h | ⟨h, _⟩ | h
       · rcases h with h' | h' | h' | h' <;> cases h'
       · cases h
       · rcases h with h' | h' | h' | h' | h' | h' | h' <;> cases h'
+      · cases h
+    | langTag tag =>
+      rcases hm with ⟨hw1, _⟩
+      rw [hw] at hw1; injection hw1 with hc; subst hc
+      rcases hs with h | h | ⟨_, hne⟩ | h
+      · rcases h with h' | h' | h' | h' <;> cases h'
+      · cases h
+      · exact (hne rfl).elim
       · cases h
     | _ => exact hm
   | _ => exact hm
 
 private theorem greedyMatch_imp_greedyMatchR_special {cs w rest : List Char} {it : LexItem}
     (hg : GreedyMatch cs it w rest)
-    (hs : ∀ c0 r, w = c0 :: r → IsWS c0 ∨ c0 = '#' ∨ IsDelimiter c0 ∨ c0 = '"') :
+    (hs : ∀ c0 r, w = c0 :: r → IsWS c0 ∨ c0 = '#' ∨ (IsDelimiter c0 ∧ c0 ≠ '@') ∨ c0 = '"') :
     GreedyMatchR cs it w rest := by
   obtain ⟨heq, hm, hmax⟩ := hg
   refine ⟨heq, matchItem_imp_matchItemR hm, ?_⟩
@@ -742,60 +906,130 @@ private theorem greedyMatch_imp_greedyMatchR_of_boundary {cs w rest : List Char}
   cases w with
   | nil => exact (matchItem_nonempty hm rfl).elim
   | cons c0 r =>
-    by_cases hs : IsWS c0 ∨ c0 = '#' ∨ IsDelimiter c0 ∨ c0 = '"'
+    by_cases hs : IsWS c0 ∨ c0 = '#' ∨ (IsDelimiter c0 ∧ c0 ≠ '@') ∨ c0 = '"'
     · exact greedyMatch_imp_greedyMatchR_special ⟨heq, hm, hmax⟩ (fun c1 r1 h => by
         injection h with hc; subst hc; exact hs)
-    · have hns : ¬ IsWS c0 ∧ c0 ≠ '#' ∧ ¬ IsDelimiter c0 ∧ c0 ≠ '"' :=
-        ⟨fun h => hs (Or.inl h), fun h => hs (Or.inr (Or.inl h)),
-         fun h => hs (Or.inr (Or.inr (Or.inl h))), fun h => hs (Or.inr (Or.inr (Or.inr h)))⟩
-      refine ⟨heq, matchItem_imp_matchItemR hm, ?_⟩
-      intro it' w' rest' heq' hm'
-      cases w' with
-      | nil => simp
-      | cons c0' r' =>
-        have hc : c0 = c0' := by
-          have h := heq.symm.trans heq'
-          injection h
-        subst hc
-        rcases hbd with rfl | ⟨c, rest0, rfl, hcs⟩
-        · have hlen := congrArg List.length (heq.symm.trans heq')
-          simp only [List.append_nil, List.length_append, List.length_cons] at hlen ⊢
-          omega
-        · by_cases hle : (c0 :: r').length ≤ (c0 :: r).length
-          · exact hle
-          · have hlt : (c0 :: r).length < (c0 :: r').length := Nat.lt_of_not_ge hle
-            have hmem : c ∈ c0 :: r' := mem_of_append_longer (heq.symm.trans heq') hlt
-            have hns' := not_sep_of_nonSpecial_matchItemR hm' rfl hns c hmem
-            rcases hcs with hd | hw' | hh
-            · exact (hns'.2.1 hd).elim
-            · exact (hns'.1 hw').elim
-            · exact (hns'.2.2 hh).elim
+    · by_cases hat : c0 = '@'
+      · subst hat
+        refine ⟨heq, matchItem_imp_matchItemR hm, ?_⟩
+        intro it' w' rest' heq' hm'
+        cases w' with
+        | nil => simp
+        | cons c0' r' =>
+          have hc : '@' = c0' := by injection (heq.symm.trans heq')
+          subst hc
+          rcases hbd with rfl | ⟨c, rest0, rfl, hcs⟩
+          · have hlen := congrArg List.length (heq.symm.trans heq')
+            simp only [List.append_nil, List.length_append, List.length_cons] at hlen ⊢
+            omega
+          · by_cases hle : ('@' :: r').length ≤ ('@' :: r).length
+            · exact hle
+            · have hlt : ('@' :: r).length < ('@' :: r').length := Nat.lt_of_not_ge hle
+              have hmem : c ∈ r' := by
+                have := mem_of_append_longer (heq.symm.trans heq') hlt
+                -- '@' :: r is nonempty, so c cannot be the first element '@'
+                have htl : r ++ c :: rest0 = r' ++ rest' := by
+                  injection (heq.symm.trans heq')
+                exact mem_of_append_longer htl (by simpa using hlt)
+              have htag : ∃ tag, it' = .tok (.langTag tag) := by
+                cases it' with
+                | ws =>
+                  have := hm'.2 '@' (by simp); rcases this with h | h | h | h <;> cases h
+                | comment => rcases hm' with ⟨_, hw, _⟩; cases hw
+                | tok t' =>
+                  cases t' with
+                  | langTag tag => exact ⟨tag, rfl⟩
+                  | lparen | rparen | eq | caret2 => cases hm'
+                  | fullIRI _ => rcases hm' with ⟨hw, _⟩; cases hw
+                  | quotedStr _ => rcases hm' with ⟨_, hw, _⟩; cases hw
+                  | nat _ => exact (digit_ne (digitsVal_all_digit hm' '@' (by simp)) '@' (by decide) rfl).elim
+                  | keyword k =>
+                    rcases hm' with ⟨hk, hw⟩
+                    exact (alpha_ne ((mem_allKeywords_props hk).2 '@' (by rw [← hw]; simp)) '@' (by decide) (by decide) rfl).elim
+                  | prefixName p =>
+                    rcases hm' with ⟨hw, hp⟩
+                    rcases hp with rfl | hpre
+                    · cases hw
+                    · obtain ⟨c1, _, hp', hb⟩ := isPNPrefix_head hpre
+                      rw [hp'] at hw; injection hw with hc
+                      exact (pnBase_ne hb '@' (by decide) (by decide) (by decide) hc.symm).elim
+                  | abbrevIRI _ _ =>
+                    obtain ⟨_, c1, _, hw1, hc1⟩ := abbrevIRI_R_head_and_colon hm'
+                    injection hw1 with hc
+                    rcases hc1 with rfl | hb
+                    · cases hc
+                    · exact (pnBase_ne hb '@' (by decide) (by decide) (by decide) hc.symm).elim
+                  | nodeID _ => rcases hm' with ⟨hw, _, _⟩; cases hw
+              obtain ⟨tag, rfl⟩ := htag
+              rcases hm' with ⟨hw', hbcp'⟩
+              injection hw' with _ hr'
+              have hch := (isBCP47LanguageTag_chars hbcp').2 c (hr' ▸ hmem)
+              have hns' := not_sep_of_langTag_char hch
+              rcases hcs with hd | hw' | hh
+              · exact (hns'.2.1 hd).elim
+              · exact (hns'.1 hw').elim
+              · exact (hns'.2.2 hh).elim
+      · have hns : ¬ IsWS c0 ∧ c0 ≠ '#' ∧ ¬ IsDelimiter c0 ∧ c0 ≠ '"' :=
+          ⟨fun h => hs (Or.inl h), fun h => hs (Or.inr (Or.inl h)),
+           fun h => hs (Or.inr (Or.inr (Or.inl ⟨h, hat⟩))),
+           fun h => hs (Or.inr (Or.inr (Or.inr h)))⟩
+        refine ⟨heq, matchItem_imp_matchItemR hm, ?_⟩
+        intro it' w' rest' heq' hm'
+        cases w' with
+        | nil => simp
+        | cons c0' r' =>
+          have hc : c0 = c0' := by
+            have h := heq.symm.trans heq'
+            injection h
+          subst hc
+          rcases hbd with rfl | ⟨c, rest0, rfl, hcs⟩
+          · have hlen := congrArg List.length (heq.symm.trans heq')
+            simp only [List.append_nil, List.length_append, List.length_cons] at hlen ⊢
+            omega
+          · by_cases hle : (c0 :: r').length ≤ (c0 :: r).length
+            · exact hle
+            · have hlt : (c0 :: r).length < (c0 :: r').length := Nat.lt_of_not_ge hle
+              have hmem : c ∈ c0 :: r' := mem_of_append_longer (heq.symm.trans heq') hlt
+              have hns' := not_sep_of_nonSpecial_matchItemR hm' rfl hns c hmem
+              rcases hcs with hd | hw' | hh
+              · exact (hns'.2.1 hd).elim
+              · exact (hns'.1 hw').elim
+              · exact (hns'.2.2 hh).elim
 
 private theorem matchItem_head_special_of_endsWithDelim {t : Terminal} {w : List Char}
     (hm : MatchItem (.tok t) w) (hd : EndsWithDelimiter w) :
-    ∀ c0 r, w = c0 :: r → IsWS c0 ∨ c0 = '#' ∨ IsDelimiter c0 ∨ c0 = '"' := by
+    ∀ c0 r, w = c0 :: r → IsWS c0 ∨ c0 = '#' ∨ (IsDelimiter c0 ∧ c0 ≠ '@') ∨ c0 = '"' := by
   obtain ⟨cl, hlast, hdel⟩ := hd
   intro c0 r hw
   cases t with
   | lparen =>
     rw [hw] at hm; injection hm with hc; subst hc
-    exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inl rfl))))
+    exact Or.inr (Or.inr (Or.inl ⟨Or.inr (Or.inl rfl), by decide⟩))
   | rparen =>
     rw [hw] at hm; injection hm with hc; subst hc
-    exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl rfl)))))
-  | eq => rw [hw] at hm; injection hm with hc; subst hc; exact Or.inr (Or.inr (Or.inl (Or.inl rfl)))
+    exact Or.inr (Or.inr (Or.inl ⟨Or.inr (Or.inr (Or.inl rfl)), by decide⟩))
+  | eq =>
+    rw [hw] at hm; injection hm with hc; subst hc
+    exact Or.inr (Or.inr (Or.inl ⟨Or.inl rfl, by decide⟩))
   | caret2 =>
     rw [hw] at hm; injection hm with hc; subst hc
-    exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))))))
+    exact Or.inr (Or.inr (Or.inl ⟨Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))), by decide⟩))
   | fullIRI _ =>
     rcases hm with ⟨hw', _⟩; rw [hw] at hw'; injection hw' with hc; subst hc
-    exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))
+    exact Or.inr (Or.inr (Or.inl ⟨Or.inr (Or.inr (Or.inr (Or.inl rfl))), by decide⟩))
   | quotedStr _ =>
     rcases hm with ⟨_, hw', _⟩; rw [hw] at hw'; injection hw' with hc; subst hc
     exact Or.inr (Or.inr (Or.inr rfl))
-  | langTag _ =>
-    rcases hm with ⟨hw', _⟩; rw [hw] at hw'; injection hw' with hc; subst hc
-    exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))))
+  | langTag tag =>
+    rcases hm with ⟨hw', hbcp⟩
+    obtain ⟨hne, hchars⟩ := isBCP47LanguageTag_chars (Or.inl hbcp)
+    have hcl : cl ∈ tag.toList := by
+      cases htl : tag.toList with
+      | nil => exact (hne htl).elim
+      | cons a as =>
+        rw [hw', htl] at hlast; simp only [List.getLast?_cons_cons] at hlast
+        exact List.mem_of_getLast? hlast
+    exact ((not_sep_of_langTag_char (hchars cl hcl)).2.1 hdel).elim
   | keyword k =>
     have hmem : cl ∈ w := List.mem_of_getLast? hlast
     rcases hm with ⟨hk, rfl⟩
@@ -1355,7 +1589,8 @@ private theorem greedyR_lparen (rest : List Char) :
           | _ => simp_all [IsWS, IsAsciiAlpha, IsAsciiDigit, IsPNCharsBase]
         | _ => simp_all [IsWS]⟩
     (fun _ _ hw => by
-      injection hw with hc; subst hc; exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inl rfl)))))
+      injection hw with hc; subst hc
+      exact Or.inr (Or.inr (Or.inl ⟨Or.inr (Or.inl rfl), by decide⟩)))
 
 private theorem greedyR_rparen (rest : List Char) :
     GreedyMatchR (')' :: rest) (.tok .rparen) [')'] rest :=
@@ -1374,7 +1609,7 @@ private theorem greedyR_rparen (rest : List Char) :
         | _ => simp_all [IsWS]⟩
     (fun _ _ hw => by
       injection hw with hc; subst hc
-      exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl rfl))))))
+      exact Or.inr (Or.inr (Or.inl ⟨Or.inr (Or.inr (Or.inl rfl)), by decide⟩)))
 
 private theorem greedyR_eq (rest : List Char) :
     GreedyMatchR ('=' :: rest) (.tok .eq) ['='] rest :=
@@ -1391,7 +1626,9 @@ private theorem greedyR_eq (rest : List Char) :
           | eq => rw [hm']; decide
           | _ => simp_all [IsWS, IsAsciiAlpha, IsAsciiDigit, IsPNCharsBase]
         | _ => simp_all [IsWS]⟩
-    (fun _ _ hw => by injection hw with hc; subst hc; exact Or.inr (Or.inr (Or.inl (Or.inl rfl))))
+    (fun _ _ hw => by
+      injection hw with hc; subst hc
+      exact Or.inr (Or.inr (Or.inl ⟨Or.inl rfl, by decide⟩)))
 
 private theorem greedyR_fullIRI {iri : String} {rest : List Char}
     (hiri : IsAbsoluteIRI iri.toList) :
@@ -1453,8 +1690,8 @@ private theorem greedyR_fullIRI {iri : String} {rest : List Char}
         | _ => simp_all [IsWS, IsAsciiAlpha, IsAsciiDigit, IsPNCharsBase]
       | _ => simp_all [IsWS]
   exact greedyMatch_imp_greedyMatchR_special h1 (fun _ _ hw => by
-    injection hw with hc
-    exact hc ▸ Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))
+    injection hw with hc; subst hc
+    exact Or.inr (Or.inr (Or.inl ⟨Or.inr (Or.inr (Or.inr (Or.inl rfl))), by decide⟩)))
 
 private theorem greedyR_sp1 {rest : List Char}
     (hnext : rest = [] ∨ ∃ c r, rest = c :: r ∧ ¬ IsWS c) :

@@ -91,6 +91,17 @@ private def bothErrContains (src needle : String) : Bool :=
       .subClassOf (.named "http://ex.org/B") (.named "http://ex.org/C")
     ])
 
+-- E5: RFC 5646 Language-Tag including standalone privateuse (@x-all) and grandfathered tags
+#guard bothOkCheck
+  "Ontology(
+     AnnotationAssertion(rdfs:label <http://ex.org/a> \"all\"@x-all)
+     AnnotationAssertion(rdfs:label <http://ex.org/a> \"priv\"@X-foo-123)
+     AnnotationAssertion(rdfs:label <http://ex.org/a> \"tlh\"@i-klingon)
+     AnnotationAssertion(rdfs:label <http://ex.org/a> \"oed\"@en-GB-oed)
+     AnnotationAssertion(rdfs:label <http://ex.org/a> \"sgn\"@sgn-BE-FR)
+   )"
+  (fun d => d.annotationAxioms.length == 5)
+
 /-! ### Item C: `#` comments and `\r` comment termination -/
 
 -- '#' immediately after a prefixed name starts a comment, not part of the local name

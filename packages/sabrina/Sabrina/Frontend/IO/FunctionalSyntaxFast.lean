@@ -551,7 +551,7 @@ private partial def scanLangTail (s : String) (len start p : Nat) :
     .error s!"invalid language tag '@{rawExtract s start p}'"
   else
     let tag := rawExtract s start p
-    if isBCP47LangTag tag then
+    if isBCP47LanguageTag tag then
       .ok (some ⟨.langTag, .none, start, p, false, p⟩)
     else
       .error s!"invalid BCP 47 language tag '@{tag}'"

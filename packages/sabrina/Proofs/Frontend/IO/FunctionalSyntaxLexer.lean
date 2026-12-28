@@ -1113,6 +1113,79 @@ theorem isBCP47LangTagChars_iff (cs : List Char) :
       rw [happ]
       exact hrest_step
 
+private theorem toAsciiLowerChar_eq (c : Char) :
+    FunctionalSyntax.toAsciiLowerChar c = FunctionalSyntaxSpec.toAsciiLowerChar c := by
+  simp [FunctionalSyntax.toAsciiLowerChar, FunctionalSyntaxSpec.toAsciiLowerChar]
+
+private theorem bcp47Grandfathered_eq :
+    FunctionalSyntax.bcp47Grandfathered = FunctionalSyntaxSpec.bcp47Grandfathered := rfl
+
+theorem isBCP47GrandfatheredChars_iff (cs : List Char) :
+    isBCP47GrandfatheredChars cs = true ↔ IsBCP47Grandfathered cs := by
+  unfold isBCP47GrandfatheredChars IsBCP47Grandfathered
+  rw [List.any_eq_true, bcp47Grandfathered_eq]
+  constructor
+  · rintro ⟨g, hg, heq⟩
+    refine ⟨g, hg, ?_⟩
+    have hmap : cs.map FunctionalSyntaxSpec.toAsciiLowerChar =
+        cs.map FunctionalSyntax.toAsciiLowerChar := by
+      congr 1; funext c; exact (toAsciiLowerChar_eq c).symm
+    rw [hmap]
+    exact beq_iff_eq.mp heq
+  · rintro ⟨g, hg, heq⟩
+    refine ⟨g, hg, beq_iff_eq.mpr ?_⟩
+    have hmap : cs.map FunctionalSyntax.toAsciiLowerChar =
+        cs.map FunctionalSyntaxSpec.toAsciiLowerChar := by
+      congr 1; funext c; exact toAsciiLowerChar_eq c
+    rw [hmap]; exact heq
+
+theorem isBCP47StandalonePrivateUse_iff (cs : List Char) :
+    isBCP47StandalonePrivateUse cs = true ↔
+      ∃ priv, IsBCP47PrivateUse priv ∧ cs = JoinHyphen priv := by
+  unfold isBCP47StandalonePrivateUse
+  constructor
+  · intro h
+    cases hsp : splitHyphen cs with
+    | nil => rw [hsp] at h; simp at h
+    | cons x tl =>
+      cases tl with
+      | nil => rw [hsp] at h; simp at h
+      | cons q rest =>
+        rw [hsp] at h
+        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.all_eq_true] at h
+        obtain ⟨⟨hx, hq⟩, hrest⟩ := h
+        have hjoin : cs = JoinHyphen (x :: q :: rest) := by
+          have := joinHyphen_splitHyphen cs; rw [hsp] at this; exact this.symm
+        refine ⟨x :: q :: rest, ⟨x, q :: rest, rfl, hx, List.cons_ne_nil _ _, ?_⟩, hjoin⟩
+        intro s hs
+        rcases List.mem_cons.mp hs with rfl | hs
+        · exact (isSubtag_iff isAsciiAlphanum_iff 1 8 s).mp hq
+        · exact (isSubtag_iff isAsciiAlphanum_iff 1 8 s).mp (hrest s hs)
+  · rintro ⟨priv, ⟨x, rest, rfl, hx, hne, hall⟩, rfl⟩
+    have hparts_ne : ∀ p ∈ x :: rest, '-' ∉ p := by
+      intro p hp hmem
+      rcases List.mem_cons.mp hp with rfl | hp
+      · rcases hx with rfl | rfl <;> simp at hmem
+      · rcases (hall p hp).2.2 '-' hmem with (h1 | h1) | h1
+        · exact absurd h1.1 (by decide)
+        · exact absurd h1.1 (by decide)
+        · exact absurd h1.1 (by decide)
+    have hsp : splitHyphen (JoinHyphen (x :: rest)) = x :: rest :=
+      splitHyphen_joinHyphen (List.cons_ne_nil _ _) hparts_ne
+    rw [hsp]
+    cases rest with
+    | nil => exact False.elim (hne rfl)
+    | cons q qs =>
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.all_eq_true]
+      exact ⟨⟨hx, (isSubtag_iff isAsciiAlphanum_iff 1 8 q).mpr (hall q (List.mem_cons_self ..))⟩,
+        fun s hs => (isSubtag_iff isAsciiAlphanum_iff 1 8 s).mpr (hall s (List.mem_cons_of_mem _ hs))⟩
+
+theorem isBCP47LanguageTagChars_iff (cs : List Char) :
+    isBCP47LanguageTagChars cs = true ↔ IsBCP47LanguageTag cs := by
+  unfold isBCP47LanguageTagChars IsBCP47LanguageTag
+  simp only [Bool.or_eq_true, isBCP47LangTagChars_iff, isBCP47StandalonePrivateUse_iff,
+    isBCP47GrandfatheredChars_iff, or_assoc]
+
 /-! ### 4. Scanner Helper Specifications -/
 
 theorem dropWhileWS_spec (cs : List Char) :
@@ -1984,6 +2057,51 @@ private theorem isLangTagChar_of_bcp47 {tag : List Char} (h : IsBCP47LangTag tag
       intro h; cases p <;> simp at h hpne
   exact ⟨hne, hjoinChars _ hpartChar⟩
 
+private theorem isLangTagChar_of_bcp47LanguageTag {tag : List Char}
+    (h : IsBCP47LanguageTag tag) :
+    tag ≠ [] ∧ ∀ c ∈ tag, isLangTagChar c = true := by
+  have hjoinChars : ∀ ps : List (List Char),
+      (∀ s ∈ ps, ∀ c ∈ s, isLangTagChar c = true) →
+      ∀ c ∈ JoinHyphen ps, isLangTagChar c = true := by
+    intro ps hp c hc
+    induction ps with
+    | nil => simp [JoinHyphen] at hc
+    | cons p rest ih =>
+      cases rest with
+      | nil => exact hp p (List.mem_cons_self ..) c hc
+      | cons q qs =>
+        simp only [JoinHyphen, List.mem_append, List.mem_cons] at hc
+        rcases hc with h1 | rfl | h2
+        · exact hp p (List.mem_cons_self ..) c h1
+        · decide
+        · exact ih (fun s hs => hp s (List.mem_cons_of_mem _ hs)) h2
+  rcases h with hlt | ⟨priv, ⟨x, rest, rfl, hx, hne, hall⟩, rfl⟩ | ⟨g, hg, hmap⟩
+  · exact isLangTagChar_of_bcp47 hlt
+  · have hne' : JoinHyphen (x :: rest) ≠ [] := by
+      cases rest with
+      | nil => exact False.elim (hne rfl)
+      | cons _ _ => rcases hx with rfl | rfl <;> simp [JoinHyphen]
+    refine ⟨hne', hjoinChars (x :: rest) ?_⟩
+    intro s hs c hc
+    rcases List.mem_cons.mp hs with rfl | hs
+    · rcases hx with rfl | rfl <;> (simp at hc; subst hc; decide)
+    · simp [isLangTagChar, isAsciiAlphanum_iff, (hall s hs).2.2 c hc]
+  · have hgAll : ∀ g' ∈ FunctionalSyntaxSpec.bcp47Grandfathered,
+        g'.toList ≠ [] ∧ ∀ d ∈ g'.toList, isLangTagChar d = true := by decide
+    have ⟨hgNe, hgChars⟩ := hgAll g hg
+    have htagNe : tag ≠ [] := by
+      intro h0; subst h0; exact hgNe hmap.symm
+    refine ⟨htagNe, fun c hc => ?_⟩
+    have hmem : FunctionalSyntaxSpec.toAsciiLowerChar c ∈ g.toList := by
+      rw [← hmap]; exact List.mem_map.mpr ⟨c, hc, rfl⟩
+    have hd := hgChars _ hmem
+    unfold FunctionalSyntaxSpec.toAsciiLowerChar at hd
+    by_cases hup : 'A' ≤ c ∧ c ≤ 'Z'
+    · simp only [isLangTagChar, isAsciiAlphanum, isAsciiAlpha, Bool.or_eq_true, Bool.and_eq_true,
+        decide_eq_true_eq]
+      exact Or.inl (Or.inl (Or.inl hup))
+    · rw [ite_eq_right (fun h => False.elim (hup h))] at hd; exact hd
+
 private theorem not_isLangTagChar_boundary {c : Char}
     (hb : IsDelimiter c ∨ IsWS c ∨ c = '#') : isLangTagChar c = false := by
   rcases hb with hd | hw | rfl
@@ -2300,7 +2418,7 @@ private theorem greedyMatchR_quotedStr {rest valChars rem : List Char}
       exact False.elim (hch.2.2.2.1 rfl)
 
 private theorem greedyMatchR_langTag {rest : List Char}
-    (hbcp : IsBCP47LangTag (spanLangChars [] rest).1) :
+    (hbcp : IsBCP47LanguageTag (spanLangChars [] rest).1) :
     GreedyMatchR ('@' :: rest) (.tok (.langTag (String.ofList (spanLangChars [] rest).1)))
       ('@' :: (spanLangChars [] rest).1) (spanLangChars [] rest).2 := by
   obtain ⟨mid, heq, h1, _, hstop⟩ := spanLangChars_spec [] rest
@@ -2315,7 +2433,7 @@ private theorem greedyMatchR_langTag {rest : List Char}
     cases t' with
     | langTag tag' =>
       rcases hm' with ⟨rfl, hbcp'⟩
-      obtain ⟨_, hchars'⟩ := isLangTagChar_of_bcp47 hbcp'
+      obtain ⟨_, hchars'⟩ := isLangTagChar_of_bcp47LanguageTag hbcp'
       injection heq' with _ htl
       have htl' : mid ++ (spanLangChars [] rest).2 = tag'.toList ++ rest' := heq.symm.trans htl
       exact Nat.le_of_not_lt fun hlt => by
@@ -2540,7 +2658,7 @@ private theorem tokenizeCharsGo_sound_aux (n : Nat) :
         by_cases hemp : (spanLangChars [] rest).1.isEmpty = true
         · simp only [hemp, ↓reduceIte] at h; cases h
         simp only [hemp, Bool.false_eq_true, ↓reduceIte] at h
-        by_cases hbcp : isBCP47LangTagChars (spanLangChars [] rest).1 = true
+        by_cases hbcp : isBCP47LanguageTagChars (spanLangChars [] rest).1 = true
         · simp only [hbcp, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
           by_cases hb : isBoundaryHead (spanLangChars [] rest).2 = true
           · simp only [hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
@@ -2548,9 +2666,9 @@ private theorem tokenizeCharsGo_sound_aux (n : Nat) :
             obtain ⟨tail, hts, htok⟩ := ih (by simp only [List.length_cons] at hlen; omega) h
             refine ⟨.langTag (String.ofList (spanLangChars [] rest).1) :: tail,
               by simpa [List.reverse_cons, List.append_assoc] using hts, ?_⟩
-            have hbcpProp := (isBCP47LangTagChars_iff _).mp hbcp
+            have hbcpProp := (isBCP47LanguageTagChars_iff _).mp hbcp
             have hgm := greedyMatchR_langTag hbcpProp
-            obtain ⟨hne, hchars⟩ := isLangTagChar_of_bcp47 hbcpProp
+            obtain ⟨hne, hchars⟩ := isLangTagChar_of_bcp47LanguageTag hbcpProp
             have hnd : ¬ EndsWithDelimiter ('@' :: (spanLangChars [] rest).1) := by
               rintro ⟨d, hlast, hd⟩
               have hmem : d ∈ (spanLangChars [] rest).1 := by
@@ -2730,7 +2848,7 @@ private theorem tokenizeCharsGo_at (rest : List Char) (acc : List Token) :
       let pair := spanLangChars [] rest
       if pair.1.isEmpty then
         .error "invalid language tag after '@' (no whitespace allowed after '@')"
-      else if !isBCP47LangTagChars pair.1 then
+      else if !isBCP47LanguageTagChars pair.1 then
         .error s!"invalid BCP 47 language tag '@{String.ofList pair.1}'"
       else if !isBoundaryHead pair.2 then
         .error s!"missing whitespace or delimiter after language tag '@{String.ofList pair.1}'"
@@ -2785,7 +2903,7 @@ private theorem step_tok {cs w rest : List Char} {t : Terminal} {ts : List Termi
       ofTerminal]
   | langTag tag =>
     rcases hm with ⟨rfl, hbcp⟩
-    obtain ⟨hne, hchars⟩ := isLangTagChar_of_bcp47 hbcp
+    obtain ⟨hne, hchars⟩ := isLangTagChar_of_bcp47LanguageTag hbcp
     have hbd : isBoundaryHead rest = true := by
       rcases hb with ⟨d, hlast, hd⟩ | hb
       · have hmem : d ∈ tag.toList := by
@@ -2830,7 +2948,7 @@ private theorem step_tok {cs w rest : List Char} {t : Terminal} {ts : List Termi
       | nil => exact False.elim (hne htl)
       | cons _ _ => rfl
     simp only [hspan, hneBool, Bool.false_eq_true, ↓reduceIte,
-      (isBCP47LangTagChars_iff _).mpr hbcp, Bool.not_true, hbd, String.ofList_toList, ih,
+      (isBCP47LanguageTagChars_iff _).mpr hbcp, Bool.not_true, hbd, String.ofList_toList, ih,
       List.map_cons, List.reverse_cons, List.append_assoc, List.singleton_append, ofTerminal]
   | keyword _ | nat _ | prefixName _ | abbrevIRI _ _ | nodeID _ =>
     have ⟨hne, hall⟩ := matchItemR_head_class hm

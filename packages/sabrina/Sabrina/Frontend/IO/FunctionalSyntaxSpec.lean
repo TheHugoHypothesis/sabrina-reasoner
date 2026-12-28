@@ -201,6 +201,31 @@ def IsBCP47LangTag (tag : List Char) : Prop :=
     (priv = [] ∨ IsBCP47PrivateUse priv) ∧
     tag = JoinHyphen (lang ++ script ++ region ++ variants ++ exts.flatten ++ priv)
 
+/-- ASCII lowercase conversion for case-insensitive BCP 47 grandfathered matching. -/
+def toAsciiLowerChar (c : Char) : Char :=
+  if 'A' ≤ c ∧ c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+
+/-- RFC 5646 §2.1 `grandfathered = irregular / regular` tags (ASCII lowercase). -/
+def bcp47Grandfathered : List String :=
+  [ "en-gb-oed", "i-ami", "i-bnn", "i-default", "i-enochian", "i-hak", "i-klingon",
+    "i-lux", "i-mingo", "i-navajo", "i-pwn", "i-tao", "i-tay", "i-tsu",
+    "sgn-be-fr", "sgn-be-nl", "sgn-ch-de",
+    "art-lojban", "cel-gaulish", "no-bok", "no-nyn", "zh-guoyu", "zh-hakka",
+    "zh-min", "zh-min-nan", "zh-xiang" ]
+
+/-- RFC 5646 §2.1 `grandfathered` production (case-insensitive per RFC 5234). -/
+def IsBCP47Grandfathered (tag : List Char) : Prop :=
+  ∃ g ∈ bcp47Grandfathered, tag.map toAsciiLowerChar = g.toList
+
+/-- **Extension E5** (`IsBCP47LanguageTag`): RFC 5646 §2.1 full `Language-Tag`
+    production (`langtag / privateuse / grandfathered`), extending W3C §2.3's
+    narrower `langtag` production to allow standalone private-use tags (such as
+    `@x-all`) and grandfathered tags (such as `@i-klingon`, `@en-GB-oed`). -/
+def IsBCP47LanguageTag (tag : List Char) : Prop :=
+  IsBCP47LangTag tag ∨
+  (∃ priv, IsBCP47PrivateUse priv ∧ tag = JoinHyphen priv) ∨
+  IsBCP47Grandfathered tag
+
 /-! #### 1.2 RFC 3987 Absolute IRIs (W3C §2.4) -/
 
 /-- Character permitted in an RFC 3987 scheme after the initial letter:
@@ -1298,10 +1323,10 @@ inductive DocumentP (docId : String) : List Terminal → ParsedDocument → Prop
 def Denotes (docId : String) (s : String) (doc : ParsedDocument) : Prop :=
   ∃ ts, Tokenizes s.toList ts ∧ DocumentP docId ts doc
 
-/-! ### 7. Reader Relation `Reads` (W3C Grammar + Named Extensions E1–E4)
+/-! ### 7. Reader Relation `Reads` (W3C Grammar + Named Extensions E1–E5)
 
 `Reads docId s doc` is the exact grammar accepted by SABRINA's `.ofn` readers. It extends
-`Denotes` by **only** the four separate, named rules `E1`–`E4` below. Every W3C document
+`Denotes` by **only** the five separate, named rules `E1`–`E5` below. Every W3C document
 satisfies `Denotes docId s doc → Reads docId s doc`, and `Reads` is still deterministic
 (`Reads docId s a → Reads docId s b → a = b`). -/
 
@@ -1328,10 +1353,12 @@ inductive PrefixDeclsR :
 def IsE2LocalChar (c : Char) : Prop :=
   IsXMLChar c ∧ ¬ IsWS c ∧ ¬ IsDelimiter c ∧ c ≠ '"' ∧ c ≠ '#'
 
-/-- **Extension E2** (`MatchItemR`): identical to `MatchItem` on every terminal except
-    `.abbrevIRI` and `.nodeID`, whose local names / labels may use any nonempty sequence
-    of `IsE2LocalChar` characters (empty local names are matched as `.prefixName` and
-    expanded by `IRIR.emptyLocal`; empty blank nodes `_:` remain rejected). -/
+/-- **Extensions E2 and E5** (`MatchItemR`): identical to `MatchItem` on every terminal except:
+    - E2: `.abbrevIRI` and `.nodeID` local names / labels may use any nonempty sequence
+      of `IsE2LocalChar` characters (empty local names are matched as `.prefixName` and
+      expanded by `IRIR.emptyLocal`; empty blank nodes `_:` remain rejected).
+    - E5: `.langTag` accepts any RFC 5646 §2.1 `Language-Tag` (`IsBCP47LanguageTag`),
+      including standalone `privateuse` and `grandfathered` tags. -/
 def MatchItemR : LexItem → List Char → Prop
   | .tok (.abbrevIRI pfx loc), w =>
       w = pfx.toList ++ ':' :: loc.toList ∧
@@ -1340,6 +1367,8 @@ def MatchItemR : LexItem → List Char → Prop
   | .tok (.nodeID lid), w =>
       w = '_' :: ':' :: lid.toList ∧
       lid ≠ "" ∧ ∀ c ∈ lid.toList, IsE2LocalChar c
+  | .tok (.langTag tag), w =>
+      w = '@' :: tag.toList ∧ IsBCP47LanguageTag tag.toList
   | item, w => MatchItem item w
 
 /-- **Extension E2**: greedy longest-match rule over `MatchItemR`. -/
