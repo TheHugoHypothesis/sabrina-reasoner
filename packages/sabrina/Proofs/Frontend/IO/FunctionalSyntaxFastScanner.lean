@@ -3981,7 +3981,7 @@ def scanAll (s : String) (len pos : Nat) : Except String (List Token) :=
     | .ok rest => .ok (tokToRef s tok :: rest)
 termination_by len - pos
 
-private theorem refScanNext_nil : refScanNext [] = .ok none := by
+theorem refScanNext_nil : refScanNext [] = .ok none := by
   unfold refScanNext; rw [refSkipWSAndComments]; rfl
 
 private theorem refSkipWSAndComments_hash (rest : List Char) :
@@ -3998,7 +3998,7 @@ private theorem refSkipWSAndComments_hash (rest : List Char) :
   · rename_i r h; simp [h]
 
 /-- Iterate `refScanNext` over `cs : List Char`. -/
-private theorem refScanNextAt_length_lt {cs rest : List Char} {t : Token}
+theorem refScanNextAt_length_lt {cs rest : List Char} {t : Token}
     (h : refScanNextAt cs = .ok (some (t, rest))) : rest.length < cs.length := by
   cases cs with
   | nil => simp [refScanNextAt] at h
@@ -4090,7 +4090,7 @@ private theorem refScanNextAt_length_lt {cs rest : List Char} {t : Token}
     rw [ite_eq_right (fun hc => False.elim (h8 hc))] at h
     cases h
 
-private theorem tokenizeCharsGo_eq_refScanNext (cs : List Char) (acc : List Token) :
+theorem tokenizeCharsGo_eq_refScanNext (cs : List Char) (acc : List Token) :
     tokenizeCharsGo cs acc =
       match refScanNext cs with
       | .error e => .error e
@@ -4208,7 +4208,7 @@ private theorem tokenizeCharsGo_eq_refScanNext (cs : List Char) (acc : List Toke
           rw [ite_eq_right (fun hc => False.elim (h8 hc)),
               ite_eq_right (fun hc => False.elim (h8 hc))]
 
-private theorem tokenizeCharsGo_acc (cs : List Char) (acc : List Token) :
+theorem tokenizeCharsGo_acc (cs : List Char) (acc : List Token) :
     tokenizeCharsGo cs acc =
       (tokenizeCharsGo cs []).map (fun toks => acc.reverse ++ toks) := by
   suffices ∀ n cs acc, cs.length ≤ n →
