@@ -39,9 +39,9 @@ namespace Sabrina.OWL2.FunctionalSyntaxFast
 
 open Sabrina.OWL2
 open Sabrina.OWL2.FunctionalSyntax
-open Sabrina.OWL2.ByteScan (byteAt rawExtract rangeEqLit isAsciiWS)
+open Sabrina.OWL2.ByteScan (byteAt rawExtract isAsciiWS)
 
-/-! ### 1. Byte-Level Primitives -/
+/-! ### 1. Byte-Level Primitives and Lookup Tables -/
 
 @[inline] private def isDelimiterByte (b : UInt8) : Bool :=
   b == 0x3D || b == 0x28 || b == 0x29 || b == 0x3C ||
@@ -72,93 +72,139 @@ open Sabrina.OWL2.ByteScan (byteAt rawExtract rangeEqLit isAsciiWS)
 @[inline] private def isLangTagByte (b : UInt8) : Bool :=
   isAsciiAlphaByte b || isAsciiDigitByte b || b == 0x2D
 
+/-- 256-byte lookup table for `<IRI>` scanning:
+    `0` = invalid ASCII, `1` = valid ASCII IRI char, `2` = `>`, `3` = non-ASCII (`>= 0x80`). -/
+private def iriByteTab : ByteArray :=
+  ByteArray.mk (Array.ofFn (n := 256) fun i =>
+    let b := UInt8.ofNat i.val
+    if b >= 0x80 then 3
+    else if b == 0x3E then 2
+    else if isAsciiIRICharByte b then 1
+    else 0)
+
+private theorem iriByteTab_size : iriByteTab.size = 256 := by
+  simp [iriByteTab, ByteArray.size]
+
+@[inline] private def iriByteClass (b : UInt8) : UInt8 :=
+  iriByteTab.uget b.toUSize (by rw [iriByteTab_size, UInt8.toNat_toUSize]; exact b.toNat_lt)
+
+/-- 256-byte lookup table for E2 word scanning:
+    `0` = non-E2 ASCII, `1` = E2 ASCII char (not `:`), `2` = `:`, `3` = non-ASCII (`>= 0x80`). -/
+private def wordByteTab : ByteArray :=
+  ByteArray.mk (Array.ofFn (n := 256) fun i =>
+    let b := UInt8.ofNat i.val
+    if b >= 0x80 then 3
+    else if b == 0x3A then 2
+    else if isAsciiE2LocalByte b then 1
+    else 0)
+
+private theorem wordByteTab_size : wordByteTab.size = 256 := by
+  simp [wordByteTab, ByteArray.size]
+
+@[inline] private def wordByteClass (b : UInt8) : UInt8 :=
+  wordByteTab.uget b.toUSize (by rw [wordByteTab_size, UInt8.toNat_toUSize]; exact b.toNat_lt)
+
+/-- 256-byte lookup table for W3C §2.2 Step 6 boundaries:
+    `1` iff W3C whitespace, `#`, or a W3C delimiter (`= ( ) < > @ ^`). -/
+private def boundaryByteTab : ByteArray :=
+  ByteArray.mk (Array.ofFn (n := 256) fun i =>
+    let b := UInt8.ofNat i.val
+    if isAsciiWS b || b == 0x23 || isDelimiterByte b then 1 else 0)
+
+private theorem boundaryByteTab_size : boundaryByteTab.size = 256 := by
+  simp [boundaryByteTab, ByteArray.size]
+
+@[inline] private def isBoundaryByte (b : UInt8) : Bool :=
+  boundaryByteTab.uget b.toUSize (by rw [boundaryByteTab_size, UInt8.toNat_toUSize]; exact b.toNat_lt) == 1
+
 /-- W3C §2.2 Step 6 boundary check after a non-delimiter-ending terminal:
     EOF, W3C whitespace, `#`, or a W3C delimiter (`= ( ) < > @ ^`). -/
 @[inline] private def isBoundaryAt (s : String) (len p : Nat) : Bool :=
   if p >= len then true
-  else
-    let b := byteAt s p
-    isAsciiWS b || b == 0x23 || isDelimiterByte b
+  else isBoundaryByte (byteAt s p)
 
-/-- Check RFC 3987 absolute-IRI scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`)
-    on `[start, stop)`. -/
-private def hasValidAbsoluteScheme (s : String) (start stop : Nat) : Bool :=
-  if start >= stop then false
-  else if !isAsciiAlphaByte (byteAt s start) then false
-  else Id.run do
-    let mut i := start + 1
-    while i < stop do
-      let b := byteAt s i
-      if b == 0x3A then return true
-      if !isSchemeContByte b then return false
-      i := i + 1
-    return false
+/-- Zero-allocation byte-range equality against a literal string, using statically bounded
+    `getUTF8Byte` (no `Id.run`, no per-byte bounds checks). -/
+@[inline] private def rangeEqLitGo (s : String) (start : Nat) (lit : String) (k n : Nat)
+    (hs : start + n ≤ s.utf8ByteSize) (hl : n ≤ lit.utf8ByteSize) : Bool :=
+  if hlt : k < n then
+    if s.getUTF8Byte ⟨start + k⟩ (Nat.lt_of_lt_of_le (by dsimp; omega) hs) !=
+       lit.getUTF8Byte ⟨k⟩ (Nat.lt_of_lt_of_le (by dsimp; omega) hl) then false
+    else rangeEqLitGo s start lit (k + 1) n hs hl
+  else true
+termination_by n - k
+
+@[inline] private def rangeEqLitFast (s : String) (start stop : Nat) (lit : String) : Bool :=
+  let n := stop - start
+  if n != lit.utf8ByteSize then false
+  else if hs : start + n ≤ s.utf8ByteSize then
+    if hl : n ≤ lit.utf8ByteSize then
+      rangeEqLitGo s start lit 0 n hs hl
+    else false
+  else false
 
 /-- Check SPARQL `PN_PREFIX` on `[start, stop)`. -/
 private def isPNPrefixRange (s : String) (start stop : Nat) : Bool :=
   if start >= stop then false
-  else Id.run do
+  else
     let b0 := byteAt s start
-    let mut p := start
     if b0 < 0x80 then
-      if !isAsciiAlphaByte b0 then return false
-      p := start + 1
+      if !isAsciiAlphaByte b0 then false
+      else go (start + 1) false
     else
       let ch := String.Pos.Raw.get s ⟨start⟩
-      if !isPNCharsBase ch then return false
-      p := (String.Pos.Raw.next s ⟨start⟩).byteIdx
-    let mut lastDot := false
-    while p < stop do
+      if !isPNCharsBase ch then false
+      else go (String.Pos.Raw.next s ⟨start⟩).byteIdx false
+where
+  go (p : Nat) (lastDot : Bool) : Bool :=
+    if hlt : p < stop then
       let b := byteAt s p
       if b < 0x80 then
-        if b == 0x2E then
-          lastDot := true
-          p := p + 1
-        else if isAsciiPNCharsByte b then
-          lastDot := false
-          p := p + 1
-        else
-          return false
+        if b == 0x2E then go (p + 1) true
+        else if isAsciiPNCharsByte b then go (p + 1) false
+        else false
       else
         let ch := String.Pos.Raw.get s ⟨p⟩
         if isPNChars ch then
-          lastDot := false
-          p := (String.Pos.Raw.next s ⟨p⟩).byteIdx
-        else
-          return false
-    return !lastDot
+          let np := (String.Pos.Raw.next s ⟨p⟩).byteIdx
+          if np > p then go np false else false
+        else false
+    else !lastDot
+  termination_by stop - p
 
-private def allDigitsRange (s : String) (start stop : Nat) : Bool :=
-  if start >= stop then false
-  else Id.run do
-    let mut i := start
-    while i < stop do
-      if !isAsciiDigitByte (byteAt s i) then return false
-      i := i + 1
-    return true
+private def allDigitsRangeGo (s : String) (i stop : Nat) : Bool :=
+  if _ : i < stop then
+    if isAsciiDigitByte (byteAt s i) then allDigitsRangeGo s (i + 1) stop
+    else false
+  else true
+termination_by stop - i
+
+@[inline] private def allDigitsRange (s : String) (start stop : Nat) : Bool :=
+  start < stop && allDigitsRangeGo s start stop
 
 /-- Skip W3C §2.2 whitespace (` `, `\t`, `\n`, `\r`) and `#` comments terminated by `\n`, `\r`,
-    or EOF, rejecting non-XML characters inside comments. -/
-private partial def skipWSAndCommentsOFN (s : String) (len p : Nat) : Except String Nat :=
-  if p >= len then .ok p
+    or EOF. Returns an unboxed byte offset (`≤ len`), or `len + 1` as a sentinel if a non-XML
+    character was encountered inside a comment (zero `Except` allocation on the hot path). -/
+private partial def skipWSAndCommentsOFN (s : String) (len p : Nat) : Nat :=
+  if p >= len then p
   else
     let b := byteAt s p
     if isAsciiWS b then skipWSAndCommentsOFN s len (p + 1)
     else if b == 0x23 then skipComment s len (p + 1)
-    else .ok p
+    else p
 where
-  skipComment (s : String) (len p : Nat) : Except String Nat :=
-    if p >= len then .ok p
+  skipComment (s : String) (len p : Nat) : Nat :=
+    if p >= len then p
     else
       let b := byteAt s p
       if b < 0x80 then
         if b == 0x0A || b == 0x0D then skipWSAndCommentsOFN s len (p + 1)
         else if b >= 0x20 || b == 0x09 then skipComment s len (p + 1)
-        else .error s!"invalid non-XML character U+{Nat.toDigits 16 b.toNat |> String.ofList} in comment"
+        else len + 1
       else
         let ch := String.Pos.Raw.get s ⟨p⟩
         if isXMLChar ch then skipComment s len (String.Pos.Raw.next s ⟨p⟩).byteIdx
-        else .error s!"invalid non-XML character U+{Nat.toDigits 16 ch.toNat |> String.ofList} in comment"
+        else len + 1
 
 /-! ### 2. Keyword Tag Table and On-Demand Slice Tokenizer -/
 
@@ -202,153 +248,153 @@ private def matchKeywordRange (s : String) (start stop : Nat) : KwTag :=
   match byteAt s start with
   | 0x41 => -- 'A'
     match n with
-    | 10 => if rangeEqLit s start stop "Annotation" then .kwAnnotation else .none
-    | 18 => if rangeEqLit s start stop "AnnotationProperty" then .kwAnnotationProperty else .none
-    | 19 => if rangeEqLit s start stop "AnnotationAssertion" then .kwAnnotationAssertion else .none
-    | 23 => if rangeEqLit s start stop "AnnotationPropertyRange" then .kwAnnotationPropertyRange else .none
+    | 10 => if rangeEqLitFast s start stop "Annotation" then .kwAnnotation else .none
+    | 18 => if rangeEqLitFast s start stop "AnnotationProperty" then .kwAnnotationProperty else .none
+    | 19 => if rangeEqLitFast s start stop "AnnotationAssertion" then .kwAnnotationAssertion else .none
+    | 23 => if rangeEqLitFast s start stop "AnnotationPropertyRange" then .kwAnnotationPropertyRange else .none
     | 24 =>
-      if rangeEqLit s start stop "AnnotationPropertyDomain" then .kwAnnotationPropertyDomain
-      else if rangeEqLit s start stop "AsymmetricObjectProperty" then .kwAsymmetricObjectProperty
+      if rangeEqLitFast s start stop "AnnotationPropertyDomain" then .kwAnnotationPropertyDomain
+      else if rangeEqLitFast s start stop "AsymmetricObjectProperty" then .kwAsymmetricObjectProperty
       else .none
     | _ => .none
   | 0x42 => -- 'B'
     match n with
-    | 4 => if rangeEqLit s start stop "Body" then .kwBody else .none
-    | 11 => if rangeEqLit s start stop "BuiltInAtom" then .kwBuiltInAtom else .none
+    | 4 => if rangeEqLitFast s start stop "Body" then .kwBody else .none
+    | 11 => if rangeEqLitFast s start stop "BuiltInAtom" then .kwBuiltInAtom else .none
     | _ => .none
   | 0x43 => -- 'C'
     match n with
-    | 5 => if rangeEqLit s start stop "Class" then .kwClass else .none
-    | 9 => if rangeEqLit s start stop "ClassAtom" then .kwClassAtom else .none
-    | 14 => if rangeEqLit s start stop "ClassAssertion" then .kwClassAssertion else .none
+    | 5 => if rangeEqLitFast s start stop "Class" then .kwClass else .none
+    | 9 => if rangeEqLitFast s start stop "ClassAtom" then .kwClassAtom else .none
+    | 14 => if rangeEqLitFast s start stop "ClassAssertion" then .kwClassAssertion else .none
     | _ => .none
   | 0x44 => -- 'D'
     match n with
-    | 8 => if rangeEqLit s start stop "Datatype" then .kwDatatype else .none
-    | 9 => if rangeEqLit s start stop "DataOneOf" then .kwDataOneOf else .none
-    | 10 => if rangeEqLit s start stop "DLSafeRule" then .kwDLSafeRule else .none
+    | 8 => if rangeEqLitFast s start stop "Datatype" then .kwDatatype else .none
+    | 9 => if rangeEqLitFast s start stop "DataOneOf" then .kwDataOneOf else .none
+    | 10 => if rangeEqLitFast s start stop "DLSafeRule" then .kwDLSafeRule else .none
     | 11 =>
-      if rangeEqLit s start stop "Declaration" then .kwDeclaration
-      else if rangeEqLit s start stop "DataUnionOf" then .kwDataUnionOf
+      if rangeEqLitFast s start stop "Declaration" then .kwDeclaration
+      else if rangeEqLitFast s start stop "DataUnionOf" then .kwDataUnionOf
       else .none
     | 12 =>
-      if rangeEqLit s start stop "DataProperty" then .kwDataProperty
-      else if rangeEqLit s start stop "DataHasValue" then .kwDataHasValue
+      if rangeEqLitFast s start stop "DataProperty" then .kwDataProperty
+      else if rangeEqLitFast s start stop "DataHasValue" then .kwDataHasValue
       else .none
     | 13 =>
-      if rangeEqLit s start stop "DisjointUnion" then .kwDisjointUnion
-      else if rangeEqLit s start stop "DataRangeAtom" then .kwDataRangeAtom
+      if rangeEqLitFast s start stop "DisjointUnion" then .kwDisjointUnion
+      else if rangeEqLitFast s start stop "DataRangeAtom" then .kwDataRangeAtom
       else .none
-    | 15 => if rangeEqLit s start stop "DisjointClasses" then .kwDisjointClasses else .none
+    | 15 => if rangeEqLitFast s start stop "DisjointClasses" then .kwDisjointClasses else .none
     | 16 =>
-      if rangeEqLit s start stop "DataComplementOf" then .kwDataComplementOf
-      else if rangeEqLit s start stop "DataPropertyAtom" then .kwDataPropertyAtom
+      if rangeEqLitFast s start stop "DataComplementOf" then .kwDataComplementOf
+      else if rangeEqLitFast s start stop "DataPropertyAtom" then .kwDataPropertyAtom
       else .none
     | 17 =>
-      if rangeEqLit s start stop "DataPropertyRange" then .kwDataPropertyRange
-      else if rangeEqLit s start stop "DataAllValuesFrom" then .kwDataAllValuesFrom
+      if rangeEqLitFast s start stop "DataPropertyRange" then .kwDataPropertyRange
+      else if rangeEqLitFast s start stop "DataAllValuesFrom" then .kwDataAllValuesFrom
       else .none
     | 18 =>
-      if rangeEqLit s start stop "DataSomeValuesFrom" then .kwDataSomeValuesFrom
-      else if rangeEqLit s start stop "DataPropertyDomain" then .kwDataPropertyDomain
-      else if rangeEqLit s start stop "DataIntersectionOf" then .kwDataIntersectionOf
-      else if rangeEqLit s start stop "DataMinCardinality" then .kwDataMinCardinality
-      else if rangeEqLit s start stop "DataMaxCardinality" then .kwDataMaxCardinality
-      else if rangeEqLit s start stop "DatatypeDefinition" then .kwDatatypeDefinition
+      if rangeEqLitFast s start stop "DataSomeValuesFrom" then .kwDataSomeValuesFrom
+      else if rangeEqLitFast s start stop "DataPropertyDomain" then .kwDataPropertyDomain
+      else if rangeEqLitFast s start stop "DataIntersectionOf" then .kwDataIntersectionOf
+      else if rangeEqLitFast s start stop "DataMinCardinality" then .kwDataMinCardinality
+      else if rangeEqLitFast s start stop "DataMaxCardinality" then .kwDataMaxCardinality
+      else if rangeEqLitFast s start stop "DatatypeDefinition" then .kwDatatypeDefinition
       else .none
-    | 19 => if rangeEqLit s start stop "DatatypeRestriction" then .kwDatatypeRestriction else .none
+    | 19 => if rangeEqLitFast s start stop "DatatypeRestriction" then .kwDatatypeRestriction else .none
     | 20 =>
-      if rangeEqLit s start stop "DataExactCardinality" then .kwDataExactCardinality
-      else if rangeEqLit s start stop "DifferentIndividuals" then .kwDifferentIndividuals
+      if rangeEqLitFast s start stop "DataExactCardinality" then .kwDataExactCardinality
+      else if rangeEqLitFast s start stop "DifferentIndividuals" then .kwDifferentIndividuals
       else .none
-    | 21 => if rangeEqLit s start stop "DataPropertyAssertion" then .kwDataPropertyAssertion else .none
-    | 22 => if rangeEqLit s start stop "DisjointDataProperties" then .kwDisjointDataProperties else .none
+    | 21 => if rangeEqLitFast s start stop "DataPropertyAssertion" then .kwDataPropertyAssertion else .none
+    | 22 => if rangeEqLitFast s start stop "DisjointDataProperties" then .kwDisjointDataProperties else .none
     | 24 =>
-      if rangeEqLit s start stop "DisjointObjectProperties" then .kwDisjointObjectProperties
-      else if rangeEqLit s start stop "DifferentIndividualsAtom" then .kwDifferentIndividualsAtom
+      if rangeEqLitFast s start stop "DisjointObjectProperties" then .kwDisjointObjectProperties
+      else if rangeEqLitFast s start stop "DifferentIndividualsAtom" then .kwDifferentIndividualsAtom
       else .none
     | _ => .none
   | 0x45 => -- 'E'
     match n with
-    | 17 => if rangeEqLit s start stop "EquivalentClasses" then .kwEquivalentClasses else .none
-    | 24 => if rangeEqLit s start stop "EquivalentDataProperties" then .kwEquivalentDataProperties else .none
-    | 26 => if rangeEqLit s start stop "EquivalentObjectProperties" then .kwEquivalentObjectProperties else .none
+    | 17 => if rangeEqLitFast s start stop "EquivalentClasses" then .kwEquivalentClasses else .none
+    | 24 => if rangeEqLitFast s start stop "EquivalentDataProperties" then .kwEquivalentDataProperties else .none
+    | 26 => if rangeEqLitFast s start stop "EquivalentObjectProperties" then .kwEquivalentObjectProperties else .none
     | _ => .none
   | 0x46 => -- 'F'
     match n with
-    | 22 => if rangeEqLit s start stop "FunctionalDataProperty" then .kwFunctionalDataProperty else .none
-    | 24 => if rangeEqLit s start stop "FunctionalObjectProperty" then .kwFunctionalObjectProperty else .none
+    | 22 => if rangeEqLitFast s start stop "FunctionalDataProperty" then .kwFunctionalDataProperty else .none
+    | 24 => if rangeEqLitFast s start stop "FunctionalObjectProperty" then .kwFunctionalObjectProperty else .none
     | _ => .none
   | 0x48 => -- 'H'
     match n with
-    | 4 => if rangeEqLit s start stop "Head" then .kwHead else .none
-    | 6 => if rangeEqLit s start stop "HasKey" then .kwHasKey else .none
+    | 4 => if rangeEqLitFast s start stop "Head" then .kwHead else .none
+    | 6 => if rangeEqLitFast s start stop "HasKey" then .kwHasKey else .none
     | _ => .none
   | 0x49 => -- 'I'
     match n with
-    | 6 => if rangeEqLit s start stop "Import" then .kwImport else .none
-    | 23 => if rangeEqLit s start stop "InverseObjectProperties" then .kwInverseObjectProperties else .none
-    | 25 => if rangeEqLit s start stop "IrreflexiveObjectProperty" then .kwIrreflexiveObjectProperty else .none
-    | 31 => if rangeEqLit s start stop "InverseFunctionalObjectProperty" then .kwInverseFunctionalObjectProperty else .none
+    | 6 => if rangeEqLitFast s start stop "Import" then .kwImport else .none
+    | 23 => if rangeEqLitFast s start stop "InverseObjectProperties" then .kwInverseObjectProperties else .none
+    | 25 => if rangeEqLitFast s start stop "IrreflexiveObjectProperty" then .kwIrreflexiveObjectProperty else .none
+    | 31 => if rangeEqLitFast s start stop "InverseFunctionalObjectProperty" then .kwInverseFunctionalObjectProperty else .none
     | _ => .none
   | 0x4E => -- 'N'
     match n with
-    | 15 => if rangeEqLit s start stop "NamedIndividual" then .kwNamedIndividual else .none
-    | 29 => if rangeEqLit s start stop "NegativeDataPropertyAssertion" then .kwNegativeDataPropertyAssertion else .none
-    | 31 => if rangeEqLit s start stop "NegativeObjectPropertyAssertion" then .kwNegativeObjectPropertyAssertion else .none
+    | 15 => if rangeEqLitFast s start stop "NamedIndividual" then .kwNamedIndividual else .none
+    | 29 => if rangeEqLitFast s start stop "NegativeDataPropertyAssertion" then .kwNegativeDataPropertyAssertion else .none
+    | 31 => if rangeEqLitFast s start stop "NegativeObjectPropertyAssertion" then .kwNegativeObjectPropertyAssertion else .none
     | _ => .none
   | 0x4F => -- 'O'
     match n with
-    | 8 => if rangeEqLit s start stop "Ontology" then .kwOntology else .none
-    | 11 => if rangeEqLit s start stop "ObjectOneOf" then .kwObjectOneOf else .none
+    | 8 => if rangeEqLitFast s start stop "Ontology" then .kwOntology else .none
+    | 11 => if rangeEqLitFast s start stop "ObjectOneOf" then .kwObjectOneOf else .none
     | 13 =>
-      if rangeEqLit s start stop "ObjectUnionOf" then .kwObjectUnionOf
-      else if rangeEqLit s start stop "ObjectHasSelf" then .kwObjectHasSelf
+      if rangeEqLitFast s start stop "ObjectUnionOf" then .kwObjectUnionOf
+      else if rangeEqLitFast s start stop "ObjectHasSelf" then .kwObjectHasSelf
       else .none
     | 14 =>
-      if rangeEqLit s start stop "ObjectProperty" then .kwObjectProperty
-      else if rangeEqLit s start stop "ObjectHasValue" then .kwObjectHasValue
+      if rangeEqLitFast s start stop "ObjectProperty" then .kwObjectProperty
+      else if rangeEqLitFast s start stop "ObjectHasValue" then .kwObjectHasValue
       else .none
-    | 15 => if rangeEqLit s start stop "ObjectInverseOf" then .kwObjectInverseOf else .none
+    | 15 => if rangeEqLitFast s start stop "ObjectInverseOf" then .kwObjectInverseOf else .none
     | 18 =>
-      if rangeEqLit s start stop "ObjectComplementOf" then .kwObjectComplementOf
-      else if rangeEqLit s start stop "ObjectPropertyAtom" then .kwObjectPropertyAtom
+      if rangeEqLitFast s start stop "ObjectComplementOf" then .kwObjectComplementOf
+      else if rangeEqLitFast s start stop "ObjectPropertyAtom" then .kwObjectPropertyAtom
       else .none
     | 19 =>
-      if rangeEqLit s start stop "ObjectAllValuesFrom" then .kwObjectAllValuesFrom
-      else if rangeEqLit s start stop "ObjectPropertyRange" then .kwObjectPropertyRange
-      else if rangeEqLit s start stop "ObjectPropertyChain" then .kwObjectPropertyChain
+      if rangeEqLitFast s start stop "ObjectAllValuesFrom" then .kwObjectAllValuesFrom
+      else if rangeEqLitFast s start stop "ObjectPropertyRange" then .kwObjectPropertyRange
+      else if rangeEqLitFast s start stop "ObjectPropertyChain" then .kwObjectPropertyChain
       else .none
     | 20 =>
-      if rangeEqLit s start stop "ObjectSomeValuesFrom" then .kwObjectSomeValuesFrom
-      else if rangeEqLit s start stop "ObjectIntersectionOf" then .kwObjectIntersectionOf
-      else if rangeEqLit s start stop "ObjectPropertyDomain" then .kwObjectPropertyDomain
-      else if rangeEqLit s start stop "ObjectMinCardinality" then .kwObjectMinCardinality
-      else if rangeEqLit s start stop "ObjectMaxCardinality" then .kwObjectMaxCardinality
+      if rangeEqLitFast s start stop "ObjectSomeValuesFrom" then .kwObjectSomeValuesFrom
+      else if rangeEqLitFast s start stop "ObjectIntersectionOf" then .kwObjectIntersectionOf
+      else if rangeEqLitFast s start stop "ObjectPropertyDomain" then .kwObjectPropertyDomain
+      else if rangeEqLitFast s start stop "ObjectMinCardinality" then .kwObjectMinCardinality
+      else if rangeEqLitFast s start stop "ObjectMaxCardinality" then .kwObjectMaxCardinality
       else .none
-    | 22 => if rangeEqLit s start stop "ObjectExactCardinality" then .kwObjectExactCardinality else .none
-    | 23 => if rangeEqLit s start stop "ObjectPropertyAssertion" then .kwObjectPropertyAssertion else .none
+    | 22 => if rangeEqLitFast s start stop "ObjectExactCardinality" then .kwObjectExactCardinality else .none
+    | 23 => if rangeEqLitFast s start stop "ObjectPropertyAssertion" then .kwObjectPropertyAssertion else .none
     | _ => .none
   | 0x50 => -- 'P'
-    if n == 6 && rangeEqLit s start stop "Prefix" then .kwPrefix else .none
+    if n == 6 && rangeEqLitFast s start stop "Prefix" then .kwPrefix else .none
   | 0x52 => -- 'R'
-    if n == 23 && rangeEqLit s start stop "ReflexiveObjectProperty" then .kwReflexiveObjectProperty else .none
+    if n == 23 && rangeEqLitFast s start stop "ReflexiveObjectProperty" then .kwReflexiveObjectProperty else .none
   | 0x53 => -- 'S'
     match n with
-    | 10 => if rangeEqLit s start stop "SubClassOf" then .kwSubClassOf else .none
-    | 14 => if rangeEqLit s start stop "SameIndividual" then .kwSameIndividual else .none
-    | 17 => if rangeEqLit s start stop "SubDataPropertyOf" then .kwSubDataPropertyOf else .none
-    | 18 => if rangeEqLit s start stop "SameIndividualAtom" then .kwSameIndividualAtom else .none
-    | 19 => if rangeEqLit s start stop "SubObjectPropertyOf" then .kwSubObjectPropertyOf else .none
+    | 10 => if rangeEqLitFast s start stop "SubClassOf" then .kwSubClassOf else .none
+    | 14 => if rangeEqLitFast s start stop "SameIndividual" then .kwSameIndividual else .none
+    | 17 => if rangeEqLitFast s start stop "SubDataPropertyOf" then .kwSubDataPropertyOf else .none
+    | 18 => if rangeEqLitFast s start stop "SameIndividualAtom" then .kwSameIndividualAtom else .none
+    | 19 => if rangeEqLitFast s start stop "SubObjectPropertyOf" then .kwSubObjectPropertyOf else .none
     | 23 =>
-      if rangeEqLit s start stop "SubAnnotationPropertyOf" then .kwSubAnnotationPropertyOf
-      else if rangeEqLit s start stop "SymmetricObjectProperty" then .kwSymmetricObjectProperty
+      if rangeEqLitFast s start stop "SubAnnotationPropertyOf" then .kwSubAnnotationPropertyOf
+      else if rangeEqLitFast s start stop "SymmetricObjectProperty" then .kwSymmetricObjectProperty
       else .none
     | _ => .none
   | 0x54 => -- 'T'
-    if n == 24 && rangeEqLit s start stop "TransitiveObjectProperty" then .kwTransitiveObjectProperty else .none
+    if n == 24 && rangeEqLitFast s start stop "TransitiveObjectProperty" then .kwTransitiveObjectProperty else .none
   | 0x56 => -- 'V'
-    if n == 8 && rangeEqLit s start stop "Variable" then .kwVariable else .none
+    if n == 8 && rangeEqLitFast s start stop "Variable" then .kwVariable else .none
   | _ => .none
 
 private inductive TokKind where
@@ -410,23 +456,62 @@ private def tokRepr (s : String) (tok : TokSlice) : String :=
   | .abbrevIRI => s!"abbrevIRI \"{rawExtract s tok.start tok.stop}\""
   | .nodeID => s!"nodeID \"{rawExtract s tok.start tok.stop}\""
 
-/-- Tail-recursive inner scanner for `<IRI>` after `<`, enforcing `IsAbsoluteIRI`. -/
-private partial def scanIRITail (s : String) (len start p : Nat) : Except String (Option TokSlice) :=
-  if p >= len then .error "unterminated <IRI>"
-  else
-    let bi := byteAt s p
-    if bi == 0x3E then
-      if hasValidAbsoluteScheme s start p then
-        .ok (some ⟨.iri, .none, start, p, false, p + 1⟩)
-      else
-        .error s!"relative or invalid <IRI>: <{rawExtract s start p}>"
-    else if bi < 0x80 then
-      if isAsciiIRICharByte bi then scanIRITail s len start (p + 1)
-      else .error s!"invalid character '{Char.ofNat bi.toNat}' inside <IRI>"
-    else
+/-- Single-pass tail-recursive body scanner for `<IRI>` once the absolute scheme (`ALPHA ... ':'`)
+    has been validated. Uses `iriByteClass` for 1-lookup per-byte validation. -/
+private partial def scanIRIBody (s : String) (len start p : Nat) (hstop : len ≤ s.utf8ByteSize) :
+    Except String (Option TokSlice) :=
+  if hlt : p < len then
+    let bi := s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hlt hstop)
+    let cls := iriByteClass bi
+    if cls == 1 then scanIRIBody s len start (p + 1) hstop
+    else if cls == 2 then .ok (some ⟨.iri, .none, start, p, false, p + 1⟩)
+    else if cls == 3 then
       let ch := String.Pos.Raw.get s ⟨p⟩
-      if isXMLChar ch then scanIRITail s len start (String.Pos.Raw.next s ⟨p⟩).byteIdx
+      if isXMLChar ch then scanIRIBody s len start (String.Pos.Raw.next s ⟨p⟩).byteIdx hstop
       else .error s!"invalid character '{ch}' inside <IRI>"
+    else
+      .error s!"invalid character '{Char.ofNat bi.toNat}' inside <IRI>"
+  else
+    .error "unterminated <IRI>"
+
+/-- Error-path scanner for `<IRI>` with an invalid scheme: verifies characters up to `>` so
+    unterminated / invalid-char errors match `FunctionalSyntax`. -/
+private partial def scanIRIBadScheme (s : String) (len start p : Nat)
+    (hstop : len ≤ s.utf8ByteSize) : Except String (Option TokSlice) :=
+  if hlt : p < len then
+    let bi := s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hlt hstop)
+    let cls := iriByteClass bi
+    if cls == 1 then scanIRIBadScheme s len start (p + 1) hstop
+    else if cls == 2 then .error s!"relative or invalid <IRI>: <{rawExtract s start p}>"
+    else if cls == 3 then
+      let ch := String.Pos.Raw.get s ⟨p⟩
+      if isXMLChar ch then scanIRIBadScheme s len start (String.Pos.Raw.next s ⟨p⟩).byteIdx hstop
+      else .error s!"invalid character '{ch}' inside <IRI>"
+    else
+      .error s!"invalid character '{Char.ofNat bi.toNat}' inside <IRI>"
+  else
+    .error "unterminated <IRI>"
+
+/-- Single-pass scheme scanner for `<IRI>` after its first ASCII alpha character. -/
+private partial def scanIRIScheme (s : String) (len start p : Nat) (hstop : len ≤ s.utf8ByteSize) :
+    Except String (Option TokSlice) :=
+  if hlt : p < len then
+    let bi := s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hlt hstop)
+    if bi == 0x3A then scanIRIBody s len start (p + 1) hstop
+    else if isSchemeContByte bi then scanIRIScheme s len start (p + 1) hstop
+    else scanIRIBadScheme s len start p hstop
+  else
+    .error "unterminated <IRI>"
+
+/-- Entry point for `<IRI>` after `<`. -/
+@[inline] private def scanIRITail (s : String) (len start : Nat) (hstop : len ≤ s.utf8ByteSize) :
+    Except String (Option TokSlice) :=
+  if hlt : start < len then
+    let b0 := s.getUTF8Byte ⟨start⟩ (Nat.lt_of_lt_of_le hlt hstop)
+    if isAsciiAlphaByte b0 then scanIRIScheme s len start (start + 1) hstop
+    else scanIRIBadScheme s len start start hstop
+  else
+    .error "unterminated <IRI>"
 
 /-- Tail-recursive inner scanner for `"..."` after `"`, enforcing `\"`/`\\` escapes, XML `Char`,
     and W3C §2.2 Step 6 boundary after the closing `"`. -/
@@ -510,53 +595,58 @@ private partial def scanLangTail (s : String) (len start p : Nat) :
         .error s!"invalid token '{rawExtract s start stop}' in Functional Syntax"
 
 /-- Tail-recursive inner scanner for a maximal E2 word token, tracking the first `:` offset. -/
-private partial def scanWordTail (s : String) (len start p colonPos : Nat) :
-    Except String (Option TokSlice) :=
-  if p >= len then classifyWordRange s len start p colonPos
-  else
-    let bi := byteAt s p
-    if bi < 0x80 then
-      if isAsciiE2LocalByte bi then
-        let cp := if colonPos == len && bi == 0x3A then p else colonPos
-        scanWordTail s len start (p + 1) cp
-      else
-        classifyWordRange s len start p colonPos
+private partial def scanWordTail (s : String) (len start p colonPos : Nat)
+    (hstop : len ≤ s.utf8ByteSize) : Except String (Option TokSlice) :=
+  if hlt : p < len then
+    let bi := s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hlt hstop)
+    let cls := wordByteClass bi
+    if cls == 1 then scanWordTail s len start (p + 1) colonPos hstop
+    else if cls == 2 then
+      let cp := if colonPos == len then p else colonPos
+      scanWordTail s len start (p + 1) cp hstop
+    else if cls == 0 then
+      classifyWordRange s len start p colonPos
     else
       let ch := String.Pos.Raw.get s ⟨p⟩
       if isXMLChar ch then
-        scanWordTail s len start (String.Pos.Raw.next s ⟨p⟩).byteIdx colonPos
+        scanWordTail s len start (String.Pos.Raw.next s ⟨p⟩).byteIdx colonPos hstop
       else
         classifyWordRange s len start p colonPos
+  else
+    classifyWordRange s len start p colonPos
 
 /-- Scan the next token starting at or after byte offset `pos0`. -/
-private def scanNext (s : String) (len : Nat) (pos0 : Nat) : Except String (Option TokSlice) := do
-  let p ← skipWSAndCommentsOFN s len pos0
-  if p >= len then return none
-  else
-    let b := byteAt s p
-    if b == 0x3C then scanIRITail s len (p + 1) (p + 1)
-    else if b == 0x28 then return some ⟨.lparen, .none, p, p + 1, false, p + 1⟩
-    else if b == 0x29 then return some ⟨.rparen, .none, p, p + 1, false, p + 1⟩
-    else if b == 0x22 then scanStrTail s len (p + 1) (p + 1) false
-    else if b == 0x3D then return some ⟨.eq, .none, p, p + 1, false, p + 1⟩
-    else if b == 0x40 then scanLangTail s len (p + 1) (p + 1)
-    else if b == 0x5E then
-      if p + 1 < len && byteAt s (p + 1) == 0x5E then
-        return some ⟨.caret2, .none, p, p + 2, false, p + 2⟩
+private def scanNext (s : String) (len : Nat) (pos0 : Nat) : Except String (Option TokSlice) :=
+  let p := skipWSAndCommentsOFN s len pos0
+  if p > len then .error "invalid non-XML character in comment"
+  else if hlt : p < len then
+    if hstop : len ≤ s.utf8ByteSize then
+      let b := s.getUTF8Byte ⟨p⟩ (Nat.lt_of_lt_of_le hlt hstop)
+      if b == 0x3C then scanIRITail s len (p + 1) hstop
+      else if b == 0x28 then .ok (some ⟨.lparen, .none, p, p + 1, false, p + 1⟩)
+      else if b == 0x29 then .ok (some ⟨.rparen, .none, p, p + 1, false, p + 1⟩)
+      else if b == 0x22 then scanStrTail s len (p + 1) (p + 1) false
+      else if b == 0x3D then .ok (some ⟨.eq, .none, p, p + 1, false, p + 1⟩)
+      else if b == 0x40 then scanLangTail s len (p + 1) (p + 1)
+      else if b == 0x5E then
+        if p + 1 < len && byteAt s (p + 1) == 0x5E then
+          .ok (some ⟨.caret2, .none, p, p + 2, false, p + 2⟩)
+        else
+          .error "unexpected single '^' in Functional Syntax"
       else
-        throw "unexpected single '^' in Functional Syntax"
-    else if b < 0x80 then
-      if isAsciiE2LocalByte b then
-        let cp := if b == 0x3A then p else len
-        scanWordTail s len p (p + 1) cp
-      else
-        throw s!"unexpected character '{Char.ofNat b.toNat}' in Functional Syntax"
-    else
-      let ch := String.Pos.Raw.get s ⟨p⟩
-      if isXMLChar ch then
-        scanWordTail s len p (String.Pos.Raw.next s ⟨p⟩).byteIdx len
-      else
-        throw s!"unexpected character '{ch}' in Functional Syntax"
+        let cls := wordByteClass b
+        if cls == 1 then scanWordTail s len p (p + 1) len hstop
+        else if cls == 2 then scanWordTail s len p (p + 1) p hstop
+        else if cls == 3 then
+          let ch := String.Pos.Raw.get s ⟨p⟩
+          if isXMLChar ch then
+            scanWordTail s len p (String.Pos.Raw.next s ⟨p⟩).byteIdx len hstop
+          else
+            .error s!"unexpected character '{ch}' in Functional Syntax"
+        else
+          .error s!"unexpected character '{Char.ofNat b.toNat}' in Functional Syntax"
+    else .ok none
+  else .ok none
 
 /-! ### 3. Parser State and Linear Primitives -/
 
@@ -1687,12 +1777,8 @@ where
       else skipComment (p + 1)
   skipWord (p : Nat) : Nat :=
     if p >= len then p
-    else
-      let bi := byteAt s p
-      if bi < 0x80 then
-        if isAsciiE2LocalByte bi then skipWord (p + 1)
-        else p
-      else skipWord (p + 1)
+    else if wordByteClass (byteAt s p) != 0 then skipWord (p + 1)
+    else p
   go (p depth nextTarget : Nat) (splits : Array Nat) : Option (Array Nat × Nat) :=
     if p >= len then none
     else
@@ -1720,7 +1806,7 @@ where
         | none => none
       else if b == 0x23 then -- '#'
         go (skipComment (p + 1)) depth nextTarget splits
-      else if (b < 0x80 && isAsciiE2LocalByte b) || b >= 0x80 then
+      else if wordByteClass b != 0 then
         go (skipWord (p + 1)) depth nextTarget splits
       else
         go (p + 1) depth nextTarget splits
