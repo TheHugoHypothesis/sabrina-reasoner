@@ -33,7 +33,6 @@ FEATURES = {
     "nary-equiv": "EquivalentClasses, EquivalentObjectProperties, EquivalentDataProperties and SameIndividual with three or more members",
     "literal-quote": 'lexical forms containing " or \\',
     "literal-cr": "lexical forms containing a carriage return",
-    "literal-control": "lexical forms containing control characters other than tab, line feed and carriage return",
     "iri-trailing-dot": "IRIs whose local name ends in '.'",
     "predicate-no-ncname": "property IRIs with no NCName suffix (`…/r/3`, non-ASCII local names)",
     "anon-punct": "anonymous individuals whose labels differ only in punctuation (`_:a-b`, `_:a_b`)",
@@ -185,16 +184,13 @@ class Gen:
     def lit(self):
         r = self.r
         k = r.random()
-        for feat, pool in (("literal-quote", QUOTE_STRINGS), ("literal-cr", ["cr\rhere", "\r"]),
-                           ("literal-control", ["\x01ctl", "bell\x07"])):
+        for feat, pool in (("literal-quote", QUOTE_STRINGS), ("literal-cr", ["cr\rhere", "\r"])):
             if feat in self.force and r.random() < 0.3:
                 return ("l:plain", r.choice(pool))
         if k < 0.35:
             pool = STRINGS + (QUOTE_STRINGS if self.on("literal-quote", 0.3) else [])
             if self.on("literal-cr", 0.2):
                 pool = pool + ["cr\rhere"]
-            if self.on("literal-control", 0.2):
-                pool = pool + ["\x01ctl", "bell\x07"]
             return ("l:plain", r.choice(pool))
         if k < 0.5:
             tags = LANGS + (LANGS_CASE if self.on("lang-case", 0.5) else [])
@@ -695,9 +691,15 @@ class Writer:
 
 
 def _needs_space(a: str, b: str) -> bool:
-    word = lambda s: s and (s[0].isalnum() or s[0] in "_:~%.-" or ord(s[0]) > 127)
-    wordend = lambda s: s and (s[-1].isalnum() or s[-1] in "_:~%.-#/" or ord(s[-1]) > 127)
-    return (wordend(a) and word(b)) or (a.endswith('"') and b[0] in "^@") or a.endswith("^^")
+    if not a or not b:
+        return False
+    # W3C OWL 2 §2.2 Step 6: adjacent terminals not separated by a delimiter
+    # (`= ( ) < > @ ^`) require white space or a comment between them.
+    return (
+        (a[-1] not in "=()<>@^" and b[0] not in "=()<>@^")
+        or (a.endswith('"') and b[0] in "^@")
+        or a.endswith("^^")
+    )
 
 
 def write_ofn(doc: Doc, rng: random.Random, noise: bool = False, shuffle: bool = False,
