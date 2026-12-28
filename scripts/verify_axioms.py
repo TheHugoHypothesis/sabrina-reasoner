@@ -450,6 +450,16 @@ HEADLINE_THEOREMS = [
     "Sabrina.OWL2.SWRL.groundAllRules_entails_iff",
     "Sabrina.OWL2.SWRL.rollupOneDataVar_holds_iff",
     "Sabrina.OWL2.SWRL.decideRealWithSWRL_iff",
+    "Sabrina.OWL2.FunctionalSyntaxSpec.Denotes_unique",
+    "Sabrina.OWL2.FunctionalSyntaxSpec.Reads_unique",
+    "Sabrina.OWL2.FunctionalSyntaxSpec.Denotes_imp_Reads",
+    "Sabrina.OWL2.FunctionalSyntaxSpec.decodeLiteral_plainLiteral_eq_xsdString",
+    "Sabrina.OWL2.FunctionalSyntaxComplete.tokenize_iff",
+    "Sabrina.OWL2.FunctionalSyntaxComplete.parseDocumentUnbounded_iff",
+    "Sabrina.OWL2.FunctionalSyntaxComplete.parseDocumentUnbounded_of_Denotes",
+    "Sabrina.OWL2.FunctionalSyntaxComplete.parseDocumentWithId_sound",
+    "Sabrina.OWL2.FunctionalSyntaxComplete.parseDocumentWithId_complete_or_budget",
+    "Sabrina.OWL2.FunctionalSyntaxComplete.parseDocumentWithId_of_Denotes_or_budget",
 ]
 
 
