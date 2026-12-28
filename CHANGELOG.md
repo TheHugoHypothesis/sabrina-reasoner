@@ -2,16 +2,27 @@
 
 ## Unreleased
 
-On the 1,936 benchmark ontologies (60 s, 16 workers), compared with v1.4.13:
+- **About twice as fast, with half the memory,** and 11 more benchmark ontologies solved.
+- **Proved to always answer:** classification and consistency reach a correct answer on every rule-free ontology that passes the strict OWL 2 DL checks, given enough time and memory.
+- **Proved reading of `.ofn` files:** the parser follows a written-down W3C grammar. Files that break it are now refused.
+- **Large ontologies with SWRL rules** can be classified.
+- **Fewer refused files:** datatype restrictions that OWL 2 does not allow now give a warning, and the rest of the ontology is still answered.
 
-| | v1.4.13 | Now |
+On the 1,936 benchmark ontologies (60 s, 16 workers):
+
+| | v1.4.13 | v1.5.0 |
 |---|---|---|
-| Decided | 1,895 | **1,906** (none lost) |
-| Time for the 1,895 that both decide | 2,582 s | **1,311 s** |
+| Solved | 1,895 | **1,906** (none lost) |
+| Time for the 1,895 that both solve | 2,582 s | **1,311 s** |
 | Sum of their peak memory | 704 GiB | **374 GiB** |
 | Highest peak memory | 20.3 GiB | **4.1 GiB** |
 
-New are `ore_ont_20`, `1270`, `2738`, `2874`, `10568`, `10926`, `10949`, `15074`, `15687`, `15846` and `16286`. On 5,000 further ontologies from outside ORE, collected to see whether SABRINA is tuned to one benchmark, it decides 4,882 (Konclude 0.7.0: 4,782). The times were measured at `2e3eff0`; later changes made the same answers cheaper still.
+On 5,000 further ontologies from outside ORE, collected to see whether SABRINA is tuned to one benchmark, it solves 4,882 (Konclude 0.7.0: 4,782).
+
+### Benchmark
+
+- Newly solved are `ore_ont_20`, `1270`, `2738`, `2874`, `10568`, `10926`, `10949`, `15074`, `15687`, `15846` and `16286`.
+- The times were measured at `2e3eff0`; later changes made the same answers cheaper still.
 
 ### Added
 
@@ -38,6 +49,8 @@ New are `ore_ont_20`, `1270`, `2738`, `2874`, `10568`, `10926`, `10949`, `15074`
 - **Data values:** only the group of data properties that a new label concerns is solved again, answers about sets of labels are kept, ranges are checked before a label is taken, and more values than an upper bound allows are refused without a search. Duplicate samples are removed in linear time, which solved `ore_ont_20`. (`8291eaf`, `d71a355`, `d083989`, `b6c673c`, `7b2c21a`, `63ce3ed`)
 - **Small ontologies with individuals and nominals:** the quick model finder merges individuals that must be equal and neighbours that an at-most restriction joins, uses listed individuals as witnesses, and checks axioms only near changed nodes. (`3c83be0`, `ae4a7b5`, `dfd421e`)
 - **Rules over data values nobody asserted:** instances whose body is asserted fire before the search tries values. (`ab91a3b`)
+- **New PGO profile** for the release binaries, written with the current engines: 4 to 5% fewer instructions on most ontologies it was not trained on.
+- **Release page:** one archive per system with all programs, a download table, and a text written from this file (`scripts/release_notes.py`). The single programs keep their names.
 - **Memory of the final answer** is left to the end of the process instead of being freed piece by piece. (`aa79038`, `221f8bf`)
 - **Tests:** the rule tests are 14 files that run side by side (45 s instead of about 200 s), the growth tests no longer take a change of engine for growth, and the generator of the round-trip tests writes only valid documents. (`0e74ca3`, `cdf8c6f`, `b65c39d`)
 - **A few ontologies take longer,** the most `ore_ont_16008` (3.8 s to 7.5 s) and `ore_ont_12898` (9.9 s to 12.7 s).

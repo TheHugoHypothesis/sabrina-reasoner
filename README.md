@@ -39,7 +39,7 @@ SABRINA passes all 350 runs of the approved W3C OWL 2 DL test suite ([details](b
 
 ## Quick start
 
-Download a [release](https://github.com/TheHugoHypothesis/sabrina-reasoner/releases) for Linux, macOS or Windows, or use the [Python package](https://github.com/TheHugoHypothesis/sabrina-reasoner-python) (`pip install sabrina-reasoner`).
+Download SABRINA for [Linux](https://github.com/TheHugoHypothesis/sabrina-reasoner/releases/latest/download/sabrina-linux-x86_64.tar.gz), [Windows](https://github.com/TheHugoHypothesis/sabrina-reasoner/releases/latest/download/sabrina-windows-x86_64.zip), [macOS on Apple Silicon](https://github.com/TheHugoHypothesis/sabrina-reasoner/releases/latest/download/sabrina-macos-arm64.tar.gz) or [macOS on Intel](https://github.com/TheHugoHypothesis/sabrina-reasoner/releases/latest/download/sabrina-macos-x86_64.tar.gz), or use the [Python package](https://github.com/TheHugoHypothesis/sabrina-reasoner-python) (`pip install sabrina-reasoner`).
 
 ```sh
 sabrina-query --classify input.ofn --summary-only --workers 16
@@ -65,7 +65,7 @@ python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
 
 The programs are in `.lake/build/bin`. CI runs all of this and the parser checks on every push, and the full W3C suite every night.
 
-**Releases.** Run the **Prepare release** workflow with the new version. It sets the version everywhere, tags `main`, and publishes binaries for Linux x86_64, macOS (arm64 and x86_64) and Windows x86_64. They are built with `lake build -R -K release=true`, which uses the profile [pgo/sabrina.profdata](pgo/sabrina.profdata). Refresh it before a release with `python3 scripts/pgo_profile.py`.
+**Releases.** Run the **Prepare release** workflow with the new version. It sets the version everywhere, tags `main`, and publishes one archive per system, with the page written from [CHANGELOG.md](CHANGELOG.md) (`scripts/release_notes.py`). The programs are built with `lake build -R -K release=true`, which uses the profile [pgo/sabrina.profdata](pgo/sabrina.profdata). Refresh it before a release with `python3 scripts/pgo_profile.py`.
 
 ## Citation and license
 
