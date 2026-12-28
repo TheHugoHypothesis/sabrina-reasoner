@@ -2,19 +2,56 @@
 
 ## Unreleased
 
+On the 1,936 benchmark ontologies (60 s, 16 workers), compared with v1.4.13:
+
+| | v1.4.13 | Now |
+|---|---|---|
+| Decided | 1,895 | **1,906** (none lost) |
+| Time for the 1,895 that both decide | 2,582 s | **1,311 s** |
+| Sum of their peak memory | 704 GiB | **374 GiB** |
+| Highest peak memory | 20.3 GiB | **4.1 GiB** |
+
+New are `ore_ont_20`, `1270`, `2738`, `2874`, `10568`, `10926`, `10949`, `15074`, `15687`, `15846` and `16286`. On 5,000 further ontologies from outside ORE, collected to see whether SABRINA is tuned to one benchmark, it decides 4,882 (Konclude 0.7.0: 4,782). The times were measured at `2e3eff0`; later changes made the same answers cheaper still.
+
 ### Added
 
-- **Datatype restrictions that OWL 2 does not allow:** a malformed `xsd:pattern`, a facet the datatype does not take, or a facet on a datatype outside OWL 2 made the whole document `UNSUPPORTED`. Such a restriction is now read as an unknown part of its datatype, with a warning and `lean_verified: false` (`Frontend/Preprocess/InvalidRestrictions.lean`). What is entailed under this reading holds whatever the restriction means (`entails_of_read`). The strict mode still refuses these documents.
-- **More ontologies with datatypes outside OWL 2:** two classifications bound the answer, and where they differ, further readings of the unknown datatypes are pooled (`poolReadings`). This also works next to SWRL rules.
-- **`owl:real` in `--classify`:** the saturation and coupled classifiers now take it.
+- **Reading `.ofn` files is proved.** `FunctionalSyntaxSpec.lean` writes down the W3C grammar of the functional syntax independently of the parsers: `Denotes` is the strict W3C text, `Reads` adds five named extensions (E1 to E5) that real files need. A text has at most one meaning (`Reads_unique`). The reference parser accepts exactly what `Reads` describes (`parseDocumentUnbounded_iff`), and the fast parser that the program uses gives the same result as the reference parser for every text and every number of workers (`FunctionalSyntaxFast.parseDocumentWithId_ok_iff`). The one exception is the limit against expansion attacks (`iriExpansionBudget`), where a document is refused. Both parsers are now total. RDF/XML and Turtle stay tested, not proved. (`74b9d06`, `0ad606b`, `14bcad6`, `32c4f40`, `2198040`, `2dfd698`, `b1b4118`, `7216aa0`, `77874fb`, `5d8fb6f`, `57b74de`, `1d90b68`, `97b9095`, `64379df`, `bd51623`, `08e05b3`)
+- **Classification and consistency always answer.** For every rule-free ontology that passes the strict OWL 2 DL checks, `--classify` and the consistency check return an exact answer, whatever the strategy or number of workers (`classifyOntologyFastRuntime_exists_correct_of_strict`, `consistencyFastRuntime_exists_correct_of_strict`). This says nothing about time or memory. (`7f384f5`, `0146c6f`, `23c95d7`, `d708cbc`, `9427fd1`, `93baaf7`)
+- **OWL 2 DL defined from the W3C text.** `Semantics/OWL2/SpecDL.lean` states which ontologies are valid without using any of SABRINA's own checks, with a proved example for each rule and each boundary. The theorem above also holds from this definition, under three assumptions that the ROADMAP lists (`classifyOntologyFastRuntime_exists_correct_of_spec`). (`871e6b0`, `20e608e`, `ef0582a`, `78c9143`, `560bb31`, `1011e42`, `1692058`)
+- **Classification with SWRL rules on large ontologies.** Rules that are consistent with the ontology add no subsumption between named classes beyond the part of the ontology that individuals cannot reach (`beside_of_entailsWithRules`). `classifyBetween` therefore classifies twice without rules and checks only the pairs in between, instead of looking for one model per pair. It also works where rules read data values nobody asserted and where a datatype is not in OWL 2. (`9631719`, `81dc78d`, `2e3eff0`, `568a86b`, `d4b5268`, `cd5572a`, `cb92d6c`)
+- **Datatype restrictions that OWL 2 does not allow.** A malformed `xsd:pattern`, a facet the datatype does not take, or a facet on a datatype outside OWL 2 made the whole document `UNSUPPORTED`. Such a restriction is now read as an unknown part of its datatype, with a warning and `lean_verified: false` (`Frontend/Preprocess/InvalidRestrictions.lean`). What is entailed under this reading holds whatever the restriction means (`entails_of_read`). The strict mode still refuses these documents. (`4599b91`)
+- **More ontologies with datatypes outside OWL 2.** Two classifications bound the answer, and where they differ, further readings of the unknown datatypes are pooled (`poolReadings`). Models that give a property with such a range no value are accepted. (`2455db6`, `042bb59`, `89f8e84`)
+- **`owl:real` in `--classify`:** the saturation and coupled classifiers now take it. (`76ca2ad`)
 
 ### Changed
 
-- **Less work for the same answers:** compared with the previous state of `main`, classification executes about 10% fewer instructions on ORE 2015 and 16% fewer on the wide corpus. No answer changed.
-- **Small ontologies with individuals and nominals:** the quick model finder merges individuals that must be equal and neighbours an at-most restriction joins, uses listed individuals as witnesses, and checks axioms only near changed nodes.
-- **Data values:** only the group of data properties a new label concerns is solved again, and more values than a covering upper bound allows are refused before any search.
-- **Simplified before classifying:** property axioms that always hold (transitive `owl:topObjectProperty`), class expressions that hold everywhere (at least 0), and repeated datatype definitions.
-- **`DisjointUnion` of `owl:Thing` or `owl:Nothing`** is read as OWL 2 defines it.
+- **`.ofn` files that break the grammar are refused.** These used to be read, some of them with a wrong meaning: escapes other than `\"` and `\\` in a string, characters that XML forbids, a missing space between two names or before a string, language tags that are not well formed (`@en_US`, `@ en`), too few arguments (`ObjectUnionOf` with one class, an empty `ObjectOneOf`), relative IRIs, and the empty label `_:`. No benchmark ontology is affected. (`14bcad6`, `32c4f40`)
+- **`.ofn` files are read with 5 to 9% fewer instructions,** through byte tables. (`0faf5e2`)
+- **Property axioms that cannot matter are left out.** An ontology that imports a large set of relations declares domains, ranges and chains for many properties it never uses, and saturation put them on every node. The properties that no class axiom or assertion can use are dropped, with a proof (`PropertyModule.lean`). This solved `ore_ont_1270` and `ore_ont_16286`, which needed more than 20 GB. (`2b36ce9`, `7bb2ee3`, `2072f38`, `3543d4a`)
+- **Property ranges** go to the target of an edge instead of labelling every node. (`53ff62b`, `e9ad824`, `19009cb`, `ed8d4e6`, `0958d56`)
+- **Simpler axioms before classifying:** unions on the left are split only where it helps, and long ones are flattened in linear time; each distinct existential on the left gets one name; class expressions that hold everywhere (at least 0) and property axioms that always hold (transitive `owl:topObjectProperty`) are dropped. (`6b2e828`, `3f099eb`, `f4687fb`, `c1fad2c`, `5642628`, `54db417`)
+- **Saturation and its check:** the Kernel checks edges through lists per node, in small pieces run in parallel, while the log is still being replayed. A neighbour that already has what an edge gives is reused, and hierarchies of properties are closed without visiting properties that join nothing. (`8f375f8`, `045db85`, `c63b372`, `9cb57ec`, `3368515`, `fda622b`, `4124394`, `12eb434`)
+- **Search class by class:** large models are searched in place with a backup every few steps instead of a copy at every choice, axioms with several conditions are found by the labels of a node, and the model search pays for the labels it adds. The refutation search doubles its nodes each turn, the first look for an inconsistency grows with the ontology, and the search that does not reuse nodes runs one turn later. (`617d948`, `750b3e7`, `175e7e2`, `d3ed1b0`, `811bbd3`, `0d0d410`, `bcd8d59`, `5cc8a68`, `c040f5b`)
+- **Models of the individuals:** when the first model does not suit a class, others are tried for every open class, in parallel. The open classes share the price of a new model, the most specific ones choose it, and a class can get one of its own from the hypertableau. (`914903f`, `17d8b44`, `facfe04`, `6821375`, `1cca26b`, `b1889ec`)
+- **Shared models with individuals** were nearly always rejected. Each individual now has one node, individuals that are replaced are copied for whoever uses them, and the Kernel check accepts individuals and predecessors as neighbours where the semantics allows it. `ore_ont_9577` takes 7 s instead of 36 s, `ore_ont_9151` 5 s instead of 23 s. (`fa6a50f`, `d985895`, `41ccb10`, `9a34b74`, `9f9499d`)
+- **The hypertableau has no size limit.** On large ontologies it gets a full share of the work after a clash, and otherwise pays for its own translation first (`Hypertableau.turnWork`). When the Kernel rejects one of its models, it goes back to the choices that caused it. It counts a parent as a neighbour, finds repeated nodes behind transitive properties, and asks only the data questions the checker asks. Merging two nodes in the check of a refutation costs only what mentions them. (`6838571`, `9a56d4f`, `b67d22f`, `8a8910e`, `0907ca8`, `6de255a`, `c1fd0c6`, `8572e50`)
+- **Data values:** only the group of data properties that a new label concerns is solved again, answers about sets of labels are kept, ranges are checked before a label is taken, and more values than an upper bound allows are refused without a search. Duplicate samples are removed in linear time, which solved `ore_ont_20`. (`8291eaf`, `d71a355`, `d083989`, `b6c673c`, `7b2c21a`, `63ce3ed`)
+- **Small ontologies with individuals and nominals:** the quick model finder merges individuals that must be equal and neighbours that an at-most restriction joins, uses listed individuals as witnesses, and checks axioms only near changed nodes. (`3c83be0`, `ae4a7b5`, `dfd421e`)
+- **Rules over data values nobody asserted:** instances whose body is asserted fire before the search tries values. (`ab91a3b`)
+- **Memory of the final answer** is left to the end of the process instead of being freed piece by piece. (`aa79038`, `221f8bf`)
+- **Tests:** the rule tests are 14 files that run side by side (45 s instead of about 200 s), the growth tests no longer take a change of engine for growth, and the generator of the round-trip tests writes only valid documents. (`0e74ca3`, `cdf8c6f`, `b65c39d`)
+- **A few ontologies take longer,** the most `ore_ont_16008` (3.8 s to 7.5 s) and `ore_ont_12898` (9.9 s to 12.7 s).
+
+### Fixed
+
+- **Valid large `.ofn` files refused as an attack.** The parallel reader counted a name again in every part of the file that uses it, so a document could pass with one worker and be refused with four. (`7a2b4ac`)
+- **Comments in `.ofn` files:** a `#` directly after a prefixed name starts a comment, and a carriage return ends one. (`32c4f40`)
+- **`DisjointUnion` of `owl:Thing` or `owl:Nothing`** is read as OWL 2 defines it; these ontologies were `UNSUPPORTED`. (`a1a7e61`)
+- **A datatype definition written twice** counts once, because an ontology is a set of axioms; these ontologies were `UNSUPPORTED`. (`f65ddff`)
+
+### Tried and taken back
+
+- **Enumerations on the left of an inclusion, split into one assertion per member** (`e5cf985`, taken back in `6e12440`). It solved two ontologies with very long lists and lost `ore_ont_3080` and one other. The ROADMAP has the idea that should keep all four.
 
 ## v1.4.13 (2026-12-24)
 
