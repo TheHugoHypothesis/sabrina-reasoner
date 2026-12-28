@@ -12,6 +12,12 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes
 open Sabrina.OWL2.SROIQD
 
+theorem mem_of_assertedIn {o : Ontology} {f : Axiom} (h : (assertedIn o).contains f = true) :
+    f ∈ o := by
+  unfold assertedIn at h
+  rw [Std.HashSet.contains_ofList, List.contains_iff_mem] at h
+  exact (List.mem_filter.mp h).1
+
 theorem openDecideCore_sat {o : Ontology} {N : List IRI} {rules : List SWRLRule} {n b : Nat}
     {c : List Axiom} {m : SROIQDModel} (h : openDecideCore o N rules n b = .sat c m) :
     o.realFree = true ∧ rulesRealSafeBuiltins rules = true ∧ ModelWitness o N rules m := by
@@ -20,11 +26,13 @@ theorem openDecideCore_sat {o : Ontology} {N : List IRI} {rules : List SWRLRule}
   · cases h
   rename_i hg
   simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true] at hg
-  have plain : ∀ {n}, openSearch (ontologyRanges o) o N rules b n true [[]] = .sat c m →
+  have plain : ∀ {known alone n},
+      openSearch known alone (ontologyRanges o) o N rules b n true [[]] = .sat c m →
       o.realFree = true ∧ rulesRealSafeBuiltins rules = true ∧ ModelWitness o N rules m := by
-    intro n h
+    intro known alone n h
     obtain ⟨-, defs, hlit, hbi, hs, hr⟩ := openSearch_sat _ _ _ h
     exact ⟨hg.1, hg.2, defs, hlit, hbi, fun ax hax => hs ax (List.mem_append_right _ hax), hr⟩
+  dsimp only at h
   split at h
   · split at h
     · exact plain h
@@ -46,11 +54,13 @@ theorem openDecideCore_unsat_sound {o : Ontology} {N : List IRI} {rules : List S
   unfold openDecideCore at h
   split at h
   · cases h
-  have plain : ∀ {n}, openSearch (ontologyRanges o) o N rules b n true [[]] = .unsat →
+  have plain : ∀ {alone n}, openSearch (fun f => (assertedIn o).contains f) alone (ontologyRanges o)
+      o N rules b n true [[]] = .unsat →
       ¬ SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules := by
-    rintro n h ⟨i, assign, hs, hr⟩
-    exact (openSearch_unsat _ _ _ h).2 (i.withAnonymous assign) hs hr []
+    rintro alone n h ⟨i, assign, hs, hr⟩
+    exact (openSearch_unsat (fun _ => mem_of_assertedIn) _ _ _ h).2 (i.withAnonymous assign) hs hr []
       (List.mem_singleton_self _) (fun _ h => nomatch h)
+  dsimp only at h
   split at h
   · split at h
     · exact plain h

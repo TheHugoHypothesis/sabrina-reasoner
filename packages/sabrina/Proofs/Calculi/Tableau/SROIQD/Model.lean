@@ -1401,7 +1401,10 @@ theorem checkModel_models {p : Problem} {m : SROIQDModel} (h : checkModel p m = 
       obtain ⟨v, rfl, hv⟩ := hy
       have h1 := List.all_eq_true.mp hdr rd hrd
       cases hc : compile rd.2 with
-      | none => simp [hc] at h1
+      | none =>
+        simp only [hc, List.isEmpty_iff] at h1
+        have hx := ModelIndex.mem_dataSources_of_edge m hv
+        rw [h1] at hx; cases hx
       | some comp =>
         simp only [hc] at h1
         have h2 := List.all_eq_true.mp (List.all_eq_true.mp h1 x (ModelIndex.mem_dataSources_of_edge m hv)) v

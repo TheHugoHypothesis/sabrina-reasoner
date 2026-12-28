@@ -62,7 +62,7 @@ theorem profileQueryWithIndex_module (idx : ModuleExtraction.LocalityIndex) (o :
 
 /-- A consistency answer of an inconsistent document decides every query. -/
 theorem query_inconsistent {q : Axiom} (h : ¬ SatC c) : (Claim.query c q .inconsistent).Holds :=
-  fun hs => h (Materialize.satisfiableWithRules_names_mono (fun x hx => by
+  fun hs => h (SWRL.satisfiableWithRules_names_mono (fun x hx => by
     simp only [ruleInds, SWRL.collectNamedIndividuals, List.mem_eraseDups, List.mem_append,
       List.append_nil] at hx ⊢
     rcases hx with hx | hx

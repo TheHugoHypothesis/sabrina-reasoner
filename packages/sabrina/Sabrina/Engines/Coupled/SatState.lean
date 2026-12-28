@@ -1311,7 +1311,7 @@ private def propagateOneLabel (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : S
 
 /-- Tail-recursive queue drain for `SatState.propagate` (zero closure allocation per popped label). -/
 private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
-    (st : SatState) (dataDirty : Std.HashSet Nat) : SatState × Std.HashSet Nat :=
+    (st : SatState) (dataDirty : Std.HashMap Nat (Array Nat)) : SatState × Std.HashMap Nat (Array Nat) :=
   if st.clashed || st.qHead ≥ st.labelQueue.size then
     let st := if st.labelQueue.isEmpty then st
       else { st with labelQueue := #[], qHead := 0, qProcessed := st.qProcessed + st.qHead }
@@ -1322,7 +1322,11 @@ private partial def propagateQueue (c : CoreTBox p) (sctx : CoupledSearchCtx)
     let u := st.findRoot uRaw
     if u ≥ st.rep.size then propagateQueue c sctx st dataDirty
     else
-      let dataDirty := if sctx.isDataId.getD j false then dataDirty.insert u else dataDirty
+      let dataDirty := match sctx.dataGroups.ofConcept.getD j none with
+        | some i => dataDirty.alter u fun o =>
+          let is := o.getD #[]
+          some (if is.contains i then is else is.push i)
+        | none => dataDirty
       let st := propagateOneLabel c sctx st u j
       propagateQueue c sctx st dataDirty
 
@@ -1473,19 +1477,29 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
     (runChainPass : Bool := true) : SatState := Id.run do
   if s0.clashed || (s0.qHead ≥ s0.labelQueue.size && (!runChainPass || !s0.chainDirty)) then return s0
   let t := c.table
-  -- Nodes that received a data label in this pass: only their DataCSP can have changed.
+  -- Nodes that received a data label in this pass, with the groups of the properties in these labels.
   let (st0, dataDirty) := propagateQueue c sctx s0 {}
   let mut st := st0
   if st.clashed then return st
   -- 7. Data CSP check on nodes whose data concepts changed in this pass
   let mut dataAdded := false
-  for u in dataDirty do
+  for (u, groups) in dataDirty do
     if u ≥ st.rep.size then continue
     let mut ds : List Concept := []
+    let mut dsOf : Std.HashMap Nat (List Nat) := groups.foldl (init := {}) fun m i => m.insert i []
+    let mut openAnte := false
     for j in st.labelList[u]! do
-      if sctx.isDataId.getD j false then
+      if let some i := sctx.dataGroups.ofConcept.getD j none then
         ds := c.concept j :: ds
-    if !ds.isEmpty then
+        dsOf := dsOf.modify i (j :: ·)
+        if !openAnte then
+          if let some (dp, _, _) := sctx.dataLowerArr.getD j none then
+            openAnte := (sctx.dataSupersMap.getD dp [dp]).any fun dp' => (sctx.dataAnteByProp.getD dp' #[]).any fun k =>
+              !(st.labels[u]!).contains k && isPosDataConcept (c.concept k)
+    if !openAnte then
+      if !dsOf.all fun i ds => sctx.dataGroups.holds i ds then return { st with clashed := true }
+    else
+      -- The kernel decides the data antecedents by the values in its solution for the whole node.
       let csp := mkSubjectsDataCSP p [(0, ds)] []
       match csp.isSROIQD, solveDataCSP csp with
       | true, some sol =>

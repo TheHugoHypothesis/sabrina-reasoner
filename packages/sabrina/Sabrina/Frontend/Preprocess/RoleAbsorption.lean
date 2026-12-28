@@ -1,3 +1,4 @@
+import Sabrina.Frontend.Preprocess.Trivial
 import Sabrina.Frontend.Preprocess.Normalize
 import Sabrina.Semantics.OWL2.QueryEntailment
 import Std.Data.String.ToNat
@@ -227,9 +228,9 @@ def rewriteExactInclusions : Axiom → List Axiom
   | .objectPropertyDomain r c => [.objectPropertyRange r.converse c]
   | ax => [ax]
 
-/-- Split the definitions, name the existentials in antecedents, and rewrite the inclusions exactly. -/
+/-- Simplify the axioms, split the definitions, name the existentials in antecedents, and rewrite the inclusions exactly. -/
 def absorbOntology (o : Ontology) : Ontology :=
-  (nameExistentials (o.flatMap splitDefinition)).flatMap rewriteExactInclusions
+  (nameExistentials ((o.flatMap Trivial.simplified).flatMap splitDefinition)).flatMap rewriteExactInclusions
 
 /-- Whether an IRI uses the reserved prefix of the names that `absorbOntology` introduces. -/
 def usesAbsorbPrefix (s : IRI) : Bool :=

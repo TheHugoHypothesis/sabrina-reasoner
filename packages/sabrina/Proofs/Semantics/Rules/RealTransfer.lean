@@ -319,4 +319,12 @@ theorem entailsWithRules_real_iff_builtins (namedInds : List IRI) {o q : Ontolog
       (fun _ => toReal_builtins i) ho hr hi
     exact (i.toRealSim.models_iff hq).mp (h _ hj)
 
+/-- The more individuals the rules range over, the more they say. -/
+theorem satisfiableWithRules_names_mono {N M : List IRI} {o : Ontology} {rules : List SWRLRule}
+    (hs : ∀ a ∈ N, a ∈ M) (h : SatisfiableWithRules realDatatypeMap realBuiltinSem M o rules) :
+    SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules := by
+  obtain ⟨i, assign, ho, hr⟩ := h
+  exact ⟨i, assign, ho, fun r hm σI σD hsafe => hr r hm σI σD fun v hv => by
+    obtain ⟨a, ha, hv'⟩ := hsafe v hv; exact ⟨a, hs a ha, hv'⟩⟩
+
 end Sabrina.OWL2.SWRL

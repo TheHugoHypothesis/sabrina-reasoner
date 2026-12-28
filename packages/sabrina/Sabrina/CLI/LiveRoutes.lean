@@ -83,8 +83,8 @@ theorem satC_rlNames (E : List IRI) (hE : c.rules.isEmpty = true ∨ ∀ x ∈ E
       · rintro (h | h)
         · exact .inl h
         · exact .inr (.inl h)
-    exact ⟨⟨Materialize.satisfiableWithRules_names_mono fun x => (h x).mp,
-        Materialize.satisfiableWithRules_names_mono fun x => (h x).mpr⟩,
+    exact ⟨⟨SWRL.satisfiableWithRules_names_mono fun x => (h x).mp,
+        SWRL.satisfiableWithRules_names_mono fun x => (h x).mpr⟩,
       fun q => ⟨Materialize.entailsWithRules_names_mono fun x => (h x).mpr,
         Materialize.entailsWithRules_names_mono fun x => (h x).mp⟩⟩
 

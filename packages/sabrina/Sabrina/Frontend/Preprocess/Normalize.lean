@@ -217,9 +217,10 @@ def addAxiom (p : Problem) : Axiom → Option Problem
     let incs := (allPairs ncs).map fun (a, b) => ⟨.conj a b, .bottom⟩
     some { p with tbox := incs ++ p.tbox }
   | .disjointUnion h cs =>
+    let nh := normClassExpr (.named h)
     let ncs := cs.map normClassExpr
-    let cover : Inclusion := ⟨.lit h true, uniteConcepts ncs⟩
-    let subs : List Inclusion := ncs.map fun c => ⟨c, .lit h true⟩
+    let cover : Inclusion := ⟨nh, uniteConcepts ncs⟩
+    let subs : List Inclusion := ncs.map fun c => ⟨c, nh⟩
     let disjs : List Inclusion := (allPairs ncs).map fun (a, b) => ⟨.conj a b, .bottom⟩
     some { p with tbox := cover :: subs ++ disjs ++ p.tbox }
   | .subObjectProperty r s =>
@@ -416,6 +417,8 @@ theorem addAxiom_models_iff_with (i : Interpretation dm) (p p' : Problem) (ax : 
         hmod.sameInds, hmod.diffInds, hmod.dataAssertions, hmod.negDataAssertions⟩
   | disjointUnion head cs =>
     simp only [addAxiom, Option.some.injEq] at h; subst h
+    have hhead : ∀ x, i.classes head x ↔ SROIQD.holds i x (normClassExpr (.named head)) :=
+      fun x => normClassExpr_iff_with lower i x (.named head)
     have hdisj : (∀ (q : Inclusion), q ∈ (allPairs (cs.map normClassExpr)).map (fun (a, b) => ⟨.conj a b, .bottom⟩) →
         ∀ x, SROIQD.holds i x q.sub → SROIQD.holds i x q.sup) ↔
         cs.Pairwise (fun a b => ∀ x, ¬ (classHolds i x a ∧ classHolds i x b)) := by
@@ -430,19 +433,20 @@ theorem addAxiom_models_iff_with (i : Interpretation dm) (p p' : Problem) (ax : 
              fun hall _ ⟨pr, hpr, hq⟩ x hboth => by subst hq; exact hall pr hpr x hboth⟩
     constructor
     · intro hmod
-      have hcov := hmod.tbox ⟨.lit head true, uniteConcepts (cs.map normClassExpr)⟩ (by simp)
-      have hsubs : ∀ q ∈ (cs.map normClassExpr).map (fun c => (⟨c, .lit head true⟩ : Inclusion)),
+      have hcov := hmod.tbox ⟨normClassExpr (.named head), uniteConcepts (cs.map normClassExpr)⟩ (by simp)
+      have hsubs : ∀ q ∈ (cs.map normClassExpr).map (fun c => (⟨c, normClassExpr (.named head)⟩ : Inclusion)),
           ∀ x, SROIQD.holds i x q.sub → SROIQD.holds i x q.sup :=
         fun q hq => hmod.tbox q (List.mem_cons_of_mem _ (List.mem_append_left _ (List.mem_append_left _ hq)))
       have hds : ∀ q ∈ (allPairs (cs.map normClassExpr)).map (fun (a, b) => (⟨.conj a b, .bottom⟩ : Inclusion)),
           ∀ x, SROIQD.holds i x q.sub → SROIQD.holds i x q.sup :=
         fun q hq => hmod.tbox q (List.mem_cons_of_mem _ (List.mem_append_left _ (List.mem_append_right _ hq)))
       refine ⟨⟨fun x => ⟨fun hx => by
-          obtain ⟨nc, hnc, hhold⟩ := (holds_uniteConcepts i x _).mp (hcov x hx)
+          obtain ⟨nc, hnc, hhold⟩ := (holds_uniteConcepts i x _).mp (hcov x ((hhead x).mp hx))
           obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hnc
           exact ⟨c, hc, (normClassExpr_iff_with lower i x c).mpr hhold⟩,
-        fun ⟨c, hc, hcx⟩ =>
-          hsubs ⟨normClassExpr c, .lit head true⟩ (List.mem_map_of_mem (List.mem_map_of_mem hc)) x
+        fun ⟨c, hc, hcx⟩ => (hhead x).mpr <|
+          hsubs ⟨normClassExpr c, normClassExpr (.named head)⟩
+            (List.mem_map_of_mem (List.mem_map_of_mem hc)) x
             ((normClassExpr_iff_with lower i x c).mp hcx)⟩,
         hdisj.mp hds⟩,
         ⟨fun q hq => hmod.tbox q (by simp [hq]), hmod.rules, hmod.chains,
@@ -458,9 +462,9 @@ theorem addAxiom_models_iff_with (i : Interpretation dm) (p p' : Problem) (ax : 
       intro q hq x hx
       simp only [List.mem_cons, List.mem_append, List.mem_map] at hq
       rcases hq with ((rfl | ⟨nc, ⟨c, hc, rfl⟩, rfl⟩) | ⟨pr, hpr, rfl⟩) | hq
-      · obtain ⟨c, hc, hcx⟩ := (hunion x).mp hx
+      · obtain ⟨c, hc, hcx⟩ := (hunion x).mp ((hhead x).mpr hx)
         exact (holds_uniteConcepts i x _).mpr ⟨normClassExpr c, List.mem_map_of_mem hc, (normClassExpr_iff_with lower i x c).mp hcx⟩
-      · exact (hunion x).mpr ⟨c, hc, (normClassExpr_iff_with lower i x c).mpr hx⟩
+      · exact (hhead x).mp ((hunion x).mpr ⟨c, hc, (normClassExpr_iff_with lower i x c).mpr hx⟩)
       · exact hdisj.mpr hpair _ (List.mem_map_of_mem hpr) x hx
       · exact hmod.tbox q hq x hx
   | subObjectProperty r s =>
@@ -1130,13 +1134,16 @@ def hasDefinedDatatype (defs : DatatypeDefs) : DataRange → Bool
   | .oneOf _ => false
   | .restriction t _ => (defs.lookup t).isSome
 
+/-- The datatype definitions of an ontology, each datatype once. An ontology is a set of axioms, so
+    a definition may be repeated; two different ones for the same datatype are refused. -/
 def collectDefs : Ontology → Option DatatypeDefs
   | [] => some []
   | .datatypeDefinition d body :: rest =>
     if d == literalDatatype || supportedDatatype d then none
     else (collectDefs rest).bind fun tail =>
-      if (tail.lookup d).isSome then none
-      else some ((d, body) :: tail)
+      match tail.lookup d with
+      | none => some ((d, body) :: tail)
+      | some b => if b = body then some tail else none
   | _ :: rest => collectDefs rest
 
 def defsAcyclic (defs : DatatypeDefs) : Bool :=

@@ -103,6 +103,7 @@ import Proofs.Frontend.IO.RDF.Graph
 import Proofs.Frontend.IO.RDF.OWLMapping
 import Proofs.Frontend.Preprocess.BinaryAbsorption
 import Proofs.Frontend.Preprocess.Interned
+import Proofs.Frontend.Preprocess.InvalidRestrictions
 import Proofs.Frontend.Preprocess.Locality
 import Proofs.Frontend.Preprocess.NominalAbsorption
 import Proofs.Frontend.Preprocess.Normalize
@@ -110,6 +111,7 @@ import Proofs.Frontend.Preprocess.NormalizeModule
 import Proofs.Frontend.Preprocess.PropertyModule
 import Proofs.Frontend.Preprocess.RealUnfold
 import Proofs.Frontend.Preprocess.RoleAbsorption
+import Proofs.Frontend.Preprocess.Trivial
 import Proofs.Kernel.Data.DataCertificates
 import Proofs.Kernel.LocalModelCheck.CertCtx
 import Proofs.Kernel.LocalModelCheck.Checker
@@ -165,6 +167,7 @@ import Proofs.Procedures.Classification.HierarchyBuild
 import Proofs.Procedures.Classification.KnownPossible
 import Proofs.Procedures.Classification.SaturationClassifier
 import Proofs.Procedures.Classification.Taxonomy
+import Proofs.Procedures.Validation.SpecDL
 import Proofs.Procedures.Validation.StrictOWL2DL
 import Proofs.Procedures.Validation.StrictTypedOWL2DL
 import Proofs.Semantics.Data.DataRanges
@@ -191,6 +194,7 @@ import Proofs.Semantics.OWL2.QueryEntailment
 import Proofs.Semantics.OWL2.RealHierarchy
 import Proofs.Semantics.OWL2.RealTransfer
 import Proofs.Semantics.OWL2.RealTransferFull
+import Proofs.Semantics.OWL2.SpecDL
 import Proofs.Semantics.OWL2.StrictTyping
 import Proofs.Semantics.OWL2.WellFormed
 import Proofs.Semantics.Rules.ConclusionEntailment

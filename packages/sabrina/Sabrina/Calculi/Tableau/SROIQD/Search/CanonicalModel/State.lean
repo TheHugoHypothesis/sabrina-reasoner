@@ -29,12 +29,17 @@ structure State where
   /-- Labels that are still to be added. -/
   pending : Array (Nat × Concept) := #[]
   labelsChanged : Bool := true
+  /-- The nodes with a new label, edge or value since the axioms were last applied, with repetitions. -/
+  touched : Array Nat := #[]
   -- Nodes and labels by the form of the label.
   classNodes : Std.HashMap IRI (List Nat) := {}
   negClassNodes : Std.HashMap IRI (List Nat) := {}
   nomNodes : Std.HashMap (String × String) (List Nat) := {}
   somes : Array (Nat × OrientedRole × Concept) := #[]
   mins : Array (Nat × Nat × OrientedRole × Concept) := #[]
+  maxes : Array (Nat × Nat × OrientedRole × Concept) := #[]
+  /-- Pairs of nodes that must be one, because both are the same individual. -/
+  same : List (Nat × Nat) := []
   alls : Std.HashMap (OrientedRole × Nat) (List Concept) := {}
   disjs : Array (Nat × Concept × Concept) := #[]
   edges : Std.HashSet (IRI × Nat × Nat) := {}
@@ -42,6 +47,8 @@ structure State where
   inn : Std.HashMap (IRI × Nat) (List Nat) := {}
   edgesByRole : Std.HashMap IRI (List (Nat × Nat)) := {}
   roleSources : Std.HashMap OrientedRole (List Nat) := {}
+  /-- The neighbours of a node by any role, in both directions, with repetitions. -/
+  adjacent : Std.HashMap Nat (List Nat) := {}
   edgesChanged : Bool := true
   values : Std.HashMap (IRI × Nat) (List Value) := {}
   /-- The nodes that have something to do with a data property. -/
@@ -53,7 +60,8 @@ structure State where
   /-- The shared witness for a role, a filler and the universals that apply to it. There is a second one
   (`true`), for where an irreflexive or asymmetric role excludes the first. -/
   witnesses : Std.HashMap ((OrientedRole × Concept × List Concept) × Bool) Nat := {}
-  parent : Std.HashMap Nat Nat := {}
+  /-- For a new node, the node that it was made for, and its first label. -/
+  parent : Std.HashMap Nat (Nat × Concept) := {}
   /-- The disjuncts chosen at a node. -/
   choices : Std.HashMap Nat (List Concept) := {}
   clashes : Std.HashSet Nat := {}
@@ -95,6 +103,8 @@ def addEdge (s : State) (rn : IRI) (x y : Nat) : State :=
       inn := consAt s.inn (rn, y) x
       edgesByRole := consAt s.edgesByRole rn (x, y)
       roleSources := consAt (consAt s.roleSources (rn, false) x) (rn, true) y
+      adjacent := consAt (consAt s.adjacent x y) y x
+      touched := (s.touched.push x).push y
       edgesChanged := true }
     let s := (s.alls.getD ((rn, false), x) []).foldl (·.pushNew y ·) s
     (s.alls.getD ((rn, true), y) []).foldl (·.pushNew x ·) s
@@ -111,7 +121,8 @@ def addValue (s : State) (dp : IRI) (x : Nat) (v : Value) : State :=
   if (s.values.getD (dp, x) []).contains v then s
   else { s with dataEdges := (dp, x, v) :: s.dataEdges
                 values := consAt s.values (dp, x) v
-                dataNodes := consAt s.dataNodes dp x }
+                dataNodes := consAt s.dataNodes dp x
+                touched := s.touched.push x }
 
 /-- The state of a branch, whose labels are pending. -/
 def ofBranch (b : Branch) : State := Id.run do
@@ -134,7 +145,7 @@ def ofBranch (b : Branch) : State := Id.run do
   for (dp, x, v) in b.dataEdges do
     s := { s with values := consAt s.values (dp, x) v, dataNodes := consAt s.dataNodes dp x }
   for (r, x, y) in b.edges do s := s.addEdge r x y
-  return s
+  return { s with touched := s.nodes }
 
 private def inRange (d : DataRange) (v : Value) : Bool :=
   d == .datatype literalDatatype ||
@@ -186,7 +197,7 @@ def blame (s : State) : List (Nat × Concept) := Id.run do
       if !made.isEmpty then
         out := made.foldl (fun out c => (cur, c) :: out) out
         break
-      let some above := s.parent[cur]? | break
+      let some (above, _) := s.parent[cur]? | break
       cur := above
   if out.isEmpty then
     for (x, made) in s.choices do

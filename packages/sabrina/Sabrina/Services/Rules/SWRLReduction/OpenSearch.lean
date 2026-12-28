@@ -15,6 +15,9 @@ and each literal over named individuals is one assertion axiom (`atomFact`, `ato
 search only ever adds assertions. The first case is tried first: it pins the data values the model
 chose and fires the rule, so it behaves as a chase.
 
+An asserted literal gives no case. An instance whose whole body is asserted, by the ontology or the
+case, is forced: it fires before any value that a model merely chose is pinned (`forcedFirst`).
+
 A model that satisfies every rule instance answers `sat`; when every case is refuted, the answer is
 `unsat`. `openSearch_sat` and `openSearch_unsat` prove both for the official semantics, without
 `concreteGroundingExact`.
@@ -48,24 +51,37 @@ def atomDenial : SWRLAtom → Option Axiom
 
 /-! ## 2. The cases of a list of ground instances -/
 
+/-- The axiom is asserted: `known` to the ontology, or in the case `acc`. -/
+def isAsserted (known : Axiom → Bool) (acc : List Axiom) (f : Axiom) : Bool :=
+  known f || acc.contains f
+
+/-- The instances whose body is asserted before the others; only them, if there are any and
+    `alone`. -/
+def forcedFirst (known : Axiom → Bool) (acc : List Axiom) (alone : Bool) (grs : List SWRLRule) :
+    List SWRLRule :=
+  let (forced, others) := grs.partition fun gr =>
+    gr.body.all fun b => (atomFact b).any (isAsserted known acc)
+  if alone && !forced.isEmpty then forced else forced ++ others
+
 /-- Split on the body `bs`: the cases that deny a literal, and `acc` with every literal added.
-    Literals already in `acc` are skipped. -/
-def splitBody (acc : List Axiom) : List SWRLAtom → Option (List (List Axiom) × List Axiom)
+    Asserted literals are skipped. -/
+def splitBody (known : Axiom → Bool) (acc : List Axiom) : List SWRLAtom → Option (List (List Axiom) × List Axiom)
   | [] => some ([], acc)
   | b :: bs =>
     match atomFact b, atomDenial b with
     | some f, some d =>
-      if acc.contains f then splitBody acc bs
-      else (splitBody (f :: acc) bs).map fun (cs, full) => ((d :: acc) :: cs, full)
+      if isAsserted known acc f then splitBody known acc bs
+      else (splitBody known (f :: acc) bs).map fun (cs, full) => ((d :: acc) :: cs, full)
     | _, _ => none
 
 /-- The cases of the ground instances `grs`, the one in which all fire first. -/
-def splitInstances (acc : List Axiom) : List SWRLRule → Option (List Axiom × List (List Axiom))
+def splitInstances (known : Axiom → Bool) (acc : List Axiom) :
+    List SWRLRule → Option (List Axiom × List (List Axiom))
   | [] => some (acc, [])
   | gr :: grs =>
-    match splitBody acc gr.body, gr.head.mapM atomFact with
+    match splitBody known acc gr.body, gr.head.mapM atomFact with
     | some (cs, full), some hs =>
-      (splitInstances (hs.filter (fun h => !full.contains h) ++ full) grs).map fun (all, cs') =>
+      (splitInstances known (hs.filter (fun h => !full.contains h) ++ full) grs).map fun (all, cs') =>
         (all, cs ++ cs')
     | _, _ => none
 
@@ -136,19 +152,20 @@ inductive OpenResult where
   | unknown
 
 /-- Search the open cases depth first, for at most `n` steps. `closed`: every case left behind was
-    refuted. -/
-def openSearch (rs : List DataRange) (o : Ontology) (N : List IRI) (rules : List SWRLRule) (maxBatch : Nat) :
+    refuted; `known`: axioms of `o`; `alone`: forced instances fire without the others. -/
+def openSearch (known : Axiom → Bool) (alone : Bool) (rs : List DataRange) (o : Ontology)
+    (N : List IRI) (rules : List SWRLRule) (maxBatch : Nat) :
     Nat → Bool → List (List Axiom) → OpenResult
   | _, closed, [] => if closed then .unsat else .unknown
   | 0, _, _ :: _ => .unknown
   | n + 1, closed, c :: cs =>
     match openProbe rs (c ++ o) N rules maxBatch with
     | .model m => .sat c m
-    | .refuted => openSearch rs o N rules maxBatch n closed cs
+    | .refuted => openSearch known alone rs o N rules maxBatch n closed cs
     | .violated grs =>
-      match splitInstances c grs with
-      | some (all, cs') => openSearch rs o N rules maxBatch n closed (all :: cs' ++ cs)
-      | none => openSearch rs o N rules maxBatch n false cs
-    | .unknown => openSearch rs o N rules maxBatch n false cs
+      match splitInstances known c (forcedFirst known c alone grs) with
+      | some (all, cs') => openSearch known alone rs o N rules maxBatch n closed (all :: cs' ++ cs)
+      | none => openSearch known alone rs o N rules maxBatch n false cs
+    | .unknown => openSearch known alone rs o N rules maxBatch n false cs
 
 end Sabrina.OWL2.SWRL

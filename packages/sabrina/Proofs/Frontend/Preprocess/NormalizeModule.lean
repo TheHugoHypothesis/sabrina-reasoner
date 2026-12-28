@@ -34,10 +34,6 @@ structure ProblemFieldSubset (p₁ p₂ : Problem) : Prop where
 
 /-! ### 2. `collectDefs` and `unfoldOntology` on ⊥-locality modules -/
 
-private def isDefFor (d : IRI) : Axiom → Bool
-  | .datatypeDefinition d' _ => d' == d
-  | _ => false
-
 private theorem nodup_length_le_of_subset' {α : Type} [BEq α] [LawfulBEq α] :
     ∀ {l₁ l₂ : List α}, l₁.Nodup → (∀ x ∈ l₁, x ∈ l₂) → l₁.length ≤ l₂.length
   | [], _, _, _ => Nat.zero_le _
@@ -70,15 +66,13 @@ private theorem collectDefs_facts {o : Ontology} {defs : DatatypeDefs}
     (h : collectDefs o = some defs) :
     (∀ d body, .datatypeDefinition d body ∈ o →
       d ≠ literalDatatype ∧ supportedDatatype d = false) ∧
-    (∀ d, o.countP (isDefFor d) ≤ 1) ∧
     (defs.map Prod.fst).Nodup ∧
     (∀ d body, defs.lookup d = some body ↔ .datatypeDefinition d body ∈ o) := by
   induction o generalizing defs with
   | nil =>
     simp only [collectDefs, Option.some.injEq] at h
     subst h
-    exact ⟨(fun _ _ hm => nomatch hm), (fun _ => Nat.zero_le _), List.nodup_nil,
-      fun _ _ => by simp [List.lookup]⟩
+    exact ⟨(fun _ _ hm => nomatch hm), List.nodup_nil, fun _ _ => by simp [List.lookup]⟩
   | cons ax tail ih =>
     cases ax with
     | datatypeDefinition d' b' =>
@@ -87,112 +81,72 @@ private theorem collectDefs_facts {o : Ontology} {defs : DatatypeDefs}
       · cases h
       · rename_i hnot
         obtain ⟨tailDefs, ht, h2⟩ := Option.bind_eq_some_iff.mp h
+        obtain ⟨hvalid, hnd, hmem⟩ := ih ht
+        have hnot' : d' ≠ literalDatatype ∧ supportedDatatype d' = false := by
+          simpa only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] using hnot
+        have hvalid' : ∀ d body, .datatypeDefinition d body ∈
+            Axiom.datatypeDefinition d' b' :: tail →
+            d ≠ literalDatatype ∧ supportedDatatype d = false := by
+          intro d body hm
+          rcases List.mem_cons.mp hm with heq | hm'
+          · cases heq; exact hnot'
+          · exact hvalid d body hm'
         split at h2
-        · cases h2
-        · rename_i hdup
-          simp only [Option.some.injEq] at h2
-          subst h2
-          obtain ⟨hvalid, hcnt, hnd, hmem⟩ := ih ht
-          have hnot' : d' ≠ literalDatatype ∧ supportedDatatype d' = false := by
-            simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hnot
-            exact hnot
-          have hdupNone : tailDefs.lookup d' = none := by
-            cases hl : tailDefs.lookup d' with
-            | none => rfl
-            | some _ => simp [hl] at hdup
-          have hnotInTail : ∀ b, .datatypeDefinition d' b ∉ tail := fun b hm => by
-            have := (hmem d' b).mpr hm
-            rw [hdupNone] at this
-            cases this
-          have hcntTailZero : tail.countP (isDefFor d') = 0 := by
-            rw [List.countP_eq_zero]
-            intro a ha
-            cases a with
-            | datatypeDefinition d'' b'' =>
-              simp only [isDefFor, beq_iff_eq]
-              intro heq
-              subst heq
-              exact hnotInTail b'' ha
-            | _ => simp [isDefFor]
-          refine ⟨?_, ?_, ?_, ?_⟩
-          · intro d body hm
+        case h_2 b hsome =>
+          split at h2
+          · rename_i hb
+            cases h2; subst hb
+            refine ⟨hvalid', hnd, fun d body => (hmem d body).trans
+              ⟨List.mem_cons_of_mem _, fun hm => ?_⟩⟩
             rcases List.mem_cons.mp hm with heq | hm'
-            · cases heq; exact hnot'
-            · exact hvalid d body hm'
-          · intro d
-            simp only [List.countP_cons, isDefFor]
-            by_cases hdd : d' = d
-            · subst hdd
-              simp [hcntTailZero]
-            · have hb : (d' == d) = false := beq_false_of_ne hdd
-              simp only [hb, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
-              exact hcnt d
+            · cases heq; exact (hmem _ _).mp hsome
+            · exact hm'
+          · cases h2
+        case h_1 hnone =>
+          cases h2
+          refine ⟨hvalid', ?_, fun d body => ?_⟩
           · rw [List.map_cons, List.nodup_cons]
             refine ⟨fun hm => ?_, hnd⟩
             have := lookup_isSome_iff_mem_keys.mpr hm
-            rw [hdupNone] at this
+            rw [hnone] at this
             cases this
-          · intro d body
-            simp only [List.lookup, List.mem_cons]
+          · simp only [List.lookup, List.mem_cons]
             by_cases hdd : d = d'
             · subst hdd
-              simp only [beq_self_eq_true, Option.some.injEq, Axiom.datatypeDefinition.injEq,
-                true_and]
-              constructor
-              · intro heq; exact Or.inl heq.symm
-              · rintro (heq | hm)
-                · exact heq.symm
-                · exact (hnotInTail body hm).elim
-            · have hb : (d == d') = false := beq_false_of_ne hdd
-              simp only [hb, Axiom.datatypeDefinition.injEq]
-              constructor
-              · intro hl; exact Or.inr ((hmem d body).mp hl)
-              · rintro (⟨heq, _⟩ | hm)
-                · exact (hdd heq).elim
-                · exact (hmem d body).mpr hm
+              have hnot : .datatypeDefinition d body ∉ tail := fun hm => by
+                have := (hmem d body).mpr hm
+                rw [hnone] at this; cases this
+              simp [hnot, eq_comm]
+            · simp [beq_false_of_ne hdd, hdd, hmem d body]
     | _ =>
-      obtain ⟨hvalid, hcnt, hnd, hmem⟩ := ih h
+      obtain ⟨hvalid, hnd, hmem⟩ := ih h
       refine ⟨fun d body hm =>
           hvalid d body ((List.mem_cons.mp hm).resolve_left fun he => by cases he),
-        fun d => by simpa [List.countP_cons, isDefFor] using hcnt d,
         hnd, fun d body => ?_⟩
       rw [hmem d body]
       simp
 
-private theorem collectDefs_exists_of_bounds {M : Ontology}
+private theorem collectDefs_exists {M : Ontology}
     (hvalid : ∀ d body, .datatypeDefinition d body ∈ M →
       d ≠ literalDatatype ∧ supportedDatatype d = false)
-    (hcnt : ∀ d, M.countP (isDefFor d) ≤ 1) :
+    (hone : ∀ d b b', .datatypeDefinition d b ∈ M → .datatypeDefinition d b' ∈ M → b = b') :
     ∃ defsM, collectDefs M = some defsM := by
   induction M with
   | nil => exact ⟨[], rfl⟩
   | cons ax tail ih =>
-    have hvalid' : ∀ d body, .datatypeDefinition d body ∈ tail →
-        d ≠ literalDatatype ∧ supportedDatatype d = false :=
-      fun d body hm => hvalid d body (List.mem_cons_of_mem _ hm)
-    have hcnt' : ∀ d, tail.countP (isDefFor d) ≤ 1 := fun d => by
-      have h := hcnt d
-      simp only [List.countP_cons] at h
-      omega
-    obtain ⟨tailDefs, ht⟩ := ih hvalid' hcnt'
+    obtain ⟨tailDefs, ht⟩ := ih (fun d body hm => hvalid d body (List.mem_cons_of_mem _ hm))
+      fun d b b' h h' => hone d b b' (List.mem_cons_of_mem _ h) (List.mem_cons_of_mem _ h')
     cases ax with
     | datatypeDefinition d b =>
       have hv := hvalid d b (List.mem_cons_self ..)
       have hcond : (d == literalDatatype || supportedDatatype d) = false := by
         simp [hv.1, hv.2]
-      have hzero : tail.countP (isDefFor d) = 0 := by
-        have h := hcnt d
-        simp only [List.countP_cons, isDefFor, beq_self_eq_true, ↓reduceIte] at h
-        omega
-      have hnone : tailDefs.lookup d = none := by
-        cases hl : tailDefs.lookup d with
-        | none => rfl
-        | some body =>
-          have hm := (collectDefs_facts ht).2.2.2 d body |>.mp hl
-          have hne := List.countP_eq_zero.mp hzero _ hm
-          simp [isDefFor] at hne
-      refine ⟨(d, b) :: tailDefs, ?_⟩
-      simp [collectDefs, hcond, ht, hnone]
+      cases hl : tailDefs.lookup d with
+      | none => exact ⟨(d, b) :: tailDefs, by simp [collectDefs, hcond, ht, hl]⟩
+      | some body =>
+        have hm := ((collectDefs_facts ht).2.2 d body).mp hl
+        have := hone d body b (List.mem_cons_of_mem _ hm) (List.mem_cons_self ..)
+        exact ⟨tailDefs, by simp [collectDefs, hcond, ht, hl, this]⟩
     | _ => exact ⟨tailDefs, ht⟩
 
 private theorem botModule_datatypeDef_mem_iff {o M : Ontology} {seed σ : Sig}
@@ -206,18 +160,18 @@ private theorem botModule_datatypeDef_mem_iff {o M : Ontology} {seed σ : Sig}
     · have hloc := hv.localRest _ hm hin
       simp [isBotLocalAxiom] at hloc
 
-/-- Every ⊥-locality module with bounded multiplicities retains all datatype definitions of `o`
-    without duplication, so `collectDefs` succeeds with the same lookup table and length. -/
+/-- Every ⊥-locality module retains all datatype definitions of `o`, so `collectDefs` succeeds with
+    the same lookup table and length. -/
 theorem collectDefs_of_botModule {o M : Ontology} {seed σ : Sig} {defs : DatatypeDefs}
-    (hdefs : collectDefs o = some defs) (hv : ValidBotModule o seed M σ)
-    (hcntM : ∀ P : Axiom → Bool, M.countP P ≤ o.countP P) :
+    (hdefs : collectDefs o = some defs) (hv : ValidBotModule o seed M σ) :
     ∃ defsM, collectDefs M = some defsM ∧
       (∀ d, defsM.lookup d = defs.lookup d) ∧ defsM.length = defs.length := by
-  obtain ⟨hvalid, hcnt, hnd, hmem⟩ := collectDefs_facts hdefs
-  obtain ⟨defsM, hM⟩ := collectDefs_exists_of_bounds
+  obtain ⟨hvalid, hnd, hmem⟩ := collectDefs_facts hdefs
+  obtain ⟨defsM, hM⟩ := collectDefs_exists
     (fun d body hm => hvalid d body (hv.subset _ hm))
-    (fun d => Nat.le_trans (hcntM (isDefFor d)) (hcnt d))
-  obtain ⟨_, _, hndM, hmemM⟩ := collectDefs_facts hM
+    (fun d b b' h h' => Option.some.inj <|
+      ((hmem d b).mpr (hv.subset _ h)).symm.trans ((hmem d b').mpr (hv.subset _ h')))
+  obtain ⟨_, hndM, hmemM⟩ := collectDefs_facts hM
   have hlook : ∀ d, defsM.lookup d = defs.lookup d := by
     intro d
     cases h1 : defsM.lookup d with
@@ -351,8 +305,7 @@ private theorem mem_of_lookup {α β : Type} [BEq α] [LawfulBEq α] :
 
 theorem unfoldOntology_of_botModule {o M : Ontology} {seed σ : Sig}
     {defs : DatatypeDefs} {o' : Ontology}
-    (hunf : unfoldOntology o = some (defs, o')) (hv : ValidBotModule o seed M σ)
-    (hcntM : ∀ P : Axiom → Bool, M.countP P ≤ o.countP P) :
+    (hunf : unfoldOntology o = some (defs, o')) (hv : ValidBotModule o seed M σ) :
     ∃ defsM M', unfoldOntology M = some (defsM, M') ∧
       (∀ d, defsM.lookup d = defs.lookup d) ∧ defsM.length = defs.length ∧
       (∀ ax ∈ M', ax ∈ o') := by
@@ -363,13 +316,13 @@ theorem unfoldOntology_of_botModule {o M : Ontology} {seed σ : Sig}
   obtain ⟨axs, hmap, heq⟩ := Option.map_eq_some_iff.mp hrest
   injection heq with hdefsEq ho'Eq
   subst hdefsEq; subst ho'Eq
-  obtain ⟨defsM, hcM, hlook, hlen⟩ := collectDefs_of_botModule hc0 hv hcntM
+  obtain ⟨defsM, hcM, hlook, hlen⟩ := collectDefs_of_botModule hc0 hv
   have hacycM : defsAcyclic defsM = true := by
     unfold defsAcyclic at hacyc ⊢
     rw [List.all_eq_true] at hacyc ⊢
     intro kv hkv
     rcases kv with ⟨d, body⟩
-    have hndM := (collectDefs_facts hcM).2.2.1
+    have hndM := (collectDefs_facts hcM).2.1
     have hlk : defs0.lookup d = some body := (hlook d).symm.trans (lookup_of_mem_nodup hndM hkv)
     have hk := hacyc (d, body) (mem_of_lookup hlk)
     simpa only [hlen, expandRange_congr hlook, hasDefinedDatatype_congr hlook] using hk
@@ -566,12 +519,10 @@ theorem normalize_of_subset {o₁ o₂ : Ontology} {p₂ : Problem}
      mono (·.dataAssertions) hd₁.dataAssertions hd₂.dataAssertions,
      mono (·.negDataAssertions) hd₁.negDataAssertions hd₂.negDataAssertions⟩⟩
 
-/-- `normalizeWithDefs` succeeds on any ⊥-locality module with bounded multiplicities,
-    producing a problem whose root is `.top` and whose fields are contained in `p`. -/
+/-- `normalizeWithDefs` succeeds on any ⊥-locality module, producing a problem whose root is `.top` and whose fields are contained in `p`. -/
 theorem normalizeWithDefs_of_botModule {o M : Ontology} {seed σ : Sig}
     {defs : DatatypeDefs} {p : Problem}
-    (hn : normalizeWithDefs o = some (defs, p)) (hv : ValidBotModule o seed M σ)
-    (hcntM : ∀ P : Axiom → Bool, M.countP P ≤ o.countP P) :
+    (hn : normalizeWithDefs o = some (defs, p)) (hv : ValidBotModule o seed M σ) :
     ∃ defsM pM, normalizeWithDefs M = some (defsM, pM) ∧
       pM.root = .top ∧ ProblemFieldSubset pM p := by
   unfold normalizeWithDefs at hn ⊢
@@ -579,7 +530,7 @@ theorem normalizeWithDefs_of_botModule {o M : Ontology} {seed σ : Sig}
   obtain ⟨p', hnorm, heq⟩ := Option.map_eq_some_iff.mp hmap
   injection heq with hdefsEq hpEq
   subst hdefsEq; subst hpEq
-  obtain ⟨defsM, M', hunfM, _, _, hsubM⟩ := unfoldOntology_of_botModule hunf hv hcntM
+  obtain ⟨defsM, M', hunfM, _, _, hsubM⟩ := unfoldOntology_of_botModule hunf hv
   obtain ⟨pM, hnormM, hsubP⟩ := normalize_of_subset hsubM hnorm
   have hroot : pM.root = .top := (foldlM_addAxiom_delta M' {} pM hnormM).root
   exact ⟨defsM, pM, by simp [hunfM, hnormM], hroot, hsubP⟩

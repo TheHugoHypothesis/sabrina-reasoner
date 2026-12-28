@@ -143,10 +143,25 @@ def dataAntecedents (c : CoreTBox p) (_ix : CoreTBox.Index) : Array Nat :=
   let fuel := roots.length + 2 * t.nodes.size + 1
   (collectDataAntecedents t fuel roots {} {}).toArray
 
-/-- Precomputed super-property table for data properties appearing on the LHS of `p.subData`.
+/-- Precomputed super-property table for data properties appearing on the LHS of `p.subData`: `dataSupers`
+    for each of them, from one index of the statements.
     Any property not present as a key has no declared super-properties other than itself. -/
-def buildDataSupersMap (p : Problem) : Std.HashMap IRI (List IRI) :=
-  p.subData.foldl (fun m ab => if m.contains ab.1 then m else m.insert ab.1 (dataSupers p ab.1)) {}
+def buildDataSupersMap (p : Problem) : Std.HashMap IRI (List IRI) := Id.run do
+  let above : Std.HashMap IRI (List IRI) :=
+    p.subData.foldr (fun (r, s) m => m.alter r fun l => some (s :: l.getD [])) {}
+  let mut out : Std.HashMap IRI (List IRI) := {}
+  for (r, _) in above do
+    let mut seen : Std.HashSet IRI := ({} : Std.HashSet IRI).insert r
+    let mut sups : Array IRI := #[r]
+    let mut i := 0
+    while i < sups.size do
+      for s in above.getD (sups.getD i r) [] do
+        if !seen.contains s then
+          seen := seen.insert s
+          sups := sups.push s
+      i := i + 1
+    out := out.insert r sups.toList
+  return out
 
 /-- Key a concept's data property if it is a positive data antecedent handled by `dataImplies`. -/
 def dataAnteProp : Concept → Option IRI

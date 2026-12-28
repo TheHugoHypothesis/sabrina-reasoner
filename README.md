@@ -72,7 +72,7 @@ Classification tries, in order:
 1. **Parallel EL++.** Pure EL++ ontologies go to a parallel, integer-interned completion classifier (SNOMED CT scale).
 2. **Saturation coupled with tableau.** One global saturation settles most classes; the critical ones go to a parallel per-class tableau search that reuses the saturation (after Steigmiller and Glimm, JAIR 2015). The saturation is certified closed by `certifySatClosed`; a node answers a class directly only if it passes the root check `rootOkB`. Each satisfiable class is certified by a local model (`checkLocalModel`), and each unsatisfiable one by a refutation tree (`checkIntRefute`). Individuals that need search get one certified model grafted into the saturation first.
 3. **Saturation alone, then Horn-SHIQ.** The certified saturation on its own, then consequence-based Horn-SHIQ saturation with a kernel-checked canonical model.
-4. **Exact per-class SROIQ(D) tableau.** The complete fallback, using ⊥-locality modules and the proved tableau, for inputs outside the coupled fragment (such as `owl:real`, `HasKey`, or lowered SWRL rules).
+4. **Exact per-class SROIQ(D) tableau.** The complete fallback, using ⊥-locality modules and the proved tableau, for inputs outside the coupled fragment (such as `HasKey` or lowered SWRL rules).
 
 Throughout:
 

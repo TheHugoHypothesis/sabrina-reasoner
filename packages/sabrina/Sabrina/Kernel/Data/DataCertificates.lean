@@ -140,14 +140,16 @@ private theorem expandRange_iff {i : Interpretation datatypeMap} {defs : Datatyp
   | 0, _, _ => Iff.rfl
   | n + 1, r, y => (expandRange_iff hdefs n (expandOnce defs r) y).trans (expandOnce_iff hdefs r y)
 
+/-- The datatype definitions of an ontology, each datatype once. An ontology is a set of axioms, so
+    a definition may be repeated; two different ones for the same datatype are refused. -/
 private def collectDefs : Ontology → Option DatatypeDefs
   | [] => some []
-  | .datatypeDefinition d body :: rest => do
+  | .datatypeDefinition d body :: rest =>
     if d = literalDatatype || supportedDatatype d then none
-    else
-      let tail ← collectDefs rest
-      if (tail.lookup d).isSome then none
-      else some ((d, body) :: tail)
+    else (collectDefs rest).bind fun tail =>
+      match tail.lookup d with
+      | none => some ((d, body) :: tail)
+      | some b => if b = body then some tail else none
   | _ :: rest => collectDefs rest
 
 private theorem collectDefs_mem {o : Ontology} {defs : DatatypeDefs}
@@ -164,7 +166,6 @@ private theorem collectDefs_mem {o : Ontology} {defs : DatatypeDefs}
       · obtain ⟨rest, hrest, h2⟩ := Option.bind_eq_some_iff.mp h
         split at h2
         · cases h2
-        · cases h2
           simp only [List.lookup] at hl
           split at hl
           · rename_i heq
@@ -172,6 +173,9 @@ private theorem collectDefs_mem {o : Ontology} {defs : DatatypeDefs}
             cases hl; subst hd
             exact List.mem_cons_self ..
           · exact List.mem_cons_of_mem _ (ih hrest hl)
+        · split at h2
+          · cases h2; exact List.mem_cons_of_mem _ (ih hrest hl)
+          · cases h2
     | _ => exact List.mem_cons_of_mem _ (ih h hl)
 
 private theorem collectDefs_not_builtin {o : Ontology} {defs : DatatypeDefs}
@@ -189,7 +193,6 @@ private theorem collectDefs_not_builtin {o : Ontology} {defs : DatatypeDefs}
         obtain ⟨rest, hrest, h2⟩ := Option.bind_eq_some_iff.mp h
         split at h2
         · cases h2
-        · cases h2
           simp only [List.lookup] at hl
           split at hl
           · rename_i heq
@@ -198,6 +201,9 @@ private theorem collectDefs_not_builtin {o : Ontology} {defs : DatatypeDefs}
             simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hnot
             exact ⟨hnot.1, Bool.eq_false_iff.mpr hnot.2⟩
           · exact ih hrest hl
+        · split at h2
+          · cases h2; exact ih hrest hl
+          · cases h2
     | _ => exact ih h hl
 
 def expandAllDefs (defs : DatatypeDefs) : Option DatatypeDefs :=
@@ -433,16 +439,23 @@ private theorem collectDefs_complete {o : Ontology} {defs : DatatypeDefs}
       · cases h
       · obtain ⟨rest, hrest, h2⟩ := Option.bind_eq_some_iff.mp h
         split at h2
-        · cases h2
-        · rename_i hnot
+        · rename_i hnone
           cases h2
           rcases List.mem_cons.mp hm with heq | hm'
           · cases heq; simp [List.lookup]
           · have hrest_lk := ih hrest hm'
             have hne : d ≠ d' := by
               intro hdd; subst hdd
-              simp [hrest_lk] at hnot
+              simp [hrest_lk] at hnone
             simp [List.lookup, beq_false_of_ne hne, hrest_lk]
+        · rename_i hsome
+          split at h2
+          · rename_i hb
+            cases h2; subst hb
+            rcases List.mem_cons.mp hm with heq | hm'
+            · cases heq; exact hsome
+            · exact ih hrest hm'
+          · cases h2
     | _ =>
       rcases List.mem_cons.mp hm with heq | hm'
       · cases heq

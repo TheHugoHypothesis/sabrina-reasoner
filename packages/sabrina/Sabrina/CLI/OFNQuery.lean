@@ -1,6 +1,7 @@
 import Sabrina.CLI.Decide
 import Sabrina.CLI.Response
 import Sabrina.CLI.SQWRL
+import Sabrina.CLI.Reading
 import Sabrina.CLI.SWRLProfiles
 import Sabrina.Frontend.IO.FunctionalSyntax
 import Sabrina.Frontend.IO.RDF.StreamingXML
@@ -204,29 +205,38 @@ private def Outcome.reply {A : Type} (basis : String) (fields : List (String × 
   | .unknown reason => .unknown reason fields
   | .unsupported reason => .unsupported reason fields
 
-/-- A document as the commands reason over it: SQWRL queries dropped, SWRL profile applied. -/
+/-- A document as the commands reason over it: SQWRL queries dropped, SWRL profile applied, restrictions that OWL 2 does
+    not allow read as unknown datatypes. -/
 private structure Loaded where
   closure : ResolvedOFNClosure
   nSQWRL : Nat
+  unread : Unread
   profileFields : List (String × Json)
 
-private def loadDoc (parsed : Except String ResolvedOFNClosure) (prof : SWRLProfile) (w : Nat)
+private def loadDoc (strict : Bool) (parsed : Except String ResolvedOFNClosure) (prof : SWRLProfile) (w : Nat)
     (context : List (String × Json)) : Except Json Loaded :=
   match parsed with
   | .error err => .error (decline "UNSUPPORTED"
       (("reason", toJson s!"parse/import error: {err}") :: context))
   | .ok closure =>
     let (closure, n) := dropSQWRLQueries closure
+    let (closure, unread) := Observability.timed "read_restrictions" (fun _ => readDocument strict closure)
+      (fun r => [("unread", .nat r.2.length)])
     match prepareSWRLProfile prof closure w with
-    | .ok (closure, fields) => .ok ⟨closure, n, fields⟩
+    | .ok (closure, fields) => .ok ⟨closure, n, unread, fields⟩
     | .error err => .error (declineSQWRL n "UNSUPPORTED" (("reason", toJson err) :: context))
 
 private def Loaded.answer (d : Loaded) (cl : Claim) (p : Proved cl.Holds)
     (fields : List (String × Json)) : Json :=
-  answerSQWRL d.nSQWRL cl p (fields ++ d.profileFields)
+  answerSQWRL d.nSQWRL cl p (fields ++ d.profileFields ++ unreadFields d.unread)
 
 private def Loaded.decline (d : Loaded) (verdict : String) (fields : List (String × Json)) : Json :=
-  declineSQWRL d.nSQWRL verdict (fields ++ d.profileFields)
+  declineSQWRL d.nSQWRL verdict (fields ++ d.profileFields ++ unreadFields d.unread)
+
+/-- The reading of a question about the document, whose answer then carries its warnings too. -/
+private def Loaded.read (d : Loaded) (strict : Bool) (q : Axiom) : Loaded × Axiom :=
+  let (q, bad) := readAxiom strict q
+  ({ d with unread := d.unread ++ bad }, q)
 
 /-- The strict profile's refusal of the document, or of the document with the query `q?`. -/
 private def strictError? (strict : Bool) (c : ResolvedOFNClosure) (q? : Option Axiom := none) :
@@ -375,7 +385,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     (opts : QueryOptions) : UInt32 × Json := Id.run do
   if id.isEmpty then return (2, decline "UNSUPPORTED" [("reason", toJson "empty ontology ID")])
   let context := [requestScope id opts]
-  let d ← match loadDoc (RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib opts.strictOwl2DL)
+  let d ← match loadDoc opts.strictOwl2DL (RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib opts.strictOwl2DL)
       opts.swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)
@@ -560,7 +570,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     (opts : QueryOptions) : UInt32 × Json := Id.run do
   if id.isEmpty then return (2, decline "UNSUPPORTED" [("reason", toJson "empty ontology ID")])
   let context := [requestScope id opts, ("query", toJson queryText)]
-  let d ← match loadDoc (RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib opts.strictOwl2DL)
+  let d ← match loadDoc opts.strictOwl2DL (RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib opts.strictOwl2DL)
       opts.swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)
@@ -570,6 +580,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
         (("reason", toJson s!"OFN query parse error: {err}") :: context))
   if let some err := strictError? opts.strictOwl2DL d.closure (some q) then
     return (2, d.decline "UNSUPPORTED" (strictRefusal err ++ context))
+  let (d, q) := d.read opts.strictOwl2DL q
   let context := ruleFields d.closure ++ strictFields opts.strictOwl2DL ++ context
   match queryOn d.closure q opts with
   | .answered ⟨v, p⟩ fields => return (0, d.answer (.query d.closure q v) p (fields ++ context))
@@ -600,10 +611,12 @@ private def runConclusionQuery (id ofnText conclText : String) (lib : List (IRI 
         (("reason", toJson s!"conclusion parse/import error: {err}") :: context))
   if !concl.rules.isEmpty then
     return (2, decline "UNSUPPORTED" (("reason", toJson "conclusion contains SWRL rules") :: context))
-  let d ← match loadDoc (RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib opts.strictOwl2DL)
+  let d ← match loadDoc opts.strictOwl2DL (RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib opts.strictOwl2DL)
       opts.swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)
+  let (concl, bad) := readDocument opts.strictOwl2DL concl
+  let d := { d with unread := d.unread ++ bad }
   let c := d.closure
   let q := concl.ontology.eraseDups
   let context := ("conclusion_axioms", toJson q.length) :: ruleFields c ++ context
@@ -750,7 +763,7 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
   let parsed := Observability.timed "parse"
       (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict strict numWorkers)
       (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => [])
-  let d ← match loadDoc parsed swrlProfile numWorkers context with
+  let d ← match loadDoc strict parsed swrlProfile numWorkers context with
     | .ok d => pure d
     | .error r => return (2, r)
   let c := d.closure
@@ -840,7 +853,7 @@ def runRealize (j : Json) (cliStrict : Bool := false)
   let strict := strict || dl?.any DLProfile.isStrict
   let swrlProfile := swrl?.getD cliSWRL
   let context := serviceScope "owl2-realize-v1" id strict swrlProfile
-  let d ← match loadDoc (RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict)
+  let d ← match loadDoc strict (RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict)
       swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)
@@ -896,7 +909,7 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
   let parsed := Observability.timed "parse"
       (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true numWorkers)
       (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => [])
-  let d ← match loadDoc parsed swrlProfile numWorkers context with
+  let d ← match loadDoc strict parsed swrlProfile numWorkers context with
     | .ok d => pure d
     | .error r => return (2, r, none)
   let c := d.closure
@@ -1084,7 +1097,7 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
     (swrlProfile : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
   let context := serviceScope "owl2-explain-v1" id strict swrlProfile ++
     (queryText?.toList.map fun t => ("query", toJson t))
-  let d ← match loadDoc (RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict)
+  let d ← match loadDoc strict (RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict)
       swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)
@@ -1095,6 +1108,11 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
         (("reason", toJson s!"OFN query parse error: {err}") :: context))
   if let some err := strictError? strict c q? then
     return (2, d.decline "UNSUPPORTED" (strictRefusal err ++ context))
+  let bad : Unread := match q? with
+    | some q => (readAxiom strict q).2
+    | none => []
+  let q? : Option Axiom := q?.map fun q => (readAxiom strict q).1
+  let d := { d with unread := d.unread ++ bad }
   let context := ruleFields c ++ strictFields strict ++ context
   let shown := fun {A : Type} (s : Shown A) => [
     ("justification_count", toJson s.count), ("justifications", s.justifications),

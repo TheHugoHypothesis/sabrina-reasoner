@@ -2,6 +2,7 @@ import Sabrina.Kernel.LocalModelCheck
 import Sabrina.Kernel.RefutationCheck
 import Sabrina.Kernel.SaturationGraft
 import Sabrina.Engines.Coupled.Params
+import Sabrina.Engines.DataGroups
 import Sabrina.Observability.Trace
 
 namespace Sabrina.OWL2.SatGraph.Coupled
@@ -93,6 +94,7 @@ structure CoupledSearchCtx where
   dataAnteByProp : Std.HashMap IRI (Array Nat) := {}
   /-- Precomputed reflexive-transitive super-properties for data properties in `p.subData`. -/
   dataSupersMap : Std.HashMap IRI (List IRI) := {}
+  dataGroups : DataGroups := {}
   satActive : Array Bool                                 -- isActiveB st crit v
   -- Precomputed per-sat-node backward-universal list `(ρ', g')` for fast graft checks
   satBackAlls : Array (Std.HashMap Nat (Array Nat))
@@ -206,7 +208,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
       objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
       existByRoleFiller, introByRole, introByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
       chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
-      tboxAllByNegFiller, tboxConjByNegRhs, conjIndex, isNegRhs, dataAnteByProp, dataSupersMap,
+      tboxAllByNegFiller, tboxConjByNegRhs, conjIndex, isNegRhs, dataAnteByProp, dataSupersMap, dataGroups,
       inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin) :=
     match baseSctx? with
     | some bs =>
@@ -215,7 +217,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
        bs.objAssByNom, bs.objAssByTgt, bs.negObjByRole, bs.dataAssByNom, bs.relStepsByRole,
        bs.existByRoleFiller, bs.introByRole, bs.introByRoleFiller, bs.hasExistFiller, bs.isUnsupArr, bs.isAffAllArr, bs.isObl, bs.maxNbrRel, bs.maxInRole,
        bs.chainRel, bs.chainEdgeRole, bs.unsupEntries, bs.unsupDuals, bs.unsupByNegRhs, bs.unsupAllByNegFiller,
-       bs.tboxAllByNegFiller, bs.tboxConjByNegRhs, bs.conjIndex, bs.isNegRhs, bs.dataAnteByProp, bs.dataSupersMap,
+       bs.tboxAllByNegFiller, bs.tboxConjByNegRhs, bs.conjIndex, bs.isNegRhs, bs.dataAnteByProp, bs.dataSupersMap, bs.dataGroups,
        bs.inAnyDisj, bs.hasNomInDisj, bs.hasAnyNom, bs.hasMultiMin)
     | none => Id.run do
       let mut dualOf : Array (Option Nat) := Array.mkEmpty csz
@@ -413,6 +415,8 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
         unsupByNegRhs.contains k || unsupAllByNegFiller.contains k || tboxAllByNegFiller.contains k || tboxConjByNegRhs.contains k
       let dataAnteByProp : Std.HashMap IRI (Array Nat) := buildDataAnteByProp t ctx.dataAnte
       let dataSupersMap : Std.HashMap IRI (List IRI) := buildDataSupersMap p
+      let asserted : Std.HashSet Nat := dataAssByNom.fold (init := {}) fun m _ ks => ks.foldl (fun m k => m.insert k.1) m
+      let dataGroups := DataGroups.build p t.concepts asserted
       let (inAnyDisj, hasNomInDisj) : Array Bool × Bool := Id.run do
         let mut arr := Array.replicate csz false
         let mut nomInD := false
@@ -441,7 +445,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
         objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, relStepsByRole,
         existByRoleFiller, introByRole, introByRoleFiller, hasExistFiller, isUnsupArr, isAffAllArr, isObl, maxNbrRel, maxInRole,
         chainRel, chainEdgeRole, unsupEntries, unsupDuals, unsupByNegRhs, unsupAllByNegFiller,
-        tboxAllByNegFiller, tboxConjByNegRhs, conjIndex, isNegRhs, dataAnteByProp, dataSupersMap,
+        tboxAllByNegFiller, tboxConjByNegRhs, conjIndex, isNegRhs, dataAnteByProp, dataSupersMap, dataGroups,
         inAnyDisj, hasNomInDisj, hasAnyNom, hasMultiMin)
   let satActive : Array Bool := Array.ofFn (n := n) fun v =>
     !crit.getD v.val false && !st.clashed.getD v.val false
@@ -577,7 +581,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     tboxByLhs, conjByR, disjByArgDir,
     irrefByRole, asymByRole, disjByRole, refArr,
     classAssByNom, sameIndByNom, diffIndByNom,
-    objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, dataAnteByProp, dataSupersMap,
+    objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, dataAnteByProp, dataSupersMap, dataGroups,
     satActive, satBackAlls, satChainInByRole, relStepsByRole,
     hasAnyNom, hasMultiMin,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,

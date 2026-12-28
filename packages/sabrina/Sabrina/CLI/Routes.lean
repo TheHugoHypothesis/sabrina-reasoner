@@ -698,7 +698,7 @@ def queryFast (c : ResolvedOFNClosure) (q : Axiom) (known : Option (Proved (SatC
       · obtain ⟨p, hp'⟩ := Option.isSome_iff_exists.mp hk
         have hv : p.verified = true := by simpa [hp'] using hp.2
         have hin : inScope = true := (Option.filter_eq_some_iff.mp hp').2
-        refine Materialize.satisfiableWithRules_names_mono (fun x hx => ?_) (p.proof hv)
+        refine SWRL.satisfiableWithRules_names_mono (fun x hx => ?_) (p.proof hv)
         simp only [inScope, List.all_eq_true, List.contains_iff_mem] at hin
         simp only [ruleInds, SWRL.collectNamedIndividuals, List.mem_eraseDups, List.mem_append,
           List.append_nil] at hx hin ⊢
@@ -1045,8 +1045,8 @@ theorem satC_withAxioms {N : List IRI} {add : Ontology}
       · exact .inl (.inr h')
       · exact .inr (.inl h')
       · exact .inr (.inr h')
-  exact ⟨Materialize.satisfiableWithRules_names_mono fun x => (hm x).mpr,
-    Materialize.satisfiableWithRules_names_mono fun x => (hm x).mp⟩
+  exact ⟨SWRL.satisfiableWithRules_names_mono fun x => (hm x).mpr,
+    SWRL.satisfiableWithRules_names_mono fun x => (hm x).mp⟩
 
 /-- That some individual is a `C` follows exactly when the document has no model without one. -/
 theorem entC_someone {N : List IRI} {q : Axiom} {C : ClassExpr} {d l : String}

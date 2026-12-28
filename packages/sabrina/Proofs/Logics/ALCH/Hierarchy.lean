@@ -80,11 +80,56 @@ private theorem dedupIndexed_eq (xs : List α) :
     dedupIndexed xs = xs.eraseDups :=
   dedupLoop_eq xs [] _ (by simp)
 
+omit [Hashable α] [LawfulHashable α] in
+private theorem eraseDups_idem {β : Type} [BEq β] [LawfulBEq β] :
+    ∀ xs : List β, xs.eraseDups.eraseDups = xs.eraseDups
+  | [] => rfl
+  | a :: as => by
+    have ih := eraseDups_idem (as.filter fun b => !b == a)
+    rw [List.eraseDups_cons, List.eraseDups_cons, List.filter_eq_self.mpr, ih]
+    intro b hb
+    exact (List.mem_filter.mp (List.mem_eraseDups.mp hb)).2
+termination_by xs => xs.length
+decreasing_by exact Nat.lt_succ_of_le (List.length_filter_le ..)
+
+omit [Hashable α] [LawfulHashable α] in
+/-- Closing an edge list gives no node its first outgoing or incoming edge. -/
+private theorem closeThrough_ends {edges : HierarchyOf α} : ∀ {pivots : List α} {a b : α},
+    (a, b) ∈ closeThrough edges pivots → a ∈ edges.map Prod.fst ∧ b ∈ edges.map Prod.snd
+  | [], a, b, h => ⟨List.mem_map.mpr ⟨_, h, rfl⟩, List.mem_map.mpr ⟨_, h, rfl⟩⟩
+  | _ :: _, a, b, h => by
+    rcases mem_extend.mp h with h | ⟨h1, h2⟩
+    · exact closeThrough_ends h
+    · exact ⟨(closeThrough_ends h1).1, (closeThrough_ends h2).2⟩
+
 theorem closeIndexed_eq (edges : HierarchyOf α) : closeIndexed edges = close edges := by
-  have stepEq (pivots : List α) : closeThroughIndexed edges pivots = closeThrough edges pivots := by
+  have stepEq (pivots : List α) : closeThroughIndexed (.ofList (edges.map Prod.fst))
+      (.ofList (edges.map Prod.snd)) edges pivots = closeThrough edges pivots := by
     induction pivots with
     | nil => rfl
-    | cons p rest ih => simp only [closeThroughIndexed, closeThrough, dedupIndexed_eq, ih, extend]
+    | cons p rest ih =>
+      simp only [closeThroughIndexed, closeThrough, dedupIndexed_eq, ih]
+      split
+      · rename_i h
+        simp only [Std.HashSet.contains_ofList, Bool.and_eq_true, Bool.not_eq_true',
+          Bool.and_eq_false_iff, List.contains_eq_mem, decide_eq_false_iff_not] at h
+        cases rest with
+        | nil => simp at h
+        | cons q rest =>
+          have hjoin : ((closeThrough edges (q :: rest)).filter fun e => e.2 == p).flatMap
+              (fun e => ((closeThrough edges (q :: rest)).filter fun e => e.1 == p).map
+                fun f => (e.1, f.2)) = [] := by
+            refine List.eq_nil_iff_forall_not_mem.mpr fun x hx => ?_
+            obtain ⟨e, he, hx⟩ := List.mem_flatMap.mp hx
+            obtain ⟨f, hf, -⟩ := List.mem_map.mp hx
+            obtain ⟨he, hep⟩ := List.mem_filter.mp he
+            obtain ⟨hf, hfp⟩ := List.mem_filter.mp hf
+            rcases h.1 with h | h
+            · exact h (eq_of_beq hfp ▸ (closeThrough_ends hf).1)
+            · exact h (eq_of_beq hep ▸ (closeThrough_ends he).2)
+          conv => rhs; rw [extend]
+          rw [hjoin, List.append_nil, closeThrough, extend, eraseDups_idem]
+      · rfl
   simp only [closeIndexed, close, dedupIndexed_eq, stepEq]
 
 end Indexed

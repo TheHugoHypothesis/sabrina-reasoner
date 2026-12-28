@@ -1,6 +1,7 @@
 import Sabrina.CLI.Decide
 import Sabrina.CLI.LiveRoutes
 import Sabrina.CLI.SQWRL
+import Sabrina.CLI.Reading
 import Sabrina.CLI.SWRLProfiles
 import Sabrina.CLI.OFNQuery
 import Sabrina.Frontend.IO.RDF.StreamingXML
@@ -74,6 +75,8 @@ private structure SessionState where
   swrlProfile : SWRLProfile := .dlSafe
   workers : Nat := 8
   strategy : Strategy := {}
+  /-- What was read as an unknown datatype, in the document, the assertions and the current question. -/
+  unread : Unread := []
   /-- Emptied when the active document changes and rebuilt by the next request, so a batch of
       asserts and retracts costs nothing here. -/
   prepared : Option (Prepared baseOnt) := none
@@ -142,7 +145,7 @@ private def said (cmd : String) (fields : List (String × Json)) : List (String 
 private def answerJson (st : SessionState) (c : ResolvedOFNClosure) (cmd : String) (cl : Claim)
     (p : Proved cl.Holds) (fields : List (String × Json)) : Json :=
   Json.mkObj (said cmd (verdictFields cl p ++ answerFields p.verified
-    (fields ++ realSemanticsField st.swrlProfile c :: dataClosedFields c)))
+    (fields ++ realSemanticsField st.swrlProfile c :: dataClosedFields c ++ unreadFields st.unread)))
 
 private def unknownJson (cmd reason : String) (fields : List (String × Json) := []) : Json :=
   Json.mkObj (said cmd (declinedFields "UNKNOWN" ++ ("reason", toJson reason) :: fields))
@@ -230,6 +233,7 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
           closure.annotationAxioms closure.ontology closure.rules)
         (fun r => [("ok", .bool r.isNone)]) then
       return fail err
+  let (closure, unread) := readDocument strict closure
   let prefixes := closure.prefixes
   let ont := closure.ontology
   if !closure.rules.isEmpty then
@@ -289,6 +293,7 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     swrlProfile := swrlProfile
     workers := workers
     strategy := strategy
+    unread := unread
   }
   let res := Json.mkObj [
     ("ok", toJson true),
@@ -298,7 +303,8 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     ("swrl_rules", toJson closure.rules.length),
     ("fragment", toJson frag.name),
     ("mode", toJson (currentMode st)),
-    ("ignored_sqwrl_queries", toJson nSQWRL)] |>.mergeObj (Json.mkObj (profileFields st))
+    ("ignored_sqwrl_queries", toJson nSQWRL)] |>.mergeObj
+      (Json.mkObj (profileFields st ++ (unreadFields unread).filter (·.1 == "warnings")))
   return (st, res)
 
 private def handleAssert (st : SessionState) (obj : Std.TreeMap.Raw String Json compare) : SessionState × Json := Id.run do
@@ -309,13 +315,14 @@ private def handleAssert (st : SessionState) (obj : Std.TreeMap.Raw String Json 
   let ax ← match parseQueryAxiom st.prefixes ofnText with
     | .ok a => pure a
     | .error err => return (st, Json.mkObj [("ok", toJson false), ("error", toJson s!"OFN assertion parse error: {err}")])
+  let (ax, bad) := readAxiom st.strict ax
   let tag := st.nextTag
   let name := match obj.get? "id" with | some (.str s) => s | _ => s!"a{tag}"
   -- If an assertion with the same name already exists, reject to keep provenance unique
   if st.aboxByName.any (fun (n, _, _) => n == name) then
     return (st, Json.mkObj [("ok", toJson false), ("error", toJson s!"assertion id '{name}' already exists; retract it first")])
   let aboxByName := (name, tag, ax) :: st.aboxByName
-  let mut st' := { st with nextTag := tag + 1, aboxByName }
+  let mut st' := { st with nextTag := tag + 1, aboxByName, unread := st.unread ++ bad }
   let mut deltaDerived : Nat := 0
   let mut consistentOpt : Option Bool := none
   match st'.elState, elFact? st' ax with
@@ -613,12 +620,16 @@ private def handleQuery (st : SessionState) (obj : Std.TreeMap.Raw String Json c
     | .ok a => pure a
     | .error err => return (st, Json.mkObj [("ok", toJson false), ("error", toJson s!"OFN query parse error: {err}")])
   let shown := ("query", toJson qText)
-  match prepare st with
-  | .error err => return (st, unsupportedJson "query" err [shown])
-  | .ok p =>
-    if hr : p.c.rules.isEmpty = true then
-      return (st.setPrepared p, queryFree st p (isEmpty_nil hr) q shown obj)
-    else return queryRuled st p q shown
+  let (q, bad) := readAxiom st.strict q
+  let known := st.unread
+  let st := { st with unread := known ++ bad }
+  let (st, resp) := match prepare st with
+    | .error err => (st, unsupportedJson "query" err [shown])
+    | .ok p =>
+      if hr : p.c.rules.isEmpty = true then
+        (st.setPrepared p, queryFree st p (isEmpty_nil hr) q shown obj)
+      else queryRuled st p q shown
+  return ({ st with unread := known }, resp)
 
 /-! ## Services -/
 
@@ -686,9 +697,13 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
       | .ok q => pure (some (q, text))
       | .error err => return (st, Json.mkObj [("ok", toJson false), ("error", toJson s!"OFN query parse error: {err}")])
     | some _ => return (st, Json.mkObj [("ok", toJson false), ("error", toJson "explain field 'ofn' must be a string")])
+  let bad : Unread := (q?.map fun (q, _) => (readAxiom st.strict q).2).getD []
+  let q? := q?.map fun (q, text) => ((readAxiom st.strict q).1, text)
+  let known := st.unread
+  let st := { st with unread := known ++ bad }
   let p ← match prepare st with
     | .ok p => pure p
-    | .error err => return (st, errorJson cmd err)
+    | .error err => return ({ st with unread := known }, errorJson cmd err)
   let c := p.c
   let shown := fun {A : Type} (s : Shown A) (engine : String) => [
     ("engine", toJson engine), ("justification_count", toJson s.count),
@@ -706,7 +721,7 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
             ("entailed", toJson s.answer.1.holds) :: shown s engine)
       | .unknown reason => unknownJson cmd reason [("query", toJson text)]
       | .unsupported reason => errorJson cmd reason
-  return (st.setPrepared p, resp)
+  return ({ st.setPrepared p with unread := known }, resp)
 
 private def handleStatus (st : SessionState) : Json :=
   let (dCls, dRel) := match st.elState with
