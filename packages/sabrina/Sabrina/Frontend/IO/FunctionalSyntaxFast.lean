@@ -1840,10 +1840,10 @@ private def concatChunksToList {α : Type} (chunks : Array ChunkResult)
 
 /-! ### 6. Public Entry Point -/
 
-/-- Byte-level drop-in replacement for `FunctionalSyntax.parseDocumentWithId`.
-    When `numWorkers >= 2` and the ontology body is at least 1 MiB, top-level items are
-    parsed in parallel across up to `min numWorkers 16` chunks via `Task.spawn`. -/
-def parseDocumentWithId (docId : String) (input : String) (numWorkers : Nat := 4) :
+/-- Internal entry point with configurable parallel-splitting thresholds (`minBytes` and
+    `minChunkBytes`), used by `parseDocumentWithId` and by small-document split tests. -/
+def parseDocumentWithIdWith (docId : String) (input : String) (numWorkers : Nat := 4)
+    (minBytes : Nat := parallelMinBytes) (minChunkBytes : Nat := 512 * 1024) :
     Except String ParsedDocument := do
   let len := input.utf8ByteSize
   let initState : ParseState := {
@@ -1864,10 +1864,10 @@ def parseDocumentWithId (docId : String) (input : String) (numWorkers : Nat := 4
   let bodyStart := stHdr.pos
   let remaining := len - bodyStart
   let maxChunks := min numWorkers maxParallelChunks
-  -- Parallel path for large document bodies (>= 1 MiB)
-  if maxChunks >= 2 && remaining >= parallelMinBytes then
-    let targetChunks := min maxChunks (remaining / (512 * 1024))
-    let chunkBytes := remaining / targetChunks
+  -- Parallel path for large document bodies (>= minBytes)
+  if maxChunks >= 2 && remaining >= minBytes then
+    let targetChunks := max 1 (min maxChunks (remaining / max 1 minChunkBytes))
+    let chunkBytes := max 1 (remaining / targetChunks)
     if let some (splits, bodyEnd) := scanChunkBoundaries input len bodyStart chunkBytes then
       if !splits.isEmpty then
         let prefixes := stHdr.prefixes
@@ -1885,28 +1885,34 @@ def parseDocumentWithId (docId : String) (input : String) (numWorkers : Nat := 4
             Task.spawn fun () =>
               parseBodyChunk input docId prefixes prefixIndex stHdr.iriBudget lo hi
           let mut chunkResults : Array ChunkResult := Array.mkEmpty tasks.size
-          -- Each chunk may use the whole budget; together they may not either.
+          -- Each chunk starts with its own expansion cache; if the chunks together exceed
+          -- the budget (or any chunk fails), fall back to sequential parsing for exact
+          -- shared-cache budget accounting and error reporting.
           let mut iriUsed := 0
+          let mut okAll := true
           for t in tasks do
-            let r ← t.get
-            iriUsed := iriUsed + (stHdr.iriBudget - r.iriLeft)
-            chunkResults := chunkResults.push r
-          if iriUsed > stHdr.iriBudget then throw iriExpansionError
-          match scanNext input len (bodyEnd + 1) with
-          | .error e => throw e
-          | .ok (some _) => throw "trailing tokens after Ontology(...)"
-          | .ok none =>
-            return {
-              prefixes := prefixes
-              ontologyIRI := ontIRI
-              versionIRI := verIRI
-              imports := concatChunksToList chunkResults (·.imps)
-              declarations := concatChunksToList chunkResults (·.decls)
-              annotationAxioms := concatChunksToList chunkResults (·.annots)
-              ontology := concatChunksToList chunkResults (·.axioms)
-              rules := concatChunksToList chunkResults (·.rules)
-            }
-  -- Sequential path (small documents or unbalanced bodies needing exact error reporting)
+            match t.get with
+            | .ok r =>
+              iriUsed := iriUsed + (stHdr.iriBudget - r.iriLeft)
+              chunkResults := chunkResults.push r
+            | .error _ =>
+              okAll := false
+          if okAll && iriUsed <= stHdr.iriBudget then
+            match scanNext input len (bodyEnd + 1) with
+            | .error e => throw e
+            | .ok (some _) => throw "trailing tokens after Ontology(...)"
+            | .ok none =>
+              return {
+                prefixes := prefixes
+                ontologyIRI := ontIRI
+                versionIRI := verIRI
+                imports := concatChunksToList chunkResults (·.imps)
+                declarations := concatChunksToList chunkResults (·.decls)
+                annotationAxioms := concatChunksToList chunkResults (·.annots)
+                ontology := concatChunksToList chunkResults (·.axioms)
+                rules := concatChunksToList chunkResults (·.rules)
+              }
+  -- Sequential path (small documents, cross-chunk budget fallback, or unbalanced bodies)
   let ((imps, decls, annots, ont, rules), st) ← (do
     let mut imps : Array IRI := #[]
     let mut decls : Array EntityDecl := #[]
@@ -1944,6 +1950,13 @@ def parseDocumentWithId (docId : String) (input : String) (numWorkers : Nat := 4
       ontology := ont
       rules := rules
     }
+
+/-- Byte-level drop-in replacement for `FunctionalSyntax.parseDocumentWithId`.
+    When `numWorkers >= 2` and the ontology body is at least 1 MiB, top-level items are
+    parsed in parallel across up to `min numWorkers 16` chunks via `Task.spawn`. -/
+def parseDocumentWithId (docId : String) (input : String) (numWorkers : Nat := 4) :
+    Except String ParsedDocument :=
+  parseDocumentWithIdWith docId input numWorkers parallelMinBytes (512 * 1024)
 
 /-- Byte-level drop-in replacement for `FunctionalSyntax.parseDocument`. -/
 def parseDocument (input : String) : Except String ParsedDocument :=

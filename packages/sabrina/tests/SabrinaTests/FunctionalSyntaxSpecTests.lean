@@ -167,4 +167,54 @@ private def bothOkCheck (src : String) (p : ParsedDocument → Bool) : Bool :=
 -- Empty blank node _:
 #guard bothErr "Ontology(ClassAssertion(<http://ex.org/A> _:))"
 
+/-! ### Stage 3 B1: Parallel cross-chunk IRI budget fallback -/
+
+/-- Build a valid ~2.2 MB document with 200 names under one ~40,000-char prefix IRI,
+    all used throughout the file. Total distinct expansion is ~8 MB (well within the
+    ~22 MB budget), while 4 independent parallel chunks would sum to ~32 MB (> 22 MB). -/
+private def mkB1ParallelBudgetDoc : String := Id.run do
+  let longPfx := "http://ex.org/" ++ String.ofList (List.replicate 39985 'a') ++ "/"
+  let mut block := ""
+  for i in List.range 200 do
+    let j := (i + 1) % 200
+    block := block ++ s!"SubClassOf(p:c{i} p:c{j})\n"
+  let mut body := ""
+  for _ in List.range 460 do
+    body := body ++ block
+  return s!"Prefix(p:=<{longPfx}>)\nOntology(\n{body})"
+
+-- Verify the real 2.2 MB document exceeds parallelMinBytes and parses identically with 1 and 4 workers
+#guard
+  let doc := mkB1ParallelBudgetDoc
+  doc.utf8ByteSize > 2000000 &&
+  match FunctionalSyntaxFast.parseDocumentWithId "doc:0" doc 1,
+        FunctionalSyntaxFast.parseDocumentWithId "doc:0" doc 4 with
+  | .ok d1, .ok d4 =>
+    d1.ontology.length == 92000 &&
+    d4.ontology.length == 92000 &&
+    d1.prefixes == d4.prefixes &&
+    d1.ontology.head? == d4.ontology.head?
+  | _, _ => false
+
+/-- Compact version (~305 KB) exercising the exact same cross-chunk budget fallback
+    against the reference parser as well (20 names * 300 KB = 6 MB <= 10 MB budget,
+    while 4 chunks sum to 24 MB > 10 MB). -/
+private def mkB1CompactBudgetDoc : String := Id.run do
+  let longPfx := "http://ex.org/" ++ String.ofList (List.replicate 299985 'a') ++ "/"
+  let mut block := ""
+  for i in List.range 20 do
+    let j := (i + 1) % 20
+    block := block ++ s!"SubClassOf(p:c{i} p:c{j})\n"
+  let mut body := ""
+  for _ in List.range 8 do
+    body := body ++ block
+  return s!"Prefix(p:=<{longPfx}>)\nOntology(\n{body})"
+
+#guard
+  let doc := mkB1CompactBudgetDoc
+  match FunctionalSyntax.parseDocumentWithId "doc:0" doc,
+        FunctionalSyntaxFast.parseDocumentWithIdWith "doc:0" doc 4 500 200 with
+  | .ok dRef, .ok dFast => docEq dRef dFast && dRef.ontology.length == 160
+  | _, _ => false
+
 end SabrinaTests.FunctionalSyntaxSpecTests
