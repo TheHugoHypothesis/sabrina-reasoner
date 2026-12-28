@@ -1,5 +1,6 @@
 import Sabrina.Engines.Coupled.Refute.NominalRules
 import Sabrina.Engines.Coupled.Refute.BranchRules
+import Sabrina.Observability.MemoryBudget
 
 /-! Refutation search with proofs: `proveUnsatCoupled` looks for an `IntRefute` and has the checker accept it. -/
 
@@ -98,7 +99,7 @@ states that failed. Nothing found means nothing: only refutations are checked. -
 private partial def refute (c : CoreTBox p) (sctx : CoupledSearchCtx) (settings : RefuteSettings)
     (budget : Nat) (ps0 : PState) (failed0 : Std.HashSet UInt64 := {})
     (unitFuel : Nat := initialUnitFuel c sctx) : Option IntRefute × Nat × Std.HashSet UInt64 := Id.run do
-  if budget == 0 then return (none, 0, failed0)
+  if budget == 0 || Observability.outOfRoom budget then return (none, 0, failed0)
   let ps := ps0.propagate c sctx
   let size := 1 + ps.labelQueue.size + ps.branch.edges.size
   if let some cl := ps.clash then return (some (wrapSteps ps.log cl), budget - size, failed0)

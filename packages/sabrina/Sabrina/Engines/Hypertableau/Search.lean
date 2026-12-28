@@ -1,5 +1,6 @@
 import Sabrina.Engines.Hypertableau.SatDelegate
 import Sabrina.Observability.Trace
+import Sabrina.Observability.MemoryBudget
 
 /-! # E-HYP: Hypertableau Search with Backjumping and Proof / Model Emission
 
@@ -1223,7 +1224,7 @@ private def afterRejected (choiceId : Nat) (g : LocalGraph) (d1 : DepSet) : HypR
 
 private partial def searchLoop (ctx : SearchCtx) (s0 : HState) (budget : SearchBudget) :
     HypResult × SearchBudget :=
-  if budget.work ≥ budget.stopAt.getD ctx.params.maxWork then
+  if budget.work ≥ budget.stopAt.getD ctx.params.maxWork || Observability.outOfRoom budget.visits then
     (.unknown s!"visits(w={budget.work},d={budget.disjBranches},c={budget.chooseBranches},e={budget.existSteps},bj={budget.backjumps})" s0.numNodes budget.visits, budget)
   else
     let budget := { budget with visits := budget.visits + 1 }
