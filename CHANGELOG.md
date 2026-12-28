@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.5.0 (2026-12-28)
+
 - **About twice as fast, with half the memory,** and 11 more benchmark ontologies solved.
 - **Proved to always answer:** classification and consistency reach a correct answer on every rule-free ontology that passes the strict OWL 2 DL checks, given enough time and memory.
 - **Proved reading of `.ofn` files:** the parser follows a written-down W3C grammar. Files that break it are now refused.

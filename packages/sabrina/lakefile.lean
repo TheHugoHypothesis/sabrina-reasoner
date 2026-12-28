@@ -16,7 +16,7 @@ def optLeancArgs : Array String :=
   else #[]
 
 package sabrina where
-  version := v!"1.4.13"
+  version := v!"1.5.0"
   moreLeancArgs := optLeancArgs
 
 @[default_target]
