@@ -1,7 +1,8 @@
 name: Release
 
 # Builds and publishes a release for a tag: Linux x86_64, macOS arm64 and x86_64, and
-# Windows x86_64 binaries (build-binaries.yml), with one checksums file. Started by pushing
+# Windows x86_64 binaries (build-binaries.yml), one archive per system, and one checksums file.
+# scripts/release_notes.py writes the page's text from CHANGELOG.md. Started by pushing
 # a `v*` tag, or called by prepare-release.yml (the recommended route: it bumps the version
 # files first). When a tag is pushed by hand and the version files disagree with it, the
 # release still goes out and the sync-version job then bumps them on main.
@@ -59,11 +60,34 @@ jobs:
       id-token: write       # build provenance
       attestations: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
       - uses: actions/download-artifact@v8
         with:
           pattern: sabrina-*
           path: dist
           merge-multiple: true
+
+      # The names hold no version, so releases/latest/download/sabrina-linux-x86_64.tar.gz always works.
+      - name: Pack one archive per system
+        run: |
+          for target in linux-x86_64 macos-arm64 macos-x86_64 windows-x86_64; do
+            exe=""
+            if [[ "$target" == windows-* ]]; then exe=".exe"; fi
+            dir="sabrina-${TAG#v}-$target"
+            mkdir -p "pack/$dir"
+            for b in sabrina-query sabrina-session sabrina-dev; do
+              install -m 755 "dist/$b-$target$exe" "pack/$dir/$b$exe"
+            done
+            cp LICENSE CLI_USAGE.md "pack/$dir/"
+            if [[ "$target" == windows-* ]]; then
+              (cd pack && zip -qr "../dist/sabrina-$target.zip" "$dir")
+            else
+              tar -C pack -czf "dist/sabrina-$target.tar.gz" "$dir"
+            fi
+          done
 
       - name: Generate checksums
         run: |
@@ -82,10 +106,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          python3 scripts/release_notes.py "$TAG" --dist dist > notes.md
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "$TAG" \
-            --generate-notes \
+            --title "SABRINA $TAG" \
+            --notes-file notes.md \
             dist/*
 
   sync-version:

@@ -4,98 +4,69 @@
 
 [![CI](https://github.com/TheHugoHypothesis/sabrina-reasoner/actions/workflows/ci.yml/badge.svg)](https://github.com/TheHugoHypothesis/sabrina-reasoner/actions/workflows/ci.yml)
 
-**A kernel-verified SROIQ(D) OWL 2 DL and DL-Safe SWRL reasoner in Lean 4.**
+**A verified reasoner for OWL 2 DL ontologies and DL-safe SWRL rules, written in Lean 4.**
 
-SABRINA's decision procedure is proved sound and complete in Lean for the inputs it admits, under the OWL 2 Direct Semantics. There is no `sorry`, the only axioms are `propext`, `Classical.choice` and `Quot.sound` (checked over 290 headline theorems), the W3C OWL 2 DL conformance gate passes 44/44, and on the full approved W3C OWL 2 test suite (350 DL / Direct-Semantics runs) SABRINA passes all **350/350** with no wrong answers and 0 timeouts (347 `lean_verified`; [details](benchmarks/w3c-owl2-conformance/README.md)). The search engines are untrusted: an answer marked `lean_verified` is either computed by proved code or checked by a proved certificate checker, and `real_semantics_certified` says an end-to-end theorem states it under the official OWL 2 datatype map, `owl:real` included. [ROADMAP.md](ROADMAP.md) lists which services and inputs carry each guarantee.
+SABRINA searches with fast, untrusted engines and accepts their results only after a checker that is proved correct in Lean. An answer marked `lean_verified: true` is proved for the ontology as it was read, under the official OWL 2 Direct Semantics. The proofs contain no `sorry` and use only Lean's three standard axioms.
+
+## What is proved
+
+- **Answers:** consistency, classification, realization, entailment, materialization and explanations, with and without rules.
+- **Completeness:** classification and consistency always reach an answer on rule-free ontologies that pass the strict OWL 2 DL checks, given enough time and memory.
+- **Reading `.ofn` files:** the parser follows a written-down W3C grammar. RDF/XML and Turtle are tested, not proved.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) says what still has to be trusted, and [ROADMAP.md](ROADMAP.md) lists the open gaps.
 
 ## What it covers
 
-- **OWL 2 DL and datatypes:** all 16 class constructors; TBox, RBox and ABox reasoning; regular role hierarchies; 33 XML Schema and OWL datatypes (Unicode 17.0.0 XSD 1.1 regular expressions, Exclusive XML Canonicalization); strict W3C §5.8.1-§5.8.2 and §11.2 validation (`--strict-owl2dl`).
-- **DL-Safe SWRL:** rules in Functional-Style Syntax, Turtle and RDF/XML; roll-up and partial (CEGAR) grounding; multi-rule fixpoint chaining; `swrlb:*` built-ins.
-- **Profiles:** `--dl-profile` (`owl2-dl`, `owl2-dl-strict`) and `--swrl-profile` (`dl-safe`, `bounded-successor`, `swrltab` for SWRLTab's `abox:hasClass` / `tbox:isSubClassOf` / `tbox:isOWLClass`) choose the semantics and are echoed in every response; SQWRL queries are ignored and counted.
-- **Services:** classification (`--classify`), ABox realization, materialization of the inferred ontology (`--materialize` to `.ofn`, `.ttl` or `.owl`), minimal justifications (`--explain`), ⊥-locality module extraction and incremental sessions (`sabrina-session`).
-- **Formats:** OWL 2 Functional-Style Syntax, RDF/XML 1.1 (streaming parser), Turtle 1.1 and OASIS XML import catalogs.
+- **OWL 2 DL:** all class constructors, property chains, keys, nominals, and 33 datatypes including `owl:real`. `--strict-owl2dl` refuses ontologies that break the OWL 2 DL rules.
+- **SWRL:** DL-safe rules with the `swrlb:` built-ins. `--swrl-profile` selects other readings.
+- **Services:** `--classify`, `--materialize`, `--explain`, realization, queries, and incremental sessions (`sabrina-session`).
+- **Formats:** functional syntax, RDF/XML, Turtle, and XML import catalogs.
 
-The formalization also characterizes which role hierarchies the compiler can rank, and reduces context-free grammar intersection emptiness to satisfiability under the literal pairwise reading of OWL 2 §11.1-§11.2.
+## Results
 
-## Build and verify
+Solved in 60 s, on the same desktop computer:
 
-Use Lean 4.36.0 through the pinned [toolchain](lean-toolchain). The audit scripts need Python 3.
+| | SABRINA | Konclude 0.7.0 |
+|---|---|---|
+| 1,936 ontologies: ORE 2015 and modern OBO releases | 1,906 | **1,916** |
+| 5,000 ontologies from other sources | **4,882** | 4,782 |
+| Total time where both answer | 2,174 s | **1,941 s** |
 
-```sh
-lake build
-lake build SabrinaTests
-python3 scripts/verify_axioms.py
-python3 scripts/check_layers.py
-python3 scripts/check_trust.py
-python3 scripts/check_doc_names.py
-python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
-```
+All but one of the 1,906 answers are `lean_verified`. In the second group, Konclude cannot read 151 of the files that SABRINA solves.
 
-`lake build` checks [Verification.lean](Verification.lean) and builds `sabrina-query`, `sabrina-session` and `sabrina-dev`. `verify_axioms.py` lists the axioms behind every headline theorem, `check_layers.py` rejects upward imports, and `check_trust.py` fails if a correctness proof relies on anything an untrusted engine computes. `check_doc_names.py` checks that the code names and paths the documentation quotes still exist. CI runs all seven on every push to `main` and on every pull request. It also checks that the version in both lakefiles, `CITATION.cff` and the package README agree. The full W3C OWL 2 test suite (350 runs) runs nightly.
-
-To release, run the **Prepare release** workflow from the Actions tab with the new version. It sets the version in those files (`scripts/bump_version.py`), turns CHANGELOG's `Unreleased` section into the new version's, commits and tags `vX.Y.Z` on `main`, and builds and publishes the release with binaries for Linux x86_64, macOS arm64 and x86_64, and Windows x86_64 (`.github/workflows/build-binaries.yml`, which also runs the W3C gate on each platform and can be run by hand before a release). Pushing a `v*` tag by hand also publishes a release; if the version files disagree with the tag, the workflow bumps them on `main` afterwards.
-
-**Release builds.** The release binaries are built with `lake build -R -K release=true`: profile-guided optimization from [pgo/sabrina.profdata](pgo/sabrina.profdata), and ThinLTO with identical code folding on Linux and Windows. They classify about 12% faster than the default build and are about 8% larger. A ThinLTO link takes about 20 s per executable, so the default build skips both; `lake build -R` returns to it. Before a release, `python3 scripts/pgo_profile.py` rewrites the profile on Linux. It needs a system clang with `libclang_rt.profile.a` and `llvm-profdata` of the toolchain's LLVM version, and the benchmark corpus. It trains on ORE 2015 and OBO ontologies outside the regression gate, the W3C gate and the parser checks.
+SABRINA passes all 350 runs of the approved W3C OWL 2 DL test suite ([details](benchmarks/w3c-owl2-conformance/README.md)). The [counterexamples](counterexamples/) include small ontologies on which other reasoners give a wrong answer, and the [benchmark guide](benchmarks/sabrina-vs-reasoners/README.md) explains how to repeat the comparisons.
 
 ## Quick start
 
-```sh
-.lake/build/bin/sabrina-query --classify input.ofn --summary-only --workers 16
-.lake/build/bin/sabrina-query --materialize input.ttl -o inferred.owl
-.lake/build/bin/sabrina-query --explain input.owl --query "SubClassOf(:A :C)"
-```
-
-- `--workers` sets the thread count; answers never depend on it.
-- `--strategy <preset>` (`default`, `horn-only`, `saturation-only`, `coupled-only`, `tableau-only`) and `--budget key=value,...` choose engines and tune search. They change speed, never answers.
-- `--trace` prints stage events with timings as JSON lines on stderr.
-
-`sabrina-dev` runs the same pipeline for diagnostics:
-
-| Mode | Shows |
-|---|---|
-| `stages <file>` | stage timings of a classification |
-| `saturation <file>` | the global saturation report |
-| `critical <file>` | the named classes the saturation leaves to the search |
-| `class <file> <IRI>` | the coupled search for one class at growing budgets |
-| `certify <file>` | which closure checks reject the base saturation |
-| `critabox <file>` | models for the individuals, why their grafts fail, and the per-class search on the grafted base |
-
-[CLI_USAGE.md](CLI_USAGE.md) has the full flag reference.
-
-## How it works
-
-**Search however you like; trust only checkers.** The sources are layered, from bottom to top: `Observability`, `Semantics`/`Frontend`, `Calculi`, `Kernel`, `Engines`, `Procedures`, `Strategy`, `Services`, `CLI`. No module imports a higher layer, so the proved calculi and the Kernel's checkers cannot depend on the engines they check. [ARCHITECTURE.md](ARCHITECTURE.md) describes the layers and the trust boundary.
-
-Classification tries, in order:
-
-1. **Parallel EL++.** Pure EL++ ontologies go to a parallel, integer-interned completion classifier (SNOMED CT scale).
-2. **Saturation coupled with tableau.** One global saturation settles most classes; the critical ones go to a parallel per-class tableau search that reuses the saturation (after Steigmiller and Glimm, JAIR 2015). The saturation is certified closed by `certifySatClosed`; a node answers a class directly only if it passes the root check `rootOkB`. Each satisfiable class is certified by a local model (`checkLocalModel`), and each unsatisfiable one by a refutation tree (`checkIntRefute`). Individuals that need search get one certified model grafted into the saturation first.
-3. **Saturation alone, then Horn-SHIQ.** The certified saturation on its own, then consequence-based Horn-SHIQ saturation with a kernel-checked canonical model.
-4. **Exact per-class SROIQ(D) tableau.** The complete fallback, using ⊥-locality modules and the proved tableau, for inputs outside the coupled fragment (such as `HasKey` or lowered SWRL rules).
-
-Throughout:
-
-- **Certificates, not trust.** No model or refutation closes a question until a proved Kernel checker accepts it. Parallelism and budgets change scheduling, never soundness.
-- **No early give-up.** When a budget runs out the strategy escalates or switches engine; it never turns a slow case into `UNSUPPORTED`.
-- **Locality.** A hash-indexed ⊥-module index confines each search to the module of its signature.
-- **Role axioms.** Chains, inverses, symmetry and transitivity are compiled to automata and closed incrementally, with a proof that closure preserves earlier facts.
-- **Proof-neutral tracing.** Trace hooks are the identity (`rfl`), and the traced classifier is proved equal to the verified one.
-
-## Evaluation
-
-On the full **1,937-ontology** classification benchmark (all **1,920 ORE 2015** ontologies plus **17 modern OBO releases** such as `chebi-lite`, `go-basic`, `mondo-base`, and `uberon-base`; 16 workers, 60 s timeout), SABRINA decides **1,868 / 1,937** (**1,854 / 1,920 ORE 2015 = 96.56%**), of which **1,866** are Lean-verified (with 0 consistency disagreements against Konclude 0.7.0 and HermiT 1.4.5). [ROADMAP.md](ROADMAP.md) lists the remaining timeouts and next steps.
-
-The [counterexamples](counterexamples/) are standalone OWL ontologies. T1 is an inconsistent nine-axiom ontology that OWL API accepts as OWL 2 DL; HermiT 1.4.5.519 and Openllet 2.6.5 report it as consistent. K1 is a minimal extract from `ore_ont_6333` where Konclude v0.7.0 misses `Ketone ⊑ AcylCompound`, which SABRINA proves in Lean's kernel.
-
-The cross-reasoner boundary audit runs after building SABRINA and needs Java 17 or later and Maven:
+Download SABRINA for [Linux](https://github.com/TheHugoHypothesis/sabrina-reasoner/releases/latest/download/sabrina-linux-x86_64.tar.gz), [Windows](https://github.com/TheHugoHypothesis/sabrina-reasoner/releases/latest/download/sabrina-windows-x86_64.zip), [macOS on Apple Silicon](https://github.com/TheHugoHypothesis/sabrina-reasoner/releases/latest/download/sabrina-macos-arm64.tar.gz) or [macOS on Intel](https://github.com/TheHugoHypothesis/sabrina-reasoner/releases/latest/download/sabrina-macos-x86_64.tar.gz), or use the [Python package](https://github.com/TheHugoHypothesis/sabrina-reasoner-python) (`pip install sabrina-reasoner`).
 
 ```sh
-python3 benchmarks/sabrina-vs-reasoners/run_boundary_audit.py --out /tmp/boundary_audit.json
+sabrina-query --classify input.ofn --summary-only --workers 16
+sabrina-query --materialize input.ttl -o inferred.owl
+sabrina-query --explain input.owl --query "SubClassOf(:A :C)"
 ```
 
-The [benchmark guide](benchmarks/sabrina-vs-reasoners/README.md) explains how to reproduce the cross-reasoner audit, ORE 2015 comparisons, and synthetic scaling suites.
+Options such as `--workers`, `--strategy` and `--budget` change the speed, never the answer. [CLI_USAGE.md](CLI_USAGE.md) describes every option, the JSON requests and the diagnostics of `sabrina-dev`.
+
+## Build and verify
+
+Lean 4.36.0 comes with the pinned [toolchain](lean-toolchain). The scripts need Python 3.
+
+```sh
+lake build                              # programs and all proofs
+lake build SabrinaTests                 # unit tests
+python3 scripts/verify_axioms.py        # axioms behind every main theorem
+python3 scripts/check_trust.py          # no proof relies on an untrusted engine
+python3 scripts/check_layers.py         # import rules
+python3 scripts/check_doc_names.py      # names used in these documents exist
+python3 benchmarks/w3c-owl2-conformance/run_w3c_conformance.py
+```
+
+The programs are in `.lake/build/bin`. CI runs all of this and the parser checks on every push, and the full W3C suite every night.
+
+**Releases.** Run the **Prepare release** workflow with the new version. It sets the version everywhere, tags `main`, and publishes one archive per system, with the page written from [CHANGELOG.md](CHANGELOG.md) (`scripts/release_notes.py`). The programs are built with `lake build -R -K release=true`, which uses the profile [pgo/sabrina.profdata](pgo/sabrina.profdata). Refresh it before a release with `python3 scripts/pgo_profile.py`.
 
 ## Citation and license
 
-Cite the archived release [10.5281/zenodo.24521179](https://doi.org/10.5281/zenodo.24521179). [CITATION.cff](CITATION.cff) has the citation metadata, and [LICENSE](LICENSE) the MIT license.
+Cite the archived release [10.5281/zenodo.24521179](https://doi.org/10.5281/zenodo.24521179). [CITATION.cff](CITATION.cff) has the metadata, and the license is [MIT](LICENSE).
