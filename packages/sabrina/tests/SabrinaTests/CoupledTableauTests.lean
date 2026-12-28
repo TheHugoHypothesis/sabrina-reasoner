@@ -224,4 +224,84 @@ private def sweetPatternNames : List IRI := ["Ion", "C", "Extra", "State"].map i
     | none, none => true
     | _, _ => false
 
+-- The hypertableau alone: a parent counts towards an at-least bound of its child. `P` is one of the two `Correlate`s
+-- that its description needs, and the one `Cause` that it may have.
+open Sabrina.OWL2.SROIQD Sabrina.OWL2.Interned Sabrina.OWL2.SatGraph Sabrina.OWL2.SatGraph.Coupled in
+open Sabrina.OWL2.Hypertableau in
+private def hypSat (o : Ontology) (a : IRI) : Option Bool := do
+  let (_, p) ← Normalize.normalizeWithDefs o
+  let core := CoreTBox.build p (coupledCoreSeeds p [a] (aboxSeeds p))
+  let (_, res, _, _) := runWithABoxLogged core [a] (aboxSeeds p) none
+  let ix := core.index
+  let ctx := buildLocalCertCtx core ix res.state res.critical
+  let j ← core.table.lookup (.lit a true)
+  match (HypFallback.init core ix).trySatOrRefuteDetailed core ix res.state res.critical ctx res.state #[j] 100000 with
+  | .sat _ => some true
+  | .unsat _ => some false
+  | _ => none
+
+private def described (causes : Nat) : Ontology :=
+  let defines : ObjectProperty := .named (iri "defines")
+  let definedIn : ObjectProperty := .named (iri "definedIn")
+  [.inverseObjectProperties defines definedIn,
+   .subClassOf (n "P") (.intersection (n "Cause") (n "Correlate")),
+   .subClassOf (n "P") (.objectSome definedIn (n "Description")),
+   .subClassOf (n "Description") (.objectMin 2 defines (n "Correlate")),
+   .subClassOf (n "Correlate") (.union (n "Cause") (n "Other")),
+   .subClassOf (n "Description") (.objectMax causes defines (n "Cause"))]
+
+#guard hypSat (described 1) (iri "P") == some true
+#guard hypSat (described 0) (iri "P") == some false
+
+-- Data properties in groups: only those that an axiom connects are solved together.
+private def xsdString : IRI := "http://www.w3.org/2001/XMLSchema#string"
+
+private def dataProblem : SROIQD.Problem :=
+  { root := .top, funcData := ["code"], subData := [("isbn", "code"), ("size", "extent")]
+    dataRanges := [("size", .datatype xsdString)] }
+
+/-- Every group asked twice (the second answer is the kept one), without and with asserted values. -/
+private def groupHolds (concepts : List SROIQD.Concept) (asserted : List Nat := []) : Bool :=
+  let g := SatGraph.DataGroups.build dataProblem concepts.toArray (.ofList asserted)
+  let labels := (List.range concepts.length).filterMap fun j => (g.ofConcept.getD j none).map (·, j)
+  let ask := (labels.map (·.1)).eraseDups.map fun i => g.holds i ((labels.filter (·.1 == i)).map (·.2)).reverse
+  let again := (labels.map (·.1)).eraseDups.map fun i => g.holds i ((labels.filter (·.1 == i)).map (·.2))
+  ask == again && ask.all id
+
+private def value (dp : IRI) (s : String) : SROIQD.Concept := .dataValue dp ⟨s, xsdString⟩ true
+
+#guard groupHolds [value "code" "a", value "size" "b", value "other" "c", value "other" "d"]
+#guard !groupHolds [value "code" "a", value "isbn" "b", value "size" "b"]
+#guard !groupHolds [value "code" "a", .dataSome "size" (.complement (.datatype xsdString))]
+#guard !groupHolds [value "code" "a", value "isbn" "b", value "size" "b"] [0]
+
+-- Every set of labels gets the answer that the solver gives, in whatever order the sets are asked.
+#guard
+  let concepts := [value "code" "a", value "isbn" "a", value "isbn" "b", value "size" "b", .dataMax 0 "extent" (.datatype xsdString),
+    .dataSome "extent" (.datatype xsdString)]
+  let kept := SatGraph.DataGroups.build dataProblem concepts.toArray {}
+  let direct := SatGraph.DataGroups.build dataProblem concepts.toArray (.ofList (List.range concepts.length))
+  (List.range 64).all fun set => [0, 1].all fun i =>
+    let js := (List.range 6).filter fun j => set.testBit j && kept.ofConcept.getD j none == some i
+    js.isEmpty || kept.holds i js == direct.holds i js
+
+-- Datatypes outside OWL 2 may be anything, but each is equal to itself: `Floating` and `Pattern` are the same class.
+-- No single reading of the two datatypes shows all that does not hold.
+private def xsdDuration : IRI := "http://www.w3.org/2001/XMLSchema#duration"
+private def xsdDate : IRI := "http://www.w3.org/2001/XMLSchema#date"
+
+private def intervals : Ontology := [
+  .equivalentClasses [.named "ex:Floating", .dataAll "ex:length" (.datatype xsdDuration)],
+  .equivalentClasses [.named "ex:Pattern", .dataAll "ex:length" (.datatype xsdDuration)],
+  .equivalentClasses [.named "ex:Dated", .dataAll "ex:length" (.datatype xsdDate)],
+  .subClassOf (.named "ex:Lease") (.dataAll "ex:length" (.datatype xsdDuration)),
+  .subClassOf (.named "ex:Text") (.dataSome "ex:length" (.datatype xsdString))]
+
+#guard match classifyCoupled intervals ["ex:Floating", "ex:Pattern", "ex:Dated", "ex:Lease", "ex:Text"] 4 with
+  | some h => h.consistent && h.unsatisfiable.isEmpty &&
+      (h.subsumptions.filter fun ab => ab.1 != ab.2).length == 4 &&
+      [("ex:Floating", "ex:Pattern"), ("ex:Pattern", "ex:Floating"), ("ex:Lease", "ex:Floating"),
+        ("ex:Lease", "ex:Pattern")].all h.subsumptions.contains
+  | none => false
+
 end SabrinaTests.CoupledTableauTests

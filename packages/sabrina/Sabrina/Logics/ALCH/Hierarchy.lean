@@ -37,17 +37,21 @@ def dedupLoop : List α → Std.HashSet α → List α → List α
 def dedupIndexed (xs : List α) : List α :=
   dedupLoop xs (∅ : Std.HashSet α) []
 
-def closeThroughIndexed (edges : HierarchyOf α) : List α → HierarchyOf α
+/-- `closeThrough`. A pivot that joins no edges changes nothing: after the first one, the list has
+    no duplicates to remove. `sources` and `targets` of the edges stay the same throughout. -/
+def closeThroughIndexed (sources targets : Std.HashSet α) (edges : HierarchyOf α) :
+    List α → HierarchyOf α
   | [] => edges
   | p :: rest =>
-    let cur := closeThroughIndexed edges rest
+    let cur := closeThroughIndexed sources targets edges rest
+    if !(sources.contains p && targets.contains p) && !rest.isEmpty then cur else
     let outgoing := cur.filter (fun e => e.1 == p)
     dedupIndexed (cur ++ (cur.filter (fun e => e.2 == p)).flatMap fun e =>
       outgoing.map fun f => (e.1, f.2))
 
 /-- Compute the same ordered closure using indexed duplicate checks at each pivot. -/
 def closeIndexed (edges : HierarchyOf α) : HierarchyOf α :=
-  closeThroughIndexed edges (dedupIndexed (edges.flatMap fun (a, b) => [a, b]))
+  closeThroughIndexed (.ofList (edges.map Prod.fst)) (.ofList (edges.map Prod.snd)) edges (dedupIndexed (edges.flatMap fun (a, b) => [a, b]))
 
 end Indexed
 

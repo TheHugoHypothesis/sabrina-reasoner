@@ -1,5 +1,7 @@
 import Sabrina.Semantics.Rules.SideBySide
+import Sabrina.Semantics.OWL2.RealTransferFull
 import Sabrina.Services.Rules.SWRLReduction.FastQuery
+import Sabrina.Services.Rules.SWRLReduction.RuledForm
 import Sabrina.Procedures.Classification.Taxonomy
 import Sabrina.Strategy.Pipeline.Runtime
 
@@ -9,8 +11,11 @@ import Sabrina.Strategy.Pipeline.Runtime
 With DL-safe rules that are consistent with `o`, the named subsumptions lie between those of `o` and
 those of `beside o`, the part no individual can reach. Both are classified without the rules. Where
 they agree, only the consistency of `o` with the rules is left to decide; where they differ
-(`openPairs`), one consistency check per class shows that the rules entail none of the pairs in
-question. When they do entail one, this route gives no answer. Proofs: `BetweenSound`.
+(`openPairs`), one consistency check shows that the rules entail none of the pairs in question. When
+it fails, this route gives no answer. Proofs: `BetweenSound`.
+
+A datatype that nobody knows, such as `xsd:date`, may mean something else in each model. One reading
+of it is enough for a model and for what the rules do not entail (`knownForm`).
 -/
 
 namespace Sabrina.OWL2.SWRL
@@ -19,12 +24,43 @@ open Sabrina.OWL2
 open Sabrina.OWL2.Classification (ClassHierarchy iriSet)
 
 /-- Datatypes and literals with the same meaning in every interpretation. -/
-def knownDatatype (t : IRI) : Bool := Datatypes.supportedDatatype t
+def knownDatatype (t : IRI) : Bool := Datatypes.supportedDatatype t || t == literalDatatype
 def knownLiteral (l : Literal) : Bool := (Datatypes.decodeLiteral l).isSome
 
 /-- `beside o` bounds what the rules can add. -/
 def besideApplies (o : Ontology) (rules : List SWRLRule) : Bool :=
   o.all (axiomApart knownDatatype knownLiteral) && rules.all (ruleApart knownDatatype knownLiteral)
+
+/-- Reads each datatype of `o` that is neither known nor defined as `rdfs:Literal`. -/
+def readings (o : Ontology) : List Axiom :=
+  let defined := iriSet (o.filterMap fun
+    | .datatypeDefinition t _ => some t
+    | _ => none)
+  let unknown := (o.flatMap RealTransferFull.axDatatypes).filter fun t =>
+    !knownDatatype t && !defined.contains t
+  (SROIQD.eraseDupsHash unknown).map fun t => .datatypeDefinition t (.datatype literalDatatype)
+
+/-- `o` and its rules with one reading of the unknown datatypes and without definitions: it has no
+    model that `o` has not, and entails every named subsumption that `o` does. `none` when there is
+    nothing to read, or the definitions do not unfold. -/
+def knownForm (o : Ontology) (rules : List SWRLRule) : Option (Ontology × List SWRLRule) :=
+  let rs := readings o
+  if rs.isEmpty && !o.any isDefinition then none else unfoldRuled (rs ++ o) rules
+
+/-- Whether a model of `o` with its rules is found without a search. -/
+def quickModel (N : List IRI) (o : Ontology) (rules : List SWRLRule) : Bool :=
+  concreteGroundingExact o rules &&
+  let rolled := rules.map fun r => (r, rollupLocalDataVars r)
+  let (concrete, static) := rolled.partition fun (_, r) => needsConcreteGrounding r
+  match groundConcreteRules o N concrete (static.flatMap fun (_, r) => headDataCandidates r) with
+  | .error _ => false
+  | .ok grounded =>
+    match staticPass N (static.map Prod.snd) (grounded.map Prod.fst) [] with
+    | .error _ => false
+    | .ok (staticAxs, lazyRules) =>
+      match cegarLoop true (o ++ staticAxs) N lazyRules (fun _ => rulesDataGround lazyRules) 32 [] with
+      | some (some b, _) => b
+      | _ => false
 
 /-- The union of the classes `cs`, balanced. -/
 def unionOfClasses : Nat → List IRI → ClassExpr
@@ -73,19 +109,30 @@ def besideWitness (x : IRI) (gap : IRI × List IRI) : Axiom :=
   witnessAssertion queryWitnessRole x
     (.intersection (.named gap.1) (.complement (unionOfClasses gap.2.length gap.2)))
 
-/-- Whether `gap.1` is below none of `gap.2`: a model with an object in the class and in none of
-    them, or one for each half of them. A class below `A ⊔ B` is below neither, but no object of
-    it is outside both. -/
-def refuteGap (sat : List Axiom → Option Bool) (x : IRI) : Nat → IRI × List IRI → Bool
-  | 0, gap => sat [besideWitness x gap] == some true
-  | n + 1, gap => sat [besideWitness x gap] == some true || (1 < gap.2.length &&
-      refuteGap sat x n (gap.1, gap.2.take (gap.2.length / 2)) &&
-      refuteGap sat x n (gap.1, gap.2.drop (gap.2.length / 2)))
+/-- Two halves of `gaps`, or of the classes of a single gap. -/
+def halveGaps : List (IRI × List IRI) → Option (List (IRI × List IRI) × List (IRI × List IRI))
+  | [] => none
+  | [(a, bs)] =>
+    if bs.length ≤ 1 then none
+    else some ([(a, bs.take (bs.length / 2))], [(a, bs.drop (bs.length / 2))])
+  | gaps => some (gaps.take (gaps.length / 2), gaps.drop (gaps.length / 2))
 
-/-- Whether each of `gaps` is refuted: by one model for all, or each by its own. -/
-def refuteGaps (sat : List Axiom → Option Bool) (x : IRI) (gaps : List (IRI × List IRI)) : Bool :=
-  sat (gaps.map (besideWitness x)) == some true ||
-    gaps.all fun g => refuteGap sat x g.2.length g
+/-- Whether each of `gaps` is refuted: by one model for all, or, where `sat` refutes that they can
+    hold together, by one for each half. (A class below `A ⊔ B` is below neither, but no object of it
+    is outside both.) Where `sat` refutes a single pair or does not answer, classifying with the rules
+    decides all of them faster than a search for each: `sat` may search for the first question only.
+    `n`: at least the number of halvings. -/
+def refuteGaps (sat : Bool → List Axiom → Option Bool) (x : IRI) :
+    Nat → (search : Bool) → List (IRI × List IRI) → Bool
+  | 0, _, _ => false
+  | n + 1, search, gaps =>
+    match sat search (gaps.map (besideWitness x)) with
+    | none => false
+    | some true => true
+    | some false =>
+      match halveGaps gaps with
+      | none => false
+      | some (l, r) => refuteGaps sat x n false l && refuteGaps sat x n false r
 
 /-- Whether `beside o` has only axioms of `o`: no class expression names an individual. Then what
     `beside o` entails, `o` entails, and its classification is the answer. -/
@@ -95,28 +142,33 @@ def besideWithin (o : Ontology) : Bool :=
     | none => true
 
 /-- Classification over `NC` between the classifications of `o` and `beside o`. `consistent`
-    decides whether `o` has a model with the rules, `sat extra` whether `extra ++ o` has one;
-    `x?` is an individual the rules range over. -/
+    decides whether `o` has a model with the rules, `sat _ extra` whether `extra ++ o` has one;
+    `x?` is an individual the rules range over. With `o₀?`, the answer is for that ontology, and `o`
+    is its `knownForm`: a model of `o` is one of it, but `o` may be inconsistent alone. -/
 def classifyBetween (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
     (rules : List SWRLRule) (numWorkers : Nat) (profilePairs : Bool) (strategy : Strategy)
-    (consistent : Unit → Option Bool) (sat : List Axiom → Option Bool)
-    (x? : Unit → Option IRI) (NC : List IRI) : Option ClassHierarchy :=
+    (consistent : Unit → Option Bool) (sat : (search : Bool) → List Axiom → Option Bool)
+    (x? : Unit → Option IRI) (NC : List IRI) (o₀? : Option Ontology := none) :
+    Option ClassHierarchy :=
   if !besideApplies o rules then none else
   let run := fun (name : String) (o' : Ontology) => Observability.timed name fun _ =>
     Classifiers.classifyOntologyFastRuntime o' decls numWorkers none profilePairs strategy (some NC)
   -- First of all: with inconsistent rules the answer must not wait for a hard classification.
   match Observability.timed "rules.consistency" consistent with
   | none => none
-  | some false => some { consistent := false, classes := NC, unsatisfiable := NC, pairs := [] }
+  | some false =>
+    if o₀?.isSome then none
+    else some { consistent := false, classes := NC, unsatisfiable := NC, pairs := [] }
   | some true =>
   let without := fun (_ : Unit) => run "rules.without_individuals" (beside o)
-  if besideWithin o then without () else
-  match Classifiers.par2 without fun _ => run "rules.with_individuals" o with
+  if o₀?.isNone && besideWithin o then without () else
+  match Classifiers.par2 without fun _ => run "rules.with_individuals" (o₀?.getD o) with
   | (some up, some low) =>
     if !up.consistent || !low.consistent then none else
     let gaps := askedGaps low (openPairs NC low up)
     match Observability.timed "rules.open_pairs"
-        (fun _ => gaps.isEmpty || (x? ()).any fun x => refuteGaps sat x gaps)
+        (fun _ => gaps.isEmpty || (x? ()).any fun x =>
+          refuteGaps sat x (gaps.length + (gaps.map (·.2.length)).sum) true gaps)
         (fun ok => [("classes", .nat gaps.length),
           ("pairs", .nat ((openPairs NC low up).map (·.2.length)).sum),
           ("asked", .nat (gaps.map (·.2.length)).sum), ("ok", .bool ok)]) with

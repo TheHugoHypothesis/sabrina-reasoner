@@ -165,11 +165,10 @@ private def eraseBranchDups {α β : Type} [BEq α] [LawfulBEq α]
       · exact ih _ _ h
   exact (sameLoop xs {} [] (by simp)).symm
 
-/-- Merge `drop` into `keep`, preserving all object labels, object edges,
+/-- Move every node `x` to `move x`, preserving all object labels, object edges,
     negative object edges, inequalities, nominal/anonymous bindings, data edges,
     negative data edges, and data constraints. -/
-def Branch.merge (s : Branch) (keep drop : Nat) : Branch :=
-  let move := retarget keep drop
+def Branch.rename (s : Branch) (move : Nat → Nat) : Branch :=
   { labels := eraseBranchDups Prod.fst (s.labels.map fun (x, c) => (move x, c))
     edges := eraseBranchDups id (s.edges.map fun (r, x, y) => (r, move x, move y))
     negEdges := eraseBranchDups id (s.negEdges.map fun (r, x, y) => (r, move x, move y))
@@ -180,6 +179,10 @@ def Branch.merge (s : Branch) (keep drop : Nat) : Branch :=
     dataEdges := eraseBranchDups (fun (dp, x, _) => (dp, x)) (s.dataEdges.map fun (dp, x, v) => (dp, move x, v))
     negDataEdges := eraseBranchDups (fun (dp, x, _) => (dp, x)) (s.negDataEdges.map fun (dp, x, v) => (dp, move x, v))
     dataConstraints := eraseBranchDups (fun (x, dp, _) => (x, dp)) (s.dataConstraints.map fun (x, dp, d) => (move x, dp, d)) }
+
+/-- Merge `drop` into `keep`. -/
+def Branch.merge (s : Branch) (keep drop : Nat) : Branch :=
+  s.rename (retarget keep drop)
 
 def distinctPairs (xs : List Nat) : List (Nat × Nat) :=
   xs.flatMap fun a => xs.filterMap fun b => if a == b then none else some (a, b)

@@ -80,6 +80,28 @@ def subDataLoop (subData : List (IRI × IRI)) : Nat → List IRI → List IRI
 def subDataStar (subData : List (IRI × IRI)) (dp : IRI) : List IRI :=
   subDataLoop subData (subDataUniverse subData dp).length [dp]
 
+/-- `subDataStar`: a property without super-properties needs no loop, and the others count the
+    universe through a hash set. -/
+private def subDataStarFast (subData : List (IRI × IRI)) (dp : IRI) : List IRI :=
+  if subData.any (·.1 == dp) then
+    subDataLoop subData (eraseDupsHash (dp :: subData.map Prod.snd)).length [dp]
+  else [dp]
+
+@[csimp] private theorem subDataStar_eq_fast : @subDataStar = @subDataStarFast := by
+  funext subData dp
+  rw [subDataStar, subDataUniverse, subDataStarFast, eraseDupsHash_eq]
+  split
+  · rfl
+  · rename_i h
+    have hnone : (subData.filterMap fun (r, t) => if [dp].contains r then some t else none) = [] := by
+      refine List.filterMap_eq_nil_iff.mpr fun e he => ?_
+      have : e.1 ≠ dp := fun hd => h (List.any_eq_true.mpr ⟨e, he, beq_iff_eq.mpr hd⟩)
+      simp [this]
+    have hstep : subDataStep subData [dp] = [dp] := by
+      rw [subDataStep, hnone]; simp [List.eraseDups_cons]
+    rw [List.eraseDups_cons, List.length_cons, subDataLoop, hstep]
+    simp
+
 theorem mem_subDataLoop_of_mem (subData : List (IRI × IRI)) (n : Nat) (cur : List IRI)
     {x : IRI} (hx : x ∈ cur) : x ∈ subDataLoop subData n cur := by
   induction n generalizing cur with
@@ -620,6 +642,16 @@ private def lowerRoomCompiled (pool : List Value) (cUppers : List (DataUpper × 
     evalCompiledDataRange cR v &&
       zeroUppers.all fun (_, cU) => !evalCompiledDataRange cU v
 
+/-- Whether an upper bound on `L.dp` or a property above it allows fewer values than `L` demands, and covers
+    every value in the range of `L`. -/
+private def exceedsUpper (pool : List Value) (subData : List (IRI × IRI))
+    (cUppers : List (DataUpper × CompiledDataRange)) (L : DataLower) (cR : CompiledDataRange) : Bool :=
+  let smaller := cUppers.filter fun (u, _) => u.subj == L.subj && decide (u.bound < L.count)
+  !smaller.isEmpty &&
+    let sups := subDataStar subData L.dp
+    smaller.any fun (u, cU) => sups.contains u.dp &&
+      pool.all fun v => !evalCompiledDataRange cR v || evalCompiledDataRange cU v
+
 private theorem count_le_lowerRoomCompiled {pool : List Value} {subData disjointData : List (IRI × IRI)}
     {keyDisjoint : List (Nat × Nat × IRI)} {uppers : List DataUpper} {sol : List DataEdge}
     {L : DataLower} (hpnd : pool.Nodup)
@@ -672,7 +704,8 @@ private def solveDataCSPFast (csp : DataCSP) : Option (List DataEdge) :=
           decide (L.count ≤ (activePool.filter fun v =>
             edgeSet.contains (L.dp, L.subj, v) && evalCompiledDataRange cR v).length)) then
       some edges
-    else if !cLowers.all (fun (L, cR) => decide (L.count ≤ (lowerRoomCompiled pool cUppers L cR).length)) then
+    else if !cLowers.all (fun (L, cR) => decide (L.count ≤ (lowerRoomCompiled pool cUppers L cR).length)) ||
+        cLowers.any (fun (L, cR) => exceedsUpper pool csp.subData cUppers L cR) then
       none
     else
       let ordered := orderLowersNarrowFirst csp.lowers
@@ -858,6 +891,37 @@ private theorem superEdge_mem {pool : List Value} {subData disjointData : List (
           simp only [beq_self_eq_true, Bool.not_true, Bool.false_or] at h1
           exact List.contains_iff_mem.mp h1
   exact hloop _ [dp] (fun r hr => List.mem_singleton.mp hr ▸ hv) q hq
+
+/-- A solution leaves no upper bound with fewer values than a lower bound puts below it. -/
+private theorem exceedsUpper_eq_false {pool : List Value} {subData disjointData : List (IRI × IRI)}
+    {keyDisjoint : List (Nat × Nat × IRI)} {uppers : List DataUpper} {sol : List DataEdge}
+    {L : DataLower} (hpnd : pool.Nodup)
+    (hadm : checkDataAdmissible pool subData disjointData keyDisjoint uppers sol = true)
+    (hL : L.count ≤ (qualPoolValues pool sol L.subj L.dp L.range).length) :
+    exceedsUpper pool subData (uppers.map fun u => (u, compileDataRange u.range)) L
+      (compileDataRange L.range) = false := by
+  refine Bool.eq_false_iff.mpr fun h => ?_
+  obtain ⟨uc, huc, hcond⟩ := List.any_eq_true.mp (Bool.and_eq_true_iff.mp h).2
+  obtain ⟨huc, hsmaller⟩ := List.mem_filter.mp huc
+  obtain ⟨u, hu, rfl⟩ := List.mem_map.mp huc
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.contains_iff_mem,
+    evalCompiledDataRange_eq] at hcond hsmaller
+  obtain ⟨hs, hb⟩ := hsmaller
+  obtain ⟨hsup, hall⟩ := hcond
+  have hup : (qualPoolValues pool sol u.subj u.dp u.range).length ≤ u.bound :=
+    of_decide_eq_true (List.all_eq_true.mp (Bool.and_eq_true_iff.mp hadm).2 u hu)
+  have hsub : ∀ v ∈ qualPoolValues pool sol L.subj L.dp L.range,
+      v ∈ qualPoolValues pool sol u.subj u.dp u.range := by
+    intro v hv
+    obtain ⟨hvp, hc⟩ := List.mem_filter.mp hv
+    obtain ⟨he, hd⟩ := Bool.and_eq_true_iff.mp hc
+    have hr := List.all_eq_true.mp hall v hvp
+    simp only [hd, Bool.not_true, Bool.false_or] at hr
+    refine List.mem_filter.mpr ⟨hvp, Bool.and_eq_true_iff.mpr ⟨?_, hr⟩⟩
+    rw [hs]
+    exact List.contains_iff_mem.mpr (superEdge_mem hadm (List.contains_iff_mem.mp he) hsup)
+  have hlen := (List.filter_sublist.nodup hpnd).length_le_of_subset hsub
+  exact absurd (Nat.le_trans hL (Nat.le_trans hlen hup)) (Nat.not_le.mpr hb)
 
 /-- The values that a solution gives to `L` are admitted: early filtering loses none of them. -/
 private theorem admitsValue_of_solution {pool : List Value} {subData disjointData : List (IRI × IRI)}
@@ -1062,6 +1126,11 @@ theorem solveDataCSP_sound {csp : DataCSP} {sol : List DataEdge}
       rw [List.all_map]
       refine List.all_eq_true.mpr fun L hL => decide_eq_true ?_
       exact count_le_lowerRoomCompiled csp.pool_nodup hadm (hlow L hL)
+    have hbound : ((csp.lowers.map fun L => (L, compileDataRange L.range)).any fun (L, cR) =>
+        exceedsUpper csp.pool csp.subData (csp.uppers.map fun u => (u, compileDataRange u.range)) L cR) = false := by
+      rw [List.any_map]
+      refine List.any_eq_false.mpr fun L hL => ?_
+      exact Bool.eq_false_iff.mp (exceedsUpper_eq_false csp.pool_nodup hadm (hlow L hL))
     symm
     unfold solveDataCSPFast; dsimp only
     unfold solveDataCSP at hsol; dsimp only at hsol
@@ -1085,7 +1154,7 @@ theorem solveDataCSP_sound {csp : DataCSP} {sol : List DataEdge}
       · rename_i hlit; rw [ite_eq_left hlit]; exact hsol
       · rename_i hlit
         rw [ite_eq_right hlit]
-        simp only [hroom, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        simp only [hroom, hbound, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
         rw [solveLowersCompiled_eq _ csp.pool_nodup, solveLowersCompiled_eq _ csp.pool_nodup]
         exact hsol
 

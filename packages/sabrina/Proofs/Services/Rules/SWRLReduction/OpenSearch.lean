@@ -37,10 +37,21 @@ theorem atomDenial_iff {dm : DatatypeMap} (bSem : BuiltinSemantics dm) (i : Inte
       forall_eq_or_imp, forall_eq, true_and, and_true, ne_eq, Classical.not_not]
     exact ⟨fun h => h.1, fun h => ⟨h, h.symm⟩⟩
 
+theorem forcedFirst_subset {known : Axiom → Bool} {acc : List Axiom} {alone : Bool}
+    {grs : List SWRLRule} : ∀ gr ∈ forcedFirst known acc alone grs, gr ∈ grs := by
+  intro gr h
+  unfold forcedFirst at h
+  simp only [List.partition_eq_filter_filter] at h
+  split at h
+  · exact (List.mem_filter.mp h).1
+  · exact (List.mem_append.mp h).elim (fun h => (List.mem_filter.mp h).1)
+      fun h => (List.mem_filter.mp h).1
+
 theorem splitBody_covers {dm : DatatypeMap} (bSem : BuiltinSemantics dm) (i : Interpretation dm)
+    {known : Axiom → Bool} (hk : ∀ f, known f = true → axiomHolds i f)
     (σI : IRI → i.Object) (σD : IRI → i.Data) :
     ∀ (bs : List SWRLAtom) (acc : List Axiom) {cs : List (List Axiom)} {full : List Axiom},
-      splitBody acc bs = some (cs, full) → satisfies i acc →
+      splitBody known acc bs = some (cs, full) → satisfies i acc →
       (∃ c ∈ cs, satisfies i c) ∨
         (satisfies i full ∧ ∀ b ∈ bs, atomHolds bSem i σI σD b)
   | [], acc, cs, full, h, hs => by
@@ -53,8 +64,9 @@ theorem splitBody_covers {dm : DatatypeMap} (bSem : BuiltinSemantics dm) (i : In
     · rename_i f d hf hd
       split at h
       · rename_i hc
-        have hb := (atomFact_iff bSem i σI σD hf).mp (hs f (List.contains_iff_mem.mp hc))
-        rcases splitBody_covers bSem i σI σD bs acc h hs with h' | ⟨h1, h2⟩
+        have hb := (atomFact_iff bSem i σI σD hf).mp
+          ((Bool.or_eq_true _ _ ▸ hc : _ ∨ _).elim (hk f) fun h => hs f (List.contains_iff_mem.mp h))
+        rcases splitBody_covers bSem i hk σI σD bs acc h hs with h' | ⟨h1, h2⟩
         · exact .inl h'
         · exact .inr ⟨h1, List.forall_mem_cons.mpr ⟨hb, h2⟩⟩
       · obtain ⟨⟨cs', full'⟩, hsp, he⟩ := Option.map_eq_some_iff.mp h
@@ -63,7 +75,7 @@ theorem splitBody_covers {dm : DatatypeMap} (bSem : BuiltinSemantics dm) (i : In
         by_cases hb : atomHolds bSem i σI σD b
         · have hs' : satisfies i (f :: acc) :=
             List.forall_mem_cons.mpr ⟨(atomFact_iff bSem i σI σD hf).mpr hb, hs⟩
-          rcases splitBody_covers bSem i σI σD bs _ hsp hs' with ⟨c, hc, hsat⟩ | ⟨h1, h2⟩
+          rcases splitBody_covers bSem i hk σI σD bs _ hsp hs' with ⟨c, hc, hsat⟩ | ⟨h1, h2⟩
           · exact .inl ⟨c, List.mem_cons_of_mem _ hc, hsat⟩
           · exact .inr ⟨h1, List.forall_mem_cons.mpr ⟨hb, h2⟩⟩
         · exact .inl ⟨_, List.mem_cons_self .., List.forall_mem_cons.mpr
@@ -85,9 +97,9 @@ theorem mapM_atomFact_holds {dm : DatatypeMap} (bSem : BuiltinSemantics dm) (i :
 
 /-- An interpretation of `acc` in which the ground instances hold meets one of their cases. -/
 theorem splitInstances_covers {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
-    (i : Interpretation dm) :
+    (i : Interpretation dm) {known : Axiom → Bool} (hk : ∀ f, known f = true → axiomHolds i f) :
     ∀ (grs : List SWRLRule) (acc : List Axiom) {all : List Axiom} {cs : List (List Axiom)},
-      splitInstances acc grs = some (all, cs) → (∀ gr ∈ grs, GHolds bSem i gr) →
+      splitInstances known acc grs = some (all, cs) → (∀ gr ∈ grs, GHolds bSem i gr) →
       satisfies i acc → satisfies i all ∨ ∃ c ∈ cs, satisfies i c
   | [], acc, all, cs, h, _, hs => by
     simp only [splitInstances, Option.some.injEq, Prod.mk.injEq] at h
@@ -102,12 +114,12 @@ theorem splitInstances_covers {dm : DatatypeMap} (bSem : BuiltinSemantics dm)
       obtain ⟨rfl, rfl⟩ := he
       let σI : IRI → i.Object := fun a => i.individuals (.named a)
       let σD : IRI → i.Data := fun _ => i.literalValue ⟨"", ""⟩
-      rcases splitBody_covers bSem i σI σD _ _ hb hs with ⟨c, hc, hsat⟩ | ⟨h1, h2⟩
+      rcases splitBody_covers bSem i hk σI σD _ _ hb hs with ⟨c, hc, hsat⟩ | ⟨h1, h2⟩
       · exact .inr ⟨c, List.mem_append_left _ hc, hsat⟩
       · have hh' := mapM_atomFact_holds bSem i σI σD hh (hg gr (List.mem_cons_self ..) σI σD h2)
         have hs' : satisfies i (fs.filter (fun h => !full.contains h) ++ full) := fun ax hax =>
           (List.mem_append.mp hax).elim (fun h => hh' ax (List.mem_filter.mp h).1) (h1 ax)
-        rcases splitInstances_covers bSem i grs _ hsp
+        rcases splitInstances_covers bSem i hk grs _ hsp
           (fun g hg' => hg g (List.mem_cons_of_mem _ hg')) hs' with h | ⟨c, hc, hsat⟩
         · exact .inl h
         · exact .inr ⟨c, List.mem_append_right _ hc, hsat⟩
@@ -234,9 +246,9 @@ theorem openProbe_violated {cur : Ontology} {N : List IRI} {rules grs : List SWR
     · exact DataModelCheck.buildViolatedDataRules_sound hbody hbuild hmem i hg1
   · cases h
 
-theorem openSearch_sat {rs : List DataRange} {o : Ontology} {N : List IRI} {rules : List SWRLRule} {b : Nat} :
+theorem openSearch_sat {known : Axiom → Bool} {alone : Bool} {rs : List DataRange} {o : Ontology} {N : List IRI} {rules : List SWRLRule} {b : Nat} :
     ∀ (n : Nat) (closed : Bool) (cs : List (List Axiom)) {c : List Axiom} {m : SROIQDModel},
-      openSearch rs o N rules b n closed cs = .sat c m →
+      openSearch known alone rs o N rules b n closed cs = .sat c m →
       Ontology.realFree (c ++ o) = true ∧ ModelWitness (c ++ o) N rules m
   | n, closed, [], c, m, h => by
     unfold openSearch at h; split at h <;> cases h
@@ -254,9 +266,10 @@ theorem openSearch_sat {rs : List DataRange} {o : Ontology} {N : List IRI} {rule
       · exact openSearch_sat n _ _ h
     · exact openSearch_sat n _ _ h
 
-theorem openSearch_unsat {rs : List DataRange} {o : Ontology} {N : List IRI} {rules : List SWRLRule} {b : Nat} :
+theorem openSearch_unsat {known : Axiom → Bool} {alone : Bool} {rs : List DataRange} {o : Ontology}
+    {N : List IRI} {rules : List SWRLRule} {b : Nat} (hk : ∀ f, known f = true → f ∈ o) :
     ∀ (n : Nat) (closed : Bool) (cs : List (List Axiom)),
-      openSearch rs o N rules b n closed cs = .unsat →
+      openSearch known alone rs o N rules b n closed cs = .unsat →
       closed = true ∧ ∀ i : Interpretation realDatatypeMap, satisfies i o →
         (∀ r ∈ rules, satisfiesDLSafeRule realBuiltinSem N i r) → ∀ c ∈ cs, ¬ satisfies i c
   | n, closed, [], h => by
@@ -270,7 +283,7 @@ theorem openSearch_unsat {rs : List DataRange} {o : Ontology} {N : List IRI} {ru
     split at h
     · cases h
     · rename_i hp
-      obtain ⟨h1, h2⟩ := openSearch_unsat n _ _ h
+      obtain ⟨h1, h2⟩ := openSearch_unsat hk n _ _ h
       refine ⟨h1, fun i ho hr => List.forall_mem_cons.mpr ⟨fun hc => ?_, h2 i ho hr⟩⟩
       refine openProbe_refuted hp ⟨i, fun d l => i.individuals (.anonymous d l), ?_⟩
       rw [Interpretation.withAnonymous_self']
@@ -278,14 +291,15 @@ theorem openSearch_unsat {rs : List DataRange} {o : Ontology} {N : List IRI} {ru
     · rename_i grs hp
       split at h
       · rename_i all cs' hsp
-        obtain ⟨h1, h2⟩ := openSearch_unsat n _ _ h
+        obtain ⟨h1, h2⟩ := openSearch_unsat hk n _ _ h
         refine ⟨h1, fun i ho hr => List.forall_mem_cons.mpr ⟨fun hc => ?_, fun c hcm =>
           h2 i ho hr c (List.mem_append_right _ hcm)⟩⟩
-        rcases splitInstances_covers realBuiltinSem i grs c0 hsp (openProbe_violated hp hr) hc
+        rcases splitInstances_covers realBuiltinSem i (fun f hf => ho f (hk f hf)) _ c0 hsp
+          (fun gr hg => openProbe_violated hp hr gr (forcedFirst_subset gr hg)) hc
           with h' | ⟨c, hcm, h'⟩
         · exact h2 i ho hr _ (by simp) h'
         · exact h2 i ho hr c (by simp [hcm]) h'
-      · exact absurd (openSearch_unsat n _ _ h).1 (by simp)
-    · exact absurd (openSearch_unsat n _ _ h).1 (by simp)
+      · exact absurd (openSearch_unsat hk n _ _ h).1 (by simp)
+    · exact absurd (openSearch_unsat hk n _ _ h).1 (by simp)
 
 end Sabrina.OWL2.SWRL

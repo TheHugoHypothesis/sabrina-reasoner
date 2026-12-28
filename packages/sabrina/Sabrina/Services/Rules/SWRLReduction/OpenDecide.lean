@@ -26,14 +26,35 @@ def plainSteps : Nat := 64
     decides them: they can encode a counter machine. -/
 def namedSteps : Nat := 512
 
-/-- Decide `o` with DL-safe `rules`: the case search over instances, for a few steps, then the one
-    over named values, then the first one for all its `steps`. -/
+/-- An assertion is found by its subject and what it relates that to. -/
+instance : Hashable Axiom := ⟨fun
+  | .classAssertion (.named c) x => hash (x, c)
+  | .classAssertion _ x => hash x
+  | .objectAssertion _ x y => hash (x, y)
+  | .dataAssertion p x _ => hash (x, p)
+  | .sameIndividuals xs | .differentIndividuals xs => hash xs
+  | _ => 0⟩
+instance : LawfulHashable Axiom := ⟨fun _ _ h => by rw [beq_iff_eq.mp h]⟩
+
+/-- The assertions of `o`. -/
+def assertedIn (o : Ontology) : Std.HashSet Axiom :=
+  .ofList (o.filter fun
+    | .classAssertion .. | .objectAssertion .. | .dataAssertion .. | .sameIndividuals _
+    | .differentIndividuals _ => true
+    | _ => false)
+
+/-- Decide `o` with DL-safe `rules`: the case search over instances, for a few steps and with the
+    forced ones alone, then the one over named values, then the first one for all its `steps`. -/
 def openDecideCore (o : Ontology) (N : List IRI) (rules : List SWRLRule) (steps : Nat := 4096)
     (maxBatch : Nat := 4096) : OpenResult :=
   if !(o.realFree && rulesRealSafeBuiltins rules) then .unknown
-  else match openSearch (ontologyRanges o) o N rules maxBatch (min steps plainSteps) true [[]] with
+  else
+  let facts := Thunk.mk fun _ => assertedIn o
+  let search := fun alone n =>
+    openSearch (fun f => facts.get.contains f) alone (ontologyRanges o) o N rules maxBatch n true [[]]
+  match search true (min steps plainSteps) with
     | .unknown => match symDecide o N rules (min steps namedSteps) maxBatch with
-      | .unknown => openSearch (ontologyRanges o) o N rules maxBatch steps true [[]]
+      | .unknown => search false steps
       | r => r
     | r => r
 

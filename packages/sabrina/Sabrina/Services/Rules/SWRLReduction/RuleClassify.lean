@@ -424,22 +424,55 @@ def classifyWithRulesAt (cert : Bool) (o : Ontology) (decls : List FunctionalSyn
   | some r => .ok r
   | none => eager ()
 
-/-- `classifyBetween` with the checks the proofs need: `classifyWithRulesAt` decides consistency, and
-    the fast check the pairs in question. -/
-def classifyBetweenRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
-    (rules : List SWRLRule) (numWorkers : Nat) (profilePairs : Bool) (strategy : Strategy)
-    (swrlProfile : SWRLProfile) (NC : List IRI) : Option ClassHierarchy :=
+/-- Whether `o` has a model with `rules`, by the classification of the one class `NC` begins with. -/
+def consistentWithRules (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (numWorkers : Nat) (strategy : Strategy) (swrlProfile : SWRLProfile)
+    (NC : List IRI) : Option Bool :=
+  match classifyWithRulesAt true o decls rules numWorkers false strategy swrlProfile
+      (some (NC.take 1)) with
+  | .ok (h, _) => some h.consistent
+  | .error _ => none
+
+/-- `classifyBetween` with the checks the proofs need. `consistentWithRules` decides consistency. The
+    pairs in question are first left to saturation, which is cheap; where it shows that they have no
+    model together (`some false`), smaller questions are worth asking. Else a model found without a
+    search will do, then `consistentWithRules`, and the fast check where that does not answer. -/
+def classifyBetweenAt (o₀? : Option Ontology) (o : Ontology)
+    (decls : List FunctionalSyntax.EntityDecl) (rules : List SWRLRule) (numWorkers : Nat)
+    (profilePairs : Bool) (strategy : Strategy) (swrlProfile : SWRLProfile) (NC : List IRI) :
+    Option ClassHierarchy :=
   let declInds := declaredInds decls
   -- A thunk: collecting the names is slow with many individuals, and few inputs need them here.
   let names := Thunk.mk fun _ => collectNamedIndividuals o rules declInds
-  classifyBetween o decls rules numWorkers profilePairs strategy
-    (fun _ => match classifyWithRulesAt true o decls rules numWorkers false strategy swrlProfile
-        (some (NC.take 1)) with
-      | .ok (h, _) => some h.consistent
-      | .error _ => none)
-    (fun extra =>
-      fastDecide o (dropInertHeadObjPropRules (extra ++ o) rules) declInds names.get true extra)
-    (fun _ => names.get.head?) NC
+  let consistent := fun (o : Ontology) =>
+    consistentWithRules o decls rules numWorkers strategy swrlProfile NC
+  classifyBetween o decls rules numWorkers profilePairs strategy (fun _ => consistent o)
+    (fun search extra =>
+      if Observability.timed "rules.open_pairs.refute"
+        (fun _ => Classifiers.isOntologyInconsistentBySat (extra ++ o))
+        (fun b => [("questions", .nat extra.length), ("refuted", .bool b)]) then some false else
+      let active := dropInertHeadObjPropRules (extra ++ o) rules
+      if Observability.timed "rules.open_pairs.model" (fun _ => quickModel names.get (extra ++ o) active)
+        (fun b => [("questions", .nat extra.length), ("found", .bool b)]) then some true else
+      if !search then none else
+      match (if classifyCert (extra ++ o) rules then consistent (extra ++ o) else none) with
+      | some b => if b then some true else none
+      | none => (fastDecide o active declInds names.get true extra).filter id)
+    (fun _ => names.get.head?) NC o₀?
+
+/-- `classifyBetweenAt` for `o`, on its `knownForm` if it has one. The individuals of `o` are
+    declared there: the rules range over them. -/
+def classifyBetweenRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
+    (rules : List SWRLRule) (numWorkers : Nat) (profilePairs : Bool) (strategy : Strategy)
+    (swrlProfile : SWRLProfile) (NC : List IRI) : Option ClassHierarchy :=
+  match knownForm o rules with
+  | none => classifyBetweenAt none o decls rules numWorkers profilePairs strategy swrlProfile NC
+  | some (o', rules') =>
+    if !classifyCert o' rules' then none else
+    let inds := (collectNamedIndividuals o rules (declaredInds decls)).map
+      (⟨.namedIndividual, ·⟩ : IRI → FunctionalSyntax.EntityDecl)
+    classifyBetweenAt (some o) o' (inds ++ decls) rules' numWorkers profilePairs strategy
+      swrlProfile NC
 
 /-- Rule-aware classification with its verification status. Both restricted classification
     (`out? = some NC`: queries and consistency) and unrestricted classification (`out? = none`:

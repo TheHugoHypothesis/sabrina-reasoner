@@ -495,6 +495,21 @@ theorem checked_datatype_definition_clash :
       .dataAssertion hasScore subject ⟨"150", xsd "integer"⟩] :=
   DataCertificates.solve_sound (cert := .rangeClash 1 2) (by decide)
 
+/-- An ontology is a set of axioms: the same definition twice, as when two imported files contain it,
+    says nothing new. -/
+theorem checked_repeated_datatype_definition :
+    ¬ Satisfiable datatypeMap [
+      .datatypeDefinition validScoreType (closedIntRange "0" "100"),
+      .datatypeDefinition validScoreType (closedIntRange "0" "100"),
+      .dataPropertyRange hasScore (.datatype validScoreType),
+      .dataAssertion hasScore subject ⟨"150", xsd "integer"⟩] :=
+  DataCertificates.solve_sound (cert := .rangeClash 2 3) (by decide)
+
+/-- Two different definitions of one datatype are not valid OWL 2 DL. -/
+example : DataCertificates.solve [
+    .datatypeDefinition validScoreType (closedIntRange "0" "100"),
+    .datatypeDefinition validScoreType (closedIntRange "0" "50")] = .unsupported := by decide
+
 /-- Cyclic datatype definitions are explicitly rejected as unsupported. -/
 example : DataCertificates.solve [
     .datatypeDefinition validScoreType (.datatype passingScoreType),

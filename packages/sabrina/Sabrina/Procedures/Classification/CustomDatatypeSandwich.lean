@@ -16,9 +16,12 @@ restrictions and whose builtin literals are all valid (preserving rejection of m
 literals such as non-canonical `rdf:XMLLiteral`), we construct two standard-datatype problems:
 - `weakenCustomData p`: semantically weaker (`p.Models i → (weakenCustomData p).Models i`),
   so every entailment (inconsistency, unsatisfiable class, subsumption) proved for it holds for `p`.
-- `strengthenCustomData p`: semantically stronger (`(strengthenCustomData p).Models i' →
-  p.Models (strengthenInterp i')` with identical object domain and class extensions),
-  so every satisfiability and non-subsumption witnessed for it holds for `p`.
+- `strengthenCustomData g p`: semantically stronger (`(strengthenCustomData g p).Models i' →
+  p.Models (strengthenInterp g p i')` with identical object domain and class extensions),
+  so every satisfiability and non-subsumption witnessed for it holds for `p`. It reads each custom
+  datatype `t` as the range `g t`: all as `rdfs:Literal` (`readAlike`), or, where one of them must
+  not be the other, each with all values but a few of its own (`readMost`), or with only these
+  (`readOwn`).
 
 When a sound-and-complete classifier agrees on both problems (or refutes `weakenCustomData p`),
 the resulting hierarchy is kernel-certified sound and complete for the original problem `p`.
@@ -202,43 +205,79 @@ theorem strengthenLitFor_eq_self (p : Problem) {l : Literal} (h : isCustomLit l 
     strengthenLitFor p l = l := by
   simp [strengthenLitFor, h]
 
-def strengthenDRWith (f : Literal → Literal) : DataRange → DataRange
-  | .datatype t => if isCustomDT t then .datatype literalDatatype else .datatype t
-  | .complement r => .complement (strengthenDRWith f r)
-  | .intersection a b => .intersection (strengthenDRWith f a) (strengthenDRWith f b)
-  | .union a b => .union (strengthenDRWith f a) (strengthenDRWith f b)
+/-- Read custom literals by `f` and custom datatypes by `g`. -/
+def strengthenDRWith (f : Literal → Literal) (g : IRI → DataRange) : DataRange → DataRange
+  | .datatype t => if isCustomDT t then g t else .datatype t
+  | .complement r => .complement (strengthenDRWith f g r)
+  | .intersection a b => .intersection (strengthenDRWith f g a) (strengthenDRWith f g b)
+  | .union a b => .union (strengthenDRWith f g a) (strengthenDRWith f g b)
   | .oneOf ls => .oneOf (ls.map f)
   | .restriction t fs => .restriction t fs
 
-def strengthenConceptWith (f : Literal → Literal) : Concept → Concept
+def strengthenConceptWith (f : Literal → Literal) (g : IRI → DataRange) : Concept → Concept
   | .top => .top
   | .bottom => .bottom
   | .lit s b => .lit s b
   | .nom a b => .nom a b
   | .self r b => .self r b
-  | .conj a b => .conj (strengthenConceptWith f a) (strengthenConceptWith f b)
-  | .disj a b => .disj (strengthenConceptWith f a) (strengthenConceptWith f b)
-  | .some r c => .some r (strengthenConceptWith f c)
-  | .all r c => .all r (strengthenConceptWith f c)
-  | .min n r c => .min n r (strengthenConceptWith f c)
-  | .max n r c => .max n r (strengthenConceptWith f c)
-  | .dataSome r d => .dataSome r (strengthenDRWith f d)
-  | .dataAll r d => .dataAll r (strengthenDRWith f d)
-  | .dataMin n r d => .dataMin n r (strengthenDRWith f d)
-  | .dataMax n r d => .dataMax n r (strengthenDRWith f d)
+  | .conj a b => .conj (strengthenConceptWith f g a) (strengthenConceptWith f g b)
+  | .disj a b => .disj (strengthenConceptWith f g a) (strengthenConceptWith f g b)
+  | .some r c => .some r (strengthenConceptWith f g c)
+  | .all r c => .all r (strengthenConceptWith f g c)
+  | .min n r c => .min n r (strengthenConceptWith f g c)
+  | .max n r c => .max n r (strengthenConceptWith f g c)
+  | .dataSome r d => .dataSome r (strengthenDRWith f g d)
+  | .dataAll r d => .dataAll r (strengthenDRWith f g d)
+  | .dataMin n r d => .dataMin n r (strengthenDRWith f g d)
+  | .dataMax n r d => .dataMax n r (strengthenDRWith f g d)
   | .dataValue r l b => .dataValue r (f l) b
 
-def strengthenCustomDataWith (f : Literal → Literal) (p : Problem) : Problem :=
+def strengthenCustomDataWith (f : Literal → Literal) (g : IRI → DataRange) (p : Problem) : Problem :=
   { p with
-    tbox := p.tbox.map fun q => ⟨strengthenConceptWith f q.sub, strengthenConceptWith f q.sup⟩
-    dataRanges := p.dataRanges.map fun (dp, d) => (dp, strengthenDRWith f d)
-    keys := p.keys.map fun k => { k with cls := strengthenConceptWith f k.cls }
-    classAssertions := p.classAssertions.map fun (a, c) => (a, strengthenConceptWith f c)
+    tbox := p.tbox.map fun q => ⟨strengthenConceptWith f g q.sub, strengthenConceptWith f g q.sup⟩
+    dataRanges := p.dataRanges.map fun (dp, d) => (dp, strengthenDRWith f g d)
+    keys := p.keys.map fun k => { k with cls := strengthenConceptWith f g k.cls }
+    classAssertions := p.classAssertions.map fun (a, c) => (a, strengthenConceptWith f g c)
     dataAssertions := p.dataAssertions.map fun (dp, a, l) => (dp, a, f l)
     negDataAssertions := p.negDataAssertions.map fun (dp, a, l) => (dp, a, f l) }
 
-def strengthenCustomData (p : Problem) : Problem :=
-  strengthenCustomDataWith (strengthenLitFor p) p
+def strengthenCustomData (g : IRI → DataRange) (p : Problem) : Problem :=
+  strengthenCustomDataWith (strengthenLitFor p) g p
+
+/-- Every custom datatype has all values. -/
+def readAlike (_ : IRI) : DataRange := .datatype literalDatatype
+
+def drCustoms : DataRange → List IRI
+  | .datatype t | .restriction t _ => if isCustomDT t then [t] else []
+  | .complement r => drCustoms r
+  | .intersection a b | .union a b => drCustoms a ++ drCustoms b
+  | .oneOf _ => []
+
+def conceptCustoms : Concept → List IRI
+  | .conj a b | .disj a b => conceptCustoms a ++ conceptCustoms b
+  | .some _ c | .all _ c | .min _ _ c | .max _ _ c => conceptCustoms c
+  | .dataSome _ d | .dataAll _ d | .dataMin _ _ d | .dataMax _ _ d => drCustoms d
+  | _ => []
+
+/-- A number of its own for each custom datatype of `p`. -/
+def numberCustoms (p : Problem) : Std.HashMap IRI Nat :=
+  let customs := p.tbox.flatMap (fun q => conceptCustoms q.sub ++ conceptCustoms q.sup) ++
+    p.dataRanges.flatMap (fun rd => drCustoms rd.2) ++
+    p.keys.flatMap (fun k => conceptCustoms k.cls) ++
+    p.classAssertions.flatMap fun ac => conceptCustoms ac.2
+  customs.foldl (init := {}) fun m t => if m.contains t then m else m.insert t (1000 + m.size)
+
+/-- An integer and a string that belong to the `n`-th custom datatype. -/
+def ownValues (n : Nat) : DataRange :=
+  .oneOf [⟨toString n, xsd "integer"⟩, ⟨s!"urn:sabrina:{n}", xsd "string"⟩]
+
+/-- Each custom datatype has all values but its own. -/
+def readMost (numbers : Std.HashMap IRI Nat) (t : IRI) : DataRange :=
+  (numbers[t]?.map (.complement ∘ ownValues)).getD (readAlike t)
+
+/-- Each custom datatype has only its own values, and so no value that the ontology asserts. -/
+def readOwn (numbers : Std.HashMap IRI Nat) (t : IRI) : DataRange :=
+  (numbers[t]?.map ownValues).getD (readAlike t)
 
 private theorem isCustomDT_false_of_builtin {r : IRI} (h : datatypeMap.builtin r) :
     isCustomDT r = false := by
@@ -250,9 +289,10 @@ private theorem isCustomLit_false_of_lexical {l : Literal} {v : Value}
   have hd : decodeLiteral l = some v := h
   simp [isCustomLit, hd]
 
-/-- Pull back a model `i'` of `strengthenCustomDataWith f p` to a model of `p` with the exact same
+/-- Pull back a model `i'` of `strengthenCustomDataWith f g p` to a model of `p` with the exact same
     `Object`, `Data`, `classes`, `objectProperties`, `dataProperties`, and `individuals`. -/
 def strengthenInterpWith (f : Literal → Literal) (hf : ∀ l, isCustomLit l = false → f l = l)
+    (g : IRI → DataRange)
     (i' : Interpretation datatypeMap) : Interpretation datatypeMap where
   Object := i'.Object
   objectNonempty := i'.objectNonempty
@@ -264,7 +304,7 @@ def strengthenInterpWith (f : Literal → Literal) (hf : ∀ l, isCustomLit l = 
   objectProperties := i'.objectProperties
   dataProperties := i'.dataProperties
   individuals := i'.individuals
-  datatypes := fun r y => if isCustomDT r then True else i'.datatypes r y
+  datatypes := fun r y => if isCustomDT r then dataHolds i' y (g r) else i'.datatypes r y
   literalValue := fun l => i'.literalValue (f l)
   lexicalAgreement := fun l v h => by
     rw [hf l (isCustomLit_false_of_lexical h)]
@@ -284,8 +324,9 @@ def strengthenInterpWith (f : Literal → Literal) (hf : ∀ l, isCustomLit l = 
     simp only [isCustomDT_false_of_builtin hr, Bool.false_eq_true, ↓reduceIte]
     exact i'.datatypeAgreement r hr y
 
-def strengthenInterp (p : Problem) (i' : Interpretation datatypeMap) : Interpretation datatypeMap :=
-  strengthenInterpWith (strengthenLitFor p) (fun _ h => strengthenLitFor_eq_self p h) i'
+def strengthenInterp (g : IRI → DataRange) (p : Problem) (i' : Interpretation datatypeMap) :
+    Interpretation datatypeMap :=
+  strengthenInterpWith (strengthenLitFor p) (fun _ h => strengthenLitFor_eq_self p h) g i'
 
 /-! ### 3. Sound & Complete Tightening of `owl:real` Restrictions Under Integer Property Ranges -/
 

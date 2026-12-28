@@ -99,6 +99,7 @@ import Proofs.Frontend.IO.RDF.Graph
 import Proofs.Frontend.IO.RDF.OWLMapping
 import Proofs.Frontend.Preprocess.BinaryAbsorption
 import Proofs.Frontend.Preprocess.Interned
+import Proofs.Frontend.Preprocess.InvalidRestrictions
 import Proofs.Frontend.Preprocess.Locality
 import Proofs.Frontend.Preprocess.NominalAbsorption
 import Proofs.Frontend.Preprocess.Normalize
@@ -106,6 +107,7 @@ import Proofs.Frontend.Preprocess.NormalizeModule
 import Proofs.Frontend.Preprocess.PropertyModule
 import Proofs.Frontend.Preprocess.RealUnfold
 import Proofs.Frontend.Preprocess.RoleAbsorption
+import Proofs.Frontend.Preprocess.Trivial
 import Proofs.Kernel.Data.DataCertificates
 import Proofs.Kernel.LocalModelCheck.CertCtx
 import Proofs.Kernel.LocalModelCheck.Checker

@@ -1111,8 +1111,15 @@ def extractLocalGraph (ctx : SearchCtx) (s : HState) : LocalGraph := Id.run do
                   if e.role == er && e.filler == f && e.target == .localNode ti && e.count < edgeCnt then
                     { e with count := edgeCnt }
                   else e
+          -- The parent and the copies of one edge will do (`PredMin` of the checker): the edge back to the parent
+          -- would count it twice against an at-most bound.
+          let predMin := predSomeLocal i uHasNom incI ρ f && es.any fun e => match e.target with
+            | .localNode ti => decide (cnt ≤ e.count + 1) && (cb.superRoles.getD e.role #[]).contains ρ &&
+                (labels.getD ti {}).contains f && !s.isNomNode.getD live[ti]! false &&
+                !(labelList.getD ti #[]).any fun k => cb.isNom.getD k false
+            | .satNode _ => false
           -- Fallback if `keptI` did not reach `cnt` (e.g. witness was suppressed as a back-edge):
-          if coveredCnt < cnt then
+          if coveredCnt < cnt && !predMin then
             for (er, w0) in s.outEdges.getD u #[] do
               if coveredCnt ≥ cnt then break
               if (cb.superRoles.getD er #[]).contains ρ && s.hasLabel (s.find w0) f then

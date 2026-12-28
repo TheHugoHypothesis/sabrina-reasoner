@@ -520,12 +520,12 @@ theorem realFree_append {a b : Ontology} (ha : a.realFree = true) (hb : b.realFr
     holds gives a `datatypeMap` model with the rules, carried to `realDatatypeMap` by
     `satisfiableWithRules_real_iff_ok`. A refutation refutes the base ontology with the
     rules, since the active axioms are consequences of them (`encodeViolated_sound`). -/
-theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules : List SWRLRule}
+theorem cegarLoop_sound {quick : Bool} {baseOnt : Ontology} {namedInds : List IRI} {lazyRules : List SWRLRule}
     {gate : Ontology → Bool}
     (hgate : ∀ x, gate x = true → realRulesOk (baseOnt ++ x) lazyRules = true) :
     ∀ (n : Nat) (active : List Axiom) {b : Bool} {w : Option FastWitness},
       CegarInv namedInds baseOnt lazyRules active →
-      cegarLoop baseOnt namedInds lazyRules gate n active = some (some b, w) →
+      cegarLoop quick baseOnt namedInds lazyRules gate n active = some (some b, w) →
       (b = true ↔ SatisfiableWithRules realDatatypeMap realBuiltinSem namedInds baseOnt lazyRules)
   | 0, _, _, _, _, h => by simp [cegarLoop] at h
   | n + 1, active, b, w, hinv, h => by
@@ -594,6 +594,8 @@ theorem cegarLoop_sound {baseOnt : Ontology} {namedInds : List IRI} {lazyRules :
             · exact hinv _ hs hr ax hax
           · cases h
       · split at h
+        · cases h
+        split at h
         · rename_i hfc
           simp only [Option.some.injEq, Prod.mk.injEq] at h
           obtain ⟨rfl, -⟩ := h
@@ -912,7 +914,7 @@ theorem decideWithSWRLFastWitness_sound {o : Ontology} {namedInds : List IRI}
             rw [List.isEmpty_iff.mp hlz, satisfiableWithRules_nil_iff]
             exact exactConsistency_sound h.1
           · rename_i hlz
-            cases hcg : cegarLoop (o ++ staticAxs) namedInds lazy (fun _ => rulesDataGround lazy)
+            cases hcg : cegarLoop false (o ++ staticAxs) namedInds lazy (fun _ => rulesDataGround lazy)
                 32 [] with
             | some res =>
               rw [hcg] at h

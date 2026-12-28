@@ -475,7 +475,8 @@ def compileClauseBase (c : CoreTBox p) (ix : CoreTBox.Index) : ClauseBase := Id.
     let mut out : Array Nat := #[]
     if hasDataConcepts then
       for k in anteWork do
-        if k < t.concepts.size && isDataId.getD k false then
+        -- As for the checker: `unsupClauses` has the negative forms, and no solution would ever refute them here.
+        if k < t.concepts.size && isPosDataConcept (c.concept k) then
           out := out.push k
     return out
   let mut dataImpliesEdges : Array (Array Nat) := Array.replicate nC #[]

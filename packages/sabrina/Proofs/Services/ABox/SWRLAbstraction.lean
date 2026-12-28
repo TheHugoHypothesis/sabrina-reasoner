@@ -198,13 +198,6 @@ theorem lowerForServices_transfers {o : Ontology} {decls : List EntityDecl}
 
 /-! ## 2. From a lowering to the lowering of its summary -/
 
-theorem satisfiableWithRules_names_mono {N M : List IRI} {o : Ontology} {rules : List SWRLRule}
-    (hs : ∀ a ∈ N, a ∈ M) (h : SatisfiableWithRules realDatatypeMap realBuiltinSem M o rules) :
-    SatisfiableWithRules realDatatypeMap realBuiltinSem N o rules := by
-  obtain ⟨i, assign, ho, hr⟩ := h
-  exact ⟨i, assign, ho, fun r hm σI σD hsafe => hr r hm σI σD fun v hv => by
-    obtain ⟨a, ha, hv'⟩ := hsafe v hv; exact ⟨a, hs a ha, hv'⟩⟩
-
 theorem entailsWithRules_names_mono {N M : List IRI} {o q : Ontology} {rules : List SWRLRule}
     (hs : ∀ a ∈ N, a ∈ M) (h : EntailsWithRules realDatatypeMap realBuiltinSem N o rules q) :
     EntailsWithRules realDatatypeMap realBuiltinSem M o rules q := by

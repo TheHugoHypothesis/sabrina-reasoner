@@ -12,7 +12,8 @@ namespace CanonicalModel.State
 /-! ### Labels -/
 
 private def record (s : State) (x : Nat) (c : Concept) : State :=
-  { s with labels := s.labels.insert x c, labelsByNode := consAt s.labelsByNode x c }
+  { s with labels := s.labels.insert x c, labelsByNode := consAt s.labelsByNode x c
+           touched := s.touched.push x }
 
 /-- Index the new label `d` of `x`, which is no conjunction, and draw what follows from it alone. -/
 private def index (s : State) (st : StaticIndex p) (x : Nat) (d : Concept) : State :=
@@ -21,9 +22,15 @@ private def index (s : State) (st : StaticIndex p) (x : Nat) (d : Concept) : Sta
     let s := { s with classNodes := consAt s.classNodes cls x }
     if s.excludes st x d then s.clash x else s
   | .lit cls false => { s with negClassNodes := consAt s.negClassNodes cls x }
-  | .nom ind true => { s with nomNodes := consAt s.nomNodes (indKey ind) x }
+  | .nom ind true =>
+    let key := indKey ind
+    let s := match (s.nomNodes.getD key []).head? with
+      | some y => { s with same := (min x y, max x y) :: s.same }
+      | none => s
+    { s with nomNodes := consAt s.nomNodes key x }
   | .some r body => { s with somes := s.somes.push (x, r, body) }
   | .min (n + 1) r body => { s with mins := s.mins.push (x, n + 1, r, body) }
+  | .max n r body => { s with maxes := s.maxes.push (x, n, r, body) }
   | .all r body =>
     let s := { s with alls := consAt s.alls (r, x) body }
     (s.nbrs x r).foldl (·.pushNew · body) s
@@ -91,41 +98,85 @@ def closeEdges (s : State) (p : Problem) : State := Id.run do
     if !s.edgesChanged then break
   return { s with edgesChanged := false }
 
-/-- Apply the axiom `q` to those of `nodes` that satisfy its left side. -/
-@[inline] private def fire [ForIn Id ρ Nat] (s : State) (q : Inclusion) (nodes : ρ) : State := Id.run do
-  let hasSup := s.labels.lookup q.sup
-  let mut s := s
+/-- The nodes that changed, and those from which one can be reached by at most `reach` edges, with the
+distance. Elsewhere no axiom applies that did not before. -/
+private def affected (s : State) (reach : Nat) : Std.HashMap Nat Nat := Id.run do
+  let mut near : Std.HashMap Nat Nat := {}
+  let mut layer : List Nat := []
+  for x in s.touched do
+    if !near.contains x then
+      near := near.insert x 0
+      layer := x :: layer
+  for d in [1:reach + 1] do
+    let mut next : List Nat := []
+    for x in layer do
+      for y in s.adjacent.getD x [] do
+        if !near.contains y then
+          near := near.insert y d
+          next := y :: next
+    layer := next
+  return near
+
+/-- Those of `nodes` that are affected, each once, with the distance. -/
+private def among [ForIn Id ρ Nat] (near : Std.HashMap Nat Nat) (nodes : ρ) : Array (Nat × Nat) := Id.run do
+  let mut out : Array (Nat × Nat) := #[]
+  let mut seen : Std.HashSet Nat := {}
   for x in nodes do
-    if !hasSup x && s.triggered x q.sub then s := s.push x q.sup
+    if let some d := near[x]? then
+      if !seen.contains x then
+        seen := seen.insert x
+        out := out.push (x, d)
+  return out
+
+/-- Apply the axiom `q` to those of `nodes` that satisfy its left side. -/
+@[inline] private def fire (s : State) (q : Inclusion) (nodes : Array (Nat × Nat)) : State := Id.run do
+  let hasSup := s.labels.lookup q.sup
+  let reach := reachOf q.sub
+  let mut s := s
+  for (x, d) in nodes do
+    if d ≤ reach && !hasSup x && s.triggered x q.sub then s := s.push x q.sup
   return s
 
-/-- Apply the axioms of the TBox once. -/
-def applyAxioms (s : State) (st : StaticIndex p) : State := Id.run do
-  let mut s := { s with labelsChanged := false }
+/-- Apply the axioms of the TBox once, where something changed. -/
+def applyAxioms (s : State) (env : Env p) : State := Id.run do
+  let st := env.st
+  let near := s.affected env.reach
+  let mut s := { s with labelsChanged := false, touched := #[] }
   for ⟨(_, r, body), _⟩ in st.topAllGCIs do
     for (x, y) in s.edgesByRole.getD r.1 [] do s := s.pushNew (if r.2 then x else y) body
   for ⟨(q, n, r, _), _⟩ in st.topMaxGCIs do
-    for x in s.roleSources.getD r [] do
+    for (x, _) in among near (s.roleSources.getD r []) do
       if !s.has x q.sup && (s.nbrs x r).length ≥ n + 1 then s := s.push x q.sup
+  let nodes := among near s.nodes
   for ⟨q, _⟩ in st.topOtherGCIs do
     let hasSup := s.labels.lookup q.sup
-    for x in s.nodes do
+    for (x, _) in nodes do
       if !hasSup x then s := s.push x q.sup
   for (cls, nodes) in s.classNodes do
-    for ⟨q, _⟩ in st.classGCIs.getD cls [] do s := s.fire q nodes
+    if let some axioms := st.classGCIs[cls]? then
+      let nodes := among near nodes
+      for ⟨q, _⟩ in axioms do s := s.fire q nodes
   for (r, nodes) in s.roleSources do
-    for ⟨q, _⟩ in st.roleGCIs.getD r [] do s := s.fire q nodes
+    if let some axioms := st.roleGCIs[r]? then
+      let nodes := among near nodes
+      for ⟨q, _⟩ in axioms do s := s.fire q nodes
   for (ind, nodes) in s.nomNodes do
-    for ⟨q, _⟩ in st.nomGCIs.getD ind [] do s := s.fire q nodes
+    if let some axioms := st.nomGCIs[ind]? then
+      let nodes := among near nodes
+      for ⟨q, _⟩ in axioms do s := s.fire q nodes
   for (dp, nodes) in s.dataNodes do
-    for ⟨q, _⟩ in st.dataGCIs.getD dp [] do s := s.fire q nodes
-  for ⟨q, _⟩ in st.unanchoredGCIs do s := s.fire q s.nodes
+    if let some axioms := st.dataGCIs[dp]? then
+      let nodes := among near nodes
+      for ⟨q, _⟩ in axioms do s := s.fire q nodes
+  for ⟨q, _⟩ in st.unanchoredGCIs do s := s.fire q nodes
   for (cls, nodes) in s.negClassNodes do
-    for ⟨q, _⟩ in st.tboxBySup.getD (.lit cls true) [] do
-      if let .lit _ true := q.sub then continue
-      let dual := q.sub.dual
-      for x in nodes do
-        if !s.has x dual && s.holds x q.sub then s := s.push x dual
+    if let some axioms := st.tboxBySup[Concept.lit cls true]? then
+      let nodes := among near nodes
+      for ⟨q, _⟩ in axioms do
+        if let .lit _ true := q.sub then continue
+        let dual := q.sub.dual
+        for (x, _) in nodes do
+          if !s.has x dual && s.holds x q.sub then s := s.push x dual
   return s
 
 /-- Decide axioms with a negation or a universal on the left at the nodes that violate them. This comes last,
@@ -234,17 +285,22 @@ private def newNode? (s : State) (env : Env p) (x : Nat) (c : Concept) : Option 
   if s.nodes.size ≥ env.maxNodes then none
   else
     let w := s.nextNode
-    some (w, { s with nextNode := w + 1, nodes := s.nodes.push w, parent := s.parent.insert w x }.push w c)
+    some (w, { s with nextNode := w + 1, nodes := s.nodes.push w, parent := s.parent.insert w (x, c)
+                      touched := s.touched.push w }.push w c)
 
-/-- A node that must be the `r.body`-witness of `x`: an individual, or a neighbour where only one is allowed. -/
+/-- A node that must be the `r.body`-witness of `x`: an individual, a node that an earlier attempt merged with
+the witness, or a neighbour where only one is allowed. -/
 private def forcedWitness? (s : State) (env : Env p) (x : Nat) (r : OrientedRole) (body : Concept) : Option Nat :=
-  (env.individualNode? body).orElse fun _ =>
+  let settledAt (x? : Option Nat) := env.settled[(x?, body)]?
+  (settledAt (some x)).orElse fun _ => (settledAt none).orElse fun _ => (env.individualNode? body).orElse fun _ =>
     (env.boundedSupers.getD r []).findSome? fun sup => (s.nbrs x sup).head?
 
 private def witnessSome (s : State) (env : Env p) (x : Nat) (r : OrientedRole) (body : Concept) :
     Option State := do
   if (s.nbrs x r).any (s.knows · body) then return s
   if let some w := s.forcedWitness? env x r body then return (s.push w body).link x r w
+  if let some w := (env.limitedTo body).find? (s.isSafe env · body) then
+    return (s.choose w body).link x r w
   if env.inverseBounded.contains r then
     let (w, s) ← s.newNode? env x body
     return s.link x r w
@@ -269,6 +325,22 @@ private def witnessMin (s : State) (env : Env p) (x need : Nat) (r : OrientedRol
       let (w, s') ← s.newNode? env x body
       s := s'.link x r w
   return s
+
+/-- Pairs of neighbours that must be one node, because an at-most has no room for both and nothing keeps them
+apart. A node is in one pair only. -/
+def surplus (s : State) (env : Env p) : List (Nat × Nat) := Id.run do
+  let mut pairs : List (Nat × Nat) := []
+  let mut paired : Std.HashSet Nat := {}
+  for (x, n, r, body) in s.maxes do
+    let ys := (s.nbrs x r).filter (s.holds · body)
+    if ys.length ≤ n then continue
+    let free := ys.filter (!paired.contains ·)
+    let together := fun a b => a < b && !env.apart.contains (a, b) &&
+      !(s.labelsByNode.getD a []).any fun c => s.has b c.dual
+    if let some (a, b) := free.findSome? fun a => (free.find? (together a)).map (a, ·) then
+      pairs := (a, b) :: pairs
+      paired := (paired.insert a).insert b
+  return pairs
 
 /-- Witness the existentials and at-leasts, or `none` if that takes too many nodes. -/
 def addWitnesses (s : State) (env : Env p) : Option State := do
