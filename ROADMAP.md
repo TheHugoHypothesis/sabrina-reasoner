@@ -39,7 +39,7 @@ Ontologies with nominals are the weakest spot: 7% of them stay open, and 2 to 5%
 | Cause | Examples | What is needed |
 |---|---|---|
 | Long enumerations: `ObjectOneOf` becomes a right-nested disjunction, one label for every tail of the list | iso, odeClasses | A balanced tree of disjunctions. Splitting the list into assertions is not enough: the shared models need the partial disjunctions |
-| Strings that must fit several `xsd:pattern` facets | gfvo, `ore_ont_9600` | A search over tables of numbered automaton states. A proved prototype is on the branch `string-tables` |
+| Strings that must fit several `xsd:pattern` facets | gfvo, `ore_ont_9600` | A search over tables of numbered automaton states, proved to find the same strings |
 | The check of nominals rejects the models that are found | figure9, figure10 | Compare `certNominals` with the specification: it may ask for more than it needs |
 | One `HasKey` axiom keeps an ontology away from the coupled classifier | lpdeskOnto | Keys in the coupled classifier. They concern named individuals only |
 | SWRL rules, mostly in ontologies that also have nominals | ecto, fypo, pcl | Not measured yet. First find out whether the ontology without its rules or the check of the rules takes the time |
