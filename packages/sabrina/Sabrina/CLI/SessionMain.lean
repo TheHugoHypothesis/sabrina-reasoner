@@ -1,4 +1,5 @@
 import Sabrina.CLI.Decide
+import Sabrina.CLI.MemoryLimit
 import Sabrina.CLI.LiveRoutes
 import Sabrina.CLI.SQWRL
 import Sabrina.CLI.Reading
@@ -783,9 +784,25 @@ def replies (lines : List String) : List Json :=
       | (_, resp, false) => [resp]
   go {} lines
 
-def run (_args : List String) : IO UInt32 := do
+/-- One request per line, one answer per line. `--memory <size|none>` sets the memory budget of the process; when it is
+used up, the request gets the answer `UNKNOWN` and the session ends. -/
+def run (args : List String) : IO UInt32 := do
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
+  let say := fun (code : UInt32) (answer : Json) => do
+    let answer ← MemoryLimit.note code answer
+    Sabrina.Observability.beginAnswer
+    stdout.putStrLn answer.compress
+    stdout.flush
+    Sabrina.Observability.endAnswer
+  match args with
+  | [] => MemoryLimit.watch none
+  | ["--memory", size] => match MemoryLimit.parse size with
+    | .ok n => MemoryLimit.watch (some n)
+    | .error err => say 2 (decline "UNSUPPORTED" [("reason", toJson err)]); return 2
+  | _ =>
+    say 2 (decline "UNSUPPORTED" [("reason", toJson "unknown or incomplete CLI flag (supported: --memory <size|none>)")])
+    return 2
   let mut st : SessionState := {}
   repeat do
     let line ← stdin.getLine
@@ -794,8 +811,7 @@ def run (_args : List String) : IO UInt32 := do
     if line.isEmpty then continue
     let (st', resp, more) := respond st line
     st := st'
-    stdout.putStrLn resp.compress
-    stdout.flush
+    say (if (resp.getObjValAs? String "verdict").toOption == some "UNKNOWN" then 2 else 0) resp
     if !more then break
   return 0
 

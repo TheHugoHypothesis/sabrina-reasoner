@@ -803,4 +803,6 @@ def main (args : List String) : IO UInt32 := do
 
 end Sabrina.Dev
 
-def main (args : List String) : IO UInt32 := Sabrina.Dev.main args
+/-- It ends with `exit`: the end of a `main` waits for every thread, and the one that watches the memory never ends. -/
+def main (args : List String) : IO Unit := do
+  IO.Process.exit (← Sabrina.Dev.main args).toUInt8
