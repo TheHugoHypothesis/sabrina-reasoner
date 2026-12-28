@@ -163,7 +163,8 @@ private partial def watchLoop (budget : Nat) (onFull : Nat → IO Unit) (last : 
   if level ≥ 2 then giveBackRef.set true
   -- Nested: `(← …)` in a condition runs whatever stands before it.
   if used ≥ budget then
-    if !(← answeringRef.modifyGet fun a => (a, true)) then onFull budget
+    if !(← answeringRef.modifyGet fun a => (a, true)) then
+      onFull budget
   IO.sleep (if level == 0 then 20 else 5)
   watchLoop budget onFull level
 

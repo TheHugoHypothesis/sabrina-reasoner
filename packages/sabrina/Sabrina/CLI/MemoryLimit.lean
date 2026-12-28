@@ -17,7 +17,8 @@ def watch (budget? : Option Nat) : IO Unit :=
       ("reason", toJson s!"needs more than {showGB budget} of memory (--memory sets the budget)"),
       ("memory_budget_bytes", toJson budget)]).compress
     stdout.flush
-    IO.Process.exit 2
+    -- `exit` ends the process only on the main thread.
+    IO.Process.forceExit 2
 
 /-- `answer`, and if it is no verdict (`code` 2) and a search gave up for lack of memory, a field that says so. -/
 def note (code : UInt32) (answer : Json) : IO Json := do
