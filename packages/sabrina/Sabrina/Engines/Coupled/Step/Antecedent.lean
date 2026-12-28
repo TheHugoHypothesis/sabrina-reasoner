@@ -286,9 +286,11 @@ def branchAntecedent (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : Search
     if rhsBlocked || altRhsFirst then spawn
     else if preferSpawnNom then spawn.push rhs
     else #[rhs] ++ spawn
-  for ch in tailChoices do
+  for i in [0:tailChoices.size] do
     if rem == 0 then return (.incomplete, 0)
-    match tryAlt search sctx fastCommit rem (sU.addLabel c sctx u ch) repairFuel with
+    let sCh := sU.addLabel c sctx u tailChoices[i]!
+    if allClashed && i + 1 == tailChoices.size then return (.last sCh repairFuel, rem)
+    match tryAlt search sctx fastCommit rem sCh repairFuel with
     | .stop r => return r
     | .failed rem' clashed => rem := rem'; allClashed := allClashed && clashed
   return (if allClashed then .clashed else .incomplete, rem)

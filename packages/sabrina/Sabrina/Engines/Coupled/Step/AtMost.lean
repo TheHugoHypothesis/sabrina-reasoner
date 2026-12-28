@@ -105,6 +105,7 @@ def mergeOverflow (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchFn)
     let nextRepair := if pIdx < normalCount then repairFuel else repairFuel - 1
     if rem == 0 then return (.incomplete, 0)
     if let some sMerged := s.mergeEdgeGroups c sctx u g1 g2 then
+      if allClashed && pIdx + 1 == orderedPairs.size then return (.last sMerged nextRepair, rem)
       match tryAlt search sctx false rem sMerged nextRepair with
       | .stop r => return r
       | .failed rem' clashed => rem := rem'; allClashed := allClashed && clashed

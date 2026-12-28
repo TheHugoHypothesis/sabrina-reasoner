@@ -168,17 +168,18 @@ def branchFewestDisjuncts (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
     let mut ordered := goodLeaves ++ otherLeaves
     if cache.disjPrefRight[jBest]? == some true && ordered.size ≥ 2 then
       ordered := ordered.reverse
-    for d in ordered do
+    for i in [0:ordered.size] do
       if rem == 0 then return .done (.incomplete, 0)
+      let sD := s.addLabel c sctx uBest ordered[i]!
+      if i + 1 == ordered.size then return .done (.last sD repairFuel, rem)
       let remBefore := rem
-      let (rD, remD) := search sctx rem (s.addLabel c sctx uBest d) repairFuel
+      let (rD, remD) := search sctx rem sD repairFuel
       rem := remD
+      if let some r := rD.decides? then return .done (r, rem)
       match rD with
-      | .sat g => return .done (.sat g, rem)
-      | .satCrit sc => return .done (.satCrit sc, rem)
-      | .incomplete => return .done (.incomplete, rem)
       | .clashed =>
         if fastCommit && remBefore - remD > 16 then return .done (.clashed, rem)
+      | _ => return .done (.incomplete, rem)
     return .done (.clashed, rem)
   return .next s rem
 

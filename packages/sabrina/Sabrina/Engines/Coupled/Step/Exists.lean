@@ -246,15 +246,14 @@ def freshWitness (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchFn) 
   if sctx.hasNomInDisj && cnt ≤ 8 && (s2.hasNom.getD uNew false || mayHitNominal c sctx f) then
     return (.tail (splitOne ()) repairFuel, rem)
   let (rFull, remFull) := search sctx rem (s2.addEdge c sctx u ρ f cnt (.localNode uNew)) repairFuel
+  if let some r := rFull.decides? then return (r, remFull)
   match rFull with
-  | .sat g => return (.sat g, remFull)
-  | .satCrit sc => return (.satCrit sc, remFull)
   | .clashed =>
     if cnt ≥ 2 && remFull > 0 && sctx.hasAnyNom then
       return (.tail (splitOne ()) repairFuel, remFull)
     else
       return (.clashed, remFull)
-  | .incomplete => return (.incomplete, remFull)
+  | _ => return (.incomplete, remFull)
 
 /-- Witness `cnt` times `ρ.f` for obligation `j` of `u`. Commits to the best strategy instead of
 branching over all of them. With `inPlace`, a change that clashes gives `.retry`. -/

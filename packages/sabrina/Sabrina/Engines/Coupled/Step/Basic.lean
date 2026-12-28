@@ -28,6 +28,11 @@ inductive SatStepRes where
   | clashed
   | incomplete
   | tail (s : SatState) (fuel : Nat)
+  /-- The last alternative of a choice, and no other result matters any more: `tail` without paying for the labels, as
+  for every alternative. So nothing keeps the state before the choice. -/
+  | last (s : SatState) (fuel : Nat)
+  /-- `SatRawRes.explore`, passed on. -/
+  | explore (sctx : CoupledSearchCtx) (s : SatState) (fuel : Nat)
   /-- A change made in place failed, and the state is spent: only from a step that was asked to work in place. -/
   | retry
   deriving Inhabited
@@ -50,14 +55,17 @@ inductive SatRawRes where
   | satCrit (s : SatState)
   | clashed
   | incomplete
+  /-- Not known yet: whoever runs the step explores `s` and then runs the step again, with the result. Then no nested
+  call keeps the state before the choice while the alternative is explored (`searchWithBackups`). -/
+  | explore (sctx : CoupledSearchCtx) (s : SatState) (fuel : Nat)
   deriving Inhabited
 
-instance : Coe SatRawRes SatStepRes where
-  coe
-    | .sat g => .sat g
-    | .satCrit s => .satCrit s
-    | .clashed => .clashed
-    | .incomplete => .incomplete
+/-- The result of the step if that of one alternative decides it, whatever the others are. -/
+def SatRawRes.decides? : SatRawRes → Option SatStepRes
+  | .sat g => some (.sat g)
+  | .satCrit s => some (.satCrit s)
+  | .explore sctx s fuel => some (.explore sctx s fuel)
+  | .clashed | .incomplete => none
 
 inductive SatCritRes where
   | sat (s : SatState)
@@ -66,7 +74,7 @@ inductive SatCritRes where
   deriving Inhabited
 
 /-- The search a phase calls to explore an alternative: context, budget, state, repair fuel. The
-result carries the remaining budget. -/
+result carries the remaining budget. Every call spends budget, so the budgets of the calls of one step differ. -/
 abbrev SearchFn := CoupledSearchCtx → Nat → SatState → Nat → SatRawRes × Nat
 
 /-- What a phase of the search step reports: the step is over, or the next phase continues on `s`. -/
@@ -92,10 +100,11 @@ def tryAlt (search : SearchFn) (sctx : CoupledSearchCtx) (fastCommit : Bool) (re
     (s : SatState) (fuel : Nat) : Tried :=
   let (r, rem') := search sctx rem s fuel
   match r with
-  | .sat g => .stop (.sat g, rem')
-  | .satCrit sc => .stop (.satCrit sc, rem')
   | .clashed => if fastCommit && rem - rem' > 16 then .stop (.clashed, rem') else .failed rem' true
   | .incomplete => if fastCommit then .stop (.incomplete, rem') else .failed rem' false
+  | .sat g => .stop (.sat g, rem')
+  | .satCrit sc => .stop (.satCrit sc, rem')
+  | .explore sctx s fuel => .stop (.explore sctx s fuel, rem')
 
 /-- Branch on two exhaustive alternatives; `second` is built only when `first` fails. -/
 def tryBoth (search : SearchFn) (sctx : CoupledSearchCtx) (rem fuel : Nat)
@@ -104,9 +113,10 @@ def tryBoth (search : SearchFn) (sctx : CoupledSearchCtx) (rem fuel : Nat)
   | .stop r => r
   | .failed rem1 clashed1 =>
     if rem1 == 0 then (.incomplete, 0)
+    else if clashed1 then (.last (second ()) fuel, rem1)
     else match tryAlt search sctx false rem1 (second ()) fuel with
       | .stop r => r
-      | .failed rem2 clashed2 => (if clashed1 && clashed2 then .clashed else .incomplete, rem2)
+      | .failed rem2 _ => (.incomplete, rem2)
 
 /-- Whether the target of an edge carries `f`. -/
 @[inline] def SatState.targetHas (sctx : CoupledSearchCtx) (s : SatState) (target : LocalTarget)

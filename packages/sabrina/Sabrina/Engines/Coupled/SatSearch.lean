@@ -54,76 +54,10 @@ array that it writes to (`ore_ont_15846`). -/
 private def payLabels (sctx : CoupledSearchCtx) (made : Nat) (s : SatState) (rem : Nat) : Nat :=
   if sctx.labelsPerCall == 0 then rem else rem - (labelsMade s - made) / sctx.labelsPerCall
 
-mutual
-/-- Internal loop returning the raw result so critical-ABox `.satCrit s` propagates out of
-    every recursive branching call without converting through `LocalGraph`. -/
-partial def searchSatAuxRaw (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel made : Nat) : SatRawRes × Nat :=
-  if s0.rep.size ≥ 1024 then searchInPlace c sctx cache allowGraft budget s0 repairFuel 8 made else
-  match searchSatStep c sctx cache false allowGraft budget s0 repairFuel with
-  | (.tail s fuel, rem) => searchSatAuxRaw c sctx cache allowGraft (payLabels sctx made s rem) s fuel (labelsMade s)
-  | (.sat g, rem) => (.sat g, rem)
-  | (.satCrit s, rem) => (.satCrit s, rem)
-  | (.clashed, rem) => (.clashed, rem)
-  | (.incomplete, rem) => (.incomplete, rem)
-  | (.retry, rem) => (.incomplete, rem)
-
-/-- `searchSatAuxRaw` for a large state. A step that keeps its state for the case that a witness clashes copies the
-arrays that it writes to, and there are several steps for each node (`ore_ont_15846`: 600,000 steps, 110,000 nodes).
-Here the steps work in place, and only the state before the last `len` of them is kept. After a clash the steps since
-then run again, up to the one that failed, which now keeps its state. All steps give the same result again, so the
-search is the same. -/
-partial def searchInPlace (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel len made : Nat) : SatRawRes × Nat :=
-  match stepsInPlace c sctx cache allowGraft budget s0 repairFuel len 0 made with
-  | (.tail s fuel, rem, _) => searchInPlace c sctx cache allowGraft rem s fuel (min 256 (len * 2)) (labelsMade s)
-  | (.retry, _, done) =>
-    match stepsInPlace c sctx cache allowGraft budget s0 repairFuel done 0 made with
-    | (.tail s fuel, rem, _) =>
-      let made := labelsMade s
-      match searchSatStep c sctx cache false allowGraft rem s fuel with
-      | (.tail s fuel, rem) => searchInPlace c sctx cache allowGraft (payLabels sctx made s rem) s fuel (max 1 (len / 2)) (labelsMade s)
-      | (.sat g, rem) => (.sat g, rem)
-      | (.satCrit s, rem) => (.satCrit s, rem)
-      | (.clashed, rem) => (.clashed, rem)
-      | (.incomplete, rem) | (.retry, rem) => (.incomplete, rem)
-    | (_, rem, _) => (.incomplete, rem)
-  | (.sat g, rem, _) => (.sat g, rem)
-  | (.satCrit s, rem, _) => (.satCrit s, rem)
-  | (.clashed, rem, _) => (.clashed, rem)
-  | (.incomplete, rem, _) => (.incomplete, rem)
-
-/-- Up to `len` steps in place: the last result, the budget, and how many steps went well (`done` before these). -/
-partial def stepsInPlace (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel len done made : Nat) : SatStepRes × Nat × Nat :=
-  if len == 0 then (.tail s0 repairFuel, budget, done) else
-  match searchSatStep c sctx cache true allowGraft budget s0 repairFuel with
-  | (.tail s fuel, rem) =>
-    stepsInPlace c sctx cache allowGraft (payLabels sctx made s rem) s fuel (len - 1) (done + 1) (labelsMade s)
-  | (r, rem) => (r, rem, done)
-
-/-- Find the next unsatisfied obligation in `SatState` and branch/expand with a global step budget. -/
-partial def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatSearchRes × Nat :=
-  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel (labelsMade s0) with
-  | (.sat g, rem) => (.sat g, rem)
-  | (.satCrit s, rem) => (.sat (dedupNomEdges c sctx s.toLocalGraph), rem)
-  | (.clashed, rem) => (.clashed, rem)
-  | (.incomplete, rem) => (.incomplete, rem)
-
-/-- Variant of `searchSatAux` for `buildCritABoxModel` that returns the live `SatState`. -/
-partial def searchSatAuxCrit (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
-    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatCritRes × Nat :=
-  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel (labelsMade s0) with
-  | (.satCrit s, rem) => (.sat s, rem)
-  | (.sat _, rem) => (.incomplete, rem)
-  | (.clashed, rem) => (.clashed, rem)
-  | (.incomplete, rem) => (.incomplete, rem)
-
 /-- One step of `searchSatAux`: a result, or a tail call to continue with. Propagates, then runs the
 phases in priority order; the first one that acts ends the step. With `inPlace`, a witness that clashes
-gives `.retry` instead of the next alternative. -/
-partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+gives `.retry` instead of the next alternative. `search` explores the alternatives of a choice. -/
+def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache) (search : SearchFn)
     (inPlace allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) :
     SatStepRes × Nat := Id.run do
   if budget == 0 || Observability.abandoned budget || Observability.outOfRoom budget then return (.incomplete, 0)
@@ -131,7 +65,6 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
   let deferChains := !sctx.critNomRoot.isEmpty
   let mut s := (s0.propagate c sctx (!deferChains)).capChainLogs.advanceDirty
   if s.clashed then return (.clashed, rem)
-  let search : SearchFn := fun sctx rem s fuel => searchSatAuxRaw c sctx cache allowGraft rem s fuel (labelsMade s)
   let m := s.rep.size
   -- With chains, minimal witnessing and no critical nominals, existentials come before disjunctions:
   -- their consequences settle many disjuncts that would otherwise be guessed and undone.
@@ -163,7 +96,158 @@ partial def searchSatStep (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : Co
       return (.tail sC repairFuel, rem)
     return (.satCrit s, rem)
   return finishGraph c sctx search s repairFuel rem
-end
+
+/-! ### Many choices, few states
+
+An alternative of a choice may be explored by a nested call, while the caller keeps the state before the choice. That
+is quick, but the state after the choice then copies every array that it writes to, and a large ABox makes thousands of
+choices, one inside the other: at 1 MB for each of 6,000 (`mowlcorp GRO`), that is all the memory there is.
+
+`searchWithBackups` keeps few of them. It runs one step after the other, and a step that makes a choice says which state
+to explore next and ends (`SatRawRes.explore`). When that comes to a clash, the search goes back to the last backup
+before the choice and runs the steps since then again, with what is known about their alternatives (`ChoiceLog`): every
+step gives the same result again, so the search is the same. The backups lie closer together near the present step, where
+most choices are taken back: to undo `d` steps takes about `d` steps again, and there are only about `log n` backups
+for `n` steps. -/
+
+/-- What a step needs to run again as it did before. -/
+structure ChoiceLog where
+  /-- The budget at its start. Every step spends some, so this tells the steps apart. -/
+  budget : Nat
+  /-- The alternatives explored so far: the budget given, whether it clashed, and the budget left. -/
+  tried : List (Nat × Bool × Nat) := []
+  /-- The budget given to the alternative that is being explored, if the step has to run again after it. -/
+  open? : Option Nat := none
+  /-- It works in place (`searchSatStep`). -/
+  inPlace : Bool := true
+
+/-- The start of a step. -/
+structure SearchPoint where
+  sctx : CoupledSearchCtx
+  s : SatState
+  budget : Nat
+  fuel : Nat
+  /-- `labelsMade s`, see `payLabels`. -/
+  made : Nat
+  /-- The number of steps before this one. -/
+  steps : Nat
+
+/-- A point to go back to, and the choices from there to the next backup. -/
+structure Backup where
+  point : SearchPoint
+  log : Array ChoiceLog := #[]
+
+/-- Drop the backups (newest first) that are close to others for how far back they are: the steps between two that stay
+are no more than the steps from the newer one to step `now`, or they were so far apart already. -/
+partial def thinBackups (now : Nat) : List Backup → List Backup
+  | a :: b :: c :: rest =>
+    if a.point.steps - c.point.steps ≤ now - a.point.steps then
+      thinBackups now (a :: { c with log := c.log ++ b.log } :: rest)
+    else a :: thinBackups now (b :: c :: rest)
+  | few => few
+
+/-- Go back to the last choice with alternatives left, whose present one came out as `(clashed, left)`: the backups
+that stay, and the choices from the last of them to that one, which run again. -/
+def lastOpenChoice (clashed : Bool) (left : Nat) : List Backup → Option (List Backup × List ChoiceLog)
+  | [] => none
+  | b :: rest => Id.run do
+    for k in [0:b.log.size] do
+      let i := b.log.size - 1 - k
+      if let some entry := b.log[i]? then
+        if let some given := entry.open? then
+          let entry := { entry with tried := (given, clashed, left) :: entry.tried, open? := none }
+          return some ({ b with log := #[] } :: rest, (b.log.extract 0 i).toList ++ [entry])
+    return lastOpenChoice clashed left rest
+
+/-- The search from `pt` on, step by step. `again` are the choices ahead that were made before; `since` steps ago there
+was a backup, and the next is due after `len`: twice as many as before if none failed in the meantime, half as many
+after a failure, but for a large state so many that they cost about as much as the backup. -/
+partial def searchWithBackups (c : CoreTBox p) (cache : CoupledSubGraphCache) (allowGraft : Bool)
+    (backups : List Backup) (again : List ChoiceLog) (pt : SearchPoint) (since len : Nat) : SatRawRes × Nat :=
+  if since ≥ len then
+    searchWithBackups c cache allowGraft (thinBackups pt.steps ({ point := pt } :: backups)) again pt 0 (len * 2)
+  else
+    let { sctx, s, budget, fuel, made, steps } := pt
+    let (log, again) := match again with
+      | entry :: rest => if entry.budget == budget then (entry, rest) else ({ budget }, again)
+      | [] => ({ budget }, [])
+    let search : SearchFn := fun sctx rem s fuel => match log.tried.lookup rem with
+      | some (clashed, left) => (if clashed then .clashed else .incomplete, left)
+      | none => (.explore sctx s fuel, rem)
+    let record := fun (log : ChoiceLog) => match backups with
+      | b :: rest => { b with log := b.log.push log } :: rest
+      | [] => []
+    let recordIfNeeded := fun (_ : Unit) => if log.tried.isEmpty && log.inPlace then backups else record log
+    let goBack := fun (to : Option (List Backup × List ChoiceLog)) (final : SatRawRes × Nat) => match to with
+      | some (b :: rest, again) =>
+        searchWithBackups c cache allowGraft (b :: rest) again b.point 0
+          (max (1 + b.point.s.rep.size / 1024) (len / 2))
+      | _ => final
+    match searchSatStep c sctx cache search (log.inPlace && s.rep.size ≥ 1024) allowGraft budget s fuel with
+    | (.tail s fuel, rem) =>
+      let made' := labelsMade s
+      let budget := payLabels sctx made s rem
+      searchWithBackups c cache allowGraft (recordIfNeeded ()) again
+        { sctx, s, budget, fuel, made := made', steps := steps + 1 } (since + 1) len
+    | (.last s fuel, rem) =>
+      let made := labelsMade s
+      searchWithBackups c cache allowGraft (recordIfNeeded ()) again
+        { sctx, s, budget := rem, fuel, made, steps := steps + 1 } (since + 1) len
+    | (.explore sctx s fuel, rem) =>
+      let made := labelsMade s
+      searchWithBackups c cache allowGraft (record { log with open? := some rem }) again
+        { sctx, s, budget := rem, fuel, made, steps := steps + 1 } (since + 1) len
+    | (.sat g, rem) => (.sat g, rem)
+    | (.satCrit s, rem) => (.satCrit s, rem)
+    | (.clashed, rem) => goBack (lastOpenChoice true rem backups) (.clashed, rem)
+    -- Without budget no choice before it does better.
+    | (.incomplete, 0) => (.incomplete, 0)
+    | (.incomplete, rem) => goBack (lastOpenChoice false rem backups) (.incomplete, rem)
+    | (.retry, rem) => match backups with
+      | b :: rest =>
+        goBack (some ({ b with log := #[] } :: rest, b.log.toList ++ [{ log with inPlace := false }])) (.incomplete, rem)
+      | [] => (.incomplete, rem)
+
+/-- How many choices keep a state each before `searchWithBackups` takes over. It is no limit: the search is the same. -/
+def nestedChoices : Nat := 64
+
+/-- Internal loop returning the raw result so critical-ABox `.satCrit s` propagates out of
+    every recursive branching call without converting through `LocalGraph`. The first `nestedChoices` choices, one
+    inside the other, are nested calls; further ones, those of a large state, and all when memory gets tight are not.
+    In a large state the steps work in place (`ore_ont_15846`: 600,000 steps, 110,000 nodes). -/
+partial def searchSatAuxRaw (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel made depth : Nat) : SatRawRes × Nat :=
+  if s0.rep.size ≥ 1024 || depth ≥ nestedChoices then
+    searchWithBackups c cache allowGraft [] [] { sctx, s := s0, budget, fuel := repairFuel, made, steps := 0 } 4 4
+  else
+    let search : SearchFn := fun sctx rem s fuel => searchSatAuxRaw c sctx cache allowGraft rem s fuel (labelsMade s)
+      (if Observability.memoryTight rem then nestedChoices else depth + 1)
+    match searchSatStep c sctx cache search false allowGraft budget s0 repairFuel with
+    | (.tail s fuel, rem) =>
+      searchSatAuxRaw c sctx cache allowGraft (payLabels sctx made s rem) s fuel (labelsMade s) depth
+    | (.last s fuel, rem) => searchSatAuxRaw c sctx cache allowGraft rem s fuel (labelsMade s) depth
+    | (.sat g, rem) => (.sat g, rem)
+    | (.satCrit s, rem) => (.satCrit s, rem)
+    | (.clashed, rem) => (.clashed, rem)
+    | (.incomplete, rem) | (.explore .., rem) | (.retry, rem) => (.incomplete, rem)
+
+/-- Find the next unsatisfied obligation in `SatState` and branch/expand with a global step budget. -/
+def searchSatAux (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatSearchRes × Nat :=
+  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel (labelsMade s0) 0 with
+  | (.sat g, rem) => (.sat g, rem)
+  | (.satCrit s, rem) => (.sat (dedupNomEdges c sctx s.toLocalGraph), rem)
+  | (.clashed, rem) => (.clashed, rem)
+  | (.incomplete, rem) | (.explore .., rem) => (.incomplete, rem)
+
+/-- Variant of `searchSatAux` for `buildCritABoxModel` that returns the live `SatState`. -/
+def searchSatAuxCrit (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
+    (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel : Nat) : SatCritRes × Nat :=
+  match searchSatAuxRaw c sctx cache allowGraft budget s0 repairFuel (labelsMade s0) 0 with
+  | (.satCrit s, rem) => (.sat s, rem)
+  | (.sat _, rem) => (.incomplete, rem)
+  | (.clashed, rem) => (.clashed, rem)
+  | (.incomplete, rem) | (.explore .., rem) => (.incomplete, rem)
 
 /-- One search attempt at a fixed budget / local-node cap, returning the winning/last `reuseMode`. -/
 private def searchSatCoupledOnceMode (c : CoreTBox p) (sctx : CoupledSearchCtx) (premises : Array Nat)

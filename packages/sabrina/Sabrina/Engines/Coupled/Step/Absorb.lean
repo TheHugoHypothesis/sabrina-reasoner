@@ -48,10 +48,7 @@ def witnessByPredecessor (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : Se
   if !sPp.clashed then
     let (rP, remP) := search sctx rem sPp repairFuel
     rem := remP
-    match rP with
-    | .sat g => return .done (.sat g, rem)
-    | .satCrit sc => return .done (.satCrit sc, rem)
-    | .clashed | .incomplete => pure ()
+    if let some r := rP.decides? then return .done (r, rem)
     if rem == 0 then return .done (.incomplete, 0)
   return .skip rem
 
@@ -157,8 +154,7 @@ def absorbInSuccessor (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : Searc
           if rem == 0 then return .done (.incomplete, 0)
           let (rR, remR) := search sctx rem sR repairFuel
           rem := remR
-          if let .sat g := rR then return .done (.sat g, rem)
-          if let .satCrit sc := rR then return .done (.satCrit sc, rem)
+          if let some r := rR.decides? then return .done (r, rem)
   return .skip rem
 
 /-- For nodes with many existentials on a non-functional role, without nominals:
@@ -177,11 +173,10 @@ def poolInSuccessor (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchF
       if rem == 0 then return .done (.incomplete, 0)
       let (rS, remS) := search sctx rem sSelf repairFuel
       rem := remS
+      if let some r := rS.decides? then return .done (r, rem)
       match rS with
-      | .sat g => return .done (.sat g, rem)
-      | .satCrit sc => return .done (.satCrit sc, rem)
-      | .incomplete => return .done (.incomplete, rem)
       | .clashed => if rem == 0 then return .done (.incomplete, 0)
+      | _ => return .done (.incomplete, rem)
   for e in edges do
     if let .localNode u' := e.target then
       if u' != u && (sctx.ix.superRoles.getD e.role #[]).contains ρ &&
@@ -191,11 +186,10 @@ def poolInSuccessor (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchF
           if rem == 0 then return .done (.incomplete, 0)
           let (rR, remR) := search sctx rem sR repairFuel
           rem := remR
+          if let some r := rR.decides? then return .done (r, rem)
           match rR with
-          | .sat g => return .done (.sat g, rem)
-          | .satCrit sc => return .done (.satCrit sc, rem)
-          | .incomplete => return .done (.incomplete, rem)
           | .clashed => if rem == 0 then return .done (.incomplete, 0)
+          | _ => return .done (.incomplete, rem)
           break
   return .skip rem
 

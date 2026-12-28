@@ -47,10 +47,9 @@ def finishGraph (c : CoreTBox p) (sctx : CoupledSearchCtx) (search : SearchFn) (
     if sRep.clashed then return (.incomplete, rem)
     let sctxRep := { sctx with maxLocalNodes := max sctx.maxLocalNodes (g.rep.size + 64) }
     let (rRep, remRep) := search sctxRep (min rem 64) sRep 0
-    match rRep with
-    | .sat g' => return (.sat g', remRep)
-    | .satCrit sc => return (.satCrit sc, remRep)
-    | _ =>
+    match rRep.decides? with
+    | some r => return (r, remRep)
+    | none =>
       if g.nomOverrides.size ≥ 32 && sctx.st.rep.size > 4096 then return (.incomplete, 0)
       else return (.incomplete, remRep)
   else if !g.nomOverrides.isEmpty && !sctx.negObjByRole.isEmpty && sctx.st.rep.size ≤ 2000 && g.rep.size * 4 ≥ sctx.st.rep.size then
