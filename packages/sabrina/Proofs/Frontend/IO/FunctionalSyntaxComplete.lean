@@ -4960,6 +4960,15 @@ theorem parseDocumentWithId_complete_or_budget {docId s : String} {doc : ParsedD
   · exact Or.inl hok
   · exact Or.inr herr
 
+/-- Parsing a single top-level body item preserves `StateWF`, `prefixes`, and `NoColonPrefixes`. -/
+theorem parseBodyItem_preserves_prefixes {docId : String} {ts rem : List Token}
+    {st st' : ExpandState} {it : ParsedBodyItem}
+    (hwf : StateWF st) (hnc : NoColonPrefixes ts)
+    (h : parseBodyItem docId ts st = .ok (it, rem, st')) :
+    StateWF st' ∧ st'.prefixes = st.prefixes ∧ NoColonPrefixes rem :=
+  let r := parseBodyItem_sound hwf hnc h
+  ⟨r.2.1, r.2.2.1, r.2.2.2.2⟩
+
 /-- **W3C Completeness Corollary for `parseDocumentWithId` (up to `iriExpansionBudget`)**. -/
 theorem parseDocumentWithId_of_Denotes_or_budget {docId s : String} {doc : ParsedDocument}
     (h : Denotes docId s doc) :
