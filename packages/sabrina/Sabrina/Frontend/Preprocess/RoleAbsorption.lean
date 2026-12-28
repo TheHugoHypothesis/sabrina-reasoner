@@ -171,13 +171,11 @@ def absorbConjunctiveInclusion (sub sup : ClassExpr) : Axiom :=
   | some (rest, r, f) => .subClassOf f (.objectAll r.converse (.union (.complement rest) sup))
   | none => absorbBareExistential sub sup
 
-/-- Distribute union antecedents and discard inclusions out of the empty class. An enumeration is the
-union of its individuals: each of them gets the consequence as an assertion. -/
+/-- Distribute union antecedents and discard inclusions out of the empty class. -/
 def splitUnionInclusion (sub sup : ClassExpr) : List Axiom :=
   match sub with
   | .union a b => splitUnionInclusion a sup ++ splitUnionInclusion b sup
   | .named c => if c = nothing then [] else [.subClassOf (.named c) sup]
-  | .oneOf inds => inds.map fun a => .classAssertion sup a
   | _ => [absorbConjunctiveInclusion sub sup]
 
 def isPositiveExpr : ClassExpr → Bool
@@ -220,10 +218,6 @@ def rewriteExactInclusions : Axiom → List Axiom
     splitUnionInclusion (.union a b) c ++ splitUnionInclusion c (.union a b)
   | .equivalentClasses [a, .union b c] =>
     splitUnionInclusion a (.union b c) ++ splitUnionInclusion (.union b c) a
-  | .equivalentClasses [.oneOf inds, c] =>
-    splitUnionInclusion (.oneOf inds) c ++ splitUnionInclusion c (.oneOf inds)
-  | .equivalentClasses [a, .oneOf inds] =>
-    splitUnionInclusion a (.oneOf inds) ++ splitUnionInclusion (.oneOf inds) a
   | .equivalentClasses [a, b] =>
     if isNamedExpr a || isNamedExpr b then [.equivalentClasses [a, b]]
     else splitUnionInclusion a b ++ splitUnionInclusion b a
